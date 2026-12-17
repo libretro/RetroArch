@@ -1,6 +1,6 @@
 /* rh265 -- self-contained H.265/HEVC decoder for libretro-common.
  *
- * Main and Main 10 profile, 4:2:0 at 8 and 10 bits: I, P and B slices
+ * Software reconstruction of 4:2:0 at 8, 10 and 12 bits: I, P and B slices
  * with the full intra toolset, merge and AMVP with temporal
  * candidates, weighted prediction, the 4x4 DST and 4/8/16/32 inverse
  * DCTs, transform skip, sign-data hiding, cu_qp_delta quantisation
@@ -16,7 +16,7 @@
  * Out-of-scope streams are refused at the parameter-set or slice level
  * rather than decoded wrongly: 4:2:2/4:4:4/monochrome, other bit
  * depths, unequal component depths and PCM-enabled streams. The common hardware wrapper
- * still refuses tiled pictures; tile reconstruction is software only.
+ * accepts 8 and 10 bits and refuses tiled pictures; tile reconstruction is software only.
  *
  * The persistent video API mirrors rh264_video/rvp8_video so a demuxer
  * (e.g. the MP4 glue in rmp4_video.c) can dispatch H.265 the same way:
@@ -302,7 +302,7 @@ int rh265_video_output_timing_advance(const rh265_video *v,
       int64_t timestamp, int64_t after);
 
 /* Borrow a decoded plane (0=Y, 1=U, 2=V). Valid until the next decode call. */
-/* Active luma bit depth of the stream (8 or 10).  At 10 bits the
+/* Active luma bit depth of the stream (8, 10 or 12). Above 8 bits the
  * plane pointers reference uint16_t samples: cast the returned byte
  * pointer and index with the sample stride. */
 /* While @skip is set, a sub-layer non-reference picture (TRAIL_N and

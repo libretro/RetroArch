@@ -57,11 +57,11 @@
  * bumping, CRA/BLA/IDR NoRaslOutputFlag handling with RASL skipping,
  * and prevTid0 POC prediction across temporal sub-layers.
  *
- * Both Main (8-bit) and Main10 (10-bit) streams decode; the
+ * Software reconstruction supports 8-, 10- and 12-bit samples; the
  * sample-touching layers are instantiated per bit depth from
  * rh265_bd.inc and everything above them is depth-independent apart
  * from the QpBdOffset domain, the transform scaling shifts and the
- * sao_offset_abs binarisation bound.  At 10 bits the picture planes
+ * sao_offset_abs binarisation bound.  Above 8 bits the picture planes
  * hold uint16_t samples: rh265_video_plane still returns a byte
  * pointer (cast it; the stride counts samples) and
  * rh265_video_bit_depth reports the active depth.
@@ -100,7 +100,7 @@
  * outside the common hardware wrapper's supported parameter snapshot.
  *
  * What it does not implement: 4:2:2, 4:4:4 and monochrome, sample depths
- * other than 8 and 10, unequal component depths, PCM or encoding. Out-of-scope
+ * other than 8, 10 and 12, unequal component depths, PCM or encoding. Out-of-scope
  * streams are refused at the parameter-set or slice level.
  *
  * The CABAC context-init tables, coefficient scan orders and the
@@ -4110,6 +4110,14 @@ static const int8_t rh265_sao_eo_dy[4]={ 0,-1,-1,-1};
 #undef RH265_PEL
 #undef RH265_FN
 
+#define RH265_BD  12
+#define RH265_PEL uint16_t
+#define RH265_FN(name) rh265_ ## name ## _12
+#include "rh265_bd.inc"
+#undef RH265_BD
+#undef RH265_PEL
+#undef RH265_FN
+
 static const rh265_bd_fns rh265_bd8_fns =
 {
    rh265_intra_pred_8, rh265_add_residual_8, rh265_mc_pu_8,
@@ -4123,8 +4131,16 @@ static const rh265_bd_fns rh265_bd10_fns =
    rh265_deblock_rows_10, rh265_sao_row_10
 };
 
+static const rh265_bd_fns rh265_bd12_fns =
+{
+   rh265_intra_pred_12, rh265_add_residual_12, rh265_mc_pu_12,
+   rh265_deblock_frame_12, rh265_sao_frame_12,
+   rh265_deblock_rows_12, rh265_sao_row_12
+};
+
 static const rh265_bd_fns *rh265_get_fns(int bd)
 {
+   if (bd == 12) return &rh265_bd12_fns;
    return bd > 8 ? &rh265_bd10_fns : &rh265_bd8_fns;
 }
 
@@ -4183,7 +4199,7 @@ static void rh265_sao_param(rh265_dec *d, int rx, int ry)
           * cMax = (1 << (Min(bitDepth, 10) - 5)) - 1: 7 at 8-bit but
           * 31 at 10-bit, so the bound is bitstream syntax, not just a
           * value range */
-         int cmax = (1 << (d->bd - 5)) - 1;
+         int cmax = d->bd >= 10 ? 31 : 7;
          for (i = 0; i < 4; i++)
          {
             int v = 0;
@@ -5504,7 +5520,7 @@ static int rh265_handle_nal(rh265_video *v, const uint8_t *nal, size_t len)
       if (ret == 0)
       {
          if (sp->chroma_format_idc != 1 ||
-             (sp->bit_depth_luma != 8 && sp->bit_depth_luma != 10) ||
+             (sp->bit_depth_luma != 8 && sp->bit_depth_luma != 10 && sp->bit_depth_luma != 12) ||
              sp->bit_depth_chroma != sp->bit_depth_luma ||
              sp->pcm_enabled)
             ret = -2;                   /* out of the supported profile */
@@ -6866,7 +6882,7 @@ const uint8_t *rh265_video_plane(const rh265_video *v, int plane,
          >> shift;
    if (height) *height = (s->height - 2 * (s->crop_top + s->crop_bottom))
          >> shift;
-   /* the returned pointer is bytes; at 10 bits the caller casts to
+   /* the returned pointer is bytes; above 8 bits the caller casts to
     * uint16_t and indexes with the sample stride, as with the VP9
     * high-bit-depth planes */
    return pic->pl[plane]
