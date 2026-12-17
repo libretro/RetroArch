@@ -305,6 +305,12 @@ enum rwav_state rwav_load(rwav_t *out, const void *buf, size_t len);
 size_t rwav_decode_s16(const rwav_t *wav, const void *base, size_t frame,
       size_t frames, short *out);
 
+/* Same frame range and return count as rwav_decode_s16. For MS and
+ * IMA ADPCM only, write interleaved samples scaled by 1/32768 directly
+ * to out. Other formats return zero. */
+size_t rwav_decode_adpcm_f32(const rwav_t *wav, const void *base,
+      size_t frame, size_t frames, float *out);
+
 /**
  * Parses the header alone: walks the RIFF/RF64/BW64 chunk list, fills the format
  * fields, and reports the sample data's size and its byte offset within

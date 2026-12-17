@@ -650,6 +650,22 @@ static void adpcm_fact_cases(void)
                assert(audio_transfer_sniff_type(f.data, f.size, NULL) == AUDIO_TYPE_WAV);
                assert(rwav_decode_s16(&header, f.data, 0, capacity, got_i) == wanted);
                assert(!memcmp(expected, got_i, wanted * channels * sizeof(*expected)));
+               /* Compare direct float stores at every block entry point,
+                * including reads through the final trimmed block. */
+               for (offset = 0; offset <= wanted; offset++)
+               {
+                  size_t sample;
+                  got = rwav_decode_adpcm_f32(&header, f.data, offset, capacity, got_f);
+                  assert(got == wanted - offset);
+                  for (sample = 0; sample < got * channels; sample++)
+                     assert(got_f[sample] == expected[offset * channels + sample] / 32768.0f);
+                  if (got > 1)
+                  {
+                     got_f[channels] = 2.0f;
+                     assert(rwav_decode_adpcm_f32(&header, f.data, offset, 1, got_f) == 1);
+                     assert(got_f[channels] == 2.0f);
+                  }
+               }
                assert(!rwav_decode_s16(&header, f.data, wanted, 1, got_i));
                assert(rwav_frame_extent(&header, wanted - 1, 2, &offset, &length));
                assert(length == f.unit && offset == f.offset + ((wanted - 1) / spb) * f.unit);

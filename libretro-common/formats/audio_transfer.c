@@ -187,7 +187,7 @@ static size_t audio_transfer_ogg_page(const uint8_t *buf, size_t size,
  *     decoded copy and buffer_tell reports the read frontier: WAV
  *     windows like the compressed arms, its residency a window rather
  *     than the file. Float reads expand G.711 directly into the output.
- *     ADPCM goes through rwav_decode_s16 because its payload is not
+ *     ADPCM goes through rwav because its payload is not
  *     addressable a frame at a time. A read starting anywhere
  *     decodes only the block it lands in, so seeking costs no more
  *     than on PCM.
@@ -586,12 +586,6 @@ struct audio_transfer_wav
     * payload, which has no per-frame size.  Every reader tests the
     * format and takes the decoder before reaching it. */
    size_t      framesz;
-   /* s16 staging for the f32 read of a block-coded
-    * payload, which rwav decodes to s16 natively.  Owned here rather
-    * than shared, and grown to the request; NULL until one is made,
-    * so only ADPCM allocates it. */
-   int16_t    *scratch;
-   size_t      scratch_cap;  /* samples, not frames                     */
 };
 
 /* Limit reads to complete resident frames/blocks without changing the
@@ -8840,33 +8834,8 @@ int audio_transfer_read_f32(void *data, enum audio_type_enum type,
          if (w->wav.format == RWAV_FORMAT_MS_ADPCM
                || w->wav.format == RWAV_FORMAT_IMA_ADPCM)
          {
-            /* Staged through a buffer this context owns rather than a
-             * 64 KiB function-local static.  The static was shared by
-             * every context - two block-coded voices in one mixer
-             * callback wrote over each other - and larger than L1D, so
-             * the scale below evicted the cache on every call.
-             *
-             * Per context and grown to the request, not blocked
-             * through a small stack buffer: rwav_decode_s16 starts at
-             * the block containing the frame it is given, so a chunk
-             * smaller than a block re-decodes that block every call.
-             * Measured at 88.2 -> 12.9 Mframe/s on MS ADPCM with a
-             * 128-frame chunk.  One pass keeps the old access
-             * pattern exactly. */
-            size_t need = want * ch;
-            if (w->scratch_cap < need)
-            {
-               int16_t *p = (int16_t*)realloc(w->scratch,
-                     need * sizeof(int16_t));
-               if (!p)
-                  return AUDIO_PROCESS_ERROR;
-               w->scratch     = p;
-               w->scratch_cap = need;
-            }
-            want = rwav_decode_s16(&w->wav, w->data, w->cursor, want,
-                  w->scratch);
-            for (i = 0; i < want * ch; i++)
-               out[i] = (float)w->scratch[i] * (1.0f / 32768.0f);
+            want = rwav_decode_adpcm_f32(&w->wav, w->data, w->cursor,
+                  want, out);
             w->cursor += want;
             produced   = want;
             break;
@@ -9783,14 +9752,7 @@ void audio_transfer_free(void *data, enum audio_type_enum type)
 #endif
       case AUDIO_TYPE_WAV:
 #ifdef HAVE_RWAV
-         /* rwav_parse allocates nothing and the samples were read in
-          * place; the f32 staging buffer is the one thing this arm
-          * ever owns */
-         {
-            struct audio_transfer_wav *w = (struct audio_transfer_wav*)data;
-            if (w)
-               free(w->scratch);
-         }
+         /* The WAV arm borrows its input and writes directly to output. */
          break;
 #endif
 #ifdef HAVE_ROPUS
