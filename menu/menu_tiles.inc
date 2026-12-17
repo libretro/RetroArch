@@ -1296,7 +1296,7 @@ static const menu_tiles_theme_t menu_tiles_default_theme = {
    0x181A1E, 0x252A31, 0x284C60, 0x31383E, 0x79E1DB, 0x79E1DB,
    0x304655, 0x226E76, 0xFFFFFF,
    0xFFFFFFFF, 0xBFD5E6FF, 0xFFFFFFFF, 0xFFFFFFFF, 0xBFD5E6FF, 0xBFD5E6FF,
-   NULL, NULL, NULL, 0, 0, 0, 0, 0, {0, 0}, {0, 0}, 0, NULL
+   NULL, NULL, NULL, 0, 0, 0, 0, 0, {0, 0}, {0, 0}, 0, 0, NULL
 };
 
 /* The list button is drawn later in the same render pass. */
@@ -1529,9 +1529,19 @@ bool menu_tiles_draw_path(const font_data_t *font, video_frame_info_t *info,
             current || hover || level ? color : (color & 0xFFFFFF00) | 0xC0,
             TEXT_ALIGN_LEFT,scale,false,0.0f,false);
       if (!current)
-         gfx_display_draw_text(font,bar->skipped && i+2 == bar->count ? "..." : ">",
-               left+width-2*pad,baseline,dims,
-               (color & 0xFFFFFF00) | 0x99,TEXT_ALIGN_LEFT,scale,false,0.0f,false);
+      {
+         bool skipped = bar->skipped && i+2 == bar->count;
+         uintptr_t icon = tiles_theme->chevron_icon;
+         if (icon && !skipped)
+         {
+            int size = bar->height/2;
+            menu_tile_quad(info,left+width-pad-size/2,bar->y+(bar->height-size)/2,
+                  size,size,color >> 8,0.60f,&icon);
+         }
+         else
+            gfx_display_draw_text(font,skipped ? "..." : ">",left+width-2*pad,
+                  baseline,dims,(color & 0xFFFFFF00) | 0x99,TEXT_ALIGN_LEFT,scale,false,0.0f,false);
+      }
    }
    tile_bar_measure = false;
    last_font = font;

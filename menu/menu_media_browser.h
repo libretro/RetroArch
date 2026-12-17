@@ -21,6 +21,7 @@ typedef struct menu_tiles_theme
    uintptr_t sort_icon[2]; /* Ascending, descending */
    uintptr_t view_icon[2]; /* Tiles, list */
    uintptr_t check_icon;
+   uintptr_t chevron_icon;
    void (*draw_switch)(void *userdata, video_frame_info_t *info,
          int x, int y, unsigned size, bool on, float *progress);
 } menu_tiles_theme_t;
