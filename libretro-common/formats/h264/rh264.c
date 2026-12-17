@@ -3396,6 +3396,13 @@ static void rh264_p_part(rh264_bits *b, rh264_frame *f, const rh264_frame *ref,
          bx, by, bw, bh, refidx, RH264_MVP_MEDIAN, picid, l0poc);
 }
 
+static void rh264_clear_chroma_counts(rh264_frame *f, int mbh)
+{
+   size_t blocks = (size_t)f->mbw * mbh * (f->c444 ? 4 : 2) * (f->cmbh / 4);
+   memset(f->nzC[0], 0, blocks);
+   memset(f->nzC[1], 0, blocks);
+}
+
 /* Full P-slice decode (single reference, CAVLC). ref is the previously
  * decoded frame. mvg is a per-4x4 MV grid (gwmax x ghmax) that must persist
  * for the whole slice. Returns 0 on success. */
@@ -3405,7 +3412,7 @@ static int rh264_decode_pslice(rh264_bits *b, const rh264_sps *sps,
       const int *l0poc, rh264_mv *mvg, int *end_mb)
 {
    int mbaddr = sh->first_mb_in_slice, total = f->mbw * f->mbh;
-   int gw = f->mbw * 4, cgw = f->mbw * 2;
+   int gw = f->mbw * 4;
    int gwmax = f->mbw * 4, ghmax = f->mbh * 4;
    int skip_run = -1;
    int prev_skipped = 0;
@@ -3429,8 +3436,7 @@ static int rh264_decode_pslice(rh264_bits *b, const rh264_sps *sps,
    {
       memset(f->nzL, 0, (size_t)gw * f->mbh * 4);
       memset(f->mbt8, 0, (size_t)f->mbw * f->mbh);
-      memset(f->nzC[0], 0, (size_t)cgw * f->mbh * (f->cmbh/4));
-      memset(f->nzC[1], 0, (size_t)cgw * f->mbh * (f->cmbh/4));
+      rh264_clear_chroma_counts(f, f->mbh);
       memset(f->i4mode, 0xff, (size_t)gw * f->mbh * 4);
    }
 
@@ -4219,7 +4225,7 @@ static int rh264_decode_bslice(rh264_bits *b, const rh264_sps *sps,
       const rh264_bctx *bc, rh264_mv *mvg, int *end_mb)
 {
    int mbaddr = sh->first_mb_in_slice, total = f->mbw * f->mbh;
-   int gw = f->mbw * 4, cgw = f->mbw * 2;
+   int gw = f->mbw * 4;
    int gwmax = f->mbw * 4, ghmax = f->mbh * 4;
    int prev_skipped = 0;
    int skip_run = -1;
@@ -4236,8 +4242,7 @@ static int rh264_decode_bslice(rh264_bits *b, const rh264_sps *sps,
    {
       memset(f->nzL, 0, (size_t)gw * f->mbh * 4);
       memset(f->mbt8, 0, (size_t)f->mbw * f->mbh);
-      memset(f->nzC[0], 0, (size_t)cgw * f->mbh * (f->cmbh/4));
-      memset(f->nzC[1], 0, (size_t)cgw * f->mbh * (f->cmbh/4));
+      rh264_clear_chroma_counts(f, f->mbh);
       memset(f->i4mode, 0xff, (size_t)gw * f->mbh * 4);
    }
 
@@ -5019,11 +5024,10 @@ static int rh264_decode_islice(rh264_bits *b,const rh264_sps *sps,
     * which steer the deblocking edge set (8.7). */
    if (sh->first_mb_in_slice == 0)
    {
-      int gw2=f->mbw*4, cgw2=f->mbw*2;
+      int gw2=f->mbw*4;
       memset(f->nzL, 0, (size_t)gw2 * f->mbh * 4);
       memset(f->mbt8, 0, (size_t)f->mbw * f->mbh);
-      memset(f->nzC[0], 0, (size_t)cgw2 * f->mbh * (f->cmbh/4));
-      memset(f->nzC[1], 0, (size_t)cgw2 * f->mbh * (f->cmbh/4));
+      rh264_clear_chroma_counts(f, f->mbh);
       memset(f->i4mode, 0xff, (size_t)gw2 * f->mbh * 4);
    }
    while(mbaddr<total){
@@ -5981,8 +5985,7 @@ static void rh264_frame_reset_ex(rh264_frame *f, int keep)
    }
    memset(f->i4mode, 0xff, (size_t)mbw * 4 * mbh * 4);
    memset(f->nzL, 0, (size_t)mbw * 4 * mbh * 4);
-   memset(f->nzC[0], 0, (size_t)mbw*2 * mbh*(f->cmbh/4));
-   memset(f->nzC[1], 0, (size_t)mbw*2 * mbh*(f->cmbh/4));
+   rh264_clear_chroma_counts(f, mbh);
    memset(f->mbqp, 0, (size_t)mbw * mbh);
    memset(f->mbt8, 0, (size_t)mbw * mbh);
    memset(f->mbslice, 0, (size_t)mbw * mbh);
@@ -8218,7 +8221,7 @@ static int rh264_cabac_decode_pslice(rh264_bits *b, const rh264_sps *sps,
    uint8_t *skiprow;
    int16_t *absmvd;
    int mbw = f->mbw, mbh = f->mbh, mbx, mby, prevQpNZ = 0;
-   int gw = mbw*4, cgw = mbw*2;
+   int gw = mbw*4;
    int gwmax = mbw*4, ghmax = mbh*4;
    size_t bytepos;
 
@@ -8241,8 +8244,7 @@ static int rh264_cabac_decode_pslice(rh264_bits *b, const rh264_sps *sps,
    if (sh->first_mb_in_slice == 0)
    {
       memset(f->nzL, 0, (size_t)gw * mbh * 4);
-      memset(f->nzC[0], 0, (size_t)cgw * mbh * (f->cmbh/4));
-      memset(f->nzC[1], 0, (size_t)cgw * mbh * (f->cmbh/4));
+      rh264_clear_chroma_counts(f, mbh);
       memset(f->i4mode, 0xff, (size_t)gw * mbh * 4);
       memset(f->mbt8, 0, (size_t)mbw * mbh);
    }
@@ -8675,7 +8677,7 @@ static int rh264_cabac_decode_bslice(rh264_bits *b, const rh264_sps *sps,
    uint8_t *skiprow, *typerow;
    int16_t *am0, *am1;
    int mbw = f->mbw, mbh = f->mbh, mbx, mby, prevQpNZ = 0;
-   int gw = mbw*4, cgw = mbw*2;
+   int gw = mbw*4;
    int gwmax = mbw*4, ghmax = mbh*4;
    size_t bytepos;
 
@@ -8698,8 +8700,7 @@ static int rh264_cabac_decode_bslice(rh264_bits *b, const rh264_sps *sps,
    if (sh->first_mb_in_slice == 0)
    {
       memset(f->nzL, 0, (size_t)gw * mbh * 4);
-      memset(f->nzC[0], 0, (size_t)cgw * mbh * (f->cmbh/4));
-      memset(f->nzC[1], 0, (size_t)cgw * mbh * (f->cmbh/4));
+      rh264_clear_chroma_counts(f, mbh);
       memset(f->i4mode, 0xff, (size_t)gw * mbh * 4);
       memset(f->mbt8, 0, (size_t)mbw * mbh);
    }
