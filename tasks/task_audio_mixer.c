@@ -1204,29 +1204,37 @@ struct audio_mixer_wfeed
 };
 
 #ifdef HAVE_RFLAC
-/* Walk the FLAC metadata block headers (peeking 4 bytes per block,
- * never reading block bodies) to learn where the first audio frame
- * begins - PICTURE blocks can push it megabytes in - and where any
- * large inert span sits.  Returns 0 on anything unexpected; the
- * caller then falls back to the classic full load. */
+/* Walk the FLAC metadata headers before the first window punch.
+ * Borrow resident bytes and peek only beyond the head. The first frame
+ * can follow megabytes of PICTURE data. Record the largest such span.
+ * Return 0 to request a full load on unexpected input. */
 static size_t task_audio_mixer_flac_first_frame(struct data_transfer *dt,
-      size_t flen, size_t *inert_lo, size_t *inert_hi)
+      const uint8_t *base, size_t flen, size_t *inert_lo, size_t *inert_hi)
 {
-   uint8_t h[4];
+   size_t keep = data_transfer_window_is_reserved(dt)
+         ? AMIX_WINDOW_KEEP : flen;
    size_t  off  = 4;             /* past the fLaC magic */
    unsigned i;
    *inert_lo = 0;
    *inert_hi = 0;
-   if (!data_transfer_window_peek(dt, 0, h, 4))
-      return 0;
-   if (memcmp(h, "fLaC", 4) != 0)
+   if (flen < 4 || memcmp(base, "fLaC", 4) != 0)
       return 0;
    for (i = 0; i < 64; i++)
    {
       size_t  blen;
       uint8_t last;
-      if (off + 4 > flen || !data_transfer_window_peek(dt, off, h, 4))
+      uint8_t tmp[4];
+      const uint8_t *h;
+      if (off > flen || flen - off < 4)
          return 0;
+      if (off + 4 <= keep)
+         h = base + off;
+      else
+      {
+         if (!data_transfer_window_peek(dt, off, tmp, 4))
+            return 0;
+         h = tmp;
+      }
       last = h[0] >> 7;
       blen = ((size_t)h[1] << 16) | ((size_t)h[2] << 8) | (size_t)h[3];
       if ((h[0] & 0x7f) == 6 && blen > *inert_hi - *inert_lo)
@@ -1541,7 +1549,7 @@ static void task_audio_mixer_handle_wfeed(retro_task_t *task)
           * the block headers, grow the head to cover the frame, and
           * remember the largest inert block to punch back out once
           * the decoder has skipped it. */
-         size_t ff = task_audio_mixer_flac_first_frame(w->dt, flen,
+         size_t ff = task_audio_mixer_flac_first_frame(w->dt, base, flen,
                &w->punch_lo, &w->punch_hi);
          if (!ff)
             goto bail;
