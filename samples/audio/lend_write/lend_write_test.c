@@ -141,6 +141,40 @@ static void test_free(void *data) { (void)data; }
 
 static bool threaded = true;
 
+static void pause_tail_case(bool use_float)
+{
+   static audio_driver_state_t st;
+   uint8_t expected[AUDIO_PAUSE_TAIL_FRAMES * 2 * sizeof(float)];
+   size_t bytes = AUDIO_PAUSE_TAIL_FRAMES * 2 * (use_float ? sizeof(float) : sizeof(int16_t));
+   audio_driver_t driver = audio_null;
+   unsigned pass;
+   memset(&st, 0, sizeof(st));
+   st.out_channels = 2;
+   if (use_float)
+      AUDIO_FLAGS_SET(&st, AUDIO_FLAG_USE_FLOAT);
+   driver.write_begin = test_begin;
+   driver.write_end = test_end;
+   for (pass = 0; pass < 3; pass++)
+   {
+      driver.lend_complete = pass != 0;
+      span_cap = pass == 2 ? bytes / 2 : 0;
+      st.last_out[0] = 0.5f;
+      st.last_out[1] = -0.75f;
+      captured_bytes = write_calls = begin_calls = end_calls = 0;
+      audio_driver_pause_tail(&st, &driver, true);
+      if (!pass)
+         memcpy(expected, captured, bytes);
+      if (captured_bytes != bytes || memcmp(expected, captured, bytes)
+            || write_calls != (pass != 1) || begin_calls != (pass != 0)
+            || begin_calls != end_calls)
+      {
+         puts("FAIL: stereo pause tail across full and short lends");
+         failures++;
+      }
+   }
+   span_cap = 0;
+}
+
 static void resume_silence_case(void)
 {
    static audio_driver_state_t st;
@@ -443,6 +477,8 @@ int main(void)
    fit_case();
    narrow_commit_case();
    resume_silence_case();
+   pause_tail_case(true);
+   pause_tail_case(false);
 
    /* Real resampling into the lent span, float and int16 devices. */
    compare_case("float device, 32k -> 48k", true,  32000, 0, false);

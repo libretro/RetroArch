@@ -7412,10 +7412,17 @@ static void audio_driver_write_float(audio_driver_state_t *audio_st,
    else
    {
       int16_t buf[AUDIO_PAUSE_TAIL_FRAMES * 2];
+      size_t bytes;
+      void *region;
       if (frames > AUDIO_PAUSE_TAIL_FRAMES)
          frames = AUDIO_PAUSE_TAIL_FRAMES;
-      convert_float_to_s16(buf, data, frames * 2);
-      audio_driver_write_frames(audio_st, audio, buf, frames, false, false);
+      bytes = frames * 2 * sizeof(int16_t);
+      region = audio_driver_lend_stereo_block(audio_st, audio, bytes);
+      convert_float_to_s16(region ? (int16_t*)region : buf, data, frames * 2);
+      if (region)
+         audio->write_end(audio_st->context_audio_data, bytes);
+      else
+         audio_driver_write_frames(audio_st, audio, buf, frames, false, false);
    }
 }
 
@@ -7543,7 +7550,9 @@ static void audio_driver_pause_tail(audio_driver_state_t *audio_st,
          && (  audio_st->last_out[0] != 0.0f
             || audio_st->last_out[1] != 0.0f))
    {
-      float    ramp[AUDIO_PAUSE_TAIL_FRAMES * 2];
+      float    scratch[AUDIO_PAUSE_TAIL_FRAMES * 2];
+      float   *ramp = scratch;
+      void    *region = NULL;
       unsigned period = audio_driver_pause_tail_period(audio_st);
       unsigned n      = AUDIO_PAUSE_TAIL_FRAMES;
       float    join[2];
@@ -7578,6 +7587,12 @@ static void audio_driver_pause_tail(audio_driver_state_t *audio_st,
       else
          join[0] = join[1] = 0.0f;
 
+      if (AUDIO_FLAGS_GET(audio_st) & AUDIO_FLAG_USE_FLOAT)
+      {
+         region = audio_driver_lend_stereo_block(audio_st, audio, n * 2 * sizeof(float));
+         if (region)
+            ramp = (float*)region;
+      }
       for (i = 0; i < n; i++)
       {
          /* Raised cosine: a linear ramp still corners at both ends. */
@@ -7609,7 +7624,10 @@ static void audio_driver_pause_tail(audio_driver_state_t *audio_st,
             ramp[(i * 2) + 1] = audio_st->last_out[1] * g;
          }
       }
-      audio_driver_write_float(audio_st, audio, ramp, n);
+      if (region)
+         audio->write_end(audio_st->context_audio_data, n * 2 * sizeof(float));
+      else
+         audio_driver_write_float(audio_st, audio, ramp, n);
    }
 
    audio_st->last_out[0]       = 0.0f;
