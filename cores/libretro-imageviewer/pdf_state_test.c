@@ -43,7 +43,7 @@ static int write_document(const char *path)
       NULL,
       "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
       /* Split BT across streams; array order differs from object order. */
-      "<< /Length 1 >>\nstream\nB\nendstream",
+      "<< /Length 3 /Filter /ASCIIHexDecode >>\nstream\n42>\nendstream",
       "[7 0 R 5 0 R]",
       "[0 0% lower corner\n64 32% upper corner\r]",
       "[4 0 R 3 0 R]"

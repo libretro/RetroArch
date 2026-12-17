@@ -499,24 +499,50 @@ static int rpdf_fill_rects(uint32_t *pixels, unsigned width, unsigned height,
    return 1;
 }
 
-static int rpdf_flate_filter(const rpdf_t *p, const char *filter)
+static int rpdf_filter_is(const rpdf_t *p, const char *filter, const char *name)
 {
    unsigned id;
    const char *element;
    if (rpdf_reference(&filter, &id) && !(filter = rpdf_object(p, id)))
       return 0;
    if (*filter != '[')
-      return rpdf_match_name(filter, "/FlateDecode") != NULL;
+      return rpdf_match_name(filter, name) != NULL;
    element = rpdf_dict_space(filter + 1);
    filter = element;
    if (rpdf_reference(&filter, &id))
    {
       element = rpdf_object(p, id);
-      if (!rpdf_match_name(element, "/FlateDecode")) return 0;
+      if (!rpdf_match_name(element, name)) return 0;
    }
-   else if (!(filter = rpdf_match_name(element, "/FlateDecode")))
+   else if (!(filter = rpdf_match_name(element, name)))
       return 0;
    return *rpdf_dict_space(filter) == ']';
+}
+
+static int rpdf_asciihex(const char *s, const char *end, char *out, size_t *size)
+{
+   int high = -1;
+   while (s < end)
+   {
+      unsigned char ch = (unsigned char)*s++;
+      int digit;
+      if (ch == '>')
+      {
+         if (high >= 0) out[(*size)++] = (char)(high << 4);
+         return 1;
+      }
+      if (!ch || isspace(ch)) continue;
+      digit = rpdf_hex_digit(ch);
+      if (digit < 0) return 0;
+      if (high < 0)
+         high = digit;
+      else
+      {
+         out[(*size)++] = (char)((high << 4) | digit);
+         high = -1;
+      }
+   }
+   return 0;
 }
 
 static int rpdf_read_stream(const rpdf_t *p, unsigned id,
@@ -537,16 +563,24 @@ static int rpdf_read_stream(const rpdf_t *p, unsigned id,
    if (filter)
    {
       size_t wrote = 0;
-      int status;
-      void *stream;
-      if (!rpdf_flate_filter(p, filter)) goto fail;
-      decoded = (char*)malloc(4*1024*1024+1);
-      if (!decoded || !(stream = rinflate_new(15))) goto fail;
-      rinflate_set_in(stream,(const uint8_t*)s,length);
-      rinflate_set_out(stream,(uint8_t*)decoded,4*1024*1024);
-      status = rinflate_process(stream,NULL,&wrote);
-      rinflate_free(stream);
-      if (status != RDEFLATE_PROCESS_END) goto fail;
+      if (rpdf_filter_is(p, filter, "/ASCIIHexDecode"))
+      {
+         decoded = (char*)malloc(length/2+2);
+         if (!decoded || !rpdf_asciihex(s, end, decoded, &wrote)) goto fail;
+      }
+      else if (rpdf_filter_is(p, filter, "/FlateDecode"))
+      {
+         int status;
+         void *stream;
+         decoded = (char*)malloc(4*1024*1024+1);
+         if (!decoded || !(stream = rinflate_new(15))) goto fail;
+         rinflate_set_in(stream,(const uint8_t*)s,length);
+         rinflate_set_out(stream,(uint8_t*)decoded,4*1024*1024);
+         status = rinflate_process(stream,NULL,&wrote);
+         rinflate_free(stream);
+         if (status != RDEFLATE_PROCESS_END) goto fail;
+      }
+      else goto fail;
       decoded[wrote]=0;
       s=decoded;
       end=s+wrote;
