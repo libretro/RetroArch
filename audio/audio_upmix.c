@@ -122,20 +122,22 @@ void audio_layout_permute(void *out, const void *in, size_t frames,
 
 /* The fold's gains per position into left and right, in the
  * position's bit order. */
+#define DOWNMIX_MINUS_3DB 0.70710678f
+
 static void downmix_gains(uint32_t layout, float *gl, float *gr, unsigned *nslots)
 {
    static const float table[11][2] = {
       { 1.0f, 0.0f },              /* FL */
       { 0.0f, 1.0f },              /* FR */
-      { 0.70710678f, 0.70710678f },/* FC */
+      { DOWNMIX_MINUS_3DB, DOWNMIX_MINUS_3DB },/* FC */
       { 0.0f, 0.0f },              /* LFE: dropped */
-      { 0.70710678f, 0.0f },       /* BL */
-      { 0.0f, 0.70710678f },       /* BR */
-      { 0.70710678f, 0.0f },       /* FLC */
-      { 0.0f, 0.70710678f },       /* FRC */
+      { DOWNMIX_MINUS_3DB, 0.0f },       /* BL */
+      { 0.0f, DOWNMIX_MINUS_3DB },       /* BR */
+      { DOWNMIX_MINUS_3DB, 0.0f },       /* FLC */
+      { 0.0f, DOWNMIX_MINUS_3DB },       /* FRC */
       { 0.5f, 0.5f },              /* BC */
-      { 0.70710678f, 0.0f },       /* SL */
-      { 0.0f, 0.70710678f }        /* SR */
+      { DOWNMIX_MINUS_3DB, 0.0f },       /* SL */
+      { 0.0f, DOWNMIX_MINUS_3DB }        /* SR */
    };
    unsigned bit, n = 0;
    for (bit = 0; bit < 11; bit++)
@@ -547,6 +549,42 @@ static INLINE void audio_layout_expand(int16_t *out, unsigned oc,
    }
 }
 
+/* Both 5.1 layouts store FL, FR, FC, LFE, then the surround pair.
+ * Recorder folds quantize each input before weighting and truncate
+ * each contribution separately. */
+static INLINE void audio_layout_record_51_stereo(int16_t *out,
+      const int16_t *in, const float *fin, size_t frames)
+{
+   size_t f;
+   for (f = 0; f < frames; f++, out += 2)
+   {
+      int32_t l, r, center, sl, sr;
+      if (fin)
+      {
+         l = audio_float_to_s16_sat(fin[0]);
+         r = audio_float_to_s16_sat(fin[1]);
+         center = audio_float_to_s16_sat(fin[2]);
+         sl = audio_float_to_s16_sat(fin[4]);
+         sr = audio_float_to_s16_sat(fin[5]);
+         fin += 6;
+      }
+      else
+      {
+         l = in[0];
+         r = in[1];
+         center = in[2];
+         sl = in[4];
+         sr = in[5];
+         in += 6;
+      }
+      center = (int32_t)(center * DOWNMIX_MINUS_3DB);
+      l += center + (int32_t)(sl * DOWNMIX_MINUS_3DB);
+      r += center + (int32_t)(sr * DOWNMIX_MINUS_3DB);
+      out[0] = (int16_t)(l > 32767 ? 32767 : l < -32768 ? -32768 : l);
+      out[1] = (int16_t)(r > 32767 ? 32767 : r < -32768 ? -32768 : r);
+   }
+}
+
 static void audio_layout_remap_to_s16(int16_t *out, uint32_t out_layout,
       const int16_t *in, const float *fin, uint32_t in_layout, size_t frames)
 {
@@ -580,6 +618,12 @@ static void audio_layout_remap_to_s16(int16_t *out, uint32_t out_layout,
    if (in_layout == AUDIO_LAYOUT_5POINT1_SURROUND && out_layout == AUDIO_LAYOUT_7POINT1)
    {
       audio_layout_expand(out, 8, in, fin, 6, 4, frames);
+      return;
+   }
+   if (out_layout == AUDIO_LAYOUT_STEREO &&
+         (in_layout == AUDIO_LAYOUT_5POINT1 || in_layout == AUDIO_LAYOUT_5POINT1_SURROUND))
+   {
+      audio_layout_record_51_stereo(out, in, fin, frames);
       return;
    }
    downmix_gains(in_layout, gl, gr, &n);
