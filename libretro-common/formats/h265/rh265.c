@@ -5363,7 +5363,19 @@ static rh265_slice_job *rh265_ctx_queue_slice(rh265_video *v, rh265_dec *d,
       const uint8_t *rbsp, size_t rbsp_size, size_t data_bit,
       int esc_count, int in_scratch)
 {
-   rh265_slice_job *j = rh265_job_take(v);
+   rh265_slice_job *j;
+   if (!in_scratch)
+   {
+      /* The parsed header is already in d->sh. Entry-point offsets start
+       * at the first CABAC byte, so they also work with a payload-only job. */
+      size_t header_size = data_bit / 8;
+      if ((data_bit & 7) || header_size >= rbsp_size)
+         return NULL;
+      rbsp += header_size;
+      rbsp_size -= header_size;
+      data_bit = 0;
+   }
+   j = rh265_job_take(v);
    if (!j && !(j = (rh265_slice_job*)calloc(1, sizeof(*j))))
       return NULL;
    j->next = NULL;
