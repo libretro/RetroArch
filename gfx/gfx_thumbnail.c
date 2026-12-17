@@ -2082,11 +2082,12 @@ void gfx_thumbnail_request(
        || (lookup == GFX_THUMB_PATH_UNCHECKED && path_is_valid(thumbnail_path)))
    {
       gfx_thumbnail_tag_t *thumbnail_tag;
-      enum image_type_enum type = image_texture_get_type(thumbnail_path);
+      enum image_type_enum type;
       size_t path_len;
 
       thumbnail->file_hash = gfx_thumbnail_file_hash(
             thumbnail_path, &path_len);
+      type = image_texture_get_type_len(thumbnail_path, path_len);
 
       /* A WebM or MP4 that serves as its own thumbnail takes
        * the sliding window rather than the whole-file still
@@ -2239,7 +2240,7 @@ void gfx_thumbnail_request_file(
    /* Video containers take the sliding window before the still task
     * is ever queued; see gfx_thumbnail_try_video_open. */
    if (gfx_thumbnail_try_video_open(thumbnail, file_path,
-            image_texture_get_type(file_path)))
+            image_texture_get_type_len(file_path, path_len)))
       return;
 
    /* Load thumbnail */

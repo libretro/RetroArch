@@ -156,7 +156,16 @@ int gt_thumbnail_lookup_test(void)
          bad = 1;
    }
    {
+      static const char *const paths[] = {
+         "", ".", ".w", ".we", ".web", ".webp", "clip..WeBp",
+         "media/clip.webp", "clip.webp2", "dir.webp/clip", NULL
+      };
       char image_name[NAME_MAX_LENGTH + 8];
+      size_t i;
+      for (i = 0; paths[i]; i++)
+         if (image_texture_get_type_len(paths[i], strlen(paths[i]))
+               != image_texture_get_type(paths[i]))
+            bad = 1;
       if (image_texture_get_type_ext(NULL) != IMAGE_TYPE_NONE
             || image_texture_get_type_ext("") != IMAGE_TYPE_NONE
             || image_texture_get_type_ext("WeBp") != IMAGE_TYPE_WEBP

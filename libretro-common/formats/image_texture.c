@@ -48,6 +48,20 @@ enum image_type_enum image_texture_get_type(const char *path)
    return dot ? image_texture_get_type_ext(dot + 1) : IMAGE_TYPE_NONE;
 }
 
+enum image_type_enum image_texture_get_type_len(const char *path, size_t len)
+{
+   /* Only the last two possible dot positions can match a supported
+    * extension. Check the shorter suffix first for adjacent dots. */
+   if (path && len >= 4)
+   {
+      if (path[len - 4] == '.')
+         return image_texture_get_type_ext(path + len - 3);
+      if (len >= 5 && path[len - 5] == '.')
+         return image_texture_get_type_ext(path + len - 4);
+   }
+   return IMAGE_TYPE_NONE;
+}
+
 enum image_type_enum image_texture_get_type_ext(const char *ext)
 {
    /* Only three- and four-byte extensions are supported. */

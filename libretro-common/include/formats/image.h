@@ -193,6 +193,9 @@ struct texture_compressed
 
 enum image_type_enum image_texture_get_type(const char *path);
 
+/* For a NUL-terminated path with known byte length (excluding NUL). */
+enum image_type_enum image_texture_get_type_len(const char *path, size_t len);
+
 /* Borrow a NUL-terminated extension without its leading dot. */
 enum image_type_enum image_texture_get_type_ext(const char *ext);
 
