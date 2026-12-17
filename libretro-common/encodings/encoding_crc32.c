@@ -440,8 +440,11 @@ static uint32_t crc32_vpclmul(uint32_t crc, const uint8_t *data, size_t len)
    __m512i z0, z1, z2, z3;
    __m256i y;
 
+   /* A widening cast leaves the high three lanes unspecified. Only
+    * lane zero should change when mixing the seed into the input. */
    z0 = _mm512_xor_si512(_mm512_loadu_si512((const void*)data),
-         _mm512_castsi128_si512(_mm_cvtsi32_si128((int)crc)));
+         _mm512_inserti32x4(_mm512_setzero_si512(),
+            _mm_cvtsi32_si128((int)crc), 0));
    z1 = _mm512_loadu_si512((const void*)(data +  64));
    z2 = _mm512_loadu_si512((const void*)(data + 128));
    z3 = _mm512_loadu_si512((const void*)(data + 192));
@@ -668,8 +671,9 @@ static uint32_t crc_msb_vpclmul(const crc_msb_t *m, uint32_t crc,
    __m512i z0, z1, z2, z3;
    __m256i y;
 
-   z0 = _mm512_xor_si512(CRC_MSB_LOAD64(data), _mm512_castsi128_si512(
-         _mm_set_epi32((int)(crc << (32 - m->width)), 0, 0, 0)));
+   z0 = _mm512_xor_si512(CRC_MSB_LOAD64(data),
+         _mm512_inserti32x4(_mm512_setzero_si512(),
+            _mm_set_epi32((int)(crc << (32 - m->width)), 0, 0, 0), 0));
    z1 = CRC_MSB_LOAD64(data +  64);
    z2 = CRC_MSB_LOAD64(data + 128);
    z3 = CRC_MSB_LOAD64(data + 192);
