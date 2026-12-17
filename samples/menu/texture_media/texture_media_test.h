@@ -889,7 +889,10 @@ static void test_shortened_playlist_refresh(materialui_handle_t *mui)
    free(nodes);
 }
 
-#ifdef HAVE_THREADS
+#endif
+
+#if (defined(TEST_MATERIALUI) || defined(TEST_OZONE)) && defined(HAVE_THREADS)
+#define TEST_WORKER_UPLOADS
 /* The wrapper takes its own poke interface during initialization.
  * Its uploads cannot use the main thread's memory_texture counters. */
 static retro_atomic_int_t worker_enabled, worker_uploads, worker_pixels;
@@ -929,6 +932,7 @@ static void poll_texture_uploads(void)
 }
 #endif
 
+#ifdef TEST_MATERIALUI
 static void wait_playlist_artwork(materialui_playlist_icon_t *icon)
 {
    unsigned i;
@@ -1323,7 +1327,7 @@ static void memory_unload(void *data, bool threaded, uintptr_t id)
 static void render(struct menu_state *menu_st)
 {
    unsigned dims=native_gpu?video_driver_get_ui_dims():VIDEO_SCALE_PACK(640,480);
-#if defined(TEST_MATERIALUI) && defined(HAVE_THREADS)
+#ifdef TEST_WORKER_UPLOADS
    if (!native_gpu)
       poll_texture_uploads();
 #endif
@@ -1579,8 +1583,12 @@ int main(int argc,char **argv)
    if (getenv("MEDIA_TEST_SILENT_AUDIO")) media_music_silent_sink();
 #endif
    native_gpu=getenv("MEDIA_TEST_GPU")!=NULL;
-#if defined(TEST_MATERIALUI) && defined(HAVE_THREADS)
+#ifdef TEST_WORKER_UPLOADS
+#ifdef TEST_MATERIALUI
    if (!native_gpu && getenv("MEDIA_TEST_PLAYLIST_ICONS"))
+#else
+   if (!native_gpu)
+#endif
    {
       const video_poke_interface_t *original = NULL;
       video_null.poke_interface(NULL, &original);
@@ -1656,7 +1664,7 @@ int main(int argc,char **argv)
       poke.load_texture = memory_texture;
       poke.unload_texture = memory_unload;
       video->poke = &poke;
-#if defined(TEST_MATERIALUI) && defined(HAVE_THREADS)
+#ifdef TEST_WORKER_UPLOADS
       /* Exclude startup textures, just like the main-thread hook. */
       if (video_driver_thread_wrapper_active())
          retro_atomic_store_release_int(&worker_enabled, 1);
