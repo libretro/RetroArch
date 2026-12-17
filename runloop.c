@@ -10012,6 +10012,7 @@ static enum runloop_state_enum runloop_check_state(
 
          if (menu)
          {
+            bool cached_after_texture = false;
             if (BIT64_GET(menu->state, MENU_STATE_RENDER_FRAMEBUFFER))
                p_disp->flags |= GFX_DISP_FLAG_FB_DIRTY;
 
@@ -10041,7 +10042,17 @@ static enum runloop_state_enum runloop_check_state(
                if (display_menu_libretro(runloop_st, input_st,
                         settings->floats.slowmotion_ratio,
                         libretro_running && core_due, current_time))
-                  video_driver_cached_frame();
+               {
+                  /* A paused threaded RGUI frame consumes the menu texture
+                   * during submission. Publish this iteration's drawing first. */
+#if defined(HAVE_THREADS) && defined(HAVE_RGUI)
+                  cached_after_texture = !libretro_running
+                        && menu->driver_ctx == &menu_ctx_rgui
+                        && VIDEO_DRIVER_IS_THREADED_INTERNAL(video_st);
+#endif
+                  if (!cached_after_texture)
+                     video_driver_cached_frame();
+               }
 
             /* Core execution inside display_menu_libretro() can trigger
              * a driver reinit (e.g. RETRO_ENVIRONMENT_SET_SYSTEM_AV_INFO
@@ -10055,6 +10066,8 @@ static enum runloop_state_enum runloop_check_state(
 
                menu->state            = 0;
             }
+            if (cached_after_texture)
+               video_driver_cached_frame();
          }
 
          /* Feed the audio device one frame of silence while the core is
