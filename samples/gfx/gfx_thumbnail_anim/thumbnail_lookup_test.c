@@ -35,6 +35,14 @@
 #define LK_PL   "/pl/lookup.lpl"
 
 static char lk_dir[PATH_MAX_LENGTH];
+static unsigned lk_probes;
+
+/* Count only checks from gfx_thumbnail.c, excluding the fixture itself. */
+bool gt_lookup_path_is_valid(const char *path)
+{
+   lk_probes++;
+   return path_is_valid(path);
+}
 
 static void lk_file(const char *name, bool present)
 {
@@ -140,6 +148,7 @@ int gt_thumbnail_lookup_test(void)
    {
       extern void *gt_settings;
       static settings_t settings;
+      gfx_thumbnail_t th = {0};
       gfx_thumbnail_dir_config_t snapshot;
       gt_settings = &settings;
       settings.uints.gfx_thumbnails = 3;
@@ -150,6 +159,24 @@ int gt_thumbnail_lookup_test(void)
       if (!gfx_thumbnail_update_path(pd, GFX_THUMBNAIL_RIGHT)
             || !path_is_valid(pd->right_path))
          bad = 1;
+      lk_probes = 0;
+      gfx_thumbnail_request(pd, GFX_THUMBNAIL_RIGHT, NULL, 0, &th, 0, false);
+      if (lk_probes != 1)
+      {
+         printf("[FAIL] lookup: %u checks for a label hit\n", lk_probes);
+         bad = 1;
+      }
+      gfx_thumbnail_reset(&th);
+      lk_entry(pd, "Absent", "/roms/Absent.nes");
+      lk_probes = 0;
+      gfx_thumbnail_request(pd, GFX_THUMBNAIL_RIGHT, NULL, 0, &th, 0, false);
+      if (lk_probes != 1)
+      {
+         printf("[FAIL] lookup: %u checks for a missing label\n", lk_probes);
+         bad = 1;
+      }
+      gfx_thumbnail_reset(&th);
+      lk_entry(pd, "Tetris", "/roms/t.nes");
       settings.paths.directory_thumbnails[0] = '\0';
       if (gfx_thumbnail_update_path(pd, GFX_THUMBNAIL_RIGHT))
          bad = 1;

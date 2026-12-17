@@ -2058,6 +2058,21 @@ void gfx_thumbnail_load_initial_cover(gfx_thumbnail_path_data_t *path_data,
 }
 #endif
 
+/* A generated name remains useful for downloads even on a local miss.
+ * Stored matches and media paths have not been checked by local lookup. */
+enum gfx_thumbnail_lookup
+{
+   GFX_THUMB_PATH_EMPTY = 0,
+   GFX_THUMB_PATH_UNCHECKED,
+   GFX_THUMB_PATH_FOUND,
+   GFX_THUMB_PATH_MISSING
+};
+
+static enum gfx_thumbnail_lookup gfx_thumbnail_update_path_values(
+      gfx_thumbnail_path_data_t *path_data,
+      enum gfx_thumbnail_id thumbnail_id,
+      const gfx_thumbnail_dir_config_t *cfg, const settings_t *settings);
+
 void gfx_thumbnail_request(
       gfx_thumbnail_path_data_t *path_data,
       enum gfx_thumbnail_id thumbnail_id,
@@ -2068,6 +2083,8 @@ void gfx_thumbnail_request(
       bool network_on_demand_thumbnails)
 {
    gfx_thumbnail_state_t *p_gfx_thumb = &gfx_thumb_st;
+   enum gfx_thumbnail_lookup lookup;
+   const char *thumbnail_path = NULL;
 
    if (!path_data || !thumbnail)
       return;
@@ -2077,111 +2094,107 @@ void gfx_thumbnail_request(
    gfx_thumbnail_reset(thumbnail);
    GFX_THUMB_STATUS_STORE(&thumbnail->status, GFX_THUMBNAIL_STATUS_MISSING);
 
-   /* Update/extract thumbnail path */
-   if (gfx_thumbnail_is_enabled(path_data, thumbnail_id))
+   lookup = gfx_thumbnail_update_path_values(path_data, thumbnail_id,
+         NULL, config_get_ptr());
+   if (lookup == GFX_THUMB_PATH_EMPTY
+         || !gfx_thumbnail_get_path(path_data, thumbnail_id, &thumbnail_path))
+      goto end;
+
+   if (   lookup == GFX_THUMB_PATH_FOUND
+       || path_contains_compressed_file(thumbnail_path)
+       || (lookup == GFX_THUMB_PATH_UNCHECKED && path_is_valid(thumbnail_path)))
    {
-      if (gfx_thumbnail_update_path(path_data, thumbnail_id))
+      gfx_thumbnail_tag_t *thumbnail_tag;
+      enum image_type_enum type = image_texture_get_type(thumbnail_path);
+      size_t path_len;
+
+      thumbnail->file_hash = gfx_thumbnail_file_hash(
+            thumbnail_path, &path_len);
+
+      /* A WebM or MP4 that serves as its own thumbnail takes
+       * the sliding window rather than the whole-file still
+       * decode; see gfx_thumbnail_try_video_open. */
+      if (gfx_thumbnail_try_video_open(thumbnail, thumbnail_path, type))
+         goto end;
+
+      if (gfx_thumbnail_unpark(thumbnail, thumbnail_path,
+               gfx_thumbnail_upscale_threshold))
+         goto end;
+
+      if (!(thumbnail_tag = gfx_thumbnail_new_tag(thumbnail_path, path_len)))
+         goto end;
+
+      /* Configure user data */
+      thumbnail_tag->thumbnail = thumbnail;
+      thumbnail_tag->list_id   = p_gfx_thumb->list_id;
+      thumbnail_tag->park      = gfx_thumb_parking;
+      thumbnail_tag->parked    = NULL;
+
+      /* Would like to cancel any existing image load tasks
+       * here, but can't see how to do it... */
+      if (gfx_thumbnail_push_still(thumbnail_tag,
+               gfx_thumbnail_upscale_threshold, type))
       {
-         const char *thumbnail_path = NULL;
-         if (gfx_thumbnail_get_path(path_data, thumbnail_id, &thumbnail_path))
-         {
-            /* Load thumbnail, if required */
-            if (path_contains_compressed_file(thumbnail_path) || path_is_valid(thumbnail_path))
-            {
-               gfx_thumbnail_tag_t *thumbnail_tag;
-               enum image_type_enum type = image_texture_get_type(thumbnail_path);
-               size_t path_len;
-
-               thumbnail->file_hash = gfx_thumbnail_file_hash(
-                     thumbnail_path, &path_len);
-
-               /* A WebM or MP4 that serves as its own thumbnail takes
-                * the sliding window rather than the whole-file still
-                * decode; see gfx_thumbnail_try_video_open. */
-               if (gfx_thumbnail_try_video_open(thumbnail, thumbnail_path, type))
-                  goto end;
-
-               if (gfx_thumbnail_unpark(thumbnail, thumbnail_path,
-                        gfx_thumbnail_upscale_threshold))
-                  goto end;
-
-               if (!(thumbnail_tag = gfx_thumbnail_new_tag(thumbnail_path, path_len)))
-                  goto end;
-
-               /* Configure user data */
-               thumbnail_tag->thumbnail = thumbnail;
-               thumbnail_tag->list_id   = p_gfx_thumb->list_id;
-               thumbnail_tag->park      = gfx_thumb_parking;
-               thumbnail_tag->parked    = NULL;
-
-               /* Would like to cancel any existing image load tasks
-                * here, but can't see how to do it... */
-               if (gfx_thumbnail_push_still(thumbnail_tag,
-                        gfx_thumbnail_upscale_threshold, type))
-               {
-                  /* Not thumbnail_tag->list_id: the tag belongs to the
-                   * task from the push on, and its callback frees it
-                   * when the load completes - on another thread, so a
-                   * fast load races this line (heap-use-after-free
-                   * under the harness's synchronous stub, where the
-                   * callback has already run). */
-                  thumbnail->list_id = p_gfx_thumb->list_id;
-                  GFX_THUMB_STATUS_STORE(&thumbnail->status, GFX_THUMBNAIL_STATUS_PENDING);
-               }
-            }
-#ifdef HAVE_NETWORKING
-            /* Handle on demand thumbnail downloads */
-            else if (network_on_demand_thumbnails)
-            {
-               enum playlist_thumbnail_name_flags curr_flag;
-               static char last_img_name[PATH_MAX_LENGTH] = {0};
-               bool playlist_use_filename                 = config_get_ptr()->bools.playlist_use_filename;
-               if (!playlist)
-                  goto end;
-               /* Only trigger a thumbnail download if image
-                * name has changed since the last call of
-                * gfx_thumbnail_request()
-                * > Allows gfx_thumbnail_request() to be used
-                *   for successive right/left thumbnail requests
-                *   with minimal duplication of effort
-                *   (i.e. task_push_pl_entry_thumbnail_download()
-                *   will automatically cancel if a download for the
-                *   existing playlist entry is pending, but the
-                *   checks required for this involve significant
-                *   overheads. We can avoid this entirely with
-                *   a simple string comparison) */
-               if (*path_data->content_img)
-                  if (string_is_equal(path_data->content_img, last_img_name))
-                     goto end;
-
-               strlcpy(last_img_name, path_data->content_img, sizeof(last_img_name));
-
-               /* Get system name */
-               if (!*path_data->system)
-                  goto end;
-
-               /* Since task_push_pl_entry_download will shift the flag, do not attempt if it is already
-                * at second to last option. */
-               curr_flag = playlist_get_curr_thumbnail_name_flag(playlist,idx);
-               if (   curr_flag & PLAYLIST_THUMBNAIL_FLAG_NONE
-                   || curr_flag & PLAYLIST_THUMBNAIL_FLAG_SHORT_NAME)
-                  goto end;
-               /* Do not try to fetch full names here, if it is not explicitly wanted */
-               if (   !playlist_use_filename
-                   && !playlist_thumbnail_match_with_filename(playlist)
-                   && curr_flag == PLAYLIST_THUMBNAIL_FLAG_INVALID)
-                    playlist_update_thumbnail_name_flag(playlist, idx, PLAYLIST_THUMBNAIL_FLAG_FULL_NAME);
-
-               /* Trigger thumbnail download *
-                * Note: download will grab all 3 possible thumbnails, no matter
-                * what left/right thumbnails are set at the moment */
-               task_push_pl_entry_thumbnail_download(path_data->system, playlist,
-                     (unsigned)idx, false, true);
-            }
-#endif
-         }
+         /* Not thumbnail_tag->list_id: the tag belongs to the
+          * task from the push on, and its callback frees it
+          * when the load completes - on another thread, so a
+          * fast load races this line (heap-use-after-free
+          * under the harness's synchronous stub, where the
+          * callback has already run). */
+         thumbnail->list_id = p_gfx_thumb->list_id;
+         GFX_THUMB_STATUS_STORE(&thumbnail->status, GFX_THUMBNAIL_STATUS_PENDING);
       }
    }
+#ifdef HAVE_NETWORKING
+   /* Handle on demand thumbnail downloads */
+   else if (network_on_demand_thumbnails)
+   {
+      enum playlist_thumbnail_name_flags curr_flag;
+      static char last_img_name[PATH_MAX_LENGTH] = {0};
+      bool playlist_use_filename                 = config_get_ptr()->bools.playlist_use_filename;
+      if (!playlist)
+         goto end;
+      /* Only trigger a thumbnail download if image
+       * name has changed since the last call of
+       * gfx_thumbnail_request()
+       * > Allows gfx_thumbnail_request() to be used
+       *   for successive right/left thumbnail requests
+       *   with minimal duplication of effort
+       *   (i.e. task_push_pl_entry_thumbnail_download()
+       *   will automatically cancel if a download for the
+       *   existing playlist entry is pending, but the
+       *   checks required for this involve significant
+       *   overheads. We can avoid this entirely with
+       *   a simple string comparison) */
+      if (*path_data->content_img)
+         if (string_is_equal(path_data->content_img, last_img_name))
+            goto end;
+
+      strlcpy(last_img_name, path_data->content_img, sizeof(last_img_name));
+
+      /* Get system name */
+      if (!*path_data->system)
+         goto end;
+
+      /* Since task_push_pl_entry_download will shift the flag, do not attempt if it is already
+       * at second to last option. */
+      curr_flag = playlist_get_curr_thumbnail_name_flag(playlist,idx);
+      if (   curr_flag & PLAYLIST_THUMBNAIL_FLAG_NONE
+          || curr_flag & PLAYLIST_THUMBNAIL_FLAG_SHORT_NAME)
+         goto end;
+      /* Do not try to fetch full names here, if it is not explicitly wanted */
+      if (   !playlist_use_filename
+          && !playlist_thumbnail_match_with_filename(playlist)
+          && curr_flag == PLAYLIST_THUMBNAIL_FLAG_INVALID)
+           playlist_update_thumbnail_name_flag(playlist, idx, PLAYLIST_THUMBNAIL_FLAG_FULL_NAME);
+
+      /* Trigger thumbnail download *
+       * Note: download will grab all 3 possible thumbnails, no matter
+       * what left/right thumbnails are set at the moment */
+      task_push_pl_entry_thumbnail_download(path_data->system, playlist,
+            (unsigned)idx, false, true);
+   }
+#endif
 
 end:
    /* Trigger 'fade in' animation, if required */
@@ -3720,7 +3733,7 @@ static bool gfx_thumbnail_find_local(char *path, char *extension,
    return false;
 }
 
-static bool gfx_thumbnail_update_path_values(
+static enum gfx_thumbnail_lookup gfx_thumbnail_update_path_values(
       gfx_thumbnail_path_data_t *path_data,
       enum gfx_thumbnail_id thumbnail_id,
       const gfx_thumbnail_dir_config_t *cfg, const settings_t *settings)
@@ -3744,7 +3757,7 @@ static bool gfx_thumbnail_update_path_values(
    char *thumbnail_path          = NULL;
 
    if (!path_data)
-      return false;
+      return GFX_THUMB_PATH_EMPTY;
 
    /* Determine which path we are updating... */
    switch (thumbnail_id)
@@ -3759,19 +3772,19 @@ static bool gfx_thumbnail_update_path_values(
          thumbnail_path = path_data->icon_path;
          break;
       default:
-         return false;
+         return GFX_THUMB_PATH_EMPTY;
    }
 
    /* Sundry error checking */
    if ((!dir_thumbnails || !*dir_thumbnails)
          && !string_is_equal(path_data->content_core_name, "imageviewer")
          && !string_is_equal(path_data->content_core_name, "musicplayer"))
-      return false;
+      return GFX_THUMB_PATH_EMPTY;
 
    if (!gfx_thumbnail_is_enabled_values(path_data, thumbnail_id,
          gfx_thumbnails, menu_left_thumbnails,
          menu_icon_thumbnails))
-      return false;
+      return GFX_THUMB_PATH_EMPTY;
 
    /* Generate new path */
 
@@ -3780,7 +3793,7 @@ static bool gfx_thumbnail_update_path_values(
        ||     (!*path_data->content_img)
        || (   (!*path_data->system)
            && (!*path_data->content_db_name)))
-      return false;
+      return GFX_THUMB_PATH_EMPTY;
 
    /* > Get current system */
    if (!*path_data->content_db_name)
@@ -3794,7 +3807,7 @@ static bool gfx_thumbnail_update_path_values(
       {
          if (gfx_thumbnail_get_content_dir(
                path_data, content_dir, sizeof(content_dir)) == 0)
-            return false;
+            return GFX_THUMB_PATH_EMPTY;
 
          system_name = content_dir;
       }
@@ -3897,17 +3910,20 @@ static bool gfx_thumbnail_update_path_values(
                playlist_allow_non_png);
          if (match && gfx_thumbnail_name_allowed(match,
                   playlist_allow_non_png))
+         {
             strlcpy(name, match, capacity);
+            return GFX_THUMB_PATH_UNCHECKED;
+         }
       }
       if (!*name)
+      {
          *thumbnail_path = '\0';
-
-      /* This logic is valid for locally stored thumbnails. For optional downloads,
-       * gfx_thumbnail_get_img_name() is used */
+         return GFX_THUMB_PATH_EMPTY;
+      }
+      return thumbnail_found ? GFX_THUMB_PATH_FOUND : GFX_THUMB_PATH_MISSING;
    }
 
-   /* Final error check - is cached path empty? */
-   return thumbnail_path && *thumbnail_path;
+   return *thumbnail_path ? GFX_THUMB_PATH_UNCHECKED : GFX_THUMB_PATH_EMPTY;
 }
 
 bool gfx_thumbnail_update_path_cfg(
@@ -3915,7 +3931,8 @@ bool gfx_thumbnail_update_path_cfg(
       enum gfx_thumbnail_id thumbnail_id,
       const gfx_thumbnail_dir_config_t *cfg)
 {
-   return gfx_thumbnail_update_path_values(path_data, thumbnail_id, cfg, NULL);
+   return gfx_thumbnail_update_path_values(path_data, thumbnail_id, cfg, NULL)
+         != GFX_THUMB_PATH_EMPTY;
 }
 
 bool gfx_thumbnail_update_path(
@@ -3923,7 +3940,7 @@ bool gfx_thumbnail_update_path(
       enum gfx_thumbnail_id thumbnail_id)
 {
    return gfx_thumbnail_update_path_values(path_data, thumbnail_id,
-         NULL, config_get_ptr());
+         NULL, config_get_ptr()) != GFX_THUMB_PATH_EMPTY;
 }
 
 /* Getters */
