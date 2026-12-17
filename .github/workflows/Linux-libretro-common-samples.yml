@@ -670,6 +670,10 @@ jobs:
             # Creates DVD-named fixtures in the working directory. The
             # DVD VOB step below runs it in a fresh temporary directory.
             rdvd_disc_test
+            # Decodes the streams check.py generates and compares them
+            # with their reference PCM; with no arguments it only says
+            # so. The native DTS step below runs it.
+            rdts_decode_test
             # Benchmarks: C runtime streams (VFS_WIN32_NO_NATIVE)
             # against the stream's own handle, for timing on Windows.
             vfs_native_bench
