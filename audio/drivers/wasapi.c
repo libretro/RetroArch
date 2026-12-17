@@ -2317,6 +2317,28 @@ error:
    return NULL;
 }
 
+/* The endpoint owns dest. Keep the corresponding ring bytes available
+ * for retry until ReleaseBuffer accepts this packet. */
+static HRESULT wasapi_release_audio(wasapi_t *w, BYTE *dest, UINT32 frames, size_t bytes)
+{
+   size_t packet = (size_t)frames * w->frame_size;
+   HRESULT hr;
+   if (bytes)
+   {
+      bytes = retro_spsc_peek(&w->ring, dest, bytes);
+      if (bytes && bytes < packet)
+         memset(dest + bytes, 0, packet - bytes);
+   }
+   hr = _IAudioRenderClient_ReleaseBuffer(w->renderer, frames,
+         bytes ? 0 : AUDCLNT_BUFFERFLAGS_SILENT);
+   if (SUCCEEDED(hr) && bytes)
+   {
+      retro_spsc_read_end(&w->ring, bytes);
+      wasapi_ac3_drained(w, bytes);
+   }
+   return hr;
+}
+
 /* Producer-side room, capped to the size that was asked for:
  * retro_spsc rounds capacity up to a power of two, and the rate
  * control's latency figures assume the requested size. */
@@ -2592,9 +2614,7 @@ static void wasapi_pump_thread(void *data)
       {
          BYTE *dest         = NULL;
          UINT32 frame_count = (UINT32)(w->engine_buffer_size / w->frame_size);
-         UINT32 audio_frames = 0;
          size_t audio_bytes;
-         DWORD  flags       = 0;
          if (FAILED(_IAudioRenderClient_GetBuffer(w->renderer, frame_count, &dest)))
          {
 #ifdef WASAPI_PRESENTATION
@@ -2610,21 +2630,18 @@ static void wasapi_pump_thread(void *data)
 #else
          if (audio_bytes < w->engine_buffer_size) audio_bytes = 0;
 #endif
-         if (audio_bytes)
+         if (FAILED(wasapi_release_audio(w, dest, frame_count, audio_bytes)))
          {
-            retro_spsc_read(&w->ring, dest, audio_bytes);
-            if (audio_bytes < w->engine_buffer_size)
-               memset(dest + audio_bytes, 0, w->engine_buffer_size - audio_bytes);
-            wasapi_ac3_drained(w, audio_bytes);
-            audio_frames = (UINT32)(audio_bytes / w->frame_size);
+#ifdef WASAPI_PRESENTATION
+            if (w->presentation) wasapi_presentation_fail(w);
+#endif
+            continue;
          }
-         else
-         {
-            memset(dest, 0, w->engine_buffer_size);
-            flags = AUDCLNT_BUFFERFLAGS_SILENT;
-            if (retro_atomic_load_acquire_int(&w->fed))
-               retro_atomic_fetch_add_size(&w->underruns, 1);
-         }
+         if (!audio_bytes && retro_atomic_load_acquire_int(&w->fed))
+            retro_atomic_fetch_add_size(&w->underruns, 1);
+#ifdef WASAPI_PRESENTATION
+         wasapi_presentation_commit(w, frame_count, (UINT32)(audio_bytes / w->frame_size));
+#endif
          /* Each period released is one the device takes; silence
           * counts too, the device's clock does not stop for it.
           * Single writer (this thread): load and store suffice. */
@@ -2632,16 +2649,6 @@ static void wasapi_pump_thread(void *data)
                retro_atomic_load_acquire_64(&w->consumed)
                      + (int64_t)frame_count);
          wasapi_park_notify(w);
-         {
-            HRESULT released = _IAudioRenderClient_ReleaseBuffer(w->renderer, frame_count, flags);
-#ifdef WASAPI_PRESENTATION
-            if (FAILED(released) && w->presentation) wasapi_presentation_fail(w);
-            else wasapi_presentation_commit(w, frame_count, audio_frames);
-#else
-            (void)released;
-            (void)audio_frames;
-#endif
-         }
       }
       else
       {
@@ -2742,10 +2749,7 @@ static bool wasapi_push_sh(wasapi_t *w)
       UINT32 frame_count = (UINT32)(n / w->frame_size);
       if (FAILED(_IAudioRenderClient_GetBuffer(w->renderer, frame_count, &dest)))
          return false;
-      if (audio_bytes) retro_spsc_read(&w->ring, dest, audio_bytes);
-      if (n > audio_bytes) memset(dest + audio_bytes, 0, n - audio_bytes);
-      if (FAILED(_IAudioRenderClient_ReleaseBuffer(w->renderer, frame_count,
-                  audio_bytes ? 0 : AUDCLNT_BUFFERFLAGS_SILENT)))
+      if (FAILED(wasapi_release_audio(w, dest, frame_count, audio_bytes)))
       {
 #ifdef WASAPI_PRESENTATION
          if (w->presentation) wasapi_presentation_fail(w);
@@ -2933,9 +2937,7 @@ static ssize_t wasapi_write_raw(wasapi_t *w, const void *data, size_t len)
                break;
             if (FAILED(_IAudioRenderClient_GetBuffer(w->renderer, frame_count, &dest)))
                return -1;
-            retro_spsc_read(&w->ring, dest, w->engine_buffer_size);
-            wasapi_ac3_drained(w, w->engine_buffer_size);
-            if (FAILED(_IAudioRenderClient_ReleaseBuffer(w->renderer, frame_count, 0)))
+            if (FAILED(wasapi_release_audio(w, dest, frame_count, w->engine_buffer_size)))
                return -1;
             write_avail = w->engine_buffer_size;
          }
@@ -3399,8 +3401,6 @@ static size_t wasapi_wait_writable(void *wh, size_t len)
          if (FAILED(_IAudioRenderClient_GetBuffer(
                      w->renderer, frame_count, &dest)))
             return 0;
-         retro_spsc_read(&w->ring, dest, w->engine_buffer_size);
-         wasapi_ac3_drained(w, w->engine_buffer_size);
       }
       else
       {
@@ -3413,16 +3413,14 @@ static size_t wasapi_wait_writable(void *wh, size_t len)
          read_avail  = retro_spsc_read_avail(&w->ring);
          engine_free = w->engine_buffer_size - padding * w->frame_size;
          ir          = read_avail < engine_free ? read_avail : engine_free;
-         if (!ir)
-            continue;
          frame_count = ir / w->frame_size;
+         if (!frame_count)
+            continue;
          if (FAILED(_IAudioRenderClient_GetBuffer(
                      w->renderer, frame_count, &dest)))
             return 0;
-         retro_spsc_read(&w->ring, dest, ir);
       }
-      if (FAILED(_IAudioRenderClient_ReleaseBuffer(
-                  w->renderer, frame_count, 0)))
+      if (FAILED(wasapi_release_audio(w, dest, frame_count, (size_t)frame_count * w->frame_size)))
          return 0;
    }
 

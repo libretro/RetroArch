@@ -599,7 +599,10 @@ static HRESULT r_releasebuffer(IAudioRenderClient *t, UINT32 n, DWORD flags)
       }
       if (bytes)
       {
-         memcpy(g_cap + g_cap_len, c->buffer, bytes);
+         if (flags & AUDCLNT_BUFFERFLAGS_SILENT)
+            memset(g_cap + g_cap_len, 0, bytes);
+         else
+            memcpy(g_cap + g_cap_len, c->buffer, bytes);
          g_cap_len += bytes;
       }
    }

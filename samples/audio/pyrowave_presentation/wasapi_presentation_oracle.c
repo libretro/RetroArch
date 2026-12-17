@@ -24,6 +24,37 @@ static void presentation_test_require(bool condition, const char *message)
    }
 }
 
+static HRESULT STDMETHODCALLTYPE test_release(IAudioRenderClient *client, UINT32 frames, DWORD flags)
+{
+   (void)client;
+   presentation_test_require(frames == 2 && !flags, "partial render packet flags");
+   return presentation_test_result;
+}
+
+static void test_render_retry(wasapi_t *w)
+{
+   IAudioRenderClientVtbl vtable = {0};
+   IAudioRenderClient renderer;
+   const BYTE data[] = {7, 9};
+   BYTE dest[4];
+   vtable.ReleaseBuffer = test_release;
+   renderer.lpVtbl = &vtable;
+   w->renderer = &renderer;
+   w->frame_size = 2;
+   presentation_test_require(retro_spsc_init(&w->ring, 8), "render ring");
+   retro_spsc_write(&w->ring, data, sizeof(data));
+   presentation_test_result = E_FAIL;
+   presentation_test_require(FAILED(wasapi_release_audio(w, dest, 2, 2)) &&
+         retro_spsc_read_avail(&w->ring) == 2, "rejected audio stays queued");
+   memset(dest, 0xff, sizeof(dest));
+   presentation_test_result = S_OK;
+   presentation_test_require(SUCCEEDED(wasapi_release_audio(w, dest, 2, 2)) &&
+         !retro_spsc_read_avail(&w->ring) && !memcmp(data, dest, 2) &&
+         !dest[2] && !dest[3], "retry consumes audio once and pads the tail");
+   retro_spsc_free(&w->ring);
+   w->renderer = NULL;
+}
+
 void wasapi_presentation_unit(void)
 {
    IAudioClockVtbl vtable;
@@ -31,6 +62,7 @@ void wasapi_presentation_unit(void)
    wasapi_t *w = (wasapi_t*)calloc(1, sizeof(*w));
    audio_presentation_position_t position;
    presentation_test_require(w != NULL, "allocation");
+   test_render_retry(w);
    presentation_test_require(!wasapi_presentation_position(w, &position), "unsupported capability");
    memset(&vtable, 0, sizeof(vtable));
    vtable.GetPosition = presentation_test_get_position;
