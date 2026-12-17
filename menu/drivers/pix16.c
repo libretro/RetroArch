@@ -4324,16 +4324,12 @@ static bool pix16_order_save(void)
 
 /* Where a row's playlist sits in the saved arrangement: -1 when the
  * arrangement does not name it, so it sorts after the named ones */
-static int pix16_order_rank(const file_list_t *list, size_t idx)
+static int pix16_order_name_rank(const char *base, size_t len)
 {
-   const char *base;
    const size_t *index;
-   size_t pos, len, buckets = 2 * pix16_order_n;
-   if (!buckets || !list || idx >= list->size || !list->list[idx].path)
+   size_t pos, buckets = 2 * pix16_order_n;
+   if (!buckets)
       return -1;
-
-   base = path_basename(list->list[idx].path);
-   len = pix16_order_stem_len(base, NAME_MAX_LENGTH - 1);
    index = pix16_order_work + pix16_order_n;
    pos = pix16_name_hash(base, len) % buckets;
    while (index[pos])
@@ -4346,6 +4342,15 @@ static int pix16_order_rank(const file_list_t *list, size_t idx)
          pos = 0;
    }
    return -1;
+}
+
+static int pix16_order_rank(const file_list_t *list, size_t idx)
+{
+   const char *base;
+   if (!pix16_order_n || !list || idx >= list->size || !list->list[idx].path)
+      return -1;
+   base = path_basename(list->list[idx].path);
+   return pix16_order_name_rank(base, pix16_order_stem_len(base, NAME_MAX_LENGTH - 1));
 }
 
 /* Each pass starts in the tie-break order. end[k] counts the rows
@@ -4413,7 +4418,7 @@ static void pix16_order_apply(pix16_t *pix, const file_list_t *list)
 static bool pix16_order_commit(pix16_t *pix)
 {
    file_list_t *ol = pix16_selection_buf();
-   size_t k, j, kept = 0;
+   size_t k, kept = 0;
    size_t visible = pix->order_n;
 
    if (!ol || !visible)
@@ -4425,31 +4430,29 @@ static bool pix16_order_commit(pix16_t *pix)
     * The selection list owns the paths throughout this operation. */
    for (k = 0; k < pix->order_n; k++)
    {
-      char base[NAME_MAX_LENGTH];
+      const char *base;
+      size_t len;
+      int rank;
       size_t idx = pix->order_slots[pix->order_row[k]].index;
       if (idx >= ol->size || ol->list[idx].type != FILE_TYPE_PLAYLIST_COLLECTION
             || !ol->list[idx].path)
          return false;
-      pix16_order_base(ol->list[idx].path, base, sizeof(base));
-      if (!base[0])
+      base = path_basename(ol->list[idx].path);
+      len = pix16_order_stem_len(base, NAME_MAX_LENGTH - 1);
+      if (!len)
          return false;
-      for (j = 0; j < pix16_order_n; j++)
-         if (!pix16_order_work[j] && string_is_equal_noncase(base, pix16_order[j]))
-            pix16_order_work[j] = 1;
+      rank = pix16_order_name_rank(base, len);
+      if (rank >= 0)
+         pix16_order_work[rank] = 1;
    }
 
-   /* Reuse the consumed flags for indices of unseen names. Reserve
-    * only the space needed, before changing the saved arrangement. */
+   /* The index resolves duplicates to their first occurrence. Keep
+    * only that occurrence for absent names, in original file order.
+    * The compacted indices never overwrite a flag still to be read. */
    for (k = 0; k < pix16_order_n; k++)
-   {
-      if (pix16_order_work[k])
-         continue;
-      for (j = 0; j < kept; j++)
-         if (string_is_equal_noncase(pix16_order[k], pix16_order[pix16_order_work[j]]))
-            break;
-      if (j == kept)
+      if (!pix16_order_work[k] && pix16_order_name_rank(
+               pix16_order[k], strlen(pix16_order[k])) == (int)k)
          pix16_order_work[kept++] = k;
-   }
    if (!pix16_order_reserve(visible + kept))
       return false;
    for (k = 0; k < kept; k++)
@@ -13062,9 +13065,6 @@ static int pix16_menu_entry_action(void *userdata, menu_entry_t *entry,
          return generic_menu_entry_action(userdata, entry, i, MENU_ACTION_NOOP);
       }
 
-      pix16_grid_build(pix);
-      cnt = pix->grid_count;
-
       /* Actions for one system */
       if (pix->order_open && pix->mg_open)
       {
@@ -13131,6 +13131,9 @@ static int pix16_menu_entry_action(void *userdata, menu_entry_t *entry,
          pix->flags |= PIX16_FLAG_FORCE_REDRAW;
          return generic_menu_entry_action(userdata, entry, i, MENU_ACTION_NOOP);
       }
+
+      pix16_grid_build(pix);
+      cnt = pix->grid_count;
 
       /* Arcade collection / PC Engine picker */
       if (pix->arcade_open)

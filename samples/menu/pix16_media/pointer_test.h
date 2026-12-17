@@ -254,6 +254,19 @@ static void pix16_pointer_test(struct menu_state *menu_st, const char *fixture)
                      && pix->grid_map[3] == 0 && pix->grid_map[4] == 2);
                CHECK("stable group storage", pix->sub_idx[0] == 77);
                pix->sub_count = 0;
+               /* Save one visible dotted name alongside duplicate
+                * visible and absent entries from the old file. */
+               strlcpy(pix16_order[3], "first", sizeof(pix16_order[3]));
+               pix16_order_n = 4;
+               pix16_order_index();
+               pix->order_n = 1;
+               pix->order_row[0] = 0;
+               pix->order_slots[0].index = 1;
+               CHECK("save with duplicate entries", pix16_order_commit(pix));
+               pix16_order_load();
+               CHECK("save drops duplicates and retains the first absent spelling",
+                     pix16_order_n == 2 && !strcmp(pix16_order[0], "A.B")
+                     && !strcmp(pix16_order[1], "FIRST"));
             }
             filestream_delete(path);
             pix16_order_load();
@@ -306,8 +319,10 @@ static void pix16_pointer_test(struct menu_state *menu_st, const char *fixture)
          CHECK("move down restores the selected system", pix16_test_tap_action(pix, MENU_ACTION_RIGHT)
                && pix->order_sel == 1 && pix->order_row[1] == slot);
          pointer->type = MENU_POINTER_MOUSE;
+         pix->grid_count = 0;
          pix16_menu_entry_action(pix, &pix->entry, 0, MENU_ACTION_UP);
          pix16_menu_entry_action(pix, &pix->entry, 0, MENU_ACTION_DOWN);
+         CHECK("navigation skips the grid behind System Order", !pix->grid_count);
          CHECK("row navigation does not commit order", pix16_order_n == saved);
       }
       pix16_draw_order(pix, true);
