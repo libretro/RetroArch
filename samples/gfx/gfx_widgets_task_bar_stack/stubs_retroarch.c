@@ -302,7 +302,12 @@ void gfx_animation_update_widgets(retro_time_t current_time,
 static settings_t s_settings;
 settings_t *config_get_ptr(void) { return &s_settings; }
 retro_time_t cpu_features_get_time_usec(void) { return 0; }
-void video_thread_status_text(const char *s) { (void)s; }
+char stub_status[NAME_MAX_LENGTH];
+size_t stub_status_len;
+void video_thread_status_text(const char *s, size_t len)
+{
+   stub_status_len = gfx_widgets_copy_status(stub_status, s, len);
+}
 bool video_driver_thread_wrapper_active(void) { return false; }
 bool video_thread_run_queued(custom_command_method_t func, void *data)
 { (void)func; (void)data; return false; }

@@ -7429,7 +7429,7 @@ uint64_t video_thread_swap_count(void)
 }
 
 #ifdef HAVE_GFX_WIDGETS
-void video_thread_status_text(const char *s)
+void video_thread_status_text(const char *s, size_t len)
 {
    video_driver_state_t *video_st = video_state_get_ptr();
    thread_video_t       *thr;
@@ -7438,10 +7438,7 @@ void video_thread_status_text(const char *s)
       return;
    if (!(thr = (thread_video_t*)video_st->data))
       return;
-   thr->status_text_len = strlcpy(thr->status_text, s,
-         sizeof(thr->status_text));
-   if (thr->status_text_len >= sizeof(thr->status_text))
-      thr->status_text_len = sizeof(thr->status_text) - 1;
+   thr->status_text_len = gfx_widgets_copy_status(thr->status_text, s, len);
 }
 #endif
 

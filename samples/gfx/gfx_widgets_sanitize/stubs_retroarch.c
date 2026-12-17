@@ -299,7 +299,8 @@ retro_time_t cpu_features_get_time_usec(void)
    stub_clock_reads++;
    return 0;
 }
-void video_thread_status_text(const char *s) { (void)s; }
+void video_thread_status_text(const char *s, size_t len)
+{ (void)s; (void)len; }
 bool video_driver_thread_wrapper_active(void) { return false; }
 bool video_thread_run_queued(custom_command_method_t func, void *data)
 { (void)func; (void)data; return false; }

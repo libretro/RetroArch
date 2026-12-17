@@ -599,6 +599,33 @@ static void test_plain_message(bool wrap)
    gfx_widgets_deinit(false);
 }
 
+static void test_status_handoff(void)
+{
+   extern char stub_status[NAME_MAX_LENGTH];
+   extern size_t stub_status_len;
+   video_frame_info_t info;
+   char line[NAME_MAX_LENGTH + 2];
+   size_t len;
+
+   memset(&info, 0, sizeof(info));
+   info.fps_show = true;
+   for (len = NAME_MAX_LENGTH - 2; len < sizeof(line); len++)
+   {
+      size_t stored = len < NAME_MAX_LENGTH ? len : NAME_MAX_LENGTH - 1;
+      memset(line, 'x', len);
+      line[len] = 0;
+      gfx_widgets_status_text_to_frame(&info, line, len);
+      CHECK(!line[0], "worker takes the status line");
+      CHECK(stub_status_len == stored && strlen(stub_status) == stored,
+            "worker status count matches bounded copy");
+   }
+   info.notifications_hidden = true;
+   stub_status_len = 0;
+   strcpy(line, "hidden");
+   gfx_widgets_status_text_to_frame(&info, line, 6);
+   CHECK(!line[0] && !stub_status_len, "hidden status stays off the worker");
+}
+
 static void test_status_length(void)
 {
    video_frame_info_t info;
@@ -671,6 +698,7 @@ int main(void)
    task_queue_init(false, NULL);
    test_plain_message(false);
    test_plain_message(true);
+   test_status_handoff();
    test_status_length();
    test_volume_labels();
    test_progress_labels(false);

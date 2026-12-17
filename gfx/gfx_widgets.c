@@ -3084,7 +3084,8 @@ void gfx_widgets_ai_service_overlay_unload(void)
 #endif
 
 #ifdef HAVE_THREADS
-void gfx_widgets_status_text_to_frame(void *data, char *status_text)
+void gfx_widgets_status_text_to_frame(void *data, char *status_text,
+      size_t len)
 {
    video_frame_info_t *video_info = (video_frame_info_t*)data;
 
@@ -3099,7 +3100,7 @@ void gfx_widgets_status_text_to_frame(void *data, char *status_text)
 #endif
        && !video_info->notifications_hidden
        && *status_text)
-      video_thread_status_text(status_text);
+      video_thread_status_text(status_text, len);
    /* Taken: video_driver_frame() writes nothing into widget state */
    *status_text = '\0';
 }

@@ -1331,7 +1331,7 @@ bool video_thread_record_gpu_in_flight(void *data, const void *recorder);
 #ifdef HAVE_GFX_WIDGETS
 /* Main thread: stages the on-screen panels' text to travel with the
  * next frame pushed, for the widgets the worker draws. */
-void video_thread_status_text(const char *s);
+void video_thread_status_text(const char *s, size_t len);
 #endif
 
 #ifdef HAVE_VIDEO_FILTER

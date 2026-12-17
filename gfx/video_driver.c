@@ -13814,7 +13814,7 @@ static void video_driver_frame_present(const void *data, unsigned width,
        * the frame */
       else if (widgets_active
             && retro_atomic_load_relaxed_int(&p_dispwidget->worker))
-         gfx_widgets_status_text_to_frame(&video_info, status_text);
+         gfx_widgets_status_text_to_frame(&video_info, status_text, _len);
 #endif
 #ifdef HAVE_GFX_WIDGETS
       /* Under the wrapper the video thread answers this once it has
@@ -13899,26 +13899,8 @@ static void video_driver_frame_present(const void *data, unsigned width,
          if (!retro_atomic_load_relaxed_int(&p_dispwidget->worker))
 #endif
          {
-            /* Cap to widget buffer.  _len is the source length; if it
-             * would overflow, fall back to a clamping strlcpy and use
-             * its return as the new length. */
-            if (_len < sizeof(p_dispwidget->gfx_widgets_status_text))
-            {
-               memcpy(p_dispwidget->gfx_widgets_status_text,
-                     status_text, _len + 1);
-               p_dispwidget->gfx_widgets_status_text_len = _len;
-            }
-            else
-            {
-               p_dispwidget->gfx_widgets_status_text_len = strlcpy(
-                     p_dispwidget->gfx_widgets_status_text,
-                     status_text,
-                     sizeof(p_dispwidget->gfx_widgets_status_text));
-               if (p_dispwidget->gfx_widgets_status_text_len
-                     >= sizeof(p_dispwidget->gfx_widgets_status_text))
-                  p_dispwidget->gfx_widgets_status_text_len =
-                     sizeof(p_dispwidget->gfx_widgets_status_text) - 1;
-            }
+            p_dispwidget->gfx_widgets_status_text_len = gfx_widgets_copy_status(
+                  p_dispwidget->gfx_widgets_status_text, status_text, _len);
          }
       }
       else
