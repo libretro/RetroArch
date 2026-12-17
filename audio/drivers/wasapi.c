@@ -2761,6 +2761,23 @@ static bool wasapi_push_sh(wasapi_t *w)
    return true;
 }
 
+#ifndef HAVE_THREADS
+/* The exclusive writer also serves the device in a threadless build. */
+static HRESULT wasapi_drain_exclusive(wasapi_t *w, DWORD timeout)
+{
+   BYTE *dest = NULL;
+   UINT32 frames = (UINT32)(w->engine_buffer_size / w->frame_size);
+   HRESULT hr;
+   if (retro_spsc_read_avail(&w->ring) < w->engine_buffer_size ||
+         WaitForSingleObject(w->write_event, timeout) != WAIT_OBJECT_0)
+      return S_FALSE;
+   hr = _IAudioRenderClient_GetBuffer(w->renderer, frames, &dest);
+   if (FAILED(hr))
+      return hr;
+   return wasapi_release_audio(w, dest, frames, w->engine_buffer_size);
+}
+#endif
+
 static ssize_t wasapi_write_raw(wasapi_t *w, const void *data, size_t len);
 
 
@@ -2816,6 +2833,15 @@ static ssize_t wasapi_write_ac3(wasapi_t *w, const void *data, size_t len)
       if ((w->flags & WASAPI_FLG_NONBLOCK) && w->ac3_in_frames + take == 1536)
       {
          size_t room = wasapi_ring_room(w);
+#ifndef HAVE_THREADS
+         if (room < IEC61937_AC3_BURST_BYTES)
+         {
+            HRESULT hr = wasapi_drain_exclusive(w, 0);
+            if (FAILED(hr))
+               return done ? (ssize_t)(done * w->ac3_frame_size) : -1;
+            room = wasapi_ring_room(w);
+         }
+#endif
          if (room < IEC61937_AC3_BURST_BYTES)
             break;
       }
@@ -2922,17 +2948,13 @@ static ssize_t wasapi_write_raw(wasapi_t *w, const void *data, size_t len)
          size_t write_avail = wasapi_ring_room(w);
          if (!write_avail)
          {
-            BYTE *dest         = NULL;
-            UINT32 frame_count = w->engine_buffer_size / w->frame_size;
-            if (flg & WASAPI_FLG_NONBLOCK)
+            HRESULT hr = wasapi_drain_exclusive(w,
+                  (flg & WASAPI_FLG_NONBLOCK) ? 0 : WASAPI_TIMEOUT);
+            if (hr == S_FALSE)
                break;
-            if (WaitForSingleObject(w->write_event, WASAPI_TIMEOUT) != WAIT_OBJECT_0)
-               break;
-            if (FAILED(_IAudioRenderClient_GetBuffer(w->renderer, frame_count, &dest)))
-               return -1;
-            if (FAILED(wasapi_release_audio(w, dest, frame_count, w->engine_buffer_size)))
-               return -1;
-            write_avail = w->engine_buffer_size;
+            if (FAILED(hr))
+               return _len ? (ssize_t)_len : -1;
+            write_avail = wasapi_ring_room(w);
          }
          ir = (len - _len < write_avail) ? len - _len : write_avail;
          retro_spsc_write(&w->ring, (const char*)data + _len, ir);

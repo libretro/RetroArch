@@ -50,8 +50,16 @@ $(GEN): $(WASAPI_SRC)
 	    -e 's|#include "../../configuration.h"|#include "$(CORE_DIR)/configuration.h"|' \
 	    $< > $@
 
+threadless_write_test.o: $(GEN)
+
+threadless_write_test: threadless_write_test.o $(filter-out wasapi_exclusive_pacing_test.o wasapi_sim.o,$(OBJS))
+	$(CC) -o $@ $^ $(LDFLAGS) -lm -lpthread
+
 threadless-check: $(GEN)
 	$(CC) $(CFLAGS) -UHAVE_THREADS -std=gnu99 -Werror=implicit-function-declaration -fsyntax-only $(GEN)
+
+threadless-run: threadless_write_test
+	./threadless_write_test
 
 $(TARGET): $(OBJS)
 	$(CC) -o $@ $(OBJS) $(LDFLAGS) -lm -lpthread
@@ -65,6 +73,6 @@ $(SAMPLE_OBJDIR)/%.o: $$(call sample_src,$$*).c
 
 clean:
 	rm -rf $(SAMPLE_OBJDIR)
-	rm -f $(OBJS) $(TARGET) $(GEN)
+	rm -f $(OBJS) $(TARGET) $(GEN) threadless_write_test.o threadless_write_test
 
 .PHONY: all clean threadless-check
