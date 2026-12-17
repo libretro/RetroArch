@@ -634,6 +634,8 @@ static bool pl_thumb_match_anchor(pl_thumb_match_t *m,
 {
    unsigned i;
    const char *bar;
+   char *ext;
+   size_t path_len;
 
    if (!db_name || !*m->dir_database
          || m->system_art[e->system] == PL_THUMB_ART_MISSING)
@@ -676,10 +678,18 @@ static bool pl_thumb_match_anchor(pl_thumb_match_t *m,
       i = m->last_db_index;
       goto rdb_ready;
    }
-   fill_pathname_join_special(m->path, m->dir_database, db_name,
+   path_len = fill_pathname_join_special(m->path, m->dir_database, db_name,
          sizeof(m->path));
-   path_remove_extension(m->path);
-   strlcat(m->path, ".rdb", sizeof(m->path));
+   /* Replace in place and keep the stored length for the owned copy.
+    * Both the join and strlcpy can report more than fits. */
+   ext = path_get_extension_mutable(m->path);
+   if (ext)
+      path_len = ext - m->path;
+   if (path_len < sizeof(m->path))
+      path_len += strlcpy(m->path + path_len, ".rdb",
+            sizeof(m->path) - path_len);
+   if (path_len >= sizeof(m->path))
+      path_len = sizeof(m->path) - 1;
    for (i = 0; i < m->rdb_count; i++)
       if (string_is_equal(m->rdbs[i], m->path))
          break;
@@ -691,8 +701,9 @@ static bool pl_thumb_match_anchor(pl_thumb_match_t *m,
       if (!rdbs)
          return false;
       m->rdbs = rdbs;
-      if (!(copy = strdup(m->path)))
+      if (!(copy = (char*)malloc(path_len + 1)))
          return false;
+      memcpy(copy, m->path, path_len + 1);
       m->rdbs[m->rdb_count++] = copy;
    }
    m->last_db_name  = db_name;

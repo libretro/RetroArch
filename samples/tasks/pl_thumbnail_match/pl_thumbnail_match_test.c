@@ -3727,19 +3727,22 @@ static void lane_repeated_database(void)
 {
    pl_thumb_match_t *m = (pl_thumb_match_t*)calloc(1, sizeof(*m));
    playlist_lend_t lend = {0};
-   pl_thumb_match_entry_t entries[6] = {0};
+   pl_thumb_match_entry_t entries[9] = {0};
+   static char long_name[PATH_MAX_LENGTH], expected[PATH_MAX_LENGTH];
    char repeated[] = "MAME 2003.lpl";
    const char *names[] = { "MAME 2003.lpl", repeated,
-      "MAME 2010.lpl", repeated, repeated, "MAME|Other" };
+      "MAME 2010.lpl", repeated, repeated, "MAME|Other",
+      "MAME 2003", "Other.v1.lpl", long_name };
    uint8_t art = PL_THUMB_ART_PRESENT;
    size_t i;
    CHECK(m != NULL, "database matcher allocation");
    if (!m)
       return;
    m->lend = &lend;
-   lend.count = 6;
+   lend.count = sizeof(names) / sizeof(names[0]);
    m->system_art = &art;
-   strlcpy(m->dir_database, "db", sizeof(m->dir_database));
+   memset(long_name, 'x', sizeof(long_name) - 1);
+   strlcpy(m->dir_database, "db.v1", sizeof(m->dir_database));
    for (i = 0; i < lend.count; i++)
    {
       entries[i].crc32 = "12345678|crc";
@@ -3747,8 +3750,19 @@ static void lane_repeated_database(void)
       CHECK(pl_thumb_match_anchor(m, &entries[i], names[i]), "anchor");
       if (i == 1 || i == 4)
          CHECK(!*m->path, "repeated database skips path construction");
+      if (i != 5)
+      {
+         fill_pathname_join_special(expected, m->dir_database, names[i],
+               sizeof(expected));
+         path_remove_extension(expected);
+         strlcat(expected, ".rdb", sizeof(expected));
+         CHECK(entries[i].anchor.rdb < m->rdb_count &&
+               string_is_equal(m->rdbs[entries[i].anchor.rdb], expected),
+               "stored database path matches extension replacement");
+      }
    }
-   CHECK(m->rdb_count == 2 && m->want_count == 5
+   CHECK(m->rdb_count == 4 && m->want_count == 8
+         && entries[6].anchor.rdb == 0
          && entries[4].anchor.rdb == 0 && !entries[5].anchor.crc
          && entries[0].anchor.rdb == 0 && entries[1].anchor.rdb == 0
          && entries[2].anchor.rdb == 1 && entries[3].anchor.rdb == 0,
