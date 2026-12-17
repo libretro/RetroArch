@@ -499,6 +499,26 @@ static int rpdf_fill_rects(uint32_t *pixels, unsigned width, unsigned height,
    return 1;
 }
 
+static int rpdf_flate_filter(const rpdf_t *p, const char *filter)
+{
+   unsigned id;
+   const char *element;
+   if (rpdf_reference(&filter, &id) && !(filter = rpdf_object(p, id)))
+      return 0;
+   if (*filter != '[')
+      return rpdf_match_name(filter, "/FlateDecode") != NULL;
+   element = rpdf_dict_space(filter + 1);
+   filter = element;
+   if (rpdf_reference(&filter, &id))
+   {
+      element = rpdf_object(p, id);
+      if (!rpdf_match_name(element, "/FlateDecode")) return 0;
+   }
+   else if (!(filter = rpdf_match_name(element, "/FlateDecode")))
+      return 0;
+   return *rpdf_dict_space(filter) == ']';
+}
+
 static int rpdf_read_stream(const rpdf_t *p, unsigned id,
       const char **data, size_t *size, char **owned)
 {
@@ -519,14 +539,7 @@ static int rpdf_read_stream(const rpdf_t *p, unsigned id,
       size_t wrote = 0;
       int status;
       void *stream;
-      int array = *filter == '[';
-      if (array)
-         filter = rpdf_dict_space(filter + 1);
-      filter = rpdf_match_name(filter, "/FlateDecode");
-      if (!filter)
-         goto fail;
-      if (array && *rpdf_dict_space(filter) != ']')
-         goto fail;
+      if (!rpdf_flate_filter(p, filter)) goto fail;
       decoded = (char*)malloc(4*1024*1024+1);
       if (!decoded || !(stream = rinflate_new(15))) goto fail;
       rinflate_set_in(stream,(const uint8_t*)s,length);
