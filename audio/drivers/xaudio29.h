@@ -424,7 +424,7 @@ typedef struct XAUDIO2_DEBUG_CONFIGURATION
  **************************************************************************/
 
 /* Use default arguments if compiling as C++ */
-#ifdef __cplusplus
+#if defined(__cplusplus) && !defined(CINTERFACE)
 #define X2DEFAULT(x) =x
 #else
 #define X2DEFAULT(x)
@@ -620,7 +620,7 @@ XA2_DECLARE_INTERFACE(IXAudio2VoiceCallback)
  *
  **************************************************************************/
 
-#ifndef __cplusplus
+#if !defined(__cplusplus) || defined(CINTERFACE)
 
 /* IXAudio2 */
 #define IXAudio2_QueryInterface(This,riid,ppvInterface) ((This)->lpVtbl->QueryInterface(This,riid,ppvInterface))
@@ -730,7 +730,7 @@ XA2_DECLARE_INTERFACE(IXAudio2VoiceCallback)
 #define IXAudio2MasteringVoice_DestroyVoice IXAudio2Voice_DestroyVoice
 #define IXAudio2MasteringVoice_GetChannelMask(This,pChannelMask) ((This)->lpVtbl->GetChannelMask(This,pChannelMask))
 
-#elif !defined(CINTERFACE)
+#else
 /* Native C++ calls used by the driver, as in xaudio27.h. */
 #define IXAudio2_Release(This) (This)->Release()
 #define IXAudio2_CreateSourceVoice(This,voice,format,flags,ratio,callback,sends,effects) (This)->CreateSourceVoice(voice,format,flags,ratio,callback,sends,effects)
