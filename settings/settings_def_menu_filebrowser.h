@@ -10,6 +10,12 @@ S_UINT(menu_file_browser_view, MENU_FILE_BROWSER_VIEW,
       setting_action_ok_uint, setting_get_string_representation_uint_menu_file_browser_view,
       "View",
       "Show files as a list or as tiles with previews. The view button and Start update this setting in supported file browsers.")
+S_UINT(menu_file_browser_tile_density, MENU_FILE_BROWSER_TILE_DENSITY,
+      "menu_file_browser_tile_density",
+      MENU_TILE_DENSITY_STANDARD, SD_FLAG_NONE, SDESC_RANGE_MINMAX, 0, 0, MENU_TILE_DENSITY_LAST-1, 1, 0,
+      setting_action_ok_uint, setting_get_string_representation_uint_menu_file_browser_tile_density,
+      "Tile Density",
+      "Choose Compact to see more files or Large for bigger previews and text. Applies only to Tiles view.")
 S_UINT(menu_file_browser_extension_display, MENU_FILE_BROWSER_EXTENSION_DISPLAY,
       "menu_file_browser_extension_display",
       DEFAULT_MENU_FILE_BROWSER_EXTENSION_DISPLAY, SD_FLAG_NONE, SDESC_RANGE_MINMAX, 0, 0, MENU_FILE_BROWSER_EXTENSION_DISPLAY_LAST-1, 1, 0,

@@ -15,7 +15,7 @@ typedef struct menu_tile_page
 {
    menu_tile_t items[MENU_TILES_MAX];
    char title[256];
-   unsigned dims, columns, rows, header, height, count;
+   unsigned dims, columns, rows, header, unit, height, count;
    size_t start, total, selected;
    int hover;
    int mouse_x, mouse_y;
@@ -349,12 +349,13 @@ bool menu_tiles_update(unsigned dims, bool blocked)
    file_list_t *list;
    const char *path;
    unsigned w = VIDEO_SCALE_W(dims), h = VIDEO_SCALE_H(dims);
-   unsigned i, unit, capacity, requests = 0;
+   unsigned i, header, unit, capacity, requests = 0;
    unsigned old_rows = tiles.rows;
    unsigned old_row = 0;
    uintptr_t previous_path = tiles.grid ? tiles_path : tiles_return_path;
    size_t start;
-   bool changed, restore, resized;
+   settings_t *settings;
+   bool changed, restore, resized, grid;
    if (blocked || w < 160 || h < 120 || !menu_tiles_context(&list, &path))
    {
       tiles_switch_start = 0;
@@ -389,10 +390,26 @@ bool menu_tiles_update(unsigned dims, bool blocked)
    restore = tiles_return_path == (uintptr_t)path
          && dims == tiles.dims && tiles.total == list->size;
    tiles_return_path = 0;
-   unit = MAX(32, MIN(w/(h >= w ? 8 : 6), h/13));
-   changed = !tiles.grid || dims != tiles.dims || tiles_path != (uintptr_t)path
+   header = MAX(32, MIN(w/(h >= w ? 8 : 6), h/13));
+   unit = header;
+   settings = config_get_ptr();
+   grid = settings->uints.menu_file_browser_view == MENU_FILE_BROWSER_VIEW_TILES;
+   if (grid)
+   {
+      /* Scale only the cells. Keep header hit targets independent of density. */
+      switch (settings->uints.menu_file_browser_tile_density)
+      {
+         case MENU_TILE_DENSITY_COMPACT:
+            unit = MAX(32, header * 4 / 5);
+            break;
+         case MENU_TILE_DENSITY_LARGE:
+            unit = MIN(header * 4 / 3, w / 4);
+            break;
+      }
+   }
+   changed = !tiles.grid || dims != tiles.dims || unit != tiles.unit || tiles_path != (uintptr_t)path
          || tiles.total != list->size;
-   resized = tiles.grid && dims != tiles.dims && tiles_path == (uintptr_t)path
+   resized = tiles.grid && (dims != tiles.dims || unit != tiles.unit) && tiles_path == (uintptr_t)path
          && tiles.total == list->size && tiles.selected == st->selection_ptr;
    if (resized)
       old_row = (unsigned)((tiles.selected - tiles.start) / tiles.columns);
@@ -420,8 +437,8 @@ bool menu_tiles_update(unsigned dims, bool blocked)
    }
    tiles.available = true;
    tiles.dims = dims;
-   tiles.header = unit;
-   tiles.grid = config_get_ptr()->uints.menu_file_browser_view == MENU_FILE_BROWSER_VIEW_TILES;
+   tiles.header = header;
+   tiles.grid = grid;
    if (!tiles.grid)
    {
       /* Retain the grid's first row across a visit to List. The normal
@@ -438,14 +455,15 @@ bool menu_tiles_update(unsigned dims, bool blocked)
       menu_tiles_publish();
       return false;
    }
+   tiles.unit = unit;
    tiles.columns = MAX(1, MIN(4, w/(unit*5)));
    /* In portrait, put the name below the art so the alternate view
     * still offers two columns without squeezing the metadata. */
    tiles.stacked = tiles.columns == 1 && w >= 7*unit && h >= w;
    if (tiles.stacked)
       tiles.columns = 2;
-   tiles.rows = MAX(1, MIN(8, (h-unit)/((tiles.stacked ? 4 : 2)*unit)));
-   tiles.height = (h-unit)/tiles.rows;
+   tiles.rows = MAX(1, MIN(MENU_TILES_MAX/4, (h-header)/((tiles.stacked ? 4 : 2)*unit)));
+   tiles.height = (h-header)/tiles.rows;
    tiles.total = list->size;
    tiles.selected = MIN(st->selection_ptr, list->size-1);
    capacity = tiles.rows * tiles.columns;
@@ -734,12 +752,12 @@ bool menu_tiles_frame(video_frame_info_t *info, const font_data_t *font,
 {
    static menu_tile_lines_t lines[MENU_TILES_MAX];
    static const font_data_t *last_font;
-   static float last_scale;
+   static float last_scale, last_header_scale;
    static bool measure;
    unsigned i;
    int w = VIDEO_SCALE_W(info->dims), h = VIDEO_SCALE_H(info->dims);
    int u, cw, rh, pad;
-   float scale;
+   float scale, header_scale;
    static char position[64], title[sizeof(tiles_view.title)+3];
    static size_t last_selected, last_total;
    static int last_unit;
@@ -784,8 +802,9 @@ bool menu_tiles_frame(video_frame_info_t *info, const font_data_t *font,
    cw = w / tiles_view.columns;
    rh = tiles_view.height;
    pad = u/4;
-   scale = u * (tiles_view.stacked ? 0.35f : 0.39f) / font->size;
-   if (last_font != font || last_scale != scale)
+   header_scale = u * ((h >= w && w >= 7*u && w < 10*u) ? 0.35f : 0.39f) / font->size;
+   scale = tiles_view.unit * (tiles_view.stacked ? 0.35f : 0.39f) / font->size;
+   if (last_font != font || last_scale != scale || last_header_scale != header_scale)
       measure = true;
    menu_tiles_viewport(info, true);
    menu_tile_rect(info,0,0,w,h,theme->background);
@@ -795,33 +814,35 @@ bool menu_tiles_frame(video_frame_info_t *info, const font_data_t *font,
    if (measure)
    {
       strlcpy(title,tiles_view.title,sizeof(title));
-      menu_tile_clip(font,title,sizeof(title),w-4*u-pad,scale);
+      menu_tile_clip(font,title,sizeof(title),w-4*u-pad,header_scale);
    }
    if (last_selected != tiles_view.selected || last_total != tiles_view.total
-         || last_unit != u || last_font != font || last_scale != scale)
+         || last_unit != u || last_font != font || last_header_scale != header_scale)
    {
       snprintf(position,sizeof(position),"%u/%u",(unsigned)tiles_view.selected+1,
             (unsigned)tiles_view.total);
-      menu_tile_clip(font,position,sizeof(position),2*u-pad,scale*0.8f);
+      menu_tile_clip(font,position,sizeof(position),2*u-pad,header_scale*0.8f);
       last_selected = tiles_view.selected;
       last_total = tiles_view.total;
       last_unit = u;
    }
    gfx_display_draw_text(font,"<",pad,u*7/10,info->dims,
          tiles_view.hover == -3 ? (theme->button_icon << 8) | 255 : theme->header_text,TEXT_ALIGN_LEFT,
-         scale,false,0.0f,false);
+         header_scale,false,0.0f,false);
    if (w > 4*u+pad)
       gfx_display_draw_text(font,title,u,u*7/10,info->dims,theme->header_text,TEXT_ALIGN_LEFT,
-            scale,false,0.0f,false);
+            header_scale,false,0.0f,false);
    gfx_display_draw_text(font,position,w-3*u,u*7/10,info->dims,theme->counter,TEXT_ALIGN_LEFT,
-         scale*0.8f,false,0.0f,false);
+         header_scale*0.8f,false,0.0f,false);
+   pad = tiles_view.unit/4;
    for (i = 0; i < tiles_view.count; i++)
    {
       unsigned slot = menu_tile_slot(&tiles_view, i);
       const menu_tile_t *tile = &tiles_view.items[slot];
       int x = i%tiles_view.columns*cw, y = u+i/tiles_view.columns*rh;
       bool stacked = tiles_view.stacked;
-      int size = stacked ? MIN(rh-2*u-pad,cw-2*pad) : MIN(rh-2*pad, u*3/2);
+      int unit = tiles_view.unit;
+      int size = stacked ? MIN(rh-2*unit-pad,cw-2*pad) : MIN(rh-2*pad, unit*3/2);
       int top = y + (stacked ? pad : (rh-size)/2);
       int tx = x + (stacked ? pad : size+2*pad);
       int tw = cw - (stacked ? 2*pad : size+3*pad);
@@ -929,7 +950,7 @@ bool menu_tiles_frame(video_frame_info_t *info, const font_data_t *font,
       if (tile->movie && !texture)
       {
          /* Mark videos even while a poster is pending or unavailable. */
-         int d = MAX(1, MIN(size/3, u/2)/10);
+         int d = MAX(1, MIN(size/3, unit/2)/10);
          int bx = (stacked ? tx+tw : x+size) - 10*d;
          int by = top + size*5/6 - 9*d;
          int j;
@@ -939,7 +960,7 @@ bool menu_tiles_frame(video_frame_info_t *info, const font_data_t *font,
       }
       {
          int baseline = stacked ? top+size+3*pad
-            : y+rh/2+u/7 - (tile->bytes ? pad : 0);
+            : y+rh/2+unit/7 - (tile->bytes ? pad : 0);
          const char *name = tile->name;
          const menu_tile_lines_t *line = &lines[slot];
          if (measure)
@@ -974,6 +995,7 @@ bool menu_tiles_frame(video_frame_info_t *info, const font_data_t *font,
    measure = false;
    last_font = font;
    last_scale = scale;
+   last_header_scale = header_scale;
    if (tiles_view.total > tiles_view.count)
    {
       size_t last = menu_tiles_last_start(&tiles_view);

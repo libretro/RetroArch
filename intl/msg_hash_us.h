@@ -14434,6 +14434,18 @@ MSG_HASH(
    MENU_ENUM_LABEL_VALUE_MENU_FILE_BROWSER_VIEW_TILES,
    "Tiles"
    )
+MSG_HASH(
+   MENU_ENUM_LABEL_VALUE_MENU_TILE_DENSITY_COMPACT,
+   "Compact"
+   )
+MSG_HASH(
+   MENU_ENUM_LABEL_VALUE_MENU_TILE_DENSITY_STANDARD,
+   "Standard"
+   )
+MSG_HASH(
+   MENU_ENUM_LABEL_VALUE_MENU_TILE_DENSITY_LARGE,
+   "Large"
+   )
 
 /* Settings > User Interface > File Browser > File Extension Display */
 

@@ -220,6 +220,14 @@ enum menu_remember_selection_type
    MENU_REMEMBER_SELECTION_LAST
 };
 
+enum menu_file_browser_tile_density
+{
+   MENU_TILE_DENSITY_COMPACT = 0,
+   MENU_TILE_DENSITY_STANDARD,
+   MENU_TILE_DENSITY_LARGE,
+   MENU_TILE_DENSITY_LAST
+};
+
 enum menu_file_browser_view_type
 {
    MENU_FILE_BROWSER_VIEW_LIST = 0,
