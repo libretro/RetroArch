@@ -11583,6 +11583,7 @@ static int menu_cbs_init_bind_ok_compare_type(menu_file_list_cbs_t *cbs,
          case FILE_TYPE_MUSIC:
             BIND_ACTION_OK(cbs, action_ok_file_load_music);
             break;
+         case FILE_TYPE_PDF:
          case FILE_TYPE_IMAGEVIEWER:
             /* TODO/FIXME - handle scan case */
             BIND_ACTION_OK(cbs, action_ok_file_load_imageviewer);
