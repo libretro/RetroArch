@@ -144,19 +144,18 @@ typedef struct
     * atomic add on that path, read by the frontend's overlay. */
    retro_atomic_size_t underruns;
    /* How late the pump woke, against the period it was waiting for.
-    * Written by the pump alone, read by the frontend at teardown; a
-    * few atomic adds on a path that already takes a lock, and nothing
-    * is logged from the pump itself.
+    * Only the pump updates these counters. Teardown reads them after
+    * joining the pump.
     *
     * It exists to answer a question that cannot be answered by
     * reasoning: whether the multimedia class scheduler gets this
     * thread to its period more reliably than a time-critical priority
     * does. Both arrangements produce the same four numbers, so the
     * two runs can be put beside each other. */
-   retro_atomic_size_t late_wakes;     /* wakes measured */
-   retro_atomic_size_t late_usec_sum;  /* microseconds late, summed */
-   retro_atomic_size_t late_usec_max;
-   retro_atomic_size_t late_over_period; /* wakes a whole period late or worse */
+   size_t              late_wakes;     /* wakes measured */
+   size_t              late_usec_sum;  /* microseconds late, summed */
+   size_t              late_usec_max;
+   size_t              late_over_period; /* wakes a whole period late or worse */
    bool                mmcss;          /* the scheduler class took */
    /* Frames the device has consumed, kept by the pump alone (load
     * and store on the atomic; single writer):
@@ -2598,12 +2597,12 @@ static void wasapi_pump_thread(void *data)
             int64_t late = woke_usec - due_usec;
             if (late < 0)
                late = 0;
-            retro_atomic_fetch_add_size(&w->late_wakes, 1);
-            retro_atomic_fetch_add_size(&w->late_usec_sum, (size_t)late);
-            if ((size_t)late > retro_atomic_load_acquire_size(&w->late_usec_max))
-               retro_atomic_store_release_size(&w->late_usec_max, (size_t)late);
+            w->late_wakes++;
+            w->late_usec_sum += (size_t)late;
+            if ((size_t)late > w->late_usec_max)
+               w->late_usec_max = (size_t)late;
             if (late >= period_us)
-               retro_atomic_fetch_add_size(&w->late_over_period, 1);
+               w->late_over_period++;
          }
          /* Due at the period after the one just served, measured from
           * when it was due rather than when it arrived, so lateness
@@ -3233,7 +3232,9 @@ static void wasapi_free(void *wh)
    wasapi_t *w        = (wasapi_t*)wh;
    HANDLE write_event = w->write_event;
 
+   wasapi_imm_stop_thread(w);
 #ifdef HAVE_THREADS
+   wasapi_pump_stop(w);
    /* How the pump did, said once, here - the device is going away and
     * nothing is disturbed. Never logged from the pump itself: a line
     * inside a three-millisecond period costs a fraction of its
@@ -3247,23 +3248,18 @@ static void wasapi_free(void *wh)
 
    if (w)
    {
-      size_t wakes = retro_atomic_load_acquire_size(&w->late_wakes);
+      size_t wakes = w->late_wakes;
       if (wakes)
          RARCH_DBG("[WASAPI] Pump (%s): %u wake%s, %.2f ms late on average, %.2f ms at worst, %u a period or more late.\n",
                w->mmcss ? "Pro Audio" : "time-critical",
                (unsigned)wakes, wakes == 1 ? "" : "s",
-               (double)retro_atomic_load_acquire_size(&w->late_usec_sum)
+               (double)w->late_usec_sum
                      / (double)wakes / 1000.0,
-               (double)retro_atomic_load_acquire_size(&w->late_usec_max) / 1000.0,
-               (unsigned)retro_atomic_load_acquire_size(&w->late_over_period));
+               (double)w->late_usec_max / 1000.0,
+               (unsigned)w->late_over_period);
    }
 #endif
 
-   if (w)
-      wasapi_imm_stop_thread(w);
-#ifdef HAVE_THREADS
-   wasapi_pump_stop(w);
-#endif
    if (w->client)
       _IAudioClient_Stop(w->client);
 
