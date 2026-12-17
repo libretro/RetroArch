@@ -407,9 +407,6 @@ static int general_push(menu_displaylist_info_t *info,
       if (info->path)
          free(info->path);
       info->path      = strdup(tmp_str);
-      if (info->label)
-         free(info->label);
-      info->label     = strdup(tmp_str);
    }
 
    info->type_default = FILE_TYPE_PLAIN;

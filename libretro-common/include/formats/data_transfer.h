@@ -153,6 +153,9 @@ typedef int64_t (*data_transfer_source_read_t)(void *ud, uint8_t *dst,
       size_t n);
 data_transfer_t *data_transfer_open_source(size_t len,
       data_transfer_source_read_t read_cb, void *ud);
+/* Adopt a complete malloc-allocated buffer. Ownership passes on success. */
+data_transfer_t *data_transfer_from_owned_buffer(uint8_t *data, size_t len);
+
 /* Detach the filled buffer from a source-mode transfer: returns the
  * exact-size malloc'd data (caller frees) and frees the transfer.
  * NULL unless the transfer completed successfully. */

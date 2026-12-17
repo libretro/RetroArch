@@ -523,6 +523,17 @@ data_transfer_t *data_transfer_open_source(size_t len,
    return dt;
 }
 
+data_transfer_t *data_transfer_from_owned_buffer(uint8_t *data, size_t len)
+{
+   data_transfer_t *dt;
+   if (!data || !len || !(dt = (data_transfer_t*)calloc(1, sizeof(*dt))))
+      return NULL;
+   dt->map = data;
+   dt->len = dt->committed = dt->avail = len;
+   dt->done = 1;
+   return dt;
+}
+
 uint8_t *data_transfer_source_detach(data_transfer_t *dt, size_t *len)
 {
    uint8_t *out;

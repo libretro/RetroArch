@@ -16876,11 +16876,6 @@ static void ozone_populate_entries(
       if (   gfx_thumbnail_is_enabled(menu_st->thumbnail_path_data, GFX_THUMBNAIL_RIGHT)
           || gfx_thumbnail_is_enabled(menu_st->thumbnail_path_data, GFX_THUMBNAIL_LEFT))
       {
-         /* Only auto-load thumbnails if we are viewing
-          * a playlist or a database manager list
-          * > Note that we can ignore file browser lists,
-          *   since the first selected item on such a list
-          *   can never have a thumbnail */
          if (    (ozone->flags & OZONE_FLAG_IS_PLAYLIST)
              || ((ozone->flags & OZONE_FLAG_IS_DB_MANAGER_LIST) && (ozone->depth >= 4)))
          {
@@ -16888,7 +16883,22 @@ static void ozone_populate_entries(
             ozone_update_thumbnail_image(ozone);
          }
          else if (ozone->flags & OZONE_FLAG_IS_FILE_LIST)
-            ozone->flags &= ~OZONE_FLAG_WANT_THUMBNAIL_BAR;
+         {
+            file_list_t *list = MENU_LIST_GET_SELECTION(menu_list, 0);
+            size_t selection = menu_st->selection_ptr;
+            /* An archive has no parent row. Its initial selection may
+             * already be an image, before any navigation callback. */
+            if (list && selection < list->size
+                  && (list->list[selection].type == FILE_TYPE_IMAGEVIEWER
+                   || list->list[selection].type == FILE_TYPE_IMAGE))
+            {
+               ozone_set_thumbnail_content(ozone, "imageviewer");
+               ozone->flags |= OZONE_FLAG_WANT_THUMBNAIL_BAR;
+               ozone_update_thumbnail_image(ozone);
+            }
+            else
+               ozone->flags &= ~OZONE_FLAG_WANT_THUMBNAIL_BAR;
+         }
       }
    }
 

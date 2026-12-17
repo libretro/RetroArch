@@ -1188,7 +1188,7 @@ int generic_action_ok_displaylist_push(
 
          info_label         = MENU_ENUM_LABEL_DEFERRED_ARCHIVE_OPEN_DETECT_CORE_STR;
          info.enum_idx      = MENU_ENUM_LABEL_DEFERRED_ARCHIVE_OPEN_DETECT_CORE;
-         info_path          = path;
+         info_path          = content_path ? menu->detect_content_path : path;
          info.type          = type;
          info.directory_ptr = idx;
          dl_type            = DISPLAYLIST_GENERIC;
@@ -1200,13 +1200,17 @@ int generic_action_ok_displaylist_push(
             content_path = menu->scratch_buf;
          }
          if (content_path)
-            fill_pathname_join_special(menu->detect_content_path,
-                  menu_path, content_path,
-                  sizeof(menu->detect_content_path));
+         {
+            if (path_is_absolute(content_path))
+               strlcpy(menu->detect_content_path, content_path, sizeof(menu->detect_content_path));
+            else
+               fill_pathname_join_special(menu->detect_content_path,
+                     menu_path, content_path, sizeof(menu->detect_content_path));
+         }
 
          info_label         = MENU_ENUM_LABEL_DEFERRED_ARCHIVE_OPEN_STR;
          info.enum_idx      = MENU_ENUM_LABEL_DEFERRED_ARCHIVE_OPEN;
-         info_path          = path;
+         info_path          = content_path ? menu->detect_content_path : path;
          info.type          = type;
          info.directory_ptr = idx;
          dl_type            = DISPLAYLIST_GENERIC;
