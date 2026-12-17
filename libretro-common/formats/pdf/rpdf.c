@@ -1112,6 +1112,19 @@ static uint8_t *rpdf_image_row(void *user, unsigned y)
    return (uint8_t*)(image->pixels + y*image->w);
 }
 
+/* A single filter can be a name or a one-element filter array. */
+static int rpdf_is_dct_stream(const rpdf_t *p, const char *obj)
+{
+   const char *filter = rpdf_resolve(p, rpdf_field(obj, "/Filter"));
+   const char *end;
+   if (!filter || *filter != '[')
+      return rpdf_match_name(filter, "/DCTDecode") != NULL;
+   filter = rpdf_dict_space(filter + 1);
+   end = rpdf_skip_value(filter, 0);
+   return end && *rpdf_dict_space(end) == ']' &&
+         rpdf_match_name(rpdf_resolve(p, filter), "/DCTDecode") != NULL;
+}
+
 static int rpdf_draw_image(const rpdf_t *p, const char *resource,
       double left, double bottom, double sx, double sy,
       uint32_t *pixels, unsigned w, unsigned h)
@@ -1126,7 +1139,7 @@ static int rpdf_draw_image(const rpdf_t *p, const char *resource,
    if (!resource || !rpdf_reference(&resource,&id)) return 0;
    obj = rpdf_object(p,id);
    if (!rpdf_match_name(rpdf_field(obj,"/Subtype"),"/Image") ||
-       !rpdf_match_name(rpdf_field(obj,"/Filter"),"/DCTDecode") ||
+       !rpdf_is_dct_stream(p,obj) ||
        !rpdf_uint_field(obj,"/Width",&image.w) ||
        !rpdf_uint_field(obj,"/Height",&image.h) ||
        !rpdf_raw_stream(p,id,&data,&len)) return 0;
