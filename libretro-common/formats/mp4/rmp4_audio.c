@@ -32,13 +32,8 @@
  * raac packet by packet, and the track's edit-list media_time - the
  * encoder delay - is dropped from the start of the stream.
  *
- * Vorbis ('mp4a' with the Xiph object type) uses the preview helper's
- * Ogg adapter: packets are wrapped into a well-formed in-memory Ogg
- * stream (one packet per page, correct CRCs, granule positions derived
- * from the container timestamps) and handed to rvorbis.  Granules only
- * influence edge trimming in the puller, so container-derived values
- * are exact enough for preview purposes; the final page's granule is
- * given a small surplus so the decoder never under-delivers the tail. */
+ * Vorbis uses the Xiph-laced identification and setup headers from
+ * the track and borrows each demuxed packet for one decode call. */
 
 /*
  * What it implements: preview decoding of the first supported MP4 audio
@@ -48,10 +43,10 @@
  * editing; codec availability follows build flags.
  */
 
+#include <limits.h>
 #include <stdlib.h>
 #include <string.h>
 
-#include <encodings/crc32.h>
 #include <formats/rmp4.h>
 #include <formats/rmp4_audio.h>
 
@@ -243,79 +238,10 @@ static int rmp4_audio_decode_aac(rmp4_t *m, const rmp4_track *t,
 #endif /* HAVE_RAAC */
 
 /* ==================================================================== */
-/* Vorbis: in-memory Ogg synthesis feeding rvorbis                      */
+/* Vorbis                                                               */
 /* ==================================================================== */
 
 #ifdef HAVE_RVORBIS
-typedef struct
-{
-   uint8_t *data;
-   size_t   size;
-   size_t   cap;
-   uint32_t serial;
-   uint32_t seq;
-} rmp4_ogg;
-
-static int rmp4_ogg_reserve(rmp4_ogg *g, size_t add)
-{
-   if (g->size + add <= g->cap)
-      return 1;
-   {
-      size_t ncap = g->cap ? g->cap : 65536;
-      uint8_t *nd;
-      while (ncap < g->size + add)
-         ncap += ncap / 2;
-      if (!(nd = (uint8_t*)realloc(g->data, ncap)))
-         return 0;
-      g->data = nd;
-      g->cap  = ncap;
-   }
-   return 1;
-}
-
-/* Append one packet as one Ogg page. Packets of 255*255 bytes and up
- * would need continued pages; Vorbis packets never approach that, so
- * they are rejected instead. */
-static int rmp4_ogg_page(rmp4_ogg *g, const uint8_t *pkt, size_t len,
-      uint64_t granule, int bos, int eos)
-{
-   size_t   nseg = len / 255 + 1;
-   size_t   head = 27 + nseg;
-   size_t   page_off = g->size;
-   uint8_t *p;
-   size_t   k;
-   uint32_t crc = 0;
-
-   if (nseg > 255)
-      return 0;
-   if (!rmp4_ogg_reserve(g, head + len))
-      return 0;
-
-   p = g->data + page_off;
-   memcpy(p, "OggS", 4);
-   p[4] = 0;                                   /* stream structure v0   */
-   p[5] = (uint8_t)((bos ? 2 : 0) | (eos ? 4 : 0));
-   for (k = 0; k < 8; k++)
-      p[6 + k]  = (uint8_t)(granule >> (8 * k));
-   for (k = 0; k < 4; k++)
-      p[14 + k] = (uint8_t)(g->serial >> (8 * k));
-   for (k = 0; k < 4; k++)
-      p[18 + k] = (uint8_t)(g->seq >> (8 * k));
-   p[22] = p[23] = p[24] = p[25] = 0;          /* CRC placeholder       */
-   p[26] = (uint8_t)nseg;
-   for (k = 0; k + 1 < nseg; k++)
-      p[27 + k] = 255;
-   p[27 + nseg - 1] = (uint8_t)(len % 255);
-   memcpy(p + head, pkt, len);
-   g->size += head + len;
-   g->seq++;
-
-   crc = encoding_crc32_ogg(crc, p, head + len);
-   for (k = 0; k < 4; k++)
-      p[22 + k] = (uint8_t)(crc >> (8 * k));
-   return 1;
-}
-
 /* Split a Xiph-laced DecoderSpecificInfo into its three Vorbis headers
  * (the same layout WebM's CodecPrivate uses). */
 static int rmp4_xiph_split(const uint8_t *cp, size_t cps,
@@ -356,98 +282,61 @@ static int rmp4_audio_decode_vorbis(rmp4_t *m, const rmp4_track *t,
 {
    const uint8_t *hdr[3];
    size_t         hdr_len[3];
-   rmp4_ogg       g;
    rmp4_packet    pkt;
-   rmp4_packet    pend;
-   int            have_pend = 0;
-   int            ok        = 0;
-   unsigned       srate     = t->sample_rate ? t->sample_rate : 48000;
-   uint64_t       dur_ns    = (uint64_t)rmp4_duration_ns(m);
-   rvorbis       *v         = NULL;
+   rvorbis_info   info;
+   rvorbis       *v;
+   int            error = 0;
 
    if (!rmp4_xiph_split(t->codec_private, t->codec_private_size,
-         hdr, hdr_len))
+         hdr, hdr_len) || hdr_len[0] > INT_MAX || hdr_len[2] > INT_MAX)
       return 0;
-
-   memset(&g, 0, sizeof(g));
-   g.serial = 0x52415741;   /* arbitrary but fixed */
-
-   if (!rmp4_ogg_page(&g, hdr[0], hdr_len[0], 0, 1, 0)) goto out;
-   if (!rmp4_ogg_page(&g, hdr[1], hdr_len[1], 0, 0, 0)) goto out;
-   if (!rmp4_ogg_page(&g, hdr[2], hdr_len[2], 0, 0, 0)) goto out;
-
-   /* One packet per page. A page's granule is the stream position at
-    * its end, i.e. the next packet's start; derive both from container
-    * timestamps, and give the final page a small surplus so the
-    * decoder's end trim never under-delivers. */
-   while (rmp4_read_packet(m, &pkt) == 1)
+   v = rvorbis_open_packets(hdr[0], (int)hdr_len[0],
+         hdr[2], (int)hdr_len[2], &error, NULL);
+   if (!v)
+      return 0;
+   info = rvorbis_get_info(v);
+   if (info.channels < 1 || info.channels > 2 || !info.sample_rate)
    {
+      rvorbis_close(v);
+      return 0;
+   }
+   a->channels = (unsigned)info.channels;
+   *rate       = info.sample_rate;
+
+   /* The decoder owns the overlap between packets. Drain each packet
+    * into its final destination before advancing the demuxer. */
+   while ((!a->max_frames || a->frames < a->max_frames)
+         && rmp4_read_packet(m, &pkt) == 1)
+   {
+      size_t take;
+      int got;
       if (pkt.track != track_idx)
          continue;
-      if (have_pend)
-      {
-         uint64_t gran = ((uint64_t)pkt.timestamp * srate + 500000000)
-               / 1000000000;
-         if (!rmp4_ogg_page(&g, pend.data, pend.size, gran, 0, 0))
-            goto out;
-      }
-      pend      = pkt;
-      have_pend = 1;
-   }
-   if (have_pend)
-   {
-      uint64_t gran = (dur_ns * srate + 500000000) / 1000000000 + 8192;
-      if (!rmp4_ogg_page(&g, pend.data, pend.size, gran, 0, 1))
-         goto out;
-   }
-   else
-      goto out;
-
-   /* Decode the synthesized stream. */
-   {
-      int err = 0;
-      v = rvorbis_open_memory(g.data, (int)g.size, &err, NULL);
-      if (!v)
-         goto out;
-   }
-   {
-      rvorbis_info info = rvorbis_get_info(v);
-      if (info.channels < 1 || info.channels > 2)
-         goto out;
-      a->channels = (unsigned)info.channels;
-      *rate       = info.sample_rate;
-   }
-   for (;;)
-   {
-      int got;
-      size_t chunk = 8192;
-      if (a->max_frames)
-      {
-         if (a->frames >= a->max_frames)
-            break;
-         if (a->max_frames - a->frames < chunk)
-            chunk = a->max_frames - a->frames;
-      }
-      if (!rmp4_pcm_reserve(a, chunk))
+      got = rvorbis_packet_decode(v, pkt.data, pkt.size,
+            a->elem == sizeof(int16_t));
+      if (got < 0)
+         break;
+      if (!got)
+         continue;
+      take = (size_t)got;
+      if (a->max_frames && take > a->max_frames - a->frames)
+         take = a->max_frames - a->frames;
+      if (!rmp4_pcm_reserve(a, take))
          break;
       if (a->elem == sizeof(float))
-         got = rvorbis_get_samples_float_interleaved(v, (int)a->channels,
+         got = rvorbis_packet_read_float(v, (int)a->channels,
                (float*)RMP4_ACC_AT(a, a->frames),
-               (int)(chunk * a->channels));
+               (int)(take * a->channels));
       else
-         got = rvorbis_get_samples_s16_interleaved(v, (int)a->channels,
+         got = rvorbis_packet_read_s16(v, (int)a->channels,
                (int16_t*)RMP4_ACC_AT(a, a->frames),
-               (int)(chunk * a->channels));
+               (int)(take * a->channels));
       if (got <= 0)
          break;
       a->frames += (size_t)got;
    }
-   ok = a->frames > 0;
-out:
-   if (v)
-      rvorbis_close(v);
-   free(g.data);
-   return ok;
+   rvorbis_close(v);
+   return a->frames > 0;
 }
 #endif /* HAVE_RVORBIS */
 
