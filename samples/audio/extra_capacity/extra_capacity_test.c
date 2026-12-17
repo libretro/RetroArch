@@ -812,17 +812,19 @@ static void check_record_chunks(void)
 {
    static const unsigned layouts[] = { AUDIO_SPEAKER_FRONT_CENTER,
       AUDIO_LAYOUT_STEREO, AUDIO_LAYOUT_QUAD, AUDIO_LAYOUT_5POINT1,
-      AUDIO_LAYOUT_5POINT1_SURROUND, AUDIO_LAYOUT_7POINT1 };
+      AUDIO_LAYOUT_5POINT1_SURROUND, AUDIO_LAYOUT_7POINT1,
+      (1u << AUDIO_PIPE_CANON_CHANNELS) - 1 };
    static const size_t sizes[] = {1, 31, 1024, 5000};
-   static float input_f[5000 * 8];
-   static int16_t input_i[5000 * 8], narrow[5000 * 8], expected[5000 * 8];
+   static float input_f[5000 * AUDIO_PIPE_CANON_CHANNELS];
+   static int16_t input_i[5000 * AUDIO_PIPE_CANON_CHANNELS],
+      narrow[5000 * AUDIO_PIPE_CANON_CHANNELS], expected[5000 * AUDIO_PIPE_CANON_CHANNELS];
    static audio_driver_state_t st;
    static record_driver_t driver;
    unsigned from, to, lane, size, before;
    size_t i;
    driver.push_audio = record_capture;
    record_state.driver = &driver; record_state.data = &record_state;
-   for (i = 0; i < 5000 * 8; i++)
+   for (i = 0; i < sizeof(input_i) / sizeof(input_i[0]); i++)
    {
       input_i[i] = (int16_t)((int)(i * 7919 % 65536) - 32768);
       input_f[i] = input_i[i] / 16384.0f;

@@ -291,7 +291,7 @@ static void *owned[7];
 
 /* The staging sizes init uses, from audio_driver.c */
 #define HARNESS_FOLD_FRAMES   (AUDIO_CHUNK_SIZE_NONBLOCKING >> 1)
-#define HARNESS_REMAP_INT16S  ((AUDIO_CHUNK_SIZE_NONBLOCKING >> 1) * 16)
+#define HARNESS_REMAP_INT16S  AUDIO_RECORD_REMAP_INT16S
 
 /* The two staging regions every stand-up gets, as init carves them:
  * the fold's fronts, and the recorder's remap at the widest layout

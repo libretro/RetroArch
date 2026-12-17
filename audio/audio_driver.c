@@ -1265,13 +1265,12 @@ static void audio_driver_mixer_reap(void);
  * and int16 paths; sized for float, the larger. */
 #define AUDIO_MULTI_FOLD_FRAMES        (AUDIO_CHUNK_SIZE_NONBLOCKING >> 1)
 
-/* One batch slice of recorder output, measured in int16 samples. */
-#define AUDIO_RECORD_REMAP_CHANNELS    16
-#define AUDIO_RECORD_REMAP_INT16S      ((AUDIO_CHUNK_SIZE_NONBLOCKING >> 1) \
-                                        * AUDIO_RECORD_REMAP_CHANNELS)
 /* The canonical wide frame on a multi-channel core's ring: a slot per
  * speaker position bit, FL and FR first. */
 #define AUDIO_PIPE_CANON_CHANNELS      11
+/* One recorder slice with every supported speaker position populated. */
+#define AUDIO_RECORD_REMAP_INT16S      ((AUDIO_CHUNK_SIZE_NONBLOCKING >> 1) \
+                                        * AUDIO_PIPE_CANON_CHANNELS)
 
 /* pipe_ring capacity in video frames of core audio. The ring is only
  * the hand-off between the frame-end publish and the device-paced
@@ -10440,9 +10439,7 @@ static void audio_driver_record_push(audio_driver_state_t *audio_st,
    capacity = frames > (AUDIO_CHUNK_SIZE_NONBLOCKING >> 1)
       ? (AUDIO_CHUNK_SIZE_NONBLOCKING >> 1) : frames;
    need = capacity * (channels > rchannels ? channels : rchannels);
-   /* The region is carved out of arena_int16 at init for
-    * AUDIO_RECORD_REMAP_CHANNELS per frame; wider than that is not a
-    * layout either side can declare, so this is a check, not a grow. */
+   /* Init reserves one full-width slice in arena_int16. */
    if (!audio_st->record_remap || need > audio_st->record_remap_frames)
       return;
    while (frames)
