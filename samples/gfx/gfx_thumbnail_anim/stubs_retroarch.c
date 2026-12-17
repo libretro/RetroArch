@@ -230,9 +230,10 @@ void *playlist_get_cached(void) { return NULL; }
 const char *playlist_get_conf_path(void *p) { (void)p; return NULL; }
 const char *playlist_get_db_name(void *p, size_t i)
 { (void)p; (void)i; return NULL; }
+void *gt_playlist_entry;
 void playlist_get_index(void *p, size_t i, void **e)
-{ (void)p; (void)i; *e = NULL; }
-size_t playlist_get_size(void *p) { (void)p; return 0; }
+{ *e = i == 0 && p == gt_playlist_entry ? p : NULL; }
+size_t playlist_get_size(void *p) { return p && p == gt_playlist_entry ? 1 : 0; }
 unsigned playlist_get_thumbnail_mode(void *p, unsigned t)
 { (void)p; (void)t; return 0; }
 bool task_image_detach_video_stream(void *t, void **s, int *ty,

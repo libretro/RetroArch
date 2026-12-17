@@ -109,6 +109,29 @@ int gt_thumbnail_lookup_test(void)
    if (!pd)
       return 1;
    {
+      extern void *gt_playlist_entry;
+      struct playlist_entry entry = {0};
+      playlist_t *pl = (playlist_t*)&entry;
+      entry.path     = "/roms/A&B (USA).nes";
+      entry.db_name  = LK_SYS;
+      gt_playlist_entry = &entry;
+      if (!gfx_thumbnail_set_content_playlist(pd, pl, 0)
+            || strcmp(pd->content_label, "A&B (USA)")
+            || strcmp(pd->content_img, "A_B (USA).png")
+            || strcmp(pd->content_img_short, "A_B.png")
+            || *pd->content_img_full)
+         bad = 1;
+      entry.label = "Other";
+      if (!gfx_thumbnail_set_content_playlist(pd, pl, 0)
+            || strcmp(pd->content_img_full, "A_B (USA).png"))
+         bad = 1;
+      entry.label = "";
+      if (!gfx_thumbnail_set_content_playlist(pd, pl, 0)
+            || *pd->content_img_full)
+         bad = 1;
+      gt_playlist_entry = NULL;
+   }
+   {
       char name[16];
       gfx_thumbnail_fill_content_img(name, sizeof(name), "A&B? (USA)", true);
       if (strcmp(name, "A_B_.png"))

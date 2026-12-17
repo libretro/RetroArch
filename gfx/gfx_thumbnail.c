@@ -3545,6 +3545,8 @@ bool gfx_thumbnail_set_content_playlist(
    const char *db_name                = NULL;
    const struct playlist_entry *entry = NULL;
 
+   size_t path_len;
+
    if (!path_data)
       return false;
 
@@ -3593,7 +3595,7 @@ bool gfx_thumbnail_set_content_playlist(
 
    /* Cache content path
     * (This is required for imageviewer, history and favourites content) */
-   strlcpy(path_data->content_path,
+   path_len = strlcpy(path_data->content_path,
             content_path, sizeof(path_data->content_path));
 
    /* Cache core name
@@ -3611,25 +3613,29 @@ bool gfx_thumbnail_set_content_playlist(
             path_basename(content_path),
             "", sizeof(path_data->content_label));
 
-   /* Determine content image name */
+   gfx_thumbnail_fill_content_img(path_data->content_img,
+         sizeof(path_data->content_img), path_data->content_label, false);
+
+   /* Without a label we already used the filename. A truncated
+    * cached path may have a different basename from the original. */
+   if ((content_label && *content_label)
+         || path_len >= sizeof(path_data->content_path)
+         || sizeof(path_data->content_label) > sizeof(path_data->content_img_full))
    {
       size_t stem_len = fill_pathname(path_data->content_img_full,
             path_basename(path_data->content_path), "",
             MIN(NAME_MAX_LENGTH, sizeof(path_data->content_img_full)));
       gfx_thumbnail_finish_content_img(path_data->content_img_full,
             sizeof(path_data->content_img_full), stem_len);
-      gfx_thumbnail_fill_content_img(path_data->content_img,
-         sizeof(path_data->content_img), path_data->content_label, false);
 
-      /* Explicit zero if full name is same as standard name 
-         - saves some queries later. */
+      /* Distinct labels may still match after sanitising. */
       if (string_is_equal(path_data->content_img,
           path_data->content_img_full))
          path_data->content_img_full[0] = '\0';
-
-      gfx_thumbnail_fill_content_img(path_data->content_img_short,
-         sizeof(path_data->content_img_short), path_data->content_label, true);
    }
+
+   gfx_thumbnail_fill_content_img(path_data->content_img_short,
+         sizeof(path_data->content_img_short), path_data->content_label, true);
 
    /* Store playlist index */
    path_data->playlist_index = idx;
