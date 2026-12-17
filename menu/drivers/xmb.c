@@ -33,6 +33,7 @@
 #include <encodings/utf.h>
 #include <features/features_cpu.h>
 #include <array/rhmap.h>
+#include <math.h>
 #include <retro_math.h>
 
 #ifdef HAVE_CONFIG_H
@@ -10698,8 +10699,27 @@ static void xmb_menu_animation_update_time(
          *(ticker_pixel_increment) *= xmb->last_scale_factor;
 }
 
+static float xmb_widget_base(unsigned dims)
+{
+   static unsigned last_dims;
+   static float scale;
+
+   if (dims != last_dims)
+   {
+      unsigned width  = VIDEO_SCALE_W(dims);
+      unsigned height = VIDEO_SCALE_H(dims);
+      scale = (float)(sqrt((double)(width * width + height * height))
+            / DIAGONAL_PIXELS_1080P);
+      last_dims = dims;
+   }
+   return scale;
+}
+
 static void *xmb_init(void **userdata, bool video_is_threaded)
 {
+   static const gfx_display_scale_policy_t policy = {
+      NULL, xmb_widget_base, false
+   };
    unsigned out_dims;
    int i;
    xmb_handle_t *xmb          = NULL;
@@ -10718,6 +10738,8 @@ static void *xmb_init(void **userdata, bool video_is_threaded)
       free(menu);
       return NULL;
    }
+
+   p_disp->scale_policy = &policy;
 
    /* Initialise last_{width,height} from the snapshot taken
     * above; xmb_frame will refresh these every render. */

@@ -8507,6 +8507,9 @@ static void rgui_menu_animation_update_time(
 
 static void *rgui_init(void **userdata, bool video_is_threaded)
 {
+   static const gfx_display_scale_policy_t policy = {
+      NULL, NULL, true
+   };
    unsigned new_font_height;
    struct video_viewport vp;
    size_t start                  = 0;
@@ -8529,6 +8532,8 @@ static void *rgui_init(void **userdata, bool video_is_threaded)
 
    if (!(rgui = (rgui_t*)calloc(1, sizeof(rgui_t))))
       goto error;
+
+   p_disp->scale_policy = &policy;
 
    gfx_thumbnail_init_blank(&rgui->media_gpu);
    retro_atomic_int_init(&rgui->media_gpu_states[0], 0);

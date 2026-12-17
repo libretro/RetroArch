@@ -4378,31 +4378,6 @@ void menu_display_common_image_upload(void *data, void *user_data, unsigned type
    free(user_data);
 }
 
-static enum menu_driver_id_type menu_driver_set_id(
-      const char *driver_name)
-{
-   if (driver_name && *driver_name)
-   {
-#ifdef HAVE_RGUI
-      if (!strcmp(driver_name, "rgui"))
-         return MENU_DRIVER_ID_RGUI;
-#endif
-#ifdef HAVE_OZONE
-      if (!strcmp(driver_name, "ozone"))
-         return MENU_DRIVER_ID_OZONE;
-#endif
-#ifdef HAVE_MATERIALUI
-      if (!strcmp(driver_name, "glui"))
-         return MENU_DRIVER_ID_GLUI;
-#endif
-#ifdef HAVE_XMB
-      if (!strcmp(driver_name, "xmb"))
-         return MENU_DRIVER_ID_XMB;
-#endif
-   }
-   return MENU_DRIVER_ID_UNKNOWN;
-}
-
 static bool menu_entries_search_push(const char *search_term,
       size_t selection)
 {
@@ -5375,15 +5350,7 @@ static bool menu_driver_init_internal(
 {
    if (menu_st->driver_ctx)
    {
-      const char *ident = menu_st->driver_ctx->ident;
-      /* ID must be set first, since it is required for
-       * the proper determination of pixel/DPI scaling
-       * parameters (and some menu drivers fetch the
-       * current pixel/dpi scale during 'menu_driver_ctx->init()') */
-      if (ident)
-         p_disp->menu_driver_id             = menu_driver_set_id(ident);
-      else
-         p_disp->menu_driver_id             = MENU_DRIVER_ID_UNKNOWN;
+      p_disp->scale_policy = NULL;
 
       if (menu_st->driver_ctx->init)
       {
@@ -5471,9 +5438,7 @@ bool menu_driver_init(bool video_is_threaded)
       }
    }
 
-   /* If driver initialisation failed, must reset
-    * driver id to 'unknown' */
-   p_disp->menu_driver_id = MENU_DRIVER_ID_UNKNOWN;
+   p_disp->scale_policy = NULL;
 
    return false;
 }
@@ -8303,7 +8268,7 @@ bool menu_driver_ctl(enum rarch_menu_ctl_state state, void *data)
             if (menu_st->userdata)
                free(menu_st->userdata);
             menu_st->userdata = NULL;
-            p_disp->menu_driver_id = MENU_DRIVER_ID_UNKNOWN;
+            p_disp->scale_policy = NULL;
 
 #ifndef HAVE_DYNAMIC
             if (frontend_driver_has_fork())

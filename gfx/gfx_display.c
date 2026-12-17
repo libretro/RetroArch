@@ -44,10 +44,6 @@
  * DPI-aware scaling factors */
 #define REFERENCE_DPI 96.0f
 
-/* 'OZONE_SIDEBAR_WIDTH' must be kept in sync
- * with Ozone driver metrics */
-#define OZONE_SIDEBAR_WIDTH 408
-
 /* ptr alignment */
 static gfx_display_t dispgfx_st = {0};
 
@@ -165,14 +161,9 @@ static float gfx_display_get_dpi_scale_internal(unsigned dims)
    float pixel_scale;
    unsigned width              = VIDEO_SCALE_W(dims);
    unsigned height             = VIDEO_SCALE_H(dims);
-   static unsigned last_dims   = 0;
-   static float scale          = 0.0f;
-   static bool scale_cached    = false;
+   float scale;
    float desktop_scale;
    gfx_ctx_metrics_t metrics;
-
-   if (scale_cached && dims == last_dims)
-      return scale;
 
    /* Determine the diagonal 'size' of the display
     * (or window) in terms of pixels */
@@ -286,9 +277,6 @@ static float gfx_display_get_dpi_scale_internal(unsigned dims)
    else
       scale             = pixel_scale;
 
-   scale_cached         = true;
-   last_dims            = dims;
-
    return scale;
 }
 
@@ -300,91 +288,78 @@ float gfx_display_get_dpi_scale(
       bool is_widget
 )
 {
-   static unsigned last_dims                           = 0;
-   static float scale                                  = 0.0f;
-   static bool scale_cached                            = false;
-   bool scale_updated                                  = false;
-   static float last_menu_scale_factor                 = 0.0f;
-   static enum menu_driver_id_type last_menu_driver_id = MENU_DRIVER_ID_UNKNOWN;
-   static float adjusted_scale                         = 1.0f;
-   settings_t *settings                                = (settings_t*)settings_data;
-#ifdef HAVE_GFX_WIDGETS
-   bool gfx_widget_scale_auto                          = settings->bools.menu_widget_scale_auto;
-#if (defined(RARCH_CONSOLE) || defined(RARCH_MOBILE))
-   float menu_widget_scale_factor                      = settings->floats.menu_widget_scale_factor;
-#else /* !RARCH_CONSOLE && !RARCH_MOBILE */
-   float menu_widget_scale_factor_fullscreen           = settings->floats.menu_widget_scale_factor;
-   float menu_widget_scale_factor_windowed             = settings->floats.menu_widget_scale_factor_windowed;
-   float menu_widget_scale_factor                      = fullscreen ?
-         menu_widget_scale_factor_fullscreen : menu_widget_scale_factor_windowed;
-#endif /* RARCH_CONSOLE || RARCH_MOBILE */
-   float menu_scale_factor                             = is_widget
-      ? menu_widget_scale_factor
-      : settings->floats.menu_scale_factor;
-#else /* !HAVE_GFX_WIDGETS */
-   float menu_scale_factor                             = settings->floats.menu_scale_factor;
-#endif /* HAVE_GFX_WIDGETS */
-
-#if defined(_WIN32) && !defined(_XBOX) && !defined(__WINRT__)
-   if (scale_cached && !fullscreen && win32_message_modal_active())
-      dims = last_dims;
-#endif
+   /* Menu and manual widget factors can alternate every frame. */
+   static struct scale_cache
+   {
+      const gfx_display_scale_policy_t *policy;
+      unsigned dims;
+      float factor;
+      float adjusted;
+   } cache[2] = {
+      { NULL, 0, 0.0f, 1.0f },
+      { NULL, 0, 0.0f, 1.0f }
+   };
+   static unsigned last_dims;
+   static bool valid;
+   static float dpi_scale;
+   const gfx_display_scale_policy_t *policy = p_disp->scale_policy;
+   const settings_t *settings = (const settings_t*)settings_data;
+   struct scale_cache *entry = &cache[is_widget ? 1 : 0];
+   float factor = settings->floats.menu_scale_factor;
+   float scale;
 
 #ifdef HAVE_GFX_WIDGETS
    if (is_widget)
    {
-      if (gfx_widget_scale_auto)
+      if (!settings->bools.menu_widget_scale_auto)
       {
-#ifdef HAVE_RGUI
-         /* When using RGUI, _menu_scale_factor
-          * is ignored
-          * > If we are not using a widget scale factor override,
-          *   just set menu_scale_factor to 1.0 */
-         if (p_disp->menu_driver_id == MENU_DRIVER_ID_RGUI)
-            menu_scale_factor        = 1.0f;
+#if !defined(RARCH_CONSOLE) && !defined(RARCH_MOBILE)
+         if (!fullscreen)
+            factor = settings->floats.menu_widget_scale_factor_windowed;
          else
-#endif /* HAVE_RGUI */
-            menu_scale_factor        = settings->floats.menu_scale_factor;
-      }
-   }
-#endif /* HAVE_GFX_WIDGETS */
-
-   /* Scale is based on display metrics - these are a fixed
-    * hardware property. To minimise performance overheads
-    * we therefore only call video_context_driver_get_metrics()
-    * on first run, or when the current video resolution changes */
-   if (!scale_cached || dims != last_dims)
-   {
-      scale         = gfx_display_get_dpi_scale_internal(dims);
-      scale_cached  = true;
-      scale_updated = true;
-      last_dims     = dims;
-   }
-
-   /* Adjusted scale calculation may also be slow, so
-    * only update if something changes */
-   if (    scale_updated
-       || (menu_scale_factor      != last_menu_scale_factor)
-       || (p_disp->menu_driver_id != last_menu_driver_id))
-   {
-      adjusted_scale            = scale * menu_scale_factor;
-#ifdef HAVE_OZONE
-      if (p_disp->menu_driver_id == MENU_DRIVER_ID_OZONE)
-      {
-         /* Ozone's sidebar may take a third of the screen and no
-          * more, so the scale is capped at whatever puts it there. */
-         float sidebar_max      = (float)VIDEO_SCALE_W(dims) / 3.0f;
-         if (((float)OZONE_SIDEBAR_WIDTH * adjusted_scale)
-               > sidebar_max)
-            adjusted_scale      = (sidebar_max / (float)OZONE_SIDEBAR_WIDTH);
-      }
 #endif
-      adjusted_scale            = (adjusted_scale > 0.0001f) ? adjusted_scale : 1.0f;
-      last_menu_scale_factor    = menu_scale_factor;
-      last_menu_driver_id       = p_disp->menu_driver_id;
+            factor = settings->floats.menu_widget_scale_factor;
+      }
+      else if (policy && policy->fixed_auto_widgets)
+         factor = 1.0f;
+   }
+#endif
+
+#if defined(_WIN32) && !defined(_XBOX) && !defined(__WINRT__)
+   if (valid && !fullscreen && !(is_widget && policy && policy->widget_base)
+         && win32_message_modal_active())
+      dims = last_dims;
+#endif
+
+   if (entry->dims == dims && entry->factor == factor
+         && entry->policy == policy)
+      return entry->adjusted;
+
+   if (is_widget && policy && policy->widget_base)
+      scale = policy->widget_base(dims);
+   else
+   {
+      if (!valid || dims != last_dims)
+      {
+         dpi_scale = gfx_display_get_dpi_scale_internal(dims);
+         last_dims = dims;
+         valid = true;
+         /* A resolution change refreshes metrics for both clients. */
+         cache[!is_widget].dims = dims;
+         cache[!is_widget].factor = 0.0f;
+         cache[!is_widget].adjusted = 1.0f;
+      }
+      scale = dpi_scale;
    }
 
-   return adjusted_scale;
+   scale *= factor;
+   if (policy && policy->limit)
+      scale = policy->limit(dims, scale);
+   entry->dims = dims;
+   entry->policy = policy;
+   entry->factor = factor;
+   entry->adjusted = scale > 0.0001f ? scale : 1.0f;
+   return entry->adjusted;
 }
 
 static void gfx_display_flush_impl(gfx_display_t *p_disp);
@@ -526,18 +501,10 @@ static void gfx_display_draw_text_internal(
    struct font_params params;
    int width                      = (int)VIDEO_SCALE_W(dims);
    int height                     = (int)VIDEO_SCALE_H(dims);
-   gfx_display_t *p_disp          = disp_get_ptr();
-   video_driver_state_t *video_st = video_state_get_ptr();
-   /* What is gathered goes out before this draws */
-   gfx_display_flush_as(p_disp, GFX_DISPLAY_FLUSH_TEXT);
+   gfx_display_t *p_disp;
+   video_driver_state_t *video_st;
 
-   /* NULL text is a no-op: ozone_draw_footer and similar menu code can
-    * legitimately reach here with text==NULL for unset/optional fields,
-    * and the original code path passed it straight through to
-    * font_driver_render_msg whose (msg && *msg) check turned it into
-    * a no-op.  Now that we strlen() at this boundary, NULL has to be
-    * caught before the strlen. */
-   if (!text)
+   if (!text || !*text)
       return;
 
    if ((color & 0x000000FF) == 0)
@@ -549,6 +516,11 @@ static void gfx_display_draw_text_internal(
          ||  (y < -64 || y > height + 64))
       )
       return;
+
+   /* Invisible labels leave the current quad batch intact. */
+   p_disp = disp_get_ptr();
+   gfx_display_flush_as(p_disp, GFX_DISPLAY_FLUSH_TEXT);
+   video_st = video_state_get_ptr();
 
    params.x           = x / width;
    params.y           = 1.0f - y / height;
@@ -2129,7 +2101,7 @@ void gfx_display_free(void)
    p_disp->header_height       = 0;
    p_disp->framebuf_dims       = 0;
    p_disp->framebuf_pitch      = 0;
-   p_disp->menu_driver_id      = MENU_DRIVER_ID_UNKNOWN;
+   p_disp->scale_policy        = NULL;
    p_disp->dispctx             = NULL;
 }
 

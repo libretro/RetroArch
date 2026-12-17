@@ -1490,6 +1490,33 @@ int main(int argc,char **argv)
    retroarch_menu_running();menu_st=menu_state_get_ptr();
    CHECK("actual texture menu initialized",menu_st->driver_ctx&&!strcmp(menu_st->driver_ctx->ident,TEST_IDENT));
    if(failures){main_exit(NULL);return 1;}
+   {
+      gfx_display_t *display = disp_get_ptr();
+      settings_t *cfg = config_get_ptr();
+      unsigned dims = VIDEO_SCALE_PACK(1920, 1080);
+      unsigned calls = display->stats.v[GFX_DISPLAY_STAT_TEXT_CALLS];
+      float saved = cfg->floats.menu_scale_factor;
+      bool automatic = cfg->bools.menu_widget_scale_auto;
+      cfg->bools.menu_widget_scale_auto = true;
+      cfg->floats.menu_scale_factor = 8.0f;
+#if defined(TEST_MATERIALUI)
+      CHECK("default display scale policy", !display->scale_policy);
+#elif defined(TEST_XMB)
+      CHECK("1080p pixel widget scale",
+            gfx_display_get_dpi_scale(display, cfg, dims, true, true) == 8.0f);
+#else
+      CHECK("sidebar scale capped at one third of width",
+            gfx_display_get_dpi_scale(display, cfg, dims, true, false)
+            == 640.0f / SIDEBAR_WIDTH);
+#endif
+      cfg->floats.menu_scale_factor = saved;
+      cfg->bools.menu_widget_scale_auto = automatic;
+      gfx_display_draw_text(NULL, "", 0, 0, dims, 255, 0, 1, false, 0, false);
+      gfx_display_draw_text(NULL, "hidden", 0, 0, dims, 0, 0, 1, false, 0, false);
+      gfx_display_draw_text(NULL, "outside", -100, 0, dims, 255, 0, 1, false, 0, false);
+      CHECK("invisible labels skip text submission",
+            calls == display->stats.v[GFX_DISPLAY_STAT_TEXT_CALLS]);
+   }
    viewer=(test_viewer_t*)menu_st->userdata;
 #if defined(TEST_MATERIALUI)
    /* Material UI shows this row without the pad since f21d76e5. */

@@ -125,8 +125,6 @@
 #define ENTRY_ICON_SIZE               46
 #define ENTRY_ICON_PADDING            15
 
-/* > 'SIDEBAR_WIDTH' must be kept in sync with
- *   menu driver metrics */
 #define SIDEBAR_WIDTH                 408
 #define SIDEBAR_X_PADDING             40
 #define SIDEBAR_Y_PADDING             20
@@ -11826,8 +11824,19 @@ static void ozone_menu_animation_update_time(
          settings, video_dims, false, false) * 0.5f;
 }
 
+static float ozone_limit_scale(unsigned dims, float scale)
+{
+   /* Reserve at least two thirds of the width for content. */
+   float max_width = (float)VIDEO_SCALE_W(dims) / 3.0f;
+   return SIDEBAR_WIDTH * scale > max_width
+         ? max_width / SIDEBAR_WIDTH : scale;
+}
+
 static void *ozone_init(void **userdata, bool video_is_threaded)
 {
+   static const gfx_display_scale_policy_t policy = {
+      ozone_limit_scale, NULL, false
+   };
    unsigned out_dims;
    unsigned i;
    bool fallback_color_theme           = false;
@@ -11844,6 +11853,8 @@ static void *ozone_init(void **userdata, bool video_is_threaded)
       return NULL;
    if (!(ozone = (ozone_handle_t*)calloc(1, sizeof(ozone_handle_t))))
       goto error;
+
+   p_disp->scale_policy = &policy;
 
    ozone->reduce_motion = settings->bools.ozone_reduce_motion;
    ozone->more_ticker_selection = OZONE_ENTRY_NONE;

@@ -138,70 +138,6 @@ static const gfx_widget_t* const widgets[] = {
    &gfx_widget_camera_pip
 };
 
-#if defined(HAVE_MENU) && defined(HAVE_XMB)
-static float gfx_display_get_widget_pixel_scale(
-      gfx_display_t *p_disp,
-      settings_t *settings,
-      unsigned dims, bool fullscreen)
-{
-   unsigned width                                      = VIDEO_SCALE_W(dims);
-   unsigned height                                     = VIDEO_SCALE_H(dims);
-   static unsigned last_dims                           = 0;
-   static float scale                                  = 0.0f;
-   static bool scale_cached                            = false;
-   bool scale_updated                                  = false;
-   static float last_menu_scale_factor                 = 0.0f;
-   static enum menu_driver_id_type last_menu_driver_id = MENU_DRIVER_ID_UNKNOWN;
-   static float adjusted_scale                         = 1.0f;
-   bool gfx_widget_scale_auto                          = settings->bools.menu_widget_scale_auto;
-#if (defined(RARCH_CONSOLE) || defined(RARCH_MOBILE))
-   float menu_widget_scale_factor                      = settings->floats.menu_widget_scale_factor;
-#else
-   float menu_widget_scale_factor_fullscreen           = settings->floats.menu_widget_scale_factor;
-   float menu_widget_scale_factor_windowed             = settings->floats.menu_widget_scale_factor_windowed;
-   float menu_widget_scale_factor                      = fullscreen
-         ? menu_widget_scale_factor_fullscreen
-         : menu_widget_scale_factor_windowed;
-#endif
-   float menu_scale_factor                             = menu_widget_scale_factor;
-
-   if (gfx_widget_scale_auto)
-      menu_scale_factor                                = settings->floats.menu_scale_factor;
-
-   /* We need to perform a square root here, which
-    * can be slow on some platforms (not *slow*, but
-    * it involves enough work that it's worth trying
-    * to optimise). We therefore cache the pixel scale,
-    * and only update on first run or when the video
-    * size changes */
-   if (!scale_cached || dims != last_dims)
-   {
-      /* Baseline reference is a 1080p display */
-      scale = (float)(
-            sqrt((double)((width * width) + (height * height))) /
-            DIAGONAL_PIXELS_1080P);
-
-      scale_cached  = true;
-      scale_updated = true;
-      last_dims     = dims;
-   }
-
-   /* Adjusted scale calculation may also be slow, so
-    * only update if something changes */
-   if (    scale_updated
-       || (menu_scale_factor      != last_menu_scale_factor)
-       || (p_disp->menu_driver_id != last_menu_driver_id))
-   {
-      adjusted_scale         = scale * menu_scale_factor;
-      adjusted_scale         = (adjusted_scale > 0.0001f) ? adjusted_scale : 1.0f;
-      last_menu_scale_factor = menu_scale_factor;
-      last_menu_driver_id    = p_disp->menu_driver_id;
-   }
-
-   return adjusted_scale;
-}
-#endif
-
 static void msg_widget_msg_transition_animation_done(void *userdata)
 {
    disp_widget_msg_t *msg = (disp_widget_msg_t*)userdata;
@@ -1410,16 +1346,8 @@ float gfx_widgets_scale_factor(void *data_disp, void *settings_data,
     * disables optimisations and removes excess precision
     * (https://gcc.gnu.org/bugzilla/show_bug.cgi?id=323#c87) */
    volatile float scale_factor      = 0.0f;
-   settings_t *settings             = (settings_t*)settings_data;
-#ifdef HAVE_XMB
-   enum menu_driver_id_type type    = p_disp->menu_driver_id;
-   if (type == MENU_DRIVER_ID_XMB)
-      scale_factor                  = gfx_display_get_widget_pixel_scale(p_disp, settings, dims, fullscreen);
-   else
-#endif
-      scale_factor                  = gfx_display_get_dpi_scale(
-            p_disp,
-            settings, dims, fullscreen, true);
+   scale_factor = gfx_display_get_dpi_scale(p_disp,
+         settings_data, dims, fullscreen, true);
    return scale_factor;
 }
 

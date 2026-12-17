@@ -349,6 +349,22 @@ int main(int argc, char **argv)
    if (!entry) { main_exit(NULL); return 1; }
    MENU_ENTRY_INITIALIZE((*entry));
    settings = config_get_ptr();
+#ifdef HAVE_GFX_WIDGETS
+   {
+      unsigned dims = VIDEO_SCALE_PACK(1280, 720);
+      float saved = settings->floats.menu_scale_factor;
+      bool automatic = settings->bools.menu_widget_scale_auto;
+      float base;
+      settings->bools.menu_widget_scale_auto = true;
+      settings->floats.menu_scale_factor = 1.0f;
+      base = gfx_display_get_dpi_scale(disp_get_ptr(), settings, dims, true, false);
+      settings->floats.menu_scale_factor = 2.0f;
+      MEDIA_CHECK("automatic widget scale ignores menu multiplier",
+            gfx_display_get_dpi_scale(disp_get_ptr(), settings, dims, true, true) == base);
+      settings->floats.menu_scale_factor = saved;
+      settings->bools.menu_widget_scale_auto = automatic;
+   }
+#endif
    settings->bools.menu_rgui_inline_thumbnails = false;
    if (getenv("MEDIA_TEST_ARCHIVE_IMAGES"))
    {

@@ -76,14 +76,14 @@ enum gfx_display_flags
    GFX_DISP_FLAG_FB_DIRTY         = (1 << 2)
 };
 
-enum menu_driver_id_type
+/* Optional, borrowed for the lifetime of the active menu driver.
+ * Scale callbacks run only on cache misses. */
+typedef struct gfx_display_scale_policy
 {
-   MENU_DRIVER_ID_UNKNOWN = 0,
-   MENU_DRIVER_ID_RGUI,
-   MENU_DRIVER_ID_OZONE,
-   MENU_DRIVER_ID_GLUI,
-   MENU_DRIVER_ID_XMB
-};
+   float (*limit)(unsigned dims, float scale);
+   float (*widget_base)(unsigned dims);
+   bool fixed_auto_widgets;
+} gfx_display_scale_policy_t;
 
 enum gfx_display_driver_type
 {
@@ -352,7 +352,7 @@ struct gfx_display
    /* Height of the display header */
    unsigned header_height;
 
-   enum menu_driver_id_type menu_driver_id;
+   const gfx_display_scale_policy_t *scale_policy;
 
    /* Quads waiting to go out as one strip. A quad drawn while the
     * batch holds quads of the same texture joins it; anything else
