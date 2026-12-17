@@ -8472,8 +8472,8 @@ typedef struct
    const uint8_t *pitch_contour_iCDF;
    int16_t prevNLSF_Q15[ROPUS_SILK_MAX_LPC_ORDER];
    /* synthesis state */
-   /* Rewhitening at subframe two appends the first 10 ms to history. */
-   int16_t outBuf[(ROPUS_SILK_LTP_MEM_MS + 10) * 16];
+   /* Only the first LPC order samples can straddle the history boundary. */
+   int16_t outBuf[ROPUS_SILK_LTP_MEM_MS * 16 + ROPUS_SILK_MAX_LPC_ORDER];
    int32_t lpc_Q14[ROPUS_SILK_MAX_LPC_ORDER];
 } ropus_silk_state;
 
@@ -9351,7 +9351,8 @@ static void ropus_silk_lpc_analysis_filter(int16_t *out, const int16_t *in,
       out32 = ROPUS_SILK_RSHIFT_ROUND(out32_Q12, 12);
       out[ix] = (int16_t)ROPUS_SILK_SAT16(out32);
    }
-   memset(out, 0, d * sizeof(int16_t));
+   /* The first d samples are input context. Leave those output slots
+    * untouched when continuing a filter across the frame boundary. */
 }
 
 static const int16_t ropus_quant_offsets_Q10[2][2] =
@@ -9420,14 +9421,29 @@ static void ropus_silk_decode_core(ropus_silk_state *st, ropus_silk_ctrl *ctrl,
          lag = ctrl->pitchL[k];
          if (k == 0 || (k == 2 && NLSF_interpolation_flag))
          {
-            start_idx = st->ltp_mem_length - lag
-               - st->LPC_order - 5 / 2;
-            if (k == 2)
-               memcpy(&st->outBuf[st->ltp_mem_length], xq,
-                  2 * st->subfr_length * sizeof(int16_t));
-            ropus_silk_lpc_analysis_filter(&sLTP[start_idx],
-               &st->outBuf[start_idx + k * st->subfr_length],
-               A_Q12, st->ltp_mem_length - start_idx, st->LPC_order);
+            int order = st->LPC_order;
+            int len   = lag + order + 5 / 2;
+            int done  = k * st->subfr_length;
+            start_idx = st->ltp_mem_length - len;
+            if (!done)
+               ropus_silk_lpc_analysis_filter(sLTP + start_idx,
+                     st->outBuf + start_idx, A_Q12, len, order);
+            else if (len <= done)
+               ropus_silk_lpc_analysis_filter(sLTP + start_idx,
+                     xq + (done - len), A_Q12, len, order);
+            else
+            {
+               /* Rewhiten through the last window touching old history,
+                * then read the remaining windows directly from xq. */
+               int history = len - done;
+               memcpy(st->outBuf + st->ltp_mem_length, xq,
+                     order * sizeof(*xq));
+               ropus_silk_lpc_analysis_filter(sLTP + start_idx,
+                     st->outBuf + (st->ltp_mem_length - history),
+                     A_Q12, history + order, order);
+               ropus_silk_lpc_analysis_filter(sLTP + start_idx + history,
+                     xq, A_Q12, done, order);
+            }
             if (k == 0)
                inv_gain_Q31 = (int32_t)((uint32_t)ROPUS_SILK_SMULWB(
                   inv_gain_Q31, ctrl->LTP_scale_Q14) << 2);
