@@ -1742,6 +1742,7 @@ typedef struct
     * below. */
    retro_spsc_t        rt_ring;
    unsigned char      *rt_lend;   /* the span write_begin lent */
+   size_t              rt_lend_bytes;
    size_t              rt_ring_size;
    /* Room the frontend may use past rt_ring_size, for a whole pass at
     * once (wdmks_set_pass_bytes); set and read by the frontend's
@@ -4055,8 +4056,9 @@ static size_t wdmks_write_begin(void *data, size_t len, void **region)
          retro_spsc_write_end(&w->rt_ring, 0);
          return 0;
       }
-      w->rt_lend = (unsigned char*)ptr;
-      *region    = ptr;
+      w->rt_lend       = (unsigned char*)ptr;
+      w->rt_lend_bytes = span;
+      *region          = ptr;
       return span;
    }
 #else
@@ -4107,12 +4109,17 @@ static ssize_t wdmks_write_end(void *data, size_t len)
       return (ssize_t)len;
    }
 #ifdef HAVE_THREADS
+   if (!w->rt_lend)
+      return 0;
+   if (len > w->rt_lend_bytes)
+      len = w->rt_lend_bytes;
    len -= len % w->frame_bytes;
    if (len && w->convert_to_s32)
       convert_float_to_s32((int32_t*)w->rt_lend, (const float*)w->rt_lend,
             len / sizeof(float), w->stream.fmt.bits);
    retro_spsc_write_end(&w->rt_ring, len);
-   w->rt_lend = NULL;
+   w->rt_lend       = NULL;
+   w->rt_lend_bytes = 0;
    return (ssize_t)len;
 #else
    (void)w;

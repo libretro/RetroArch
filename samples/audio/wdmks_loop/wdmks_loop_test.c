@@ -1132,6 +1132,18 @@ static void run_lend(void)
       wdmks_rt_pump_once(&w);
       check(find_in_loop(&w, (const unsigned char*)want, sizeof(want))
             < w.rt_size, "converted in place to the pin's integers");
+      retro_spsc_clear(&w.rt_ring);
+      got = wdmks_write_begin(&w, 64, &region);
+      check(got == 64, "threaded integer ring grants a short span");
+      if (got == 64)
+      {
+         memcpy(region, flt, got);
+         check(wdmks_write_end(&w, 128) == 64
+               && retro_spsc_read_avail(&w.rt_ring) == 64
+               && retro_spsc_read(&w.rt_ring, tone, 64) == 64
+               && !memcmp(tone, want, 64),
+               "threaded commit publishes only the granted integer samples");
+      }
       /* Leave one sample before the physical wrap, splitting a
        * stereo frame across the two conversion destinations. */
       retro_spsc_clear(&w.rt_ring);
