@@ -1658,8 +1658,8 @@ end:
          gfx_thumbnail_init_fade(p_gfx_thumb,
                thumbnail_tag->thumbnail);
 
-      /* Immediate uploads borrow a stack tag for this call. */
-      if (!immediate)
+      /* Immediate and parked hits borrow stack tags for this call. */
+      if (!immediate && !thumbnail_tag->parked)
          free(thumbnail_tag);
    }
 }
@@ -1702,29 +1702,37 @@ static unsigned gfx_thumbnail_set_width(void)
  * next request. One parked under other decode settings, or for a
  * driver wanting the other channel order, is dropped and the still
  * decoded again. False when nothing matched. */
-static bool gfx_thumbnail_unpark(gfx_thumbnail_tag_t *tag)
+static bool gfx_thumbnail_unpark(gfx_thumbnail_t *thumbnail,
+      const char *path, unsigned upscale_threshold)
 {
    unsigned i;
-   if (!gfx_thumb_parked_n || tag->park)
+   if (!gfx_thumb_parked_n || gfx_thumb_parking)
       return false;
    for (i = 0; i < GFX_THUMB_PARKED_MAX; i++)
    {
+      gfx_thumbnail_tag_t tag;
       gfx_thumbnail_parked_t *p = &gfx_thumb_parked[i];
       if (    !GFX_THUMB_PARKED_LIVE(p)
-            || !string_is_equal(p->owner->path, tag->path))
+            || !string_is_equal(p->owner->path, path))
          continue;
       if (     p->img.supports_rgba    != gfx_thumbnail_use_rgba()
-            || p->owner->upscale_threshold != tag->upscale_threshold
+            || p->owner->upscale_threshold != upscale_threshold
             || p->downscale_cap        != gfx_thumbnail_downscale_cap())
       {
          gfx_thumbnail_parked_drop(p);
          return false;
       }
-      tag->parked             = p;
-      tag->thumbnail->list_id = tag->list_id;
-      GFX_THUMB_STATUS_STORE(&tag->thumbnail->status,
-            GFX_THUMBNAIL_STATUS_PENDING);
-      gfx_thumbnail_still_landed(NULL, NULL, tag, -1, false);
+      /* Only the pixels can outlive this call. Use the caller's path
+       * since a refused upload may evict the cache entry mid-call. */
+      tag.thumbnail         = thumbnail;
+      tag.list_id           = gfx_thumb_st.list_id;
+      tag.parked            = p;
+      tag.park              = false;
+      tag.path              = path;
+      tag.upscale_threshold = upscale_threshold;
+      thumbnail->list_id    = tag.list_id;
+      GFX_THUMB_STATUS_STORE(&thumbnail->status, GFX_THUMBNAIL_STATUS_PENDING);
+      gfx_thumbnail_still_landed(NULL, NULL, &tag, -1, false);
       return true;
    }
    return false;
@@ -1739,8 +1747,6 @@ static bool gfx_thumbnail_push_still(gfx_thumbnail_tag_t *tag,
 {
    enum image_type_enum type = image_texture_get_type(tag->path);
    tag->upscale_threshold    = upscale_threshold;
-   if (gfx_thumbnail_unpark(tag))
-      return false;
    if (     type != IMAGE_TYPE_WEBM && type != IMAGE_TYPE_MP4
          && gfx_thumbnail_set_width() > 1)
    {
@@ -2079,6 +2085,10 @@ void gfx_thumbnail_request(
                if (gfx_thumbnail_try_video_open(thumbnail, thumbnail_path))
                   goto end;
 
+               if (gfx_thumbnail_unpark(thumbnail, thumbnail_path,
+                        gfx_thumbnail_upscale_threshold))
+                  goto end;
+
                if (!(thumbnail_tag = gfx_thumbnail_new_tag(thumbnail_path)))
                   goto end;
 
@@ -2226,6 +2236,8 @@ void gfx_thumbnail_request_file(
       return;
 
    /* Load thumbnail */
+   if (gfx_thumbnail_unpark(thumbnail, file_path, gfx_thumbnail_upscale_threshold))
+      return;
    if (!(thumbnail_tag = gfx_thumbnail_new_tag(file_path)))
       return;
 
@@ -2251,9 +2263,6 @@ void gfx_thumbnail_request_file(
    thumbnail_tag->upscale_threshold = gfx_thumbnail_upscale_threshold;
    thumbnail_tag->park      = gfx_thumb_parking;
    thumbnail_tag->parked    = NULL;
-
-   if (gfx_thumbnail_unpark(thumbnail_tag))
-      return;
 
    /* A bounded tag can hold only a prefix of a long browser path. */
    borrow_path = string_is_equal(file_path, thumbnail_tag->path);
