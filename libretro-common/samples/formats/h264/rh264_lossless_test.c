@@ -433,7 +433,7 @@ static void mixed_depth_case(int ybits, int cbits, int format, int mb_type, int 
    int c, i, mb, rc, depth = ybits > cbits ? ybits : cbits;
    int cw = format == 3 ? 16 : 8, ch = format == 1 ? 8 : 16;
    int mbaff = mbaff_mode != 0, field_pair = mbaff_mode >= 2;
-   int predict_pair = mbaff_mode == 3;
+   int predict_pair = mbaff_mode >= 3, filter_pair = mbaff_mode == 4;
    int ok = 1;
 
    bw_fixed(&w, 244, 8); bw_fixed(&w, 0, 8); bw_fixed(&w, 10, 8);
@@ -455,7 +455,8 @@ static void mixed_depth_case(int ybits, int cbits, int format, int mb_type, int 
    bw_fixed(&w, 0, 4); /* frame_num */
    if (mbaff) bw_bit(&w, 0); /* frame picture */
    bw_ue(&w, 0); bw_fixed(&w, 0, 2);
-   bw_se(&w, 0); bw_ue(&w, 1); /* disable deblocking */
+   bw_se(&w, 0); bw_ue(&w, !filter_pair);
+   if (filter_pair) { bw_se(&w, 2); bw_se(&w, 2); }
    if (mbaff) bw_bit(&w, field_pair); /* mb_field_decoding_flag */
    for (mb = 0; mb <= mbaff; mb++)
    {
@@ -470,7 +471,10 @@ static void mixed_depth_case(int ybits, int cbits, int format, int mb_type, int 
       else while (w.pos & 7) bw_bit(&w, 0);
       for (c = 0; mb_type != 3 && c < 3; c++)
          for (i = 0; i < (c ? cw * ch : 256); i++)
-            bw_fixed(&w, 17 * i + c + mb * 31, c ? cbits : ybits);
+            {
+               int sample = filter_pair ? 64 + 4 * (i / (c ? cw : 16) / 4) : 17 * i;
+               bw_fixed(&w, sample + c + mb * 31, c ? cbits : ybits);
+            }
    }
    if (predict_pair)
    {
@@ -510,6 +514,16 @@ static void mixed_depth_case(int ybits, int cbits, int format, int mb_type, int 
             &stride, &width, &height);
       if (!p || width != (c ? cw : 16) * (1 + predict_pair) || height != (c ? ch : 16) * (1 + mbaff))
          ok = 0;
+      else if (filter_pair)
+      {
+         /* Hash visible native samples in raster order, independent of stride
+          * and endianness. Expected values come from the JM 19 decoder. */
+         static const uint32_t expected[3] = {0xe9224305U, 0x53e44f85U, 0x83c73485U};
+         uint32_t hash = 2166136261U;
+         for (i = 0; i < width * height; i++)
+            hash = (hash ^ (p[i / width * stride + i % width] >> (depth - bits))) * 16777619U;
+         if (hash != expected[c]) ok = 0;
+      }
       else for (i = 0; i < width * height; i++)
       {
          int row = i / width, mb_height = c ? ch : 16;
@@ -523,7 +537,7 @@ static void mixed_depth_case(int ybits, int cbits, int format, int mb_type, int 
             ok = 0;
       }
    }
-   if (ok && mb_type == 25)
+   if (ok && mb_type == 25 && !filter_pair)
    {
       int c = ybits < cbits ? 0 : 1, st, bits;
       const uint16_t *native = (const uint16_t *)rh264_video_native_plane(v,
@@ -542,7 +556,7 @@ static void mixed_depth_case(int ybits, int cbits, int format, int mb_type, int 
       char label[112];
       snprintf(label, sizeof(label), "mixed-depth %dY/%dC %s %s%s",
             ybits, cbits, format == 3 ? "4:4:4" : format == 2 ? "4:2:2" : "4:2:0",
-            mb_type == 3 ? "Intra16 DC prediction" : "PCM with retained planes", predict_pair ? " (horizontal field prediction)" : field_pair ? " (field pair)" : mbaff ? " (frame pair)" : "");
+            mb_type == 3 ? "Intra16 DC prediction" : "PCM with retained planes", filter_pair ? " (field deblocking)" : predict_pair ? " (horizontal field prediction)" : field_pair ? " (field pair)" : mbaff ? " (frame pair)" : "");
       check(label, ok);
    }
    if (v) rh264_video_close(v);
@@ -803,6 +817,7 @@ int main(void)
          mixed_depth_case(10, 8, format, 25, 2);
          mixed_depth_case(8, 10, format, 25, 2);
          mixed_depth_case(8, 10, format, 25, 3);
+         if (format == 3) mixed_depth_case(8, 10, format, 25, 4);
       }
    }
    if (system("ffmpeg -version >/dev/null 2>&1") != 0)

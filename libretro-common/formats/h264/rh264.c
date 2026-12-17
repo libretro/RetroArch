@@ -72,8 +72,9 @@
  * Jointly coded pictures support unequal component depths. Separate colour
  * planes all use the luma depth. Unsupported syntax includes SP/SI switching
  * slices, FMO/ASO, redundant pictures, field-coded B and CABAC pictures, and
- * field-coded macroblock pairs outside single-slice unfiltered CAVLC I
- * pictures. Such pictures may mix field and frame pairs if all MBs are PCM.
+ * field-coded macroblock pairs outside single-slice CAVLC I
+ * pictures. Mixing field and frame pairs requires all-PCM macroblocks
+ * with deblocking disabled.
  * Constrained Baseline encoding lives
  * in rh264_encode.c. Out-of-scope streams are
  * refused at the parameter-set or slice level rather than decoded
@@ -4967,10 +4968,9 @@ static int rh264_decode_islice(rh264_bits *b,const rh264_sps *sps,
       }
       mb_type=rh264_ue(b);
       all_pcm &= mb_type == 25;
-      /* Prediction across a field/frame pair boundary and MBAFF edge
-       * filtering require their own neighbour derivation. */
-      if (saw_field_pair && ((saw_frame_pair && !all_pcm) ||
-               sh->first_mb_in_slice || sh->disable_deblocking_filter_idc != 1))
+      /* Mixed frame/field boundaries need separate neighbour derivation. */
+      if (saw_field_pair && (sh->first_mb_in_slice ||
+               (saw_frame_pair && (!all_pcm || sh->disable_deblocking_filter_idc != 1))))
          return -1;
 
       if (field_pair)
@@ -4992,16 +4992,41 @@ static int rh264_decode_islice(rh264_bits *b,const rh264_sps *sps,
                   mb_type, pps->transform_8x8_mode, 0) < 0)
             return -1;
          f->qp = field_view.qp;
+         field_view.mbqp = f->mbqp + offset;
+         field_view.mbqp[(mby / 2) * f->mbw + mbx] =
+               (uint8_t)(mb_type == 25 ? f->qpbd : RH264_QPP(f));
       }
-      else if (rh264_decode_intra_mb_cavlc(b, f, mbx, mby, mb_type,
-               pps->transform_8x8_mode, sh->first_mb_in_slice) < 0)
-         return -1;
-      if(f->mbqp) f->mbqp[mby*f->mbw+mbx]=(uint8_t)RH264_QPP(f);
-         if (f->row_done && mbx == f->mbw - 1)
-            f->row_done(f->row_user, mby);
+      else
+      {
+         if (rh264_decode_intra_mb_cavlc(b, f, mbx, mby, mb_type,
+                  pps->transform_8x8_mode, sh->first_mb_in_slice) < 0)
+            return -1;
+         if (f->mbqp) f->mbqp[mby*f->mbw+mbx] = (uint8_t)RH264_QPP(f);
+      }
+      if (f->row_done && mbx == f->mbw - 1)
+         f->row_done(f->row_user, mby);
       mbaddr++;
    }
    if (saw_field_pair && mbaddr != total) return -1;
+   if (saw_field_pair && sh->disable_deblocking_filter_idc != 1)
+   {
+      signed char idc = (signed char)sh->disable_deblocking_filter_idc;
+      signed char alpha = (signed char)sh->slice_alpha_c0_offset;
+      signed char beta = (signed char)sh->slice_beta_offset;
+      int parity;
+      /* Adjacent rows in a field are two frame lines apart. Both fields
+       * are complete and each reads only its own samples and MB metadata. */
+      field_view.mbslice = NULL; /* one slice */
+      for (parity = 0; parity < 2; parity++)
+      {
+         size_t offset = (size_t)parity * (total / 2);
+         rh264_frame_set_field(&field_view, 1 + parity);
+         field_view.mbqp = f->mbqp + offset;
+         field_view.mbt8 = f->mbt8 + offset;
+         rh264_deblock(&field_view, &idc, &alpha, &beta, 0, field_view.mbh);
+      }
+      f->rows_deblocked = f->mbh;
+   }
    if(end_mb) *end_mb=mbaddr;
    return 0;
 }

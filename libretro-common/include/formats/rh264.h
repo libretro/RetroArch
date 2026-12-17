@@ -42,8 +42,9 @@
  * Out-of-scope streams are refused at the parameter-set or slice level
  * rather than decoded wrongly: SP/SI switching slices; FMO/ASO and
  * redundant pictures; field-coded B and CABAC pictures and field-coded
- * macroblock pairs outside single-slice unfiltered CAVLC I pictures
- * (mixing field and frame pairs requires all-PCM macroblocks). Frame-coded
+ * macroblock pairs outside single-slice CAVLC I pictures
+ * (mixing field and frame pairs requires all-PCM macroblocks with
+ * deblocking disabled). Frame-coded
  * MBAFF pairs decode, as do CAVLC I/P field pictures.
  *
  * The CAVLC VLC tables are extracted verbatim from the encoder tables in
