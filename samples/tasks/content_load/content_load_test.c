@@ -4442,6 +4442,69 @@ static void lane_suspend_slot(bool aggregate)
    free(before);
 }
 
+static void review_edit_state(void)
+{
+   unsigned pass;
+   open_menu();
+   configuration_set_bool(config_get_ptr(), config_get_ptr()->bools.menu_savestate_resume, false);
+   accept_open_screen(DISPLAYLIST_SAVESTATE_LIST, MENU_ENUM_LABEL_SAVESTATE_LIST_STR,
+         MENU_ENUM_LABEL_SAVESTATE_LIST, "Save States");
+   CHECK(accept_press_ok(msg_hash_to_str(MENU_ENUM_LABEL_VALUE_SAVE_STATE)),
+         "playlist: no Save State action");
+   CHECK(!input_driver_keyboard_line_enabled(),
+         "playlist: plain save opened the editor");
+   if (input_driver_keyboard_line_enabled())
+      return;
+   CHECK(state_task_in_flight(), "playlist: plain save not queued");
+   CHECK(state_tasks_settle(), "playlist: plain save did not finish");
+   for (pass = 0; pass < 2; pass++)
+   {
+      unsigned field;
+      CHECK(accept_press_ok(msg_hash_to_str(MENU_ENUM_LABEL_VALUE_SAVE_STATE_WITH_METADATA)),
+            "playlist: no save with metadata action");
+      for (field = 0; field < 2; field++)
+      {
+         unsigned i;
+         const char *text = field ? "before \"boss\"" : (pass ? "Castle" : "Gate");
+         for (i = 0; i < 200 && !input_driver_keyboard_line_enabled(); i++)
+            pump(1);
+         if (!input_driver_keyboard_line_enabled())
+         {
+            CHECK(false, "playlist: missing state editor field %u", field);
+            return;
+         }
+         CHECK(!*menu_input_dialog_get_buffer(),
+               "playlist: state editor field %u was not empty", field);
+         input_driver_keyboard_line_set(text, strlen(text));
+         input_keyboard_event(true, RETROK_RETURN, '\r', 0, RETRO_DEVICE_KEYBOARD);
+      }
+      CHECK(state_tasks_settle(), "playlist: edited save did not finish");
+   }
+}
+
+static void review_state_description(void)
+{
+   menu_entry_t row;
+   unsigned i;
+   for (i = 0; i < 200; i++)
+   {
+      MENU_ENTRY_INITIALIZE(row);
+      row.flags |= MENU_ENTRY_FLAG_PATH_ENABLED | MENU_ENTRY_FLAG_SUBLABEL_ENABLED;
+      menu_entry_get(&row, 0, 5, NULL, true);
+      if (strstr(row.path, "Castle") && !strcmp(row.sublabel, "before \"boss\""))
+         return;
+      pump(1);
+   }
+   CHECK(false, "playlist: title and note missing from slot 4: %s / %s",
+         row.path, row.sublabel);
+}
+
+static void review_note_frame(void *data)
+{
+   char *description = (char*)data;
+   menu_savestate_description(description, 128, 4);
+}
+
 static void lane_playlist_preselection(void)
 {
    char game[600], lpl[600], state[PATH_MAX_LENGTH], foreign[600];
@@ -4458,6 +4521,8 @@ static void lane_playlist_preselection(void)
    configuration_set_bool(settings, settings->bools.savestate_auto_index, false);
    runloop_get_savestate_path(state, sizeof(state), 4);
    CHECK(save_marked_slot(4, 0x44, state), "playlist: slot 4 was not saved");
+   settings->uints.savestate_slot_size = 1000;
+   review_edit_state();
    log = review_log(game);
    CHECK(log != NULL, "playlist: no runtime log");
    if (!log)
@@ -4505,6 +4570,27 @@ static void lane_playlist_preselection(void)
    runloop_st->subsystem_current_count = 0;
    CHECK(menu_st->selection_ptr == 5 && settings->ints.state_slot == 7,
          "playlist: missing or other-game slot 9 was preselected, or global slot changed");
+   review_state_description();
+   {
+      char description[128] = "Slot 4";
+      /* A save completed mid-frame. Drawing must not tear down the
+       * published row before the main loop processes the change. */
+      runloop_savestate_files_changed();
+#ifdef HAVE_THREADS
+      {
+         sthread_t *reader = sthread_create(review_note_frame, description);
+         CHECK(reader != NULL, "playlist: could not start note reader");
+         if (reader)
+            sthread_join(reader);
+      }
+#else
+      review_note_frame(description);
+#endif
+      CHECK(!strcmp(description, "Slot 4 - Castle - before \"boss\""),
+            "playlist: drawing invalidated the published note: %s", description);
+      pump(1);
+      review_state_description();
+   }
    /* Resolving the entry's states loads no content path and names
     * only the states, which the dropdown thumbnails read. */
    CHECK(string_is_equal(path_get(RARCH_PATH_CONTENT), foreign),

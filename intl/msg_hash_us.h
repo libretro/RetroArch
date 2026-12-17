@@ -25555,6 +25555,14 @@ MSG_HASH(
    "Save a state to the currently selected slot."
    )
 MSG_HASH(
+   MENU_ENUM_LABEL_VALUE_SAVE_STATE_WITH_METADATA,
+   "Save State with Title and Note..."
+   )
+MSG_HASH(
+   MENU_ENUM_SUBLABEL_SAVE_STATE_WITH_METADATA,
+   "Enter a title and note before saving."
+   )
+MSG_HASH(
    MENU_ENUM_LABEL_HELP_SAVE_STATE,
    "Save a state to the currently selected slot. Note: save states are typically not portable and may not work with other versions of this core."
    )
@@ -34273,6 +34281,18 @@ MSG_HASH(
 MSG_HASH(
    MSG_INPUT_REMAP_FILENAME,
    "Input Remap Filename"
+   )
+MSG_HASH(
+   MSG_INPUT_STATE_TITLE,
+   "Save State Title"
+   )
+MSG_HASH(
+   MSG_INPUT_STATE_NOTE,
+   "Save State Note (Confirm to Save)"
+   )
+MSG_HASH(
+   MSG_STATE_METADATA_FAILED,
+   "State saved, but the title and note could not be saved."
    )
 MSG_HASH(
    MSG_INPUT_RENAME_ENTRY,

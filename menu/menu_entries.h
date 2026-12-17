@@ -50,6 +50,7 @@ RETRO_BEGIN_DECLS
    entry.type               = 0; \
    entry.setting_type       = 0; \
    entry.spacing            = 0; \
+   entry.savestate_note     = false; \
    entry.flags              = 0
 
 enum menu_list_type
@@ -121,6 +122,7 @@ typedef struct menu_entry
    enum msg_hash_enums enum_idx;
    uint8_t setting_type;
    uint8_t flags;
+   bool savestate_note;
    char sublabel[MENU_LABEL_MAX_LENGTH];
    char path[NAME_MAX_LENGTH];
    char label[MENU_LABEL_MAX_LENGTH];

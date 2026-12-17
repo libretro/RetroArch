@@ -8833,8 +8833,16 @@ static VIDEO_NOINLINE void runloop_rewind_init_pending(
 }
 #endif
 
+/* Generation counter shared by all save slots. A change tells the menu
+ * to refresh cached dates, titles and notes on the next lookup.
+ * A worker thread can advance it even when a save fails. */
 static retro_atomic_int_t runloop_savestate_files_gen
    = RETRO_ATOMIC_INT_INITIALIZER(0);
+
+int runloop_savestate_generation(void)
+{
+   return retro_atomic_load_acquire_int(&runloop_savestate_files_gen);
+}
 
 void runloop_savestate_files_changed(void)
 {
@@ -9007,8 +9015,7 @@ VIDEO_NOINLINE size_t runloop_state_slot_append_date(
 {
    struct runloop_slot_date_cache *cache = &runloop_slot_date_cache;
    char path[PATH_MAX_LENGTH];
-   int files_gen      = retro_atomic_load_acquire_int(
-         &runloop_savestate_files_gen);
+   int files_gen      = runloop_savestate_generation();
    uint32_t name_hash = runloop_savestate_name_hash(name_savestate);
    uint32_t style_key = 0;
 

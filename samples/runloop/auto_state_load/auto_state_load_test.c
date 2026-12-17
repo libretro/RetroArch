@@ -168,6 +168,20 @@ bool content_save_state_notify(const char *path, bool disk,
    return true;
 }
 
+bool content_save_state_with_metadata(const char *path, bool disk,
+      struct state_metadata *meta)
+{
+   return content_save_state_with_metadata_notify(path, disk,
+         meta, NULL, NULL);
+}
+
+bool content_save_state_with_metadata_notify(const char *path, bool disk,
+      struct state_metadata *meta, retro_task_callback_t cb, void *user_data)
+{
+   (void)meta;
+   return content_save_state_notify(path, disk, cb, user_data);
+}
+
 bool content_save_state(const char *path, bool disk)
 {
    return content_save_state_notify(path, disk, NULL, NULL);
@@ -418,7 +432,7 @@ static void test_suspend_slot(void)
       CHECK_ROLLING(test_settings.ints.state_slot == 0);
       runloop_runtime_log_init(&runloop_state);
       CHECK_ROLLING(test_settings.ints.state_slot == 0);
-      CHECK_ROLLING(command_event_main_state(CMD_EVENT_LOAD_STATE));
+      CHECK_ROLLING(command_event_main_state(CMD_EVENT_LOAD_STATE, NULL));
       CHECK_ROLLING(!strcmp(loaded_path, "test.state"));
       /* A deliberate older selection is still remembered. */
       test_settings.ints.state_slot = 2;
@@ -448,18 +462,18 @@ static void test_rolling_states(void)
    command_event_set_savestate_auto_index(&test_settings);
    runloop_runtime_log_init(&runloop_state);
    CHECK_ROLLING(test_settings.ints.state_slot == 8);
-   CHECK_ROLLING(command_event_main_state(CMD_EVENT_LOAD_STATE));
+   CHECK_ROLLING(command_event_main_state(CMD_EVENT_LOAD_STATE, NULL));
    CHECK_ROLLING(!strcmp(loaded_path, "test.state8"));
 
    runtime_slot = 3;
    runloop_runtime_log_init(&runloop_state);
    CHECK_ROLLING(test_settings.ints.state_slot == 3);
-   CHECK_ROLLING(command_event_main_state(CMD_EVENT_LOAD_STATE));
+   CHECK_ROLLING(command_event_main_state(CMD_EVENT_LOAD_STATE, NULL));
    CHECK_ROLLING(!strcmp(loaded_path, "test.state3"));
    runtime_slot = 0;
    runloop_runtime_log_init(&runloop_state);
    CHECK_ROLLING(test_settings.ints.state_slot == 0);
-   CHECK_ROLLING(command_event_main_state(CMD_EVENT_LOAD_STATE));
+   CHECK_ROLLING(command_event_main_state(CMD_EVENT_LOAD_STATE, NULL));
    CHECK_ROLLING(!strcmp(loaded_path, "test.state"));
 
    runloop_state.entry_state_slot = 8;
@@ -478,7 +492,7 @@ static void test_rolling_states(void)
       add_slot(i);
    command_event_set_savestate_auto_index(&test_settings);
    CHECK_ROLLING(test_settings.ints.state_slot == 9);
-   CHECK_ROLLING(command_event_main_state(CMD_EVENT_LOAD_STATE));
+   CHECK_ROLLING(command_event_main_state(CMD_EVENT_LOAD_STATE, NULL));
    CHECK_ROLLING(!strcmp(loaded_path, "test.state9"));
 
    rolling_reset();
@@ -503,7 +517,7 @@ static void test_rolling_states(void)
    runtime_slot = 9;
    runloop_runtime_log_init(&runloop_state);
    CHECK_ROLLING(test_settings.ints.state_slot == 12);
-   CHECK_ROLLING(command_event_main_state(CMD_EVENT_LOAD_STATE));
+   CHECK_ROLLING(command_event_main_state(CMD_EVENT_LOAD_STATE, NULL));
    CHECK_ROLLING(!strcmp(loaded_path, "test.state12"));
    test_settings.ints.state_slot = INT_MAX;
    CHECK_ROLLING(command_event_get_next_savestate_auto_index(&test_settings) == 0);
@@ -516,13 +530,13 @@ static void test_rolling_states(void)
    add_slot(3);
    command_event_set_savestate_auto_index(&test_settings);
    CHECK_ROLLING(test_settings.ints.state_slot == 3);
-   CHECK_ROLLING(command_event_main_state(CMD_EVENT_LOAD_STATE));
+   CHECK_ROLLING(command_event_main_state(CMD_EVENT_LOAD_STATE, NULL));
    CHECK_ROLLING(has_file(loaded_path));
 
    rolling_reset();
    fill_ring();
    test_settings.ints.state_slot = 10;
-   CHECK_ROLLING(command_event_main_state(CMD_EVENT_SAVE_STATE));
+   CHECK_ROLLING(command_event_main_state(CMD_EVENT_SAVE_STATE, NULL));
    CHECK_ROLLING(has_file("test.state") && file_count == 10);
    test_settings.ints.state_slot = 4;
    finish_save(true);
@@ -532,10 +546,10 @@ static void test_rolling_states(void)
    rolling_reset();
    fill_ring();
    test_settings.ints.state_slot = 10;
-   CHECK_ROLLING(command_event_main_state(CMD_EVENT_SAVE_STATE));
+   CHECK_ROLLING(command_event_main_state(CMD_EVENT_SAVE_STATE, NULL));
    finish_save(false);
    CHECK_ROLLING(has_file("test.state") && file_count == 10);
-   CHECK_ROLLING(command_event_main_state(CMD_EVENT_SAVE_STATE));
+   CHECK_ROLLING(command_event_main_state(CMD_EVENT_SAVE_STATE, NULL));
    finish_save(true);
    CHECK_ROLLING(!has_file("test.state") && has_file("test.state10"));
    CHECK_ROLLING(file_count == 10);
@@ -543,55 +557,55 @@ static void test_rolling_states(void)
    rolling_reset();
    fill_ring();
    test_settings.ints.state_slot = 9;
-   CHECK_ROLLING(command_event_main_state(CMD_EVENT_SAVE_STATE));
+   CHECK_ROLLING(command_event_main_state(CMD_EVENT_SAVE_STATE, NULL));
    finish_save(true);
    CHECK_ROLLING(has_file("test.state") && file_count == 10);
    command_event_set_savestate_auto_index(&test_settings);
    CHECK_ROLLING(test_settings.ints.state_slot == 9);
-   CHECK_ROLLING(command_event_main_state(CMD_EVENT_SAVE_STATE_TO_RAM));
+   CHECK_ROLLING(command_event_main_state(CMD_EVENT_SAVE_STATE_TO_RAM, NULL));
    CHECK_ROLLING(has_file("test.state") && file_count == 10);
    accept_ram_save = false;
-   CHECK_ROLLING(!command_event_main_state(CMD_EVENT_SAVE_STATE_TO_RAM));
+   CHECK_ROLLING(!command_event_main_state(CMD_EVENT_SAVE_STATE_TO_RAM, NULL));
    CHECK_ROLLING(test_settings.ints.state_slot == 9);
    CHECK_ROLLING(has_file("test.state") && file_count == 10);
    accept_ram_save = true;
-   CHECK_ROLLING(command_event_main_state(CMD_EVENT_SAVE_STATE_TO_RAM));
+   CHECK_ROLLING(command_event_main_state(CMD_EVENT_SAVE_STATE_TO_RAM, NULL));
    CHECK_ROLLING(test_settings.ints.state_slot == 9 && file_count == 10);
    accept_save = false;
-   CHECK_ROLLING(!command_event_main_state(CMD_EVENT_SAVE_STATE));
+   CHECK_ROLLING(!command_event_main_state(CMD_EVENT_SAVE_STATE, NULL));
    CHECK_ROLLING(has_file("test.state") && file_count == 10);
    rolling_reset();
    fill_ring();
    add_file("test.state.png");
    delete_failure = "test.state";
    test_settings.ints.state_slot = 10;
-   CHECK_ROLLING(command_event_main_state(CMD_EVENT_SAVE_STATE));
+   CHECK_ROLLING(command_event_main_state(CMD_EVENT_SAVE_STATE, NULL));
    finish_save(true);
    CHECK_ROLLING(has_file("test.state") && has_file("test.state.png"));
    CHECK_ROLLING(has_file("test.state10"));
    delete_failure = NULL;
-   CHECK_ROLLING(command_event_main_state(CMD_EVENT_SAVE_STATE));
+   CHECK_ROLLING(command_event_main_state(CMD_EVENT_SAVE_STATE, NULL));
    finish_save(true);
    CHECK_ROLLING(!has_file("test.state") && !has_file("test.state.png"));
    CHECK_ROLLING(file_count == 10);
    rolling_reset();
    fill_ring();
    test_settings.ints.state_slot = 10;
-   CHECK_ROLLING(command_event_main_state(CMD_EVENT_SAVE_STATE));
+   CHECK_ROLLING(command_event_main_state(CMD_EVENT_SAVE_STATE, NULL));
    pending_path = "test.state";
    finish_save(true);
    CHECK_ROLLING(has_file("test.state") && file_count == 11);
    test_settings.ints.state_slot = 0;
-   CHECK_ROLLING(command_event_main_state(CMD_EVENT_LOAD_STATE));
+   CHECK_ROLLING(command_event_main_state(CMD_EVENT_LOAD_STATE, NULL));
    pending_path = NULL;
    test_settings.ints.state_slot = 10;
-   CHECK_ROLLING(command_event_main_state(CMD_EVENT_SAVE_STATE));
+   CHECK_ROLLING(command_event_main_state(CMD_EVENT_SAVE_STATE, NULL));
    finish_save(true);
    CHECK_ROLLING(!has_file("test.state") && file_count == 10);
    rolling_reset();
    fill_ring();
    test_settings.ints.state_slot = 10;
-   CHECK_ROLLING(command_event_main_state(CMD_EVENT_SAVE_STATE));
+   CHECK_ROLLING(command_event_main_state(CMD_EVENT_SAVE_STATE, NULL));
    strcpy(runloop_state.name.savestate, "other.state");
    test_settings.uints.savestate_max_keep = 100;
    test_settings.ints.state_slot = 2;
@@ -603,11 +617,11 @@ static void test_rolling_states(void)
    CHECK_ROLLING(test_settings.ints.state_slot == 2);
    CHECK_ROLLING(test_settings.uints.savestate_max_keep == 100);
    test_settings.uints.savestate_max_keep = 2;
-   CHECK_ROLLING(command_event_main_state(CMD_EVENT_SAVE_STATE));
+   CHECK_ROLLING(command_event_main_state(CMD_EVENT_SAVE_STATE, NULL));
    finish_save(true);
    CHECK_ROLLING(!has_file("other.state") && has_file("other.state2"));
    CHECK_ROLLING(has_file("test.state10"));
-   CHECK_ROLLING(command_event_main_state(CMD_EVENT_LOAD_STATE));
+   CHECK_ROLLING(command_event_main_state(CMD_EVENT_LOAD_STATE, NULL));
    CHECK_ROLLING(!strcmp(loaded_path, "other.state2"));
    rolling = false;
 }

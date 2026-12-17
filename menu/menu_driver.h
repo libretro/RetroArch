@@ -974,6 +974,14 @@ void menu_display_common_image_upload(void *data,
  * changes. NULL past the list's end. */
 const char *menu_entries_selection_label(size_t i);
 
+void menu_savestate_preview(char *out, size_t len, const char *text,
+      font_data_t *font, int width);
+bool menu_savestate_edit(void (*saved)(void *userdata, int slot));
+
+/* Main thread only. Borrowed until the next cache update. */
+const char *menu_savestate_note(int slot, unsigned *serial);
+void menu_savestate_description(char *s, size_t len, int slot);
+
 /* No save state slot belongs to the row */
 #define MENU_SAVESTATE_ROW_NONE (-2)
 

@@ -36,6 +36,7 @@ SOURCES := save_state_io_test.c \
            $(LIBRETRO_COMM_DIR)/encodings/encoding_utf.c \
            $(LIBRETRO_COMM_DIR)/file/file_path.c \
            $(LIBRETRO_COMM_DIR)/file/file_path_io.c \
+           $(LIBRETRO_COMM_DIR)/formats/json/rjson.c \
            $(LIBRETRO_COMM_DIR)/lists/string_list.c \
            $(LIBRETRO_COMM_DIR)/queues/task_queue.c \
            $(LIBRETRO_COMM_DIR)/rthreads/rthreads.c \
@@ -76,6 +77,7 @@ CFLAGS  += -Wall -std=gnu99 -g1 -O1 \
 # --wrap=calloc so a lane can fail the allocations a finishing task
 # would make, to show the notified caller is told regardless.
 LDFLAGS += -Wl,--wrap=malloc -Wl,--wrap=calloc -lpthread -lm
+LDFLAGS += -Wl,--wrap=filestream_write_file_atomic -Wl,--wrap=filestream_delete
 
 # Extra flags for the caller; CFLAGS= on the command line would replace
 # everything set above instead of adding to it.

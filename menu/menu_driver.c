@@ -51,6 +51,9 @@
 
 #include "../audio/audio_driver.h"
 #include "../configuration_baseline.h"
+#include "../content.h"
+#include "../command.h"
+#include "../runloop.h"
 #ifdef HAVE_AUDIOMIXER
 #include "../gfx/gfx_music_player.h"
 #endif
@@ -398,6 +401,56 @@ const menu_ctx_driver_t *menu_ctx_drivers[] = {
    NULL
 };
 
+/* Auto, the configurable slots 0..998, and a rolling index beyond them. */
+struct menu_state_note
+{
+   struct state_metadata meta;
+   struct menu_state_note *retired_next;
+   int slot;
+};
+
+struct menu_note_read
+{
+   struct state_metadata meta;
+   unsigned serial;
+   int slot;
+   char path[PATH_MAX_LENGTH];
+};
+
+#ifdef RETRO_ATOMIC_HAS_PTR
+static retro_atomic_ptr_t menu_notes[1001];
+#else
+static struct menu_state_note *menu_notes[1001];
+#endif
+static struct menu_state_note *menu_notes_retired;
+static retro_atomic_int_t menu_note_readers = RETRO_ATOMIC_INT_INITIALIZER(0);
+static retro_atomic_int_t menu_note_request
+   = RETRO_ATOMIC_INT_INITIALIZER(MENU_SAVESTATE_ROW_NONE);
+static char menu_note_base[PATH_MAX_LENGTH];
+static unsigned menu_note_serial;
+static int menu_note_generation;
+static bool menu_note_pending;
+
+#define MENU_SAVESTATE_TITLE_MAX_CHARS  32
+#define MENU_SAVESTATE_NOTE_MAX_CHARS  128
+
+enum menu_note_step
+{
+   MENU_NOTE_IDLE,
+   MENU_NOTE_TITLE,
+   MENU_NOTE_NEXT,
+   MENU_NOTE_TEXT
+};
+
+static struct
+{
+   struct state_metadata meta;
+   void (*saved)(void *userdata, int slot);
+   enum menu_note_step step;
+   int slot;
+   char path[PATH_MAX_LENGTH];
+} menu_note_edit;
+
 static struct menu_state menu_driver_state = { 0 };
 static bool menu_pointer_outside_press;
 static char *menu_media_launch_path;
@@ -540,6 +593,359 @@ size_t menu_entries_restorable_selection(const file_list_t *list,
          return selection;
    }
    return list->size ? list->size - 1 : 0;
+}
+
+static unsigned menu_note_index(int slot)
+{
+   return slot >= 999 ? 1000 : (unsigned)(slot + 1);
+}
+
+/* Only the main thread publishes rows. A draw may still hold the old one. */
+static void menu_note_publish(unsigned index, struct menu_state_note *row)
+{
+#ifdef RETRO_ATOMIC_HAS_PTR
+   struct menu_state_note *old = (struct menu_state_note*)
+         retro_atomic_exchange_ptr(&menu_notes[index], row);
+#else
+   struct menu_state_note *old = menu_notes[index];
+   menu_notes[index] = row;
+#endif
+   if (old)
+   {
+      old->retired_next  = menu_notes_retired;
+      menu_notes_retired = old;
+   }
+}
+
+static void menu_notes_reclaim(void)
+{
+   /* An RMW pairs with reader entry even at zero: a later reader
+    * must see the replacement. Never wait for an earlier reader. */
+   if (!menu_notes_retired || retro_atomic_fetch_add_int(&menu_note_readers, 0))
+      return;
+   while (menu_notes_retired)
+   {
+      struct menu_state_note *row = menu_notes_retired;
+      menu_notes_retired = row->retired_next;
+      free(row->meta.title);
+      free(row->meta.note);
+      free(row);
+   }
+}
+
+static void menu_notes_reset(void)
+{
+   unsigned i;
+   menu_note_serial++;
+   menu_note_base[0] = '\0';
+   for (i = 0; i < ARRAY_SIZE(menu_notes); i++)
+      menu_note_publish(i, NULL);
+   menu_notes_reclaim();
+}
+
+static const struct state_metadata *menu_note_lookup(int slot)
+{
+   unsigned index = menu_note_index(slot);
+#ifdef RETRO_ATOMIC_HAS_PTR
+   const struct menu_state_note *row = (const struct menu_state_note*)
+         retro_atomic_load_acquire_ptr(&menu_notes[index]);
+#else
+   const struct menu_state_note *row = menu_notes[index];
+#endif
+   return row && row->slot == slot ? &row->meta : NULL;
+}
+
+static const struct state_metadata *menu_note_get(int slot)
+{
+   const struct state_metadata *meta;
+   if (slot < -1)
+      return NULL;
+   meta = menu_note_lookup(slot);
+   if (!meta)
+      retro_atomic_cas_int(&menu_note_request, MENU_SAVESTATE_ROW_NONE, slot);
+   return meta;
+}
+
+/* A successful borrow lasts through the caller's last string access. */
+static const struct state_metadata *menu_note_acquire(int slot)
+{
+   const struct state_metadata *meta;
+#ifndef RETRO_ATOMIC_HAS_PTR
+   if (video_driver_thread_wrapper_active())
+      return NULL;
+#endif
+   retro_atomic_inc_int(&menu_note_readers);
+   meta = menu_note_get(slot);
+   if (!meta)
+      retro_atomic_dec_int(&menu_note_readers);
+   return meta;
+}
+
+static void menu_note_release(void)
+{
+   retro_atomic_dec_int(&menu_note_readers);
+}
+
+static void menu_note_read_handler(retro_task_t *task)
+{
+   struct menu_note_read *read = (struct menu_note_read*)task->state;
+   if (path_is_valid(read->path))
+      content_state_metadata_read(read->path, &read->meta);
+   task_set_data(task, read);
+   task_set_flags(task, RETRO_TASK_FLG_FINISHED, true);
+}
+
+static void menu_note_refresh_layout(void)
+{
+   struct menu_state *menu_st = &menu_driver_state;
+   if (     (menu_st->flags & MENU_ST_FLAG_ALIVE)
+         && menu_st->driver_ctx && menu_st->driver_ctx->environ_cb
+         && config_get_ptr()->bools.menu_show_sublabels)
+      menu_st->driver_ctx->environ_cb(MENU_ENVIRON_SAVESTATE_NOTE_CHANGED,
+            NULL, menu_st->userdata);
+}
+
+static void menu_note_read_done(retro_task_t *task, void *data,
+      void *userdata, const char *error)
+{
+   struct menu_note_read *read = (struct menu_note_read*)task->state;
+   struct menu_state_note *row;
+   menu_note_pending = false;
+   if (data && !error && read->serial == menu_note_serial
+         && (row = (struct menu_state_note*)malloc(sizeof(*row))))
+   {
+      row->meta = read->meta;
+      row->slot = read->slot;
+      menu_note_publish(menu_note_index(read->slot), row);
+      menu_notes_reclaim();
+      if (!string_is_empty(row->meta.note))
+         menu_note_refresh_layout();
+      /* Some drivers keep the selected sublabel until navigation. */
+      if (menu_driver_state.driver_ctx && menu_driver_state.driver_ctx->navigation_set
+            && (menu_driver_state.flags & MENU_ST_FLAG_ALIVE))
+      {
+         bool dropdown;
+         if (menu_savestate_row_slot(menu_driver_state.selection_ptr,
+                  config_get_ptr()->ints.state_slot, &dropdown) == read->slot)
+            menu_driver_state.driver_ctx->navigation_set(menu_driver_state.userdata, false);
+      }
+   }
+   else
+   {
+      free(read->meta.title);
+      free(read->meta.note);
+   }
+   free(read);
+}
+
+static void menu_notes_poll(void)
+{
+   const char *base = runloop_state_get_ptr()->name.savestate;
+   int generation   = runloop_savestate_generation();
+   struct menu_note_read *read;
+   retro_task_t *task;
+   int slot;
+
+   menu_notes_reclaim();
+   if (*menu_note_base && (generation != menu_note_generation
+            || !string_is_equal(base, menu_note_base)))
+   {
+      menu_notes_reset();
+      menu_note_refresh_layout();
+   }
+   if (menu_note_pending || retro_atomic_load_relaxed_int(&menu_note_request)
+         == MENU_SAVESTATE_ROW_NONE)
+      return;
+   slot = retro_atomic_exchange_int(&menu_note_request, MENU_SAVESTATE_ROW_NONE);
+   if (!*base || slot < -1 || menu_note_lookup(slot))
+      return;
+   if (!*menu_note_base)
+   {
+      menu_note_generation = generation;
+      strlcpy(menu_note_base, base, sizeof(menu_note_base));
+   }
+   if (!(read = (struct menu_note_read*)calloc(1, sizeof(*read))))
+      return;
+   if (!runloop_get_savestate_path(read->path, sizeof(read->path), slot)
+         || !(task = task_init()))
+   {
+      free(read);
+      return;
+   }
+   read->slot        = slot;
+   read->serial      = menu_note_serial;
+   task->state       = read;
+   task->handler     = menu_note_read_handler;
+   task->callback    = menu_note_read_done;
+   task->flags      |= RETRO_TASK_FLG_MUTE;
+   menu_note_pending = task_queue_push(task);
+   if (!menu_note_pending)
+   {
+      free(read);
+      free(task);
+   }
+}
+
+/* Only menu labels are single-line. Keep the cached text intact. */
+static void menu_note_copy(char *out, size_t len, const char *text)
+{
+   size_t n = utf8cpy(out, len, text, len);
+   if (text[n] && len >= 4)
+   {
+      while (n && (n + 4 > len || (out[n] & 0xc0) == 0x80))
+         n--;
+      memcpy(out + n, "...", 4);
+   }
+   while (n)
+   {
+      n--;
+      if (out[n] == '\n' || out[n] == '\r')
+         out[n] = ' ';
+   }
+}
+
+static void menu_note_append(char *buf, size_t len, const char *text)
+{
+   size_t used = strlen(buf);
+   if (text && *text && used + 6 < len)
+   {
+      strlcpy_lit(buf + used, " - ", len - used);
+      menu_note_copy(buf + used + 3, len - used - 3, text);
+   }
+}
+
+const char *menu_savestate_note(int slot, unsigned *serial)
+{
+   const struct state_metadata *meta = menu_note_get(slot);
+   *serial = menu_note_serial;
+   return meta ? meta->note : NULL;
+}
+
+void menu_savestate_description(char *s, size_t len, int slot)
+{
+   const struct state_metadata *meta = menu_note_acquire(slot);
+   if (meta)
+   {
+      menu_note_append(s, len, meta->title);
+      menu_note_append(s, len, meta->note);
+      menu_note_release();
+   }
+}
+
+void menu_savestate_preview(char *out, size_t len, const char *text,
+      font_data_t *font, int width)
+{
+   gfx_animation_ctx_ticker_smooth_t ticker = {0};
+   unsigned offset = 0;
+   if (!len)
+      return;
+   *out = '\0';
+   if (width <= 0)
+      return;
+   ticker.src_str     = text;
+   ticker.dst_str     = out;
+   ticker.dst_str_len = len;
+   ticker.font        = font;
+   ticker.font_scale  = 1.0f;
+   ticker.glyph_width = 1;
+   ticker.field_width = width;
+   ticker.x_offset    = &offset;
+   gfx_animation_ticker_smooth(&ticker);
+}
+
+static void menu_note_cancel(void)
+{
+   free(menu_note_edit.meta.title);
+   free(menu_note_edit.meta.note);
+   memset(&menu_note_edit, 0, sizeof(menu_note_edit));
+}
+
+static int menu_note_target(settings_t *settings)
+{
+   return settings->bools.savestate_auto_index
+      ? command_event_get_next_savestate_auto_index(settings)
+      : settings->ints.state_slot;
+}
+
+static bool menu_note_target_valid(void)
+{
+   char path[PATH_MAX_LENGTH];
+   return menu_note_target(config_get_ptr()) == menu_note_edit.slot
+      && runloop_get_savestate_path(path, sizeof(path), menu_note_edit.slot)
+      && string_is_equal(path, menu_note_edit.path);
+}
+
+static void menu_note_complete(void *userdata, const char *text)
+{
+   bool title = menu_note_edit.step == MENU_NOTE_TITLE;
+   char *value = NULL;
+   if (title || menu_note_edit.step == MENU_NOTE_TEXT)
+   {
+      /* Return on an untouched line supplies NULL. Native cancel does too,
+       * but retains a native buffer. */
+      if (text || !*menu_driver_state.input_dialog_keyboard_buffer)
+      {
+         const char *src = text ? text : "";
+         size_t len = utf8skip(src, title ? MENU_SAVESTATE_TITLE_MAX_CHARS
+               : MENU_SAVESTATE_NOTE_MAX_CHARS) - src;
+         if ((value = (char*)malloc(len + 1)))
+         {
+            memcpy(value, src, len);
+            value[len] = '\0';
+         }
+      }
+   }
+   menu_input_dialog_end();
+   if (!value)
+   {
+      menu_note_cancel();
+      return;
+   }
+   if (title)
+   {
+      menu_note_edit.meta.title = value;
+      menu_note_edit.step       = MENU_NOTE_NEXT;
+      return;
+   }
+   menu_note_edit.meta.note = value;
+   if (menu_note_target_valid()
+         && command_event(CMD_EVENT_SAVE_STATE, &menu_note_edit.meta))
+   {
+      if (menu_note_edit.saved)
+         menu_note_edit.saved(menu_driver_state.userdata, menu_note_edit.slot);
+      else if (config_get_ptr()->bools.menu_savestate_resume)
+      {
+         menu_note_cancel();
+         command_event(CMD_EVENT_RESUME, NULL);
+         return;
+      }
+   }
+   menu_note_cancel();
+}
+
+static bool menu_note_open(bool title)
+{
+   menu_input_ctx_line_t line = {0};
+   line.label = msg_hash_to_str(title ? MSG_INPUT_STATE_TITLE : MSG_INPUT_STATE_NOTE);
+   line.cb    = menu_note_complete;
+   menu_note_edit.step = title ? MENU_NOTE_TITLE : MENU_NOTE_TEXT;
+   if (menu_input_dialog_start(&line))
+      return true;
+   menu_note_cancel();
+   return false;
+}
+
+bool menu_savestate_edit(void (*saved)(void *userdata, int slot))
+{
+   if (menu_note_edit.step != MENU_NOTE_IDLE
+         || (menu_driver_state.flags & MENU_ST_FLAG_INP_DLG_KB_DISPLAY))
+      return false;
+   menu_note_edit.slot = menu_note_target(config_get_ptr());
+   if (!runloop_get_savestate_path(menu_note_edit.path,
+            sizeof(menu_note_edit.path), menu_note_edit.slot))
+      return false;
+   menu_note_edit.saved = saved;
+   return menu_note_open(true);
 }
 
 void menu_entry_get(menu_entry_t *entry, size_t stack_idx,
@@ -711,6 +1117,47 @@ void menu_entry_get(menu_entry_t *entry, size_t stack_idx,
       else
          if (*newpath)
             strlcpy(entry->path, newpath, sizeof(entry->path));
+   }
+   if (use_representation && entry_label && list == selection_buf
+         && (entry->type == MENU_SETTING_ACTION_STATE_SLOT_RUN
+            || string_is_equal(entry_label, MENU_ENUM_LABEL_STATE_SLOT_STR)
+            || (*entry_label >= '0' && *entry_label <= '9'
+               && string_to_unsigned(entry_label) == MENU_ENUM_LABEL_STATE_SLOT)))
+   {
+      bool dropdown;
+      int slot = menu_savestate_row_slot(i, config_get_ptr()->ints.state_slot, &dropdown);
+      const struct state_metadata *meta = menu_note_acquire(slot);
+      if (meta)
+      {
+         bool show_note = config_get_ptr()->bools.menu_show_sublabels;
+         if (dropdown && (entry_flags & MENU_ENTRY_FLAG_RICH_LABEL_ENABLED)
+               && *entry->rich_label)
+         {
+            menu_note_append(entry->rich_label, sizeof(entry->rich_label), meta->title);
+            if (!show_note)
+               menu_note_append(entry->rich_label, sizeof(entry->rich_label), meta->note);
+         }
+         if (dropdown && path_enabled)
+         {
+            if (!*entry->path && path)
+               strlcpy(entry->path, path, sizeof(entry->path));
+            menu_note_append(entry->path, sizeof(entry->path), meta->title);
+            if (!show_note)
+               menu_note_append(entry->path, sizeof(entry->path), meta->note);
+         }
+         else if (!dropdown && (entry_flags & MENU_ENTRY_FLAG_VALUE_ENABLED))
+         {
+            menu_note_append(entry->value, sizeof(entry->value), meta->title);
+            if (!show_note)
+               menu_note_append(entry->value, sizeof(entry->value), meta->note);
+         }
+         if (meta->note && *meta->note && (entry_flags & MENU_ENTRY_FLAG_SUBLABEL_ENABLED))
+         {
+            menu_note_copy(entry->sublabel, sizeof(entry->sublabel), meta->note);
+            entry->savestate_note = true;
+         }
+         menu_note_release();
+      }
    }
 }
 
@@ -5194,6 +5641,9 @@ void menu_driver_frame(bool menu_is_alive, video_frame_info_t *video_info)
 void menu_driver_destroy(
       struct menu_state *menu_st)
 {
+   menu_notes_reset();
+   retro_atomic_store_relaxed_int(&menu_note_request, MENU_SAVESTATE_ROW_NONE);
+   menu_note_cancel();
    menu_pointer_outside_press = false;
    if (!task_content_load_pending() || (menu_driver_media_startup_token() & 1))
       menu_driver_media_open(NULL);
@@ -6636,6 +7086,17 @@ unsigned menu_event(
        * consumes input when no native panel owns the line. */
       bool native_kb = input_osk_native_active();
 
+      if (     (menu_note_edit.step == MENU_NOTE_TITLE || menu_note_edit.step == MENU_NOTE_TEXT)
+            && (BIT256_GET_PTR(p_trigger_input, RETRO_DEVICE_ID_JOYPAD_SELECT)
+               || (BIT256_GET_PTR(p_trigger_input, menu_cancel_btn)
+                  && (native_kb || !input_driver_keyboard_line_length()))))
+      {
+         menu_note_cancel();
+         menu_input_dialog_end();
+         input_driver_keyboard_line_end();
+         BIT256_CLEAR_ALL_PTR(p_trigger_input);
+      }
+
       if (!native_kb)
       {
       bool show_osk_symbols = input_event_osk_show_symbol_pages(menu_st->driver_data);
@@ -7835,6 +8296,16 @@ void menu_driver_toggle(
    bool video_scanline_sync           = false;
    bool video_vsync                   = false;
    bool video_frame_delay_auto        = false;
+
+   if (!on && menu_note_edit.step != MENU_NOTE_IDLE)
+   {
+      if (menu_st->flags & MENU_ST_FLAG_INP_DLG_KB_DISPLAY)
+      {
+         menu_input_dialog_end();
+         input_driver_keyboard_line_end();
+      }
+      menu_note_cancel();
+   }
 
    if (settings)
    {
@@ -10371,6 +10842,16 @@ bool menu_driver_iterate(
 #ifdef HAVE_AUDIOMIXER
    gfx_music_player_reap();
 #endif
+   menu_notes_poll();
+   /* The input driver releases the title line after its callback returns. */
+   if (menu_note_edit.step == MENU_NOTE_NEXT)
+   {
+      if (action == MENU_ACTION_CANCEL || !menu_note_target_valid())
+         menu_note_cancel();
+      else
+         menu_note_open(false);
+      action = MENU_ACTION_NOOP;
+   }
    menu_dirwalk_poll();
    menu_displaylist_filebrowser_poll();
    menu_displaylist_staged_poll();
@@ -10554,7 +11035,8 @@ int menu_savestate_row_slot(size_t i, int current_slot,
 
    if (     string_is_equal(label, MENU_ENUM_LABEL_STATE_SLOT_STR)
          || string_is_equal(label, MENU_ENUM_LABEL_LOAD_STATE_STR)
-         || string_is_equal(label, MENU_ENUM_LABEL_SAVE_STATE_STR))
+         || string_is_equal(label, MENU_ENUM_LABEL_SAVE_STATE_STR)
+         || string_is_equal(label, MENU_ENUM_LABEL_SAVE_STATE_WITH_METADATA_STR))
       return current_slot;
 
    return MENU_SAVESTATE_ROW_NONE;
@@ -10621,6 +11103,7 @@ size_t menu_update_fullscreen_thumbnail_label(
                string_is_equal(selected_entry.label, MENU_ENUM_LABEL_STATE_SLOT_STR)
             || string_is_equal(selected_entry.label, MENU_ENUM_LABEL_LOAD_STATE_STR)
             || string_is_equal(selected_entry.label, MENU_ENUM_LABEL_SAVE_STATE_STR)
+            || string_is_equal(selected_entry.label, MENU_ENUM_LABEL_SAVE_STATE_WITH_METADATA_STR)
                )
            )
    {
@@ -10635,7 +11118,8 @@ size_t menu_update_fullscreen_thumbnail_label(
       _len += runloop_state_slot_append_date(s + _len, len - _len,
             runloop_state_get_ptr()->name.savestate,
             slot, config_get_ptr());
-      return _len;
+      menu_savestate_description(s, len, slot);
+      return strlen(s);
    }
    else if (string_to_unsigned(selected_entry.label) == MENU_ENUM_LABEL_STATE_SLOT
          || string_is_equal(selected_entry.label, MENU_ENUM_LABEL_STATE_SLOT_RUN_STR))

@@ -49,6 +49,7 @@ RETRO_BEGIN_DECLS
 #define FILE_PATH_LPL_EXTENSION ".lpl"
 #define FILE_PATH_THUMBS_EXTENSION ".thumbs"
 #define FILE_PATH_PNG_EXTENSION ".png"
+#define FILE_PATH_JSON_EXTENSION ".json"
 #define FILE_PATH_RDB_EXTENSION ".rdb"
 #define FILE_PATH_INDEX_URL ".index"
 #define FILE_PATH_INDEX_DIRS_URL ".index-dirs"

@@ -26,6 +26,7 @@
 #include <streams/rzip_stream.h>
 #include <rthreads/rthreads.h>
 #include <file/file_path.h>
+#include <formats/rjson.h>
 #include <retro_miscellaneous.h>
 #include <retro_timers.h>
 #include <features/features_cpu.h>
@@ -108,6 +109,7 @@
    the budget the behaviour is therefore byte-for-byte what it was
    before this budget existed - there is no worst case to regress. */
 #define SAVE_STATE_TICK_BUDGET_US 2000
+#define SAVE_STATE_METADATA_MAX_SIZE 65536
 
 #define RASTATE_VERSION 1
 #define RASTATE_MEM_BLOCK "MEM "
@@ -162,6 +164,8 @@ typedef struct save_task_state
    intfstream_t *file;
    void *data;
    void *undo_data;
+   struct state_metadata meta;
+   struct state_metadata undo_meta;
    /* A backup load's destination lent by the backup it replaces
     * (spare_size bytes held, spare_capacity allocated); data takes it
     * when large enough, and one not taken goes back still holding
@@ -176,6 +180,7 @@ typedef struct save_task_state
    ssize_t bytes_read;
    int state_slot;
    uint8_t flags;
+   bool metadata_failed;
    /* Frontend rastate blocks, captured on the main thread at push for
     * the background path: SET_SAVE_STATE_IN_BACKGROUND is the core's
     * promise about its own serialize, not about the frontend's replay
@@ -199,6 +204,7 @@ typedef save_task_state_t load_task_data_t;
 /* Holds the previous saved state
  * Can be restored to disk with undo_save_state(). */
 static struct save_state_buf undo_save_buf;
+static struct state_metadata undo_save_meta;
 
 /* Holds the data from before a load_state() operation
  * Can be restored with undo_load_state(). */
@@ -248,8 +254,16 @@ static save_task_state_t *state_tasks_pending;
 static void content_load_and_save_state_cb(retro_task_t *task,
       void *task_data, void *user_data, const char *error);
 static bool task_push_save_state(const char *path, void *data, size_t len,
-      bool autosave, bool first, int slot,
+      bool autosave, bool first, int slot, struct state_metadata *meta,
       retro_task_callback_t cb, void *user_data);
+
+static void state_metadata_free(struct state_metadata *meta)
+{
+   free(meta->title);
+   free(meta->note);
+   meta->title = NULL;
+   meta->note  = NULL;
+}
 
 /* A lent backup allocation the load did not take is still that
  * backup: it goes back, unless a later one has arrived meanwhile. */
@@ -421,12 +435,13 @@ static void state_tasks_release(void)
          load_state_tasks_pending--;
          queued = task_push_save_state(state->path, state->undo_data,
                state->undo_size, state->flags & SAVE_TASK_FLAG_AUTOSAVE,
-               true, state->state_slot, state->done_cb, task->user_data);
+               true, state->state_slot, &state->undo_meta, state->done_cb, task->user_data);
          if (!queued && state->done_cb)
             state->done_cb(NULL, state->path, task->user_data,
                   msg_hash_to_str(MSG_FAILED_TO_SAVE_STATE_TO));
          task_free_title(task);
          state_task_return_spare(state);
+         state_metadata_free(&state->undo_meta);
          free(state);
          free(task);
          if (!queued)
@@ -644,6 +659,14 @@ bool content_undo_load_state(void)
    return true;
 }
 
+static void state_metadata_warn(const char *path)
+{
+   const char *msg = msg_hash_to_str(MSG_STATE_METADATA_FAILED);
+   RARCH_WARN("[State] %s \"%s\".\n", msg, path);
+   runloop_msg_queue_push(msg, strlen(msg), 2, 180, false, NULL,
+         MESSAGE_QUEUE_ICON_DEFAULT, MESSAGE_QUEUE_CATEGORY_WARNING);
+}
+
 static void undo_save_state_cb(retro_task_t *task,
       void *task_data,
       void *user_data, const char *error)
@@ -656,6 +679,8 @@ static void undo_save_state_cb(retro_task_t *task,
 
    /* The undo took the backup with it at its push; whatever
     * undo_save_buf holds now is a later save's */
+   if (state->metadata_failed)
+      state_metadata_warn(state->path);
    free(state);
    state_tasks_release();
 }
@@ -670,6 +695,102 @@ bool content_finish_tmp(const char *path, bool ok)
    if (ret == 1 && path_is_valid(path))
       filestream_delete(tmp_path);
    return ret == 0;
+}
+
+static bool state_metadata_path(char *out, size_t len, const char *path)
+{
+   return strlcpy(out, path, len) < len
+         && strlcat(out, FILE_PATH_JSON_EXTENSION, len) < len;
+}
+
+void content_state_metadata_read(const char *path, struct state_metadata *meta)
+{
+   char name[PATH_MAX_LENGTH];
+   RFILE *file;
+   int64_t size;
+   char *buf;
+   rjson_t *reader;
+   enum rjson_type type;
+
+   if (!state_metadata_path(name, sizeof(name), path)
+         || !(file = filestream_open(name, RETRO_VFS_FILE_ACCESS_READ, 0)))
+      return;
+   size = filestream_get_size(file);
+   buf  = size > 0 && size <= SAVE_STATE_METADATA_MAX_SIZE
+         ? (char*)malloc((size_t)size) : NULL;
+   if (!buf || filestream_read(file, buf, size) != size)
+   {
+      filestream_close(file);
+      free(buf);
+      return;
+   }
+   filestream_close(file);
+   if ((reader = rjson_open_lent(buf, (size_t)size)))
+   {
+      if (rjson_next(reader) == RJSON_OBJECT)
+      {
+         while ((type = rjson_next(reader)) == RJSON_STRING)
+         {
+            const char *key = rjson_get_string(reader, NULL);
+            char **field    = !strcmp(key, "title") ? &meta->title
+                            : !strcmp(key, "note")  ? &meta->note : NULL;
+            if (rjson_next(reader) != RJSON_STRING)
+               break;
+            if (field && !*field)
+               *field = strdup(rjson_get_string(reader, NULL));
+         }
+         if (type != RJSON_OBJECT_END || rjson_next(reader) != RJSON_DONE)
+            state_metadata_free(meta);
+      }
+      rjson_free(reader);
+   }
+   free(buf);
+}
+
+static bool state_metadata_remove(const char *path)
+{
+   char name[PATH_MAX_LENGTH];
+   return state_metadata_path(name, sizeof(name), path)
+         && (filestream_delete(name) == 0 || !path_is_valid(name));
+}
+
+static bool task_save_write_metadata(const save_task_state_t *state)
+{
+   char path[PATH_MAX_LENGTH];
+   rjsonwriter_t *writer;
+   const char *json;
+   int len;
+   bool ok;
+
+   if (!state_metadata_path(path, sizeof(path), state->path))
+      return false;
+
+   if (!(writer = rjsonwriter_open_memory()))
+      return false;
+
+   rjsonwriter_raw(writer, "{", 1);
+   if (state->meta.title)
+   {
+      rjsonwriter_add_string(writer, "title");
+      rjsonwriter_raw(writer, ":", 1);
+      rjsonwriter_add_string(writer, state->meta.title);
+   }
+   if (state->meta.note)
+   {
+      if (state->meta.title)
+         rjsonwriter_raw(writer, ",", 1);
+      rjsonwriter_add_string(writer, "note");
+      rjsonwriter_raw(writer, ":", 1);
+      rjsonwriter_add_string(writer, state->meta.note);
+   }
+   rjsonwriter_raw(writer, "}\n", 2);
+
+   /* Borrow the writer's buffer until the synchronous write returns. */
+   json = rjsonwriter_get_memory_buffer(writer, &len);
+   ok   = json && len > 0 && len <= SAVE_STATE_METADATA_MAX_SIZE
+         && filestream_write_file_atomic(path, json, len);
+   rjsonwriter_free(writer);
+   return ok;
 }
 
 /**
@@ -725,6 +846,18 @@ static void task_save_handler_finished(retro_task_t *task,
                msg_hash_to_str(MSG_FAILED_TO_SAVE_STATE_TO)));
    }
 
+   if (!task_get_error(task))
+   {
+      if (!state->meta.title && !state->meta.note)
+         state->metadata_failed = !state_metadata_remove(state->path);
+      else if (!task_save_write_metadata(state))
+      {
+         /* The old sidecar no longer describes the committed state. */
+         state_metadata_remove(state->path);
+         state->metadata_failed = true;
+      }
+   }
+
    /* The file is in place, or the old one still is: either way the
     * dates read before this are read again */
    runloop_savestate_files_changed();
@@ -738,6 +871,7 @@ static void task_save_handler_finished(retro_task_t *task,
    }
    free(state->fe_replay);
    free(state->fe_cheevos);
+   state_metadata_free(&state->meta);
    state->fe_replay  = NULL;
    state->fe_cheevos = NULL;
 
@@ -1345,6 +1479,7 @@ static bool task_push_undo_save_state(const char *path, void *data, size_t len)
       strlcpy(state->path, path, sizeof(state->path));
       state->data           = data;
       state->size           = len;
+      state->meta           = undo_save_meta;
       state->flags         |= SAVE_TASK_FLAG_UNDO_SAVE;
       state->state_slot     = settings->ints.state_slot;
       if (video_driver_cached_frame_is_hw_render())
@@ -1406,6 +1541,7 @@ bool content_undo_save_state(void)
       if (task_push_undo_save_state(undo_save_buf.path, data,
                undo_save_buf.size))
       {
+         undo_save_meta.title = undo_save_meta.note = NULL;
          undo_save_buf.size     = 0;
          undo_save_buf.capacity = 0;
          return true;
@@ -1444,6 +1580,9 @@ static void task_load_handler_finished(retro_task_t *task,
 
    if (!task_get_error(task) && ((flg & RETRO_TASK_FLG_CANCELLED) > 0))
       task_set_error(task, strdup("Task canceled"));
+
+   if ((state->flags & SAVE_TASK_FLAG_LOAD_TO_BACKUP_BUFF) && !task_get_error(task))
+      content_state_metadata_read(state->path, &state->meta);
 
    /* The state, with the data read into it, is the callback's
     * task_data, which frees both: nothing is allocated here, so the
@@ -1958,6 +2097,8 @@ static void content_load_state_apply(retro_task_t *task,
       if (undo_save_buf.data)
          free(undo_save_buf.data);
 
+      state_metadata_free(&undo_save_meta);
+      undo_save_meta         = load_data->meta;
       undo_save_buf.data     = buf;
       undo_save_buf.size     = _len;
       undo_save_buf.capacity = load_data->capacity;
@@ -2091,6 +2232,7 @@ error:
    }
    if (buf)
       free(buf);
+   state_metadata_free(&load_data->meta);
    free(load_data);
 }
 
@@ -2119,14 +2261,14 @@ static void save_state_cb(retro_task_t *task,
       save_state_tasks_pending--;
    if (state->done_cb)
       state->done_cb(task, state->path, user_data, error);
+   if (state->metadata_failed)
+      state_metadata_warn(state->path);
 #ifdef HAVE_SCREENSHOTS
    {
-      char               *path   = strdup(state->path);
       if (state->flags & SAVE_TASK_FLAG_THUMBNAIL_ENABLE)
          take_screenshot(config_get_ptr()->paths.directory_screenshot,
-               path, true,
+               state->path, true,
                state->flags & SAVE_TASK_FLAG_HAS_VALID_FB, false, true);
-      free(path);
    }
 #endif
 
@@ -2194,7 +2336,7 @@ static void content_capture_frontend_blocks(save_task_state_t *state)
  * Create a new task to save the content state.
  **/
 static bool task_push_save_state(const char *path, void *data, size_t len,
-      bool autosave, bool first, int slot,
+      bool autosave, bool first, int slot, struct state_metadata *meta,
       retro_task_callback_t cb, void *user_data)
 {
    settings_t     *settings        = config_get_ptr();
@@ -2249,8 +2391,12 @@ static bool task_push_save_state(const char *path, void *data, size_t len,
    else
       task->flags               &= ~RETRO_TASK_FLG_MUTE;
 
+   if (meta)
+      state->meta = *meta;
    if (first ? state_task_push_first(task) : state_task_push(task))
    {
+      if (meta)
+         meta->title = meta->note = NULL;
       save_state_tasks_pending++;
       return true;
    }
@@ -2299,6 +2445,8 @@ static void content_load_and_save_state_cb(retro_task_t *task,
    bool               autosave;
    retro_task_callback_t done_cb;
 
+   struct state_metadata meta = load_data->undo_meta;
+
    path     = strdup(load_data->path);
    data     = load_data->undo_data;
    size     = load_data->undo_size;
@@ -2312,7 +2460,7 @@ static void content_load_and_save_state_cb(retro_task_t *task,
 
    /* The save this backup load was for goes ahead of anything held: a
     * Load State held behind it loads what it writes. */
-   if (     !task_push_save_state(path, data, size, autosave, true, slot,
+   if (     !task_push_save_state(path, data, size, autosave, true, slot, &meta,
                done_cb, user_data)
          && done_cb)
    {
@@ -2322,6 +2470,7 @@ static void content_load_and_save_state_cb(retro_task_t *task,
       done_cb(NULL, path, user_data, msg);
    }
 
+   state_metadata_free(&meta);
    free(path);
    state_tasks_release();
 }
@@ -2338,7 +2487,7 @@ static void content_load_and_save_state_cb(retro_task_t *task,
  **/
 static bool task_push_load_and_save_state(const char *path, void *data,
       size_t len, bool load_to_backup_buffer, bool autosave,
-      retro_task_callback_t cb, void *user_data)
+      retro_task_callback_t cb, void *user_data, struct state_metadata *meta)
 {
    retro_task_t      *task        = NULL;
    settings_t        *settings    = config_get_ptr();
@@ -2398,8 +2547,12 @@ static bool task_push_load_and_save_state(const char *path, void *data,
       undo_save_buf.capacity = 0;
    }
 
+   if (meta)
+      state->undo_meta = *meta;
    if (state_task_push(task))
    {
+      if (meta)
+         meta->title = meta->note = NULL;
       load_state_tasks_pending++;
       return true;
    }
@@ -2495,6 +2648,9 @@ bool content_auto_save_state(const char *path)
 
    if (!content_finish_tmp(path, _close_ret == 0))
       return false;
+   if (!state_metadata_remove(path))
+      state_metadata_warn(path);
+   runloop_savestate_files_changed();
 
 #ifdef HAVE_SCREENSHOTS
    if (settings->bools.savestate_thumbnail_enable)
@@ -2519,11 +2675,26 @@ bool content_auto_save_state(const char *path)
  **/
 bool content_save_state(const char *path, bool save_to_disk)
 {
-   return content_save_state_notify(path, save_to_disk, NULL, NULL);
+   return content_save_state_with_metadata_notify(path, save_to_disk,
+         NULL, NULL, NULL);
 }
 
 bool content_save_state_notify(const char *path, bool save_to_disk,
       retro_task_callback_t cb, void *user_data)
+{
+   return content_save_state_with_metadata_notify(path, save_to_disk,
+         NULL, cb, user_data);
+}
+
+bool content_save_state_with_metadata(const char *path, bool save_to_disk,
+      struct state_metadata *meta)
+{
+   return content_save_state_with_metadata_notify(path, save_to_disk,
+         meta, NULL, NULL);
+}
+
+bool content_save_state_with_metadata_notify(const char *path, bool save_to_disk,
+      struct state_metadata *meta, retro_task_callback_t cb, void *user_data)
 {
    size_t _len;
    void *data  = NULL;
@@ -2622,10 +2793,10 @@ bool content_save_state_notify(const char *path, bool save_to_disk,
       RARCH_LOG("[State] %s...\n",
             msg_hash_to_str(MSG_FILE_ALREADY_EXISTS_SAVING_TO_BACKUP_BUFFER));
       return task_push_load_and_save_state(path, data, _len, true, false,
-            cb, user_data);
+            cb, user_data, meta);
    }
    return task_push_save_state(path, data, _len, false, false,
-         config_get_ptr()->ints.state_slot, cb, user_data);
+         config_get_ptr()->ints.state_slot, meta, cb, user_data);
 }
 
 /**
@@ -2839,6 +3010,8 @@ static void state_tasks_discard_held(void)
          free(state->undo_data);
          free(state->fe_replay);
          free(state->fe_cheevos);
+         state_metadata_free(&state->meta);
+         state_metadata_free(&state->undo_meta);
          free(state);
       }
       task_free_title(task);
@@ -2857,6 +3030,7 @@ void content_reset_savestate_backups(void)
       undo_save_buf.data = NULL;
    }
 
+   state_metadata_free(&undo_save_meta);
    undo_save_buf.path[0]  = '\0';
    undo_save_buf.size     = 0;
    undo_save_buf.capacity = 0;
@@ -3043,7 +3217,12 @@ bool content_ram_state_to_file(const char *path)
                ram_buf.state_buf.data, ram_buf.state_buf.size);
 
       if (written)
+      {
+         if (!state_metadata_remove(path))
+            state_metadata_warn(path);
+         runloop_savestate_files_changed();
          goto success;
+      }
    }
 
    return false;

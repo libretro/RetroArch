@@ -627,6 +627,7 @@ extern const struct msg_hash_us_lbl_blob_s msg_hash_us_lbl_blob;
 #define MENU_ENUM_LABEL_SAVE_AS_CONFIG_STR (msg_hash_us_lbl_blob.m_MENU_ENUM_LABEL_SAVE_AS_CONFIG)
 #define MENU_ENUM_LABEL_SAVE_MAIN_CONFIG_STR (msg_hash_us_lbl_blob.m_MENU_ENUM_LABEL_SAVE_MAIN_CONFIG)
 #define MENU_ENUM_LABEL_SAVE_STATE_STR (msg_hash_us_lbl_blob.m_MENU_ENUM_LABEL_SAVE_STATE)
+#define MENU_ENUM_LABEL_SAVE_STATE_WITH_METADATA_STR (msg_hash_us_lbl_blob.m_MENU_ENUM_LABEL_SAVE_STATE_WITH_METADATA)
 #define MENU_ENUM_LABEL_RECORD_REPLAY_STR (msg_hash_us_lbl_blob.m_MENU_ENUM_LABEL_RECORD_REPLAY)
 #define MENU_ENUM_LABEL_PLAY_REPLAY_STR (msg_hash_us_lbl_blob.m_MENU_ENUM_LABEL_PLAY_REPLAY)
 #define MENU_ENUM_LABEL_HALT_REPLAY_STR (msg_hash_us_lbl_blob.m_MENU_ENUM_LABEL_HALT_REPLAY)
@@ -2497,6 +2498,7 @@ extern const struct msg_hash_us_lbl_blob_s msg_hash_us_lbl_blob;
 #define MENU_ENUM_LABEL_SAVE_AS_CONFIG_STR "save_as_config"
 #define MENU_ENUM_LABEL_SAVE_MAIN_CONFIG_STR "save_main_config"
 #define MENU_ENUM_LABEL_SAVE_STATE_STR "save_state"
+#define MENU_ENUM_LABEL_SAVE_STATE_WITH_METADATA_STR "save_state_with_metadata"
 #define MENU_ENUM_LABEL_RECORD_REPLAY_STR "record_replay"
 #define MENU_ENUM_LABEL_PLAY_REPLAY_STR "play_replay"
 #define MENU_ENUM_LABEL_HALT_REPLAY_STR "halt_replay"

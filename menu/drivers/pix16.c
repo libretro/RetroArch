@@ -863,6 +863,7 @@ enum pix16_qm_row
    PIX16_QM_RESUME = 0,
    PIX16_QM_QUIT,
    PIX16_QM_SAVE,
+   PIX16_QM_SAVE_WITH_METADATA,
    PIX16_QM_LOAD,
    PIX16_QM_ROWS
 };
@@ -7503,7 +7504,8 @@ static void pix16_draw_pause(pix16_t *pix, bool jrpg)
 {
    static const enum msg_hash_enums labels[PIX16_QM_ROWS] = {
       MSG_PIX16_RESUME_GAME, MSG_PIX16_QUIT_GAME,
-      MSG_PIX16_SAVE_STATE,  MSG_PIX16_LOAD_STATE
+      MSG_PIX16_SAVE_STATE,  MENU_ENUM_LABEL_VALUE_SAVE_STATE_WITH_METADATA,
+      MSG_PIX16_LOAD_STATE
    };
    char title[NAME_MAX_LENGTH];
    char slot_txt[64], slot_max[64];
@@ -7557,6 +7559,8 @@ static void pix16_draw_pause(pix16_t *pix, bool jrpg)
    }
 
    pix16_pause_title(title, sizeof(title));
+   if (pix->qm_sel == PIX16_QM_LOAD && pix->qm_slot != PIX16_SLOT_NONE)
+      menu_savestate_description(title, sizeof(title), pix->qm_slot);
    pix->text_shadow = jrpg;
    pix16_text_ticker(pix, x + 12, y + 10, title,
          jrpg ? pix->colors[PIX16_C_J_GOLD] : pix->colors[PIX16_C_YELLOW],
@@ -7618,6 +7622,16 @@ static void pix16_draw_pause(pix16_t *pix, bool jrpg)
    pix->text_shadow = false;
 }
 
+static void pix16_pause_saved(void *userdata, int slot)
+{
+   pix16_t *pix        = (pix16_t*)userdata;
+   pix->qm_slot        = slot;
+   pix->qm_slot_valid  = true;
+   strlcpy(pix->qm_status, pix16_msg(MSG_PIX16_STATE_SAVED), sizeof(pix->qm_status));
+   pix->qm_status_time = menu_driver_get_current_time();
+   pix->flags         |= PIX16_FLAG_FORCE_REDRAW;
+}
+
 static void pix16_pause_do(pix16_t *pix, unsigned row)
 {
    settings_t *settings = config_get_ptr();
@@ -7632,12 +7646,11 @@ static void pix16_pause_do(pix16_t *pix, unsigned row)
          pix->quit_sel     = 1;         /* cursor on NO */
          break;
       case PIX16_QM_SAVE:
-         command_event(CMD_EVENT_SAVE_STATE, NULL);
-         /* the slot it went to is now the newest */
-         pix->qm_slot       = settings->ints.state_slot;
-         pix->qm_slot_valid = true;
-         strlcpy(pix->qm_status, pix16_msg(MSG_PIX16_STATE_SAVED), sizeof(pix->qm_status));
-         pix->qm_status_time = menu_driver_get_current_time();
+         if (command_event(CMD_EVENT_SAVE_STATE, NULL))
+            pix16_pause_saved(pix, settings->ints.state_slot);
+         break;
+      case PIX16_QM_SAVE_WITH_METADATA:
+         menu_savestate_edit(pix16_pause_saved);
          break;
       case PIX16_QM_LOAD:
          if (pix->qm_slot == PIX16_SLOT_NONE)

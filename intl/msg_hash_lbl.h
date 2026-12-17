@@ -2532,6 +2532,10 @@ MSG_HASH(
    "save_state"
    )
 MSG_HASH(
+   MENU_ENUM_LABEL_SAVE_STATE_WITH_METADATA,
+   "save_state_with_metadata"
+   )
+MSG_HASH(
    MENU_ENUM_LABEL_RECORD_REPLAY,
    "record_replay"
    )
