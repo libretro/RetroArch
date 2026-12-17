@@ -91,7 +91,10 @@ static void test_layout(void)
 {
    const char *out;
    size_t len = 0;
-   rxml_writer_t *w = rxml_writer_new("\t");
+   size_t before = allocation_count;
+   char indent[] = "\t";
+   rxml_writer_t *w = rxml_writer_new(indent);
+   indent[0] = ' ';
    rxml_write_declaration(w);
    rxml_write_open(w, "title_list");
    rxml_write_open(w, "title");
@@ -103,6 +106,7 @@ static void test_layout(void)
    rxml_write_close(w);
    rxml_write_close(w);
    out = rxml_writer_data(w, &len);
+   CHECK(allocation_count == before + 1);
    CHECK(out && !strcmp(out,
          "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
          "<title_list>\n"
@@ -113,6 +117,15 @@ static void test_layout(void)
          "\t<empty />\n"
          "</title_list>\n"));
    CHECK(out && len == strlen(out));
+   rxml_writer_free(w);
+
+   /* An empty indent still requests line breaks. */
+   w = rxml_writer_new("");
+   rxml_write_open(w, "a");
+   rxml_write_element(w, "b", NULL);
+   rxml_write_close(w);
+   out = rxml_writer_data(w, NULL);
+   CHECK(out && !strcmp(out, "<a>\n<b />\n</a>\n"));
    rxml_writer_free(w);
 
    w = rxml_writer_new(NULL);
@@ -288,6 +301,10 @@ static void test_oom(void)
       {
          rxml_write_declaration(w);
          rxml_write_open(w, "root");
+         for (i = 0; i < 17; i++)
+            rxml_write_open(w, "nested");
+         for (i = 0; i < 17; i++)
+            rxml_write_close(w);
          for (i = 0; i < 40; i++)
          {
             rxml_write_open(w, "item");

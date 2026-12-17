@@ -1938,6 +1938,8 @@ struct rxml_writer_frame
 
 struct rxml_writer
 {
+   char local_buf[256];
+   struct rxml_writer_frame local_frames[8];
    char *buf;
    size_t len;
    size_t cap;
@@ -1966,8 +1968,11 @@ RXML_COLD static int rxml_w_grow(rxml_writer_t *w, size_t extra)
       }
       cap *= 2;
    }
-   if (!(buf = (char*)realloc(w->buf, cap)))
+   buf = (char*)realloc(w->buf == w->local_buf ? NULL : w->buf, cap);
+   if (!buf)
       return 0;
+   if (w->buf == w->local_buf)
+      memcpy(buf, w->local_buf, w->len);
    w->buf = buf;
    w->cap = cap;
    return 1;
@@ -1998,8 +2003,9 @@ static void rxml_w_newline(rxml_writer_t *w, size_t depth)
    if (!w->pretty)
       return;
    rxml_w_put(w, "\n", 1);
-   while (depth--)
-      rxml_w_put(w, w->indent, w->indent_len);
+   if (w->indent_len)
+      while (depth--)
+         rxml_w_put(w, w->indent, w->indent_len);
 }
 
 /* @s escaped for character data, or for a double-quoted attribute
@@ -2088,21 +2094,23 @@ static int rxml_w_name_ok(const char *name)
 
 rxml_writer_t *rxml_writer_new(const char *indent)
 {
-   rxml_writer_t *w = (rxml_writer_t*)calloc(1, sizeof(*w));
+   size_t n = indent ? strlen(indent) : 0;
+   rxml_writer_t *w;
+   /* The indent is a counted span owned for the writer's lifetime. */
+   if (n > (size_t)-1 - sizeof(*w))
+      return NULL;
+   w = (rxml_writer_t*)calloc(1, sizeof(*w) + n);
    if (!w)
       return NULL;
-   if (indent)
-   {
-      size_t n = strlen(indent);
-      if (!(w->indent = (char*)malloc(n + 1)))
-      {
-         free(w);
-         return NULL;
-      }
-      memcpy(w->indent, indent, n + 1);
-      w->indent_len = n;
-      w->pretty     = 1;
-   }
+   w->buf        = w->local_buf;
+   w->cap        = sizeof(w->local_buf);
+   w->frames     = w->local_frames;
+   w->frames_cap = sizeof(w->local_frames) / sizeof(*w->frames);
+   w->pretty     = indent != NULL;
+   w->indent_len = n;
+   w->indent     = (char*)(w + 1);
+   if (n)
+      memcpy(w->indent, indent, n);
    return w;
 }
 
@@ -2110,9 +2118,10 @@ void rxml_writer_free(rxml_writer_t *w)
 {
    if (!w)
       return;
-   free(w->buf);
-   free(w->frames);
-   free(w->indent);
+   if (w->buf != w->local_buf)
+      free(w->buf);
+   if (w->frames != w->local_frames)
+      free(w->frames);
    free(w);
 }
 
@@ -2150,12 +2159,15 @@ void rxml_write_open(rxml_writer_t *w, const char *name)
       }
       cap = w->frames_cap ? w->frames_cap * 2 : 16;
       if (cap > (size_t)-1 / sizeof(*frames) || !(frames =
-               (struct rxml_writer_frame*)realloc(w->frames,
+               (struct rxml_writer_frame*)realloc(
+                  w->frames == w->local_frames ? NULL : w->frames,
                   cap * sizeof(*frames))))
       {
          w->error = 1;
          return;
       }
+      if (w->frames == w->local_frames)
+         memcpy(frames, w->local_frames, sizeof(w->local_frames));
       w->frames     = frames;
       w->frames_cap = cap;
    }
