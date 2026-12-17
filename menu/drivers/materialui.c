@@ -735,6 +735,7 @@ typedef struct materialui_handle
    /* Used to track scroll animations */
    size_t scroll_animation_selection;
    size_t fullscreen_thumbnail_selection;
+   retro_time_t artwork_position_until;
    /* > When viewing 'desktop'-layout playlists,
     *   need to cache the index of the last
     *   selected entry so we can keep displaying
@@ -8521,6 +8522,15 @@ static size_t materialui_update_battery_text(materialui_sys_bar_cache_t *cache,
          sizeof(cache->battery_percent_str), "%u%%", percent);
 }
 
+static int materialui_entry_index_width(materialui_handle_t *mui)
+{
+   if (mui->sys_bar_cache.entry_index_width <= 0)
+      mui->sys_bar_cache.entry_index_width = font_driver_get_message_width(
+            mui->font_data.hint.font, mui->entry_index_str,
+            strlen(mui->entry_index_str), 1.0f);
+   return mui->sys_bar_cache.entry_index_width;
+}
+
 /* Frame path: runs on the draw thread under threaded video, so the
  * display preferences come from the video_info snapshot the main
  * thread assembled, never the live settings. */
@@ -8726,13 +8736,10 @@ MUI_NOINLINE static void materialui_render_header(
    {
       int index_x;
       int margin = (int)mui->sys_bar_margin;
-      if (mui->sys_bar_cache.entry_index_width <= 0)
-         mui->sys_bar_cache.entry_index_width = font_driver_get_message_width(
-               mui->font_data.hint.font, mui->entry_index_str,
-               strlen(mui->entry_index_str), 1.0f);
-      index_x = (title_bar_width - mui->sys_bar_cache.entry_index_width) / 2;
-      if (mui->sys_bar_cache.entry_index_width > 0 && index_x >= margin
-            && index_x + mui->sys_bar_cache.entry_index_width + margin <= usable_sys_bar_width)
+      int width = materialui_entry_index_width(mui);
+      index_x = (title_bar_width - width) / 2;
+      if (width > 0 && index_x >= margin
+            && index_x + width + margin <= usable_sys_bar_width)
       {
          gfx_display_draw_text(mui->font_data.hint.font, mui->entry_index_str,
                index_x, sys_bar_text_y, video_dims, mui->colors.sys_bar_text,
@@ -9141,6 +9148,7 @@ static void materialui_hide_fullscreen_thumbnails(
       materialui_handle_t *mui, bool animate)
 {
    uintptr_t alpha_tag = (uintptr_t)&mui->fullscreen_thumbnail_alpha;
+   mui->artwork_position_until = 0;
 
    /* Back may close the viewer before the finger lifts. Do not pass
     * that release through to the browser underneath. */
@@ -10173,6 +10181,29 @@ static void materialui_frame(void *data, video_frame_info_t *video_info)
    }
 
    /* Draw title + system bar */
+   if (mui->media.view.statusbars_hidden && mui->artwork_position_until
+         && *mui->entry_index_str)
+   {
+      if (menu_driver_get_current_time() >= mui->artwork_position_until)
+         mui->artwork_position_until = 0;
+      else
+      {
+         int width = materialui_entry_index_width(mui);
+         unsigned h = mui->sys_bar_height;
+         unsigned w = width + 2 * mui->sys_bar_margin;
+         int y = mui->sys_bar_margin;
+         if (width > 0 && h && w <= video_width && y + h <= video_height)
+         {
+            materialui_draw_indicator(mui, p_disp, userdata, video_info->dims,
+                  (video_width - w) / 2, y, w, h, h * MUI_CORNER / MUI_MASK_SIZE,
+                  mui->colors.sys_bar_background);
+            gfx_display_draw_text(mui->font_data.hint.font, mui->entry_index_str,
+                  video_width / 2, y + h / 2 + mui->font_data.hint.line_centre_offset,
+                  video_info->dims, mui->colors.sys_bar_text, TEXT_ALIGN_CENTER,
+                  1.0f, false, 0.0f, false);
+         }
+      }
+   }
    if (!mui->media.view.statusbars_hidden)
    {
       materialui_render_header(mui, tex_list, menu_st, menu_list,
@@ -11717,7 +11748,16 @@ static void materialui_update_selected_entry(materialui_handle_t *mui)
       materialui_update_savestate_thumbnail_image(mui);
    }
    else if (mui->flags & MUI_FLAG_SHOW_FULLSCREEN_THUMBNAILS)
+   {
+      if ((mui->flags & MUI_FLAG_IS_PLAYLIST) && !*mui->browser_path
+            && settings->bools.playlist_show_entry_idx
+            && selection != mui->fullscreen_thumbnail_selection)
+      {
+         mui->fullscreen_thumbnail_selection = selection;
+         mui->artwork_position_until = menu_driver_get_current_time() + 1200000;
+      }
       materialui_update_fullscreen_thumbnail_label(mui);
+   }
 
    if (show_sublabels && current_sel_only)
       materialui_compute_entries_box(mui, mui->last_dims,
