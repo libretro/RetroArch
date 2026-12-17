@@ -26946,6 +26946,10 @@ MSG_HASH(
    "Directory Not Found"
    )
 MSG_HASH(
+   MENU_ENUM_LABEL_VALUE_NO_ITEMS_AVAILABLE,
+   "No Items Available"
+   )
+MSG_HASH(
    MENU_ENUM_LABEL_VALUE_NO_ITEMS,
    "No Items"
    )

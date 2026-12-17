@@ -7790,6 +7790,34 @@ MUI_NOINLINE static void materialui_render_menu_list(
    if (!list)
       return;
 
+   if (list->browser_empty)
+   {
+      int width = (int)VIDEO_SCALE_W(video_dims)
+            - VIDEO_SCALE_W(mui->nav_bar_layout_dims) - (int)mui->browser_pane_width;
+      int center = x_offset + width / 2;
+      int top = (int)header_height
+            + (entries_end ? (int)(mui->content_height - mui->scroll_y) : 0);
+      int bottom = (int)VIDEO_SCALE_H(video_dims) - VIDEO_SCALE_H(mui->nav_bar_layout_dims);
+      int icon = mui->icon_size;
+      int line = mui->font_data.list.line_height;
+      int gap = mui->margin;
+      if (bottom - top >= icon + gap + line)
+      {
+         int icon_y = top + (bottom - top - icon - gap - line) / 2;
+         math_matrix_4x4 mat = {{0}};
+         if (p_disp->dispctx && !p_disp->dispctx->handles_transform)
+            gfx_display_rotate_z(p_disp, &mat, 1.0f, 0.0f, userdata);
+         materialui_draw_icon(userdata, p_disp, video_dims, icon,
+               GFX_SURFACE_HANDLE(mui->textures.list[MUI_TEXTURE_FOLDER]),
+               center - icon / 2, icon_y, 0, 1, mui->colors.list_icon, &mat);
+         gfx_display_draw_text(mui->font_data.list.font,
+               msg_hash_to_str(MENU_ENUM_LABEL_VALUE_NO_ITEMS_AVAILABLE),
+               center, icon_y + icon + gap + line / 2
+                     + mui->font_data.list.line_centre_offset, video_dims,
+               mui->colors.list_text, TEXT_ALIGN_CENTER, 1.0f, false, 0.0f, x_offset != 0);
+      }
+   }
+
    /* The list can shrink after the visible range was computed. */
    for (i = mui->first_onscreen_entry; i < entries_end && i <= mui->last_onscreen_entry; i++)
    {
@@ -9876,7 +9904,7 @@ static void materialui_frame(void *data, video_frame_info_t *video_info)
       materialui_update_scrollbar(mui, video_info->dims,
             header_height, list_x_offset);
 
-   if (list && list->size)
+   if (list && (list->size || list->browser_empty))
       materialui_render_menu_list(mui, p_disp,
             userdata, selection,
             video_info->dims, video_info->menu.flags, list_x_offset);

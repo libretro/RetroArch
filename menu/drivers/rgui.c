@@ -7407,6 +7407,23 @@ static void rgui_render(void *data, unsigned dims,
       y         = rgui->term_layout.start_y;
       new_start = menu_st->entries.begin;
 
+      if (show_entries && menu_list && MENU_LIST_GET_SELECTION(menu_list, 0)->browser_empty
+            && entries_end < rgui->term_layout.height)
+      {
+         const char *msg = msg_hash_to_str(MENU_ENUM_LABEL_VALUE_NO_ITEMS_AVAILABLE);
+         size_t glyphs = utf8len(msg);
+         if (glyphs > rgui->term_layout.width)
+         {
+            utf8cpy(title_buf, sizeof(title_buf), msg, rgui->term_layout.width);
+            msg = title_buf;
+            glyphs = utf8len(msg);
+         }
+         rgui_blit_line(rgui,
+               x + (rgui->term_layout.width - glyphs) * rgui->font_width_stride / 2,
+               y + (rgui->term_layout.height + entries_end - 1) * rgui->font_height_stride / 2,
+               msg, rgui->colors.normal_color, rgui->colors.shadow_color);
+      }
+
       for (i = new_start; i < end && show_entries; i++, y += rgui->font_height_stride)
       {
          char entry_title_buf[NAME_MAX_LENGTH];

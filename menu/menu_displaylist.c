@@ -1298,10 +1298,7 @@ static void menu_filebrowser_rows_step(menu_filebrowser_rows_t *rows)
    rows->index = 0;
    free(rows->stems);
    rows->stems = NULL;
-   if (!rows->count)
-      menu_entries_append(&rows->list, msg_hash_to_str(MENU_ENUM_LABEL_VALUE_NO_ITEMS),
-            MENU_ENUM_LABEL_NO_ITEMS_STR, MENU_ENUM_LABEL_NO_ITEMS,
-            MENU_SETTING_NO_ITEM, 0, 0, NULL);
+   rows->list.browser_empty = rows->count == 0;
    rows->ready = true;
    menu_displaylist_dirwalk_refresh(0);
 }
@@ -1716,12 +1713,7 @@ static int filebrowser_parse(
       menu_file_browser_prepare_extensions(info_list,
             settings->uints.menu_file_browser_extension_display);
 
-   if (count == 0)
-      menu_entries_append(info_list,
-            msg_hash_to_str(MENU_ENUM_LABEL_VALUE_NO_ITEMS),
-            MENU_ENUM_LABEL_NO_ITEMS_STR,
-            MENU_ENUM_LABEL_NO_ITEMS,
-            MENU_SETTING_NO_ITEM, 0, 0, NULL);
+   info_list->browser_empty = count == 0;
 
 #if TARGET_OS_IPHONE || (TARGET_OS_OSX && defined(HAVE_APPLE_STORE))
    {

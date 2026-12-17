@@ -7392,6 +7392,38 @@ static void ozone_draw_entries(
    alpha          *= ozone->animations.alpha;
    alpha_uint32    = (uint32_t)(alpha * 255.0f);
 
+   if (!old_list && selection_buf && selection_buf->browser_empty)
+   {
+      int icon = ozone->dimensions.entry_icon_size;
+      int line = ozone->fonts.entries_label.line_height;
+      int gap = ozone->dimensions.entry_icon_padding;
+      int top = (int)y + (entries_end ? (int)ozone->entries_height + (int)scroll_y : 0);
+      int bottom = (int)video_info_height - ozone->dimensions.footer_height;
+      int center = (int)ozone->dimensions_sidebar_width + x_offset
+            + entry_padding + (int)entry_width / 2;
+      if (bottom - top >= icon + gap + line)
+      {
+         int icon_y = top + (bottom - top - icon - gap - line) / 2;
+         gfx_display_set_alpha(ozone->theme_dynamic.entries_icon, alpha);
+         gfx_display_blend_begin(dispctx, userdata);
+         ozone_draw_icon(p_disp, userdata, video_dims, icon, icon,
+               icons_tex[OZONE_ENTRIES_ICONS_TEXTURE_FOLDER], center - icon / 2,
+               icon_y, 0.0f, 1.0f, ozone->theme_dynamic.entries_icon, mymat);
+         gfx_display_blend_end(dispctx, userdata);
+         gfx_display_draw_text(ozone->fonts.entries_label.font,
+               msg_hash_to_str(MENU_ENUM_LABEL_VALUE_NO_ITEMS_AVAILABLE),
+               center, icon_y + icon + gap + line / 2
+                     + ozone->fonts.entries_label.line_centre_offset, video_dims,
+               COLOR_TEXT_ALPHA(ozone->theme->text_sublabel_rgba, alpha_uint32),
+               TEXT_ALIGN_CENTER, 1.0f, false, 1.0f, false);
+      }
+      if (!entries_end)
+      {
+         font_flush(video_dims, &ozone->fonts.entries_label);
+         return;
+      }
+   }
+
    /* Borders layer */
    /* Cache alpha to avoid redundant set_alpha calls each entry */
    for (i = 0; i < entries_end; i++)

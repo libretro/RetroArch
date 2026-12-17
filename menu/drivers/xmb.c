@@ -6515,10 +6515,20 @@ static void xmb_draw_items(
    unsigned first, last;
    size_t end            = 0;
 
-   if (!list || !list->size)
+   if (!list)
       return;
 
    xmb_action_bar_layout(xmb, video_dims, &bar);
+
+   if (list->browser_empty)
+      xmb_draw_text(shadows_enable, xmb, video_info,
+            msg_hash_to_str(MENU_ENUM_LABEL_VALUE_NO_ITEMS_AVAILABLE),
+            VIDEO_SCALE_W(video_dims) * 0.5f,
+            (xmb->margins_screen_top + bar.y) * 0.5f,
+            1, xmb->alpha_list, TEXT_ALIGN_CENTER, video_dims, xmb->font);
+
+   if (!list->size)
+      return;
 
    end                   = list->size;
    i                     = menu_st->entries.begin;

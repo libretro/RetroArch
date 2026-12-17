@@ -87,6 +87,8 @@ typedef struct file_list
     * NULL, as every file_list_t in tree is created, keeps one strdup()
     * per path, label and alt, as before. */
    struct file_list_strings *strings;
+   /* Completed browser listing contains no matching filesystem entries. */
+   bool browser_empty;
 } file_list_t;
 
 void *file_list_get_userdata_at_offset(const file_list_t *list,

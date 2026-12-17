@@ -1354,6 +1354,7 @@ static menu_list_t *menu_list_new(const menu_ctx_driver_t *menu_driver_ctx)
       list->menu_stack[i]->size           = 0;
       list->menu_stack[i]->userdata_free  = NULL;
       list->menu_stack[i]->strings        = NULL;
+      list->menu_stack[i]->browser_empty  = false;
       list->menu_stack[i]->actiondata_free = menu_entries_cbs_free;
    }
 
@@ -1374,6 +1375,7 @@ static menu_list_t *menu_list_new(const menu_ctx_driver_t *menu_driver_ctx)
       list->selection_buf[i]->size           = 0;
       list->selection_buf[i]->userdata_free  = NULL;
       list->selection_buf[i]->strings        = NULL;
+      list->selection_buf[i]->browser_empty  = false;
       list->selection_buf[i]->actiondata_free = menu_entries_cbs_free;
    }
 
@@ -4652,6 +4654,14 @@ end:
 int menu_entry_action(menu_entry_t *entry, size_t i, enum menu_action action)
 {
    struct menu_state *menu_st     = &menu_driver_state;
+   /* A filtered archive can have no rows at all. Back still belongs
+    * to the browser even when there is no entry callback to invoke. */
+   if (action == MENU_ACTION_CANCEL)
+   {
+      file_list_t *list = MENU_LIST_GET_SELECTION(menu_st->entries.list, 0);
+      if (list && list->browser_empty && !list->size)
+         return generic_menu_entry_action(menu_st->userdata, entry, i, action);
+   }
    if (     menu_st->driver_ctx
          && menu_st->driver_ctx->entry_action)
       return menu_st->driver_ctx->entry_action(
@@ -9389,6 +9399,7 @@ int generic_menu_entry_action(
    file_list_t *selection_buf     = menu_list ? MENU_LIST_GET_SELECTION(menu_list, (unsigned)0) : NULL;
    file_list_t *menu_stack        = menu_list ? MENU_LIST_GET(menu_list, (unsigned)0) : NULL;
    size_t selection_buf_size      = selection_buf ? selection_buf->size : 0;
+   bool empty_browser             = selection_buf && selection_buf->browser_empty;
    menu_file_list_cbs_t *cbs      = i < selection_buf_size ?
       (menu_file_list_cbs_t*)selection_buf->list[i].actiondata : NULL;
 #ifdef HAVE_ACCESSIBILITY
@@ -9638,6 +9649,8 @@ int generic_menu_entry_action(
          if (cbs && cbs->action_cancel)
             ret = cbs->action_cancel(entry->path,
                   entry->label, entry->type, i);
+         else if (empty_browser && !selection_buf_size)
+            ret = action_cancel_pop_default(NULL, NULL, 0, 0);
          break;
       case MENU_ACTION_OK:
          if (cbs && cbs->action_ok)
@@ -9681,7 +9694,7 @@ int generic_menu_entry_action(
          break;
    }
 
-   if (MENU_ENTRIES_NEEDS_REFRESH(menu_st) && selection_buf_size
+   if (MENU_ENTRIES_NEEDS_REFRESH(menu_st) && (selection_buf_size || empty_browser)
          && !menu_displaylist_filebrowser_busy())
    {
       /* The action handler dispatched above is free to tear the menu
