@@ -1448,9 +1448,20 @@ bool gfx_thumbnail_match_index_add_types(gfx_thumbnail_match_index_t *idx,
    r->loose = p->loose_len == p->key_len
          && !memcmp(p->loose, p->key, p->key_len)
          ? r->key : gtm_pool_add(idx, p->loose, p->loose_len);
-   if (!r->loose || !(r->ident = p->ident_len
-            ? gtm_pool_add(idx, gtm_identity_key(p), p->ident_len) : ""))
+   if (!r->loose)
       return false;
+   /* A final identity tag often already ends the immutable key.
+    * Check the bytes since later tags or truncation can change the suffix. */
+   r->ident = "";
+   if (p->ident_len)
+   {
+      const char *ident = gtm_identity_key(p);
+      if (p->nident == 1 && p->ident_len <= p->key_len
+            && !memcmp(p->key + (p->key_len - p->ident_len), ident, p->ident_len))
+         r->ident = r->key + (p->key_len - p->ident_len);
+      else if (!(r->ident = gtm_pool_add(idx, ident, p->ident_len)))
+         return false;
+   }
    gtm_record_metadata(r, p, stem_len, ext, types);
    *slot        = (uint32_t)(++idx->count);
    idx->types  |= types;
