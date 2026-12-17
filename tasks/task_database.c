@@ -2692,11 +2692,13 @@ static void append_archive_member(manual_scan_handle_t *_db,
    attr.i = RARCH_COMPRESSED_FILE_IN_ARCHIVE;
    if (len + name_len + 1 < PATH_MAX_LENGTH)
    {
-      char new_path[PATH_MAX_LENGTH];
+      char *new_path = string_list_append_alloc(_db->content_list,
+            len + 1 + name_len, attr);
+      if (!new_path)
+         return;
       memcpy(new_path, path, len);
       new_path[len] = '#';
-      memcpy(new_path + len + 1, name, name_len + 1);
-      string_list_append(_db->content_list, new_path, attr);
+      memcpy(new_path + len + 1, name, name_len);
    }
    else
       string_list_append(_db->content_list, path, attr);

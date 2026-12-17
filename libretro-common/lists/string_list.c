@@ -186,37 +186,40 @@ bool string_list_append(struct string_list *list, const char *elem,
    return true;
 }
 
-bool string_list_append_n(struct string_list *list, const char *elem,
-      size_t len, union string_list_elem_attr attr)
+char *string_list_append_alloc(struct string_list *list, size_t len,
+      union string_list_elem_attr attr)
 {
-   char *data_dup = NULL;
+   char *data;
 
+   if (!list || len == SIZE_MAX)
+      return NULL;
    if (list->size >= list->cap)
    {
       if (list->cap > SIZE_MAX / 2)
-         return false;
+         return NULL;
       if (!string_list_capacity(list,
                (list->cap > 0) ? (list->cap * 2) : 32))
-         return false;
+         return NULL;
    }
 
-   /* len + 1 wraps to 0 at SIZE_MAX; the memcpy below would then run
-    * len bytes into a zero-byte allocation.  Not reachable from a real
-    * string, but this is a public entry point taking any size_t. */
-   if (len == SIZE_MAX)
-      return false;
-   data_dup = (char*)malloc(len + 1);
-   if (!data_dup)
-      return false;
-   memcpy(data_dup, elem, len);
-   data_dup[len] = '\0';
-
-   list->elems[list->size].data     = data_dup;
+   data = (char*)malloc(len + 1);
+   if (!data)
+      return NULL;
+   data[0] = data[len] = '\0';
+   list->elems[list->size].data     = data;
    list->elems[list->size].attr     = attr;
-   /* Slot is not pre-zeroed (see string_list_capacity); userdata must
-    * be NULL so string_list_free() does not free garbage. */
    list->elems[list->size].userdata = NULL;
    list->size++;
+   return data;
+}
+
+bool string_list_append_n(struct string_list *list, const char *elem,
+      size_t len, union string_list_elem_attr attr)
+{
+   char *data = string_list_append_alloc(list, len, attr);
+   if (!data)
+      return false;
+   memcpy(data, elem, len);
    return true;
 }
 

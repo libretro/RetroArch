@@ -135,6 +135,12 @@ struct string_list *string_list_new(void);
 bool string_list_append(struct string_list *list, const char *elem,
       union string_list_elem_attr attr);
 
+/* Append an empty, list-owned string with room for len bytes plus
+ * a terminator. The caller may fill bytes [0, len) directly. Returns
+ * NULL without adding an element on failure. */
+char *string_list_append_alloc(struct string_list *list, size_t len,
+      union string_list_elem_attr attr);
+
 /**
  * string_list_append_n:
  * @list             : pointer to string list
