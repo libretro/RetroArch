@@ -1267,8 +1267,8 @@ static bool zip_file_decompressed_handle(
 
 typedef struct
 {
-   char *opt_file;
-   char *needle;
+   const char *opt_file;
+   const char *needle;
    void **buf;
    size_t size;
    bool found;
@@ -1349,22 +1349,9 @@ static int64_t zip_file_read(
    struct archive_extract_userdata userdata = {0};
    int ret                                  = 0;
 
-   if (needle)
-      decomp.needle          = strdup(needle);
-   if (optional_outfile)
-      decomp.opt_file        = strdup(optional_outfile);
-
-   /* NULL-check strdups so allocation failure cannot be mistaken for
-    * an omitted member or output path.  Bail out of the extraction;
-    * caller treats -1 as 'not found / failed'.  Free whatever strdup
-    * succeeded to avoid a leak on partial-success OOM. */
-   if ((needle && !decomp.needle) ||
-       (optional_outfile && !decomp.opt_file))
-   {
-      free(decomp.needle);
-      free(decomp.opt_file);
-      return -1;
-   }
+   /* The walk and any pending output finish before this call returns. */
+   decomp.needle   = needle;
+   decomp.opt_file = optional_outfile;
 
    state.type                = ARCHIVE_TRANSFER_INIT;
    userdata.transfer         = &state;
@@ -1381,11 +1368,6 @@ static int64_t zip_file_read(
    }while (ret == 0 && !decomp.found);
 
    file_archive_parse_file_iterate_stop(&state);
-
-   if (decomp.opt_file)
-      free(decomp.opt_file);
-   if (decomp.needle)
-      free(decomp.needle);
 
    if (!decomp.found || decomp.failed)
       return -1;
@@ -1668,7 +1650,7 @@ static bool zip64_extra(const uint8_t *extra, uint32_t len,
 }
 
 static int zip_parse_file_iterate_step_internal(
-      zip_context_t * zip_context, char *filename,
+      zip_context_t *zip_context, unsigned *name_len,
       const uint8_t **cdata,
       unsigned *cmode, uint64_t *size, uint64_t *csize,
       uint32_t *checksum, unsigned *payback)
@@ -1731,8 +1713,7 @@ again:
       goto again;
    }
 
-   memcpy(filename, zip_context->directory_entry + 46, namelength); /* file name */
-   filename[namelength] = '\0';
+   *name_len = namelength;
 
    offset   = read_le(zip_context->directory_entry + 42, 4); /* relative offset of local file header */
 
@@ -1761,12 +1742,15 @@ static int zip_parse_file_iterate_step(void *context,
    uint64_t csize             = 0;
    unsigned cmode             = 0;
    unsigned payload           = 0;
+   unsigned name_len          = 0;
    int ret                    = zip_parse_file_iterate_step_internal(zip_context,
-         userdata->current_file_path, &cdata, &cmode, &size, &csize, &checksum, &payload);
+         &name_len, &cdata, &cmode, &size, &csize, &checksum, &payload);
 
    if (ret != 1)
       return ret;
 
+   memcpy(userdata->current_file_path, zip_context->directory_entry + 46, name_len);
+   userdata->current_file_path[name_len] = '\0';
    userdata->crc  = checksum;
    userdata->size = size;
    zip_context->entry_crc = checksum;
@@ -1811,26 +1795,29 @@ struct file_archive_entry_source
    uint8_t *tmpbuf;                    /* input chunks without mmap   */
    size_t   tmpbuf_len;
    uint8_t *out_expect;                /* rinflate cursor guard       */
-   const char *needle;                 /* entry name, during open only */
-   uint8_t  found;
 };
 
-/* capture callback: record the needle entry's location, extract nothing */
-static int file_archive_entry_source_capture(
-      const char *name, const char *valid_exts,
-      const uint8_t *cdata, unsigned cmode,
-      uint64_t csize, uint64_t size,
-      uint32_t crc32, struct archive_extract_userdata *userdata)
+/* Compare the validated central directory spans in place. Only listing
+ * callbacks need a NUL-terminated copy of every member name. */
+static bool zip_source_find(file_archive_entry_source_t *s, const char *needle)
 {
-   file_archive_entry_source_t *s =
-         (file_archive_entry_source_t*)userdata->cb_data;
-   size_t name_len = name ? strlen(name) : 0;
-   if (name_len == 0)
-      return 1;
-   if (name[name_len - 1] == '/' || name[name_len - 1] == '\\')
-      return 1;
-   if (!string_is_equal(name, s->needle))
-      return 1;
+   zip_context_t *ctx   = (zip_context_t*)s->state.context;
+   size_t len           = strlen(needle);
+   const uint8_t *cdata = NULL;
+   unsigned name_len, payload;
+
+   if (!len || needle[len - 1] == '/' || needle[len - 1] == '\\')
+      return false;
+   for (;;)
+   {
+      if (zip_parse_file_iterate_step_internal(ctx, &name_len, &cdata,
+               &s->cmode, &s->usize, &s->csize, &s->crc, &payload) != 1)
+         return false;
+      if (name_len == len && !memcmp(ctx->directory_entry + 46, needle, len))
+         break;
+      ctx->directory_entry += payload;
+   }
+
    /* the local-header hop, both arms, mirroring the extract init: the
     * offset and the sizes are the archive's word, and the reads made
     * from the mapping are bounded by them */
@@ -1842,10 +1829,9 @@ static int file_archive_entry_source_capture(
       uint8_t local_header_buf[4];
       uint8_t *local_header;
       uint32_t nl, el;
-      (void)cdata;
       if (state->archive_size < 30
             || local > (uint64_t)state->archive_size - 30)
-         return -1;
+         return false;
 #ifdef VFS_HAVE_FILE_MAPPING
       if (state->archive_mmap_data)
          local_header = state->archive_mmap_data + (size_t)local + 26;
@@ -1854,62 +1840,40 @@ static int file_archive_entry_source_capture(
       {
          if (zip_read_at(state->archive_file, local_header_buf, 4,
                   (int64_t)local + 26) != 4)
-            return -1;
+            return false;
          local_header = local_header_buf;
       }
       nl          = read_le(local_header,     2);
       el          = read_le(local_header + 2, 2);
       s->fdoffset = (int64_t)local + 26 + 4 + nl + el;
       if (     s->fdoffset > state->archive_size
-            || csize > (uint64_t)(state->archive_size - s->fdoffset)
-            || (     cmode == ZIP_MODE_STORED
-                  && size > (uint64_t)(state->archive_size - s->fdoffset)))
-         return -1;
+            || s->csize > (uint64_t)(state->archive_size - s->fdoffset)
+            || (     s->cmode == ZIP_MODE_STORED
+                  && s->usize > (uint64_t)(state->archive_size - s->fdoffset)))
+         return false;
    }
-   s->csize = csize;
-   s->usize = size;
-   s->crc   = crc32;
-   s->cmode = cmode;
-   s->found = 1;
-   return 1;
+   return true;
 }
 
 file_archive_entry_source_t *file_archive_entry_source_open(
       const char *path, int64_t *usize)
 {
    file_archive_entry_source_t *s   = NULL;
-   char *archive                    = NULL;
-   const char *delim                = NULL;
-   struct archive_extract_userdata userdata = {0};
-   int ret                          = 0;
+   const char *delim;
+   bool ok = true;
 
    if (file_archive_get_file_backend(path) != &zlib_backend)
       return NULL;                  /* 7z solid blocks: classic path */
    if (!(delim = path_get_archive_delim(path)) || !delim[1])
       return NULL;
-   if (!(archive = (char*)malloc((size_t)(delim - path) + 1)))
-      return NULL;
-   memcpy(archive, path, (size_t)(delim - path));
-   archive[delim - path] = '\0';
    if (!(s = (file_archive_entry_source_t*)calloc(1, sizeof(*s))))
-      goto error;
+      return NULL;
 
-   s->state.type         = ARCHIVE_TRANSFER_INIT;
-   userdata.transfer     = &s->state;
-   userdata.cb_data      = s;
-   s->needle             = delim + 1;
-
-   do
-   {
-      bool returnerr = true;
-      ret = file_archive_parse_file_iterate(&s->state, &returnerr,
-            archive, "",
-            file_archive_entry_source_capture, &userdata);
-      if (!returnerr)
-         break;
-   } while (ret == 0 && !s->found);
-
-   if (!s->found)
+   /* INIT already splits off the archive path and owns the open file. */
+   s->state.type = ARCHIVE_TRANSFER_INIT;
+   if (file_archive_parse_file_iterate(&s->state, &ok, path, NULL, NULL, NULL) != 0
+         || !ok || s->state.backend != &zlib_backend
+         || !zip_source_find(s, delim + 1))
       goto error_stop;
 
    /* what is decoded or bound whole has to fit in memory */
@@ -1934,21 +1898,14 @@ file_archive_entry_source_t *file_archive_entry_source_open(
    else if (s->cmode != ZIP_MODE_STORED && !ZIP_MODE_WHOLE(s->cmode))
       goto error_stop;               /* unknown method */
 
-   free(archive);
-   s->needle = NULL;               /* borrowed from caller's path */
    if (usize)
       *usize = (int64_t)s->usize;
    return s;
 
 error_stop:
    file_archive_parse_file_iterate_stop(&s->state);
-error:
-   if (s)
-   {
-      free(s->tmpbuf);
-      free(s);
-   }
-   free(archive);
+   free(s->tmpbuf);
+   free(s);
    return NULL;
 }
 

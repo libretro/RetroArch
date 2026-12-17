@@ -751,55 +751,6 @@ bool file_archive_perform_mode(const char *path, const char *valid_exts,
    return ret == 1;
 }
 
-/**
- * file_archive_filename_split:
- * @str              : filename to turn into a string list
- *
- * Creates a new string list based on filename @path, delimited by a hash (#).
- *
- * Returns: new string list if successful, otherwise NULL.
- */
-static struct string_list *file_archive_filename_split(const char *path)
-{
-   union string_list_elem_attr attr;
-   struct string_list *list = string_list_new();
-   const char *delim        = path_get_archive_delim(path);
-
-   attr.i = 0;
-
-   if (delim)
-   {
-      /* add archive path to list first */
-      if (!string_list_append_n(list, path, (unsigned)(delim - path), attr))
-      {
-         string_list_free(list);
-         return NULL;
-      }
-
-      /* now add the path within the archive */
-      delim++;
-
-      if (*delim)
-      {
-         if (!string_list_append(list, delim, attr))
-         {
-            string_list_free(list);
-            return NULL;
-         }
-      }
-   }
-   else
-   {
-      if (!string_list_append(list, path, attr))
-      {
-         string_list_free(list);
-         return NULL;
-      }
-   }
-
-   return list;
-}
-
 /* Generic compressed file loader.
  * Extracts to buf, unless optional_filename != 0
  * Then extracts to optional_filename and leaves buf alone.
@@ -808,9 +759,10 @@ int file_archive_compressed_read(
       const char * path, void **buf,
       const char* optional_filename, int64_t *len)
 {
-   const struct
-      file_archive_file_backend *backend = NULL;
-   struct string_list *str_list          = NULL;
+   const struct file_archive_file_backend *backend;
+   const char *delim;
+   char *archive;
+   size_t archive_len;
 
    /* Safety check.
     * If optional_filename and optional_filename
@@ -824,49 +776,22 @@ int file_archive_compressed_read(
       return 1;
    }
 
-   if (!(str_list = file_archive_filename_split(path)))
-   {
-      *len = 0;
+   *len = 0;
+   if (!(delim = path_get_archive_delim(path)) || !delim[1])
       return 0;
-   }
 
-   /* We assure that there is something after the '#' symbol.
-    *
-    * This error condition happens for example, when
-    * path = /path/to/file.7z, or
-    * path = /path/to/file.7z#
-    */
-   if (str_list->size <= 1)
-   {
-      /* could not extract string and substring. */
-      string_list_free(str_list);
-      *len = 0;
+   /* Only the archive path needs terminating. The backend consumes
+    * the member name synchronously, including any further '#'s. */
+   archive_len = (size_t)(delim - path);
+   if (!(archive = (char*)malloc(archive_len + 1)))
       return 0;
-   }
-
-   /* path_get_archive_delim() accepts every archive extension the
-    * tree knows about, while a backend is only present when the
-    * matching codec is compiled in, so a path that carries a
-    * delimiter can still arrive here with no backend to serve it -
-    * a '.zst' entry from a playlist on a build without a Zstandard
-    * codec, for instance.  Report that as a read failure, which is
-    * what every caller already handles. */
-   if (!(backend = file_archive_get_file_backend(str_list->elems[0].data)))
-   {
-      string_list_free(str_list);
-      *len = 0;
-      return 0;
-   }
-
-   *len    = backend->compressed_file_read(str_list->elems[0].data,
-         str_list->elems[1].data, buf, optional_filename);
-
-   string_list_free(str_list);
-
-   if (*len != -1)
-      return 1;
-
-   return 0;
+   memcpy(archive, path, archive_len);
+   archive[archive_len] = '\0';
+   backend = file_archive_get_file_backend(archive);
+   if (backend)
+      *len = backend->compressed_file_read(archive, delim + 1, buf, optional_filename);
+   free(archive);
+   return backend && *len != -1;
 }
 
 const struct file_archive_file_backend *file_archive_get_zlib_file_backend(void)

@@ -105,8 +105,8 @@ static void rar_parse_file_free(void *context)
 /* State for the compressed_file_read driver below. */
 typedef struct
 {
-   char   *opt_file;
-   char   *needle;
+   const char *opt_file;
+   const char *needle;
    void  **buf;
    size_t  size;
    bool    found;
@@ -177,18 +177,9 @@ static int64_t rar_file_read(
    memset(&decomp,   0, sizeof(decomp));
    memset(&userdata, 0, sizeof(userdata));
 
-   if (needle)
-      decomp.needle   = strdup(needle);
-   if (optional_outfile)
-      decomp.opt_file = strdup(optional_outfile);
-
-   if (     (needle && !decomp.needle)
-         || (optional_outfile && !decomp.opt_file))
-   {
-      free(decomp.needle);
-      free(decomp.opt_file);
-      return -1;
-   }
+   /* The walk and any pending output finish before this call returns. */
+   decomp.needle   = needle;
+   decomp.opt_file = optional_outfile;
 
    state.type        = ARCHIVE_TRANSFER_INIT;
    userdata.transfer = &state;
@@ -205,9 +196,6 @@ static int64_t rar_file_read(
    } while (ret == 0 && (!decomp.found || state.pending_active));
 
    file_archive_parse_file_iterate_stop(&state);
-
-   free(decomp.opt_file);
-   free(decomp.needle);
 
    if (!decomp.found)
       return -1;

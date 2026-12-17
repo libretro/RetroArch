@@ -616,6 +616,47 @@ static void test_appledouble_exact_member_selection(void)
    remove(tmp_path);
 }
 
+/* Look up the same member after replacing its archive in place. The
+ * second '#' belongs to the member, and the shorter prefix is absent. */
+static void test_member_replacement(void)
+{
+   const char *path = "rarch_replace.zip";
+   const char *member = "rarch_replace.zip#art/a#1.jpg";
+   unsigned pass;
+   for (pass = 0; pass < 2; pass++)
+   {
+      uint8_t bytes[256], value = (uint8_t)(pass + 1), got = 0;
+      uint32_t crc = encoding_crc32(0, &value, 1);
+      size_t cd = write_stored_lfh(bytes, "art/a#1.jpg", &value, 1, crc);
+      size_t len = cd + write_stored_cfh(bytes + cd, "art/a#1.jpg", 1, crc, 0);
+      int64_t size = 0;
+      void *buf = NULL;
+      file_archive_entry_source_t *src;
+      len += write_eocd(bytes + len, 1, (uint32_t)(len - cd), (uint32_t)cd);
+      write_file(path, bytes, len);
+
+      src = file_archive_entry_source_open("rarch_replace.zip#art/a", &size);
+      if (src)
+      {
+         printf("[FAIL] entry source matched a member prefix\n");
+         failures++;
+         file_archive_entry_source_close(src);
+      }
+      src = file_archive_entry_source_open(member, &size);
+      if (!src || size != 1 || file_archive_entry_source_read(src, &got, 1) != 1
+            || got != value || !file_archive_compressed_read(member, &buf, NULL, &size)
+            || size != 1 || !buf || *(uint8_t*)buf != value)
+      {
+         printf("[FAIL] replaced ZIP member on pass %u\n", pass);
+         failures++;
+      }
+      if (src)
+         file_archive_entry_source_close(src);
+      free(buf);
+   }
+   remove(path);
+}
+
 static void test_init_failure_cleanup(void)
 {
    uint8_t buf[22];
@@ -1364,6 +1405,7 @@ int main(void)
    test_combined_offset_size_overflow();
    test_directory_size_overflow();
    test_appledouble_exact_member_selection();
+   test_member_replacement();
    test_init_failure_cleanup();
    test_missing_member_terminates();
    test_missing_backend_reports_failure();
