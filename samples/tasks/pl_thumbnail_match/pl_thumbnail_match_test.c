@@ -4227,6 +4227,18 @@ static void lane_query_growth(void)
    gfx_thumbnail_match_query_free(q);
 }
 
+static void lane_query_cut(void)
+{
+   const char label[] = "Game";
+   char buf[5] = "xxxx";
+   CHECK(pl_thumb_match_cut(label, buf, sizeof(buf)) == label
+         && !strcmp(buf, "xxxx"), "exact fit borrows without copying");
+   CHECK(pl_thumb_match_cut(label, buf, 4) == buf
+         && !strcmp(buf, "Gam"), "cut terminates the retained prefix");
+   CHECK(pl_thumb_match_cut(label, buf, 1) == buf && !buf[0],
+         "one byte holds only the terminator");
+}
+
 static void lane_query_slots(void)
 {
    pl_thumb_match_t *m = (pl_thumb_match_t*)calloc(1, sizeof(*m));
@@ -4656,6 +4668,7 @@ int main(void)
    lane_collection_system();
    lane_folder_paths();
    lane_exact_queries();
+   lane_query_cut();
    lane_query_slots();
    lane_lazy_index();
    lane_lazy_results_sort();

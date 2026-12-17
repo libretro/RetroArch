@@ -1376,7 +1376,12 @@ static const char *pl_thumb_match_cut(const char *s, char *buf, size_t len)
 {
    if (strlen(s) < len)
       return s;
-   strlcpy(buf, s, len);
+   /* The prefix is known to fit in the source. Avoid rescanning it. */
+   if (len)
+   {
+      memcpy(buf, s, len - 1);
+      buf[len - 1] = '\0';
+   }
    return buf;
 }
 
