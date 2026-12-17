@@ -1546,25 +1546,13 @@ static ssize_t coreaudio_write(void *data, const void *buf_, size_t len)
    /* Bound consecutive waits without progress. */
    int laps           = 8;
 
+   /* Available space and published transfers are whole frames. Drop a
+    * trailing fragment before deciding whether more room is needed. */
+   samples -= samples % dev->channels;
    while (!dev->is_paused && samples > 0)
    {
       size_t avail    = rb_write_avail(dev);
       size_t to_write = (avail < samples) ? avail : samples;
-
-      /* Whole frames only. The ring is counted in samples and the
-       * free space in it is whatever the callback happened to leave,
-       * so without this a write can end half way through a frame -
-       * and from then on every frame in the ring straddles two of the
-       * source's, with left in right's place for the rest of the
-       * session. On correlated stereo that also cancels, which is
-       * heard as a buzz over something much quieter than it should
-       * be.
-       *
-       * This was here to be found for as long as the write path
-       * existed; what uncovered it was the int16 fast path being
-       * switched off, which moved every core onto this function
-       * instead of only the float ones. */
-      to_write -= to_write % dev->channels;
 
       if (to_write > 0)
       {

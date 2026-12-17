@@ -228,6 +228,21 @@ static void partial_byte_request(unsigned channels)
    free(dev.buffer);
 }
 
+static void partial_write(unsigned channels)
+{
+   coreaudio_t dev;
+   size_t frame_bytes = channels * sizeof(float);
+   init(&dev, 8, channels);
+   CHECK(coreaudio_write(&dev, input, frame_bytes - 1) == 0,
+         "a fragment alone queues nothing");
+   CHECK(!dev.unit_running && !waits, "a fragment cannot force startup or a wait");
+   CHECK(coreaudio_write(&dev, input, frame_bytes + sizeof(float)) == (ssize_t)frame_bytes,
+         "write reports only its complete frame");
+   CHECK(!dev.unit_running && !waits && dev.write_ptr == channels,
+         "a trailing fragment preserves the normal startup threshold");
+   free(dev.buffer);
+}
+
 static void fragment_buffer(unsigned channels)
 {
    coreaudio_t dev;
@@ -339,6 +354,7 @@ int main(int argc, char **argv)
       short_buffer(j, true);
       worst_short(j);
       partial_byte_request(j);
+      partial_write(j);
       fragment_buffer(j);
    }
    for (i = 0; i < 3; i++)
