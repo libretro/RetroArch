@@ -2272,17 +2272,15 @@ static void wdmks_rt_unregister_event(wdmks_t *w)
  * is silence rather than the last loop of it, over and over. */
 static void wdmks_rt_scrub(wdmks_t *w, ULONG from, ULONG to)
 {
-   size_t n;
-
    if (from == to)
       return;
-   n = (size_t)((to + w->rt_size - from) % w->rt_size);
-   if (from + n <= w->rt_size)
-      memset(w->rt_buf + from, 0, n);
+   if (from < to)
+      memset(w->rt_buf + from, 0, to - from);
    else
    {
       memset(w->rt_buf + from, 0, w->rt_size - from);
-      memset(w->rt_buf, 0, n - (w->rt_size - from));
+      if (to)
+         memset(w->rt_buf, 0, to);
    }
    if (w->rt_barrier)
       MemoryBarrier();
