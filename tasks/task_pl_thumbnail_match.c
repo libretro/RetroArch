@@ -591,12 +591,7 @@ static void pl_thumb_match_sort_begin(pl_thumb_match_t *m, void *base,
       size_t count, size_t size, int (*cmp)(const void *a, const void *b),
       enum pl_thumb_match_status status)
 {
-   if (count > 1 && !(m->scratch = malloc(count * size)))
-   {
-      pl_thumb_match_fail(m);
-      return;
-   }
-   gfx_thumbnail_match_sort_begin(&m->sort, base, m->scratch, count, size,
+   gfx_thumbnail_match_sort_begin(&m->sort, base, NULL, count, size,
          cmp);
    m->status = status;
 }
@@ -604,6 +599,16 @@ static void pl_thumb_match_sort_begin(pl_thumb_match_t *m, void *base,
 /* One step; true once sorted, with the scratch freed */
 static bool pl_thumb_match_sort_done(pl_thumb_match_t *m)
 {
+   /* Ordered CRC lists can complete the scan without a merge buffer. */
+   if (m->sort.width == 1 && m->sort.count > 1 && !m->sort.dst)
+   {
+      if (!(m->scratch = malloc(m->sort.count * m->sort.size)))
+      {
+         pl_thumb_match_fail(m);
+         return false;
+      }
+      m->sort.dst = (char*)m->scratch;
+   }
    if (gfx_thumbnail_match_sort_step(&m->sort))
       return false;
    free(m->scratch);

@@ -42,7 +42,7 @@
 #include "../../../libretro-db/libretrodb.h"
 #include "../../../tasks/tasks_internal.h"
 
-/* Engine allocations of oom_size bytes fail, to fake running out. */
+/* Engine and task allocations of oom_size bytes fail, to fake running out. */
 static size_t oom_size;
 static unsigned oom_hits;
 static void *oom_malloc(size_t size)
@@ -112,7 +112,9 @@ static bool failing_results_set(gfx_thumbnail_results_t *t, size_t rec,
 #define libretrodb_scan_step counted_scan_step
 #define gfx_thumbnail_results_add failing_results_add
 #define gfx_thumbnail_results_set failing_results_set
+#define malloc oom_malloc
 #include "../../../tasks/task_pl_thumbnail_match.c"
+#undef malloc
 #undef gfx_thumbnail_results_set
 #undef gfx_thumbnail_results_add
 #undef libretrodb_scan_step
@@ -4237,11 +4239,47 @@ static void lane_collection_system(void)
    free(m);
 }
 
+#ifdef HAVE_LIBRETRODB
+static void lane_lazy_crc_sort(void)
+{
+   pl_thumb_match_t m;
+   pl_thumb_match_anchor_t anchors[32];
+   const pl_thumb_match_anchor_t *want[32];
+   unsigned i;
+   memset(&m, 0, sizeof(m));
+   memset(anchors, 0, sizeof(anchors));
+   for (i = 0; i < 32; i++)
+   {
+      anchors[i].crc = i + 1;
+      want[i] = &anchors[i];
+   }
+   oom_hits = 0;
+   oom_size = sizeof(want);
+   pl_thumb_match_sort_begin(&m, want, 32, sizeof(*want),
+         pl_thumb_match_want_cmp, PL_THUMB_MATCH_WANT_SORT);
+   pl_thumb_match_want_sort(&m);
+   pl_thumb_match_want_sort(&m);
+   CHECK(m.status == PL_THUMB_MATCH_RDB && !oom_hits && !m.scratch
+         && !m.sort.moved, "ordered CRCs need no merge storage");
+   want[31] = want[0];
+   pl_thumb_match_sort_begin(&m, want, 32, sizeof(*want),
+         pl_thumb_match_want_cmp, PL_THUMB_MATCH_WANT_SORT);
+   pl_thumb_match_want_sort(&m);
+   CHECK(m.status == PL_THUMB_MATCH_WANT_SORT && !oom_hits && !m.scratch,
+         "late inversion yields before allocation");
+   pl_thumb_match_want_sort(&m);
+   CHECK(m.status == PL_THUMB_MATCH_DONE && oom_hits == 1 && !m.scratch,
+         "deferred allocation failure stops resolve");
+   oom_size = 0;
+}
+#endif
+
 int main(void)
 {
    shim_vfs();
 #ifdef HAVE_LIBRETRODB
    lane_repeated_database();
+   lane_lazy_crc_sort();
 #endif
    lane_collection_system();
    lane_folder_paths();

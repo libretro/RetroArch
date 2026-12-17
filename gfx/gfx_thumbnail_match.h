@@ -58,7 +58,9 @@ typedef struct gfx_thumbnail_match_sort
 } gfx_thumbnail_match_sort_t;
 
 /* base and scratch: count elements of size bytes; scratch is borrowed
- * until a step returns false. */
+ * until a step returns false. With NULL scratch, the caller must
+ * supply dst before stepping whenever width == 1 and count > 1.
+ * The ordered scan yields on the first inversion to allow this. */
 void gfx_thumbnail_match_sort_begin(gfx_thumbnail_match_sort_t *s,
       void *base, void *scratch, size_t count, size_t size,
       int (*cmp)(const void *a, const void *b));

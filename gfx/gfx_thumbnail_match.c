@@ -1565,7 +1565,11 @@ bool gfx_thumbnail_match_sort_step(gfx_thumbnail_match_sort_t *s)
          return true;
       left--;
       if (s->cmp(s->src + s->i * size, s->src + (s->i + 1) * size) > 0)
+      {
          s->width = 1;
+         if (!s->dst)
+            return true;
+      }
       else if (++s->i == s->count - 1)
       {
          s->width = s->count;
