@@ -144,6 +144,49 @@ static void pix16_pointer_test(struct menu_state *menu_st, const char *fixture)
          && pix->hits[11].value == pix->grid_map[pix->grid_count - 1]);
    pix->grid_page = pix->grid_pages = pix->hit_count = 0;
    menu_entries_clear(list);
+   {
+      char *names = pix16_cfg_file("pix16_names.txt");
+      char *icons = pix16_cfg_file("pix16_icons.txt");
+      CHECK("dotted fixture uses fresh files", names && icons
+            && !path_is_valid(names) && !path_is_valid(icons));
+      if (names && icons && !path_is_valid(names) && !path_is_valid(icons))
+      {
+         pix16_tile_info_t tile;
+         bool found = false;
+         menu_entries_append(list, "Series.One.lpl", "", MENU_ENUM_LABEL_PLAYLIST_COLLECTION_ENTRY,
+               FILE_TYPE_PLAYLIST_COLLECTION, 0, 0, NULL);
+         menu_entries_append(list, "Sega - Genesis.lpl", "", MENU_ENUM_LABEL_PLAYLIST_COLLECTION_ENTRY,
+               FILE_TYPE_PLAYLIST_COLLECTION, 0, 0, NULL);
+         pix16_grid_build(pix);
+         CHECK("dotted fixture saves overrides",
+               pix16_ovr_set(&pix16_names, "Series", NULL, "Parent")
+               && pix16_ovr_set(&pix16_names, "Series.One", pix16_canonical_key("Series.One"), "Episode")
+               && pix16_ovr_set(&pix16_names, "Sega - Mega Drive - Genesis", NULL, "Console")
+               && pix16_ovr_set(&pix16_icons, "TestGenesisArt", NULL, "OtherArt")
+               && pix16_ovr_set(&pix16_icons, "Sega - Genesis", NULL, "TestGenesisArt"));
+         pix16_ovr_loaded = false;
+         pix16_tile_info(pix, 0, &tile);
+         CHECK("dotted tile prefers its own rename", string_is_equal_noncase(tile.name, "Episode"));
+         CHECK("dotted rename preserves its prefix", string_is_equal_noncase(pix16_name_of("Series"), "Parent"));
+         pix16_tile_info(pix, 1, &tile);
+         CHECK("alias name falls back to canonical key", string_is_equal_noncase(tile.name, "Console"));
+         /* Even a missing asset leaves its requested name in the cache. */
+         for (i = 0; i < PIX16_ART_BUCKETS && !found; i++)
+         {
+            const struct pix16_art *art;
+            for (art = pix->arts[i]; art; art = art->next)
+               if (string_is_equal((const char*)(art + 1), "TestGenesisArt"))
+                  found = true;
+         }
+         CHECK("alias icon uses the playlist key", found);
+         filestream_delete(names);
+         filestream_delete(icons);
+         pix16_ovr_loaded = false;
+         menu_entries_clear(list);
+      }
+      free(names);
+      free(icons);
+   }
    for (i = 0; i < 300; i++)
    {
       char name[32];

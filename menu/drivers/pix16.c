@@ -2641,15 +2641,20 @@ static const char *pix16_aliases[][2] = {
 
 /* Turns a playlist base name (no folder, no .lpl) into the name the
  * systems table and the icon files use */
-static void pix16_canon_name(char *base, size_t len)
+static const char *pix16_canonical_key(const char *base)
 {
    size_t i;
    for (i = 0; pix16_aliases[i][0]; i++)
       if (string_is_equal_noncase(base, pix16_aliases[i][0]))
-      {
-         strlcpy(base, pix16_aliases[i][1], len);
-         return;
-      }
+         return pix16_aliases[i][1];
+   return base;
+}
+
+static void pix16_canon_name(char *base, size_t len)
+{
+   const char *key = pix16_canonical_key(base);
+   if (key != base)
+      strlcpy(base, key, len);
 }
 
 /* A playlist file name as the tables know it: no extension, canonical */
@@ -3275,25 +3280,19 @@ static bool pix16_art_from_dot_art(pix16_t *pix, struct pix16_art *art,
    return true;
 }
 
-static const char *pix16_name_of(const char *playlist);
 static void pix16_order_refresh(pix16_t *pix);
 static const char *pix16_icon_of(const char *playlist);
 
 /* Tiles borrow entries until video reset. Inserting another icon must
  * never move them. A cached entry without pixels records a miss. */
-static const struct pix16_art *pix16_art_get(pix16_t *pix,
+static const struct pix16_art *pix16_art_load(pix16_t *pix,
       const char *playlist_base)
 {
    char *path;
-   const char *icon;
    struct texture_image ti;
    struct pix16_art *art;
    size_t i, n, bucket;
    bool ok;
-
-   icon = pix16_icon_of(playlist_base);
-   if (icon && icon[0])
-      playlist_base = icon;
 
    /* System names often share a vendor prefix. Sample the middle
     * and end too, then check the full key on collisions. */
@@ -3387,6 +3386,12 @@ cache:
    return art->px ? art : NULL;
 }
 
+static const struct pix16_art *pix16_art_get(pix16_t *pix, const char *base)
+{
+   const char *icon = pix16_icon_of(base);
+   return pix16_art_load(pix, string_is_empty(icon) ? base : icon);
+}
+
 /* Draws art centred in a box, nearest-neighbour. The art is stored at
  * the native 64x40 size, so a box of that size shows it 1:1; a bigger
  * tile box zooms it up, a smaller one scales it down. */
@@ -3463,10 +3468,9 @@ static void pix16_art_draw(pix16_t *pix, const struct pix16_art *art,
 /* Table and override strings outlive the draw. Only a shortened or
  * uppercased label needs the tile's own storage. */
 static const char *pix16_tile_name(pix16_t *pix, const char *base,
-      char *buf, size_t len, uint16_t *bg, uint16_t *fg)
+      const char *renamed, char *buf, size_t len, uint16_t *bg, uint16_t *fg)
 {
    const char *name = pix16_system_colors(pix, base, bg, fg);
-   const char *renamed = pix16_name_of(base);
    if (!string_is_empty(renamed))
       name = renamed;
    if (name)
@@ -3780,22 +3784,9 @@ error:
    return false;
 }
 
-/* The name a tile shows, if the user renamed it. The key is the
- * canonical playlist name, the one the systems table is also read with,
- * so a rename of an aliased playlist ("Sega - Genesis") is found again */
 static const char *pix16_name_of(const char *playlist)
 {
-   char base[NAME_MAX_LENGTH];
    pix16_ovr_ready();
-   if (!pix16_names.count)
-      return NULL;
-   /* The tile already supplied a canonical base. Preserve the legacy
-    * override key for names with another extension. */
-   if (strchr(playlist, '.'))
-   {
-      pix16_system_base(playlist, base, sizeof(base));
-      playlist = base;
-   }
    return pix16_ovr_get(&pix16_names, playlist);
 }
 
@@ -3823,12 +3814,8 @@ static void pix16_mg_kb_cb(void *userdata, const char *str)
       pix16_trim(name);
       if (name[0])
       {
-         char key[NAME_MAX_LENGTH];
-         strlcpy(key, pix->mg_member, sizeof(key));
-         path_remove_extension(key);
-         pix16_canon_name(key, sizeof(key));
-         /* stored under both the playlist's own name and its canonical
-          * one, so a tile finds it whichever name it looks up with */
+         /* mg_member already excludes the playlist extension. */
+         const char *key = pix16_canonical_key(pix->mg_member);
          if (!pix16_ovr_set(&pix16_names, pix->mg_member, key, name))
          {
             menu_input_dialog_end();
@@ -4799,11 +4786,34 @@ static void pix16_tile_info(pix16_t *pix, size_t list_idx,
 
    if (t->is_sys)
    {
-      /* the canonical name once, for the lookup and the art */
+      const char *name = NULL, *icon = NULL;
       pix16_system_base(label, base, sizeof(base));
-      t->name = pix16_tile_name(pix, base, t->name_buf, sizeof(t->name_buf),
+      pix16_ovr_ready();
+      if (pix16_names.count || pix16_icons.count)
+      {
+         /* Actions stores the actual playlist stem. Only probe a
+          * second key when the display name differs from it. */
+         const file_list_t *list = pix16_selection_buf();
+         const char *path = list && list_idx < list->size ? list->list[list_idx].path : NULL;
+         const char *key = path ? path_basename(path) : base;
+         size_t len = path ? pix16_order_stem_len(key, NAME_MAX_LENGTH - 1) : strlen(base);
+         if (len != strlen(base) || !string_starts_with_case_insensitive(key, base))
+         {
+            size_t n = pix16_rules_find(&pix16_names, key, len);
+            size_t i = pix16_rules_find(&pix16_icons, key, len);
+            if (n < pix16_names.count)
+               name = pix16_names.rows[n].value;
+            if (i < pix16_icons.count)
+               icon = pix16_icons.rows[i].value;
+         }
+         if (!name)
+            name = pix16_name_of(base);
+         if (!icon)
+            icon = pix16_icon_of(base);
+      }
+      t->name = pix16_tile_name(pix, base, name, t->name_buf, sizeof(t->name_buf),
             &t->sys_bg, &t->sys_fg);
-      t->art  = pix16_art_get(pix, base);
+      t->art = pix16_art_load(pix, string_is_empty(icon) ? base : icon);
    }
    else
    {
