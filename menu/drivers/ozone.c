@@ -11002,11 +11002,18 @@ static enum menu_action ozone_parse_menu_entry_action(
    selection_total            = MENU_LIST_GET_SELECTION(menu_list, 0)->size;
 
    if ((ozone->flags2 & OZONE_FLAG2_SHOW_FULLSCREEN_THUMBNAILS)
-         && (ozone->flags & OZONE_FLAG_IS_FILE_LIST)
-         && menu_media_step_viewer(&ozone->media, menu_st, action, menu_navigation_wraparound_enable))
+         && (ozone->flags & OZONE_FLAG_IS_FILE_LIST))
    {
-      ozone->flags &= ~OZONE_FLAG_CURSOR_MODE;
-      return MENU_ACTION_NOOP;
+      enum menu_action step = action;
+      if ((action == MENU_ACTION_LEFT || action == MENU_ACTION_RIGHT)
+            && menu_media_selected_is_image(menu_st))
+         step = action == MENU_ACTION_LEFT ? MENU_ACTION_UP : MENU_ACTION_DOWN;
+      if (menu_media_step_viewer(&ozone->media, menu_st, step,
+               menu_navigation_wraparound_enable))
+      {
+         ozone->flags &= ~OZONE_FLAG_CURSOR_MODE;
+         return MENU_ACTION_NOOP;
+      }
    }
 
    /* Don't wiggle left or right if the current entry is a setting. This is
