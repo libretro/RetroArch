@@ -2758,7 +2758,8 @@ static bool task_database_expand_archive(manual_scan_handle_t *_db,
 {
    const scan_members_t *m = db_state->members;
    const scan_member_t **first = NULL;
-   bool ordered = true;
+   size_t split;
+   size_t cursor = 0;
    size_t i;
    size_t len;
    bool added = false;
@@ -2768,22 +2769,43 @@ static bool task_database_expand_archive(manual_scan_handle_t *_db,
 
    if (*_db->task_config->file_exts && !db_state->member_exts)
       db_state->member_exts = string_split(_db->task_config->file_exts, "|");
-   /* Strict filename order proves uniqueness. At the first tie or
-    * inversion, index the whole directory so named reads still take
-    * the first occurrence of each name, including earlier entries. */
+   /* In two strictly increasing runs, duplicates can only occur
+    * across the split. Walk the first run alongside the second.
+    * A third run needs the general first-name index. */
+   split = m->count;
    for (i = 1; i < m->count; i++)
       if (strcmp(m->names + m->list[i - 1].name,
                  m->names + m->list[i].name) >= 0)
       {
-         ordered = false;
-         first = (const scan_member_t**)calloc(m->count, 2 * sizeof(*first));
-         break;
+         if (split == m->count)
+            split = i;
+         else
+         {
+            split = 0;
+            first = (const scan_member_t**)calloc(m->count, 2 * sizeof(*first));
+            break;
+         }
       }
+   /* Skip the non-overlapping prefix, e.g. when only the last
+    * pair is out of order. */
+   if (split && split < m->count)
+   {
+      const char *start = m->names + m->list[split].name;
+      size_t end = split;
+      while (cursor < end)
+      {
+         size_t mid = cursor + (end - cursor) / 2;
+         if (strcmp(m->names + m->list[mid].name, start) < 0)
+            cursor = mid + 1;
+         else
+            end = mid;
+      }
+   }
    len = strlen(path);
    for (i = 0; i < m->count; i++)
    {
       const char *name = m->names + m->list[i].name;
-      const scan_member_t *member = ordered ? &m->list[i] : NULL;
+      const scan_member_t *member = split ? &m->list[i] : NULL;
       if (db_state->member_exts && !string_list_find_elem_prefix(
                db_state->member_exts, ".", path_get_extension(name)))
          continue;
@@ -2796,6 +2818,20 @@ static bool task_database_expand_archive(manual_scan_handle_t *_db,
          if (!first[pos])
             first[pos] = &m->list[i];
          member = first[pos];
+      }
+      else if (i >= split)
+      {
+         while (cursor < split)
+         {
+            int cmp = strcmp(m->names + m->list[cursor].name, name);
+            if (cmp >= 0)
+            {
+               if (!cmp)
+                  member = &m->list[cursor];
+               break;
+            }
+            cursor++;
+         }
       }
       append_archive_member(_db, path, len, name,
             member ? member->crc : 0, member ? member->size : 0);
