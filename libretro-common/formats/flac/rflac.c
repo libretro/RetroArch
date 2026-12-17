@@ -7329,6 +7329,7 @@ int rflac_process(rflac_t *f, size_t *read, size_t *wrote)
    size_t   span_len;
    size_t   want;
    size_t   produced;
+   int      checkpoint;
 
    if (read)
       *read = 0;
@@ -7403,18 +7404,12 @@ int rflac_process(rflac_t *f, size_t *read, size_t *wrote)
    if (want > f->out_frames - f->out_done)
       want = f->out_frames - f->out_done;
 
-   /* Always take a rewind point.  This used to be skipped when the
-    * input held more than the longest frame could be, on the reasoning
-    * that such a span cannot run dry mid-frame - but the bitreader
-    * reads ahead of the frame it is decoding, so it can and does, and
-    * the branch below then read that underrun as the end of the
-    * stream.  What ends a stream is the caller saying so. */
-   /* ...unless the caller has said no more input comes: an underrun
-    * is then the end of the stream, kept rather than rolled back (see
-    * below), so the point would never be used.  A whole file handed
-    * over at once no longer copies the decoder (4 KB and more) before
-    * every frame. */
-   if (!f->eof_in)
+   /* Draining the current frame cannot touch the input: want is
+    * capped at the decoded samples remaining above. Save state only
+    * before decoding a new frame that may need more input. Even a
+    * large span can run short because the bit reader reads ahead. */
+   checkpoint = !f->eof_in && !f->dec->currentFLACFrame.pcmFramesRemaining;
+   if (checkpoint)
    {
       if (!f->saved && !(f->saved = (rflac*)malloc(sizeof(rflac))))
          return RFLAC_PROCESS_ERROR;
@@ -7453,7 +7448,7 @@ int rflac_process(rflac_t *f, size_t *read, size_t *wrote)
        * is taken for - and waiting for the rest of a frame that is
        * already complete loses it. Only the caller knows which case it
        * is, which is what rflac_set_eof states. */
-      if (!f->eof_in)
+      if (checkpoint)
       {
          memcpy(f->dec, f->saved, sizeof(rflac));
          if (!rflac__src_hold(&f->src, f->saved_pos))
