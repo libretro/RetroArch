@@ -662,6 +662,12 @@ static void audio_layout_remap_to_s16(int16_t *out, uint32_t out_layout,
       audio_layout_expand(out, oc, in, fin, 2, 2, frames);
       return;
    }
+   if (in_layout == AUDIO_LAYOUT_QUAD && out_layout == AUDIO_LAYOUT_5POINT1)
+   {
+      /* Insert silent FC and LFE between the front and back pairs. */
+      audio_layout_expand(out, 6, in, fin, 4, 2, frames);
+      return;
+   }
    /* Back-channel 5.1 occupies speaker bits 0 through 5. */
    if (in_layout == AUDIO_LAYOUT_5POINT1 && mapped == AUDIO_LAYOUT_5POINT1 && oc > 6)
    {
