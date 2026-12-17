@@ -2841,12 +2841,46 @@ static HRESULT wasapi_drain_exclusive(wasapi_t *w, DWORD timeout)
 static ssize_t wasapi_write_raw(wasapi_t *w, const void *data, size_t len);
 
 
+#ifdef HAVE_THREADS
+/* Wait only on the slow path. Keep the eventcount recheck between
+ * prepare and commit so a concurrent drain cannot lose a wakeup. */
+static size_t wasapi_wait_ring_room(wasapi_t *w, size_t needed, int *laps)
+{
+   int64_t bound_us = wasapi_wait_bound_us(w, 0);
+   int laps_max = wasapi_wait_laps(bound_us);
+   size_t room;
+   while (!(w->flags & WASAPI_FLG_NONBLOCK) &&
+         retro_atomic_load_acquire_int(&w->pump_run) && ++*laps <= laps_max)
+   {
+      int key = retro_eventcount_prepare_wait(&w->park);
+      if ((room = wasapi_ring_room(w)) >= needed)
+      {
+         retro_eventcount_cancel_wait(&w->park);
+         return room;
+      }
+      retro_eventcount_commit_wait_timeout(&w->park, key, bound_us);
+      if ((room = wasapi_ring_room(w)) >= needed)
+         return room;
+   }
+   return 0;
+}
+#endif
+
 static ssize_t wasapi_write_ac3_burst(wasapi_t *w, size_t frame_bytes)
 {
-   size_t burst;
+   size_t burst, room;
+#ifdef HAVE_THREADS
+   int laps = 0;
+#endif
    if (!frame_bytes)
       return -1;
-   if (wasapi_ring_room(w) >= IEC61937_AC3_BURST_BYTES)
+   room = wasapi_ring_room(w);
+#ifdef HAVE_THREADS
+   if (room < IEC61937_AC3_BURST_BYTES &&
+         !(room = wasapi_wait_ring_room(w, IEC61937_AC3_BURST_BYTES, &laps)))
+      return 0;
+#endif
+   if (room >= IEC61937_AC3_BURST_BYTES)
    {
       void *dest;
       size_t span = retro_spsc_write_begin(&w->ring, &dest);
@@ -2866,7 +2900,16 @@ static ssize_t wasapi_write_ac3_burst(wasapi_t *w, size_t frame_bytes)
    /* The synchronous encoder has finished reading its PCM block.
     * Reuse that storage for the burst until the raw writer returns. */
    burst = iec61937_wrap_ac3(w->ac3_frame, frame_bytes, 0, (uint8_t*)w->ac3_in, (size_t)1536 * w->ac3_frame_size);
-   return burst ? wasapi_write_raw(w, w->ac3_in, burst) : -1;
+   if (!burst)
+      return -1;
+#ifdef HAVE_THREADS
+   /* Room for the wrapped copy was secured before packing. */
+   retro_spsc_write(&w->ring, w->ac3_in, burst);
+   retro_atomic_store_release_int(&w->fed, 1);
+   return (ssize_t)burst;
+#else
+   return wasapi_write_raw(w, w->ac3_in, burst);
+#endif
 }
 
 /* AC-3: float frames of the layout in, bursts to the fifo. Frames are
@@ -2952,7 +2995,9 @@ static ssize_t wasapi_write(void *wh, const void *data, size_t len)
 static ssize_t wasapi_write_raw(wasapi_t *w, const void *data, size_t len)
 {
    size_t _len = 0;
+#ifndef HAVE_THREADS
    uint8_t flg = w->flags;
+#endif
 
 #ifdef WASAPI_PRESENTATION
    if (w->presentation && len % w->frame_size) return -1;
@@ -2963,34 +3008,13 @@ static ssize_t wasapi_write_raw(wasapi_t *w, const void *data, size_t len)
       /* Both modes: the fifo only; the pump feeds the device.
        * Non-blocking: what fits. Blocking: wait for the pump to free
        * room, bounded as every wait here is. */
-      size_t  min_room = w->ac3 ? len : 1;
-      int     laps     = 0;
-      int64_t bound_us = wasapi_wait_bound_us(w, 0);
-      int     laps_max = wasapi_wait_laps(bound_us);
+      int laps = 0;
       while (_len < len)
       {
          size_t room = wasapi_ring_room(w);
          size_t ir   = len - _len;
-         if (room < min_room)
-         {
-            int key;
-            if (flg & WASAPI_FLG_NONBLOCK)
-               break;
-            if (!retro_atomic_load_acquire_int(&w->pump_run) || ++laps > laps_max)
-               break;
-            /* The eventcount's window replaces the lock the wait
-             * lived under: a period freed between the room check and
-             * the commit bumps the epoch and the commit falls
-             * through. */
-            key = retro_eventcount_prepare_wait(&w->park);
-            if (wasapi_ring_room(w) >= min_room)
-            {
-               retro_eventcount_cancel_wait(&w->park);
-               continue;
-            }
-            retro_eventcount_commit_wait_timeout(&w->park, key, bound_us);
-            continue;
-         }
+         if (!room && !(room = wasapi_wait_ring_room(w, 1, &laps)))
+            break;
          if (ir > room)
             ir = room;
 #ifdef WASAPI_PRESENTATION

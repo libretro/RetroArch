@@ -84,7 +84,7 @@ static void test_stopped_ac3_pump(void)
 {
    wasapi_t w = {0};
    float pcm[1536 * 2] = {0};
-   float accumulator[1536 * 2];
+   float accumulator[1536 * 2] = {0};
    BYTE frame[IEC61937_AC3_BURST_BYTES];
    w.flags = WASAPI_FLG_EXCLUSIVE | WASAPI_FLG_RUNNING;
    w.ac3_in = accumulator;
@@ -103,7 +103,8 @@ static void test_stopped_ac3_pump(void)
          wasapi_write(&w, pcm, sizeof(pcm)) == sizeof(pcm) &&
          retro_spsc_read_avail(&w.ring) == IEC61937_AC3_BURST_BYTES &&
          retro_atomic_load_acquire_int(&w.ac3_inflight) == 1536 &&
-         retro_atomic_load_acquire_size(&w.underruns) == 1,
+         retro_atomic_load_acquire_size(&w.underruns) == 1 &&
+         !memcmp(accumulator, pcm, sizeof(pcm)),
          "stopped pump discards whole burst and retires its PCM frames");
    retro_spsc_free(&w.ring);
    rac3_encoder_free(w.ac3);
