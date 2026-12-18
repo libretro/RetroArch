@@ -66,58 +66,43 @@ static struct
 /* The includer's: the window the menu is up in, 0 for the main one;
  * -1 while it is not up */
 static int input_pointer_menu_window(void);
-
-/* @count windows' bits that press nothing: while the menu is up, those
- * of the screens' own windows it is not in */
-static uint32_t input_pointer_windows_muted(
-      const input_video_window_t *windows, unsigned count, uint32_t in)
-{
-   unsigned i;
-   uint32_t muted = 0;
-   int menu       = in ? input_pointer_menu_window() : -1;
-   if (menu < 0)
-      return 0;
-   for (i = 0; i < count; i++)
-      if (     (in & ((uint32_t)1 << i))
-            && windows[i].window != (unsigned)menu)
-         muted |= (uint32_t)1 << i;
-   return muted;
-}
 #endif
 
 #ifdef HAVE_VIDEO_WINDOWS
-/* @count windows kept, and a bit for each in a screen's own; NULL is
- * the main window's. @windows may be @kept, lent to the driver and
- * written there. */
+/* Keep the window assignments and classify them in one pass. A closed
+ * or recreated window still owns its slots, but cannot press anything.
+ * Drivers may already have written into the lent array @kept. */
 static uint32_t input_pointer_windows_set(input_video_window_t *kept,
-      const input_video_window_t *windows, unsigned count)
+      const input_video_window_t *windows, unsigned count, uint32_t *muted)
 {
    unsigned i;
    uint32_t in_window = 0;
+#if defined(HAVE_MENU) && !defined(VIDEO_WINDOWS_PLACED)
+   int menu = -1;
+#endif
+   *muted = 0;
    if (!windows)
       return 0;
    if (windows != kept)
       memcpy(kept, windows, count * sizeof(*windows));
    for (i = 0; i < count; i++)
-      if (windows[i].window)
-         in_window |= (uint32_t)1 << i;
+   {
+      uint32_t bit = (uint32_t)1 << i;
+      unsigned window = kept[i].window;
+      if (!window)
+         continue;
+#if defined(HAVE_MENU) && !defined(VIDEO_WINDOWS_PLACED)
+      /* Ask once, only when a screen has its own window. */
+      if (!in_window)
+         menu = input_pointer_menu_window();
+      if (menu >= 0 && window != (unsigned)menu)
+         *muted |= bit;
+#endif
+      if (!video_driver_window_live(window, kept[i].generation))
+         *muted |= bit;
+      in_window |= bit;
+   }
    return in_window;
-}
-
-/* Of @in, the bits of @count windows closed or made again since: a
- * generation never comes back, so what a driver still holds pressed in
- * one stays let go */
-static uint32_t input_pointer_windows_gone(
-      const input_video_window_t *windows, unsigned count, uint32_t in)
-{
-   unsigned i;
-   uint32_t gone = 0;
-   for (i = 0; i < count; i++)
-      if (     (in & ((uint32_t)1 << i))
-            && !video_driver_window_live(windows[i].window,
-               windows[i].generation))
-         gone |= (uint32_t)1 << i;
-   return gone;
 }
 #endif
 
@@ -130,18 +115,11 @@ static void input_pointer_frames_set(const input_pointer_frame_t *frames,
    if (frames != input_pointers.frame)
       memcpy(input_pointers.frame, frames, count * sizeof(*frames));
 #ifdef HAVE_VIDEO_WINDOWS
-   input_pointers.in_window     = (uint16_t)input_pointer_windows_set(
-         input_pointers.window, windows, count);
-   /* Nothing presses in a window gone, nor, while the menu is up, in a
-    * screen's own window it is not in */
    {
       unsigned i;
-      uint32_t muted = input_pointer_windows_gone(input_pointers.window,
-            count, input_pointers.in_window);
-#if defined(HAVE_MENU) && !defined(VIDEO_WINDOWS_PLACED)
-      muted |= input_pointer_windows_muted(input_pointers.window,
-            count, input_pointers.in_window);
-#endif
+      uint32_t muted;
+      input_pointers.in_window = (uint16_t)input_pointer_windows_set(
+            input_pointers.window, windows, count, &muted);
       for (i = 0; muted; i++, muted >>= 1)
          if (muted & 1)
             input_pointers.frame[i].buttons = 0;
@@ -172,14 +150,12 @@ static void input_pointer_touches_set(const uint32_t *pos,
    if (pos != input_pointers.touch_pos)
       memcpy(input_pointers.touch_pos, pos, count * sizeof(*pos));
 #ifdef HAVE_VIDEO_WINDOWS
-   input_pointers.touch_in_window = input_pointer_windows_set(
-         input_pointers.touch_window, windows, count);
-   down &= ~input_pointer_windows_gone(input_pointers.touch_window, count,
-         input_pointers.touch_in_window);
-#if defined(HAVE_MENU) && !defined(VIDEO_WINDOWS_PLACED)
-   down &= ~input_pointer_windows_muted(input_pointers.touch_window, count,
-         input_pointers.touch_in_window);
-#endif
+   {
+      uint32_t muted;
+      input_pointers.touch_in_window = input_pointer_windows_set(
+            input_pointers.touch_window, windows, count, &muted);
+      down &= ~muted;
+   }
 #else
    (void)windows;
 #endif
