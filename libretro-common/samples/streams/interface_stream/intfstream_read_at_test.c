@@ -267,10 +267,12 @@ static void crc_steps(intfstream_t *s)
 
 /* Force positive short refills, then invalidate the previous bytes
  * before reporting a failed refill. */
+static unsigned short_calls;
 static int64_t RETRO_CALLCONV short_at(struct retro_vfs_file_handle *f,
       void *dst, uint64_t len, int64_t offset)
 {
    (void)f;
+   short_calls++;
    if (offset == WINDOW)
    {
       memset(dst, 0xff, (size_t)len);
@@ -310,6 +312,16 @@ static void short_window(void)
    CHECK(s != NULL);
    if (s)
    {
+      uint8_t buf[64];
+      short_calls = 0;
+      CHECK(intfstream_read(s, buf, 10) == 10 && same(buf, 0, 10));
+      CHECK(intfstream_read(s, buf, 41) == 41 && same(buf, 10, 41));
+      CHECK(short_calls == 3 && intfstream_tell(s) == 51);
+      CHECK(intfstream_seek(s, WINDOW - 17, SEEK_SET) == WINDOW - 17);
+      CHECK(intfstream_read(s, buf, 18) == -1);
+      CHECK(intfstream_tell(s) == WINDOW - 17);
+      CHECK(intfstream_read(s, buf, 17) == 17 && same(buf, WINDOW - 17, 17));
+      CHECK(intfstream_seek(s, 0, SEEK_SET) == 0);
       CHECK(intfstream_view(s, WINDOW, &ptr) == 17 && same(ptr, 0, 17));
       CHECK(intfstream_seek(s, WINDOW, SEEK_SET) == WINDOW);
       CHECK(intfstream_view(s, 1, &ptr) == -1);

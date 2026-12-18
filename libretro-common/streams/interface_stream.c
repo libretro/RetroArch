@@ -75,14 +75,12 @@ struct intfstream_internal
    enum intfstream_type type;
 };
 
-/* Refill the window so that [pos, pos+len) is resident. */
-static bool intfstream_buffered_fill(intfstream_internal_t *intf,
-      uint64_t pos, uint64_t len)
+/* Refill starting at a known position before EOF. A short read
+ * still provides a usable span. */
+static bool intfstream_buffered_fill(intfstream_internal_t *intf, uint64_t pos)
 {
    int64_t got;
 
-   if (len > intf->buffered.cap || pos + len > intf->buffered.size)
-      return false;
    /* A failed backend may already have overwritten the old bytes. */
    intf->buffered.hi = intf->buffered.lo;
    if ((got = filestream_read_at(intf->buffered.fp, intf->buffered.buf,
@@ -99,7 +97,7 @@ static bool intfstream_buffered_fill(intfstream_internal_t *intf,
 
    intf->buffered.lo = pos;
    intf->buffered.hi = pos + (uint64_t)got;
-   return (pos + len <= intf->buffered.hi);
+   return true;
 }
 
 intfstream_t *intfstream_open_buffered(const char *path, uint64_t window)
@@ -436,6 +434,63 @@ int64_t intfstream_truncate(intfstream_internal_t *intf, uint64_t len)
    return 0;
 }
 
+/* Keep the refill loop and its register saves off the small-read
+ * path. GCC can tail-call this on a miss. */
+#if defined(__GNUC__)
+__attribute__((noinline))
+#endif
+static int64_t intfstream_buffered_read_miss(intfstream_internal_t *intf,
+      uint8_t *dst, uint64_t pos, uint64_t len)
+{
+   uint64_t at = pos;
+   /* A read wider than the window cannot be served from it.
+    * Go straight to the file rather than failing: field
+    * payloads are read in one call, so a single large field
+    * would otherwise be unreadable and the record silently
+    * lost. */
+   if (len > intf->buffered.cap)
+   {
+      int64_t got;
+      if ((got = filestream_read_at(intf->buffered.fp, dst,
+                  (int64_t)len, (int64_t)pos)) < 0)
+      {
+         if (filestream_seek(intf->buffered.fp, (int64_t)pos,
+                  RETRO_VFS_SEEK_POSITION_START) < 0)
+            return -1;
+         got = filestream_read(intf->buffered.fp, dst, (int64_t)len);
+      }
+      if (got <= 0 || (uint64_t)got > len)
+         return -1;
+      /* The window still holds what it held: only the logical
+       * position moves */
+      intf->buffered.pos = pos + (uint64_t)got;
+      return got;
+   }
+
+   /* Consume the resident suffix before replacing it. Commit the
+    * cursor only after all short refills have supplied the field. */
+   if (at >= intf->buffered.lo && at < intf->buffered.hi)
+   {
+      size_t take = (size_t)(intf->buffered.hi - at);
+      memcpy(dst, intf->buffered.buf + (at - intf->buffered.lo), take);
+      at += take;
+   }
+   do
+   {
+      uint64_t take;
+      if (!intfstream_buffered_fill(intf, at))
+         return -1;
+      take = intf->buffered.hi - at;
+      if (take > pos + len - at)
+         take = pos + len - at;
+      memcpy(dst + (at - pos), intf->buffered.buf, (size_t)take);
+      at += take;
+   } while (at < pos + len);
+
+   intf->buffered.pos = at;
+   return (int64_t)len;
+}
+
 int64_t intfstream_read(intfstream_internal_t *intf, void *s, uint64_t len)
 {
    if (!intf)
@@ -463,35 +518,11 @@ int64_t intfstream_read(intfstream_internal_t *intf, void *s, uint64_t len)
                n = intf->buffered.size - p;
             if (n == 0)
                return 0;
-            /* A read wider than the window cannot be served from it.
-             * Go straight to the file rather than failing: field
-             * payloads are read in one call, so a single large field
-             * would otherwise be unreadable and the record silently
-             * lost. */
-            if (n > intf->buffered.cap)
-            {
-               int64_t got;
-               if ((got = filestream_read_at(intf->buffered.fp, s,
-                           (int64_t)n, (int64_t)p)) < 0)
-               {
-                  if (filestream_seek(intf->buffered.fp, (int64_t)p,
-                           RETRO_VFS_SEEK_POSITION_START) < 0)
-                     return -1;
-                  got = filestream_read(intf->buffered.fp, s, (int64_t)n);
-               }
-               if (got <= 0 || (uint64_t)got > n)
-                  return -1;
-               /* The window still holds what it held: only the logical
-                * position moves */
-               intf->buffered.pos = p + (uint64_t)got;
-               return got;
-            }
             /* Hit test inline: the callers this exists for issue on
              * the order of a million reads, so an out-of-line call on
              * the common path is itself measurable. */
-            if (   !(p >= intf->buffered.lo && p + n <= intf->buffered.hi)
-                && !intfstream_buffered_fill(intf, p, n))
-               return -1;
+            if (p < intf->buffered.lo || p + n > intf->buffered.hi)
+               return intfstream_buffered_read_miss(intf, (uint8_t*)s, p, n);
             memcpy(s, intf->buffered.buf + (p - intf->buffered.lo),
                   (size_t)n);
             intf->buffered.pos = p + n;
@@ -594,7 +625,7 @@ int64_t intfstream_view(intfstream_internal_t *intf, uint64_t len,
             if (n > intf->buffered.cap)
                n = intf->buffered.cap;
             if (   !(p >= intf->buffered.lo && p < intf->buffered.hi)
-                && !intfstream_buffered_fill(intf, p, 1))
+                && !intfstream_buffered_fill(intf, p))
                return -1;
             if (n > intf->buffered.hi - p)
                n = intf->buffered.hi - p;
@@ -734,7 +765,7 @@ char *intfstream_gets(intfstream_internal_t *intf,
                if (p >= intf->buffered.size)
                   break;
                if (   !(p >= intf->buffered.lo && p < intf->buffered.hi)
-                   && !intfstream_buffered_fill(intf, p, 1))
+                   && !intfstream_buffered_fill(intf, p))
                   break;
                {
                   const uint8_t *src = intf->buffered.buf
@@ -796,7 +827,7 @@ int intfstream_getc(intfstream_internal_t *intf)
             if (p >= intf->buffered.size)
                return EOF;
             if (   !(p >= intf->buffered.lo && p < intf->buffered.hi)
-                && !intfstream_buffered_fill(intf, p, 1))
+                && !intfstream_buffered_fill(intf, p))
                return EOF;
             intf->buffered.pos = p + 1;
             return (int)intf->buffered.buf[p - intf->buffered.lo];
