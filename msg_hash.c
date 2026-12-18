@@ -611,6 +611,9 @@ enum msg_file_type msg_hash_to_file_type(const char *value)
       { "sha1",      FILE_TYPE_SHA1 },
       { "md5",       FILE_TYPE_MD5 },
 #if defined(HAVE_WEBMPLAYER) && !defined(HAVE_FFMPEG) && !defined(HAVE_MPV)
+#ifdef HAVE_RAVI
+      { "avi",       FILE_TYPE_AVI },
+#endif
       /* video containers the built-in WebM/MP4 player handles */
       { "mkv",       FILE_TYPE_MKV },
       { "webm",      FILE_TYPE_WEBM },

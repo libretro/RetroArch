@@ -82,6 +82,11 @@
 #endif
 
 #include "media_hw.h"
+#ifdef HAVE_RAVI
+#include <formats/ravi.h>
+#include <formats/rmp3.h>
+#include <formats/rmpeg4_video.h>
+#endif
 #ifdef HAVE_RDVDPLAYER
 #include <media/dvd_media.h>
 #include <file/file_path.h>
@@ -189,6 +194,15 @@ typedef struct
 #ifdef MEDIA_HAVE_H264
    rh264_video *h264;
    int          wait_key;            /* prediction chain broken: hold  */
+#endif
+#ifdef HAVE_RAVI
+   ravi_movie avi_start, avi_cursor;
+   rmpeg4_video_t *avi_decoder;
+   const uint8_t *avi_packet;
+   size_t avi_remaining;
+   rmp3 *avi_mp3;
+   uint8_t *avi_audio;
+   double avi_phase;
 #endif
    uint32_t    *fb;                  /* XRGB8888 output                 */
    unsigned     width, height;
@@ -1578,6 +1592,11 @@ static size_t media_native_read_end(media_player_t *p)
 
 static void media_free_player(media_player_t *p)
 {
+#ifdef HAVE_RAVI
+   if (p->avi_decoder) rmpeg4_video_free(p->avi_decoder);
+   free(p->avi_mp3);
+   free(p->avi_audio);
+#endif
    media_close_webm_hw(p);
    if (p->vp9)
    {
@@ -1662,6 +1681,9 @@ void MEDIA_CORE_PREFIX(retro_get_system_info)(
    info->library_version  = "v1";
    info->need_fullpath    = true;
    info->valid_extensions = "webm|mkv"
+#ifdef HAVE_RAVI
+      "|avi"
+#endif
 #ifdef HAVE_RDVDPLAYER
       "|ifo|vob"
 #endif
@@ -1676,6 +1698,9 @@ void MEDIA_CORE_PREFIX(retro_get_system_info)(
 
 static unsigned media_audio_rate(const media_player_t *p)
 {
+#ifdef HAVE_RAVI
+   if (p->avi_mp3) return p->avi_mp3->sampleRate;
+#endif
 #ifdef MEDIA_HAVE_AUDIO
    if (p->actx)
       return p->arate;
@@ -1756,6 +1781,17 @@ void MEDIA_CORE_PREFIX(retro_set_input_state)(retro_input_state_t cb)
 void MEDIA_CORE_PREFIX(retro_reset)(void)
 {
    media_player_t *p = &media_player;
+#ifdef HAVE_RAVI
+   if (p->avi_decoder)
+   {
+      rmpeg4_video_reset(p->avi_decoder);
+      p->avi_cursor = p->avi_start;
+      p->avi_remaining = 0;
+      p->avi_phase = 0;
+      if (p->avi_mp3) rmp3_seek_to_frame(p->avi_mp3, 0);
+      return;
+   }
+#endif
 #ifdef HAVE_RDVDPLAYER
    if (dvd_media_active())
    {
@@ -2753,9 +2789,111 @@ static void media_run_wma(media_player_t *p)
 }
 #endif
 
+#ifdef HAVE_RAVI
+static int media_load_avi(media_player_t *p, size_t length)
+{
+   ravi_movie scan;
+   enum ravi_packet_type type;
+   const uint8_t *packet;
+   size_t n, total = 0, pos = 0;
+   if (!ravi_open(&p->avi_start, p->file_buf, length)) return 0;
+   p->avi_cursor = scan = p->avi_start;
+   p->width = scan.width;
+   p->height = scan.height;
+   p->fps = (double)scan.rate / scan.scale;
+   if (p->fps < 1 || p->fps > 240) return 0;
+   p->avi_decoder = rmpeg4_video_init();
+   p->fb = (uint32_t*)calloc((size_t)p->width * p->height, sizeof(*p->fb));
+   if (!p->avi_decoder || !p->fb) return 0;
+
+   /* MP3 frames may straddle AVI chunks. Present one elementary stream
+    * to the decoder and pull audio against the video clock. */
+   while ((type = ravi_next(&scan, &packet, &n)) != RAVI_END)
+   {
+      if (type == RAVI_ERROR) return 0;
+      if (type == RAVI_AUDIO) total += n;
+   }
+   if (!total) return 1;
+   p->avi_audio = (uint8_t*)malloc(total);
+   p->avi_mp3 = (rmp3*)calloc(1, sizeof(*p->avi_mp3));
+   if (!p->avi_audio || !p->avi_mp3) return 0;
+   scan = p->avi_start;
+   while ((type = ravi_next(&scan, &packet, &n)) != RAVI_END)
+      if (type == RAVI_AUDIO)
+      {
+         memcpy(p->avi_audio + pos, packet, n);
+         pos += n;
+      }
+   if (!rmp3_init_memory(p->avi_mp3, p->avi_audio, total)) return 0;
+   p->silence_frames = (size_t)(p->avi_mp3->sampleRate / p->fps) + 1;
+   p->silence = (int16_t*)calloc(p->silence_frames * 2, sizeof(int16_t));
+   return p->silence != NULL;
+}
+
+static void media_run_avi(media_player_t *p)
+{
+   rmpeg4_video_frame_t frame;
+   MEDIA_CORE_PREFIX(input_poll_cb)();
+   for (;;)
+   {
+      size_t used = 0;
+      if (!p->avi_remaining)
+      {
+         enum ravi_packet_type type = ravi_next(&p->avi_cursor,
+               &p->avi_packet, &p->avi_remaining);
+         if (type != RAVI_VIDEO)
+         {
+            p->avi_remaining = 0;
+            if (type == RAVI_AUDIO) continue;
+            if (type == RAVI_END && rmpeg4_video_flush(p->avi_decoder, &frame))
+               break;
+            MEDIA_CORE_PREFIX(environ_cb)(RETRO_ENVIRONMENT_SHUTDOWN, NULL);
+            return;
+         }
+         if (!p->avi_remaining) goto present; /* dropped frame repeats the framebuffer */
+      }
+      {
+         int ready = rmpeg4_video_decode(p->avi_decoder, p->avi_packet,
+               p->avi_remaining, &used, &frame);
+         p->avi_packet += used;
+         p->avi_remaining -= used;
+         if (ready) goto render;
+         if (!used) p->avi_remaining = 0;
+      }
+   }
+render:
+   if (frame.width == p->width && frame.height == p->height)
+      image_yuv_420_to_rgb32(p->fb, p->width, frame.y, frame.y_stride,
+            frame.cb, frame.c_stride, frame.cr, frame.c_stride, 1,
+            p->width, p->height, 0);
+present:
+   MEDIA_CORE_PREFIX(video_cb)(p->fb, p->width, p->height, p->width * 4);
+   if (p->avi_mp3)
+   {
+      size_t frames, got, i;
+      p->avi_phase += p->avi_mp3->sampleRate / p->fps;
+      frames = (size_t)p->avi_phase;
+      p->avi_phase -= frames;
+      got = (size_t)rmp3_read_s16(p->avi_mp3, frames, p->silence);
+      if (p->avi_mp3->channels == 1)
+         for (i = got; i > 0; i--)
+            p->silence[2*i-1] = p->silence[2*i-2] = p->silence[i-1];
+      memset(p->silence + got*2, 0, (frames-got)*2*sizeof(int16_t));
+      MEDIA_CORE_PREFIX(audio_batch_cb)(p->silence, frames);
+   }
+}
+#endif
+
 void MEDIA_CORE_PREFIX(retro_run)(void)
 {
    media_player_t *p = &media_player;
+#ifdef HAVE_RAVI
+   if (p->avi_decoder)
+   {
+      media_run_avi(p);
+      return;
+   }
+#endif
 #ifdef HAVE_RDVDPLAYER
    if (dvd_media_active())
    {
@@ -3683,6 +3821,17 @@ bool MEDIA_CORE_PREFIX(retro_load_game)(const struct retro_game_info *info)
          goto error;
    }
    p->file_len = len;
+#ifdef HAVE_RAVI
+   if (len >= 12 && !memcmp(p->file_buf, "RIFF", 4))
+   {
+      while (!data_transfer_complete(p->dt) && !data_transfer_failed(p->dt))
+         data_transfer_iterate(p->dt, 1024 * 1024);
+      if (!data_transfer_failed(p->dt) && media_load_avi(p, (size_t)len) &&
+          MEDIA_CORE_PREFIX(environ_cb)(RETRO_ENVIRONMENT_SET_PIXEL_FORMAT, &fmt))
+         return true;
+      goto error;
+   }
+#endif
 #ifdef MEDIA_HAVE_AUDIO
    data_transfer_arena_init(&p->aark, (size_t)len);
 #endif
@@ -4058,6 +4207,9 @@ size_t MEDIA_CORE_PREFIX(retro_get_memory_size)(unsigned id)
 
 size_t MEDIA_CORE_PREFIX(retro_serialize_size)(void)
 {
+#ifdef HAVE_RAVI
+   if (media_player.avi_decoder) return 0;
+#endif
 #ifdef HAVE_RDVDPLAYER
    if (dvd_media_active()) return 0;
 #endif
@@ -4076,6 +4228,9 @@ bool MEDIA_CORE_PREFIX(retro_serialize)(void *data, size_t size)
    uint64_t clock = (uint64_t)p->play_ns;
    uint64_t audio_pos = 0;
    int i;
+#ifdef HAVE_RAVI
+   if (media_player.avi_decoder) return false;
+#endif
 #ifdef HAVE_RDVDPLAYER
    if (dvd_media_active()) return false;
 #endif
@@ -4121,6 +4276,9 @@ bool MEDIA_CORE_PREFIX(retro_unserialize)(const void *data, size_t size)
    const uint8_t *d = (const uint8_t*)data;
    uint64_t v = 0, s = 0, clock = 0, audio_pos = 0;
    int i;
+#ifdef HAVE_RAVI
+   if (media_player.avi_decoder) return false;
+#endif
 #ifdef HAVE_RDVDPLAYER
    if (dvd_media_active()) return false;
 #endif

@@ -3360,6 +3360,9 @@ enum rarch_content_type path_is_media_type_ext(const char *path,
    switch (msg_hash_to_file_type(ext_lower))
    {
 #if defined(HAVE_WEBMPLAYER) && !defined(HAVE_FFMPEG) && !defined(HAVE_MPV)
+#ifdef HAVE_RAVI
+      case FILE_TYPE_AVI:
+#endif
       case FILE_TYPE_MKV:
       case FILE_TYPE_WEBM:
 #ifdef HAVE_RDVDPLAYER
