@@ -74,6 +74,9 @@
 typedef struct
 {
    ravi_movie start, cursor;
+   ravi_file *file;
+   const ravi_index *table;
+   unsigned packet_index, target;
    rmpeg4_video_t *decoder;
    const uint8_t *packet;
    size_t remaining;
@@ -81,6 +84,36 @@ typedef struct
    unsigned index, frames;
    bool argb, completed;
 } avi_stream_t;
+
+void *ravi_video_open(const char *path, size_t *charge)
+{
+   avi_stream_t *s = (avi_stream_t*)calloc(1, sizeof(*s));
+   if (!s) return NULL;
+   s->file = ravi_file_open(path, &s->table);
+   if (!s->file || !(s->decoder = rmpeg4_video_init()))
+   {
+      ravi_file_close(s->file);
+      free(s);
+      return NULL;
+   }
+   s->start = s->table->movie;
+   s->frames = s->table->videos;
+   /* The audio reader holds its own copy while the mixer drains. */
+   *charge = s->table->allocated + s->table->largest_packet
+         + s->table->audios * sizeof(ravi_entry);
+   return s;
+}
+
+uint32_t ravi_video_audio_bytes_per_second(void *stream)
+{
+   return ((avi_stream_t*)stream)->start.audio_bps;
+}
+
+struct data_transfer *ravi_video_audio(void *stream, const char *path)
+{
+   avi_stream_t *s = (avi_stream_t*)stream;
+   return ravi_audio_window(s->table, path);
+}
 
 static avi_stream_t *avi_stream_open(const uint8_t *buf, size_t len)
 {
@@ -130,7 +163,9 @@ static const uint32_t *avi_next_frame(avi_stream_t *s, int *duration)
       int ready;
       if (!s->remaining)
       {
-         enum ravi_packet_type type = ravi_next(&s->cursor, &s->packet, &s->remaining);
+         enum ravi_packet_type type = s->file
+               ? ravi_file_video(s->file, s->packet_index++, &s->packet, &s->remaining)
+               : ravi_next(&s->cursor, &s->packet, &s->remaining);
          if (type == RAVI_AUDIO)
          {
             s->remaining = 0;
@@ -2001,6 +2036,7 @@ void image_transfer_anim_stream_free(void *stream,
    {
       avi_stream_t *s = (avi_stream_t*)stream;
       if (!s) return;
+      ravi_file_close(s->file);
       rmpeg4_video_free(s->decoder);
       free(s->pixels);
       free(s);
@@ -2194,6 +2230,9 @@ bool image_transfer_anim_stream_audio_track(const void *stream,
 bool image_transfer_anim_stream_seekable(void *stream, enum image_type_enum type)
 {
    if (!stream) return false;
+#ifdef HAVE_RAVI
+   if (type == IMAGE_TYPE_AVI) return ((avi_stream_t*)stream)->file != NULL;
+#endif
 #ifdef HAVE_RMP4
    if (type == IMAGE_TYPE_MP4) return true;
 #endif
@@ -2208,10 +2247,35 @@ bool image_transfer_anim_stream_seekable(void *stream, enum image_type_enum type
 bool image_transfer_anim_stream_seek_begin(void *stream,
       enum image_type_enum type, int64_t target_us)
 {
-#if defined(HAVE_RMP4) || defined(HAVE_RWEBM)
+#if defined(HAVE_RMP4) || defined(HAVE_RWEBM) || defined(HAVE_RAVI)
    const int64_t maximum = (int64_t)((~(uint64_t)0) >> 1);
    if (target_us < 0) target_us = 0;
    if (target_us > maximum / 1000) target_us = maximum / 1000;
+#endif
+#ifdef HAVE_RAVI
+   if (type == IMAGE_TYPE_AVI)
+   {
+      avi_stream_t *s = (avi_stream_t*)stream;
+      unsigned lo = 0, hi;
+      if (!s || !s->file) return false;
+      hi = s->frames;
+      while (hi - lo > 1)
+      {
+         unsigned mid = lo + (hi - lo) / 2;
+         if (avi_time(s, mid) / 1000 <= target_us) lo = mid;
+         else hi = mid;
+      }
+      s->target = lo;
+      while (lo && !s->table->video[lo].key) lo--;
+      /* Some files carry their VOL only in the first packet. */
+      if (lo && !rmpeg4_video_has_vol(s->decoder) && !avi_next_frame(s, NULL))
+         return false;
+      rmpeg4_video_reset(s->decoder);
+      s->index = s->packet_index = lo;
+      s->remaining = 0;
+      s->completed = false;
+      return true;
+   }
 #endif
 #ifdef HAVE_RMP4
    if (type == IMAGE_TYPE_MP4)
@@ -2230,6 +2294,17 @@ bool image_transfer_anim_stream_seek_begin(void *stream,
 int image_transfer_anim_stream_seek_step(void *stream,
       enum image_type_enum type, int64_t *position_us)
 {
+#ifdef HAVE_RAVI
+   if (type == IMAGE_TYPE_AVI)
+   {
+      avi_stream_t *s = (avi_stream_t*)stream;
+      if (!s || !s->file) return -1;
+      if (s->index < s->target)
+         return avi_next_frame(s, NULL) ? 0 : -1;
+      if (position_us) *position_us = avi_time(s, s->index) / 1000;
+      return 1;
+   }
+#endif
 #ifdef HAVE_RMP4
    if (type == IMAGE_TYPE_MP4)
       return rmp4_video_stream_seek_movie_step((rmp4_video_stream_t*)stream, position_us);
@@ -2278,6 +2353,7 @@ void image_transfer_anim_stream_rewind(void *stream,
       avi_stream_t *s = (avi_stream_t*)stream;
       rmpeg4_video_reset(s->decoder);
       s->cursor = s->start;
+      s->packet_index = s->target = 0;
       s->remaining = s->index = 0;
       s->completed = false;
       return;

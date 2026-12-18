@@ -4272,6 +4272,39 @@ static size_t audio_transfer_mp3_pull(struct audio_transfer_mp3 *m,
    return done;
 }
 
+bool audio_transfer_mp3_resume(void *data, size_t offset, unsigned bytes_per_sec,
+      uint64_t frame, bool s16)
+{
+   struct audio_transfer_mp3 *m = (struct audio_transfer_mp3*)data;
+   union { int16_t i[256]; float f[256]; } scratch;
+   uint64_t start, left;
+   if (!m || !m->stream || !bytes_per_sec || offset >= m->avail ||
+       m->channels < 1 || m->channels > 2) return false;
+   if (!frame) return true;
+   rmp3_stream_reset(m->stream);
+   m->off = offset;
+   m->eof_sent = m->wall = 0;
+   m->seek_to = -1;
+   /* The first decodable frame can follow several reservoir-only
+    * frames. Use its actual compressed position for the time origin. */
+   if (audio_transfer_mp3_pull(m, s16, scratch.i, scratch.f, 1) != 1)
+      return false;
+   start = offset + rmp3_stream_frame_offset(m->stream);
+   start = (start * m->rate + bytes_per_sec / 2) / bytes_per_sec;
+   if (start >= frame || frame - start > m->rate) return false;
+   left = frame - start - 1;
+   while (left)
+   {
+      size_t n = left < 128 ? (size_t)left : 128;
+      if (audio_transfer_mp3_pull(m, s16, scratch.i, scratch.f, n) != n)
+         return false;
+      left -= n;
+   }
+   m->trim_left = 0;
+   m->emitted = frame;
+   return true;
+}
+
 /* Restart the stream and decode forward to @frame, discarding, in the
  * pipeline of the read that asked - which is what makes the output
  * after the seek byte-identical to a linear decode's.  MP3 frames

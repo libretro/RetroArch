@@ -366,6 +366,13 @@ size_t audio_transfer_buffer_read_end(void *data, enum audio_type_enum type);
 bool  audio_transfer_seek(void *data, enum audio_type_enum type,
       uint64_t frame);
 
+#ifdef HAVE_RMP3
+/* Resume a constant-bitrate MP3 at a resident byte offset before
+ * the target. Decode the reservoir pre-roll on the preparing thread. */
+bool audio_transfer_mp3_resume(void *data, size_t offset, unsigned bytes_per_sec,
+      uint64_t frame, bool s16);
+#endif
+
 /* Exclusive-owner bounded seek preparation, native FLAC (using its seek
  * table when present), raw DTS core (preserving full predictor history), MP4 AAC and Matroska/WebM
  * AAC, Opus and Vorbis.

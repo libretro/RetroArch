@@ -338,7 +338,7 @@ static gfx_anim_preview_t *gfx_anim_preview_open_internal(const char *path,
     * length.  On a platform with no address-space reservation
     * data_transfer_open_window fills the whole file before returning,
     * so the absolute bound is applied BEFORE the open there. */
-   if (!data_transfer_reserve_supported())
+   if (type != IMAGE_TYPE_AVI && !data_transfer_reserve_supported())
    {
       int64_t fsz = path_get_size(path);
       if (fsz <= 0 || fsz > GFX_ANIM_PREVIEW_ABS_MAX_FILE)
@@ -348,21 +348,11 @@ static gfx_anim_preview_t *gfx_anim_preview_open_internal(const char *path,
 #ifdef HAVE_RAVI
    if (type == IMAGE_TYPE_AVI)
    {
-      int64_t size = path_get_size(path);
-      if (size <= 0 || !gfx_anim_preview_whole_ok((uint64_t)size, 0))
-         return NULL;
-      dt = data_transfer_open_prefix(path, 0);
-      if (!dt) return NULL;
-      base = data_transfer_ptr(dt, &blen);
-      if (!base || blen != (uint64_t)size)
-      {
-         data_transfer_free(dt);
-         return NULL;
-      }
-      while (!data_transfer_complete(dt) && !data_transfer_failed(dt))
-         data_transfer_iterate(dt, 1024 * 1024);
-      if (data_transfer_complete(dt))
-         stream = image_transfer_anim_stream_new((void*)base, blen, type);
+      dt = NULL;
+      base = NULL;
+      /* The file reader owns the index and its reusable packet buffer.
+       * Charge those allocations in place of a resident movie. */
+      stream = ravi_video_open(path, &blen);
       reserved = false;
       goto stream_ready;
    }
@@ -858,6 +848,7 @@ static void gfx_anim_preview_audio_stop_slot(gfx_anim_preview_t *p)
 
 static size_t gfx_anim_preview_audio_lookahead(const gfx_anim_preview_t *p)
 {
+   if (p->type == IMAGE_TYPE_AVI) return 65536;
    /* Audio demuxing also walks the interleaved video packets. */
    return p->feed_ahead > GFX_ANIM_PREVIEW_AUDIO_LOOKAHEAD
       ? p->feed_ahead : GFX_ANIM_PREVIEW_AUDIO_LOOKAHEAD;
@@ -886,6 +877,20 @@ static gfx_anim_preview_audio_win_t *gfx_anim_preview_audio_source(
    if (!(w = (gfx_anim_preview_audio_win_t*)calloc(1, sizeof(*w))))
       return NULL;
    retro_atomic_store_relaxed_int(&w->refs, 1);
+#ifdef HAVE_RAVI
+   if (p->type == IMAGE_TYPE_AVI)
+   {
+      w->dt = ravi_video_audio(p->stream, p->path);
+      if (!w->dt)
+      {
+         free(w);
+         return NULL;
+      }
+      data_transfer_window_base(w->dt, &blen);
+      *initial_hi = *feed_hi = blen < 65536 ? blen : 65536;
+      return w;
+   }
+#endif
    if (!(w->dt = data_transfer_open_window(p->path, keep)))
    {
       free(w);
@@ -994,6 +999,28 @@ void gfx_anim_preview_audio_prepare_free(gfx_anim_preview_audio_prepared_t *a)
    free(a);
 }
 
+#if defined(HAVE_RAVI) && defined(GFX_ANIM_PREVIEW_AUDIO)
+static bool ravi_audio_seek(void *stream, data_transfer_t *dt, void *decoder,
+      uint64_t frame, unsigned rate, bool s16, size_t *hi)
+{
+   size_t length, offset;
+   uint64_t pos;
+   unsigned bps = ravi_video_audio_bytes_per_second(stream);
+   if (!bps || !rate || !data_transfer_window_base(dt, &length)) return false;
+   /* Start a quarter second early to rebuild the MP3 bit reservoir. */
+   pos = frame > rate / 4 ? frame - rate / 4 : 0;
+   if (pos > UINT64_MAX / bps) return false;
+   pos = pos * bps / rate;
+   if (pos >= length) return false;
+   offset = (size_t)pos;
+   data_transfer_window_rebase(dt, offset);
+   *hi = length - offset > 65536 ? offset + 65536 : length;
+   if (!data_transfer_window_extend(dt, *hi)) return false;
+   audio_transfer_set_avail(decoder, AUDIO_TYPE_MP3, *hi);
+   return audio_transfer_mp3_resume(decoder, offset, bps, frame, s16);
+}
+#endif
+
 static gfx_anim_preview_audio_prepared_t *gfx_anim_preview_audio_prepare_track(
       const gfx_anim_preview_t *p, int64_t target_us, unsigned mix_rate, bool s16,
       int track)
@@ -1004,7 +1031,7 @@ static gfx_anim_preview_audio_prepared_t *gfx_anim_preview_audio_prepare_track(
    size_t len, initial_hi, feed_hi;
    unsigned rate;
    uint64_t seconds, frame;
-   if (!p || (p->type != IMAGE_TYPE_MP4 && p->type != IMAGE_TYPE_WEBM) || !p->stream || !p->path
+   if (!p || !image_type_is_movie(p->type) || !p->stream || !p->path
          || target_us < 0 || !mix_rate)
       return NULL;
    if (!(a = (gfx_anim_preview_audio_prepared_t*)calloc(1, sizeof(*a))))
@@ -1015,17 +1042,28 @@ static gfx_anim_preview_audio_prepared_t *gfx_anim_preview_audio_prepare_track(
    if (!(a->window = gfx_anim_preview_audio_source(p, &initial_hi, &feed_hi)))
       goto failed;
    base = data_transfer_window_base(a->window->dt, &len);
-   a->type = p->type == IMAGE_TYPE_WEBM
-      ? audio_transfer_webm_audio_track_type(base, initial_hi, track)
-      : audio_transfer_mp4_audio_track_type(base, len, initial_hi, track);
-   a->mixer_type = p->type == IMAGE_TYPE_WEBM
-      ? AUDIO_MIXER_TYPE_WEBA : AUDIO_MIXER_TYPE_M4A;
-   if (a->type != AUDIO_TYPE_AAC && a->type != AUDIO_TYPE_OPUS
-         && a->type != AUDIO_TYPE_VORBIS && a->type != AUDIO_TYPE_FLAC
-         && a->type != AUDIO_TYPE_AC3) goto failed;
-   a->sound = a->mixer_type == AUDIO_MIXER_TYPE_WEBA
-      ? audio_mixer_load_weba_track((void*)base, len, initial_hi, track)
-      : audio_mixer_load_m4a_track_avail((void*)base, len, initial_hi, track);
+#ifdef HAVE_RAVI
+   if (p->type == IMAGE_TYPE_AVI)
+   {
+      a->type = AUDIO_TYPE_MP3;
+      a->mixer_type = AUDIO_MIXER_TYPE_MP3;
+      a->sound = audio_mixer_load_mp3((void*)base, len);
+   }
+   else
+#endif
+   {
+      a->type = p->type == IMAGE_TYPE_WEBM
+         ? audio_transfer_webm_audio_track_type(base, initial_hi, track)
+         : audio_transfer_mp4_audio_track_type(base, len, initial_hi, track);
+      a->mixer_type = p->type == IMAGE_TYPE_WEBM
+         ? AUDIO_MIXER_TYPE_WEBA : AUDIO_MIXER_TYPE_M4A;
+      if (a->type != AUDIO_TYPE_AAC && a->type != AUDIO_TYPE_OPUS
+            && a->type != AUDIO_TYPE_VORBIS && a->type != AUDIO_TYPE_FLAC
+            && a->type != AUDIO_TYPE_AC3) goto failed;
+      a->sound = a->mixer_type == AUDIO_MIXER_TYPE_WEBA
+         ? audio_mixer_load_weba_track((void*)base, len, initial_hi, track)
+         : audio_mixer_load_m4a_track_avail((void*)base, len, initial_hi, track);
+   }
    if (!a->sound) goto failed;
    retro_atomic_fetch_add_int(&a->window->refs, 1);
    audio_mixer_sound_set_data_owner(a->sound, a->window,
@@ -1034,7 +1072,7 @@ static gfx_anim_preview_audio_prepared_t *gfx_anim_preview_audio_prepare_track(
    audio_transfer_set_buffer_ptr(a->transfer, a->type, (void*)base, len);
    audio_transfer_set_output_rate(a->transfer, a->type, mix_rate);
    audio_transfer_set_avail(a->transfer, a->type, initial_hi);
-   if (!audio_transfer_set_container_track(a->transfer, a->type, track))
+   if (p->type != IMAGE_TYPE_AVI && !audio_transfer_set_container_track(a->transfer, a->type, track))
       goto failed;
    if (!audio_transfer_start(a->transfer, a->type)
          || !audio_transfer_info(a->transfer, a->type, NULL, &rate, NULL)
@@ -1045,6 +1083,19 @@ static gfx_anim_preview_audio_prepared_t *gfx_anim_preview_audio_prepare_track(
    seconds = ((uint64_t)target_us % 1000000) * rate / 1000000;
    if (frame > (uint64_t)-1 - seconds) goto failed;
    frame += seconds;
+#ifdef HAVE_RAVI
+   if (p->type == IMAGE_TYPE_AVI)
+   {
+      if (!ravi_audio_seek(p->stream, a->window->dt, a->transfer, frame,
+               rate, s16, &a->hi)) goto failed;
+      a->tell = audio_transfer_buffer_tell(a->transfer, a->type);
+      audio_mixer_sound_set_avail(a->sound, a->hi);
+      if (!audio_mixer_sound_set_prepared_transfer(a->sound, a->transfer,
+               mix_rate, s16)) goto failed;
+      a->transfer = NULL;
+      return a;
+   }
+#endif
    if (!audio_transfer_seek_begin_format(a->transfer, a->type, frame, s16))
       goto failed;
    a->hi = feed_hi;
@@ -1372,54 +1423,6 @@ void gfx_anim_preview_seek_commit(gfx_anim_preview_t *p, int64_t position_us)
    gfx_anim_preview_set_paused(p, p->paused);
 }
 
-#if defined(HAVE_RAVI) && defined(GFX_ANIM_PREVIEW_AUDIO)
-static void gfx_anim_preview_avi_audio(gfx_anim_preview_t *p)
-{
-   audio_mixer_stream_params_t params;
-   ravi_movie start, cursor;
-   enum ravi_packet_type type;
-   const uint8_t *packet;
-   uint8_t *audio;
-   size_t n, total = 0, pos = 0;
-   int slot = -1;
-   if (!ravi_open(&start, p->base, p->len)) return;
-   cursor = start;
-   while ((type = ravi_next(&cursor, &packet, &n)) != RAVI_END)
-   {
-      if (type == RAVI_ERROR) return;
-      if (type == RAVI_AUDIO) total += n;
-   }
-   if (!total || !(audio = (uint8_t*)malloc(total))) return;
-   cursor = start;
-   while ((type = ravi_next(&cursor, &packet, &n)) != RAVI_END)
-   {
-      if (type == RAVI_AUDIO)
-      {
-         memcpy(audio + pos, packet, n);
-         pos += n;
-      }
-   }
-   memset(&params, 0, sizeof(params));
-   params.buf = params.buf_owner = audio;
-   params.buf_owner_free = free;
-   params.bufsize = total;
-   params.basename = strldup(GFX_ANIM_PREVIEW_AUDIO_NAME,
-         sizeof(GFX_ANIM_PREVIEW_AUDIO_NAME));
-   params.out_slot = &slot;
-   params.volume = 1.0f;
-   params.slot_selection_type = AUDIO_MIXER_SLOT_SELECTION_AUTOMATIC;
-   params.stream_type = AUDIO_STREAM_TYPE_SYSTEM;
-   params.type = AUDIO_MIXER_TYPE_MP3;
-   params.state = p->loop_count ? AUDIO_STREAM_STATE_PLAYING
-         : AUDIO_STREAM_STATE_PLAYING_LOOPED;
-   if (audio_driver_mixer_add_stream_clocked(&params,
-            &p->audio_voice, &p->audio_serial))
-      p->audio_slot = slot;
-   free(params.basename);
-}
-#endif
-
-
 void gfx_anim_preview_audio_begin(gfx_anim_preview_t *p)
 {
 #if defined(GFX_ANIM_PREVIEW_AUDIO)
@@ -1429,15 +1432,7 @@ void gfx_anim_preview_audio_begin(gfx_anim_preview_t *p)
 
    if (!p || p->paused || p->seeking || !p->stream || !p->path || !*p->path)
       return;
-#ifdef HAVE_RAVI
-   if (p->type == IMAGE_TYPE_AVI)
-   {
-      if (p->audio_slot < 0 && config_get_ptr()->bools.menu_thumbnail_preview_audio)
-         gfx_anim_preview_avi_audio(p);
-      return;
-   }
-#endif
-   if (   (p->type != IMAGE_TYPE_WEBM && p->type != IMAGE_TYPE_MP4)
+   if (   !image_type_is_movie(p->type)
        || !config_get_ptr()->bools.menu_thumbnail_preview_audio)
       return;
    if (p->audio_dt || retro_atomic_load_acquire_int(&p->requested_audio_track))
@@ -1462,7 +1457,8 @@ void gfx_anim_preview_audio_begin(gfx_anim_preview_t *p)
       params.volume              = 1.0f;
       params.slot_selection_type = AUDIO_MIXER_SLOT_SELECTION_AUTOMATIC;
       params.stream_type         = AUDIO_STREAM_TYPE_SYSTEM;
-      params.type                = (p->type == IMAGE_TYPE_WEBM)
+      params.type                = p->type == IMAGE_TYPE_AVI ? AUDIO_MIXER_TYPE_MP3
+                                    : (p->type == IMAGE_TYPE_WEBM)
                                     ? AUDIO_MIXER_TYPE_WEBA
                                     : AUDIO_MIXER_TYPE_M4A;
       params.state               = p->loop_count ? AUDIO_STREAM_STATE_PLAYING
@@ -1547,7 +1543,7 @@ bool gfx_anim_preview_audio_feed(gfx_anim_preview_t *p)
          ahead = requested - anchor;
          hi = requested;
       }
-      if (hi > p->len)
+      if (p->type != IMAGE_TYPE_AVI && hi > p->len)
          hi = p->len;
       /* The decoder looped: it stands at the wall until this tick has
        * brought the head back and published a bound for the new lap,
