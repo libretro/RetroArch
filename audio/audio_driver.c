@@ -1759,13 +1759,9 @@ static bool audio_driver_extra_prepare_input(audio_driver_state_t *audio_st,
       free(audio_st->extra.pair_in_i);
       audio_st->extra.in_f = NULL;
       audio_st->extra.in_i = NULL;
-      if (channels != 2)
-      {
-         if (int16_path)
-            audio_st->extra.pair_in_i = (int16_t*)malloc(frames * 2 * sizeof(int16_t));
-         else
-            audio_st->extra.pair_in = (float*)malloc(frames * 2 * sizeof(float));
-      }
+      audio_st->extra.pair_in = NULL;
+      if (channels != 2 && int16_path)
+         audio_st->extra.pair_in_i = (int16_t*)malloc(frames * 2 * sizeof(int16_t));
       audio_st->extra.cap_in = frames;
    }
    /* A source format change can require conversion without resizing or
@@ -1802,13 +1798,20 @@ static bool audio_driver_extra_prepare_input(audio_driver_state_t *audio_st,
    if (need_pcm && !audio_st->extra.out_i)
       audio_st->extra.out_i = (int16_t*)malloc(audio_st->extra.cap_out *
             (int16_path && channels == 1 ? 2 : channels) * sizeof(int16_t));
+   /* PCM output is idle until all float pairs have been resampled.
+    * Even one channel at cap_out >= 4 * cap_in fits a stereo float pair.
+    * Recheck after output growth, which can discard the PCM allocation. */
+   if (!int16_path && channels != 2 && !audio_st->extra.out_i &&
+         !audio_st->extra.pair_in && audio_st->extra.cap_in)
+      audio_st->extra.pair_in = (float*)malloc(audio_st->extra.cap_in * 2 * sizeof(float));
    if ((need_float_input && !audio_st->extra.in_f)
          || (need_pcm_input && !audio_st->extra.in_i)
          || (!int16_path && !audio_st->extra.out_f)
          || (need_pcm && !audio_st->extra.out_i)
          || (channels != 2 && (int16_path
             ? (!audio_st->extra.pair_in_i || (channels > 2 && !audio_st->extra.pair_out_i))
-            : (!audio_st->extra.pair_in || (channels > 2 && !audio_st->extra.pair_out)))))
+            : ((!audio_st->extra.pair_in && !audio_st->extra.out_i)
+               || (channels > 2 && !audio_st->extra.pair_out)))))
    {
       audio_driver_extra_free(audio_st);
       return false;
@@ -2269,23 +2272,25 @@ static void audio_driver_extra_resample(audio_driver_state_t *audio_st,
       else
       {
          struct resampler_data d;
+         float *pair_in = audio_st->extra.pair_in
+               ? audio_st->extra.pair_in : (float*)audio_st->extra.out_i;
          if (audio_st->extra.is_float)
          {
             if (right == 1)
-               audio_gather_pair_f32(audio_st->extra.pair_in,
+               audio_gather_pair_f32(pair_in,
                      input_f + offset, stride, input_frames);
             else
                for (f = 0; f < input_frames; f++)
                {
                   const float *p = input_f + f * stride + offset;
-                  audio_st->extra.pair_in[2 * f]     = p[0];
-                  audio_st->extra.pair_in[2 * f + 1] = p[right];
+                  pair_in[2 * f]     = p[0];
+                  pair_in[2 * f + 1] = p[right];
                }
          }
          else
-            audio_gather_pcm_f32(audio_st->extra.pair_in, input_i + offset,
+            audio_gather_pcm_f32(pair_in, input_i + offset,
                   stride, right, input_frames);
-         d.data_in       = audio_st->extra.pair_in;
+         d.data_in       = pair_in;
          d.data_out      = ch == 1 ? audio_st->extra.out_f : audio_st->extra.pair_out;
          d.input_frames  = input_frames;
          d.output_frames = 0;
