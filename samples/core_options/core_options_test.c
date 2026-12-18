@@ -157,6 +157,9 @@ static void t_v2(void)
    {
       CHECK(opt->opts[i].vals->size == 3, "t_res value count");
       CHECK(opt->opts[i].val_labels->size == 3, "t_res label count");
+      CHECK(!strcmp(opt->opts[i].val_labels->elems[0].data, "320x240")
+            && !strcmp(opt->opts[i].val_labels->elems[2].data, "1280x960"),
+            "t_res keeps values before and after the custom label");
       CHECK(opt->opts[i].index == 1, "t_res default not applied");
       CHECK(!strcmp(core_option_manager_get_val(opt, i), "640x480"), "t_res value");
       CHECK(!strcmp(core_option_manager_get_val_label(opt, i), "Double"), "t_res label");
@@ -181,6 +184,7 @@ static void t_v2(void)
    {
       CHECK(opt->opts[i].vals->size == RETRO_NUM_CORE_OPTION_VALUES_MAX,
             "t_full value count");
+      CHECK(opt->opts[i].vals == opt->opts[i].val_labels, "t_full shares values");
       CHECK(opt->opts[i].index == 5, "t_full default");
       CHECK(core_option_manager_get_val_idx(opt, i, "127", &idx) && idx == 127,
             "t_full lookup of the last value");
@@ -251,6 +255,7 @@ static void t_legacy(void)
    if (i != (size_t)-1)
    {
       CHECK(opt->opts[i].desc && !strcmp(opt->opts[i].desc, "Mode"), "t_mode desc");
+      CHECK(opt->opts[i].vals == opt->opts[i].val_labels, "t_mode shares values");
       CHECK(opt->opts[i].vals->size == 3, "t_mode value count");
       CHECK(opt->opts[i].index == 2, "t_mode config value not applied");
       CHECK(core_option_manager_get_val_idx(opt, i, "fast", &idx) && idx == 0,

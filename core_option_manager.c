@@ -750,6 +750,31 @@ static size_t core_option_manager_var_num_values(const char *val_start)
    return n;
 }
 
+/* Share the immutable values until a custom or localized label differs.
+ * At that point copy the matching prefix into a separately owned list. */
+static bool core_option_manager_append_label(struct core_option *option,
+      size_t index, const char *value, const char *label)
+{
+   union string_list_elem_attr attr;
+   attr.i = 0;
+   label  = core_option_manager_parse_value_label(value, label);
+   if (!label || !*label)
+      label = value;
+
+   if (option->val_labels == option->vals)
+   {
+      size_t i;
+      if (label == value || string_is_equal(label, value))
+         return true;
+      if (!(option->val_labels = string_list_new()))
+         return false;
+      for (i = 0; i < index; i++)
+         if (!string_list_append(option->val_labels, option->vals->elems[i].data, attr))
+            return false;
+   }
+   return string_list_append(option->val_labels, label, attr);
+}
+
 /* Parses a single legacy core options interface
  * variable, extracting all present core_option
  * information. @val_hashes has room for every value
@@ -761,7 +786,6 @@ static bool core_option_manager_parse_variable(
       uint32_t *val_hashes)
 {
    size_t i;
-   union string_list_elem_attr attr;
    size_t desc_len            = 0;
    const char *val_start      = NULL;
    struct core_option *option = (struct core_option*)&opt->opts[idx];
@@ -797,33 +821,13 @@ static bool core_option_manager_parse_variable(
    if (!option->vals)
       return false;
 
-   /* Legacy core option interface has no concept
-    * of value labels
-    * > Use actual values for display purposes */
-   attr.i             = 0;
-   option->val_labels = string_list_new();
+   option->val_labels = option->vals;
    option->val_hashes = val_hashes;
-
-   if (!option->val_labels)
-      return false;
-
-   /* > Loop over values and:
-    *   - Set value hashes
-    *   - 'Extract' labels */
    for (i = 0; i < option->vals->size; i++)
    {
-      const char *value       = option->vals->elems[i].data;
-      const char *value_label = core_option_manager_parse_value_label(
-            value, NULL);
-
-      val_hashes[i]           = core_option_manager_hash_string(value);
-
-      /* Redundant safely check... */
-      if (!value_label || !*value_label)
-         value_label = value;
-
-      /* Append value label string */
-      if (!string_list_append(option->val_labels, value_label, attr))
+      const char *value = option->vals->elems[i].data;
+      val_hashes[i]     = core_option_manager_hash_string(value);
+      if (!core_option_manager_append_label(option, i, value, NULL))
          return false;
    }
 
@@ -1093,10 +1097,10 @@ static bool core_option_manager_parse_option(
    /* Initialise string lists */
    attr.i             = 0;
    option->vals       = string_list_new();
-   option->val_labels = string_list_new();
+   option->val_labels = option->vals;
    option->val_hashes = val_hashes;
 
-   if (!option->vals || !option->val_labels)
+   if (!option->vals)
       return false;
 
    /* Initialise default value */
@@ -1117,16 +1121,7 @@ static bool core_option_manager_parse_option(
       /* > Set value hash */
       val_hashes[i] = core_option_manager_hash_string(value);
 
-      /* Value label requires additional processing */
-      value_label = core_option_manager_parse_value_label(
-            value, value_label);
-
-      /* > Redundant safely check... */
-      if (!value_label || !*value_label)
-         value_label = value;
-
-      /* Append value label string */
-      if (!string_list_append(option->val_labels, value_label, attr))
+      if (!core_option_manager_append_label(option, i, value, value_label))
          return false;
 
       /* Check whether this value is the default setting */
@@ -1400,10 +1395,10 @@ void core_option_manager_free(core_option_manager_t *opt)
          if (option->category_key)
             free(option->category_key);
 
+         if (option->val_labels && option->val_labels != option->vals)
+            string_list_free(option->val_labels);
          if (option->vals)
             string_list_free(option->vals);
-         if (option->val_labels)
-            string_list_free(option->val_labels);
 
          option->desc             = NULL;
          option->desc_categorized = NULL;

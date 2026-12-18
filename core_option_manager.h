@@ -39,7 +39,7 @@ struct core_option
    char *key;
    char *category_key;
    struct string_list *vals;
-   struct string_list *val_labels;
+   struct string_list *val_labels; /* May alias vals when all labels match. */
    /* val_hashes[i]: hash of vals->elems[i].data; points
     * into the manager's val_hashes pool */
    uint32_t *val_hashes;
