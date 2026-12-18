@@ -1103,6 +1103,16 @@ static float menu_input_get_dpi(
       last_video_dims   = video_dims;
    }
 
+   /* Without display metrics the gesture detector otherwise treats a
+    * drag as a tap at its starting point. Use 96 DPI at 720p, scaled
+    * to the pointer coordinate space. Keep the hardware cache intact. */
+   if (dpi <= 0.0f && menu_tiles_grid_active())
+   {
+      unsigned dims = menu->driver_ctx && menu->driver_ctx->set_texture
+            ? p_disp->framebuf_dims : video_dims;
+      return VIDEO_SCALE_H(dims) * (96.0f / 720.0f);
+   }
+
    /* RGUI uses a framebuffer texture, which means we
     * operate in menu space, not screen space.
     * DPI in a traditional sense is therefore meaningless,

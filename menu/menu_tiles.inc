@@ -528,6 +528,11 @@ static size_t menu_tiles_last_start(const menu_tile_page_t *page)
    return rows > page->rows ? rows - page->rows : 0;
 }
 
+bool menu_tiles_grid_active(void)
+{
+   return tiles.available && tiles.grid;
+}
+
 bool menu_tiles_scroll(int rows)
 {
    file_list_t *list;
