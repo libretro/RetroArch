@@ -66,6 +66,103 @@
 
 #include <formats/image.h>
 #include "image_transfer_rows.h"
+#ifdef HAVE_RAVI
+#include <formats/ravi.h>
+#include <formats/rmpeg4_video.h>
+#include <formats/image_yuv_blit.h>
+
+typedef struct
+{
+   ravi_movie start, cursor;
+   rmpeg4_video_t *decoder;
+   const uint8_t *packet;
+   size_t remaining;
+   uint32_t *pixels;
+   unsigned index, frames;
+   bool argb, completed;
+} avi_stream_t;
+
+static avi_stream_t *avi_stream_open(const uint8_t *buf, size_t len)
+{
+   ravi_movie movie;
+   avi_stream_t *s;
+   const uint8_t *data;
+   size_t n;
+   enum ravi_packet_type type;
+   if (!ravi_open(&movie, buf, len) || movie.rate < movie.scale ||
+       movie.rate > 240ULL * movie.scale)
+      return NULL;
+   s = (avi_stream_t*)calloc(1, sizeof(*s));
+   if (!s) return NULL;
+   s->start = s->cursor = movie;
+   while ((type = ravi_next(&movie, &data, &n)) != RAVI_END)
+   {
+      if (type == RAVI_ERROR) break;
+      if (type == RAVI_VIDEO) s->frames++;
+   }
+   if (type == RAVI_END && s->frames)
+      s->decoder = rmpeg4_video_init();
+   if (!s->decoder)
+   {
+      free(s);
+      return NULL;
+   }
+   return s;
+}
+
+static int64_t avi_time(const avi_stream_t *s, unsigned index)
+{
+   uint64_t ticks = (uint64_t)index * s->start.scale;
+   return (ticks / s->start.rate) * 1000000000 +
+      (ticks % s->start.rate) * 1000000000 / s->start.rate;
+}
+
+static const uint32_t *avi_next_frame(avi_stream_t *s, int *duration)
+{
+   rmpeg4_video_frame_t frame;
+   unsigned w = s->start.width, h = s->start.height;
+   if (!s->pixels)
+      s->pixels = (uint32_t*)calloc((size_t)w * h, sizeof(uint32_t));
+   if (!s->pixels || s->completed) return NULL;
+   for (;;)
+   {
+      size_t used = 0;
+      int ready;
+      if (!s->remaining)
+      {
+         enum ravi_packet_type type = ravi_next(&s->cursor, &s->packet, &s->remaining);
+         if (type == RAVI_AUDIO)
+         {
+            s->remaining = 0;
+            continue;
+         }
+         if (type != RAVI_VIDEO)
+         {
+            if (type == RAVI_END && rmpeg4_video_flush(s->decoder, &frame)) break;
+            s->completed = type == RAVI_END;
+            return NULL;
+         }
+         if (!s->remaining) goto repeat_frame;
+      }
+      ready = rmpeg4_video_decode(s->decoder, s->packet, s->remaining, &used, &frame);
+      s->packet += used;
+      s->remaining -= used;
+      if (ready) break;
+      if (!used) return NULL;
+   }
+   if (frame.width != w || frame.height != h) return NULL;
+   image_yuv_420_to_rgb32(s->pixels, w, frame.y, frame.y_stride,
+         frame.cb, frame.c_stride, frame.cr, frame.c_stride, 1, w, h,
+         s->argb ? 0 : IMAGE_YUV_FLAG_RGBA);
+repeat_frame:
+   if (duration)
+      *duration = (int)(avi_time(s, s->index + 1) / 1000000 -
+            avi_time(s, s->index) / 1000000);
+   s->index++;
+   return s->pixels;
+}
+#endif
+
 
 /* Per-type dispatch for the still/animation decode front end.  Every
  * entry point below is a switch over enum image_type_enum that forwards
@@ -227,6 +324,7 @@ void image_transfer_free(void *data, enum image_type_enum type)
          rdds_free((rdds_t*)data);
 #endif
          break;
+      case IMAGE_TYPE_AVI: /* Animation stream only. */
       case IMAGE_TYPE_PDF: /* File-backed document pages are rendered by rpdf. */
       case IMAGE_TYPE_NONE:
          break;
@@ -375,6 +473,7 @@ bool image_transfer_start(void *data, enum image_type_enum type)
 #else
          break;
 #endif
+      case IMAGE_TYPE_AVI: /* Animation stream only. */
       case IMAGE_TYPE_PDF: /* File-backed document pages are rendered by rpdf. */
       case IMAGE_TYPE_NONE:
          break;
@@ -443,6 +542,7 @@ bool image_transfer_is_valid(
 #else
          break;
 #endif
+      case IMAGE_TYPE_AVI: /* Animation stream only. */
       case IMAGE_TYPE_PDF: /* File-backed document pages are rendered by rpdf. */
       case IMAGE_TYPE_NONE:
          break;
@@ -504,6 +604,7 @@ void image_transfer_set_buffer_ptr(
          rdds_set_buf_ptr((rdds_t*)data, (uint8_t*)ptr);
 #endif
          break;
+      case IMAGE_TYPE_AVI: /* Animation stream only. */
       case IMAGE_TYPE_PDF: /* File-backed document pages are rendered by rpdf. */
       case IMAGE_TYPE_NONE:
          break;
@@ -594,6 +695,7 @@ int image_transfer_process(
 #else
          break;
 #endif
+      case IMAGE_TYPE_AVI: /* Animation stream only. */
       case IMAGE_TYPE_PDF: /* File-backed document pages are rendered by rpdf. */
       case IMAGE_TYPE_NONE:
          break;
@@ -772,6 +874,7 @@ bool image_transfer_iterate(void *data, enum image_type_enum type)
       case IMAGE_TYPE_WEBM:
       case IMAGE_TYPE_MP4:
       case IMAGE_TYPE_GIF:
+      case IMAGE_TYPE_AVI: /* Animation stream only. */
       case IMAGE_TYPE_PDF: /* File-backed document pages are rendered by rpdf. */
       case IMAGE_TYPE_NONE:
          break;
@@ -933,6 +1036,13 @@ size_t image_transfer_anim_stream_media_floor(void *stream,
 int64_t image_transfer_anim_stream_duration_ns(void *stream,
       enum image_type_enum type)
 {
+#ifdef HAVE_RAVI
+   if (type == IMAGE_TYPE_AVI)
+   {
+      avi_stream_t *s = (avi_stream_t*)stream;
+      return avi_time(s, s->frames);
+   }
+#endif
    switch (type)
    {
       case IMAGE_TYPE_WEBM:
@@ -1527,6 +1637,13 @@ bool image_transfer_anim_stream_set_blit_pool(void *stream,
 bool image_transfer_anim_stream_set_argb(void *stream,
       enum image_type_enum type, int argb)
 {
+#ifdef HAVE_RAVI
+   if (type == IMAGE_TYPE_AVI)
+   {
+      ((avi_stream_t*)stream)->argb = argb != 0;
+      return true;
+   }
+#endif
    switch (type)
    {
       case IMAGE_TYPE_GIF:
@@ -1684,6 +1801,12 @@ const uint32_t *image_transfer_anim_get_frame(void *anim,
 void *image_transfer_anim_stream_new(void *buf, size_t len,
       enum image_type_enum type)
 {
+#ifdef HAVE_RAVI
+   if (type == IMAGE_TYPE_AVI)
+   {
+      return avi_stream_open((const uint8_t*)buf, len);
+   }
+#endif
    switch (type)
    {
       case IMAGE_TYPE_GIF:
@@ -1728,6 +1851,15 @@ void *image_transfer_anim_stream_new_avail(void *buf, size_t len,
       size_t avail, enum image_type_enum type, int *need_more,
       size_t *need_lo, size_t *need_hi)
 {
+#ifdef HAVE_RAVI
+   if (type == IMAGE_TYPE_AVI)
+   {
+      if (need_more) *need_more = avail < len;
+      if (need_lo) *need_lo = 0;
+      if (need_hi) *need_hi = len;
+      return avail < len ? NULL : avi_stream_open((const uint8_t*)buf, len);
+   }
+#endif
    if (need_more)
       *need_more = 0;
    if (need_lo)
@@ -1862,7 +1994,19 @@ bool image_transfer_anim_stream_waiting(const void *stream,
 }
 
 void image_transfer_anim_stream_free(void *stream,
-      enum image_type_enum type){
+      enum image_type_enum type)
+{
+#ifdef HAVE_RAVI
+   if (type == IMAGE_TYPE_AVI)
+   {
+      avi_stream_t *s = (avi_stream_t*)stream;
+      if (!s) return;
+      rmpeg4_video_free(s->decoder);
+      free(s->pixels);
+      free(s);
+      return;
+   }
+#endif
    switch (type)
    {
       case IMAGE_TYPE_GIF:
@@ -1899,6 +2043,17 @@ void image_transfer_anim_stream_get_info(void *stream,
       enum image_type_enum type,
       unsigned *width, unsigned *height, int *num_frames, int *loop_count)
 {
+#ifdef HAVE_RAVI
+   if (type == IMAGE_TYPE_AVI)
+   {
+      avi_stream_t *s = (avi_stream_t*)stream;
+      if (width) *width = s->start.width;
+      if (height) *height = s->start.height;
+      if (num_frames) *num_frames = (int)s->frames;
+      if (loop_count) *loop_count = 1;
+      return;
+   }
+#endif
    switch (type)
    {
       case IMAGE_TYPE_GIF:
@@ -1938,6 +2093,12 @@ void image_transfer_anim_stream_get_info(void *stream,
 const uint32_t *image_transfer_anim_stream_next(void *stream,
       enum image_type_enum type, int *duration_ms)
 {
+#ifdef HAVE_RAVI
+   if (type == IMAGE_TYPE_AVI)
+   {
+      return avi_next_frame((avi_stream_t*)stream, duration_ms);
+   }
+#endif
    switch (type)
    {
       case IMAGE_TYPE_GIF:
@@ -1992,6 +2153,13 @@ int64_t image_transfer_anim_stream_start_ns(void *stream, enum image_type_enum t
 
 int64_t image_transfer_anim_stream_frame_time_ns(void *stream, enum image_type_enum type)
 {
+#ifdef HAVE_RAVI
+   if (type == IMAGE_TYPE_AVI)
+   {
+      avi_stream_t *s = (avi_stream_t*)stream;
+      return avi_time(s, s->index ? s->index - 1 : 0);
+   }
+#endif
 #ifdef HAVE_RWEBM
    if (type == IMAGE_TYPE_WEBM)
       return rwebm_video_stream_frame_time_ns((rwebm_video_stream_t*)stream);
@@ -2078,6 +2246,12 @@ int image_transfer_anim_stream_seek_step(void *stream,
 bool image_transfer_anim_stream_completed(const void *stream,
       enum image_type_enum type)
 {
+#ifdef HAVE_RAVI
+   if (type == IMAGE_TYPE_AVI)
+   {
+      return stream && ((const avi_stream_t*)stream)->completed;
+   }
+#endif
    if (!stream) return false;
    switch (type)
    {
@@ -2098,6 +2272,17 @@ bool image_transfer_anim_stream_completed(const void *stream,
 void image_transfer_anim_stream_rewind(void *stream,
       enum image_type_enum type)
 {
+#ifdef HAVE_RAVI
+   if (type == IMAGE_TYPE_AVI)
+   {
+      avi_stream_t *s = (avi_stream_t*)stream;
+      rmpeg4_video_reset(s->decoder);
+      s->cursor = s->start;
+      s->remaining = s->index = 0;
+      s->completed = false;
+      return;
+   }
+#endif
    switch (type)
    {
       case IMAGE_TYPE_GIF:

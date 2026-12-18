@@ -871,7 +871,7 @@ static void gfx_thumbnail_anim_open(gfx_thumbnail_t *thumbnail,
 
 static INLINE bool gfx_thumbnail_is_video(enum image_type_enum type)
 {
-   return type == IMAGE_TYPE_WEBM || type == IMAGE_TYPE_MP4;
+   return image_type_is_movie(type);
 }
 
 /* Video containers open over a sliding window before anything else:
@@ -2285,7 +2285,7 @@ static void gfx_thumbnail_folder_scan(retro_task_t *task)
       type = image_texture_get_type(name);
       if (type == IMAGE_TYPE_NONE)
          continue;
-      rank = (type == IMAGE_TYPE_MP4 || type == IMAGE_TYPE_WEBM) ? 1 : 2;
+      rank = (image_type_is_movie(type)) ? 1 : 2;
       if (rank == 2 && (string_is_equal_noncase(name,"cover.jpg")
             || string_is_equal_noncase(name,"cover.png")
             || string_is_equal_noncase(name,"folder.jpg")

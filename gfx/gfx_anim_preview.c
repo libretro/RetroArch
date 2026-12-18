@@ -45,6 +45,9 @@
 #endif
 
 #include "gfx_anim_preview.h"
+#ifdef HAVE_RAVI
+#include <formats/ravi.h>
+#endif
 #include "../configuration.h"
 
 /* Preview audio: decode the animated thumbnail's audio track and loop
@@ -179,7 +182,7 @@ int gfx_anim_preview_probe(const char *path)
    if (string_is_empty(path))
       return -1;
    type = image_texture_get_type(path);
-   if (type == IMAGE_TYPE_WEBM || type == IMAGE_TYPE_MP4 || type == IMAGE_TYPE_GIF)
+   if (image_type_is_movie(type) || type == IMAGE_TYPE_GIF)
       return 1;
    if (type != IMAGE_TYPE_PNG && type != IMAGE_TYPE_WEBP)
       return 0;
@@ -317,8 +320,7 @@ static gfx_anim_preview_t *gfx_anim_preview_open_internal(const char *path,
    type = image_texture_get_type(path);
    if (   (type != IMAGE_TYPE_PNG)
        && (type != IMAGE_TYPE_WEBP)
-       && (type != IMAGE_TYPE_WEBM)
-       && (type != IMAGE_TYPE_MP4)
+       && !image_type_is_movie(type)
        && (type != IMAGE_TYPE_GIF))
       return NULL;
 
@@ -343,6 +345,28 @@ static gfx_anim_preview_t *gfx_anim_preview_open_internal(const char *path,
          return NULL;
    }
 
+#ifdef HAVE_RAVI
+   if (type == IMAGE_TYPE_AVI)
+   {
+      int64_t size = path_get_size(path);
+      if (size <= 0 || !gfx_anim_preview_whole_ok((uint64_t)size, 0))
+         return NULL;
+      dt = data_transfer_open_prefix(path, 0);
+      if (!dt) return NULL;
+      base = data_transfer_ptr(dt, &blen);
+      if (!base || blen != (uint64_t)size)
+      {
+         data_transfer_free(dt);
+         return NULL;
+      }
+      while (!data_transfer_complete(dt) && !data_transfer_failed(dt))
+         data_transfer_iterate(dt, 1024 * 1024);
+      if (data_transfer_complete(dt))
+         stream = image_transfer_anim_stream_new((void*)base, blen, type);
+      reserved = false;
+      goto stream_ready;
+   }
+#endif
    if (!(dt = data_transfer_open_window(path, GFX_ANIM_PREVIEW_WINDOW_KEEP)))
       return NULL;
    reserved = data_transfer_window_is_reserved(dt);
@@ -461,6 +485,9 @@ static gfx_anim_preview_t *gfx_anim_preview_open_internal(const char *path,
        * for a whole file. */
    }
 
+#ifdef HAVE_RAVI
+stream_ready:
+#endif
    if (!stream)
    {
       data_transfer_free(dt);
@@ -1345,6 +1372,54 @@ void gfx_anim_preview_seek_commit(gfx_anim_preview_t *p, int64_t position_us)
    gfx_anim_preview_set_paused(p, p->paused);
 }
 
+#if defined(HAVE_RAVI) && defined(GFX_ANIM_PREVIEW_AUDIO)
+static void gfx_anim_preview_avi_audio(gfx_anim_preview_t *p)
+{
+   audio_mixer_stream_params_t params;
+   ravi_movie start, cursor;
+   enum ravi_packet_type type;
+   const uint8_t *packet;
+   uint8_t *audio;
+   size_t n, total = 0, pos = 0;
+   int slot = -1;
+   if (!ravi_open(&start, p->base, p->len)) return;
+   cursor = start;
+   while ((type = ravi_next(&cursor, &packet, &n)) != RAVI_END)
+   {
+      if (type == RAVI_ERROR) return;
+      if (type == RAVI_AUDIO) total += n;
+   }
+   if (!total || !(audio = (uint8_t*)malloc(total))) return;
+   cursor = start;
+   while ((type = ravi_next(&cursor, &packet, &n)) != RAVI_END)
+   {
+      if (type == RAVI_AUDIO)
+      {
+         memcpy(audio + pos, packet, n);
+         pos += n;
+      }
+   }
+   memset(&params, 0, sizeof(params));
+   params.buf = params.buf_owner = audio;
+   params.buf_owner_free = free;
+   params.bufsize = total;
+   params.basename = strldup(GFX_ANIM_PREVIEW_AUDIO_NAME,
+         sizeof(GFX_ANIM_PREVIEW_AUDIO_NAME));
+   params.out_slot = &slot;
+   params.volume = 1.0f;
+   params.slot_selection_type = AUDIO_MIXER_SLOT_SELECTION_AUTOMATIC;
+   params.stream_type = AUDIO_STREAM_TYPE_SYSTEM;
+   params.type = AUDIO_MIXER_TYPE_MP3;
+   params.state = p->loop_count ? AUDIO_STREAM_STATE_PLAYING
+         : AUDIO_STREAM_STATE_PLAYING_LOOPED;
+   if (audio_driver_mixer_add_stream_clocked(&params,
+            &p->audio_voice, &p->audio_serial))
+      p->audio_slot = slot;
+   free(params.basename);
+}
+#endif
+
+
 void gfx_anim_preview_audio_begin(gfx_anim_preview_t *p)
 {
 #if defined(GFX_ANIM_PREVIEW_AUDIO)
@@ -1354,6 +1429,14 @@ void gfx_anim_preview_audio_begin(gfx_anim_preview_t *p)
 
    if (!p || p->paused || p->seeking || !p->stream || !p->path || !*p->path)
       return;
+#ifdef HAVE_RAVI
+   if (p->type == IMAGE_TYPE_AVI)
+   {
+      if (p->audio_slot < 0 && config_get_ptr()->bools.menu_thumbnail_preview_audio)
+         gfx_anim_preview_avi_audio(p);
+      return;
+   }
+#endif
    if (   (p->type != IMAGE_TYPE_WEBM && p->type != IMAGE_TYPE_MP4)
        || !config_get_ptr()->bools.menu_thumbnail_preview_audio)
       return;

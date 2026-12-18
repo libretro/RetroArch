@@ -135,7 +135,7 @@ static bool menu_media_queue_item(const struct item_file *item, bool music)
    if (music)
       return menu_media_music_supported(item->path);
    type = image_texture_get_type(item->path);
-   return type == IMAGE_TYPE_MP4 || type == IMAGE_TYPE_WEBM;
+   return image_type_is_movie(type);
 }
 
 void menu_media_queue_free(menu_media_queue_t *queue)
@@ -253,7 +253,7 @@ static bool menu_media_movie_row(const struct item_file *item)
    if (item->type != FILE_TYPE_MOVIE || !item->path)
       return false;
    type = image_texture_get_type(item->path);
-   return type == IMAGE_TYPE_MP4 || type == IMAGE_TYPE_WEBM;
+   return image_type_is_movie(type);
 }
 
 void menu_media_viewer_begin(struct menu_media_controls *media,
@@ -375,7 +375,7 @@ const char *menu_media_selected_history_image(struct menu_state *menu_st)
          && !path_contains_compressed_file(entry->path) ? entry->path : NULL;
    type = image_texture_get_type(entry->path);
    if (type == IMAGE_TYPE_NONE || type == IMAGE_TYPE_DDS
-         || type == IMAGE_TYPE_MP4 || type == IMAGE_TYPE_WEBM
+         || image_type_is_movie(type)
          || strstr(entry->path, "://")
          || path_contains_compressed_file(entry->path))
       return NULL;

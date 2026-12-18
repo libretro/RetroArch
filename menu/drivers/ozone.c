@@ -15640,8 +15640,7 @@ static void ozone_selection_changed(ozone_handle_t *ozone, bool allow_animation)
                 || (entry.type == FILE_TYPE_IMAGE)
                 /* WebM and MP4 files preview like images: the thumbnail
                  * pipeline decodes their video track */
-                || (image_texture_get_type(entry.path) == IMAGE_TYPE_WEBM)
-                || (image_texture_get_type(entry.path) == IMAGE_TYPE_MP4)
+                || image_type_is_movie(image_texture_get_type(entry.path))
                 || menu_media_music_supported(entry.path))
             {
                ozone_set_thumbnail_content(ozone, "imageviewer");

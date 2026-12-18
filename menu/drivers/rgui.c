@@ -2834,8 +2834,7 @@ static bool rgui_request_thumbnail(
       strlcpy(thumbnail->path, path, sizeof(thumbnail->path));
       if (path_contains_compressed_file(path) || path_is_valid(path))
       {
-         if (image_texture_get_type(path) == IMAGE_TYPE_MP4
-               || image_texture_get_type(path) == IMAGE_TYPE_WEBM
+         if (image_type_is_movie(image_texture_get_type(path))
                || (fullscreen && menu_media_music_supported(path)))
             return true;
          if (task_push_image_load(thumbnail->path,
@@ -9560,7 +9559,7 @@ static void rgui_scan_selected_entry_thumbnail(rgui_t *rgui, bool force_load)
       if (!(rgui->flags & RGUI_FLAG_SHOW_FULLSCREEN_THUMBNAIL)
             && !settings->bools.menu_rgui_inline_thumbnails
             && (item->type == FILE_TYPE_IMAGEVIEWER || item->type == FILE_TYPE_IMAGE)
-            && type != IMAGE_TYPE_MP4 && type != IMAGE_TYPE_WEBM)
+            && !image_type_is_movie(type))
       {
          rgui_cancel_thumbnail(0, &rgui->thumbnail_queue_size);
          if (!rgui->fs_thumbnail.is_valid)
@@ -9568,8 +9567,7 @@ static void rgui_scan_selected_entry_thumbnail(rgui_t *rgui, bool force_load)
          return;
       }
       if (stack && stack->size && (item->type == FILE_TYPE_IMAGEVIEWER
-               || item->type == FILE_TYPE_IMAGE || type == IMAGE_TYPE_MP4
-               || type == IMAGE_TYPE_WEBM
+               || item->type == FILE_TYPE_IMAGE || image_type_is_movie(type)
                || menu_media_music_supported(item->path))
             && gfx_thumbnail_set_content_image(menu_st->thumbnail_path_data,
                stack->list[stack->size - 1].path, item->path))
@@ -9603,7 +9601,7 @@ static void rgui_scan_selected_entry_thumbnail(rgui_t *rgui, bool force_load)
    if (has_thumbnail)
    {
       enum image_type_enum type = image_texture_get_type(menu_st->thumbnail_path_data->right_path);
-      if (type == IMAGE_TYPE_PDF || type == IMAGE_TYPE_MP4 || type == IMAGE_TYPE_WEBM
+      if (type == IMAGE_TYPE_PDF || image_type_is_movie(type)
             || ((rgui->flags & RGUI_FLAG_SHOW_FULLSCREEN_THUMBNAIL)
                && menu_media_music_supported(menu_st->thumbnail_path_data->right_path)))
          strlcpy(rgui->media_requested_path, menu_st->thumbnail_path_data->right_path,

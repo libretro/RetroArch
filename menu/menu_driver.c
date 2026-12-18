@@ -10053,8 +10053,8 @@ bool menu_driver_media_can_open(const char *path)
    return !(type == IMAGE_TYPE_NONE || type == IMAGE_TYPE_DDS
          || strstr(path, "://")
          || (path_contains_compressed_file(path)
-            && (type == IMAGE_TYPE_MP4 || type == IMAGE_TYPE_WEBM))
-         || ((type == IMAGE_TYPE_MP4 || type == IMAGE_TYPE_WEBM)
+            && (image_type_is_movie(type)))
+         || ((image_type_is_movie(type))
             ? !settings->bools.multimedia_builtin_mediaplayer_enable
             : !settings->bools.multimedia_builtin_imageviewer_enable)
          || (!string_is_equal(ident, "ozone") && !string_is_equal(ident, "xmb")

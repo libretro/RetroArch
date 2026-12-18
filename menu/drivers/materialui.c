@@ -2710,7 +2710,7 @@ static bool materialui_browser_can_preview(unsigned type, const char *path,
          && type != FILE_TYPE_IMAGE && type != FILE_TYPE_IMAGEVIEWER)
       return false;
    media = image_texture_get_type(path);
-   if (media == IMAGE_TYPE_MP4 || media == IMAGE_TYPE_WEBM)
+   if (image_type_is_movie(media))
       return !archived;
    return media != IMAGE_TYPE_NONE
          && (type == FILE_TYPE_IMAGE || type == FILE_TYPE_IMAGEVIEWER);
@@ -5269,14 +5269,14 @@ static void materialui_browser_update(materialui_handle_t *mui,
                   ? config_get_ptr()->bools.multimedia_builtin_mediaplayer_enable
                   : menu_media_music_supported(item->path));
       if (item->type == FILE_TYPE_IMAGE || item->type == FILE_TYPE_IMAGEVIEWER
-            || type == IMAGE_TYPE_MP4 || type == IMAGE_TYPE_WEBM || music)
+            || image_type_is_movie(type) || music)
       {
          const char *parent = stack->list[stack->size - 1].path;
          same_directory = materialui_browser_directory_matches(mui, parent);
          kind = same_directory ? mui->browser_directory_kind
                : materialui_directory_kind_for_path(parent);
          if (kind == MUI_DIRECTORY_NORMAL
-               || (type != IMAGE_TYPE_NONE && type != IMAGE_TYPE_MP4 && type != IMAGE_TYPE_WEBM))
+               || (type != IMAGE_TYPE_NONE && !image_type_is_movie(type)))
          {
             directory = parent;
             name = item->path;
@@ -5357,13 +5357,13 @@ static void materialui_browser_update(materialui_handle_t *mui,
       /* Keep one picture while paging. Only the current slot advances,
        * so an outgoing animation supplies its last displayed frame. */
       if (!(mui->flags & MUI_FLAG_SHOW_FULLSCREEN_THUMBNAILS)
-            || type == IMAGE_TYPE_NONE || type == IMAGE_TYPE_MP4 || type == IMAGE_TYPE_WEBM)
+            || type == IMAGE_TYPE_NONE || image_type_is_movie(type))
          materialui_release_previous_picture(mui);
       else if (mui->browser_thumbnail->status == GFX_THUMBNAIL_STATUS_AVAILABLE
             && mui->browser_thumbnail->texture && !mui->browser_thumbnail->music_player
             && !mui->browser_thumbnail->dvd_player
             && mui->browser_name_type != IMAGE_TYPE_NONE
-            && mui->browser_name_type != IMAGE_TYPE_MP4 && mui->browser_name_type != IMAGE_TYPE_WEBM)
+            && !image_type_is_movie(mui->browser_name_type))
       {
          materialui_release_previous_picture(mui);
          mui->previous_picture = mui->browser_thumbnail;
@@ -9717,8 +9717,7 @@ MUI_NOINLINE static void materialui_render_fullscreen_thumbnails(materialui_hand
    bool viewer_open = (mui->flags & MUI_FLAG_SHOW_FULLSCREEN_THUMBNAILS) != 0;
    bool still_open = viewer_open && *mui->browser_path
          && mui->browser_name_type != IMAGE_TYPE_NONE
-         && mui->browser_name_type != IMAGE_TYPE_MP4
-         && mui->browser_name_type != IMAGE_TYPE_WEBM;
+         && !image_type_is_movie(mui->browser_name_type);
    /* Overlay the viewer header so revealing it cannot resize or
     * reposition the image, including while paging between files. */
    if (*mui->browser_path || mui->media.view.statusbars_hidden)
@@ -14770,7 +14769,7 @@ static void materialui_list_insert(void *userdata,
             else
             {
                enum image_type_enum media = image_texture_get_type(path);
-               node->icon_texture_index = (media == IMAGE_TYPE_MP4 || media == IMAGE_TYPE_WEBM)
+               node->icon_texture_index = (image_type_is_movie(media))
                   ? MUI_TEXTURE_VIDEO : MUI_TEXTURE_FILE;
             }
             node->icon_type          = MUI_ICON_TYPE_INTERNAL;

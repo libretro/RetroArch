@@ -214,8 +214,7 @@ bool gfx_media_player_state(gfx_anim_preview_t *session,
    const int64_t maximum = (int64_t)((~(uint64_t)0) >> 1);
    if (!state) return false;
    memset(state, 0, sizeof(*state));
-   if (!session || (session->type != IMAGE_TYPE_MP4
-            && session->type != IMAGE_TYPE_WEBM))
+   if (!session || (!image_type_is_movie(session->type)))
       return false;
    now = gfx_anim_preview_clock(session, wall_us);
    duration = image_transfer_anim_stream_duration_ns(session->stream, session->type);
@@ -230,7 +229,7 @@ bool gfx_media_player_state(gfx_anim_preview_t *session,
    state->position_us = session->seeking ? session->media_requested_us
       : session->media_origin_us > maximum - elapsed ? maximum
       : session->media_origin_us + elapsed;
-   if (!session->seeking && (session->type == IMAGE_TYPE_MP4 || session->type == IMAGE_TYPE_WEBM)
+   if (!session->seeking && (image_type_is_movie(session->type))
          && !session->loop_count && state->duration_us
          && state->position_us > state->duration_us)
       state->position_us %= state->duration_us;

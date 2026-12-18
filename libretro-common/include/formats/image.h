@@ -27,6 +27,7 @@
 #include <stddef.h>
 
 #include <retro_common_api.h>
+#include <retro_inline.h>
 
 #include <boolean.h>
 #include <formats/video_hw_frame.h>
@@ -103,8 +104,14 @@ enum image_type_enum
    IMAGE_TYPE_WEBM,
    IMAGE_TYPE_MP4,
    IMAGE_TYPE_GIF,
-   IMAGE_TYPE_PDF
+   IMAGE_TYPE_PDF,
+   IMAGE_TYPE_AVI
 };
+
+static INLINE bool image_type_is_movie(enum image_type_enum type)
+{
+   return type == IMAGE_TYPE_MP4 || type == IMAGE_TYPE_WEBM || type == IMAGE_TYPE_AVI;
+}
 
 #define IMAGE_MAX_MIPS 16
 

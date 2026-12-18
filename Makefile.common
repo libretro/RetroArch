@@ -2737,11 +2737,14 @@ endif
 ifeq ($(HAVE_WEBMPLAYER), 1)
    DEFINES += -DHAVE_WEBMPLAYER
    OBJ += cores/libretro-media/media_core.o
-   ifeq ($(HAVE_RMP3), 1)
-      DEFINES += -DHAVE_RAVI
-      OBJ += $(LIBRETRO_COMM_DIR)/formats/avi/ravi.o \
-             $(LIBRETRO_COMM_DIR)/formats/mpeg4/rmpeg4_video.o
-   endif
+endif
+
+ifeq ($(HAVE_RMP3), 1)
+ifneq ($(filter 1,$(HAVE_MENU) $(HAVE_WEBMPLAYER)),)
+   DEFINES += -DHAVE_RAVI
+   OBJ += $(LIBRETRO_COMM_DIR)/formats/avi/ravi.o \
+          $(LIBRETRO_COMM_DIR)/formats/mpeg4/rmpeg4_video.o
+endif
 endif
 
 ifeq ($(HAVE_RMPEG1)$(HAVE_THREADS), 11)

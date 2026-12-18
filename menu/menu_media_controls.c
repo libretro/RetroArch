@@ -313,7 +313,7 @@ bool menu_media_controls_update(menu_media_controls_t *media,
       if (!settings->bools.menu_thumbnail_preview_audio) active.select_audio = NULL;
       type = target->source_path ? image_texture_get_type(target->source_path) : IMAGE_TYPE_NONE;
       active.subtitle_tracks = settings->bools.media_player_subtitles
-         && (active.dvd_command || type == IMAGE_TYPE_MP4 || type == IMAGE_TYPE_WEBM);
+         && (active.dvd_command || image_type_is_movie(type));
       active.docked = media->dock_media_controls;
       if (active.docked && !active.image && active.subtitle_tracks)
       {
@@ -353,7 +353,7 @@ bool menu_media_controls_update(menu_media_controls_t *media,
       const char *path = media->controls.target.source_path;
       enum image_type_enum type = path ? image_texture_get_type(path) : IMAGE_TYPE_NONE;
       bool enabled = settings->bools.media_player_subtitles
-         && (type == IMAGE_TYPE_MP4 || type == IMAGE_TYPE_WEBM || !path);
+         && (image_type_is_movie(type) || !path);
       if (enabled && active.subtitle_tracks && !media->subtitle)
          media->subtitle = gfx_media_subtitle_new();
       if (media->subtitle)

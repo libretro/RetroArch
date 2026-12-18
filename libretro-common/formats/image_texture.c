@@ -116,6 +116,12 @@ enum image_type_enum image_texture_get_type_ext(const char *ext)
              (ext[2] | 0x20) == 'f')
             return IMAGE_TYPE_GIF;
 #endif
+#ifdef HAVE_RAVI
+         if ((ext[0] | 0x20) == 'a' &&
+             (ext[1] | 0x20) == 'v' &&
+             (ext[2] | 0x20) == 'i')
+            return IMAGE_TYPE_AVI;
+#endif
 #ifdef HAVE_RDDS
          if ((ext[0] | 0x20) == 'd' &&
              (ext[1] | 0x20) == 'd' &&

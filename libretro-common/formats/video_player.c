@@ -192,7 +192,7 @@ static const uint32_t *vp_next(video_player_t *p,
       return frame;
    if (image_transfer_anim_stream_waiting(stream, type))
       return NULL;
-   if ((type == IMAGE_TYPE_MP4 || type == IMAGE_TYPE_WEBM)
+   if ((image_type_is_movie(type))
          && !image_transfer_anim_stream_completed(stream, type))
       return NULL;
    repeat = retro_atomic_load_acquire_int(&p->repeat_request);
@@ -1446,7 +1446,7 @@ video_player_t *video_player_new(void *stream, enum image_type_enum type,
    p->loops_left = (loop_count == 0) ? -1 : loop_count;
    p->initial_loops = p->loops_left;
    retro_atomic_int_init(&p->repeat_request, 0);
-   if (type == IMAGE_TYPE_MP4 || type == IMAGE_TYPE_WEBM)
+   if (image_type_is_movie(type))
    {
       int64_t duration = image_transfer_anim_stream_duration_ns(stream, type);
       if (duration > 0) p->movie_us = duration / 1000;
@@ -1459,7 +1459,7 @@ video_player_t *video_player_new(void *stream, enum image_type_enum type,
 bool video_player_set_repeat(video_player_t *p, bool repeat)
 {
    if (!p || p->ended || (p->flags & VP_STOPPED)
-         || (p->type != IMAGE_TYPE_MP4 && p->type != IMAGE_TYPE_WEBM))
+         || (!image_type_is_movie(p->type)))
       return false;
    p->initial_loops = repeat ? -1 : 1;
    retro_atomic_store_release_int(&p->repeat_request, p->initial_loops);
@@ -1511,7 +1511,7 @@ enum video_player_state video_player_poll(video_player_t *p, int64_t now_us)
       /* frames on the GPU where the sink and the stream both can */
       bool hw = false;
       if (!p->hw_disabled && p->sink.start_hw
-            && (p->type == IMAGE_TYPE_MP4 || p->type == IMAGE_TYPE_WEBM))
+            && (image_type_is_movie(p->type)))
       {
 #ifdef VIDEO_PLAYER_WORKER
          if (!vp_poll_hw_start(p, &hw))
