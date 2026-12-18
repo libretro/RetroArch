@@ -592,6 +592,59 @@ static INLINE void astretch_synthesize_sse2(audio_stretch_t *s, int16_t *dst,
       }
    }
 }
+
+/* Keep the original loop where contraction or reassociation can give
+ * the vector and scalar expressions different rounding. */
+#if !defined(__FMA__) && !(defined(__clang__) && defined(__FAST_MATH__))
+#define ASTRETCH_FLOAT_SSE2
+static INLINE void astretch_synthesize_float_sse2(audio_stretch_t *s,
+      float *dst, unsigned a, unsigned b, unsigned channels)
+{
+   const float *ring = (const float*)s->ring;
+   const float *window = (const float*)s->window;
+   float *prev = (float*)s->overlap;
+   unsigned f;
+   for (f = 0; f < s->hop; f++)
+   {
+      unsigned o = f * channels;
+      const float *current = ring + a * channels;
+      const float *next = ring + b * channels;
+      __m128 w = _mm_set1_ps(window[f]);
+      __m128 inv;
+      unsigned c, count = channels;
+      if (channels == 2 && f + 1 < s->hop &&
+            a + 1 < s->capacity && b + 1 < s->capacity)
+      {
+         w = _mm_loadl_pi(_mm_setzero_ps(), (const __m64*)(window + f));
+         w = _mm_unpacklo_ps(w, w);
+         count = 4;
+         f++;
+         a++;
+         b++;
+      }
+      inv = _mm_sub_ps(_mm_set1_ps(1.0f), w);
+      for (c = 0; c + 4 <= count; c += 4)
+      {
+         __m128 x = _mm_loadu_ps(prev + o + c);
+         __m128 y = _mm_loadu_ps(current + c);
+         _mm_storeu_ps(dst + o + c,
+               _mm_add_ps(_mm_mul_ps(x, inv), _mm_mul_ps(y, w)));
+         _mm_storeu_ps(prev + o + c, _mm_loadu_ps(next + c));
+      }
+      if (c < count)
+      {
+         /* Two samples remain for 5.1 or an unpaired stereo frame. */
+         __m128 x = _mm_loadl_pi(_mm_setzero_ps(), (const __m64*)(prev + o + c));
+         __m128 y = _mm_loadl_pi(_mm_setzero_ps(), (const __m64*)(current + c));
+         _mm_storel_pi((__m64*)(dst + o + c),
+               _mm_add_ps(_mm_mul_ps(x, inv), _mm_mul_ps(y, w)));
+         memcpy(prev + o + c, next + c, 2 * sizeof(float));
+      }
+      if (++a == s->capacity) a = 0;
+      if (++b == s->capacity) b = 0;
+   }
+}
+#endif
 #endif
 
 static void astretch_synthesize(audio_stretch_t *s, void *dst, unsigned start)
@@ -600,6 +653,18 @@ static void astretch_synthesize(audio_stretch_t *s, void *dst, unsigned start)
    unsigned a = astretch_index(s, start);
    unsigned b = astretch_index(s, start + s->hop);
 #if WSOLA_HAVE_SSE2 && !defined(AUDIO_STRETCH_SCALAR)
+#ifdef ASTRETCH_FLOAT_SSE2
+   if (s->synth_sse2 && s->is_float)
+   {
+      switch (s->channels)
+      {
+         case 2: astretch_synthesize_float_sse2(s, (float*)dst, a, b, 2); return;
+         case 4: astretch_synthesize_float_sse2(s, (float*)dst, a, b, 4); return;
+         case 6: astretch_synthesize_float_sse2(s, (float*)dst, a, b, 6); return;
+         case 8: astretch_synthesize_float_sse2(s, (float*)dst, a, b, 8); return;
+      }
+   }
+#endif
    if (s->synth_sse2 && !s->is_float)
    {
       switch (s->channels)
