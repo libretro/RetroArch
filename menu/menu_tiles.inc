@@ -1190,8 +1190,7 @@ bool menu_tiles_update(unsigned dims, bool blocked)
                (type == FILE_TYPE_PLAIN && path_extension_is_compressed(path_get_extension(name)));
          tile->folder = type == FILE_TYPE_DIRECTORY || tile->parent;
          format = tile->folder ? IMAGE_TYPE_NONE : image_texture_get_type(name);
-         tile->movie = type == FILE_TYPE_MOVIE || format == IMAGE_TYPE_WEBM
-                     || format == IMAGE_TYPE_MP4;
+         tile->movie = type == FILE_TYPE_MOVIE || image_type_is_movie(format);
          tile->image = !tile->movie && (type == FILE_TYPE_IMAGEVIEWER
                      || type == FILE_TYPE_IMAGE || format != IMAGE_TYPE_NONE);
          /* Archive members retain media types but cannot be opened

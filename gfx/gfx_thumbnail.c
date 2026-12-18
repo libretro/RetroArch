@@ -2239,6 +2239,90 @@ void gfx_thumbnail_set_missing(gfx_thumbnail_t *thumbnail)
    GFX_THUMB_STATUS_STORE(&thumbnail->status, GFX_THUMBNAIL_STATUS_MISSING);
 }
 
+#ifdef HAVE_RAVI
+/* AVI has a packet reader, so requesting a still through the normal
+ * image loader would buffer the movie and find no still decoder. */
+typedef struct
+{
+   struct texture_image image;
+   int64_t duration;
+   uint64_t bytes;
+} gfx_avi_poster_t;
+
+static void gfx_avi_poster_load(retro_task_t *task)
+{
+   gfx_thumbnail_tag_t *tag = (gfx_thumbnail_tag_t*)task->user_data;
+   gfx_avi_poster_t *poster = (gfx_avi_poster_t*)task->task_data;
+   struct texture_image *image = &poster->image;
+   gfx_anim_preview_t *session = gfx_anim_preview_open(tag->path, 1);
+   if (session)
+   {
+      int64_t size = path_get_size(tag->path);
+      unsigned w = VIDEO_SCALE_W(session->dims);
+      unsigned h = VIDEO_SCALE_H(session->dims);
+      const uint32_t *pixels;
+      image_transfer_anim_stream_set_argb(session->stream, session->type,
+            !image->supports_rgba);
+      pixels = image_transfer_anim_stream_next(session->stream, session->type, NULL);
+      if (pixels)
+      {
+         size_t bytes = (size_t)w * h * sizeof(*pixels);
+         image->pixels = (uint32_t*)malloc(bytes);
+         if (image->pixels)
+         {
+            memcpy(image->pixels, pixels, bytes);
+            image->width = w;
+            image->height = h;
+            image_texture_scale(image, 0, 192);
+         }
+      }
+      poster->duration = image_transfer_anim_stream_duration_ns(
+            session->stream, session->type) / 1000;
+      poster->bytes = size > 0 ? (uint64_t)size : 0;
+      gfx_anim_preview_close(session);
+   }
+   task_set_flags(task, RETRO_TASK_FLG_FINISHED, true);
+}
+
+static void gfx_avi_poster_done(retro_task_t *task,
+      void *data, void *userdata, const char *err)
+{
+   gfx_thumbnail_tag_t *tag = (gfx_thumbnail_tag_t*)userdata;
+   gfx_avi_poster_t *poster = (gfx_avi_poster_t*)data;
+   if (tag->list_id != gfx_thumb_st.list_id ||
+       !gfx_thumbnail_has_file(tag->thumbnail, tag->path))
+      tag->thumbnail = NULL;
+   else if (poster && !err)
+   {
+      if (tag->poster_bytes) *tag->poster_bytes = poster->bytes;
+      if (tag->poster_duration) *tag->poster_duration = poster->duration;
+   }
+   tag->path = NULL;
+   /* The image is the first member and transfers with its allocation. */
+   gfx_thumbnail_still_landed(NULL, (struct texture_image*)data, tag, -1, false);
+}
+
+static bool gfx_avi_poster_push(gfx_thumbnail_tag_t *tag)
+{
+   retro_task_t *task = task_init();
+   gfx_avi_poster_t *poster;
+   if (!task) return false;
+   poster = (gfx_avi_poster_t*)calloc(1, sizeof(*poster));
+   if (poster)
+   {
+      poster->image.supports_rgba = gfx_thumbnail_use_rgba();
+      task->task_data = poster;
+      task->handler = gfx_avi_poster_load;
+      task->callback = gfx_avi_poster_done;
+      task->user_data = tag;
+      if (task_queue_push(task)) return true;
+      free(poster);
+   }
+   free(task);
+   return false;
+}
+#endif
+
 static void gfx_thumbnail_poster_done(retro_task_t *task,
       void *data, void *userdata, const char *err)
 {
@@ -2360,6 +2444,16 @@ void gfx_thumbnail_request_poster(const char *path, gfx_thumbnail_t *thumbnail,
       free(tag);
       gfx_thumbnail_set_missing(thumbnail);
    }
+#ifdef HAVE_RAVI
+   else if (image_texture_get_type(path) == IMAGE_TYPE_AVI)
+   {
+      if (!gfx_avi_poster_push(tag))
+      {
+         free(tag);
+         gfx_thumbnail_set_missing(thumbnail);
+      }
+   }
+#endif
    else if (!task_push_image_load_ex(tag->path,
             GFX_THUMBNAIL_LOAD_FLAGS | TASK_IMAGE_LOAD_BORROW_PATHS,
             0, 192, gfx_thumbnail_poster_done, tag))
