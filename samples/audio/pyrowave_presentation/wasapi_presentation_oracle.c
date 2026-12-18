@@ -123,7 +123,20 @@ static void test_stopped_ac3_pump(void)
          retro_atomic_load_acquire_int(&w.ac3_inflight) == 1536 &&
          retro_spsc_read_avail(&w.ring) == IEC61937_AC3_BURST_BYTES,
          "completing the lend publishes one whole burst");
-   presentation_test_require(wasapi_write(&w, pcm, sizeof(pcm)) == sizeof(pcm) &&
+   /* An incomplete second block is already charged, even when the pump
+    * cannot make space for the burst that its final frame would produce. */
+   presentation_test_require(wasapi_write(&w, pcm, sizeof(pcm) - w.ac3_frame_size) ==
+         (ssize_t)(sizeof(pcm) - w.ac3_frame_size) && w.ac3_in_frames == 1535 &&
+         retro_atomic_load_acquire_int(&w.ac3_inflight) == 3071,
+         "stopped pump retains an incomplete second block");
+   w.flags |= WASAPI_FLG_NONBLOCK;
+   presentation_test_require(wasapi_write(&w, pcm, w.ac3_frame_size) == 0 &&
+         w.ac3_in_frames == 1535 && retro_atomic_load_acquire_int(&w.ac3_inflight) == 3071 &&
+         !retro_atomic_load_acquire_size(&w.underruns),
+         "nonblocking refusal keeps staged frames available for retry");
+   w.flags &= ~WASAPI_FLG_NONBLOCK;
+   presentation_test_require(wasapi_write(&w, pcm, w.ac3_frame_size) == (ssize_t)w.ac3_frame_size &&
+         !w.ac3_in_frames &&
          retro_spsc_read_avail(&w.ring) == IEC61937_AC3_BURST_BYTES &&
          retro_atomic_load_acquire_int(&w.ac3_inflight) == 1536 &&
          retro_atomic_load_acquire_size(&w.underruns) == 1 &&
