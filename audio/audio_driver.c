@@ -1674,24 +1674,13 @@ static void *audio_driver_int16_resampler_new(audio_driver_state_t *audio_st)
 static INLINE bool audio_driver_can_narrow_surround(const audio_driver_state_t *st);
 #endif
 
-static INLINE bool audio_driver_can_borrow_extras(const audio_driver_state_t *st,
-      bool floating, bool int16_path);
-
-enum audio_extra_input
-{
-   AUDIO_EXTRA_OWNED,
-   AUDIO_EXTRA_DIRECT,
-   AUDIO_EXTRA_SPARSE
-};
-
 /* Room for a batch of extras: the buffers, and resampler instances of
  * the kind the front pair's path uses. The instances are remade when
  * the kind changes. */
 static bool audio_driver_extra_prepare_input(audio_driver_state_t *audio_st,
       unsigned channels, uint32_t positions, size_t frames, bool is_float,
-      bool int16_path, enum audio_extra_input input)
+      bool int16_path, bool synchronous)
 {
-   bool synchronous = input != AUDIO_EXTRA_OWNED;
    unsigned nres = (channels + 1) / 2, i;
    /* Wider integer inputs are widened while gathering each float pair. */
    bool need_float_input = is_float || (!int16_path && channels == 2);
@@ -1740,28 +1729,20 @@ static bool audio_driver_extra_prepare_input(audio_driver_state_t *audio_st,
          }
       }
    }
-   /* Synchronous batches can gather from the core on both SRC and
-    * bypass. A single pair still needs the resampler's stereo input. */
-   if (input == AUDIO_EXTRA_DIRECT &&
-         audio_driver_can_borrow_extras(audio_st, is_float, int16_path))
+   /* Synchronous input gathers straight into stereo SRC buffers and
+    * packs into idle output on bypass. Bulk float-to-PCM conversion
+    * still needs separate storage for both formats. */
+   if (synchronous && !(is_float && int16_path))
    {
       need_float_input = channels == 2 && !int16_path;
       need_pcm_input   = channels == 2 && int16_path;
    }
-   /* Multi-pair float SRC gathers directly. On bypass its unused output
-    * has room for the entire input, even when speaker slots need packing. */
-   if (synchronous && is_float && !int16_path && channels != 2)
-      need_float_input = false;
    /* Direct narrowing writes into the device stage without PCM scratch. */
    need_pcm = int16_path || !(AUDIO_FLAGS_GET(audio_st) & AUDIO_FLAG_USE_FLOAT);
 #ifdef __SSE2__
    if (!int16_path && need_pcm && audio_driver_can_narrow_surround(audio_st))
       need_pcm = false;
 #endif
-   /* PCM bypass can likewise pack into idle output when it exists.
-    * A single integer pair still needs distinct SRC input and output. */
-   if (synchronous && !is_float && need_pcm && (channels != 2 || !int16_path))
-      need_pcm_input = false;
    if (frames > audio_st->extra.cap_in)
    {
       size_t width = channels > 2 ? channels : 2;
@@ -2053,6 +2034,10 @@ static void audio_driver_extra_resample(audio_driver_state_t *audio_st,
    const uint8_t *slots = NULL;
    if (!audio_st->extra.pending)
       return;
+   /* With no PCM output, the larger malloc-backed float output is
+    * idle throughout bypass. Only read_i consumes these packed samples. */
+   if (bypass && !audio_st->extra.is_float && !packed_i)
+      packed_i = (int16_t*)audio_st->extra.out_f;
    audio_st->extra.read_int16 = int16_path;
    audio_st->extra.read_f = audio_st->extra.out_f;
    audio_st->extra.read_i = audio_st->extra.out_i;
@@ -7441,7 +7426,7 @@ static bool audio_driver_render_extras(audio_driver_state_t *st,
    if (borrow)
       span->slots[0] = 0;
    if (!audio_driver_extra_prepare_input(st, ex, positions, capacity,
-            floating, integer, borrow ? AUDIO_EXTRA_DIRECT : AUDIO_EXTRA_SPARSE))
+            floating, integer, true))
       return false;
    span->data = source;
    span->frames = frames;
@@ -12712,7 +12697,7 @@ static bool audio_driver_multi_split_f32(audio_driver_state_t *audio_st,
    if (!audio_driver_multi_fold_room(audio_st, frames, sizeof(float)))
       return false;
    if (!audio_driver_extra_prepare_input(audio_st, ch, layout & ~AUDIO_LAYOUT_STEREO,
-            frames, true, int16_path, AUDIO_EXTRA_DIRECT))
+            frames, true, int16_path, true))
       return false;
    fronts = (float*)audio_st->multi_fold;
    audio_gather_pair_f32(fronts, data, channels, frames);
@@ -12769,7 +12754,7 @@ static bool audio_driver_multi_split_s16(audio_driver_state_t *audio_st,
    if (!audio_driver_multi_fold_room(audio_st, frames, sizeof(int16_t)))
       return false;
    if (!audio_driver_extra_prepare_input(audio_st, ch, layout & ~AUDIO_LAYOUT_STEREO,
-            frames, false, int16_path, AUDIO_EXTRA_DIRECT))
+            frames, false, int16_path, true))
       return false;
    fronts = (int16_t*)audio_st->multi_fold;
    audio_gather_fronts_s16(fronts, data, channels, frames);

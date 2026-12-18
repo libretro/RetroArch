@@ -129,7 +129,7 @@ static bool audio_driver_extra_prepare(audio_driver_state_t *audio_st,
       unsigned channels, uint32_t positions, size_t frames, bool is_float, bool int16_path)
 {
    return audio_driver_extra_prepare_input(audio_st, channels, positions,
-         frames, is_float, int16_path, AUDIO_EXTRA_OWNED);
+         frames, is_float, int16_path, false);
 }
 
 static void check_lane(int integer)
@@ -494,7 +494,7 @@ static void check_sparse_pcm_storage(void)
       CHECK(audio_driver_render_extras(&st, &span, data, 17, 17,
             AUDIO_PIPE_CANON_CHANNELS, 0x407u, false, false));
       CHECK(!st.extra.res_int16 && st.extra.in_f);
-      CHECK((st.extra.in_i != NULL) == (mode != 0));
+      CHECK(!st.extra.in_i);
       before = heap_calls;
       audio_driver_extra_resample(&st, 1.25, 17, false);
       audio_driver_render_extras_done(&st);
@@ -502,7 +502,7 @@ static void check_sparse_pcm_storage(void)
             AUDIO_PIPE_CANON_CHANNELS, 0x407u, false, false));
       audio_driver_extra_resample(&st, 1, 17, true);
       CHECK(!span.borrow_extras && st.extra.read_int16);
-      CHECK(st.extra.read_i == (mode ? st.extra.in_i : st.extra.out_i));
+      CHECK(st.extra.read_i == (mode ? (int16_t*)st.extra.out_f : st.extra.out_i));
       for (i = 0; i < 17; i++)
       {
          CHECK(st.extra.read_i[2 * i] == data[i * AUDIO_PIPE_CANON_CHANNELS + 2]);
@@ -539,8 +539,8 @@ static void check_pcm_bypass_storage(void)
       core.layout = AUDIO_LAYOUT_7POINT1;
       st.record_source = &core;
       CHECK(audio_driver_extra_prepare_input(&st, 6, core.layout & ~AUDIO_LAYOUT_STEREO,
-            17, false, mode == 0, AUDIO_EXTRA_DIRECT));
-      CHECK((st.extra.in_i != NULL) == (mode == 2));
+            17, false, mode == 0, true));
+      CHECK(!st.extra.in_i);
       CHECK((st.extra.out_i != NULL) == (mode != 2));
       before = heap_calls;
       st.extra.pending = true;
@@ -548,9 +548,20 @@ static void check_pcm_bypass_storage(void)
       st.extra.pending = true;
       audio_driver_extra_resample(&st, 1, 17, true);
       CHECK(!core.borrow_extras && st.extra.read_int16 && st.extra.out_frames == 17);
-      CHECK(st.extra.read_i == (mode == 2 ? st.extra.in_i : st.extra.out_i));
+      CHECK(st.extra.read_i == (mode == 2 ? (int16_t*)st.extra.out_f : st.extra.out_i));
       for (i = 0; i < 17 * 6; i++)
          CHECK(st.extra.read_i[i] == data[i / 6 * 8 + 2 + i % 6]);
+      if (mode == 2)
+      {
+         int16_t silence[8 * 17] = {0};
+         core.data = silence;
+         st.extra.pending = true;
+         audio_driver_extra_resample(&st, 1.25, 17, false);
+         CHECK(!st.extra.read_int16 && st.extra.read_f == st.extra.out_f);
+         CHECK(st.extra.out_frames > 0);
+         for (i = 0; i < st.extra.out_frames * 6; i++)
+            CHECK(st.extra.read_f[i] == 0.0f);
+      }
       CHECK(heap_calls == before);
       audio_driver_extra_free(&st);
    }
@@ -910,7 +921,7 @@ static void check_borrowed_input_storage(void)
          st.out_layout = core.layout = layouts[i];
          st.out_channels = core.channels = ch + 2;
          CHECK(audio_upmix_init(&st.upmix, layouts[i], 48000));
-         CHECK(audio_driver_extra_prepare_input(&st, ch, pos, 32, floating, integer, AUDIO_EXTRA_DIRECT));
+         CHECK(audio_driver_extra_prepare_input(&st, ch, pos, 32, floating, integer, true));
          CHECK((st.extra.in_i != NULL) == (ch == 2 && integer));
          CHECK((st.extra.in_f != NULL) == (ch == 2 && !integer));
          core.floating = floating;
