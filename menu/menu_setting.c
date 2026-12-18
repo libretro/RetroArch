@@ -2148,9 +2148,6 @@ static rarch_setting_t setting_uint_setting(const char* name,
    result.type                      = ST_UINT;
    result.size                      = sizeof(unsigned int);
 
-   /* Callers that build a runtime name hand over their own copies
-    * and tag the entry with SD_FREE_FLAG_NAME | SD_FREE_FLAG_SHORT, so
-    * the strings are owned here as given; the rest are literals. */
    result.name                      = name;
    result.short_description         = short_description;
 
@@ -2361,9 +2358,6 @@ static rarch_setting_t setting_string_setting(enum setting_type type,
    result.type                      = type;
    result.size                      = (uint16_t)size;
 
-   /* Callers that build a runtime name hand over their own copies
-    * and tag the entry with SD_FREE_FLAG_NAME | SD_FREE_FLAG_SHORT, so
-    * the strings are owned here as given; the rest are literals. */
    result.name                      = name;
    result.short_description         = short_description;
 
@@ -2586,6 +2580,40 @@ static rarch_setting_t setting_int_setting(const char* name,
    return result;
 }
 
+struct setting_labels
+{
+   const char *name;
+   const char *description;
+   unsigned flags;
+};
+
+/* Generated names and descriptions often come from stack buffers.
+ * Both live until the row is freed. Only the name owns the block. */
+static VIDEO_NOINLINE struct setting_labels setting_copy_labels(const char *name,
+      const char *description)
+{
+   struct setting_labels labels;
+   size_t name_size  = strlen(name) + 1;
+   size_t desc_size  = strlen(description) + 1;
+   char *block       = name_size <= SIZE_MAX - desc_size
+         ? (char*)malloc(name_size + desc_size) : NULL;
+
+   if (!block)
+   {
+      /* Separate copies may still fit in a fragmented heap. */
+      labels.name        = strdup(name);
+      labels.description = strdup(description);
+      labels.flags       = SD_FREE_FLAG_NAME | SD_FREE_FLAG_SHORT;
+      return labels;
+   }
+   memcpy(block, name, name_size);
+   memcpy(block + name_size, description, desc_size);
+   labels.name        = block;
+   labels.description = block + name_size;
+   labels.flags       = SD_FREE_FLAG_NAME;
+   return labels;
+}
+
 #if defined(HAVE_NETWORKING) || (defined(HAVE_VIDEO_WINDOWS) && !defined(VIDEO_WINDOWS_PLACED))
 static void config_bool_alt(
       rarch_setting_t **list,
@@ -2602,13 +2630,15 @@ static void config_bool_alt(
       change_handler_t read_handler,
       uint32_t flags)
 {
+   struct setting_labels labels;
    /* Capacity check lives here now instead of inlined at every
     * call site - the wrappers below are plain calls. */
    if (!SETTINGS_LIST_APPEND(list, list_info))
       return;
 
+   labels = setting_copy_labels(name, SHORT);
    (*list)[list_info->index++] = setting_bool_setting(
-         strdup(name), strdup(SHORT),
+         labels.name, labels.description,
          target, default_value,
          msg_hash_to_str(off_enum_idx),
          msg_hash_to_str(on_enum_idx),
@@ -2616,8 +2646,7 @@ static void config_bool_alt(
          change_handler, read_handler, true);
    if (flags != SD_FLAG_NONE)
       SETTINGS_DATA_LIST_CURRENT_ADD_FLAGS(list, list_info, flags);
-   /* Request name and short description to be freed later */
-   SETTINGS_DATA_LIST_CURRENT_ADD_FREE_FLAGS(list, list_info, SD_FREE_FLAG_NAME | SD_FREE_FLAG_SHORT);
+   SETTINGS_DATA_LIST_CURRENT_ADD_FREE_FLAGS(list, list_info, labels.flags);
 }
 #endif
 
@@ -2699,17 +2728,18 @@ static void config_int_alt(
       const char *parent_group,
       change_handler_t change_handler, change_handler_t read_handler)
 {
+   struct setting_labels labels;
    if (!SETTINGS_LIST_APPEND(list, list_info))
       return;
 
+   labels = setting_copy_labels(name, SHORT);
    (*list)[list_info->index++] = setting_int_setting(
-         strdup(name), strdup(SHORT),
+         labels.name, labels.description,
          target, default_value,
          group_info->name, subgroup_info->name, parent_group,
          change_handler, read_handler,
          true);
-   /* Request name and short description to be freed later */
-   SETTINGS_DATA_LIST_CURRENT_ADD_FREE_FLAGS(list, list_info, SD_FREE_FLAG_NAME | SD_FREE_FLAG_SHORT);
+   SETTINGS_DATA_LIST_CURRENT_ADD_FREE_FLAGS(list, list_info, labels.flags);
 }
 #endif
 
@@ -2724,20 +2754,21 @@ static void config_uint_alt(
       const char *parent_group,
       change_handler_t change_handler, change_handler_t read_handler)
 {
+   struct setting_labels labels;
    /* Capacity check lives here now instead of inlined at every
     * call site - the wrappers below are plain calls. */
    if (!SETTINGS_LIST_APPEND(list, list_info))
       return;
 
+   labels = setting_copy_labels(name, SHORT);
    (*list)[list_info->index++] = setting_uint_setting(
-         strdup(name), strdup(SHORT),
+         labels.name, labels.description,
          target, default_value,
          group_info->name, subgroup_info->name, parent_group,
          change_handler, read_handler,
          true);
    (*list)[list_info->index - 1].ui_type   = ST_UI_TYPE_UINT_SPINBOX;
-   /* Request name and short description to be freed later */
-   SETTINGS_DATA_LIST_CURRENT_ADD_FREE_FLAGS(list, list_info, SD_FREE_FLAG_NAME | SD_FREE_FLAG_SHORT);
+   SETTINGS_DATA_LIST_CURRENT_ADD_FREE_FLAGS(list, list_info, labels.flags);
 }
 
 static void config_uint(
@@ -2936,19 +2967,20 @@ static void config_string_alt(
       const char *parent_group,
       change_handler_t change_handler, change_handler_t read_handler)
 {
+   struct setting_labels labels;
    /* Capacity check lives here now instead of inlined at every
     * call site - the wrappers below are plain calls. */
    if (!SETTINGS_LIST_APPEND(list, list_info))
       return;
 
+   labels = setting_copy_labels(label, shortname);
    (*list)[list_info->index++] = setting_string_setting(ST_STRING,
-         strdup(label), strdup(shortname),
+         labels.name, labels.description,
          s, (unsigned)len,
          default_value,
          group_info->name, subgroup_info->name, parent_group,
          change_handler, read_handler, true);
-   /* Request name and short description to be freed later */
-   SETTINGS_DATA_LIST_CURRENT_ADD_FREE_FLAGS(list, list_info, SD_FREE_FLAG_NAME | SD_FREE_FLAG_SHORT);
+   SETTINGS_DATA_LIST_CURRENT_ADD_FREE_FLAGS(list, list_info, labels.flags);
 }
 
 static void config_string_options(
@@ -2995,19 +3027,20 @@ static void config_bind_alt(
       rarch_setting_group_info_t *subgroup_info,
       const char *parent_group)
 {
+   struct setting_labels labels;
    /* Capacity check lives here now instead of inlined at every
     * call site - the wrappers below are plain calls. */
    if (!SETTINGS_LIST_APPEND(list, list_info))
       return;
 
+   labels = setting_copy_labels(name, SHORT);
    (*list)[list_info->index++] = setting_bind_setting(
-         strdup(name), strdup(SHORT),
+         labels.name, labels.description,
          player_offset,
          default_value,
          group_info->name, subgroup_info->name, parent_group,
          true);
-   /* Request name and short description to be freed later */
-   SETTINGS_DATA_LIST_CURRENT_ADD_FREE_FLAGS(list, list_info, SD_FREE_FLAG_NAME | SD_FREE_FLAG_SHORT);
+   SETTINGS_DATA_LIST_CURRENT_ADD_FREE_FLAGS(list, list_info, labels.flags);
 }
 
 static void config_action_alt(
@@ -3018,17 +3051,18 @@ static void config_action_alt(
       rarch_setting_group_info_t *subgroup_info,
       const char *parent_group)
 {
+   struct setting_labels labels;
    /* Capacity check lives here now instead of inlined at every
     * call site - the wrappers below are plain calls. */
    if (!SETTINGS_LIST_APPEND(list, list_info))
       return;
 
+   labels = setting_copy_labels(name, SHORT);
    (*list)[list_info->index++] = setting_action_setting(
-         strdup(name), strdup(SHORT),
+         labels.name, labels.description,
          group_info->name, subgroup_info->name, parent_group,
          true);
-   /* Request name and short description to be freed later */
-   SETTINGS_DATA_LIST_CURRENT_ADD_FREE_FLAGS(list, list_info, SD_FREE_FLAG_NAME | SD_FREE_FLAG_SHORT);
+   SETTINGS_DATA_LIST_CURRENT_ADD_FREE_FLAGS(list, list_info, labels.flags);
 }
 
 static void config_action(
@@ -22427,6 +22461,8 @@ void menu_setting_free(rarch_setting_t *setting)
                   if (setting->name)
                      free((void*)setting->name);
                   setting->name = NULL;
+                  if (!(setting->free_flags & SD_FREE_FLAG_SHORT))
+                     setting->short_description = NULL;
                   break;
                case SD_FREE_FLAG_SHORT:
                   if (setting->short_description)
