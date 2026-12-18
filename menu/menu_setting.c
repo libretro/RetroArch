@@ -461,11 +461,17 @@ static VIDEO_NOINLINE void setting_ok_repr_actions(rarch_setting_t *setting,
 }
 
 static VIDEO_NOINLINE void setting_direction_actions(rarch_setting_t *setting,
-      action_left_handler_t left, action_right_handler_t right)
+      action_left_handler_t left, action_right_handler_t right,
+      action_ok_handler_t ok, get_string_representation_t repr)
 {
    setting_actions_t actions = *setting->actions;
    actions.left  = left;
    actions.right = right;
+   /* NULL directions disable stepping. OK and repr are optional overrides. */
+   if (ok)
+      actions.ok = ok;
+   if (repr)
+      actions.repr = repr;
    setting->actions = settings_actions_intern(&actions);
 }
 
@@ -497,7 +503,7 @@ static VIDEO_NOINLINE void setting_input_actions(rarch_setting_t *setting,
 
 #define MENU_SETTINGS_LIST_CURRENT_ADD_CMD(list, list_info, str) (*(list))[MENU_SETTINGS_LIST_CURRENT_IDX(list_info)].cmd_trigger_idx = (str)
 
-#define CONFIG_UINT_CBS(var, label, a_left, a_right, msg_enum_base, string_rep, min, max, step) \
+#define CONFIG_UINT_CBS(var, label, a_left, a_right, msg_enum_base, ok, string_rep, min, max, step) \
       CONFIG_UINT( \
             list, list_info, \
             &(var), \
@@ -509,8 +515,8 @@ static VIDEO_NOINLINE void setting_input_actions(rarch_setting_t *setting,
             parent_group, \
             general_write_handler, \
             general_read_handler); \
-      setting_direction_actions(&(*list)[list_info->index - 1], a_left, a_right); \
-      SETTINGS_ACTION_SET(repr, &(*list)[list_info->index - 1], string_rep) \
+      setting_direction_actions(&(*list)[list_info->index - 1], \
+            a_left, a_right, ok, string_rep); \
       (*list)[list_info->index - 1].index_offset = (uint16_t)msg_enum_base; \
       menu_settings_list_current_add_range(list, list_info, min, max, step, true, true);
 
@@ -17885,8 +17891,8 @@ static void settings_build_cloud_sync(
       SETTINGS_DATA_LIST_CURRENT_ADD_FLAGS(list, list_info, SD_FLAG_IS_DRIVER);
       SETTINGS_ACTION_SET(ok, &(*list)[list_info->index - 1], setting_action_ok_uint)
       setting_direction_actions(&(*list)[list_info->index - 1],
-            setting_string_action_left_driver,
-            setting_string_action_right_driver);
+            setting_string_action_left_driver, setting_string_action_right_driver,
+            NULL, NULL);
 
             ADD_DESC(cs_desc_1);
 
@@ -17965,9 +17971,11 @@ static void settings_build_cheat_details(
 
          START_SUB_GROUP(list, list_info, "State", &group_info, &subgroup_info, parent_group);
 
-         CONFIG_UINT_CBS(cheat_manager_state.working_cheat.idx, CHEAT_IDX,
-               NULL,NULL,
-               0,&setting_get_string_representation_uint,0,cheat_manager_get_size()-1,1);
+         CONFIG_UINT_CBS(cheat_manager_state.working_cheat.idx,
+               CHEAT_IDX,
+               NULL, NULL,
+               0, NULL,
+               setting_get_string_representation_uint, 0, cheat_manager_get_size()-1, 1);
 
          /* Descriptor holdout: value target outside settings_t. */
          CONFIG_BOOL(
@@ -18018,12 +18026,11 @@ static void settings_build_cheat_details(
          SETTINGS_DATA_LIST_CURRENT_ADD_FLAGS(list, list_info, SD_FLAG_ALLOW_INPUT);
          SETTINGS_ACTION_SET(start, &(*list)[list_info->index - 1], setting_generic_action_start_default)
 
-         CONFIG_UINT_CBS(cheat_manager_state.working_cheat.handler, CHEAT_HANDLER,
-               setting_uint_action_left_with_refresh,setting_uint_action_right_with_refresh,
-               MENU_ENUM_LABEL_CHEAT_HANDLER_TYPE_EMU,
-               &setting_get_string_representation_uint_as_enum,
-               CHEAT_HANDLER_TYPE_EMU,CHEAT_HANDLER_TYPE_RETRO,1);
-         SETTINGS_ACTION_SET(ok, &(*list)[list_info->index - 1], &setting_action_ok_uint)
+         CONFIG_UINT_CBS(cheat_manager_state.working_cheat.handler,
+               CHEAT_HANDLER,
+               setting_uint_action_left_with_refresh, setting_uint_action_right_with_refresh,
+               MENU_ENUM_LABEL_CHEAT_HANDLER_TYPE_EMU, setting_action_ok_uint,
+               setting_get_string_representation_uint_as_enum, CHEAT_HANDLER_TYPE_EMU, CHEAT_HANDLER_TYPE_RETRO, 1);
 
          CONFIG_STRING(
                list, list_info,
@@ -18039,19 +18046,17 @@ static void settings_build_cheat_details(
                general_read_handler);
          SETTINGS_ACTION_SET(start, &(*list)[list_info->index - 1], setting_generic_action_start_default)
 
-         CONFIG_UINT_CBS(cheat_manager_state.working_cheat.memory_search_size, CHEAT_MEMORY_SEARCH_SIZE,
-               setting_uint_action_left_with_refresh,setting_uint_action_right_with_refresh,
-               MENU_ENUM_LABEL_CHEAT_MEMORY_SIZE_1,
-               &setting_get_string_representation_uint_as_enum,
-               0,5,1);
-         SETTINGS_ACTION_SET(ok, &(*list)[list_info->index - 1], &setting_action_ok_uint)
+         CONFIG_UINT_CBS(cheat_manager_state.working_cheat.memory_search_size,
+               CHEAT_MEMORY_SEARCH_SIZE,
+               setting_uint_action_left_with_refresh, setting_uint_action_right_with_refresh,
+               MENU_ENUM_LABEL_CHEAT_MEMORY_SIZE_1, setting_action_ok_uint,
+               setting_get_string_representation_uint_as_enum, 0, 5, 1);
 
-         CONFIG_UINT_CBS(cheat_manager_state.working_cheat.cheat_type, CHEAT_TYPE,
-               setting_uint_action_left_default,setting_uint_action_right_default,
-               MENU_ENUM_LABEL_CHEAT_TYPE_DISABLED,
-               &setting_get_string_representation_uint_as_enum,
-               CHEAT_TYPE_DISABLED,CHEAT_TYPE_RUN_NEXT_IF_GT,1);
-         SETTINGS_ACTION_SET(ok, &(*list)[list_info->index - 1], &setting_action_ok_uint)
+         CONFIG_UINT_CBS(cheat_manager_state.working_cheat.cheat_type,
+               CHEAT_TYPE,
+               setting_uint_action_left_default, setting_uint_action_right_default,
+               MENU_ENUM_LABEL_CHEAT_TYPE_DISABLED, setting_action_ok_uint,
+               setting_get_string_representation_uint_as_enum, CHEAT_TYPE_DISABLED, CHEAT_TYPE_RUN_NEXT_IF_GT, 1);
 
 
          CONFIG_UINT(
@@ -18091,12 +18096,9 @@ static void settings_build_cheat_details(
          max_bit_position = (cheat_manager_state.working_cheat.memory_search_size < 3) ? 255 : 0;
          CONFIG_UINT_CBS(cheat_manager_state.working_cheat.address_mask,
                CHEAT_ADDRESS_BIT_POSITION,
-               setting_uint_action_left_default,setting_uint_action_right_default,
-               0,
-               &setting_get_string_representation_hex_and_uint,
-               0,
-               max_bit_position,
-               1);
+               setting_uint_action_left_default, setting_uint_action_right_default,
+               0, NULL,
+               setting_get_string_representation_hex_and_uint, 0, max_bit_position, 1);
 
          CONFIG_BOOL(
                list, list_info,
@@ -18115,42 +18117,27 @@ static void settings_build_cheat_details(
 
          CONFIG_UINT_CBS(cheat_manager_state.working_cheat.repeat_count,
                CHEAT_REPEAT_COUNT,
-               setting_uint_action_left_default,
-               setting_uint_action_right_default,
-               0,
-               &setting_get_string_representation_hex_and_uint,
-               1,
-               2048,
-               1);
-         SETTINGS_ACTION_SET(ok, &(*list)[list_info->index - 1], &setting_action_ok_uint)
+               setting_uint_action_left_default, setting_uint_action_right_default,
+               0, setting_action_ok_uint,
+               setting_get_string_representation_hex_and_uint, 1, 2048, 1);
 
          CONFIG_UINT_CBS(cheat_manager_state.working_cheat.repeat_add_to_address,
                CHEAT_REPEAT_ADD_TO_ADDRESS,
-               setting_uint_action_left_default,setting_uint_action_right_default,
-               0,
-               &setting_get_string_representation_hex_and_uint,
-               1,
-               2048,
-               1);
-         SETTINGS_ACTION_SET(ok, &(*list)[list_info->index - 1], &setting_action_ok_uint)
+               setting_uint_action_left_default, setting_uint_action_right_default,
+               0, setting_action_ok_uint,
+               setting_get_string_representation_hex_and_uint, 1, 2048, 1);
 
          CONFIG_UINT_CBS(cheat_manager_state.working_cheat.repeat_add_to_value,
                CHEAT_REPEAT_ADD_TO_VALUE,
-               setting_uint_action_left_default,
-               setting_uint_action_right_default,
-               0,
-               &setting_get_string_representation_hex_and_uint,
-               0,
-               0xFFFF,
-               1);
-         SETTINGS_ACTION_SET(ok, &(*list)[list_info->index - 1], &setting_action_ok_uint)
+               setting_uint_action_left_default, setting_uint_action_right_default,
+               0, setting_action_ok_uint,
+               setting_get_string_representation_hex_and_uint, 0, 0xFFFF, 1);
 
-         CONFIG_UINT_CBS(cheat_manager_state.working_cheat.rumble_type, CHEAT_RUMBLE_TYPE,
-               setting_uint_action_left_default,setting_uint_action_right_default,
-               MENU_ENUM_LABEL_RUMBLE_TYPE_DISABLED,
-               &setting_get_string_representation_uint_as_enum,
-               RUMBLE_TYPE_DISABLED,RUMBLE_TYPE_END_LIST-1,1);
-         SETTINGS_ACTION_SET(ok, &(*list)[list_info->index - 1], &setting_action_ok_uint)
+         CONFIG_UINT_CBS(cheat_manager_state.working_cheat.rumble_type,
+               CHEAT_RUMBLE_TYPE,
+               setting_uint_action_left_default, setting_uint_action_right_default,
+               MENU_ENUM_LABEL_RUMBLE_TYPE_DISABLED, setting_action_ok_uint,
+               setting_get_string_representation_uint_as_enum, RUMBLE_TYPE_DISABLED, RUMBLE_TYPE_END_LIST-1, 1);
 
          CONFIG_UINT(
                list, list_info,
@@ -18168,41 +18155,35 @@ static void settings_build_cheat_details(
          SETTINGS_ACTION_SET(repr, &(*list)[list_info->index - 1], &setting_get_string_representation_hex_and_uint)
          SETTINGS_DATA_LIST_CURRENT_ADD_FLAGS(list, list_info, SD_FLAG_ALLOW_INPUT);
 
-         CONFIG_UINT_CBS(cheat_manager_state.working_cheat.rumble_port, CHEAT_RUMBLE_PORT,
-               setting_uint_action_left_default,setting_uint_action_right_default,
-               MENU_ENUM_LABEL_RUMBLE_PORT_0,
-               &setting_get_string_representation_uint_as_enum,
-               0,16,1);
-         SETTINGS_ACTION_SET(ok, &(*list)[list_info->index - 1], &setting_action_ok_uint)
+         CONFIG_UINT_CBS(cheat_manager_state.working_cheat.rumble_port,
+               CHEAT_RUMBLE_PORT,
+               setting_uint_action_left_default, setting_uint_action_right_default,
+               MENU_ENUM_LABEL_RUMBLE_PORT_0, setting_action_ok_uint,
+               setting_get_string_representation_uint_as_enum, 0, 16, 1);
 
          CONFIG_UINT_CBS(cheat_manager_state.working_cheat.rumble_primary_strength,
                CHEAT_RUMBLE_PRIMARY_STRENGTH,
-               setting_uint_action_left_default,setting_uint_action_right_default,
-               0,
-               &setting_get_string_representation_hex_and_uint,
-               0,
-               65535,
-               1);
+               setting_uint_action_left_default, setting_uint_action_right_default,
+               0, NULL,
+               setting_get_string_representation_hex_and_uint, 0, 65535, 1);
 
-         CONFIG_UINT_CBS(cheat_manager_state.working_cheat.rumble_primary_duration, CHEAT_RUMBLE_PRIMARY_DURATION,
-               setting_uint_action_left_default,setting_uint_action_right_default,
-               0,&setting_get_string_representation_uint,0,5000,1);
-         SETTINGS_ACTION_SET(ok, &(*list)[list_info->index - 1], &setting_action_ok_uint)
+         CONFIG_UINT_CBS(cheat_manager_state.working_cheat.rumble_primary_duration,
+               CHEAT_RUMBLE_PRIMARY_DURATION,
+               setting_uint_action_left_default, setting_uint_action_right_default,
+               0, setting_action_ok_uint,
+               setting_get_string_representation_uint, 0, 5000, 1);
 
          CONFIG_UINT_CBS(cheat_manager_state.working_cheat.rumble_secondary_strength,
                CHEAT_RUMBLE_SECONDARY_STRENGTH,
-               setting_uint_action_left_default,
-               setting_uint_action_right_default,
-               0,
-               &setting_get_string_representation_hex_and_uint,
-               0,
-               65535,
-               1);
+               setting_uint_action_left_default, setting_uint_action_right_default,
+               0, NULL,
+               setting_get_string_representation_hex_and_uint, 0, 65535, 1);
 
-         CONFIG_UINT_CBS(cheat_manager_state.working_cheat.rumble_secondary_duration, CHEAT_RUMBLE_SECONDARY_DURATION,
-               setting_uint_action_left_default,setting_uint_action_right_default,
-               0,&setting_get_string_representation_uint,0,5000,1);
-         SETTINGS_ACTION_SET(ok, &(*list)[list_info->index - 1], &setting_action_ok_uint)
+         CONFIG_UINT_CBS(cheat_manager_state.working_cheat.rumble_secondary_duration,
+               CHEAT_RUMBLE_SECONDARY_DURATION,
+               setting_uint_action_left_default, setting_uint_action_right_default,
+               0, setting_action_ok_uint,
+               setting_get_string_representation_uint, 0, 5000, 1);
 
          GROUP_END();
       }
@@ -18233,12 +18214,9 @@ static void settings_build_cheat_search(
 
       CONFIG_UINT_CBS(cheat_manager_state.search_bit_size,
             CHEAT_START_OR_RESTART,
-            setting_uint_action_left_with_refresh,
-            setting_uint_action_right_with_refresh,
-            MENU_ENUM_LABEL_CHEAT_MEMORY_SIZE_1,
-            &setting_get_string_representation_uint_as_enum,
-            0,5,1);
-      SETTINGS_ACTION_SET(ok, &(*list)[list_info->index - 1], &cheat_manager_initialize_memory)
+            setting_uint_action_left_with_refresh, setting_uint_action_right_with_refresh,
+            MENU_ENUM_LABEL_CHEAT_MEMORY_SIZE_1, cheat_manager_initialize_memory,
+            setting_get_string_representation_uint_as_enum, 0, 5, 1);
 
       /* Descriptor holdout: value target outside settings_t. */
       CONFIG_BOOL(
@@ -18454,8 +18432,8 @@ static void setting_append_list_video_screen_display(
       (*list)[list_info->index - 1].aux.values   = setting_video_screen_display_list[screen];
       (*list)[list_info->index - 1].index_offset = screen;
       setting_direction_actions(&(*list)[list_info->index - 1],
-            setting_string_action_left_video_screen_display,
-            setting_string_action_right_video_screen_display);
+            setting_string_action_left_video_screen_display, setting_string_action_right_video_screen_display,
+            NULL, NULL);
       SETTINGS_ACTION_SET(ok, &(*list)[list_info->index - 1], &setting_string_action_ok_video_screen_display)
       SETTINGS_ACTION_SET(start, &(*list)[list_info->index - 1], &setting_string_action_start_video_screen_display)
       SETTINGS_ACTION_SET(repr, &(*list)[list_info->index - 1], &setting_get_string_representation_video_screen_display)
@@ -18484,8 +18462,8 @@ static void setting_append_list_video_screen_display(
                r ? 100 : RETRO_VIDEO_SCREEN_ANCHOR_BOTTOM_RIGHT, r ? 5 : 1,
                true, true);
          setting_direction_actions(&(*list)[list_info->index - 1],
-               setting_uint_action_left_video_screen_inset,
-               setting_uint_action_right_video_screen_inset);
+               setting_uint_action_left_video_screen_inset, setting_uint_action_right_video_screen_inset,
+               NULL, NULL);
          SETTINGS_ACTION_SET(ok, &(*list)[list_info->index - 1], &setting_action_ok_uint)
          SETTINGS_ACTION_SET(start, &(*list)[list_info->index - 1], &setting_video_screen_inset_start)
          SETTINGS_ACTION_SET(repr, &(*list)[list_info->index - 1], &setting_get_string_representation_video_screen_inset)
@@ -18511,8 +18489,8 @@ static void setting_append_list_video_screen_display(
                setting_video_screen_draw_read);
          (*list)[list_info->index - 1].index_offset = screen;
          setting_direction_actions(&(*list)[list_info->index - 1],
-               setting_uint_action_left_video_screen_draw,
-               setting_uint_action_right_video_screen_draw);
+               setting_uint_action_left_video_screen_draw, setting_uint_action_right_video_screen_draw,
+               NULL, NULL);
          SETTINGS_ACTION_SET(start, &(*list)[list_info->index - 1], &setting_video_screen_draw_start)
          SETTINGS_ACTION_SET(repr, &(*list)[list_info->index - 1], &setting_get_string_representation_video_screen_draw)
          if (draws[r].row == MENU_ENUM_LABEL_VIDEO_SCREEN_SHADER)
@@ -18696,8 +18674,8 @@ static void setting_append_list_video_screen_windows(
    (*list)[list_info->index - 1].ui_type    = ST_UI_TYPE_STRING_COMBOBOX;
    (*list)[list_info->index - 1].aux.values = setting_video_menu_display_list;
    setting_direction_actions(&(*list)[list_info->index - 1],
-         setting_string_action_left_video_screen_display,
-         setting_string_action_right_video_screen_display);
+         setting_string_action_left_video_screen_display, setting_string_action_right_video_screen_display,
+         NULL, NULL);
    setting_ok_repr_actions(&(*list)[list_info->index - 1],
          setting_string_action_ok_video_screen_display, setting_get_string_representation_video_screen_display);
 }
@@ -19719,9 +19697,8 @@ static void settings_build_recording(
             general_read_handler);
             SETTINGS_ACTION_SET(ok, &(*list)[list_info->index - 1], &setting_action_ok_uint)
             setting_direction_actions(&(*list)[list_info->index - 1],
-                  setting_uint_action_left_streaming_mode,
-                  setting_uint_action_right_streaming_mode);
-            SETTINGS_ACTION_SET(repr, &(*list)[list_info->index - 1], &setting_get_string_representation_streaming_mode)
+                  setting_uint_action_left_streaming_mode, setting_uint_action_right_streaming_mode,
+                  NULL, setting_get_string_representation_streaming_mode);
          menu_settings_list_current_add_range(list, list_info, 0, STREAMING_MODE_CUSTOM, 1, true, true);
 
          CONFIG_UINT(
@@ -19844,8 +19821,8 @@ static void settings_build_input_hotkey(
                if (!k)
                {
                   setting_direction_actions(&(*list)[list_info->index - 1],
-                        setting_entry_text_left,
-                        setting_entry_text_right);
+                        setting_entry_text_left, setting_entry_text_right,
+                        NULL, NULL);
                }
             }
          }
@@ -20247,8 +20224,8 @@ static void settings_build_menu(
 #ifdef RARCH_MOBILE
          /* We don't want mobile users being able to switch this off. */
          setting_direction_actions(&(*list)[list_info->index - 1],
-               NULL,
-               NULL);
+               NULL, NULL,
+               NULL, NULL);
          SETTINGS_ACTION_SET(start, &(*list)[list_info->index - 1], NULL)
 #else
          setting_bool_refresh_actions(&(*list)[list_info->index - 1]);
@@ -20572,8 +20549,8 @@ static void settings_build_ai_service(
             general_read_handler);
       SETTINGS_ACTION_SET(ok, &(*list)[list_info->index - 1], setting_action_ok_uint)
       setting_direction_actions(&(*list)[list_info->index - 1],
-            setting_string_action_left_driver,
-            setting_string_action_right_driver);
+            setting_string_action_left_driver, setting_string_action_right_driver,
+            NULL, NULL);
 
       /* Descriptor holdout: poke tail outside the descriptor grammar. */
       CONFIG_STRING(
@@ -21126,9 +21103,8 @@ static void settings_build_netplay(
       SETTINGS_ACTION_SET(start, &(*list)[list_info->index - 1], setting_generic_action_start_default)
       SETTINGS_ACTION_SET(ok, &(*list)[list_info->index - 1], setting_string_action_ok_netplay_mitm_server)
       setting_direction_actions(&(*list)[list_info->index - 1],
-            setting_string_action_left_netplay_mitm_server,
-            setting_string_action_right_netplay_mitm_server);
-      SETTINGS_ACTION_SET(repr, &(*list)[list_info->index - 1], &setting_get_string_representation_netplay_mitm_server)
+            setting_string_action_left_netplay_mitm_server, setting_string_action_right_netplay_mitm_server,
+            NULL, setting_get_string_representation_netplay_mitm_server);
 
             ADD_DESC(netplay2_desc_0);
 
