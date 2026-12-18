@@ -2130,6 +2130,22 @@ MENU_NOINLINE static void menu_input_get_mouse_hw_state(
       hw_state->flags &= ~MENU_INP_PTR_FLG_ACTIVE;
 }
 
+/* Both contacts must use the same menu viewport and input scale. */
+static uint32_t menu_input_touch_point(gfx_display_t *disp,
+      const video_views_layout_t *layout, bool has_fb, unsigned window,
+      unsigned width, unsigned height, unsigned scale, uint32_t pos)
+{
+   int x = ((VIDEO_POS_X(pos) + 0x7fff) * (int)width) / 0xFFFF;
+   int y = ((VIDEO_POS_Y(pos) + 0x7fff) * (int)height) / 0xFFFF;
+   x *= scale;
+   y *= scale;
+   if (layout)
+      menu_input_views_point(disp, layout, has_fb, &x, &y);
+   else if (window && has_fb)
+      menu_input_window_fb_point(disp, width, height, &x, &y);
+   return VIDEO_POS_PACK(x, y);
+}
+
 /* Returns true when multiple contacts should cancel a Tiles press. */
 MENU_NOINLINE static bool menu_input_get_touchscreen_hw_state(
       gfx_display_t *p_disp,
@@ -2137,11 +2153,10 @@ MENU_NOINLINE static bool menu_input_get_touchscreen_hw_state(
       bool overlay_active,
       bool pointer_enabled,
       unsigned input_touch_scale,
-      menu_input_pointer_hw_state_t *hw_state)
+      menu_input_pointer_hw_state_t *hw_state, uint32_t *second)
 {
    unsigned fb_width, fb_height;
-   int pointer_x                                = 0;
-   int pointer_y                                = 0;
+   uint32_t raw = 0;
    const input_pointer_view_t *view             = input_driver_pointer_view();
    bool state_inited                            = (view->flags & INPUT_PTR_VIEW_VALID) != 0;
    /* The menu's own window, which it fills: no views to map through */
@@ -2162,8 +2177,6 @@ MENU_NOINLINE static bool menu_input_get_touchscreen_hw_state(
                RETRO_DEVICE_POINTER : RARCH_DEVICE_POINTER_SCREEN;
    static uint32_t last_pos                     = 0;
    uint32_t now_pos;
-   int x                                        = 0;
-   int y                                        = 0;
    static bool last_select_pressed              = false;
    static bool last_cancel_pressed              = false;
 
@@ -2225,28 +2238,10 @@ MENU_NOINLINE static bool menu_input_get_touchscreen_hw_state(
       fb_height         = VIDEO_SCALE_H(dims);
    }
 
-   /* X pos */
    if (state_inited)
-      pointer_x                  = VIDEO_POS_X(
-            (pointer_device == RETRO_DEVICE_POINTER)
-            ? view->ptr_pos : view->scr_pos);
-   x            = ((pointer_x + 0x7fff) * (int)fb_width) / 0xFFFF;
-   x           *= input_touch_scale;
-
-
-   /* Y pos */
-   if (state_inited)
-      pointer_y = VIDEO_POS_Y(
-            (pointer_device == RETRO_DEVICE_POINTER)
-            ? view->ptr_pos : view->scr_pos);
-   y            = ((pointer_y + 0x7fff) * (int)fb_height) / 0xFFFF;
-   y           *= input_touch_scale;
-
-   if (layout)
-      menu_input_views_point(p_disp, layout, menu_has_fb, &x, &y);
-   else if (window && menu_has_fb)
-      menu_input_window_fb_point(p_disp, fb_width, fb_height, &x, &y);
-   hw_state->pos = VIDEO_POS_PACK(x, y);
+      raw = pointer_device == RETRO_DEVICE_POINTER ? view->ptr_pos : view->scr_pos;
+   hw_state->pos = menu_input_touch_point(p_disp, layout, menu_has_fb, window,
+         fb_width, fb_height, input_touch_scale, raw);
 
    /* Whether it moved, both axes in one compare.
     * > An annoyance - we get different starting positions
@@ -2255,7 +2250,7 @@ MENU_NOINLINE static bool menu_input_get_touchscreen_hw_state(
     *   so different 'activity' checks are required to prevent
     *   false positives on first run */
    now_pos       = (pointer_device == RARCH_DEVICE_POINTER_SCREEN)
-      ? hw_state->pos : VIDEO_POS_PACK(pointer_x, pointer_y);
+      ? hw_state->pos : raw;
    if (now_pos != last_pos)
       hw_state->flags |= MENU_INP_PTR_FLG_ACTIVE;
    last_pos      = now_pos;
@@ -2300,16 +2295,32 @@ MENU_NOINLINE static bool menu_input_get_touchscreen_hw_state(
     * on the same display as the first, before either finger lifts. */
    if ((hw_state->flags & MENU_INP_PTR_FLG_PRESS_SELECT) && menu_tiles_grid_active())
    {
+      uint32_t pos;
 #ifdef HAVE_VIDEO_WINDOWS
       if (window)
       {
-         uint32_t pos;
          bool down;
-         return input_driver_window_touch(window, 1, &pos, &down) && down;
+         uint32_t extra;
+         if (!input_driver_window_touch(window, 1, &pos, &down) || !down)
+            return false;
+         if (input_driver_window_touch(window, 2, &extra, &down) && down)
+            return true;
       }
+      else
 #endif
-      return input_driver_device_state(0, pointer_device, 0,
-            RETRO_DEVICE_ID_POINTER_COUNT) > 1;
+      {
+         int count = input_driver_device_state(0, pointer_device, 0,
+               RETRO_DEVICE_ID_POINTER_COUNT);
+         if (count < 2)
+            return false;
+         if (count != 2 || !input_driver_device_state(0, pointer_device, 1,
+                  RETRO_DEVICE_ID_POINTER_PRESSED))
+            return true;
+         pos = input_driver_device_pos(0, pointer_device, 1);
+      }
+      *second = menu_input_touch_point(p_disp, layout, menu_has_fb, window,
+            fb_width, fb_height, input_touch_scale, pos);
+      return true;
    }
    return false;
 }
@@ -6757,6 +6768,7 @@ unsigned menu_event(
       menu_input_pointer_hw_state_t touchscreen_hw_state = {0};
       bool cancel_press;
       bool multiple_touches = false;
+      uint32_t second_touch = 0;
       bool reset_pointer = window != last_window || menu_event_opens;
       bool was_pressed                                   =
          (pointer_hw_state->flags & MENU_INP_PTR_FLG_PRESS_SELECT) ? true : false;
@@ -6788,7 +6800,7 @@ unsigned menu_event(
                overlay_active,
                pointer_enabled,
                input_touch_scale,
-               &touchscreen_hw_state);
+               &touchscreen_hw_state, &second_touch);
 
       if (touch_poll_paused)
          ignored_touch_buttons = touchscreen_hw_state.flags
@@ -6872,8 +6884,16 @@ unsigned menu_event(
       else if (menu_input->pointer.type == MENU_POINTER_TOUCHSCREEN)
          memcpy(pointer_hw_state, &touchscreen_hw_state, sizeof(menu_input_pointer_hw_state_t));
 
-      if (multiple_touches && menu_input->pointer.type == MENU_POINTER_TOUCHSCREEN)
+      if (multiple_touches && menu_input->pointer.type == MENU_POINTER_TOUCHSCREEN &&
+            (pointer_hw_state->flags & MENU_INP_PTR_FLG_PRESS_SELECT))
+      {
+         unsigned dims = menu && menu->driver_ctx && menu->driver_ctx->set_texture
+               ? p_disp->framebuf_dims : video_driver_get_ui_layer_dims(VIDEO_WINDOW_UI_MENU);
+         menu_tiles_pinch(pointer_hw_state->pos, second_touch, dims);
          cancel_press = true;
+      }
+      else
+         menu_tiles_pinch(0, 0, 0);
 
       /* Tiles dispatches the release before the wheel. Cancel the click
        * even when a notch arrives on release or cannot move past an edge. */

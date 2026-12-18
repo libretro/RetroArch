@@ -76,7 +76,7 @@ struct mouse
 {
    int16_t x, y;
    bool    left, right, wheel_up, wheel_down;
-   int16_t touch_x, touch_y;
+   int16_t touch_x, touch_y, second_x, second_y;
    bool    touch, second;
    uint16_t buttons;
 };
@@ -115,16 +115,16 @@ static int16_t scripted_input_state(
    }
 
    if ((device == RETRO_DEVICE_POINTER || device == RARCH_DEVICE_POINTER_SCREEN)
-         && idx == 0)
+         && idx < 2)
    {
       if (id == RETRO_DEVICE_ID_POINTER_PRESSED)
-         return latched.touch;
+         return idx ? latched.second : latched.touch;
       if (id == RETRO_DEVICE_ID_POINTER_COUNT)
          return latched.touch + latched.second;
       if (id == RETRO_DEVICE_ID_POINTER_X)
-         return latched.touch_x;
+         return idx ? latched.second_x : latched.touch_x;
       if (id == RETRO_DEVICE_ID_POINTER_Y)
-         return latched.touch_y;
+         return idx ? latched.second_y : latched.touch_y;
       return 0;
    }
    if (device == RARCH_DEVICE_MOUSE_SCREEN)
@@ -945,6 +945,21 @@ static void lift_touch(void)
    frames(2);
 }
 
+static void tiles_pair(int x1, int y1, int x2, int y2)
+{
+   held.second = true;
+   held.second_x = x2;
+   held.second_y = y2;
+   touch_at(x1, y1);
+}
+
+static void tiles_pair_lift(void)
+{
+   held.second = false;
+   frames(2);
+   lift_touch();
+}
+
 static void tiles_pad(unsigned button)
 {
    held.buttons = 1u << button;
@@ -997,6 +1012,49 @@ static void lane_tiles(const char *driver, const char *fixture)
 
    tiles_resize(VIDEO_SCALE_PACK(720, 960));
    frames(3);
+   /* Translation and minor jitter must not count as zoom. Each pair
+    * can change density once, even when it reverses before release. */
+   tiles_pair(-12000, 0, 0, 0);
+   tiles_pair(-3000, 8000, 9500, 8000);
+   CHECK(settings->uints.menu_file_browser_tile_density == MENU_TILE_DENSITY_STANDARD,
+         "two-finger pan changed density");
+   tiles_pair(-21000, 8000, 21000, 8000);
+   tiles_pair(-4000, 8000, 4000, 8000);
+   tiles_pair_lift();
+   CHECK(settings->uints.menu_file_browser_tile_density == MENU_TILE_DENSITY_LARGE,
+         "spread did not enlarge tiles exactly once");
+   for (i = 0; i < 2; i++)
+   {
+      tiles_pair(0, -18000, 0, 18000);
+      tiles_pair(0, -8000, 0, 8000);
+      tiles_pair_lift();
+   }
+   CHECK(settings->uints.menu_file_browser_tile_density == MENU_TILE_DENSITY_COMPACT,
+         "vertical pinches did not reach compact density");
+   tiles_pair(-6000, 0, 6000, 0);
+   tiles_pair(-18000, 0, 18000, 0);
+   tiles_pair_lift();
+   CHECK(settings->uints.menu_file_browser_tile_density == MENU_TILE_DENSITY_STANDARD &&
+         stack_depth() == depth && !st->selection_ptr, "pinch moved or opened an entry");
+
+   /* Never reinterpret a header press, scrollbar grab or a change
+    * in output dimensions as a request to scale the grid. */
+   tiles_pair(31000, -31000, 0, 0);
+   tiles_pair(6000, 0, -6000, 0);
+   tiles_pair_lift();
+   tiles_pair(32400, 0, 0, 0);
+   tiles_pair(6000, 0, -6000, 0);
+   tiles_pair_lift();
+   tiles_pair(-12000, 0, 12000, 0);
+   tiles_resize(VIDEO_SCALE_PACK(960, 720));
+   frames(3);
+   tiles_pair(-24000, 0, 24000, 0);
+   tiles_pair_lift();
+   tiles_resize(VIDEO_SCALE_PACK(720, 960));
+   frames(3);
+   CHECK(settings->uints.menu_file_browser_tile_density == MENU_TILE_DENSITY_STANDARD &&
+         menu_tiles_grid_active() && !st->selection_ptr, "invalid pinch changed the grid");
+
    /* From Back, wrap left through View to Sort. Up from the first
     * sort option reaches density. Cancel returns to the same tile. */
    {

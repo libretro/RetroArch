@@ -42,6 +42,7 @@ bool menu_tiles_sort_action(enum menu_action action);
 bool menu_tiles_activation_visible(size_t index, bool list_visible);
 bool menu_tiles_grid_active(void);
 bool menu_tiles_scroll(int rows);
+void menu_tiles_pinch(uint32_t first, uint32_t second, unsigned dims);
 bool menu_tiles_pointer(int x, int y, unsigned dims, bool down,
       enum menu_input_pointer_gesture gesture, int *result);
 void menu_tiles_reset(void);

@@ -65,6 +65,7 @@ static bool tiles_initialized, tiles_in_archive;
 #define MENU_TILES_CONTROL_REPEAT (-19)
 static int64_t tiles_thumb_origin;
 static int tiles_press_x;
+static float tiles_pinch_span;
 static int tiles_press = -1, tiles_y;
 static bool tiles_scrolled, tiles_drag_active;
 static struct
@@ -336,6 +337,7 @@ static void menu_tiles_release_page(void)
       for (i = 0; i < MENU_TILES_MAX; i++)
          gfx_thumbnail_reset(&tiles_art[i]);
    tiles_flick.rows = 0;
+   tiles_pinch_span = 0;
    tiles_initialized = false;
    tiles_column_offset = 0;
    tiles.available = tiles.grid = false;
@@ -717,6 +719,58 @@ static void menu_tiles_set_density(unsigned density)
       settings->uints.menu_file_browser_tile_density = density;
       settings->flags |= SETTINGS_FLG_MODIFIED;
    }
+}
+
+/* One density step per contact pair. A negative span consumes the
+ * gesture until a finger lifts, including invalid or extra contacts. */
+void menu_tiles_pinch(uint32_t first, uint32_t second, unsigned dims)
+{
+   int w = VIDEO_SCALE_W(dims), h = VIDEO_SCALE_H(dims);
+   int x1 = VIDEO_POS_X(first), y1 = VIDEO_POS_Y(first);
+   int x2 = VIDEO_POS_X(second), y2 = VIDEO_POS_Y(second);
+   int width = VIDEO_SCALE_W(tiles.dims), height = VIDEO_SCALE_H(tiles.dims);
+   int right = width - MAX(6, (int)tiles.header/4);
+   float dx, dy, span, threshold;
+   unsigned density = tiles.sort.density;
+   if (!dims)
+   {
+      tiles_pinch_span = 0;
+      return;
+   }
+   if (tiles_pinch_span < 0)
+      return;
+   tiles_flick.rows = 0;
+   if (!tiles.grid || tiles.sort.open || !w || !h ||
+         tiles.dims != video_driver_get_ui_layer_dims(VIDEO_WINDOW_UI_MENU) ||
+         x1 < 0 || x2 < 0 || y1 >= h || y2 >= h ||
+         x1*width >= right*w || x2*width >= right*w ||
+         y1*height < (int)tiles.header*h || y2*height < (int)tiles.header*h)
+   {
+      tiles_pinch_span = -1;
+      return;
+   }
+   dx = (float)(x1-x2)*width/w;
+   dy = (float)(y1-y2)*height/h;
+   span = sqrtf(dx*dx + dy*dy);
+   if (!tiles_pinch_span)
+   {
+      tiles_pinch_span = span < tiles.header/2.0f ? -1 : span;
+      return;
+   }
+   threshold = MAX(tiles.header*0.75f, tiles_pinch_span*0.25f);
+   if (span >= tiles_pinch_span + threshold)
+   {
+      if (density + 1 < MENU_TILE_DENSITY_LAST)
+         menu_tiles_set_density(density + 1);
+   }
+   else if (span <= tiles_pinch_span - threshold)
+   {
+      if (density > MENU_TILE_DENSITY_COMPACT)
+         menu_tiles_set_density(density - 1);
+   }
+   else
+      return;
+   tiles_pinch_span = -1;
 }
 
 /* Sorting a large folder temporarily replaces its entries with a preview.
@@ -1483,7 +1537,11 @@ bool menu_tiles_update(struct menu_media_controls *media, unsigned dims, bool bl
          || tiles.browser_status != list->browser_status
          || tiles.total != list->size;
    if (changed || !grid)
+   {
       tiles.header_focus = 0;
+      if (tiles_pinch_span)
+         tiles_pinch_span = -1;
+   }
    tiles.browser_status = list->browser_status;
    tiles.search_depth = search_depth;
    tiles.search_button = search_button;
