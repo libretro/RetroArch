@@ -332,6 +332,33 @@ static INLINE __m128 downmix_six_pair_sse2(const float *in, const __m128 *g, boo
    return acc;
 }
 
+#if defined(__GNUC__)
+__attribute__((noinline))
+#endif
+static size_t downmix_six_pcm_sse2(int16_t *pcm, const float *in,
+      size_t frames, const __m128 *g, bool reverse)
+{
+   size_t f = 0;
+   /* Pack two pairs per store. Rewind reverses both the pair order
+    * and the frames within each pair. */
+   for (; f + 4 <= frames; f += 4, in += 24)
+   {
+      size_t o = (reverse ? frames - f - 4 : f) * 2;
+      __m128i a = upmix_narrow_four(downmix_six_pair_sse2(in, g, reverse));
+      __m128i b = upmix_narrow_four(downmix_six_pair_sse2(in + 12, g, reverse));
+      _mm_storeu_si128((__m128i*)(pcm + o),
+            reverse ? _mm_packs_epi32(b, a) : _mm_packs_epi32(a, b));
+   }
+   if (frames - f >= 2)
+   {
+      size_t o = (reverse ? frames - f - 2 : f) * 2;
+      __m128 acc = downmix_six_pair_sse2(in, g, reverse);
+      downmix_store_f32_sse2(NULL, pcm, o, 2, acc);
+      f += 2;
+   }
+   return f;
+}
+
 /* Keep the six-channel loop separate to limit register pressure in
  * the other channel counts. */
 #if defined(__GNUC__)
@@ -591,7 +618,11 @@ static size_t downmix_f32_simd(float *out, int16_t *pcm, const float *in, size_t
       return f;
    }
    if (n == 6)
+   {
+      if (pcm && stride == 2)
+         return downmix_six_pcm_sse2(pcm, in, frames, g, reverse);
       return downmix_six_f32_sse2(out, pcm, in, frames, g, reverse, stride);
+   }
    if (n == 7)
       return downmix_seven_f32_sse2(out, pcm, in, frames, g, reverse, stride);
 #endif
