@@ -11406,7 +11406,7 @@ typedef struct menu_displaylist_settings_row
 
 /* One loop for the runs of settings entries the displaylist switch
  * used to spell out call by call; a run is a readable table now. */
-static unsigned menu_displaylist_parse_settings_rows(
+static VIDEO_NOINLINE unsigned menu_displaylist_parse_settings_rows(
       file_list_t *list, settings_t *settings,
       const menu_displaylist_settings_row_t *rows, unsigned n)
 {
@@ -11418,6 +11418,32 @@ static unsigned menu_displaylist_parse_settings_rows(
             menu_setting_find_enum((enum msg_hash_enums)rows[i].label),
             (enum msg_hash_enums)rows[i].label, true,
             settings->bools.menu_show_advanced_settings) == 0)
+         count++;
+   return count;
+}
+
+static VIDEO_NOINLINE unsigned menu_displaylist_parse_build_list(
+      file_list_t *list, settings_t *settings,
+      const menu_displaylist_build_info_t *rows, unsigned n)
+{
+   unsigned i, count = 0;
+   for (i = 0; i < n; i++)
+      if (MENU_DISPLAYLIST_PARSE_SETTINGS_ENUM(list,
+               rows[i].enum_idx, rows[i].parse_type, false) == 0)
+         count++;
+   return count;
+}
+
+static VIDEO_NOINLINE unsigned menu_displaylist_parse_selective_list(
+      file_list_t *list, settings_t *settings,
+      const menu_displaylist_build_info_selective_t *rows, unsigned n,
+      bool include_everything)
+{
+   unsigned i, count = 0;
+   for (i = 0; i < n; i++)
+      if ((include_everything || rows[i].checked)
+            && MENU_DISPLAYLIST_PARSE_SETTINGS_ENUM(list,
+               rows[i].enum_idx, rows[i].parse_type, false) == 0)
          count++;
    return count;
 }
@@ -12079,16 +12105,8 @@ unsigned menu_displaylist_build_list(
                }
             }
 
-            for (i = 0; i < ARRAY_SIZE(build_list); i++)
-            {
-               if (!build_list[i].checked && !include_everything)
-                  continue;
-
-               if (MENU_DISPLAYLIST_PARSE_SETTINGS_ENUM(list,
-                        build_list[i].enum_idx,  build_list[i].parse_type,
-                        false) == 0)
-                  count++;
-            }
+            count += menu_displaylist_parse_selective_list(list, settings,
+                  build_list, ARRAY_SIZE(build_list), include_everything);
          }
 
          break;
@@ -12546,14 +12564,8 @@ unsigned menu_displaylist_build_list(
                }
             }
 
-            for (i = 0; i < ARRAY_SIZE(build_list); i++)
-            {
-               if (build_list[i].checked &&
-                     MENU_DISPLAYLIST_PARSE_SETTINGS_ENUM(list,
-                        build_list[i].enum_idx,  build_list[i].parse_type,
-                        false) == 0)
-                  count++;
-            }
+            count += menu_displaylist_parse_selective_list(list, settings,
+                  build_list, ARRAY_SIZE(build_list), false);
          }
 #endif
          break;
@@ -13144,16 +13156,8 @@ unsigned menu_displaylist_build_list(
                }
             }
 
-            for (i = 0; i < ARRAY_SIZE(build_list); i++)
-            {
-               if (!build_list[i].checked && !include_everything)
-                  continue;
-
-               if (MENU_DISPLAYLIST_PARSE_SETTINGS_ENUM(list,
-                        build_list[i].enum_idx,  build_list[i].parse_type,
-                        false) == 0)
-                  count++;
-            }
+            count += menu_displaylist_parse_selective_list(list, settings,
+                  build_list, ARRAY_SIZE(build_list), include_everything);
          }
          break;
       case DISPLAYLIST_INPUT_SETTINGS_LIST:
@@ -13234,16 +13238,8 @@ unsigned menu_displaylist_build_list(
                {MENU_ENUM_LABEL_JOYPAD_DRIVER,                         PARSE_ONLY_STRING_OPTIONS, true},
             };
 
-            for (i = 0; i < ARRAY_SIZE(build_list); i++)
-            {
-               if (!build_list[i].checked && !include_everything)
-                  continue;
-
-               if (MENU_DISPLAYLIST_PARSE_SETTINGS_ENUM(list,
-                        build_list[i].enum_idx,  build_list[i].parse_type,
-                        false) == 0)
-                  count++;
-            }
+            count += menu_displaylist_parse_selective_list(list, settings,
+                  build_list, ARRAY_SIZE(build_list), include_everything);
          }
 #ifdef ANDROID
          if (MENU_DISPLAYLIST_PARSE_SETTINGS_ENUM(list,
@@ -13306,16 +13302,8 @@ unsigned menu_displaylist_build_list(
                }
             }
 
-            for (i = 0; i < ARRAY_SIZE(build_list); i++)
-            {
-               if (!build_list[i].checked && !include_everything)
-                  continue;
-
-               if (MENU_DISPLAYLIST_PARSE_SETTINGS_ENUM(list,
-                        build_list[i].enum_idx,  build_list[i].parse_type,
-                        false) == 0)
-                  count++;
-            }
+            count += menu_displaylist_parse_selective_list(list, settings,
+                  build_list, ARRAY_SIZE(build_list), include_everything);
          }
          break;
       case DISPLAYLIST_AI_SERVICE_SETTINGS_LIST:
@@ -13349,16 +13337,8 @@ unsigned menu_displaylist_build_list(
                }
             }
 
-            for (i = 0; i < ARRAY_SIZE(build_list); i++)
-            {
-               if (!build_list[i].checked && !include_everything)
-                  continue;
-
-               if (MENU_DISPLAYLIST_PARSE_SETTINGS_ENUM(list,
-                        build_list[i].enum_idx,  build_list[i].parse_type,
-                        false) == 0)
-                  count++;
-            }
+            count += menu_displaylist_parse_selective_list(list, settings,
+                  build_list, ARRAY_SIZE(build_list), include_everything);
          }
          break;
       case DISPLAYLIST_ADD_CONTENT_LIST:
@@ -14343,15 +14323,8 @@ unsigned menu_displaylist_build_list(
                }
             }
 
-            for (i = 0; i < ARRAY_SIZE(build_list); i++)
-            {
-               if (!build_list[i].checked && !include_everything)
-                  continue;
-               if (MENU_DISPLAYLIST_PARSE_SETTINGS_ENUM(list,
-                     build_list[i].enum_idx, build_list[i].parse_type,
-                     false) == 0)
-                  count++;
-            }
+            count += menu_displaylist_parse_selective_list(list, settings,
+                  build_list, ARRAY_SIZE(build_list), include_everything);
 
             /* one entry for the sixteen Request Device switches */
             if (menu_entries_append(list,
@@ -14433,16 +14406,8 @@ unsigned menu_displaylist_build_list(
                {MENU_ENUM_LABEL_NETPLAY_SHOW_PASSWORDED,           PARSE_ONLY_BOOL, true},
             };
 
-            for (i = 0; i < ARRAY_SIZE(build_list); i++)
-            {
-               if (!build_list[i].checked && !include_everything)
-                  continue;
-
-               if (MENU_DISPLAYLIST_PARSE_SETTINGS_ENUM(list,
-                     build_list[i].enum_idx, build_list[i].parse_type,
-                     false) == 0)
-                  count++;
-            }
+            count += menu_displaylist_parse_selective_list(list, settings,
+                  build_list, ARRAY_SIZE(build_list), include_everything);
          }
          break;
       case DISPLAYLIST_CHEAT_SEARCH_SETTINGS_LIST:
@@ -14463,13 +14428,8 @@ unsigned menu_displaylist_build_list(
                {MENU_ENUM_LABEL_CHEAT_SEARCH_EQMINUS,                                  PARSE_ONLY_UINT  },
             };
 
-            for (i = 0; i < ARRAY_SIZE(build_list); i++)
-            {
-               if (MENU_DISPLAYLIST_PARSE_SETTINGS_ENUM(list,
-                        build_list[i].enum_idx,  build_list[i].parse_type,
-                        false) == 0)
-                  count++;
-            }
+            count += menu_displaylist_parse_build_list(list, settings,
+                  build_list, ARRAY_SIZE(build_list));
 
             {
                unsigned int address_mask = 0;
@@ -14564,13 +14524,8 @@ unsigned menu_displaylist_build_list(
                   {MENU_ENUM_LABEL_CHEAT_HANDLER,                                         PARSE_ONLY_UINT  },
                };
 
-               for (i = 0; i < ARRAY_SIZE(build_list); i++)
-               {
-                  if (MENU_DISPLAYLIST_PARSE_SETTINGS_ENUM(list,
-                           build_list[i].enum_idx,  build_list[i].parse_type,
-                           false) == 0)
-                     count++;
-               }
+               count += menu_displaylist_parse_build_list(list, settings,
+                     build_list, ARRAY_SIZE(build_list));
             }
 
             if (cheat_manager_state.working_cheat.handler == CHEAT_HANDLER_TYPE_EMU)
@@ -14601,13 +14556,8 @@ unsigned menu_displaylist_build_list(
                   {MENU_ENUM_LABEL_CHEAT_RUMBLE_SECONDARY_DURATION,                       PARSE_ONLY_UINT  },
                };
 
-               for (i = 0; i < ARRAY_SIZE(build_list); i++)
-               {
-                  if (MENU_DISPLAYLIST_PARSE_SETTINGS_ENUM(list,
-                           build_list[i].enum_idx,  build_list[i].parse_type,
-                           false) == 0)
-                     count++;
-               }
+               count += menu_displaylist_parse_build_list(list, settings,
+                     build_list, ARRAY_SIZE(build_list));
             }
 
             /* Inspect Memory At this Address */
@@ -14700,14 +14650,8 @@ unsigned menu_displaylist_build_list(
                }
             }
 
-            for (i = 0; i < ARRAY_SIZE(build_list); i++)
-            {
-               if (build_list[i].checked &&
-                     MENU_DISPLAYLIST_PARSE_SETTINGS_ENUM(list,
-                        build_list[i].enum_idx,  build_list[i].parse_type,
-                        false) == 0)
-                  count++;
-            }
+            count += menu_displaylist_parse_selective_list(list, settings,
+                  build_list, ARRAY_SIZE(build_list), false);
 #ifdef HAVE_PYROWAVE
             {
                static const menu_displaylist_build_info_t lan_settings[] = {
@@ -14752,13 +14696,8 @@ unsigned menu_displaylist_build_list(
                {MENU_ENUM_LABEL_YOUTUBE_STREAM_KEY,                                    PARSE_ONLY_STRING},
             };
 
-            for (i = 0; i < ARRAY_SIZE(build_list); i++)
-            {
-               if (MENU_DISPLAYLIST_PARSE_SETTINGS_ENUM(list,
-                        build_list[i].enum_idx,  build_list[i].parse_type,
-                        false) == 0)
-                  count++;
-            }
+            count += menu_displaylist_parse_build_list(list, settings,
+                  build_list, ARRAY_SIZE(build_list));
          }
          break;
       case DISPLAYLIST_RETRO_ACHIEVEMENTS_SETTINGS_LIST:
@@ -14796,16 +14735,8 @@ unsigned menu_displaylist_build_list(
                   build_list[i].checked = cheevos_enable;
             }
 
-            for (i = 0; i < ARRAY_SIZE(build_list); i++)
-            {
-               if (!build_list[i].checked && !include_everything)
-                  continue;
-
-               if (MENU_DISPLAYLIST_PARSE_SETTINGS_ENUM(list,
-                        build_list[i].enum_idx,  build_list[i].parse_type,
-                        false) == 0)
-                  count++;
-            }
+            count += menu_displaylist_parse_selective_list(list, settings,
+                  build_list, ARRAY_SIZE(build_list), include_everything);
          }
          break;
       case DISPLAYLIST_CHEEVOS_APPEARANCE_SETTINGS_LIST:
@@ -14845,16 +14776,8 @@ unsigned menu_displaylist_build_list(
             }
 #endif
 
-            for (i = 0; i < ARRAY_SIZE(build_list); i++)
-            {
-               if (!build_list[i].checked && !include_everything)
-                  continue;
-
-               if (MENU_DISPLAYLIST_PARSE_SETTINGS_ENUM(list,
-                        build_list[i].enum_idx,  build_list[i].parse_type,
-                        false) == 0)
-                  count++;
-            }
+            count += menu_displaylist_parse_selective_list(list, settings,
+                  build_list, ARRAY_SIZE(build_list), include_everything);
          }
          break;
       case DISPLAYLIST_CHEEVOS_VISIBILITY_SETTINGS_LIST:
@@ -14873,16 +14796,8 @@ unsigned menu_displaylist_build_list(
                {MENU_ENUM_LABEL_CHEEVOS_VERBOSE_ENABLE,                                PARSE_ONLY_BOOL,   true},
             };
 
-            for (i = 0; i < ARRAY_SIZE(build_list); i++)
-            {
-               if (!build_list[i].checked && !include_everything)
-                  continue;
-
-               if (MENU_DISPLAYLIST_PARSE_SETTINGS_ENUM(list,
-                        build_list[i].enum_idx,  build_list[i].parse_type,
-                        false) == 0)
-                  count++;
-            }
+            count += menu_displaylist_parse_selective_list(list, settings,
+                  build_list, ARRAY_SIZE(build_list), include_everything);
          }
          break;
       case DISPLAYLIST_ACCOUNTS_TWITCH_LIST:
@@ -15057,13 +14972,8 @@ unsigned menu_displaylist_build_list(
 #endif
             };
 
-            for (i = 0; i < ARRAY_SIZE(build_list); i++)
-            {
-               if (MENU_DISPLAYLIST_PARSE_SETTINGS_ENUM(list,
-                        build_list[i].enum_idx,  build_list[i].parse_type,
-                        false) == 0)
-                  count++;
-            }
+            count += menu_displaylist_parse_build_list(list, settings,
+                  build_list, ARRAY_SIZE(build_list));
          }
          break;
       case DISPLAYLIST_MIDI_SETTINGS_LIST:
@@ -15074,13 +14984,8 @@ unsigned menu_displaylist_build_list(
                {MENU_ENUM_LABEL_MIDI_VOLUME,                                           PARSE_ONLY_UINT  },
             };
 
-            for (i = 0; i < ARRAY_SIZE(build_list); i++)
-            {
-               if (MENU_DISPLAYLIST_PARSE_SETTINGS_ENUM(list,
-                        build_list[i].enum_idx,  build_list[i].parse_type,
-                        false) == 0)
-                  count++;
-            }
+            count += menu_displaylist_parse_build_list(list, settings,
+                  build_list, ARRAY_SIZE(build_list));
          }
          break;
       case DISPLAYLIST_VIDEO_WINDOWED_MODE_SETTINGS_LIST:
@@ -15145,16 +15050,8 @@ unsigned menu_displaylist_build_list(
                }
             }
 
-            for (i = 0; i < ARRAY_SIZE(build_list); i++)
-            {
-               if (!build_list[i].checked && !include_everything)
-                  continue;
-
-               if (MENU_DISPLAYLIST_PARSE_SETTINGS_ENUM(list,
-                        build_list[i].enum_idx, build_list[i].parse_type,
-                        false) == 0)
-                  count++;
-            }
+            count += menu_displaylist_parse_selective_list(list, settings,
+                  build_list, ARRAY_SIZE(build_list), include_everything);
          }
          break;
       case DISPLAYLIST_VIDEO_FULLSCREEN_MODE_SETTINGS_LIST:
@@ -15170,16 +15067,8 @@ unsigned menu_displaylist_build_list(
 #endif
             };
 
-            for (i = 0; i < ARRAY_SIZE(build_list); i++)
-            {
-               if (!build_list[i].checked && !include_everything)
-                  continue;
-
-               if (MENU_DISPLAYLIST_PARSE_SETTINGS_ENUM(list,
-                        build_list[i].enum_idx,  build_list[i].parse_type,
-                        false) == 0)
-                  count++;
-            }
+            count += menu_displaylist_parse_selective_list(list, settings,
+                  build_list, ARRAY_SIZE(build_list), include_everything);
          }
          break;
       case DISPLAYLIST_VIDEO_OUTPUT_SETTINGS_LIST:
@@ -15950,13 +15839,8 @@ unsigned menu_displaylist_build_list(
 #endif
             };
 
-            for (i = 0; i < ARRAY_SIZE(build_list); i++)
-            {
-               if (MENU_DISPLAYLIST_PARSE_SETTINGS_ENUM(list,
-                        build_list[i].enum_idx,  build_list[i].parse_type,
-                        false) == 0)
-                  count++;
-            }
+            count += menu_displaylist_parse_build_list(list, settings,
+                  build_list, ARRAY_SIZE(build_list));
          }
          break;
 #ifdef HAVE_LAKKA
@@ -15973,13 +15857,8 @@ unsigned menu_displaylist_build_list(
                {MENU_ENUM_LABEL_TIMEZONE,                                              PARSE_ONLY_STRING_OPTIONS},
             };
 
-            for (i = 0; i < ARRAY_SIZE(build_list); i++)
-            {
-               if (MENU_DISPLAYLIST_PARSE_SETTINGS_ENUM(list,
-                        build_list[i].enum_idx,  build_list[i].parse_type,
-                        false) == 0)
-                  count++;
-            }
+            count += menu_displaylist_parse_build_list(list, settings,
+                  build_list, ARRAY_SIZE(build_list));
          }
          break;
 #endif
@@ -16143,13 +16022,8 @@ unsigned menu_displaylist_build_list(
                {MENU_ENUM_LABEL_USE_BUILTIN_PLAYER,                                    PARSE_ONLY_BOOL},
             };
 
-            for (i = 0; i < ARRAY_SIZE(build_list); i++)
-            {
-               if (MENU_DISPLAYLIST_PARSE_SETTINGS_ENUM(list,
-                        build_list[i].enum_idx,  build_list[i].parse_type,
-                        false) == 0)
-                  count++;
-            }
+            count += menu_displaylist_parse_build_list(list, settings,
+                  build_list, ARRAY_SIZE(build_list));
          }
          break;
       case DISPLAYLIST_ACCOUNTS_LIST:
@@ -16162,13 +16036,8 @@ unsigned menu_displaylist_build_list(
                {MENU_ENUM_LABEL_ACCOUNTS_KICK,                          PARSE_ACTION},
             };
 
-            for (i = 0; i < ARRAY_SIZE(build_list); i++)
-            {
-               if (MENU_DISPLAYLIST_PARSE_SETTINGS_ENUM(list,
-                        build_list[i].enum_idx,  build_list[i].parse_type,
-                        false) == 0)
-                  count++;
-            }
+            count += menu_displaylist_parse_build_list(list, settings,
+                  build_list, ARRAY_SIZE(build_list));
          }
          break;
       case DISPLAYLIST_ACCOUNTS_CHEEVOS_LIST:
@@ -16178,13 +16047,8 @@ unsigned menu_displaylist_build_list(
                {MENU_ENUM_LABEL_CHEEVOS_PASSWORD,                       PARSE_ONLY_STRING},
             };
 
-            for (i = 0; i < ARRAY_SIZE(build_list); i++)
-            {
-               if (MENU_DISPLAYLIST_PARSE_SETTINGS_ENUM(list,
-                        build_list[i].enum_idx,  build_list[i].parse_type,
-                        false) == 0)
-                  count++;
-            }
+            count += menu_displaylist_parse_build_list(list, settings,
+                  build_list, ARRAY_SIZE(build_list));
          }
          break;
 #if defined(HAVE_OVERLAY)
@@ -16318,16 +16182,8 @@ unsigned menu_displaylist_build_list(
                }
             }
 
-            for (i = 0; i < ARRAY_SIZE(build_list); i++)
-            {
-               if (!build_list[i].checked && !include_everything)
-                  continue;
-
-               if (MENU_DISPLAYLIST_PARSE_SETTINGS_ENUM(list,
-                        build_list[i].enum_idx,  build_list[i].parse_type,
-                        false) == 0)
-                  count++;
-            }
+            count += menu_displaylist_parse_selective_list(list, settings,
+                  build_list, ARRAY_SIZE(build_list), include_everything);
          }
          break;
       case DISPLAYLIST_OSK_OVERLAY_SETTINGS_LIST:
@@ -16494,16 +16350,8 @@ unsigned menu_displaylist_build_list(
                }
             }
 #endif
-            for (i = 0; i < ARRAY_SIZE(build_list); i++)
-            {
-               if (!build_list[i].checked && !include_everything)
-                  continue;
-
-               if (MENU_DISPLAYLIST_PARSE_SETTINGS_ENUM(list,
-                        build_list[i].enum_idx,  build_list[i].parse_type,
-                        false) == 0)
-                  count++;
-            }
+            count += menu_displaylist_parse_selective_list(list, settings,
+                  build_list, ARRAY_SIZE(build_list), include_everything);
 
 #ifdef HAVE_RUNAHEAD
             if (!runahead_supported)
@@ -16606,16 +16454,8 @@ unsigned menu_displaylist_build_list(
                }
             }
 
-            for (i = 0; i < ARRAY_SIZE(build_list); i++)
-            {
-               if (!build_list[i].checked && !include_everything)
-                  continue;
-
-               if (MENU_DISPLAYLIST_PARSE_SETTINGS_ENUM(list,
-                        build_list[i].enum_idx,  build_list[i].parse_type,
-                        false) == 0)
-                  count++;
-            }
+            count += menu_displaylist_parse_selective_list(list, settings,
+                  build_list, ARRAY_SIZE(build_list), include_everything);
          }
          break;
       case DISPLAYLIST_ONSCREEN_NOTIFICATIONS_VIEWS_SETTINGS_LIST:
@@ -16717,16 +16557,8 @@ unsigned menu_displaylist_build_list(
                }
             }
 
-            for (i = 0; i < ARRAY_SIZE(build_list); i++)
-            {
-               if (!build_list[i].checked && !include_everything)
-                  continue;
-
-               if (MENU_DISPLAYLIST_PARSE_SETTINGS_ENUM(list,
-                        build_list[i].enum_idx,  build_list[i].parse_type,
-                        false) == 0)
-                  count++;
-            }
+            count += menu_displaylist_parse_selective_list(list, settings,
+                  build_list, ARRAY_SIZE(build_list), include_everything);
          }
          break;
       case DISPLAYLIST_CONFIGURATIONS_LIST:
@@ -16867,14 +16699,8 @@ unsigned menu_displaylist_build_list(
                }
             }
 
-            for (i = 0; i < ARRAY_SIZE(build_list); i++)
-            {
-               if (build_list[i].checked &&
-                     MENU_DISPLAYLIST_PARSE_SETTINGS_ENUM(list,
-                        build_list[i].enum_idx,  build_list[i].parse_type,
-                        false) == 0)
-                  count++;
-            }
+            count += menu_displaylist_parse_selective_list(list, settings,
+                  build_list, ARRAY_SIZE(build_list), false);
          }
          break;
       case DISPLAYLIST_CLOUD_SYNC_SETTINGS_LIST:
@@ -16939,14 +16765,8 @@ unsigned menu_displaylist_build_list(
                      break;
                   }
 
-            for (i = 0; i < ARRAY_SIZE(build_list); i++)
-            {
-               if (build_list[i].checked &&
-                      MENU_DISPLAYLIST_PARSE_SETTINGS_ENUM(list,
-                        build_list[i].enum_idx,  build_list[i].parse_type,
-                        false) == 0)
-                  count++;
-            }
+            count += menu_displaylist_parse_selective_list(list, settings,
+                  build_list, ARRAY_SIZE(build_list), false);
 
             /* Add action items when cloud sync is enabled */
             if (settings->bools.cloud_sync_enable)
@@ -16983,16 +16803,8 @@ unsigned menu_displaylist_build_list(
                }
             }
 
-            for (i = 0; i < ARRAY_SIZE(build_list); i++)
-            {
-               if (!build_list[i].checked)
-                  continue;
-
-               if (MENU_DISPLAYLIST_PARSE_SETTINGS_ENUM(list,
-                        build_list[i].enum_idx,  build_list[i].parse_type,
-                        false) == 0)
-                  count++;
-            }
+            count += menu_displaylist_parse_selective_list(list, settings,
+                  build_list, ARRAY_SIZE(build_list), false);
          }
          break;
 #endif
@@ -17126,14 +16938,8 @@ unsigned menu_displaylist_build_list(
                }
             }
 
-            for (i = 0; i < ARRAY_SIZE(build_list); i++)
-            {
-               if (build_list[i].checked &&
-                     MENU_DISPLAYLIST_PARSE_SETTINGS_ENUM(list,
-                        build_list[i].enum_idx,  build_list[i].parse_type,
-                        false) == 0)
-                  count++;
-            }
+            count += menu_displaylist_parse_selective_list(list, settings,
+                  build_list, ARRAY_SIZE(build_list), false);
          }
          break;
       case DISPLAYLIST_POWER_MANAGEMENT_SETTINGS_LIST:
@@ -17151,13 +16957,8 @@ unsigned menu_displaylist_build_list(
 #endif
             };
 
-            for (i = 0; i < ARRAY_SIZE(build_list); i++)
-            {
-               if (MENU_DISPLAYLIST_PARSE_SETTINGS_ENUM(list,
-                        build_list[i].enum_idx,  build_list[i].parse_type,
-                        false) == 0)
-                  count++;
-            }
+            count += menu_displaylist_parse_build_list(list, settings,
+                  build_list, ARRAY_SIZE(build_list));
 #ifdef _3DS
             u8 device_model = 0xFF;
             CFGU_GetSystemModel(&device_model);
@@ -17183,13 +16984,8 @@ unsigned menu_displaylist_build_list(
 #endif
             };
 
-            for (i = 0; i < ARRAY_SIZE(build_list); i++)
-            {
-               if (MENU_DISPLAYLIST_PARSE_SETTINGS_ENUM(list,
-                        build_list[i].enum_idx,  build_list[i].parse_type,
-                        false) == 0)
-                  count++;
-            }
+            count += menu_displaylist_parse_build_list(list, settings,
+                  build_list, ARRAY_SIZE(build_list));
          }
          break;
       case DISPLAYLIST_USER_SETTINGS_LIST:
@@ -17203,13 +16999,8 @@ unsigned menu_displaylist_build_list(
                {MENU_ENUM_LABEL_NETPLAY_NICKNAME,  PARSE_ONLY_STRING},
             };
 
-            for (i = 0; i < ARRAY_SIZE(build_list); i++)
-            {
-               if (MENU_DISPLAYLIST_PARSE_SETTINGS_ENUM(list,
-                        build_list[i].enum_idx,  build_list[i].parse_type,
-                        false) == 0)
-                  count++;
-            }
+            count += menu_displaylist_parse_build_list(list, settings,
+                  build_list, ARRAY_SIZE(build_list));
          }
          break;
       case DISPLAYLIST_UPDATER_SETTINGS_LIST:
@@ -17224,13 +17015,8 @@ unsigned menu_displaylist_build_list(
                {MENU_ENUM_LABEL_CORE_UPDATER_AUTO_BACKUP_COMPRESS,     PARSE_ONLY_BOOL},
             };
 
-            for (i = 0; i < ARRAY_SIZE(build_list); i++)
-            {
-               if (MENU_DISPLAYLIST_PARSE_SETTINGS_ENUM(list,
-                        build_list[i].enum_idx,  build_list[i].parse_type,
-                        false) == 0)
-                  count++;
-            }
+            count += menu_displaylist_parse_build_list(list, settings,
+                  build_list, ARRAY_SIZE(build_list));
          }
          break;
       case DISPLAYLIST_MENU_SOUNDS_LIST:
@@ -17244,13 +17030,8 @@ unsigned menu_displaylist_build_list(
                {MENU_ENUM_LABEL_MENU_SOUND_SCROLL, PARSE_ONLY_BOOL},
             };
 
-            for (i = 0; i < ARRAY_SIZE(build_list); i++)
-            {
-               if (MENU_DISPLAYLIST_PARSE_SETTINGS_ENUM(list,
-                        build_list[i].enum_idx,  build_list[i].parse_type,
-                        false) == 0)
-                  count++;
-            }
+            count += menu_displaylist_parse_build_list(list, settings,
+                  build_list, ARRAY_SIZE(build_list));
          }
          break;
       case DISPLAYLIST_SETTINGS_VIEWS_SETTINGS_LIST:
@@ -17291,13 +17072,8 @@ unsigned menu_displaylist_build_list(
                {MENU_ENUM_LABEL_SETTINGS_SHOW_LOGGING,          PARSE_ONLY_BOOL},
             };
 
-            for (i = 0; i < ARRAY_SIZE(build_list); i++)
-            {
-               if (MENU_DISPLAYLIST_PARSE_SETTINGS_ENUM(list,
-                        build_list[i].enum_idx,  build_list[i].parse_type,
-                        false) == 0)
-                  count++;
-            }
+            count += menu_displaylist_parse_build_list(list, settings,
+                  build_list, ARRAY_SIZE(build_list));
          }
          break;
       case DISPLAYLIST_QUICK_MENU_VIEWS_SETTINGS_LIST:
@@ -17336,13 +17112,8 @@ unsigned menu_displaylist_build_list(
 #endif
             };
 
-            for (i = 0; i < ARRAY_SIZE(build_list); i++)
-            {
-               if (MENU_DISPLAYLIST_PARSE_SETTINGS_ENUM(list,
-                        build_list[i].enum_idx,  build_list[i].parse_type,
-                        false) == 0)
-                  count++;
-            }
+            count += menu_displaylist_parse_build_list(list, settings,
+                  build_list, ARRAY_SIZE(build_list));
          }
 
 #if defined(HAVE_CG) || defined(HAVE_GLSL) || defined(HAVE_SLANG) || defined(HAVE_HLSL)
@@ -17376,13 +17147,8 @@ unsigned menu_displaylist_build_list(
                {MENU_ENUM_LABEL_QUICK_MENU_SHOW_INFORMATION,            PARSE_ONLY_BOOL},
             };
 
-            for (i = 0; i < ARRAY_SIZE(build_list); i++)
-            {
-               if (MENU_DISPLAYLIST_PARSE_SETTINGS_ENUM(list,
-                        build_list[i].enum_idx,  build_list[i].parse_type,
-                        false) == 0)
-                  count++;
-            }
+            count += menu_displaylist_parse_build_list(list, settings,
+                  build_list, ARRAY_SIZE(build_list));
          }
          break;
       case DISPLAYLIST_CORE_SETTINGS_LIST:
@@ -17425,13 +17191,8 @@ unsigned menu_displaylist_build_list(
                count++;
 #endif
 
-            for (i = 0; i < ARRAY_SIZE(build_list); i++)
-            {
-               if (MENU_DISPLAYLIST_PARSE_SETTINGS_ENUM(list,
-                        build_list[i].enum_idx,  build_list[i].parse_type,
-                        false) == 0)
-                  count++;
-            }
+            count += menu_displaylist_parse_build_list(list, settings,
+                  build_list, ARRAY_SIZE(build_list));
          }
          break;
       case DISPLAYLIST_CONFIGURATION_SETTINGS_LIST:
@@ -17447,13 +17208,8 @@ unsigned menu_displaylist_build_list(
                {MENU_ENUM_LABEL_GLOBAL_CORE_OPTIONS,        PARSE_ONLY_BOOL},
             };
 
-            for (i = 0; i < ARRAY_SIZE(build_list); i++)
-            {
-               if (MENU_DISPLAYLIST_PARSE_SETTINGS_ENUM(list,
-                        build_list[i].enum_idx,  build_list[i].parse_type,
-                        false) == 0)
-                  count++;
-            }
+            count += menu_displaylist_parse_build_list(list, settings,
+                  build_list, ARRAY_SIZE(build_list));
          }
          break;
       case DISPLAYLIST_DIRECTORY_SETTINGS_LIST:
@@ -17502,13 +17258,8 @@ unsigned menu_displaylist_build_list(
                {MENU_ENUM_LABEL_LOG_DIR,                         PARSE_ONLY_DIR},
             };
 
-            for (i = 0; i < ARRAY_SIZE(build_list); i++)
-            {
-               if (MENU_DISPLAYLIST_PARSE_SETTINGS_ENUM(list,
-                        build_list[i].enum_idx,  build_list[i].parse_type,
-                        false) == 0)
-                  count++;
-            }
+            count += menu_displaylist_parse_build_list(list, settings,
+                  build_list, ARRAY_SIZE(build_list));
          }
          break;
       case DISPLAYLIST_DRIVER_SETTINGS_LIST:
@@ -17540,13 +17291,8 @@ unsigned menu_displaylist_build_list(
 #endif
             };
 
-            for (i = 0; i < ARRAY_SIZE(build_list); i++)
-            {
-               if (MENU_DISPLAYLIST_PARSE_SETTINGS_ENUM(list,
-                        build_list[i].enum_idx,  build_list[i].parse_type,
-                        false) == 0)
-                  count++;
-            }
+            count += menu_displaylist_parse_build_list(list, settings,
+                  build_list, ARRAY_SIZE(build_list));
          }
          break;
       case DISPLAYLIST_LOGGING_SETTINGS_LIST:
@@ -17577,16 +17323,8 @@ unsigned menu_displaylist_build_list(
                }
             }
 
-            for (i = 0; i < ARRAY_SIZE(build_list); i++)
-            {
-               if (!build_list[i].checked && !include_everything)
-                  continue;
-
-               if (MENU_DISPLAYLIST_PARSE_SETTINGS_ENUM(list,
-                        build_list[i].enum_idx,  build_list[i].parse_type,
-                        false) == 0)
-                  count++;
-            }
+            count += menu_displaylist_parse_selective_list(list, settings,
+                  build_list, ARRAY_SIZE(build_list), include_everything);
          }
          break;
       case DISPLAYLIST_FRAME_TIME_COUNTER_SETTINGS_LIST:
@@ -17614,16 +17352,8 @@ unsigned menu_displaylist_build_list(
                }
             }
 
-            for (i = 0; i < ARRAY_SIZE(build_list); i++)
-            {
-               if (!build_list[i].checked && !include_everything)
-                  continue;
-
-               if (MENU_DISPLAYLIST_PARSE_SETTINGS_ENUM(list,
-                        build_list[i].enum_idx,  build_list[i].parse_type,
-                        false) == 0)
-                  count++;
-            }
+            count += menu_displaylist_parse_selective_list(list, settings,
+                  build_list, ARRAY_SIZE(build_list), include_everything);
          }
          break;
       case DISPLAYLIST_REWIND_SETTINGS_LIST:
@@ -17694,16 +17424,8 @@ unsigned menu_displaylist_build_list(
             }
 #endif
 
-            for (i = 0; i < ARRAY_SIZE(build_list); i++)
-            {
-               if (!build_list[i].checked && !include_everything)
-                  continue;
-
-               if (MENU_DISPLAYLIST_PARSE_SETTINGS_ENUM(list,
-                        build_list[i].enum_idx,  build_list[i].parse_type,
-                        false) == 0)
-                  count++;
-            }
+            count += menu_displaylist_parse_selective_list(list, settings,
+                  build_list, ARRAY_SIZE(build_list), include_everything);
          }
          break;
       case DISPLAYLIST_MENU_SETTINGS_LIST:
@@ -17918,16 +17640,8 @@ unsigned menu_displaylist_build_list(
                }
             }
 
-            for (i = 0; i < ARRAY_SIZE(build_list); i++)
-            {
-               if (!build_list[i].checked && !include_everything)
-                  continue;
-
-               if (MENU_DISPLAYLIST_PARSE_SETTINGS_ENUM(list,
-                        build_list[i].enum_idx,  build_list[i].parse_type,
-                        false) == 0)
-                  count++;
-            }
+            count += menu_displaylist_parse_selective_list(list, settings,
+                  build_list, ARRAY_SIZE(build_list), include_everything);
          }
          break;
 #ifdef _3DS
@@ -17964,16 +17678,8 @@ unsigned menu_displaylist_build_list(
                }
             }
 
-            for (i = 0; i < ARRAY_SIZE(build_list); i++)
-            {
-               if (!build_list[i].checked && !include_everything)
-                  continue;
-
-               if (MENU_DISPLAYLIST_PARSE_SETTINGS_ENUM(list,
-                        build_list[i].enum_idx,  build_list[i].parse_type,
-                        false) == 0)
-                  count++;
-            }
+            count += menu_displaylist_parse_selective_list(list, settings,
+                  build_list, ARRAY_SIZE(build_list), include_everything);
          }
          break;
 #endif
@@ -18051,17 +17757,8 @@ unsigned menu_displaylist_build_list(
                }
             }
 
-            for (i = 0; i < ARRAY_SIZE(build_list); i++)
-            {
-               if (!build_list[i].checked && !include_everything)
-                  continue;
-
-               if (MENU_DISPLAYLIST_PARSE_SETTINGS_ENUM(list,
-                        build_list[i].enum_idx,
-                        build_list[i].parse_type,
-                        false) == 0)
-                  count++;
-            }
+            count += menu_displaylist_parse_selective_list(list, settings,
+                  build_list, ARRAY_SIZE(build_list), include_everything);
          }
          break;
 #endif
@@ -18079,14 +17776,8 @@ unsigned menu_displaylist_build_list(
                {MENU_ENUM_LABEL_NFS_CLIENT_VERSION,      PARSE_ONLY_UINT},
                {MENU_ENUM_LABEL_NFS_CLIENT_READAHEAD,    PARSE_ONLY_UINT},
             };
-            for (i = 0; i < ARRAY_SIZE(build_list); i++)
-            {
-               if (MENU_DISPLAYLIST_PARSE_SETTINGS_ENUM(list,
-                        build_list[i].enum_idx,
-                        build_list[i].parse_type,
-                        false) == 0)
-                  count++;
-            }
+            count += menu_displaylist_parse_build_list(list, settings,
+                  build_list, ARRAY_SIZE(build_list));
          }
          break;
 #endif
@@ -18735,15 +18426,8 @@ static bool menu_displaylist_ctl_internal(
                   }
                }
 
-               for (i = 0; i < ARRAY_SIZE(build_list); i++)
-               {
-                  if (!build_list[i].checked)
-                     continue;
-                  if (MENU_DISPLAYLIST_PARSE_SETTINGS_ENUM(list,
-                           build_list[i].enum_idx, build_list[i].parse_type,
-                           false) == 0)
-                     count++;
-               }
+               count += menu_displaylist_parse_selective_list(list, settings,
+                     build_list, ARRAY_SIZE(build_list), false);
             }
 #endif
             info->flags       |= MD_FLAG_NEED_REFRESH

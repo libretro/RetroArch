@@ -456,79 +456,6 @@ SETTINGS_ACTION_SETTER(repr, get_string_representation_t)
       (*list)[list_info->index - 1].index_offset = (uint16_t)msg_enum_base; \
       menu_settings_list_current_add_range(list, list_info, min, max, step, true, true);
 
-enum settings_list_type
-{
-   SETTINGS_LIST_NONE = 0,
-   SETTINGS_LIST_MAIN_MENU,
-   SETTINGS_LIST_DRIVERS,
-   SETTINGS_LIST_CORE,
-   SETTINGS_LIST_CONFIGURATION,
-   SETTINGS_LIST_LOGGING,
-   SETTINGS_LIST_SAVING,
-   SETTINGS_LIST_CLOUD_SYNC,
-   SETTINGS_LIST_REWIND,
-   SETTINGS_LIST_CHEAT_DETAILS,
-   SETTINGS_LIST_CHEAT_SEARCH,
-   SETTINGS_LIST_CHEATS,
-   SETTINGS_LIST_VIDEO,
-   SETTINGS_LIST_CRT_SWITCHRES,
-   SETTINGS_LIST_AUDIO,
-#ifdef HAVE_MICROPHONE
-   SETTINGS_LIST_MICROPHONE,
-#endif
-   SETTINGS_LIST_INPUT,
-   SETTINGS_LIST_INPUT_TURBO_FIRE,
-   SETTINGS_LIST_INPUT_HOTKEY,
-   SETTINGS_LIST_INPUT_RETROPAD_BINDS,
-   SETTINGS_LIST_RECORDING,
-   SETTINGS_LIST_FRAME_THROTTLING,
-   SETTINGS_LIST_FRAME_TIME_COUNTER,
-   SETTINGS_LIST_ONSCREEN_NOTIFICATIONS,
-   SETTINGS_LIST_OVERLAY,
-   SETTINGS_LIST_OSK_OVERLAY,
-   SETTINGS_LIST_OVERLAY_MOUSE,
-   SETTINGS_LIST_OVERLAY_LIGHTGUN,
-   SETTINGS_LIST_MENU,
-   SETTINGS_LIST_MENU_FILE_BROWSER,
-   SETTINGS_LIST_MULTIMEDIA,
-   SETTINGS_LIST_AI_SERVICE,
-   SETTINGS_LIST_ACCESSIBILITY,
-   SETTINGS_LIST_USER_INTERFACE,
-   SETTINGS_LIST_POWER_MANAGEMENT,
-   SETTINGS_LIST_WIFI_MANAGEMENT,
-   SETTINGS_LIST_MENU_SOUNDS,
-   SETTINGS_LIST_PLAYLIST,
-   SETTINGS_LIST_CHEEVOS,
-   SETTINGS_LIST_CHEEVOS_APPEARANCE,
-   SETTINGS_LIST_CHEEVOS_VISIBILITY,
-   SETTINGS_LIST_CORE_UPDATER,
-   SETTINGS_LIST_NETPLAY,
-   SETTINGS_LIST_LAKKA_SERVICES,
-#ifdef HAVE_LAKKA_SWITCH
-   SETTINGS_LIST_LAKKA_SWITCH_OPTIONS,
-#endif
-   SETTINGS_LIST_USER,
-   SETTINGS_LIST_USER_ACCOUNTS,
-   SETTINGS_LIST_USER_ACCOUNTS_CHEEVOS,
-   SETTINGS_LIST_USER_ACCOUNTS_YOUTUBE,
-   SETTINGS_LIST_USER_ACCOUNTS_TWITCH,
-   SETTINGS_LIST_USER_ACCOUNTS_FACEBOOK,
-   SETTINGS_LIST_USER_ACCOUNTS_KICK,
-   SETTINGS_LIST_DIRECTORY,
-   SETTINGS_LIST_PRIVACY,
-   SETTINGS_LIST_MIDI,
-#ifdef HAVE_MIST
-   SETTINGS_LIST_STEAM,
-#endif
-#ifdef HAVE_SMBCLIENT
-   SETTINGS_LIST_SMBCLIENT,
-#endif
-#ifdef HAVE_NFSCLIENT
-   SETTINGS_LIST_NFSCLIENT,
-#endif
-   SETTINGS_LIST_MANUAL_CONTENT_SCAN
-};
-
 struct bool_entry
 {
    bool *target;
@@ -11689,86 +11616,9 @@ int menu_action_handle_setting(rarch_setting_t *setting,
    return -1;
 }
 
-static const enum settings_list_type settings_list_build_order[] =
-   {
-      SETTINGS_LIST_MAIN_MENU,
-      SETTINGS_LIST_DRIVERS,
-      SETTINGS_LIST_CORE,
-      SETTINGS_LIST_CONFIGURATION,
-      SETTINGS_LIST_LOGGING,
-      SETTINGS_LIST_SAVING,
-      SETTINGS_LIST_CLOUD_SYNC,
-      SETTINGS_LIST_REWIND,
-      SETTINGS_LIST_CHEAT_DETAILS,
-      SETTINGS_LIST_CHEAT_SEARCH,
-      SETTINGS_LIST_CHEATS,
-      SETTINGS_LIST_VIDEO,
-      SETTINGS_LIST_CRT_SWITCHRES,
-      SETTINGS_LIST_AUDIO,
-#ifdef HAVE_MICROPHONE
-      SETTINGS_LIST_MICROPHONE,
-#endif
-      SETTINGS_LIST_INPUT,
-      SETTINGS_LIST_INPUT_TURBO_FIRE,
-      SETTINGS_LIST_INPUT_HOTKEY,
-      SETTINGS_LIST_RECORDING,
-      SETTINGS_LIST_FRAME_THROTTLING,
-      SETTINGS_LIST_FRAME_TIME_COUNTER,
-      SETTINGS_LIST_ONSCREEN_NOTIFICATIONS,
-      SETTINGS_LIST_OVERLAY,
-      SETTINGS_LIST_OSK_OVERLAY,
-      SETTINGS_LIST_OVERLAY_MOUSE,
-      SETTINGS_LIST_OVERLAY_LIGHTGUN,
-      SETTINGS_LIST_MENU,
-      SETTINGS_LIST_MENU_FILE_BROWSER,
-      SETTINGS_LIST_MULTIMEDIA,
-#ifdef HAVE_TRANSLATE
-      SETTINGS_LIST_AI_SERVICE,
-#endif
-      SETTINGS_LIST_ACCESSIBILITY,
-      SETTINGS_LIST_USER_INTERFACE,
-      SETTINGS_LIST_POWER_MANAGEMENT,
-      SETTINGS_LIST_WIFI_MANAGEMENT,
-      SETTINGS_LIST_MENU_SOUNDS,
-      SETTINGS_LIST_PLAYLIST,
-      SETTINGS_LIST_CHEEVOS,
-      SETTINGS_LIST_CHEEVOS_APPEARANCE,
-      SETTINGS_LIST_CHEEVOS_VISIBILITY,
-      SETTINGS_LIST_CORE_UPDATER,
-      SETTINGS_LIST_NETPLAY,
-      SETTINGS_LIST_LAKKA_SERVICES,
-#ifdef HAVE_LAKKA_SWITCH
-      SETTINGS_LIST_LAKKA_SWITCH_OPTIONS,
-#endif
-      SETTINGS_LIST_USER,
-      SETTINGS_LIST_USER_ACCOUNTS,
-      SETTINGS_LIST_USER_ACCOUNTS_CHEEVOS,
-      SETTINGS_LIST_USER_ACCOUNTS_YOUTUBE,
-      SETTINGS_LIST_USER_ACCOUNTS_TWITCH,
-      SETTINGS_LIST_USER_ACCOUNTS_FACEBOOK,
-      SETTINGS_LIST_USER_ACCOUNTS_KICK,
-      SETTINGS_LIST_DIRECTORY,
-      SETTINGS_LIST_PRIVACY,
-      SETTINGS_LIST_MIDI,
-#ifdef HAVE_MIST
-      SETTINGS_LIST_STEAM,
-#endif
-#ifdef HAVE_SMBCLIENT
-      SETTINGS_LIST_SMBCLIENT,
-#endif
-#ifdef HAVE_NFSCLIENT
-      SETTINGS_LIST_NFSCLIENT,
-#endif
-      SETTINGS_LIST_MANUAL_CONTENT_SCAN
-   };
-
 static bool setting_append_list_video_screen_settings(
       rarch_setting_t **list, rarch_setting_info_t *list_info,
       const char *parent_group);
-
-static bool setting_append_list(settings_t *settings,
-      enum settings_list_type type, rarch_setting_t **list,
-      rarch_setting_info_t *list_info, const char *parent_group);
 
 /* Stage three of the menu memory work: the settings list is no
  * longer kept resident.  menu_setting_new() builds the full list
@@ -21197,6 +21047,7 @@ static void settings_build_power_management(
 
 
 
+#ifdef HAVE_TRANSLATE
 static void settings_build_ai_service(
       settings_t *settings,
       rarch_setting_t **list, rarch_setting_info_t *list_info,
@@ -21208,7 +21059,6 @@ static void settings_build_ai_service(
    subgroup_info.name = NULL;
    (void)settings; (void)group_info; (void)subgroup_info;
    {
-#ifdef HAVE_TRANSLATE
       GROUP_STATE(MENU_ENUM_LABEL_VALUE_AI_SERVICE_SETTINGS, MENU_ENUM_LABEL_AI_SERVICE_SETTINGS);
 
             ADD_DESC(ai_service_desc_0);
@@ -21251,9 +21101,9 @@ static void settings_build_ai_service(
 
 
       GROUP_END();
-#endif
    }
 }
+#endif
 
 static void settings_build_user_interface(
       settings_t *settings,
@@ -22861,17 +22711,16 @@ static void settings_build_nfsclient(
 
 typedef struct settings_build_entry
 {
-   enum settings_list_type type;
    void (*build)(settings_t *settings,
          rarch_setting_t **list, rarch_setting_info_t *list_info,
          const char *parent_group);
    /* Data-driven groups: when build is NULL the generic builder runs
     * from these fields and the list needs no code at all. */
    const setting_desc_t *rows;
-   unsigned count;
-   enum msg_hash_enums value_label;   /* group title             */
-   enum msg_hash_enums idx_label;     /* enum idx, 0 for none    */
-   enum msg_hash_enums parent_label;  /* parent group, 0 keeps   */
+   uint16_t count;
+   msg_hash_id_t value_label;   /* group title             */
+   msg_hash_id_t idx_label;     /* enum idx, 0 for none    */
+   msg_hash_id_t parent_label;  /* parent group, 0 keeps   */
 } settings_build_entry_t;
 
 static void settings_build_desc_group(
@@ -22885,11 +22734,11 @@ static void settings_build_desc_group(
    group_info.name    = NULL;
    subgroup_info.name = NULL;
    START_GROUP(list, list_info, &group_info,
-         msg_hash_to_str(e->value_label), parent_group);
+         msg_hash_to_str((enum msg_hash_enums)e->value_label), parent_group);
    if (e->idx_label)
-      MENU_SETTINGS_LIST_CURRENT_ADD_ENUM_IDX_PTR(list, list_info, e->idx_label);
+      MENU_SETTINGS_LIST_CURRENT_ADD_ENUM_IDX_PTR(list, list_info, (enum msg_hash_enums)e->idx_label);
    if (e->parent_label)
-      parent_group = msg_hash_to_str(e->parent_label);
+      parent_group = msg_hash_to_str((enum msg_hash_enums)e->parent_label);
    START_SUB_GROUP(list, list_info, "State", &group_info, &subgroup_info, parent_group);
    if (e->rows)
       settings_list_add_desc(list, list_info, settings,
@@ -22945,111 +22794,110 @@ static bool setting_append_list_video_screen_settings(
    return true;
 }
 
+/* The full list and lazy rebuilds use this same order. Each entry
+ * either calls a custom builder or describes a settings group. */
+#define SETTINGS_BUILDER(fn) { fn, NULL, 0, MSG_UNKNOWN, MSG_UNKNOWN, MSG_UNKNOWN }
 static const settings_build_entry_t settings_build_registry[] = {
-   { SETTINGS_LIST_MAIN_MENU, settings_build_main_menu, NULL, 0, MSG_UNKNOWN, MSG_UNKNOWN, MSG_UNKNOWN },
-   { SETTINGS_LIST_DRIVERS, settings_build_drivers, NULL, 0, MSG_UNKNOWN, MSG_UNKNOWN, MSG_UNKNOWN },
-   { SETTINGS_LIST_CORE, settings_build_core, NULL, 0, MSG_UNKNOWN, MSG_UNKNOWN, MSG_UNKNOWN },
-   { SETTINGS_LIST_CONFIGURATION, settings_build_configuration, NULL, 0, MSG_UNKNOWN, MSG_UNKNOWN, MSG_UNKNOWN },
-   { SETTINGS_LIST_LOGGING, settings_build_logging, NULL, 0, MSG_UNKNOWN, MSG_UNKNOWN, MSG_UNKNOWN },
-   { SETTINGS_LIST_SAVING, settings_build_saving, NULL, 0, MSG_UNKNOWN, MSG_UNKNOWN, MSG_UNKNOWN },
-   { SETTINGS_LIST_CLOUD_SYNC, settings_build_cloud_sync, NULL, 0, MSG_UNKNOWN, MSG_UNKNOWN, MSG_UNKNOWN },
-   { SETTINGS_LIST_FRAME_TIME_COUNTER, NULL,
-     frame_time_cou_desc_0, (unsigned)ARRAY_SIZE(frame_time_cou_desc_0),
-     MENU_ENUM_LABEL_VALUE_FRAME_TIME_COUNTER_SETTINGS,
-     MSG_UNKNOWN,
-     MENU_ENUM_LABEL_FRAME_TIME_COUNTER_SETTINGS },
-   { SETTINGS_LIST_REWIND, settings_build_rewind, NULL, 0, MSG_UNKNOWN, MSG_UNKNOWN, MSG_UNKNOWN },
-   { SETTINGS_LIST_CHEATS, NULL,
-     cheats_desc_0, (unsigned)ARRAY_SIZE(cheats_desc_0),
+   SETTINGS_BUILDER(settings_build_main_menu),
+   SETTINGS_BUILDER(settings_build_drivers),
+   SETTINGS_BUILDER(settings_build_core),
+   SETTINGS_BUILDER(settings_build_configuration),
+   SETTINGS_BUILDER(settings_build_logging),
+   SETTINGS_BUILDER(settings_build_saving),
+   SETTINGS_BUILDER(settings_build_cloud_sync),
+   SETTINGS_BUILDER(settings_build_rewind),
+   SETTINGS_BUILDER(settings_build_cheat_details),
+   SETTINGS_BUILDER(settings_build_cheat_search),
+   { NULL,
+     cheats_desc_0, ARRAY_SIZE(cheats_desc_0),
      MENU_ENUM_LABEL_VALUE_CHEAT_SETTINGS,
      MSG_UNKNOWN,
      MENU_ENUM_LABEL_CHEAT_SETTINGS },
-   { SETTINGS_LIST_CHEAT_DETAILS, settings_build_cheat_details, NULL, 0, MSG_UNKNOWN, MSG_UNKNOWN, MSG_UNKNOWN },
-   { SETTINGS_LIST_CHEAT_SEARCH, settings_build_cheat_search, NULL, 0, MSG_UNKNOWN, MSG_UNKNOWN, MSG_UNKNOWN },
-   { SETTINGS_LIST_VIDEO, settings_build_video, NULL, 0, MSG_UNKNOWN, MSG_UNKNOWN, MSG_UNKNOWN },
-   { SETTINGS_LIST_CRT_SWITCHRES, NULL,
-     crt_switchres_desc_0, (unsigned)ARRAY_SIZE(crt_switchres_desc_0),
+   SETTINGS_BUILDER(settings_build_video),
+   { NULL,
+     crt_switchres_desc_0, ARRAY_SIZE(crt_switchres_desc_0),
      MENU_ENUM_LABEL_VALUE_CRT_SWITCHRES_SETTINGS,
      MENU_ENUM_LABEL_CRT_SWITCHRES_SETTINGS,
      MENU_ENUM_LABEL_SETTINGS },
-   { SETTINGS_LIST_MENU_SOUNDS, NULL,
-     menu_sounds_desc_0, (unsigned)ARRAY_SIZE(menu_sounds_desc_0),
-     MENU_ENUM_LABEL_VALUE_MENU_SOUNDS,
-     MSG_UNKNOWN,
-     MENU_ENUM_LABEL_AUDIO_SETTINGS },
-   { SETTINGS_LIST_AUDIO, settings_build_audio, NULL, 0, MSG_UNKNOWN, MSG_UNKNOWN, MSG_UNKNOWN },
+   SETTINGS_BUILDER(settings_build_audio),
 #ifdef HAVE_MICROPHONE
-   { SETTINGS_LIST_MICROPHONE, settings_build_microphone, NULL, 0, MSG_UNKNOWN, MSG_UNKNOWN, MSG_UNKNOWN },
+   SETTINGS_BUILDER(settings_build_microphone),
 #endif
-   { SETTINGS_LIST_INPUT, settings_build_input, NULL, 0, MSG_UNKNOWN, MSG_UNKNOWN, MSG_UNKNOWN },
-   { SETTINGS_LIST_INPUT_TURBO_FIRE, NULL,
-     input_turbo_fi_desc_0, (unsigned)ARRAY_SIZE(input_turbo_fi_desc_0),
+   SETTINGS_BUILDER(settings_build_input),
+   { NULL,
+     input_turbo_fi_desc_0, ARRAY_SIZE(input_turbo_fi_desc_0),
      MENU_ENUM_LABEL_VALUE_INPUT_TURBO_FIRE_SETTINGS,
      MSG_UNKNOWN,
      MENU_ENUM_LABEL_INPUT_TURBO_FIRE_SETTINGS },
-   { SETTINGS_LIST_RECORDING, settings_build_recording, NULL, 0, MSG_UNKNOWN, MSG_UNKNOWN, MSG_UNKNOWN },
-   { SETTINGS_LIST_INPUT_HOTKEY, settings_build_input_hotkey, NULL, 0, MSG_UNKNOWN, MSG_UNKNOWN, MSG_UNKNOWN },
-   { SETTINGS_LIST_FRAME_THROTTLING, settings_build_frame_throttling, NULL, 0, MSG_UNKNOWN, MSG_UNKNOWN, MSG_UNKNOWN },
-   { SETTINGS_LIST_ONSCREEN_NOTIFICATIONS, settings_build_onscreen_notifications, NULL, 0, MSG_UNKNOWN, MSG_UNKNOWN, MSG_UNKNOWN },
-   { SETTINGS_LIST_OVERLAY, settings_build_overlay, NULL, 0, MSG_UNKNOWN, MSG_UNKNOWN, MSG_UNKNOWN },
-   { SETTINGS_LIST_OSK_OVERLAY, settings_build_osk_overlay, NULL, 0, MSG_UNKNOWN, MSG_UNKNOWN, MSG_UNKNOWN },
-   #ifdef HAVE_OVERLAY
-   { SETTINGS_LIST_OVERLAY_LIGHTGUN, NULL,
-     overlay_lightg_desc_0, (unsigned)ARRAY_SIZE(overlay_lightg_desc_0),
+   SETTINGS_BUILDER(settings_build_input_hotkey),
+   SETTINGS_BUILDER(settings_build_recording),
+   SETTINGS_BUILDER(settings_build_frame_throttling),
+   { NULL,
+     frame_time_cou_desc_0, ARRAY_SIZE(frame_time_cou_desc_0),
+     MENU_ENUM_LABEL_VALUE_FRAME_TIME_COUNTER_SETTINGS,
+     MSG_UNKNOWN,
+     MENU_ENUM_LABEL_FRAME_TIME_COUNTER_SETTINGS },
+   SETTINGS_BUILDER(settings_build_onscreen_notifications),
+   SETTINGS_BUILDER(settings_build_overlay),
+   SETTINGS_BUILDER(settings_build_osk_overlay),
+#ifdef HAVE_OVERLAY
+   { NULL,
+     overlay_mouse_desc_0, ARRAY_SIZE(overlay_mouse_desc_0),
+     MENU_ENUM_LABEL_VALUE_OVERLAY_MOUSE_SETTINGS,
+     MSG_UNKNOWN,
+     MENU_ENUM_LABEL_OVERLAY_SETTINGS },
+   { NULL,
+     overlay_lightg_desc_0, ARRAY_SIZE(overlay_lightg_desc_0),
      MENU_ENUM_LABEL_VALUE_OVERLAY_LIGHTGUN_SETTINGS,
      MSG_UNKNOWN,
      MENU_ENUM_LABEL_OVERLAY_SETTINGS },
 #endif
-   #ifdef HAVE_OVERLAY
-   { SETTINGS_LIST_OVERLAY_MOUSE, NULL,
-     overlay_mouse_desc_0, (unsigned)ARRAY_SIZE(overlay_mouse_desc_0),
-     MENU_ENUM_LABEL_VALUE_OVERLAY_MOUSE_SETTINGS,
-     MSG_UNKNOWN,
-     MENU_ENUM_LABEL_OVERLAY_SETTINGS },
-#endif
-   { SETTINGS_LIST_MENU, settings_build_menu, NULL, 0, MSG_UNKNOWN, MSG_UNKNOWN, MSG_UNKNOWN },
-   { SETTINGS_LIST_MENU_FILE_BROWSER, NULL,
-     menu_file_brow_desc_0, (unsigned)ARRAY_SIZE(menu_file_brow_desc_0),
+   SETTINGS_BUILDER(settings_build_menu),
+   { NULL,
+     menu_file_brow_desc_0, ARRAY_SIZE(menu_file_brow_desc_0),
      MENU_ENUM_LABEL_VALUE_MENU_FILE_BROWSER_SETTINGS,
      MSG_UNKNOWN,
      MENU_ENUM_LABEL_MENU_FILE_BROWSER_SETTINGS },
-   { SETTINGS_LIST_MULTIMEDIA, NULL,
-     multimedia_desc_0, (unsigned)ARRAY_SIZE(multimedia_desc_0),
+   { NULL,
+     multimedia_desc_0, ARRAY_SIZE(multimedia_desc_0),
      MENU_ENUM_LABEL_VALUE_MULTIMEDIA_SETTINGS,
      MSG_UNKNOWN,
      MENU_ENUM_LABEL_SETTINGS },
-   { SETTINGS_LIST_POWER_MANAGEMENT, settings_build_power_management, NULL, 0, MSG_UNKNOWN, MSG_UNKNOWN, MSG_UNKNOWN },
-   { SETTINGS_LIST_WIFI_MANAGEMENT, NULL,
-     wifi_managemen_desc_0, (unsigned)ARRAY_SIZE(wifi_managemen_desc_0),
-     MENU_ENUM_LABEL_VALUE_WIFI_SETTINGS,
-     MSG_UNKNOWN,
-     MENU_ENUM_LABEL_WIFI_SETTINGS },
-   { SETTINGS_LIST_ACCESSIBILITY, NULL,
-     accessibility_desc_0, (unsigned)ARRAY_SIZE(accessibility_desc_0),
+#ifdef HAVE_TRANSLATE
+   SETTINGS_BUILDER(settings_build_ai_service),
+#endif
+   { NULL,
+     accessibility_desc_0, ARRAY_SIZE(accessibility_desc_0),
      MENU_ENUM_LABEL_VALUE_ACCESSIBILITY_SETTINGS,
      MSG_UNKNOWN,
      MENU_ENUM_LABEL_ACCESSIBILITY_SETTINGS },
-   { SETTINGS_LIST_AI_SERVICE, settings_build_ai_service, NULL, 0, MSG_UNKNOWN, MSG_UNKNOWN, MSG_UNKNOWN },
-   { SETTINGS_LIST_USER_INTERFACE, settings_build_user_interface, NULL, 0, MSG_UNKNOWN, MSG_UNKNOWN, MSG_UNKNOWN },
-   { SETTINGS_LIST_PLAYLIST, settings_build_playlist, NULL, 0, MSG_UNKNOWN, MSG_UNKNOWN, MSG_UNKNOWN },
-   { SETTINGS_LIST_CHEEVOS, settings_build_cheevos, NULL, 0, MSG_UNKNOWN, MSG_UNKNOWN, MSG_UNKNOWN },
-   { SETTINGS_LIST_CHEEVOS_APPEARANCE, settings_build_cheevos_appearance, NULL, 0, MSG_UNKNOWN, MSG_UNKNOWN, MSG_UNKNOWN },
-   { SETTINGS_LIST_CHEEVOS_VISIBILITY, settings_build_cheevos_visibility, NULL, 0, MSG_UNKNOWN, MSG_UNKNOWN, MSG_UNKNOWN },
-   { SETTINGS_LIST_CORE_UPDATER, settings_build_core_updater, NULL, 0, MSG_UNKNOWN, MSG_UNKNOWN, MSG_UNKNOWN },
-   { SETTINGS_LIST_NETPLAY, settings_build_netplay, NULL, 0, MSG_UNKNOWN, MSG_UNKNOWN, MSG_UNKNOWN },
-   { SETTINGS_LIST_LAKKA_SERVICES, settings_build_lakka_services, NULL, 0, MSG_UNKNOWN, MSG_UNKNOWN, MSG_UNKNOWN },
+   SETTINGS_BUILDER(settings_build_user_interface),
+   SETTINGS_BUILDER(settings_build_power_management),
+   { NULL,
+     wifi_managemen_desc_0, ARRAY_SIZE(wifi_managemen_desc_0),
+     MENU_ENUM_LABEL_VALUE_WIFI_SETTINGS,
+     MSG_UNKNOWN,
+     MENU_ENUM_LABEL_WIFI_SETTINGS },
+   { NULL,
+     menu_sounds_desc_0, ARRAY_SIZE(menu_sounds_desc_0),
+     MENU_ENUM_LABEL_VALUE_MENU_SOUNDS,
+     MSG_UNKNOWN,
+     MENU_ENUM_LABEL_AUDIO_SETTINGS },
+   SETTINGS_BUILDER(settings_build_playlist),
+   SETTINGS_BUILDER(settings_build_cheevos),
+   SETTINGS_BUILDER(settings_build_cheevos_appearance),
+   SETTINGS_BUILDER(settings_build_cheevos_visibility),
+   SETTINGS_BUILDER(settings_build_core_updater),
+   SETTINGS_BUILDER(settings_build_netplay),
+   SETTINGS_BUILDER(settings_build_lakka_services),
 #ifdef HAVE_LAKKA_SWITCH
-   { SETTINGS_LIST_LAKKA_SWITCH_OPTIONS, settings_build_lakka_switch_options, NULL, 0, MSG_UNKNOWN, MSG_UNKNOWN, MSG_UNKNOWN },
+   SETTINGS_BUILDER(settings_build_lakka_switch_options),
 #endif
-   { SETTINGS_LIST_USER, settings_build_user, NULL, 0, MSG_UNKNOWN, MSG_UNKNOWN, MSG_UNKNOWN },
-   { SETTINGS_LIST_USER_ACCOUNTS, settings_build_user_accounts, NULL, 0, MSG_UNKNOWN, MSG_UNKNOWN, MSG_UNKNOWN },
-   { SETTINGS_LIST_USER_ACCOUNTS_YOUTUBE, settings_build_user_accounts_youtube, NULL, 0, MSG_UNKNOWN, MSG_UNKNOWN, MSG_UNKNOWN },
-   { SETTINGS_LIST_USER_ACCOUNTS_TWITCH, settings_build_user_accounts_twitch, NULL, 0, MSG_UNKNOWN, MSG_UNKNOWN, MSG_UNKNOWN },
-   { SETTINGS_LIST_USER_ACCOUNTS_FACEBOOK, settings_build_user_accounts_facebook, NULL, 0, MSG_UNKNOWN, MSG_UNKNOWN, MSG_UNKNOWN },
-   { SETTINGS_LIST_USER_ACCOUNTS_KICK, settings_build_user_accounts_kick, NULL, 0, MSG_UNKNOWN, MSG_UNKNOWN, MSG_UNKNOWN },
-   { SETTINGS_LIST_USER_ACCOUNTS_CHEEVOS, NULL,
+   SETTINGS_BUILDER(settings_build_user),
+   SETTINGS_BUILDER(settings_build_user_accounts),
+   { NULL,
 #ifdef HAVE_CHEEVOS
-     cheevos_acct_desc, (unsigned)ARRAY_SIZE(cheevos_acct_desc),
+     cheevos_acct_desc, ARRAY_SIZE(cheevos_acct_desc),
 #else
      /* group markers still emit without the feature, matching the
       * old function whose rows alone were guarded */
@@ -23058,46 +22906,39 @@ static const settings_build_entry_t settings_build_registry[] = {
      MENU_ENUM_LABEL_VALUE_ACCOUNTS_CHEEVOS_SETTINGS,
      MSG_UNKNOWN,
      MENU_ENUM_LABEL_SETTINGS },
-   { SETTINGS_LIST_DIRECTORY, settings_build_directory, NULL, 0, MSG_UNKNOWN, MSG_UNKNOWN, MSG_UNKNOWN },
-   { SETTINGS_LIST_PRIVACY, settings_build_privacy, NULL, 0, MSG_UNKNOWN, MSG_UNKNOWN, MSG_UNKNOWN },
-   { SETTINGS_LIST_MIDI, settings_build_midi, NULL, 0, MSG_UNKNOWN, MSG_UNKNOWN, MSG_UNKNOWN },
-   { SETTINGS_LIST_MANUAL_CONTENT_SCAN, settings_build_manual_content_scan, NULL, 0, MSG_UNKNOWN, MSG_UNKNOWN, MSG_UNKNOWN },
+   SETTINGS_BUILDER(settings_build_user_accounts_youtube),
+   SETTINGS_BUILDER(settings_build_user_accounts_twitch),
+   SETTINGS_BUILDER(settings_build_user_accounts_facebook),
+   SETTINGS_BUILDER(settings_build_user_accounts_kick),
+   SETTINGS_BUILDER(settings_build_directory),
+   SETTINGS_BUILDER(settings_build_privacy),
+   SETTINGS_BUILDER(settings_build_midi),
 #ifdef HAVE_MIST
-   { SETTINGS_LIST_STEAM, NULL,
-     steam_desc_0, (unsigned)ARRAY_SIZE(steam_desc_0),
+   { NULL,
+     steam_desc_0, ARRAY_SIZE(steam_desc_0),
      MENU_ENUM_LABEL_VALUE_STEAM_SETTINGS,
      MSG_UNKNOWN,
      MENU_ENUM_LABEL_VALUE_STEAM_SETTINGS },
 #endif
 #ifdef HAVE_SMBCLIENT
-   { SETTINGS_LIST_SMBCLIENT, settings_build_smbclient, NULL, 0, MSG_UNKNOWN, MSG_UNKNOWN, MSG_UNKNOWN },
+   SETTINGS_BUILDER(settings_build_smbclient),
 #endif
 #ifdef HAVE_NFSCLIENT
-   { SETTINGS_LIST_NFSCLIENT, settings_build_nfsclient, NULL, 0, MSG_UNKNOWN, MSG_UNKNOWN, MSG_UNKNOWN },
+   SETTINGS_BUILDER(settings_build_nfsclient),
 #endif
+   SETTINGS_BUILDER(settings_build_manual_content_scan),
 };
+#undef SETTINGS_BUILDER
 
-static bool setting_append_list(
-      settings_t *settings,
-      enum settings_list_type type,
-      rarch_setting_t **list,
-      rarch_setting_info_t *list_info,
+static void setting_append_list(settings_t *settings, unsigned index,
+      rarch_setting_t **list, rarch_setting_info_t *list_info,
       const char *parent_group)
 {
-   size_t i;
-   for (i = 0; i < ARRAY_SIZE(settings_build_registry); i++)
-   {
-      if (settings_build_registry[i].type != type)
-         continue;
-      if (settings_build_registry[i].build)
-         settings_build_registry[i].build(settings,
-               list, list_info, parent_group);
-      else
-         settings_build_desc_group(&settings_build_registry[i],
-               settings, list, list_info, parent_group);
-      return true;
-   }
-   return true;
+   const settings_build_entry_t *entry = &settings_build_registry[index];
+   if (entry->build)
+      entry->build(settings, list, list_info, parent_group);
+   else
+      settings_build_desc_group(entry, settings, list, list_info, parent_group);
 }
 
 void menu_setting_free(rarch_setting_t *setting)
@@ -23185,13 +23026,7 @@ static rarch_setting_t *settings_lazy_get(unsigned k)
    {
       MENU_SETTING_INITIALIZE((&sl)[0], j);
    }
-   if (!setting_append_list(settings,
-         settings_list_build_order[k], &sl, &li,
-         MENU_ENUM_LABEL_MAIN_MENU_STR))
-   {
-      free(sl);
-      return NULL;
-   }
+   setting_append_list(settings, k, &sl, &li, MENU_ENUM_LABEL_MAIN_MENU_STR);
    lp  = &sl;
    lip = &li;
    if (!SETTINGS_LIST_APPEND(lp, lip))
@@ -23804,18 +23639,12 @@ static rarch_setting_t *menu_setting_new_internal(rarch_setting_info_t *list_inf
       MENU_SETTING_INITIALIZE(list, i);
    }
 
-   for (i = 0; i < ARRAY_SIZE(settings_list_build_order); i++)
+   for (i = 0; i < ARRAY_SIZE(settings_build_registry); i++)
    {
-      if (!setting_append_list(
-               settings,
-               settings_list_build_order[i], &list, list_info, root))
-      {
-         free(list);
-         return NULL;
-      }
+      setting_append_list(settings, i, &list, list_info, root);
       settings_lazy_bounds[i] = (uint16_t)list_info->index;
    }
-   settings_lazy_nbuilders = (unsigned)ARRAY_SIZE(settings_list_build_order);
+   settings_lazy_nbuilders = (unsigned)ARRAY_SIZE(settings_build_registry);
 
    list_ptr = &list;
 
