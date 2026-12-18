@@ -1161,15 +1161,20 @@ bool menu_tiles_update(struct menu_media_controls *media, unsigned dims, bool bl
          && tiles.height >= 2*header)
       tiles.height -= header;
    tiles.total = list->size;
-   if (st->input_state.select_inhibit)
-      tiles_press = -1;
-   if (!changed && (tiles_press >= 0 || tiles_press == MENU_TILES_EMPTY_PRESS)
-         && (st->input_state.pointer.flags & MENU_INP_PTR_FLG_PRESSED))
+   if (tiles_press != -1)
    {
       unsigned pd = st->driver_ctx->set_texture ? disp_get_ptr()->framebuf_dims : dims;
-      if (VIDEO_SCALE_H(pd))
+      unsigned pos = st->input_state.pointer.pos;
+      /* Offscreen coordinates (often -1, -1) are not drag distances.
+       * The driver also drops releases outside the menu bounds. */
+      if (st->input_state.select_inhibit ||
+            !(st->input_state.pointer.flags & MENU_INP_PTR_FLG_PRESSED) ||
+            (unsigned)VIDEO_POS_X(pos) >= VIDEO_SCALE_W(pd) ||
+            (unsigned)VIDEO_POS_Y(pos) >= VIDEO_SCALE_H(pd))
+         tiles_press = -1;
+      else if (!changed && (tiles_press >= 0 || tiles_press == MENU_TILES_EMPTY_PRESS))
       {
-         int y = VIDEO_POS_Y(st->input_state.pointer.pos) * (int)h / (int)VIDEO_SCALE_H(pd);
+         int y = VIDEO_POS_Y(pos) * (int)h / (int)VIDEO_SCALE_H(pd);
          menu_tiles_drag(y, MENU_INPUT_GESTURE_NONE);
          if (tiles_scrolled)
             tiles_press = MENU_TILES_EMPTY_PRESS;

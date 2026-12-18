@@ -2051,8 +2051,13 @@ MENU_NOINLINE static void menu_input_get_mouse_hw_state(
 
    last_pos                        = now_pos;
 
-   /* > X/Y position adjustment */
-   if (layout)
+   /* Keep offscreen mouse positions out of Tiles. Framebuffer mapping
+    * would otherwise clamp them onto a live corner of the grid. */
+   if (menu_has_fb && menu_tiles_grid_active() &&
+         ((unsigned)x >= VIDEO_SCALE_W(video_driver_get_output_dims()) ||
+          (unsigned)y >= VIDEO_SCALE_H(video_driver_get_output_dims())))
+      x = y = -1;
+   else if (layout)
       menu_input_views_point(p_disp, layout, menu_has_fb, &x, &y);
    else if (menu_has_fb)
    {
