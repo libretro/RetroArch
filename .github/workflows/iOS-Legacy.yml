@@ -84,18 +84,29 @@ jobs:
     - name: Fetch the iOS SDK headers
       run: |
         set -e
-        git init -q "$RUNNER_TEMP/sdks"
-        cd "$RUNNER_TEMP/sdks"
-        git remote add origin https://github.com/theos/sdks.git
-        git config core.sparseCheckout true
-        printf '%s\n' \
-          "/$SDK/usr/include/" \
-          "/$SDK/System/Library/Frameworks/*/Headers/" \
-          "/$SDK/System/Library/Frameworks/*/Frameworks/*.framework/Headers/" \
-          > .git/info/sparse-checkout
-        git fetch -q --depth 1 --filter=blob:none origin "$SDKS_COMMIT"
-        git checkout -q FETCH_HEAD
-        du -sh "$SDK"
+        # Sparse checkout fetches missing blobs too. Retry both operations
+        # in a fresh directory so interrupted Git locks cannot block retries.
+        for attempt in 1 2 3; do
+          checkout=$(mktemp -d "$RUNNER_TEMP/sdk.XXXXXX")
+          git init -q "$checkout"
+          cd "$checkout"
+          git remote add origin https://github.com/theos/sdks.git
+          git config core.sparseCheckout true
+          printf '%s\n' \
+            "/$SDK/usr/include/" \
+            "/$SDK/System/Library/Frameworks/*/Headers/" \
+            "/$SDK/System/Library/Frameworks/*/Frameworks/*.framework/Headers/" \
+            > .git/info/sparse-checkout
+          if timeout 120 git fetch -q --depth 1 --filter=blob:none origin "$SDKS_COMMIT" &&
+             timeout 120 git checkout -q "$SDKS_COMMIT"; then
+            mv "$checkout" "$RUNNER_TEMP/sdks"
+            break
+          fi
+          if [ "$attempt" -eq 3 ]; then exit 1; fi
+          echo "SDK download failed on attempt $attempt, retrying" >&2
+          sleep "$((attempt * 5))"
+        done
+        du -sh "$RUNNER_TEMP/sdks/$SDK"
 
     - name: iOS 6.0
       run: CC=clang-18 .github/workflows/scripts/ios-legacy-check.sh "$RUNNER_TEMP/sdks/$SDK" 6.0
