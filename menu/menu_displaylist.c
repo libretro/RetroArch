@@ -3405,10 +3405,8 @@ static VIDEO_NOINLINE char *menu_displaylist_lend_float(char fallback[16],
    return row;
 }
 
-/* Write digits backwards in the fallback buffer, then lend the exact
- * string size when the setting row region has room. */
-static VIDEO_NOINLINE const char *menu_displaylist_lend_int(
-      char *end, int32_t value)
+/* Return the first digit or sign, with the terminator at end[-1]. */
+static char *menu_displaylist_format_int(char *end, int32_t value)
 {
    uint32_t magnitude = value < 0 ? 0u - (uint32_t)value : (uint32_t)value;
    char *p            = end;
@@ -3422,6 +3420,13 @@ static VIDEO_NOINLINE const char *menu_displaylist_lend_int(
    if (value < 0)
       *--p = '-';
 
+   return p;
+}
+
+static VIDEO_NOINLINE const char *menu_displaylist_lend_int(
+      char *end, int32_t value)
+{
+   const char *p = menu_displaylist_format_int(end, value);
    return menu_displaylist_lend_copy_len(&menu_displaylist_setting_lend,
          p, (size_t)(end - p) - 1);
 }
@@ -6087,7 +6092,35 @@ static void rdb_entry_append_n(char *s, size_t len, size_t *pos,
    s[*pos] = '\0';
 }
 
-static int create_string_list_rdb_entry_string_n(
+static VIDEO_NOINLINE int rdb_entry_append_value(
+      enum msg_hash_enums enum_idx,
+      const char *desc,
+      const char *label,
+      const char *actual_string,
+      size_t actual_len,
+      const char *path,
+      file_list_t *list,
+      char *out_lbl, size_t capacity)
+{
+   char tmp[128];
+   size_t _len = 0;
+   strlcpy_append(out_lbl, capacity, &_len, label);
+   rdb_entry_append_n(out_lbl, capacity, &_len, "|", 1);
+   rdb_entry_append_n(out_lbl, capacity, &_len,
+         actual_string, actual_len);
+   rdb_entry_append_n(out_lbl, capacity, &_len, "|", 1);
+   strlcpy_append(out_lbl, capacity, &_len, path);
+   _len = 0;
+   strlcpy_append(tmp, sizeof(tmp), &_len, desc);
+   rdb_entry_append_n(tmp, sizeof(tmp), &_len, ": ", 2);
+   rdb_entry_append_n(tmp, sizeof(tmp), &_len, actual_string, actual_len);
+   menu_entries_append(list, tmp, out_lbl,
+         enum_idx,
+         0, 0, 0, NULL);
+   return 0;
+}
+
+static VIDEO_NOINLINE int create_string_list_rdb_entry_string_n(
       enum msg_hash_enums enum_idx,
       const char *desc,
       const char *label,
@@ -6096,23 +6129,9 @@ static int create_string_list_rdb_entry_string_n(
       const char *path,
       file_list_t *list)
 {
-   char tmp[128];
    char out_lbl[NAME_MAX_LENGTH];
-   size_t _len = 0;
-   strlcpy_append(out_lbl, sizeof(out_lbl), &_len, label);
-   strlcpy_append(out_lbl, sizeof(out_lbl), &_len, "|");
-   rdb_entry_append_n(out_lbl, sizeof(out_lbl), &_len,
-         actual_string, actual_len);
-   strlcpy_append(out_lbl, sizeof(out_lbl), &_len, "|");
-   strlcpy_append(out_lbl, sizeof(out_lbl), &_len, path);
-   _len = 0;
-   strlcpy_append(tmp, sizeof(tmp), &_len, desc);
-   strlcpy_append(tmp, sizeof(tmp), &_len, ": ");
-   rdb_entry_append_n(tmp, sizeof(tmp), &_len, actual_string, actual_len);
-   menu_entries_append(list, tmp, out_lbl,
-         enum_idx,
-         0, 0, 0, NULL);
-   return 0;
+   return rdb_entry_append_value(enum_idx, desc, label, actual_string,
+         actual_len, path, list, out_lbl, sizeof(out_lbl));
 }
 
 static int create_string_list_rdb_entry_string(
@@ -6154,27 +6173,17 @@ static int create_string_list_rdb_entry_list(
    }
 }
 
-static int create_string_list_rdb_entry_int(
+static VIDEO_NOINLINE int create_string_list_rdb_entry_int(
       enum msg_hash_enums enum_idx,
       const char *desc, const char *label,
       int actual_int, const char *path, file_list_t *list)
 {
-   size_t _len;
-   char tmp[128];
-   char out_lbl[NAME_MAX_LENGTH*2];
-   _len            = strlcpy(out_lbl, label, sizeof(out_lbl));
-   out_lbl[_len++] = '|';
-   _len           += snprintf(out_lbl + _len, sizeof(out_lbl) - _len, "%d", actual_int);
-   out_lbl[_len++] = '|';
-   strlcpy(out_lbl + _len, path, sizeof(out_lbl) - _len);
-   _len        = strlcpy(tmp, desc, sizeof(tmp));
-   tmp[_len++] = ':';
-   tmp[_len++] = ' ';
-   _len       += snprintf(tmp + _len, sizeof(tmp) - _len, "%d", actual_int);
-   menu_entries_append(list, tmp, out_lbl,
-         enum_idx,
-         0, 0, 0, NULL);
-   return 0;
+   char out_lbl[NAME_MAX_LENGTH * 2];
+   char number[16];
+   char *end         = number + sizeof(number);
+   const char *value = menu_displaylist_format_int(end, actual_int);
+   return rdb_entry_append_value(enum_idx, desc, label, value,
+         (size_t)(end - value) - 1, path, list, out_lbl, sizeof(out_lbl));
 }
 
 /* Translatable name for a 1-based release month, or MSG_UNKNOWN when
