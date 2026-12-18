@@ -414,7 +414,7 @@ size_t retro_spsc_read_avail(const retro_spsc_t *q)
    return head - tail;
 }
 
-/* A wrap can leave only a few bytes before the physical end. Keep
+/* A wrap can leave only a few bytes on either side of the split. Keep
  * both loads inside that fragment even if the stores overlap. */
 #if defined(__GNUC__)
 __attribute__((always_inline))
@@ -582,7 +582,7 @@ static INLINE size_t spsc_copy_out(retro_spsc_t *q, void *data,
    else
    {
       spsc_copy_fragment(dst, q->buffer + tail_idx, first);
-      memcpy(dst + first, q->buffer, bytes - first);
+      spsc_copy_fragment(dst + first, q->buffer, bytes - first);
    }
 
    /* A peek refreshes the cached head but keeps the bytes reserved. */
