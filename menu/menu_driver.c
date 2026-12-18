@@ -2805,10 +2805,9 @@ static void menu_cbs_init(
       menu_file_list_cbs_t *cbs,
       const char *path,
       const char *label,
-      size_t lbl_len,
       unsigned type, size_t idx)
 {
-   size_t menu_lbl_len;
+   size_t lbl_len, menu_lbl_len;
    const char *menu_lbl           = NULL;
    file_list_t *menu_list         = MENU_LIST_GET(menu_st->entries.list, 0);
 #ifdef DEBUG_LOG
@@ -2829,15 +2828,15 @@ static void menu_cbs_init(
     * menu label ("history", say) binds no handler of that label, and
     * every row of a playlist binds alike. */
    if (cbs->enum_idx == MENU_ENUM_LABEL_PLAYLIST_ENTRY)
-   {
-      label   = "";
-      lbl_len = 0;
-   }
+      label = "";
 
    if (menu_cbs_reuse(menu_driver_ctx, list, cbs, label, type, idx,
             menu_lbl))
       return;
 
+   /* Only a fresh binding needs lengths. Playlist paths and empty
+    * labels never need a scan. */
+   lbl_len      = *label ? strlen(label) : 0;
    menu_lbl_len = strlen(menu_lbl);
 
 #ifdef DEBUG_LOG
@@ -5177,7 +5176,7 @@ static bool menu_entries_append_internal(
       rarch_setting_t *setting)
 {
    menu_ctx_list_t list_info;
-   size_t idx, lbl_len;
+   size_t idx;
    const char *menu_path       = NULL;
    menu_file_list_cbs_t *cbs   = NULL;
    struct menu_state  *menu_st = &menu_driver_state;
@@ -5281,11 +5280,9 @@ static bool menu_entries_append_internal(
          cbs->setting                 = menu_setting_find_enum(enum_idx);
    }
 
-   lbl_len  = strlen(label);
-
    menu_cbs_init(menu_st,
          menu_st->driver_ctx,
-         list, cbs, path, label, lbl_len, type, idx);
+         list, cbs, path, label, type, idx);
 
    return true;
 }
@@ -5295,7 +5292,6 @@ void menu_entries_prepend(file_list_t *list,
       enum msg_hash_enums enum_idx,
       unsigned type, size_t directory_ptr, size_t entry_idx)
 {
-   size_t lbl_len;
    menu_ctx_list_t list_info;
    size_t idx                  = 0;
    const char *menu_path       = NULL;
@@ -5362,11 +5358,9 @@ void menu_entries_prepend(file_list_t *list,
 
    list->list[idx].actiondata      = cbs;
 
-   lbl_len  = strlen(label);
-
    menu_cbs_init(menu_st,
          menu_st->driver_ctx,
-         list, cbs, path, label, lbl_len, type, idx);
+         list, cbs, path, label, type, idx);
 }
 
 void menu_entries_flush_stack(const char *needle, unsigned final_type)
