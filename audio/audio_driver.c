@@ -4128,6 +4128,14 @@ static INLINE bool audio_driver_copy_matching_extra(void *dev, const void *input
    return true;
 }
 
+static INLINE bool audio_driver_is_51_to_quad(unsigned ch, unsigned och,
+      uint32_t pos, uint32_t layout)
+{
+   return layout == AUDIO_LAYOUT_QUAD && och == 4 && ch == 4 &&
+         (pos == (AUDIO_LAYOUT_5POINT1 & ~AUDIO_LAYOUT_STEREO) ||
+          pos == (AUDIO_LAYOUT_5POINT1_SURROUND & ~AUDIO_LAYOUT_STEREO));
+}
+
 /* In a 7.1 extras frame, FC/LFE precede the back and side pairs. */
 static INLINE bool audio_driver_is_71_to_51(unsigned ch, unsigned och,
       uint32_t pos, uint32_t layout)
@@ -4183,6 +4191,32 @@ static void audio_driver_extra_merge_layout_f32(audio_driver_state_t *audio_st,
          || audio_driver_copy_51_to_71(dev, audio_st->extra.read_f,
             first, frames, sizeof(float), ch, och, pos, dev_layout)))
       return;
+   if (audio_driver_is_51_to_quad(ch, och, pos, dev_layout))
+   {
+      for (f = 0; f < frames; f++, dev += 4)
+      {
+         size_t base = (first + f) * 4;
+         float center;
+         if (audio_st->extra.res_int16)
+         {
+            const int16_t *src = audio_st->extra.read_i + base;
+            const float scale = 1.0f / 32768.0f;
+            center = src[0] * scale;
+            dev[2] = src[2] * scale;
+            dev[3] = src[3] * scale;
+         }
+         else
+         {
+            const float *src = audio_st->extra.read_f + base;
+            center = src[0];
+            memcpy(dev + 2, src + 2, 2 * sizeof(*dev));
+         }
+         center *= 0.70710678f;
+         dev[0] += center;
+         dev[1] += center;
+      }
+      return;
+   }
    if (audio_driver_is_71_to_51(ch, och, pos, dev_layout))
    {
       unsigned keep = dev_layout == AUDIO_LAYOUT_5POINT1 ? 2 : 4;
@@ -4282,9 +4316,7 @@ static void audio_driver_extra_merge_s16(audio_driver_state_t *audio_st,
          || audio_driver_copy_51_to_71(dev, audio_st->extra.read_i,
             first, frames, sizeof(int16_t), ch, och, pos, dev_layout))
       return;
-   if (dev_layout == AUDIO_LAYOUT_QUAD && och == 4 && ch == 4 &&
-         (pos == (AUDIO_LAYOUT_5POINT1 & ~AUDIO_LAYOUT_STEREO) ||
-          pos == (AUDIO_LAYOUT_5POINT1_SURROUND & ~AUDIO_LAYOUT_STEREO)))
+   if (audio_driver_is_51_to_quad(ch, och, pos, dev_layout))
    {
       for (f = 0; f < frames; f++, dev += 4)
       {
