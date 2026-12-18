@@ -1838,6 +1838,7 @@ typedef struct
    /* What is left of a burst the pin took only part of.  A burst is
     * one frame to the receiver and has to go out whole. */
    size_t          ac3_burst_len;
+   size_t          ac3_packed_bytes; /* preamble and payload before zero padding */
    size_t          ac3_pending_frame_bytes;
    size_t          ac3_burst_at;
    bool            convert_to_s32; /* float input for a wide integer PCM pin */
@@ -3030,7 +3031,7 @@ static bool wdmks_packet_writable(wdmks_t *w, wdmks_packet_t *p)
 }
 
 static ssize_t wdmks_write_packets(wdmks_t *w, const unsigned char *src,
-      size_t size);
+      size_t size, size_t data_bytes);
 
 /* Encoding advances the frame history. Once its burst is lost, the
  * caller cannot retry that PCM on this encoder. */
@@ -3094,7 +3095,9 @@ static ssize_t wdmks_write(void *data, const void *buf, size_t size)
       {
          ssize_t sent = wdmks_write_packets(w,
                burst + w->ac3_burst_at,
-               w->ac3_burst_len - w->ac3_burst_at);
+               w->ac3_burst_len - w->ac3_burst_at,
+               w->ac3_packed_bytes > w->ac3_burst_at
+                  ? w->ac3_packed_bytes - w->ac3_burst_at : 0);
          if (sent < 0)
             return -1;
          w->ac3_burst_at += (size_t)sent;
@@ -3143,20 +3146,23 @@ static ssize_t wdmks_write(void *data, const void *buf, size_t size)
                w->ac3_pending_frame_bytes = n;
                return (ssize_t)(at * w->ac3_frame_size);
             }
-            b = iec61937_wrap_ac3(frame, n, 0, direct ? p->data : burst,
-                  IEC61937_AC3_BURST_BYTES);
-            if (!b)
-               return wdmks_ac3_write_error(w, at - take);
             if (direct)
             {
-               if (!wdmks_packet_submit(w, p, b))
+               b = iec61937_wrap_ac3(frame, n, 0, p->data, IEC61937_AC3_BURST_BYTES);
+               if (!b || !wdmks_packet_submit(w, p, b))
                   return wdmks_ac3_write_error(w, at - take);
                w->next = (w->next + 1) % WDMKS_PACKETS;
                continue;
             }
-            /* The burst goes out as the carrier's own samples, which
-             * is what the packet path below already does. */
-            written = wdmks_write_packets(w, burst, b);
+
+            /* Stage four preamble words and the word-aligned AC-3 frame.
+             * Pad each packet in place, including after a short write. */
+            b = IEC61937_AC3_BURST_BYTES;
+            w->ac3_packed_bytes = iec61937_burst(IEC61937_AC3, frame, n, true,
+                  8 + n + (n & 1), burst, b);
+            if (!w->ac3_packed_bytes)
+               return wdmks_ac3_write_error(w, at - take);
+            written = wdmks_write_packets(w, burst, b, w->ac3_packed_bytes);
             if (written < 0)
                return wdmks_ac3_write_error(w, at - take);
             if ((size_t)written < b)
@@ -3175,14 +3181,15 @@ static ssize_t wdmks_write(void *data, const void *buf, size_t size)
 
    /* Drop any incomplete PCM frame. IEC 61937 bursts and their packet
     * offsets are already aligned to the carrier frame size. */
-   return wdmks_write_packets(w, src, size - size % w->frame_bytes);
+   size -= size % w->frame_bytes;
+   return wdmks_write_packets(w, src, size, size);
 }
 
 /* The packet path proper, split out so the bit-stream path above can
  * hand it a burst: what goes to the device is the carrier's samples
  * either way. */
 static ssize_t wdmks_write_packets(wdmks_t *w, const unsigned char *src,
-      size_t size)
+      size_t size, size_t data_bytes)
 {
    size_t done = 0;
 
@@ -3204,7 +3211,15 @@ static ssize_t wdmks_write_packets(wdmks_t *w, const unsigned char *src,
          break;
       }
 
-      wdmks_store_pcm(w, p->data, src + done, chunk);
+      if (done + chunk <= data_bytes)
+         wdmks_store_pcm(w, p->data, src + done, chunk);
+      else
+      {
+         size_t copy = data_bytes > done ? data_bytes - done : 0;
+         if (copy)
+            memcpy(p->data, src + done, copy);
+         memset(p->data + copy, 0, chunk - copy);
+      }
       if (!wdmks_packet_submit(w, p, chunk))
          return done ? (ssize_t)done : -1;
 

@@ -2247,6 +2247,10 @@ static void run_ac3_packets(void)
          && w.ac3_burst_at == packet_bytes && w.ac3_burst_len == sizeof(expected)
          && !memcmp(packets[0], expected, packet_bytes),
          "short packet write retains the remaining burst tail");
+   check(w.ac3_packed_bytes == 8 + 1792
+         && !memcmp((uint8_t*)gather + w.ac3_packed_bytes,
+               (uint8_t*)pcm + w.ac3_packed_bytes, sizeof(expected) - w.ac3_packed_bytes),
+         "448 kbps at 48 kHz packs the frame without staging padding");
    check(wdmks_write_avail(&w) == 0,
          "free packets behind the held packet offer no write room");
    check(wdmks_write(&w, pcm, sizeof(pcm)) == 0 && w.next == 1
