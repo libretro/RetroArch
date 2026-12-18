@@ -32,6 +32,7 @@ extern void fail_nth_submit(unsigned n);
 extern void set_manual_completion(int enabled);
 extern void complete_slot(void *stream);
 extern size_t wait_across_completions(void *stream, size_t bytes);
+extern bool notifications_time_out(void *stream, size_t bytes);
 extern void expect_submitted_audio(const unsigned char *bytes, size_t size, size_t slot_size);
 extern int submitted_audio_matches(void);
 #if _WIN32_WINNT >= 0x0602
@@ -115,6 +116,8 @@ static bool completion_releases_one_slot(audio_driver_t *d, void *xa, size_t tot
                "the stalled writer waits for the 256 ms timeout");
          check(d->wait_writable(xa, slot) == slot,
                "the completed slot remains writable after timeout");
+         check(notifications_time_out(xa, 2 * slot),
+               "notifications without a completion preserve the original deadline");
       }
       if (d->write_avail(xa) != slot || d->write_begin(xa, total, &region) != slot
             || region != (uint8_t*)base + offset)

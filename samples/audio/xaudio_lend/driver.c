@@ -82,18 +82,24 @@ static HRESULT test_submit(IXAudio2SourceVoice *voice, const XAUDIO2_BUFFER *buf
 void complete_slot(void *stream);
 static void *progress_stream;
 static retro_time_t progress_time;
+static bool notify_only;
 
 static bool test_wait(retro_eventcount_t *ec, int key, int64_t timeout)
 {
    if (progress_stream)
    {
-      if (timeout < 160000 || progress_time >= 320000)
+      int64_t interval = notify_only ? 20000 : 160000;
+      if (timeout < interval || progress_time >= 320000)
       {
+         progress_time += timeout;
          retro_eventcount_cancel_wait(ec);
          return false;
       }
-      progress_time += 160000;
-      complete_slot(progress_stream);
+      progress_time += interval;
+      if (notify_only)
+         retro_eventcount_notify(ec);
+      else
+         complete_slot(progress_stream);
    }
    return retro_eventcount_commit_wait_timeout(ec, key, timeout);
 }
@@ -115,6 +121,15 @@ size_t wait_across_completions(void *stream, size_t bytes)
    avail = audio_xa.wait_writable(stream, bytes);
    progress_stream = NULL;
    return avail;
+}
+
+bool notifications_time_out(void *stream, size_t bytes)
+{
+   size_t avail;
+   notify_only = true;
+   avail = wait_across_completions(stream, bytes);
+   notify_only = false;
+   return !avail && progress_time == (int64_t)XAUDIO_TIMEOUT * 1000;
 }
 
 /* For this case only, accept submissions without queuing them on the
