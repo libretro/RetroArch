@@ -968,6 +968,16 @@ size_t menu_display_powerstate(gfx_display_ctx_powerstate_t *powerstate,
 }
 
 
+/* Keep the mutable filename buffer off the stack for named entries. */
+MENU_NOINLINE static size_t menu_title_from_path(char *s, size_t len,
+      const char *path)
+{
+   char filename[NAME_MAX_LENGTH];
+   strlcpy(filename, path, sizeof(filename));
+   path_remove_extension(filename);
+   return strlcpy(s, path_basename(filename), len);
+}
+
 /* Sets title to what the name of the current menu should be. */
 size_t menu_entries_get_title(char *s, size_t len)
 {
@@ -996,13 +1006,9 @@ size_t menu_entries_get_title(char *s, size_t len)
 
             if (entry)
             {
-               char entry_path[NAME_MAX_LENGTH];
-
-               strlcpy(entry_path, entry->path, sizeof(entry_path));
-               path_remove_extension(entry_path);
-               return strlcpy(s,
-                     (entry->label && *entry->label) ? entry->label : path_basename(entry_path),
-                     len);
+               if (entry->label && *entry->label)
+                  return strlcpy(s, entry->label, len);
+               return menu_title_from_path(s, len, entry->path);
             }
          }
       }
@@ -1013,13 +1019,7 @@ size_t menu_entries_get_title(char *s, size_t len)
 
          if (     string_is_equal(label, MENU_ENUM_LABEL_CONTENT_SETTINGS_STR)
                && !path_is_empty(RARCH_PATH_CONTENT))
-         {
-            char content_label[NAME_MAX_LENGTH];
-
-            strlcpy(content_label, path_get(RARCH_PATH_CONTENT), sizeof(content_label));
-            path_remove_extension(content_label);
-            return strlcpy(s, path_basename(content_label), len);
-         }
+            return menu_title_from_path(s, len, path_get(RARCH_PATH_CONTENT));
 
          if (list->size)
          {
