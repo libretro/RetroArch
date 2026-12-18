@@ -2259,7 +2259,38 @@ static void audio_driver_extra_resample(audio_driver_state_t *audio_st,
          size_t sample = source->floating ? sizeof(float) : sizeof(int16_t);
          uint8_t *dst = source->floating ? (uint8_t*)packed_f
                                         : (uint8_t*)packed_i;
-         if (slots)
+         /* For one or two speakers resolve the slot map once per block. */
+         if (ch <= 2)
+         {
+            unsigned left = slots ? slots[0] : first_extra;
+            unsigned right = slots && ch == 2 ? slots[1] - left : 1;
+            unsigned width = source->channels;
+            if (source->floating)
+            {
+               const float *src = (const float*)source->data + left;
+               if (ch == 1)
+                  for (f = 0; f < input_frames; f++)
+                     packed_f[f] = src[f * width];
+               else if (right == 1)
+                  audio_gather_pair_f32(packed_f, src, width, input_frames);
+               else
+                  audio_gather_sparse_f32(packed_f, src, width, right, input_frames);
+            }
+            else
+            {
+               const int16_t *src = (const int16_t*)source->data + left;
+               if (ch == 1)
+                  for (f = 0; f < input_frames; f++)
+                     packed_i[f] = src[f * width];
+               else if (right == 1)
+                  audio_copy_strided_pair(packed_i, 2 * sizeof(*src),
+                        src, width * sizeof(*src), 2 * sizeof(*src), input_frames);
+               else
+                  audio_gather_sparse_s16(packed_i, src, width, right, input_frames);
+            }
+            slots = NULL;
+         }
+         else if (slots)
          {
             unsigned c;
             for (f = 0; f < input_frames; f++)

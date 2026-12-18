@@ -474,6 +474,46 @@ static void check_sparse_bypass(void)
    audio_driver_extra_free(&st);
 }
 
+static void check_small_bypass(void)
+{
+   static audio_driver_state_t st;
+   static const unsigned slots[][2] = {{10, 0}, {9, 10}, {2, 10}, {4, 5}};
+   int16_t pcm[259 * AUDIO_PIPE_CANON_CHANNELS];
+   float samples[259 * AUDIO_PIPE_CANON_CHANNELS];
+   unsigned i, layout, floating;
+   for (i = 0; i < ARRAY_SIZE(pcm); i++)
+   {
+      pcm[i] = (int16_t)(i * 997);
+      samples[i] = pcm[i] / 32768.0f;
+   }
+   for (layout = 0; layout < ARRAY_SIZE(slots); layout++)
+      for (floating = 0; floating < 2; floating++)
+      {
+         struct audio_record_source span;
+         unsigned ch = slots[layout][1] ? 2 : 1;
+         unsigned mask = AUDIO_LAYOUT_STEREO | (1u << slots[layout][0])
+               | (1u << slots[layout][1]);
+         const void *input = floating ? (const void*)samples : (const void*)pcm;
+         memset(&st, 0, sizeof(st));
+         st.resampler = &sinc_resampler;
+         st.resampler_quality = RESAMPLER_QUALITY_NORMAL;
+         st.src_ratio_orig = 2;
+         CHECK(audio_driver_render_extras(&st, &span, input, 259, 259,
+               AUDIO_PIPE_CANON_CHANNELS, mask, floating, false));
+         audio_driver_extra_resample(&st, 1, 259, true);
+         CHECK(!span.borrow_extras && st.extra.out_frames == 259);
+         CHECK(st.extra.read_int16 == !floating);
+         for (i = 0; i < 259 * ch; i++)
+         {
+            unsigned pos = i / ch * AUDIO_PIPE_CANON_CHANNELS + slots[layout][i % ch];
+            if (floating) CHECK(st.extra.read_f[i] == samples[pos]);
+            else CHECK(st.extra.read_i[i] == pcm[pos]);
+         }
+         audio_driver_render_extras_done(&st);
+         audio_driver_extra_free(&st);
+      }
+}
+
 static void check_sparse_pcm_storage(void)
 {
    static audio_driver_state_t st;
@@ -2290,6 +2330,7 @@ int main(void)
    check_sparse_bypass();
    check_pcm_bypass_storage();
    check_sparse_pcm_storage();
+   check_small_bypass();
    check_multichannel_alignment(false);
    check_multichannel_alignment(true);
    check_scratch_lifecycle();
