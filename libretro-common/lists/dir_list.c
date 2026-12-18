@@ -481,6 +481,36 @@ static bool dir_list_filter_matches(const char *ext,
    return false;
 }
 
+/* Flat sinks pass the name itself. A joined path may be truncated
+ * or contain an archive delimiter, so classify it separately. */
+static bool dir_list_classify_file(const char *name, const char *path,
+      const char *filter, const unsigned char *lengths,
+      bool include_compressed, int *type)
+{
+   const char *ext = NULL;
+   if (filter)
+   {
+      ext = path_get_extension(name);
+      if (dir_list_filter_matches(filter, lengths, ext))
+      {
+         *type = RARCH_PLAIN_FILE;
+         return true;
+      }
+      if (!include_compressed)
+         return false;
+   }
+
+   if (!ext || path != name)
+      ext = path_get_extension(path);
+   if (path_extension_is_compressed(ext))
+      *type = RARCH_COMPRESSED_ARCHIVE;
+   else if (filter)
+      return false;
+   else
+      *type = RARCH_FILETYPE_UNSET;
+   return true;
+}
+
 /**
  * dir_list_read:
  * @dir                : directory path.
@@ -584,24 +614,9 @@ static int dir_list_read_ctx(size_t dir_len, struct dir_list_ctx *ctx)
             continue;
          attr.i = RARCH_DIRECTORY;
       }
-      else
-      {
-         attr.i                  = RARCH_FILETYPE_UNSET;
-
-         if (ctx->ext && dir_list_filter_matches(ctx->ext,
-                  ctx->lengths, path_get_extension(name)))
-            attr.i            = RARCH_PLAIN_FILE;
-         else
-         {
-            bool is_compressed_file;
-            if ((is_compressed_file = path_is_compressed_file(path)))
-               attr.i               = RARCH_COMPRESSED_ARCHIVE;
-
-            if (ctx->ext &&
-                  (!is_compressed_file || !ctx->include_compressed))
-               continue;
-         }
-      }
+      else if (!dir_list_classify_file(name, path, ctx->ext,
+               ctx->lengths, ctx->include_compressed, &attr.i))
+         continue;
 
       if (!string_list_append(ctx->list, path, attr))
       {
@@ -928,25 +943,9 @@ int dir_list_iter_step(dir_list_iter_t *iter,
             continue;
          attr.i = RARCH_DIRECTORY;
       }
-      else
-      {
-         attr.i                  = RARCH_FILETYPE_UNSET;
-
-         /* No list, no match: the extension is not needed */
-         if (iter->ext && dir_list_filter_matches(iter->ext,
-                  iter->lengths, path_get_extension(name)))
-            attr.i            = RARCH_PLAIN_FILE;
-         else
-         {
-            bool is_compressed_file;
-            if ((is_compressed_file = path_is_compressed_file(candidate)))
-               attr.i               = RARCH_COMPRESSED_ARCHIVE;
-
-            if (iter->ext &&
-                  (!is_compressed_file || !iter->include_compressed))
-               continue;
-         }
-      }
+      else if (!dir_list_classify_file(name, candidate, iter->ext,
+               iter->lengths, iter->include_compressed, &attr.i))
+         continue;
 
       if (!dir_list_iter_emit(iter, candidate, attr))
          goto fail;
