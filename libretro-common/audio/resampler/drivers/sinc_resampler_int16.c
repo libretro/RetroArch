@@ -118,7 +118,7 @@
 #include <emmintrin.h>
 #endif
 
-#if defined(__ARM_NEON) || defined(__ARM_NEON__) || defined(HAVE_NEON)
+#if defined(AUDIO_HAVE_NEON) || defined(HAVE_NEON)
 #define SINC_I16_HAVE_NEON 1
 #include <arm_neon.h>
 #endif

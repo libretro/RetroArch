@@ -62,7 +62,7 @@ static AUDIO_SIMD_BASE void float_to_s16_scalar(int16_t *s, const float *in, siz
       s[i] = float_to_s16_sample(in[i]);
 }
 
-#if (defined(__ARM_NEON) || defined(__ARM_NEON__) || defined(HAVE_NEON))
+#if (defined(AUDIO_HAVE_NEON) || defined(HAVE_NEON))
 static bool float_to_s16_neon_enabled = false;
 #ifdef HAVE_ARM_NEON_ASM_OPTIMIZATIONS
 void convert_float_s16_asm(int16_t *s, const float *in, size_t len);

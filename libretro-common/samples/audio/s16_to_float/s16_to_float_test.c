@@ -17,7 +17,7 @@
 
 #include <audio/conversion/s16_to_float.h>
 
-#ifdef S16_TO_FLOAT_TEST_HOOKS
+#if defined(S16_TO_FLOAT_TEST_HOOKS) && defined(__SSE2__)
 extern int s16_to_float_tier_cap;
 #endif
 
@@ -67,7 +67,7 @@ int main(void)
 
    for (tier = 0; tier <= 3; tier++)
    {
-#ifdef S16_TO_FLOAT_TEST_HOOKS
+#if defined(S16_TO_FLOAT_TEST_HOOKS) && defined(__SSE2__)
       s16_to_float_tier_cap = tier;
 #else
       if (tier)

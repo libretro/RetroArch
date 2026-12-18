@@ -54,6 +54,18 @@ static void check_block(const float *in, size_t n, unsigned bits,
       printf("    wrote past the end\n");
       bad++;
    }
+   /* A lent device buffer can hold both the source and the result. */
+   memcpy(out, in, n * sizeof(*in));
+   convert_float_to_s32(out, (const float*)out, n, bits);
+   for (i = 0; i < n; i++)
+      if (out[i] != reference(in[i], bits))
+      {
+         printf("    in-place mismatch at sample %u\n", (unsigned)i);
+         bad++;
+         break;
+      }
+   if (out[n] != (int32_t)0x5A5A5A5A)
+      bad++;
    printf("  [%s] %s (%u samples, %u bits)\n", bad ? "FAIL" : "pass",
          what, (unsigned)n, bits);
    if (bad)

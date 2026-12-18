@@ -217,7 +217,7 @@ typedef void (*sinc_process_t)(void *re, struct resampler_data *data);
    } while (0)
 
 
-#if (defined(__ARM_NEON) || defined(__ARM_NEON__) || defined(HAVE_NEON))
+#if (defined(AUDIO_HAVE_NEON) || defined(HAVE_NEON))
 
 #ifdef HAVE_ARM_NEON_ASM_OPTIMIZATIONS
 void process_sinc_neon_asm(float *out, const float *left,
@@ -1736,7 +1736,7 @@ static sinc_process_t sinc_select_process(int kaiser,
 #endif
    (void)enable_avx;
    (void)taps;
-#if (defined(__ARM_NEON) || defined(__ARM_NEON__) || defined(HAVE_NEON))
+#if (defined(AUDIO_HAVE_NEON) || defined(HAVE_NEON))
    if (mask & RESAMPLER_SIMD_NEON)
       process = kaiser
          ? resampler_sinc_process_neon_kaiser : resampler_sinc_process_neon;

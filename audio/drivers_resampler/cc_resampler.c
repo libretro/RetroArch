@@ -17,14 +17,14 @@
 
 #include <stdint.h>
 #include <stdlib.h>
+#include <audio/conversion/simd.h>
 
 #ifdef __SSE__
 #include <xmmintrin.h>
 #endif
 
-#if (defined(__ARM_NEON) || defined(__ARM_NEON__) || defined(HAVE_NEON))
+#if (defined(AUDIO_HAVE_NEON) || defined(HAVE_NEON))
 #define CC_HAVE_NEON 1
-#include <audio/conversion/simd.h>
 #include <arm_neon.h>
 #else
 #define CC_HAVE_NEON 0

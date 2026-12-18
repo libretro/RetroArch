@@ -37,6 +37,7 @@
 #include <boolean.h>
 #include <features/features_cpu.h>
 #include <audio/conversion/float_to_s32.h>
+#include <audio/conversion/simd.h>
 
 /* The scale is 2^31, and a float has 24 bits of mantissa, so a sample
  * inside [-1, 1) scales to a whole number: truncation is exact and no
@@ -52,7 +53,7 @@ static int32_t float_to_s32_mask(unsigned valid_bits)
    return (valid_bits >= 32) ? (int32_t)~0 : (int32_t)~((1 << (32 - valid_bits)) - 1);
 }
 
-static void convert_float_to_s32_c(int32_t *s, const float *in,
+static AUDIO_SIMD_BASE void convert_float_to_s32_c(int32_t *s, const float *in,
       size_t len, int32_t mask)
 {
    size_t i;
@@ -72,38 +73,46 @@ static void convert_float_to_s32_c(int32_t *s, const float *in,
    }
 }
 
-#if (defined(__ARM_NEON) || defined(__ARM_NEON__) || defined(HAVE_NEON))
+#if (defined(AUDIO_HAVE_NEON) || defined(HAVE_NEON))
 #include <arm_neon.h>
 static bool float_to_s32_neon_enabled = false;
 
-void convert_float_to_s32(int32_t *s, const float *in, size_t len,
+static AUDIO_NEON_TARGET void float_to_s32_neon(int32_t *s, const float *in,
+      size_t len, int32_t mask)
+{
+   /* vcvtq_s32_f32 saturates and gives NaN -> 0 by itself. */
+   float32x4_t vscale = vdupq_n_f32(FLOAT_TO_S32_SCALE);
+   int32x4_t   vmask  = vdupq_n_s32(mask);
+   while (len >= 8)
+   {
+      float32x4_t a = vmulq_f32(vld1q_f32(in),     vscale);
+      float32x4_t b = vmulq_f32(vld1q_f32(in + 4), vscale);
+      vst1q_s32(s,     vandq_s32(vcvtq_s32_f32(a), vmask));
+      vst1q_s32(s + 4, vandq_s32(vcvtq_s32_f32(b), vmask));
+      in  += 8;
+      s   += 8;
+      len -= 8;
+   }
+}
+
+AUDIO_SIMD_BASE void convert_float_to_s32(int32_t *s, const float *in, size_t len,
       unsigned valid_bits)
 {
    int32_t mask = float_to_s32_mask(valid_bits);
-
-   if (float_to_s32_neon_enabled)
+   if (float_to_s32_neon_enabled && len >= 8)
    {
-      /* vcvtq_s32_f32 saturates and gives NaN -> 0 by itself. */
-      float32x4_t vscale = vdupq_n_f32(FLOAT_TO_S32_SCALE);
-      int32x4_t   vmask  = vdupq_n_s32(mask);
-      while (len >= 8)
-      {
-         float32x4_t a = vmulq_f32(vld1q_f32(in),     vscale);
-         float32x4_t b = vmulq_f32(vld1q_f32(in + 4), vscale);
-         vst1q_s32(s,     vandq_s32(vcvtq_s32_f32(a), vmask));
-         vst1q_s32(s + 4, vandq_s32(vcvtq_s32_f32(b), vmask));
-         in  += 8;
-         s   += 8;
-         len -= 8;
-      }
+      size_t count = len & ~(size_t)7;
+      float_to_s32_neon(s, in, count, mask);
+      s += count;
+      in += count;
+      len -= count;
    }
    convert_float_to_s32_c(s, in, len, mask);
 }
 
 void convert_float_to_s32_init_simd(void)
 {
-   if (cpu_features_get() & RETRO_SIMD_NEON)
-      float_to_s32_neon_enabled = true;
+   float_to_s32_neon_enabled = (cpu_features_get() & RETRO_SIMD_NEON) != 0;
 }
 #else
 #if defined(__SSE2__) && (defined(__x86_64__) || defined(__i386__) \
@@ -139,9 +148,6 @@ void convert_float_to_s32_init_simd(void)
 
 #ifdef FLOAT_TO_S32_HAVE_WIDE
 #include <immintrin.h>
-
-/* 0 = SSE2, 1 = AVX2, 2 = AVX-512F; set once by init, before audio runs. */
-static int float_to_s32_tier = 0;
 
 #if defined(_MSC_VER) && !defined(__clang__)
 #define FLOAT_TO_S32_ZEROUPPER() _mm256_zeroupper()
@@ -215,6 +221,9 @@ static void float_to_s32_avx512(int32_t *out, const float *in, size_t len,
 #endif
 
 #if defined(__SSE2__)
+/* -1 = scalar, 0 = SSE2, 1 = AVX2, 2 = AVX-512F. */
+static int float_to_s32_tier = -1;
+
 static __m128 float_to_s32_load_sse2(const float *in)
 {
    /* A floating-point ordered comparison may disappear under fast-math. */
@@ -230,12 +239,6 @@ void convert_float_to_s32(int32_t *s, const float *in, size_t len,
 {
    int32_t mask = float_to_s32_mask(valid_bits);
 #if defined(__SSE2__)
-   __m128  factor = _mm_set1_ps(FLOAT_TO_S32_SCALE);
-   __m128  vmax   = _mm_set1_ps(FLOAT_TO_S32_MAX);
-   __m128  vmin   = _mm_set1_ps(-FLOAT_TO_S32_SCALE);
-   __m128i vmask  = _mm_set1_epi32(mask);
-   __m128i vtop   = _mm_set1_epi32(0x7FFFFFFF);
-
 #ifdef FLOAT_TO_S32_HAVE_WIDE
 #ifdef FLOAT_TO_S32_HAVE_AVX512
    if (float_to_s32_tier == 2)
@@ -252,26 +255,35 @@ void convert_float_to_s32(int32_t *s, const float *in, size_t len,
    }
 #endif
 
-   /* _mm_cvttps_epi32 returns INT32_MIN for NaN and for anything
-    * outside int32; the load helper zeroes NaN and the clamp
-    * keeps the rest inside, so neither reaches it. A sample at or past
-    * full scale is then set to INT32_MAX by hand, since the clamp can
-    * only reach the largest float below it. */
-   for (; len >= 8; len -= 8, in += 8, s += 8)
+   if (float_to_s32_tier == 0)
    {
-      __m128  a  = _mm_mul_ps(float_to_s32_load_sse2(in), factor);
-      __m128  b  = _mm_mul_ps(float_to_s32_load_sse2(in + 4), factor);
-      __m128i ta, tb, ra, rb;
-      ta         = _mm_castps_si128(_mm_cmpge_ps(a, factor));
-      tb         = _mm_castps_si128(_mm_cmpge_ps(b, factor));
-      a          = _mm_max_ps(_mm_min_ps(a, vmax), vmin);
-      b          = _mm_max_ps(_mm_min_ps(b, vmax), vmin);
-      ra         = _mm_or_si128(_mm_andnot_si128(ta, _mm_cvttps_epi32(a)),
-                                _mm_and_si128(ta, vtop));
-      rb         = _mm_or_si128(_mm_andnot_si128(tb, _mm_cvttps_epi32(b)),
-                                _mm_and_si128(tb, vtop));
-      _mm_storeu_si128((__m128i*)s,       _mm_and_si128(ra, vmask));
-      _mm_storeu_si128((__m128i*)(s + 4), _mm_and_si128(rb, vmask));
+      __m128  factor = _mm_set1_ps(FLOAT_TO_S32_SCALE);
+      __m128  vmax   = _mm_set1_ps(FLOAT_TO_S32_MAX);
+      __m128  vmin   = _mm_set1_ps(-FLOAT_TO_S32_SCALE);
+      __m128i vmask  = _mm_set1_epi32(mask);
+      __m128i vtop   = _mm_set1_epi32(0x7FFFFFFF);
+
+      /* _mm_cvttps_epi32 returns INT32_MIN for NaN and for anything
+       * outside int32; the load helper zeroes NaN and the clamp
+       * keeps the rest inside, so neither reaches it. A sample at or past
+       * full scale is then set to INT32_MAX by hand, since the clamp can
+       * only reach the largest float below it. */
+      for (; len >= 8; len -= 8, in += 8, s += 8)
+      {
+         __m128  a  = _mm_mul_ps(float_to_s32_load_sse2(in), factor);
+         __m128  b  = _mm_mul_ps(float_to_s32_load_sse2(in + 4), factor);
+         __m128i ta, tb, ra, rb;
+         ta         = _mm_castps_si128(_mm_cmpge_ps(a, factor));
+         tb         = _mm_castps_si128(_mm_cmpge_ps(b, factor));
+         a          = _mm_max_ps(_mm_min_ps(a, vmax), vmin);
+         b          = _mm_max_ps(_mm_min_ps(b, vmax), vmin);
+         ra         = _mm_or_si128(_mm_andnot_si128(ta, _mm_cvttps_epi32(a)),
+                                   _mm_and_si128(ta, vtop));
+         rb         = _mm_or_si128(_mm_andnot_si128(tb, _mm_cvttps_epi32(b)),
+                                   _mm_and_si128(tb, vtop));
+         _mm_storeu_si128((__m128i*)s,       _mm_and_si128(ra, vmask));
+         _mm_storeu_si128((__m128i*)(s + 4), _mm_and_si128(rb, vmask));
+      }
    }
 #endif
    convert_float_to_s32_c(s, in, len, mask);
@@ -279,9 +291,11 @@ void convert_float_to_s32(int32_t *s, const float *in, size_t len,
 
 void convert_float_to_s32_init_simd(void)
 {
+#ifdef __SSE2__
+   uint64_t cpu = cpu_features_get();
+   float_to_s32_tier = (cpu & RETRO_SIMD_SSE2) ? 0 : -1;
+#endif
 #ifdef FLOAT_TO_S32_HAVE_WIDE
-   uint64_t cpu      = cpu_features_get();
-   float_to_s32_tier = 0;
    if (cpu & RETRO_SIMD_AVX2)
       float_to_s32_tier = 1;
 #ifdef FLOAT_TO_S32_HAVE_AVX512
