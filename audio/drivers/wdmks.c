@@ -2665,6 +2665,22 @@ static bool wdmks_rt_geometry(unsigned latency, unsigned rate,
 }
 
 #ifdef HAVE_THREADS
+/* Copy one contiguous queue span and return the next device offset. */
+static size_t wdmks_rt_copy_span(wdmks_t *w, size_t offset,
+      const unsigned char *src, size_t bytes)
+{
+   size_t tail = w->rt_size - offset;
+   if (bytes < tail)
+   {
+      memcpy(w->rt_buf + offset, src, bytes);
+      return offset + bytes;
+   }
+   memcpy(w->rt_buf + offset, src, tail);
+   if (bytes > tail)
+      memcpy(w->rt_buf, src + tail, bytes - tail);
+   return bytes - tail;
+}
+
 /* One pass of the refill thread: sample the position (the accounting
  * and the clock fit live here now, sampled every period, so the wrap
  * window is never outrun), move what the ring has into the loop, and
@@ -2672,7 +2688,8 @@ static bool wdmks_rt_geometry(unsigned latency, unsigned rate,
 static size_t wdmks_rt_pump_once(wdmks_t *w)
 {
    size_t room;
-   size_t have;
+   size_t have, first;
+   const void *src, *wrapped;
    bool sampled_loop = false;
 
    /* The absolute position where the miniport gives one - it cannot
@@ -2704,24 +2721,24 @@ static size_t wdmks_rt_pump_once(wdmks_t *w)
    room = sampled_loop ? wdmks_rt_room(w) : wdmks_rt_free(w);
    if (!room)
       return 0;
-   have = retro_spsc_read_avail(&w->rt_ring);
-   if (have >= room)
-      have = room;
-   else
+   have = retro_spsc_read_begin_pair(&w->rt_ring, &src, &first, &wrapped, room);
+   if (have < room)
       have -= have % w->frame_bytes;
 
-   if (have)
+   if (!have)
+   {
+      retro_spsc_read_end(&w->rt_ring, 0);
+      return 0;
+   }
    {
       size_t want;
-      size_t first = w->rt_size - w->rt_write;
-      if (first > have)
-         first = have;
-      retro_spsc_read(&w->rt_ring, w->rt_buf + w->rt_write, first);
+      size_t next = wdmks_rt_copy_span(w, w->rt_write, src, first < have ? first : have);
       if (have > first)
-         retro_spsc_read(&w->rt_ring, w->rt_buf, have - first);
+         wdmks_rt_copy_span(w, next, wrapped, have - first);
       if (w->rt_barrier)
          MemoryBarrier();
       wdmks_rt_commit_write(w, have);
+      retro_spsc_read_end(&w->rt_ring, have);
 
       /* Against a parked wait_writable(): its store of what it needs
        * and its look at the ring, here the ring moved and then the

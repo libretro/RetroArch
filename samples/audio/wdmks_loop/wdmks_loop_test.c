@@ -1185,12 +1185,16 @@ static void run_lend(void)
    wdmks_rt_prepare_start(&w);
    w.rt_barrier = true;
    fake_pos = (ULONG)(w.rt_size - w.rt_margin - FRAME);
+   /* Leave two frames before the queue wraps, one before the device wraps. */
+   got = retro_spsc_write_begin(&w.rt_ring, &region) - 2 * FRAME;
+   retro_spsc_write_end(&w.rt_ring, got);
+   retro_spsc_skip(&w.rt_ring, got);
    retro_spsc_write(&w.rt_ring, tone, 3 * FRAME);
    check(wdmks_rt_pump_once(&w) == 3 * FRAME && w.rt_write == 2 * FRAME
          && !memcmp(w.rt_buf + w.rt_size - FRAME, tone, FRAME)
          && !memcmp(w.rt_buf, tone + FRAME, 2 * FRAME)
          && !retro_spsc_read_avail(&w.rt_ring),
-         "one refill delivers the queued frames across mapped-loop wrap");
+         "one refill preserves frame order across different queue and device wraps");
 
    before = retro_spsc_read_avail(&w.rt_ring);
    got    = wdmks_write_begin(&w, 64, &region);
