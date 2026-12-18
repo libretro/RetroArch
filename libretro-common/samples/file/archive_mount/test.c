@@ -134,6 +134,26 @@ static void check_cache(void)
    file_archive_mount(0, NULL, NULL);
 }
 
+static void check_children(void)
+{
+   static const char *names[] = { ".hidden", "icons.png", "icons", "icons0", "only" };
+   unsigned start;
+   file_archive_mount(0, "assets", "tree.zip");
+   for (start = 0; start < 2; start++)
+   {
+      unsigned i;
+      struct string_list *list = file_archive_children("assets/menu", start == 0);
+      assert(list && list->size == 5 - start);
+      for (i = start; i < 5; i++)
+      {
+         assert(!strcmp(list->elems[i - start].data, names[i]));
+         assert(list->elems[i - start].attr.i == (i != 1));
+      }
+      string_list_free(list);
+   }
+   file_archive_mount(0, NULL, NULL);
+}
+
 int main(void)
 {
    const char *path = "assets/menu/profile";
@@ -187,6 +207,7 @@ int main(void)
    file_archive_mount(0, NULL, NULL);
    assert(!path_is_valid("assets/menu/icon"));
    assert(path_get_size(path) == 5);
+   check_children();
    check_cache();
    check_replace();
    return 0;

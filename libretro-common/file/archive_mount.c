@@ -294,15 +294,33 @@ struct string_list *file_archive_children(const char *path, bool hidden)
       for (i = lower_member(l, key); i < l->count; i++)
       {
          union string_list_elem_attr attr;
-         const char *s = l->members[i].entry->name;
+         const char *name = l->members[i].entry->name;
+         const char *s;
          size_t len;
-         if (strncmp(s, key, n))
+         if (strncmp(name, key, n))
             break;
-         s += n;
-         if (!hidden && *s == '.')
-            continue;
+         s = name + n;
          len = strcspn(s, "/");
          attr.i = s[len] == '/';
+         if (attr.i && i + 1 < l->count
+               && !strncmp(l->members[i + 1].entry->name, name, n + len + 1))
+         {
+            /* Descendants share the prefix through the slash and are
+             * contiguous in the sorted index. Skip to the last one. */
+            size_t prefix = n + len + 1;
+            unsigned hi = l->count;
+            i++;
+            while (hi - i > 1)
+            {
+               unsigned mid = i + (hi - i) / 2;
+               if (strncmp(l->members[mid].entry->name, name, prefix))
+                  hi = mid;
+               else
+                  i = mid;
+            }
+         }
+         if (!hidden && *s == '.')
+            continue;
          if (!list && !(list = string_list_new()))
             break;
          if (list->size && !strncmp(list->elems[list->size-1].data, s, len)

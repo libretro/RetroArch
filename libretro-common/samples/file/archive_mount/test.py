@@ -27,6 +27,13 @@ with tempfile.TemporaryDirectory() as work:
             archive.writestr("menu/profile", version, zipfile.ZIP_DEFLATED)
             archive.writestr("menu/" + version, version)
             archive.writestr(zipfile.ZipInfo("menu/font"), bytes(range(256)) * 300)
+    with zipfile.ZipFile("assets/tree.zip", "w") as archive:
+        for folder in ("icons0", "icons", ".hidden"):
+            for i in range(32):
+                archive.writestr(f"menu/{folder}/nested/{i}", "data")
+        archive.writestr("menu/icons.png", "data")
+        archive.writestr("menu/only/file", "data")
+        archive.writestr("next/file", "data")
     with zipfile.ZipFile("assets/replace.zip", "w") as archive:
         archive.writestr("pinned", b"before")
     for case, name in (("bad", "../outside"), ("absolute", "/file"),
