@@ -2254,6 +2254,12 @@ static void run_ac3_packets(void)
    check(wdmks_stop(&w) && wdmks_start(&w, false),
          "packet stream resumes with a partially submitted burst");
    w.packets[1].pending = false;
+   w.packets[2].pending = true;
+   check(wdmks_write(&w, pcm, sizeof(pcm)) == 0 && w.next == 2
+         && w.ac3_burst_at == 2 * packet_bytes && w.ac3_burst_len == sizeof(expected)
+         && !w.ac3_in_frames && packets[2][0] == 0x55,
+         "second short write advances the held burst without accepting new PCM");
+   w.packets[2].pending = false;
    check(wdmks_write(&w, pcm, 0) == 0 && !w.ac3_pending_frame_bytes && !w.ac3_burst_len
          && !w.next, "resumed burst completes across the packet ring");
    for (i = 1; i < WDMKS_PACKETS; i++)
