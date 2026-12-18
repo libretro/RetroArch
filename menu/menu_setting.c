@@ -15533,6 +15533,32 @@ static bool setting_append_list_input_player_options(
    return true;
 }
 
+/* All ports in a group use the same callbacks. */
+static VIDEO_NOINLINE void setting_port_actions(rarch_setting_t *setting,
+      bool remap, const setting_actions_t **cache)
+{
+   if (!*cache)
+   {
+      if (remap)
+         setting_input_actions(setting,
+               setting_action_left_input_remap_port,
+               setting_action_right_input_remap_port,
+               setting_action_start_input_remap_port,
+               setting_action_ok_uint,
+               setting_get_string_representation_uint_input_remap_port);
+      else
+         setting_input_actions(setting,
+               setting_action_left_libretro_device_type,
+               setting_action_right_libretro_device_type,
+               setting_action_start_libretro_device_type,
+               setting_action_ok_libretro_device_type,
+               setting_get_string_representation_uint_libretro_device);
+      *cache = setting->actions;
+   }
+   else
+      setting->actions = *cache;
+}
+
 static void setting_append_list_input_port_options(
       rarch_setting_t **list,
       rarch_setting_info_t *list_info,
@@ -15549,6 +15575,7 @@ static void setting_append_list_input_port_options(
          : MENU_ENUM_LABEL_VALUE_INPUT_DEVICE_TYPE);
    enum msg_hash_enums base = remap ? MENU_ENUM_LABEL_INPUT_REMAP_PORT
          : MENU_ENUM_LABEL_INPUT_LIBRETRO_DEVICE;
+   const setting_actions_t *actions = NULL;
    char truncated[64];
    unsigned user;
 
@@ -15581,24 +15608,10 @@ static void setting_append_list_input_port_options(
             parent_group, general_write_handler, general_read_handler, &player);
       setting = &(*list)[list_info->index - 1];
       setting->index_offset = user;
+      setting_port_actions(setting, remap, &actions);
       if (remap)
-      {
-         setting_input_actions(setting,
-               setting_action_left_input_remap_port,
-               setting_action_right_input_remap_port,
-               setting_action_start_input_remap_port,
-               setting_action_ok_uint,
-               setting_get_string_representation_uint_input_remap_port);
          menu_settings_list_current_add_range(list, list_info, 0, MAX_USERS,
                1.0, true, true);
-      }
-      else
-         setting_input_actions(setting,
-               setting_action_left_libretro_device_type,
-               setting_action_right_libretro_device_type,
-               setting_action_start_libretro_device_type,
-               setting_action_ok_libretro_device_type,
-               setting_get_string_representation_uint_libretro_device);
       MENU_SETTINGS_LIST_CURRENT_ADD_ENUM_IDX_PTR(list, list_info,
             (enum msg_hash_enums)(base + user));
    }
