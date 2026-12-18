@@ -3159,6 +3159,12 @@ static size_t wasapi_write_begin(void *wh, size_t len, void **region)
 static ssize_t wasapi_write_end(void *wh, size_t len)
 {
    wasapi_t *w = (wasapi_t*)wh;
+   if (!len)
+   {
+      if (!w->ac3)
+         retro_spsc_write_end(&w->ring, 0);
+      return 0;
+   }
    if (w->ac3)
    {
       const uint8_t *slot = (const uint8_t*)w->ac3_in + (size_t)w->ac3_in_frames * w->ac3_frame_size;
@@ -3176,11 +3182,10 @@ static ssize_t wasapi_write_end(void *wh, size_t len)
 #endif
    retro_spsc_write_end(&w->ring, len);
 #ifdef HAVE_THREADS
-   if (len)
-      retro_atomic_store_release_int(&w->fed, 1);
+   retro_atomic_store_release_int(&w->fed, 1);
 #else
    /* The ring owns the committed bytes even when submission needs a retry. */
-   if (len && !(w->flags & WASAPI_FLG_EXCLUSIVE) && (w->flags & WASAPI_FLG_NONBLOCK))
+   if (!(w->flags & WASAPI_FLG_EXCLUSIVE) && (w->flags & WASAPI_FLG_NONBLOCK))
       wasapi_push_sh(w, NULL);
 #endif
    return (ssize_t)len;
