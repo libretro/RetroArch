@@ -90,6 +90,13 @@ static void test_stopped_ac3_pump(void)
    BYTE frame[IEC61937_AC3_BURST_BYTES];
    void *region = NULL;
    size_t half = sizeof(pcm) / 2;
+   IAudioRenderClientVtbl vtable = {0};
+   IAudioRenderClient renderer;
+   BYTE dest[8];
+   vtable.ReleaseBuffer = test_release;
+   renderer.lpVtbl = &vtable;
+   w.renderer = &renderer;
+   w.frame_size = 4;
    w.flags = WASAPI_FLG_EXCLUSIVE | WASAPI_FLG_RUNNING;
    w.ac3_in = accumulator;
    w.ac3_frame = frame;
@@ -122,6 +129,17 @@ static void test_stopped_ac3_pump(void)
          retro_atomic_load_acquire_size(&w.underruns) == 1 &&
          !memcmp(accumulator, pcm, sizeof(pcm)),
          "stopped pump discards whole burst and retires its PCM frames");
+   presentation_test_require(wasapi_write(&w, pcm, w.ac3_frame_size) == (ssize_t)w.ac3_frame_size,
+         "stage one frame alongside the queued burst");
+   presentation_test_result = E_FAIL;
+   presentation_test_require(FAILED(wasapi_release_audio(&w, dest, 2, sizeof(dest))) &&
+         retro_atomic_load_acquire_int(&w.ac3_inflight) == 1537,
+         "failed release keeps the queued and staged AC-3 frames");
+   presentation_test_result = S_OK;
+   presentation_test_require(SUCCEEDED(wasapi_release_audio(&w, dest, 2, sizeof(dest))) &&
+         retro_atomic_load_acquire_int(&w.ac3_inflight) == 1535 && w.ac3_in_frames == 1 &&
+         retro_spsc_read_avail(&w.ring) == IEC61937_AC3_BURST_BYTES - sizeof(dest),
+         "successful retry retires exactly two carrier frames");
    retro_spsc_free(&w.ring);
    rac3_encoder_free(w.ac3);
 }

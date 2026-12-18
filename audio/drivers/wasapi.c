@@ -319,18 +319,9 @@ static INLINE void wasapi_ac3_drained(wasapi_t *w, size_t bytes)
 {
    if (w->ac3)
    {
-      /* The writer's matching add precedes the ring bytes this drain
-       * covers, and the ring's release/acquire pair carries that
-       * order, so the subtract cannot underflow; the CAS loop keeps
-       * the old code's floor at zero all the same. */
-      int frames = (int)(bytes / 4);
-      for (;;)
-      {
-         int cur = retro_atomic_load_acquire_int(&w->ac3_inflight);
-         int nxt = cur > frames ? cur - frames : 0;
-         if (retro_atomic_cas_int(&w->ac3_inflight, cur, nxt))
-            break;
-      }
+      /* The writer charges the PCM frames before publishing a whole
+       * burst. Each successfully released carrier frame retires one. */
+      retro_atomic_fetch_add_int(&w->ac3_inflight, -(int)(bytes / 4));
    }
 }
 #endif
