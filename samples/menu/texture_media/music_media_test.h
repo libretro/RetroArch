@@ -892,8 +892,8 @@ static bool media_test_music(struct menu_state *menu_st, const char *path,
          menu_st->selection_ptr = selected;
          menu_st->driver_ctx->navigation_set(mui, true);
          materialui_render(mui, VIDEO_SCALE_PACK(1280, 720), false);
-         MUSIC_REQUIRE(mui->browser_preview && !mui->browser_thumbnail.texture
-               && !mui->browser_thumbnail.music_player && !mui->browser_preview_due);
+         MUSIC_REQUIRE(mui->browser_preview && !mui->browser_thumbnail->texture
+               && !mui->browser_thumbnail->music_player && !mui->browser_preview_due);
          /* A later file can arrive while the user taps the WAV icon. */
          {
             file_list_t *rows = MENU_LIST_GET_SELECTION(menu_st->entries.list, 0);
@@ -947,8 +947,8 @@ static bool media_test_music(struct menu_state *menu_st, const char *path,
          /* A press on the icon must not transfer to a newly loaded cover. */
          player_count = retro_atomic_load_acquire_int(&music_news);
          materialui_render(mui, VIDEO_SCALE_PACK(1280, 720), false);
-         MUSIC_REQUIRE(mui->browser_preview && !mui->browser_thumbnail.texture
-               && !mui->browser_thumbnail.music_player && !mui->browser_preview_due);
+         MUSIC_REQUIRE(mui->browser_preview && !mui->browser_thumbnail->texture
+               && !mui->browser_thumbnail->music_player && !mui->browser_preview_due);
          materialui_pointer_down(mui, x, y, 0, NULL, NULL, 0);
          MUSIC_REQUIRE(mui->pointer_press_in_preview && !mui->pointer_press_cancelled);
          menu_st->selection_ptr = album_row;

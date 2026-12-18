@@ -20,7 +20,7 @@ typedef materialui_handle_t test_viewer_t;
 #define TEST_IDENT "glui"
 static bool test_showing(test_viewer_t *v) { return (v->flags&MUI_FLAG_SHOW_FULLSCREEN_THUMBNAILS)!=0; }
 static bool test_fade_ready(test_viewer_t *v) { return v->fullscreen_thumbnail_alpha>=0.9999f; }
-static gfx_thumbnail_t *test_thumbnail(test_viewer_t *v) { return &v->browser_thumbnail; }
+static gfx_thumbnail_t *test_thumbnail(test_viewer_t *v) { return v->browser_thumbnail; }
 static void test_prepare(test_viewer_t *v)
 {
    file_list_t *list = MENU_LIST_GET_SELECTION(menu_state_get_ptr()->entries.list, 0);
@@ -252,26 +252,26 @@ static void test_materialui_switch_tween(materialui_node_t *node)
    settings->uints.menu_materialui_transition_animation = MATERIALUI_TRANSITION_ANIM_AUTO;
    node->switch_progress = -1.0f;
    CHECK("An initially enabled switch appears at rest",
-         materialui_switch_position(node, true) == 1.0f);
+         materialui_control_position(&node->switch_progress, true, 160.0f) == 1.0f);
    node->switch_progress = -1.0f;
    CHECK("An initially disabled switch appears at rest",
-         materialui_switch_position(node, false) == 0.0f);
+         materialui_control_position(&node->switch_progress, false, 160.0f) == 0.0f);
    anim->delta_time = 80.0f;
-   opening = materialui_switch_position(node, true);
+   opening = materialui_control_position(&node->switch_progress, true, 160.0f);
    anim->delta_time = 40.0f;
-   reversing = materialui_switch_position(node, false);
+   reversing = materialui_control_position(&node->switch_progress, false, 160.0f);
    CHECK("Switch reverses from its current position",
          opening > reversing && opening < 1.0f && reversing > 0.0f);
    anim->delta_time = 250.0f;
    CHECK("A late frame lands on the switch endpoint",
-         materialui_switch_position(node, false) == 0.0f);
+         materialui_control_position(&node->switch_progress, false, 160.0f) == 0.0f);
    anim->delta_time = 40.0f;
-   opening = materialui_switch_position(node, true);
+   opening = materialui_control_position(&node->switch_progress, true, 160.0f);
    settings->uints.menu_materialui_transition_animation = MATERIALUI_TRANSITION_ANIM_NONE;
    CHECK("Disabling transitions finishes an in-flight switch",
-         opening > 0.0f && opening < 1.0f && materialui_switch_position(node, true) == 1.0f);
+         opening > 0.0f && opening < 1.0f && materialui_control_position(&node->switch_progress, true, 160.0f) == 1.0f);
    CHECK("A switch with transitions disabled closes immediately",
-         materialui_switch_position(node, false) == 0.0f);
+         materialui_control_position(&node->switch_progress, false, 160.0f) == 0.0f);
 
    node->switch_progress = saved_phase;
    anim->delta_time = saved_delta;
@@ -1948,7 +1948,7 @@ int main(int argc,char **argv)
       if (native_gpu && !config_get_ptr()->bools.video_threaded
             && (viewer->flags & MUI_FLAG_IS_FILE_LIST))
       {
-         void *session = viewer->browser_thumbnail.anim_sess;
+         void *session = viewer->browser_thumbnail->anim_sess;
          bool wide_preview = first_frame && VIDEO_SCALE_W(viewer->last_dims) == 1280
                && VIDEO_SCALE_H(viewer->last_dims) == 720
                && viewer->icon_size && viewer->icon_size <= 80;
@@ -1960,7 +1960,7 @@ int main(int argc,char **argv)
          test_row_thumbnail = NULL;
          render(menu_st);
          CHECK("selected row draws the open media after Back",
-               test_row_thumbnail == &viewer->browser_thumbnail
+               test_row_thumbnail == viewer->browser_thumbnail
                && test_row_thumbnail->texture && !viewer->browser_suspended
                && (image || (session && session == test_row_thumbnail->anim_sess)));
          if (wide_preview)
@@ -2109,17 +2109,17 @@ int main(int argc,char **argv)
             unsigned right = VIDEO_SCALE_W(viewer->last_dims)
                   - VIDEO_SCALE_W(viewer->nav_bar_layout_dims);
             float fade = gfx_thumb_get_ptr()->fade_duration;
-            gfx_thumbnail_reset(&viewer->browser_thumbnail);
+            gfx_thumbnail_reset(viewer->browser_thumbnail);
             config_get_ptr()->uints.gfx_thumbnails = 3;
             render(menu_st);
             CHECK("new preview is waiting for its stream delay",
                   viewer->browser_pane_width && viewer->browser_preview
-                  && viewer->browser_thumbnail.status == GFX_THUMBNAIL_STATUS_UNKNOWN);
+                  && viewer->browser_thumbnail->status == GFX_THUMBNAIL_STATUS_UNKNOWN);
             gfx_thumbnail_set_fade_duration(0.0f);
             test_release(viewer, right - 1, VIDEO_SCALE_H(viewer->last_dims) / 2);
             CHECK("tapping a pending preview opens it immediately",
                   test_showing(viewer)
-                  && viewer->browser_thumbnail.status != GFX_THUMBNAIL_STATUS_UNKNOWN);
+                  && viewer->browser_thumbnail->status != GFX_THUMBNAIL_STATUS_UNKNOWN);
             CHECK("disabled fades show the viewer immediately", test_fade_ready(viewer));
             test_action(viewer, MENU_ACTION_CANCEL);
             CHECK("immediate Back clears the viewer without a fade",
@@ -2187,7 +2187,7 @@ int main(int argc,char **argv)
    materialui_browser_update(viewer,menu_st,false);
    CHECK("browser thumbnail resolves in default list view",*viewer->browser_path);
    CHECK("disabled previews defer the movie request",
-         viewer->browser_thumbnail.status == GFX_THUMBNAIL_STATUS_UNKNOWN);
+         viewer->browser_thumbnail->status == GFX_THUMBNAIL_STATUS_UNKNOWN);
    {
       unsigned pane = viewer->browser_pane_width;
       viewer->browser_pane_width = 0;
@@ -2211,7 +2211,7 @@ int main(int argc,char **argv)
    viewer->browser_thumbnails_enabled = true;
    materialui_browser_update(viewer, menu_st, false);
    CHECK("offscreen previews defer the movie request",
-         viewer->browser_thumbnail.status == GFX_THUMBNAIL_STATUS_UNKNOWN);
+         viewer->browser_thumbnail->status == GFX_THUMBNAIL_STATUS_UNKNOWN);
    viewer->browser_thumbnails_enabled = false;
    CHECK("offscreen movie ignores OK, Select and Start",
          test_action(viewer, MENU_ACTION_OK) == MENU_ACTION_NOOP && !test_showing(viewer)
@@ -2772,8 +2772,8 @@ int main(int argc,char **argv)
             materialui_pointer_down(viewer, 1000, 360, 0, NULL, NULL, 0);
             CHECK("a WAV placeholder accepts a pane press without loading artwork",
                   viewer->pointer_press_in_preview && !viewer->pointer_press_cancelled
-                  && !viewer->browser_preview_due && !viewer->browser_thumbnail.music_player
-                  && viewer->browser_thumbnail.status == GFX_THUMBNAIL_STATUS_UNKNOWN);
+                  && !viewer->browser_preview_due && !viewer->browser_thumbnail->music_player
+                  && viewer->browser_thumbnail->status == GFX_THUMBNAIL_STATUS_UNKNOWN);
             materialui_cancel_pointer_press(viewer);
             test_release(viewer, 1000, 360);
             viewer->browser_pane_width = pane;
@@ -2905,7 +2905,7 @@ int main(int argc,char **argv)
       anim_get_ptr()->delta_time = 100.0f;
       materialui_browser_update(viewer, menu_st, false);
       CHECK("slow preceding frame does not bypass the preview delay",
-            viewer->browser_thumbnail.status == GFX_THUMBNAIL_STATUS_UNKNOWN);
+            viewer->browser_thumbnail->status == GFX_THUMBNAIL_STATUS_UNKNOWN);
       {
          unsigned dims = viewer->last_dims;
          unsigned pane = viewer->browser_pane_width;
@@ -2918,14 +2918,14 @@ int main(int argc,char **argv)
             test_release(viewer, edge + 2, 360);
             CHECK("crossing the preview divider cannot open the viewer",
                   !test_showing(viewer)
-                  && viewer->browser_thumbnail.status == GFX_THUMBNAIL_STATUS_UNKNOWN);
+                  && viewer->browser_thumbnail->status == GFX_THUMBNAIL_STATUS_UNKNOWN);
          }
          /* Selection changed before the old preview was redrawn. */
          viewer->browser_path[viewer->browser_name_offset] = '?';
          test_release(viewer, 1000, 360);
          CHECK("a stale preview tap cannot open the new selection",
                !test_showing(viewer)
-               && viewer->browser_thumbnail.status == GFX_THUMBNAIL_STATUS_UNKNOWN);
+               && viewer->browser_thumbnail->status == GFX_THUMBNAIL_STATUS_UNKNOWN);
          viewer->browser_path[viewer->browser_name_offset] = initial;
          {
             struct item_file *item = &list->list[menu_st->selection_ptr];
@@ -2936,7 +2936,7 @@ int main(int argc,char **argv)
             test_release(viewer, 1000, 360);
             CHECK("a redrawn preview requires a fresh tap",
                   !test_showing(viewer)
-                  && viewer->browser_thumbnail.status == GFX_THUMBNAIL_STATUS_UNKNOWN);
+                  && viewer->browser_thumbnail->status == GFX_THUMBNAIL_STATUS_UNKNOWN);
             item->path = path;
             materialui_browser_update(viewer, menu_st, false);
          }
@@ -2946,7 +2946,7 @@ int main(int argc,char **argv)
          test_release(viewer, 1000, 360);
          CHECK("a late release cannot open a cancelled preview",
                !test_showing(viewer)
-               && viewer->browser_thumbnail.status == GFX_THUMBNAIL_STATUS_UNKNOWN);
+               && viewer->browser_thumbnail->status == GFX_THUMBNAIL_STATUS_UNKNOWN);
          /* Another input can open the viewer before a late release. */
          materialui_pointer_down(viewer, 1000, 360, 0, NULL, NULL, 0);
          materialui_cancel_pointer_press(viewer);
@@ -2970,18 +2970,18 @@ int main(int argc,char **argv)
       menu_st->current_time_us += 49000;
       materialui_browser_update(viewer, menu_st, false);
       CHECK("brief selection does not open a movie decoder",
-            viewer->browser_thumbnail.status == GFX_THUMBNAIL_STATUS_UNKNOWN);
+            viewer->browser_thumbnail->status == GFX_THUMBNAIL_STATUS_UNKNOWN);
       menu_st->current_time_us -= 49000;
       viewer->browser_thumbnails_enabled = false;
       materialui_browser_update(viewer, menu_st, false);
       CHECK("hiding a pending preview clears its delay",
             viewer->browser_preview_due == 0);
       viewer->media.settings_returning = true;
-      viewer->browser_thumbnail.status = GFX_THUMBNAIL_STATUS_MISSING;
+      viewer->browser_thumbnail->status = GFX_THUMBNAIL_STATUS_MISSING;
       materialui_browser_update(viewer, menu_st, true);
       CHECK("missing media releases the pending settings return",
             !viewer->media.settings_returning);
-      viewer->browser_thumbnail.status = GFX_THUMBNAIL_STATUS_UNKNOWN;
+      viewer->browser_thumbnail->status = GFX_THUMBNAIL_STATUS_UNKNOWN;
       {
          char initial = viewer->browser_path[viewer->browser_name_offset];
          size_t selected = menu_st->selection_ptr;
@@ -3021,11 +3021,11 @@ int main(int argc,char **argv)
       if (getenv("MEDIA_TEST_SETTINGS"))
       {
          /* A context reset can discard the texture while Settings is open. */
-         gfx_thumbnail_reset(&viewer->browser_thumbnail);
+         gfx_thumbnail_reset(viewer->browser_thumbnail);
          viewer->media.settings_returning = true;
          materialui_browser_update(viewer, menu_st, false);
          CHECK("settings return requests unloaded browser media",
-               viewer->browser_thumbnail.status != GFX_THUMBNAIL_STATUS_UNKNOWN);
+               viewer->browser_thumbnail->status != GFX_THUMBNAIL_STATUS_UNKNOWN);
       }
       viewer->media.view.statusbars_hidden = false;
       materialui_render_fullscreen_thumbnails(viewer, disp_get_ptr(), NULL,
@@ -3084,7 +3084,7 @@ int main(int argc,char **argv)
       render(menu_st);
       CHECK("Back cancels the folder queue", !test_showing(viewer) && !viewer->media.queue);
 #if defined(TEST_MATERIALUI)
-      gfx_thumbnail_reset(&viewer->browser_thumbnail);
+      gfx_thumbnail_reset(viewer->browser_thumbnail);
 #else
       gfx_thumbnail_reset(&viewer->thumbnails.left);
       gfx_thumbnail_reset(&viewer->thumbnails.right);

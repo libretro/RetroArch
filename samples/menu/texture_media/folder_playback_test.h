@@ -399,7 +399,7 @@ static bool media_folder_drive(struct menu_state *menu_st,
 #ifdef TEST_MATERIALUI
       position = state.position_us;
       materialui_reset_media_context((materialui_handle_t*)viewer);
-      gfx_thumbnail_reset(&((materialui_handle_t*)viewer)->browser_thumbnail);
+      gfx_thumbnail_reset(((materialui_handle_t*)viewer)->browser_thumbnail);
       if (!media->resume_path || !media->resume.paused)
       {
          puts("fullscreen settings: lost paused preview during reset");
