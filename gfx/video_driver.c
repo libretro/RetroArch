@@ -13640,11 +13640,13 @@ static INLINE size_t video_status_frame_count(char *dst, size_t capacity,
 
    if (!capacity)
       return 0;
-   while (n >= 10)
+   /* Shorten the chain of dependent divisions for the digit count. */
+   while (n >= 10000)
    {
-      n /= 10;
-      digits++;
+      n /= 10000;
+      digits += 4;
    }
+   digits += (n >= 1000) + (n >= 100) + (n >= 10);
    while (digits >= capacity)
    {
       count /= 10;
