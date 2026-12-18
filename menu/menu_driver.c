@@ -2124,7 +2124,8 @@ MENU_NOINLINE static void menu_input_get_mouse_hw_state(
       hw_state->flags &= ~MENU_INP_PTR_FLG_ACTIVE;
 }
 
-MENU_NOINLINE static void menu_input_get_touchscreen_hw_state(
+/* Returns true when multiple contacts should cancel a Tiles press. */
+MENU_NOINLINE static bool menu_input_get_touchscreen_hw_state(
       gfx_display_t *p_disp,
       menu_handle_t *menu,
       bool overlay_active,
@@ -2191,7 +2192,7 @@ MENU_NOINLINE static void menu_input_get_touchscreen_hw_state(
        * re-enabled (e.g. when an overlay is dismissed) */
       last_select_pressed = false;
       last_cancel_pressed = false;
-      return;
+      return false;
    }
 
    /* TODO/FIXME - this should only be used for framebuffer-based
@@ -2288,6 +2289,23 @@ MENU_NOINLINE static void menu_input_get_touchscreen_hw_state(
          hw_state->flags |= MENU_INP_PTR_FLG_ACTIVE;
       last_cancel_pressed = cancel_pressed;
    }
+
+   /* A second finger cancels the pending Tiles tap. Count contacts
+    * on the same display as the first, before either finger lifts. */
+   if ((hw_state->flags & MENU_INP_PTR_FLG_PRESS_SELECT) && menu_tiles_grid_active())
+   {
+#ifdef HAVE_VIDEO_WINDOWS
+      if (window)
+      {
+         uint32_t pos;
+         bool down;
+         return input_driver_window_touch(window, 1, &pos, &down) && down;
+      }
+#endif
+      return input_driver_device_state(0, pointer_device, 0,
+            RETRO_DEVICE_ID_POINTER_COUNT) > 1;
+   }
+   return false;
 }
 
 #ifdef HAVE_OPENXR
@@ -6643,6 +6661,7 @@ unsigned menu_event(
       menu_input_pointer_hw_state_t mouse_hw_state       = {0};
       menu_input_pointer_hw_state_t touchscreen_hw_state = {0};
       bool cancel_touch;
+      bool multiple_touches = false;
       bool reset_pointer = window != last_window || menu_event_opens;
       bool was_pressed                                   =
          (pointer_hw_state->flags & MENU_INP_PTR_FLG_PRESS_SELECT) ? true : false;
@@ -6668,7 +6687,7 @@ unsigned menu_event(
        * concern - and it isn't - user can just disable touch
        * screen support) */
       if (menu_pointer_enable)
-         menu_input_get_touchscreen_hw_state(
+         multiple_touches = menu_input_get_touchscreen_hw_state(
                p_disp,
                menu,
                overlay_active,
@@ -6757,6 +6776,9 @@ unsigned menu_event(
          memcpy(pointer_hw_state, &mouse_hw_state, sizeof(menu_input_pointer_hw_state_t));
       else if (menu_input->pointer.type == MENU_POINTER_TOUCHSCREEN)
          memcpy(pointer_hw_state, &touchscreen_hw_state, sizeof(menu_input_pointer_hw_state_t));
+
+      if (multiple_touches && menu_input->pointer.type == MENU_POINTER_TOUCHSCREEN)
+         cancel_touch = true;
 
       /* A press held as the menu changes window, down where it goes,
        * down as it opens, or let go while it was closed, is no tap or

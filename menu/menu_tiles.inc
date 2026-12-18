@@ -1132,6 +1132,8 @@ bool menu_tiles_update(struct menu_media_controls *media, unsigned dims, bool bl
          && tiles.height >= 2*header)
       tiles.height -= header;
    tiles.total = list->size;
+   if (st->input_state.select_inhibit)
+      tiles_press = -1;
    if (!changed && (tiles_press >= 0 || tiles_press == MENU_TILES_EMPTY_PRESS)
          && (st->input_state.pointer.flags & MENU_INP_PTR_FLG_PRESSED))
    {
