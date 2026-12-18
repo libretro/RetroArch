@@ -1310,10 +1310,10 @@ static INLINE void audio_upmix_integer_output(audio_upmix_t *up, int16_t *out,
 #endif
       if (extras)
       {
-         if (ch == 6)
-            memcpy(out + 2, extras + i * stride, 4 * sizeof(*out));
-         else
-            memcpy(out + 2, extras + i * stride, 6 * sizeof(*out));
+         memcpy(out + 2, extras + i * stride, 4 * sizeof(*out));
+         if (ch == 8)
+            memcpy(out + 6, extras + i * stride + audio_upmix_71_side_offset(stride),
+                  2 * sizeof(*out));
          out += ch;
          continue;
       }
@@ -1376,16 +1376,17 @@ static void audio_upmix_narrow_71(audio_upmix_t *up, int16_t *out,
 {
    int64_t state = up->lfe_state_q30;
    const int64_t coeff = up->lfe_coeff_q30;
+   const unsigned side = audio_upmix_71_side_offset(stride);
    /* Three vectors span two frames. The middle vector straddles the
     * boundary, so each packed frame uses a different half of it. */
    size_t i;
    for (i = 0; i + 1 < frames; i += 2, in += 4, out += 16)
    {
       const float *p = extras + i * stride;
-      __m128 mid = upmix_load_pairs(p + 4, stride - 4);
+      __m128 mid = upmix_load_pairs(p + side, stride - side);
       __m128i first = upmix_narrow_four(_mm_loadu_ps(p));
       __m128i middle = upmix_narrow_four(mid);
-      __m128i last = upmix_narrow_four(_mm_loadu_ps(p + stride + 2));
+      __m128i last = upmix_narrow_four(upmix_load_pairs(p + stride + 2, side - 2));
       __m128i fronts = _mm_loadl_epi64((const __m128i*)in);
       __m128i a = _mm_slli_si128(_mm_packs_epi32(first, middle), 4);
       __m128i b = _mm_packs_epi32(middle, last);
@@ -1401,7 +1402,7 @@ static void audio_upmix_narrow_71(audio_upmix_t *up, int16_t *out,
    {
       const float *p = extras + i * stride;
       __m128i first = upmix_narrow_four(_mm_loadu_ps(p));
-      __m128 tail = _mm_castsi128_ps(_mm_loadl_epi64((const __m128i*)(p + 4)));
+      __m128 tail = _mm_castsi128_ps(_mm_loadl_epi64((const __m128i*)(p + side)));
       __m128i packed = _mm_packs_epi32(first, upmix_narrow_four(tail));
       memcpy(out, in, 2 * sizeof(*out));
       memcpy(out + 2, &packed, 6 * sizeof(*out));
@@ -1456,18 +1457,25 @@ static INLINE void audio_upmix_float_output(audio_upmix_t *up, float *out,
       }
       if (extra_pcm)
       {
+         const int16_t *p = extra_pcm + i * stride;
          unsigned k;
-         for (k = 2; k < ch; k++)
-            out[k] = extra_pcm[i * stride + k - 2] * (1.0f / 32768.0f);
+         for (k = 0; k < 4; k++)
+            out[k + 2] = p[k] * (1.0f / 32768.0f);
+         if (ch == 8)
+         {
+            p += audio_upmix_71_side_offset(stride);
+            out[6] = p[0] * (1.0f / 32768.0f);
+            out[7] = p[1] * (1.0f / 32768.0f);
+         }
          out += ch;
          continue;
       }
       if (extras)
       {
-         if (ch == 6)
-            memcpy(out + 2, extras + i * stride, 4 * sizeof(*out));
-         else
-            memcpy(out + 2, extras + i * stride, 6 * sizeof(*out));
+         memcpy(out + 2, extras + i * stride, 4 * sizeof(*out));
+         if (ch == 8)
+            memcpy(out + 6, extras + i * stride + audio_upmix_71_side_offset(stride),
+                  2 * sizeof(*out));
          out += ch;
          continue;
       }

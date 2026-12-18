@@ -20,6 +20,7 @@
 #include <stdint.h>
 #include <boolean.h>
 #include <retro_common_api.h>
+#include <retro_inline.h>
 
 RETRO_BEGIN_DECLS
 
@@ -155,6 +156,16 @@ typedef struct audio_upmix
                              * slow filter's small steps are not lost */
 } audio_upmix_t;
 
+/* The canonical wide frame on a multi-channel core's ring: a slot per
+ * speaker position bit, FL and FR first. */
+#define AUDIO_PIPE_CANON_CHANNELS      11
+
+/* Offset from FC to SL in a packed, core or canonical 7.1 frame. */
+static INLINE unsigned audio_upmix_71_side_offset(unsigned stride)
+{
+   return stride == AUDIO_PIPE_CANON_CHANNELS ? 7 : 4;
+}
+
 /* Refuses a layout audio_layout_supported() does not, leaving stereo. */
 bool audio_upmix_init(audio_upmix_t *up, uint32_t layout, unsigned rate);
 
@@ -164,7 +175,8 @@ void audio_upmix_narrow_surround(audio_upmix_t *up, int16_t *out,
       const int16_t *in, const float *extras, unsigned stride, size_t frames);
 #endif
 /* Complete 5.1 or 7.1 extras start after FL/FR in device order.
- * Stride counts samples between successive extra frames. */
+ * Stride counts samples between successive extra frames. A canonical
+ * stride places the 7.1 side pair in slots 9 and 10. */
 void audio_upmix_discrete_s16(audio_upmix_t *up, int16_t *out,
       const int16_t *in, const int16_t *extras, unsigned stride, size_t frames);
 /* Supply one of in/pcm for the fronts and one of extras/extra_pcm. */

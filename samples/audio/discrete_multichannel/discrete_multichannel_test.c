@@ -410,10 +410,10 @@ static void consumer(void *arg)
    while (retro_atomic_load_acquire_int(&consumer_run))
       audio_driver_pipeline_consume(&audio_driver_st);
 }
-static bool pipe_up(bool core_float, bool float_dev)
+static bool pipe_up_layout(bool core_float, bool float_dev, uint32_t layout)
 {
    audio_driver_state_t *st = &audio_driver_st;
-   if (!up(core_float, AUDIO_LAYOUT_5POINT1, float_dev))
+   if (!up(core_float, layout, float_dev))
       return false;
    scripted_threaded = scripted;
    scripted_threaded.wait_writable = dev_wait_writable;
@@ -440,6 +440,11 @@ static bool pipe_up(bool core_float, bool float_dev)
    st->pipe_priming   = false;
    AUDIO_FLAGS_SET(st, AUDIO_FLAG_PIPELINE_THREADED);
    return st->state_lock != NULL;
+}
+
+static bool pipe_up(bool core_float, bool float_dev)
+{
+   return pipe_up_layout(core_float, float_dev, AUDIO_LAYOUT_5POINT1);
 }
 
 static void discrete_case(bool core_float, bool float_dev)
@@ -1771,6 +1776,40 @@ static void pending_identity_case(bool wide)
    if (cap_frames == 64)
       for (f = 0; f < 128; f++)
          CHECK(cap[f] == expected[f] / 32768.0f, "identity retry sample order");
+}
+
+static void pending_71_case(bool floating)
+{
+   audio_driver_state_t *st = &audio_driver_st;
+   union { float f[65 * 11]; int16_t i[65 * 11]; } input;
+   unsigned f, c;
+   if (!pipe_up_layout(floating, floating, AUDIO_LAYOUT_7POINT1))
+   {
+      CHECK(false, "7.1 retry stand-up");
+      return;
+   }
+   st->src_ratio_orig = st->src_ratio_curr = 1.0;
+   scripted_threaded.write = short_device_write;
+   scripted_threaded.wait_writable = short_device_wait;
+   short_zero = short_no_room = short_fail = false;
+   for (f = 0; f < 65 * 11; f++)
+   {
+      if (floating) input.f[f] = (f + 1) / 32768.0f;
+      else input.i[f] = (int16_t)(f + 1);
+   }
+   audio_driver_pipeline_render(st, &input, 65, AUDIO_LAYOUT_7POINT1, 0);
+   CHECK(!st->extra.render_source && !st->extra.in_i && !st->extra.in_f,
+         "7.1 retained or packed the source");
+   CHECK(st->pipe_pending_bytes != 0, "7.1 missed partial write");
+   memset(&input, 0, sizeof(input));
+   for (f = 0; f < 8 && st->pipe_pending_bytes; f++)
+      audio_driver_pipeline_retry(st);
+   CHECK(!st->pipe_pending_bytes && cap_frames == 65, "7.1 retry length");
+   if (cap_frames == 65)
+      for (f = 0; f < 65; f++)
+         for (c = 0; c < 8; c++)
+            CHECK(cap[f * 8 + c] == (f * 11 + c + (c >= 6 ? 4 : 1)) / 32768.0f,
+                  "7.1 canonical channel order");
 }
 
 static void pending_output_case(bool floating, bool stereo)
@@ -3363,6 +3402,8 @@ int main(void)
    RUN("prefix", canonical_prefix_case());
    RUN("pending", pending_lifecycle_case(false));
    RUN("pending", pending_lifecycle_case(true));
+   RUN("pending", pending_71_case(false));
+   RUN("pending", pending_71_case(true));
    RUN("pending", pending_identity_case(false));
    RUN("pending", pending_identity_case(true));
    RUN("pending", pending_output_case(false, false));

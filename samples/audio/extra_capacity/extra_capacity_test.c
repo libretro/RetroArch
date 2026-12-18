@@ -435,8 +435,8 @@ static void check_direct_pair(void)
 
 static void check_multichannel_alignment(bool hq)
 {
-   static float core_f[127 * 10];
-   static int16_t core_i[127 * 10];
+   static float core_f[127 * AUDIO_PIPE_CANON_CHANNELS];
+   static int16_t core_i[127 * AUDIO_PIPE_CANON_CHANNELS];
    struct audio_record_source core = {0};
    static audio_driver_state_t st;
    static float source_f[8][127], expected_f[8][512];
@@ -475,11 +475,13 @@ static void check_multichannel_alignment(bool hq)
                size_t frames = counts[pass] > 127 ? 127 : counts[pass];
                size_t produced = 0, bytes, tail;
                unsigned before = heap_calls;
-               core.channels = ch + 2;
+               bool canonical = ch == 6 && (pass == 3 || pass == 7);
+               core.channels = canonical ? AUDIO_PIPE_CANON_CHANNELS : ch + 2;
+               st.extra.render_source = canonical ? &core : NULL;
                core.frames = frames;
                core.floating = source_float;
                core.data = source_float ? (const void*)core_f : (const void*)core_i;
-               st.record_source = (pass & 1) ? &core : NULL;
+               st.record_source = !canonical && (pass & 1) ? &core : NULL;
                if (st.extra.in_f) memset(st.extra.in_f, 0x5a, 127 * ch * sizeof(float));
                if (st.extra.in_i) memset(st.extra.in_i, 0x5a, 127 * ch * sizeof(int16_t));
                for (c = 0; c < ch; c++)
@@ -488,10 +490,11 @@ static void check_multichannel_alignment(bool hq)
                      int value = (int)((i * 997 + c * 7919 + pass * 3571) % 65536) - 32768;
                      source_i[c][i] = (int16_t)value;
                      source_f[c][i] = value / 24576.0f;
-                     if (st.record_source)
+                     if (st.record_source || canonical)
                      {
-                        core_f[i * core.channels + 2 + c] = source_f[c][i];
-                        core_i[i * core.channels + 2 + c] = source_i[c][i];
+                        unsigned slot = canonical && c >= 4 ? c + 5 : c + 2;
+                        core_f[i * core.channels + slot] = source_f[c][i];
+                        core_i[i * core.channels + slot] = source_i[c][i];
                      }
                      else if (source_float) st.extra.in_f[i * ch + c] = source_f[c][i];
                      else st.extra.in_i[i * ch + c] = source_i[c][i];
@@ -565,6 +568,7 @@ static void check_multichannel_alignment(bool hq)
                      CHECK(unused[i] == 0x5a);
                }
                st.record_source = NULL;
+               st.extra.render_source = NULL;
                CHECK(!st.extra.pending && st.extra.out_frames == produced);
                CHECK(heap_calls == before);
                for (c = 0; c < ch; c++)
@@ -1709,6 +1713,23 @@ static void check_narrow_surround(void)
       CHECK(!memcmp(actual, expected, 3 * ch * sizeof(*actual)));
       CHECK(st.upmix.lfe_state_q30 == reference.lfe_state_q30);
       st.record_source = NULL;
+      if (ch == 8)
+      {
+         float canonical[33] = {0};
+         for (f = 0; f < 3; f++)
+         {
+            memcpy(canonical + 11 * f + 2, extras + 6 * f, 4 * sizeof(float));
+            memcpy(canonical + 11 * f + 9, extras + 6 * f + 4, 2 * sizeof(float));
+         }
+         core.data = canonical;
+         core.channels = 11;
+         st.extra.render_source = &core;
+         CHECK(audio_upmix_init(&st.upmix, layouts[i], 48000));
+         audio_stage_narrow_surround(&st, actual, 0, 3, &u);
+         CHECK(!memcmp(actual, expected, sizeof(actual)));
+         CHECK(st.upmix.lfe_state_q30 == reference.lfe_state_q30);
+         st.extra.render_source = NULL;
+      }
    }
 }
 #endif

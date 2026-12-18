@@ -1272,9 +1272,6 @@ static void audio_driver_mixer_reap(void);
  * and int16 paths; sized for float, the larger. */
 #define AUDIO_MULTI_FOLD_FRAMES        (AUDIO_CHUNK_SIZE_NONBLOCKING >> 1)
 
-/* The canonical wide frame on a multi-channel core's ring: a slot per
- * speaker position bit, FL and FR first. */
-#define AUDIO_PIPE_CANON_CHANNELS      11
 /* One recorder slice with every supported speaker position populated. */
 #define AUDIO_RECORD_REMAP_INT16S      ((AUDIO_CHUNK_SIZE_NONBLOCKING >> 1) \
                                         * AUDIO_PIPE_CANON_CHANNELS)
@@ -2029,9 +2026,20 @@ static void audio_driver_extra_resample(audio_driver_state_t *audio_st,
          size_t sample = source->floating ? sizeof(float) : sizeof(int16_t);
          uint8_t *dst = source->floating ? (uint8_t*)audio_st->extra.in_f
                                         : (uint8_t*)audio_st->extra.in_i;
-         for (f = 0; f < input_frames; f++)
-            memcpy(dst + f * ch * sample, (const uint8_t*)source->data +
-                  (f * source->channels + 2) * sample, ch * sample);
+         if (ch == 6 && source->channels == AUDIO_PIPE_CANON_CHANNELS)
+         {
+            const uint8_t *src = (const uint8_t*)source->data;
+            for (f = 0; f < input_frames; f++)
+            {
+               const uint8_t *p = src + f * source->channels * sample;
+               memcpy(dst + f * ch * sample, p + 2 * sample, 4 * sample);
+               memcpy(dst + (f * ch + 4) * sample, p + 9 * sample, 2 * sample);
+            }
+         }
+         else
+            for (f = 0; f < input_frames; f++)
+               memcpy(dst + f * ch * sample, (const uint8_t*)source->data +
+                     (f * source->channels + 2) * sample, ch * sample);
       }
       else
       {
@@ -2162,13 +2170,14 @@ static void audio_driver_extra_resample(audio_driver_state_t *audio_st,
    for (i = 0; i < audio_st->extra.nres; i++)
    {
       unsigned c0 = 2 * i, c1 = 2 * i + 1 < ch ? 2 * i + 1 : 2 * i;
+      unsigned offset = ch == 6 && c0 == 4 ? audio_upmix_71_side_offset(stride) : c0;
       size_t n;
       if (int16_path)
       {
          struct resampler_data_int16 d;
          if (c0 != c1)
             audio_copy_strided_pair(audio_st->extra.pair_in_i, 2 * sizeof(int16_t),
-                  input_i + c0, stride * sizeof(int16_t), 2 * sizeof(int16_t), input_frames);
+                  input_i + offset, stride * sizeof(int16_t), 2 * sizeof(int16_t), input_frames);
          else
             for (f = 0; f < input_frames; f++)
             {
@@ -2198,7 +2207,7 @@ static void audio_driver_extra_resample(audio_driver_state_t *audio_st,
          {
             if (c0 != c1)
                audio_gather_pair_f32(audio_st->extra.pair_in,
-                     input_f + c0, stride, input_frames);
+                     input_f + offset, stride, input_frames);
             else
                for (f = 0; f < input_frames; f++)
                {
@@ -2208,7 +2217,7 @@ static void audio_driver_extra_resample(audio_driver_state_t *audio_st,
                }
          }
          else
-            audio_gather_pcm_f32(audio_st->extra.pair_in, input_i + c0,
+            audio_gather_pcm_f32(audio_st->extra.pair_in, input_i + offset,
                   stride, c1 - c0, input_frames);
          d.data_in       = audio_st->extra.pair_in;
          d.data_out      = audio_st->extra.pair_out;
@@ -10505,9 +10514,10 @@ static INLINE void audio_driver_pipeline_render(audio_driver_state_t *audio_st,
             slot[ex++] = bit;
             pos       |= 1u << bit;
          }
-      /* Standard 5.1 occupies the first six canonical slots. Its frame
-       * stride includes padding, but all four extras are adjacent. */
-      borrow = layout == AUDIO_LAYOUT_5POINT1 && ex == 4;
+      /* Both layouts start with six adjacent slots. Canonical 7.1
+       * carries its final pair separately in slots 9 and 10. */
+      borrow = (layout == AUDIO_LAYOUT_5POINT1 && ex == 4) ||
+            (layout == AUDIO_LAYOUT_7POINT1 && pc == AUDIO_PIPE_CANON_CHANNELS);
       if (ex && audio_driver_extra_prepare_input(audio_st, ex, pos, have,
                audio_st->pipe_float, audio_driver_mixer_use_s16(audio_st->pipe_float), borrow))
       {
