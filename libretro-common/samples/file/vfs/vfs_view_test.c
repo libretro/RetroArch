@@ -353,6 +353,50 @@ static void test_frontend_v7_mapping(void)
    install_shim_vfs(false);
 }
 
+static int64_t RETRO_CALLCONV short_read_cb(struct retro_vfs_file_handle *f,
+      void *buf, uint64_t len)
+{
+   uint64_t limit = !strcmp(retro_vfs_file_get_path_impl(f), FIXTURE)
+         ? 503 : 127;
+   return retro_vfs_file_read_impl(f, buf, len < limit ? len : limit);
+}
+
+static int64_t RETRO_CALLCONV short_write_cb(struct retro_vfs_file_handle *f,
+      const void *buf, uint64_t len)
+{
+   return retro_vfs_file_write_impl(f, buf, len < 211 ? len : 211);
+}
+
+static int64_t RETRO_CALLCONV failed_read_cb(struct retro_vfs_file_handle *f,
+      void *buf, uint64_t len)
+{
+   (void)f;
+   (void)buf;
+   (void)len;
+   return -1;
+}
+
+static void test_short_io(void)
+{
+   const char *copy = "vfs_view_copy.bin";
+   struct retro_vfs_interface_info info;
+   install_shim_vfs(true);
+   filestream_set_mapped_ptr_cb(NULL);
+   info.required_interface_version = FILESTREAM_REQUIRED_VFS_VERSION;
+   info.iface = &shim_iface;
+   shim_iface.read = short_read_cb;
+   shim_iface.write = short_write_cb;
+   filestream_vfs_init(&info);
+   CHECK(filestream_copy(FIXTURE, copy) == 0, "copy drains short writes");
+   CHECK(filestream_cmp(FIXTURE, copy) == 0, "uneven short reads compare equal");
+   CHECK(filestream_matches_buf(copy, body, FILE_LEN), "short reads match memory");
+   shim_iface.read = failed_read_cb;
+   filestream_vfs_init(&info);
+   CHECK(filestream_cmp(FIXTURE, copy) != 0, "read error is not equality");
+   install_shim_vfs(false);
+   filestream_delete(copy);
+}
+
 static void test_sha1(void)
 {
    char digest[41];
@@ -386,6 +430,7 @@ int main(void)
    test_update_stream();
    test_frontend_mapping();
    test_frontend_v7_mapping();
+   test_short_io();
    test_sha1();
 
    filestream_delete(FIXTURE);

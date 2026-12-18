@@ -1711,17 +1711,16 @@ static int filestream_copy_loop(const char *src, const char *dst)
    int     ret                = -1;
    RFILE  *fp_src             = NULL;
    RFILE  *fp_dst             = NULL;
-   char   *path_dst;
-
-   /* The copy buffer, then the destination's directory. */
-   if (!(buf = (char*)malloc(buf_len + PATH_MAX_LENGTH)))
+   /* The directory is finished with before the first read. */
+   if (buf_len < PATH_MAX_LENGTH)
+      buf_len = PATH_MAX_LENGTH;
+   if (!(buf = (char*)malloc(buf_len)))
       return -1;
-   path_dst = buf + buf_len;
 
-   strlcpy(path_dst, dst, PATH_MAX_LENGTH);
-   path_basedir(path_dst);
-   if (!path_is_directory(path_dst))
-      path_mkdir(path_dst);
+   strlcpy(buf, dst, PATH_MAX_LENGTH);
+   path_basedir(buf);
+   if (!path_is_directory(buf))
+      path_mkdir(buf);
 
    fp_src = filestream_open(src, RETRO_VFS_FILE_ACCESS_READ,
          RETRO_VFS_FILE_ACCESS_HINT_SEQUENTIAL_BULK);
@@ -1734,8 +1733,19 @@ static int filestream_copy_loop(const char *src, const char *dst)
 
    while ((n = filestream_read(fp_src, buf, buf_len)) > 0)
    {
-      if (filestream_write(fp_dst, buf, n) != n)
+      const char *p = buf;
+      if (n > (int64_t)buf_len)
          goto end;
+      for (;;)
+      {
+         int64_t written = filestream_write(fp_dst, p, n);
+         if (written == n)
+            break;
+         if (written <= 0 || written > n)
+            goto end;
+         p += written;
+         n -= written;
+      }
    }
    ret = (n < 0) ? -1 : 0;
 
@@ -1743,9 +1753,12 @@ end:
    if (fp_src)
       filestream_close(fp_src);
    if (fp_dst)
-      filestream_close(fp_dst);
-   if (ret != 0)
-      filestream_delete(dst);
+   {
+      if (filestream_close(fp_dst) != 0)
+         ret = -1;
+      if (ret != 0)
+         filestream_delete(dst);
+   }
    free(buf);
    return ret;
 }
@@ -1813,25 +1826,64 @@ int filestream_copy(const char *src, const char *dst)
    return filestream_copy_loop(src, dst);
 }
 
+static int64_t filestream_compare_span(RFILE *file, int64_t want,
+      uint8_t *buf, const uint8_t **ptr)
+{
+   int64_t got;
+   if ((uint64_t)want > SIZE_MAX)
+      want = (int64_t)SIZE_MAX;
+   got = filestream_view(file, want, ptr);
+   if (got < 0)
+   {
+      if (want > FILESTREAM_MATCHES_BUF_WINDOW)
+         want = FILESTREAM_MATCHES_BUF_WINDOW;
+      got = filestream_read(file, buf, want);
+      *ptr = buf;
+   }
+   return got > 0 && got <= want && *ptr ? got : -1;
+}
+
 int filestream_cmp(const char *src, const char *dst)
 {
-   int ret           = 0;
-   RFILE *fp_src     = filestream_open(src, RETRO_VFS_FILE_ACCESS_READ,
+   int ret = -1;
+   int64_t left;
+   RFILE *fp_src = filestream_open(src, RETRO_VFS_FILE_ACCESS_READ,
          RETRO_VFS_FILE_ACCESS_HINT_NONE);
-   RFILE *fp_dst     = filestream_open(dst, RETRO_VFS_FILE_ACCESS_READ,
+   RFILE *fp_dst = filestream_open(dst, RETRO_VFS_FILE_ACCESS_READ,
          RETRO_VFS_FILE_ACCESS_HINT_NONE);
 
-   if (!fp_src || !fp_dst || filestream_get_size(fp_src) != filestream_get_size(fp_dst))
-      ret = -1;
-
-   if (ret >= 0)
+   if (fp_src && fp_dst && (left = filestream_get_size(fp_src)) >= 0
+         && left == filestream_get_size(fp_dst))
    {
-      char buf_src[256] = {0};
-      char buf_dst[256] = {0};
-      while ((filestream_read(fp_src, buf_src, sizeof(buf_src))) > 0 && ret == 0)
+      uint8_t buf_src[FILESTREAM_MATCHES_BUF_WINDOW];
+      uint8_t buf_dst[FILESTREAM_MATCHES_BUF_WINDOW];
+
+      ret = 0;
+      while (left && !ret)
       {
-         filestream_read(fp_dst, buf_dst, sizeof(buf_dst));
-         ret = memcmp(buf_src, buf_dst, sizeof(buf_src));
+         const uint8_t *a = NULL;
+         int64_t n = filestream_compare_span(fp_src, left, buf_src, &a);
+         if (n <= 0)
+         {
+            ret = -1;
+            break;
+         }
+         left -= n;
+         /* Only calls on fp_src invalidate a. Drain the other stream
+          * independently, even when it lends shorter spans. */
+         while (n && !ret)
+         {
+            const uint8_t *b = NULL;
+            int64_t m = filestream_compare_span(fp_dst, n, buf_dst, &b);
+            if (m <= 0)
+            {
+               ret = -1;
+               break;
+            }
+            ret = memcmp(a, b, (size_t)m);
+            a += m;
+            n -= m;
+         }
       }
    }
 
@@ -1901,23 +1953,9 @@ bool filestream_matches_buf(const char *path, const void *data, size_t len)
       while (off < len)
       {
          const uint8_t *ptr = NULL;
-         int64_t        got = filestream_view(file,
-               (int64_t)(len - off), &ptr);
-
+         int64_t got = filestream_compare_span(file,
+               (int64_t)(len - off), window, &ptr);
          if (got < 0)
-         {
-            size_t want = len - off;
-            if (want > sizeof(window))
-               want = sizeof(window);
-            if ((got = filestream_read(file, window, (int64_t)want))
-                  != (int64_t)want)
-            {
-               match = false;
-               break;
-            }
-            ptr = window;
-         }
-         else if (!got)
          {
             match = false;
             break;

@@ -3339,6 +3339,22 @@ int64_t retro_vfs_file_view_impl(libretro_vfs_implementation_file *stream,
    if (!stream || !ptr || len > (uint64_t)INT64_MAX)
       return -1;
 
+#ifdef VFS_NATIVE
+   /* A small read may have fetched an entire buffer. Lend its tail
+    * until the next operation on this handle. Leave refills to read,
+    * which can bypass the buffer for large requests. */
+   if (stream->hints & RFILE_HINT_WIN32_NATIVE)
+   {
+      uint64_t off = stream->npos - stream->nbuf_at;
+      if ((stream->hints & RFILE_HINT_NATIVE_WRITE) || off >= stream->nbuf_len)
+         return -1;
+      if (len > stream->nbuf_len - off)
+         len = stream->nbuf_len - off;
+      *ptr = (const uint8_t*)stream->buf + (size_t)off;
+      stream->npos += len;
+      return (int64_t)len;
+   }
+#endif
    if ((stream->hints & RFILE_HINT_UNBUFFERED) == 0)
    {
 #ifdef HAVE_SMBCLIENT

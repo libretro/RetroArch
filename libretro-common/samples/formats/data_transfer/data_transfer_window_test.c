@@ -1008,6 +1008,16 @@ static int callback_window_check(void)
    if (source.bytes_read != (data_transfer_window_is_reserved(dt) ? KEEP : source.length))
       fail("opening a window reads the head only once");
    if (!base || length != source.length) fail("callback window stable shape");
+   {
+      uint8_t bytes[4];
+      calls = source.calls;
+      if (!data_transfer_window_peek(dt, KEEP - 4, bytes, 4)
+            || memcmp(bytes, base + KEEP - 4, 4) || source.calls != calls)
+         fail("resident head peek avoids the reader");
+      data_transfer_window_punch(dt, 0, KEEP);
+      if (!data_transfer_window_peek(dt, 0, bytes, 4) || bytes[0] != 3)
+         fail("peek after punching the head");
+   }
    for (offset = KEEP; offset < source.length; offset += LOOKAHD)
    {
       size_t end = offset + LOOKAHD;

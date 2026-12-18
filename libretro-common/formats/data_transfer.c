@@ -326,6 +326,7 @@ struct data_transfer
    /* window mode (open_window): cyclic streaming state */
    uint8_t pooled;   /* map came from the slot pool                  */
    uint8_t window;   /* this dt is a cyclic window                   */
+   size_t  readable_head; /* contiguous head before the first punched page */
    size_t  keep;     /* head bytes always resident                   */
    size_t  wlo, whi; /* the moving window [wlo, whi)                 */
    size_t  wtell;    /* last consumer position seen by feed()        */
@@ -569,6 +570,7 @@ static data_transfer_t *data_transfer_start_window(data_transfer_t *dt, size_t k
    dt->window = 1;
    if (keep > dt->len)
       keep = dt->len;
+   dt->readable_head = keep;
    dt->keep   = keep;
    dt->wlo    = keep;
    dt->whi    = keep;
@@ -827,6 +829,8 @@ bool data_transfer_window_grow_keep(data_transfer_t *dt, size_t keep)
          return false;
       }
    }
+   if (dt->readable_head == dt->keep)
+      dt->readable_head = keep;
    dt->keep = keep;
    if (dt->pin_lo < dt->pin_hi)
    {
@@ -851,9 +855,14 @@ bool data_transfer_window_peek(data_transfer_t *dt, size_t off,
    if (!dt || !dt->window || dt->failed
          || off > dt->len || n > dt->len - off)
       return false;
-   if (!dt->map_len)
+   if (!n)
+      return true;
+   if (!dst)
+      return false;
+   /* The moving window may already have been reclaimed. Only reuse
+    * the permanent head up to its first hole, or the resident file. */
+   if (!dt->map_len || off + n <= dt->readable_head)
    {
-      /* fallback: whole file resident - copy out */
       memcpy(dst, dt->map + off, n);
       return true;
    }
@@ -881,6 +890,8 @@ void data_transfer_window_punch(data_transfer_t *dt, size_t from,
    t = (to / dt->page) * dt->page;
    if (t <= f)
       return;
+   if (f < dt->readable_head)
+      dt->readable_head = f;
 #ifdef DT_STRICT
    memdecommit(dt->map + f, t - f, true);
 #else
