@@ -359,14 +359,27 @@ int rmsgpack_write_uint(intfstream_t *fd, uint64_t value)
    return (int)len;
 }
 
+/* Keep the retry loop out of the common single-read path. */
+#if defined(__GNUC__)
+__attribute__((noinline))
+#endif
+static int rmsgpack_read_more(intfstream_t *fd, uint8_t *dst, size_t len,
+      int64_t n)
+{
+   while (n > 0 && (uint64_t)n < len)
+   {
+      dst += n;
+      len -= (size_t)n;
+      n = intfstream_read(fd, dst, len);
+   }
+   return n > 0 && (uint64_t)n == len ? 0 : -1;
+}
+
 /**
  * rmsgpack_read_exact:
  *
- * intfstream_read() reports a hard error as -1, but signals
- * end-of-file as a zero-length or short read.  Every length in a
- * MsgPack stream is exact - a type byte is one byte, a declared
- * payload is that many bytes - so a short read is a truncated or
- * malformed stream and never a successful parse.
+ * A positive short read can be followed by more data. Every length
+ * in a MsgPack stream is exact, so EOF before completion is an error.
  *
  * Checking only for -1 (as every read site here used to) makes the
  * reader treat EOF as success: rmsgpack_read() would leave its
@@ -380,11 +393,13 @@ int rmsgpack_write_uint(intfstream_t *fd, uint64_t value)
  */
 static int rmsgpack_read_exact(intfstream_t *fd, void *s, size_t len)
 {
-   if (len == 0)
+   int64_t n;
+   if (!len)
       return 0;
-   if (intfstream_read(fd, s, len) != (int64_t)len)
-      return -1;
-   return 0;
+   n = intfstream_read(fd, s, len);
+   if (n == (int64_t)len)
+      return 0;
+   return rmsgpack_read_more(fd, (uint8_t*)s, len, n);
 }
 
 int rmsgpack_read_uint(intfstream_t *fd, uint64_t *s, size_t len)
@@ -450,7 +465,7 @@ static void rmsgpack_src_init(struct rmsgpack_src *s, intfstream_t *fd)
 /* Puts the stream back on the position */
 static void rmsgpack_src_done(struct rmsgpack_src *s)
 {
-   if (s->lent)
+   if (s->lent && s->p != s->end)
       intfstream_seek(s->fd, (int64_t)s->pos, RETRO_VFS_SEEK_POSITION_START);
    s->lent = false;
    s->p    = s->end = NULL;
@@ -462,11 +477,9 @@ static bool rmsgpack_src_window_more(struct rmsgpack_src *s, size_t len)
 {
    const uint8_t *ptr = NULL;
    int64_t        n;
-   if (!s->view)
-      return false;
-   if (     s->lent
-         && intfstream_seek(s->fd, (int64_t)s->pos,
-            RETRO_VFS_SEEK_POSITION_START) < 0)
+   /* A partial loan belongs to the caller until it consumes the
+    * remaining bytes. Even a failed seek could invalidate it. */
+   if (!s->view || s->p != s->end)
       return false;
    n       = intfstream_view(s->fd, len > RMSGPACK_VIEW ? len : RMSGPACK_VIEW, &ptr);
    s->lent = n > 0;
@@ -484,25 +497,35 @@ static bool rmsgpack_src_window_more(struct rmsgpack_src *s, size_t len)
 
 static INLINE bool rmsgpack_src_window(struct rmsgpack_src *s, size_t len)
 {
-   if ((size_t)(s->end - s->p) >= len)
+   if (s->lent && (size_t)(s->end - s->p) >= len)
       return true;
    return rmsgpack_src_window_more(s, len);
 }
 
 /* @len octets at the position into @dst, and past them */
-static int rmsgpack_src_read(struct rmsgpack_src *s, void *dst, size_t len)
+static INLINE int rmsgpack_src_read(struct rmsgpack_src *s, void *dst, size_t len)
 {
    if (!len)
       return 0;
-   if (rmsgpack_src_window(s, len))
+   if (s->p == s->end)
+      rmsgpack_src_window_more(s, len);
+   if (s->lent)
    {
-      memcpy(dst, s->p, len);
-      s->p   += len;
-      s->pos += len;
-      return 0;
+      size_t take = (size_t)(s->end - s->p);
+      if (take > len)
+         take = len;
+      memcpy(dst, s->p, take);
+      s->p   += take;
+      s->pos += take;
+      if (take == len)
+         return 0;
+      /* The file is already positioned just past the loan. Consume
+       * its tail before the read invalidates the borrowed bytes. */
+      s->lent = false;
+      s->p = s->end = NULL;
+      dst = (uint8_t*)dst + take;
+      len -= take;
    }
-   /* more than a window: read where the position is */
-   rmsgpack_src_done(s);
    if (rmsgpack_read_exact(s->fd, dst, len) == -1)
       return -1;
    s->pos += len;
@@ -898,10 +921,19 @@ int rmsgpack_read_string_field(intfstream_t *fd, const char *field,
          else
          {
             char key[64];
-            if (     field_len > sizeof(key)
-                  || rmsgpack_src_read(&s, key, (size_t)len) == -1)
-               goto fail;
-            match = !memcmp(key, field, field_len);
+            size_t off = 0;
+            match = true;
+            while (off < field_len)
+            {
+               size_t n = field_len - off;
+               if (n > sizeof(key))
+                  n = sizeof(key);
+               if (rmsgpack_src_read(&s, key, n) == -1)
+                  goto fail;
+               if (memcmp(key, field + off, n))
+                  match = false;
+               off += n;
+            }
          }
       }
       else if (rmsgpack_src_skip(&s, len) < 0)
