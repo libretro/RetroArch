@@ -251,12 +251,17 @@ const char *path_get_archive_delim(const char *path)
  **/
 const char *path_get_extension(const char *path)
 {
-   const char *ext;
-   if (  path
-       && (ext = strrchr(path_basename(path), '.'))
-       && ext[1] != '\0')
-      return ext + 1;
-   return "";
+   const char *dot;
+   const char *p;
+   if (!path || !(dot = strrchr(path, '.')) || !dot[1])
+      return "";
+
+   /* The last dot belongs to the basename unless a separator follows
+    * it. Leave archive delimiters and literal hashes to path_basename. */
+   for (p = dot + 1; *p; p++)
+      if (PATH_CHAR_IS_SLASH(*p) || *p == '#')
+         return dot < path_basename(path) ? "" : dot + 1;
+   return dot + 1;
 }
 
 /**
