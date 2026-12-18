@@ -260,18 +260,43 @@ int main(void)
    d->free(h);
    for (i = 2; i <= 4; i += 2)
    {
+      static float storage[1536 * 4 + 1];
+      uint8_t *unaligned = (uint8_t*)storage + 1;
+      uint8_t reference[IEC61937_AC3_BURST_BYTES];
       size_t bytes = 1536 * i * sizeof(float);
       test_requested_layout = i == 2 ? AUDIO_LAYOUT_STEREO : AUDIO_LAYOUT_QUAD;
       h = d->init("ac3:hdmi:CARD=test,DEV=0", 48000, 64, &rate);
       assert(h && d->layout(h) == test_requested_layout);
       received = 0;
+      /* Compare the first burst from fresh encoders with identical PCM. */
+      assert(d->write(h, input, bytes) == (ssize_t)bytes);
+      assert(received == sizeof(reference));
+      memcpy(reference, carrier, sizeof(reference));
+      d->free(h);
+
+      h = d->init("ac3:hdmi:CARD=test,DEV=0", 48000, 64, &rate);
+      assert(h);
+      received = 0;
+      memcpy(unaligned, input, bytes);
+      assert(d->write(h, unaligned, bytes) == (ssize_t)bytes);
+      assert(received == sizeof(reference));
+      assert(!memcmp(reference, carrier, sizeof(reference)));
+      d->free(h);
+
+      h = d->init("ac3:hdmi:CARD=test,DEV=0", 48000, 64, &rate);
+      assert(h);
+      received = 0;
       assert(d->write(h, input, i * sizeof(float)) == (ssize_t)(i * sizeof(float)));
+      assert(d->write_begin(h, bytes, &region) == bytes - i * sizeof(float));
+      memset(region, 0, bytes - i * sizeof(float));
+      assert(d->write_end(h, 0) == 0 && !received);
       assert(d->write_begin(h, bytes, &region) == bytes - i * sizeof(float));
       memcpy(region, input + i, bytes - i * sizeof(float));
       assert(d->write_end(h, bytes - i * sizeof(float)) == (ssize_t)(bytes - i * sizeof(float)));
       assert(received == IEC61937_AC3_BURST_BYTES);
       rac3_decoder_reset(decoder);
       check_burst(decoder, carrier, i);
+      assert(!memcmp(reference, carrier, sizeof(reference)));
       d->free(h);
    }
    for (i = 0; i < 2; i++)
