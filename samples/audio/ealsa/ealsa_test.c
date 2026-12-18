@@ -503,12 +503,27 @@ int main(void)
        * now-full device must hand the accepted prefix back to the caller. */
       ealsa_mock_freeze(0);
       ealsa_mock_drain(1);
-      ealsa_mock_inject_ready(32);
+      ealsa_mock_inject_poll(POLLOUT, 32);
       before = ealsa_mock_polls();
       w = drv->write(h, frame, chunk);
       CHECK(w == (ssize_t)(2 * sizeof(float)), "stale readiness: %ld bytes", (long)w);
       CHECK(ealsa_mock_polls() - before == 8,
             "stale readiness: %u consecutive waits", ealsa_mock_polls() - before);
+
+      {
+         static const int errors[] = { -EIO, POLLNVAL, POLLHUP | POLLOUT };
+         unsigned j;
+         for (j = 0; j < sizeof(errors) / sizeof(errors[0]); j++)
+         {
+            ealsa_mock_inject_poll(errors[j], 2);
+            before = ealsa_mock_polls();
+            CHECK(drv->write(h, frame, chunk) < 0, "fatal poll without progress returned success");
+            ealsa_mock_drain(1);
+            CHECK(drv->write(h, frame, chunk) == (ssize_t)(2 * sizeof(float)),
+                  "fatal poll lost the accepted frame");
+            CHECK(ealsa_mock_polls() - before == 2, "retried a fatal poll");
+         }
+      }
 
       /* The first write on a started device reports what it took, or
        * the caller sends the opening chunk twice. */

@@ -1972,8 +1972,12 @@ static ssize_t tinyalsa_write(void *data, const void *buf, size_t len)
                 * returned a short write for no reason. */
                if (pr < 0 && errno == EINTR)
                   continue;
-               if (pr <= 0)
+               if (pr < 0 || (pfd.revents & (POLLHUP | POLLNVAL)))
+                  goto error;
+               if (!pr)
                   break;
+               /* POLLERR can signal an underrun. Retry the ioctl to
+                * obtain the PCM error and run the usual recovery. */
             }
             continue;
          }
@@ -1988,7 +1992,7 @@ static ssize_t tinyalsa_write(void *data, const void *buf, size_t len)
             if (ealsa_recover(ea))
                continue;
          }
-         return written ? (ssize_t)(written * ea->frame_bits / 8) : -1;
+         goto error;
       }
       if (x.result <= 0)
          break;
@@ -2011,6 +2015,9 @@ static ssize_t tinyalsa_write(void *data, const void *buf, size_t len)
       }
    }
    return (ssize_t)(written * ea->frame_bits / 8);
+
+error:
+   return written ? (ssize_t)(written * ea->frame_bits / 8) : -1;
 }
 
 /* Frames the device has played: what was handed to it, less what it

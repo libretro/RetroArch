@@ -80,7 +80,8 @@ static ealsa_mock_caps_t caps;
 static int      fds, next_fd = 5, started, paused, prepares, xrun_pending, nonblock_open;
 static int      frozen, fail_prepare;
 static size_t   xrun_at;
-static unsigned eintr_pending, interrupted_writes, ready_pending, polls;
+static unsigned eintr_pending, interrupted_writes, scripted_polls, polls;
+static int poll_result;
 static unsigned took_rate, took_channels, took_period, took_buffer;
 static int      took_format = -1, committed;
 static size_t   queued, written;
@@ -104,14 +105,18 @@ void ealsa_mock_reset(ealsa_mock_caps_t *c)
 {
    if (c) caps = *c; else caps_default();
    fds = started = paused = prepares = xrun_pending = nonblock_open = 0;
-   fail_prepare = 0; frozen = 0; eintr_pending = interrupted_writes = 0; ready_pending = 0; polls = 0;
+   fail_prepare = 0; frozen = 0; eintr_pending = interrupted_writes = 0; scripted_polls = 0; polls = 0;
    took_rate = took_channels = took_period = took_buffer = 0;
    took_format = -1; committed = 0; queued = written = 0;
    first_len = 0; chmap_reads = 0;
    memset(&sw_taken, 0, sizeof(sw_taken));
 }
 void ealsa_mock_drain(size_t frames) { queued = frames >= queued ? 0 : queued - frames; }
-void ealsa_mock_inject_ready(unsigned n) { ready_pending = n; }
+void ealsa_mock_inject_poll(int events_or_error, unsigned count)
+{
+   poll_result = events_or_error;
+   scripted_polls = count;
+}
 void ealsa_mock_inject_xruns(unsigned count, size_t after_frames)
 {
    xrun_pending = count;
@@ -380,10 +385,15 @@ int ealsa_mock_poll(void *fds_, unsigned n, int timeout)
       errno = EINTR;
       return -1;
    }
-   if (ready_pending)
+   if (scripted_polls)
    {
-      ready_pending--;
-      pfd->revents = POLLOUT;
+      scripted_polls--;
+      if (poll_result < 0)
+      {
+         errno = -poll_result;
+         return -1;
+      }
+      pfd->revents = (short)poll_result;
       return 1;
    }
    if (!paused && !frozen && queued < took_buffer)
