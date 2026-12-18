@@ -13463,6 +13463,33 @@ static INLINE bool audio_driver_pipe_widen_sparse(void *output, const void *inpu
          }
       return true;
    }
+   if (channels == 5 && (layout == (AUDIO_LAYOUT_5POINT1 & ~AUDIO_SPEAKER_LOW_FREQUENCY)
+            || layout == (AUDIO_LAYOUT_5POINT1_SURROUND & ~AUDIO_SPEAKER_LOW_FREQUENCY)))
+   {
+      /* 5.0 skips LFE. The final pair goes to back or side speakers. */
+      unsigned pair = (layout & AUDIO_SPEAKER_BACK_LEFT) ? 4 : 9;
+      if (floating)
+         for (f = 0; f < frames; f++)
+         {
+            uint8_t *out = dst + f * AUDIO_PIPE_CANON_CHANNELS * sizeof(float);
+            const uint8_t *in = src + f * 5 * sizeof(float);
+            memcpy(out, in, 3 * sizeof(float));
+            memset(out + 3 * sizeof(float), 0,
+                  (AUDIO_PIPE_CANON_CHANNELS - 3) * sizeof(float));
+            memcpy(out + pair * sizeof(float), in + 3 * sizeof(float), 2 * sizeof(float));
+         }
+      else
+         for (f = 0; f < frames; f++)
+         {
+            uint8_t *out = dst + f * AUDIO_PIPE_CANON_CHANNELS * sizeof(int16_t);
+            const uint8_t *in = src + f * 5 * sizeof(int16_t);
+            memcpy(out, in, 3 * sizeof(int16_t));
+            memset(out + 3 * sizeof(int16_t), 0,
+                  (AUDIO_PIPE_CANON_CHANNELS - 3) * sizeof(int16_t));
+            memcpy(out + pair * sizeof(int16_t), in + 3 * sizeof(int16_t), 2 * sizeof(int16_t));
+         }
+      return true;
+   }
    if (channels == 4 && layout == AUDIO_LAYOUT_QUAD)
    {
 #if defined(__SSE2__) && AUDIO_PIPE_CANON_CHANNELS == 11
