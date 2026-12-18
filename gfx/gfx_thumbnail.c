@@ -3035,6 +3035,7 @@ bool gfx_thumbnail_show_image(gfx_thumbnail_t *thumbnail, struct texture_image *
    if (!gfx_surface_submit_image_now_borrowed(surface, image))
       return false;
    GFX_THUMB_STATUS_STORE(&thumbnail->status, GFX_THUMBNAIL_STATUS_PENDING);
+   thumbnail->clipboard_image = true;
    gfx_thumbnail_surface_shown(thumbnail, surface, 0, false);
    return true;
 }
@@ -3300,6 +3301,7 @@ void gfx_thumbnail_reset(gfx_thumbnail_t *thumbnail)
    thumbnail->document_page = 0;
    gfx_spread_close(thumbnail->reader); thumbnail->reader=NULL;
    thumbnail->spread=false;
+   thumbnail->clipboard_image = false;
 #endif
    /* A live source ends with its thumbnail. */
    if (thumbnail == gfx_thumb_live)

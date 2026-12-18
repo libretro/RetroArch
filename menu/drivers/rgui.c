@@ -269,6 +269,7 @@ typedef struct
    unsigned dims;
    char path[PATH_MAX_LENGTH];
    bool is_valid;
+   bool clipboard_image;
 } thumbnail_t;
 
 typedef struct
@@ -3288,6 +3289,7 @@ static void rgui_process_thumbnail(
 
 thumbnail_ready:
    thumbnail->is_valid    = true;
+   thumbnail->clipboard_image = false;
 
    /* Tell menu that a display update is required */
    rgui->flags           |= RGUI_FLAG_FORCE_REDRAW;
@@ -3762,20 +3764,24 @@ RGUI_NOINLINE static void rgui_media_update(rgui_t *rgui, unsigned dims)
    }
    if (!target.user && (rgui->flags & RGUI_FLAG_SHOW_FULLSCREEN_THUMBNAIL)
          && rgui->fs_thumbnail.is_valid && !*rgui->media_requested_path
-         && (menu_media_selected_is_image(menu_state_get_ptr()) ||
+         && (rgui->fs_thumbnail.clipboard_image || menu_media_selected_is_image(menu_state_get_ptr()) ||
              menu_media_selected_in_history(menu_state_get_ptr())))
    {
       target.user = rgui;
       target.identity = &rgui->fs_thumbnail;
       target.image = true;
-      target.spread = rgui_toggle_spread;
-      target.scroll_spread = rgui_scroll_spread;
-      target.spread_active = rgui->spread;
+      if (!rgui->fs_thumbnail.clipboard_image)
+      {
+         target.spread = rgui_toggle_spread;
+         target.scroll_spread = rgui_scroll_spread;
+         target.spread_active = rgui->spread;
+      }
       target.image_dims = rgui->fs_thumbnail.dims;
       target.state = rgui_document_state;
    }
    if (target.user && !target.image) rgui_media_audio_target(rgui, &target);
-   target.source_path = target.image && !rgui->document ? rgui->fs_thumbnail.path :
+   target.source_path = target.image && !rgui->document
+         ? (rgui->fs_thumbnail.clipboard_image ? NULL : rgui->fs_thumbnail.path) :
          target.user ? rgui->media_path : NULL;
    menu_input_get_pointer_state(&rgui->media_pointer);
    rgui->media.settings_user = rgui;
@@ -10330,6 +10336,7 @@ static int rgui_environ(
                   (struct texture_image*)data);
             if (!rgui->fs_thumbnail.is_valid)
                return -1;
+            rgui->fs_thumbnail.clipboard_image = true;
             rgui_media_settings_show(rgui);
             return 0;
          }

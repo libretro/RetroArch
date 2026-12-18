@@ -185,6 +185,8 @@ static gfx_thumbnail_t *menu_media_controls_picture(
       menu_state_get_ptr()->thumbnail_path_data;
    const char *path = media->picture_path;
    gfx_thumbnail_t *picture;
+   if (primary && primary->clipboard_image)
+      return primary;
    if ((!path || !*path) && paths)
       path = paths->content_path;
    if (!path || !*path)
@@ -495,15 +497,19 @@ void menu_media_controls_thumbnail(menu_media_controls_t *media,
       if (picture)
       {
          target.user     = picture;
-         target.identity = (const void*)(uintptr_t)picture->file_hash;
+         target.identity = picture->clipboard_image ? (const void*)picture
+               : (const void*)(uintptr_t)picture->file_hash;
          target.state    = menu_media_controls_image_state;
          target.image    = true;
          target.image_dims = picture->dims;
-         target.spread = gfx_thumbnail_toggle_spread;
-         target.spread_active = picture->spread;
-         target.scroll_spread = gfx_thumbnail_scroll_spread;
-         target.source_path = media->picture_path && *media->picture_path ? media->picture_path :
-               menu_state_get_ptr()->thumbnail_path_data->content_path;
+         if (!picture->clipboard_image)
+         {
+            target.spread = gfx_thumbnail_toggle_spread;
+            target.spread_active = picture->spread;
+            target.scroll_spread = gfx_thumbnail_scroll_spread;
+            target.source_path = media->picture_path && *media->picture_path ? media->picture_path :
+                  menu_state_get_ptr()->thumbnail_path_data->content_path;
+         }
          if (picture->document)
          {
             target.identity = picture->document;
