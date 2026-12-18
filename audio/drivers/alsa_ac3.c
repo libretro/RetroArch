@@ -214,13 +214,29 @@ static bool alsa_ac3_start(void *data, bool shutdown)
    return true;
 }
 
+/* Each complete carrier burst frees the gather buffer for another
+ * input block. A short carrier write leaves that buffer unavailable
+ * to the next write until the pending burst has drained. */
+static size_t alsa_ac3_input_frames(size_t carrier_room)
+{
+   return carrier_room - carrier_room % ALSA_AC3_FRAMES + ALSA_AC3_FRAMES;
+}
+
 static size_t alsa_ac3_avail(void *data)
 {
    alsa_ac3_t *a = (alsa_ac3_t*)data;
    snd_pcm_sframes_t n = snd_pcm_avail_update(a->pcm);
    int buffered = retro_atomic_load_acquire_int(&a->buffered);
-   if (n < 0)
-      n = (n == -EPIPE || n == -ESTRPIPE) ? a->capacity : 0;
+   if (n == -EPIPE || n == -ESTRPIPE)
+   {
+      n = a->capacity;
+      if (buffered < 0)
+         buffered = -ALSA_AC3_FRAMES; /* recovery restarts at the preamble */
+   }
+   else if (n < 0)
+      return 0;
+   else if ((snd_pcm_uframes_t)n > a->capacity)
+      n = a->capacity;
    if (buffered < 0)
    {
       if (n < -buffered)
@@ -228,13 +244,13 @@ static size_t alsa_ac3_avail(void *data)
       n += buffered;
       buffered = 0;
    }
-   return ((size_t)n + ALSA_AC3_FRAMES - buffered) * a->stride;
+   return (alsa_ac3_input_frames((size_t)n) - buffered) * a->stride;
 }
 
 static size_t alsa_ac3_capacity(void *data)
 {
    alsa_ac3_t *a = (alsa_ac3_t*)data;
-   return (a->capacity + ALSA_AC3_FRAMES) * a->stride;
+   return alsa_ac3_input_frames(a->capacity) * a->stride;
 }
 
 static size_t alsa_ac3_wait(void *data, size_t len)

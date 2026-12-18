@@ -10,6 +10,12 @@ extern uint32_t test_requested_layout;
 static uint8_t carrier[IEC61937_AC3_BURST_BYTES * 2];
 static size_t received;
 static int block_once, underrun_once;
+static snd_pcm_sframes_t carrier_room;
+snd_pcm_sframes_t __wrap_snd_pcm_avail_update(snd_pcm_t *pcm)
+{
+   (void)pcm;
+   return carrier_room;
+}
 
 int __real_snd_pcm_open(snd_pcm_t **, const char *, snd_pcm_stream_t, int);
 int __wrap_snd_pcm_open(snd_pcm_t **pcm, const char *name, snd_pcm_stream_t stream, int mode)
@@ -79,6 +85,12 @@ int main(void)
    assert(d->layout(h) == AUDIO_LAYOUT_5POINT1_SURROUND);
    d->set_nonblock_state(h, true);
    assert(d->write(h, input, 24) == 24);
+   carrier_room = 1535;
+   assert(d->write_avail(h) == sizeof(input) - 24);
+   carrier_room++;
+   assert(d->write_avail(h) == 2 * sizeof(input) - 24);
+   carrier_room = -ENODEV;
+   assert(d->write_avail(h) == 0);
    assert(d->stop(h) && d->start(h, false));
    for (i = 0; i < sizeof(input) / sizeof(input[0]); i++)
       input[i] = ((int)(i % 71) - 35) / 64.0f;
@@ -87,6 +99,12 @@ int main(void)
    block_once = 1;
    assert(d->write(h, input, sizeof(input)) == sizeof(input));
    assert(received == 91 * 4);
+   carrier_room = 1536 - 91 - 1;
+   assert(d->write_avail(h) == 0);
+   carrier_room++;
+   assert(d->write_avail(h) == sizeof(input));
+   carrier_room += 17;
+   assert(d->write_avail(h) == sizeof(input));
    assert(d->write(h, input, 24) == 24);
    assert(received == IEC61937_AC3_BURST_BYTES);
    assert(d->write_begin(h, sizeof(input), &region) == sizeof(input) - 24);

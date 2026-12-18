@@ -18,7 +18,7 @@ SOURCES_C := alsa_ac3_test.c ../alsa_chmap/stubs_retroarch.c \
    $(LIBRETRO_COMM_DIR)/formats/iec61937/iec61937.c
 
 CFLAGS += -Wall $(INCDIRS) -DHAVE_ALSA -DHAVE_RAC3 -D_GNU_SOURCE
-LDFLAGS += -lasound -lm -Wl,--wrap=snd_pcm_open -Wl,--wrap=snd_pcm_writei
+LDFLAGS += -lasound -lm -Wl,--wrap=snd_pcm_avail_update -Wl,--wrap=snd_pcm_open -Wl,--wrap=snd_pcm_writei
 
 ifneq ($(SAN),)
    SANITIZER := $(SAN)
