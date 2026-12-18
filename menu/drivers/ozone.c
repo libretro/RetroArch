@@ -1060,81 +1060,6 @@ static const float ozone_sidebar_gradient_bottom_hacking_the_kernel[16]     = {
    0.0f, 0.13333333f, 0.0f, 1.0f,
 };
 
-static const float ozone_sidebar_gradient_top_twilight_zone[16]             = {
-   0.0078431f, 0.0f, 0.0156862f, 1.0f,
-   0.0078431f, 0.0f, 0.0156862f, 1.0f,
-   0.0078431f, 0.0f, 0.0156862f, 1.0f,
-   0.0078431f, 0.0f, 0.0156862f, 1.0f,
-};
-
-static const float ozone_sidebar_gradient_bottom_twilight_zone[16]          = {
-   0.0078431f, 0.0f, 0.0156862f, 1.0f,
-   0.0078431f, 0.0f, 0.0156862f, 1.0f,
-   0.0078431f, 0.0f, 0.0156862f, 1.0f,
-   0.0078431f, 0.0f, 0.0156862f, 1.0f,
-};
-
-static const float ozone_sidebar_gradient_top_dracula[16]                   = {
-   0.2666666f, 0.2784314f, 0.3529412f, 1.0f,
-   0.2666666f, 0.2784314f, 0.3529412f, 1.0f,
-   0.2666666f, 0.2784314f, 0.3529412f, 1.0f,
-   0.2666666f, 0.2784314f, 0.3529412f, 1.0f,
-};
-
-static const float ozone_sidebar_gradient_bottom_dracula[16]                = {
-   0.2666666f, 0.2784314f, 0.3529412f, 1.0f,
-   0.2666666f, 0.2784314f, 0.3529412f, 1.0f,
-   0.2666666f, 0.2784314f, 0.3529412f, 1.0f,
-   0.2666666f, 0.2784314f, 0.3529412f, 1.0f,
-};
-
-static const float ozone_sidebar_gradient_top_evergarden[16]                   =
-   COLOR_HEX_TO_FLOAT(0x1C2225, 1.0f);
-
-static const float ozone_sidebar_gradient_bottom_evergarden[16]                =
-   COLOR_HEX_TO_FLOAT(0x1C2225, 1.0f);
-
-static const float ozone_sidebar_gradient_top_selenium[16]            = {
-   0.1019608f, 0.1019608f, 0.1019608f, 1.0f,
-   0.1019608f, 0.1019608f, 0.1019608f, 1.0f,
-   0.1019608f, 0.1019608f, 0.1019608f, 1.0f,
-   0.1019608f, 0.1019608f, 0.1019608f, 1.0f,
-};
-
-static const float ozone_sidebar_gradient_top_solarized_dark[16]            = {
-   0.0000000f, 0.1294118f, 0.1725490f, 1.0f,
-   0.0000000f, 0.1294118f, 0.1725490f, 1.0f,
-   0.0000000f, 0.1294118f, 0.1725490f, 1.0f,
-   0.0000000f, 0.1294118f, 0.1725490f, 1.0f,
-};
-
-static const float ozone_sidebar_gradient_bottom_selenium[16]         = {
-   0.1019608f, 0.1019608f, 0.1019608f, 1.0f,
-   0.1019608f, 0.1019608f, 0.1019608f, 1.0f,
-   0.1019608f, 0.1019608f, 0.1019608f, 1.0f,
-   0.1019608f, 0.1019608f, 0.1019608f, 1.0f,
-};
-static const float ozone_sidebar_gradient_bottom_solarized_dark[16]         = {
-   0.0000000f, 0.1294118f, 0.1725490f, 1.0f,
-   0.0000000f, 0.1294118f, 0.1725490f, 1.0f,
-   0.0000000f, 0.1294118f, 0.1725490f, 1.0f,
-   0.0000000f, 0.1294118f, 0.1725490f, 1.0f,
-};
-
-static const float ozone_sidebar_gradient_top_solarized_light[16]           = {
-   1.0000000f, 1.0000000f, 0.9294118f, 1.0f,
-   1.0000000f, 1.0000000f, 0.9294118f, 1.0f,
-   1.0000000f, 1.0000000f, 0.9294118f, 1.0f,
-   1.0000000f, 1.0000000f, 0.9294118f, 1.0f,
-};
-
-static const float ozone_sidebar_gradient_bottom_solarized_light[16]        = {
-   1.0000000f, 1.0000000f, 0.9294118f, 1.0f,
-   1.0000000f, 1.0000000f, 0.9294118f, 1.0f,
-   1.0000000f, 1.0000000f, 0.9294118f, 1.0f,
-   1.0000000f, 1.0000000f, 0.9294118f, 1.0f,
-};
-
 static const float ozone_sidebar_background_gray_dark[16]                   =
    COLOR_HEX_TO_FLOAT(0x101010, 0.0f);
 
@@ -1608,8 +1533,8 @@ static ozone_theme_t ozone_theme_twilight_zone = {
 
    /* Sidebar color */
    ozone_sidebar_background_twilight_zone,               /* sidebar_background */
-   ozone_sidebar_gradient_top_twilight_zone,             /* sidebar_top_gradient */
-   ozone_sidebar_gradient_bottom_twilight_zone,          /* sidebar_bottom_gradient */
+   ozone_sidebar_background_twilight_zone,               /* sidebar_top_gradient */
+   ozone_sidebar_background_twilight_zone,               /* sidebar_bottom_gradient */
 
    /* Fancy cursor colors */
    ozone_border_0_twilight_zone,                         /* cursor_border_0 */
@@ -1646,8 +1571,8 @@ static ozone_theme_t ozone_theme_dracula = {
 
    /* Sidebar color */
    ozone_sidebar_background_dracula,                     /* sidebar_background */
-   ozone_sidebar_gradient_top_dracula,                   /* sidebar_top_gradient */
-   ozone_sidebar_gradient_bottom_dracula,                /* sidebar_bottom_gradient */
+   ozone_sidebar_background_dracula,                     /* sidebar_top_gradient */
+   ozone_sidebar_background_dracula,                     /* sidebar_bottom_gradient */
 
    /* Fancy cursor colors */
    ozone_border_0_dracula,                               /* cursor_border_0 */
@@ -1684,8 +1609,8 @@ static ozone_theme_t ozone_theme_evergarden = {
 
    /* Sidebar color */
    ozone_sidebar_background_evergarden,                  /* sidebar_background */
-   ozone_sidebar_gradient_top_evergarden,                /* sidebar_top_gradient */
-   ozone_sidebar_gradient_bottom_evergarden,             /* sidebar_bottom_gradient */
+   ozone_sidebar_background_evergarden,                  /* sidebar_top_gradient */
+   ozone_sidebar_background_evergarden,                  /* sidebar_bottom_gradient */
 
    /* Fancy cursor colors */
    ozone_border_0_evergarden,                            /* cursor_border_0 */
@@ -1722,8 +1647,8 @@ static ozone_theme_t ozone_theme_solarized_dark = {
 
    /* Sidebar color */
    ozone_sidebar_background_solarized_dark,              /* sidebar_background */
-   ozone_sidebar_gradient_top_solarized_dark,            /* sidebar_top_gradient */
-   ozone_sidebar_gradient_bottom_solarized_dark,         /* sidebar_bottom_gradient */
+   ozone_sidebar_background_solarized_dark,              /* sidebar_top_gradient */
+   ozone_sidebar_background_solarized_dark,              /* sidebar_bottom_gradient */
 
    /* Fancy cursor colors */
    ozone_border_0_solarized_dark,                        /* cursor_border_0 */
@@ -1760,8 +1685,8 @@ static ozone_theme_t ozone_theme_solarized_light = {
 
    /* Sidebar color */
    ozone_sidebar_background_solarized_light,             /* sidebar_background */
-   ozone_sidebar_gradient_top_solarized_light,           /* sidebar_top_gradient */
-   ozone_sidebar_gradient_bottom_solarized_light,        /* sidebar_bottom_gradient */
+   ozone_sidebar_background_solarized_light,             /* sidebar_top_gradient */
+   ozone_sidebar_background_solarized_light,             /* sidebar_bottom_gradient */
 
    /* Fancy cursor colors */
    ozone_border_0_solarized_light,                       /* cursor_border_0 */
@@ -1914,8 +1839,8 @@ static ozone_theme_t ozone_theme_selenium = {
 
    /* Sidebar color */
    ozone_sidebar_background_selenium,              /* sidebar_background */
-   ozone_sidebar_gradient_top_selenium,            /* sidebar_top_gradient */
-   ozone_sidebar_gradient_bottom_selenium,         /* sidebar_bottom_gradient */
+   ozone_sidebar_background_selenium,              /* sidebar_top_gradient */
+   ozone_sidebar_background_selenium,              /* sidebar_bottom_gradient */
 
    /* Fancy cursor colors */
    ozone_border_0_selenium,                        /* cursor_border_0 */
