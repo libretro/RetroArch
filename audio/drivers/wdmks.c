@@ -3134,19 +3134,21 @@ static ssize_t wdmks_write(void *data, const void *buf, size_t size)
             size_t  n = rac3_encode_frame(w->ac3, pcm,
                   frame, w->ac3_encoded_capacity);
             wdmks_packet_t *p = &w->packets[w->next];
-            bool direct = n && fits && wdmks_packet_writable(w, p);
+            size_t packed = 8 + n + (n & 1);
+            bool payload_fits = packed <= w->packet_bytes;
+            bool direct = n && payload_fits && wdmks_packet_writable(w, p);
             size_t b;
             ssize_t written;
 
             w->ac3_in_frames = 0;
-            if (!n || (fits && !direct && retro_atomic_load_acquire_int(&w->dead)))
+            if (!n || (payload_fits && !direct && retro_atomic_load_acquire_int(&w->dead)))
                return wdmks_ac3_write_error(w, at - take);
             if (fits && !direct)
             {
                w->ac3_pending_frame_bytes = n;
                return (ssize_t)(at * w->ac3_frame_size);
             }
-            if (direct)
+            if (fits)
             {
                b = iec61937_wrap_ac3(frame, n, 0, p->data, IEC61937_AC3_BURST_BYTES);
                if (!b || !wdmks_packet_submit(w, p, b))
@@ -3158,8 +3160,8 @@ static ssize_t wdmks_write(void *data, const void *buf, size_t size)
             /* Only the four preamble words and the word-aligned frame
              * need storage. The remaining packets carry zeros. */
             b = IEC61937_AC3_BURST_BYTES;
-            w->ac3_packed_bytes = 8 + n + (n & 1);
-            if (!p->pending && w->ac3_packed_bytes <= w->packet_bytes)
+            w->ac3_packed_bytes = packed;
+            if (direct)
             {
                size_t first = w->packet_bytes;
                if (!iec61937_burst(IEC61937_AC3, frame, n, true,
@@ -3176,7 +3178,8 @@ static ssize_t wdmks_write(void *data, const void *buf, size_t size)
                if (!iec61937_burst(IEC61937_AC3, frame, n, true,
                         w->ac3_packed_bytes, burst, b))
                   return wdmks_ac3_write_error(w, at - take);
-               written = wdmks_write_packets(w, burst, b, w->ac3_packed_bytes);
+               /* A packet checked above has already had its wait. */
+               written = payload_fits ? 0 : wdmks_write_packets(w, burst, b, packed);
                if (written < 0)
                   return wdmks_ac3_write_error(w, at - take);
             }

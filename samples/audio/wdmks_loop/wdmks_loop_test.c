@@ -2238,18 +2238,32 @@ static void run_ac3_packets(void)
    }
    w.next = 0;
    w.packet_bytes = 4096;
+   w.packets[0].pending = true;
+   completed_packet = &w.packets[0].overlapped;
+   completion_polls = 1;
    w.packets[1].pending = true;
    memset(packets, 0x55, sizeof(packets));
    memset(gather, 0x55, sizeof(gather));
    check(wdmks_write(&w, pcm, sizeof(pcm)) == sizeof(pcm)
          && w.ac3_burst_at == 4096 && ((uint8_t*)gather)[0] == 0x55
          && !memcmp(packets[0], expected, 4096),
-         "first packet holds the complete payload without staging");
+         "completed first packet holds the complete payload without staging");
+   completed_packet = NULL;
    w.packets[1].pending = false;
    check(wdmks_write(&w, pcm, 0) == 0 && !w.ac3_burst_len
          && w.packets[1].header.DataUsed == 2048
          && !memcmp(packets[1], expected + 4096, 2048) && packets[1][2048] == 0x55,
          "retry writes only the remaining padding");
+   w.packets[2].pending = true;
+   completed_packet = &w.packets[2].overlapped;
+   completion_polls = 0;
+   check(wdmks_write(&w, pcm, sizeof(pcm)) == sizeof(pcm)
+         && completion_polls == 1 && w.next == 2 && !w.ac3_burst_at
+         && w.ac3_burst_len == sizeof(expected) && packets[2][0] == 0x55,
+         "busy payload packet is polled once and left untouched");
+   check(wdmks_write(&w, pcm, 0) == 0 && !w.ac3_burst_len && !w.next,
+         "staged payload drains on the next completion");
+   completed_packet = NULL;
 
    rac3_encoder_free(w.ac3);
    w.ac3 = rac3_encoder_new(48000, 3, 448);
