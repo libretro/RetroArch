@@ -1563,13 +1563,16 @@ static void check_borrowed_surround_remap(void)
       AUDIO_LAYOUT_5POINT1, AUDIO_LAYOUT_5POINT1_SURROUND,
       AUDIO_LAYOUT_QUAD, AUDIO_LAYOUT_QUAD, AUDIO_LAYOUT_QUAD,
       AUDIO_LAYOUT_QUAD, AUDIO_LAYOUT_5POINT1, AUDIO_LAYOUT_5POINT1_SURROUND, AUDIO_LAYOUT_7POINT1,
-      AUDIO_LAYOUT_STEREO | AUDIO_SPEAKER_FRONT_CENTER, 0x407u, 0x637u };
+      AUDIO_LAYOUT_STEREO | AUDIO_SPEAKER_FRONT_CENTER, 0x407u, 0x637u,
+      0x007u, 0x407u, 0x637u, 0x637u, 0x637u, 0x637u };
    static const unsigned to[] = { AUDIO_LAYOUT_5POINT1, AUDIO_LAYOUT_5POINT1_SURROUND,
       AUDIO_LAYOUT_QUAD, AUDIO_LAYOUT_QUAD, AUDIO_LAYOUT_QUAD,
       AUDIO_LAYOUT_7POINT1, AUDIO_LAYOUT_7POINT1,
       AUDIO_LAYOUT_5POINT1, AUDIO_LAYOUT_5POINT1_SURROUND, AUDIO_LAYOUT_7POINT1,
       AUDIO_LAYOUT_STEREO, AUDIO_LAYOUT_STEREO, AUDIO_LAYOUT_STEREO, AUDIO_LAYOUT_STEREO,
-      AUDIO_LAYOUT_STEREO, AUDIO_LAYOUT_STEREO, AUDIO_LAYOUT_STEREO };
+      AUDIO_LAYOUT_STEREO, AUDIO_LAYOUT_STEREO, AUDIO_LAYOUT_STEREO,
+      AUDIO_LAYOUT_QUAD, AUDIO_LAYOUT_5POINT1, AUDIO_LAYOUT_QUAD,
+      AUDIO_LAYOUT_5POINT1, AUDIO_LAYOUT_5POINT1_SURROUND, AUDIO_LAYOUT_7POINT1 };
    unsigned mode, i;
    for (i = 0; i < ARRAY_SIZE(pcm); i++)
    {
@@ -1643,14 +1646,20 @@ static void check_borrowed_surround_remap(void)
          CHECK(!memcmp(st.binaural.delay, ref.binaural.delay, sizeof(st.binaural.delay)));
          CHECK(st.upmix.lfe_state == ref.upmix.lfe_state);
       }
-      else if (!floating && !float_device)
+      else if (!float_device)
       {
+         if (floating)
+         {
+            convert_float_to_s16(st.extra.out_i, st.extra.read_f, 7 * ch);
+            st.extra.read_i = st.extra.out_i;
+            convert_float_to_s16(compact_i, compact_f, 7 * ch);
+         }
          audio_driver_extra_merge_s16(&ref, expected_i, 1, 6);
          audio_driver_extra_merge_s16(&st, actual_i, 1, 2);
          audio_driver_extra_merge_s16(&st, actual_i + 2 * och, 3, 4);
          CHECK(!memcmp(actual_i, expected_i, sizeof(actual_i)));
       }
-      else
+      if (!st.virtualize && (floating || float_device))
       {
          audio_driver_extra_merge_f32(&ref, expected_f, 1, 6);
          audio_driver_extra_merge_f32(&st, actual_f, 1, 2);
@@ -1928,7 +1937,7 @@ static void check_mapped_headphone_layouts(void)
    {
       st.extra.positions = mask << 2;
       st.extra.channels = audio_layout_channels(st.extra.positions);
-      if (audio_driver_direct_headphone_extras(&st))
+      if (audio_driver_standard_extras(&st))
          continue;
       for (mode = 0; mode < 4; mode++)
       {
@@ -2012,7 +2021,7 @@ static void check_virtual_surround_input(void)
       direct.extra.read_int16 = st.extra.read_int16;
       direct.extra.channels = st.extra.channels;
       direct.extra.positions = st.extra.positions;
-      CHECK(audio_driver_direct_headphone_extras(&direct) == (mode < 160));
+      CHECK(audio_driver_standard_extras(&direct) == (mode < 160));
       audio_binaural_process(&st.binaural, ears, expected, 2);
       audio_stage_binaural_f32(&direct, split, 0, 1, &u);
       audio_stage_binaural_f32(&direct, split + 2, 1, 1, &u);

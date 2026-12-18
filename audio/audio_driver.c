@@ -1932,7 +1932,7 @@ static INLINE unsigned audio_driver_51_to_71_pair(unsigned ch, unsigned och,
    return 0;
 }
 
-static bool audio_driver_direct_headphone_extras(const audio_driver_state_t *st)
+static bool audio_driver_standard_extras(const audio_driver_state_t *st)
 {
    unsigned ch = st->extra.channels;
    uint32_t pos = st->extra.positions;
@@ -1947,20 +1947,22 @@ static INLINE bool audio_driver_can_borrow_extras(const audio_driver_state_t *st
       return false;
    /* Headphones mix in float before the final device conversion. */
    if (st->virtualize && st->out_channels <= 2)
-      return !slots || !audio_driver_direct_headphone_extras(st);
+      return !slots || !audio_driver_standard_extras(st);
+   if (floating && !(AUDIO_FLAGS_GET(st) & AUDIO_FLAG_USE_FLOAT))
+   {
+#ifdef __SSE2__
+      return !slots && audio_driver_can_narrow_surround(st);
+#else
+      return false;
+#endif
+   }
+   /* The generic speaker map reads packed and canonical sources. An
+    * exact layout match still uses the contiguous copy path. */
+   if (!st->virtualize && st->out_channels > 2 && !audio_driver_standard_extras(st))
+      return !audio_driver_extra_prefix(st->extra.channels, st->out_channels,
+            st->extra.positions, st->out_layout);
    if (slots)
       return false;
-   if (floating)
-   {
-      if (!(AUDIO_FLAGS_GET(st) & AUDIO_FLAG_USE_FLOAT))
-      {
-#ifdef __SSE2__
-         return audio_driver_can_narrow_surround(st);
-#else
-         return false;
-#endif
-      }
-   }
    return audio_driver_has_quad_pairs(st) ||
          audio_driver_has_full_layout(st, st->out_layout, st->out_channels) ||
          (!st->virtualize &&
@@ -4857,13 +4859,13 @@ struct audio_extra_map
 };
 
 static void audio_driver_map_extras(audio_driver_state_t *audio_st,
-      struct audio_extra_map *map, uint32_t dev_layout)
+      struct audio_extra_map *map, uint32_t dev_layout, bool read_pcm)
 {
    const struct audio_record_source *core = audio_driver_extra_source(audio_st);
    uint32_t pos = audio_st->extra.positions;
    bool canonical = false;
    unsigned start = 0, n = 0, bit;
-   /* Mapped headphones can read the original frame through the last
+   /* Mapped outputs can read the original frame through the last
     * span. Packed frames start with two fronts, canonical slots use bits. */
    map->pcm = audio_st->extra.read_i;
    map->samples = audio_st->extra.read_f;
@@ -4899,7 +4901,7 @@ static void audio_driver_map_extras(audio_driver_state_t *audio_st,
       map->dst[n] = (dev_layout & to) ? audio_driver_extra_slot(dev_layout, to) : -(int)bit - 1;
       n++;
    }
-   if (!audio_st->extra.read_int16)
+   if (!read_pcm)
       map->pcm = NULL;
    map->count = n;
 }
@@ -5076,7 +5078,7 @@ static void audio_driver_extra_merge_layout_f32(audio_driver_state_t *audio_st,
       }
       return;
    }
-   audio_driver_map_extras(audio_st, &map, dev_layout);
+   audio_driver_map_extras(audio_st, &map, dev_layout, audio_st->extra.read_int16);
    for (f = 0; f < frames; f++)
       audio_driver_merge_mapped_frame(&map, first + f, dev + f * och, NULL);
 }
@@ -5088,8 +5090,8 @@ static void audio_driver_extra_merge_s16(audio_driver_state_t *audio_st,
    const unsigned och = audio_st->out_channels;
    const uint32_t pos = audio_st->extra.positions;
    const uint32_t dev_layout = audio_st->out_layout;
-   int dst[11], srcslot[11];
-   unsigned n = 0, bit, k;
+   struct audio_extra_map map;
+   unsigned k;
    size_t f;
    if (audio_driver_copy_matching_extra(dev, audio_st,
             first, frames, sizeof(int16_t), ch, och, pos, dev_layout)
@@ -5151,37 +5153,20 @@ static void audio_driver_extra_merge_s16(audio_driver_state_t *audio_st,
       }
       return;
    }
-   for (bit = 2; bit < 11; bit++)
-   {
-      uint32_t p = 1u << bit, to = p;
-      if (!(pos & p))
-         continue;
-      srcslot[n] = audio_driver_extra_slot(pos, p);
-      if (!(dev_layout & to))
-      {
-         if (p == AUDIO_SPEAKER_BACK_LEFT)  to = AUDIO_SPEAKER_SIDE_LEFT;
-         if (p == AUDIO_SPEAKER_BACK_RIGHT) to = AUDIO_SPEAKER_SIDE_RIGHT;
-         if (p == AUDIO_SPEAKER_SIDE_LEFT)  to = AUDIO_SPEAKER_BACK_LEFT;
-         if (p == AUDIO_SPEAKER_SIDE_RIGHT) to = AUDIO_SPEAKER_BACK_RIGHT;
-         /* Reserve the alternate slot for its exact source when present. */
-         if (pos & to)
-            to = p;
-      }
-      dst[n] = (dev_layout & to) ? audio_driver_extra_slot(dev_layout, to) : -(int)bit - 1;
-      n++;
-   }
+   /* A float resampler may already have narrowed into read_i here. */
+   audio_driver_map_extras(audio_st, &map, dev_layout, true);
    for (f = 0; f < frames; f++)
    {
-      const int16_t *e = audio_st->extra.read_i + (first + f) * ch;
+      const int16_t *e = map.pcm + (first + f) * map.stride;
       int16_t *d = dev + f * och;
-      for (k = 0; k < n; k++)
+      for (k = 0; k < map.count; k++)
       {
-         if (dst[k] >= 0)
-            d[dst[k]] = e[srcslot[k]];
+         if (map.dst[k] >= 0)
+            d[map.dst[k]] = e[map.src[k]];
          else
          {
-            unsigned b = (unsigned)(-dst[k] - 1);
-            int32_t v = ((int32_t)e[srcslot[k]] * 23170 + 16384) >> 15;
+            unsigned b = (unsigned)(-map.dst[k] - 1);
+            int32_t v = ((int32_t)e[map.src[k]] * 23170 + 16384) >> 15;
             int32_t l = d[0], r = d[1];
             if (b == 3) continue;
             if (b == 2 || b == 8) { l += v; r += v; }
@@ -5513,11 +5498,11 @@ static void audio_driver_render_ears(audio_driver_state_t *st, float *out,
    unsigned extras = u->merge ? st->extra.channels : 0;
    struct audio_surround_view vsrc = {0};
    struct audio_extra_map map;
-   bool mapped = extras && !audio_driver_direct_headphone_extras(st);
+   bool mapped = extras && !audio_driver_standard_extras(st);
    size_t f;
    float bass = st->upmix.lfe_state;
    if (mapped)
-      audio_driver_map_extras(st, &map, AUDIO_LAYOUT_5POINT1);
+      audio_driver_map_extras(st, &map, AUDIO_LAYOUT_5POINT1, st->extra.read_int16);
    else if (extras)
    {
       vsrc = audio_driver_surround_view(st);
