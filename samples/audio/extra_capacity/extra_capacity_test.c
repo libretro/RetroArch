@@ -2010,6 +2010,36 @@ static void check_float_gather(void)
          }
 }
 
+static void check_float_front_view(void)
+{
+   const float gains[] = {0.0f, 0.375f, 1.0f, 1.125f};
+   float wide[11 * 17], scratch[34], actual[35], synth[34];
+   unsigned ch, i, g, mix;
+   for (i = 0; i < ARRAY_SIZE(wide); i++)
+      wide[i] = ((int)i - 77) / 61.0f;
+   for (i = 0; i < ARRAY_SIZE(synth); i++)
+      synth[i] = ((int)i - 11) / 19.0f;
+   for (ch = 4; ch <= 11; ch++)
+   {
+      struct audio_front_view view;
+      memset(scratch, 0, sizeof(scratch));
+      audio_driver_render_fronts(&view, scratch, wide, ch);
+      for (g = 0; g < ARRAY_SIZE(gains); g++)
+         for (mix = 0; mix < 2; mix++)
+         {
+            actual[34] = 9.0f;
+            audio_driver_front_float(actual, &view, 17, gains[g], mix ? synth : NULL);
+            for (i = 0; i < 34; i++)
+            {
+               float expected = wide[(i / 2) * ch + i % 2] * gains[g];
+               if (mix) expected += synth[i] * gains[g];
+               CHECK(actual[i] == expected && scratch[i] == 0.0f);
+            }
+            CHECK(actual[34] == 9.0f);
+         }
+   }
+}
+
 static void check_front_view(void)
 {
    static const float gains[] = { 0.0f, 0.375f, 1.0f, 1.125f };
@@ -2027,7 +2057,7 @@ static void check_front_view(void)
       const struct audio_front_view *borrowed;
       memcpy(scratch, untouched, sizeof(scratch));
       audio_gather_fronts_s16(packed, wide, ch, 17);
-      borrowed = audio_driver_render_fronts(&view, scratch, wide, ch, 17, false);
+      borrowed = audio_driver_render_fronts(&view, scratch, wide, ch);
       CHECK(borrowed == &view);
       for (g = 0; g < ARRAY_SIZE(gains); g++)
       {
@@ -2052,9 +2082,11 @@ int main(void)
 {
    audio_upmix_init_simd(0);
    check_front_view();
+   check_float_front_view();
 #ifdef __SSE2__
    audio_upmix_init_simd(RETRO_SIMD_SSE2);
    check_front_view();
+   check_float_front_view();
 #endif
    check_pcm_float_pairs();
    check_pcm_fronts();

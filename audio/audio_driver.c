@@ -6176,23 +6176,49 @@ static void audio_driver_fold_make(audio_driver_state_t *audio_st,
 static INLINE void audio_gather_fronts_s16(int16_t *fronts,
       const int16_t *data, unsigned channels, size_t frames);
 
-/* A wide render source stays live through the synchronous flush. Only
- * materialize its front pair for readers that actually require PCM. */
+/* A wide render source stays live through the synchronous flush. */
 struct audio_front_view
 {
-   const int16_t *src;
-   int16_t *dst;
+   const void *src;
+   void *dst;
    unsigned stride;
 };
 
+/* Gather into the first writable stage, preserving the stereo path's
+ * separate rounding of game and synth gain before summation. */
+static INLINE void audio_driver_front_float(float *dst,
+      const struct audio_front_view *view, size_t frames, float gain,
+      const float *synth)
+{
+   const float *src = (const float*)view->src;
+   size_t f;
+   if (!synth && gain == 1.0f)
+   {
+      audio_gather_pair_f32(dst, src, view->stride, frames);
+      return;
+   }
+   for (f = 0; f < frames; f++, src += view->stride)
+   {
+      float left  = src[0] * gain;
+      float right = src[1] * gain;
+      if (synth)
+      {
+         left  += synth[2 * f] * gain;
+         right += synth[2 * f + 1] * gain;
+      }
+      dst[2 * f]     = left;
+      dst[2 * f + 1] = right;
+   }
+}
 /* Return writable storage only for fronts owned by this flush. */
 static INLINE int16_t *audio_driver_front_make(audio_driver_state_t *st,
       const void *data, size_t frames, const struct audio_front_view *view)
 {
    if (view && data == view->dst)
    {
-      audio_gather_fronts_s16(view->dst, view->src, view->stride, frames);
-      return view->dst;
+      audio_gather_fronts_s16((int16_t*)view->dst, (const int16_t*)view->src,
+            view->stride, frames);
+      return (int16_t*)view->dst;
    }
    audio_driver_fold_make(st, data, frames);
    return data == st->sample_accum ? st->sample_accum : NULL;
@@ -6205,7 +6231,7 @@ static void audio_driver_flush_to_float(audio_driver_state_t *audio_st,
       const struct audio_front_view *view)
 {
    if (view && data == view->dst)
-      audio_gather_pcm_gain_f32(audio_st->input_data, view->src, view->stride,
+      audio_gather_pcm_gain_f32(audio_st->input_data, (const int16_t*)view->src, view->stride,
             1, samples >> 1, gain);
    else if (audio_st->fold_src && (const void*)data == audio_st->fold_dst)
    {
@@ -6842,7 +6868,10 @@ static void audio_driver_flush_view(audio_driver_state_t *audio_st,
           * size as input_data. A float core's sum is written in the same
           * pass that brings its audio in: each sample as the copy, then
           * the add, left it. */
-         if (is_float)
+         if (is_float && view)
+            audio_driver_front_float(audio_st->input_data, view, samples >> 1,
+                  audio_volume_gain, synth_on ? audio_st->synth_buf : NULL);
+         else if (is_float)
          {
             const float *fin = (const float*)data;
             size_t s;
@@ -6871,6 +6900,9 @@ static void audio_driver_flush_view(audio_driver_state_t *audio_st,
 
          src_data.data_in            = audio_st->input_data;
       }
+      /* Unity and deferred gain still use the transport front buffer. */
+      if (is_float && view && src_data.data_in == data)
+         audio_driver_front_float((float*)view->dst, view, samples >> 1, 1.0f, NULL);
    }
 
    src_data.input_frames             = samples >> 1;
@@ -7392,15 +7424,10 @@ static void audio_driver_inline_pack(struct audio_inline_transport *t,
 
 static INLINE const struct audio_front_view *audio_driver_render_fronts(
       struct audio_front_view *view, void *dst, const void *src,
-      unsigned channels, size_t frames, bool floating)
+      unsigned channels)
 {
-   if (floating)
-   {
-      audio_gather_pair_f32((float*)dst, (const float*)src, channels, frames);
-      return NULL;
-   }
-   view->src = (const int16_t*)src;
-   view->dst = (int16_t*)dst;
+   view->src = src;
+   view->dst = dst;
    view->stride = channels;
    return view;
 }
@@ -7478,7 +7505,7 @@ static void audio_driver_inline_render(audio_driver_state_t *audio_st,
                   t->floating, !canonical);
       if (discrete || layout == AUDIO_LAYOUT_STEREO)
          borrowed = audio_driver_render_fronts(&view, t->front, data,
-               input_channels, frames, t->floating);
+               input_channels);
       else if (t->floating)
          audio_downmix_f32((float*)t->front, (const float*)data, frames,
                input_layout, input_channels);
@@ -10800,8 +10827,7 @@ static INLINE void audio_driver_pipeline_render(audio_driver_state_t *audio_st,
       const unsigned pc = audio_st->pipe_channels;
       audio_driver_render_extras(audio_st, &span, source, have, have, pc,
             layout, audio_st->pipe_float, false);
-      borrowed = audio_driver_render_fronts(&view, audio_st->pipe_scratch, source, pc, have,
-            audio_st->pipe_float);
+      borrowed = audio_driver_render_fronts(&view, audio_st->pipe_scratch, source, pc);
       front = audio_st->pipe_scratch;
    }
    audio_driver_flush_view(audio_st,
