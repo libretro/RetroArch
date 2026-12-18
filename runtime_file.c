@@ -359,6 +359,20 @@ static void runtime_log_take_aside(runtime_log_t *runtime_log)
    free(aside);
 }
 
+static bool runtime_path_in_dir(const char *path,
+      const char *dir, size_t len)
+{
+#ifdef _WIN32
+   for (; len; len--, path++, dir++)
+      if (     TOLOWER(*path) != TOLOWER(*dir)
+            && !(PATH_CHAR_IS_SLASH(*path) && PATH_CHAR_IS_SLASH(*dir)))
+         return false;
+   return true;
+#else
+   return string_starts_with_size(path, dir, len);
+#endif
+}
+
 /* Initialise runtime log, loading current parameters
  * if log file exists. Returned object must be free()'d.
  * Returns NULL if core_path is invalid, or content_path
@@ -376,9 +390,19 @@ runtime_log_t *runtime_log_init(
    const char *core_name      = NULL;
    const char *content_name   = NULL;
    char *content_dir          = NULL;
+   size_t root_len            = 0;
    bool supports_no_game      = false;
    core_info_t *core_info     = NULL;
    runtime_log_t *runtime_log = NULL;
+   settings_t *settings       = config_get_ptr();
+   bool subfolder             = log_per_core
+         ? settings->bools.content_runtime_log_subfolder
+         : settings->bools.content_runtime_log_aggregate_subfolder;
+   /* Content folders sort within the aggregate subfolder, which no
+    * per-core log's core folder can share */
+   bool sort_by_content       = !log_per_core && subfolder
+         && content_path && *content_path
+         && settings->bools.content_runtime_log_aggregate_sort_by_content;
 
    if (     (!dir_runtime_log || !*dir_runtime_log)
          && (!dir_playlist || !*dir_playlist))
@@ -467,6 +491,54 @@ runtime_log_t *runtime_log_init(
       strlcpy(runtime_log->path, dir_runtime_log,
             sizeof(runtime_log->path));
 
+   if (subfolder)
+      fill_pathname_join(runtime_log->path, runtime_log->path,
+            log_per_core ? "per-core" : "aggregate",
+            sizeof(runtime_log->path));
+
+   if (sort_by_content)
+   {
+      const char *delim  = path_get_archive_delim(content_path);
+      char *content_file = strldup(content_path, (delim
+            ? (size_t)(delim - content_path) : strlen(content_path)) + 1);
+      const char *start  = settings->paths.directory_menu_content;
+      char *slash        = NULL;
+      char *name;
+
+      root_len           = fill_pathname_slash(runtime_log->path,
+            sizeof(runtime_log->path));
+      name               = runtime_log->path + root_len;
+      room               = sizeof(runtime_log->path) - root_len;
+
+      _len               = strlen(start);
+      if (_len && PATH_CHAR_IS_SLASH(start[_len - 1]))
+         _len--;
+
+      if (     settings->bools.content_runtime_log_aggregate_sort_by_content_subfolders
+            && *start
+            && runtime_path_in_dir(content_file, start, _len)
+            && PATH_CHAR_IS_SLASH(content_file[_len]))
+      {
+         strlcpy(name, content_file + _len + 1, room);
+         if ((slash = find_last_slash(name)))
+            *slash = '\0';
+      }
+
+      if (!slash)
+         fill_pathname_parent_dir_name(name, content_file, room);
+
+#ifdef _WIN32
+      if (path_is_share(runtime_log->path))
+         string_replace_all_chars(name, '\\', '/');
+#endif
+
+      if (     (_len = strlen(name))
+            && name[_len - 1] == ':'
+            && string_starts_with_size(content_file, name, _len))
+         *name = '\0';
+      free(content_file);
+   }
+
    if (log_per_core)
       fill_pathname_join(runtime_log->path, runtime_log->path, core_name,
             sizeof(runtime_log->path));
@@ -479,6 +551,32 @@ runtime_log_t *runtime_log_init(
    fill_pathname(runtime_log->path + _len, content_name,
          FILE_PATH_RUNTIME_EXTENSION, room);
    free(content_dir);
+
+   if (     sort_by_content
+         && settings->bools.content_runtime_log_aggregate_sort_by_content_subfolders
+         && settings->bools.content_runtime_log_aggregate_sort_by_content_parent_lookup
+         && !path_is_unanswered(runtime_log->path)
+         && !path_is_valid(runtime_log->path))
+   {
+      char *slash;
+      bool found     = false;
+      char *own_path = strdup(runtime_log->path);
+
+      runtime_log->path[_len - 1] = '\0';
+      while (     !found
+               && (slash = find_last_slash(runtime_log->path))
+               && (size_t)(slash - runtime_log->path) > root_len)
+      {
+         strlcpy(slash + 1, own_path + _len,
+               sizeof(runtime_log->path) - (slash + 1 - runtime_log->path));
+         if (!(found = !path_is_unanswered(runtime_log->path)
+                  && path_is_valid(runtime_log->path)))
+            *slash = '\0';
+      }
+      if (!found)
+         strlcpy(runtime_log->path, own_path, sizeof(runtime_log->path));
+      free(own_path);
+   }
 
    /* > Populate default values */
    runtime_log->runtime.hours      = 0;
