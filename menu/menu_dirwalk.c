@@ -25,6 +25,7 @@
 #include "../libretro-common/vfs/vfs_implementation_smb.h"
 #endif
 #include <lists/dir_list.h>
+#include <lists/file_list.h>
 #include <lists/retro_msort.h>
 #include <lists/string_list.h>
 #include <queues/task_queue.h>
@@ -71,6 +72,7 @@ typedef struct
    bool include_dirs;
    bool include_hidden;
    bool include_compressed;
+   bool core_rows;
 } menu_dirwalk_ident_t;
 
 /* The handler owns enumeration. An immutable preview is published
@@ -83,6 +85,7 @@ typedef struct
    char *request_dir, *request_ext;
 #endif
    struct string_list *list;
+   struct menu_dirwalk_cores *cores;
 #ifdef RETRO_ATOMIC_HAS_PTR
    retro_atomic_ptr_t preview;
 #endif
@@ -111,6 +114,7 @@ static struct
 {
    menu_dirwalk_ident_t ident;
    retro_task_t *task;              /* in-flight walk, if any */
+   struct menu_dirwalk_cores *done_cores;
    struct string_list *done_list;   /* completed, awaiting pickup */
    void (*refresh_cb)(unsigned tag);
    unsigned generation;             /* stale-completion guard */
@@ -252,12 +256,71 @@ static bool menu_dirwalk_within_budget(void *ud)
    return task_nbio_slice_within_budget(ud, 0, 0);
 }
 
+static void menu_dirwalk_cores_free(struct menu_dirwalk_cores *cores)
+{
+   if (cores)
+   {
+      file_list_strings_release(cores->strings);
+      free(cores->rows);
+      free(cores);
+   }
+}
+
+/* Reuse the directory comparator's record layout, but put just the
+ * basename in its final store. No individual row owns a string. */
+static bool menu_dirwalk_core_emit(void *ctx, const char *path, int type)
+{
+   struct menu_dirwalk_cores *cores = (struct menu_dirwalk_cores*)ctx;
+   struct string_list_elem *row;
+   if (cores->size == cores->capacity)
+   {
+      size_t cap = cores->capacity ? cores->capacity * 2 : 32;
+      if (cap <= cores->capacity || cap > (size_t)-1 / sizeof(*row))
+         return false;
+      if (!(row = (struct string_list_elem*)realloc(cores->rows,
+                  cap * sizeof(*row))))
+         return false;
+      cores->rows     = row;
+      cores->capacity = cap;
+   }
+   row = &cores->rows[cores->size];
+   if (!(row->data = file_list_strings_dup(cores->strings,
+               path_basename_nocompression(path))))
+      return false;
+   row->attr.i   = type;
+   row->userdata = NULL;
+   cores->size++;
+   return true;
+}
+
+static void menu_dirwalk_sort_result(struct string_list *list,
+      struct menu_dirwalk_cores *cores, unsigned mode)
+{
+   if (!cores)
+      menu_dirwalk_sort(list, mode);
+   else if (cores->size > 1)
+      qsort(cores->rows, cores->size, sizeof(*cores->rows),
+            dir_list_sort_cmp(true, false));
+}
+
+static dir_list_iter_t *menu_dirwalk_open(const char *dir, const char *ext,
+      bool dirs, bool hidden, bool compressed, struct string_list *list,
+      struct menu_dirwalk_cores *cores)
+{
+   if (cores)
+      return dir_list_iter_new_sink(dir, ext, dirs, hidden, compressed,
+            menu_dirwalk_core_emit, cores);
+   return dir_list_iter_new(dir, ext, dirs, hidden, compressed, false, list);
+}
+
 /* Enter the budgeted sort.  Allocation failure falls back to the
  * one-shot qsort - a stall is a lesser evil than a lost listing -
  * and reports the phase complete. */
 static bool menu_dirwalk_sort_begin(menu_dirwalk_task_state_t *state)
 {
-   size_t n = state->list->size;
+   size_t n = state->cores ? state->cores->size : state->list->size;
+   struct string_list_elem *rows = state->cores
+         ? state->cores->rows : state->list->elems;
 
    if (!state->cmp || n <= 1)
       return true;   /* nothing to do */
@@ -265,13 +328,16 @@ static bool menu_dirwalk_sort_begin(menu_dirwalk_task_state_t *state)
    /* The folder path every entry shares is left out of the compares
     * until the sort ends, and the rest is folded once into keys (made
     * by the first steps), not at every compare */
-   state->sort_shift = dir_list_sort_shift(state->list);
-   if (state->sort_mode <= MENU_DIRWALK_SORT_IGNORE_EXT)
-      state->sort_keys = dir_list_sort_keys_new(state->list);
+   if (state->list)
+   {
+      state->sort_shift = dir_list_sort_shift(state->list);
+      if (state->sort_mode <= MENU_DIRWALK_SORT_IGNORE_EXT)
+         state->sort_keys = dir_list_sort_keys_new(state->list);
+   }
    state->sort_keyed = !state->sort_keys;
 
-   if (!(state->sort = retro_msort_new(state->list->elems, n,
-         sizeof(*state->list->elems), state->sort_keys
+   if (!(state->sort = retro_msort_new(rows, n,
+         sizeof(*rows), state->sort_keys
          ? menu_dirwalk_keys_cmp(state->sort_mode) : state->cmp,
          MENU_DIRWALK_SORT_RUN, MENU_DIRWALK_SORT_BATCH)))
    {
@@ -279,7 +345,7 @@ static bool menu_dirwalk_sort_begin(menu_dirwalk_task_state_t *state)
       state->sort_keys  = NULL;
       dir_list_sort_unshift(state->list, state->sort_shift);
       state->sort_shift = 0;
-      menu_dirwalk_sort(state->list, state->sort_mode);
+      menu_dirwalk_sort_result(state->list, state->cores, state->sort_mode);
       return true;
    }
    return false;      /* phases remain */
@@ -369,9 +435,9 @@ static void menu_dirwalk_task_run(retro_task_t *task)
    if (state->open_pending)
    {
       state->open_pending = false;
-      state->iter = dir_list_iter_new(state->request_dir, state->request_ext,
+      state->iter = menu_dirwalk_open(state->request_dir, state->request_ext,
             state->include_dirs, state->include_hidden, state->include_compressed,
-            false, state->list);
+            state->list, state->cores);
       free(state->request_dir);
       free(state->request_ext);
       state->request_dir = state->request_ext = NULL;
@@ -409,13 +475,15 @@ static void menu_dirwalk_task_run(retro_task_t *task)
             char path[64];
             strlcpy_lit(path, "smb://", sizeof(path));
             strlcat(path, smb_discovery_host(state->discovery, i), sizeof(path));
-            if (!string_list_append(state->list, path, attr))
+            if (!(state->cores
+                     ? menu_dirwalk_core_emit(state->cores, path, attr.i)
+                     : string_list_append(state->list, path, attr)))
             {
                state->ok = false;
                break;
             }
          }
-         menu_dirwalk_sort(state->list, state->sort_mode);
+         menu_dirwalk_sort_result(state->list, state->cores, state->sort_mode);
       }
       task_set_flags(task, RETRO_TASK_FLG_FINISHED, true);
       return;
@@ -431,7 +499,7 @@ static void menu_dirwalk_task_run(retro_task_t *task)
             menu_dirwalk_task_alive, task) : 1;
       if (r > 0 && menu_dirwalk_task_alive(task))
       {
-         menu_dirwalk_sort(state->list, state->sort_mode);
+         menu_dirwalk_sort_result(state->list, state->cores, state->sort_mode);
          state->ok = true;
       }
       else
@@ -530,6 +598,8 @@ static void menu_dirwalk_task_callback(retro_task_t *task,
 
    if (state->ok)
    {
+      dirwalk_st.done_cores = state->cores;
+      state->cores          = NULL;
       dirwalk_st.done_list = state->list;   /* hand-off */
       state->list          = NULL;
       dirwalk_st.ready     = true;
@@ -566,6 +636,7 @@ static void menu_dirwalk_task_free(retro_task_t *task)
     * and from past the folder path */
    retro_msort_free(state->sort);
    dir_list_sort_keys_free(state->list, state->sort_keys);
+   menu_dirwalk_cores_free(state->cores);
    if (state->list)
    {
       dir_list_sort_unshift(state->list, state->sort_shift);
@@ -578,7 +649,8 @@ static void menu_dirwalk_task_free(retro_task_t *task)
 }
 
 static bool menu_dirwalk_task_push(dir_list_iter_t *iter,
-      struct string_list *list, unsigned sort_mode, unsigned tag)
+      struct string_list *list, struct menu_dirwalk_cores *cores,
+      unsigned sort_mode, unsigned tag)
 {
    retro_task_t *task               = NULL;
    menu_dirwalk_task_state_t *state = NULL;
@@ -599,7 +671,8 @@ static bool menu_dirwalk_task_push(dir_list_iter_t *iter,
 #ifdef HAVE_SMBCLIENT
    state->discover   = string_is_equal(dirwalk_st.ident.dir, "smb://");
    /* A listing handed over to be sorted is not a share to open. */
-   if (!iter && !state->discover && !list->size && task_queue_is_threaded()
+   if (!iter && !state->discover && !(cores ? cores->size : list->size)
+         && task_queue_is_threaded()
          && string_starts_with(dirwalk_st.ident.dir, "smb://"))
    {
       /* Cancellation can free the main-thread identity while opendir is
@@ -620,6 +693,7 @@ static bool menu_dirwalk_task_push(dir_list_iter_t *iter,
       state->open_pending = true;
    }
 #endif
+   state->cores      = cores;
    state->list       = list;
    state->cmp        = menu_dirwalk_cmp(sort_mode);
    state->sort_mode  = sort_mode;
@@ -658,6 +732,8 @@ void menu_dirwalk_cancel(void)
       dirwalk_st.task = NULL;
    }
 
+   menu_dirwalk_cores_free(dirwalk_st.done_cores);
+   dirwalk_st.done_cores = NULL;
    if (dirwalk_st.done_list)
    {
       string_list_free(dirwalk_st.done_list);
@@ -697,6 +773,8 @@ bool menu_dirwalk_preview_active(void)
 
 size_t menu_dirwalk_result_size(void)
 {
+   if (dirwalk_st.ready && dirwalk_st.done_cores)
+      return dirwalk_st.done_cores->size;
    return dirwalk_st.ready && dirwalk_st.done_list
       ? dirwalk_st.done_list->size : 0;
 }
@@ -706,21 +784,24 @@ void menu_dirwalk_set_refresh_cb(void (*cb)(unsigned tag))
    dirwalk_st.refresh_cb = cb;
 }
 
-enum menu_dirwalk_status menu_dirwalk_request(
+static enum menu_dirwalk_status menu_dirwalk_request_internal(
       const char *dir, const char *ext,
       bool include_dirs, bool include_hidden, bool include_compressed,
       enum menu_dirwalk_sort sort_mode, unsigned tag,
-      struct string_list **out_list)
+      struct string_list **out_list, struct menu_dirwalk_cores **out_cores,
+      struct file_list_strings **strings)
 {
    dir_list_iter_t *iter    = NULL;
    struct string_list *list = NULL;
+   struct menu_dirwalk_cores *cores = NULL;
    nbio_budget_t b;
    int r;
 
-   if (!dir || !*dir || !out_list)
+   if (!dir || !*dir || (!out_list && !out_cores))
       return MENU_DIRWALK_FAILED;
 
    if (   dirwalk_st.have_ident
+       && dirwalk_st.ident.core_rows == (out_cores != NULL)
        && menu_dirwalk_ident_matches(&dirwalk_st.ident, dir, ext,
             include_dirs, include_hidden, include_compressed,
             (unsigned)sort_mode, tag))
@@ -730,13 +811,18 @@ enum menu_dirwalk_status menu_dirwalk_request(
          /* Consume: the identity is spent, so a later visit to the
           * same directory enumerates afresh, exactly as every visit
           * does today. */
-         *out_list            = dirwalk_st.done_list;
+         if (out_cores)
+            *out_cores = dirwalk_st.done_cores;
+         else
+            *out_list = dirwalk_st.done_list;
+         dirwalk_st.done_cores = NULL;
          dirwalk_st.done_list = NULL;
          dirwalk_st.ready     = false;
          dirwalk_st.preview_active = false;
          menu_dirwalk_ident_clear(&dirwalk_st.ident);
          dirwalk_st.have_ident = false;
-         return *out_list ? MENU_DIRWALK_DONE : MENU_DIRWALK_FAILED;
+         return (out_cores ? *out_cores != NULL : *out_list != NULL)
+               ? MENU_DIRWALK_DONE : MENU_DIRWALK_FAILED;
       }
       if (dirwalk_st.task)
       {
@@ -745,7 +831,7 @@ enum menu_dirwalk_status menu_dirwalk_request(
                (menu_dirwalk_task_state_t*)dirwalk_st.task->state;
          struct string_list *preview = (struct string_list*)
                retro_atomic_load_acquire_ptr(&state->preview);
-         if (preview)
+         if (out_list && preview)
          {
             state->preview_notified = true;
             dirwalk_st.preview_active = true;
@@ -762,7 +848,19 @@ enum menu_dirwalk_status menu_dirwalk_request(
    /* Different request (or restart): supersede whatever is there. */
    menu_dirwalk_cancel();
 
-   if (!(list = string_list_new()))
+   if (out_cores)
+   {
+      if (!(cores = (struct menu_dirwalk_cores*)calloc(1, sizeof(*cores))))
+         return MENU_DIRWALK_FAILED;
+      cores->strings = *strings ? *strings : file_list_strings_new(4096);
+      if (!cores->strings)
+      {
+         free(cores);
+         return MENU_DIRWALK_FAILED;
+      }
+      *strings = NULL;
+   }
+   else if (!(list = string_list_new()))
       return MENU_DIRWALK_FAILED;
 
 #ifdef HAVE_SMBCLIENT
@@ -776,9 +874,10 @@ enum menu_dirwalk_status menu_dirwalk_request(
    /* NULL under the same condition dir_list_new() returns NULL:
     * unreadable directory (or allocation failure).  The caller's
     * existing error entry covers it. */
-   if (!(iter = dir_list_iter_new(dir, ext, include_dirs,
-         include_hidden, include_compressed, false, list)))
+   if (!(iter = menu_dirwalk_open(dir, ext, include_dirs,
+         include_hidden, include_compressed, list, cores)))
    {
+      menu_dirwalk_cores_free(cores);
       string_list_free(list);
       return MENU_DIRWALK_FAILED;
    }
@@ -797,10 +896,13 @@ enum menu_dirwalk_status menu_dirwalk_request(
       dir_list_iter_free(iter);
       iter = NULL;
       if (   sort_mode == MENU_DIRWALK_SORT_NONE
-          || list->size <= MENU_DIRWALK_SORT_SYNC_MAX)
+          || (cores ? cores->size : list->size) <= MENU_DIRWALK_SORT_SYNC_MAX)
       {
-         menu_dirwalk_sort(list, (unsigned)sort_mode);
-         *out_list = list;
+         menu_dirwalk_sort_result(list, cores, (unsigned)sort_mode);
+         if (out_cores)
+            *out_cores = cores;
+         else
+            *out_list = list;
          return MENU_DIRWALK_DONE;
       }
       /* The walk fit the window but the listing is too large to
@@ -810,6 +912,7 @@ enum menu_dirwalk_status menu_dirwalk_request(
    else if (r < 0)
    {
       dir_list_iter_free(iter);
+      menu_dirwalk_cores_free(cores);
       string_list_free(list);
       return MENU_DIRWALK_FAILED;
    }
@@ -822,6 +925,7 @@ defer:
    dirwalk_st.ident.dir                = strldup(dir, strlen(dir) + 1);
    dirwalk_st.ident.ext                = (ext && *ext)
          ? strldup(ext, strlen(ext) + 1) : NULL;
+   dirwalk_st.ident.core_rows          = out_cores != NULL;
    dirwalk_st.ident.include_dirs       = include_dirs;
    dirwalk_st.ident.include_hidden     = include_hidden;
    dirwalk_st.ident.include_compressed = include_compressed;
@@ -830,9 +934,10 @@ defer:
    dirwalk_st.have_ident               = true;
 
    if (   !dirwalk_st.ident.dir
-       || !menu_dirwalk_task_push(iter, list, (unsigned)sort_mode, tag))
+       || !menu_dirwalk_task_push(iter, list, cores, (unsigned)sort_mode, tag))
    {
       dir_list_iter_free(iter);
+      menu_dirwalk_cores_free(cores);
       string_list_free(list);
       menu_dirwalk_ident_clear(&dirwalk_st.ident);
       dirwalk_st.have_ident = false;
@@ -840,6 +945,38 @@ defer:
    }
 
    return MENU_DIRWALK_PENDING;
+}
+
+enum menu_dirwalk_status menu_dirwalk_request(
+      const char *dir, const char *ext,
+      bool include_dirs, bool include_hidden, bool include_compressed,
+      enum menu_dirwalk_sort sort_mode, unsigned tag,
+      struct string_list **out_list)
+{
+   return menu_dirwalk_request_internal(dir, ext, include_dirs,
+         include_hidden, include_compressed, sort_mode, tag,
+         out_list, NULL, NULL);
+}
+
+enum menu_dirwalk_status menu_dirwalk_request_cores(const char *dir,
+      const char *ext, bool include_hidden, struct file_list_strings **strings,
+      struct menu_dirwalk_cores *out)
+{
+   struct menu_dirwalk_cores *cores = NULL;
+   enum menu_dirwalk_status status;
+   if (!strings || !out)
+      return MENU_DIRWALK_FAILED;
+   status = menu_dirwalk_request_internal(dir, ext, true, include_hidden,
+         false, MENU_DIRWALK_SORT_DIR_FIRST, MENU_DIRWALK_TAG_CORES,
+         NULL, &cores, strings);
+   if (status == MENU_DIRWALK_DONE)
+   {
+      file_list_strings_release(*strings);
+      *strings = cores->strings;
+      *out = *cores;
+      free(cores);
+   }
+   return status;
 }
 
 enum menu_dirwalk_status menu_dirwalk_request_listing(
@@ -905,7 +1042,7 @@ enum menu_dirwalk_status menu_dirwalk_request_listing(
 
    if (   !dirwalk_st.ident.dir
        || ((ext && *ext) && !dirwalk_st.ident.ext)
-       || !menu_dirwalk_task_push(NULL, list, (unsigned)sort_mode, tag))
+       || !menu_dirwalk_task_push(NULL, list, NULL, (unsigned)sort_mode, tag))
    {
       menu_dirwalk_ident_clear(&dirwalk_st.ident);
       dirwalk_st.have_ident = false;

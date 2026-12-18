@@ -97,6 +97,22 @@ enum menu_dirwalk_sort
    MENU_DIRWALK_SORT_TYPE_DESC
 };
 
+/* Sorted core basenames. Only the sort records are temporary. The
+ * destination takes the name store on DONE and frees the rows array.
+ * Pass the string store of a cleared menu list for reuse. */
+struct file_list_strings;
+struct menu_dirwalk_cores
+{
+   struct string_list_elem *rows;
+   size_t size;
+   size_t capacity;
+   struct file_list_strings *strings;
+};
+
+enum menu_dirwalk_status menu_dirwalk_request_cores(const char *dir,
+      const char *ext, bool include_hidden, struct file_list_strings **strings,
+      struct menu_dirwalk_cores *out);
+
 /**
  * menu_dirwalk_request:
  * @dir                : directory to enumerate (must be non-NULL).

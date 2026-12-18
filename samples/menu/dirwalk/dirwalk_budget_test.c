@@ -42,6 +42,7 @@
 #include <unistd.h>
 
 #include <lists/dir_list.h>
+#include <lists/file_list.h>
 #include <lists/string_list.h>
 #include <queues/task_queue.h>
 #include <features/features_cpu.h>
@@ -553,6 +554,70 @@ finish:
 #endif
 }
 
+/* Compare directly stored basenames with the blocking full-path walk.
+ * Clear and refill the same list to exercise the ownership hand-off. */
+static bool check_core_rows(const char *dir)
+{
+   file_list_t list = {0};
+   struct string_list *ref = reference_list(dir, "bin", true, false,
+         false, MENU_DIRWALK_SORT_DIR_FIRST);
+   unsigned pass;
+   bool ok = false;
+   if (!ref)
+      return false;
+   /* Cancel both a running walk and one awaiting pickup. */
+   for (pass = 0; pass < 2; pass++)
+   {
+      struct menu_dirwalk_cores cancelled = {0};
+      unsigned fired = refresh_fired;
+      if (menu_dirwalk_request_cores(dir, "bin", false, &list.strings,
+               &cancelled) != MENU_DIRWALK_PENDING)
+         goto done;
+      if (pass && (!pump_until_refresh(fired, NULL)
+               || menu_dirwalk_result_size() != ref->size))
+         goto done;
+      menu_dirwalk_cancel();
+   }
+   for (pass = 0; pass < 2; pass++)
+   {
+      struct menu_dirwalk_cores cores = {0};
+      unsigned fired = refresh_fired;
+      size_t i;
+      const char *filter = pass ? ".BIN" : "bin";
+      enum menu_dirwalk_status status = menu_dirwalk_request_cores(
+            dir, filter, false, &list.strings, &cores);
+      if (status == MENU_DIRWALK_PENDING)
+      {
+         if (!pump_until_refresh(fired, NULL))
+            goto done;
+         status = menu_dirwalk_request_cores(dir, filter, false,
+               &list.strings, &cores);
+      }
+      if (status != MENU_DIRWALK_DONE)
+         goto done;
+      ok = cores.size == ref->size && list.strings == cores.strings;
+      for (i = 0; ok && i < cores.size; i++)
+      {
+         struct string_list_elem *row = &cores.rows[i];
+         ok = row->attr.i == ref->elems[i].attr.i
+               && !strcmp(row->data, path_basename_nocompression(ref->elems[i].data))
+               && file_list_strings_has(list.strings, row->data)
+               && file_list_append_owned(&list, row->data, "", 0, 0, i)
+               && list.list[i].path == row->data;
+      }
+      free(cores.rows);
+      if (!ok)
+         goto done;
+      file_list_clear(&list);
+      ok = false;
+   }
+   ok = true;
+done:
+   file_list_deinitialize(&list);
+   string_list_free(ref);
+   return ok;
+}
+
 int main(int argc, char *argv[])
 {
    char small_dir[320];
@@ -619,6 +684,21 @@ int main(int argc, char *argv[])
     * grading the runner.  The pacing lane owns the wall-clock
     * claim. */
    clock_frozen = true;
+   {
+      file_list_t list = {0};
+      struct menu_dirwalk_cores cores = {0};
+      /* No matching files, just the directories, below the sort limit. */
+      bool ok = menu_dirwalk_request_cores(small_dir, "zzz", false,
+            &list.strings, &cores) == MENU_DIRWALK_DONE
+            && cores.size == SMALL_DIRS && !menu_dirwalk_pending();
+      free(cores.rows);
+      file_list_deinitialize(&list);
+      if (!ok)
+      {
+         fprintf(stderr, "FAIL inline core rows\n");
+         goto out_queue;
+      }
+   }
    {
       struct string_list *out = NULL;
       unsigned had_fired      = refresh_fired;
@@ -703,6 +783,11 @@ int main(int argc, char *argv[])
     * refresh hand-off and full parity of a deferred result are
     * pinned. */
    clock_step = VIRTUAL_CLOCK_STEP;
+   if (!check_core_rows(small_dir))
+   {
+      fprintf(stderr, "FAIL core rows\n");
+      goto out_queue;
+   }
    {
       struct string_list *ref = NULL;
       struct string_list *got = NULL;
@@ -969,6 +1054,11 @@ int main(int argc, char *argv[])
    clock_step = VIRTUAL_CLOCK_STEP;
    task_queue_init(true, msgq_push);
    menu_dirwalk_set_refresh_cb(on_refresh);
+   if (!check_core_rows(small_dir))
+   {
+      fprintf(stderr, "FAIL core rows\n");
+      goto out_queue;
+   }
    {
       struct string_list *ref = reference_list(small_dir, NULL, true,
             false, true, MENU_DIRWALK_SORT_DIR_FIRST);

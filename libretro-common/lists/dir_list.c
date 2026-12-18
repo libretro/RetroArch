@@ -33,6 +33,7 @@
 #endif
 
 #include <lists/dir_list.h>
+#include <string/stdstring.h>
 #include <lists/string_list.h>
 #include <file/file_path.h>
 
@@ -594,6 +595,9 @@ struct dir_list_iter_frame
 
 struct dir_list_iter
 {
+   dir_list_emit_t emit;
+   void *emit_ctx;
+   char single_ext[16];
    struct string_list *list;             /* borrowed                 */
    struct string_list  ext_list;         /* owned storage...         */
    struct string_list *ext_list_ptr;     /* ...NULL when no filter   */
@@ -635,45 +639,52 @@ static bool dir_list_iter_push(dir_list_iter_t *iter,
    return true;
 }
 
-dir_list_iter_t *dir_list_iter_new(const char *dir, const char *ext,
+static dir_list_iter_t *dir_list_iter_init(const char *dir, const char *ext,
       bool include_dirs, bool include_hidden, bool include_compressed,
-      bool recursive, struct string_list *list)
+      bool recursive, struct string_list *list, dir_list_emit_t emit, void *ctx)
 {
    dir_list_iter_t *iter;
    struct RDIR *entry;
    size_t dir_len;
 
-   if (!dir || !list)
+   if (!dir || (!list && !emit))
       return NULL;
 
    if (!(iter = (dir_list_iter_t*)calloc(1, sizeof(*iter))))
       return NULL;
 
-   if (!(iter->path = (char*)malloc(PATH_MAX_LENGTH)))
+   if (!emit && !(iter->path = (char*)malloc(PATH_MAX_LENGTH)))
    {
       free(iter);
       return NULL;
    }
 
-   if (ext)
+   /* A core normally has a single short extension. Own it across
+    * yields without building a token list or prefixing each candidate. */
+   if (ext && (!emit || !*ext || strchr(ext, '|')
+         || strlcpy(iter->single_ext, ext, sizeof(iter->single_ext))
+               >= sizeof(iter->single_ext)))
    {
+      iter->single_ext[0] = 0;
       string_list_initialize(&iter->ext_list);
       string_split_noalloc(&iter->ext_list, ext, "|");
       iter->ext_list_ptr    = &iter->ext_list;
    }
 
+   iter->emit               = emit;
+   iter->emit_ctx           = ctx;
    iter->list               = list;
    iter->include_dirs       = include_dirs;
    iter->include_hidden     = include_hidden;
    iter->include_compressed = include_compressed;
    iter->recursive          = recursive;
 
-   dir_len = strlcpy(iter->path, dir, PATH_MAX_LENGTH);
+   dir_len = emit ? 0 : strlcpy(iter->path, dir, PATH_MAX_LENGTH);
 
    /* A root that cannot be opened is the condition under which
     * dir_list_new() fails outright - unlike a child, which is
     * skipped. */
-   entry   = retro_opendir_include_hidden(iter->path, include_hidden);
+   entry   = retro_opendir_include_hidden(emit ? dir : iter->path, include_hidden);
    if (!entry)
       goto error;
    if (retro_dirent_error(entry))
@@ -693,8 +704,34 @@ error:
    return NULL;
 }
 
+dir_list_iter_t *dir_list_iter_new(const char *dir, const char *ext,
+      bool include_dirs, bool include_hidden, bool include_compressed,
+      bool recursive, struct string_list *list)
+{
+   return dir_list_iter_init(dir, ext, include_dirs, include_hidden,
+         include_compressed, recursive, list, NULL, NULL);
+}
+
+dir_list_iter_t *dir_list_iter_new_sink(const char *dir, const char *ext,
+      bool include_dirs, bool include_hidden, bool include_compressed,
+      dir_list_emit_t emit, void *ctx)
+{
+   return dir_list_iter_init(dir, ext, include_dirs, include_hidden,
+         include_compressed, false, NULL, emit, ctx);
+}
+
+static bool dir_list_iter_emit(dir_list_iter_t *iter, const char *path,
+      union string_list_elem_attr attr)
+{
+   if (iter->emit)
+      return iter->emit(iter->emit_ctx, path, attr.i);
+   return string_list_append(iter->list, path, attr);
+}
+
 void dir_list_iter_collect_stat(dir_list_iter_t *iter, bool mtime)
 {
+   if (!iter->list)
+      return;
    iter->collect_stat = true;
    iter->collect_mtime = mtime;
 }
@@ -718,6 +755,7 @@ int dir_list_iter_step(dir_list_iter_t *iter,
       struct RDIR *entry                = frame->entry;
       size_t dir_len                    = frame->dir_len;
       const char *name;
+      const char *candidate;
       size_t _len;
       union string_list_elem_attr attr;
 
@@ -765,12 +803,17 @@ int dir_list_iter_step(dir_list_iter_t *iter,
             continue;
       }
 
-      /* Append @name to the prefix instead of rebuilding the whole
-       * path: the prefix is already in place from the parent level. */
+      /* A flat sink consumes the dirent name before the next read.
+       * Only full-path lists need the mutable prefix buffer. */
+      candidate = name;
       _len = dir_len;
-      if (_len && path[_len - 1] != '/' && path[_len - 1] != '\\')
-         path[_len++] = '/';
-      _len += strlcpy(path + _len, name, PATH_MAX_LENGTH - _len);
+      if (path)
+      {
+         if (_len && path[_len - 1] != '/' && path[_len - 1] != '\\')
+            path[_len++] = '/';
+         _len += strlcpy(path + _len, name, PATH_MAX_LENGTH - _len);
+         candidate = path;
+      }
 
       if (retro_dirent_is_dir(entry, NULL))
       {
@@ -785,7 +828,7 @@ int dir_list_iter_step(dir_list_iter_t *iter,
                   && !memcmp(name + name_len - 10, ".framework", 10))
             {
                attr.i = RARCH_PLAIN_FILE;
-               if (!string_list_append(iter->list, path, attr))
+               if (!dir_list_iter_emit(iter, candidate, attr))
                   goto fail;
                continue;
             }
@@ -829,23 +872,25 @@ int dir_list_iter_step(dir_list_iter_t *iter,
          attr.i                  = RARCH_FILETYPE_UNSET;
 
          /* No list, no match: the extension is not needed */
-         if (     iter->ext_list_ptr
-               && string_list_find_elem_prefix(iter->ext_list_ptr, ".",
-                     path_get_extension(name)))
+         if (iter->single_ext[0]
+               ? string_is_equal_noncase(iter->single_ext + (iter->single_ext[0] == '.'),
+                     path_get_extension(name))
+               : iter->ext_list_ptr && string_list_find_elem_prefix(
+                     iter->ext_list_ptr, ".", path_get_extension(name)))
             attr.i            = RARCH_PLAIN_FILE;
          else
          {
             bool is_compressed_file;
-            if ((is_compressed_file = path_is_compressed_file(path)))
+            if ((is_compressed_file = path_is_compressed_file(candidate)))
                attr.i               = RARCH_COMPRESSED_ARCHIVE;
 
-            if (iter->ext_list_ptr &&
+            if ((iter->ext_list_ptr || iter->single_ext[0]) &&
                   (!is_compressed_file || !iter->include_compressed))
                continue;
          }
       }
 
-      if (!string_list_append(iter->list, path, attr))
+      if (!dir_list_iter_emit(iter, candidate, attr))
          goto fail;
       if (iter->collect_stat && (iter->collect_mtime || attr.i != RARCH_DIRECTORY))
       {
