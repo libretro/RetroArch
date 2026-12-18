@@ -3133,6 +3133,18 @@ static bool content_load_in_flight(void)
    return true;
 }
 
+/* A user's load: also turned away while a session launch owns the
+ * next load, its Security Warning included. */
+static bool content_load_refused(void)
+{
+   if (content_load_in_flight())
+      return true;
+   if (!task_content_session_load_pending())
+      return false;
+   RARCH_LOG("[Content] A session launch owns the next load.\n");
+   return true;
+}
+
 #ifdef CONTENT_LOAD_HAS_SNAPSHOT
 /* The session an entry point is about to write the next load's
  * identity over: what a firmware or Security Warning Cancel puts back */
@@ -4917,7 +4929,7 @@ bool task_push_load_content_from_playlist_from_menu(
    bool force_core_reload                     = settings->bools.always_reload_core_on_run_content;
 #endif
 
-   if (content_load_in_flight())
+   if (content_load_refused())
       return false;
    content_load_prev_save();
    content_information_ctx_init(&content_ctx, settings, runloop_st, false);
@@ -5009,7 +5021,7 @@ bool task_push_start_current_core(content_ctx_info_t *content_info)
    settings_t *settings               = config_get_ptr();
    runloop_state_t *runloop_st        = runloop_state_get_ptr();
 
-   if (!content_info || content_load_in_flight())
+   if (!content_info || content_load_refused())
       return false;
 
 #ifdef HAVE_MENU
@@ -5113,7 +5125,7 @@ bool task_push_load_contentless_core_from_menu(
    bool flush_menu                       = true;
    const char *menu_label                = NULL;
 
-   if (!core_path || !*core_path || content_load_in_flight())
+   if (!core_path || !*core_path || content_load_refused())
       return false;
 
    content_load_prev_save();
@@ -5434,7 +5446,7 @@ bool task_push_load_content_with_new_core_from_menu(
             type, cb, user_data);
 #endif
 
-   if (content_load_in_flight())
+   if (content_load_refused())
       return false;
    content_load_prev_save();
    content_information_ctx_init(&content_ctx, settings, runloop_st, false);
@@ -5613,7 +5625,7 @@ bool task_push_load_content_with_new_core_from_companion_ui(
    if (task_content_warning_waits(core_path))
       return false;
 #endif
-   if (content_load_in_flight())
+   if (content_load_refused())
       return false;
 #ifdef HAVE_MENU
    content_load_prev_save();
@@ -5663,7 +5675,7 @@ bool task_push_start_builtin_core(
       retro_task_callback_t cb,
       void *user_data)
 {
-   if (content_load_in_flight())
+   if (content_load_refused())
       return false;
 
    /* Over the type a Load Core latched, whatever became of that core */
@@ -5687,7 +5699,7 @@ bool task_push_load_content_with_core(
       retro_task_callback_t cb,
       void *user_data)
 {
-   if (content_load_in_flight())
+   if (content_load_refused())
       return false;
 #ifdef HAVE_MENU
    content_load_prev_save();
@@ -5710,7 +5722,7 @@ bool task_push_load_content_with_current_core_from_companion_ui(
             fullpath ? fullpath : path_get(RARCH_PATH_CORE)))
       return false;
 #endif
-   if (content_load_in_flight())
+   if (content_load_refused())
       return false;
 #ifdef HAVE_MENU
    content_load_prev_save();
@@ -5740,7 +5752,7 @@ bool task_push_load_subsystem_with_core(
    content_state_t  *p_content = content_state_get_ptr();
    runloop_state_t *runloop_st = runloop_state_get_ptr();
 
-   if (content_load_in_flight())
+   if (content_load_refused())
       return false;
 #ifdef HAVE_MENU
    content_load_prev_save();

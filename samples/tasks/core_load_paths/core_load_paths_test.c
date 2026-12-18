@@ -3138,6 +3138,17 @@ static void mode_session_park(void)
    CHECK(!task_push_load_new_core(good_core, NULL, &info,
              CORE_TYPE_PLAIN, NULL, NULL),
          "session park: accepted competing core load while parked");
+   {
+      content_ctx_info_t other_info;
+      char core_before[PATH_MAX_LENGTH];
+      memset(&other_info, 0, sizeof(other_info));
+      strlcpy(core_before, path_get(RARCH_PATH_CORE), sizeof(core_before));
+      CHECK(!task_push_load_content_with_new_core_from_companion_ui(
+                good_core, game, NULL, NULL, NULL, &other_info, NULL, NULL)
+            && !task_push_start_current_core(&other_info)
+            && string_is_equal(path_get(RARCH_PATH_CORE), core_before),
+            "session park: a content load wrote the paths while parked");
+   }
    check_shown(1, "session park: warning screen did not stay");
    CHECK(answer(CORE_WARNING_CANCEL), "session park: Cancel not taken");
    pump(30);

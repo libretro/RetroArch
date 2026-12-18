@@ -84,6 +84,8 @@ extern void *stub_http_ud;
 extern settings_t test_settings;
 extern runloop_state_t test_runloop;
 extern int  stub_calls_load_with_new_core;
+extern bool stub_session_load_pending;
+extern int  stub_calls_command;
 extern int  stub_calls_load_with_current_core;
 extern char stub_last_content[PATH_MAX_LENGTH];
 extern char stub_last_core[PATH_MAX_LENGTH];
@@ -2315,6 +2317,15 @@ static void test_run_paths(void)
    CHECK(stub_calls_load_with_new_core == 1, "pushed the load task once");
    CHECK(string_is_equal(stub_last_core, "/cores/fceumm_libretro.so"), "with the entry's core (%s)", stub_last_core);
    CHECK(string_is_equal(stub_last_content, "/roms/nes/metroid.nes"), "and its content");
+   /* A session launch owns the next load: no unload, no push */
+   stub_session_load_pending     = true;
+   stub_calls_load_with_new_core = 0;
+   stub_calls_command            = 0;
+   CHECK(!companion_core_request_load_entry(c, 1), "load refused during a session launch");
+   CHECK(!stub_calls_load_with_new_core && !stub_calls_command,
+         "the session launch was unloaded or overtaken (push %d, command %d)",
+         stub_calls_load_with_new_core, stub_calls_command);
+   stub_session_load_pending     = false;
    companion_core_free(c);
 }
 
