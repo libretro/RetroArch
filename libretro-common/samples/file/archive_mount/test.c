@@ -152,6 +152,12 @@ int main(void)
    assert(old);
    install_ranges();
    assert(!install("bad.zip"));
+   assert(!install("absolute.zip"));
+   assert(!install("empty.zip"));
+   assert(!install("dot.zip"));
+   assert(!install("parent.zip"));
+   assert(!install("colon.zip"));
+   assert(!install("backslash.zip"));
    assert(filestream_read(old, bytes, 3) == 3 && !memcmp(bytes, "old", 3));
    filestream_close(old);
 

@@ -123,18 +123,25 @@ static unsigned lower_member(layer_t *l, const char *key)
 
 static bool valid_member(const char *s)
 {
-   if (!*s || strpbrk(s, ":\\") || strlen(s) >= PATH_MAX_LENGTH - 2)
-      return false;
+   const char *start = s;
    while (*s)
    {
-      size_t n = strcspn(s, "/");
-      if (!n || (n == 1 && *s == '.') || (n == 2 && !memcmp(s, "..", 2)))
+      const char *component = s;
+      size_t n;
+      while (*s && *s != '/')
+      {
+         if (*s == ':' || *s == '\\')
+            return false;
+         s++;
+      }
+      n = (size_t)(s - component);
+      if (!n || (n == 1 && *component == '.')
+            || (n == 2 && !memcmp(component, "..", 2)))
          return false;
-      s += n;
       if (*s)
          s++;
    }
-   return true;
+   return s != start && (size_t)(s - start) < PATH_MAX_LENGTH - 2;
 }
 
 static void normalize_path(char *s)

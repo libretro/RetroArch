@@ -29,8 +29,15 @@ with tempfile.TemporaryDirectory() as work:
             archive.writestr(zipfile.ZipInfo("menu/font"), bytes(range(256)) * 300)
     with zipfile.ZipFile("assets/replace.zip", "w") as archive:
         archive.writestr("pinned", b"before")
-    with zipfile.ZipFile("bad.zip", "w") as archive:
-        archive.writestr("../outside", "bad")
+    for case, name in (("bad", "../outside"), ("absolute", "/file"),
+                       ("empty", "menu//file"), ("dot", "menu/./file"),
+                       ("parent", "menu/../file"), ("colon", "menu/a:b"),
+                       ("backslash", "menu\\file")):
+        with zipfile.ZipFile(case + ".zip", "w") as archive:
+            # Bypass ZipInfo's separator normalization on Windows.
+            entry = zipfile.ZipInfo()
+            entry.filename = name
+            archive.writestr(entry, "bad")
     with zipfile.ZipFile("assets/cache.zip", "w", zipfile.ZIP_DEFLATED) as archive:
         for name in "abcd":
             archive.writestr(name, name.encode() * (6 * 1024 * 1024))
