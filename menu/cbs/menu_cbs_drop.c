@@ -21,6 +21,7 @@
 #include "../menu_cbs.h"
 #include "../menu_setting.h"
 #include "../../manual_content_scan.h"
+#include "../../tasks/tasks_internal.h"
 #include "../../frontend/frontend_driver.h"
 #include "../../paths.h"
 #include "../../retroarch.h"
@@ -56,6 +57,24 @@ static int action_drop_content_location(const char *path, const char *label,
    return manual_content_scan_set_menu_content_dir_kind(location,
          (stat & RETRO_VFS_STAT_IS_DIRECTORY) ? MANUAL_CONTENT_SCAN_PATH_FOLDER
          : MANUAL_CONTENT_SCAN_PATH_FILE) ? 0 : -1;
+}
+
+static int action_drop_content_scan(const char *path, const char *label,
+      unsigned type, size_t idx, size_t entry_idx,
+      const struct string_list *payload)
+{
+   manual_content_scan_saved_t *saved;
+   bool started;
+   if (task_dbscan_chain_refuse())
+      return -1;
+   saved = manual_content_scan_save_settings();
+   if (!saved)
+      return -1;
+   manual_content_scan_reset_settings();
+   started = action_drop_content_location(path, label, type, idx, entry_idx,
+         payload) == 0 && task_push_manual_content_scan(true, NULL, NULL);
+   manual_content_scan_restore_settings(saved);
+   return started ? 0 : -1;
 }
 
 static int action_drop_load_core(const char *path,
@@ -112,6 +131,12 @@ int menu_cbs_init_bind_drop(menu_file_list_cbs_t *cbs,
 {
    if (!cbs)
       return -1;
+
+   if (cbs->enum_idx == MENU_ENUM_LABEL_MANUAL_CONTENT_SCAN_LIST)
+   {
+      BIND_ACTION_DROP(cbs, action_drop_content_scan);
+      return 0;
+   }
 
    if (cbs->enum_idx == MENU_ENUM_LABEL_MANUAL_CONTENT_SCAN_DIR)
    {
