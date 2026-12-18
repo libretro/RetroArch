@@ -2061,7 +2061,7 @@ static void audio_driver_extra_resample(audio_driver_state_t *audio_st,
       source->borrow_extras = bypass && !slots && audio_driver_can_borrow_extras(
             audio_st, source->floating, int16_path);
       if ((bypass && !source->borrow_extras) || (int16_path && source->floating)
-            || (slots && ch == 2))
+            || (slots && ch == 2 && (int16_path || source->floating)))
       {
          size_t sample = source->floating ? sizeof(float) : sizeof(int16_t);
          uint8_t *dst = source->floating ? (uint8_t*)audio_st->extra.in_f
@@ -2181,7 +2181,11 @@ static void audio_driver_extra_resample(audio_driver_state_t *audio_st,
       else
       {
          struct resampler_data d;
-         if (stride == 4 && !audio_st->extra.is_float)
+         /* Sparse PCM can go straight into the float resampler input. */
+         if (slots)
+            audio_gather_pcm_f32(audio_st->extra.in_f, input_i + slots[0],
+                  stride, slots[1] - slots[0], input_frames);
+         else if (stride == 4 && !audio_st->extra.is_float)
          {
             const float scale = 1.0f / 32768.0f;
             f = 0;

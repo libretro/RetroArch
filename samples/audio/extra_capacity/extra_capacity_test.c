@@ -500,13 +500,17 @@ static void check_multichannel_alignment(bool hq)
                size_t produced = 0, bytes, tail;
                unsigned before = heap_calls;
                static const uint8_t sparse_slots[] = {2, 4, 5, 9, 10};
-               bool sparse = ch == 5 && (pass == 3 || pass == 7);
+               static const uint8_t sparse_pair[] = {2, 10};
+               const uint8_t *map = ch == 2 ? sparse_pair : sparse_slots;
+               bool sparse = (ch == 5 && (pass == 3 || pass == 7)) ||
+                     (ch == 2 && pass == 7);
                bool canonical = sparse ||
                      ((ch == 2 || ch == 4 || ch == 6) && (pass == 3 || pass == 7));
                core.slots[0] = 0;
                if (sparse)
-                  memcpy(core.slots, sparse_slots, sizeof(sparse_slots));
-               core.layout = sparse ? 0x637u : ch == 2 ? AUDIO_LAYOUT_QUAD :
+                  memcpy(core.slots, map, ch);
+               core.layout = sparse ? (ch == 2 ? 0x407u : 0x637u) :
+                     ch == 2 ? AUDIO_LAYOUT_QUAD :
                      ch == 4 ? AUDIO_LAYOUT_5POINT1_SURROUND : AUDIO_LAYOUT_7POINT1;
                core.channels = canonical ? AUDIO_PIPE_CANON_CHANNELS : ch + 2;
                st.extra.render_source = canonical ? &core : NULL;
@@ -526,7 +530,7 @@ static void check_multichannel_alignment(bool hq)
                      {
                         unsigned slot = c + 2;
                         if (sparse)
-                           slot = sparse_slots[c];
+                           slot = map[c];
                         else if (canonical && c >= ch - 2)
                            slot = ch == 2 ? 4 + c : 9 + c - (ch - 2);
                         core_f[i * core.channels + slot] = source_f[c][i];
@@ -586,7 +590,7 @@ static void check_multichannel_alignment(bool hq)
                memset(lane ? (void*)st.extra.out_i : (void*)st.extra.out_f, 0xa5, bytes);
                st.extra.pending = true;
                audio_driver_extra_resample(&st, ratios[pass], counts[pass], false);
-               if (st.record_source && ch == 2 && !source_float)
+               if ((st.record_source || sparse) && ch == 2 && !source_float)
                   for (i = 0; i < frames * 2; i++)
                   {
                      int16_t pcm = source_i[i % 2][i / 2];
