@@ -1993,12 +1993,12 @@ static void check_pcm_fronts(void)
 
 static void check_float_gather(void)
 {
-   float source[8 * 259], output[2 * 259 + 1];
+   float source[AUDIO_PIPE_CANON_CHANNELS * 259], output[2 * 259 + 1];
    unsigned i, stride, channel, n;
-   for (i = 0; i < 8 * 259; i++)
+   for (i = 0; i < AUDIO_PIPE_CANON_CHANNELS * 259; i++)
       source[i] = (float)i;
-   for (stride = 3; stride <= 8; stride++)
-      for (channel = 0; channel + 1 < stride; channel += 2)
+   for (stride = 3; stride <= AUDIO_PIPE_CANON_CHANNELS; stride++)
+      for (channel = 0; channel + 1 < stride; channel++)
          for (n = 0; n <= 259; n++)
          {
             output[2 * n] = -1;
@@ -2082,6 +2082,9 @@ static void check_front_view(void)
 int main(void)
 {
    audio_upmix_init_simd(0);
+#ifdef __SSE2__
+   check_float_gather();
+#endif
    check_front_view();
    check_float_front_view();
 #ifdef __SSE2__

@@ -1921,7 +1921,7 @@ static INLINE void audio_gather_pair_f32(float *dst, const float *src,
 {
    size_t f = 0;
 #ifdef __SSE2__
-   if (audio_upmix_simd_enabled && frames >= 256)
+   if (audio_upmix_simd_enabled && frames >= 16)
       for (; f + 3 < frames; f += 4)
       {
          const float *p = src + f * stride;
