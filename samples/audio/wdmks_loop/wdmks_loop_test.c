@@ -1964,7 +1964,6 @@ static void run_partial_capture_packet(bool stereo)
    check(m.fifo != NULL, "partial packet capture FIFO created");
    if (!m.fifo)
       return;
-   fifo_write(m.fifo, &queued, sizeof(queued));
    m.out_bytes = sizeof(queued);
    m.frame_bytes = stereo ? 2 * m.out_bytes : m.out_bytes;
    m.running = true;
@@ -1974,6 +1973,14 @@ static void run_partial_capture_packet(bool stereo)
    m.packets[0].header.DataUsed = (ULONG)m.packet_bytes;
    completed_packet = &m.packets[0].overlapped;
    completion_polls = 1;
+   check(wdmks_mic_read(&d, &m, out, sizeof(queued) - 1) == 0
+         && !FIFO_READ_AVAIL(m.fifo) && completion_polls == 1
+         && ioctl_calls == calls && !out[0],
+         "sub-sample read leaves the empty FIFO and pending packet alone");
+   fifo_write(m.fifo, &queued, sizeof(queued));
+   check(wdmks_mic_read(&d, &m, out, sizeof(queued) - 1) == 0
+         && FIFO_READ_AVAIL(m.fifo) == sizeof(queued) && !out[0],
+         "sub-sample read preserves the queued sample");
    check(wdmks_mic_wait_readable(&d, &m, sizeof(out)) == 2 * sizeof(queued)
          && m.packet_read == m.frame_bytes && ioctl_calls == calls,
          "capture fills available FIFO space and retains the packet tail");
