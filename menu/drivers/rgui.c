@@ -3454,6 +3454,15 @@ static bool rgui_document_chapter(void *user, bool next)
    return page == r->document_page || rgui_document_page(r, page);
 }
 
+static void rgui_document_boundary(void *user, bool last)
+{
+   rgui_t *t = (rgui_t*)user;
+   unsigned count = t && t->document ? rpdf_pages(t->document) : 0;
+   unsigned page = last && count ? count - 1 : 0;
+   if (count && page != t->document_page)
+      rgui_document_page(t, page);
+}
+
 static bool rgui_document_step(void *user, bool next)
 {
    rgui_t *rgui = (rgui_t*)user;
@@ -3720,6 +3729,7 @@ RGUI_NOINLINE static void rgui_media_update(rgui_t *rgui, unsigned dims)
       target.state = rgui_document_state;
       if (rpdf_chapters(rgui->document)) target.chapter = rgui_document_chapter;
       target.document_page = rgui_document_step;
+      target.document_boundary = rgui_document_boundary;
    }
    if (!target.user && (rgui->flags & RGUI_FLAG_SHOW_FULLSCREEN_THUMBNAIL)
          && rgui->fs_thumbnail.is_valid && !*rgui->media_requested_path

@@ -529,6 +529,7 @@ bool gfx_spread_move(struct gfx_spread_reader *reader,float rows,struct texture_
 bool gfx_thumbnail_scroll_spread(void *user,float rows);
 bool gfx_thumbnail_toggle_spread(void *user,const char *path);
 bool gfx_thumbnail_document_chapter(void *thumbnail, bool next);
+void gfx_thumbnail_document_boundary(void *thumbnail, bool last);
 bool gfx_thumbnail_document_step(void *thumbnail, bool next);
 
 void gfx_thumbnail_request_file(

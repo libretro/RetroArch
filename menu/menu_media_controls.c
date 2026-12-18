@@ -504,6 +504,7 @@ void menu_media_controls_thumbnail(menu_media_controls_t *media,
             target.identity = picture->document;
             if (rpdf_chapters(picture->document)) target.chapter = gfx_thumbnail_document_chapter;
             target.document_page = gfx_thumbnail_document_step;
+            target.document_boundary = gfx_thumbnail_document_boundary;
          }
       }
    }
@@ -536,6 +537,14 @@ bool menu_media_controls_action(
          && !menu_input_dialog_get_display_kb())
    {
       gfx_media_controls_t *c = &media->controls;
+      /* Consume Home/End even at the boundary, before the file list
+       * can move its selection and discard the open document. */
+      if (c->target.document_boundary &&
+            (action == MENU_ACTION_SCROLL_HOME || action == MENU_ACTION_SCROLL_END))
+      {
+         c->target.document_boundary(c->target.user, action == MENU_ACTION_SCROLL_END);
+         return true;
+      }
       if (action == MENU_ACTION_LEFT || action == MENU_ACTION_RIGHT)
       {
          if (!c->row_focus)

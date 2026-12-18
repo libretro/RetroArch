@@ -2872,6 +2872,15 @@ bool gfx_thumbnail_document_chapter(void *user, bool next)
    return page == t->document_page || gfx_thumbnail_document_page(t, page);
 }
 
+void gfx_thumbnail_document_boundary(void *user, bool last)
+{
+   gfx_thumbnail_t *t = (gfx_thumbnail_t*)user;
+   unsigned count = t && t->document ? rpdf_pages(t->document) : 0;
+   unsigned page = last && count ? count - 1 : 0;
+   if (count && page != t->document_page)
+      gfx_thumbnail_document_page(t, page);
+}
+
 bool gfx_thumbnail_document_step(void *user, bool next)
 {
    gfx_thumbnail_t *thumbnail = (gfx_thumbnail_t*)user;
