@@ -390,15 +390,14 @@ microphone_driver_t microphone_alsa = {
 typedef struct
 {
    rac3_encoder_t *encoder;
-   uint32_t layout;
    unsigned stride;
    snd_pcm_uframes_t capacity;
-   float input[ALSA_AC3_FRAMES * 6];
    uint8_t encoded[RAC3_MAX_FRAME_BYTES];
    uint8_t burst[IEC61937_AC3_BURST_BYTES];
    unsigned fill, pending;
    /* Gathered input frames, or negative carrier frames still to write. */
    retro_atomic_int_t buffered;
+   float input[];
 } alsa_ac3_t;
 
 #endif
@@ -526,6 +525,7 @@ static bool alsa_ac3_init(alsa_t *alsa, const char *device, unsigned latency,
       unsigned *new_rate)
 {
    char name[256];
+   uint32_t layout = alsa->requested_layout;
    unsigned channels;
    snd_pcm_uframes_t period;
    alsa_ac3_t *a;
@@ -534,19 +534,21 @@ static bool alsa_ac3_init(alsa_t *alsa, const char *device, unsigned latency,
       RARCH_ERR("[ALSA AC-3] Select an iec958, spdif or hdmi playback device.\n");
       return false;
    }
-   if (!(a = (alsa_ac3_t*)calloc(1, sizeof(*a))))
+   if (layout == AUDIO_LAYOUT_5POINT1 || layout == AUDIO_LAYOUT_7POINT1)
+      layout = AUDIO_LAYOUT_5POINT1_SURROUND;
+   channels = audio_layout_channels(layout);
+   if (!channels || channels > 6)
+      return false;
+   a = (alsa_ac3_t*)calloc(1, sizeof(*a) + ALSA_AC3_FRAMES * channels * sizeof(float));
+   if (!a)
       return false;
    alsa->ac3 = a;
-   a->layout = alsa->requested_layout;
-   if (a->layout == AUDIO_LAYOUT_5POINT1 || a->layout == AUDIO_LAYOUT_7POINT1)
-      a->layout = AUDIO_LAYOUT_5POINT1_SURROUND;
-   channels = audio_layout_channels(a->layout);
    a->stride = channels * sizeof(float);
    /* Quad's rear pair occupies the same two input slots as AC-3 Ls/Rs. */
-   a->encoder = rac3_encoder_new(48000, a->layout == AUDIO_LAYOUT_QUAD
+   a->encoder = rac3_encoder_new(48000, layout == AUDIO_LAYOUT_QUAD
          ? AUDIO_LAYOUT_STEREO | AUDIO_SPEAKER_SIDE_LEFT | AUDIO_SPEAKER_SIDE_RIGHT
-         : a->layout, channels >= 5 ? 640 : channels >= 3 ? 448 : 256);
-   if (!a->encoder || channels > 6 || latency > UINT_MAX / 1000 ||
+         : layout, channels >= 5 ? 640 : channels >= 3 ? 448 : 256);
+   if (!a->encoder || latency > UINT_MAX / 1000 ||
        snd_pcm_open(&alsa->pcm, name, SND_PCM_STREAM_PLAYBACK, SND_PCM_NONBLOCK
           | SND_PCM_NO_AUTO_RESAMPLE | SND_PCM_NO_AUTO_CHANNELS | SND_PCM_NO_AUTO_FORMAT) < 0 ||
        snd_pcm_set_params(alsa->pcm, SND_PCM_FORMAT_S16_LE, SND_PCM_ACCESS_RW_INTERLEAVED,
@@ -570,7 +572,7 @@ static bool alsa_ac3_init(alsa_t *alsa, const char *device, unsigned latency,
    if (new_rate)
       *new_rate = 48000;
    alsa->stream_info.channels = channels;
-   alsa->stream_info.layout = a->layout;
+   alsa->stream_info.layout = layout;
    alsa->stream_info.has_float = true;
    alsa->stream_info.rate = 48000;
    alsa->stream_info.frame_bits = a->stride * 8;

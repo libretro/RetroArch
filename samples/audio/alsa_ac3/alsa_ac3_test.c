@@ -96,7 +96,7 @@ snd_pcm_sframes_t __wrap_snd_pcm_writei(snd_pcm_t *pcm, const void *buf, snd_pcm
    return n;
 }
 
-static void check_burst(rac3_decoder_t *decoder, const uint8_t *burst)
+static void check_burst(rac3_decoder_t *decoder, const uint8_t *burst, unsigned channels)
 {
    size_t n, i;
    unsigned type;
@@ -107,8 +107,8 @@ static void check_burst(rac3_decoder_t *decoder, const uint8_t *burst)
    for (i = 0; i < n; i++)
       frame[i] = burst[8 + (i ^ 1)];
    assert(rac3_parse_frame_info(frame, n, &info) == RAC3_OK);
-   assert(info.sample_rate == 48000 && info.channels == 6 && info.lfe);
-   assert(info.bitrate == 640000 && rac3_frame_crc_ok(frame, n));
+   assert(info.sample_rate == 48000 && info.channels == channels && info.lfe == (channels == 6));
+   assert(info.bitrate == (channels == 6 ? 640000u : channels == 4 ? 448000u : 256000u) && rac3_frame_crc_ok(frame, n));
    assert(rac3_decode_frame(decoder, frame, n, NULL, &info) == 1536);
 }
 
@@ -183,13 +183,13 @@ int main(void)
    memcpy(region, input + 6, sizeof(input) - 24);
    assert(d->write_end(h, sizeof(input) - 24) == sizeof(input) - 24);
    assert(received == sizeof(carrier));
-   check_burst(decoder, carrier);
-   check_burst(decoder, carrier + IEC61937_AC3_BURST_BYTES);
+   check_burst(decoder, carrier, 6);
+   check_burst(decoder, carrier + IEC61937_AC3_BURST_BYTES, 6);
    received = 0;
    underruns_left = 1;
    assert(d->write(h, input, sizeof(input)) == sizeof(input));
    assert(received == IEC61937_AC3_BURST_BYTES);
-   check_burst(decoder, carrier);
+   check_burst(decoder, carrier, 6);
    assert(d->underruns(h) == 1);
 
    /* Each prepare accepts the same short prefix before another xrun.
@@ -201,8 +201,24 @@ int main(void)
    underruns_left = 0;
    d->wait_writable(h, 24);
    assert(received == IEC61937_AC3_BURST_BYTES);
-   check_burst(decoder, carrier);
-   rac3_decoder_free(decoder);
+   check_burst(decoder, carrier, 6);
    d->free(h);
+   for (i = 2; i <= 4; i += 2)
+   {
+      size_t bytes = 1536 * i * sizeof(float);
+      test_requested_layout = i == 2 ? AUDIO_LAYOUT_STEREO : AUDIO_LAYOUT_QUAD;
+      h = d->init("ac3:hdmi:CARD=test,DEV=0", 48000, 64, &rate);
+      assert(h && d->layout(h) == test_requested_layout);
+      received = 0;
+      assert(d->write(h, input, i * sizeof(float)) == (ssize_t)(i * sizeof(float)));
+      assert(d->write_begin(h, bytes, &region) == bytes - i * sizeof(float));
+      memcpy(region, input + i, bytes - i * sizeof(float));
+      assert(d->write_end(h, bytes - i * sizeof(float)) == (ssize_t)(bytes - i * sizeof(float)));
+      assert(received == IEC61937_AC3_BURST_BYTES);
+      rac3_decoder_reset(decoder);
+      check_burst(decoder, carrier, i);
+      d->free(h);
+   }
+   rac3_decoder_free(decoder);
    return 0;
 }
