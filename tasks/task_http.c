@@ -76,6 +76,7 @@ struct http_handle
    enum http_status_enum status;
    bool error;
    bool headers_accept_err;
+   bool allow_not_modified;
    bool sink_failed;
    bool attempt_started;       /* first body bytes of this attempt seen */
    bool error_response;        /* this response is an error, not the file */
@@ -605,7 +606,8 @@ task_finished:
              * looked like a successfully downloaded empty core list. */
             /* A failed download to a file already set the error when
              * its sink was closed; setting it again leaked that one. */
-            if (net_http_error(http->handle) && !task_get_error(task))
+            if (net_http_error(http->handle) && !task_get_error(task)
+                  && !(http->allow_not_modified && data->status == 304))
                task_set_error(task, task_http_failure_string(http->handle));
          }
       }
@@ -695,6 +697,7 @@ static void *task_push_http_transfer_generic_titled(
       struct http_connection_t *conn,
       const char *url, bool mute, bool headers_accept_err,
       const char *title, const char *sink_path, bool sink_in_place,
+      bool allow_not_modified,
       retro_task_callback_t cb, void *user_data)
 {
    retro_task_t  *t        = NULL;
@@ -741,6 +744,7 @@ static void *task_push_http_transfer_generic_titled(
    http->status              = HTTP_STATUS_CONNECTION_TRANSFER;
    http->error               = false;
    http->headers_accept_err = headers_accept_err;
+   http->allow_not_modified = allow_not_modified;
    http->sink_file           = NULL;
    http->sink_path           = NULL;
    http->sink_temp           = NULL;
@@ -869,7 +873,7 @@ static void *task_push_http_transfer_generic(
       retro_task_callback_t cb, void *user_data)
 {
    return task_push_http_transfer_generic_titled(
-         conn, url, mute, headers_accept_err, NULL, NULL, false,
+         conn, url, mute, headers_accept_err, NULL, NULL, false, false,
          cb, user_data);
 }
 
@@ -1059,10 +1063,10 @@ void *task_push_webdav_copy(const char *url,
          headers, cb, userdata);
 }
 
-void* task_push_http_transfer_file(const char* url, bool mute,
-      const char* type,
-      retro_task_callback_t cb, file_transfer_t* transfer_data)
+void *task_push_http_conditional_file(const char *url, bool mute,
+      const char *headers, retro_task_callback_t cb, file_transfer_t *transfer_data)
 {
+   struct http_connection_t *conn;
    size_t _len;
    const char *s               = NULL;
    char tmp[NAME_MAX_LENGTH]   = "";
@@ -1089,10 +1093,20 @@ void* task_push_http_transfer_file(const char* url, bool mute,
 
    strlcpy_append(tmp, sizeof(tmp), &_len, s);
 
-   /* should be using type but some callers now rely on type being ignored */
-   return task_push_http_transfer_generic_titled(
-         net_http_connection_new(url, "GET", NULL),
-         url, mute, false, tmp, NULL, false, cb, transfer_data);
+   if (!(conn = net_http_connection_new(url, "GET", NULL)))
+      return NULL;
+   if (headers)
+      net_http_connection_set_headers(conn, headers);
+   return task_push_http_transfer_generic_titled(conn,
+         url, mute, false, tmp, NULL, false, headers != NULL, cb, transfer_data);
+}
+
+void* task_push_http_transfer_file(const char* url, bool mute,
+      const char* type,
+      retro_task_callback_t cb, file_transfer_t* transfer_data)
+{
+   /* Some callers rely on type being ignored. */
+   return task_push_http_conditional_file(url, mute, NULL, cb, transfer_data);
 }
 
 void* task_push_http_transfer_with_user_agent(const char *url, bool mute,
@@ -1266,7 +1280,7 @@ static void *task_push_http_download(const char *url,
    if (headers)
       net_http_connection_set_headers(conn, headers);
    return task_push_http_transfer_generic_titled(conn,
-         url, mute, false, title, path, in_place, cb, user_data);
+         url, mute, false, title, path, in_place, false, cb, user_data);
 }
 
 void *task_push_http_download_file_with_headers(const char *url,

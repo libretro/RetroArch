@@ -117,6 +117,7 @@ typedef struct
     * to the callback in memory instead. */
    char sink_path[PATH_MAX_LENGTH];
    bool keep_zip;
+   uint32_t zip_source;
 } file_transfer_t;
 
 /**
@@ -154,6 +155,11 @@ void *task_push_http_download_staged_file(const char *url,
 
 void* task_push_http_transfer_file(const char* url, bool mute, const char* type,
       retro_task_callback_t cb, file_transfer_t* transfer_data);
+
+#ifndef __EMSCRIPTEN__
+void *task_push_http_conditional_file(const char *url, bool mute,
+      const char *headers, retro_task_callback_t cb, file_transfer_t *transfer_data);
+#endif
 
 RETRO_END_DECLS
 

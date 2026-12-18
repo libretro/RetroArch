@@ -13,8 +13,7 @@ static bool install(const char *path)
    int64_t len;
    bool ok;
    assert(filestream_read_file(path, &data, &len));
-   ok = file_archive_install(0, "assets", "bundle.zip", data, len);
-   free(data);
+   ok = file_archive_install_take(0, "assets", "bundle.zip", data, len, 1, "\"tag\"");
    return ok;
 }
 
@@ -24,6 +23,7 @@ int main(void)
    struct RDIR *dir;
    RFILE *old;
    char bytes[3];
+   char tag[128];
    void *data;
    int64_t size;
    unsigned count = 0;
@@ -37,6 +37,9 @@ int main(void)
    filestream_close(old);
 
    file_archive_mount(0, "assets", "bundle.zip");
+   assert(file_archive_validator(0, "assets", "bundle.zip", 1, tag, sizeof(tag)));
+   assert(!strcmp(tag, "\"tag\""));
+   assert(!file_archive_validator(0, "assets", "bundle.zip", 2, tag, sizeof(tag)));
    assert(!path_is_valid("assets/menu/old"));
    assert(path_is_valid("assets/menu/new"));
    assert(filestream_read_file(path, &data, &size));

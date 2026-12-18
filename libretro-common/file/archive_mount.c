@@ -24,7 +24,10 @@ typedef struct
    char root[PATH_MAX_LENGTH];
    size_t prefix;
    size_t cached;
+   size_t length;
+   bool from_delta;
    uint8_t *bytes;
+   RFILE *mapping;
    rzip_archive_t *zip;
    member_t *members;
    unsigned count;
@@ -61,7 +64,10 @@ static void drop_layer(layer_t *l)
          free(l->members[i].decoded);
       free(l->members);
       rzip_archive_close(l->zip);
-      free(l->bytes);
+      if (l->mapping)
+         filestream_close(l->mapping);
+      else
+         free(l->bytes);
       free(l);
    }
 }
@@ -120,17 +126,24 @@ static void normalize_path(char *s)
          *s = '/';
 }
 
-static layer_t *index_zip(const char *root, uint8_t *bytes, size_t len)
+/* Takes ownership of the stream when mapped, otherwise of the buffer. */
+static layer_t *index_zip(const char *root, uint8_t *bytes, size_t len,
+      RFILE *mapping)
 {
    unsigned i, n;
    layer_t *l = (layer_t*)calloc(1, sizeof(*l));
    if (!l)
    {
-      free(bytes);
+      if (mapping)
+         filestream_close(mapping);
+      else
+         free(bytes);
       return NULL;
    }
    retro_atomic_int_init(&l->refs, 1);
    l->bytes = bytes;
+   l->mapping = mapping;
+   l->length = len;
    l->prefix = strlcpy(l->root, root, sizeof(l->root));
    if (!l->prefix || l->prefix >= sizeof(l->root)
          || rzip_archive_open(&l->zip, bytes, len, NULL, NULL))
@@ -393,8 +406,9 @@ static int offset_cmp(const void *a, const void *b)
 }
 
 static size_t make_delta(layer_t *base, size_t size, layer_t *next,
-      size_t len, uint8_t *out)
+      size_t len, uint8_t **out)
 {
+   size_t capacity = 0;
    delta_header_t h;
    member_t **order;
    size_t pos = 0, used = sizeof(h);
@@ -408,7 +422,7 @@ static size_t make_delta(layer_t *base, size_t size, layer_t *next,
    h.base_crc = encoding_crc32(0, base->bytes, size);
    h.crc = encoding_crc32(0, next->bytes, len);
    h.length = (uint32_t)len;
-   memcpy(out, &h, sizeof(h));
+
    for (i = 0; i <= next->count; i++)
    {
       delta_record_t r = {0};
@@ -448,13 +462,29 @@ static size_t make_delta(layer_t *base, size_t size, layer_t *next,
          used = 0;
          break;
       }
-      memcpy(out + used, &r, sizeof(r));
+      /* Grow with the literal data, not the size of the full bundle. */
+      if (used + sizeof(r) + r.literal > capacity)
+      {
+         uint8_t *grown;
+         capacity = (used + sizeof(r) + r.literal) * 2;
+         if (capacity > len / 2)
+            capacity = len / 2;
+         if (!(grown = (uint8_t*)realloc(*out, capacity)))
+         {
+            used = 0;
+            break;
+         }
+         *out = grown;
+      }
+      memcpy(*out + used, &r, sizeof(r));
       used += sizeof(r);
-      memcpy(out + used, next->bytes + pos, r.literal);
+      memcpy(*out + used, next->bytes + pos, r.literal);
       used += r.literal;
       pos = end + r.length;
    }
    free(order);
+   if (used)
+      memcpy(*out, &h, sizeof(h));
    return used;
 }
 
@@ -484,12 +514,14 @@ void file_archive_mount(unsigned slot, const char *root, const char *name)
          size_t len;
          uint8_t *bytes = apply_delta((uint8_t*)base, size, (uint8_t*)patch, count, &len);
          if (bytes)
-            l = index_zip(root, bytes, len);
+            l = index_zip(root, bytes, len, NULL);
+         if (l)
+            l->from_delta = true;
          free(patch);
       }
       if (!l)
       {
-         l = index_zip(root, (uint8_t*)base, size);
+         l = index_zip(root, (uint8_t*)base, size, NULL);
          base = NULL;
       }
    }
@@ -497,22 +529,109 @@ void file_archive_mount(unsigned slot, const char *root, const char *name)
    publish_layer(slot, l);
 }
 
-bool file_archive_install(unsigned slot, const char *root, const char *name,
-      const uint8_t *data, size_t len)
+/* A validator is only a hint. Bind it to the request URL and the
+ * reconstructed ZIP so a rollback or interrupted metadata write
+ * cannot suppress the next download. */
+typedef struct
+{
+   uint32_t source, crc;
+   char tag[128];
+} archive_validator_t;
+
+static bool valid_tag(const char *s)
+{
+   if (!s || *s++ != '"')
+      return false;
+   while (*s && *s != '"')
+   {
+      unsigned char c = (unsigned char)*s++;
+      if (c < 33 || c > 126)
+         return false;
+   }
+   return *s == '"' && !s[1];
+}
+
+bool file_archive_validator(unsigned slot, const char *root, const char *name,
+      uint32_t source, char *tag, size_t capacity)
 {
    char path[PATH_MAX_LENGTH], delta[PATH_MAX_LENGTH];
-   void *old = NULL, *patch = NULL;
-   int64_t size, count;
-   uint8_t *copy, *buf = NULL;
+   archive_validator_t v;
+   layer_t *l;
+   RFILE *f;
+   bool ok = false;
+   if (slot >= 2 || !bundle_paths(root, name, path, delta)
+         || !path_is_valid(path))
+      return false;
+   enter_layers();
+   l = layers[slot];
+   if (l)
+      retro_atomic_fetch_add_int(&l->refs, 1);
+   leave_layers();
+   if (!l)
+      return false;
+   if (l->from_delta && !path_is_valid(delta))
+      goto done;
+   normalize_path(path);
+   if (strncmp(path, l->root, l->prefix) || path[l->prefix] != '/'
+         || strcmp(path + l->prefix + 1, name))
+      goto done;
+   if (strlcat(path, ".etag", sizeof(path)) >= sizeof(path))
+      goto done;
+   f = filestream_open(path, RETRO_VFS_FILE_ACCESS_READ, 0);
+   if (f)
+   {
+      ok = filestream_get_size(f) == sizeof(v)
+         && filestream_read(f, &v, sizeof(v)) == sizeof(v)
+         && v.source == source && !v.tag[sizeof(v.tag) - 1]
+         && valid_tag(v.tag) && v.crc == encoding_crc32(0, l->bytes, l->length)
+         && strlcpy(tag, v.tag, capacity) < capacity;
+      filestream_close(f);
+   }
+done:
+   drop_layer(l);
+   return ok;
+}
+
+/* Only map the base during comparison. Close it before compaction so
+ * Windows can replace it even when the previous generation is in use. */
+static layer_t *open_base(const char *root, const char *path)
+{
+   int64_t size;
+   void *bytes = NULL;
+   RFILE *f = filestream_open(path, RETRO_VFS_FILE_ACCESS_READ,
+         RETRO_VFS_FILE_ACCESS_HINT_FREQUENT_ACCESS);
+   if (!f)
+      return NULL;
+   if (filestream_get_size(f) > ZIP_LIMIT)
+   {
+      filestream_close(f);
+      return NULL;
+   }
+   bytes = (void*)filestream_get_mapped_ptr(f, &size);
+   if (bytes)
+      return index_zip(root, (uint8_t*)bytes, size, f);
+   filestream_close(f);
+   if (!filestream_read_file(path, &bytes, &size))
+      return NULL;
+   return index_zip(root, (uint8_t*)bytes, size, NULL);
+}
+
+bool file_archive_install_take(unsigned slot, const char *root, const char *name,
+      uint8_t *data, size_t len, uint32_t source, const char *etag)
+{
+   char path[PATH_MAX_LENGTH], delta[PATH_MAX_LENGTH];
+   layer_t *base;
+   uint8_t *buf = NULL;
    layer_t *next;
    bool ok = false;
    unsigned i;
    if (slot >= 2 || !data || len < 32 || len > ZIP_LIMIT
-         || !bundle_paths(root, name, path, delta)
-         || !(copy = (uint8_t*)malloc(len)))
+         || !bundle_paths(root, name, path, delta))
+   {
+      free(data);
       return false;
-   memcpy(copy, data, len);
-   if (!(next = index_zip(root, copy, len)))
+   }
+   if (!(next = index_zip(root, data, len, NULL)))
       return false;
    /* Check payload CRCs before replacing a usable installation. */
    for (i = 0; i < next->count; i++)
@@ -533,30 +652,23 @@ bool file_archive_install(unsigned slot, const char *root, const char *name,
    }
    if (!path_mkdir(root))
       goto done;
-   if (filestream_read_file(path, &old, &size))
+   if ((base = open_base(root, path)))
    {
-      if ((size_t)size == len && !memcmp(old, data, len))
+      size_t n;
+      if (base->length == len && !memcmp(base->bytes, data, len))
       {
+         drop_layer(base);
          ok = !path_is_valid(delta) || filestream_delete(delta) == 0;
          goto done;
       }
-      if (size <= ZIP_LIMIT && (buf = (uint8_t*)malloc(len / 2)))
+      n = make_delta(base, base->length, next, len, &buf);
+      drop_layer(base);
+      if (n)
       {
-         layer_t *base = index_zip(root, (uint8_t*)old, size);
-         old = NULL;
-         if (base)
-         {
-            size_t n = make_delta(base, size, next, len, buf);
-            drop_layer(base);
-            if (n)
-            {
-               ok = filestream_read_file(delta, &patch, &count)
-                     && (size_t)count == n && !memcmp(patch, buf, n);
-               if (!ok)
-                  ok = filestream_write_file_atomic(delta, buf, n);
-               goto done;
-            }
-         }
+         ok = filestream_matches_buf(delta, buf, n)
+               || filestream_write_file_atomic(delta, buf, n);
+         next->from_delta = ok;
+         goto done;
       }
    }
    ok = filestream_write_file_atomic(path, data, len);
@@ -564,10 +676,21 @@ bool file_archive_install(unsigned slot, const char *root, const char *name,
       filestream_delete(delta);
 done:
    free(buf);
-   free(old);
-   free(patch);
    if (ok)
+   {
+      if (valid_tag(etag) && strlcat(path, ".etag", sizeof(path)) < sizeof(path))
+      {
+         archive_validator_t v = {0};
+         if (strlcpy(v.tag, etag, sizeof(v.tag)) < sizeof(v.tag))
+         {
+            v.source = source;
+            v.crc = encoding_crc32(0, data, len);
+            if (!filestream_matches_buf(path, &v, sizeof(v)))
+               filestream_write_file_atomic(path, &v, sizeof(v));
+         }
+      }
       publish_layer(slot, next);
+   }
    else
       drop_layer(next);
    return ok;

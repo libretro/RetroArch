@@ -20,6 +20,7 @@
 #include <array/rbuf.h>
 #include <file/file_path.h>
 #include <file/archive_mount.h>
+#include <encodings/crc32.h>
 #include <string/stdstring.h>
 #include <string/rstrtod.h>
 #include <streams/file_stream.h>
@@ -6483,10 +6484,19 @@ void cb_generic_download(retro_task_t *task,
    if (transf->keep_zip)
    {
       unsigned slot = transf->enum_idx == MENU_ENUM_LABEL_CB_UPDATE_ASSETS ? 0 : 1;
-      if (err || data->status != 200 ||
-            !file_archive_install(slot, slot ? settings->paths.directory_autoconfig :
+      uint8_t *body = (uint8_t*)data->data;
+      if (data->status == 304 && !err)
+         goto finish;
+      if (err || data->status != 200)
+      {
+         err = "ZIP download failed.";
+         goto finish;
+      }
+      data->data = NULL;
+      if (!file_archive_install_take(slot, slot ? settings->paths.directory_autoconfig :
                settings->paths.directory_assets, slot ? FILE_PATH_AUTOCONFIG_ZIP :
-               FILE_PATH_ASSETS_ZIP, (const uint8_t*)data->data, data->len))
+               FILE_PATH_ASSETS_ZIP, body, data->len, transf->zip_source,
+               net_http_header_value(data->headers, "ETag")))
          err = "Could not install ZIP archive.";
       else
          refresh_downloaded_bundle(transf->enum_idx);
@@ -6814,6 +6824,22 @@ static int action_ok_download_generic(const char *path,
    transf->keep_zip = settings->bools.keep_assets_in_zip &&
          (enum_idx == MENU_ENUM_LABEL_CB_UPDATE_ASSETS ||
           enum_idx == MENU_ENUM_LABEL_CB_UPDATE_AUTOCONFIG_PROFILES);
+#ifndef __EMSCRIPTEN__
+   if (transf->keep_zip)
+   {
+      char tag[128], headers[160];
+      unsigned slot = enum_idx == MENU_ENUM_LABEL_CB_UPDATE_ASSETS ? 0 : 1;
+      transf->zip_source = encoding_crc32(0, (const uint8_t*)s3, strlen(s3));
+      if (file_archive_validator(slot, slot ? settings->paths.directory_autoconfig :
+               settings->paths.directory_assets, path, transf->zip_source, tag, sizeof(tag)))
+      {
+         snprintf(headers, sizeof(headers), "If-None-Match: %s\r\n", tag);
+         if (!task_push_http_conditional_file(s3, suppress_msg, headers, cb, transf))
+            free(transf);
+         return 0;
+      }
+   }
+#endif
 #endif
    if (download_streams_to_disk(enum_idx) && !transf->keep_zip)
    {
