@@ -13443,6 +13443,43 @@ static INLINE bool audio_driver_pipe_widen_sparse(void *output, const void *inpu
       /* The third sample occupies either center or LFE. Preserve its
        * bits directly, including when a ring span is unaligned. */
       unsigned third = (layout & AUDIO_SPEAKER_FRONT_CENTER) ? 2 : 3;
+#if defined(__SSE2__) && AUDIO_PIPE_CANON_CHANNELS == 11
+      if (audio_upmix_simd_enabled)
+      {
+         if (floating)
+         {
+            __m128i shift = _mm_cvtsi32_si128((third - 2) * 32);
+            for (f = 0; f < frames; f++)
+            {
+               uint8_t *out = dst + f * 44;
+               const uint8_t *in = src + f * 12;
+               __m128i front = _mm_loadl_epi64((const __m128i*)in);
+               uint32_t extra;
+               memcpy(&extra, in + 8, 4);
+               front = _mm_unpacklo_epi64(front,
+                     _mm_sll_epi64(_mm_cvtsi32_si128(extra), shift));
+               _mm_storeu_si128((__m128i*)out, front);
+               _mm_storeu_si128((__m128i*)(out + 16), _mm_setzero_si128());
+               _mm_storeu_si128((__m128i*)(out + 28), _mm_setzero_si128());
+            }
+         }
+         else
+            for (f = 0; f < frames; f++)
+            {
+               uint8_t *out = dst + f * 22;
+               const uint8_t *in = src + f * 6;
+               uint32_t stereo;
+               uint16_t extra;
+               memcpy(&stereo, in, sizeof(stereo));
+               memcpy(&extra, in + 4, sizeof(extra));
+               _mm_storeu_si128((__m128i*)out, _mm_unpacklo_epi32(
+                        _mm_cvtsi32_si128(stereo),
+                        _mm_cvtsi32_si128((uint32_t)extra << ((third - 2) * 16))));
+               memset(out + 14, 0, 8);
+            }
+         return true;
+      }
+#endif
       if (floating)
          for (f = 0; f < frames; f++)
          {
@@ -13468,6 +13505,50 @@ static INLINE bool audio_driver_pipe_widen_sparse(void *output, const void *inpu
    {
       /* 5.0 skips LFE. The final pair goes to back or side speakers. */
       unsigned pair = (layout & AUDIO_SPEAKER_BACK_LEFT) ? 4 : 9;
+#if defined(__SSE2__) && AUDIO_PIPE_CANON_CHANNELS == 11
+      if (audio_upmix_simd_enabled)
+      {
+         if (floating)
+         {
+            /* Choose the pair position once, even without loop unswitching. */
+            if (pair == 4)
+               for (f = 0; f < frames; f++)
+               {
+                  uint8_t *out = dst + f * 44;
+                  const uint8_t *in = src + f * 20;
+                  __m128i front = _mm_loadu_si128((const __m128i*)in);
+                  __m128i rear = _mm_loadl_epi64((const __m128i*)(in + 12));
+                  _mm_storeu_si128((__m128i*)out,
+                        _mm_and_si128(front, _mm_set_epi32(0, -1, -1, -1)));
+                  _mm_storeu_si128((__m128i*)(out + 16), rear);
+                  _mm_storeu_si128((__m128i*)(out + 28), _mm_setzero_si128());
+               }
+            else
+               for (f = 0; f < frames; f++)
+               {
+                  uint8_t *out = dst + f * 44;
+                  const uint8_t *in = src + f * 20;
+                  __m128i front = _mm_loadu_si128((const __m128i*)in);
+                  __m128i rear = _mm_loadl_epi64((const __m128i*)(in + 12));
+                  _mm_storeu_si128((__m128i*)out,
+                        _mm_and_si128(front, _mm_set_epi32(0, -1, -1, -1)));
+                  _mm_storeu_si128((__m128i*)(out + 16), _mm_setzero_si128());
+                  _mm_storeu_si128((__m128i*)(out + 28), _mm_slli_si128(rear, 8));
+               }
+         }
+         else
+            for (f = 0; f < frames; f++)
+            {
+               uint8_t *out = dst + f * 22;
+               const uint8_t *in = src + f * 10;
+               /* The zero store clears the extra sample in the LFE slot. */
+               memcpy(out, in, 8);
+               _mm_storeu_si128((__m128i*)(out + 6), _mm_setzero_si128());
+               memcpy(out + pair * 2, in + 6, 4);
+            }
+         return true;
+      }
+#endif
       if (floating)
          for (f = 0; f < frames; f++)
          {
