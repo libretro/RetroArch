@@ -14095,7 +14095,6 @@ static void test_screen_menu_shader_steps(void)
    const unsigned integer      =
       VIDEO_SCREEN_PREF_BIT(VIDEO_SCREEN_PREF_INTEGER);
    screen_menu_begin(&map, views, screens);
-   screens_test_presets_begin();
    screens[1].flags |= RETRO_VIDEO_SCREEN_FLAG_NO_SHADER;
    CHECK(video_driver_set_views(&map));
    settings->bools.video_smooth        = true;
@@ -14199,21 +14198,21 @@ static void test_screen_menu_shader_steps(void)
 
    /* With a file picked, Shader steps Same as Game, None and the file,
     * which is kept while another value is chosen */
-   video_driver_screen_set_shader(0, "a.slangp");
-   menu_value("video_screen1_shader", "a.slangp");
+   video_driver_screen_set_shader(0, "/x/crt.slangp");
+   menu_value("video_screen1_shader", "crt.slangp");
    prefs->dirty = false;
    menu_action("video_screen1_shader", MENU_ACTION_RIGHT);
    menu_value("video_screen1_shader", "Same as Game");
    CHECK(prefs->set[0] == shader && prefs->dirty);
    CHECK(prefs->values[0].shader == VIDEO_SCREEN_SHADER_GAME);
    CHECK(string_is_equal(video_state_get_ptr()->screen_shaders.path[0],
-            "a.slangp"));
+            "/x/crt.slangp"));
    menu_action("video_screen1_shader", MENU_ACTION_RIGHT);
    menu_value("video_screen1_shader", "None");
    CHECK(prefs->values[0].shader == VIDEO_SCREEN_SHADER_NONE);
    prefs->dirty = false;
    menu_action("video_screen1_shader", MENU_ACTION_RIGHT);
-   menu_value("video_screen1_shader", "a.slangp");
+   menu_value("video_screen1_shader", "crt.slangp");
    CHECK(prefs->set[0] == shader && prefs->dirty);
    CHECK(prefs->values[0].shader == VIDEO_SCREEN_SHADER_FILE);
    menu_action("video_screen1_shader", MENU_ACTION_LEFT);
@@ -14221,14 +14220,13 @@ static void test_screen_menu_shader_steps(void)
    menu_action("video_screen1_shader", MENU_ACTION_LEFT);
    menu_value("video_screen1_shader", "Same as Game");
    menu_action("video_screen1_shader", MENU_ACTION_LEFT);
-   menu_value("video_screen1_shader", "a.slangp");
+   menu_value("video_screen1_shader", "crt.slangp");
    CHECK(prefs->values[0].shader == VIDEO_SCREEN_SHADER_FILE);
    menu_action("video_screen1_shader", MENU_ACTION_START);
    menu_value("video_screen1_shader", "Same as Game");
    CHECK(!prefs->set[0]);
    CHECK(!memcmp(&kept, settings, sizeof(kept)));
    screen_menu_end();
-   screens_test_presets_end();
 }
 
 /* The preset files @list offers, '|' joined in order */
@@ -14356,7 +14354,6 @@ static void test_screen_menu_shader_list(void)
     * runs for a screen, as Load Shader Preset filters them; a file
     * picked there is the screen's */
    screens_test_presets_begin();
-   window_test_run();
    prefs->dirty = false;
    window_menu_go("video_screen1_shader");
    window_menu_press(MENU_ACTION_OK);
