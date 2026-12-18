@@ -6257,19 +6257,50 @@ static void audio_driver_resume_topup(audio_driver_state_t *audio_st)
    }
 }
 
+/* A wide render source stays live through the synchronous flush. */
+struct audio_front_view
+{
+   const void *src;
+   void *dst;
+   unsigned stride;
+};
+
 /* The unity passthrough's identity write: s16 stereo already at the
  * output rate goes to the driver as it is.  Callers have excluded the
  * resume ramp and the pause mute, so pause_track() only reads the
  * buffer - and reads true history, since the data is at the output
  * rate. */
 static void audio_driver_write_identity_s16(audio_driver_state_t *audio_st,
-      const audio_driver_t *audio, const int16_t *data, size_t frames)
+      const audio_driver_t *audio, const int16_t *data, size_t frames,
+      const struct audio_front_view *fronts)
 {
    audio_driver_pause_track(audio_st, (void*)data, frames, false);
    AUDIO_FLAGS_SET(audio_st, AUDIO_FLAG_WROTE);
    {
-      ssize_t w = audio_driver_write_frames(audio_st, audio, data,
-            frames, false, true);
+      const struct audio_record_source *core = fronts ? audio_driver_extra_source(audio_st) : NULL;
+      ssize_t w;
+      /* A packed identity batch already has device order. A NULL stage
+       * reads it through the last synchronous lend or byte-granular retry.
+       * Asynchronous tails still need the owned upmix buffer. */
+      if (core && core->borrow_extras && !core->floating &&
+            core->data == fronts->src && core->channels == audio_st->out_channels &&
+            core->layout == audio_st->out_layout && !audio_st->pipe_threaded &&
+#ifdef HAVE_PYROWAVE
+            !audio_driver_pyrowave_output &&
+#endif
+            audio_st->upmix_buf && frames <= audio_st->upmix_frames &&
+            frames <= audio_st->extra.out_frames &&
+            (audio_driver_has_quad_pairs(audio_st) ||
+             audio_driver_has_full_layout(audio_st, audio_st->out_layout, audio_st->out_channels)))
+      {
+         if (core->channels > 4)
+            audio_upmix_track_bass_s16(&audio_st->upmix, data, frames);
+         audio_st->extra.out_frames = 0;
+         w = audio_driver_stage_write(audio_st, audio, NULL, NULL, frames,
+               core->channels * sizeof(int16_t), (uint8_t*)core->data, true);
+      }
+      else
+         w = audio_driver_write_frames(audio_st, audio, data, frames, false, true);
       /* A borrowed stereo span expires on return. Fronts split from a
        * wide ring already occupy consumer scratch. The integer DSP's
        * input scratch also stays owned until the pending write drains. */
@@ -6528,14 +6559,6 @@ static void audio_driver_fold_make(audio_driver_state_t *audio_st,
 
 static INLINE void audio_gather_fronts_s16(int16_t *fronts,
       const int16_t *data, unsigned channels, size_t frames);
-
-/* A wide render source stays live through the synchronous flush. */
-struct audio_front_view
-{
-   const void *src;
-   void *dst;
-   unsigned stride;
-};
 
 /* Gather into the first writable stage, preserving the stereo path's
  * separate rounding of game and synth gain before summation. */
@@ -6963,7 +6986,11 @@ static void audio_driver_flush_view(audio_driver_state_t *audio_st,
                audio_driver_extra_resample(audio_st, i16_ratio, rs_frames,
                      true);
                audio_driver_write_identity_s16(audio_st, audio, rs_in,
-                     rs_frames);
+                     rs_frames, synth_on
+#ifdef HAVE_DSP_FILTER
+                     || dsp
+#endif
+                     ? NULL : view);
                return;
             }
             borrowed = rs_in;
@@ -7420,7 +7447,7 @@ static void audio_driver_flush_view(audio_driver_state_t *audio_st,
                src_data.input_frames, true);
          audio_driver_front_make(audio_st, s16_in, src_data.input_frames, view);
          audio_driver_write_identity_s16(audio_st, audio, s16_in,
-               src_data.input_frames);
+               src_data.input_frames, view);
          return;
       }
       /* The output stage converts the int16 straight into its buffer */
