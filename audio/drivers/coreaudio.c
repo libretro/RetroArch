@@ -35,6 +35,7 @@
 #include <TargetConditionals.h>
 #include <lists/string_list.h>
 
+#include <limits.h>
 #include <stdlib.h>
 #include <math.h>
 
@@ -1379,6 +1380,12 @@ static bool coreaudio_choose_output_device(coreaudio_t *dev, const char* device)
 }
 #endif
 
+/* The frontend stores sample rates as nonzero unsigned integers. */
+static bool coreaudio_rate_valid(double rate)
+{
+   return rate >= 1.0 && rate <= UINT_MAX;
+}
+
 /* Query the actual hardware sample rate */
 static unsigned coreaudio_get_hardware_sample_rate(AudioUnit dev)
 {
@@ -1390,7 +1397,7 @@ static unsigned coreaudio_get_hardware_sample_rate(AudioUnit dev)
    if (AudioUnitGetProperty(dev, kAudioUnitProperty_StreamFormat,
             kAudioUnitScope_Output, 0, &hw_desc, &size) == noErr)
    {
-      if (hw_desc.mSampleRate > 0)
+      if (size == sizeof(hw_desc) && coreaudio_rate_valid(hw_desc.mSampleRate))
          return (unsigned)hw_desc.mSampleRate;
    }
 #else
@@ -1411,7 +1418,8 @@ static unsigned coreaudio_get_hardware_sample_rate(AudioUnit dev)
          prop.mElement  = CA_ELEMENT_MAIN;
          size = sizeof(nominal_rate);
 
-         if (ca_prop_get(device_id, &prop, &size, &nominal_rate, false) == noErr && nominal_rate > 0)
+         if (ca_prop_get(device_id, &prop, &size, &nominal_rate, false) == noErr &&
+               size == sizeof(nominal_rate) && coreaudio_rate_valid(nominal_rate))
             return (unsigned)nominal_rate;
       }
    }
@@ -1443,7 +1451,8 @@ static uint64_t coreaudio_latency_frames(unsigned latency_ms, unsigned rate)
 static bool coreaudio_pcm_matches(const AudioStreamBasicDescription *got,
       const AudioStreamBasicDescription *want)
 {
-   return got->mFormatID == want->mFormatID && got->mFormatFlags == want->mFormatFlags
+   return coreaudio_rate_valid(got->mSampleRate) && got->mFormatID == want->mFormatID
+         && got->mFormatFlags == want->mFormatFlags
          && got->mBitsPerChannel == want->mBitsPerChannel
          && got->mChannelsPerFrame == want->mChannelsPerFrame
          && got->mBytesPerFrame == want->mBytesPerFrame
@@ -2527,7 +2536,6 @@ static void coreaudio_listen_default_output(coreaudio_t *dev, bool on)
  * The reader blocks on the condition the callback signals, timed, in
  * blocking mode.
  * ===================================================================== */
-#include <limits.h>
 #include <pthread.h>
 #include <retro_spsc.h>
 #include <rthreads/rthreads.h>
@@ -3147,7 +3155,8 @@ static void *coreaudio_mic_open(void *driver_context, const char *device,
       AudioStreamBasicDescription hw = {0};
       UInt32 size = sizeof(hw);
       if (AudioUnitGetProperty(mic->unit, kAudioUnitProperty_StreamFormat,
-               kAudioUnitScope_Input, 1, &hw, &size) == noErr && hw.mSampleRate > 0)
+               kAudioUnitScope_Input, 1, &hw, &size) == noErr &&
+               size == sizeof(hw) && coreaudio_rate_valid(hw.mSampleRate))
       {
          mic->sample_rate         = (unsigned)hw.mSampleRate;
          mic->format.mSampleRate  = hw.mSampleRate;

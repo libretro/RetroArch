@@ -1,5 +1,7 @@
 /* Compile the driver's digital path with a deterministic HAL and the real encoder. */
 #include <assert.h>
+#include <limits.h>
+#include <math.h>
 #include <stdlib.h>
 #include <stdio.h>
 #include <string.h>
@@ -49,6 +51,16 @@ static void check_pcm_readback(void)
    want.mSampleRate = 48000;
    got = want;
    got.mSampleRate = 44100;
+   assert(coreaudio_pcm_matches(&got, &want));
+   got.mSampleRate = 0.5;
+   assert(!coreaudio_pcm_matches(&got, &want));
+   got.mSampleRate = NAN;
+   assert(!coreaudio_pcm_matches(&got, &want));
+   got.mSampleRate = INFINITY;
+   assert(!coreaudio_pcm_matches(&got, &want));
+   got.mSampleRate = (double)UINT_MAX + 1.0;
+   assert(!coreaudio_pcm_matches(&got, &want));
+   got.mSampleRate = 44100.5;
    assert(coreaudio_pcm_matches(&got, &want));
    got.mFramesPerPacket++;
    assert(!coreaudio_pcm_matches(&got, &want));

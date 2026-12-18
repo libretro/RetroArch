@@ -75,7 +75,8 @@ def main():
         digital_end = source.index("\n#endif", digital_start)
         test.write_text(digital.replace("/* DIGITAL_FUNCTIONS */", source[digital_start:digital_end])
                         .replace("/* DIGITAL_TYPE */", source[start:end])
-                        .replace("/* PCM_MATCHES */", function(source, "coreaudio_pcm_matches"))
+                        .replace("/* PCM_MATCHES */", "\n\n".join(function(source, name) for name in
+                                 ("coreaudio_rate_valid", "coreaudio_pcm_matches")))
                         .replace("/* RB_ADVANCE */", function(source, "rb_advance"))
                         .replace("/* DIGITAL_WRITER */", "\n\n".join(
                             function(source, name) for name in ("rb_write_avail", "rb_write",
