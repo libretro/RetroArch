@@ -2007,6 +2007,18 @@ static libretro_vfs_implementation_file *vfs_file_open(
          retro_vfs_file_seek_internal(stream, 0, SEEK_SET);
       }
    }
+#if defined(_WIN32) && !defined(_XBOX) && !defined(HAVE_MMAP) && defined(HAVE_ZIP_ASSETS)
+   /* A Win32 view keeps the section alive on its own. Holding the CRT
+    * descriptor open would deny a rename over the archive on update. */
+   if (stream->mapped && (hints & RETRO_VFS_FILE_ACCESS_HINT_IMPL_ARCHIVE)
+         && !(hints & RETRO_VFS_FILE_ACCESS_HINT_IMPL_STABLE))
+   {
+      CloseHandle(stream->map_handle);
+      stream->map_handle = NULL;
+      close(stream->fd);
+      stream->fd = -1;
+   }
+#endif
    /* Appends (retro_vfs_file_write_at_impl) start at the end as opened */
    retro_atomic_size_init(&stream->append_end,
          stream->size > 0 ? (size_t)stream->size : 0);

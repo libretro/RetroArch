@@ -70,6 +70,30 @@ static void check_view(const char *path)
    data_transfer_free(window);
 }
 
+static void check_replace(void)
+{
+   uint8_t *bytes;
+   uint64_t size;
+   void *data;
+   int64_t len;
+   void *lease;
+   file_archive_mount(0, "assets", "replace.zip");
+   assert(file_archive_mounted(0));
+   lease = file_archive_acquire("assets/pinned", &bytes, &size);
+   assert(lease && size == 6);
+   assert(filestream_read_file("old.zip", &data, &len));
+   assert(file_archive_install_take(0, "assets", "replace.zip",
+            data, len, 1, NULL));
+   assert(!path_is_valid("assets/replace.zip.delta"));
+   assert(!path_is_valid("assets/pinned"));
+   assert(!memcmp(bytes, "before", 6));
+   file_archive_release(lease);
+   file_archive_mount(0, "assets", "replace.zip");
+   assert(path_is_valid("assets/menu/icon"));
+   file_archive_mount(0, NULL, NULL);
+   assert(!file_archive_mounted(0));
+}
+
 static void check_cache(void)
 {
    uint8_t *a, *b, *other;
@@ -122,6 +146,7 @@ int main(void)
    unsigned count = 0;
 
    assert(install("old.zip"));
+   file_archive_mount(0, "assets", "bundle.zip");
    assert(path_is_directory("assets/menu"));
    old = filestream_open(path, RETRO_VFS_FILE_ACCESS_READ, 0);
    assert(old);
@@ -157,5 +182,6 @@ int main(void)
    assert(!path_is_valid("assets/menu/icon"));
    assert(path_get_size(path) == 5);
    check_cache();
+   check_replace();
    return 0;
 }

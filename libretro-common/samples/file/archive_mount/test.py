@@ -27,6 +27,8 @@ with tempfile.TemporaryDirectory() as work:
             archive.writestr("menu/profile", version, zipfile.ZIP_DEFLATED)
             archive.writestr("menu/" + version, version)
             archive.writestr(zipfile.ZipInfo("menu/font"), bytes(range(256)) * 300)
+    with zipfile.ZipFile("assets/replace.zip", "w") as archive:
+        archive.writestr("pinned", b"before")
     with zipfile.ZipFile("bad.zip", "w") as archive:
         archive.writestr("../outside", "bad")
     with zipfile.ZipFile("assets/cache.zip", "w", zipfile.ZIP_DEFLATED) as archive:

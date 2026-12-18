@@ -24,6 +24,7 @@ bool file_archive_plan(unsigned slot, const uint8_t *tail, size_t len,
       size_t total, file_archive_plan_t *plan);
 bool file_archive_valid_tag(const char *s);
 void file_archive_mount(unsigned slot, const char *root, const char *name);
+bool file_archive_mounted(unsigned slot);
 /* Consumes the malloc'd body on both success and failure. */
 bool file_archive_install_take(unsigned slot, const char *root, const char *name,
       uint8_t *data, size_t len, uint32_t source, const char *etag);

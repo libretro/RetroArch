@@ -6824,6 +6824,15 @@ static int action_ok_download_generic(const char *path,
    transf->keep_zip = settings->bools.keep_assets_in_zip &&
          (enum_idx == MENU_ENUM_LABEL_CB_UPDATE_ASSETS ||
           enum_idx == MENU_ENUM_LABEL_CB_UPDATE_AUTOCONFIG_PROFILES);
+   /* Switching off before restart still leaves a live mapping. Neither
+    * the streaming sink nor its buffered fallback may truncate it. */
+   if (!transf->keep_zip)
+   {
+      if (enum_idx == MENU_ENUM_LABEL_CB_UPDATE_ASSETS && file_archive_mounted(0))
+         strlcpy_lit(transf->path, "assets-extract.zip", sizeof(transf->path));
+      if (enum_idx == MENU_ENUM_LABEL_CB_UPDATE_AUTOCONFIG_PROFILES && file_archive_mounted(1))
+         strlcpy_lit(transf->path, "autoconfig-extract.zip", sizeof(transf->path));
+   }
 #ifndef __EMSCRIPTEN__
    if (transf->keep_zip)
    {

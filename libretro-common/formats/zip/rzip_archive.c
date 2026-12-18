@@ -53,8 +53,7 @@
 #define EXTRA_ZIP64      0x0001
 /* In data_off of a member of an archive read through the callback
  * whose local header has not been read yet: data_off then holds the
- * local header's offset. Every way out to a caller locates the member
- * first, so no caller sees it. */
+ * local header's offset. Only the metadata accessor skips location. */
 #define RZIP_UNLOCATED   ((uint64_t)1 << 63)
 
 /* Compressed input is pulled in pieces of this size when the archive is
@@ -73,6 +72,7 @@ struct rzip_archive
    rzip_read_t    read_cb;
    void          *ud;
    rzip_entry_t  *entries;
+   retro_atomic_int_t *located;
    char          *names;
    uint64_t       len;
    uint32_t       num_entries;
@@ -260,13 +260,31 @@ static rzip_entry_t *rzip_entry_at(const rzip_archive_t *a, uint32_t index)
 {
    /* The table is the archive's own, allocated by it */
    rzip_entry_t *e = (rzip_entry_t*)&a->entries[index];
-   if (e->data_off & RZIP_UNLOCATED)
+   if (a->located)
+   {
+      retro_atomic_int_t *state = a->located + index;
+      if (retro_atomic_load_acquire_int(state) != 2)
+      {
+         /* Resolve outside the publication step. Concurrent readers
+          * may fault the same page, but never spin on file I/O. */
+         rzip_entry_t tmp;
+         rzip_locate((rzip_archive_t*)a, &tmp, e->local_off);
+         if (retro_atomic_cas_int(state, 0, 1))
+         {
+            e->data_off = tmp.data_off;
+            retro_atomic_store_release_int(state, 2);
+         }
+         else
+            while (retro_atomic_load_acquire_int(state) != 2) {}
+      }
+   }
+   else if (e->data_off & RZIP_UNLOCATED)
       rzip_locate((rzip_archive_t*)a, e, e->data_off & ~RZIP_UNLOCATED);
    return e;
 }
 
-int rzip_archive_open(rzip_archive_t **out, const uint8_t *data,
-      uint64_t len, rzip_read_t read_cb, void *ud)
+static int rzip_open_internal(rzip_archive_t **out, const uint8_t *data,
+      uint64_t len, rzip_read_t read_cb, void *ud, bool lazy)
 {
    rzip_archive_t *a;
    uint8_t        *cd_buf = NULL;
@@ -327,6 +345,9 @@ int rzip_archive_open(rzip_archive_t **out, const uint8_t *data,
    if (!(a->names = (char*)malloc(name_bytes ? name_bytes : 1)))
       goto fail;
    a->num_entries = n;
+   if (lazy && n && !(a->located = (retro_atomic_int_t*)calloc(n,
+               sizeof(*a->located))))
+      goto fail;
 
    name_out = a->names;
    for (i = 0, p = cd; i < n; i++)
@@ -354,7 +375,13 @@ int rzip_archive_open(rzip_archive_t **out, const uint8_t *data,
       e->local_off = local;
       e->is_dir = name_len > 0
          && (e->name[name_len - 1] == '/' || e->name[name_len - 1] == '\\');
-      if (e->is_dir || local >= RZIP_UNLOCATED)
+      if (lazy)
+      {
+         e->data_off = a->len;
+         retro_atomic_int_init(a->located + i,
+               e->is_dir || local >= a->len ? 2 : 0);
+      }
+      else if (e->is_dir || local >= RZIP_UNLOCATED)
          e->data_off = a->len;
       else if (a->data)
          rzip_locate(a, e, local);
@@ -376,11 +403,30 @@ fail:
    return res;
 }
 
+int rzip_archive_open(rzip_archive_t **out, const uint8_t *data,
+      uint64_t len, rzip_read_t read_cb, void *ud)
+{
+   return rzip_open_internal(out, data, len, read_cb, ud, false);
+}
+
+int rzip_archive_open_lazy(rzip_archive_t **out, const uint8_t *data,
+      uint64_t len)
+{
+   return rzip_open_internal(out, data, len, NULL, NULL, true);
+}
+
+const rzip_entry_t *rzip_archive_metadata(const rzip_archive_t *a,
+      uint32_t index)
+{
+   return a && index < a->num_entries ? a->entries + index : NULL;
+}
+
 void rzip_archive_close(rzip_archive_t *a)
 {
    if (!a)
       return;
    free(a->entries);
+   free(a->located);
    free(a->names);
    free(a);
 }

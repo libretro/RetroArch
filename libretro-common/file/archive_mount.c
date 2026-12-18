@@ -10,6 +10,7 @@
 #include <string.h>
 #include <file/file_path.h>
 #include <streams/file_stream.h>
+#include <vfs/vfs_implementation.h>
 #include <zip/rzip_archive.h>
 #include <encodings/crc32.h>
 #include <retro_atomic.h>
@@ -163,7 +164,8 @@ static layer_t *index_zip(const char *root, uint8_t *bytes, size_t len,
    l->length = len;
    l->prefix = strlcpy(l->root, root, sizeof(l->root));
    if (!l->prefix || l->prefix >= sizeof(l->root)
-         || rzip_archive_open(&l->zip, bytes, len, NULL, NULL))
+         || (mapping ? rzip_archive_open_lazy(&l->zip, bytes, len)
+                     : rzip_archive_open(&l->zip, bytes, len, NULL, NULL)))
       goto fail;
    normalize_path(l->root);
    while (l->prefix && l->root[l->prefix - 1] == '/')
@@ -173,9 +175,10 @@ static layer_t *index_zip(const char *root, uint8_t *bytes, size_t len,
       goto fail;
    for (i = 0; i < n; i++)
    {
-      const rzip_entry_t *e = rzip_archive_entry(l->zip, i);
+      const rzip_entry_t *e = rzip_archive_metadata(l->zip, i);
+      uint64_t off = mapping ? e->local_off : e->data_off;
       if (!valid_member(e->name) || e->size > 128 * 1024 * 1024
-            || e->data_off > len || e->csize > len - e->data_off
+            || off > len || e->csize > len - off
             || (e->method == RZIP_METHOD_STORED && e->size != e->csize)
             || (e->method != RZIP_METHOD_STORED && e->method != RZIP_METHOD_DEFLATE))
          goto fail;
@@ -186,10 +189,22 @@ static layer_t *index_zip(const char *root, uint8_t *bytes, size_t len,
    }
    if (!l->count)
       goto fail;
-   qsort(l->members, l->count, sizeof(member_t), member_cmp);
+   /* Buildbot normally emits files in name order. One linear pass
+    * both verifies that order and rejects duplicate file names. */
    for (i = 1; i < l->count; i++)
-      if (!member_cmp(l->members + i - 1, l->members + i))
+   {
+      int order = member_cmp(l->members + i - 1, l->members + i);
+      if (!order)
          goto fail;
+      if (order > 0)
+      {
+         qsort(l->members, l->count, sizeof(member_t), member_cmp);
+         for (i = 1; i < l->count; i++)
+            if (!member_cmp(l->members + i - 1, l->members + i))
+               goto fail;
+         break;
+      }
+   }
    return l;
 fail:
    drop_layer(l);
@@ -536,7 +551,7 @@ static size_t make_delta(layer_t *base, size_t size, layer_t *next,
          if (j == base->count || e->data_off < pos || e->data_off > len
                || e->csize > len - e->data_off || e->csize <= sizeof(r))
             continue;
-         b = base->members[j].entry;
+         b = rzip_archive_entry(base->zip, base->members[j].index);
          if (strcmp(b->name, e->name) || b->csize != e->csize
                || b->data_off > size || b->csize > size - b->data_off
                || memcmp(base->bytes + b->data_off, next->bytes + e->data_off, e->csize))
@@ -599,35 +614,66 @@ static bool bundle_paths(const char *root, const char *name,
          && strlcat(delta, ".delta", PATH_MAX_LENGTH) < PATH_MAX_LENGTH;
 }
 
+static layer_t *open_base(const char *root, const char *path)
+{
+   int64_t size;
+   void *bytes = NULL;
+   RFILE *f = filestream_open(path, RETRO_VFS_FILE_ACCESS_READ,
+         RETRO_VFS_FILE_ACCESS_HINT_FREQUENT_ACCESS |
+         RETRO_VFS_FILE_ACCESS_HINT_IMPL_ARCHIVE);
+   if (!f)
+      return NULL;
+   if (filestream_get_size(f) > ZIP_LIMIT)
+   {
+      filestream_close(f);
+      return NULL;
+   }
+   bytes = (void*)filestream_get_mapped_ptr(f, &size);
+   if (bytes)
+      return index_zip(root, (uint8_t*)bytes, size, f);
+   filestream_close(f);
+   if (!filestream_read_file(path, &bytes, &size))
+      return NULL;
+   return index_zip(root, (uint8_t*)bytes, size, NULL);
+}
+
 void file_archive_mount(unsigned slot, const char *root, const char *name)
 {
    char path[PATH_MAX_LENGTH], delta[PATH_MAX_LENGTH];
-   void *base = NULL, *patch = NULL;
-   int64_t size, count;
+   void *patch = NULL;
+   int64_t count;
    layer_t *l = NULL;
    if (slot >= 2)
       return;
    if (bundle_paths(root, name, path, delta)
-         && filestream_read_file(path, &base, &size) && size <= ZIP_LIMIT)
+         && (l = open_base(root, path))
+         && filestream_read_file(delta, &patch, &count))
    {
-      if (filestream_read_file(delta, &patch, &count))
+      size_t len;
+      uint8_t *bytes = apply_delta(l->bytes, l->length,
+            (const uint8_t*)patch, count, &len);
+      free(patch);
+      if (bytes)
       {
-         size_t len;
-         uint8_t *bytes = apply_delta((uint8_t*)base, size, (uint8_t*)patch, count, &len);
-         if (bytes)
-            l = index_zip(root, bytes, len, NULL);
-         if (l)
+         layer_t *updated = index_zip(root, bytes, len, NULL);
+         if (updated)
+         {
+            drop_layer(l);
+            l = updated;
             l->from_delta = true;
-         free(patch);
-      }
-      if (!l)
-      {
-         l = index_zip(root, (uint8_t*)base, size, NULL);
-         base = NULL;
+         }
       }
    }
-   free(base);
    publish_layer(slot, l);
+}
+
+bool file_archive_mounted(unsigned slot)
+{
+   bool mounted;
+   enter_layers();
+   mounted = slot < 2 && layers[slot] != NULL;
+   leave_layers();
+   return mounted;
 }
 
 /* A validator is only a hint. Bind it to the request URL and the
@@ -733,7 +779,7 @@ bool file_archive_plan(unsigned slot, const uint8_t *tail, size_t len,
          goto done;
       for (i = 0; i < count; i++)
       {
-         lookup[i].entry = rzip_archive_entry(l->zip, i);
+         lookup[i].entry = rzip_archive_metadata(l->zip, i);
          lookup[i].index = i;
       }
       qsort(lookup, count, sizeof(member_t), member_cmp);
@@ -836,30 +882,6 @@ bool file_archive_validator(unsigned slot, const char *root, const char *name,
 done:
    drop_layer(l);
    return ok;
-}
-
-/* Only map the base during comparison. Close it before compaction so
- * Windows can replace it even when the previous generation is in use. */
-static layer_t *open_base(const char *root, const char *path)
-{
-   int64_t size;
-   void *bytes = NULL;
-   RFILE *f = filestream_open(path, RETRO_VFS_FILE_ACCESS_READ,
-         RETRO_VFS_FILE_ACCESS_HINT_FREQUENT_ACCESS);
-   if (!f)
-      return NULL;
-   if (filestream_get_size(f) > ZIP_LIMIT)
-   {
-      filestream_close(f);
-      return NULL;
-   }
-   bytes = (void*)filestream_get_mapped_ptr(f, &size);
-   if (bytes)
-      return index_zip(root, (uint8_t*)bytes, size, f);
-   filestream_close(f);
-   if (!filestream_read_file(path, &bytes, &size))
-      return NULL;
-   return index_zip(root, (uint8_t*)bytes, size, NULL);
 }
 
 bool file_archive_install_take(unsigned slot, const char *root, const char *name,

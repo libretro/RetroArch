@@ -89,6 +89,16 @@ typedef int64_t (*rzip_read_t)(void *ud, uint64_t off, void *dst,
 int rzip_archive_open(rzip_archive_t **out, const uint8_t *data,
       uint64_t len, rzip_read_t read_cb, void *ud);
 
+/* Memory-backed open that only reads the directory. Local headers are
+ * resolved on first data access, including concurrent readers. */
+int rzip_archive_open_lazy(rzip_archive_t **out, const uint8_t *data,
+      uint64_t len);
+
+/* Directory metadata without reading the local header. Do not access
+ * data_off through this pointer. Use rzip_archive_entry() for that. */
+const rzip_entry_t *rzip_archive_metadata(const rzip_archive_t *a,
+      uint32_t index);
+
 void rzip_archive_close(rzip_archive_t *a);
 
 uint32_t rzip_archive_num_entries(const rzip_archive_t *a);
