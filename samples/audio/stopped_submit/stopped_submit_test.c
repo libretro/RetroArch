@@ -221,6 +221,36 @@ static void test_session_mix(void)
          ok = false;
    expect("session mix: a float console is mixed as an int16 one", ok);
 
+   /* Consume two short prefixes without shifting the 800 float frames. */
+   for (k = 1; k <= 2; k++)
+   {
+      mix_frames = 0;
+      audio_driver_sample_batch(source_i, 100);
+      audio_driver_frame_end();
+      expect("session mix: short flush borrows the remaining float frames",
+            st->session_mix == st->session_mix_storage + k * 200 &&
+            st->session_mix_used == 800 - k * 100 &&
+            !memcmp(st->session_mix, source_f + k * 200,
+               st->session_mix_used * 2 * sizeof(float)));
+   }
+   video_state_get_ptr()->av_info.timing.sample_rate = 48000;
+   audio_driver_session_resize();
+   video_state_get_ptr()->av_info.timing.sample_rate = 44100;
+   audio_driver_session_resize();
+   expect("session mix: resize preserves the queued span",
+         st->session_mix_capacity == 1600 &&
+         st->session_mix == st->session_mix_storage + 400 &&
+         !memcmp(st->session_mix, source_f + 400, 1200 * sizeof(float)));
+   audio_driver_session_leave_out(1);
+   audio_driver_sample_batch_slot[CORE_INSTANCE_CONSOLE_SLOT(1)](c1000, 801);
+   ok = st->session_mix == st->session_mix_storage &&
+         st->session_mix_used == 1401 &&
+         !memcmp(st->session_mix, source_f + 400, 1200 * sizeof(float));
+   for (i = 1200; i < 2802; i++)
+      if (st->session_mix[i] != 0.0f)
+         ok = false;
+   expect("session mix: compact before padding a muted console", ok);
+
    expect("session mix: two frames of console 1's timing",
          st->session_mix_frames == MIX_FRAMES);
    audio_driver_session_end();

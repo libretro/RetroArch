@@ -1326,7 +1326,8 @@ typedef struct
     * is stereo; each console adds at its own cursor. float: a float
     * core is not rounded to 16 bits, nor the sum converted again on its
     * way to the resampler */
-   float *session_mix;
+   float *session_mix_storage; /* allocation base */
+   float *session_mix;         /* first queued stereo frame */
    size_t session_mix_frames;
    /* Frames allocated; only grows, so a rate change back costs nothing */
    size_t session_mix_capacity;
