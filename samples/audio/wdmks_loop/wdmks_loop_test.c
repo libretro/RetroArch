@@ -2319,6 +2319,12 @@ static void run_ac3_packets(void)
          "packet stream resumes with a partially submitted burst");
    w.packets[1].pending = false;
    w.packets[2].pending = true;
+   check(wdmks_wait_writable(&w, 0) == 0,
+         "one packet cannot drain the held tail before accepting PCM");
+   w.packet_bytes = 1024;
+   check(wdmks_wait_writable(&w, 0) == 2 * w.packet_bytes,
+         "a tail larger than the queue can still make partial progress");
+   w.packet_bytes = packet_bytes;
    check(wdmks_write(&w, pcm, sizeof(pcm)) == 0 && w.next == 2
          && w.ac3_burst_at == 2 * packet_bytes && w.ac3_burst_len == sizeof(expected)
          && !w.ac3_in_frames && packets[2][0] == 0x55,

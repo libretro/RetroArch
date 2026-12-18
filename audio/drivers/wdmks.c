@@ -3606,6 +3606,16 @@ static size_t wdmks_wait_writable(void *data, size_t len)
       }
 #endif
       avail = w->stream.looped ? wdmks_rt_free(w) : wdmks_free_bytes(w, &p);
+      /* A write must drain earlier carrier data before taking any PCM.
+       * If the tail exceeds the whole queue, let the writer advance it
+       * in pieces instead of waiting for impossible capacity. */
+      if (p && w->ac3 && (w->ac3_burst_len || w->ac3_pending_frame_bytes))
+      {
+         size_t remaining = w->ac3_pending_frame_bytes
+               ? IEC61937_AC3_BURST_BYTES : w->ac3_burst_len - w->ac3_burst_at;
+         if (avail < remaining && remaining <= w->packet_bytes * WDMKS_PACKETS)
+            avail = 0;
+      }
       /* Once the held tail fits, we can gather the next block even if
        * draining that tail consumes every free packet. A blocking write
        * needs another packet to take the final input frame. */
