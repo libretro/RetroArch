@@ -617,8 +617,55 @@ static void xmb_test_sparkle_mesh(void)
    gfx_display_mesh_free(mesh);
 }
 
+static void xmb_test_context_icons(xmb_handle_t *xmb)
+{
+   static gfx_surface_t file_surface, disc_surface, console_surface;
+   xmb_node_t db_node;
+   video_frame_info_t video;
+   xmb_context_row_t disc, file;
+   unsigned saved_tab = xmb->tabs[0];
+   memset(&db_node, 0, sizeof(db_node));
+   memset(&video, 0, sizeof(video));
+   memset(&disc, 0, sizeof(disc));
+   memset(&file, 0, sizeof(file));
+   file_surface.handle = 101;
+   disc_surface.handle = 102;
+   console_surface.handle = 103;
+   xmb->textures.list[XMB_TEXTURE_FILE] = &file_surface;
+   db_node.content_icon = &disc_surface;
+   db_node.icon = &console_surface;
+   RHMAP_SET_STR(xmb->playlist_db_node_map, "Sega - Dreamcast.lpl", &db_node);
+   disc.type = file.type = FILE_TYPE_RPL_ENTRY;
+   disc.enum_idx = file.enum_idx = MSG_UNKNOWN;
+   disc.db_name = "Sega - Dreamcast.lpl";
+   file.db_name = "unmapped.lpl";
+   xmb->tabs[0] = XMB_SYSTEM_TAB_HISTORY;
+   video.menu.playlist_show_history_icons = PLAYLIST_SHOW_HISTORY_ICONS_CONTENT;
+   CHECK(xmb_context_row_icon(xmb, &video, &disc, true) == 102
+         && xmb_context_row_icon(xmb, &video, &file, false) == 101,
+         "context rows preserve distinct History disc and file icons");
+   video.menu.playlist_show_history_icons = PLAYLIST_SHOW_HISTORY_ICONS_MAIN;
+   CHECK(xmb_context_row_icon(xmb, &video, &disc, false) == 103,
+         "context rows honor the console icon preference");
+   video.menu.playlist_show_history_icons = PLAYLIST_SHOW_HISTORY_ICONS_DEFAULT;
+   CHECK(xmb_context_row_icon(xmb, &video, &disc, true) == 101,
+         "default History icons remain generic");
+   xmb->tabs[0] = XMB_SYSTEM_TAB_FAVORITES;
+   video.menu.playlist_show_history_icons = PLAYLIST_SHOW_HISTORY_ICONS_CONTENT;
+   disc_surface.handle = 104;
+   CHECK(xmb_context_row_icon(xmb, &video, &disc, true) == 104,
+         "Favorites resolve the current surface after graphics recreation");
+   RHMAP_FREE(xmb->playlist_db_node_map);
+   CHECK(xmb_context_row_icon(xmb, &video, &disc, true) == 101,
+         "retired database nodes are never borrowed by the snapshot");
+   xmb->textures.list[XMB_TEXTURE_FILE] = NULL;
+   xmb->tabs[0] = saved_tab;
+}
+
 static void xmb_test_context(xmb_handle_t *xmb)
 {
+   static playlist_config_t playlist_config;
+   struct playlist_entry playlist_entry;
    struct menu_state *menu_st = menu_state_get_ptr();
    const menu_ctx_driver_t *saved_driver = menu_st->driver_ctx;
    menu_ctx_driver_t driver;
@@ -657,20 +704,36 @@ static void xmb_test_context(xmb_handle_t *xmb)
    xmb_draw_fitted_label(xmb, &video, false, expected_caption, 8, 120, 80, 1, 1, true, true);
    CHECK(caption_field == 80, "long category names use pixel-bounded text fitting");
    expected_caption = NULL;
+   memset(&playlist_entry, 0, sizeof(playlist_entry));
+   playlist_config.capacity = 100;
+   CHECK(playlist_init_cached(&playlist_config), "initialize context playlist fixture");
+   playlist_entry.path = "parent-content";
+   playlist_entry.core_path = "DETECT";
+   playlist_entry.core_name = "DETECT";
    for (i = 0; i < 100; i++)
+   {
+      /* Playlist pushes prepend; leave a distinct database at index 47. */
+      playlist_entry.db_name = i == 99 - 47 ? "Sega - Dreamcast.lpl" : "unmapped.lpl";
+      CHECK(playlist_push_unchecked(playlist_get_cached(), &playlist_entry),
+            "append context playlist fixture entry");
       file_list_append(&source, "parent-title", "", FILE_TYPE_RPL_ENTRY, 0, i);
+   }
    strlcpy(xmb->title_name, "parent-wallpaper", sizeof(xmb->title_name));
    CHECK(xmb_context_capture(xmb, &source, 47), "capture visible context parent");
    CHECK(xmb->context_count <= 32 && xmb->context_selection < xmb->context_count,
          "parent snapshot is bounded and retains the selected row");
    file_list_deinitialize(&source);
-   CHECK(string_is_equal(xmb->context_rows[xmb->context_selection], "parent-title"),
+   playlist_free_cached();
+   CHECK(string_is_equal(xmb->context_rows[xmb->context_selection].db_name,
+            "Sega - Dreamcast.lpl"),
+         "parent snapshot owns database identifiers after the playlist is freed");
+   CHECK(string_is_equal(xmb->context_rows[xmb->context_selection].label, "parent-title"),
          "parent snapshot owns labels after the source list is destroyed");
    file_list_append(stack, "", MENU_ENUM_LABEL_MAIN_MENU_STR, MENU_SETTINGS, 0, 0);
    file_list_append(stack, "", MENU_ENUM_LABEL_DEFERRED_RPL_ENTRY_ACTIONS_STR, 0, 47, 0);
    xmb_context_sync(xmb, MENU_ENUM_LABEL_DEFERRED_RPL_ENTRY_ACTIONS_STR, 2);
    CHECK(xmb->context_active && xmb->x == 0, "options preserve the category cross position");
-   expected_caption = xmb->context_rows[xmb->context_selection];
+   expected_caption = xmb->context_rows[xmb->context_selection].label;
    xmb->depth = 2;
    xmb_draw_context_parent(xmb, &video, false, NULL, disp_get_ptr(), &matrix);
    CHECK(caption_x == xmb->x + xmb->margins_screen_left + xmb->icon_spacing_horizontal
@@ -696,6 +759,9 @@ static void xmb_test_context(xmb_handle_t *xmb)
    xmb_context_sync(xmb, MENU_ENUM_LABEL_DEFERRED_RPL_ENTRY_ACTIONS_STR, 2);
    strlcpy(xmb->title_name, "chooser", sizeof(xmb->title_name));
    xmb_set_title(xmb);
+   CHECK(string_is_equal(xmb->context_rows[xmb->context_selection].db_name,
+            "Sega - Dreamcast.lpl"),
+         "nested options preserve the selected row icon identity");
    CHECK(xmb->context_active && string_is_equal(xmb->title_name, "parent-wallpaper"),
          "returning from a nested action restores the panel and parent wallpaper key");
    xmb_context_layout(xmb, VIDEO_SCALE_PACK(320, 240), 14, &layout);
@@ -759,6 +825,7 @@ int main(int argc, char **argv)
    xmb->tabs[1] = XMB_SYSTEM_TAB_SETTINGS;
    file_list_append(&list, "selected-title", "", FILE_TYPE_PLAIN, 0, 0);
    file_list_append(&list, "other-title", "", FILE_TYPE_PLAIN, 0, 0);
+   xmb_test_context_icons(xmb);
    xmb_test_context(xmb);
    xmb_test_controls_setting(argc > 1 ? argv[1] : NULL);
    xmb_test_memory(xmb, &list);

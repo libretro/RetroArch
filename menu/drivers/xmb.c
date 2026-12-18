@@ -380,6 +380,16 @@ typedef struct
    size_t first;
 } xmb_context_layout_t;
 
+/* The outgoing menu list owns neither the database map nor theme surfaces.
+ * Keep semantic identifiers, and borrow current surfaces only while drawing. */
+typedef struct
+{
+   char *label;
+   char *db_name;
+   enum msg_hash_enums enum_idx;
+   unsigned type;
+} xmb_context_row_t;
+
 typedef struct xmb_handle
 {
    /* The ribbon's grid, drawn by the ribbon programs */
@@ -405,7 +415,7 @@ typedef struct xmb_handle
    /* The font the clock's cached width was measured with */
    const void *timedate_font;
 
-   char **context_rows;
+   xmb_context_row_t *context_rows;
    char *context_title;
    size_t context_selection;
    unsigned context_count;
@@ -3720,7 +3730,7 @@ static void xmb_context_clear(xmb_handle_t *xmb)
 {
    unsigned i;
    for (i = 0; i < xmb->context_count; i++)
-      free(xmb->context_rows[i]);
+      free(xmb->context_rows[i].label);
    free(xmb->context_rows);
    free(xmb->context_title);
    xmb->context_title = NULL;
@@ -3746,7 +3756,7 @@ XMB_NOINLINE static bool xmb_context_capture(xmb_handle_t *xmb, file_list_t *lis
    }
    if (!(entry = (menu_entry_t*)malloc(sizeof(*entry))))
       return false;
-   xmb->context_rows = (char**)calloc(last - first + 1, sizeof(char*));
+   xmb->context_rows = (xmb_context_row_t*)calloc(last - first + 1, sizeof(*xmb->context_rows));
    if (!xmb->context_rows)
    {
       free(entry);
@@ -3756,19 +3766,36 @@ XMB_NOINLINE static bool xmb_context_capture(xmb_handle_t *xmb, file_list_t *lis
    for (i = first; i <= last; i++)
    {
       const char *label;
+      const struct playlist_entry *pl_entry = NULL;
+      const char *db_name = "";
+      size_t label_size, db_size;
+      xmb_context_row_t *row = &xmb->context_rows[i - first];
       MENU_ENTRY_INITIALIZE((*entry));
       entry->flags |= MENU_ENTRY_FLAG_RICH_LABEL_ENABLED | MENU_ENTRY_FLAG_PATH_ENABLED;
       menu_entry_get(entry, 0, i, list, true);
       /* The outgoing list is freed before the panel is rendered. */
       label = *entry->rich_label ? entry->rich_label
             : (*entry->path ? entry->path : list->list[i].path);
-      xmb->context_rows[i - first] = strdup(label ? label : "");
-      if (!xmb->context_rows[i - first])
+      if (entry->type == FILE_TYPE_RPL_ENTRY)
+         playlist_get_index(playlist_get_cached(), entry->entry_idx, &pl_entry);
+      if (pl_entry && pl_entry->db_name)
+         db_name = pl_entry->db_name;
+      label_size = strlen(label ? label : "") + 1;
+      db_size = strlen(db_name) + 1;
+      /* Both strings outlive the source list/playlist. One allocation owns
+       * them; the database name is a view into its trailing storage. */
+      row->label = (char*)malloc(label_size + db_size);
+      if (!row->label)
       {
          free(entry);
          xmb_context_clear(xmb);
          return false;
       }
+      row->db_name = row->label + label_size;
+      strlcpy(row->label, label ? label : "", label_size);
+      strlcpy(row->db_name, db_name, db_size);
+      row->enum_idx = entry->enum_idx;
+      row->type = entry->type;
    }
    free(entry);
    if (!(xmb->context_title = strdup(xmb->title_name)))
@@ -4946,6 +4973,21 @@ static void xmb_populate_entries(void *data,
       default: \
          break; \
    } \
+
+static uintptr_t xmb_database_icon(xmb_handle_t *xmb, const char *db_name,
+      unsigned mode, uintptr_t fallback)
+{
+   xmb_node_t *node = !string_is_empty(db_name)
+         ? RHMAP_GET_STR(xmb->playlist_db_node_map, db_name) : NULL;
+   if (node)
+   {
+      if (mode == PLAYLIST_SHOW_HISTORY_ICONS_MAIN)
+         return GFX_SURFACE_HANDLE(node->icon);
+      if (mode == PLAYLIST_SHOW_HISTORY_ICONS_CONTENT)
+         return GFX_SURFACE_HANDLE(node->content_icon);
+   }
+   return fallback;
+}
 
 static uintptr_t xmb_icon_get_id(xmb_handle_t *xmb,
       xmb_node_t *core_node, xmb_node_t *node,
@@ -6395,26 +6437,12 @@ XMB_NOINLINE static int xmb_draw_item(
             case XMB_SYSTEM_TAB_FAVORITES:
                {
                   const struct playlist_entry *pl_entry = NULL;
-                  xmb_node_t *db_node                   = NULL;
 
                   playlist_get_index(playlist_get_cached(), entry->entry_idx, &pl_entry);
 
-                  if (    pl_entry
-                      && (pl_entry->db_name && *pl_entry->db_name)
-                      && (db_node = RHMAP_GET_STR(xmb->playlist_db_node_map, pl_entry->db_name)))
-                  {
-                     switch (show_history_icons)
-                     {
-                        case PLAYLIST_SHOW_HISTORY_ICONS_MAIN:
-                           texture = GFX_SURFACE_HANDLE(db_node->icon);
-                           break;
-                        case PLAYLIST_SHOW_HISTORY_ICONS_CONTENT:
-                           texture = GFX_SURFACE_HANDLE(db_node->content_icon);
-                           break;
-                        default:
-                           break;
-                     }
-                  }
+                  if (pl_entry)
+                     texture = xmb_database_icon(xmb, pl_entry->db_name,
+                           show_history_icons, texture);
                }
                break;
             default:
@@ -6808,38 +6836,70 @@ static size_t xmb_context_hit(const xmb_handle_t *xmb, unsigned dims,
    return row < count ? row : SIZE_MAX;
 }
 
+static uintptr_t xmb_context_row_icon(xmb_handle_t *xmb,
+      const video_frame_info_t *video_info, const xmb_context_row_t *row,
+      bool active)
+{
+   xmb_node_t *category = xmb_get_node(xmb, (unsigned)xmb->categories_selection_ptr);
+   uintptr_t icon = xmb_icon_get_id(xmb,
+         xmb->categories_selection_ptr > xmb->system_tab_end ? category : NULL,
+         NULL, row->enum_idx, "", "", row->type, active, false,
+         video_info->menu.input_turbo_bind, video_info->menu.input_turbo_button);
+   unsigned mode = video_info->menu.playlist_show_history_icons;
+   unsigned tab = xmb_get_system_tab(xmb, (unsigned)xmb->categories_selection_ptr);
+   if (row->type == FILE_TYPE_RPL_ENTRY
+         && mode != PLAYLIST_SHOW_HISTORY_ICONS_DEFAULT
+         && (tab == XMB_SYSTEM_TAB_MAIN || tab == XMB_SYSTEM_TAB_HISTORY
+            || tab == XMB_SYSTEM_TAB_FAVORITES))
+   {
+      if (tab == XMB_SYSTEM_TAB_MAIN)
+      {
+         bool history = string_is_equal(xmb->context_title,
+               msg_hash_to_str(MENU_ENUM_LABEL_VALUE_LOAD_CONTENT_HISTORY))
+               || string_is_equal(xmb->context_title,
+                  msg_hash_to_str(MENU_ENUM_LABEL_VALUE_GOTO_FAVORITES));
+         if (history)
+            icon = GFX_SURFACE_HANDLE(xmb->textures.list[XMB_TEXTURE_FILE]);
+         else if (xmb->context_depth > 2)
+            mode = PLAYLIST_SHOW_HISTORY_ICONS_CONTENT;
+      }
+      icon = xmb_database_icon(xmb, row->db_name, mode, icon);
+   }
+   return icon;
+}
+
 static void xmb_draw_context_parent(xmb_handle_t *xmb,
       const video_frame_info_t *video_info, bool shadows,
       void *userdata, gfx_display_t *p_disp, math_matrix_4x4 *matrix)
 {
    unsigned i;
    xmb_context_layout_t layout;
-   xmb_node_t *category = xmb_get_node(xmb, (unsigned)xmb->categories_selection_ptr);
-   uintptr_t icon = category ? GFX_SURFACE_HANDLE(category->content_icon) : 0;
    float x = xmb->x + xmb->margins_screen_left + xmb->icon_spacing_horizontal;
    bool show_icons = (video_info->menu.flags & VIDEO_MENU_FLAG_XMB_ENTRY_ICONS) != 0;
    float label_x = x + xmb->margins_label_left - (show_icons ? 0 : xmb->icon_size);
    float color[16];
-   if (!icon)
-      icon = GFX_SURFACE_HANDLE(xmb->textures.list[XMB_TEXTURE_FILE]);
    memcpy(color, xmb_color_white, sizeof(color));
    xmb_context_layout(xmb, video_info->dims, 0, &layout);
    for (i = 0; i < xmb->context_count; i++)
    {
+      const xmb_context_row_t *row = &xmb->context_rows[i];
+      uintptr_t icon;
       float y = xmb_item_y(xmb, i, xmb->context_selection) + xmb->margins_screen_top;
       float alpha = xmb->alpha * (i == xmb->context_selection ? 1.0f : 0.45f);
       if (i < xmb->context_selection && xmb->context_depth == 1 && xmb->show_horizontal_list)
          y += xmb->icon_spacing_vertical * (xmb->above_item_offset - xmb->above_subitem_offset);
       if (y < 0 || y > VIDEO_SCALE_H(video_info->dims))
          continue;
+      icon = show_icons ? xmb_context_row_icon(xmb, video_info, row,
+            i == xmb->context_selection) : 0;
       gfx_display_set_alpha(color, alpha);
-      if (icon && show_icons)
+      if (icon)
          xmb_draw_icon(userdata, p_disp, p_disp->dispctx, video_info->dims,
                shadows, false, xmb->icon_size, xmb->icon_size, icon,
                x - xmb->icon_size * 0.5f, y + xmb->icon_size * 0.5f,
                xmb->alpha, 0, i == xmb->context_selection ? 1.0f : 0.5f,
                color, xmb->shadow_offset, matrix);
-      xmb_draw_fitted_label(xmb, video_info, shadows, xmb->context_rows[i],
+      xmb_draw_fitted_label(xmb, video_info, shadows, row->label,
             label_x, y + xmb->margins_label_top,
             layout.x - label_x - xmb->font_size,
             1.0f, alpha, false, false);
