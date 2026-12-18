@@ -1153,7 +1153,8 @@ static void android_input_poll_main_cmd(void)
 static void android_input_poll_second_touches(android_input_t *android,
       struct android_app *android_app)
 {
-   android_second_touch_t touch;
+   const void *slot;
+   const size_t bytes = sizeof(android_second_touch_t);
    struct android_second_display *second = &android_app->second_display;
    int32_t surface     = retro_atomic_load_acquire_int(&second->bound_surface);
    unsigned window     = (unsigned)
@@ -1168,18 +1169,24 @@ static void android_input_poll_second_touches(android_input_t *android,
       android->second_surface       = surface;
    }
 
-   while (retro_spsc_read_avail(&second->touches) >= sizeof(touch))
+   if (!second->touches.buffer)
+      return;
+
+   /* Hold each slot through its last use. The loop increment releases
+    * it even when a stale surface or an unknown finger is skipped. */
+   for (; retro_spsc_read_begin(&second->touches, &slot) >= bytes;
+         retro_spsc_read_end(&second->touches, bytes))
    {
+      const android_second_touch_t *touch = (const android_second_touch_t*)slot;
       unsigned i;
       unsigned count = android->second_pointer_count;
-      retro_spsc_read(&second->touches, &touch, sizeof(touch));
       /* Window 0 would map through the main viewport: a clear raced */
-      if (!surface || !window || touch.generation != surface)
+      if (!surface || !window || touch->generation != surface)
          continue;
       for (i = 0; i < count; i++)
-         if (android->second_pointer[i].id == touch.pointer_id)
+         if (android->second_pointer[i].id == touch->pointer_id)
             break;
-      if (!touch.down)
+      if (!touch->down)
       {
          if (i == count)
             continue;
@@ -1194,10 +1201,10 @@ static void android_input_poll_second_touches(android_input_t *android,
       {
          if (count >= MAX_TOUCH)
             continue;
-         android->second_pointer[i].id = touch.pointer_id;
+         android->second_pointer[i].id = touch->pointer_id;
          android->second_pointer_count++;
       }
-      android->second_pointer[i].pos = touch.pos;
+      android->second_pointer[i].pos = touch->pos;
       android->second_window         = window;
       android->second_generation     = generation;
    }

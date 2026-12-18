@@ -591,6 +591,10 @@ static void android_second_wake(struct android_app *android_app)
       ALooper_wake(looper);
 }
 
+/* Whole records must divide the power-of-two ring at every wrap. */
+typedef char android_second_touch_size_check[
+      (sizeof(android_second_touch_t) == 16) ? 1 : -1];
+
 /* A MotionEvent's pointers, read where Java wrote them: one crossing
  * and one wake for the event, whatever its finger count. Downs and
  * moves keep room in the ring for every finger's up. */
@@ -599,7 +603,7 @@ JNIEXPORT void JNICALL Java_com_retroarch_browser_retroactivity_SecondDisplayCon
 {
    /* Ids whose last record written was a down; UI thread only */
    static uint32_t down_ids        = 0;
-   android_second_touch_t touch;
+   retro_spsc_t *queue;
    size_t room;
    jint i;
    bool wrote                      = false;
@@ -608,11 +612,16 @@ JNIEXPORT void JNICALL Java_com_retroarch_browser_retroactivity_SecondDisplayCon
 
    if (!android_app || !shared)
       return;
+   queue = &android_app->second_display.touches;
+   if (!queue->buffer)
+      return;
    if (count > MAX_TOUCH)
       count = MAX_TOUCH;
-   room = retro_spsc_write_avail(&android_app->second_display.touches);
+   room = retro_spsc_write_avail(queue) / sizeof(android_second_touch_t);
    for (i = 0; i < count; i++)
    {
+      void *slot;
+      android_second_touch_t *touch;
       uint32_t bit;
       int32_t word     = shared->touches[i * 2 + 1];
       int32_t id       = word >> 1;
@@ -626,26 +635,25 @@ JNIEXPORT void JNICALL Java_com_retroarch_browser_retroactivity_SecondDisplayCon
       if (id < 0 || id > 31)
          continue;
       bit = (uint32_t)1 << id;
+      if (down ? room <= MAX_TOUCH : (!room || !(down_ids & bit)))
+         continue;
+
+      /* The ring holds 64 fixed 16-byte records, so a reservation
+       * never straddles the wrap point. Publish only a complete touch. */
+      if (!retro_spsc_write_reserve(queue, &slot, sizeof(*touch)))
+         break;
+      touch             = (android_second_touch_t*)slot;
+      touch->pointer_id = id;
+      touch->pos        = (uint32_t)shared->touches[i * 2];
+      touch->generation = generation;
+      touch->down       = down;
+      retro_spsc_write_end(queue, sizeof(*touch));
       if (down)
-      {
-         if (room < (MAX_TOUCH + 1) * sizeof(touch))
-            continue;
          down_ids |= bit;
-      }
       else
-      {
-         if (!(down_ids & bit) || room < sizeof(touch))
-            continue;
          down_ids &= ~bit;
-      }
-      touch.pointer_id = id;
-      touch.pos        = (uint32_t)shared->touches[i * 2];
-      touch.generation = generation;
-      touch.down       = down;
-      retro_spsc_write(&android_app->second_display.touches, &touch,
-            sizeof(touch));
-      room            -= sizeof(touch);
-      wrote            = true;
+      room--;
+      wrote = true;
    }
    if (wrote)
       android_second_wake(android_app);
