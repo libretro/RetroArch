@@ -621,7 +621,7 @@ static uint32_t *core_option_manager_alloc_options(core_option_manager_t *opt,
       size_t count, size_t values)
 {
    size_t bytes, slots = 0;
-   uint32_t *tail;
+   size_t slot_size = count <= UINT16_MAX ? sizeof(uint16_t) : sizeof(uint32_t);
 
    if (count > UINT32_MAX || count > SIZE_MAX / sizeof(*opt->opts))
       return NULL;
@@ -632,24 +632,32 @@ static uint32_t *core_option_manager_alloc_options(core_option_manager_t *opt,
       while (slots < 2 * count)
          slots <<= 1;
    }
-   if (slots > (SIZE_MAX - bytes) / sizeof(*tail))
+   if (slots > (SIZE_MAX - bytes) / slot_size)
       return NULL;
-   bytes += slots * sizeof(*tail);
-   if (values > (SIZE_MAX - bytes) / sizeof(*tail))
+   bytes += slots * slot_size;
+   if (values > (SIZE_MAX - bytes) / sizeof(uint32_t))
       return NULL;
 
-   opt->opts = (struct core_option*)malloc(bytes + values * sizeof(*tail));
+   opt->opts = (struct core_option*)malloc(bytes + values * sizeof(uint32_t));
    if (!opt->opts)
       return NULL;
    memset(opt->opts, 0, bytes);
    opt->size = count;
-   tail = (uint32_t*)(opt->opts + count);
    if (slots)
    {
-      opt->key_slots = tail;
+      opt->key_slots = opt->opts + count;
       opt->key_mask  = slots - 1;
    }
-   return tail + slots;
+   /* Slot counts are even, keeping the value hashes aligned. */
+   return (uint32_t*)((char*)opt->opts + bytes);
+}
+
+static INLINE uint32_t core_option_manager_slot(
+      const core_option_manager_t *opt, size_t at, bool wide)
+{
+   return !wide
+      ? ((const uint16_t*)opt->key_slots)[at]
+      : ((const uint32_t*)opt->key_slots)[at];
 }
 
 /* The slots of every keyed option, the first of a key kept */
@@ -666,10 +674,13 @@ static void core_option_manager_index_keys(core_option_manager_t *opt)
          continue;
       for (;;)
       {
-         uint32_t slot = opt->key_slots[at];
+         uint32_t slot = core_option_manager_slot(opt, at, opt->size > UINT16_MAX);
          if (!slot)
          {
-            opt->key_slots[at] = (uint32_t)(i + 1);
+            if (opt->size <= UINT16_MAX)
+               ((uint16_t*)opt->key_slots)[at] = (uint16_t)(i + 1);
+            else
+               ((uint32_t*)opt->key_slots)[at] = (uint32_t)(i + 1);
             break;
          }
          if (     opt->opts[slot - 1].key_hash == option->key_hash
@@ -677,6 +688,22 @@ static void core_option_manager_index_keys(core_option_manager_t *opt)
             break;
          at = (at + 1) & opt->key_mask;
       }
+   }
+}
+
+/* Select the slot width once before probing a collision chain. */
+static INLINE size_t core_option_manager_probe(
+      const core_option_manager_t *opt, const char *key, uint32_t hash, bool wide)
+{
+   size_t at;
+   for (at = hash & opt->key_mask; ; at = (at + 1) & opt->key_mask)
+   {
+      uint32_t slot = core_option_manager_slot(opt, at, wide);
+      if (!slot)
+         return (size_t)-1;
+      if (     opt->opts[slot - 1].key_hash == hash
+            && string_is_equal(key, opt->opts[slot - 1].key))
+         return slot - 1;
    }
 }
 
@@ -694,15 +721,9 @@ static INLINE size_t core_option_manager_find(
             return at;
       return (size_t)-1;
    }
-   for (at = hash & opt->key_mask; ; at = (at + 1) & opt->key_mask)
-   {
-      uint32_t slot = opt->key_slots[at];
-      if (!slot)
-         return (size_t)-1;
-      if (     opt->opts[slot - 1].key_hash == hash
-            && string_is_equal(key, opt->opts[slot - 1].key))
-         return slot - 1;
-   }
+   if (opt->size <= UINT16_MAX)
+      return core_option_manager_probe(opt, key, hash, false);
+   return core_option_manager_probe(opt, key, hash, true);
 }
 
 /* Sanitises a core option value label, handling the case
