@@ -471,8 +471,10 @@ static INLINE void spsc_copy_span(retro_spsc_t *q, size_t head,
       const void *data, size_t bytes)
 {
    size_t index = head & q->mask;
-   size_t first = spsc_contig(q, index);
-   if (bytes > first)
+   /* Only a span crossing the physical end needs the mirror check.
+    * The mapping can be larger than the logical queue capacity. */
+   size_t first = q->mask - index + 1;
+   if (bytes > first && !q->mirror)
    {
       if (first > 64)
       {
