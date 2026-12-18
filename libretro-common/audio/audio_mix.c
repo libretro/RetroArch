@@ -302,7 +302,23 @@ size_t audio_mix_gain_s16_AVX512(int16_t *dst, const int16_t *base,
       __m512i game = base ? _mm512_loadu_si512(base + i) : _mm512_setzero_si512();
       _mm512_storeu_si512(dst + i, audio_mix_gain_vector(x, game, whole, frac, sign));
    }
-   if (i < samples)
+   /* A complete AVX2 vector needs neither masked loads nor a masked
+    * store. This also covers a whole eight-frame stereo block. */
+   if (samples - i == 16)
+      return i + audio_mix_gain_s16_AVX2(dst + i, base ? base + i : NULL,
+            pcm + i, 16, gain_q16);
+   if (samples - i == 16)
+   {
+      /* The packed operations stay within each 128-bit lane, so only
+       * the low half is needed for exactly sixteen remaining samples. */
+      __m512i x = _mm512_castsi256_si512(
+            _mm256_loadu_si256((const __m256i*)(pcm + i)));
+      __m512i game = base ? _mm512_castsi256_si512(
+            _mm256_loadu_si256((const __m256i*)(base + i))) : _mm512_setzero_si512();
+      __m512i sum = audio_mix_gain_vector(x, game, whole, frac, sign);
+      _mm256_storeu_si256((__m256i*)(dst + i), _mm512_castsi512_si256(sum));
+   }
+   else if (i < samples)
    {
       __mmask32 mask = (1u << (samples - i)) - 1u;
       __m512i x = _mm512_maskz_loadu_epi16(mask, pcm + i);

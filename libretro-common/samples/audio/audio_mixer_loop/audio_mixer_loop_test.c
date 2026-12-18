@@ -662,22 +662,22 @@ static int check_gain_kernel(size_t (*kernel)(int16_t *, const int16_t *,
 {
    static const int32_t gains[] = { INT32_MIN, -98304, -1, 0, 32768,
       65535, 65537, 260904, INT32_MAX };
-   int16_t pcm[34], base[34], out[34];
+   int16_t pcm[66], base[66], out[66];
    unsigned g, i, mode, n;
-   for (n = 0; n <= 34; n++)
+   for (n = 0; n <= 66; n++)
       for (g = 0; g < sizeof(gains) / sizeof(gains[0]); g++)
          for (mode = 0; mode < 2; mode++)
          {
-            for (i = 0; i < 34; i++)
+            for (i = 0; i < 66; i++)
             {
-               pcm[i] = (int16_t)((int)(i * 1985) - 32768);
-               base[i] = (int16_t)(16000 - (int)i * 997);
+               pcm[i] = (int16_t)((int)(i * 997) - 32768);
+               base[i] = (int16_t)(16000 - (int)i * 733);
                out[i] = mode ? base[i] : pcm[i];
             }
             if (kernel(out, mode ? out : NULL, mode ? pcm : out, n, gains[g])
                   != (masked ? n : n & ~7u))
                return 1;
-            for (i = 0; i < 34; i++)
+            for (i = 0; i < 66; i++)
             {
                int64_t product = (int64_t)pcm[i] * gains[g];
                int64_t v = product < 0 ? -((-product + 32768) >> 16)
