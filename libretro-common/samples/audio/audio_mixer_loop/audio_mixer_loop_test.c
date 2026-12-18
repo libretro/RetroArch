@@ -117,7 +117,7 @@
 typedef struct pcm_fixture
 {
    int16_t samples[16];
-   size_t position, available;
+   size_t position, available, observed;
    unsigned releases, lends, commits;
    bool lent;
 } pcm_fixture_t;
@@ -595,7 +595,7 @@ static int check_mix_over(void)
    size_t size = 0;
    unsigned char *wav;
    audio_mixer_sound_t *snd;
-   audio_mixer_voice_t *voice;
+   audio_mixer_voice_t *voice, *muted;
    unsigned k, lens[3];
    int bad = 0, c;
 
@@ -606,9 +606,9 @@ static int check_mix_over(void)
    bad += memcmp(over, base, sizeof(base)) != 0;
 
    lens[0] = 400; lens[1] = 20; lens[2] = 7;
-   for (c = 0; c < 3; c++)
+   for (c = 0; c < 6; c++)
    {
-      if (!(wav = make_wav(lens[c], MIX_RATE, &size)))
+      if (!(wav = make_wav(lens[c % 3], MIX_RATE, &size)))
          return 1;
       if (!(snd = audio_mixer_load_wav(wav, size, NULL,
                   RESAMPLER_QUALITY_DONTCARE, true)))
@@ -619,11 +619,22 @@ static int check_mix_over(void)
       memcpy(copied, base, sizeof(base));
       audio_mixer_mix_s16(copied, FRAMES, 0x10000, false);
       audio_mixer_stop(voice);
+      /* A silent first voice must leave the game audio for the next. */
+      muted = NULL;
+      if (c >= 3)
+      {
+         muted = audio_mixer_play_s16(snd, false, 0, NULL,
+               RESAMPLER_QUALITY_DONTCARE, NULL);
+         if (!muted)
+            bad++;
+      }
       voice = audio_mixer_play_s16(snd, false, 0x10000, NULL,
             RESAMPLER_QUALITY_DONTCARE, NULL);
       audio_mixer_mix_s16_over(over, base, FRAMES, 0x10000, false);
       bad += memcmp(over, copied, sizeof(over)) != 0;
       audio_mixer_stop(voice);
+      if (muted)
+         audio_mixer_stop(muted);
       audio_mixer_destroy(snd);
    }
    if (bad)
@@ -737,13 +748,22 @@ static int check_float_mix(const char *name,
    return 0;
 }
 
+static void pcm_fixture_observe(void *user, const void *pcm,
+      size_t frames, bool floating)
+{
+   pcm_fixture_t *p = (pcm_fixture_t*)user;
+   if (p->lent && !floating && pcm == p->samples + 2 * p->position)
+      p->observed += frames;
+}
+
 static int check_pcm_source(void)
 {
    unsigned mode, i;
    int bad = 0;
-   for (mode = 0; mode < 2; mode++)
+   for (mode = 0; mode < 3; mode++)
    {
       pcm_fixture_t p;
+      audio_mixer_observer_t observer = {0};
       audio_mixer_sound_t *sound;
       audio_mixer_voice_t *voice;
       float floating[16];
@@ -756,7 +776,12 @@ static int check_pcm_source(void)
       sound = audio_mixer_load_pcm_source(&p, pcm_fixture_begin,
             pcm_fixture_end, pcm_fixture_release);
       if (!sound) return 1;
-      audio_mixer_sound_set_observer(sound, NULL);
+      if (mode == 2)
+      {
+         observer.user = &p;
+         observer.samples = pcm_fixture_observe;
+      }
+      audio_mixer_sound_set_observer(sound, mode == 2 ? &observer : NULL);
       bad += p.releases != 0;
       voice = mode ? audio_mixer_play_s16(sound, false, 0x8000, NULL,
             RESAMPLER_QUALITY_DONTCARE, NULL)
@@ -772,10 +797,16 @@ static int check_pcm_source(void)
       else audio_mixer_mix(floating, 8, 1.0f, false);
       bad += p.position != 0;
       audio_mixer_voice_set_paused(voice, false);
-      if (mode) audio_mixer_mix_s16_over(fixed, base, 8, 0x10000, false);
+      if (mode == 2)
+      {
+         audio_mixer_mix_s16_over(fixed, base, 8, 0, true);
+         bad += p.observed != 8;
+      }
+      else if (mode) audio_mixer_mix_s16_over(fixed, base, 8, 0x10000, false);
       else audio_mixer_mix(floating, 8, 1.0f, false);
       for (i = 0; i < 16; i++)
-         if (mode) bad += fixed[i] != (i & 1 ? -924 : 612);
+         if (mode == 2) bad += fixed[i] != base[i];
+         else if (mode) bad += fixed[i] != (i & 1 ? -924 : 612);
          else bad += fabs(floating[i] - (i & 1 ? -0.03125f : 0.015625f)) > 0.000001f;
       bad += p.position != 8 || p.lent || p.lends != 4 || p.commits != 4;
       audio_mixer_stop(voice);

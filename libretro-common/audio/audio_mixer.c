@@ -3087,7 +3087,12 @@ static void audio_mixer_add_scaled_s16(int16_t *dst, const int16_t *base,
 static INLINE void audio_mixer_add_s16(int16_t *dst, const int16_t *pcm,
       size_t samples, int32_t gain_q16)
 {
-   const int16_t *base = audio_mixer_base_take(dst, samples);
+   const int16_t *base;
+   /* Muted voices still decode, advance and notify observers. Leave the
+    * borrowed base untouched for the first audible voice. */
+   if (!gain_q16)
+      return;
+   base = audio_mixer_base_take(dst, samples);
    if (gain_q16 == AUDIO_MIXER_GAIN_UNITY)
    {
 #ifdef AUDIO_MIX_HAVE_SSE2
@@ -3718,7 +3723,8 @@ void audio_mixer_mix_s16(int16_t* buffer, size_t num_frames,
             break;
       }
 
-      audio_mixer_base_flush();
+      if (gain_q16)
+         audio_mixer_base_flush();
       audio_mixer_feed_publish(voice);
       audio_mixer_voice_disown(voice);
    }
