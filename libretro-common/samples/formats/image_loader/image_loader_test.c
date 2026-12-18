@@ -1524,7 +1524,7 @@ int main(void)
          "image_loader_none.png", "", "image_loader_set_2.png" };
       const char *paths[6];
       struct texture_image imgs[6];
-      unsigned i, ok = 1, got;
+      unsigned i, ok = 1, batch;
       for (i = 0; i < 5; i++)
       {
          FILE *f;
@@ -1539,15 +1539,20 @@ int main(void)
       }
       paths[5] = NULL;
       req.rgba = false;
-      got = image_texture_load_set(paths, imgs, 6, &req);
-      for (i = 0; i < 6; i++)
+      /* Exercise successive joins with the same output storage. */
+      for (batch = 0; batch < 16; batch++)
       {
-         bool want = (i == 0 || i == 1 || i == 4);
-         if (want ? !pixels_match(&imgs[i], false) : (imgs[i].pixels != NULL))
+         if (image_texture_load_set(paths, imgs, 6, &req) != 3)
             ok = 0;
-         image_texture_free(&imgs[i]);
+         for (i = 0; i < 6; i++)
+         {
+            bool want = (i == 0 || i == 1 || i == 4);
+            if (want ? !pixels_match(&imgs[i], false) : (imgs[i].pixels != NULL))
+               ok = 0;
+            image_texture_free(&imgs[i]);
+         }
       }
-      CHECK(got == 3 && ok, "a set decodes its files; missing, empty and NULL paths stay empty");
+      CHECK(ok, "successive sets decode their files; missing, empty and NULL paths stay empty");
       for (i = 0; i < 5; i++)
          if (i != 2 && i != 3)
             remove(names[i]);
