@@ -7980,6 +7980,8 @@ bool rslc_remap_run(struct rslc_ctx *c)
    struct rslc_pbuf         text;
    unsigned                 idx = rm->where == RSLC_REMAP_UBO ? 0 : 1;
    uint32_t                 i, k, end, base;
+   uint32_t                 original_vars = pr->nvars;
+   uint8_t                 *frame;
    bool                     any = false, ok;
 
    c->remap = RSLC_REMAP_UNSUPPORTED;
@@ -8000,6 +8002,7 @@ bool rslc_remap_run(struct rslc_ctx *c)
          {
             r.frame[i] = 1;
             any        = true;
+            break;
          }
    }
    if (!any)
@@ -8050,18 +8053,13 @@ bool rslc_remap_run(struct rslc_ctx *c)
    for (k = 0; k < r.nspecs; k++)
       if (r.specs[k].mask && !rslc_rm_clone(&r, &r.specs[k]))
          return false;
-   if (!(r.frame = (uint8_t*)rslc_arena_zalloc(c, pr->nvars + 1)))
+   /* The scan clears temporary parameter flags. Keep the sampler
+    * matches and clear only the new helper and clone variables. */
+   if (!(frame = (uint8_t*)rslc_arena_alloc(c, pr->nvars + 1)))
       return false;
-   for (i = 1; i < r.nvars0; i++)
-   {
-      const struct rslc_var *v = pr->vars[i];
-      if (v->storage != RSLC_ST_SAMPLER || !v->name)
-         continue;
-      for (k = 0; k < rm->sampler_count; k++)
-         if (     strlen(rm->samplers[k]) == v->name->len
-               && !memcmp(rm->samplers[k], v->name->str, v->name->len))
-            r.frame[i] = 1;
-   }
+   memcpy(frame, r.frame, original_vars);
+   memset(frame + original_vars, 0, pr->nvars + 1 - original_vars);
+   r.frame = frame;
    rslc_rm_scan(&r, true);
    if (!c->failed && r.fail)
       rslc_err(c, "remap: a read the scan took would not rewrite", NULL, 0);
