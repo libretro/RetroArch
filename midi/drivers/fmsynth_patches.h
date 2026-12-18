@@ -26,8 +26,8 @@
  *
  * This is DATA only: no instrument samples are embedded, every timbre is
  * produced by the engine from these parameters, so the table is small,
- * license-clean and dependency-free. Most GM families use 2-4 operators;
- * unused operators have amp 0 and cost nothing audible.
+ * license-clean and dependency-free. Each patch stores only the operators
+ * it uses, up to the eight supported by the voice engine.
  */
 
 #ifndef FMSYNTH_PATCHES_H
@@ -74,9 +74,10 @@ typedef struct
 
 typedef struct
 {
-   fmsynth_op_t   op[FMSYNTH_OPS];
+   const fmsynth_op_t *op;  /* immutable for the life of the program */
    fmsynth_conn_t conn[FMSYNTH_MAX_CONN];
    unsigned char  nconn;     /* active entries in conn[]            */
+   unsigned char  nops;
    float          lfo_rate;  /* per-voice LFO rate in Hz (0 = off)  */
 } fmsynth_patch_t;
 
@@ -114,94 +115,182 @@ typedef struct
 #define OPML(r,a, at,dc,su,rl, la,lf) \
    { (r),0.0f,(a),0.0f, {1.0f,(su),(su)}, {(at),(dc),0.0f}, (rl), \
      60.0f,0.5f,0.5f, 1.0f,1.0f, (la),(lf), 0 }
-#define OPX \
-   { 1.0f,0.0f,0.0f,0.0f, {0.0f,0.0f,0.0f}, {0.01f,0.1f,0.0f}, 0.1f, \
-     60.0f,0.5f,0.5f, 0.0f,0.0f, 0.0f,0.0f, 0 }
-#define OP2X OPX,OPX
-#define OP4X OPX,OPX,OPX,OPX
-#define OP6X OPX,OPX,OPX,OPX,OPX,OPX
 
-/* A faithful 2-operator patch (operator 1 modulates operator 0). */
-#define FMSYNTH_2OP(mr, mi, ca,cd,cs,cr, ma,md,ms) \
-   { { OPC(1.0f, 1.0f, 0.0f, (ca),(cd),(cs),(cr)),  \
-       OPM((mr), (mi), (ma),(md),(ms),0.40f),       \
-       OP6X },                                       \
-     { { 0, 1, 1.0f } }, 1, 0.0f }
+/* Count operators at compile time. Reject a patch that would overrun
+ * the fixed-size voice and mixer arrays. */
+#define FMSYNTH_OP_COUNT(ops) (sizeof(ops) / sizeof((ops)[0]))
+#define FMSYNTH_PATCH(name) \
+   typedef char name##_fits[(FMSYNTH_OP_COUNT(name##_ops) <= FMSYNTH_OPS) ? 1 : -1]; \
+   static const fmsynth_patch_t name
+
+/* A two-operator patch: operator 1 modulates operator 0. */
+#define FMSYNTH_2OP(name, mr, mi, ca,cd,cs,cr, ma,md,ms) \
+   static const fmsynth_op_t name##_ops[] = { \
+      OPC(1.0f, 1.0f, 0.0f, (ca),(cd),(cs),(cr)), \
+      OPM((mr), (mi), (ma),(md),(ms),0.40f) \
+   }; \
+   FMSYNTH_PATCH(name) = { name##_ops, { { 0, 1, 1.0f } }, \
+      1, FMSYNTH_OP_COUNT(name##_ops), 0.0f }
 
 /* ---- 16 GM family templates (index = GM program >> 3) ------------------ */
-static const fmsynth_patch_t fmsynth_family[16] =
+/* 0  Piano - two-stage decay to silence, brightness mellows on the tail */
+static const fmsynth_op_t fmsynth_piano_ops[] =
 {
-   /* 0  Piano - two-stage decay to silence, brightness mellows on the tail */
-   { { OPCP(1.0f, 1.0f, 0.0f, 0.002f, 0.18f,0.42f, 4.0f,0.0f, 0.18f),
-       OPMP(1.0f, 1.4f,       0.001f, 0.08f,0.40f, 1.5f,0.0f, 0.35f),
-       OP6X },
-     { { 0, 1, 1.0f } }, 1, 0.0f },
-   /* 1  Chromatic Perc - inharmonic bell */
-   FMSYNTH_2OP(3.5f, 2.2f, 0.001f,0.35f,0.00f,0.15f, 0.001f,0.18f,0.10f),
-   /* 2  Organ - 4 additive carriers, slow tremolo, gently spread */
-   { { OPCL(1.0f, 0.6f, -0.15f, 0.005f,0.05f,0.95f,0.06f, 0.10f,0.0f),
-       OPCL(2.0f, 0.4f, +0.10f, 0.005f,0.05f,0.95f,0.06f, 0.10f,0.0f),
-       OPCL(3.0f, 0.25f,-0.10f, 0.005f,0.05f,0.95f,0.06f, 0.10f,0.0f),
-       OPCL(4.0f, 0.18f,+0.15f, 0.005f,0.05f,0.95f,0.06f, 0.10f,0.0f),
-       OP4X },
-     { { 0, 0, 0.0f } }, 0, 6.0f },
-   /* 3  Guitar - acoustic/clean pluck: two-stage decay to silence */
-   { { OPCP(1.0f, 1.0f, 0.0f, 0.003f, 0.12f,0.35f, 2.0f,0.0f, 0.20f),
-       OPMP(1.0f, 1.1f,       0.001f, 0.06f,0.35f, 1.0f,0.0f, 0.25f),
-       OP6X },
-     { { 0, 1, 1.0f } }, 1, 0.0f },
-   /* 4  Bass - fingered electric: warm, fundamental-strong */
-   FMSYNTH_2OP(1.0f, 0.7f, 0.004f,0.25f,0.32f,0.22f, 0.002f,0.18f,0.25f),
-   /* 5  Strings - two stacks panned L/R, gentle vibrato + detune shimmer */
-   { { OPCL(1.0f,  0.85f,-0.30f, 0.080f,0.20f,0.85f,0.30f, 0.06f,0.12f),
-       OPM (1.0f,  0.45f,        0.090f,0.20f,0.80f,0.40f),
-       OPCL(2.005f,0.70f,+0.30f, 0.090f,0.25f,0.80f,0.40f, 0.06f,0.12f),
-       OPM (3.0f,  0.30f,        0.110f,0.25f,0.75f,0.40f),
-       OP4X },
-     { { 0, 1, 1.0f }, { 2, 3, 1.0f } }, 2, 5.0f },
-   /* 6  Ensemble - two voices detuned +/-0.4 Hz, panned wide for chorus */
-   { { OPCO(1.0f, -0.4f, 0.55f, -0.25f, 0.060f,0.20f,0.85f,0.30f),
-       OPM (1.0f,  0.6f,         0.070f,0.20f,0.80f,0.40f),
-       OPCO(1.0f, +0.4f, 0.55f, +0.25f, 0.060f,0.20f,0.85f,0.30f),
-       OPM (1.0f,  0.6f,         0.070f,0.20f,0.80f,0.40f),
-       OP4X },
-     { { 0, 1, 1.0f }, { 2, 3, 1.0f } }, 2, 0.0f },
-   /* 7  Brass - 3-deep stack into two carriers, feedback, vibrato */
-   { { OPCL(1.0f, 1.0f, 0.0f, 0.030f,0.10f,0.80f,0.15f, 0.05f,0.10f),
-       OPCL(1.0f, 0.9f, 0.0f, 0.035f,0.12f,0.75f,0.18f, 0.05f,0.10f),
-       OPM (1.0f, 1.1f,       0.040f,0.12f,0.70f,0.18f),
-       OPM (2.0f, 0.8f,       0.050f,0.15f,0.65f,0.20f),
-       OP4X },
-     { { 0, 2, 1.0f }, { 1, 2, 0.6f }, { 2, 3, 1.0f }, { 3, 3, 0.35f } },
-     4, 5.5f },
-   /* 8  Reed */
-   FMSYNTH_2OP(1.0f, 1.0f, 0.020f,0.10f,0.85f,0.12f, 0.030f,0.10f,0.75f),
-   /* 9  Pipe - flute: nearly pure tone with a gentle player's vibrato */
-   { { OPCL(1.0f, 1.0f, 0.0f, 0.030f,0.08f,0.90f,0.12f, 0.0f,0.12f),
-       OPM (1.0f, 0.35f,       0.040f,0.10f,0.85f,0.18f),
-       OP6X },
-     { { 0, 1, 1.0f } }, 1, 5.0f },
-   /* 10 Synth Lead - serial stack, feedback, vibrato */
-   { { OPCL(1.0f, 1.0f, 0.0f, 0.005f,0.10f,0.85f,0.10f, 0.0f,0.15f),
-       OPM (1.0f, 1.2f,       0.010f,0.12f,0.70f,0.15f),
-       OPM (2.0f, 1.0f,       0.020f,0.15f,0.60f,0.20f),
-       OPX,OPX,OPX,OPX,OPX },
-     { { 0, 1, 1.0f }, { 1, 2, 1.0f }, { 2, 2, 0.30f } }, 3, 6.0f },
-   /* 11 Synth Pad - two voices detuned +/-0.6 Hz, soft and wide */
-   { { OPCO(1.0f, -0.6f, 0.55f, -0.30f, 0.200f,0.30f,0.80f,0.50f),
-       OPM (1.0f,  0.5f,         0.220f,0.30f,0.75f,0.50f),
-       OPCO(1.0f, +0.6f, 0.55f, +0.30f, 0.200f,0.30f,0.80f,0.50f),
-       OPM (1.0f,  0.5f,         0.220f,0.30f,0.75f,0.50f),
-       OP4X },
-     { { 0, 1, 1.0f }, { 2, 3, 1.0f } }, 2, 0.0f },
-   /* 12 Synth Effects */
-   FMSYNTH_2OP(1.5f, 1.2f, 0.050f,0.30f,0.60f,0.40f, 0.060f,0.30f,0.55f),
-   /* 13 Ethnic */
-   FMSYNTH_2OP(1.0f, 1.0f, 0.002f,0.40f,0.10f,0.25f, 0.001f,0.25f,0.15f),
-   /* 14 Percussive - inharmonic */
-   FMSYNTH_2OP(2.0f, 2.0f, 0.001f,0.30f,0.00f,0.15f, 0.001f,0.15f,0.05f),
-   /* 15 Sound Effects */
-   FMSYNTH_2OP(1.0f, 0.8f, 0.050f,0.40f,0.50f,0.40f, 0.050f,0.30f,0.50f)
+   OPCP(1.0f, 1.0f, 0.0f, 0.002f, 0.18f,0.42f, 4.0f,0.0f, 0.18f),
+   OPMP(1.0f, 1.4f,       0.001f, 0.08f,0.40f, 1.5f,0.0f, 0.35f)
+};
+FMSYNTH_PATCH(fmsynth_piano) =
+{
+   fmsynth_piano_ops, { { 0, 1, 1.0f } },
+   1, FMSYNTH_OP_COUNT(fmsynth_piano_ops), 0.0f
+};
+
+/* 1  Chromatic Perc - inharmonic bell */
+FMSYNTH_2OP(fmsynth_chromatic_perc, 3.5f, 2.2f, 0.001f,0.35f,0.00f,0.15f, 0.001f,0.18f,0.10f);
+
+/* 2  Organ - 4 additive carriers, slow tremolo, gently spread */
+static const fmsynth_op_t fmsynth_organ_ops[] =
+{
+   OPCL(1.0f, 0.6f, -0.15f, 0.005f,0.05f,0.95f,0.06f, 0.10f,0.0f),
+   OPCL(2.0f, 0.4f, +0.10f, 0.005f,0.05f,0.95f,0.06f, 0.10f,0.0f),
+   OPCL(3.0f, 0.25f,-0.10f, 0.005f,0.05f,0.95f,0.06f, 0.10f,0.0f),
+   OPCL(4.0f, 0.18f,+0.15f, 0.005f,0.05f,0.95f,0.06f, 0.10f,0.0f)
+};
+FMSYNTH_PATCH(fmsynth_organ) =
+{
+   fmsynth_organ_ops, { { 0, 0, 0.0f } },
+   0, FMSYNTH_OP_COUNT(fmsynth_organ_ops), 6.0f
+};
+
+/* 3  Guitar - acoustic/clean pluck: two-stage decay to silence */
+static const fmsynth_op_t fmsynth_guitar_ops[] =
+{
+   OPCP(1.0f, 1.0f, 0.0f, 0.003f, 0.12f,0.35f, 2.0f,0.0f, 0.20f),
+   OPMP(1.0f, 1.1f,       0.001f, 0.06f,0.35f, 1.0f,0.0f, 0.25f)
+};
+FMSYNTH_PATCH(fmsynth_guitar) =
+{
+   fmsynth_guitar_ops, { { 0, 1, 1.0f } },
+   1, FMSYNTH_OP_COUNT(fmsynth_guitar_ops), 0.0f
+};
+
+/* 4  Bass - fingered electric: warm, fundamental-strong */
+FMSYNTH_2OP(fmsynth_bass, 1.0f, 0.7f, 0.004f,0.25f,0.32f,0.22f, 0.002f,0.18f,0.25f);
+
+/* 5  Strings - two stacks panned L/R, gentle vibrato + detune shimmer */
+static const fmsynth_op_t fmsynth_strings_ops[] =
+{
+   OPCL(1.0f,  0.85f,-0.30f, 0.080f,0.20f,0.85f,0.30f, 0.06f,0.12f),
+   OPM (1.0f,  0.45f,        0.090f,0.20f,0.80f,0.40f),
+   OPCL(2.005f,0.70f,+0.30f, 0.090f,0.25f,0.80f,0.40f, 0.06f,0.12f),
+   OPM (3.0f,  0.30f,        0.110f,0.25f,0.75f,0.40f)
+};
+FMSYNTH_PATCH(fmsynth_strings) =
+{
+   fmsynth_strings_ops, { { 0, 1, 1.0f }, { 2, 3, 1.0f } },
+   2, FMSYNTH_OP_COUNT(fmsynth_strings_ops), 5.0f
+};
+
+/* 6  Ensemble - two voices detuned +/-0.4 Hz, panned wide for chorus */
+static const fmsynth_op_t fmsynth_ensemble_ops[] =
+{
+   OPCO(1.0f, -0.4f, 0.55f, -0.25f, 0.060f,0.20f,0.85f,0.30f),
+   OPM (1.0f,  0.6f,         0.070f,0.20f,0.80f,0.40f),
+   OPCO(1.0f, +0.4f, 0.55f, +0.25f, 0.060f,0.20f,0.85f,0.30f),
+   OPM (1.0f,  0.6f,         0.070f,0.20f,0.80f,0.40f)
+};
+FMSYNTH_PATCH(fmsynth_ensemble) =
+{
+   fmsynth_ensemble_ops, { { 0, 1, 1.0f }, { 2, 3, 1.0f } },
+   2, FMSYNTH_OP_COUNT(fmsynth_ensemble_ops), 0.0f
+};
+
+/* 7  Brass - 3-deep stack into two carriers, feedback, vibrato */
+static const fmsynth_op_t fmsynth_brass_ops[] =
+{
+   OPCL(1.0f, 1.0f, 0.0f, 0.030f,0.10f,0.80f,0.15f, 0.05f,0.10f),
+   OPCL(1.0f, 0.9f, 0.0f, 0.035f,0.12f,0.75f,0.18f, 0.05f,0.10f),
+   OPM (1.0f, 1.1f,       0.040f,0.12f,0.70f,0.18f),
+   OPM (2.0f, 0.8f,       0.050f,0.15f,0.65f,0.20f)
+};
+FMSYNTH_PATCH(fmsynth_brass) =
+{
+   fmsynth_brass_ops, { { 0, 2, 1.0f }, { 1, 2, 0.6f }, { 2, 3, 1.0f }, { 3, 3, 0.35f } },
+   4, FMSYNTH_OP_COUNT(fmsynth_brass_ops), 5.5f
+};
+
+/* 8  Reed */
+FMSYNTH_2OP(fmsynth_reed, 1.0f, 1.0f, 0.020f,0.10f,0.85f,0.12f, 0.030f,0.10f,0.75f);
+
+/* 9  Pipe - flute: nearly pure tone with a gentle player's vibrato */
+static const fmsynth_op_t fmsynth_pipe_ops[] =
+{
+   OPCL(1.0f, 1.0f, 0.0f, 0.030f,0.08f,0.90f,0.12f, 0.0f,0.12f),
+   OPM (1.0f, 0.35f,       0.040f,0.10f,0.85f,0.18f)
+};
+FMSYNTH_PATCH(fmsynth_pipe) =
+{
+   fmsynth_pipe_ops, { { 0, 1, 1.0f } },
+   1, FMSYNTH_OP_COUNT(fmsynth_pipe_ops), 5.0f
+};
+
+/* 10 Synth Lead - serial stack, feedback, vibrato */
+static const fmsynth_op_t fmsynth_synth_lead_ops[] =
+{
+   OPCL(1.0f, 1.0f, 0.0f, 0.005f,0.10f,0.85f,0.10f, 0.0f,0.15f),
+   OPM (1.0f, 1.2f,       0.010f,0.12f,0.70f,0.15f),
+   OPM (2.0f, 1.0f,       0.020f,0.15f,0.60f,0.20f)
+};
+FMSYNTH_PATCH(fmsynth_synth_lead) =
+{
+   fmsynth_synth_lead_ops, { { 0, 1, 1.0f }, { 1, 2, 1.0f }, { 2, 2, 0.30f } },
+   3, FMSYNTH_OP_COUNT(fmsynth_synth_lead_ops), 6.0f
+};
+
+/* 11 Synth Pad - two voices detuned +/-0.6 Hz, soft and wide */
+static const fmsynth_op_t fmsynth_synth_pad_ops[] =
+{
+   OPCO(1.0f, -0.6f, 0.55f, -0.30f, 0.200f,0.30f,0.80f,0.50f),
+   OPM (1.0f,  0.5f,         0.220f,0.30f,0.75f,0.50f),
+   OPCO(1.0f, +0.6f, 0.55f, +0.30f, 0.200f,0.30f,0.80f,0.50f),
+   OPM (1.0f,  0.5f,         0.220f,0.30f,0.75f,0.50f)
+};
+FMSYNTH_PATCH(fmsynth_synth_pad) =
+{
+   fmsynth_synth_pad_ops, { { 0, 1, 1.0f }, { 2, 3, 1.0f } },
+   2, FMSYNTH_OP_COUNT(fmsynth_synth_pad_ops), 0.0f
+};
+
+/* 12 Synth Effects */
+FMSYNTH_2OP(fmsynth_synth_effects, 1.5f, 1.2f, 0.050f,0.30f,0.60f,0.40f, 0.060f,0.30f,0.55f);
+
+/* 13 Ethnic */
+FMSYNTH_2OP(fmsynth_ethnic, 1.0f, 1.0f, 0.002f,0.40f,0.10f,0.25f, 0.001f,0.25f,0.15f);
+
+/* 14 Percussive - inharmonic */
+FMSYNTH_2OP(fmsynth_percussive, 2.0f, 2.0f, 0.001f,0.30f,0.00f,0.15f, 0.001f,0.15f,0.05f);
+
+/* 15 Sound Effects */
+FMSYNTH_2OP(fmsynth_sound_effects, 1.0f, 0.8f, 0.050f,0.40f,0.50f,0.40f, 0.050f,0.30f,0.50f);
+
+static const fmsynth_patch_t *const fmsynth_family[16] =
+{
+   &fmsynth_piano,
+   &fmsynth_chromatic_perc,
+   &fmsynth_organ,
+   &fmsynth_guitar,
+   &fmsynth_bass,
+   &fmsynth_strings,
+   &fmsynth_ensemble,
+   &fmsynth_brass,
+   &fmsynth_reed,
+   &fmsynth_pipe,
+   &fmsynth_synth_lead,
+   &fmsynth_synth_pad,
+   &fmsynth_synth_effects,
+   &fmsynth_ethnic,
+   &fmsynth_percussive,
+   &fmsynth_sound_effects,
 };
 
 /* ---- per-program overrides ---------------------------------------------
@@ -215,133 +304,168 @@ static const fmsynth_patch_t fmsynth_family[16] =
  * meant to be refined on real hardware, not finished instruments. */
 
 /* Harpsichord (GM 6): plucked, bright, hollow 3:1 colour, no sustain. */
-static const fmsynth_patch_t fmsynth_harpsichord =
+static const fmsynth_op_t fmsynth_harpsichord_ops[] =
 {
-   { OPC(1.0f, 1.0f, 0.0f, 0.001f, 0.50f, 0.00f, 0.12f),
-     OPM(3.0f, 1.3f,       0.001f, 0.35f, 0.00f, 0.12f),
-     OP6X },
-   { { 0, 1, 1.0f } }, 1, 0.0f
+   OPC(1.0f, 1.0f, 0.0f, 0.001f, 0.50f, 0.00f, 0.12f),
+   OPM(3.0f, 1.3f,       0.001f, 0.35f, 0.00f, 0.12f)
+};
+FMSYNTH_PATCH(fmsynth_harpsichord) =
+{
+   fmsynth_harpsichord_ops, { { 0, 1, 1.0f } },
+   1, FMSYNTH_OP_COUNT(fmsynth_harpsichord_ops), 0.0f
 };
 
 /* Clavi (GM 7): percussive electric pluck, buzzy 1:1, very short sustain. */
-static const fmsynth_patch_t fmsynth_clavinet =
+static const fmsynth_op_t fmsynth_clavinet_ops[] =
 {
-   { OPC(1.0f, 1.0f, 0.0f, 0.001f, 0.30f, 0.05f, 0.10f),
-     OPM(1.0f, 1.6f,       0.001f, 0.20f, 0.10f, 0.10f),
-     OP6X },
-   { { 0, 1, 1.0f } }, 1, 0.0f
+   OPC(1.0f, 1.0f, 0.0f, 0.001f, 0.30f, 0.05f, 0.10f),
+   OPM(1.0f, 1.6f,       0.001f, 0.20f, 0.10f, 0.10f)
+};
+FMSYNTH_PATCH(fmsynth_clavinet) =
+{
+   fmsynth_clavinet_ops, { { 0, 1, 1.0f } },
+   1, FMSYNTH_OP_COUNT(fmsynth_clavinet_ops), 0.0f
 };
 
 /* Overdriven / distortion guitar (GM 29, 30): unlike the acoustic family
  * default these sustain rather than decay, and the modulator self-feedback
  * supplies the buzzy harmonic grit of an overdriven amp. */
-static const fmsynth_patch_t fmsynth_dist_guitar =
+static const fmsynth_op_t fmsynth_dist_guitar_ops[] =
 {
-   { OPC(1.0f, 1.0f, 0.0f, 0.005f, 0.30f, 0.80f, 0.25f),
-     OPM(1.0f, 1.6f,       0.005f, 0.25f, 0.75f, 0.30f),
-     OP6X },
-   { { 0, 1, 1.0f }, { 1, 1, 0.45f } }, 2, 0.0f
+   OPC(1.0f, 1.0f, 0.0f, 0.005f, 0.30f, 0.80f, 0.25f),
+   OPM(1.0f, 1.6f,       0.005f, 0.25f, 0.75f, 0.30f)
+};
+FMSYNTH_PATCH(fmsynth_dist_guitar) =
+{
+   fmsynth_dist_guitar_ops, { { 0, 1, 1.0f }, { 1, 1, 0.45f } },
+   2, FMSYNTH_OP_COUNT(fmsynth_dist_guitar_ops), 0.0f
 };
 
 /* Vibraphone (GM 11): metallic 5:1 partial that rings (sustains) while held,
  * with the rotating-disc tremolo that defines the instrument (LFO -> amplitude
  * at ~5 Hz). */
-static const fmsynth_patch_t fmsynth_vibraphone =
+static const fmsynth_op_t fmsynth_vibraphone_ops[] =
 {
-   { OPCL(1.0f, 1.0f, 0.0f, 0.002f, 0.30f, 0.45f, 0.60f, 0.20f,0.0f),
-     OPM (5.0f, 0.5f,        0.002f, 0.30f, 0.30f, 0.50f),
-     OP6X },
-   { { 0, 1, 1.0f } }, 1, 5.0f
+   OPCL(1.0f, 1.0f, 0.0f, 0.002f, 0.30f, 0.45f, 0.60f, 0.20f,0.0f),
+   OPM (5.0f, 0.5f,        0.002f, 0.30f, 0.30f, 0.50f)
+};
+FMSYNTH_PATCH(fmsynth_vibraphone) =
+{
+   fmsynth_vibraphone_ops, { { 0, 1, 1.0f } },
+   1, FMSYNTH_OP_COUNT(fmsynth_vibraphone_ops), 5.0f
 };
 
 /* Marimba (GM 12): wooden, harmonic (a 4:1 overtone), fast two-stage decay
  * to silence - tonal where the bell default is inharmonic. */
-static const fmsynth_patch_t fmsynth_marimba =
+static const fmsynth_op_t fmsynth_marimba_ops[] =
 {
-   { OPCP(1.0f, 1.0f, 0.0f, 0.001f, 0.10f,0.30f, 0.8f,0.0f, 0.15f),
-     OPMP(4.0f, 0.8f,       0.001f, 0.05f,0.30f, 0.4f,0.0f, 0.15f),
-     OP6X },
-   { { 0, 1, 1.0f } }, 1, 0.0f
+   OPCP(1.0f, 1.0f, 0.0f, 0.001f, 0.10f,0.30f, 0.8f,0.0f, 0.15f),
+   OPMP(4.0f, 0.8f,       0.001f, 0.05f,0.30f, 0.4f,0.0f, 0.15f)
+};
+FMSYNTH_PATCH(fmsynth_marimba) =
+{
+   fmsynth_marimba_ops, { { 0, 1, 1.0f } },
+   1, FMSYNTH_OP_COUNT(fmsynth_marimba_ops), 0.0f
 };
 
 /* Xylophone (GM 13): harder and brighter than marimba (3:1 overtone), very
  * fast decay. */
-static const fmsynth_patch_t fmsynth_xylophone =
+static const fmsynth_op_t fmsynth_xylophone_ops[] =
 {
-   { OPCP(1.0f, 1.0f, 0.0f, 0.001f, 0.06f,0.25f, 0.5f,0.0f, 0.12f),
-     OPMP(3.0f, 1.2f,       0.001f, 0.03f,0.30f, 0.25f,0.0f, 0.12f),
-     OP6X },
-   { { 0, 1, 1.0f } }, 1, 0.0f
+   OPCP(1.0f, 1.0f, 0.0f, 0.001f, 0.06f,0.25f, 0.5f,0.0f, 0.12f),
+   OPMP(3.0f, 1.2f,       0.001f, 0.03f,0.30f, 0.25f,0.0f, 0.12f)
+};
+FMSYNTH_PATCH(fmsynth_xylophone) =
+{
+   fmsynth_xylophone_ops, { { 0, 1, 1.0f } },
+   1, FMSYNTH_OP_COUNT(fmsynth_xylophone_ops), 0.0f
 };
 
 /* Synth bass (GM 38, 39): bright, punchy and fully sustained where the
  * fingered default is warm and decaying; the modulator self-feedback gives
  * the buzzy synth-bass edge. */
-static const fmsynth_patch_t fmsynth_synth_bass =
+static const fmsynth_op_t fmsynth_synth_bass_ops[] =
 {
-   { OPC(1.0f, 1.0f, 0.0f, 0.002f, 0.10f, 0.85f, 0.10f),
-     OPM(1.0f, 1.25f,       0.002f, 0.10f, 0.80f, 0.15f),
-     OP6X },
-   { { 0, 1, 1.0f }, { 1, 1, 0.12f } }, 2, 0.0f
+   OPC(1.0f, 1.0f, 0.0f, 0.002f, 0.10f, 0.85f, 0.10f),
+   OPM(1.0f, 1.25f,       0.002f, 0.10f, 0.80f, 0.15f)
+};
+FMSYNTH_PATCH(fmsynth_synth_bass) =
+{
+   fmsynth_synth_bass_ops, { { 0, 1, 1.0f }, { 1, 1, 0.12f } },
+   2, FMSYNTH_OP_COUNT(fmsynth_synth_bass_ops), 0.0f
 };
 
 /* Church organ (GM 19): full additive pipe organ - more ranks (octave, fifth
  * and a brighter rank), a slow swell instead of the drawbar's instant attack,
  * each rank slightly detuned for the breathing pipe chorus, and no tremolo. */
-static const fmsynth_patch_t fmsynth_church_organ =
+static const fmsynth_op_t fmsynth_church_organ_ops[] =
 {
-   { OPCO(1.0f,  0.00f, 0.55f, -0.15f, 0.07f,0.05f,0.95f,0.25f),
-     OPCO(2.0f, +0.25f, 0.45f, +0.12f, 0.08f,0.05f,0.95f,0.25f),
-     OPCO(3.0f, -0.30f, 0.30f, -0.10f, 0.09f,0.05f,0.95f,0.25f),
-     OPCO(4.0f, +0.35f, 0.22f, +0.15f, 0.10f,0.05f,0.95f,0.25f),
-     OPCO(6.0f, -0.40f, 0.15f, -0.05f, 0.11f,0.05f,0.95f,0.25f),
-     OPX,OPX,OPX },
-   { { 0, 0, 0.0f } }, 0, 0.0f
+   OPCO(1.0f,  0.00f, 0.55f, -0.15f, 0.07f,0.05f,0.95f,0.25f),
+   OPCO(2.0f, +0.25f, 0.45f, +0.12f, 0.08f,0.05f,0.95f,0.25f),
+   OPCO(3.0f, -0.30f, 0.30f, -0.10f, 0.09f,0.05f,0.95f,0.25f),
+   OPCO(4.0f, +0.35f, 0.22f, +0.15f, 0.10f,0.05f,0.95f,0.25f),
+   OPCO(6.0f, -0.40f, 0.15f, -0.05f, 0.11f,0.05f,0.95f,0.25f)
+};
+FMSYNTH_PATCH(fmsynth_church_organ) =
+{
+   fmsynth_church_organ_ops, { { 0, 0, 0.0f } },
+   0, FMSYNTH_OP_COUNT(fmsynth_church_organ_ops), 0.0f
 };
 
 /* Accordion (GM 21, 23): two reedy voices in a musette detune (+/-0.5 Hz),
  * the ratio-2 modulator giving the bright reed buzz. */
-static const fmsynth_patch_t fmsynth_accordion =
+static const fmsynth_op_t fmsynth_accordion_ops[] =
 {
-   { OPCO(1.0f, -0.5f, 0.6f, -0.20f, 0.03f,0.05f,0.92f,0.15f),
-     OPM (2.0f,  0.5f,         0.03f,0.05f,0.88f,0.20f),
-     OPCO(1.0f, +0.5f, 0.6f, +0.20f, 0.03f,0.05f,0.92f,0.15f),
-     OPM (2.0f,  0.5f,         0.03f,0.05f,0.88f,0.20f),
-     OP4X },
-   { { 0, 1, 1.0f }, { 2, 3, 1.0f } }, 2, 0.0f
+   OPCO(1.0f, -0.5f, 0.6f, -0.20f, 0.03f,0.05f,0.92f,0.15f),
+   OPM (2.0f,  0.5f,         0.03f,0.05f,0.88f,0.20f),
+   OPCO(1.0f, +0.5f, 0.6f, +0.20f, 0.03f,0.05f,0.92f,0.15f),
+   OPM (2.0f,  0.5f,         0.03f,0.05f,0.88f,0.20f)
+};
+FMSYNTH_PATCH(fmsynth_accordion) =
+{
+   fmsynth_accordion_ops, { { 0, 1, 1.0f }, { 2, 3, 1.0f } },
+   2, FMSYNTH_OP_COUNT(fmsynth_accordion_ops), 0.0f
 };
 
 /* Brass section (GM 61): two detuned brass voices panned wide for the section
  * spread, a slower swell than a solo brass and self-feedback for the rasp. */
-static const fmsynth_patch_t fmsynth_brass_section =
+static const fmsynth_op_t fmsynth_brass_section_ops[] =
 {
-   { OPCO(1.0f, -0.5f, 0.7f, -0.30f, 0.05f,0.10f,0.80f,0.18f),
-     OPM (1.0f,  1.0f,         0.06f,0.12f,0.75f,0.20f),
-     OPCO(1.0f, +0.5f, 0.7f, +0.30f, 0.05f,0.10f,0.80f,0.18f),
-     OPM (1.0f,  1.0f,         0.06f,0.12f,0.75f,0.20f),
-     OP4X },
-   { { 0, 1, 1.0f }, { 1, 1, 0.30f }, { 2, 3, 1.0f }, { 3, 3, 0.30f } },
-   4, 0.0f
+   OPCO(1.0f, -0.5f, 0.7f, -0.30f, 0.05f,0.10f,0.80f,0.18f),
+   OPM (1.0f,  1.0f,         0.06f,0.12f,0.75f,0.20f),
+   OPCO(1.0f, +0.5f, 0.7f, +0.30f, 0.05f,0.10f,0.80f,0.18f),
+   OPM (1.0f,  1.0f,         0.06f,0.12f,0.75f,0.20f)
+};
+FMSYNTH_PATCH(fmsynth_brass_section) =
+{
+   fmsynth_brass_section_ops, { { 0, 1, 1.0f }, { 1, 1, 0.30f }, { 2, 3, 1.0f }, { 3, 3, 0.30f } },
+   4, FMSYNTH_OP_COUNT(fmsynth_brass_section_ops), 0.0f
 };
 
 /* Synth brass (GM 62, 63): bright, punchy and fully sustained, feedback grit. */
-static const fmsynth_patch_t fmsynth_synth_brass =
+static const fmsynth_op_t fmsynth_synth_brass_ops[] =
 {
-   { OPC(1.0f, 1.0f, 0.0f, 0.010f, 0.10f, 0.85f, 0.12f),
-     OPM(1.0f, 1.4f,        0.020f, 0.12f, 0.80f, 0.18f),
-     OP6X },
-   { { 0, 1, 1.0f }, { 1, 1, 0.22f } }, 2, 0.0f
+   OPC(1.0f, 1.0f, 0.0f, 0.010f, 0.10f, 0.85f, 0.12f),
+   OPM(1.0f, 1.4f,        0.020f, 0.12f, 0.80f, 0.18f)
+};
+FMSYNTH_PATCH(fmsynth_synth_brass) =
+{
+   fmsynth_synth_brass_ops, { { 0, 1, 1.0f }, { 1, 1, 0.22f } },
+   2, FMSYNTH_OP_COUNT(fmsynth_synth_brass_ops), 0.0f
 };
 
 /* Clarinet (GM 71): a closed cylindrical pipe, so its tone is dominated by
  * odd harmonics. A ratio-2 modulator places the FM sidebands on the odd
  * harmonics of the note, giving the hollow, woody clarinet colour. */
-static const fmsynth_patch_t fmsynth_clarinet =
+static const fmsynth_op_t fmsynth_clarinet_ops[] =
 {
-   { OPC(1.0f, 1.0f, 0.0f, 0.020f, 0.05f, 0.90f, 0.10f),
-     OPM(2.0f, 1.1f,        0.030f, 0.05f, 0.85f, 0.15f),
-     OP6X },
-   { { 0, 1, 1.0f } }, 1, 0.0f
+   OPC(1.0f, 1.0f, 0.0f, 0.020f, 0.05f, 0.90f, 0.10f),
+   OPM(2.0f, 1.1f,        0.030f, 0.05f, 0.85f, 0.15f)
+};
+FMSYNTH_PATCH(fmsynth_clarinet) =
+{
+   fmsynth_clarinet_ops, { { 0, 1, 1.0f } },
+   1, FMSYNTH_OP_COUNT(fmsynth_clarinet_ops), 0.0f
 };
 
 static const fmsynth_patch_t *fmsynth_patch_for_program(unsigned program)
@@ -367,7 +491,7 @@ static const fmsynth_patch_t *fmsynth_patch_for_program(unsigned program)
       case 71: return &fmsynth_clarinet;
       default: break;
    }
-   return &fmsynth_family[program >> 3];
+   return fmsynth_family[program >> 3];
 }
 /* ---- GM channel-10 percussion map -------------------------------------- */
 
