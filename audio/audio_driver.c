@@ -1668,6 +1668,10 @@ static void *audio_driver_int16_resampler_new(audio_driver_state_t *audio_st)
    return rs.data;
 }
 
+#ifdef __SSE2__
+static INLINE bool audio_driver_can_narrow_surround(const audio_driver_state_t *st);
+#endif
+
 /* Room for a batch of extras: the buffers, and resampler instances of
  * the kind the front pair's path uses. The instances are remade when
  * the kind changes. */
@@ -1678,8 +1682,7 @@ static bool audio_driver_extra_prepare(audio_driver_state_t *audio_st,
    /* Wider integer inputs are widened while gathering each float pair. */
    bool need_float_input = is_float || (!int16_path && channels == 2);
    bool need_pcm_input = !is_float || int16_path;
-   /* Float extras may still need narrowing for an integer device. */
-   bool need_pcm = int16_path || !(AUDIO_FLAGS_GET(audio_st) & AUDIO_FLAG_USE_FLOAT);
+   bool need_pcm;
    size_t cap_out = frames * 4 + 1024;
    size_t front_cap = int16_path
       ? audio_st->output_samples_int16_length / (2 * sizeof(int16_t))
@@ -1723,6 +1726,12 @@ static bool audio_driver_extra_prepare(audio_driver_state_t *audio_st,
          }
       }
    }
+   /* Direct narrowing writes into the device stage without PCM scratch. */
+   need_pcm = int16_path || !(AUDIO_FLAGS_GET(audio_st) & AUDIO_FLAG_USE_FLOAT);
+#ifdef __SSE2__
+   if (!int16_path && need_pcm && audio_driver_can_narrow_surround(audio_st))
+      need_pcm = false;
+#endif
    if (frames > audio_st->extra.cap_in)
    {
       size_t width = channels > 2 ? channels : 2;
@@ -1754,7 +1763,7 @@ static bool audio_driver_extra_prepare(audio_driver_state_t *audio_st,
       audio_st->extra.in_f = (float*)malloc(audio_st->extra.cap_in * channels * sizeof(float));
    if (need_pcm_input && !audio_st->extra.in_i && audio_st->extra.cap_in)
       audio_st->extra.in_i = (int16_t*)malloc(audio_st->extra.cap_in * channels * sizeof(int16_t));
-   if (cap_out > audio_st->extra.cap_out || (need_pcm && !audio_st->extra.out_i))
+   if (cap_out > audio_st->extra.cap_out)
    {
       size_t width = channels > 2 ? channels : 2;
       if (cap_out > (size_t)-1 / width / sizeof(float))
@@ -1775,10 +1784,11 @@ static bool audio_driver_extra_prepare(audio_driver_state_t *audio_st,
       }
       audio_st->extra.out_f = int16_path ? NULL
             : (float*)malloc(cap_out * channels * sizeof(float));
-      audio_st->extra.out_i = need_pcm
-            ? (int16_t*)malloc(cap_out * channels * sizeof(int16_t)) : NULL;
+      audio_st->extra.out_i = NULL;
       audio_st->extra.cap_out    = cap_out;
    }
+   if (need_pcm && !audio_st->extra.out_i)
+      audio_st->extra.out_i = (int16_t*)malloc(audio_st->extra.cap_out * channels * sizeof(int16_t));
    if ((need_float_input && !audio_st->extra.in_f)
          || (need_pcm_input && !audio_st->extra.in_i)
          || (!int16_path && !audio_st->extra.out_f)
@@ -1848,6 +1858,13 @@ static INLINE bool audio_driver_has_full_layout(const audio_driver_state_t *st,
 }
 
 #ifdef __SSE2__
+static INLINE bool audio_driver_can_narrow_surround(const audio_driver_state_t *st)
+{
+   return audio_driver_has_full_layout(st, st->out_layout, st->out_channels) ||
+         (audio_driver_has_quad_pairs(st) &&
+          st->upmix.layout == AUDIO_LAYOUT_QUAD && st->upmix.channels == 4);
+}
+
 /* Each 32-bit lane is a stereo pair. Load four complete core frames
  * and keep their front or rear pairs in frame order. */
 static INLINE __m128i audio_quad_pairs(const int16_t *frames, bool rear)
@@ -5095,9 +5112,7 @@ static ssize_t audio_driver_write_frames(audio_driver_state_t *audio_st,
       if (u.merge && !audio_st->extra.read_int16)
       {
 #ifdef __SSE2__
-         if (audio_driver_has_full_layout(audio_st, audio_st->out_layout, audio_st->out_channels) ||
-               (audio_driver_has_quad_pairs(audio_st) &&
-                audio_st->upmix.layout == AUDIO_LAYOUT_QUAD && audio_st->upmix.channels == 4))
+         if (audio_driver_can_narrow_surround(audio_st))
             stage = audio_stage_narrow_surround;
          else
 #endif

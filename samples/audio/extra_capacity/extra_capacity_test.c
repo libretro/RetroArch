@@ -698,6 +698,49 @@ static void check_scratch_lifecycle(void)
    }
 }
 
+#ifdef __SSE2__
+static void check_direct_narrow_scratch(void)
+{
+   static audio_driver_state_t st;
+   const uint32_t layouts[] = { AUDIO_LAYOUT_QUAD, AUDIO_LAYOUT_5POINT1,
+      AUDIO_LAYOUT_5POINT1_SURROUND, AUDIO_LAYOUT_7POINT1 };
+   unsigned i;
+   memset(&st, 0, sizeof(st));
+   st.resampler = &sinc_resampler;
+   st.resampler_quality = RESAMPLER_QUALITY_NORMAL;
+   st.src_ratio_orig = 1;
+   for (i = 0; i < sizeof(layouts) / sizeof(layouts[0]); i++)
+   {
+      unsigned ch = audio_layout_channels(layouts[i]) - 2;
+      uint32_t pos = layouts[i] & ~AUDIO_LAYOUT_STEREO;
+      float *output, *pair;
+      unsigned before;
+      size_t capacity;
+      st.out_layout = layouts[i];
+      st.out_channels = ch + 2;
+      CHECK(audio_upmix_init(&st.upmix, layouts[i], 48000));
+      CHECK(audio_driver_extra_prepare(&st, ch, pos, 128, true, false));
+      CHECK(st.extra.out_f && !st.extra.out_i);
+      capacity = st.extra.cap_out;
+      output = st.extra.out_f;
+      pair = st.extra.pair_out;
+      before = heap_calls;
+      /* A smaller fallback batch needs PCM at the retained capacity. */
+      st.out_layout = AUDIO_LAYOUT_STEREO;
+      st.out_channels = 2;
+      CHECK(audio_driver_extra_prepare(&st, ch, pos, 7, true, false));
+      CHECK(heap_calls == before + 1);
+      CHECK(st.extra.cap_out == capacity && st.extra.out_f == output);
+      CHECK(st.extra.pair_out == pair);
+      CHECK(allocation_size(st.extra.out_i) == capacity * ch * sizeof(int16_t));
+      CHECK(audio_driver_extra_prepare(&st, ch, pos, 128, true, false));
+      CHECK(heap_calls == before + 1);
+      audio_driver_extra_free(&st);
+      CHECK(live_allocations() == 0);
+   }
+}
+#endif
+
 static void check_size_limits(void)
 {
    static audio_driver_state_t st;
@@ -1714,6 +1757,9 @@ int main(void)
    check_multichannel_alignment(false);
    check_multichannel_alignment(true);
    check_scratch_lifecycle();
+#ifdef __SSE2__
+   check_direct_narrow_scratch();
+#endif
    check_size_limits();
    check_hq_policy();
    CHECK(live_allocations() == 0);
