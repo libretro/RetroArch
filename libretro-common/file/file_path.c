@@ -383,7 +383,9 @@ size_t fill_pathname(char *s, const char *in_path,
    {
       *tok = '\0'; _len = tok - s;
    }
-   _len += strlcpy(s + _len, replace,  len - _len);
+   /* Removing an extension already left the result terminated. */
+   if (*replace)
+      _len += strlcpy(s + _len, replace, len - _len);
    return _len;
 }
 

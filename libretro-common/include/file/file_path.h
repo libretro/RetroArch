@@ -309,12 +309,9 @@ bool path_is_absolute(const char *path);
  * E.g.: in_path = "/foo/bar/baz/boo.c", replace = ""     =>
  * s = "/foo/bar/baz/boo"
  *
- * Hidden non-leaf function cost:
- * - calls strlcpy 2x
- * - calls strrchr
- * - calls strlcat
+ * An empty replacement removes the extension without a second copy.
  *
- * @return Length of the string copied into @s
+ * @return Length of the stored stem plus the full replacement length.
  */
 size_t fill_pathname(char *s, const char *in_path,
       const char *replace, size_t len);
