@@ -1984,10 +1984,9 @@ static void menu_tiles_highlight(video_frame_info_t *info, int x, int y,
 {
    const menu_tiles_theme_t *theme = tiles_theme;
    int radius = theme->draw_highlight ? MIN((int)tiles_view.header/4, (MIN(cw,rh)-6)/3) : 0;
-   if (radius > 0)
-      theme->draw_highlight(theme->userdata,info,x+3,y+3,cw-6,rh-6,radius,fill);
-   else
-      menu_tile_rect(info,x+3,y+3,cw-6,rh-6,fill);
+   /* A preceding thumbnail can end blending. Restore it for the
+    * transparent corners of the rounded selection and hover masks. */
+   menu_tiles_surface(info,x+3,y+3,cw-6,rh-6,radius,fill);
    if (selected)
       menu_tile_rect(info,x+3,y+3+radius,3,rh-6-2*radius,theme->accent);
 }
