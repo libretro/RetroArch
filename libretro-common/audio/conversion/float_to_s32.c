@@ -189,8 +189,7 @@ static void float_to_s32_avx512(int32_t *out, const float *in, size_t len,
       __m512i magnitude = _mm512_and_si512(bits, _mm512_set1_epi32(INT32_MAX));
       __mmask16 ordered = _mm512_cmple_epi32_mask(magnitude,
             _mm512_set1_epi32(0x7f800000));
-      __m512 x = _mm512_mul_ps(_mm512_castsi512_ps(
-               _mm512_maskz_mov_epi32(ordered, bits)), scale);
+      __m512 x = _mm512_maskz_mul_ps(ordered, _mm512_castsi512_ps(bits), scale);
       __mmask16 top = _mm512_cmp_ps_mask(x, scale, _CMP_GE_OQ);
       __m512i result;
       x = _mm512_max_ps(_mm512_min_ps(x, _mm512_set1_ps(FLOAT_TO_S32_MAX)),
