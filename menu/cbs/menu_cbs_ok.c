@@ -2359,6 +2359,19 @@ static const ok_dl_map_t ok_dl_map[] = {
    { MENU_ENUM_LABEL_CORE_MANAGER_LIST, ACTION_OK_DL_CORE_MANAGER_LIST },
 };
 
+static enum msg_hash_enums ok_dl_row_id(const void *rows, size_t i)
+{
+   return (enum msg_hash_enums)((const ok_dl_map_t*)rows)[i].enum_idx;
+}
+
+static int ok_dl_find(enum msg_hash_enums id)
+{
+   static uint16_t buckets[256];
+   static menu_label_index_t ix = MENU_LABEL_INDEX(buckets);
+   return menu_enum_index_find(&ix, ok_dl_map, ARRAY_SIZE(ok_dl_map),
+         ok_dl_row_id, id);
+}
+
 static int action_ok_dl_from_map(const char *path,
       const char *label, unsigned type, size_t idx, size_t entry_idx)
 {
@@ -2380,11 +2393,11 @@ static int action_ok_dl_from_map(const char *path,
 
    if (cbs && cbs->enum_idx != MSG_UNKNOWN)
    {
-      for (i = 0; i < ARRAY_SIZE(ok_dl_map); i++)
-         if ((uint32_t)cbs->enum_idx == ok_dl_map[i].enum_idx)
-            return generic_action_ok_displaylist_push(path, NULL,
-                  label, type, idx, entry_idx,
-                  (unsigned)ok_dl_map[i].dl_id);
+      int row = ok_dl_find(cbs->enum_idx);
+      if (row >= 0)
+         return generic_action_ok_displaylist_push(path, NULL,
+               label, type, idx, entry_idx,
+               (unsigned)ok_dl_map[row].dl_id);
    }
 
    /* Entries reachable without a live selection buffer still
@@ -11095,16 +11108,10 @@ static int menu_cbs_init_bind_ok_compare_label(menu_file_list_cbs_t *cbs,
          {MENU_ENUM_LABEL_CONTENTLESS_CORES_TAB,               action_ok_push_default},
       };
 
+      if (ok_dl_find(cbs->enum_idx) >= 0)
       {
-         size_t m;
-         for (m = 0; m < ARRAY_SIZE(ok_dl_map); m++)
-         {
-            if (cbs->enum_idx == ok_dl_map[m].enum_idx)
-            {
-               BIND_ACTION_OK(cbs, action_ok_dl_from_map);
-               return 0;
-            }
-         }
+         BIND_ACTION_OK(cbs, action_ok_dl_from_map);
+         return 0;
       }
 
       if ((row = menu_enum_index_find(&ix, ok_list, ARRAY_SIZE(ok_list),
