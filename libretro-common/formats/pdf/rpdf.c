@@ -375,7 +375,7 @@ static const char *rpdf_xref_entries(rpdf_t *p, const char *s,
    {
       unsigned first, count, i;
       if (!rpdf_number(&s, &first) || !rpdf_number(&s, &count) ||
-          first >= p->objects || !count || count > p->objects - first)
+          first >= p->objects || count > p->objects - first)
          return NULL;
       for (i = first; i < first + count; i++)
       {
@@ -585,7 +585,8 @@ static int rpdf_xref_stream(rpdf_t *p, unsigned offset, const char **trailer)
          if (!rpdf_number(&s,&n) || !rpdf_number(&s,&pos) || s > copy+first ||
              !n || n >= p->objects || pos < last || pos >= size-first) break;
          value = copy+first+pos;
-         end = rpdf_skip_value(value,0);
+         /* Literal strings in packed objects may contain zero bytes. */
+         end = rpdf_skip_bounded(value,0,copy+size);
          if (!end) break;
          last = (unsigned)(end-copy-first);
          if (container[n] != stream || index[n] != j) continue;
@@ -1331,6 +1332,8 @@ static const uint8_t *rpdf_serif_substitute(const char *font,size_t *size)
 static int rpdf_standard_sans(const char *font)
 {
    const char *name=rpdf_field(font,"/BaseFont");
+   if (rpdf_match_name(name,"/ArialMT") || rpdf_match_name(name,"/Arial-ItalicMT")) return 1;
+   if (rpdf_match_name(name,"/Arial-BoldMT") || rpdf_match_name(name,"/Arial-BoldItalicMT")) return 2;
    if (rpdf_match_name(name,"/Helvetica-Oblique")) return 1;
    if (rpdf_match_name(name,"/Helvetica-BoldOblique")) return 2;
    if (rpdf_match_name(name,"/Courier")) return 3;
@@ -1395,7 +1398,9 @@ static int rpdf_simple_face(const rpdf_t *p,const char *font,struct rpdf_cmap *m
    {
       const char *base=rpdf_field(font,"/BaseFont");
       if (!rpdf_sans_face(map,style)) return 0;
-      map->oblique=rpdf_match_name(base,"/Helvetica-Oblique") ||
+      map->oblique=rpdf_match_name(base,"/Arial-ItalicMT") ||
+            rpdf_match_name(base,"/Arial-BoldItalicMT") ||
+            rpdf_match_name(base,"/Helvetica-Oblique") ||
             rpdf_match_name(base,"/Helvetica-BoldOblique");
    }
    else if (!rpdf_reference(p,&file,&id) ||
@@ -2799,7 +2804,10 @@ static uint32_t *rpdf_render_scaled(const rpdf_t *p,unsigned page,int *width,int
          const char *map = rpdf_field(font,"/ToUnicode");
          const char *desc=rpdf_resolve(p,rpdf_field(font,"/FontDescriptor"));
          const char *cff=rpdf_resolve(p,rpdf_field(desc,"/FontFile3"));
-         state->embedded_simple=(rpdf_field(font,"/Widths") && rpdf_serif_substitute(font,NULL)) || (!desc && rpdf_standard_sans(font)) || (rpdf_match_name(rpdf_field(font,"/Subtype"),"/Type1") &&
+         state->embedded_simple=(rpdf_field(font,"/Widths") && rpdf_serif_substitute(font,NULL)) ||
+               (rpdf_standard_sans(font) && !rpdf_field(desc,"/FontFile3") &&
+                !rpdf_field(desc,"/FontFile2") && !rpdf_field(desc,"/FontFile")) ||
+               (rpdf_match_name(rpdf_field(font,"/Subtype"),"/Type1") &&
                rpdf_match_name(rpdf_field(cff,"/Subtype"),"/Type1C")) ||
                (rpdf_match_name(rpdf_field(font,"/Subtype"),"/TrueType") && rpdf_field(desc,"/FontFile2"));
          state->font = font;
