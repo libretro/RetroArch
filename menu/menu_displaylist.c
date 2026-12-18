@@ -6757,17 +6757,19 @@ end:
    return 0;
 }
 
-static void menu_displaylist_set_new_playlist(
+/* Return the source path length even when loading is deferred. */
+static size_t menu_displaylist_set_new_playlist(
       menu_handle_t *menu, settings_t *settings,
       const char *path, bool sort_enabled)
 {
    playlist_config_t playlist_config;
-   const char *playlist_file_name      = path_basename_nocompression(path);
+   size_t path_len;
+   const size_t favorites_len = STRLEN_CONST(FILE_PATH_CONTENT_FAVORITES);
    int content_favorites_size          = settings->ints.content_favorites_size;
    unsigned content_history_size       = settings->uints.content_history_size;
    bool playlist_sort_alphabetical     = settings->bools.playlist_sort_alphabetical;
 
-   playlist_config_set_path(&playlist_config, path);
+   path_len = playlist_config_set_path(&playlist_config, path);
    playlist_config.capacity            = COLLECTION_SIZE;
    playlist_config.old_format          = settings->bools.playlist_use_old_format;
    playlist_config.compress            = settings->bools.playlist_compression;
@@ -6784,16 +6786,16 @@ static void menu_displaylist_set_new_playlist(
     * come out "no" - which is exactly what made every rebuild of this
     * list re-read and re-parse the same file. */
 
-   /* Get proper playlist capacity */
-   if (playlist_file_name && *playlist_file_name)
-   {
-      if (string_ends_with_size(playlist_file_name, "_history.lpl",
-               strlen(playlist_file_name), STRLEN_CONST("_history.lpl")))
-         playlist_config.capacity = content_history_size;
-      else if (!strcmp(playlist_file_name, FILE_PATH_CONTENT_FAVORITES)
-            && (content_favorites_size >= 0))
-         playlist_config.capacity = (unsigned)content_favorites_size;
-   }
+   /* The history suffix contains no directory separators. */
+   if (string_ends_with_size(path, "_history.lpl", path_len,
+            STRLEN_CONST("_history.lpl")))
+      playlist_config.capacity = content_history_size;
+   else if (content_favorites_size >= 0
+         && string_ends_with_size(path, FILE_PATH_CONTENT_FAVORITES,
+               path_len, favorites_len)
+         && (path_len == favorites_len
+            || PATH_CHAR_IS_SLASH(path[path_len - favorites_len - 1])))
+      playlist_config.capacity = (unsigned)content_favorites_size;
 
    /* Budgeted first touch: one pass under the shared per-frame I/O
     * window.  Small and medium playlists finish inside it and this
@@ -6816,10 +6818,10 @@ static void menu_displaylist_set_new_playlist(
           * frame pumps it (MENU_FRAME_WORK_PLAYLIST). */
          menu_state_get_ptr()->frame_work |= MENU_FRAME_WORK_PLAYLIST;
          menu_displaylist_dirwalk_refresh(0);
-         return;
+         return path_len;
       }
       if (pl_r < 0)
-         return;
+         return path_len;
    }
 
    {
@@ -6832,7 +6834,9 @@ static void menu_displaylist_set_new_playlist(
           || (current_sort_mode == PLAYLIST_SORT_MODE_ALPHABETICAL)))
          playlist_qsort(playlist);
 
-      strlcpy(menu->db_playlist_file, path, sizeof(menu->db_playlist_file));
+      memcpy(menu->db_playlist_file, playlist_config.path,
+            path_len < sizeof(menu->db_playlist_file)
+               ? path_len + 1 : sizeof(menu->db_playlist_file));
 
       gfx_thumbnail_results_release(GFX_THUMBNAIL_RESULTS_HOLD_MENU);
       task_push_pl_thumbnail_match(&playlist_config, playlist,
@@ -6843,6 +6847,7 @@ static void menu_displaylist_set_new_playlist(
       gfx_thumbnail_results_hold(playlist_config.path,
             GFX_THUMBNAIL_RESULTS_HOLD_MENU);
    }
+   return path_len;
 }
 
 static int menu_displaylist_parse_horizontal_list(
@@ -8277,13 +8282,12 @@ static bool menu_displaylist_parse_playlist_manager_settings(
     * tasks. We *don't* care about entry order
     * at this stage, so we can save a few clock
     * cycles by disabling sorting */
-   menu_displaylist_set_new_playlist(menu, settings, playlist_path, false);
+   path_len = menu_displaylist_set_new_playlist(menu, settings, playlist_path, false);
 
    if (!(playlist = playlist_get_cached()))
       return false;
 
    /* Check whether this is a content history playlist */
-   path_len = strlen(playlist_path);
    is_content_history = string_ends_with_size(
          playlist_path, "_history.lpl", path_len,
          STRLEN_CONST("_history.lpl"));
