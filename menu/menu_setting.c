@@ -11629,6 +11629,7 @@ static uint16_t         settings_lazy_enum_count;
 static uint32_t *settings_lazy_names;
 static uint16_t *settings_lazy_offsets;
 static rarch_setting_t *settings_lazy_token;
+static rarch_setting_t *settings_lazy_last;
 
 static uint32_t settings_lazy_hash(const char *s)
 {
@@ -11641,6 +11642,7 @@ static uint32_t settings_lazy_hash(const char *s)
 static void settings_lazy_free(void)
 {
    unsigned k;
+   settings_lazy_last = NULL;
    for (k = 0; k < 64; k++)
    {
       if (settings_lazy_lists[k])
@@ -11795,34 +11797,36 @@ rarch_setting_t *menu_setting_find(const char *label)
 
 rarch_setting_t *menu_setting_find_enum(enum msg_hash_enums enum_idx)
 {
-   rarch_setting_t *sl;
-   rarch_setting_t *setting;
-   /* Unsigned subtraction also rejects IDs below the first setting.
-    * A count of zero covers teardown and allocation failure. */
-   unsigned slot = (unsigned)enum_idx - settings_lazy_enum_base;
-   uint8_t b;
+   rarch_setting_t *setting = settings_lazy_last;
 
-   if (slot >= settings_lazy_enum_count || !(b = settings_lazy_enum2b[slot]))
-      return NULL;
-   if (!(sl = settings_lazy_get((unsigned)b - 1)))
-      return NULL;
-
-   for (setting = sl; setting->type != ST_NONE; setting++)
+   /* Display list construction and callback binding often request the
+    * same row. Its address is stable until settings_lazy_free(). */
+   if (!setting || setting->enum_idx != enum_idx)
    {
-      if (     setting->type <= ST_GROUP
-            && setting->enum_idx == enum_idx)
-      {
-         if (!setting->short_description || !*setting->short_description)
-            return NULL;
+      unsigned slot = (unsigned)enum_idx - settings_lazy_enum_base;
+      uint8_t b;
 
-         if (setting->actions->read)
-            setting->actions->read(setting);
+      if (slot >= settings_lazy_enum_count || !(b = settings_lazy_enum2b[slot]))
+         return NULL;
+      if (!(setting = settings_lazy_get((unsigned)b - 1)))
+         return NULL;
 
-         return setting;
-      }
+      for (; setting->type != ST_NONE; setting++)
+         if (setting->type <= ST_GROUP && setting->enum_idx == enum_idx)
+            break;
+
+      if (setting->type == ST_NONE)
+         return NULL;
+      settings_lazy_last = setting;
    }
 
-   return NULL;
+   if (!setting->short_description || !*setting->short_description)
+      return NULL;
+
+   if (setting->actions->read)
+      setting->actions->read(setting);
+
+   return setting;
 }
 
 int menu_setting_set(unsigned type, unsigned action, bool wraparound)
