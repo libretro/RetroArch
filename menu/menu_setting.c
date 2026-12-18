@@ -2664,12 +2664,11 @@ struct setting_labels
 
 /* Generated names and descriptions often come from stack buffers.
  * Both live until the row is freed. Only the name owns the block. */
-static VIDEO_NOINLINE struct setting_labels setting_copy_labels(const char *name,
-      const char *description)
+static VIDEO_NOINLINE struct setting_labels setting_copy_labels_sized(
+      const char *name, const char *description,
+      size_t name_size, size_t desc_size)
 {
    struct setting_labels labels;
-   size_t name_size  = strlen(name) + 1;
-   size_t desc_size  = strlen(description) + 1;
    char *block       = name_size <= SIZE_MAX - desc_size
          ? (char*)malloc(name_size + desc_size) : NULL;
 
@@ -2687,6 +2686,13 @@ static VIDEO_NOINLINE struct setting_labels setting_copy_labels(const char *name
    labels.description = block + name_size;
    labels.flags       = SD_FREE_FLAG_NAME;
    return labels;
+}
+
+static VIDEO_NOINLINE struct setting_labels setting_copy_labels(const char *name,
+      const char *description)
+{
+   return setting_copy_labels_sized(name, description,
+         strlen(name) + 1, strlen(description) + 1);
 }
 
 #if defined(HAVE_NETWORKING) || (defined(HAVE_VIDEO_WINDOWS) && !defined(VIDEO_WINDOWS_PLACED))
@@ -3102,14 +3108,14 @@ static VIDEO_NOINLINE void config_bind_alt(
       const struct retro_keybind_def *default_value,
       rarch_setting_group_info_t *group_info,
       rarch_setting_group_info_t *subgroup_info,
-      const char *parent_group, bool copy_labels)
+      const char *parent_group, size_t name_size, size_t desc_size)
 {
    struct setting_labels labels = { name, SHORT, 0 };
    if (!SETTINGS_LIST_APPEND(list, list_info))
       return;
 
-   if (copy_labels)
-      labels = setting_copy_labels(name, SHORT);
+   if (name_size)
+      labels = setting_copy_labels_sized(name, SHORT, name_size, desc_size);
    (*list)[list_info->index++] = setting_bind_setting(
          labels.name, labels.description,
          player_offset,
@@ -15375,75 +15381,52 @@ static bool setting_append_list_input_player_options(
       bool input_descriptor_label_show   = settings->bools.input_descriptor_label_show
             && core_has_set_input_descriptor();
       bool input_descriptor_hide_unbound = settings->bools.input_descriptor_hide_unbound;
+      char name[NAME_MAX_LENGTH];
+      size_t prefix_len = snprintf(name, sizeof(name), "p%u_", user + 1);
 
       for (j = 0; j < RARCH_BIND_LIST_END; j++)
       {
          char label[NAME_MAX_LENGTH];
-         char name[NAME_MAX_LENGTH];
-         size_t _len = 0;
-         i           = (j < RARCH_ANALOG_BIND_LIST_END)
+         size_t name_len, label_len;
+         i = (j < RARCH_ANALOG_BIND_LIST_END)
                ? input_config_bind_order[j]
                : j;
 
          if (input_config_bind_map_get_meta(i))
             continue;
 
-         name[0]          = '\0';
-         label[0]         = '\0';
-
-         if (     input_descriptor_label_show
-               && i < RARCH_LIGHTGUN_BIND_LIST_END)
+         if (input_descriptor_label_show && i < RARCH_LIGHTGUN_BIND_LIST_END)
          {
-            const char *input_desc_btn;
-
-            input_desc_btn = sys_info->input_desc_btn[user][i];
-            if (input_desc_btn && *input_desc_btn)
+            const char *desc = sys_info->input_desc_btn[user][i];
+            if (desc && *desc)
             {
-               char input_description[NAME_MAX_LENGTH];
-               /* > Up to RARCH_FIRST_CUSTOM_BIND, inputs
-                *   are buttons - description can be used
-                *   directly
-                * > Above RARCH_FIRST_CUSTOM_BIND, inputs
-                *   are analog axes - have to add +/-
-                *   indicators */
-               size_t _len = strlcpy(input_description, input_desc_btn,
-                     sizeof(input_description));
+               label_len = strlcpy(label, desc, sizeof(label));
                if (i >= RARCH_FIRST_CUSTOM_BIND)
                {
-                  /* strlcpy() returns the description's own length: a
-                   * long one leaves room for the sign only at the
-                   * buffer's end */
-                  if (_len > sizeof(input_description) - 2)
-                     _len = sizeof(input_description) - 2;
-                  if ((i % 2) == 0)
-                     input_description[  _len] = '+';
-                  else
-                     input_description[  _len] = '-';
-                  input_description   [++_len] = '\0';
+                  /* Reserve space for the axis sign even on truncation. */
+                  if (label_len > sizeof(label) - 2)
+                     label_len = sizeof(label) - 2;
+                  label[label_len++] = (i % 2) ? '-' : '+';
+                  label[label_len]   = '\0';
                }
-
-               strlcpy(label, input_description, sizeof(label));
             }
             else
             {
-               snprintf(label, sizeof(label), "%s (%s)",
-                     input_config_bind_map_get_desc(i),
-                     value_na);
-
                if (input_descriptor_hide_unbound)
                   continue;
+               label_len = snprintf(label, sizeof(label), "%s (%s)",
+                     input_config_bind_map_get_desc(i), value_na);
             }
          }
          else
-            strlcpy(label       + _len,
-                  input_config_bind_map_get_desc(i),
-                  sizeof(label) - _len);
+            label_len = strlcpy(label, input_config_bind_map_get_desc(i),
+                  sizeof(label));
 
-         _len = snprintf(name, sizeof(name), "p%u_", user + 1);
-         strlcpy(name + _len,
-               input_config_bind_map_get_base(i),
-               sizeof(name) - _len);
+         name_len = prefix_len + strlcpy(name + prefix_len,
+               input_config_bind_map_get_base(i), sizeof(name) - prefix_len);
 
+         /* Both functions report the untruncated length. Include the NUL
+          * in the sizes passed to the owning copy. */
          config_bind_alt(
                list, list_info,
                user,
@@ -15452,7 +15435,9 @@ static bool setting_append_list_input_player_options(
                input_config_bind_def(user, i),
                &group_info,
                &subgroup_info,
-               parent_group, true);
+               parent_group,
+               name_len < sizeof(name) ? name_len + 1 : sizeof(name),
+               label_len < sizeof(label) ? label_len + 1 : sizeof(label));
          (*list)[list_info->index - 1].bind_type = i + MENU_SETTINGS_BIND_BEGIN;
       }
    }
@@ -19827,7 +19812,7 @@ static void settings_build_input_hotkey(
                   input_config_bind_map_get_base(i),
                   input_config_bind_map_get_desc(i),
                   input_config_bind_def(0, i),
-                  &group_info, &subgroup_info, parent_group, false);
+                  &group_info, &subgroup_info, parent_group, 0, 0);
             (*list)[list_info->index - 1].ui_type        = ST_UI_TYPE_BIND_BUTTON;
             (*list)[list_info->index - 1].bind_type      = i + MENU_SETTINGS_BIND_BEGIN;
             MENU_SETTINGS_LIST_CURRENT_ADD_ENUM_IDX_PTR(list, list_info,
