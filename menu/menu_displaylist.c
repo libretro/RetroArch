@@ -8870,16 +8870,32 @@ static unsigned menu_displaylist_parse_disk_options(file_list_t *list)
    return count;
 }
 
+static int menu_displaylist_append_devices(file_list_t *list,
+      struct string_list *devices, const char *current,
+      enum msg_hash_enums id, unsigned type, bool include_default)
+{
+   int selected = devices ? string_list_find_elem(devices, current) - 1 : -1;
+   int count    = 0;
+   int size     = devices ? (int)devices->size : 0;
+   int i;
+
+   for (i = include_default ? -1 : 0; i < size; i++)
+   {
+      const char *name = i < 0
+            ? msg_hash_to_str(MENU_ENUM_LABEL_VALUE_DONT_CARE)
+            : devices->elems[i].data;
+
+      count += menu_entries_append_dropdown(list, name, i < 0 ? "" : name,
+            id, type, 0, i, i == selected);
+   }
+   return count;
+}
+
 static int menu_displaylist_parse_audio_device_list(file_list_t *info_list,
       const char *info_path)
 {
-   struct menu_state *menu_st   = menu_state_get_ptr();
    enum msg_hash_enums enum_idx = (enum msg_hash_enums)atoi(info_path);
    rarch_setting_t     *setting = menu_setting_find_enum(enum_idx);
-   size_t menu_index            = 0;
-   unsigned count               = 0;
-   int i                        = -1;
-   int audio_device_index       = -1;
    struct string_list *ptr      = NULL;
 
    if (!setting)
@@ -8891,83 +8907,17 @@ static int menu_displaylist_parse_audio_device_list(file_list_t *info_list,
    if (!audio_driver_get_devices_list((void**)&ptr))
       return 0;
 
-   /* Get index in the string list */
-   if (ptr)
-      audio_device_index = string_list_find_elem(ptr, setting->value.target.string) - 1;
-
-   /* Add "Default" even if driver fails and device list is empty */
-   if (i == -1)
-   {
-      bool add = false;
-
-      if (menu_entries_append(info_list,
-            msg_hash_to_str(MENU_ENUM_LABEL_VALUE_DONT_CARE),
-            "",
-            MENU_ENUM_LABEL_AUDIO_DEVICE_LIST,
-            MENU_SETTING_DROPDOWN_ITEM_AUDIO_DEVICE,
-            0, i, NULL))
-         add = true;
-
-      if (add)
-      {
-         /* Add checkmark if input is currently
-          * mapped to this entry */
-         if (audio_device_index == i)
-         {
-            menu_file_list_cbs_t *cbs  = (menu_file_list_cbs_t*)info_list->list[menu_index].actiondata;
-            if (cbs)
-               cbs->checked = true;
-            menu_st->selection_ptr = menu_index;
-         }
-
-         count++;
-         menu_index++;
-      }
-   }
-
-   for (i = 0; ptr && i < (int)ptr->size; i++)
-   {
-      bool add = false;
-
-      /* Add menu entry */
-      if (menu_entries_append(info_list,
-            ptr->elems[i].data,
-            ptr->elems[i].data,
-            MENU_ENUM_LABEL_AUDIO_DEVICE_LIST,
-            MENU_SETTING_DROPDOWN_ITEM_AUDIO_DEVICE,
-            0, i, NULL))
-         add = true;
-
-      if (add)
-      {
-         /* Add checkmark if input is currently
-          * mapped to this entry */
-         if (audio_device_index == i)
-         {
-            menu_file_list_cbs_t *cbs  = (menu_file_list_cbs_t*)info_list->list[menu_index].actiondata;
-            if (cbs)
-               cbs->checked            = true;
-            menu_st->selection_ptr     = menu_index;
-         }
-
-         count++;
-         menu_index++;
-      }
-   }
-
-   return count;
+   /* Keep Default even when the driver has no device list. */
+   return menu_displaylist_append_devices(info_list, ptr,
+         setting->value.target.string, MENU_ENUM_LABEL_AUDIO_DEVICE_LIST,
+         MENU_SETTING_DROPDOWN_ITEM_AUDIO_DEVICE, true);
 }
 
 static int menu_displaylist_parse_midi_device_list(file_list_t *info_list,
       const char *info_path)
 {
-   struct menu_state *menu_st   = menu_state_get_ptr();
    enum msg_hash_enums enum_idx = (enum msg_hash_enums)atoi(info_path);
    rarch_setting_t     *setting = menu_setting_find_enum(enum_idx);
-   size_t menu_index            = 0;
-   unsigned count               = 0;
-   int i                        = -1;
-   int midi_device_index        = -1;
    struct string_list *ptr      = NULL;
 
    if (!setting)
@@ -8981,53 +8931,18 @@ static int menu_displaylist_parse_midi_device_list(file_list_t *info_list,
    if (!ptr)
       return 0;
 
-   /* Get index in the string list */
-   midi_device_index = string_list_find_elem(ptr, setting->value.target.string) - 1;
-
-   for (i = 0; i < (int)ptr->size; i++)
-   {
-      bool add = false;
-
-      /* Add menu entry */
-      if (menu_entries_append(info_list,
-            ptr->elems[i].data,
-            ptr->elems[i].data,
-            MENU_ENUM_LABEL_AUDIO_DEVICE_LIST,
-            MENU_SETTING_DROPDOWN_ITEM_AUDIO_DEVICE, /* Share common audio for reinit */
-            0, i, NULL))
-         add = true;
-
-      if (add)
-      {
-         /* Add checkmark if input is currently
-          * mapped to this entry */
-         if (midi_device_index == i)
-         {
-            menu_file_list_cbs_t *cbs  = (menu_file_list_cbs_t*)info_list->list[menu_index].actiondata;
-            if (cbs)
-               cbs->checked            = true;
-            menu_st->selection_ptr     = menu_index;
-         }
-
-         count++;
-         menu_index++;
-      }
-   }
-
-   return count;
+   /* MIDI uses the audio device callback for reinitialisation. */
+   return menu_displaylist_append_devices(info_list, ptr,
+         setting->value.target.string, MENU_ENUM_LABEL_AUDIO_DEVICE_LIST,
+         MENU_SETTING_DROPDOWN_ITEM_AUDIO_DEVICE, false);
 }
 
 #ifdef HAVE_MICROPHONE
 static int menu_displaylist_parse_microphone_device_list(
       file_list_t *info_list, const char *info_path)
 {
-   struct menu_state *menu_st   = menu_state_get_ptr();
    enum msg_hash_enums enum_idx = (enum msg_hash_enums)atoi(info_path);
    rarch_setting_t     *setting = menu_setting_find_enum(enum_idx);
-   size_t menu_index            = 0;
-   unsigned count               = 0;
-   int i                        = -1;
-   int mic_device_index         = -1;
    struct string_list *ptr      = NULL;
 
    if (!setting)
@@ -9042,70 +8957,9 @@ static int menu_displaylist_parse_microphone_device_list(
    if (!ptr)
       return 0;
 
-   /* Get index in the string list */
-   mic_device_index = string_list_find_elem(ptr, setting->value.target.string) - 1;
-
-   /* Add "Default" */
-   if (i == -1)
-   {
-      bool add = false;
-
-      if (menu_entries_append(info_list,
-            msg_hash_to_str(MENU_ENUM_LABEL_VALUE_DONT_CARE),
-            "",
-            MENU_ENUM_LABEL_MICROPHONE_DEVICE_LIST,
-            MENU_SETTING_DROPDOWN_ITEM_MICROPHONE_DEVICE,
-            0, i, NULL))
-         add = true;
-
-      if (add)
-      {
-         /* Add checkmark if input is currently
-          * mapped to this entry */
-         if (mic_device_index == i)
-         {
-            menu_file_list_cbs_t *cbs  = (menu_file_list_cbs_t*)info_list->list[menu_index].actiondata;
-            if (cbs)
-               cbs->checked = true;
-            menu_st->selection_ptr = menu_index;
-         }
-
-         count++;
-         menu_index++;
-      }
-   }
-
-   for (i = 0; i < (int)ptr->size; i++)
-   {
-      bool add = false;
-
-      /* Add menu entry */
-      if (menu_entries_append(info_list,
-            ptr->elems[i].data,
-            ptr->elems[i].data,
-            MENU_ENUM_LABEL_MICROPHONE_DEVICE_LIST,
-            MENU_SETTING_DROPDOWN_ITEM_MICROPHONE_DEVICE,
-            0, i, NULL))
-         add = true;
-
-      if (add)
-      {
-         /* Add checkmark if input is currently
-          * mapped to this entry */
-         if (mic_device_index == i)
-         {
-            menu_file_list_cbs_t *cbs  = (menu_file_list_cbs_t*)info_list->list[menu_index].actiondata;
-            if (cbs)
-               cbs->checked            = true;
-            menu_st->selection_ptr     = menu_index;
-         }
-
-         count++;
-         menu_index++;
-      }
-   }
-
-   return count;
+   return menu_displaylist_append_devices(info_list, ptr,
+         setting->value.target.string, MENU_ENUM_LABEL_MICROPHONE_DEVICE_LIST,
+         MENU_SETTING_DROPDOWN_ITEM_MICROPHONE_DEVICE, true);
 }
 #endif
 
@@ -9114,13 +8968,11 @@ static int menu_displaylist_parse_input_retropad_bind_list(
       settings_t *settings)
 {
    char id[16];
-   size_t menu_index             = 0;
    unsigned count                = 0;
    unsigned i                    = 0;
    rarch_system_info_t *sys_info = &runloop_state_get_ptr()->system;
    enum msg_hash_enums enum_idx  = (enum msg_hash_enums)atoi(info_path);
    rarch_setting_t     *setting  = menu_setting_find_enum(enum_idx);
-   struct menu_state *menu_st    = menu_state_get_ptr();
    bool turbo_bind               = enum_idx == MENU_ENUM_LABEL_INPUT_TURBO_BIND;
 
    if (!sys_info || !setting)
@@ -9140,7 +8992,6 @@ static int menu_displaylist_parse_input_retropad_bind_list(
          0, -1, NULL))
    {
       count++;
-      menu_index++;
    }
 
    for (i = 0; i < RARCH_ANALOG_BIND_LIST_END; i++)
@@ -9156,24 +9007,12 @@ static int menu_displaylist_parse_input_retropad_bind_list(
       /* Add menu entry: the bind's name is passed as msg_hash_to_str()
        * returns it, not copied into a buffer first (the US strings
        * are lent as they are) */
-      if (menu_entries_append(info_list,
+      count += menu_entries_append_dropdown(info_list,
             msg_hash_to_str(input_config_bind_label(retro_id)),
             row_id,
             MENU_ENUM_LABEL_NO_ITEMS,
             MENU_SETTING_DROPDOWN_ITEM_INPUT_RETROPAD_BIND,
-            0, i, NULL))
-      {
-         if ((int)retro_id == *setting->value.target.integer)
-         {
-            menu_file_list_cbs_t *cbs  = (menu_file_list_cbs_t*)info_list->list[menu_index].actiondata;
-            if (cbs)
-               cbs->checked            = true;
-            menu_st->selection_ptr     = menu_index;
-         }
-
-         count++;
-         menu_index++;
-      }
+            0, i, (int)retro_id == *setting->value.target.integer);
    }
 
    return count;
@@ -9189,7 +9028,6 @@ static int menu_displaylist_parse_input_device_type_list(
    const char *val_retropad      = NULL;
    const char *val_retropad_an   = NULL;
    const char *val_unknown       = NULL;
-   size_t menu_index             = 0;
    unsigned count                = 0;
 
    unsigned i                    = 0;
@@ -9200,7 +9038,6 @@ static int menu_displaylist_parse_input_device_type_list(
    rarch_system_info_t *sys_info = &runloop_state_get_ptr()->system;
    enum msg_hash_enums enum_idx  = (enum msg_hash_enums)atoi(info_path);
    rarch_setting_t     *setting  = menu_setting_find_enum(enum_idx);
-   struct menu_state *menu_st    = menu_state_get_ptr();
 
    device_id[0]                  = '\0';
 
@@ -9254,26 +9091,12 @@ static int menu_displaylist_parse_input_device_type_list(
       }
 
       /* Add menu entry */
-      if (menu_entries_append(info_list,
+      count += menu_entries_append_dropdown(info_list,
             name,
             device_id,
             MENU_ENUM_LABEL_INPUT_BIND_DEVICE_TYPE,
             MENU_SETTING_DROPDOWN_ITEM_INPUT_DEVICE_TYPE,
-            0, i, NULL))
-      {
-         /* Add checkmark if input is currently
-          * mapped to this entry */
-         if (current_device == devices[i])
-         {
-            menu_file_list_cbs_t *cbs  = (menu_file_list_cbs_t*)info_list->list[menu_index].actiondata;
-            if (cbs)
-               cbs->checked            = true;
-            menu_st->selection_ptr     = menu_index;
-         }
-
-         count++;
-         menu_index++;
-      }
+            0, i, current_device == devices[i]);
    }
 
    return count;
@@ -9748,8 +9571,6 @@ static int menu_displaylist_parse_input_description_kbd_list(
    unsigned current_key_id;
    unsigned user_idx, btn_idx;
    unsigned count             = 0;
-   size_t menu_index          = 0;
-   struct menu_state *menu_st = menu_state_get_ptr();
 
    entry_lbl[0] = '\0';
 
@@ -9811,24 +9632,10 @@ static int menu_displaylist_parse_input_description_kbd_list(
       menu_displaylist_lend_commit(&menu_displaylist_setting_lend, row, _len);
 
       /* Add menu entry */
-      if (menu_entries_append(info_list, row, entry_lbl_row,
+      count += menu_entries_append_dropdown(info_list, row, entry_lbl_row,
             MENU_ENUM_LABEL_INPUT_DESCRIPTION_KBD,
             MENU_SETTING_DROPDOWN_ITEM_INPUT_DESCRIPTION_KBD,
-            0, key_id, NULL))
-      {
-         /* Add checkmark if input is currently
-          * mapped to this entry */
-         if (current_key_id == key_id)
-         {
-            menu_file_list_cbs_t *cbs  = (menu_file_list_cbs_t*)info_list->list[menu_index].actiondata;
-            if (cbs)
-               cbs->checked            = true;
-            menu_st->selection_ptr     = menu_index;
-         }
-
-         count++;
-         menu_index++;
-      }
+            0, key_id, current_key_id == key_id);
    }
 
    return count;
@@ -10232,7 +10039,6 @@ static unsigned populate_playlist_thumbnail_mode_dropdown_list(
       file_list_t *list, enum playlist_thumbnail_id thumbnail_id)
 {
    unsigned count             = 0;
-   struct menu_state *menu_st = menu_state_get_ptr();
    playlist_t *playlist       = playlist_get_cached();
 
    if (list && playlist)
@@ -10279,22 +10085,12 @@ static unsigned populate_playlist_thumbnail_mode_dropdown_list(
          }
 
          /* Add entry */
-         if (menu_entries_append(list,
+         count += menu_entries_append_dropdown(list,
                msg_hash_to_str(label_value),
                "",
                MENU_ENUM_LABEL_NO_ITEMS,
                settings_type,
-               0, 0, NULL))
-            count++;
-
-         /* Add checkmark if item is currently selected */
-         if (current_thumbnail_mode == thumbnail_mode)
-         {
-            menu_file_list_cbs_t *cbs  = (menu_file_list_cbs_t*)list->list[i].actiondata;
-            if (cbs)
-               cbs->checked            = true;
-            menu_st->selection_ptr     = i;
-         }
+               0, 0, current_thumbnail_mode == thumbnail_mode);
       }
    }
 
@@ -13284,22 +13080,11 @@ unsigned menu_displaylist_build_list(
             {
                char val_d[16];
                snprintf(val_d, sizeof(val_d), "%u", values[i]);
-               if (menu_entries_append(list,
-                        names[i],
-                        val_d,
-                        MENU_ENUM_LABEL_NO_ITEMS,
-                        MENU_SETTING_DROPDOWN_ITEM_CRT_SUPER_RESOLUTION,
-                        i, 0, NULL))
-                  count++;
-
-               if (values[i] == current)
-               {
-                  menu_file_list_cbs_t *cbs = (menu_file_list_cbs_t*)
-                     list->list[i].actiondata;
-                  if (cbs)
-                     cbs->checked           = true;
-                  menu_st->selection_ptr    = i;
-               }
+               count += menu_entries_append_dropdown(list,
+                     names[i], val_d,
+                     MENU_ENUM_LABEL_NO_ITEMS, MENU_SETTING_DROPDOWN_ITEM_CRT_SUPER_RESOLUTION,
+                     i, 0,
+                     values[i] == current);
             }
          }
          break;
@@ -13324,22 +13109,11 @@ unsigned menu_displaylist_build_list(
                setting_uint_set(setting, values[i]);
                setting->actions->repr(setting, val_s, sizeof(val_s));
                snprintf(val_d, sizeof(val_d), "%u", values[i]);
-               if (menu_entries_append(list,
-                        val_s,
-                        val_d,
-                        MENU_ENUM_LABEL_NO_ITEMS,
-                        MENU_SETTING_DROPDOWN_ITEM_HEADSET_REFRESH_RATE,
-                        values[i], 0, NULL))
-                  count++;
-
-               if (values[i] == current)
-               {
-                  menu_file_list_cbs_t *cbs = (menu_file_list_cbs_t*)
-                     list->list[i].actiondata;
-                  if (cbs)
-                     cbs->checked           = true;
-                  menu_st->selection_ptr    = i;
-               }
+               count += menu_entries_append_dropdown(list,
+                     val_s, val_d,
+                     MENU_ENUM_LABEL_NO_ITEMS, MENU_SETTING_DROPDOWN_ITEM_HEADSET_REFRESH_RATE,
+                     values[i], 0,
+                     values[i] == current);
             }
             setting_uint_set(setting, current);
          }
@@ -13381,21 +13155,11 @@ unsigned menu_displaylist_build_list(
                         video_list[i].interlaced ? "[i]":"");
                   menu_displaylist_lend_commit(&menu_displaylist_setting_lend, row_s, _len);
                   row_d = menu_displaylist_lend_int(val_d + sizeof(val_d), i);
-                  if (menu_entries_append(list,
-                           row_s,
-                           row_d,
-                           MENU_ENUM_LABEL_NO_ITEMS,
-                           MENU_SETTING_DROPDOWN_ITEM_RESOLUTION,
-                           video_list[i].idx, 0, NULL))
-                     count++;
-
-                  if (video_list[i].current)
-                  {
-                     menu_file_list_cbs_t *cbs  = (menu_file_list_cbs_t*)list->list[i].actiondata;
-                     if (cbs)
-                        cbs->checked            = true;
-                     menu_st->selection_ptr     = i;
-                  }
+                  count += menu_entries_append_dropdown(list,
+                        row_s, row_d,
+                        MENU_ENUM_LABEL_NO_ITEMS, MENU_SETTING_DROPDOWN_ITEM_RESOLUTION,
+                        video_list[i].idx, 0,
+                        video_list[i].current);
                }
 
                free(video_list);
@@ -13427,48 +13191,27 @@ unsigned menu_displaylist_build_list(
                   sizeof(menu_displaylist_lend.setting_rows));
 
                /* Add N/A entry */
-               if (menu_entries_append(list,
-                        msg_hash_to_str(MENU_ENUM_LABEL_VALUE_NOT_AVAILABLE),
-                        "",
-                        MENU_ENUM_LABEL_NO_ITEMS,
-                        MENU_SETTING_DROPDOWN_ITEM_PLAYLIST_DEFAULT_CORE,
-                        0, 0, NULL))
-                  count++;
-
-               if (     (!current_core_name || !*current_core_name)
-                     || string_is_equal(current_core_name, FILE_PATH_DETECT))
-               {
-                  menu_file_list_cbs_t *cbs  = (menu_file_list_cbs_t*)list->list[0].actiondata;
-                  if (cbs)
-                     cbs->checked            = true;
-                  menu_st->selection_ptr     = 0;
-               }
+               count += menu_entries_append_dropdown(list,
+                     msg_hash_to_str(MENU_ENUM_LABEL_VALUE_NOT_AVAILABLE), "",
+                     MENU_ENUM_LABEL_NO_ITEMS, MENU_SETTING_DROPDOWN_ITEM_PLAYLIST_DEFAULT_CORE,
+                     0, 0,
+                     !current_core_name || !*current_core_name
+                           || string_is_equal(current_core_name, FILE_PATH_DETECT));
 
                /* Loop through cores */
                for (i = 0; i < core_info_list->count; i++)
                {
                   if ((core_info = core_info_get(core_info_list, i)))
                   {
-                     if (menu_entries_append(list,
-                              core_info->display_name
-                              ? menu_displaylist_lend_copy(
-                                 &menu_displaylist_setting_lend,
-                                 core_info->display_name)
-                              : NULL,
-                              "",
-                              MENU_ENUM_LABEL_NO_ITEMS,
-                              MENU_SETTING_DROPDOWN_ITEM_PLAYLIST_DEFAULT_CORE,
-                              i + 1, 0, NULL))
-                        count++;
-
-                     if (string_is_equal(current_core_name,
-                         core_info->display_name))
-                     {
-                        menu_file_list_cbs_t *cbs = (menu_file_list_cbs_t*)list->list[i + 1].actiondata;
-                        if (cbs)
-                           cbs->checked           = true;
-                        menu_st->selection_ptr    = (i + 1);
-                     }
+                     count += menu_entries_append_dropdown(list,
+                           core_info->display_name
+                           ? menu_displaylist_lend_copy(
+                              &menu_displaylist_setting_lend,
+                              core_info->display_name)
+                           : NULL, "",
+                           MENU_ENUM_LABEL_NO_ITEMS, MENU_SETTING_DROPDOWN_ITEM_PLAYLIST_DEFAULT_CORE,
+                           i + 1, 0,
+                           string_is_equal(current_core_name, core_info->display_name));
                   }
                }
             }
@@ -13517,21 +13260,11 @@ unsigned menu_displaylist_build_list(
                         break;
                   }
 
-                  if (menu_entries_append(list,
-                           msg_hash_to_str(label_value),
-                           "",
-                           MENU_ENUM_LABEL_NO_ITEMS,
-                           MENU_SETTING_DROPDOWN_ITEM_PLAYLIST_LABEL_DISPLAY_MODE,
-                           0, 0, NULL))
-                     count++;
-
-                  if (current_display_mode == display_mode)
-                  {
-                     menu_file_list_cbs_t *cbs  = (menu_file_list_cbs_t*)list->list[i].actiondata;
-                     if (cbs)
-                        cbs->checked            = true;
-                     menu_st->selection_ptr     = i;
-                  }
+                  count += menu_entries_append_dropdown(list,
+                        msg_hash_to_str(label_value), "",
+                        MENU_ENUM_LABEL_NO_ITEMS, MENU_SETTING_DROPDOWN_ITEM_PLAYLIST_LABEL_DISPLAY_MODE,
+                        0, 0,
+                        current_display_mode == display_mode);
                }
             }
          }
@@ -13578,23 +13311,11 @@ unsigned menu_displaylist_build_list(
                         break;
                   }
 
-                  /* Add entry */
-                  if (menu_entries_append(list,
-                           msg_hash_to_str(label_value),
-                           "",
-                           MENU_ENUM_LABEL_NO_ITEMS,
-                           MENU_SETTING_DROPDOWN_ITEM_PLAYLIST_SORT_MODE,
-                           0, 0, NULL))
-                     count++;
-
-                  /* Check whether current entry is checked */
-                  if (current_sort_mode == sort_mode)
-                  {
-                     menu_file_list_cbs_t *cbs  = (menu_file_list_cbs_t*)list->list[i].actiondata;
-                     if (cbs)
-                        cbs->checked            = true;
-                     menu_st->selection_ptr     = i;
-                  }
+                  count += menu_entries_append_dropdown(list,
+                        msg_hash_to_str(label_value), "",
+                        MENU_ENUM_LABEL_NO_ITEMS, MENU_SETTING_DROPDOWN_ITEM_PLAYLIST_SORT_MODE,
+                        0, 0,
+                        current_sort_mode == sort_mode);
                }
             }
          }
@@ -13618,23 +13339,11 @@ unsigned menu_displaylist_build_list(
                {
                   const char *item = scan_method_list->elems[i].data;
 
-                  /* Add menu entry */
-                  if (menu_entries_append(list,
-                           item,
-                           "",
-                           MENU_ENUM_LABEL_NO_ITEMS,
-                           MENU_SETTING_DROPDOWN_ITEM_SCAN_METHOD,
-                           i, 0, NULL))
-                     count++;
-
-                  /* Check whether current entry is checked */
-                  if (current == i)
-                  {
-                     menu_file_list_cbs_t *cbs  = (menu_file_list_cbs_t*)list->list[i].actiondata;
-                     if (cbs)
-                        cbs->checked            = true;
-                     menu_st->selection_ptr     = i;
-                  }
+                  count += menu_entries_append_dropdown(list,
+                        item, "",
+                        MENU_ENUM_LABEL_NO_ITEMS, MENU_SETTING_DROPDOWN_ITEM_SCAN_METHOD,
+                        i, 0,
+                        current == i);
                }
 
                /* Clean up */
@@ -13661,23 +13370,11 @@ unsigned menu_displaylist_build_list(
                {
                   const char *item = scan_use_db_list->elems[i].data;
 
-                  /* Add menu entry */
-                  if (menu_entries_append(list,
-                           item,
-                           "",
-                           MENU_ENUM_LABEL_NO_ITEMS,
-                           MENU_SETTING_DROPDOWN_ITEM_SCAN_USE_DB,
-                           i, 0, NULL))
-                     count++;
-
-                  /* Check whether current entry is checked */
-                  if (current == i)
-                  {
-                     menu_file_list_cbs_t *cbs  = (menu_file_list_cbs_t*)list->list[i].actiondata;
-                     if (cbs)
-                        cbs->checked            = true;
-                     menu_st->selection_ptr     = i;
-                  }
+                  count += menu_entries_append_dropdown(list,
+                        item, "",
+                        MENU_ENUM_LABEL_NO_ITEMS, MENU_SETTING_DROPDOWN_ITEM_SCAN_USE_DB,
+                        i, 0,
+                        current == i);
                }
 
                /* Clean up */
@@ -13716,23 +13413,11 @@ unsigned menu_displaylist_build_list(
                    * ensures that system_name cannot be empty here */
                   const char *system_name = scan_db_select_list->elems[i].data;
 
-                  /* Add menu entry */
-                  if (menu_entries_append(list,
-                           system_name,
-                           "",
-                           MENU_ENUM_LABEL_NO_ITEMS,
-                           MENU_SETTING_DROPDOWN_ITEM_SCAN_DB_SELECT,
-                           i, 0, NULL))
-                     count++;
-
-                  /* Check whether current entry is checked */
-                  if (string_is_equal(current_system_name, system_name))
-                  {
-                     menu_file_list_cbs_t *cbs  = (menu_file_list_cbs_t*)list->list[i].actiondata;
-                     if (cbs)
-                        cbs->checked            = true;
-                     menu_st->selection_ptr     = i;
-                  }
+                  count += menu_entries_append_dropdown(list,
+                        system_name, "",
+                        MENU_ENUM_LABEL_NO_ITEMS, MENU_SETTING_DROPDOWN_ITEM_SCAN_DB_SELECT,
+                        i, 0,
+                        string_is_equal(current_system_name, system_name));
                }
 
                /* Clean up */
@@ -13772,23 +13457,11 @@ unsigned menu_displaylist_build_list(
                    * ensures that system_name cannot be empty here */
                   const char *system_name = system_name_list->elems[i].data;
 
-                  /* Add menu entry */
-                  if (menu_entries_append(list,
-                           system_name,
-                           "",
-                           MENU_ENUM_LABEL_NO_ITEMS,
-                           MENU_SETTING_DROPDOWN_ITEM_MANUAL_CONTENT_SCAN_SYSTEM_NAME,
-                           i, 0, NULL))
-                     count++;
-
-                  /* Check whether current entry is checked */
-                  if (string_is_equal(current_system_name, system_name))
-                  {
-                     menu_file_list_cbs_t *cbs  = (menu_file_list_cbs_t*)list->list[i].actiondata;
-                     if (cbs)
-                        cbs->checked            = true;
-                     menu_st->selection_ptr     = i;
-                  }
+                  count += menu_entries_append_dropdown(list,
+                        system_name, "",
+                        MENU_ENUM_LABEL_NO_ITEMS, MENU_SETTING_DROPDOWN_ITEM_MANUAL_CONTENT_SCAN_SYSTEM_NAME,
+                        i, 0,
+                        string_is_equal(current_system_name, system_name));
                }
 
                /* Clean up */
@@ -13818,23 +13491,11 @@ unsigned menu_displaylist_build_list(
                    * ensures that core_name cannot be empty here */
                   const char *core_name = core_name_list->elems[i].data;
 
-                  /* Add menu entry */
-                  if (menu_entries_append(list,
-                           core_name,
-                           "",
-                           MENU_ENUM_LABEL_NO_ITEMS,
-                           MENU_SETTING_DROPDOWN_ITEM_MANUAL_CONTENT_SCAN_CORE_NAME,
-                           i, 0, NULL))
-                     count++;
-
-                  /* Check whether current entry is checked */
-                  if (string_is_equal(current_core_name, core_name))
-                  {
-                     menu_file_list_cbs_t *cbs  = (menu_file_list_cbs_t*)list->list[i].actiondata;
-                     if (cbs)
-                        cbs->checked            = true;
-                     menu_st->selection_ptr     = i;
-                  }
+                  count += menu_entries_append_dropdown(list,
+                        core_name, "",
+                        MENU_ENUM_LABEL_NO_ITEMS, MENU_SETTING_DROPDOWN_ITEM_MANUAL_CONTENT_SCAN_CORE_NAME,
+                        i, 0,
+                        string_is_equal(current_core_name, core_name));
                }
 
                /* Clean up */
@@ -13894,22 +13555,10 @@ unsigned menu_displaylist_build_list(
                }
 
                /* Add menu entry */
-               if (menu_entries_append(list,
-                        current_image_str,
-                        "",
-                        (enum msg_hash_enums)MENU_SETTING_DROPDOWN_ITEM_DISK_INDEX,
-                        MENU_SETTING_DROPDOWN_ITEM_DISK_INDEX,
-                        i, 0, NULL))
-                  count++;
-
-               /* Check whether current disk is selected */
-               if (i == current_image)
-               {
-                  menu_file_list_cbs_t *cbs = (menu_file_list_cbs_t*)list->list[i].actiondata;
-                  if (cbs)
-                     cbs->checked           = true;
-                  menu_st->selection_ptr    = i;
-               }
+               count += menu_entries_append_dropdown(list, current_image_str, "",
+                     (enum msg_hash_enums)MENU_SETTING_DROPDOWN_ITEM_DISK_INDEX,
+                     MENU_SETTING_DROPDOWN_ITEM_DISK_INDEX, i, 0,
+                     i == current_image);
             }
          }
          break;
@@ -21646,20 +21295,11 @@ static bool menu_displaylist_ctl_internal(
                {
                   char val_d[16];
                   snprintf(val_d, sizeof(val_d), "%d", i);
-                  if (menu_entries_append(info->list,
-                           val_d,
-                           val_d,
-                           MENU_ENUM_LABEL_NO_ITEMS,
-                           MENU_SETTING_DROPDOWN_ITEM_VIDEO_SHADER_NUM_PASS, i, 0, NULL))
-                     count++;
-
-                  if (i == pass_count)
-                  {
-                     menu_file_list_cbs_t *cbs  = (menu_file_list_cbs_t*)info->list->list[i].actiondata;
-                     if (cbs)
-                        cbs->checked            = true;
-                     menu_st->selection_ptr     = i;
-                  }
+                  count += menu_entries_append_dropdown(info->list,
+                        val_d, val_d,
+                        MENU_ENUM_LABEL_NO_ITEMS, MENU_SETTING_DROPDOWN_ITEM_VIDEO_SHADER_NUM_PASS,
+                        i, 0,
+                        i == pass_count);
                }
 
                info->flags |= MD_FLAG_NEED_REFRESH

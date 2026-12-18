@@ -4939,6 +4939,28 @@ unsigned menu_entries_append_info(file_list_t *list, const char *path,
          MENU_SETTINGS_CORE_INFO_NONE, 0, entry_idx, NULL);
 }
 
+/* Keep the option ID separate from its row. Skipped options and failed
+ * appends can leave the two at different indices. */
+unsigned menu_entries_append_dropdown(file_list_t *list,
+      const char *path, const char *label, enum msg_hash_enums id,
+      unsigned type, size_t directory_ptr, size_t entry_idx, bool selected)
+{
+   if (!menu_entries_append_internal(list, path, NULL, label,
+            id, type, directory_ptr, entry_idx, NULL))
+      return 0;
+
+   if (selected)
+   {
+      size_t index = list->size - 1;
+      menu_file_list_cbs_t *cbs = (menu_file_list_cbs_t*)
+            list->list[index].actiondata;
+      if (cbs)
+         cbs->checked = true;
+      menu_driver_state.selection_ptr = index;
+   }
+   return 1;
+}
+
 bool menu_entries_append_owned(
       file_list_t *list,
       char *path,
