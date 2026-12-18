@@ -15,7 +15,7 @@
 
 
 /* The main window registers this target on its owning thread while the
- * search keyboard is open. The menu thread hit-tests the queued drop. */
+ * menu keyboard is open. The menu thread hit-tests the queued drop. */
 #include <ole2.h>
 
 static HWND win32_text_drop_window;
@@ -72,7 +72,7 @@ static HRESULT STDMETHODCALLTYPE win32_drop_receive(IDropTarget *self,
    POINT client = {pt.x, pt.y};
    DWORD allowed = *effect;
    *effect = DROPEFFECT_NONE;
-   if (!(allowed & DROPEFFECT_COPY) || !data || !menu_driver_accepts_search_text()
+   if (!(allowed & DROPEFFECT_COPY) || !data || !menu_driver_accepts_osk_text()
          || !ScreenToClient(win32_text_drop_window, &client)
          || FAILED(data->lpVtbl->GetData(data, &win32_text_format, &medium)))
       return S_OK;

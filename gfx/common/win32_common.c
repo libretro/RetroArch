@@ -1892,7 +1892,7 @@ LRESULT CALLBACK win32_window_proc(HWND hwnd, UINT message,
 
 #if defined(HAVE_MENU) && !defined(_XBOX) && !defined(__WINRT__)
    if (message == WIN32_WM_TEXT_ENTRY || message == WM_CREATE)
-      win32_text_drop_sync(hwnd, menu_driver_accepts_search_text()
+      win32_text_drop_sync(hwnd, menu_driver_accepts_osk_text()
             && retro_atomic_load_acquire_int(&win32_text_entry_on));
 #endif
    if (message == WIN32_WM_TEXT_ENTRY)

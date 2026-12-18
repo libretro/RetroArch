@@ -4730,11 +4730,11 @@ static retro_atomic_ptr_t menu_drop_pending;
 static retro_atomic_int_t menu_drop_accept;
 #endif
 
-static retro_atomic_int_t menu_search_open;
+static retro_atomic_int_t menu_osk_open;
 
-bool menu_driver_accepts_search_text(void)
+bool menu_driver_accepts_osk_text(void)
 {
-   return retro_atomic_load_acquire_int(&menu_search_open) != 0;
+   return retro_atomic_load_acquire_int(&menu_osk_open) != 0;
 }
 
 bool menu_drop_hits_thumbnail(const struct menu_file_drop *drop,
@@ -4865,7 +4865,7 @@ bool menu_driver_drop_text(const char *text, size_t len, int x, int y)
 {
    struct string_list *list;
    union string_list_elem_attr attr = {0};
-   if (!len || !menu_driver_accepts_search_text())
+   if (!len || !menu_driver_accepts_osk_text())
       return false;
    list = menu_driver_drop_new(x, y);
    if (!list)
@@ -5435,7 +5435,7 @@ static void menu_input_key_event(bool down, unsigned keycode,
 void menu_input_dialog_end(void)
 {
    struct menu_state *menu_st                 = &menu_driver_state;
-   retro_atomic_store_release_int(&menu_search_open, 0);
+   retro_atomic_store_release_int(&menu_osk_open, 0);
    menu_st->input_dialog_kb_idx               = 0;
    menu_st->input_dialog_kb_text_type         = MENU_INPUT_DIALOG_KB_TYPE_TEXT;
    menu_st->flags                            &= ~MENU_ST_FLAG_INP_DLG_KB_DISPLAY;
@@ -10617,7 +10617,7 @@ bool menu_driver_iterate(
       {
          if (drop->text)
          {
-            if (menu_driver_accepts_search_text() && menu_input_dialog_get_display_kb()
+            if (menu_driver_accepts_osk_text() && menu_input_dialog_get_display_kb()
                   && !input_osk_native_active() && menu_st->driver_ctx
                   && menu_st->driver_ctx->osk_pointer_over_textbox
                   && menu_st->driver_ctx->osk_pointer_over_textbox(menu_st->userdata,
@@ -10667,7 +10667,7 @@ bool menu_input_dialog_start_search(void)
 
    if (!menu || settings->bools.menu_disable_search_button)
       return false;
-   retro_atomic_store_release_int(&menu_search_open, 1);
+   retro_atomic_store_release_int(&menu_osk_open, 1);
 
 #ifdef HAVE_MIST
    steam_open_osk();
@@ -10740,6 +10740,7 @@ bool menu_input_dialog_start(menu_input_ctx_line_t *line)
 #ifdef HAVE_MIST
    steam_open_osk();
 #endif
+   retro_atomic_store_release_int(&menu_osk_open, 1);
    menu_st->flags |= MENU_ST_FLAG_INP_DLG_KB_DISPLAY;
 
    /* The label is kept by input_driver_text_entry_open() below. */
