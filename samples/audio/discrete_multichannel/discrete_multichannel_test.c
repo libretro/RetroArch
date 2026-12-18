@@ -4338,7 +4338,7 @@ static void surround_pcm_dispatch_case(uint64_t features, unsigned layout)
 {
    enum { count = 257, stride = AUDIO_PIPE_CANON_CHANNELS };
    unsigned channels = audio_layout_channels(layout);
-   int16_t input[count * 6 + 1];
+   int16_t input[count * 8 + 1];
    union { float f[count * stride + 2]; int16_t i[count * stride + 2]; } result[2];
    unsigned base, mode, pass, j;
    /* Sweep every rear value against both clipping limits and changing
@@ -4351,7 +4351,7 @@ static void surround_pcm_dispatch_case(uint64_t features, unsigned layout)
          int16_t *p = input + 1 + j * channels;
          p[0] = j & 1 ? INT16_MIN : INT16_MAX;
          p[1] = (int16_t)(j * 9193u + base);
-         if (channels == 6)
+         if (channels >= 6)
          {
             /* Exercise cancellation after the weighted sum exceeds s16.
              * The LFE channel must have no effect on either output. */
@@ -4361,6 +4361,13 @@ static void surround_pcm_dispatch_case(uint64_t features, unsigned layout)
          }
          p[2] = (int16_t)(base + j);
          p[3] = (int16_t)(65535u - base - j);
+         if (channels == 8)
+         {
+            /* Aligned peaks overflow a 32-bit Q15 accumulator. Also
+             * vary the side pair independently to catch slot swaps. */
+            p[4] = j & 2 ? p[2] : (int16_t)(base - j * 739u);
+            p[5] = j & 2 ? p[3] : (int16_t)(base + j * 971u);
+         }
       }
       for (mode = 0; mode < 6; mode++)
       {
@@ -4423,6 +4430,7 @@ static void runtime_simd_case(void)
    surround_pcm_dispatch_case(features, AUDIO_LAYOUT_QUAD);
    surround_pcm_dispatch_case(features, AUDIO_LAYOUT_5POINT1);
    surround_pcm_dispatch_case(features, AUDIO_LAYOUT_5POINT1_SURROUND);
+   surround_pcm_dispatch_case(features, AUDIO_LAYOUT_7POINT1);
 }
 
 int main(void)
