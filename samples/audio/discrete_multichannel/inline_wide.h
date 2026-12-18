@@ -868,6 +868,9 @@ static void inline_raw_multi_cases(void)
                for (i = 0; i < 64; i++)
                   CHECK(((uint8_t*)t->source)[i] == 0x5a, "packed source was expanded");
             }
+            CHECK(!st->extra.render_source, "inline retained input after flush");
+            if (!fold)
+               CHECK(!st->extra.in_i && !st->extra.in_f, "inline packed side channels");
          }
 }
 
@@ -936,6 +939,11 @@ static void inline_wide_cases(void)
                   CHECK((native ? audio_driver_sample_batch_multi_float(input.f, n, channels, layouts[l])
                         : audio_driver_sample_batch_multi_int16(input.i, n, channels, layouts[l])) == n,
                         "wide inline source accounting");
+                  CHECK(!st->extra.render_source && !st->extra.pending,
+                        "wide inline retained borrowed channels");
+                  if (!fold && channels > 4)
+                     CHECK(!st->extra.in_i && !st->extra.in_f,
+                           "wide inline allocated packed extras");
                   CHECK(!audio_stretch_stream_peek(saved->stream, &pending) && !pending,
                         "wide inline retained source view");
                   done += n;
