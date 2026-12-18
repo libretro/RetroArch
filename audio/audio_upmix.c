@@ -355,6 +355,54 @@ static size_t downmix_f32_simd(float *out, int16_t *pcm, const float *in, size_t
    return f;
 }
 
+/* Quad has one unity front and one attenuated rear per side. The
+ * integral front can be added after Q15 rounding, so neither the
+ * multiply nor the rounding bias needs a 64-bit accumulator. */
+static size_t downmix_quad_s16_sse2(int16_t *out, float *outf, float factor,
+      const int16_t *in, size_t frames, int32_t rear_gain, bool reverse,
+      unsigned stride)
+{
+   /* PMADDWD computes rear * gain + 16384 * 1 in each lane. */
+   const __m128i gain = _mm_set1_epi32(rear_gain | (1 << 16));
+   const __m128i half = _mm_set1_epi16(16384);
+   const __m128 scale = _mm_set1_ps(factor);
+   size_t f;
+   for (f = 0; f + 4 <= frames; f += 4, in += 16)
+   {
+      size_t o = (reverse ? frames - f - 4 : f) * stride;
+      __m128 a = _mm_castsi128_ps(_mm_loadu_si128((const __m128i*)in));
+      __m128 b = _mm_castsi128_ps(_mm_loadu_si128((const __m128i*)(in + 8)));
+      __m128i front = _mm_castps_si128(_mm_shuffle_ps(a, b, _MM_SHUFFLE(2, 0, 2, 0)));
+      __m128i rear = _mm_castps_si128(_mm_shuffle_ps(a, b, _MM_SHUFFLE(3, 1, 3, 1)));
+      __m128i lo = _mm_madd_epi16(_mm_unpacklo_epi16(rear, half), gain);
+      __m128i hi = _mm_madd_epi16(_mm_unpackhi_epi16(rear, half), gain);
+      __m128i pairs;
+      lo = _mm_srai_epi32(lo, 15);
+      hi = _mm_srai_epi32(hi, 15);
+      pairs = _mm_adds_epi16(front, _mm_packs_epi32(lo, hi));
+      if (reverse)
+         pairs = _mm_shuffle_epi32(pairs, _MM_SHUFFLE(0, 1, 2, 3));
+      if (outf)
+      {
+         __m128 x = _mm_mul_ps(scale, _mm_cvtepi32_ps(
+               _mm_srai_epi32(_mm_unpacklo_epi16(pairs, pairs), 16)));
+         __m128 y = _mm_mul_ps(scale, _mm_cvtepi32_ps(
+               _mm_srai_epi32(_mm_unpackhi_epi16(pairs, pairs), 16)));
+         downmix_store_two(outf + o, &x, stride, sizeof(float));
+         downmix_store_two(outf + o + 2 * stride, &y, stride, sizeof(float));
+      }
+      else if (stride == 2)
+         _mm_storeu_si128((__m128i*)(out + o), pairs);
+      else
+      {
+         __m128i last = _mm_srli_si128(pairs, 8);
+         downmix_store_two(out + o, &pairs, stride, sizeof(int16_t));
+         downmix_store_two(out + o + 2 * stride, &last, stride, sizeof(int16_t));
+      }
+   }
+   return f;
+}
+
 /* Negated Q15 gains represent unity exactly as -32768. Each side
  * has at most one unity gain, so two products fit in a signed dword.
  * Subtract each pair in 64 bits before rounding and saturating. */
@@ -675,7 +723,12 @@ static AUDIO_SIMD_BASE void downmix_s16_to(int16_t *out, float *outf, float fact
       ql[c] = (int32_t)(gl[c] * 32768.0f + 0.5f);
       qr[c] = (int32_t)(gr[c] * 32768.0f + 0.5f);
    }
-   done = audio_upmix_simd_enabled
+#if defined(__SSE2__)
+   if (audio_upmix_simd_enabled && layout == AUDIO_LAYOUT_QUAD && frames >= 4)
+      done = downmix_quad_s16_sse2(out, outf, factor, in, frames, ql[2], reverse, stride);
+   else
+#endif
+      done = audio_upmix_simd_enabled
          ? downmix_s16_simd(out, outf, factor, in, frames, n, ql, qr, reverse, stride) : 0;
    tail = reverse ? 0 : done * stride;
    downmix_s16_scalar(out ? out + tail : NULL,

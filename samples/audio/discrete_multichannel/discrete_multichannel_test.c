@@ -4334,6 +4334,51 @@ static void mono_float_dispatch_case(uint64_t features)
       }
 }
 
+static void quad_pcm_dispatch_case(uint64_t features)
+{
+   enum { count = 257, stride = AUDIO_PIPE_CANON_CHANNELS };
+   int16_t input[count * 4 + 1];
+   union { float f[count * stride + 2]; int16_t i[count * stride + 2]; } result[2];
+   unsigned base, mode, pass, j;
+   /* Sweep every rear value against both clipping limits and changing
+    * front samples. Vary the final SIMD group's remainder as well. */
+   for (base = 0; base < 65536; base += 254)
+   {
+      unsigned n = 254 + (base / 254) % 4;
+      for (j = 0; j < n; j++)
+      {
+         int16_t *p = input + 1 + j * 4;
+         p[0] = j & 1 ? INT16_MIN : INT16_MAX;
+         p[1] = (int16_t)(j * 9193u + base);
+         p[2] = (int16_t)(base + j);
+         p[3] = (int16_t)(65535u - base - j);
+      }
+      for (mode = 0; mode < 6; mode++)
+      {
+         memset(result, 0xa5, sizeof(result));
+         for (pass = 0; pass < 2; pass++)
+         {
+            void *dst = mode & 1 ? (void*)(result[pass].f + 1)
+                                 : (void*)(result[pass].i + 1);
+            audio_upmix_init_simd(pass ? features : 0);
+            if (mode >= 4)
+               audio_downmix_rewind(dst, mode & 1, input + 1, false,
+                     n, AUDIO_LAYOUT_QUAD, 4);
+            else if (mode >= 2)
+               audio_downmix_wide(dst, mode & 1, input + 1, false,
+                     n, AUDIO_LAYOUT_QUAD, 4, stride);
+            else if (mode)
+               audio_downmix_s16_to_float((float*)dst, input + 1,
+                     n, AUDIO_LAYOUT_QUAD, 4, 1.25f);
+            else
+               audio_downmix_s16((int16_t*)dst, input + 1, n, AUDIO_LAYOUT_QUAD, 4);
+         }
+         CHECK(!memcmp(result, result + 1, sizeof(result[0])),
+               "quad PCM dispatch changed mode %u at %u", mode, base);
+      }
+   }
+}
+
 static void runtime_simd_case(void)
 {
    uint64_t features = cpu_features_get();
@@ -4366,6 +4411,7 @@ static void runtime_simd_case(void)
    audio_downmix_f32_to_s16(selected, input, 5, AUDIO_LAYOUT_5POINT1, 6);
    CHECK(!memcmp(scalar, selected, sizeof(scalar)), "float dispatch changed fold");
    mono_float_dispatch_case(features);
+   quad_pcm_dispatch_case(features);
 }
 
 int main(void)
