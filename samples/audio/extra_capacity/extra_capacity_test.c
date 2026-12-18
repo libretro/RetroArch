@@ -1001,7 +1001,7 @@ static void check_surround_to_71_merge(void)
       AUDIO_LAYOUT_5POINT1_SURROUND };
    static audio_driver_state_t st;
    int16_t input[12], output[16];
-   float input_f[12], output_f[16];
+   float input_f[12], output_f[16], converted[16];
    unsigned i, layout, frame, slot;
    for (i = 0; i < 12; i++)
    {
@@ -1021,10 +1021,13 @@ static void check_surround_to_71_merge(void)
       for (i = 0; i < 16; i++)
       {
          output[i] = (int16_t)(100 + i);
-         output_f[i] = output[i] / 512.0f;
+         converted[i] = output_f[i] = output[i] / 512.0f;
       }
       audio_driver_extra_merge_s16(&st, output, 1, 2);
       audio_driver_extra_merge_f32(&st, output_f, 1, 2);
+      st.extra.res_int16 = true;
+      audio_driver_extra_merge_f32(&st, converted, 1, 2);
+      st.extra.res_int16 = false;
       for (frame = 0; frame < 2; frame++)
          for (slot = 0; slot < 8; slot++)
          {
@@ -1034,6 +1037,9 @@ static void check_surround_to_71_merge(void)
                expected = input[(frame + 1) * extras + slot - 2];
             if (slot == pair || slot == pair + 1)
                expected = input[(frame + 2) * extras - 2 + slot - pair];
+            CHECK(converted[index] == ((extras == 4 && (slot == 2 || slot == 3))
+                     || slot == pair || slot == pair + 1
+                     ? expected / 32768.0f : (100 + index) / 512.0f));
             CHECK(output[index] == expected);
             CHECK(output_f[index] == expected / 512.0f);
          }

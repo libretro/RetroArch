@@ -4069,20 +4069,31 @@ static unsigned audio_driver_extra_prefix(unsigned ch, unsigned och,
 
 /* A 7.1 frame has distinct back and side pairs. Keep the upmixed pair
  * absent from the source, and replace centre, LFE and the supplied pair. */
+static INLINE unsigned audio_driver_51_to_71_pair(unsigned ch, unsigned och,
+      uint32_t positions, uint32_t layout)
+{
+   if (layout != AUDIO_LAYOUT_7POINT1 || och != 8 || ch != 4)
+      return 0;
+   if (positions == (AUDIO_LAYOUT_5POINT1 & ~AUDIO_LAYOUT_STEREO))
+      return 4;
+   if (positions == (AUDIO_LAYOUT_5POINT1_SURROUND & ~AUDIO_LAYOUT_STEREO))
+      return 6;
+   return 0;
+}
+
 static INLINE bool audio_driver_copy_51_to_71(void *dev, const void *src,
       size_t first, size_t frames, size_t sample, unsigned ch, unsigned och,
       uint32_t positions, uint32_t layout)
 {
    size_t f;
-   bool sides = positions == (AUDIO_LAYOUT_5POINT1_SURROUND & ~AUDIO_LAYOUT_STEREO);
-   if (layout != AUDIO_LAYOUT_7POINT1 || och != 8 || ch != 4 ||
-         (!sides && positions != (AUDIO_LAYOUT_5POINT1 & ~AUDIO_LAYOUT_STEREO)))
+   unsigned pair = audio_driver_51_to_71_pair(ch, och, positions, layout);
+   if (!pair)
       return false;
    for (f = 0; f < frames; f++)
    {
       const uint8_t *in = (const uint8_t*)src + (first + f) * 4 * sample;
       uint8_t *out = (uint8_t*)dev + f * 8 * sample;
-      if (sides)
+      if (pair == 6)
       {
          memcpy(out + 2 * sample, in, 2 * sample);
          memcpy(out + 6 * sample, in + 2 * sample, 2 * sample);
@@ -4139,6 +4150,7 @@ static void audio_driver_extra_merge_layout_f32(audio_driver_state_t *audio_st,
    size_t f;
    if (audio_st->extra.res_int16)
    {
+      unsigned pair;
       unsigned prefix = audio_driver_extra_prefix(ch, och, pos, dev_layout);
       if (prefix)
       {
@@ -4148,6 +4160,20 @@ static void audio_driver_extra_merge_layout_f32(audio_driver_state_t *audio_st,
             float *out = dev + f * och + prefix;
             for (k = 0; k < ch; k++)
                out[k] = src[k] * (1.0f / 32768.0f);
+         }
+         return;
+      }
+      pair = audio_driver_51_to_71_pair(ch, och, pos, dev_layout);
+      if (pair)
+      {
+         const float scale = 1.0f / 32768.0f;
+         for (f = 0; f < frames; f++, dev += 8)
+         {
+            const int16_t *src = audio_st->extra.read_i + (first + f) * 4;
+            dev[2] = src[0] * scale;
+            dev[3] = src[1] * scale;
+            dev[pair] = src[2] * scale;
+            dev[pair + 1] = src[3] * scale;
          }
          return;
       }
