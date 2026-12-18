@@ -3155,16 +3155,31 @@ static ssize_t wdmks_write(void *data, const void *buf, size_t size)
                continue;
             }
 
-            /* Stage four preamble words and the word-aligned AC-3 frame.
-             * Pad each packet in place, including after a short write. */
+            /* Only the four preamble words and the word-aligned frame
+             * need storage. The remaining packets carry zeros. */
             b = IEC61937_AC3_BURST_BYTES;
-            w->ac3_packed_bytes = iec61937_burst(IEC61937_AC3, frame, n, true,
-                  8 + n + (n & 1), burst, b);
-            if (!w->ac3_packed_bytes)
-               return wdmks_ac3_write_error(w, at - take);
-            written = wdmks_write_packets(w, burst, b, w->ac3_packed_bytes);
-            if (written < 0)
-               return wdmks_ac3_write_error(w, at - take);
+            w->ac3_packed_bytes = 8 + n + (n & 1);
+            if (!p->pending && w->ac3_packed_bytes <= w->packet_bytes)
+            {
+               size_t first = w->packet_bytes;
+               if (!iec61937_burst(IEC61937_AC3, frame, n, true,
+                        first, p->data, first)
+                     || !wdmks_packet_submit(w, p, first))
+                  return wdmks_ac3_write_error(w, at - take);
+               w->next = (w->next + 1) % WDMKS_PACKETS;
+               written = wdmks_write_packets(w, burst, b - first, 0);
+               /* The first packet was accepted even if the next failed. */
+               written = (ssize_t)first + (written > 0 ? written : 0);
+            }
+            else
+            {
+               if (!iec61937_burst(IEC61937_AC3, frame, n, true,
+                        w->ac3_packed_bytes, burst, b))
+                  return wdmks_ac3_write_error(w, at - take);
+               written = wdmks_write_packets(w, burst, b, w->ac3_packed_bytes);
+               if (written < 0)
+                  return wdmks_ac3_write_error(w, at - take);
+            }
             if ((size_t)written < b)
             {
                /* The rest is held for the next call, and the input
