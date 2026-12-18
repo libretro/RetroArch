@@ -598,9 +598,16 @@ static bool pr_name_reserved(struct rslc_pr *p, const struct rslc_sym *name)
    return false;
 }
 
+/* Write the interned spelling without escaping reserved words. */
+static void pr_sym(struct rslc_pr *p, const struct rslc_sym *name)
+{
+   if (p->ok && !rslc_pbuf_put(p->c, &p->out, name->str, name->len))
+      p->ok = false;
+}
+
 static void pr_ident(struct rslc_pr *p, const struct rslc_sym *name)
 {
-   pr_s(p, name->str);
+   pr_sym(p, name);
    if (pr_name_reserved(p, name))
       pr_c(p, '_');
 }
@@ -613,9 +620,9 @@ static void pr_hlsl_member(struct rslc_pr *p, unsigned block, uint32_t member)
    if (b->instance)
    {
       /* the prefix keeps it clear of every reserved word */
-      pr_s(p, b->instance->str);
+      pr_sym(p, b->instance);
       pr_c(p, '_');
-      pr_s(p, b->type->fields[member].name->str);
+      pr_sym(p, b->type->fields[member].name);
       return;
    }
    pr_ident(p, b->type->fields[member].name);
@@ -797,7 +804,7 @@ static void pr_var_name(struct rslc_pr *p, const struct rslc_var *v)
                return;
             }
 #endif
-            pr_s(p, v->name->str);
+            pr_sym(p, v->name);
             if (p->renamed[v->id])
                pr_s(p, "_g");
             return;
@@ -828,7 +835,7 @@ static void pr_var_name(struct rslc_pr *p, const struct rslc_var *v)
             p->ok = false;
             return;
          case RSLC_ST_BUILTIN:
-            pr_s(p, v->name->str);
+            pr_sym(p, v->name);
             return;
          default:
             if (v->name)
@@ -913,7 +920,7 @@ static void pr_var_name(struct rslc_pr *p, const struct rslc_var *v)
             case RSLC_BI_INSTANCEINDEX: pr_s(p, "gl_InstanceID"); return;
             default: break;
          }
-         pr_s(p, v->name->str);
+         pr_sym(p, v->name);
          return;
       default:
          break;
