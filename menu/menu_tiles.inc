@@ -67,6 +67,11 @@ static int64_t tiles_thumb_origin;
 static int tiles_press_x;
 static int tiles_press = -1, tiles_y;
 static bool tiles_scrolled, tiles_drag_active;
+static struct
+{
+   int origin, last_y, rows, moved;
+   retro_time_t last_move, start;
+} tiles_flick;
 static char tiles_press_name[PATH_MAX_LENGTH];
 static unsigned tiles_press_type;
 enum menu_tile_open_kind
@@ -330,6 +335,7 @@ static void menu_tiles_release_page(void)
    if (tiles_initialized)
       for (i = 0; i < MENU_TILES_MAX; i++)
          gfx_thumbnail_reset(&tiles_art[i]);
+   tiles_flick.rows = 0;
    tiles_initialized = false;
    tiles_column_offset = 0;
    tiles.available = tiles.grid = false;
@@ -559,7 +565,7 @@ bool menu_tiles_grid_active(void)
    return tiles.available && tiles.grid;
 }
 
-bool menu_tiles_scroll(int rows)
+static bool menu_tiles_scroll_rows(int rows)
 {
    file_list_t *list;
    const char *path;
@@ -584,6 +590,53 @@ bool menu_tiles_scroll(int rows)
    else if (selected >= end)
       menu_tiles_select(end - tiles.columns + selected % tiles.columns);
    return true;
+}
+
+bool menu_tiles_scroll(int rows)
+{
+   if (rows)
+      tiles_flick.rows = 0;
+   return menu_tiles_scroll_rows(rows);
+}
+
+/* Only coast after a full row of fast, uninterrupted touch travel.
+ * A short swipe already finishes one row in menu_tiles_drag(). */
+static void menu_tiles_start_flick(int y, int direction, retro_time_t duration)
+{
+   retro_time_t now = menu_driver_get_current_time();
+   int distance = (tiles_flick.origin - y) * direction;
+   if (!tiles.height || distance < (int)tiles.height || duration <= 0 ||
+         now - tiles_flick.last_move > 80000 ||
+         (direction < 0 ? !tiles_first_row : tiles_first_row == menu_tiles_last_start(&tiles)))
+      return;
+   tiles_flick.rows = direction * (int)MIN(4,
+         (int64_t)distance * 160000 / (duration * tiles.height));
+   tiles_flick.moved = 0;
+   tiles_flick.start = now;
+}
+
+/* Integrate a linearly decreasing speed in whole rows. Use elapsed
+ * time so a high refresh rate does not extend the fling. */
+static void menu_tiles_coast(void)
+{
+   retro_time_t elapsed = menu_driver_get_current_time() - tiles_flick.start;
+   int rows = tiles_flick.rows;
+   int duration = 80000 + 70000 * abs(rows);
+   float t = (float)elapsed / duration;
+   int target;
+   if (elapsed < 0 || elapsed > duration + 100000)
+   {
+      tiles_flick.rows = 0;
+      return;
+   }
+   target = t >= 1.0f ? rows : (int)(rows * t * (2.0f - t));
+   if (target != tiles_flick.moved)
+   {
+      if (!menu_tiles_scroll_rows(target - tiles_flick.moved) || target == rows ||
+            (rows < 0 ? !tiles_first_row : tiles_first_row == menu_tiles_last_start(&tiles)))
+         tiles_flick.rows = 0;
+      tiles_flick.moved = target;
+   }
 }
 
 /* Share thumb geometry between rendering and pointer input. */
@@ -675,6 +728,8 @@ bool menu_tiles_sort_action(enum menu_action action)
    const char *path;
    settings_t *settings;
    struct menu_state *st;
+   if (action != MENU_ACTION_NOOP)
+      tiles_flick.rows = 0;
    /* New navigation during a deferred sort takes priority. */
    if (tiles_sort_name && action != MENU_ACTION_NOOP)
       menu_tiles_forget_sort_name();
@@ -762,6 +817,7 @@ bool menu_tiles_action(enum menu_action action)
          || (!tiles.grid && action != MENU_ACTION_START)
          || !menu_tiles_context(&list, &path) || i >= list->size)
       return false;
+   tiles_flick.rows = 0;
    /* Up from the first row transfers focus without moving selection.
     * Traverse only controls present in this layout, in screen order. */
    if (tiles.grid && tiles.header_focus)
@@ -1020,6 +1076,17 @@ bool menu_tiles_pointer(int x, int y, unsigned dims, bool down,
    x = x * VIDEO_SCALE_W(tiles.dims) / VIDEO_SCALE_W(dims);
    y = y * VIDEO_SCALE_H(tiles.dims) / VIDEO_SCALE_H(dims);
    hit = menu_tiles_hit(x, y);
+   if (down)
+   {
+      /* A press on a moving cell brakes the grid. It may start a
+       * new drag, but releasing it cannot open the cell underneath. */
+      if (tiles_flick.rows && hit >= 0 &&
+            st->input_state.pointer.type == MENU_POINTER_TOUCHSCREEN)
+         hit = -1;
+      tiles_flick.rows = 0;
+      tiles_flick.origin = tiles_flick.last_y = y;
+      tiles_flick.last_move = 0;
+   }
    /* A double click or tap on a folder should only open it once.
     * Treat the second press as empty space so it can still scroll. */
    if (down && tiles_last_open.until)
@@ -1076,6 +1143,9 @@ bool menu_tiles_pointer(int x, int y, unsigned dims, bool down,
       /* Without DPI data the driver releases at the original position. */
       if (!tiles_scrolled || (st->input_state.pointer.flags & MENU_INP_PTR_FLG_DRAGGED))
          menu_tiles_drag(y, release_step);
+      if (tiles_drag_active && st->input_state.pointer.type == MENU_POINTER_TOUCHSCREEN &&
+            (gesture == MENU_INPUT_GESTURE_SWIPE_UP || gesture == MENU_INPUT_GESTURE_SWIPE_DOWN))
+         menu_tiles_start_flick(y, release_step, st->input_state.pointer.press_duration);
       return true;
    }
    /* Long presses select entries only. Releasing a hold over a
@@ -1406,6 +1476,10 @@ bool menu_tiles_update(struct menu_media_controls *media, unsigned dims, bool bl
          && tiles.height >= 2*header)
       tiles.height -= header;
    tiles.total = list->size;
+   if (changed || tiles.sort.open || st->input_state.select_inhibit)
+      tiles_flick.rows = 0;
+   else if (tiles_flick.rows)
+      menu_tiles_coast();
    if (tiles_press != -1)
    {
       unsigned pd = st->driver_ctx->set_texture ? disp_get_ptr()->framebuf_dims : dims;
@@ -1440,6 +1514,15 @@ bool menu_tiles_update(struct menu_media_controls *media, unsigned dims, bool bl
             }
             else
             {
+               if (y != tiles_flick.last_y)
+               {
+                  /* Do not coast in the original direction after a reversal. */
+                  if ((y > tiles_flick.last_y && tiles_flick.last_y < tiles_flick.origin) ||
+                        (y < tiles_flick.last_y && tiles_flick.last_y > tiles_flick.origin))
+                     tiles_flick.origin = tiles_flick.last_y;
+                  tiles_flick.last_y = y;
+                  tiles_flick.last_move = menu_driver_get_current_time();
+               }
                menu_tiles_drag(y, 0);
                if (tiles_scrolled)
                   tiles_press = MENU_TILES_EMPTY_PRESS;

@@ -1068,6 +1068,36 @@ static void lane_tiles(const char *driver, const char *fixture)
    }
    CHECK(stack_depth() == depth && !st->selection_ptr, "repeat on Sort opened a folder");
 
+   /* A fast multi-row flick coasts after lift. A tap brakes it
+    * without opening a folder, and pausing before lift prevents it. */
+   for (i = 0; i < 3; i++)
+   {
+      int j;
+      size_t released;
+      touch_at(-11000, 24000);
+      for (j = 1; j <= 6; j++)
+      {
+         held.touch_y = 24000 - j * 6500;
+         frames(1);
+      }
+      if (i == 2)
+         frames(9);
+      lift_touch();
+      released = st->selection_ptr;
+      if (i == 1)
+      {
+         touch_at(-11000, -12000);
+         lift_touch();
+      }
+      frames(26);
+      CHECK(released && stack_depth() == depth &&
+            (i ? st->selection_ptr == released : st->selection_ptr > released),
+            "flick %u moved from %zu to %zu after release", i, released, st->selection_ptr);
+      menu_tiles_action(MENU_ACTION_SCROLL_UP);
+      menu_tiles_action(MENU_ACTION_SCROLL_UP);
+      frames(3);
+   }
+
    /* A slow drag can be shorter than half a tall portrait cell. */
    touch_at(-11000, 19000);
    for (i = 1; i <= 18; i++)
