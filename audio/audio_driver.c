@@ -6027,6 +6027,12 @@ static void audio_driver_gain_s16(int16_t *dst, const int16_t *src,
 {
    int32_t  gain_q16 = (int32_t)(gain * 65536.0f + 0.5f);
    unsigned k = 0;
+   /* The game contributes silence. Mixer voices are added afterwards. */
+   if (!gain_q16)
+   {
+      memset(dst, 0, (size_t)total * sizeof(*dst));
+      return;
+   }
 #if defined(HAVE_AUDIOMIXER) && defined(AUDIO_MIX_HAVE_AVX2_TARGET)
    if (total >= 16 && audio_driver_gain_kernel)
       k = (unsigned)audio_driver_gain_kernel(dst, NULL, src, total, gain_q16);

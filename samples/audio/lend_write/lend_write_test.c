@@ -883,6 +883,25 @@ int main(void)
    compare_case("S16 attenuation before resampling", true, 32000, 1012, true);
    native_s16 = true;
    audio_null.lend_complete = true;
+   {
+      static const unsigned rates[] = { 48000, 32000 };
+      unsigned r;
+      game_gain = 0.0f;
+      for (r = 0; r < 2; r++)
+      {
+         size_t byte;
+         compare_case(r ? "muted S16 after resampling" : "muted S16 bypass",
+               false, rates[r], r ? 508 : 0, r != 0);
+         for (byte = 0; byte < captured_bytes && !got[byte]; byte++) {}
+         if (!captured_bytes || byte != captured_bytes
+               || (!r && captured_bytes != sizeof(source_i)))
+         {
+            printf("FAIL: muted S16 at %u Hz, %u silent bytes of %u\n",
+                  rates[r], (unsigned)byte, (unsigned)captured_bytes);
+            failures++;
+         }
+      }
+   }
    game_gain = 0.5f;
    compare_case("native s16, unity rate with gain", false, 48000, 0, false);
    if (!end_calls || captured_bytes != sizeof(source_i)
