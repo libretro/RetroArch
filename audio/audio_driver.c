@@ -5576,16 +5576,31 @@ static void audio_driver_widen_amplified(float *dst, const int16_t *src,
    audio_driver_copy_clamp(dst, dst, samples);
 }
 
-static void audio_driver_widen_output(float *dst, const int16_t *src,
+/* Pause tracking silences this prefix before recording or writing it.
+ * A mixer still needs initialized samples for the entire block. */
+static void audio_driver_widen_output(const audio_driver_state_t *audio_st,
+      float *dst, const int16_t *src,
       unsigned samples, float gain, uint32_t aflags)
 {
+   unsigned skip = audio_st->pause_mute_frames;
    bool needs_clamp = gain > 1.0f || gain < -1.0f;
 #ifdef HAVE_AUDIOMIXER
    if (aflags & AUDIO_FLAG_MIXER_ACTIVE)
+   {
       needs_clamp = false;
+      skip = 0;
+   }
 #else
    (void)aflags;
 #endif
+   if (skip)
+   {
+      if (skip >= samples / 2)
+         return;
+      dst     += skip * 2;
+      src     += skip * 2;
+      samples -= skip * 2;
+   }
    if (needs_clamp)
       audio_driver_widen_amplified(dst, src, samples, gain);
    else
@@ -5889,7 +5904,7 @@ static size_t audio_driver_flush_produce(audio_driver_state_t *audio_st,
       {
          /* Apply gain directly in the output span. If voices follow,
           * the mixer clips the final sum. */
-         audio_driver_widen_output(out_f, s16_in + in_off * 2,
+         audio_driver_widen_output(audio_st, out_f, s16_in + in_off * 2,
                (unsigned)in_now * 2, gain, aflags);
          *sanitized = true;
       }
@@ -5899,20 +5914,23 @@ static size_t audio_driver_flush_produce(audio_driver_state_t *audio_st,
 #endif
          )
       {
-         unsigned n = (unsigned)in_now * 2;
+         size_t skip = MIN(in_now, audio_st->pause_mute_frames);
+         unsigned n = (unsigned)(in_now - skip) * 2;
+         const float *input = src_data->data_in + skip * 2;
+         out_f += skip * 2;
 #ifdef AUDIO_MIX_HAVE_AVX2_TARGET
          if (gain != 1.0f)
          {
-            unsigned i = audio_driver_scale_clamp(out_f, src_data->data_in, n, gain);
+            unsigned i = audio_driver_scale_clamp(out_f, input, n, gain);
             unsigned tail = i;
             for (; i < n; i++)
-               out_f[i] = src_data->data_in[i] * gain;
+               out_f[i] = input[i] * gain;
             if (tail < n)
                audio_driver_copy_clamp(out_f + tail, out_f + tail, n - tail);
          }
          else
 #endif
-            audio_driver_copy_clamp(out_f, src_data->data_in, n);
+            audio_driver_copy_clamp(out_f, input, n);
          *sanitized = true;
       }
       else if (view
@@ -6519,7 +6537,7 @@ static void audio_driver_flush(audio_driver_state_t *audio_st,
             lend = audio_driver_lend_stereo_block(audio_st, audio,
                   (size_t)out_frames * 2 * sizeof(float));
             out_f = lend ? (float*)lend : audio_st->output_samples_buf;
-            audio_driver_widen_output(out_f, res_src, out_frames * 2,
+            audio_driver_widen_output(audio_st, out_f, res_src, out_frames * 2,
                   audio_volume_gain, aflags);
 #ifdef HAVE_AUDIOMIXER
             /* Sum the mixer voices in float on top of the (already

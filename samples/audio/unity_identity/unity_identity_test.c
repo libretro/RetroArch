@@ -24,6 +24,7 @@ static size_t  captured_samples, device_bytes;
 static bool    device_float;
 static unsigned failures;
 
+static size_t widened_samples;
 static unsigned s16_to_float_calls, float_to_s16_calls;
 void __real_convert_s16_to_float(float *out, const int16_t *in,
       size_t samples, float gain);
@@ -36,7 +37,10 @@ void __wrap_convert_s16_to_float(float *out, const int16_t *in,
     * Its samples and wraparound are checked in pause_history_case. */
    uintptr_t offset = (uintptr_t)out - (uintptr_t)audio_driver_st.pause_hist;
    if (offset >= sizeof(audio_driver_st.pause_hist))
+   {
       s16_to_float_calls++;
+      widened_samples += samples;
+   }
    __real_convert_s16_to_float(out, in, samples, gain);
 }
 /* Where each narrowing read from: the frontend's float buffer, or the
@@ -90,6 +94,7 @@ static void test_free(void *data) { (void)data; }
 static void counters_reset(void)
 {
    captured_samples   = 0;
+   widened_samples = 0;
    s16_to_float_calls = 0;
    float_to_s16_calls = 0;
    f2s_last_in        = NULL;
@@ -196,6 +201,32 @@ static void float_device_case(void)
    else
       printf("float device: one conversion, straight to the output\n");
    audio_driver_deinit();
+}
+
+static void muted_float_device_case(bool core_float, bool fastpath, unsigned mute)
+{
+   size_t i;
+   size_t skipped = MIN(mute, FRAMES);
+   setup(true, false, false, fastpath, 1.0f);
+   audio_driver_set_core_float(core_float);
+   audio_driver_st.pause_mute_frames = mute;
+   if (core_float)
+      audio_driver_sample_batch_float(source_f, FRAMES);
+   else
+      batch(false);
+   for (i = 0; i < FRAMES * 2; i++)
+      if (captured_f[i] != (i < skipped * 2 ? 0.0f : source_f[i]))
+         break;
+   if (i != FRAMES * 2 || captured_samples != FRAMES * 2
+         || widened_samples != (core_float ? 0 : (FRAMES - skipped) * 2)
+         || audio_driver_st.pause_mute_frames != mute - skipped)
+   {
+      printf("FAIL muted float output: float input=%d fastpath=%d mute=%u widened=%u first mismatch=%u\n",
+            core_float, fastpath, mute, (unsigned)widened_samples, (unsigned)i);
+      failures++;
+   }
+   audio_driver_deinit();
+   audio_driver_set_core_float(false);
 }
 
 /* The integer front pair with a master gain, which now carries the batch
@@ -548,6 +579,12 @@ int main(void)
    identity_case(true,  false);
    identity_case(false, true);
    float_device_case();
+   muted_float_device_case(false, false, 17);
+   muted_float_device_case(false, true, 17);
+   muted_float_device_case(true, false, 17);
+   muted_float_device_case(false, false, FRAMES + 3);
+   muted_float_device_case(false, true, FRAMES + 3);
+   muted_float_device_case(true, false, FRAMES + 3);
    staged_case("gain",         false, 0.5f, 0, true);
    integer_gain_case(0.5f);
    integer_gain_case(3.98f);
