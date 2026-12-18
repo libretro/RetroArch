@@ -7601,18 +7601,22 @@ static bool menu_history_in_main_menu(const char *menu_ident,
          || (!strcmp(menu_ident, "xmb") && !settings->bools.menu_xmb_show_horizontal_list);
 }
 
-/* The thumbnail updater uses archive-aware names and includes history
- * and favourites. Collection menus handle those playlists separately. */
+/* Walk rows already carry the filename separately from the action
+ * path. Only thumbnails interpret an archive delimiter in that name. */
 static VIDEO_NOINLINE const char *menu_playlist_file(
-      const char *path, size_t *stem, bool thumbnails)
+      const char *file, size_t *stem, bool thumbnails)
 {
-   const char *file;
    const char *ext;
 
-   if (!path || !*path)
+   if (!file || !*file)
       return NULL;
-   file = thumbnails ? path_basename(path) : path_basename_nocompression(path);
-   ext  = strrchr(file, '.');
+   if (thumbnails)
+   {
+      const char *delim = path_get_archive_delim(file);
+      if (delim)
+         file = delim + 1;
+   }
+   ext = strrchr(file, '.');
    if (!ext || !string_is_equal_noncase(ext + 1, "lpl"))
       return NULL;
 
@@ -7830,7 +7834,9 @@ static unsigned menu_displaylist_parse_playlists(
          if (!dot || !string_is_equal_noncase(dot + 1, "lvw"))
             continue;
 
-         fname = path_basename(path);
+         /* An archive delimiter can also occur in the directory. */
+         fname = path_get_archive_delim(path);
+         fname = fname ? fname + 1 : names.rows[i].data;
          len = (size_t)(dot - fname);
          if (len >= sizeof(lbl) - _len)
             len = sizeof(lbl) - _len - 1;
