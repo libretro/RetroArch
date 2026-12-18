@@ -9850,6 +9850,16 @@ static bool retroarch_parse_input_and_config(
                    * would set up for it, then the queue until it reports. */
                   drivers_init(settings, reinit_flags, (enum driver_lifetime_flags)0, false);
                   retroarch_init_task_queue();
+#ifdef HAVE_THREADS
+                  /* Threaded for this run whatever the setting: the
+                   * unthreaded queue's wait polls the transfers back to
+                   * back. */
+                  if (!task_queue_is_threaded())
+                  {
+                     task_queue_set_threaded();
+                     task_queue_check();
+                  }
+#endif
                   cloud_sync_find_driver(settings->arrays.cloud_sync_driver,
                         "cloud sync driver", verbosity_is_enabled());
 

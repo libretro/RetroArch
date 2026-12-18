@@ -49,6 +49,8 @@
 #endif
 
 #define CSPFX "[CloudSync] "
+/* Watchdog on a parked sync; a finished transfer wakes it. */
+#define CS_PARK_USEC 1000000
 
 #define MANIFEST_FILENAME_LOCAL  "manifest.local"
 #define MANIFEST_FILENAME_SERVER CLOUD_SYNC_SERVER_MANIFEST
@@ -75,7 +77,7 @@ typedef struct
    RFILE         *file;  /* NULL when idle */
 } tcs_hash_t;
 
-struct tcs_fetched;
+struct tcs_fetch;
 
 typedef struct
 {
@@ -117,7 +119,7 @@ typedef struct
 #endif
    /* Hashes taken a chunk at a time between runs: the diff's current
     * file (which owns hash_cur.file) and the download being checked
-    * (whose stream is its tcs_fetched record's). hash_buf is the read
+    * (whose stream is its fetch state's). hash_buf is the read
     * buffer for both, allocated once per sync. */
    tcs_hash_t hash_cur;
    tcs_hash_t hash_fetched;
@@ -128,9 +130,9 @@ typedef struct
 #if defined(TCS_LOCK_FREE)
    retro_atomic_ptr_t fetched_in;
 #else
-   struct tcs_fetched *fetched_in;
+   struct tcs_fetch *fetched_in;
 #endif
-   struct tcs_fetched *fetched;
+   struct tcs_fetch *fetched;
    /* The walk of the synced directories that builds current_manifest,
     * a few entries per run: the directories open from the root of
     * dirlist[walk_root_idx] down, each with the length of its path in
@@ -149,6 +151,8 @@ typedef struct
    int conflict_resolution;
    uint32_t uploads;
    uint32_t downloads;
+   /* The task's, for task_queue_wake() */
+   uint32_t ident;
    retro_time_t start_time;
    /* Captured on the main thread when the task is pushed: the handler
     * runs on the threaded task queue's worker, and a worker takes what
@@ -195,11 +199,16 @@ static slock_t *tcs_manifest_lock = NULL;
  * acquire load, so once it observes the drained count all of those
  * writes are visible to it.  This reproduces the release/acquire
  * chain the old lock provided on the decrement side while also
- * covering the increments that previously raced. */
+ * covering the increments that previously raced.  A drop wakes the
+ * parked task; the ident is read first, as the task may finish and
+ * free @sync_state as soon as it sees the drop. */
 static INLINE void task_cloud_sync_waiting_set(
       task_cloud_sync_state_t *sync_state, int v)
 {
+   uint32_t ident = sync_state->ident;
    retro_atomic_store_release_int(&sync_state->waiting, v);
+   if (!v)
+      task_queue_wake(ident);
 }
 
 static INLINE void task_cloud_sync_waiting_inc(
@@ -211,7 +220,9 @@ static INLINE void task_cloud_sync_waiting_inc(
 static INLINE void task_cloud_sync_waiting_dec(
       task_cloud_sync_state_t *sync_state)
 {
+   uint32_t ident = sync_state->ident;
    retro_atomic_fetch_sub_int(&sync_state->waiting, 1);
+   task_queue_wake(ident);
 }
 
 static INLINE int task_cloud_sync_waiting_get(
@@ -1217,10 +1228,13 @@ static bool task_cloud_sync_defer_live_savefile(
    return true;
 }
 
-typedef struct
+typedef struct tcs_fetch
 {
    task_cloud_sync_state_t *sync_state;
    struct item_file        *server_file;
+   /* Once downloaded, queued for the task thread to hash */
+   struct tcs_fetch        *next;
+   RFILE                   *file;
    /* Where the download goes once it is complete; the driver writes it
     * beside that, under CS_FETCHING_SUFFIX. */
    char                     local[PATH_MAX_LENGTH];
@@ -1295,15 +1309,6 @@ static void task_cloud_sync_fetch_discard(
       filestream_delete(tmp);
 }
 
-/* A download waiting to be hashed by the task thread. */
-typedef struct tcs_fetched
-{
-   struct tcs_fetched            *next;
-   task_cloud_sync_fetch_state_t *fetch_state;
-   RFILE                         *file;
-   char                          *path;  /* in the same block */
-} tcs_fetched_t;
-
 /* What a complete download leaves in the manifests. */
 static void task_cloud_sync_fetched(task_cloud_sync_state_t *sync_state,
       struct item_file *server_file, const char *path, const char *hash)
@@ -1318,51 +1323,46 @@ static void task_cloud_sync_fetched(task_cloud_sync_state_t *sync_state,
 }
 
 /* Hands a download to the task thread to hash a chunk at a time. The
- * fetch stays in flight (`waiting`) until then. False when it could
- * not be handed over: nothing was taken. */
-static bool task_cloud_sync_fetched_push(
-      task_cloud_sync_fetch_state_t *fetch_state, const char *path,
-      RFILE *file)
+ * fetch stays in flight (`waiting`) until then. */
+static void task_cloud_sync_fetched_push(
+      task_cloud_sync_fetch_state_t *fetch_state, RFILE *file)
 {
    task_cloud_sync_state_t *sync_state = fetch_state->sync_state;
-   size_t                   len        = strlen(path) + 1;
-   tcs_fetched_t           *rec        = (tcs_fetched_t*)malloc(sizeof(*rec) + len);
+   uint32_t                 ident      = sync_state->ident;
 #if defined(TCS_LOCK_FREE)
    void                    *head;
 #endif
 
-   if (!rec)
-      return false;
-   rec->fetch_state = fetch_state;
-   rec->file        = file;
-   rec->path        = (char*)(rec + 1);
-   memcpy(rec->path, path, len);
+   fetch_state->file = file;
 #if defined(TCS_LOCK_FREE)
    do
    {
-      head      = retro_atomic_load_acquire_ptr(&sync_state->fetched_in);
-      rec->next = (tcs_fetched_t*)head;
-   } while (!retro_atomic_cas_ptr(&sync_state->fetched_in, head, rec));
+      head              = retro_atomic_load_acquire_ptr(&sync_state->fetched_in);
+      fetch_state->next = (task_cloud_sync_fetch_state_t*)head;
+   } while (!retro_atomic_cas_ptr(&sync_state->fetched_in, head, fetch_state));
 #else
 #ifdef HAVE_THREADS
    slock_lock(tcs_manifest_lock);
 #endif
-   rec->next              = sync_state->fetched_in;
-   sync_state->fetched_in = rec;
+   fetch_state->next      = sync_state->fetched_in;
+   sync_state->fetched_in = fetch_state;
 #ifdef HAVE_THREADS
    slock_unlock(tcs_manifest_lock);
 #endif
 #endif
-   return true;
+   task_queue_wake(ident);
 }
 
 /* Moves what was handed over to the end of the task thread's queue,
  * oldest first. */
 static void task_cloud_sync_fetched_take(task_cloud_sync_state_t *sync_state)
 {
-   tcs_fetched_t *in, *rev = NULL, **tail;
+   task_cloud_sync_fetch_state_t *in, *rev = NULL, **tail;
 #if defined(TCS_LOCK_FREE)
-   in = (tcs_fetched_t*)retro_atomic_exchange_ptr(&sync_state->fetched_in, NULL);
+   if (!retro_atomic_load_acquire_ptr(&sync_state->fetched_in))
+      return;
+   in = (task_cloud_sync_fetch_state_t*)retro_atomic_exchange_ptr(
+         &sync_state->fetched_in, NULL);
 #else
 #ifdef HAVE_THREADS
    slock_lock(tcs_manifest_lock);
@@ -1372,10 +1372,12 @@ static void task_cloud_sync_fetched_take(task_cloud_sync_state_t *sync_state)
 #ifdef HAVE_THREADS
    slock_unlock(tcs_manifest_lock);
 #endif
+   if (!in)
+      return;
 #endif
    while (in)
    {
-      tcs_fetched_t *next = in->next;
+      task_cloud_sync_fetch_state_t *next = in->next;
       in->next = rev;
       rev      = in;
       in       = next;
@@ -1391,14 +1393,14 @@ static void task_cloud_sync_fetched_take(task_cloud_sync_state_t *sync_state)
  * filled.  Under one hash chunk the file is a single read, cheaper
  * than another open, so it stays as it is; where the platform has no
  * mapping the new stream reads as the old one did. */
-static void task_cloud_sync_fetched_lend(tcs_fetched_t *rec)
+static void task_cloud_sync_fetched_lend(task_cloud_sync_fetch_state_t *rec)
 {
    char   tmp[PATH_MAX_LENGTH];
    RFILE *lent;
 
    if (     filestream_get_size(rec->file) < CS_HASH_CHUNK
          || !task_cloud_sync_fetching_path(tmp, sizeof(tmp),
-               rec->fetch_state->local)
+               rec->local)
          || filestream_flush(rec->file) != 0)
       return;
    if (!(lent = filestream_open(tmp, RETRO_VFS_FILE_ACCESS_READ,
@@ -1416,8 +1418,9 @@ static void task_cloud_sync_fetched_run(task_cloud_sync_state_t *sync_state,
    task_cloud_sync_fetched_take(sync_state);
    while (sync_state->fetched)
    {
-      tcs_fetched_t *rec = sync_state->fetched;
-      char           hash[33];
+      task_cloud_sync_fetch_state_t *rec = sync_state->fetched;
+      const char                    *key = CS_FILE_KEY(rec->server_file);
+      char                           hash[33];
 
       if (!sync_state->hash_fetched.file)
       {
@@ -1442,11 +1445,9 @@ static void task_cloud_sync_fetched_run(task_cloud_sync_state_t *sync_state,
          free(h);
       }
       filestream_close(rec->file);
-      if (task_cloud_sync_fetch_commit(rec->fetch_state, rec->path))
-         task_cloud_sync_fetched(sync_state, rec->fetch_state->server_file,
-               rec->path, hash);
+      if (task_cloud_sync_fetch_commit(rec, key))
+         task_cloud_sync_fetched(sync_state, rec->server_file, key, hash);
       sync_state->fetched = rec->next;
-      free(rec->fetch_state);
       free(rec);
       task_cloud_sync_waiting_dec(sync_state);
    }
@@ -1468,14 +1469,8 @@ static void task_cloud_sync_fetch_cb(void *user_data, const char *path, bool suc
    {
       /* hashed by the task thread, a chunk at a time; the fetch stays
        * in flight until then */
-      if (task_cloud_sync_fetched_push(fetch_state, path, file))
-         return;
-      filestream_close(file);
-      task_cloud_sync_fetch_discard(fetch_state);
-      task_cloud_sync_carry_manifests_forward(sync_state, path,
-            CS_FILE_HASH(server_file));
-      sync_state->failures = true;
-      RARCH_WARN(CSPFX "Could not queue the download of \"%s\".\n", path);
+      task_cloud_sync_fetched_push(fetch_state, file);
+      return;
    }
    else if (success)
    {
@@ -2308,7 +2303,9 @@ static void task_cloud_sync_task_step(retro_task_t *task,
    if (task_cloud_sync_waiting_get(sync_state) >
          ((task_cloud_sync_phase_get(sync_state) == CLOUD_SYNC_PHASE_DIFF) ? 4 : 0))
    {
-      task->when = cpu_features_get_time_usec() + 17 * 1000; /* 17ms */
+      /* Until a transfer is done; downloads left to hash keep it going */
+      if (!sync_state->fetched)
+         task_queue_park(task, CS_PARK_USEC);
       return;
    }
 
@@ -2318,6 +2315,7 @@ static void task_cloud_sync_task_step(retro_task_t *task,
    switch (task_cloud_sync_phase_get(sync_state))
    {
       case CLOUD_SYNC_PHASE_BEGIN:
+         cloud_sync_wake_set(sync_state->ident);
          task_cloud_sync_waiting_set(sync_state, 1);
          if (!cloud_sync_begin(task_cloud_sync_begin_handler, task))
          {
@@ -2469,11 +2467,10 @@ static void task_cloud_sync_cleanup(retro_task_t *task)
    task_cloud_sync_fetched_take(sync_state);
    while (sync_state->fetched)
    {
-      tcs_fetched_t *rec  = sync_state->fetched;
+      task_cloud_sync_fetch_state_t *rec = sync_state->fetched;
       sync_state->fetched = rec->next;
       filestream_close(rec->file);
-      task_cloud_sync_fetch_discard(rec->fetch_state);
-      free(rec->fetch_state);
+      task_cloud_sync_fetch_discard(rec);
       free(rec);
    }
    free(sync_state->hash_buf);
@@ -2485,6 +2482,7 @@ static void task_cloud_sync_cleanup(retro_task_t *task)
 static void task_cloud_sync_task_setup(retro_task_t *task,
       task_cloud_sync_state_t *sync_state, const char *title)
 {
+   sync_state->ident = task->ident;
    task->state       = sync_state;
    task->title       = strdup(title);
    task->handler     = task_cloud_sync_task_handler;

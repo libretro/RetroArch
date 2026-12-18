@@ -86,6 +86,9 @@ jobs:
       - name: Command-line command errors and delivery
         run: python3 samples/network/command_frames/cli_e2e.py ./retroarch
 
+      - name: Cloud sync from the command line
+        run: timeout 300 python3 samples/tasks/cloudsync/cloudsync_cli_e2e.py ./retroarch
+
       - name: MCP over stdin and stdout, end to end
         shell: bash
         run: |
