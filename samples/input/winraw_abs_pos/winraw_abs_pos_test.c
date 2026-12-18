@@ -135,9 +135,10 @@ bool video_driver_translate_coord_viewport(struct video_viewport *vp,
    return false;
 }
 /* The driver hands its mice and touches to the frontend at its poll. */
+static input_pointer_frame_t lent[MAX_USERS];
+
 input_pointer_frame_t *input_driver_pointers_lend(void)
 {
-   static input_pointer_frame_t lent[MAX_USERS];
    return lent;
 }
 
@@ -181,10 +182,10 @@ static void second_report(void) { report(3000, 4000); }
 
 static void expect(LONG x, LONG y, const char *what)
 {
-   if (VIDEO_POS_X(wr->mice[0].pos) != x || VIDEO_POS_Y(wr->mice[0].pos) != y)
+   if (VIDEO_POS_X(lent[0].pos) != x || VIDEO_POS_Y(lent[0].pos) != y)
    {
       printf("   FAIL %s: poll read (%ld, %ld), want (%ld, %ld)\n", what,
-            (long)VIDEO_POS_X(wr->mice[0].pos), (long)VIDEO_POS_Y(wr->mice[0].pos), (long)x, (long)y);
+            (long)VIDEO_POS_X(lent[0].pos), (long)VIDEO_POS_Y(lent[0].pos), (long)x, (long)y);
       failures++;
    }
    else
@@ -198,9 +199,9 @@ static void button_report(USHORT flags, unsigned expected)
    m.usButtonFlags = flags;
    winraw_update_mouse_state(wr, &g_mice[0], &m);
    winraw_poll(wr);
-   if (wr->mice[0].flags != expected)
+   if (lent[0].buttons != expected)
    {
-      fprintf(stderr, "FAIL buttons: got %u, want %u\n", wr->mice[0].flags, expected);
+      fprintf(stderr, "FAIL buttons: got %u, want %u\n", lent[0].buttons, expected);
       failures++;
    }
 }
@@ -215,7 +216,6 @@ int main(void)
    printf("winraw absolute position:\n");
    wr        = (winraw_input_t*)calloc(1, sizeof(*wr));
    g_mice    = (winraw_mouse_t*)calloc(1, sizeof(*g_mice));
-   wr->mice  = (winraw_mouse_t*)calloc(1, sizeof(*wr->mice));
    wr->mouse_cnt        = 1;
    wr->flags           |= WRAW_INP_FLG_MOUSE_XY_MAPPING_READY;
    wr->view_abs_ratio_x = 1.0;
@@ -235,16 +235,16 @@ int main(void)
    load_hook = second_report;
    winraw_poll(wr);
    load_hook = NULL;
-   if (   !(VIDEO_POS_X(wr->mice[0].pos) == 1000 && VIDEO_POS_Y(wr->mice[0].pos) == 2000)
-       && !(VIDEO_POS_X(wr->mice[0].pos) == 3000 && VIDEO_POS_Y(wr->mice[0].pos) == 4000))
+   if (   !(VIDEO_POS_X(lent[0].pos) == 1000 && VIDEO_POS_Y(lent[0].pos) == 2000)
+       && !(VIDEO_POS_X(lent[0].pos) == 3000 && VIDEO_POS_Y(lent[0].pos) == 4000))
    {
       printf("   FAIL a report during poll: read (%ld, %ld), which no "
-            "report gave\n", (long)VIDEO_POS_X(wr->mice[0].pos), (long)VIDEO_POS_Y(wr->mice[0].pos));
+            "report gave\n", (long)VIDEO_POS_X(lent[0].pos), (long)VIDEO_POS_Y(lent[0].pos));
       failures++;
    }
    else
       printf("   ok   a report during poll: read (%ld, %ld), as reported\n",
-            (long)VIDEO_POS_X(wr->mice[0].pos), (long)VIDEO_POS_Y(wr->mice[0].pos));
+            (long)VIDEO_POS_X(lent[0].pos), (long)VIDEO_POS_Y(lent[0].pos));
 
    /* And the next poll takes the report that landed. */
    winraw_poll(wr);
@@ -253,9 +253,9 @@ int main(void)
    report(12, 34);
    retro_atomic_store_release_int(&g_mice[0].pos_pending, 1);
    winraw_poll(wr);
-   cursor_pos = wr->mice[0].pos;
+   cursor_pos = lent[0].pos;
    winraw_poll(wr);
-   if (wr->mice[0].pos != cursor_pos
+   if (lent[0].pos != cursor_pos
          || retro_atomic_load_acquire_int(&g_mice[0].abs_pending))
    {
       printf("   FAIL cursor priority left a stale absolute report\n");
@@ -263,21 +263,21 @@ int main(void)
    }
 
    button_report(RI_MOUSE_LEFT_BUTTON_DOWN | RI_MOUSE_RIGHT_BUTTON_DOWN,
-         WRAW_MOUSE_FLG_BTN_L | WRAW_MOUSE_FLG_BTN_R);
+         INPUT_POINTER_LEFT | INPUT_POINTER_RIGHT);
    button_report(RI_MOUSE_LEFT_BUTTON_UP | RI_MOUSE_BUTTON_4_DOWN,
-         WRAW_MOUSE_FLG_BTN_R | WRAW_MOUSE_FLG_BTN_B4);
+         INPUT_POINTER_RIGHT | INPUT_POINTER_BUTTON_4);
    button_report(RI_MOUSE_RIGHT_BUTTON_UP | RI_MOUSE_BUTTON_4_UP, 0);
    g_win32_flags |= WIN32_CMN_FLAG_SWAP_MOUSE_BTNS;
-   button_report(RI_MOUSE_LEFT_BUTTON_DOWN, WRAW_MOUSE_FLG_BTN_R);
+   button_report(RI_MOUSE_LEFT_BUTTON_DOWN, INPUT_POINTER_RIGHT);
    button_report(RI_MOUSE_LEFT_BUTTON_UP | RI_MOUSE_RIGHT_BUTTON_DOWN,
-         WRAW_MOUSE_FLG_BTN_L);
+         INPUT_POINTER_LEFT);
    g_win32_flags &= ~WIN32_CMN_FLAG_SWAP_MOUSE_BTNS;
    retro_atomic_store_release_int(&winraw_focus_flag, 0);
    button_report(RI_MOUSE_MIDDLE_BUTTON_DOWN, 0);
    retro_atomic_store_release_int(&winraw_focus_flag, 1);
    button_report(0, 0);
    button_report(RI_MOUSE_LEFT_BUTTON_DOWN | RI_MOUSE_LEFT_BUTTON_UP,
-         WRAW_MOUSE_FLG_BTN_L);
+         INPUT_POINTER_LEFT);
    button_report(RI_MOUSE_LEFT_BUTTON_UP, 0);
 
    if (failures)

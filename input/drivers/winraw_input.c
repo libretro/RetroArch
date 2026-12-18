@@ -104,8 +104,7 @@ typedef struct
     * written by winraw_poll() alone */
    input_video_window_t window;
    /* Produced by the wndproc, drained once per frame by winraw_poll().
-    * The snapshot in winraw_input_t::mice is single-threaded; only the
-    * g_mice originals are ever accessed concurrently.
+    * Only the poll writes the frontend's borrowed pointer frames.
     * dlt: the motion since the last poll, x and y as one
     * VIDEO_POS_PACK word, so a report's two halves are added and taken
     * together. whl: WRAW_WHL_* bits. */
@@ -122,8 +121,6 @@ typedef struct
    retro_atomic_int_t abs_pos;
    retro_atomic_int_t device;
    retro_atomic_int_t buttons;
-   /* The poll's frame snapshot; never written by the callback. */
-   uint8_t flags;
 } winraw_mouse_t;
 
 /* winraw_mouse_t::whl */
@@ -218,7 +215,6 @@ typedef struct
    RECT active_rect; /* Needed for checking for a windows size change */
    RECT prev_rect;   /* Needed for checking for a windows size change */
    int rect_delay;   /* Needed to delay resize of window */
-   winraw_mouse_t *mice;
    unsigned mouse_cnt;
    uint8_t kb_keys[SC_LAST];
    uint8_t flags;
@@ -1898,7 +1894,6 @@ static void winraw_mice_refresh(winraw_input_t *wr)
    unsigned i, j;
    bool found               = false;
    winraw_mouse_t *new_all  = NULL;
-   winraw_mouse_t *new_snap = NULL;
    unsigned new_cnt         = 0;
    DWORD now                = GetTickCount();
 
@@ -1909,12 +1904,6 @@ static void winraw_mice_refresh(winraw_input_t *wr)
 
    if (!winraw_init_devices(&new_all, &new_cnt))
       return;
-   if (new_cnt && !(new_snap = (winraw_mouse_t*)
-            malloc(new_cnt * sizeof(winraw_mouse_t))))
-   {
-      free(new_all);
-      return;
-   }
 
    for (i = 0; i < new_cnt; i++)
    {
@@ -1929,13 +1918,9 @@ static void winraw_mice_refresh(winraw_input_t *wr)
       if (new_all[i].hnd == wr->mouse_unknown)
          found = true;
    }
-   if (new_cnt)
-      memcpy(new_snap, new_all, new_cnt * sizeof(winraw_mouse_t));
 
    free(g_mice);
-   free(wr->mice);
    g_mice        = new_all;
-   wr->mice      = new_snap;
    wr->mouse_cnt = new_cnt;
 
    if (!found)
@@ -1980,19 +1965,11 @@ static void *winraw_init(const char *joypad_driver)
    if (!winraw_init_devices(&g_mice, &wr->mouse_cnt))
       goto error;
    winraw_keyboards_list(wr);
-   if (wr->mouse_cnt)
-   {
-      if (!(wr->mice = (winraw_mouse_t*)
-         malloc(wr->mouse_cnt * sizeof(winraw_mouse_t))))
-         goto error;
-      memcpy(wr->mice, g_mice, wr->mouse_cnt * sizeof(winraw_mouse_t));
-   }
    return wr;
 
 error:
    free(g_mice);
    g_mice = NULL;
-   free(wr->mice);
    free(wr);
    return NULL;
 }
@@ -2020,36 +1997,128 @@ static void winraw_publish_pointers(winraw_input_t *wr)
                                         | INPUT_POINTERS_GUN_BUTTONS_BOUND;
    unsigned touches                     = 0;
    unsigned count                       = wr->mouse_cnt;
+   POINT crs_pos          = {0, 0};
+#ifdef HAVE_VIDEO_WINDOWS
+   POINT crs_client;
+#endif
+   input_video_window_t crs_window;
+   bool crs_pos_valid     = false;
+
+   crs_window.window      = 0;
+   crs_window.generation  = 0;
 
    if (count > MAX_USERS)
       count = MAX_USERS;
-   for (i = 0; i < count; i++)
+   for (i = 0; i < wr->mouse_cnt; ++i)
    {
-      const winraw_mouse_t *m = &wr->mice[i];
-      unsigned buttons        = 0;
-      unsigned read_as        = input_driver_pointer_read_as(i);
+      unsigned buttons = 0;
+      unsigned held, read_as;
+      int wheel;
+      /* Derive the position. This is the only writer of g_mice[i].pos.
+       *
+       * The three sources are mutually exclusive and the wndproc marks
+       * which one applies: a deferred cursor query wins, then an
+       * absolute report, then the delta accumulated over the frame.
+       * The cursor query happens at most once per frame however many
+       * reports asked for it or however many mice are attached. */
+      LONG dx;
+      LONG dy;
+      int dlt;
+      enum winraw_mouse_position_source source;
 
+      /* the frame's motion, both halves in one take */
+      dlt = retro_atomic_exchange_int(&g_mice[i].dlt, 0);
+      dx  = VIDEO_POS_X(dlt);
+      dy  = VIDEO_POS_Y(dlt);
+
+      source = winraw_mouse_take_position(&g_mice[i].pos_pending,
+            &g_mice[i].abs_pending);
+      if (source == WINRAW_MOUSE_CURSOR)
+      {
+         if (!crs_pos_valid)
+         {
+            HWND wnd = (HWND)video_driver_window_get();
+            crs_window.window     = 0;
+            crs_window.generation = 0;
+            if (!GetCursorPos(&crs_pos))
+               RARCH_DBG("[WinRaw] GetCursorPos failed with error %lu.\n", GetLastError());
+#ifdef HAVE_VIDEO_WINDOWS
+            /* over a screen's own window, in that window */
+            else if (input_config_get_video_windows_enable()
+                  && (crs_window.window = win32_video_window_under(crs_pos,
+                        &crs_window.generation, &crs_client)))
+            {
+               crs_pos       = crs_client;
+               crs_pos_valid = true;
+            }
+#endif
+            else if (!wnd || !ScreenToClient(wnd, &crs_pos))
+               RARCH_DBG("[WinRaw] ScreenToClient failed with error %lu.\n", GetLastError());
+            else
+               crs_pos_valid = true;
+         }
+         if (crs_pos_valid)
+         {
+            g_mice[i].pos    = VIDEO_POS_PACK(crs_pos.x, crs_pos.y);
+            g_mice[i].window = crs_window;
+         }
+      }
+      else if (source == WINRAW_MOUSE_ABSOLUTE)
+      {
+         /* the report's word is the position's */
+         g_mice[i].pos               = (uint32_t)retro_atomic_load_acquire_int(
+               &g_mice[i].abs_pos);
+         g_mice[i].window.window     = 0;
+         g_mice[i].window.generation = 0;
+      }
+      else if (dx || dy)
+      {
+         LONG nx = VIDEO_POS_X(g_mice[i].pos) + dx;
+         LONG ny = VIDEO_POS_Y(g_mice[i].pos) + dy;
+         /* Prevent travel outside active window */
+         if (nx < wr->active_rect.left)
+            nx = wr->active_rect.left;
+         else if (nx > wr->active_rect.right)
+            nx = wr->active_rect.right;
+
+         if (ny < wr->active_rect.top)
+            ny = wr->active_rect.top;
+         else if (ny > wr->active_rect.bottom)
+            ny = wr->active_rect.bottom;
+
+         g_mice[i].pos               = VIDEO_POS_PACK(nx, ny);
+         g_mice[i].window.window     = 0;
+         g_mice[i].window.generation = 0;
+      }
+
+      wheel = retro_atomic_exchange_int(&g_mice[i].whl, 0);
+      held  = winraw_mouse_buttons_snapshot(&g_mice[i].buttons, wr->kb_focus);
+      /* Drain every mouse, but only write frames the frontend lent us. */
+      if (i >= count)
+         continue;
+
+      read_as = input_driver_pointer_read_as(i);
       if (read_as)
          retro_atomic_store_relaxed_int(&g_mice[i].device, (int)read_as);
-      if (m->flags & WRAW_MOUSE_FLG_BTN_L)
+      if (held & WRAW_MOUSE_FLG_BTN_L)
          buttons |= INPUT_POINTER_LEFT;
-      if (m->flags & WRAW_MOUSE_FLG_BTN_R)
+      if (held & WRAW_MOUSE_FLG_BTN_R)
          buttons |= INPUT_POINTER_RIGHT;
-      if (m->flags & WRAW_MOUSE_FLG_BTN_M)
+      if (held & WRAW_MOUSE_FLG_BTN_M)
          buttons |= INPUT_POINTER_MIDDLE;
-      if (m->flags & WRAW_MOUSE_FLG_BTN_B4)
+      if (held & WRAW_MOUSE_FLG_BTN_B4)
          buttons |= INPUT_POINTER_BUTTON_4;
-      if (m->flags & WRAW_MOUSE_FLG_BTN_B5)
+      if (held & WRAW_MOUSE_FLG_BTN_B5)
          buttons |= INPUT_POINTER_BUTTON_5;
-      if (m->whl & WRAW_WHL_UP)
+      if (wheel & WRAW_WHL_UP)
          buttons |= INPUT_POINTER_WHEEL_UP;
-      if (m->whl & WRAW_WHL_DOWN)
+      if (wheel & WRAW_WHL_DOWN)
          buttons |= INPUT_POINTER_WHEEL_DOWN;
-      frame[i].pos     = m->pos;
-      frame[i].rel     = (uint32_t)m->dlt;
+      frame[i].pos     = g_mice[i].pos;
+      frame[i].rel     = (uint32_t)dlt;
       frame[i].buttons = (uint16_t)buttons;
 #ifdef HAVE_VIDEO_WINDOWS
-      windows[i]       = m->window;
+      windows[i]       = g_mice[i].window;
 #endif
    }
    /* The frontend reads the touches only beside a frame: with no raw
@@ -2114,18 +2183,9 @@ static void winraw_publish_pointers(winraw_input_t *wr)
 
 static void winraw_poll(void *data)
 {
-   unsigned i;
-   POINT crs_pos          = {0, 0};
-#ifdef HAVE_VIDEO_WINDOWS
-   POINT crs_client;
-#endif
-   input_video_window_t crs_window;
-   bool crs_pos_valid     = false;
    winraw_input_t *wr     = (winraw_input_t*)data;
    bool cursor_for_all;
 
-   crs_window.window      = 0;
-   crs_window.generation  = 0;
    wr->focus              = winraw_focus;
    wr->kb_focus           = false;
    /* The flag is the window's focus messages, and a video driver
@@ -2234,94 +2294,6 @@ static void winraw_poll(void *data)
 
    wr->last_focus = wr->focus;
 
-   for (i = 0; i < wr->mouse_cnt; ++i)
-   {
-      /* Derive the position. This is the only writer of g_mice[i].pos.
-       *
-       * The three sources are mutually exclusive and the wndproc marks
-       * which one applies: a deferred cursor query wins, then an
-       * absolute report, then the delta accumulated over the frame.
-       * The cursor query happens at most once per frame however many
-       * reports asked for it or however many mice are attached. */
-      LONG dx;
-      LONG dy;
-      int dlt;
-      enum winraw_mouse_position_source source;
-
-      /* the frame's motion, both halves in one take */
-      dlt = retro_atomic_exchange_int(&g_mice[i].dlt, 0);
-      dx  = VIDEO_POS_X(dlt);
-      dy  = VIDEO_POS_Y(dlt);
-
-      source = winraw_mouse_take_position(&g_mice[i].pos_pending,
-            &g_mice[i].abs_pending);
-      if (source == WINRAW_MOUSE_CURSOR)
-      {
-         if (!crs_pos_valid)
-         {
-            HWND wnd = (HWND)video_driver_window_get();
-            crs_window.window     = 0;
-            crs_window.generation = 0;
-            if (!GetCursorPos(&crs_pos))
-               RARCH_DBG("[WinRaw] GetCursorPos failed with error %lu.\n", GetLastError());
-#ifdef HAVE_VIDEO_WINDOWS
-            /* over a screen's own window, in that window */
-            else if (input_config_get_video_windows_enable()
-                  && (crs_window.window = win32_video_window_under(crs_pos,
-                        &crs_window.generation, &crs_client)))
-            {
-               crs_pos       = crs_client;
-               crs_pos_valid = true;
-            }
-#endif
-            else if (!wnd || !ScreenToClient(wnd, &crs_pos))
-               RARCH_DBG("[WinRaw] ScreenToClient failed with error %lu.\n", GetLastError());
-            else
-               crs_pos_valid = true;
-         }
-         if (crs_pos_valid)
-         {
-            g_mice[i].pos    = VIDEO_POS_PACK(crs_pos.x, crs_pos.y);
-            g_mice[i].window = crs_window;
-         }
-      }
-      else if (source == WINRAW_MOUSE_ABSOLUTE)
-      {
-         /* the report's word is the position's */
-         g_mice[i].pos               = (uint32_t)retro_atomic_load_acquire_int(
-               &g_mice[i].abs_pos);
-         g_mice[i].window.window     = 0;
-         g_mice[i].window.generation = 0;
-      }
-      else if (dx || dy)
-      {
-         LONG nx = VIDEO_POS_X(g_mice[i].pos) + dx;
-         LONG ny = VIDEO_POS_Y(g_mice[i].pos) + dy;
-         /* Prevent travel outside active window */
-         if (nx < wr->active_rect.left)
-            nx = wr->active_rect.left;
-         else if (nx > wr->active_rect.right)
-            nx = wr->active_rect.right;
-
-         if (ny < wr->active_rect.top)
-            ny = wr->active_rect.top;
-         else if (ny > wr->active_rect.bottom)
-            ny = wr->active_rect.bottom;
-
-         g_mice[i].pos               = VIDEO_POS_PACK(nx, ny);
-         g_mice[i].window.window     = 0;
-         g_mice[i].window.generation = 0;
-      }
-
-      wr->mice[i].pos     = g_mice[i].pos;
-      wr->mice[i].window  = g_mice[i].window;
-      wr->mice[i].dlt     = dlt;
-      wr->mice[i].whl     = retro_atomic_exchange_int(&g_mice[i].whl, 0);
-      /* a screen's own window in front has the buttons too */
-      wr->mice[i].flags   = (uint8_t)winraw_mouse_buttons_snapshot(
-            &g_mice[i].buttons, wr->kb_focus);
-   }
-
    winraw_publish_pointers(wr);
 
    /* devices came or went: the keyboards are listed again */
@@ -2392,8 +2364,6 @@ static int16_t winraw_input_state(
       unsigned idx,
       unsigned id)
 {
-   winraw_mouse_t *mouse = NULL;
-
    if (port < MAX_USERS)
    {
       winraw_input_t *wr    = (winraw_input_t*)data;
@@ -2403,27 +2373,17 @@ static int16_t winraw_input_state(
        * hotkey, and nothing while the menu is up. */
       bool keys_ok          = wr->kb_focus;
       bool process_mouse    =
-         (device == RETRO_DEVICE_JOYPAD)
-         || (device == RETRO_DEVICE_MOUSE)
+         (device == RETRO_DEVICE_MOUSE)
          || (device == RARCH_DEVICE_MOUSE_SCREEN)
          || (device == RETRO_DEVICE_LIGHTGUN)
          || (device == RETRO_DEVICE_POINTER)
          || (device == RARCH_DEVICE_POINTER_SCREEN);
 
-      if (process_mouse)
+      if (process_mouse && wr->mouse_cnt)
       {
-         unsigned i;
-         for (i = 0; i < wr->mouse_cnt; ++i)
-         {
-            /* (the port's Mouse Index, or where its pinned mouse is) */
-            if (i == input_mouse_port_index(port))
-            {
-               mouse = &wr->mice[i];
-               if (mouse && device > RETRO_DEVICE_JOYPAD)
-                  retro_atomic_store_relaxed_int(&g_mice[i].device, (int)device);
-               break;
-            }
-         }
+         unsigned i = input_mouse_port_index(port);
+         if (i < wr->mouse_cnt)
+            retro_atomic_store_relaxed_int(&g_mice[i].device, (int)device);
       }
 
 #ifdef HAVE_MENU
@@ -2660,7 +2620,6 @@ static void winraw_free(void *data)
          wr->drained, wr->drained_hid, wr->drain_reads, wr->by_message,
          wr->drain_empty, wr->kev_dropped);
    free(g_mice);
-   free(wr->mice);
    free(data);
 }
 

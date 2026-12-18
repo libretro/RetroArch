@@ -151,9 +151,10 @@ bool video_driver_translate_coord_viewport(struct video_viewport *vp,
    return false;
 }
 /* The driver hands its mice and touches to the frontend at its poll. */
+static input_pointer_frame_t lent[MAX_USERS];
+
 input_pointer_frame_t *input_driver_pointers_lend(void)
 {
-   static input_pointer_frame_t lent[MAX_USERS];
    return lent;
 }
 
@@ -267,9 +268,9 @@ int main(void)
       move(M(2), 7, -2);
       winraw_poll(wr);
       b = index_of(M(2));
-      CHECK(VIDEO_POS_X(wr->mice[b].dlt) == 7 && VIDEO_POS_Y(wr->mice[b].dlt) == -2,
+      CHECK(VIDEO_POS_X(lent[b].rel) == 7 && VIDEO_POS_Y(lent[b].rel) == -2,
             "the new mouse's next report read %d,%d, not 7,-2",
-            (int)VIDEO_POS_X(wr->mice[b].dlt), (int)VIDEO_POS_Y(wr->mice[b].dlt));
+            (int)VIDEO_POS_X(lent[b].rel), (int)VIDEO_POS_Y(lent[b].rel));
    }
    printf("   ok   a mouse plugged in: in the list after the poll its first report came in, the old one keeps its state\n");
 
