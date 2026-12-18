@@ -373,6 +373,13 @@ size_t retro_spsc_read(retro_spsc_t *q, void *data, size_t bytes);
  */
 size_t retro_spsc_peek(const retro_spsc_t *q, void *data, size_t bytes);
 
+/* Consumer only. Return a pointer and byte count for the contiguous unread
+ * prefix without consuming it. No matching read_end is required. Each byte
+ * stays valid until the consumer advances past it; after a partial skip only
+ * the unread suffix may be accessed. Reset, resize and free invalidate the
+ * whole view. A zero count gives no readable bytes. */
+size_t retro_spsc_peek_span(retro_spsc_t *q, const void **ptr);
+
 /* Producer-only reservation of exactly bytes contiguous writable bytes.
  * Unlike write_begin(), this refreshes the consumer cursor only when its
  * cached value does not cover the requested record. No cursor is published.

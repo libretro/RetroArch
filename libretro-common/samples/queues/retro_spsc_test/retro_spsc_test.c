@@ -821,9 +821,30 @@ static int run_grow_into_case(int mirrored)
    return 0;
 }
 
+static int run_peek_suffix(void)
+{
+   retro_spsc_t q;
+   const void *view;
+   uint8_t input[64], replacement[32];
+   size_t i;
+   int failed;
+   for (i = 0; i < sizeof(input); i++)
+      input[i] = (uint8_t)i;
+   memset(replacement, 0xff, sizeof(replacement));
+   if (!retro_spsc_init(&q, sizeof(input))) return 1;
+   failed = retro_spsc_write(&q, input, 64) != 64
+         || retro_spsc_peek_span(&q, &view) != 64
+         || retro_spsc_skip(&q, 32) != 32
+         || retro_spsc_write(&q, replacement, 32) != 32
+         || memcmp((const uint8_t*)view + 32, input + 32, 32);
+   retro_spsc_free(&q);
+   if (failed) fprintf(stderr, "FAIL: peeked suffix after prefix reuse\n");
+   return failed;
+}
+
 int main(void)
 {
-   if (run_layout_checks() != 0)
+   if (run_layout_checks() != 0 || run_peek_suffix() != 0)
       return 1;
    if (run_grow_case(0) != 0 || run_grow_case(1) != 0
          || run_grow_into_case(0) != 0 || run_grow_into_case(1) != 0)

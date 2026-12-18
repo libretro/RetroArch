@@ -678,7 +678,7 @@ size_t retro_spsc_read_begin_pair(retro_spsc_t *q, const void **first,
    return bytes;
 }
 
-size_t retro_spsc_read_begin(retro_spsc_t *q, const void **ptr)
+size_t retro_spsc_peek_span(retro_spsc_t *q, const void **ptr)
 {
    size_t tail_idx, span;
    /* tail is ours (relaxed).  Available from the private copy of
@@ -698,6 +698,11 @@ size_t retro_spsc_read_begin(retro_spsc_t *q, const void **ptr)
       span = avail;
    *ptr = q->buffer + tail_idx;
    return span;
+}
+
+size_t retro_spsc_read_begin(retro_spsc_t *q, const void **ptr)
+{
+   return retro_spsc_peek_span(q, ptr);
 }
 
 void retro_spsc_read_end(retro_spsc_t *q, size_t bytes)

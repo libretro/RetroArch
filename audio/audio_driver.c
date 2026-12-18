@@ -877,22 +877,17 @@ static bool audio_pipeline_stretch_next(audio_pipeline_stretch_t *s,
    data = NULL;
    if (frames)
    {
-      span = retro_spsc_read_begin(s->ring, &data) / s->frame_bytes;
+      span = retro_spsc_peek_span(s->ring, &data) / s->frame_bytes;
       /* An incomplete or unaligned physical frame needs just one-frame
        * staging. The source remains owned by the ring until acknowledged. */
       if (!span || (uintptr_t)data % s->sample_bytes)
       {
-         retro_spsc_read_end(s->ring, 0);
          if (retro_spsc_peek(s->ring, &s->wrap, s->frame_bytes) != s->frame_bytes)
             return false;
          data = &s->wrap; frames = 1;
       }
-      else
-      {
-         if (frames > span)
-            frames = span;
-         retro_spsc_read_end(s->ring, 0);
-      }
+      else if (frames > span)
+         frames = span;
    }
    control    = s->metadata->current_control;
    s->control = control;
