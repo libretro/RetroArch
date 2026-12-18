@@ -1008,6 +1008,17 @@ static void lane_tiles(const char *driver, const char *fixture)
       tiles_pad(RETRO_DEVICE_ID_JOYPAD_UP);
       tiles_pad(cancel);
       CHECK(stack_depth() == depth, "Cancel on the header left the folder");
+
+      /* The portrait trail starts with an ellipsis. Paging it leaves
+       * Right and Down in the header without moving the selected tile. */
+      tiles_pad(RETRO_DEVICE_ID_JOYPAD_UP);
+      tiles_pad(RETRO_DEVICE_ID_JOYPAD_RIGHT);
+      tiles_pad(ok);
+      tiles_pad(RETRO_DEVICE_ID_JOYPAD_RIGHT);
+      tiles_pad(RETRO_DEVICE_ID_JOYPAD_DOWN);
+      CHECK(stack_depth() == depth && !st->selection_ptr,
+            "paging breadcrumbs dropped gamepad focus into the grid");
+
       tiles_pad(RETRO_DEVICE_ID_JOYPAD_UP);
       tiles_pad(RETRO_DEVICE_ID_JOYPAD_LEFT);
       tiles_pad(RETRO_DEVICE_ID_JOYPAD_LEFT);

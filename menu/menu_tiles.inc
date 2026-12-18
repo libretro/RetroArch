@@ -796,7 +796,13 @@ bool menu_tiles_action(enum menu_action action)
       if (action == MENU_ACTION_OK)
       {
          if ((uintptr_t)path == tiles_path)
+         {
+            /* The ellipsis only pages the trail. Keep the D-pad on it
+             * so Right reaches the newly revealed ancestor. */
+            if (focus == TILE_PATH_HIT && tile_bar.count > 1 && !tile_bar.part[0].end)
+               tiles.header_focus = focus;
             menu_tiles_header_action(st, path, focus);
+         }
          return true;
       }
    }
