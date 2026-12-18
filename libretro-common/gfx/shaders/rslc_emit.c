@@ -169,10 +169,20 @@ static void pr_u(struct rslc_pr *p, uint32_t v)
 
 static void pr_nl(struct rslc_pr *p)
 {
-   unsigned i;
-   pr_c(p, '\n');
-   for (i = 0; i < p->indent; i++)
-      pr_s(p, "   ");
+   size_t spaces = (size_t)p->indent * 3;
+   if (!p->ok)
+      return;
+   if (!rslc_pbuf_reserve(p->c, &p->out, 1 + spaces))
+   {
+      p->ok = false;
+      return;
+   }
+   p->out.data[p->out.len++] = '\n';
+   if (spaces)
+   {
+      memset(p->out.data + p->out.len, ' ', spaces);
+      p->out.len += spaces;
+   }
 }
 
 /* A float as a literal that reads back to the same float: nine
