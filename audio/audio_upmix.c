@@ -375,6 +375,35 @@ static size_t downmix_seven_f32_sse2(float *out, int16_t *pcm, const float *in,
    return f;
 }
 
+/* Narrow two frame pairs together for one packed store. */
+static INLINE __m128i downmix_eight_pcm_pair(const float *a, const float *b,
+      const __m128 *g)
+{
+   __m128 acc = downmix_four_channels_sse2(_mm_setzero_ps(), a, b, g);
+   return upmix_narrow_four(downmix_four_channels_sse2(acc, a + 4, b + 4, g + 4));
+}
+
+#if defined(__GNUC__)
+__attribute__((noinline))
+#endif
+static size_t downmix_eight_pcm_sse2(int16_t *pcm, const float *in,
+      size_t frames, const __m128 *g, bool reverse)
+{
+   size_t first  = reverse ? 24 : 0;
+   size_t second = reverse ? 16 : 8;
+   size_t third  = reverse ? 8 : 16;
+   size_t fourth = reverse ? 0 : 24;
+   size_t f;
+   for (f = 0; f + 4 <= frames; f += 4, in += 32)
+   {
+      size_t o = (reverse ? frames - f - 4 : f) * 2;
+      __m128i lo = downmix_eight_pcm_pair(in + first, in + second, g);
+      __m128i hi = downmix_eight_pcm_pair(in + third, in + fourth, g);
+      _mm_storeu_si128((__m128i*)(pcm + o), _mm_packs_epi32(lo, hi));
+   }
+   return f;
+}
+
 /* Rewind always writes packed pairs. Read the second frame first
  * and step back through the output without a per-pair format check. */
 #if defined(__GNUC__)
@@ -384,6 +413,10 @@ static size_t downmix_reverse_eight_f32_sse2(float *out, const float *in,
       size_t frames, const __m128 *__restrict g)
 {
    size_t f;
+   /* Reduce sensitivity to loop alignment on GCC. */
+#if defined(__GNUC__) && !defined(__clang__) && __GNUC__ >= 8
+#pragma GCC unroll 2
+#endif
    for (f = 0; f + 2 <= frames; f += 2, in += 16)
    {
       __m128 acc = downmix_four_channels_sse2(_mm_setzero_ps(), in + 8, in, g);
@@ -537,6 +570,11 @@ static size_t downmix_f32_simd(float *out, int16_t *pcm, const float *in, size_t
          downmix_store_f32_sse2(out, pcm, o, stride, acc);
       }
       return f;
+   }
+   if (n == 8 && pcm && stride == 2 && frames >= 4)
+   {
+      f = downmix_eight_pcm_sse2(pcm, in, frames, g, reverse);
+      in += 8 * f;
    }
    if (n == 4 || n == 8)
    {
