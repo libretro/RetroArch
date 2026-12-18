@@ -347,8 +347,9 @@ static void explore_add_unique_string(
       size_t _len             = 0;
       uint32_t hash           = 0;
       explore_string_t* entry = NULL;
-      const char *sep         = split_buf ? strstr(str, " / ") : NULL;
-      const char *p           = sep ? sep : str + strlen(str);
+      const char *sep         = split_buf
+            ? menu_database_value_end(str) : str + strlen(str);
+      const char *p           = sep;
 
       while (*str == ' ')
          str++;
@@ -391,7 +392,7 @@ static void explore_add_unique_string(
          }
       }
 
-      if (!sep)
+      if (!*sep)
          return;
       str = sep + 3;
    }

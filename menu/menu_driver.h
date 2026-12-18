@@ -762,6 +762,15 @@ typedef struct
 } contentless_core_info_entry_t;
 
 #if defined(HAVE_LIBRETRODB)
+/* Stop at the next database value separator or the terminating NUL.
+ * Explore and the database detail screen use the same delimiter. */
+static INLINE const char *menu_database_value_end(const char *s)
+{
+   while (*s && !(*s == ' ' && s[1] == '/' && s[2] == ' '))
+      s++;
+   return s;
+}
+
 explore_state_t *menu_explore_build_list(const char *directory_playlist,
       const char *directory_database);
 

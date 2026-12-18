@@ -6170,8 +6170,8 @@ static VIDEO_NOINLINE void rdb_entry_list(
    const char *label = msg_hash_to_str(enum_idx);
    for (;;)
    {
-      const char *sep = strstr(s, " / ");
-      const char *end = sep ? sep : s + strlen(s);
+      const char *sep = menu_database_value_end(s);
+      const char *end = sep;
       while (*s == ' ')
          s++;
       while (end > s && end[-1] == ' ')
@@ -6182,7 +6182,7 @@ static VIDEO_NOINLINE void rdb_entry_list(
          rdb_entry_append_value(enum_idx, desc, label, s, (size_t)(end - s),
                info->path, info->list, out_lbl, sizeof(out_lbl));
       }
-      if (!sep)
+      if (!*sep)
          return;
       s = sep + 3;
    }
