@@ -456,16 +456,6 @@ SETTINGS_ACTION_SETTER(repr, get_string_representation_t)
       (*list)[list_info->index - 1].index_offset = (uint16_t)msg_enum_base; \
       menu_settings_list_current_add_range(list, list_info, min, max, step, true, true);
 
-struct bool_entry
-{
-   bool *target;
-   uint32_t flags;
-   enum msg_hash_enums name_enum_idx;
-   enum msg_hash_enums SHORT_enum_idx;
-   enum msg_hash_enums off_enum_idx;
-   enum msg_hash_enums on_enum_idx;
-};
-
 struct string_options_entry
 {
    const char *default_value;
@@ -17795,6 +17785,41 @@ static void settings_build_drivers(
    }
 }
 
+/* These toggles all use the standard on/off labels and handlers.
+ * Store offsets so the same rows work with each settings instance. */
+struct bool_entry
+{
+   uint32_t offset;
+   msg_hash_id_t name;
+   msg_hash_id_t value;
+   uint16_t flags;
+};
+
+#define BOOL_ENTRY(field, label, def, flags) \
+   { offsetof(settings_t, bools.field), MENU_ENUM_LABEL_##label, \
+     MENU_ENUM_LABEL_VALUE_##label, (flags) | ((def) ? SD_FLAG_DEFAULT_VALUE : 0) }
+
+static void settings_add_bools(rarch_setting_t **list,
+      rarch_setting_info_t *list_info, settings_t *settings,
+      const struct bool_entry *rows, size_t count,
+      rarch_setting_group_info_t *group_info,
+      rarch_setting_group_info_t *subgroup_info, const char *parent_group)
+{
+   size_t i;
+   for (i = 0; i < count; i++)
+   {
+      const struct bool_entry *row = &rows[i];
+      CONFIG_BOOL(list, list_info,
+            (bool*)((uint8_t*)settings + row->offset),
+            (enum msg_hash_enums)row->name,
+            (enum msg_hash_enums)row->value,
+            (row->flags & SD_FLAG_DEFAULT_VALUE) != 0,
+            MENU_ENUM_LABEL_VALUE_OFF, MENU_ENUM_LABEL_VALUE_ON,
+            group_info, subgroup_info, parent_group,
+            general_write_handler, general_read_handler, row->flags);
+   }
+}
+
 static void settings_build_core(
       settings_t *settings,
       rarch_setting_t **list, rarch_setting_info_t *list_info,
@@ -17807,12 +17832,34 @@ static void settings_build_core(
    (void)settings; (void)group_info; (void)subgroup_info;
    {
 
-         unsigned i, listing = 0;
-#ifndef HAVE_DYNAMIC
-         struct bool_entry bool_entries[12];
-#else
-         struct bool_entry bool_entries[11];
+         static const struct bool_entry bool_entries[] = {
+            BOOL_ENTRY(video_shared_context, VIDEO_SHARED_CONTEXT,
+                  DEFAULT_VIDEO_SHARED_CONTEXT, SD_FLAG_ADVANCED),
+            BOOL_ENTRY(driver_switch_enable, DRIVER_SWITCH_ENABLE,
+                  DEFAULT_DRIVER_SWITCH_ENABLE, SD_FLAG_ADVANCED),
+            BOOL_ENTRY(load_dummy_on_core_shutdown, DUMMY_ON_CORE_SHUTDOWN,
+                  DEFAULT_LOAD_DUMMY_ON_CORE_SHUTDOWN, SD_FLAG_ADVANCED),
+            BOOL_ENTRY(set_supports_no_game_enable, CORE_SET_SUPPORTS_NO_CONTENT_ENABLE,
+                  true, SD_FLAG_ADVANCED),
+            BOOL_ENTRY(systemfiles_in_content_dir, SYSTEMFILES_IN_CONTENT_DIR_ENABLE,
+                  DEFAULT_SYSTEMFILES_IN_CONTENT_DIR, SD_FLAG_ADVANCED),
+            BOOL_ENTRY(video_allow_rotate, VIDEO_ALLOW_ROTATE,
+                  DEFAULT_ALLOW_ROTATE, SD_FLAG_ADVANCED),
+            BOOL_ENTRY(core_option_category_enable, CORE_OPTION_CATEGORY_ENABLE,
+                  DEFAULT_CORE_OPTION_CATEGORY_ENABLE, SD_FLAG_NONE),
+#ifdef HAVE_CORE_INFO_CACHE
+            BOOL_ENTRY(core_info_cache_enable, CORE_INFO_CACHE_ENABLE,
+                  DEFAULT_CORE_INFO_CACHE_ENABLE, SD_FLAG_ADVANCED),
 #endif
+            BOOL_ENTRY(core_info_savestate_bypass, CORE_INFO_SAVESTATE_BYPASS,
+                  DEFAULT_CORE_INFO_SAVESTATE_BYPASS, SD_FLAG_ADVANCED),
+#ifndef HAVE_DYNAMIC
+            BOOL_ENTRY(always_reload_core_on_run_content, ALWAYS_RELOAD_CORE_ON_RUN_CONTENT,
+                  DEFAULT_ALWAYS_RELOAD_CORE_ON_RUN_CONTENT, SD_FLAG_ADVANCED),
+#endif
+            BOOL_ENTRY(core_firmware_notification_enable, CORE_FIRMWARE_NOTIFICATION_ENABLE,
+                  true, SD_FLAG_NONE),
+         };
          START_GROUP(list, list_info, &group_info,
                msg_hash_to_str(MENU_ENUM_LABEL_VALUE_CORE_SETTINGS), parent_group);
          MENU_SETTINGS_LIST_CURRENT_ADD_ENUM_IDX_PTR(list, list_info, MENU_ENUM_LABEL_CORE_SETTINGS);
@@ -17822,120 +17869,8 @@ static void settings_build_core(
          START_SUB_GROUP(list, list_info, "State", &group_info, &subgroup_info,
                parent_group);
 
-         bool_entries[listing].target         = &settings->bools.video_shared_context;
-         bool_entries[listing].name_enum_idx  = MENU_ENUM_LABEL_VIDEO_SHARED_CONTEXT;
-         bool_entries[listing].SHORT_enum_idx = MENU_ENUM_LABEL_VALUE_VIDEO_SHARED_CONTEXT;
-         bool_entries[listing].flags          = SD_FLAG_ADVANCED;
-         if (DEFAULT_VIDEO_SHARED_CONTEXT)
-            bool_entries[listing].flags      |= SD_FLAG_DEFAULT_VALUE;
-         listing++;
-
-         bool_entries[listing].target         = &settings->bools.driver_switch_enable;
-         bool_entries[listing].name_enum_idx  = MENU_ENUM_LABEL_DRIVER_SWITCH_ENABLE;
-         bool_entries[listing].SHORT_enum_idx = MENU_ENUM_LABEL_VALUE_DRIVER_SWITCH_ENABLE;
-         bool_entries[listing].flags          = SD_FLAG_ADVANCED;
-         if (DEFAULT_DRIVER_SWITCH_ENABLE)
-            bool_entries[listing].flags      |= SD_FLAG_DEFAULT_VALUE;
-         listing++;
-
-         bool_entries[listing].target         = &settings->bools.load_dummy_on_core_shutdown;
-         bool_entries[listing].name_enum_idx  = MENU_ENUM_LABEL_DUMMY_ON_CORE_SHUTDOWN;
-         bool_entries[listing].SHORT_enum_idx = MENU_ENUM_LABEL_VALUE_DUMMY_ON_CORE_SHUTDOWN;
-         bool_entries[listing].flags          = SD_FLAG_ADVANCED;
-         if (DEFAULT_LOAD_DUMMY_ON_CORE_SHUTDOWN)
-            bool_entries[listing].flags      |= SD_FLAG_DEFAULT_VALUE;
-         listing++;
-
-         bool_entries[listing].target         = &settings->bools.set_supports_no_game_enable;
-         bool_entries[listing].name_enum_idx  = MENU_ENUM_LABEL_CORE_SET_SUPPORTS_NO_CONTENT_ENABLE;
-         bool_entries[listing].SHORT_enum_idx = MENU_ENUM_LABEL_VALUE_CORE_SET_SUPPORTS_NO_CONTENT_ENABLE;
-         bool_entries[listing].flags          = SD_FLAG_ADVANCED;
-         bool_entries[listing].flags         |= SD_FLAG_DEFAULT_VALUE;
-         listing++;
-
-         bool_entries[listing].target         = &settings->bools.systemfiles_in_content_dir;
-         bool_entries[listing].name_enum_idx  = MENU_ENUM_LABEL_SYSTEMFILES_IN_CONTENT_DIR_ENABLE;
-         bool_entries[listing].SHORT_enum_idx = MENU_ENUM_LABEL_VALUE_SYSTEMFILES_IN_CONTENT_DIR_ENABLE;
-         bool_entries[listing].flags          = SD_FLAG_ADVANCED;
-         if (DEFAULT_SYSTEMFILES_IN_CONTENT_DIR)
-            bool_entries[listing].flags      |= SD_FLAG_DEFAULT_VALUE;
-         listing++;
-
-         bool_entries[listing].target         = &settings->bools.video_allow_rotate;
-         bool_entries[listing].name_enum_idx  = MENU_ENUM_LABEL_VIDEO_ALLOW_ROTATE;
-         bool_entries[listing].SHORT_enum_idx = MENU_ENUM_LABEL_VALUE_VIDEO_ALLOW_ROTATE;
-         bool_entries[listing].flags          = SD_FLAG_ADVANCED;
-         if (DEFAULT_ALLOW_ROTATE)
-            bool_entries[listing].flags      |= SD_FLAG_DEFAULT_VALUE;
-         listing++;
-
-         bool_entries[listing].target         = &settings->bools.core_option_category_enable;
-         bool_entries[listing].name_enum_idx  = MENU_ENUM_LABEL_CORE_OPTION_CATEGORY_ENABLE;
-         bool_entries[listing].SHORT_enum_idx = MENU_ENUM_LABEL_VALUE_CORE_OPTION_CATEGORY_ENABLE;
-         bool_entries[listing].flags          = SD_FLAG_NONE;
-         if (DEFAULT_CORE_OPTION_CATEGORY_ENABLE)
-            bool_entries[listing].flags      |= SD_FLAG_DEFAULT_VALUE;
-         listing++;
-
-         bool_entries[listing].target         = &settings->bools.core_info_cache_enable;
-         bool_entries[listing].name_enum_idx  = MENU_ENUM_LABEL_CORE_INFO_CACHE_ENABLE;
-         bool_entries[listing].SHORT_enum_idx = MENU_ENUM_LABEL_VALUE_CORE_INFO_CACHE_ENABLE;
-         bool_entries[listing].flags          = SD_FLAG_ADVANCED;
-         if (DEFAULT_CORE_INFO_CACHE_ENABLE)
-            bool_entries[listing].flags      |= SD_FLAG_DEFAULT_VALUE;
-         listing++;
-
-         bool_entries[listing].target         = &settings->bools.core_info_savestate_bypass;
-         bool_entries[listing].name_enum_idx  = MENU_ENUM_LABEL_CORE_INFO_SAVESTATE_BYPASS;
-         bool_entries[listing].SHORT_enum_idx = MENU_ENUM_LABEL_VALUE_CORE_INFO_SAVESTATE_BYPASS;
-         bool_entries[listing].flags          = SD_FLAG_ADVANCED;
-         if (DEFAULT_CORE_INFO_SAVESTATE_BYPASS)
-            bool_entries[listing].flags      |= SD_FLAG_DEFAULT_VALUE;
-         listing++;
-
-#ifndef HAVE_DYNAMIC
-         bool_entries[listing].target         = &settings->bools.always_reload_core_on_run_content;
-         bool_entries[listing].name_enum_idx  = MENU_ENUM_LABEL_ALWAYS_RELOAD_CORE_ON_RUN_CONTENT;
-         bool_entries[listing].SHORT_enum_idx = MENU_ENUM_LABEL_VALUE_ALWAYS_RELOAD_CORE_ON_RUN_CONTENT;
-         bool_entries[listing].flags          = SD_FLAG_ADVANCED;
-         if (DEFAULT_ALWAYS_RELOAD_CORE_ON_RUN_CONTENT)
-            bool_entries[listing].flags      |= SD_FLAG_DEFAULT_VALUE;
-         listing++;
-#endif
-         bool_entries[listing].target         = &settings->bools.core_firmware_notification_enable;
-         bool_entries[listing].name_enum_idx  = MENU_ENUM_LABEL_CORE_FIRMWARE_NOTIFICATION_ENABLE;
-         bool_entries[listing].SHORT_enum_idx = MENU_ENUM_LABEL_VALUE_CORE_FIRMWARE_NOTIFICATION_ENABLE;
-         bool_entries[listing].flags          = SD_FLAG_DEFAULT_VALUE;
-         listing++;
-
-         /* Iterate the filled count, not the array capacity:
-          * the capacities above are upper bounds and iterating
-          * ARRAY_SIZE registered one setting from uninitialized
-          * stack memory (garbage label/flags/default and, worst,
-          * a garbage value target pointer). */
-         for (i = 0; i < listing; i++)
-         {
-#if !defined(HAVE_CORE_INFO_CACHE)
-            if (bool_entries[i].name_enum_idx ==
-                  MENU_ENUM_LABEL_CORE_INFO_CACHE_ENABLE)
-               continue;
-#endif
-            /* Descriptor holdout: value target outside settings_t. */
-            CONFIG_BOOL(
-                  list, list_info,
-                  bool_entries[i].target,
-                  bool_entries[i].name_enum_idx,
-                  bool_entries[i].SHORT_enum_idx,
-                  (bool_entries[i].flags & SD_FLAG_DEFAULT_VALUE) ? true : false,
-                  MENU_ENUM_LABEL_VALUE_OFF,
-                  MENU_ENUM_LABEL_VALUE_ON,
-                  &group_info,
-                  &subgroup_info,
-                  parent_group,
-                  general_write_handler,
-                  general_read_handler,
-                  bool_entries[i].flags);
-         }
+         settings_add_bools(list, list_info, settings, bool_entries,
+               ARRAY_SIZE(bool_entries), &group_info, &subgroup_info, parent_group);
 
          GROUP_END();
 
@@ -17954,8 +17889,28 @@ static void settings_build_configuration(
    (void)settings; (void)group_info; (void)subgroup_info;
    {
 
-         uint8_t i, listing = 0;
-         struct bool_entry bool_entries[10];
+         static const struct bool_entry bool_entries[] = {
+            BOOL_ENTRY(config_save_on_exit, CONFIG_SAVE_ON_EXIT,
+                  DEFAULT_CONFIG_SAVE_ON_EXIT, SD_FLAG_NONE),
+            BOOL_ENTRY(config_save_minimal, CONFIG_SAVE_MINIMAL,
+                  DEFAULT_CONFIG_SAVE_MINIMAL, SD_FLAG_NONE),
+            BOOL_ENTRY(show_hidden_files, SHOW_HIDDEN_FILES,
+                  DEFAULT_SHOW_HIDDEN_FILES, SD_FLAG_NONE),
+            BOOL_ENTRY(game_specific_options, GAME_SPECIFIC_OPTIONS,
+                  DEFAULT_GAME_SPECIFIC_OPTIONS, SD_FLAG_ADVANCED),
+            BOOL_ENTRY(auto_overrides_enable, AUTO_OVERRIDES_ENABLE,
+                  DEFAULT_AUTO_OVERRIDES_ENABLE, SD_FLAG_ADVANCED),
+            BOOL_ENTRY(auto_remaps_enable, AUTO_REMAPS_ENABLE,
+                  DEFAULT_AUTO_REMAPS_ENABLE, SD_FLAG_ADVANCED),
+            BOOL_ENTRY(initial_disk_change_enable, INITIAL_DISK_CHANGE_ENABLE,
+                  DEFAULT_INITIAL_DISK_CHANGE_ENABLE, SD_FLAG_ADVANCED),
+            BOOL_ENTRY(auto_shaders_enable, AUTO_SHADERS_ENABLE,
+                  DEFAULT_AUTO_SHADERS_ENABLE, SD_FLAG_NONE),
+            BOOL_ENTRY(global_core_options, GLOBAL_CORE_OPTIONS,
+                  DEFAULT_GLOBAL_CORE_OPTIONS, SD_FLAG_NONE),
+            BOOL_ENTRY(remap_save_on_exit, REMAP_SAVE_ON_EXIT,
+                  DEFAULT_REMAP_SAVE_ON_EXIT, SD_FLAG_NONE),
+         };
          START_GROUP(list, list_info, &group_info,
                msg_hash_to_str(MENU_ENUM_LABEL_VALUE_CONFIGURATION_SETTINGS), parent_group);
 
@@ -17964,104 +17919,8 @@ static void settings_build_configuration(
          START_SUB_GROUP(list, list_info, "State", &group_info, &subgroup_info,
                parent_group);
 
-         bool_entries[listing].target         = &settings->bools.config_save_on_exit;
-         bool_entries[listing].name_enum_idx  = MENU_ENUM_LABEL_CONFIG_SAVE_ON_EXIT;
-         bool_entries[listing].SHORT_enum_idx = MENU_ENUM_LABEL_VALUE_CONFIG_SAVE_ON_EXIT;
-         bool_entries[listing].flags          = SD_FLAG_NONE;
-         if (DEFAULT_CONFIG_SAVE_ON_EXIT)
-            bool_entries[listing].flags      |= SD_FLAG_DEFAULT_VALUE;
-         listing++;
-
-         bool_entries[listing].target         = &settings->bools.config_save_minimal;
-         bool_entries[listing].name_enum_idx  = MENU_ENUM_LABEL_CONFIG_SAVE_MINIMAL;
-         bool_entries[listing].SHORT_enum_idx = MENU_ENUM_LABEL_VALUE_CONFIG_SAVE_MINIMAL;
-         bool_entries[listing].flags          = SD_FLAG_NONE;
-         if (DEFAULT_CONFIG_SAVE_MINIMAL)
-            bool_entries[listing].flags      |= SD_FLAG_DEFAULT_VALUE;
-         listing++;
-
-         bool_entries[listing].target         = &settings->bools.show_hidden_files;
-         bool_entries[listing].name_enum_idx  = MENU_ENUM_LABEL_SHOW_HIDDEN_FILES;
-         bool_entries[listing].SHORT_enum_idx = MENU_ENUM_LABEL_VALUE_SHOW_HIDDEN_FILES;
-         bool_entries[listing].flags          = SD_FLAG_NONE;
-         if (DEFAULT_SHOW_HIDDEN_FILES)
-            bool_entries[listing].flags      |= SD_FLAG_DEFAULT_VALUE;
-         listing++;
-
-         bool_entries[listing].target         = &settings->bools.game_specific_options;
-         bool_entries[listing].name_enum_idx  = MENU_ENUM_LABEL_GAME_SPECIFIC_OPTIONS;
-         bool_entries[listing].SHORT_enum_idx = MENU_ENUM_LABEL_VALUE_GAME_SPECIFIC_OPTIONS;
-         bool_entries[listing].flags          = SD_FLAG_ADVANCED;
-         if (DEFAULT_GAME_SPECIFIC_OPTIONS)
-            bool_entries[listing].flags      |= SD_FLAG_DEFAULT_VALUE;
-         listing++;
-
-         bool_entries[listing].target         = &settings->bools.auto_overrides_enable;
-         bool_entries[listing].name_enum_idx  = MENU_ENUM_LABEL_AUTO_OVERRIDES_ENABLE;
-         bool_entries[listing].SHORT_enum_idx = MENU_ENUM_LABEL_VALUE_AUTO_OVERRIDES_ENABLE;
-         bool_entries[listing].flags          = SD_FLAG_ADVANCED;
-         if (DEFAULT_AUTO_OVERRIDES_ENABLE)
-            bool_entries[listing].flags      |= SD_FLAG_DEFAULT_VALUE;
-         listing++;
-
-         bool_entries[listing].target         = &settings->bools.auto_remaps_enable;
-         bool_entries[listing].name_enum_idx  = MENU_ENUM_LABEL_AUTO_REMAPS_ENABLE;
-         bool_entries[listing].SHORT_enum_idx = MENU_ENUM_LABEL_VALUE_AUTO_REMAPS_ENABLE;
-         bool_entries[listing].flags          = SD_FLAG_ADVANCED;
-         if (DEFAULT_AUTO_REMAPS_ENABLE)
-            bool_entries[listing].flags      |= SD_FLAG_DEFAULT_VALUE;
-         listing++;
-
-         bool_entries[listing].target         = &settings->bools.initial_disk_change_enable;
-         bool_entries[listing].name_enum_idx  = MENU_ENUM_LABEL_INITIAL_DISK_CHANGE_ENABLE;
-         bool_entries[listing].SHORT_enum_idx = MENU_ENUM_LABEL_VALUE_INITIAL_DISK_CHANGE_ENABLE;
-         bool_entries[listing].flags          = SD_FLAG_ADVANCED;
-         if (DEFAULT_INITIAL_DISK_CHANGE_ENABLE)
-            bool_entries[listing].flags      |= SD_FLAG_DEFAULT_VALUE;
-         listing++;
-
-         bool_entries[listing].target         = &settings->bools.auto_shaders_enable;
-         bool_entries[listing].name_enum_idx  = MENU_ENUM_LABEL_AUTO_SHADERS_ENABLE;
-         bool_entries[listing].SHORT_enum_idx = MENU_ENUM_LABEL_VALUE_AUTO_SHADERS_ENABLE;
-         bool_entries[listing].flags          = SD_FLAG_NONE;
-         if (DEFAULT_AUTO_SHADERS_ENABLE)
-            bool_entries[listing].flags      |= SD_FLAG_DEFAULT_VALUE;
-         listing++;
-
-         bool_entries[listing].target         = &settings->bools.global_core_options;
-         bool_entries[listing].name_enum_idx  = MENU_ENUM_LABEL_GLOBAL_CORE_OPTIONS;
-         bool_entries[listing].SHORT_enum_idx = MENU_ENUM_LABEL_VALUE_GLOBAL_CORE_OPTIONS;
-         bool_entries[listing].flags          = SD_FLAG_NONE;
-         if (DEFAULT_GLOBAL_CORE_OPTIONS)
-            bool_entries[listing].flags      |= SD_FLAG_DEFAULT_VALUE;
-         listing++;
-
-         bool_entries[listing].target         = &settings->bools.remap_save_on_exit;
-         bool_entries[listing].name_enum_idx  = MENU_ENUM_LABEL_REMAP_SAVE_ON_EXIT;
-         bool_entries[listing].SHORT_enum_idx = MENU_ENUM_LABEL_VALUE_REMAP_SAVE_ON_EXIT;
-         bool_entries[listing].flags          = SD_FLAG_NONE;
-         if (DEFAULT_REMAP_SAVE_ON_EXIT)
-            bool_entries[listing].flags      |= SD_FLAG_DEFAULT_VALUE;
-         listing++;
-
-         for (i = 0; i < ARRAY_SIZE(bool_entries); i++)
-         {
-            /* Descriptor holdout: value target outside settings_t. */
-            CONFIG_BOOL(
-                  list, list_info,
-                  bool_entries[i].target,
-                  bool_entries[i].name_enum_idx,
-                  bool_entries[i].SHORT_enum_idx,
-                  (bool_entries[i].flags & SD_FLAG_DEFAULT_VALUE) ? true : false,
-                  MENU_ENUM_LABEL_VALUE_OFF,
-                  MENU_ENUM_LABEL_VALUE_ON,
-                  &group_info,
-                  &subgroup_info,
-                  parent_group,
-                  general_write_handler,
-                  general_read_handler,
-                  bool_entries[i].flags);
-         }
+         settings_add_bools(list, list_info, settings, bool_entries,
+               ARRAY_SIZE(bool_entries), &group_info, &subgroup_info, parent_group);
 
             ADD_DESC(configuration_desc_0);
 
@@ -18153,126 +18012,36 @@ static void settings_build_saving(
    (void)settings; (void)group_info; (void)subgroup_info;
    {
 
-         uint8_t i, listing = 0;
-         struct bool_entry bool_entries[12];
-
+         static const struct bool_entry bool_entries[] = {
+            BOOL_ENTRY(sort_savefiles_enable, SORT_SAVEFILES_ENABLE,
+                  DEFAULT_SORT_SAVEFILES_ENABLE, SD_FLAG_ADVANCED),
+            BOOL_ENTRY(sort_savestates_enable, SORT_SAVESTATES_ENABLE,
+                  DEFAULT_SORT_SAVESTATES_ENABLE, SD_FLAG_ADVANCED),
+            BOOL_ENTRY(sort_savefiles_by_content_enable, SORT_SAVEFILES_BY_CONTENT_ENABLE,
+                  DEFAULT_SORT_SAVEFILES_BY_CONTENT_ENABLE, SD_FLAG_ADVANCED),
+            BOOL_ENTRY(sort_savestates_by_content_enable, SORT_SAVESTATES_BY_CONTENT_ENABLE,
+                  DEFAULT_SORT_SAVESTATES_BY_CONTENT_ENABLE, SD_FLAG_ADVANCED),
+            BOOL_ENTRY(sort_screenshots_by_content_enable, SORT_SCREENSHOTS_BY_CONTENT_ENABLE,
+                  DEFAULT_SORT_SCREENSHOTS_BY_CONTENT_ENABLE, SD_FLAG_ADVANCED),
+            BOOL_ENTRY(block_sram_overwrite, BLOCK_SRAM_OVERWRITE,
+                  DEFAULT_BLOCK_SRAM_OVERWRITE, SD_FLAG_NONE),
+            BOOL_ENTRY(savestate_auto_save, SAVESTATE_AUTO_SAVE,
+                  DEFAULT_SAVESTATE_AUTO_SAVE, SD_FLAG_NONE),
+            BOOL_ENTRY(savestate_auto_load, SAVESTATE_AUTO_LOAD,
+                  DEFAULT_SAVESTATE_AUTO_LOAD, SD_FLAG_NONE),
+            BOOL_ENTRY(savestate_thumbnail_enable, SAVESTATE_THUMBNAIL_ENABLE,
+                  DEFAULT_SAVESTATE_THUMBNAIL_ENABLE, SD_FLAG_NONE),
+            BOOL_ENTRY(savefiles_in_content_dir, SAVEFILES_IN_CONTENT_DIR_ENABLE,
+                  DEFAULT_SAVEFILES_IN_CONTENT_DIR, SD_FLAG_ADVANCED),
+            BOOL_ENTRY(savestates_in_content_dir, SAVESTATES_IN_CONTENT_DIR_ENABLE,
+                  DEFAULT_SAVESTATES_IN_CONTENT_DIR, SD_FLAG_ADVANCED),
+            BOOL_ENTRY(screenshots_in_content_dir, SCREENSHOTS_IN_CONTENT_DIR_ENABLE,
+                  DEFAULT_SCREENSHOTS_IN_CONTENT_DIR, SD_FLAG_ADVANCED),
+         };
          GROUP_STATE(MENU_ENUM_LABEL_VALUE_SAVING_SETTINGS, MENU_ENUM_LABEL_SAVING_SETTINGS);
 
-         bool_entries[listing].target         = &settings->bools.sort_savefiles_enable;
-         bool_entries[listing].name_enum_idx  = MENU_ENUM_LABEL_SORT_SAVEFILES_ENABLE;
-         bool_entries[listing].SHORT_enum_idx = MENU_ENUM_LABEL_VALUE_SORT_SAVEFILES_ENABLE;
-         bool_entries[listing].flags          = SD_FLAG_ADVANCED;
-         if (DEFAULT_SORT_SAVEFILES_ENABLE)
-            bool_entries[listing].flags      |= SD_FLAG_DEFAULT_VALUE;
-         listing++;
-
-         bool_entries[listing].target         = &settings->bools.sort_savestates_enable;
-         bool_entries[listing].name_enum_idx  = MENU_ENUM_LABEL_SORT_SAVESTATES_ENABLE;
-         bool_entries[listing].SHORT_enum_idx = MENU_ENUM_LABEL_VALUE_SORT_SAVESTATES_ENABLE;
-         bool_entries[listing].flags          = SD_FLAG_ADVANCED;
-         if (DEFAULT_SORT_SAVESTATES_ENABLE)
-            bool_entries[listing].flags      |= SD_FLAG_DEFAULT_VALUE;
-         listing++;
-
-         bool_entries[listing].target         = &settings->bools.sort_savefiles_by_content_enable;
-         bool_entries[listing].name_enum_idx  = MENU_ENUM_LABEL_SORT_SAVEFILES_BY_CONTENT_ENABLE;
-         bool_entries[listing].SHORT_enum_idx = MENU_ENUM_LABEL_VALUE_SORT_SAVEFILES_BY_CONTENT_ENABLE;
-         bool_entries[listing].flags          = SD_FLAG_ADVANCED;
-         if (DEFAULT_SORT_SAVEFILES_BY_CONTENT_ENABLE)
-            bool_entries[listing].flags      |= SD_FLAG_DEFAULT_VALUE;
-         listing++;
-
-         bool_entries[listing].target         = &settings->bools.sort_savestates_by_content_enable;
-         bool_entries[listing].name_enum_idx  = MENU_ENUM_LABEL_SORT_SAVESTATES_BY_CONTENT_ENABLE;
-         bool_entries[listing].SHORT_enum_idx = MENU_ENUM_LABEL_VALUE_SORT_SAVESTATES_BY_CONTENT_ENABLE;
-         bool_entries[listing].flags          = SD_FLAG_ADVANCED;
-         if (DEFAULT_SORT_SAVESTATES_BY_CONTENT_ENABLE)
-            bool_entries[listing].flags      |= SD_FLAG_DEFAULT_VALUE;
-         listing++;
-
-         bool_entries[listing].target         = &settings->bools.sort_screenshots_by_content_enable;
-         bool_entries[listing].name_enum_idx  = MENU_ENUM_LABEL_SORT_SCREENSHOTS_BY_CONTENT_ENABLE;
-         bool_entries[listing].SHORT_enum_idx = MENU_ENUM_LABEL_VALUE_SORT_SCREENSHOTS_BY_CONTENT_ENABLE;
-         bool_entries[listing].flags          = SD_FLAG_ADVANCED;
-         if (DEFAULT_SORT_SCREENSHOTS_BY_CONTENT_ENABLE)
-            bool_entries[listing].flags      |= SD_FLAG_DEFAULT_VALUE;
-         listing++;
-
-         bool_entries[listing].target         = &settings->bools.block_sram_overwrite;
-         bool_entries[listing].name_enum_idx  = MENU_ENUM_LABEL_BLOCK_SRAM_OVERWRITE;
-         bool_entries[listing].SHORT_enum_idx = MENU_ENUM_LABEL_VALUE_BLOCK_SRAM_OVERWRITE;
-         bool_entries[listing].flags          = SD_FLAG_NONE;
-         if (DEFAULT_BLOCK_SRAM_OVERWRITE)
-            bool_entries[listing].flags      |= SD_FLAG_DEFAULT_VALUE;
-
-         listing++;
-
-         bool_entries[listing].target         = &settings->bools.savestate_auto_save;
-         bool_entries[listing].name_enum_idx  = MENU_ENUM_LABEL_SAVESTATE_AUTO_SAVE;
-         bool_entries[listing].SHORT_enum_idx = MENU_ENUM_LABEL_VALUE_SAVESTATE_AUTO_SAVE;
-         bool_entries[listing].flags          = SD_FLAG_NONE;
-         if (DEFAULT_SAVESTATE_AUTO_SAVE)
-            bool_entries[listing].flags      |= SD_FLAG_DEFAULT_VALUE;
-         listing++;
-
-         bool_entries[listing].target         = &settings->bools.savestate_auto_load;
-         bool_entries[listing].name_enum_idx  = MENU_ENUM_LABEL_SAVESTATE_AUTO_LOAD;
-         bool_entries[listing].SHORT_enum_idx = MENU_ENUM_LABEL_VALUE_SAVESTATE_AUTO_LOAD;
-         bool_entries[listing].flags          = SD_FLAG_NONE;
-         if (DEFAULT_SAVESTATE_AUTO_LOAD)
-            bool_entries[listing].flags      |= SD_FLAG_DEFAULT_VALUE;
-         listing++;
-
-         bool_entries[listing].target         = &settings->bools.savestate_thumbnail_enable;
-         bool_entries[listing].name_enum_idx  = MENU_ENUM_LABEL_SAVESTATE_THUMBNAIL_ENABLE;
-         bool_entries[listing].SHORT_enum_idx = MENU_ENUM_LABEL_VALUE_SAVESTATE_THUMBNAIL_ENABLE;
-         bool_entries[listing].flags          = SD_FLAG_NONE;
-         if (DEFAULT_SAVESTATE_THUMBNAIL_ENABLE)
-            bool_entries[listing].flags      |= SD_FLAG_DEFAULT_VALUE;
-         listing++;
-
-         bool_entries[listing].target         = &settings->bools.savefiles_in_content_dir;
-         bool_entries[listing].name_enum_idx  = MENU_ENUM_LABEL_SAVEFILES_IN_CONTENT_DIR_ENABLE;
-         bool_entries[listing].SHORT_enum_idx = MENU_ENUM_LABEL_VALUE_SAVEFILES_IN_CONTENT_DIR_ENABLE;
-         bool_entries[listing].flags          = SD_FLAG_ADVANCED;
-         if (DEFAULT_SAVEFILES_IN_CONTENT_DIR)
-            bool_entries[listing].flags      |= SD_FLAG_DEFAULT_VALUE;
-         listing++;
-
-         bool_entries[listing].target         = &settings->bools.savestates_in_content_dir;
-         bool_entries[listing].name_enum_idx  = MENU_ENUM_LABEL_SAVESTATES_IN_CONTENT_DIR_ENABLE;
-         bool_entries[listing].SHORT_enum_idx = MENU_ENUM_LABEL_VALUE_SAVESTATES_IN_CONTENT_DIR_ENABLE;
-         bool_entries[listing].flags          = SD_FLAG_ADVANCED;
-         if (DEFAULT_SAVESTATES_IN_CONTENT_DIR)
-            bool_entries[listing].flags      |= SD_FLAG_DEFAULT_VALUE;
-         listing++;
-
-         bool_entries[listing].target         = &settings->bools.screenshots_in_content_dir;
-         bool_entries[listing].name_enum_idx  = MENU_ENUM_LABEL_SCREENSHOTS_IN_CONTENT_DIR_ENABLE;
-         bool_entries[listing].SHORT_enum_idx = MENU_ENUM_LABEL_VALUE_SCREENSHOTS_IN_CONTENT_DIR_ENABLE;
-         bool_entries[listing].flags          = SD_FLAG_ADVANCED;
-         if (DEFAULT_SCREENSHOTS_IN_CONTENT_DIR)
-            bool_entries[listing].flags      |= SD_FLAG_DEFAULT_VALUE;
-         listing++;
-
-         for (i = 0; i < ARRAY_SIZE(bool_entries); i++)
-         {
-            /* Descriptor holdout: value target outside settings_t. */
-            CONFIG_BOOL(
-                  list, list_info,
-                  bool_entries[i].target,
-                  bool_entries[i].name_enum_idx,
-                  bool_entries[i].SHORT_enum_idx,
-                  (bool_entries[i].flags & SD_FLAG_DEFAULT_VALUE) ? true : false,
-                  MENU_ENUM_LABEL_VALUE_OFF,
-                  MENU_ENUM_LABEL_VALUE_ON,
-                  &group_info,
-                  &subgroup_info,
-                  parent_group,
-                  general_write_handler,
-                  general_read_handler,
-                  bool_entries[i].flags);
-         }
+         settings_add_bools(list, list_info, settings, bool_entries,
+               ARRAY_SIZE(bool_entries), &group_info, &subgroup_info, parent_group);
 
             {
                /* The descriptor row carries no change handler */
@@ -18293,6 +18062,8 @@ static void settings_build_saving(
 
    }
 }
+
+#undef BOOL_ENTRY
 
 static void settings_build_cloud_sync(
       settings_t *settings,

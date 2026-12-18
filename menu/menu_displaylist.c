@@ -367,6 +367,15 @@ bool menu_displaylist_build_smb_root(char *s, size_t len)
 }
 #endif
 
+/* Return the contribution to the caller's entry count. */
+static VIDEO_NOINLINE unsigned menu_displaylist_add_setting(
+      file_list_t *list, const settings_t *settings,
+      enum msg_hash_enums label, enum menu_displaylist_parse_type type,
+      bool add_empty)
+{
+   return MENU_DISPLAYLIST_PARSE_SETTINGS_ENUM(list, label, type, add_empty) == 0;
+}
+
 #if defined(HAVE_NFSCLIENT) || defined(HAVE_SMBCLIENT)
 /* What follows 'part' (without its trailing slashes) at the start
  * of 's', or NULL. */
@@ -3193,21 +3202,17 @@ static unsigned menu_displaylist_parse_core_manager_list(file_list_t *list,
 
 #if defined(HAVE_IMAGEVIEWER) || defined(HAVE_MENU) || defined(HAVE_FFMPEG) || defined(HAVE_MPV) || defined(HAVE_AUDIOMIXER)
    {
-      /* MENU_DISPLAYLIST_PARSE_SETTINGS_ENUM requires 'settings',
+      /* The settings entries below need 'settings',
        * so the scope only exists where one of the entries below
        * is built in. */
       settings_t *settings = config_get_ptr();
 #if defined(HAVE_IMAGEVIEWER) || defined(HAVE_MENU)
-      if (MENU_DISPLAYLIST_PARSE_SETTINGS_ENUM(list,
-            MENU_ENUM_LABEL_USE_BUILTIN_IMAGE_VIEWER, PARSE_ONLY_BOOL,
-            false) == 0)
-         count++;
+      count += menu_displaylist_add_setting(list, settings,
+            MENU_ENUM_LABEL_USE_BUILTIN_IMAGE_VIEWER, PARSE_ONLY_BOOL, false);
 #endif
 #if defined(HAVE_FFMPEG) || defined(HAVE_MPV) || defined (HAVE_AUDIOMIXER)
-      if (MENU_DISPLAYLIST_PARSE_SETTINGS_ENUM(list,
-            MENU_ENUM_LABEL_USE_BUILTIN_PLAYER, PARSE_ONLY_BOOL,
-            false) == 0)
-         count++;
+      count += menu_displaylist_add_setting(list, settings,
+            MENU_ENUM_LABEL_USE_BUILTIN_PLAYER, PARSE_ONLY_BOOL, false);
 #endif
    }
 #endif
@@ -7005,9 +7010,8 @@ static int menu_displaylist_parse_load_content_settings(
       {
          if (settings->bools.quick_menu_show_save_load_state)
          {
-            if (MENU_DISPLAYLIST_PARSE_SETTINGS_ENUM(list,
-                     MENU_ENUM_LABEL_STATE_SLOT, PARSE_ONLY_INT, true) == 0)
-               count++;
+            count += menu_displaylist_add_setting(list, settings,
+                  MENU_ENUM_LABEL_STATE_SLOT, PARSE_ONLY_INT, true);
 
             if (menu_entries_append(list,
                      msg_hash_to_str(MENU_ENUM_LABEL_VALUE_SAVE_STATE),
@@ -7157,9 +7161,8 @@ static int menu_displaylist_parse_load_content_settings(
             && !settings->bools.quick_menu_show_savestate_submenu
             && settings->bools.quick_menu_show_replay)
       {
-         if (MENU_DISPLAYLIST_PARSE_SETTINGS_ENUM(list,
-                  MENU_ENUM_LABEL_REPLAY_SLOT, PARSE_ONLY_INT, true) == 0)
-            count++;
+         count += menu_displaylist_add_setting(list, settings,
+               MENU_ENUM_LABEL_REPLAY_SLOT, PARSE_ONLY_INT, true);
 
          if (menu_entries_append(list,
                   msg_hash_to_str(MENU_ENUM_LABEL_VALUE_RECORD_REPLAY),
@@ -7332,10 +7335,8 @@ static int menu_displaylist_parse_load_content_settings(
             count++;
       }
 #if HAVE_GAME_AI
-      if (MENU_DISPLAYLIST_PARSE_SETTINGS_ENUM(list,
-            MENU_ENUM_LABEL_GAME_AI_MENU_OPTION,
-            PARSE_ONLY_BOOL, false) == 0)
-         count++;
+      count += menu_displaylist_add_setting(list, settings,
+            MENU_ENUM_LABEL_GAME_AI_MENU_OPTION, PARSE_ONLY_BOOL, false);
 
       if (settings->bools.quick_menu_show_game_ai)
       {
@@ -7714,21 +7715,13 @@ static unsigned menu_displaylist_parse_information_list(file_list_t *info_list)
             && !(string_is_equal(menu_ident, "glui")
                && settings->bools.menu_materialui_show_nav_bar)
             && *settings->paths.menu_content_show_settings_password)
-         if (MENU_DISPLAYLIST_PARSE_SETTINGS_ENUM(
-               info_list,
-               MENU_ENUM_LABEL_XMB_MAIN_MENU_ENABLE_SETTINGS,
-               PARSE_ACTION,
-               false) == 0)
-            count++;
+         count += menu_displaylist_add_setting(info_list, settings,
+               MENU_ENUM_LABEL_XMB_MAIN_MENU_ENABLE_SETTINGS, PARSE_ACTION, false);
 
       if (      settings->bools.kiosk_mode_enable
             && *settings->paths.kiosk_mode_password)
-         if (MENU_DISPLAYLIST_PARSE_SETTINGS_ENUM(
-               info_list,
-               MENU_ENUM_LABEL_MENU_DISABLE_KIOSK_MODE,
-               PARSE_ACTION,
-               false) == 0)
-            count++;
+         count += menu_displaylist_add_setting(info_list, settings,
+               MENU_ENUM_LABEL_MENU_DISABLE_KIOSK_MODE, PARSE_ACTION, false);
    }
 
    return count;
@@ -10481,10 +10474,8 @@ static unsigned menu_displaylist_parse_manual_content_scan_list(
           manual_content_scan_get_scan_use_db_enum() == MANUAL_CONTENT_SCAN_USE_DB_DAT_STRICT)
       {
          /* Arcade DAT file - only if DAT file is used*/
-         if (MENU_DISPLAYLIST_PARSE_SETTINGS_ENUM(info_list,
-               MENU_ENUM_LABEL_MANUAL_CONTENT_SCAN_DAT_FILE, PARSE_ONLY_PATH,
-               false) == 0)
-            count++;
+         count += menu_displaylist_add_setting(info_list, settings,
+               MENU_ENUM_LABEL_MANUAL_CONTENT_SCAN_DAT_FILE, PARSE_ONLY_PATH, false);
       }
       else if (manual_content_scan_get_scan_use_db_enum() != MANUAL_CONTENT_SCAN_USE_DB_NONE)
       {
@@ -10508,10 +10499,8 @@ static unsigned menu_displaylist_parse_manual_content_scan_list(
       if (manual_content_scan_get_menu_system_name_type() == MANUAL_CONTENT_SCAN_SYSTEM_NAME_CUSTOM)
       {
          /* Custom target playlist */
-         if (MENU_DISPLAYLIST_PARSE_SETTINGS_ENUM(info_list,
-               MENU_ENUM_LABEL_MANUAL_CONTENT_SCAN_SYSTEM_NAME_CUSTOM, PARSE_ONLY_STRING,
-               false) == 0)
-            count++;
+         count += menu_displaylist_add_setting(info_list, settings,
+               MENU_ENUM_LABEL_MANUAL_CONTENT_SCAN_SYSTEM_NAME_CUSTOM, PARSE_ONLY_STRING, false);
       }
       if (manual_content_scan_get_menu_system_name_type() == MANUAL_CONTENT_SCAN_SYSTEM_NAME_CUSTOM ||
           manual_content_scan_get_menu_system_name_type() == MANUAL_CONTENT_SCAN_SYSTEM_NAME_CONTENT_DIR)
@@ -10520,10 +10509,8 @@ static unsigned menu_displaylist_parse_manual_content_scan_list(
          if (manual_content_scan_get_scan_use_db_enum() == MANUAL_CONTENT_SCAN_USE_DB_STRICT ||
              manual_content_scan_get_scan_use_db_enum() == MANUAL_CONTENT_SCAN_USE_DB_LOOSE)
          {
-            if (MENU_DISPLAYLIST_PARSE_SETTINGS_ENUM(info_list,
-                  MENU_ENUM_LABEL_SCAN_OMIT_DB_REF, PARSE_ONLY_BOOL,
-                  false) == 0)
-               count++;
+            count += menu_displaylist_add_setting(info_list, settings,
+                  MENU_ENUM_LABEL_SCAN_OMIT_DB_REF, PARSE_ONLY_BOOL, false);
          }
       }
 
@@ -10536,22 +10523,16 @@ static unsigned menu_displaylist_parse_manual_content_scan_list(
          count++;
 
       /* File extensions */
-      if (MENU_DISPLAYLIST_PARSE_SETTINGS_ENUM(info_list,
-            MENU_ENUM_LABEL_MANUAL_CONTENT_SCAN_FILE_EXTS, PARSE_ONLY_STRING,
-            false) == 0)
-         count++;
+      count += menu_displaylist_add_setting(info_list, settings,
+            MENU_ENUM_LABEL_MANUAL_CONTENT_SCAN_FILE_EXTS, PARSE_ONLY_STRING, false);
 
       /* Search recursively */
-      if (MENU_DISPLAYLIST_PARSE_SETTINGS_ENUM(info_list,
-            MENU_ENUM_LABEL_MANUAL_CONTENT_SCAN_SEARCH_RECURSIVELY, PARSE_ONLY_BOOL,
-            false) == 0)
-         count++;
+      count += menu_displaylist_add_setting(info_list, settings,
+            MENU_ENUM_LABEL_MANUAL_CONTENT_SCAN_SEARCH_RECURSIVELY, PARSE_ONLY_BOOL, false);
 
       /* Search inside archive files */
-      if (MENU_DISPLAYLIST_PARSE_SETTINGS_ENUM(info_list,
-            MENU_ENUM_LABEL_MANUAL_CONTENT_SCAN_SEARCH_ARCHIVES, PARSE_ONLY_BOOL,
-            false) == 0)
-         count++;
+      count += menu_displaylist_add_setting(info_list, settings,
+            MENU_ENUM_LABEL_MANUAL_CONTENT_SCAN_SEARCH_ARCHIVES, PARSE_ONLY_BOOL, false);
 
       /* Arcade DAT filter is merged with DB usage setting */
 
@@ -10567,10 +10548,8 @@ static unsigned menu_displaylist_parse_manual_content_scan_list(
       else
       {
          /* Overwrite playlist */
-         if (MENU_DISPLAYLIST_PARSE_SETTINGS_ENUM(info_list,
-               MENU_ENUM_LABEL_MANUAL_CONTENT_SCAN_OVERWRITE, PARSE_ONLY_BOOL,
-               false) == 0)
-            count++;
+         count += menu_displaylist_add_setting(info_list, settings,
+               MENU_ENUM_LABEL_MANUAL_CONTENT_SCAN_OVERWRITE, PARSE_ONLY_BOOL, false);
 
          /* Validate existing entries */
          if (!(*manual_content_scan_get_overwrite_playlist_ptr())
@@ -10585,15 +10564,11 @@ static unsigned menu_displaylist_parse_manual_content_scan_list(
    if (manual_content_scan_get_scan_use_db_enum() == MANUAL_CONTENT_SCAN_USE_DB_STRICT ||
        manual_content_scan_get_scan_use_db_enum() == MANUAL_CONTENT_SCAN_USE_DB_LOOSE)
    {
-      if (MENU_DISPLAYLIST_PARSE_SETTINGS_ENUM(info_list,
-               MENU_ENUM_LABEL_SCAN_WITHOUT_CORE_MATCH, PARSE_ONLY_BOOL,
-               false) == 0)
-         count++;
+      count += menu_displaylist_add_setting(info_list, settings,
+            MENU_ENUM_LABEL_SCAN_WITHOUT_CORE_MATCH, PARSE_ONLY_BOOL, false);
 
-      if (MENU_DISPLAYLIST_PARSE_SETTINGS_ENUM(info_list,
-               MENU_ENUM_LABEL_SCAN_SERIAL_AND_CRC, PARSE_ONLY_BOOL,
-               false) == 0)
-         count++;
+      count += menu_displaylist_add_setting(info_list, settings,
+            MENU_ENUM_LABEL_SCAN_SERIAL_AND_CRC, PARSE_ONLY_BOOL, false);
    }
 
    /* Start scan */
@@ -12151,24 +12126,18 @@ unsigned menu_displaylist_build_list(
                frontend->get_os(os_ver, sizeof(os_ver), &major, &minor);
 
             if (input_driver_has_keypress_vibrate())
-               if (MENU_DISPLAYLIST_PARSE_SETTINGS_ENUM(list,
-                        MENU_ENUM_LABEL_VIBRATE_ON_KEYPRESS,
-                        PARSE_ONLY_BOOL, false) == 0)
-                  count++;
+               count += menu_displaylist_add_setting(list, settings,
+                     MENU_ENUM_LABEL_VIBRATE_ON_KEYPRESS, PARSE_ONLY_BOOL, false);
 
             /* TODO/FIXME - should we dehardcode this? */
             if (         !strcmp(input_ident, "android")
                   ||    (!strcmp(input_ident, "cocoa")
                      &&  !strcmp(os_ver, "iOS")))
-               if (MENU_DISPLAYLIST_PARSE_SETTINGS_ENUM(list,
-                        MENU_ENUM_LABEL_ENABLE_DEVICE_VIBRATION,
-                        PARSE_ONLY_BOOL, false) == 0)
-                  count++;
+               count += menu_displaylist_add_setting(list, settings,
+                     MENU_ENUM_LABEL_ENABLE_DEVICE_VIBRATION, PARSE_ONLY_BOOL, false);
 
-            if (MENU_DISPLAYLIST_PARSE_SETTINGS_ENUM(list,
-                     MENU_ENUM_LABEL_INPUT_RUMBLE_GAIN,
-                     PARSE_ONLY_UINT, false) == 0)
-               count++;
+            count += menu_displaylist_add_setting(list, settings,
+                  MENU_ENUM_LABEL_INPUT_RUMBLE_GAIN, PARSE_ONLY_UINT, false);
          }
          break;
 #ifdef HAVE_NETWORKING
@@ -12197,26 +12166,18 @@ unsigned menu_displaylist_build_list(
 #endif
       case DISPLAYLIST_INPUT_SENSOR_SETTINGS_LIST:
          {
-            if (MENU_DISPLAYLIST_PARSE_SETTINGS_ENUM(list,
-                     MENU_ENUM_LABEL_INPUT_SENSORS_ENABLE,
-                     PARSE_ONLY_BOOL, false) == 0)
-               count++;
+            count += menu_displaylist_add_setting(list, settings,
+                  MENU_ENUM_LABEL_INPUT_SENSORS_ENABLE, PARSE_ONLY_BOOL, false);
             /* iOS handles sensor rotation at the driver level,
              * so the manual orientation setting is not needed */
 #ifndef HAVE_COCOATOUCH
-            if (MENU_DISPLAYLIST_PARSE_SETTINGS_ENUM(list,
-                     MENU_ENUM_LABEL_INPUT_SENSOR_ORIENTATION,
-                     PARSE_ONLY_UINT, false) == 0)
-               count++;
+            count += menu_displaylist_add_setting(list, settings,
+                  MENU_ENUM_LABEL_INPUT_SENSOR_ORIENTATION, PARSE_ONLY_UINT, false);
 #endif
-            if (MENU_DISPLAYLIST_PARSE_SETTINGS_ENUM(list,
-                     MENU_ENUM_LABEL_INPUT_SENSOR_ACCELEROMETER_SENSITIVITY,
-                     PARSE_ONLY_FLOAT, false) == 0)
-               count++;
-            if (MENU_DISPLAYLIST_PARSE_SETTINGS_ENUM(list,
-                     MENU_ENUM_LABEL_INPUT_SENSOR_GYROSCOPE_SENSITIVITY,
-                     PARSE_ONLY_FLOAT, false) == 0)
-               count++;
+            count += menu_displaylist_add_setting(list, settings,
+                  MENU_ENUM_LABEL_INPUT_SENSOR_ACCELEROMETER_SENSITIVITY, PARSE_ONLY_FLOAT, false);
+            count += menu_displaylist_add_setting(list, settings,
+                  MENU_ENUM_LABEL_INPUT_SENSOR_GYROSCOPE_SENSITIVITY, PARSE_ONLY_FLOAT, false);
          }
          break;
       case DISPLAYLIST_INPUT_CONTROLLERS_LIST:
@@ -12294,17 +12255,13 @@ unsigned menu_displaylist_build_list(
                /* Show combo entries before normal binds */
                else if (key == RARCH_MENU_TOGGLE)
                {
-                  if (MENU_DISPLAYLIST_PARSE_SETTINGS_ENUM(list,
-                           MENU_ENUM_LABEL_INPUT_MENU_ENUM_TOGGLE_GAMEPAD_COMBO,
-                           PARSE_ONLY_UINT, false) == 0)
-                     count++;
+                  count += menu_displaylist_add_setting(list, settings,
+                        MENU_ENUM_LABEL_INPUT_MENU_ENUM_TOGGLE_GAMEPAD_COMBO, PARSE_ONLY_UINT, false);
                }
                else if (key == RARCH_QUIT_KEY)
                {
-                  if (MENU_DISPLAYLIST_PARSE_SETTINGS_ENUM(list,
-                           MENU_ENUM_LABEL_INPUT_QUIT_GAMEPAD_COMBO,
-                           PARSE_ONLY_UINT, false) == 0)
-                     count++;
+                  count += menu_displaylist_add_setting(list, settings,
+                        MENU_ENUM_LABEL_INPUT_QUIT_GAMEPAD_COMBO, PARSE_ONLY_UINT, false);
                }
 
                if (MENU_DISPLAYLIST_PARSE_SETTINGS_ENUM(list,
@@ -12370,10 +12327,8 @@ unsigned menu_displaylist_build_list(
                      0, 0, 0, NULL))
                count++;
 
-            if (MENU_DISPLAYLIST_PARSE_SETTINGS_ENUM(list,
-                     MENU_ENUM_LABEL_VIDEO_SHADER_PRESET_SAVE_REFERENCE,
-                     PARSE_ONLY_BOOL, false) == 0)
-               count++;
+            count += menu_displaylist_add_setting(list, settings,
+                  MENU_ENUM_LABEL_VIDEO_SHADER_PRESET_SAVE_REFERENCE, PARSE_ONLY_BOOL, false);
 
             /* Show current shader preset */
             if (menu_entries_append(list,
@@ -12663,17 +12618,13 @@ unsigned menu_displaylist_build_list(
                      settings->arrays.audio_resampler);
                if (caps & RESAMPLER_CAP_QUALITY)
                {
-                  if (MENU_DISPLAYLIST_PARSE_SETTINGS_ENUM(list,
-                           MENU_ENUM_LABEL_AUDIO_RESAMPLER_QUALITY,
-                           PARSE_ONLY_UINT, false) == 0)
-                     count++;
+                  count += menu_displaylist_add_setting(list, settings,
+                        MENU_ENUM_LABEL_AUDIO_RESAMPLER_QUALITY, PARSE_ONLY_UINT, false);
                }
                if (caps & RESAMPLER_CAP_HQ_OVERSAMPLE)
                {
-                  if (MENU_DISPLAYLIST_PARSE_SETTINGS_ENUM(list,
-                           MENU_ENUM_LABEL_AUDIO_RESAMPLER_HQ_OVERSAMPLING,
-                           PARSE_ONLY_BOOL, false) == 0)
-                     count++;
+                  count += menu_displaylist_add_setting(list, settings,
+                        MENU_ENUM_LABEL_AUDIO_RESAMPLER_HQ_OVERSAMPLING, PARSE_ONLY_BOOL, false);
                }
                {
                   static const menu_displaylist_settings_row_t dl_rows_3[] = {
@@ -12689,14 +12640,10 @@ unsigned menu_displaylist_build_list(
 #ifdef HAVE_WASAPI
             if (string_is_equal(settings->arrays.audio_driver, "wasapi"))
             {
-               if (MENU_DISPLAYLIST_PARSE_SETTINGS_ENUM(list,
-                        MENU_ENUM_LABEL_AUDIO_WASAPI_EXCLUSIVE_MODE,
-                        PARSE_ONLY_BOOL, false) == 0)
-                  count++;
-               if (MENU_DISPLAYLIST_PARSE_SETTINGS_ENUM(list,
-                        MENU_ENUM_LABEL_AUDIO_WASAPI_SH_BUFFER_LENGTH,
-                        PARSE_ONLY_UINT, false) == 0)
-                  count++;
+               count += menu_displaylist_add_setting(list, settings,
+                     MENU_ENUM_LABEL_AUDIO_WASAPI_EXCLUSIVE_MODE, PARSE_ONLY_BOOL, false);
+               count += menu_displaylist_add_setting(list, settings,
+                     MENU_ENUM_LABEL_AUDIO_WASAPI_SH_BUFFER_LENGTH, PARSE_ONLY_UINT, false);
             }
 #endif
 #ifdef HAVE_ASIO
@@ -12708,14 +12655,10 @@ unsigned menu_displaylist_build_list(
              * driver opens its default device when none is set. */
             if (string_is_equal(settings->arrays.audio_driver, "asio"))
             {
-               if (MENU_DISPLAYLIST_PARSE_SETTINGS_ENUM(list,
-                        MENU_ENUM_LABEL_AUDIO_ASIO_OUTPUT_CHANNEL,
-                        PARSE_ONLY_UINT, false) == 0)
-                  count++;
-               if (MENU_DISPLAYLIST_PARSE_SETTINGS_ENUM(list,
-                        MENU_ENUM_LABEL_AUDIO_ASIO_CONTROL_PANEL,
-                        PARSE_ACTION, false) == 0)
-                  count++;
+               count += menu_displaylist_add_setting(list, settings,
+                     MENU_ENUM_LABEL_AUDIO_ASIO_OUTPUT_CHANNEL, PARSE_ONLY_UINT, false);
+               count += menu_displaylist_add_setting(list, settings,
+                     MENU_ENUM_LABEL_AUDIO_ASIO_CONTROL_PANEL, PARSE_ACTION, false);
             }
 #endif
          }
@@ -12737,15 +12680,11 @@ unsigned menu_displaylist_build_list(
          if (audio_resampler_driver_caps(settings->arrays.microphone_resampler)
                & RESAMPLER_CAP_QUALITY)
          {
-            if (MENU_DISPLAYLIST_PARSE_SETTINGS_ENUM(list,
-                     MENU_ENUM_LABEL_MICROPHONE_RESAMPLER_QUALITY,
-                     PARSE_ONLY_UINT, false) == 0)
-               count++;
+            count += menu_displaylist_add_setting(list, settings,
+                  MENU_ENUM_LABEL_MICROPHONE_RESAMPLER_QUALITY, PARSE_ONLY_UINT, false);
          }
-         if (MENU_DISPLAYLIST_PARSE_SETTINGS_ENUM(list,
-                  MENU_ENUM_LABEL_MICROPHONE_BLOCK_FRAMES,
-                  PARSE_ONLY_UINT, false) == 0)
-            count++;
+         count += menu_displaylist_add_setting(list, settings,
+               MENU_ENUM_LABEL_MICROPHONE_BLOCK_FRAMES, PARSE_ONLY_UINT, false);
 #ifdef HAVE_WASAPI
          /* Shown for the configured driver, as the audio output page
           * shows its WASAPI items: the rows are always in the settings
@@ -12773,10 +12712,8 @@ unsigned menu_displaylist_build_list(
                   string_is_equal(settings->arrays.audio_driver, "wasapi")
                || string_is_equal(settings->arrays.audio_driver, "wdmks");
 
-            if (MENU_DISPLAYLIST_PARSE_SETTINGS_ENUM(list,
-                     MENU_ENUM_LABEL_AUDIO_THREADED_PIPELINE,
-                     PARSE_ONLY_BOOL, false) == 0)
-               count++;
+            count += menu_displaylist_add_setting(list, settings,
+                  MENU_ENUM_LABEL_AUDIO_THREADED_PIPELINE, PARSE_ONLY_BOOL, false);
             if (     (include_everything || (pipeline && !callback))
                   && MENU_DISPLAYLIST_PARSE_SETTINGS_ENUM(list,
                      MENU_ENUM_LABEL_AUDIO_PIPELINE_FILL_CAP,
@@ -12883,10 +12820,8 @@ unsigned menu_displaylist_build_list(
                      MENU_ENUM_LABEL_VIDEO_HDR_SETTINGS,
                      PARSE_ACTION, false) == 0)
                count++;
-            if (MENU_DISPLAYLIST_PARSE_SETTINGS_ENUM(list,
-                     MENU_ENUM_LABEL_VIDEO_GAME_SCREENS_SETTINGS,
-                     PARSE_ACTION, false) == 0)
-               count++;
+            count += menu_displaylist_add_setting(list, settings,
+                  MENU_ENUM_LABEL_VIDEO_GAME_SCREENS_SETTINGS, PARSE_ACTION, false);
 #ifdef HAVE_OPENXR
             if (     video_driver_has_headset_path(settings->arrays.video_driver)
                   && MENU_DISPLAYLIST_PARSE_SETTINGS_ENUM(list,
@@ -12894,34 +12829,26 @@ unsigned menu_displaylist_build_list(
                      PARSE_ACTION, false) == 0)
                count++;
 #endif
-            if (MENU_DISPLAYLIST_PARSE_SETTINGS_ENUM(list,
-                     MENU_ENUM_LABEL_VIDEO_STEREO_SETTINGS,
-                     PARSE_ACTION, false) == 0)
-               count++;
+            count += menu_displaylist_add_setting(list, settings,
+                  MENU_ENUM_LABEL_VIDEO_STEREO_SETTINGS, PARSE_ACTION, false);
 
             if (video_display_server_get_flags(&flags))
             {
                if (BIT32_GET(flags.flags, DISPSERV_CTX_MODELINE))
-                  if (MENU_DISPLAYLIST_PARSE_SETTINGS_ENUM(list,
-                           MENU_ENUM_LABEL_CRT_SWITCHRES_SETTINGS,
-                           PARSE_ACTION, false) == 0)
-                     count++;
+                  count += menu_displaylist_add_setting(list, settings,
+                        MENU_ENUM_LABEL_CRT_SWITCHRES_SETTINGS, PARSE_ACTION, false);
             }
             else if (video_context_driver_get_flags(&flags))
             {
                if (BIT32_GET(flags.flags, GFX_CTX_FLAGS_CRT_SWITCHRES))
-                  if (MENU_DISPLAYLIST_PARSE_SETTINGS_ENUM(list,
-                           MENU_ENUM_LABEL_CRT_SWITCHRES_SETTINGS,
-                           PARSE_ACTION, false) == 0)
-                     count++;
+                  count += menu_displaylist_add_setting(list, settings,
+                        MENU_ENUM_LABEL_CRT_SWITCHRES_SETTINGS, PARSE_ACTION, false);
             }
 
             /* Only an SDL window can hand mode switching to SDL */
             if (video_display_server_sdl_available())
-               if (MENU_DISPLAYLIST_PARSE_SETTINGS_ENUM(list,
-                        MENU_ENUM_LABEL_VIDEO_SDL_DISPLAY_SERVER,
-                        PARSE_ONLY_UINT, false) == 0)
-                  count++;
+               count += menu_displaylist_add_setting(list, settings,
+                     MENU_ENUM_LABEL_VIDEO_SDL_DISPLAY_SERVER, PARSE_ONLY_UINT, false);
 
             {
                static const menu_displaylist_settings_row_t dl_rows_7[] = {
@@ -12943,10 +12870,8 @@ unsigned menu_displaylist_build_list(
                      dl_rows_7, (unsigned)ARRAY_SIZE(dl_rows_7));
             }
 #ifdef HAVE_VIDEO_FILTER
-            if (MENU_DISPLAYLIST_PARSE_SETTINGS_ENUM(list,
-                     MENU_ENUM_LABEL_VIDEO_FILTER,
-                     PARSE_ONLY_PATH, false) == 0)
-               count++;
+            count += menu_displaylist_add_setting(list, settings,
+                  MENU_ENUM_LABEL_VIDEO_FILTER, PARSE_ONLY_PATH, false);
 
             if (*settings->paths.path_softfilter_plugin)
                if (menu_entries_append(list,
@@ -12956,15 +12881,11 @@ unsigned menu_displaylist_build_list(
                      MENU_SETTING_ACTION_VIDEO_FILTER_REMOVE, 0, 0, NULL))
                   count++;
 #endif
-            if (MENU_DISPLAYLIST_PARSE_SETTINGS_ENUM(list,
-                     MENU_ENUM_LABEL_VIDEO_NOTCH_WRITE_OVER,
-                     PARSE_ONLY_BOOL, false) == 0)
-                     count++;
+            count += menu_displaylist_add_setting(list, settings,
+                  MENU_ENUM_LABEL_VIDEO_NOTCH_WRITE_OVER, PARSE_ONLY_BOOL, false);
 
-            if (MENU_DISPLAYLIST_PARSE_SETTINGS_ENUM(list,
-                     MENU_ENUM_LABEL_VIDEO_USE_METAL_ARG_BUFFERS,
-                     PARSE_ONLY_BOOL, false) == 0)
-                     count++;
+            count += menu_displaylist_add_setting(list, settings,
+                  MENU_ENUM_LABEL_VIDEO_USE_METAL_ARG_BUFFERS, PARSE_ONLY_BOOL, false);
          }
          break;
       case DISPLAYLIST_OPTIONS_REMAPPINGS:
@@ -13242,21 +13163,15 @@ unsigned menu_displaylist_build_list(
                   build_list, ARRAY_SIZE(build_list), include_everything);
          }
 #ifdef ANDROID
-         if (MENU_DISPLAYLIST_PARSE_SETTINGS_ENUM(list,
-                MENU_ENUM_LABEL_INPUT_SELECT_PHYSICAL_KEYBOARD,
-                PARSE_ACTION, true) == 0)
-                count++;
-         if (MENU_DISPLAYLIST_PARSE_SETTINGS_ENUM(list,
-                MENU_ENUM_LABEL_INPUT_ANDROID_SYSTEM_KEYBOARD,
-                PARSE_ONLY_BOOL, true) == 0)
-                count++;
+         count += menu_displaylist_add_setting(list, settings,
+               MENU_ENUM_LABEL_INPUT_SELECT_PHYSICAL_KEYBOARD, PARSE_ACTION, true);
+         count += menu_displaylist_add_setting(list, settings,
+               MENU_ENUM_LABEL_INPUT_ANDROID_SYSTEM_KEYBOARD, PARSE_ONLY_BOOL, true);
 #endif
 
 #ifdef HAVE_SDL3
-         if (MENU_DISPLAYLIST_PARSE_SETTINGS_ENUM(list,
-                MENU_ENUM_LABEL_INPUT_SDL3_SYSTEM_KEYBOARD,
-                PARSE_ONLY_BOOL, true) == 0)
-                count++;
+         count += menu_displaylist_add_setting(list, settings,
+               MENU_ENUM_LABEL_INPUT_SDL3_SYSTEM_KEYBOARD, PARSE_ONLY_BOOL, true);
 #endif
 
 #ifdef HAVE_LIBNX
@@ -13439,14 +13354,10 @@ unsigned menu_displaylist_build_list(
                         MENU_ENUM_LABEL_CHEAT_START_OR_CONT,
                         MENU_SETTING_ACTION, 0, 0, NULL))
                   count++;
-               if (MENU_DISPLAYLIST_PARSE_SETTINGS_ENUM(list,
-                        MENU_ENUM_LABEL_CHEAT_APPLY_AFTER_LOAD,
-                        PARSE_ONLY_BOOL, false) == 0)
-                  count++;
-               if (MENU_DISPLAYLIST_PARSE_SETTINGS_ENUM(list,
-                        MENU_ENUM_LABEL_CHEAT_APPLY_AFTER_TOGGLE,
-                        PARSE_ONLY_BOOL, false) == 0)
-                  count++;
+               count += menu_displaylist_add_setting(list, settings,
+                     MENU_ENUM_LABEL_CHEAT_APPLY_AFTER_LOAD, PARSE_ONLY_BOOL, false);
+               count += menu_displaylist_add_setting(list, settings,
+                     MENU_ENUM_LABEL_CHEAT_APPLY_AFTER_TOGGLE, PARSE_ONLY_BOOL, false);
                if (menu_entries_append(list,
                         msg_hash_to_str(MENU_ENUM_LABEL_VALUE_CHEAT_FILE_LOAD),
                         MENU_ENUM_LABEL_CHEAT_FILE_LOAD_STR,
@@ -13574,20 +13485,14 @@ unsigned menu_displaylist_build_list(
 #ifdef HAVE_GAME_AI
       case DISPLAYLIST_OPTIONS_GAME_AI:
          {
-            if (MENU_DISPLAYLIST_PARSE_SETTINGS_ENUM(list,
-                        MENU_ENUM_LABEL_GAME_AI_OVERRIDE_P1,
-                        PARSE_ONLY_BOOL, false) == 0)
-                  count++;
+            count += menu_displaylist_add_setting(list, settings,
+                  MENU_ENUM_LABEL_GAME_AI_OVERRIDE_P1, PARSE_ONLY_BOOL, false);
 
-            if (MENU_DISPLAYLIST_PARSE_SETTINGS_ENUM(list,
-                        MENU_ENUM_LABEL_GAME_AI_OVERRIDE_P2,
-                        PARSE_ONLY_BOOL, false) == 0)
-                  count++;
+            count += menu_displaylist_add_setting(list, settings,
+                  MENU_ENUM_LABEL_GAME_AI_OVERRIDE_P2, PARSE_ONLY_BOOL, false);
 
-            if (MENU_DISPLAYLIST_PARSE_SETTINGS_ENUM(list,
-                        MENU_ENUM_LABEL_GAME_AI_SHOW_DEBUG,
-                        PARSE_ONLY_BOOL, false) == 0)
-                  count++;
+            count += menu_displaylist_add_setting(list, settings,
+                  MENU_ENUM_LABEL_GAME_AI_SHOW_DEBUG, PARSE_ONLY_BOOL, false);
          }
 
          break;
@@ -14334,53 +14239,37 @@ unsigned menu_displaylist_build_list(
                   MENU_SETTING_ACTION, 0, 0, NULL))
                count++;
 
-            if (MENU_DISPLAYLIST_PARSE_SETTINGS_ENUM(list,
-                  MENU_ENUM_LABEL_NETWORK_CMD_ENABLE,
-                  PARSE_ONLY_BOOL, false) == 0)
-               count++;
+            count += menu_displaylist_add_setting(list, settings,
+                  MENU_ENUM_LABEL_NETWORK_CMD_ENABLE, PARSE_ONLY_BOOL, false);
 
             if (network_cmd_enable)
             {
-               if (MENU_DISPLAYLIST_PARSE_SETTINGS_ENUM(list,
-                     MENU_ENUM_LABEL_NETWORK_CMD_PORT,
-                     PARSE_ONLY_UINT, false) == 0)
-                  count++;
+               count += menu_displaylist_add_setting(list, settings,
+                     MENU_ENUM_LABEL_NETWORK_CMD_PORT, PARSE_ONLY_UINT, false);
             }
 
 #ifdef HAVE_MCP
-            if (MENU_DISPLAYLIST_PARSE_SETTINGS_ENUM(list,
-                  MENU_ENUM_LABEL_MCP_SERVER_ENABLE,
-                  PARSE_ONLY_BOOL, false) == 0)
-               count++;
+            count += menu_displaylist_add_setting(list, settings,
+                  MENU_ENUM_LABEL_MCP_SERVER_ENABLE, PARSE_ONLY_BOOL, false);
             if (settings->bools.mcp_server_enable)
             {
-               if (MENU_DISPLAYLIST_PARSE_SETTINGS_ENUM(list,
-                     MENU_ENUM_LABEL_MCP_SERVER_PORT,
-                     PARSE_ONLY_UINT, false) == 0)
-                  count++;
-               if (MENU_DISPLAYLIST_PARSE_SETTINGS_ENUM(list,
-                     MENU_ENUM_LABEL_MCP_SERVER_TOKEN,
-                     PARSE_ONLY_STRING, false) == 0)
-                  count++;
+               count += menu_displaylist_add_setting(list, settings,
+                     MENU_ENUM_LABEL_MCP_SERVER_PORT, PARSE_ONLY_UINT, false);
+               count += menu_displaylist_add_setting(list, settings,
+                     MENU_ENUM_LABEL_MCP_SERVER_TOKEN, PARSE_ONLY_STRING, false);
             }
 #endif
 
-            if (MENU_DISPLAYLIST_PARSE_SETTINGS_ENUM(list,
-                  MENU_ENUM_LABEL_NETWORK_REMOTE_ENABLE,
-                  PARSE_ONLY_BOOL, false) == 0)
-               count++;
+            count += menu_displaylist_add_setting(list, settings,
+                  MENU_ENUM_LABEL_NETWORK_REMOTE_ENABLE, PARSE_ONLY_BOOL, false);
 
             if (network_remote_enable)
             {
-               if (MENU_DISPLAYLIST_PARSE_SETTINGS_ENUM(list,
-                     MENU_ENUM_LABEL_NETWORK_REMOTE_PORT,
-                     PARSE_ONLY_UINT, false) == 0)
-                  count++;
+               count += menu_displaylist_add_setting(list, settings,
+                     MENU_ENUM_LABEL_NETWORK_REMOTE_PORT, PARSE_ONLY_UINT, false);
 #ifdef HAVE_NETWORKGAMEPAD
-               if (MENU_DISPLAYLIST_PARSE_SETTINGS_ENUM(list,
-                     MENU_ENUM_LABEL_NETWORK_REMOTE_FIRST_SENDER,
-                     PARSE_ONLY_BOOL, false) == 0)
-                  count++;
+               count += menu_displaylist_add_setting(list, settings,
+                     MENU_ENUM_LABEL_NETWORK_REMOTE_FIRST_SENDER, PARSE_ONLY_BOOL, false);
 #endif
 
                /* one entry for the users' switches */
@@ -14392,10 +14281,8 @@ unsigned menu_displaylist_build_list(
                   count++;
             }
 
-            if (MENU_DISPLAYLIST_PARSE_SETTINGS_ENUM(list,
-                  MENU_ENUM_LABEL_STDIN_CMD_ENABLE,
-                  PARSE_ONLY_BOOL, false) == 0)
-               count++;
+            count += menu_displaylist_add_setting(list, settings,
+                  MENU_ENUM_LABEL_STDIN_CMD_ENABLE, PARSE_ONLY_BOOL, false);
          }
          break;
       case DISPLAYLIST_NETPLAY_LOBBY_FILTERS_LIST:
@@ -14530,10 +14417,8 @@ unsigned menu_displaylist_build_list(
 
             if (cheat_manager_state.working_cheat.handler == CHEAT_HANDLER_TYPE_EMU)
             {
-               if (MENU_DISPLAYLIST_PARSE_SETTINGS_ENUM(list,
-                        MENU_ENUM_LABEL_CHEAT_CODE,
-                        PARSE_ONLY_STRING, false) == 0)
-                  count++;
+               count += menu_displaylist_add_setting(list, settings,
+                     MENU_ENUM_LABEL_CHEAT_CODE, PARSE_ONLY_STRING, false);
             }
             else
             {
@@ -14801,22 +14686,16 @@ unsigned menu_displaylist_build_list(
          }
          break;
       case DISPLAYLIST_ACCOUNTS_TWITCH_LIST:
-         if (MENU_DISPLAYLIST_PARSE_SETTINGS_ENUM(list,
-                  MENU_ENUM_LABEL_TWITCH_STREAM_KEY,
-                  PARSE_ONLY_STRING, false) == 0)
-            count++;
+         count += menu_displaylist_add_setting(list, settings,
+               MENU_ENUM_LABEL_TWITCH_STREAM_KEY, PARSE_ONLY_STRING, false);
          break;
       case DISPLAYLIST_ACCOUNTS_FACEBOOK_LIST:
-         if (MENU_DISPLAYLIST_PARSE_SETTINGS_ENUM(list,
-                  MENU_ENUM_LABEL_FACEBOOK_STREAM_KEY,
-                  PARSE_ONLY_STRING, false) == 0)
-            count++;
+         count += menu_displaylist_add_setting(list, settings,
+               MENU_ENUM_LABEL_FACEBOOK_STREAM_KEY, PARSE_ONLY_STRING, false);
          break;
       case DISPLAYLIST_ACCOUNTS_KICK_LIST:
-         if (MENU_DISPLAYLIST_PARSE_SETTINGS_ENUM(list,
-                  MENU_ENUM_LABEL_KICK_STREAM_KEY,
-                  PARSE_ONLY_STRING, false) == 0)
-            count++;
+         count += menu_displaylist_add_setting(list, settings,
+               MENU_ENUM_LABEL_KICK_STREAM_KEY, PARSE_ONLY_STRING, false);
          break;
       case DISPLAYLIST_USER_INTERFACE_SETTINGS_LIST:
          {
@@ -15091,10 +14970,8 @@ unsigned menu_displaylist_build_list(
 #if defined(_WIN32) && !defined(__WINRT__)
                if (     video_context_driver_get_api() == GFX_CTX_OPENGL_API
                      || video_context_driver_get_api() == GFX_CTX_VULKAN_API)
-                  if (MENU_DISPLAYLIST_PARSE_SETTINGS_ENUM(list,
-                           MENU_ENUM_LABEL_VIDEO_DXGI_PRESENT,
-                           PARSE_ONLY_BOOL, false) == 0)
-                     count++;
+                  count += menu_displaylist_add_setting(list, settings,
+                        MENU_ENUM_LABEL_VIDEO_DXGI_PRESENT, PARSE_ONLY_BOOL, false);
 #endif
 
                /* Only the GPUs the driver found: an index past them
@@ -15112,22 +14989,16 @@ unsigned menu_displaylist_build_list(
                menu_displaylist_monitor_index_range();
             }
 #if defined(WIIU)
-            if (MENU_DISPLAYLIST_PARSE_SETTINGS_ENUM(list,
-                     MENU_ENUM_LABEL_VIDEO_WIIU_PREFER_DRC,
-                     PARSE_ONLY_BOOL, false) == 0)
-                     count++;
+            count += menu_displaylist_add_setting(list, settings,
+                  MENU_ENUM_LABEL_VIDEO_WIIU_PREFER_DRC, PARSE_ONLY_BOOL, false);
 #endif
 
-            if (MENU_DISPLAYLIST_PARSE_SETTINGS_ENUM(list,
-                     MENU_ENUM_LABEL_VIDEO_ROTATION,
-                     PARSE_ONLY_UINT, false) == 0)
-               count++;
+            count += menu_displaylist_add_setting(list, settings,
+                  MENU_ENUM_LABEL_VIDEO_ROTATION, PARSE_ONLY_UINT, false);
 
             if (video_display_server_can_set_screen_orientation())
-               if (MENU_DISPLAYLIST_PARSE_SETTINGS_ENUM(list,
-                        MENU_ENUM_LABEL_SCREEN_ORIENTATION,
-                        PARSE_ONLY_UINT, false) == 0)
-                  count++;
+               count += menu_displaylist_add_setting(list, settings,
+                     MENU_ENUM_LABEL_SCREEN_ORIENTATION, PARSE_ONLY_UINT, false);
 
 #if defined(PS2)
             if (true)
@@ -15135,21 +15006,15 @@ unsigned menu_displaylist_build_list(
             if (video_display_server_has_resolution_list())
 #endif
             {
-               if (MENU_DISPLAYLIST_PARSE_SETTINGS_ENUM(list,
-                     MENU_ENUM_LABEL_SCREEN_RESOLUTION,
-                     PARSE_ACTION, false) == 0)
-                  count++;
+               count += menu_displaylist_add_setting(list, settings,
+                     MENU_ENUM_LABEL_SCREEN_RESOLUTION, PARSE_ACTION, false);
             }
 
 #if defined(HAVE_WINDOW_OFFSET)
-            if (MENU_DISPLAYLIST_PARSE_SETTINGS_ENUM(list,
-                     MENU_ENUM_LABEL_VIDEO_WINDOW_OFFSET_X,
-                     PARSE_ONLY_INT, false) == 0)
-               count++;
-            if (MENU_DISPLAYLIST_PARSE_SETTINGS_ENUM(list,
-                     MENU_ENUM_LABEL_VIDEO_WINDOW_OFFSET_Y,
-                     PARSE_ONLY_INT, false) == 0)
-               count++;
+            count += menu_displaylist_add_setting(list, settings,
+                  MENU_ENUM_LABEL_VIDEO_WINDOW_OFFSET_X, PARSE_ONLY_INT, false);
+            count += menu_displaylist_add_setting(list, settings,
+                  MENU_ENUM_LABEL_VIDEO_WINDOW_OFFSET_Y, PARSE_ONLY_INT, false);
 #endif
 
             {
@@ -15163,10 +15028,8 @@ unsigned menu_displaylist_build_list(
                      dl_rows_9, (unsigned)ARRAY_SIZE(dl_rows_9));
             }
 #if defined(DINGUX) && defined(DINGUX_BETA)
-            if (MENU_DISPLAYLIST_PARSE_SETTINGS_ENUM(list,
-                     MENU_ENUM_LABEL_VIDEO_DINGUX_REFRESH_RATE,
-                     PARSE_ONLY_UINT, false) == 0)
-               count++;
+            count += menu_displaylist_add_setting(list, settings,
+                  MENU_ENUM_LABEL_VIDEO_DINGUX_REFRESH_RATE, PARSE_ONLY_UINT, false);
 #endif
             if (threaded && !*threaded)
             {
@@ -15184,20 +15047,14 @@ unsigned menu_displaylist_build_list(
             }
             if (video_display_server_has_resolution_list())
             {
-               if (MENU_DISPLAYLIST_PARSE_SETTINGS_ENUM(list,
-                        MENU_ENUM_LABEL_VIDEO_AUTOSWITCH_REFRESH_RATE,
-                        PARSE_ONLY_UINT, false) == 0)
-                  count++;
+               count += menu_displaylist_add_setting(list, settings,
+                     MENU_ENUM_LABEL_VIDEO_AUTOSWITCH_REFRESH_RATE, PARSE_ONLY_UINT, false);
 
-               if (MENU_DISPLAYLIST_PARSE_SETTINGS_ENUM(list,
-                        MENU_ENUM_LABEL_VIDEO_AUTOSWITCH_PAL_THRESHOLD,
-                        PARSE_ONLY_FLOAT, false) == 0)
-                  count++;
+               count += menu_displaylist_add_setting(list, settings,
+                     MENU_ENUM_LABEL_VIDEO_AUTOSWITCH_PAL_THRESHOLD, PARSE_ONLY_FLOAT, false);
             }
-            if (MENU_DISPLAYLIST_PARSE_SETTINGS_ENUM(list,
-                     MENU_ENUM_LABEL_VIDEO_FORCE_SRGB_DISABLE,
-                     PARSE_ONLY_BOOL, false) == 0)
-               count++;
+            count += menu_displaylist_add_setting(list, settings,
+                  MENU_ENUM_LABEL_VIDEO_FORCE_SRGB_DISABLE, PARSE_ONLY_BOOL, false);
          }
          break;
 #if defined(HAVE_THREADS) && !defined(__PSL1GHT__) && !defined(__PS3__)
@@ -15208,10 +15065,8 @@ unsigned menu_displaylist_build_list(
             bool repeat   = threaded
                && settings->uints.video_shader_subframes <= 1;
 
-            if (MENU_DISPLAYLIST_PARSE_SETTINGS_ENUM(list,
-                     MENU_ENUM_LABEL_VIDEO_THREADED,
-                     PARSE_ONLY_BOOL, false) == 0)
-               count++;
+            count += menu_displaylist_add_setting(list, settings,
+                  MENU_ENUM_LABEL_VIDEO_THREADED, PARSE_ONLY_BOOL, false);
             if (     (include_everything || threaded)
                   && MENU_DISPLAYLIST_PARSE_SETTINGS_ENUM(list,
                      MENU_ENUM_LABEL_VIDEO_THREADED_DISPLAY_PACING,
@@ -15372,51 +15227,35 @@ unsigned menu_displaylist_build_list(
          {
             if (video_driver_hdr_menu_offered())
             {
-               if (MENU_DISPLAYLIST_PARSE_SETTINGS_ENUM(list,
-                        MENU_ENUM_LABEL_VIDEO_HDR_ENABLE,
-                        PARSE_ONLY_UINT, false) == 0)
-                  count++;
+               count += menu_displaylist_add_setting(list, settings,
+                     MENU_ENUM_LABEL_VIDEO_HDR_ENABLE, PARSE_ONLY_UINT, false);
                if (video_driver_hdr_any_display_on())
                {
-                  if (MENU_DISPLAYLIST_PARSE_SETTINGS_ENUM(list,
-                           MENU_ENUM_LABEL_VIDEO_HDR_PAPER_WHITE_NITS,
-                           PARSE_ONLY_FLOAT, false) == 0)
-                     count++;
+                  count += menu_displaylist_add_setting(list, settings,
+                        MENU_ENUM_LABEL_VIDEO_HDR_PAPER_WHITE_NITS, PARSE_ONLY_FLOAT, false);
 
-                  if (MENU_DISPLAYLIST_PARSE_SETTINGS_ENUM(list,
-                           MENU_ENUM_LABEL_VIDEO_HDR_MAX_NITS,
-                           PARSE_ONLY_FLOAT, false) == 0)
-                     count++;
+                  count += menu_displaylist_add_setting(list, settings,
+                        MENU_ENUM_LABEL_VIDEO_HDR_MAX_NITS, PARSE_ONLY_FLOAT, false);
 
-                  if (MENU_DISPLAYLIST_PARSE_SETTINGS_ENUM(list,
-                           MENU_ENUM_LABEL_VIDEO_HDR_USE_DISPLAY_PEAK,
-                           PARSE_ONLY_BOOL, false) == 0)
-                     count++;
+                  count += menu_displaylist_add_setting(list, settings,
+                        MENU_ENUM_LABEL_VIDEO_HDR_USE_DISPLAY_PEAK, PARSE_ONLY_BOOL, false);
 
 #ifdef HAVE_WAYLAND
                   /* Only the Wayland context reads this */
-                  if (MENU_DISPLAYLIST_PARSE_SETTINGS_ENUM(list,
-                           MENU_ENUM_LABEL_VIDEO_HDR_SEND_LUMINANCE,
-                           PARSE_ONLY_BOOL, false) == 0)
-                     count++;
+                  count += menu_displaylist_add_setting(list, settings,
+                        MENU_ENUM_LABEL_VIDEO_HDR_SEND_LUMINANCE, PARSE_ONLY_BOOL, false);
 #endif
 
-                  if (MENU_DISPLAYLIST_PARSE_SETTINGS_ENUM(list,
-                           MENU_ENUM_LABEL_VIDEO_HDR_EXPAND_GAMUT,
-                           PARSE_ONLY_UINT, false) == 0)
-                     count++;
+                  count += menu_displaylist_add_setting(list, settings,
+                        MENU_ENUM_LABEL_VIDEO_HDR_EXPAND_GAMUT, PARSE_ONLY_UINT, false);
 
-                  if (MENU_DISPLAYLIST_PARSE_SETTINGS_ENUM(list,
-                           MENU_ENUM_LABEL_VIDEO_HDR_SCANLINES,
-                           PARSE_ONLY_BOOL, false) == 0)
-                     count++;
+                  count += menu_displaylist_add_setting(list, settings,
+                        MENU_ENUM_LABEL_VIDEO_HDR_SCANLINES, PARSE_ONLY_BOOL, false);
 
                   if(settings->bools.video_hdr_scanlines)
                   {
-                     if (MENU_DISPLAYLIST_PARSE_SETTINGS_ENUM(list,
-                           MENU_ENUM_LABEL_VIDEO_HDR_SUBPIXEL_LAYOUT,
-                           PARSE_ONLY_UINT, false) == 0)
-                     count++;
+                     count += menu_displaylist_add_setting(list, settings,
+                           MENU_ENUM_LABEL_VIDEO_HDR_SUBPIXEL_LAYOUT, PARSE_ONLY_UINT, false);
                   }
                }
 #ifdef HAVE_VIDEO_WINDOWS
@@ -15430,10 +15269,8 @@ unsigned menu_displaylist_build_list(
          break;
 #ifdef HAVE_TEMPORAL_UPSCALER
       case DISPLAYLIST_VIDEO_DLSS_NR_SETTINGS_LIST:
-         if (MENU_DISPLAYLIST_PARSE_SETTINGS_ENUM(list,
-                  MENU_ENUM_LABEL_VIDEO_DLSS_NR_ENABLE,
-                  PARSE_ONLY_BOOL, false) == 0)
-            count++;
+         count += menu_displaylist_add_setting(list, settings,
+               MENU_ENUM_LABEL_VIDEO_DLSS_NR_ENABLE, PARSE_ONLY_BOOL, false);
          if (settings->bools.video_dlss_nr_enable)
          {
             static const menu_displaylist_settings_row_t dl_rows_nr[] = {
@@ -15462,25 +15299,17 @@ unsigned menu_displaylist_build_list(
 #endif
 #endif
          {
-            if (MENU_DISPLAYLIST_PARSE_SETTINGS_ENUM(list,
-                     MENU_ENUM_LABEL_VIDEO_STEREO_MODE,
-                     PARSE_ONLY_UINT, false) == 0)
-               count++;
+            count += menu_displaylist_add_setting(list, settings,
+                  MENU_ENUM_LABEL_VIDEO_STEREO_MODE, PARSE_ONLY_UINT, false);
          }
-         if (MENU_DISPLAYLIST_PARSE_SETTINGS_ENUM(list,
-                  MENU_ENUM_LABEL_VIDEO_STEREO_SWAP_EYES,
-                  PARSE_ONLY_BOOL, false) == 0)
-            count++;
+         count += menu_displaylist_add_setting(list, settings,
+               MENU_ENUM_LABEL_VIDEO_STEREO_SWAP_EYES, PARSE_ONLY_BOOL, false);
          break;
       case DISPLAYLIST_VIDEO_GAME_SCREENS_SETTINGS_LIST:
-         if (MENU_DISPLAYLIST_PARSE_SETTINGS_ENUM(list,
-                  MENU_ENUM_LABEL_VIDEO_SCREEN_LAYOUT,
-                  PARSE_ONLY_UINT, false) == 0)
-            count++;
-         if (MENU_DISPLAYLIST_PARSE_SETTINGS_ENUM(list,
-                  MENU_ENUM_LABEL_VIDEO_SPLIT_SCREENS,
-                  PARSE_ONLY_UINT, false) == 0)
-            count++;
+         count += menu_displaylist_add_setting(list, settings,
+               MENU_ENUM_LABEL_VIDEO_SCREEN_LAYOUT, PARSE_ONLY_UINT, false);
+         count += menu_displaylist_add_setting(list, settings,
+               MENU_ENUM_LABEL_VIDEO_SPLIT_SCREENS, PARSE_ONLY_UINT, false);
          if (     settings->uints.video_split_screens
                && MENU_DISPLAYLIST_PARSE_SETTINGS_ENUM(list,
                   MENU_ENUM_LABEL_VIDEO_SPLIT_GAP,
@@ -15489,10 +15318,8 @@ unsigned menu_displaylist_build_list(
 #ifdef HAVE_VIDEO_WINDOWS
          if (video_driver_test_all_flags(GFX_CTX_FLAGS_VIDEO_WINDOWS))
          {
-            if (MENU_DISPLAYLIST_PARSE_SETTINGS_ENUM(list,
-                     MENU_ENUM_LABEL_VIDEO_WINDOWS_ENABLE,
-                     PARSE_ONLY_BOOL, false) == 0)
-               count++;
+            count += menu_displaylist_add_setting(list, settings,
+                  MENU_ENUM_LABEL_VIDEO_WINDOWS_ENABLE, PARSE_ONLY_BOOL, false);
             if (settings->bools.video_windows_enable)
             {
                unsigned screens = menu_setting_video_screens();
@@ -15540,25 +15367,19 @@ unsigned menu_displaylist_build_list(
                }
 #ifdef VIDEO_WINDOWS_PLACED
                /* Placement puts the menu and notifications on a display */
-               if (MENU_DISPLAYLIST_PARSE_SETTINGS_ENUM(list,
-                        MENU_ENUM_LABEL_VIDEO_MENU_FOLLOWS,
-                        PARSE_ONLY_UINT, false) == 0)
-                  count++;
+               count += menu_displaylist_add_setting(list, settings,
+                     MENU_ENUM_LABEL_VIDEO_MENU_FOLLOWS, PARSE_ONLY_UINT, false);
                if (     settings->uints.video_menu_follows
                         == VIDEO_MENU_FOLLOWS_SEPARATE
                      && MENU_DISPLAYLIST_PARSE_SETTINGS_ENUM(list,
                         MENU_ENUM_LABEL_VIDEO_MENU_DISPLAY,
                         PARSE_ONLY_STRING_OPTIONS, false) == 0)
                   count++;
-               if (MENU_DISPLAYLIST_PARSE_SETTINGS_ENUM(list,
-                        MENU_ENUM_LABEL_VIDEO_NOTIFICATIONS_WINDOW,
-                        PARSE_ONLY_UINT, false) == 0)
-                  count++;
+               count += menu_displaylist_add_setting(list, settings,
+                     MENU_ENUM_LABEL_VIDEO_NOTIFICATIONS_WINDOW, PARSE_ONLY_UINT, false);
 #else
-               if (MENU_DISPLAYLIST_PARSE_SETTINGS_ENUM(list,
-                        MENU_ENUM_LABEL_VIDEO_SCREEN_WINDOWS_RESTORE,
-                        PARSE_ACTION, false) == 0)
-                  count++;
+               count += menu_displaylist_add_setting(list, settings,
+                     MENU_ENUM_LABEL_VIDEO_SCREEN_WINDOWS_RESTORE, PARSE_ACTION, false);
 #endif
             }
          }
@@ -15590,10 +15411,8 @@ unsigned menu_displaylist_build_list(
             }
          }
 #if defined(HAVE_VIDEO_WINDOWS) && defined(ANDROID)
-         if (MENU_DISPLAYLIST_PARSE_SETTINGS_ENUM(list,
-                  MENU_ENUM_LABEL_VIDEO_BLANK_UNUSED_SCREENS,
-                  PARSE_ONLY_UINT, false) == 0)
-            count++;
+         count += menu_displaylist_add_setting(list, settings,
+               MENU_ENUM_LABEL_VIDEO_BLANK_UNUSED_SCREENS, PARSE_ONLY_UINT, false);
 #endif
          break;
       case DISPLAYLIST_VIDEO_HEADSET_SETTINGS_LIST:
@@ -15603,10 +15422,8 @@ unsigned menu_displaylist_build_list(
 #ifndef ANDROID
             /* A headset's own context needs no switch: Android starts
              * in the headset when there is one. */
-            if (MENU_DISPLAYLIST_PARSE_SETTINGS_ENUM(list,
-                     MENU_ENUM_LABEL_VIDEO_OPENXR_ENABLE,
-                     PARSE_ONLY_BOOL, false) == 0)
-               count++;
+            count += menu_displaylist_add_setting(list, settings,
+                  MENU_ENUM_LABEL_VIDEO_OPENXR_ENABLE, PARSE_ONLY_BOOL, false);
 #endif
             /* Edit mode needs the headset's output and controllers. */
 #ifdef ANDROID
@@ -15656,10 +15473,8 @@ unsigned menu_displaylist_build_list(
                   count += menu_displaylist_parse_settings_rows(list, settings,
                         screen_rows, (unsigned)ARRAY_SIZE(screen_rows));
                }
-               if (MENU_DISPLAYLIST_PARSE_SETTINGS_ENUM(list,
-                        MENU_ENUM_LABEL_VIDEO_SCREEN_XR_RESET_ALL,
-                        PARSE_ACTION, false) == 0)
-                  count++;
+               count += menu_displaylist_add_setting(list, settings,
+                     MENU_ENUM_LABEL_VIDEO_SCREEN_XR_RESET_ALL, PARSE_ACTION, false);
             }
          }
 #endif
@@ -15670,44 +15485,30 @@ unsigned menu_displaylist_build_list(
             if (   string_is_equal(settings->arrays.video_driver, "sdl_dingux")
                 || string_is_equal(settings->arrays.video_driver, "sdl_rs90"))
             {
-               if (MENU_DISPLAYLIST_PARSE_SETTINGS_ENUM(list,
-                        MENU_ENUM_LABEL_VIDEO_SCALE_INTEGER,
-                        PARSE_ONLY_BOOL, false) == 0)
-                  count++;
-               if (MENU_DISPLAYLIST_PARSE_SETTINGS_ENUM(list,
-                        MENU_ENUM_LABEL_VIDEO_DINGUX_IPU_KEEP_ASPECT,
-                        PARSE_ONLY_BOOL, false) == 0)
-                  count++;
+               count += menu_displaylist_add_setting(list, settings,
+                     MENU_ENUM_LABEL_VIDEO_SCALE_INTEGER, PARSE_ONLY_BOOL, false);
+               count += menu_displaylist_add_setting(list, settings,
+                     MENU_ENUM_LABEL_VIDEO_DINGUX_IPU_KEEP_ASPECT, PARSE_ONLY_BOOL, false);
             }
             else
 #endif
             {
-               if (MENU_DISPLAYLIST_PARSE_SETTINGS_ENUM(list,
-                        MENU_ENUM_LABEL_VIDEO_SCALE_INTEGER,
-                        PARSE_ONLY_BOOL, false) == 0)
-                  count++;
+               count += menu_displaylist_add_setting(list, settings,
+                     MENU_ENUM_LABEL_VIDEO_SCALE_INTEGER, PARSE_ONLY_BOOL, false);
                if (settings->bools.video_scale_integer)
                {
-                  if (MENU_DISPLAYLIST_PARSE_SETTINGS_ENUM(list,
-                           MENU_ENUM_LABEL_VIDEO_SCALE_INTEGER_AXIS,
-                           PARSE_ONLY_UINT, false) == 0)
-                     count++;
-                  if (MENU_DISPLAYLIST_PARSE_SETTINGS_ENUM(list,
-                           MENU_ENUM_LABEL_VIDEO_SCALE_INTEGER_SCALING,
-                           PARSE_ONLY_UINT, false) == 0)
-                     count++;
+                  count += menu_displaylist_add_setting(list, settings,
+                        MENU_ENUM_LABEL_VIDEO_SCALE_INTEGER_AXIS, PARSE_ONLY_UINT, false);
+                  count += menu_displaylist_add_setting(list, settings,
+                        MENU_ENUM_LABEL_VIDEO_SCALE_INTEGER_SCALING, PARSE_ONLY_UINT, false);
                }
-               if (MENU_DISPLAYLIST_PARSE_SETTINGS_ENUM(list,
-                        MENU_ENUM_LABEL_VIDEO_ASPECT_RATIO_INDEX,
-                        PARSE_ONLY_UINT, false) == 0)
-                  count++;
+               count += menu_displaylist_add_setting(list, settings,
+                     MENU_ENUM_LABEL_VIDEO_ASPECT_RATIO_INDEX, PARSE_ONLY_UINT, false);
                switch (settings->uints.video_aspect_ratio_idx)
                {
                   case ASPECT_RATIO_CONFIG:
-                     if (MENU_DISPLAYLIST_PARSE_SETTINGS_ENUM(list,
-                              MENU_ENUM_LABEL_VIDEO_ASPECT_RATIO,
-                              PARSE_ONLY_FLOAT, false) == 0)
-                        count++;
+                     count += menu_displaylist_add_setting(list, settings,
+                           MENU_ENUM_LABEL_VIDEO_ASPECT_RATIO, PARSE_ONLY_FLOAT, false);
                      break;
                   case ASPECT_RATIO_CUSTOM:
                      {
@@ -15737,14 +15538,10 @@ unsigned menu_displaylist_build_list(
                         margin_rows, (unsigned)ARRAY_SIZE(margin_rows));
                }
 #endif
-               if (MENU_DISPLAYLIST_PARSE_SETTINGS_ENUM(list,
-                        MENU_ENUM_LABEL_VIDEO_VIEWPORT_BIAS_X,
-                        PARSE_ONLY_FLOAT, false) == 0)
-                  count++;
-               if (MENU_DISPLAYLIST_PARSE_SETTINGS_ENUM(list,
-                        MENU_ENUM_LABEL_VIDEO_VIEWPORT_BIAS_Y,
-                        PARSE_ONLY_FLOAT, false) == 0)
-                  count++;
+               count += menu_displaylist_add_setting(list, settings,
+                     MENU_ENUM_LABEL_VIDEO_VIEWPORT_BIAS_X, PARSE_ONLY_FLOAT, false);
+               count += menu_displaylist_add_setting(list, settings,
+                     MENU_ENUM_LABEL_VIDEO_VIEWPORT_BIAS_Y, PARSE_ONLY_FLOAT, false);
 #ifdef HAVE_TEMPORAL_UPSCALER
                {
                   /* The drivers with a backend. The upscaler itself only
@@ -15755,58 +15552,38 @@ unsigned menu_displaylist_build_list(
                   if (   string_is_equal(ident, "vulkan")
                       || string_is_equal(ident, "d3d12"))
                   {
-                     if (MENU_DISPLAYLIST_PARSE_SETTINGS_ENUM(list,
-                              MENU_ENUM_LABEL_VIDEO_TEMPORAL_UPSCALER,
-                              PARSE_ONLY_UINT, false) == 0)
-                        count++;
+                     count += menu_displaylist_add_setting(list, settings,
+                           MENU_ENUM_LABEL_VIDEO_TEMPORAL_UPSCALER, PARSE_ONLY_UINT, false);
                      if (settings->uints.video_temporal_upscaler)
                      {
-                        if (MENU_DISPLAYLIST_PARSE_SETTINGS_ENUM(list,
-                                 MENU_ENUM_LABEL_VIDEO_TEMPORAL_UPSCALER_QUALITY,
-                                 PARSE_ONLY_UINT, false) == 0)
-                           count++;
+                        count += menu_displaylist_add_setting(list, settings,
+                              MENU_ENUM_LABEL_VIDEO_TEMPORAL_UPSCALER_QUALITY, PARSE_ONLY_UINT, false);
                         /* (the preset is DLSS's model) */
                         if (settings->uints.video_temporal_upscaler == VIDEO_TEMPORAL_UPSCALER_DLSS)
-                           if (MENU_DISPLAYLIST_PARSE_SETTINGS_ENUM(list,
-                                    MENU_ENUM_LABEL_VIDEO_TEMPORAL_UPSCALER_PRESET,
-                                    PARSE_ONLY_UINT, false) == 0)
-                              count++;
-                        if (MENU_DISPLAYLIST_PARSE_SETTINGS_ENUM(list,
-                                 MENU_ENUM_LABEL_VIDEO_TEMPORAL_UPSCALER_SHARPNESS,
-                                 PARSE_ONLY_UINT, false) == 0)
-                           count++;
+                           count += menu_displaylist_add_setting(list, settings,
+                                 MENU_ENUM_LABEL_VIDEO_TEMPORAL_UPSCALER_PRESET, PARSE_ONLY_UINT, false);
+                        count += menu_displaylist_add_setting(list, settings,
+                              MENU_ENUM_LABEL_VIDEO_TEMPORAL_UPSCALER_SHARPNESS, PARSE_ONLY_UINT, false);
                         /* (DLSS 5's model, where its library is found) */
                         if (     settings->uints.video_temporal_upscaler == VIDEO_TEMPORAL_UPSCALER_DLSS
                               && video_upscaler_nr_available())
-                           if (MENU_DISPLAYLIST_PARSE_SETTINGS_ENUM(list,
-                                    MENU_ENUM_LABEL_VIDEO_DLSS_NR_SETTINGS,
-                                    PARSE_ACTION, false) == 0)
-                              count++;
+                           count += menu_displaylist_add_setting(list, settings,
+                                 MENU_ENUM_LABEL_VIDEO_DLSS_NR_SETTINGS, PARSE_ACTION, false);
                      }
-                     if (MENU_DISPLAYLIST_PARSE_SETTINGS_ENUM(list,
-                              MENU_ENUM_LABEL_VIDEO_DLSS_DIRECTORY,
-                              PARSE_ONLY_DIR, false) == 0)
-                        count++;
-                     if (MENU_DISPLAYLIST_PARSE_SETTINGS_ENUM(list,
-                              MENU_ENUM_LABEL_VIDEO_FSR_DIRECTORY,
-                              PARSE_ONLY_DIR, false) == 0)
-                        count++;
-                     if (MENU_DISPLAYLIST_PARSE_SETTINGS_ENUM(list,
-                              MENU_ENUM_LABEL_VIDEO_XESS_DIRECTORY,
-                              PARSE_ONLY_DIR, false) == 0)
-                        count++;
+                     count += menu_displaylist_add_setting(list, settings,
+                           MENU_ENUM_LABEL_VIDEO_DLSS_DIRECTORY, PARSE_ONLY_DIR, false);
+                     count += menu_displaylist_add_setting(list, settings,
+                           MENU_ENUM_LABEL_VIDEO_FSR_DIRECTORY, PARSE_ONLY_DIR, false);
+                     count += menu_displaylist_add_setting(list, settings,
+                           MENU_ENUM_LABEL_VIDEO_XESS_DIRECTORY, PARSE_ONLY_DIR, false);
                   }
                }
 #endif
 #if defined(RARCH_MOBILE)
-               if (MENU_DISPLAYLIST_PARSE_SETTINGS_ENUM(list,
-                        MENU_ENUM_LABEL_VIDEO_VIEWPORT_BIAS_PORTRAIT_X,
-                        PARSE_ONLY_FLOAT, false) == 0)
-                  count++;
-               if (MENU_DISPLAYLIST_PARSE_SETTINGS_ENUM(list,
-                        MENU_ENUM_LABEL_VIDEO_VIEWPORT_BIAS_PORTRAIT_Y,
-                        PARSE_ONLY_FLOAT, false) == 0)
-                  count++;
+               count += menu_displaylist_add_setting(list, settings,
+                     MENU_ENUM_LABEL_VIDEO_VIEWPORT_BIAS_PORTRAIT_X, PARSE_ONLY_FLOAT, false);
+               count += menu_displaylist_add_setting(list, settings,
+                     MENU_ENUM_LABEL_VIDEO_VIEWPORT_BIAS_PORTRAIT_Y, PARSE_ONLY_FLOAT, false);
 #endif
             }
 
@@ -15864,10 +15641,8 @@ unsigned menu_displaylist_build_list(
 #endif
 #ifdef HAVE_LAKKA_SWITCH
       case DISPLAYLIST_LAKKA_SWITCH_OPTIONS_LIST:
-         if (MENU_DISPLAYLIST_PARSE_SETTINGS_ENUM(list,
-                  MENU_ENUM_LABEL_SWITCH_OC_ENABLE,
-                  PARSE_ONLY_BOOL, false) == 0)
-            count++;
+         count += menu_displaylist_add_setting(list, settings,
+               MENU_ENUM_LABEL_SWITCH_OC_ENABLE, PARSE_ONLY_BOOL, false);
 
          /* Reboot-to-payload needs the pmc_r2p kernel driver. The
           * payload selector has no backing rarch_setting_t; its
@@ -15881,20 +15656,14 @@ unsigned menu_displaylist_build_list(
                      MENU_SETTING_ACTION, 0, 0, NULL))
                count++;
 
-            if (MENU_DISPLAYLIST_PARSE_SETTINGS_ENUM(list,
-                     MENU_ENUM_LABEL_REBOOT_FORCE_SELF_ON_UPDATE,
-                     PARSE_ONLY_BOOL, false) == 0)
-               count++;
+            count += menu_displaylist_add_setting(list, settings,
+                  MENU_ENUM_LABEL_REBOOT_FORCE_SELF_ON_UPDATE, PARSE_ONLY_BOOL, false);
          }
 
-         if (MENU_DISPLAYLIST_PARSE_SETTINGS_ENUM(list,
-                  MENU_ENUM_LABEL_SWITCH_CEC_ENABLE,
-                  PARSE_ONLY_BOOL, false) == 0)
-            count++;
-         if (MENU_DISPLAYLIST_PARSE_SETTINGS_ENUM(list,
-                  MENU_ENUM_LABEL_BLUETOOTH_ERTM_DISABLE,
-                  PARSE_ONLY_BOOL, false) == 0)
-            count++;
+         count += menu_displaylist_add_setting(list, settings,
+               MENU_ENUM_LABEL_SWITCH_CEC_ENABLE, PARSE_ONLY_BOOL, false);
+         count += menu_displaylist_add_setting(list, settings,
+               MENU_ENUM_LABEL_BLUETOOTH_ERTM_DISABLE, PARSE_ONLY_BOOL, false);
          break;
 #endif
       case DISPLAYLIST_MENU_VIEWS_SETTINGS_LIST:
@@ -16254,19 +16023,15 @@ unsigned menu_displaylist_build_list(
 #endif
             };
 
-            if (MENU_DISPLAYLIST_PARSE_SETTINGS_ENUM(list,
-                     MENU_ENUM_LABEL_VIDEO_VSYNC,
-                     PARSE_ONLY_BOOL, false) == 0)
-               count++;
+            count += menu_displaylist_add_setting(list, settings,
+                  MENU_ENUM_LABEL_VIDEO_VSYNC, PARSE_ONLY_BOOL, false);
 
             if (video_vsync)
             {
                if (video_driver_test_all_flags(GFX_CTX_FLAGS_ADAPTIVE_VSYNC))
                {
-                  if (MENU_DISPLAYLIST_PARSE_SETTINGS_ENUM(list,
-                           MENU_ENUM_LABEL_VIDEO_ADAPTIVE_VSYNC,
-                           PARSE_ONLY_BOOL, false) == 0)
-                     count++;
+                  count += menu_displaylist_add_setting(list, settings,
+                        MENU_ENUM_LABEL_VIDEO_ADAPTIVE_VSYNC, PARSE_ONLY_BOOL, false);
                }
 
                if (video_driver_test_all_flags(GFX_CTX_FLAGS_HARD_SYNC))
@@ -16311,16 +16076,12 @@ unsigned menu_displaylist_build_list(
 #if defined(HAVE_D3DKMT) || defined(HAVE_KMS)
             if (video_display_server_has_scanline())
             {
-               if (MENU_DISPLAYLIST_PARSE_SETTINGS_ENUM(list,
-                     MENU_ENUM_LABEL_VIDEO_SCANLINE_SYNC,
-                     PARSE_ONLY_BOOL, false) == 0)
-                  count++;
+               count += menu_displaylist_add_setting(list, settings,
+                     MENU_ENUM_LABEL_VIDEO_SCANLINE_SYNC, PARSE_ONLY_BOOL, false);
                if (settings->bools.video_scanline_sync)
                {
-                  if (MENU_DISPLAYLIST_PARSE_SETTINGS_ENUM(list,
-                        MENU_ENUM_LABEL_VIDEO_SCANLINE_SYNC_OFFSET,
-                        PARSE_ONLY_UINT, false) == 0)
-                     count++;
+                  count += menu_displaylist_add_setting(list, settings,
+                        MENU_ENUM_LABEL_VIDEO_SCANLINE_SYNC_OFFSET, PARSE_ONLY_UINT, false);
                }
             }
 #endif
@@ -16363,9 +16124,8 @@ unsigned menu_displaylist_build_list(
                   count++;
 #endif
 #ifndef HAVE_LAKKA
-            if (MENU_DISPLAYLIST_PARSE_SETTINGS_ENUM(list,
-                     MENU_ENUM_LABEL_GAMEMODE_ENABLE, PARSE_ONLY_BOOL, false) == 0)
-               count++;
+            count += menu_displaylist_add_setting(list, settings,
+                  MENU_ENUM_LABEL_GAMEMODE_ENABLE, PARSE_ONLY_BOOL, false);
 #endif /*HAVE_LAKKA?*/
          }
          break;
@@ -16966,10 +16726,8 @@ unsigned menu_displaylist_build_list(
                   || (device_model == 4)
                   || (device_model == 5))
             {
-               if (MENU_DISPLAYLIST_PARSE_SETTINGS_ENUM(list,
-                        MENU_ENUM_LABEL_NEW3DS_SPEEDUP_ENABLE,
-                        PARSE_ONLY_BOOL, false) == 0)
-                  count++;
+               count += menu_displaylist_add_setting(list, settings,
+                     MENU_ENUM_LABEL_NEW3DS_SPEEDUP_ENABLE, PARSE_ONLY_BOOL, false);
             }
 #endif
          }
@@ -17128,10 +16886,8 @@ unsigned menu_displaylist_build_list(
                   || BIT32_GET(flags.flags, GFX_CTX_FLAGS_SHADERS_CG)
                   || BIT32_GET(flags.flags, GFX_CTX_FLAGS_SHADERS_HLSL))
                {
-                  if (MENU_DISPLAYLIST_PARSE_SETTINGS_ENUM(list,
-                           MENU_ENUM_LABEL_QUICK_MENU_SHOW_SHADERS,
-                           PARSE_ONLY_BOOL, false) == 0)
-                     count++;
+                  count += menu_displaylist_add_setting(list, settings,
+                        MENU_ENUM_LABEL_QUICK_MENU_SHOW_SHADERS, PARSE_ONLY_BOOL, false);
                }
          }
 #endif
@@ -18172,10 +17928,8 @@ unsigned menu_displaylist_parse_online_updater(file_list_t *list,
       count++;
 
 #ifdef HAVE_ONLINE_UPDATER
-   if (MENU_DISPLAYLIST_PARSE_SETTINGS_ENUM(list,
-         MENU_ENUM_LABEL_UPDATER_SETTINGS,
-         PARSE_ACTION, false) == 0)
-      count++;
+   count += menu_displaylist_add_setting(list, settings,
+         MENU_ENUM_LABEL_UPDATER_SETTINGS, PARSE_ACTION, false);
 #endif
 
    if (menu_entries_append(list,
