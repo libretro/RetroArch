@@ -2239,56 +2239,94 @@ void gfx_thumbnail_set_missing(gfx_thumbnail_t *thumbnail)
    GFX_THUMB_STATUS_STORE(&thumbnail->status, GFX_THUMBNAIL_STATUS_MISSING);
 }
 
-#ifdef HAVE_RAVI
-/* AVI has a packet reader, so requesting a still through the normal
- * image loader would buffer the movie and find no still decoder. */
+#if defined(HAVE_MENU) || defined(HAVE_RAVI)
+#ifdef HAVE_MENU
+#include <formats/rpdf.h>
+
+static void gfx_thumbnail_pdf_pixels(struct texture_image *image)
+{
+   unsigned i;
+   for (i = 0; i < image->width * image->height; i++)
+   {
+      uint32_t rgb = image->pixels[i];
+      image->pixels[i] = 0xff000000u | (image->supports_rgba ?
+            ((rgb & 255) << 16) | (rgb & 0xff00) | ((rgb >> 16) & 255) : rgb);
+   }
+}
+#endif
+
+/* Use the file-backed readers for formats without a still decoder. */
 typedef struct
 {
    struct texture_image image;
    int64_t duration;
    uint64_t bytes;
-} gfx_avi_poster_t;
+} gfx_file_poster_t;
 
-static void gfx_avi_poster_load(retro_task_t *task)
+static void gfx_file_poster_load(retro_task_t *task)
 {
    gfx_thumbnail_tag_t *tag = (gfx_thumbnail_tag_t*)task->user_data;
-   gfx_avi_poster_t *poster = (gfx_avi_poster_t*)task->task_data;
+   gfx_file_poster_t *poster = (gfx_file_poster_t*)task->task_data;
    struct texture_image *image = &poster->image;
-   gfx_anim_preview_t *session = gfx_anim_preview_open(tag->path, 1);
-   if (session)
+   int64_t size = path_get_size(tag->path);
+   poster->bytes = size > 0 ? (uint64_t)size : 0;
+#ifdef HAVE_MENU
+   if (image_texture_get_type(tag->path) == IMAGE_TYPE_PDF)
    {
-      int64_t size = path_get_size(tag->path);
-      unsigned w = VIDEO_SCALE_W(session->dims);
-      unsigned h = VIDEO_SCALE_H(session->dims);
-      const uint32_t *pixels;
-      image_transfer_anim_stream_set_argb(session->stream, session->type,
-            !image->supports_rgba);
-      pixels = image_transfer_anim_stream_next(session->stream, session->type, NULL);
-      if (pixels)
+      rpdf_t *pdf = rpdf_open(tag->path);
+      if (pdf)
       {
-         size_t bytes = (size_t)w * h * sizeof(*pixels);
-         image->pixels = (uint32_t*)malloc(bytes);
+         int w, h;
+         image->pixels = rpdf_render(pdf, 0, &w, &h);
          if (image->pixels)
          {
-            memcpy(image->pixels, pixels, bytes);
             image->width = w;
             image->height = h;
-            image_texture_scale(image, 0, 192);
+            gfx_thumbnail_pdf_pixels(image);
          }
+         rpdf_close(pdf);
       }
-      poster->duration = image_transfer_anim_stream_duration_ns(
-            session->stream, session->type) / 1000;
-      poster->bytes = size > 0 ? (uint64_t)size : 0;
-      gfx_anim_preview_close(session);
    }
+#endif
+#ifdef HAVE_RAVI
+   if (image_texture_get_type(tag->path) == IMAGE_TYPE_AVI)
+   {
+      gfx_anim_preview_t *session = gfx_anim_preview_open(tag->path, 1);
+      if (session)
+      {
+         unsigned w = VIDEO_SCALE_W(session->dims);
+         unsigned h = VIDEO_SCALE_H(session->dims);
+         const uint32_t *pixels;
+         image_transfer_anim_stream_set_argb(session->stream, session->type,
+               !image->supports_rgba);
+         pixels = image_transfer_anim_stream_next(session->stream, session->type, NULL);
+         if (pixels)
+         {
+            size_t bytes = (size_t)w * h * sizeof(*pixels);
+            image->pixels = (uint32_t*)malloc(bytes);
+            if (image->pixels)
+            {
+               memcpy(image->pixels, pixels, bytes);
+               image->width = w;
+               image->height = h;
+            }
+         }
+         poster->duration = image_transfer_anim_stream_duration_ns(
+               session->stream, session->type) / 1000;
+         gfx_anim_preview_close(session);
+      }
+   }
+#endif
+   if (image->pixels)
+      image_texture_scale(image, 0, 192);
    task_set_flags(task, RETRO_TASK_FLG_FINISHED, true);
 }
 
-static void gfx_avi_poster_done(retro_task_t *task,
+static void gfx_file_poster_done(retro_task_t *task,
       void *data, void *userdata, const char *err)
 {
    gfx_thumbnail_tag_t *tag = (gfx_thumbnail_tag_t*)userdata;
-   gfx_avi_poster_t *poster = (gfx_avi_poster_t*)data;
+   gfx_file_poster_t *poster = (gfx_file_poster_t*)data;
    if (tag->list_id != gfx_thumb_st.list_id ||
        !gfx_thumbnail_has_file(tag->thumbnail, tag->path))
       tag->thumbnail = NULL;
@@ -2302,18 +2340,18 @@ static void gfx_avi_poster_done(retro_task_t *task,
    gfx_thumbnail_still_landed(NULL, (struct texture_image*)data, tag, -1, false);
 }
 
-static bool gfx_avi_poster_push(gfx_thumbnail_tag_t *tag)
+static bool gfx_file_poster_push(gfx_thumbnail_tag_t *tag)
 {
    retro_task_t *task = task_init();
-   gfx_avi_poster_t *poster;
+   gfx_file_poster_t *poster;
    if (!task) return false;
-   poster = (gfx_avi_poster_t*)calloc(1, sizeof(*poster));
+   poster = (gfx_file_poster_t*)calloc(1, sizeof(*poster));
    if (poster)
    {
       poster->image.supports_rgba = gfx_thumbnail_use_rgba();
       task->task_data = poster;
-      task->handler = gfx_avi_poster_load;
-      task->callback = gfx_avi_poster_done;
+      task->handler = gfx_file_poster_load;
+      task->callback = gfx_file_poster_done;
       task->user_data = tag;
       if (task_queue_push(task)) return true;
       free(poster);
@@ -2444,10 +2482,11 @@ void gfx_thumbnail_request_poster(const char *path, gfx_thumbnail_t *thumbnail,
       free(tag);
       gfx_thumbnail_set_missing(thumbnail);
    }
-#ifdef HAVE_RAVI
-   else if (image_texture_get_type(path) == IMAGE_TYPE_AVI)
+#if defined(HAVE_MENU) || defined(HAVE_RAVI)
+   else if (image_texture_get_type(path) == IMAGE_TYPE_PDF
+         || image_texture_get_type(path) == IMAGE_TYPE_AVI)
    {
-      if (!gfx_avi_poster_push(tag))
+      if (!gfx_file_poster_push(tag))
       {
          free(tag);
          gfx_thumbnail_set_missing(thumbnail);
@@ -2465,7 +2504,6 @@ void gfx_thumbnail_request_poster(const char *path, gfx_thumbnail_t *thumbnail,
 
 #ifdef HAVE_MENU
 #include "../verbosity.h"
-#include <formats/rpdf.h>
 #include <lists/dir_list.h>
 #include <streams/image_texture_file.h>
 
@@ -2475,17 +2513,11 @@ static bool gfx_thumbnail_read_page(struct texture_image *image,struct rpdf *pdf
    if (pdf)
    {
       int w,h;
-      unsigned i;
       image->pixels=rpdf_render_view(pdf,page,0,&w,&h);
       if (!image->pixels) return false;
       image->width=w;
       image->height=h;
-      for (i=0;i<image->width*image->height;i++)
-      {
-         uint32_t rgb=image->pixels[i];
-         image->pixels[i]=0xff000000u | (image->supports_rgba ?
-               ((rgb&255)<<16)|(rgb&0xff00)|((rgb>>16)&255) : rgb);
-      }
+      gfx_thumbnail_pdf_pixels(image);
       return true;
    }
    if (path)
