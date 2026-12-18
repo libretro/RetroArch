@@ -2870,17 +2870,17 @@ struct player_setting_labels
    size_t description_size;
 };
 
-static size_t player_setting_number(struct player_setting_labels *player,
+static size_t player_setting_number(char *digits, size_t size,
       unsigned number)
 {
-   char *out = player->number;
+   char *out = digits;
    if (number >= 100)
-      return snprintf(out, sizeof(player->number), "%u", number);
+      return snprintf(out, size, "%u", number);
    if (number >= 10)
       *out++ = '0' + number / 10;
    *out++ = '0' + number % 10;
    *out = '\0';
-   return out - player->number;
+   return out - digits;
 }
 
 /* Borrow static translations and pack generated keys and any truncated
@@ -15179,7 +15179,7 @@ static bool setting_append_list_input_player_options(
       char split_joycon[64];
       char label_split_joycon[64];
 #endif
-      number_len = player_setting_number(&player, user + 1);
+      number_len = player_setting_number(player.number, sizeof(player.number), user + 1);
 
       config_uint_alt(
             list, list_info,
@@ -15567,7 +15567,7 @@ static void setting_append_list_input_port_options(
    for (user = 0; user < MAX_USERS; user++)
    {
       rarch_setting_t *setting;
-      player_setting_number(&player, user + 1);
+      player_setting_number(player.number, sizeof(player.number), user + 1);
       config_uint_alt(list, list_info,
             remap ? &settings->uints.input_remap_ports[user]
                   : input_config_get_device_ptr(user),
@@ -21126,6 +21126,8 @@ static void settings_build_netplay(
       {
 #if defined(HAVE_NETWORKING)
          unsigned user;
+         const char *dev_req_format = msg_hash_to_str(
+               MENU_ENUM_LABEL_VALUE_NETPLAY_REQUEST_DEVICE_I);
          char dev_req_label[64];
          char dev_req_value[64];
 
@@ -21195,7 +21197,7 @@ static void settings_build_netplay(
             snprintf(dev_req_label, sizeof(dev_req_label),
                   MENU_ENUM_LABEL_NETPLAY_REQUEST_DEVICE_I_STR, user + 1);
             snprintf(dev_req_value, sizeof(dev_req_value),
-                  msg_hash_to_str(MENU_ENUM_LABEL_VALUE_NETPLAY_REQUEST_DEVICE_I), user + 1);
+                  dev_req_format, user + 1);
             /* Descriptor holdout: dynamic runtime label through the ALT macro. */
             CONFIG_BOOL_ALT(
                   list, list_info,
@@ -21267,15 +21269,21 @@ static void settings_build_netplay(
          /* TODO/FIXME - add enum_idx */
          {
             unsigned max_users                    = settings->uints.input_max_users;
-            const char *lbl_network_remote_enable =
-               MENU_ENUM_LABEL_NETWORK_REMOTE_ENABLE_STR;
+            char s1[sizeof(MENU_ENUM_LABEL_NETWORK_REMOTE_ENABLE_STR)
+                  + sizeof("_user_p") + 16];
+            size_t prefix_len = strlcpy(s1,
+                  MENU_ENUM_LABEL_NETWORK_REMOTE_ENABLE_STR, sizeof(s1));
             const char *val_network_remote_enable =
                msg_hash_to_str(MENU_ENUM_LABEL_VALUE_NETWORK_USER_REMOTE_ENABLE);
+            if (max_users > MAX_USERS)
+               max_users = MAX_USERS;
+            prefix_len += strlcpy_lit(s1 + prefix_len, "_user_p",
+                  sizeof(s1) - prefix_len);
             for (user = 0; user < max_users; user++)
             {
-               char s1[32], s2[64];
-               size_t _len = strlcpy(s1, lbl_network_remote_enable, sizeof(s1));
-               snprintf(s1 + _len, sizeof(s1) - _len, "_user_p%d", user + 1);
+               char s2[64];
+               player_setting_number(s1 + prefix_len, sizeof(s1) - prefix_len,
+                     user + 1);
                snprintf(s2, sizeof(s2), val_network_remote_enable, user + 1);
 
                /* Descriptor holdout: dynamic runtime label through the ALT macro. */
