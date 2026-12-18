@@ -383,9 +383,10 @@ enum
         unsigned i;
         character = [ch characterAtIndex:0];
 
-        apple_input_keyboard_event(event._isKeyDown,
-              (uint32_t)code, 0, mod,
-              RETRO_DEVICE_KEYBOARD);
+        if (!(mod & RETROKMOD_META))
+           apple_input_keyboard_event(event._isKeyDown,
+                 (uint32_t)code, 0, mod,
+                 RETRO_DEVICE_KEYBOARD);
 
         for (i = 1; i < ch.length; i++)
             apple_input_keyboard_event(event._isKeyDown,
@@ -408,7 +409,7 @@ enum
     * given iOS version. */
    static double   last_time_stamp;
    static uint32_t seen[2][MAX_KEYS / 32];
-   NSString       *ch;
+   NSString       *ch = nil;
    uint32_t       *row;
    NSUInteger      mods;
    long long       code;
@@ -456,9 +457,10 @@ enum
       unsigned i;
       character = [ch characterAtIndex:0];
 
-      apple_input_keyboard_event(event._isKeyDown,
-            (uint32_t)code, 0, mod,
-            RETRO_DEVICE_KEYBOARD);
+      if (!(mod & RETROKMOD_META))
+         apple_input_keyboard_event(event._isKeyDown,
+               (uint32_t)code, 0, mod,
+               RETRO_DEVICE_KEYBOARD);
 
       for (i = 1; i < ch.length; i++)
          apple_input_keyboard_event(event._isKeyDown,
@@ -475,7 +477,7 @@ enum
 #else
 - (void)handleUIPress:(UIPress *)press withEvent:(UIPressesEvent *)event down:(BOOL)down
 {
-   NSString       *ch;
+   NSString       *ch = nil;
    uint32_t character = 0;
    uint32_t mod       = 0;
    NSUInteger mods    = 0;
@@ -504,9 +506,10 @@ enum
       unsigned i;
       character = [ch characterAtIndex:0];
 
-      apple_input_keyboard_event(down,
-                                 (uint32_t)press.key.keyCode, 0, mod,
-                                 RETRO_DEVICE_KEYBOARD);
+      if (!(mod & RETROKMOD_META))
+         apple_input_keyboard_event(down,
+                                    (uint32_t)press.key.keyCode, 0, mod,
+                                    RETRO_DEVICE_KEYBOARD);
 
       for (i = 1; i < ch.length; i++)
          apple_input_keyboard_event(down,
