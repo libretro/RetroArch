@@ -237,11 +237,24 @@ static bool gfx_widgets_task_cmds_backlogged(dispgfx_widget_t *widgets)
          >= TASK_CMDS_SOFT_MAX;
 }
 
-static void gfx_widgets_task_cmd_push(dispgfx_widget_t *p_dispwidget,
-      gfx_widgets_task_cmd_t *cmd)
+/* The singleton's first outstanding update can use this slot. Count
+ * reservations through the last consumer access, including commands
+ * already drained from the stack but still being applied. */
+static gfx_widgets_task_cmd_t gfx_widgets_first_cmd;
+
+static gfx_widgets_task_cmd_t *gfx_widgets_task_cmd_alloc(
+      dispgfx_widget_t *widgets)
 {
-   retro_atomic_fetch_add_int(&p_dispwidget->task_cmds_count, 1);
-   mpsc_stack_push(&p_dispwidget->task_cmds, &cmd->link);
+   gfx_widgets_task_cmd_t *cmd;
+   if (!retro_atomic_fetch_add_int(&widgets->task_cmds_count, 1))
+   {
+      memset(&gfx_widgets_first_cmd, 0, sizeof(gfx_widgets_first_cmd));
+      return &gfx_widgets_first_cmd;
+   }
+   cmd = (gfx_widgets_task_cmd_t*)calloc(1, sizeof(*cmd));
+   if (!cmd)
+      retro_atomic_fetch_sub_int(&widgets->task_cmds_count, 1);
+   return cmd;
 }
 
 #define TASK_CMD_NEXT(cmd) ((gfx_widgets_task_cmd_t*)(cmd)->link.next)
@@ -259,10 +272,11 @@ static gfx_widgets_task_cmd_t *gfx_widgets_task_cmds_take(
 static void gfx_widgets_task_cmd_free(dispgfx_widget_t *p_dispwidget,
       gfx_widgets_task_cmd_t *cmd)
 {
-   retro_atomic_fetch_sub_int(&p_dispwidget->task_cmds_count, 1);
    free(cmd->title);
    free(cmd->error);
-   free(cmd);
+   if (cmd != &gfx_widgets_first_cmd)
+      free(cmd);
+   retro_atomic_fetch_sub_int(&p_dispwidget->task_cmds_count, 1);
 }
 
 /* Bumped by the widgets' owner whenever it loses what a task last
@@ -456,12 +470,12 @@ void gfx_widgets_task_transfer(retro_task_t *from, retro_task_t *to)
     * get through, the new task's first update re-keys it instead. */
    if (     !key
          || gfx_widgets_task_cmds_backlogged(p_dispwidget)
-         || !(cmd = (gfx_widgets_task_cmd_t*)calloc(1, sizeof(*cmd))))
+         || !(cmd = gfx_widgets_task_cmd_alloc(p_dispwidget)))
       return;
    cmd->key    = key;
    cmd->ident  = to->ident;
    cmd->rebind = true;
-   gfx_widgets_task_cmd_push(p_dispwidget, cmd);
+   mpsc_stack_push(&p_dispwidget->task_cmds, &cmd->link);
 }
 
 /* The task's widget, and whether it is still waiting to go on screen */
@@ -767,7 +781,7 @@ void gfx_widgets_msg_queue_push(retro_task_t *task, const char *msg,
 
       if (     (!key && (!snapshot.title
                   || (snapshot.flags & RETRO_TASK_FLG_MUTE)))
-            || !(cmd = (gfx_widgets_task_cmd_t*)calloc(1, sizeof(*cmd))))
+            || !(cmd = gfx_widgets_task_cmd_alloc(p_dispwidget)))
       {
          free(snapshot.title);
          free(snapshot.error);
@@ -793,7 +807,7 @@ void gfx_widgets_msg_queue_push(retro_task_t *task, const char *msg,
       cmd->task_flags = snapshot.flags;
       cmd->style      = (uint8_t)task->style;
       cmd->progress   = snapshot.progress;
-      gfx_widgets_task_cmd_push(p_dispwidget, cmd);
+      mpsc_stack_push(&p_dispwidget->task_cmds, &cmd->link);
 
       /* What the owner now has of the task */
       task->frontend_shown_state = state;
