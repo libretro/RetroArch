@@ -6280,6 +6280,30 @@ struct audio_front_view
 static INLINE int16_t *audio_driver_front_make(audio_driver_state_t *st,
       const void *data, size_t frames, const struct audio_front_view *view);
 
+/* Canonical frames have holes between speaker groups. Compact directly
+ * into the device span, keeping the final pair in its source order. */
+static const float *audio_stage_canonical_s16(audio_driver_state_t *st,
+      void *dst, size_t first, size_t n, const void *src)
+{
+   const struct audio_record_source *core = (const struct audio_record_source*)src;
+   const int16_t *in = (const int16_t*)core->data + first * AUDIO_PIPE_CANON_CHANNELS;
+   int16_t *out = (int16_t*)dst;
+   unsigned ch = st->out_channels;
+   unsigned last = (ch == 4 || core->layout == AUDIO_LAYOUT_5POINT1) ? 4 : 9;
+   size_t f;
+   for (f = 0; f < n; f++, out += ch, in += AUDIO_PIPE_CANON_CHANNELS)
+   {
+      if (ch == 4)
+         memcpy(out, in, 2 * sizeof(*out));
+      else if (ch == 6)
+         memcpy(out, in, 4 * sizeof(*out));
+      else
+         memcpy(out, in, 6 * sizeof(*out));
+      memcpy(out + ch - 2, in + last, 2 * sizeof(*out));
+   }
+   return NULL;
+}
+
 /* The unity passthrough's identity write: s16 stereo already at the
  * output rate goes to the driver as it is.  Callers have excluded the
  * resume ramp and the pause mute, so pause_track() only reads the
@@ -6292,15 +6316,15 @@ static void audio_driver_write_identity_s16(audio_driver_state_t *audio_st,
    {
       const struct audio_record_source *core = fronts ? audio_driver_extra_source(audio_st) : NULL;
       ssize_t w;
-      /* A packed identity batch already has device order. A NULL stage
-       * reads it through the last synchronous lend or byte-granular retry.
-       * Asynchronous tails still need the owned upmix buffer. */
+      /* Canonical input needs compaction into a lend or owned output.
+       * Packed input can be borrowed through the last synchronous retry. */
       if (core && core->borrow_extras && !core->floating &&
-            core->data == fronts->src && core->channels == audio_st->out_channels &&
+            core->data == fronts->src &&
+            (core->channels == AUDIO_PIPE_CANON_CHANNELS ||
+             (core->channels == audio_st->out_channels && !audio_st->pipe_threaded)) &&
             /* Check the source mask here. The full-layout check below
              * accepts either 5.1 surround pair in the same final slots. */
             core->layout == (audio_st->extra.positions | AUDIO_LAYOUT_STEREO) &&
-            !audio_st->pipe_threaded &&
 #ifdef HAVE_PYROWAVE
             !audio_driver_pyrowave_output &&
 #endif
@@ -6318,13 +6342,18 @@ static void audio_driver_write_identity_s16(audio_driver_state_t *audio_st,
          else
 #endif
             audio_driver_pause_history(audio_st, core->data, frames, false, core->channels);
-         if (core->channels > 4)
+         if (audio_st->out_channels > 4)
             audio_upmix_track_bass_s16(&audio_st->upmix, (const int16_t*)core->data,
                   core->channels, frames);
          AUDIO_FLAGS_SET(audio_st, AUDIO_FLAG_WROTE);
          audio_st->extra.out_frames = 0;
-         w = audio_driver_stage_write(audio_st, audio, NULL, NULL, frames,
-               core->channels * sizeof(int16_t), (uint8_t*)core->data, true);
+         if (core->channels == AUDIO_PIPE_CANON_CHANNELS)
+            w = audio_driver_stage_write(audio_st, audio, audio_stage_canonical_s16,
+                  core, frames, audio_st->out_channels * sizeof(int16_t),
+                  (uint8_t*)audio_st->upmix_i16, true);
+         else
+            w = audio_driver_stage_write(audio_st, audio, NULL, NULL, frames,
+                  core->channels * sizeof(int16_t), (uint8_t*)core->data, true);
       }
       else
       {

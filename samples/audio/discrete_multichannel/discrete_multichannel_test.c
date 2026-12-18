@@ -2093,6 +2093,14 @@ static void pending_identity_case(bool wide)
          CHECK(cap[f] == expected[f] / 32768.0f, "identity retry sample order");
 }
 
+static ssize_t canonical_short_end(void *d, size_t size)
+{
+   size_t fb = dev_channels * sizeof(int16_t);
+   ssize_t accepted = dev_write(d, packed_lend, MIN(size, fb));
+   memset(packed_lend, 0, sizeof(packed_lend));
+   return accepted;
+}
+
 static void pending_surround_pair_case(bool floating, uint32_t layout, uint32_t device)
 {
    audio_driver_state_t *st = &audio_driver_st;
@@ -2106,13 +2114,28 @@ static void pending_surround_pair_case(bool floating, uint32_t layout, uint32_t 
    st->src_ratio_orig = st->src_ratio_curr = 1.0;
    scripted_threaded.write = short_device_write;
    scripted_threaded.wait_writable = short_device_wait;
+   if (!floating)
+   {
+      scripted_threaded.write_begin = packed_begin;
+      scripted_threaded.write_end = canonical_short_end;
+      scripted_threaded.lend_complete = false;
+      scripted_threaded.lend_tail_readable = false;
+   }
    short_zero = short_no_room = short_fail = false;
    for (f = 0; f < 65 * 11; f++)
    {
       if (floating) input.f[f] = (f + 1) / 32768.0f;
       else input.i[f] = (int16_t)(f + 1);
    }
+   memset(st->pipe_scratch, 0xa5, 65 * 2 * sizeof(int16_t));
    audio_driver_pipeline_render(st, &input, 65, layout, 0);
+   if (!floating)
+      for (f = 0; f < 65 * 2 * sizeof(int16_t); f++)
+         if (st->pipe_scratch[f] != 0xa5)
+         {
+            CHECK(0, "canonical PCM staged stereo fronts");
+            break;
+         }
    CHECK(!st->extra.render_source && (channels == 4 || (!st->extra.in_i && !st->extra.in_f)),
          "surround pair retained or packed the source");
    CHECK(st->pipe_pending_bytes != 0, "surround pair missed partial write");
@@ -2126,7 +2149,7 @@ static void pending_surround_pair_case(bool floating, uint32_t layout, uint32_t 
          {
             unsigned slot = c;
             if (c >= channels - 2)
-               slot = (channels == 4 ? 4 : 9) + c - (channels - 2);
+               slot = (channels == 4 || layout == AUDIO_LAYOUT_5POINT1 ? 4 : 9) + c - (channels - 2);
             CHECK(cap[f * channels + c] == (f * 11 + slot + 1) / 32768.0f,
                   "surround pair canonical channel order");
          }
@@ -3922,6 +3945,7 @@ int main(void)
    RUN("pending", pending_surround_pair_case(true, AUDIO_LAYOUT_QUAD, AUDIO_LAYOUT_QUAD));
    RUN("pending", pending_surround_pair_case(false, AUDIO_LAYOUT_7POINT1, AUDIO_LAYOUT_7POINT1));
    RUN("pending", pending_surround_pair_case(true, AUDIO_LAYOUT_7POINT1, AUDIO_LAYOUT_7POINT1));
+   RUN("pending", pending_surround_pair_case(false, AUDIO_LAYOUT_5POINT1, AUDIO_LAYOUT_5POINT1_SURROUND));
    RUN("pending", pending_surround_pair_case(false, AUDIO_LAYOUT_5POINT1_SURROUND, AUDIO_LAYOUT_5POINT1));
    RUN("pending", pending_surround_pair_case(true, AUDIO_LAYOUT_5POINT1_SURROUND, AUDIO_LAYOUT_5POINT1_SURROUND));
    RUN("pending", pending_identity_case(false));
