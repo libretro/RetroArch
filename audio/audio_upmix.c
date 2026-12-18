@@ -377,27 +377,71 @@ static size_t downmix_six_f32_sse2(float *out, int16_t *pcm, const float *in,
    return f;
 }
 
+static INLINE __m128 downmix_seven_pair_sse2(const float *a, const float *b,
+      const __m128 *g)
+{
+   __m128 acc = downmix_four_channels_sse2(_mm_setzero_ps(), a, b, g);
+   /* Overlap channel four to keep both loads within their frames. */
+   __m128 x = _mm_loadu_ps(a + 3);
+   __m128 y = _mm_loadu_ps(b + 3);
+   acc = _mm_add_ps(acc, _mm_mul_ps(_mm_shuffle_ps(x, y, 0x55), g[4]));
+   acc = _mm_add_ps(acc, _mm_mul_ps(_mm_shuffle_ps(x, y, 0xaa), g[5]));
+   acc = _mm_add_ps(acc, _mm_mul_ps(_mm_shuffle_ps(x, y, 0xff), g[6]));
+   return acc;
+}
+
 #if defined(__GNUC__)
 __attribute__((noinline))
 #endif
-static size_t downmix_seven_f32_sse2(float *out, int16_t *pcm, const float *in,
+static size_t downmix_seven_pcm_sse2(int16_t *pcm, const float *in,
+      size_t frames, const __m128 *g, bool reverse)
+{
+   size_t first = reverse ? 7 : 0;
+   size_t second = reverse ? 0 : 7;
+   size_t f = 0;
+   /* Pack two pairs per store. Rewind reverses both the pair order
+    * and the frames within each pair. */
+   for (; f + 4 <= frames; f += 4, in += 28)
+   {
+      size_t o = (reverse ? frames - f - 4 : f) * 2;
+      __m128i a = upmix_narrow_four(downmix_seven_pair_sse2(
+            in + first, in + second, g));
+      __m128i b = upmix_narrow_four(downmix_seven_pair_sse2(
+            in + first + 14, in + second + 14, g));
+      _mm_storeu_si128((__m128i*)(pcm + o),
+            reverse ? _mm_packs_epi32(b, a) : _mm_packs_epi32(a, b));
+   }
+   if (frames - f >= 2)
+   {
+      size_t o = (reverse ? frames - f - 2 : f) * 2;
+      __m128 acc = downmix_seven_pair_sse2(in + first, in + second, g);
+      __m128i samples = upmix_narrow_four(acc);
+      _mm_storel_epi64((__m128i*)(pcm + o), _mm_packs_epi32(samples, samples));
+      f += 2;
+   }
+   return f;
+}
+
+#if defined(__GNUC__)
+__attribute__((noinline))
+#endif
+static size_t downmix_seven_f32_sse2(float *out, const float *in,
       size_t frames, const __m128 *__restrict g, bool reverse, unsigned stride)
 {
    size_t first = reverse ? 7 : 0;
    size_t second = reverse ? 0 : 7;
    size_t f;
-   for (f = 0; f + 2 <= frames; f += 2, in += 14)
+   size_t o = reverse && frames >= 2 ? (frames - 2) * stride : 0;
+   size_t step = 2 * (size_t)stride;
+   if (reverse)
+      step = 0 - step;
+#if defined(__GNUC__) && !defined(__clang__) && __GNUC__ >= 8
+#pragma GCC unroll 2
+#endif
+   for (f = 0; f + 2 <= frames; f += 2, in += 14, o += step)
    {
-      size_t o = (reverse ? frames - f - 2 : f) * stride;
-      __m128 acc = downmix_four_channels_sse2(_mm_setzero_ps(),
-            in + first, in + second, g);
-      /* Overlap channel four to keep both loads within their frames. */
-      __m128 x = _mm_loadu_ps(in + first + 3);
-      __m128 y = _mm_loadu_ps(in + second + 3);
-      acc = _mm_add_ps(acc, _mm_mul_ps(_mm_shuffle_ps(x, y, 0x55), g[4]));
-      acc = _mm_add_ps(acc, _mm_mul_ps(_mm_shuffle_ps(x, y, 0xaa), g[5]));
-      acc = _mm_add_ps(acc, _mm_mul_ps(_mm_shuffle_ps(x, y, 0xff), g[6]));
-      downmix_store_f32_sse2(out, pcm, o, stride, acc);
+      __m128 acc = downmix_seven_pair_sse2(in + first, in + second, g);
+      downmix_store_two(out + o, &acc, stride, sizeof(float));
    }
    return f;
 }
@@ -624,7 +668,19 @@ static size_t downmix_f32_simd(float *out, int16_t *pcm, const float *in, size_t
       return downmix_six_f32_sse2(out, pcm, in, frames, g, reverse, stride);
    }
    if (n == 7)
-      return downmix_seven_f32_sse2(out, pcm, in, frames, g, reverse, stride);
+   {
+      if (pcm && stride == 2)
+         return downmix_seven_pcm_sse2(pcm, in, frames, g, reverse);
+      if (!pcm)
+         return downmix_seven_f32_sse2(out, in, frames, g, reverse, stride);
+      for (; f + 2 <= frames; f += 2, in += 14)
+      {
+         size_t o = (reverse ? frames - f - 2 : f) * stride;
+         __m128 acc = downmix_seven_pair_sse2(in + first, in + second, g);
+         downmix_store_f32_sse2(NULL, pcm, o, stride, acc);
+      }
+      return f;
+   }
 #endif
    for (; f + 2 <= frames; f += 2)
    {
