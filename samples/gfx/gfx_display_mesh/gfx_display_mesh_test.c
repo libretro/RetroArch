@@ -256,7 +256,7 @@ static void ribbon_motion(void)
    for (i = 0; i < MENU_RIBBON_PARTICLES; i++)
    {
       float light = a->data[1 + i][3];
-      if (a->particles[i].y > 0.0f)
+      if (a->data[1 + i][1] > 0.0f)
          above++;
       CHECK(a->data[1 + i][2] >= 0.5f && a->data[1 + i][2] <= 12.0f,
             "sparkle fill cost is bounded");
@@ -267,7 +267,7 @@ static void ribbon_motion(void)
       CHECK(a->particles[i].age >= 0.0f
             && a->particles[i].age < a->particles[i].life,
             "particles renew their own lifetimes");
-      CHECK(fabsf(a->particles[i].y) < 0.9f,
+      CHECK(fabsf(a->data[1 + i][1]) < 0.9f,
             "dust remains near the ribbon");
    }
    CHECK(above > 0 && above < MENU_RIBBON_PARTICLES / 2,
@@ -300,6 +300,53 @@ static void ribbon_motion(void)
    CHECK(a->data[49][2] == 0.4f, "menu fading reaches both sheet and dust");
    free(a);
    free(b);
+}
+
+static void ribbon_sparkle_layers(void)
+{
+   menu_ribbon_t *r = (menu_ribbon_t*)calloc(1, sizeof(*r));
+   unsigned frame, i, samples = 0, visible = 0, fine = 0, soft = 0;
+   float peak = 0.0f;
+   CHECK(r != NULL, "allocate sparkle layer fixture");
+   if (!r)
+      return;
+   for (frame = 0; frame <= 1800; frame++)
+   {
+      menu_ribbon_update(r, frame / 60.0, 1280, 720, 1.0f);
+      if (frame < 120 || frame % 60)
+         continue;
+      samples++;
+      for (i = 0; i < MENU_RIBBON_PARTICLES; i++)
+      {
+         const float *light = r->data[1 + i];
+         if (light[3] > 0.18f && fabsf(light[0]) < 1.0f)
+         {
+            visible++;
+            if (light[2] < 2.0f)
+               fine++;
+         }
+         if (light[2] > 2.6f && light[3] > 0.03f && light[3] < 0.5f
+               && fabsf(light[0]) < 1.0f)
+            soft++;
+         if (light[3] > peak)
+            peak = light[3];
+         CHECK(fabsf(light[0]) < 1.5f && fabsf(light[1]) < 0.9f,
+               "curved drift remains bounded");
+      }
+   }
+   CHECK(visible >= samples * 24,
+         "a sustained layer of motes remains visible between glints");
+   CHECK(fine >= samples * 18 && soft >= samples * 3,
+         "fine lights coexist with a few soft foreground lights");
+   CHECK(peak < 2.2f, "sparkle peaks do not overwhelm the menu");
+   menu_ribbon_update(r, 30.0, 7680, 4320, 1.0f);
+   for (i = 0; i < MENU_RIBBON_PARTICLES; i++)
+      CHECK(r->data[1 + i][2] <= 12.0f,
+            "foreground lights retain the pixel radius cap at 8K");
+   menu_ribbon_update(r, 30.0, 0, 0, 1.0f);
+   CHECK(r->data[49][0] == 1.0f && r->data[49][1] == 0.0f,
+         "zero-sized outputs do not divide by zero");
+   free(r);
 }
 
 /* The glow's passes as the GPU runs them: bilinear, clamped reads */
@@ -719,6 +766,7 @@ int main(void)
    const unsigned vd = VIDEO_SCALE_PACK(640, 480);
 
    ribbon_motion();
+   ribbon_sparkle_layers();
    bloom_plans();
    blur_plans();
 

@@ -14,7 +14,7 @@
 typedef struct menu_ribbon_particle
 {
    double born;
-   float x, y, x0, y0, vx, vy, age, life, depth, phase;
+   float x0, y0, vx, vy, age, life, depth, phase;
 } menu_ribbon_particle_t;
 
 /* A function of the menu's clock alone: particles are reborn in the
@@ -165,30 +165,44 @@ static INLINE void menu_ribbon_update(menu_ribbon_t *r, double now,
    for (i = 0; i < MENU_RIBBON_PARTICLES; i++)
    {
       menu_ribbon_particle_t *p = &r->particles[i];
-      float fade, pulse, sparkle, sway, radius;
+      float fade, pulse, sparkle, sway, lift, radius, light;
       p->age  = (float)(r->time - p->born);
       sway    = sinf(p->age * (0.18f + 0.12f * p->depth) + p->phase);
-      p->x    = p->x0 + p->vx * p->age + sway * 0.012f * p->depth;
-      p->y    = p->y0 + p->vy * p->age;
-      fade    = p->age / p->life;
-      pulse   = sinf(p->age * (1.2f + 1.7f * p->depth) + p->phase)
-            * sinf(p->age * 2.3f + p->phase * 3.1f);
-      sparkle = pulse > 0.0f ? pulse * pulse : 0.0f;
+      lift    = sinf(p->age * (0.16f + 0.08f * p->depth) + p->phase * 1.7f);
+      pulse   = 0.5f + 0.5f * sinf(p->age * (0.75f + 1.1f * p->depth)
+            + p->phase);
+      sparkle = pulse * pulse;
       sparkle *= sparkle;
+      sparkle *= sparkle;
+      fade = p->age / p->life;
       fade = fade < 0.5f ? fade * 6.0f : (1.0f - fade) * 5.0f;
       if (fade > 1.0f)
          fade = 1.0f;
       fade *= fade * (3.0f - 2.0f * fade);
-      data[1 + i][0] = p->x;
-      data[1 + i][1] = p->y;
+      data[1 + i][0] = p->x0 + p->vx * p->age
+            + sway * 0.018f * (0.4f + p->depth);
+      data[1 + i][1] = p->y0 + p->vy * p->age
+            + lift * 0.012f * (0.5f + p->depth);
+      if (i % 8 == 3)
+      {
+         /* A few dim, broad lights supply the foreground depth. */
+         radius = 4.5f + 2.0f * p->depth + 0.5f * pulse;
+         light  = 0.10f + 0.08f * p->depth + 0.10f * pulse;
+      }
+      else if (!(i % 4))
+      {
+         radius = 1.5f + 1.4f * p->depth + 3.8f * sparkle;
+         light  = 0.24f + 0.20f * p->depth + 1.4f * sparkle;
+      }
+      else
+      {
+         radius = 1.35f + 1.6f * p->depth * p->depth + 0.55f * sparkle;
+         light  = 0.22f + 0.22f * p->depth + 0.14f * pulse + 0.55f * sparkle;
+      }
       /* Physical pixels, capped even on very large displays. */
-      radius = (1.0f + 2.0f * p->depth * p->depth
-            + (i % 4 ? 2.0f : 6.0f) * sparkle) * scale;
-      if (radius > 12.0f)
-         radius = 12.0f;
-      data[1 + i][2] = radius;
-      data[1 + i][3] = fade * (0.08f + 0.20f * p->depth
-            + (1.0f + p->depth) * sparkle * 2.5f);
+      radius *= scale;
+      data[1 + i][2] = radius > 12.0f ? 12.0f : radius;
+      data[1 + i][3] = fade * light;
    }
    data[0][0]  = (float)(r->time * MENU_RIBBON_SPEED);
    data[49][0] = width ? (float)height / width : 1.0f;
