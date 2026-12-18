@@ -27,6 +27,7 @@ enum menu_tile_button
 
 typedef struct menu_tile_page
 {
+   gfx_thumbnail_t *live; /* Borrowed from the viewer. */
    menu_tile_sort_t sort;
    menu_tile_t items[MENU_TILES_MAX];
    char title[256];
@@ -247,6 +248,7 @@ static unsigned menu_tile_slot(const menu_tile_page_t *page, unsigned i)
 
 static void menu_tiles_copy_input(menu_tile_page_t *dst, const menu_tile_page_t *src)
 {
+   dst->live = src->live;
    dst->selected = src->selected;
    dst->focus_dx = src->focus_dx;
    dst->focus_dy = src->focus_dy;
@@ -876,7 +878,8 @@ bool menu_tiles_pointer(int x, int y, unsigned dims, bool down, int *result)
    return true;
 }
 
-bool menu_tiles_update(unsigned dims, bool blocked)
+bool menu_tiles_update(unsigned dims, bool blocked,
+      gfx_thumbnail_t *primary, gfx_thumbnail_t *secondary)
 {
    struct menu_state *st = menu_state_get_ptr();
    file_list_t *list;
@@ -1078,6 +1081,26 @@ bool menu_tiles_update(unsigned dims, bool blocked)
       tiles.height -= header;
    tiles.total = list->size;
    tiles.selected = MIN(st->selection_ptr, list->size-1);
+   /* Grid mode bypasses the driver's normal preview update. Keep the
+    * open stream ticking even while its poster is still queued. */
+   tiles.live = NULL;
+   for (i = 0; i < 2; i++)
+   {
+      gfx_thumbnail_t *thumb = i ? secondary : primary;
+      const char *name = list->list[tiles.selected].path;
+      char full[PATH_MAX_LENGTH];
+      if (!thumb || !(thumb->flags & GFX_THUMB_FLAG_ANIM_ACTIVE))
+         continue;
+      if (!name || !*name || fill_pathname_join(full, path, name, sizeof(full)) >= sizeof(full)
+            || !gfx_thumbnail_has_file(thumb, full))
+      {
+         gfx_thumbnail_reset(thumb);
+         continue;
+      }
+      gfx_thumbnail_animate(thumb, menu_driver_get_current_time());
+      if (!(thumb->flags & GFX_THUMB_FLAG_MEDIA_ENDED))
+         tiles.live = thumb;
+   }
    capacity = tiles.rows * tiles.columns;
    /* Keep the selection at the same relative height across reflow. */
    if (resized)
@@ -2166,8 +2189,11 @@ bool menu_tiles_frame(video_frame_info_t *info, const font_data_t *font,
       unsigned surface = selected ? theme->selection :
             (int)i == tiles_view.hover ? theme->hover : theme->background;
       uintptr_t texture = 0;
+      bool live = selected && tiles_view.live &&
+            retro_atomic_load_acquire_int(&tiles_view.live->status) == GFX_THUMBNAIL_STATUS_AVAILABLE;
+      gfx_thumbnail_t *art = live ? tiles_view.live : &tiles_art[slot];
       bool preview = (tile->image || tile->movie) &&
-            retro_atomic_load_acquire_int(&tiles_art[slot].status) == GFX_THUMBNAIL_STATUS_AVAILABLE;
+            retro_atomic_load_acquire_int(&art->status) == GFX_THUMBNAIL_STATUS_AVAILABLE;
       bool folder_preview = tiles_view.folder_previews && tile->folder && !tile->parent &&
             retro_atomic_load_acquire_int(&tiles_art[slot].status) == GFX_THUMBNAIL_STATUS_AVAILABLE;
       const menu_tile_icons_t *icons = (3 * (surface >> 16) +
@@ -2189,7 +2215,7 @@ bool menu_tiles_frame(video_frame_info_t *info, const font_data_t *font,
                tile->movie ? FILE_TYPE_MOVIE :
                tile->image ? FILE_TYPE_IMAGE : FILE_TYPE_PLAIN);
       if (preview)
-         gfx_thumbnail_draw_rounded(info->userdata,info->dims,&tiles_art[slot],stacked ? tx : x,top,
+         gfx_thumbnail_draw_rounded(info->userdata,info->dims,art,stacked ? tx : x,top,
                VIDEO_SCALE_PACK(stacked ? tw : size,size),theme->draw_highlight ? unit/5 : 0);
       else if (texture)
       {
@@ -2274,7 +2300,7 @@ bool menu_tiles_frame(video_frame_info_t *info, const font_data_t *font,
          gfx_thumbnail_draw(info->userdata,info->dims,&tiles_art[slot],
                x+size/5,top+size/3,VIDEO_SCALE_PACK(size*3/5,size*5/12),
                GFX_THUMBNAIL_ALIGN_CENTRE,1,1,NULL);
-      if (tile->movie && preview && theme->play_icon && theme->icon_backplate)
+      if (!live && tile->movie && preview && theme->play_icon && theme->icon_backplate)
       {
          /* Anchor to the fitted poster, including portrait and letterboxed
           * videos. The play icon has a transparent triangle at its centre. */
@@ -2295,7 +2321,7 @@ bool menu_tiles_frame(video_frame_info_t *info, const font_data_t *font,
          menu_tile_quad(info,bx,by,diameter,diameter,0x101418,0.90f,&mask);
          menu_tile_quad(info,bx,by,diameter,diameter,0xFFFFFF,1.0f,&play);
       }
-      else if (tile->movie && !texture)
+      else if (!live && tile->movie && !texture)
       {
          /* Mark videos even while a poster is pending or unavailable. */
          int d = MAX(1, MIN(size/3, unit/2)/10);
