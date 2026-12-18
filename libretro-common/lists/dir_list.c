@@ -733,12 +733,14 @@ static bool dir_list_iter_push(dir_list_iter_t *iter,
    struct dir_list_iter_frame *frame;
    if (iter->depth == iter->cap)
    {
-      size_t new_cap = iter->cap ? (iter->cap * 2) : 8;
-      struct dir_list_iter_frame *new_stack =
-            (struct dir_list_iter_frame*)realloc(iter->stack,
-                  new_cap * sizeof(*new_stack));
+      size_t new_cap = iter->cap * 2;
+      bool embedded = iter->stack == (struct dir_list_iter_frame*)(iter + 1);
+      struct dir_list_iter_frame *new_stack = (struct dir_list_iter_frame*)
+            realloc(embedded ? NULL : iter->stack, new_cap * sizeof(*new_stack));
       if (!new_stack)
          return false;
+      if (embedded)
+         memcpy(new_stack, iter->stack, iter->depth * sizeof(*new_stack));
       iter->stack = new_stack;
       iter->cap   = new_cap;
    }
@@ -755,14 +757,15 @@ static dir_list_iter_t *dir_list_iter_init(const char *dir, const char *ext,
    dir_list_iter_t *iter;
    struct RDIR *entry;
    size_t dir_len, ext_bytes, count, base;
+   size_t frames = recursive ? 4 : 1;
    char *storage;
 
    if (!dir || (!list && !emit))
       return NULL;
 
-   /* A flat walk needs exactly one frame. Recursive walks retain a
-    * growable stack. Only full-path listings need the prefix buffer. */
-   base = sizeof(*iter) + (recursive ? 0 : sizeof(*iter->stack))
+   /* Keep shallow walks in one allocation. Only deeper recursion
+    * moves the frames to a separate growable stack. */
+   base = sizeof(*iter) + frames * sizeof(*iter->stack)
          + (emit ? 0 : PATH_MAX_LENGTH);
    count = dir_list_filter_size(ext, &ext_bytes);
    if (ext_bytes > (size_t)-1 - base || count > (size_t)-1 - base - ext_bytes)
@@ -770,12 +773,9 @@ static dir_list_iter_t *dir_list_iter_init(const char *dir, const char *ext,
    if (!(iter = (dir_list_iter_t*)malloc(base + ext_bytes + count)))
       return NULL;
    memset(iter, 0, sizeof(*iter));
-   if (!recursive)
-   {
-      iter->stack = (struct dir_list_iter_frame*)(iter + 1);
-      iter->cap   = 1;
-   }
-   storage = recursive ? (char*)(iter + 1) : (char*)(iter->stack + 1);
+   iter->stack = (struct dir_list_iter_frame*)(iter + 1);
+   iter->cap   = frames;
+   storage     = (char*)(iter->stack + frames);
    if (!emit)
       iter->path = storage + ext_bytes + count;
 
@@ -1021,7 +1021,7 @@ void dir_list_iter_free(dir_list_iter_t *iter)
       return;
    for (i = 0; i < iter->depth; i++)
       retro_closedir(iter->stack[i].entry);
-   if (iter->recursive)
+   if (iter->stack != (struct dir_list_iter_frame*)(iter + 1))
       free(iter->stack);
    free(iter);
 }
