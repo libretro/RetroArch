@@ -9104,6 +9104,16 @@ static int menu_displaylist_parse_input_device_type_list(
 
 /* A controller's Plays As: Auto, then 1 to Max Users; the row goes
  * in each item's label, as for the input descriptions. */
+/* Input dropdowns pass the original menu type back to the callback as
+ * a decimal label shared by every row. The caller has cleared the list. */
+static const char *menu_displaylist_input_label(char *end, unsigned type)
+{
+   menu_displaylist_lend_begin(&menu_displaylist_setting_lend,
+         menu_displaylist_lend.setting_rows,
+         sizeof(menu_displaylist_lend.setting_rows));
+   return menu_displaylist_lend_int(end, type);
+}
+
 static unsigned menu_displaylist_parse_input_plays_as_list(
       menu_displaylist_info_t *info, settings_t *settings)
 {
@@ -9112,7 +9122,7 @@ static unsigned menu_displaylist_parse_input_plays_as_list(
    unsigned p, current, row;
    unsigned count             = 0;
    unsigned max_users         = settings->uints.input_max_users;
-   struct menu_state *menu_st = menu_state_get_ptr();
+   const char *label;
 
    if (     info->type < MENU_SETTINGS_INPUT_PLAYS_AS_BEGIN
          || info->type > MENU_SETTINGS_INPUT_PLAYS_AS_END)
@@ -9123,27 +9133,16 @@ static unsigned menu_displaylist_parse_input_plays_as_list(
    current = (row < MAX_INPUT_DEVICES)
       ? input_config_plays_as_player(row)
       : input_config_plays_as_entry_player(row - MAX_INPUT_DEVICES);
-   snprintf(entry_lbl, sizeof(entry_lbl), "%u", info->type);
+   label   = menu_displaylist_input_label(entry_lbl + sizeof(entry_lbl), info->type);
 
    for (p = 0; p <= max_users; p++)
    {
-      if (p)
-         snprintf(text, sizeof(text), "%u", p);
-      else
-         strlcpy(text, msg_hash_to_str(MENU_ENUM_LABEL_VALUE_AUTO),
-               sizeof(text));
-      if (!menu_entries_append(info->list, text, entry_lbl, MSG_UNKNOWN,
-               MENU_SETTING_DROPDOWN_ITEM_INPUT_PLAYS_AS, 0, p, NULL))
-         continue;
-      if (p == current)
-      {
-         menu_file_list_cbs_t *cbs = (menu_file_list_cbs_t*)
-            info->list->list[count].actiondata;
-         if (cbs)
-            cbs->checked           = true;
-         menu_st->selection_ptr    = count;
-      }
-      count++;
+      const char *name = p
+            ? menu_displaylist_lend_int(text + sizeof(text), p)
+            : msg_hash_to_str(MENU_ENUM_LABEL_VALUE_AUTO);
+      count += menu_entries_append_dropdown(info->list, name, label,
+            MSG_UNKNOWN, MENU_SETTING_DROPDOWN_ITEM_INPUT_PLAYS_AS,
+            0, p, p == current);
    }
    return count;
 }
@@ -9278,10 +9277,6 @@ static int menu_displaylist_parse_input_description_list(
    unsigned mapped_port;
    unsigned count                = 0;
    rarch_system_info_t *sys_info = &runloop_state_get_ptr()->system;
-   size_t menu_index             = 0;
-   struct menu_state *menu_st    = menu_state_get_ptr();
-
-   entry_lbl[0] = '\0';
 
    if (!settings)
       return 0;
@@ -9305,43 +9300,13 @@ static int menu_displaylist_parse_input_description_list(
          || (!sys_info->input_desc_btn[mapped_port][current_remap_idx] || !*sys_info->input_desc_btn[mapped_port][current_remap_idx]))
       current_remap_idx = RARCH_UNMAPPED;
 
-   /* An annoyance: Menu entries do not have
-    * enough parameters to pass on all the information
-    * required to interpret a remap selection without
-    * adding workarounds...
-    * We need to record the current user/button indices,
-    * and so have to convert 'info->type' to a string
-    * and pass it as the entry label... */
-   snprintf(entry_lbl, sizeof(entry_lbl), "%u", info->type);
+   entry_lbl_row = menu_displaylist_input_label(
+         entry_lbl + sizeof(entry_lbl), info->type);
 
-   /* Rows' text and the label they share are lent from the setting
-    * dropdowns' region, not strdup()ed per row; the caller cleared
-    * the list first */
-   menu_displaylist_lend_begin(&menu_displaylist_setting_lend,
-         menu_displaylist_lend.setting_rows,
-         sizeof(menu_displaylist_lend.setting_rows));
-   entry_lbl_row = menu_displaylist_lend_copy(&menu_displaylist_setting_lend, entry_lbl);
-
-   /* Add 'unmapped' entry */
-   if (menu_entries_append(info->list,
-         RARCH_NO_BIND,
-         entry_lbl_row,
-         MENU_ENUM_LABEL_INPUT_DESCRIPTION,
+   count += menu_entries_append_dropdown(info->list, RARCH_NO_BIND,
+         entry_lbl_row, MENU_ENUM_LABEL_INPUT_DESCRIPTION,
          MENU_SETTING_DROPDOWN_ITEM_INPUT_DESCRIPTION,
-         0, RARCH_UNMAPPED, NULL))
-   {
-      /* Add checkmark if input is currently unmapped */
-      if (current_remap_idx == RARCH_UNMAPPED)
-      {
-         menu_file_list_cbs_t *cbs  = (menu_file_list_cbs_t*)info->list->list[menu_index].actiondata;
-         if (cbs)
-            cbs->checked            = true;
-         menu_st->selection_ptr     = menu_index;
-      }
-
-      count++;
-      menu_index++;
-   }
+         0, RARCH_UNMAPPED, current_remap_idx == RARCH_UNMAPPED);
 
    /* Loop over core input definitions */
    for (j = 0; j < RARCH_CUSTOM_BIND_LIST_END; j++)
@@ -9383,27 +9348,10 @@ static int menu_displaylist_parse_input_description_list(
             continue;
          menu_displaylist_lend_commit(&menu_displaylist_setting_lend, row, _len);
 
-         /* Add menu entry */
-         if (menu_entries_append(info->list,
-               row,
-               entry_lbl_row,
+         count += menu_entries_append_dropdown(info->list, row, entry_lbl_row,
                MENU_ENUM_LABEL_INPUT_DESCRIPTION,
                MENU_SETTING_DROPDOWN_ITEM_INPUT_DESCRIPTION,
-               0, i, NULL))
-         {
-            /* Add checkmark if input is currently
-             * mapped to this entry */
-            if (current_remap_idx == i)
-            {
-               menu_file_list_cbs_t *cbs  = (menu_file_list_cbs_t*)info->list->list[menu_index].actiondata;
-               if (cbs)
-                  cbs->checked            = true;
-               menu_st->selection_ptr     = menu_index;
-            }
-
-            count++;
-            menu_index++;
-         }
+               0, i, current_remap_idx == i);
       }
    }
 
@@ -9416,29 +9364,16 @@ static unsigned menu_displaylist_parse_netplay_mitm_server_list(
 {
    size_t i;
    unsigned count                  = 0;
-   struct menu_state *menu_st      = menu_state_get_ptr();
 
    for (i = 0; i < ARRAY_SIZE(netplay_mitm_server_list); i++)
    {
       const mitm_server_t *server = &netplay_mitm_server_list[i];
 
-      if (menu_entries_append(info_list,
+      count += menu_entries_append_dropdown(info_list,
             msg_hash_to_str(server->description), server->name,
             MENU_ENUM_LABEL_NETPLAY_MITM_SERVER_LOCATION,
             MENU_SETTING_DROPDOWN_ITEM_NETPLAY_MITM_SERVER,
-            0, i, NULL))
-      {
-         if (string_is_equal(server->name, netplay_mitm_server))
-         {
-            menu_file_list_cbs_t *cbs  =
-               (menu_file_list_cbs_t*)info_list->list[count].actiondata;
-            if (cbs)
-               cbs->checked            = true;
-            menu_st->selection_ptr     = count;
-         }
-
-         count++;
-      }
+            0, i, string_is_equal(server->name, netplay_mitm_server));
    }
 
    return count;
@@ -9454,8 +9389,6 @@ static int menu_displaylist_parse_input_description_kbd_list(
    unsigned current_key_id;
    unsigned user_idx, btn_idx;
    unsigned count             = 0;
-
-   entry_lbl[0] = '\0';
 
    if (!settings)
       return 0;
@@ -9474,22 +9407,8 @@ static int menu_displaylist_parse_input_description_kbd_list(
    if (current_key_id >= (RARCH_MAX_KEYS + MENU_SETTINGS_INPUT_DESC_KBD_BEGIN))
       current_key_id = RETROK_FIRST;
 
-   /* An annoyance: Menu entries do not have
-    * enough parameters to pass on all the information
-    * required to interpret a remap selection without
-    * adding workarounds...
-    * We need to record the current user/button indices,
-    * and so have to convert 'info_type' to a string
-    * and pass it as the entry label... */
-   snprintf(entry_lbl, sizeof(entry_lbl), "%u", info_type);
-
-   /* Rows' text and the label they share are lent from the setting
-    * dropdowns' region, not strdup()ed per row; the caller cleared
-    * the list first */
-   menu_displaylist_lend_begin(&menu_displaylist_setting_lend,
-         menu_displaylist_lend.setting_rows,
-         sizeof(menu_displaylist_lend.setting_rows));
-   entry_lbl_row = menu_displaylist_lend_copy(&menu_displaylist_setting_lend, entry_lbl);
+   entry_lbl_row = menu_displaylist_input_label(
+         entry_lbl + sizeof(entry_lbl), info_type);
 
    /* Loop over keyboard keys */
    for (i = 0; i < RARCH_MAX_KEYS; i++)
