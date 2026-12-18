@@ -54,12 +54,15 @@ typedef struct rwebinput_key_to_code_map_entry
 
 typedef struct rwebinput_keyboard_event
 {
-   int type;
-   EmscriptenKeyboardEvent event;
+   uint32_t keycode;
+   uint32_t character;
+   uint16_t mod;
+   bool keydown;
 } rwebinput_keyboard_event_t;
 
 typedef struct rwebinput_keyboard_event_queue
 {
+   rwebinput_keyboard_event_t local[8];
    rwebinput_keyboard_event_t *events;
    size_t count;
    size_t max_size;
@@ -252,45 +255,58 @@ static EM_BOOL rwebinput_keyboard_cb(int event_type,
    const EmscriptenKeyboardEvent *key_event, void *user_data)
 {
    rwebinput_input_t *rwebinput = (rwebinput_input_t*)user_data;
+   rwebinput_keyboard_event_queue_t *queue = &rwebinput->keyboard;
+   rwebinput_keyboard_event_t *event;
+   uint32_t character = 0;
+   uint16_t mod = 0;
 
    if (event_type == EMSCRIPTEN_EVENT_KEYPRESS)
       return EM_TRUE;
 
-   if (rwebinput->keyboard.count >= rwebinput->keyboard.max_size)
+   if (queue->count >= queue->max_size)
    {
-      size_t new_max                   = MAX(1, rwebinput->keyboard.max_size << 1);
-      void  *tmp                       = realloc(rwebinput->keyboard.events,
-         new_max * sizeof(rwebinput->keyboard.events[0]));
-      /* Two bugs in the pre-patch form.
-       *
-       * (1) 'events = realloc(events, ...)' is the classic realloc-
-       *     assign-self leak: on OOM realloc returns NULL but the
-       *     original buffer is still valid; the self-assign
-       *     overwrites the only pointer to it, leaking the whole
-       *     pending-event ring.
-       * (2) max_size was being updated unconditionally after the
-       *     realloc, before the return value was even inspected.
-       *     On OOM we then walked into the field writes below
-       *     which NULL-deref'd 'events' - but the recorded
-       *     max_size claimed the larger size, so any surviving
-       *     state said 'the buffer can hold 2N events' while
-       *     actually holding zero.
-       *
-       * On OOM drop this one event on the floor (the keyboard
-       * event ring is bounded and the loss of a single input
-       * event in a memory-starved system is survivable; we were
-       * going to crash previously).  Both max_size and events
-       * stay at their pre-realloc values. */
+      size_t capacity;
+      rwebinput_keyboard_event_t *tmp;
+      bool local = queue->events == queue->local;
+
+      if (queue->max_size > SIZE_MAX / sizeof(*tmp) / 2)
+         return EM_TRUE;
+      capacity = queue->max_size * 2;
+      tmp = (rwebinput_keyboard_event_t*)realloc(
+            local ? NULL : queue->events, capacity * sizeof(*tmp));
+      /* Keep pending events intact if growth fails. */
       if (!tmp)
          return EM_TRUE;
-      rwebinput->keyboard.events       = tmp;
-      rwebinput->keyboard.max_size     = new_max;
+      if (local)
+         memcpy(tmp, queue->local, sizeof(queue->local));
+      queue->events   = tmp;
+      queue->max_size = capacity;
    }
 
-   rwebinput->keyboard.events[rwebinput->keyboard.count].type = event_type;
-   memcpy(&rwebinput->keyboard.events[rwebinput->keyboard.count].event,
-      key_event, sizeof(*key_event));
-   rwebinput->keyboard.count++;
+   /* Emscripten owns the strings. Decode them during the callback,
+    * leaving keymap translation and delivery for the next poll. */
+   if (utf8len(key_event->key) == 1)
+   {
+      const char *key_ptr = &key_event->key[0];
+      character           = utf8_walk(&key_ptr);
+   }
+
+   if (key_event->ctrlKey)
+      mod |= RETROKMOD_CTRL;
+   if (key_event->altKey)
+      mod |= RETROKMOD_ALT;
+   if (key_event->shiftKey)
+      mod |= RETROKMOD_SHIFT;
+   if (key_event->metaKey)
+      mod |= RETROKMOD_META;
+
+   event = &queue->events[queue->count];
+   event->keydown   = event_type == EMSCRIPTEN_EVENT_KEYDOWN;
+   event->character = character;
+   event->mod       = mod;
+   event->keycode   = encoding_crc32(0, (const uint8_t *)key_event->code,
+      strnlen(key_event->code, sizeof(key_event->code)));
+   queue->count++;
 
    return EM_TRUE;
 }
@@ -453,6 +469,9 @@ static void *rwebinput_input_init(const char *joypad_driver)
 
    if (!rwebinput)
       return NULL;
+
+   rwebinput->keyboard.events   = rwebinput->keyboard.local;
+   rwebinput->keyboard.max_size = ARRAY_SIZE(rwebinput->keyboard.local);
 
    rwebinput_generate_lut();
 
@@ -747,7 +766,8 @@ static void rwebinput_input_free(void *data)
    rwebinput_input_t *rwebinput = (rwebinput_input_t*)data;
 
    platform_emscripten_run_on_browser_thread_sync(rwebinput_remove_event_listeners, NULL);
-   free(rwebinput->keyboard.events);
+   if (rwebinput->keyboard.events != rwebinput->keyboard.local)
+      free(rwebinput->keyboard.events);
    free(data);
 }
 
@@ -833,33 +853,10 @@ static void rwebinput_process_keyboard_events(
       rwebinput_input_t *rwebinput,
       rwebinput_keyboard_event_t *event)
 {
-   uint32_t keycode;
-   unsigned translated_keycode;
-   uint32_t character                       = 0;
-   uint16_t mod                             = 0;
-   const EmscriptenKeyboardEvent *key_event = &event->event;
-   bool keydown                             =
-      event->type == EMSCRIPTEN_EVENT_KEYDOWN;
-
-   /* a printable key: populate character field */
-   if (utf8len(key_event->key) == 1)
-   {
-      const char *key_ptr = &key_event->key[0];
-      character           = utf8_walk(&key_ptr);
-   }
-
-   if (key_event->ctrlKey)
-      mod |= RETROKMOD_CTRL;
-   if (key_event->altKey)
-      mod |= RETROKMOD_ALT;
-   if (key_event->shiftKey)
-      mod |= RETROKMOD_SHIFT;
-   if (key_event->metaKey)
-      mod |= RETROKMOD_META;
-
-   keycode = encoding_crc32(0, (const uint8_t *)key_event->code,
-      strnlen(key_event->code, sizeof(key_event->code)));
-   translated_keycode = input_keymaps_translate_keysym_to_rk(keycode);
+   unsigned translated_keycode = input_keymaps_translate_keysym_to_rk(event->keycode);
+   uint32_t character = event->character;
+   uint16_t mod       = event->mod;
+   bool keydown       = event->keydown;
 
    if (     translated_keycode == RETROK_BACKSPACE)
       character = '\b';
