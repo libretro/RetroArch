@@ -7601,27 +7601,29 @@ static bool menu_history_in_main_menu(const char *menu_ident,
          || (!strcmp(menu_ident, "xmb") && !settings->bools.menu_xmb_show_horizontal_list);
 }
 
-/* Return the borrowed filename for a regular playlist. History and
- * favourites are handled separately by the calling menus. */
-static VIDEO_NOINLINE const char *menu_playlist_collection_file(
-      const char *path, char *display_name)
+/* The thumbnail updater uses archive-aware names and includes history
+ * and favourites. Collection menus handle those playlists separately. */
+static VIDEO_NOINLINE const char *menu_playlist_file(
+      const char *path, char *display_name, bool thumbnails)
 {
    const char *file;
    const char *ext;
-   size_t len;
 
    if (!path || !*path)
       return NULL;
-   file = path_basename_nocompression(path);
+   file = thumbnails ? path_basename(path) : path_basename_nocompression(path);
    ext  = strrchr(file, '.');
    if (!ext || !string_is_equal_noncase(ext + 1, "lpl"))
       return NULL;
 
-   /* Only the extension check is case insensitive. */
-   len = (size_t)(ext - file) + STRLEN_CONST(".lpl");
-   if (string_ends_with_size(file, "_history.lpl", len, STRLEN_CONST("_history.lpl"))
-         || !strcmp(file, FILE_PATH_CONTENT_FAVORITES))
-      return NULL;
+   if (!thumbnails)
+   {
+      /* Only the extension check is case insensitive. */
+      size_t len = (size_t)(ext - file) + STRLEN_CONST(".lpl");
+      if (string_ends_with_size(file, "_history.lpl", len, STRLEN_CONST("_history.lpl"))
+            || !strcmp(file, FILE_PATH_CONTENT_FAVORITES))
+         return NULL;
+   }
    if (display_name)
    {
       size_t stem = (size_t)(ext - file);
@@ -7816,20 +7818,21 @@ static unsigned menu_displaylist_parse_playlists(
    if (settings->bools.menu_content_show_explore)
    {
       char lbl[NAME_MAX_LENGTH];
-      size_t _len = strlcpy(lbl, msg_hash_to_str(MENU_ENUM_LABEL_EXPLORE_VIEW),
-            sizeof(lbl));
+      size_t _len = 0;
+      strlcpy_append(lbl, sizeof(lbl), &_len, msg_hash_to_str(MENU_ENUM_LABEL_EXPLORE_VIEW));
+      strlcpy_append(lbl, sizeof(lbl), &_len, ": ");
 
       /* List any custom explore views above playlists */
       for (i = 0; i < list_size; i++)
       {
          const char *path  = str_list.elems[i].data;
          const char *fname = path_basename(path);
-         const char *fext  = path_get_extension(fname);
-         if (!string_is_equal_noncase(fext, "lvw"))
+         const char *dot   = strrchr(fname, '.');
+         if (!dot || !string_is_equal_noncase(dot + 1, "lvw"))
             continue;
 
-         snprintf(lbl + _len, sizeof(lbl) - _len, ": %.*s",
-               (int)(fext - 1 - fname), fname);
+         menu_displaylist_copy_option(lbl + _len, sizeof(lbl) - _len,
+               fname, (size_t)(dot - fname));
          if (menu_entries_append(info_list, lbl, path,
                MENU_ENUM_LABEL_GOTO_EXPLORE,
                MENU_EXPLORE_TAB, 0, (count - content_count), NULL))
@@ -7862,7 +7865,7 @@ static unsigned menu_displaylist_parse_playlists(
       if (file_type == FILE_TYPE_DIRECTORY)
          continue;
 
-      playlist_file = menu_playlist_collection_file(path, NULL);
+      playlist_file = menu_playlist_file(path, NULL, false);
       if (!playlist_file)
          continue;
 
@@ -8132,7 +8135,7 @@ static unsigned menu_displaylist_parse_add_to_playlist_list(file_list_t *list,
          if (str_list->elems[i].attr.i == FILE_TYPE_DIRECTORY)
             continue;
 
-         if (!menu_playlist_collection_file(path, playlist_display_name))
+         if (!menu_playlist_file(path, playlist_display_name, false))
             continue;
 
          menu_entries_append(list, playlist_display_name, path,
@@ -8185,7 +8188,7 @@ static unsigned menu_displaylist_parse_playlist_manager_list(
          if (str_list->elems[i].attr.i == FILE_TYPE_DIRECTORY)
             continue;
 
-         if (!menu_playlist_collection_file(path, NULL))
+         if (!menu_playlist_file(path, NULL, false))
             continue;
 
          if (menu_entries_append_owned(list, path, "",
@@ -8454,14 +8457,9 @@ static unsigned menu_displaylist_parse_pl_thumbnail_download_list(
          if (str_list->elems[i].attr.i == FILE_TYPE_DIRECTORY)
             continue;
 
-         path = path_basename(str_list->elems[i].data);
-
-         if (    (!path || !*path)
-               || !string_is_equal_noncase(path_get_extension(path),
-                  "lpl"))
+         path = menu_playlist_file(str_list->elems[i].data, path_base, true);
+         if (!path)
             continue;
-
-         fill_pathname(path_base, path, "", sizeof(path_base));
 
          menu_entries_append(list, path_base, path,
                MENU_ENUM_LABEL_PL_THUMBNAILS_UPDATER_ENTRY,
