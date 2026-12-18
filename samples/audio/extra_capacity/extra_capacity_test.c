@@ -1086,8 +1086,29 @@ static void check_71_to_51_merge(void)
    }
 }
 
+static void check_51_to_quad_s16(void)
+{
+   static audio_driver_state_t st;
+   int16_t input[] = { 0, 0, 0, 0, 512, 32767, 11, -22, -512, -32768, 33, -44 };
+   const int16_t expected[] = { 32767, 362, 11, -22, -362, -32768, 33, -44 };
+   unsigned sides;
+   st.extra.read_i = input;
+   st.extra.channels = 4;
+   st.out_layout = AUDIO_LAYOUT_QUAD;
+   st.out_channels = 4;
+   for (sides = 0; sides < 2; sides++)
+   {
+      int16_t out[] = { 32700, 0, 0, 0, 0, -32700, 0, 0 };
+      st.extra.positions = (sides ? AUDIO_LAYOUT_5POINT1_SURROUND : AUDIO_LAYOUT_5POINT1)
+            & ~AUDIO_LAYOUT_STEREO;
+      audio_driver_extra_merge_s16(&st, out, 1, 2);
+      CHECK(!memcmp(out, expected, sizeof(expected)));
+   }
+}
+
 int main(void)
 {
+   check_51_to_quad_s16();
    check_71_to_51_merge();
    check_surround_to_71_merge();
    check_matching_surround_merge();
