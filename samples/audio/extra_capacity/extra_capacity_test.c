@@ -467,6 +467,48 @@ static void check_sparse_bypass(void)
    audio_driver_extra_free(&st);
 }
 
+static void check_pcm_bypass_storage(void)
+{
+   static audio_driver_state_t st;
+   int16_t data[8 * 17];
+   unsigned i, mode;
+   for (i = 0; i < 8 * 17; i++)
+      data[i] = (int16_t)(i - 64);
+   for (mode = 0; mode < 3; mode++)
+   {
+      struct audio_record_source core = {0};
+      unsigned before;
+      memset(&st, 0, sizeof(st));
+      st.resampler = &sinc_resampler;
+      st.resampler_quality = RESAMPLER_QUALITY_NORMAL;
+      st.resampler_int16_free = sinc_resampler_int16_free;
+      st.resampler_int16_process = sinc_resampler_int16_process;
+      st.src_ratio_orig = 2;
+      if (mode == 2)
+         AUDIO_FLAGS_SET(&st, AUDIO_FLAG_USE_FLOAT);
+      core.data = data;
+      core.channels = 8;
+      core.frames = 17;
+      core.layout = AUDIO_LAYOUT_7POINT1;
+      st.record_source = &core;
+      CHECK(audio_driver_extra_prepare_input(&st, 6, core.layout & ~AUDIO_LAYOUT_STEREO,
+            17, false, mode == 0, true));
+      CHECK((st.extra.in_i != NULL) == (mode == 2));
+      CHECK((st.extra.out_i != NULL) == (mode != 2));
+      before = heap_calls;
+      st.extra.pending = true;
+      audio_driver_extra_resample(&st, 1.25, 17, false);
+      st.extra.pending = true;
+      audio_driver_extra_resample(&st, 1, 17, true);
+      CHECK(!core.borrow_extras && st.extra.read_int16 && st.extra.out_frames == 17);
+      CHECK(st.extra.read_i == (mode == 2 ? st.extra.in_i : st.extra.out_i));
+      for (i = 0; i < 17 * 6; i++)
+         CHECK(st.extra.read_i[i] == data[i / 6 * 8 + 2 + i % 6]);
+      CHECK(heap_calls == before);
+      audio_driver_extra_free(&st);
+   }
+}
+
 static void check_multichannel_alignment(bool hq)
 {
    static float core_f[127 * AUDIO_PIPE_CANON_CHANNELS];
@@ -1921,6 +1963,7 @@ int main(void)
    check_direct_bypass();
    check_direct_pair();
    check_sparse_bypass();
+   check_pcm_bypass_storage();
    check_multichannel_alignment(false);
    check_multichannel_alignment(true);
    check_scratch_lifecycle();
