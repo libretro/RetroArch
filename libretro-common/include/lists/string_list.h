@@ -89,6 +89,12 @@ bool string_list_find_elem_prefix(const struct string_list *list,
  */
 struct string_list *string_split(const char *str, const char *delim);
 
+/* Allocate a fixed list and its string storage together. The caller
+ * initializes all count elements and fills the bytes at *storage.
+ * Release the whole block with string_list_free(). */
+struct string_list *string_list_new_packed(size_t count, size_t bytes,
+      char **storage);
+
 /**
  * string_split_packed:
  * @str              : string to split

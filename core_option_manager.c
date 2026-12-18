@@ -759,19 +759,6 @@ static size_t core_option_manager_var_num_values(const char *val_start)
    return n;
 }
 
-/* The final count is known. Avoid the default 32 slots for small
- * options and repeated growth for larger ones. */
-static struct string_list *core_option_manager_new_list(size_t count)
-{
-   struct string_list *list = (struct string_list*)calloc(1, sizeof(*list));
-   if (list && !string_list_capacity(list, count))
-   {
-      free(list);
-      return NULL;
-   }
-   return list;
-}
-
 /* Keep the key and description in one allocation. A legacy description
  * is a span ending before the option values, not a terminated string. */
 static bool core_option_manager_copy_key_desc(struct core_option *option,
@@ -1040,7 +1027,14 @@ static bool core_option_manager_parse_option(
       uint32_t *val_hashes, const char **matched_category)
 {
    size_t i;
-   union string_list_elem_attr attr;
+   struct
+   {
+      const char *display;
+      size_t value_size;
+      size_t label_size;
+   } spans[RETRO_NUM_CORE_OPTION_VALUES_MAX];
+   size_t bytes = 0;
+   char *data;
    struct config_entry_list
          *entry               = NULL;
    size_t num_vals            = 0;
@@ -1099,13 +1093,9 @@ static bool core_option_manager_parse_option(
    if ((num_vals = core_option_manager_def_num_values(values)) < 1)
       return false;
 
-   /* Initialise string lists */
-   attr.i             = 0;
-   option->vals       = core_option_manager_new_list(num_vals);
+   /* Size the block while hashing. Keep the resolved labels so the
+    * copy pass needs no string scans or translation lookups. */
    option->val_hashes = val_hashes;
-
-   if (!option->vals)
-      return false;
 
    /* Initialise default value */
    option->default_index = 0;
@@ -1119,7 +1109,6 @@ static bool core_option_manager_parse_option(
             value, values[i].label);
       const char *end;
       size_t value_size, label_size = 0;
-      char *data;
 
       /* The hash scan includes the terminator. Keep a distinct core
        * label after the value and borrow static ON/OFF translations. */
@@ -1130,16 +1119,12 @@ static bool core_option_manager_parse_option(
       else if (display == values[i].label)
          label_size = strlen(display) + 1;
 
-      if (label_size > SIZE_MAX - value_size)
+      if (value_size > SIZE_MAX - bytes || label_size > SIZE_MAX - bytes - value_size)
          return false;
-      data = string_list_append_alloc(option->vals,
-            value_size + label_size - 1, attr);
-      if (!data)
-         return false;
-      memcpy(data, value, value_size);
-      if (label_size)
-         display = (const char*)memcpy(data + value_size, display, label_size);
-      option->vals->elems[i].attr.str = display ? display : data;
+      bytes += value_size + label_size;
+      spans[i].value_size = value_size;
+      spans[i].label_size = label_size;
+      spans[i].display    = display;
 
       /* Check whether this value is the default setting */
       if (option_def->default_value && *option_def->default_value)
@@ -1150,6 +1135,25 @@ static bool core_option_manager_parse_option(
             option->index         = i;
          }
       }
+   }
+
+   if (!(option->vals = string_list_new_packed(num_vals, bytes, &data)))
+      return false;
+   for (i = 0; i < num_vals; i++)
+   {
+      struct string_list_elem *elem = &option->vals->elems[i];
+      elem->data     = data;
+      elem->userdata = NULL;
+      memcpy(data, values[i].value, spans[i].value_size);
+      data += spans[i].value_size;
+      if (spans[i].label_size)
+      {
+         elem->attr.str = data;
+         memcpy(data, spans[i].display, spans[i].label_size);
+         data += spans[i].label_size;
+      }
+      else
+         elem->attr.str = spans[i].display ? spans[i].display : elem->data;
    }
 
    if (config_src)

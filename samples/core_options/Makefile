@@ -9,7 +9,7 @@ INCDIRS := -I$(LIBRETRO_COMM_DIR)/include -I$(CORE_DIR) -I$(CORE_DIR)/deps
 CC ?= gcc
 
 # core_option_manager.c as shipped, on the real config_file,
-# string_list and nested_list. string_list_append_alloc is wrapped so the
+# string_list and nested_list. string_list_new_packed is wrapped so the
 # test can fail any one call.
 SOURCES_C := \
 	core_options_test.c \
@@ -33,7 +33,7 @@ SOURCES_C := \
 
 CFLAGS  += -std=gnu99 -O1 -g1 -Wall -Werror=implicit-function-declaration \
 	$(INCDIRS) -DRARCH_INTERNAL -DHAVE_CONFIGFILE -D_GNU_SOURCE
-LDFLAGS += -Wl,--wrap=string_list_append_alloc
+LDFLAGS += -Wl,--wrap=string_list_new_packed
 
 ifneq ($(SAN),)
    SANITIZER := $(SAN)

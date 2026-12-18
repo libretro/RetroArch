@@ -389,9 +389,28 @@ error:
    return NULL;
 }
 
+struct string_list *string_list_new_packed(size_t count, size_t bytes,
+      char **storage)
+{
+   struct string_list *list;
+   size_t head;
+   if (!storage || count > (SIZE_MAX - sizeof(*list)) / sizeof(*list->elems))
+      return NULL;
+   head = sizeof(*list) + count * sizeof(*list->elems);
+   if (bytes > SIZE_MAX - head)
+      return NULL;
+   if (!(list = (struct string_list*)malloc(head + bytes)))
+      return NULL;
+   list->size  = count;
+   list->cap   = 0;
+   list->elems = count ? (struct string_list_elem*)(list + 1) : NULL;
+   *storage    = (char*)list + head;
+   return list;
+}
+
 struct string_list *string_split_packed(const char *str, const char *delim)
 {
-   size_t i, n, slen, head;
+   size_t i, n, slen;
    char *out;
    const char *p;
    struct string_list *list;
@@ -402,17 +421,8 @@ struct string_list *string_split_packed(const char *str, const char *delim)
 
    string_delim_table(is_delim, delim);
    n    = string_count_tokens_table(str, is_delim, &slen);
-   head = sizeof(*list) + n * sizeof(struct string_list_elem);
-   if (n > (SIZE_MAX - sizeof(*list)) / sizeof(struct string_list_elem)
-         || slen >= SIZE_MAX - head)
+   if (!(list = string_list_new_packed(n, slen + 1, &out)))
       return NULL;
-   if (!(list = (struct string_list*)malloc(head + slen + 1)))
-      return NULL;
-
-   list->size  = n;
-   list->cap   = 0;
-   list->elems = n ? (struct string_list_elem*)(list + 1) : NULL;
-   out         = (char*)list + head;
    p           = str;
 
    for (i = 0; i < n; i++)

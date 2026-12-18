@@ -2,8 +2,8 @@
  *
  * core_option_manager.c is linked as shipped against the real
  * libretro-common config_file, string_list and nested_list.
- * string_list_append_alloc is wrapped (--wrap) so a test can make the
- * Nth append fail and check that the manager refuses the options
+ * string_list_new_packed is wrapped (--wrap) so a test can make the
+ * Nth allocation fail and check that the manager refuses the options
  * cleanly - no write outside a list, no leak - under ASan. */
 
 #include <stdio.h>
@@ -47,28 +47,28 @@ void RARCH_DBG(const char *fmt, ...) { (void)fmt; }
 static unsigned notified = 0;
 void ui_companion_driver_notify_core_options(void) { notified++; }
 
-/* --- the failing append ------------------------------------------- */
+/* --- the failing allocation ------------------------------------------- */
 
-char *__real_string_list_append_alloc(struct string_list *list, size_t len,
-      union string_list_elem_attr attr);
+struct string_list *__real_string_list_new_packed(size_t count, size_t bytes,
+      char **storage);
 
-/* 0: never fail; N: the Nth append from now fails */
-static unsigned append_fail_at;
-static unsigned append_calls;
+/* 0: never fail; N: the Nth allocation from now fails */
+static unsigned allocation_fail_at;
+static unsigned allocation_calls;
 
-char *__wrap_string_list_append_alloc(struct string_list *list, size_t len,
-      union string_list_elem_attr attr)
+struct string_list *__wrap_string_list_new_packed(size_t count, size_t bytes,
+      char **storage)
 {
-   append_calls++;
-   if (append_fail_at && append_calls == append_fail_at)
+   allocation_calls++;
+   if (allocation_fail_at && allocation_calls == allocation_fail_at)
       return NULL;
-   return __real_string_list_append_alloc(list, len, attr);
+   return __real_string_list_new_packed(count, bytes, storage);
 }
 
-static void fail_append(unsigned n)
+static void fail_allocation(unsigned n)
 {
-   append_calls   = 0;
-   append_fail_at = n;
+   allocation_calls   = 0;
+   allocation_fail_at = n;
 }
 
 /* --- fixtures ------------------------------------------------------ */
@@ -150,7 +150,7 @@ static void t_v2(void)
    v2_defs[1].category_key = "unknown";
    v2_defs[2].category_key = "video";
    write_conf("t_flag = \"enabled\"\n");
-   fail_append(0);
+   fail_allocation(0);
 
    opt = core_option_manager_new(CONF_PATH, NULL, &v2_opts, true);
    CHECK(opt != NULL, "manager not created");
@@ -168,7 +168,7 @@ static void t_v2(void)
    if (i != (size_t)-1)
    {
       CHECK(opt->opts[i].vals->size == 3, "t_res value count");
-      CHECK(opt->opts[i].vals->cap == 3, "t_res reserves only the defined slots");
+      CHECK(opt->opts[i].vals->cap == 0, "t_res uses packed values");
       CHECK(core_option_value_label(&opt->opts[i], 1)
             == opt->opts[i].vals->elems[1].data + sizeof("640x480"),
             "custom label follows the owned value");
@@ -208,38 +208,35 @@ static void t_v2(void)
    core_option_manager_free(opt);
 }
 
-/* Each append a v2 parse makes, made to fail in turn: the manager
- * must come back NULL with nothing written past a list. The first
- * failure is the first value of the first option, which a write
- * through 'elems[size - 1]' would have put before the list. */
-static void t_v2_append_failures(void)
+/* Fail each v2 packed list allocation and check partial cleanup. */
+static void t_v2_allocation_failures(void)
 {
    unsigned n, total;
    core_option_manager_t *opt;
 
-   printf("   v2: every value/label allocation failing in turn\n");
+   printf("   v2: every packed list allocation failing in turn\n");
    build_v2();
    write_conf("");
 
-   fail_append(0);
+   fail_allocation(0);
    opt   = core_option_manager_new(CONF_PATH, NULL, &v2_opts, false);
-   total = append_calls;
+   total = allocation_calls;
    core_option_manager_free(opt);
-   CHECK(total > 0, "no appends counted");
+   CHECK(total == 3, "one packed list per option");
 
    for (n = 1; n <= total; n++)
    {
-      fail_append(n);
+      fail_allocation(n);
       opt = core_option_manager_new(CONF_PATH, NULL, &v2_opts, false);
       if (opt)
       {
-         printf("      FAIL: append %u of %u failed and a manager was still made\n",
+         printf("      FAIL: allocation %u of %u failed and a manager was still made\n",
                n, total);
          failures++;
          core_option_manager_free(opt);
       }
    }
-   fail_append(0);
+   fail_allocation(0);
 }
 
 /* --- legacy interface ---------------------------------------------- */
@@ -258,10 +255,10 @@ static void t_legacy(void)
 
    printf("   legacy: values, description, empty tokens, config value\n");
    write_conf("t_mode = \"slow\"\nt_gaps = \"b\"\n");
-   fail_append(0);
+   fail_allocation(0);
 
    opt = core_option_manager_new_vars(CONF_PATH, NULL, legacy_vars);
-   CHECK(append_calls == 0, "legacy values and labels require no separate copies");
+   CHECK(allocation_calls == 0, "legacy values and labels require no separate copies");
    CHECK(opt != NULL, "manager not created");
    if (!opt)
       return;
@@ -367,7 +364,7 @@ int main(void)
 {
    printf("core_options\n");
    t_v2();
-   t_v2_append_failures();
+   t_v2_allocation_failures();
    t_legacy();
    t_lookup(30);
    t_lookup(LOOKUP_N);

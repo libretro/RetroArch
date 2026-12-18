@@ -93,6 +93,15 @@ int main(void)
    }
    string_list_free(packed);
 
+   {
+      char *storage = NULL;
+      check("reject element count overflow",
+            !string_list_new_packed((size_t)-1, 0, &storage));
+      check("reject storage size overflow",
+            !string_list_new_packed(1, (size_t)-1, &storage));
+      check("require storage output", !string_list_new_packed(1, 1, NULL));
+   }
+
    check("NULL input", string_split_packed(NULL, "|") == NULL);
 
    if (fails)
