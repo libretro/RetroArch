@@ -45,6 +45,7 @@ static uint8_t carrier[IEC61937_AC3_BURST_BYTES * 2];
 static size_t received;
 static int block_once, underruns_left, plain_pcm;
 static snd_pcm_sframes_t carrier_room;
+static unsigned avail_queries;
 static int wait_result;
 static unsigned waits;
 int __real_snd_pcm_wait(snd_pcm_t *pcm, int timeout);
@@ -59,6 +60,7 @@ int __wrap_snd_pcm_wait(snd_pcm_t *pcm, int timeout)
 snd_pcm_sframes_t __wrap_snd_pcm_avail_update(snd_pcm_t *pcm)
 {
    (void)pcm;
+   avail_queries++;
    return carrier_room;
 }
 
@@ -183,7 +185,13 @@ int main(void)
    assert(d->write_avail(h) == 2 * sizeof(input) - 24);
    carrier_room = -ENODEV;
    assert(d->write_avail(h) == 0);
-   assert(d->stop(h) && d->start(h, false));
+   assert(d->stop(h));
+   carrier_room = 1536;
+   avail_queries = 0;
+   assert(!d->write(h, input, 24));
+   assert(!d->write_avail(h) && !avail_queries);
+   assert(d->start(h, false));
+   assert(d->write_avail(h) == 2 * sizeof(input) && avail_queries == 1);
    for (i = 0; i < sizeof(input) / sizeof(input[0]); i++)
       input[i] = ((int)(i % 71) - 35) / 64.0f;
    assert(d->write_begin(h, sizeof(input), &region) == sizeof(input));

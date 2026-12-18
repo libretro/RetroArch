@@ -386,6 +386,7 @@ microphone_driver_t microphone_alsa = {
 #include <formats/iec61937.h>
 #include <limits.h>
 #define ALSA_AC3_FRAMES (IEC61937_AC3_BURST_BYTES / 4)
+#define ALSA_AC3_STOPPED INT_MIN
 /* Leave the eight-byte preamble and an equally large payload region
  * before the encoder scratch. AC-3 frames contain whole 16-bit words. */
 #define ALSA_AC3_SCRATCH_BYTES ((IEC61937_AC3_BURST_BYTES - 8) / 2)
@@ -397,7 +398,7 @@ typedef struct
    snd_pcm_uframes_t capacity;
    uint8_t burst[IEC61937_AC3_BURST_BYTES];
    unsigned fill, pending;
-   /* Gathered input frames, or negative carrier frames still to write. */
+   /* Gathered input frames, negative pending carrier frames, or ALSA_AC3_STOPPED. */
    retro_atomic_int_t buffered;
    float input[];
 } alsa_ac3_t;
@@ -636,7 +637,7 @@ static ssize_t alsa_ac3_write(alsa_t *alsa, const void *buf, size_t len)
    const uint8_t *src = (const uint8_t*)buf;
    size_t done = 0;
    int rc = 1;
-   if (len < a->stride)
+   if (alsa->is_paused || len < a->stride)
       return 0;
    while (!alsa->is_paused)
    {
@@ -678,8 +679,11 @@ static ssize_t alsa_ac3_write(alsa_t *alsa, const void *buf, size_t len)
 static size_t alsa_ac3_avail(alsa_t *alsa)
 {
    alsa_ac3_t *a = alsa->ac3;
-   snd_pcm_sframes_t n = snd_pcm_avail_update(alsa->pcm);
+   snd_pcm_sframes_t n;
    int buffered = retro_atomic_load_acquire_int(&a->buffered);
+   if (buffered == ALSA_AC3_STOPPED)
+      return 0;
+   n = snd_pcm_avail_update(alsa->pcm);
    if (n == -EPIPE || n == -ESTRPIPE)
    {
       n = a->capacity;
@@ -838,6 +842,10 @@ static bool alsa_start(void *data, bool is_shutdown)
       return false;
    }
    alsa->is_paused = false;
+#ifdef HAVE_RAC3
+   if (alsa->ac3)
+      retro_atomic_store_release_int(&alsa->ac3->buffered, 0);
+#endif
    alsa->held      = false;
    retro_atomic_store_release_int(&alsa->clk_rebase, 1);
    return true;
@@ -1055,7 +1063,7 @@ static bool alsa_stop(void *data)
    if (alsa->ac3)
    {
       alsa->ac3->fill = alsa->ac3->pending = 0;
-      retro_atomic_store_release_int(&alsa->ac3->buffered, 0);
+      retro_atomic_store_release_int(&alsa->ac3->buffered, ALSA_AC3_STOPPED);
    }
 #endif
    alsa->held      = false;
