@@ -11457,11 +11457,10 @@ static uint16_t         settings_lazy_bounds[64];
 static unsigned         settings_lazy_nbuilders;
 static rarch_setting_t *settings_lazy_lists[64];
 static uint8_t         *settings_lazy_enum2b;    /* MSG_LAST slots: builder+1 */
-/* name lookup: hash-sorted parallel arrays, five bytes per entry;
- * ties keep walk order via a stable insertion sort at learn time */
-static uint32_t *settings_lazy_name_hash;
-static uint8_t  *settings_lazy_name_builder;
-static uint32_t  settings_lazy_names_n;
+/* The bucket supplies the low hash byte. Each entry holds the
+ * remaining 24 bits and the builder index in the low byte. */
+static uint32_t *settings_lazy_names;
+static uint16_t *settings_lazy_offsets;
 static rarch_setting_t *settings_lazy_token;
 
 static uint32_t settings_lazy_hash(const char *s)
@@ -11484,34 +11483,45 @@ static void settings_lazy_free(void)
          settings_lazy_lists[k] = NULL;
       }
    }
-   free(settings_lazy_name_hash);
-   settings_lazy_enum2b       = NULL;
-   settings_lazy_name_hash    = NULL;
-   settings_lazy_name_builder = NULL;
-   settings_lazy_names_n      = 0;
+   free(settings_lazy_names);
+   settings_lazy_enum2b  = NULL;
+   settings_lazy_names   = NULL;
+   settings_lazy_offsets = NULL;
    settings_lazy_token   = NULL;
 }
 
 static void settings_lazy_learn(rarch_setting_t *list)
 {
+   uint16_t counts[256] = {0};
    uint32_t i;
    unsigned k = 0;
    size_t names = 0;
+   size_t limit;
 
    settings_lazy_free();
-   for (i = 0; list[i].type != ST_NONE && names < 0xFFFF; i++)
+   for (i = 0; list[i].type != ST_NONE && names < UINT16_MAX; i++)
       if (list[i].type <= ST_GROUP && list[i].name)
+      {
+         counts[settings_lazy_hash(list[i].name) & 255]++;
          names++;
+      }
+   limit = i;
 
-   /* One allocation owns all three arrays. Put the hashes first for
-    * alignment. Only the enum map needs zero initialization. */
-   settings_lazy_name_hash = (uint32_t*)malloc(
-         names * (sizeof(uint32_t) + sizeof(uint8_t)) + MSG_LAST);
-   if (!settings_lazy_name_hash)
+   /* Count first so each bucket can be filled in list order without
+    * moving earlier entries. Only the enum map needs zeroing. */
+   settings_lazy_names = (uint32_t*)malloc(
+         names * sizeof(uint32_t) + 257 * sizeof(uint16_t) + MSG_LAST);
+   if (!settings_lazy_names)
       return;
-   settings_lazy_name_builder = (uint8_t*)(settings_lazy_name_hash + names);
-   settings_lazy_enum2b       = settings_lazy_name_builder + names;
+   settings_lazy_offsets = (uint16_t*)(settings_lazy_names + names);
+   settings_lazy_enum2b  = (uint8_t*)(settings_lazy_offsets + 257);
    memset(settings_lazy_enum2b, 0, MSG_LAST);
+   settings_lazy_offsets[0] = 0;
+   for (i = 0; i < 256; i++)
+   {
+      settings_lazy_offsets[i + 1] = settings_lazy_offsets[i] + counts[i];
+      counts[i] = settings_lazy_offsets[i];
+   }
 
    for (i = 0; list[i].type != ST_NONE; i++)
    {
@@ -11523,31 +11533,10 @@ static void settings_lazy_learn(rarch_setting_t *list)
             && (uint32_t)list[i].enum_idx < (uint32_t)MSG_LAST
             && !settings_lazy_enum2b[list[i].enum_idx])
          settings_lazy_enum2b[list[i].enum_idx] = (uint8_t)(k + 1);
-      if (list[i].name && settings_lazy_names_n < names)
+      if (i < limit && list[i].name)
       {
-         /* stable insertion keeps walk order among equal hashes */
          uint32_t h = settings_lazy_hash(list[i].name);
-         uint32_t p = 0;
-         uint32_t end = settings_lazy_names_n;
-         while (p < end)
-         {
-            uint32_t mid = p + ((end - p) >> 1);
-            if (settings_lazy_name_hash[mid] <= h)
-               p = mid + 1;
-            else
-               end = mid;
-         }
-         if (p < settings_lazy_names_n)
-         {
-            size_t tail = settings_lazy_names_n - p;
-            memmove(settings_lazy_name_hash + p + 1,
-                  settings_lazy_name_hash + p, tail * sizeof(uint32_t));
-            memmove(settings_lazy_name_builder + p + 1,
-                  settings_lazy_name_builder + p, tail);
-         }
-         settings_lazy_name_hash[p]    = h;
-         settings_lazy_name_builder[p] = (uint8_t)k;
-         settings_lazy_names_n++;
+         settings_lazy_names[counts[h & 255]++] = (h & ~255u) | k;
       }
    }
 }
@@ -11566,24 +11555,20 @@ rarch_setting_t *menu_setting_find(const char *label)
 {
    uint32_t h, lo, hi;
 
-   if (!label || !settings_lazy_name_hash)
+   if (!label || !settings_lazy_names)
       return NULL;
 
    h  = settings_lazy_hash(label);
-   lo = 0;
-   hi = settings_lazy_names_n;
-   while (lo < hi)
+   lo = settings_lazy_offsets[h & 255];
+   hi = settings_lazy_offsets[(h & 255) + 1];
+   for (; lo < hi; lo++)
    {
-      uint32_t mid = lo + ((hi - lo) >> 1);
-      if (settings_lazy_name_hash[mid] < h)
-         lo = mid + 1;
-      else
-         hi = mid;
-   }
-   for (; lo < settings_lazy_names_n && settings_lazy_name_hash[lo] == h; lo++)
-   {
-      rarch_setting_t *sl = settings_lazy_get(settings_lazy_name_builder[lo]);
+      uint32_t entry = settings_lazy_names[lo];
+      rarch_setting_t *sl;
       rarch_setting_t *setting;
+      if ((entry >> 8) != (h >> 8))
+         continue;
+      sl = settings_lazy_get(entry & 255);
       if (!sl)
          continue;
       for (setting = sl; setting->type != ST_NONE; setting++)
