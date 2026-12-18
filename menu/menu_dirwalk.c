@@ -124,12 +124,30 @@ static struct
    bool preview_active;
 } dirwalk_st;
 
+/* Keep both strings in one allocation. An empty filter matches NULL. */
+static char *menu_dirwalk_copy_request(const char *dir, const char *ext,
+      char **filter)
+{
+   size_t dir_len = strlen(dir) + 1;
+   size_t ext_len = (ext && *ext) ? strlen(ext) + 1 : 0;
+   char *copy;
+
+   *filter = NULL;
+   if (dir_len > (size_t)-1 - ext_len ||
+         !(copy = (char*)malloc(dir_len + ext_len)))
+      return NULL;
+   memcpy(copy, dir, dir_len);
+   if (ext_len)
+   {
+      *filter = copy + dir_len;
+      memcpy(*filter, ext, ext_len);
+   }
+   return copy;
+}
+
 static void menu_dirwalk_ident_clear(menu_dirwalk_ident_t *ident)
 {
-   if (ident->dir)
-      free(ident->dir);
-   if (ident->ext)
-      free(ident->ext);
+   free(ident->dir);
    memset(ident, 0, sizeof(*ident));
 }
 
@@ -492,9 +510,6 @@ static void menu_dirwalk_task_run(retro_task_t *task)
       state->iter = menu_dirwalk_open(state->request_dir, state->request_ext,
             state->include_dirs, state->include_hidden, state->include_compressed,
             state->list, state->names);
-      free(state->request_dir);
-      free(state->request_ext);
-      state->request_dir = state->request_ext = NULL;
       if (!state->iter)
       {
          task_set_flags(task, RETRO_TASK_FLG_FINISHED, true);
@@ -650,6 +665,9 @@ static void menu_dirwalk_task_callback(retro_task_t *task,
    if (state->generation != dirwalk_st.generation)
       return;
 
+#ifdef HAVE_SMBCLIENT
+   state->request_dir = NULL; /* The slot owns the completed request. */
+#endif
    dirwalk_st.task = NULL;
 
    if (state->ok)
@@ -685,7 +703,6 @@ static void menu_dirwalk_task_free(retro_task_t *task)
 #ifdef HAVE_SMBCLIENT
    smb_discovery_free(state->discovery);
    free(state->request_dir);
-   free(state->request_ext);
 #endif
    /* A sort stopped part way: retro_msort_free() leaves every string
     * in the listing exactly once, then they move back from their keys
@@ -725,24 +742,17 @@ static bool menu_dirwalk_task_push(dir_list_iter_t *iter,
 
    state->iter       = iter;   /* NULL: sort-only task */
 #ifdef HAVE_SMBCLIENT
+   /* The slot borrows these strings until the main-thread callback
+    * takes ownership back. A cancelled worker can finish opening the
+    * share after the slot has moved on. */
+   state->request_dir = dirwalk_st.ident.dir;
+   state->request_ext = dirwalk_st.ident.ext;
    state->discover   = string_is_equal(dirwalk_st.ident.dir, "smb://");
    /* A listing handed over to be sorted is not a share to open. */
    if (!iter && !state->discover && !(names ? names->size : list->size)
          && task_queue_is_threaded()
          && string_starts_with(dirwalk_st.ident.dir, "smb://"))
    {
-      /* Cancellation can free the main-thread identity while opendir is
-       * still running. The worker therefore owns its request snapshot. */
-      state->request_dir = strdup(dirwalk_st.ident.dir);
-      state->request_ext = dirwalk_st.ident.ext ? strdup(dirwalk_st.ident.ext) : NULL;
-      if (!state->request_dir || (dirwalk_st.ident.ext && !state->request_ext))
-      {
-         free(state->request_dir);
-         free(state->request_ext);
-         free(state);
-         free(task);
-         return false;
-      }
       state->include_dirs = dirwalk_st.ident.include_dirs;
       state->include_hidden = dirwalk_st.ident.include_hidden;
       state->include_compressed = dirwalk_st.ident.include_compressed;
@@ -784,6 +794,9 @@ void menu_dirwalk_cancel(void)
       /* Thread-safe under the threaded queue; the handler notices on
        * its next invocation and finishes, and the task's own cleanup
        * releases the iterator and partial list. */
+#ifdef HAVE_SMBCLIENT
+      dirwalk_st.ident.dir = NULL; /* Task cleanup owns the strings. */
+#endif
       task_set_flags(dirwalk_st.task, RETRO_TASK_FLG_CANCELLED, true);
       dirwalk_st.task = NULL;
    }
@@ -986,9 +999,8 @@ defer:
 #endif
    /* Too large for the window: record the identity and hand the
     * remaining work (walk and/or sort) to a task. */
-   dirwalk_st.ident.dir                = strldup(dir, strlen(dir) + 1);
-   dirwalk_st.ident.ext                = (ext && *ext)
-         ? strldup(ext, strlen(ext) + 1) : NULL;
+   dirwalk_st.ident.dir = menu_dirwalk_copy_request(dir, ext,
+         &dirwalk_st.ident.ext);
    dirwalk_st.ident.name_rows          = out_names != NULL;
    dirwalk_st.ident.include_dirs       = include_dirs;
    dirwalk_st.ident.include_hidden     = include_hidden;
@@ -1125,9 +1137,8 @@ enum menu_dirwalk_status menu_dirwalk_request_listing(
       return MENU_DIRWALK_DONE;
    }
 
-   dirwalk_st.ident.dir                = strldup(dir, strlen(dir) + 1);
-   dirwalk_st.ident.ext                = (ext && *ext)
-         ? strldup(ext, strlen(ext) + 1) : NULL;
+   dirwalk_st.ident.dir = menu_dirwalk_copy_request(dir, ext,
+         &dirwalk_st.ident.ext);
    dirwalk_st.ident.include_dirs       = false;
    dirwalk_st.ident.include_hidden     = false;
    dirwalk_st.ident.include_compressed = false;
@@ -1136,7 +1147,6 @@ enum menu_dirwalk_status menu_dirwalk_request_listing(
    dirwalk_st.have_ident               = true;
 
    if (   !dirwalk_st.ident.dir
-       || ((ext && *ext) && !dirwalk_st.ident.ext)
        || !menu_dirwalk_task_push(NULL, list, NULL, (unsigned)sort_mode, tag))
    {
       menu_dirwalk_ident_clear(&dirwalk_st.ident);
