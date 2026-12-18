@@ -569,6 +569,40 @@ static void xmb_test_actions(xmb_handle_t *xmb, file_list_t *list)
    list->list[0].actiondata = NULL;
 }
 
+static void xmb_test_sparkle_mesh(void)
+{
+   gfx_display_mesh_t *mesh = xmb_create_ribbon();
+   unsigned i, triangles = 0;
+   CHECK(mesh != NULL, "allocate sparkle mesh");
+   if (!mesh)
+      return;
+   CHECK(mesh->vertex_count == XMB_RIBBON_VERTICES + 696,
+         "sparkles have a fixed geometry budget");
+   for (i = XMB_RIBBON_VERTICES; i + 2 < mesh->vertex_count; i++)
+   {
+      const gfx_display_mesh_vertex_t *a = &mesh->vertices[i];
+      const gfx_display_mesh_vertex_t *b = a + 1;
+      const gfx_display_mesh_vertex_t *c = a + 2;
+      float area = (b->x - a->x) * (c->y - a->y)
+            - (b->y - a->y) * (c->x - a->x);
+      CHECK(mesh->positions[2 * i] == a->x
+            && mesh->positions[2 * i + 1] == a->y,
+            "drivers borrow the same sparkle geometry");
+      if (fabsf(area) > 0.00001f)
+      {
+         unsigned id = (unsigned)((a->y - 2.0f) * 0.25f);
+         triangles++;
+         CHECK(a->y >= 2.0f && id < 48
+               && id == (unsigned)((b->y - 2.0f) * 0.25f)
+               && id == (unsigned)((c->y - 2.0f) * 0.25f),
+               "sparkle triangles never bridge different lights");
+      }
+   }
+   CHECK(triangles == 12 * 8 + 36 * 2,
+         "twelve tapered glints and thirty-six soft motes");
+   gfx_display_mesh_free(mesh);
+}
+
 int main(int argc, char **argv)
 {
    static menu_handle_t driver;
@@ -600,6 +634,7 @@ int main(int argc, char **argv)
    file_list_append(&list, "other-title", "", FILE_TYPE_PLAIN, 0, 0);
    xmb_test_controls_setting(argc > 1 ? argv[1] : NULL);
    xmb_test_memory(xmb, &list);
+   xmb_test_sparkle_mesh();
    xmb_test_borrowed_paths();
    xmb_test_snapshot_storage(xmb);
    xmb_test_render(xmb, &list);

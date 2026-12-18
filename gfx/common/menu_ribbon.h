@@ -109,6 +109,9 @@ static INLINE void menu_ribbon_spawn(menu_ribbon_t *r,
    p->life  = 10.0f + menu_ribbon_random(r) * 18.0f;
    p->depth = menu_ribbon_random(r);
    p->phase = menu_ribbon_random(r) * 6.2831853f;
+   /* Most lights cling to the sheet; a few float above it. */
+   if (p->depth < 0.25f)
+      p->y0 += 0.25f + p->depth * 2.0f;
 }
 
 static INLINE void menu_ribbon_update(menu_ribbon_t *r, double now,
@@ -116,6 +119,7 @@ static INLINE void menu_ribbon_update(menu_ribbon_t *r, double now,
 {
    unsigned i;
    double elapsed;
+   float scale = (float)height / 1080.0f;
    float (*data)[4] = r->data;
    if (!r->random)
    {
@@ -154,12 +158,17 @@ static INLINE void menu_ribbon_update(menu_ribbon_t *r, double now,
          break;
       menu_ribbon_spawn(r, next, end);
    }
+   if (scale < 0.5f)
+      scale = 0.5f;
+   if (scale > 2.0f)
+      scale = 2.0f;
    for (i = 0; i < MENU_RIBBON_PARTICLES; i++)
    {
       menu_ribbon_particle_t *p = &r->particles[i];
-      float fade, pulse, sparkle;
+      float fade, pulse, sparkle, sway, radius;
       p->age  = (float)(r->time - p->born);
-      p->x    = p->x0 + p->vx * p->age;
+      sway    = sinf(p->age * (0.18f + 0.12f * p->depth) + p->phase);
+      p->x    = p->x0 + p->vx * p->age + sway * 0.012f * p->depth;
       p->y    = p->y0 + p->vy * p->age;
       fade    = p->age / p->life;
       pulse   = sinf(p->age * (1.2f + 1.7f * p->depth) + p->phase)
@@ -172,8 +181,14 @@ static INLINE void menu_ribbon_update(menu_ribbon_t *r, double now,
       fade *= fade * (3.0f - 2.0f * fade);
       data[1 + i][0] = p->x;
       data[1 + i][1] = p->y;
-      data[1 + i][2] = 1.25f + 3.8f * p->depth * p->depth * p->depth;
-      data[1 + i][3] = fade * (0.16f + 0.22f * p->depth + 2.0f * sparkle);
+      /* Physical pixels, capped even on very large displays. */
+      radius = (1.0f + 2.0f * p->depth * p->depth
+            + (i % 4 ? 2.0f : 6.0f) * sparkle) * scale;
+      if (radius > 12.0f)
+         radius = 12.0f;
+      data[1 + i][2] = radius;
+      data[1 + i][3] = fade * (0.08f + 0.20f * p->depth
+            + (1.0f + p->depth) * sparkle * 2.5f);
    }
    data[0][0]  = (float)(r->time * MENU_RIBBON_SPEED);
    data[49][0] = width ? (float)height / width : 1.0f;

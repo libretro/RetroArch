@@ -607,8 +607,8 @@ struct video_coords *gfx_display_effect_coords(gfx_display_t *p_disp);
 /* Borrowed until the next effect draw, on the drawing thread.
  * gfx_display_ribbon_data is GFX_DISPLAY_RIBBON_BYTES long: 50 vec4s. */
 #define GFX_DISPLAY_RIBBON_BYTES (50 * 4 * sizeof(float))
-/* The ribbon mesh ends with its dust: six strip vertices a speck */
-#define GFX_DISPLAY_RIBBON_STAR_VERTICES (48 * 6)
+/* 36 soft motes and 12 eight-point strips with four tapered rays. */
+#define GFX_DISPLAY_RIBBON_STAR_VERTICES (36 * 6 + 12 * 40)
 const float *gfx_display_ribbon_ubo(gfx_display_t *p_disp, float yflip);
 const float *gfx_display_ribbon_data(gfx_display_t *p_disp);
 void gfx_display_ribbon_vertex(const float *data, const float *p,

@@ -10708,6 +10708,10 @@ static gfx_display_mesh_t *xmb_create_ribbon(void)
 {
    gfx_display_mesh_desc_t desc;
    gfx_display_mesh_t *mesh;
+   static const float rays[8][2] = {
+      {0.0f, -1.0f}, {0.28f, -0.28f}, {1.0f, 0.0f}, {0.28f, 0.28f},
+      {0.0f, 1.0f}, {-0.28f, 0.28f}, {-1.0f, 0.0f}, {-0.28f, -0.28f}
+   };
    unsigned r, c, col, i = 0;
    desc.vertices     = NULL;
    desc.indices      = NULL;
@@ -10729,6 +10733,24 @@ static gfx_display_mesh_t *xmb_create_ribbon(void)
       }
    for (r = 0; r < 48; r++)
    {
+      if (!(r % 4))
+      {
+         for (c = 0; c < 8; c++)
+         {
+            unsigned next = (c + 1) % 8;
+            /* Disconnect the fan triangles in the one shared strip. */
+            mesh->vertices[i] = mesh->vertices[i - 1];
+            mesh->vertices[i + 1].x = 0.0f;
+            mesh->vertices[i + 1].y = 2.5f + 4.0f * r;
+            mesh->vertices[i + 2] = mesh->vertices[i + 1];
+            mesh->vertices[i + 3].x = rays[c][0];
+            mesh->vertices[i + 3].y = 2.5f + 4.0f * r + rays[c][1] * 0.5f;
+            mesh->vertices[i + 4].x = rays[next][0];
+            mesh->vertices[i + 4].y = 2.5f + 4.0f * r + rays[next][1] * 0.5f;
+            i += 5;
+         }
+         continue;
+      }
       /* Repeated endpoints disconnect each billboard's strip. */
       mesh->vertices[i] = mesh->vertices[i - 1];
       mesh->vertices[i + 1].x = -1.0f;

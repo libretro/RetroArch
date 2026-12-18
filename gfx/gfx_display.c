@@ -1061,12 +1061,22 @@ static void gfx_display_mesh_draw_effect(gfx_display_t *p_disp,
          && dispctx->bloom_begin && dispctx->bloom_end)
    {
       unsigned output_dims = gfx_display_output_dims(p_disp, video_dims);
+      unsigned effect_vertices = p_disp->effect_vertices;
+      unsigned bloom_vertices = effect_vertices;
+      /* Point lights keep their full-resolution halo. The wide sheet
+       * blur turns them into a visible grid of repeated samples. */
+      if (mesh->vertex_count > GFX_DISPLAY_RIBBON_STAR_VERTICES)
+      {
+         unsigned sheet = mesh->vertex_count - GFX_DISPLAY_RIBBON_STAR_VERTICES;
+         if (bloom_vertices > sheet)
+            bloom_vertices = sheet;
+      }
       gfx_display_flush_as(p_disp, GFX_DISPLAY_FLUSH_DRAW);
       if (dispctx->bloom_composite)
       {
          p_disp->bloom_mesh     = mesh;
          p_disp->bloom_effect   = draw.effect;
-         p_disp->bloom_vertices = p_disp->effect_vertices;
+         p_disp->bloom_vertices = bloom_vertices;
          p_disp->bloom_dims     = output_dims;
          p_disp->bloom_alpha  = md->color[3];
          p_disp->bloom_wanted = true;
@@ -1080,10 +1090,12 @@ static void gfx_display_mesh_draw_effect(gfx_display_t *p_disp,
          if (bloom_dims)
          {
             draw.dims = bloom_dims;
+            p_disp->effect_vertices = bloom_vertices;
             if (dispctx->draw_pipeline)
                dispctx->draw_pipeline(&draw, p_disp, userdata, bloom_dims);
             dispctx->draw(&draw, userdata, bloom_dims);
             dispctx->bloom_end(userdata, output_dims, false);
+            p_disp->effect_vertices = effect_vertices;
             draw.dims = video_dims;
          }
       }

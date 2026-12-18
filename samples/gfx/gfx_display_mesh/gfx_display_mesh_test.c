@@ -144,7 +144,7 @@ static void rec_pipeline(gfx_display_ctx_draw_t *d, gfx_display_t *p,
 }
 
 static unsigned rec_bloom_calls, rec_bloom_deferred, rec_bloom_composites;
-static unsigned rec_bloom_draws_at_composite;
+static unsigned rec_bloom_draws_at_composite, rec_bloom_vertices;
 static bool rec_bloom_check_time = true;
 static unsigned rec_bloom_begin(void *data, unsigned vd, bool defer)
 {
@@ -159,6 +159,7 @@ static unsigned rec_bloom_begin(void *data, unsigned vd, bool defer)
 static void rec_bloom_end(void *data, unsigned vd, bool defer)
 {
    (void)data; (void)vd;
+   rec_bloom_vertices = rec_effect_vertices;
    if (!defer && rec_bloom_check_time)
       CHECK(TEST_NEAR(rec_effect_time, 0.6f),
             "bloom capture uses the frame's animation time");
@@ -236,7 +237,7 @@ static void ribbon_motion(void)
 {
    menu_ribbon_t *a = (menu_ribbon_t*)calloc(1, sizeof(*a));
    menu_ribbon_t *b = (menu_ribbon_t*)calloc(1, sizeof(*b));
-   unsigned i;
+   unsigned i, above = 0;
    float time, lo = 100.0f, hi = 0.0f;
    CHECK(a && b, "ribbon state allocation");
    if (!a || !b)
@@ -255,6 +256,10 @@ static void ribbon_motion(void)
    for (i = 0; i < MENU_RIBBON_PARTICLES; i++)
    {
       float light = a->data[1 + i][3];
+      if (a->particles[i].y > 0.0f)
+         above++;
+      CHECK(a->data[1 + i][2] >= 0.5f && a->data[1 + i][2] <= 12.0f,
+            "sparkle fill cost is bounded");
       if (light < lo)
          lo = light;
       if (light > hi)
@@ -265,6 +270,8 @@ static void ribbon_motion(void)
       CHECK(fabsf(a->particles[i].y) < 0.9f,
             "dust remains near the ribbon");
    }
+   CHECK(above > 0 && above < MENU_RIBBON_PARTICLES / 2,
+         "sparse lights float above the denser ribbon band");
    CHECK(hi - lo > 0.2f, "particle brightness is not synchronized");
    {
       /* Above 60 Hz every frame moves on by the time it covers */
@@ -1016,6 +1023,37 @@ int main(void)
             md.bloom  = false;
          }
          rec_ctx.bloom_composite = NULL;
+      }
+      {
+         gfx_display_mesh_t *stars = make(NULL,
+               4 + GFX_DISPLAY_RIBBON_STAR_VERTICES, NULL, 0,
+               GFX_MESH_TRIANGLE_STRIP, GFX_MESH_FLAG_POSITIONS);
+         CHECK(stars != NULL, "allocate ribbon and sparkle test mesh");
+         if (stars)
+         {
+            md.bloom = true;
+            md.time = test_time;
+            gfx_display_mesh_draw(p_disp, NULL, vd, stars, &md);
+            CHECK(rec_bloom_vertices == 4,
+                  "inline bloom captures the sheet without sparkle boxes");
+            CHECK(rec_effect_vertices == stars->vertex_count,
+                  "the main pass still draws every sparkle");
+            rec_ctx.bloom_composite = rec_bloom_composite;
+            gfx_display_mesh_draw(p_disp, NULL, vd, stars, &md);
+            gfx_display_bloom_prepass(NULL, test_time);
+            CHECK(rec_bloom_vertices == 4,
+                  "deferred bloom also captures the sheet alone");
+            md.vertex_count = 2;
+            gfx_display_mesh_draw(p_disp, NULL, vd, stars, &md);
+            gfx_display_bloom_prepass(NULL, test_time);
+            CHECK(rec_bloom_vertices == 2,
+                  "bloom respects a shorter caller-supplied span");
+            md.vertex_count = 0;
+            rec_ctx.bloom_composite = NULL;
+            p_disp->bloom_wanted = p_disp->bloom_ready = false;
+            p_disp->bloom_mesh = NULL;
+            gfx_display_mesh_free(stars);
+         }
       }
       md.bloom = false;
       rec_ctx.bloom_begin = NULL;
