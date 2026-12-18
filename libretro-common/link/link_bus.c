@@ -264,6 +264,7 @@ struct link_bus
    size_t cables_len, cables_cap;
    size_t links_cap;     /* every port's links */
    unsigned console_count;
+   unsigned replies;     /* records whose port only answers */
    bool held_back;       /* link_bus_group made a join wait: step_end forms the buses again */
    bool released;
    bool journaling;      /* link_bus_set_journal: sends recorded */
@@ -901,6 +902,9 @@ static void link_bus_forget(struct retro_link_port *q,
 {
    struct link_bus_entry *e;
    unsigned i, kept = 0;
+   /* Nothing marked asked without an entry */
+   if (!q->asked_len)
+      return;
    for (i = 0; i < q->asked_len; i++)
       if ((from && q->asked[i].from != from) || (flipped && !q->asked[i].flipped))
          q->asked[kept++] = q->asked[i];
@@ -919,6 +923,8 @@ static void link_bus_flip(struct retro_link_port *q, const struct retro_link_por
 {
    struct link_bus_entry *e;
    unsigned i;
+   if (!q->asked_len)
+      return;
    for (i = 0; i < q->asked_len; i++)
       if (q->asked[i].from == from)
          q->asked[i].flipped = true;
@@ -2181,7 +2187,9 @@ retro_link_port_t *link_bus_attach(link_bus_t *b, unsigned console, unsigned por
       p->asked_cap = LINK_BUS_ASKED_RESERVE;
    }
    p->rate      = clock_rate;
+   b->replies  -= link_bus_replies(p);
    p->flags     = e ? (e->flags & (RETRO_LINK_PORT_SHARED_MEDIUM | RETRO_LINK_PORT_REPLY_ONLY)) : 0;
+   b->replies  += link_bus_replies(p);
    /* Without the flag it owes nothing, and its save holds no set */
    if (!link_bus_replies(p))
       link_bus_forget(p, NULL, false);
@@ -2253,7 +2261,7 @@ int link_bus_peers(link_bus_t *b, unsigned console, retro_link_port_t *h, unsign
 bool link_bus_send(link_bus_t *b, unsigned console, retro_link_port_t *h, uint64_t tick,
       unsigned to, const void *buf, size_t len)
 {
-   struct retro_link_port *p = NULL, *q;
+   struct retro_link_port *p = NULL, *q = NULL;
    struct link_bus_msg *m;
    unsigned cell = 0, n, index, which = 0;
    uint64_t at, from_at;
@@ -2287,12 +2295,21 @@ bool link_bus_send(link_bus_t *b, unsigned console, retro_link_port_t *h, uint64
          || !link_bus_reserve(b, &b->pools[LINK_BUS_POOL_ENTRY], n)
          || (b->journaling && !link_bus_journal_room(b, n)))
       return false;
-   /* A cut port owes nothing: its messages drop at its edge */
-   i     = 0;
-   index = 0;
-   while ((q = link_bus_receiver(b, p, to, &i, &index)))
+   /* Room where it asks; a cut port owes nothing, its messages drop at
+    * its edge. A reply-only sender reaches only q. */
+   if (link_bus_replies(p))
+   {
       if (link_bus_replies(q) && !q->cut && !link_bus_asked_room(b, q))
          return false;
+   }
+   else if (b->replies)
+   {
+      i     = 0;
+      index = 0;
+      while ((q = link_bus_receiver(b, p, to, &i, &index)))
+         if (link_bus_replies(q) && !q->cut && !link_bus_asked_room(b, q))
+            return false;
+   }
 
    if (p->promise_valid && tick < p->promise)
    {
@@ -3631,45 +3648,53 @@ static bool link_bus_owed_key(struct link_bus_in *t, uint64_t *key)
 }
 
 /* Whether the asked ones of the n messages at msgs and the unhanded ones of
- * the count entries of the set at s pair up, by sender and mark; sorts both
- * on the stack or, past LINK_BUS_ASKED_RESERVE, in a block freed here */
-static bool link_bus_paired(link_bus_t *b, const unsigned char *msgs, size_t n,
+ * the count entries of the set at s pair up, by sender and mark. The set is
+ * in sender order, so each sender's run is counted against the messages in
+ * place: nothing is copied, sorted or allocated. */
+static bool link_bus_paired(const unsigned char *msgs, size_t n,
       const unsigned char *s, size_t count)
 {
-   struct link_bus_in t;
-   uint64_t kept[2 * LINK_BUS_ASKED_RESERVE];
-   uint64_t *keys = kept, key;
-   size_t i, asked = 0, owed = 0;
-   bool paired;
-   t.at  = s;
-   t.end = s + count * LINK_BUS_OWED_RECORD;
+   struct link_bus_in t, u;
+   size_t i = 0, j, asked = 0, owed = 0;
+   uint64_t key;
+   u.bad = false;
    t.bad = false;
-   for (i = 0; i < count; i++)
-      if (link_bus_owed_key(&t, &key))
-         owed++;
-   if (     owed > LINK_BUS_ASKED_RESERVE
-         && !(keys = (uint64_t*)link_bus_alloc(b, NULL, 2 * owed * sizeof(*keys))))
-      return false;
    t.at  = msgs;
    t.end = s;
-   for (i = 0; i < n; i++)
-      if (link_bus_asked_key(&t, &key) && ++asked <= owed)
-         keys[asked - 1] = key;
-   paired = asked == owed;
-   if (paired && owed)
+   for (j = 0; j < n; j++)
+      if (link_bus_asked_key(&t, &key))
+         asked++;
+   t.at  = s;
+   t.end = s + count * LINK_BUS_OWED_RECORD;
+   while (i < count)
    {
-      t.at  = s;
-      t.end = s + count * LINK_BUS_OWED_RECORD;
-      for (i = 0, asked = owed; i < count; i++)
-         if (link_bus_owed_key(&t, &key))
-            keys[asked++] = key;
-      link_bus_sort(keys, owed);
-      link_bus_sort(keys + owed, owed);
-      paired = !memcmp(keys, keys + owed, owed * sizeof(*keys));
+      size_t want[2] = { 0, 0 }, got[2] = { 0, 0 };
+      uint64_t from  = 0;
+      bool begun     = false;
+      for (; i < count; i++)
+      {
+         const unsigned char *mark = t.at;
+         bool unhanded             = link_bus_owed_key(&t, &key);
+         if (begun && (key >> 1) != from)
+         {
+            t.at = mark;
+            break;
+         }
+         begun = true;
+         from  = key >> 1;
+         if (unhanded)
+            want[key & 1]++;
+      }
+      u.at   = msgs;
+      u.end  = s;
+      for (j = 0; j < n; j++)
+         if (link_bus_asked_key(&u, &key) && (key >> 1) == from)
+            got[key & 1]++;
+      if (got[0] != want[0] || got[1] != want[1])
+         return false;
+      owed += want[0] + want[1];
    }
-   if (keys != kept)
-      free(keys);
-   return paired;
+   return owed == asked;
 }
 
 /* The set of reply-only record k, after its n messages at msgs */
@@ -3706,7 +3731,7 @@ static bool link_bus_read_owed(link_bus_t *b, struct link_bus_in *in,
       }
    }
    if (in->pass == LINK_BUS_CHECK)
-      return link_bus_paired(b, msgs, n, set, count);
+      return link_bus_paired(msgs, n, set, count);
    if (in->pass == LINK_BUS_MAKE)
    {
       unsigned cap = count > LINK_BUS_ASKED_RESERVE ? (unsigned)count : LINK_BUS_ASKED_RESERVE;
@@ -4149,6 +4174,9 @@ bool link_bus_load(link_bus_t *b, const void *buf, size_t len)
    }
    in.pass = LINK_BUS_APPLY;
    link_bus_read(b, &in, buf, len);
+   b->replies = 0;
+   for (i = 0; i < b->recs_len; i++)
+      b->replies += link_bus_replies(b->recs[i]);
    b->sends       = in.need[LINK_BUS_POOL_ENTRY]; /* above every loaded rank */
    b->journal_len = 0;
    b->journal_gen++;

@@ -6308,6 +6308,72 @@ static void reply_only_load_in_place(void)
    fx_free();
 }
 
+/* A load that makes console 1's port reply-only, on a bus where no port
+ * was, keeps room for what it is asked: the 17th question grows its set */
+static void reply_only_load_turns_flag_on(void)
+{
+   static unsigned char saved[sizeof(fx_blob)];
+   struct fx_session a;
+   uint64_t blocks;
+   size_t n;
+   unsigned i;
+
+   fx_reply_two();
+   fx_begin();
+   fx_starts();
+   CHECK(adv(0, fx_h[0][0], 0, 100, 0, NULL, NULL));
+   CHECK(snd(0, 0, 100, 1, "q", 1));
+   frame();
+   n = fx_save();
+   memcpy(saved, fx_blob, n);
+   memset(&a, 0, sizeof(a));
+   fx_swap(&a);
+   fx_two(61440, 61440);
+   fx_begin();
+   fx_starts();
+   frame();
+   CHECK(link_bus_load(fx_bus, saved, n));
+   link_bus_set_journal(fx_bus, false);
+   CHECK(link_bus_reserve_messages(fx_bus, 64, 1));
+   blocks = counts().blocks;
+   fx_begin();
+   fx_starts();
+   CHECK(adv(0, fx_h[0][0], 1024, 1100, 0, NULL, NULL));
+   for (i = 1; i < LINK_BUS_ASKED_RESERVE; i++)
+      CHECK(snd(0, 0, 1100 + i, 1, "q", 1));
+   CHECK(counts().blocks == blocks);
+   CHECK(snd(0, 0, 1100 + i, 1, "q", 1));
+   CHECK(counts().blocks == blocks + 1);
+   frame();
+   CHECK(fx_reloads());
+   fx_free();
+   fx_swap(&a);
+   fx_free();
+}
+
+/* Loading in place a set past the reserve allocates nothing */
+static void reply_only_load_past_reserve_in_place(void)
+{
+   uint64_t blocks;
+   size_t n;
+   unsigned i;
+
+   fx_reply_two();
+   fx_begin();
+   fx_starts();
+   CHECK(adv(0, fx_h[0][0], 0, 100, 0, NULL, NULL));
+   for (i = 0; i < 2 * LINK_BUS_ASKED_RESERVE; i++)
+      CHECK(snd(0, 0, 100 + i, 1, "q", 1));
+   frame();
+   n = fx_save();
+   CHECK(link_bus_load(fx_bus, fx_blob, n));
+   blocks = counts().blocks;
+   for (i = 0; i < 4; i++)
+      CHECK(link_bus_load(fx_bus, fx_blob, n));
+   CHECK(counts().blocks == blocks);
+   fx_free();
+}
+
 static const struct
 {
    const char *name;
@@ -6467,7 +6533,9 @@ static const struct
    { "reply_only_flip_marks_saved",          reply_only_flip_marks_saved },
    { "reply_only_hand_marks_own_kind",       reply_only_hand_marks_own_kind },
    { "reply_only_reattach_without_flag_forgets", reply_only_reattach_without_flag_forgets },
-   { "reply_only_load_in_place",             reply_only_load_in_place }
+   { "reply_only_load_in_place",             reply_only_load_in_place },
+   { "reply_only_load_turns_flag_on",        reply_only_load_turns_flag_on },
+   { "reply_only_load_past_reserve_in_place", reply_only_load_past_reserve_in_place }
 };
 
 int main(void)
