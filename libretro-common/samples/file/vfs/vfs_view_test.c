@@ -393,6 +393,15 @@ static int64_t RETRO_CALLCONV copy_view_cb(struct retro_vfs_file_handle *f,
    return (int64_t)len;
 }
 
+/* Only the fixture can lend. The other handle returns short reads. */
+static int64_t RETRO_CALLCONV compare_view_cb(struct retro_vfs_file_handle *f,
+      uint64_t len, const uint8_t **ptr)
+{
+   if (strcmp(retro_vfs_file_get_path_impl(f), FIXTURE))
+      return -1;
+   return copy_view_cb(f, len, ptr);
+}
+
 static void test_short_io(void)
 {
    const char *copy = "vfs_view_copy.bin";
@@ -407,6 +416,25 @@ static void test_short_io(void)
    CHECK(filestream_copy(FIXTURE, copy) == 0, "copy drains short writes");
    CHECK(filestream_cmp(FIXTURE, copy) == 0, "uneven short reads compare equal");
    CHECK(filestream_matches_buf(copy, body, FILE_LEN), "short reads match memory");
+   info.required_interface_version = 7;
+   shim_iface.view = compare_view_cb;
+   filestream_vfs_init(&info);
+   CHECK(filestream_cmp(copy, FIXTURE) == 0 && copy_views == 1,
+         "one destination loan spans all short source reads");
+   copy_views = 0;
+   CHECK(filestream_cmp(FIXTURE, copy) == 0 && copy_views == 1,
+         "one source loan spans all short destination reads");
+   copy_views = 0;
+   body[FILE_LEN - 2] ^= 1;
+   if (body[FILE_LEN - 2] & 1)
+      CHECK(filestream_cmp(copy, FIXTURE) < 0 && filestream_cmp(FIXTURE, copy) > 0,
+            "late mismatch with larger fixture byte");
+   else
+      CHECK(filestream_cmp(copy, FIXTURE) > 0 && filestream_cmp(FIXTURE, copy) < 0,
+            "late mismatch with smaller fixture byte");
+   body[FILE_LEN - 2] ^= 1;
+   copy_views = 0;
+   shim_iface.view = NULL;
    shim_iface.read = failed_read_cb;
    filestream_vfs_init(&info);
    CHECK(filestream_cmp(FIXTURE, copy) != 0, "read error is not equality");

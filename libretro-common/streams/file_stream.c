@@ -1854,7 +1854,7 @@ int filestream_copy(const char *src, const char *dst)
    return filestream_copy_loop(src, dst);
 }
 
-static int64_t filestream_compare_span(RFILE *file, int64_t want,
+static INLINE int64_t filestream_compare_span(RFILE *file, int64_t want,
       uint8_t *buf, const uint8_t **ptr)
 {
    int64_t got;
@@ -1869,6 +1869,36 @@ static int64_t filestream_compare_span(RFILE *file, int64_t want,
       *ptr = buf;
    }
    return got > 0 && got <= want && *ptr ? got : -1;
+}
+
+/* Drive the comparison from the larger first span. Each loan stays
+ * valid across calls on the other handle. Refilling the shorter side
+ * only up to the end of the longer span keeps the boundaries aligned. */
+static int filestream_compare_pairs(RFILE *src, RFILE *dst, int64_t left,
+      uint8_t *buf_src, uint8_t *buf_dst, const uint8_t *a, int64_t n,
+      const uint8_t *b, int64_t m, bool reverse)
+{
+   for (;;)
+   {
+      left -= n;
+      for (;;)
+      {
+         int ret = memcmp(a, b, (size_t)m);
+         if (ret)
+            return reverse ? (ret < 0 ? 1 : -1) : ret;
+         if (n == m)
+            break;
+         a += m;
+         n -= m;
+         if ((m = filestream_compare_span(dst, n, buf_dst, &b)) <= 0)
+            return -1;
+      }
+      if (!left)
+         return 0;
+      if ((n = filestream_compare_span(src, left, buf_src, &a)) <= 0 ||
+            (m = filestream_compare_span(dst, n, buf_dst, &b)) <= 0)
+         return -1;
+   }
 }
 
 int filestream_cmp(const char *src, const char *dst)
@@ -1886,32 +1916,19 @@ int filestream_cmp(const char *src, const char *dst)
       uint8_t buf_src[FILESTREAM_MATCHES_BUF_WINDOW];
       uint8_t buf_dst[FILESTREAM_MATCHES_BUF_WINDOW];
 
-      ret = 0;
-      while (left && !ret)
+      const uint8_t *a = NULL, *b = NULL;
+      int64_t n, m;
+      if (!left)
+         ret = 0;
+      else if ((n = filestream_compare_span(fp_src, left, buf_src, &a)) > 0 &&
+               (m = filestream_compare_span(fp_dst, left, buf_dst, &b)) > 0)
       {
-         const uint8_t *a = NULL;
-         int64_t n = filestream_compare_span(fp_src, left, buf_src, &a);
-         if (n <= 0)
-         {
-            ret = -1;
-            break;
-         }
-         left -= n;
-         /* Only calls on fp_src invalidate a. Drain the other stream
-          * independently, even when it lends shorter spans. */
-         while (n && !ret)
-         {
-            const uint8_t *b = NULL;
-            int64_t m = filestream_compare_span(fp_dst, n, buf_dst, &b);
-            if (m <= 0)
-            {
-               ret = -1;
-               break;
-            }
-            ret = memcmp(a, b, (size_t)m);
-            a += m;
-            n -= m;
-         }
+         if (n >= m)
+            ret = filestream_compare_pairs(fp_src, fp_dst, left,
+                  buf_src, buf_dst, a, n, b, m, false);
+         else
+            ret = filestream_compare_pairs(fp_dst, fp_src, left,
+                  buf_dst, buf_src, b, m, a, n, true);
       }
    }
 
