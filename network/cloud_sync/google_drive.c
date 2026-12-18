@@ -89,6 +89,8 @@ typedef struct
    char id[256];               /* Google Drive folder ID */
 } gdrive_folder_entry_t;
 
+typedef struct gdrive_pending_folder_entry gdrive_pending_folder_entry_t;
+
 typedef struct
 {
    char access_token[2048];
@@ -100,6 +102,7 @@ typedef struct
     * the static array did. */
    gdrive_folder_entry_t *folders;
    int folder_count;
+   gdrive_pending_folder_entry_t *pending_folders;
 } gdrive_state_t;
 
 typedef struct
@@ -124,14 +127,23 @@ typedef struct
 } gdrive_refresh_ctx_t;
 
 /* For async folder resolution (walking path components) */
-typedef struct
+typedef struct gdrive_folder_walk
 {
    char dir_path[PATH_MAX_LENGTH]; /* full dir path being resolved */
    const char *remaining;          /* pointer into dir_path: next segment */
    char current_parent[256];       /* folder ID resolved so far */
    gdrive_cb_state_t *cb_st;
    gdrive_op_fn_t op_fn;           /* operation to call when done */
+   struct gdrive_folder_walk *next_waiter;
 } gdrive_folder_walk_t;
+
+struct gdrive_pending_folder_entry
+{
+   char parent_id[256];
+   char segment[256];
+   gdrive_folder_walk_t *waiters;
+   gdrive_pending_folder_entry_t *next;
+};
 
 /* For the begin sequence (token + folder lookup) */
 typedef struct
@@ -260,14 +272,34 @@ static void gdrive_url_encode_name(char *dest, size_t dest_size,
 static void gdrive_json_escape(char *dest, size_t dest_size,
       const char *str)
 {
-   const char *s;
+   const unsigned char *s;
    size_t i = 0;
 
-   for (s = str; *s && i < dest_size - 2; s++)
+   if (!dest_size)
+      return;
+
+   for (s = (const unsigned char*)str; *s; s++)
    {
       if (*s == '\\' || *s == '"')
+      {
+         if (i + 2 >= dest_size)
+            break;
          dest[i++] = '\\';
-      dest[i++] = *s;
+         dest[i++] = (char)*s;
+      }
+      else if (*s < 0x20)
+      {
+         if (i + 6 >= dest_size)
+            break;
+         snprintf(dest + i, dest_size - i, "\\u%04x", (unsigned)*s);
+         i += 6;
+      }
+      else
+      {
+         if (i + 1 >= dest_size)
+            break;
+         dest[i++] = (char)*s;
+      }
    }
    dest[i] = '\0';
 }
@@ -661,6 +693,18 @@ static const char *gdrive_folder_cache_lookup(const char *path)
 
 static void gdrive_folder_cache_add(const char *path, const char *id)
 {
+   int i;
+
+   /* Several waiters can resolve the same pending create. Keep one cache
+    * entry per path rather than spending a slot for every waiting file. */
+   for (i = 0; gdrive_st.folders && i < gdrive_st.folder_count; i++)
+      if (string_is_equal(gdrive_st.folders[i].path, path))
+      {
+         strlcpy(gdrive_st.folders[i].id, id,
+               sizeof(gdrive_st.folders[i].id));
+         return;
+      }
+
    if (!gdrive_st.folders)
       gdrive_st.folders = (gdrive_folder_entry_t*)
             calloc(GDRIVE_MAX_FOLDERS, sizeof(*gdrive_st.folders));
@@ -683,6 +727,8 @@ static void gdrive_folder_cache_add(const char *path, const char *id)
  */
 
 static void gdrive_folder_walk_next(gdrive_folder_walk_t *walk);
+static void gdrive_folder_walk_resolved(gdrive_folder_walk_t *walk,
+      const char *folder_id);
 
 /* Extract the segment name that remaining points to */
 static size_t gdrive_walk_segment(const gdrive_folder_walk_t *walk,
@@ -761,10 +807,67 @@ static void gdrive_folder_walk_resolved(gdrive_folder_walk_t *walk,
    gdrive_folder_walk_next(walk);
 }
 
+/* Pending creates are keyed by the Drive parent ID and the raw child name.
+ * They are separate from the completed-folder cache: an entry owns every
+ * walk waiting for the one in-flight POST for that key. */
+static gdrive_pending_folder_entry_t *gdrive_pending_folder_find(
+      const char *parent_id, const char *segment)
+{
+   gdrive_pending_folder_entry_t *entry;
+   for (entry = gdrive_st.pending_folders; entry; entry = entry->next)
+      if (string_is_equal(entry->parent_id, parent_id)
+            && string_is_equal(entry->segment, segment))
+         return entry;
+   return NULL;
+}
+
+static void gdrive_pending_folder_remove(
+      gdrive_pending_folder_entry_t *entry)
+{
+   gdrive_pending_folder_entry_t **link = &gdrive_st.pending_folders;
+   while (*link)
+   {
+      if (*link == entry)
+      {
+         *link = entry->next;
+         entry->next = NULL;
+         return;
+      }
+      link = &(*link)->next;
+   }
+}
+
+static void gdrive_pending_folder_finish(
+      gdrive_pending_folder_entry_t *entry,
+      const char *folder_id, bool success)
+{
+   gdrive_folder_walk_t *walk;
+   if (!entry)
+      return;
+
+   /* Detach before callbacks, which may re-enter folder resolution. */
+   gdrive_pending_folder_remove(entry);
+   walk = entry->waiters;
+   entry->waiters = NULL;
+   free(entry);
+
+   while (walk)
+   {
+      gdrive_folder_walk_t *next = walk->next_waiter;
+      walk->next_waiter = NULL;
+      if (success)
+         gdrive_folder_walk_resolved(walk, folder_id);
+      else
+         gdrive_walk_fail(walk);
+      walk = next;
+   }
+}
+
 static void gdrive_folder_create_cb(retro_task_t *task, void *task_data,
       void *user_data, const char *err)
 {
-   gdrive_folder_walk_t *walk = (gdrive_folder_walk_t *)user_data;
+   gdrive_pending_folder_entry_t *entry =
+      (gdrive_pending_folder_entry_t *)user_data;
    http_transfer_data_t *data = (http_transfer_data_t *)task_data;
    char folder_id[256];
 
@@ -772,22 +875,21 @@ static void gdrive_folder_create_cb(retro_task_t *task, void *task_data,
    {
       if (data)
          gdrive_log_http_failure("create folder", data);
-      gdrive_walk_fail(walk);
+      gdrive_pending_folder_finish(entry, NULL, false);
       return;
    }
 
    if (!gdrive_json_string(data->data, data->len,
-            "id", folder_id, sizeof(folder_id)))
+            "id", folder_id, sizeof(folder_id)) || !folder_id[0])
    {
       RARCH_WARN(GDPFX "Folder create response missing ID\n");
-      gdrive_walk_fail(walk);
+      gdrive_pending_folder_finish(entry, NULL, false);
       return;
    }
 
    RARCH_DBG(GDPFX "Created folder (id: %s)\n", folder_id);
-   gdrive_folder_walk_resolved(walk, folder_id);
+   gdrive_pending_folder_finish(entry, folder_id, true);
 }
-
 static void gdrive_folder_search_cb(retro_task_t *task, void *task_data,
       void *user_data, const char *err)
 {
@@ -807,37 +909,74 @@ static void gdrive_folder_search_cb(retro_task_t *task, void *task_data,
    gdrive_extract_first_id(data->data, data->len,
          folder_id, sizeof(folder_id));
 
-   if (folder_id[0])
    {
-      /* Folder exists */
-      gdrive_folder_walk_resolved(walk, folder_id);
-   }
-   else
-   {
-      /* Folder doesn't exist — create it */
       char segment[256];
-      char json[1024];
-      char escaped_segment[512];
-      char *headers;
+      char cache_path[PATH_MAX_LENGTH];
+      const char *cached_id;
+      gdrive_pending_folder_entry_t *pending;
 
       gdrive_walk_segment(walk, segment, sizeof(segment));
-      gdrive_json_escape(escaped_segment, sizeof(escaped_segment), segment);
-      snprintf(json, sizeof(json),
-            "{\"name\":\"%s\","
-            "\"mimeType\":\"application/vnd.google-apps.folder\","
-            "\"parents\":[\"%s\"]}",
-            escaped_segment, walk->current_parent);
+      gdrive_walk_cache_path(walk, cache_path, sizeof(cache_path));
 
-      headers = gdrive_get_headers("Content-Type: application/json\r\n");
-      if (!task_push_http_post_transfer_with_headers(
-            GDRIVE_API_BASE "/files", json, true, NULL,
-            headers, gdrive_folder_create_cb, walk))
+      cached_id = gdrive_folder_cache_lookup(cache_path);
+      if (cached_id)
       {
-         RARCH_WARN(GDPFX "Could not request creation of folder \"%s\"\n",
-               segment);
-         gdrive_walk_fail(walk);
+         gdrive_folder_walk_resolved(walk, cached_id);
+         return;
       }
-      free(headers);
+
+      pending = gdrive_pending_folder_find(walk->current_parent, segment);
+      if (pending)
+      {
+         walk->next_waiter = pending->waiters;
+         pending->waiters = walk;
+         return;
+      }
+
+      if (folder_id[0])
+      {
+         gdrive_folder_walk_resolved(walk, folder_id);
+         return;
+      }
+
+      pending = (gdrive_pending_folder_entry_t*)calloc(1, sizeof(*pending));
+      if (!pending)
+      {
+         RARCH_WARN(GDPFX "Out of memory tracking folder creation\n");
+         gdrive_walk_fail(walk);
+         return;
+      }
+
+      strlcpy(pending->parent_id, walk->current_parent,
+            sizeof(pending->parent_id));
+      strlcpy(pending->segment, segment, sizeof(pending->segment));
+      pending->waiters = walk;
+      pending->next = gdrive_st.pending_folders;
+      gdrive_st.pending_folders = pending;
+
+      {
+         char json[2048];
+         char escaped_segment[256 * 6 + 1];
+         char *headers;
+
+         gdrive_json_escape(escaped_segment, sizeof(escaped_segment), segment);
+         snprintf(json, sizeof(json),
+               "{\"name\":\"%s\","
+               "\"mimeType\":\"application/vnd.google-apps.folder\","
+               "\"parents\":[\"%s\"]}",
+               escaped_segment, walk->current_parent);
+
+         headers = gdrive_get_headers("Content-Type: application/json\r\n");
+         if (!task_push_http_post_transfer_with_headers(
+               GDRIVE_API_BASE "/files", json, true, NULL,
+               headers, gdrive_folder_create_cb, pending))
+         {
+            RARCH_WARN(GDPFX "Could not request creation of folder \"%s\"\n",
+                  segment);
+            gdrive_pending_folder_finish(pending, NULL, false);
+         }
+         free(headers);
+      }
    }
 }
 
@@ -848,7 +987,13 @@ static void gdrive_folder_walk_next(gdrive_folder_walk_t *walk)
    char encoded_segment[PATH_MAX_LENGTH];
    char *headers;
 
-   gdrive_walk_segment(walk, segment, sizeof(segment));
+   if (gdrive_walk_segment(walk, segment, sizeof(segment))
+         >= sizeof(segment))
+   {
+      RARCH_WARN(GDPFX "Folder name exceeds the supported segment length\n");
+      gdrive_walk_fail(walk);
+      return;
+   }
    gdrive_url_encode_name(encoded_segment, sizeof(encoded_segment), segment);
    snprintf(url, sizeof(url),
          GDRIVE_API_BASE "/files?"
