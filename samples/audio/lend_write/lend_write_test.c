@@ -46,6 +46,7 @@ static bool    lending;
 static unsigned begin_calls, end_calls, write_calls;
 static size_t  span_cap;            /* 0: full spans; else cut to this */
 static size_t commit_limit;
+static bool keep_rejected_bytes;
 static size_t write_limit;
 /* 0: a flat area; else the device is a ring of this many bytes, whose
  * span stops where it wraps (the capture stays flat behind it) */
@@ -130,7 +131,8 @@ static ssize_t test_end(void *data, size_t len)
    end_calls++;
    if (commit_limit && len > commit_limit)
    {
-      memset(captured + lent_at + commit_limit, 0xab, len - commit_limit);
+      if (!keep_rejected_bytes)
+         memset(captured + lent_at + commit_limit, 0xab, len - commit_limit);
       len = commit_limit;
    }
    captured_bytes = lent_at + len;
@@ -362,7 +364,7 @@ static void bounded_render_case(bool headphones)
    free(st.upmix_i16);
 }
 
-static void borrowed_quad_commit_case(void)
+static void borrowed_quad_commit_case(bool readable)
 {
    static audio_driver_state_t st;
    struct audio_record_source core = {0};
@@ -371,6 +373,7 @@ static void borrowed_quad_commit_case(void)
    int16_t front[] = { -1, -2, -3, -4, -5, -6 };
    int16_t expected[] = { -1, -2, 3, 4, -3, -4, 7, 8, -5, -6, 11, 12 };
    int16_t owned[12], packed[6];
+   uint8_t untouched[5] = {0};
    float wide[12];
    ssize_t written;
    st.out_layout = core.layout = AUDIO_LAYOUT_QUAD;
@@ -390,6 +393,8 @@ static void borrowed_quad_commit_case(void)
    driver.write_begin = test_begin;
    driver.write_end = test_end;
    driver.lend_complete = false;
+   driver.lend_tail_readable = keep_rejected_bytes = readable;
+   memset(owned, 0, sizeof(owned));
    captured_bytes = 0;
    span_cap = 16;
    commit_limit = 5;
@@ -398,6 +403,12 @@ static void borrowed_quad_commit_case(void)
    audio_driver_retain_output(&st, front, 3, written);
    st.record_source = NULL;
    memset(input, 0, sizeof(input));
+   if (readable && memcmp(owned, untouched, sizeof(untouched)))
+   {
+      puts("FAIL: copied the accepted quad prefix into scratch");
+      failures++;
+   }
+   keep_rejected_bytes = false;
    if (!core.borrow_extras || written != 9 || memcmp(captured, expected, 9) ||
        st.pipe_pending != (const uint8_t*)owned + 9 ||
        st.pipe_pending_bytes != sizeof(expected) - 9 ||
@@ -799,7 +810,8 @@ int main(void)
 
    fit_case();
    narrow_commit_case();
-   borrowed_quad_commit_case();
+   borrowed_quad_commit_case(false);
+   borrowed_quad_commit_case(true);
    bounded_render_case(false);
    bounded_render_case(true);
    resume_silence_case();

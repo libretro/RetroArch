@@ -381,6 +381,9 @@ int main(void)
          fail_nth_submit(2);
          check(d->write_end(xa, got) == (ssize_t)(slot - 4),
                "a failed lend reports just the newly submitted prefix");
+         check(d->lend_tail_readable &&
+               !memcmp((uint8_t*)region + slot - 4, block + slot, slot),
+               "the rejected slot remains readable before retry");
       }
       else
       {

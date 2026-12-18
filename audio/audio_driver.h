@@ -540,6 +540,9 @@ typedef struct audio_driver
    size_t (*set_pass_bytes)(void *data, size_t bytes);
    /* write_end always accepts every whole frame committed within a lend. */
    bool lend_complete;
+   /* After a short or failed write_end, the producer may still read
+    * the unaccepted suffix until the next driver call. */
+   bool lend_tail_readable;
 } audio_driver_t;
 
 /* What a driver's device-clock word holds until it has an estimate.

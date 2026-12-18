@@ -4840,9 +4840,9 @@ static size_t audio_driver_stage_spans(audio_driver_state_t *audio_st,
          narrow_src = stage(audio_st, region, done, n, src);
       else
          memcpy(region, own + done * fb, n * fb);
-      /* A short commit releases the entire lend. Preserve the stage's
-       * output before committing so a retry never advances it twice. */
-      if (stage && !audio->lend_complete && !narrow_src)
+      /* Preserve stateful output before commit only when the driver
+       * can revoke access to rejected bytes. */
+      if (stage && !audio->lend_complete && !audio->lend_tail_readable && !narrow_src)
          memcpy(own + done * fb, region, n * fb);
       written = audio->write_end(audio_st->context_audio_data, n * fb);
       if (written < (ssize_t)(n * fb))
@@ -4850,7 +4850,10 @@ static size_t audio_driver_stage_spans(audio_driver_state_t *audio_st,
          size_t accepted = written > 0 ? (size_t)written : 0;
          /* A byte-granular commit may split an int16 sample. Rebuild
           * that sample too, then retry from its first unwritten byte. */
-         if (narrow_src)
+         if (stage && audio->lend_tail_readable)
+            memcpy(own + done * fb + accepted, (const uint8_t*)region + accepted,
+                  n * fb - accepted);
+         else if (narrow_src)
          {
             size_t skip = accepted / sizeof(int16_t);
             convert_float_to_s16((int16_t*)(own + done * fb) + skip,

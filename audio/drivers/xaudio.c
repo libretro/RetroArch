@@ -840,5 +840,9 @@ audio_driver_t audio_xa = {
    NULL, /* device_clock_ppm */
    NULL, /* thread_grant */
    xa_write_begin,
-   xa_write_end
+   xa_write_end,
+   NULL, /* presentation_position */
+   NULL, /* set_pass_bytes */
+   false, /* lend_complete */
+   true /* lend_tail_readable: only submitted slots pass to the voice */
 };
