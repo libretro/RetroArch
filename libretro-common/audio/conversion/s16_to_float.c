@@ -178,11 +178,15 @@ static void s16_to_float_avx512(float *s, const int16_t *in, size_t len,
 {
    size_t i;
    const __m512 factor = _mm512_set1_ps(gain / 0x8000);
-   for (i = 0; i < len; i += 16)
+   for (i = 0; len - i >= 16; i += 16)
    {
-      size_t    left = len - i;
-      __mmask16 m    = (left >= 16) ? (__mmask16)0xffff
-         : (__mmask16)((1u << left) - 1u);
+      __m256i pcm = _mm256_loadu_si256((const __m256i*)(in + i));
+      __m512 samples = _mm512_cvtepi32_ps(_mm512_cvtepi16_epi32(pcm));
+      _mm512_storeu_ps(s + i, _mm512_mul_ps(samples, factor));
+   }
+   if (i < len)
+   {
+      __mmask16 m = (__mmask16)((1u << (len - i)) - 1u);
       _mm512_mask_storeu_ps(s + i, m, _mm512_mul_ps(_mm512_cvtepi32_ps(
                   _mm512_cvtepi16_epi32(_mm256_maskz_loadu_epi16(m,
                         in + i))), factor));
