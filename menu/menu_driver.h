@@ -877,6 +877,18 @@ void menu_contentless_cores_flush_runtime(void);
 
 /* Returns true if search filter is enabled
  * for the specified menu list */
+enum menu_meter_style
+{
+   MENU_METER_THUMB,
+   MENU_METER_LINE,
+   MENU_METER_SEGMENTS
+};
+
+float menu_setting_meter_fraction(const menu_entry_t *entry);
+void menu_setting_meter_draw(gfx_display_t *disp, void *userdata,
+      unsigned dims, const menu_entry_t *entry, int x, int y,
+      unsigned width, uint32_t color, enum menu_meter_style style);
+
 bool menu_settings_search_active(void);
 unsigned menu_settings_search_build(file_list_t *out, settings_t *settings,
       const menu_search_terms_t *terms);

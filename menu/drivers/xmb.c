@@ -6412,6 +6412,18 @@ XMB_NOINLINE static int xmb_draw_item(
          if (*entry->value)
             gfx_animation_ticker_view(&ticker, &draw_text);
       }
+      if (i == current && entry->setting_type == ST_FLOAT)
+      {
+         float opacity = MIN(label_alpha * xmb->alpha_list, xmb->alpha);
+         unsigned w = (unsigned)MIN(value_width, xmb->font_size * 4.0f);
+         uint32_t meter_color = FONT_COLOR_RGBA(video_info->menu.font_color_red,
+               video_info->menu.font_color_green, video_info->menu.font_color_blue,
+               (uint8_t)(255 * MAX(0.0f, MIN(1.0f, opacity))));
+         menu_setting_meter_draw(ctx->p_disp, ctx->userdata, video_dims,
+               entry, (int)value_x, (int)(xmb->margins_screen_top + node->y
+                  + xmb->margins_label_top + xmb->font_size * 0.35f),
+               w, meter_color, MENU_METER_SEGMENTS);
+      }
       xmb_draw_text_internal(shadows_enable, xmb, video_info, draw_text,
             (float)ticker_x_offset
                   + node->x

@@ -3925,6 +3925,86 @@ bool menu_driver_disk_index_selectable(void)
    return false;
 }
 
+/* A numeric range alone does not imply a continuous control: many settings
+ * are indices, ratios with special values, or device-specific identifiers. */
+float menu_setting_meter_fraction(const menu_entry_t *entry)
+{
+   const rarch_setting_t *s;
+   float value;
+   if (entry->setting_type != ST_FLOAT)
+      return -1.0f;
+   switch (entry->enum_idx)
+   {
+      case MENU_ENUM_LABEL_AUDIO_VOLUME:
+      case MENU_ENUM_LABEL_AUDIO_MIXER_VOLUME:
+      case MENU_ENUM_LABEL_INPUT_BUTTON_AXIS_THRESHOLD:
+      case MENU_ENUM_LABEL_INPUT_ANALOG_DEADZONE:
+      case MENU_ENUM_LABEL_INPUT_ANALOG_TRIGGER_DEADZONE:
+      case MENU_ENUM_LABEL_INPUT_ANALOG_SENSITIVITY:
+      case MENU_ENUM_LABEL_MENU_SCALE_FACTOR:
+      case MENU_ENUM_LABEL_MENU_WALLPAPER_OPACITY:
+#ifdef HAVE_OVERLAY
+      case MENU_ENUM_LABEL_OVERLAY_OPACITY:
+      case MENU_ENUM_LABEL_OSK_OVERLAY_OPACITY:
+#endif
+         break;
+      default:
+         return -1.0f;
+   }
+   s = menu_setting_find_enum(entry->enum_idx);
+   if (!s || s->type != ST_FLOAT || !(s->flags & SD_FLAG_HAS_RANGE)
+         || !(s->max > s->min) || !s->value.target.fraction)
+      return -1.0f;
+   value = *s->value.target.fraction;
+   if (!(value >= s->min && value <= s->max))
+      return -1.0f;
+   return (value - s->min) / (s->max - s->min);
+}
+
+void menu_setting_meter_draw(gfx_display_t *disp, void *userdata,
+      unsigned dims, const menu_entry_t *entry, int x, int y,
+      unsigned width, uint32_t color, enum menu_meter_style style)
+{
+   float rgba[16];
+   float fraction = menu_setting_meter_fraction(entry);
+   float alpha = FONT_COLOR_GET_ALPHA(color) / 255.0f;
+   unsigned i, fill, h;
+   if (!(fraction >= 0.0f && fraction <= 1.0f) || width < 40 || alpha <= 0)
+      return;
+
+   h = MAX(1u, width / 48);
+   fill = (unsigned)(fraction * width + 0.5f);
+   for (i = 0; i < 16; i += 4)
+   {
+      rgba[i]     = FONT_COLOR_GET_RED(color)   / 255.0f;
+      rgba[i + 1] = FONT_COLOR_GET_GREEN(color) / 255.0f;
+      rgba[i + 2] = FONT_COLOR_GET_BLUE(color)  / 255.0f;
+      rgba[i + 3] = alpha * 0.25f;
+   }
+   if (style == MENU_METER_SEGMENTS)
+   {
+      unsigned lit = (unsigned)(fraction * 12 + 0.5f);
+      unsigned step = width / 12;
+      for (i = 0; i < 12; i++)
+      {
+         gfx_display_set_alpha(rgba, i < lit ? alpha : alpha * 0.25f);
+         gfx_display_draw_quad(disp, userdata, dims, x + (int)(i * step), y,
+               VIDEO_SCALE_PACK(step - h, 2 * h), dims, rgba, NULL);
+      }
+      return;
+   }
+   gfx_display_draw_quad(disp, userdata, dims, x, y,
+         VIDEO_SCALE_PACK(width, h), dims, rgba, NULL);
+   gfx_display_set_alpha(rgba, alpha);
+   if (fill)
+      gfx_display_draw_quad(disp, userdata, dims, x, y,
+            VIDEO_SCALE_PACK(fill, h), dims, rgba, NULL);
+   if (style == MENU_METER_THUMB)
+      gfx_display_draw_quad(disp, userdata, dims,
+            x + (int)(fraction * (width - 2 * h)), y - (int)h,
+            VIDEO_SCALE_PACK(2 * h, 3 * h), dims, rgba, NULL);
+}
+
 #include "menu_settings_search.inc"
 
 bool menu_driver_search_filter_enabled(const char *label, unsigned type)

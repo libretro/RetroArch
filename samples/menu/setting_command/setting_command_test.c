@@ -2315,6 +2315,30 @@ static void lane_media_statusbar_settings(void)
    settings->uints.media_player_statusbars = saved;
 }
 
+static void lane_setting_meter(void)
+{
+   menu_entry_t entry = {0};
+   rarch_setting_t *s = menu_setting_find_enum(MENU_ENUM_LABEL_INPUT_ANALOG_DEADZONE);
+   CHECK(s && s->type == ST_FLOAT && s->value.target.fraction, "deadzone fixture");
+   if (s && s->type == ST_FLOAT && s->value.target.fraction)
+   {
+      float saved = *s->value.target.fraction;
+      entry.setting_type = ST_FLOAT;
+      entry.enum_idx = MENU_ENUM_LABEL_INPUT_ANALOG_DEADZONE;
+      *s->value.target.fraction = 0.0f;
+      CHECK(menu_setting_meter_fraction(&entry) == 0.0f, "empty meter");
+      *s->value.target.fraction = 0.5f;
+      CHECK(menu_setting_meter_fraction(&entry) == 0.5f, "half meter");
+      *s->value.target.fraction = 1.0f;
+      CHECK(menu_setting_meter_fraction(&entry) == 1.0f, "full meter");
+      *s->value.target.fraction = -1.0f;
+      CHECK(menu_setting_meter_fraction(&entry) < 0.0f, "invalid meter suppressed");
+      *s->value.target.fraction = saved;
+      entry.enum_idx = MENU_ENUM_LABEL_VIDEO_ASPECT_RATIO;
+      CHECK(menu_setting_meter_fraction(&entry) < 0.0f, "ignore unrelated floats");
+   }
+}
+
 static void lane_settings_search(void)
 {
    settings_t *settings = config_get_ptr();
@@ -2433,6 +2457,7 @@ int main(int argc, char *argv[])
    retroarch_menu_running();
    CHECK(inits > 0, "fixture: the counting init never ran");
 
+   lane_setting_meter();
    lane_settings_search();
    if (argc > 1 && !strcmp(argv[1], "--settings-search"))
       return failures ? 1 : 0;

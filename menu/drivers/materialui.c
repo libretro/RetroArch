@@ -6910,6 +6910,15 @@ static void materialui_render_menu_entry_default(
                      & 0xffffff00) | (entry_value_color & 0xff);
             }
 
+            if (entry_selected && entry->setting_type == ST_FLOAT && usable_width > 0)
+            {
+               unsigned w = MIN((unsigned)usable_width / 4,
+                     (unsigned)mui->font_data.list.glyph_width * 7);
+               menu_setting_meter_draw(p_disp, userdata, video_dims, entry,
+                     entry_x + (int)node->entry_width - entry_margin - (int)w,
+                     entry_y + (int)node->entry_height - (int)(w / 12) - 2,
+                     w, entry_value_color, MENU_METER_THUMB);
+            }
             /* Draw value string */
             gfx_display_draw_text(mui->font_data.list.font, draw_value,
                   entry_x + value_x_offset + node->entry_width - (int)mui->margin - (int)mui->landscape_optimization.entry_margin,

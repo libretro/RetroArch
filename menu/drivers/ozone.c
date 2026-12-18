@@ -7872,6 +7872,18 @@ border_iterate:
          gfx_animation_ticker(&ticker);
       }
 
+      if (entry_selected && !old_list && entry->setting_type == ST_FLOAT
+            && !(ozone->flags & OZONE_FLAG_CURSOR_IN_SIDEBAR))
+      {
+         unsigned w = MIN(entry_width / 4, ozone->fonts.entries_label.glyph_width * 7);
+         menu_setting_meter_draw(p_disp, userdata, video_dims, entry,
+               (int)ozone->dimensions_sidebar_width + (int)entry_padding
+               + (int)x_offset + (int)entry_width - (int)w
+               - (int)ozone->dimensions.entry_icon_padding,
+               (int)((float)y + scroll_y + button_height * 0.87f),
+               w, COLOR_TEXT_ALPHA(ozone->theme->text_selected_rgba, alpha_uint32),
+               MENU_METER_LINE);
+      }
       ozone_draw_entry_value(ozone,
             p_disp,
             userdata,
