@@ -13437,6 +13437,32 @@ static INLINE bool audio_driver_pipe_widen_sparse(void *output, const void *inpu
          }
       return true;
    }
+   if (channels == 3 && (layout == (AUDIO_LAYOUT_STEREO | AUDIO_SPEAKER_FRONT_CENTER) ||
+                         layout == (AUDIO_LAYOUT_STEREO | AUDIO_SPEAKER_LOW_FREQUENCY)))
+   {
+      /* The third sample occupies either center or LFE. Preserve its
+       * bits directly, including when a ring span is unaligned. */
+      unsigned third = (layout & AUDIO_SPEAKER_FRONT_CENTER) ? 2 : 3;
+      if (floating)
+         for (f = 0; f < frames; f++)
+         {
+            uint8_t *out = dst + f * AUDIO_PIPE_CANON_CHANNELS * sizeof(float);
+            const uint8_t *in = src + f * 3 * sizeof(float);
+            memcpy(out, in, 2 * sizeof(float));
+            memset(out + 2 * sizeof(float), 0, (AUDIO_PIPE_CANON_CHANNELS - 2) * sizeof(float));
+            memcpy(out + third * sizeof(float), in + 2 * sizeof(float), sizeof(float));
+         }
+      else
+         for (f = 0; f < frames; f++)
+         {
+            uint8_t *out = dst + f * AUDIO_PIPE_CANON_CHANNELS * sizeof(int16_t);
+            const uint8_t *in = src + f * 3 * sizeof(int16_t);
+            memcpy(out, in, 2 * sizeof(int16_t));
+            memset(out + 2 * sizeof(int16_t), 0, (AUDIO_PIPE_CANON_CHANNELS - 2) * sizeof(int16_t));
+            memcpy(out + third * sizeof(int16_t), in + 2 * sizeof(int16_t), sizeof(int16_t));
+         }
+      return true;
+   }
    if (channels == 4 && layout == AUDIO_LAYOUT_QUAD)
    {
 #if defined(__SSE2__) && AUDIO_PIPE_CANON_CHANNELS == 11
