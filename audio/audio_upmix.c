@@ -300,6 +300,34 @@ static INLINE void downmix_store_f32_sse2(float *out, int16_t *pcm,
       downmix_store_two(out + o, &acc, stride, sizeof(float));
 }
 
+#if !defined(__FAST_MATH__) && !defined(_M_FP_FAST)
+/* Keep the six-channel loop separate to limit register pressure in
+ * the other channel counts. */
+#if defined(__GNUC__)
+__attribute__((noinline))
+#endif
+static size_t downmix_six_f32_sse2(float *out, int16_t *pcm, const float *in,
+      size_t frames, const __m128 *g, bool reverse, unsigned stride)
+{
+   size_t first = reverse ? 6 : 0;
+   size_t second = reverse ? 0 : 6;
+   size_t f = 0;
+   for (; f + 2 <= frames; f += 2, in += 12)
+   {
+      size_t o = (reverse ? frames - f - 2 : f) * stride;
+      __m128 acc = downmix_four_channels_sse2(_mm_setzero_ps(),
+            in + first, in + second, g);
+      /* Load only the final pair of each frame at the span end. */
+      __m128 xy = _mm_loadl_pi(_mm_setzero_ps(), (const __m64*)(in + first + 4));
+      xy = _mm_loadh_pi(xy, (const __m64*)(in + second + 4));
+      acc = _mm_add_ps(acc, _mm_mul_ps(_mm_shuffle_ps(xy, xy, 0xa0), g[4]));
+      acc = _mm_add_ps(acc, _mm_mul_ps(_mm_shuffle_ps(xy, xy, 0xf5), g[5]));
+      downmix_store_f32_sse2(out, pcm, o, stride, acc);
+   }
+   return f;
+}
+#endif
+
 static size_t downmix_f32_simd(float *out, int16_t *pcm, const float *in, size_t frames,
       unsigned n, const float *gl, const float *gr, bool reverse, unsigned stride)
 {
@@ -389,6 +417,8 @@ static size_t downmix_f32_simd(float *out, int16_t *pcm, const float *in, size_t
       }
       return f;
    }
+   if (n == 6)
+      return downmix_six_f32_sse2(out, pcm, in, frames, g, reverse, stride);
 #endif
    for (; f + 2 <= frames; f += 2)
    {
