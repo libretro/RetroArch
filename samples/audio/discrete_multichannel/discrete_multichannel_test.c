@@ -1830,6 +1830,46 @@ static void remapped_pcm_identity_case(void)
    }
 }
 
+static void check_muted_fronts(void)
+{
+   audio_driver_state_t *st = &audio_driver_st;
+   struct resampler_data src = {0};
+   float wide[9 * 6], out[16];
+   int16_t pcm[9 * 6];
+   unsigned pass, i;
+   CHECK(up(true, AUDIO_LAYOUT_STEREO, true), "muted fronts stand-up");
+   for (i = 0; i < ARRAY_SIZE(wide); i++)
+   {
+      pcm[i] = (int16_t)(i * 1103 - 29000);
+      wide[i] = pcm[i] / 32768.0f;
+   }
+   for (pass = 0; pass < 4; pass++)
+   {
+      bool sanitized;
+      size_t frames;
+      unsigned mute = pass < 2 ? 3 : 10;
+      st->pause_mute_frames = mute;
+      st->fade_in_frames = 2;
+      for (i = 0; i < 16; i++)
+         out[i] = 9.0f;
+      frames = audio_driver_flush_produce(st, &src, pass & 1 ? NULL : wide,
+            pass & 1 ? pcm : NULL, 6, 2.0f, 1, 8, out, true,
+            AUDIO_FLAG_USE_FLOAT, &sanitized, NULL);
+      CHECK(frames == 8, "muted fronts frame count");
+      for (i = 0; i < 16 && i < mute * 2; i++)
+         CHECK(out[i] == 9.0f, "muted front gathered");
+      audio_driver_flush_finish(st, out, 8, sanitized, AUDIO_FLAG_USE_FLOAT);
+      for (i = 0; i < 16; i++)
+      {
+         float v = wide[(1 + i / 2) * 6 + i % 2] * 2.0f;
+         float expected = i < mute * 2 ? 0.0f : MAX(-1.0f, MIN(v, 1.0f));
+         CHECK(out[i] == expected, "muted front output");
+      }
+      CHECK(!st->fade_in_frames && st->pause_mute_frames == (mute > 8 ? mute - 8 : 0),
+            "muted front ramp timing");
+   }
+}
+
 static void check_wide_pcm_unity(void)
 {
    audio_driver_state_t *st = &audio_driver_st;
@@ -4290,6 +4330,7 @@ int main(void)
    RUN("record",   record_case());
    RUN("rawcapture", check_packed_pcm_identity());
    RUN("rawcapture", remapped_pcm_identity_case());
+   RUN("rawcapture", check_muted_fronts());
    RUN("rawcapture", check_wide_pcm_unity());
 #ifdef AUDIO_MIX_HAVE_AVX2_TARGET
    RUN("rawcapture", check_wide_float_gain());

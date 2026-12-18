@@ -6627,18 +6627,31 @@ static size_t audio_driver_flush_produce(audio_driver_state_t *audio_st,
    *sanitized             = false;
    if (bypass)
    {
-      if (!s16_in && input_stride > 2)
+      if (input_stride > 2)
       {
-         audio_driver_gather_clamp(out_f, src_data->data_in, input_stride, in_now, gain);
-         *sanitized = true;
-      }
-      else if (s16_in && input_stride > 2)
-      {
-         /* Gather and widen borrowed fronts directly into this span.
-          * Amplified samples go through the normal post-mix clamp. */
-         audio_gather_pcm_gain_f32(out_f, s16_in + in_off * input_stride,
-               input_stride, 1, in_now, gain);
-         *sanitized = gain >= -1.0f && gain <= 1.0f;
+         /* Pause tracking replaces this prefix after the ramp. Voices
+          * still need a fully initialized mix and must advance in time. */
+         size_t skip = MIN(in_now, audio_st->pause_mute_frames);
+#ifdef HAVE_AUDIOMIXER
+         if (aflags & AUDIO_FLAG_MIXER_ACTIVE)
+            skip = 0;
+#endif
+         if (skip == in_now)
+            *sanitized = true;
+         else if (s16_in)
+         {
+            audio_gather_pcm_gain_f32(out_f + skip * 2,
+                  s16_in + (in_off + skip) * input_stride,
+                  input_stride, 1, in_now - skip, gain);
+            *sanitized = gain >= -1.0f && gain <= 1.0f;
+         }
+         else
+         {
+            audio_driver_gather_clamp(out_f + skip * 2,
+                  src_data->data_in + skip * input_stride,
+                  input_stride, in_now - skip, gain);
+            *sanitized = true;
+         }
       }
       else if (s16_in)
       {
@@ -6768,7 +6781,12 @@ static void audio_driver_flush_finish(audio_driver_state_t *audio_st,
       && !(aflags & AUDIO_FLAG_MIXER_ACTIVE)
 #endif
       )
-      audio_driver_copy_clamp(out_f, out_f, (unsigned)frames * 2);
+   {
+      size_t skip = MIN(frames, audio_st->pause_mute_frames);
+      if (skip < frames)
+         audio_driver_copy_clamp(out_f + skip * 2, out_f + skip * 2,
+               (unsigned)(frames - skip) * 2);
+   }
 
    /* Resume ramp, and remember where the waveform got to: both belong on
     * the last buffer before the device. See audio_driver_pause_fade(). */
