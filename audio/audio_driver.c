@@ -1858,6 +1858,29 @@ static INLINE __m128i audio_quad_rear_pairs(const int16_t *frames)
 }
 #endif
 
+/* Gather adjacent channels without reading past the last pair. */
+static INLINE void audio_gather_pair_f32(float *dst, const float *src,
+      unsigned stride, size_t frames)
+{
+   size_t f = 0;
+#ifdef __SSE2__
+   if (frames >= 256)
+      for (; f + 3 < frames; f += 4)
+      {
+         const float *p = src + f * stride;
+         __m128 a = _mm_loadl_pi(_mm_setzero_ps(), (const __m64*)p);
+         __m128 b = _mm_loadl_pi(_mm_setzero_ps(), (const __m64*)(p + 2 * stride));
+         _mm_storeu_ps(dst + 2 * f, _mm_loadh_pi(a, (const __m64*)(p + stride)));
+         _mm_storeu_ps(dst + 2 * f + 4, _mm_loadh_pi(b, (const __m64*)(p + 3 * stride)));
+      }
+#endif
+   for (; f < frames; f++)
+   {
+      dst[2 * f]     = src[f * stride];
+      dst[2 * f + 1] = src[f * stride + 1];
+   }
+}
+
 /* The extras through their resamplers, in pairs, at the front pair's
  * ratio on the front pair's input count, just after the fronts went
  * through: the same kind of resampler on the same count at the same
@@ -2020,10 +2043,7 @@ static void audio_driver_extra_resample(audio_driver_state_t *audio_st,
             }
          }
          else if (stride == 4)
-         {
-            for (f = 0; f < input_frames; f++)
-               memcpy(audio_st->extra.in_f + 2 * f, input_f + 4 * f, 2 * sizeof(float));
-         }
+            audio_gather_pair_f32(audio_st->extra.in_f, input_f, stride, input_frames);
          else if (!audio_st->extra.is_float)
             convert_s16_to_float(audio_st->extra.in_f, audio_st->extra.in_i,
                   input_frames * 2, 1.0f);
@@ -2072,11 +2092,16 @@ static void audio_driver_extra_resample(audio_driver_state_t *audio_st,
          struct resampler_data d;
          if (audio_st->extra.is_float)
          {
-            for (f = 0; f < input_frames; f++)
-            {
-               audio_st->extra.pair_in[2 * f]     = input_f[f * stride + c0];
-               audio_st->extra.pair_in[2 * f + 1] = input_f[f * stride + c1];
-            }
+            if (c0 != c1)
+               audio_gather_pair_f32(audio_st->extra.pair_in,
+                     input_f + c0, stride, input_frames);
+            else
+               for (f = 0; f < input_frames; f++)
+               {
+                  float mono = input_f[f * stride + c0];
+                  audio_st->extra.pair_in[2 * f]     = mono;
+                  audio_st->extra.pair_in[2 * f + 1] = mono;
+               }
          }
          else
          {
@@ -12180,7 +12205,6 @@ static bool audio_driver_multi_split_f32(audio_driver_state_t *audio_st,
       const float *data, size_t frames, unsigned channels, unsigned layout)
 {
    unsigned ch = channels - 2;
-   size_t f;
    bool int16_path = audio_driver_mixer_use_s16(true);
    float *fronts;
    if (!audio_driver_multi_fold_room(audio_st, frames, sizeof(float)))
@@ -12188,11 +12212,7 @@ static bool audio_driver_multi_split_f32(audio_driver_state_t *audio_st,
    if (!audio_driver_extra_prepare(audio_st, ch, layout & ~AUDIO_LAYOUT_STEREO, frames, true, int16_path))
       return false;
    fronts = (float*)audio_st->multi_fold;
-   for (f = 0; f < frames; f++)
-   {
-      fronts[2 * f]     = data[f * channels];
-      fronts[2 * f + 1] = data[f * channels + 1];
-   }
+   audio_gather_pair_f32(fronts, data, channels, frames);
    audio_st->extra.pending = true;
    return true;
 }

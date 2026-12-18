@@ -1618,8 +1618,28 @@ static void check_narrow_surround(void)
 }
 #endif
 
+static void check_float_gather(void)
+{
+   float source[8 * 259], output[2 * 259 + 1];
+   unsigned i, stride, channel, n;
+   for (i = 0; i < 8 * 259; i++)
+      source[i] = (float)i;
+   for (stride = 3; stride <= 8; stride++)
+      for (channel = 0; channel + 1 < stride; channel += 2)
+         for (n = 0; n <= 259; n++)
+         {
+            output[2 * n] = -1;
+            audio_gather_pair_f32(output, source + channel, stride, n);
+            CHECK(output[2 * n] == -1);
+            for (i = 0; i < n; i++)
+               CHECK(!memcmp(output + 2 * i, source + stride * i + channel,
+                     2 * sizeof(float)));
+         }
+}
+
 int main(void)
 {
+   check_float_gather();
 #ifdef __SSE2__
    check_narrow_quad();
    check_narrow_surround();
