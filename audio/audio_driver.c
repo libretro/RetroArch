@@ -7724,12 +7724,28 @@ static void audio_driver_flush_view(audio_driver_state_t *audio_st,
    }
 }
 
+static INLINE const struct audio_front_view *audio_driver_render_fronts(
+      struct audio_front_view *view, void *dst, const void *src,
+      unsigned channels)
+{
+   view->src = src;
+   view->dst = dst;
+   view->stride = channels;
+   return view;
+}
+
 static INLINE void audio_driver_flush(audio_driver_state_t *audio_st,
       float slowmotion_ratio, const void *data, size_t samples, bool is_float,
       bool is_slowmotion, bool is_fastforward)
 {
+   struct audio_front_view view;
+   const struct audio_front_view *fronts = NULL;
+   if (data == audio_st->multi_fold && audio_st->record_source &&
+         audio_st->record_source->borrow_fronts)
+      fronts = audio_driver_render_fronts(&view, audio_st->multi_fold,
+            audio_st->record_source->data, audio_st->record_source->channels);
    audio_driver_flush_view(audio_st, slowmotion_ratio, data, samples, is_float,
-         is_slowmotion, is_fastforward, NULL);
+         is_slowmotion, is_fastforward, fronts);
 }
 
 #ifdef HAVE_AUDIOMIXER
@@ -7782,16 +7798,6 @@ static void audio_driver_inline_pack(struct audio_inline_transport *t,
          for (c = 0; c < count; c++)
             dst[f*t->channels+slots[c]] = src[f*channels+c];
    }
-}
-
-static INLINE const struct audio_front_view *audio_driver_render_fronts(
-      struct audio_front_view *view, void *dst, const void *src,
-      unsigned channels)
-{
-   view->src = src;
-   view->dst = dst;
-   view->stride = channels;
-   return view;
 }
 
 /* The caller owns the source until the flush returns. Packed input
@@ -10946,16 +10952,7 @@ static void audio_driver_submit_width(audio_driver_state_t *audio_st,
    }
    if (from_core)
       audio_driver_arm_resume(audio_st);
-   if (data == audio_st->multi_fold && audio_st->record_source &&
-         audio_st->record_source->borrow_fronts)
-   {
-      struct audio_front_view view;
-      audio_driver_render_fronts(&view, audio_st->multi_fold,
-            audio_st->record_source->data, audio_st->record_source->channels);
-      audio_driver_flush_view(audio_st, slowmotion_ratio, data, samples, is_float,
-            is_slowmotion, is_fastforward, &view);
-   }
-   else if (!audio_st->inline_transport
+   if (!audio_st->inline_transport
          || !audio_driver_inline_flush(audio_st, slowmotion_ratio, data, samples,
             is_float, is_slowmotion, is_fastforward))
       audio_driver_flush(audio_st, slowmotion_ratio, data, samples, is_float,
@@ -13102,25 +13099,6 @@ static bool audio_driver_multi_pipe(audio_driver_state_t *audio_st,
    return true;
 }
 
-/* Only the fronts need splitting here. audio_driver_record_multi keeps
- * the original batch available to the synchronous extra resampler. */
-static bool audio_driver_multi_split_f32(audio_driver_state_t *audio_st,
-      const float *data, size_t frames, unsigned channels, unsigned layout)
-{
-   unsigned ch = channels - 2;
-   bool int16_path = audio_driver_mixer_use_s16(true);
-   float *fronts;
-   if (!audio_driver_multi_fold_room(audio_st, frames, sizeof(float)))
-      return false;
-   if (!audio_driver_extra_prepare_input(audio_st, ch, layout & ~AUDIO_LAYOUT_STEREO,
-            frames, true, int16_path, true))
-      return false;
-   fronts = (float*)audio_st->multi_fold;
-   audio_gather_pair_f32(fronts, data, channels, frames);
-   audio_st->extra.pending = true;
-   return true;
-}
-
 static INLINE void audio_gather_fronts_s16(int16_t *fronts,
       const int16_t *data, unsigned channels, size_t frames)
 {
@@ -13235,7 +13213,7 @@ static size_t audio_driver_multi_rewind(unsigned slot,
 static size_t audio_driver_record_multi(unsigned slot,
       audio_driver_state_t *audio_st,
       const void *data, size_t frames, unsigned channels, uint32_t layout,
-      bool floating, bool split_pcm)
+      bool floating, bool split_fronts)
 {
    struct audio_record_source source;
    struct audio_record_source *previous = audio_st->record_source;
@@ -13246,15 +13224,21 @@ static size_t audio_driver_record_multi(unsigned slot,
    source.layout = layout;
    source.floating = floating;
    source.borrow_extras = false;
-   /* A classic PCM flush can gather directly into the float input.
+   /* A classic flush can gather directly into the float input.
     * A transport may consume stereo before the flush sees it. */
    source.borrow_fronts = false;
-   if (split_pcm)
+   if (split_fronts)
    {
       if (audio_st->inline_transport ||
             (AUDIO_FLAGS_GET(audio_st) & AUDIO_FLAG_PIPELINE_THREADED))
-         audio_gather_fronts_s16((int16_t*)audio_st->multi_fold,
-               (const int16_t*)data, channels, frames);
+      {
+         if (floating)
+            audio_gather_pair_f32((float*)audio_st->multi_fold,
+                  (const float*)data, channels, frames);
+         else
+            audio_gather_fronts_s16((int16_t*)audio_st->multi_fold,
+                  (const int16_t*)data, channels, frames);
+      }
       else
          source.borrow_fronts = true;
    }
@@ -13440,12 +13424,14 @@ static size_t audio_driver_sample_batch_multi_float_inst(
             if (!audio_driver_multi_fold_room(audio_st, n, sizeof(float)))
                return done;
             /* Extras are consumed by one stereo flush, not a whole batch. */
-            if (!audio_driver_multi_split_f32(audio_st, data + done * channels,
-                     n, channels, layout))
+            audio_st->extra.pending = audio_driver_extra_prepare_input(audio_st,
+                  channels - 2, layout & ~AUDIO_LAYOUT_STEREO, n, true,
+                  audio_driver_mixer_use_s16(true), true);
+            if (!audio_st->extra.pending)
                audio_downmix_f32((float*)audio_st->multi_fold,
                      data + done * channels, n, layout, channels);
             taken = audio_driver_record_multi(slot, audio_st, data + done * channels,
-               n, channels, layout, true, false);
+               n, channels, layout, true, audio_st->extra.pending);
             audio_st->extra.pending = false;
             done += taken;
             if (taken < n) break;
