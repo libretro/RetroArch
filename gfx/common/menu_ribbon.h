@@ -108,9 +108,9 @@ static INLINE void menu_ribbon_spawn(menu_ribbon_t *r,
    /* Follow the broad ribbon wave without evaluating its full surface
     * for every light on every frame. Preserve the spawn position. */
    p->y0 -= 0.12f * sinf(p->x0 * 1.3f + (float)(born * MENU_RIBBON_SPEED * 0.08));
-   p->vx    = (menu_ribbon_random(r) - 0.40f) * 0.008f;
-   p->vy    = (menu_ribbon_random(r) - 0.55f) * 0.010f;
-   p->life  = 10.0f + menu_ribbon_random(r) * 18.0f;
+   p->vx    = (menu_ribbon_random(r) - 0.48f) * 0.018f;
+   p->vy    = (menu_ribbon_random(r) - 0.50f) * 0.018f;
+   p->life  = 8.0f + menu_ribbon_random(r) * 12.0f;
    p->depth = menu_ribbon_random(r);
    p->phase = menu_ribbon_random(r) * 6.2831853f;
    /* Most lights cling to the sheet; a few float above it. */
@@ -171,8 +171,8 @@ static INLINE void menu_ribbon_update(menu_ribbon_t *r, double now,
       menu_ribbon_particle_t *p = &r->particles[i];
       float fade, pulse, sparkle, sway, lift, radius, light;
       p->age  = (float)(r->time - p->born);
-      sway    = sinf(p->age * (0.18f + 0.12f * p->depth) + p->phase);
-      lift    = sinf(p->age * (0.16f + 0.08f * p->depth) + p->phase * 1.7f);
+      sway    = sinf(p->age * (0.24f + 0.18f * p->depth) + p->phase);
+      lift    = sinf(p->age * (0.22f + 0.12f * p->depth) + p->phase * 1.7f);
       pulse   = 0.5f + 0.5f * sinf(p->age * (0.75f + 1.1f * p->depth)
             + p->phase);
       sparkle = pulse * pulse;

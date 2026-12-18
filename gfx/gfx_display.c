@@ -1044,7 +1044,7 @@ static void gfx_display_ribbon_draw_dust(gfx_display_t *p_disp,
          /* Keep the narrow bright core sampled at 720p/1080p. The shader's
           * dim outer halo stays small, even at the 2x viewport scale cap. */
          dust->data[1 + i][2] = (2.0f + 1.2f * dust->particles[i].depth) * scale;
-         dust->data[1 + i][3] *= 0.9f;
+         dust->data[1 + i][3] *= 0.5f + 0.3f * dust->particles[i].depth;
       }
       p_disp->ribbon = dust;
       if (dispctx->draw_pipeline)
