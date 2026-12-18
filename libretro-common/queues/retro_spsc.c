@@ -414,10 +414,62 @@ size_t retro_spsc_read_avail(const retro_spsc_t *q)
    return head - tail;
 }
 
+/* A wrap can leave only a few bytes before the physical end. Keep
+ * both loads inside that fragment even if the stores overlap. */
+#if defined(__GNUC__)
+__attribute__((always_inline))
+#endif
+static INLINE void spsc_copy_fragment(uint8_t *dst, const void *data, size_t bytes)
+{
+   const uint8_t *src = (const uint8_t*)data;
+   if (bytes > 64)
+      memcpy(dst, src, bytes);
+   else if (bytes >= 32)
+   {
+      memcpy(dst, src, 32);
+      memcpy(dst + bytes - 32, src + bytes - 32, 32);
+   }
+   else if (bytes >= 16)
+   {
+      memcpy(dst, src, 16);
+      memcpy(dst + bytes - 16, src + bytes - 16, 16);
+   }
+   else if (bytes >= 8)
+   {
+      memcpy(dst, src, 8);
+      memcpy(dst + bytes - 8, src + bytes - 8, 8);
+   }
+   else if (bytes >= 4)
+   {
+      memcpy(dst, src, 4);
+      memcpy(dst + bytes - 4, src + bytes - 4, 4);
+   }
+   else
+   {
+      dst[0] = src[0];
+      dst[bytes >> 1] = src[bytes >> 1];
+      dst[bytes - 1] = src[bytes - 1];
+   }
+}
+
+/* Copy a nonempty span at a producer-private cursor; publish only after
+ * every span in the record has been copied. */
+static INLINE void spsc_copy_span(retro_spsc_t *q, size_t head,
+      const void *data, size_t bytes)
+{
+   size_t index = head & q->mask;
+   size_t first = spsc_contig(q, index);
+   if (bytes <= first)
+      memcpy(q->buffer + index, data, bytes);
+   else
+   {
+      spsc_copy_fragment(q->buffer + index, data, first);
+      memcpy(q->buffer, (const uint8_t *)data + first, bytes - first);
+   }
+}
+
 size_t retro_spsc_write(retro_spsc_t *q, const void *data, size_t bytes)
 {
-   size_t head_idx, first;
-   const uint8_t *src = (const uint8_t*)data;
    /* head is ours (relaxed).  Room is first computed from our private
     * copy of tail, which is never ahead of the real one; only when it
     * says there is not enough do we acquire-load the consumer's tail
@@ -435,36 +487,12 @@ size_t retro_spsc_write(retro_spsc_t *q, const void *data, size_t bytes)
    if (bytes == 0)
       return 0;
 
-   head_idx = head & q->mask;
-
-   /* first = bytes from head_idx to end-of-buffer */
-   first = spsc_contig(q, head_idx);
-   if (first > bytes)
-      first = bytes;
-
-   memcpy(q->buffer + head_idx, src, first);
-   memcpy(q->buffer, src + first, bytes - first);
+   spsc_copy_span(q, head, data, bytes);
 
    /* Publish: release-store ensures the memcpys above are globally
     * visible before the consumer observes the new head. */
    retro_atomic_store_release_size(&q->head, head + bytes);
    return bytes;
-}
-
-/* Copy a nonempty span at a producer-private cursor; publish only after
- * every span in the record has been copied. */
-static INLINE void spsc_copy_span(retro_spsc_t *q, size_t head,
-      const void *data, size_t bytes)
-{
-   size_t index = head & q->mask;
-   size_t first = spsc_contig(q, index);
-   if (bytes <= first)
-      memcpy(q->buffer + index, data, bytes);
-   else
-   {
-      memcpy(q->buffer + index, data, first);
-      memcpy(q->buffer, (const uint8_t *)data + first, bytes - first);
-   }
 }
 
 size_t retro_spsc_write_pair(retro_spsc_t *q, const void *first,
@@ -523,7 +551,8 @@ size_t retro_spsc_write_frames(retro_spsc_t *q, const void *data,
    return frames;
 }
 
-size_t retro_spsc_read(retro_spsc_t *q, void *data, size_t bytes)
+static INLINE size_t spsc_copy_out(retro_spsc_t *q, void *data,
+      size_t bytes, bool consume)
 {
    size_t tail_idx, first;
    uint8_t *dst = (uint8_t*)data;
@@ -548,46 +577,28 @@ size_t retro_spsc_read(retro_spsc_t *q, void *data, size_t bytes)
    tail_idx = tail & q->mask;
 
    first = spsc_contig(q, tail_idx);
-   if (first > bytes)
-      first = bytes;
+   if (bytes <= first)
+      memcpy(dst, q->buffer + tail_idx, bytes);
+   else
+   {
+      spsc_copy_fragment(dst, q->buffer + tail_idx, first);
+      memcpy(dst + first, q->buffer, bytes - first);
+   }
 
-   memcpy(dst, q->buffer + tail_idx, first);
-   memcpy(dst + first, q->buffer, bytes - first);
-
-   /* Publish: release-store so the producer can re-use this space. */
-   retro_atomic_store_release_size(&q->tail, tail + bytes);
+   /* A peek refreshes the cached head but keeps the bytes reserved. */
+   if (consume)
+      retro_atomic_store_release_size(&q->tail, tail + bytes);
    return bytes;
+}
+
+size_t retro_spsc_read(retro_spsc_t *q, void *data, size_t bytes)
+{
+   return spsc_copy_out(q, data, bytes, true);
 }
 
 size_t retro_spsc_peek(const retro_spsc_t *q, void *data, size_t bytes)
 {
-   size_t tail_idx, first;
-   uint8_t *dst = (uint8_t*)data;
-   /* Consumer side, same scheme as retro_spsc_read; the cast is only
-    * because peek takes a const queue and the cached copy is state. */
-   retro_spsc_t *w  = (retro_spsc_t*)q;
-   size_t tail  = retro_atomic_load_relaxed_size(&w->tail);
-   size_t avail = w->cached_head - tail;
-   if (avail < bytes)
-   {
-      w->cached_head = retro_atomic_load_acquire_size(&w->head);
-      avail          = w->cached_head - tail;
-   }
-   if (bytes > avail)
-      bytes = avail;
-   if (bytes == 0)
-      return 0;
-
-   tail_idx = tail & q->mask;
-
-   first    = spsc_contig(q, tail_idx);
-   if (first > bytes)
-      first = bytes;
-
-   memcpy(dst, q->buffer + tail_idx, first);
-   memcpy(dst + first, q->buffer, bytes - first);
-   /* No tail update: peek does not consume. */
-   return bytes;
+   return spsc_copy_out((retro_spsc_t*)q, data, bytes, false);
 }
 
 bool retro_spsc_write_reserve(retro_spsc_t *q, void **ptr, size_t bytes)
