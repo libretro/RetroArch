@@ -4738,14 +4738,26 @@ static struct item_file *menu_selected_load_content(void)
          ? &list->list[i] : NULL;
 }
 
+#ifdef HAVE_IMAGEVIEWER
+static void menu_open_image_texture(struct menu_state *menu, struct texture_image *texture)
+{
+   if (!texture->pixels || !menu->driver_ctx || !menu->driver_ctx->environ_cb
+         || menu->driver_ctx->environ_cb(MENU_ENVIRON_OPEN_CLIPBOARD_IMAGE,
+               texture, menu->userdata) != 0)
+   {
+      const char *msg = msg_hash_to_str(MSG_FAILED_TO_LOAD_CONTENT);
+      runloop_msg_queue_push(msg, strlen(msg), 1, 180, true, NULL,
+            MESSAGE_QUEUE_ICON_DEFAULT, MESSAGE_QUEUE_CATEGORY_ERROR);
+   }
+}
+#endif
+
 bool menu_driver_paste_load_content(void)
 {
    char path[PATH_MAX_LENGTH];
    struct item_file *item;
    size_t idx;
-#ifdef HAVE_IMAGEVIEWER
    bool file_reference = false;
-#endif
    if (!menu_selected_load_content())
       return false;
    {
@@ -4753,9 +4765,7 @@ bool menu_driver_paste_load_content(void)
       if (file)
       {
          size_t len = strlcpy(path, file, sizeof(path));
-#ifdef HAVE_IMAGEVIEWER
          file_reference = true;
-#endif
          free(file);
          if (!len || len >= sizeof(path))
             return true;
@@ -4776,14 +4786,7 @@ bool menu_driver_paste_load_content(void)
                struct menu_state *menu = &menu_driver_state;
                for (i = 0; i < (size_t)texture.width * texture.height; i++)
                   texture.pixels[i] |= 0xff000000u;
-               if (!menu->driver_ctx || !menu->driver_ctx->environ_cb
-                     || menu->driver_ctx->environ_cb(MENU_ENVIRON_OPEN_CLIPBOARD_IMAGE,
-                        &texture, menu->userdata) != 0)
-               {
-                  const char *msg = msg_hash_to_str(MSG_FAILED_TO_LOAD_CONTENT);
-                  runloop_msg_queue_push(msg, strlen(msg), 1, 180, true, NULL,
-                        MESSAGE_QUEUE_ICON_DEFAULT, MESSAGE_QUEUE_CATEGORY_ERROR);
-               }
+               menu_open_image_texture(menu, &texture);
             }
             image_texture_free(&texture);
             return true;
@@ -4803,15 +4806,9 @@ bool menu_driver_paste_load_content(void)
       generic_action_ok_displaylist_push(item->path, path, MENU_ENUM_LABEL_FAVORITES_STR,
             FILE_TYPE_DIRECTORY, idx, item->entry_idx, ACTION_OK_DL_CONTENT_LIST);
    }
-#ifdef HAVE_IMAGEVIEWER
-   else if (file_reference && retroarch_builtin_core_type(path) == CORE_TYPE_IMAGEVIEWER && path_is_valid(path))
-   {
-      if (!menu_driver_media_open(path))
-         menu_load_content_path(path, CORE_TYPE_IMAGEVIEWER);
-   }
-#endif
    else
-      menu_load_content_file(path, item->path, item->label, item->type, idx, item->entry_idx);
+      menu_load_content_file(path, item->path, item->label, item->type,
+            idx, item->entry_idx, file_reference);
    return true;
 }
 
@@ -4872,6 +4869,23 @@ bool menu_drop_hits_thumbnail(const struct menu_file_drop *drop,
    return drop->x >= x && drop->x < x + dw && drop->y >= y && drop->y < y + dh;
 }
 
+#if defined(HAVE_RPNG) || defined(HAVE_IMAGEVIEWER)
+static enum image_type_enum menu_drop_image_type(const char *src, size_t len)
+{
+   if (len >= 8 && !memcmp(src, "\x89PNG\r\n\x1a\n", 8))
+      return IMAGE_TYPE_PNG;
+   if (len >= 3 && !memcmp(src, "\xff\xd8\xff", 3))
+      return IMAGE_TYPE_JPEG;
+   if (len >= 12 && !memcmp(src, "RIFF", 4) && !memcmp(src + 8, "WEBP", 4))
+      return IMAGE_TYPE_WEBP;
+   if (len >= 14 && !memcmp(src, "BM", 2))
+      return IMAGE_TYPE_BMP;
+   if (len >= 6 && (!memcmp(src, "GIF89a", 6) || !memcmp(src, "GIF87a", 6)))
+      return IMAGE_TYPE_GIF;
+   return IMAGE_TYPE_NONE;
+}
+#endif
+
 /* Only a repository artwork path may be replaced. A driver's preview
  * may also display the content itself, a savestate or a camera frame. */
 bool menu_thumbnail_replace(const struct menu_file_drop *drop, const char *shown,
@@ -4924,17 +4938,8 @@ bool menu_thumbnail_replace(const struct menu_file_drop *drop, const char *shown
    {
       len = drop->image_size;
       bytes = drop->files.elems[0].data;
-      if (len >= 8 && !memcmp(src, "\x89PNG\r\n\x1a\n", 8))
-         type = IMAGE_TYPE_PNG;
-      else if (len >= 3 && !memcmp(src, "\xff\xd8\xff", 3))
-         type = IMAGE_TYPE_JPEG;
-      else if (len >= 12 && !memcmp(src, "RIFF", 4) && !memcmp(src + 8, "WEBP", 4))
-         type = IMAGE_TYPE_WEBP;
-      else if (len >= 14 && !memcmp(src, "BM", 2))
-         type = IMAGE_TYPE_BMP;
-      else if (len >= 6 && (!memcmp(src, "GIF89a", 6) || !memcmp(src, "GIF87a", 6)))
-         type = IMAGE_TYPE_GIF;
-      else
+      type = menu_drop_image_type(src, drop->image_size);
+      if (type == IMAGE_TYPE_NONE)
          return false;
    }
    else
@@ -4996,6 +5001,24 @@ bool menu_driver_drop(struct string_list *files)
 #endif
    string_list_free(files);
    return false;
+}
+
+bool menu_driver_drop_image(const void *data, size_t size, int x, int y)
+{
+   struct string_list *files;
+   union string_list_elem_attr attr = {0};
+   if (!data || !size || size > 64u * 1024u * 1024u || x < 0 || y < 0)
+      return false;
+   files = menu_driver_drop_new(x, y);
+   if (!files)
+      return false;
+   if (!string_list_append_n(files, (const char*)data, size, attr))
+   {
+      string_list_free(files);
+      return false;
+   }
+   ((struct menu_file_drop*)files)->image_size = size;
+   return menu_driver_drop(files);
 }
 
 bool menu_driver_drop_text(const char *text, size_t len, int x, int y)
@@ -10703,7 +10726,8 @@ static void menu_dispatch_entry_drop(struct menu_state *menu, const struct menu_
    struct menu_drop_row row;
    if (drop->x < 0 || drop->y < 0 || !menu->driver_ctx || !menu->driver_ctx->environ_cb)
    {
-      menu_entry_drop(menu->selection_ptr, &drop->files);
+      if (!drop->image_size)
+         menu_entry_drop(menu->selection_ptr, &drop->files);
       return;
    }
    if (!menu->entries.list || menu_input_dialog_get_display_kb())
@@ -10719,7 +10743,22 @@ static void menu_dispatch_entry_drop(struct menu_state *menu, const struct menu_
       row.node = list->list[row.index].userdata;
       if (menu->driver_ctx->environ_cb(MENU_ENVIRON_DROP_HIT_ENTRY, &row, menu->userdata) == 0)
       {
-         menu_entry_drop(row.index, &drop->files);
+         if (!drop->image_size)
+            menu_entry_drop(row.index, &drop->files);
+#ifdef HAVE_IMAGEVIEWER
+         else if (cbs->enum_idx == MENU_ENUM_LABEL_LOAD_CONTENT_LIST)
+         {
+            struct texture_image image = {0};
+            image_texture_request_t request = {0};
+            const char *src = drop->files.elems[0].data;
+            enum image_type_enum type = menu_drop_image_type(src, drop->image_size);
+            if (type != IMAGE_TYPE_NONE)
+               image_texture_load_buffer_request(&image, type, src,
+                     drop->image_size, &request, NULL, NULL);
+            menu_open_image_texture(menu, &image);
+            image_texture_free(&image);
+         }
+#endif
          return;
       }
    }
@@ -10769,10 +10808,7 @@ bool menu_driver_iterate(
                || !menu_st->driver_ctx->environ_cb
                || menu_st->driver_ctx->environ_cb(MENU_ENVIRON_DROP_THUMBNAIL,
                      drop, menu_st->userdata) != 0)
-         {
-            if (!drop->image_size)
-               menu_dispatch_entry_drop(menu_st, drop);
-         }
+            menu_dispatch_entry_drop(menu_st, drop);
          string_list_free(&drop->files);
       }
    }

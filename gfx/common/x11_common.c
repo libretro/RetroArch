@@ -238,9 +238,17 @@ static Bool x11_clipboard_notify(Display *dpy, XEvent *event, XPointer arg)
 /* ICCCM INCR: deleting each property invites the owner to send the
  * next chunk; a zero-length property ends the transfer. Only consume
  * notifications for our private requestor. */
+struct x11_property_match
+{
+   Window window;
+   Atom property;
+};
+
 static Bool x11_clipboard_property(Display *dpy, XEvent *event, XPointer arg)
 {
-   return event->type == PropertyNotify && event->xproperty.window == *(Window*)arg &&
+   struct x11_property_match *match = (struct x11_property_match*)arg;
+   return event->type == PropertyNotify && event->xproperty.window == match->window &&
+         event->xproperty.atom == match->property &&
          event->xproperty.state == PropertyNewValue;
 }
 
@@ -252,6 +260,9 @@ static bool x11_clipboard_chunks(Window window, Atom prop, Atom target,
    retro_time_t deadline = cpu_features_get_time_usec() + 2000000;
    bool ok = false;
    XEvent event;
+   struct x11_property_match match = { window, prop };
+   /* Discard the notification for the initial size before inviting data. */
+   while (XCheckIfEvent(g_x11_dpy, &event, x11_clipboard_property, (XPointer)&match)) { }
    XDeleteProperty(g_x11_dpy, window, prop);
    XFlush(g_x11_dpy);
    while (cpu_features_get_time_usec() < deadline)
@@ -261,7 +272,7 @@ static bool x11_clipboard_chunks(Window window, Atom prop, Atom target,
       int bits;
       unsigned long len, extra;
       unsigned char *chunk = NULL;
-      if (!XCheckIfEvent(g_x11_dpy, &event, x11_clipboard_property, (XPointer)&window))
+      if (!XCheckIfEvent(g_x11_dpy, &event, x11_clipboard_property, (XPointer)&match))
       {
          fd.fd = ConnectionNumber(g_x11_dpy);
          fd.events = POLLIN;
@@ -380,8 +391,6 @@ bool x11_clipboard_read_format(const char *mime, frontend_clipboard_reader_t rea
          else if (mime && event.xselection.property == selection &&
                type == XInternAtom(g_x11_dpy, "INCR", False))
          {
-            /* Discard the notification for the initial size property. */
-            while (XCheckIfEvent(g_x11_dpy, &event, x11_clipboard_property, (XPointer)&window)) { }
             ok = x11_clipboard_chunks(window, selection, target, reader, userdata);
          }
          if (data)
@@ -434,6 +443,10 @@ enum x11_dnd_atom
    X11_DND_SELECTION,
    X11_DND_TYPE_LIST,
    X11_DND_ACTION_COPY,
+   X11_DND_PNG,
+   X11_DND_JPEG,
+   X11_DND_WEBP,
+   X11_DND_GIF,
    X11_DND_URI_LIST,
    X11_DND_UTF8,
    X11_DND_TEXT_UTF8,
@@ -1254,8 +1267,8 @@ static void x11_dnd_send(Atom type, long l1, long l2, long l4)
 
 static Atom x11_dnd_choose_target(const Atom *types, unsigned long count)
 {
-   unsigned first = menu_driver_accepts_osk_text() ? X11_DND_UTF8 : X11_DND_URI_LIST;
-   unsigned end   = first == X11_DND_UTF8 ? X11_DND_ATOM_LAST : first + 1;
+   unsigned first = menu_driver_accepts_osk_text() ? X11_DND_UTF8 : X11_DND_PNG;
+   unsigned end   = first == X11_DND_UTF8 ? X11_DND_ATOM_LAST : X11_DND_UTF8;
    unsigned i;
    for (i = first; i < end; i++)
    {
@@ -1326,6 +1339,11 @@ static void x11_dnd_client_message(const XClientMessageEvent *m)
    }
 }
 
+static bool x11_dnd_image(const char *data, size_t size, void *userdata)
+{
+   return menu_driver_drop_image(data, size, g_x11_dnd_x, g_x11_dnd_y);
+}
+
 static void x11_dnd_selection(const XSelectionEvent *s)
 {
    bool dropped = false;
@@ -1337,15 +1355,37 @@ static void x11_dnd_selection(const XSelectionEvent *s)
       unsigned long n, after;
       unsigned char *data = NULL;
 
-      /* Xlib terminates format 8 data with an extra NUL. */
+      bool image = g_x11_dnd_target == g_x11_dnd_atoms[X11_DND_PNG]
+         || g_x11_dnd_target == g_x11_dnd_atoms[X11_DND_JPEG]
+         || g_x11_dnd_target == g_x11_dnd_atoms[X11_DND_WEBP]
+         || g_x11_dnd_target == g_x11_dnd_atoms[X11_DND_GIF];
+      /* Keep the initial INCR property until the chunk reader is ready. */
       if (     XGetWindowProperty(g_x11_dpy, g_x11_win, s->property,
-                  0, 65536, True, AnyPropertyType,
-                  &type, &format, &n, &after, &data) == Success
-            && data
-            && format == 8 && !after && type == g_x11_dnd_target)
-         dropped = type == g_x11_dnd_atoms[X11_DND_URI_LIST]
-            ? menu_driver_drop_uri_list((char*)data, g_x11_dnd_x, g_x11_dnd_y)
-            : menu_driver_drop_text((char*)data, n, g_x11_dnd_x, g_x11_dnd_y);
+                  0, image ? 16 * 1024 * 1024 : 65536, False, AnyPropertyType,
+                  &type, &format, &n, &after, &data) == Success)
+      {
+         if (image && type == XInternAtom(g_x11_dpy, "INCR", False))
+         {
+            XWindowAttributes attr;
+            if (XGetWindowAttributes(g_x11_dpy, g_x11_win, &attr))
+            {
+               XSelectInput(g_x11_dpy, g_x11_win, attr.your_event_mask | PropertyChangeMask);
+               dropped = x11_clipboard_chunks(g_x11_win, s->property,
+                     g_x11_dnd_target, x11_dnd_image, NULL);
+               XSelectInput(g_x11_dpy, g_x11_win, attr.your_event_mask);
+            }
+         }
+         else if (data && format == 8 && !after && type == g_x11_dnd_target)
+         {
+            if (image)
+               dropped = x11_dnd_image((char*)data, n, NULL);
+            else if (type == g_x11_dnd_atoms[X11_DND_URI_LIST])
+               dropped = menu_driver_drop_uri_list((char*)data, g_x11_dnd_x, g_x11_dnd_y);
+            else
+               dropped = menu_driver_drop_text((char*)data, n, g_x11_dnd_x, g_x11_dnd_y);
+         }
+         XDeleteProperty(g_x11_dpy, g_x11_win, s->property);
+      }
       if (data)
          XFree(data);
    }
@@ -2981,7 +3021,8 @@ void x11_install_quit_atom(void)
       static char *names[X11_DND_ATOM_LAST] = {
          "XdndAware", "XdndEnter", "XdndPosition", "XdndStatus",
          "XdndLeave", "XdndDrop", "XdndFinished", "XdndSelection",
-         "XdndTypeList", "XdndActionCopy", "text/uri-list",
+         "XdndTypeList", "XdndActionCopy", "image/png", "image/jpeg",
+         "image/webp", "image/gif", "text/uri-list",
          "UTF8_STRING", "text/plain;charset=utf-8", "text/plain" };
       Atom version = 5;
       g_x11_dnd_source = None;

@@ -1518,6 +1518,11 @@ static void wl_data_device_handle_enter(void *data,
       offer_data->accepted_mime = offer_data->text_mime;
       preferred = WL_DATA_DEVICE_MANAGER_DND_ACTION_COPY;
    }
+   else if (offer_data->image_mime)
+   {
+      offer_data->accepted_mime = offer_data->image_mime;
+      preferred = WL_DATA_DEVICE_MANAGER_DND_ACTION_COPY;
+   }
 #endif
    wl_data_offer_accept(offer, serial, offer_data->accepted_mime);
 
@@ -1570,8 +1575,12 @@ static void wl_data_device_handle_drop(void *data,
 
    offer_data->dropped        = true;
    if (offer_data->accepted_mime)
+   {
+      bool image = offer_data->accepted_mime == offer_data->image_mime;
       buffer = (char*)wayland_data_offer_receive(
-            wl->input.dpy, offer_data->offer, &_len, offer_data->accepted_mime, true, false);
+            wl->input.dpy, offer_data->offer, &_len, offer_data->accepted_mime,
+            !image, image);
+   }
 
    wl->current_drag_offer = NULL;
    if (offer_data->accepted_mime && wl_data_offer_get_version(offer_data->offer)
@@ -1588,6 +1597,11 @@ static void wl_data_device_handle_drop(void *data,
       {
          if (!window)
             menu_driver_drop_text(buffer, _len, VIDEO_POS_X(pos), VIDEO_POS_Y(pos));
+      }
+      else if (offer_data->accepted_mime == offer_data->image_mime)
+      {
+         if (!window)
+            menu_driver_drop_image(buffer, _len, VIDEO_POS_X(pos), VIDEO_POS_Y(pos));
       }
       else
          menu_driver_drop_uri_list(buffer, window ? -1 : VIDEO_POS_X(pos),
@@ -1643,7 +1657,8 @@ bool wayland_clipboard_read_format(const char *mime, frontend_clipboard_reader_t
    bool ok;
    if (!offer || wl->clipboard_source ||
          !(string_is_equal(mime, FILE_MIME) ? offer->is_file_mime_type :
-           string_is_equal(mime, "image/png") ? offer->is_png : offer->is_gnome_files))
+           string_is_equal(mime, "image/png") ? string_is_equal(mime, offer->image_mime) :
+           offer->is_gnome_files))
       return false;
    data = (char*)wayland_data_offer_receive(wl->input.dpy, offer->offer, &len, mime, false, true);
    ok = data && reader(data, len, userdata);
@@ -1662,7 +1677,13 @@ static void wl_data_offer_handle_offer(void *data, struct wl_data_offer *offer,
    else if (string_is_equal(mime_type, "x-special/gnome-copied-files"))
       offer_data->is_gnome_files = true;
    else if (string_is_equal(mime_type, "image/png"))
-      offer_data->is_png = true;
+      offer_data->image_mime = "image/png";
+   else if (!offer_data->image_mime && string_is_equal(mime_type, "image/jpeg"))
+      offer_data->image_mime = "image/jpeg";
+   else if (!offer_data->image_mime && string_is_equal(mime_type, "image/webp"))
+      offer_data->image_mime = "image/webp";
+   else if (!offer_data->image_mime && string_is_equal(mime_type, "image/gif"))
+      offer_data->image_mime = "image/gif";
    else if (string_is_equal(mime_type, TEXT_MIME))
       offer_data->text_mime = TEXT_MIME;
    else if (!offer_data->text_mime && string_is_equal(mime_type, "text/plain"))

@@ -94,7 +94,7 @@ static int action_drop_load_core(const char *path,
 }
 
 int menu_load_content_file(const char *file, const char *path,
-      const char *label, unsigned type, size_t idx, size_t entry_idx)
+      const char *label, unsigned type, size_t idx, size_t entry_idx, bool file_reference)
 {
    menu_handle_t *menu = menu_state_get_ptr()->driver_data;
 
@@ -103,6 +103,10 @@ int menu_load_content_file(const char *file, const char *path,
          || path_is_directory(file))
       return -1;
 
+#ifdef HAVE_IMAGEVIEWER
+   if (file_reference && retroarch_builtin_core_type(file) == CORE_TYPE_IMAGEVIEWER)
+      return menu_driver_media_open(file) ? 0 : menu_load_content_path(file, CORE_TYPE_IMAGEVIEWER);
+#endif
 #ifdef HAVE_DYNAMIC
    /* Load Core can select a library outside the scanned core directory. */
    if (!path_is_empty(RARCH_PATH_CORE_LAST) && !path_is_empty(RARCH_PATH_CORE)
@@ -129,7 +133,7 @@ static int action_drop_load_content(const char *path,
       const struct string_list *payload)
 {
    return menu_load_content_file(payload->elems[0].data, path,
-         label, type, idx, entry_idx);
+         label, type, idx, entry_idx, true);
 }
 
 int menu_cbs_init_bind_drop(menu_file_list_cbs_t *cbs,

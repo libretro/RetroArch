@@ -241,6 +241,14 @@ void rarch_stop_draw_observer(void)
     iterate_observer = NULL;
 }
 
+#if TARGET_OS_OSX
+static NSArray *cocoa_drop_image_types(void)
+{
+   return [NSArray arrayWithObjects:@"public.png", @"public.jpeg",
+         @"com.compuserve.gif", @"org.webmproject.webp", NSTIFFPboardType, nil];
+}
+#endif
+
 @implementation CocoaView
 
 + (void)initialize
@@ -422,7 +430,7 @@ retro_time_t cocoa_last_vblank_time(void)
 
 #if TARGET_OS_OSX
    [self setAutoresizingMask:NSViewWidthSizable | NSViewHeightSizable];
-   NSArray *array = [NSArray arrayWithObjects:RARCH_PBOARD_TYPE_COLOR, RARCH_PBOARD_TYPE_FILENAMES, nil];
+   NSArray *array = [cocoa_drop_image_types() arrayByAddingObject:RARCH_PBOARD_TYPE_FILENAMES];
    [self registerForDraggedTypes:array];
 
    video_driver_display_type_set(RARCH_DISPLAY_OSX);
@@ -746,7 +754,7 @@ retro_time_t cocoa_last_vblank_time(void)
     NSDragOperation sourceDragMask = [sender draggingSourceOperationMask];
     NSPasteboard           *pboard = [sender draggingPasteboard];
 
-    if ( [[pboard types] containsObject:RARCH_PBOARD_TYPE_FILENAMES] )
+    if ([pboard availableTypeFromArray:[self registeredDraggedTypes]])
     {
         if (sourceDragMask & NSDragOperationCopy)
             return NSDragOperationCopy;
@@ -758,15 +766,15 @@ retro_time_t cocoa_last_vblank_time(void)
 - (BOOL)performDragOperation:(id<NSDraggingInfo>)sender
 {
 #ifdef HAVE_MENU
-    id files = [[sender draggingPasteboard]
-          propertyListForType:RARCH_PBOARD_TYPE_FILENAMES];
+    NSPasteboard *board = [sender draggingPasteboard];
+    NSPoint p = [self convertPoint:[sender draggingLocation] fromView:nil];
+    p = [self convertPointToBacking:p];
+    id files = [board propertyListForType:RARCH_PBOARD_TYPE_FILENAMES];
 
     if ([files isKindOfClass:[NSArray class]])
     {
         NSUInteger i;
         union string_list_elem_attr attr;
-        NSPoint p = [self convertPoint:[sender draggingLocation] fromView:nil];
-        p = [self convertPointToBacking:p];
         struct string_list *list = menu_driver_drop_new((int)p.x, (int)p.y);
         attr.i                   = 0;
 
@@ -782,6 +790,18 @@ retro_time_t cocoa_last_vblank_time(void)
         }
         if (list && menu_driver_drop(list))
             return YES;
+    }
+    else
+    {
+        NSString *type = [board availableTypeFromArray:cocoa_drop_image_types()];
+        NSData *bytes = type ? [board dataForType:type] : nil;
+        if ([type isEqual:NSTIFFPboardType] && [bytes length] <= 64u * 1024u * 1024u)
+        {
+            NSBitmapImageRep *rep = [NSBitmapImageRep imageRepWithData:bytes];
+            bytes = [rep representationUsingType:NSPNGFileType properties:[NSDictionary dictionary]];
+        }
+        if (bytes)
+            return menu_driver_drop_image([bytes bytes], [bytes length], (int)p.x, (int)p.y);
     }
 #endif
     return NO;
