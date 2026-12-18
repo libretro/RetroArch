@@ -1008,6 +1008,17 @@ static unsigned coreaudio_get_hardware_sample_rate(AudioUnit dev)
    return 0; /* Failed to determine, caller should use fallback */
 }
 
+static UInt32 coreaudio_max_frames_per_slice(AudioUnit unit)
+{
+   UInt32 frames = 0;
+   UInt32 size = sizeof(frames);
+   if (AudioUnitGetProperty(unit, kAudioUnitProperty_MaximumFramesPerSlice,
+            kAudioUnitScope_Global, 0, &frames, &size) != noErr ||
+         size != sizeof(frames))
+      return 0;
+   return frames;
+}
+
 static uint64_t coreaudio_latency_frames(unsigned latency_ms, unsigned rate)
 {
    if (latency_ms < 8)
@@ -1290,12 +1301,8 @@ static void *coreaudio_init(const char *device,
       }
       if (!dev->max_pull_frames)
       {
-         UInt32 slice = 0;
-         UInt32 ssize = sizeof(slice);
-         if (     AudioUnitGetProperty(dev->dev,
-                  kAudioUnitProperty_MaximumFramesPerSlice,
-                  kAudioUnitScope_Global, 0, &slice, &ssize) == noErr
-               && slice)
+         UInt32 slice = coreaudio_max_frames_per_slice(dev->dev);
+         if (slice)
             dev->max_pull_frames = (size_t)slice;
          RARCH_WARN("[CoreAudio] Neither the unit nor the device would say what buffer size it settled on; sizing the ring against the unit's %u-frame slice ceiling.\n",
                (unsigned)dev->max_pull_frames);
@@ -2519,7 +2526,7 @@ static void *coreaudio_mic_open(void *driver_context, const char *device,
    ca_component_desc_t desc = {0};
    AURenderCallbackStruct cb;
    void *comp;
-   UInt32 one = 1, zero = 0, max_frames = 4096, max_frames_size = sizeof(max_frames);
+   UInt32 one = 1, zero = 0, max_frames;
    uint64_t fifo_frames;
    size_t fifo_size, scratch_bytes;
 
@@ -2651,8 +2658,9 @@ static void *coreaudio_mic_open(void *driver_context, const char *device,
 
    /* The render buffer, sized from what the unit may hand over per
     * slice, so the callback allocates nothing. */
-   AudioUnitGetProperty(mic->unit, kAudioUnitProperty_MaximumFramesPerSlice,
-         kAudioUnitScope_Global, 0, &max_frames, &max_frames_size);
+   max_frames = coreaudio_max_frames_per_slice(mic->unit);
+   if (!max_frames)
+      max_frames = 4096;
    /* AudioBuffer.mDataByteSize must represent a complete render. */
    if ((uint64_t)max_frames * mic->format.mBytesPerFrame > UINT32_MAX)
       goto error;
