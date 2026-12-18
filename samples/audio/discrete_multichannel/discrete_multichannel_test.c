@@ -2786,6 +2786,8 @@ static void canonical_widen_case(void)
 {
    static const unsigned layouts[] = { AUDIO_LAYOUT_STEREO, AUDIO_LAYOUT_QUAD, AUDIO_LAYOUT_5POINT1,
       AUDIO_LAYOUT_5POINT1_SURROUND, AUDIO_LAYOUT_7POINT1,
+      AUDIO_LAYOUT_STEREO | AUDIO_SPEAKER_FRONT_CENTER,
+      AUDIO_LAYOUT_STEREO | AUDIO_SPEAKER_LOW_FREQUENCY,
       AUDIO_LAYOUT_5POINT1 & ~AUDIO_SPEAKER_LOW_FREQUENCY,
       AUDIO_LAYOUT_5POINT1_SURROUND & ~AUDIO_SPEAKER_LOW_FREQUENCY,
       AUDIO_LAYOUT_7POINT1 & ~AUDIO_SPEAKER_LOW_FREQUENCY };
@@ -2971,7 +2973,9 @@ static void canonical_narrow_case(void)
             slots[channels++] = i;
 #if defined(__SSE2__) || defined(AUDIO_HAVE_NEON)
 #ifdef __SSE2__
-      supported = supported || layouts[l] == (AUDIO_LAYOUT_5POINT1 & ~AUDIO_SPEAKER_LOW_FREQUENCY)
+      supported = supported || layouts[l] == (AUDIO_LAYOUT_STEREO | AUDIO_SPEAKER_FRONT_CENTER)
+            || layouts[l] == (AUDIO_LAYOUT_STEREO | AUDIO_SPEAKER_LOW_FREQUENCY)
+            || layouts[l] == (AUDIO_LAYOUT_5POINT1 & ~AUDIO_SPEAKER_LOW_FREQUENCY)
             || layouts[l] == (AUDIO_LAYOUT_5POINT1_SURROUND & ~AUDIO_SPEAKER_LOW_FREQUENCY)
             || layouts[l] == (AUDIO_LAYOUT_7POINT1 & ~AUDIO_SPEAKER_LOW_FREQUENCY);
 #endif

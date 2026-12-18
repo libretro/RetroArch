@@ -2404,6 +2404,30 @@ bool audio_upmix_widen_canonical(float *out, const int16_t *in,
 {
    if (!audio_upmix_simd_enabled)
       return false;
+   if (channels == 3 && (layout == (AUDIO_LAYOUT_STEREO | AUDIO_SPEAKER_FRONT_CENTER)
+            || layout == (AUDIO_LAYOUT_STEREO | AUDIO_SPEAKER_LOW_FREQUENCY)))
+   {
+      const __m128 scale = _mm_set1_ps(1.0f / 2147483648.0f);
+      unsigned shift = (layout & AUDIO_SPEAKER_LOW_FREQUENCY) ? 16 : 0;
+      size_t f;
+      /* Read exactly three samples, leaving the other center/LFE slot zero. */
+#if defined(__GNUC__) && !defined(__clang__) && __GNUC__ >= 8
+#pragma GCC unroll 2
+#endif
+      for (f = 0; f < frames; f++, in += 3, out += AUDIO_PIPE_CANON_CHANNELS)
+      {
+         int32_t stereo;
+         __m128i pcm;
+         memcpy(&stereo, in, sizeof(stereo));
+         pcm = _mm_unpacklo_epi32(_mm_cvtsi32_si128(stereo),
+               _mm_cvtsi32_si128((uint32_t)(uint16_t)in[2] << shift));
+         pcm = _mm_unpacklo_epi16(_mm_setzero_si128(), pcm);
+         _mm_storeu_ps(out, _mm_mul_ps(scale, _mm_cvtepi32_ps(pcm)));
+         _mm_storeu_ps(out + 4, _mm_setzero_ps());
+         _mm_storeu_ps(out + 7, _mm_setzero_ps());
+      }
+      return true;
+   }
    /* Specialize the loads and speaker placement before entering the loop. */
    if (channels == 5 && layout == (AUDIO_LAYOUT_5POINT1 & ~AUDIO_SPEAKER_LOW_FREQUENCY))
       upmix_widen_frames_sse2(out, in, frames, 5, AUDIO_LAYOUT_5POINT1);
@@ -2517,6 +2541,21 @@ bool audio_upmix_narrow_canonical(int16_t *out, const float *in,
          __m128 tail = _mm_castsi128_ps(_mm_loadl_epi64((const __m128i*)in));
          __m128i pair = _mm_packs_epi32(upmix_narrow_four(tail), zero);
          _mm_storeu_si128((__m128i*)out, pair);
+         _mm_storel_epi64((__m128i*)(out + 7), zero);
+      }
+      return true;
+   }
+   if (channels == 3 && (layout == (AUDIO_LAYOUT_STEREO | AUDIO_SPEAKER_FRONT_CENTER)
+            || layout == (AUDIO_LAYOUT_STEREO | AUDIO_SPEAKER_LOW_FREQUENCY)))
+   {
+      __m128i shift = _mm_cvtsi32_si128((layout & AUDIO_SPEAKER_LOW_FREQUENCY) ? 32 : 0);
+      for (f = 0; f < frames; f++, in += 3, out += AUDIO_PIPE_CANON_CHANNELS)
+      {
+         __m128i stereo = _mm_loadl_epi64((const __m128i*)in);
+         __m128i extra = _mm_castps_si128(_mm_load_ss(in + 2));
+         __m128i pcm = _mm_unpacklo_epi64(stereo, _mm_sll_epi64(extra, shift));
+         __m128i samples = upmix_narrow_four(_mm_castsi128_ps(pcm));
+         _mm_storeu_si128((__m128i*)out, _mm_packs_epi32(samples, zero));
          _mm_storel_epi64((__m128i*)(out + 7), zero);
       }
       return true;
