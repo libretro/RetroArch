@@ -5572,6 +5572,7 @@ static void materialui_render(void *data,
       settings->bools.network_on_demand_thumbnails;
    bool show_sublabels        = settings->bools.menu_show_sublabels;
    bool current_sel_only      = settings->bools.menu_show_sublabels_current_selection_only;
+   bool keyboard_over_tiles   = menu_input_dialog_get_display_kb() && menu_tiles_grid_active();
 
    if (!mui || !list)
       return;
@@ -5633,8 +5634,11 @@ static void materialui_render(void *data,
        * > If selected entry is off screen, this will
        *   throw the user to an unexpected location
        * > To avoid this, we auto select the 'middle'
-       *   on screen entry before readjusting the layout */
-      materialui_auto_select_onscreen_entry(mui, MUI_ONSCREEN_ENTRY_CENTRE);
+       *   on screen entry before readjusting the layout.
+       * Opening Search exposes a list whose onscreen range predates
+       * Tiles. Keep the tile selection for the search history. */
+      if (!keyboard_over_tiles)
+         materialui_auto_select_onscreen_entry(mui, MUI_ONSCREEN_ENTRY_CENTRE);
 
       /* Note: We don't need a full context reset here
        * > Just rescale layout, and reset frame time counter */

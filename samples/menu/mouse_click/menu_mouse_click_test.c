@@ -1009,6 +1009,30 @@ static void lane_tiles(const char *driver, const char *fixture)
       tiles_pad(cancel);
       CHECK(stack_depth() == depth, "Cancel on the header left the folder");
 
+      /* Open Search from the second tile. Even a filter that leaves
+       * only the parent entry must restore this tile when cleared. */
+      tiles_pad(RETRO_DEVICE_ID_JOYPAD_RIGHT);
+      tiles_pad(RETRO_DEVICE_ID_JOYPAD_UP);
+      tiles_pad(RETRO_DEVICE_ID_JOYPAD_LEFT);
+      tiles_pad(RETRO_DEVICE_ID_JOYPAD_LEFT);
+      tiles_pad(ok);
+      CHECK(menu_input_dialog_get_display_kb() && st->selection_ptr == 1,
+            "opening Search lost the original tile");
+      input_driver_keyboard_line_append("xyz", 3);
+      input_keyboard_event(true, RETROK_RETURN, 13, 0, RETRO_DEVICE_KEYBOARD);
+      input_keyboard_event(false, RETROK_RETURN, 13, 0, RETRO_DEVICE_KEYBOARD);
+      frames(8);
+      CHECK(menu_entries_search_get_terms() && entries()->size == 1,
+            "no-match search did not filter the directory");
+      tiles_pad(RETRO_DEVICE_ID_JOYPAD_UP);
+      tiles_pad(RETRO_DEVICE_ID_JOYPAD_RIGHT);
+      tiles_pad(ok);
+      frames(5);
+      CHECK(!menu_entries_search_get_terms() && entries()->size == 65 &&
+            stack_depth() == depth && st->selection_ptr == 1,
+            "Clear Search did not restore the folder and selected tile");
+      tiles_pad(RETRO_DEVICE_ID_JOYPAD_LEFT);
+
       /* The portrait trail starts with an ellipsis. Paging it leaves
        * Right and Down in the header without moving the selected tile. */
       tiles_pad(RETRO_DEVICE_ID_JOYPAD_UP);
