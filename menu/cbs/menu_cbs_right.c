@@ -1429,7 +1429,7 @@ static int menu_cbs_init_bind_right_compare_type(menu_file_list_cbs_t *cbs,
 }
 
 static int menu_cbs_init_bind_right_compare_label(menu_file_list_cbs_t *cbs,
-      const char *label, size_t label_len, const char *menu_lbl, size_t menu_lbl_len)
+      const char *label, const char *menu_lbl, size_t menu_lbl_len)
 {
    if (string_is_equal(menu_lbl, MENU_ENUM_LABEL_PLAYLISTS_TAB_STR))
    {
@@ -1588,7 +1588,7 @@ static int menu_cbs_init_bind_right_compare_label(menu_file_list_cbs_t *cbs,
 
 int menu_cbs_init_bind_right(menu_file_list_cbs_t *cbs,
       const char *path,
-      const char *label,    size_t label_len,
+      const char *label,
       unsigned type, size_t idx,
       const char *menu_lbl, size_t menu_lbl_len)
 {
@@ -1618,7 +1618,7 @@ int menu_cbs_init_bind_right(menu_file_list_cbs_t *cbs,
       }
    }
 
-   if (menu_cbs_init_bind_right_compare_label(cbs, label, label_len, menu_lbl, menu_lbl_len) == 0)
+   if (menu_cbs_init_bind_right_compare_label(cbs, label, menu_lbl, menu_lbl_len) == 0)
       return 0;
 
    if (menu_cbs_init_bind_right_compare_type(cbs, type, menu_lbl, menu_lbl_len) == 0)

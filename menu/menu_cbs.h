@@ -366,18 +366,18 @@ bool menu_shader_preset_save_as(const char *name);
 
 int menu_cbs_init_bind_left(menu_file_list_cbs_t *cbs,
       const char *path,
-      const char *label, size_t lbl_len,
+      const char *label,
       unsigned type, size_t idx,
       const char *menu_label, size_t menu_lbl_len);
 
 int menu_cbs_init_bind_right(menu_file_list_cbs_t *cbs,
       const char *path,
-      const char *label, size_t lbl_len,
+      const char *label,
       unsigned type, size_t idx,
       const char *menu_label, size_t menu_lbl_len);
 
 int menu_cbs_init_bind_get_string_representation(menu_file_list_cbs_t *cbs,
-      const char *path, const char *label, size_t lbl_len,
+      const char *path, const char *label,
       unsigned type, size_t idx);
 
 int menu_cbs_init_bind_label(menu_file_list_cbs_t *cbs,
@@ -393,7 +393,7 @@ size_t menu_cbs_sublabel_for_enum(enum msg_hash_enums enum_idx,
       unsigned type, size_t size, char *s, size_t len);
 
 int menu_cbs_init_bind_sublabel(menu_file_list_cbs_t *cbs,
-      const char *path, const char *label, size_t lbl_len,
+      const char *path, const char *label,
       unsigned type, size_t idx);
 
 int menu_cbs_init_bind_info(menu_file_list_cbs_t *cbs,
@@ -410,13 +410,13 @@ int menu_cbs_init_bind_drop(menu_file_list_cbs_t *cbs,
 
 int menu_cbs_init_bind_cancel(menu_file_list_cbs_t *cbs,
       const char *path,
-      const char *label, size_t lbl_len,
+      const char *label,
       unsigned type, size_t idx,
       const char *menu_label, size_t menu_lbl_len);
 
 int menu_cbs_init_bind_ok(menu_file_list_cbs_t *cbs,
       const char *path,
-      const char *label, size_t lbl_len,
+      const char *label,
       unsigned type, size_t idx,
       const char *menu_label, size_t menu_lbl_len);
 

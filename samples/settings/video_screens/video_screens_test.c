@@ -10937,7 +10937,7 @@ static void window_display_pick(file_list_t *list, size_t i)
    if (!cbs)
       return;
    menu_cbs_init_bind_ok(cbs, list->list[i].path, list->list[i].label,
-         strlen(list->list[i].label), list->list[i].type, i,
+         list->list[i].type, i,
          dropdown, strlen(dropdown));
    CHECK(cbs->action_ok != NULL);
    if (cbs->action_ok)
@@ -12747,7 +12747,7 @@ static void screen_menu_row_value(rarch_setting_t *row, char *s, size_t len)
    list.capacity   = 1;
    list.size       = 1;
    *s              = '\0';
-   menu_cbs_init_bind_get_string_representation(&cbs, "", "", 0, 0, 0);
+   menu_cbs_init_bind_get_string_representation(&cbs, "", "", 0, 0);
    CHECK(cbs.action_get_value != NULL);
    if (cbs.action_get_value)
       cbs.action_get_value(&list, &w, 0, 0, "", s, len, "", s2,

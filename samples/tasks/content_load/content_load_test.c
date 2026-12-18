@@ -3143,7 +3143,6 @@ static int (*session_menu_detect_carchive_ok(void))(const char *, const char *,
    cbs.enum_idx = MENU_ENUM_LABEL_DEFERRED_ARCHIVE_OPEN;
    menu_cbs_init_bind_ok(&cbs, "rom1.bin",
          MENU_ENUM_LABEL_DEFERRED_ARCHIVE_OPEN_STR,
-         STRLEN_CONST(MENU_ENUM_LABEL_DEFERRED_ARCHIVE_OPEN_STR),
          FILE_TYPE_IN_CARCHIVE, 0,
          MENU_ENUM_LABEL_DEFERRED_ARCHIVE_OPEN_STR,
          STRLEN_CONST(MENU_ENUM_LABEL_DEFERRED_ARCHIVE_OPEN_STR));
@@ -3171,7 +3170,7 @@ static void session_menu_media_probe(settings_t *settings, bool saved_media_play
    filebrowser_clear_type();
    memset(&probe_cbs, 0, sizeof(probe_cbs));
    probe_cbs.enum_idx = MENU_ENUM_LABEL_FILE_BROWSER_IMAGE;
-   menu_cbs_init_bind_ok(&probe_cbs, "cover.png", "", 0, FILE_TYPE_IMAGE, 0, "", 0);
+   menu_cbs_init_bind_ok(&probe_cbs, "cover.png", "", FILE_TYPE_IMAGE, 0, "", 0);
    wall_ok = probe_cbs.action_ok;
    CHECK(wall_ok != NULL, "session menu: missing wallpaper reference handler");
 
@@ -3199,7 +3198,7 @@ static void session_menu_media_probe(settings_t *settings, bool saved_media_play
    memset(&probe_cbs, 0, sizeof(probe_cbs));
    probe_cbs.enum_idx = MSG_UNKNOWN;
    menu_cbs_init_bind_ok(&probe_cbs, "rom1.bin",
-         "rom1.bin", STRLEN_CONST("rom1.bin"),
+         "rom1.bin",
          FILE_TYPE_PLAIN, 0,
          MENU_ENUM_LABEL_SESSION_ADD_ROM_STR,
          STRLEN_CONST(MENU_ENUM_LABEL_SESSION_ADD_ROM_STR));
@@ -3210,7 +3209,6 @@ static void session_menu_media_probe(settings_t *settings, bool saved_media_play
    probe_cbs.enum_idx = MENU_ENUM_LABEL_FILE_BROWSER_IMAGE;
    menu_cbs_init_bind_ok(&probe_cbs, "art.png",
          MENU_ENUM_LABEL_FILE_BROWSER_IMAGE_STR,
-         STRLEN_CONST(MENU_ENUM_LABEL_FILE_BROWSER_IMAGE_STR),
          FILE_TYPE_IMAGE, 0,
          MENU_ENUM_LABEL_SESSION_ADD_ROM_STR,
          STRLEN_CONST(MENU_ENUM_LABEL_SESSION_ADD_ROM_STR));
@@ -3221,7 +3219,6 @@ static void session_menu_media_probe(settings_t *settings, bool saved_media_play
    probe_cbs.enum_idx = MSG_UNKNOWN;
    menu_cbs_init_bind_ok(&probe_cbs, "art.png",
          MENU_ENUM_LABEL_FILE_BROWSER_IMAGE_STR,
-         STRLEN_CONST(MENU_ENUM_LABEL_FILE_BROWSER_IMAGE_STR),
          FILE_TYPE_IN_CARCHIVE, 0,
          MENU_ENUM_LABEL_DEFERRED_ARCHIVE_OPEN_STR,
          STRLEN_CONST(MENU_ENUM_LABEL_DEFERRED_ARCHIVE_OPEN_STR));

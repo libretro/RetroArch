@@ -11952,7 +11952,7 @@ static int menu_cbs_init_bind_ok_manual_content_scan_dir_list(
 
 int menu_cbs_init_bind_ok(menu_file_list_cbs_t *cbs,
       const char *path,
-      const char *label, size_t lbl_len,
+      const char *label,
       unsigned type, size_t idx,
       const char *menu_label, size_t menu_lbl_len)
 {

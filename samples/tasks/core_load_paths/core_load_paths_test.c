@@ -622,7 +622,7 @@ static void playlist_sub_run(const char *core)
          "no playlist entry");
    string_list_free(roms);
    memset(&cbs, 0, sizeof(cbs));
-   menu_cbs_init_bind_ok(&cbs, "", "", 0, FILE_TYPE_PLAYLIST_ENTRY, 0, "", 0);
+   menu_cbs_init_bind_ok(&cbs, "", "", FILE_TYPE_PLAYLIST_ENTRY, 0, "", 0);
    CHECK(cbs.action_ok != NULL, "no OK action for a playlist entry");
    if (cbs.action_ok)
       cbs.action_ok(sub_game, "", FILE_TYPE_PLAYLIST_ENTRY, 0, 0);

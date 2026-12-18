@@ -2973,7 +2973,7 @@ static bool menu_cbs_init_bind_get_value_pad_find(menu_file_list_cbs_t *cbs,
 
 int menu_cbs_init_bind_get_string_representation(menu_file_list_cbs_t *cbs,
       const char *path,
-      const char *label, size_t lbl_len,
+      const char *label,
       unsigned type, size_t idx)
 {
    if (!cbs)

@@ -1896,7 +1896,7 @@ size_t menu_cbs_sublabel_for_enum(enum msg_hash_enums enum_idx,
    memset(&cbs, 0, sizeof(cbs));
    cbs.enum_idx      = enum_idx;
    cbs.sublabel_enum = MSG_UNKNOWN;
-   menu_cbs_init_bind_sublabel(&cbs, NULL, NULL, 0, type, size);
+   menu_cbs_init_bind_sublabel(&cbs, NULL, NULL, type, size);
    /* Table-driven: the bound callback reads sublabel_enum back out of
     * the list's action data, which a caller without a list cannot
     * supply, so read it here. This is what went missing for the
@@ -2061,7 +2061,7 @@ static int action_bind_sublabel_input_plays_as_add(
 
 int menu_cbs_init_bind_sublabel(menu_file_list_cbs_t *cbs,
       const char *path,
-      const char *label, size_t lbl_len,
+      const char *label,
       unsigned type, size_t idx)
 {
    unsigned i;
@@ -4838,6 +4838,7 @@ int menu_cbs_init_bind_sublabel(menu_file_list_cbs_t *cbs,
          },
       };
 
+      size_t lbl_len = 0;
       if (!label || !*label)
          return 0;
       for (i = 0; i < ARRAY_SIZE(info_list); i++)
@@ -4852,10 +4853,16 @@ int menu_cbs_init_bind_sublabel(menu_file_list_cbs_t *cbs,
          while (pat[pos] && pat[pos] == label[pos]
                && !(pat[pos] == '%' && pat[pos + 1] == 'u'))
             pos++;
-         if (pat[pos] == '%' && pat[pos + 1] == 'u'
-               && (!pat[pos + 2] || string_ends_with_size(label,
-                     pat + pos + 2, lbl_len, strlen(pat + pos + 2))))
+         if (pat[pos] == '%' && pat[pos + 1] == 'u')
          {
+            if (pat[pos + 2])
+            {
+               const char *suffix = pat + pos + 2;
+               if (!lbl_len)
+                  lbl_len = pos + strlen(label + pos);
+               if (!string_ends_with_size(label, suffix, lbl_len, strlen(suffix)))
+                  continue;
+            }
             BIND_ACTION_SUBLABEL(cbs, info_list[i].cb);
             return 0;
          }

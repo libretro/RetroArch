@@ -1573,7 +1573,7 @@ static void lane_input_restart_scope(void)
    CHECK(before_core == after_core, "reservation reset must retain core metadata");
 
    memset(&cbs, 0, sizeof(cbs));
-   menu_cbs_init_bind_ok(&cbs, NULL, "", 0,
+   menu_cbs_init_bind_ok(&cbs, NULL, "",
          MENU_SETTING_DROPDOWN_ITEM_INPUT_SELECT_RESERVED_DEVICE, 0, "", 0);
    CHECK(menu_stack && cbs.action_ok, "reserved device dropdown must bind OK");
    if (menu_stack && cbs.action_ok)
@@ -2053,14 +2053,14 @@ static void lane_disc_insert(const char *dir)
    disc_ejected = false;
    disc_index = 0;
    memset(&cbs, 0, sizeof(cbs));
-   menu_cbs_init_bind_right(&cbs, "", "", 0,
+   menu_cbs_init_bind_right(&cbs, "", "",
          MENU_SETTINGS_CORE_DISK_OPTIONS_DISK_INDEX, 0, "", 0);
    CHECK(cbs.action_right && cbs.action_right(
             MENU_SETTINGS_CORE_DISK_OPTIONS_DISK_INDEX, "", false) == 0
          && disc_index == 1 && loop->pending_disk_control_insert,
          "right on Disc Index must select the next disc and schedule insertion");
    memset(&cbs, 0, sizeof(cbs));
-   menu_cbs_init_bind_left(&cbs, "", "", 0,
+   menu_cbs_init_bind_left(&cbs, "", "",
          MENU_SETTINGS_CORE_DISK_OPTIONS_DISK_INDEX, 0, "", 0);
    CHECK(cbs.action_left && cbs.action_left(
             MENU_SETTINGS_CORE_DISK_OPTIONS_DISK_INDEX, "", false) == 0
@@ -2081,12 +2081,12 @@ static void lane_disc_insert(const char *dir)
    index = 1;
    disc_eject_calls = disc_select_calls = 0;
    memset(&cbs, 0, sizeof(cbs));
-   menu_cbs_init_bind_ok(&cbs, NULL, "", 0,
+   menu_cbs_init_bind_ok(&cbs, NULL, "",
          MENU_SETTING_DROPDOWN_ITEM_DISK_INDEX, 0, "", 0);
    CHECK(cbs.action_ok && cbs.action_ok("", "", 0, index, 0) == 0,
          "a refused manual selection must keep the menu open");
    memset(&cbs, 0, sizeof(cbs));
-   menu_cbs_init_bind_right(&cbs, "", "", 0,
+   menu_cbs_init_bind_right(&cbs, "", "",
          MENU_SETTINGS_CORE_DISK_OPTIONS_DISK_INDEX, 0, "", 0);
    CHECK(cbs.action_right && cbs.action_right(
             MENU_SETTINGS_CORE_DISK_OPTIONS_DISK_INDEX, "", false) == 0,
@@ -2097,7 +2097,7 @@ static void lane_disc_insert(const char *dir)
 
    disc_ejected = true;
    memset(&cbs, 0, sizeof(cbs));
-   menu_cbs_init_bind_ok(&cbs, NULL, "", 0,
+   menu_cbs_init_bind_ok(&cbs, NULL, "",
          MENU_SETTING_DROPDOWN_ITEM_DISK_INDEX, 0, "", 0);
    CHECK(cbs.action_ok && cbs.action_ok("", "", 0, index, 0) == 0
          && disc_index == 1 && disc_ejected
@@ -2109,7 +2109,7 @@ static void lane_disc_insert(const char *dir)
    disc_fail_eject = true;
    disc_eject_calls = disc_select_calls = 0;
    memset(&cbs, 0, sizeof(cbs));
-   menu_cbs_init_bind_ok(&cbs, NULL, "", 0,
+   menu_cbs_init_bind_ok(&cbs, NULL, "",
          MENU_SETTINGS_CORE_DISK_OPTIONS_DISK_CYCLE_TRAY_STATUS, 0, "", 0);
    CHECK(cbs.action_ok && cbs.action_ok("", "", 0, 0, 0) == 0,
          "a failed tray action must keep the menu open");
@@ -2122,7 +2122,7 @@ static void lane_disc_insert(const char *dir)
 
    disc_fail_select = true;
    memset(&cbs, 0, sizeof(cbs));
-   menu_cbs_init_bind_ok(&cbs, NULL, "", 0,
+   menu_cbs_init_bind_ok(&cbs, NULL, "",
          MENU_SETTING_DROPDOWN_ITEM_DISK_INDEX, 0, "", 0);
    CHECK(cbs.action_ok && cbs.action_ok("", "", 0, index, 0) == 0,
          "a failed dropdown selection must keep the menu open");

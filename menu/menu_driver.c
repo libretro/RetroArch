@@ -2803,7 +2803,7 @@ static void menu_cbs_init(
       const char *label,
       unsigned type, size_t idx)
 {
-   size_t lbl_len, menu_lbl_len;
+   size_t menu_lbl_len;
    const char *menu_lbl           = NULL;
    file_list_t *menu_list         = MENU_LIST_GET(menu_st->entries.list, 0);
 #ifdef DEBUG_LOG
@@ -2849,9 +2849,6 @@ static void menu_cbs_init(
    if (cbs->enum_idx == MENU_ENUM_LABEL_PLAYLIST_ENTRY)
       label = "";
 
-   /* Only a fresh binding needs lengths. Playlist paths and empty
-    * labels never need a scan. */
-   lbl_len      = *label ? strlen(label) : 0;
    menu_lbl_len = strlen(menu_lbl);
 
 #ifdef DEBUG_LOG
@@ -2861,11 +2858,11 @@ static void menu_cbs_init(
 
    /* It will try to find a corresponding callback function inside
     * menu_cbs_ok.c, then map this callback to the entry. */
-   menu_cbs_init_bind_ok(cbs, path, label, lbl_len, type, idx, menu_lbl, menu_lbl_len);
+   menu_cbs_init_bind_ok(cbs, path, label, type, idx, menu_lbl, menu_lbl_len);
 
    /* It will try to find a corresponding callback function inside
     * menu_cbs_cancel.c, then map this callback to the entry. */
-   menu_cbs_init_bind_cancel(cbs, path, label, lbl_len, type, idx, menu_lbl, menu_lbl_len);
+   menu_cbs_init_bind_cancel(cbs, path, label, type, idx, menu_lbl, menu_lbl_len);
 
    /* It will try to find a corresponding callback function inside
     * menu_cbs_scan.c, then map this callback to the entry. */
@@ -2893,11 +2890,11 @@ static void menu_cbs_init(
 
    /* It will try to find a corresponding callback function inside
     * menu_cbs_left.c, then map this callback to the entry. */
-   menu_cbs_init_bind_left(cbs, path, label, lbl_len, type, idx, menu_lbl, menu_lbl_len);
+   menu_cbs_init_bind_left(cbs, path, label, type, idx, menu_lbl, menu_lbl_len);
 
    /* It will try to find a corresponding callback function inside
     * menu_cbs_right.c, then map this callback to the entry. */
-   menu_cbs_init_bind_right(cbs, path, label, lbl_len, type, idx, menu_lbl, menu_lbl_len);
+   menu_cbs_init_bind_right(cbs, path, label, type, idx, menu_lbl, menu_lbl_len);
 
    /* It will try to find a corresponding callback function inside
     * menu_cbs_deferred_push.c, then map this callback to the entry. */
@@ -2905,7 +2902,7 @@ static void menu_cbs_init(
 
    /* It will try to find a corresponding callback function inside
     * menu_cbs_get_string_representation.c, then map this callback to the entry. */
-   menu_cbs_init_bind_get_string_representation(cbs, path, label, lbl_len, type, idx);
+   menu_cbs_init_bind_get_string_representation(cbs, path, label, type, idx);
 
    /* It will try to find a corresponding callback function inside
     * menu_cbs_title.c, then map this callback to the entry. */
@@ -2917,7 +2914,7 @@ static void menu_cbs_init(
 
    /* It will try to find a corresponding callback function inside
     * menu_cbs_sublabel.c, then map this callback to the entry. */
-   menu_cbs_init_bind_sublabel(cbs, path, label, lbl_len, type, idx);
+   menu_cbs_init_bind_sublabel(cbs, path, label, type, idx);
 
    if (menu_driver_ctx && menu_driver_ctx->bind_init)
       menu_driver_ctx->bind_init(cbs, path, label, type, idx);
