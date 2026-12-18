@@ -24,6 +24,7 @@
 
 #if (defined(__ARM_NEON) || defined(__ARM_NEON__) || defined(HAVE_NEON))
 #define CC_HAVE_NEON 1
+#include <audio/conversion/simd.h>
 #include <arm_neon.h>
 #else
 #define CC_HAVE_NEON 0
@@ -536,7 +537,7 @@ static void resampler_CC_upsample_sse(void *re_, struct resampler_data *data)
 /* The SSE kernels' lanes, in NEON: vzipq gives the {0,0,1,1} and
  * {2,2,3,3} spreads _mm_shuffle_ps built, and vcombine the half
  * splices. */
-static INLINE float32x4_t cc_neon_window(float32x4_t vec_w, float32x4_t vec_b)
+static AUDIO_NEON_TARGET INLINE float32x4_t cc_neon_window(float32x4_t vec_w, float32x4_t vec_b)
 {
    float32x4_t vec_w1 = vmulq_f32(vaddq_f32(vec_w, vdupq_n_f32(0.5f)), vec_b);
    float32x4_t vec_w2 = vmulq_f32(vsubq_f32(vec_w, vdupq_n_f32(0.5f)), vec_b);
@@ -560,7 +561,7 @@ static INLINE float32x4_t cc_neon_window(float32x4_t vec_w, float32x4_t vec_b)
    return vsubq_f32(vec_w1, vec_w2);
 }
 
-static void resampler_CC_downsample_neon(void *re_, struct resampler_data *data)
+static AUDIO_NEON_TARGET void resampler_CC_downsample_neon(void *re_, struct resampler_data *data)
 {
    rarch_CC_resampler_t *re     = (rarch_CC_resampler_t*)re_;
    audio_frame_float_t *inp     = (audio_frame_float_t*)data->data_in;
@@ -609,7 +610,7 @@ static void resampler_CC_downsample_neon(void *re_, struct resampler_data *data)
    data->output_frames = outp - (audio_frame_float_t*)data->data_out;
 }
 
-static void resampler_CC_upsample_neon(void *re_, struct resampler_data *data)
+static AUDIO_NEON_TARGET void resampler_CC_upsample_neon(void *re_, struct resampler_data *data)
 {
    rarch_CC_resampler_t *re      = (rarch_CC_resampler_t*)re_;
    audio_frame_float_t *inp      = (audio_frame_float_t*)data->data_in;

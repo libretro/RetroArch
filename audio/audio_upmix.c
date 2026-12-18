@@ -18,11 +18,13 @@
 
 /* retro_environment.h spells MSVC's SSE2 target as __SSE2__ */
 #include <retro_environment.h>
+#include <libretro.h>
+#include <audio/conversion/simd.h>
 #include <compat/intrinsics.h>
 
 #if defined(__SSE2__)
 #include <emmintrin.h>
-#elif defined(__ARM_NEON) || defined(__ARM_NEON__)
+#elif defined(AUDIO_HAVE_NEON)
 #include <arm_neon.h>
 #elif defined(__ALTIVEC__)
 #include <altivec.h>
@@ -32,6 +34,22 @@
 #include "audio_sample_convert.h"
 
 #define UPMIX_LFE_HZ      120.0
+
+bool audio_upmix_simd_enabled;
+
+void audio_upmix_init_simd(uint64_t features)
+{
+#if defined(__SSE2__)
+   audio_upmix_simd_enabled = (features & RETRO_SIMD_SSE2) != 0;
+#elif defined(AUDIO_HAVE_NEON)
+   audio_upmix_simd_enabled = (features & RETRO_SIMD_NEON) != 0;
+#elif defined(__ALTIVEC__)
+   audio_upmix_simd_enabled = (features & RETRO_SIMD_VMX) != 0;
+#else
+   (void)features;
+   audio_upmix_simd_enabled = false;
+#endif
+}
 
 unsigned audio_layout_channels(uint32_t layout)
 {
@@ -159,7 +177,7 @@ static void downmix_gains(uint32_t layout, float *gl, float *gr, unsigned *nslot
  * output adds the channels' products in channel order, so a pair of
  * frames in a vector gives the scalar result bit for bit wherever the
  * compiler does not fuse the multiply and add. */
-static void downmix_f32_scalar(float *out, int16_t *pcm, const float *in, size_t frames,
+static AUDIO_SIMD_BASE void downmix_f32_scalar(float *out, int16_t *pcm, const float *in, size_t frames,
       unsigned n, const float *gl, const float *gr, bool reverse, unsigned stride)
 {
    unsigned c;
@@ -190,7 +208,7 @@ static void downmix_f32_scalar(float *out, int16_t *pcm, const float *in, size_t
 /* The int16 forms write int16 to @out, or with @outf set float to it:
  * each folded sample as convert_s16_to_float() makes it, the exact
  * widen and one multiply by @factor (gain / 32768). */
-static void downmix_s16_scalar(int16_t *out, float *outf, float factor,
+static AUDIO_SIMD_BASE void downmix_s16_scalar(int16_t *out, float *outf, float factor,
       const int16_t *in, size_t frames, unsigned n, const int32_t *ql,
       const int32_t *qr, bool reverse, unsigned stride)
 {
@@ -223,7 +241,7 @@ static void downmix_s16_scalar(int16_t *out, float *outf, float factor,
    }
 }
 
-#if defined(__SSE2__) || defined(__ARM_NEON) || defined(__ARM_NEON__) || defined(__ALTIVEC__)
+#if defined(__SSE2__) || defined(AUDIO_HAVE_NEON) || defined(__ALTIVEC__)
 /* A SIMD group contains two stereo pairs. Keep the two stores adjacent
  * for packed output or place each directly in the wide ring. */
 static INLINE void downmix_store_two(void *dst, const void *pairs,
@@ -359,10 +377,10 @@ static size_t downmix_s16_simd(int16_t *out, float *outf, float factor,
    }
    return f;
 }
-#elif defined(__ARM_NEON) || defined(__ARM_NEON__)
+#elif defined(AUDIO_HAVE_NEON)
 /* FCVTZS/VCVT truncate towards zero, saturate overflow and map NaN to
  * zero. Add the signed half before truncating, as in the scalar fold. */
-static INLINE int16x4_t downmix_narrow_neon(float32x4_t input)
+static AUDIO_NEON_TARGET INLINE int16x4_t downmix_narrow_neon(float32x4_t input)
 {
    float32x4_t scaled = vmulq_n_f32(input, 32768.0f);
    float32x4_t bias = vbslq_f32(vcltq_f32(scaled, vdupq_n_f32(0.0f)),
@@ -370,7 +388,7 @@ static INLINE int16x4_t downmix_narrow_neon(float32x4_t input)
    return vqmovn_s32(vcvtq_s32_f32(vaddq_f32(scaled, bias)));
 }
 
-static size_t downmix_f32_simd(float *out, int16_t *pcm, const float *in, size_t frames,
+static AUDIO_NEON_TARGET size_t downmix_f32_simd(float *out, int16_t *pcm, const float *in, size_t frames,
       unsigned n, const float *gl, const float *gr, bool reverse, unsigned stride)
 {
    float32x4_t g[11];
@@ -408,7 +426,7 @@ static size_t downmix_f32_simd(float *out, int16_t *pcm, const float *in, size_t
 
 /* vmlal_s32 widens each product to 64 bits, as the scalar form does;
  * the rounding shift and the saturating narrows are its clamp. */
-static size_t downmix_s16_simd(int16_t *out, float *outf, float factor,
+static AUDIO_NEON_TARGET size_t downmix_s16_simd(int16_t *out, float *outf, float factor,
       const int16_t *in, size_t frames, unsigned n, const int32_t *ql,
       const int32_t *qr, bool reverse, unsigned stride)
 {
@@ -531,7 +549,7 @@ static size_t downmix_s16_simd(int16_t *out, float *outf, float factor,
 }
 #endif
 
-static void downmix_f32_to(float *out, int16_t *pcm, const float *in, size_t frames, uint32_t layout, unsigned channels, bool reverse, unsigned stride)
+static AUDIO_SIMD_BASE void downmix_f32_to(float *out, int16_t *pcm, const float *in, size_t frames, uint32_t layout, unsigned channels, bool reverse, unsigned stride)
 {
    float gl[11], gr[11];
    unsigned n;
@@ -539,7 +557,8 @@ static void downmix_f32_to(float *out, int16_t *pcm, const float *in, size_t fra
    downmix_gains(layout, gl, gr, &n);
    if (n != channels)
       return;
-   done = downmix_f32_simd(out, pcm, in, frames, n, gl, gr, reverse, stride);
+   done = audio_upmix_simd_enabled
+         ? downmix_f32_simd(out, pcm, in, frames, n, gl, gr, reverse, stride) : 0;
    tail = reverse ? 0 : done * stride;
    downmix_f32_scalar(out ? out + tail : NULL, pcm ? pcm + tail : NULL,
          in + done * n, frames - done, n, gl, gr, reverse, stride);
@@ -556,7 +575,7 @@ void audio_downmix_f32_to_s16(int16_t *out, const float *in, size_t frames,
    downmix_f32_to(NULL, out, in, frames, layout, channels, false, 2);
 }
 
-static void downmix_s16_to(int16_t *out, float *outf, float factor,
+static AUDIO_SIMD_BASE void downmix_s16_to(int16_t *out, float *outf, float factor,
       const int16_t *in, size_t frames, uint32_t layout, unsigned channels, bool reverse, unsigned stride)
 {
    float gl[11], gr[11];
@@ -571,7 +590,8 @@ static void downmix_s16_to(int16_t *out, float *outf, float factor,
       ql[c] = (int32_t)(gl[c] * 32768.0f + 0.5f);
       qr[c] = (int32_t)(gr[c] * 32768.0f + 0.5f);
    }
-   done = downmix_s16_simd(out, outf, factor, in, frames, n, ql, qr, reverse, stride);
+   done = audio_upmix_simd_enabled
+         ? downmix_s16_simd(out, outf, factor, in, frames, n, ql, qr, reverse, stride) : 0;
    tail = reverse ? 0 : done * stride;
    downmix_s16_scalar(out ? out + tail : NULL,
          outf ? outf + tail : NULL, factor, in + done * n,
@@ -1428,7 +1448,7 @@ void audio_upmix_discrete_s16(audio_upmix_t *up, int16_t *out,
    audio_upmix_integer_output(up, out, in, extras, NULL, stride, last_pair, frames);
 }
 
-#if defined(__SSE2__) || defined(__ARM_NEON) || defined(__ARM_NEON__)
+#if defined(__SSE2__) || defined(AUDIO_HAVE_NEON)
 static INLINE bool upmix_canonical_layout(unsigned channels, uint32_t layout)
 {
    return (channels == 4 && layout == AUDIO_LAYOUT_QUAD) ||
@@ -1438,8 +1458,8 @@ static INLINE bool upmix_canonical_layout(unsigned channels, uint32_t layout)
 }
 #endif
 
-#if defined(__ARM_NEON) || defined(__ARM_NEON__)
-bool audio_upmix_widen_canonical(float *out, const int16_t *in,
+#if defined(AUDIO_HAVE_NEON)
+static AUDIO_NEON_TARGET bool audio_upmix_widen_canonical_neon(float *out, const int16_t *in,
       size_t frames, unsigned channels, uint32_t layout)
 {
    const float32x2_t zero = vdup_n_f32(0.0f);
@@ -1480,18 +1500,18 @@ bool audio_upmix_widen_canonical(float *out, const int16_t *in,
    return true;
 }
 
-static INLINE int16x4_t upmix_front_neon(int16x4_t pairs)
+static AUDIO_NEON_TARGET INLINE int16x4_t upmix_front_neon(int16x4_t pairs)
 {
    return vreinterpret_s16_s32(vset_lane_s32(0, vreinterpret_s32_s16(pairs), 1));
 }
 
 /* Load exactly two samples at a stereo or 5.1 frame boundary. */
-static INLINE int16x4_t upmix_narrow_pair_neon(const float *in)
+static AUDIO_NEON_TARGET INLINE int16x4_t upmix_narrow_pair_neon(const float *in)
 {
    return downmix_narrow_neon(vcombine_f32(vld1_f32(in), vdup_n_f32(0.0f)));
 }
 
-bool audio_upmix_narrow_canonical(int16_t *out, const float *in,
+static AUDIO_NEON_TARGET bool audio_upmix_narrow_canonical_neon(int16_t *out, const float *in,
       size_t frames, unsigned channels, uint32_t layout)
 {
    const int16x4_t zero = vdup_n_s16(0);
@@ -1541,6 +1561,20 @@ bool audio_upmix_narrow_canonical(int16_t *out, const float *in,
    }
    return true;
 }
+
+bool audio_upmix_narrow_canonical(int16_t *out, const float *in,
+      size_t frames, unsigned channels, uint32_t layout)
+{
+   return audio_upmix_simd_enabled &&
+         audio_upmix_narrow_canonical_neon(out, in, frames, channels, layout);
+}
+
+bool audio_upmix_widen_canonical(float *out, const int16_t *in,
+      size_t frames, unsigned channels, uint32_t layout)
+{
+   return audio_upmix_simd_enabled &&
+         audio_upmix_widen_canonical_neon(out, in, frames, channels, layout);
+}
 #endif
 
 #ifdef __SSE2__
@@ -1550,7 +1584,7 @@ bool audio_upmix_widen_canonical(float *out, const int16_t *in,
    const __m128 zero = _mm_setzero_ps();
    const __m128 scale = _mm_set1_ps(1.0f / 2147483648.0f);
    size_t f;
-   if (!upmix_canonical_layout(channels, layout))
+   if (!audio_upmix_simd_enabled || !upmix_canonical_layout(channels, layout))
       return false;
    for (f = 0; f < frames; f++, in += channels, out += AUDIO_PIPE_CANON_CHANNELS)
    {
@@ -1610,6 +1644,8 @@ bool audio_upmix_narrow_canonical(int16_t *out, const float *in,
 {
    const __m128i zero = _mm_setzero_si128();
    size_t f;
+   if (!audio_upmix_simd_enabled)
+      return false;
    if (channels == 2 && layout == AUDIO_LAYOUT_STEREO)
    {
       for (f = 0; f + 1 < frames; f += 2, in += 4, out += 2 * AUDIO_PIPE_CANON_CHANNELS)

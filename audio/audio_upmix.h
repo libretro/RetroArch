@@ -21,8 +21,14 @@
 #include <boolean.h>
 #include <retro_common_api.h>
 #include <retro_inline.h>
+#include <audio/conversion/simd.h>
 
 RETRO_BEGIN_DECLS
+
+/* Select the compiled vector backend before starting audio workers.
+ * Until initialized the scalar paths remain active. */
+extern bool audio_upmix_simd_enabled;
+void audio_upmix_init_simd(uint64_t features);
 
 /* Speaker positions.
  *
@@ -168,7 +174,7 @@ typedef struct audio_upmix
 /* Refuses a layout audio_layout_supported() does not, leaving stereo. */
 bool audio_upmix_init(audio_upmix_t *up, uint32_t layout, unsigned rate);
 
-#if defined(__SSE2__) || defined(__ARM_NEON) || defined(__ARM_NEON__)
+#if defined(__SSE2__) || defined(AUDIO_HAVE_NEON)
 /* Narrow stereo or surround directly into canonical ring frames.
  * Unsupported layouts leave the destination untouched. */
 bool audio_upmix_narrow_canonical(int16_t *out, const float *in,

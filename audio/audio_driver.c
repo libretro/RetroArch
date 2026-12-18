@@ -30,7 +30,8 @@
 #endif
 #endif
 
-#if (defined(__ARM_NEON) || defined(__ARM_NEON__) || defined(HAVE_NEON))
+#include <audio/conversion/simd.h>
+#if (defined(AUDIO_HAVE_NEON) || defined(HAVE_NEON))
 #include <arm_neon.h>
 #endif
 #include <features/features_cpu.h>
@@ -156,8 +157,15 @@ struct audio_pipeline_stretch
 };
 #endif
 
-#if (defined(__ARM_NEON) || defined(__ARM_NEON__) || defined(HAVE_NEON))
-static bool clamp_float_neon_enabled = false;
+#if (defined(AUDIO_HAVE_NEON) || defined(HAVE_NEON))
+#define AUDIO_CLAMP_FEATURE RETRO_SIMD_NEON
+#elif defined(__SSE2__)
+#define AUDIO_CLAMP_FEATURE RETRO_SIMD_SSE2
+#elif defined(__SSE__)
+#define AUDIO_CLAMP_FEATURE RETRO_SIMD_SSE
+#endif
+#ifdef AUDIO_CLAMP_FEATURE
+static bool audio_clamp_simd_enabled;
 #endif
 
 audio_driver_t audio_null = {
@@ -1374,17 +1382,12 @@ static void audio_driver_mixer_reap(void);
  * conversion happens here, at the boundary. */
 #define GAIN_TO_Q16(g) ((int32_t)((g) * 65536.0f + 0.5f))
 
-#if (defined(__ARM_NEON) || defined(__ARM_NEON__) || defined(HAVE_NEON))
-
 static void audio_driver_clamp_init_simd(void)
 {
-   uint64_t cpu = cpu_features_get();
-   if (cpu & RETRO_SIMD_NEON)
-      clamp_float_neon_enabled = true;
-}
-#else
-static void audio_driver_clamp_init_simd(void) { }
+#ifdef AUDIO_CLAMP_FEATURE
+   audio_clamp_simd_enabled = (cpu_features_get() & AUDIO_CLAMP_FEATURE) != 0;
 #endif
+}
 
 void audio_driver_list_remove(const audio_driver_t *drv)
 {
@@ -1875,6 +1878,8 @@ static INLINE bool audio_driver_has_full_layout(const audio_driver_state_t *st,
 #ifdef __SSE2__
 static INLINE bool audio_driver_can_narrow_surround(const audio_driver_state_t *st)
 {
+   if (!audio_upmix_simd_enabled)
+      return false;
    return audio_driver_has_full_layout(st, st->out_layout, st->out_channels) ||
          (audio_driver_has_quad_pairs(st) &&
           st->upmix.layout == AUDIO_LAYOUT_QUAD && st->upmix.channels == 4);
@@ -1918,7 +1923,7 @@ static INLINE void audio_gather_pair_f32(float *dst, const float *src,
 {
    size_t f = 0;
 #ifdef __SSE2__
-   if (frames >= 256)
+   if (audio_upmix_simd_enabled && frames >= 256)
       for (; f + 3 < frames; f += 4)
       {
          const float *p = src + f * stride;
@@ -1942,7 +1947,7 @@ static INLINE void audio_gather_pcm_f32(float *dst, const int16_t *src,
 {
    size_t f = 0;
 #ifdef __SSE2__
-   if (right)
+   if (audio_upmix_simd_enabled && right)
    {
       const __m128 scale = _mm_set1_ps(1.0f / 2147483648.0f);
       for (; f + 1 < frames; f += 2)
@@ -2126,7 +2131,7 @@ static void audio_driver_extra_resample(audio_driver_state_t *audio_st,
          {
             f = 0;
 #ifdef __SSE2__
-            for (; f + 3 < input_frames; f += 4)
+            for (; audio_upmix_simd_enabled && f + 3 < input_frames; f += 4)
                _mm_storeu_si128((__m128i*)(audio_st->extra.in_i + 2 * f),
                      audio_quad_pairs(input_i - 2 + 4 * f, true));
 #endif
@@ -2154,7 +2159,7 @@ static void audio_driver_extra_resample(audio_driver_state_t *audio_st,
 #ifdef __SSE2__
             /* Putting each sample in the high half of a signed lane
              * shifts it by 16 bits, so normalize by 2^31. */
-            for (; f + 3 < input_frames; f += 4)
+            for (; audio_upmix_simd_enabled && f + 3 < input_frames; f += 4)
             {
                __m128i rear = audio_quad_pairs(input_i - 2 + 4 * f, true);
                __m128i lo = _mm_unpacklo_epi16(_mm_setzero_si128(), rear);
@@ -5484,52 +5489,60 @@ static unsigned audio_driver_scale_clamp_avx512(float *dst,
 #undef AUDIO_CLAMP_TARGET
 #endif
 
+#if defined(AUDIO_HAVE_NEON) || defined(HAVE_NEON)
+static AUDIO_NEON_TARGET unsigned audio_driver_clamp_neon(float *buf, const float *input, unsigned total_samples)
+{
+   unsigned i = 0;
+   float32x4_t vpos1 = vdupq_n_f32( 1.0f);
+   float32x4_t vneg1 = vdupq_n_f32(-1.0f);
+   uint32x4_t  vabsm = vdupq_n_u32(0x7FFFFFFFu);
+   uint32x4_t  vinfb = vdupq_n_u32(0x7F800000u);
+   for (; i + 8 <= total_samples; i += 8)
+   {
+      float32x4_t v0 = vld1q_f32(input + i);
+      float32x4_t v1 = vld1q_f32(input + i + 4);
+      /* Squash NaN to silence first: vmin/vmax propagate a NaN
+       * rather than clamping it, so without this it would reach
+       * the driver untouched.
+       *
+       * The test is on the bit pattern (NaN iff the exponent is
+       * all ones and the mantissa is non-zero, i.e. the value
+       * masked of its sign exceeds the +inf encoding) rather
+       * than vceqq_f32(v, v): -Ofast (HAVE_C_A7A7) implies
+       * -ffinite-math-only, under which GCC folds the float
+       * compare to all-ones and drops the mask entirely.
+       * Integer compares are immune to that. */
+      {
+         uint32x4_t b0 = vreinterpretq_u32_f32(v0);
+         uint32x4_t b1 = vreinterpretq_u32_f32(v1);
+         v0 = vreinterpretq_f32_u32(vandq_u32(b0,
+               vcleq_u32(vandq_u32(b0, vabsm), vinfb)));
+         v1 = vreinterpretq_f32_u32(vandq_u32(b1,
+               vcleq_u32(vandq_u32(b1, vabsm), vinfb)));
+      }
+      v0             = vminq_f32(v0, vpos1);
+      v0             = vmaxq_f32(v0, vneg1);
+      v1             = vminq_f32(v1, vpos1);
+      v1             = vmaxq_f32(v1, vneg1);
+      vst1q_f32(buf + i,     v0);
+      vst1q_f32(buf + i + 4, v1);
+   }
+   return i;
+}
+#endif
+
 /* Copy or sanitize in place without modifying borrowed core/ring input. */
-static void audio_driver_copy_clamp(float *buf, const float *input,
+static AUDIO_SIMD_BASE void audio_driver_copy_clamp(float *buf, const float *input,
       unsigned total_samples)
 {
    unsigned i              = 0;
 
-#if (defined(__ARM_NEON) || defined(__ARM_NEON__) || defined(HAVE_NEON))
-   if (clamp_float_neon_enabled)
-   {
-      float32x4_t vpos1 = vdupq_n_f32( 1.0f);
-      float32x4_t vneg1 = vdupq_n_f32(-1.0f);
-      uint32x4_t  vabsm = vdupq_n_u32(0x7FFFFFFFu);
-      uint32x4_t  vinfb = vdupq_n_u32(0x7F800000u);
-      for (; i + 8 <= total_samples; i += 8)
-      {
-         float32x4_t v0 = vld1q_f32(input + i);
-         float32x4_t v1 = vld1q_f32(input + i + 4);
-         /* Squash NaN to silence first: vmin/vmax propagate a NaN
-          * rather than clamping it, so without this it would reach
-          * the driver untouched.
-          *
-          * The test is on the bit pattern (NaN iff the exponent is
-          * all ones and the mantissa is non-zero, i.e. the value
-          * masked of its sign exceeds the +inf encoding) rather
-          * than vceqq_f32(v, v): -Ofast (HAVE_C_A7A7) implies
-          * -ffinite-math-only, under which GCC folds the float
-          * compare to all-ones and drops the mask entirely.
-          * Integer compares are immune to that. */
-         {
-            uint32x4_t b0 = vreinterpretq_u32_f32(v0);
-            uint32x4_t b1 = vreinterpretq_u32_f32(v1);
-            v0 = vreinterpretq_f32_u32(vandq_u32(b0,
-                  vcleq_u32(vandq_u32(b0, vabsm), vinfb)));
-            v1 = vreinterpretq_f32_u32(vandq_u32(b1,
-                  vcleq_u32(vandq_u32(b1, vabsm), vinfb)));
-         }
-         v0             = vminq_f32(v0, vpos1);
-         v0             = vmaxq_f32(v0, vneg1);
-         v1             = vminq_f32(v1, vpos1);
-         v1             = vmaxq_f32(v1, vneg1);
-         vst1q_f32(buf + i,     v0);
-         vst1q_f32(buf + i + 4, v1);
-      }
-   }
+#if (defined(AUDIO_HAVE_NEON) || defined(HAVE_NEON))
+   if (audio_clamp_simd_enabled)
+      i = audio_driver_clamp_neon(buf, input, total_samples);
 #elif defined(__SSE__) && (defined(__SSE2__) \
       || !defined(__FINITE_MATH_ONLY__) || !__FINITE_MATH_ONLY__)
+   if (audio_clamp_simd_enabled)
    {
       __m128 vpos1 = _mm_set1_ps( 1.0f);
       __m128 vneg1 = _mm_set1_ps(-1.0f);
@@ -7747,22 +7760,26 @@ bool audio_driver_init_internal(void *settings_data, bool audio_cb_inited)
    audio_driver_st.away_stopped = false;
 
    convert_s16_to_float_init_simd();
-#if defined(__SSE2__)
    {
       uint64_t features = cpu_features_get();
+#if defined(__SSE2__)
       bool has_avx2 = (features & RETRO_SIMD_AVX2) != 0;
+#ifdef AUDIO_MIX_HAVE_AVX2_TARGET
+      bool has_sse2 = (features & RETRO_SIMD_SSE2) != 0;
+#endif
       audio_pause_history_wide = has_avx2;
 #ifdef AUDIO_MIX_HAVE_AVX2_TARGET
 #ifdef HAVE_AUDIOMIXER
       audio_driver_gain_kernel = has_avx2
-            ? audio_mix_gain_s16_AVX2 : audio_mix_gain_s16_SSE2;
+            ? audio_mix_gain_s16_AVX2 :
+            has_sse2 ? audio_mix_gain_s16_SSE2 : NULL;
 #ifdef AUDIO_MIX_HAVE_AVX512_GAIN
       if (features & RETRO_SIMD_AVX512)
          audio_driver_gain_kernel = audio_mix_gain_s16_AVX512;
 #endif
 #endif
-      audio_driver_widen_clamp = audio_driver_widen_clamp_sse2;
-      audio_driver_scale_clamp = audio_driver_scale_clamp_sse2;
+      audio_driver_widen_clamp = has_sse2 ? audio_driver_widen_clamp_sse2 : NULL;
+      audio_driver_scale_clamp = has_sse2 ? audio_driver_scale_clamp_sse2 : NULL;
       if (features & RETRO_SIMD_AVX)
       {
          /* Console Clang and clang-cl build the history converter's
@@ -7791,8 +7808,9 @@ bool audio_driver_init_internal(void *settings_data, bool audio_cb_inited)
       }
 #endif
 #endif
-   }
 #endif
+      audio_upmix_init_simd(features);
+   }
    convert_float_to_s16_init_simd();
    audio_driver_clamp_init_simd();
 
@@ -9867,7 +9885,20 @@ static void audio_driver_pipe_late_open(audio_driver_state_t *audio_st)
  * own, without threads, through AUDIO_DRIVER_PIPE_TEST */
 #if defined(HAVE_THREADS) || defined(AUDIO_DRIVER_PIPE_TEST)
 /* Input and output do not overlap. Convert only the two populated slots. */
-static INLINE void audio_driver_pipe_widen_stereo(void *output, const void *input,
+#ifdef AUDIO_HAVE_NEON
+static AUDIO_NEON_TARGET void audio_driver_widen_stereo_neon(float *dst,
+      const int16_t *src, size_t frames, unsigned channels)
+{
+   for (; frames >= 2; frames -= 2, src += 4, dst += 2 * channels)
+   {
+      float32x4_t pairs = vcvtq_n_f32_s32(vmovl_s16(vld1_s16(src)), 15);
+      vst1_f32(dst, vget_low_f32(pairs));
+      vst1_f32(dst + channels, vget_high_f32(pairs));
+   }
+}
+#endif
+
+static AUDIO_SIMD_BASE INLINE void audio_driver_pipe_widen_stereo(void *output, const void *input,
       size_t frames, unsigned channels, bool input_float, bool output_float)
 {
    size_t f;
@@ -9884,7 +9915,7 @@ static INLINE void audio_driver_pipe_widen_stereo(void *output, const void *inpu
       float *dst = (float*)output;
       const int16_t *src = (const int16_t*)input;
 #ifdef __SSE2__
-      if (channels == AUDIO_PIPE_CANON_CHANNELS)
+      if (audio_upmix_simd_enabled && channels == AUDIO_PIPE_CANON_CHANNELS)
       {
          const __m128 scale = _mm_set1_ps(1.0f / 2147483648.0f);
          /* Shift signed PCM into the high half of each lane. */
@@ -9901,12 +9932,14 @@ static INLINE void audio_driver_pipe_widen_stereo(void *output, const void *inpu
             _mm_storeh_pi((__m64*)(dst + 3 * AUDIO_PIPE_CANON_CHANNELS), hi);
          }
       }
-#elif defined(__ARM_NEON) || defined(__ARM_NEON__)
-      for (; frames >= 2; frames -= 2, src += 4, dst += 2 * channels)
+#elif defined(AUDIO_HAVE_NEON)
+      if (audio_upmix_simd_enabled)
       {
-         float32x4_t pairs = vcvtq_n_f32_s32(vmovl_s16(vld1_s16(src)), 15);
-         vst1_f32(dst, vget_low_f32(pairs));
-         vst1_f32(dst + channels, vget_high_f32(pairs));
+         audio_driver_widen_stereo_neon(dst, src, frames, channels);
+         f = frames & ~(size_t)1;
+         dst += f * channels;
+         src += f * 2;
+         frames -= f;
       }
 #endif
       for (f = 0; f < frames; f++)
@@ -9963,7 +9996,7 @@ static void audio_driver_submit(audio_driver_state_t *audio_st,
 
 #ifdef HAVE_THREADS
 /* layout == 0 means already canonical. No input/output alias is permitted. */
-static void audio_driver_pipe_map(void *dst, const void *src, size_t frames,
+static AUDIO_SIMD_BASE void audio_driver_pipe_map(void *dst, const void *src, size_t frames,
       unsigned channels, unsigned pc, unsigned layout, const unsigned *slots,
       bool input_float, bool output_float)
 {
@@ -9985,7 +10018,7 @@ static void audio_driver_pipe_map(void *dst, const void *src, size_t frames,
       audio_driver_pipe_widen_stereo(dst, src, frames, pc, input_float, output_float);
       return;
    }
-#if defined(__SSE2__) || defined(__ARM_NEON) || defined(__ARM_NEON__)
+#if defined(__SSE2__) || defined(AUDIO_HAVE_NEON)
    if (pc == AUDIO_PIPE_CANON_CHANNELS && !input_float && output_float &&
          audio_upmix_widen_canonical((float*)dst, (const int16_t*)src,
                frames, channels, layout))
@@ -10013,11 +10046,11 @@ static void audio_driver_pipe_map(void *dst, const void *src, size_t frames,
 /* Narrow into the reservation's packed prefix. Both the frames and
  * the ascending speaker slots expand toward higher addresses, so
  * filling them from the end preserves every unread packed sample. */
-static void audio_driver_pipe_narrow_mapped(int16_t *dst, const float *src,
+static AUDIO_SIMD_BASE void audio_driver_pipe_narrow_mapped(int16_t *dst, const float *src,
       size_t frames, unsigned channels, unsigned pc, unsigned layout,
       const unsigned *slots)
 {
-#if defined(__SSE2__) || defined(__ARM_NEON) || defined(__ARM_NEON__)
+#if defined(__SSE2__) || defined(AUDIO_HAVE_NEON)
    if (pc == AUDIO_PIPE_CANON_CHANNELS &&
          audio_upmix_narrow_canonical(dst, src, frames, channels, layout))
       return;
@@ -12624,7 +12657,7 @@ static INLINE void audio_gather_fronts_s16(int16_t *fronts,
 {
    size_t f;
 #ifdef __SSE2__
-   if (channels == 4)
+   if (audio_upmix_simd_enabled && channels == 4)
    {
       for (f = 0; f + 3 < frames; f += 4)
          _mm_storeu_si128((__m128i*)(fronts + 2 * f),
@@ -12633,7 +12666,7 @@ static INLINE void audio_gather_fronts_s16(int16_t *fronts,
          memcpy(fronts + 2 * f, data + 4 * f, 2 * sizeof(*fronts));
       return;
    }
-   if (channels == 6)
+   if (audio_upmix_simd_enabled && channels == 6)
    {
       /* Four 5.1 frames span three vectors. Treat each stereo pair
        * as a 32-bit lane and gather lanes 0, 3, 6 and 9. */

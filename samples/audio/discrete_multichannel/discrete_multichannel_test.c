@@ -2054,16 +2054,16 @@ static void canonical_widen_case(void)
       for (i = 0; i < AUDIO_PIPE_CANON_CHANNELS; i++)
          if (layouts[l] & (1u << i))
             slots[channels++] = i;
-#if defined(__SSE2__) || defined(__ARM_NEON) || defined(__ARM_NEON__)
+#if defined(__SSE2__) || defined(AUDIO_HAVE_NEON)
       /* Stereo has its own writer. A rejected layout must not touch
        * the reservation before the caller takes the fallback. */
       for (i = 0; i < channels; i++)
          input[1 + i] = (int16_t)(i + 1);
       output[0] = output[AUDIO_PIPE_CANON_CHANNELS] = 2.0f;
       CHECK(audio_upmix_widen_canonical(output, input + 1, 1, channels,
-               layouts[l]) == (channels > 2), "direct widening layout %x", layouts[l]);
+               layouts[l]) == (audio_upmix_simd_enabled && channels > 2), "direct widening layout %x", layouts[l]);
       CHECK(output[AUDIO_PIPE_CANON_CHANNELS] == 2.0f &&
-            (channels > 2 || output[0] == 2.0f), "direct widening crossed reservation");
+            ((audio_upmix_simd_enabled && channels > 2) || output[0] == 2.0f), "direct widening crossed reservation");
 #endif
       for (round = 0; round < 32; round++)
       {
@@ -2146,14 +2146,14 @@ static void canonical_narrow_case(void)
       for (i = 0; i < AUDIO_PIPE_CANON_CHANNELS; i++)
          if (layouts[l] & (1u << i))
             slots[channels++] = i;
-#if defined(__SSE2__) || defined(__ARM_NEON) || defined(__ARM_NEON__)
+#if defined(__SSE2__) || defined(AUDIO_HAVE_NEON)
       /* Exercise the direct path explicitly so fallback cannot hide a
        * missed layout. A rejected mapping must leave the span intact. */
       memset(output, 0x5a, sizeof(output));
       CHECK(audio_upmix_narrow_canonical(output + 1, input + 1, 1, channels,
-               layouts[l]) == audio_layout_supported(layouts[l]),
+               layouts[l]) == (audio_upmix_simd_enabled && audio_layout_supported(layouts[l])),
             "unexpected direct narrowing support for mask %x", layouts[l]);
-      if (!audio_layout_supported(layouts[l]))
+      if (!audio_upmix_simd_enabled || !audio_layout_supported(layouts[l]))
          for (i = 0; i < AUDIO_PIPE_CANON_CHANNELS; i++)
             CHECK(output[i + 1] == 0x5a5a, "rejected layout changed reservation");
 #endif
@@ -3598,6 +3598,39 @@ static void inline_core_thread_case(void)
 #include "inline_wide.h"
 #include "producer_spans.h"
 
+static void runtime_simd_case(void)
+{
+   uint64_t features = cpu_features_get();
+   int16_t pcm[30], scalar[10], selected[10];
+   float input[30];
+   unsigned i;
+   for (i = 0; i < 30; i++)
+   {
+      pcm[i] = (int16_t)(i * 5917);
+      input[i] = pcm[i] / 32768.0f;
+   }
+   audio_upmix_init_simd(0);
+   CHECK(!audio_upmix_simd_enabled, "zero feature mask enabled SIMD");
+   canonical_widen_case();
+   canonical_narrow_case();
+   audio_downmix_s16(scalar, pcm, 5, AUDIO_LAYOUT_5POINT1, 6);
+   audio_upmix_init_simd(features);
+#if defined(__SSE2__)
+   CHECK(audio_upmix_simd_enabled == !!(features & RETRO_SIMD_SSE2), "SSE2 dispatch");
+#elif defined(AUDIO_HAVE_NEON)
+   CHECK(audio_upmix_simd_enabled == !!(features & RETRO_SIMD_NEON), "NEON dispatch");
+#elif defined(__ALTIVEC__)
+   CHECK(audio_upmix_simd_enabled == !!(features & RETRO_SIMD_VMX), "VMX dispatch");
+#endif
+   audio_downmix_s16(selected, pcm, 5, AUDIO_LAYOUT_5POINT1, 6);
+   CHECK(!memcmp(scalar, selected, sizeof(scalar)), "PCM dispatch changed fold");
+   audio_upmix_init_simd(0);
+   audio_downmix_f32_to_s16(scalar, input, 5, AUDIO_LAYOUT_5POINT1, 6);
+   audio_upmix_init_simd(features);
+   audio_downmix_f32_to_s16(selected, input, 5, AUDIO_LAYOUT_5POINT1, 6);
+   CHECK(!memcmp(scalar, selected, sizeof(scalar)), "float dispatch changed fold");
+}
+
 int main(void)
 {
    /* One case at a time, for when a single one is being worked on:
@@ -3639,6 +3672,7 @@ int main(void)
    RUN("suspended", suspended_multichannel_case(false, true));
    RUN("suspended", suspended_multichannel_case(true, false));
    RUN("suspended", suspended_multichannel_case(false, false));
+   RUN("prefix", runtime_simd_case());
    RUN("prefix", canonical_widen_case());
    RUN("prefix", stereo_narrow_wrap_case());
    RUN("prefix", canonical_narrow_case());

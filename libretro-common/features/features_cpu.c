@@ -41,15 +41,20 @@
  * build, where glibc hides it, sees the same one. */
 extern long syscall(long number, ...);
 #endif
-#if defined(__linux__) && (defined(__arm__) || defined(__aarch64__))
+#if defined(__linux__) && (defined(__arm__) || defined(__aarch64__) || defined(__powerpc__))
 #if defined(HAVE_GETAUXVAL) || \
       (defined(__GLIBC__) && ((__GLIBC__ > 2) || \
        (__GLIBC__ == 2 && __GLIBC_MINOR__ >= 16))) || \
       (defined(__ANDROID__) && defined(__ANDROID_API__) && __ANDROID_API__ >= 18)
+#include <sys/auxv.h>
+#if defined(__powerpc__)
+#include <asm/cputable.h>
+#define CPU_PPC_GETAUXVAL 1
+#else
 #define CPU_ARM_GETAUXVAL 1
 #include <errno.h>
-#include <sys/auxv.h>
 #include <asm/hwcap.h>
+#endif
 #endif
 #endif
 #include <retro_atomic.h>
@@ -609,7 +614,7 @@ static void arm_enable_runfast_mode(void)
 }
 #endif /* CPU_ARM_RUNFAST */
 
-#if defined(__linux__) && !defined(CPU_X86)
+#if defined(__linux__) && !defined(CPU_X86) && !defined(CPU_PPC_GETAUXVAL)
 static unsigned char check_arm_cpu_feature(const char* feature)
 {
    char line[1024];
@@ -1816,6 +1821,9 @@ static uint64_t cpu_features_probe(void)
       if (ymm_state && (flags[2] & (1 << 16)))
          cpu |= RETRO_SIMD_FMA4;
    }
+#elif defined(CPU_PPC_GETAUXVAL)
+   if (getauxval(AT_HWCAP) & PPC_FEATURE_HAS_ALTIVEC)
+      cpu |= RETRO_SIMD_VMX;
 #elif defined(__linux__)
    if (check_arm_cpu_feature("neon"))
    {

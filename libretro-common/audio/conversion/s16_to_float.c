@@ -31,6 +31,7 @@
 
 #include <boolean.h>
 #include <features/features_cpu.h>
+#include <audio/conversion/simd.h>
 #include <audio/conversion/s16_to_float.h>
 
 #if (defined(__ARM_NEON) || defined(__ARM_NEON__) || defined(HAVE_NEON))
@@ -44,40 +45,41 @@ void convert_s16_float_asm(float *s, const int16_t *in,
 #include <arm_neon.h>
 #endif
 
-void convert_s16_to_float(float *s,
+static AUDIO_NEON_TARGET void s16_to_float_neon(float *s, const int16_t *in, size_t len, float gain)
+{
+#ifdef HAVE_ARM_NEON_ASM_OPTIMIZATIONS
+   convert_s16_float_asm(s, in, len, &gain);
+#else
+   float        gf    = gain / (1 << 15);
+   float32x4_t vgf    = {gf, gf, gf, gf};
+   while (len >= 8)
+   {
+      float32x4x2_t oreg;
+      int16x4x2_t inreg   = vld2_s16(in);
+      int32x4_t      p1   = vmovl_s16(inreg.val[0]);
+      int32x4_t      p2   = vmovl_s16(inreg.val[1]);
+      oreg.val[0]         = vmulq_f32(vcvtq_f32_s32(p1), vgf);
+      oreg.val[1]         = vmulq_f32(vcvtq_f32_s32(p2), vgf);
+      vst2q_f32(s, oreg);
+      in                 += 8;
+      s                  += 8;
+      len                -= 8;
+   }
+#endif
+}
+
+AUDIO_SIMD_BASE void convert_s16_to_float(float *s,
       const int16_t *in, size_t len, float gain)
 {
    unsigned i      = 0;
 
-   if (s16_to_float_neon_enabled)
+   if (s16_to_float_neon_enabled && len >= 8)
    {
-#ifdef HAVE_ARM_NEON_ASM_OPTIMIZATIONS
-      size_t aligned_samples = len & ~7;
-      if (aligned_samples)
-         convert_s16_float_asm(s, in, aligned_samples, &gain);
-
-      /* Could do all conversion in ASM, but keep it simple for now. */
-      s                 += aligned_samples;
-      in                += aligned_samples;
-      len               -= aligned_samples;
-      i                  = 0;
-#else
-      float        gf    = gain / (1 << 15);
-      float32x4_t vgf    = {gf, gf, gf, gf};
-      while (len >= 8)
-      {
-         float32x4x2_t oreg;
-         int16x4x2_t inreg   = vld2_s16(in);
-         int32x4_t      p1   = vmovl_s16(inreg.val[0]);
-         int32x4_t      p2   = vmovl_s16(inreg.val[1]);
-         oreg.val[0]         = vmulq_f32(vcvtq_f32_s32(p1), vgf);
-         oreg.val[1]         = vmulq_f32(vcvtq_f32_s32(p2), vgf);
-         vst2q_f32(s, oreg);
-         in                 += 8;
-         s                  += 8;
-         len                -= 8;
-      }
-#endif
+      size_t count = len & ~(size_t)7;
+      s16_to_float_neon(s, in, count, gain);
+      s += count;
+      in += count;
+      len -= count;
    }
 
    gain /= 0x8000;
@@ -90,10 +92,13 @@ void convert_s16_to_float_init_simd(void)
 {
    uint64_t cpu = cpu_features_get();
 
-   if (cpu & RETRO_SIMD_NEON)
-      s16_to_float_neon_enabled = true;
+   s16_to_float_neon_enabled = (cpu & RETRO_SIMD_NEON) != 0;
 }
 #else
+#if defined(__SSE2__) || defined(__ALTIVEC__)
+static bool s16_to_float_base_simd;
+#endif
+
 /* AVX, AVX2 and AVX-512 forms of the SSE2 loop below, built per function and
  * chosen by convert_s16_to_float_init_simd(), so older CPUs keep SSE2
  * and compilers without per-function targets leave them out. Each
@@ -227,30 +232,33 @@ static void s16_to_float_avx512(float *s, const int16_t *in, size_t len,
 #endif
 
 /* The SSE2 / AltiVec / Allegrex loop and the scalar tail. */
-static void convert_s16_to_float_base(float *s,
+static AUDIO_SIMD_BASE void convert_s16_to_float_base(float *s,
       const int16_t *in, size_t len, float gain)
 {
    size_t i        = 0;
 
 #if defined(__SSE2__)
-   float fgain   = gain / UINT32_C(0x80000000);
-   __m128 factor = _mm_set1_ps(fgain);
-
-   for (; len >= 8; len -= 8, in += 8, s += 8)
+   if (s16_to_float_base_simd)
    {
-      __m128i input    = _mm_loadu_si128((const __m128i *)in);
-      __m128i regs_l   = _mm_unpacklo_epi16(_mm_setzero_si128(), input);
-      __m128i regs_r   = _mm_unpackhi_epi16(_mm_setzero_si128(), input);
-      __m128 output_l  = _mm_mul_ps(_mm_cvtepi32_ps(regs_l), factor);
-      __m128 output_r  = _mm_mul_ps(_mm_cvtepi32_ps(regs_r), factor);
+      float fgain   = gain / UINT32_C(0x80000000);
+      __m128 factor = _mm_set1_ps(fgain);
 
-      _mm_storeu_ps(s + 0, output_l);
-      _mm_storeu_ps(s + 4, output_r);
+      for (; len >= 8; len -= 8, in += 8, s += 8)
+      {
+         __m128i input    = _mm_loadu_si128((const __m128i *)in);
+         __m128i regs_l   = _mm_unpacklo_epi16(_mm_setzero_si128(), input);
+         __m128i regs_r   = _mm_unpackhi_epi16(_mm_setzero_si128(), input);
+         __m128 output_l  = _mm_mul_ps(_mm_cvtepi32_ps(regs_l), factor);
+         __m128 output_r  = _mm_mul_ps(_mm_cvtepi32_ps(regs_r), factor);
+
+         _mm_storeu_ps(s + 0, output_l);
+         _mm_storeu_ps(s + 4, output_r);
+      }
    }
 #elif defined(__ALTIVEC__)
    /* Unaligned loads/store is a bit expensive, so we
     * optimize for the good path (very likely). */
-   if (((uintptr_t)s & 15) + ((uintptr_t)in & 15) == 0)
+   if (s16_to_float_base_simd && ((uintptr_t)s & 15) + ((uintptr_t)in & 15) == 0)
    {
       const vector float gain_vec = { gain, gain , gain, gain };
       /* Adding positive zero would erase a negative zero product. */
@@ -333,7 +341,7 @@ static void convert_s16_to_float_base(float *s,
       s[i] = (float)in[i] * gain;
 }
 
-void convert_s16_to_float(float *s,
+AUDIO_SIMD_BASE void convert_s16_to_float(float *s,
       const int16_t *in, size_t len, float gain)
 {
 #ifdef S16_TO_FLOAT_HAVE_WIDE
@@ -364,8 +372,15 @@ void convert_s16_to_float(float *s,
 
 void convert_s16_to_float_init_simd(void)
 {
+#if defined(__SSE2__) || defined(__ALTIVEC__)
+   uint64_t cpu = cpu_features_get();
+#if defined(__SSE2__)
+   s16_to_float_base_simd = (cpu & RETRO_SIMD_SSE2) != 0;
+#else
+   s16_to_float_base_simd = (cpu & RETRO_SIMD_VMX) != 0;
+#endif
+#endif
 #ifdef S16_TO_FLOAT_HAVE_WIDE
-   uint64_t cpu      = cpu_features_get();
    s16_to_float_tier = 0;
    if (cpu & RETRO_SIMD_AVX)
       s16_to_float_tier = 1;

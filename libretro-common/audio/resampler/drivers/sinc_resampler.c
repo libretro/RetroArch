@@ -27,6 +27,7 @@
 #pragma GCC optimize ("fast-math")
 #endif
 
+#include <audio/conversion/simd.h>
 #include <stdint.h>
 #include <stdlib.h>
 #include <math.h>
@@ -228,7 +229,7 @@ void process_sinc_neon_kaiser_asm(float *out, const float *left,
 #include <arm_neon.h>
 
 /* Assumes that taps >= 8, and that taps is a multiple of 8. */
-static void resampler_sinc_process_neon_kaiser(void *re_, struct resampler_data *data)
+static AUDIO_NEON_TARGET void resampler_sinc_process_neon_kaiser(void *re_, struct resampler_data *data)
 {
    rarch_sinc_resampler_t *resamp = (rarch_sinc_resampler_t*)re_;
    unsigned phases                = 1 << (resamp->phase_bits + resamp->subphase_bits);
@@ -296,7 +297,7 @@ static void resampler_sinc_process_neon_kaiser(void *re_, struct resampler_data 
 }
 
 /* Assumes that taps >= 8, and that taps is a multiple of 8. */
-static void resampler_sinc_process_neon(void *re_, struct resampler_data *data)
+static AUDIO_NEON_TARGET void resampler_sinc_process_neon(void *re_, struct resampler_data *data)
 {
    rarch_sinc_resampler_t *resamp = (rarch_sinc_resampler_t*)re_;
    unsigned phases                = 1 << (resamp->phase_bits + resamp->subphase_bits);

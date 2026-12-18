@@ -46,6 +46,7 @@
  * right shifts so the result is portable and deterministic.
  */
 
+#include <audio/conversion/simd.h>
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
@@ -1018,7 +1019,7 @@ static SINC_I16_TARGET_AVX512 void sinc_i16_process_avx512(
 #ifdef SINC_I16_HAVE_NEON
 /* NEON multiplies int32 by int32 into int64 lanes (vmlal_s32), so the
  * coefficients go in whole and no bound applies. */
-static void sinc_i16_process_neon(rarch_sinc_resampler_int16_t *re,
+static AUDIO_NEON_TARGET void sinc_i16_process_neon(rarch_sinc_resampler_int16_t *re,
       struct resampler_data_int16 *data)
 {
    unsigned phases   = 1u << (re->phase_bits + re->subphase_bits);
