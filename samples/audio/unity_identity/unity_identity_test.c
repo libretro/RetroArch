@@ -312,11 +312,13 @@ static ssize_t test_end(void *data, size_t len)
  * the bypass to change it - no mixer, no clamp, no ramp - the input is
  * narrowed where it lies, not copied into the frontend's float buffer
  * first. Inline, threaded, and into a driver's lent span; the output is
- * the source narrowed, bit for bit. With the resume ramp the copy stays:
- * the ramp needs a buffer to write. */
+ * the source narrowed, bit for bit. A resume ramp writes to scratch
+ * and must leave the input untouched. */
 static void float_core_s16_case(bool threaded, bool lend, bool fade)
 {
    audio_driver_state_t *st = &audio_driver_st;
+   static audio_driver_state_t reference;
+   static float original[FRAMES * 2], finished[FRAMES * 2];
    static int16_t expect[FRAMES * 2];
    const char *what = fade ? "float core, s16 device, resume ramp"
          : lend ? "float core, s16 device, lent span"
@@ -333,6 +335,12 @@ static void float_core_s16_case(bool threaded, bool lend, bool fade)
    setup(false, threaded, false, false, 1.0f);
    audio_driver_set_core_float(true);
    st->fade_in_frames = fade ? AUDIO_PAUSE_TAIL_FRAMES : 0;
+   st->pause_mute_frames = fade ? 17 : 0;
+   memcpy(original, source_f, sizeof(original));
+   memcpy(finished, original, sizeof(finished));
+   reference.fade_in_frames = st->fade_in_frames;
+   reference.pause_mute_frames = st->pause_mute_frames;
+   audio_driver_pause_track(&reference, finished, FRAMES, true);
    audio_driver_sample_batch_float(source_f, FRAMES);
    if (threaded)
       while (retro_spsc_read_avail(&st->pipe_ring))
@@ -341,8 +349,8 @@ static void float_core_s16_case(bool threaded, bool lend, bool fade)
             abort();
          audio_driver_pipeline_consume(st);
       }
-   __real_convert_float_to_s16(expect, source_f, FRAMES * 2);
-   for (i = fade ? AUDIO_PAUSE_TAIL_FRAMES * 2 : 0; i < FRAMES * 2; i++)
+   __real_convert_float_to_s16(expect, finished, FRAMES * 2);
+   for (i = 0; i < FRAMES * 2; i++)
       m += captured_i[i] != expect[i];
 
    if (     captured_samples != FRAMES * 2 || m || !float_to_s16_calls
@@ -350,7 +358,7 @@ static void float_core_s16_case(bool threaded, bool lend, bool fade)
          || (!fade && f2s_from_own)
          || (!fade && !threaded && f2s_last_in != source_f)
          || (fade && !f2s_from_own)
-         || (fade && captured_i[2] == expect[2] && expect[2]))
+         || memcmp(original, source_f, sizeof(original)))
    {
       printf("FAIL %s: frames=%u mismatches=%u f->s16=%u bypassed=%d "
             "from_own=%d from_source=%d\n", what,
@@ -361,7 +369,7 @@ static void float_core_s16_case(bool threaded, bool lend, bool fade)
    }
    else
       printf("%s: %s\n", what, fade
-            ? "copied, for the ramp to write"
+            ? "ramped into scratch from the borrowed input"
             : "narrowed from the input where it lies");
    audio_driver_deinit();
    audio_driver_set_core_float(false);
@@ -551,6 +559,8 @@ int main(void)
    float_core_s16_case(true,  false, false);
    float_core_s16_case(false, true,  false);
    float_core_s16_case(false, false, true);
+   float_core_s16_case(false, true,  true);
+   float_core_s16_case(true,  false, true);
    staged_case("resume ramp",  false, 1.0f, 8, true);
    staged_case("rate control", true,  1.0f, 0, false);
    if (failures)

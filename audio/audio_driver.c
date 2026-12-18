@@ -5870,13 +5870,9 @@ static void audio_driver_write_identity_s16(audio_driver_state_t *audio_st,
  * @in_off, through the bypass's copy or the resampler, into @out_f. The
  * frames produced, which may be fewer than the bound.
  *
- * @view, where the caller narrows for an int16 device: the bypass's
- * float input is left where it lies and *view pointed at it, rather
- * than copied into @out_f, when nothing after the produce would change
- * the copy - no mixer to mix into it, no clamp (the narrowing
- * saturates), no resume ramp or pause mute for audio_driver_pause_track()
- * to write - so the narrowing reads the input itself. Untouched
- * otherwise. */
+ * @view receives the borrowed float input for an int16 bypass without
+ * mixer voices. Narrowing saturates, so only a pause mute or ramp needs
+ * a writable destination. The caller supplies it when finishing. */
 static size_t audio_driver_flush_produce(audio_driver_state_t *audio_st,
       struct resampler_data *src_data, const void *in_all,
       const int16_t *s16_in, float gain, size_t in_off, size_t in_now, float *out_f,
@@ -5924,8 +5920,7 @@ static size_t audio_driver_flush_produce(audio_driver_state_t *audio_st,
 #ifdef HAVE_AUDIOMIXER
             && !(aflags & AUDIO_FLAG_MIXER_ACTIVE)
 #endif
-            && !audio_st->fade_in_frames
-            && !audio_st->pause_mute_frames)
+            )
          *view = src_data->data_in;
       else if (out_f != src_data->data_in)
          memcpy(out_f, src_data->data_in, in_now * 2 * sizeof(float));
@@ -7072,11 +7067,20 @@ static void audio_driver_flush(audio_driver_state_t *audio_st,
                      s16_in, output_gain, in_done, rest, own + carry * 2,
                      bypass, aflags, &sanitized,
                      (!dev_float && !carry) ? &made : NULL);
-               /* finish only reads a view: see the produce */
-               audio_driver_flush_finish(audio_st, (float*)made,
-                     out - carry, sanitized, aflags);
-               if (made != own + carry * 2)
-                  mix = made;
+               if (made != own + carry * 2 &&
+                     (audio_st->fade_in_frames || audio_st->pause_mute_frames))
+               {
+                  /* A borrowed view has no mixer, clamp or carry. Read
+                   * the ramp from it and narrow the finished block. */
+                  audio_driver_pause_track_from(audio_st, made, own, out, true);
+               }
+               else
+               {
+                  audio_driver_flush_finish(audio_st, (float*)made,
+                        out - carry, sanitized, aflags);
+                  if (made != own + carry * 2)
+                     mix = made;
+               }
                in_done = in_total;
             }
             carry = 0;
