@@ -551,7 +551,6 @@ void menu_entry_get(menu_entry_t *entry, size_t stack_idx,
       size_t i, void *userdata, bool use_representation)
 {
    bool path_enabled;
-   char newpath[NAME_MAX_LENGTH];
    const char *path            = NULL;
    const char *entry_label     = NULL;
    menu_file_list_cbs_t *cbs   = NULL;
@@ -559,8 +558,6 @@ void menu_entry_get(menu_entry_t *entry, size_t stack_idx,
    file_list_t *selection_buf  = MENU_ENTRIES_GET_SELECTION_BUF_PTR_INTERNAL(menu_st, stack_idx);
    file_list_t *list           = (userdata) ? (file_list_t*)userdata : selection_buf;
    uint8_t entry_flags         = entry->flags;
-
-   newpath[0]                  = '\0';
 
    /* i is usually selection_ptr, which can run past a list rebuilt
     * shorter before the selection is re-clamped (cf. #18797). */
@@ -643,8 +640,8 @@ void menu_entry_get(menu_entry_t *entry, size_t stack_idx,
                ? sizeof(entry->value)
                : 0,
                path,
-               newpath,
-               path_enabled ? sizeof(newpath) : 0);
+               entry->path,
+               path_enabled ? sizeof(entry->path) : 0);
 
          if (entry->enum_idx == MENU_ENUM_LABEL_CHEEVOS_PASSWORD)
          {
@@ -709,9 +706,6 @@ void menu_entry_get(menu_entry_t *entry, size_t stack_idx,
          strlcpy(entry->path,
                msg_hash_to_str(cbs->setting->enum_value_idx),
                sizeof(entry->path));
-      else
-         if (*newpath)
-            strlcpy(entry->path, newpath, sizeof(entry->path));
    }
 }
 

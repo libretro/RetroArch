@@ -626,22 +626,21 @@ static size_t menu_action_setting_disp_set_label_cpu_policy(
       const char *path,
       char *s2, size_t len2)
 {
-   unsigned policyid              = atoi(path);
-   cpu_scaling_driver_t **drivers = get_cpu_scaling_drivers(false);
-   cpu_scaling_driver_t *d        = drivers[policyid];
-   size_t _len                    = snprintf(s2, len2, "%s %d",
-         msg_hash_to_str(MENU_ENUM_LABEL_VALUE_CPU_POLICY_ENTRY),
-         policyid);
+   if (len)
+      *s = '\0';
+   *w = 0;
 
-   *s   = '\0';
-   *w   = 0;
-
-   if (d->affected_cpus)
+   if (len2)
    {
-      _len += strlcpy_lit(s2 + _len, " [CPU(s) ",      len2 - _len);
-      _len += strlcpy(s2 + _len, d->affected_cpus, len2 - _len);
-      s2[  _len] = ']' ;
-      s2[++_len] = '\0';
+      unsigned policyid = atoi(path);
+      cpu_scaling_driver_t **drivers = get_cpu_scaling_drivers(false);
+      const char *cpus = drivers[policyid]->affected_cpus;
+      const char *label_text = msg_hash_to_str(MENU_ENUM_LABEL_VALUE_CPU_POLICY_ENTRY);
+
+      if (cpus)
+         snprintf(s2, len2, "%s %u [CPU(s) %s]", label_text, policyid, cpus);
+      else
+         snprintf(s2, len2, "%s %u", label_text, policyid);
    }
    return 0;
 }
