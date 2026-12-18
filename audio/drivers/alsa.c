@@ -1948,6 +1948,12 @@ static ssize_t tinyalsa_write(void *data, const void *buf, size_t len)
 
       if (ealsa_ioctl(ea->fd, EALSA_IOCTL_WRITEI_FRAMES, &x) < 0)
       {
+         if (errno == EINTR)
+         {
+            if (retries++ >= 8)
+               break;
+            continue;
+         }
          if (errno == EAGAIN)
          {
             /* A ready or interrupted poll need not lead to a transfer.

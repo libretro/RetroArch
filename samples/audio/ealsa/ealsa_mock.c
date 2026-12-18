@@ -80,7 +80,7 @@ static ealsa_mock_caps_t caps;
 static int      fds, next_fd = 5, started, paused, prepares, xrun_pending, nonblock_open;
 static int      frozen, fail_prepare;
 static size_t   xrun_at;
-static unsigned eintr_pending, ready_pending, polls;
+static unsigned eintr_pending, interrupted_writes, ready_pending, polls;
 static unsigned took_rate, took_channels, took_period, took_buffer;
 static int      took_format = -1, committed;
 static size_t   queued, written;
@@ -104,7 +104,7 @@ void ealsa_mock_reset(ealsa_mock_caps_t *c)
 {
    if (c) caps = *c; else caps_default();
    fds = started = paused = prepares = xrun_pending = nonblock_open = 0;
-   fail_prepare = 0; frozen = 0; eintr_pending = 0; ready_pending = 0; polls = 0;
+   fail_prepare = 0; frozen = 0; eintr_pending = interrupted_writes = 0; ready_pending = 0; polls = 0;
    took_rate = took_channels = took_period = took_buffer = 0;
    took_format = -1; committed = 0; queued = written = 0;
    first_len = 0; chmap_reads = 0;
@@ -119,6 +119,7 @@ void ealsa_mock_inject_xruns(unsigned count, size_t after_frames)
 }
 void ealsa_mock_fail_next_prepare(void) { fail_prepare = 1; }
 void ealsa_mock_freeze(int on) { frozen = on; }
+void ealsa_mock_interrupt_writes(unsigned n) { interrupted_writes = n; }
 void ealsa_mock_inject_eintr(unsigned n) { eintr_pending = n; }
 unsigned ealsa_mock_polls(void) { return polls; }
 size_t   ealsa_mock_queued(void)   { return queued; }
@@ -324,6 +325,12 @@ int ealsa_mock_ioctl(int fd, unsigned long req, void *arg)
          struct m_xferi *x = (struct m_xferi*)arg;
          size_t room;
          if (!committed) { errno = EBADFD; return -1; }
+         if (interrupted_writes)
+         {
+            interrupted_writes--;
+            errno = EINTR;
+            return -1;
+         }
          if (xrun_pending && written == xrun_at)
          {
             xrun_pending--;

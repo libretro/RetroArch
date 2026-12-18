@@ -341,6 +341,25 @@ int main(void)
                (unsigned)(ealsa_mock_written() - before));
       }
 
+      {
+         unsigned mode;
+         ealsa_mock_drain(ealsa_mock_queued());
+         for (mode = 0; mode < 2; mode++)
+         {
+            size_t before = ealsa_mock_written();
+            drv->set_nonblock_state(h, mode != 0);
+            ealsa_mock_interrupt_writes(3);
+            CHECK(drv->write(h, frame, chunk) == (ssize_t)chunk,
+                  "interrupted writes failed to complete");
+            CHECK(ealsa_mock_written() - before == chunk / frame_bytes,
+                  "interrupted writes duplicated or lost frames");
+            ealsa_mock_interrupt_writes(16);
+            CHECK(drv->write(h, frame, chunk) == 0,
+                  "persistent interruptions did not return a short write");
+         }
+         ealsa_mock_interrupt_writes(0);
+      }
+
       printf("   an underrun is prepared and the frames go out\n");
       {
          int before = ealsa_mock_prepares();
