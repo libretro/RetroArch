@@ -424,6 +424,7 @@ struct audio_record_source
    uint32_t layout;
    unsigned channels;
    bool floating;
+   bool borrow_quad_rears;
 };
 
 /**
@@ -1816,6 +1817,15 @@ static void audio_driver_reset_resamplers(audio_driver_state_t *audio_st)
    audio_st->extra.out_frames = 0;
 }
 
+/* Quad has no LFE filter to advance. Interleave the two supplied pairs
+ * directly instead of generating rear samples that the merge replaces. */
+static INLINE bool audio_driver_has_quad_pairs(const audio_driver_state_t *audio_st)
+{
+   return audio_st->out_layout == AUDIO_LAYOUT_QUAD && audio_st->out_channels == 4 &&
+         audio_st->extra.channels == 2 &&
+         audio_st->extra.positions == (AUDIO_LAYOUT_QUAD & ~AUDIO_LAYOUT_STEREO);
+}
+
 /* The extras through their resamplers, in pairs, at the front pair's
  * ratio on the front pair's input count, just after the fronts went
  * through: the same kind of resampler on the same count at the same
@@ -1827,7 +1837,7 @@ static void audio_driver_extra_resample(audio_driver_state_t *audio_st,
    bool int16_path = audio_st->extra.res_int16;
    unsigned i, ch = audio_st->extra.channels;
    size_t f, out_frames = 0;
-   const struct audio_record_source *source = audio_st->record_source;
+   struct audio_record_source *source = audio_st->record_source;
    const float *input_f = audio_st->extra.in_f;
    const int16_t *input_i = audio_st->extra.in_i;
    unsigned stride = ch;
@@ -1846,7 +1856,12 @@ static void audio_driver_extra_resample(audio_driver_state_t *audio_st,
    {
       if (input_frames > source->frames)
          input_frames = source->frames;
-      if (bypass || (int16_path && source->floating))
+      /* Matched quad stages can read the original rear pair at stride
+       * four. Bulk narrowing still requires packed float samples. */
+      source->borrow_quad_rears = bypass && audio_driver_has_quad_pairs(audio_st)
+            && (!source->floating || (!int16_path &&
+                  (AUDIO_FLAGS_GET(audio_st) & AUDIO_FLAG_USE_FLOAT)));
+      if ((bypass && !source->borrow_quad_rears) || (int16_path && source->floating))
       {
          size_t sample = source->floating ? sizeof(float) : sizeof(int16_t);
          uint8_t *dst = source->floating ? (uint8_t*)audio_st->extra.in_f
@@ -4653,15 +4668,6 @@ static ssize_t audio_driver_stage_write(audio_driver_state_t *audio_st,
    return (ssize_t)done + w;
 }
 
-/* Quad has no LFE filter to advance. Interleave the two supplied pairs
- * directly instead of generating rear samples that the merge replaces. */
-static INLINE bool audio_driver_has_quad_pairs(const audio_driver_state_t *audio_st)
-{
-   return audio_st->out_layout == AUDIO_LAYOUT_QUAD && audio_st->out_channels == 4 &&
-         audio_st->extra.channels == 2 &&
-         audio_st->extra.positions == (AUDIO_LAYOUT_QUAD & ~AUDIO_LAYOUT_STEREO);
-}
-
 static INLINE bool audio_driver_has_full_layout(const audio_driver_state_t *st,
       uint32_t layout, unsigned channels)
 {
@@ -4693,12 +4699,16 @@ static const float *audio_stage_upmix_s16(audio_driver_state_t *audio_st, void *
    if (u->merge && audio_driver_has_quad_pairs(audio_st))
    {
       int16_t *out = (int16_t*)dst;
+      const struct audio_record_source *core = audio_st->record_source;
+      bool borrowed = core && core->borrow_quad_rears;
+      const int16_t *rear = borrowed ? (const int16_t*)core->data + 2 : audio_st->extra.read_i;
+      size_t stride = borrowed ? 4 : 2;
       size_t f;
       for (f = 0; f < n; f++, out += 4)
       {
          size_t i = (first + f) * 2;
          memcpy(out, (const int16_t*)u->in + i, 2 * sizeof(*out));
-         memcpy(out + 2, audio_st->extra.read_i + i, 2 * sizeof(*out));
+         memcpy(out + 2, rear + (first + f) * stride, 2 * sizeof(*out));
       }
       return NULL;
    }
@@ -4748,6 +4758,13 @@ static const float *audio_stage_upmix_f32(audio_driver_state_t *audio_st, void *
    if (u->merge && audio_driver_has_quad_pairs(audio_st))
    {
       float *out = (float*)dst;
+      const struct audio_record_source *core = audio_st->record_source;
+      bool borrowed = core && core->borrow_quad_rears;
+      const int16_t *rear_i = borrowed && !core->floating
+            ? (const int16_t*)core->data + 2 : audio_st->extra.read_i;
+      const float *rear_f = borrowed && core->floating
+            ? (const float*)core->data + 2 : audio_st->extra.read_f;
+      size_t stride = borrowed ? 4 : 2;
       size_t f;
       for (f = 0; f < n; f++, out += 4)
       {
@@ -4758,8 +4775,8 @@ static const float *audio_stage_upmix_f32(audio_driver_state_t *audio_st, void *
             out[k] = u->floating ? ((const float*)u->in)[i + k]
                   : ((const int16_t*)u->in)[i + k] * (1.0f / 32768.0f);
             out[2 + k] = audio_st->extra.read_int16
-                  ? audio_st->extra.read_i[i + k] * (1.0f / 32768.0f)
-                  : audio_st->extra.read_f[i + k];
+                  ? rear_i[(first + f) * stride + k] * (1.0f / 32768.0f)
+                  : rear_f[(first + f) * stride + k];
          }
       }
       return NULL;
@@ -11960,12 +11977,15 @@ static size_t audio_driver_record_multi(unsigned slot,
    source.channels = channels;
    source.layout = layout;
    source.floating = floating;
+   source.borrow_quad_rears = false;
    audio_st->record_source = &source;
    taken = floating
       ? audio_driver_sample_batch_float_inst(slot,
             (const float*)audio_st->multi_fold, frames)
       : audio_driver_sample_batch_inst(slot,
             (const int16_t*)audio_st->multi_fold, frames);
+   if (source.borrow_quad_rears)
+      audio_st->extra.out_frames = 0;
    audio_st->record_source = previous;
    return taken;
 }

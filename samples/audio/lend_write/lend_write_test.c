@@ -328,6 +328,54 @@ static void bounded_render_case(bool headphones)
    free(st.upmix_i16);
 }
 
+static void borrowed_quad_commit_case(void)
+{
+   static audio_driver_state_t st;
+   struct audio_record_source core = {0};
+   audio_driver_t driver = audio_null;
+   int16_t input[] = { 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12 };
+   int16_t front[] = { -1, -2, -3, -4, -5, -6 };
+   int16_t expected[] = { -1, -2, 3, 4, -3, -4, 7, 8, -5, -6, 11, 12 };
+   int16_t owned[12], packed[6];
+   float wide[12];
+   ssize_t written;
+   st.out_layout = core.layout = AUDIO_LAYOUT_QUAD;
+   st.out_channels = core.channels = 4;
+   st.upmix_frames = core.frames = 3;
+   st.upmix_buf = wide;
+   st.upmix_i16 = owned;
+   st.extra.channels = 2;
+   st.extra.positions = AUDIO_LAYOUT_QUAD & ~AUDIO_LAYOUT_STEREO;
+   st.extra.in_i = packed;
+   st.extra.cap_out = st.extra.in_frames = 3;
+   st.extra.pending = true;
+   st.pipe_threaded = true;
+   core.data = input;
+   st.record_source = &core;
+   audio_driver_extra_resample(&st, 1, 3, true);
+   driver.write_begin = test_begin;
+   driver.write_end = test_end;
+   driver.lend_complete = false;
+   captured_bytes = 0;
+   span_cap = 16;
+   commit_limit = 5;
+   write_limit = 4;
+   written = audio_driver_write_frames(&st, &driver, front, 3, false, false);
+   audio_driver_retain_output(&st, front, 3, written);
+   st.record_source = NULL;
+   memset(input, 0, sizeof(input));
+   if (!core.borrow_quad_rears || written != 9 || memcmp(captured, expected, 9) ||
+       st.pipe_pending != (const uint8_t*)owned + 9 ||
+       st.pipe_pending_bytes != sizeof(expected) - 9 ||
+       memcmp(st.pipe_pending, (const uint8_t*)expected + 9, sizeof(expected) - 9))
+   {
+      puts("FAIL: borrowed quad rears across partial commit");
+      failures++;
+   }
+   span_cap = commit_limit = write_limit = 0;
+   memset(&st, 0, sizeof(st));
+}
+
 static void narrow_commit_case(void)
 {
    const float input[8] = { -1.0f, 0.1f, 0.2f, -0.3f, 0.4f, 0.5f, 0.6f, 1.0f };
@@ -619,6 +667,7 @@ int main(void)
 
    fit_case();
    narrow_commit_case();
+   borrowed_quad_commit_case();
    bounded_render_case(false);
    bounded_render_case(true);
    resume_silence_case();

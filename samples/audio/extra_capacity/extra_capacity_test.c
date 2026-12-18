@@ -1224,6 +1224,56 @@ static void check_71_to_quad(void)
    CHECK(native[6] == src[14] && native[7] == src[15]);
 }
 
+static void check_quad_borrow(void)
+{
+   static audio_driver_state_t st;
+   struct audio_record_source core = {0};
+   audio_stage_upmix_src_t u;
+   int16_t pcm[] = { 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12 };
+   int16_t fronts[] = { -1, -2, -3, -4, -5, -6 };
+   int16_t packed[6] = {0}, out[8];
+   float src[12], packed_f[6] = {0}, out_f[8];
+   unsigned i, mode;
+   for (i = 0; i < 12; i++)
+      src[i] = pcm[i] / 16.0f;
+   st.out_channels = core.channels = 4;
+   st.out_layout = core.layout = AUDIO_LAYOUT_QUAD;
+   st.extra.positions = AUDIO_LAYOUT_QUAD & ~AUDIO_LAYOUT_STEREO;
+   st.extra.channels = 2;
+   st.extra.in_frames = st.extra.cap_out = core.frames = 3;
+   st.extra.in_i = packed;
+   st.extra.in_f = packed_f;
+   st.record_source = &core;
+   u.in = fronts;
+   u.floating = false;
+   u.merge = true;
+   for (mode = 0; mode < 3; mode++)
+   {
+      if (mode) AUDIO_FLAGS_SET(&st, AUDIO_FLAG_USE_FLOAT);
+      core.floating = st.extra.is_float = mode == 2;
+      core.data = core.floating ? (const void*)src : (const void*)pcm;
+      st.extra.pending = true;
+      audio_driver_extra_resample(&st, 1, 3, true);
+      CHECK(core.borrow_quad_rears);
+      for (i = 0; i < 6; i++)
+         CHECK(!packed[i] && !packed_f[i]);
+      if (mode)
+         audio_stage_upmix_f32(&st, out_f, 1, 2, &u);
+      else
+         audio_stage_upmix_s16(&st, out, 1, 2, &u);
+      for (i = 0; i < 8; i++)
+      {
+         unsigned front = 2 + (i / 4) * 2 + i % 2;
+         int16_t sample = i % 4 < 2 ? fronts[front] : pcm[4 + i];
+         if (mode)
+            CHECK(out_f[i] == (mode == 2 && i % 4 >= 2 ? src[4 + i] : sample / 32768.0f));
+         else
+            CHECK(out[i] == sample);
+      }
+   }
+   st.record_source = NULL;
+}
+
 static void check_quad_stages(void)
 {
    static audio_driver_state_t st;
@@ -1500,6 +1550,7 @@ int main(void)
    check_mapped_headphone_spans();
    check_virtual_surround_input();
    check_discrete_stages();
+   check_quad_borrow();
    check_quad_stages();
    check_71_to_quad();
    check_51_to_quad();
