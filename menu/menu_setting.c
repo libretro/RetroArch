@@ -2079,6 +2079,11 @@ static rarch_setting_t setting_action_setting(const char* name,
       const char *parent_group,
       bool dont_use_enum_idx)
 {
+   static const setting_actions_t actions = {
+      setting_action_action_ok, NULL, setting_action_action_ok,
+      NULL, NULL, NULL, NULL,
+      setting_get_string_representation_default
+   };
    rarch_setting_t result = {0};
 
    result.type                      = ST_ACTION;
@@ -2088,19 +2093,7 @@ static rarch_setting_t setting_action_setting(const char* name,
    if (dont_use_enum_idx)
       result.flags |= SD_FLAG_DONT_USE_ENUM_IDX_REPRESENTATION;
 
-   {
-      setting_actions_t _t;
-      memset(&_t, 0, sizeof(_t));
-      _t.ok = setting_action_action_ok;
-      _t.start = NULL;
-      _t.sel = setting_action_action_ok;
-      _t.left = NULL;
-      _t.right = NULL;
-      _t.change = NULL;
-      _t.read = NULL;
-      _t.repr = &setting_get_string_representation_default;
-      result.actions = settings_actions_intern(&_t);
-   }
+   result.actions = &actions;
    return result;
 }
 
@@ -2117,6 +2110,11 @@ static rarch_setting_t setting_group_setting(
       enum setting_type type, const char* name,
       const char *parent_group)
 {
+   static const setting_actions_t actions = {
+      NULL, NULL, NULL,
+      NULL, NULL, NULL, NULL,
+      setting_get_string_representation_default
+   };
    rarch_setting_t result = {0};
 
    result.type                      = type;
@@ -2126,19 +2124,7 @@ static rarch_setting_t setting_group_setting(
          && string_is_equal(parent_group, MENU_ENUM_LABEL_MAIN_MENU_STR))
       result.free_flags |= SD_FREE_FLAG_MAIN_MENU_GROUP;
 
-   {
-      setting_actions_t _t;
-      memset(&_t, 0, sizeof(_t));
-      _t.ok = NULL;
-      _t.start = NULL;
-      _t.sel = NULL;
-      _t.left = NULL;
-      _t.right = NULL;
-      _t.change = NULL;
-      _t.read = NULL;
-      _t.repr = &setting_get_string_representation_default;
-      result.actions = settings_actions_intern(&_t);
-   }
+   result.actions = &actions;
    return result;
 }
 
