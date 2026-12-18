@@ -2056,6 +2056,10 @@ void gfx_thumbnail_load_initial_cover(gfx_thumbnail_path_data_t *path_data,
 }
 #endif
 
+#ifdef HAVE_MENU
+static void gfx_thumbnail_open_document(gfx_thumbnail_t *thumbnail,const char *path);
+#endif
+
 void gfx_thumbnail_request(
       gfx_thumbnail_path_data_t *path_data,
       enum gfx_thumbnail_id thumbnail_id,
@@ -2093,6 +2097,14 @@ void gfx_thumbnail_request(
       thumbnail->file_hash = gfx_thumbnail_file_hash(
             thumbnail_path, &path_len);
       type = image_texture_get_type_len(thumbnail_path, path_len);
+
+#ifdef HAVE_MENU
+      if (type == IMAGE_TYPE_PDF)
+      {
+         gfx_thumbnail_open_document(thumbnail, thumbnail_path);
+         goto end;
+      }
+#endif
 
       /* A WebM or MP4 that serves as its own thumbnail takes
        * the sliding window rather than the whole-file still
@@ -2616,6 +2628,18 @@ bool gfx_thumbnail_document_step(void *user, bool next)
 }
 #endif
 
+#ifdef HAVE_MENU
+static void gfx_thumbnail_open_document(gfx_thumbnail_t *thumbnail,const char *path)
+{
+   thumbnail->document = rpdf_open(path);
+   if (thumbnail->document && !gfx_thumbnail_document_page(thumbnail, 0))
+   {
+      rpdf_close(thumbnail->document);
+      thumbnail->document = NULL;
+   }
+}
+#endif
+
 void gfx_thumbnail_request_file(
       const char *file_path, gfx_thumbnail_t *thumbnail,
       unsigned gfx_thumbnail_upscale_threshold)
@@ -2642,12 +2666,7 @@ void gfx_thumbnail_request_file(
 #ifdef HAVE_MENU
    if (image_texture_get_type_len(file_path, path_len) == IMAGE_TYPE_PDF)
    {
-      thumbnail->document = rpdf_open(file_path);
-      if (thumbnail->document && !gfx_thumbnail_document_page(thumbnail, 0))
-      {
-         rpdf_close(thumbnail->document);
-         thumbnail->document = NULL;
-      }
+      gfx_thumbnail_open_document(thumbnail, file_path);
       return;
    }
 #endif
