@@ -400,17 +400,20 @@ static VIDEO_NOINLINE const setting_actions_t *settings_actions_intern(
 {
    static uint16_t slots[2 * ARRAY_SIZE(settings_actions_pool)];
    const unsigned mask = ARRAY_SIZE(slots) - 1;
-   uint32_t hash = 2166136261u;
+   uintptr_t hash = 2166136261u;
    unsigned i, slot;
 
-   /* Hash the callback representations without aliasing pointer types.
+   /* Mix one native word at a time without aliasing pointer types.
     * A full comparison below resolves collisions. */
-   for (i = 0; i + sizeof(uint32_t) <= sizeof(*t); i += sizeof(uint32_t))
+   for (i = 0; i + sizeof(uintptr_t) <= sizeof(*t); i += sizeof(uintptr_t))
    {
-      uint32_t word;
+      uintptr_t word;
       memcpy(&word, (const uint8_t*)t + i, sizeof(word));
       hash = (hash ^ word) * 16777619u;
    }
+#if UINTPTR_MAX > UINT32_MAX
+   hash ^= hash >> 32;
+#endif
    slot = (hash ^ (hash >> 16)) & mask;
    while (slots[slot])
    {
