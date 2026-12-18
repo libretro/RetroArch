@@ -7816,26 +7816,39 @@ static bool audio_driver_render_extras(audio_driver_state_t *st,
       size_t capacity, unsigned channels, uint32_t layout, bool floating,
       bool packed)
 {
-   unsigned bit, ex = 0;
+   unsigned ex;
    unsigned limit = packed ? AUDIO_PIPE_CANON_CHANNELS : channels;
-   uint32_t positions = 0;
-   bool borrow;
+   uint32_t positions;
    bool integer = audio_driver_mixer_use_s16(floating);
-   for (bit = 2; bit < limit; bit++)
-      if (layout & (1u << bit))
-      {
-         span->slots[ex] = (uint8_t)bit;
-         ex++;
-         positions |= 1u << bit;
-      }
-   if (!ex || frames > capacity || (packed && ex + 2 != channels))
+   if (frames > capacity || limit > AUDIO_PIPE_CANON_CHANNELS)
       return false;
-   borrow = packed || (layout == AUDIO_LAYOUT_5POINT1 && ex == 4) ||
-         (channels == AUDIO_PIPE_CANON_CHANNELS &&
-          (layout == AUDIO_LAYOUT_QUAD || layout == AUDIO_LAYOUT_7POINT1 ||
-           layout == AUDIO_LAYOUT_5POINT1_SURROUND));
-   if (borrow)
-      span->slots[0] = 0;
+   positions = layout & ((1u << limit) - 1) & ~AUDIO_LAYOUT_STEREO;
+   if (!positions)
+      return false;
+
+   /* Packed frames and standard canonical layouts use fixed offsets.
+    * Only sparse canonical frames need an explicit slot table. */
+   span->slots[0] = 0;
+   if (layout == AUDIO_LAYOUT_5POINT1 && limit >= 6)
+      ex = 4;
+   else if (limit == AUDIO_PIPE_CANON_CHANNELS && layout == AUDIO_LAYOUT_QUAD)
+      ex = 2;
+   else if (limit == AUDIO_PIPE_CANON_CHANNELS && layout == AUDIO_LAYOUT_5POINT1_SURROUND)
+      ex = 4;
+   else if (limit == AUDIO_PIPE_CANON_CHANNELS && layout == AUDIO_LAYOUT_7POINT1)
+      ex = 6;
+   else if (packed)
+      ex = audio_layout_channels(positions);
+   else
+   {
+      unsigned bit;
+      ex = 0;
+      for (bit = 2; bit < limit; bit++)
+         if (positions & (1u << bit))
+            span->slots[ex++] = (uint8_t)bit;
+   }
+   if (packed && ex + 2 != channels)
+      return false;
    if (!audio_driver_extra_prepare_input(st, ex, positions, capacity,
             floating, integer, true))
       return false;

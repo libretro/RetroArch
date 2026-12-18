@@ -1681,6 +1681,11 @@ static void check_borrowed_surround_remap(void)
          AUDIO_FLAGS_SET(&st, AUDIO_FLAG_USE_FLOAT);
       CHECK(audio_driver_render_extras(&st, &span, input, 7, 7, width,
             from[route], floating, packed));
+      CHECK(st.extra.channels == ch);
+      CHECK(st.extra.positions == (from[route] & ~AUDIO_LAYOUT_STEREO));
+      CHECK((span.slots[0] == 0) == (packed || from[route] == AUDIO_LAYOUT_QUAD ||
+            from[route] == AUDIO_LAYOUT_5POINT1 || from[route] == AUDIO_LAYOUT_5POINT1_SURROUND ||
+            from[route] == AUDIO_LAYOUT_7POINT1));
       audio_driver_extra_resample(&st, 1, 7, true);
       CHECK(span.borrow_extras == (!floating || float_device || st.virtualize));
       if (st.virtualize && !st.extra.res_int16) CHECK(!st.extra.out_i);
