@@ -1879,9 +1879,20 @@ static void check_wide_pcm_unity(void)
    size_t i, pass;
    for (i = 0; i < ARRAY_SIZE(input); i++)
       input[i] = (int16_t)((int)(i * 997 % 65536) - 32768);
-   for (pass = 0; pass < ARRAY_SIZE(gains); pass++)
+   for (pass = 0; pass < 2 * ARRAY_SIZE(gains); pass++)
    {
+      float gain = gains[pass / 2];
       CHECK(up(false, AUDIO_LAYOUT_5POINT1, true), "PCM unity stand-up");
+      if (pass & 1)
+      {
+         config_get_ptr()->bools.audio_fastpath_s16 = true;
+         st->resampler_data_int16 = audio_driver_int16_resampler_new(st);
+         st->resampler_int16_process = sinc_resampler_int16_process;
+         st->resampler_int16_free = sinc_resampler_int16_free;
+         st->resampler_int16_reset = sinc_resampler_int16_reset;
+         snap_pause(false);
+         CHECK(audio_driver_mixer_use_s16(false), "integer PCM unity unavailable");
+      }
       driver = scripted;
       driver.write_begin = short_float_begin;
       driver.write_end = short_float_end;
@@ -1889,12 +1900,12 @@ static void check_wide_pcm_unity(void)
       st->current_audio = &driver;
       st->input = 48000;
       st->src_ratio_orig = st->src_ratio_curr = 1.0;
-      st->volume_gain = gains[pass];
+      st->volume_gain = gain;
       memset(st->output_samples_buf, 0xa5, 257 * 2 * sizeof(float));
       memset(st->multi_fold, 0xa5, 257 * 2 * sizeof(int16_t));
       audio_driver_sample_batch_multi_int16(input, 257, 6, AUDIO_LAYOUT_5POINT1);
       CHECK(cap_frames == 257, "PCM unity frame count");
-      if (gains[pass] == 1.0f)
+      if (gain == 1.0f)
       {
          audio_upmix_t reference;
          float front[257 * 2], surround[257 * 6];
@@ -1905,7 +1916,7 @@ static void check_wide_pcm_unity(void)
          CHECK(st->upmix.lfe_state == reference.lfe_state && !st->upmix.lfe_state_q30,
                "PCM float lends changed bass history");
       }
-      if (gains[pass] == 1.0f)
+      if (gain == 1.0f)
          for (i = 0; i < 257 * 2 * sizeof(float); i++)
             if (((uint8_t*)st->output_samples_buf)[i] != 0xa5)
             {
@@ -1915,18 +1926,18 @@ static void check_wide_pcm_unity(void)
       for (i = 0; i < 257 * 2 * sizeof(int16_t); i++)
          if (((uint8_t*)st->multi_fold)[i] != 0xa5)
          {
-            CHECK(0, "PCM unity staged fronts at gain %f", gains[pass]);
+            CHECK(0, "PCM unity staged fronts at gain %f", gain);
             break;
          }
       for (i = 0; i < cap_frames * 6; i++)
       {
          float v = input[i] / 32768.0f;
-         if (i % 6 < 2) v *= gains[pass];
+         if (i % 6 < 2) v *= gain;
          if (v > 1.0f) v = 1.0f;
          if (v < -1.0f) v = -1.0f;
          if (cap[i] != v)
          {
-            CHECK(0, "PCM unity mismatch at %u, gain %f", (unsigned)i, gains[pass]);
+            CHECK(0, "PCM unity mismatch at %u, gain %f", (unsigned)i, gain);
             break;
          }
       }

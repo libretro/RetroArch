@@ -6174,7 +6174,7 @@ static void audio_driver_widen_amplified(float *dst, const int16_t *src,
  * A mixer still needs initialized samples for the entire block. */
 static void audio_driver_widen_output(const audio_driver_state_t *audio_st,
       float *dst, const int16_t *src,
-      unsigned samples, float gain, uint32_t aflags)
+      unsigned stride, unsigned samples, float gain, uint32_t aflags)
 {
    unsigned skip = audio_st->pause_mute_frames;
    bool needs_clamp = gain > 1.0f || gain < -1.0f;
@@ -6192,10 +6192,16 @@ static void audio_driver_widen_output(const audio_driver_state_t *audio_st,
       if (skip >= samples / 2)
          return;
       dst     += skip * 2;
-      src     += skip * 2;
+      src     += (size_t)skip * stride;
       samples -= skip * 2;
    }
-   if (needs_clamp)
+   if (stride > 2)
+   {
+      audio_gather_pcm_gain_f32(dst, src, stride, 1, samples / 2, gain);
+      if (needs_clamp)
+         audio_driver_copy_clamp(dst, dst, samples);
+   }
+   else if (needs_clamp)
       audio_driver_widen_amplified(dst, src, samples, gain);
    else
       convert_s16_to_float(dst, src, samples, gain);
@@ -6627,38 +6633,19 @@ static size_t audio_driver_flush_produce(audio_driver_state_t *audio_st,
    *sanitized             = false;
    if (bypass)
    {
-      if (input_stride > 2)
+      if (s16_in)
       {
-         /* Pause tracking replaces this prefix after the ramp. Voices
-          * still need a fully initialized mix and must advance in time. */
+         audio_driver_widen_output(audio_st, out_f, s16_in + in_off * input_stride,
+               input_stride, (unsigned)in_now * 2, gain, aflags);
+         *sanitized = true;
+      }
+      else if (input_stride > 2)
+      {
          size_t skip = MIN(in_now, audio_st->pause_mute_frames);
-#ifdef HAVE_AUDIOMIXER
-         if (aflags & AUDIO_FLAG_MIXER_ACTIVE)
-            skip = 0;
-#endif
-         if (skip == in_now)
-            *sanitized = true;
-         else if (s16_in)
-         {
-            audio_gather_pcm_gain_f32(out_f + skip * 2,
-                  s16_in + (in_off + skip) * input_stride,
-                  input_stride, 1, in_now - skip, gain);
-            *sanitized = gain >= -1.0f && gain <= 1.0f;
-         }
-         else
-         {
+         if (skip < in_now)
             audio_driver_gather_clamp(out_f + skip * 2,
                   src_data->data_in + skip * input_stride,
                   input_stride, in_now - skip, gain);
-            *sanitized = true;
-         }
-      }
-      else if (s16_in)
-      {
-         /* Apply gain directly in the output span. If voices follow,
-          * the mixer clips the final sum. */
-         audio_driver_widen_output(audio_st, out_f, s16_in + in_off * 2,
-               (unsigned)in_now * 2, gain, aflags);
          *sanitized = true;
       }
       else if ((aflags & AUDIO_FLAG_USE_FLOAT)
@@ -7292,7 +7279,9 @@ static void audio_driver_flush_view(audio_driver_state_t *audio_st,
                      rs_frames, deferred);
                return;
             }
-            if (deferred)
+            /* Float output can gather and widen from the borrowed layout.
+             * Integer output still needs packed pairs for gain and mixing. */
+            if (deferred && !(aflags & AUDIO_FLAG_USE_FLOAT))
                audio_driver_front_make(audio_st, data, rs_frames, deferred);
             borrowed = rs_in;
             if (!(aflags & AUDIO_FLAG_USE_FLOAT))
@@ -7345,8 +7334,12 @@ static void audio_driver_flush_view(audio_driver_state_t *audio_st,
             lend = audio_driver_lend_stereo_block(audio_st, audio,
                   (size_t)out_frames * 2 * sizeof(float));
             out_f = lend ? (float*)lend : audio_st->output_samples_buf;
-            audio_driver_widen_output(audio_st, out_f, borrowed ? borrowed : out_s16,
-                  out_frames * 2, audio_volume_gain, aflags);
+            if (borrowed && deferred)
+               audio_driver_widen_output(audio_st, out_f, (const int16_t*)deferred->src,
+                     deferred->stride, out_frames * 2, audio_volume_gain, aflags);
+            else
+               audio_driver_widen_output(audio_st, out_f, borrowed ? borrowed : out_s16,
+                     2, out_frames * 2, audio_volume_gain, aflags);
             borrowed = NULL;
 #ifdef HAVE_AUDIOMIXER
             /* Sum the mixer voices in float on top of the (already
