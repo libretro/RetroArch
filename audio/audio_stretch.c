@@ -30,7 +30,7 @@ struct audio_stretch
    union
    {
       wsola_corr_func_t f32;
-      int64_t (*s16)(const int32_t *, const int32_t *, unsigned);
+      int64_t (*s16)(const int16_t *, const int16_t *, unsigned);
    } correlation;
 };
 
@@ -52,26 +52,41 @@ static void astretch_copy(const audio_stretch_t *s, void *dst,
             (frames - first) * s->frame_bytes);
 }
 
+static AUDIO_SIMD_BASE INLINE int64_t astretch_corr_finish(const int16_t *a,
+      const int16_t *b, unsigned i, unsigned n, int64_t dot, uint64_t energy)
+{
+   uint64_t root;
+   for (; i < n; i++)
+   {
+      dot += (int64_t)a[i] * b[i];
+      energy += (uint64_t)((int64_t)b[i] * b[i]);
+   }
+   root = wsola_isqrt64(energy);
+   return (dot * 65536) / (int64_t)(root ? root : 1);
+}
+
+static AUDIO_SIMD_BASE int64_t astretch_corr_i_scalar(const int16_t *a,
+      const int16_t *b, unsigned n)
+{
+   return astretch_corr_finish(a, b, 0, n, 0, 0);
+}
+
 #if WSOLA_HAVE_SSE2 && !defined(AUDIO_STRETCH_SCALAR)
 /* These gathered values are native int16, unlike the shared helper's
  * wider stereo sums. Keep all accumulation and normalization exact. */
-static int64_t astretch_corr_i_sse2(const int32_t *a, const int32_t *b,
+static int64_t astretch_corr_i_sse2(const int16_t *a, const int16_t *b,
       unsigned n)
 {
    unsigned i = 0;
    int64_t dots[2], dot;
-   uint64_t energies[2], energy, root;
+   uint64_t energies[2], energy;
    __m128i zero = _mm_setzero_si128();
    __m128i overflow = _mm_set1_epi32(INT32_MIN);
    __m128i sum = zero, squares = zero;
    for (; i + 8 <= n; i += 8)
    {
-      __m128i x = _mm_packs_epi32(
-            _mm_loadu_si128((const __m128i*)(a + i)),
-            _mm_loadu_si128((const __m128i*)(a + i + 4)));
-      __m128i y = _mm_packs_epi32(
-            _mm_loadu_si128((const __m128i*)(b + i)),
-            _mm_loadu_si128((const __m128i*)(b + i + 4)));
+      __m128i x = _mm_loadu_si128((const __m128i*)(a + i));
+      __m128i y = _mm_loadu_si128((const __m128i*)(b + i));
       __m128i d = _mm_madd_epi16(x, y);
       __m128i e = _mm_madd_epi16(y, y);
       /* Two (-32768 * -32768) products yield +2^31. This is the only
@@ -87,41 +102,29 @@ static int64_t astretch_corr_i_sse2(const int32_t *a, const int32_t *b,
    _mm_storeu_si128((__m128i*)energies, squares);
    dot = dots[0] + dots[1];
    energy = energies[0] + energies[1];
-   for (; i < n; i++)
-   {
-      dot += (int64_t)a[i] * b[i];
-      energy += (uint64_t)((int64_t)b[i] * b[i]);
-   }
-   root = wsola_isqrt64(energy);
-   return (dot * 65536) / (int64_t)(root ? root : 1);
+   return astretch_corr_finish(a, b, i, n, dot, energy);
 }
 #elif WSOLA_HAVE_NEON && !defined(AUDIO_STRETCH_SCALAR)
-static AUDIO_NEON_TARGET int64_t astretch_corr_i_neon(const int32_t *a,
-      const int32_t *b, unsigned n)
+static AUDIO_NEON_TARGET int64_t astretch_corr_i_neon(const int16_t *a,
+      const int16_t *b, unsigned n)
 {
    unsigned i = 0;
    int64_t dot;
-   uint64_t energy, root;
+   uint64_t energy;
    int64x2_t sum = vdupq_n_s64(0);
    int64x2_t squares = vdupq_n_s64(0);
    for (; i + 4 <= n; i += 4)
    {
       /* Gathered samples fit in int16. Widen before adding pairs
        * since two INT16_MIN squares exceed signed int32. */
-      int16x4_t x = vmovn_s32(vld1q_s32(a + i));
-      int16x4_t y = vmovn_s32(vld1q_s32(b + i));
+      int16x4_t x = vld1_s16(a + i);
+      int16x4_t y = vld1_s16(b + i);
       sum = vpadalq_s32(sum, vmull_s16(x, y));
       squares = vpadalq_s32(squares, vmull_s16(y, y));
    }
    dot = vgetq_lane_s64(sum, 0) + vgetq_lane_s64(sum, 1);
    energy = vgetq_lane_s64(squares, 0) + vgetq_lane_s64(squares, 1);
-   for (; i < n; i++)
-   {
-      dot += (int64_t)a[i] * b[i];
-      energy += (uint64_t)((int64_t)b[i] * b[i]);
-   }
-   root = wsola_isqrt64(energy);
-   return (dot * 65536) / (int64_t)(root ? root : 1);
+   return astretch_corr_finish(a, b, i, n, dot, energy);
 }
 #endif
 
@@ -148,7 +151,7 @@ static void astretch_select_correlation(audio_stretch_t *s, uint64_t features)
       s->correlation.s16 = astretch_corr_i_neon;
 #endif
    else
-      s->correlation.s16 = wsola_corr_i;
+      s->correlation.s16 = astretch_corr_i_scalar;
 }
 
 static unsigned astretch_search(audio_stretch_t *s)
@@ -196,7 +199,7 @@ static unsigned astretch_search(audio_stretch_t *s)
       if (s->is_float)
          ((float*)s->search)[f] = ((const float*)s->ring)[index * s->channels + selected];
       else
-         ((int32_t*)s->search)[f] = ((const int16_t*)s->ring)[index * s->channels + selected];
+         ((int16_t*)s->search)[f] = ((const int16_t*)s->ring)[index * s->channels + selected];
       if (++index == s->capacity) index = 0;
    }
    for (f = 0; f < s->hop; f++)
@@ -204,15 +207,15 @@ static unsigned astretch_search(audio_stretch_t *s)
       if (s->is_float)
          ((float*)s->reference)[f] = ((const float*)s->overlap)[f * s->channels + selected];
       else
-         ((int32_t*)s->reference)[f] = ((const int16_t*)s->overlap)[f * s->channels + selected];
+         ((int16_t*)s->reference)[f] = ((const int16_t*)s->overlap)[f * s->channels + selected];
    }
    /* Seed at the nominal position so silence/equal scores cannot drift. */
    if (s->is_float)
       score_f = s->correlation.f32((const float*)s->reference,
             (const float*)s->search + best - begin, s->hop, energy_f);
    else
-      score_i = s->correlation.s16((const int32_t*)s->reference,
-            (const int32_t*)s->search + best - begin, s->hop);
+      score_i = s->correlation.s16((const int16_t*)s->reference,
+            (const int16_t*)s->search + best - begin, s->hop);
    for (candidate = begin; candidate <= end; candidate++)
    {
       unsigned d = candidate > s->next ? candidate - s->next : s->next - candidate;
@@ -226,8 +229,8 @@ static unsigned astretch_search(audio_stretch_t *s)
       }
       else
       {
-         int64_t score = s->correlation.s16((const int32_t*)s->reference,
-               (const int32_t*)s->search + candidate - begin, s->hop);
+         int64_t score = s->correlation.s16((const int16_t*)s->reference,
+               (const int16_t*)s->search + candidate - begin, s->hop);
          better = score > score_i || (score == score_i && d < distance);
          if (better) score_i = score;
       }
@@ -289,10 +292,7 @@ audio_stretch_t *audio_stretch_new(unsigned rate, unsigned channels,
    capacity = 2 * hop + 2 * radius;
    sample = is_float ? sizeof(float) : sizeof(int16_t);
    native_bytes = (capacity + 2 * hop) * channels * sample;
-   /* Round the native region up for float/int32 search alignment. */
-   native_bytes = (native_bytes + 3) & ~(size_t)3;
-   bytes = sizeof(*s) + native_bytes + (2 * hop + 2 * radius) * sizeof(int32_t)
-      + hop * sample;
+   bytes = sizeof(*s) + native_bytes + (3 * hop + 2 * radius) * sample;
    s = (audio_stretch_t*)calloc(1, bytes);
    if (!s) return NULL;
    s->channels = channels; s->hop = hop; s->radius = radius;
@@ -304,8 +304,8 @@ audio_stretch_t *audio_stretch_new(unsigned rate, unsigned channels,
    s->overlap = p + capacity * s->frame_bytes;
    s->output = p + (capacity + hop) * s->frame_bytes;
    s->reference = p + native_bytes;
-   s->search = (char*)s->reference + hop * sizeof(int32_t);
-   s->window = (char*)s->search + (hop + 2 * radius) * sizeof(int32_t);
+   s->search = (char*)s->reference + hop * sample;
+   s->window = (char*)s->search + (hop + 2 * radius) * sample;
    astretch_select_correlation(s, cpu_features_get());
    for (f = 0; f < hop; f++)
    {

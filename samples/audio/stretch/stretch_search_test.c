@@ -91,6 +91,7 @@ static void correlation_oracle(void)
 {
    audio_stretch_t state;
    int32_t a[513], b[513];
+   int16_t x[513], y[513];
    unsigned pa, pb, i, n, offset, checked = 0, before = failures;
    state.is_float = true;
    astretch_select_correlation(&state, 0);
@@ -106,7 +107,7 @@ static void correlation_oracle(void)
 #endif
    state.is_float = false;
    astretch_select_correlation(&state, 0);
-   if (state.correlation.s16 != wsola_corr_i)
+   if (state.correlation.s16 != astretch_corr_i_scalar)
       failures++;
    astretch_select_correlation(&state, cpu_features_get());
 #if WSOLA_HAVE_SSE2 && !defined(AUDIO_STRETCH_SCALAR)
@@ -114,7 +115,7 @@ static void correlation_oracle(void)
       failures++;
 #elif WSOLA_HAVE_NEON && !defined(AUDIO_STRETCH_SCALAR)
    if (state.correlation.s16 != ((cpu_features_get() & RETRO_SIMD_NEON)
-            ? astretch_corr_i_neon : wsola_corr_i))
+            ? astretch_corr_i_neon : astretch_corr_i_scalar))
       failures++;
 #endif
    for (pa = 0; pa < 5; pa++)
@@ -122,16 +123,17 @@ static void correlation_oracle(void)
       {
          for (i = 0; i < 513; i++)
          {
-            a[i] = sample_value(pa, i);
-            b[i] = sample_value(pb, i);
+            a[i] = x[i] = sample_value(pa, i);
+            b[i] = y[i] = sample_value(pb, i);
          }
          for (offset = 0; offset < 2; offset++)
             for (n = 0; n <= 512; n++)
             {
                int64_t expected = wsola_corr_i(a + offset, b + offset, n);
-               int64_t actual = state.correlation.s16(a + offset, b + offset, n);
+               int64_t actual = state.correlation.s16(x + offset, y + offset, n);
                checked++;
-               if (expected != actual)
+               if (expected != actual || expected !=
+                     astretch_corr_i_scalar(x + offset, y + offset, n))
                {
                   if (failures < 10)
                      printf("correlation mismatch: patterns=%u/%u offset=%u length=%u\n",
