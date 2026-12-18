@@ -26,7 +26,9 @@ static const struct
    SETTINGS_PAGE(FRAME_THROTTLE_SETTINGS),
    SETTINGS_PAGE(FRAME_TIME_COUNTER_SETTINGS),
    SETTINGS_PAGE(INPUT_HAPTIC_FEEDBACK_SETTINGS),
+   SETTINGS_PAGE(INPUT_HOTKEY_BINDS),
    SETTINGS_PAGE(INPUT_MENU_SETTINGS),
+   SETTINGS_PAGE(INPUT_RETROPAD_BINDS),
    SETTINGS_PAGE(INPUT_SENSOR_SETTINGS),
    SETTINGS_PAGE(INPUT_SETTINGS),
    SETTINGS_PAGE(INPUT_TURBO_FIRE_SETTINGS),
@@ -55,7 +57,6 @@ static const struct
    SETTINGS_PAGE(REWIND_SETTINGS),
    SETTINGS_PAGE(SAVING_SETTINGS),
    SETTINGS_PAGE(SETTINGS_VIEWS_SETTINGS),
-
    SETTINGS_PAGE(UPDATER_SETTINGS),
    SETTINGS_PAGE(USER_INTERFACE_SETTINGS),
    SETTINGS_PAGE(USER_SETTINGS),
@@ -90,7 +91,8 @@ static bool menu_settings_search_enabled(const char *label)
            string_is_equal(driver->ident, "xmb")))
       return false;
    if (string_is_equal(label, MENU_ENUM_LABEL_SETTINGS_TAB_STR) ||
-       string_is_equal(label, MENU_ENUM_LABEL_SETTINGS_STR))
+       string_is_equal(label, MENU_ENUM_LABEL_SETTINGS_STR) ||
+       string_is_equal(label, MENU_ENUM_LABEL_DEFERRED_USER_BINDS_LIST_STR))
       return true;
    for (i = 0; i < ARRAY_SIZE(settings_pages); i++)
       if (string_is_equal(label, msg_hash_to_str(settings_pages[i].deferred)))
@@ -108,10 +110,29 @@ bool menu_settings_search_active(void)
  * entry_idx holds the enum for the duration of a screen scan only. */
 static file_list_t settings_scan;
 
+/* A bare port number must not match the 2 in L2, p2 or Port 12.
+ * Explicit keys such as p2_l2 still use ordinary substring matching. */
+static bool settings_search_contains(const char *text, const char *word,
+      bool number)
+{
+   const char *match = text;
+   size_t len = strlen(word);
+   while ((match = compat_strcasestr(match, word)) != NULL)
+   {
+      if (!number || ((match == text || !ISALNUM(match[-1])) &&
+               !ISALNUM(match[len])))
+         return true;
+      match++;
+   }
+   return false;
+}
+
 static bool settings_search_match(const menu_search_terms_t *terms,
-      const char *title, const char *key, const char *section)
+      const rarch_setting_t *setting, const char *section,
+      enum msg_hash_enums id, unsigned type)
 {
    size_t i;
+   const char *help = NULL;
    for (i = 0; i < terms->size; i++)
    {
       char query[sizeof(terms->terms[0])];
@@ -120,13 +141,32 @@ static bool settings_search_match(const menu_search_terms_t *terms,
       word = query;
       while (*word)
       {
+         bool number;
          char *next = strchr(word, ' ');
          if (next)
             *next++ = '\0';
-         if (*word && !compat_strcasestr(title, word)
-               && !compat_strcasestr(key, word)
-               && !compat_strcasestr(section, word))
-            return false;
+         number = *word && strspn(word, "0123456789") == strlen(word);
+         if (*word && !settings_search_contains(setting->short_description, word, number)
+               && !settings_search_contains(setting->name, word, number)
+               && !settings_search_contains(section, word, number))
+         {
+            /* Only use static descriptions. Dynamic handlers may need
+             * a real menu stack or read the current setting value. */
+            if (!help)
+            {
+               menu_file_list_cbs_t cbs = {0};
+               if (id == MSG_UNKNOWN)
+                  return false;
+               cbs.enum_idx = id;
+               cbs.sublabel_enum = MSG_UNKNOWN;
+               menu_cbs_init_bind_sublabel(&cbs, NULL, NULL, type, 0);
+               if (cbs.sublabel_enum == MSG_UNKNOWN)
+                  return false;
+               help = msg_hash_to_str(cbs.sublabel_enum);
+            }
+            if (!settings_search_contains(help, word, number))
+               return false;
+         }
          if (!next)
             break;
          word = next;
@@ -138,43 +178,83 @@ static bool settings_search_match(const menu_search_terms_t *terms,
 unsigned menu_settings_search_build(file_list_t *out, settings_t *settings,
       const menu_search_terms_t *terms)
 {
-   size_t queue[ARRAY_SIZE(settings_pages) + 1];
+   /* Queue entries point back to their parent, so only the current
+    * breadcrumb needs a text buffer. Each page is visited at most once. */
+   struct search_page
+   {
+      size_t parent;
+      enum msg_hash_enums link;
+      enum menu_displaylist_ctl_state screen;
+   } queue[ARRAY_SIZE(settings_pages) + MAX_USERS + 1];
    bool seen[ARRAY_SIZE(settings_pages)] = {false};
    size_t head = 0, tail = 1;
-   queue[0] = ARRAY_SIZE(settings_pages);
+   queue[0].screen = DISPLAYLIST_SETTINGS_ALL;
+   queue[0].link   = MENU_ENUM_LABEL_SETTINGS;
    while (head < tail && !settings->bools.kiosk_mode_enable)
    {
-      size_t i, page = queue[head++];
-      bool root = page == ARRAY_SIZE(settings_pages);
-      rarch_setting_t *group = root ? NULL :
-            menu_setting_find_enum(settings_pages[page].link);
-      const char *section = group && group->short_description
-            ? group->short_description : "";
-      menu_displaylist_build_list(&settings_scan, settings,
-            root ? DISPLAYLIST_SETTINGS_ALL : settings_pages[page].screen, false);
+      size_t i, page = head++;
+      char section[MENU_LABEL_MAX_LENGTH] = {0};
+      size_t path[ARRAY_SIZE(settings_pages) + 1];
+      size_t depth = 0;
+      for (i = page; i; i = queue[i].parent)
+         path[depth++] = i;
+      while (depth)
+      {
+         rarch_setting_t *group = menu_setting_find_enum(queue[path[--depth]].link);
+         if (group && group->short_description)
+         {
+            if (*section)
+               strlcat(section, " / ", sizeof(section));
+            strlcat(section, group->short_description, sizeof(section));
+         }
+      }
+      if (queue[page].screen == DISPLAYLIST_USER_BINDS_LIST)
+      {
+         /* Same named group and row types as the Port N Controls page. */
+         MENU_DISPLAYLIST_PARSE_SETTINGS(&settings_scan,
+               msg_hash_to_str(queue[page].link), PARSE_NONE, false,
+               MENU_SETTINGS_INPUT_BEGIN);
+      }
+      else
+         menu_displaylist_build_list(&settings_scan, settings,
+               queue[page].screen, false);
       for (i = 0; i < settings_scan.size; i++)
       {
          size_t j;
          enum msg_hash_enums id = (enum msg_hash_enums)
                settings_scan.list[i].entry_idx;
-         rarch_setting_t *setting = menu_setting_find_enum(id);
+         rarch_setting_t *setting = id == MSG_UNKNOWN
+               ? menu_setting_find(settings_scan.list[i].label)
+               : menu_setting_find_enum(id);
          if (!setting)
             continue;
          if (setting->type == ST_ACTION)
          {
+            if (queue[page].screen == DISPLAYLIST_INPUT_RETROPAD_BINDS_LIST
+                  && id >= MENU_ENUM_LABEL_INPUT_USER_1_BINDS
+                  && id < MENU_ENUM_LABEL_INPUT_USER_1_BINDS + MAX_USERS
+                  && tail < ARRAY_SIZE(queue))
+            {
+               queue[tail].parent = page;
+               queue[tail].link = id;
+               queue[tail++].screen = DISPLAYLIST_USER_BINDS_LIST;
+               continue;
+            }
             for (j = 0; j < ARRAY_SIZE(settings_pages); j++)
                if (!seen[j] && settings_pages[j].link == id)
                {
                   seen[j] = true;
-                  queue[tail++] = j;
+                  queue[tail].parent = page;
+                  queue[tail].link = id;
+                  queue[tail++].screen = settings_pages[j].screen;
                   break;
                }
             continue;
          }
-         if (setting->type < ST_BOOL || setting->type > ST_STRING_OPTIONS
+         if (setting->type < ST_BOOL || setting->type > ST_BIND
                || !setting->short_description || !setting->name
-               || !settings_search_match(terms, setting->short_description,
-                     setting->name, section))
+               || !settings_search_match(terms, setting, section,
+                     id, settings_scan.list[i].type))
             continue;
          for (j = 0; j < out->size; j++)
          {
@@ -183,9 +263,9 @@ unsigned menu_settings_search_build(file_list_t *out, settings_t *settings,
             if (cbs && cbs->setting == setting)
                break;
          }
-         if (j == out->size)
-            menu_entries_append(out, setting->short_description, setting->name,
-                  id, settings_scan.list[i].type, 0, 0, setting);
+         if (j == out->size && menu_entries_append(out, setting->short_description,
+                  setting->name, id, settings_scan.list[i].type, 0, 0, setting))
+            file_list_set_alt_at_offset(out, j, section);
       }
       file_list_clear(&settings_scan);
    }

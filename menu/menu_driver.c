@@ -652,13 +652,29 @@ void menu_entry_get(menu_entry_t *entry, size_t stack_idx,
          }
       }
 
-      if (     cbs->action_sublabel
-            && (entry_flags & MENU_ENTRY_FLAG_SUBLABEL_ENABLED))
-            cbs->action_sublabel(list,
-                  entry->type, (unsigned)i,
-                  label, path,
-                  entry->sublabel,
+      if (entry_flags & MENU_ENTRY_FLAG_SUBLABEL_ENABLED)
+      {
+         const char *section = list->list[i].alt;
+         size_t prefix = 0;
+         /* Search owns the alternate text on its result rows. Keep
+          * dynamic help intact and leave the actual setting label alone. */
+         if (cbs->setting && section && *section && menu_settings_search_active())
+         {
+            utf8cpy(entry->sublabel, sizeof(entry->sublabel), section,
                   sizeof(entry->sublabel));
+            prefix = strlen(entry->sublabel);
+         }
+         if (cbs->action_sublabel && prefix + 3 < sizeof(entry->sublabel))
+         {
+            size_t offset = prefix ? prefix + 3 : 0;
+            entry->sublabel[offset] = 0;
+            cbs->action_sublabel(list, entry->type, (unsigned)i,
+                  label, path, entry->sublabel + offset,
+                  sizeof(entry->sublabel) - offset);
+            if (prefix && entry->sublabel[offset])
+               memcpy(entry->sublabel + prefix, " - ", 3);
+         }
+      }
    }
 
 #ifdef HAVE_CONFIGFILE
@@ -5392,7 +5408,7 @@ static bool menu_entries_append_internal(
       return false;
 
    if (list == &settings_scan)
-      return enum_idx != MSG_UNKNOWN &&
+      return (enum_idx != MSG_UNKNOWN || setting) &&
             file_list_append(list, path, label, type, 0, (size_t)enum_idx);
 
    if (!(cbs = menu_cbs_alloc()))

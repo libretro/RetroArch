@@ -2344,6 +2344,7 @@ static void lane_settings_search(void)
    settings_t *settings = config_get_ptr();
    menu_search_terms_t terms = {0};
    file_list_t list = {0};
+   unsigned users = settings->uints.input_max_users;
    bool show_video = settings->bools.settings_show_video;
    bool show_audio = settings->bools.settings_show_audio;
    size_t i;
@@ -2365,6 +2366,57 @@ static void lane_settings_search(void)
             "audio latency appears once across Output and Latency");
    }
    file_list_deinitialize(&list);
+   strcpy(terms.terms[0], "scaling pixel edges");
+   menu_settings_search_build(&list, settings, &terms);
+   i = hdr_list_find(&list, MENU_ENUM_LABEL_VIDEO_SMOOTH);
+   CHECK(i < list.size && list.list[i].alt &&
+         strstr(list.list[i].alt, "Video / Scaling"),
+         "match category and static help, keep the full breadcrumb");
+   file_list_deinitialize(&list);
+   settings->uints.input_max_users = 2;
+   strcpy(terms.terms[0], "hotkeys");
+   menu_settings_search_build(&list, settings, &terms);
+   CHECK(hdr_list_find(&list, MENU_ENUM_LABEL_INPUT_HOTKEY_BLOCK_DELAY) < list.size,
+         "hotkey controls are searchable");
+   for (i = 0; i < list.size; i++)
+   {
+      const menu_file_list_cbs_t *cbs = (const menu_file_list_cbs_t*)
+            list.list[i].actiondata;
+      if (cbs && cbs->setting && cbs->setting->type == ST_BIND && cbs->action_select)
+         break;
+   }
+   CHECK(i < list.size, "hotkey bindings retain the select callback");
+   file_list_deinitialize(&list);
+   strcpy(terms.terms[0], "port 1 controls");
+   menu_settings_search_build(&list, settings, &terms);
+   for (i = 0; i < list.size; i++)
+   {
+      const menu_file_list_cbs_t *cbs = (const menu_file_list_cbs_t*)
+            list.list[i].actiondata;
+      if (cbs && cbs->setting && cbs->setting->type == ST_BIND &&
+            cbs->setting->index_offset == 0 && cbs->action_select)
+         break;
+   }
+   CHECK(i < list.size, "player one bindings resolve to the correct port");
+   file_list_deinitialize(&list);
+   strcpy(terms.terms[0], "port 2 controls");
+   menu_settings_search_build(&list, settings, &terms);
+   {
+      size_t binds = 0;
+      for (i = 0; i < list.size; i++)
+      {
+         const menu_file_list_cbs_t *cbs = (const menu_file_list_cbs_t*)
+               list.list[i].actiondata;
+         if (cbs && cbs->setting && cbs->setting->type == ST_BIND)
+         {
+            CHECK(cbs->setting->index_offset == 1, "port two search isolates bindings: %s %s", list.list[i].alt, cbs->setting->name);
+            binds++;
+         }
+      }
+      CHECK(binds > 0, "player two bindings are present");
+   }
+   settings->uints.input_max_users = users;
+   file_list_deinitialize(&list);
    strcpy(terms.terms[0], "video_smooth");
    menu_settings_search_build(&list, settings, &terms);
    i = hdr_list_find(&list, MENU_ENUM_LABEL_VIDEO_SMOOTH);
@@ -2373,7 +2425,26 @@ static void lane_settings_search(void)
    {
       menu_file_list_cbs_t *cbs = (menu_file_list_cbs_t*)list.list[i].actiondata;
       rarch_setting_t *s = menu_setting_find_enum(MENU_ENUM_LABEL_VIDEO_SMOOTH);
+      struct menu_state *menu = menu_state_get_ptr();
+      file_list_t *stack = MENU_LIST_GET(menu->entries.list, 0);
       CHECK(cbs->setting == s && cbs->action_select, "search keeps setting callbacks");
+      if (menu_entries_append(stack, "Settings", "settings", MSG_UNKNOWN,
+               MENU_SETTING_ACTION, 0, 0, NULL))
+      {
+         menu_entry_t entry = {0};
+         menu_file_list_cbs_t *frame = (menu_file_list_cbs_t*)
+               stack->list[stack->size - 1].actiondata;
+         terms.settings_scope = true;
+         frame->search = &terms;
+         entry.flags = MENU_ENTRY_FLAG_SUBLABEL_ENABLED;
+         menu_entry_get(&entry, 0, i, &list, true);
+         CHECK(strstr(entry.sublabel, "Video / Scaling") &&
+               strstr(entry.sublabel, "pixel edges"), "breadcrumb preserves help");
+         frame->search = NULL;
+         file_list_pop(stack, NULL);
+      }
+      else
+         CHECK(false, "create a search frame");
       if (s && s == cbs->setting)
       {
          bool before = *s->value.target.boolean;
