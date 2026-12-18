@@ -5226,6 +5226,9 @@ static const float *audio_stage_upmix_f32_s16(audio_driver_state_t *audio_st,
 static const float *audio_stage_canonical_s16(audio_driver_state_t *st,
       void *dst, size_t first, size_t n, const void *src);
 
+static INLINE bool audio_driver_stage_replayable(const audio_driver_state_t *st,
+      audio_stage_t stage);
+
 /* @frames of @stage into the driver's own buffer, in as many spans as
  * it lends - two where its ring wraps - rather than produced in the
  * stage's buffer and copied in by write(). Each span takes whole
@@ -5239,6 +5242,7 @@ static size_t audio_driver_stage_spans(audio_driver_state_t *audio_st,
       size_t frames, size_t fb, uint8_t *own, size_t *staged, size_t span_limit)
 {
    size_t done = 0;
+   bool replay;
    if (!audio->write_begin || !audio->write_end || !frames || !fb)
       return 0;
 #ifdef HAVE_PYROWAVE
@@ -5250,6 +5254,7 @@ static size_t audio_driver_stage_spans(audio_driver_state_t *audio_st,
          && !(AUDIO_FLAGS_GET(audio_st) & AUDIO_FLAG_NONBLOCK)
          && audio->wait_writable)
       audio->wait_writable(audio_st->context_audio_data, frames * fb);
+   replay = !audio->lend_tail_readable && audio_driver_stage_replayable(audio_st, stage);
    while (done < frames)
    {
       void  *region = NULL;
@@ -5273,7 +5278,7 @@ static size_t audio_driver_stage_spans(audio_driver_state_t *audio_st,
       /* Preserve stateful output before commit only when the driver
        * can revoke access to rejected bytes. */
       if (stage && !audio->lend_complete && !audio->lend_tail_readable &&
-            !narrow_src && stage != audio_stage_canonical_s16)
+            !narrow_src && !replay)
          memcpy(own + done * fb, region, n * fb);
       written = audio->write_end(audio_st->context_audio_data, n * fb);
       if (written < (ssize_t)(n * fb))
@@ -5290,10 +5295,9 @@ static size_t audio_driver_stage_spans(audio_driver_state_t *audio_st,
             convert_float_to_s16((int16_t*)(own + done * fb) + skip,
                   narrow_src + skip, n * fb / sizeof(int16_t) - skip);
          }
-         /* Canonical PCM compaction is stateless and the ring span is
-          * still live. Repack from the first incomplete frame, then
-          * write from the exact byte offset returned below. */
-         if (stage == audio_stage_canonical_s16 && !audio->lend_tail_readable)
+         /* Replay from the first incomplete frame while the source is
+          * live, then retry from the exact byte offset returned below. */
+         if (replay)
             *staged = done + accepted / fb;
          else
             *staged = done + n;
@@ -5461,6 +5465,22 @@ static const float *audio_stage_upmix_f32(audio_driver_state_t *audio_st, void *
    audio_driver_render_surround_f32(audio_st, (float*)dst, first, n, u,
          audio_st->out_layout, audio_st->out_channels);
    return NULL;
+}
+
+/* Canonical compaction and quad output have no filter state to advance.
+ * Other layouts may update bass history, even with discrete speakers. */
+static INLINE bool audio_driver_stage_replayable(const audio_driver_state_t *st,
+      audio_stage_t stage)
+{
+   if (stage == audio_stage_canonical_s16)
+      return true;
+   if (st->out_layout != AUDIO_LAYOUT_QUAD || st->out_channels != 4)
+      return false;
+#ifdef __SSE2__
+   if (stage == audio_stage_narrow_surround)
+      return true;
+#endif
+   return stage == audio_stage_upmix_s16 || stage == audio_stage_upmix_f32;
 }
 
 /* a float mix into an int16 device: upmixed in upmix_buf, narrowed */

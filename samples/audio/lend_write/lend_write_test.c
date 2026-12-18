@@ -366,7 +366,7 @@ static void bounded_render_case(bool headphones)
    free(st.upmix_i16);
 }
 
-static void borrowed_quad_commit_case(bool readable)
+static void borrowed_quad_commit_case(bool readable, bool floating)
 {
    static audio_driver_state_t st;
    struct audio_record_source core = {0};
@@ -375,9 +375,19 @@ static void borrowed_quad_commit_case(bool readable)
    int16_t front[] = { -1, -2, -3, -4, -5, -6 };
    int16_t expected[] = { -1, -2, 3, 4, -3, -4, 7, 8, -5, -6, 11, 12 };
    int16_t owned[12], packed[6];
-   uint8_t untouched[5] = {0};
+   uint8_t untouched[2 * 4 * sizeof(float)] = {0};
+   float expected_f[12];
+   const uint8_t *reference = floating ? (const uint8_t*)expected_f : (const uint8_t*)expected;
+   uint8_t *storage;
+   size_t fb = 4 * (floating ? sizeof(float) : sizeof(int16_t));
+   size_t accepted = fb + 1, total = 3 * fb, i;
    float wide[12];
    ssize_t written;
+   for (i = 0; i < 12; i++)
+      expected_f[i] = expected[i] / 32768.0f;
+   storage = floating ? (uint8_t*)wide : (uint8_t*)owned;
+   if (floating)
+      AUDIO_FLAGS_SET(&st, AUDIO_FLAG_USE_FLOAT);
    st.out_layout = core.layout = AUDIO_LAYOUT_QUAD;
    st.out_channels = core.channels = 4;
    st.upmix_frames = core.frames = 3;
@@ -396,25 +406,25 @@ static void borrowed_quad_commit_case(bool readable)
    driver.write_end = test_end;
    driver.lend_complete = false;
    driver.lend_tail_readable = keep_rejected_bytes = readable;
-   memset(owned, 0, sizeof(owned));
+   memset(storage, 0, total);
    captured_bytes = 0;
-   span_cap = 16;
-   commit_limit = 5;
+   span_cap = 2 * fb;
+   commit_limit = accepted;
    write_limit = 4;
    written = audio_driver_write_frames(&st, &driver, front, 3, false, false);
    audio_driver_retain_output(&st, front, 3, written);
    st.record_source = NULL;
    memset(input, 0, sizeof(input));
-   if (readable && memcmp(owned, untouched, sizeof(untouched)))
+   if (memcmp(storage, untouched, readable ? accepted : fb))
    {
       puts("FAIL: copied the accepted quad prefix into scratch");
       failures++;
    }
    keep_rejected_bytes = false;
-   if (!core.borrow_extras || written != 9 || memcmp(captured, expected, 9) ||
-       st.pipe_pending != (const uint8_t*)owned + 9 ||
-       st.pipe_pending_bytes != sizeof(expected) - 9 ||
-       memcmp(st.pipe_pending, (const uint8_t*)expected + 9, sizeof(expected) - 9))
+   if (!core.borrow_extras || written != (ssize_t)(accepted + 4) || memcmp(captured, reference, accepted + 4) ||
+       st.pipe_pending != storage + accepted + 4 ||
+       st.pipe_pending_bytes != total - accepted - 4 ||
+       memcmp(st.pipe_pending, reference + accepted + 4, total - accepted - 4))
    {
       puts("FAIL: borrowed quad rears across partial commit");
       failures++;
@@ -856,8 +866,10 @@ int main(void)
    fit_case();
    narrow_commit_case();
    muted_narrow_commit_case();
-   borrowed_quad_commit_case(false);
-   borrowed_quad_commit_case(true);
+   borrowed_quad_commit_case(false, false);
+   borrowed_quad_commit_case(true, false);
+   borrowed_quad_commit_case(false, true);
+   borrowed_quad_commit_case(true, true);
    bounded_render_case(false);
    bounded_render_case(true);
    resume_silence_case();
