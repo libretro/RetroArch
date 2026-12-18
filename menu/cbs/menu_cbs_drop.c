@@ -20,6 +20,8 @@
 #include "../menu_driver.h"
 #include "../menu_cbs.h"
 #include "../../frontend/frontend_driver.h"
+#include "../../paths.h"
+#include "../../retroarch.h"
 
 #ifndef BIND_ACTION_DROP
 #define BIND_ACTION_DROP(cbs, name) (cbs)->action_drop = (name)
@@ -52,6 +54,18 @@ static int action_drop_load_content(const char *path,
          || !path_is_valid(file)
          || path_is_directory(file))
       return -1;
+
+#ifdef HAVE_DYNAMIC
+   /* Load Core can select a library outside the scanned core directory. */
+   if (!path_is_empty(RARCH_PATH_CORE_LAST) && !path_is_empty(RARCH_PATH_CORE)
+         && !config_get_ptr()->bools.core_suggest_always)
+      return menu_load_content_path(file, CORE_TYPE_PLAIN);
+#endif
+   {
+      enum rarch_core_type builtin = retroarch_builtin_core_type(file);
+      if (builtin != CORE_TYPE_PLAIN)
+         return menu_load_content_path(file, builtin);
+   }
 
    fill_pathname_basedir(menu->scratch2_buf, file,
          sizeof(menu->scratch2_buf));

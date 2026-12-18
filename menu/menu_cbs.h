@@ -442,6 +442,7 @@ int action_scan_file(const char *path,
 
 /* Loads menu->scratch2_buf (directory) + menu->scratch_buf (file),
  * detecting the core. */
+int menu_load_content_path(const char *path, unsigned core_type);
 int menu_load_core_path(const char *path);
 
 int action_ok_load_archive_detect_core(const char *path,

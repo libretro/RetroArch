@@ -3043,7 +3043,7 @@ static int generic_action_ok(const char *path,
    return ret;
 }
 
-static int default_action_ok_load_content_with_core_from_menu(const char *_path, unsigned _type)
+int menu_load_content_path(const char *_path, unsigned _type)
 {
    content_ctx_info_t content_info;
    struct menu_state *menu_st          = menu_state_get_ptr();
@@ -3298,7 +3298,7 @@ static int action_ok_file_load(const char *path,
          break;
    }
 
-   return default_action_ok_load_content_with_core_from_menu(full_path_new,
+   return menu_load_content_path(full_path_new,
          CORE_TYPE_PLAIN);
 }
 
@@ -5196,16 +5196,16 @@ static int action_ok_file_load_ffmpeg(const char *path,
 #if defined(HAVE_RDVDPLAYER) && defined(HAVE_WEBMPLAYER)
    if (string_is_equal_noncase(path_get_extension(new_path), "ifo")
          || string_is_equal_noncase(path_get_extension(new_path), "vob"))
-      return default_action_ok_load_content_with_core_from_menu(new_path, CORE_TYPE_WEBM);
+      return menu_load_content_path(new_path, CORE_TYPE_WEBM);
 #endif
 #if defined(HAVE_MPV)
-   return default_action_ok_load_content_with_core_from_menu(
+   return menu_load_content_path(
          new_path, CORE_TYPE_MPV);
 #elif defined(HAVE_FFMPEG)
-   return default_action_ok_load_content_with_core_from_menu(
+   return menu_load_content_path(
          new_path, CORE_TYPE_FFMPEG);
 #else
-   return default_action_ok_load_content_with_core_from_menu(
+   return menu_load_content_path(
          new_path, CORE_TYPE_WEBM);
 #endif
 }
@@ -5228,10 +5228,10 @@ static int action_ok_audio_run(const char *path,
 
    /* TODO/FIXME - should become runtime optional */
 #ifdef HAVE_MPV
-   return default_action_ok_load_content_with_core_from_menu(
+   return menu_load_content_path(
          combined_path, CORE_TYPE_MPV);
 #elif defined(HAVE_FFMPEG)
-   return default_action_ok_load_content_with_core_from_menu(
+   return menu_load_content_path(
          combined_path, CORE_TYPE_FFMPEG);
 #else
    return -1;
@@ -5810,7 +5810,7 @@ static int action_ok_file_load_imageviewer(const char *path,
    else
       fullpath[0] = '\0';
 
-   return default_action_ok_load_content_with_core_from_menu(fullpath, CORE_TYPE_IMAGEVIEWER);
+   return menu_load_content_path(fullpath, CORE_TYPE_IMAGEVIEWER);
 }
 
 static int action_ok_file_load_current_core(const char *path,
@@ -5819,7 +5819,7 @@ static int action_ok_file_load_current_core(const char *path,
    menu_handle_t *menu                 = menu_state_get_ptr()->driver_data;
    if (!menu)
       return -1;
-   return default_action_ok_load_content_with_core_from_menu(
+   return menu_load_content_path(
          menu->detect_content_path, CORE_TYPE_PLAIN);
 }
 
@@ -9573,7 +9573,7 @@ static int action_ok_load_archive(const char *path,
 
    generic_action_ok_command(CMD_EVENT_LOAD_CORE);
 
-   return default_action_ok_load_content_with_core_from_menu(
+   return menu_load_content_path(
          menu->detect_content_path,
          CORE_TYPE_PLAIN);
 }
