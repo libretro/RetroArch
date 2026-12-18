@@ -2523,8 +2523,16 @@ static bool gfx_thumbnail_read_page(struct texture_image *image,struct rpdf *pdf
    if (path)
    {
       image_texture_request_t request={0};
+      /* Stream oversized stills into a bounded buffer before pairing
+       * pages or returning to single-page view. */
+      unsigned cap = gfx_thumbnail_downscale_cap();
+      if (!cap) cap = 4096;
       request.rgba=image->supports_rgba;
-      return image_texture_load_request(image,path,&request,NULL,NULL) && image->pixels;
+      if (!image_texture_load_request_sink(image,path,&request,cap,
+               &image_texture_downscale_sink) || !image->pixels)
+         return false;
+      image_texture_scale(image,0,cap);
+      return true;
    }
    return false;
 }
@@ -2719,7 +2727,8 @@ struct gfx_spread_reader *gfx_spread_open(struct rpdf *pdf,unsigned page,const c
    {
       char dir[PATH_MAX_LENGTH];
       fill_pathname_basedir(dir,path,sizeof(dir));
-      r->files=dir_list_new(dir,"png|jpg|jpeg|bmp|tga|webp|dds|gif",false,false,false,false);
+      r->files=dir_list_new(dir,"png|jpg|jpeg|bmp|tga|webp|dds|gif",false,
+            config_get_ptr()->bools.show_hidden_files,false,false);
       if (r->files)
       {
          dir_list_sort(r->files,false);
