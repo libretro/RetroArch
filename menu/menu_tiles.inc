@@ -789,29 +789,37 @@ static int menu_tiles_jump(struct menu_state *st, const char *path, int index)
          st->selection_ptr,0,ACTION_OK_DL_CONTENT_LIST);
 }
 
-/* Consume whole rows while held. Keep the fractional remainder and
- * require another full row to reverse direction after the first step. */
+/* Keep the fractional row between updates. After the first half-row
+ * step, require two thirds of a row to avoid jitter at the midpoint. */
 static void menu_tiles_drag(int y, enum menu_input_pointer_gesture gesture)
 {
    int height = (int)tiles.height;
    int delta = tiles_y - y;
+   size_t first = tiles_first_row;
+   int bias = tiles_scrolled ? height/3 : height/2;
    int rows;
    if (!height)
       return;
-   rows = delta / height;
-   if (!tiles_scrolled)
+   rows = (delta + (delta < 0 ? -bias : bias)) / height;
+   if (!rows && !tiles_scrolled)
    {
-      rows = (delta + (delta < 0 ? -height/2 : height/2)) / height;
-      if (!rows && gesture == MENU_INPUT_GESTURE_SWIPE_UP)
+      if (gesture == MENU_INPUT_GESTURE_SWIPE_UP)
          rows = 1;
-      if (!rows && gesture == MENU_INPUT_GESTURE_SWIPE_DOWN)
+      else if (gesture == MENU_INPUT_GESTURE_SWIPE_DOWN)
          rows = -1;
    }
    if (rows && menu_tiles_scroll(rows))
    {
-      tiles_y -= rows * height;
+      int moved = tiles_first_row >= first ? (int)(tiles_first_row - first)
+            : -(int)(first - tiles_first_row);
+      tiles_y -= moved * height;
       tiles_scrolled = true;
    }
+   /* Discard travel beyond either edge, even for sub-row movements.
+    * Reversing should scroll from the finger's furthest position. */
+   if ((!tiles_first_row && y > tiles_y) ||
+         (tiles_first_row == menu_tiles_last_start(&tiles) && y < tiles_y))
+      tiles_y = y;
 }
 
 bool menu_tiles_pointer(int x, int y, unsigned dims, bool down,
