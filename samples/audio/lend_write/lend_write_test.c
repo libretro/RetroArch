@@ -1074,9 +1074,12 @@ int main(void)
       compare_case("float direct lend with rejected suffix", true, 32000, 0, true);
       if (!write_calls || !end_calls)
          failures++;
+      compare_case("float short spans with rejected suffix", true, 32000, 508, true);
+      if (!write_calls || !end_calls)
+         failures++;
       commit_limit = 0;
       compare_case("float direct lend with readable tail", true, 32000, 0, false);
-      compare_case("float readable tail across short spans", true, 32000, 508, true);
+      compare_case("float readable tail across short spans", true, 32000, 508, false);
       audio_null.lend_tail_readable = keep_rejected_bytes = false;
       commit_limit = 37;
    }
