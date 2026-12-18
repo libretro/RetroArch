@@ -2344,6 +2344,11 @@ static void run_mono_ac3_packets(bool blocking)
                && !w.ac3_burst_at && w.packets[i].pending,
                blocking ? "timed-out write retains the entire burst without submitting"
                         : "busy full-size AC-3 packet is polled once");
+         w.packets[i + 1].pending = true;
+         check(wdmks_wait_writable(&w, 0) == sizeof(pcm) - (blocking ? sizeof(float) : 0)
+               && w.ac3_pending_frame_bytes == expected && ioctl_calls == calls,
+               "one free packet serves the deferred burst before the next PCM block");
+         w.packets[i + 1].pending = false;
          if (blocking)
             SetEvent(w.packets[i].overlapped.hEvent);
          check(wdmks_write(&w, pcm, 0) == 0 && !w.ac3_pending_frame_bytes && !w.ac3_burst_len

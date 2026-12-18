@@ -3572,6 +3572,10 @@ static size_t wdmks_wait_writable(void *data, size_t len)
       if (!avail && p && w->ac3 && !w->ac3_pending_frame_bytes
             && !w->ac3_burst_len)
          avail = (1536 - w->ac3_in_frames - (w->nonblock ? 0 : 1)) * w->ac3_frame_size;
+      else if (avail && w->ac3_pending_frame_bytes && !w->nonblock)
+         /* The deferred burst takes the first free packet. The last new
+          * block can gather all but its final PCM frame without waiting. */
+         avail -= w->ac3_frame_size;
 
       if (avail >= len)
          return avail;
