@@ -451,6 +451,15 @@ SETTINGS_ACTION_SETTER(read, change_handler_t)
 #endif
 SETTINGS_ACTION_SETTER(repr, get_string_representation_t)
 
+static VIDEO_NOINLINE void setting_ok_repr_actions(rarch_setting_t *setting,
+      action_ok_handler_t ok, get_string_representation_t repr)
+{
+   setting_actions_t actions = *setting->actions;
+   actions.ok   = ok;
+   actions.repr = repr;
+   setting->actions = settings_actions_intern(&actions);
+}
+
 static VIDEO_NOINLINE void setting_direction_actions(rarch_setting_t *setting,
       action_left_handler_t left, action_right_handler_t right)
 {
@@ -15203,8 +15212,8 @@ static bool setting_append_list_input_player_options(
             general_write_handler,
             general_read_handler);
       (*list)[list_info->index - 1].index_offset  = user;
-      SETTINGS_ACTION_SET(ok, &(*list)[list_info->index - 1], &setting_action_ok_uint)
-      SETTINGS_ACTION_SET(repr, &(*list)[list_info->index - 1], &setting_get_string_representation_input_aim_stick)
+      setting_ok_repr_actions(&(*list)[list_info->index - 1],
+            setting_action_ok_uint, setting_get_string_representation_input_aim_stick);
       menu_settings_list_current_add_range(list, list_info, 0, INPUT_AIM_STICK_LAST - 1, 1.0, true, true);
       MENU_SETTINGS_LIST_CURRENT_ADD_ENUM_IDX_PTR(list, list_info,
             (enum msg_hash_enums)(MENU_ENUM_LABEL_INPUT_AIM_STICK + user));
@@ -15221,8 +15230,8 @@ static bool setting_append_list_input_player_options(
             general_write_handler,
             general_read_handler);
       (*list)[list_info->index - 1].index_offset  = user;
-      SETTINGS_ACTION_SET(ok, &(*list)[list_info->index - 1], &setting_action_ok_uint)
-      SETTINGS_ACTION_SET(repr, &(*list)[list_info->index - 1], &setting_get_string_representation_input_touchpad)
+      setting_ok_repr_actions(&(*list)[list_info->index - 1],
+            setting_action_ok_uint, setting_get_string_representation_input_touchpad);
       menu_settings_list_current_add_range(list, list_info, 0, INPUT_TOUCHPAD_LAST - 1, 1.0, true, true);
       MENU_SETTINGS_LIST_CURRENT_ADD_ENUM_IDX_PTR(list, list_info,
             (enum msg_hash_enums)(MENU_ENUM_LABEL_INPUT_TOUCHPAD + user));
@@ -15239,8 +15248,8 @@ static bool setting_append_list_input_player_options(
             general_write_handler,
             general_read_handler);
       (*list)[list_info->index - 1].index_offset  = user;
-      SETTINGS_ACTION_SET(ok, &(*list)[list_info->index - 1], &setting_action_ok_uint)
-      SETTINGS_ACTION_SET(repr, &(*list)[list_info->index - 1], &setting_get_string_representation_input_touchpad_half)
+      setting_ok_repr_actions(&(*list)[list_info->index - 1],
+            setting_action_ok_uint, setting_get_string_representation_input_touchpad_half);
       menu_settings_list_current_add_range(list, list_info, 0, RARCH_FIRST_CUSTOM_BIND - 1, 1.0, true, true);
       MENU_SETTINGS_LIST_CURRENT_ADD_ENUM_IDX_PTR(list, list_info,
             (enum msg_hash_enums)(MENU_ENUM_LABEL_INPUT_TOUCHPAD_LEFT + user));
@@ -15257,8 +15266,8 @@ static bool setting_append_list_input_player_options(
             general_write_handler,
             general_read_handler);
       (*list)[list_info->index - 1].index_offset  = user;
-      SETTINGS_ACTION_SET(ok, &(*list)[list_info->index - 1], &setting_action_ok_uint)
-      SETTINGS_ACTION_SET(repr, &(*list)[list_info->index - 1], &setting_get_string_representation_input_touchpad_half)
+      setting_ok_repr_actions(&(*list)[list_info->index - 1],
+            setting_action_ok_uint, setting_get_string_representation_input_touchpad_half);
       menu_settings_list_current_add_range(list, list_info, 0, RARCH_FIRST_CUSTOM_BIND - 1, 1.0, true, true);
       MENU_SETTINGS_LIST_CURRENT_ADD_ENUM_IDX_PTR(list, list_info,
             (enum msg_hash_enums)(MENU_ENUM_LABEL_INPUT_TOUCHPAD_RIGHT + user));
@@ -15298,8 +15307,8 @@ static bool setting_append_list_input_player_options(
             general_write_handler,
             general_read_handler);
       (*list)[list_info->index - 1].index_offset  = user;
-      SETTINGS_ACTION_SET(ok, &(*list)[list_info->index - 1], &setting_action_ok_select_reserved_device)
-      SETTINGS_ACTION_SET(repr, &(*list)[list_info->index - 1], &setting_get_string_representation_input_device_reserved_device_name)
+      setting_ok_repr_actions(&(*list)[list_info->index - 1],
+            setting_action_ok_select_reserved_device, setting_get_string_representation_input_device_reserved_device_name);
       SETTINGS_ACTION_SET(start, &(*list)[list_info->index - 1], &setting_action_start_input_device_reserved_device_name)
       MENU_SETTINGS_LIST_CURRENT_ADD_ENUM_IDX_PTR(list, list_info,
             (enum msg_hash_enums)(MENU_ENUM_LABEL_INPUT_DEVICE_RESERVED_DEVICE_NAME + user));
@@ -18260,91 +18269,39 @@ static void settings_build_cheat_search(
             general_read_handler);
       menu_settings_list_current_add_range(list, list_info,
             0, cheat_manager_get_state_search_size(cheat_manager_state.search_bit_size), 1, true, true);
-      SETTINGS_ACTION_SET(repr, &(*list)[list_info->index - 1], &setting_get_string_representation_uint_cheat_exact)
-      SETTINGS_ACTION_SET(ok, &(*list)[list_info->index - 1], &cheat_manager_search_exact_input)
-      CONFIG_UINT(
-            list, list_info,
-            &cheat_manager_state.dummy,
-            MENU_ENUM_LABEL_CHEAT_SEARCH_LT,
-            MENU_ENUM_LABEL_VALUE_CHEAT_SEARCH_LT,
-            cheat_manager_state.dummy,
-            &group_info,
-            &subgroup_info,
-            parent_group,
-            general_write_handler,
-            general_read_handler);
-      SETTINGS_ACTION_SET(repr, &(*list)[list_info->index - 1], &setting_get_string_representation_uint_cheat_lt)
-      SETTINGS_ACTION_SET(ok, &(*list)[list_info->index - 1], &cheat_manager_search_lt)
+      setting_ok_repr_actions(&(*list)[list_info->index - 1],
+            cheat_manager_search_exact_input, setting_get_string_representation_uint_cheat_exact);
 
-      CONFIG_UINT(
-            list, list_info,
-            &cheat_manager_state.dummy,
-            MENU_ENUM_LABEL_CHEAT_SEARCH_LTE,
-            MENU_ENUM_LABEL_VALUE_CHEAT_SEARCH_LTE,
-            cheat_manager_state.dummy,
-            &group_info,
-            &subgroup_info,
-            parent_group,
-            general_write_handler,
-            general_read_handler);
-      SETTINGS_ACTION_SET(repr, &(*list)[list_info->index - 1], &setting_get_string_representation_uint_cheat_lte)
-      SETTINGS_ACTION_SET(ok, &(*list)[list_info->index - 1], &cheat_manager_search_lte)
-
-      CONFIG_UINT(
-            list, list_info,
-            &cheat_manager_state.dummy,
-            MENU_ENUM_LABEL_CHEAT_SEARCH_GT,
-            MENU_ENUM_LABEL_VALUE_CHEAT_SEARCH_GT,
-            cheat_manager_state.dummy,
-            &group_info,
-            &subgroup_info,
-            parent_group,
-            general_write_handler,
-            general_read_handler);
-      SETTINGS_ACTION_SET(repr, &(*list)[list_info->index - 1], &setting_get_string_representation_uint_cheat_gt)
-      SETTINGS_ACTION_SET(ok, &(*list)[list_info->index - 1], &cheat_manager_search_gt)
-
-      CONFIG_UINT(
-            list, list_info,
-            &cheat_manager_state.dummy,
-            MENU_ENUM_LABEL_CHEAT_SEARCH_GTE,
-            MENU_ENUM_LABEL_VALUE_CHEAT_SEARCH_GTE,
-            cheat_manager_state.dummy,
-            &group_info,
-            &subgroup_info,
-            parent_group,
-            general_write_handler,
-            general_read_handler);
-      SETTINGS_ACTION_SET(repr, &(*list)[list_info->index - 1], &setting_get_string_representation_uint_cheat_gte)
-      SETTINGS_ACTION_SET(ok, &(*list)[list_info->index - 1], &cheat_manager_search_gte)
-
-      CONFIG_UINT(
-            list, list_info,
-            &cheat_manager_state.dummy,
-            MENU_ENUM_LABEL_CHEAT_SEARCH_EQ,
-            MENU_ENUM_LABEL_VALUE_CHEAT_SEARCH_EQ,
-            cheat_manager_state.dummy,
-            &group_info,
-            &subgroup_info,
-            parent_group,
-            general_write_handler,
-            general_read_handler);
-      SETTINGS_ACTION_SET(repr, &(*list)[list_info->index - 1], &setting_get_string_representation_uint_cheat_eq)
-      SETTINGS_ACTION_SET(ok, &(*list)[list_info->index - 1], &cheat_manager_search_eq)
-
-      CONFIG_UINT(
-            list, list_info,
-            &cheat_manager_state.dummy,
-            MENU_ENUM_LABEL_CHEAT_SEARCH_NEQ,
-            MENU_ENUM_LABEL_VALUE_CHEAT_SEARCH_NEQ,
-            cheat_manager_state.dummy,
-            &group_info,
-            &subgroup_info,
-            parent_group,
-            general_write_handler,
-            general_read_handler);
-      SETTINGS_ACTION_SET(repr, &(*list)[list_info->index - 1], &setting_get_string_representation_uint_cheat_neq)
-      SETTINGS_ACTION_SET(ok, &(*list)[list_info->index - 1], &cheat_manager_search_neq)
+      {
+#define CHEAT_SEARCH_ROW(id, op) \
+         { MENU_ENUM_LABEL_CHEAT_SEARCH_##id, MENU_ENUM_LABEL_VALUE_CHEAT_SEARCH_##id, \
+           cheat_manager_search_##op, setting_get_string_representation_uint_cheat_##op }
+         static const struct
+         {
+            enum msg_hash_enums name;
+            enum msg_hash_enums value;
+            action_ok_handler_t ok;
+            get_string_representation_t repr;
+         } comparisons[] = {
+            CHEAT_SEARCH_ROW(LT, lt),
+            CHEAT_SEARCH_ROW(LTE, lte),
+            CHEAT_SEARCH_ROW(GT, gt),
+            CHEAT_SEARCH_ROW(GTE, gte),
+            CHEAT_SEARCH_ROW(EQ, eq),
+            CHEAT_SEARCH_ROW(NEQ, neq)
+         };
+#undef CHEAT_SEARCH_ROW
+         unsigned i;
+         for (i = 0; i < ARRAY_SIZE(comparisons); i++)
+         {
+            CONFIG_UINT(list, list_info, &cheat_manager_state.dummy,
+                  comparisons[i].name, comparisons[i].value,
+                  cheat_manager_state.dummy, &group_info, &subgroup_info,
+                  parent_group, general_write_handler, general_read_handler);
+            setting_ok_repr_actions(&(*list)[list_info->index - 1],
+                  comparisons[i].ok, comparisons[i].repr);
+         }
+      }
 
       CONFIG_UINT(
             list, list_info,
@@ -18359,8 +18316,8 @@ static void settings_build_cheat_search(
             general_read_handler);
       menu_settings_list_current_add_range(list, list_info,
             0, cheat_manager_get_state_search_size(cheat_manager_state.search_bit_size), 1, true, true);
-      SETTINGS_ACTION_SET(repr, &(*list)[list_info->index - 1], &setting_get_string_representation_uint_cheat_eqplus)
-      SETTINGS_ACTION_SET(ok, &(*list)[list_info->index - 1], &cheat_manager_search_eqplus_input)
+      setting_ok_repr_actions(&(*list)[list_info->index - 1],
+            cheat_manager_search_eqplus_input, setting_get_string_representation_uint_cheat_eqplus);
 
       CONFIG_UINT(
             list, list_info,
@@ -18375,8 +18332,8 @@ static void settings_build_cheat_search(
             general_read_handler);
       menu_settings_list_current_add_range(list, list_info,
             0, cheat_manager_get_state_search_size(cheat_manager_state.search_bit_size), 1, true, true);
-      SETTINGS_ACTION_SET(repr, &(*list)[list_info->index - 1], &setting_get_string_representation_uint_cheat_eqminus)
-      SETTINGS_ACTION_SET(ok, &(*list)[list_info->index - 1], &cheat_manager_search_eqminus_input)
+      setting_ok_repr_actions(&(*list)[list_info->index - 1],
+            cheat_manager_search_eqminus_input, setting_get_string_representation_uint_cheat_eqminus);
 
       CONFIG_UINT(
             list, list_info,
@@ -18741,8 +18698,8 @@ static void setting_append_list_video_screen_windows(
    setting_direction_actions(&(*list)[list_info->index - 1],
          setting_string_action_left_video_screen_display,
          setting_string_action_right_video_screen_display);
-   SETTINGS_ACTION_SET(ok, &(*list)[list_info->index - 1], &setting_string_action_ok_video_screen_display)
-   SETTINGS_ACTION_SET(repr, &(*list)[list_info->index - 1], &setting_get_string_representation_video_screen_display)
+   setting_ok_repr_actions(&(*list)[list_info->index - 1],
+         setting_string_action_ok_video_screen_display, setting_get_string_representation_video_screen_display);
 }
 
 /* A display's page rows, on the display its page was opened for, then
@@ -18998,8 +18955,8 @@ static void settings_build_video(
                parent_group,
                general_write_handler,
                general_read_handler);
-         SETTINGS_ACTION_SET(ok, &(*list)[list_info->index - 1], &setting_action_ok_uint)
-         SETTINGS_ACTION_SET(repr, &(*list)[list_info->index - 1], &setting_get_string_representation_video_swapchain_bit_depth)
+         setting_ok_repr_actions(&(*list)[list_info->index - 1],
+               setting_action_ok_uint, setting_get_string_representation_video_swapchain_bit_depth);
          menu_settings_list_current_add_range(list, list_info, 0, 2, 1, true, true);
          MENU_SETTINGS_LIST_CURRENT_ADD_CMD(
                list,
@@ -19099,8 +19056,8 @@ static void settings_build_video(
                   parent_group,
                   general_write_handler,
                   general_read_handler);
-            SETTINGS_ACTION_SET(ok, &(*list)[list_info->index - 1], &setting_action_ok_uint)
-            SETTINGS_ACTION_SET(repr, &(*list)[list_info->index - 1], &setting_get_string_representation_video_hdr_mode)
+            setting_ok_repr_actions(&(*list)[list_info->index - 1],
+                  setting_action_ok_uint, setting_get_string_representation_video_hdr_mode);
             menu_settings_list_current_add_range(list, list_info, 0, video_driver_hdr_max_mode(), 1, true, true);
             MENU_SETTINGS_LIST_CURRENT_ADD_CMD(
                   list,
@@ -19621,8 +19578,8 @@ static void settings_build_input(
                   parent_group,
                   general_write_handler,
                   general_read_handler);
-            SETTINGS_ACTION_SET(ok, &(*list)[list_info->index - 1], &setting_action_ok_uint)
-            SETTINGS_ACTION_SET(repr, &(*list)[list_info->index - 1], &setting_get_string_representation_max_users)
+            setting_ok_repr_actions(&(*list)[list_info->index - 1],
+                  setting_action_ok_uint, setting_get_string_representation_max_users);
             (*list)[list_info->index - 1].offset_by = 1;
             menu_settings_list_current_add_range(list, list_info, 1, 100, 1, true, true);
 #endif
@@ -19975,8 +19932,8 @@ static void settings_build_frame_throttling(
             general_write_handler,
             general_read_handler);
       (*list)[list_info->index - 1].ui_type   = ST_UI_TYPE_UINT_COMBOBOX;
-      SETTINGS_ACTION_SET(ok, &(*list)[list_info->index - 1], &setting_action_ok_uint)
-      SETTINGS_ACTION_SET(repr, &(*list)[list_info->index - 1], &setting_get_string_representation_runahead_mode)
+      setting_ok_repr_actions(&(*list)[list_info->index - 1],
+            setting_action_ok_uint, setting_get_string_representation_runahead_mode);
       SETTINGS_ACTION_SET(change, &(*list)[list_info->index - 1], runahead_change_handler)
       menu_settings_list_current_add_range(list, list_info,
             MENU_RUNAHEAD_MODE_OFF, MENU_RUNAHEAD_MODE_LAST - 1, 1, true, true);
@@ -20487,8 +20444,8 @@ static void settings_build_menu(
                parent_group,
                general_write_handler,
                general_read_handler);
-         SETTINGS_ACTION_SET(ok, &(*list)[list_info->index - 1], &setting_action_ok_uint)
-         SETTINGS_ACTION_SET(repr, &(*list)[list_info->index - 1], &setting_get_string_representation_uint_menu_thumbnails)
+         setting_ok_repr_actions(&(*list)[list_info->index - 1],
+               setting_action_ok_uint, setting_get_string_representation_uint_menu_thumbnails);
          menu_settings_list_current_add_range(list, list_info, 0, PLAYLIST_THUMBNAIL_MODE_LAST - PLAYLIST_THUMBNAIL_MODE_OFF - 1, 1, true, true);
          (*list)[list_info->index - 1].ui_type   = ST_UI_TYPE_UINT_RADIO_BUTTONS;
 
@@ -20503,8 +20460,8 @@ static void settings_build_menu(
                parent_group,
                general_write_handler,
                general_read_handler);
-         SETTINGS_ACTION_SET(ok, &(*list)[list_info->index - 1], &setting_action_ok_uint)
-         SETTINGS_ACTION_SET(repr, &(*list)[list_info->index - 1], &setting_get_string_representation_uint_menu_thumbnails)
+         setting_ok_repr_actions(&(*list)[list_info->index - 1],
+               setting_action_ok_uint, setting_get_string_representation_uint_menu_thumbnails);
          menu_settings_list_current_add_range(list, list_info, 0, PLAYLIST_THUMBNAIL_MODE_LAST - PLAYLIST_THUMBNAIL_MODE_OFF - 1, 1, true, true);
          (*list)[list_info->index - 1].ui_type   = ST_UI_TYPE_UINT_RADIO_BUTTONS;
       }
