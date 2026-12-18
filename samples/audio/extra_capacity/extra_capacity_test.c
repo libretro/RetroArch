@@ -2014,7 +2014,7 @@ static void check_float_front_view(void)
 {
    const float gains[] = {0.0f, 0.375f, 1.0f, 1.125f};
    float wide[11 * 17], scratch[34], actual[35], synth[34];
-   unsigned ch, i, g, mix;
+   unsigned ch, i, g, mix, n;
    for (i = 0; i < ARRAY_SIZE(wide); i++)
       wide[i] = ((int)i - 77) / 61.0f;
    for (i = 0; i < ARRAY_SIZE(synth); i++)
@@ -2024,19 +2024,20 @@ static void check_float_front_view(void)
       struct audio_front_view view;
       memset(scratch, 0, sizeof(scratch));
       audio_driver_render_fronts(&view, scratch, wide, ch);
-      for (g = 0; g < ARRAY_SIZE(gains); g++)
-         for (mix = 0; mix < 2; mix++)
-         {
-            actual[34] = 9.0f;
-            audio_driver_front_float(actual, &view, 17, gains[g], mix ? synth : NULL);
-            for (i = 0; i < 34; i++)
+      for (n = 0; n <= 17; n++)
+         for (g = 0; g < ARRAY_SIZE(gains); g++)
+            for (mix = 0; mix < 2; mix++)
             {
-               float expected = wide[(i / 2) * ch + i % 2] * gains[g];
-               if (mix) expected += synth[i] * gains[g];
-               CHECK(actual[i] == expected && scratch[i] == 0.0f);
+               actual[2 * n] = 9.0f;
+               audio_driver_front_float(actual, &view, n, gains[g], mix ? synth : NULL);
+               for (i = 0; i < 2 * n; i++)
+               {
+                  float expected = wide[(i / 2) * ch + i % 2] * gains[g];
+                  if (mix) expected += synth[i] * gains[g];
+                  CHECK(actual[i] == expected && scratch[i] == 0.0f);
+               }
+               CHECK(actual[2 * n] == 9.0f);
             }
-            CHECK(actual[34] == 9.0f);
-         }
    }
 }
 

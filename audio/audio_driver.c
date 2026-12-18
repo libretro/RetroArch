@@ -6191,13 +6191,28 @@ static INLINE void audio_driver_front_float(float *dst,
       const float *synth)
 {
    const float *src = (const float*)view->src;
-   size_t f;
+   size_t f = 0;
    if (!synth && gain == 1.0f)
    {
       audio_gather_pair_f32(dst, src, view->stride, frames);
       return;
    }
-   for (f = 0; f < frames; f++, src += view->stride)
+#ifdef __SSE2__
+   if (audio_upmix_simd_enabled)
+   {
+      const __m128 scale = _mm_set1_ps(gain);
+      for (; f + 1 < frames; f += 2, src += 2 * view->stride)
+      {
+         __m128 pair = _mm_loadl_pi(_mm_setzero_ps(), (const __m64*)src);
+         pair = _mm_loadh_pi(pair, (const __m64*)(src + view->stride));
+         pair = _mm_mul_ps(pair, scale);
+         if (synth)
+            pair = _mm_add_ps(pair, _mm_mul_ps(_mm_loadu_ps(synth + 2 * f), scale));
+         _mm_storeu_ps(dst + 2 * f, pair);
+      }
+   }
+#endif
+   for (; f < frames; f++, src += view->stride)
    {
       float left  = src[0] * gain;
       float right = src[1] * gain;
@@ -6210,6 +6225,7 @@ static INLINE void audio_driver_front_float(float *dst,
       dst[2 * f + 1] = right;
    }
 }
+
 /* Return writable storage only for fronts owned by this flush. */
 static INLINE int16_t *audio_driver_front_make(audio_driver_state_t *st,
       const void *data, size_t frames, const struct audio_front_view *view)
