@@ -5212,8 +5212,9 @@ typedef struct audio_muted_mix
    size_t muted;
 } audio_muted_mix_t;
 
-/* The finished mix already contains silence. Keep its span available
- * for byte-granular retry, but skip converting the silent prefix. */
+/* The borrowed mix may still contain audio under the mute. Replay
+ * from the first incomplete frame on a short commit so those samples
+ * stay silent even when the device splits a PCM16 sample. */
 static const float *audio_stage_narrow_muted(audio_driver_state_t *audio_st,
       void *dst, size_t first, size_t n, const void *src)
 {
@@ -5224,7 +5225,7 @@ static const float *audio_stage_narrow_muted(audio_driver_state_t *audio_st,
    if (skip < n)
       audio_stage_narrow(audio_st, (int16_t*)dst + skip * 2,
             first + skip, n - skip, block->mix);
-   return block->mix + first * 2;
+   return NULL;
 }
 
 /* Keep a whole conversion span live through write_end so a short commit
@@ -5545,7 +5546,7 @@ static const float *audio_stage_remap_pcm(audio_driver_state_t *st,
 static INLINE enum audio_stage_retry audio_driver_stage_retry(const audio_driver_state_t *st,
       audio_stage_t stage)
 {
-   if (stage == audio_stage_canonical_s16)
+   if (stage == audio_stage_canonical_s16 || stage == audio_stage_narrow_muted)
       return AUDIO_STAGE_REPLAY;
    if (stage != audio_stage_remap_pcm && stage != audio_stage_upmix_s16 && stage != audio_stage_upmix_f32
 #ifdef __SSE2__
@@ -7947,9 +7948,22 @@ static void audio_driver_flush_view(audio_driver_state_t *audio_st,
                if (made != own + carry * 2 &&
                      (audio_st->fade_in_frames || audio_st->pause_mute_frames))
                {
-                  /* A borrowed view has no mixer, clamp or carry. Read
-                   * the ramp from it and narrow the finished block. */
-                  audio_driver_pause_track_from(audio_st, made, own, out, true);
+                  /* With no audible ramp or recording tap, only the
+                   * muted prefix needs scratch. Keep the suffix borrowed
+                   * through narrowing, including any short-commit replay. */
+                  if (muted && muted < out && audio_st->fade_in_frames <= muted
+#if defined(HAVE_RECORD_MEDIACODEC) || defined(HAVE_PYROWAVE) || defined(RECORD_AUDIO_TAP_TEST)
+                        && !AUDIO_DRIVER_PTR_GET(&audio_st->record_tap)
+#endif
+                     )
+                  {
+                     audio_driver_pause_track_from(audio_st, made, own, muted, true);
+                     audio_driver_pause_history(audio_st, made + muted * 2,
+                           out - muted, true, 2);
+                     mix = made;
+                  }
+                  else
+                     audio_driver_pause_track_from(audio_st, made, own, out, true);
                }
                else
                {

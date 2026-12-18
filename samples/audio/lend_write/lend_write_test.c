@@ -588,7 +588,7 @@ static void surround_history_commit_case(bool floating, unsigned layout)
 
 static void muted_narrow_commit_case(void)
 {
-   const float input[8] = { 0, 0, 0, 0, 0.4f, -0.5f, -0.6f, 1.0f };
+   const float input[8] = { 1, -1, 0.5f, -0.5f, 0.4f, -0.5f, -0.6f, 1.0f };
    audio_muted_mix_t block = { input, 2 };
    int16_t expected[8], scratch[8];
    audio_driver_t driver = audio_null;
@@ -598,6 +598,7 @@ static void muted_narrow_commit_case(void)
    driver.lend_complete = false;
    driver.lend_tail_readable = false;
    convert_float_to_s16(expected, input, 8);
+   memset(expected, 0, 4 * sizeof(int16_t));
    for (pass = 0; pass < 4; pass++)
    {
       ssize_t n;
@@ -687,6 +688,11 @@ static void run_stream(bool dev_float, bool with_lend, unsigned in_rate,
       abort();
    st->pipe_priming = false;
    st->pause_mute_frames = pause_prefix;
+   if (core_float && pause_prefix == 17)
+   {
+      st->pause_hist_pos = AUDIO_PAUSE_HIST_FRAMES - 9;
+      st->output_samples_buf[2 * pause_prefix] = 1234.0f;
+   }
    /* the stage under test is the one running */
    if (     st->out_channels != audio_layout_channels(dev_layout)
          || st->virtualize != virtual_surround)
@@ -769,6 +775,25 @@ static void run_stream(bool dev_float, bool with_lend, unsigned in_rate,
       printf("FAIL: a lend was left outstanding\n");
       failures++;
       lending = false;
+   }
+   if (core_float && pause_prefix == 17)
+   {
+      size_t k;
+      for (k = 0; k < FRAMES * 2; k++)
+      {
+         size_t pos = (2 * (AUDIO_PAUSE_HIST_FRAMES - 9) + k)
+               % (2 * AUDIO_PAUSE_HIST_FRAMES);
+         float expected = k < 2 * pause_prefix ? 0.0f : source_f[k];
+         if (st->pause_hist[pos] != expected)
+            break;
+      }
+      if (k != 2 * FRAMES || st->pause_hist_fill != FRAMES ||
+          st->output_samples_buf[2 * pause_prefix] != 1234.0f ||
+          st->pause_mute_frames || st->last_out[0] != source_f[FRAMES * 2 - 2])
+      {
+         puts("FAIL: muted float bypass copied its suffix or lost history");
+         failures++;
+      }
    }
    if (begin_calls != end_calls)
    {
@@ -1210,6 +1235,10 @@ int main(void)
    compare_case("inline, s16 device, 32k -> 48k",   false, 32000, 0, false);
    compare_case("inline, s16 device, unity",        false, 48000, 0, true);
    core_float = true;
+   pause_prefix = 17;
+   commit_limit = 3;
+   compare_case("borrowed float after mute, split silent sample", false, 48000, 508, true);
+   commit_limit = pause_prefix = 0;
    compare_case("inline, float input to short s16 spans", false, 48000, 508, false);
    if (captured_bytes != sizeof(source_i) || end_calls < 2)
    {
