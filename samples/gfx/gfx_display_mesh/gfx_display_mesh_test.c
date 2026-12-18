@@ -135,6 +135,8 @@ static unsigned rec_dust_draws;
 static const float *rec_dust_source;
 static float rec_dust_x;
 static unsigned rec_distinct_dust;
+static float rec_sheet_phase;
+static bool rec_dust_phase_matches;
 static void rec_pipeline(gfx_display_ctx_draw_t *d, gfx_display_t *p,
       void *data, unsigned vd)
 {
@@ -150,11 +152,15 @@ static void rec_pipeline(gfx_display_ctx_draw_t *d, gfx_display_t *p,
       const float *light = gfx_display_ribbon_data(p);
       rec_dust_draws++;
       rec_dust_source = ec->vertex;
+      if (light && fabsf(light[0] - rec_sheet_phase) > 0.0001f)
+         rec_dust_phase_matches = false;
       if (light && light[4] != rec_dust_x)
          rec_distinct_dust++;
       if (light)
          rec_dust_x = light[4];
    }
+   else if (p->ribbon)
+      rec_sheet_phase = gfx_display_ribbon_data(p)[0];
 }
 
 static unsigned rec_bloom_calls, rec_bloom_deferred, rec_bloom_composites;
@@ -360,6 +366,111 @@ static void ribbon_sparkle_layers(void)
    menu_ribbon_update(r, 30.0, 0, 0, 1.0f);
    CHECK(r->data[49][0] == 1.0f && r->data[49][1] == 0.0f,
          "zero-sized outputs do not divide by zero");
+   free(r);
+}
+
+static float ribbon_fold_light(float x, float z, float phase)
+{
+   float position[4], lighting[4], rim, slope, edge;
+   menu_ribbon_surface(x, z, phase, position, lighting);
+   rim = MAX(0.0f, 1.0f - fabsf(lighting[0]));
+   slope = MIN(1.0f, MAX(0.0f, (fabsf(lighting[1]) - 0.14f) / 0.20f));
+   slope *= slope * (3.0f - 2.0f * slope);
+   edge = MIN(1.0f, MAX(0.0f, (1.0f - fabsf(z)) / 0.35f));
+   edge *= edge * (3.0f - 2.0f * edge);
+   return (0.018f + 1.8f * rim * rim * rim * rim * rim * rim) * slope * edge;
+}
+
+static void ribbon_fold_placement(void)
+{
+   menu_ribbon_t *r = (menu_ribbon_t*)calloc(1, sizeof(*r));
+   unsigned frame, i, attached = 0;
+   float chosen = 0.0f, uniform = 0.0f, previous_age = 0.0f;
+   CHECK(r != NULL, "allocate fold placement fixture");
+   if (!r)
+      return;
+   for (frame = 0; frame <= 240; frame++)
+   {
+      double phase = 37.0 + frame / 60.0 + (frame >= 120 ? 12.0 : 0.0);
+      menu_ribbon_update_phase(r, frame / 60.0, 1920, 1080, 1.0f, phase);
+      CHECK(fabs(r->data[0][0] - phase * MENU_RIBBON_SPEED) < 0.0001,
+            "late-enabled cohorts follow the sheet's current phase");
+      if (frame == 120)
+         CHECK(r->particles[0].age - previous_age < 0.034f,
+               "a resumed sheet phase does not fast-forward particle ages");
+      previous_age = r->particles[0].age;
+      attached = 0;
+      for (i = 0; i < MENU_RIBBON_PARTICLES; i++)
+      {
+         const menu_ribbon_particle_t *p = &r->particles[i];
+         float position[4], lighting[4];
+         float z = p->z0 + p->vz * p->age;
+         float x = r->data[1 + i][0] * (1.0f + 0.10f * z) / 1.12f;
+         float distance;
+         menu_ribbon_surface(x, z, (float)(phase * MENU_RIBBON_SPEED), position, lighting);
+         distance = fabsf(r->data[1 + i][1] - position[1] / position[3]);
+         if (p->depth >= 0.12f)
+         {
+            attached++;
+            CHECK(distance <= 0.019f, "attached lights remain within the current fold band");
+         }
+         else
+            CHECK(distance > 0.20f, "a few foreground lights remain detached");
+      }
+      CHECK(attached >= 36, "most lights gather around folds rather than open space");
+   }
+   for (i = 0; i < 2000; i++)
+   {
+      menu_ribbon_particle_t p;
+      float z;
+      menu_ribbon_spawn(r, &p, 0.0, 37.0);
+      z = menu_ribbon_random(r) * 1.8f - 0.9f;
+      chosen += ribbon_fold_light(p.x0, p.z0, (float)(37.0 * MENU_RIBBON_SPEED));
+      uniform += ribbon_fold_light(p.x0, z, (float)(37.0 * MENU_RIBBON_SPEED));
+   }
+   CHECK(chosen > uniform * 1.3f, "births prefer illuminated creases over uniform sheet sampling");
+   free(r);
+}
+
+static void ribbon_twinkle_variation(void)
+{
+   menu_ribbon_t *r = (menu_ribbon_t*)calloc(1, sizeof(*r));
+   unsigned frame, peaks = 0;
+   float last = 0.0f, before = 0.0f, last_time = 0.0f;
+   float min_gap = 100.0f, max_gap = 0.0f, min_peak = 100.0f, max_peak = 0.0f;
+   CHECK(r != NULL, "allocate twinkle fixture");
+   if (!r)
+      return;
+   menu_ribbon_update(r, 0.0, 1920, 1080, 1.0f);
+   r->particles[0].born = 0.0;
+   r->particles[0].life = 1000.0f;
+   r->particles[0].depth = 0.5f;
+   r->particles[0].phase = 0.0f;
+   for (frame = 1; frame <= 6000; frame++)
+   {
+      float current, time = frame / 100.0f;
+      menu_ribbon_update(r, time, 1920, 1080, 1.0f);
+      current = r->data[1][2];
+      /* Ignore flat, near-zero pulse tails rounded to the base radius. */
+      if (last > 2.0f && last > before && last >= current)
+      {
+         if (peaks)
+         {
+            float gap = time - last_time;
+            min_gap = MIN(min_gap, gap);
+            max_gap = MAX(max_gap, gap);
+         }
+         min_peak = MIN(min_peak, last);
+         max_peak = MAX(max_peak, last);
+         last_time = time;
+         peaks++;
+      }
+      before = last;
+      last = current;
+   }
+   CHECK(peaks >= 5 && max_gap - min_gap > 0.1f,
+         "consecutive twinkles have varied spacing");
+   CHECK(max_peak - min_peak > 0.1f, "consecutive twinkles have varied strength");
    free(r);
 }
 
@@ -781,6 +892,8 @@ int main(void)
 
    ribbon_motion();
    ribbon_sparkle_layers();
+   ribbon_fold_placement();
+   ribbon_twinkle_variation();
    bloom_plans();
    blur_plans();
 
@@ -1096,12 +1209,14 @@ int main(void)
             md.bloom = true;
             md.time = test_time;
             rec_dust_draws = rec_distinct_dust = 0;
+            rec_dust_phase_matches = true;
             gfx_display_mesh_draw(p_disp, NULL, vd, stars, &md);
             CHECK(rec_bloom_vertices == 4,
                   "inline bloom captures the sheet without sparkle boxes");
             CHECK(rec_effect_vertices == GFX_DISPLAY_RIBBON_STAR_VERTICES
                   && rec_dust_draws == 7 && rec_distinct_dust == 7,
                   "seven distinct fine-light cohorts follow the main ribbon");
+            CHECK(rec_dust_phase_matches, "every fine-light draw shares the sheet phase");
             CHECK(rec_dust_source == stars->positions + 8,
                   "fine lights borrow the existing strip without copying geometry");
             CHECK(gfx_display_ribbon_data(p_disp)[49 * 4 + 2] == md.color[3],

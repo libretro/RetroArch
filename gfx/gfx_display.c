@@ -1035,8 +1035,9 @@ static void gfx_display_ribbon_draw_dust(gfx_display_t *p_disp,
    {
       menu_ribbon_t *dust = &gfx_display_ribbon_dust[layer];
       dust->seed = (layer + 1) * 0x9e3779b9u;
-      menu_ribbon_update(dust, now * 0.000001,
-            VIDEO_SCALE_W(dims), VIDEO_SCALE_H(dims), draw->color[3]);
+      menu_ribbon_update_phase(dust, now * 0.000001,
+            VIDEO_SCALE_W(dims), VIDEO_SCALE_H(dims), draw->color[3],
+            gfx_display_ribbon_st.time);
       /* Small full-resolution lights, rather than a second sheet bloom.
        * Write into the uniforms consumed by this draw, without a staging copy. */
       for (i = 0; i < MENU_RIBBON_PARTICLES; i++)
