@@ -636,6 +636,8 @@ static ssize_t alsa_ac3_write(alsa_t *alsa, const void *buf, size_t len)
    const uint8_t *src = (const uint8_t*)buf;
    size_t done = 0;
    int rc = 1;
+   if (len < a->stride)
+      return 0;
    while (!alsa->is_paused)
    {
       const float *pcm = a->input;

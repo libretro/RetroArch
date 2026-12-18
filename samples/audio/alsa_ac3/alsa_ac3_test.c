@@ -173,6 +173,11 @@ int main(void)
    block_once = 1;
    assert(d->write(h, input, sizeof(input)) == sizeof(input));
    assert(received == 91 * 4);
+   /* An empty or sub-frame submission leaves the pending burst alone. */
+   assert(d->write(h, NULL, 0) == 0);
+   assert(received == 91 * 4);
+   assert(d->write(h, input, 6 * sizeof(float) - 1) == 0);
+   assert(received == 91 * 4);
    carrier_room = 1536 - 91 - 1;
    assert(d->write_avail(h) == 0);
    carrier_room++;
