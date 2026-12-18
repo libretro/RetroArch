@@ -916,8 +916,29 @@ static void check_record_chunks(void)
    memset(&record_state, 0, sizeof(record_state));
 }
 
+static void check_integer_surround_merge(void)
+{
+   static audio_driver_state_t st;
+   const int16_t pcm[] = {32767, -32768, 0, 100, -500, 300, 24000, -99,
+         1234, -4321, -32768, 32767};
+   float converted[12], reference[12] = {0}, actual[12] = {0};
+   unsigned i;
+   st.extra.positions = AUDIO_LAYOUT_5POINT1 & ~AUDIO_LAYOUT_STEREO;
+   st.extra.channels = 4;
+   for (i = 0; i < 12; i++) converted[i] = pcm[i] / 32768.0f;
+   st.extra.read_f = converted;
+   audio_driver_extra_merge_layout_f32(&st, reference, 0, 3, AUDIO_LAYOUT_QUAD, 4);
+   st.extra.read_f = NULL;
+   st.extra.read_i = pcm;
+   st.extra.res_int16 = true;
+   audio_driver_extra_merge_layout_f32(&st, actual, 0, 1, AUDIO_LAYOUT_QUAD, 4);
+   audio_driver_extra_merge_layout_f32(&st, actual + 4, 1, 2, AUDIO_LAYOUT_QUAD, 4);
+   CHECK(!memcmp(reference, actual, sizeof(actual)));
+}
+
 int main(void)
 {
+   check_integer_surround_merge();
    check_record_chunks();
    check_wide_stereo();
    check_lane(0);

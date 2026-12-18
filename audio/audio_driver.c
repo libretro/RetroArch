@@ -4063,17 +4063,21 @@ static void audio_driver_extra_merge_layout_f32(audio_driver_state_t *audio_st,
    }
    for (f = 0; f < frames; f++)
    {
-      const float *e = audio_st->extra.read_f + (first + f) * ch;
+      size_t base = (first + f) * ch;
       float *d = dev + f * och;
       for (k = 0; k < n; k++)
       {
+         size_t index = base + srcslot[k];
+         float sample = audio_st->extra.res_int16
+               ? audio_st->extra.read_i[index] * (1.0f / 32768.0f)
+               : audio_st->extra.read_f[index];
          if (dst[k] >= 0)
-            d[dst[k]] = e[srcslot[k]];
+            d[dst[k]] = sample;
          else
          {
             /* no speaker for it: fold into the fronts, LFE dropped */
             unsigned b = (unsigned)(-dst[k] - 1);
-            float v = e[srcslot[k]] * 0.70710678f;
+            float v = sample * 0.70710678f;
             if (b == 3) continue;
             if (b == 2 || b == 8) { d[0] += v; d[1] += v; }
             else if (b == 4 || b == 6 || b == 9) d[0] += v;
@@ -4356,12 +4360,6 @@ static ssize_t audio_driver_write_frames(audio_driver_state_t *audio_st,
        * listener, rather than its front placed behind them. */
       if (audio_st->extra.out_frames >= frames && audio_st->extra.channels)
       {
-         if (audio_st->extra.res_int16)
-         {
-            convert_s16_to_float(audio_st->extra.out_f, audio_st->extra.read_i,
-                  frames * audio_st->extra.channels, 1.0f);
-            audio_st->extra.read_f = audio_st->extra.out_f;
-         }
          audio_driver_extra_merge_layout_f32(audio_st, audio_st->virt_buf,
                0, frames, AUDIO_LAYOUT_5POINT1, 6);
          audio_st->extra.out_frames = 0;
@@ -4391,8 +4389,7 @@ static ssize_t audio_driver_write_frames(audio_driver_state_t *audio_st,
 
    if (frames > audio_st->upmix_frames)
       frames = audio_st->upmix_frames;
-   /* The core's own surround channels, for the stages to merge: whole,
-    * in the format they are merged in, before the first span */
+   /* Merge the core's surround channels only when they cover this write. */
    u.in    = stereo;
    u.floating = stereo_is_float;
    u.merge = audio_st->extra.out_frames >= frames && audio_st->extra.channels;
@@ -4415,11 +4412,6 @@ static ssize_t audio_driver_write_frames(audio_driver_state_t *audio_st,
       if (u.merge)
          audio_st->extra.out_frames = 0;
       return w;
-   }
-   if (u.merge && audio_st->extra.res_int16)
-   {
-      convert_s16_to_float(audio_st->extra.out_f, audio_st->extra.read_i, frames * audio_st->extra.channels, 1.0f);
-      audio_st->extra.read_f = audio_st->extra.out_f;
    }
    {
       ssize_t w;
