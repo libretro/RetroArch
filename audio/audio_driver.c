@@ -9781,35 +9781,41 @@ static void audio_driver_pause_tail(audio_driver_state_t *audio_st,
          if (region)
             ramp = (float*)region;
       }
-      for (i = 0; i < n; i++)
+      for (i = 0; i < n; )
       {
-         /* Raised cosine: a linear ramp still corners at both ends. */
-         float g = 0.5f * (1.0f + cosf((float)M_PI * (float)(i + 1)
-               / (float)n));
-         if (period)
+         unsigned u;
+         unsigned count = n - i;
+         if (period && count > period)
+            count = period;
+         for (u = 0; u < count; u++, i++)
          {
-            /* Age 'period' continues the waveform from where it stopped;
-             * wrapping back to it repeats that cycle for as long as the
-             * envelope lasts. */
-            unsigned     u = (unsigned)(i % period);
-            const float *f = audio_driver_pause_hist_at(audio_st, period - u);
-            /* Over whichever is shorter, the join window or the period. The
-             * correction must be spent by the time the repeat wraps: the
-             * waveform steps by -join there and j returning to 1 is what
-             * cancels it, so an undecayed remainder would recur every wrap as
-             * a sawtooth at the period's own rate. */
-            unsigned    jn = (AUDIO_PAUSE_TAIL_JOIN_FRAMES < period)
-                  ? AUDIO_PAUSE_TAIL_JOIN_FRAMES : period - 1;
-            float        j = (u < jn)
-                  ? (1.0f - (float)u / (float)jn)
-                  : 0.0f;
-            ramp[(i * 2) + 0] = (f[0] + join[0] * j) * g;
-            ramp[(i * 2) + 1] = (f[1] + join[1] * j) * g;
-         }
-         else
-         {
-            ramp[(i * 2) + 0] = audio_st->last_out[0] * g;
-            ramp[(i * 2) + 1] = audio_st->last_out[1] * g;
+            /* Raised cosine: a linear ramp still corners at both ends. */
+            float g = 0.5f * (1.0f + cosf((float)M_PI * (float)(i + 1)
+                  / (float)n));
+            if (period)
+            {
+               /* Age 'period' continues the waveform from where it stopped;
+                * wrapping back to it repeats that cycle for as long as the
+                * envelope lasts. */
+               const float *f = audio_driver_pause_hist_at(audio_st, period - u);
+               /* Over whichever is shorter, the join window or the period. The
+                * correction must be spent by the time the repeat wraps: the
+                * waveform steps by -join there and j returning to 1 is what
+                * cancels it, so an undecayed remainder would recur every wrap as
+                * a sawtooth at the period's own rate. */
+               unsigned    jn = (AUDIO_PAUSE_TAIL_JOIN_FRAMES < period)
+                     ? AUDIO_PAUSE_TAIL_JOIN_FRAMES : period - 1;
+               float        j = (u < jn)
+                     ? (1.0f - (float)u / (float)jn)
+                     : 0.0f;
+               ramp[(i * 2) + 0] = (f[0] + join[0] * j) * g;
+               ramp[(i * 2) + 1] = (f[1] + join[1] * j) * g;
+            }
+            else
+            {
+               ramp[(i * 2) + 0] = audio_st->last_out[0] * g;
+               ramp[(i * 2) + 1] = audio_st->last_out[1] * g;
+            }
          }
       }
       if (region)
