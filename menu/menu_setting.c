@@ -22435,43 +22435,34 @@ static void setting_append_list(settings_t *settings, unsigned index,
 
 void menu_setting_free(rarch_setting_t *setting)
 {
-   unsigned values, n;
-   rarch_setting_t **list = NULL;
-
    if (!setting)
       return;
 
-   if (setting && setting == settings_lazy_token)
+   if (setting == settings_lazy_token)
       settings_lazy_free();
 
-   list                   = (rarch_setting_t**)&setting;
+   for (; setting->type != ST_NONE; setting++)
+   {
+      unsigned flags = setting->free_flags;
+      if (!(flags & (SD_FREE_FLAG_VALUES | SD_FREE_FLAG_NAME | SD_FREE_FLAG_SHORT)))
+         continue;
 
-   /* Free data which was previously tagged */
-   for (; setting->type != ST_NONE; (*list = *list + 1))
-      for (values = setting->free_flags, n = 0; values != 0; values >>= 1, n++)
-         if (values & 1)
-            switch (1 << n)
-            {
-               case SD_FREE_FLAG_VALUES:
-                  if (setting->aux.values)
-                     free((void*)setting->aux.values);
-                  setting->aux.values = NULL;
-                  break;
-               case SD_FREE_FLAG_NAME:
-                  if (setting->name)
-                     free((void*)setting->name);
-                  setting->name = NULL;
-                  if (!(setting->free_flags & SD_FREE_FLAG_SHORT))
-                     setting->short_description = NULL;
-                  break;
-               case SD_FREE_FLAG_SHORT:
-                  if (setting->short_description)
-                     free((void*)setting->short_description);
-                  setting->short_description = NULL;
-                  break;
-               default:
-                  break;
-            }
+      if (flags & SD_FREE_FLAG_VALUES)
+      {
+         free((void*)setting->aux.values);
+         setting->aux.values = NULL;
+      }
+      if (flags & SD_FREE_FLAG_NAME)
+      {
+         free((void*)setting->name);
+         setting->name = NULL;
+      }
+      if (flags & SD_FREE_FLAG_SHORT)
+         free((void*)setting->short_description);
+      /* A pooled description may share the name allocation. */
+      if (flags & (SD_FREE_FLAG_NAME | SD_FREE_FLAG_SHORT))
+         setting->short_description = NULL;
+   }
 }
 
 #define MENU_SETTING_INITIALIZE(list, _pos) \
