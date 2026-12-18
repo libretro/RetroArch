@@ -3439,9 +3439,24 @@ static char *menu_displaylist_format_int(char *end, int32_t value)
 static VIDEO_NOINLINE const char *menu_displaylist_lend_int(
       char *end, int32_t value)
 {
-   const char *p = menu_displaylist_format_int(end, value);
-   return menu_displaylist_lend_copy_len(&menu_displaylist_setting_lend,
-         p, (size_t)(end - p) - 1);
+   menu_displaylist_lend_cursor_t *cursor = &menu_displaylist_setting_lend;
+   const char *p;
+   bool direct = (uint32_t)value < 10000;
+
+   /* Format common dropdown indices directly into the shared region.
+    * The formatter writes backwards, including the terminator. */
+   if (direct)
+   {
+      size_t bytes = 2 + (value >= 10) + (value >= 100) + (value >= 1000);
+      if (bytes <= cursor->size - cursor->used)
+      {
+         cursor->used += bytes;
+         end = cursor->base + cursor->used;
+      }
+   }
+
+   p = menu_displaylist_format_int(end, value);
+   return direct ? p : menu_displaylist_lend_copy_len(cursor, p, (size_t)(end - p) - 1);
 }
 
 static unsigned menu_displaylist_parse_core_option_dropdown_list(
