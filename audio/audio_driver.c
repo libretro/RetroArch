@@ -1786,7 +1786,8 @@ static bool audio_driver_extra_prepare_input(audio_driver_state_t *audio_st,
       free(audio_st->extra.pair_out_i);
       free(audio_st->extra.out_f);
       free(audio_st->extra.out_i);
-      if (channels != 2)
+      /* A lone extra uses stereo output capacity and compacts in place. */
+      if (channels > 2)
       {
          if (int16_path)
             audio_st->extra.pair_out_i = (int16_t*)malloc(cap_out * 2 * sizeof(int16_t));
@@ -1794,19 +1795,20 @@ static bool audio_driver_extra_prepare_input(audio_driver_state_t *audio_st,
             audio_st->extra.pair_out = (float*)malloc(cap_out * 2 * sizeof(float));
       }
       audio_st->extra.out_f = int16_path ? NULL
-            : (float*)malloc(cap_out * channels * sizeof(float));
+            : (float*)malloc(cap_out * width * sizeof(float));
       audio_st->extra.out_i = NULL;
       audio_st->extra.cap_out    = cap_out;
    }
    if (need_pcm && !audio_st->extra.out_i)
-      audio_st->extra.out_i = (int16_t*)malloc(audio_st->extra.cap_out * channels * sizeof(int16_t));
+      audio_st->extra.out_i = (int16_t*)malloc(audio_st->extra.cap_out *
+            (int16_path && channels == 1 ? 2 : channels) * sizeof(int16_t));
    if ((need_float_input && !audio_st->extra.in_f)
          || (need_pcm_input && !audio_st->extra.in_i)
          || (!int16_path && !audio_st->extra.out_f)
          || (need_pcm && !audio_st->extra.out_i)
          || (channels != 2 && (int16_path
-            ? (!audio_st->extra.pair_in_i || !audio_st->extra.pair_out_i)
-            : (!audio_st->extra.pair_in || !audio_st->extra.pair_out))))
+            ? (!audio_st->extra.pair_in_i || (channels > 2 && !audio_st->extra.pair_out_i))
+            : (!audio_st->extra.pair_in || (channels > 2 && !audio_st->extra.pair_out)))))
    {
       audio_driver_extra_free(audio_st);
       return false;
@@ -2250,7 +2252,7 @@ static void audio_driver_extra_resample(audio_driver_state_t *audio_st,
                audio_st->extra.pair_in_i[2 * f + 1] = p[right];
             }
          d.data_in       = audio_st->extra.pair_in_i;
-         d.data_out      = audio_st->extra.pair_out_i;
+         d.data_out      = ch == 1 ? audio_st->extra.out_i : audio_st->extra.pair_out_i;
          d.input_frames  = (unsigned)input_frames;
          d.output_frames = 0;
          d.ratio         = ratio;
@@ -2262,7 +2264,7 @@ static void audio_driver_extra_resample(audio_driver_state_t *audio_st,
                   audio_st->extra.pair_out_i, 2 * sizeof(int16_t), 2 * sizeof(int16_t), n);
          else
             for (f = 0; f < n; f++)
-               audio_st->extra.out_i[f * ch + c0] = audio_st->extra.pair_out_i[2 * f];
+               audio_st->extra.out_i[f * ch + c0] = d.data_out[2 * f];
       }
       else
       {
@@ -2284,7 +2286,7 @@ static void audio_driver_extra_resample(audio_driver_state_t *audio_st,
             audio_gather_pcm_f32(audio_st->extra.pair_in, input_i + offset,
                   stride, right, input_frames);
          d.data_in       = audio_st->extra.pair_in;
-         d.data_out      = audio_st->extra.pair_out;
+         d.data_out      = ch == 1 ? audio_st->extra.out_f : audio_st->extra.pair_out;
          d.input_frames  = input_frames;
          d.output_frames = 0;
          d.ratio         = ratio;
@@ -2296,7 +2298,7 @@ static void audio_driver_extra_resample(audio_driver_state_t *audio_st,
                   audio_st->extra.pair_out, 2 * sizeof(float), 2 * sizeof(float), n);
          else
             for (f = 0; f < n; f++)
-               audio_st->extra.out_f[f * ch + c0] = audio_st->extra.pair_out[2 * f];
+               audio_st->extra.out_f[f * ch + c0] = d.data_out[2 * f];
       }
       out_frames = n;
    }
