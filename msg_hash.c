@@ -78,13 +78,20 @@ void msg_hash_strtab_index_build(msg_hash_strtab_index_t *idx,
       /* Rows are contiguous NUL-terminated strings; recover each
        * row's offset with one walk. */
       const char *p = tab->blob;
+      const char *row = p;
       for (i = 0; i < tab->count; i++)
       {
-         if (tab->ids[i] < (uint32_t)MSG_LAST)
-            id_slots[tab->ids[i]] = (uint32_t)(p - tab->blob) + 1;
-         while (*p)
+         unsigned key = tab->ids[i];
+         if (!(key & MSG_HASH_ALIAS_BIT))
+         {
+            row = p;
+            while (*p)
+               p++;
             p++;
-         p++;
+         }
+         key &= ~MSG_HASH_ALIAS_BIT;
+         if (key < (uint32_t)MSG_LAST)
+            id_slots[key] = (uint32_t)(row - tab->blob) + 1;
       }
    }
 
@@ -121,13 +128,20 @@ const char *msg_hash_strtab_lookup(const msg_hash_strtab_t *tab,
    {
       uint32_t i;
       const char *p = tab->blob;
+      const char *row = p;
       for (i = 0; i < tab->count; i++)
       {
-         if (tab->ids[i] == id)
-            return p;
-         while (*p)
+         unsigned key = tab->ids[i];
+         if (!(key & MSG_HASH_ALIAS_BIT))
+         {
+            row = p;
+            while (*p)
+               p++;
             p++;
-         p++;
+         }
+         key &= ~MSG_HASH_ALIAS_BIT;
+         if (key == id)
+            return row;
       }
    }
 

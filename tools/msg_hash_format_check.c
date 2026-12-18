@@ -1067,7 +1067,8 @@ static void english_rows(const char *root, struct ck_set *english)
 
 /* [(key, string)] in blob order, for an already verified header. */
 static void packed_rows(const char *text, size_t len, const char *lang,
-      struct ck_strv *keys, struct ck_strv *rows, size_t **row_lens)
+      struct ck_strv *keys, struct ck_strv *rows, size_t **row_lens,
+      size_t **row_indices)
 {
    struct mh_lines sec[4];
    struct mh_lines ml, il, dl;
@@ -1075,7 +1076,7 @@ static void packed_rows(const char *text, size_t len, const char *lang,
    struct ck_strv strs = {0};
    size_t *lens        = NULL;
    struct ck_sb cur    = {0};
-   size_t i, nm = 0;
+   size_t i, nm = 0, owner = 0;
 
    *row_lens = NULL;
    if (!mh_split_sections(text, len, lang, sec))
@@ -1123,11 +1124,17 @@ static void packed_rows(const char *text, size_t len, const char *lang,
       ck_strv_push(rows, data.p);
    }
    mh_scan_guarded(&sec[3], 0, &dl);
+   *row_indices = (size_t*)ck_alloc((dl.n + 1) * sizeof(**row_indices));
    for (i = 0; i < dl.n; i++)
    {
       char *id = mh_ident(dl.v[i].b, dl.v[i].e);
-      if (!id)
+      if (id)
+         owner++;
+      else
+         id = mh_alias(dl.v[i].b, dl.v[i].e);
+      if (!id || !owner || owner > rows->n)
          die_exit("msg_hash_format_check: an unverified header");
+      (*row_indices)[i] = owner - 1;
       ck_strv_push(keys, id);
    }
    free(sizes);
@@ -1147,6 +1154,7 @@ static int check_file(const char *path, const struct ck_set *english,
    struct ck_strv keys = {0};
    struct ck_strv rows = {0};
    size_t *lens        = NULL;
+   size_t *row_indices = NULL;
    size_t len, i;
    int errors          = 0;
    char *lang          = mh_lang_of(path);
@@ -1159,8 +1167,8 @@ static int check_file(const char *path, const struct ck_set *english,
    }
    if (mh_is_packed(text, len, lang))
    {
-      packed_rows(text, len, lang, &keys, &rows, &lens);
-      for (i = 0; i < keys.n && i < rows.n; i++)
+      packed_rows(text, len, lang, &keys, &rows, &lens, &row_indices);
+      for (i = 0; i < keys.n; i++)
       {
          void **slot = ck_set_find(english, keys.v[i], strlen(keys.v[i]));
          const struct blob *en;
@@ -1168,8 +1176,8 @@ static int check_file(const char *path, const struct ck_set *english,
          if (!slot)
             continue;
          en  = (const struct blob*)*slot;
-         why = row_error(keys.v[i], en->p, en->n, rows.v[i], lens[i],
-               formatted);
+         why = row_error(keys.v[i], en->p, en->n, rows.v[row_indices[i]],
+               lens[row_indices[i]], formatted);
          if (why && *why)
          {
             printf("%s: %s %s\n", path, keys.v[i], why);
@@ -1178,6 +1186,7 @@ static int check_file(const char *path, const struct ck_set *english,
          free(why);
       }
    }
+   free(row_indices);
    free(lens);
    ck_strv_free(&keys);
    ck_strv_free(&rows);

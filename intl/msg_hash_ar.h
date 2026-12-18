@@ -65,7 +65,6 @@ static const struct
    char s_418f98ab[43];
    char s_7607974d[23];
    char s_bdf1165f[57];
-   char s_6a15d029[27];
    char s_b3e89428[343];
    char s_7af11c30[95];
    char s_91bc1342[427];
@@ -111,17 +110,13 @@ static const struct
    char s_3a45376e[19];
    char s_b6e20c7a[11];
    char s_0236f894[13];
-   char s_314e7dec[19];
    char s_5b62430e[52];
    char s_cc9c4921[56];
    char s_061657e6[26];
-   char s_7632d987[26];
    char s_d6591125[33];
    char s_dac26dd6[33];
    char s_0ebab8b7[33];
-   char s_b562e394[33];
    char s_e914b65b[37];
-   char s_0c7e02de[37];
    char s_826b2d88[28];
    char s_0615a7c8[20];
    char s_67924166[23];
@@ -154,9 +149,7 @@ static const struct
    char s_3943c7ae[59];
    char s_5b2d8d2f[33];
    char s_affd948c[19];
-   char s_49b0b12a[11];
    char s_ad7c73f6[17];
-   char s_30acd6fb[17];
    char s_04b30c51[34];
    char s_e5aeacf9[27];
    char s_24976a5b[29];
@@ -188,16 +181,13 @@ static const struct
    char s_1131883a[20];
 #endif
    char s_efe3b3e1[22];
-   char s_25babaa7[7];
    char s_b819d3cc[13];
    char s_c2f41987[13];
    char s_327b2550[9];
    char s_bbb615a1[39];
    char s_8fc168f0[39];
    char s_213c44cf[30];
-   char s_4f4b0d00[13];
    char s_502f623c[37];
-   char s_223dfc81[37];
    char s_40e7aacd[14];
    char s_fe2b08f2[26];
    char s_75661984[35];
@@ -233,14 +223,7 @@ static const struct
    char s_2ce0b4f4[48];
    char s_c90e4caf[16];
    char s_6afa2137[45];
-   char s_d75d3923[45];
-   char s_b133119b[45];
-   char s_52f59df6[45];
    char s_6afa217c[45];
-   char s_ca3e5141[45];
-   char s_6afa2221[45];
-   char s_ca3e6686[45];
-   char s_ca3e6d25[45];
    char s_23fb75d2[50];
    char s_d2a031dd[24];
    char s_d548b1ad[63];
@@ -251,7 +234,6 @@ static const struct
    char s_00641f14[13];
    char s_ff48fdea[33];
    char s_ad1b6060[26];
-   char s_565cbabb[19];
    char s_7fa7d966[22];
    char s_53f57122[30];
    char s_d2a3ce97[9];
@@ -259,7 +241,6 @@ static const struct
    char s_c4da1ea5[38];
    char s_a288f873[54];
    char s_a0f40b5a[18];
-   char s_cfde4a61[22];
    char s_edbe1fc5[16];
    char s_cd83dfce[18];
    char s_572a869b[22];
@@ -268,18 +249,15 @@ static const struct
    char s_0a05438c[48];
    char s_1324c306[43];
    char s_152cd261[45];
-   char s_7d00b7ed[22];
    char s_780eb7cb[26];
    char s_7505029f[43];
    char s_fb12e29b[24];
-   char s_96114701[13];
    char s_05dabad8[9];
    char s_6c74f3ea[33];
    char s_5dd46898[39];
    char s_1a1260db[37];
    char s_1b34e389[56];
    char s_18996eed[50];
-   char s_6322a8fa[24];
    char s_ce5f3353[30];
    char s_6155456e[26];
    char s_e4e54370[26];
@@ -338,7 +316,6 @@ static const struct
 #endif
    char s_93e2fd9c[34];
    char s_b95e3404[49];
-   char s_734d2a61[13];
    char s_a7a97316[58];
    char s_8b421107[33];
 #ifdef HAVE_MIST
@@ -359,7 +336,6 @@ static const struct
    char s_b5474009[13];
    char s_cdfc64f8[26];
    char s_47501076[22];
-   char s_0bf629fd[9];
    char s_fa394f51[26];
    char s_a1b1122f[33];
    char s_68922838[26];
@@ -370,7 +346,6 @@ static const struct
    char s_0f2da3af[35];
    char s_6a07da9c[15];
    char s_df3def90[48];
-   char s_12b8e195[15];
    char s_dd6afca3[28];
    char s_4bcbcc14[29];
 #ifdef _3DS
@@ -401,16 +376,12 @@ static const struct
    char s_15f24ff4[22];
    char s_ec7e8026[11];
    char s_5d29b870[26];
-   char s_6996339b[11];
    char s_08e9410c[27];
    char s_d95824aa[33];
    char s_639f529e[30];
    char s_4927597c[22];
    char s_77b74366[20];
-   char s_690efede[11];
-   char s_ddf679b9[13];
    char s_3b7e9d77[19];
-   char s_10342503[19];
    char s_d31f6d88[20];
    char s_f03e9c42[24];
    char s_7088df5e[61];
@@ -431,7 +402,6 @@ static const struct
    char s_40a4eb2b[71];
    char s_92c32104[20];
    char s_8089e40c[31];
-   char s_99eaf2ff[9];
    char s_c9afcfe6[26];
    char s_75d123f3[31];
    char s_35da9191[18];
@@ -442,7 +412,6 @@ static const struct
    char s_0b7c8e91[29];
    char s_721da345[27];
    char s_d235c6fc[22];
-   char s_f910f918[24];
    char s_1ad1dee7[15];
    char s_2976d474[22];
    char s_9eed897f[19];
@@ -468,9 +437,7 @@ static const struct
    char s_c6622b4d[20];
    char s_ad8d5812[97];
    char s_8055d56c[73];
-   char s_c4842e2d[31];
    char s_fd3e287f[9];
-   char s_550b1e93[15];
    char s_d2224db6[13];
    char s_c0d9bee1[17];
    char s_c175c697[15];
@@ -478,11 +445,9 @@ static const struct
    char s_e2f27171[13];
    char s_2f9a064c[17];
    char s_96ee0cfb[11];
-   char s_ae50c550[11];
    char s_1480c7fc[37];
    char s_2e7dbc66[30];
    char s_b30d3e14[11];
-   char s_99d3d4ae[15];
    char s_d81bf7a9[19];
    char s_87994f40[48];
    char s_6f199f35[59];
@@ -499,7 +464,6 @@ static const struct
    char s_e28bc72f[32];
    char s_ea5757a0[11];
    char s_f9ee4a82[7];
-   char s_7beff2c4[11];
    char s_0c841ecc[40];
    char s_b5083690[74];
    char s_66389548[33];
@@ -533,7 +497,6 @@ static const struct
    char s_56e1b335[18];
    char s_56e1b336[18];
    char s_e9f0dd82[62];
-   char s_0bd714f7[9];
    char s_72765a06[26];
    char s_72765a07[26];
    char s_72765a08[26];
@@ -551,7 +514,6 @@ static const struct
    char s_7841d5c4[20];
    char s_41b61e1c[20];
    char s_bacd98a3[20];
-   char s_f8b9e275[26];
    char s_574cdfa6[24];
    char s_574e2d44[24];
    char s_63fbe677[30];
@@ -566,7 +528,6 @@ static const struct
    char s_7b4aa4e9[59];
    char s_2f4cd458[39];
    char s_b2f8c11d[21];
-   char s_87071f08[9];
    char s_08b5bffb[26];
    char s_ec502f2a[32];
    char s_c70e3826[11];
@@ -609,8 +570,6 @@ static const struct
    char s_d042d680[9];
    char s_16cacb01[22];
    char s_75851363[22];
-   char s_e59fc3c9[22];
-   char s_7dcf9e78[22];
    char s_f07a5367[22];
    char s_feaf16c5[15];
    char s_dedb2642[41];
@@ -621,18 +580,14 @@ static const struct
    char s_84d3d068[26];
    char s_706c1104[30];
    char s_30a27169[45];
-   char s_1939e675[45];
-   char s_8cf87433[45];
    char s_78a4033f[43];
    char s_cf8bbd75[15];
    char s_e4c4c0a2[28];
    char s_9f6b2d03[54];
    char s_72f288e3[7];
    char s_6107eb09[22];
-   char s_b6172513[11];
    char s_e3d18a3d[18];
    char s_d15b342a[18];
-   char s_fdd6e708[24];
 #ifdef HAVE_LAKKA
    char s_d3e11c2a[24];
 #endif
@@ -653,15 +608,12 @@ static const struct
    char s_a497674d[35];
    char s_7dea99f5[18];
    char s_da90bf11[18];
-   char s_e2d223cc[26];
    char s_07c3b46e[11];
    char s_8a9a3ae4[11];
    char s_c42c1d33[50];
    char s_fad5d518[91];
    char s_31db9df6[19];
    char s_5c160fe2[39];
-   char s_c2f915b2[11];
-   char s_3a0abeb9[7];
    char s_867c965b[48];
    char s_16ff0a79[18];
    char s_c3121580[9];
@@ -682,36 +634,26 @@ static const struct
    char s_0510a954[9];
    char s_e1a10790[50];
    char s_3dd406ba[50];
-   char s_f4c2f40f[13];
    char s_f4c55ac6[15];
    char s_f4c9faa6[11];
    char s_8e620fa7[17];
    char s_bc514c4d[33];
    char s_b5400735[16];
-   char s_906aff13[7];
    char s_71b1c8e1[22];
    char s_aa80cd37[26];
    char s_7236c14f[24];
-   char s_006dbffd[11];
    char s_d3574e33[18];
-   char s_9d0bdde1[26];
-   char s_eded64b9[24];
-   char s_6d77600c[13];
    char s_e22edcd8[15];
    char s_d86adca1[39];
-   char s_a17f6a67[59];
    char s_9da5609f[32];
    char s_55c53b48[19];
-   char s_437ffcd7[19];
    char s_136eaaf4[24];
    char s_8d3a8b68[15];
    char s_68d27147[17];
-   char s_e5b971a0[11];
    char s_17615fcf[11];
    char s_3a0a3fef[28];
    char s_400523e5[34];
    char s_2696c793[64];
-   char s_8b835c60[11];
    char s_72898bf0[22];
    char s_95c85ee0[37];
    char s_dd8ce9f3[24];
@@ -729,7 +671,6 @@ static const struct
    char s_bd50c8e2[11];
    char s_73897039[20];
    char s_5bb9bd63[11];
-   char s_ceb820ad[13];
 #ifdef HAVE_MIST
    char s_53788998[43];
 #endif
@@ -766,9 +707,7 @@ static const struct
 #endif
 #ifdef HAVE_MICROPHONE
    char s_d1df7807[15];
-   char s_d3e78762[15];
    char s_ca9a92ae[19];
-   char s_d04ab10c[15];
 #endif
 #ifdef HAVE_MICROPHONE
 #ifdef HAVE_WASAPI
@@ -777,20 +716,15 @@ static const struct
    char s_73295c14[42];
 #endif
 #endif
-   char s_8be7813a[26];
    char s_1757647b[13];
    char s_273a9f02[22];
    char s_e1a8f707[28];
    char s_51844cc2[25];
-   char s_df610c7f[11];
    char s_3acb0241[26];
    char s_bacce639[30];
-   char s_40084357[11];
    char s_df62d56f[9];
-   char s_4a1166e1[22];
    char s_9f2cc577[20];
    char s_026e5a83[32];
-   char s_42b8ffbf[17];
    char s_64702d9a[44];
    char s_e829b8da[31];
    char s_60ff701a[9];
@@ -809,7 +743,6 @@ static const struct
    char s_30ba6e91[29];
    char s_b9e4eae3[9];
    char s_4037367a[26];
-   char s_9528d92a[24];
    char s_2bc31697[31];
    char s_d48223f9[39];
    char s_0b9c6082[44];
@@ -823,7 +756,6 @@ static const struct
    char s_fc6b5794[13];
    char s_c4a36191[15];
    char s_89d6704c[11];
-   char s_51f16286[11];
    char s_f2b20651[25];
    char s_04e3886f[47];
    char s_1d4d1099[33];
@@ -851,7 +783,6 @@ static const struct
    char s_ba69b8b1[56];
    char s_7cfc693e[9];
    char s_6a74add1[9];
-   char s_c161ab59[9];
    char s_37226be3[16];
    char s_6a8b9b19[33];
    char s_8a340ca6[22];
@@ -880,8 +811,6 @@ static const struct
    char s_1226e190[31];
    char s_94d6c2ce[34];
    char s_a1724dce[33];
-   char s_25e86ee3[11];
-   char s_c3168f05[11];
    char s_7a4b772d[28];
    char s_e2c6c781[37];
    char s_a670da0a[31];
@@ -892,41 +821,29 @@ static const struct
    char s_164566fb[24];
    char s_ded83500[45];
    char s_d654f042[21];
-   char s_30bf38ba[31];
    char s_d6198fde[40];
    char s_9e5d0200[20];
    char s_9fd6f744[20];
-   char s_bf5e903e[15];
    char s_a51249d0[26];
    char s_168661f7[24];
    char s_f1776a70[26];
    char s_20f9b0a6[24];
    char s_857c70d0[20];
-   char s_7f10fcd2[11];
-   char s_7206ddda[11];
-   char s_0f381893[9];
    char s_6799135b[80];
-   char s_012938fb[39];
    char s_2f169651[28];
    char s_97379d00[26];
    char s_0f1d488a[13];
    char s_f94c2308[7];
-   char s_f94ce785[11];
    char s_e4338e11[14];
    char s_b3cc8a43[26];
    char s_99eec88b[33];
-   char s_6090802e[26];
    char s_fd7b6a38[39];
    char s_d244fe96[35];
    char s_5e511971[28];
    char s_1aebff8d[11];
    char s_fd7bb9e2[54];
    char s_e9b3e6ae[41];
-   char s_2fe091e5[11];
-   char s_313105c8[28];
-   char s_e3530b74[11];
    char s_ee8b2d27[37];
-   char s_1078c6c0[34];
    char s_6a83206c[29];
    char s_b514ae30[43];
    char s_b0c5ea29[40];
@@ -940,16 +857,12 @@ static const struct
    char s_29889f9f[22];
    char s_1360da58[17];
    char s_99f3b063[32];
-   char s_f632c879[11];
-   char s_31fa147f[32];
    char s_db555f31[43];
    char s_da458863[17];
    char s_020004eb[16];
-   char s_8d94cfea[26];
    char s_bcc17320[72];
    char s_ce39f356[71];
    char s_a8618aba[56];
-   char s_5bbcf84b[13];
    char s_62c35c34[15];
    char s_9d544d44[53];
    char s_aaccb3e6[23];
@@ -966,24 +879,18 @@ static const struct
    char s_26d7f366[25];
    char s_26e72a47[34];
    char s_04390070[23];
-   char s_2324cc29[35];
-   char s_0d299e52[30];
    char s_92830f70[30];
-   char s_5502abed[19];
    char s_9ecf53d5[71];
    char s_b67675ad[17];
    char s_3361e11d[83];
    char s_9b3ca94b[70];
-   char s_6d025795[13];
    char s_3181d160[28];
-   char s_9433fa60[34];
    char s_a38500d8[15];
    char s_9544161a[15];
    char s_76ac1944[28];
    char s_d8820ed7[74];
    char s_4c11d465[28];
    char s_50a04cd9[18];
-   char s_b893853f[7];
    char s_11121f30[33];
    char s_01badaa0[37];
    char s_6127cc52[46];
@@ -999,18 +906,14 @@ static const struct
    char s_39b2f935[21];
    char s_f585917a[30];
    char s_2942bc3c[43];
-   char s_3794f2cd[11];
    char s_0a3c5b6b[43];
    char s_c46fdd49[63];
    char s_a2fd58a6[36];
    char s_99e7641c[41];
    char s_6d04fa26[11];
-   char s_6d059c18[15];
-   char s_99d648f2[15];
    char s_dc2e5316[12];
    char s_6d0744cc[11];
    char s_e4b4fc92[27];
-   char s_2aeb5474[24];
    char s_dc83c30e[34];
    char s_7f6cd38e[7];
    char s_cdfd863e[28];
@@ -1023,7 +926,6 @@ static const struct
    char s_7534cfc9[14];
    char s_36259b63[17];
    char s_d51f54a2[15];
-   char s_b35f573c[7];
    char s_1cad7751[16];
    char s_753c8d3b[8];
    char s_0029bb07[34];
@@ -1040,15 +942,12 @@ static const struct
    char s_5f152b98[13];
    char s_7ea47472[12];
    char s_cb75ab99[9];
-   char s_b34abd00[32];
    char s_554a395a[58];
    char s_43a38c95[56];
    char s_7c9d646a[28];
-   char s_5f15f7a7[19];
    char s_b6761774[26];
    char s_f24476fa[24];
    char s_97d90c67[24];
-   char s_6d08238d[11];
    char s_8076aea7[33];
    char s_a00583cf[37];
    char s_e8a86d57[14];
@@ -1061,7 +960,6 @@ static const struct
    char s_1c540479[56];
    char s_2e777e81[16];
    char s_eb2ec2a4[9];
-   char s_d93c753a[11];
    char s_8b317468[28];
    char s_3461c875[48];
    char s_0e57428f[22];
@@ -1081,20 +979,14 @@ static const struct
    char s_e5d4f181[18];
    char s_7217fd0f[33];
    char s_abfa790d[35];
-   char s_6d0b3292[9];
-   char s_08785e85[28];
    char s_3313a0d7[9];
    char s_094e2bc9[7];
-   char s_b71e6907[26];
    char s_d725639f[20];
    char s_4707850d[22];
    char s_cbddcf50[24];
-   char s_fc5ea9dc[15];
    char s_9abb40fc[23];
    char s_a9dc9f21[121];
    char s_6c786a36[37];
-   char s_6d0ca7a7[7];
-   char s_25486b43[19];
    char s_37708c23[11];
    char s_78b36202[11];
    char s_6d0ef3f1[11];
@@ -1104,32 +996,22 @@ static const struct
    char s_f5b2df8f[16];
    char s_d61df2ba[26];
    char s_8c9d24c7[20];
-   char s_260261d6[30];
-   char s_95cf0994[9];
-   char s_36109f2c[19];
    char s_cf24fcc2[24];
    char s_8d13ec48[22];
    char s_b93afb41[16];
    char s_47f4eb8e[11];
    char s_d3a2aa7d[16];
    char s_3413595a[40];
-   char s_70bac144[13];
    char s_046d0e21[20];
-   char s_bdc1c274[11];
    char s_d58bd5c3[39];
    char s_06650b16[13];
    char s_6c06b558[26];
-   char s_00966fb4[26];
-   char s_00dfe961[26];
    char s_a708b2f4[26];
    char s_17983560[16];
    char s_3af38d58[35];
    char s_b2865f23[17];
    char s_e8ad0320[22];
-   char s_9251b4c1[11];
    char s_887214f4[11];
-   char s_92be1c10[15];
-   char s_0472da71[11];
    char s_cbdfd37c[7];
    char s_f019e498[11];
    char s_f1382b82[22];
@@ -1137,14 +1019,12 @@ static const struct
    char s_a986c4da[16];
    char s_69f2e90c[29];
    char s_4ceac87e[13];
-   char s_f62d1074[15];
    char s_387a4176[22];
    char s_28863bc1[22];
    char s_f751c497[16];
    char s_9329c64c[13];
    char s_f8883f70[28];
    char s_09ba892e[11];
-   char s_047623ff[19];
    char s_58b9d895[16];
    char s_0a2aa953[24];
    char s_ffd0dac4[9];
@@ -1160,28 +1040,22 @@ static const struct
    char s_ddf3c771[22];
    char s_632691cf[54];
    char s_1938dce6[63];
-   char s_302ec787[22];
    char s_59980356[26];
    char s_f1f74dd3[15];
    char s_d0314ba5[32];
    char s_5e4c37a9[15];
    char s_7e65d975[40];
-   char s_62144cdf[19];
    char s_18cc9d04[51];
    char s_c271695f[60];
    char s_f5338957[22];
    char s_82a25202[32];
-   char s_749f0441[11];
    char s_5c821ce2[17];
    char s_d90b137a[16];
    char s_b8199d1f[15];
    char s_ac709442[15];
-   char s_f8d42b14[13];
    char s_5f421d29[33];
    char s_443e29a5[24];
    char s_ccfe26d1[16];
-   char s_728ca1d3[11];
-   char s_5f612db6[24];
    char s_a26e1351[21];
    char s_22f52844[20];
    char s_b46ad5d0[18];
@@ -1192,17 +1066,13 @@ static const struct
    char s_c2234c3e[24];
    char s_e6b624b6[36];
    char s_ed6b98bf[24];
-   char s_ec1c0efd[9];
    char s_228e251b[22];
-   char s_b449bf9e[15];
    char s_9bf2d834[20];
    char s_de354d24[28];
    char s_f26ece47[30];
    char s_48a06f61[7];
    char s_f500027b[9];
-   char s_e7421530[26];
    char s_d019b366[26];
-   char s_4bf93557[24];
    char s_ffa9e8c2[24];
    char s_a1558f31[18];
    char s_dda9087d[31];
@@ -1210,25 +1080,17 @@ static const struct
    char s_48a4df36[9];
    char s_3bb2b7e5[26];
    char s_0619083e[24];
-   char s_7ec78dd0[26];
-   char s_584e4006[24];
    char s_4fbdf89c[24];
    char s_48120452[22];
    char s_0dade48b[22];
    char s_34629b06[12];
-   char s_b30b56ad[7];
-   char s_b30d4c07[7];
    char s_b30e1084[16];
    char s_b51fe924[16];
-   char s_9f8ecd1b[20];
-   char s_b5e77585[11];
    char s_2c04084b[31];
    char s_404e69aa[11];
    char s_19347691[27];
-   char s_bd84f1a3[13];
    char s_bd8bf83a[9];
    char s_085b8f97[30];
-   char s_25e87d9d[11];
    char s_9a0b2e21[33];
    char s_3b95fccc[44];
    char s_00119310[30];
@@ -1242,7 +1104,6 @@ static const struct
 #endif
    char s_8fa632ab[22];
    char s_091f50ec[22];
-   char s_6f16fab3[22];
    char s_dff02a9f[31];
    char s_87ee250e[41];
    char s_91e11405[42];
@@ -1250,48 +1111,33 @@ static const struct
    char s_046a0f66[35];
    char s_6f02b5b0[43];
    char s_a11934f5[33];
-   char s_69b36417[20];
    char s_e7a63560[11];
    char s_42066550[11];
    char s_68fc7d61[20];
    char s_0500fecc[22];
-   char s_df763da7[9];
-   char s_b443c25e[11];
    char s_4ad9adf8[29];
-   char s_d61d87cd[11];
    char s_5d4e7834[42];
    char s_bcf3997a[24];
    char s_fd9cfe13[24];
    char s_2afa843b[20];
-   char s_4ab87404[9];
-   char s_ee4b7f9f[9];
    char s_82f759de[7];
    char s_e2055017[11];
    char s_bb2de2c7[14];
-   char s_fcc3aec5[13];
-   char s_4aaeeb99[19];
-   char s_9932960f[19];
-   char s_302fdd56[19];
    char s_22a76378[35];
    char s_832d681f[22];
-   char s_2630397c[30];
    char s_3783f4ea[13];
    char s_e1a9049c[11];
    char s_3baa942f[13];
    char s_3c518be3[24];
-   char s_6bb9189a[11];
    char s_0f80075d[18];
    char s_d3906073[52];
    char s_c561b96e[47];
-   char s_6262776d[9];
-   char s_25f1508f[9];
    char s_62458ec6[60];
    char s_ed013a05[42];
    char s_33f012e4[26];
    char s_3613967e[31];
    char s_01a73130[42];
    char s_608ac5a1[37];
-   char s_467f06c1[11];
    char s_084af156[19];
    char s_7d65b67e[24];
    char s_d7fc4c9c[40];
@@ -1337,7 +1183,6 @@ static const struct
    char s_519cd5f8[24];
    char s_43ac80a0[15];
    char s_6959ce80[17];
-   char s_aa628249[22];
    char s_ebe994b4[22];
    char s_1c62c301[20];
    char s_a8bb35b6[7];
@@ -1345,15 +1190,9 @@ static const struct
    char s_da093426[19];
    char s_d9b00fbd[33];
    char s_0a008a9d[13];
-   char s_9c6ed9ca[29];
    char s_68664e16[22];
    char s_d4aabe7f[45];
-   char s_4674fab3[28];
-   char s_904219cb[45];
    char s_b235ee15[29];
-   char s_62109a32[20];
-   char s_7a911960[22];
-   char s_a436c403[24];
    char s_9dcc1f02[24];
    char s_72c88236[14];
    char s_cb3d015a[25];
@@ -1363,9 +1202,6 @@ static const struct
    char s_49f54c1b[39];
    char s_e5124a25[14];
    char s_5bf728c9[21];
-   char s_579c3ea7[22];
-   char s_e29ee11f[13];
-   char s_714b59b6[9];
    char s_ccf131c5[35];
    char s_e5124bba[7];
    char s_875bc33e[10];
@@ -1373,7 +1209,6 @@ static const struct
 #ifdef HAVE_LAKKA
    char s_597f7f13[30];
 #endif
-   char s_2369a893[11];
    char s_9a981aa0[15];
    char s_e2f93e68[9];
    char s_77e3256e[29];
@@ -1397,8 +1232,6 @@ static const struct
    char s_6ae93e68[39];
    char s_e2f9cd07[17];
    char s_7277e127[28];
-   char s_8203db0a[11];
-   char s_3a9d7557[17];
    char s_a158a19e[48];
    char s_1d39f4b7[52];
    char s_2b39eb60[35];
@@ -1409,9 +1242,6 @@ static const struct
 #endif
    char s_d6fb8efe[30];
    char s_2f86932b[30];
-   char s_ad5ff591[19];
-   char s_adcf82d6[9];
-   char s_c79d5013[22];
    char s_4bceefff[37];
 #ifdef HAVE_ODROIDGO2
 #else
@@ -1436,18 +1266,14 @@ static const struct
 #endif
 #endif
    char s_f4341e25[42];
-   char s_e09bad69[19];
-   char s_f66c7b67[19];
    char s_cc973e8a[35];
    char s_b9d37039[242];
    char s_d0a04fe4[24];
    char s_05c5a263[20];
    char s_ed22c5f1[35];
-   char s_49f9815b[35];
    char s_ddc4f021[24];
    char s_ddc6b80f[26];
    char s_3c70d08d[31];
-   char s_aa9bc75d[13];
    char s_020e2bc5[27];
    char s_59f183c8[27];
    char s_59f183c9[33];
@@ -1456,7 +1282,6 @@ static const struct
    char s_b45e4c28[30];
    char s_e9bca139[32];
    char s_59dc5d76[45];
-   char s_5003b375[19];
    char s_a12ce1bf[9];
    char s_1fba8831[48];
    char s_ff960910[26];
@@ -1464,24 +1289,14 @@ static const struct
    char s_f8c85dc2[39];
    char s_75537d84[44];
    char s_b38ecfa8[37];
-   char s_25c645b1[37];
    char s_0571321b[37];
    char s_4b582a0b[49];
    char s_4b582a0c[35];
    char s_61213f1d[26];
    char s_95e4b29f[82];
-   char s_60258de0[11];
-   char s_caf61308[13];
-   char s_5410e874[11];
-   char s_c7a27b20[13];
-   char s_d6611158[11];
-   char s_de16b5d2[9];
-   char s_57665cff[13];
    char s_0e2c0fca[31];
    char s_93ac5ec8[31];
    char s_6cdf4f07[50];
-   char s_b3d1e989[9];
-   char s_205caaf6[9];
    char s_74dcbca5[24];
    char s_3ea80887[28];
    char s_c0cdc638[39];
@@ -1491,25 +1306,13 @@ static const struct
    char s_05359d58[11];
 #endif
    char s_6c40d14e[26];
-   char s_2bad5156[9];
    char s_6c1369c6[26];
-   char s_4d7e9b13[16];
    char s_69b801ef[13];
-   char s_e8f99238[9];
-   char s_6fc70113[13];
-   char s_f97da0df[13];
-   char s_1c52cfa7[16];
-   char s_17b84c50[22];
    char s_34a16f69[28];
    char s_7706edf0[22];
-   char s_4ad41943[11];
-   char s_3253994e[11];
-   char s_580e244f[15];
    char s_a9c8430e[26];
    char s_f5911f43[43];
-   char s_9017e0d3[26];
    char s_55f488d2[26];
-   char s_d5901b68[26];
    char s_9e4c02bc[54];
    char s_9e4df80d[50];
    char s_6a745184[54];
@@ -1517,28 +1320,16 @@ static const struct
    char s_8841e63d[27];
    char s_8843db8e[31];
    char s_a9711945[35];
-   char s_bdaa2cfe[42];
    char s_552163d9[43];
    char s_ef3d53d8[39];
    char s_6dcc2f9f[22];
    char s_d3c5c0e9[26];
-   char s_48431da6[9];
    char s_21d7a1f6[9];
-   char s_700983fe[11];
-   char s_e04d6098[13];
    char s_d2fe3ed2[18];
-   char s_ba3e4ee6[13];
-   char s_c017f975[13];
-   char s_730df420[17];
    char s_bcddf275[17];
-   char s_bddbac76[19];
-   char s_a72a3c80[13];
-   char s_482ee1f1[13];
-   char s_214b7699[13];
    char s_92a02470[58];
    char s_b7ef9e17[52];
    char s_8f37930f[52];
-   char s_8f379310[52];
    char s_6a9b757c[44];
    char s_6c52dfb1[42];
    char s_334daaaa[9];
@@ -1546,24 +1337,16 @@ static const struct
    char s_ebf10493[22];
    char s_83e8dc72[35];
    char s_7cf985f0[50];
-   char s_0f5266ce[28];
    char s_ea2674d3[39];
    char s_2d8cb7ce[28];
    char s_68190518[46];
    char s_b9e24170[35];
-   char s_30140cb5[22];
    char s_25a21976[78];
    char s_7f2380a0[22];
    char s_1c0a61e2[38];
    char s_e0609921[17];
    char s_b3c7fa93[30];
-   char s_f6a0db44[30];
-   char s_50d77da7[38];
-   char s_65e6ea7c[11];
-   char s_7b4dd5b5[9];
-   char s_b878faaf[13];
    char s_af483c4f[26];
-   char s_490a6c83[9];
    char s_4af33e16[16];
    char s_4f5d2bcd[35];
    char s_9ccb925f[22];
@@ -1572,30 +1355,20 @@ static const struct
    char s_de3874f9[15];
    char s_650f496e[11];
    char s_988f5574[16];
-   char s_b736ca94[9];
-   char s_9828524b[22];
    char s_e0cd1164[24];
    char s_15b274c8[24];
    char s_4874405a[20];
    char s_db6048a2[24];
-   char s_680d31ab[9];
    char s_ce7c87e4[18];
-   char s_28c6d661[18];
    char s_9ea5154a[9];
    char s_b73b4ef9[18];
    char s_759b3ba6[11];
-   char s_228341ad[31];
    char s_f6e6b693[20];
    char s_522b2492[26];
    char s_13904abd[20];
    char s_2c2fc2c9[18];
-   char s_368db7bb[22];
-   char s_550ef26d[24];
    char s_25e89959[7];
    char s_a7468d68[29];
-   char s_aa0659db[26];
-   char s_49757b91[26];
-   char s_660eb9c4[26];
    char s_5a8511ce[64];
    char s_243da114[84];
    char s_657b9c76[145];
@@ -1605,7 +1378,6 @@ static const struct
    char s_08ce894f[270];
 #endif
    char s_310ec7bd[110];
-   char s_20cc6597[134];
    char s_66e9521c[98];
    char s_a95c1929[57];
    char s_23b8ca2e[34];
@@ -1687,7 +1459,6 @@ static const struct
    char s_a68d6d11[73];
    char s_74022c02[106];
    char s_8abad013[127];
-   char s_a39ca959[127];
    char s_16b9856e[47];
    char s_0ef5e125[36];
    char s_b714023a[65];
@@ -1755,12 +1526,9 @@ static const struct
    char s_49336383[49];
    char s_e92351d4[152];
    char s_8e22cdce[81];
-   char s_86477a78[77];
-   char s_b67ffc50[77];
    char s_3e62f1d6[109];
    char s_503d814d[141];
    char s_74d87c7a[42];
-   char s_12adb1e7[42];
 #ifdef GEKKO
    char s_3180dcf5[69];
 #endif
@@ -1832,7 +1600,6 @@ static const struct
    char s_f052dae3[74];
    char s_54eaf5f5[49];
    char s_3b573ee6[40];
-   char s_2b908073[333];
    char s_97c62766[204];
    char s_5b821b48[62];
    char s_84127a47[184];
@@ -1880,7 +1647,6 @@ static const struct
    char s_998cef30[87];
    char s_295af39e[153];
    char s_43927730[105];
-   char s_14fd9cfa[105];
    char s_b32e0a9f[72];
    char s_aad983c7[136];
    char s_1e197ffb[200];
@@ -1917,7 +1683,6 @@ static const struct
    char s_0c7750cd[89];
    char s_f3b31ef1[83];
    char s_331c623c[74];
-   char s_60a8a963[42];
    char s_24b9a99f[49];
    char s_1f084654[92];
    char s_3ca87244[44];
@@ -1945,7 +1710,6 @@ static const struct
    char s_8d29fede[72];
    char s_a9c51063[65];
    char s_879ee2c5[65];
-   char s_f05210ce[40];
    char s_78c3a30f[87];
    char s_63005fba[85];
    char s_42bb4ac1[74];
@@ -2026,7 +1790,6 @@ static const struct
    char s_f2687ca7[135];
    char s_82fab47a[87];
    char s_a776daeb[111];
-   char s_88095324[111];
    char s_4a09218b[65];
    char s_19d092ed[53];
    char s_1eebf4f8[262];
@@ -2038,7 +1801,6 @@ static const struct
 #endif
    char s_7c07f6fc[166];
    char s_7968f59d[51];
-   char s_67d549fd[53];
    char s_3aaf6bf1[202];
    char s_ad8283d5[107];
    char s_812153e8[110];
@@ -2052,14 +1814,12 @@ static const struct
    char s_7e96b5ce[55];
    char s_8010a29e[164];
    char s_81120e85[165];
-   char s_48696c85[135];
    char s_d96182c1[49];
    char s_f83a493c[66];
    char s_3370e7fc[40];
    char s_75325963[85];
    char s_6ac06624[176];
    char s_7059a595[75];
-   char s_c4928773[78];
    char s_4059cb1a[51];
    char s_9bb1a0de[257];
    char s_57dccf4f[56];
@@ -2110,7 +1870,6 @@ static const struct
    char s_5e0b473a[22];
    char s_6a708aa4[42];
    char s_08abd26f[33];
-   char s_70ecb843[22];
    char s_96df643a[121];
    char s_150b4ebe[115];
    char s_0d212ca9[122];
@@ -2157,7 +1916,6 @@ static const struct
    char s_c8991447[22];
    char s_38e7fc6d[14];
    char s_a3030e21[25];
-   char s_d0f27355[7];
    char s_faafda68[89];
    char s_b69a6428[102];
    char s_720c9bdc[134];
@@ -2230,13 +1988,9 @@ static const struct
    char s_543fcabd[13];
    char s_59212b5f[20];
    char s_f26b6cff[34];
-   char s_a63c824a[9];
    char s_a9f3b2c3[31];
    char s_0e7aca8a[41];
    char s_ab1afe7c[34];
-   char s_026b7f11[31];
-   char s_3b7c0dd8[41];
-   char s_b43a100a[34];
    char s_136098cd[42];
    char s_0408afc3[37];
    char s_c4a8e97c[11];
@@ -2260,7 +2014,6 @@ static const struct
    char s_e01973d9[29];
    char s_e8e6cf09[31];
    char s_9033e61a[49];
-   char s_d16f3816[9];
 #ifdef HAVE_LAKKA
    char s_7924d728[49];
    char s_1f2be238[63];
@@ -2278,7 +2031,6 @@ static const struct
    char s_143f28c7[149];
    char s_dde3bd30[78];
    char s_1943a9c7[34];
-   char s_030cab12[11];
    char s_1de3d99f[58];
    char s_dad076ef[63];
    char s_bff0b58f[49];
@@ -2298,7 +2050,6 @@ static const struct
    char s_52453850[45];
    char s_9cfca240[56];
    char s_bab020a4[27];
-   char s_cdfe701e[11];
    char s_529fb939[28];
    char s_35e8cecb[50];
    char s_6933100b[34];
@@ -2310,16 +2061,10 @@ static const struct
    char s_992592e3[55];
    char s_52d42c75[31];
    char s_a181214b[45];
-   char s_c52621db[15];
    char s_3fe94404[9];
    char s_7b63412e[39];
    char s_e6ffd274[39];
    char s_07b7b10d[10];
-   char s_05dfeb08[11];
-   char s_ebc4ed29[11];
-   char s_5a1be1dd[11];
-   char s_40ca8abf[11];
-   char s_65050bc8[11];
    char s_bd039188[39];
    char s_9c7aa654[26];
    char s_e43d27b3[44];
@@ -2340,11 +2085,8 @@ static const struct
    char s_bfe46ab9[37];
    char s_636a9fed[46];
    char s_51000154[13];
-   char s_71002c49[22];
    char s_bceed8c6[11];
    char s_5ac9f1fb[13];
-   char s_5f71a506[9];
-   char s_d1d693ee[22];
    char s_d13f6ed2[99];
    char s_676d783e[82];
    char s_c9e2427f[51];
@@ -2354,7 +2096,6 @@ static const struct
    char s_670757eb[99];
    char s_ca65c51c[109];
    char s_b2199155[56];
-   char s_594be7a3[22];
    char s_3112d333[113];
    char s_424b76b8[78];
    char s_06066784[34];
@@ -2369,7 +2110,6 @@ static const struct
    char s_7f693288[40];
    char s_a7cf23bb[28];
    char s_6adfd40f[94];
-   char s_0f2a9f22[22];
    char s_296c6849[61];
    char s_75bc15aa[61];
    char s_50ebaaa1[67];
@@ -2386,7 +2126,6 @@ static const struct
    char s_0110d0c7[43];
    char s_c6156015[54];
    char s_0e625dbe[50];
-   char s_9d2c8cfb[18];
    char s_7675f215[29];
    char s_843b6a7b[52];
    char s_4d7ff150[19];
@@ -2532,8 +2271,6 @@ static const struct
    "\331\205\331\220\331\204\331\201 \330\247\331\204\330\245\330\271\330\257\330\247\330\257\330"
    "\247\330\252 \330\247\331\204\331\205\330\263\330\250\331\202\330\251 \331\204\331\204\331\205"
    "\330\270\331\204\331\204.",
-   "\331\205\331\204\331\201 \330\247\331\204\330\245\330\271\330\257\330\247\330\257\330\247\330"
-   "\252.",
    "\331\212\330\252\330\267\331\204\330\250 \331\205\330\264\330\272\331\204 \330\245\330\257\330"
    "\256\330\247\331\204 Linuxraw \331\206\330\264\331\212\330\267\330\247 TTY. \330\252\331\217\331"
    "\202\330\261\330\243 \330\243\330\255\330\257\330\247\330\253 \331\204\331\210\330\255\330\251 "
@@ -2734,7 +2471,6 @@ static const struct
    "\330\247\331\204\330\245\331\206\330\254\330\247\330\262\330\247\330\252",
    "\330\252\331\210\331\212\330\252\330\264",
    "\331\212\331\210\330\252\331\212\331\210\330\250",
-   "\330\247\331\204\330\245\331\206\330\254\330\247\330\262\330\247\330\252",
    "\330\245\331\212\331\202\330\247\331\201 \330\247\331\204\331\210\330\266\330\271 \330\247\331"
    "\204\330\265\330\271\330\250 \331\204\331\204\330\245\331\206\330\254\330\247\330\262\330\247"
    "\330\252",
@@ -2743,18 +2479,12 @@ static const struct
    "\330\262\330\247\330\252",
    "\330\247\330\263\330\252\331\212\330\261\330\247\330\257 \331\205\330\255\330\252\331\210\331"
    "\211",
-   "\330\247\330\263\330\252\331\212\330\261\330\247\330\257 \331\205\330\255\330\252\331\210\331"
-   "\211",
    "\330\245\330\266\330\247\331\201\330\251 \330\245\331\204\331\211 \330\247\331\204\331\205\331"
    "\201\330\266\331\204\330\251",
    "\330\245\330\266\330\247\331\201\330\251 \330\245\331\204\331\212 \330\247\331\204\331\205\331"
    "\201\330\266\331\204\330\251",
    "\330\245\330\266\330\247\331\201\330\251 \330\245\331\204\331\211 \330\247\331\204\331\205\331"
    "\212\331\203\330\263\330\261",
-   "\330\245\330\266\330\247\331\201\330\251 \330\245\331\204\331\211 \330\247\331\204\331\205\331"
-   "\212\331\203\330\263\330\261",
-   "\330\245\330\266\330\247\331\201\330\251 \330\245\331\204\331\211 Mixer \331\210\330\247\331\204"
-   "\331\204\330\271\330\250",
    "\330\245\330\266\330\247\331\201\330\251 \330\245\331\204\331\211 Mixer \331\210\330\247\331\204"
    "\331\204\330\271\330\250",
    "\330\252\331\205 \330\252\331\205\331\203\331\212\331\206 \330\256\330\257\331\205\330\251 AI",
@@ -2804,8 +2534,6 @@ static const struct
    "\330\245\330\271\330\247\330\257\330\251 \330\252\330\264\330\272\331\212\331\204 \330\247\331"
    "\204\330\265\331\210\330\252",
    "\330\254\331\210\330\257\330\251 Resampler",
-   "\330\247\331\204\330\265\331\210\330\252",
-   "\330\247\331\204\331\205\330\262\330\247\331\205\331\206\330\251",
    "\330\247\331\204\331\205\330\262\330\247\331\205\331\206\330\251",
    "\330\262\331\212\330\247\330\257\330\251 \330\255\330\254\331\205 \330\247\331\204\330\265\331"
    "\210\330\252 (dB)",
@@ -2850,7 +2578,6 @@ static const struct
    "\331\205\331\202\331\212\330\247\330\263 \330\247\331\204\330\256\330\267",
 #endif
    "\330\263\330\267\331\210\330\271 \330\247\331\204\330\264\330\247\330\264\330\251",
-   "\330\250\330\257\330\241",
    "\331\205\330\263\330\247\330\261 URL",
    "\330\252\330\265\331\201\330\255 URL",
    "\331\205\330\252\330\265\331\204",
@@ -2860,9 +2587,6 @@ static const struct
    "\206 \330\247\331\204\331\205\330\244\331\202\330\252",
    "\330\247\331\204\330\263\331\205\330\247\330\255 \331\204\331\204\331\203\330\247\331\205\331"
    "\212\330\261\330\247",
-   "\330\247\331\204\330\254\331\207\330\247\330\262",
-   "\331\206\330\270\330\247\331\205 \330\252\330\264\330\272\331\212\331\204 \330\247\331\204\331"
-   "\203\330\247\331\205\331\212\330\261\330\247",
    "\331\206\330\270\330\247\331\205 \330\252\330\264\330\272\331\212\331\204 \330\247\331\204\331"
    "\203\330\247\331\205\331\212\330\261\330\247",
    "\330\264\331\201\330\261\330\251 \330\272\330\264",
@@ -2934,21 +2658,7 @@ static const struct
    "\331\202\331\212\331\205\330\251 Rumble",
    "\330\245\330\250\330\255\330\253 \331\201\331\212 \330\247\331\204\330\260\330\247\331\203\330"
    "\261\330\251 \330\271\331\206 \330\247\331\204\331\202\331\212\331\205",
-   "\330\245\330\250\330\255\330\253 \331\201\331\212 \330\247\331\204\330\260\330\247\331\203\330"
-   "\261\330\251 \330\271\331\206 \330\247\331\204\331\202\331\212\331\205",
-   "\330\245\330\250\330\255\330\253 \331\201\331\212 \330\247\331\204\330\260\330\247\331\203\330"
-   "\261\330\251 \330\271\331\206 \330\247\331\204\331\202\331\212\331\205",
-   "\330\245\330\250\330\255\330\253 \331\201\331\212 \330\247\331\204\330\260\330\247\331\203\330"
-   "\261\330\251 \330\271\331\206 \330\247\331\204\331\202\331\212\331\205",
    "\330\247\330\250\330\255\330\253 \331\201\331\212 \330\247\331\204\330\260\330\247\331\203\330"
-   "\261\330\251 \330\271\331\206 \330\247\331\204\331\202\331\212\331\205",
-   "\330\247\330\250\330\255\330\253 \331\201\331\212 \330\247\331\204\330\260\330\247\331\203\330"
-   "\261\330\251 \330\271\331\206 \330\247\331\204\331\202\331\212\331\205",
-   "\330\245\330\250\330\255\330\253 \331\201\331\212 \330\247\331\204\330\260\330\247\331\203\330"
-   "\261\330\251 \330\271\331\206 \330\247\331\204\331\202\331\212\331\205",
-   "\330\245\330\250\330\255\330\253 \331\201\331\212 \330\247\331\204\330\260\330\247\331\203\330"
-   "\261\330\251 \330\271\331\206 \330\247\331\204\331\202\331\212\331\205",
-   "\330\245\330\250\330\255\330\253 \331\201\331\212 \330\247\331\204\330\260\330\247\331\203\330"
    "\261\330\251 \330\271\331\206 \330\247\331\204\331\202\331\212\331\205",
    "\330\250\330\257\330\241 \330\243\331\210 \331\205\331\210\330\247\330\265\331\204\330\251 \330"
    "\247\331\204\330\250\330\255\330\253 \330\271\331\206 \330\247\331\204\330\272\330\264",
@@ -2967,7 +2677,6 @@ static const struct
    "\247\330\246\331\212\330\251",
    "\330\264\330\247\330\261\330\247\330\252 \330\247\331\204\330\245\331\206\330\254\330\247\330"
    "\262",
-   "\330\247\331\204\330\245\331\206\330\254\330\247\330\262\330\247\330\252",
    "\330\247\331\204\331\210\330\266\330\271 \330\247\331\204\330\265\330\271\330\250",
    "\331\204\331\210\330\247\330\246\330\255 \330\247\331\204\331\205\330\252\330\265\330\257\330"
    "\261\331\212\331\206",
@@ -2980,7 +2689,6 @@ static const struct
    "\247\330\262\330\247\330\252 \330\272\331\212\330\261 \330\247\331\204\330\261\330\263\331\205"
    "\331\212\330\251",
    "\330\272\331\212\330\261 \331\205\331\202\331\201\331\204\330\251",
-   "\330\247\331\204\331\210\330\266\330\271 \330\247\331\204\330\265\330\271\330\250",
    "\330\272\331\212\330\261 \330\261\330\263\331\205\331\212",
    "\330\272\331\212\330\261 \331\205\330\257\330\271\331\210\331\205",
    "\331\205\330\244\330\264\330\261 \330\247\331\204\330\252\331\202\330\257\331\205",
@@ -2993,13 +2701,11 @@ static const struct
    "\251 \330\247\331\204\330\263\330\255\330\247\330\250\331\212\330\251",
    "\330\252\331\201\330\271\331\212\331\204 \330\247\331\204\331\205\330\262\330\247\331\205\331"
    "\206\330\251 \330\247\331\204\330\263\330\255\330\247\330\250\331\212\330\251",
-   "\331\203\331\204\331\205\330\251 \330\247\331\204\331\205\330\261\331\210\330\261",
    "\331\205\330\262\330\247\331\205\331\206\330\251 \330\263\330\255\330\247\330\250\331\212\330"
    "\251",
    "\331\205\330\262\330\247\331\205\331\206\330\251 \331\205\331\204\331\201\330\247\330\252 \330"
    "\247\331\204\330\245\330\271\330\257\330\247\330\257\330\247\330\252",
    "\331\210\330\266\330\271 \330\247\331\204\331\205\330\262\330\247\331\205\331\206\330\251",
-   "\330\252\331\204\331\202\330\247\330\246\331\212",
    "\331\212\330\257\331\210\331\212",
    "\331\202\331\205 \330\250\330\247\331\204\331\205\330\262\330\247\331\205\331\206\330\251 \330"
    "\247\331\204\330\242\331\206",
@@ -3012,7 +2718,6 @@ static const struct
    "\330\271\330\247\330\250",
    "\330\271\331\206\331\210\330\247\331\206 \331\205\331\210\331\202\330\271 \330\247\331\204\330"
    "\252\330\256\330\262\331\212\331\206 \330\247\331\204\330\263\330\255\330\247\330\250\331\212",
-   "\330\247\330\263\331\205 \330\247\331\204\331\205\330\263\330\252\330\256\330\257\331\205",
    "\330\252\330\255\331\205\331\212\331\204 \330\247\331\204\330\245\330\271\330\257\330\247\330"
    "\257\330\247\330\252",
    "\331\205\331\204\331\201 \330\247\331\204\330\245\330\271\330\257\330\247\330\257\330\247\330"
@@ -3107,7 +2812,6 @@ static const struct
    "\263\330\247\330\263\331\212\330\251",
    "\330\247\330\263\330\252\330\271\330\247\330\257\330\251 \330\247\331\204\331\206\330\263\330"
    "\256\330\251 \330\247\331\204\330\247\330\255\330\252\331\212\330\247\330\267\331\212\330\251",
-   "\330\247\331\204\331\206\331\210\330\247\330\251",
    "\330\247\330\263\330\252\330\250\330\271\330\247\330\257 \331\205\331\206 \331\202\330\247\330"
    "\246\331\205\330\251 '\331\206\331\210\331\211 \330\250\331\204\330\247 \331\205\330\255\330\252"
    "\331\210\331\211'",
@@ -3142,7 +2846,6 @@ static const struct
    "\331\205\330\252\331\210\330\247\330\262\331\206",
    "\330\247\331\204\330\243\330\257\330\247\330\241 (\330\245\330\257\330\247\330\261\330\251)",
    "\330\245\330\257\330\247\330\261\330\251 \331\205\330\256\330\265\330\265\330\251",
-   "\331\212\330\257\331\210\331\212",
    "\330\247\331\204\330\243\330\257\330\247\330\241 \330\247\331\204\330\243\331\202\330\265\331"
    "\211",
    "\330\247\331\204\330\255\330\257 \330\247\331\204\330\243\330\257\331\206\331\211 \331\204\331"
@@ -3161,7 +2864,6 @@ static const struct
    "\330\252\330\250\330\257\331\212\331\204 CRT",
    "\330\247\330\263\330\252\330\256\330\257\330\247\331\205 \331\202\330\247\330\246\331\205\330"
    "\251 \330\271\330\247\331\204\331\212\330\251 \330\247\331\204\330\257\331\202\330\251",
-   "\330\252\330\250\330\257\331\212\331\204 CRT",
    "\330\257\331\202\330\251 CRT \330\247\331\204\331\205\331\205\330\252\330\247\330\262\330\251",
    "\331\205\330\271\330\257\331\204 \330\252\330\255\330\257\331\212\330\253 \331\205\330\256\330"
    "\265\330\265",
@@ -3203,7 +2905,6 @@ static const struct
    "\330\252\330\264\330\272\331\212\331\204",
    "\331\205\330\271\331\204\331\210\331\205\330\247\330\252 \330\247\331\204\331\202\330\261\330"
    "\265",
-   "\330\247\331\204\330\265\331\210\330\252",
    "\330\252\330\255\331\205\331\212\331\204 \331\202\330\261\330\265 \330\254\330\257\331\212\330"
    "\257",
    "\331\201\331\207\330\261\330\263 \330\247\331\204\331\202\330\261\330\265 \330\247\331\204\330"
@@ -3212,10 +2913,7 @@ static const struct
    "\261\330\247\330\265",
    "\330\245\330\256\330\261\330\247\330\254 \330\247\331\204\331\202\330\261\330\265",
    "\330\247\330\257\330\256\331\204 \330\247\331\204\331\202\330\261\330\265",
-   "\331\205\331\210\330\247\331\201\331\202",
-   "\330\247\331\204\331\205\330\256\330\261\330\254",
    "\330\247\331\204\330\247\331\201\330\252\330\261\330\247\330\266\331\212",
-   "\330\247\331\204\330\252\331\206\330\262\331\212\331\204\330\247\330\252",
    "\330\252\331\206\330\262\331\212\331\204 \331\206\331\210\330\247\330\251",
    "\331\205\331\206\330\262\331\204 \330\247\331\204\331\205\330\255\330\252\331\210\331\211",
    "\330\243\330\257\330\247\330\251 \330\252\330\255\331\205\331\212\331\204 \331\205\331\204\331"
@@ -3249,7 +2947,6 @@ static const struct
    "\331\201\331\204\330\252\330\261 \330\245\330\266\330\247\331\201\331\212",
    "\330\245\330\266\330\247\331\201\330\251 \331\201\331\204\330\252\330\261 \330\245\330\266\330"
    "\247\331\201\331\212",
-   "\330\247\331\204\331\203\331\204",
    "\330\250\331\210\330\247\330\263\330\267\330\251 \330\247\331\204\331\205\330\267\331\210\330"
    "\261",
    "\330\271\331\206 \330\267\330\261\331\212\331\202 \330\247\331\204\330\247\331\205\330\252\331"
@@ -3265,7 +2962,6 @@ static const struct
    "\330\255\330\263\330\250 \330\247\330\263\331\205 \330\247\331\204\331\206\330\270\330\247\331"
    "\205",
    "\330\255\330\263\330\250 \330\247\331\204\330\271\331\204\330\247\331\205\330\251",
-   "\330\271\330\257\330\257 \330\247\331\204\331\204\330\247\330\271\330\250\331\212\331\206",
    "\330\247\331\204\331\205\331\206\330\267\331\202\330\251",
    "\330\263\331\206\330\251 \330\247\331\204\330\247\330\265\330\257\330\247\330\261",
    "\330\247\331\204\330\252\330\265\331\206\331\212\331\201\330\247\330\252",
@@ -3307,10 +3003,7 @@ static const struct
    "\330\247\330\263\330\252\330\256\330\257\330\247\331\205 \331\205\331\204\331\201 \330\247\331"
    "\204\330\256\331\212\330\247\330\261\330\247\330\252 \330\247\331\204\330\243\330\263\330\247"
    "\330\263\331\212\330\251 \330\247\331\204\330\271\330\247\331\204\331\205\331\212\330\251",
-   "\330\243\331\206\331\210\331\212\330\251 \330\250\330\257\331\210\331\206 \331\205\330\255\330"
-   "\252\331\210\331\211",
    "\330\252\330\265\331\201\330\255",
-   "\330\247\331\204\331\205\331\201\330\266\331\204\330\251",
    "\330\247\331\204\330\265\331\221\331\210\330\261",
    "\330\247\331\204\331\205\331\210\330\263\331\212\331\202\331\211",
    "\330\247\331\204\331\201\331\212\330\257\331\212\331\210",
@@ -3318,13 +3011,11 @@ static const struct
    "\331\205\330\263\330\247\330\271\330\257\330\251",
    "\330\247\331\204\331\205\330\263\330\247\330\271\330\257\330\251",
    "\330\247\331\204\330\263\330\254\331\204",
-   "\330\247\331\204\330\263\330\254\331\204",
    "\330\247\330\250\330\257\330\243 \330\247\331\204\330\266\330\272\330\267 (\330\253\330\247\331"
    "\206\331\212\330\252\330\247\331\206)",
    "\330\247\331\204\331\202\330\247\330\246\331\205\330\251 \330\247\331\204\330\243\331\201\331"
    "\202\331\212\330\251",
    "\330\247\331\204\330\265\331\210\330\261",
-   "\331\205\330\271\331\204\331\210\331\205\330\247\330\252",
    "\330\247\331\204\331\205\330\271\331\204\331\210\331\205\330\247\330\252",
    "\330\247\331\204\330\243\331\206\330\247\331\204\331\210\330\254 \330\245\331\204\331\211 \330"
    "\247\331\204\331\206\331\210\330\271 \330\247\331\204\330\261\331\202\331\205\331\212",
@@ -3355,7 +3046,6 @@ static const struct
    "\202\330\247\330\246\331\212",
    "\330\247\331\204\331\203\330\264\331\201",
    "\330\271\330\267\331\204",
-   "\330\252\330\264\330\272\331\212\331\204",
    "\330\266\330\250\330\267 \330\254\331\205\331\212\330\271 \330\271\331\206\330\247\330\265\330"
    "\261 \330\247\331\204\330\252\330\255\331\203\331\205",
    "\330\245\330\271\330\247\330\257\330\251 \330\252\330\271\331\212\331\212\331\206 \330\245\331"
@@ -3414,7 +3104,6 @@ static const struct
    "\331\206\331\210\330\271 \330\252\330\271\331\212\331\212\331\206 \331\210\330\255\330\257\330"
    "\251 \330\252\330\255\331\203\331\205 \331\204\331\210\330\255\330\251 \330\247\331\204\331\205"
    "\331\201\330\247\330\252\331\212\330\255",
-   "\330\247\331\204\331\203\331\204",
    "\331\205\330\263\330\247\330\271\330\257 \330\247\331\204\330\263\331\204\330\247\330\255 A",
    "\331\205\330\263\330\247\330\271\330\257 \330\247\331\204\330\263\331\204\330\247\330\255 B",
    "\331\205\330\263\330\247\330\271\330\257 \330\247\331\204\330\263\331\204\330\247\330\255 C",
@@ -3440,8 +3129,6 @@ static const struct
    "\331\205\330\244\330\264\330\261 \330\247\331\204\330\272\330\264 -",
    "\331\205\330\244\330\264\330\261 \330\247\331\204\330\272\330\264 +",
    "\330\252\330\250\330\257\331\212\331\204 \330\247\331\204\330\272\330\264",
-   "\330\245\330\272\331\204\330\247\331\202 \330\247\331\204\331\205\330\255\330\252\331\210\331"
-   "\211",
    "\330\247\331\204\331\202\330\261\330\265 \330\247\331\204\330\252\330\247\331\204\331\212",
    "\330\247\331\204\331\202\330\261\330\265 \330\247\331\204\330\263\330\247\330\250\331\202",
    "\331\205\331\201\330\247\330\252\331\212\330\255 \330\247\331\204\330\247\330\256\330\252\330"
@@ -3466,7 +3153,6 @@ static const struct
    "\330\252\330\250\330\257\331\212\331\204 \330\247\330\263\330\252\330\266\330\247\331\201\330"
    "\251 \330\247\331\204\330\264\330\250\331\203\330\251",
    "\330\247\331\204\330\252\330\247\331\204\331\212 Overlay",
-   "\330\256\330\261\331\210\330\254",
    "\330\252\330\250\330\257\331\212\331\204 \330\247\331\204\330\252\330\263\330\254\331\212\331"
    "\204",
    "\330\245\330\271\330\247\330\257\330\251 \330\252\330\264\330\272\331\212\331\204 RetroArch",
@@ -3526,8 +3212,6 @@ static const struct
    "\330\247\331\204\331\205\330\263",
    "\331\205\331\202\331\212\330\247\330\263 \330\247\331\204\331\204\331\205\330\263",
    "\331\206\330\247\330\261 \330\247\331\204\330\252\331\210\330\261\330\250\331\210",
-   "\331\206\330\247\330\261 \330\247\331\204\330\252\331\210\330\261\330\250\331\210",
-   "\331\206\330\247\330\261 \330\247\331\204\330\252\331\210\330\261\330\250\331\210",
    "\331\210\330\266\330\271 \330\247\331\204\330\252\331\210\330\261\330\250\331\210",
    "\331\201\330\252\330\261\330\251 Turbo",
    "\330\266\331\210\330\247\330\250\330\267 \330\247\331\204\331\202\330\247\330\246\331\205\330"
@@ -3545,10 +3229,6 @@ static const struct
    "\330\247\331\204\330\265\331\210\330\261\330\251 \330\247\331\204\331\205\330\265\330\272\330"
    "\261\330\251 \330\247\331\204\330\253\330\247\331\206\331\210\331\212\330\251",
    "\330\247\331\204\330\265\331\210\330\261\330\251 \330\247\331\204\331\205\330\265\330\272\330"
-   "\261\330\251 \330\247\331\204\330\253\330\247\331\206\331\210\331\212\330\251",
-   "\330\247\331\204\330\265\331\210\330\261\330\251 \330\247\331\204\331\205\330\265\330\272\330"
-   "\261\330\251 \330\247\331\204\330\253\330\247\331\206\331\210\331\212\330\251",
-   "\330\247\331\204\330\265\331\210\330\261\330\251 \330\247\331\204\331\205\330\265\330\272\330"
    "\261\330\251 \330\247\331\204\330\263\331\201\331\204\331\212\330\251",
    "\330\247\331\204\330\243\331\206\331\210\331\212\330\251",
    "\331\205\330\271\331\204\331\210\331\205\330\247\330\252 \330\243\330\263\330\247\330\263\331"
@@ -3558,10 +3238,8 @@ static const struct
    "\330\247\330\251",
    "\330\256\330\267\331\212",
    "\331\201\330\252\330\255 \330\247\331\204\330\243\330\261\330\264\331\212\331\201",
-   "\330\247\331\204\330\263\330\254\331\204",
    "\331\201\330\252\330\255 \331\205\330\255\330\252\331\210\331\211",
    "\330\252\330\255\331\205\331\212\331\204 \331\202\330\261\330\265",
-   "\330\252\330\255\331\205\331\212\331\204 \330\247\331\204\330\255\330\247\331\204\330\251",
 #ifdef HAVE_LAKKA
    "\331\206\331\202\330\267\330\251 \331\210\330\265\331\210\331\204 Wi-Fi",
 #endif
@@ -3592,7 +3270,6 @@ static const struct
    "\201\331\210\330\270\330\247\330\252",
    "\331\201\330\255\330\265 \331\205\330\252\331\203\330\261\330\261",
    "\330\250\330\257\330\241 \330\247\331\204\331\201\330\255\330\265",
-   "<\331\205\330\263\330\247\330\261 \330\247\331\204\331\205\330\255\330\252\331\210\331\211>",
    "\330\252\330\256\330\265\331\212\330\265",
    "\330\252\330\256\330\267\331\212\330\267",
    "\330\252\330\257\331\210\331\212\330\261 \330\264\330\261\331\212\330\267 \330\247\331\204\330"
@@ -3604,8 +3281,6 @@ static const struct
    "\330\247\331\204\330\243\331\212\331\202\331\210\331\206\330\247\330\252",
    "\330\252\330\255\330\263\331\212\331\206 \330\247\331\204\330\252\330\256\330\267\331\212\330"
    "\267 \330\247\331\204\330\243\331\201\331\202\331\212",
-   "\330\252\330\264\330\272\331\212\331\204",
-   "\330\271\330\267\331\204",
    "\330\247\330\263\330\252\330\250\330\271\330\247\330\257 \330\271\330\261\330\266 \330\247\331"
    "\204\330\265\331\210\330\261 \330\247\331\204\331\205\330\265\330\272\330\261\330\251",
    "\331\204\331\210\331\206 \330\247\331\204\330\263\331\205\330\251",
@@ -3629,36 +3304,25 @@ static const struct
    "\205\330\265\330\272\330\261\330\251 \330\247\331\204\330\243\331\201\331\202\331\212\330\251",
    "\330\271\330\261\330\266 \330\247\331\204\330\265\331\210\330\261\330\251 \330\247\331\204\331"
    "\205\330\265\330\272\330\261\330\251 \330\247\331\204\330\261\330\243\330\263\331\212\330\251",
-   "\330\252\331\204\331\202\330\247\330\246\331\212",
    "\330\247\331\204\330\252\331\204\330\247\330\264\331\212",
    "\330\245\330\272\331\204\330\247\331\202",
    "\330\247\331\204\330\247\331\206\330\262\331\204\330\247\331\202",
    "\330\245\330\270\331\207\330\247\330\261 \330\264\330\261\331\212\330\267 \330\247\331\204\330"
    "\252\331\206\331\202\331\204",
    "\330\263\330\267\330\255 \331\205\331\203\330\252\330\250",
-   "\330\271\330\267\331\204",
    "\331\202\330\247\330\246\331\205\330\251 (\331\203\330\250\331\212\330\261)",
    "\331\202\330\247\330\246\331\205\330\251 (\331\205\330\252\331\210\330\263\330\267\330\251)",
    "\331\202\330\247\330\246\331\205\330\251 (\330\265\330\272\331\212\330\261\330\251)",
-   "\330\245\330\272\331\204\330\247\331\202",
    "\330\261\331\205\330\262 \331\205\330\262\330\257\331\210\330\254",
-   "\331\202\330\247\330\246\331\205\330\251 (\331\205\330\252\331\210\330\263\330\267\330\251)",
-   "\331\202\330\247\330\246\331\205\330\251 (\330\265\330\272\331\212\330\261\330\251)",
-   "\330\252\331\204\331\202\330\247\330\246\331\212",
    "\330\247\331\204\331\210\330\263\330\247\330\246\330\267",
    "\330\252\330\266\331\205\331\212\331\206 \330\252\331\201\330\247\330\265\331\212\331\204 \330"
    "\247\331\204\330\260\330\247\331\203\330\261\330\251",
-   "\330\247\331\204\331\201\330\247\330\265\331\204 \330\247\331\204\330\262\331\205\331\206\331"
-   "\212 \331\204\331\204\330\252\330\255\330\257\331\212\330\253 (\330\266\331\205\331\206 \330\245"
-   "\330\267\330\247\330\261)",
    "\330\247\331\204\331\202\330\247\330\246\331\205\330\251 \330\247\331\204\330\261\330\246\331"
    "\212\330\263\331\212\331\207",
    "\330\247\331\204\330\245\330\271\330\257\330\247\330\257\330\247\330\252",
-   "\330\247\331\204\330\247\331\201\330\252\330\261\330\247\330\266\331\212",
    "\330\245\331\212\331\202\330\247\331\201 \331\210\330\266\330\271 Kiosk",
    "\330\247\331\204\331\202\330\247\330\246\331\205\330\251",
    "\331\210\330\266\330\271\331\212\330\251 kiosk",
-   "\330\257\330\247\330\246\331\205\330\247",
    "\330\247\330\250\330\257\330\247\331\213",
    "\331\205\330\263\330\252\330\271\330\261\330\266 \330\247\331\204\331\205\331\204\331\201\330"
    "\247\330\252",
@@ -3667,7 +3331,6 @@ static const struct
    "\330\252\330\271\331\212\331\212\331\206 \331\203\331\204\331\205\330\251 \330\247\331\204\331"
    "\205\330\261\331\210\330\261 \331\204\330\252\330\271\330\267\331\212\331\204 \331\210\330\266"
    "\330\271 \331\203\331\212\331\210\330\263\331\203",
-   "\330\257\330\247\330\246\331\205\330\247",
    "\331\206\330\263\330\250\330\251 \330\247\331\204\330\254\330\247\331\206\330\250",
    "\330\263\331\205\330\247\331\203\330\251 \330\252\330\265\331\201\331\212\330\251 \330\247\331"
    "\204\330\256\331\204\331\201\331\212\330\251",
@@ -3696,7 +3359,6 @@ static const struct
    "\330\247\331\204\330\253\331\204\330\254",
    "\331\205\330\261\330\254 \330\247\331\204\331\206\330\254\331\210\331\205",
    "\330\257\331\210\330\247\331\205\330\251",
-   "\330\247\331\204\331\205\330\270\331\207\330\261",
 #ifdef HAVE_MIST
    "\330\245\330\270\331\207\330\247\330\261 '\330\245\330\257\330\247\330\261\330\251 \330\247\331"
    "\204\331\205\330\255\330\247\331\203\331\212\330\247\330\252'",
@@ -3768,9 +3430,7 @@ static const struct
 #endif
 #ifdef HAVE_MICROPHONE
    "\331\205\331\212\331\203\330\261\331\201\331\210\331\206",
-   "\331\205\331\212\331\203\330\261\331\201\331\210\331\206",
    "\330\254\331\210\330\257\330\251 Resampler",
-   "\331\205\331\212\331\203\330\261\331\201\331\210\331\206",
 #endif
 #ifdef HAVE_MICROPHONE
 #ifdef HAVE_WASAPI
@@ -3780,24 +3440,18 @@ static const struct
    "\204\331\205\330\264\330\252\330\261\331\203",
 #endif
 #endif
-   "\330\243\330\254\331\207\330\262\330\251 \330\247\331\204\330\247\330\257\330\256\330\247\331"
-   "\204",
    "\330\247\331\204\331\206\330\247\330\252\330\254",
    "\331\205\330\263\330\252\331\210\331\211 \330\247\331\204\330\265\331\210\330\252",
    "\331\205\331\201\331\202\331\210\330\257, \330\245\330\256\330\252\331\212\330\247\330\261\331"
    "\212:",
    "\331\205\331\201\331\202\331\210\330\257\330\214 \331\205\330\267\331\204\331\210\330\250:",
-   "\330\252\330\264\330\272\331\212\331\204",
    "\330\247\331\204\331\204\330\271\330\250 (\331\205\330\252\331\206\330\247\331\210\330\250)",
    "\330\247\331\204\331\204\330\271\330\250 (\330\250\330\247\331\204\330\252\330\263\330\247\331"
    "\210\331\212)",
-   "\330\245\330\262\330\247\331\204\330\251",
    "\330\252\331\210\331\202\331\201",
-   "\331\205\330\263\330\252\331\210\331\211 \330\247\331\204\330\265\331\210\330\252",
    "\330\257\330\271\331\205 \330\247\331\204\331\201\330\243\330\261\330\251",
    "\330\247\331\204\331\210\330\263\330\247\330\246\330\267 \330\247\331\204\331\205\330\252\330"
    "\271\330\257\330\257\330\251",
-   "\330\247\331\204\331\205\331\210\330\263\331\212\331\202\331\211",
    "\330\252\330\265\331\201\331\212\330\251 \331\205\331\204\330\255\331\202\330\247\330\252 \330"
    "\272\331\212\330\261 \331\205\330\271\330\261\331\210\331\201\330\251",
    "\330\252\330\272\331\204\331\212\331\201 \330\247\331\204\330\252\331\206\331\202\331\204 \330"
@@ -3831,7 +3485,6 @@ static const struct
    "\257\331\205",
    "\331\205\330\256\330\265\330\265",
    "\330\247\331\206\330\271\331\203\330\247\330\263 \330\264\330\250\331\203\330\251 NAT",
-   "\330\247\330\263\331\205 \330\247\331\204\331\205\330\263\330\252\330\256\330\257\331\205",
    "\331\203\331\204\331\205\330\251 \331\205\330\261\331\210\330\261 \330\247\331\204\330\256\330"
    "\247\330\257\331\205",
    "\330\264\330\250\331\203\330\251 \330\247\331\204\330\245\330\271\331\204\330\247\331\206 \330"
@@ -3852,7 +3505,6 @@ static const struct
    "\331\205\330\264\330\247\330\261\331\203\330\251",
    "\330\247\331\204\330\252\330\265\331\210\331\212\330\252",
    "\330\247\331\204\330\261\330\263\331\205",
-   "\331\204\330\247\330\264\331\212\330\241",
    "\331\204\330\247 \331\212\331\210\330\254\330\257 \330\252\331\201\330\266\331\212\331\204",
    "\330\256\330\247\330\257\331\205 Spectate-\331\201\331\202\330\267 \331\203\331\204\331\205\330"
    "\251 \330\247\331\204\331\205\330\261\331\210\330\261",
@@ -3902,7 +3554,6 @@ static const struct
    "\330\247\330\264\330\251",
    "\330\263\330\261\331\212\330\271",
    "\331\201\331\210\330\261\331\212",
-   "\330\271\330\247\330\257\331\212",
    "\330\263\330\261\331\212\330\271 \330\254\330\257\330\247",
    "\330\252\330\243\330\253\331\212\330\261 \331\204\331\202\330\267\330\251 \330\247\331\204\330"
    "\264\330\247\330\264\330\251",
@@ -3955,8 +3606,6 @@ static const struct
    "\252 \330\264\330\247\330\264",
    "\331\204\330\247 \331\201\331\212\330\257\331\212\331\210\331\207\330\247\330\252 \331\204\331"
    "\204\330\271\330\261\330\266",
-   "\330\245\330\272\331\204\330\247\331\202",
-   "\330\252\330\264\330\272\331\212\331\204",
    "\331\205\330\252\330\265\331\204 \330\250\330\247\331\204\330\245\331\206\330\252\330\261\331"
    "\206\330\252",
    "\330\247\331\204\331\205\330\255\330\257\330\253 \330\271\330\250\330\261 \330\247\331\204\330"
@@ -3974,13 +3623,10 @@ static const struct
    "\330\247\331\204\330\252\330\261\330\247\331\203\330\250 \330\247\331\204\331\205\331\201\330"
    "\266\331\204 \330\252\331\204\331\202\330\247\330\246\331\212\330\247\331\213",
    "overlay \330\264\331\201\330\247\331\201\331\212\330\251",
-   "\330\247\331\204\330\271\330\261\330\266 \330\271\331\204\331\211 \330\247\331\204\330\264\330"
-   "\247\330\264\330\251",
    "\331\202\331\205 \330\250\330\267\331\212 \330\247\331\204\330\264\330\261\331\212\330\267 \330"
    "\247\331\204\330\254\330\247\331\206\330\250\331\212",
    "\330\243\330\263\331\210\330\257 \330\247\330\263\330\247\330\263\331\212",
    "\330\243\330\250\331\212\330\266 \330\243\330\263\330\247\330\263\331\212",
-   "\330\257\330\261\330\247\331\203\331\210\331\204\330\247",
    "\331\205\330\270\331\204\331\205 \330\272\330\261\331\210\331\201\330\250\331\210\331\203\330"
    "\263",
    "\331\202\330\261\330\265\330\247\331\206 \330\247\331\204\331\202\331\204\331\210\330\250",
@@ -3988,28 +3634,20 @@ static const struct
    "\263",
    "\330\247\331\204\331\206\331\210\330\261 \330\247\331\204\331\205\330\264\331\205\330\263",
    "\331\205\331\202\331\212\330\247\330\263 \330\247\331\204\330\256\330\267",
-   "\331\204\330\247\330\264\331\212\330\241",
-   "\331\204\330\247\330\264\331\212\330\241",
-   "\330\271\330\247\330\257\331\212",
    "\330\247\330\263\330\252\330\256\330\257\330\247\331\205 \331\206\330\265 \330\247\331\204\331"
    "\205\330\244\330\264\330\261 \331\204\331\204\330\250\331\212\330\247\331\206\330\247\330\252 "
    "\330\247\331\204\331\210\330\265\331\201\331\212\330\251 \331\204\331\204\331\205\330\255\330"
    "\252\331\210\331\211",
-   "\330\271\330\247\331\205\331\204 \330\247\331\204\331\205\331\202\331\212\330\247\330\263 \330"
-   "\247\331\204\331\205\330\265\330\272\330\261\330\251",
    "\330\247\330\263\330\252\330\256\330\257\330\247\331\205 \331\210\330\266\330\271 PAL60",
    "\330\271\330\257\330\247\330\257\330\247\330\252 \330\247\331\204\330\243\330\257\330\247\330"
    "\241",
    "\330\247\331\204\330\243\330\257\330\247\330\241",
    "\331\205\330\267\330\261",
-   "\330\247\331\204\330\253\331\204\330\254",
    "\330\272\331\212\331\205 \330\250\331\210\331\212",
    "\331\202\331\210\330\247\330\246\331\205 \330\247\331\204\330\252\330\264\330\272\331\212\331"
    "\204",
    "\330\266\330\272\330\267 \331\202\331\210\330\247\330\246\331\205 \330\247\331\204\330\252\330"
    "\264\330\272\331\212\331\204",
-   "\331\202\331\210\330\247\330\246\331\205 \330\247\331\204\330\252\330\264\330\272\331\212\331"
-   "\204",
    "\330\247\331\204\330\263\331\205\330\247\330\255 \330\250\330\245\330\262\330\247\331\204\330"
    "\251 \330\247\331\204\331\205\331\210\330\247\330\257",
    "\330\254\331\205\331\212\330\271 \331\202\331\210\330\247\330\246\331\205 \330\247\331\204\330"
@@ -4022,14 +3660,8 @@ static const struct
    "\330\247\330\252",
    "\331\205\330\267\330\247\330\250\331\202\330\251 \330\247\331\204\330\243\330\261\330\264\331"
    "\212\331\201 \330\247\331\204\330\272\330\247\331\205\330\266",
-   "\330\257\330\247\330\246\331\205\330\247",
-   "\330\247\331\204\330\263\330\254\331\204 \331\210\330\247\331\204\331\205\331\201\330\266\331"
-   "\204\330\251",
-   "\330\247\330\250\330\257\330\247\331\213",
    "\330\252\331\206\330\270\331\212\331\201 \331\202\330\247\330\246\331\205\330\251 \330\247\331"
    "\204\330\252\330\264\330\272\331\212\331\204",
-   "\330\247\331\204\331\206\331\210\330\247\330\251 \330\247\331\204\330\247\331\201\330\252\330"
-   "\261\330\247\330\266\331\212\330\251",
    "\331\210\330\266\330\271 \330\271\330\261\330\266 \330\247\331\204\330\252\330\263\331\205\331"
    "\212\330\251",
    "\330\245\330\270\331\207\330\247\330\261 \330\247\331\204\330\252\330\263\331\205\331\212\330"
@@ -4053,15 +3685,10 @@ static const struct
    "\330\247\331\204\330\243\330\250\330\254\330\257\331\212\330\251",
    "\330\247\331\204\331\206\330\270\330\247\331\205 \330\247\331\204\330\247\331\201\330\252\330"
    "\261\330\247\330\266\331\212",
-   "\331\204\330\247\330\264\331\212\330\241",
-   "\330\247\331\204\331\206\330\270\330\247\331\205 \330\247\331\204\330\247\331\201\330\252\330"
-   "\261\330\247\330\266\331\212",
    "\331\202\331\210\330\247\330\246\331\205 \330\247\331\204\330\252\330\264\330\272\331\212\331"
    "\204 \330\247\331\204\331\205\330\255\331\205\331\210\331\204\330\251",
    "\330\247\331\204\330\245\330\254\331\205\330\247\331\204\331\212",
    "\331\204\331\203\331\204 \331\206\331\210\330\247\330\251",
-   "\331\202\331\210\330\247\330\246\331\205 \330\247\331\204\330\252\330\264\330\272\331\212\331"
-   "\204",
    "\330\245\330\270\331\207\330\247\330\261 \330\247\331\204\331\206\331\210\330\247\330\251 \330"
    "\247\331\204\331\205\330\261\330\252\330\250\330\267\330\251 \331\201\331\212 \331\202\331\210"
    "\330\247\330\246\331\205 \330\247\331\204\330\252\330\264\330\272\331\212\331\204",
@@ -4071,7 +3698,6 @@ static const struct
    "\330\252\330\261\330\252\331\212\330\250 \331\202\331\210\330\247\330\246\331\205 \330\247\331"
    "\204\330\252\330\264\330\272\331\212\331\204 \330\250\330\247\331\204\330\243\330\250\330\254"
    "\330\257\331\212\330\251",
-   "\330\247\331\204\331\206\331\210\330\247\330\251",
    "\330\242\330\256\330\261 \331\204\330\271\330\250:",
    "\"\330\242\330\256\330\261 \331\204\330\247\330\271\330\250\" \331\206\331\205\330\267 \330\247"
    "\331\204\330\252\330\247\330\261\331\212\330\256 \331\210\330\247\331\204\331\210\331\202\330"
@@ -4101,13 +3727,8 @@ static const struct
    "\330\245\330\266\330\247\331\201\330\251 \331\205\331\204\331\201 (\331\205\331\204\331\201\330"
    "\247\330\252)...",
    "\330\245\330\266\330\247\331\201\330\251 \331\205\330\254\331\204\330\257...",
-   "\330\254\331\205\331\212\330\271 \331\202\331\210\330\247\330\246\331\205 \330\247\331\204\330"
-   "\252\330\264\330\272\331\212\331\204",
-   "\330\252\330\267\330\250\331\212\331\202 \330\247\331\204\330\252\330\272\331\212\331\212\330"
-   "\261\330\247\330\252",
    "\330\247\331\204\331\206\331\210\330\247\330\251 \330\247\331\204\331\205\330\265\330\247\330"
    "\255\330\250\330\251",
-   "\330\247\331\204\330\247\331\201\330\252\330\261\330\247\330\266\331\212",
    "\330\247\331\204\330\261\330\254\330\247\330\241 \330\247\330\256\330\252\331\212\330\247\330"
    "\261 \331\202\330\247\330\246\331\205\330\251 \330\252\330\264\330\272\331\212\331\204 \331\210"
    "\330\247\330\255\330\257\330\251 \330\243\331\210\331\204\330\247\331\213.",
@@ -4119,11 +3740,8 @@ static const struct
    "\331\207\331\204 \330\243\331\206\330\252 \331\205\330\252\330\243\331\203\330\257 \331\205\331"
    "\206 \330\243\331\206\331\203 \330\252\330\261\331\212\330\257 \330\255\330\260\331\201 \330\247"
    "\331\204\330\271\331\206\330\265\330\261\"%1\"\330\237",
-   "\330\247\331\204\331\206\331\210\330\247\330\251",
    "\331\205\330\271\331\204\331\210\331\205\330\247\330\252 \330\247\331\204\331\206\331\210\330"
    "\247\330\251",
-   "\330\247\331\204\330\256\331\212\330\247\330\261\330\247\330\252 \330\247\331\204\330\243\330"
-   "\263\330\247\330\263\331\212\330\251",
    "<\330\247\330\263\330\243\331\204\331\206\331\212>",
    "\330\247\331\204\330\245\330\265\330\257\330\247\330\261",
    "\330\252\330\271\330\260\330\261 \330\255\330\260\331\201 \330\247\331\204\331\205\331\204\331"
@@ -4134,7 +3752,6 @@ static const struct
    "\330\247\331\204\331\205\330\262\331\204\330\247\331\202 \330\247\331\204\330\255\330\247\331"
    "\204\331\212",
    "\330\263\331\205\330\251 \331\205\330\256\330\265\330\265\330\251",
-   "\330\255\330\260\331\201",
    "\330\255\330\260\331\201 \331\202\330\247\330\246\331\205\330\251 \330\247\331\204\330\252\330"
    "\264\330\272\331\212\331\204",
    "\331\204\330\247 \330\252\330\270\331\207\330\261 \331\207\330\260\330\247 \331\205\330\261\330"
@@ -4161,7 +3778,6 @@ static const struct
    "\261\330\272.",
    "\330\252\330\271\330\260\330\261 \331\201\330\252\330\255 \330\247\331\204\331\205\331\204\331"
    "\201 \331\204\331\204\331\202\330\261\330\247\330\241\330\251.",
-   "\330\247\331\204\331\206\331\210\330\271",
    "\330\252\330\271\330\260\330\261 \331\201\330\252\330\255 \330\247\331\204\331\205\331\204\331"
    "\201 \331\204\331\204\331\203\330\252\330\247\330\250\330\251.",
    "(\331\212\330\263\330\252\330\256\330\257\331\205 \331\204\331\204\330\271\330\253\331\210\330"
@@ -4172,12 +3788,9 @@ static const struct
    "\331\202\331\210\330\247\330\246\331\205 \330\247\331\204\330\252\330\264\330\272\331\212\331"
    "\204 \330\247\331\204\331\205\330\256\331\201\331\212\330\251",
    "\330\245\330\256\331\201\330\247\330\241",
-   "\331\205\330\271\331\204\331\210\331\205\330\247\330\252",
-   "\331\205\330\271\331\204\331\210\331\205\330\247\330\252",
    "%1 \330\271\331\206\330\265\330\261",
    "\330\252\330\255\331\205\331\212\331\204",
    "\330\252\330\255\331\205\331\212\331\204 \330\247\331\204\331\206\331\210\330\247\330\251...",
-   "\330\252\330\255\331\205\331\212\331\204 \330\247\331\204\331\206\331\210\330\247\330\251",
    "\330\252\330\255\331\205\331\212\331\204 \331\206\331\210\330\247\330\251 \331\205\330\256\330"
    "\265\330\265\330\251...",
    "\330\263\330\254\331\204",
@@ -4193,7 +3806,6 @@ static const struct
    "&\331\205\330\263\330\247\330\271\330\257\330\251",
    "\330\255\331\210\331\204 RetroArch",
    "\330\247\331\204\331\210\330\253\330\247\330\246\331\202",
-   "\331\205\330\263\330\255",
    "&\330\247\331\204\330\243\330\257\331\210\330\247\330\252",
    "&\330\271\330\261\330\266",
    "\330\247\331\204\331\205\330\256\330\262\331\210\331\206\330\247\330\252 \330\247\331\204\331"
@@ -4224,8 +3836,6 @@ static const struct
    "\330\247\331\204\330\263\331\220\331\205\330\251",
    "\331\205\330\256\330\265\330\265...",
    "\331\205\330\270\331\204\331\205",
-   "\330\247\331\204\331\206\330\270\330\247\331\205 \330\247\331\204\330\247\331\201\330\252\330"
-   "\261\330\247\330\266\331\212",
    "\330\255\330\257 \330\260\330\247\331\203\330\261\330\251 \330\247\331\204\330\252\330\256\330"
    "\262\331\212\331\206 \330\247\331\204\331\205\330\244\331\202\330\252 \331\204\331\204\330\265"
    "\331\210\330\261\330\251:",
@@ -4234,12 +3844,10 @@ static const struct
    "\261\330\251:",
    "\330\247\331\204\330\265\331\210\330\261\330\251 \330\247\331\204\331\205\330\265\330\272\330"
    "\261\330\251",
-   "\330\247\331\204\330\245\330\271\330\257\330\247\330\257\330\247\330\252",
    "\331\205\330\271\331\204\331\205\330\247\330\252 \330\247\331\204\331\205\330\264\331\207\330"
    "\257",
    "\330\252\330\255\330\261\331\212\331\203 \331\204\331\204\330\243\330\263\331\201\331\204",
    "\330\252\330\255\330\261\331\212\331\203 \331\204\331\204\330\243\330\271\331\204\331\211",
-   "\330\247\331\204\330\247\330\263\331\205",
    "\331\202\330\247\330\246\331\205\330\251 \330\252\330\264\330\272\331\212\331\204 \330\254\330"
    "\257\331\212\330\257\330\251",
    "\330\245\330\257\330\256\330\247\331\204 \331\202\330\247\330\246\331\205\330\251 \330\247\331"
@@ -4259,7 +3867,6 @@ static const struct
    "\330\250\330\251.",
    "\330\247\331\204\330\252\331\221\331\202\330\257\331\205:",
    "\330\263\330\244\330\247\331\204",
-   "\330\245\330\262\330\247\331\204\330\251",
    "\330\245\330\262\330\247\331\204\330\251 \330\247\331\204\330\252\330\265\330\247\330\261\331"
    "\212\330\255",
    "\330\245\330\271\330\247\330\257\330\251 \330\252\330\263\331\205\331\212\330\251 \331\202\330"
@@ -4316,17 +3923,11 @@ static const struct
    "\247\330\261\331\212\330\255",
    "\331\204\330\247 \330\252\331\210\330\254\330\257 \330\252\330\265\330\247\330\261\331\212\330"
    "\255 shader.",
-   "\330\252\331\210\331\202\331\201",
-   "\331\205\330\263\330\252\330\271\330\261\330\266 \330\247\331\204\331\205\331\204\331\201\330"
-   "\247\330\252",
    "\330\243\330\271\331\204\331\211",
    "\331\201\331\210\331\202",
-   "\331\202\331\210\330\247\330\246\331\205 \330\247\331\204\330\252\330\264\330\272\331\212\331"
-   "\204",
    "\330\264\331\203\331\204 \330\247\331\204\330\272\331\204\330\247\331\201",
    "\331\204\331\202\330\267\330\251 \330\247\331\204\330\264\330\247\330\264\330\251",
    "\330\271\331\206\331\210\330\247\331\206 \330\247\331\204\330\264\330\247\330\264\330\251",
-   "\330\247\331\204\330\243\331\206\331\210\331\212\330\251",
    "\331\201\330\264\331\204 \330\247\331\204\330\252\330\255\330\257\331\212\330\253.",
    "\330\252\331\205 \330\252\330\255\330\257\331\212\330\253 RetroArch \330\250\331\206\330\254\330"
    "\247\330\255. \330\247\331\204\330\261\330\254\330\247\330\241 \330\245\330\271\330\247\330\257"
@@ -4335,8 +3936,6 @@ static const struct
    "\331\212\331\212\330\261\330\247\330\252.",
    "\330\252\330\255\330\257\331\212\330\253 RetroArch (\331\201\331\212 \331\204\331\212\331\204"
    "\330\251)",
-   "\330\271\330\261\330\266",
-   "\330\247\331\204\330\243\331\212\331\202\331\210\331\206\330\247\330\252",
    "\331\202\330\247\330\246\331\205\330\251",
    "\330\252\330\255\330\260\331\212\330\261",
    "\330\252\331\203\330\250\331\212\330\261",
@@ -4348,10 +3947,6 @@ static const struct
    "\330\245\331\212\331\202\330\247\331\201 \330\247\331\204\330\252\330\263\330\254\331\212\331"
    "\204",
    "\330\247\331\212\331\202\330\247\331\201 \330\247\331\204\330\250\330\253",
-   "\330\247\331\204\331\202\330\247\330\246\331\205\330\251 \330\247\331\204\330\263\330\261\331"
-   "\212\330\271\330\251",
-   "\330\256\330\261\331\210\330\254",
-   "\330\247\331\204\330\245\331\206\330\254\330\247\330\262\330\247\330\252",
    "\330\257\330\271\331\205 \330\247\331\204\330\243\331\206\330\247\331\204\331\210\330\254",
    "\330\247\331\204\331\206\331\205\330\267 \330\247\331\204\331\201\331\206\331\212",
    "\330\252\330\265\331\206\331\212\331\201 BBFC",
@@ -4359,14 +3954,10 @@ static const struct
    "\330\252\331\202\331\212\331\212\331\205 CERO",
    "\330\255\330\265\330\261\331\212 \330\271\331\204\331\211 \330\254\331\207\330\247\330\262 \330"
    "\247\331\204\330\243\331\204\330\271\330\247\330\250",
-   "\330\247\331\204\330\252\330\255\331\203\331\205",
    "\330\247\331\204\331\205\330\257\330\271\331\210\331\205co-op",
-   "\330\247\331\204\331\210\330\265\331\201",
    "\330\245\330\257\330\256\330\247\331\204 \331\202\330\247\330\271\330\257\330\251 \330\247\331"
    "\204\330\250\331\212\330\247\331\206\330\247\330\252",
    "\330\247\331\204\331\205\330\267\331\210\330\261",
-   "\331\205\330\261\330\247\330\254\330\271\330\251 \331\205\330\254\331\204\330\251 edg",
-   "\331\205\330\261\330\247\330\254\330\271\330\251 \331\205\330\254\331\204\330\251 edg",
    "\331\205\330\261\330\247\330\254\330\271\330\251 \331\205\330\254\331\204\330\251 edg",
    "\331\205\330\271\330\257\330\247\330\252 \330\247\331\204\330\252\330\255\330\263\331\212\331"
    "\206",
@@ -4375,10 +3966,7 @@ static const struct
    "\205\331\212\330\252\330\263\331\210",
    "\330\247\331\204\330\245\331\205\330\252\331\212\330\247\330\262",
    "\330\243\330\263\331\204\331\210\330\250 \330\247\331\204\331\204\330\271\330\250",
-   "\330\247\331\204\331\206\331\210\330\271",
    "\330\247\331\204\331\204\330\272\330\251",
-   "\330\247\331\204\331\210\330\263\330\247\330\246\330\267",
-   "\330\247\331\204\330\247\330\263\331\205",
    "\330\263\330\261\330\257",
    "\330\247\331\204\330\243\330\265\331\204",
    "\331\206\331\205\330\267 \330\247\331\204\330\245\331\212\331\202\330\247\330\271",
@@ -4387,7 +3975,6 @@ static const struct
    "\330\255\330\265\330\261\331\212 \330\271\331\204\331\211 \330\247\331\204\331\205\331\206\330"
    "\265\330\251",
    "\330\247\331\204\331\206\330\247\330\264\330\261",
-   "\330\247\331\204\331\205\331\206\330\267\331\202\330\251",
    "\330\264\331\207\330\261 \330\247\331\204\330\245\330\265\330\257\330\247\330\261",
    "\330\263\331\206\330\251 \330\247\331\204\330\245\330\265\330\257\330\247\330\261",
    "\331\205\330\257\330\271\331\205 rumble",
@@ -4395,7 +3982,6 @@ static const struct
    "\330\247\331\204\330\261\331\202\331\205 \330\247\331\204\330\252\330\263\331\204\330\263\331"
    "\204\331\212",
    "\330\243\330\271\330\257\330\247\330\257",
-   "\330\247\331\204\330\252\330\265\331\206\331\212\331\201\330\247\330\252",
    "\330\252\330\265\331\206\331\212\331\201 TGDB",
    "\331\206\331\205\330\267 \330\247\331\204\331\205\330\261\331\203\330\250\330\247\330\252",
    "\330\250\330\265\330\261\331\212",
@@ -4423,7 +4009,6 @@ static const struct
    "\330\245\330\271\330\247\330\257\330\251 \330\247\331\204\330\252\330\271\331\212\331\212\331"
    "\206 \330\245\331\204\331\211 \330\247\331\204\331\210\330\266\330\271 \330\247\331\204\330\245"
    "\331\201\330\252\330\261\330\247\330\266\331\212",
-   "\330\245\330\271\330\247\330\257\330\251 \330\252\330\271\331\212\331\212\331\206",
    "\330\245\330\271\330\247\330\257\330\251 \330\247\331\204\330\252\330\264\330\272\331\212\331"
    "\204",
    "\330\247\330\263\330\252\330\246\331\206\330\247\331\201",
@@ -4432,7 +4017,6 @@ static const struct
    "\330\261\331\212\330\252\330\261\331\210 pad",
    "\331\210\330\255\330\257\330\251 \330\247\331\204\330\252\330\255\331\203\331\205 \331\205\330"
    "\271 \330\243\331\206\330\247\331\204\331\210\330\254",
-   "\330\247\331\204\330\245\331\206\330\254\330\247\330\262\330\247\330\252",
    "\330\245\330\261\330\254\330\247\330\271 \330\255\330\254\331\205 \330\247\331\204\330\252\330"
    "\256\330\262\331\212\331\206 \330\247\331\204\331\205\330\244\331\202\330\252 (MB)",
    "\330\247\330\261\330\254\330\247\330\271 \330\255\330\254\331\205 \330\247\331\204\330\252\330"
@@ -4441,18 +4025,14 @@ static const struct
    "\330\257\330\271\331\205 \330\247\331\204\330\245\330\261\330\254\330\247\330\271",
    "\331\205\330\261\330\254\330\271 \330\247\331\204\330\254\330\261\330\247\331\201\331\210\331"
    "\204\331\212\330\247\330\252",
-   "\330\245\330\261\330\254\330\247\330\271",
    "16:10 (\331\205\330\261\331\203\330\262)",
    "16:9 (\331\205\330\261\331\203\330\262)",
    "3:2 (\331\205\330\261\331\203\330\262)",
    "5:3 (\331\205\330\261\331\203\330\262)",
-   "\330\252\331\204\331\202\330\247\330\246\331\212",
    "\331\205\331\204\330\241 \330\247\331\204\330\264\330\247\330\264\330\251 (\330\252\331\205\330"
    "\257\331\212\330\257)",
    "\330\252\331\204\330\247\330\246\331\205 \330\247\331\204\330\264\330\247\330\264\330\251",
    "\330\271\330\257\330\257 \330\265\330\255\331\212\330\255",
-   "\330\247\331\212\331\202\330\247\331\201",
-   "\331\205\330\263\330\247\330\261 \330\247\331\204\330\250\330\257\330\247\331\212\330\251",
    "\331\206\331\202\331\212\330\266 \330\262\331\206 \330\250\330\261\331\206",
    "\330\243\330\256\330\266\330\261 \330\252\331\201\330\247\330\255\331\212",
    "\331\205\330\250\330\261\331\205\330\254 \331\201\330\255\331\204",
@@ -4466,9 +4046,7 @@ static const struct
    "\330\247\331\204\330\250\331\206\331\201\330\263\330\254\331\212 \330\247\331\204\331\203\331"
    "\204\330\247\330\263\331\212\331\203\331\212",
    "\330\243\330\265\331\201\330\261 \331\203\331\204\330\247\330\263\331\212\331\203\331\212",
-   "\331\205\330\256\330\265\330\265",
    "\330\250\331\206\331\201\330\263\330\254\331\212 \330\257\330\247\331\203\331\206",
-   "\330\257\330\261\330\247\331\203\331\210\331\204\330\247",
    "\330\243\330\262\330\261\331\202 \331\205\331\203\331\207\330\261\330\250",
    "\330\247\331\204\330\254\331\206\331\212\330\251 \330\247\331\204\330\257\331\210\330\247\330"
    "\255\330\251",
@@ -4476,11 +4054,8 @@ static const struct
    "\267\330\255\330\251",
    "\330\257\331\201\331\202",
    "\330\260\331\207\330\250\331\212",
-   "\331\205\330\270\331\204\331\205 \330\272\330\261\331\210\331\201\330\250\331\210\331\203\330"
-   "\263",
    "\331\205\330\266\331\212\330\241 \330\272\330\261\331\210\331\201\330\250\331\210\331\203\330"
    "\263",
-   "\331\202\330\261\330\265\330\247\331\206 \330\247\331\204\331\202\331\204\331\210\330\250",
    "\330\243\330\262\330\261\331\202 \330\243\330\261\330\256\330\250\331\212\331\204\331\212",
    "\330\243\330\255\331\205\330\261 \331\202\330\257\331\212\331\205",
    "\330\243\330\262\330\261\331\202 \331\205\331\206\330\252\330\265\331\201 \330\247\331\204\331"
@@ -4490,28 +4065,19 @@ static const struct
    "\330\247\331\204\331\205\330\270\331\204\331\205 \330\247\331\204\331\210\330\255\331\212\330"
    "\257",
    "\330\247\331\204\331\204\331\212\331\204 \330\247\331\204\331\201\330\247\330\252\330\261",
-   "\330\247\331\204\330\270\331\204\330\247\331\205 \330\247\331\204\331\205\330\264\331\205\330"
-   "\263",
-   "\330\247\331\204\331\206\331\210\330\261 \330\247\331\204\331\205\330\264\331\205\330\263",
    "\330\270\331\204\330\247\331\205 \330\247\331\204\330\252\330\247\331\206\330\272\331\210",
    "\331\206\331\210\330\261 \330\247\331\204\330\252\330\247\331\206\330\272\331\210",
    "\330\243\330\255\331\205\330\261 \330\250\330\261\331\203\330\247\331\206\331\212",
    "\330\262\331\206 \330\250\330\261\331\206",
-   "\330\271\330\267\331\204",
-   "\331\205\330\267\330\261",
    "\330\253\331\204\330\254 \330\256\331\201\331\212\331\201",
    "\330\253\331\204\330\254 \331\205\330\253\331\202\331\204",
-   "\331\205\330\261\330\254 \330\247\331\204\331\206\330\254\331\210\331\205",
-   "\330\257\331\210\330\247\331\205\330\251",
    "\330\271\330\261\330\266 \330\264\330\247\330\264\330\251 \330\247\331\204\330\250\330\257\330"
    "\247\331\212\330\251",
    "\330\253\331\206\330\247\330\246\331\212",
    "Sinc / Lanczos3 (\330\250\330\267\331\212\330\241)",
-   "\330\252\331\204\331\202\330\247\330\246\331\212",
    "\330\250\330\257\331\210\331\206",
    "\330\247\331\204\330\243\331\206\330\247\331\204\331\210\330\254 \330\247\331\204\330\243\331"
    "\212\331\205\331\206",
-   "\330\252\330\264\330\272\331\212\331\204",
    "\330\263\330\254\331\204\330\247\330\252 \331\210\331\202\330\252 \330\247\331\204\330\252\330"
    "\264\330\272\331\212\331\204",
    "\330\271\330\257\330\257 \330\247\331\204\330\245\330\267\330\247\330\261\330\247\330\252 \330"
@@ -4528,7 +4094,6 @@ static const struct
 #endif
    "\331\205\331\204\331\201\330\247\330\252 \330\247\331\204\330\255\331\201\330\270",
    "\330\255\330\247\331\204\330\247\330\252 \330\247\331\204\330\255\331\201\330\270",
-   "\330\255\330\247\331\204\330\247\330\252 \330\247\331\204\330\255\331\201\330\270",
    "\330\255\331\201\330\270 \330\247\331\204\330\245\330\271\330\257\330\247\330\257\330\247\330"
    "\252 \331\203\331\200",
    "\330\255\331\201\330\270 \330\247\331\204\330\245\330\271\330\257\330\247\330\257\330\247\330"
@@ -4543,48 +4108,33 @@ static const struct
    "\252 \330\247\331\204\330\261\330\246\331\212\330\263\331\212\330\251",
    "\330\255\331\201\330\270 \330\245\330\271\330\257\330\247\330\257\330\247\330\252 \330\254\330"
    "\257\331\212\330\257\330\251",
-   "\330\255\331\201\330\270 \330\247\331\204\330\255\330\247\331\204\330\251",
    "\330\247\331\204\330\255\331\201\330\270",
    "\331\205\331\202\331\212\330\247\330\263",
    "\331\201\330\255\330\265 \330\247\331\204\331\205\330\263\330\247\330\261",
    "\331\201\330\255\330\265 \330\247\331\204\331\205\331\204\331\201\330\247\330\252",
-   "\331\205\330\256\330\265\330\265",
-   "\330\252\330\256\330\265\331\212\330\265",
    "<\331\201\330\255\330\265 \331\207\330\260\330\247 \330\247\331\204\331\205\330\263\330\247\330"
    "\261>",
-   "\331\204\330\247\330\264\331\212\330\241",
    "\331\201\330\255\330\265 \330\250\330\257\331\210\331\206 \331\205\330\250\330\247\330\261\330"
    "\247\330\251 \330\243\330\263\330\247\330\263\331\212\330\251",
    "\331\204\331\202\330\267\330\247\330\252 \330\247\331\204\330\264\330\247\330\264\330\251",
    "\330\247\330\252\330\254\330\247\331\207 \330\247\331\204\330\264\330\247\330\264\330\251",
    "\330\257\331\202\330\251 \330\247\331\204\330\264\330\247\330\264\330\251",
-   "\330\263\330\261\331\212\330\271",
-   "\330\271\330\247\330\257\331\212",
    "\330\250\330\255\330\253",
    "\330\253\331\210\330\247\331\206\331\212",
    "\330\255\330\257\330\257 \331\205\331\204\331\201",
-   "\330\252\331\204\331\202\330\247\330\246\331\212",
-   "\330\247\331\204\330\245\330\271\330\257\330\247\330\257\330\247\330\252",
-   "\330\247\331\204\330\245\330\271\330\257\330\247\330\257\330\247\330\252",
-   "\330\247\331\204\330\245\330\271\330\257\330\247\330\257\330\247\330\252",
    "\330\252\330\271\331\212\331\212\331\206 \330\261\330\247\330\250\330\267\330\251 \330\243\330"
    "\263\330\247\330\263\331\212\330\251",
    "\330\264\331\212\330\257\330\261 \330\247\331\204\330\270\331\204\330\247\331\204",
-   "\330\252\330\267\330\250\331\212\331\202 \330\247\331\204\330\252\330\272\331\212\331\212\330"
-   "\261\330\247\330\252",
    "\330\247\331\204\330\270\331\204\330\247\331\204",
    "\330\250\331\210\331\203\331\212\331\207",
    "\330\247\331\204\330\264\330\261\331\212\330\267",
    "\330\247\331\204\330\253\331\204\330\254 \330\247\331\204\330\250\330\263\331\212\330\267",
-   "\330\247\331\204\330\253\331\204\330\254",
    "\330\261\331\202\330\247\331\202\330\251 \330\253\331\204\330\254",
    "\331\205\330\264\330\247\331\207\330\257\330\251 \331\205\331\204\331\201\330\247\330\252 \330"
    "\264\330\247\331\207\330\261 \331\204\331\204\330\252\330\272\331\212\331\212\330\261\330\247"
    "\330\252",
    "\330\245\330\270\331\207\330\247\330\261 \330\247\331\204\330\245\330\271\330\257\330\247\330"
    "\257\330\247\330\252 \330\247\331\204\331\205\330\252\331\202\330\257\331\205\330\251",
-   "\330\247\331\204\331\203\331\204",
-   "\331\205\330\256\330\265\330\265",
    "\330\245\330\270\331\207\330\247\330\261 \330\247\331\204\331\205\331\204\331\201\330\247\330"
    "\252 \331\210\330\247\331\204\331\205\330\254\331\204\330\257\330\247\330\252 \330\247\331\204"
    "\331\205\330\256\331\201\331\212\330\251",
@@ -4598,7 +4148,6 @@ static const struct
    "\247\330\257\330\251 \331\205\330\255\330\252\331\203\331\212",
    "\331\205\330\271\330\257\331\204 \330\247\331\204\330\255\330\261\331\203\330\251 \330\247\331"
    "\204\330\250\330\267\331\212\330\246\330\251",
-   "\330\247\331\204\330\265\331\210\330\252",
    "\330\247\331\204\331\205\331\210\330\247\330\265\331\201\330\247\330\252",
    "\330\252\330\264\330\272\331\212\331\204 \330\247\331\204\331\206\331\210\330\247\330\251",
    "\330\252\330\264\330\272\331\212\331\204 \330\261\331\212\331\205\331\210\330\252 \330\261\331"
@@ -4666,7 +4215,6 @@ static const struct
    "\331\210\330\247\330\254\331\207\330\251 \330\247\331\204\331\206\330\270\330\247\331\205",
    "\330\245\330\265\330\257\330\247\330\261 Git",
    "\330\245\330\265\330\257\330\247\330\261 Lakka",
-   "\331\206\331\205\330\267 \330\247\331\204\330\245\331\212\331\202\330\247\330\271",
    "\331\205\330\265\330\257\330\261 \330\247\331\204\330\267\330\247\331\202\330\251",
    "\330\252\331\205\331\221 \330\247\331\204\330\264\331\221\330\255\331\206",
    "\330\264\330\255\331\206",
@@ -4676,20 +4224,11 @@ static const struct
    "\331\205\330\264\330\272\331\204 \330\263\331\212\330\247\331\202 \330\247\331\204\331\201\331"
    "\212\330\257\331\212\331\210",
    "\330\247\331\204\331\206\330\270\330\247\331\205",
-   "\330\243\330\256\330\260 \331\204\331\202\330\267\330\251 \331\204\331\204\330\264\330\247\330"
-   "\264\330\251",
    "\331\205\331\207\330\247\331\205 \331\205\330\267\330\261\331\210\330\255\330\251",
-   "\330\247\331\204\330\265\331\210\330\261\330\251 \330\247\331\204\331\205\330\265\330\272\330"
-   "\261\330\251 \330\247\331\204\330\261\330\246\331\212\330\263\331\212\330\251",
-   "\330\247\331\204\330\265\331\210\330\261\330\251 \330\247\331\204\331\205\330\265\330\272\330"
-   "\261\330\251",
    "\330\247\331\204\330\265\331\210\330\261\330\251 \330\247\331\204\331\205\330\265\330\272\330"
    "\261\330\251 \330\247\331\204\330\261\330\246\331\212\330\263\331\212\330\251",
    "\330\265\331\210\330\261\330\251 \331\205\330\265\330\272\330\261\330\251 \330\243\330\271\331"
    "\204\331\211",
-   "\330\264\331\203\331\204 \330\247\331\204\330\272\331\204\330\247\331\201",
-   "\331\204\331\202\330\267\330\251 \330\247\331\204\330\264\330\247\330\264\330\251",
-   "\330\271\331\206\331\210\330\247\331\206 \330\247\331\204\330\264\330\247\330\264\330\251",
    "\331\201\330\247\330\265\331\204 \330\247\331\204\330\252\330\247\330\261\331\212\330\256",
    "\331\212\331\210\331\205/\330\264\331\207\330\261",
    "\331\212\331\210\331\205 / \330\264\331\207\330\261 / \330\263\331\206\330\251",
@@ -4700,9 +4239,6 @@ static const struct
    "\256 \331\210\330\247\331\204\331\210\331\202\330\252",
    "\330\264\331\207\330\261/\331\212\331\210\331\205",
    "\330\264\331\207\330\261/\331\212\331\210\331\205/\330\263\331\206\330\251",
-   "MM-YYYY HH:MM (AM/PM)",
-   "\330\252\331\204\331\202\330\247\330\246\331\212",
-   "\331\212\330\257\331\210\331\212",
    "\331\206\331\205\330\267 \330\247\331\204\330\252\330\247\330\261\331\212\330\256 \331\210\330"
    "\247\331\204\331\210\331\202\330\252",
    "YYY-MM",
@@ -4712,7 +4248,6 @@ static const struct
    "\330\247\331\204\331\205\331\206\330\267\331\202\330\251 \330\247\331\204\330\262\331\205\331"
    "\206\331\212\330\251",
 #endif
-   "\330\253\331\210\330\247\331\206\331\212",
    "\330\247\331\204\330\252\331\210\331\202\331\212\330\252",
    "\330\265\330\255\331\212\330\255",
    "\331\205\331\201\330\252\330\247\330\255 \330\252\330\250\330\253 \330\252\331\210\331\212\330"
@@ -4752,8 +4287,6 @@ static const struct
    "\330\247\331\204\331\205\330\263\330\252\330\256\330\257\331\205",
    "\331\210\330\247\330\254\331\207\330\251 \330\247\331\204\331\205\330\263\330\252\330\256\330"
    "\257\331\205",
-   "\330\247\331\204\331\204\330\272\330\251",
-   "\330\247\331\204\331\205\330\263\330\252\330\256\330\257\331\205",
    "\330\247\330\263\330\252\330\256\330\257\330\247\331\205 \330\271\330\247\330\261\330\266 \330"
    "\247\331\204\330\265\331\210\330\261 \330\247\331\204\331\205\330\257\331\205\330\254",
    "\330\247\330\263\330\252\330\256\330\257\330\247\331\205 \331\205\330\264\330\272\331\204 \330"
@@ -4771,9 +4304,6 @@ static const struct
    "Vsync (Adaptive) \330\252\331\203\331\212\331\201\331\212\330\251",
    "\330\247\331\204\330\263\331\205\330\247\330\255 \330\250\330\247\331\204\330\252\330\257\331"
    "\210\331\212\330\261",
-   "\330\247\331\204\330\245\330\271\330\257\330\247\330\257\330\247\330\252",
-   "\331\205\330\256\330\265\330\265",
-   "\331\206\330\263\330\250\330\251 \330\247\331\204\330\254\330\247\331\206\330\250",
    "\330\245\330\257\330\261\330\247\330\254 \330\247\331\204\330\245\330\267\330\247\330\261 \330"
    "\247\331\204\330\243\330\263\331\210\330\257",
 #ifdef HAVE_ODROIDGO2
@@ -4804,8 +4334,6 @@ static const struct
 #endif
    "\330\252\330\271\330\267\331\212\331\204 \330\252\331\203\331\210\331\212\331\206 \330\263\330"
    "\267\330\255 \330\247\331\204\331\205\331\203\330\252\330\250",
-   "\330\247\331\204\330\247\331\201\330\252\330\261\330\247\330\266\331\212",
-   "\330\247\331\204\330\247\331\201\330\252\330\261\330\247\330\266\331\212",
    "\331\206\330\270\330\247\331\205 \330\252\330\264\330\272\331\212\331\204 \330\247\331\204\331"
    "\201\331\212\330\257\331\212\331\210",
    "\331\205\330\264\330\272\331\204 \330\247\331\204\330\261\330\263\331\210\331\205\330\247\330"
@@ -4821,13 +4349,10 @@ static const struct
    "\331\201\331\204\330\252\330\261 \331\201\331\204\331\212\331\203\330\261",
    "\330\245\330\262\330\247\331\204\330\251 \331\201\331\204\330\252\330\261 \330\247\331\204\331"
    "\201\331\212\330\257\331\212\331\210",
-   "\330\245\330\264\330\271\330\247\330\261\330\247\330\252 \330\271\331\204\331\211 \330\247\331"
-   "\204\330\264\330\247\330\264\330\251",
    "\330\256\330\267 \330\247\331\204\330\245\330\264\330\271\330\247\330\261\330\247\330\252",
    "\330\255\330\254\331\205 \330\247\331\204\330\245\330\264\330\271\330\247\330\261\330\247\330"
    "\252",
    "\330\252\330\271\330\267\331\212\331\204 \330\247\331\204\331\202\331\210\330\251 sRGB FBO",
-   "\330\252\331\204\331\202\330\247\330\246\331\212",
    "\331\210\330\266\330\271 \331\205\331\204\330\241 \330\247\331\204\330\264\330\247\330\264\330"
    "\251",
    "\330\271\330\261\330\266 \331\205\331\204\330\241 \330\247\331\204\330\264\330\247\330\264\330"
@@ -4842,7 +4367,6 @@ static const struct
    "\331\205\330\251",
    "\330\245\330\267\330\247\330\261\330\247\330\252 \331\205\330\262\330\247\331\205\331\206\330"
    "\251 GPU \330\247\331\204\330\265\330\247\330\261\331\205\330\251",
-   "\330\247\331\204\330\247\331\201\330\252\330\261\330\247\330\266\331\212",
    "\330\257\331\202\331\212\331\202",
    "\331\204\331\210\331\206 \330\256\331\204\331\201\331\212\330\251 \330\247\331\204\330\245\330"
    "\264\330\271\330\247\330\261\330\247\330\252 (\330\243\330\262\330\261\331\202)",
@@ -4857,8 +4381,6 @@ static const struct
    "\331\204\331\210\331\206 \330\247\331\204\330\245\330\264\330\271\330\247\330\261\330\247\330"
    "\252 (\330\243\330\262\330\261\331\202)",
    "\331\204\331\210\331\206 \330\247\331\204\330\245\330\264\330\271\330\247\330\261\330\247\330"
-   "\252 (\330\243\330\256\330\266\330\261)",
-   "\331\204\331\210\331\206 \330\247\331\204\330\245\330\264\330\271\330\247\330\261\330\247\330"
    "\252 (\330\247\330\255\331\205\330\261)",
    "\331\205\331\210\330\266\330\271 \330\247\331\204\330\245\330\264\330\271\330\247\330\261 (\331"
    "\207\331\210\330\261\331\212\330\262\331\210\331\206\330\252\330\247\331\204\331\212)",
@@ -4869,19 +4391,10 @@ static const struct
    "\330\252\331\201\330\271\331\212\331\204 \331\205\331\204\330\241 \330\247\331\204\330\264\330"
    "\247\330\264\330\251 \331\201\331\210\331\202 \330\247\331\204\331\206\331\210\330\252\330\264 "
    "\331\201\331\212 \330\243\330\254\331\207\330\262\330\251 Android \331\210 iOS",
-   "\330\257\330\247\330\246\331\205\330\247",
-   "\330\252\331\204\331\202\330\247\330\246\331\212",
-   "\330\257\330\247\330\246\331\205\330\247",
-   "\330\252\331\204\331\202\330\247\330\246\331\212",
-   "\331\204\330\247\330\264\331\212\330\241",
-   "\330\271\330\247\330\257\331\212",
-   "\330\247\331\204\331\205\330\256\330\261\330\254",
    "\330\252\330\265\330\255\331\212\330\255 Overscan (\330\243\330\263\331\201\331\204)",
    "\330\252\330\265\330\255\331\212\330\255 Overscan (\330\243\330\271\331\204\331\211)",
    "\330\247\330\263\330\252\330\256\330\257\330\247\331\205 \330\252\330\263\330\254\331\212\331"
    "\204 \330\271\330\247\331\205\331\204 \330\247\331\204\330\252\330\265\331\201\331\212\330\251",
-   "\331\205\330\256\330\265\330\265",
-   "\331\205\330\256\330\265\330\265",
    "\330\254\331\210\330\257\330\251 \330\247\331\204\330\252\330\263\330\254\331\212\331\204",
    "\331\205\331\210\330\247\330\266\331\212\330\271 \330\247\331\204\330\252\330\263\330\254\331"
    "\212\331\204",
@@ -4896,32 +4409,18 @@ static const struct
 #endif
    "\330\252\330\257\331\210\331\212\330\261 \330\247\331\204\331\201\331\212\330\257\331\212\331"
    "\210",
-   "\330\271\330\247\330\257\331\212",
    "\331\205\331\202\331\212\330\247\330\263 \330\247\331\204\331\206\330\247\331\201\330\260\330"
    "\251",
-   "\330\271\330\257\330\257 \330\265\330\255\331\212\330\255",
    "\330\247\331\204\331\202\331\212\330\247\330\263",
-   "\330\243\330\271\331\204\331\211",
-   "\330\252\331\204\331\202\330\247\330\246\331\212",
-   "\330\247\331\204\331\201\331\204\330\252\330\261",
-   "\330\271\330\257\330\257 \330\265\330\255\331\212\330\255",
-   "\330\264\331\212\330\257\330\261 \330\247\331\204\330\270\331\204\330\247\331\204",
    "\330\247\330\261\330\252\331\201\330\247\330\271 \330\247\331\204\331\206\330\247\331\201\330"
    "\260\330\251",
    "\330\271\330\261\330\266 \330\247\331\204\331\206\330\247\331\201\330\260\330\251",
-   "\331\204\330\247\330\264\331\212\330\241",
-   "\331\205\331\202\331\212\330\247\330\263",
-   "\330\247\331\204\331\201\331\212\330\257\331\212\331\210",
    "\330\264\330\261\330\247\330\246\330\255 \330\247\331\204\331\201\331\212\330\257\331\212\331"
    "\210",
    "\330\252\330\243\330\256\331\212\330\261 \330\247\331\204\330\252\330\270\331\204\331\212\331"
    "\204 \330\247\331\204\330\252\331\204\331\202\330\247\330\246\331\212",
-   "\330\264\330\261\330\247\330\246\330\255 \330\247\331\204\331\201\331\212\330\257\331\212\331"
-   "\210",
    "\330\252\330\265\330\247\330\261\331\212\330\255 \330\247\331\204\330\264\330\261\331\212\330"
    "\267",
-   "\331\205\330\271\331\204\331\205\330\247\330\252 \330\247\331\204\331\205\330\264\331\207\330"
-   "\257",
    "\330\245\330\262\330\247\331\204\330\251 \330\247\331\204\330\245\330\271\330\257\330\247\330"
    "\257 \330\247\331\204\331\205\330\263\330\250\331\202 \330\247\331\204\330\243\330\263\330\247"
    "\330\263\331\212",
@@ -4938,8 +4437,6 @@ static const struct
    "\271\330\250\330\251",
    "\330\247\330\255\331\201\330\270 \330\247\331\204\330\252\330\254\331\207\331\212\330\262 \330"
    "\247\331\204\330\271\330\247\331\205",
-   "\330\255\331\201\330\270 \330\252\330\254\331\207\331\212\330\262 \331\205\330\263\330\247\330"
-   "\261 \330\247\331\204\331\205\330\255\330\252\331\210\331\211",
    "\330\247\331\204\330\263\331\212\330\247\331\202 \330\247\331\204\331\205\330\264\330\252\330"
    "\261\331\203 \331\204\331\204\330\243\330\254\331\207\330\262\330\251",
    "\330\252\330\265\331\201\331\212\330\251 \330\253\331\206\330\247\330\246\331\212\330\251 \330"
@@ -4947,26 +4444,14 @@ static const struct
    "\330\252\330\265\331\201\331\212\330\251 \331\206\330\247\330\271\331\205\330\251",
    "\330\253\331\206\330\247\330\246\331\212 \330\247\331\204\330\243\330\250\330\271\330\247\330"
    "\257",
-   "\331\205\330\256\330\265\330\265",
    "\331\205\330\255\331\204\331\212",
-   "\330\252\331\210\331\212\330\252\330\264",
-   "\331\212\331\210\330\252\331\212\331\210\330\250",
    "\330\254\331\210\330\257\330\251 \330\247\331\204\330\250\330\253",
-   "\330\252\331\204\331\202\330\247\330\246\331\212",
-   "\330\252\331\204\331\202\330\247\330\246\331\212",
-   "\330\247\331\204\331\205\330\262\330\247\331\205\331\206\330\251",
    "\331\201\331\212\330\257\331\212\331\210\331\207\330\247\330\252",
-   "\330\247\331\204\330\247\331\201\330\252\330\261\330\247\330\266\331\212",
-   "\330\252\331\204\331\202\330\247\330\246\331\212",
-   "\331\205\330\252\331\210\330\247\330\262\331\206",
-   "\330\247\331\204\330\243\330\257\330\247\330\241",
    "\331\206\330\263\330\250\330\251 \330\247\331\204\330\254\331\210\330\247\331\206\330\250 \330"
    "\247\331\204\331\205\330\256\330\265\330\265\330\251 (\330\247\331\204\330\247\330\261\330\252"
    "\331\201\330\247\330\271)",
    "\331\206\330\263\330\250\330\251 \330\247\331\204\330\254\331\210\330\247\331\206\330\250 \330"
    "\247\331\204\331\205\330\256\330\265\330\265\330\251 (\330\247\331\204\330\271\330\261\330\266)",
-   "\331\206\330\263\330\250\330\251 \330\247\331\204\330\254\331\210\330\247\331\206\330\250 \330"
-   "\247\331\204\331\205\330\256\330\265\330\265\330\251 (\331\205\331\210\330\266\330\271 X)",
    "\331\206\330\263\330\250\330\251 \330\247\331\204\330\254\331\210\330\247\331\206\330\250 \330"
    "\247\331\204\331\205\330\256\330\265\330\265\330\251 (\331\205\331\210\330\266\330\271 X)",
    "\330\252\330\271\331\212\331\212\331\206 \330\271\330\261\330\266 \330\247\331\204\330\264\330"
@@ -4981,8 +4466,6 @@ static const struct
    "\204\330\243\331\202\330\265\331\211",
    "\330\247\330\263\330\252\330\256\330\257\330\247\331\205 \330\255\330\254\331\205 \330\247\331"
    "\204\331\206\330\247\331\201\330\260\330\251 \330\247\331\204\331\205\330\256\330\265\330\265",
-   "\330\247\330\261\330\252\331\201\330\247\330\271 \330\247\331\204\331\206\330\247\331\201\330"
-   "\260\330\251",
    "\330\245\330\262\330\247\330\255\330\251 \330\247\331\204\330\264\330\247\330\264\330\251 \330"
    "\247\331\204\330\243\331\201\331\202\331\212\330\251",
    "\330\264\331\201\330\247\331\201\331\212\330\251 \330\247\331\204\331\206\330\247\331\201\330"
@@ -4991,7 +4474,6 @@ static const struct
    "\247\331\201\330\260\330\251 \331\210\330\255\330\254\331\205\331\207\330\247",
    "\330\245\330\270\331\207\330\247\330\261 \330\262\331\212\331\206\330\251 \330\247\331\204\331"
    "\206\330\247\331\201\330\260\330\251",
-   "\330\271\330\261\330\266 \330\247\331\204\331\206\330\247\331\201\330\260\330\251",
    "\330\247\331\204\331\205\330\262\330\247\331\205\331\206\330\251 \331\205\330\271 \330\245\330"
    "\267\330\247\330\261 \330\247\331\204\331\205\330\255\330\252\331\210\331\211 \330\247\331\204"
    "\331\203\330\247\331\205\331\204 (G-Sync, FreeSync)",
@@ -5001,16 +4483,8 @@ static const struct
    "\330\252\331\205\331\203\331\212\331\206 Wi-Fi",
    "\330\247\331\204\330\247\330\252\330\265\330\247\331\204 \330\250\330\247\331\204\330\264\330"
    "\250\331\203\330\251",
-   "\330\247\331\204\330\247\330\252\330\265\330\247\331\204 \330\250\330\247\331\204\330\264\330"
-   "\250\331\203\330\251",
-   "\331\206\330\270\330\247\331\205 \330\252\330\264\330\272\331\212\331\204 \330\247\331\204\331"
-   "\210\330\247\331\212-\331\201\330\247\331\212",
-   "\331\204\330\247\330\264\331\212\330\241",
-   "\330\271\330\247\330\257\331\212",
-   "\330\252\331\204\331\202\330\247\330\246\331\212",
    "\330\247\331\206\330\271\331\203\330\247\330\263 \330\252\331\204\331\202\330\247\330\246\331"
    "\212",
-   "\331\205\330\256\330\265\330\265",
    "\331\201\331\206 \330\247\331\204\330\257\331\210\330\252",
    "\331\210\330\247\330\254\331\207\330\251 \331\205\330\263\330\252\330\256\330\257\331\205 \331"
    "\205\330\263\330\267\330\255\330\251",
@@ -5021,36 +4495,22 @@ static const struct
    "\331\206\330\270\330\247\331\205 retro",
    "\331\205\331\206\331\207\330\254\331\212",
    "\330\243\330\250\331\204 \330\243\330\256\330\266\330\261",
-   "\331\205\330\270\331\204\331\205",
-   "\330\250\331\206\331\201\330\263\330\254\331\212 \330\257\330\247\331\203\331\206",
    "\330\243\330\262\330\261\331\202 \331\203\331\207\330\261\330\250\330\247\330\246\331\212",
    "\330\243\330\255\331\205\330\261 \330\247\331\204\330\271\330\247\330\246\331\204\330\251",
    "\330\263\330\247\330\256\331\206 \331\205\330\264\330\252\330\271\331\204",
    "\331\205\331\203\330\271\330\250 \330\243\330\261\330\254\331\210\330\247\331\206\331\212",
-   "\330\260\331\207\330\250\331\212",
    "\330\250\330\261\330\257 \330\254\331\204\331\212\330\257\331\212",
-   "\330\243\330\255\331\205\330\261 \331\202\330\257\331\212\331\205",
    "\331\205\330\266\331\212\330\241",
    "\330\243\330\256\330\266\330\261 \331\204\331\212\331\205\331\212",
    "\331\205\331\206\330\252\330\265\331\201",
-   "\330\243\330\262\330\261\331\202 \331\205\331\206\330\252\330\265\331\201 \330\247\331\204\331"
-   "\204\331\212\331\204",
    "\330\243\330\262\330\261\331\202 \330\265\330\250\330\247\330\255\330\247",
    "\330\250\331\212\331\203\330\247\330\264\331\210 \330\247\331\204\330\243\330\265\331\201\330"
    "\261",
    "\330\264\330\271\330\247\330\271 \330\247\331\204\330\264\331\205\330\263",
    "\330\252\330\255\330\252 \330\247\331\204\330\250\330\255\330\261",
-   "\330\243\330\255\331\205\330\261 \330\250\330\261\331\203\330\247\331\206\331\212",
-   "\330\252\330\243\330\253\331\212\330\261\330\247\330\252 \330\247\331\204\330\270\331\204",
    "\331\206\330\271\331\205",
    "\331\205\331\201\330\252\330\247\330\255 \330\250\330\253 \331\212\331\210\330\252\331\212\331"
    "\210\330\250",
-   "\330\252\330\265\330\247\330\261\331\212\330\255 \330\247\331\204\330\264\330\261\331\212\330"
-   "\267",
-   "\330\252\330\265\330\247\330\261\331\212\330\255 \330\247\331\204\330\264\330\261\331\212\330"
-   "\267",
-   "\330\252\330\265\330\247\330\261\331\212\330\255 \330\247\331\204\330\264\330\261\331\212\330"
-   "\267",
    "\330\252\330\272\331\212\331\212\330\261 \330\245\330\271\330\257\330\247\330\257\330\247\330"
    "\252 \330\261\330\247\330\265\330\257 \330\245\331\205\331\203\330\247\331\206\331\212\330\251 "
    "\330\247\331\204\331\210\330\265\331\210\331\204.",
@@ -5090,12 +4550,6 @@ static const struct
    "\204 \330\247\331\204\331\202\330\247\330\246\331\205\330\251 \330\247\331\204\331\205\330\263"
    "\330\252\330\256\330\257\331\205\330\251 \330\250\331\210\330\247\330\263\330\267\330\251 RetroA"
    "rch \331\201\331\212 \331\207\330\260\330\247 \330\247\331\204\331\205\330\263\330\247\330\261.",
-   "\330\252\330\254\330\247\331\210\330\262 \330\254\331\207\330\247\330\262 \330\247\331\204\330"
-   "\265\331\210\330\252 \330\247\331\204\330\247\331\201\330\252\330\261\330\247\330\266\331\212 "
-   "\330\247\331\204\330\260\331\212 \331\212\330\263\330\252\330\256\330\257\331\205\331\207 \331"
-   "\205\330\264\330\272\331\204 \330\247\331\204\330\265\331\210\330\252. \331\212\330\271\330\252"
-   "\331\205\330\257 \331\207\330\260\330\247 \330\271\331\204\331\211 \330\247\331\204\331\205\330"
-   "\264\330\272\331\204.",
    "\331\205\331\204\330\255\331\202 DSP \330\247\331\204\330\265\331\210\330\252\331\212 \330\247"
    "\331\204\330\260\331\212 \331\212\330\271\330\247\331\204\330\254 \330\247\331\204\330\265\331"
    "\210\330\252 \331\202\330\250\331\204 \330\245\330\261\330\263\330\247\331\204\331\207 \330\245"
@@ -5417,11 +4871,6 @@ static const struct
    "\330\247 \331\204\331\205 \330\252\331\203\331\206 \330\247\331\204\330\265\331\210\330\261\330"
    "\251 \330\252\330\252\330\261\331\203\330\262 \330\250\330\264\331\203\331\204 \330\265\330\255"
    "\331\212\330\255 \330\271\331\204\331\211 \330\247\331\204\330\271\330\261\330\266.",
-   "\330\257\331\210\330\261\330\251 \331\205\331\206 \330\256\331\204\330\247\331\204 \331\207\330"
-   "\260\331\207 \330\247\331\204\330\256\331\212\330\247\330\261\330\247\330\252 \330\245\330\260"
-   "\330\247 \331\204\331\205 \330\252\331\203\331\206 \330\247\331\204\330\265\331\210\330\261\330"
-   "\251 \330\252\330\252\330\261\331\203\330\262 \330\250\330\264\331\203\331\204 \330\265\330\255"
-   "\331\212\330\255 \330\271\331\204\331\211 \330\247\331\204\330\271\330\261\330\266.",
    "\330\271\330\261\330\266 \330\271\331\205\331\204\331\212\330\247\330\252 \330\247\331\204\330"
    "\250\330\255\330\253 \330\247\331\204\330\263\330\247\330\250\331\202\330\251.",
    "\330\271\330\261\330\266 \331\202\331\210\330\247\330\271\330\257 \330\247\331\204\330\250\331"
@@ -5707,12 +5156,6 @@ static const struct
    "\204\330\255\330\261\331\203\330\251 \330\247\331\204\330\250\330\267\331\212\330\246\330\251 "
    "\331\210\330\247\331\204\330\263\330\261\330\271\330\251 \330\247\331\204\330\271\330\247\330"
    "\257\331\212\330\251.",
-   "\331\212\330\262\331\212\330\257 \331\205\331\206 \331\201\331\207\330\261\330\263 \331\201\330"
-   "\252\330\255\330\251 \330\255\331\201\330\270 \330\247\331\204\330\255\330\247\331\204\330\251 "
-   "\330\247\331\204\331\205\330\255\330\257\330\257 \330\255\330\247\331\204\331\212\330\247.",
-   "\331\212\330\262\331\212\330\257 \331\205\331\206 \331\201\331\207\330\261\330\263 \331\201\330"
-   "\252\330\255\330\251 \330\255\331\201\330\270 \330\247\331\204\330\255\330\247\331\204\330\251 "
-   "\330\247\331\204\331\205\330\255\330\257\330\257 \330\255\330\247\331\204\331\212\330\247.",
    "\330\250\330\257\330\241/\330\245\331\212\331\202\330\247\331\201 \330\252\330\264\330\272\331"
    "\212\331\204 \330\247\331\204\330\254\331\204\330\263\330\251 \330\247\331\204\330\255\330\247"
    "\331\204\331\212\330\251 \330\245\331\204\331\211 \331\205\331\206\330\265\330\251 \331\201\331"
@@ -5724,8 +5167,6 @@ static const struct
    "\202\330\251 WIMP (\331\210\331\212\331\206\330\257\331\210\330\262\330\214 \330\243\331\212\331"
    "\202\331\210\331\206\330\247\330\252 \331\210\331\202\331\210\330\247\330\246\331\205 \331\210"
    "\330\267\330\247\331\202\331\205).",
-   "\331\212\330\262\331\212\330\257 \331\205\330\263\330\252\331\210\331\211 \330\265\331\210\330"
-   "\252 \330\247\331\204\330\245\330\256\330\261\330\247\330\254",
    "\331\212\330\262\331\212\330\257 \331\205\330\263\330\252\331\210\331\211 \330\265\331\210\330"
    "\252 \330\247\331\204\330\245\330\256\330\261\330\247\330\254",
 #ifdef GEKKO
@@ -6119,20 +5560,6 @@ static const struct
    "\247\330\257\330\251 \330\247\331\204\330\252\330\264\330\272\331\212\331\204\".",
    "\330\245\330\270\331\207\330\247\330\261 \330\256\331\220\331\212\330\247\330\261 \"\330\247\331"
    "\204\330\245\330\272\331\204\330\247\331\202\".",
-   "\330\252\331\205\331\203\331\212\331\206 \330\252\330\271\330\250\330\246\330\251 \330\247\331"
-   "\204\331\205\330\263\330\247\330\255\330\251 \330\272\331\212\330\261 \330\247\331\204\331\205"
-   "\330\263\330\252\330\256\330\257\331\205\330\251 \331\201\331\212 \330\247\331\204\330\265\331"
-   "\210\330\261 \330\247\331\204\331\205\330\265\330\272\330\261\330\251 \331\205\330\271 \330\256"
-   "\331\204\331\201\331\212\330\251 \330\265\331\204\330\250\330\251. \331\207\330\260\330\247 \331"
-   "\212\330\266\331\205\331\206 \330\255\330\254\331\205 \330\271\330\261\330\266 \331\205\331\210"
-   "\330\255\330\257 \331\204\330\254\331\205\331\212\330\271 \330\247\331\204\330\265\331\210\330"
-   "\261\330\214 \331\210\330\252\330\255\330\263\331\212\331\206 \331\205\330\270\331\207\330\261 "
-   "\330\247\331\204\331\202\330\247\330\246\331\205\330\251 \330\271\331\206\330\257 \330\271\330"
-   "\261\330\266 \330\247\331\204\330\265\331\210\330\261 \330\247\331\204\331\205\330\265\330\272"
-   "\330\261\330\251 \331\204\331\204\331\205\330\255\330\252\331\210\331\211 \330\247\331\204\331"
-   "\205\330\256\330\252\331\204\330\267 \331\205\330\271 \330\243\330\250\330\271\330\247\330\257 "
-   "\330\243\330\263\330\247\330\263\331\212\330\251 \331\205\330\256\330\252\331\204\331\201\330"
-   "\251.",
    "\330\261\331\201\330\271 \331\205\330\263\330\252\331\210\331\211 \330\247\331\204\330\265\331"
    "\210\330\261 \330\247\331\204\331\205\330\265\330\272\330\261\330\251 \330\252\331\204\331\202"
    "\330\247\330\246\331\212\330\247\331\213 \331\205\330\271 \330\271\330\261\330\266 / \330\247"
@@ -6357,11 +5784,6 @@ static const struct
    "\331\212\331\204 \331\205\331\204\331\201\330\247\330\252 \330\245\330\271\330\247\330\257\330"
    "\251 \330\252\330\271\331\212\331\212\331\206 \330\247\331\204\330\245\330\257\330\256\330\247"
    "\331\204.",
-   "\330\271\330\261\330\266 \330\261\330\263\330\247\331\204\330\251 \330\271\331\204\331\211 \330"
-   "\247\331\204\330\264\330\247\330\264\330\251 \330\271\331\206\330\257 \330\252\330\255\331\205"
-   "\331\212\331\204 \331\205\331\204\331\201\330\247\330\252 \330\245\330\271\330\247\330\257\330"
-   "\251 \330\252\330\271\331\212\331\212\331\206 \330\247\331\204\330\245\330\257\330\256\330\247"
-   "\331\204.",
    "\330\252\330\255\330\257\331\212\330\257 \331\205\330\257\330\251 \330\261\330\263\330\247\331"
    "\204\330\251 \331\204\331\202\330\267\330\251 \330\247\331\204\330\264\330\247\330\264\330\251 "
    "\330\271\331\204\331\211 \330\247\331\204\330\264\330\247\330\264\330\251.",
@@ -6560,8 +5982,6 @@ static const struct
    "\331\212\330\252\331\205 \330\252\330\256\330\262\331\212\331\206 \330\245\330\271\330\257\330"
    "\247\330\257\330\247\330\252 \330\247\331\204\330\252\330\263\330\254\331\212\331\204 \331\201"
    "\331\212 \331\207\330\260\330\247 \330\247\331\204\331\205\330\263\330\247\330\261.",
-   "\330\252\330\272\331\212\331\212\330\261 \330\245\330\271\330\257\330\247\330\257\330\247\330"
-   "\252 \330\247\331\204\330\252\330\263\330\254\331\212\331\204.",
    "\330\245\330\271\330\247\330\257\330\251 \330\252\330\263\331\205\331\212\330\251 \330\271\331"
    "\206\331\210\330\247\331\206 \330\247\331\204\330\245\330\257\330\256\330\247\331\204.",
    "\330\245\330\271\330\247\330\257\330\251 \330\266\330\250\330\267 \330\247\331\204\330\245\330"
@@ -6653,8 +6073,6 @@ static const struct
    "\330\255\331\201\330\270 \330\247\331\204\330\255\330\247\331\204\330\251 \331\201\331\212 \330"
    "\247\331\204\330\256\330\247\331\206\330\251 \330\247\331\204\331\205\330\255\330\257\330\257"
    "\330\251 \330\255\330\247\331\204\331\212\330\247.",
-   "\330\252\330\272\331\212\331\212\330\261 \330\247\330\271\330\257\330\247\330\257\330\247\330"
-   "\252 \330\247\331\204\331\206\331\210\330\247\330\251.",
    "\331\201\330\255\330\265 \330\247\331\204\331\205\330\263\330\247\330\261 \330\250\330\255\330"
    "\253\331\213\330\247 \330\271\331\206 \331\205\330\255\330\252\331\210\331\211 \331\212\330\267"
    "\330\247\330\250\331\202 \331\202\330\247\330\271\330\257\330\251 \330\247\331\204\330\250\331"
@@ -6987,11 +6405,6 @@ static const struct
    "\330\265\330\261\330\247\330\255\330\251 \331\210\330\266\330\271 \330\247\331\204\330\252\330"
    "\256\330\262\331\212\331\206 \330\247\331\204\331\205\330\244\331\202\330\252 \330\247\331\204"
    "\331\205\330\255\330\257\330\257.",
-   "\331\212\331\204\330\272\331\212 \331\205\330\264\330\272\331\204 \330\247\331\204\331\201\331"
-   "\212\330\257\331\212\331\210 \330\243\331\206 \331\212\330\263\330\252\330\256\330\257\331\205 "
-   "\330\265\330\261\330\247\330\255\330\251 \331\210\330\266\330\271 \330\247\331\204\330\252\330"
-   "\256\330\262\331\212\331\206 \330\247\331\204\331\205\330\244\331\202\330\252 \330\247\331\204"
-   "\331\205\330\255\330\257\330\257.",
    "\330\255\330\257\330\257 \330\264\330\247\330\264\330\251 \330\247\331\204\330\271\330\261\330"
    "\266 \330\247\331\204\330\252\331\212 \330\263\331\212\330\252\331\205 \330\247\330\263\330\252"
    "\330\256\330\257\330\247\331\205\331\207\330\247.",
@@ -7042,9 +6455,6 @@ static const struct
    "\330\243\330\263\330\247\330\263\331\212\330\251.",
    "\330\252\330\272\331\212\331\212\330\261 \330\245\330\271\330\257\330\247\330\257\330\247\330"
    "\252 \331\202\331\212\330\247\330\263 \330\247\331\204\331\201\331\212\330\257\331\212\331\210.",
-   "\330\252\330\272\331\212\331\212\330\261 \330\245\330\271\330\257\330\247\330\257\330\247\330"
-   "\252 \330\245\330\256\330\261\330\247\330\254 \330\247\331\204\331\201\331\212\330\257\331\212"
-   "\331\210.",
    "\330\252\330\243\330\256\331\212\330\261 \330\252\330\255\331\205\331\212\331\204 \330\247\331"
    "\204\330\252\330\270\331\204\331\212\331\204\330\247\330\252 \330\252\331\204\331\202\330\247"
    "\330\246\331\212\331\213\330\247 (\330\250\330\247\331\204\331\205\331\204\331\204\331\212 \330"
@@ -7120,12 +6530,6 @@ static const struct
    "\330\247\331\204\330\254\330\247\331\206\330\250 \330\245\331\204\331\211 '\331\206\330\263\330"
    "\250\330\251 \330\247\331\204\330\254\331\210\330\247\331\206\330\250 \330\247\331\204\331\205"
    "\330\256\330\265\330\265\330\251'.",
-   "\330\247\331\204\331\205\330\262\330\247\331\205\331\206\330\251 \330\247\331\204\330\265\330"
-   "\247\330\261\331\205\330\251 \331\204\331\210\330\255\330\257\330\251 \330\247\331\204\331\205"
-   "\330\271\330\247\331\204\330\254\330\251 \330\247\331\204\331\205\330\261\331\203\330\262\331"
-   "\212\330\251 \331\210 GPU. \331\212\331\202\331\204\331\204 \330\247\331\204\331\210\331\202\330"
-   "\252 \330\271\331\204\331\211 \330\255\330\263\330\247\330\250 \330\247\331\204\330\243\330\257"
-   "\330\247\330\241.",
    "\330\252\330\272\331\212\331\212\330\261 \330\245\330\271\330\257\330\247\330\257\330\247\330"
    "\252 \331\210\330\266\330\271 \330\247\331\204\331\206\330\247\331\201\330\260\330\251.",
    "\330\252\330\271\331\212\331\212\331\206 \330\247\331\204\330\247\330\261\330\252\331\201\330"
@@ -7146,10 +6550,6 @@ static const struct
    "\330\247\331\204\330\250\330\255\330\253 \330\271\331\206 \330\247\331\204\330\264\330\250\331"
    "\203\330\247\330\252 \330\247\331\204\331\204\330\247\330\263\331\204\331\203\331\212\330\251 "
    "\331\210\330\245\331\206\330\264\330\247\330\241 \330\247\330\252\330\265\330\247\331\204.",
-   "\330\247\330\256\330\252\330\261 \330\256\330\267\330\247 \330\261\330\246\331\212\330\263\331"
-   "\212\330\247 \331\205\330\272\330\247\331\212\330\261\330\247 \331\204\331\212\330\263\330\252"
-   "\330\271\331\205\331\204 \331\201\331\212 \330\247\331\204\331\202\330\247\330\246\331\205\330"
-   "\251.",
    "\330\247\330\256\330\252\330\261 \330\252\331\206\330\263\331\212\331\202 \331\205\330\256\330"
    "\252\331\204\331\201\330\247 \331\204\331\210\330\247\330\254\331\207\330\251 XMB.",
    "\330\255\330\257\330\257 \330\252\330\243\330\253\331\212\330\261 \330\247\331\204\330\256\331"
@@ -7262,7 +6662,6 @@ static const struct
    "\247\331\204\330\254\330\257\331\212\330\257 = %u",
    "\330\247\331\204\330\252\330\255\331\202\331\202 \331\205\331\206 \330\247\331\204\331\206\331"
    "\210\330\247\330\251: ",
-   "\330\247\331\204\331\210\330\266\330\271 \330\247\331\204\330\265\330\271\330\250",
    "\330\252\331\205 \330\252\330\255\331\205\331\212\331\204 \330\255\330\247\331\204\330\251 \330"
    "\247\331\204\330\255\331\201\330\270. \330\252\331\205 \330\252\330\271\330\267\331\212\331\204 "
    "\331\210\330\266\330\271 \330\247\331\204\331\207\330\261\331\206\330\254 \331\204\331\204\330"
@@ -7386,7 +6785,6 @@ static const struct
    "\331\201\330\264\331\204 \330\247\331\204\330\252\331\206\330\262\331\212\331\204",
    "\330\247\331\204\331\202\330\261\330\265 %d",
    "\330\245\330\272\330\261\330\247\331\202 \330\247\331\204\331\202\330\261\330\265...",
-   "\330\256\330\267\330\243",
    "\330\252\330\255\330\252\330\247\330\254 \331\206\331\210\330\247\330\251 \331\204\330\250\330"
    "\261\331\212\330\252\330\261\331\210 \331\205\330\255\330\252\331\210\331\211\330\214 \331\204"
    "\331\203\331\206 \331\204\331\205 \331\212\331\210\331\201\330\261 \331\204\331\207\330\247 \330"
@@ -7562,13 +6960,6 @@ static const struct
    "\330\272\330\264 \330\247\331\204\330\245\330\257\330\256\330\247\331\204",
    "\330\247\330\257\330\256\330\247\331\204 \330\247\330\263\331\205 \331\205\331\204\331\201 \330"
    "\247\331\204\330\272\330\264",
-   "\331\201\331\210\330\261\331\212",
-   "\330\243\330\257\330\256\331\204 \331\203\331\204\331\205\330\251 \330\247\331\204\331\205\330"
-   "\261\331\210\330\261",
-   "\331\203\331\204\331\205\330\251 \330\247\331\204\331\205\330\261\331\210\330\261 \330\272\331"
-   "\212\330\261 \330\265\330\255\331\212\330\255\330\251.",
-   "\331\203\331\204\331\205\330\251 \330\247\331\204\331\205\330\261\331\210\330\261 \330\265\330"
-   "\255\331\212\330\255\330\251.",
    "\330\243\330\257\330\256\331\204 \331\203\331\204\331\205\330\251 \330\247\331\204\331\205\330"
    "\261\331\210\330\261",
    "\331\203\331\204\331\205\330\251 \330\247\331\204\331\205\330\261\331\210\330\261 \330\272\331"
@@ -7620,7 +7011,6 @@ static const struct
    "\247\331\204\330\251",
    "\330\247\331\204\330\261\330\254\330\247\330\241 \330\252\330\255\331\205\331\212\331\204 \330"
    "\247\331\204\331\206\331\210\330\247\330\251 \330\243\331\210\331\204\330\247\331\213.",
-   "\331\205\330\255\331\204\331\212",
 #ifdef HAVE_LAKKA
    "\330\252\331\205 \330\250\330\247\331\204\331\201\330\271\331\204 \330\250\330\257\330\241 \331"
    "\206\331\202\330\267\330\251 \331\210\330\265\331\210\331\204 Wi-Fi",
@@ -7660,7 +7050,6 @@ static const struct
    "\252.",
    "\330\245\331\212\331\202\330\247\331\201 \330\263\330\254\331\204 \330\247\331\204\330\243\331"
    "\201\331\204\330\247\331\205.",
-   "\330\247\331\204\330\243\330\265\331\204",
    "\331\204\330\247 \331\212\331\205\331\203\331\206 \330\247\331\204\330\252\330\250\330\257\331"
    "\212\331\204 \330\245\331\204\331\211 \331\210\330\266\330\271 \330\247\331\204\330\252\330\264"
    "\330\272\331\212\331\204",
@@ -7720,7 +7109,6 @@ static const struct
    "\205\331\212\331\204 \330\264\330\250\331\203\330\251 \330\247\331\204\330\247\330\252\330\265"
    "\330\247\331\204",
    "\"%s\" \331\202\330\267\330\271 \330\247\331\204\330\247\330\252\330\265\330\247\331\204",
-   "\330\252\330\264\330\272\331\212\331\204",
    "%.*s \330\247\331\206\330\266\331\205 \331\203\331\204\330\247\330\271\330\250 %u",
    "%.*s \330\247\331\206\330\266\331\205 \331\205\330\271 \330\243\330\254\331\207\330\262\330\251 "
    "\330\247\331\204\330\245\330\257\330\256\330\247\331\204 %.*s",
@@ -7746,18 +7134,12 @@ static const struct
    "\271\330\257.",
    "\331\204\330\247 \330\252\331\210\330\254\330\257 \330\265\331\210\330\261\330\251 \331\205\330"
    "\265\330\272\330\261\330\251 \331\205\330\252\330\247\330\255\330\251",
-   "\330\247\331\204\331\202\330\247\330\246\331\205\330\251",
    "\331\205\330\263\330\267\330\255",
    "\330\256\330\267\330\243 \331\201\331\212 \330\255\331\201\330\270 \330\247\331\204\330\252\330"
    "\254\330\247\331\210\330\262\330\247\330\252.",
    "\330\252\331\205 \330\255\331\201\330\270 \330\247\331\204\330\252\330\254\330\247\331\210\330"
    "\262 \330\250\331\206\330\254\330\247\330\255.",
    "\331\205\330\271\331\204\331\202.",
-   "\331\205\331\210\330\247\331\201\331\202",
-   "\331\205\331\210\330\247\331\201\331\202",
-   "\330\247\331\212\331\202\330\247\331\201",
-   "\330\252\330\264\330\272\331\212\331\204",
-   "\331\205\331\210\330\247\331\201\331\202",
    "\330\252\331\206\330\270\331\212\331\201 \331\202\330\247\330\246\331\205\330\251 \330\247\331"
    "\204\330\252\330\264\330\272\331\212\331\204: ",
    "\330\247\330\271\330\247\330\257\330\251 \330\247\331\204\331\206\331\210\330\247\330\251: ",
@@ -7797,11 +7179,8 @@ static const struct
    "\330\245\330\262\330\247\331\204\330\251 \331\205\331\204\331\201 \330\247\331\204\331\205\330"
    "\255\330\252\331\210\331\211 \330\247\331\204\331\205\330\244\331\202\330\252",
    "\330\247\331\204\330\243\330\271\331\204\331\211",
-   "\330\247\331\204\330\255\330\257 \330\247\331\204\330\243\331\202\330\265\331\211",
    "\331\205\331\206\330\256\331\201\330\266",
    "\330\247\331\204\330\243\330\257\331\206\331\211",
-   "\330\271\330\247\330\257\331\212",
-   "\330\245\330\271\330\247\330\257\330\251 \330\252\330\271\331\212\331\212\331\206",
    "\330\252\331\205 \330\245\330\271\330\247\330\257\330\251 \330\252\330\271\331\212\331\212\331"
    "\206 \330\247\331\204\330\261\330\247\330\250\330\267\330\251 \330\247\331\204\330\243\330\263"
    "\330\247\330\263\331\212\330\251 \331\204\330\245\330\257\330\256\330\247\331\204 \331\202\330"
@@ -7831,7 +7210,6 @@ static const struct
    "\331\210\330\265\331\204\330\252 \330\245\331\204\331\211 \331\206\331\207\330\247\331\212\330"
    "\251 \330\247\331\204\330\252\330\254\330\257\331\212\330\257 \330\247\331\204\331\205\330\244"
    "\331\202\330\252.",
-   "\331\203\331\204\331\205\330\251 \330\247\331\204\331\205\330\261\331\210\330\261",
    "\330\252\331\205 \330\252\330\271\330\267\331\212\331\204 \330\247\331\204\330\252\330\264\330"
    "\272\331\212\331\204 \330\245\331\204\331\211 \330\247\331\204\330\243\331\205\330\247\331\205 "
    "\331\204\330\243\331\206 \331\207\330\260\330\247 \330\247\331\204\330\243\330\263\330\247\330"
@@ -7864,7 +7242,6 @@ static const struct
    "\265\330\255\331\212\330\255\330\247\330\252 \331\205\330\271\330\261\331\221\331\201\330\251 "
    "\330\250\331\210\330\266\331\210\330\255\330\214 \331\205\330\252\330\254\330\247\331\207\331"
    "\204\330\251 \330\247\331\204\330\254\331\205\331\212\330\271...",
-   "\330\264\331\212\330\257\330\261 \330\247\331\204\330\270\331\204\330\247\331\204",
    "\330\252\331\205 \330\255\330\260\331\201 \330\247\331\204\330\266\330\250\330\267 \330\247\331"
    "\204\331\205\330\263\330\250\331\202 \331\204\331\204\330\264\330\247\331\207\330\257 \330\250"
    "\331\206\330\254\330\247\330\255.",
@@ -7901,7 +7278,6 @@ static const struct
    "\331\204\330\251",
    "\330\252\331\205 \330\247\331\204\330\252\330\261\330\247\330\254\330\271 \330\271\331\206 \330"
    "\252\330\255\331\205\331\212\331\204 \330\247\331\204\330\255\330\247\331\204\330\251.",
-   "\330\272\331\212\330\261 \331\205\330\271\330\261\331\210\331\201",
    "\331\205\330\252\330\261\330\254\331\205 \330\272\331\212\330\261 \331\205\330\271\330\261\331"
    "\210\331\201",
    "\330\252\331\205 \330\247\330\263\330\252\331\204\330\247\331\205 \330\243\331\205\330\261 \330"
@@ -7942,7 +7318,7 @@ static const struct
  * compiler that pads this struct fails here instead of
  * misindexing at runtime. */
 typedef char msg_hash_ar_blob_check[
-      (sizeof(msg_hash_ar_blob) == (106487u
+      (sizeof(msg_hash_ar_blob) == (100520u
 #ifdef HAVE_LAKKA
        + 287u
 #endif
@@ -7990,9 +7366,7 @@ typedef char msg_hash_ar_blob_check[
 #endif
 #ifdef HAVE_MICROPHONE
        + 15u
-       + 15u
        + 19u
-       + 15u
 #endif
 #ifdef HAVE_MICROPHONE
 #ifdef HAVE_WASAPI
@@ -8182,7 +7556,9 @@ static const msg_hash_id_t msg_hash_ar_ids[] =
    (msg_hash_id_t)MENU_ENUM_LABEL_CHEAT_TYPE_RUN_NEXT_IF_NEQ,
    (msg_hash_id_t)MENU_ENUM_LABEL_CHEAT_TYPE_SET_TO_VALUE,
    (msg_hash_id_t)MENU_ENUM_LABEL_EXPLORE_VIEW,
+   MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_QT_VIEW),
    (msg_hash_id_t)MENU_ENUM_LABEL_HELP_AUDIO_DEVICE,
+   MSG_HASH_ALIAS(MENU_ENUM_SUBLABEL_AUDIO_DEVICE),
    (msg_hash_id_t)MENU_ENUM_LABEL_HELP_AUDIO_DRIVER_AL,
    (msg_hash_id_t)MENU_ENUM_LABEL_HELP_AUDIO_DRIVER_ALSA,
    (msg_hash_id_t)MENU_ENUM_LABEL_HELP_AUDIO_DRIVER_DSOUND,
@@ -8192,6 +7568,7 @@ static const msg_hash_id_t msg_hash_ar_ids[] =
    (msg_hash_id_t)MENU_ENUM_LABEL_HELP_FILE_BROWSER_CHEAT,
    (msg_hash_id_t)MENU_ENUM_LABEL_HELP_FILE_BROWSER_COMPRESSED_ARCHIVE,
    (msg_hash_id_t)MENU_ENUM_LABEL_HELP_FILE_BROWSER_CONFIG,
+   MSG_HASH_ALIAS(MENU_ENUM_LABEL_HELP_FILE_CONFIG),
    (msg_hash_id_t)MENU_ENUM_LABEL_HELP_FILE_BROWSER_CORE,
    (msg_hash_id_t)MENU_ENUM_LABEL_HELP_FILE_BROWSER_CORE_SELECT_FROM_COLLECTION,
    (msg_hash_id_t)MENU_ENUM_LABEL_HELP_FILE_BROWSER_CURSOR,
@@ -8208,7 +7585,6 @@ static const msg_hash_id_t msg_hash_ar_ids[] =
    (msg_hash_id_t)MENU_ENUM_LABEL_HELP_FILE_BROWSER_REMAP,
    (msg_hash_id_t)MENU_ENUM_LABEL_HELP_FILE_BROWSER_SHADER,
    (msg_hash_id_t)MENU_ENUM_LABEL_HELP_FILE_BROWSER_SHADER_PRESET,
-   (msg_hash_id_t)MENU_ENUM_LABEL_HELP_FILE_CONFIG,
    (msg_hash_id_t)MENU_ENUM_LABEL_HELP_INPUT_DRIVER_LINUXRAW,
    (msg_hash_id_t)MENU_ENUM_LABEL_HELP_INPUT_DRIVER_NO_DETAILS,
    (msg_hash_id_t)MENU_ENUM_LABEL_HELP_INPUT_DRIVER_UDEV,
@@ -8232,6 +7608,9 @@ static const msg_hash_id_t msg_hash_ar_ids[] =
    (msg_hash_id_t)MENU_ENUM_LABEL_HELP_VIDEO_DRIVER_SDL2,
    (msg_hash_id_t)MENU_ENUM_LABEL_HELP_VIDEO_DRIVER_VULKAN,
    (msg_hash_id_t)MENU_ENUM_LABEL_RUMBLE_PORT_16,
+   MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_EXPLORE_ALL),
+   MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_INPUT_KEYBOARD_INDEX_ALL),
+   MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_SHOW_CONTENTLESS_CORES_ALL),
    (msg_hash_id_t)MENU_ENUM_LABEL_RUMBLE_TYPE_CHANGES,
    (msg_hash_id_t)MENU_ENUM_LABEL_RUMBLE_TYPE_DECREASE,
    (msg_hash_id_t)MENU_ENUM_LABEL_RUMBLE_TYPE_DECREASE_BY_VALUE,
@@ -8246,24 +7625,33 @@ static const msg_hash_id_t msg_hash_ar_ids[] =
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_ACCESSIBILITY_ENABLED,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_ACCESSIBILITY_SETTINGS,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_ACCOUNTS_CHEEVOS_PASSWORD,
+   MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_CLOUD_SYNC_PASSWORD),
+   MSG_HASH_ALIAS(MSG_ROOM_PASSWORDED),
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_ACCOUNTS_CHEEVOS_SETTINGS,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_ACCOUNTS_CHEEVOS_USERNAME,
+   MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_CLOUD_SYNC_USERNAME),
+   MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_NETPLAY_NICKNAME),
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_ACCOUNTS_LIST,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_ACCOUNTS_LIST_END,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_ACCOUNTS_RETRO_ACHIEVEMENTS,
+   MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_ACHIEVEMENT_LIST),
+   MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_CHEEVOS_ENABLE),
+   MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_RDB_ENTRY_ACHIEVEMENTS),
+   MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_RETRO_ACHIEVEMENTS_SETTINGS),
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_ACCOUNTS_TWITCH,
+   MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_VIDEO_STREAMING_MODE_TWITCH),
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_ACCOUNTS_YOUTUBE,
-   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_ACHIEVEMENT_LIST,
+   MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_VIDEO_STREAMING_MODE_YOUTUBE),
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_ACHIEVEMENT_PAUSE,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_ACHIEVEMENT_RESUME,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_ADD_CONTENT_LIST,
-   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_ADD_TAB,
+   MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_ADD_TAB),
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_ADD_TO_FAVORITES,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_ADD_TO_FAVORITES_PLAYLIST,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_ADD_TO_MIXER,
-   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_ADD_TO_MIXER_AND_COLLECTION,
+   MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_ADD_TO_MIXER_AND_COLLECTION),
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_ADD_TO_MIXER_AND_COLLECTION_AND_PLAY,
-   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_ADD_TO_MIXER_AND_PLAY,
+   MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_ADD_TO_MIXER_AND_PLAY),
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_AI_SERVICE_ENABLE,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_AI_SERVICE_IMAGE_MODE,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_AI_SERVICE_MODE,
@@ -8274,15 +7662,24 @@ static const msg_hash_id_t msg_hash_ar_ids[] =
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_AI_SERVICE_TARGET_LANG,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_AI_SERVICE_URL,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_ALWAYS,
+   MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_MENU_FILE_BROWSER_EXTENSION_DISPLAY_ALWAYS),
+   MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_MENU_REMEMBER_SELECTION_ALWAYS),
+   MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_PLAYLIST_INLINE_CORE_DISPLAY_ALWAYS),
+   MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_VIDEO_OPENXR_LASER_ALWAYS),
+   MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_VIDEO_OPENXR_LASER_BEAM_ALWAYS),
 #ifndef HAVE_DYNAMIC
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_ALWAYS_RELOAD_CORE_ON_RUN_CONTENT,
 #endif
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_ASSETS_DIRECTORY,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_AUDIO_DEVICE,
+   MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_CAMERA_DEVICE),
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_AUDIO_DRIVER,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_AUDIO_DSP_PLUGIN,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_AUDIO_DSP_PLUGIN_REMOVE,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_AUDIO_ENABLE,
+   MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_AUDIO_SETTINGS),
+   MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_DISC_INFO_TRACK_AUDIO),
+   MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_SOUND_SETTINGS),
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_AUDIO_FASTFORWARD_MUTE,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_AUDIO_FASTFORWARD_SPEEDUP,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_AUDIO_LATENCY,
@@ -8293,28 +7690,55 @@ static const msg_hash_id_t msg_hash_ar_ids[] =
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_AUDIO_MUTE,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_AUDIO_OUTPUT_RATE,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_AUDIO_OUTPUT_SETTINGS,
+   MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_DISPLAY_INFO_OUTPUT),
+   MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_VIDEO_OUTPUT_SETTINGS),
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_AUDIO_RATE_CONTROL_DELTA,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_AUDIO_RESAMPLER_DRIVER,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_AUDIO_RESAMPLER_QUALITY,
-   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_AUDIO_SETTINGS,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_AUDIO_SYNC,
-   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_AUDIO_SYNCHRONIZATION_SETTINGS,
+   MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_AUDIO_SYNCHRONIZATION_SETTINGS),
+   MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_VIDEO_SYNCHRONIZATION_SETTINGS),
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_AUDIO_VOLUME,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_AUDIO_WASAPI_EXCLUSIVE_MODE,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_AUDIO_WASAPI_FLOAT_FORMAT,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_AUDIO_WASAPI_SH_BUFFER_LENGTH,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_AUTO,
+   MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_CLOUD_SYNC_SYNC_MODE_AUTOMATIC),
+   MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_MATERIALUI_MENU_TRANSITION_ANIM_AUTO),
+   MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_MEDIA_PLAYER_VISUALIZER_RESOLUTION_AUTO),
+   MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_RGUI_ASPECT_RATIO_AUTO),
+   MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_RGUI_UPSCALE_AUTO),
+   MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_SENSOR_ORIENTATION_AUTO),
+   MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_TIMEDATE_MODE_AUTOMATIC),
+   MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_VIDEO_FRAME_DELAY_AUTOMATIC),
+   MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_VIDEO_OPENXR_LASER_AUTO),
+   MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_VIDEO_OPENXR_REFRESH_AUTO),
+   MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_LAYOUT_AUTO),
+   MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_VIDEO_SWAPCHAIN_BIT_DEPTH_AUTO),
+   MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_VIDEO_SWAP_INTERVAL_AUTO),
+   MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_VIDEO_TEMPORAL_UPSCALER_QUALITY_AUTO),
+   MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_XMB_ICON_THEME_AUTOMATIC),
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_AUTO_OVERRIDES_ENABLE,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_AUTO_REMAPS_ENABLE,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_AUTO_SHADERS_ENABLE,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_BASIC_MENU_CONTROLS_BACK,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_BASIC_MENU_CONTROLS_CONFIRM,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_BASIC_MENU_CONTROLS_INFO,
+   MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_INFORMATION),
+   MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_QT_INFO),
+   MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_QT_INFORMATION),
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_BASIC_MENU_CONTROLS_OK,
+   MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_DISPLAY_EDID_CHECKSUM_OK),
+   MSG_HASH_ALIAS(MSG_PIX16_BIOS_OK),
+   MSG_HASH_ALIAS(MSG_PIX16_GUIDE_OK),
+   MSG_HASH_ALIAS(MSG_PIX16_OSK_OK),
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_BASIC_MENU_CONTROLS_QUIT,
+   MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_INPUT_META_QUIT_KEY),
+   MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_QUIT_RETROARCH),
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_BASIC_MENU_CONTROLS_SCROLL_DOWN,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_BASIC_MENU_CONTROLS_SCROLL_UP,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_BASIC_MENU_CONTROLS_START,
+   MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_BROWSE_START),
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_BASIC_MENU_CONTROLS_TOGGLE_KEYBOARD,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_BASIC_MENU_CONTROLS_TOGGLE_MENU,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_BATTERY_LEVEL_ENABLE,
@@ -8330,22 +7754,22 @@ static const msg_hash_id_t msg_hash_ar_ids[] =
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_BOTTOM_FONT_SCALE,
 #endif
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_BRIGHTNESS_CONTROL,
-   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_BROWSE_START,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_BROWSE_URL,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_BROWSE_URL_LIST,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_BT_CONNECTED,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_BUILDBOT_ASSETS_URL,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_CACHE_DIRECTORY,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_CAMERA_ALLOW,
-   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_CAMERA_DEVICE,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_CAMERA_DRIVER,
-   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_CAMERA_SETTINGS,
+   MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_CAMERA_SETTINGS),
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_CHEAT,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_CHEAT_ADDRESS,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_CHEAT_ADDRESS_BIT_POSITION,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_CHEAT_APPLY_AFTER_LOAD,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_CHEAT_APPLY_AFTER_TOGGLE,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_CHEAT_APPLY_CHANGES,
+   MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_QT_APPLY),
+   MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_SHADER_APPLY_CHANGES),
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_CHEAT_BIG_ENDIAN,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_CHEAT_BROWSE_MEMORY,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_CHEAT_CODE,
@@ -8354,6 +7778,7 @@ static const msg_hash_id_t msg_hash_ar_ids[] =
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_CHEAT_COPY_MATCH,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_CHEAT_DELETE_MATCH,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_CHEAT_DESC,
+   MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_RDB_ENTRY_DESCRIPTION),
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_CHEAT_DETAILS_SETTINGS,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_CHEAT_FILE_APPEND,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_CHEAT_FILE_LOAD,
@@ -8375,73 +7800,85 @@ static const msg_hash_id_t msg_hash_ar_ids[] =
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_CHEAT_RUMBLE_TYPE,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_CHEAT_RUMBLE_VALUE,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_CHEAT_SEARCH_EQ,
-   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_CHEAT_SEARCH_EQMINUS,
-   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_CHEAT_SEARCH_EQPLUS,
-   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_CHEAT_SEARCH_EXACT,
+   MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_CHEAT_SEARCH_EQMINUS),
+   MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_CHEAT_SEARCH_EQPLUS),
+   MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_CHEAT_SEARCH_EXACT),
+   MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_CHEAT_SEARCH_LT),
+   MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_CHEAT_SEARCH_LTE),
+   MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_CHEAT_SEARCH_NEQ),
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_CHEAT_SEARCH_GT,
-   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_CHEAT_SEARCH_GTE,
-   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_CHEAT_SEARCH_LT,
-   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_CHEAT_SEARCH_LTE,
-   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_CHEAT_SEARCH_NEQ,
+   MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_CHEAT_SEARCH_GTE),
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_CHEAT_SEARCH_SETTINGS,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_CHEAT_SETTINGS,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_CHEAT_START_OR_CONT,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_CHEAT_START_OR_RESTART,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_CHEAT_STATE,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_CHEAT_TYPE,
+   MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_QT_FILE_TYPE),
+   MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_RDB_ENTRY_GENRE),
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_CHEAT_VALUE,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_CHEEVOS_APPEARANCE_SETTINGS,
+   MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_MENU_SETTINGS),
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_CHEEVOS_AUTO_SCREENSHOT,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_CHEEVOS_BADGES_ENABLE,
-   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_CHEEVOS_ENABLE,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_CHEEVOS_HARDCORE_MODE_ENABLE,
+   MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_CHEEVOS_UNLOCKED_ENTRY_HARDCORE),
+   MSG_HASH_ALIAS(MSG_CHEEVOS_HARDCORE_MODE),
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_CHEEVOS_LEADERBOARDS_ENABLE,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_CHEEVOS_LOCKED_ENTRY,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_CHEEVOS_RICHPRESENCE_ENABLE,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_CHEEVOS_SETTINGS,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_CHEEVOS_TEST_UNOFFICIAL,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_CHEEVOS_UNLOCKED_ENTRY,
-   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_CHEEVOS_UNLOCKED_ENTRY_HARDCORE,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_CHEEVOS_UNOFFICIAL_ENTRY,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_CHEEVOS_UNSUPPORTED_ENTRY,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_CHEEVOS_VISIBILITY_PROGRESS_TRACKER,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_CLEAR_SETTING,
+   MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_QT_MENU_SEARCH_CLEAR),
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_CLOSE_CONTENT,
+   MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_INPUT_META_CLOSE_CONTENT_KEY),
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_CLOUD_SYNC_DESTRUCTIVE,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_CLOUD_SYNC_DRIVER,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_CLOUD_SYNC_ENABLE,
-   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_CLOUD_SYNC_PASSWORD,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_CLOUD_SYNC_SETTINGS,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_CLOUD_SYNC_SYNC_CONFIGS,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_CLOUD_SYNC_SYNC_MODE,
-   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_CLOUD_SYNC_SYNC_MODE_AUTOMATIC,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_CLOUD_SYNC_SYNC_MODE_MANUAL,
+   MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_CPU_PERF_MODE_MANUAL),
+   MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_TIMEDATE_MODE_MANUAL),
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_CLOUD_SYNC_SYNC_NOW,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_CLOUD_SYNC_SYNC_SAVES,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_CLOUD_SYNC_SYNC_SYSTEM,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_CLOUD_SYNC_SYNC_THUMBS,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_CLOUD_SYNC_URL,
-   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_CLOUD_SYNC_USERNAME,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_CONFIGURATIONS,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_CONFIGURATIONS_LIST,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_CONFIGURATION_SETTINGS,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_CONFIG_SAVE_ON_EXIT,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_CONTENT,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_CONTENTLESS_CORES_TAB,
+   MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_GOTO_CONTENTLESS_CORES),
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_CONTENT_FAVORITES_DIRECTORY,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_CONTENT_FAVORITES_SIZE,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_CONTENT_HISTORY_DIRECTORY,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_CONTENT_INFO_CHEEVOS_HASH,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_CONTENT_INFO_CORE_NAME,
+   MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_CORE_SETTINGS),
+   MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_PLAYLIST_SUBLABEL_CORE),
+   MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_QT_CORE),
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_CONTENT_INFO_DATABASE,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_CONTENT_INFO_LABEL,
+   MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_QT_NAME),
+   MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_RDB_ENTRY_NAME),
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_CONTENT_INFO_LAST_PLAYED,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_CONTENT_INFO_PATH,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_CONTENT_INFO_RUNTIME,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_CONTENT_RUNTIME_LOG,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_CONTENT_RUNTIME_LOG_AGGREGATE,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_CONTENT_SETTINGS,
+   MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_QUICK_MENU_VIEWS_SETTINGS),
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_CORE_ASSETS_DIRECTORY,
+   MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_DOWNLOADED_FILE_DETECT_CORE_LIST),
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_CORE_BACKUP_CRC,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_CORE_BACKUP_MODE_AUTO,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_CORE_CHEAT_OPTIONS,
@@ -8465,13 +7902,23 @@ static const msg_hash_id_t msg_hash_ar_ids[] =
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_CORE_INFO_SAVESTATE_BASIC,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_CORE_INFO_SAVESTATE_DETERMINISTIC,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_CORE_INFO_SAVESTATE_DISABLED,
+   MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_NETPLAY_SHARE_NONE),
+   MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_OZONE_HEADER_ICON_NONE),
+   MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_OZONE_HEADER_SEPARATOR_NONE),
+   MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_PLAYLIST_MANAGER_SORT_MODE_OFF),
+   MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_SCAN_USE_DB_NONE),
+   MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_VIDEO_OPENXR_TOUCH_HANDS_NONE),
+   MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_SHADER_NONE),
+   MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_XMB_CURRENT_MENU_ICON_NONE),
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_CORE_INFO_SAVESTATE_SERIALIZED,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_CORE_INFO_SAVESTATE_SUPPORT_LEVEL,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_CORE_INFO_SUPPORTED_EXTENSIONS,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_CORE_INFO_SYSTEM_MANUFACTURER,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_CORE_INFO_SYSTEM_NAME,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_CORE_INPUT_REMAPPING_OPTIONS,
+   MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_RDB_ENTRY_CONTROLS),
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_CORE_LIST,
+   MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_QT_LOAD_CORE),
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_CORE_LIST_UNLOAD,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_CORE_LOCK,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_CORE_MANAGER_LIST,
@@ -8479,8 +7926,8 @@ static const msg_hash_id_t msg_hash_ar_ids[] =
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_CORE_MANAGER_STEAM_LIST,
 #endif
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_CORE_OPTIONS,
+   MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_QT_CORE_OPTIONS),
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_CORE_RESTORE_BACKUP_LIST,
-   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_CORE_SETTINGS,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_CORE_SET_STANDALONE_EXEMPT,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_CORE_SET_SUPPORTS_NO_CONTENT_ENABLE,
 #ifdef HAVE_MIST
@@ -8499,9 +7946,9 @@ static const msg_hash_id_t msg_hash_ar_ids[] =
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_CPU_PERFPOWER,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_CPU_PERF_MODE,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_CPU_PERF_MODE_BALANCED,
+   MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_VIDEO_TEMPORAL_UPSCALER_QUALITY_BALANCED),
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_CPU_PERF_MODE_MANAGED_PERF,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_CPU_PERF_MODE_MANAGED_PER_CONTEXT,
-   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_CPU_PERF_MODE_MANUAL,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_CPU_PERF_MODE_MAX_PERF,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_CPU_PERF_MODE_MIN_POWER,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_CPU_POLICY_CORE_GOVERNOR,
@@ -8511,8 +7958,8 @@ static const msg_hash_id_t msg_hash_ar_ids[] =
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_CPU_POLICY_MENU_GOVERNOR,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_CPU_POLICY_MIN_FREQ,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_CRT_SWITCHRES_SETTINGS,
+   MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_CRT_SWITCH_RESOLUTION),
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_CRT_SWITCH_HIRES_MENU,
-   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_CRT_SWITCH_RESOLUTION,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_CRT_SWITCH_RESOLUTION_SUPER,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_CRT_SWITCH_RESOLUTION_USE_CUSTOM_REFRESH_RATE,
 #ifdef _3DS
@@ -8524,13 +7971,17 @@ static const msg_hash_id_t msg_hash_ar_ids[] =
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_CURSOR_MANAGER,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_DATABASE_MANAGER,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_DELETE,
+   MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_QT_DELETE),
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_DELETE_ENTRY,
+   MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_MIXER_ACTION_REMOVE),
+   MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_QT_REMOVE),
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_DELETE_PLAYLIST,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_DETECT_CORE_LIST_OK_CURRENT_CORE,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_DEVICE_RESERVATION_NONE,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_DEVICE_RESERVATION_PREFERRED,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_DEVICE_RESERVATION_RESERVED,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_DIRECTORY_CONTENT,
+   MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_MANUAL_CONTENT_SCAN_SYSTEM_NAME_USE_CONTENT_DIR),
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_DIRECTORY_DEFAULT,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_DIRECTORY_NONE,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_DIRECTORY_NOT_FOUND,
@@ -8542,17 +7993,26 @@ static const msg_hash_id_t msg_hash_ar_ids[] =
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_DISCORD_IN_MENU,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_DISCORD_STATUS_PAUSED,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_DISCORD_STATUS_PLAYING,
+   MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_INPUT_AUTO_GAME_FOCUS_ON),
+   MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_MATERIALUI_LANDSCAPE_LAYOUT_OPTIMIZATION_ALWAYS),
+   MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_MIXER_ACTION_PLAY),
+   MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_ON),
+   MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_RUN),
+   MSG_HASH_ALIAS(MSG_NETPLAY_STATUS_PLAYING),
+   MSG_HASH_ALIAS(MSG_PIX16_ON),
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_DISC_INFORMATION,
-   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_DISC_INFO_TRACK_AUDIO,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_DISK_IMAGE_APPEND,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_DISK_INDEX,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_DISK_OPTIONS,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_DISK_TRAY_EJECT,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_DISK_TRAY_INSERT,
-   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_DISPLAY_EDID_CHECKSUM_OK,
-   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_DISPLAY_INFO_OUTPUT,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_DONT_CARE,
-   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_DOWNLOADED_FILE_DETECT_CORE_LIST,
+   MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_MENU_CHANGED_SETTING_SOURCE_DEFAULT),
+   MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_QT_BIND_DEFAULT),
+   MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_VIDEO_DLSS_NR_PRESET_DEFAULT),
+   MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_VIDEO_DLSS_NR_STYLE_DEFAULT),
+   MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_VIDEO_HDR_DISPLAY_DEFAULT),
+   MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_VIDEO_TEMPORAL_UPSCALER_PRESET_DEFAULT),
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_DOWNLOAD_CORE,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_DOWNLOAD_CORE_CONTENT,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_DOWNLOAD_CORE_SYSTEM_FILES,
@@ -8573,21 +8033,22 @@ static const msg_hash_id_t msg_hash_ar_ids[] =
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_ENABLE_DEVICE_VIBRATION,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_EXPLORE_ADDITIONAL_FILTER,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_EXPLORE_ADD_ADDITIONAL_FILTER,
-   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_EXPLORE_ALL,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_EXPLORE_BY_DEVELOPER,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_EXPLORE_BY_FRANCHISE,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_EXPLORE_BY_GENRE,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_EXPLORE_BY_ORIGIN,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_EXPLORE_BY_PLAYER_COUNT,
+   MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_EXPLORE_CATEGORY_PLAYER_COUNT),
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_EXPLORE_BY_PUBLISHER,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_EXPLORE_BY_REGION,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_EXPLORE_BY_RELEASE_YEAR,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_EXPLORE_BY_SYSTEM_NAME,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_EXPLORE_BY_TAG,
-   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_EXPLORE_CATEGORY_PLAYER_COUNT,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_EXPLORE_CATEGORY_REGION,
+   MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_RDB_ENTRY_REGION),
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_EXPLORE_CATEGORY_RELEASE_YEAR,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_EXPLORE_CATEGORY_TAG,
+   MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_RDB_ENTRY_TAGS),
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_EXPLORE_ITEMS_COUNT,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_EXPLORE_SEARCH_NAME,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_EXPLORE_SHOW_ALL,
@@ -8595,13 +8056,17 @@ static const msg_hash_id_t msg_hash_ar_ids[] =
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_FALSE,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_FASTFORWARD_RATIO,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_FAVORITES,
+   MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_RGUI_BROWSER_DIRECTORY),
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_FAVORITES_TAB,
+   MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_GOTO_FAVORITES),
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_FILE_BROWSER_OPEN_PICKER,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_FILE_BROWSER_OPEN_UWP_PERMISSIONS,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_FILTER,
+   MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_PAGE_FILTER),
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_FILTER_BY_CURRENT_CORE,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_FPS_SHOW,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_FPS_UPDATE_INTERVAL,
+   MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_MEMORY_UPDATE_INTERVAL),
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_FRAMECOUNT_SHOW,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_FRAME_THROTTLE_SETTINGS,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_FRAME_TIME_COUNTER_SETTINGS,
@@ -8610,21 +8075,21 @@ static const msg_hash_id_t msg_hash_ar_ids[] =
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_GAMEMODE_ENABLE,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_GAME_SPECIFIC_OPTIONS,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_GLOBAL_CORE_OPTIONS,
-   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_GOTO_CONTENTLESS_CORES,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_GOTO_EXPLORE,
-   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_GOTO_FAVORITES,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_GOTO_IMAGES,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_GOTO_MUSIC,
+   MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_MUSIC_TAB),
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_GOTO_VIDEO,
+   MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_VIDEO_SETTINGS),
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_HACKS_SETTINGS,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_HELP,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_HELP_LIST,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_HISTORY_LIST_ENABLE,
-   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_HISTORY_TAB,
+   MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_HISTORY_TAB),
+   MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_LOAD_CONTENT_HISTORY),
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_HOLD_START,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_HORIZONTAL_MENU,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_IMAGES_TAB,
-   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_INFORMATION,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_INFORMATION_LIST,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_INPUT_ADC_TYPE,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_INPUT_ALL_USERS_CONTROL_MENU,
@@ -8641,7 +8106,9 @@ static const msg_hash_id_t msg_hash_ar_ids[] =
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_INPUT_AUTODETECT_ENABLE,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_INPUT_AUTO_GAME_FOCUS_DETECT,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_INPUT_AUTO_GAME_FOCUS_OFF,
-   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_INPUT_AUTO_GAME_FOCUS_ON,
+   MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_MATERIALUI_LANDSCAPE_LAYOUT_OPTIMIZATION_DISABLED),
+   MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_MATERIALUI_THUMBNAIL_VIEW_LANDSCAPE_DISABLED),
+   MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_RGUI_PARTICLE_EFFECT_NONE),
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_INPUT_BIND_ALL,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_INPUT_BIND_DEFAULT_ALL,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_INPUT_BLOCK_TIMEOUT,
@@ -8675,7 +8142,6 @@ static const msg_hash_id_t msg_hash_ar_ids[] =
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_INPUT_JOYPAD_X,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_INPUT_JOYPAD_Y,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_INPUT_KEYBOARD_GAMEPAD_MAPPING_TYPE,
-   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_INPUT_KEYBOARD_INDEX_ALL,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_INPUT_LIGHTGUN_AUX_A,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_INPUT_LIGHTGUN_AUX_B,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_INPUT_LIGHTGUN_AUX_C,
@@ -8693,7 +8159,6 @@ static const msg_hash_id_t msg_hash_ar_ids[] =
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_INPUT_META_CHEAT_INDEX_MINUS,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_INPUT_META_CHEAT_INDEX_PLUS,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_INPUT_META_CHEAT_TOGGLE,
-   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_INPUT_META_CLOSE_CONTENT_KEY,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_INPUT_META_DISK_NEXT,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_INPUT_META_DISK_PREV,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_INPUT_META_ENABLE_HOTKEY,
@@ -8704,16 +8169,19 @@ static const msg_hash_id_t msg_hash_ar_ids[] =
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_INPUT_META_GAME_FOCUS_TOGGLE,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_INPUT_META_GRAB_MOUSE_TOGGLE,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_INPUT_META_LOAD_STATE_KEY,
+   MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_LOAD_STATE),
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_INPUT_META_MENU_TOGGLE,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_INPUT_META_NETPLAY_GAME_WATCH,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_INPUT_META_NETPLAY_HOST_TOGGLE,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_INPUT_META_OVERLAY_NEXT,
-   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_INPUT_META_QUIT_KEY,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_INPUT_META_RECORDING_TOGGLE,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_INPUT_META_RESTART_KEY,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_INPUT_META_REWIND,
+   MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_REWIND_SETTINGS),
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_INPUT_META_SAVE_STATE_KEY,
+   MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_SAVE_STATE),
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_INPUT_META_SCREENSHOT,
+   MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_TAKE_SCREENSHOT),
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_INPUT_META_SHADER_NEXT,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_INPUT_META_SHADER_PREV,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_INPUT_META_SHADER_TOGGLE,
@@ -8741,18 +8209,26 @@ static const msg_hash_id_t msg_hash_ar_ids[] =
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_INPUT_POLL_TYPE_BEHAVIOR_EARLY,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_INPUT_POLL_TYPE_BEHAVIOR_LATE,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_INPUT_POLL_TYPE_BEHAVIOR_NORMAL,
+   MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_NOTIFICATION_SHOW_SCREENSHOT_DURATION_NORMAL),
+   MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_OZONE_HEADER_SEPARATOR_NORMAL),
+   MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_SCROLL_NORMAL),
+   MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_VIDEO_ORIENTATION_NORMAL),
+   MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_VIDEO_ROTATION_NORMAL),
+   MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_XMB_CURRENT_MENU_ICON_NORMAL),
+   MSG_HASH_ALIAS(MSG_RESAMPLER_QUALITY_NORMAL),
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_INPUT_PREFER_FRONT_TOUCH,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_INPUT_REMAP_BINDS_ENABLE,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_INPUT_RETROPAD_BINDS,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_INPUT_SAVE_AUTOCONFIG,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_INPUT_SETTINGS,
+   MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_MIDI_INPUT),
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_INPUT_SMALL_KEYBOARD_ENABLE,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_INPUT_SPLIT_JOYCON,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_INPUT_TOUCH_ENABLE,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_INPUT_TOUCH_SCALE,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_INPUT_TURBO,
-   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_INPUT_TURBO_ENABLE,
-   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_INPUT_TURBO_FIRE_SETTINGS,
+   MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_INPUT_TURBO_ENABLE),
+   MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_INPUT_TURBO_FIRE_SETTINGS),
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_INPUT_TURBO_MODE,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_INPUT_TURBO_PERIOD,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_INPUT_UNIFIED_MENU_CONTROLS,
@@ -8763,18 +8239,17 @@ static const msg_hash_id_t msg_hash_ar_ids[] =
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_LATENCY_SETTINGS,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_LEFT_ANALOG,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_LEFT_THUMBNAILS,
-   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_LEFT_THUMBNAILS_MATERIALUI,
-   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_LEFT_THUMBNAILS_OZONE,
+   MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_LEFT_THUMBNAILS_MATERIALUI),
+   MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_LEFT_THUMBNAILS_OZONE),
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_LEFT_THUMBNAILS_RGUI,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_LIBRETRO_DIR_PATH,
+   MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_QT_UPDATER_CORES),
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_LIBRETRO_INFO_PATH,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_LIBRETRO_LOG_LEVEL,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_LINEAR,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_LOAD_ARCHIVE,
-   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_LOAD_CONTENT_HISTORY,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_LOAD_CONTENT_LIST,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_LOAD_DISC,
-   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_LOAD_STATE,
 #ifdef HAVE_LAKKA
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_LOCALAP_ENABLE,
 #endif
@@ -8787,6 +8262,7 @@ static const msg_hash_id_t msg_hash_ar_ids[] =
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_LOG_VERBOSITY,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MAIN_MENU,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MANUAL_CONTENT_SCAN_CORE_NAME,
+   MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_PLAYLIST_MANAGER_DEFAULT_CORE),
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MANUAL_CONTENT_SCAN_CORE_NAME_DETECT,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MANUAL_CONTENT_SCAN_DAT_FILE,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MANUAL_CONTENT_SCAN_DAT_FILE_FILTER,
@@ -8795,15 +8271,14 @@ static const msg_hash_id_t msg_hash_ar_ids[] =
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MANUAL_CONTENT_SCAN_SEARCH_ARCHIVES,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MANUAL_CONTENT_SCAN_SEARCH_RECURSIVELY,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MANUAL_CONTENT_SCAN_START,
-   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MANUAL_CONTENT_SCAN_SYSTEM_NAME_USE_CONTENT_DIR,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MANUAL_CONTENT_SCAN_SYSTEM_NAME_USE_CUSTOM,
+   MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_SCAN_TARGET_PLAYLIST_CUSTOM),
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MAPPING_SETTINGS,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MATERIALUI_AUTO_ROTATE_NAV_BAR,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MATERIALUI_DUAL_THUMBNAIL_LIST_VIEW_ENABLE,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MATERIALUI_ICONS_ENABLE,
+   MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_QT_VIEW_TYPE_ICONS),
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MATERIALUI_LANDSCAPE_LAYOUT_OPTIMIZATION,
-   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MATERIALUI_LANDSCAPE_LAYOUT_OPTIMIZATION_ALWAYS,
-   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MATERIALUI_LANDSCAPE_LAYOUT_OPTIMIZATION_DISABLED,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MATERIALUI_LANDSCAPE_LAYOUT_OPTIMIZATION_EXCLUDE_THUMBNAIL_VIEWS,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MATERIALUI_MENU_COLOR_THEME,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MATERIALUI_MENU_COLOR_THEME_BLUE,
@@ -8817,6 +8292,8 @@ static const msg_hash_id_t msg_hash_ar_ids[] =
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MATERIALUI_MENU_COLOR_THEME_CUTIE_RED,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MATERIALUI_MENU_COLOR_THEME_DARK_BLUE,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MATERIALUI_MENU_COLOR_THEME_DRACULA,
+   MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_OZONE_COLOR_THEME_DRACULA),
+   MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_RGUI_MENU_COLOR_THEME_DRACULA),
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MATERIALUI_MENU_COLOR_THEME_GREEN,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MATERIALUI_MENU_COLOR_THEME_HACKING_THE_KERNEL,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MATERIALUI_MENU_COLOR_THEME_NVIDIA_SHIELD,
@@ -8824,37 +8301,41 @@ static const msg_hash_id_t msg_hash_ar_ids[] =
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MATERIALUI_MENU_COLOR_THEME_YELLOW,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MATERIALUI_MENU_THUMBNAIL_VIEW_LANDSCAPE,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MATERIALUI_MENU_THUMBNAIL_VIEW_PORTRAIT,
-   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MATERIALUI_MENU_TRANSITION_ANIM_AUTO,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MATERIALUI_MENU_TRANSITION_ANIM_FADE,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MATERIALUI_MENU_TRANSITION_ANIM_NONE,
+   MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_MATERIALUI_THUMBNAIL_VIEW_PORTRAIT_DISABLED),
+   MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_OFF),
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MATERIALUI_MENU_TRANSITION_ANIM_SLIDE,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MATERIALUI_SHOW_NAV_BAR,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MATERIALUI_THUMBNAIL_VIEW_LANDSCAPE_DESKTOP,
-   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MATERIALUI_THUMBNAIL_VIEW_LANDSCAPE_DISABLED,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MATERIALUI_THUMBNAIL_VIEW_LANDSCAPE_LIST_LARGE,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MATERIALUI_THUMBNAIL_VIEW_LANDSCAPE_LIST_MEDIUM,
+   MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_MATERIALUI_THUMBNAIL_VIEW_PORTRAIT_LIST_MEDIUM),
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MATERIALUI_THUMBNAIL_VIEW_LANDSCAPE_LIST_SMALL,
-   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MATERIALUI_THUMBNAIL_VIEW_PORTRAIT_DISABLED,
+   MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_MATERIALUI_THUMBNAIL_VIEW_PORTRAIT_LIST_SMALL),
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MATERIALUI_THUMBNAIL_VIEW_PORTRAIT_DUAL_ICON,
-   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MATERIALUI_THUMBNAIL_VIEW_PORTRAIT_LIST_MEDIUM,
-   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MATERIALUI_THUMBNAIL_VIEW_PORTRAIT_LIST_SMALL,
-   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MEDIA_PLAYER_VISUALIZER_RESOLUTION_AUTO,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MEDIA_SETTINGS,
+   MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_RDB_ENTRY_MEDIA),
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MEMORY_SHOW,
-   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MEMORY_UPDATE_INTERVAL,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MENU_ADD_CONTENT_ENTRY_DISPLAY_MAIN_TAB,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MENU_CHANGED_SETTING_SOURCE_CONFIG,
-   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MENU_CHANGED_SETTING_SOURCE_DEFAULT,
+   MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_QT_MENU_VIEW_OPTIONS_TITLE),
+   MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_SETTINGS),
+   MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_SETTINGS_TAB),
+   MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_SETTINGS_VIEWS_SETTINGS),
+   MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_VIDEO_ASPECT_RATIO_CONFIG),
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MENU_DISABLE_KIOSK_MODE,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MENU_DRIVER,
+   MSG_HASH_ALIAS(MSG_OPENXR_EDIT_TAG_MENU),
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MENU_ENABLE_KIOSK_MODE,
-   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MENU_FILE_BROWSER_EXTENSION_DISPLAY_ALWAYS,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MENU_FILE_BROWSER_EXTENSION_DISPLAY_NEVER,
+   MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_PLAYLIST_INLINE_CORE_DISPLAY_NEVER),
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MENU_FILE_BROWSER_SETTINGS,
+   MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_QT_TAB_FILE_BROWSER),
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MENU_HORIZONTAL_ANIMATION,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MENU_KIOSK_MODE_PASSWORD,
-   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MENU_REMEMBER_SELECTION_ALWAYS,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MENU_RGUI_ASPECT_RATIO,
+   MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_VIDEO_ASPECT_RATIO_INDEX),
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MENU_RGUI_BACKGROUND_FILLER_THICKNESS_ENABLE,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MENU_RGUI_BORDER_FILLER_ENABLE,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MENU_RGUI_BORDER_FILLER_THICKNESS_ENABLE,
@@ -8865,13 +8346,17 @@ static const msg_hash_id_t msg_hash_ar_ids[] =
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MENU_RGUI_PARTICLE_EFFECT,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MENU_RGUI_PARTICLE_EFFECT_SPEED,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MENU_RGUI_SHADOWS,
+   MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_XMB_SHADOWS_ENABLE),
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MENU_RGUI_SWAP_THUMBNAILS,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MENU_RGUI_THUMBNAIL_DELAY,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MENU_RGUI_THUMBNAIL_DOWNSCALER,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MENU_SCREENSAVER_ANIMATION_SNOW,
+   MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_PIX16_BACKGROUND_SNOW),
+   MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_SHADER_PIPELINE_SNOW),
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MENU_SCREENSAVER_ANIMATION_STARFIELD,
+   MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_RGUI_PARTICLE_EFFECT_STARFIELD),
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MENU_SCREENSAVER_ANIMATION_VORTEX,
-   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MENU_SETTINGS,
+   MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_RGUI_PARTICLE_EFFECT_VORTEX),
 #ifdef HAVE_MIST
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MENU_SHOW_CORE_MANAGER_STEAM,
 #endif
@@ -8901,6 +8386,7 @@ static const msg_hash_id_t msg_hash_ar_ids[] =
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MENU_XMB_ANIMATION_MOVE_UP_DOWN,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MENU_XMB_ANIMATION_OPENING_MAIN_MENU,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MENU_XMB_THUMBNAIL_SCALE_FACTOR,
+   MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_OZONE_THUMBNAIL_SCALE_FACTOR),
 #ifdef HAVE_MICROPHONE
 #if !defined(RARCH_CONSOLE)
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MICROPHONE_DEVICE,
@@ -8908,9 +8394,9 @@ static const msg_hash_id_t msg_hash_ar_ids[] =
 #endif
 #ifdef HAVE_MICROPHONE
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MICROPHONE_DRIVER,
-   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MICROPHONE_ENABLE,
+   MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_MICROPHONE_ENABLE),
+   MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_MICROPHONE_SETTINGS),
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MICROPHONE_RESAMPLER_QUALITY,
-   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MICROPHONE_SETTINGS,
 #endif
 #ifdef HAVE_MICROPHONE
 #ifdef HAVE_WASAPI
@@ -8919,20 +8405,17 @@ static const msg_hash_id_t msg_hash_ar_ids[] =
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MICROPHONE_WASAPI_SH_BUFFER_LENGTH,
 #endif
 #endif
-   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MIDI_INPUT,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MIDI_OUTPUT,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MIDI_VOLUME,
+   MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_MIXER_ACTION_VOLUME),
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MISSING_OPTIONAL,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MISSING_REQUIRED,
-   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MIXER_ACTION_PLAY,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MIXER_ACTION_PLAY_LOOPED,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MIXER_ACTION_PLAY_SEQUENTIAL,
-   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MIXER_ACTION_REMOVE,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MIXER_ACTION_STOP,
-   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MIXER_ACTION_VOLUME,
+   MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_QT_STOP),
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MOUSE_ENABLE,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MULTIMEDIA_SETTINGS,
-   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MUSIC_TAB,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_NAVIGATION_BROWSER_FILTER_SUPPORTED_EXTENSIONS_ENABLE,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_NAVIGATION_WRAPAROUND,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_NEAREST,
@@ -8950,8 +8433,15 @@ static const msg_hash_id_t msg_hash_ar_ids[] =
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_NETPLAY_LOAD_CONTENT_MANUALLY,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_NETPLAY_MITM_SERVER,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_NETPLAY_MITM_SERVER_LOCATION_CUSTOM,
+   MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_RGUI_MENU_COLOR_THEME_CUSTOM),
+   MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_SCAN_METHOD_CUSTOM),
+   MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_SHOW_CONTENTLESS_CORES_CUSTOM),
+   MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_VIDEO_ASPECT_RATIO_CUSTOM),
+   MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_VIDEO_RECORD_CONFIG_TYPE_RECORDING_CUSTOM),
+   MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_VIDEO_RECORD_CONFIG_TYPE_STREAMING_CUSTOM),
+   MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_VIDEO_STREAMING_MODE_CUSTOM),
+   MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_XMB_ICON_THEME_CUSTOM),
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_NETPLAY_NAT_TRAVERSAL,
-   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_NETPLAY_NICKNAME,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_NETPLAY_PASSWORD,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_NETPLAY_PUBLIC_ANNOUNCE,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_NETPLAY_REFRESH_ROOMS,
@@ -8961,11 +8451,11 @@ static const msg_hash_id_t msg_hash_ar_ids[] =
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_NETPLAY_SHARE_ANALOG,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_NETPLAY_SHARE_ANALOG_AVERAGE,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_NETPLAY_SHARE_ANALOG_MAX,
+   MSG_HASH_ALIAS(MSG_RESAMPLER_QUALITY_HIGHEST),
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_NETPLAY_SHARE_DIGITAL,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_NETPLAY_SHARE_DIGITAL_OR,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_NETPLAY_SHARE_DIGITAL_VOTE,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_NETPLAY_SHARE_DIGITAL_XOR,
-   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_NETPLAY_SHARE_NONE,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_NETPLAY_SHARE_NO_PREFERENCE,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_NETPLAY_SPECTATE_PASSWORD,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_NETPLAY_START_AS_SPECTATOR,
@@ -8992,8 +8482,9 @@ static const msg_hash_id_t msg_hash_ar_ids[] =
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_NOTIFICATION_SHOW_SCREENSHOT,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_NOTIFICATION_SHOW_SCREENSHOT_DURATION,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_NOTIFICATION_SHOW_SCREENSHOT_DURATION_FAST,
+   MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_SCROLL_FAST),
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_NOTIFICATION_SHOW_SCREENSHOT_DURATION_INSTANT,
-   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_NOTIFICATION_SHOW_SCREENSHOT_DURATION_NORMAL,
+   MSG_HASH_ALIAS(MSG_INPUT_COMBO_INSTANT),
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_NOTIFICATION_SHOW_SCREENSHOT_DURATION_VERY_FAST,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_NOTIFICATION_SHOW_SCREENSHOT_FLASH,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_NOTIFICATION_SHOW_SCREENSHOT_FLASH_FAST,
@@ -9022,53 +8513,54 @@ static const msg_hash_id_t msg_hash_ar_ids[] =
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_NO_SETTINGS_FOUND,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_NO_SHADER_PARAMETERS,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_NO_VIDEOS_AVAILABLE,
-   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_OFF,
-   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_ON,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_ONLINE,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_ONLINE_UPDATER,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_ONSCREEN_DISPLAY_SETTINGS,
+   MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_OVERLAY_SETTINGS),
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_ONSCREEN_NOTIFICATIONS_SETTINGS,
+   MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_VIDEO_FONT_ENABLE),
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_ONSCREEN_NOTIFICATIONS_VIEWS_SETTINGS,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_ONSCREEN_OVERLAY_SETTINGS,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_ONSCREEN_VIDEO_LAYOUT_SETTINGS,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_OPEN_ARCHIVE,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_OVERLAY_AUTOLOAD_PREFERRED,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_OVERLAY_OPACITY,
-   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_OVERLAY_SETTINGS,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_OZONE_COLLAPSE_SIDEBAR,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_OZONE_COLOR_THEME_BASIC_BLACK,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_OZONE_COLOR_THEME_BASIC_WHITE,
-   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_OZONE_COLOR_THEME_DRACULA,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_OZONE_COLOR_THEME_GRUVBOX_DARK,
+   MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_RGUI_MENU_COLOR_THEME_GRUVBOX_DARK),
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_OZONE_COLOR_THEME_HACKING_THE_KERNEL,
+   MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_RGUI_MENU_COLOR_THEME_HACKING_THE_KERNEL),
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_OZONE_COLOR_THEME_SOLARIZED_DARK,
+   MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_RGUI_MENU_COLOR_THEME_SOLARIZED_DARK),
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_OZONE_COLOR_THEME_SOLARIZED_LIGHT,
+   MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_RGUI_MENU_COLOR_THEME_SOLARIZED_LIGHT),
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_OZONE_FONT_SCALE,
-   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_OZONE_HEADER_ICON_NONE,
-   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_OZONE_HEADER_SEPARATOR_NONE,
-   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_OZONE_HEADER_SEPARATOR_NORMAL,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_OZONE_SCROLL_CONTENT_METADATA,
-   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_OZONE_THUMBNAIL_SCALE_FACTOR,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_PAL60_ENABLE,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_PERFCNT_ENABLE,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_PERFORMANCE_SETTINGS,
+   MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_VIDEO_TEMPORAL_UPSCALER_QUALITY_PERFORMANCE),
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_PIX16_BACKGROUND_RAIN,
-   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_PIX16_BACKGROUND_SNOW,
+   MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_RGUI_PARTICLE_EFFECT_RAIN),
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_PIX16_PALETTE_GAMEBOY,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_PLAYLISTS_TAB,
+   MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_PLAYLIST_DIRECTORY),
+   MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_PLAYLIST_SETTINGS),
+   MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_QT_TAB_PLAYLISTS),
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_PLAYLIST_COMPRESSION,
-   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_PLAYLIST_DIRECTORY,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_PLAYLIST_ENTRY_REMOVE,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_PLAYLIST_ENTRY_REMOVE_ENABLE_ALL,
+   MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_QT_ALL_PLAYLISTS),
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_PLAYLIST_ENTRY_REMOVE_ENABLE_HIST_FAV,
+   MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_PLAYLIST_INLINE_CORE_DISPLAY_HIST_FAV),
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_PLAYLIST_ENTRY_REMOVE_ENABLE_NONE,
+   MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_RGUI_ASPECT_RATIO_LOCK_NONE),
+   MSG_HASH_ALIAS(MSG_PIX16_OFF),
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_PLAYLIST_ENTRY_RENAME,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_PLAYLIST_FUZZY_ARCHIVE_MATCH,
-   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_PLAYLIST_INLINE_CORE_DISPLAY_ALWAYS,
-   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_PLAYLIST_INLINE_CORE_DISPLAY_HIST_FAV,
-   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_PLAYLIST_INLINE_CORE_DISPLAY_NEVER,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_PLAYLIST_MANAGER_CLEAN_PLAYLIST,
-   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_PLAYLIST_MANAGER_DEFAULT_CORE,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_PLAYLIST_MANAGER_LABEL_DISPLAY_MODE,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_PLAYLIST_MANAGER_LABEL_DISPLAY_MODE_DEFAULT,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_PLAYLIST_MANAGER_LABEL_DISPLAY_MODE_KEEP_DISC_INDEX,
@@ -9082,16 +8574,14 @@ static const msg_hash_id_t msg_hash_ar_ids[] =
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_PLAYLIST_MANAGER_SORT_MODE,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_PLAYLIST_MANAGER_SORT_MODE_ALPHABETICAL,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_PLAYLIST_MANAGER_SORT_MODE_DEFAULT,
-   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_PLAYLIST_MANAGER_SORT_MODE_OFF,
-   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_PLAYLIST_MANAGER_THUMBNAIL_MODE_DEFAULT,
+   MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_PLAYLIST_MANAGER_THUMBNAIL_MODE_DEFAULT),
+   MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_QT_MENU_VIEW_OPTIONS_THEME_SYSTEM_DEFAULT),
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_PLAYLIST_PORTABLE_PATHS,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_PLAYLIST_RUNTIME_AGGREGATE,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_PLAYLIST_RUNTIME_PER_CORE,
-   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_PLAYLIST_SETTINGS,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_PLAYLIST_SHOW_INLINE_CORE_NAME,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_PLAYLIST_SHOW_SUBLABELS,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_PLAYLIST_SORT_ALPHABETICAL,
-   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_PLAYLIST_SUBLABEL_CORE,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_PLAYLIST_SUBLABEL_LAST_PLAYED,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_PLAYLIST_SUBLABEL_LAST_PLAYED_STYLE,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_PLAYLIST_SUBLABEL_RUNTIME,
@@ -9108,24 +8598,18 @@ static const msg_hash_id_t msg_hash_ar_ids[] =
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_ADD_ENTRY,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_ADD_FILES,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_ADD_FOLDER,
-   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_ALL_PLAYLISTS,
-   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_APPLY,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_ASSOCIATE_CORE,
-   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_BIND_DEFAULT,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_CANNOT_ADD_TO_ALL_PLAYLISTS,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_CHOOSE,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_CONFIRM_DELETE_PLAYLIST,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_CONFIRM_DELETE_PLAYLIST_ITEM,
-   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_CORE,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_CORE_INFO,
-   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_CORE_OPTIONS,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_CORE_SELECTION_ASK,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_CORE_VERSION,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_COULD_NOT_DELETE_FILE,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_COULD_NOT_UPDATE_PLAYLIST_ENTRY,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_CURRENT_SHADER,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_CUSTOM_THEME,
-   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_DELETE,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_DELETE_PLAYLIST,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_DONT_SHOW_AGAIN,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_DOWNLOAD_ALL_THUMBNAILS,
@@ -9136,23 +8620,20 @@ static const msg_hash_id_t msg_hash_ar_ids[] =
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_EDIT,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_ENTER_NEW_PLAYLIST_NAME,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_ERROR,
+   MSG_HASH_ALIAS(MSG_ERROR),
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_FIELD_MULTIPLE,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_FILE_DOES_NOT_EXIST,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_FILE_IS_EMPTY,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_FILE_PATH_IS_BLANK,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_FILE_READ_OPEN_FAILED,
-   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_FILE_TYPE,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_FILE_WRITE_OPEN_FAILED,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_FOR_THUMBNAILS,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_GATHERING_LIST_OF_FILES,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_HIDDEN_PLAYLISTS,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_HIDE,
-   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_INFO,
-   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_INFORMATION,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_ITEMS_COUNT,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_LOAD,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_LOADING_CORE,
-   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_LOAD_CORE,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_LOAD_CUSTOM_CORE,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_LOG,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_MENU_DOCK_CONTENT_BROWSER,
@@ -9165,7 +8646,6 @@ static const msg_hash_id_t msg_hash_ar_ids[] =
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_MENU_HELP,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_MENU_HELP_ABOUT,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_MENU_HELP_DOCUMENTATION,
-   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_MENU_SEARCH_CLEAR,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_MENU_TOOLS,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_MENU_VIEW,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_MENU_VIEW_CLOSED_DOCKS,
@@ -9182,15 +8662,15 @@ static const msg_hash_id_t msg_hash_ar_ids[] =
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_MENU_VIEW_OPTIONS_THEME,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_MENU_VIEW_OPTIONS_THEME_CUSTOM,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_MENU_VIEW_OPTIONS_THEME_DARK,
-   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_MENU_VIEW_OPTIONS_THEME_SYSTEM_DEFAULT,
+   MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_XMB_MENU_COLOR_THEME_DARK),
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_MENU_VIEW_OPTIONS_THUMBNAIL_CACHE_LIMIT,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_MENU_VIEW_OPTIONS_THUMBNAIL_DROP_SIZE_LIMIT,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_MENU_VIEW_OPTIONS_THUMBNAIL_TYPE,
-   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_MENU_VIEW_OPTIONS_TITLE,
+   MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_THUMBNAILS_DIRECTORY),
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_MENU_VIEW_SHADER_PARAMS,
+   MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_VIDEO_SHADER_PARAMETERS),
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_MOVE_DOWN,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_MOVE_UP,
-   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_NAME,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_NEW_PLAYLIST,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_PLAYLIST_ENTRY,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_PLAYLIST_ENTRY_CORE,
@@ -9203,10 +8683,11 @@ static const msg_hash_id_t msg_hash_ar_ids[] =
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_PLEASE_FILL_OUT_REQUIRED_FIELDS,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_PROGRESS,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_QUESTION,
-   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_REMOVE,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_REMOVE_PASSES,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_RENAME_PLAYLIST,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_RESET,
+   MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_RESTART_CONTENT),
+   MSG_HASH_ALIAS(MSG_RESET),
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_RESET_ALL,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_RESET_ALL_PASSES,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_RESET_PASS,
@@ -9222,20 +8703,18 @@ static const msg_hash_id_t msg_hash_ar_ids[] =
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_SHADER_ADD_PASS,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_SHADER_CLEAR_ALL_PASSES,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_SHADER_NO_PASSES,
-   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_STOP,
-   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_TAB_FILE_BROWSER,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_TAB_FILE_BROWSER_TOP,
+   MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_CORNER_TOP),
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_TAB_FILE_BROWSER_UP,
-   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_TAB_PLAYLISTS,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_THUMBNAIL_BOXART,
+   MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_THUMBNAIL_MODE_BOXARTS),
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_THUMBNAIL_SCREENSHOT,
+   MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_THUMBNAIL_MODE_SCREENSHOTS),
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_THUMBNAIL_TITLE_SCREEN,
-   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_UPDATER_CORES,
+   MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_THUMBNAIL_MODE_TITLE_SCREENS),
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_UPDATE_RETROARCH_FAILED,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_UPDATE_RETROARCH_FINISHED,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_UPDATE_RETROARCH_NIGHTLY,
-   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_VIEW,
-   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_VIEW_TYPE_ICONS,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_VIEW_TYPE_LIST,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_WARNING,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_ZOOM,
@@ -9245,47 +8724,40 @@ static const msg_hash_id_t msg_hash_ar_ids[] =
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QUICK_MENU_START_STREAMING,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QUICK_MENU_STOP_RECORDING,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QUICK_MENU_STOP_STREAMING,
-   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QUICK_MENU_VIEWS_SETTINGS,
-   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QUIT_RETROARCH,
-   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_RDB_ENTRY_ACHIEVEMENTS,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_RDB_ENTRY_ANALOG,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_RDB_ENTRY_ARTSTYLE,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_RDB_ENTRY_BBFC_RATING,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_RDB_ENTRY_CATEGORY,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_RDB_ENTRY_CERO_RATING,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_RDB_ENTRY_CONSOLE_EXCLUSIVE,
-   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_RDB_ENTRY_CONTROLS,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_RDB_ENTRY_COOP,
-   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_RDB_ENTRY_DESCRIPTION,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_RDB_ENTRY_DETAIL,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_RDB_ENTRY_DEVELOPER,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_RDB_ENTRY_EDGE_MAGAZINE_ISSUE,
-   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_RDB_ENTRY_EDGE_MAGAZINE_RATING,
-   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_RDB_ENTRY_EDGE_MAGAZINE_REVIEW,
+   MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_RDB_ENTRY_EDGE_MAGAZINE_RATING),
+   MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_RDB_ENTRY_EDGE_MAGAZINE_REVIEW),
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_RDB_ENTRY_ENHANCEMENT_HW,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_RDB_ENTRY_ESRB_RATING,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_RDB_ENTRY_FAMITSU_MAGAZINE_RATING,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_RDB_ENTRY_FRANCHISE,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_RDB_ENTRY_GAMEPLAY,
-   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_RDB_ENTRY_GENRE,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_RDB_ENTRY_LANGUAGE,
-   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_RDB_ENTRY_MEDIA,
-   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_RDB_ENTRY_NAME,
+   MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_USER_LANGUAGE),
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_RDB_ENTRY_NARRATIVE,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_RDB_ENTRY_ORIGIN,
+   MSG_HASH_ALIAS(MSG_NATIVE),
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_RDB_ENTRY_PACING,
+   MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_SYSTEM_INFO_PACING),
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_RDB_ENTRY_PEGI_RATING,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_RDB_ENTRY_PERSPECTIVE,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_RDB_ENTRY_PLATFORM_EXCLUSIVE,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_RDB_ENTRY_PUBLISHER,
-   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_RDB_ENTRY_REGION,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_RDB_ENTRY_RELEASE_MONTH,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_RDB_ENTRY_RELEASE_YEAR,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_RDB_ENTRY_RUMBLE,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_RDB_ENTRY_SCORE,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_RDB_ENTRY_SERIAL,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_RDB_ENTRY_SETTING,
-   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_RDB_ENTRY_TAGS,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_RDB_ENTRY_TGDB_RATING,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_RDB_ENTRY_VEHICULAR,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_RDB_ENTRY_VISUAL,
@@ -9301,28 +8773,24 @@ static const msg_hash_id_t msg_hash_ar_ids[] =
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_RENAME_ENTRY,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_RESET_CORE_ASSOCIATION,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_RESET_TO_DEFAULT_CONFIG,
-   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_RESTART_CONTENT,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_RESTART_RETROARCH,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_RESUME_CONTENT,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_RETROKEYBOARD,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_RETROPAD,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_RETROPAD_WITH_ANALOG,
-   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_RETRO_ACHIEVEMENTS_SETTINGS,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_REWIND_BUFFER_SIZE,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_REWIND_BUFFER_SIZE_STEP,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_REWIND_ENABLE,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_REWIND_GRANULARITY,
-   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_REWIND_SETTINGS,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_RGUI_ASPECT_RATIO_16_10_CENTRE,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_RGUI_ASPECT_RATIO_16_9_CENTRE,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_RGUI_ASPECT_RATIO_3_2_CENTRE,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_RGUI_ASPECT_RATIO_5_3_CENTRE,
-   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_RGUI_ASPECT_RATIO_AUTO,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_RGUI_ASPECT_RATIO_LOCK_FILL_SCREEN,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_RGUI_ASPECT_RATIO_LOCK_FIT_SCREEN,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_RGUI_ASPECT_RATIO_LOCK_INTEGER,
-   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_RGUI_ASPECT_RATIO_LOCK_NONE,
-   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_RGUI_BROWSER_DIRECTORY,
+   MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_VIDEO_SCALE_INTEGER),
+   MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_PAGE_INTEGER),
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_RGUI_MENU_COLOR_THEME_ANTI_ZENBURN,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_RGUI_MENU_COLOR_THEME_APPLE_GREEN,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_RGUI_MENU_COLOR_THEME_BROGRAMMER,
@@ -9333,43 +8801,36 @@ static const msg_hash_id_t msg_hash_ar_ids[] =
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_RGUI_MENU_COLOR_THEME_CLASSIC_RED,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_RGUI_MENU_COLOR_THEME_CLASSIC_VIOLET,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_RGUI_MENU_COLOR_THEME_CLASSIC_YELLOW,
-   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_RGUI_MENU_COLOR_THEME_CUSTOM,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_RGUI_MENU_COLOR_THEME_DARK_PURPLE,
-   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_RGUI_MENU_COLOR_THEME_DRACULA,
+   MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_XMB_MENU_COLOR_THEME_DARK_PURPLE),
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_RGUI_MENU_COLOR_THEME_ELECTRIC_BLUE,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_RGUI_MENU_COLOR_THEME_FAIRYFLOSS,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_RGUI_MENU_COLOR_THEME_FLATUI,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_RGUI_MENU_COLOR_THEME_FLUX,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_RGUI_MENU_COLOR_THEME_GOLDEN,
-   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_RGUI_MENU_COLOR_THEME_GRUVBOX_DARK,
+   MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_XMB_MENU_COLOR_THEME_GOLDEN),
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_RGUI_MENU_COLOR_THEME_GRUVBOX_LIGHT,
-   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_RGUI_MENU_COLOR_THEME_HACKING_THE_KERNEL,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_RGUI_MENU_COLOR_THEME_LAGOON,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_RGUI_MENU_COLOR_THEME_LEGACY_RED,
+   MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_XMB_MENU_COLOR_THEME_LEGACY_RED),
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_RGUI_MENU_COLOR_THEME_MIDNIGHT_BLUE,
+   MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_XMB_MENU_COLOR_THEME_MIDNIGHT_BLUE),
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_RGUI_MENU_COLOR_THEME_NORD,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_RGUI_MENU_COLOR_THEME_NOVA,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_RGUI_MENU_COLOR_THEME_ONE_DARK,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_RGUI_MENU_COLOR_THEME_PALENIGHT,
-   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_RGUI_MENU_COLOR_THEME_SOLARIZED_DARK,
-   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_RGUI_MENU_COLOR_THEME_SOLARIZED_LIGHT,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_RGUI_MENU_COLOR_THEME_TANGO_DARK,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_RGUI_MENU_COLOR_THEME_TANGO_LIGHT,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_RGUI_MENU_COLOR_THEME_VOLCANIC_RED,
+   MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_XMB_MENU_COLOR_THEME_VOLCANIC_RED),
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_RGUI_MENU_COLOR_THEME_ZENBURN,
-   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_RGUI_PARTICLE_EFFECT_NONE,
-   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_RGUI_PARTICLE_EFFECT_RAIN,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_RGUI_PARTICLE_EFFECT_SNOW,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_RGUI_PARTICLE_EFFECT_SNOW_ALT,
-   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_RGUI_PARTICLE_EFFECT_STARFIELD,
-   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_RGUI_PARTICLE_EFFECT_VORTEX,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_RGUI_SHOW_START_SCREEN,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_RGUI_THUMB_SCALE_BILINEAR,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_RGUI_THUMB_SCALE_SINC,
-   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_RGUI_UPSCALE_AUTO,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_RGUI_UPSCALE_NONE,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_RIGHT_ANALOG,
-   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_RUN,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_RUNTIME_LOG_DIRECTORY,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_RUN_AHEAD_FRAMES,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_RUN_AHEAD_HIDE_WARNINGS,
@@ -9383,7 +8844,7 @@ static const msg_hash_id_t msg_hash_ar_ids[] =
 #endif
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_SAVEFILE_DIRECTORY,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_SAVESTATE_DIRECTORY,
-   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_SAVESTATE_LIST,
+   MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_SAVESTATE_LIST),
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_SAVE_AS_CONFIG,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_SAVE_CURRENT_CONFIG,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_SAVE_CURRENT_CONFIG_OVERRIDE_CONTENT_DIR,
@@ -9391,48 +8852,37 @@ static const msg_hash_id_t msg_hash_ar_ids[] =
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_SAVE_CURRENT_CONFIG_OVERRIDE_GAME,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_SAVE_MAIN_CONFIG,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_SAVE_NEW_CONFIG,
-   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_SAVE_STATE,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_SAVING_SETTINGS,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_SCALE,
+   MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_XR_SCALE),
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_SCAN_DIRECTORY,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_SCAN_FILE,
-   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_SCAN_METHOD_CUSTOM,
-   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_SCAN_TARGET_PLAYLIST_CUSTOM,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_SCAN_THIS_DIRECTORY,
-   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_SCAN_USE_DB_NONE,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_SCAN_WITHOUT_CORE_MATCH,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_SCREENSHOT_DIRECTORY,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_SCREEN_ORIENTATION,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_SCREEN_RESOLUTION,
-   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_SCROLL_FAST,
-   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_SCROLL_NORMAL,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_SEARCH,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_SECONDS,
+   MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_TIME_UNIT_SECONDS_PLURAL),
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_SELECT_FILE,
-   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_SENSOR_ORIENTATION_AUTO,
-   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_SETTINGS,
-   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_SETTINGS_TAB,
-   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_SETTINGS_VIEWS_SETTINGS,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_SET_CORE_ASSOCIATION,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_SHADER,
-   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_SHADER_APPLY_CHANGES,
+   MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_PAGE_SHADER),
+   MSG_HASH_ALIAS(MSG_SHADER),
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_SHADER_OPTIONS,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_SHADER_PIPELINE_BOKEH,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_SHADER_PIPELINE_RIBBON,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_SHADER_PIPELINE_SIMPLE_SNOW,
-   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_SHADER_PIPELINE_SNOW,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_SHADER_PIPELINE_SNOWFLAKE,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_SHADER_WATCH_FOR_CHANGES,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_SHOW_ADVANCED_SETTINGS,
-   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_SHOW_CONTENTLESS_CORES_ALL,
-   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_SHOW_CONTENTLESS_CORES_CUSTOM,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_SHOW_HIDDEN_FILES,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_SHOW_WIMP,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_SHUTDOWN,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_SIDELOAD_CORE_ERROR,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_SIDELOAD_CORE_LIST,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_SLOWMOTION_RATIO,
-   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_SOUND_SETTINGS,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_SPECS_SETTINGS,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_START_CORE,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_START_NET_RETROPAD,
@@ -9478,7 +8928,6 @@ static const msg_hash_id_t msg_hash_ar_ids[] =
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_SYSTEM_INFO_FRONTEND_OS,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_SYSTEM_INFO_GIT_VERSION,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_SYSTEM_INFO_LAKKA_VERSION,
-   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_SYSTEM_INFO_PACING,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_SYSTEM_INFO_POWER_SOURCE,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_SYSTEM_INFO_POWER_SOURCE_CHARGED,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_SYSTEM_INFO_POWER_SOURCE_CHARGING,
@@ -9486,27 +8935,20 @@ static const msg_hash_id_t msg_hash_ar_ids[] =
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_SYSTEM_INFO_RETROARCH_VERSION,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_SYSTEM_INFO_VIDEO_CONTEXT_DRIVER,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_SYSTEM_SETTINGS,
-   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_TAKE_SCREENSHOT,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_THREADED_DATA_RUNLOOP_ENABLE,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_THUMBNAILS,
-   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_THUMBNAILS_DIRECTORY,
-   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_THUMBNAILS_MATERIALUI,
+   MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_THUMBNAILS_MATERIALUI),
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_THUMBNAILS_RGUI,
-   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_THUMBNAIL_MODE_BOXARTS,
-   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_THUMBNAIL_MODE_SCREENSHOTS,
-   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_THUMBNAIL_MODE_TITLE_SCREENS,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_TIMEDATE_DATE_SEPARATOR,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_TIMEDATE_DDMM,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_TIMEDATE_DDMMYYYY,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_TIMEDATE_DDMMYYYY_HMS_AMPM,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_TIMEDATE_DDMMYYYY_HM_AMPM,
+   MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_TIMEDATE_MDYYYY_HM_AMPM),
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_TIMEDATE_DDMM_HM_AMPM,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_TIMEDATE_ENABLE,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_TIMEDATE_MD,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_TIMEDATE_MDYYYY,
-   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_TIMEDATE_MDYYYY_HM_AMPM,
-   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_TIMEDATE_MODE_AUTOMATIC,
-   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_TIMEDATE_MODE_MANUAL,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_TIMEDATE_STYLE,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_TIMEDATE_YM,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_TIMEDATE_YMD,
@@ -9514,7 +8956,6 @@ static const msg_hash_id_t msg_hash_ar_ids[] =
 #ifdef HAVE_LAKKA
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_TIMEZONE,
 #endif
-   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_TIME_UNIT_SECONDS_PLURAL,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_TIMING_SETTINGS,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_TRUE,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_TWITCH_STREAM_KEY,
@@ -9524,6 +8965,7 @@ static const msg_hash_id_t msg_hash_ar_ids[] =
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_UNDO_LOAD_STATE,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_UNDO_SAVE_STATE,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_UNKNOWN,
+   MSG_HASH_ALIAS(MSG_UNKNOWN),
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_UPDATER_SETTINGS,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_UPDATE_ASSETS,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_UPDATE_AUTOCONFIG_PROFILES,
@@ -9537,9 +8979,8 @@ static const msg_hash_id_t msg_hash_ar_ids[] =
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_UPDATE_OVERLAYS,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_UPDATE_SLANG_SHADERS,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_USER,
+   MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_USER_SETTINGS),
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_USER_INTERFACE_SETTINGS,
-   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_USER_LANGUAGE,
-   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_USER_SETTINGS,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_USE_BUILTIN_IMAGE_VIEWER,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_USE_BUILTIN_PLAYER,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_USE_THIS_DIRECTORY,
@@ -9550,9 +8991,6 @@ static const msg_hash_id_t msg_hash_ar_ids[] =
 #endif
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_ADAPTIVE_VSYNC,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_ALLOW_ROTATE,
-   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_ASPECT_RATIO_CONFIG,
-   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_ASPECT_RATIO_CUSTOM,
-   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_ASPECT_RATIO_INDEX,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_BLACK_FRAME_INSERTION,
 #ifdef HAVE_ODROIDGO2
 #else
@@ -9577,18 +9015,14 @@ static const msg_hash_id_t msg_hash_ar_ids[] =
 #endif
 #endif
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_DISABLE_COMPOSITION,
-   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_DLSS_NR_PRESET_DEFAULT,
-   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_DLSS_NR_STYLE_DEFAULT,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_DRIVER,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_DRIVER_FALLBACK,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_FILTER,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_FILTER_FLICKER,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_FILTER_REMOVE,
-   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_FONT_ENABLE,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_FONT_PATH,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_FONT_SIZE,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_FORCE_SRGB_DISABLE,
-   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_FRAME_DELAY_AUTOMATIC,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_FULLSCREEN_MODE_SETTINGS,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_FULLSCREEN_X,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_FULLSCREEN_Y,
@@ -9597,32 +9031,22 @@ static const msg_hash_id_t msg_hash_ar_ids[] =
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_GPU_RECORD,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_HARD_SYNC,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_HARD_SYNC_FRAMES,
-   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_HDR_DISPLAY_DEFAULT,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_HDR_EXPAND_GAMUT_ACCURATE,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_MESSAGE_BGCOLOR_BLUE,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_MESSAGE_BGCOLOR_ENABLE,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_MESSAGE_BGCOLOR_GREEN,
+   MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_VIDEO_MESSAGE_COLOR_GREEN),
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_MESSAGE_BGCOLOR_OPACITY,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_MESSAGE_BGCOLOR_RED,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_MESSAGE_COLOR_BLUE,
-   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_MESSAGE_COLOR_GREEN,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_MESSAGE_COLOR_RED,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_MESSAGE_POS_X,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_MESSAGE_POS_Y,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_MONITOR_INDEX,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_NOTCH_WRITE_OVER,
-   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_OPENXR_LASER_ALWAYS,
-   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_OPENXR_LASER_AUTO,
-   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_OPENXR_LASER_BEAM_ALWAYS,
-   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_OPENXR_REFRESH_AUTO,
-   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_OPENXR_TOUCH_HANDS_NONE,
-   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_ORIENTATION_NORMAL,
-   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_OUTPUT_SETTINGS,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_OVERSCAN_CORRECTION_BOTTOM,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_OVERSCAN_CORRECTION_TOP,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_POST_FILTER_RECORD,
-   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_RECORD_CONFIG_TYPE_RECORDING_CUSTOM,
-   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_RECORD_CONFIG_TYPE_STREAMING_CUSTOM,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_RECORD_QUALITY,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_RECORD_THREADS,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_REFRESH_RATE,
@@ -9632,54 +9056,39 @@ static const msg_hash_id_t msg_hash_ar_ids[] =
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_RGA_SCALING,
 #endif
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_ROTATION,
-   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_ROTATION_NORMAL,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_SCALE,
-   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_SCALE_INTEGER,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_SCALING_SETTINGS,
-   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_CORNER_TOP,
-   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_LAYOUT_AUTO,
-   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_PAGE_FILTER,
-   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_PAGE_INTEGER,
-   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_PAGE_SHADER,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_PAGE_WINDOW_HEIGHT,
+   MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_VIDEO_WINDOW_HEIGHT),
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_PAGE_WINDOW_WIDTH,
-   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_SHADER_NONE,
-   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_XR_SCALE,
-   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_SETTINGS,
+   MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_VIDEO_WINDOW_WIDTH),
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_SHADERS_ENABLE,
+   MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_VIDEO_SHADER_DIR),
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_SHADER_DELAY,
-   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_SHADER_DIR,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_SHADER_NUM_PASSES,
-   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_SHADER_PARAMETERS,
+   MSG_HASH_ALIAS(MENU_ENUM_LABEL_VIDEO_SHADER_PRESET_APPEND_TWO),
+   MSG_HASH_ALIAS(MENU_ENUM_LABEL_VIDEO_SHADER_PRESET_PREPEND_TWO),
+   MSG_HASH_ALIAS(MENU_ENUM_LABEL_VIDEO_SHADER_PRESET_TWO),
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_SHADER_PRESET_REMOVE_CORE,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_SHADER_PRESET_REMOVE_GAME,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_SHADER_PRESET_REMOVE_GLOBAL,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_SHADER_PRESET_REMOVE_PARENT,
+   MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_VIDEO_SHADER_PRESET_SAVE_PARENT),
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_SHADER_PRESET_SAVE_CORE,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_SHADER_PRESET_SAVE_GAME,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_SHADER_PRESET_SAVE_GLOBAL,
-   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_SHADER_PRESET_SAVE_PARENT,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_SHARED_CONTEXT,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_SMOOTH,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_SOFT_FILTER,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_STEREO_MODE_2D,
-   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_STREAMING_MODE_CUSTOM,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_STREAMING_MODE_LOCAL,
-   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_STREAMING_MODE_TWITCH,
-   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_STREAMING_MODE_YOUTUBE,
+   MSG_HASH_ALIAS(MSG_LOCAL),
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_STREAM_QUALITY,
-   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_SWAPCHAIN_BIT_DEPTH_AUTO,
-   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_SWAP_INTERVAL_AUTO,
-   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_SYNCHRONIZATION_SETTINGS,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_TAB,
-   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_TEMPORAL_UPSCALER_PRESET_DEFAULT,
-   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_TEMPORAL_UPSCALER_QUALITY_AUTO,
-   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_TEMPORAL_UPSCALER_QUALITY_BALANCED,
-   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_TEMPORAL_UPSCALER_QUALITY_PERFORMANCE,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_VIEWPORT_CUSTOM_HEIGHT,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_VIEWPORT_CUSTOM_WIDTH,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_VIEWPORT_CUSTOM_X,
-   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_VIEWPORT_CUSTOM_Y,
+   MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_VIDEO_VIEWPORT_CUSTOM_Y),
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_VI_WIDTH,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_VSYNC,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_VULKAN_DRIVER_PATH_SYSTEM,
@@ -9687,24 +9096,18 @@ static const msg_hash_id_t msg_hash_ar_ids[] =
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_WINDOWED_MODE_SETTINGS,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_WINDOW_AUTO_WIDTH_MAX,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_WINDOW_CUSTOM_SIZE_ENABLE,
-   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_WINDOW_HEIGHT,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_WINDOW_OFFSET_X,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_WINDOW_OPACITY,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_WINDOW_SAVE_POSITION,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_WINDOW_SHOW_DECORATIONS,
-   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_WINDOW_WIDTH,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VRR_RUNLOOP_ENABLE,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_WIFI_DISCONNECT,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_WIFI_DRIVER,
+   MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_WIFI_SETTINGS),
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_WIFI_ENABLED,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_WIFI_NETWORKS,
-   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_WIFI_NETWORK_SCAN,
-   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_WIFI_SETTINGS,
-   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_XMB_CURRENT_MENU_ICON_NONE,
-   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_XMB_CURRENT_MENU_ICON_NORMAL,
-   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_XMB_ICON_THEME_AUTOMATIC,
+   MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_WIFI_NETWORK_SCAN),
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_XMB_ICON_THEME_AUTOMATIC_INVERTED,
-   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_XMB_ICON_THEME_CUSTOM,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_XMB_ICON_THEME_DOTART,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_XMB_ICON_THEME_FLATUI,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_XMB_ICON_THEME_MONOCHROME,
@@ -9713,30 +9116,20 @@ static const msg_hash_id_t msg_hash_ar_ids[] =
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_XMB_ICON_THEME_RETROSYSTEM,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_XMB_ICON_THEME_SYSTEMATIC,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_XMB_MENU_COLOR_THEME_APPLE_GREEN,
-   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_XMB_MENU_COLOR_THEME_DARK,
-   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_XMB_MENU_COLOR_THEME_DARK_PURPLE,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_XMB_MENU_COLOR_THEME_ELECTRIC_BLUE,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_XMB_MENU_COLOR_THEME_FAMICOM_RED,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_XMB_MENU_COLOR_THEME_FLAMING_HOT,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_XMB_MENU_COLOR_THEME_GAMECUBE_PURPLE,
-   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_XMB_MENU_COLOR_THEME_GOLDEN,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_XMB_MENU_COLOR_THEME_ICE_COLD,
-   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_XMB_MENU_COLOR_THEME_LEGACY_RED,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_XMB_MENU_COLOR_THEME_LIGHT,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_XMB_MENU_COLOR_THEME_LIME,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_XMB_MENU_COLOR_THEME_MIDGAR,
-   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_XMB_MENU_COLOR_THEME_MIDNIGHT_BLUE,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_XMB_MENU_COLOR_THEME_MORNING_BLUE,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_XMB_MENU_COLOR_THEME_PIKACHU_YELLOW,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_XMB_MENU_COLOR_THEME_SUNBEAM,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_XMB_MENU_COLOR_THEME_UNDERSEA,
-   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_XMB_MENU_COLOR_THEME_VOLCANIC_RED,
-   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_XMB_SHADOWS_ENABLE,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_YES,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_YOUTUBE_STREAM_KEY,
-   (msg_hash_id_t)MENU_ENUM_LABEL_VIDEO_SHADER_PRESET_APPEND_TWO,
-   (msg_hash_id_t)MENU_ENUM_LABEL_VIDEO_SHADER_PRESET_PREPEND_TWO,
-   (msg_hash_id_t)MENU_ENUM_LABEL_VIDEO_SHADER_PRESET_TWO,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_ACCESSIBILITY_SETTINGS,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_ADD_CONTENT_LIST,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_AI_SERVICE_ENABLE,
@@ -9746,7 +9139,6 @@ static const msg_hash_id_t msg_hash_ar_ids[] =
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_ALWAYS_RELOAD_CORE_ON_RUN_CONTENT,
 #endif
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_ASSETS_DIRECTORY,
-   (msg_hash_id_t)MENU_ENUM_SUBLABEL_AUDIO_DEVICE,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_AUDIO_DSP_PLUGIN,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_AUDIO_DSP_PLUGIN_REMOVE,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_AUDIO_ENABLE,
@@ -9820,6 +9212,7 @@ static const msg_hash_id_t msg_hash_ar_ids[] =
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_CORE_MANAGER_LIST,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_CORE_RESTORE_BACKUP_LIST,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_CORE_SETTINGS,
+   MSG_HASH_ALIAS(MENU_ENUM_SUBLABEL_SAVING_SETTINGS),
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_CORE_SET_STANDALONE_EXEMPT,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_CORE_UPDATER_AUTO_EXTRACT_ARCHIVE,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_CORE_UPDATER_SHOW_EXPERIMENTAL_CORES,
@@ -9828,7 +9221,7 @@ static const msg_hash_id_t msg_hash_ar_ids[] =
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_CRT_SWITCH_RESOLUTION_SUPER,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_CRT_SWITCH_RESOLUTION_USE_CUSTOM_REFRESH_RATE,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_CRT_SWITCH_VERTICAL_ADJUST,
-   (msg_hash_id_t)MENU_ENUM_SUBLABEL_CRT_SWITCH_X_AXIS_CENTERING,
+   MSG_HASH_ALIAS(MENU_ENUM_SUBLABEL_CRT_SWITCH_X_AXIS_CENTERING),
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_CURSOR_MANAGER,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_DATABASE_MANAGER,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_DELETE_ENTRY,
@@ -9876,6 +9269,8 @@ static const msg_hash_id_t msg_hash_ar_ids[] =
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_INPUT_MENU_ENUM_TOGGLE_GAMEPAD_COMBO,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_INPUT_MENU_SETTINGS,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_INPUT_META_CHEAT_INDEX_MINUS,
+   MSG_HASH_ALIAS(MENU_ENUM_SUBLABEL_INPUT_META_STATE_SLOT_MINUS),
+   MSG_HASH_ALIAS(MENU_ENUM_SUBLABEL_INPUT_META_STATE_SLOT_PLUS),
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_INPUT_META_CHEAT_INDEX_PLUS,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_INPUT_META_CHEAT_TOGGLE,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_INPUT_META_DISK_EJECT_TOGGLE,
@@ -9896,12 +9291,10 @@ static const msg_hash_id_t msg_hash_ar_ids[] =
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_INPUT_META_SHADER_TOGGLE,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_INPUT_META_SLOWMOTION_HOLD_KEY,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_INPUT_META_SLOWMOTION_KEY,
-   (msg_hash_id_t)MENU_ENUM_SUBLABEL_INPUT_META_STATE_SLOT_MINUS,
-   (msg_hash_id_t)MENU_ENUM_SUBLABEL_INPUT_META_STATE_SLOT_PLUS,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_INPUT_META_STREAMING_TOGGLE,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_INPUT_META_UI_COMPANION_TOGGLE,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_INPUT_META_VOLUME_DOWN,
-   (msg_hash_id_t)MENU_ENUM_SUBLABEL_INPUT_META_VOLUME_UP,
+   MSG_HASH_ALIAS(MENU_ENUM_SUBLABEL_INPUT_META_VOLUME_UP),
 #ifdef GEKKO
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_INPUT_MOUSE_SCALE,
 #endif
@@ -9929,6 +9322,7 @@ static const msg_hash_id_t msg_hash_ar_ids[] =
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_LOCALAP_ENABLE,
 #endif
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_LOGGING_SETTINGS,
+   MSG_HASH_ALIAS(MENU_ENUM_SUBLABEL_RECORDING_SETTINGS),
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_LOG_VERBOSITY,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_MANUAL_CONTENT_SCAN_CORE_NAME,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_MANUAL_CONTENT_SCAN_DAT_FILE,
@@ -9945,6 +9339,7 @@ static const msg_hash_id_t msg_hash_ar_ids[] =
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_MATERIALUI_MENU_TRANSITION_ANIMATION,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_MATERIALUI_SHOW_NAV_BAR,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_MATERIALUI_THUMBNAIL_BACKGROUND_ENABLE,
+   MSG_HASH_ALIAS(MENU_ENUM_SUBLABEL_MENU_THUMBNAIL_BACKGROUND_ENABLE),
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_MENU_DISABLE_KIOSK_MODE,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_MENU_DRIVER,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_MENU_ENABLE_KIOSK_MODE,
@@ -9973,7 +9368,6 @@ static const msg_hash_id_t msg_hash_ar_ids[] =
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_MENU_SHOW_LOAD_CONTENT_ANIMATION,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_MENU_SHOW_REBOOT,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_MENU_SHOW_SHUTDOWN,
-   (msg_hash_id_t)MENU_ENUM_SUBLABEL_MENU_THUMBNAIL_BACKGROUND_ENABLE,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_MENU_THUMBNAIL_UPSCALE_THRESHOLD,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_MENU_VIEWS_SETTINGS,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_MENU_WIDGETS_ENABLE,
@@ -10021,7 +9415,7 @@ static const msg_hash_id_t msg_hash_ar_ids[] =
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_NOTIFICATION_SHOW_CONFIG_OVERRIDE_LOAD,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_NOTIFICATION_SHOW_FAST_FORWARD,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_NOTIFICATION_SHOW_REMAP_LOAD,
-   (msg_hash_id_t)MENU_ENUM_SUBLABEL_NOTIFICATION_SHOW_SCREENSHOT,
+   MSG_HASH_ALIAS(MENU_ENUM_SUBLABEL_NOTIFICATION_SHOW_SCREENSHOT),
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_NOTIFICATION_SHOW_SCREENSHOT_DURATION,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_NOTIFICATION_SHOW_SCREENSHOT_FLASH,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_NOTIFICATION_SHOW_SET_INITIAL_DISK,
@@ -10034,6 +9428,7 @@ static const msg_hash_id_t msg_hash_ar_ids[] =
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_OVERLAY_OPACITY,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_OZONE_COLLAPSE_SIDEBAR,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_OZONE_FONT,
+   MSG_HASH_ALIAS(MENU_ENUM_SUBLABEL_XMB_FONT),
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_OZONE_MENU_COLOR_THEME,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_OZONE_SCROLL_CONTENT_METADATA,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_PERFCNT_ENABLE,
@@ -10056,7 +9451,6 @@ static const msg_hash_id_t msg_hash_ar_ids[] =
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_QUIT_RETROARCH_NOSAVE,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_RDB_ENTRY_DETAIL,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_RECORDING_CONFIG_DIRECTORY,
-   (msg_hash_id_t)MENU_ENUM_SUBLABEL_RECORDING_SETTINGS,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_RENAME_ENTRY,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_RESET_TO_DEFAULT_CONFIG,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_RESTART_RETROARCH,
@@ -10084,7 +9478,6 @@ static const msg_hash_id_t msg_hash_ar_ids[] =
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_SAVE_MAIN_CONFIG,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_SAVE_NEW_CONFIG,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_SAVE_STATE,
-   (msg_hash_id_t)MENU_ENUM_SUBLABEL_SAVING_SETTINGS,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_SCAN_DIRECTORY,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_SCAN_FILE,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_SCREEN_ORIENTATION,
@@ -10163,11 +9556,13 @@ static const msg_hash_id_t msg_hash_ar_ids[] =
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_VIDEO_GPU_INDEX,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_VIDEO_GPU_SCREENSHOT,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_VIDEO_HARD_SYNC,
+   MSG_HASH_ALIAS(MENU_ENUM_SUBLABEL_VIDEO_WAITABLE_SWAPCHAINS),
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_VIDEO_HDR_SETTINGS,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_VIDEO_MAX_FRAME_LATENCY,
-   (msg_hash_id_t)MENU_ENUM_SUBLABEL_VIDEO_MAX_SWAPCHAIN_IMAGES,
+   MSG_HASH_ALIAS(MENU_ENUM_SUBLABEL_VIDEO_MAX_SWAPCHAIN_IMAGES),
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_VIDEO_MONITOR_INDEX,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_VIDEO_OUTPUT_SETTINGS,
+   MSG_HASH_ALIAS(MENU_ENUM_SUBLABEL_VIDEO_SETTINGS),
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_VIDEO_OVERSCAN_CORRECTION_BOTTOM,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_VIDEO_OVERSCAN_CORRECTION_TOP,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_VIDEO_REFRESH_RATE_AUTO,
@@ -10177,7 +9572,6 @@ static const msg_hash_id_t msg_hash_ar_ids[] =
 #endif
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_VIDEO_ROTATION,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_VIDEO_SCALING_SETTINGS,
-   (msg_hash_id_t)MENU_ENUM_SUBLABEL_VIDEO_SETTINGS,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_VIDEO_SHADER_DELAY,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_VIDEO_SHADER_PRESET,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_VIDEO_SHADER_PRESET_PARAMETERS,
@@ -10191,14 +9585,12 @@ static const msg_hash_id_t msg_hash_ar_ids[] =
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_VIDEO_SYNCHRONIZATION_SETTINGS,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_VIDEO_VIEWPORT_CUSTOM_HEIGHT,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_VIDEO_VIEWPORT_CUSTOM_WIDTH,
-   (msg_hash_id_t)MENU_ENUM_SUBLABEL_VIDEO_WAITABLE_SWAPCHAINS,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_VIDEO_WINDOWED_MODE_SETTINGS,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_VIDEO_WINDOW_HEIGHT,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_VIDEO_WINDOW_OPACITY,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_VIDEO_WINDOW_WIDTH,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_VRR_RUNLOOP_ENABLE,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_WIFI_SETTINGS,
-   (msg_hash_id_t)MENU_ENUM_SUBLABEL_XMB_FONT,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_XMB_LAYOUT,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_XMB_RIBBON_ENABLE,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_XMB_THEME,
@@ -10249,7 +9641,6 @@ static const msg_hash_id_t msg_hash_ar_ids[] =
    (msg_hash_id_t)MSG_CHEAT_DELETE_SUCCESS,
    (msg_hash_id_t)MSG_CHEAT_SEARCH_FOUND_MATCHES,
    (msg_hash_id_t)MSG_CHECKING_CORE,
-   (msg_hash_id_t)MSG_CHEEVOS_HARDCORE_MODE,
    (msg_hash_id_t)MSG_CHEEVOS_HARDCORE_MODE_DISABLED,
    (msg_hash_id_t)MSG_CHEEVOS_HARDCORE_MODE_DISABLED_CHEAT,
    (msg_hash_id_t)MSG_CHEEVOS_HARDCORE_MODE_ENABLE,
@@ -10296,7 +9687,6 @@ static const msg_hash_id_t msg_hash_ar_ids[] =
    (msg_hash_id_t)MSG_DOWNLOAD_FAILED,
    (msg_hash_id_t)MSG_DRIVE_NUMBER,
    (msg_hash_id_t)MSG_DUMPING_DISC,
-   (msg_hash_id_t)MSG_ERROR,
    (msg_hash_id_t)MSG_ERROR_LIBRETRO_CORE_REQUIRES_CONTENT,
    (msg_hash_id_t)MSG_ERROR_LIBRETRO_CORE_REQUIRES_SPECIAL_CONTENT,
    (msg_hash_id_t)MSG_ERROR_LIBRETRO_CORE_REQUIRES_VFS,
@@ -10369,13 +9759,12 @@ static const msg_hash_id_t msg_hash_ar_ids[] =
    (msg_hash_id_t)MSG_INPUT_BIND_TIMEOUT,
    (msg_hash_id_t)MSG_INPUT_CHEAT,
    (msg_hash_id_t)MSG_INPUT_CHEAT_FILENAME,
-   (msg_hash_id_t)MSG_INPUT_COMBO_INSTANT,
    (msg_hash_id_t)MSG_INPUT_ENABLE_SETTINGS_PASSWORD,
+   MSG_HASH_ALIAS(MSG_INPUT_KIOSK_MODE_PASSWORD),
    (msg_hash_id_t)MSG_INPUT_ENABLE_SETTINGS_PASSWORD_NOK,
+   MSG_HASH_ALIAS(MSG_INPUT_KIOSK_MODE_PASSWORD_NOK),
    (msg_hash_id_t)MSG_INPUT_ENABLE_SETTINGS_PASSWORD_OK,
-   (msg_hash_id_t)MSG_INPUT_KIOSK_MODE_PASSWORD,
-   (msg_hash_id_t)MSG_INPUT_KIOSK_MODE_PASSWORD_NOK,
-   (msg_hash_id_t)MSG_INPUT_KIOSK_MODE_PASSWORD_OK,
+   MSG_HASH_ALIAS(MSG_INPUT_KIOSK_MODE_PASSWORD_OK),
    (msg_hash_id_t)MSG_INPUT_PRESET_FILENAME,
    (msg_hash_id_t)MSG_INPUT_RENAME_ENTRY,
    (msg_hash_id_t)MSG_INTERFACE,
@@ -10399,7 +9788,6 @@ static const msg_hash_id_t msg_hash_ar_ids[] =
    (msg_hash_id_t)MSG_LOADING_HISTORY_FILE,
    (msg_hash_id_t)MSG_LOADING_STATE,
    (msg_hash_id_t)MSG_LOAD_CORE_FIRST,
-   (msg_hash_id_t)MSG_LOCAL,
 #ifdef HAVE_LAKKA
    (msg_hash_id_t)MSG_LOCALAP_ALREADY_RUNNING,
    (msg_hash_id_t)MSG_LOCALAP_ERROR_CONFIG_CREATE,
@@ -10417,7 +9805,6 @@ static const msg_hash_id_t msg_hash_ar_ids[] =
    (msg_hash_id_t)MSG_MOVIE_FORMAT_DIFFERENT_SERIALIZER_VERSION,
    (msg_hash_id_t)MSG_MOVIE_PLAYBACK_ENDED,
    (msg_hash_id_t)MSG_MOVIE_RECORD_STOPPED,
-   (msg_hash_id_t)MSG_NATIVE,
    (msg_hash_id_t)MSG_NETPLAY_CANNOT_PLAY,
    (msg_hash_id_t)MSG_NETPLAY_CANNOT_PLAY_NOT_AVAILABLE,
    (msg_hash_id_t)MSG_NETPLAY_CANNOT_PLAY_NO_SLOTS,
@@ -10437,7 +9824,6 @@ static const msg_hash_id_t msg_hash_ar_ids[] =
    (msg_hash_id_t)MSG_NETPLAY_PLAYER_S_LEFT,
    (msg_hash_id_t)MSG_NETPLAY_SERVER_HANGUP,
    (msg_hash_id_t)MSG_NETPLAY_SERVER_NAMED_HANGUP,
-   (msg_hash_id_t)MSG_NETPLAY_STATUS_PLAYING,
    (msg_hash_id_t)MSG_NETPLAY_S_HAS_JOINED_AS_PLAYER_N,
    (msg_hash_id_t)MSG_NETPLAY_S_HAS_JOINED_WITH_INPUT_DEVICES_S,
    (msg_hash_id_t)MSG_NETPLAY_YOU_HAVE_JOINED_AS_PLAYER_N,
@@ -10449,16 +9835,10 @@ static const msg_hash_id_t msg_hash_ar_ids[] =
    (msg_hash_id_t)MSG_NO_SAVE_STATE_HAS_BEEN_OVERWRITTEN_YET,
    (msg_hash_id_t)MSG_NO_STATE_HAS_BEEN_LOADED_YET,
    (msg_hash_id_t)MSG_NO_THUMBNAIL_AVAILABLE,
-   (msg_hash_id_t)MSG_OPENXR_EDIT_TAG_MENU,
    (msg_hash_id_t)MSG_OPENXR_HEADSET_VIEW_FLAT,
    (msg_hash_id_t)MSG_OVERRIDES_ERROR_SAVING,
    (msg_hash_id_t)MSG_OVERRIDES_SAVED_SUCCESSFULLY,
    (msg_hash_id_t)MSG_PAUSED,
-   (msg_hash_id_t)MSG_PIX16_BIOS_OK,
-   (msg_hash_id_t)MSG_PIX16_GUIDE_OK,
-   (msg_hash_id_t)MSG_PIX16_OFF,
-   (msg_hash_id_t)MSG_PIX16_ON,
-   (msg_hash_id_t)MSG_PIX16_OSK_OK,
    (msg_hash_id_t)MSG_PLAYLIST_MANAGER_CLEANING_PLAYLIST,
    (msg_hash_id_t)MSG_PLAYLIST_MANAGER_CORES_RESET,
    (msg_hash_id_t)MSG_PLAYLIST_MANAGER_PLAYLIST_CLEANED,
@@ -10479,11 +9859,8 @@ static const msg_hash_id_t msg_hash_ar_ids[] =
    (msg_hash_id_t)MSG_REMOVED_DISK_FROM_TRAY,
    (msg_hash_id_t)MSG_REMOVING_TEMPORARY_CONTENT_FILE,
    (msg_hash_id_t)MSG_RESAMPLER_QUALITY_HIGHER,
-   (msg_hash_id_t)MSG_RESAMPLER_QUALITY_HIGHEST,
    (msg_hash_id_t)MSG_RESAMPLER_QUALITY_LOWER,
    (msg_hash_id_t)MSG_RESAMPLER_QUALITY_LOWEST,
-   (msg_hash_id_t)MSG_RESAMPLER_QUALITY_NORMAL,
-   (msg_hash_id_t)MSG_RESET,
    (msg_hash_id_t)MSG_RESET_CORE_ASSOCIATION,
    (msg_hash_id_t)MSG_RESTARTING_RECORDING_DUE_TO_DRIVER_REINIT,
    (msg_hash_id_t)MSG_RESTORED_OLD_SAVE_STATE,
@@ -10493,7 +9870,6 @@ static const msg_hash_id_t msg_hash_ar_ids[] =
    (msg_hash_id_t)MSG_REWIND_INIT_FAILED,
    (msg_hash_id_t)MSG_REWIND_INIT_FAILED_THREADED_AUDIO,
    (msg_hash_id_t)MSG_REWIND_REACHED_END,
-   (msg_hash_id_t)MSG_ROOM_PASSWORDED,
    (msg_hash_id_t)MSG_RUNAHEAD_CORE_DOES_NOT_SUPPORT_SAVESTATES,
    (msg_hash_id_t)MSG_RUNAHEAD_FAILED_TO_LOAD_STATE,
    (msg_hash_id_t)MSG_SAVED_SUCCESSFULLY_TO,
@@ -10508,7 +9884,6 @@ static const msg_hash_id_t msg_hash_ar_ids[] =
    (msg_hash_id_t)MSG_SETTING_DISK_IN_TRAY,
    (msg_hash_id_t)MSG_SET_CORE_ASSOCIATION,
    (msg_hash_id_t)MSG_SEVERAL_PATCHES_ARE_EXPLICITLY_DEFINED,
-   (msg_hash_id_t)MSG_SHADER,
    (msg_hash_id_t)MSG_SHADER_PRESET_REMOVED_SUCCESSFULLY,
    (msg_hash_id_t)MSG_SHADER_PRESET_SAVED_SUCCESSFULLY,
    (msg_hash_id_t)MSG_SKIPPING_SRAM_LOAD,
@@ -10525,7 +9900,6 @@ static const msg_hash_id_t msg_hash_ar_ids[] =
    (msg_hash_id_t)MSG_TOGGLE_CONTENT_METADATA,
    (msg_hash_id_t)MSG_TOGGLE_FULLSCREEN_THUMBNAILS,
    (msg_hash_id_t)MSG_UNDID_LOAD_STATE,
-   (msg_hash_id_t)MSG_UNKNOWN,
    (msg_hash_id_t)MSG_UNKNOWN_COMPILER,
    (msg_hash_id_t)MSG_UNKNOWN_NETPLAY_COMMAND_RECEIVED,
    (msg_hash_id_t)MSG_UNPAUSED,

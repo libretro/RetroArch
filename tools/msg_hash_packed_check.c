@@ -8,7 +8,8 @@
  * objects paired by position and by nothing else: the blob struct holds
  * the rows as one run of NUL-terminated strings, and ids[] names the enum
  * each row belongs to. msg_hash_strtab_index_build() walks the blob once
- * and gives row N to ids[N], so a row present on one side and absent on
+ * and consumes a row for each untagged ID. Tagged IDs share the preceding
+ * row under the same guards. A row present on one side and absent on
  * the other hands every row after it to the wrong enum, and the menu
  * fills with real strings belonging to other entries. A C compiler cannot
  * see that: both objects are well formed on their own, and the sizeof()
@@ -16,7 +17,7 @@
  *
  * The pairing is recoverable because json2h.py names each struct member
  * after the djb2 hash of the key its row was emitted for, so this checks
- * it directly: row N's member name must be the name the key in ids[N]
+ * it directly: row N's member name must be the name the Nth untagged key
  * hashes to, under the same preprocessor guards. The row sizes the walk
  * depends on are checked with it - a member one byte wider than its
  * string leaves a stray NUL that ends the walk's row early and shifts
@@ -244,7 +245,21 @@ static void check_text(const char *text, size_t len, const char *lang,
    mh_scan_guarded(&sec[3], 0, &dl);
    for (i = 0; i < dl.n; i++)
    {
-      char *id = mh_ident(dl.v[i].b, dl.v[i].e);
+      char *alias = mh_alias(dl.v[i].b, dl.v[i].e);
+      char *id;
+      if (alias)
+      {
+         if (!idg.n || strcmp(idg.v[idg.n - 1], dl.v[i].guard))
+         {
+            ck_sb_puts(&msg, name);
+            ck_sb_puts(&msg, ": alias has no owner with matching guards: ");
+            ck_sb_puts(&msg, alias);
+            error(errors, &msg);
+         }
+         free(alias);
+         continue;
+      }
+      id = mh_ident(dl.v[i].b, dl.v[i].e);
       if (!id)
       {
          ck_sb_puts(&msg, name);
@@ -641,6 +656,16 @@ static int selftest(void)
    c = (const char*)*ck_set_find(&named, ac[1], strlen(ac[1]));
 
    failures += expect("clean fixture", ck_strdup(good), NULL);
+
+   failures += expect("alias shares its owner's row",
+         replace(good, "(msg_hash_id_t)MENU_ENUM_LABEL_VALUE_A,",
+            "(msg_hash_id_t)MENU_ENUM_LABEL_VALUE_A,\n"
+            "   MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_ALIAS),"), NULL);
+   failures += expect("alias crosses a feature guard",
+         replace(good, "(msg_hash_id_t)MENU_ENUM_LABEL_VALUE_B,",
+            "MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_ALIAS),\n"
+            "   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_B,"),
+         "no owner with matching guards");
 
    /* A retired setting's row taken out of ids[] and left in the blob,
     * which is what renamed every row after it in 5d0f721. */

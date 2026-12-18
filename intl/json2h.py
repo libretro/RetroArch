@@ -535,6 +535,13 @@ def pack(text, lang, source=None):
     # with its enum; the index maps by id; guards ride per row), so rows
     # sort by key and the output is invariant under template reshuffling.
     rows = sorted(rows, key=lambda r: r[0])
+    # Keep one physical row per byte string and feature-guard combination.
+    # An alias immediately follows its owner in ids[], including when the
+    # preprocessor removes rows for an unsupported feature.
+    groups = {}
+    for key, val, guard in rows:
+        groups.setdefault((seen_vals[key], guard), []).append((key, val, guard))
+    rows = [group[0] for group in groups.values()]
     mnames = member_base_names(rows)
     members = []   # (text, guard)
     inits   = []   # (text, guard)
@@ -591,6 +598,8 @@ def pack(text, lang, source=None):
     for (key, val, guard) in rows:
         emit_guard_transition(out, prev, guard); prev = guard
         out.append('   (msg_hash_id_t)%s,' % key)
+        for alias, _, _ in groups[(seen_vals[key], guard)][1:]:
+            out.append('   MSG_HASH_ALIAS(%s),' % alias)
     emit_guard_transition(out, prev, ())
     out.append('};')
     out.append('')

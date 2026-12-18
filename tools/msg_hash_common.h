@@ -305,6 +305,19 @@ CK_FN int mh_member(const char *b, const char *e, char **name,
 }
 
 /* \s*\(msg_hash_id_t\)(\w+),  Returns the name or NULL. */
+/* Alias entries in generated ids[] share the previous physical row. */
+CK_FN char *mh_alias(const char *b, const char *e)
+{
+   const char *p = mh_skip_space(b, e);
+   const char *w;
+   if (!mh_starts(p, e, "MSG_HASH_ALIAS("))
+      return NULL;
+   for (w = p += 15; p < e && CK_IS_WORD(*p); p++);
+   if (w == p || e - p != 2 || p[0] != ')' || p[1] != ',')
+      return NULL;
+   return ck_strndup(w, (size_t)(p - w));
+}
+
 CK_FN char *mh_ident(const char *b, const char *e)
 {
    const char *p = mh_skip_space(b, e);

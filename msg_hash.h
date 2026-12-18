@@ -62,7 +62,7 @@
  * struct of exactly-sized char arrays (contiguous, alignment 1,
  * enforced by a sizeof compile-time check in each header) and a 16-bit
  * id array; offsets are recovered by walking the blob once at index
- * build.  Every string literal in the
+ * build. Tagged IDs share the preceding physical row. Every string literal in the
  * generated headers is at most 500 bytes, so the tables are strict
  * C89 and build on every compiler including old MSVC.  Zero
  * relocations: the tables live in read-only data and are
@@ -91,6 +91,9 @@ RETRO_BEGIN_DECLS
 /* Row id as stored in the tables; every enum value is below
  * MSG_LAST, which the check after the enum keeps within range. */
 typedef uint16_t msg_hash_id_t;
+/* A tagged ID reuses the most recent untagged row in this language. */
+#define MSG_HASH_ALIAS_BIT 0x8000u
+#define MSG_HASH_ALIAS(id) ((msg_hash_id_t)((id) | MSG_HASH_ALIAS_BIT))
 
 typedef struct msg_hash_strtab
 {
@@ -35643,7 +35646,7 @@ enum msg_hash_enums
 };
 
 #if defined(MSG_HASH_HAVE_STRTAB)
-typedef char msg_hash_id_range_check[(MSG_LAST <= 0xFFFF) ? 1 : -1];
+typedef char msg_hash_id_range_check[(MSG_LAST <= MSG_HASH_ALIAS_BIT) ? 1 : -1];
 #endif
 
 /* Callback strings */
