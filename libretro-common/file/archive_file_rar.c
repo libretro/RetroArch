@@ -61,7 +61,7 @@ struct rar_context_t
 
 static int rar_sink_write(void *ud, const uint8_t *data, size_t len)
 {
-   return filestream_write((RFILE*)ud, data, (int64_t)len) != (int64_t)len;
+   return !file_archive_write_all((RFILE*)ud, data, len);
 }
 
 static int rar_crc_write(void *ud, const uint8_t *data, size_t len)

@@ -60,7 +60,7 @@ static size_t         frame_len;
 static uint64_t       read_octets;
 static unsigned       read_at_calls;
 static unsigned       seek_calls;
-static unsigned       read_limit;
+static unsigned       io_limit;
 static bool           positional; /* the VFS offers v6 reads at offsets */
 
 static void fail(const char *what, const char *detail)
@@ -80,7 +80,7 @@ static int64_t count_read(struct retro_vfs_file_handle *h, void *s,
       uint64_t len)
 {
    int64_t r = retro_vfs_file_read_impl(h, s,
-         read_limit && len > read_limit ? read_limit : len);
+         io_limit && len > io_limit ? io_limit : len);
    if (r > 0)
       read_octets += (uint64_t)r;
    return r;
@@ -91,7 +91,7 @@ static int64_t count_read_at(struct retro_vfs_file_handle *h, void *s,
 {
    int64_t r = retro_vfs_file_read_at_impl(
          (libretro_vfs_implementation_file*)h, s,
-         read_limit && len > read_limit ? read_limit : len, offset);
+         io_limit && len > io_limit ? io_limit : len, offset);
    read_at_calls++;
    if (r > 0)
       read_octets += (uint64_t)r;
@@ -130,6 +130,13 @@ static int64_t RETRO_CALLCONV count_seek(struct retro_vfs_file_handle *h,
    return retro_vfs_file_seek_impl(h, offset, origin);
 }
 
+static int64_t RETRO_CALLCONV write_piece(struct retro_vfs_file_handle *h,
+      const void *src, uint64_t len)
+{
+   return retro_vfs_file_write_impl(h, src,
+         io_limit && len > io_limit ? io_limit : len);
+}
+
 static void install_vfs(bool lend)
 {
    static struct retro_vfs_interface iface;
@@ -143,7 +150,7 @@ static void install_vfs(bool lend)
    iface.tell     = retro_vfs_file_tell_impl;
    iface.seek     = count_seek;
    iface.read     = count_read;
-   iface.write    = retro_vfs_file_write_impl;
+   iface.write    = write_piece;
    iface.flush    = retro_vfs_file_flush_impl;
    iface.remove   = retro_vfs_file_remove_impl;
    iface.rename   = retro_vfs_file_rename_impl;
@@ -219,7 +226,7 @@ static void check_extract(const char *what, bool lend)
             NULL, extract_cb, &userdata) == 0) { }
    archive_read = read_octets;
    /* At most one seek for the header and one for the decoder. */
-   if (read_limit && seek_calls > 2)
+   if (io_limit && seek_calls > 2)
       fail(what, "sought between sequential block reads");
    if (view_limit)
    {
@@ -358,11 +365,11 @@ int main(void)
    check_read("read, plain file", false);
    check_read("read, lent", true);
    view_limit = 4093;
-   read_limit = 997;
+   io_limit = 997;
    check_read("read, partial loan and short reads", false);
    view_limit = 0;
-   check_extract("extract, short sequential reads", false);
-   read_limit = 0;
+   check_extract("extract, short sequential reads and writes", false);
+   io_limit = 0;
    check_extract("extract, plain file", false);
    check_extract("extract, lent", true);
    view_limit = frame_len;
@@ -372,9 +379,9 @@ int main(void)
    check_window();
    positional = true;
    check_read("read at offsets, plain file", false);
-   read_limit = 997;
+   io_limit = 997;
    check_extract("extract at offsets, short reads", false);
-   read_limit = 0;
+   io_limit = 0;
    check_extract("extract at offsets, plain file", false);
    if (!read_at_calls)
       fail("extract at offsets, plain file", "no read at an offset");

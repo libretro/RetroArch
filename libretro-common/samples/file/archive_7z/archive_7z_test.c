@@ -38,6 +38,8 @@
 #include <file/file_path.h>
 #include <lists/string_list.h>
 #include <streams/file_stream.h>
+#include <vfs/vfs_implementation.h>
+#include <libretro.h>
 
 #include "archive_7z_fixtures.h"
 #include "../../formats/r7z/r7z_stored_fixtures.h"
@@ -135,6 +137,49 @@ static int extract_cb(const char *name, const char *valid_exts,
    return 1;
 }
 
+static unsigned writes;
+static bool stall;
+
+static int64_t RETRO_CALLCONV write_piece(struct retro_vfs_file_handle *f,
+      const void *src, uint64_t len)
+{
+   writes++;
+   if (stall && writes > 1)
+      return 0;
+   if (!stall && len > 997)
+      len = 997;
+   return retro_vfs_file_write_impl((libretro_vfs_implementation_file*)f,
+         src, len);
+}
+
+static void check_sink(const char *member, const uint8_t *want, size_t size)
+{
+   const char *out = OUT_PREFIX "sink.bin";
+   struct retro_vfs_interface iface = {0};
+   struct retro_vfs_interface_info info;
+   int64_t len;
+   void *got = NULL;
+   iface.write = write_piece;
+   info.iface = &iface;
+   info.required_interface_version = FILESTREAM_REQUIRED_VFS_VERSION;
+   filestream_vfs_init(&info);
+   stall = true;
+   writes = 0;
+   if (file_archive_compressed_read(member, NULL, out, &len)
+         || writes < 2 || path_is_valid(out)
+         || path_is_valid(OUT_PREFIX "sink.bin.tmp"))
+      fail("stalled output reported success or left a file", member);
+   stall = false;
+   if (!file_archive_compressed_read(member, NULL, out, &len)
+         || len != (int64_t)size || !filestream_read_file(out, &got, &len)
+         || len != (int64_t)size || memcmp(got, want, size))
+      fail("short output writes", member);
+   info.iface = NULL;
+   filestream_vfs_init(&info);
+   free(got);
+   remove(out);
+}
+
 static void check(const char *path, const uint8_t *fx, size_t fx_len,
       const struct member *m, unsigned n)
 {
@@ -165,6 +210,8 @@ static void check(const char *path, const uint8_t *fx, size_t fx_len,
             || len != (int64_t)m[i].size || memcmp(buf, want, m[i].size)
             || ((char*)buf)[len] != '\0')
          fail("read whole", member);
+      if (m[i].size == 700000)
+         check_sink(member, want, m[i].size);
       free(buf);
       free(want);
    }

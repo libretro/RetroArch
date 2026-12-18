@@ -443,6 +443,27 @@ static void check_inflate_bound(void)
    remove(BOUND_ZIP);
 }
 
+static void check_backend_paths(void)
+{
+   const struct file_archive_file_backend *zip =
+         file_archive_get_file_backend("fixture.zip");
+   const struct file_archive_file_backend *seven =
+         file_archive_get_file_backend("fixture.7z");
+   char *path = (char*)malloc(PATH_MAX_LENGTH + 32);
+   if (!path)
+   {
+      fail("archive paths", "allocation failed");
+      return;
+   }
+   memset(path, 'x', PATH_MAX_LENGTH);
+   strlcpy(path + PATH_MAX_LENGTH, ".ZiP#sub#name.7z", 32);
+   if (!zip || file_archive_get_file_backend(path) != zip
+         || file_archive_get_file_backend("dir#1/a.ApK#game.rar") != zip
+         || !seven || file_archive_get_file_backend("set.7Z#dir/a.zip") != seven)
+      fail("archive paths", "selected the wrong backend");
+   free(path);
+}
+
 int main(int argc, char *argv[])
 {
    const char *rar_dir = argc > 1 ? argv[1] : "../../formats/rrar/archives";
@@ -456,11 +477,10 @@ int main(int argc, char *argv[])
    }
    install_vfs();
 
-   /* 7z: the signature header and the end header are all a listing
-    * needs (and the signature once more, checked by the backend); the
-    * member data between them is never touched */
+   /* Read the signature header and end header once, skipping the
+    * intervening member data. */
    check_list("7z list", FIXTURE, "big.bin", 2,
-         sizeof(head_7z) + sizeof(tail_7z) + 6);
+         sizeof(head_7z) + sizeof(tail_7z));
    if (!(big = (uint8_t*)malloc(BIG_LEN)))
       return 1;
    big_member(big);
@@ -475,6 +495,7 @@ int main(int argc, char *argv[])
    strlcat(path, "#bsdcat.exe", sizeof(path));
    check_crc("rar bsdcat.exe", path, 204288, 0x4db10349u);
 
+   check_backend_paths();
    check_map_hint();
    check_inflate_bound();
 

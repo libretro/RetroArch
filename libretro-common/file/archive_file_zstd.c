@@ -348,8 +348,7 @@ static int zstd_stream_decompress_data_to_file_iterate(
       size_t         len;
       e = zstd_src_next(ctx, &blk, &len);
       if (     e == RZSTD_PROCESS_ERROR
-            || (len && filestream_write(ctx->state->pending_sink, blk,
-                  (int64_t)len) != (int64_t)len))
+            || !file_archive_write_all(ctx->state->pending_sink, blk, len))
          return -1;
       if (e == RZSTD_PROCESS_NEXT)
          return 0;

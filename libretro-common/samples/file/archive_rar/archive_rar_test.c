@@ -39,6 +39,8 @@
 #include <lists/string_list.h>
 #include <encodings/crc32.h>
 #include <streams/file_stream.h>
+#include <vfs/vfs_implementation.h>
+#include <libretro.h>
 #include <string/stdstring.h>
 
 static unsigned failures = 0;
@@ -259,6 +261,13 @@ static bool extract_to(const char *archive, const char *out)
    return userdata.found_file;
 }
 
+static int64_t RETRO_CALLCONV write_piece(struct retro_vfs_file_handle *f,
+      const void *src, uint64_t len)
+{
+   return retro_vfs_file_write_impl((libretro_vfs_implementation_file*)f,
+         src, len > 8191 ? 8191 : len);
+}
+
 /* A member bigger than its window and the room around it, extracted to
  * a file: it goes there as it is unpacked, not whole through memory,
  * and comes out right; with a byte of its data changed, no file is
@@ -274,10 +283,18 @@ static void check_extract_streamed(const char *dir)
    uint32_t    crc   = 0;
    RFILE      *f;
 
+   struct retro_vfs_interface iface = {0};
+   struct retro_vfs_interface_info info;
+   iface.write = write_piece;
+   info.iface = &iface;
+   info.required_interface_version = FILESTREAM_REQUIRED_VFS_VERSION;
+   filestream_vfs_init(&info);
    archive_path(path, sizeof(path), dir, "ppmd_lzss_conversion.rar", NULL);
    filestream_delete(out);
    if (!extract_to(path, out))
       fail("streamed extract", path);
+   info.iface = NULL;
+   filestream_vfs_init(&info);
    if ((f = filestream_open(out, RETRO_VFS_FILE_ACCESS_READ,
                RETRO_VFS_FILE_ACCESS_HINT_NONE)))
    {

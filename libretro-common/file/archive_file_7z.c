@@ -38,15 +38,12 @@
 
 #include <7z/r7z_archive.h>
 
-#define SEVENZIP_MAGIC "7z\xBC\xAF\x27\x1C"
-#define SEVENZIP_MAGIC_LEN 6
-
 /* archive_file.c has already opened the file and, where it could,
  * mapped it before this backend is entered. Where that mapping
  * exists r7z_archive parses it in place, exactly as the zip and zstd
  * backends do. Without one (no mapping on the platform, a network
  * share, an archive over a 32-bit host's ceiling) it reads the open stream
- * through file_archive_read_at(): the header at open, a folder's
+ * through sevenzip_read_at(): the header at open, a folder's
  * packed bytes only when that folder is decoded. */
 struct sevenzip_context_t
 {
@@ -54,6 +51,7 @@ struct sevenzip_context_t
    file_archive_transfer_t *state;
    uint8_t       *member;     /* a member gathered out of a stream */
    size_t         gathered;
+   uint64_t       cursor;     /* sequential position of archive_file */
    uint32_t       parse_index;
    uint32_t       decompress_index;
    bool           streaming;  /* the member goes to the sink in pieces */
@@ -120,6 +118,15 @@ static bool sevenzip_stream_into(r7z_archive_t *a, uint32_t index,
    return true;
 }
 
+/* The parser owns this freshly opened stream. Reposition only when
+ * a header or a packed range is not contiguous with the last read. */
+static int64_t sevenzip_read_at(void *ud, uint64_t off, void *dst, size_t len)
+{
+   struct sevenzip_context_t *ctx = (struct sevenzip_context_t*)ud;
+   return file_archive_read_at_cursor(ctx->state->archive_file, off, dst,
+         len, &ctx->cursor);
+}
+
 static int sevenzip_open_archive(struct sevenzip_context_t *ctx,
       file_archive_transfer_t *state)
 {
@@ -130,7 +137,7 @@ static int sevenzip_open_archive(struct sevenzip_context_t *ctx,
 #endif
    return r7z_archive_open_read(&ctx->archive,
          (uint64_t)state->archive_size,
-         file_archive_read_at, state->archive_file) == R7Z_OK;
+         sevenzip_read_at, ctx) == R7Z_OK;
 }
 
 /* Convert a stored UTF-16 name into the caller's char buffer. */
@@ -159,8 +166,8 @@ static void sevenzip_parse_file_free(void *context)
 /* State for the compressed_file_read driver below. */
 typedef struct
 {
-   char   *opt_file;
-   char   *needle;
+   const char *opt_file;
+   const char *needle;
    void  **buf;
    size_t  size;
    bool    found;
@@ -189,9 +196,7 @@ static int sevenzip_member_step(r7z_archive_t *a, uint32_t index,
    return r7z_archive_entry_borrow(a, index, data, len);
 }
 
-/* Called once per entry while the driver walks the archive. Starts the
- * decode of the wanted member and stops the scan; the iterate loop
- * finishes the decode across later calls. */
+/* The blocking reader stops after the requested member. */
 static int sevenzip_file_decompressed(
       const char *name, const char *valid_exts,
       const uint8_t *cdata, unsigned cmode,
@@ -208,12 +213,10 @@ static int sevenzip_file_decompressed(
 
    if (st->opt_file)
    {
-      /* Decode straight to the requested path. */
-      if (file_archive_perform_mode_start(st->opt_file, valid_exts,
-               cdata, cmode, csize, size, crc32, userdata) == -1)
-         return 1;
-      st->size  = size;
-      st->found = true;
+      /* A later block or the final commit can still fail. */
+      st->found = file_archive_perform_mode(st->opt_file, valid_exts,
+            cdata, cmode, csize, size, crc32, userdata);
+      st->size = size;
       return 0;
    }
 
@@ -290,20 +293,9 @@ static int64_t sevenzip_file_read(
    memset(&decomp,   0, sizeof(decomp));
    memset(&userdata, 0, sizeof(userdata));
 
-   if (needle)
-      decomp.needle   = strdup(needle);
-   if (optional_outfile)
-      decomp.opt_file = strdup(optional_outfile);
-
-   /* A needle that failed to duplicate would make the callback compare
-    * against NULL. Bail rather than risk it. */
-   if (     (needle && !decomp.needle)
-         || (optional_outfile && !decomp.opt_file))
-   {
-      free(decomp.needle);
-      free(decomp.opt_file);
-      return -1;
-   }
+   /* Both names remain live through the synchronous walk. */
+   decomp.needle   = needle;
+   decomp.opt_file = optional_outfile;
 
    state.type        = ARCHIVE_TRANSFER_INIT;
    userdata.transfer = &state;
@@ -317,16 +309,9 @@ static int64_t sevenzip_file_read(
             "", sevenzip_file_decompressed, &userdata);
       if (!returnerr)
          break;
-      /* found is set when the decode *starts*, and the member may
-       * still be parked in the transfer. Keep ticking until it has
-       * drained, or the file mode would stop before anything was
-       * written. */
-   } while (ret == 0 && (!decomp.found || state.pending_active));
+   } while (ret == 0 && !decomp.found);
 
    file_archive_parse_file_iterate_stop(&state);
-
-   free(decomp.opt_file);
-   free(decomp.needle);
 
    if (!decomp.found)
       return -1;
@@ -431,9 +416,8 @@ static int sevenzip_stream_decompress_data_to_file_iterate(
       res = r7z_archive_stream_step(sevenzip_context->archive,
             &member, &member_len);
       if (res == R7Z_PENDING)
-         return (!member_len || filestream_write(
-                  sevenzip_context->state->pending_sink, member,
-                  (int64_t)member_len) == (int64_t)member_len) ? 0 : -1;
+         return file_archive_write_all(sevenzip_context->state->pending_sink,
+               member, member_len) ? 0 : -1;
       sevenzip_context->streaming = false;
       if (res != R7Z_OK)
          return -1;
@@ -466,20 +450,12 @@ static int sevenzip_stream_decompress_data_to_file_iterate(
 static int sevenzip_parse_file_init(file_archive_transfer_t *state,
       const char *file)
 {
-   uint8_t magic_buf[SEVENZIP_MAGIC_LEN];
    struct sevenzip_context_t *sevenzip_context = NULL;
 
    (void)file;
 
-   if (state->archive_size < SEVENZIP_MAGIC_LEN)
-      goto error;
-
-   filestream_seek(state->archive_file, 0, SEEK_SET);
-   if (filestream_read(state->archive_file, magic_buf, SEVENZIP_MAGIC_LEN)
-         != SEVENZIP_MAGIC_LEN)
-      goto error;
-
-   if (memcmp(magic_buf, SEVENZIP_MAGIC, SEVENZIP_MAGIC_LEN) != 0)
+   /* r7z_open validates the signature in its initial header read. */
+   if (state->archive_size <= 0)
       goto error;
 
    if (!(sevenzip_context = (struct sevenzip_context_t*)

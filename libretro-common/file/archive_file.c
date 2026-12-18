@@ -196,14 +196,20 @@ const uint8_t *file_archive_whole(RFILE *file, int64_t size, void **owned)
 static int file_archive_parse_file_init(file_archive_transfer_t *state,
       const char *file)
 {
-   char path[PATH_MAX_LENGTH];
-   char *last                 = NULL;
+   char archive[PATH_MAX_LENGTH];
+   const char *path = file;
+   const char *delim = path_get_archive_delim(file);
 
    state->torrentzip = false;
-   strlcpy(path, file, sizeof(path));
-
-   if ((last = (char*)path_get_archive_delim(path)))
-      *last  = '\0';
+   if (delim)
+   {
+      size_t len = (size_t)(delim - file);
+      if (len >= sizeof(archive))
+         return -1;
+      memcpy(archive, file, len);
+      archive[len] = '\0';
+      path = archive;
+   }
 
    if (!(state->backend = file_archive_get_file_backend(path)))
       return -1;
@@ -809,7 +815,8 @@ int file_archive_compressed_read(
 {
    const struct file_archive_file_backend *backend;
    const char *delim;
-   char *archive;
+   char archive_buf[256];
+   char *archive = archive_buf;
    size_t archive_len;
 
    /* Safety check.
@@ -831,14 +838,16 @@ int file_archive_compressed_read(
    /* Only the archive path needs terminating. The backend consumes
     * the member name synchronously, including any further '#'s. */
    archive_len = (size_t)(delim - path);
-   if (!(archive = (char*)malloc(archive_len + 1)))
+   if (archive_len >= sizeof(archive_buf)
+         && !(archive = (char*)malloc(archive_len + 1)))
       return 0;
    memcpy(archive, path, archive_len);
    archive[archive_len] = '\0';
    backend = file_archive_get_file_backend(archive);
    if (backend)
       *len = backend->compressed_file_read(archive, delim + 1, buf, optional_filename);
-   free(archive);
+   if (archive != archive_buf)
+      free(archive);
    return backend && *len != -1;
 }
 
@@ -883,16 +892,27 @@ const struct file_archive_file_backend *file_archive_get_rar_file_backend(void)
 const struct file_archive_file_backend* file_archive_get_file_backend(const char *path)
 {
 #if defined(HAVE_7ZIP) || defined(HAVE_ZLIB) || defined(HAVE_RZSTD) || defined(HAVE_RRAR) || defined(HAVE_RBZIP2) || defined(HAVE_COMPRESSION)
-   char newpath[PATH_MAX_LENGTH];
-   const char *file_ext          = NULL;
-   char *last                    = NULL;
+   const char *delim = path_get_archive_delim(path);
+   const char *file_ext;
+   char ext[4];
 
-   strlcpy(newpath, path, sizeof(newpath));
-
-   if ((last = (char*)path_get_archive_delim(newpath)))
-      *last  = '\0';
-
-   file_ext  = path_get_extension(newpath);
+   if (delim)
+   {
+      /* Only the extension needs a terminator. All supported archive
+       * suffixes have two or three characters. */
+      const char *start = delim;
+      size_t len;
+      while (start > path && start[-1] != '.')
+         start--;
+      len = (size_t)(delim - start);
+      if (len >= sizeof(ext))
+         return NULL;
+      memcpy(ext, start, len);
+      ext[len] = '\0';
+      file_ext = ext;
+   }
+   else
+      file_ext = path_get_extension(path);
 
 #ifdef HAVE_7ZIP
    if (string_is_equal_noncase(file_ext, "7z"))
