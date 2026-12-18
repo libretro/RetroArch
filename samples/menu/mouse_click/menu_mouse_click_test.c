@@ -988,6 +988,32 @@ static void lane_tiles(const char *driver, const char *fixture)
    lift_touch();
    CHECK(st->selection_ptr == 2 && stack_depth() == depth,
          "slow portrait drag selected %u", (unsigned)st->selection_ptr);
+
+   /* Reverse mid-drag. Selection can stay in the second visible row,
+    * so check the viewport itself before and after the return trip. */
+   touch_at(-11000, 19000);
+   touch_at(-11000, -800);
+   CHECK(!menu_tiles_activation_visible(2, false), "touch did not scroll");
+   touch_at(-11000, 19000);
+   lift_touch();
+   CHECK(menu_tiles_activation_visible(2, false) &&
+         !menu_tiles_activation_visible(1, false) && stack_depth() == depth,
+         "reversing a touch drag did not restore the viewport");
+   held.x = 230;
+   held.y = 620;
+   frames(2);
+   held.left = true;
+   frames(2);
+   held.y = 330;
+   frames(3);
+   CHECK(!menu_tiles_activation_visible(2, false), "mouse did not scroll");
+   held.y = 620;
+   frames(3);
+   held.left = false;
+   frames(3);
+   CHECK(menu_tiles_activation_visible(2, false) &&
+         !menu_tiles_activation_visible(1, false) && stack_depth() == depth,
+         "reversing a mouse drag did not restore the viewport");
    menu_tiles_action(MENU_ACTION_SCROLL_UP);
    frames(2);
    tiles_resize(VIDEO_SCALE_PACK(960, 720));
