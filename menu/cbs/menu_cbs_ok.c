@@ -2228,8 +2228,8 @@ int generic_action_ok_displaylist_push(
  * dispatches from it. */
 typedef struct ok_dl_map
 {
-   uint32_t enum_idx;
-   uint32_t dl_id;
+   msg_hash_id_t enum_idx;
+   uint16_t      dl_id;
 } ok_dl_map_t;
 
 static const ok_dl_map_t ok_dl_map[] = {
