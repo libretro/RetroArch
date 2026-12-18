@@ -234,18 +234,6 @@ static INLINE void downmix_store_two(void *dst, const void *pairs,
          2 * sample);
 }
 
-#if defined(__ALTIVEC__)
-static INLINE void downmix_narrow_four(int16_t *dst, const float *pair, unsigned stride)
-{
-   unsigned i;
-   for (i = 0; i < 2; i++)
-   {
-      dst[i] = (int16_t)audio_float_to_s16_sat(pair[i]);
-      dst[stride + i] = (int16_t)audio_float_to_s16_sat(pair[i + 2]);
-   }
-}
-#endif
-
 #endif
 
 /* Two frames a vector: lanes l0 r0 l1 r1, each channel's sample
@@ -464,6 +452,22 @@ static size_t downmix_s16_simd(int16_t *out, float *outf, float factor,
    return f;
 }
 #elif defined(__ALTIVEC__)
+/* Bias by half a PCM unit before vec_cts scales by 2^15 and truncates.
+ * Use integer bits for the NaN check even under fast-math. */
+static INLINE vector signed short downmix_narrow_altivec(vector float input)
+{
+   const vector unsigned int magnitude = vec_splats((unsigned int)0x7fffffff);
+   const vector unsigned int infinity  = vec_splats((unsigned int)0x7f800000);
+   vector unsigned int bits = (vector unsigned int)input;
+   vector unsigned int bias = vec_sel(bits,
+         (vector unsigned int)vec_splats(1.0f / 65536.0f), magnitude);
+   vector signed int pcm;
+   bits = vec_andc(bits, (vector unsigned int)vec_cmpgt(
+            vec_and(bits, magnitude), infinity));
+   pcm = vec_cts(vec_add((vector float)bits, (vector float)bias), 15);
+   return vec_packs(pcm, pcm);
+}
+
 static size_t downmix_f32_simd(float *out, int16_t *pcm, const float *in, size_t frames,
       unsigned n, const float *gl, const float *gr, bool reverse, unsigned stride)
 {
@@ -490,7 +494,10 @@ static size_t downmix_f32_simd(float *out, int16_t *pcm, const float *in, size_t
                   (vector float)vec_splat_u32(0)));
       }
       if (pcm)
-         downmix_narrow_four(pcm + o, acc.f, stride);
+      {
+         vector signed short pairs = downmix_narrow_altivec(acc.v);
+         downmix_store_two(pcm + o, &pairs, stride, sizeof(int16_t));
+      }
       else
          downmix_store_two(out + o, acc.f, stride, sizeof(float));
    }
