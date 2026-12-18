@@ -3083,6 +3083,20 @@ static void audio_mixer_add_scaled_s16(int16_t *dst, const int16_t *base,
 #ifdef AUDIO_MIX_HAVE_SSE2
    if (samples >= 16)
       i = mix_gain_s16(dst, base, pcm, samples, gain_q16);
+#else
+   /* For attenuation the product and rounding bias fit in int32_t,
+    * and the product has the sample's sign. */
+   if (!whole)
+   {
+      for (; i < samples; i++)
+      {
+         int32_t sample = pcm[i];
+         int32_t bias   = 0x8000 - (sample < 0);
+         int32_t scaled = (sample * gain_q16 + bias) >> 16;
+         dst[i] = audio_mixer_sat_s16((int32_t)base[i] + scaled);
+      }
+      return;
+   }
 #endif
    for (; i < samples; i++)
    {
