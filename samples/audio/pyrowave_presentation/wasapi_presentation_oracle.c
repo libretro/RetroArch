@@ -88,6 +88,8 @@ static void test_stopped_ac3_pump(void)
    float pcm[1536 * 2] = {0};
    float accumulator[1536 * 2] = {0};
    BYTE frame[IEC61937_AC3_BURST_BYTES];
+   void *region = NULL;
+   size_t half = sizeof(pcm) / 2;
    w.flags = WASAPI_FLG_EXCLUSIVE | WASAPI_FLG_RUNNING;
    w.ac3_in = accumulator;
    w.ac3_frame = frame;
@@ -101,8 +103,20 @@ static void test_stopped_ac3_pump(void)
    retro_atomic_int_init(&w.fed, 0);
    retro_atomic_size_init(&w.fifo_pass_room, 0);
    retro_atomic_size_init(&w.underruns, 0);
+   presentation_test_require(wasapi_write_begin(&w, sizeof(pcm), &region) == sizeof(pcm) &&
+         region == accumulator && wasapi_write_end(&w, half) == (ssize_t)half &&
+         retro_atomic_load_acquire_int(&w.ac3_inflight) == 768 &&
+         !retro_spsc_read_avail(&w.ring), "partial lend charges only committed PCM frames");
+   presentation_test_require(wasapi_write_begin(&w, half, &region) == half &&
+         region == accumulator + 768 * 2 && !wasapi_write_end(&w, 0) &&
+         retro_atomic_load_acquire_int(&w.ac3_inflight) == 768,
+         "canceling the remaining lend preserves staged input");
+   presentation_test_require(wasapi_write_begin(&w, half, &region) == half &&
+         region == accumulator + 768 * 2 && wasapi_write_end(&w, half) == (ssize_t)half &&
+         retro_atomic_load_acquire_int(&w.ac3_inflight) == 1536 &&
+         retro_spsc_read_avail(&w.ring) == IEC61937_AC3_BURST_BYTES,
+         "completing the lend publishes one whole burst");
    presentation_test_require(wasapi_write(&w, pcm, sizeof(pcm)) == sizeof(pcm) &&
-         wasapi_write(&w, pcm, sizeof(pcm)) == sizeof(pcm) &&
          retro_spsc_read_avail(&w.ring) == IEC61937_AC3_BURST_BYTES &&
          retro_atomic_load_acquire_int(&w.ac3_inflight) == 1536 &&
          retro_atomic_load_acquire_size(&w.underruns) == 1 &&
