@@ -39,6 +39,10 @@ MSG_HASH(
    "History"
    )
 MSG_HASH(
+   MENU_ENUM_LABEL_VALUE_IMAGE,
+   "Image"
+   )
+MSG_HASH(
    MENU_ENUM_LABEL_VALUE_IMAGES_TAB,
    "Images"
    )
