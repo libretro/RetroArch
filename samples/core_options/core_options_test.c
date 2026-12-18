@@ -350,7 +350,7 @@ static void t_lookup(size_t n)
    {
       snprintf(keys[i], sizeof(keys[i]), "opt_%04u", (unsigned)i);
       vars[i].key   = keys[i];
-      vars[i].value = "Option; on|off";
+      vars[i].value = (i & 1) ? "Option; a||b|c" : "Option; on|off";
    }
    vars[n].key   = NULL;
    vars[n].value = NULL;
@@ -362,6 +362,9 @@ static void t_lookup(size_t n)
       if (core_option_manager_get_idx(opt, keys[i], &idx) && idx == i)
          ok++;
    CHECK(ok == n, "a key not found at its index");
+   for (i = 0; i < n; i++)
+      CHECK(core_option_manager_get_val_idx(opt, i, (i & 1) ? "c" : "off", &idx)
+            && idx == ((i & 1) ? 2 : 1), "value hashes survive key indexing");
    for (i = 0; i < sizeof(misses) / sizeof(misses[0]); i++)
       CHECK(!core_option_manager_get_idx(opt, misses[i], &idx),
             "a key no option has found");
@@ -399,6 +402,8 @@ int main(void)
    t_v2_allocation_failures();
    t_legacy();
    t_lookup(30);
+   t_lookup(64);
+   t_lookup(65);
    t_lookup(LOOKUP_N);
    remove(CONF_PATH);
 

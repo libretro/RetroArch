@@ -615,17 +615,49 @@ static uint32_t core_option_manager_hash_string(const char *str)
  * than probing the slots */
 #define CORE_OPTION_SCAN_MAX 64
 
-/* The slots of every keyed option, the first of a key kept */
-static bool core_option_manager_index_keys(core_option_manager_t *opt)
+/* Options, optional key slots and value hashes share a lifetime.
+ * Only the first two need clearing. Parsing fills the hashes. */
+static uint32_t *core_option_manager_alloc_options(core_option_manager_t *opt,
+      size_t count, size_t values)
 {
-   size_t cap = 4, i;
-   if (opt->size <= CORE_OPTION_SCAN_MAX)
-      return true;
-   while (cap < 2 * opt->size)
-      cap <<= 1;
-   if (!(opt->key_slots = (uint32_t*)calloc(cap, sizeof(uint32_t))))
-      return false;
-   opt->key_mask = cap - 1;
+   size_t bytes, slots = 0;
+   uint32_t *tail;
+
+   if (count > UINT32_MAX || count > SIZE_MAX / sizeof(*opt->opts))
+      return NULL;
+   bytes = count * sizeof(*opt->opts);
+   if (count > CORE_OPTION_SCAN_MAX)
+   {
+      slots = 2 * CORE_OPTION_SCAN_MAX;
+      while (slots < 2 * count)
+         slots <<= 1;
+   }
+   if (slots > (SIZE_MAX - bytes) / sizeof(*tail))
+      return NULL;
+   bytes += slots * sizeof(*tail);
+   if (values > (SIZE_MAX - bytes) / sizeof(*tail))
+      return NULL;
+
+   opt->opts = (struct core_option*)malloc(bytes + values * sizeof(*tail));
+   if (!opt->opts)
+      return NULL;
+   memset(opt->opts, 0, bytes);
+   opt->size = count;
+   tail = (uint32_t*)(opt->opts + count);
+   if (slots)
+   {
+      opt->key_slots = tail;
+      opt->key_mask  = slots - 1;
+   }
+   return tail + slots;
+}
+
+/* The slots of every keyed option, the first of a key kept */
+static void core_option_manager_index_keys(core_option_manager_t *opt)
+{
+   size_t i;
+   if (!opt->key_slots)
+      return;
    for (i = 0; i < opt->size; i++)
    {
       const struct core_option *option = &opt->opts[i];
@@ -646,7 +678,6 @@ static bool core_option_manager_index_keys(core_option_manager_t *opt)
          at = (at + 1) & opt->key_mask;
       }
    }
-   return true;
 }
 
 /* The index of the option of @key, or -1 */
@@ -878,6 +909,7 @@ core_option_manager_t *core_option_manager_new_vars(
    size_t _len                      = 0;
    size_t num_vals                  = 0;
    config_file_t *config_src        = NULL;
+   uint32_t *hashes;
    core_option_manager_t *opt       = NULL;
 
    if (!vars)
@@ -895,7 +927,6 @@ core_option_manager_t *core_option_manager_new_vars(
    opt->cats_size                   = 0;
    opt->opts                        = NULL;
    opt->size                        = 0;
-   opt->val_hashes                  = NULL;
    opt->key_slots                   = NULL;
    opt->key_mask                    = 0;
    opt->option_map                  = nested_list_init();
@@ -925,28 +956,28 @@ core_option_manager_t *core_option_manager_new_vars(
       const char *val_start = core_option_manager_var_values(
             var->value, &desc_len);
       if (val_start)
-         num_vals          += core_option_manager_var_num_values(val_start);
+      {
+         size_t count = core_option_manager_var_num_values(val_start);
+         if (count > SIZE_MAX - num_vals)
+            goto error;
+         num_vals += count;
+      }
       _len++;
    }
 
    if (_len == 0 || num_vals == 0)
       goto error;
 
-   /* Create options array and value hash pool */
-   if (!(opt->opts = (struct core_option*)calloc(_len, sizeof(*opt->opts))))
-      goto error;
-   if (!(opt->val_hashes = (uint32_t*)malloc(num_vals * sizeof(uint32_t))))
+   if (!(hashes = core_option_manager_alloc_options(opt, _len, num_vals)))
       goto error;
 
-   opt->size = _len;
-   _len      = 0;
-   num_vals  = 0;
+   _len = 0;
 
    /* Parse each variable */
    for (var = vars; var->key && var->value; _len++, var++)
    {
       if (core_option_manager_parse_variable(opt, _len, var, config_src,
-               opt->val_hashes + num_vals))
+               hashes))
       {
          size_t __len = 0;
          /* If variable is read correctly, add it to
@@ -968,14 +999,13 @@ core_option_manager_t *core_option_manager_new_vars(
          if (!nested_list_add_item(opt->option_map,
                address, NULL, (const void*)&opt->opts[_len]))
             goto error;
-         num_vals += opt->opts[_len].vals->size;
+         hashes += opt->opts[_len].vals->size;
       }
       else
          goto error;
    }
 
-   if (!core_option_manager_index_keys(opt))
-      goto error;
+   core_option_manager_index_keys(opt);
 
    if (config_src)
       config_file_free(config_src);
@@ -1178,6 +1208,7 @@ core_option_manager_t *core_option_manager_new(
    size_t _len                                              = 0;
    size_t num_vals                                          = 0;
    config_file_t *config_src                                = NULL;
+   uint32_t *hashes;
    core_option_manager_t *opt                               = NULL;
 
    if (     !options_v2
@@ -1196,7 +1227,6 @@ core_option_manager_t *core_option_manager_new(
    opt->cats_size                    = 0;
    opt->opts                         = NULL;
    opt->size                         = 0;
-   opt->val_hashes                   = NULL;
    opt->key_slots                    = NULL;
    opt->key_mask                     = 0;
    opt->option_map                   = nested_list_init();
@@ -1236,7 +1266,10 @@ core_option_manager_t *core_option_manager_new(
          option_def->key && option_def->desc && option_def->values[0].value;
          option_def++)
    {
-      num_vals += core_option_manager_def_num_values(option_def->values);
+      size_t count = core_option_manager_def_num_values(option_def->values);
+      if (count > SIZE_MAX - num_vals)
+         goto error;
+      num_vals += count;
       _len++;
    }
 
@@ -1269,15 +1302,10 @@ core_option_manager_t *core_option_manager_new(
       }
    }
 
-   /* Create options array and value hash pool */
-   if (!(opt->opts = (struct core_option*)calloc(_len, sizeof(*opt->opts))))
-      goto error;
-   if (!(opt->val_hashes = (uint32_t*)malloc(num_vals * sizeof(uint32_t))))
+   if (!(hashes = core_option_manager_alloc_options(opt, _len, num_vals)))
       goto error;
 
-   opt->size = _len;
-   _len      = 0;
-   num_vals  = 0;
+   _len = 0;
 
    /* Parse each option
     * > Note: 'option_def->info == NULL' is valid */
@@ -1288,7 +1316,7 @@ core_option_manager_t *core_option_manager_new(
       /* Borrow the matched key only while constructing the map address. */
       const char *category_key;
       if (core_option_manager_parse_option(opt, _len, option_def, config_src,
-               opt->val_hashes + num_vals, &category_key))
+               hashes, &category_key))
       {
          /* If option is read correctly, add it to
           * the map */
@@ -1315,14 +1343,13 @@ core_option_manager_t *core_option_manager_new(
                address, ":",
                (const void*)&opt->opts[_len]))
             goto error;
-         num_vals += opt->opts[_len].vals->size;
+         hashes += opt->opts[_len].vals->size;
       }
       else
          goto error;
    }
 
-   if (!core_option_manager_index_keys(opt))
-      goto error;
+   core_option_manager_index_keys(opt);
 
    if (config_src)
       config_file_free(config_src);
@@ -1398,8 +1425,6 @@ void core_option_manager_free(core_option_manager_t *opt)
 
    free(opt->cats);
    free(opt->opts);
-   free(opt->val_hashes);
-   free(opt->key_slots);
    free(opt);
 }
 
