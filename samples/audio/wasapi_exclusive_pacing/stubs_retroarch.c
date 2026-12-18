@@ -65,6 +65,7 @@ void RARCH_DBG(const char *fmt, ...)
 /* The device stage the driver reports for the statistics overlay;
  * nothing here reads it. */
 void audio_driver_set_device_latency(size_t frames) { (void)frames; }
+void audio_driver_set_device_period(size_t frames) { (void)frames; }
 
 /* The layout the driver under test asks the frontend for: stereo
  * unless a case sets otherwise. */

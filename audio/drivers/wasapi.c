@@ -2274,6 +2274,12 @@ static void *wasapi_init(const char *dev_id, unsigned rate, unsigned latency,
    if (!wasapi_imm_start_thread(w))
       goto error;
 
+#ifdef HAVE_THREADS
+   /* Only the shared PCM pump has a period in these units. */
+   if (w->pump && !exclusive_mode && !w->ac3
+         && w->fifo_size >= (w->fifo_size + w->engine_buffer_size) / 4)
+      audio_driver_set_device_period(w->sh_period_frames);
+#endif
    return w;
 
 error:

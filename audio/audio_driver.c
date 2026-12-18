@@ -347,6 +347,7 @@ static struct
    char     ident[sizeof(((settings_t*)0)->arrays.audio_driver)];
    char     device[sizeof(((settings_t*)0)->arrays.audio_device)];
    size_t   device_latency_frames;
+   size_t   device_period_frames;
    unsigned rate;
    unsigned latency;
    bool     wrapper;
@@ -2082,6 +2083,7 @@ static bool audio_driver_set_aside(audio_driver_state_t *audio_st,
    audio_driver_kept.driver                = audio;
    audio_driver_kept.data                  = audio_st->context_audio_data;
    audio_driver_kept.device_latency_frames = audio_st->device_latency_frames;
+   audio_driver_kept.device_period_frames  = audio_st->device_period_frames;
    audio_driver_kept.rate       = settings->uints.audio_output_sample_rate;
    audio_driver_kept.latency    = audio_driver_open_latency;
    audio_driver_kept.wrapper    = audio_driver_open_wrapper;
@@ -2133,6 +2135,7 @@ static bool audio_driver_take_kept(audio_driver_state_t *audio_st,
    audio_st->current_audio         = audio_driver_kept.driver;
    audio_st->context_audio_data    = audio_driver_kept.data;
    audio_st->device_latency_frames = audio_driver_kept.device_latency_frames;
+   audio_st->device_period_frames  = audio_driver_kept.device_period_frames;
    audio_driver_kept.driver        = NULL;
    audio_driver_kept.data          = NULL;
    /* A synchronous device that will not run again is closed here, so
@@ -2146,6 +2149,7 @@ static bool audio_driver_take_kept(audio_driver_state_t *audio_st,
          audio_st->current_audio->free(audio_st->context_audio_data);
       audio_st->context_audio_data    = NULL;
       audio_st->device_latency_frames = 0;
+      audio_st->device_period_frames  = 0;
       return false;
    }
    RARCH_LOG("[Audio] Kept driver \"%s\" taken back; the device stays open.\n",
@@ -6651,6 +6655,7 @@ bool audio_driver_init_internal(void *settings_data, bool audio_cb_inited)
    /* Before the driver's init, which is where a driver that reports a
     * device stage sets it. */
    audio_driver_st.device_latency_frames = 0;
+   audio_driver_st.device_period_frames  = 0;
 
    audio_driver_open_latency = audio_latency;
    audio_driver_open_wrapper = audio_cb_inited
@@ -9952,6 +9957,7 @@ static void audio_driver_pipeline_consume(audio_driver_state_t *audio_st)
    int      snap;
    double   out_ratio;
    size_t   frame_bytes, out_bytes, have;
+   size_t   wait_margin = 0;
    const audio_driver_t *audio = audio_st->current_audio;
 #ifdef HAVE_MENU
    bool menu_source = (retro_atomic_load_acquire_int(&audio_st->runloop_snapshot)
@@ -10158,6 +10164,20 @@ menu_device_bound:
          if (ask && audio_st->pipe_dev_pass_bytes > chunk)
             chunk = audio_st->pipe_dev_pass_bytes;
       }
+      /* A synchronized PCM producer waits for this pass to finish.
+       * Keep its output within one device wake. Reserve half the
+       * reduction as free space to retain the previous mean fill. */
+      if (   (snap & AUDIO_SNAP_SYNC)
+          && !(snap & (AUDIO_SNAP_FASTMOTION | AUDIO_SNAP_SLOWMOTION
+                     | AUDIO_SNAP_PAUSED | AUDIO_SNAP_MENU_SOURCE))
+          && audio_st->device_period_frames
+          && audio_driver_input_bound(out_ratio, audio_st->device_period_frames) >= 32
+          && audio_st->device_period_frames < chunk / frame_bytes)
+      {
+         size_t period_bytes = audio_st->device_period_frames * frame_bytes;
+         wait_margin = ((chunk - period_bytes) / frame_bytes / 2) * frame_bytes;
+         chunk = period_bytes;
+      }
       cap = audio_driver_input_bound(out_ratio, chunk / frame_bytes);
       if (cap < 32)
          cap = 32;
@@ -10357,7 +10377,7 @@ menu_device_bound:
 menu_device_write:
 #endif
    out_bytes   = audio_driver_output_bound(out_ratio, have) * frame_bytes;
-   if (!audio->wait_writable(audio_st->context_audio_data, out_bytes))
+   if (!audio->wait_writable(audio_st->context_audio_data, out_bytes + wait_margin))
       return;
 #ifdef HAVE_MENU
    if (menu_source)
@@ -13278,6 +13298,11 @@ error:
  * it. Zero when no driver is up or it reports no buffer. Half of it is
  * where rate control holds the fill, so half of it in time is the
  * latency heard from the driver at steady state. */
+void audio_driver_set_device_period(size_t frames)
+{
+   audio_driver_st.device_period_frames = frames;
+}
+
 void audio_driver_set_device_latency(size_t frames)
 {
    audio_driver_st.device_latency_frames = frames;

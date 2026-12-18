@@ -20,6 +20,7 @@ audio_driver_state_t *audio_state_get_ptr(void)
 void audio_driver_request_presentation(bool enabled) { presentation_requested = enabled; }
 bool audio_driver_presentation_requested(void) { return presentation_requested; }
 void audio_driver_set_device_latency(size_t frames) { (void)frames; }
+void audio_driver_set_device_period(size_t frames) { (void)frames; }
 uint32_t audio_driver_requested_layout(void) { return AUDIO_LAYOUT_STEREO; }
 
 #define PRESENTATION_LOG(name) \

@@ -906,6 +906,7 @@ typedef struct
     * setting cannot reach and the part that differs most between
     * devices. */
    size_t device_latency_frames;
+   size_t device_period_frames; /* Shared PCM service period; zero if unknown. */
    size_t data_ptr;
    size_t sample_out_cap;               /* int16 samples at sample_out */
    /* pipe_ring's head and request sequences when sample_out was lent;
@@ -1365,6 +1366,7 @@ unsigned audio_driver_device_block_frames(void);
  * initialised, so a driver that reports one calls this after each init
  * or reinit, and again if the device changes it. */
 void audio_driver_set_device_latency(size_t frames);
+void audio_driver_set_device_period(size_t frames);
 
 bool audio_driver_get_devices_list(void **ptr);
 
