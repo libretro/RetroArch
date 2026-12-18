@@ -201,8 +201,18 @@ static size_t float_to_s16_avx2(int16_t *s, const float *in, size_t len)
       __m256 a = _mm256_mul_ps(_mm256_loadu_ps(in + i), factor);
       __m256 b = _mm256_mul_ps(_mm256_loadu_ps(in + i + 8), factor);
       __m256i packed;
+#if defined(__FINITE_MATH_ONLY__) && __FINITE_MATH_ONLY__
+      /* Clang can fold ordered comparisons to true under fast-math. */
+      __m256i limit = _mm256_set1_epi32(0x7f800000);
+      __m256i mask  = _mm256_set1_epi32(INT32_MAX);
+      a = _mm256_andnot_ps(_mm256_castsi256_ps(_mm256_cmpgt_epi32(
+               _mm256_and_si256(_mm256_castps_si256(a), mask), limit)), a);
+      b = _mm256_andnot_ps(_mm256_castsi256_ps(_mm256_cmpgt_epi32(
+               _mm256_and_si256(_mm256_castps_si256(b), mask), limit)), b);
+#else
       a = _mm256_and_ps(a, _mm256_cmp_ps(a, a, _CMP_ORD_Q));
       b = _mm256_and_ps(b, _mm256_cmp_ps(b, b, _CMP_ORD_Q));
+#endif
       a = _mm256_max_ps(_mm256_min_ps(_mm256_add_ps(a, _mm256_or_ps(
                   _mm256_and_ps(a, signmask), half)), vmax), vmin);
       b = _mm256_max_ps(_mm256_min_ps(_mm256_add_ps(b, _mm256_or_ps(
@@ -240,8 +250,13 @@ static void float_to_s16_avx512(int16_t *s, const float *in, size_t len)
       __m512    x    = _mm512_mul_ps(_mm512_maskz_loadu_ps(m, in + i),
             factor);
       __m512    bias;
-      /* NaN to +0, as the SSE2 cmpord/and does. */
+#if defined(__FINITE_MATH_ONLY__) && __FINITE_MATH_ONLY__
+      __m512i magnitude = _mm512_andnot_si512(signmask, _mm512_castps_si512(x));
+      x = _mm512_maskz_mov_ps(_mm512_cmple_epi32_mask(magnitude,
+               _mm512_set1_epi32(0x7f800000)), x);
+#else
       x    = _mm512_maskz_mov_ps(_mm512_cmp_ps_mask(x, x, _CMP_ORD_Q), x);
+#endif
       bias = _mm512_castsi512_ps(_mm512_or_si512(
                _mm512_and_si512(_mm512_castps_si512(x), signmask), half));
       x    = _mm512_max_ps(_mm512_min_ps(_mm512_add_ps(x, bias), vmax),
@@ -332,8 +347,7 @@ static void convert_float_to_s16_base(int16_t *s, const float *in, size_t len)
     * NaN and for anything outside int32, which _mm_packs_epi32 then
     * saturates to -32768 - so a NaN or a large positive sample became
     * full-scale negative. NEON and AltiVec already give NaN -> 0 with
-    * correct saturation. _mm_cmpord_ps survives -ffast-math (it lowers
-    * straight to cmpordps); a plain float compare would not. */
+    * correct saturation. */
 
    for (i = 0; i + 8 <= len; i += 8, in += 8, s += 8)
    { /* Skip forward 8 samples at a time... */
@@ -341,8 +355,18 @@ static void convert_float_to_s16_base(int16_t *s, const float *in, size_t len)
       __m128 res_b   = _mm_mul_ps(_mm_loadu_ps(in + 4), factor); /* the *next* next four   */
       __m128 bias_a, bias_b;
       __m128i ints_a, ints_b, packed;
+#if defined(__FINITE_MATH_ONLY__) && __FINITE_MATH_ONLY__
+      /* Clang can fold ordered comparisons to true under fast-math. */
+      __m128i limit = _mm_set1_epi32(0x7f800000);
+      __m128i mask  = _mm_set1_epi32(INT32_MAX);
+      res_a = _mm_andnot_ps(_mm_castsi128_ps(_mm_cmpgt_epi32(
+               _mm_and_si128(_mm_castps_si128(res_a), mask), limit)), res_a);
+      res_b = _mm_andnot_ps(_mm_castsi128_ps(_mm_cmpgt_epi32(
+               _mm_and_si128(_mm_castps_si128(res_b), mask), limit)), res_b);
+#else
       res_a          = _mm_and_ps(res_a, _mm_cmpord_ps(res_a, res_a));
       res_b          = _mm_and_ps(res_b, _mm_cmpord_ps(res_b, res_b));
+#endif
       bias_a         = _mm_or_ps(_mm_and_ps(res_a, signmask), half); /* copysign(0.5, res) */
       bias_b         = _mm_or_ps(_mm_and_ps(res_b, signmask), half);
       res_a          = _mm_max_ps(_mm_min_ps(_mm_add_ps(res_a, bias_a), vmax), vmin);
