@@ -4598,6 +4598,17 @@ static INLINE bool audio_driver_has_full_surround(const audio_driver_state_t *st
                st->extra.positions, st->out_layout) == 2;
 }
 
+#ifdef __SSE2__
+static const float *audio_stage_narrow_51(audio_driver_state_t *audio_st, void *dst,
+      size_t first, size_t n, const void *src)
+{
+   const audio_stage_upmix_src_t *u = (const audio_stage_upmix_src_t*)src;
+   audio_upmix_narrow_51(&audio_st->upmix, (int16_t*)dst,
+         (const int16_t*)u->in + first * 2, audio_st->extra.read_f + first * 4, n);
+   return NULL;
+}
+#endif
+
 /* The stages. @src is the stereo, or what the stage reads in its place. */
 static const float *audio_stage_upmix_s16(audio_driver_state_t *audio_st, void *dst,
       size_t first, size_t n, const void *src)
@@ -4770,13 +4781,21 @@ static ssize_t audio_driver_write_frames(audio_driver_state_t *audio_st,
    if (!stereo_is_float && !dev_float)
    {
       ssize_t w;
+      audio_stage_t stage = audio_stage_upmix_s16;
       /* extras resampled as float behind an int16 front: narrow */
       if (u.merge && !audio_st->extra.res_int16)
       {
-         convert_float_to_s16(audio_st->extra.out_i, audio_st->extra.read_f, frames * audio_st->extra.channels);
-         audio_st->extra.read_i = audio_st->extra.out_i;
+#ifdef __SSE2__
+         if (audio_st->out_channels == 6 && audio_driver_has_full_surround(audio_st))
+            stage = audio_stage_narrow_51;
+         else
+#endif
+         {
+            convert_float_to_s16(audio_st->extra.out_i, audio_st->extra.read_f, frames * audio_st->extra.channels);
+            audio_st->extra.read_i = audio_st->extra.out_i;
+         }
       }
-      w = audio_driver_stage_write(audio_st, audio, audio_stage_upmix_s16,
+      w = audio_driver_stage_write(audio_st, audio, stage,
             &u, frames, audio_st->out_channels * sizeof(int16_t),
             (uint8_t*)audio_st->upmix_i16, wait_room);
       if (u.merge)

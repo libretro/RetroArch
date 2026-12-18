@@ -1241,7 +1241,7 @@ bool audio_upmix_init(audio_upmix_t *up, uint32_t layout, unsigned rate)
 }
 
 static INLINE void audio_upmix_integer_output(audio_upmix_t *up, int16_t *out,
-      const int16_t *in, const int16_t *extras, size_t frames)
+      const int16_t *in, const int16_t *extras, const float *float51, size_t frames)
 {
    size_t i;
    int64_t lfe = up->lfe_state_q30;   /* the state: an int16 in Q30 */
@@ -1263,7 +1263,7 @@ static INLINE void audio_upmix_integer_output(audio_upmix_t *up, int16_t *out,
       int32_t m     = (m_q15 + 16384) >> 15;
       out[up->fl] = (int16_t)l;
       out[up->fr] = (int16_t)r;
-      if (!extras && up->fc >= 0) out[up->fc] = (int16_t)m;
+      if (!extras && !float51 && up->fc >= 0) out[up->fc] = (int16_t)m;
       if (up->lfe >= 0)
       {
          /* lfe += a * (m - lfe): the state in Q30, the coefficient in
@@ -1272,9 +1272,28 @@ static INLINE void audio_upmix_integer_output(audio_upmix_t *up, int16_t *out,
           * tone: at a hundredth, its own rounding was a tenth of a
           * percent of the cutoff. */
          lfe += (a * (((int64_t)m_q15 * 32768 - lfe) >> 15)) >> 15;
-         if (!extras)
+         if (!extras && !float51)
             out[up->lfe] = (int16_t)((lfe + (1 << 29)) >> 30);
       }
+#ifdef __SSE2__
+      if (float51)
+      {
+         /* One vector holds FC, LFE and the surround pair. Match the
+          * bulk converter's NaN handling and half-away rounding. */
+         __m128 v = _mm_mul_ps(_mm_loadu_ps(float51), _mm_set1_ps(32768.0f));
+         __m128 bias;
+         __m128i samples;
+         v = _mm_and_ps(v, _mm_cmpord_ps(v, v));
+         bias = _mm_or_ps(_mm_and_ps(v, _mm_castsi128_ps(_mm_set1_epi32(INT32_MIN))),
+               _mm_set1_ps(0.5f));
+         v = _mm_min_ps(_mm_add_ps(v, bias), _mm_set1_ps(32767.0f));
+         samples = _mm_cvttps_epi32(_mm_max_ps(v, _mm_set1_ps(-32768.0f)));
+         _mm_storel_epi64((__m128i*)(out + 2), _mm_packs_epi32(samples, samples));
+         float51 += 4;
+         out += 6;
+         continue;
+      }
+#endif
       if (extras)
       {
          if (ch == 6)
@@ -1296,14 +1315,22 @@ static INLINE void audio_upmix_integer_output(audio_upmix_t *up, int16_t *out,
 
 void audio_upmix_process_s16(audio_upmix_t *up, int16_t *out, const int16_t *in, size_t frames)
 {
-   audio_upmix_integer_output(up, out, in, NULL, frames);
+   audio_upmix_integer_output(up, out, in, NULL, NULL, frames);
 }
 
 void audio_upmix_discrete_s16(audio_upmix_t *up, int16_t *out,
       const int16_t *in, const int16_t *extras, size_t frames)
 {
-   audio_upmix_integer_output(up, out, in, extras, frames);
+   audio_upmix_integer_output(up, out, in, extras, NULL, frames);
 }
+
+#ifdef __SSE2__
+void audio_upmix_narrow_51(audio_upmix_t *up, int16_t *out,
+      const int16_t *in, const float *extras, size_t frames)
+{
+   audio_upmix_integer_output(up, out, in, NULL, extras, frames);
+}
+#endif
 
 static INLINE void audio_upmix_float_output(audio_upmix_t *up, float *out,
       const float *in, const int16_t *pcm, const float *extras,

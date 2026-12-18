@@ -1252,8 +1252,41 @@ static void check_discrete_stages(void)
    }
 }
 
+#ifdef __SSE2__
+static void check_narrow_51(void)
+{
+   static audio_driver_state_t st;
+   audio_stage_upmix_src_t u;
+   audio_upmix_t reference;
+   int16_t front[] = { 1, -2, 300, 400, -500, 60 };
+   float extras[] = { NAN, INFINITY, -INFINITY, 0,
+      .5f / 32768, -.5f / 32768, 1, -1, .125f, -.75f, 2, -2 };
+   int16_t converted[12], expected[18], actual[18];
+   unsigned sides;
+   u.in = front;
+   u.merge = true;
+   u.floating = false;
+   st.extra.read_f = extras;
+   convert_float_to_s16(converted, extras, 12);
+   for (sides = 0; sides < 2; sides++)
+   {
+      uint32_t layout = sides ? AUDIO_LAYOUT_5POINT1_SURROUND : AUDIO_LAYOUT_5POINT1;
+      CHECK(audio_upmix_init(&st.upmix, layout, 48000));
+      reference = st.upmix;
+      audio_upmix_discrete_s16(&reference, expected, front, converted, 3);
+      audio_stage_narrow_51(&st, actual, 0, 1, &u);
+      audio_stage_narrow_51(&st, actual + 6, 1, 2, &u);
+      CHECK(!memcmp(actual, expected, sizeof(actual)));
+      CHECK(st.upmix.lfe_state_q30 == reference.lfe_state_q30);
+   }
+}
+#endif
+
 int main(void)
 {
+#ifdef __SSE2__
+   check_narrow_51();
+#endif
    check_discrete_stages();
    check_quad_stages();
    check_71_to_quad();
