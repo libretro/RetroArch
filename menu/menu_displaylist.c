@@ -20586,11 +20586,19 @@ static bool menu_displaylist_ctl_internal(
 
                               while (p && *p)
                               {
-                                 const char *end = strchr(p, '|');
-                                 size_t len      = end ? (size_t)(end - p) : strlen(p);
-                                 size_t row_len  = len;
-                                 char *row       = menu_displaylist_lend_room(
-                                       &menu_displaylist_setting_lend, val_s, capacity);
+                                 const char *end = p;
+                                 size_t len, row_len;
+                                 char *row;
+
+                                 while (*end && *end != '|')
+                                    end++;
+                                 len = row_len = (size_t)(end - p);
+
+                                 /* Plain options need only their displayed bytes
+                                  * and terminator. A formatter may fill the row. */
+                                 row = menu_displaylist_lend_room(
+                                       &menu_displaylist_setting_lend, val_s,
+                                       has_repr || len >= capacity ? capacity : len + 1);
 
                                  if (has_repr)
                                  {
@@ -20615,7 +20623,7 @@ static bool menu_displaylist_ctl_internal(
                                  }
 
                                  i++;
-                                 p = end ? end + 1 : NULL;
+                                 p = *end ? end + 1 : NULL;
                               }
 
                               if (has_repr)
