@@ -2159,7 +2159,8 @@ static void run_ac3_packets(void)
    float gather[1536 * 2 + RAC3_MAX_FRAME_BYTES / sizeof(float)];
    uint8_t expected[IEC61937_AC3_BURST_BYTES];
    uint8_t packets[2][IEC61937_AC3_BURST_BYTES];
-   size_t half = sizeof(expected) / 2;
+   size_t packet_bytes = 4096;
+   size_t tail_bytes = sizeof(expected) - packet_bytes;
    size_t i;
 
    for (i = 0; i < sizeof(pcm) / sizeof(*pcm); i++)
@@ -2234,7 +2235,7 @@ static void run_ac3_packets(void)
    if (!w.ac3)
       return;
    w.next = 0;
-   w.packet_bytes = half;
+   w.packet_bytes = packet_bytes;
    w.packets[1].pending = true;
    memset(packets, 0x55, sizeof(packets));
    check(wdmks_start(&w, false), "packet stream starts");
@@ -2243,9 +2244,9 @@ static void run_ac3_packets(void)
    check(wdmks_stop(&w) && wdmks_start(&w, false),
          "packet stream resumes with a partial PCM block");
    check(wdmks_write(&w, pcm + 1536, sizeof(pcm) / 2) == sizeof(pcm) / 2
-         && w.ac3_burst_at == half && w.ac3_burst_len == sizeof(expected)
-         && !memcmp(packets[0], expected, half),
-         "short packet write retains the second half of the burst");
+         && w.ac3_burst_at == packet_bytes && w.ac3_burst_len == sizeof(expected)
+         && !memcmp(packets[0], expected, packet_bytes),
+         "short packet write retains the remaining burst tail");
    check(wdmks_write_avail(&w) == 0,
          "free packets behind the held packet offer no write room");
    check(wdmks_write(&w, pcm, sizeof(pcm)) == 0 && w.next == 1
@@ -2254,10 +2255,11 @@ static void run_ac3_packets(void)
          "packet stream resumes with a partially submitted burst");
    w.packets[1].pending = false;
    check(wdmks_write(&w, pcm, 0) == 0 && !w.ac3_pending_frame_bytes && !w.ac3_burst_len
-         && !memcmp(packets[1], expected + half, half),
+         && !memcmp(packets[1], expected + packet_bytes, tail_bytes)
+         && w.packets[1].header.DataUsed == tail_bytes && packets[1][tail_bytes] == 0x55,
          "released packet receives the remaining carrier bytes");
    w.packets[(w.next + 1) % WDMKS_PACKETS].pending = true;
-   check(wdmks_wait_writable(&w, half * 2) == half * 2,
+   check(wdmks_wait_writable(&w, packet_bytes * 2) == packet_bytes * 2,
          "one reachable carrier packet reports stereo float input bytes");
    {
       unsigned calls = ioctl_calls;
@@ -2273,11 +2275,11 @@ static void run_ac3_packets(void)
       retro_atomic_store_release_int(&w.dead, 0);
       w.packets[0].pending = false;
       w.packets[1].pending = true;
-      w.packet_bytes = half;
+      w.packet_bytes = packet_bytes;
       w.ac3_burst_at = 0;
       w.ac3_burst_len = sizeof(expected);
       check(wdmks_write(&w, pcm, sizeof(pcm)) == -1
-            && w.ac3_burst_at == half && !w.ac3_in_frames
+            && w.ac3_burst_at == packet_bytes && !w.ac3_in_frames
             && ioctl_calls == calls + 1,
             "fatal completion after a staged packet rejects new PCM immediately");
       packet_result = ERROR_IO_INCOMPLETE;
