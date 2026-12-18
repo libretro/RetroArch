@@ -731,20 +731,31 @@ static OSStatus ca_digital_render(AudioDeviceID id, const AudioTimeStamp *now,
       memset(dst, 0, room);
       return noErr;
    }
-   while (at < room && retro_atomic_load_acquire_size(&dev->filled) >= block)
+   while (at < room)
    {
-      size_t take = IEC61937_AC3_BURST_BYTES - dev->digital.offset;
+      size_t blocks = retro_atomic_load_acquire_size(&dev->filled) / block;
+      size_t contiguous = dev->digital.capacity - dev->read_ptr;
+      size_t take, completed;
+      if (!blocks)
+         break;
+      /* Adjacent published bursts share one span up to the ring wrap.
+       * Keep the partially consumed slot reserved until its last byte. */
+      take = blocks * IEC61937_AC3_BURST_BYTES;
+      if (take > contiguous)
+         take = contiguous;
+      take -= dev->digital.offset;
       if (take > room - at)
          take = room - at;
       memcpy(dst + at, dev->digital.bursts + dev->read_ptr + dev->digital.offset, take);
       at += take;
       dev->digital.offset += take;
-      if (dev->digital.offset == IEC61937_AC3_BURST_BYTES)
+      completed = dev->digital.offset / IEC61937_AC3_BURST_BYTES;
+      if (completed)
       {
-         dev->digital.offset = 0;
-         dev->read_ptr = rb_advance(dev->read_ptr, IEC61937_AC3_BURST_BYTES,
-               dev->digital.capacity);
-         retro_atomic_fetch_sub_size(&dev->filled, block);
+         size_t released = completed * IEC61937_AC3_BURST_BYTES;
+         dev->digital.offset -= released;
+         dev->read_ptr = rb_advance(dev->read_ptr, released, dev->digital.capacity);
+         retro_atomic_fetch_sub_size(&dev->filled, completed * block);
          coreaudio_signal(dev);
       }
    }

@@ -173,6 +173,37 @@ int main(void)
    assert(retro_atomic_load_acquire_size(&dev.filled) == 0);
    assert(coreaudio_write(&dev, pcm, sizeof(pcm)) == (ssize_t)sizeof(pcm));
    assert(dev.write_ptr == 0);
+   {
+      uint8_t pull[2 * IEC61937_AC3_BURST_BYTES];
+      size_t burst = IEC61937_AC3_BURST_BYTES;
+      unsigned pass;
+      for (pass = 0; pass < 2; ++pass)
+      {
+         size_t first = dev.read_ptr;
+         size_t next = rb_advance(first, burst, dev.digital.capacity);
+         /* Start once on the final slot (wrap), then on the first (contiguous). */
+         assert(coreaudio_write(&dev, pcm, sizeof(pcm)) == (ssize_t)sizeof(pcm));
+         list.mBuffers[0].mData = pull;
+         list.mBuffers[0].mDataByteSize = (UInt32)(2 * burst - 4);
+         ca_digital_render(0,NULL,NULL,NULL,&list,NULL,&dev);
+         assert(!memcmp(pull, dev.digital.bursts + first, burst));
+         assert(!memcmp(pull + burst, dev.digital.bursts + next, burst - 4));
+         assert(dev.read_ptr == next && dev.digital.offset == burst - 4);
+         assert(retro_atomic_load_acquire_size(&dev.filled) == 1536 * 6);
+         list.mBuffers[0].mDataByteSize = 4;
+         ca_digital_render(0,NULL,NULL,NULL,&list,NULL,&dev);
+         assert(!memcmp(pull, dev.digital.bursts + next + burst - 4, 4));
+         assert(retro_atomic_load_acquire_size(&dev.filled) == 0);
+         assert(coreaudio_write(&dev, pcm, sizeof(pcm)) == (ssize_t)sizeof(pcm));
+         if (!pass)
+         {
+            list.mBuffers[0].mDataByteSize = (UInt32)burst;
+            ca_digital_render(0,NULL,NULL,NULL,&list,NULL,&dev);
+            assert(coreaudio_write(&dev, pcm, sizeof(pcm)) == (ssize_t)sizeof(pcm));
+         }
+      }
+      list.mBuffers[0].mData = out;
+   }
    ca_digital_changed(dev.digital.stream,0,NULL,&dev);
    assert(!retro_atomic_load_acquire_int(&dev.digital.invalid));
    physical.mFormatID = kAudioFormatLinearPCM;
