@@ -454,18 +454,22 @@ static INLINE void spsc_copy_fragment(uint8_t *dst, const void *data, size_t byt
 
 /* Copy a nonempty span at a producer-private cursor; publish only after
  * every span in the record has been copied. */
+#if defined(__GNUC__) && !defined(__OPTIMIZE_SIZE__)
+__attribute__((always_inline))
+#endif
 static INLINE void spsc_copy_span(retro_spsc_t *q, size_t head,
       const void *data, size_t bytes)
 {
    size_t index = head & q->mask;
    size_t first = spsc_contig(q, index);
-   if (bytes <= first)
-      memcpy(q->buffer + index, data, bytes);
-   else
+   if (bytes > first)
    {
       spsc_copy_fragment(q->buffer + index, data, first);
-      memcpy(q->buffer, (const uint8_t *)data + first, bytes - first);
+      data = (const uint8_t *)data + first;
+      bytes -= first;
+      index = 0;
    }
+   spsc_copy_fragment(q->buffer + index, data, bytes);
 }
 
 size_t retro_spsc_write(retro_spsc_t *q, const void *data, size_t bytes)
