@@ -10884,11 +10884,12 @@ static AUDIO_SIMD_BASE void audio_driver_pipe_narrow_mapped(int16_t *dst, const 
          audio_upmix_narrow_canonical(dst, src, frames, channels, layout))
       return;
 #endif
-   /* Stereo needs no slot lookup. Use the same direct conversion as
-    * a split ring frame instead of packing and expanding backwards. */
-   if (channels == 2 && layout == AUDIO_LAYOUT_STEREO && pc == AUDIO_PIPE_CANON_CHANNELS)
+   /* For up to three occupied slots, map directly as for a split ring
+    * frame. Wider layouts benefit from the bulk converter below. */
+   if (channels <= 3 && pc == AUDIO_PIPE_CANON_CHANNELS && layout)
    {
-      audio_driver_pipe_widen_stereo(dst, src, frames, pc, true, false);
+      audio_driver_pipe_map(dst, src, frames, channels, pc, layout, slots,
+            true, false);
       return;
    }
    convert_float_to_s16(dst, src, frames * channels);
