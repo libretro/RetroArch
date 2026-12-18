@@ -386,13 +386,15 @@ microphone_driver_t microphone_alsa = {
 #include <formats/iec61937.h>
 #include <limits.h>
 #define ALSA_AC3_FRAMES (IEC61937_AC3_BURST_BYTES / 4)
+/* Leave the eight-byte preamble and an equally large payload region
+ * before the encoder scratch. AC-3 frames contain whole 16-bit words. */
+#define ALSA_AC3_SCRATCH_BYTES ((IEC61937_AC3_BURST_BYTES - 8) / 2)
 
 typedef struct
 {
    rac3_encoder_t *encoder;
    unsigned stride;
    snd_pcm_uframes_t capacity;
-   uint8_t encoded[RAC3_MAX_FRAME_BYTES];
    uint8_t burst[IEC61937_AC3_BURST_BYTES];
    unsigned fill, pending;
    /* Gathered input frames, or negative carrier frames still to write. */
@@ -548,7 +550,8 @@ static bool alsa_ac3_init(alsa_t *alsa, const char *device, unsigned latency,
    a->encoder = rac3_encoder_new(48000, layout == AUDIO_LAYOUT_QUAD
          ? AUDIO_LAYOUT_STEREO | AUDIO_SPEAKER_SIDE_LEFT | AUDIO_SPEAKER_SIDE_RIGHT
          : layout, channels >= 5 ? 640 : channels >= 3 ? 448 : 256);
-   if (!a->encoder || latency > UINT_MAX / 1000 ||
+   if (!a->encoder || rac3_encoder_frame_bytes(a->encoder) > ALSA_AC3_SCRATCH_BYTES ||
+       latency > UINT_MAX / 1000 ||
        snd_pcm_open(&alsa->pcm, name, SND_PCM_STREAM_PLAYBACK, SND_PCM_NONBLOCK
           | SND_PCM_NO_AUTO_RESAMPLE | SND_PCM_NO_AUTO_CHANNELS | SND_PCM_NO_AUTO_FORMAT) < 0 ||
        snd_pcm_set_params(alsa->pcm, SND_PCM_FORMAT_S16_LE, SND_PCM_ACCESS_RW_INTERLEAVED,
@@ -652,9 +655,12 @@ static ssize_t alsa_ac3_write(alsa_t *alsa, const void *buf, size_t len)
       a->fill += (unsigned)take;
       if (a->fill == ALSA_AC3_FRAMES)
       {
-         size_t n = rac3_encode_frame(a->encoder, pcm, a->encoded, sizeof(a->encoded));
+         /* Packing reads the tail into the payload in carrier byte order,
+          * then clears the tail as part of the required zero padding. */
+         uint8_t *encoded = a->burst + sizeof(a->burst) - ALSA_AC3_SCRATCH_BYTES;
+         size_t n = rac3_encode_frame(a->encoder, pcm, encoded, ALSA_AC3_SCRATCH_BYTES);
          a->fill = 0;
-         if (!n || !iec61937_wrap_ac3(a->encoded, n, 0, a->burst, sizeof(a->burst)))
+         if (!n || !iec61937_wrap_ac3(encoded, n, 0, a->burst, sizeof(a->burst)))
          {
             rc = -1;
             break;

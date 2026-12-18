@@ -106,6 +106,8 @@ static void check_burst(rac3_decoder_t *decoder, const uint8_t *burst, unsigned 
    assert(type == IEC61937_AC3 && n <= sizeof(frame) && !(n & 1));
    for (i = 0; i < n; i++)
       frame[i] = burst[8 + (i ^ 1)];
+   for (i = 8 + n; i < IEC61937_AC3_BURST_BYTES; i++)
+      assert(burst[i] == 0);
    assert(rac3_parse_frame_info(frame, n, &info) == RAC3_OK);
    assert(info.sample_rate == 48000 && info.channels == channels && info.lfe == (channels == 6));
    assert(info.bitrate == (channels == 6 ? 640000u : channels == 4 ? 448000u : 256000u) && rac3_frame_crc_ok(frame, n));
