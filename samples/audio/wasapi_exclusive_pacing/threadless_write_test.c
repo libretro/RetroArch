@@ -170,9 +170,8 @@ static int shared_lend(IAudioRenderClient *renderer)
          !memcmp(period, "ijklmnop", 8);
    passed = passed && wasapi_write(&w, "mnop", 4) == 4 &&
          !memcmp(period, "mnop", 4) && !retro_spsc_read_avail(&w.ring);
-   /* One event and padding snapshot suffice to move a queued period
-    * and report the remaining room across the ring and endpoint. */
-   w.write_event = CreateEventA(NULL, FALSE, TRUE, NULL);
+   /* An unsignaled event must not hide space already at the endpoint. */
+   w.write_event = CreateEventA(NULL, FALSE, FALSE, NULL);
    retro_spsc_write(&w.ring, "abcdefgh", 8);
    padding_queries = 0;
    passed = passed && wasapi_wait_writable(&w, 4) == 4 && padding_queries == 1 &&

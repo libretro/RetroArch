@@ -3492,14 +3492,18 @@ static size_t wasapi_wait_writable(void *wh, size_t len)
    if (!wasapi_ring_room(w))
    {
       size_t engine_room, ring_room;
-      do
+      for (;;)
       {
-         if (WaitForSingleObject(w->write_event, WASAPI_TIMEOUT) != WAIT_OBJECT_0 ||
-               !wasapi_push_sh(w, &engine_room))
+         /* An earlier wait may already have consumed the event while
+          * the endpoint still has room for queued frames. */
+         if (!wasapi_push_sh(w, &engine_room))
             return 0;
          ring_room = wasapi_ring_room(w);
-      } while (!ring_room);
-      return ring_room + engine_room;
+         if (ring_room)
+            return ring_room + engine_room;
+         if (WaitForSingleObject(w->write_event, WASAPI_TIMEOUT) != WAIT_OBJECT_0)
+            return 0;
+      }
    }
    (void)len;
    return wasapi_write_avail(w);
