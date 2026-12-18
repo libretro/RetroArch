@@ -2158,9 +2158,9 @@ static void run_ac3_packets(void)
    float pcm[1536 * 2] = {0};
    float gather[1536 * 2 + RAC3_MAX_FRAME_BYTES / sizeof(float)];
    uint8_t expected[IEC61937_AC3_BURST_BYTES];
-   uint8_t packets[2][IEC61937_AC3_BURST_BYTES];
-   size_t packet_bytes = 4096;
-   size_t tail_bytes = sizeof(expected) - packet_bytes;
+   uint8_t packets[WDMKS_PACKETS][IEC61937_AC3_BURST_BYTES];
+   size_t packet_bytes = 1600;
+   size_t tail_bytes = sizeof(expected) % packet_bytes;
    size_t i;
 
    for (i = 0; i < sizeof(pcm) / sizeof(*pcm); i++)
@@ -2174,8 +2174,8 @@ static void run_ac3_packets(void)
    w.ac3_encoded_capacity = RAC3_MAX_FRAME_BYTES;
    w.ac3_in = gather;
    w.packet_bytes = sizeof(expected);
-   w.packets[0].data = packets[0];
-   w.packets[1].data = packets[1];
+   for (i = 0; i < WDMKS_PACKETS; i++)
+      w.packets[i].data = packets[i];
    w.ac3 = rac3_encoder_new(48000, 3, 448);
    check(w.ac3 != NULL, "stereo AC-3 encoder created");
    if (!w.ac3)
@@ -2255,9 +2255,14 @@ static void run_ac3_packets(void)
          "packet stream resumes with a partially submitted burst");
    w.packets[1].pending = false;
    check(wdmks_write(&w, pcm, 0) == 0 && !w.ac3_pending_frame_bytes && !w.ac3_burst_len
-         && !memcmp(packets[1], expected + packet_bytes, tail_bytes)
-         && w.packets[1].header.DataUsed == tail_bytes && packets[1][tail_bytes] == 0x55,
-         "released packet receives the remaining carrier bytes");
+         && !w.next, "resumed burst completes across the packet ring");
+   for (i = 1; i < WDMKS_PACKETS; i++)
+   {
+      size_t used = i == WDMKS_PACKETS - 1 ? tail_bytes : packet_bytes;
+      check(w.packets[i].header.DataUsed == used && packets[i][used] == 0x55
+            && !memcmp(packets[i], expected + i * packet_bytes, used),
+            "resumed packet contains its exact slice of the reference burst");
+   }
    w.packets[(w.next + 1) % WDMKS_PACKETS].pending = true;
    check(wdmks_wait_writable(&w, packet_bytes * 2) == packet_bytes * 2,
          "one reachable carrier packet reports stereo float input bytes");
