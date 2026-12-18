@@ -1985,6 +1985,13 @@ static INLINE void audio_copy_strided_pair(void *dst, size_t dst_stride,
       memcpy(out + f * dst_stride, in + f * src_stride, pair_size);
 }
 
+/* The consumer owns its span independently of the producer's recorder. */
+static INLINE struct audio_record_source *audio_driver_extra_source(
+      audio_driver_state_t *st)
+{
+   return st->extra.render_source ? st->extra.render_source : st->record_source;
+}
+
 /* The extras through their resamplers, in pairs, at the front pair's
  * ratio on the front pair's input count, just after the fronts went
  * through: the same kind of resampler on the same count at the same
@@ -1996,7 +2003,7 @@ static void audio_driver_extra_resample(audio_driver_state_t *audio_st,
    bool int16_path = audio_st->extra.res_int16;
    unsigned i, ch = audio_st->extra.channels;
    size_t f, out_frames = 0;
-   struct audio_record_source *source = audio_st->record_source;
+   struct audio_record_source *source = audio_driver_extra_source(audio_st);
    const float *input_f = audio_st->extra.in_f;
    const int16_t *input_i = audio_st->extra.in_i;
    unsigned stride = ch;
@@ -2010,7 +2017,7 @@ static void audio_driver_extra_resample(audio_driver_state_t *audio_st,
    /* The synchronous batch keeps the core frame alive through this
     * flush. Gather pairs straight from it unless a contiguous input
     * is required by bypass or bulk narrowing. */
-   if (source && source->channels == ch + 2 &&
+   if (source && (source == audio_st->extra.render_source || source->channels == ch + 2) &&
          source->floating == audio_st->extra.is_float)
    {
       if (input_frames > source->frames)
@@ -4854,7 +4861,7 @@ static const float *audio_stage_narrow_surround(audio_driver_state_t *audio_st, 
       size_t first, size_t n, const void *src)
 {
    const audio_stage_upmix_src_t *u = (const audio_stage_upmix_src_t*)src;
-   const struct audio_record_source *core = audio_st->record_source;
+   const struct audio_record_source *core = audio_driver_extra_source(audio_st);
    bool borrowed = core && core->borrow_extras;
    unsigned stride = borrowed ? core->channels : audio_st->extra.channels;
    const float *extras = borrowed ? (const float*)core->data + 2 : audio_st->extra.read_f;
@@ -4872,7 +4879,7 @@ static const float *audio_stage_upmix_s16(audio_driver_state_t *audio_st, void *
    if (u->merge && audio_driver_has_quad_pairs(audio_st))
    {
       int16_t *out = (int16_t*)dst;
-      const struct audio_record_source *core = audio_st->record_source;
+      const struct audio_record_source *core = audio_driver_extra_source(audio_st);
       bool borrowed = core && core->borrow_extras;
       const int16_t *rear = borrowed ? (const int16_t*)core->data + 2 : audio_st->extra.read_i;
       size_t stride = borrowed ? 4 : 2;
@@ -4887,7 +4894,7 @@ static const float *audio_stage_upmix_s16(audio_driver_state_t *audio_st, void *
    }
    if (u->merge && audio_driver_has_full_layout(audio_st, audio_st->out_layout, audio_st->out_channels))
    {
-      const struct audio_record_source *core = audio_st->record_source;
+      const struct audio_record_source *core = audio_driver_extra_source(audio_st);
       bool borrowed = core && core->borrow_extras;
       unsigned stride = borrowed ? core->channels : audio_st->extra.channels;
       const int16_t *extras = borrowed ? (const int16_t*)core->data + 2 : audio_st->extra.read_i;
@@ -4910,7 +4917,7 @@ static void audio_driver_render_surround_f32(audio_driver_state_t *audio_st,
 {
    if (u->merge && audio_driver_has_full_layout(audio_st, layout, channels))
    {
-      const struct audio_record_source *core = audio_st->record_source;
+      const struct audio_record_source *core = audio_driver_extra_source(audio_st);
       bool borrowed = core && core->borrow_extras;
       unsigned stride = borrowed ? core->channels : audio_st->extra.channels;
       size_t offset = first * stride;
@@ -4942,7 +4949,7 @@ static const float *audio_stage_upmix_f32(audio_driver_state_t *audio_st, void *
    if (u->merge && audio_driver_has_quad_pairs(audio_st))
    {
       float *out = (float*)dst;
-      const struct audio_record_source *core = audio_st->record_source;
+      const struct audio_record_source *core = audio_driver_extra_source(audio_st);
       bool borrowed = core && core->borrow_extras;
       const int16_t *rear_i = borrowed && !core->floating
             ? (const int16_t*)core->data + 2 : audio_st->extra.read_i;
@@ -10450,6 +10457,7 @@ static void audio_driver_pipeline_retry(audio_driver_state_t *audio_st)
 static INLINE void audio_driver_pipeline_render(audio_driver_state_t *audio_st,
       const void *source, size_t have, uint32_t layout, int snap)
 {
+   struct audio_record_source span;
    const void *front = source;
    audio_driver_state_lock();
 #ifdef HAVE_MENU
@@ -10488,6 +10496,7 @@ static INLINE void audio_driver_pipeline_render(audio_driver_state_t *audio_st,
       unsigned slot[AUDIO_PIPE_CANON_CHANNELS];
       unsigned bit;
       size_t f; unsigned c;
+      bool borrow;
       /* The extras are the positions past the fronts that the wide
        * frame carries, each at its own slot */
       for (bit = 2; bit < pc; bit++)
@@ -10496,52 +10505,45 @@ static INLINE void audio_driver_pipeline_render(audio_driver_state_t *audio_st,
             slot[ex++] = bit;
             pos       |= 1u << bit;
          }
-      if (ex && audio_driver_extra_prepare(audio_st, ex, pos,
-               have, audio_st->pipe_float, audio_driver_mixer_use_s16(audio_st->pipe_float)))
+      /* Standard 5.1 occupies the first six canonical slots. Its frame
+       * stride includes padding, but all four extras are adjacent. */
+      borrow = layout == AUDIO_LAYOUT_5POINT1 && ex == 4;
+      if (ex && audio_driver_extra_prepare_input(audio_st, ex, pos, have,
+               audio_st->pipe_float, audio_driver_mixer_use_s16(audio_st->pipe_float), borrow))
       {
-         if (audio_st->pipe_float)
+         if (borrow)
+         {
+            span.data = source;
+            span.frames = have;
+            span.channels = pc;
+            span.layout = layout;
+            span.floating = audio_st->pipe_float;
+            span.borrow_extras = false;
+            audio_st->extra.render_source = &span;
+         }
+         else if (audio_st->pipe_float)
          {
             const float *w = (const float*)source;
-            float *fr = (float*)audio_st->pipe_scratch;
             for (f = 0; f < have; f++)
-            {
-               fr[2 * f]     = w[f * pc];
-               fr[2 * f + 1] = w[f * pc + 1];
                for (c = 0; c < ex; c++)
                   audio_st->extra.in_f[f * ex + c] = w[f * pc + slot[c]];
-            }
          }
          else
          {
             const int16_t *w = (const int16_t*)source;
-            int16_t *fr = (int16_t*)audio_st->pipe_scratch;
             for (f = 0; f < have; f++)
-            {
-               fr[2 * f]     = w[f * pc];
-               fr[2 * f + 1] = w[f * pc + 1];
                for (c = 0; c < ex; c++)
                   audio_st->extra.in_i[f * ex + c] = w[f * pc + slot[c]];
-            }
          }
          audio_st->extra.pending = true;
       }
+      if (audio_st->pipe_float)
+         audio_gather_pair_f32((float*)audio_st->pipe_scratch,
+               (const float*)source, pc, have);
       else
-      {
-         /* stereo in the wide frame, or no room for the extras: the
-          * fronts alone */
-         if (audio_st->pipe_float)
-         {
-            const float *w = (const float*)source;
-            float *fr = (float*)audio_st->pipe_scratch;
-            for (f = 0; f < have; f++) { fr[2 * f] = w[f * pc]; fr[2 * f + 1] = w[f * pc + 1]; }
-         }
-         else
-         {
-            const int16_t *w = (const int16_t*)source;
-            int16_t *fr = (int16_t*)audio_st->pipe_scratch;
-            for (f = 0; f < have; f++) { fr[2 * f] = w[f * pc]; fr[2 * f + 1] = w[f * pc + 1]; }
-         }
-      }
+         for (f = 0; f < have; f++)
+            memcpy((int16_t*)audio_st->pipe_scratch + 2 * f,
+                  (const int16_t*)source + pc * f, 2 * sizeof(int16_t));
       front = audio_st->pipe_scratch;
    }
    audio_driver_flush(audio_st,
@@ -10550,6 +10552,12 @@ static INLINE void audio_driver_pipeline_render(audio_driver_state_t *audio_st,
          front, have * 2, audio_st->pipe_float,
          (snap & AUDIO_SNAP_SLOWMOTION) ? true : false,
          (snap & AUDIO_SNAP_FASTMOTION) ? true : false);
+   if (audio_st->extra.render_source)
+   {
+      if (span.borrow_extras)
+         audio_st->extra.out_frames = 0;
+      audio_st->extra.render_source = NULL;
+   }
    audio_st->extra.pending = false;
    audio_driver_state_unlock();
 }

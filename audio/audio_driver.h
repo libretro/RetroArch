@@ -1198,6 +1198,7 @@ typedef struct
        * - when it was not, res[] was leaked. NULL on the int16 path,
        * which frees through resampler_int16_free. */
       const retro_resampler_t *res_drv;
+      struct audio_record_source *render_source; /* consumer span, only during flush */
       bool      read_int16;      /* format of this flush, including borrowed PCM */
       bool      res_int16;       /* which kind res[] holds */
       bool      bypassed;

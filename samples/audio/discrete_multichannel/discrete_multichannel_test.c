@@ -1817,6 +1817,9 @@ static void pending_output_case(bool floating, bool stereo)
          }
          CHECK(!st->pipe_pending_bytes, "pending output did not progress");
          audio_driver_pipeline_consume(st);
+         CHECK(!st->extra.render_source, "consumer retained a released ring span");
+         if (!stereo)
+            CHECK(!st->extra.in_i && !st->extra.in_f, "canonical 5.1 packed its input");
          if (partial)
          {
             const uint8_t *pointer = st->pipe_pending;
