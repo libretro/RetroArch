@@ -1026,6 +1026,7 @@ bool core_session_poll(void)
       core_session_bus_up();
 #endif
    core_session_is_up = true;
+   content_session_cheevos_load();
    /* autosave over every console, as content init starts console 0's */
    if (runloop_st->flags & RUNLOOP_FLAG_USE_SRAM)
       command_event(CMD_EVENT_AUTOSAVE_INIT, NULL);
@@ -1110,6 +1111,7 @@ void core_session_unload(void)
    core_session_failed    = false;
    core_session_closing   = false;
    core_session_is_up     = false;
+   content_session_cheevos_clear();
    core_session_repack    = false;
    core_session_rates_moved  = false;
    core_session_sound_told   = 0;

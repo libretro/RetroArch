@@ -78,6 +78,7 @@
 #include "../runloop.h"
 #include "../runtime_file.h"
 #include "../core.h"
+#include "../core_session.h"
 #include "../core_option_manager.h"
 
 #include "../tasks/tasks_internal.h"
@@ -103,7 +104,9 @@ static rcheevos_locals_t rcheevos_locals =
    /* load_generation (atomic). Starts at 0; bumped by
     * rcheevos_unload and rcheevos_load. */
    RETRO_ATOMIC_INT_INITIALIZER(0),
+   RETRO_ATOMIC_INT_INITIALIZER(0), /* hash_done_generation */
 #endif
+   NULL, /* hash_data */
    "",   /* user_agent_prefix */
    "",   /* user_agent_core */
 #ifdef HAVE_MENU
@@ -119,6 +122,10 @@ static rcheevos_locals_t rcheevos_locals =
    false,/* hardcore_requires_reload */
    false,/* hardcore_being_enabled */
    true, /* core_supports */
+   false,/* hash_data_owned */
+#ifndef HAVE_THREADS
+   false,/* hash_pending */
+#endif
    false,/* has_unsupported_achievements */
    false,/* badges_loaded */
    false /* badges_loading */
@@ -135,7 +142,6 @@ rcheevos_locals_t* get_rcheevos_locals(void)
 Supporting functions.
 *****************************************************************************/
 
-#define CMD_CHEEVOS_FINALIZE_LOAD -1
 static void rcheevos_finalize_game_load_on_ui_thread(void);
 
 #ifndef CHEEVOS_VERBOSE
@@ -848,6 +854,36 @@ void rcheevos_pause_hardcore(void)
       rcheevos_toggle_hardcore_paused();
 }
 
+static bool rcheevos_hash_in_flight(void)
+{
+#ifdef HAVE_THREADS
+   return retro_atomic_load_acquire_int(&rcheevos_locals.hash_done_generation)
+       != retro_atomic_load_acquire_int(&rcheevos_locals.load_generation);
+#else
+   return rcheevos_locals.hash_pending;
+#endif
+}
+
+/* Once the load callback has run, or the client dropped the load */
+static void rcheevos_hash_data_release(void)
+{
+   if (rcheevos_locals.hash_data_owned)
+      free(rcheevos_locals.hash_data);
+   rcheevos_locals.hash_data       = NULL;
+   rcheevos_locals.hash_data_owned = false;
+}
+
+bool rcheevos_hash_data_take(void* data)
+{
+   if (     !data
+         || data != rcheevos_locals.hash_data
+         || rcheevos_locals.hash_data_owned
+         || !rcheevos_hash_in_flight())
+      return false;
+   rcheevos_locals.hash_data_owned = true;
+   return true;
+}
+
 bool rcheevos_unload(void)
 {
    const bool was_loaded = rcheevos_is_game_loaded();
@@ -871,6 +907,11 @@ bool rcheevos_unload(void)
 #endif
 
    rc_client_unload_game(rcheevos_locals.client);
+#ifdef HAVE_THREADS
+   /* the load callback unloads from a worker: main thread frees */
+   if (task_is_on_main_thread())
+#endif
+      rcheevos_hash_data_release();
 
 #ifdef HAVE_THREADS
    retro_atomic_store_release_int(&rcheevos_locals.queued_command,
@@ -1013,7 +1054,9 @@ static void rcheevos_toggle_hardcore_active(rcheevos_locals_t* locals)
             retro_atomic_store_release_int(&rcheevos_locals.queued_command,
                   CMD_EVENT_REWIND_INIT);
          }
-         else
+         else if (!core_session_linked())
+#else
+         if (!core_session_linked())
 #endif
             command_event(CMD_EVENT_REWIND_INIT, NULL);
       }
@@ -1068,6 +1111,20 @@ void rcheevos_validate_config_settings(void)
 
    if (!rcheevos_hardcore_active())
       return;
+
+   if (core_session_pending())
+   {
+      const char* error = msg_hash_to_str(
+            MSG_CHEEVOS_HARDCORE_PAUSED_SESSION);
+      CHEEVOS_LOG(RCHEEVOS_TAG "%s\n",
+            msg_hash_to_str_us(MSG_CHEEVOS_HARDCORE_PAUSED_SESSION));
+      rcheevos_locals.hardcore_requires_reload = true;
+      rcheevos_pause_hardcore();
+
+      runloop_msg_queue_push(error, strlen(error), 0, 4 * 60, false, NULL,
+         MESSAGE_QUEUE_ICON_DEFAULT, MESSAGE_QUEUE_CATEGORY_WARNING);
+      return;
+   }
 
    /* this adds a sleep to every frame. if the value is high enough that a
     * single frame takes more than 1/60th of a second to evaluate, render,
@@ -1194,13 +1251,16 @@ void rcheevos_test(void)
    {
       if (cmd == CMD_CHEEVOS_FINALIZE_LOAD)
          rcheevos_finalize_game_load_on_ui_thread();
-      else
+      else if (cmd != CMD_EVENT_REWIND_INIT || !core_session_linked())
          command_event((enum event_command)cmd, NULL);
 
       retro_atomic_store_release_int(&rcheevos_locals.queued_command,
             CMD_EVENT_NONE);
    }
 #endif
+
+   if (rcheevos_locals.hash_data_owned && !rcheevos_hash_in_flight())
+      rcheevos_hash_data_release();
 
    if (rcheevos_locals.memory.count != 0)
       rc_client_do_frame(rcheevos_locals.client);
@@ -1210,6 +1270,9 @@ void rcheevos_test(void)
 
 void rcheevos_idle(void)
 {
+   if (rcheevos_locals.hash_data_owned && !rcheevos_hash_in_flight())
+      rcheevos_hash_data_release();
+
    rc_client_idle(rcheevos_locals.client);
 }
 
@@ -1872,7 +1935,7 @@ static void rcheevos_finalize_game_load_on_ui_thread(void)
    {
       /* Re-enable rewind. Additional space will be
        * allocated for the achievement state data */
-      if (config_get_ptr()->bools.rewind_enable)
+      if (config_get_ptr()->bools.rewind_enable && !core_session_linked())
          command_event(CMD_EVENT_REWIND_REINIT, NULL);
    }
 #endif
@@ -1888,6 +1951,16 @@ static void rcheevos_client_load_game_callback(int result,
    char msg[256];
    const settings_t *settings   = config_get_ptr();
    const rc_client_game_t *game = rc_client_get_game_info(client);
+
+   /* the hasher is done with the lent content data */
+#ifdef HAVE_THREADS
+   if ((int)(intptr_t)userdata == retro_atomic_load_acquire_int(
+            &rcheevos_locals.load_generation))
+      retro_atomic_store_release_int(&rcheevos_locals.hash_done_generation,
+            (int)(intptr_t)userdata);
+#else
+   rcheevos_locals.hash_pending = false;
+#endif
 
 #ifdef HAVE_THREADS
    /* Stale-load filter. The userdata is the load_generation
@@ -2048,6 +2121,9 @@ bool rcheevos_load(const void *data)
    retro_atomic_store_release_int(&rcheevos_locals.queued_command,
          CMD_EVENT_NONE);
 #endif
+   /* a lend not taken was the caller's, and may be freed by now */
+   if (!rcheevos_locals.hash_data_owned)
+      rcheevos_locals.hash_data = NULL;
 
    /* If achievements are not enabled, or the core doesn't
     * support achievements, disable hardcore and bail */
@@ -2079,7 +2155,10 @@ bool rcheevos_load(const void *data)
    runloop_frame_work_set(RUNLOOP_WORK_CHEEVOS, true);
 
    if (rcheevos_locals.client)
+   {
       rc_client_unload_game(rcheevos_locals.client);
+      rcheevos_hash_data_release();
+   }
    else
    {
       rcheevos_locals.client = rc_client_create(rcheevos_client_read_memory, rcheevos_client_server_call);
@@ -2188,6 +2267,14 @@ bool rcheevos_load(const void *data)
                data = NULL;
                data_size = 0;
             }
+         }
+
+         if (data)
+         {
+            rcheevos_locals.hash_data = (void*)data;
+#ifndef HAVE_THREADS
+            rcheevos_locals.hash_pending = true;
+#endif
          }
 
 #ifdef HAVE_THREADS

@@ -60,11 +60,11 @@ if [ ! -s "$ld_line" ]; then
    exit 1
 fi
 
-# --wrap: the hardcore lane decides what rcheevos_hardcore_active()
-# answers the frontend; with no achievements built in nothing calls it
-# and the flag does nothing.
+# --wrap: the hardcore and cheevos lanes control or observe the
+# rcheevos hooks; with no achievements built in nothing calls them
+# and the flags do nothing.
 sed -e "s#$objdir/retroarch\.o#$out/retroarch_nomain.o $out/harness_main.o#" \
-    -e "s#-o retroarch\(_debug\)\? #-o $out/frontend_overhead_test -Wl,--wrap=rcheevos_hardcore_active #" \
+    -e "s#-o retroarch\(_debug\)\? #-o $out/frontend_overhead_test -Wl,--wrap=rcheevos_hardcore_active -Wl,--wrap=rcheevos_load -Wl,--wrap=rcheevos_test -Wl,--wrap=rcheevos_idle #" \
    "$ld_line" | sh
 
 # The harness core: a plain shared library, no sanitizer, so that what

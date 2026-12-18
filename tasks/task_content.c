@@ -1839,7 +1839,7 @@ static bool content_file_load(
    }
 
 #ifdef HAVE_CHEEVOS
-   if (!special && !core_session_pending())
+   if (!special)
    {
       const char *first_content_path =
             p_content->content_list->entries[0].full_path;
@@ -1847,7 +1847,22 @@ static bool content_file_load(
       {
          if (first_type == RARCH_CONTENT_NONE)
          {
-            rcheevos_load(p_content->content_list->game_info);
+            if (!core_session_pending())
+            {
+               content_file_info_t *e = &p_content->content_list->entries[0];
+               rcheevos_load(p_content->content_list->game_info);
+               /* lent to the hasher instead of freed after the load */
+               if (     e->data
+                     && !e->persistent_data
+                     && !e->data_borrowed
+                     && rcheevos_hash_data_take(e->data))
+               {
+                  e->data      = NULL;
+                  e->data_size = 0;
+               }
+               return true;
+            }
+            p_content->flags |= CONTENT_ST_FLAG_SESSION_CHEEVOS_PENDING;
             return true;
          }
       }
@@ -5348,6 +5363,26 @@ bool content_is_inited(void)
    return ((p_content->flags & CONTENT_ST_FLAG_IS_INITED) > 0);
 }
 
+void content_session_cheevos_load(void)
+{
+#ifdef HAVE_CHEEVOS
+   content_state_t *p_content = content_state_get_ptr();
+   if (!(p_content->flags & CONTENT_ST_FLAG_SESSION_CHEEVOS_PENDING))
+      return;
+   p_content->flags &= ~CONTENT_ST_FLAG_SESSION_CHEEVOS_PENDING;
+   if (p_content->content_list && p_content->content_list->game_info)
+      rcheevos_load(p_content->content_list->game_info);
+   else
+      rcheevos_pause_hardcore();
+#endif
+}
+
+void content_session_cheevos_clear(void)
+{
+   content_state_t *p_content = content_state_get_ptr();
+   p_content->flags &= ~CONTENT_ST_FLAG_SESSION_CHEEVOS_PENDING;
+}
+
 void content_deinit(void)
 {
    content_state_t *p_content = content_state_get_ptr();
@@ -5357,7 +5392,8 @@ void content_deinit(void)
 
    p_content->content_list = NULL;
    p_content->flags       &= ~(CONTENT_ST_FLAG_CORE_DOES_NOT_NEED_CONTENT
-                             | CONTENT_ST_FLAG_IS_INITED);
+                             | CONTENT_ST_FLAG_IS_INITED
+                             | CONTENT_ST_FLAG_SESSION_CHEEVOS_PENDING);
 }
 
 /* Set environment variables before a subsystem load */
@@ -5387,6 +5423,7 @@ bool content_init(void)
 
    content_file_list_free(p_content->content_list);
    p_content->content_list            = NULL;
+   p_content->flags                  &= ~CONTENT_ST_FLAG_SESSION_CHEEVOS_PENDING;
 
    content_information_ctx_init(&content_ctx, settings, runloop_st, true);
 
