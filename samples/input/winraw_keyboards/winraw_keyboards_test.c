@@ -171,9 +171,10 @@ int input_keyboard_port_choice(unsigned port)
 
 /* and its mouse, the same way */
 static char     stub_mouse_ident[MAX_INPUT_DEVICES][INPUT_PIN_LEN];
-static unsigned stub_mouse_listed;
+static unsigned stub_mouse_listed, mouse_pin_count;
 void input_mouse_pins_set_devices(const char (*base)[64], unsigned n)
 {
+   mouse_pin_count = n;
    memset(stub_mouse_ident, 0, sizeof(stub_mouse_ident));
    if (n > MAX_INPUT_DEVICES)
       n = MAX_INPUT_DEVICES;
@@ -988,6 +989,24 @@ int main(void)
       CHECK(wr->kb_cnt == ARRAY_SIZE(raw) && wr->kb_row[0] == row
             && !winraw_kb_own_pressed(wr->kb_down[row], SC_KEY_A)
             && !wr->kb_keys[SC_KEY_A], "replacement inherited a held key");
+   }
+
+   /* Keep all the mouse handles, but format only the pins the
+    * frontend can use. The oldest mouse still comes first. */
+   {
+      RAWINPUTDEVICELIST raw[MAX_INPUT_DEVICES + 1];
+      winraw_mouse_t *mice = NULL;
+      unsigned i, count = 0;
+      for (i = 0; i < ARRAY_SIZE(raw); i++)
+      {
+         raw[i].dwType  = RIM_TYPEMOUSE;
+         raw[i].hDevice = M(100 + i);
+      }
+      CHECK(winraw_init_devices(&mice, &count, raw, ARRAY_SIZE(raw))
+            && count == ARRAY_SIZE(raw) && mouse_pin_count == MAX_INPUT_DEVICES
+            && mice[0].hnd == raw[MAX_INPUT_DEVICES].hDevice,
+            "mouse handles %u, pin inputs %u", count, mouse_pin_count);
+      free(mice);
    }
 
    /* No mice is a mouse update, even with no mouse array. */

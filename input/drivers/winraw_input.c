@@ -797,6 +797,35 @@ static const char *winraw_peer_key(const input_kbdev_t *devices,
    return "";
 }
 
+/* Device queries finish before pins are formatted. The pin setters
+ * consume the list synchronously, and the names task owns its strings. */
+typedef union
+{
+   struct
+   {
+      char path[256], container[48], compat[256], desc[80], parents[256];
+   } query;
+   char pins[MAX_INPUT_DEVICES][64];
+} winraw_list_scratch_t;
+
+static void winraw_query_ident(HANDLE device, winraw_list_scratch_t *scratch,
+      winraw_dev_ident_t *id)
+{
+   WINRAW_DEVICE_STRINGS(device, scratch->query.path, scratch->query.container,
+         scratch->query.compat, scratch->query.desc, scratch->query.parents);
+   winraw_dev_ident(scratch->query.path, scratch->query.container,
+         scratch->query.compat, scratch->query.desc, scratch->query.parents, id);
+}
+
+/* Pin by USB IDs or, without those, by what Windows calls the device. */
+static void winraw_format_pin(char *pin, size_t len, const winraw_dev_ident_t *id)
+{
+   if (id->vid || id->pid)
+      snprintf(pin, len, "%04x:%04x", id->vid, id->pid);
+   else
+      strlcpy(pin, id->desc, len);
+}
+
 /* The mice, numbered as a port is given one (Mouse Index).
  *
  * What raw input calls a mouse is anything that can send pointer
@@ -821,7 +850,7 @@ static bool winraw_init_devices(winraw_mouse_t **mice, unsigned *mouse_cnt,
    POINT crs_pos;
    unsigned k, n;
    winraw_dev_ident_t kb;
-   char path[256], container[48], compat[256], desc[80], parents[256];
+   winraw_list_scratch_t scratch;
    winraw_dev_ident_t *ids  = NULL;
    bool *unlisted           = NULL;
    winraw_mouse_t *mice_r   = NULL;
@@ -873,12 +902,10 @@ static bool winraw_init_devices(winraw_mouse_t **mice, unsigned *mouse_cnt,
 
       for (k = 0; k < mouse_cnt_r; k++)
       {
-         WINRAW_DEVICE_STRINGS(mice_r[k].hnd, path, container, compat,
-               desc, parents);
-         winraw_dev_ident(path, container, compat, desc, parents, &ids[k]);
+         winraw_query_ident(mice_r[k].hnd, &scratch, &ids[k]);
          RARCH_DBG("[WinRaw] Raw mouse: \"%s\", device \"%s\", ids %04x:%04x,"
                " boot mouse: %s, made by a program: %s, \"%s\".\n",
-               path, ids[k].key, ids[k].vid, ids[k].pid,
+               scratch.query.path, ids[k].key, ids[k].vid, ids[k].pid,
                ids[k].boot_mouse > 0 ? "yes"
                : ids[k].boot_mouse == 0 ? "no" : "not known",
                ids[k].remote ? "yes" : "no", ids[k].desc);
@@ -905,9 +932,7 @@ static bool winraw_init_devices(winraw_mouse_t **mice, unsigned *mouse_cnt,
          {
             if (devs[i].dwType != RIM_TYPEKEYBOARD)
                continue;
-            WINRAW_DEVICE_STRINGS(devs[i].hDevice, path, container, compat,
-                  desc, parents);
-            winraw_dev_ident(path, container, compat, desc, parents, &kb);
+            winraw_query_ident(devs[i].hDevice, &scratch, &kb);
             all[total].key        = winraw_peer_key(all, mouse_cnt_r, kb.key);
             all[total].keyboard   = true;
             all[total].remote     = kb.remote;
@@ -952,26 +977,10 @@ static bool winraw_init_devices(winraw_mouse_t **mice, unsigned *mouse_cnt,
 
    *mice      = mice_r;
 
-   /* what a port is pinned to each by, in the order they are in now:
-    * its USB ids, or with none what Windows calls it */
-   {
-      char (*pins)[64] = (char (*)[64])calloc(
-            mouse_cnt_r ? mouse_cnt_r : 1, sizeof(*pins));
-      if (pins)
-      {
-         unsigned k;
-         for (k = 0; k < mouse_cnt_r && ids; k++)
-         {
-            if (ids[k].vid || ids[k].pid)
-               snprintf(pins[k], sizeof(pins[k]), "%04x:%04x",
-                     ids[k].vid, ids[k].pid);
-            else
-               strlcpy(pins[k], ids[k].desc, sizeof(pins[k]));
-         }
-         input_mouse_pins_set_devices((const char (*)[64])pins, mouse_cnt_r);
-         free(pins);
-      }
-   }
+   /* The frontend only keeps pins for the first MAX_INPUT_DEVICES. */
+   for (k = 0; k < mouse_cnt_r && k < ARRAY_SIZE(scratch.pins); k++)
+      winraw_format_pin(scratch.pins[k], sizeof(scratch.pins[k]), &ids[k]);
+   input_mouse_pins_set_devices((const char (*)[64])scratch.pins, k);
 
    if (!mouse_cnt_r)
       input_config_clear_mouse_info();
@@ -1067,12 +1076,9 @@ static void winraw_keyboards_list(winraw_input_t *wr,
    bool     used[WINRAW_KB_RAW_MAX] = {false};
    winraw_dev_ident_t ident[WINRAW_KB_RAW_MAX];
    input_kbdev_t devices[WINRAW_KB_RAW_MAX * 2];
-   char     pins[WINRAW_KEYBOARDS_MAX][64];
    winraw_mouse_names_handle_t *names = NULL;
    bool named[WINRAW_KEYBOARDS_MAX] = {false};
-   char path[256], container[48], compat[256], desc[80], parents[256];
-
-   memset(pins, 0, sizeof(pins));
+   winraw_list_scratch_t scratch;
 
    memcpy(old_kbs, wr->kbs, old_cnt * sizeof(*old_kbs));
    memset(rows, WINRAW_KB_NONE, sizeof(rows));
@@ -1101,12 +1107,10 @@ static void winraw_keyboards_list(winraw_input_t *wr,
     * order they are kept in, then the mice. */
    for (k = 0; k < wr->kb_cnt; k++)
    {
-      WINRAW_DEVICE_STRINGS(wr->kbs[k], path, container, compat,
-            desc, parents);
-      winraw_dev_ident(path, container, compat, desc, parents, &ident[k]);
+      winraw_query_ident(wr->kbs[k], &scratch, &ident[k]);
       RARCH_DBG("[WinRaw] Raw keyboard: \"%s\", device \"%s\", ids %04x:%04x,"
             " boot keyboard: %s, \"%s\".\n",
-            path, ident[k].key, ident[k].vid, ident[k].pid,
+            scratch.query.path, ident[k].key, ident[k].vid, ident[k].pid,
             ident[k].boot > 0 ? "yes" : ident[k].boot == 0 ? "no" : "not known",
             ident[k].desc);
       memset(&devices[k], 0, sizeof(devices[k]));
@@ -1122,9 +1126,7 @@ static void winraw_keyboards_list(winraw_input_t *wr,
       winraw_dev_ident_t m;
       if (devs[i].dwType != RIM_TYPEMOUSE)
          continue;
-      WINRAW_DEVICE_STRINGS(devs[i].hDevice, path, container, compat,
-            desc, parents);
-      winraw_dev_ident(path, container, compat, desc, parents, &m);
+      winraw_query_ident(devs[i].hDevice, &scratch, &m);
       memset(&devices[n], 0, sizeof(devices[n]));
       devices[n].key        = winraw_peer_key(devices, wr->kb_cnt, m.key);
       devices[n].pointer    = true;
@@ -1173,19 +1175,13 @@ static void winraw_keyboards_list(winraw_input_t *wr,
             entry->pid = ident[k].pid;
             strlcpy(entry->fallback, ident[k].desc, sizeof(entry->fallback));
          }
-         /* and what a port is pinned to it by: its USB ids, or with
-          * none what Windows calls it */
-         if (ident[k].vid || ident[k].pid)
-            snprintf(pins[g], sizeof(pins[g]), "%04x:%04x",
-                  ident[k].vid, ident[k].pid);
-         else
-            strlcpy(pins[g], ident[k].desc, sizeof(pins[g]));
+         winraw_format_pin(scratch.pins[g], sizeof(scratch.pins[g]), &ident[k]);
       }
    }
 
 done:
    /* the ports' keyboards are looked up in the new list */
-   input_keyboard_pins_set_devices((const char (*)[64])pins, wr->kg_cnt);
+   input_keyboard_pins_set_devices((const char (*)[64])scratch.pins, wr->kg_cnt);
 
    /* Keep each surviving handle's keys in place, even if the device
     * changed position or was assigned to a different group. */
