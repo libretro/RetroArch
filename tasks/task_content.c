@@ -2366,7 +2366,8 @@ struct content_load_job
    int   *argc_ptr;
    char *rarch_argv[MAX_ARGS];
    char *argv_copy [MAX_ARGS];
-   char *session_roms[CORE_SESSION_MAX];
+   char *session_roms[CORE_SESSION_MAX]; /* borrowed from session_block */
+   char *session_block;
    content_ctx_info_t info;
    retro_task_callback_t cb;
    void *user_data;
@@ -2391,6 +2392,7 @@ struct content_load_job
 
 struct content_session_validation
 {
+   char *block; /* the core path and the ROMs, one allocation */
    char *core_path;
    char *roms[CORE_SESSION_MAX];
    content_ctx_info_t info;
@@ -2810,14 +2812,32 @@ static void content_firmware_tell(bool session)
 }
 #endif
 
-static void content_load_job_clear_session(struct content_load_job *job)
+/* Copies @count strings into one allocation, @out borrowing each. */
+static char *content_session_pack(char **out, const char *const *strs,
+      unsigned count)
 {
    unsigned i;
-   for (i = 0; i < CORE_SESSION_MAX; i++)
+   size_t total = 0;
+   char *block, *p;
+   for (i = 0; i < count; i++)
+      total += strlen(strs[i]) + 1;
+   if (!(block = (char*)malloc(total ? total : 1)))
+      return NULL;
+   for (p = block, i = 0; i < count; i++)
    {
-      free(job->session_roms[i]);
-      job->session_roms[i] = NULL;
+      size_t len = strlen(strs[i]) + 1;
+      memcpy(p, strs[i], len);
+      out[i]     = p;
+      p         += len;
    }
+   return block;
+}
+
+static void content_load_job_clear_session(struct content_load_job *job)
+{
+   free(job->session_block);
+   job->session_block = NULL;
+   memset(job->session_roms, 0, sizeof(job->session_roms));
    job->session_count = 0;
 }
 
@@ -3529,7 +3549,7 @@ static bool content_load(content_ctx_info_t *info,
 static bool content_load_session(content_ctx_info_t *info,
       content_state_t *p_content, unsigned after, bool staged,
       const char *session_core, char **session_roms, unsigned session_count,
-      retro_task_callback_t cb, void *user_data);
+      char **session_block, retro_task_callback_t cb, void *user_data);
 
 /* A staged load the check refused, kept to run again as it was asked.
  * One allocation: the strings live behind the struct. */
@@ -3545,7 +3565,8 @@ struct content_load_parked
    const char *crc32;
    const char *subsystem_ident;
    char *subsystem_roms[RARCH_MAX_SUBSYSTEM_ROMS];
-   char *session_roms[CORE_SESSION_MAX];
+   char *session_roms[CORE_SESSION_MAX]; /* borrowed from session_block */
+   char *session_block;
    unsigned after;
    unsigned session_count;
    unsigned subsystem_rom_id;
@@ -3569,8 +3590,7 @@ static void content_load_parked_free(void *ud)
       d->cb(NULL, NULL, d->user_data, "failed");
    for (i = 0; i < RARCH_MAX_SUBSYSTEM_ROMS; i++)
       free(d->subsystem_roms[i]);
-   for (i = 0; i < CORE_SESSION_MAX; i++)
-      free(d->session_roms[i]);
+   free(d->session_block);
    free(d);
 }
 
@@ -3591,7 +3611,8 @@ static void content_load_parked_run(void *ud)
       d->user_data = NULL;
       if (     refusal == MSG_UNKNOWN
             && content_load_session(&d->info, p_content, d->after, true,
-                  d->core_path, d->session_roms, d->session_count, cb, user_data))
+                  d->core_path, d->session_roms, d->session_count,
+                  &d->session_block, cb, user_data))
          return;
       if (refusal == MSG_UNKNOWN)
          refusal = MSG_FAILED_TO_LOAD_CONTENT;
@@ -3812,6 +3833,8 @@ static void content_load_park(struct content_load_job *job)
       d->session_roms[s]   = job->session_roms[s];
       job->session_roms[s] = NULL;
    }
+   d->session_block   = job->session_block;
+   job->session_block = NULL;
    d->session_count   = job->session_count;
    if (d->session_count)
       content_load_session_park = d;
@@ -4033,9 +4056,15 @@ bool task_content_park_startup(const char *core_path,
       goto release;
    /* Dummy fallback unloads the request; the park owns what Load Once
     * will give back to the staged session launcher. */
-   for (i = 0; i < count; i++)
-      if (!(d->session_roms[i] = strdup(core_session_rom(i))))
+   if (count)
+   {
+      const char *roms[CORE_SESSION_MAX];
+      for (i = 0; i < count; i++)
+         roms[i] = core_session_rom(i);
+      if (!(d->session_block = content_session_pack(d->session_roms,
+                  roms, count)))
          goto error;
+   }
    d->session_count = count;
 #ifdef HAVE_MENU
    if (menu_core_warning_can_open())
@@ -4387,7 +4416,7 @@ static bool content_firmware_builtin_core(const char *session_core)
 static bool content_load_session(content_ctx_info_t *info,
       content_state_t *p_content, unsigned after, bool staged,
       const char *session_core, char **session_roms, unsigned session_count,
-      retro_task_callback_t cb, void *user_data)
+      char **session_block, retro_task_callback_t cb, void *user_data)
 {
    struct content_load_job *job      = &content_load_job;
    struct rarch_main_wrap *wrap_args = NULL;
@@ -4464,6 +4493,11 @@ static bool content_load_session(content_ctx_info_t *info,
             job->session_roms[s] = session_roms[s];
             session_roms[s]      = NULL;
          }
+         if (session_block)
+         {
+            job->session_block = *session_block;
+            *session_block     = NULL;
+         }
          job->session_count = session_count;
       }
 #ifdef HAVE_MENU
@@ -4493,7 +4527,7 @@ static bool content_load(content_ctx_info_t *info,
       content_state_t *p_content, unsigned after, bool staged)
 {
    return content_load_session(info, p_content, after, staged,
-         NULL, NULL, 0, NULL, NULL);
+         NULL, NULL, 0, NULL, NULL, NULL);
 }
 
 void menu_content_environment_get(int *argc, char *argv[],
@@ -5529,6 +5563,7 @@ static bool task_load_content_internal_session(
       const char *session_core,
       char **session_roms,
       unsigned session_count,
+      char **session_block,
       retro_task_callback_t cb,
       void *user_data)
 {
@@ -5566,7 +5601,7 @@ static bool task_load_content_internal_session(
          | (loading_from_companion_ui ? CONTENT_LOAD_AFTER_HISTORY_UI  : 0)
          | after,
           !loading_from_cli, session_core, session_roms, session_count,
-          cb, user_data);
+          session_block, cb, user_data);
 
    content_information_ctx_free(&content_ctx);
 
@@ -5582,7 +5617,7 @@ static bool task_load_content_internal(
 {
    return task_load_content_internal_session(content_info,
          loading_from_menu, loading_from_cli, loading_from_companion_ui,
-          after, NULL, NULL, 0, NULL, NULL);
+          after, NULL, NULL, 0, NULL, NULL, NULL);
 }
 
 static bool task_load_content_internal_wrap(
@@ -5791,10 +5826,7 @@ static void content_session_validation_cleanup(retro_task_t *task)
 {
    struct content_session_validation *load =
       (struct content_session_validation*)task->state;
-   unsigned i;
-   for (i = 0; i < load->count; i++)
-      free(load->roms[i]);
-   free(load->core_path);
+   free(load->block);
    free(load);
 }
 
@@ -5903,7 +5935,7 @@ static void content_session_validation_done(retro_task_t *task,
                   | CONTENT_LOAD_AFTER_MENU_ON_FAIL
                   | CONTENT_LOAD_AFTER_DUMMY_IS_FAIL,
                   load->core_path, load->roms, load->count,
-                  load->cb, load->user_data))
+                  &load->block, load->cb, load->user_data))
             return;
          refusal = MSG_FAILED_TO_LOAD_CONTENT;
       }
@@ -5962,11 +5994,18 @@ bool task_push_load_session_with_core(
    load->user_data = user_data;
    if (content_info)
       load->info.environ_get = content_info->environ_get;
-   if (!(load->core_path = strdup(core_path)))
-      goto error;
-   for (i = 0; i < count; i++)
-      if (!(load->roms[i] = strdup(roms[i])))
+   {
+      const char *src[CORE_SESSION_MAX + 1];
+      char *dst[CORE_SESSION_MAX + 1];
+      src[0] = core_path;
+      for (i = 0; i < count; i++)
+         src[i + 1] = roms[i];
+      if (!(load->block = content_session_pack(dst, src, count + 1)))
          goto error;
+      load->core_path = dst[0];
+      for (i = 0; i < count; i++)
+         load->roms[i] = dst[i + 1];
+   }
 
    task->handler  = content_session_validation_handler;
    task->callback = content_session_validation_done;
