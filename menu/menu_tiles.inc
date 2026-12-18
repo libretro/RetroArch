@@ -63,6 +63,7 @@ static bool tiles_initialized, tiles_in_archive;
 #define MENU_TILES_DENSITY_LABEL (-17)
 #define MENU_TILES_SCROLLBAR (-18)
 static int64_t tiles_thumb_origin;
+static int tiles_thumb_x;
 static int tiles_press = -1, tiles_y;
 static bool tiles_scrolled;
 static char tiles_press_name[PATH_MAX_LENGTH];
@@ -953,7 +954,8 @@ bool menu_tiles_pointer(int x, int y, unsigned dims, bool down,
       *result = 0;
       if (down)
       {
-         tiles_scrolled = true;
+         tiles_thumb_x = x;
+         tiles_scrolled = st->input_state.pointer.type != MENU_POINTER_TOUCHSCREEN;
          menu_tiles_drag_thumb(y, true);
       }
       else if (st->input_state.pointer.type == MENU_POINTER_TOUCHSCREEN &&
@@ -1286,11 +1288,19 @@ bool menu_tiles_update(struct menu_media_controls *media, unsigned dims, bool bl
          tiles_press = -1;
       else if (!changed && tiles_press == MENU_TILES_SCROLLBAR)
       {
-         /* A pixel can span many rows. Ignore finger jitter until the
-          * gesture becomes a drag, but retain precise mouse movement. */
-         if (st->input_state.pointer.type != MENU_POINTER_TOUCHSCREEN ||
-               (st->input_state.pointer.flags & MENU_INP_PTR_FLG_DRAGGED))
-            menu_tiles_drag_thumb(VIDEO_POS_Y(pos) * (int)h / (int)VIDEO_SCALE_H(pd), false);
+         int y = VIDEO_POS_Y(pos) * (int)h / (int)VIDEO_SCALE_H(pd);
+         /* A sideways swipe from the edge is not a track jump. Check
+          * direction only once so a vertical drag can leave the track. */
+         if (!tiles_scrolled && (st->input_state.pointer.flags & MENU_INP_PTR_FLG_DRAGGED))
+         {
+            int x = VIDEO_POS_X(pos) * (int)w / (int)VIDEO_SCALE_W(pd);
+            if (abs(x - tiles_thumb_x) > abs(y - tiles_y))
+               tiles_press = -1;
+            else
+               tiles_scrolled = true;
+         }
+         if (tiles_scrolled)
+            menu_tiles_drag_thumb(y, false);
       }
       else if (!changed && (tiles_press >= 0 || tiles_press == MENU_TILES_EMPTY_PRESS))
       {

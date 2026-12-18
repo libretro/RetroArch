@@ -1027,6 +1027,14 @@ static void lane_tiles(const char *driver, const char *fixture)
    frames(2);
    CHECK(!st->selection_ptr, "could not return to top after wheel");
 
+   /* A swipe inward from the track must not jump to the touch point,
+    * even if the finger subsequently moves vertically. */
+   touch_at(32400, 23000);
+   touch_at(17000, 23300);
+   touch_at(17000, -19000);
+   lift_touch();
+   CHECK(!st->selection_ptr && stack_depth() == depth, "side swipe moved scrollbar");
+
    /* Press each end of the track and move back by less than half
     * the thumb height. The viewport should already be moving. */
    held.x = 959;
@@ -1080,7 +1088,9 @@ static void lane_tiles(const char *driver, const char *fixture)
    frames(2);
    CHECK(st->selection_ptr >= 48, "mouse thumb drag did not reach the last page");
    touch_at(32400, 29000);
-   touch_at(20500, -26200);
+   touch_at(32400, 25000);
+   touch_at(-20000, 25000);
+   touch_at(-20000, -26200);
    lift_touch();
    CHECK(stack_depth() == depth && st->selection_ptr < 18,
          "touch lost the scrollbar when moving away from the edge");
