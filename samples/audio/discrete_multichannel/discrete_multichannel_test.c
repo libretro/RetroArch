@@ -1526,6 +1526,44 @@ static void full_wide_ring_case(bool floating)
 
 }
 
+static void check_wide_pcm_unity(void)
+{
+   audio_driver_state_t *st = &audio_driver_st;
+   static const float gains[] = {1.0f, 0.75f, 2.0f};
+   int16_t input[257 * 6];
+   size_t i, pass;
+   for (i = 0; i < ARRAY_SIZE(input); i++)
+      input[i] = (int16_t)((int)(i * 997 % 65536) - 32768);
+   for (pass = 0; pass < ARRAY_SIZE(gains); pass++)
+   {
+      CHECK(up(false, AUDIO_LAYOUT_5POINT1, true), "PCM unity stand-up");
+      st->input = 48000;
+      st->src_ratio_orig = st->src_ratio_curr = 1.0;
+      st->volume_gain = gains[pass];
+      memset(st->multi_fold, 0xa5, 257 * 2 * sizeof(int16_t));
+      audio_driver_sample_batch_multi_int16(input, 257, 6, AUDIO_LAYOUT_5POINT1);
+      CHECK(cap_frames == 257, "PCM unity frame count");
+      for (i = 0; i < 257 * 2 * sizeof(int16_t); i++)
+         if (((uint8_t*)st->multi_fold)[i] != 0xa5)
+         {
+            CHECK(0, "PCM unity staged fronts at gain %f", gains[pass]);
+            break;
+         }
+      for (i = 0; i < cap_frames * 6; i++)
+      {
+         float v = input[i] / 32768.0f;
+         if (i % 6 < 2) v *= gains[pass];
+         if (v > 1.0f) v = 1.0f;
+         if (v < -1.0f) v = -1.0f;
+         if (cap[i] != v)
+         {
+            CHECK(0, "PCM unity mismatch at %u, gain %f", (unsigned)i, gains[pass]);
+            break;
+         }
+      }
+   }
+}
+
 #ifdef AUDIO_MIX_HAVE_AVX2_TARGET
 static void check_wide_float_gain(void)
 {
@@ -3807,6 +3845,7 @@ int main(void)
    RUN("threaded", threaded_case(false, false));
    RUN("threaded", stereo_on_wide_ring_case());
    RUN("record",   record_case());
+   RUN("rawcapture", check_wide_pcm_unity());
 #ifdef AUDIO_MIX_HAVE_AVX2_TARGET
    RUN("rawcapture", check_wide_float_gain());
 #endif

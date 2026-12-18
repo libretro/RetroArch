@@ -6310,7 +6310,8 @@ static void audio_driver_write_identity_s16(audio_driver_state_t *audio_st,
  * a writable destination. The caller supplies it when finishing. */
 static size_t audio_driver_flush_produce(audio_driver_state_t *audio_st,
       struct resampler_data *src_data, const void *in_all,
-      const int16_t *s16_in, float gain, size_t in_off, size_t in_now, float *out_f,
+      const int16_t *s16_in, unsigned s16_stride, float gain,
+      size_t in_off, size_t in_now, float *out_f,
       bool bypass, uint32_t aflags, bool *sanitized, const float **view)
 {
    /* The deferred int16 bypass has no float input to advance. */
@@ -6320,7 +6321,15 @@ static size_t audio_driver_flush_produce(audio_driver_state_t *audio_st,
    *sanitized             = false;
    if (bypass)
    {
-      if (s16_in)
+      if (s16_in && s16_stride > 2)
+      {
+         /* Gather and widen borrowed fronts directly into this span.
+          * Amplified samples go through the normal post-mix clamp. */
+         audio_gather_pcm_gain_f32(out_f, s16_in + in_off * s16_stride,
+               s16_stride, 1, in_now, gain);
+         *sanitized = gain >= -1.0f && gain <= 1.0f;
+      }
+      else if (s16_in)
       {
          /* Apply gain directly in the output span. If voices follow,
           * the mixer clips the final sum. */
@@ -6633,6 +6642,7 @@ static void audio_driver_flush_view(audio_driver_state_t *audio_st,
 {
    struct resampler_data src_data;
    const int16_t *s16_in          = NULL;
+   unsigned s16_stride            = 2;
    void    *lend                  = NULL;
    /* a stereo int16 device the lend missed: narrowed into its spans */
    bool     narrow_late           = false;
@@ -7414,7 +7424,13 @@ static void audio_driver_flush_view(audio_driver_state_t *audio_st,
          return;
       }
       /* The output stage converts the int16 straight into its buffer */
-      audio_driver_front_make(audio_st, s16_in, src_data.input_frames, view);
+      if (s16_in && view && (aflags & AUDIO_FLAG_USE_FLOAT))
+      {
+         s16_in = (const int16_t*)view->src;
+         s16_stride = view->stride;
+      }
+      else
+         audio_driver_front_make(audio_st, s16_in, src_data.input_frames, view);
       audio_st->resampler_bypassed = true;
    }
    else
@@ -7576,7 +7592,7 @@ static void audio_driver_flush_view(audio_driver_state_t *audio_st,
             {
                const float *made = own + carry * 2;
                out += audio_driver_flush_produce(audio_st, &src_data, in_all,
-                     s16_in, output_gain, in_done, rest, own + carry * 2,
+                     s16_in, s16_stride, output_gain, in_done, rest, own + carry * 2,
                      bypass, aflags, &sanitized,
                      (!dev_float && !carry) ? &made : NULL);
                if (made != own + carry * 2 &&
@@ -7669,7 +7685,7 @@ static void audio_driver_flush_view(audio_driver_state_t *audio_st,
          {
             /* Straight into the span, as much input as is sure to fit */
             out = audio_driver_flush_produce(audio_st, &src_data, in_all,
-                  s16_in, output_gain, in_done, fits, (float*)lend + filled * 2,
+                  s16_in, s16_stride, output_gain, in_done, fits, (float*)lend + filled * 2,
                   bypass, aflags, &sanitized, NULL);
             audio_driver_flush_finish(audio_st, (float*)lend + filled * 2,
                   out, sanitized, aflags);
@@ -7687,7 +7703,7 @@ static void audio_driver_flush_view(audio_driver_state_t *audio_st,
             if (in_now > rest)
                in_now = rest;
             out = audio_driver_flush_produce(audio_st, &src_data, in_all,
-                  s16_in, output_gain, in_done, in_now, own,
+                  s16_in, s16_stride, output_gain, in_done, in_now, own,
                   bypass, aflags, &sanitized, NULL);
             audio_driver_flush_finish(audio_st, own, out, sanitized, aflags);
             in_done += in_now;
