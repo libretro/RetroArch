@@ -133,7 +133,8 @@ int main(int argc, char **argv)
    }
 #endif
 
-   path_clear(RARCH_PATH_CONFIG);
+   /* The config stays: without it the reload would take the build's
+    * default drivers, which need a display this test does not have. */
    dir_clear(RARCH_DIR_SAVEFILE);
    dir_clear(RARCH_DIR_SAVESTATE);
    verbosity_disable();
