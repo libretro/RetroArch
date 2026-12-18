@@ -289,7 +289,10 @@ void win32_menubar_rebuild(void);
    END_GROUP(list, list_info, parent_group)
 
 #define CONFIG_STRING_OPTIONS(a, b, c, d, e, f, g, h, i, j, k, l, m) \
-   config_string_options(a, b, c, d, e, f, g, h, i, j, k, l, m)
+   config_string_options(a, b, c, d, e, f, g, h, i, j, k, l, m, true)
+
+#define CONFIG_STRING_OPTIONS_BORROWED(a, b, c, d, e, f, g, h, i, j, k, l, m) \
+   config_string_options(a, b, c, d, e, f, g, h, i, j, k, l, m, false)
 
 #define CONFIG_HEX(a, b, c, d, e, f, g, h, i, j, k, l) \
    if (SETTINGS_LIST_APPEND(a, b)) \
@@ -2958,7 +2961,8 @@ static void config_string_options(
       rarch_setting_group_info_t *group_info,
       rarch_setting_group_info_t *subgroup_info,
       const char *parent_group,
-      change_handler_t change_handler, change_handler_t read_handler)
+      change_handler_t change_handler, change_handler_t read_handler,
+      bool own_values)
 {
    /* Capacity check lives here now instead of inlined at every
     * call site - the wrappers below are plain calls. */
@@ -2977,8 +2981,8 @@ static void config_string_options(
 
    MENU_SETTINGS_LIST_CURRENT_ADD_ENUM_IDX_PTR(list, list_info, name_enum_idx);
    MENU_SETTINGS_LIST_CURRENT_ADD_ENUM_VALUE_IDX(list, list_info, SHORT_enum_idx);
-   /* Request values to be freed later */
-   SETTINGS_DATA_LIST_CURRENT_ADD_FREE_FLAGS(list, list_info, SD_FREE_FLAG_VALUES);
+   if (own_values)
+      SETTINGS_DATA_LIST_CURRENT_ADD_FREE_FLAGS(list, list_info, SD_FREE_FLAG_VALUES);
 }
 
 static void config_bind_alt(
@@ -7733,23 +7737,12 @@ static size_t ozone_color_theme_index(const char *value)
    return ARRAY_SIZE(ozone_color_theme_options);
 }
 
-/* The '|'-separated values string ST_STRING_OPTIONS wants, built
- * from the same list so it cannot drift from it. */
-static const char *ozone_color_theme_values(void)
-{
-   static char values[512];
-   if (!*values)
-   {
-      size_t i;
-      for (i = 0; i < ARRAY_SIZE(ozone_color_theme_options); i++)
-      {
-         if (i)
-            strlcat(values, "|", sizeof(values));
-         strlcat(values, ozone_color_theme_options[i].value, sizeof(values));
-      }
-   }
-   return values;
-}
+/* Prefix every identifier with a separator and skip the first one
+ * when lending the list to ST_STRING_OPTIONS. */
+#define OZONE_COLOR_THEME_VALUE(ident, theme, label) "|" ident
+static const char ozone_color_theme_values[] =
+   OZONE_COLOR_THEME_LIST(OZONE_COLOR_THEME_VALUE);
+#undef OZONE_COLOR_THEME_VALUE
 
 static int setting_string_action_ozone_menu_color_theme(
       rarch_setting_t *setting, bool right)
@@ -11324,20 +11317,14 @@ int menu_action_handle_setting(rarch_setting_t *setting,
 
             menu_displaylist_info_init(&info);
 
-            info.path                     = strdup(setting->default_value.string);
-            info.label                    = strdup(name);
-            info.type                     = type;
-            info.directory_ptr            = selection;
-            info.list                     = menu_stack;
-
-            /* Menu background image */
-            if (  string_is_equal(info.label,
-                  MENU_ENUM_LABEL_MENU_WALLPAPER_STR)
-               && settings->paths.path_menu_wallpaper[0] != '\0')
-            {
-               free(info.path);
-               info.path = strdup(settings->paths.path_menu_wallpaper);
-            }
+            /* Select the source before taking the mutable browser copy. */
+            info.path = strdup(settings->paths.path_menu_wallpaper[0] &&
+                  string_is_equal(name, MENU_ENUM_LABEL_MENU_WALLPAPER_STR)
+                  ? settings->paths.path_menu_wallpaper : setting->default_value.string);
+            info.label         = strdup(name);
+            info.type          = type;
+            info.directory_ptr = selection;
+            info.list          = menu_stack;
 
             /* Browse basedir instead and set selection to file if available */
             if (info.path && info.path[0] != '\0' && !path_is_directory(info.path))
@@ -19826,7 +19813,7 @@ static void settings_build_input_hotkey(
 
          /* what a combination does, picked from a list: not a row */
          input_entry_targets(menu_target_values, sizeof(menu_target_values));
-         CONFIG_STRING_OPTIONS(
+         CONFIG_STRING_OPTIONS_BORROWED(
                list, list_info,
                menu_target_text, sizeof(menu_target_text),
                MENU_ENUM_LABEL_INPUT_COMBO_TARGET,
@@ -19834,15 +19821,10 @@ static void settings_build_input_hotkey(
                "", menu_target_values,
                &group_info, &subgroup_info, parent_group,
                setting_entry_target_change, NULL);
-         MENU_SETTINGS_LIST_CURRENT_ADD_ENUM_IDX_PTR(list, list_info,
-               MENU_ENUM_LABEL_INPUT_COMBO_TARGET);
          SETTINGS_ACTION_SET(repr, &(*list)[list_info->index - 1], setting_entry_target_repr)
-         /* its values are this file's own buffer, made again each time
-          * the list is opened: not to be freed with the settings */
-         (*list)[list_info->index - 1].free_flags &= ~SD_FREE_FLAG_VALUES;
 
          /* how quickly it does it, picked from a list: not a row */
-         CONFIG_STRING_OPTIONS(
+         CONFIG_STRING_OPTIONS_BORROWED(
                list, list_info,
                menu_hold_text, sizeof(menu_hold_text),
                MENU_ENUM_LABEL_INPUT_COMBO_HOLD,
@@ -19850,13 +19832,10 @@ static void settings_build_input_hotkey(
                "0", menu_hold_values,
                &group_info, &subgroup_info, parent_group,
                setting_entry_hold_change, NULL);
-         MENU_SETTINGS_LIST_CURRENT_ADD_ENUM_IDX_PTR(list, list_info,
-               MENU_ENUM_LABEL_INPUT_COMBO_HOLD);
          SETTINGS_ACTION_SET(repr, &(*list)[list_info->index - 1], setting_entry_hold_repr)
-         (*list)[list_info->index - 1].free_flags &= ~SD_FREE_FLAG_VALUES;
 
          /* how long, after Hold For: not a row */
-         CONFIG_STRING_OPTIONS(
+         CONFIG_STRING_OPTIONS_BORROWED(
                list, list_info,
                menu_time_text, sizeof(menu_time_text),
                MENU_ENUM_LABEL_INPUT_COMBO_HOLD_TIME,
@@ -19864,13 +19843,10 @@ static void settings_build_input_hotkey(
                "10", menu_time_values,
                &group_info, &subgroup_info, parent_group,
                setting_entry_time_change, NULL);
-         MENU_SETTINGS_LIST_CURRENT_ADD_ENUM_IDX_PTR(list, list_info,
-               MENU_ENUM_LABEL_INPUT_COMBO_HOLD_TIME);
          SETTINGS_ACTION_SET(repr, &(*list)[list_info->index - 1], setting_entry_time_repr)
-         (*list)[list_info->index - 1].free_flags &= ~SD_FREE_FLAG_VALUES;
 
          /* how far in, after Press Depth: not a row */
-         CONFIG_STRING_OPTIONS(
+         CONFIG_STRING_OPTIONS_BORROWED(
                list, list_info,
                menu_depth_text, sizeof(menu_depth_text),
                MENU_ENUM_LABEL_INPUT_COMBO_DEPTH,
@@ -19878,10 +19854,7 @@ static void settings_build_input_hotkey(
                "50", menu_depth_values,
                &group_info, &subgroup_info, parent_group,
                setting_entry_depth_change, NULL);
-         MENU_SETTINGS_LIST_CURRENT_ADD_ENUM_IDX_PTR(list, list_info,
-               MENU_ENUM_LABEL_INPUT_COMBO_DEPTH);
          SETTINGS_ACTION_SET(repr, &(*list)[list_info->index - 1], setting_entry_depth_repr)
-         (*list)[list_info->index - 1].free_flags &= ~SD_FREE_FLAG_VALUES;
 
          GROUP_END();
 
@@ -20368,7 +20341,7 @@ static void settings_build_menu(
                   if ((*list)[k].enum_idx == MENU_ENUM_LABEL_OZONE_MENU_COLOR_THEME)
                   {
                      (*list)[k].type   = ST_STRING_OPTIONS;
-                     (*list)[k].aux.values = ozone_color_theme_values();
+                     (*list)[k].aux.values = ozone_color_theme_values + 1;
                      break;
                   }
                }
@@ -20548,14 +20521,14 @@ static void settings_build_ai_service(
 
             ADD_DESC(ai_service_desc_0);
 
-      CONFIG_STRING_OPTIONS(
+      CONFIG_STRING_OPTIONS_BORROWED(
             list, list_info,
             settings->arrays.ai_service_backend,
             sizeof(settings->arrays.ai_service_backend),
             MENU_ENUM_LABEL_AI_SERVICE_BACKEND,
             MENU_ENUM_LABEL_VALUE_AI_SERVICE_BACKEND,
             config_get_default_ai_service_backend(),
-            strdup(config_get_ai_service_backend_options()),
+            config_get_ai_service_backend_options(),
             &group_info,
             &subgroup_info,
             parent_group,
