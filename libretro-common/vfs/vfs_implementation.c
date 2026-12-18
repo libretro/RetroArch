@@ -6037,7 +6037,7 @@ struct retro_vfs_dir_handle
 struct libretro_vfs_implementation_dir
 #endif
 {
-   char* orig_path;
+   char *orig_path; /* Owned tail storage following the handle. */
 #if defined(_WIN32)
 #if defined(LEGACY_WIN32_RUNTIME)
    /* Unlike every other site, the difference here is a type, not a
@@ -6056,7 +6056,6 @@ struct libretro_vfs_implementation_dir
 #endif
    HANDLE directory;
    bool next;
-   char path[PATH_MAX_LENGTH];
    char name_utf8[VFS_WIN32_NAME_UTF8_MAX];
 #elif defined(VITA)
    SceUID directory;
@@ -6825,22 +6824,23 @@ libretro_vfs_implementation_dir *retro_vfs_opendir_impl(
 #endif
 #endif
    libretro_vfs_implementation_dir *rdir;
+   size_t name_len;
 
    /* Reject NULL or empty string paths*/
    if (!name || (*name == 0))
       return NULL;
 
-   /*Allocate RDIR struct. Tidied later with retro_closedir*/
+   /* Metadata fallbacks may need the directory long after the caller
+    * reuses its buffer. Keep it with the handle, leaving room for the
+    * Windows search suffix and terminator. */
+   name_len = strlen(name);
+   if (name_len > (size_t)-1 - sizeof(*rdir) - 3)
+      return NULL;
    if (!(rdir = (libretro_vfs_implementation_dir*)
-            calloc(1, sizeof(*rdir))))
+            calloc(1, sizeof(*rdir) + name_len + 3)))
       return NULL;
-
-   rdir->orig_path       = strdup(name);
-   if (rdir->orig_path == NULL)
-   {
-      free(rdir);
-      return NULL;
-   }
+   rdir->orig_path = (char*)(rdir + 1);
+   memcpy(rdir->orig_path, name, name_len + 1);
 
 #ifdef HAVE_SMBCLIENT
    if (path_is_smb(name))
@@ -6848,7 +6848,6 @@ libretro_vfs_implementation_dir *retro_vfs_opendir_impl(
       smb_dir_handle *dh = retro_vfs_opendir_smb(name, include_hidden);
       if (!dh)
       {
-         free(rdir->orig_path);
          free(rdir);
          return NULL;
       }
@@ -6864,7 +6863,6 @@ libretro_vfs_implementation_dir *retro_vfs_opendir_impl(
       nfs_dir_handle *dh = retro_vfs_opendir_nfs(name, include_hidden);
       if (!dh)
       {
-         free(rdir->orig_path);
          free(rdir);
          return NULL;
       }
@@ -6883,7 +6881,6 @@ libretro_vfs_implementation_dir *retro_vfs_opendir_impl(
       struct libretro_vfs_implementation_saf_path_split_result saf_split_result;
       if (!retro_vfs_path_split_saf(&saf_split_result, name))
       {
-         free(rdir->orig_path);
          free(rdir);
          return NULL;
       }
@@ -6892,7 +6889,6 @@ libretro_vfs_implementation_dir *retro_vfs_opendir_impl(
       free(saf_split_result.tree);
       if (rdir->saf_directory == NULL)
       {
-         free(rdir->orig_path);
          free(rdir);
          return NULL;
       }
@@ -6901,15 +6897,8 @@ libretro_vfs_implementation_dir *retro_vfs_opendir_impl(
 #endif
 
 #if defined(_WIN32)
-   /* The path, a separator and the "*" the search appends */
-   _len = strlen(name);
-   if (!(path_buf = (char*)malloc(_len + 3)))
-   {
-      free(rdir->orig_path);
-      free(rdir);
-      return NULL;
-   }
-   memcpy(path_buf, name, _len);
+   path_buf = rdir->orig_path;
+   _len     = name_len;
    /* Non-NT platforms don't like extra slashes in the path */
    if (path_buf[_len - 1] != '\\')
       path_buf [_len++]    = '\\';
@@ -6942,7 +6931,7 @@ libretro_vfs_implementation_dir *retro_vfs_opendir_impl(
    if (path_wide)
       free(path_wide);
 #endif
-   free(path_buf);
+   path_buf[name_len] = '\0';
 
 #elif defined(VITA)
    rdir->directory       = sceIoDopen(name);
@@ -7511,8 +7500,6 @@ int retro_vfs_closedir_impl(libretro_vfs_implementation_dir *rdir)
 #endif
    }
 
-   if (rdir->orig_path)
-      free(rdir->orig_path);
    free(rdir);
    return ret;
 }
