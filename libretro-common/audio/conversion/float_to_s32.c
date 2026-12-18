@@ -208,6 +208,17 @@ static void float_to_s32_avx512(int32_t *out, const float *in, size_t len,
 #endif
 #endif
 
+#if defined(__SSE2__)
+static __m128 float_to_s32_load_sse2(const float *in)
+{
+   /* A floating-point ordered comparison may disappear under fast-math. */
+   __m128i bits = _mm_loadu_si128((const __m128i*)in);
+   __m128i magnitude = _mm_and_si128(bits, _mm_set1_epi32(INT32_MAX));
+   __m128i nan = _mm_cmpgt_epi32(magnitude, _mm_set1_epi32(0x7f800000));
+   return _mm_castsi128_ps(_mm_andnot_si128(nan, bits));
+}
+#endif
+
 void convert_float_to_s32(int32_t *s, const float *in, size_t len,
       unsigned valid_bits)
 {
@@ -236,17 +247,15 @@ void convert_float_to_s32(int32_t *s, const float *in, size_t len,
 #endif
 
    /* _mm_cvttps_epi32 returns INT32_MIN for NaN and for anything
-    * outside int32; the ordered-compare mask zeroes NaN and the clamp
+    * outside int32; the load helper zeroes NaN and the clamp
     * keeps the rest inside, so neither reaches it. A sample at or past
     * full scale is then set to INT32_MAX by hand, since the clamp can
     * only reach the largest float below it. */
    for (; len >= 8; len -= 8, in += 8, s += 8)
    {
-      __m128  a  = _mm_mul_ps(_mm_loadu_ps(in),     factor);
-      __m128  b  = _mm_mul_ps(_mm_loadu_ps(in + 4), factor);
+      __m128  a  = _mm_mul_ps(float_to_s32_load_sse2(in), factor);
+      __m128  b  = _mm_mul_ps(float_to_s32_load_sse2(in + 4), factor);
       __m128i ta, tb, ra, rb;
-      a          = _mm_and_ps(a, _mm_cmpord_ps(a, a));
-      b          = _mm_and_ps(b, _mm_cmpord_ps(b, b));
       ta         = _mm_castps_si128(_mm_cmpge_ps(a, factor));
       tb         = _mm_castps_si128(_mm_cmpge_ps(b, factor));
       a          = _mm_max_ps(_mm_min_ps(a, vmax), vmin);
