@@ -143,7 +143,7 @@ void audio_mix_add_s16_SSE2(int16_t *dst, const int16_t *base,
    if (i < samples)
       audio_mix_add_s16_tail(dst + i, base + i, pcm + i, samples - i);
 }
-#ifdef AUDIO_MIX_HAVE_AVX_TARGET
+#ifdef AUDIO_MIX_HAVE_AVX2_TARGET
 AUDIO_MIX_TARGET("avx2")
 void audio_mix_s16_to_float_AVX2(float *dst, const int16_t *src,
       float scale, size_t samples)
