@@ -5626,6 +5626,8 @@ size_t menu_displaylist_playlist_view_sort(file_list_t *list,
 {
    size_t start = 0;
    size_t i;
+   int (*compare)(const void*, const void*) = by_title
+         ? playlist_view_title_cmp : playlist_view_index_cmp;
    if (!list)
       return selection;
    while (start < list->size)
@@ -5637,8 +5639,13 @@ size_t menu_displaylist_playlist_view_sort(file_list_t *list,
       {
          bool selected = selection >= start && selection < end;
          size_t index = selected ? list->list[selection].entry_idx : 0;
-         qsort(list->list + start, end - start, sizeof(*list->list),
-               by_title ? playlist_view_title_cmp : playlist_view_index_cmp);
+         /* A refreshed playlist may already be in display order. */
+         for (i = start + 1; i < end; i++)
+            if (compare(&list->list[i - 1], &list->list[i]) > 0)
+            {
+               qsort(list->list + start, end - start, sizeof(*list->list), compare);
+               break;
+            }
          if (selected)
             for (i = start; i < end; i++)
                if (list->list[i].entry_idx == index)
