@@ -21,6 +21,11 @@
 #include "../../../config.def.h"
 
 static unsigned failures;
+static unsigned caption_draws;
+static const char *expected_caption;
+static bool caption_borrowed;
+static float caption_x, caption_y;
+static unsigned caption_field;
 static unsigned label_pixels;
 static unsigned value_pixels;
 static const char *test_value = "setting-value";
@@ -91,6 +96,8 @@ bool xmb_test_basic_ticker(gfx_animation_ctx_ticker_t *ticker)
 bool xmb_test_ticker_view(gfx_animation_ctx_ticker_smooth_t *ticker, const char **text)
 {
    bool active = xmb_test_ticker(ticker);
+   if (expected_caption && ticker->src_str == expected_caption)
+      caption_field = ticker->field_width;
    *text = ticker->dst_str;
    if (strlen(ticker->src_str) * 12 * ticker->font_scale <= ticker->field_width)
    {
@@ -119,6 +126,13 @@ void xmb_test_draw_text(const font_data_t *font, const char *text,
       enum text_alignment align, float scale, bool shadows,
       float shadow_offset, bool outside)
 {
+   if (expected_caption)
+   {
+      caption_draws++;
+      caption_borrowed = text == expected_caption;
+      caption_x = x;
+      caption_y = y;
+   }
    if (string_is_equal(text, "selected-title"))
       label_borrowed = text == expected_label_source;
    if (string_is_equal(text, "setting-value"))
@@ -603,6 +617,119 @@ static void xmb_test_sparkle_mesh(void)
    gfx_display_mesh_free(mesh);
 }
 
+static void xmb_test_context(xmb_handle_t *xmb)
+{
+   struct menu_state *menu_st = menu_state_get_ptr();
+   const menu_ctx_driver_t *saved_driver = menu_st->driver_ctx;
+   menu_ctx_driver_t driver;
+   file_list_t source;
+   file_list_t *stack = MENU_LIST_GET(menu_st->entries.list, 0);
+   video_frame_info_t video;
+   xmb_context_layout_t layout;
+   math_matrix_4x4 matrix;
+   unsigned i;
+   memset(&source, 0, sizeof(source));
+   memset(&driver, 0, sizeof(driver));
+   memset(&video, 0, sizeof(video));
+   video.dims = VIDEO_SCALE_PACK(1280, 720);
+   xmb->last_dims = video.dims;
+   xmb->depth = 1;
+   xmb->alpha = 1;
+   xmb->show_horizontal_list = true;
+   xmb->font_size = 20;
+   xmb->icon_size = 64;
+   xmb->icon_spacing_horizontal = 128;
+   xmb->icon_spacing_vertical = 32;
+   xmb->active_item_factor = 1;
+   xmb->categories_selection_ptr = 0;
+   xmb->categories_active_idx = 0;
+   expected_caption = msg_hash_to_str(MENU_ENUM_LABEL_VALUE_MAIN_MENU);
+   CHECK(xmb_category_label(xmb) == expected_caption,
+         "category caption borrows the localized system name");
+   caption_draws = 0;
+   xmb_draw_category_caption(xmb, &video, false, 1, 200, 80, 1);
+   CHECK(caption_draws == 0, "passive categories have no caption");
+   xmb_draw_category_caption(xmb, &video, false, 0, 200, 80, 1);
+   CHECK(caption_draws == 1 && caption_borrowed && caption_x >= 8 && caption_y > 80 && caption_y < 120,
+         "active caption is centered below its icon without copying fitting text");
+   expected_caption = "A very long localized category with UTF-8 \xe6\x97\xa5\xe6\x9c\xac";
+   caption_field = 0;
+   xmb_draw_fitted_label(xmb, &video, false, expected_caption, 8, 120, 80, 1, 1, true, true);
+   CHECK(caption_field == 80, "long category names use pixel-bounded text fitting");
+   expected_caption = NULL;
+   for (i = 0; i < 100; i++)
+      file_list_append(&source, "parent-title", "", FILE_TYPE_RPL_ENTRY, 0, i);
+   strlcpy(xmb->title_name, "parent-wallpaper", sizeof(xmb->title_name));
+   CHECK(xmb_context_capture(xmb, &source, 47), "capture visible context parent");
+   CHECK(xmb->context_count <= 32 && xmb->context_selection < xmb->context_count,
+         "parent snapshot is bounded and retains the selected row");
+   file_list_deinitialize(&source);
+   CHECK(string_is_equal(xmb->context_rows[xmb->context_selection], "parent-title"),
+         "parent snapshot owns labels after the source list is destroyed");
+   file_list_append(stack, "", MENU_ENUM_LABEL_MAIN_MENU_STR, MENU_SETTINGS, 0, 0);
+   file_list_append(stack, "", MENU_ENUM_LABEL_DEFERRED_RPL_ENTRY_ACTIONS_STR, 0, 47, 0);
+   xmb_context_sync(xmb, MENU_ENUM_LABEL_DEFERRED_RPL_ENTRY_ACTIONS_STR, 2);
+   CHECK(xmb->context_active && xmb->x == 0, "options preserve the category cross position");
+   expected_caption = xmb->context_rows[xmb->context_selection];
+   xmb->depth = 2;
+   xmb_draw_context_parent(xmb, &video, false, NULL, disp_get_ptr(), &matrix);
+   CHECK(caption_x == xmb->x + xmb->margins_screen_left + xmb->icon_spacing_horizontal
+         + xmb->margins_label_left - xmb->icon_size,
+         "the parent snapshot respects disabled entry icons");
+   expected_caption = NULL;
+   CHECK(xmb_parse_menu_entry_action(xmb, MENU_ACTION_SEARCH) == MENU_ACTION_CANCEL
+         && xmb_parse_menu_entry_action(xmb, MENU_ACTION_LEFT) == MENU_ACTION_CANCEL,
+         "Triangle and Left dismiss the contextual panel");
+   config_get_ptr()->bools.input_menu_singleclick_playlists = true;
+   xmb->alpha_list = 0.5f;
+   CHECK(xmb_parse_menu_entry_action(xmb, MENU_ACTION_CANCEL) == MENU_ACTION_CANCEL,
+         "Cancel closes the panel even while single-click playlist text is fading");
+   config_get_ptr()->bools.input_menu_singleclick_playlists = false;
+   xmb->alpha_list = 1.0f;
+   CHECK(xmb_parse_menu_entry_action(xmb, MENU_ACTION_RIGHT) == MENU_ACTION_NOOP,
+         "Right cannot switch categories behind the panel");
+   file_list_append(stack, "", "chooser", 0, 3, 0);
+   xmb_context_sync(xmb, "chooser", 3);
+   CHECK(!xmb->context_active && xmb->context_rows,
+         "nested action screens retain their parent snapshot");
+   file_list_pop(stack, NULL);
+   xmb_context_sync(xmb, MENU_ENUM_LABEL_DEFERRED_RPL_ENTRY_ACTIONS_STR, 2);
+   strlcpy(xmb->title_name, "chooser", sizeof(xmb->title_name));
+   xmb_set_title(xmb);
+   CHECK(xmb->context_active && string_is_equal(xmb->title_name, "parent-wallpaper"),
+         "returning from a nested action restores the panel and parent wallpaper key");
+   xmb_context_layout(xmb, VIDEO_SCALE_PACK(320, 240), 14, &layout);
+   CHECK(layout.width > 0 && layout.rows > 0 && layout.x > 0,
+         "compact panel geometry remains bounded");
+   CHECK(xmb_context_hit(xmb, VIDEO_SCALE_PACK(320, 240), 14, 30,
+            layout.x + 1, layout.y + 1) == layout.first,
+         "panel hit testing follows the scrolled action list");
+   CHECK(xmb_context_hit(xmb, VIDEO_SCALE_PACK(320, 240), 14, 30,
+            layout.x - 1, layout.y + 1) == SIZE_MAX,
+         "background taps cannot activate an option");
+   CHECK(xmb_context_hit(xmb, VIDEO_SCALE_PACK(320, 240), 14, 2,
+            layout.x + 1, layout.y + 1) == SIZE_MAX,
+         "a shortened options list cannot be indexed out of range");
+   menu_st->driver_ctx = &driver;
+   menu_st->selection_ptr = 2;
+   menu_entries_pop_stack(&menu_st->selection_ptr, 0, false);
+   CHECK(menu_st->selection_ptr == 47, "the shared menu stack restores the parent selection");
+   xmb_context_sync(xmb, MENU_ENUM_LABEL_MAIN_MENU_STR, 1);
+   CHECK(!xmb->context_active && !xmb->context_rows && !xmb->context_title,
+         "dismissing the panel retires all parent snapshot ownership");
+   file_list_pop(stack, NULL);
+   menu_st->selection_ptr = 0;
+   file_list_append(&source, "pending-parent", "", FILE_TYPE_RPL_ENTRY, 0, 0);
+   CHECK(xmb_context_capture(xmb, &source, 0), "capture pending context action");
+   MENU_ENTRY_INITIALIZE(xmb->render_entry);
+   xmb_menu_entry_action(xmb, &xmb->render_entry, 0, MENU_ACTION_NOOP);
+   CHECK(!xmb->context_rows, "an action that opens no menu retires its pending snapshot");
+   file_list_deinitialize(&source);
+   menu_st->driver_ctx = saved_driver;
+   menu_st->selection_ptr = 0;
+   xmb->depth = 1;
+}
+
 int main(int argc, char **argv)
 {
    static menu_handle_t driver;
@@ -632,6 +759,7 @@ int main(int argc, char **argv)
    xmb->tabs[1] = XMB_SYSTEM_TAB_SETTINGS;
    file_list_append(&list, "selected-title", "", FILE_TYPE_PLAIN, 0, 0);
    file_list_append(&list, "other-title", "", FILE_TYPE_PLAIN, 0, 0);
+   xmb_test_context(xmb);
    xmb_test_controls_setting(argc > 1 ? argv[1] : NULL);
    xmb_test_memory(xmb, &list);
    xmb_test_sparkle_mesh();
