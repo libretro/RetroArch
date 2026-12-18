@@ -2311,6 +2311,13 @@ static size_t coreaudio_write_begin(void *data, size_t len, void **region)
 #endif
       span = dev->usable - dev->write_ptr;
    room = rb_write_avail(dev);
+   /* A full queue can survive stop/start. With no span to commit, the
+    * nonblocking lend path must restart the device here to make room. */
+   if (!room)
+   {
+      coreaudio_run(dev, false);
+      return 0;
+   }
    if (span > room)
       span = room;
    /* Both FIFO limits end on frame boundaries. Only a shorter caller

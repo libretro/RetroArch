@@ -438,6 +438,25 @@ static void lend(unsigned ms, unsigned channels, unsigned frames)
    free(dev.buffer);
 }
 
+static void resume_full_lend(void)
+{
+   coreaudio_t dev;
+   void *span;
+   size_t bytes;
+   init(&dev, 8, 2);
+   bytes = dev.channels * sizeof(float);
+   rb_write(&dev, input, dev.usable);
+   /* State immediately after resuming playback with the FIFO still full. */
+   CHECK(!coreaudio_write_begin(&dev, bytes, &span) && !span,
+         "full ring grants no lend");
+   CHECK(dev.unit_running && starts == 1, "full ring resumes on a lend without a commit");
+   if (dev.unit_running)
+      render(&dev);
+   CHECK(coreaudio_write_begin(&dev, bytes, &span) == bytes,
+         "first pull makes a whole frame available to lend");
+   free(dev.buffer);
+}
+
 int main(int argc, char **argv)
 {
    coreaudio_t dev;
@@ -447,6 +466,8 @@ int main(int argc, char **argv)
    size_t result;
    for (i = 0; i < sizeof(input) / sizeof(input[0]); i++)
       input[i] = (float)(i + 1);
+   if (argc == 1)
+      resume_full_lend();
    if (argc > 1 && !strcmp(argv[1], "null-output"))
    {
       AudioBufferList list;
