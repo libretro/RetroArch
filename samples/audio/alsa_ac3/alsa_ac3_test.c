@@ -90,6 +90,7 @@ snd_pcm_sframes_t __wrap_snd_pcm_writei(snd_pcm_t *pcm, const void *buf, snd_pcm
    snd_pcm_hw_params_t *hw;
    snd_pcm_format_t format;
    unsigned channels, rate;
+   static int replay;
    if (plain_pcm)
       return __real_snd_pcm_writei(pcm, buf, n);
    snd_pcm_hw_params_alloca(&hw);
@@ -97,8 +98,21 @@ snd_pcm_sframes_t __wrap_snd_pcm_writei(snd_pcm_t *pcm, const void *buf, snd_pcm
    assert(snd_pcm_hw_params_get_channels(hw, &channels) == 0 && channels == 2);
    assert(snd_pcm_hw_params_get_rate(hw, &rate, NULL) == 0 && rate == expected_rate);
    assert(snd_pcm_hw_params_get_format(hw, &format) == 0 && format == SND_PCM_FORMAT_S16_LE);
+   /* Snapshot the original burst before accepting a short prefix. Verify
+    * every retry, including full replays after prepare, byte for byte. */
+   {
+      static uint8_t original[IEC61937_AC3_BURST_BYTES];
+      size_t offset = received % sizeof(original);
+      assert(n * 4 == sizeof(original) - offset);
+      if (!offset && !replay)
+         memcpy(original, buf, sizeof(original));
+      else
+         assert(!memcmp(original + offset, buf, n * 4));
+      replay = 0;
+   }
    if (underruns_left && received == 91 * 4)
    {
+      replay = 1;
       underruns_left--;
       received = 0; /* The old carrier fragment is lost on prepare. */
       return -EPIPE;
