@@ -259,6 +259,11 @@ void audio_mixer_voice_set_gain(audio_mixer_voice_t *voice, int32_t gain);
 
 void audio_mixer_mix(float* buffer, size_t num_frames, float volume_override, bool override);
 
+/* Accumulate float voices without clipping when the next operation
+ * already saturates the mix to the destination format. */
+void audio_mixer_mix_unclipped(float *buffer, size_t num_frames,
+      float volume_override, bool override);
+
 /* s16 (fixed-point) mixer pipeline: parallel to the float API above,
  * no int16<->float round-trip. Voices played via audio_mixer_play_s16
  * are mixed only by audio_mixer_mix_s16, and vice versa.

@@ -4038,10 +4038,12 @@ static void audio_mixer_fold_float_voices_into_s16(int16_t *dst,
 #endif
    unsigned total = frames * 2;
    memset(scratch, 0, total * sizeof(float));
-   audio_mixer_mix(scratch, frames, gain, override);
 #ifdef AUDIO_MIX_HAVE_SSE2
+   /* The converter saturates the voice sum before adding it to dst. */
+   audio_mixer_mix_unclipped(scratch, frames, gain, override);
    convert_float_to_s16_add(dst, scratch, total);
 #else
+   audio_mixer_mix(scratch, frames, gain, override);
    k = 0;
    for (; k < total; k++)
    {

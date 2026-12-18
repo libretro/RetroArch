@@ -3498,7 +3498,7 @@ static void audio_mixer_mix_pcm(audio_mixer_voice_t *voice, void *output,
    }
 }
 
-void audio_mixer_mix(float* buffer, size_t num_frames,
+void audio_mixer_mix_unclipped(float* buffer, size_t num_frames,
       float volume_override, bool override)
 {
    unsigned i;
@@ -3599,7 +3599,12 @@ void audio_mixer_mix(float* buffer, size_t num_frames,
       audio_mixer_feed_publish(voice);
       audio_mixer_voice_disown(voice);
    }
+}
 
+void audio_mixer_mix(float* buffer, size_t num_frames,
+      float volume_override, bool override)
+{
+   audio_mixer_mix_unclipped(buffer, num_frames, volume_override, override);
    mix_clip(buffer, num_frames * 2);
 }
 
