@@ -10726,7 +10726,7 @@ void menu_driver_pads_alike_changed(void)
 
 /* While two connected controllers show one name on a list of them, and
  * once more after, to clear what was kept then. Each pad is read where
- * the poll left it (input_driver_pads_held()). RGUI draws only what
+ * the poll left it (input_driver_pad_held()). RGUI draws only what
  * changed, so a mark coming or going asks it to. */
 static void menu_driver_mark_pressed_pads(struct menu_state *menu_st,
       gfx_display_t *p_disp, retro_time_t current_time)
@@ -10737,15 +10737,15 @@ static void menu_driver_mark_pressed_pads(struct menu_state *menu_st,
 
    if (share)
    {
-      uint32_t held[MAX_INPUT_DEVICES];
-      int16_t axes[MAX_INPUT_DEVICES][INPUT_PAD_VIEW_AXES];
-      uint32_t named = input_driver_pads_held(held, axes);
+      int16_t scratch[INPUT_PAD_VIEW_AXES];
       unsigned s;
       for (s = 0; s < MAX_INPUT_DEVICES; s++)
       {
          unsigned a;
          uint16_t off = 0;
-         if (!(named & (1u << s)))
+         uint32_t held;
+         const int16_t *axes = input_driver_pad_held(s, &held, scratch);
+         if (!axes)
          {
             menu_st->pad_pressed_us[s] = 0;
             menu_st->pad_down[s]       = 0;
@@ -10756,21 +10756,23 @@ static void menu_driver_mark_pressed_pads(struct menu_state *menu_st,
          /* an axis is pressed half its range from where it rested */
          if (!(menu_st->pad_rest_known & (1u << s)))
          {
-            memcpy(menu_st->pad_axis_rest[s], axes[s], sizeof(axes[s]));
+            memcpy(menu_st->pad_axis_rest[s], axes,
+                  sizeof(menu_st->pad_axis_rest[s]));
             menu_st->pad_rest_known |= 1u << s;
          }
-         for (a = 0; a < INPUT_PAD_VIEW_AXES; a++)
-         {
-            int d = axes[s][a] - menu_st->pad_axis_rest[s][a];
-            if (d > 0x4000 || d < -0x4000)
-               off |= (uint16_t)(1u << a);
-         }
+         else
+            for (a = 0; a < INPUT_PAD_VIEW_AXES; a++)
+            {
+               int d = axes[a] - menu_st->pad_axis_rest[s][a];
+               if (d > 0x4000 || d < -0x4000)
+                  off |= (uint16_t)(1u << a);
+            }
          /* only a new press marks: a button left down (a shifter in
           * gear, a toggle) would hide the row's value */
-         if (     (held[s] & ~menu_st->pad_down[s])
+         if (     (held & ~menu_st->pad_down[s])
                || (off & ~menu_st->pad_axis_off[s]))
             menu_st->pad_pressed_us[s] = current_time;
-         menu_st->pad_down[s]     = held[s];
+         menu_st->pad_down[s]     = held;
          menu_st->pad_axis_off[s] = off;
          if (     menu_st->pad_pressed_us[s]
                && current_time - menu_st->pad_pressed_us[s]

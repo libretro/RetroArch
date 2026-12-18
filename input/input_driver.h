@@ -1706,12 +1706,11 @@ typedef struct input_pointer_view
 
 const input_pointer_view_t *input_driver_pointer_view(void);
 
-/* What each connected controller holds down, a word a slot, into
- * @held[MAX_INPUT_DEVICES], and where its axes are, into
- * @axes[MAX_INPUT_DEVICES], read where this poll left it; returns the
- * slots that have a controller (input_driver.c) */
-uint32_t input_driver_pads_held(uint32_t *held,
-      int16_t (*axes)[INPUT_PAD_VIEW_AXES]);
+/* NULL for an unnamed slot. Otherwise writes the folded buttons and hats
+ * to @held and returns INPUT_PAD_VIEW_AXES signed axes, borrowed from
+ * this poll or written to @scratch. Consume before the next pad read. */
+const int16_t *input_driver_pad_held(unsigned slot, uint32_t *held,
+      int16_t scratch[INPUT_PAD_VIEW_AXES]);
 
 /* A controller as the controller has it, for the capture of a bind:
  * each array that is given is filled - @buttons with whether each is
