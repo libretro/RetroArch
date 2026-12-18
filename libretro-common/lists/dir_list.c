@@ -571,6 +571,23 @@ struct dir_list_ctx
    bool                recursive;
 };
 
+/* Return the stored length, or PATH_MAX_LENGTH if the child cannot
+ * fit. Never descend into or publish a truncated path. */
+static size_t dir_list_child_path(char *path, size_t len, const char *name)
+{
+   size_t room;
+   size_t copied;
+   if (len && path[len - 1] != '/' && path[len - 1] != '\\')
+   {
+      if (len == PATH_MAX_LENGTH - 1)
+         return PATH_MAX_LENGTH;
+      path[len++] = '/';
+   }
+   room   = PATH_MAX_LENGTH - len;
+   copied = strlcpy(path + len, name, room);
+   return copied < room ? len + copied : PATH_MAX_LENGTH;
+}
+
 /* @dir_len : length of the current directory prefix already sitting
  * in ctx->path. The buffer is shared across recursion levels: each
  * level only ever writes at [dir_len, ...) and restores the NUL on
@@ -578,9 +595,10 @@ struct dir_list_ctx
 static int dir_list_read_ctx(size_t dir_len, struct dir_list_ctx *ctx)
 {
    char *path         = ctx->path;
-   struct RDIR *entry = retro_opendir_include_hidden(path,
-         ctx->include_hidden);
-
+   struct RDIR *entry;
+   if (dir_len >= PATH_MAX_LENGTH)
+      return -1;
+   entry = retro_opendir_include_hidden(path, ctx->include_hidden);
    if (!entry)
       return -1;
    if (retro_dirent_error(entry))
@@ -611,10 +629,8 @@ static int dir_list_read_ctx(size_t dir_len, struct dir_list_ctx *ctx)
 
       /* Append @name to the prefix instead of rebuilding the whole
        * path: the prefix is already in place from the parent level. */
-      _len = dir_len;
-      if (_len && path[_len - 1] != '/' && path[_len - 1] != '\\')
-         path[_len++] = '/';
-      _len += strlcpy(path + _len, name, PATH_MAX_LENGTH - _len);
+      if ((_len = dir_list_child_path(path, dir_len, name)) >= PATH_MAX_LENGTH)
+         continue;
 
       if (retro_dirent_is_dir(entry, NULL))
       {
@@ -629,7 +645,7 @@ static int dir_list_read_ctx(size_t dir_len, struct dir_list_ctx *ctx)
                   && !memcmp(name + name_len - 10, ".framework", 10))
             {
                attr.i = RARCH_PLAIN_FILE;
-               if (!string_list_append(ctx->list, path, attr))
+               if (!string_list_append_n(ctx->list, path, _len, attr))
                {
                   retro_closedir(entry);
                   return -1;
@@ -652,7 +668,7 @@ static int dir_list_read_ctx(size_t dir_len, struct dir_list_ctx *ctx)
                ctx->lengths, ctx->include_compressed, &attr.i))
          continue;
 
-      if (!string_list_append(ctx->list, path, attr))
+      if (!string_list_append_n(ctx->list, path, _len, attr))
       {
          retro_closedir(entry);
          return -1;
@@ -790,6 +806,8 @@ static dir_list_iter_t *dir_list_iter_init(const char *dir, const char *ext,
    iter->recursive          = recursive;
 
    dir_len = emit ? 0 : strlcpy(iter->path, dir, PATH_MAX_LENGTH);
+   if (dir_len >= PATH_MAX_LENGTH)
+      goto error;
 
    /* A root that cannot be opened is the condition under which
     * dir_list_new() fails outright - unlike a child, which is
@@ -830,12 +848,12 @@ dir_list_iter_t *dir_list_iter_new_sink(const char *dir, const char *ext,
          include_compressed, false, NULL, emit, ctx);
 }
 
-static bool dir_list_iter_emit(dir_list_iter_t *iter, const char *path,
+static bool dir_list_iter_emit(dir_list_iter_t *iter, const char *path, size_t len,
       union string_list_elem_attr attr)
 {
    if (iter->emit)
       return iter->emit(iter->emit_ctx, path, attr.i);
-   return string_list_append(iter->list, path, attr);
+   return string_list_append_n(iter->list, path, len, attr);
 }
 
 void dir_list_iter_collect_stat(dir_list_iter_t *iter, bool mtime)
@@ -891,7 +909,7 @@ int dir_list_iter_step(dir_list_iter_t *iter,
          {
             path[pend_len] = '\0';
             attr.i         = RARCH_DIRECTORY;
-            if (!string_list_append(iter->list, path, attr))
+            if (!string_list_append_n(iter->list, path, pend_len, attr))
                goto fail;
          }
          continue;
@@ -919,9 +937,8 @@ int dir_list_iter_step(dir_list_iter_t *iter,
       _len = dir_len;
       if (path)
       {
-         if (_len && path[_len - 1] != '/' && path[_len - 1] != '\\')
-            path[_len++] = '/';
-         _len += strlcpy(path + _len, name, PATH_MAX_LENGTH - _len);
+         if ((_len = dir_list_child_path(path, dir_len, name)) >= PATH_MAX_LENGTH)
+            continue;
          candidate = path;
       }
 
@@ -938,7 +955,7 @@ int dir_list_iter_step(dir_list_iter_t *iter,
                   && !memcmp(name + name_len - 10, ".framework", 10))
             {
                attr.i = RARCH_PLAIN_FILE;
-               if (!dir_list_iter_emit(iter, candidate, attr))
+               if (!dir_list_iter_emit(iter, candidate, _len, attr))
                   goto fail;
                continue;
             }
@@ -981,7 +998,7 @@ int dir_list_iter_step(dir_list_iter_t *iter,
                iter->lengths, iter->include_compressed, &attr.i))
          continue;
 
-      if (!dir_list_iter_emit(iter, candidate, attr))
+      if (!dir_list_iter_emit(iter, candidate, _len, attr))
          goto fail;
       if (iter->collect_stat && (iter->collect_mtime || attr.i != RARCH_DIRECTORY))
       {
