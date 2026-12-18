@@ -1292,11 +1292,11 @@ static INLINE void audio_upmix_float_output(audio_upmix_t *up, float *out,
 
    if (up->layout == AUDIO_LAYOUT_STEREO)
    {
-      if (pcm)
+      if (in)
+         memcpy(out, in, frames * 2 * sizeof(float));
+      else
          for (i = 0; i < frames * 2; i++)
             out[i] = pcm[i] * (1.0f / 32768.0f);
-      else
-         memcpy(out, in, frames * 2 * sizeof(float));
       return;
    }
    for (i = 0; i < frames; i++)
