@@ -15067,6 +15067,28 @@ static void settings_list_add_desc(
    }
 }
 
+/* The ALT constructors copy the key before the next row reuses it. */
+static VIDEO_NOINLINE char *player_setting_name(char *key,
+      const char *format, const char *number)
+{
+   /* These config keys contain a single %u and no other conversions. */
+   char *out = key;
+   char *end = key + 63;
+   while (out < end && *format)
+   {
+      if (format[0] == '%' && format[1] == 'u')
+      {
+         while (out < end && *number)
+            *out++ = *number++;
+         format += 2;
+      }
+      else
+         *out++ = *format++;
+   }
+   *out = '\0';
+   return key;
+}
+
 static bool setting_append_list_input_player_options(
       rarch_setting_t **list,
       rarch_setting_info_t *list_info,
@@ -15097,70 +15119,19 @@ static bool setting_append_list_input_player_options(
          parent_group);
 
    {
-      char analog_to_digital[64];
-      char device_index[64];
-      char device_reservation_type[64];
-      char device_reserved_device[64];
-      char mouse_index[64];
-      char keyboard_index[64];
-      char aim_stick[64];
-      char touchpad[64];
-      char touchpad_left[64];
-      char touchpad_right[64];
-      char bind_all[64];
-      char bind_all_save_autoconfig[64];
-      char bind_defaults[64];
-
+      char key[64];
+      char number[16];
 #ifdef HAVE_LIBNX
       char split_joycon[64];
       char label_split_joycon[64];
 #endif
-
-      snprintf(analog_to_digital, sizeof(analog_to_digital),
-            MENU_ENUM_LABEL_INPUT_PLAYER_ANALOG_DPAD_MODE_STR,
-            user + 1);
-      snprintf(device_index, sizeof(device_index),
-            MENU_ENUM_LABEL_INPUT_JOYPAD_INDEX_STR,
-            user + 1);
-      snprintf(device_reservation_type, sizeof(device_reservation_type),
-            MENU_ENUM_LABEL_INPUT_DEVICE_RESERVATION_TYPE_STR,
-            user + 1);
-      snprintf(device_reserved_device, sizeof(device_reserved_device),
-            MENU_ENUM_LABEL_INPUT_DEVICE_RESERVED_DEVICE_NAME_STR,
-            user + 1);
-      snprintf(mouse_index, sizeof(mouse_index),
-            MENU_ENUM_LABEL_INPUT_MOUSE_INDEX_STR,
-            user + 1);
-      snprintf(keyboard_index, sizeof(keyboard_index),
-            MENU_ENUM_LABEL_INPUT_KEYBOARD_INDEX_STR,
-            user + 1);
-      snprintf(aim_stick, sizeof(aim_stick),
-            MENU_ENUM_LABEL_INPUT_AIM_STICK_STR,
-            user + 1);
-      snprintf(touchpad, sizeof(touchpad),
-            MENU_ENUM_LABEL_INPUT_TOUCHPAD_STR,
-            user + 1);
-      snprintf(touchpad_left, sizeof(touchpad_left),
-            MENU_ENUM_LABEL_INPUT_TOUCHPAD_LEFT_STR,
-            user + 1);
-      snprintf(touchpad_right, sizeof(touchpad_right),
-            MENU_ENUM_LABEL_INPUT_TOUCHPAD_RIGHT_STR,
-            user + 1);
-      snprintf(bind_all, sizeof(bind_all),
-            MENU_ENUM_LABEL_INPUT_BIND_ALL_INDEX_STR,
-            user + 1);
-      snprintf(bind_all_save_autoconfig, sizeof(bind_all_save_autoconfig),
-            MENU_ENUM_LABEL_INPUT_SAVE_AUTOCONFIG_INDEX_STR,
-            user + 1);
-      snprintf(bind_defaults, sizeof(bind_defaults),
-            MENU_ENUM_LABEL_INPUT_BIND_DEFAULTS_INDEX_STR,
-            user + 1);
+      snprintf(number, sizeof(number), "%u", user + 1);
 
       /* Descriptor holdout: dynamic runtime label through the ALT macro. */
       CONFIG_UINT_ALT(
             list, list_info,
             &settings->uints.input_joypad_index[user],
-            device_index,
+            player_setting_name(key, MENU_ENUM_LABEL_INPUT_JOYPAD_INDEX_STR, number),
             msg_hash_to_str(MENU_ENUM_LABEL_VALUE_INPUT_DEVICE_INDEX),
             user,
             &group_info,
@@ -15204,7 +15175,7 @@ static bool setting_append_list_input_player_options(
       CONFIG_UINT_ALT(
             list, list_info,
             &settings->uints.input_mouse_index[user],
-            mouse_index,
+            player_setting_name(key, MENU_ENUM_LABEL_INPUT_MOUSE_INDEX_STR, number),
             msg_hash_to_str(MENU_ENUM_LABEL_VALUE_INPUT_MOUSE_INDEX),
             user,
             &group_info,
@@ -15226,7 +15197,7 @@ static bool setting_append_list_input_player_options(
       CONFIG_UINT_ALT(
             list, list_info,
             &settings->uints.input_keyboard_index[user],
-            keyboard_index,
+            player_setting_name(key, MENU_ENUM_LABEL_INPUT_KEYBOARD_INDEX_STR, number),
             msg_hash_to_str(MENU_ENUM_LABEL_VALUE_INPUT_KEYBOARD_INDEX),
             0,
             &group_info,
@@ -15248,7 +15219,7 @@ static bool setting_append_list_input_player_options(
       CONFIG_UINT_ALT(
             list, list_info,
             &settings->uints.input_analog_dpad_mode[user],
-            analog_to_digital,
+            player_setting_name(key, MENU_ENUM_LABEL_INPUT_PLAYER_ANALOG_DPAD_MODE_STR, number),
             msg_hash_to_str(MENU_ENUM_LABEL_VALUE_INPUT_ADC_TYPE),
             ANALOG_DPAD_LSTICK,
             &group_info,
@@ -15270,7 +15241,7 @@ static bool setting_append_list_input_player_options(
       CONFIG_UINT_ALT(
             list, list_info,
             &settings->uints.input_aim_stick[user],
-            aim_stick,
+            player_setting_name(key, MENU_ENUM_LABEL_INPUT_AIM_STICK_STR, number),
             msg_hash_to_str(MENU_ENUM_LABEL_VALUE_INPUT_AIM_STICK),
             INPUT_AIM_STICK_NONE,
             &group_info,
@@ -15288,7 +15259,7 @@ static bool setting_append_list_input_player_options(
       CONFIG_UINT_ALT(
             list, list_info,
             &settings->uints.input_touchpad[user],
-            touchpad,
+            player_setting_name(key, MENU_ENUM_LABEL_INPUT_TOUCHPAD_STR, number),
             msg_hash_to_str(MENU_ENUM_LABEL_VALUE_INPUT_TOUCHPAD),
             INPUT_TOUCHPAD_POINTER,
             &group_info,
@@ -15306,7 +15277,7 @@ static bool setting_append_list_input_player_options(
       CONFIG_UINT_ALT(
             list, list_info,
             &settings->uints.input_touchpad_left[user],
-            touchpad_left,
+            player_setting_name(key, MENU_ENUM_LABEL_INPUT_TOUCHPAD_LEFT_STR, number),
             msg_hash_to_str(MENU_ENUM_LABEL_VALUE_INPUT_TOUCHPAD_LEFT),
             RETRO_DEVICE_ID_JOYPAD_SELECT,
             &group_info,
@@ -15324,7 +15295,7 @@ static bool setting_append_list_input_player_options(
       CONFIG_UINT_ALT(
             list, list_info,
             &settings->uints.input_touchpad_right[user],
-            touchpad_right,
+            player_setting_name(key, MENU_ENUM_LABEL_INPUT_TOUCHPAD_RIGHT_STR, number),
             msg_hash_to_str(MENU_ENUM_LABEL_VALUE_INPUT_TOUCHPAD_RIGHT),
             RETRO_DEVICE_ID_JOYPAD_START,
             &group_info,
@@ -15342,7 +15313,7 @@ static bool setting_append_list_input_player_options(
       CONFIG_UINT_ALT(
             list, list_info,
             &settings->uints.input_device_reservation_type[user],
-            device_reservation_type,
+            player_setting_name(key, MENU_ENUM_LABEL_INPUT_DEVICE_RESERVATION_TYPE_STR, number),
             msg_hash_to_str(MENU_ENUM_LABEL_VALUE_INPUT_DEVICE_RESERVATION_TYPE),
             INPUT_DEVICE_RESERVATION_NONE,
             &group_info,
@@ -15365,7 +15336,7 @@ static bool setting_append_list_input_player_options(
             list, list_info,
             settings->arrays.input_reserved_devices[user],
             sizeof(settings->arrays.input_reserved_devices[user]),
-            device_reserved_device,
+            player_setting_name(key, MENU_ENUM_LABEL_INPUT_DEVICE_RESERVED_DEVICE_NAME_STR, number),
             msg_hash_to_str(MENU_ENUM_LABEL_VALUE_INPUT_DEVICE_RESERVED_DEVICE_NAME),
             msg_hash_to_str(MENU_ENUM_LABEL_VALUE_OFF),
             &group_info,
@@ -15384,7 +15355,7 @@ static bool setting_append_list_input_player_options(
 
       CONFIG_ACTION_ALT(
             list, list_info,
-            bind_all,
+            player_setting_name(key, MENU_ENUM_LABEL_INPUT_BIND_ALL_INDEX_STR, number),
             msg_hash_to_str(MENU_ENUM_LABEL_VALUE_INPUT_BIND_ALL),
             &group_info,
             &subgroup_info,
@@ -15394,7 +15365,7 @@ static bool setting_append_list_input_player_options(
 
       CONFIG_ACTION_ALT(
             list, list_info,
-            bind_defaults,
+            player_setting_name(key, MENU_ENUM_LABEL_INPUT_BIND_DEFAULTS_INDEX_STR, number),
             msg_hash_to_str(MENU_ENUM_LABEL_VALUE_INPUT_BIND_DEFAULT_ALL),
             &group_info,
             &subgroup_info,
@@ -15405,7 +15376,7 @@ static bool setting_append_list_input_player_options(
 #ifdef HAVE_CONFIGFILE
       CONFIG_ACTION_ALT(
             list, list_info,
-            bind_all_save_autoconfig,
+            player_setting_name(key, MENU_ENUM_LABEL_INPUT_SAVE_AUTOCONFIG_INDEX_STR, number),
             msg_hash_to_str(MENU_ENUM_LABEL_VALUE_INPUT_SAVE_AUTOCONFIG),
             &group_info,
             &subgroup_info,
