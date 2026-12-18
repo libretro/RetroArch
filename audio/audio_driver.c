@@ -4148,6 +4148,9 @@ static void audio_driver_extra_merge_layout_f32(audio_driver_state_t *audio_st,
          if (p == AUDIO_SPEAKER_BACK_RIGHT) to = AUDIO_SPEAKER_SIDE_RIGHT;
          if (p == AUDIO_SPEAKER_SIDE_LEFT)  to = AUDIO_SPEAKER_BACK_LEFT;
          if (p == AUDIO_SPEAKER_SIDE_RIGHT) to = AUDIO_SPEAKER_BACK_RIGHT;
+         /* Reserve the alternate slot for its exact source when present. */
+         if (pos & to)
+            to = p;
       }
       dst[n] = (dev_layout & to) ? audio_driver_extra_slot(dev_layout, to) : -(int)bit - 1;
       n++;
@@ -4213,6 +4216,9 @@ static void audio_driver_extra_merge_s16(audio_driver_state_t *audio_st,
          if (p == AUDIO_SPEAKER_BACK_RIGHT) to = AUDIO_SPEAKER_SIDE_RIGHT;
          if (p == AUDIO_SPEAKER_SIDE_LEFT)  to = AUDIO_SPEAKER_BACK_LEFT;
          if (p == AUDIO_SPEAKER_SIDE_RIGHT) to = AUDIO_SPEAKER_BACK_RIGHT;
+         /* Reserve the alternate slot for its exact source when present. */
+         if (pos & to)
+            to = p;
       }
       dst[n] = (dev_layout & to) ? audio_driver_extra_slot(dev_layout, to) : -(int)bit - 1;
       n++;

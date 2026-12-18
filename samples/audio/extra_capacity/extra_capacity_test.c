@@ -1030,8 +1030,40 @@ static void check_surround_to_71_merge(void)
    }
 }
 
+static void check_71_to_51_merge(void)
+{
+   static audio_driver_state_t st;
+   int16_t input[] = { 12, 34, 128, -128, 512, -512 };
+   float input_f[] = { .125f, .25f, .375f, -.375f, .5f, -.5f };
+   unsigned sides;
+   st.extra.read_i = input;
+   st.extra.read_f = input_f;
+   st.extra.channels = 6;
+   st.extra.positions = AUDIO_LAYOUT_7POINT1 & ~AUDIO_LAYOUT_STEREO;
+   st.out_channels = 6;
+   for (sides = 0; sides < 2; sides++)
+   {
+      int16_t out[6] = { 100, -100 };
+      float out_f[6] = { .125f, -.125f };
+      unsigned keep = sides ? 4 : 2;
+      unsigned fold = sides ? 2 : 4;
+      int delta = sides ? 91 : 362;
+      st.out_layout = sides ? AUDIO_LAYOUT_5POINT1_SURROUND : AUDIO_LAYOUT_5POINT1;
+      audio_driver_extra_merge_s16(&st, out, 0, 1);
+      audio_driver_extra_merge_f32(&st, out_f, 0, 1);
+      CHECK(out[0] == 100 + delta && out[1] == -100 - delta);
+      CHECK(fabsf(out_f[0] - (.125f + input_f[fold] * .70710678f)) < .000001f);
+      CHECK(fabsf(out_f[1] + out_f[0]) < .000001f);
+      CHECK(out[2] == input[0] && out[3] == input[1]);
+      CHECK(out_f[2] == input_f[0] && out_f[3] == input_f[1]);
+      CHECK(out[4] == input[keep] && out[5] == input[keep + 1]);
+      CHECK(out_f[4] == input_f[keep] && out_f[5] == input_f[keep + 1]);
+   }
+}
+
 int main(void)
 {
+   check_71_to_51_merge();
    check_surround_to_71_merge();
    check_matching_surround_merge();
    check_integer_surround_merge();
