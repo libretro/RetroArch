@@ -21335,6 +21335,7 @@ static bool menu_displaylist_ctl_internal(
             info->flags |= MD_FLAG_NEED_PUSH;
             break;
          case DISPLAYLIST_DROPDOWN_LIST:
+         case DISPLAYLIST_DROPDOWN_LIST_SPECIAL:
             menu_entries_clear(info->list);
             menu_displaylist_lend_begin(&menu_displaylist_setting_lend,
                   menu_displaylist_lend.setting_rows,
@@ -21350,9 +21351,70 @@ static bool menu_displaylist_ctl_internal(
 
                   if (setting)
                   {
+                     bool special = type == DISPLAYLIST_DROPDOWN_LIST_SPECIAL;
                      switch (setting->type)
                      {
                         case ST_STRING_OPTIONS:
+                           if (special)
+                           {
+                              char val_d[16];
+                              const char *val_d_row;
+                              const char *p       = setting->aux.values;
+                              unsigned i          = 0;
+                              bool checked_found  = false;
+                              unsigned checked    = 0;
+                              size_t tok_len;
+
+                              snprintf(val_d, sizeof(val_d), "%d", setting->enum_idx);
+                              val_d_row = menu_displaylist_lend_copy(&menu_displaylist_setting_lend, val_d);
+
+                              while (p && *p)
+                              {
+                                 const char *delim = strchr(p, '|');
+                                 char tmp[256];
+                                 char *row = menu_displaylist_lend_room(&menu_displaylist_setting_lend, tmp, sizeof(tmp));
+
+                                 if (delim)
+                                    tok_len = (size_t)(delim - p);
+                                 else
+                                    tok_len = strlen(p);
+
+                                 if (tok_len >= sizeof(tmp))
+                                    tok_len = sizeof(tmp) - 1;
+
+                                 memcpy(row, p, tok_len);
+                                 row[tok_len] = '\0';
+
+                                 menu_displaylist_lend_commit(&menu_displaylist_setting_lend, row, tok_len);
+                                 if (menu_entries_append(info->list,
+                                          row,
+                                          val_d_row,
+                                          MENU_ENUM_LABEL_NO_ITEMS,
+                                          MENU_SETTING_DROPDOWN_SETTING_STRING_OPTIONS_ITEM_SPECIAL, i, 0, NULL))
+                                    count++;
+
+                                 if (!checked_found
+                                       && tok_len == strlen(setting->value.target.string)
+                                       && memcmp(row, setting->value.target.string, tok_len) == 0)
+                                 {
+                                    checked       = i;
+                                    checked_found = true;
+                                 }
+
+                                 i++;
+                                 p = delim ? delim + 1 : NULL;
+                              }
+
+                              if (checked_found)
+                              {
+                                 menu_file_list_cbs_t *cbs = (menu_file_list_cbs_t*)
+                                    info->list->list[checked].actiondata;
+                                 if (cbs)
+                                    cbs->checked        = true;
+                                 menu_st->selection_ptr  = checked;
+                              }
+                           }
+                           else
                            {
                               char val_d[16];
                               const char *val_d_row;
@@ -21464,10 +21526,12 @@ static bool menu_displaylist_ctl_internal(
                               char val_d[16];
                               const char *val_d_row;
                               int32_t orig_value     = setting_int_get(setting);
-                              unsigned setting_type  = MENU_SETTING_DROPDOWN_SETTING_INT_ITEM;
+                              unsigned setting_type  = special
+                                    ? MENU_SETTING_DROPDOWN_SETTING_INT_ITEM_SPECIAL
+                                    : MENU_SETTING_DROPDOWN_SETTING_INT_ITEM;
                               float step             = setting->step;
                               float  min             = (setting->flags & SD_FLAG_ENFORCE_MINRANGE) ? setting->min : 0.00f;
-                              float  max             = (setting->flags & SD_FLAG_ENFORCE_MAXRANGE) ? setting->max : 99999.00f;
+                              float  max             = (setting->flags & SD_FLAG_ENFORCE_MAXRANGE) ? setting->max : (special ? 9999.00f : 99999.00f);
                               bool checked_found     = false;
                               unsigned checked       = 0;
                               unsigned entry_index   = 0;
@@ -21559,7 +21623,9 @@ static bool menu_displaylist_ctl_internal(
                               char val_d[16];
                               const char *val_d_row;
                               float orig_value       = *setting->value.target.fraction;
-                              unsigned setting_type  = MENU_SETTING_DROPDOWN_SETTING_FLOAT_ITEM;
+                              unsigned setting_type  = special
+                                    ? MENU_SETTING_DROPDOWN_SETTING_FLOAT_ITEM_SPECIAL
+                                    : MENU_SETTING_DROPDOWN_SETTING_FLOAT_ITEM;
                               float step             = setting->step;
                               float half_step        = step * 0.5f;
                               float min              = (setting->flags & SD_FLAG_ENFORCE_MINRANGE) ? setting->min : 0.00f;
@@ -21643,7 +21709,9 @@ static bool menu_displaylist_ctl_internal(
                               char val_d[16];
                               const char *val_d_row;
                               unsigned orig_value    = setting_uint_get(setting);
-                              unsigned setting_type  = MENU_SETTING_DROPDOWN_SETTING_UINT_ITEM;
+                              unsigned setting_type  = special
+                                    ? MENU_SETTING_DROPDOWN_SETTING_UINT_ITEM_SPECIAL
+                                    : MENU_SETTING_DROPDOWN_SETTING_UINT_ITEM;
                               float step             = setting->step;
                               float min              = (setting->flags & SD_FLAG_ENFORCE_MINRANGE) ? setting->min : 0.00f;
                               float max              = (setting->flags & SD_FLAG_ENFORCE_MAXRANGE) ? setting->max : 9999.00f;
@@ -21674,7 +21742,8 @@ static bool menu_displaylist_ctl_internal(
                                     if (setting->enum_idx == MENU_ENUM_LABEL_VIDEO_HW_DECODE
                                           && !video_driver_hw_decode_offered((unsigned)val))
                                        continue;
-                                    if (setting->enum_idx == MENU_ENUM_LABEL_STREAMING_MODE
+                                    if (     !special
+                                          && setting->enum_idx == MENU_ENUM_LABEL_STREAMING_MODE
                                           && !recording_driver_streaming_mode_supported(
                                              settings->arrays.record_driver, (unsigned)val))
                                        continue;
@@ -21695,7 +21764,8 @@ static bool menu_displaylist_ctl_internal(
 #ifdef HAVE_VIDEO_WINDOWS
                                     /* Menu Follows: the screens listed,
                                      * Separate, and the one chosen now */
-                                    if (     setting->enum_idx == MENU_ENUM_LABEL_VIDEO_MENU_FOLLOWS
+                                    if (     !special
+                                          && setting->enum_idx == MENU_ENUM_LABEL_VIDEO_MENU_FOLLOWS
                                           && val != (int)orig_value
                                           && !menu_setting_video_menu_follows_offered((unsigned)val))
                                        continue;
@@ -21704,7 +21774,8 @@ static bool menu_displaylist_ctl_internal(
                                     /* Touch Button: the buttons the
                                      * controllers have, and the one
                                      * chosen now whatever it is */
-                                    if (     setting->enum_idx == MENU_ENUM_LABEL_VIDEO_OPENXR_TOUCH_BUTTON
+                                    if (     !special
+                                          && setting->enum_idx == MENU_ENUM_LABEL_VIDEO_OPENXR_TOUCH_BUTTON
                                           && val != (int)orig_value
                                           && !input_openxr_touch_offered((unsigned)val))
                                        continue;
@@ -21730,7 +21801,7 @@ static bool menu_displaylist_ctl_internal(
                                              row,
                                              val_d_row,
                                              MENU_ENUM_LABEL_NO_ITEMS,
-                                             setting_type, val, val, NULL))
+                                             setting_type, val, special ? 0 : val, NULL))
                                        count++;
 
                                     if (!checked_found && val == (int)orig_value)
@@ -21757,7 +21828,7 @@ static bool menu_displaylist_ctl_internal(
                                              row,
                                              val_d_row,
                                              MENU_ENUM_LABEL_NO_ITEMS,
-                                             setting_type, val, val, NULL))
+                                             setting_type, val, special ? 0 : val, NULL))
                                        count++;
 
                                     if (!checked_found && val == (int)orig_value)
@@ -21824,395 +21895,6 @@ static bool menu_displaylist_ctl_internal(
             }
 #endif
             break;
-         case DISPLAYLIST_DROPDOWN_LIST_SPECIAL:
-            menu_entries_clear(info->list);
-            menu_displaylist_lend_begin(&menu_displaylist_setting_lend,
-                  menu_displaylist_lend.setting_rows,
-                  sizeof(menu_displaylist_lend.setting_rows));
-
-            if (string_starts_with_size(info->path, "core_option_",
-                     STRLEN_CONST("core_option_")))
-               count = menu_displaylist_parse_core_option_dropdown_list(info->list, info->path);
-            else
-            {
-               enum msg_hash_enums enum_idx = (enum msg_hash_enums)atoi(info->path);
-               rarch_setting_t     *setting = menu_setting_find_enum(enum_idx);
-
-               if (setting)
-               {
-                  switch (setting->type)
-                  {
-                     case ST_STRING_OPTIONS:
-                        {
-                           char val_d[16];
-                           const char *val_d_row;
-                           const char *p       = setting->aux.values;
-                           unsigned i          = 0;
-                           int checked_found   = 0;
-                           unsigned checked    = 0;
-                           size_t tok_len;
-
-                           snprintf(val_d, sizeof(val_d), "%d", setting->enum_idx);
-                           val_d_row = menu_displaylist_lend_copy(&menu_displaylist_setting_lend, val_d);
-
-                           while (p && *p)
-                           {
-                              const char *delim = strchr(p, '|');
-                              char tmp[256];
-                              char *row = menu_displaylist_lend_room(&menu_displaylist_setting_lend, tmp, sizeof(tmp));
-
-                              if (delim)
-                                 tok_len = (size_t)(delim - p);
-                              else
-                                 tok_len = strlen(p);
-
-                              if (tok_len >= sizeof(tmp))
-                                 tok_len = sizeof(tmp) - 1;
-
-                              memcpy(row, p, tok_len);
-                              row[tok_len] = '\0';
-
-                              menu_displaylist_lend_commit(&menu_displaylist_setting_lend, row, tok_len);
-                              if (menu_entries_append(info->list,
-                                       row,
-                                       val_d_row,
-                                       MENU_ENUM_LABEL_NO_ITEMS,
-                                       MENU_SETTING_DROPDOWN_SETTING_STRING_OPTIONS_ITEM_SPECIAL, i, 0, NULL))
-                                 count++;
-
-                              if (!checked_found
-                                    && tok_len == strlen(setting->value.target.string)
-                                    && memcmp(tmp, setting->value.target.string, tok_len) == 0)
-                              {
-                                 checked       = i;
-                                 checked_found = 1;
-                              }
-
-                              i++;
-                              p = delim ? delim + 1 : NULL;
-                           }
-
-                           if (checked_found)
-                           {
-                              menu_file_list_cbs_t *cbs = (menu_file_list_cbs_t*)
-                                 info->list->list[checked].actiondata;
-                              if (cbs)
-                                 cbs->checked        = 1;
-                              menu_st->selection_ptr  = checked;
-                           }
-                        }
-
-                        break;
-                     case ST_INT:
-                        {
-                           int32_t i;
-                           int32_t i_min;
-                           int32_t i_max;
-                           int32_t i_step;
-                           char val_d[16];
-                           const char *val_d_row;
-                           int32_t orig_value     = setting_int_get(setting);
-                           unsigned setting_type  = MENU_SETTING_DROPDOWN_SETTING_INT_ITEM_SPECIAL;
-                           float step             = setting->step;
-                           float min              = (setting->flags & SD_FLAG_ENFORCE_MINRANGE) ? setting->min : 0.00f;
-                           float max              = (setting->flags & SD_FLAG_ENFORCE_MAXRANGE) ? setting->max : 9999.00f;
-                           bool checked_found     = false;
-                           unsigned checked       = 0;
-                           unsigned entry_index   = 0;
-
-                           snprintf(val_d, sizeof(val_d), "%d", setting->enum_idx);
-                           val_d_row = menu_displaylist_lend_copy(&menu_displaylist_setting_lend, val_d);
-
-                           /* Integer settings iterate with an integer counter: a float
-                            * accumulator is exact only while the range and step are
-                            * representable, and would silently drop the final entry or
-                            * emit duplicates once they are not. */
-                           i_min                  = (int32_t)min;
-                           i_max                  = (int32_t)max;
-                           i_step                 = (int32_t)step;
-                           if (i_step < 1)
-                              i_step              = 1;
-
-                           menu_displaylist_state_slot_dates_prime(
-                                 setting, i_max);
-
-                           if (setting->actions->repr)
-                           {
-                              for (i = i_min; i <= i_max; i += i_step)
-                              {
-                                 char val_s[NAME_MAX_LENGTH];
-                                 int val = i;
-                                 char *row = menu_displaylist_lend_room(&menu_displaylist_setting_lend, val_s, sizeof(val_s));
-                                 setting_int_set(setting, val);
-                                 setting->actions->repr(setting,
-                                       row, sizeof(val_s));
-                                 menu_displaylist_lend_commit(&menu_displaylist_setting_lend, row, strlen(row));
-                                 if (menu_entries_append(info->list,
-                                          row,
-                                          val_d_row,
-                                          MENU_ENUM_LABEL_NO_ITEMS,
-                                          setting_type, val, 0, NULL))
-                                    count++;
-
-                                 if (!checked_found && val == orig_value)
-                                 {
-                                    checked       = entry_index;
-                                    checked_found = true;
-                                 }
-
-                                 entry_index++;
-                              }
-
-                              setting_int_set(setting, orig_value);
-                           }
-                           else
-                           {
-                              for (i = i_min; i <= i_max; i += i_step)
-                              {
-                                 char val_s[16];
-                                 int val = i;
-                                 char *row = menu_displaylist_lend_room(&menu_displaylist_setting_lend, val_s, sizeof(val_s));
-                                 snprintf(row, sizeof(val_s), "%d", val);
-                                 menu_displaylist_lend_commit(&menu_displaylist_setting_lend, row, strlen(row));
-                                 if (menu_entries_append(info->list,
-                                          row,
-                                          val_d_row,
-                                          MENU_ENUM_LABEL_NO_ITEMS,
-                                          setting_type, val, 0, NULL))
-                                    count++;
-
-                                 if (!checked_found && val == orig_value)
-                                 {
-                                    checked       = entry_index;
-                                    checked_found = true;
-                                 }
-
-                                 entry_index++;
-                              }
-                           }
-
-                           if (checked_found)
-                           {
-                              menu_file_list_cbs_t *cbs  = (menu_file_list_cbs_t*)info->list->list[checked].actiondata;
-                              if (cbs)
-                                 cbs->checked            = true;
-                              menu_st->selection_ptr     = checked;
-                           }
-                        }
-                        break;
-                     case ST_FLOAT:
-                        {
-                           float i;
-                           char val_d[16];
-                           const char *val_d_row;
-                           float orig_value       = *setting->value.target.fraction;
-                           unsigned setting_type  = MENU_SETTING_DROPDOWN_SETTING_FLOAT_ITEM_SPECIAL;
-                           float step             = setting->step;
-                           float half_step        = step * 0.5f;
-                           float min              = (setting->flags & SD_FLAG_ENFORCE_MINRANGE) ? setting->min : 0.00f;
-                           float max              = (setting->flags & SD_FLAG_ENFORCE_MAXRANGE) ? setting->max : 9999.00f;
-                           bool checked_found     = false;
-                           unsigned checked       = 0;
-                           unsigned entry_index   = 0;
-
-                           snprintf(val_d, sizeof(val_d), "%d", setting->enum_idx);
-                           val_d_row = menu_displaylist_lend_copy(&menu_displaylist_setting_lend, val_d);
-
-                           if (setting->actions->repr)
-                           {
-                              for (i = min; i <= max + half_step; i += step)
-                              {
-                                 char val_s[NAME_MAX_LENGTH];
-                                 char *row = menu_displaylist_lend_room(&menu_displaylist_setting_lend, val_s, sizeof(val_s));
-                                 *setting->value.target.fraction = i;
-                                 setting->actions->repr(setting,
-                                       row, sizeof(val_s));
-                                 menu_displaylist_lend_commit(&menu_displaylist_setting_lend, row, strlen(row));
-                                 if (menu_entries_append(info->list,
-                                          row,
-                                          val_d_row,
-                                          MENU_ENUM_LABEL_NO_ITEMS,
-                                          setting_type, 0, 0, NULL))
-                                    count++;
-
-                                 if (!checked_found && (fabs(i - orig_value) < half_step))
-                                 {
-                                    checked       = entry_index;
-                                    checked_found = true;
-                                 }
-
-                                 entry_index++;
-                              }
-
-                              *setting->value.target.fraction = orig_value;
-                           }
-                           else
-                           {
-                              for (i = min; i <= max + half_step; i += step)
-                              {
-                                 char val_s[16];
-                                 char *row = menu_displaylist_lend_room(&menu_displaylist_setting_lend, val_s, sizeof(val_s));
-                                 snprintf(row, sizeof(val_s), "%.2f", i);
-                                 menu_displaylist_lend_commit(&menu_displaylist_setting_lend, row, strlen(row));
-                                 if (menu_entries_append(info->list,
-                                          row,
-                                          val_d_row,
-                                          MENU_ENUM_LABEL_NO_ITEMS,
-                                          setting_type, 0, 0, NULL))
-                                    count++;
-
-                                 if (!checked_found && (fabs(i - orig_value) < half_step))
-                                 {
-                                    checked       = entry_index;
-                                    checked_found = true;
-                                 }
-
-                                 entry_index++;
-                              }
-                           }
-
-                           if (checked_found)
-                           {
-                              menu_file_list_cbs_t *cbs  = (menu_file_list_cbs_t*)info->list->list[checked].actiondata;
-                              if (cbs)
-                                 cbs->checked            = true;
-                              menu_st->selection_ptr     = checked;
-                           }
-                        }
-                        break;
-                     case ST_UINT:
-                        {
-                           int32_t i;
-                           int32_t i_min;
-                           int32_t i_max;
-                           int32_t i_step;
-                           char val_d[16];
-                           const char *val_d_row;
-                           unsigned orig_value    = setting_uint_get(setting);
-                           unsigned setting_type  = MENU_SETTING_DROPDOWN_SETTING_UINT_ITEM_SPECIAL;
-                           float step             = setting->step;
-                           float min              = (setting->flags & SD_FLAG_ENFORCE_MINRANGE) ? setting->min : 0.00f;
-                           float max              = (setting->flags & SD_FLAG_ENFORCE_MAXRANGE) ? setting->max : 9999.00f;
-                           bool checked_found     = false;
-                           unsigned checked       = 0;
-                           unsigned entry_index   = 0;
-
-                           snprintf(val_d, sizeof(val_d), "%d", setting->enum_idx);
-                           val_d_row = menu_displaylist_lend_copy(&menu_displaylist_setting_lend, val_d);
-
-                           /* Integer settings iterate with an integer counter: a float
-                            * accumulator is exact only while the range and step are
-                            * representable, and would silently drop the final entry or
-                            * emit duplicates once they are not. */
-                           i_min                  = (int32_t)min;
-                           i_max                  = (int32_t)max;
-                           i_step                 = (int32_t)step;
-                           if (i_step < 1)
-                              i_step              = 1;
-
-                           if (setting->actions->repr)
-                           {
-                              for (i = i_min; i <= i_max; i += i_step)
-                              {
-                                 char val_s[NAME_MAX_LENGTH];
-                                 int val = i;
-                                 char *row = menu_displaylist_lend_room(&menu_displaylist_setting_lend, val_s, sizeof(val_s));
-                                 if (setting->enum_idx == MENU_ENUM_LABEL_VIDEO_HW_DECODE
-                                       && !video_driver_hw_decode_offered((unsigned)val))
-                                    continue;
-                                 /* Size and Opacity: Default, then 10 %
-                                  * and up */
-                                 if (     setting->enum_idx >= MENU_ENUM_LABEL_VIDEO_SCREEN_SIZE
-                                       && setting->enum_idx <= MENU_ENUM_LABEL_VIDEO_SCREEN_OPACITY_LAST
-                                       && val > 0 && val < 10)
-                                    continue;
-                                 /* Mouse Index: the mice there are, and
-                                  * the one chosen now whatever it is */
-                                 if (     setting->enum_idx >= MENU_ENUM_LABEL_INPUT_MOUSE_INDEX
-                                       && setting->enum_idx <= MENU_ENUM_LABEL_INPUT_MOUSE_INDEX_LAST
-                                       && val != (int)orig_value
-                                       && !input_config_mouse_offered((unsigned)val))
-                                    continue;
-                                 /* Keyboard Index: "All" and the
-                                  * keyboards there are */
-                                 if (menu_displaylist_keyboard_index(setting))
-                                 {
-                                    if (     val > 0 && val != (int)orig_value
-                                          && !input_config_get_keyboard_display_name(val - 1))
-                                       continue;
-                                    if (val != (int)orig_value)
-                                       menu_setting_keyboard_index_name(val,
-                                             row, sizeof(val_s));
-                                 }
-                                 setting_uint_set(setting, val);
-                                 if (     val == (int)orig_value
-                                       || !menu_displaylist_keyboard_index(setting))
-                                    setting->actions->repr(setting,
-                                          row, sizeof(val_s));
-                                 menu_displaylist_lend_commit(&menu_displaylist_setting_lend, row, strlen(row));
-                                 if (menu_entries_append(info->list,
-                                          row,
-                                          val_d_row,
-                                          MENU_ENUM_LABEL_NO_ITEMS,
-                                          setting_type, val, 0, NULL))
-                                    count++;
-
-                                 if (!checked_found && val == (int)orig_value)
-                                 {
-                                    checked       = entry_index;
-                                    checked_found = true;
-                                 }
-
-                                 entry_index++;
-                              }
-
-                              setting_uint_set(setting, orig_value);
-                           }
-                           else
-                           {
-                              for (i = i_min; i <= i_max; i += i_step)
-                              {
-                                 char val_s[16];
-                                 int val = i;
-                                 char *row = menu_displaylist_lend_room(&menu_displaylist_setting_lend, val_s, sizeof(val_s));
-                                 snprintf(row, sizeof(val_s), "%d", val);
-                                 menu_displaylist_lend_commit(&menu_displaylist_setting_lend, row, strlen(row));
-                                 if (menu_entries_append(info->list,
-                                          row,
-                                          val_d_row,
-                                          MENU_ENUM_LABEL_NO_ITEMS,
-                                          setting_type, val, 0, NULL))
-                                    count++;
-
-                                 if (!checked_found && val == (int)orig_value)
-                                 {
-                                    checked       = entry_index;
-                                    checked_found = true;
-                                 }
-
-                                 entry_index++;
-                              }
-                           }
-
-                           if (checked_found)
-                           {
-                              menu_file_list_cbs_t *cbs  = (menu_file_list_cbs_t*)info->list->list[checked].actiondata;
-                              if (cbs)
-                                 cbs->checked            = true;
-                              menu_st->selection_ptr     = checked;
-                           }
-                        }
-                        break;
-                     default:
-                        break;
-                  }
-               }
-            }
-
-            info->flags |= MD_FLAG_NEED_REFRESH
-                         | MD_FLAG_NEED_PUSH;
-            break;
-
          case DISPLAYLIST_NONE:
             break;
       }
