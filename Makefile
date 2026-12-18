@@ -74,6 +74,13 @@ endif
 
 ifneq ($(findstring Win32,$(OS)),)
    LDFLAGS += -static-libgcc -lwinmm -limm32
+   # Discard unused import thunks and data without splitting every
+   # function and variable into separate COFF sections.
+   ifneq ($(DEBUG), 1)
+      ifeq ($(SANITIZER),)
+         LDFLAGS += -Wl,--gc-sections
+      endif
+   endif
 endif
 
 include Makefile.common
