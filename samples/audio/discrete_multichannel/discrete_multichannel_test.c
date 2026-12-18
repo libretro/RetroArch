@@ -2330,6 +2330,24 @@ static void pending_identity_case(bool wide)
    if (cap_frames == 64)
       for (f = 0; f < 128; f++)
          CHECK(cap[f] == expected[f] / 32768.0f, "identity retry sample order");
+#ifdef HAVE_MENU
+   if (!wide)
+   {
+      memset(st->pipe_scratch, 0x5a, 64 * 4);
+      audio_driver_pipeline_render(st, audio_menu_silence_int16, 64,
+            AUDIO_LAYOUT_STEREO, 0);
+      CHECK(st->pipe_pending == (const uint8_t*)(audio_menu_silence_int16 + 62)
+            && st->pipe_pending_bytes == 33 * 4, "menu retry borrows static silence");
+      audio_driver_pipeline_retry(st);
+      audio_driver_pipeline_retry(st);
+      CHECK(!st->pipe_pending_bytes && cap_frames == 128, "menu retry frame count");
+      for (f = 0; f < 64 * 4; f++)
+         CHECK(st->pipe_scratch[f] == 0x5a, "menu retry staged silence");
+      if (cap_frames == 128)
+         for (f = 128; f < 256; f++)
+            CHECK(cap[f] == 0.0f, "menu retry silence changed");
+   }
+#endif
 }
 
 static ssize_t canonical_byte_retry(void *d, const void *buf, size_t size)
