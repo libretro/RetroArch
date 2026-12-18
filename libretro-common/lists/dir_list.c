@@ -706,6 +706,8 @@ struct dir_list_iter_frame
    size_t       dir_len;  /* prefix length, also restored on pop    */
 };
 
+enum { DIR_LIST_INLINE_FRAMES = 4 };
+
 struct dir_list_iter
 {
    dir_list_emit_t emit;
@@ -714,9 +716,9 @@ struct dir_list_iter
    unsigned char *lengths;
    struct string_list *list;             /* borrowed                 */
    char               *path;             /* shared prefix buffer     */
-   struct dir_list_iter_frame *stack;
+   struct dir_list_iter_frame *overflow;
    size_t              depth;            /* frames in use            */
-   size_t              cap;              /* frames allocated         */
+   size_t              cap;              /* total frame capacity     */
    bool                include_dirs;
    bool                include_hidden;
    bool                include_compressed;
@@ -727,6 +729,16 @@ struct dir_list_iter
    bool                failed;
 };
 
+/* Flat walks only access frame zero. Recursive walks keep their first
+ * frames in the iterator allocation even after the stack grows. */
+static struct dir_list_iter_frame *dir_list_iter_frame_at(
+      dir_list_iter_t *iter, size_t index)
+{
+   if (index < DIR_LIST_INLINE_FRAMES)
+      return (struct dir_list_iter_frame*)(iter + 1) + index;
+   return iter->overflow + (index - DIR_LIST_INLINE_FRAMES);
+}
+
 static bool dir_list_iter_push(dir_list_iter_t *iter,
       struct RDIR *entry, size_t dir_len)
 {
@@ -734,17 +746,15 @@ static bool dir_list_iter_push(dir_list_iter_t *iter,
    if (iter->depth == iter->cap)
    {
       size_t new_cap = iter->cap * 2;
-      bool embedded = iter->stack == (struct dir_list_iter_frame*)(iter + 1);
-      struct dir_list_iter_frame *new_stack = (struct dir_list_iter_frame*)
-            realloc(embedded ? NULL : iter->stack, new_cap * sizeof(*new_stack));
-      if (!new_stack)
+      struct dir_list_iter_frame *overflow = (struct dir_list_iter_frame*)
+            realloc(iter->overflow,
+                  (new_cap - DIR_LIST_INLINE_FRAMES) * sizeof(*overflow));
+      if (!overflow)
          return false;
-      if (embedded)
-         memcpy(new_stack, iter->stack, iter->depth * sizeof(*new_stack));
-      iter->stack = new_stack;
-      iter->cap   = new_cap;
+      iter->overflow = overflow;
+      iter->cap      = new_cap;
    }
-   frame              = &iter->stack[iter->depth++];
+   frame              = dir_list_iter_frame_at(iter, iter->depth++);
    frame->entry       = entry;
    frame->dir_len     = dir_len;
    return true;
@@ -757,15 +767,14 @@ static dir_list_iter_t *dir_list_iter_init(const char *dir, const char *ext,
    dir_list_iter_t *iter;
    struct RDIR *entry;
    size_t dir_len, ext_bytes, count, base;
-   size_t frames = recursive ? 4 : 1;
+   size_t frames = recursive ? DIR_LIST_INLINE_FRAMES : 1;
    char *storage;
 
    if (!dir || (!list && !emit))
       return NULL;
 
-   /* Keep shallow walks in one allocation. Only deeper recursion
-    * moves the frames to a separate growable stack. */
-   base = sizeof(*iter) + frames * sizeof(*iter->stack)
+   /* Only deeper recursion needs a second allocation. */
+   base = sizeof(*iter) + frames * sizeof(struct dir_list_iter_frame)
          + (emit ? 0 : PATH_MAX_LENGTH);
    count = dir_list_filter_size(ext, &ext_bytes);
    if (ext_bytes > (size_t)-1 - base || count > (size_t)-1 - base - ext_bytes)
@@ -773,9 +782,8 @@ static dir_list_iter_t *dir_list_iter_init(const char *dir, const char *ext,
    if (!(iter = (dir_list_iter_t*)malloc(base + ext_bytes + count)))
       return NULL;
    memset(iter, 0, sizeof(*iter));
-   iter->stack = (struct dir_list_iter_frame*)(iter + 1);
    iter->cap   = frames;
-   storage     = (char*)(iter->stack + frames);
+   storage     = (char*)((struct dir_list_iter_frame*)(iter + 1) + frames);
    if (!emit)
       iter->path = storage + ext_bytes + count;
 
@@ -873,7 +881,7 @@ int dir_list_iter_step(dir_list_iter_t *iter,
 
    while (iter->depth)
    {
-      struct dir_list_iter_frame *frame = &iter->stack[iter->depth - 1];
+      struct dir_list_iter_frame *frame = dir_list_iter_frame_at(iter, iter->depth - 1);
       struct RDIR *entry                = frame->entry;
       size_t dir_len                    = frame->dir_len;
       const char *name;
@@ -1020,9 +1028,9 @@ void dir_list_iter_free(dir_list_iter_t *iter)
    if (!iter)
       return;
    for (i = 0; i < iter->depth; i++)
-      retro_closedir(iter->stack[i].entry);
-   if (iter->stack != (struct dir_list_iter_frame*)(iter + 1))
-      free(iter->stack);
+      retro_closedir(dir_list_iter_frame_at(iter, i)->entry);
+   if (iter->overflow)
+      free(iter->overflow);
    free(iter);
 }
 
