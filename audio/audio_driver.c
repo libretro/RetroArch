@@ -1918,6 +1918,20 @@ static INLINE bool audio_driver_is_71_to_51(unsigned ch, unsigned och,
          && (layout == AUDIO_LAYOUT_5POINT1 || layout == AUDIO_LAYOUT_5POINT1_SURROUND);
 }
 
+/* A 7.1 frame has distinct back and side pairs. Keep the upmixed pair
+ * absent from the source, and replace centre, LFE and the supplied pair. */
+static INLINE unsigned audio_driver_51_to_71_pair(unsigned ch, unsigned och,
+      uint32_t positions, uint32_t layout)
+{
+   if (layout != AUDIO_LAYOUT_7POINT1 || och != 8 || ch != 4)
+      return 0;
+   if (positions == (AUDIO_LAYOUT_5POINT1 & ~AUDIO_LAYOUT_STEREO))
+      return 4;
+   if (positions == (AUDIO_LAYOUT_5POINT1_SURROUND & ~AUDIO_LAYOUT_STEREO))
+      return 6;
+   return 0;
+}
+
 static INLINE bool audio_driver_can_borrow_extras(const audio_driver_state_t *st,
       bool floating, bool int16_path)
 {
@@ -1937,7 +1951,9 @@ static INLINE bool audio_driver_can_borrow_extras(const audio_driver_state_t *st
    return audio_driver_has_quad_pairs(st) ||
          audio_driver_has_full_layout(st, st->out_layout, st->out_channels) ||
          (!st->virtualize &&
-          (audio_driver_is_71_to_51(st->extra.channels, st->out_channels,
+          (audio_driver_51_to_71_pair(st->extra.channels, st->out_channels,
+                st->extra.positions, st->out_layout) ||
+           audio_driver_is_71_to_51(st->extra.channels, st->out_channels,
                 st->extra.positions, st->out_layout) ||
            audio_driver_is_71_to_quad(st->extra.channels, st->out_channels,
                 st->extra.positions, st->out_layout) ||
@@ -4719,43 +4735,6 @@ static unsigned audio_driver_extra_prefix(unsigned ch, unsigned och,
    return 2;
 }
 
-/* A 7.1 frame has distinct back and side pairs. Keep the upmixed pair
- * absent from the source, and replace centre, LFE and the supplied pair. */
-static INLINE unsigned audio_driver_51_to_71_pair(unsigned ch, unsigned och,
-      uint32_t positions, uint32_t layout)
-{
-   if (layout != AUDIO_LAYOUT_7POINT1 || och != 8 || ch != 4)
-      return 0;
-   if (positions == (AUDIO_LAYOUT_5POINT1 & ~AUDIO_LAYOUT_STEREO))
-      return 4;
-   if (positions == (AUDIO_LAYOUT_5POINT1_SURROUND & ~AUDIO_LAYOUT_STEREO))
-      return 6;
-   return 0;
-}
-
-static INLINE bool audio_driver_copy_51_to_71(void *dev, const void *src,
-      size_t first, size_t frames, size_t sample, unsigned ch, unsigned och,
-      uint32_t positions, uint32_t layout)
-{
-   size_t f;
-   unsigned pair = audio_driver_51_to_71_pair(ch, och, positions, layout);
-   if (!pair)
-      return false;
-   for (f = 0; f < frames; f++)
-   {
-      const uint8_t *in = (const uint8_t*)src + (first + f) * 4 * sample;
-      uint8_t *out = (uint8_t*)dev + f * 8 * sample;
-      if (pair == 6)
-      {
-         memcpy(out + 2 * sample, in, 2 * sample);
-         memcpy(out + 6 * sample, in + 2 * sample, 2 * sample);
-      }
-      else
-         memcpy(out + 2 * sample, in, 4 * sample);
-   }
-   return true;
-}
-
 static INLINE bool audio_driver_copy_matching_extra(void *dev, const void *input,
       size_t first, size_t frames, size_t sample, unsigned ch, unsigned och,
       uint32_t positions, uint32_t layout)
@@ -4809,6 +4788,33 @@ static INLINE struct audio_surround_view audio_driver_surround_view(audio_driver
    return v;
 }
 
+static INLINE bool audio_driver_copy_51_to_71(void *dev, audio_driver_state_t *st,
+      size_t first, size_t frames, size_t sample, unsigned ch, unsigned och,
+      uint32_t positions, uint32_t layout)
+{
+   struct audio_surround_view vsrc;
+   const uint8_t *src;
+   size_t f;
+   unsigned pair = audio_driver_51_to_71_pair(ch, och, positions, layout);
+   if (!pair)
+      return false;
+   vsrc = audio_driver_surround_view(st);
+   src = sample == sizeof(float) ? (const uint8_t*)vsrc.samples : (const uint8_t*)vsrc.pcm;
+   for (f = 0; f < frames; f++)
+   {
+      const uint8_t *in = src + (first + f) * vsrc.stride * sample;
+      uint8_t *out = (uint8_t*)dev + f * 8 * sample;
+      if (pair == 6)
+      {
+         memcpy(out + 2 * sample, in, 2 * sample);
+         memcpy(out + 6 * sample, in + vsrc.last * sample, 2 * sample);
+      }
+      else
+         memcpy(out + 2 * sample, in, 4 * sample);
+   }
+   return true;
+}
+
 /* @dev holds frames [@first, @first + @frames) of the flush */
 static void audio_driver_extra_merge_layout_f32(audio_driver_state_t *audio_st,
       float *dev, size_t first, size_t frames, uint32_t into_layout,
@@ -4839,21 +4845,22 @@ static void audio_driver_extra_merge_layout_f32(audio_driver_state_t *audio_st,
       pair = audio_driver_51_to_71_pair(ch, och, pos, dev_layout);
       if (pair)
       {
+         struct audio_surround_view vsrc = audio_driver_surround_view(audio_st);
          const float scale = 1.0f / 32768.0f;
          for (f = 0; f < frames; f++, dev += 8)
          {
-            const int16_t *src = audio_st->extra.read_i + (first + f) * 4;
+            const int16_t *src = vsrc.pcm + (first + f) * vsrc.stride;
             dev[2] = src[0] * scale;
             dev[3] = src[1] * scale;
-            dev[pair] = src[2] * scale;
-            dev[pair + 1] = src[3] * scale;
+            dev[pair] = src[vsrc.last] * scale;
+            dev[pair + 1] = src[vsrc.last + 1] * scale;
          }
          return;
       }
    }
    if (!audio_st->extra.read_int16 && (audio_driver_copy_matching_extra(dev,
             audio_st->extra.read_f, first, frames, sizeof(float), ch, och, pos, dev_layout)
-         || audio_driver_copy_51_to_71(dev, audio_st->extra.read_f,
+         || audio_driver_copy_51_to_71(dev, audio_st,
             first, frames, sizeof(float), ch, och, pos, dev_layout)))
       return;
    if (audio_driver_is_51_to_quad(ch, och, pos, dev_layout))
@@ -5004,7 +5011,7 @@ static void audio_driver_extra_merge_s16(audio_driver_state_t *audio_st,
    size_t f;
    if (audio_driver_copy_matching_extra(dev, audio_st->extra.read_i,
             first, frames, sizeof(int16_t), ch, och, pos, dev_layout)
-         || audio_driver_copy_51_to_71(dev, audio_st->extra.read_i,
+         || audio_driver_copy_51_to_71(dev, audio_st,
             first, frames, sizeof(int16_t), ch, och, pos, dev_layout))
       return;
    if (audio_driver_is_51_to_quad(ch, och, pos, dev_layout))

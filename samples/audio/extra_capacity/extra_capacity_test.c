@@ -1559,9 +1559,11 @@ static void check_borrowed_surround_remap(void)
    int16_t pcm[11 * 7], compact_i[6 * 7];
    float samples[11 * 7], compact_f[6 * 7];
    static const unsigned from[] = { AUDIO_LAYOUT_7POINT1, AUDIO_LAYOUT_7POINT1,
-      AUDIO_LAYOUT_7POINT1, AUDIO_LAYOUT_5POINT1, AUDIO_LAYOUT_5POINT1_SURROUND };
+      AUDIO_LAYOUT_7POINT1, AUDIO_LAYOUT_5POINT1, AUDIO_LAYOUT_5POINT1_SURROUND,
+      AUDIO_LAYOUT_5POINT1, AUDIO_LAYOUT_5POINT1_SURROUND };
    static const unsigned to[] = { AUDIO_LAYOUT_5POINT1, AUDIO_LAYOUT_5POINT1_SURROUND,
-      AUDIO_LAYOUT_QUAD, AUDIO_LAYOUT_QUAD, AUDIO_LAYOUT_QUAD };
+      AUDIO_LAYOUT_QUAD, AUDIO_LAYOUT_QUAD, AUDIO_LAYOUT_QUAD,
+      AUDIO_LAYOUT_7POINT1, AUDIO_LAYOUT_7POINT1 };
    unsigned mode, i;
    for (i = 0; i < ARRAY_SIZE(pcm); i++)
    {
@@ -1578,8 +1580,13 @@ static void check_borrowed_surround_remap(void)
       unsigned width = packed ? ch + 2 : 11;
       unsigned och = audio_layout_channels(to[route]);
       const void *input = floating ? (const void*)samples : (const void*)pcm;
-      int16_t actual_i[36] = {0}, expected_i[36] = {0};
-      float actual_f[36] = {0}, expected_f[36] = {0};
+      int16_t actual_i[48], expected_i[48];
+      float actual_f[48], expected_f[48];
+      for (i = 0; i < ARRAY_SIZE(actual_i); i++)
+      {
+         actual_i[i] = expected_i[i] = (int16_t)(i * 43 + 1);
+         actual_f[i] = expected_f[i] = actual_i[i] / 32768.0f;
+      }
       memset(&st, 0, sizeof(st));
       st.resampler = &sinc_resampler;
       st.resampler_quality = RESAMPLER_QUALITY_NORMAL;
