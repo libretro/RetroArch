@@ -12278,17 +12278,19 @@ static size_t setting_get_string_representation_smb_password(
       rarch_setting_t *setting,
       char *s, size_t len)
 {
-   if (!setting)
+   const char *password;
+
+   if (!setting || !len)
       return 0;
 
-   if (!setting->value.target.string || !*setting->value.target.string)
+   password = setting->value.target.string;
+   if (!password || !*password)
       strlcpy(s, msg_hash_to_str(MENU_ENUM_LABEL_VALUE_NOT_AVAILABLE), len);
    else
    {
       size_t i;
-      size_t pass_len = strlen(setting->value.target.string);
 
-      for (i = 0; i < pass_len && i < (len - 1); i++)
+      for (i = 0; i < len - 1 && password[i]; i++)
          s[i] = '*';
       s[i] = '\0';
    }
