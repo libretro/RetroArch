@@ -329,6 +329,24 @@ static size_t downmix_six_f32_sse2(float *out, int16_t *pcm, const float *in,
    return f;
 }
 
+/* Rewind always writes packed pairs. Read the second frame first
+ * and step back through the output without a per-pair format check. */
+#if defined(__GNUC__)
+__attribute__((noinline))
+#endif
+static size_t downmix_reverse_eight_f32_sse2(float *out, const float *in,
+      size_t frames, const __m128 *__restrict g)
+{
+   size_t f;
+   for (f = 0; f + 2 <= frames; f += 2, in += 16)
+   {
+      __m128 acc = downmix_four_channels_sse2(_mm_setzero_ps(), in + 8, in, g);
+      acc = downmix_four_channels_sse2(acc, in + 12, in + 4, g + 4);
+      _mm_storeu_ps(out + 2 * (frames - f - 2), acc);
+   }
+   return f;
+}
+
 /* Forward float output needs neither reversal nor PCM conversion. Keep
  * this loop separate so the local gain table can stay in registers.
  * Only the gains are disjoint by construction. */
@@ -468,6 +486,23 @@ static size_t downmix_f32_simd(float *out, int16_t *pcm, const float *in, size_t
    }
    if ((n == 6 || n == 8) && !pcm && !reverse)
       return downmix_forward_f32_sse2(out, in, frames, g, stride, n);
+   if (n == 8 && !pcm && reverse && stride == 2)
+      return downmix_reverse_eight_f32_sse2(out, in, frames, g);
+   if (n == 5)
+   {
+      for (; f + 2 <= frames; f += 2, in += 10)
+      {
+         size_t o = (reverse ? frames - f - 2 : f) * stride;
+         __m128 acc = downmix_four_channels_sse2(_mm_setzero_ps(),
+               in + first, in + second, g);
+         /* Read only the last sample of each frame for the fifth gain. */
+         __m128 xy = _mm_unpacklo_ps(_mm_load_ss(in + first + 4),
+               _mm_load_ss(in + second + 4));
+         acc = _mm_add_ps(acc, _mm_mul_ps(_mm_unpacklo_ps(xy, xy), g[4]));
+         downmix_store_f32_sse2(out, pcm, o, stride, acc);
+      }
+      return f;
+   }
    if (n == 4 || n == 8)
    {
       for (; f + 2 <= frames; f += 2, in += 2 * n)
