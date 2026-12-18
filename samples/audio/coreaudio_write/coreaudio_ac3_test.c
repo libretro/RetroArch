@@ -225,10 +225,27 @@ int main(void)
    assert(hog == -1 && mixing && !listening && !registered);
    assert(physical.mFormatID == kAudioFormatLinearPCM);
    /* A fallback on the first descriptor must not mask a later exact rate. */
+   memset(&dev, 0, sizeof(dev));
+   dev.channels = 6;
+   dev.layout = AUDIO_LAYOUT_5POINT1;
+   dev.nonblock = true;
+   retro_atomic_size_init(&dev.filled, 0);
    formats[0] = formats[1];
    formats[1].mSampleRateRange.mMinimum = formats[1].mSampleRateRange.mMaximum = 44100;
    assert(ca_digital_open(&dev, 44100, 64));
    assert(dev.digital.rate == 44100 && physical.mSampleRate == 44100);
+   {
+      static float three_blocks[3 * 1536 * 6];
+      /* One nonblocking call can encode both free slots. The remaining
+       * block stays with the caller until a complete slot is released. */
+      assert(coreaudio_write(&dev, three_blocks, sizeof(three_blocks)) ==
+            (ssize_t)(2 * sizeof(pcm)));
+      assert(!coreaudio_write(&dev, pcm, sizeof(pcm)));
+      list.mBuffers[0].mData = out;
+      list.mBuffers[0].mDataByteSize = sizeof(out);
+      ca_digital_render(0,NULL,NULL,NULL,&list,NULL,&dev);
+      assert(coreaudio_write(&dev, pcm, sizeof(pcm)) == (ssize_t)sizeof(pcm));
+   }
    ca_digital_close(&dev);
    free(dev.buffer);
    puts("CoreAudio AC-3 negotiation, rollback, burst accounting and invalidation passed");

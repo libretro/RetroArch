@@ -1997,7 +1997,9 @@ static ssize_t coreaudio_write(void *data, const void *buf_, size_t len)
       }
 
 #ifdef CORE_AUDIO_HAS_DIGITAL
-      if (dev->digital.encoder && to_write && samples && rb_write_avail(dev))
+      /* A commit stops at a burst boundary. Let the next iteration
+       * sample queue space once before deciding whether to wait. */
+      if (dev->digital.encoder && to_write && samples)
          continue;
 #endif
       if (!samples || dev->nonblock)
