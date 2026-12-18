@@ -7157,7 +7157,7 @@ static void audio_driver_flush_view(audio_driver_state_t *audio_st,
     * (or a plain copy at unity gain) - no int16<->float conversion - which
     * is the whole point of float audio negotiation. */
    /* Decide whether anything downstream actually needs to write to the
-    * pre-resample buffer.  Only four things ever produce into input_data:
+    * pre-resample buffer. Contiguous stereo may need input_data for
     * the s16 -> float conversion, a non-unity gain scale, the in-process
     * synth sum, and the DSP chain (which processes in place because the
     * core's buffer is const).  When none of them applies - a float-native
@@ -7177,7 +7177,9 @@ static void audio_driver_flush_view(audio_driver_state_t *audio_st,
       bool synth_on   = midi_driver_synth_active() && audio_st->synth_buf
             && midi_driver_render_audio(audio_st->synth_buf, samples >> 1,
                   (unsigned)audio_st->input);
-      bool copy_input = !is_float
+      /* Gather wide fronts into writable input even at unity so the
+       * staged output can clamp or mix them in place. */
+      bool copy_input = view || !is_float
             || (audio_volume_gain != 1.0f)
             || synth_on
 #ifdef HAVE_DSP_FILTER
@@ -7261,9 +7263,6 @@ static void audio_driver_flush_view(audio_driver_state_t *audio_st,
 
          src_data.data_in            = audio_st->input_data;
       }
-      /* Unity gain still uses the transport front buffer. */
-      if (is_float && view && src_data.data_in == data)
-         audio_driver_front_float((float*)view->dst, view, samples >> 1, 1.0f, NULL);
    }
 
    src_data.input_frames             = samples >> 1;

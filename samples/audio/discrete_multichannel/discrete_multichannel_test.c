@@ -1568,7 +1568,16 @@ static void check_wide_float_gain(void)
          st->src_ratio_orig = st->src_ratio_curr = 1.0;
       }
       audio_driver_scale_clamp = NULL;
+      memset(st->multi_fold, 0xa5, sizeof(float) * 257 * 2);
+      memset(st->output_samples_buf, 0xa5, sizeof(float) * 257 * 2);
       audio_driver_sample_batch_multi_float(scaled, 257, 6, AUDIO_LAYOUT_5POINT1);
+      for (i = 0; i < sizeof(float) * 257 * 2; i++)
+         if (((uint8_t*)st->multi_fold)[i] != 0xa5 ||
+               (pass && ((uint8_t*)st->output_samples_buf)[i] != 0xa5))
+         {
+            CHECK(0, "wide unity gain used redundant scratch (unity rate %u)", (unsigned)pass);
+            break;
+         }
       CHECK(n == cap_frames && !memcmp(cap, expected, n * 6 * sizeof(float)),
             "wide float gain changed samples");
    }
@@ -1608,7 +1617,7 @@ static void record_folded_playback_case(bool floating, uint32_t source_layout,
    }
    else
       audio_driver_sample_batch_multi_int16(input, frames, channels, source_layout);
-   if ((!floating || scaled) && channels == 6 && device_layout == AUDIO_LAYOUT_5POINT1)
+   if (channels == 6 && device_layout == AUDIO_LAYOUT_5POINT1)
       for (i = 0; i < st->multi_fold_frames * 2 * sizeof(float); i++)
          if (((uint8_t*)st->multi_fold)[i] != 0xa5)
          {
