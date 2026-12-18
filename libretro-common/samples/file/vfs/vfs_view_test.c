@@ -376,6 +376,23 @@ static int64_t RETRO_CALLCONV failed_read_cb(struct retro_vfs_file_handle *f,
    return -1;
 }
 
+static unsigned copy_views;
+static bool lend_once;
+static int64_t RETRO_CALLCONV copy_view_cb(struct retro_vfs_file_handle *f,
+      uint64_t len, const uint8_t **ptr)
+{
+   int64_t pos = retro_vfs_file_tell_impl(f);
+   if ((lend_once && copy_views) || pos < 0 || pos > FILE_LEN)
+      return -1;
+   if (len > (uint64_t)(FILE_LEN - pos))
+      len = FILE_LEN - pos;
+   if (retro_vfs_file_seek_impl(f, pos + len, RETRO_VFS_SEEK_POSITION_START) < 0)
+      return -1;
+   copy_views++;
+   *ptr = body + pos;
+   return (int64_t)len;
+}
+
 static void test_short_io(void)
 {
    const char *copy = "vfs_view_copy.bin";
@@ -393,7 +410,25 @@ static void test_short_io(void)
    shim_iface.read = failed_read_cb;
    filestream_vfs_init(&info);
    CHECK(filestream_cmp(FIXTURE, copy) != 0, "read error is not equality");
+   /* No read callback can succeed. Each lend must survive all the
+    * short writes on the destination before the next source call. */
+   info.required_interface_version = 7;
+   shim_iface.view = copy_view_cb;
+   filestream_vfs_init(&info);
+   CHECK(filestream_copy(FIXTURE, copy) == 0 && copy_views >= 2,
+         "copy writes lent spans without reading into scratch");
    install_shim_vfs(false);
+   CHECK(filestream_matches_buf(copy, body, FILE_LEN), "lent copy contents");
+   copy_views = 0;
+   lend_once = true;
+   shim_iface.view = copy_view_cb;
+   shim_iface.read = short_read_cb;
+   shim_iface.write = short_write_cb;
+   filestream_vfs_init(&info);
+   CHECK(filestream_copy(FIXTURE, copy) == 0 && copy_views == 1,
+         "copy switches from a lent span to short reads");
+   install_shim_vfs(false);
+   CHECK(filestream_matches_buf(copy, body, FILE_LEN), "mixed copy contents");
    filestream_delete(copy);
 }
 

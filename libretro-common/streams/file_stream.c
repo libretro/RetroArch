@@ -1700,27 +1700,49 @@ int filestream_rename(const char *old_path, const char *new_path)
    return retro_vfs_file_rename_impl(old_path, new_path);
 }
 
-/* v1-only frontends: copy through their open/read/write, a large heap
- * buffer at a time.  The destination directory is created before the
- * destination is opened. */
+static bool filestream_copy_write(RFILE *dst, const uint8_t *p, int64_t n)
+{
+   for (;;)
+   {
+      int64_t written = filestream_write(dst, p, n);
+      if (written == n)
+         return true;
+      if (written <= 0 || written > n)
+         return false;
+      p += written;
+      n -= written;
+   }
+}
+
+/* When the VFS copy operation is unavailable, lend source spans to
+ * the destination until a regular read is needed. */
 static int filestream_copy_loop(const char *src, const char *dst)
 {
-   char   *buf                = NULL;
-   size_t  buf_len            = 256 * 1024;
-   int64_t n                  = 0;
-   int     ret                = -1;
-   RFILE  *fp_src             = NULL;
-   RFILE  *fp_dst             = NULL;
-   /* The directory is finished with before the first read. */
-   if (buf_len < PATH_MAX_LENGTH)
-      buf_len = PATH_MAX_LENGTH;
-   if (!(buf = (char*)malloc(buf_len)))
-      return -1;
+   char    small[512];
+   char   *buf     = NULL;
+   char   *scratch = small;
+   size_t  buf_len = 256 * 1024;
+   int64_t n;
+   int     ret     = -1;
+   RFILE  *fp_src  = NULL;
+   RFILE  *fp_dst  = NULL;
+   const uint8_t *span = NULL;
 
-   strlcpy(buf, dst, PATH_MAX_LENGTH);
-   path_basedir(buf);
-   if (!path_is_directory(buf))
-      path_mkdir(buf);
+   /* Reuse the bulk buffer for long paths. Most destinations fit
+    * on the stack, so a fully lent copy needs no scratch allocation. */
+   if (strlcpy(scratch, dst, sizeof(small)) >= sizeof(small))
+   {
+      if (buf_len < PATH_MAX_LENGTH)
+         buf_len = PATH_MAX_LENGTH;
+      if (!(buf = (char*)malloc(buf_len)))
+         return -1;
+      scratch = buf;
+      if (strlcpy(scratch, dst, PATH_MAX_LENGTH) >= PATH_MAX_LENGTH)
+         goto end;
+   }
+   path_basedir(scratch);
+   if (!path_is_directory(scratch))
+      path_mkdir(scratch);
 
    fp_src = filestream_open(src, RETRO_VFS_FILE_ACCESS_READ,
          RETRO_VFS_FILE_ACCESS_HINT_SEQUENTIAL_BULK);
@@ -1731,21 +1753,26 @@ static int filestream_copy_loop(const char *src, const char *dst)
    if (!fp_dst)
       goto end;
 
-   while ((n = filestream_read(fp_src, buf, buf_len)) > 0)
+   /* Only touch fp_dst until it has consumed the entire span. */
+   while ((n = filestream_view(fp_src, buf_len, &span)) > 0)
    {
-      const char *p = buf;
-      if (n > (int64_t)buf_len)
+      if (!span || n > (int64_t)buf_len
+            || !filestream_copy_write(fp_dst, span, n))
          goto end;
-      for (;;)
-      {
-         int64_t written = filestream_write(fp_dst, p, n);
-         if (written == n)
-            break;
-         if (written <= 0 || written > n)
+      span = NULL;
+   }
+   if (n < 0)
+   {
+      /* Bulk reads normally bypass read-ahead. Stop probing once
+       * lending ends and continue at the first unread byte. */
+      if (!buf && !(buf = (char*)malloc(buf_len)))
+         buf_len = sizeof(small);
+      else
+         scratch = buf;
+      while ((n = filestream_read(fp_src, scratch, buf_len)) > 0)
+         if (n > (int64_t)buf_len
+               || !filestream_copy_write(fp_dst, (const uint8_t*)scratch, n))
             goto end;
-         p += written;
-         n -= written;
-      }
    }
    ret = (n < 0) ? -1 : 0;
 
