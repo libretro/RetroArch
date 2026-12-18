@@ -55,6 +55,7 @@
 #include <queues/task_queue.h>
 
 #include "dinput_joypad.h"
+#include "../common/win_raw_device_list.h"
 
 #ifndef __XINPUT_JOYPAD_H
 #define __XINPUT_JOYPAD_H
@@ -469,31 +470,18 @@ static void dinput_hid_dev_cache_build(struct dinput_enum_job *job,
       dinput_hid_dev_cache_entry_t *local_hid)
 {
    RAWINPUTDEVICELIST local_raw[DINPUT_LOCAL_DEVICES];
-   PRAWINPUTDEVICELIST raw_devs      = local_raw;
+   PRAWINPUTDEVICELIST raw_devs;
    dinput_hid_dev_cache_entry_t *hid = local_hid;
-   UINT capacity = ARRAY_SIZE(local_raw);
    UINT num_raw_devs;
    unsigned i;
 
    job->hid_cache     = NULL;
    job->hid_cache_cnt = 0;
 
-   /* On insufficient space Windows reports the required capacity.
-    * Only the return value counts devices present at the actual read. */
-   num_raw_devs = GetRawInputDeviceList(raw_devs, &capacity, sizeof(*raw_devs));
-   if (num_raw_devs == (UINT)-1)
-   {
-      if (capacity <= ARRAY_SIZE(local_raw)
-            || capacity > (size_t)-1 / sizeof(*raw_devs))
-         return;
-      if (!(raw_devs = (PRAWINPUTDEVICELIST)
-               malloc(capacity * sizeof(*raw_devs))))
-         return;
-      num_raw_devs = GetRawInputDeviceList(raw_devs, &capacity, sizeof(*raw_devs));
-      if (num_raw_devs == (UINT)-1)
-         goto done;
-   }
-
+   raw_devs = win_raw_device_list_read(local_raw, ARRAY_SIZE(local_raw),
+         &num_raw_devs);
+   if (!raw_devs)
+      return;
    if (!num_raw_devs)
       goto done;
    if (num_raw_devs > DINPUT_LOCAL_DEVICES)

@@ -56,6 +56,7 @@
 #include "../common/sony_pad_output.h"
 #include "../common/input_ignore_devices.h"
 #include "../common/win_pad_ident.h"
+#include "../common/win_raw_device_list.h"
 #include "../common/hid_sjoy_output.h"
 #include "../common/output_writer.h"
 #include "../common/sony_pad_motion.h"
@@ -2190,27 +2191,13 @@ static bool winraw_joypad_register_devices(void)
 /* Enumerate devices already connected at init time */
 static void winraw_joypad_enumerate_devices(void)
 {
-   UINT num_devices = 0;
-   RAWINPUTDEVICELIST *dev_list;
-   UINT i;
+   RAWINPUTDEVICELIST local_raw[32];
+   UINT i, num_devices;
+   RAWINPUTDEVICELIST *dev_list = win_raw_device_list_read(local_raw,
+         ARRAY_SIZE(local_raw), &num_devices);
 
-   if (GetRawInputDeviceList(NULL, &num_devices,
-       sizeof(RAWINPUTDEVICELIST)) != 0)
-      return;
-   if (num_devices == 0)
-      return;
-
-   dev_list = (RAWINPUTDEVICELIST*)calloc(num_devices,
-      sizeof(RAWINPUTDEVICELIST));
    if (!dev_list)
       return;
-
-   if (GetRawInputDeviceList(dev_list, &num_devices,
-      sizeof(RAWINPUTDEVICELIST)) == (UINT)-1)
-   {
-      free(dev_list);
-      return;
-   }
 
    for (i = 0; i < num_devices; i++)
    {
@@ -2218,7 +2205,8 @@ static void winraw_joypad_enumerate_devices(void)
          winraw_joypad_add_device(dev_list[i].hDevice);
    }
 
-   free(dev_list);
+   if (dev_list != local_raw)
+      free(dev_list);
 }
 
 /* ------------------------------------------------------------------ */

@@ -29,7 +29,31 @@
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 
+static unsigned list_calls;
+static UINT test_count;
+
+static UINT WINAPI test_device_list(PRAWINPUTDEVICELIST devices,
+      PUINT capacity, UINT stride)
+{
+   UINT i;
+   if (!test_count)
+      return GetRawInputDeviceList(devices, capacity, stride);
+
+   list_calls++;
+   if (!devices || *capacity < test_count)
+   {
+      *capacity = test_count;
+      SetLastError(ERROR_INSUFFICIENT_BUFFER);
+      return devices ? (UINT)-1 : 0;
+   }
+   for (i = 0; i < test_count; i++)
+      devices[i].dwType = RIM_TYPEMOUSE;
+   return test_count;
+}
+
+#define GetRawInputDeviceList test_device_list
 #include "input/drivers_joypad/winraw_joypad.c"
+#undef GetRawInputDeviceList
 
 /* the frontend's; the user's list is the settings', here none */
 bool input_device_ignored(uint16_t vid, uint16_t pid)
@@ -127,6 +151,15 @@ int main(void)
    DWORD main_tid = GetCurrentThreadId();
    HWND  w;
    MSG   probe;
+
+   test_count = 3;
+   winraw_joypad_enumerate_devices();
+   CHECK(list_calls == 1, "read a short list without a size query");
+   list_calls = 0;
+   test_count = 65;
+   winraw_joypad_enumerate_devices();
+   CHECK(list_calls == 2, "retry a list larger than the local buffer");
+   test_count = 0;
 
    /* ---- read by the poll ----------------------------------------- */
    on_other_thread(do_init);
