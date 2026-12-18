@@ -68,7 +68,13 @@
 
 #include <audio/audio_mixer.h>
 #include <audio/audio_mix.h>
-#ifdef AUDIO_MIX_HAVE_AVX_TARGET
+#include <audio/conversion/simd.h>
+#if defined(AUDIO_HAVE_NEON) && !defined(AUDIO_MIX_NO_SIMD)
+#include <arm_neon.h>
+#define AUDIO_MIX_NEON_ADD
+static bool mix_has_neon;
+#endif
+#if defined(AUDIO_MIX_HAVE_AVX_TARGET) || defined(AUDIO_MIX_NEON_ADD)
 #include <features/features_cpu.h>
 #endif
 #include <audio/audio_resampler.h>
@@ -869,6 +875,8 @@ void audio_mixer_init(unsigned rate)
    if (features & RETRO_SIMD_AVX512)
       mix_volume = audio_mix_volume_AVX512;
 #endif
+#elif defined(AUDIO_MIX_NEON_ADD)
+   mix_has_neon = (cpu_features_get() & RETRO_SIMD_NEON) != 0;
 #endif
    s_rate = rate;
 
@@ -3086,6 +3094,23 @@ static void audio_mixer_add_scaled_s16(int16_t *dst, const int16_t *base,
    }
 }
 
+#ifdef AUDIO_MIX_NEON_ADD
+AUDIO_NEON_TARGET
+static void audio_mixer_add_s16_neon(int16_t *dst, const int16_t *base,
+      const int16_t *pcm, size_t samples)
+{
+   size_t i = 0;
+   for (; samples - i >= 8; i += 8)
+   {
+      int16x8_t a = vld1q_s16(base + i);
+      int16x8_t b = vld1q_s16(pcm + i);
+      vst1q_s16(dst + i, vqaddq_s16(a, b));
+   }
+   for (; i < samples; i++)
+      dst[i] = audio_mixer_sat_s16((int32_t)base[i] + pcm[i]);
+}
+#endif
+
 static INLINE void audio_mixer_add_s16(int16_t *dst, const int16_t *pcm,
       size_t samples, int32_t gain_q16)
 {
@@ -3101,6 +3126,13 @@ static INLINE void audio_mixer_add_s16(int16_t *dst, const int16_t *pcm,
       mix_unity_s16(dst, base, pcm, samples);
 #else
       size_t i;
+#ifdef AUDIO_MIX_NEON_ADD
+      if (mix_has_neon && samples >= 16)
+      {
+         audio_mixer_add_s16_neon(dst, base, pcm, samples);
+         return;
+      }
+#endif
       for (i = 0; i < samples; i++)
          dst[i] = audio_mixer_sat_s16((int32_t)base[i] + pcm[i]);
 #endif
