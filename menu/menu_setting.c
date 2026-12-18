@@ -2662,15 +2662,48 @@ struct setting_labels
    unsigned flags;
 };
 
+/* Player bindings are released together by menu_setting_free().
+ * The first name in each block owns it. Later rows borrow slices
+ * until the next block, even if the settings array moves. */
+struct bind_label_block
+{
+   char *next;
+   size_t remaining;
+};
+
 /* Generated names and descriptions often come from stack buffers.
  * Both live until the row is freed. Only the name owns the block. */
 static VIDEO_NOINLINE struct setting_labels setting_copy_labels_sized(
       const char *name, const char *description,
-      size_t name_size, size_t desc_size)
+      size_t name_size, size_t desc_size, struct bind_label_block *pool)
 {
+   enum { BIND_BLOCK_SIZE = 256 };
    struct setting_labels labels;
-   char *block       = name_size <= SIZE_MAX - desc_size
-         ? (char*)malloc(name_size + desc_size) : NULL;
+   char *block = NULL;
+   labels.flags = SD_FREE_FLAG_NAME;
+   if (name_size <= SIZE_MAX - desc_size)
+   {
+      size_t bytes = name_size + desc_size;
+      if (pool && bytes <= pool->remaining)
+      {
+         block            = pool->next;
+         labels.flags     = 0;
+      }
+      else if (pool && bytes <= BIND_BLOCK_SIZE / 2)
+      {
+         block = (char*)malloc(BIND_BLOCK_SIZE);
+         if (block)
+            pool->remaining = BIND_BLOCK_SIZE;
+      }
+
+      if (block)
+      {
+         pool->next       = block + bytes;
+         pool->remaining -= bytes;
+      }
+      else
+         block = (char*)malloc(bytes);
+   }
 
    if (!block)
    {
@@ -2684,7 +2717,6 @@ static VIDEO_NOINLINE struct setting_labels setting_copy_labels_sized(
    memcpy(block + name_size, description, desc_size);
    labels.name        = block;
    labels.description = block + name_size;
-   labels.flags       = SD_FREE_FLAG_NAME;
    return labels;
 }
 
@@ -2692,7 +2724,7 @@ static VIDEO_NOINLINE struct setting_labels setting_copy_labels(const char *name
       const char *description)
 {
    return setting_copy_labels_sized(name, description,
-         strlen(name) + 1, strlen(description) + 1);
+         strlen(name) + 1, strlen(description) + 1, NULL);
 }
 
 #if defined(HAVE_NETWORKING) || (defined(HAVE_VIDEO_WINDOWS) && !defined(VIDEO_WINDOWS_PLACED))
@@ -3108,14 +3140,15 @@ static VIDEO_NOINLINE void config_bind_alt(
       const struct retro_keybind_def *default_value,
       rarch_setting_group_info_t *group_info,
       rarch_setting_group_info_t *subgroup_info,
-      const char *parent_group, size_t name_size, size_t desc_size)
+      const char *parent_group, struct bind_label_block *block,
+      size_t name_size, size_t desc_size)
 {
    struct setting_labels labels = { name, SHORT, 0 };
    if (!SETTINGS_LIST_APPEND(list, list_info))
       return;
 
-   if (name_size)
-      labels = setting_copy_labels_sized(name, SHORT, name_size, desc_size);
+   if (block)
+      labels = setting_copy_labels_sized(name, SHORT, name_size, desc_size, block);
    (*list)[list_info->index++] = setting_bind_setting(
          labels.name, labels.description,
          player_offset,
@@ -15381,6 +15414,7 @@ static bool setting_append_list_input_player_options(
       bool input_descriptor_label_show   = settings->bools.input_descriptor_label_show
             && core_has_set_input_descriptor();
       bool input_descriptor_hide_unbound = settings->bools.input_descriptor_hide_unbound;
+      struct bind_label_block block = { NULL, 0 };
       char name[NAME_MAX_LENGTH];
       size_t prefix_len = snprintf(name, sizeof(name), "p%u_", user + 1);
 
@@ -15435,7 +15469,7 @@ static bool setting_append_list_input_player_options(
                input_config_bind_def(user, i),
                &group_info,
                &subgroup_info,
-               parent_group,
+               parent_group, &block,
                name_len < sizeof(name) ? name_len + 1 : sizeof(name),
                label_len < sizeof(label) ? label_len + 1 : sizeof(label));
          (*list)[list_info->index - 1].bind_type = i + MENU_SETTINGS_BIND_BEGIN;
@@ -19812,7 +19846,7 @@ static void settings_build_input_hotkey(
                   input_config_bind_map_get_base(i),
                   input_config_bind_map_get_desc(i),
                   input_config_bind_def(0, i),
-                  &group_info, &subgroup_info, parent_group, 0, 0);
+                  &group_info, &subgroup_info, parent_group, NULL, 0, 0);
             (*list)[list_info->index - 1].ui_type        = ST_UI_TYPE_BIND_BUTTON;
             (*list)[list_info->index - 1].bind_type      = i + MENU_SETTINGS_BIND_BEGIN;
             MENU_SETTINGS_LIST_CURRENT_ADD_ENUM_IDX_PTR(list, list_info,
