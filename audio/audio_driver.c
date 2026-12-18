@@ -1877,13 +1877,18 @@ static void audio_driver_extra_resample(audio_driver_state_t *audio_st,
    {
       if (input_frames > source->frames)
          input_frames = source->frames;
-      /* Matched stages can read extras from the original core frames.
-       * Bulk narrowing still requires packed float samples. */
+      /* Wide SSE2 stages can narrow strided float extras directly.
+       * The integer resampler still needs contiguous input. */
       source->borrow_extras = bypass &&
-            (!source->floating || (!int16_path &&
-             (AUDIO_FLAGS_GET(audio_st) & AUDIO_FLAG_USE_FLOAT))) &&
             (audio_driver_has_quad_pairs(audio_st) ||
              audio_driver_has_full_layout(audio_st, audio_st->out_layout, audio_st->out_channels));
+      if (source->floating && (int16_path ||
+            (!(AUDIO_FLAGS_GET(audio_st) & AUDIO_FLAG_USE_FLOAT)
+#ifdef __SSE2__
+             && ch == 2
+#endif
+            )))
+         source->borrow_extras = false;
       if ((bypass && !source->borrow_extras) || (int16_path && source->floating))
       {
          size_t sample = source->floating ? sizeof(float) : sizeof(int16_t);
@@ -4696,8 +4701,12 @@ static const float *audio_stage_narrow_surround(audio_driver_state_t *audio_st, 
       size_t first, size_t n, const void *src)
 {
    const audio_stage_upmix_src_t *u = (const audio_stage_upmix_src_t*)src;
+   const struct audio_record_source *core = audio_st->record_source;
+   bool borrowed = core && core->borrow_extras;
+   unsigned stride = borrowed ? core->channels : audio_st->extra.channels;
+   const float *extras = borrowed ? (const float*)core->data + 2 : audio_st->extra.read_f;
    audio_upmix_narrow_surround(&audio_st->upmix, (int16_t*)dst,
-         (const int16_t*)u->in + first * 2, audio_st->extra.read_f + first * audio_st->extra.channels, n);
+         (const int16_t*)u->in + first * 2, extras + first * stride, stride, n);
    return NULL;
 }
 #endif

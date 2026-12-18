@@ -1540,10 +1540,14 @@ static void check_narrow_surround(void)
    u.in = front;
    u.merge = true;
    u.floating = false;
-   st.extra.read_f = extras;
+
    for (i = 0; i < sizeof(layouts) / sizeof(layouts[0]); i++)
    {
       unsigned ch = audio_layout_channels(layouts[i]);
+      struct audio_record_source core = {0};
+      float interleaved[24] = {0}, scratch[18] = {0};
+      unsigned f;
+      st.extra.read_f = extras;
       st.extra.channels = ch - 2;
       convert_float_to_s16(converted, extras, 3 * (ch - 2));
       CHECK(audio_upmix_init(&st.upmix, layouts[i], 48000));
@@ -1553,6 +1557,27 @@ static void check_narrow_surround(void)
       audio_stage_narrow_surround(&st, actual + 2 * ch, 2, 1, &u);
       CHECK(!memcmp(actual, expected, 3 * ch * sizeof(*actual)));
       CHECK(st.upmix.lfe_state_q30 == reference.lfe_state_q30);
+
+      for (f = 0; f < 3; f++)
+         memcpy(interleaved + f * ch + 2, extras + f * (ch - 2),
+               (ch - 2) * sizeof(float));
+      core.data = interleaved;
+      st.record_source = &core;
+      st.out_layout = core.layout = layouts[i];
+      st.out_channels = core.channels = ch;
+      st.extra.positions = layouts[i] & ~AUDIO_LAYOUT_STEREO;
+      st.extra.in_frames = st.extra.cap_out = core.frames = 3;
+      st.extra.pending = st.extra.is_float = core.floating = true;
+      st.extra.in_f = scratch;
+      CHECK(audio_upmix_init(&st.upmix, layouts[i], 48000));
+      audio_driver_extra_resample(&st, 1, 3, true);
+      CHECK(core.borrow_extras);
+      CHECK(scratch[0] == 0);
+      audio_stage_narrow_surround(&st, actual, 0, 1, &u);
+      audio_stage_narrow_surround(&st, actual + ch, 1, 2, &u);
+      CHECK(!memcmp(actual, expected, 3 * ch * sizeof(*actual)));
+      CHECK(st.upmix.lfe_state_q30 == reference.lfe_state_q30);
+      st.record_source = NULL;
    }
 }
 #endif
