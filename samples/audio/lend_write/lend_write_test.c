@@ -731,6 +731,12 @@ int main(void)
          snprintf(what, sizeof(what), "%swrapping ring, float device, unity",
                threaded ? "" : "inline, ");
          compare_case(what, true, 48000, 0, false);
+         ring_frames = 200;
+         snprintf(what, sizeof(what), "%sint16 to float at unity across short spans",
+               threaded ? "" : "inline, ");
+         compare_case(what, true, 48000, 0, false);
+         if (end_calls < 4 || captured_bytes != sizeof(source_f))
+            failures++;
          ring_frames = 500;
          snprintf(what, sizeof(what), "%sring wrapping twice, float device",
                threaded ? "" : "inline, ");

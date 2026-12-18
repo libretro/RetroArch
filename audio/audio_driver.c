@@ -4819,7 +4819,8 @@ static size_t audio_driver_flush_produce(audio_driver_state_t *audio_st,
       const int16_t *s16_in, size_t in_off, size_t in_now, float *out_f,
       bool bypass, uint32_t aflags, bool *sanitized, const float **view)
 {
-   src_data->data_in      = (const float*)in_all + in_off * 2;
+   /* The deferred int16 bypass has no float input to advance. */
+   src_data->data_in      = in_all ? (const float*)in_all + in_off * 2 : NULL;
    src_data->input_frames = in_now;
    src_data->data_out     = out_f;
    *sanitized             = false;
