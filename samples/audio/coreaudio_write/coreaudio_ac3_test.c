@@ -36,6 +36,30 @@ enum { noErr, kAudioObjectPropertyScopeGlobal, kAudioDevicePropertyScopeOutput,
    kAudioOutputUnitProperty_CurrentDevice, kAudioUnitScope_Global };
 #define RARCH_WARN(...) fprintf(stderr, __VA_ARGS__)
 
+/* PCM_MATCHES */
+
+static void check_pcm_readback(void)
+{
+   AudioStreamBasicDescription want = {0}, got;
+   want.mFormatID = kAudioFormatLinearPCM;
+   want.mBitsPerChannel = 32;
+   want.mChannelsPerFrame = 6;
+   want.mFramesPerPacket = 1;
+   want.mBytesPerFrame = want.mBytesPerPacket = 24;
+   want.mSampleRate = 48000;
+   got = want;
+   got.mSampleRate = 44100;
+   assert(coreaudio_pcm_matches(&got, &want));
+   got.mFramesPerPacket++;
+   assert(!coreaudio_pcm_matches(&got, &want));
+   got = want;
+   got.mBytesPerPacket--;
+   assert(!coreaudio_pcm_matches(&got, &want));
+   got = want;
+   got.mFormatFlags ^= 1;
+   assert(!coreaudio_pcm_matches(&got, &want));
+}
+
 /* DIGITAL_TYPE */
 typedef struct {
    coreaudio_digital_t digital;
@@ -151,6 +175,7 @@ int main(void)
    unsigned type;
    void *region = NULL;
    size_t bytes;
+   check_pcm_readback();
    dev.layout = AUDIO_LAYOUT_7POINT1;
    dev.channels = 8;
    formats[0].mFormat.mFormatID = kAudioFormatLinearPCM;

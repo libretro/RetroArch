@@ -1438,6 +1438,19 @@ static uint64_t coreaudio_latency_frames(unsigned latency_ms, unsigned rate)
    return (uint64_t)latency_ms * rate / 1000;
 }
 
+/* The frontend can adopt the negotiated rate. The render callback needs
+ * the requested packed, interleaved float representation at every width. */
+static bool coreaudio_pcm_matches(const AudioStreamBasicDescription *got,
+      const AudioStreamBasicDescription *want)
+{
+   return got->mFormatID == want->mFormatID && got->mFormatFlags == want->mFormatFlags
+         && got->mBitsPerChannel == want->mBitsPerChannel
+         && got->mChannelsPerFrame == want->mChannelsPerFrame
+         && got->mBytesPerFrame == want->mBytesPerFrame
+         && got->mFramesPerPacket == want->mFramesPerPacket
+         && got->mBytesPerPacket == want->mBytesPerPacket;
+}
+
 static void *coreaudio_init(const char *device,
       unsigned rate, unsigned latency,
       unsigned *new_rate)
@@ -1570,9 +1583,7 @@ static void *coreaudio_init(const char *device,
                   kAudioUnitScope_Input, 0, &real_desc, &i_size) != noErr ||
                i_size != sizeof(real_desc))
             goto error;
-         /* The ring stores adjacent floats with no padding between frames. */
-         if (real_desc.mChannelsPerFrame == stream_desc.mChannelsPerFrame &&
-               real_desc.mBytesPerFrame == stream_desc.mBytesPerFrame)
+         if (coreaudio_pcm_matches(&real_desc, &stream_desc))
             break;
       }
       if (dev->channels <= 2)
@@ -1586,12 +1597,7 @@ static void *coreaudio_init(const char *device,
       stream_desc.mBytesPerPacket   = 2 * sizeof(float);
       stream_desc.mBytesPerFrame    = 2 * sizeof(float);
    }
-   if (real_desc.mBitsPerChannel != stream_desc.mBitsPerChannel)
-      goto error;
-   if (real_desc.mFormatFlags != stream_desc.mFormatFlags)
-      goto error;
-   if (real_desc.mFormatID != stream_desc.mFormatID)
-      goto error;
+
 
    RARCH_LOG("[CoreAudio] Using output sample rate of %.1f Hz.\n",
          (float)real_desc.mSampleRate);
