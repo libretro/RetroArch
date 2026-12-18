@@ -471,77 +471,120 @@ static const char *pr_block_instance(struct rslc_pr *p, unsigned block)
  * builtins, and a few words are keywords only outside Vulkan GLSL. */
 static bool pr_name_reserved(struct rslc_pr *p, const struct rslc_sym *name)
 {
-   static const char *const words[] = {
-      "input", "output", "filter", "sizeof", "cast", "namespace", "using",
-      "sample", "subroutine", "patch", "common", "partition", "active",
-      "asm", "class", "union", "enum", "typedef", "template", "this",
-      "resource", "goto", "inline", "noinline", "public", "static", "extern",
-      "external", "interface", "long", "short", "half", "fixed", "unsigned",
-      "superp", "hvec2", "hvec3", "hvec4", "fvec2", "fvec3", "fvec4",
-      "sampler3DRect", "texture", "precise", "coherent", "restrict",
-      "readonly", "writeonly", "buffer", "shared", "image1D", "image2D",
-      "atomic_uint", "double", "dvec2", "dvec3", "dvec4", "dmat2", "dmat3",
-      "dmat4", "packed", "row_major", "attribute", "varying", NULL
+   /* One space-separated list per identifier length. The symbol already
+    * carries its length, so only words of that width need comparing. */
+   static const char *const reserved[3][25] = {
+      { /* GLSL */
+         /*  0 */ NULL,
+         /*  1 */ NULL,
+         /*  2 */ NULL,
+         /*  3 */ "asm",
+         /*  4 */ "cast enum goto half long this",
+         /*  5 */ "class dmat2 dmat3 dmat4 dvec2 dvec3 dvec4 fixed fvec2 fvec3 "
+                  "fvec4 hvec2 hvec3 hvec4 input patch short union using",
+         /*  6 */ "active buffer common double extern filter inline output packed "
+                  "public sample shared sizeof static superp",
+         /*  7 */ "image1D image2D precise texture typedef varying",
+         /*  8 */ "coherent external noinline readonly resource restrict template "
+                  "unsigned",
+         /*  9 */ "attribute interface namespace partition row_major writeonly",
+         /* 10 */ "subroutine",
+         /* 11 */ "atomic_uint",
+         /* 12 */ NULL,
+         /* 13 */ "sampler3DRect",
+      },
+      { /* HLSL */
+         /*  0 */ NULL,
+         /*  1 */ NULL,
+         /*  2 */ NULL,
+         /*  3 */ "asm ddx ddy dst lit mad mul new rcp try",
+         /*  4 */ "auto char clip enum fmod frac goto half int1 int2 int3 int4 "
+                  "lerp line long pass this",
+         /*  5 */ "abort asint atan2 bool1 bool2 bool3 bool4 class dword false "
+                  "log10 msad4 noise point rsqrt short snorm tex1D tex2D tex3D "
+                  "throw uint1 uint2 uint3 uint4 union unorm using",
+         /*  6 */ "Buffer asuint delete double errorf export extern float1 float2 "
+                  "float3 float4 friend inline linear matrix printf public sample "
+                  "shared signed sincos sizeof static string vector",
+         /*  7 */ "asfloat cbuffer compile fxgroup lineadj mutable precise "
+                  "private sampler tbuffer texCUBE texture typedef uniform "
+                  "virtual",
+         /*  8 */ "asdouble centroid ddx_fine ddy_fine explicit f16tof32 f32tof16 "
+                  "isfinite min12int min16int operator register saturate template "
+                  "triangle typename unsigned volatile",
+         /*  9 */ "Texture1D Texture2D Texture3D countbits interface min16uint "
+                  "namespace protected row_major technique",
+         /* 10 */ "const_cast ddx_coarse ddy_coarse min10float min16float "
+                  "packoffset stateblock",
+         /* 11 */ "TextureCube firstbitlow groupshared reversebits static_cast "
+                  "triangleadj",
+         /* 12 */ "SamplerState column_major dynamic_cast firstbithigh",
+         /* 13 */ "noperspective pixelfragment",
+         /* 14 */ "vertexfragment",
+         /* 15 */ "nointerpolation",
+         /* 16 */ "reinterpret_cast",
+         /* 17 */ NULL,
+         /* 18 */ NULL,
+         /* 19 */ NULL,
+         /* 20 */ NULL,
+         /* 21 */ NULL,
+         /* 22 */ "SamplerComparisonState",
+      },
+      { /* Metal */
+         /*  0 */ NULL,
+         /*  1 */ NULL,
+         /*  2 */ "or",
+         /*  3 */ "abs all and any asm clz cos ctz dot exp fma log max min mix "
+                  "new not pow sin tan try vec xor",
+         /*  4 */ "auto bias ceil char dfdx dfdy enum fmod goto half long modf "
+                  "powr quad rint sign simd sqrt step this",
+         /*  5 */ "array atan2 bitor catch clamp class compl cross decay floor "
+                  "fract frexp half2 half3 half4 isinf isnan ldexp level main0 "
+                  "metal or_eq round rsqrt short throw trunc uchar union using",
+         /*  6 */ "and_eq bitand delete device export extern friend fwidth inline "
+                  "kernel length not_eq public select signed size_t sizeof static "
+                  "thread typeid ushort vertex xor_eq",
+         /*  7 */ "alignas alignof as_type concept mutable nullptr private "
+                  "reflect refract sampler texture typedef virtual wchar_t",
+         /*  8 */ "char16_t char32_t constant decltype distance explicit fragment "
+                  "noexcept operator popcount register requires saturate template "
+                  "typename unsigned volatile",
+         /*  9 */ "component constexpr namespace normalize protected ptrdiff_t "
+                  "transpose",
+         /* 10 */ "const_cast gradient2d smoothstep",
+         /* 11 */ "determinant faceforward insert_bits static_cast threadgroup",
+         /* 12 */ "dynamic_cast extract_bits reverse_bits thread_local",
+         /* 13 */ "packed_float3 static_assert",
+         /* 14 */ "simd_broadcast",
+         /* 15 */ NULL,
+         /* 16 */ "reinterpret_cast",
+         /* 17 */ NULL,
+         /* 18 */ NULL,
+         /* 19 */ NULL,
+         /* 20 */ NULL,
+         /* 21 */ NULL,
+         /* 22 */ "pack_float_to_unorm4x8 threadgroup_imageblock",
+         /* 23 */ NULL,
+         /* 24 */ "unpack_unorm4x8_to_float",
+      },
    };
-   /* HLSL keywords, type names and intrinsics that are not GLSL's */
-   static const char *const hlsl_words[] = {
-      "asm", "auto", "bool1", "bool2", "bool3", "bool4", "cbuffer", "centroid",
-      "char", "class", "column_major", "compile", "const_cast", "delete",
-      "double", "dword", "dynamic_cast", "enum", "explicit", "export", "extern",
-      "false", "float1", "float2", "float3", "float4", "friend", "fxgroup",
-      "goto", "groupshared", "half", "inline", "int1", "int2", "int3", "int4",
-      "interface", "line", "lineadj", "linear", "long", "matrix", "min16float",
-      "min10float", "min16int", "min12int", "min16uint", "mutable", "namespace",
-      "new", "nointerpolation", "noperspective", "operator", "packoffset",
-      "pass", "pixelfragment", "point", "precise", "private", "protected",
-      "public", "register", "reinterpret_cast", "row_major", "sample",
-      "sampler", "shared", "short", "signed", "sizeof", "snorm", "stateblock",
-      "static", "static_cast", "string", "tbuffer", "technique", "template",
-      "texture", "this", "throw", "triangle", "triangleadj", "try", "typedef",
-      "typename", "uint1", "uint2", "uint3", "uint4", "uniform", "union",
-      "unorm", "unsigned", "using", "vector", "vertexfragment", "virtual",
-      "volatile", "abort", "asdouble", "asfloat", "asint", "asuint", "atan2",
-      "clip", "countbits", "ddx", "ddx_coarse", "ddx_fine", "ddy", "ddy_coarse",
-      "ddy_fine", "dst", "errorf", "f16tof32", "f32tof16", "firstbithigh",
-      "firstbitlow", "fmod", "frac", "isfinite", "lerp", "lit", "log10", "mad",
-      "msad4", "mul", "noise", "printf", "rcp", "reversebits", "rsqrt",
-      "saturate", "sincos", "tex1D", "tex2D", "tex3D", "texCUBE", "Buffer",
-      "Texture1D", "Texture2D", "Texture3D", "TextureCube", "SamplerState",
-      "SamplerComparisonState", NULL
-   };
-   /* C++ and the Metal standard library */
-   static const char *const msl_words[] = {
-      "alignas", "alignof", "and", "and_eq", "asm", "auto", "bitand", "bitor",
-      "catch", "char", "char16_t", "char32_t", "class", "compl", "concept",
-      "const_cast", "constexpr", "decltype", "delete", "dynamic_cast", "enum",
-      "explicit", "export", "extern", "friend", "goto", "inline", "long",
-      "mutable", "namespace", "new", "noexcept", "not", "not_eq", "nullptr",
-      "operator", "or", "or_eq", "private", "protected", "public", "register",
-      "reinterpret_cast", "requires", "short", "signed", "sizeof", "static",
-      "static_assert", "static_cast", "template", "this", "thread_local",
-      "throw", "try", "typedef", "typeid", "typename", "union", "unsigned",
-      "using", "virtual", "volatile", "wchar_t", "xor", "xor_eq", "constant",
-      "device", "thread", "threadgroup", "threadgroup_imageblock", "kernel",
-      "vertex", "fragment", "sampler", "texture", "half", "half2", "half3",
-      "half4", "array", "select", "saturate", "rsqrt", "fmod", "rint",
-      "popcount", "ctz", "clz", "as_type", "size_t", "ptrdiff_t", "packed_float3",
-      "metal", "simd", "main0", "level", "bias", "gradient2d", "component",
-      "fract", "dfdx", "dfdy", "extract_bits", "insert_bits", "reverse_bits",
-      "mix", "atan2", "min", "max", "abs", "exp", "log", "pow", "sqrt", "sin",
-      "cos", "tan", "floor", "ceil", "round", "trunc", "sign", "step",
-      "smoothstep", "clamp", "length", "distance", "dot", "cross", "normalize",
-      "reflect", "refract", "faceforward", "any", "all", "isnan", "isinf",
-      "transpose", "determinant", "fma", "modf", "frexp", "ldexp", "fwidth",
-      "pack_float_to_unorm4x8", "unpack_unorm4x8_to_float", "decay", "quad",
-      "simd_broadcast", "vec", "ushort", "uchar", "powr", NULL
-   };
-   const char *const *list = p->hlsl ? hlsl_words : p->msl ? msl_words : words;
-   unsigned i;
+   const char *word;
+   size_t len = name->len;
    if (name->bfn)
       return true;   /* a builtin function's name */
-   for (i = 0; list[i]; i++)
-      if (!strcmp(list[i], name->str))
+   if (len >= sizeof(reserved[0]) / sizeof(reserved[0][0]))
+      return false;
+   word = reserved[p->hlsl ? 1 : p->msl ? 2 : 0][len];
+   if (!word)
+      return false;
+   for (;;)
+   {
+      if (!memcmp(word, name->str, len))
          return true;
+      if (!word[len])
+         break;
+      word += len + 1;
+   }
    return false;
 }
 
