@@ -1806,7 +1806,7 @@ MENU_NOINLINE static void input_event_osk_iterate(void *osk_grid, enum osk_type 
 #ifndef HAVE_LANGEXTRA
    /* If HAVE_LANGEXTRA is not defined, define some ASCII-friendly pages. */
    static const char *uppercase_grid[] = {
-      "1","2","3","4","5","6","7","8","9","0","Bksp",
+      "Copy","Paste","3","4","5","6","7","8","9","0","Bksp",
       "Q","W","E","R","T","Y","U","I","O","P","Enter",
       "A","S","D","F","G","H","J","K","L","+","Lower",
       "Z","X","C","V","B","N","M"," ","_","/","Next"};

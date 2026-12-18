@@ -348,7 +348,7 @@ static int16_t sdl3_input_state(
       /* ... and a stick's axes, where they are bound to keys. */
       case RETRO_DEVICE_KEYBOARD:
          /* While a text box is open, Ctrl is the clipboard-paste
-          * modifier (see sdl3_paste_clipboard), so ignore acting
+          * modifier, so ignore acting
           * on it here. */
          if ((id == RETROK_LCTRL || id == RETROK_RCTRL) && input_driver_keyboard_line_enabled())
             return 0;
@@ -972,28 +972,6 @@ static uint32_t sdl3_translate_control_key(unsigned code, uint16_t mod)
    return 0;
 }
 
-/* Grabs text from the clipboard, and passes it as keyboard input. */
-static void sdl3_paste_clipboard(void)
-{
-   char *text = SDL_GetClipboardText();
-   const char *ptr = text;
-
-   if (!text)
-      return;
-
-   while (*ptr)
-   {
-      uint32_t c = utf8_walk(&ptr);
-
-      /* Skip newline and backspace characters, since those would
-       * negatively affect the input. */
-      if (c >= 0x20 && c != 0x7f)
-         input_keyboard_event(true, RETROK_UNKNOWN, c, 0, RETRO_DEVICE_KEYBOARD);
-   }
-
-   SDL_free(text);
-}
-
 #ifdef WEBOS
 bool SDL_webOSCursorVisibility(bool visible)
 {
@@ -1243,16 +1221,6 @@ static void sdl3_input_poll(void *data)
             SDL_webOSCursorVisibility(false);
 
 #endif
-         /* Allow pasting the clipboard. */
-         if (     event.type == SDL_EVENT_KEY_DOWN
-               && event.key.key == SDLK_V
-               && (event.key.mod & SDL_KMOD_CTRL)
-               && input_driver_keyboard_line_enabled())
-         {
-            sdl3_paste_clipboard();
-            continue;
-         }
-
          character = sdl3_translate_control_key(code, mod);
 #ifdef WEBOS
          if (code == RETROK_RETURN || code == RETROK_KP_ENTER)

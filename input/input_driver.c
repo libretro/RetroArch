@@ -113,6 +113,7 @@
 #include "../core_instance.h"
 #include "../driver.h"
 #include "../frontend/frontend_driver.h"
+#include "../frontend/clipboard.h"
 #include "../list_special.h"
 #include "../paths.h"
 #include "../performance_counters.h"
@@ -8618,6 +8619,55 @@ static bool input_keyboard_line_event(
    return ret;
 }
 
+/* Paste into the edit buffer only. A pasted Return must never activate
+ * the setting's completion callback. Reserve once, then filter directly
+ * into the gap so that replacing a selection is all or nothing. */
+static bool input_keyboard_line_paste(const char *text, size_t length, void *userdata)
+{
+   input_driver_state_t *input_st = (input_driver_state_t*)userdata;
+   input_keyboard_line_t *line = &input_st->keyboard_line;
+   size_t i, n = 0, cut = 0;
+   char *dst;
+
+   for (i = 0; i < length; i++)
+      if ((unsigned char)text[i] >= 0x20 && text[i] != 0x7f)
+         n++;
+   if (!n)
+      return false;
+#ifdef HAVE_LANGEXTRA
+   if (!line->select_all && line->size)
+      cut = input_keyboard_composition_cut(line);
+#endif
+   if (!(dst = input_keyboard_line_room(line, cut, n)))
+      return false;
+   if (n == length)
+      memcpy(dst, text, n);
+   else
+   {
+      size_t out = 0;
+      for (i = 0; i < length; i++)
+         if ((unsigned char)text[i] >= 0x20 && text[i] != 0x7f)
+            dst[out++] = text[i];
+   }
+#ifdef HAVE_LANGEXTRA
+   input_keyboard_composition = 0;
+#endif
+   if (!line->rtl)
+      line->rtl = input_keyboard_text_rtl(dst, n);
+   osk_update_last_codepoint_of_line(&input_st->osk_last_codepoint,
+         &input_st->osk_last_codepoint_len, line->buffer, line->size);
+   input_st->osk_textbox_focus = true;
+   return true;
+}
+
+static void input_keyboard_line_clipboard(input_driver_state_t *input_st, bool paste)
+{
+   if (paste)
+      frontend_clipboard_read_text(input_keyboard_line_paste, input_st);
+   else if (input_st->keyboard_line.size)
+      frontend_clipboard_set_text(input_st->keyboard_line.buffer);
+}
+
 bool input_osk_native_active(void)
 {
    /* Drivers that can report the panel state themselves raise the
@@ -8759,6 +8809,11 @@ void input_event_osk_append(
       const char *word,
       size_t len)
 {
+   if (*osk_idx == OSK_UPPERCASE_LATIN && (ptr == 0 || ptr == 1))
+   {
+      input_keyboard_line_clipboard(&input_driver_st, ptr == 1);
+      return;
+   }
 #ifdef HAVE_LANGEXTRA
    if (memcmp(word, "\xe2\x87\xa6", 4) == 0) /* backspace character */
       input_keyboard_event(true, '\x7f', '\x7f', 0, RETRO_DEVICE_KEYBOARD);
@@ -22136,6 +22191,19 @@ static void input_keyboard_event_now_act(bool down, unsigned code,
 
       if (!down)
          return;
+
+#if defined(__APPLE__)
+      if ((mod & (RETROKMOD_META | RETROKMOD_CTRL | RETROKMOD_ALT)) == RETROKMOD_META)
+#else
+      if ((mod & (RETROKMOD_META | RETROKMOD_CTRL | RETROKMOD_ALT)) == RETROKMOD_CTRL)
+#endif
+      {
+         if ((code == RETROK_c || code == RETROK_v) && !input_osk_native_active())
+         {
+            input_keyboard_line_clipboard(input_st, code == RETROK_v);
+            return;
+         }
+      }
 
       if (code == RETROK_TAB)
       {
