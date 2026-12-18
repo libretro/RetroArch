@@ -63,12 +63,19 @@ def main():
     shaders=records()
     if not a.output and not a.check:p.error('Pass --output or --check')
     if a.output:
+        # Share bytecode only where the array and all its users are
+        # compiled together. Preserve every named lookup record.
+        arrays = {}
         lines=['/* Committed shader data. Regenerate offline with tools/d3d_shader_embed.py. */']
         for model in range(2,7):
             lines.append('#ifdef D3D_BUILTIN_SM%d'%model)
             for m,item,data in shaders:
                 if m!=model:continue
+                key = (m, production_guard(m, item), data)
+                if key in arrays:
+                    continue
                 name='d3d_builtin_sm%d_%s_%s'%(m,item['program'],item['entry'])
+                arrays[key] = name
                 words=struct.unpack('<%dI'%(len(data)//4),data)
                 lines.append('#if ' + production_guard(m, item))
                 lines.append(array(name,'uint32_t',['0x%08xU'%w for w in words],8))
@@ -79,7 +86,7 @@ def main():
             lines.append('#ifdef D3D_BUILTIN_SM%d'%model)
             for m,item,data in shaders:
                 if m!=model:continue
-                name='d3d_builtin_sm%d_%s_%s'%(m,item['program'],item['entry'])
+                name = arrays[m, production_guard(m, item), data]
                 lines.append('#if ' + production_guard(m, item))
                 lines.append('   { D3D_BUILTIN_SOURCE(UINT64_C(0x%s), %du) "%s", "%s", "%s", %s, sizeof(%s) },'%(item['source_fingerprint'],item['source_bytes'],item['program'],item['entry'],item['profile'],name,name))
                 lines.append('#endif')
