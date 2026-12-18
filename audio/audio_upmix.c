@@ -1342,6 +1342,27 @@ void audio_upmix_discrete_s16(audio_upmix_t *up, int16_t *out,
 }
 
 #ifdef __SSE2__
+static void audio_upmix_narrow_quad(int16_t *out, const int16_t *in,
+      const float *extras, size_t frames)
+{
+   /* Each 32-bit lane holds a left/right pair. Alternate front and
+    * rear pairs to form four complete quad frames. */
+   for (; frames >= 4; frames -= 4, in += 8, extras += 8, out += 16)
+   {
+      __m128i fronts = _mm_loadu_si128((const __m128i*)in);
+      __m128i rears = _mm_packs_epi32(upmix_narrow_four(_mm_loadu_ps(extras)),
+            upmix_narrow_four(_mm_loadu_ps(extras + 4)));
+      _mm_storeu_si128((__m128i*)out, _mm_unpacklo_epi32(fronts, rears));
+      _mm_storeu_si128((__m128i*)(out + 8), _mm_unpackhi_epi32(fronts, rears));
+   }
+   for (; frames; frames--, in += 2, extras += 2, out += 4)
+   {
+      memcpy(out, in, 2 * sizeof(*out));
+      out[2] = (int16_t)audio_float_to_s16_sat(extras[0]);
+      out[3] = (int16_t)audio_float_to_s16_sat(extras[1]);
+   }
+}
+
 static void audio_upmix_narrow_71(audio_upmix_t *up, int16_t *out,
       const int16_t *in, const float *extras, size_t frames)
 {
@@ -1380,7 +1401,9 @@ static void audio_upmix_narrow_71(audio_upmix_t *up, int16_t *out,
 void audio_upmix_narrow_surround(audio_upmix_t *up, int16_t *out,
       const int16_t *in, const float *extras, size_t frames)
 {
-   if (up->channels == 8)
+   if (up->channels == 4)
+      audio_upmix_narrow_quad(out, in, extras, frames);
+   else if (up->channels == 8)
       audio_upmix_narrow_71(up, out, in, extras, frames);
    else
       audio_upmix_integer_output(up, out, in, NULL, extras, frames);

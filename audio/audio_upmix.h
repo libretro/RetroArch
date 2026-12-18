@@ -158,7 +158,7 @@ bool audio_upmix_init(audio_upmix_t *up, uint32_t layout, unsigned rate);
 /* For complete 5.1 or 7.1 input, extras supplies every channel after
  * FL/FR in device order. Keep the low-pass current for stereo fallback. */
 #ifdef __SSE2__
-/* Complete 5.1 or 7.1 with integer fronts and float extras. */
+/* Complete quad, 5.1 or 7.1 with integer fronts and float extras. */
 void audio_upmix_narrow_surround(audio_upmix_t *up, int16_t *out,
       const int16_t *in, const float *extras, size_t frames);
 #endif

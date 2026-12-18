@@ -4786,7 +4786,9 @@ static ssize_t audio_driver_write_frames(audio_driver_state_t *audio_st,
       if (u.merge && !audio_st->extra.res_int16)
       {
 #ifdef __SSE2__
-         if (audio_driver_has_full_surround(audio_st))
+         if (audio_driver_has_full_surround(audio_st) ||
+               (audio_driver_has_quad_pairs(audio_st) &&
+                audio_st->upmix.layout == AUDIO_LAYOUT_QUAD && audio_st->upmix.channels == 4))
             stage = audio_stage_narrow_surround;
          else
 #endif

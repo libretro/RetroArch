@@ -1253,6 +1253,36 @@ static void check_discrete_stages(void)
 }
 
 #ifdef __SSE2__
+static void check_narrow_quad(void)
+{
+   static audio_driver_state_t st;
+   audio_stage_upmix_src_t u;
+   int16_t front[16], rear[16], actual[32];
+   float extras[] = { NAN, INFINITY, -INFINITY, 0, .5f / 32768, -.5f / 32768,
+      1, -1, .125f, -.75f, 2, -2, .3f, -.4f, .5f, -.6f };
+   unsigned i, split;
+   for (i = 0; i < 16; i++)
+      front[i] = (int16_t)(100 + i);
+   convert_float_to_s16(rear, extras, 16);
+   CHECK(audio_upmix_init(&st.upmix, AUDIO_LAYOUT_QUAD, 48000));
+   st.extra.channels = 2;
+   st.extra.read_f = extras;
+   u.in = front;
+   u.merge = true;
+   u.floating = false;
+   for (split = 1; split <= 4; split++)
+   {
+      memset(actual, 0, sizeof(actual));
+      audio_stage_narrow_surround(&st, actual, 0, split, &u);
+      audio_stage_narrow_surround(&st, actual + 4 * split, split, 8 - split, &u);
+      for (i = 0; i < 8; i++)
+      {
+         CHECK(!memcmp(actual + 4 * i, front + 2 * i, 2 * sizeof(*actual)));
+         CHECK(!memcmp(actual + 4 * i + 2, rear + 2 * i, 2 * sizeof(*actual)));
+      }
+   }
+}
+
 static void check_narrow_surround(void)
 {
    static audio_driver_state_t st;
@@ -1289,6 +1319,7 @@ static void check_narrow_surround(void)
 int main(void)
 {
 #ifdef __SSE2__
+   check_narrow_quad();
    check_narrow_surround();
 #endif
    check_discrete_stages();
