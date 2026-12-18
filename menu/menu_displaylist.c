@@ -3380,6 +3380,31 @@ static const char *menu_displaylist_lend_copy(
    return menu_displaylist_lend_copy_len(cursor, s, strlen(s));
 }
 
+/* A fallback row is copied by the list. Only measure a callback's
+ * output when the setting region actually keeps it. */
+static VIDEO_NOINLINE void menu_displaylist_lend_repr(const char *row)
+{
+   menu_displaylist_lend_cursor_t *cursor = &menu_displaylist_setting_lend;
+   if (row == cursor->base + cursor->used)
+      menu_displaylist_lend_commit(cursor, row, strlen(row));
+}
+
+static VIDEO_NOINLINE char *menu_displaylist_lend_float(char fallback[16],
+      float value)
+{
+   menu_displaylist_lend_cursor_t *cursor = &menu_displaylist_setting_lend;
+   char *row = menu_displaylist_lend_room(cursor, fallback, 16);
+   int len   = snprintf(row, 16, "%.2f", value);
+   /* snprintf reports the requested length, even after truncation. */
+   if (len < 0)
+   {
+      row[0] = '\0';
+      len = 0;
+   }
+   menu_displaylist_lend_commit(cursor, row, len < 16 ? (size_t)len : 15);
+   return row;
+}
+
 /* Write digits backwards in the fallback buffer, then lend the exact
  * string size when the setting row region has room. */
 static VIDEO_NOINLINE const char *menu_displaylist_lend_int(
@@ -16824,12 +16849,9 @@ static unsigned menu_displaylist_build_shader_parameter(
    for (i = 0; single_value || current_value < max + 0.0001f; i++)
    {
       char val_s[16], val_d[16];
-      char *row_s = menu_displaylist_lend_room(
-            &menu_displaylist_setting_lend, val_s, sizeof(val_s));
+      char *row_s = menu_displaylist_lend_float(val_s, current_value);
       const char *row_d;
       float next_value;
-      menu_displaylist_lend_commit(&menu_displaylist_setting_lend, row_s,
-            (size_t)snprintf(row_s, sizeof(val_s), "%.2f", current_value));
       row_d = menu_displaylist_lend_int(val_d + sizeof(val_d), i);
 
       if (menu_entries_append(list, row_s, row_d, MENU_ENUM_LABEL_NO_ITEMS,
@@ -20852,7 +20874,7 @@ static bool menu_displaylist_ctl_internal(
                               {
                                  const char *end = strchr(p, '|');
                                  size_t len      = end ? (size_t)(end - p) : strlen(p);
-                                 size_t row_len;
+                                 size_t row_len  = len;
                                  char *row       = menu_displaylist_lend_room(
                                        &menu_displaylist_setting_lend, val_s, capacity);
 
@@ -20861,12 +20883,13 @@ static bool menu_displaylist_ctl_internal(
                                     menu_displaylist_copy_option(setting->value.target.string,
                                           setting->size, p, len);
                                     setting->actions->repr(setting, row, capacity);
-                                    row_len = strlen(row);
+                                    menu_displaylist_lend_repr(row);
                                  }
                                  else
+                                 {
                                     row_len = menu_displaylist_copy_option(row, capacity, p, len);
-
-                                 menu_displaylist_lend_commit(&menu_displaylist_setting_lend, row, row_len);
+                                    menu_displaylist_lend_commit(&menu_displaylist_setting_lend, row, row_len);
+                                 }
                                  if (menu_entries_append(info->list, row, val_d_row,
                                           MENU_ENUM_LABEL_NO_ITEMS, item_type, i, 0, NULL))
                                  {
@@ -20999,8 +21022,7 @@ static bool menu_displaylist_ctl_internal(
 
                                     if (!keyboard || val == orig_value)
                                        setting->actions->repr(setting, row, sizeof(val_s));
-                                    menu_displaylist_lend_commit(&menu_displaylist_setting_lend,
-                                          row, strlen(row));
+                                    menu_displaylist_lend_repr(row);
                                     label = row;
                                  }
 
@@ -21044,21 +21066,20 @@ static bool menu_displaylist_ctl_internal(
                               for (i = min; i <= max + half_step; )
                               {
                                  char val_s[NAME_MAX_LENGTH];
-                                 size_t capacity = has_repr ? sizeof(val_s) : 16;
-                                 char *row = menu_displaylist_lend_room(
-                                       &menu_displaylist_setting_lend, val_s, capacity);
+                                 char *row;
                                  float next;
 
                                  if (has_repr)
                                  {
+                                    row = menu_displaylist_lend_room(
+                                          &menu_displaylist_setting_lend, val_s, sizeof(val_s));
                                     *setting->value.target.fraction = i;
-                                    setting->actions->repr(setting, row, capacity);
+                                    setting->actions->repr(setting, row, sizeof(val_s));
+                                    menu_displaylist_lend_repr(row);
                                  }
                                  else
-                                    snprintf(row, capacity, "%.2f", i);
+                                    row = menu_displaylist_lend_float(val_s, i);
 
-                                 menu_displaylist_lend_commit(&menu_displaylist_setting_lend,
-                                       row, strlen(row));
                                  if (menu_entries_append(info->list, row, val_d_row,
                                           MENU_ENUM_LABEL_NO_ITEMS, setting_type, 0, 0, NULL))
                                  {
