@@ -1282,18 +1282,16 @@ bool audio_stretch_transition_flush(audio_stretch_transition_t *s,
 enum astretch_stream_phase
 {
    ASTRETCH_STREAM_RAW, ASTRETCH_STREAM_ACTIVE, ASTRETCH_STREAM_EXIT,
-   ASTRETCH_STREAM_JOIN, ASTRETCH_STREAM_FLUSH, ASTRETCH_STREAM_DONE
+   ASTRETCH_STREAM_DONE
 };
 
 struct audio_stretch_stream
 {
    audio_stretch_t *engine;
-   audio_stretch_transition_t *transition;
-   size_t frame_bytes, count, read, gap;
+   size_t frame_bytes;
    void *bound_output;
    const void *bound_source;
    size_t bound_capacity, bound_count, bound_read;
-   unsigned hop;
    enum astretch_stream_phase phase;
    bool eof;
 };
@@ -1302,7 +1300,6 @@ void audio_stretch_stream_free(audio_stretch_stream_t *s)
 {
    if (!s) return;
    audio_stretch_free(s->engine);
-   audio_stretch_transition_free(s->transition);
    free(s);
 }
 
@@ -1310,19 +1307,14 @@ audio_stretch_stream_t *audio_stretch_stream_new(unsigned rate, unsigned channel
       bool is_float, uint32_t search_channels)
 {
    audio_stretch_stream_t *s;
-   unsigned hop;
-   size_t frame;
    if (rate < 8000 || rate > 192000 || !channels
          || channels > AUDIO_STRETCH_MAX_CHANNELS
          || !search_channels || (search_channels >> channels)) return NULL;
-   hop = (rate + 187) / 375;
-   frame = channels * (is_float ? sizeof(float) : sizeof(int16_t));
-   s = (audio_stretch_stream_t*)calloc(1, sizeof(*s) + hop * frame);
+   s = (audio_stretch_stream_t*)calloc(1, sizeof(*s));
    if (!s) return NULL;
    s->engine = audio_stretch_new(rate, channels, is_float, search_channels);
-   s->transition = audio_stretch_transition_new(channels, is_float, hop);
-   if (!s->engine || !s->transition) { audio_stretch_stream_free(s); return NULL; }
-   s->hop = hop; s->frame_bytes = frame; s->gap = (size_t)-1;
+   if (!s->engine) { audio_stretch_stream_free(s); return NULL; }
+   s->frame_bytes = s->engine->frame_bytes;
    return s;
 }
 
@@ -1330,8 +1322,6 @@ void audio_stretch_stream_reset(audio_stretch_stream_t *s)
 {
    if (!s) return;
    audio_stretch_reset(s->engine);
-   audio_stretch_transition_reset(s->transition);
-   s->count = s->read = 0; s->gap = (size_t)-1;
    s->phase = ASTRETCH_STREAM_RAW; s->eof = false;
    s->bound_count = s->bound_read = 0;
    s->bound_source = NULL;
@@ -1340,14 +1330,14 @@ void audio_stretch_stream_reset(audio_stretch_stream_t *s)
 bool audio_stretch_stream_quiescent(const audio_stretch_stream_t *s)
 {
    return !s || (s->phase == ASTRETCH_STREAM_RAW && !s->bound_count
-         && !s->count && !s->eof);
+         && !s->eof);
 }
 
 bool audio_stretch_stream_needs_input(const audio_stretch_stream_t *s)
 {
    const audio_stretch_t *engine;
    unsigned needed;
-   if (!s || s->eof || s->bound_read < s->bound_count || s->read < s->count)
+   if (!s || s->eof || s->bound_read < s->bound_count)
       return false;
    if (s->phase == ASTRETCH_STREAM_RAW) return true;
    if (s->phase != ASTRETCH_STREAM_ACTIVE) return false;
@@ -1371,23 +1361,6 @@ static void astretch_stream_pump(audio_stretch_stream_t *s,
       part.input_frames = io->input_frames - io->input_used;
       part.output = (char*)io->output + io->output_frames * s->frame_bytes;
       part.output_capacity = io->output_capacity - io->output_frames;
-      if (s->gap == s->read)
-      {
-         /* A drain reports at most one boundary after all active output. */
-         audio_stretch_transition_boundary(s->transition);
-         s->gap = (size_t)-1;
-      }
-      if (s->read < s->count)
-      {
-         n = s->count - s->read;
-         if (s->gap != (size_t)-1 && n > s->gap - s->read) n = s->gap - s->read;
-         part.input = (char*)(s + 1) + s->read * s->frame_bytes;
-         part.input_frames = n;
-         audio_stretch_transition_process(s->transition, &part);
-         s->read += part.input_used; io->output_frames += part.output_frames;
-         continue;
-      }
-      s->read = s->count = 0;
       if (s->phase == ASTRETCH_STREAM_ACTIVE && (!active || s->eof))
          s->phase = ASTRETCH_STREAM_EXIT;
       if (s->phase == ASTRETCH_STREAM_RAW)
@@ -1408,32 +1381,49 @@ static void astretch_stream_pump(audio_stretch_stream_t *s,
       }
       else if (s->phase == ASTRETCH_STREAM_EXIT)
       {
-         drain.output = s + 1; drain.output_capacity = s->hop;
-         audio_stretch_drain(s->engine, &drain);
-         s->count = drain.output_frames; s->gap = drain.gap_offset;
-         if (drain.complete) s->phase = ASTRETCH_STREAM_JOIN;
-      }
-      else if (s->phase == ASTRETCH_STREAM_JOIN)
-      {
-         if (s->transition->fade_total && !s->eof)
+         audio_stretch_t *e = s->engine;
+         /* A skip can only introduce a gap after pending output has
+          * finished and the previous source tail has been dropped.
+          * Blend the overlap directly with lookahead, then new input. */
+         if (e->source_gap && !e->draining && e->tail_read < e->hop)
          {
-            if (part.input_frames > s->transition->count)
-               part.input_frames = s->transition->count;
-            if (!part.input_frames) break;
-            audio_stretch_transition_process(s->transition, &part);
-            io->input_used += part.input_used; io->output_frames += part.output_frames;
+            const void *incoming = part.input;
+            n = part.input_frames;
+            if (e->count)
+            {
+               incoming = (const char*)e->ring + e->head * e->frame_bytes;
+               n = e->capacity - e->head;
+               if (n > e->count) n = e->count;
+            }
+            if (n)
+            {
+               if (n > e->hop - e->tail_read) n = e->hop - e->tail_read;
+               if (n > part.output_capacity) n = part.output_capacity;
+               audio_stretch_crossfade(part.output,
+                     (const char*)e->overlap + e->tail_read * e->frame_bytes,
+                     incoming, n, e->channels, e->is_float, e->tail_read, e->hop);
+               if (e->count)
+               {
+                  e->head = astretch_index(e, (unsigned)n);
+                  e->count -= (unsigned)n;
+               }
+               else
+                  io->input_used += n;
+               e->tail_read += (unsigned)n;
+               io->output_frames += n;
+               continue;
+            }
+            if (!s->eof) break;
+            /* EOF keeps an untouched tail, but never repeats a partial fade. */
+            if (e->tail_read) e->tail_read = e->hop;
          }
-         else s->phase = ASTRETCH_STREAM_FLUSH;
-      }
-      else if (s->phase == ASTRETCH_STREAM_FLUSH)
-      {
-         drain.output = part.output; drain.output_capacity = part.output_capacity;
-         audio_stretch_transition_flush(s->transition, &drain);
+         drain.output = part.output;
+         drain.output_capacity = part.output_capacity;
+         audio_stretch_drain(e, &drain);
          io->output_frames += drain.output_frames;
          if (drain.complete)
          {
-            audio_stretch_reset(s->engine);
-            audio_stretch_transition_reset(s->transition);
+            audio_stretch_reset(e);
             s->phase = s->eof ? ASTRETCH_STREAM_DONE : ASTRETCH_STREAM_RAW;
          }
       }

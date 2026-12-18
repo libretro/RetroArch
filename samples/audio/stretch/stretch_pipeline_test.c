@@ -251,7 +251,7 @@ static void factory_contracts(void)
    CHECK(!audio_pipeline_stretch_new(48000, 12, true, 1, &ring, &metadata, &output, 16));
    CHECK(!audio_pipeline_stretch_new(7999, 2, true, 1, &ring, &metadata, &output, 16));
    CHECK(!audio_pipeline_stretch_new(48000, 2, true, 4, &ring, &metadata, &output, 16));
-   for (n = 1; n <= 4; n++)
+   for (n = 1; n <= 3; n++)
    {
       fail_after = n;
       CHECK(!audio_pipeline_stretch_new(48000, 2, false, 1, &ring, &metadata, &output, 16));

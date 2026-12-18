@@ -899,6 +899,65 @@ static void adapter_rapid(void)
       }
 }
 
+/* At 16x the next search starts after 12 hops. Stop seven frames
+ * into that span so the exit fade has two different input owners. */
+static void adapter_gap_exit(void)
+{
+   audio_stretch_stream_t *s = audio_stretch_stream_new(48000, 1, false, 1);
+   int16_t expected[128], actual[128];
+   struct audio_stretch_io io;
+   struct audio_stretch_drain_io drain;
+   unsigned pass;
+   CHECK(s != NULL);
+   if (!s) return;
+   fill(1);
+   CHECK(audio_stretch_crossfade(expected, input_i + 128, input_i + 1536,
+         128, 1, false, 0, 128));
+   for (pass = 0; pass < 3; pass++)
+   {
+      size_t made = 0, used = 0;
+      audio_stretch_stream_reset(s);
+      io.input = input_i;
+      io.input_frames = pass == 0 ? 1536 : 1543;
+      io.output = actual;
+      io.output_capacity = 128;
+      CHECK(audio_stretch_stream_process(s, &io, 16.0, true));
+      CHECK(io.output_frames == 128 && io.input_used == 256);
+      io.input = input_i + 256;
+      io.input_frames -= 256;
+      CHECK(audio_stretch_stream_process(s, &io, 16.0, true));
+      CHECK(!io.output_frames && io.input_used == io.input_frames);
+      if (pass == 2)
+      {
+         while (made < 128)
+         {
+            io.input = input_i + 1543 + used;
+            io.input_frames = 121 - used;
+            io.output = actual + made;
+            io.output_capacity = 128 - made < 3 ? 128 - made : 3;
+            CHECK(audio_stretch_stream_process(s, &io, 1.0, false));
+            if (!io.output_frames) break;
+            made += io.output_frames;
+            used += io.input_used;
+         }
+         CHECK(made == 128 && used == 121);
+      }
+      else
+      {
+         do
+         {
+            drain.output = actual + made;
+            drain.output_capacity = 128 - made < 3 ? 128 - made : 3;
+            CHECK(audio_stretch_stream_flush(s, &drain));
+            made += drain.output_frames;
+         } while (!drain.complete && drain.output_frames);
+         CHECK(drain.complete && made == (pass ? 7 : 128));
+      }
+      CHECK(!memcmp(actual, pass ? expected : input_i + 128, made * sizeof(int16_t)));
+   }
+   audio_stretch_stream_free(s);
+}
+
 static void adapter_contracts(void)
 {
    audio_stretch_stream_t *s;
@@ -909,7 +968,7 @@ static void adapter_contracts(void)
    CHECK(!audio_stretch_stream_new(7999, 2, false, 1));
    CHECK(!audio_stretch_stream_new(48000, AUDIO_STRETCH_MAX_CHANNELS + 1, false, 1));
    CHECK(!audio_stretch_stream_new(48000, 2, false, 4));
-   for (n = 1; n <= 3; n++)
+   for (n = 1; n <= 2; n++)
    {
       fail_after = n;
       CHECK(!audio_stretch_stream_new(48000, 2, false, 1));
@@ -1389,6 +1448,7 @@ int main(void)
    adapter_cases();
    adapter_reference();
    adapter_contracts();
+   adapter_gap_exit();
    adapter_rapid();
    bound_cases();
    adapter_direct_active();
