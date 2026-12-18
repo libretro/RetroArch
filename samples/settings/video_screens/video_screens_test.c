@@ -11827,8 +11827,8 @@ static void window_menu_go(const char *label)
    CHECK(window_menu_on(label));
 }
 
-/* Video's list, Game Screens' parent, built as the menu builds it */
-static void window_menu_open(void)
+/* The list for @label, built as the menu builds it. */
+static void window_menu_open(enum msg_hash_enums label)
 {
    struct menu_state *menu_st          = menu_state_get_ptr();
    memset(&window_menu_ctx, 0, sizeof(window_menu_ctx));
@@ -11843,15 +11843,141 @@ static void window_menu_open(void)
    menu_st->driver_ctx                 = &window_menu_ctx;
    menu_st->driver_data                = &window_menu_handle;
    menu_st->entries.list               = &window_menu_list;
-   menu_entries_append(&window_menu_stack, "",
-         msg_hash_to_str(MENU_ENUM_LABEL_DEFERRED_VIDEO_SETTINGS_LIST),
-         MENU_ENUM_LABEL_DEFERRED_VIDEO_SETTINGS_LIST, 0, 0, 0, NULL);
+   menu_entries_append(&window_menu_stack, "", msg_hash_to_str(label),
+         label, 0, 0, 0, NULL);
    /* A refresh wants a list shown */
    file_list_append(&window_menu_shown, "", "", 0, 0, 0);
    menu_st->selection_ptr              = 0;
    menu_st->flags                     |= MENU_ST_FLAG_ENTRIES_NEED_REFRESH;
    window_menu_press(MENU_ACTION_NOOP);
-   CHECK(window_menu_top(MENU_ENUM_LABEL_DEFERRED_VIDEO_SETTINGS_LIST));
+   CHECK(window_menu_top(label));
+}
+
+static void window_menu_refresh(void)
+{
+   menu_state_get_ptr()->flags |= MENU_ST_FLAG_ENTRIES_NEED_REFRESH;
+   window_menu_press(MENU_ACTION_NOOP);
+}
+
+static void window_menu_check_game_screens(enum msg_hash_enums parent)
+{
+   const char *label = "video_game_screens_settings";
+   CHECK(window_menu_has(&window_menu_shown, label));
+   if (!window_menu_has(&window_menu_shown, label))
+      return;
+   window_menu_go(label);
+   window_menu_press(MENU_ACTION_OK);
+   CHECK(window_menu_top(
+            MENU_ENUM_LABEL_DEFERRED_VIDEO_GAME_SCREENS_SETTINGS_LIST));
+   CHECK(window_menu_has(&window_menu_shown, "video_split_screens"));
+   window_menu_press(MENU_ACTION_CANCEL);
+   CHECK(window_menu_top(parent));
+   CHECK(window_menu_on(label));
+}
+
+static void test_window_menu_game_screens_route(void)
+{
+   static gfx_thumbnail_path_data_t paths;
+   static const char game_screens[] = "video_game_screens_settings";
+   static const char controls[] = "core_input_remapping_options";
+   static const char visibility[] = "quick_menu_show_game_screens";
+   static const char content[] = "game_screens_test.rom";
+   settings_t *settings = config_get_ptr();
+   struct menu_state *menu_st = menu_state_get_ptr();
+   runloop_state_t *runloop_st = runloop_state_get_ptr();
+   gfx_thumbnail_path_data_t *saved_paths = menu_st->thumbnail_path_data;
+   const menu_ctx_driver_t *saved_ctx = menu_st->driver_ctx;
+   menu_handle_t *saved_menu = menu_st->driver_data;
+   menu_list_t *saved_list = menu_st->entries.list;
+   size_t saved_selection = menu_st->selection_ptr;
+   uint16_t saved_menu_flags = menu_st->flags;
+   uint32_t saved_runloop_flags = runloop_st->flags;
+   enum rarch_core_type saved_core = runloop_st->current_core_type;
+   char saved_content[PATH_MAX_LENGTH];
+   file_list_t *shown = &window_menu_shown;
+   size_t i, count;
+
+   load_fixture("video_split_screens = \"0\"\n");
+   runloop_st->current_core_type = CORE_TYPE_DUMMY;
+   runloop_st->flags &= ~RUNLOOP_FLAG_CORE_RUNNING;
+   window_menu_open(MENU_ENUM_LABEL_CONTENT_SETTINGS);
+   CHECK(!window_menu_has(shown, game_screens));
+   /* Without content Video still opens the page */
+   window_menu_open(MENU_ENUM_LABEL_DEFERRED_VIDEO_SETTINGS_LIST);
+   window_menu_check_game_screens(MENU_ENUM_LABEL_DEFERRED_VIDEO_SETTINGS_LIST);
+   window_menu_open(MENU_ENUM_LABEL_CONTENT_SETTINGS);
+
+   runloop_st->current_core_type = CORE_TYPE_PLAIN;
+   runloop_st->flags |= RUNLOOP_FLAG_CORE_RUNNING;
+   video_driver_clear_views();
+   window_menu_refresh();
+   count = 0;
+   for (i = 0; i < shown->size; i++)
+      if (string_is_equal(shown->list[i].label, game_screens))
+         count++;
+   CHECK(count == 1);
+   CHECK(window_menu_has(shown, controls) && window_menu_has(shown, game_screens)
+         && window_menu_index(shown, game_screens)
+         == window_menu_index(shown, controls) + 1);
+   window_menu_check_game_screens(MENU_ENUM_LABEL_CONTENT_SETTINGS);
+
+   settings->bools.kiosk_mode_enable = true;
+   window_menu_refresh();
+   CHECK(!window_menu_has(shown, game_screens));
+   settings->bools.kiosk_mode_enable = false;
+
+   settings->bools.quick_menu_show_controls = false;
+   window_menu_refresh();
+   CHECK(!window_menu_has(shown, controls));
+   CHECK(window_menu_has(shown, game_screens));
+
+   load_fixture("quick_menu_show_game_screens = \"false\"\n");
+   window_menu_refresh();
+   CHECK(window_menu_has(shown, controls));
+   CHECK(!window_menu_has(shown, game_screens));
+   load_fixture("quick_menu_show_game_screens = \"true\"\n");
+   window_menu_refresh();
+   CHECK(window_menu_has(shown, game_screens));
+
+   CHECK(generic_action_ok_displaylist_push("", NULL, "", 0,
+            menu_st->selection_ptr, 0,
+            ACTION_OK_DL_QUICK_MENU_VIEWS_SETTINGS_LIST) == 0);
+   window_menu_press(MENU_ACTION_NOOP);
+   CHECK(window_menu_top(MENU_ENUM_LABEL_DEFERRED_QUICK_MENU_VIEWS_SETTINGS_LIST));
+   CHECK(window_menu_has(shown, visibility));
+   window_menu_press(MENU_ACTION_CANCEL);
+   CHECK(window_menu_top(MENU_ENUM_LABEL_CONTENT_SETTINGS));
+
+   strlcpy(saved_content, path_get(RARCH_PATH_CONTENT), sizeof(saved_content));
+   path_set(RARCH_PATH_CONTENT, content);
+   menu_st->thumbnail_path_data = &paths;
+   CHECK(generic_action_ok_displaylist_push("", NULL, "other.rom", 0,
+            menu_st->selection_ptr, 0, ACTION_OK_DL_RPL_ENTRY) == 0);
+   window_menu_press(MENU_ACTION_NOOP);
+   CHECK(window_menu_top(MENU_ENUM_LABEL_DEFERRED_RPL_ENTRY_ACTIONS));
+   CHECK(window_menu_has(shown, msg_hash_to_str(MENU_ENUM_LABEL_RUN)));
+   CHECK(!window_menu_has(shown, game_screens));
+   window_menu_press(MENU_ACTION_CANCEL);
+
+   CHECK(generic_action_ok_displaylist_push("", NULL, content, 0,
+            menu_st->selection_ptr, 0, ACTION_OK_DL_RPL_ENTRY) == 0);
+   window_menu_press(MENU_ACTION_NOOP);
+   CHECK(window_menu_top(MENU_ENUM_LABEL_DEFERRED_RPL_ENTRY_ACTIONS));
+   window_menu_check_game_screens(MENU_ENUM_LABEL_DEFERRED_RPL_ENTRY_ACTIONS);
+   menu_st->thumbnail_path_data = saved_paths;
+   path_set(RARCH_PATH_CONTENT, saved_content);
+
+   file_list_deinitialize(&window_menu_stack);
+   file_list_deinitialize(shown);
+   memset(&window_menu_stack, 0, sizeof(window_menu_stack));
+   memset(shown, 0, sizeof(*shown));
+   menu_st->driver_ctx = saved_ctx;
+   menu_st->driver_data = saved_menu;
+   menu_st->entries.list = saved_list;
+   menu_st->selection_ptr = saved_selection;
+   menu_st->flags = saved_menu_flags;
+   runloop_st->flags = saved_runloop_flags;
+   runloop_st->current_core_type = saved_core;
 }
 
 /* Game Screen 2's page built again as a refresh builds it, with the
@@ -11941,7 +12067,7 @@ static void test_window_menu_rows_redraw(void)
    /* Entered from Game Screens with Game Screen 2 sized: the cursor on
     * top */
    settings->uints.video_screen_window_dims[1] = VIDEO_SCALE_PACK(640, 480);
-   window_menu_open();
+   window_menu_open(MENU_ENUM_LABEL_CONTENT_SETTINGS);
    window_menu_go(msg_hash_to_str(
             MENU_ENUM_LABEL_VIDEO_GAME_SCREENS_SETTINGS));
    window_menu_press(MENU_ACTION_OK);
@@ -12201,7 +12327,7 @@ static void test_window_menu_rows_core(void)
    CHECK(prefs->in_use);
    menu_setting_video_screen_windows_moved();
 
-   window_menu_open();
+   window_menu_open(MENU_ENUM_LABEL_CONTENT_SETTINGS);
    window_menu_go(msg_hash_to_str(
             MENU_ENUM_LABEL_VIDEO_GAME_SCREENS_SETTINGS));
    window_menu_press(MENU_ACTION_OK);
@@ -12254,7 +12380,7 @@ static void test_window_menu_screen_page(void)
    load_fixture("");
    window_test_begin();
    window_test_run();
-   window_menu_open();
+   window_menu_open(MENU_ENUM_LABEL_CONTENT_SETTINGS);
    window_menu_go(msg_hash_to_str(
             MENU_ENUM_LABEL_VIDEO_GAME_SCREENS_SETTINGS));
    window_menu_press(MENU_ACTION_OK);
@@ -14168,7 +14294,7 @@ static void test_screen_menu_shader_list(void)
    CHECK(video_driver_set_views(&map));
    window_test_run();
    prefs->dirty = false;
-   window_menu_open();
+   window_menu_open(MENU_ENUM_LABEL_CONTENT_SETTINGS);
    window_menu_go(msg_hash_to_str(
             MENU_ENUM_LABEL_VIDEO_GAME_SCREENS_SETTINGS));
    window_menu_press(MENU_ACTION_OK);
@@ -15018,7 +15144,7 @@ static void hdr_menu_video(void)
    hdr_menu_saved_list        = menu_st->entries.list;
    hdr_menu_saved_selection   = menu_st->selection_ptr;
    hdr_menu_saved_flags       = menu_st->flags;
-   window_menu_open();
+   window_menu_open(MENU_ENUM_LABEL_DEFERRED_VIDEO_SETTINGS_LIST);
 }
 
 /* Video > HDR, opened from Video's list as the menu opens it */
@@ -18947,6 +19073,7 @@ int main(int argc, char **argv)
    test_window_menu_rows();
    test_window_menu_follows_screens();
    test_window_menu_list();
+   test_window_menu_game_screens_route();
    test_window_menu_window_rows();
    test_window_menu_rows_moved();
    test_window_menu_rows_redraw();

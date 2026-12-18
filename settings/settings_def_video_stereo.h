@@ -21,7 +21,7 @@ S_BOOL(video_stereo_swap_eyes, VIDEO_STEREO_SWAP_EYES,
 S_ACTION(VIDEO_GAME_SCREENS_SETTINGS,
       "video_game_screens_settings",
       "Game Screens",
-      "Arrange the screens of cores that have more than one, and choose where each appears.")
+      "Arrange a game's screens and choose where each appears, or split one image into two screens.")
 S_UINT_EX(video_screen_layout, VIDEO_SCREEN_LAYOUT,
       "video_screen_layout",
       0, SD_FLAG_NONE, SDESC_RANGE_MINMAX, 0, 0, 2, 1, 0, setting_action_ok_uint, setting_get_string_representation_video_screen_layout, NULL, NULL, NULL, NULL, ST_UI_TYPE_UINT_COMBOBOX,

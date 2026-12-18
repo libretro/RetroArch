@@ -235,6 +235,37 @@ static void open_video_list(void)
          "fixture: Video did not open");
 }
 
+static void lane_quick_menu_game_screens(void)
+{
+   runloop_state_t *runloop_st = runloop_state_get_ptr();
+   enum rarch_core_type saved_core = runloop_st->current_core_type;
+   uint32_t saved_flags = runloop_st->flags;
+   int controls, screens;
+   size_t i;
+   unsigned count = 0;
+   file_list_t *buf;
+
+   runloop_st->current_core_type = CORE_TYPE_PLAIN;
+   runloop_st->flags |= RUNLOOP_FLAG_CORE_RUNNING;
+   generic_action_ok_displaylist_push("", NULL, "", 0, 0, 0,
+         ACTION_OK_DL_CONTENT_SETTINGS);
+   run_frame();
+   CHECK(top_is(MENU_ENUM_LABEL_CONTENT_SETTINGS_STR),
+         "fixture: Quick Menu did not open");
+   controls = row(MENU_ENUM_LABEL_CORE_INPUT_REMAPPING_OPTIONS_STR);
+   screens = row(MENU_ENUM_LABEL_VIDEO_GAME_SCREENS_SETTINGS_STR);
+   CHECK(controls >= 0 && screens == controls + 1,
+         "Quick Menu: Controls at %d, Game Screens at %d", controls, screens);
+   buf = selection_buf();
+   for (i = 0; buf && i < buf->size; i++)
+      if (string_is_equal(buf->list[i].label,
+               MENU_ENUM_LABEL_VIDEO_GAME_SCREENS_SETTINGS_STR))
+         count++;
+   CHECK(count == 1, "Quick Menu lists Game Screens %u times", count);
+   runloop_st->current_core_type = saved_core;
+   runloop_st->flags = saved_flags;
+}
+
 /* What OK on Settings > Input > Controllers does. */
 static void open_controllers_list(void)
 {
@@ -2222,6 +2253,7 @@ int main(int argc, char *argv[])
    }
    lane_on_other_driver();
    lane_headset_rows();
+   lane_quick_menu_game_screens();
    lane_controller_layout();
    lane_headset_controls();
    lane_placement();
