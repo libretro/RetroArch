@@ -546,55 +546,56 @@ static void menu_displaylist_dirwalk_refresh(unsigned tag)
                               |  MENU_ST_FLAG_PREVENT_POPULATE;
 }
 
-/* One file entry of the current view, with its name length
- * (sans extension) worked out once, and in the table the hash of
- * its folded stem, so a probe past another stem compares two words. */
+/* Staged rows are only appended while the table is live. A one-based
+ * index survives list growth and leaves zero for an empty bucket. */
 typedef struct menu_file_browser_stem
 {
-   menu_file_list_cbs_t *cbs;
-   const char *path;
+   size_t row;
    uint32_t len;
    uint32_t hash;
 } menu_file_browser_stem_t;
 
-/* Same stem but for case: the table's notion of a duplicate */
-static bool menu_file_browser_stems_equal(const menu_file_browser_stem_t *a,
-      const menu_file_browser_stem_t *b)
+static bool menu_file_browser_stems_equal(const char *a, const char *b,
+      uint32_t len)
 {
    uint32_t k;
-   if (a->hash != b->hash || a->len != b->len)
-      return false;
-   for (k = 0; k < a->len; k++)
-      if (     a->path[k] != b->path[k]
-            && TOLOWER(a->path[k]) != TOLOWER(b->path[k]))
+   for (k = 0; k < len; k++)
+      if (a[k] != b[k] && TOLOWER(a[k]) != TOLOWER(b[k]))
          return false;
    return true;
 }
 
-/* Open-addressed stem table, @cap a power of two at least twice the
- * file count.  Marks @stem and an earlier equal stem as hints; else
- * keeps @stem for later rows. */
+/* Probe by hash and length before looking up another row's path. */
 static void menu_file_browser_stem_insert(menu_file_browser_stem_t *stems,
-      size_t cap, const menu_file_browser_stem_t *stem)
+      size_t cap, const file_list_t *list, size_t idx)
 {
+   const char *path = list->list[idx].path;
+   menu_file_list_cbs_t *cbs = (menu_file_list_cbs_t*)list->list[idx].actiondata;
+   uint32_t len = (uint32_t)menu_file_browser_stem_length(path);
+   uint32_t k, hash = 2166136261u;
    size_t bucket;
-   uint32_t k;
-   menu_file_browser_stem_t st = *stem;
-   st.hash = 2166136261u;
-   for (k = 0; k < st.len; k++)
-      st.hash = (st.hash ^ (uint8_t)TOLOWER(st.path[k])) * 16777619u;
-   bucket = st.hash & (cap - 1);
-   while (stems[bucket].cbs)
+
+   for (k = 0; k < len; k++)
+      hash = (hash ^ (uint8_t)TOLOWER(path[k])) * 16777619u;
+   bucket = hash & (cap - 1);
+   while (stems[bucket].row)
    {
-      if (menu_file_browser_stems_equal(&st, &stems[bucket]))
+      const menu_file_browser_stem_t *st = &stems[bucket];
+      if (st->hash == hash && st->len == len
+            && menu_file_browser_stems_equal(path, list->list[st->row - 1].path, len))
       {
-         st.cbs->file_extension_state            = MENU_FILE_BROWSER_EXTENSION_STATE_HINT;
-         stems[bucket].cbs->file_extension_state = MENU_FILE_BROWSER_EXTENSION_STATE_HINT;
+         menu_file_list_cbs_t *other =
+               (menu_file_list_cbs_t*)list->list[st->row - 1].actiondata;
+         cbs->file_extension_state   = MENU_FILE_BROWSER_EXTENSION_STATE_HINT;
+         other->file_extension_state = MENU_FILE_BROWSER_EXTENSION_STATE_HINT;
          return;
       }
       bucket = (bucket + 1) & (cap - 1);
    }
-   stems[bucket] = st;
+   cbs->file_extension_state = MENU_FILE_BROWSER_EXTENSION_STATE_HIDDEN;
+   stems[bucket].row  = idx + 1;
+   stems[bucket].len  = len;
+   stems[bucket].hash = hash;
 }
 
 /* Smallest power of two holding @count at half load;
@@ -662,14 +663,7 @@ static void menu_file_browser_prepare_extensions(
    for (i = 0; i < list->size; i++)
    {
       if (menu_file_browser_entry_is_file(list, i))
-      {
-         menu_file_browser_stem_t st;
-         st.cbs  = (menu_file_list_cbs_t*)list->list[i].actiondata;
-         st.path = list->list[i].path;
-         st.len  = (uint32_t)menu_file_browser_stem_length(st.path);
-         st.cbs->file_extension_state = MENU_FILE_BROWSER_EXTENSION_STATE_HIDDEN;
-         menu_file_browser_stem_insert(stems, cap, &st);
-      }
+         menu_file_browser_stem_insert(stems, cap, list, i);
    }
    free(stems);
 }
@@ -1818,26 +1812,17 @@ static void menu_filebrowser_rows_remember(const char *path, const char *exts,
    menu_filebrowser_rows = rows;
 }
 
-/* The table borrows paths and callbacks from the staged menu. Duplicate
- * hints are resolved as rows arrive, without a final whole-list sort. */
+/* Resolve duplicate hints as staged rows arrive. */
 static void menu_filebrowser_row_extension(menu_filebrowser_rows_t *rows)
 {
    size_t idx = rows->list.size - 1;
-   menu_file_browser_stem_t stem;
    if (!rows->extensions || !menu_file_browser_entry_is_file(&rows->list, idx))
       return;
-   stem.cbs = (menu_file_list_cbs_t*)rows->list.list[idx].actiondata;
    if (rows->extension_mode == MENU_FILE_BROWSER_EXTENSION_DISPLAY_NEVER)
-   {
-      stem.cbs->file_extension_state = MENU_FILE_BROWSER_EXTENSION_STATE_HIDDEN;
-      return;
-   }
-   if (!rows->stems)
-      return;
-   stem.path = rows->list.list[idx].path;
-   stem.len  = (uint32_t)menu_file_browser_stem_length(stem.path);
-   stem.cbs->file_extension_state = MENU_FILE_BROWSER_EXTENSION_STATE_HIDDEN;
-   menu_file_browser_stem_insert(rows->stems, rows->stem_cap, &stem);
+      ((menu_file_list_cbs_t*)rows->list.list[idx].actiondata)
+            ->file_extension_state = MENU_FILE_BROWSER_EXTENSION_STATE_HIDDEN;
+   else if (rows->stems)
+      menu_file_browser_stem_insert(rows->stems, rows->stem_cap, &rows->list, idx);
 }
 
 static void menu_filebrowser_rows_step(menu_filebrowser_rows_t *rows)
