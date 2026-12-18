@@ -703,10 +703,7 @@ static int dir_list_read_ctx(size_t dir_len, struct dir_list_ctx *ctx)
 struct dir_list_iter_frame
 {
    struct RDIR *entry;    /* open directory handle for this level    */
-   size_t       dir_len;  /* prefix length children append at        */
-   size_t       pend_len; /* path length of the dir itself, for the  *
-                           * post-order append on pop (root: unused) */
-   bool         pend_append; /* append this dir on pop?              */
+   size_t       dir_len;  /* prefix length, also restored on pop    */
 };
 
 struct dir_list_iter
@@ -731,8 +728,7 @@ struct dir_list_iter
 };
 
 static bool dir_list_iter_push(dir_list_iter_t *iter,
-      struct RDIR *entry, size_t dir_len, size_t pend_len,
-      bool pend_append)
+      struct RDIR *entry, size_t dir_len)
 {
    struct dir_list_iter_frame *frame;
    if (iter->depth == iter->cap)
@@ -749,8 +745,6 @@ static bool dir_list_iter_push(dir_list_iter_t *iter,
    frame              = &iter->stack[iter->depth++];
    frame->entry       = entry;
    frame->dir_len     = dir_len;
-   frame->pend_len    = pend_len;
-   frame->pend_append = pend_append;
    return true;
 }
 
@@ -820,7 +814,7 @@ static dir_list_iter_t *dir_list_iter_init(const char *dir, const char *ext,
       retro_closedir(entry);
       goto error;
    }
-   if (!dir_list_iter_push(iter, entry, dir_len, 0, false))
+   if (!dir_list_iter_push(iter, entry, dir_len))
    {
       retro_closedir(entry);
       goto error;
@@ -899,17 +893,15 @@ int dir_list_iter_step(dir_list_iter_t *iter,
          /* Level exhausted: close, pop, and perform the parent's
           * pending post-order append of the directory itself (the
           * code after the recursive call in dir_list_read_ctx). */
-         bool pend_append = frame->pend_append;
-         size_t pend_len  = frame->pend_len;
-
          retro_closedir(entry);
          iter->depth--;
 
-         if (pend_append)
+         /* Only child directories have a parent row to append. */
+         if (iter->depth && iter->include_dirs)
          {
-            path[pend_len] = '\0';
+            path[dir_len] = '\0';
             attr.i         = RARCH_DIRECTORY;
-            if (!string_list_append_n(iter->list, path, pend_len, attr))
+            if (!string_list_append_n(iter->list, path, dir_len, attr))
                goto fail;
          }
          continue;
@@ -978,8 +970,7 @@ int dir_list_iter_step(dir_list_iter_t *iter,
 
             if (child)
             {
-               if (!dir_list_iter_push(iter, child, _len, _len,
-                        iter->include_dirs))
+               if (!dir_list_iter_push(iter, child, _len))
                {
                   retro_closedir(child);
                   goto fail;
