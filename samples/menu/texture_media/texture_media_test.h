@@ -2791,7 +2791,7 @@ int main(int argc,char **argv)
          }
 #endif
          list->list[0].type = FILE_TYPE_MOVIE;
-         list->list[0].path = (char*)"unsupported.avi";
+         list->list[0].path = (char*)"unsupported.unknownmedia";
          CHECK("unsupported movies leave the list full width",
                !materialui_browser_pane_width(viewer, menu_st));
 #ifdef HAVE_RMP4
@@ -2890,7 +2890,7 @@ int main(int argc,char **argv)
             materialui_browser_update(viewer, menu_st, false);
             CHECK("the movie resolves again after a same-name directory",
                   string_is_equal(materialui_browser_name(viewer), movie));
-            list->list[0].path = (char*)"unsupported.avi";
+            list->list[0].path = (char*)"unsupported.unknownmedia";
             materialui_browser_update(viewer, menu_st, false);
             CHECK("a replaced movie row does not inherit the previous format",
                   !*viewer->browser_path);
@@ -3029,7 +3029,7 @@ int main(int argc,char **argv)
       }
       viewer->media.view.statusbars_hidden = false;
       materialui_render_fullscreen_thumbnails(viewer, disp_get_ptr(), NULL,
-            VIDEO_SCALE_PACK(32, 16), 32, menu_st->selection_ptr);
+            VIDEO_SCALE_PACK(32, 0), 32, menu_st->selection_ptr);
       CHECK("a collapsed viewport keeps the movie viewer open", test_showing(viewer));
       viewer->media.view.statusbars_hidden = hidden;
       if (!test_showing(viewer)) goto media_test_done;
@@ -3397,27 +3397,16 @@ int main(int argc,char **argv)
       test_prepare(viewer);
       test_action(viewer, MENU_ACTION_OK);
       CHECK("movie viewer reopened", test_showing(viewer));
-      if (!native_gpu)
-      {
-         unsigned dims = VIDEO_SCALE_PACK(640, 480);
-         gfx_animation_update(menu_st->current_time_us, false, 1.0f, dims);
-         viewer->fullscreen_thumbnail_alpha = 0.4f;
-         test_action(viewer, MENU_ACTION_CANCEL);
-         menu_st->current_time_us += 30000;
-         gfx_animation_update(menu_st->current_time_us, false, 1.0f, dims);
-         CHECK("Back fades smoothly from partial opacity",
-               viewer->fullscreen_thumbnail_alpha > 0.0f
-               && viewer->fullscreen_thumbnail_alpha < 0.4f);
-         menu_st->current_time_us += 31000;
-         gfx_animation_update(menu_st->current_time_us, false, 1.0f, dims);
-         CHECK("Back finishes a 40 percent fade in 60 ms",
-               viewer->fullscreen_thumbnail_alpha == 0.0f);
-         test_action(viewer, MENU_ACTION_OK);
-      }
+      viewer->fullscreen_thumbnail_alpha = 0.4f;
+      test_action(viewer, MENU_ACTION_CANCEL);
+      CHECK("Back clears a partially visible movie immediately",
+            !test_showing(viewer) && viewer->fullscreen_thumbnail_alpha == 0.0f);
+      test_action(viewer, MENU_ACTION_OK);
+      CHECK("movie reopens after a partial fade", test_showing(viewer));
       viewer->fullscreen_thumbnail_alpha = 1.0f;
       test_action(viewer, MENU_ACTION_CANCEL);
-      CHECK("Back starts fading the current movie", !test_showing(viewer)
-            && viewer->fullscreen_thumbnail_alpha > 0.0f);
+      CHECK("Back clears the current movie immediately", !test_showing(viewer)
+            && viewer->fullscreen_thumbnail_alpha == 0.0f);
       viewer->fullscreen_thumbnail_alpha = 0.6f;
       test_action(viewer, MENU_ACTION_OK);
       CHECK("reopening the same movie reverses its fade without a flash",
