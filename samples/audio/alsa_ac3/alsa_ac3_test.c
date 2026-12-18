@@ -45,6 +45,17 @@ static uint8_t carrier[IEC61937_AC3_BURST_BYTES * 2];
 static size_t received;
 static int block_once, underruns_left, plain_pcm;
 static snd_pcm_sframes_t carrier_room;
+static int wait_result;
+static unsigned waits;
+int __real_snd_pcm_wait(snd_pcm_t *pcm, int timeout);
+int __wrap_snd_pcm_wait(snd_pcm_t *pcm, int timeout)
+{
+   if (plain_pcm)
+      return __real_snd_pcm_wait(pcm, timeout);
+   waits++;
+   assert(timeout > 0);
+   return wait_result;
+}
 snd_pcm_sframes_t __wrap_snd_pcm_avail_update(snd_pcm_t *pcm)
 {
    (void)pcm;
@@ -157,6 +168,13 @@ int main(void)
    }
    assert(h && rate == 48000 && d->use_float(h));
    assert(d->layout(h) == AUDIO_LAYOUT_5POINT1_SURROUND);
+   /* One block fits locally. Waiting for more reports device removal
+    * even though that local capacity still appears in an avail query. */
+   carrier_room = 0;
+   wait_result = -ENODEV;
+   assert(d->wait_writable(h, sizeof(input) + 24) == 0 && waits == 1);
+   wait_result = 0;
+   assert(d->wait_writable(h, sizeof(input) + 24) == sizeof(input) && waits == 2);
    d->set_nonblock_state(h, true);
    assert(d->write(h, input, 24) == 24);
    carrier_room = 1535;

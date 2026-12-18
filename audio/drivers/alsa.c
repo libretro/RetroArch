@@ -718,7 +718,11 @@ static size_t alsa_ac3_wait(alsa_t *alsa, size_t len)
    avail = alsa_ac3_avail(alsa);
    if (avail < len && !alsa->nonblock)
    {
-      snd_pcm_wait(alsa->pcm, 100);
+      int rc = snd_pcm_wait(alsa->pcm, 100);
+      /* An xrun can be recovered by the writer. A disconnected device
+       * cannot accept input even if the gather buffer still has room. */
+      if (rc < 0 && rc != -EPIPE && rc != -ESTRPIPE && rc != -EINTR)
+         return 0;
       avail = alsa_ac3_avail(alsa);
    }
    return avail;
