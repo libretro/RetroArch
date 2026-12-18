@@ -387,10 +387,17 @@ static void lane_batched(void)
          "/thumbs"), "the batched download was not pushed");
    find_data.func     = download_running;
    find_data.userdata = NULL;
-   while (task_queue_find(&find_data) && ticks < 100000)
+   /* A frame apart, as the main loop runs them.  The window grants 4 ms
+    * of work per 16.7 ms of wall time.  Back to back, once a step had
+    * spent it, each step to the end of the period took one entry, so a
+    * TSan build or a busy host took 200 to 400 steps; a frame apart,
+    * 1000 entries take one or two.  The 1000-step cap only stops a
+    * task that never finishes. */
+   while (task_queue_find(&find_data) && ticks < 1000)
    {
       task_queue_check();
       ticks++;
+      retro_sleep(17);
    }
    task_queue_deinit();
    stub_playlist_entries   = 0;
