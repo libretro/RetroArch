@@ -71,6 +71,10 @@
 #include "android_pointers.h"
 #include "android_input.h"
 
+#if MAX_TOUCH != ANDROID_MAIN_SLOTS
+#error Android main and secondary pointer capacities must match MAX_TOUCH
+#endif
+
 #ifdef HAVE_THREADS
 #include "../../gfx/video_thread_wrapper.h"
 #endif
@@ -251,11 +255,7 @@ typedef struct android_input
    sensor_t accelerometer_state;                /* float alignment */
    sensor_t gyroscope_state;                    /* float alignment */
    float mouse_x_prev, mouse_y_prev;
-   struct input_pointer pointer[MAX_TOUCH];     /* int16_t alignment */
-   /* each pointer's contact, kept in step with pointer[] and handed to
-    * the frontend each poll (input_driver_publish_touch_contacts) */
-   uint32_t contact[MAX_TOUCH];
-   int16_t contact_angle[MAX_TOUCH];
+   struct android_main_pointers main_pointers;
    /* The second display's fingers (RARCH_DEVICE_POINTER_SECOND), by the
     * order they went down */
    struct android_second_pointer second_pointer[MAX_TOUCH];
@@ -1497,19 +1497,13 @@ static INLINE void android_mouse_calculate_deltas(android_input_t *android,
    android->mouse_pos = VIDEO_POS_PACK(x, y);
 }
 
-/* Touch @i at window @x, @y; the frontend places it (android_pointers.h) */
-static void android_pointer_set(android_input_t *android, unsigned i,
-      float x, float y)
-{
-   android->pointer[i].pos    = VIDEO_POS_PACK(x, y);
-   android->pointer[i].placed = true;
-}
-
 /* The pen's position, written to pointer 0. */
 static void android_stylus_set_position(android_input_t *android,
       float x, float y)
 {
-   android_pointer_set(android, 0, x, y);
+   android->main_pointers.pos[0] = VIDEO_POS_PACK(x, y);
+   if (!android->main_pointers.placed)
+      android->main_pointers.placed = 1;
 }
 
 /* One pen event: the decision is android_stylus_map.h's, and this
@@ -1756,15 +1750,7 @@ static INLINE void android_input_poll_event_type_motion(
          android->mouse_l = 0;
       }
 
-      memmove(android->pointer + motion_ptr,
-            android->pointer + motion_ptr + 1,
-            (MAX_TOUCH - motion_ptr - 1) * sizeof(struct input_pointer));
-      memmove(android->contact + motion_ptr,
-            android->contact + motion_ptr + 1,
-            (MAX_TOUCH - motion_ptr - 1) * sizeof(*android->contact));
-      memmove(android->contact_angle + motion_ptr,
-            android->contact_angle + motion_ptr + 1,
-            (MAX_TOUCH - motion_ptr - 1) * sizeof(*android->contact_angle));
+      android_main_pointer_up(&android->main_pointers, (unsigned)motion_ptr);
       if (android->pointer_count > 0)
          android->pointer_count--;
    }
@@ -1800,15 +1786,15 @@ static INLINE void android_input_poll_event_type_motion(
          float x = ev->pointer[motion_ptr].x;
          float y = ev->pointer[motion_ptr].y;
 
-         android_pointer_set(android, motion_ptr, x, y);
-         android->contact[motion_ptr]       = OVERLAY_CONTACT_PACK(
+         android->main_pointers.pos[motion_ptr] = VIDEO_POS_PACK(x, y);
+         android->main_pointers.contact[motion_ptr] = OVERLAY_CONTACT_PACK(
                ev->pointer[motion_ptr].major, ev->pointer[motion_ptr].minor);
-         android->contact_angle[motion_ptr] = ev->pointer[motion_ptr].angle;
-
-         android->pointer_count = MAX(
-               android->pointer_count,
-               motion_ptr + 1);
+         android->main_pointers.angle[motion_ptr] = ev->pointer[motion_ptr].angle;
       }
+      if (motion_ptr > android->main_pointers.placed)
+         android->main_pointers.placed = (unsigned)motion_ptr;
+      if (motion_ptr > android->pointer_count)
+         android->pointer_count = (unsigned)motion_ptr;
    }
 
    /* If more than one pointer detected
@@ -3398,8 +3384,7 @@ static void android_input_publish(android_input_t *android)
    android_pointers_t p;
    if (!android)
       return;
-   p.main_slots               = android->pointer;
-   p.slots                    = MAX_TOUCH;
+   p.main_slots               = &android->main_pointers;
    p.main_count               = android->pointer_count;
    p.second                   = android->second_pointer;
    p.second_count             = android->second_pointer_count;
@@ -3488,8 +3473,8 @@ static void android_input_poll(void *data)
 
    /* each finger's contact, for the overlay's D-pad and face buttons */
    if (android && android->pointer_count)
-      input_driver_publish_touch_contacts(android->contact,
-            android->contact_angle,
+      input_driver_publish_touch_contacts(android->main_pointers.contact,
+            android->main_pointers.angle,
             MIN(android->pointer_count, MAX_TOUCH));
 
    android_input_focus_settle(android_app);

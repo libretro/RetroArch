@@ -465,13 +465,13 @@ struct was_pointer
 
 static struct was_pointer was_main[16], was_second[16];
 static unsigned was_count, was_second_count;
-static struct input_pointer now_main[16];
+static struct android_main_pointers now_main;
 static struct android_second_pointer now_second[16];
 static unsigned now_count, now_second_count;
 static input_video_window_t now_window;
 static bool mouse_used;
 
-/* android_pointer_set(), before the publication and with it */
+/* Main display positions before and after pointer publication */
 static void finger_place(unsigned i, int x, int y)
 {
    struct video_viewport vp;
@@ -483,8 +483,9 @@ static void finger_place(unsigned i, int x, int y)
       video_driver_translate_coord_viewport(&vp, x, y,
             &was_main[i].pos, &was_main[i].full_pos, true);
    }
-   now_main[i].pos    = VIDEO_POS_PACK(x, y);
-   now_main[i].placed = true;
+   now_main.pos[i] = VIDEO_POS_PACK(x, y);
+   if (now_main.placed <= i)
+      now_main.placed = i + 1;
 }
 
 /* A touch event with @n fingers at @xy: each placed, as the driver's
@@ -507,8 +508,7 @@ static void finger_up(unsigned i)
 {
    memmove(&was_main[i], &was_main[i + 1],
          (16 - i - 1) * sizeof(was_main[0]));
-   memmove(&now_main[i], &now_main[i + 1],
-         (16 - i - 1) * sizeof(now_main[0]));
+   android_main_pointer_up(&now_main, i);
    if (was_count)
       was_count--;
    if (now_count)
@@ -640,8 +640,7 @@ static unsigned android_compare(const char *what)
    unsigned bad = 0;
 
    memset(&p, 0, sizeof(p));
-   p.main_slots    = now_main;
-   p.slots         = 16;
+   p.main_slots    = &now_main;
    p.main_count    = now_count;
    p.second        = now_second;
    p.second_count  = now_second_count;
@@ -724,7 +723,7 @@ static void test_android_answers(void)
 
    memset(was_main, 0, sizeof(was_main));
    memset(was_second, 0, sizeof(was_second));
-   memset(now_main, 0, sizeof(now_main));
+   memset(&now_main, 0, sizeof(now_main));
    memset(now_second, 0, sizeof(now_second));
    memset(&now_window, 0, sizeof(now_window));
    was_count = was_second_count = 0;
@@ -745,7 +744,12 @@ static void test_android_answers(void)
    fingers_move(3, three);
    CHECK(!android_compare("three fingers"),
          "Android, three fingers, one off the viewport: every answer as before");
+   now_main.contact[2] = 0x12345678u;
+   now_main.angle[2]   = -17;
    finger_up(1);
+   CHECK(now_main.contact[1] == 0x12345678u && now_main.angle[1] == -17
+         && !now_main.contact[2] && !now_main.angle[2],
+         "Android, size and angle follow the shifted finger and clear at the tail");
    CHECK(!android_compare("the middle one up"),
          "Android, the middle finger up: the slots above shift down, as before");
    finger_place(0, -150, 120);

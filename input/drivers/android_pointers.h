@@ -16,6 +16,7 @@
 #define _ANDROID_POINTERS_H
 
 #include <stdint.h>
+#include <string.h>
 #include <boolean.h>
 #include <retro_inline.h>
 
@@ -27,16 +28,41 @@
  * gfx/video_driver.h before it. */
 
 /* The main window's 16 slots and the second display's 16 fingers */
-#define ANDROID_POINTERS_MAX 32
+#define ANDROID_MAIN_SLOTS 16
+#define ANDROID_POINTERS_MAX (2 * ANDROID_MAIN_SLOTS)
 
-/* A touch slot: index n is the n-th finger down. The slots above a
- * lifted finger's shift down onto it and the top one keeps its place,
- * so an index that is not down still reads a place. */
-struct input_pointer
+/* Motion writes a prefix and the pen writes slot zero. A hover can
+ * therefore leave more positions than presses. The final physical
+ * slot retains its position even when the array has filled. */
+struct android_main_pointers
 {
-   uint32_t pos;    /* in its window, VIDEO_POS_PACK */
-   bool placed;     /* a place was ever written here */
+   uint32_t pos[ANDROID_MAIN_SLOTS];
+   uint32_t contact[ANDROID_MAIN_SLOTS];
+   int16_t angle[ANDROID_MAIN_SLOTS];
+   unsigned placed;
 };
+
+static INLINE void android_main_pointer_up(struct android_main_pointers *p,
+      unsigned i)
+{
+   unsigned tail;
+   if (i >= p->placed)
+      return;
+   tail = p->placed - i - 1;
+   if (tail)
+   {
+      memmove(p->pos + i, p->pos + i + 1, tail * sizeof(*p->pos));
+      memmove(p->contact + i, p->contact + i + 1, tail * sizeof(*p->contact));
+      memmove(p->angle + i, p->angle + i + 1, tail * sizeof(*p->angle));
+   }
+   if (p->placed < ANDROID_MAIN_SLOTS)
+   {
+      unsigned last = --p->placed;
+      p->pos[last]     = 0;
+      p->contact[last] = 0;
+      p->angle[last]   = 0;
+   }
+}
 
 /* Only fingers still down are kept on the second display. Their IDs
  * move with their positions when a finger lifts. */
@@ -48,9 +74,8 @@ struct android_second_pointer
 
 typedef struct android_pointers
 {
-   const struct input_pointer *main_slots;
+   const struct android_main_pointers *main_slots;
    const struct android_second_pointer *second;
-   unsigned slots;                      /* main_slots */
    unsigned main_count;                 /* fingers down on the main window */
    unsigned second_count;               /* on the second display, all down */
    input_video_window_t second_window;
@@ -101,16 +126,11 @@ static INLINE void android_pointers_publish(const android_pointers_t *p)
    input_driver_publish_window_pointers(frame, NULL, 1,
          android_pointers_flags(p->mouse_used));
 
-   for (i = 0; i < p->slots && count < ANDROID_POINTERS_MAX; i++, count++)
-   {
-      pos[count]                = p->main_slots[i].pos;
-      windows[count].window     = 0;
-      windows[count].generation = 0;
-      if (p->main_slots[i].placed)
-         present |= 1u << count;
-      if (i < p->main_count)
-         down    |= 1u << count;
-   }
+   count   = ANDROID_MAIN_SLOTS;
+   present = (1u << p->main_slots->placed) - 1;
+   down    = (1u << p->main_count) - 1;
+   memcpy(pos, p->main_slots->pos, sizeof(p->main_slots->pos));
+   memset(windows, 0, count * sizeof(*windows));
    for (i = 0; i < p->second_count && count < ANDROID_POINTERS_MAX;
          i++, count++)
    {
