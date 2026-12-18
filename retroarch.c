@@ -8945,21 +8945,6 @@ static int retroarch_cloud_sync_run(void)
 }
 #endif
 
-static int retroarch_getopt_long(int argc, char **argv,
-      const char *optstring, const struct option *opts)
-{
-#ifndef HAVE_GETOPT_LONG
-   /* The bundled parser does not recognize the option terminator. */
-   int next = optind ? optind : 1;
-   if (next < argc && string_is_equal(argv[next], "--"))
-   {
-      optind = next + 1;
-      return -1;
-   }
-#endif
-   return getopt_long(argc, argv, optstring, opts, NULL);
-}
-
 /**
  * retroarch_parse_input_and_config:
  * @argc                 : Count of (commandline) arguments.
@@ -9186,7 +9171,7 @@ static bool retroarch_parse_input_and_config(
    {
       for (;;)
       {
-         int c = retroarch_getopt_long(argc, argv, optstring, opts);
+         int c = getopt_long(argc, argv, optstring, opts, NULL);
 
 #if 0
          fprintf(stderr, "c is: %c (%d), optarg is: [%s]\n", c, c, (optarg && *optarg) ? optarg : "");
@@ -9458,7 +9443,7 @@ static bool retroarch_parse_input_and_config(
    {
       for (;;)
       {
-         int c = retroarch_getopt_long(argc, argv, optstring, opts);
+         int c = getopt_long(argc, argv, optstring, opts, NULL);
 
          if (c == -1)
             break;

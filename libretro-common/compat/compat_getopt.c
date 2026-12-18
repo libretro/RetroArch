@@ -172,22 +172,40 @@ static int parse_long(const struct option *longopts, char * const *argv, int cou
    return '?';
 }
 
+static void reverse_block(char **begin, char **end)
+{
+   while (begin < --end)
+   {
+      char *tmp = *begin;
+      *begin++  = *end;
+      *end      = tmp;
+   }
+}
+
+/* Rotates [begin, end) so that last comes first, in place. */
 static void shuffle_block(char **begin, char **last, char **end)
 {
-   ptrdiff_t    len = last - begin;
-   const char **tmp = (const char**)calloc(len, sizeof(const char*));
+   reverse_block(begin, last);
+   reverse_block(last, end);
+   reverse_block(begin, end);
+}
 
-   memcpy((void*)tmp, begin, len * sizeof(const char*));
-   memmove(begin, last, (end - last) * sizeof(const char*));
-   memcpy(end - len, tmp, len * sizeof(const char*));
-
-   free((void*)tmp);
+/* Index of the "--" that ends the options, or count without one. */
+static int find_terminator(char * const *argv, int count)
+{
+   int idx;
+   for (idx = 0; idx < count && argv[idx]; idx++)
+   {
+      if (argv[idx][0] == '-' && argv[idx][1] == '-' && !argv[idx][2])
+         return idx;
+   }
+   return count;
 }
 
 int getopt_long(int argc, char *argv[],
       const char *optstring, const struct option *longopts, int *longindex)
 {
-   int short_index, long_index;
+   int short_index, long_index, limit;
 
    if (optind == 0)
       optind = 1;
@@ -198,24 +216,37 @@ int getopt_long(int argc, char *argv[],
    if (optind >= argc)
       return -1;
 
-   short_index = find_short_index(&argv[optind], argc - optind);
-   long_index  = find_long_index(&argv[optind], argc - optind);
+   /* Nothing after "--" is an option, and it stays in its order */
+   limit       = find_terminator(&argv[optind], argc - optind);
+   short_index = find_short_index(&argv[optind], limit);
+   long_index  = find_long_index(&argv[optind], limit);
 
    /* We're done here. */
    if (short_index == -1 && long_index == -1)
+   {
+      /* Step over the "--", the operands before it moved behind it */
+      if (optind + limit < argc)
+      {
+         shuffle_block(&argv[optind], &argv[optind + limit],
+               &argv[optind + limit + 1]);
+         optind++;
+      }
       return -1;
+   }
 
    /* Reorder argv so that non-options come last.
     * Non-POSIXy, but that's what getopt does by default. */
    if ((short_index > 0) && ((short_index < long_index) || (long_index == -1)))
    {
-      shuffle_block(&argv[optind], &argv[optind + short_index], &argv[argc]);
+      shuffle_block(&argv[optind], &argv[optind + short_index],
+            &argv[optind + limit]);
       short_index = 0;
    }
    else if ((long_index > 0) && ((long_index < short_index)
             || (short_index == -1)))
    {
-      shuffle_block(&argv[optind], &argv[optind + long_index], &argv[argc]);
+      shuffle_block(&argv[optind], &argv[optind + long_index],
+            &argv[optind + limit]);
       long_index = 0;
    }
 
