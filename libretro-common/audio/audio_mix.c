@@ -232,6 +232,25 @@ size_t audio_mix_gain_s16_AVX512(int16_t *dst, const int16_t *base,
    }
    return samples;
 }
+AUDIO_MIX_TARGET("avx512f,avx512bw")
+void audio_mix_add_s16_AVX512(int16_t *dst, const int16_t *base,
+      const int16_t *pcm, size_t samples)
+{
+   size_t i = 0;
+   for (; samples - i >= 32; i += 32)
+   {
+      __m512i a = _mm512_loadu_si512(base + i);
+      __m512i b = _mm512_loadu_si512(pcm + i);
+      _mm512_storeu_si512(dst + i, _mm512_adds_epi16(a, b));
+   }
+   if (i < samples)
+   {
+      __mmask32 lanes = (__mmask32)((1u << (samples - i)) - 1u);
+      __m512i a = _mm512_maskz_loadu_epi16(lanes, base + i);
+      __m512i b = _mm512_maskz_loadu_epi16(lanes, pcm + i);
+      _mm512_mask_storeu_epi16(dst + i, lanes, _mm512_adds_epi16(a, b));
+   }
+}
 #endif
 
 AUDIO_MIX_TARGET("avx2")
