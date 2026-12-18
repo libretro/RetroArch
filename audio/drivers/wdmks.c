@@ -3062,6 +3062,9 @@ static ssize_t wdmks_write(void *data, const void *buf, size_t size)
       /* After encoding, the gather buffer is free until the next input.
        * Even mono holds 1536 floats, enough for a 6144-byte burst. */
       uint8_t *burst = (uint8_t*)w->ac3_in;
+      /* Every input frame advances by a whole number of floats. */
+      const bool aligned = (uintptr_t)src % sizeof(float) == 0;
+      const bool fits = w->packet_bytes >= IEC61937_AC3_BURST_BYTES;
       size_t frames = size / w->ac3_frame_size;
       size_t at     = 0;
 
@@ -3092,7 +3095,7 @@ static ssize_t wdmks_write(void *data, const void *buf, size_t size)
             take = frames - at;
 
          /* A complete block is borrowed only for this synchronous encode. */
-         if (take == 1536 && !((uintptr_t)(src + at * w->ac3_frame_size) % sizeof(float)))
+         if (take == 1536 && aligned)
             pcm = (const float*)(src + at * w->ac3_frame_size);
          else
             memcpy((uint8_t*)w->ac3_in
@@ -3107,7 +3110,6 @@ static ssize_t wdmks_write(void *data, const void *buf, size_t size)
             size_t  n = rac3_encode_frame(w->ac3, pcm,
                   frame, w->ac3_encoded_capacity);
             wdmks_packet_t *p = &w->packets[w->next];
-            bool fits = w->packet_bytes >= IEC61937_AC3_BURST_BYTES;
             bool direct = n && fits && wdmks_packet_writable(w, p);
             size_t b;
             ssize_t written;
