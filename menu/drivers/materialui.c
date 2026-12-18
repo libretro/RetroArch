@@ -714,6 +714,7 @@ typedef struct materialui_handle
    bool savestate_thumbnail_dirty;
    bool browser_preview;
    bool browser_thumbnails_enabled;
+   bool clipboard_image_open;
    bool browser_archived;
    bool browser_name_music, browser_name_music_placeholder;
    enum materialui_directory_kind browser_directory_kind;
@@ -5239,6 +5240,8 @@ static void materialui_browser_update(materialui_handle_t *mui,
    enum materialui_directory_kind kind = MUI_DIRECTORY_NORMAL;
    bool music_placeholder = false;
    mui->browser_preview = false;
+   if (mui->clipboard_image_open)
+      return;
    /* A missing browser file will never publish a playback target.
     * Release the selection so navigation can load another file. */
    if (mui->media.settings_returning && *mui->browser_path
@@ -9444,7 +9447,7 @@ static bool materialui_get_selected_thumbnails(
    struct menu_state   *menu_st = menu_state_get_ptr();
    menu_list_t *menu_list       = menu_st->entries.list;
 
-   if (*mui->browser_path)
+   if (*mui->browser_path || mui->clipboard_image_open)
    {
       *primary_thumbnail = *secondary_thumbnail = mui->browser_thumbnail;
       return true;
@@ -9504,7 +9507,7 @@ static void materialui_hide_fullscreen_thumbnails(
 
    /* Return from the built-in media viewer in one frame. A thumbnail
     * fade here would composite the outgoing media over the file list. */
-   if (animate && !*mui->browser_path && (mui->fullscreen_thumbnail_alpha > 0.0f)
+   if (animate && !mui->clipboard_image_open && !*mui->browser_path && (mui->fullscreen_thumbnail_alpha > 0.0f)
          && config_get_ptr()->uints.menu_materialui_transition_animation
                != MATERIALUI_TRANSITION_ANIM_NONE)
    {
@@ -9527,6 +9530,12 @@ static void materialui_hide_fullscreen_thumbnails(
    /* No animation - just set thumbnail alpha to zero */
    else
       mui->fullscreen_thumbnail_alpha = 0.0f;
+
+   if (mui->clipboard_image_open)
+   {
+      gfx_thumbnail_reset(mui->browser_thumbnail);
+      mui->clipboard_image_open = false;
+   }
 
    /* Disable fullscreen thumbnails */
    if ((mui->flags & MUI_FLAG_SHOW_FULLSCREEN_THUMBNAILS)
@@ -9772,7 +9781,7 @@ MUI_NOINLINE static void materialui_render_fullscreen_thumbnails(materialui_hand
        * mode without thumbnails
        * > Note: Baring inexplicable internal errors, this
        *   can never happen... */
-      if (!*mui->browser_path
+      if (!mui->clipboard_image_open && !*mui->browser_path
          && ((mui->list_view_type == MUI_LIST_VIEW_DEFAULT)
             || (mui->list_view_type == MUI_LIST_VIEW_PLAYLIST)))
          goto error;
@@ -9795,8 +9804,8 @@ MUI_NOINLINE static void materialui_render_fullscreen_thumbnails(materialui_hand
       /* Get number of 'active' thumbnails */
       show_primary_thumbnail =
             (primary_thumbnail->status != GFX_THUMBNAIL_STATUS_MISSING);
-      show_secondary_thumbnail =
-               !(mui->flags & MUI_FLAG_IS_FILE_LIST)
+      show_secondary_thumbnail = !mui->clipboard_image_open
+            && !(mui->flags & MUI_FLAG_IS_FILE_LIST)
             && !*mui->browser_path
             && !(mui->flags & MUI_FLAG_SECONDARY_THUMBNAIL_BLOCKED)
             && (mui->flags & MUI_FLAG_SECONDARY_THUMBNAIL_ENABLED)
@@ -13104,6 +13113,17 @@ static int materialui_environ(enum menu_environ_cb type, void *data,
          }
       case MENU_ENVIRON_DROP_THUMBNAIL:
          return materialui_drop_playlist_image(mui, (const struct menu_file_drop*)data);
+      case MENU_ENVIRON_OPEN_CLIPBOARD_IMAGE:
+         materialui_hide_fullscreen_thumbnails(mui, false);
+         if (!gfx_thumbnail_show_image(mui->browser_thumbnail, (struct texture_image*)data))
+            return -1;
+         mui->clipboard_image_open = true;
+         mui->fullscreen_thumbnail_selection = menu_state_get_ptr()->selection_ptr;
+         mui->fullscreen_thumbnail_alpha = 1.0f;
+         mui->flags |= MUI_FLAG_SHOW_FULLSCREEN_THUMBNAILS;
+         strlcpy(mui->fullscreen_thumbnail_label, msg_hash_to_str(MENU_ENUM_LABEL_VALUE_IMAGE),
+               sizeof(mui->fullscreen_thumbnail_label));
+         return 0;
       case MENU_ENVIRON_QUERY_FULLSCREEN_THUMBNAILS:
          return (mui->flags & MUI_FLAG_SHOW_FULLSCREEN_THUMBNAILS) ? 0 : -1;
       case MENU_ENVIRON_FULLSCREEN_SHADERS:

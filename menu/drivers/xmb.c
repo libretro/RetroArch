@@ -4642,6 +4642,19 @@ static int xmb_environ(enum menu_environ_cb type, void *data, void *userdata)
          if (xmb_drop_side_image(xmb, (const struct menu_file_drop*)data, false) == 0)
             return 0;
          return xmb_drop_side_image(xmb, (const struct menu_file_drop*)data, true);
+      case MENU_ENVIRON_OPEN_CLIPBOARD_IMAGE:
+         if (!gfx_thumbnail_show_image(&xmb->thumbnails.left,
+                  (struct texture_image*)data))
+            return -1;
+         gfx_thumbnail_reset(&xmb->thumbnails.right);
+         xmb->fullscreen_thumbnail_selection = menu_state_get_ptr()->selection_ptr;
+         xmb->show_fullscreen_thumbnails = true;
+         xmb->want_fullscreen_thumbnails = true;
+         xmb->fullscreen_thumbnails_available = true;
+         xmb->fullscreen_thumbnail_alpha = 1.0f;
+         strlcpy(xmb->fullscreen_thumbnail_label, msg_hash_to_str(MENU_ENUM_LABEL_VALUE_IMAGE),
+               sizeof(xmb->fullscreen_thumbnail_label));
+         return 0;
       case MENU_ENVIRON_OPEN_DVD:
          if (!menu_media_open_dvd_file(&xmb->thumbnails.left,
                   &xmb->thumbnails.right, (const char*)data)) return -1;

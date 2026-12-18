@@ -10319,6 +10319,20 @@ static int rgui_environ(
             }
             return -1;
          }
+      case MENU_ENVIRON_OPEN_CLIPBOARD_IMAGE:
+         {
+            settings_t *settings = config_get_ptr();
+            uint32_t queue_size = 0;
+            rgui->fs_thumbnail.is_valid = false;
+            rgui_process_thumbnail(rgui, &rgui->fs_thumbnail, &queue_size,
+                  settings->uints.menu_rgui_thumbnail_downscaler,
+                  settings->bools.menu_rgui_thumbnail_dither,
+                  (struct texture_image*)data);
+            if (!rgui->fs_thumbnail.is_valid)
+               return -1;
+            rgui_media_settings_show(rgui);
+            return 0;
+         }
       case MENU_ENVIRON_QUERY_FULLSCREEN_THUMBNAILS:
          return (rgui->flags & RGUI_FLAG_SHOW_FULLSCREEN_THUMBNAIL) ? 0 : -1;
       case MENU_ENVIRON_FULLSCREEN_SHADERS:

@@ -4766,9 +4766,26 @@ bool menu_driver_paste_load_content(void)
          struct clipboard_image image = {0};
          if (frontend_clipboard_get_image(&image))
          {
+            struct texture_image texture = {0};
+            texture.width  = image.width;
+            texture.height = image.height;
+            texture.pixels = image.pixels;
             if (menu_selected_load_content())
-               task_push_clipboard_image(&image);
-            free(image.pixels);
+            {
+               size_t i;
+               struct menu_state *menu = &menu_driver_state;
+               for (i = 0; i < (size_t)texture.width * texture.height; i++)
+                  texture.pixels[i] |= 0xff000000u;
+               if (!menu->driver_ctx || !menu->driver_ctx->environ_cb
+                     || menu->driver_ctx->environ_cb(MENU_ENVIRON_OPEN_CLIPBOARD_IMAGE,
+                        &texture, menu->userdata) != 0)
+               {
+                  const char *msg = msg_hash_to_str(MSG_FAILED_TO_LOAD_CONTENT);
+                  runloop_msg_queue_push(msg, strlen(msg), 1, 180, true, NULL,
+                        MESSAGE_QUEUE_ICON_DEFAULT, MESSAGE_QUEUE_CATEGORY_ERROR);
+               }
+            }
+            image_texture_free(&texture);
             return true;
          }
 #endif
@@ -4788,7 +4805,10 @@ bool menu_driver_paste_load_content(void)
    }
 #ifdef HAVE_IMAGEVIEWER
    else if (file_reference && retroarch_builtin_core_type(path) == CORE_TYPE_IMAGEVIEWER && path_is_valid(path))
-      menu_load_content_path(path, CORE_TYPE_IMAGEVIEWER);
+   {
+      if (!menu_driver_media_open(path))
+         menu_load_content_path(path, CORE_TYPE_IMAGEVIEWER);
+   }
 #endif
    else
       menu_load_content_file(path, item->path, item->label, item->type, idx, item->entry_idx);

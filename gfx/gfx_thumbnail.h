@@ -560,6 +560,9 @@ void gfx_thumbnail_flush_requests(void);
  * specified thumbnail */
 void gfx_thumbnail_reset(gfx_thumbnail_t *thumbnail);
 
+/* Synchronously upload a writable ARGB still. The caller retains the image. */
+bool gfx_thumbnail_show_image(gfx_thumbnail_t *thumbnail, struct texture_image *image);
+
 /* Move a ready still into a display-only slot. Pending sources leave it intact. */
 void gfx_thumbnail_take_still(gfx_thumbnail_t *dest, gfx_thumbnail_t *source);
 

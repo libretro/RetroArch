@@ -3014,6 +3014,31 @@ bool gfx_spread_request(struct gfx_spread_job **slot,struct gfx_spread_reader **
    return false;
 }
 
+bool gfx_thumbnail_show_image(gfx_thumbnail_t *thumbnail, struct texture_image *image)
+{
+   gfx_surface_t *surface;
+   if (!image || !image->pixels || !VIDEO_SCALE_FITS(image->width, image->height))
+      return false;
+   if (gfx_thumbnail_use_rgba())
+   {
+      size_t i;
+      for (i = 0; i < (size_t)image->width * image->height; i++)
+      {
+         uint32_t pixel = image->pixels[i];
+         image->pixels[i] = (pixel & 0xff00ff00u)
+               | ((pixel & 0xffu) << 16) | ((pixel >> 16) & 0xffu);
+      }
+      image->supports_rgba = true;
+   }
+   gfx_thumbnail_reset(thumbnail);
+   surface = gfx_thumbnail_anim_surface(thumbnail, 0, 0, 0);
+   if (!gfx_surface_submit_image_now_borrowed(surface, image))
+      return false;
+   GFX_THUMB_STATUS_STORE(&thumbnail->status, GFX_THUMBNAIL_STATUS_PENDING);
+   gfx_thumbnail_surface_shown(thumbnail, surface, 0, false);
+   return true;
+}
+
 static bool gfx_thumbnail_present_spread(void *user,struct texture_image *image,
       unsigned page,bool spread)
 {

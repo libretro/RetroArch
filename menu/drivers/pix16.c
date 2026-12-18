@@ -12806,6 +12806,22 @@ static int pix16_environ(enum menu_environ_cb type, void *data,
       pix->flags |= PIX16_FLAG_FORCE_REDRAW;
       return 0;
    }
+   if (type == MENU_ENVIRON_OPEN_CLIPBOARD_IMAGE)
+   {
+      if (!gfx_thumbnail_show_image(&pix->media_image, (struct texture_image*)data))
+         return -1;
+      gfx_thumbnail_reset(&pix->media_secondary);
+      gfx_thumbnail_reset(&pix->previous_picture);
+      if (!pix->media_active)
+         menu_media_viewer_begin(&pix->media, menu_state_get_ptr());
+      pix->media_active = true;
+      pix->media_bytes = 0;
+      pix->media_wait_image = false;
+      strlcpy(pix->media_title, msg_hash_to_str(MENU_ENUM_LABEL_VALUE_IMAGE),
+            sizeof(pix->media_title));
+      pix->flags |= PIX16_FLAG_FORCE_REDRAW;
+      return 0;
+   }
    if (type == MENU_ENVIRON_QUERY_FULLSCREEN_THUMBNAILS)
       return pix->media_active ? 0 : -1;
    if (type == MENU_ENVIRON_FULLSCREEN_SHADERS)
