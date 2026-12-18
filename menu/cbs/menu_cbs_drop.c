@@ -93,12 +93,10 @@ static int action_drop_load_core(const char *path,
    return menu_load_core_path(file);
 }
 
-static int action_drop_load_content(const char *path,
-      const char *label, unsigned type, size_t idx, size_t entry_idx,
-      const struct string_list *payload)
+int menu_load_content_file(const char *file, const char *path,
+      const char *label, unsigned type, size_t idx, size_t entry_idx)
 {
    menu_handle_t *menu = menu_state_get_ptr()->driver_data;
-   const char *file    = payload->elems[0].data;
 
    if (     !menu
          || !path_is_valid(file)
@@ -124,6 +122,14 @@ static int action_drop_load_content(const char *path,
 
    return action_ok_load_archive_detect_core(path, label, type,
          idx, entry_idx);
+}
+
+static int action_drop_load_content(const char *path,
+      const char *label, unsigned type, size_t idx, size_t entry_idx,
+      const struct string_list *payload)
+{
+   return menu_load_content_file(payload->elems[0].data, path,
+         label, type, idx, entry_idx);
 }
 
 int menu_cbs_init_bind_drop(menu_file_list_cbs_t *cbs,

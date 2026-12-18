@@ -8660,6 +8660,15 @@ static bool input_keyboard_line_paste(const char *text, size_t length, void *use
    return true;
 }
 
+static bool input_keyboard_command_modifier(uint16_t mod)
+{
+#if defined(__APPLE__)
+   return (mod & (RETROKMOD_META | RETROKMOD_CTRL | RETROKMOD_ALT)) == RETROKMOD_META;
+#else
+   return (mod & (RETROKMOD_META | RETROKMOD_CTRL | RETROKMOD_ALT)) == RETROKMOD_CTRL;
+#endif
+}
+
 static void input_keyboard_line_clipboard(input_driver_state_t *input_st, bool paste)
 {
    if (paste)
@@ -22192,11 +22201,7 @@ static void input_keyboard_event_now_act(bool down, unsigned code,
       if (!down)
          return;
 
-#if defined(__APPLE__)
-      if ((mod & (RETROKMOD_META | RETROKMOD_CTRL | RETROKMOD_ALT)) == RETROKMOD_META)
-#else
-      if ((mod & (RETROKMOD_META | RETROKMOD_CTRL | RETROKMOD_ALT)) == RETROKMOD_CTRL)
-#endif
+      if (input_keyboard_command_modifier(mod))
       {
          if (code == RETROK_a && !input_osk_native_active())
          {
@@ -22288,6 +22293,11 @@ static void input_keyboard_event_now_act(bool down, unsigned code,
    }
    else
    {
+#ifdef HAVE_MENU
+      if (down && code == RETROK_v && input_keyboard_command_modifier(mod)
+            && menu_driver_paste_load_content())
+         return;
+#endif
       if (code == RETROK_UNKNOWN)
          return;
 

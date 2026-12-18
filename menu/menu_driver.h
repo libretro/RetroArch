@@ -917,6 +917,7 @@ struct string_list *menu_driver_drop_new(int x, int y);
  * back to its own handling. */
 bool menu_driver_drop(struct string_list *payload);
 bool menu_driver_accepts_osk_text(void);
+bool menu_driver_paste_load_content(void);
 bool menu_driver_drop_text(const char *text, size_t len, int x, int y);
 
 /* As menu_driver_drop(), for the file:// entries of a text/uri-list.

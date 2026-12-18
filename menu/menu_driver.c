@@ -68,6 +68,7 @@
 #include "menu_dirwalk.h"
 #include "menu_timedate.h"
 #include "menu_cbs.h"
+#include "../frontend/clipboard.h"
 #include "../driver.h"
 #include "../file_path_special.h"
 #include "../list_special.h"
@@ -4697,6 +4698,68 @@ static struct item_file *menu_entry_drag_drop_item(size_t i,
          || !selection_buf->list[i].actiondata)
       return NULL;
    return &selection_buf->list[i];
+}
+
+/* Snapshot the single path before opening a browser or loading a core:
+ * native clipboard storage is only borrowed for the read callback. */
+static bool menu_clipboard_path(const char *text, size_t len, void *userdata)
+{
+   char *path = (char*)userdata;
+   while (len && (text[len - 1] == '\n' || text[len - 1] == '\r'))
+      len--;
+   /* Explorer's Copy as path surrounds the filename with quotes. */
+   if (len >= 2 && text[0] == '"' && text[len - 1] == '"')
+   {
+      text++;
+      len -= 2;
+   }
+   if (!len || len >= PATH_MAX_LENGTH ||
+         memchr(text, '\r', len) || memchr(text, '\n', len))
+      return false;
+   memcpy(path, text, len);
+   path[len] = '\0';
+   return true;
+}
+
+static struct item_file *menu_selected_load_content(void)
+{
+   struct menu_state *menu = &menu_driver_state;
+   size_t i = menu->selection_ptr;
+   file_list_t *list;
+   menu_file_list_cbs_t *cbs;
+   if (!(menu->flags & MENU_ST_FLAG_ALIVE) || !menu->entries.list ||
+         menu_input_dialog_get_display_kb())
+      return NULL;
+   list = MENU_LIST_GET_SELECTION(menu->entries.list, 0);
+   if (!list || i >= list->size)
+      return NULL;
+   cbs = (menu_file_list_cbs_t*)list->list[i].actiondata;
+   return cbs && cbs->enum_idx == MENU_ENUM_LABEL_LOAD_CONTENT_LIST
+         ? &list->list[i] : NULL;
+}
+
+bool menu_driver_paste_load_content(void)
+{
+   char path[PATH_MAX_LENGTH];
+   struct item_file *item;
+   size_t idx;
+   if (!menu_selected_load_content())
+      return false;
+   if (!frontend_clipboard_read_text(menu_clipboard_path, path))
+      return true;
+   /* Some native clipboard readers pump events while awaiting a reply. */
+   if (!(item = menu_selected_load_content()))
+      return true;
+   idx = menu_driver_state.selection_ptr;
+   if (path_is_directory(path))
+   {
+      filebrowser_set_type(FILEBROWSER_SELECT_FILE);
+      generic_action_ok_displaylist_push(item->path, path, MENU_ENUM_LABEL_FAVORITES_STR,
+            FILE_TYPE_DIRECTORY, idx, item->entry_idx, ACTION_OK_DL_CONTENT_LIST);
+   }
+   else
+      menu_load_content_file(path, item->path, item->label, item->type, idx, item->entry_idx);
+   return true;
 }
 
 int menu_entry_drag(size_t i, const struct string_list *payload)
