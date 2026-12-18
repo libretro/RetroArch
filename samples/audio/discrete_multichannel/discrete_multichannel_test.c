@@ -4334,10 +4334,11 @@ static void mono_float_dispatch_case(uint64_t features)
       }
 }
 
-static void quad_pcm_dispatch_case(uint64_t features)
+static void surround_pcm_dispatch_case(uint64_t features, unsigned layout)
 {
    enum { count = 257, stride = AUDIO_PIPE_CANON_CHANNELS };
-   int16_t input[count * 4 + 1];
+   unsigned channels = audio_layout_channels(layout);
+   int16_t input[count * 6 + 1];
    union { float f[count * stride + 2]; int16_t i[count * stride + 2]; } result[2];
    unsigned base, mode, pass, j;
    /* Sweep every rear value against both clipping limits and changing
@@ -4347,9 +4348,17 @@ static void quad_pcm_dispatch_case(uint64_t features)
       unsigned n = 254 + (base / 254) % 4;
       for (j = 0; j < n; j++)
       {
-         int16_t *p = input + 1 + j * 4;
+         int16_t *p = input + 1 + j * channels;
          p[0] = j & 1 ? INT16_MIN : INT16_MAX;
          p[1] = (int16_t)(j * 9193u + base);
+         if (channels == 6)
+         {
+            /* Exercise cancellation after the weighted sum exceeds s16.
+             * The LFE channel must have no effect on either output. */
+            p[2] = j & 2 ? (int16_t)(base + j) : (int16_t)(j * 3319u);
+            p[3] = (int16_t)(base * 17u + j * 777u);
+            p += 2;
+         }
          p[2] = (int16_t)(base + j);
          p[3] = (int16_t)(65535u - base - j);
       }
@@ -4363,18 +4372,18 @@ static void quad_pcm_dispatch_case(uint64_t features)
             audio_upmix_init_simd(pass ? features : 0);
             if (mode >= 4)
                audio_downmix_rewind(dst, mode & 1, input + 1, false,
-                     n, AUDIO_LAYOUT_QUAD, 4);
+                     n, layout, channels);
             else if (mode >= 2)
                audio_downmix_wide(dst, mode & 1, input + 1, false,
-                     n, AUDIO_LAYOUT_QUAD, 4, stride);
+                     n, layout, channels, stride);
             else if (mode)
                audio_downmix_s16_to_float((float*)dst, input + 1,
-                     n, AUDIO_LAYOUT_QUAD, 4, 1.25f);
+                     n, layout, channels, 1.25f);
             else
-               audio_downmix_s16((int16_t*)dst, input + 1, n, AUDIO_LAYOUT_QUAD, 4);
+               audio_downmix_s16((int16_t*)dst, input + 1, n, layout, channels);
          }
          CHECK(!memcmp(result, result + 1, sizeof(result[0])),
-               "quad PCM dispatch changed mode %u at %u", mode, base);
+               "PCM fold mask %x changed mode %u at %u", layout, mode, base);
       }
    }
 }
@@ -4411,7 +4420,9 @@ static void runtime_simd_case(void)
    audio_downmix_f32_to_s16(selected, input, 5, AUDIO_LAYOUT_5POINT1, 6);
    CHECK(!memcmp(scalar, selected, sizeof(scalar)), "float dispatch changed fold");
    mono_float_dispatch_case(features);
-   quad_pcm_dispatch_case(features);
+   surround_pcm_dispatch_case(features, AUDIO_LAYOUT_QUAD);
+   surround_pcm_dispatch_case(features, AUDIO_LAYOUT_5POINT1);
+   surround_pcm_dispatch_case(features, AUDIO_LAYOUT_5POINT1_SURROUND);
 }
 
 int main(void)

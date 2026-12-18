@@ -403,6 +403,48 @@ static size_t downmix_quad_s16_sse2(int16_t *out, float *outf, float factor,
    return f;
 }
 
+/* Both 5.1 layouts store FL, FR, center, LFE and a surround pair.
+ * Center and surround have the same Q15 gain. Their two products plus
+ * rounding fit in 32 bits. Add the unity front before saturating. */
+static size_t downmix_51_s16_sse2(int16_t *out, float *outf, float factor,
+      const int16_t *in, size_t frames, int32_t gain, bool reverse,
+      unsigned stride)
+{
+   const __m128i weights = _mm_set1_epi16((int16_t)gain);
+   const __m128i half = _mm_set1_epi32(16384);
+   const __m128 scale = _mm_set1_ps(factor);
+   size_t f;
+   for (f = 0; f + 2 <= frames; f += 2, in += 12)
+   {
+      size_t o = (reverse ? frames - f - 2 : f) * stride;
+      __m128i a = _mm_loadu_si128((const __m128i*)in);
+      __m128i b = _mm_loadl_epi64((const __m128i*)(in + 8));
+      __m128i front;
+      __m128i mix = _mm_castps_si128(_mm_shuffle_ps(_mm_castsi128_ps(a),
+               _mm_castsi128_ps(b), _MM_SHUFFLE(1, 0, 2, 1)));
+      __m128i pairs;
+      /* Interleave each center twice with its left and right surround. */
+      mix = _mm_shufflelo_epi16(mix, _MM_SHUFFLE(3, 0, 2, 0));
+      mix = _mm_shufflehi_epi16(mix, _MM_SHUFFLE(3, 0, 2, 0));
+      mix = _mm_add_epi32(_mm_madd_epi16(mix, weights), half);
+      front = _mm_shuffle_epi32(a, _MM_SHUFFLE(3, 0, 3, 0));
+      front = _mm_srai_epi32(_mm_unpacklo_epi16(front, front), 16);
+      mix = _mm_add_epi32(front, _mm_srai_epi32(mix, 15));
+      pairs = _mm_packs_epi32(mix, mix);
+      if (reverse)
+         pairs = _mm_shuffle_epi32(pairs, _MM_SHUFFLE(2, 3, 0, 1));
+      if (outf)
+      {
+         __m128 v = _mm_mul_ps(scale, _mm_cvtepi32_ps(
+               _mm_srai_epi32(_mm_unpacklo_epi16(pairs, pairs), 16)));
+         downmix_store_two(outf + o, &v, stride, sizeof(float));
+      }
+      else
+         downmix_store_two(out + o, &pairs, stride, sizeof(int16_t));
+   }
+   return f;
+}
+
 /* Negated Q15 gains represent unity exactly as -32768. Each side
  * has at most one unity gain, so two products fit in a signed dword.
  * Subtract each pair in 64 bits before rounding and saturating. */
@@ -726,6 +768,9 @@ static AUDIO_SIMD_BASE void downmix_s16_to(int16_t *out, float *outf, float fact
 #if defined(__SSE2__)
    if (audio_upmix_simd_enabled && layout == AUDIO_LAYOUT_QUAD && frames >= 4)
       done = downmix_quad_s16_sse2(out, outf, factor, in, frames, ql[2], reverse, stride);
+   else if (audio_upmix_simd_enabled && (layout == AUDIO_LAYOUT_5POINT1 ||
+            layout == AUDIO_LAYOUT_5POINT1_SURROUND))
+      done = downmix_51_s16_sse2(out, outf, factor, in, frames, ql[2], reverse, stride);
    else
 #endif
       done = audio_upmix_simd_enabled
