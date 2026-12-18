@@ -908,6 +908,27 @@ static AUDIO_SIMD_BASE void downmix_s16_to(int16_t *out, float *outf, float fact
    int32_t ql[11], qr[11];
    unsigned n, c;
    size_t done, tail;
+   /* 2.1 drops LFE and passes both fronts through at unity. */
+   if (channels == 3 && layout == (AUDIO_LAYOUT_STEREO | AUDIO_SPEAKER_LOW_FREQUENCY))
+   {
+      size_t f;
+      for (f = 0; f < frames; f++)
+      {
+         size_t o = (reverse ? frames - 1 - f : f) * stride;
+         if (outf)
+         {
+            outf[o]     = (float)in[3 * f] * factor;
+            outf[o + 1] = (float)in[3 * f + 1] * factor;
+         }
+         else
+         {
+            uint32_t pair;
+            memcpy(&pair, in + 3 * f, sizeof(pair));
+            memcpy(out + o, &pair, sizeof(pair));
+         }
+      }
+      return;
+   }
    downmix_gains(layout, gl, gr, &n);
    if (n != channels)
       return;

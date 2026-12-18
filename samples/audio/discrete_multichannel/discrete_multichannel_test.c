@@ -1156,10 +1156,41 @@ static void mono_pcm_fold_case(void)
    }
 }
 
+static void stereo_lfe_pcm_fold_case(void)
+{
+   const unsigned layout = AUDIO_LAYOUT_STEREO | AUDIO_SPEAKER_LOW_FREQUENCY;
+   int16_t input[768], pcm[512], reverse[512];
+   float scaled[512], backwards[512];
+   unsigned base, i;
+   for (base = 0; base < 65536; base += 256)
+   {
+      for (i = 0; i < 256; i++)
+      {
+         int v = (int)(base + i) - 32768;
+         input[3 * i]     = (int16_t)v;
+         input[3 * i + 1] = (int16_t)(-1 - v);
+         input[3 * i + 2] = (i & 1) ? 32767 : -32768;
+      }
+      audio_downmix_s16(pcm, input, 256, layout, 3);
+      audio_downmix_s16_to_float(scaled, input, 256, layout, 3, 1.25f);
+      audio_downmix_rewind(reverse, false, input, false, 256, layout, 3);
+      audio_downmix_rewind(backwards, true, input, false, 256, layout, 3);
+      for (i = 0; i < 512; i++)
+      {
+         int16_t v = input[3 * (i / 2) + i % 2];
+         unsigned r = 2 * (255 - i / 2) + i % 2;
+         CHECK(pcm[i] == v && scaled[i] == v * (1.25f / 32768.0f) &&
+               reverse[r] == v && backwards[r] == v / 32768.0f,
+               "2.1 PCM fold at %u", base + i / 2);
+      }
+   }
+}
+
 static void wide_fold_case(void)
 {
    const unsigned layouts[] = { AUDIO_LAYOUT_QUAD, AUDIO_LAYOUT_5POINT1,
-      AUDIO_LAYOUT_7POINT1, AUDIO_SPEAKER_FRONT_CENTER };
+      AUDIO_LAYOUT_7POINT1, AUDIO_SPEAKER_FRONT_CENTER,
+      AUDIO_LAYOUT_STEREO | AUDIO_SPEAKER_LOW_FREQUENCY };
    enum { stride = AUDIO_PIPE_CANON_CHANNELS };
    float input[17 * 8];
    int16_t pcm[17 * 8];
@@ -4573,6 +4604,7 @@ int main(void)
    RUN("fold",     float_fold_rounding_case());
    RUN("fold",     pcm_fold_case());
    RUN("fold",     mono_pcm_fold_case());
+   RUN("fold",     stereo_lfe_pcm_fold_case());
    RUN("fold",     wide_fold_case());
    RUN("fold",     fold_case());
    RUN("ringfold", stereo_ring_fold_case(false, false, false));
