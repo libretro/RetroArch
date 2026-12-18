@@ -20,6 +20,8 @@
 #include <formats/image.h>
 #include "menu_media_browser.h"
 #include "menu_cbs.h"
+#include "menu_dirwalk.h"
+#include "menu_displaylist.h"
 #include "../frontend/frontend_driver.h"
 #include "menu_media_controls.h"
 #include "../gfx/video_driver.h"
