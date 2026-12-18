@@ -17889,10 +17889,9 @@ static void settings_build_cloud_sync(
             general_write_handler,
             general_read_handler);
       SETTINGS_DATA_LIST_CURRENT_ADD_FLAGS(list, list_info, SD_FLAG_IS_DRIVER);
-      SETTINGS_ACTION_SET(ok, &(*list)[list_info->index - 1], setting_action_ok_uint)
       setting_direction_actions(&(*list)[list_info->index - 1],
             setting_string_action_left_driver, setting_string_action_right_driver,
-            NULL, NULL);
+            setting_action_ok_uint, NULL);
 
             ADD_DESC(cs_desc_1);
 
@@ -18369,6 +18368,21 @@ static void settings_build_cheat_search(
    }
 }
 
+static VIDEO_NOINLINE const setting_actions_t *setting_screen_actions(
+      const rarch_setting_t *setting,
+      action_left_handler_t left, action_right_handler_t right,
+      action_ok_handler_t ok, action_start_handler_t start,
+      get_string_representation_t repr)
+{
+   setting_actions_t actions = *setting->actions;
+   actions.left  = left;
+   actions.right = right;
+   actions.ok    = ok;
+   actions.start = start;
+   actions.repr  = repr;
+   return settings_actions_intern(&actions);
+}
+
 /* Each screen's Display, then its Corner, Size and Opacity, then its
  * Shader, Filter and Integer Scale */
 static void setting_append_list_video_screen_display(
@@ -18403,6 +18417,12 @@ static void setting_append_list_video_screen_display(
         MENU_ENUM_LABEL_VIDEO_SCREEN_INTEGER,
         MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_INTEGER }
    };
+   /* The screens share callbacks. Only Shader overrides the OK
+    * handler used by the other drawing rows. */
+   const setting_actions_t *display = NULL;
+   const setting_actions_t *inset   = NULL;
+   const setting_actions_t *draw    = NULL;
+   const setting_actions_t *shader  = NULL;
    unsigned screen;
    for (screen = 0; screen < RETRO_VIDEO_VIEWS_MAX; screen++)
    {
@@ -18431,12 +18451,14 @@ static void setting_append_list_video_screen_display(
       (*list)[list_info->index - 1].ui_type      = ST_UI_TYPE_STRING_COMBOBOX;
       (*list)[list_info->index - 1].aux.values   = setting_video_screen_display_list[screen];
       (*list)[list_info->index - 1].index_offset = screen;
-      setting_direction_actions(&(*list)[list_info->index - 1],
-            setting_string_action_left_video_screen_display, setting_string_action_right_video_screen_display,
-            NULL, NULL);
-      SETTINGS_ACTION_SET(ok, &(*list)[list_info->index - 1], &setting_string_action_ok_video_screen_display)
-      SETTINGS_ACTION_SET(start, &(*list)[list_info->index - 1], &setting_string_action_start_video_screen_display)
-      SETTINGS_ACTION_SET(repr, &(*list)[list_info->index - 1], &setting_get_string_representation_video_screen_display)
+      if (!display)
+         display = setting_screen_actions(&(*list)[list_info->index - 1],
+               setting_string_action_left_video_screen_display,
+               setting_string_action_right_video_screen_display,
+               setting_string_action_ok_video_screen_display,
+               setting_string_action_start_video_screen_display,
+               setting_get_string_representation_video_screen_display);
+      (*list)[list_info->index - 1].actions = display;
       MENU_SETTINGS_LIST_CURRENT_ADD_ENUM_IDX_PTR(list, list_info,
             (enum msg_hash_enums)(MENU_ENUM_LABEL_VIDEO_SCREEN_DISPLAY + screen));
 
@@ -18461,12 +18483,14 @@ static void setting_append_list_video_screen_display(
          menu_settings_list_current_add_range(list, list_info, 0,
                r ? 100 : RETRO_VIDEO_SCREEN_ANCHOR_BOTTOM_RIGHT, r ? 5 : 1,
                true, true);
-         setting_direction_actions(&(*list)[list_info->index - 1],
-               setting_uint_action_left_video_screen_inset, setting_uint_action_right_video_screen_inset,
-               NULL, NULL);
-         SETTINGS_ACTION_SET(ok, &(*list)[list_info->index - 1], &setting_action_ok_uint)
-         SETTINGS_ACTION_SET(start, &(*list)[list_info->index - 1], &setting_video_screen_inset_start)
-         SETTINGS_ACTION_SET(repr, &(*list)[list_info->index - 1], &setting_get_string_representation_video_screen_inset)
+         if (!inset)
+            inset = setting_screen_actions(&(*list)[list_info->index - 1],
+                  setting_uint_action_left_video_screen_inset,
+                  setting_uint_action_right_video_screen_inset,
+                  setting_action_ok_uint,
+                  setting_video_screen_inset_start,
+                  setting_get_string_representation_video_screen_inset);
+         (*list)[list_info->index - 1].actions = inset;
          MENU_SETTINGS_LIST_CURRENT_ADD_ENUM_IDX_PTR(list, list_info,
                (enum msg_hash_enums)(insets[r].row + screen));
       }
@@ -18488,15 +18512,18 @@ static void setting_append_list_video_screen_display(
                setting_video_screen_draw_change,
                setting_video_screen_draw_read);
          (*list)[list_info->index - 1].index_offset = screen;
-         setting_direction_actions(&(*list)[list_info->index - 1],
-               setting_uint_action_left_video_screen_draw, setting_uint_action_right_video_screen_draw,
-               NULL, NULL);
-         SETTINGS_ACTION_SET(start, &(*list)[list_info->index - 1], &setting_video_screen_draw_start)
-         SETTINGS_ACTION_SET(repr, &(*list)[list_info->index - 1], &setting_get_string_representation_video_screen_draw)
-         if (draws[r].row == MENU_ENUM_LABEL_VIDEO_SCREEN_SHADER)
-            SETTINGS_ACTION_SET(ok, &(*list)[list_info->index - 1], &setting_action_ok_video_screen_shader)
-         else
-            SETTINGS_ACTION_SET(ok, &(*list)[list_info->index - 1], &setting_action_ok_uint)
+         {
+            bool is_shader = draws[r].row == MENU_ENUM_LABEL_VIDEO_SCREEN_SHADER;
+            const setting_actions_t **cache = is_shader ? &shader : &draw;
+            if (!*cache)
+               *cache = setting_screen_actions(&(*list)[list_info->index - 1],
+                     setting_uint_action_left_video_screen_draw,
+                     setting_uint_action_right_video_screen_draw,
+                     is_shader ? setting_action_ok_video_screen_shader : setting_action_ok_uint,
+                     setting_video_screen_draw_start,
+                     setting_get_string_representation_video_screen_draw);
+            (*list)[list_info->index - 1].actions = *cache;
+         }
          MENU_SETTINGS_LIST_CURRENT_ADD_ENUM_IDX_PTR(list, list_info,
                (enum msg_hash_enums)(draws[r].row + screen));
          /* Auto, then the values; Shader has no Auto */
@@ -18675,8 +18702,6 @@ static void setting_append_list_video_screen_windows(
    (*list)[list_info->index - 1].aux.values = setting_video_menu_display_list;
    setting_direction_actions(&(*list)[list_info->index - 1],
          setting_string_action_left_video_screen_display, setting_string_action_right_video_screen_display,
-         NULL, NULL);
-   setting_ok_repr_actions(&(*list)[list_info->index - 1],
          setting_string_action_ok_video_screen_display, setting_get_string_representation_video_screen_display);
 }
 
@@ -19695,10 +19720,9 @@ static void settings_build_recording(
             parent_group,
             update_streaming_url_write_handler,
             general_read_handler);
-            SETTINGS_ACTION_SET(ok, &(*list)[list_info->index - 1], &setting_action_ok_uint)
             setting_direction_actions(&(*list)[list_info->index - 1],
                   setting_uint_action_left_streaming_mode, setting_uint_action_right_streaming_mode,
-                  NULL, setting_get_string_representation_streaming_mode);
+                  setting_action_ok_uint, setting_get_string_representation_streaming_mode);
          menu_settings_list_current_add_range(list, list_info, 0, STREAMING_MODE_CUSTOM, 1, true, true);
 
          CONFIG_UINT(
@@ -20547,10 +20571,9 @@ static void settings_build_ai_service(
             parent_group,
             general_write_handler,
             general_read_handler);
-      SETTINGS_ACTION_SET(ok, &(*list)[list_info->index - 1], setting_action_ok_uint)
       setting_direction_actions(&(*list)[list_info->index - 1],
             setting_string_action_left_driver, setting_string_action_right_driver,
-            NULL, NULL);
+            setting_action_ok_uint, NULL);
 
       /* Descriptor holdout: poke tail outside the descriptor grammar. */
       CONFIG_STRING(
@@ -21101,10 +21124,9 @@ static void settings_build_netplay(
                general_write_handler,
                general_read_handler);
       SETTINGS_ACTION_SET(start, &(*list)[list_info->index - 1], setting_generic_action_start_default)
-      SETTINGS_ACTION_SET(ok, &(*list)[list_info->index - 1], setting_string_action_ok_netplay_mitm_server)
       setting_direction_actions(&(*list)[list_info->index - 1],
             setting_string_action_left_netplay_mitm_server, setting_string_action_right_netplay_mitm_server,
-            NULL, setting_get_string_representation_netplay_mitm_server);
+            setting_string_action_ok_netplay_mitm_server, setting_get_string_representation_netplay_mitm_server);
 
             ADD_DESC(netplay2_desc_0);
 
