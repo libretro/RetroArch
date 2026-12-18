@@ -5515,6 +5515,22 @@ static const float *audio_stage_upmix_f32(audio_driver_state_t *audio_st, void *
    return NULL;
 }
 
+/* Generate missing speakers directly from the wide source. The merge
+ * then reads the same frames for source speakers and front folds. */
+static const float *audio_stage_remap_pcm(audio_driver_state_t *st,
+      void *dst, size_t first, size_t n, const void *src)
+{
+   const struct audio_record_source *core = (const struct audio_record_source*)src;
+   bool floating = (AUDIO_FLAGS_GET(st) & AUDIO_FLAG_USE_FLOAT) != 0;
+   audio_upmix_strided_pcm(&st->upmix, dst,
+         (const int16_t*)core->data + first * core->channels, core->channels, n, floating);
+   if (floating)
+      audio_driver_extra_merge_layout_f32(st, (float*)dst, first, n, st->out_layout, st->out_channels);
+   else
+      audio_driver_extra_merge_s16(st, (int16_t*)dst, first, n);
+   return NULL;
+}
+
 /* Only the speaker stages below have at most one filter to restore.
  * Headphone rendering also advances a delay line. */
 static INLINE enum audio_stage_retry audio_driver_stage_retry(const audio_driver_state_t *st,
@@ -5522,7 +5538,7 @@ static INLINE enum audio_stage_retry audio_driver_stage_retry(const audio_driver
 {
    if (stage == audio_stage_canonical_s16)
       return AUDIO_STAGE_REPLAY;
-   if (stage != audio_stage_upmix_s16 && stage != audio_stage_upmix_f32
+   if (stage != audio_stage_remap_pcm && stage != audio_stage_upmix_s16 && stage != audio_stage_upmix_f32
 #ifdef __SSE2__
          && stage != audio_stage_narrow_surround
 #endif
@@ -6419,21 +6435,22 @@ static void audio_driver_write_identity_s16(audio_driver_state_t *audio_st,
       ssize_t w;
       bool ears = audio_st->virtualize && audio_st->out_channels <= 2;
       bool dev_float = (AUDIO_FLAGS_GET(audio_st) & AUDIO_FLAG_USE_FLOAT) != 0;
-      /* Headphones read strided fronts directly. Speaker output needs
-       * compatible device order and storage for asynchronous tails. */
       if (core && core->borrow_extras && !core->floating &&
-            core->data == fronts->src && frames <= audio_st->upmix_frames &&
+            core->data == fronts->src &&
+            (core->channels == AUDIO_PIPE_CANON_CHANNELS ||
+             (!audio_st->pipe_threaded && core->channels == audio_st->extra.channels + 2)) &&
+            core->layout == (audio_st->extra.positions | AUDIO_LAYOUT_STEREO) &&
+            frames <= audio_st->upmix_frames &&
             frames <= audio_st->extra.out_frames &&
 #ifdef HAVE_PYROWAVE
             !audio_driver_pyrowave_output &&
 #endif
-            (ears || (audio_st->upmix_buf &&
-             (core->channels == AUDIO_PIPE_CANON_CHANNELS ||
-              (core->channels == audio_st->out_channels && !audio_st->pipe_threaded)) &&
-             core->layout == (audio_st->extra.positions | AUDIO_LAYOUT_STEREO) &&
-             (audio_driver_has_quad_pairs(audio_st) ||
-              audio_driver_has_full_layout(audio_st, audio_st->out_layout, audio_st->out_channels)))))
+            (ears || (audio_st->out_channels > 2 && audio_st->upmix_buf &&
+             audio_st->upmix.layout == audio_st->out_layout &&
+             audio_st->upmix.channels == audio_st->out_channels)))
       {
+         bool remap = !ears && !audio_driver_has_quad_pairs(audio_st) &&
+               !audio_driver_has_full_layout(audio_st, audio_st->out_layout, audio_st->out_channels);
 #if defined(HAVE_RECORD_MEDIACODEC) || defined(HAVE_PYROWAVE) || defined(RECORD_AUDIO_TAP_TEST)
          if (AUDIO_DRIVER_PTR_GET(&audio_st->record_tap))
          {
@@ -6443,12 +6460,16 @@ static void audio_driver_write_identity_s16(audio_driver_state_t *audio_st,
          else
 #endif
             audio_driver_pause_history(audio_st, core->data, frames, false, core->channels);
-         if (!dev_float && audio_st->out_channels > 4)
+         if (!remap && !dev_float && audio_st->out_channels > 4)
             audio_upmix_track_bass_s16(&audio_st->upmix, (const int16_t*)core->data,
                   core->channels, frames);
          AUDIO_FLAGS_SET(audio_st, AUDIO_FLAG_WROTE);
          audio_st->extra.out_frames = 0;
-         if (ears || dev_float)
+         if (remap)
+            w = audio_driver_stage_write(audio_st, audio, audio_stage_remap_pcm,
+                  core, frames, audio_driver_dev_frame_bytes(audio_st),
+                  dev_float ? (uint8_t*)audio_st->upmix_buf : (uint8_t*)audio_st->upmix_i16, true);
+         else if (ears || dev_float)
          {
             audio_stage_upmix_src_t u;
             u.in = core->data;

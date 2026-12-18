@@ -1749,6 +1749,87 @@ static void check_packed_pcm_identity(void)
    expected_packed = NULL;
 }
 
+static void remapped_pcm_identity_case(void)
+{
+   enum { frames = 67 };
+   static const struct { unsigned source, device; } routes[] = {
+      { AUDIO_LAYOUT_QUAD, AUDIO_LAYOUT_5POINT1 },
+      { AUDIO_LAYOUT_5POINT1_SURROUND, AUDIO_LAYOUT_7POINT1 },
+      { AUDIO_LAYOUT_7POINT1, AUDIO_LAYOUT_QUAD },
+      { AUDIO_LAYOUT_7POINT1, AUDIO_LAYOUT_5POINT1 },
+      { 0x407u, AUDIO_LAYOUT_5POINT1_SURROUND }
+   };
+   audio_driver_state_t *st = &audio_driver_st;
+   int16_t input[frames * 8], fronts[frames * 2], extra[frames * 6];
+   static audio_driver_t driver;
+   float expected[frames * 8];
+   size_t i, mode;
+   for (i = 0; i < ARRAY_SIZE(input); i++)
+      input[i] = (int16_t)((int)(i * 997 % 65536) - 32768);
+   for (mode = 0; mode < ARRAY_SIZE(routes) * 4; mode++)
+   {
+      unsigned src = routes[mode / 4].source, dst = routes[mode / 4].device;
+      unsigned ch = audio_layout_channels(src);
+      bool floating = (mode & 1) != 0;
+      bool canonical = (mode & 2) != 0;
+      uint8_t *scratch;
+      audio_upmix_t reference;
+      for (i = 0; i < frames; i++)
+      {
+         memcpy(fronts + 2 * i, input + ch * i, 2 * sizeof(int16_t));
+         memcpy(extra + (ch - 2) * i, input + ch * i + 2, (ch - 2) * sizeof(int16_t));
+      }
+      CHECK(up(false, dst, floating), "remap reference stand-up");
+      st->extra.channels = ch - 2;
+      st->extra.positions = src & ~AUDIO_LAYOUT_STEREO;
+      st->extra.read_i = extra;
+      st->extra.read_int16 = true;
+      st->extra.out_frames = frames;
+      audio_driver_write_frames(st, &scripted, fronts, frames, false, false);
+      reference = st->upmix;
+      CHECK(cap_frames == frames, "remap reference length");
+      memcpy(expected, cap, frames * dev_channels * sizeof(float));
+      CHECK(canonical ? pipe_up_layout(false, floating, dst) : up(false, dst, floating),
+            "remap stand-up");
+      driver = *st->current_audio;
+      driver.write_begin = short_float_begin;
+      driver.write_end = short_float_end;
+      driver.lend_complete = true;
+      st->current_audio = &driver;
+      st->input = 48000;
+      st->src_ratio_orig = st->src_ratio_curr = 1.0;
+      scratch = canonical ? st->pipe_scratch : (uint8_t*)st->multi_fold;
+      memset(scratch, 0xa5, sizeof(fronts));
+      if (canonical)
+      {
+         int16_t wide[frames * AUDIO_PIPE_CANON_CHANNELS] = {0};
+         unsigned bit, c = 0;
+         st->pipe_float = false;
+         st->pipe_frame_bytes = AUDIO_PIPE_CANON_CHANNELS * sizeof(int16_t);
+         for (bit = 0; bit < AUDIO_PIPE_CANON_CHANNELS; bit++)
+            if (src & (1u << bit))
+            {
+               for (i = 0; i < frames; i++)
+                  wide[i * AUDIO_PIPE_CANON_CHANNELS + bit] = input[i * ch + c];
+               c++;
+            }
+         audio_driver_pipeline_render(st, wide, frames, src, 0);
+      }
+      else
+         audio_driver_sample_batch_multi_int16(input, frames, ch, src);
+      CHECK(cap_frames == frames && !memcmp(cap, expected, frames * dev_channels * sizeof(float)),
+            "remapped PCM output changed at mode %u", (unsigned)mode);
+      CHECK(st->upmix.lfe_state == reference.lfe_state &&
+            st->upmix.lfe_state_q30 == reference.lfe_state_q30, "remapped bass history");
+      for (i = 0; i < sizeof(fronts); i++)
+         if (scratch[i] != 0xa5)
+         {
+            CHECK(0, "remapped fronts staged at mode %u", (unsigned)mode);
+            break;
+         }
+   }
+}
+
 static void check_wide_pcm_unity(void)
 {
    audio_driver_state_t *st = &audio_driver_st;
@@ -4169,6 +4250,7 @@ int main(void)
    RUN("threaded", stereo_on_wide_ring_case());
    RUN("record",   record_case());
    RUN("rawcapture", check_packed_pcm_identity());
+   RUN("rawcapture", remapped_pcm_identity_case());
    RUN("rawcapture", check_wide_pcm_unity());
 #ifdef AUDIO_MIX_HAVE_AVX2_TARGET
    RUN("rawcapture", check_wide_float_gain());
