@@ -158,6 +158,33 @@ static bool change_rate(double rate, bool threaded)
    return change_rate_as(rate, threaded, change_parked);
 }
 
+static void queued_growth_case(void)
+{
+   audio_driver_state_t *st = &audio_driver_st;
+   float input[256 * 2], after[256 * 2];
+   size_t i, unread, old_capacity;
+   captured_frames = 0;
+   setup(true, true, false, 11025.0);
+   old_capacity = st->pipe_ring.capacity;
+   for (i = 0; i < 256 * 2; i++)
+      input[i] = (float)((int)i - 256) / 512.0f;
+   audio_driver_sample_batch_float(input, 256);
+   st->pipe_pass_frames = 32;
+   audio_driver_pipeline_consume(st);
+   unread = retro_spsc_read_avail(&st->pipe_ring);
+   if (!unread || unread >= sizeof(input) || unread % (2 * sizeof(float))
+         || !change_rate(48000.0, true)
+         || st->pipe_ring.capacity <= old_capacity
+         || retro_spsc_read_avail(&st->pipe_ring) != unread
+         || retro_spsc_peek(&st->pipe_ring, after, unread) != unread
+         || memcmp(after, (const uint8_t*)input + sizeof(input) - unread, unread))
+   {
+      puts("FAIL: rate handover lost or repeated queued PCM after a partial pass");
+      failures++;
+   }
+   audio_driver_deinit();
+}
+
 /* One second of the tone at @rate, a video frame at a time. */
 static void feed(double rate, bool floating, bool threaded, double *phase)
 {
@@ -646,6 +673,7 @@ int main(void)
     * the caller made. */
    tone_case(true, true, false, 11025.0, 22050.0);
    tone_case(false, true, false, 11025.0, 48000.0);
+   queued_growth_case();
    tone_case(true, false, false, 11025.0, 22050.0);
    tone_case(false, false, true, 11025.0, 32000.0);
    tone_case(false, true,  true, 32000.0, 22050.0);
@@ -670,9 +698,9 @@ int main(void)
    second_init_case(false);
    second_init_case(true);
 
-   if (handovers != 9)
+   if (handovers != 10)
    {
-      printf("FAIL: %u changes handed to the consumer, not 9\n", handovers);
+      printf("FAIL: %u changes handed to the consumer, not 10\n", handovers);
       failures++;
    }
    printf("%u failures\n", failures);
