@@ -32,7 +32,11 @@ void __real_convert_float_to_s16(int16_t *out, const float *in,
 void __wrap_convert_s16_to_float(float *out, const int16_t *in,
       size_t samples, float gain)
 {
-   s16_to_float_calls++;
+   /* The pause history mirror is independent of device conversion.
+    * Its samples and wraparound are checked in pause_history_case. */
+   uintptr_t offset = (uintptr_t)out - (uintptr_t)audio_driver_st.pause_hist;
+   if (offset >= sizeof(audio_driver_st.pause_hist))
+      s16_to_float_calls++;
    __real_convert_s16_to_float(out, in, samples, gain);
 }
 /* Where each narrowing read from: the frontend's float buffer, or the
@@ -406,6 +410,58 @@ static void staged_case(const char *what, bool rate_control, float volume,
    audio_driver_deinit();
 }
 
+static void pcm_resume_case(void)
+{
+   static audio_driver_state_t reference;
+   int16_t expected[FRAMES * 2], original[FRAMES * 2];
+   setup(false, false, false, true, 1.0f);
+   memcpy(original, source_i, sizeof(original));
+   memcpy(expected, source_i, sizeof(expected));
+   reference.fade_in_frames = audio_driver_st.fade_in_frames = 64;
+   reference.pause_mute_frames = audio_driver_st.pause_mute_frames = 17;
+   audio_driver_pause_track(&reference, expected, FRAMES, false);
+   counters_reset();
+   batch(false);
+   if (captured_samples != FRAMES * 2 || memcmp(captured_i, expected, sizeof(expected))
+         || memcmp(source_i, original, sizeof(original))
+         || s16_to_float_calls || float_to_s16_calls || !audio_driver_st.resampler_bypassed)
+   {
+      puts("FAIL: unity PCM resume output or source changed unexpectedly");
+      failures++;
+   }
+   audio_driver_deinit();
+}
+
+static void separate_pause_source_case(void)
+{
+   static audio_driver_state_t st;
+   int16_t input[32], original[32], expected[32], actual[32];
+   unsigned fade, mute, i;
+   for (i = 0; i < 32; i++)
+      original[i] = (int16_t)(i * 1703 - 24000);
+   for (fade = 0; fade <= 20; fade += 5)
+      for (mute = 0; mute <= 20; mute += 5)
+      {
+         memcpy(input, original, sizeof(input));
+         memcpy(expected, input, sizeof(input));
+         memset(actual, 0x55, sizeof(actual));
+         st.fade_in_frames = fade;
+         st.pause_mute_frames = mute;
+         audio_driver_pause_track(&st, expected, 16, false);
+         st.fade_in_frames = fade;
+         st.pause_mute_frames = mute;
+         audio_driver_pause_track_from(&st, input, actual, 16, false);
+         if (memcmp(input, original, sizeof(input))
+               || memcmp(actual, expected, sizeof(actual))
+               || st.fade_in_frames != (fade > 16 ? fade - 16 : 0)
+               || st.pause_mute_frames != (mute > 16 ? mute - 16 : 0))
+         {
+            printf("FAIL: separate PCM source fade=%u mute=%u\n", fade, mute);
+            failures++;
+         }
+      }
+}
+
 static void overlapping_fade_case(void)
 {
    static audio_driver_state_t st;
@@ -478,6 +534,8 @@ int main(void)
    identity_case(false, false);
    pause_history_case(false);
    pause_history_case(true);
+   pcm_resume_case();
+   separate_pause_source_case();
    overlapping_fade_case();
    identity_case(true,  false);
    identity_case(false, true);

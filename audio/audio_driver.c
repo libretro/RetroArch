@@ -5619,7 +5619,8 @@ static bool audio_pause_history_wide;
 #endif
 
 /**
- * audio_driver_pause_track:
+ * audio_driver_pause_track_from:
+ * @src        : source samples, either @buf or a separate input block.
  * @buf        : interleaved stereo, the last buffer before the device.
  * @num_frames : frame count in @buf.
  * @is_float   : whether @buf is float rather than int16.
@@ -5629,11 +5630,23 @@ static bool audio_pause_history_wide;
  * to continue from. Belongs on the last buffer before the device so it
  * sees exactly what is played. See audio_driver_pause_fade().
  **/
-static void audio_driver_pause_track(audio_driver_state_t *audio_st,
+static void audio_driver_pause_track_from(audio_driver_state_t *audio_st,
+      const void *src,
       void *buf, size_t num_frames, bool is_float)
 {
    if (num_frames < 1)
       return;
+
+   /* A separate unity-rate input needs copying only past the region
+    * overwritten by the mute and the ramp. */
+   if (src != buf)
+   {
+      size_t first = MAX(audio_st->pause_mute_frames, audio_st->fade_in_frames);
+      size_t fb = 2 * (is_float ? sizeof(float) : sizeof(int16_t));
+      if (first < num_frames)
+         memcpy((uint8_t*)buf + first * fb, (const uint8_t*)src + first * fb,
+               (num_frames - first) * fb);
+   }
 
    if (audio_st->fade_in_frames > 0)
    {
@@ -5652,9 +5665,9 @@ static void audio_driver_pause_track(audio_driver_state_t *audio_st,
          float    g     = 0.5f * (1.0f - cosf((float)M_PI * (float)done
                / (float)AUDIO_PAUSE_TAIL_FRAMES));
          audio_driver_pause_write(buf, is_float, (j * 2) + 0,
-               audio_driver_pause_read(buf, is_float, (j * 2) + 0) * g);
+               audio_driver_pause_read(src, is_float, (j * 2) + 0) * g);
          audio_driver_pause_write(buf, is_float, (j * 2) + 1,
-               audio_driver_pause_read(buf, is_float, (j * 2) + 1) * g);
+               audio_driver_pause_read(src, is_float, (j * 2) + 1) * g);
       }
       audio_st->fade_in_frames -= (unsigned)n;
    }
@@ -5727,6 +5740,12 @@ static void audio_driver_pause_track(audio_driver_state_t *audio_st,
             ? AUDIO_PAUSE_HIST_FRAMES
             : audio_st->pause_hist_fill + (unsigned)n;
    }
+}
+
+static INLINE void audio_driver_pause_track(audio_driver_state_t *audio_st,
+      void *buf, size_t num_frames, bool is_float)
+{
+   audio_driver_pause_track_from(audio_st, buf, buf, num_frames, is_float);
 }
 
 /**
@@ -6308,6 +6327,7 @@ static void audio_driver_flush(audio_driver_state_t *audio_st,
          struct resampler_data_int16 s16;
          int16_t *out_s16       = audio_st->output_samples_int16;
          const int16_t *rs_in   = (const int16_t*)data;
+         const int16_t *pause_src = NULL;
          const int16_t *res_src = audio_st->output_samples_int16;
          unsigned rs_frames   = (unsigned)(samples >> 1);
          double   i16_ratio;
@@ -6461,7 +6481,7 @@ static void audio_driver_flush(audio_driver_state_t *audio_st,
                   mix_over = rs_in;
 #endif
                else
-                  memcpy(out_s16, rs_in, bytes);
+                  pause_src = rs_in;
             }
             out_frames = rs_frames;
          }
@@ -6603,7 +6623,8 @@ static void audio_driver_flush(audio_driver_state_t *audio_st,
             bool dev_float = (aflags & AUDIO_FLAG_USE_FLOAT) != 0;
             size_t fb = audio_driver_dev_frame_bytes(audio_st);
             ssize_t w;
-            audio_driver_pause_track(audio_st, output, out_frames, dev_float);
+            audio_driver_pause_track_from(audio_st, pause_src ? (const void*)pause_src : output,
+                  output, out_frames, dev_float);
             AUDIO_FLAGS_SET(audio_st, AUDIO_FLAG_WROTE);
             if (lend)
                w = audio->write_end(audio_st->context_audio_data, (size_t)out_frames * fb);
