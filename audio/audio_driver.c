@@ -6456,11 +6456,10 @@ static void audio_driver_flush(audio_driver_state_t *audio_st,
          src_data.data_in            = NULL;
       }
 #ifdef AUDIO_MIX_HAVE_AVX2_TARGET
-      /* Hold float gain for the device span only when clipping can
+      /* Hold float gain for the output span only when clipping can
        * follow immediately. Staged writes keep their owned input. */
       else if (is_float && audio_volume_gain != 1.0f && !synth_on
             && (aflags & AUDIO_FLAG_USE_FLOAT) && audio_driver_scale_clamp
-            && audio->lend_complete && audio->write_begin && audio->write_end
 #ifdef HAVE_DSP_FILTER
             && !dsp
 #endif
@@ -6752,10 +6751,13 @@ static void audio_driver_flush(audio_driver_state_t *audio_st,
 
       /* Gain, synthesis or conversion may already have produced writable
        * unity-rate input. The consumer retries a staged float write before
-       * rendering more input; an s16 write retains separately narrowed output. */
-      if (bypass && !s16_in && in_all == audio_st->input_data
-            && in_all != data && in_total <= samples / 2
-            && (!dev_float || staged_float))
+       * rendering more input; an s16 write retains separately narrowed output.
+       * With deferred float gain the same storage is free for the finished
+       * samples, so a retry never has to read the borrowed input again. */
+      if (bypass && !s16_in && in_total <= samples / 2
+            && (!dev_float || staged_float)
+            && data != audio_st->input_data
+            && (in_all == audio_st->input_data || output_gain != 1.0f))
          own = audio_st->input_data;
 
       AUDIO_FLAGS_SET(audio_st, AUDIO_FLAG_WROTE);

@@ -740,7 +740,12 @@ int main(void)
       memcpy(result, got, sizeof(result));
       if (result[0] != 0.0f || result[1] != 1.0f || result[2] != -1.0f)
          failures++;
+      audio_null.lend_complete = false;
+      compare_case("staged float gain and clipping", true, 48000, 508, true);
+      if (captured_bytes != sizeof(source_f) || memcmp(result, got, sizeof(result)))
+         failures++;
       memcpy(source_f, saved, sizeof(saved));
+      audio_null.lend_complete = true;
    }
    compare_case("float gain before resampling", true, 32000, 1012, true);
    game_gain = 0.5f;
