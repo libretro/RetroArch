@@ -1167,6 +1167,12 @@ static void run_lend(void)
    {
       unsigned calls = ioctl_calls;
       w.rt_pos = NULL;
+      position_error = ERROR_BUSY;
+      check(!wdmks_rt_pump_once(&w) && ioctl_calls == calls + 1
+            && retro_spsc_read_avail(&w.rt_ring) == got,
+            "a missed cursor query leaves the queued span for the next refill");
+      position_error = 0;
+      calls = ioctl_calls;
       report_position = true;
       check(wdmks_rt_pump_once(&w) == got && ioctl_calls == calls + 1,
             "one position ioctl supplies both clock and room for the refill");

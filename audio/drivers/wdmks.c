@@ -2697,7 +2697,10 @@ static size_t wdmks_rt_pump_once(wdmks_t *w)
    }
    retro_atomic_store_release_int(&w->clk_ppm_pub, w->clk_ppm);
 
-   /* The fallback clock sample also advanced the loop cursors. */
+   /* The cyclic clock read also supplies room. On failure, leave the
+    * queued audio for the next refill notification. */
+   if (!w->rt_presentation && !sampled_loop)
+      return 0;
    room = sampled_loop ? wdmks_rt_room(w) : wdmks_rt_free(w);
    if (!room)
       return 0;
