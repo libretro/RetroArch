@@ -21,6 +21,8 @@
 #include "../../../config.def.h"
 
 static unsigned failures;
+static unsigned sublabel_draws;
+static float sublabel_y;
 static unsigned caption_draws;
 static const char *expected_caption;
 static bool caption_borrowed;
@@ -126,6 +128,11 @@ void xmb_test_draw_text(const font_data_t *font, const char *text,
       enum text_alignment align, float scale, bool shadows,
       float shadow_offset, bool outside)
 {
+   if (strstr(text, "Core: fixture"))
+   {
+      sublabel_draws++;
+      sublabel_y = y;
+   }
    if (expected_caption)
    {
       caption_draws++;
@@ -662,6 +669,19 @@ static void xmb_test_context_icons(xmb_handle_t *xmb)
    xmb->tabs[0] = saved_tab;
 }
 
+static int xmb_test_parent_sublabel(file_list_t *list,
+      unsigned type, unsigned i, const char *label, const char *path,
+      char *s, size_t len)
+{
+   (void)list;
+   (void)type;
+   (void)i;
+   (void)label;
+   (void)path;
+   strlcpy(s, "Core: fixture\nRuntime: 05:56:11\nLast Played: 2026-12-18", len);
+   return 1;
+}
+
 static void xmb_test_context(xmb_handle_t *xmb)
 {
    static playlist_config_t playlist_config;
@@ -682,6 +702,7 @@ static void xmb_test_context(xmb_handle_t *xmb)
    xmb->last_dims = video.dims;
    xmb->depth = 1;
    xmb->alpha = 1;
+   xmb->alpha_list = 1;
    xmb->show_horizontal_list = true;
    xmb->font_size = 20;
    xmb->icon_size = 64;
@@ -718,6 +739,9 @@ static void xmb_test_context(xmb_handle_t *xmb)
             "append context playlist fixture entry");
       file_list_append(&source, "parent-title", "", FILE_TYPE_RPL_ENTRY, 0, i);
    }
+   source.list[47].actiondata = calloc(1, sizeof(menu_file_list_cbs_t));
+   CHECK(source.list[47].actiondata != NULL, "allocate selected sublabel callback");
+   ((menu_file_list_cbs_t*)source.list[47].actiondata)->action_sublabel = xmb_test_parent_sublabel;
    strlcpy(xmb->title_name, "parent-wallpaper", sizeof(xmb->title_name));
    CHECK(xmb_context_capture(xmb, &source, 47), "capture visible context parent");
    CHECK(xmb->context_count <= 32 && xmb->context_selection < xmb->context_count,
@@ -729,6 +753,9 @@ static void xmb_test_context(xmb_handle_t *xmb)
          "parent snapshot owns database identifiers after the playlist is freed");
    CHECK(string_is_equal(xmb->context_rows[xmb->context_selection].label, "parent-title"),
          "parent snapshot owns labels after the source list is destroyed");
+   CHECK(strstr(xmb->context_rows[xmb->context_selection].sublabel, "Runtime: 05:56:11")
+         && strstr(xmb->context_rows[xmb->context_selection].sublabel, "Last Played:"),
+         "snapshot owns the full selected sublabel after source destruction");
    file_list_append(stack, "", MENU_ENUM_LABEL_MAIN_MENU_STR, MENU_SETTINGS, 0, 0);
    file_list_append(stack, "", MENU_ENUM_LABEL_DEFERRED_RPL_ENTRY_ACTIONS_STR, 0, 47, 0);
    xmb_context_sync(xmb, MENU_ENUM_LABEL_DEFERRED_RPL_ENTRY_ACTIONS_STR, 2);
@@ -740,6 +767,22 @@ static void xmb_test_context(xmb_handle_t *xmb)
          + xmb->margins_label_left - xmb->icon_size,
          "the parent snapshot respects disabled entry icons");
    expected_caption = NULL;
+   xmb->font2_glyph_width = 8;
+   xmb->margins_label_top = 4;
+   xmb->under_item_offset = 4;
+   video.menu.flags |= VIDEO_MENU_FLAG_SHOW_SUBLABELS;
+   sublabel_draws = 0;
+   xmb_draw_context_parent(xmb, &video, false, NULL, disp_get_ptr(), &matrix);
+   CHECK(sublabel_draws == 1 && sublabel_y > xmb->margins_screen_top,
+         "context parent renders its selected sublabel with the normal line ticker");
+   video.menu.flags &= ~VIDEO_MENU_FLAG_SHOW_SUBLABELS;
+   xmb_draw_context_parent(xmb, &video, false, NULL, disp_get_ptr(), &matrix);
+   CHECK(sublabel_draws == 1, "disabled sublabels remain hidden behind the panel");
+   video.menu.flags |= VIDEO_MENU_FLAG_SHOW_SUBLABELS;
+   video.dims = VIDEO_SCALE_PACK(320, 240);
+   xmb_draw_context_parent(xmb, &video, false, NULL, disp_get_ptr(), &matrix);
+   CHECK(sublabel_draws == 1, "compact context layouts preserve normal sublabel suppression");
+   video.dims = VIDEO_SCALE_PACK(1280, 720);
    CHECK(xmb_parse_menu_entry_action(xmb, MENU_ACTION_SEARCH) == MENU_ACTION_CANCEL
          && xmb_parse_menu_entry_action(xmb, MENU_ACTION_LEFT) == MENU_ACTION_CANCEL,
          "Triangle and Left dismiss the contextual panel");
@@ -762,6 +805,9 @@ static void xmb_test_context(xmb_handle_t *xmb)
    CHECK(string_is_equal(xmb->context_rows[xmb->context_selection].db_name,
             "Sega - Dreamcast.lpl"),
          "nested options preserve the selected row icon identity");
+   sublabel_draws = 0;
+   xmb_draw_context_parent(xmb, &video, false, NULL, disp_get_ptr(), &matrix);
+   CHECK(sublabel_draws == 1, "returning from nested options retains the selected sublabel");
    CHECK(xmb->context_active && string_is_equal(xmb->title_name, "parent-wallpaper"),
          "returning from a nested action restores the panel and parent wallpaper key");
    xmb_context_layout(xmb, VIDEO_SCALE_PACK(320, 240), 14, &layout);

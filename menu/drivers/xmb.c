@@ -386,6 +386,7 @@ typedef struct
 {
    char *label;
    char *db_name;
+   char *sublabel;
    enum msg_hash_enums enum_idx;
    unsigned type;
 } xmb_context_row_t;
@@ -3768,10 +3769,12 @@ XMB_NOINLINE static bool xmb_context_capture(xmb_handle_t *xmb, file_list_t *lis
       const char *label;
       const struct playlist_entry *pl_entry = NULL;
       const char *db_name = "";
-      size_t label_size, db_size;
+      size_t label_size, db_size, sublabel_size;
       xmb_context_row_t *row = &xmb->context_rows[i - first];
       MENU_ENTRY_INITIALIZE((*entry));
       entry->flags |= MENU_ENTRY_FLAG_RICH_LABEL_ENABLED | MENU_ENTRY_FLAG_PATH_ENABLED;
+      if (i == selection)
+         entry->flags |= MENU_ENTRY_FLAG_SUBLABEL_ENABLED;
       menu_entry_get(entry, 0, i, list, true);
       /* The outgoing list is freed before the panel is rendered. */
       label = *entry->rich_label ? entry->rich_label
@@ -3782,9 +3785,10 @@ XMB_NOINLINE static bool xmb_context_capture(xmb_handle_t *xmb, file_list_t *lis
          db_name = pl_entry->db_name;
       label_size = strlen(label ? label : "") + 1;
       db_size = strlen(db_name) + 1;
-      /* Both strings outlive the source list/playlist. One allocation owns
-       * them; the database name is a view into its trailing storage. */
-      row->label = (char*)malloc(label_size + db_size);
+      sublabel_size = strlen(entry->sublabel) + 1;
+      /* These strings outlive the source list/playlist. One allocation owns
+       * them; database and sublabel views share its trailing storage. */
+      row->label = (char*)malloc(label_size + db_size + sublabel_size);
       if (!row->label)
       {
          free(entry);
@@ -3794,6 +3798,8 @@ XMB_NOINLINE static bool xmb_context_capture(xmb_handle_t *xmb, file_list_t *lis
       row->db_name = row->label + label_size;
       strlcpy(row->label, label ? label : "", label_size);
       strlcpy(row->db_name, db_name, db_size);
+      row->sublabel = row->db_name + db_size;
+      strlcpy(row->sublabel, entry->sublabel, sublabel_size);
       row->enum_idx = entry->enum_idx;
       row->type = entry->type;
    }
@@ -6868,6 +6874,28 @@ static uintptr_t xmb_context_row_icon(xmb_handle_t *xmb,
    return icon;
 }
 
+/* Reuse the normal row's font, wrapping and line ticker. The snapshot owns
+ * the text; this draw borrows it without rebuilding playlist metadata. */
+XMB_NOINLINE static void xmb_draw_context_sublabel(xmb_handle_t *xmb,
+      const video_frame_info_t *video_info, bool shadows,
+      const char *sublabel, float y, float width, float alpha, bool show_icons)
+{
+   xmb_draw_ctx_t ctx = {0};
+   xmb_node_t node = {0};
+   ctx.xmb = xmb;
+   ctx.video_info = video_info;
+   ctx.video_dims = video_info->dims;
+   ctx.shadows_enable = shadows;
+   ctx.p_anim = anim_get_ptr();
+   node.x = xmb->x;
+   node.y = y - xmb->margins_screen_top;
+   xmb_draw_item_sublabel(&ctx, &node, sublabel,
+         (enum gfx_animation_ticker_type)video_info->menu.ticker_type,
+         (unsigned)(width / MAX(1.0f, xmb->font2_glyph_width)),
+         (video_info->menu.flags & VIDEO_MENU_FLAG_TICKER_SMOOTH) != 0,
+         show_icons, alpha, width);
+}
+
 static void xmb_draw_context_parent(xmb_handle_t *xmb,
       const video_frame_info_t *video_info, bool shadows,
       void *userdata, gfx_display_t *p_disp, math_matrix_4x4 *matrix)
@@ -6886,6 +6914,12 @@ static void xmb_draw_context_parent(xmb_handle_t *xmb,
       uintptr_t icon;
       float y = xmb_item_y(xmb, i, xmb->context_selection) + xmb->margins_screen_top;
       float alpha = xmb->alpha * (i == xmb->context_selection ? 1.0f : 0.45f);
+      float width = MAX(0.0f, layout.x - label_x - xmb->font_size);
+      bool show_sublabel = i == xmb->context_selection
+            && (video_info->menu.flags & VIDEO_MENU_FLAG_SHOW_SUBLABELS)
+            && VIDEO_SCALE_W(video_info->dims) > 320
+            && VIDEO_SCALE_H(video_info->dims) > 240
+            && !string_is_empty(row->sublabel);
       if (i < xmb->context_selection && xmb->context_depth == 1 && xmb->show_horizontal_list)
          y += xmb->icon_spacing_vertical * (xmb->above_item_offset - xmb->above_subitem_offset);
       if (y < 0 || y > VIDEO_SCALE_H(video_info->dims))
@@ -6900,9 +6934,11 @@ static void xmb_draw_context_parent(xmb_handle_t *xmb,
                xmb->alpha, 0, i == xmb->context_selection ? 1.0f : 0.5f,
                color, xmb->shadow_offset, matrix);
       xmb_draw_fitted_label(xmb, video_info, shadows, row->label,
-            label_x, y + xmb->margins_label_top,
-            layout.x - label_x - xmb->font_size,
-            1.0f, alpha, false, false);
+            label_x, y + (show_sublabel ? -xmb->margins_label_top : xmb->margins_label_top),
+            width, 1.0f, alpha, false, false);
+      if (show_sublabel && width > 0)
+         xmb_draw_context_sublabel(xmb, video_info, shadows, row->sublabel,
+               y, width, alpha, show_icons);
    }
 }
 
