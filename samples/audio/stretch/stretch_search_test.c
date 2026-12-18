@@ -286,17 +286,17 @@ static void check_seed_at_wrap(void)
 }
 
 #if WSOLA_HAVE_SSE2 && !defined(AUDIO_STRETCH_SCALAR)
-static void check_synthesis(void)
+static void check_synthesis(unsigned channels)
 {
    static const unsigned rates[] = {8000, 44100, 48000, 192000};
-   int16_t expected[512 * 8], actual[512 * 8];
+   int16_t expected[512 * 8], actual[512 * 8 + 1];
    unsigned r, i, j;
    if (!(cpu_features_get() & RETRO_SIMD_SSE2))
       return;
    for (r = 0; r < sizeof(rates) / sizeof(rates[0]); r++)
    {
-      audio_stretch_t *ref = audio_stretch_new(rates[r], 8, false, 1);
-      audio_stretch_t *simd = audio_stretch_new(rates[r], 8, false, 1);
+      audio_stretch_t *ref = audio_stretch_new(rates[r], channels, false, 1);
+      audio_stretch_t *simd = audio_stretch_new(rates[r], channels, false, 1);
       if (!ref || !simd)
          failures++;
       else
@@ -305,18 +305,19 @@ static void check_synthesis(void)
          astretch_select_kernels(ref, 0);
          if (ref->synth_sse2 || !simd->synth_sse2)
             failures++;
-         for (i = 0; i < ref->capacity * 8; i++)
+         for (i = 0; i < ref->capacity * channels; i++)
             ((int16_t*)ref->ring)[i] = sample_value(i % 5, i);
          memcpy(simd->ring, ref->ring, ref->capacity * ref->frame_bytes);
-         for (j = 0; j < 5; j++)
+         for (j = 0; j < 15; j++)
          {
-            ref->head = simd->head = (ref->capacity - j * ref->hop / 2) % ref->capacity;
-            for (i = 0; i < ref->hop * 8; i++)
-               ((int16_t*)ref->overlap)[i] = sample_value(j, i);
+            ref->head = simd->head = (ref->capacity * 2 - (j % 5) * ref->hop / 2 - j / 5) % ref->capacity;
+            for (i = 0; i < ref->hop * channels; i++)
+               ((int16_t*)ref->overlap)[i] = sample_value(j % 5, i);
             memcpy(simd->overlap, ref->overlap, bytes);
+            actual[bytes / 2] = 12345;
             astretch_synthesize(ref, expected, 0);
             astretch_synthesize(simd, actual, 0);
-            if (memcmp(expected, actual, bytes) ||
+            if (actual[bytes / 2] != 12345 || memcmp(expected, actual, bytes) ||
                   memcmp(ref->overlap, simd->overlap, bytes))
                failures++;
          }
@@ -334,7 +335,9 @@ int main(void)
    unsigned r, ch, lane, head, next, pattern, f, c;
    check_energy_roots();
 #if WSOLA_HAVE_SSE2 && !defined(AUDIO_STRETCH_SCALAR)
-   check_synthesis();
+   check_synthesis(2);
+   check_synthesis(6);
+   check_synthesis(8);
 #endif
 #ifdef ASTRETCH_AVX_TARGET
    check_float_batches();

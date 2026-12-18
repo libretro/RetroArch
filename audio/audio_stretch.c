@@ -503,35 +503,93 @@ static unsigned astretch_search(audio_stretch_t *s)
 }
 
 #if WSOLA_HAVE_SSE2 && !defined(AUDIO_STRETCH_SCALAR)
-static void astretch_synthesize_8_sse2(audio_stretch_t *s, void *dst,
-      unsigned a, unsigned b)
+static INLINE __m128i astretch_mix_sse2(__m128i x, __m128i y,
+      __m128i weights_lo, __m128i weights_hi)
+{
+   const __m128i bias = _mm_set1_epi32(16384);
+   __m128i lo = _mm_madd_epi16(_mm_unpacklo_epi16(x, y), weights_lo);
+   __m128i hi = _mm_madd_epi16(_mm_unpackhi_epi16(x, y), weights_hi);
+   /* Add 16383 for negative sums to round ties away from zero. */
+   lo = _mm_add_epi32(lo, _mm_add_epi32(bias, _mm_srai_epi32(lo, 31)));
+   hi = _mm_add_epi32(hi, _mm_add_epi32(bias, _mm_srai_epi32(hi, 31)));
+   return _mm_packs_epi32(_mm_srai_epi32(lo, 15), _mm_srai_epi32(hi, 15));
+}
+
+static INLINE __m128i astretch_load6(const int16_t *src)
+{
+   int32_t tail;
+   memcpy(&tail, src + 4, sizeof(tail));
+   return _mm_unpacklo_epi64(_mm_loadl_epi64((const __m128i*)src),
+         _mm_cvtsi32_si128(tail));
+}
+
+static INLINE void astretch_store6(int16_t *dst, __m128i v)
+{
+   int32_t tail = _mm_cvtsi128_si32(_mm_srli_si128(v, 8));
+   _mm_storel_epi64((__m128i*)dst, v);
+   memcpy(dst + 4, &tail, sizeof(tail));
+}
+
+static INLINE void astretch_synthesize_sse2(audio_stretch_t *s, int16_t *dst,
+      unsigned a, unsigned b, unsigned channels)
 {
    unsigned f;
-   const __m128i bias = _mm_set1_epi32(16384);
    const int16_t *ring = (const int16_t*)s->ring;
+   const uint16_t *window = (const uint16_t*)s->window;
    int16_t *prev = (int16_t*)s->overlap;
    /* The first frame has zero incoming weight. Copy it separately
     * so both remaining Q15 weights fit in signed 16-bit lanes. */
-   memcpy(dst, prev, 16);
-   memcpy(prev, ring + b * 8, 16);
+   memcpy(dst, prev, channels * 2);
+   memcpy(prev, ring + b * channels, channels * 2);
    for (f = 1; f < s->hop; f++)
    {
-      int w = ((const uint16_t*)s->window)[f];
+      unsigned o = f * channels;
+      int w = window[f];
       __m128i weights = _mm_set1_epi32((w << 16) | (32768 - w));
-      __m128i x = _mm_loadu_si128((const __m128i*)(prev + f * 8));
-      __m128i y, lo, hi;
       if (++a == s->capacity) a = 0;
       if (++b == s->capacity) b = 0;
-      y = _mm_loadu_si128((const __m128i*)(ring + a * 8));
-      lo = _mm_madd_epi16(_mm_unpacklo_epi16(x, y), weights);
-      hi = _mm_madd_epi16(_mm_unpackhi_epi16(x, y), weights);
-      /* Add 16383 for negative sums to round ties away from zero. */
-      lo = _mm_add_epi32(lo, _mm_add_epi32(bias, _mm_srai_epi32(lo, 31)));
-      hi = _mm_add_epi32(hi, _mm_add_epi32(bias, _mm_srai_epi32(hi, 31)));
-      _mm_storeu_si128((__m128i*)((int16_t*)dst + f * 8),
-            _mm_packs_epi32(_mm_srai_epi32(lo, 15), _mm_srai_epi32(hi, 15)));
-      _mm_storeu_si128((__m128i*)(prev + f * 8),
-            _mm_loadu_si128((const __m128i*)(ring + b * 8)));
+      if (channels == 6)
+      {
+         __m128i mixed = astretch_mix_sse2(astretch_load6(prev + o),
+               astretch_load6(ring + a * 6), weights, weights);
+         astretch_store6(dst + o, mixed);
+         memcpy(prev + o, ring + b * 6, 12);
+      }
+      else if (channels == 2 && (f + 4 > s->hop ||
+               a + 4 > s->capacity || b + 4 > s->capacity))
+      {
+         unsigned c;
+         for (c = 0; c < 2; c++)
+         {
+            int32_t sum = prev[o + c] * (32768 - w) + ring[a * 2 + c] * w;
+            dst[o + c] = (int16_t)(sum < 0
+                  ? -((-sum + 16384) / 32768) : (sum + 16384) / 32768);
+         }
+         memcpy(prev + o, ring + b * 2, 4);
+      }
+      else
+      {
+         __m128i x = _mm_loadu_si128((const __m128i*)(prev + o));
+         __m128i y = _mm_loadu_si128((const __m128i*)(ring + a * channels));
+         __m128i lo = weights, hi = weights;
+         if (channels == 2)
+         {
+            __m128i in = _mm_loadl_epi64((const __m128i*)(window + f));
+            __m128i pairs = _mm_unpacklo_epi16(
+                  _mm_sub_epi16(_mm_set1_epi16(INT16_MIN), in), in);
+            lo = _mm_unpacklo_epi32(pairs, pairs);
+            hi = _mm_unpackhi_epi32(pairs, pairs);
+         }
+         _mm_storeu_si128((__m128i*)(dst + o), astretch_mix_sse2(x, y, lo, hi));
+         _mm_storeu_si128((__m128i*)(prev + o),
+               _mm_loadu_si128((const __m128i*)(ring + b * channels)));
+         if (channels == 2)
+         {
+            f += 3;
+            a += 3;
+            b += 3;
+         }
+      }
    }
 }
 #endif
@@ -542,10 +600,14 @@ static void astretch_synthesize(audio_stretch_t *s, void *dst, unsigned start)
    unsigned a = astretch_index(s, start);
    unsigned b = astretch_index(s, start + s->hop);
 #if WSOLA_HAVE_SSE2 && !defined(AUDIO_STRETCH_SCALAR)
-   if (s->synth_sse2 && !s->is_float && s->channels == 8)
+   if (s->synth_sse2 && !s->is_float)
    {
-      astretch_synthesize_8_sse2(s, dst, a, b);
-      return;
+      switch (s->channels)
+      {
+         case 2: astretch_synthesize_sse2(s, (int16_t*)dst, a, b, 2); return;
+         case 6: astretch_synthesize_sse2(s, (int16_t*)dst, a, b, 6); return;
+         case 8: astretch_synthesize_sse2(s, (int16_t*)dst, a, b, 8); return;
+      }
    }
 #endif
    for (f = 0; f < s->hop; f++)
