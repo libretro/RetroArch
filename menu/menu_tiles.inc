@@ -63,6 +63,8 @@ static bool tiles_initialized, tiles_in_archive;
 #define MENU_TILES_DENSITY_LABEL (-17)
 static int tiles_press = -1, tiles_y;
 static bool tiles_scrolled;
+static char tiles_press_name[PATH_MAX_LENGTH];
+static unsigned tiles_press_type;
 static struct
 {
    uintptr_t path;
@@ -923,6 +925,19 @@ bool menu_tiles_pointer(int x, int y, unsigned dims, bool down,
    *result = 0;
    if (down)
    {
+      /* A refresh can replace a row without changing the folder or
+       * list size. Copy the full name before the list releases it. */
+      if (hit >= 0)
+      {
+         size_t index = tiles.start + hit;
+         if ((uintptr_t)path != tiles_path || index >= list->size ||
+               !list->list[index].path ||
+               strlcpy(tiles_press_name, list->list[index].path,
+                  sizeof(tiles_press_name)) >= sizeof(tiles_press_name))
+            tiles_press = MENU_TILES_EMPTY_PRESS;
+         else
+            tiles_press_type = list->list[index].type;
+      }
       /* Empty cells can start a scroll, but never activate an entry. */
       if (tiles.grid && hit == -1 && y >= (int)tiles.header)
          tiles_press = MENU_TILES_EMPTY_PRESS;
@@ -951,13 +966,16 @@ bool menu_tiles_pointer(int x, int y, unsigned dims, bool down,
    }
    if (hit >= 0)
    {
-      if (tiles.start + hit >= list->size || (uintptr_t)path != tiles_path)
+      size_t index = tiles.start + hit;
+      if (index >= list->size || (uintptr_t)path != tiles_path ||
+            list->list[index].type != tiles_press_type ||
+            !string_is_equal(list->list[index].path, tiles_press_name))
          return true;
-      menu_tiles_select(tiles.start + hit);
+      menu_tiles_select(index);
       if (gesture == MENU_INPUT_GESTURE_LONG_PRESS)
          return true;
-      if (list->list[tiles.start + hit].type == FILE_TYPE_DIRECTORY ||
-            list->list[tiles.start + hit].type == FILE_TYPE_PARENT_DIRECTORY)
+      if (tiles_press_type == FILE_TYPE_DIRECTORY ||
+            tiles_press_type == FILE_TYPE_PARENT_DIRECTORY)
       {
          tiles_last_open.path   = (uintptr_t)path;
          tiles_last_open.device = st->input_state.pointer.type;

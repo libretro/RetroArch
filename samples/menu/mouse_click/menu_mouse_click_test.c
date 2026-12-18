@@ -974,6 +974,24 @@ static void lane_tiles(const char *driver, const char *fixture)
    CHECK(menu_tiles_grid_active() && entries()->size == 65,
          "%s did not open the fixture in Tiles", driver);
 
+   /* Refresh under a stationary finger. The first folder changes but
+    * its cell, the parent directory and the row count stay the same. */
+   if (entries()->size == 65)
+   {
+      char first[32];
+      strlcpy(first, entries()->list[1].path, sizeof(first));
+      touch_at(-6000, -19000);
+      settings->bools.menu_file_browser_descending =
+            !settings->bools.menu_file_browser_descending;
+      st->flags |= MENU_ST_FLAG_ENTRIES_NEED_REFRESH | MENU_ST_FLAG_PREVENT_POPULATE;
+      frames(6);
+      CHECK(entries()->size == 65 && !string_is_equal(first, entries()->list[1].path),
+            "sort did not replace the pressed folder");
+      lift_touch();
+      CHECK(stack_depth() == depth && !st->selection_ptr,
+            "release activated the replacement folder");
+   }
+
    /* Leaving the window must not look like a drag to the top left. */
    held.x = 300;
    held.y = 580;
