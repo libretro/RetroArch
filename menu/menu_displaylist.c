@@ -256,7 +256,7 @@ typedef struct menu_filebrowser_rows
    const char *path;
    const char *exts;
    const char *label;
-   menu_search_terms_t search;
+   const menu_search_terms_t *search;
    unsigned type_default;
    unsigned type_data;
    unsigned extension_mode;
@@ -955,10 +955,12 @@ static enum menu_dirwalk_sort menu_filebrowser_sort_mode(const settings_t *setti
 }
 
 /* A staged view can outlive the menu stack that requested it. Keep
- * its snapshots after the zeroed state and preserve absent strings. */
-static void *menu_rows_alloc(size_t size, const char *strings[4])
+ * an active search immediately after the zeroed state (both state
+ * types contain size_t), followed by the string snapshots. */
+static void *menu_rows_alloc(size_t size, const char *strings[4],
+      const menu_search_terms_t *search)
 {
-   size_t i, lengths[4], total = size;
+   size_t i, lengths[4], total = size + (search ? sizeof(*search) : 0);
    char *rows;
    for (i = 0; i < 4; i++)
    {
@@ -971,6 +973,11 @@ static void *menu_rows_alloc(size_t size, const char *strings[4])
    if (!(rows = (char*)malloc(total)))
       return NULL;
    memset(rows, 0, size);
+   if (search)
+   {
+      memcpy(rows + size, search, sizeof(*search));
+      size += sizeof(*search);
+   }
    for (i = 0; i < 4; i++)
       if (lengths[i])
       {
@@ -1518,7 +1525,9 @@ static bool menu_filebrowser_search_matches(const menu_search_terms_t *a,
       const menu_search_terms_t *b)
 {
    size_t i;
-   if (a->size != (b ? b->size : 0))
+   if (!a || !b)
+      return a == b;
+   if (a->size != b->size)
       return false;
    for (i = 0; i < a->size; i++)
       if (strcmp(a->terms[i], b->terms[i]))
@@ -1541,7 +1550,7 @@ static bool menu_filebrowser_rows_current(void)
          || filebrowser_get_type() != rows->browser_type
          || settings->uints.menu_file_browser_extension_display != rows->extension_mode
          || menu_filebrowser_sort_mode(settings) != rows->sort_mode
-         || !menu_filebrowser_search_matches(&rows->search, menu_entries_search_get_terms()))
+         || !menu_filebrowser_search_matches(rows->search, menu_entries_search_get_terms()))
    {
       menu_displaylist_filebrowser_cancel();
       return false;
@@ -1578,7 +1587,7 @@ static bool menu_filebrowser_rows_match(menu_filebrowser_rows_t *rows,
       && rows->browser_type == filebrowser_get_type()
       && rows->extension_mode == config_get_ptr()->uints.menu_file_browser_extension_display
       && rows->sort_mode == menu_filebrowser_sort_mode(config_get_ptr())
-      && menu_filebrowser_search_matches(&rows->search, search);
+      && menu_filebrowser_search_matches(rows->search, search);
 }
 
 static bool menu_filebrowser_cache_key_equal(const menu_filebrowser_rows_t *a,
@@ -1593,7 +1602,7 @@ static bool menu_filebrowser_cache_key_equal(const menu_filebrowser_rows_t *a,
       && a->sort_mode == b->sort_mode
       && a->hidden == b->hidden && a->media == b->media
       && a->images == b->images && a->filter == b->filter
-      && menu_filebrowser_search_matches(&a->search, &b->search);
+      && menu_filebrowser_search_matches(a->search, b->search);
 }
 
 static void menu_filebrowser_cache_retire(menu_filebrowser_rows_t *rows)
@@ -1754,13 +1763,14 @@ static void menu_filebrowser_rows_remember(const char *path, const char *exts,
    strings[1] = exts;
    strings[2] = label;
    strings[3] = NULL;
-   if (!(rows = (menu_filebrowser_rows_t*)menu_rows_alloc(sizeof(*rows), strings)))
+   if (!(rows = (menu_filebrowser_rows_t*)menu_rows_alloc(
+            sizeof(*rows), strings, search)))
       return;
    rows->path  = strings[0];
    rows->exts  = strings[1];
    rows->label = strings[2];
    if (search)
-      rows->search = *search;
+      rows->search = (const menu_search_terms_t*)(rows + 1);
    rows->depth = stack ? stack->size : 0;
    rows->type_default = type_default;
    rows->type_data = type_data;
@@ -1819,7 +1829,7 @@ static void menu_filebrowser_rows_step(menu_filebrowser_rows_t *rows)
       appended = filebrowser_append_row(&rows->list, elem->data, &elem->data,
             elem->attr.i,
             rows->type_default, (enum menu_displaylist_ctl_state)rows->type_data,
-            rows->browser_type, false, rows->media, rows->images, &rows->search);
+            rows->browser_type, false, rows->media, rows->images, rows->search);
       free(elem->data);
       free(elem->userdata);
       elem->userdata = NULL;
@@ -1845,7 +1855,7 @@ static void menu_filebrowser_rows_step(menu_filebrowser_rows_t *rows)
    rows->index = 0;
    free(rows->stems);
    rows->stems = NULL;
-   rows->list.browser_status = rows->count ? 0 : (rows->search.size
+   rows->list.browser_status = rows->count ? 0 : (rows->search
          ? MSG_NO_MATCHING_ENTRIES : MENU_ENUM_LABEL_VALUE_NO_ITEMS_AVAILABLE);
    rows->list.browser_sortable = rows->extensions;
    rows->ready = true;
@@ -5714,7 +5724,6 @@ typedef struct menu_staged_rows
 {
    file_list_t list;
    menu_playlist_row_ctx_t ctx;   /* playlist rows */
-   menu_search_terms_t search;
    const void *source;            /* playlist_t, database_info_list_t */
    const char *source_path;       /* playlist: path for rows without content;
                                    * database: the .rdb, each row's label */
@@ -5853,7 +5862,7 @@ static int menu_staged_rows_take(file_list_t *info_list, uint8_t kind)
 
 static menu_staged_rows_t *menu_staged_rows_start(uint8_t kind,
       const void *source, size_t size, size_t reserve, const char *source_path,
-      const char *source_query)
+      const char *source_query, const menu_search_terms_t *search)
 {
    menu_staged_rows_t *rows;
    struct menu_state *menu_st = menu_state_get_ptr();
@@ -5868,7 +5877,8 @@ static menu_staged_rows_t *menu_staged_rows_start(uint8_t kind,
    strings[1]           = source_query;
    strings[2]           = top->path; /* Absent on a menu tab. */
    strings[3]           = top->label;
-   if (!(rows = (menu_staged_rows_t*)menu_rows_alloc(sizeof(*rows), strings)))
+   if (!(rows = (menu_staged_rows_t*)menu_rows_alloc(
+            sizeof(*rows), strings, search)))
       return NULL;
    menu_staged_rows     = rows;
    rows->kind           = kind;
@@ -5897,7 +5907,7 @@ static unsigned menu_staged_rows_first_batch(menu_staged_rows_t *rows,
 {
    size_t i;
    unsigned count = 0;
-   if (!rows->search.size)
+   if (!rows->ctx.search_terms)
       file_list_reserve(info_list, MENU_FILEBROWSER_ROW_BATCH + 1);
    for (i = 0; i < MENU_FILEBROWSER_ROW_BATCH; i++)
       if (menu_staged_rows_row(rows, info_list, i) > 0)
@@ -6096,16 +6106,13 @@ static int menu_displaylist_parse_playlist(
             && list_size > MENU_FILEBROWSER_ROW_BATCH * 2
             && (rows = menu_staged_rows_start(MENU_STAGED_ROWS_PLAYLIST,
                   playlist, list_size, reserve,
-                  dynamic_name ? path_playlist : NULL, NULL)))
+                  dynamic_name ? path_playlist : NULL, NULL, search_terms)))
       {
          rows->ctx = ctx;
          if (dynamic_name)
             rows->ctx.path_playlist = rows->source_path;
          if (search_terms)
-         {
-            rows->search           = *search_terms;
-            rows->ctx.search_terms = &rows->search;
-         }
+            rows->ctx.search_terms = (const menu_search_terms_t*)(rows + 1);
          /* The first batch now, the rest a budget a frame. */
          count = menu_staged_rows_first_batch(rows, info_list);
          /* Ozone treats an empty search result as final and moves focus
@@ -18008,7 +18015,7 @@ static bool menu_displaylist_ctl_internal(
                      && db_list->count > MENU_FILEBROWSER_ROW_BATCH * 2
                      && (rows = menu_staged_rows_start(
                            MENU_STAGED_ROWS_DATABASE, db_list,
-                           db_list->count, db_list->count, info->path, query)))
+                           db_list->count, db_list->count, info->path, query, NULL)))
                   count = menu_staged_rows_first_batch(rows, info->list);
                else if (db_list)
                {
