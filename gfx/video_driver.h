@@ -831,6 +831,9 @@ typedef struct video_frame_info
    video_views_map_t views;
    video_views_layout_t views_layout;
    video_views_layout_settings_t views_settings;
+#ifdef HAVE_THREADS
+   unsigned cached_replay;
+#endif
    /* The screens' own windows: NULL while they are off or the driver
     * has none. Owned by video_driver_state_t, or under the threaded
     * wrapper by the frame's slot. */
@@ -860,6 +863,8 @@ typedef struct video_frame_info
    bool headset_menu_follow;
    /* The last frame sent again (paused, menu), not a new core frame. */
    bool frame_repeat;
+   /* Backend output: success without consuming the supplied frame. */
+   bool frame_not_consumed;
    /* Edit mode moves the headset's items: the menu's quad stays up. */
    bool headset_editing;
    /* The tracked eyes' views, which the headset shows as its
@@ -1878,6 +1883,7 @@ typedef struct video_window_layout_key
    unsigned stereo_mode;
    unsigned screen_layout;
    unsigned rotation;
+   unsigned core_rotation;
    bool stretch;
    bool swap_eyes;
    bool scale_integer;
@@ -1981,15 +1987,24 @@ typedef struct video_views_redraw
    video_views_map_t core;
    /* Scaling changes only the views. The rest belongs to core. */
    struct retro_video_view scaled[RETRO_VIDEO_VIEWS_MAX];
+   video_views_layout_settings_t settings;
    unsigned core_dims;
    unsigned core_gen;
+   unsigned serial;
 #ifdef HAVE_VIDEO_WINDOWS
    video_screen_values_t resolved[RETRO_VIDEO_VIEWS_MAX];
 #else
    video_screen_xr_t xr[RETRO_VIDEO_VIEWS_MAX];
 #endif
    bool presented;
+   bool fallback;
+   bool threaded;
 } video_views_redraw_t;
+
+#ifdef HAVE_THREADS
+void video_driver_redraw_views(video_frame_info_t *info, unsigned dims,
+      const video_views_redraw_t *retained);
+#endif
 
 #define VIDEO_VIEWS_REDRAW_WORDS \
    RETRO_SEQLATCH_WORDS(sizeof(video_views_redraw_t))
@@ -2190,6 +2205,12 @@ typedef struct
     * RETRO_VIDEO_VIEWS_STATUS_IMAGES */
    bool views_images;
    bool views_images_arranged;
+   retro_atomic_int_t views_caps;
+   retro_atomic_int_t views_hdr_restricted;
+   /* Main-thread history for HDR layers a core stopped submitting. */
+   unsigned views_hdr_layers;
+   uint32_t views_hdr_bases;
+   bool views_hdr_described;
    unsigned screen_presets;
 
 #ifdef HAVE_VIDEO_FILTER
@@ -2399,7 +2420,12 @@ typedef struct
     * last frame */
    video_views_map_t views_split;
    video_views_map_t views_core;
+   video_views_screens_t views_core_screens;
    video_views_map_t views_frame;
+   /* Main-thread metadata for the software pixels the frame cache
+    * accepted on a skipped refresh. */
+   video_views_map_t views_skipped;
+   video_views_screens_t views_skipped_screens;
    video_views_layout_t views_layout;
    /* What views_layout was laid out from, main thread: the parameters
     * (map pointing at views_core, custom_vp at views_layout_custom) and
@@ -2437,6 +2463,7 @@ typedef struct
    /* Bumped whenever views or views_split changes, and views_core_gen
     * whenever views_core does; main thread */
    unsigned views_gen;
+   unsigned views_skipped_gen;
    unsigned views_core_gen;
    unsigned views_layout_gen;
    unsigned views_snap_gen;
@@ -2957,6 +2984,10 @@ void video_driver_set_output_dims(unsigned dims);
 
 bool video_driver_set_views(struct retro_video_views *views);
 
+/* The active inner driver's complete mask for the current configuration.
+ * Publish no blend bits when an active preset writes HDR10 or scRGB. */
+void video_driver_views_publish_caps(unsigned caps);
+
 /* A headset is showing the core's own stereo views. */
 bool video_driver_vr_content_active(void);
 void video_driver_clear_views(void);
@@ -2989,8 +3020,13 @@ int video_driver_screen_shown_read(unsigned screen, video_screen_shown_t *out);
 int video_driver_screen_shown_stamp(unsigned screen);
 /* RETRO_VIDEO_VIEWS_STATUS_ flags for the current driver and settings. */
 unsigned video_driver_views_status(void);
+/* Restrict a driver-owned frame after its compositor setup fails. */
+void video_driver_views_without_blends(video_frame_info_t *info, unsigned dims);
 /* Main thread: true once after the status changes. */
 bool video_driver_views_status_changed(void);
+/* Main thread: refresh configured per-screen HDR blend restriction. */
+void video_driver_views_refresh_hdr(video_driver_state_t *video_st,
+      const settings_t *settings);
 /* The size the menu and widgets lay out at: the output size, or one
  * eye's UI size when views are drawn side by side or top-bottom. */
 unsigned video_driver_get_ui_dims(void);

@@ -140,8 +140,14 @@ static retro_atomic_int_t imglane_dead;
 /* Unloads of a texture the redraw's box named */
 static retro_atomic_int_t imglane_boxed;
 static retro_atomic_int_t imglane_holding;
+static retro_atomic_int_t imglane_refuse_width;
 static retro_atomic_int_t imglane_hold_go;
 static uint32_t           imglane_px[48 * 32];
+static video_views_layout_t imglane_layout;
+static video_views_stack_t imglane_stack;
+static uintptr_t           imglane_first_image;
+static unsigned            imglane_first_image_dims;
+static unsigned            imglane_left_out;
 
 /* Sentinels: one run means every upload posted before it has run and
  * its completion is out for the main thread. A node is the wrapper's
@@ -9149,9 +9155,162 @@ static void lane_window_layout_lent(void)
    wlent_rounds(&f, 3, dims, &laid, &copied);
    CHECK(laid, "window lent lane: a lent slot's layout was trusted");
 
+   /* Changing only a retained bezel layer's rect at the same core_gen
+    * invalidates the lent slot, and pointer translation follows the
+    * published layout while rejecting a stale generation. */
+   f.core.num_screens            = 3;
+   f.core.layer                  = 0x4u;
+   f.core.image                  = 0x4u;
+   f.core.image_tex[2]           = 1;
+   f.core.stack.caps             = VIDEO_VIEWS_CAP_BLENDS;
+   f.core.stack.bounds           = 0x4u;
+   f.core.stack.count            = 1;
+   f.core.stack.order[0]         = 2;
+   f.core.stack.layers[2].root   = 1;
+   f.core.stack.layers[2].blend  = RETRO_VIDEO_SCREEN_BLEND_NONE;
+   f.core.stack.layers[2].opacity = 1.0f;
+   f.core.stack.layers[2].x      = -1.0f;
+   f.core.stack.layers[2].y      = 0.0f;
+   f.core.stack.layers[2].width  = 1.0f;
+   f.core.stack.layers[2].height = 1.0f;
+   wlent_rounds(&f, 0x2u, dims, &laid, &copied);
+   CHECK(laid && copied,
+         "window lent lane: stack bezel added (laid %d, copied %d)",
+         (int)laid, (int)copied);
+   wlent_rounds(&f, 0x2u, dims, &laid, &copied);
+   CHECK(!laid && !copied,
+         "window lent lane: settled stack laid out again");
+   f.core.stack.layers[2].width = 0.5f;
+   wlent_rounds(&f, 0x2u, dims, &laid, &copied);
+   CHECK(laid && copied,
+         "window lent lane: retained bezel rect change kept old layout");
+   {
+      uint32_t pt  = 0;
+      uint32_t oob = VIDEO_POS_PACK(-0x8000, -0x8000);
+      /* Published with generation 1: center of root (right 2/3 of 640px)
+       * maps inside screen 1; bezel on left maps off-screen; stale
+       * generation 2 is rejected. */
+      CHECK(video_driver_translate_window_point(1, 1, 480, 240, true, &pt)
+               && pt != oob,
+            "window lent lane: stack root pointer miss (%d,%d)",
+            (int)VIDEO_POS_X(pt), (int)VIDEO_POS_Y(pt));
+      CHECK(video_driver_translate_window_point(1, 1, 80, 240, true, &pt)
+               && pt == oob,
+            "window lent lane: stack bezel pointer hit (%d,%d)",
+            (int)VIDEO_POS_X(pt), (int)VIDEO_POS_Y(pt));
+      CHECK(!video_driver_translate_window_point(1, 2, 480, 240, true, &pt),
+            "window lent lane: stale generation accepted");
+   }
+
    video_driver_publish_window_layout(1, 0, 0, NULL, NULL, 0, 0);
    if (failures == had)
       fprintf(stderr, "[pass] window lent lane (a window's slot is laid out again only on a change)\n");
+}
+
+static uint32_t wlent_redraw_flags(void *unused)
+{
+   return vkept_flags(unused) | (1u << GFX_CTX_FLAGS_VIDEO_WINDOWS);
+}
+
+static void test_window_redraw_restriction(void)
+{
+   static video_views_redraw_t retained;
+   static video_frame_info_t frame;
+   static video_windows_frame_t window;
+   static video_views_screens_t screens;
+   static const unsigned turns[] = { 0, 1, 3, 0 };
+   struct retro_video_view views[2];
+   video_driver_state_t *video_st = video_state_get_ptr();
+   settings_t *settings = config_get_ptr();
+   uint32_t (*get_flags)(void*) = video_st->current_video_context.get_flags;
+   bool saved_windows = settings->bools.video_windows_enable;
+   bool saved_images  = video_st->views_images;
+   unsigned dims      = VIDEO_SCALE_PACK(640, 480);
+   unsigned add       = RETRO_VIDEO_VIEWS_STATUS_BLEND_ADD;
+   unsigned had       = failures;
+   unsigned state, step;
+
+   video_thread_wait_idle();
+   settings->bools.video_windows_enable       = true;
+   video_st->views_images                    = true;
+   video_st->current_video_context.get_flags = wlent_redraw_flags;
+   video_driver_views_publish_caps(add);
+   memset(views, 0, sizeof(views));
+   views[0].width = views[0].height = 32;
+   views[1]        = views[0];
+   views[1].x      = 32;
+   views[1].screen = 1;
+   memset(&retained, 0, sizeof(retained));
+   retained.core_dims = VIDEO_SCALE_PACK(64, 32);
+   retained.core_gen  = video_st->windows_redraw.core_gen + 1;
+   retained.presented = true;
+   retained.settings.stereo_mode = VIDEO_STEREO_MODE_2D;
+   memcpy(retained.scaled, views, sizeof(views));
+   memset(&screens, 0, sizeof(screens));
+   screens.count = 2;
+   screens.screens[1].blend = RETRO_VIDEO_SCREEN_BLEND_ADD;
+   screens.screens[1].x = 1.0f;
+   screens.screens[1].width = screens.screens[1].height = 1.0f;
+
+   for (state = RETRO_VIDEO_SCREEN_STATE_ACTIVE;
+         state <= RETRO_VIDEO_SCREEN_STATE_ABSENT;
+         state += RETRO_VIDEO_SCREEN_STATE_ABSENT - RETRO_VIDEO_SCREEN_STATE_ACTIVE)
+   {
+      screens.screens[1].state = state;
+      CHECK(video_views_validate(views, 2, &retained.core),
+            "window restriction: invalid packed fixture");
+      retained.core.layer = retained.core.upright = 2;
+      retained.core_gen++;
+      video_views_stack_resolve(&retained.core, &screens,
+            add | VIDEO_VIEWS_CAP_UPRIGHT);
+      for (step = 0; step < ARRAY_SIZE(turns); step++)
+      {
+         unsigned bounds = turns[step] ? 0 : 2;
+         unsigned left_out = !bounds || state == RETRO_VIDEO_SCREEN_STATE_ABSENT
+            ? 2 : 0;
+         bool laid, copied;
+         const video_window_layout_t *published;
+         retained.settings.core_rotation = retained.settings.rotation = turns[step];
+         memset(&frame, 0, sizeof(frame));
+         frame.dims = dims;
+         video_driver_redraw_views(&frame, retained.core_dims, &retained);
+         CHECK(frame.views.stack.caps == add && frame.views.stack.bounds == bounds
+               && frame.views.left_out == left_out,
+               "window restriction: wrong frame eligibility at state %u step %u", state, step);
+         CHECK(frame.windows && frame.windows->core_gen == retained.core_gen
+               && frame.windows->core.stack.caps == add
+               && frame.windows->core.stack.bounds == bounds
+               && frame.windows->core.left_out == left_out,
+               "window restriction: stale redraw map at state %u step %u", state, step);
+
+         /* Exercise the lent cache independently of the redraw cache. */
+         window.core = frame.views;
+         window.core_gen = retained.core_gen;
+         window.core_dims = retained.core_dims;
+         wlent_settings = retained.settings;
+         wlent_rounds(&window, 1, dims, &laid, &copied);
+         published = video_driver_published_window_layout(1);
+         CHECK(published && published->core_map.stack.bounds == bounds
+               && published->core_map.left_out == left_out
+               && copied == (step != 2),
+               "window restriction: stale lent map or extra copy at state %u step %u",
+               state, step);
+         wlent_rounds(&window, 1, dims, &laid, &copied);
+         CHECK(!laid && !copied,
+               "window restriction: unchanged lend rebuilt at state %u step %u",
+               state, step);
+      }
+   }
+   CHECK(retained.core.stack.bounds == 2
+         && retained.core.stack.caps == (add | VIDEO_VIEWS_CAP_UPRIGHT),
+         "window restriction: the retained snapshot was modified");
+   video_driver_publish_window_layout(1, 0, 0, NULL, NULL, 0, 0);
+   video_driver_views_publish_caps(0);
+   video_st->current_video_context.get_flags = get_flags;
+   video_st->views_images                   = saved_images;
+   settings->bools.video_windows_enable    = saved_windows;
+   if (failures == had)
+      fprintf(stderr, "[pass] window redraw restriction (both caches follow eligibility and restore)\n");
 }
 #endif
 
@@ -9710,6 +9869,18 @@ static void framebuffer_capacity_updates(video_driver_state_t *video_st,
    CHECK(thr->frame.pixel_capacity == thr->frame.buffer_size /
          (thr->info.source_fp16 ? 8 : (rgb32 ? 4 : 2)),
          "restored framebuffer format left a stale pixel capacity");
+   /* A worker redraw holding the stock loan: a format that fits the
+    * buffers is taken, one that must replace them is not. */
+   retro_atomic_store_release_int(&thr->frame.stock_loan, -1);
+   CHECK(video_st->poke->set_frame_format(video_st->data, rgb32, scale),
+         "a format that fits was refused while a redraw held the stock loan");
+   bytes = thr->frame.buffer_size;
+   CHECK(!video_st->poke->set_frame_format(video_st->data, rgb32, scale * 4)
+         && thr->frame.buffer_size == bytes,
+         "buffers held by a redraw's stock loan were replaced");
+   CHECK(retro_atomic_load_acquire_int(&thr->frame.stock_loan) == -1,
+         "a format change took the stock loan from the redraw");
+   retro_atomic_store_release_int(&thr->frame.stock_loan, 0);
    set_poke(thr, saved_poke);
 }
 
@@ -12543,7 +12714,7 @@ static bool imgrst_show(unsigned serial)
    in.screens     = &screen;
    in.num_screens = 1;
    map.image      = 1;
-   if (!video_screen_images_set(&in, &map, &left_out) || left_out)
+   if (!video_screen_images_set(&in, &map, 0, &left_out) || left_out)
       return false;
    video_screen_images_frame(&map, 1, 0);
    return true;
@@ -12672,6 +12843,9 @@ static uintptr_t imglane_load(void *data, void *img, bool threaded,
    (void)data;
    (void)filter;
    imglane_call(threaded);
+   if (((const struct texture_image*)img)->width
+         == (unsigned)retro_atomic_load_relaxed_int(&imglane_refuse_width))
+      return 0;
    if (imglane_loads >= IMGLANE_MAX)
       return 0;
    id = IMGLANE_TAG + ++imglane_loads;
@@ -12756,6 +12930,14 @@ static bool imglane_frame(void *data, const void *frame, unsigned dims,
       imglane_drawn_gen[n]     = video_info ? video_info->views.image_gen[2] : 0;
       imglane_drawn_content[n] = imglane_ours(tex)
             ? imglane_content[tex - IMGLANE_TAG] : 0;
+   }
+   if (video_info)
+   {
+      imglane_layout = video_info->views_layout;
+      imglane_stack  = video_info->views.stack;
+      imglane_first_image      = video_info->views.image_tex[1];
+      imglane_first_image_dims = video_info->views.image_dims[1];
+      imglane_left_out         = video_info->views.left_out;
    }
    if (tex && (!imglane_ours(tex) || !retro_atomic_load_acquire_int(
          &imglane_live[tex - IMGLANE_TAG])))
@@ -13047,6 +13229,1417 @@ static void imglane_check_gens(const char *lane)
             "%s: frame %d drew picture %u with image_gen %u (%d landed)",
             lane, i, imglane_drawn_content[i], g, landings);
    }
+}
+
+static uintptr_t stacklane_redraw(void *unused)
+{
+   (void)unused;
+   if (!video_thread_is_video_thread())
+      return 0;
+   video_driver_cached_frame();
+   return 1;
+}
+
+static uint32_t stacklane_fallback_flags(void *unused)
+{
+   return vkept_flags(unused) | (1u << GFX_CTX_FLAGS_VIDEO_VIEWS_FALLBACK);
+}
+
+static void test_stack_caps(void)
+{
+   static uint32_t pixels[320 * 240];
+   static uint32_t replacement[4 * 2];
+   static struct retro_video_screen screens[5];
+   static video_views_layout_t both_layout;
+   struct retro_video_screen_buffer buf;
+   struct retro_video_screen_image image, root;
+   struct retro_video_view views[3];
+   struct retro_video_views map;
+   settings_t *settings = config_get_ptr();
+   video_driver_state_t *video_st = video_state_get_ptr();
+   uint32_t (*get_flags)(void*);
+   unsigned had = failures;
+   unsigned out = 0;
+   unsigned saved_turn = runloop_state_get_ptr()->system.rotation;
+   unsigned saved_rotation = settings->uints.video_rotation;
+   unsigned saved_stereo = settings->uints.video_stereo_mode;
+   bool saved_aspect = settings->bools.video_force_aspect;
+   bool saved_dupe = settings->bools.video_skip_dupe_frames;
+   unsigned saved_output;
+   uintptr_t kept_image;
+   bool images;
+   const unsigned add = RETRO_VIDEO_VIEWS_STATUS_BLEND_ADD;
+   const unsigned alpha = RETRO_VIDEO_VIEWS_STATUS_BLEND_ALPHA;
+
+   set_threaded_via_setting(true);
+   run_frames(3);
+   if (!imglane_install())
+   {
+      CHECK(false, "stack caps: no lane driver");
+      return;
+   }
+   get_flags = video_st->current_video_context.get_flags;
+   video_st->current_video_context.get_flags = vkept_flags;
+   saved_output = video_driver_get_output_dims();
+   video_driver_set_output_dims(VIDEO_SCALE_PACK(320, 240));
+   settings->uints.video_rotation = 0;
+   settings->uints.video_stereo_mode = VIDEO_STEREO_MODE_2D;
+   settings->bools.video_force_aspect = false;
+   settings->bools.video_skip_dupe_frames = false;
+   CHECK(!(video_driver_views_status() & VIDEO_VIEWS_CAP_BLENDS),
+         "stack caps: legacy init reported compositor support");
+   video_driver_views_publish_caps(add | RETRO_VIDEO_VIEWS_STATUS_HMD);
+   CHECK((video_driver_views_status() & (VIDEO_VIEWS_CAP_BLENDS
+            | RETRO_VIDEO_VIEWS_STATUS_HMD)) == add,
+         "stack caps: published ADD-only support missing or widened");
+   video_st->views_images = false;
+   CHECK(!(video_driver_views_status() & VIDEO_VIEWS_CAP_BLENDS),
+         "stack caps: compositor reported support without images");
+   video_st->views_images = true;
+   video_st->current_video_context.get_flags = stacklane_fallback_flags;
+   CHECK(!(video_driver_views_status() & (VIDEO_VIEWS_CAP_BLENDS
+            | RETRO_VIDEO_VIEWS_STATUS_SCREENS | RETRO_VIDEO_VIEWS_STATUS_IMAGES)),
+         "stack caps: fallback reported screens or blends");
+   video_st->current_video_context.get_flags = vkept_flags;
+
+   memset(&buf, 0, sizeof(buf));
+   buf.screen = 1;
+   buf.width = buf.height = 2;
+   buf.format = RETRO_VIDEO_SCREEN_FORMAT_ARGB8888;
+   if (!video_screen_images_lend(&buf, video_driver_views_status()))
+   {
+      CHECK(false, "stack caps: ADD-only production status refused ARGB lend");
+      goto done;
+   }
+   memset(buf.data, 0x7f, buf.pitch * buf.height);
+   memset(&image, 0, sizeof(image));
+   image.data   = buf.data;
+   image.width  = buf.width;
+   image.height = buf.height;
+   image.pitch  = buf.pitch;
+   image.format = buf.format;
+   image.serial = 1;
+   memset(views, 0, sizeof(views));
+   views[0].width = 320;
+   views[0].height = 80;
+   views[1] = views[2] = views[0];
+   views[1].y = 80;
+   views[1].screen = 2;
+   views[2].y = 160;
+   views[2].screen = 3;
+   memset(screens, 0, sizeof(screens));
+   screens[1].show = screens[2].show = screens[3].show = screens[4].show =
+      RETRO_VIDEO_SCREEN_SHOW_LAYER;
+   screens[1].blend = RETRO_VIDEO_SCREEN_BLEND_ADD;
+   screens[1].image = &image;
+   screens[2].blend = RETRO_VIDEO_SCREEN_BLEND_ADD;
+   screens[2].flags = RETRO_VIDEO_SCREEN_FLAG_UPRIGHT;
+   screens[3].blend = ~0u;
+   screens[4].blend = RETRO_VIDEO_SCREEN_BLEND_MULTIPLY;
+   screens[4].state = RETRO_VIDEO_SCREEN_STATE_ABSENT;
+   memset(&map, 0, sizeof(map));
+   map.views = views;
+   map.num_views = 3;
+   map.flags = RETRO_VIDEO_VIEWS_FLAG_SCREENS;
+   map.screens = screens;
+   map.num_screens = 5;
+   map.screens_left_out = &out;
+
+   runloop_state_get_ptr()->system.rotation = 1;
+   /* Simulate a configuration whose preset writes HDR. The open lend
+    * and unrelated SCREENS/IMAGES support survive the change. */
+   video_driver_views_publish_caps(0);
+   CHECK((video_driver_views_status() & (VIDEO_VIEWS_CAP_BLENDS
+            | RETRO_VIDEO_VIEWS_STATUS_SCREENS | RETRO_VIDEO_VIEWS_STATUS_IMAGES))
+         == (RETRO_VIDEO_VIEWS_STATUS_SCREENS | RETRO_VIDEO_VIEWS_STATUS_IMAGES),
+         "stack caps: incompatible preset altered unrelated support");
+   CHECK(video_driver_set_views(&map) && out == 0x1e,
+         "stack caps: incompatible SET left out 0x%x", out);
+   CHECK(retro_atomic_load_acquire_int(&imglane_landings) == 0,
+         "stack caps: left-out hand-in uploaded");
+   video_driver_views_publish_caps(add);
+   CHECK(video_driver_set_views(&map) && out == 0x1c,
+         "stack caps: ADD-only rotated SET left out 0x%x", out);
+   screens[0].flags = RETRO_VIDEO_SCREEN_FLAG_UPRIGHT;
+   CHECK(video_driver_set_views(&map) && out == 0x19,
+         "stack caps: UPRIGHT root must exempt its UPRIGHT layer (0x%x)", out);
+   screens[0].flags = 0;
+   root        = image;
+   root.data   = pixels;
+   root.format = RETRO_PIXEL_FORMAT_XRGB8888;
+   screens[4].show  = RETRO_VIDEO_SCREEN_SHOW_SHOWN;
+   screens[4].state = RETRO_VIDEO_SCREEN_STATE_ACTIVE;
+   screens[4].image = &root;
+   screens[2].base  = 4;
+   CHECK(video_driver_set_views(&map) && out == 0x8,
+         "stack caps: image root must exempt its UPRIGHT layer (0x%x)", out);
+   screens[4].show  = RETRO_VIDEO_SCREEN_SHOW_LAYER;
+   screens[4].state = RETRO_VIDEO_SCREEN_STATE_ABSENT;
+   screens[4].image = NULL;
+   screens[2].base  = 0;
+   runloop_state_get_ptr()->system.rotation = 0;
+   CHECK(video_driver_set_views(&map) && out == 0x18,
+         "stack caps: unturned SET left out 0x%x", out);
+   video_driver_frame(pixels, 320, 240, 320 * sizeof(uint32_t));
+   video_thread_wait_idle();
+   CHECK(imglane_sync(), "stack caps: upload did not run");
+   video_driver_frame(NULL, 320, 240, 0);
+   video_thread_wait_idle();
+   CHECK(imglane_stack.caps == add && imglane_stack.bounds == 0x6
+         && video_st->views_core.rules_out == 0x8
+         && (video_st->views_core.unshaded & 0x1e) == 0x1e
+         && retro_atomic_load_acquire_int(&imglane_landings) == 1,
+         "stack caps: ADD arrangement lost independent rules");
+
+   screens[1].x = 1.0f;
+   screens[1].height = 1.0f;
+   screens[2].blend = RETRO_VIDEO_SCREEN_BLEND_ALPHA;
+   video_driver_views_publish_caps(add | alpha);
+   image.data = NULL;
+   CHECK(video_driver_set_views(&map) && out == 0x18,
+         "stack caps: two-style map refused");
+   video_driver_frame(pixels, 320, 240, 320 * sizeof(uint32_t));
+   video_thread_wait_idle();
+   CHECK(imglane_stack.bounds == 0x6 && imglane_layout.num_placements == 3,
+         "stack caps: two-style frame drew %u placements (bounds 0x%x)",
+         imglane_layout.num_placements, imglane_stack.bounds);
+   kept_image = imglane_first_image;
+   CHECK(imglane_ours(kept_image), "stack caps: no retained ADD texture");
+   both_layout = imglane_layout;
+
+   /* The driver can change presets before another app-thread refresh. */
+   video_driver_views_publish_caps(0);
+   CHECK(video_thread_run_blocking(stacklane_redraw, NULL)
+         && !imglane_stack.caps && !imglane_stack.bounds
+         && imglane_left_out == 0x1e
+         && imglane_layout.num_placements == 1,
+         "stack caps: worker redraw used withdrawn blends");
+   video_driver_views_publish_caps(alpha);
+   CHECK(video_thread_run_blocking(stacklane_redraw, NULL)
+         && imglane_stack.caps == alpha && imglane_stack.bounds == 0x4
+         && imglane_left_out == 0x1a
+         && imglane_layout.num_placements == 2
+         && imglane_layout.placements[0].dst.dims
+            != both_layout.placements[0].dst.dims,
+         "stack caps: partial worker redraw did not refit the surviving stack");
+   video_driver_views_publish_caps(add | alpha);
+   CHECK(video_thread_run_blocking(stacklane_redraw, NULL)
+         && imglane_stack.caps == (add | alpha) && imglane_stack.bounds == 0x6
+         && imglane_left_out == 0x18
+         && video_views_layout_same(&imglane_layout, &both_layout)
+         && imglane_first_image == kept_image,
+         "stack caps: restoring support must redraw the unchanged snapshot");
+
+   /* A newer image for different packed pixels must wait for them. */
+   views[0].width--;
+   image.data = replacement;
+   image.aspect_ratio = 3.0f;
+   image.serial++;
+   CHECK(video_driver_set_views(&map) && out == 0x18,
+         "stack caps: aspect-only replacement map refused");
+   video_driver_frame(NULL, 320, 240, 0);
+   video_thread_wait_idle();
+   CHECK(imglane_sync(), "stack caps: aspect-only repeat did not drain");
+   CHECK(retro_atomic_load_acquire_int(&imglane_landings) == 1,
+         "stack caps: incompatible repeat uploaded an aspect-only replacement");
+
+   image.width = 4;
+   image.pitch = 4 * sizeof(uint32_t);
+   image.serial++;
+   CHECK(video_driver_set_views(&map) && out == 0x18,
+         "stack caps: changed map refused (0x%x)", out);
+   video_driver_frame(NULL, 320, 240, 0);
+   video_thread_wait_idle();
+   CHECK(imglane_sync(), "stack caps: incompatible repeat did not drain");
+   video_driver_frame(NULL, 320, 240, 0);
+   video_thread_wait_idle();
+   CHECK(imglane_first_image == kept_image
+         && imglane_first_image_dims == VIDEO_SCALE_PACK(2, 2)
+         && video_views_layout_same(&imglane_layout, &both_layout)
+         && retro_atomic_load_acquire_int(&imglane_landings) == 1,
+         "stack caps: incompatible repeat used the replacement image");
+   video_driver_views_publish_caps(0);
+   video_driver_frame(NULL, 320, 240, 0);
+   video_thread_wait_idle();
+   CHECK(!imglane_stack.caps && !imglane_stack.bounds
+         && video_st->views_core.rules_out == 0x8 && out == 0x18,
+         "stack caps: repeat did not clear live support independently of SET");
+   video_driver_views_publish_caps(add | alpha);
+   video_driver_frame(NULL, 320, 240, 0);
+   video_thread_wait_idle();
+   CHECK(imglane_stack.caps == (add | alpha) && imglane_stack.bounds == 0x6
+         && imglane_first_image == kept_image,
+         "stack caps: repeat did not restore the held stack");
+   video_driver_frame(pixels, 320, 240, 320 * sizeof(uint32_t));
+   video_thread_wait_idle();
+   CHECK(imglane_sync(), "stack caps: new frame upload did not run");
+   video_driver_frame(NULL, 320, 240, 0);
+   video_thread_wait_idle();
+   CHECK(imglane_ours(imglane_first_image) && imglane_first_image != kept_image
+         && imglane_first_image_dims == VIDEO_SCALE_PACK(4, 2)
+         && !video_views_layout_same(&imglane_layout, &both_layout)
+         && retro_atomic_load_acquire_int(&imglane_landings) == 2,
+         "stack caps: new pixels did not draw the replacement and new bounds");
+
+   views[0].width--;
+   screens[1].state = RETRO_VIDEO_SCREEN_STATE_ABSENT;
+   screens[1].height = 0.0f;
+   screens[1].image = NULL;
+   CHECK(video_driver_set_views(&map) && out == 0x18,
+         "stack caps: image removal map refused");
+   video_driver_frame(NULL, 320, 240, 0);
+   video_thread_wait_idle();
+   CHECK(!imglane_first_image,
+         "stack caps: incompatible repeat named a retired texture");
+
+done:
+   runloop_state_get_ptr()->system.rotation = saved_turn;
+   settings->uints.video_rotation = saved_rotation;
+   settings->uints.video_stereo_mode = saved_stereo;
+   settings->bools.video_force_aspect = saved_aspect;
+   settings->bools.video_skip_dupe_frames = saved_dupe;
+   video_driver_set_output_dims(saved_output);
+   video_st->current_video_context.get_flags = get_flags;
+   imglane_remove();
+   set_threaded_via_setting(false);
+   get_flags = video_st->current_video_context.get_flags;
+   images    = video_st->views_images;
+   video_st->current_video_context.get_flags = vkept_flags;
+   video_st->views_images = true;
+   CHECK(!(video_driver_views_status() & VIDEO_VIEWS_CAP_BLENDS),
+         "stack caps: compositor support survived driver teardown");
+   video_st->current_video_context.get_flags = get_flags;
+   video_st->views_images = images;
+   if (failures == had)
+      fprintf(stderr, "[pass] stack caps (published support, SET and repeat)\n");
+}
+
+#ifdef HAVE_SLANG
+static void test_stack_hdr_caps(void)
+{
+   static struct video_shader hdr;
+   static uint32_t pixels[320 * 240];
+   settings_t *settings = config_get_ptr();
+   video_driver_state_t *st = video_state_get_ptr();
+   video_screen_shaders_slot_t *slot = &st->screen_shaders.slot[0];
+   uint32_t (*get_flags)(void*) = st->current_video_context.get_flags;
+   struct retro_video_view views[2];
+   struct retro_video_screen screens[2];
+   struct retro_video_views map;
+   video_screen_values_t display;
+   unsigned preset_types = st->screen_presets;
+   unsigned out = 0, had = failures;
+   bool shaders = settings->bools.video_shader_enable;
+   bool in_use = st->screen_prefs.in_use;
+
+   set_threaded_via_setting(true);
+   run_frames(3);
+   if (!imglane_install())
+   {
+      CHECK(false, "stack HDR: no lane driver");
+      return;
+   }
+   get_flags = st->current_video_context.get_flags;
+   st->current_video_context.get_flags = vkept_flags;
+   st->screen_presets = 1u << RARCH_SHADER_SLANG;
+   settings->bools.video_shader_enable = true;
+   st->screen_prefs.in_use = true;
+   video_driver_views_publish_caps(VIDEO_VIEWS_CAP_BLENDS);
+   strlcpy(st->screen_shaders.directory, settings->paths.directory_video_shader,
+         sizeof(st->screen_shaders.directory));
+
+   memset(&map, 0, sizeof(map));
+   memset(views, 0, sizeof(views));
+   memset(screens, 0, sizeof(screens));
+   views[0].width = 320;
+   views[0].height = 120;
+   views[1] = views[0];
+   views[1].y = 120;
+   views[1].screen = 1;
+   screens[1].show = RETRO_VIDEO_SCREEN_SHOW_LAYER;
+   screens[1].width = screens[1].height = 1.0f;
+   map.flags = RETRO_VIDEO_VIEWS_FLAG_SCREENS;
+   map.screens_left_out = &out;
+   map.screens = screens;
+   map.views = views;
+   map.num_screens = map.num_views = 2;
+   CHECK(video_driver_set_views(&map) && !out, "stack HDR: SDR layer refused");
+   video_driver_frame(pixels, 320, 240, 320 * sizeof(uint32_t));
+   video_thread_wait_idle();
+   CHECK(imglane_stack.bounds & 2, "stack HDR: SDR layer was not retained");
+
+   hdr.passes = 1;
+   hdr.hdr_mode = 2;
+   slot->preset = &hdr;
+   slot->type = RARCH_SHADER_SLANG;
+   slot->screens = 4;
+   video_driver_screen_shaders_tick();
+   CHECK((video_driver_views_status() & VIDEO_VIEWS_CAP_BLENDS)
+         == VIDEO_VIEWS_CAP_BLENDS, "stack HDR: unused HDR slot masked blends");
+   slot->screens = 2;
+   video_driver_screen_shaders_tick();
+   CHECK(!(video_driver_views_status() & VIDEO_VIEWS_CAP_BLENDS),
+         "stack HDR: enabled HDR layer did not mask blends");
+   slot->preset = NULL;
+   CHECK(video_thread_run_blocking(stacklane_redraw, NULL) != 0
+         && !(imglane_stack.bounds & 2),
+         "stack HDR: redraw consulted the live preset instead of the publication");
+   slot->preset = &hdr;
+
+   map.num_views = map.num_screens = 1;
+   CHECK(video_driver_set_views(&map) && !out
+         && !(video_driver_views_status() & VIDEO_VIEWS_CAP_BLENDS),
+         "stack HDR: withholding the layer re-enabled blends");
+   memset(&display, 0, sizeof(display));
+   strlcpy(display.display, VIDEO_WINDOW_DISPLAY_OFF, sizeof(display.display));
+   video_driver_screen_set(1, VIDEO_SCREEN_PREF_BIT(VIDEO_SCREEN_PREF_DISPLAY),
+         &display);
+   CHECK((video_driver_views_status() & VIDEO_VIEWS_CAP_BLENDS)
+         == VIDEO_VIEWS_CAP_BLENDS, "stack HDR: Display Off masked blends");
+
+   memset(slot, 0, sizeof(*slot));
+   video_driver_screen_set(1, VIDEO_SCREEN_PREF_BIT(VIDEO_SCREEN_PREF_DISPLAY),
+         NULL);
+   video_driver_clear_views();
+   /* Pre-SET_VIDEO_VIEWS (e.g. during retro_load_game): refreshing HDR
+    * restriction after screen_shaders_prepare/init masks blends immediately. */
+   slot->preset  = &hdr;
+   slot->type    = RARCH_SHADER_SLANG;
+   slot->screens = 1;
+   video_driver_views_refresh_hdr(st, settings);
+   CHECK(!(video_driver_views_status() & VIDEO_VIEWS_CAP_BLENDS),
+         "stack HDR: pre-SET refresh did not mask blends");
+   memset(slot, 0, sizeof(*slot));
+   video_driver_views_refresh_hdr(st, settings);
+   CHECK((video_driver_views_status() & VIDEO_VIEWS_CAP_BLENDS)
+         == VIDEO_VIEWS_CAP_BLENDS,
+         "stack HDR: clearing pre-SET HDR slot did not restore blends");
+   st->screen_prefs.in_use = in_use;
+   settings->bools.video_shader_enable = shaders;
+   st->screen_presets = preset_types;
+   st->current_video_context.get_flags = get_flags;
+   video_driver_clear_views();
+   video_driver_views_publish_caps(0);
+   imglane_remove();
+   set_threaded_via_setting(false);
+   if (failures == had)
+      fprintf(stderr, "[pass] stack HDR caps (owner, redraw, unused, withheld, Off)\n");
+}
+#endif
+
+static void test_stack_redraw(void)
+{
+   static uint32_t pixels[320 * 240];
+   static struct retro_video_screen screens[3];
+   struct retro_video_screen_image image;
+   struct retro_video_view views[2];
+   struct retro_video_views map;
+   struct video_viewport vp;
+   settings_t *settings           = config_get_ptr();
+   video_driver_state_t *video_st = video_state_get_ptr();
+   uint32_t (*get_flags)(void*);
+   unsigned had                   = failures;
+   unsigned saved_turn            = settings->uints.video_rotation;
+   unsigned saved_stereo          = settings->uints.video_stereo_mode;
+   unsigned saved_aspect_idx      = settings->uints.video_aspect_ratio_idx;
+   unsigned saved_custom_pos      = settings->video_vp_custom.pos;
+   unsigned saved_custom_dims     = settings->video_vp_custom.dims;
+   unsigned saved_core_turn       = runloop_state_get_ptr()->system.rotation;
+   bool saved_aspect              = settings->bools.video_force_aspect;
+   bool saved_dupe                = settings->bools.video_skip_dupe_frames;
+   bool menu                      = menu_is_up();
+   const unsigned caps            = RETRO_VIDEO_VIEWS_STATUS_BLEND_ALPHA
+      | RETRO_VIDEO_VIEWS_STATUS_BLEND_ADD | VIDEO_VIEWS_CAP_UPRIGHT;
+   const unsigned dims            = VIDEO_SCALE_PACK(320, 240);
+   uintptr_t texture              = 0;
+   unsigned image_gen             = 0;
+   unsigned output, step;
+
+   set_threaded_via_setting(true);
+   run_frames(3);
+   expect_wrapper(true, "stack redraw");
+   if (menu)
+      command_event(CMD_EVENT_MENU_TOGGLE, NULL);
+   run_frames(2);
+   if (!imglane_install())
+   {
+      CHECK(false, "stack redraw: no lane driver");
+      return;
+   }
+   output    = video_driver_get_output_dims();
+   get_flags = video_st->current_video_context.get_flags;
+   video_st->current_video_context.get_flags = vkept_flags;
+   video_driver_views_publish_caps(caps);
+   settings->bools.video_force_aspect     = false;
+   settings->bools.video_skip_dupe_frames = false;
+   settings->uints.video_stereo_mode     = VIDEO_STEREO_MODE_2D;
+   settings->uints.video_rotation        = 0;
+   runloop_state_get_ptr()->system.rotation = 0;
+   video_driver_set_output_dims(dims);
+
+   memset(&image, 0, sizeof(image));
+   image.data       = imglane_px;
+   image.width      = 48;
+   image.height     = 32;
+   image.pitch      = 48 * sizeof(uint32_t);
+   image.format     = RETRO_PIXEL_FORMAT_XRGB8888;
+   image.serial     = 1;
+   memset(views, 0, sizeof(views));
+   views[0].width   = 320;
+   views[0].height  = 120;
+   views[1]         = views[0];
+   views[1].y       = 120;
+   views[1].screen  = 1;
+   memset(screens, 0, sizeof(screens));
+   screens[1].show   = RETRO_VIDEO_SCREEN_SHOW_LAYER;
+   screens[1].flags  = RETRO_VIDEO_SCREEN_FLAG_UPRIGHT;
+   screens[1].width  = 0.5f;
+   screens[1].height = 1.0f;
+   screens[2].z      = 1;
+   screens[2].image  = &image;
+   memset(&map, 0, sizeof(map));
+   map.views       = views;
+   map.num_views   = 2;
+   map.flags       = RETRO_VIDEO_VIEWS_FLAG_SCREENS;
+   map.screens     = screens;
+   map.num_screens = 3;
+   memset(&vp, 0, sizeof(vp));
+   vp.full_dims = vp.dims = dims;
+   /* Take the image while it is a supported standalone screen. The
+    * simulated compositor below uses that same serial as a layer. */
+   CHECK(video_driver_set_views(&map), "stack redraw: image refused");
+   screens[2].show = RETRO_VIDEO_SCREEN_SHOW_LAYER;
+
+   for (step = 0; step <= 7; step++)
+   {
+      const video_views_placement_t *layer;
+      uint32_t pos = 0, screen_pos;
+      unsigned turn = 0, x = 240, y = 60;
+      unsigned layer_pos = VIDEO_POS_PACK(160, 0);
+      unsigned layer_dims = VIDEO_SCALE_PACK(160, 240);
+      uint32_t want = VIDEO_POS_PACK(102, 8362); /* (160,150) */
+      int n, before;
+      switch (step)
+      {
+         case 0:
+            layer_pos = 0;
+            want = VIDEO_POS_PACK(16537, -24542); /* (240,30) */
+            break;
+         case 1: screens[1].x = 0.5f; break;
+         case 2: screens[1].blend = RETRO_VIDEO_SCREEN_BLEND_ADD; break;
+         case 3: screens[1].z = 2; break;
+         case 4:
+            screens[1].state = RETRO_VIDEO_SCREEN_STATE_ABSENT;
+            want = VIDEO_POS_PACK(16537, -24542);
+            break;
+         case 5: screens[1].state = RETRO_VIDEO_SCREEN_STATE_ACTIVE; break;
+         case 6:
+            /* Total rotation stays put; only the UPRIGHT layer turns. */
+            runloop_state_get_ptr()->system.rotation = 1;
+            settings->uints.video_rotation = 3;
+            turn = 3;
+            y = 180;
+            layer_pos = VIDEO_POS_PACK(0, 120);
+            layer_dims = VIDEO_SCALE_PACK(320, 120);
+            want = VIDEO_POS_PACK(102, 8088); /* (160,149) */
+            break;
+         case 7:
+            /* Custom starts halfway across the wide window. Input
+             * must scale into the capped canvas before finding it. */
+            runloop_state_get_ptr()->system.rotation = 0;
+            settings->uints.video_rotation = 0;
+            vp.full_dims = vp.dims = VIDEO_SCALE_PACK(40000, 240);
+            video_driver_set_output_dims(vp.full_dims);
+            settings->bools.video_force_aspect = true;
+            settings->uints.video_aspect_ratio_idx = ASPECT_RATIO_CUSTOM;
+            settings->video_vp_custom.pos = VIDEO_POS_PACK(20000, 0);
+            settings->video_vp_custom.dims = VIDEO_SCALE_PACK(20000, 240);
+            layer_pos = VIDEO_POS_PACK(24576, 0);
+            layer_dims = VIDEO_SCALE_PACK(8192, 240);
+            x = 36000;
+            want = VIDEO_POS_PACK(6470, 8362); /* (191,150) */
+            break;
+      }
+      if (step < 6)
+         CHECK(video_driver_set_views(&map), "stack redraw: map refused");
+      if (!step)
+      {
+         video_driver_frame(pixels, 320, 240, 320 * sizeof(uint32_t));
+         video_thread_wait_idle();
+         CHECK(imglane_sync(), "stack redraw: upload did not run");
+      }
+      before = retro_atomic_load_acquire_int(&imglane_drawn);
+      video_driver_frame(NULL, 320, 240, 0);
+      video_thread_wait_idle();
+      n = retro_atomic_load_acquire_int(&imglane_drawn);
+      CHECK(n > before && n < IMGLANE_FRAMES,
+            "stack redraw: step %u did not reach the driver", step);
+      if (n <= before || n >= IMGLANE_FRAMES)
+         break;
+      if (!step)
+      {
+         texture   = imglane_drawn_tex[n - 1];
+         image_gen = imglane_drawn_gen[n - 1];
+      }
+      CHECK(imglane_ours(texture) && image_gen
+            && texture == imglane_drawn_tex[n - 1]
+            && image_gen == imglane_drawn_gen[n - 1],
+            "stack redraw: step %u changed the held image", step);
+      CHECK(imglane_layout.num_placements == (step == 4 ? 2u : 3u),
+            "stack redraw: step %u drew %u placements", step,
+            imglane_layout.num_placements);
+      if (step != 4)
+      {
+         layer = &imglane_layout.placements[step < 3 ? 1 : 2];
+         CHECK(layer->view == 1
+               && layer->dst.pos == layer_pos && layer->dst.dims == layer_dims
+               && VIDEO_VIEWS_PLACEMENT_TURN(layer->flags) == turn
+               && VIDEO_VIEWS_PLACEMENT_BLEND(layer->flags) == screens[1].blend,
+               "stack redraw: step %u kept stale placement", step);
+      }
+      CHECK(video_driver_translate_coord_viewport(&vp, x, y, &pos,
+               &screen_pos, true) && pos == want,
+            "stack redraw: step %u hit (%d,%d), expected (%d,%d)", step,
+            VIDEO_POS_X(pos), VIDEO_POS_Y(pos), VIDEO_POS_X(want), VIDEO_POS_Y(want));
+      if (step == 7)
+         CHECK(VIDEO_POS_X(screen_pos) == 26214,
+               "stack redraw: wide-window screen coordinate overflowed");
+
+      /* Replay from the video thread. A newer setting without a frame
+       * must not change the rotation of this accepted map. */
+      settings->uints.video_rotation ^= 2;
+      CHECK(video_thread_run_blocking(stacklane_redraw, NULL) != 0,
+            "stack redraw: no video-thread replay");
+      settings->uints.video_rotation ^= 2;
+      CHECK(retro_atomic_load_acquire_int(&imglane_drawn) == n + 1
+            && video_views_layout_same(&imglane_layout, &video_st->views_layout)
+            && !memcmp(&imglane_stack, &video_st->views_core.stack, sizeof(imglane_stack))
+            && imglane_drawn_tex[n] == texture && imglane_drawn_gen[n] == image_gen,
+            "stack redraw: step %u replay disagreed with the input layout", step);
+   }
+   settings->uints.video_rotation = saved_turn;
+   settings->uints.video_stereo_mode = saved_stereo;
+   settings->uints.video_aspect_ratio_idx = saved_aspect_idx;
+   settings->video_vp_custom.pos = saved_custom_pos;
+   settings->video_vp_custom.dims = saved_custom_dims;
+   runloop_state_get_ptr()->system.rotation = saved_core_turn;
+   settings->bools.video_force_aspect = saved_aspect;
+   settings->bools.video_skip_dupe_frames = saved_dupe;
+   video_st->current_video_context.get_flags = get_flags;
+   video_driver_views_publish_caps(0);
+   video_driver_set_output_dims(output);
+   imglane_remove();
+   if (menu)
+      command_event(CMD_EVENT_MENU_TOGGLE, NULL);
+   if (failures == had)
+      fprintf(stderr, "[pass] stack redraw (repeat, pointer and replay agree with the held image)\n");
+}
+
+static unsigned cached_views_drawn;
+static unsigned cached_views_width;
+static unsigned cached_views_pixel;
+static unsigned cached_views_dims;
+static bool cached_views_repeated;
+static bool cached_views_uploaded;
+static const video_driver_t *cached_views_wrapper;
+static bool cached_views_before_push;
+static unsigned cached_views_before_width;
+static unsigned cached_views_before_pixel;
+static bool cached_views_retire_upload;
+static bool cached_views_defer_upload;
+static geometry_gate_t cached_views_retire_gate;
+static geometry_gate_t *cached_stock_gate;
+static retro_video_refresh_t cached_stock_frame_cb;
+static const void *cached_stock_submission;
+static bool cached_stock_probe;
+static bool cached_stock_finish_first;
+static unsigned cached_stock_uploads;
+
+static void cached_stock_replay(const void *frame, unsigned width,
+      unsigned height, size_t pitch)
+{
+   /* The producer has already loaded the cached pointer. Let the worker
+    * claim it before the producer can use it. */
+   CHECK(frame, "cached stock: producer did not snapshot the loan");
+   if (cached_stock_finish_first)
+      CHECK(video_thread_run_blocking(stacklane_redraw, NULL),
+            "cached stock: completed worker replay did not run");
+   else
+   {
+      CHECK(video_thread_run_queued(stacklane_redraw, NULL),
+            "cached stock: worker replay was not queued");
+      CHECK(geometry_gate_wait(cached_stock_gate, &cached_stock_gate->held),
+            "cached stock: worker did not claim the loan");
+   }
+   cached_stock_frame_cb(frame, width, height, pitch);
+}
+
+static void cached_views_retire_run(void *unused)
+{
+   (void)unused;
+   geometry_gate_wait(&cached_views_retire_gate,
+         &cached_views_retire_gate.held);
+   video_driver_cached_frame_retire();
+   retro_atomic_store_release_int(&cached_views_retire_gate.done, 1);
+   retro_eventcount_notify(&cached_views_retire_gate.event);
+}
+
+static bool cached_views_push(void *data, const void *frame, unsigned dims,
+      uint64_t frame_count, unsigned pitch, const char *msg,
+      video_frame_info_t *info)
+{
+   if (cached_stock_probe && !video_thread_is_video_thread())
+      cached_stock_submission = frame;
+   if (!video_thread_is_video_thread() && cached_views_before_push)
+   {
+      video_driver_state_t *video_st = video_state_get_ptr();
+      cached_views_before_push = false;
+      video_st->main_flags |= VIDEO_FLAG_FF_DECIDED;
+      video_st->main_flags &= ~VIDEO_FLAG_FF_SKIP_FRAME;
+      CHECK(video_thread_run_blocking(stacklane_redraw, NULL),
+            "cached views: redraw between publication and push did not run");
+      cached_views_before_width = cached_views_width;
+      cached_views_before_pixel = cached_views_pixel;
+   }
+   return cached_views_wrapper->frame(data, frame, dims, frame_count,
+         pitch, msg, info);
+}
+
+static bool cached_views_frame(void *data, const void *frame, unsigned dims,
+      uint64_t frame_count, unsigned pitch, const char *msg,
+      video_frame_info_t *info)
+{
+   (void)data;
+   (void)frame_count;
+   (void)pitch;
+   (void)msg;
+   if (frame && cached_views_defer_upload)
+   {
+      cached_views_defer_upload = false;
+      info->frame_not_consumed = true;
+      return true;
+   }
+   cached_views_drawn++;
+   cached_views_uploaded = frame != NULL;
+   if (frame)
+   {
+      cached_views_pixel = *(const uint8_t*)frame;
+      if (cached_stock_probe)
+      {
+         cached_stock_uploads++;
+         if (!cached_stock_finish_first && cached_stock_uploads == 1)
+            geometry_park(cached_stock_gate);
+      }
+      if (cached_views_retire_upload && video_thread_is_video_thread())
+      {
+         retro_atomic_store_release_int(&cached_views_retire_gate.held, 1);
+         retro_eventcount_notify(&cached_views_retire_gate.event);
+         CHECK(geometry_gate_wait(&cached_views_retire_gate,
+                  &cached_views_retire_gate.done),
+               "cached views: cache retirement waited for the stock callback");
+      }
+   }
+   cached_views_width = info->views.num_views ? info->views.views[0].width : 0;
+   cached_views_dims = dims;
+   cached_views_repeated = info->frame_repeat;
+   return true;
+}
+
+static void test_cached_stock_claim(const unsigned ff_mask)
+{
+   static uint32_t fresh[40 * 24];
+   video_driver_state_t *video_st = video_state_get_ptr();
+   struct retro_callbacks *cbs = &runloop_state_get_ptr()->retro_ctx;
+   geometry_gate_t gate;
+   unsigned pass, had = failures;
+
+   if (!retro_eventcount_init(&gate.event))
+   {
+      CHECK(false, "cached stock: eventcount allocation failed");
+      return;
+   }
+   cached_stock_gate = &gate;
+   cached_stock_frame_cb = cbs->frame_cb;
+   for (pass = 0; pass < 2; pass++)
+   {
+      struct retro_framebuffer fb;
+      retro_atomic_int_init(&gate.held, 0);
+      retro_atomic_int_init(&gate.done, 0);
+      gate.completed = false;
+      memset(&fb, 0, sizeof(fb));
+      fb.width = 40;
+      fb.height = 24;
+      fb.access_flags = RETRO_MEMORY_ACCESS_WRITE;
+      CHECK(video_st->poke->get_current_software_framebuffer(video_st->data, &fb),
+            "cached stock: framebuffer loan refused");
+      if (!fb.data)
+         break;
+      memset(fb.data, 0x60, fb.pitch * fb.height);
+      video_st->main_flags = (video_st->main_flags & ~ff_mask)
+         | VIDEO_FLAG_FF_DECIDED | VIDEO_FLAG_FF_SKIP_FRAME;
+      video_driver_frame(fb.data, fb.width, fb.height, fb.pitch);
+
+      cached_stock_finish_first = pass != 0;
+      cached_stock_uploads = 0;
+      cached_stock_submission = NULL;
+      cached_stock_probe = true;
+      cbs->frame_cb = cached_stock_replay;
+      video_st->main_flags = (video_st->main_flags & ~ff_mask) | VIDEO_FLAG_FF_DECIDED;
+      video_driver_cached_frame();
+      cbs->frame_cb = cached_stock_frame_cb;
+      CHECK(!cached_stock_submission,
+            "cached stock: claimed pixels reached the producer's frame callback (%s)",
+            pass ? "released" : "in flight");
+      retro_atomic_store_release_int(&gate.done, 1);
+      retro_eventcount_notify(&gate.event);
+      video_thread_run_blocking(geometry_fence, NULL);
+      video_thread_wait_idle();
+      CHECK(pass || gate.completed, "cached stock: worker gate timed out");
+      CHECK(cached_stock_uploads == 1,
+            "cached stock: expected one upload, got %u (%s)", cached_stock_uploads,
+            pass ? "released" : "in flight");
+      cached_stock_probe = false;
+
+      memset(fresh, 0x70, sizeof(fresh));
+      video_st->main_flags = (video_st->main_flags & ~ff_mask) | VIDEO_FLAG_FF_DECIDED;
+      video_driver_frame(fresh, 40, 24, 40 * sizeof(uint32_t));
+      video_thread_wait_idle();
+      CHECK(cached_views_uploaded && cached_views_pixel == 0x70,
+            "cached stock: fresh pixels not accepted");
+   }
+   retro_eventcount_free(&gate.event);
+   if (failures == had)
+      fprintf(stderr, "[pass] cached stock (claimed loan uploaded once)\n");
+}
+
+static void test_cached_views(bool threaded)
+{
+   /* The core can overwrite the same buffer between callbacks. */
+   static uint32_t pixels[64 * 32];
+   struct retro_video_views empty;
+   video_driver_state_t *video_st = video_state_get_ptr();
+   input_driver_state_t *input = input_state_get_ptr();
+   settings_t *settings = config_get_ptr();
+   video_driver_t driver;
+   video_driver_t wrapper;
+   video_driver_t *saved_driver;
+   thread_video_t *thr = NULL;
+   uint32_t (*saved_flags)(void*);
+   const unsigned ff_mask = VIDEO_FLAG_FF_DECIDED | VIDEO_FLAG_FF_SKIP_FRAME
+      | VIDEO_FLAG_FF_FRAME_OWED;
+   unsigned saved_ff, saved_nonblock;
+   unsigned had = failures;
+   unsigned draws = 1;
+   unsigned i;
+   bool saved_skip = settings->bools.fastforward_frameskip;
+   bool saved_dupe = settings->bools.video_skip_dupe_frames;
+   bool saved_repeat = settings->bools.video_threaded_present_repeat;
+   bool menu = menu_is_up();
+
+   set_threaded_via_setting(threaded);
+   if (menu_is_up())
+      command_event(CMD_EVENT_MENU_TOGGLE, NULL);
+   run_frames(2);
+   expect_wrapper(threaded, "cached views");
+   CHECK(!menu_is_up(), "cached views: menu would override frameskip");
+   if (threaded)
+   {
+      video_thread_wait_idle();
+      thr = (thread_video_t*)video_st->data;
+   }
+   saved_driver = thr ? (video_driver_t*)thr->driver : video_st->current_video;
+   saved_flags  = video_st->current_video_context.get_flags;
+   saved_ff     = video_st->main_flags & ff_mask;
+   saved_nonblock = input->flags & INP_FLAG_NONBLOCKING;
+   driver = *saved_driver;
+   driver.frame = cached_views_frame;
+   if (thr)
+   {
+      set_driver(thr, &driver);
+      cached_views_wrapper = video_st->current_video;
+      wrapper              = *cached_views_wrapper;
+      wrapper.frame        = cached_views_push;
+      video_st->current_video = &wrapper;
+   }
+   else
+      video_st->current_video = &driver;
+   video_st->current_video_context.get_flags = vkept_flags;
+   settings->bools.fastforward_frameskip = true;
+   settings->bools.video_skip_dupe_frames = false;
+   settings->bools.video_threaded_present_repeat = false;
+   input->flags |= INP_FLAG_NONBLOCKING;
+   cached_views_drawn = 0;
+
+   /* No stack: the core's old packing is the one on the display. */
+   vkept_map(32);
+   memset(pixels, 0x10, sizeof(pixels));
+   video_st->main_flags = (video_st->main_flags & ~ff_mask) | VIDEO_FLAG_FF_DECIDED;
+   video_driver_frame(pixels, 64, 32, 64 * sizeof(uint32_t));
+   if (thr)
+      video_thread_wait_idle();
+   CHECK(cached_views_drawn == 1 && cached_views_pixel == 0x10
+         && cached_views_width == 32, "cached views: initial pixels/map lost");
+
+   vkept_map(16);
+   memset(pixels, 0x20, sizeof(pixels));
+   video_st->main_flags |= VIDEO_FLAG_FF_DECIDED | VIDEO_FLAG_FF_SKIP_FRAME;
+   video_driver_frame(pixels, 64, 32, 64 * sizeof(uint32_t));
+   if (thr)
+      video_thread_wait_idle();
+   CHECK(cached_views_drawn == 1, "cached views: skipped pixels were drawn");
+   if (thr)
+   {
+      video_st->main_flags = (video_st->main_flags & ~ff_mask) | VIDEO_FLAG_FF_DECIDED;
+      CHECK(video_thread_run_blocking(stacklane_redraw, NULL),
+            "cached views: worker replay did not run");
+      draws++;
+      CHECK(cached_views_drawn == draws && cached_views_pixel == 0x10
+            && !cached_views_uploaded
+            && cached_views_width == 32,
+            "cached views: worker replay got %u draws, pixel %u, view width %u",
+            cached_views_drawn, cached_views_pixel, cached_views_width);
+   }
+
+   /* The next description arrives with no pixels. A NULL repeat
+    * retains the old texture, while a cached software replay can
+    * consume the skipped pixels, which were packed as 16, not 24. */
+   vkept_map(24);
+   video_st->main_flags = (video_st->main_flags & ~ff_mask) | VIDEO_FLAG_FF_DECIDED;
+   video_driver_frame(NULL, 64, 32, 64 * sizeof(uint32_t));
+   if (thr)
+      video_thread_wait_idle();
+   draws++;
+   CHECK(cached_views_drawn == draws && cached_views_pixel == 0x10
+         && !cached_views_uploaded
+         && cached_views_width == 32,
+         "cached views: NULL got %u draws, pixel %u, view width %u",
+         cached_views_drawn, cached_views_pixel, cached_views_width);
+   if (thr)
+   {
+      unsigned empty_slots = 0;
+      static uint8_t unavailable;
+      /* The producer has published B's map by the time it calls the
+       * wrapper, but the worker still owns A. Then force the push to
+       * stand as a duplicate by withholding every writable buffer. */
+      for (i = 0; i < VIDEO_THREAD_FRAME_MEM; i++)
+      {
+         if (!thr->frame.mem[i].ptr)
+         {
+            empty_slots |= 1u << i;
+            thr->frame.mem[i].ptr = &unavailable;
+         }
+         retro_atomic_store_release_int(&thr->frame.mem[i].busy, 1);
+      }
+      cached_views_before_push = true;
+      video_st->main_flags = (video_st->main_flags & ~ff_mask) | VIDEO_FLAG_FF_DECIDED;
+      video_driver_cached_frame();
+      video_thread_wait_idle();
+      draws += 2;
+      CHECK(cached_views_before_pixel == 0x10 && cached_views_before_width == 32,
+            "cached views: publication window got pixel %u, view width %u",
+            cached_views_before_pixel, cached_views_before_width);
+      CHECK(cached_views_drawn == draws && cached_views_pixel == 0x10
+            && !cached_views_uploaded
+            && cached_views_width == 32,
+            "cached views: refused push got %u draws, pixel %u, view width %u",
+            cached_views_drawn, cached_views_pixel, cached_views_width);
+      for (i = 0; i < VIDEO_THREAD_FRAME_MEM; i++)
+      {
+         if (empty_slots & (1u << i))
+            thr->frame.mem[i].ptr = NULL;
+         retro_atomic_store_release_int(&thr->frame.mem[i].busy, 0);
+      }
+   }
+   /* The backend can decline the upload without failing the driver. */
+   cached_views_defer_upload = true;
+   video_st->main_flags = (video_st->main_flags & ~ff_mask) | VIDEO_FLAG_FF_DECIDED;
+   video_driver_cached_frame();
+   if (thr)
+      video_thread_wait_idle();
+   CHECK(!cached_views_defer_upload, "cached views: backend was not offered the replay");
+   if (thr)
+   {
+      CHECK(video_thread_run_blocking(stacklane_redraw, NULL),
+            "cached views: redraw after backend deferral did not run");
+      draws++;
+      CHECK(cached_views_drawn == draws && cached_views_pixel == 0x10
+            && cached_views_width == 32 && !cached_views_uploaded,
+            "cached views: deferred backend kept pixel %u with width %u",
+            cached_views_pixel, cached_views_width);
+   }
+   video_st->main_flags = (video_st->main_flags & ~ff_mask) | VIDEO_FLAG_FF_DECIDED;
+   video_driver_cached_frame();
+   if (thr)
+      video_thread_wait_idle();
+   draws++;
+   CHECK(cached_views_drawn == draws && cached_views_pixel == 0x20
+         && cached_views_width == 16 && cached_views_uploaded && !cached_views_repeated,
+         "cached views: first replay got pixel %u, view width %u, repeat %d",
+         cached_views_pixel, cached_views_width, cached_views_repeated);
+
+   vkept_map(20);
+   video_st->main_flags = (video_st->main_flags & ~ff_mask) | VIDEO_FLAG_FF_DECIDED;
+   video_driver_cached_frame();
+   if (thr)
+      video_thread_wait_idle();
+   draws++;
+   CHECK(cached_views_drawn == draws && cached_views_pixel == 0x20
+         && cached_views_width == 16 && cached_views_repeated,
+         "cached views: later replay got pixel %u, view width %u, repeat %d",
+         cached_views_pixel, cached_views_width, cached_views_repeated);
+   if (thr)
+   {
+      video_st->main_flags = (video_st->main_flags & ~ff_mask) | VIDEO_FLAG_FF_DECIDED;
+      CHECK(video_thread_run_blocking(stacklane_redraw, NULL),
+            "cached views: accepted worker replay did not run");
+      draws++;
+      CHECK(cached_views_drawn == draws && cached_views_pixel == 0x20
+            && !cached_views_uploaded && cached_views_width == 16,
+            "cached views: accepted worker replay got pixel %u, view width %u, upload %d",
+            cached_views_pixel, cached_views_width, cached_views_uploaded);
+   }
+
+   /* Withdrawing the map on another skipped frame takes effect with
+    * its pixels. A NULL repeat in between still displays the 16s. */
+   memset(&empty, 0, sizeof(empty));
+   CHECK(video_driver_set_views(&empty), "cached views: empty map refused");
+   memset(pixels, 0x30, sizeof(pixels));
+   video_st->main_flags |= VIDEO_FLAG_FF_DECIDED | VIDEO_FLAG_FF_SKIP_FRAME;
+   video_driver_frame(pixels, 64, 32, 64 * sizeof(uint32_t));
+   if (thr)
+      video_thread_wait_idle();
+   CHECK(cached_views_drawn == draws, "cached views: skipped plain pixels were drawn");
+   video_st->main_flags = (video_st->main_flags & ~ff_mask) | VIDEO_FLAG_FF_DECIDED;
+   video_driver_frame(NULL, 64, 32, 64 * sizeof(uint32_t));
+   if (thr)
+      video_thread_wait_idle();
+   draws++;
+   CHECK(cached_views_drawn == draws && cached_views_pixel == 0x20
+         && !cached_views_uploaded
+         && cached_views_width == 16,
+         "cached views: map withdrawal moved retained pixels to width %u",
+         cached_views_width);
+   video_st->main_flags = (video_st->main_flags & ~ff_mask) | VIDEO_FLAG_FF_DECIDED;
+   video_driver_cached_frame();
+   if (thr)
+      video_thread_wait_idle();
+   draws++;
+   CHECK(cached_views_drawn == draws && cached_views_pixel == 0x30
+         && cached_views_width == 0 && !cached_views_repeated,
+         "cached views: plain replay got pixel %u, view width %u, repeat %d",
+         cached_views_pixel, cached_views_width, cached_views_repeated);
+
+   if (thr)
+   {
+      struct retro_framebuffer fb;
+      sthread_t *retirement;
+      /* This skipped stock frame is core memory, with no wrapper loan. */
+      memset(pixels, 0x40, sizeof(pixels));
+      video_st->main_flags |= VIDEO_FLAG_FF_DECIDED | VIDEO_FLAG_FF_SKIP_FRAME;
+      video_driver_frame(pixels, 40, 24, 40 * sizeof(uint32_t));
+      video_thread_wait_idle();
+      CHECK(cached_views_drawn == draws, "cached views: skipped stock pixels were drawn");
+      video_st->main_flags = (video_st->main_flags & ~ff_mask) | VIDEO_FLAG_FF_DECIDED;
+      CHECK(video_thread_run_blocking(stacklane_redraw, NULL),
+            "cached views: unowned stock replay did not run");
+      draws++;
+      CHECK(cached_views_drawn == draws && cached_views_pixel == 0x30
+            && !cached_views_uploaded && cached_views_dims == VIDEO_SCALE_PACK(64, 32),
+            "cached views: unowned stock replay got pixel %u, size %ux%u",
+            cached_views_pixel, VIDEO_SCALE_W(cached_views_dims),
+            VIDEO_SCALE_H(cached_views_dims));
+
+      memset(&fb, 0, sizeof(fb));
+      fb.width = 40;
+      fb.height = 24;
+      fb.access_flags = RETRO_MEMORY_ACCESS_READ | RETRO_MEMORY_ACCESS_WRITE;
+      CHECK(video_st->poke->get_current_software_framebuffer(video_st->data, &fb),
+            "cached views: wrapper refused the stock loan");
+      if (fb.data)
+      {
+         memset(fb.data, 0x50, fb.pitch * fb.height);
+         video_st->main_flags |= VIDEO_FLAG_FF_DECIDED | VIDEO_FLAG_FF_SKIP_FRAME;
+         video_driver_frame(fb.data, fb.width, fb.height, fb.pitch);
+         video_thread_wait_idle();
+      }
+      retro_atomic_int_init(&cached_views_retire_gate.held, 0);
+      retro_atomic_int_init(&cached_views_retire_gate.done, 0);
+      retirement = retro_eventcount_init(&cached_views_retire_gate.event)
+         ? sthread_create(cached_views_retire_run, NULL) : NULL;
+      CHECK(retirement, "cached views: failed to start retirement probe");
+      video_st->main_flags = (video_st->main_flags & ~ff_mask) | VIDEO_FLAG_FF_DECIDED;
+      cached_views_retire_upload = retirement != NULL;
+      CHECK(video_thread_run_blocking(stacklane_redraw, NULL),
+            "cached views: stock worker replay did not run");
+      cached_views_retire_upload = false;
+      if (retirement)
+      {
+         retro_atomic_store_release_int(&cached_views_retire_gate.held, 1);
+         retro_eventcount_notify(&cached_views_retire_gate.event);
+         sthread_join(retirement);
+         retro_eventcount_free(&cached_views_retire_gate.event);
+      }
+      draws++;
+      CHECK(cached_views_drawn == draws && cached_views_pixel == 0x50
+            && cached_views_uploaded && !cached_views_repeated
+            && cached_views_width == 0 && cached_views_dims == VIDEO_SCALE_PACK(40, 24),
+            "cached views: stock replay got %u draws, pixel %u, views %u, size %ux%u",
+            cached_views_drawn, cached_views_pixel, cached_views_width,
+            VIDEO_SCALE_W(cached_views_dims), VIDEO_SCALE_H(cached_views_dims));
+      test_cached_stock_claim(ff_mask);
+      set_driver(thr, saved_driver);
+      video_st->current_video = (video_driver_t*)cached_views_wrapper;
+   }
+   else
+      video_st->current_video = saved_driver;
+   video_st->current_video_context.get_flags = saved_flags;
+   settings->bools.fastforward_frameskip = saved_skip;
+   settings->bools.video_skip_dupe_frames = saved_dupe;
+   settings->bools.video_threaded_present_repeat = saved_repeat;
+   input->flags = (input->flags & ~INP_FLAG_NONBLOCKING) | saved_nonblock;
+   video_st->main_flags = (video_st->main_flags & ~ff_mask) | saved_ff;
+   video_driver_clear_views();
+   video_driver_cached_frame_invalidate();
+   if (menu && !menu_is_up())
+      command_event(CMD_EVENT_MENU_TOGGLE, NULL);
+   run_frames(2);
+   if (failures == had)
+      fprintf(stderr, "[pass] cached views (%s: skipped software and retained pixels keep their own packing)\n",
+            threaded ? "threaded" : "direct");
+}
+
+/* Only the texture backend is stubbed; record the actual upload source. */
+static const void *layer_lend_source;
+static uint32_t layer_lend_words[4];
+
+static uintptr_t layer_lend_load(void *data, void *img, bool threaded,
+      enum texture_filter_type filter)
+{
+   const struct texture_image *ti = (const struct texture_image*)img;
+   CHECK(ti->width == 2 && ti->height == 2,
+         "layer lend: expected a 2x2 upload");
+   if (ti->width == 2 && ti->height == 2)
+   {
+      layer_lend_source = ti->pixels;
+      memcpy(layer_lend_words, ti->pixels, sizeof(layer_lend_words));
+   }
+   return imglane_load(data, img, threaded, filter);
+}
+
+static enum video_texture_update layer_lend_update(void *data, uintptr_t id,
+      const struct texture_image *ti, bool threaded)
+{
+   layer_lend_source = ti->pixels;
+   memcpy(layer_lend_words, ti->pixels, sizeof(layer_lend_words));
+   return imglane_update(data, id, ti, threaded);
+}
+
+static void test_layer_lend(void)
+{
+   static const uint32_t argb[] =
+         { 0x80402010, 0x00306090, 0xff705030, 0x01020408 };
+   static const uint32_t abgr[] =
+         { 0x80102040, 0x00906030, 0xff305070, 0x01080402 };
+   static const uint32_t pitched[] =
+         { 0x80402010, 0x00306090, 0xdeadbeef,
+           0xff705030, 0x01020408, 0xdeadbeef };
+   static const uint16_t rgb565[] = { 0xf800, 0x07e0, 0x001f, 0xffff };
+   static const uint32_t swapped565[] =
+         { 0x000000ff, 0x0000ff00, 0x00ff0000, 0x00ffffff };
+   static const unsigned status = RETRO_VIDEO_VIEWS_STATUS_IMAGES
+         | RETRO_VIDEO_VIEWS_STATUS_BLEND_ADD;
+   static video_views_map_t map;
+   uint32_t unaligned[5];
+   struct retro_video_screen_buffer buf, other, refused;
+   struct retro_video_screen_image im;
+   struct retro_video_screen screens[2];
+   struct retro_video_views in;
+   struct retro_video_view view;
+   unsigned out, i;
+   unsigned had = failures;
+   unsigned rgba;
+   bool lent;
+
+   set_threaded_via_setting(false);
+   rgba = video_driver_get_disp_flags() & VIDEO_FLAG_USE_RGBA;
+   memset(&buf, 0, sizeof(buf));
+   buf.screen = 1;
+   buf.width  = 2;
+   buf.height = 2;
+   buf.format = RETRO_VIDEO_SCREEN_FORMAT_ARGB8888;
+   lent = video_screen_images_lend(&buf, status);
+   CHECK(lent, "layer lend: ADD-only ARGB GET was refused");
+   if (!lent)
+      return;
+
+   CHECK(buf.pitch == 2 * sizeof(uint32_t), "layer lend: invalid pitch");
+   memcpy(buf.data, argb, sizeof(argb));
+   CHECK(imglane_install(), "layer lend: no direct texture backend");
+   imglane_poke.load_texture   = layer_lend_load;
+   imglane_poke.update_texture = layer_lend_update;
+   video_driver_modify_disp_flags(0, VIDEO_FLAG_USE_RGBA);
+
+   memset(&view, 0, sizeof(view));
+   view.width = view.height = 2;
+   memset(&im, 0, sizeof(im));
+   im.data   = buf.data;
+   im.pitch  = buf.pitch;
+   im.width  = buf.width;
+   im.height = buf.height;
+   im.format = buf.format;
+   im.serial = 1;
+   memset(screens, 0, sizeof(screens));
+   screens[1].show  = RETRO_VIDEO_SCREEN_SHOW_LAYER;
+   screens[1].blend = RETRO_VIDEO_SCREEN_BLEND_ADD;
+   screens[1].image = &im;
+   memset(&in, 0, sizeof(in));
+   in.flags            = RETRO_VIDEO_VIEWS_FLAG_SCREENS;
+   in.num_views        = 1;
+   in.views            = &view;
+   in.num_screens      = 2;
+   in.screens          = screens;
+   in.screens_left_out = &out;
+   CHECK(video_views_validate_map(&in, &map, NULL)
+         && map.layer == 2 && map.stack.argb == 2 && !map.rules_out,
+         "layer lend: ADD map did not carry ARGB metadata");
+   out = 0; /* The fixture supplies ADD support at the store boundary. */
+   CHECK(video_screen_images_set(&in, &map, 0, &out) && !out,
+         "layer lend: ADD image was not taken");
+   video_screen_images_frame(&map, 2, 0);
+   CHECK(layer_lend_source == buf.data
+         && !memcmp(layer_lend_words, argb, sizeof(argb)),
+         "layer lend: ARGB upload must borrow the same packed pixels");
+
+   other = buf;
+   other.screen = 0;
+   CHECK(video_screen_images_lend(&other, status) && other.data != buf.data,
+         "layer lend: no independent screen loan");
+   CHECK(video_screen_images_lend(&buf, status) && buf.data != layer_lend_source,
+         "layer lend: the kept picture was lent again");
+   im.data   = buf.data;
+   im.serial = 2;
+   memcpy(buf.data, argb, sizeof(argb));
+   refused = buf;
+   CHECK(!video_screen_images_lend(&refused, RETRO_VIDEO_VIEWS_STATUS_IMAGES)
+         && !video_screen_images_lend(&refused, RETRO_VIDEO_VIEWS_STATUS_BLEND_ADD)
+         && refused.data == buf.data && refused.pitch == buf.pitch,
+         "layer lend: refused GET changed the open loan");
+
+   /* Each bad hand-in leaves the result word, kept serial and lend alone. */
+   for (i = 0; i < 4; i++)
+   {
+      struct retro_video_screen_image bad = im;
+      switch (i)
+      {
+         case 0: bad.format = RETRO_PIXEL_FORMAT_XRGB8888; break;
+         case 1: bad.pitch += sizeof(uint32_t); break;
+         case 2: bad.width--; break;
+         case 3: bad.data = other.data; break;
+      }
+      screens[1].image = &bad;
+      out = 0;
+      CHECK(!video_screen_images_set(&in, &map, 0, &out) && !out,
+            "layer lend: mismatch %u changed the submission", i);
+   }
+   screens[1].image = &im;
+   out = 0;
+   CHECK(video_driver_set_views(&in) && out == 2,
+         "layer lend: the production driver must leave unsupported ADD out");
+   video_screen_images_frame(&map, 2, 0);
+   CHECK(retro_atomic_load_acquire_int(&imglane_landings) == 1,
+         "layer lend: a refused or left-out hand-in uploaded");
+
+   /* Driver teardown leaves the kept serial and the separate lend alive. */
+   video_screen_images_driver_free();
+   video_driver_modify_disp_flags(VIDEO_FLAG_USE_RGBA, 0);
+   im.data   = NULL;
+   im.serial = 1;
+   CHECK(video_views_validate_map(&in, &map, NULL) && map.stack.argb == 2,
+         "layer lend: NULL repeat lost ARGB metadata");
+   out = 0;
+   CHECK(video_screen_images_set(&in, &map, 0, &out) && !out,
+         "layer lend: old serial was lost");
+   video_screen_images_frame(&map, 2, 0);
+   CHECK(retro_atomic_load_acquire_int(&imglane_landings) == 2
+         && !memcmp(layer_lend_words, abgr, sizeof(abgr)),
+         "layer lend: restart did not preserve alpha while swapping R/B");
+   video_screen_images_frame(&map, 2, 0);
+   CHECK(retro_atomic_load_acquire_int(&imglane_landings) == 2,
+         "layer lend: unchanged repeat uploaded again");
+
+   im.data   = buf.data;
+   im.serial = 2;
+   CHECK(video_screen_images_set(&in, &map, 0, &out) && !out,
+         "layer lend: open lend did not survive");
+   video_screen_images_frame(&map, 2, 0);
+   CHECK(retro_atomic_load_acquire_int(&imglane_landings) == 3
+         && layer_lend_source == buf.data
+         && !memcmp(layer_lend_words, abgr, sizeof(abgr)),
+         "layer lend: accepted lend was copied or changed alpha");
+
+   for (i = 0; i < 3; i++)
+   {
+      uint8_t *bytes = (uint8_t*)unaligned;
+      im.pitch = 3 * sizeof(uint32_t);
+      im.data  = pitched;
+      if (i)
+      {
+         /* Start aligned with a misaligned second row, then misalign
+          * a tightly packed source. The backing words align byte 0. */
+         im.pitch = 2 * sizeof(uint32_t) + (i == 1);
+         bytes   += i == 2;
+         memcpy(bytes, argb, 2 * sizeof(uint32_t));
+         memcpy(bytes + im.pitch, argb + 2, 2 * sizeof(uint32_t));
+         im.data = bytes;
+      }
+      im.serial = 3 + i;
+      CHECK(video_screen_images_set(&in, &map, 0, &out) && !out,
+            "layer lend: copy %u was refused", i);
+      video_screen_images_frame(&map, 2, 0);
+      CHECK(retro_atomic_load_acquire_int(&imglane_landings) == (int)(4 + i)
+            && layer_lend_source != im.data
+            && !memcmp(layer_lend_words, abgr, sizeof(abgr)),
+            "layer lend: copy %u changed the packed upload", i);
+   }
+
+   im.format = RETRO_PIXEL_FORMAT_RGB565;
+   im.pitch  = 2 * sizeof(uint16_t) + 1;
+   im.serial++;
+   im.data   = unaligned;
+   memcpy(unaligned, rgb565, 2 * sizeof(uint16_t));
+   memcpy((uint8_t*)unaligned + im.pitch, rgb565 + 2, 2 * sizeof(uint16_t));
+   CHECK(video_views_validate_map(&in, &map, NULL)
+         && video_screen_images_set(&in, &map, 0, &out) && !out,
+         "layer lend: odd-pitch RGB565 copy refused");
+   video_screen_images_frame(&map, 2, 0);
+   CHECK(retro_atomic_load_acquire_int(&imglane_landings) == 7
+         && !memcmp(layer_lend_words, swapped565, sizeof(swapped565))
+         && !map.image_argb,
+         "layer lend: odd-pitch RGB565 copy changed the packed upload");
+
+   video_driver_modify_disp_flags(rgba, VIDEO_FLAG_USE_RGBA & ~rgba);
+   imglane_remove();
+   if (failures == had)
+      fprintf(stderr, "[pass] layer lend (straight alpha and retained uploads)\n");
+}
+
+static bool layer_alpha_take(struct retro_video_views *in,
+      video_views_map_t *map, struct retro_video_screen_image *im,
+      unsigned serial, unsigned width, unsigned format)
+{
+   static const uint32_t pixels[4] =
+         { 0x80402010, 0x00306090, 0xff705030, 0x01020408 };
+   unsigned out;
+   im->data   = pixels;
+   im->width  = width;
+   im->height = 1;
+   im->pitch  = width * sizeof(uint32_t);
+   im->serial = serial;
+   im->format = format;
+   if (!video_views_validate_map(in, map, NULL))
+      return false;
+   out = map->rules_out;
+   return video_screen_images_set(in, map, 0, &out) && !out;
+}
+
+static void test_layer_upload_alpha(void)
+{
+   static video_views_map_t map;
+   struct retro_video_screen_image im;
+   struct retro_video_screen screens[2];
+   struct retro_video_views in;
+   struct retro_video_view view;
+   uintptr_t xrgb, argb;
+   unsigned gen;
+   unsigned had = failures;
+
+   set_threaded_via_setting(true);
+   run_frames(2);
+   expect_wrapper(true, "layer alpha");
+   if (!imglane_install())
+   {
+      CHECK(false, "layer alpha: no fixture texture backend");
+      return;
+   }
+   memset(&view, 0, sizeof(view));
+   view.width = view.height = 2;
+   memset(&im, 0, sizeof(im));
+   memset(screens, 0, sizeof(screens));
+   screens[1].show  = RETRO_VIDEO_SCREEN_SHOW_LAYER;
+   screens[1].blend = RETRO_VIDEO_SCREEN_BLEND_ADD;
+   screens[1].image = &im;
+   memset(&in, 0, sizeof(in));
+   in.flags       = RETRO_VIDEO_VIEWS_FLAG_SCREENS;
+   in.num_views   = 1;
+   in.views       = &view;
+   in.num_screens = 2;
+   in.screens     = screens;
+
+   CHECK(layer_alpha_take(&in, &map, &im, 1, 2, RETRO_PIXEL_FORMAT_XRGB8888),
+         "layer alpha: XRGB image refused");
+   video_screen_images_frame(&map, 2, 0);
+   CHECK(imglane_sync(), "layer alpha: initial upload did not finish");
+   video_screen_images_frame(&map, 2, 0);
+   xrgb = map.image_tex[1];
+   gen  = map.image_gen[1];
+   CHECK(xrgb && gen && !map.image_argb,
+         "layer alpha: initial XRGB texture has sampling alpha");
+
+   CHECK(imglane_hold_begin(), "layer alpha: could not hold ARGB upload");
+   CHECK(layer_alpha_take(&in, &map, &im, 2, 2,
+         RETRO_VIDEO_SCREEN_FORMAT_ARGB8888), "layer alpha: ARGB image refused");
+   video_screen_images_frame(&map, 2, 0);
+   CHECK(map.stack.argb == 2 && map.image_tex[1] == xrgb
+         && map.image_gen[1] == gen && !map.image_argb,
+         "layer alpha: pending ARGB reinterpreted retained XRGB");
+
+   CHECK(layer_alpha_take(&in, &map, &im, 3, 2, RETRO_PIXEL_FORMAT_XRGB8888),
+         "layer alpha: subsequent XRGB image refused");
+   CHECK(imglane_sync(), "layer alpha: ARGB upload did not finish");
+   CHECK(imglane_hold_begin(), "layer alpha: could not hold XRGB upload");
+   video_screen_images_frame(&map, 2, 0);
+   argb = map.image_tex[1];
+   CHECK(!map.stack.argb && argb && argb != xrgb
+         && map.image_gen[1] != gen && map.image_argb == 2,
+         "layer alpha: finished ARGB lost alpha to pending XRGB or reused its handle");
+   gen = map.image_gen[1];
+   CHECK(imglane_sync(), "layer alpha: XRGB upload did not finish");
+   video_screen_images_frame(&map, 2, 0);
+   xrgb = map.image_tex[1];
+   CHECK(xrgb && xrgb != argb && map.image_gen[1] != gen && !map.image_argb,
+         "layer alpha: replacement XRGB still uses ARGB alpha or handle");
+
+   gen = map.image_gen[1];
+   CHECK(imglane_hold_begin(), "layer alpha: could not hold resized upload");
+   CHECK(layer_alpha_take(&in, &map, &im, 4, 3,
+         RETRO_VIDEO_SCREEN_FORMAT_ARGB8888), "layer alpha: resize refused");
+   video_screen_images_frame(&map, 2, 0);
+   CHECK(map.image_tex[1] == xrgb && map.image_gen[1] == gen && !map.image_argb,
+         "layer alpha: pending resize changed the old texture");
+   CHECK(imglane_sync(), "layer alpha: resized upload did not finish");
+   video_screen_images_frame(&map, 2, 0);
+   argb = map.image_tex[1];
+   CHECK(argb && argb != xrgb && map.image_gen[1] != gen && map.image_argb == 2,
+         "layer alpha: resized texture did not publish its alpha");
+
+   gen = map.image_gen[1];
+   retro_atomic_store_relaxed_int(&imglane_refuse_width, 4);
+   CHECK(layer_alpha_take(&in, &map, &im, 5, 4, RETRO_PIXEL_FORMAT_XRGB8888),
+         "layer alpha: image for failing upload refused");
+   video_screen_images_frame(&map, 2, 0);
+   CHECK(imglane_sync(), "layer alpha: failing upload did not finish");
+   video_screen_images_frame(&map, 2, 0);
+   CHECK(!map.stack.argb && map.image_tex[1] == argb
+         && map.image_gen[1] == gen && map.image_argb == 2,
+         "layer alpha: failed upload changed retained texture alpha");
+   retro_atomic_store_relaxed_int(&imglane_refuse_width, 0);
+   video_screen_images_frame(&map, 0, 0);
+   CHECK(!map.image_tex[1] && !map.image_gen[1] && !map.image_argb,
+         "layer alpha: an undrawn texture still names sampling alpha");
+   imglane_remove();
+   set_threaded_via_setting(false);
+   if (failures == had)
+      fprintf(stderr, "[pass] layer alpha (sampling follows the landed texture)\n");
 }
 
 static void lane_screen_images(void)
@@ -15822,6 +17415,48 @@ static vulkan_context_t *hwcached_context(void)
    return (vulkan_context_t*)video_st->current_video_context.get_context_data(
          video_st->context_data);
 }
+
+#ifdef HAVE_WAYLAND
+static uintptr_t vulkan_deferred_frame(void *data)
+{
+   static const uint32_t pixels[4] = {0};
+   static video_frame_info_t info;
+   video_driver_state_t *video_st = video_state_get_ptr();
+   thread_video_t *thr = (thread_video_t*)data;
+   const video_driver_t *driver = thr ? thr->driver : video_st->current_video;
+   vulkan_context_t *ctx = hwcached_context();
+   uint16_t flags;
+   unsigned images;
+   bool ret;
+
+   if (!ctx)
+      return 0;
+   flags = ctx->flags;
+   images = ctx->num_swapchain_images;
+   /* Force the Wayland no-slot path without depending on fence timing. */
+   ctx->flags |= VK_CTX_FLAG_FRAME_SLOT_PENDING;
+   ctx->num_swapchain_images = 0;
+   memset(&info, 0, sizeof(info));
+   ret = driver->frame(thr ? thr->driver_data : video_st->data,
+         pixels, VIDEO_SCALE_PACK(2, 2), 0, 8, NULL, &info);
+   ctx->num_swapchain_images = images;
+   ctx->flags = flags;
+   return ret && info.frame_not_consumed;
+}
+
+static void lane_vulkan_deferred_frame(void)
+{
+   unsigned had = failures;
+   set_threaded_via_setting(false);
+   CHECK(vulkan_deferred_frame(NULL), "Vulkan no-slot frame reported consumption (direct)");
+   set_threaded_via_setting(true);
+   video_thread_wait_idle();
+   CHECK(video_thread_run_blocking(vulkan_deferred_frame, video_state_get_ptr()->data),
+         "Vulkan no-slot frame reported consumption (worker)");
+   if (failures == had)
+      fprintf(stderr, "[pass] Vulkan no-slot frame reports no consumption\n");
+}
+#endif
 #endif
 
 /* A core that caches its context has the instance reused on a reinit,
@@ -19006,6 +20641,8 @@ int main(int argc, char *argv[])
    if (getenv("HARNESS_VERBOSE"))
       rarch_argv[rarch_argc++] = (char*)"-v";
 
+   CHECK(!(video_driver_views_status() & VIDEO_VIEWS_CAP_BLENDS),
+         "stack caps: compositor support before video init");
    if (!retroarch_main_init(rarch_argc, rarch_argv))
    {
       fprintf(stderr, "FAIL: retroarch_main_init failed\n");
@@ -19183,6 +20820,56 @@ int main(int argc, char *argv[])
       lane_reentrant_from_frame();
       goto shutdown;
    }
+   if (getenv("HARNESS_LAYER_LEND_ONLY"))
+   {
+      test_layer_lend();
+      goto shutdown;
+   }
+   if (getenv("HARNESS_LAYER_UPLOAD_ALPHA_ONLY"))
+   {
+      test_layer_upload_alpha();
+      goto shutdown;
+   }
+   if (getenv("HARNESS_STACK_CAPS_ONLY"))
+   {
+      test_stack_caps();
+#ifdef HAVE_SLANG
+      test_stack_hdr_caps();
+#endif
+      goto shutdown;
+   }
+#ifdef HAVE_VIDEO_WINDOWS
+   if (getenv("HARNESS_WINDOW_RESTRICTION_ONLY"))
+   {
+      lane_window_layout_lent();
+      test_window_redraw_restriction();
+      goto shutdown;
+   }
+#endif
+   if (getenv("HARNESS_STACK_REDRAW_ONLY"))
+   {
+      /* The fixture's texture handles are only meaningful to its
+       * stub. A real backend would try to draw with them. */
+      if (real_driver())
+         CHECK(false, "stack redraw requires the default test driver");
+      else
+      {
+         test_stack_redraw();
+         test_cached_views(false);
+         test_cached_views(true);
+      }
+      goto shutdown;
+   }
+#if defined(HAVE_VULKAN) && defined(HAVE_WAYLAND)
+   if (getenv("HARNESS_VULKAN_DEFERRED_ONLY"))
+   {
+      CHECK(real_driver() && !strcmp(getenv("HARNESS_VIDEO_DRIVER"), "vulkan"),
+            "Vulkan no-slot test requires the Vulkan driver");
+      if (real_driver() && !strcmp(getenv("HARNESS_VIDEO_DRIVER"), "vulkan"))
+         lane_vulkan_deferred_frame();
+      goto shutdown;
+   }
+#endif
    lane_line_separation();
    lane_vp_params_publish();
    lane_toggle_cycle(cycles);
@@ -19231,6 +20918,10 @@ int main(int argc, char *argv[])
    lane_nonblock_queue();
    lane_geometry_burst();
    lane_reentrant_from_frame();
+#if defined(HAVE_VULKAN) && defined(HAVE_WAYLAND)
+   if (real_driver() && !strcmp(getenv("HARNESS_VIDEO_DRIVER"), "vulkan"))
+      lane_vulkan_deferred_frame();
+#endif
    lane_window_thread_present();
    lane_paused_focus();
    lane_paused_alive_nowait();
@@ -19350,6 +21041,7 @@ int main(int argc, char *argv[])
       lane_views_layout_kept();
 #ifdef HAVE_VIDEO_WINDOWS
       lane_window_layout_lent();
+      test_window_redraw_restriction();
 #endif
       lane_movie_ring();
       lane_suppress_screensaver();
@@ -19357,6 +21049,15 @@ int main(int argc, char *argv[])
       lane_presentable_refresh();
       lane_size_pair_round_trip();
       lane_screen_image_restart();
+      test_stack_caps();
+#ifdef HAVE_SLANG
+      test_stack_hdr_caps();
+#endif
+      test_stack_redraw();
+      test_cached_views(false);
+      test_cached_views(true);
+      test_layer_lend();
+      test_layer_upload_alpha();
       lane_screen_images();
       lane_screen_images_every_frame();
       lane_screen_images_heap();

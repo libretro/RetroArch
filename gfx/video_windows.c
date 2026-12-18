@@ -36,7 +36,7 @@ void video_windows_plan(const video_views_map_t *map,
       unsigned mode = settings ? settings[s].mode : VIDEO_WINDOW_ATTACHED;
       bool separate = route ? (route->screens & bit) != 0
          : mode == VIDEO_WINDOW_SEPARATE;
-      if (map->viewless & bit)
+      if ((map->viewless | map->layer) & bit)
          continue;
       if (map->left_out & bit)
          out->hidden_mask |= bit;
@@ -1344,7 +1344,8 @@ static void video_windows_held_made(video_windows_held_t *held,
 {
    unsigned bit           = 1u << w;
    held->made[w]          = frame->settings[w];
-   held->made_screens[w]  = frame->window_screens[w] & ~frame->core.over;
+   held->made_screens[w]  = frame->window_screens[w]
+      & ~(frame->core.over | frame->core.layer);
    held->made_known      |= bit;
    held->made_named       = (held->made_named & ~bit)
       | (frame->window_named & bit);
@@ -1365,7 +1366,8 @@ static enum video_windows_change video_windows_made_change(
    const video_window_settings_t *b = &frame->settings[w];
    if (     a->mode != b->mode
          ||    held->made_screens[w]
-            != (frame->window_screens[w] & ~frame->core.over))
+            != (frame->window_screens[w]
+               & ~(frame->core.over | frame->core.layer)))
       return VIDEO_WINDOWS_REMAKE;
    if (a->edit != b->edit)
    {

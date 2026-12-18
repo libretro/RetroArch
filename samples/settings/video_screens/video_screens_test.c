@@ -1420,40 +1420,122 @@ static void test_xr_edit_hinge_gap_row(void)
 #ifdef VIDEO_SCREENS_RUNTIME_TEST
 int rarch_main(int argc, char *argv[], void *data);
 
+static void video_screens_test_ack(unsigned serial)
+{
+   const char *ack = getenv("RA_SCREEN_TEST_ACK");
+   if (ack)
+   {
+      char value[32];
+      snprintf(value, sizeof(value), "%u %u\n", serial,
+            (unsigned)video_driver_get_frame_count());
+      filestream_write_file(ack, value, strlen(value));
+   }
+}
+
 int video_screens_test_iterate(void)
 {
    static unsigned applied;
+   static unsigned sync_serial;
+   static uint64_t sync_target;
    const char *path = getenv("RA_SCREEN_TEST_SCRIPT");
    int result = runloop_iterate();
-   RFILE *file = path ? filestream_open(path, RETRO_VFS_FILE_ACCESS_READ,
-         RETRO_VFS_FILE_ACCESS_HINT_NONE) : NULL;
-   if (file)
+   if (sync_serial && video_driver_get_frame_count() >= sync_target)
    {
-      char text[128];
-      unsigned serial, screen, visible, i;
-      float x, scale;
-      if (filestream_gets(file, text, sizeof(text))
-            && sscanf(text, "%u %u %f %f %u",
-               &serial, &screen, &x, &scale, &visible) == 5
-            && serial > applied && screen <= RETRO_VIDEO_VIEWS_MAX)
+      applied = sync_serial;
+      sync_serial = 0;
+      video_screens_test_ack(applied);
+   }
+   else if (!sync_serial && path)
+   {
+      RFILE *file = filestream_open(path, RETRO_VFS_FILE_ACCESS_READ,
+            RETRO_VFS_FILE_ACCESS_HINT_NONE);
+      if (file)
       {
-         settings_t *settings = config_get_ptr();
-         const char *ack = getenv("RA_SCREEN_TEST_ACK");
-         char value[32];
-         for (i = 0; i < RETRO_VIDEO_VIEWS_MAX; i++)
-            if (screen == i || screen == RETRO_VIDEO_VIEWS_MAX)
+         char text[128];
+         if (filestream_gets(file, text, sizeof(text)))
+         {
+            unsigned serial, screen, visible, frames, i;
+            float x, scale;
+            char cmd[32], arg[64];
+            if (     sscanf(text, "%u %u %f %f %u",
+                     &serial, &screen, &x, &scale, &visible) == 5
+                  && serial > applied && screen <= RETRO_VIDEO_VIEWS_MAX)
             {
-               settings->floats.video_screen_xr_x[i] = x;
-               settings->floats.video_screen_xr_scale[i] = scale;
-               settings->bools.video_screen_xr_visible[i] = visible != 0;
+               settings_t *settings = config_get_ptr();
+               for (i = 0; i < RETRO_VIDEO_VIEWS_MAX; i++)
+                  if (screen == i || screen == RETRO_VIDEO_VIEWS_MAX)
+                  {
+                     settings->floats.video_screen_xr_x[i] = x;
+                     settings->floats.video_screen_xr_scale[i] = scale;
+                     settings->bools.video_screen_xr_visible[i] = visible != 0;
+                  }
+               applied = serial;
+               video_screens_test_ack(applied);
             }
-         applied = serial;
-         snprintf(value, sizeof(value), "%u %u", applied,
-               (unsigned)video_driver_get_frame_count());
-         if (ack)
-            filestream_write_file(ack, value, strlen(value));
+            else if (sscanf(text, "%u %31s %u %63s",
+                     &serial, cmd, &screen, arg) == 4
+                  && serial > applied
+                  && strcmp(cmd, "display") == 0
+                  && screen < RETRO_VIDEO_VIEWS_MAX)
+            {
+               if (strcmp(arg, "default") == 0)
+                  video_driver_screen_set(screen,
+                        VIDEO_SCREEN_PREF_BIT(VIDEO_SCREEN_PREF_DISPLAY),
+                        NULL);
+               else
+               {
+                  video_screen_values_t values;
+                  memset(&values, 0, sizeof(values));
+                  strlcpy(values.display,
+                        strcmp(arg, "auto") == 0 ? "" : arg,
+                        sizeof(values.display));
+                  video_driver_screen_set(screen,
+                        VIDEO_SCREEN_PREF_BIT(VIDEO_SCREEN_PREF_DISPLAY),
+                        &values);
+               }
+               applied = serial;
+               video_screens_test_ack(applied);
+            }
+            else if (sscanf(text, "%u %31s %63s",
+                     &serial, cmd, arg) == 3
+                  && serial > applied
+                  && strcmp(cmd, "driver") == 0)
+            {
+               settings_t *settings = config_get_ptr();
+               if (settings)
+               {
+                  strlcpy(settings->arrays.video_driver, arg,
+                        sizeof(settings->arrays.video_driver));
+                  command_event(CMD_EVENT_REINIT, NULL);
+               }
+               applied = serial;
+               video_screens_test_ack(applied);
+            }
+            else if (sscanf(text, "%u %31s %u",
+                     &serial, cmd, &frames) == 3
+                  && serial > applied
+                  && strcmp(cmd, "sync") == 0)
+            {
+               sync_serial = serial;
+               sync_target = video_driver_get_frame_count() + frames;
+               if (!frames)
+               {
+                  applied = sync_serial;
+                  sync_serial = 0;
+                  video_screens_test_ack(applied);
+               }
+            }
+            else if (sscanf(text, "%u %31s", &serial, cmd) == 2
+                  && serial > applied
+                  && strcmp(cmd, "restart") == 0)
+            {
+               command_event(CMD_EVENT_REINIT, NULL);
+               applied = serial;
+               video_screens_test_ack(applied);
+            }
+         }
+         filestream_close(file);
       }
-      filestream_close(file);
    }
    return result;
 }
@@ -5717,12 +5799,19 @@ static void test_images_get(void)
    CHECK(!images_test_get(&buf, 2, 48, 32,
             RETRO_VIDEO_SCREEN_FORMAT_ARGB8888));
    CHECK(images_test_untouched_buf(&buf));
-   CHECK(!images_test_get(&buf, 2, 513, 32, RETRO_PIXEL_FORMAT_XRGB8888));
+   CHECK(!images_test_get(&buf, 2, VIDEO_VIEWS_IMAGE_MAX + 1, 32,
+            RETRO_PIXEL_FORMAT_XRGB8888));
+   CHECK(images_test_untouched_buf(&buf));
+   CHECK(!images_test_get(&buf, 2, 32, VIDEO_VIEWS_IMAGE_MAX + 1,
+            RETRO_PIXEL_FORMAT_XRGB8888));
    CHECK(images_test_untouched_buf(&buf));
    CHECK(!images_test_get(&buf, 2, 48, 0, RETRO_PIXEL_FORMAT_XRGB8888));
    CHECK(images_test_untouched_buf(&buf));
    CHECK(!images_test_get(&buf, 8, 48, 32, RETRO_PIXEL_FORMAT_XRGB8888));
    CHECK(images_test_untouched_buf(&buf));
+   CHECK(images_test_get(&buf, 2, VIDEO_VIEWS_IMAGE_MAX, 2,
+            RETRO_PIXEL_FORMAT_XRGB8888));
+   CHECK(buf.data && buf.pitch == VIDEO_VIEWS_IMAGE_MAX * sizeof(uint32_t));
    window_test_driver.views_images     = false;
    video_state_get_ptr()->views_images = false;
    CHECK(!images_test_get(&buf, 2, 48, 32, RETRO_PIXEL_FORMAT_XRGB8888));
@@ -7002,7 +7091,7 @@ static void test_screens_layer_left_out(void)
    window_test_run();
    CHECK(screens_test_image_placed(3, 0) == 1);
    CHECK(layer_test_set(&gel, true) && images_test_left_out == 0x8);
-   CHECK(video_st->views.rules_out == 0x8 && video_st->views.layer == 0x8);
+   CHECK(!video_st->views.rules_out && video_st->views.layer == 0x8);
    for (n = 0; n < 3; n++)
    {
       images_test_repeat();
@@ -13367,6 +13456,7 @@ static bool screen_menu_layer_set(bool layer)
       screens[3].show  = RETRO_VIDEO_SCREEN_SHOW_LAYER;
       screens[3].blend = RETRO_VIDEO_SCREEN_BLEND_MULTIPLY;
       screens[3].z     = 1;
+      screens[3].flags = RETRO_VIDEO_SCREEN_FLAG_LAYER_OFF;
    }
    views[2]        = views[0];
    views[2].screen = 3;
@@ -13397,9 +13487,11 @@ static void test_screen_menu_layer_rows(void)
       VIDEO_SCREEN_PREF_BIT(VIDEO_SCREEN_PREF_DISPLAY);
    config_file_t *conf;
    file_list_t list;
+   video_screen_values_t values;
    char path[PATH_MAX_LENGTH];
    char text[64];
    unsigned windows;
+   bool default_off, explicit_auto_visible, saved_auto_visible;
    load_fixture("");
    screens_file_begin("video_views layer", path, sizeof(path));
    screens_file_write(path, stored);
@@ -13459,9 +13551,24 @@ static void test_screen_menu_layer_rows(void)
       CHECK(string_is_equal(text, VIDEO_WINDOW_DISPLAY_OFF));
       config_file_free(conf);
    }
+   video_driver_screen_set(3, display, NULL);
+   video_driver_screen_get(3, &values);
+   default_off = !prefs->set[3]
+      && string_is_equal(values.display, VIDEO_WINDOW_DISPLAY_OFF);
+   strlcpy(values.display, VIDEO_WINDOW_DISPLAY_OFF, sizeof(values.display));
+   video_driver_screen_set(3, display, &values);
    menu_action("video_screen4_display", MENU_ACTION_LEFT);
    menu_value("video_screen4_display", "Auto");
-   CHECK(prefs->set[3] == display && !prefs->values[3].display[0]);
+   video_driver_screen_get(3, &values);
+   explicit_auto_visible = prefs->set[3] == display && !values.display[0];
+   CHECK(config_save_video_screen_prefs(prefs->library_name, prefs,
+         screens_shaders()));
+   video_driver_screen_set(3, display, NULL);
+   CHECK(config_load_video_screen_prefs("video_views layer", prefs,
+         screens_shaders()));
+   video_driver_screen_get(3, &values);
+   saved_auto_visible = prefs->set[3] == display && !values.display[0];
+   CHECK(default_off && explicit_auto_visible && saved_auto_visible);
    /* On Auto with the windows on: no window of its own to set up */
    window_test_run();
    memset(&list, 0, sizeof(list));
@@ -17319,6 +17426,94 @@ static void test_screen_shader_lifecycle(void)
    screens_test_presets_end();
 }
 
+/* Multi-hop OVER -> LAYER -> OVER -> root chains route onto the
+ * outermost root's window even when the outer inset has a lower screen
+ * index than the intermediate inset. */
+static void test_window_multihop_over_layer_over(void)
+{
+   static struct retro_video_view views[5];
+   static struct retro_video_screen screens[5];
+   struct retro_video_views map;
+   video_window_display_t monitors[2];
+   video_screen_values_t v;
+   video_driver_state_t *video_st = video_state_get_ptr();
+   unsigned disp_bit = VIDEO_SCREEN_PREF_BIT(VIDEO_SCREEN_PREF_DISPLAY);
+   unsigned i;
+
+   screens_test_core();
+   window_test_begin();
+   video_st->views_images = true;
+   video_driver_views_publish_caps(
+         VIDEO_VIEWS_CAP_BLENDS | VIDEO_VIEWS_CAP_UPRIGHT);
+
+   memset(views, 0, sizeof(views));
+   memset(screens, 0, sizeof(screens));
+   memset(&map, 0, sizeof(map));
+   for (i = 0; i < 5; i++)
+   {
+      views[i].x      = i;
+      views[i].y      = 0;
+      views[i].width  = 1;
+      views[i].height = 2;
+      views[i].screen = i;
+   }
+   screens[2].show   = RETRO_VIDEO_SCREEN_SHOW_OVER;
+   screens[2].base   = 3;
+   screens[3].show   = RETRO_VIDEO_SCREEN_SHOW_LAYER;
+   screens[3].base   = 4;
+   screens[3].blend  = RETRO_VIDEO_SCREEN_BLEND_ALPHA;
+   screens[3].x      = 0.0f;
+   screens[3].y      = 0.0f;
+   screens[3].width  = 1.0f;
+   screens[3].height = 1.0f;
+   map.views         = views;
+   map.num_views     = 5;
+   map.flags         = RETRO_VIDEO_VIEWS_FLAG_SCREENS;
+   map.screens       = screens;
+   map.num_screens   = 5;
+   CHECK(video_driver_set_views(&map));
+
+   /* Root 1 on Main; Screen 4 (user) over Screen 1; Layer 3 on Screen 4;
+    * Screen 2 (core OVER, index 2 < 4) on Layer 3. */
+   memset(&v, 0, sizeof(v));
+   strlcpy(v.display, VIDEO_WINDOW_DISPLAY_MAIN, sizeof(v.display));
+   video_driver_screen_set(1, disp_bit, &v);
+   strlcpy(v.display, "over:2", sizeof(v.display));
+   video_driver_screen_set(4, disp_bit, &v);
+
+   window_test_run();
+   CHECK(window_test_seen.core.over == ((1u << 2) | (1u << 4)));
+   CHECK(window_test_seen.core.layer == (1u << 3));
+   CHECK(!window_test_seen.plan.separate_mask);
+   CHECK(window_test_seen.settings[2].mode == VIDEO_WINDOW_ATTACHED);
+
+   /* Root 1 on a separate display: both inset 4 and outer inset 2 (index 2 < 4)
+    * follow root 1 into window 1 without detaching screen 2. */
+   window_test_display(&monitors[0], 1, VIDEO_WINDOW_CONNECTION_UNKNOWN,
+         true, "\\\\.\\DISPLAY1");
+   window_test_display(&monitors[1], 2, VIDEO_WINDOW_CONNECTION_UNKNOWN,
+         false, "\\\\.\\DISPLAY2");
+   monitors[0].monitor = monitors[1].monitor = true;
+   monitors[0].dims    = monitors[1].dims    = VIDEO_SCALE_PACK(1920, 1080);
+   monitors[1].pos     = VIDEO_POS_PACK(1920, 0);
+   video_driver_publish_window_displays(monitors, 2);
+   strlcpy(v.display, "\\\\.\\DISPLAY2", sizeof(v.display));
+   video_driver_screen_set(1, disp_bit, &v);
+   window_test_run();
+   CHECK(window_test_seen.plan.separate_mask == (1u << 1));
+   CHECK(window_test_seen.window_screens[1]
+         == ((1u << 1) | (1u << 2) | (1u << 4)));
+   CHECK(!window_test_seen.window_screens[2]);
+   CHECK(!window_test_seen.window_screens[4]);
+
+   video_driver_screen_set(1, disp_bit, NULL);
+   video_driver_screen_set(4, disp_bit, NULL);
+   video_driver_publish_window_displays(NULL, 0);
+   video_driver_views_publish_caps(0);
+   window_test_end();
+   screens_test_core_done();
+}
+
 /* A UI layer in another window lays out at its target's size, waiting
  * or not; one in the main window at the main window's UI size */
 static void test_window_ui_layer_dims(void)
@@ -19130,6 +19325,7 @@ int main(int argc, char **argv)
    test_screen_shader_notify();
    test_screen_shader_main_changed();
    test_screen_shader_lifecycle();
+   test_window_multihop_over_layer_over();
    test_screen_frame_snapshot();
    test_xr_screen_menu();
    test_xr_menu_map_change();

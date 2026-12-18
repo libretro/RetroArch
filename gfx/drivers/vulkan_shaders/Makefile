@@ -17,7 +17,7 @@ SPIRV += yuv420_to_rgba16f.comp.inc yuv_image_to_rgba16f.comp.inc
 # SPIRV-Cross to print the SPIR-V: each source as C string literals.
 GLSL_SRC := alpha_blend.vert alpha_blend.frag alpha_blend_linear.frag \
             mesh.vert music_mesh.vert music_mesh.frag font.frag stereo_anaglyph.frag stereo_interlaced.frag \
-            stock_rect.frag opaque.vert opaque.frag hdr_scrgb.vert \
+            stock_rect.frag views_compose.frag opaque.vert opaque.frag hdr_scrgb.vert \
             hdr_scrgb.frag effects/pipeline_ribbon.vert effects/pipeline_ribbon.frag \
             effects/pipeline_ribbon_simple.vert effects/pipeline_ribbon_simple.frag \
             effects/pipeline_snow_simple.frag \
@@ -40,6 +40,19 @@ effects/xmb_plastic.frag.inc effects/xmb_font.frag.inc: ../xmb_plastic.h
 
 effects/pipeline_ribbon.vert.src.inc effects/pipeline_ribbon.frag.src.inc: ../menu_ribbon_shader.h
 effects/xmb_plastic.frag.src.inc effects/xmb_font.frag.src.inc: ../xmb_plastic.h
+
+views_compose.frag.inc: views_compose.frag Makefile
+	$(GLSLANG) $(GLSLFLAGS) -o $@ $<
+	$(OPTIMIZE)
+	{ echo '#ifndef VULKAN_VIEWS_COMPOSE_FRAG_INC'; echo '#define VULKAN_VIEWS_COMPOSE_FRAG_INC'; cat $@; echo '#endif'; } > $@.tmp
+	mv $@.tmp $@
+
+views_compose.frag.src.inc: views_compose.frag Makefile
+	od -An -v -tu1 $< | sed 's/ *$$/,/; s/  */,/g; s/^,//' > $@
+	echo 0 >> $@
+	$(PYTHON) ../../../tools/glsl_minify.py --input $@ --output $@
+	{ echo '#ifndef VULKAN_VIEWS_COMPOSE_FRAG_SRC_INC'; echo '#define VULKAN_VIEWS_COMPOSE_FRAG_SRC_INC'; cat $@; echo '#endif'; } > $@.tmp
+	mv $@.tmp $@
 
 music_mesh.vert.src.inc effects/pipeline_ribbon.vert.src.inc effects/pipeline_ribbon.frag.src.inc effects/xmb_plastic.frag.src.inc effects/xmb_font.frag.src.inc: %.src.inc: %
 	$(GLSLANG) -E $< | sed '/^#extension GL_GOOGLE_include_directive/d; /^#line/d' | od -An -v -tu1 | sed 's/ *$$/,/; s/  */,/g; s/^,//' > $@

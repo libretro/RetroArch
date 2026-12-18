@@ -122,6 +122,9 @@ bool video_driver_thread_wrapper_active(void) { return false; }
 void video_driver_update_viewport(struct video_viewport *vp, bool force_full,
       bool keep_aspect, bool y_down)
 { (void)vp; (void)force_full; (void)keep_aspect; (void)y_down; }
+void video_driver_views_publish_caps(unsigned caps) { (void)caps; }
+void video_driver_views_without_blends(video_frame_info_t *info, unsigned dims)
+{ (void)info; (void)dims; }
 unsigned video_driver_window_generation(void) { return 0; }
 int video_driver_get_screen_names(video_views_names_t *out)
 { memset(out, 0, sizeof(*out)); return 0; }
@@ -138,6 +141,20 @@ video_views_layout_t *video_driver_window_layout_lent(
    if (out)
       video_driver_window_layout_screens(frame, settings, screens, dims,
             out);
+   return out;
+}
+void (*stub_window_layout_caps_hook)(unsigned caps,
+      video_views_layout_t *out);
+
+video_views_layout_t *video_driver_window_layout_lent_caps(
+      const video_windows_frame_t *frame,
+      const video_views_layout_settings_t *settings, unsigned window,
+      unsigned screens, unsigned dims, unsigned caps)
+{
+   video_views_layout_t *out = video_driver_window_layout_lent(frame, settings,
+         window, screens, dims);
+   if (out && stub_window_layout_caps_hook)
+      stub_window_layout_caps_hook(caps, out);
    return out;
 }
 video_views_layout_t *video_driver_window_layout_blank(unsigned window,

@@ -42,6 +42,13 @@ typedef unsigned GLbitfield;
 #define GL_TEXTURE_WRAP_T            0x2803
 #define GL_CLAMP_TO_EDGE             0x812F
 #define GL_RGBA8                     0x8058
+#define GL_FALSE                     0
+#define GL_TRUE                      1
+
+#ifndef VIDEO_NOINLINE
+#define VIDEO_NOINLINE
+#endif
+#define MAT_ELEM_4X4(mat, r, c) ((mat).data[4 * (c) + (r)])
 
 #define GL3_FLAG_HW_RENDER_BOTTOM_LEFT (1 << 0)
 
@@ -96,12 +103,18 @@ typedef struct gl3
       GLenum tex_format[RETRO_VIDEO_VIEWS_MAX];
       unsigned copied;
       unsigned image_drawn;
+      video_views_target_t member_target;
+      struct { GLuint fbo, tex; } member;
    } views;
    struct
    {
       GLuint alpha_blend;
       struct gl3_buffer_locations alpha_blend_loc;
+      GLuint views_compose;
+      GLuint stock_rect;
    } pipelines;
+   gl3_filter_chain_t *filter_chain;
+   GLuint white_texture;
    struct
    {
       gl_openxr_t *host;
@@ -117,6 +130,8 @@ typedef struct gl3
          unsigned num_insets;
          unsigned stock_screens;
          unsigned nearest;
+         const void *main_chain;
+         uint32_t preset_gen[RETRO_VIDEO_SCREENS_MAX][2];
          bool published;
       } shown[VIDEO_XR_MAX_SLOTS];
       unsigned stock_screens;
@@ -232,6 +247,41 @@ static void glClearColor(GLfloat r, GLfloat g, GLfloat b, GLfloat a)
    (void)a;
 }
 static void glClear(GLbitfield mask) { (void)mask; clears++; }
+static void glColorMask(GLboolean r, GLboolean g, GLboolean b, GLboolean a)
+{
+   (void)r; (void)g; (void)b; (void)a;
+}
+static void gl3_filter_chain_set_scissor(gl3_filter_chain_t *chain,
+      const struct gl3_viewport *vp)
+{
+   (void)chain;
+   if (vp)
+   {
+      scissors++;
+      last_scissor_pos  = vp->pos;
+      last_scissor_dims = vp->dims;
+   }
+}
+static void gl3_views_compose_draw(gl3_t *gl, GLuint target,
+      const struct gl3_filter_chain_texture *src,
+      const struct retro_video_view *v, bool bottom_up,
+      const struct gl3_viewport *vp, const struct gl3_viewport *cut,
+      const float *mvp, bool smooth, const float *compose)
+{
+   (void)gl; (void)target; (void)src; (void)v; (void)bottom_up;
+   (void)vp; (void)cut; (void)mvp; (void)smooth; (void)compose;
+   quads_drawn++;
+}
+static void gl3_stock_rect_draw(gl3_t *gl,
+      const struct gl3_filter_chain_texture *src,
+      const struct retro_video_view *v, bool bottom_up,
+      const struct gl3_viewport *vp, const struct gl3_viewport *cut,
+      const float *mvp, bool smooth)
+{
+   (void)gl; (void)src; (void)v; (void)bottom_up;
+   (void)vp; (void)cut; (void)mvp; (void)smooth;
+   quads_drawn++;
+}
 static void glGenSamplers(GLsizei n, GLuint *samplers)
 {
    (void)n;
@@ -977,6 +1027,81 @@ static void test_image_layers(void)
    CHECK(frames_ended == 1 && gl.views.image_drawn == 0);
 }
 
+/* Stereo right-eye view[1] preset_gen changes invalidate a paused slot
+ * for both a stereo root and a stereo packed layer, and a blended stack
+ * layer whose member_target is unmade skips offscreen passes and
+ * end_frame. */
+static void test_stack_stereo_preset_gen_and_gate(void)
+{
+   gl3_t gl;
+   gl3_filter_chain_t *chains[RETRO_VIDEO_VIEWS_MAX];
+   unsigned dims = VIDEO_SCALE_PACK(64, 32);
+
+   memset(chains, 0, sizeof(chains));
+   chains[0] = FRAME_CHAIN;
+   chains[1] = FRAME_CHAIN;
+   chains[2] = FRAME_CHAIN;
+   chains[3] = FRAME_CHAIN;
+
+   reset(&gl);
+   plan(dims, 1, 0.0f);
+   planned.slots[0].layers = 2;
+   planned.slots[0].view[0] = 0;
+   planned.slots[0].view[1] = 1;
+   planned.slots[0].stack  = true;
+   planned.slots[0].rect.x = 0.0;
+   planned.slots[0].rect.y = 0.0;
+   planned.slots[0].rect.w = 1.0;
+   planned.slots[0].rect.h = 1.0;
+   planned.num_insets      = 1;
+   memset(&planned.insets[0], 0, sizeof(planned.insets[0]));
+   planned.insets[0].slot    = 0;
+   planned.insets[0].screen  = 1;
+   planned.insets[0].layer   = true;
+   planned.insets[0].blend   = RETRO_VIDEO_SCREEN_BLEND_ALPHA;
+   planned.insets[0].opacity = 1.0f;
+   planned.insets[0].rect.x  = 0.25;
+   planned.insets[0].rect.y  = 0.25;
+   planned.insets[0].rect.w  = 0.5;
+   planned.insets[0].rect.h  = 0.5;
+   planned.insets[0].view[0] = 2;
+   planned.insets[0].view[1] = 3;
+   gl.xr.own.own[0]          = FRAME_CHAIN;
+   gl.xr.own.own_gen[0]      = 1;
+   gl.xr.own.own[1]          = FRAME_CHAIN;
+   gl.xr.own.own_gen[1]      = 1;
+   gl.xr.own.own[2]          = IMAGE_CHAIN;
+   gl.xr.own.own_gen[2]      = 1;
+   gl.xr.own.own[3]          = IMAGE_CHAIN;
+   gl.xr.own.own_gen[3]      = 1;
+   gl.views.member_target.made = false;
+
+   /* Unmade member_target: blended layer 1 skips offscreen passes and end_frame;
+    * stereo root views 0 and 1 still run and end once each. */
+   draw_views(&gl, true, chains);
+   CHECK(offscreen_passes == 2 && viewport_passes == 2 && frames_ended == 2);
+   CHECK(published[0] == 1);
+
+   /* Same paused frame stays cached. */
+   draw_views(&gl, false, chains);
+   CHECK(published[0] == 1);
+
+   /* Right-eye preset_gen change on stereo root view[1] invalidates slot 0. */
+   gl.xr.own.own_gen[1] = 2;
+   draw_views(&gl, false, chains);
+   CHECK(published[0] == 2);
+
+   /* Right-eye preset_gen change on stereo packed layer view[1] invalidates slot 0. */
+   gl.xr.own.own_gen[3] = 2;
+   draw_views(&gl, false, chains);
+   CHECK(published[0] == 3);
+
+   /* Clearing right-eye own chain on view[1] also invalidates slot 0. */
+   gl.xr.own.own[1] = NULL;
+   draw_views(&gl, false, chains);
+   CHECK(published[0] == 4);
+}
+
 int main(void)
 {
    test_direct();
@@ -995,6 +1120,7 @@ int main(void)
    test_image_inset();
    test_image_chain();
    test_image_layers();
-   printf("%u failed (16 GL3 headset draw cases)\n", failures);
+   test_stack_stereo_preset_gen_and_gate();
+   printf("%u failed (17 GL3 headset draw cases)\n", failures);
    return failures ? 1 : 0;
 }

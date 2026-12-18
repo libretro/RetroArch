@@ -267,6 +267,14 @@ typedef struct video_thread_private
    struct video_thread_rec *rec;
    struct video_thread_rec *rec_retired;
    struct video_thread_rec *rec_slot[2];
+   video_views_redraw_t retained_views;
+   unsigned retained_dims;
+   bool retained_valid;
+   retro_atomic_int_t consumed_replay;
+   const void *stock_pixels;
+   unsigned stock_dims;
+   size_t stock_pitch;
+   unsigned stock_replay;
    struct
    {
       uint8_t *data;
@@ -323,11 +331,15 @@ static INLINE bool video_thread_mem_held(thread_video_t *thr, int i)
        || i == thr->frame.spare_mem;
 }
 
+#define VIDEO_THREAD_STOCK_CONSUMED INT_MIN
+
 /* Main thread: whether frame buffer @i may be written now. One held
  * twice is read through each holder: never written. */
 static INLINE bool video_thread_mem_writable(thread_video_t *thr, int i)
 {
+   int loan = retro_atomic_load_acquire_int(&thr->frame.stock_loan);
    return i >= 0 && !retro_atomic_load_acquire_int(&thr->frame.mem[i].busy)
+      && loan != i + 1 && loan != -(i + 1)
       && (i == thr->frame.slot[0].mem) + (i == thr->frame.slot[1].mem)
          + (i == thr->frame.spare_mem) < 2;
 }
@@ -1361,13 +1373,16 @@ static void video_thread_views_apply(thread_video_t *thr, unsigned count)
 static void video_thread_set_view_count(thread_video_t *thr,
       unsigned count)
 {
+   const video_views_redraw_t *held =
+      &((video_thread_private_t*)thr)->retained_views;
    int st         = video_thread_ring_load(thr);
    unsigned older = VIDEO_THREAD_RING_BUSY_OF(st)
       + VIDEO_THREAD_RING_PENDING_OF(st);
-   if (count < thr->views_count && older)
+   if (count < thr->views_count
+         && (older || (held->presented && held->core.num_views > count)))
    {
       thr->views_shrink_to   = count;
-      thr->views_shrink_left = older;
+      thr->views_shrink_left = older ? older : 1;
    }
    else
       video_thread_views_apply(thr, count);
@@ -2520,6 +2535,107 @@ bool video_thread_is_video_thread(void)
    return thr && video_thread_is_self(thr);
 }
 
+const video_views_redraw_t *video_thread_retained_views(unsigned *dims)
+{
+   video_thread_private_t *priv = (video_thread_private_t*)video_state_get_ptr()->data;
+   if (dims)
+      *dims = priv->retained_dims;
+   return priv->retained_valid ? &priv->retained_views : NULL;
+}
+
+bool video_thread_cached_replay_consumed(unsigned replay)
+{
+   video_driver_state_t *video_st = video_state_get_ptr();
+   video_thread_private_t *priv = (video_thread_private_t*)video_st->data;
+   return video_st->thread_wrapper_active && priv
+      && (unsigned)retro_atomic_load_acquire_int(&priv->consumed_replay) == replay;
+}
+
+/* The worker may finish an already claimed pool borrow, but the
+ * producer does not wait for it or replace its descriptor. */
+static bool video_thread_stock_withdraw(thread_video_t *thr)
+{
+   int loan = retro_atomic_load_acquire_int(&thr->frame.stock_loan);
+   return loan == 0 || loan == VIDEO_THREAD_STOCK_CONSUMED || (loan > 0
+         && retro_atomic_cas_int(&thr->frame.stock_loan, loan, 0));
+}
+
+enum video_thread_stock_replay video_thread_stock_claim(unsigned replay)
+{
+   video_driver_state_t *video_st = video_state_get_ptr();
+   video_thread_private_t *priv = (video_thread_private_t*)video_st->data;
+   int loan;
+
+   if (!video_st->thread_wrapper_active || !priv || priv->stock_replay != replay)
+      return VIDEO_THREAD_STOCK_UPLOAD;
+   loan = retro_atomic_load_acquire_int(&priv->base.frame.stock_loan);
+   if (loan == VIDEO_THREAD_STOCK_CONSUMED)
+      return VIDEO_THREAD_STOCK_REPEAT;
+   if (loan == 0 || (loan > 0
+         && retro_atomic_cas_int(&priv->base.frame.stock_loan, loan, 0)))
+      return VIDEO_THREAD_STOCK_UPLOAD;
+   return VIDEO_THREAD_STOCK_IN_FLIGHT;
+}
+
+void video_thread_stock_offer(const void *data, unsigned dims, size_t pitch,
+      unsigned replay)
+{
+   video_thread_private_t *priv = (video_thread_private_t*)video_state_get_ptr()->data;
+   thread_video_t *thr = (thread_video_t*)priv;
+   unsigned bpp, height;
+   int lent, mem;
+   size_t row, room;
+   uintptr_t ptr, base;
+
+   if (!thr || !video_thread_stock_withdraw(thr) || (lent = thr->frame.lent) < 0)
+      return;
+   mem = lent == VIDEO_THREAD_LEND_SPARE ? thr->frame.spare_mem
+      : thr->frame.slot[lent].mem;
+   if (!video_thread_mem_writable(thr, mem))
+      return;
+   /* Only the normal ring owns the GPU's mapping through its fence. */
+   if (thr->frame.mem[mem].id)
+      return;
+   ptr = (uintptr_t)data;
+   base = (uintptr_t)thr->frame.mem[mem].ptr;
+   bpp = thr->info.source_fp16 ? 8 : (thr->info.rgb32 ? 4 : 2);
+   row = (size_t)VIDEO_SCALE_W(dims) * bpp;
+   height = VIDEO_SCALE_H(dims);
+   if (ptr < base || ptr - base >= thr->frame.buffer_size
+         || !row || !height || pitch < row || pitch > UINT_MAX)
+      return;
+   room = thr->frame.buffer_size - (ptr - base);
+   if (room < row || height - 1 > (room - row) / pitch)
+      return;
+   priv->stock_pixels = data;
+   priv->stock_dims = dims;
+   priv->stock_pitch = pitch;
+   priv->stock_replay = replay;
+   retro_atomic_store_release_int(&thr->frame.stock_loan, mem + 1);
+}
+
+const void *video_thread_stock_take(unsigned dims, size_t pitch, unsigned replay)
+{
+   video_thread_private_t *priv = (video_thread_private_t*)video_state_get_ptr()->data;
+   thread_video_t *thr = (thread_video_t*)priv;
+   int loan = retro_atomic_load_acquire_int(&thr->frame.stock_loan);
+   if (loan <= 0 || !retro_atomic_cas_int(&thr->frame.stock_loan, loan, -loan))
+      return NULL;
+   if (priv->stock_replay == replay && priv->stock_dims == dims
+         && priv->stock_pitch == pitch)
+      return priv->stock_pixels;
+   retro_atomic_store_release_int(&thr->frame.stock_loan, 0);
+   return NULL;
+}
+
+void video_thread_stock_release(bool consumed)
+{
+   thread_video_t *thr = (thread_video_t*)video_state_get_ptr()->data;
+   /* Release the buffer without losing the receipt for this ticket. */
+   retro_atomic_store_release_int(&thr->frame.stock_loan,
+         consumed ? VIDEO_THREAD_STOCK_CONSUMED : 0);
+}
+
 void video_thread_async_poll(void)
 {
    video_driver_state_t *video_st = video_state_get_ptr();
@@ -2953,10 +3069,37 @@ static void video_thread_tex_retire_run(thread_video_t *thr,
       if (thr->lend_used)
          video_thread_lend_forget(thr, list->id);
       if (thr->poke && thr->poke->unload_texture && thr->driver_data)
+      {
+         unsigned s;
+         video_views_map_t *core = &((video_thread_private_t*)thr)->retained_views.core;
+         for (s = 0; s < RETRO_VIDEO_VIEWS_MAX; s++)
+            if (core->image_tex[s] == list->id)
+            {
+               core->image_tex[s] = 0;
+               core->image_gen[s] = 0;
+               core->image_argb  &= ~(1u << s);
+            }
          thr->poke->unload_texture(thr->driver_data, false, list->id);
+      }
       free(list);
       list = next;
    }
+}
+
+/* A NULL push may rearrange screens only if it describes the packing
+ * still held by the backend. The slot can follow a dropped real push. */
+static bool video_thread_views_same_packing(const video_views_redraw_t *a,
+      const video_views_redraw_t *b)
+{
+   if (a->presented != b->presented)
+      return false;
+   return !a->presented || (a->core_dims == b->core_dims
+         && a->core.num_views == b->core.num_views
+         && a->core.num_screens == b->core.num_screens
+         && !memcmp(a->core.views, b->core.views,
+               a->core.num_views * sizeof(a->core.views[0]))
+         && !memcmp(a->scaled, b->scaled,
+               a->core.num_views * sizeof(a->scaled[0])));
 }
 
 bool video_thread_async_retire(video_thread_async_load_t *n)
@@ -3293,6 +3436,12 @@ static void video_thread_loop(void *data)
             {
                unsigned out_dims_o;
                bool ret;
+               video_thread_private_t *priv = (video_thread_private_t*)thr;
+               const video_views_redraw_t *views = &thr->frame.slot[slot].views;
+               bool dupe = thr->frame.slot[slot].dupe;
+               unsigned consumed_dims = thr->frame.slot[slot].dims;
+               bool keep_views = dupe && (thr->frame.slot[slot].refused_pixels
+                     || !video_thread_views_same_packing(views, &priv->retained_views));
                video_frame_info_t *video_info = &thr->frame.slot[slot].video_info;
 
                /* The frame info was built on the main thread when the
@@ -3320,6 +3469,12 @@ static void video_thread_loop(void *data)
                 * value carried from the main thread is whatever it read
                 * when the frame was built and is superseded here. */
                video_info->swap_count = thr->video_st->swap_count;
+               if (keep_views)
+               {
+                  video_driver_redraw_views(video_info, priv->retained_dims,
+                        &priv->retained_views);
+                  video_info->frame_repeat = true;
+               }
 #ifdef HAVE_VIDEO_WINDOWS
                /* The snapshot the driver's window layouts are drawn
                 * from */
@@ -3388,7 +3543,8 @@ static void video_thread_loop(void *data)
                      ? ((video_thread_private_t*)thr)->packed[slot].data
                      : thr->frame.slot[slot].buffer
                             + thr->frame.slot[slot].offset;
-                  unsigned fdims    = thr->frame.slot[slot].dims;
+                  unsigned fdims    = keep_views && priv->retained_dims
+                     ? priv->retained_dims : thr->frame.slot[slot].dims;
                   unsigned fpitch   = thr->frame.slot[slot].pitch;
                   bool convert_lent = false;
                   /* A dupe of a hardware frame draws the last presented
@@ -3424,6 +3580,7 @@ static void video_thread_loop(void *data)
                      *thr->frame.slot[slot].msg
                         ? thr->frame.slot[slot].msg : NULL,
                      video_info);
+                  consumed_dims = fdims;
                   if (convert_lent)
                      retro_atomic_store_release_size(
                            &thr->video_st->frame_cache_keeper, 0);
@@ -3442,6 +3599,19 @@ static void video_thread_loop(void *data)
                      frame_mem = thr->frame.slot[slot].mem;
                }
 
+               if (ret && !video_info->frame_not_consumed && !keep_views)
+               {
+                  priv->retained_valid = true;
+                  if (priv->retained_views.serial != views->serial)
+                     priv->retained_views = *views;
+                  if (!dupe)
+                  {
+                     priv->retained_dims = consumed_dims;
+                     if (video_info->cached_replay)
+                        retro_atomic_store_release_int(&priv->consumed_replay,
+                              (int)video_info->cached_replay);
+                  }
+               }
                ret_frame  = ret;
                render_took = CPU_FEATURES_MARK_TO_USEC(
                      CPU_FEATURES_MARK() - render_start);
@@ -3668,8 +3838,15 @@ static void video_thread_loop(void *data)
          }
          /* Before the slot goes: whoever waited for an idle ring may
           * use the driver the moment it sees one */
-         if (thr->views_shrink_left && !--thr->views_shrink_left)
-            video_thread_views_apply(thr, thr->views_shrink_to);
+         if (thr->views_shrink_left)
+         {
+            const video_views_redraw_t *held =
+               &((video_thread_private_t*)thr)->retained_views;
+            if (thr->views_shrink_left > 1)
+               thr->views_shrink_left--;
+            else if (!held->presented || held->core.num_views <= thr->views_shrink_to)
+               video_thread_views_apply(thr, thr->views_shrink_to);
+         }
          video_thread_ring_complete(thr);
 
          if (tex_retire)
@@ -4579,8 +4756,13 @@ static VIDEO_NOINLINE bool video_thread_frame_replay(thread_video_t *thr,
        * covered by its enclosing frame's slot fence. */
       if (hw_slot >= 0)
          video_thread_hw_before_frame(thr, hw_slot, true);
-      return thr->driver->frame(thr->driver_data, frame_,
-         dims, frame_count, pitch, msg, video_info);
+      if (!thr->driver->frame(thr->driver_data, frame_,
+               dims, frame_count, pitch, msg, video_info))
+         return false;
+      if ((!video_info || !video_info->frame_not_consumed)
+            && frame_ && frame_ != RETRO_HW_FRAME_BUFFER_VALID)
+         ((video_thread_private_t*)thr)->retained_dims = dims;
+      return true;
    }
 
    return false;
@@ -4698,6 +4880,8 @@ static bool video_thread_frame(void *data, const void *frame_,
       return video_thread_frame_replay(thr, frame_, dims, frame_count,
             pitch, msg, video_info, filter_bpp, convert);
 
+   if (frame_ || thr->movie_next.pending)
+      video_thread_stock_withdraw(thr);
    /* Asynchronous uploads that finished since the last frame reach
     * their owners before the frame that may draw with them. Their
     * owners are main-thread code, so this is after the video thread's
@@ -5050,6 +5234,7 @@ static bool video_thread_frame(void *data, const void *frame_,
        * frame from some earlier push, and must not be shown as this
        * one. */
       thr->frame.slot[slot].dupe    = !zero_copy && !src && hw_slot < 0;
+      thr->frame.slot[slot].refused_pixels = frame_ && !src;
       /* Textures released since the last handoff ride with this frame,
        * ahead of any the slot still carries from a frame it held that
        * was replaced before the video thread drew it */
@@ -5077,7 +5262,10 @@ static bool video_thread_frame(void *data, const void *frame_,
        * video_driver_st and runloop_state. */
       if (video_info)
       {
+         const video_views_redraw_t *views = &thr->video_st->views_published;
          thr->frame.slot[slot].video_info = *video_info;
+         if (thr->frame.slot[slot].views.serial != views->serial)
+            thr->frame.slot[slot].views = *views;
 #ifdef HAVE_OZONE
          if (video_info->menu.ozone_color_theme)
             thr->frame.slot[slot].video_info.menu.ozone_color_theme =
@@ -5311,6 +5499,7 @@ static bool video_thread_init(thread_video_t *thr,
    mpsc_stack_init(&thr->async.in);
    mpsc_stack_init(&thr->async.out);
    retro_atomic_int_init(&thr->send_cmd, CMD_VIDEO_NONE);
+   retro_atomic_int_init(&thr->frame.stock_loan, 0);
    retro_atomic_int_init(&thr->repeat_request, 0);
    retro_atomic_int_init(&thr->repeat_group, 0);
    retro_atomic_int_init(&thr->drain_pending, 0);
@@ -6134,15 +6323,19 @@ static bool video_thread_frame_slots_fit(thread_video_t *thr,
       bool rgb32, unsigned input_scale)
 {
    unsigned i;
+   bool withdrawn;
    uint8_t *buf[2];
    size_t size = (size_t)input_scale * RARCH_SCALE_BASE;
    size       *= size;
    size       *= thr->info.source_fp16 ? 8 :
       (rgb32 ? sizeof(uint32_t) : sizeof(uint16_t));
 
+   /* A worker redraw may still read the stock loan; only replacing
+    * the buffers needs it back. */
+   withdrawn = video_thread_stock_withdraw(thr);
    if (size <= thr->frame.buffer_size)
       return true;
-   if (thr->frame.lent >= 0)
+   if (!withdrawn || thr->frame.lent >= 0)
       return false;
 
    buf[0] = video_thread_host_alloc(size);

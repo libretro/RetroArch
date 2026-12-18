@@ -270,6 +270,8 @@ typedef struct
    struct
    {
       video_views_chains_t chains;
+      unsigned compose_used;
+      unsigned compose_used_cur;
    } views;
    struct
    {
@@ -296,8 +298,15 @@ static struct
    D3D11RenderTargetView rendered_rtv;
    const video_views_layout_t *rendered_layout;
    unsigned rendered_imaged;
+   bool rendered_compose;
    unsigned renders;
    unsigned generation;
+   unsigned layout_caps[4];
+   unsigned layout_calls;
+   bool can_compose;
+   bool prepare_fail_once;
+   bool prepare_failed;
+   uint8_t prepare_used;
 } fe;
 
 video_views_layout_t *video_driver_lend_window_layout(unsigned w)
@@ -324,13 +333,37 @@ void video_driver_attach_windows(unsigned screens, unsigned retry)
 {
    fe.attached |= screens;
 }
+video_views_layout_t *video_driver_window_layout_lent_caps(
+      const video_windows_frame_t *f,
+      const video_views_layout_settings_t *settings, unsigned w,
+      unsigned screens, unsigned dims, unsigned caps)
+{
+   video_views_layout_t *out = video_driver_lend_window_layout(w);
+   if (fe.layout_calls < 4)
+      fe.layout_caps[fe.layout_calls] = caps;
+   fe.layout_calls++;
+   video_driver_window_layout_screens(f, settings, screens, dims, out);
+   return out;
+}
 video_views_layout_t *video_driver_window_layout_lent(
       const video_windows_frame_t *f,
       const video_views_layout_settings_t *settings, unsigned w,
       unsigned screens, unsigned dims)
 {
-   video_views_layout_t *out = video_driver_lend_window_layout(w);
-   video_driver_window_layout_screens(f, settings, screens, dims, out);
+   return video_driver_window_layout_lent_caps(f, settings, w, screens,
+         dims, f->core.stack.caps);
+}
+unsigned video_views_stack_members(const video_views_map_t *map,
+      unsigned roots)
+{
+   unsigned s;
+   unsigned out = roots;
+   if (!map || !map->stack.count)
+      return out;
+   for (s = 0; s < RETRO_VIDEO_SCREENS_MAX; s++)
+      if (     (map->layer & (1u << s))
+            && (roots & (1u << map->stack.layers[s].root)))
+         out |= 1u << s;
    return out;
 }
 video_views_layout_t *video_driver_window_layout_blank(unsigned w,
@@ -452,6 +485,46 @@ static void d3d11_render_overlay(d3d11_video_t *d3d11,
    mark('o');
 }
 
+static bool d3d11_window_can_compose(const d3d11_video_t *d3d11,
+      const video_frame_info_t *video_info,
+      const struct d3d11_views_src *src)
+{
+   (void)d3d11;
+   (void)video_info;
+   (void)src;
+   return fe.can_compose;
+}
+
+static bool d3d11_window_prepare_compose(d3d11_video_t *d3d11,
+      const video_frame_info_t *video_info, struct d3d11_window *win,
+      const video_views_layout_t *layout, d3d11_chain_t **chains,
+      const video_views_picks_t *picks, unsigned direct, bool all_areas,
+      unsigned target_dims, bool blend, unsigned content,
+      bool can_compose, bool *win_stack, bool *win_unorm, bool *in_place)
+{
+   (void)video_info;
+   (void)layout;
+   (void)chains;
+   (void)picks;
+   (void)direct;
+   (void)all_areas;
+   (void)target_dims;
+   (void)blend;
+   (void)content;
+   (void)in_place;
+   *win_unorm = false;
+   if (can_compose && fe.prepare_fail_once && !fe.prepare_failed)
+   {
+      fe.prepare_failed = true;
+      win->compose_used = 0;
+      return false;
+   }
+   *win_stack = can_compose;
+   win->compose_used = can_compose ? fe.prepare_used : 0;
+   d3d11->views.compose_used |= win->compose_used;
+   return true;
+}
+
 static unsigned d3d11_views_render(d3d11_video_t *d3d11,
       const video_frame_info_t *video_info,
       const video_views_layout_t *layout, unsigned dims,
@@ -461,9 +534,10 @@ static unsigned d3d11_views_render(d3d11_video_t *d3d11,
       bool blend, const struct d3d11_views_src *src)
 {
    fe.renders++;
-   fe.rendered_rtv    = rtv;
-   fe.rendered_layout = layout;
-   fe.rendered_imaged = src->imaged;
+   fe.rendered_rtv     = rtv;
+   fe.rendered_layout  = layout;
+   fe.rendered_imaged  = src->imaged;
+   fe.rendered_compose = src->compose;
    memcpy(fe.rendered, chains, sizeof(fe.rendered));
    return 0;
 }
@@ -719,6 +793,38 @@ int main(void)
    fe.create_ok = false;
    run_frame(true, main_chains, true);
    CHECK(!d3d11.windows.held.live && fe.attached == (1u << 1) && warnings);
+
+   /* Stack window: passes stack caps when composable, strips blends on
+    * compose target failure, preserves compose_used while kept */
+   reset(0);
+   frame.core.stack.caps            = VIDEO_VIEWS_CAP_UPRIGHT | VIDEO_VIEWS_CAP_BLENDS;
+   frame.core.stack.count           = 1;
+   frame.core.layer                 = 1u << 2;
+   frame.core.stack.layers[2].root  = 1;
+   info.views                       = frame.core;
+   fe.can_compose                   = true;
+   fe.prepare_used                  = 0x2;
+   run_frame(true, main_chains, true);
+   CHECK(fe.layout_calls == 1
+         && fe.layout_caps[0] == (VIDEO_VIEWS_CAP_UPRIGHT | VIDEO_VIEWS_CAP_BLENDS));
+   CHECK(fe.rendered_compose);
+   CHECK(d3d11.windows.win[1].picked == ((1u << 1) | (1u << 2)));
+   CHECK(d3d11.windows.win[1].compose_used == 0x2);
+   /* Kept frame preserves the window's compose_used bits */
+   d3d11.views.compose_used = 0;
+   frame.window_keep        = 1u << 1;
+   run_frame(true, main_chains, true);
+   CHECK(d3d11.views.compose_used == 0x2);
+   frame.window_keep        = 0;
+   /* Compose target failure retries once without blends and draws root-only */
+   fe.layout_calls      = 0;
+   fe.prepare_fail_once = true;
+   fe.prepare_failed    = false;
+   run_frame(true, main_chains, true);
+   CHECK(fe.layout_calls == 2);
+   CHECK(fe.layout_caps[0] == (VIDEO_VIEWS_CAP_UPRIGHT | VIDEO_VIEWS_CAP_BLENDS));
+   CHECK(fe.layout_caps[1] == VIDEO_VIEWS_CAP_UPRIGHT);
+   CHECK(!fe.rendered_compose && fe.published[1] == &fe.slot[1]);
 
    reset(0);
    Release(d3d11.device);

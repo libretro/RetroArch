@@ -14,7 +14,7 @@ OBJECTS := $(BUILD_DIR)/video_xr.o $(BUILD_DIR)/video_views.o
 
 all: $(TARGET)
 
-$(BUILD_DIR)/driver_code.inc: extract.py $(REPO_ROOT)/gfx/drivers/vulkan.c $(REPO_ROOT)/gfx/video_views_draw.h
+$(BUILD_DIR)/driver_code.inc: extract.py $(REPO_ROOT)/gfx/drivers/vulkan.c $(REPO_ROOT)/gfx/video_views_draw.h $(REPO_ROOT)/gfx/video_driver.c
 	@mkdir -p $(BUILD_DIR)
 	$(PYTHON) extract.py $@
 

@@ -71,7 +71,7 @@ int main(void)
 {
    D3DBlob blob = NULL;
    static const char *entries[] = {
-      "VSMain", "PSRect", "PSLayer", "PSAnaglyph", "PSInterlaced"
+      "VSMain", "PSRect", "PSLayer", "PSAnaglyph", "PSInterlaced", "PSCompose"
    };
    unsigned model, i;
    for (model = 4; model <= 6; model++)

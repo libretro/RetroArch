@@ -41,9 +41,12 @@ extern void    *stub_glsl_main_data;
 extern void   (*stub_glsl_own_read)(void);
 extern void    *stub_glsl_own_data;
 extern float    stub_media_aspect;
+extern void   (*stub_window_layout_caps_hook)(unsigned caps,
+      video_views_layout_t *out);
 
 /* The scripted GL: framebuffers counted, the rest accepted */
 static unsigned fbos_made;
+static unsigned fbo_fail_on;
 
 static video_views_picks_t   picks;
 
@@ -69,11 +72,17 @@ static void fake_bind_framebuffer(GLenum t, GLuint id) { (void)t; (void)id; }
 static void fake_framebuffer_texture_2d(GLenum a, GLenum b, GLenum c,
       GLuint d, GLint e) { (void)a; (void)b; (void)c; (void)d; (void)e; }
 static GLenum fake_check_framebuffer_status(GLenum t)
-{ (void)t; return GL_FRAMEBUFFER_COMPLETE; }
+{
+   (void)t;
+   if (fbo_fail_on && fbos_made == fbo_fail_on)
+      return GL_FRAMEBUFFER_UNSUPPORTED;
+   return GL_FRAMEBUFFER_COMPLETE;
+}
 static void fake_use_program(GLuint p) { (void)p; }
 static void fake_uniform_matrix_4fv(GLint l, GLsizei c, GLboolean t,
       const GLfloat *v) { (void)l; (void)c; (void)t; (void)v; }
 static void fake_uniform_1i(GLint l, GLint v) { (void)l; (void)v; }
+static void fake_uniform_1f(GLint l, GLfloat v) { (void)l; (void)v; }
 static void fake_bind_buffer(GLenum t, GLuint id) { (void)t; (void)id; }
 static void fake_buffer_data(GLenum t, GLsizeiptr s, const void *d,
       GLenum u) { (void)t; (void)s; (void)d; (void)u; }
@@ -581,6 +590,230 @@ static bool fake_set_mvp(void *shader_data, const void *mat_data)
 { (void)shader_data; (void)mat_data; return true; }
 static void fake_blend_color(GLclampf r, GLclampf g, GLclampf b, GLclampf a)
 { (void)r; (void)g; (void)b; (void)a; }
+static void fake_uniform_4fv(GLint loc, GLsizei count, const GLfloat *v)
+{ (void)loc; (void)count; (void)v; }
+
+static GLuint copy_prog_used;
+static void record_use_program(GLuint p)
+{
+   if (p)
+      copy_prog_used = p;
+}
+
+static unsigned fake_prev_textures_one(void *shader_data)
+{ (void)shader_data; return 1; }
+
+/* ARGB8888 image copies for PrevTexture presets must preserve alpha via
+ * layer.prog rather than rect.prog (which forces alpha to 1.0). */
+static void test_views_copy_argb_alpha(void)
+{
+   static shader_backend_t       shader;
+   static gl2_renderchain_data_t chain;
+   static video_views_layout_t   layout;
+   struct gl2_views_draw d;
+   unsigned vp_dims = VIDEO_SCALE_PACK(64, 64);
+
+   printf("[gl2_window_ui] ARGB image history copy preserves alpha\n");
+   setup(WIN_DIMS, false);
+   shader.use               = order_shader_use;
+   shader.get_prev_textures = fake_prev_textures_one;
+   shader.set_params        = fake_set_params;
+   shader.set_coords        = fake_set_coords;
+   shader.set_mvp           = fake_set_mvp;
+   gl.shader                = &shader;
+   gl.renderchain_data      = &chain;
+   gl.views.preset          = true;
+   gl.views.rect.prog       = 11;
+   gl.views.layer.prog      = 22;
+   gl.views.rect.loc_clamp  = -1;
+   gl.views.layer.loc_clamp = -1;
+   memset(&layout, 0, sizeof(layout));
+   layout.num_areas         = 1;
+   layout.areas[0].dims     = MAIN_DIMS;
+   vi.views.image           = 1u << 2;
+   vi.views.image_tex[2]    = 500;
+   vi.views.image_dims[2]   = VIDEO_SCALE_PACK(16, 16);
+   vi.views.image_gen[2]    = 1;
+   vi.views.image_argb      = 1u << 2;
+   memset(&d, 0, sizeof(d));
+   d.video_info             = &vi;
+   d.layout                 = &layout;
+   d.target_height          = VIDEO_SCALE_H(MAIN_DIMS);
+   __rglgen_glUseProgram    = record_use_program;
+
+   copy_prog_used = 0;
+   gl2_views_image_draw(&gl, &d, &layout, 2, &gl, vp_dims, true,
+         MAIN_DIMS, &picks, false);
+   CHECK(copy_prog_used == 22,
+         "ARGB8888 image history copy uses layer.prog to keep alpha");
+
+   vi.views.image_argb   = 0;
+   vi.views.image_gen[2] = 2;
+   copy_prog_used        = 0;
+   gl2_views_image_draw(&gl, &d, &layout, 2, &gl, vp_dims, true,
+         MAIN_DIMS, &picks, false);
+   CHECK(copy_prog_used == 11,
+         "opaque image history copy uses rect.prog");
+   __rglgen_glUseProgram = fake_use_program;
+}
+
+static GLuint seen_prev_tex[8];
+static GLuint seen_fb_tex[8];
+static unsigned seen_params_count;
+
+static void record_stack_params(void *data, void *shader_data)
+{
+   const video_shader_ctx_params_t *p = (const video_shader_ctx_params_t*)data;
+   const struct video_tex_info *prev  = (const struct video_tex_info*)p->prev_info;
+   const struct video_tex_info *fb    = (const struct video_tex_info*)p->feedback_info;
+   (void)shader_data;
+   if (seen_params_count < 8)
+   {
+      seen_prev_tex[seen_params_count] = prev ? prev[0].tex : 0;
+      seen_fb_tex[seen_params_count]   = fb ? fb->tex : 0;
+      seen_params_count++;
+   }
+}
+
+static bool fake_mipmap_input(void *shader_data, unsigned index)
+{ (void)shader_data; (void)index; return false; }
+
+/* Stereo stack members with PrevTexture and PassFeedback must see the
+ * same previous-frame textures in both eyes and advance once after the
+ * last placement. */
+static void test_views_stack_stereo_advance(void)
+{
+   static uint32_t sw[32 * 16];
+   static shader_backend_t       shader;
+   static gl2_renderchain_data_t chain;
+   static video_views_layout_t   layout;
+   void *chains[RETRO_VIDEO_VIEWS_MAX];
+   video_views_rect_t rects[RETRO_VIDEO_VIEWS_MAX];
+   unsigned img_slot = RETRO_VIDEO_VIEWS_MAX + 2;
+   GLuint view_prev_before, view_fb_before;
+   GLuint img_prev_before, img_fb_before;
+   unsigned i;
+
+   printf("[gl2_window_ui] stereo stack advances prev and feedback after last placement\n");
+   setup(WIN_DIMS, false);
+   shader.use               = order_shader_use;
+   shader.get_prev_textures = fake_prev_textures_one;
+   shader.mipmap_input      = fake_mipmap_input;
+   shader.set_params        = record_stack_params;
+   shader.set_coords        = fake_set_coords;
+   shader.set_mvp           = fake_set_mvp;
+   gl.shader                = &shader;
+   gl.renderchain_data      = &chain;
+   gl.flags                |= GL2_FLAG_HAVE_FBO | GL2_FLAG_FBO_INITED
+      | GL2_FLAG_FBO_FEEDBACK_ENABLE;
+   gl.views.preset          = true;
+   gl.views.rect.prog       = 11;
+   gl.views.layer.prog      = 22;
+   gl.views.compose.prog    = 33;
+   gl.views.compose.loc_clamp    = -1;
+   gl.views.compose.loc_tex_size = -1;
+   gl.views.compose.loc_compose  = -1;
+   gl.views.member_target.made   = true;
+   gl.views.member_target.dims   = VIDEO_SCALE_PACK(64, 64);
+   gl.views.member.fbo           = 77;
+   gl.views.member.tex           = 78;
+   gl.fbo_feedback_pass     = 0;
+   chain.fbo_pass           = 1;
+   chain.fbo[0]             = 81;
+   chain.fbo_texture[0]     = 82;
+   gl.fbo_rect[0].img_dims  = VIDEO_SCALE_PACK(16, 16);
+   gl.fbo_rect[0].dims      = VIDEO_SCALE_PACK(16, 16);
+   gl.base_size             = 4;
+   vi.shader_active         = true;
+   vi.views.num_views       = 1;
+   vi.views.views[0].width  = 16;
+   vi.views.views[0].height = 16;
+   vi.views.views[0].screen = 0;
+   vi.views.image           = 1u << 2;
+   vi.views.image_argb      = 1u << 2;
+   vi.views.image_tex[2]    = 500;
+   vi.views.image_dims[2]   = VIDEO_SCALE_PACK(16, 16);
+   vi.views.image_gen[2]    = 1;
+   vi.views.stack.count     = 1;
+   vi.views.stack.order[0]  = 2;
+   vi.views.stack.layers[2].root    = 0;
+   vi.views.stack.layers[2].blend   = RETRO_VIDEO_SCREEN_BLEND_ALPHA;
+   vi.views.stack.layers[2].opacity = 1.0f;
+
+   /* Seed previous-frame history and feedback for view 0 and image 2. */
+   gl.views.prev_live[0]            = true;
+   gl.views.prev[0][0].tex          = 1001;
+   gl.views.feedback[0].fbo         = 2001;
+   gl.views.feedback[0].tex         = 2002;
+   gl.views.feedback_dims[0]        = gl.fbo_rect[0].dims;
+   gl.views.prev_live[img_slot]     = true;
+   gl.views.prev[img_slot][0].tex   = 3001;
+   gl.views.feedback[img_slot].fbo  = 4001;
+   gl.views.feedback[img_slot].tex  = 4002;
+   gl.views.feedback_dims[img_slot] = gl.fbo_rect[0].dims;
+
+   view_prev_before = gl.views.prev[0][0].tex;
+   view_fb_before   = gl.views.feedback[0].tex;
+   img_prev_before  = gl.views.prev[img_slot][0].tex;
+   img_fb_before    = gl.views.feedback[img_slot].tex;
+
+   /* Eye 0: view 0 root + image 2 layer; Eye 1: view 0 root + image 2 layer. */
+   memset(&layout, 0, sizeof(layout));
+   layout.num_areas     = 2;
+   layout.areas[0].pos  = VIDEO_POS_PACK(0, 0);
+   layout.areas[0].dims = VIDEO_SCALE_PACK(320, 480);
+   layout.areas[1].pos  = VIDEO_POS_PACK(320, 0);
+   layout.areas[1].dims = VIDEO_SCALE_PACK(320, 480);
+   layout.num_placements = 4;
+   for (i = 0; i < 4; i++)
+   {
+      video_views_placement_t *p = &layout.placements[i];
+      p->area     = i / 2;
+      p->view     = (i & 1) ? 2 : 0;
+      p->flags    = (i & 1)
+         ? (VIDEO_VIEWS_PLACEMENT_IMAGE | VIDEO_VIEWS_PLACEMENT_LAYER)
+         : VIDEO_VIEWS_PLACEMENT_STACK_ROOT;
+      p->dst.pos  = VIDEO_POS_PACK((i / 2) * 320, 0);
+      p->dst.dims = VIDEO_SCALE_PACK(64, 64);
+   }
+
+   memset(chains, 0, sizeof(chains));
+   memset(rects, 0, sizeof(rects));
+   memset(&picks, 0, sizeof(picks));
+   chains[0]      = &gl;
+   rects[0].dims  = VIDEO_SCALE_PACK(64, 64);
+   picks.image[2] = &gl;
+   seen_params_count = 0;
+
+   gl2_views_render(&gl, &vi, &layout, MAIN_DIMS, &gl.views.canvas,
+         chains, &picks, rects, false, 0, true, sw, 32 * 4, false, 1);
+
+   /* Each placement calls set_params twice (pass 0 + final pass):
+    * 0,1 = Eye 0 view 0; 2,3 = Eye 0 image 2;
+    * 4,5 = Eye 1 view 0; 6,7 = Eye 1 image 2. */
+   CHECK(seen_params_count == 8, "all 4 stereo stack placements shaded");
+   CHECK(seen_prev_tex[0] == view_prev_before
+         && seen_prev_tex[4] == view_prev_before,
+         "both eyes of root view read the same PrevTexture");
+   CHECK(seen_fb_tex[0] == view_fb_before
+         && seen_fb_tex[4] == view_fb_before,
+         "both eyes of root view read the same PassFeedback");
+   CHECK(seen_prev_tex[2] == img_prev_before
+         && seen_prev_tex[6] == img_prev_before,
+         "both eyes of image layer read the same PrevTexture");
+   CHECK(seen_fb_tex[2] == img_fb_before
+         && seen_fb_tex[6] == img_fb_before,
+         "both eyes of image layer read the same PassFeedback");
+   CHECK(gl.views.prev[0][0].tex != view_prev_before
+         && gl.views.prev[0][1].tex == view_prev_before,
+         "root view PrevTexture advances once after last placement");
+   CHECK(gl.views.prev[img_slot][0].tex != img_prev_before
+         && gl.views.prev[img_slot][1].tex == img_prev_before,
+         "image layer PrevTexture advances once after last placement");
+   CHECK(gl.views.feedback[0].tex != view_fb_before
+         && gl.views.feedback[img_slot].tex != img_fb_before,
+         "both feedback targets swap once after last placement");
+}
 
 /* Through a preset, a blank inset placed after a view's inset is filled
  * after that view is drawn, so it goes over it */
@@ -652,6 +885,142 @@ static void test_views_blank_order(void)
    __rglgen_glUseProgram = fake_use_program;
 }
 
+static unsigned fallback_caps_calls;
+static unsigned fallback_caps_seen[4];
+
+static void fallback_layout_hook(unsigned caps, video_views_layout_t *out)
+{
+   if (fallback_caps_calls < 4)
+      fallback_caps_seen[fallback_caps_calls] = caps;
+   fallback_caps_calls++;
+   memset(out, 0, sizeof(*out));
+   if (caps & VIDEO_VIEWS_CAP_BLENDS)
+   {
+      /* Stereo stacked layout: offscreen canvas + root + blended layer. */
+      out->offscreen               = true;
+      out->canvas_dims             = VIDEO_SCALE_PACK(640, 240);
+      out->num_areas               = 2;
+      out->areas[0].dims           = WIN_DIMS;
+      out->areas[1].pos            = VIDEO_POS_PACK(320, 0);
+      out->areas[1].dims           = WIN_DIMS;
+      out->num_placements          = 2;
+      out->placements[0].view      = 0;
+      out->placements[0].dst.dims  = WIN_DIMS;
+      out->placements[0].flags     = VIDEO_VIEWS_PLACEMENT_STACK_ROOT;
+      out->placements[1].view      = 0;
+      out->placements[1].dst.dims  = WIN_DIMS;
+      out->placements[1].flags     = VIDEO_VIEWS_PLACEMENT_LAYER
+         | VIDEO_VIEWS_PLACEMENT_BLEND_BITS(RETRO_VIDEO_SCREEN_BLEND_ALPHA);
+   }
+   else
+   {
+      /* Fallback layout without blends: non-offscreen root only. */
+      out->offscreen               = false;
+      out->canvas_dims             = WIN_DIMS;
+      out->num_areas               = 1;
+      out->areas[0].dims           = WIN_DIMS;
+      out->num_placements          = 1;
+      out->placements[0].view      = 0;
+      out->placements[0].dst.dims  = WIN_DIMS;
+      out->placements[0].flags     = 0;
+   }
+}
+
+/* Secondary-window compose-prepare failure falls back only that window
+ * (leaving global compose_failed / compose_output_dims intact), refreshes
+ * stereo blend / canvas target state on retry, avoids per-frame retry
+ * thrash, and resets when the window resizes. */
+static void test_window_compose_fallback(void)
+{
+   static shader_backend_t       shader;
+   static gl2_renderchain_data_t chain;
+   unsigned fbos_after_fail;
+
+   printf("[gl2_window_ui] secondary window compose failure stays local\n");
+   setup(WIN_DIMS, false);
+   frame.window_ui[1]           = 0;
+   frame.window_screens[1]      = 1u;
+   gl.flags                    &= ~GL2_FLAG_MENU_TEXTURE_ENABLE;
+   shader.use                   = fake_shader_use;
+   shader.get_prev_textures     = fake_prev_textures;
+   shader.set_params            = fake_set_params;
+   shader.set_coords            = fake_set_coords;
+   shader.set_mvp               = fake_set_mvp;
+   gl.shader                    = &shader;
+   gl.renderchain_data          = &chain;
+   gl.base_size                 = 4;
+   gl.views.active              = true;
+   gl.views.preset              = true;
+   gl.views.rect.prog           = 1;
+   gl.views.layer.prog          = 2;
+   gl.views.anaglyph.prog       = 3;
+   gl.views.interlaced.prog     = 4;
+   gl.views.compose.prog        = 5;
+   gl.views.chains.count        = 1;
+   gl.views.chains.preset[0]    = &gl;
+   gl.tex_info.tex              = 1;
+   gl.tex_info.input_size[0]    = 16;
+   gl.tex_info.input_size[1]    = 16;
+   gl.tex_info.tex_size[0]      = 16;
+   gl.tex_info.tex_size[1]      = 16;
+   gl.views.compose_output_dims = MAIN_DIMS;
+   vi.shader_active             = true;
+   vi.views.num_screens         = 1;
+   vi.views.num_views           = 1;
+   vi.views.views[0].width      = 16;
+   vi.views.views[0].height     = 16;
+   vi.views.stack.caps          = VIDEO_VIEWS_CAP_BLENDS
+      | VIDEO_VIEWS_CAP_UPRIGHT;
+   vi.views.stack.count         = 1;
+   frame.core                   = vi.views;
+
+   /* FBO #1 is win->canvas (succeeds); FBO #2 is gl->views.member (fails). */
+   fbo_fail_on                  = 2;
+   fallback_caps_calls          = 0;
+   stub_window_layout_caps_hook = fallback_layout_hook;
+
+   CHECK(gl2_window_draw(&gl, &vi, 1, false), "window draws via fallback");
+   CHECK(!gl.views.compose_failed
+         && gl.views.compose_output_dims == MAIN_DIMS,
+         "global compose_failed and compose_output_dims stay untouched");
+   CHECK(gl.windows.win[1].compose_failed
+         && gl.windows.win[1].compose_failed_dims == WIN_DIMS,
+         "failure latches on the failing window only");
+   CHECK(fallback_caps_calls == 2
+         && (fallback_caps_seen[0] & VIDEO_VIEWS_CAP_BLENDS) != 0
+         && (fallback_caps_seen[1] & VIDEO_VIEWS_CAP_BLENDS) == 0,
+         "fallback retries layout without blends");
+   CHECK(!gl.windows.win[1].canvas_target.made,
+         "stale stereo canvas target is dropped on non-offscreen fallback");
+
+   /* Next frame at same dims/shader does not retry FBO allocation. */
+   fbos_after_fail     = fbos_made;
+   fallback_caps_calls = 0;
+   CHECK(gl2_window_draw(&gl, &vi, 1, false), "next frame draws root only");
+   CHECK(fbos_made == fbos_after_fail && fallback_caps_calls == 1
+         && (fallback_caps_seen[0] & VIDEO_VIEWS_CAP_BLENDS) == 0,
+         "no per-frame FBO retry thrash while dims unchanged");
+
+   /* Resizing clears the window latch and succeeds once FBOs succeed. */
+   fbo_fail_on                   = 0;
+   gl.windows.win[1].native.dims = OTHER_DIMS;
+   fallback_caps_calls           = 0;
+   CHECK(gl2_window_draw(&gl, &vi, 1, false),
+         "resized window recovers stack compose");
+   CHECK(!gl.windows.win[1].compose_failed
+         && fallback_caps_calls == 1
+         && (fallback_caps_seen[0] & VIDEO_VIEWS_CAP_BLENDS) != 0
+         && gl.windows.win[1].canvas_target.made
+         && gl.views.member_target.made,
+         "resized window resets latch and builds compose targets");
+
+   stub_window_layout_caps_hook = NULL;
+   fbo_fail_on                  = 0;
+   gl2_vv_target_drop(&gl, &gl.windows.win[1].canvas_target,
+         &gl.windows.win[1].canvas);
+   gl2_vv_target_drop(&gl, &gl.views.member_target, &gl.views.member);
+}
+
 int main(void)
 {
    unsigned away, draw;
@@ -666,6 +1035,7 @@ int main(void)
    __rglgen_glUseProgram              = fake_use_program;
    __rglgen_glUniformMatrix4fv        = fake_uniform_matrix_4fv;
    __rglgen_glUniform1i               = fake_uniform_1i;
+   __rglgen_glUniform1f               = fake_uniform_1f;
    __rglgen_glBindBuffer              = fake_bind_buffer;
    __rglgen_glBufferData              = fake_buffer_data;
    __rglgen_glEnableVertexAttribArray = fake_vertex_attrib_array;
@@ -674,6 +1044,7 @@ int main(void)
    __rglgen_glBlendEquation           = fake_blend_equation;
    __rglgen_glBlendFuncSeparate       = fake_blend_func_separate;
    __rglgen_glUniform4f               = fake_uniform_4f;
+   __rglgen_glUniform4fv              = fake_uniform_4fv;
    __rglgen_glActiveTexture           = fake_active_texture;
    test_windows.bind_gl               = fake_bind_gl;
    test_windows.present_gl            = fake_present_gl;
@@ -732,6 +1103,9 @@ int main(void)
    test_views_own();
    test_views_image();
    test_views_blank_order();
+   test_views_copy_argb_alpha();
+   test_views_stack_stereo_advance();
+   test_window_compose_fallback();
    if (fails)
    {
       printf("[gl2_window_ui] %d failure(s)\n", fails);

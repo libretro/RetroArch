@@ -334,6 +334,122 @@ static unsigned video_xr_screen_dims(const video_xr_params_t *p,
          native_dims, p->max_dim);
 }
 
+static void video_xr_turn_rect(video_views_frect_t *r, unsigned turn)
+{
+   double x = r->x;
+   double w = r->w;
+   switch (turn & 3u)
+   {
+      case 1:
+         r->x = r->y;
+         r->y = 1.0 - x - w;
+         r->w = r->h;
+         r->h = w;
+         break;
+      case 2:
+         r->x = 1.0 - x - w;
+         r->y = 1.0 - r->y - r->h;
+         break;
+      case 3:
+         r->x = 1.0 - r->y - r->h;
+         r->y = x;
+         r->w = r->h;
+         r->h = w;
+         break;
+   }
+}
+
+static double video_xr_root_aspect(const video_views_map_t *map, unsigned s)
+{
+   int v;
+   if (map->image & (1u << s))
+      return map->image_aspect[s];
+   v = video_views_find(map, s, RETRO_VIDEO_VIEW_EYE_NONE);
+   return (v >= 0) ? video_views_aspect(&map->views[v]) : 0.0;
+}
+
+static void video_xr_layer_rect(const video_views_map_t *map, unsigned s,
+      double aspect, unsigned core_turn, video_views_frect_t *out)
+{
+   const video_views_layer_t *layer = &map->stack.layers[s];
+   out->x = layer->x;
+   out->y = layer->y;
+   out->w = layer->width;
+   out->h = layer->height;
+   if (!out->w && !out->h)
+   {
+      out->x = out->y = 0.0;
+      out->w = out->h = 1.0;
+   }
+   else if (!out->w || !out->h)
+   {
+      double image_aspect = map->image_aspect[s];
+      if ((map->upright & (1u << s)) && (core_turn & 1u))
+         aspect = 1.0 / aspect;
+      if (!out->w)
+      {
+         out->w = out->h * image_aspect / aspect;
+         if (out->w > VIDEO_VIEWS_LAYER_EXTENT)
+            out->w = VIDEO_VIEWS_LAYER_EXTENT;
+         out->x -= 0.5 * out->w;
+      }
+      else
+      {
+         out->h = out->w * aspect / image_aspect;
+         if (out->h > VIDEO_VIEWS_LAYER_EXTENT)
+            out->h = VIDEO_VIEWS_LAYER_EXTENT;
+         out->y -= 0.5 * out->h;
+      }
+   }
+   if (!(map->upright & (1u << s)))
+      video_xr_turn_rect(out, core_turn);
+}
+
+/* Stack bounds and turns for root @s, in the root's final displayed units.
+ * False when @s has no stack layers and needs no per-member rotation. */
+static bool video_xr_stack_info(const video_views_map_t *map, unsigned s,
+      unsigned rotation, unsigned core_rotation, double *aspect_out,
+      unsigned *core_turn_out, unsigned *user_turn_out,
+      video_views_frect_t *bounds_out)
+{
+   video_views_extent_t ext;
+   unsigned bit       = 1u << s;
+   double aspect      = video_xr_root_aspect(map, s);
+   unsigned core_turn = ((map->upright | map->image) & bit)
+      ? 0 : (core_rotation & 3u);
+   unsigned user_turn = (rotation - core_rotation) & 3u;
+   bool has_bounds;
+   bool upright_root;
+
+   if (!(aspect > 0.0) || ((map->viewless | map->left_out | map->layer) & bit))
+      return false;
+   has_bounds   = video_views_stack_bounds(map, s, (float)aspect,
+         core_rotation, &ext);
+   upright_root = core_rotation && (map->upright & bit)
+      && (map->stack.caps & VIDEO_VIEWS_CAP_UPRIGHT);
+   if (!has_bounds && !upright_root)
+      return false;
+   if (has_bounds)
+   {
+      bounds_out->x = ext.x;
+      bounds_out->y = ext.y;
+      bounds_out->w = ext.width;
+      bounds_out->h = ext.height;
+   }
+   else
+   {
+      bounds_out->x = 0.0;
+      bounds_out->y = 0.0;
+      bounds_out->w = 1.0;
+      bounds_out->h = 1.0;
+   }
+   video_xr_turn_rect(bounds_out, user_turn);
+   *aspect_out    = aspect;
+   *core_turn_out = core_turn;
+   *user_turn_out = user_turn;
+   return true;
+}
+
 void video_xr_layout(const video_xr_params_t *p, video_xr_layout_t *out)
 {
    unsigned s;
@@ -346,6 +462,7 @@ void video_xr_layout(const video_xr_params_t *p, video_xr_layout_t *out)
    double gap                   = VIDEO_XR_GAP * p->width;
    double edge                  = 0.0;
    unsigned first               = RETRO_VIDEO_VIEWS_MAX;
+   unsigned stacked             = 0;
 
    memset(out, 0, sizeof(*out));
    out->menu.z = -(p->distance - VIDEO_XR_MENU_LIFT);
@@ -367,11 +484,27 @@ void video_xr_layout(const video_xr_params_t *p, video_xr_layout_t *out)
 
    for (s = 0; s < map->num_screens; s++)
    {
+      double aspect;
+      unsigned core_turn, user_turn;
+      video_views_frect_t bounds;
       disp_w[s] = 0.0;
       disp_h[s] = 0.0;
-      if (map->viewless & (1u << s))
+      if ((map->viewless | map->layer) & (1u << s))
          continue;
-      video_views_extent(map, s, p->rotation, &disp_w[s], &disp_h[s]);
+      if (video_xr_stack_info(map, s, p->rotation, p->core_rotation,
+               &aspect, &core_turn, &user_turn, &bounds))
+      {
+         double unused = 0.0, h = 0.0;
+         unsigned turn = (core_turn + user_turn) & 3u;
+         video_views_extent(map, s, turn, &unused, &h);
+         if ((map->image & (1u << s)) && (turn & 1u))
+            h *= aspect;
+         disp_w[s] = h * bounds.w * ((turn & 1u) ? 1.0 / aspect : aspect);
+         disp_h[s] = h * bounds.h;
+         stacked  |= 1u << s;
+      }
+      else
+         video_views_extent(map, s, p->rotation, &disp_w[s], &disp_h[s]);
       /* An image screen left out has no extent */
       if (first == RETRO_VIDEO_VIEWS_MAX && disp_w[s] > 0.0)
          first = s;
@@ -387,7 +520,7 @@ void video_xr_layout(const video_xr_params_t *p, video_xr_layout_t *out)
       double x = 0.0;
       double y = 0.0;
       out->pos[s].z = -p->distance;
-      if ((map->viewless & (1u << s)) || !(disp_w[s] > 0.0))
+      if (((map->viewless | map->layer) & (1u << s)) || !(disp_w[s] > 0.0))
          continue;
       if (s == first)
          edge = horizontal ? w / 2.0 : -h / 2.0;
@@ -405,7 +538,8 @@ void video_xr_layout(const video_xr_params_t *p, video_xr_layout_t *out)
       out->pos[s].y  = (float)y;
       out->width[s]  = (float)w;
       out->height[s] = (float)h;
-      out->native[s] = (map->image & (1u << s)) ? map->image_dims[s]
+      out->native[s] = (!(stacked & (1u << s)) && (map->image & (1u << s)))
+         ? map->image_dims[s]
          : VIDEO_SCALE_PACK((unsigned)(disp_w[s] + 0.5),
                (unsigned)(disp_h[s] + 0.5));
    }
@@ -434,48 +568,215 @@ static void video_xr_inset_rect(const video_views_map_t *map, unsigned s,
    out->h  /= b.h;
 }
 
-/* The insets over the screens of placed, in the main window's order:
- * a base's in screen order. */
-static void video_xr_place_insets(const video_xr_params_t *p,
-      unsigned placed, video_xr_quad_set_t *out)
+/* Emit stack layers owned by @root into @slot's inset list inside @fit. */
+static void video_xr_emit_stack_layers(const video_views_map_t *map,
+      unsigned slot, unsigned root, double aspect, unsigned core_turn,
+      unsigned user_turn, const video_views_frect_t *bounds,
+      const video_views_frect_t *fit, bool stereo, video_xr_quad_set_t *out)
 {
-   unsigned s, i;
+   unsigned i;
+   for (i = 0; i < map->stack.count; i++)
+   {
+      unsigned m   = map->stack.order[i];
+      unsigned bit = 1u << m;
+      video_views_frect_t lr;
+      video_xr_inset_t *in;
+      if (     (map->left_out & bit)
+            || map->stack.layers[m].root != root
+            || out->num_insets >= RETRO_VIDEO_VIEWS_MAX)
+         continue;
+      video_xr_layer_rect(map, m, aspect, core_turn, &lr);
+      video_xr_turn_rect(&lr, user_turn);
+      in           = &out->insets[out->num_insets++];
+      in->rect.x   = fit->x + ((lr.x - bounds->x) / bounds->w) * fit->w;
+      in->rect.y   = fit->y + ((lr.y - bounds->y) / bounds->h) * fit->h;
+      in->rect.w   = (lr.w / bounds->w) * fit->w;
+      in->rect.h   = (lr.h / bounds->h) * fit->h;
+      in->slot     = slot;
+      in->screen   = m;
+      in->layer    = true;
+      in->blend    = map->stack.layers[m].blend;
+      in->opacity  = map->stack.layers[m].opacity;
+      in->turn     = (uint8_t)((user_turn
+               + ((map->upright & bit) ? 0 : core_turn)) & 3u);
+      in->blank    = (map->blank & bit) != 0;
+      in->no_input = ((map->no_input | map->image) & bit) != 0;
+      in->alpha    = 255;
+      if (map->image & bit)
+      {
+         in->image      = true;
+         in->image_argb = (map->image_argb & bit) != 0;
+         in->image_tex  = map->image_tex[m];
+         in->image_gen  = map->image_gen[m];
+         in->view[0]    = -1;
+         in->view[1]    = -1;
+      }
+      else
+      {
+         in->view[0] = video_views_find(map, m, RETRO_VIDEO_VIEW_EYE_LEFT);
+         in->view[1] = stereo
+            ? video_views_find(map, m, RETRO_VIDEO_VIEW_EYE_RIGHT) : -1;
+      }
+   }
+}
+
+/* The insets over the screens of placed, in the main window's order:
+ * a base's in screen order. Drawn after any stack layers on the slot. */
+static void video_xr_place_insets(const video_xr_params_t *p,
+      const video_xr_layout_t *lay, unsigned placed, video_xr_quad_set_t *out)
+{
+   unsigned s, i, k;
    const video_views_map_t *map = p->map;
    unsigned insets              = video_views_with_insets(map, placed)
       & ~(placed | p->skip_screens);
 
    for (s = 0; s < map->num_screens; s++)
    {
+      unsigned emitted = 0;
+      bool progress;
       if (!(placed & (1u << s)))
          continue;
-      for (i = 0; i < map->num_screens; i++)
+      do
       {
-         video_xr_inset_t *in;
-         if (     !(insets & (1u << i))
-               || VIDEO_VIEWS_NIBBLE(map->base, i) != s)
-            continue;
-         in           = &out->insets[out->num_insets++];
-         video_xr_inset_rect(map, i, p->rotation, &in->rect);
-         in->view[0]  = video_views_find(map, i, RETRO_VIDEO_VIEW_EYE_LEFT);
-         in->view[1]  = (out->slots[s].layers == 2)
-            ? video_views_find(map, i, RETRO_VIDEO_VIEW_EYE_RIGHT) : -1;
-         in->slot     = s;
-         in->screen   = i;
-         in->blank    = (map->blank & (1u << i)) != 0;
-         in->no_input = (map->no_input & (1u << i)) != 0;
-         in->alpha    = map->opacity[i];
-         if (map->image & (1u << i))
+         progress = false;
+         for (i = 0; i < map->num_screens; i++)
          {
-            in->image     = true;
-            in->image_tex = map->image_tex[i];
-            in->image_gen = map->image_gen[i];
+            unsigned b;
+            unsigned icore_turn = 0, iuser_turn = 0;
+            double iaspect      = 0.0;
+            video_xr_inset_t *in;
+            video_views_frect_t base_rect, fit, ibounds;
+            bool on_member   = false;
+            bool inset_stack = false;
+            if (!(insets & (1u << i)) || (emitted & (1u << i)))
+               continue;
+            b = VIDEO_VIEWS_NIBBLE(map->base, i);
+            if (b == s)
+            {
+               if (out->slots[s].stack)
+               {
+                  base_rect = out->slots[s].rect;
+                  on_member = true;
+               }
+               else
+               {
+                  base_rect.x = 0.0;
+                  base_rect.y = 0.0;
+                  base_rect.w = 1.0;
+                  base_rect.h = 1.0;
+               }
+            }
+            else if (map->layer & (1u << b))
+            {
+               for (k = 0; k < out->num_insets; k++)
+                  if (     out->insets[k].layer
+                        && out->insets[k].slot == s
+                        && out->insets[k].screen == b)
+                  {
+                     base_rect = out->insets[k].rect;
+                     on_member = true;
+                     break;
+                  }
+               if (!on_member)
+                  continue;
+            }
+            else
+               continue;
+            if (out->num_insets >= RETRO_VIDEO_VIEWS_MAX)
+               break;
+            inset_stack = video_xr_stack_info(map, i, p->rotation,
+                  p->core_rotation, &iaspect, &icore_turn, &iuser_turn,
+                  &ibounds);
+            if ((on_member || inset_stack) && lay->height[s] > 0.0f)
+            {
+               double slot_aspect = (double)lay->width[s] / (double)lay->height[s];
+               double iw = 1.0, ih = 1.0;
+               double size = map->size[i];
+               video_views_frect_t bd;
+               bd.x = base_rect.x * slot_aspect;
+               bd.y = base_rect.y;
+               bd.w = base_rect.w * slot_aspect;
+               bd.h = base_rect.h;
+               if (inset_stack)
+               {
+                  unsigned iturn = (icore_turn + iuser_turn) & 3u;
+                  iw   = ibounds.w * ((iturn & 1u) ? 1.0 / iaspect : iaspect);
+                  ih   = ibounds.h;
+                  size *= ibounds.h;
+               }
+               else
+                  video_views_extent(map, i, p->rotation, &iw, &ih);
+               video_views_inset(&bd, VIDEO_VIEWS_NIBBLE(map->anchor, i),
+                     size, iw / ih, &fit);
+               fit.x /= slot_aspect;
+               fit.w /= slot_aspect;
+            }
+            else
+               video_xr_inset_rect(map, i, p->rotation, &fit);
+            in = &out->insets[out->num_insets++];
+            if (inset_stack)
+            {
+               if (!out->slots[s].stack)
+               {
+                  out->slots[s].stack  = true;
+                  out->slots[s].turn   = (uint8_t)(
+                        ((map->upright | map->image) & (1u << s))
+                        ? ((p->rotation - p->core_rotation) & 3u)
+                        : (p->rotation & 3u));
+                  out->slots[s].rect.x = 0.0;
+                  out->slots[s].rect.y = 0.0;
+                  out->slots[s].rect.w = 1.0;
+                  out->slots[s].rect.h = 1.0;
+               }
+               in->rect.x   = fit.x + (-ibounds.x / ibounds.w) * fit.w;
+               in->rect.y   = fit.y + (-ibounds.y / ibounds.h) * fit.h;
+               in->rect.w   = (1.0 / ibounds.w) * fit.w;
+               in->rect.h   = (1.0 / ibounds.h) * fit.h;
+               in->layer    = true;
+               in->blend    = map->opacity[i] < 255
+                  ? RETRO_VIDEO_SCREEN_BLEND_ALPHA
+                  : RETRO_VIDEO_SCREEN_BLEND_NONE;
+               in->opacity  = (float)map->opacity[i] / 255.0f;
+               in->turn     = (uint8_t)((icore_turn + iuser_turn) & 3u);
+               in->alpha    = 255;
+            }
+            else
+            {
+               in->rect  = fit;
+               in->alpha = map->opacity[i];
+            }
+            in->slot     = s;
+            in->screen   = i;
+            in->blank    = (map->blank & (1u << i)) != 0;
+            in->no_input = ((map->no_input | map->image) & (1u << i)) != 0;
+            if (map->image & (1u << i))
+            {
+               in->image      = true;
+               in->image_argb = inset_stack && ((map->image_argb & (1u << i)) != 0);
+               in->image_tex  = map->image_tex[i];
+               in->image_gen  = map->image_gen[i];
+               in->view[0]    = -1;
+               in->view[1]    = -1;
+            }
+            else
+            {
+               in->view[0] = video_views_find(map, i, RETRO_VIDEO_VIEW_EYE_LEFT);
+               in->view[1] = (out->slots[s].layers == 2)
+                  ? video_views_find(map, i, RETRO_VIDEO_VIEW_EYE_RIGHT) : -1;
+            }
+            if (inset_stack)
+               video_xr_emit_stack_layers(map, s, i, iaspect, icore_turn,
+                     iuser_turn, &ibounds, &fit, out->slots[s].layers == 2, out);
+            emitted |= 1u << i;
+            progress = true;
          }
-      }
+      } while (progress);
    }
 }
 
-/* Screens from their layout spots, each moved by its adjustments. An
- * inset has no quad: it goes into its base's slot. */
+/* Screens from their layout spots, each moved by its adjustments. Stack
+ * layers and insets take no quad of their own: they go into their
+ * root's slot in draw order. */
 static void video_xr_place_screens(const video_xr_params_t *p,
       const video_xr_layout_t *lay, video_xr_quad_set_t *out)
 {
@@ -487,6 +788,12 @@ static void video_xr_place_screens(const video_xr_params_t *p,
    {
       video_xr_pose_t pose;
       video_screen_xr_t screen;
+      video_views_frect_t bounds;
+      double aspect         = 0.0;
+      unsigned core_turn    = 0;
+      unsigned user_turn    = 0;
+      bool has_stack;
+      bool stereo;
       float distance        = p->distance;
       int left              = video_views_find(map, s,
             RETRO_VIDEO_VIEW_EYE_LEFT);
@@ -497,8 +804,8 @@ static void video_xr_place_screens(const video_xr_params_t *p,
       video_xr_slot_t *slot = &out->slots[s];
 
       slot->base = lay->pos[s];
-      if ((p->skip_screens | map->viewless | map->left_out | map->over)
-            & (1u << s))
+      if ((p->skip_screens | map->viewless | map->left_out | map->over
+               | map->layer) & (1u << s))
          continue;
       if (p->screens)
       {
@@ -507,7 +814,9 @@ static void video_xr_place_screens(const video_xr_params_t *p,
          if (!screen.visible)
             continue;
       }
-      placed |= 1u << s;
+      placed   |= 1u << s;
+      has_stack = video_xr_stack_info(map, s, p->rotation, p->core_rotation,
+            &aspect, &core_turn, &user_turn, &bounds);
       video_xr_adjust(p, &lay->pos[s], p->screens ? &screen : NULL,
             &pose, &w, &h, &distance);
 
@@ -525,7 +834,25 @@ static void video_xr_place_screens(const video_xr_params_t *p,
                distance, lay->native[s]);
       slot->blank   = (map->blank & (1u << s)) != 0;
       slot->view[0] = left;
-      if (left != right)
+      stereo        = (left != right);
+      if (has_stack && !stereo)
+      {
+         for (i = 0; i < map->stack.count; i++)
+         {
+            unsigned m   = map->stack.order[i];
+            unsigned bit = 1u << m;
+            if (     (map->left_out & bit) || (map->image & bit)
+                  || map->stack.layers[m].root != s)
+               continue;
+            if (video_views_find(map, m, RETRO_VIDEO_VIEW_EYE_LEFT)
+                  != video_views_find(map, m, RETRO_VIDEO_VIEW_EYE_RIGHT))
+            {
+               stereo = true;
+               break;
+            }
+         }
+      }
+      if (stereo)
       {
          slot->layers  = 2;
          slot->view[1] = right;
@@ -540,11 +867,27 @@ static void video_xr_place_screens(const video_xr_params_t *p,
          video_xr_add(out, VIDEO_XR_QUAD_SCREEN, VIDEO_XR_EYE_BOTH, s, s,
                0, &pose, (float)w, (float)h);
       }
+      if (has_stack)
+      {
+         video_views_frect_t full;
+         full.x       = 0.0;
+         full.y       = 0.0;
+         full.w       = 1.0;
+         full.h       = 1.0;
+         slot->stack  = true;
+         slot->turn   = (uint8_t)((core_turn + user_turn) & 3u);
+         slot->rect.x = -bounds.x / bounds.w;
+         slot->rect.y = -bounds.y / bounds.h;
+         slot->rect.w = 1.0 / bounds.w;
+         slot->rect.h = 1.0 / bounds.h;
+         video_xr_emit_stack_layers(map, s, s, aspect, core_turn, user_turn,
+               &bounds, &full, stereo, out);
+      }
    }
    for (i = 0; i < out->num_quads; i++)
       if (map->no_input & (1u << out->quads[i].screen))
          out->quads[i].no_input = true;
-   video_xr_place_insets(p, placed, out);
+   video_xr_place_insets(p, lay, placed, out);
 }
 
 /* The UI's image: its own size, but no more than VIDEO_XR_MENU_DENSITY
@@ -578,7 +921,7 @@ static unsigned video_xr_first_placed(const video_xr_params_t *p,
    unsigned s;
    unsigned gone = 0;
    if (p->map && p->map->num_views)
-      gone = p->map->viewless | p->map->left_out | p->map->over;
+      gone = p->map->viewless | p->map->left_out | p->map->over | p->map->layer;
    for (s = 0; s < lay->count; s++)
    {
       if (gone & (1u << s))
@@ -855,10 +1198,12 @@ bool video_xr_quad_to_frame(const video_xr_quad_set_t *set,
       const video_views_map_t *map, unsigned frame_dims,
       int16_t *res_x, int16_t *res_y)
 {
-   unsigned x0 = 0;
-   unsigned y0 = 0;
-   unsigned w  = VIDEO_SCALE_W(frame_dims);
-   unsigned h  = VIDEO_SCALE_H(frame_dims);
+   unsigned x0   = 0;
+   unsigned y0   = 0;
+   unsigned w    = VIDEO_SCALE_W(frame_dims);
+   unsigned h    = VIDEO_SCALE_H(frame_dims);
+   unsigned turn = 0;
+   unsigned tw, th, tx, ty, sx, sy;
 
    if (!w || !h || q->kind == VIDEO_XR_QUAD_MENU)
       return false;
@@ -867,15 +1212,16 @@ bool video_xr_quad_to_frame(const video_xr_quad_set_t *set,
       int r;
       unsigned i;
       unsigned s = q->screen;
+      bool hit   = false;
       if (!map || !map->num_views)
          return false;
-      /* Its slot's insets as drawn, topmost first; a NO_INPUT one
-       * passes the point on. */
+      /* Its slot's insets and stack layers as drawn, topmost first;
+       * a NO_INPUT or image member passes the point on. */
       for (i = set ? set->num_insets : 0; i-- > 0; )
       {
          double fu, fv;
          const video_xr_inset_t *in = &set->insets[i];
-         if (     in->slot != q->slot || in->no_input
+         if (     in->slot != q->slot || in->no_input || in->image
                || (map->no_input & (1u << in->screen))
                || !(in->rect.w > 0.0) || !(in->rect.h > 0.0))
             continue;
@@ -884,10 +1230,27 @@ bool video_xr_quad_to_frame(const video_xr_quad_set_t *set,
          /* An inset at the quad's edge takes the edge. */
          if (fu < -1e-6 || fu > 1.0 + 1e-6 || fv < -1e-6 || fv > 1.0 + 1e-6)
             continue;
-         u = (float)fu;
-         v = (float)fv;
-         s = in->screen;
+         u    = (float)fu;
+         v    = (float)fv;
+         s    = in->screen;
+         turn = in->layer ? in->turn : 0;
+         hit  = true;
          break;
+      }
+      if (     !hit && set && q->slot < VIDEO_XR_MAX_SLOTS
+            && set->slots[q->slot].stack)
+      {
+         const video_xr_slot_t *slot = &set->slots[q->slot];
+         double fu, fv;
+         if (!(slot->rect.w > 0.0) || !(slot->rect.h > 0.0))
+            return false;
+         fu = ((double)u - slot->rect.x) / slot->rect.w;
+         fv = ((double)v - slot->rect.y) / slot->rect.h;
+         if (fu < -1e-6 || fu > 1.0 + 1e-6 || fv < -1e-6 || fv > 1.0 + 1e-6)
+            return false;
+         u    = (float)fu;
+         v    = (float)fv;
+         turn = slot->turn;
       }
       if ((r = video_views_find(map, s, RETRO_VIDEO_VIEW_EYE_NONE)) < 0)
          return false;
@@ -898,8 +1261,19 @@ bool video_xr_quad_to_frame(const video_xr_quad_set_t *set,
       w  = map->views[r].width;
       h  = map->views[r].height;
    }
-   *res_x = video_xr_norm(x0 + video_xr_pixel(u, w), VIDEO_SCALE_W(frame_dims));
-   *res_y = video_xr_norm(y0 + video_xr_pixel(v, h), VIDEO_SCALE_H(frame_dims));
+   tw = (turn & 1u) ? h : w;
+   th = (turn & 1u) ? w : h;
+   tx = video_xr_pixel(u, tw);
+   ty = video_xr_pixel(v, th);
+   switch (turn & 3u)
+   {
+      case 1: sx = th - 1 - ty; sy = tx; break;
+      case 2: sx = tw - 1 - tx; sy = th - 1 - ty; break;
+      case 3: sx = ty; sy = tw - 1 - tx; break;
+      default: sx = tx; sy = ty; break;
+   }
+   *res_x = video_xr_norm(x0 + sx, VIDEO_SCALE_W(frame_dims));
+   *res_y = video_xr_norm(y0 + sy, VIDEO_SCALE_H(frame_dims));
    return true;
 }
 
@@ -963,19 +1337,19 @@ void video_xr_window_rect(const video_viewport_t *vp, unsigned frame_dims,
    out->dims = VIDEO_SCALE_PACK(x1 - x0, y1 - y0);
 }
 
-bool video_xr_inset_px(const video_xr_inset_t *in, unsigned dims,
+bool video_xr_rect_px(const video_views_frect_t *rect, unsigned dims,
       video_views_rect_t *out)
 {
    int x0, y0, x1, y1;
    int w = (int)VIDEO_SCALE_W(dims);
    int h = (int)VIDEO_SCALE_H(dims);
 
-   if (!(in->rect.w > 0.0) || !(in->rect.h > 0.0) || !w || !h)
+   if (!(rect->w > 0.0) || !(rect->h > 0.0) || !w || !h)
       return false;
-   x0        = (int)floor(in->rect.x * w + 0.5);
-   y0        = (int)floor(in->rect.y * h + 0.5);
-   x1        = (int)floor((in->rect.x + in->rect.w) * w + 0.5);
-   y1        = (int)floor((in->rect.y + in->rect.h) * h + 0.5);
+   x0        = (int)floor(rect->x * w + 0.5);
+   y0        = (int)floor(rect->y * h + 0.5);
+   x1        = (int)floor((rect->x + rect->w) * w + 0.5);
+   y1        = (int)floor((rect->y + rect->h) * h + 0.5);
    x0        = MAX(0, MIN(x0, w - 1));
    y0        = MAX(0, MIN(y0, h - 1));
    x1        = MAX(x0 + 1, MIN(x1, w));
@@ -983,6 +1357,12 @@ bool video_xr_inset_px(const video_xr_inset_t *in, unsigned dims,
    out->pos  = VIDEO_POS_PACK(x0, y0);
    out->dims = VIDEO_SCALE_PACK(x1 - x0, y1 - y0);
    return true;
+}
+
+bool video_xr_inset_px(const video_xr_inset_t *in, unsigned dims,
+      video_views_rect_t *out)
+{
+   return video_xr_rect_px(&in->rect, dims, out);
 }
 
 void video_xr_placed(const video_xr_quad_set_t *set, unsigned *placed,

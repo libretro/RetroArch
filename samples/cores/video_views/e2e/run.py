@@ -479,6 +479,7 @@ SECOND_OUTPUT_HDR10 = '[Vulkan] Second output: HDR10'
 WINDOW_NOT_DRAWN = "A screen window can't be drawn"
 # The X window x11_video_window_create() makes for screen 2.
 SCREEN2_WINDOW = b'RetroArch - Screen 2'
+BOTTOM_WINDOW = b'RetroArch - Bottom'
 # The fake HDR layer's line once screen 2's window, the second surface
 # made, has presented a frame
 WINDOW_PRESENTED = 'fake-hdr: surface 2 presented'
@@ -1524,6 +1525,291 @@ SCREENS_TURNED_CASES = [
      {'left_out': [0x2, 0x0], 'until': SCREENS_SWITCHED_RE}),
 ]
 LEFT_OUT_RE = re.compile(r'\[video_views\] left_out=0x([0-9a-f]+)')
+BLEND_RE = re.compile(r'\[video_views\] blend=0x([0-9a-f]+)')
+GEL_RE = re.compile(r'\[video_views\] gel sent=(\d) baked=(\d)')
+ALL_BLENDS = 0x1e0
+# Add a driver here when its L2 compositor is ready to run the oracle.
+SCREENS_STACK_DRIVERS = ('vulkan', 'glcore', 'gl', 'd3d11')
+STACK_RE = re.compile(
+    r'\[video_views\] stack frame=(\d+) phase=(\d+) accepted=(\d+)'
+    r' sent=0x([0-9a-f]+) left_out=0x([0-9a-f]+)'
+    r' held=0x([0-9a-f]+) lent=0x([0-9a-f]+)')
+STACK_LATE_RE = re.compile(r'\[video_views\] stack frame=\d+ phase=1')
+STACK_GREY = (100, 100, 100)
+STACK_BLUE = (40, 100, 220)
+STACK_GEL = (50, 50, 50)
+STACK_SWITCH_ART = [
+    (80, 480, (200, 0, 0)), (240, 480, (200, 0, 0)),
+    (640, 480, STACK_GREY), (1120, 480, STACK_GEL),
+    (1520, 480, STACK_GEL),
+]
+STACK_SWITCH_BEZEL_OFF = [
+    (80, 480, BLACK), (240, 480, STACK_GREY),
+    (640, 480, STACK_GREY), (1120, 480, STACK_GEL),
+    (1520, 480, BLACK),
+]
+STACK_SWITCH_ALL_OFF = [
+    (80, 480, BLACK), (240, 480, STACK_GREY),
+    (640, 480, STACK_GREY), (1120, 480, STACK_GREY),
+    (1520, 480, BLACK),
+]
+# Run-ahead two frames on, through its second instance
+RUN_AHEAD_SECOND = {'run_ahead_enabled': 'true', 'run_ahead_frames': '2',
+                    'run_ahead_secondary_instance': 'true'}
+STACK_PRESET_FILES = {CORE_FILE: 'video_screen3_shader = "{art}"\n'}
+STACK_ALPHA_POINTS = [
+    (240, 240, STACK_GREY), (478, 240, (60,) * 3),
+    (660, 240, (20,) * 3), (1118, 240, STACK_GREY),
+    (1122, 240, (20,) * 3), (320, 720, (108,) * 3),
+    (640, 720, (220, 100, 20)), (960, 720, (100, 0, 100)),
+    (1280, 720, (70, 100, 160)),
+]
+STACK_PLACEMENT_POINTS = [
+    (800, 80, (0, 0, 200)), (800, 880, (200, 200, 0)),
+    (1300, 480, (0, 200, 0)), (800, 480, STACK_GREY),
+    (100, 480, BLACK), (300, 100, BLACK),
+]
+STACK_TURN_ART = [
+    (755, 420, (200, 0, 0)), (845, 420, (0, 200, 0)),
+    (755, 540, (0, 0, 200)), (845, 540, (200, 200, 0)),
+]
+STACK_OFF_POINTS = [
+    (230, 480, BLACK), (330, 480, STACK_GREY),
+    (800, 80, (0, 0, 200)), (1240, 480, (0, 200, 0)),
+]
+STACK_WINDOW_MAIN = [
+    (80, 480, BLACK), (800, 480, STACK_BLUE), (1520, 480, BLACK),
+]
+STACK_WINDOW_POINTS = [
+    (800, 30, BLACK), (800, 930, BLACK),
+    (130, 480, (200, 0, 0)), (1470, 480, (0, 200, 0)),
+    (530, 280, (200, 200, 200)), (530, 680, STACK_GREY),
+    (1060, 480, (50, 50, 50)),
+]
+STACK_WINDOW_AIM_POINTS = [
+    (400, 20, (200, 200, 200)), (400, 580, STACK_GREY),
+    (100, 300, (200, 0, 0)), (1100, 300, (0, 200, 0)),
+    (400, 150, (200, 200, 200)), (400, 450, STACK_GREY),
+    (800, 300, (50, 50, 50)),
+]
+STACK_WINDOW_RESIZE_POINTS = [
+    (80, 200, BLACK), (1120, 200, BLACK),
+    (260, 200, (200, 0, 0)), (940, 200, (0, 200, 0)),
+    (460, 100, (200, 200, 200)), (460, 300, STACK_GREY),
+    (730, 200, (50, 50, 50)),
+]
+STACK_WINDOW_REATTACH = [
+    (800, 100, BLACK), (800, 860, BLACK),
+    (320, 480, STACK_BLUE), (720, 480, (200, 0, 0)),
+    (960, 360, (200, 200, 200)), (960, 600, STACK_GREY),
+    (1280, 480, (50, 50, 50)), (1520, 480, (0, 200, 0)),
+]
+STACK_WINDOW_REPEAT_POINTS = [
+    (800, 30, BLACK), (800, 930, BLACK),
+    (130, 480, (200, 0, 0)), (1470, 480, (0, 200, 0)),
+    (530, 480, STACK_GREY), (1060, 480, (100, 61, 80)),
+]
+STACK_WINDOW_REPEAT_RESIZE = [
+    (80, 200, BLACK), (1120, 200, BLACK),
+    (260, 200, (200, 0, 0)), (940, 200, (0, 200, 0)),
+    (460, 200, STACK_GREY), (730, 200, (100, 61, 80)),
+]
+STACK_WINDOW_REPEAT_REATTACH = [
+    (800, 100, BLACK), (800, 860, BLACK),
+    (320, 480, STACK_BLUE), (720, 480, (200, 0, 0)),
+    (960, 480, STACK_GREY), (1280, 480, (100, 61, 80)),
+    (1520, 480, (0, 200, 0)),
+]
+# (name, core mode, raw layer mask, points, run settings). Rectangles
+# are projected from a 4:3 root into 1600x960, or once into each eye.
+SCREENS_STACK_CASES = [
+    ('screens-stack-styles', 'stack_styles', 0xfc, [
+        (320, 240, (150,) * 3), (640, 240, (200,) * 3),
+        (960, 240, (89,) * 3), (1280, 240, (200,) * 3),
+        (320, 720, (255,) * 3), (640, 720, (200,) * 3),
+        (960, 720, STACK_GREY)], {}),
+    ('screens-stack-order', 'stack_order', 0xfc, [
+        (370, 480, (90,) * 3), (800, 480, (70,) * 3),
+        (1230, 480, (70,) * 3)], {'point_tolerance': 4}),
+    ('screens-stack-alpha', 'stack_alpha', 0x7e, STACK_ALPHA_POINTS,
+     {'settings': {'video_smooth': 'true'}, 'lent': 0x3c}),
+    ('screens-stack-alpha-copy', 'stack_alpha', 0x7e, STACK_ALPHA_POINTS,
+     {'settings': {'video_smooth': 'true'}, 'copy': True, 'lent': 0}),
+    ('screens-stack-blank', 'stack_blank', 0x3c, [
+        (320, 480, BLACK), (640, 480, STACK_GREY),
+        (960, 480, BLACK), (1280, 480, BLACK)], {}),
+    ('screens-stack-blank-root', 'stack_blank_root', 0x4,
+     [(400, 480, BLACK), (1000, 480, (40,) * 3)], {}),
+    ('screens-stack-placement', 'stack_placement', 0x7c,
+     STACK_PLACEMENT_POINTS + [(300, 480, (200, 0, 0))], {}),
+    ('screens-stack-placement-aim', 'stack_placement', 0x7c,
+     STACK_PLACEMENT_POINTS + [(300, 480, (200, 0, 0))],
+     {'gun': [((820, 490), (134, 99)), ((300, 480), None)]}),
+    ('screens-stack-placement-absent', 'stack_absent', 0x7c,
+     STACK_PLACEMENT_POINTS + [(330, 480, BLACK)], {}),
+    ('screens-stack-placement-off', 'stack_placement', 0x7c, STACK_OFF_POINTS,
+     {'files': {CORE_FILE: 'video_screen3_display = "off"\n'}}),
+    ('screens-stack-placement-off-default', 'stack_layer_off', 0x7c,
+     STACK_OFF_POINTS, {}),
+    ('screens-stack-placement-on', 'stack_layer_off', 0x7c,
+     STACK_PLACEMENT_POINTS + [(300, 480, (200, 0, 0))],
+     {'files': {CORE_FILE: 'video_screen3_display = "auto"\n'}}),
+    ('screens-stack-placement-full', 'stack_placement', 0x7c, [
+        (200, 480, (200, 0, 0)), (1400, 480, (0, 200, 0)),
+        (320, 480, STACK_GREY), (230, 100, BLACK)],
+     {'settings': {'aspect_ratio_index': '24'}}),
+    ('screens-stack-placement-custom', 'stack_placement', 0x7c, [
+        (190, 480, BLACK), (250, 480, (200, 0, 0)),
+        (800, 180, (0, 0, 200)), (800, 480, STACK_GREY),
+        (1350, 480, (0, 200, 0)), (1410, 480, BLACK)],
+     {'settings': dict(CUSTOM_VP, custom_viewport_x='200',
+                       custom_viewport_y='120', custom_viewport_width='1200',
+                       custom_viewport_height='720')}),
+    # 256x192 at 3x with its 1/4 borders: x224..1376, y48..912.
+    ('screens-stack-placement-integer', 'stack_placement', 0x7c, [
+        (200, 480, BLACK), (240, 480, (200, 0, 0)),
+        (405, 480, (200, 0, 0)), (430, 480, STACK_GREY),
+        (800, 40, BLACK), (800, 58, (0, 0, 200))],
+     {'settings': {'video_scale_integer': 'true'}}),
+    ('screens-stack-placement-crop', 'stack_crop', 0xc, [
+        (10, 480, (200, 0, 0)), (650, 480, (200, 0, 0)),
+        (700, 480, STACK_GREY), (900, 480, STACK_GREY),
+        (950, 480, (0, 200, 0)), (1590, 480, (0, 200, 0))], {}),
+    ('screens-stack-placement-derived', 'stack_derived', 0x4, [
+        (550, 480, STACK_GREY), (565, 480, (0, 200, 200)),
+        (800, 247, (0, 200, 200)), (800, 727, STACK_GREY)], {}),
+    ('screens-stack-placement-derived-wide', 'stack_derived', 0x4, [
+        (565, 480, STACK_GREY), (585, 480, (0, 200, 200)),
+        (800, 247, STACK_GREY), (800, 262, (0, 200, 200))],
+     {'settings': {'aspect_ratio_index': '1'}}),
+    ('screens-stack-placement-over-game', 'stack_over_game', 0x4, [
+        (650, 840, (200, 0, 0)), (1250, 840, STACK_BLUE),
+        (1250, 480, STACK_GREY)],
+     {'point_tolerance': 4,
+      'gun': [((840, 500), (136, 100)), ((400, 480), (48, 96))]}),
+    ('screens-stack-placement-over-art', 'stack_over_art', 0x4, [
+        (400, 840, (200, 0, 0)), (650, 840, STACK_BLUE),
+        (1250, 840, STACK_GREY)],
+     {'point_tolerance': 4}),
+    ('screens-stack-turn', 'stack_turn', 0xc,
+     STACK_TURN_ART + [(520, 840, (0, 200, 200)), (1080, 120, STACK_GREY)],
+     {}),
+    ('screens-stack-turn-back', 'stack_turn_back', 0xc,
+     STACK_TURN_ART + [(1080, 120, (0, 200, 200)), (520, 840, STACK_GREY)],
+     {}),
+    ('screens-stack-turn-user', 'stack_turn', 0xc, [
+        (720, 420, (0, 200, 0)), (880, 420, (200, 200, 0)),
+        (720, 540, (200, 0, 0)), (880, 540, (0, 0, 200)),
+        (1280, 840, (0, 200, 200)), (320, 120, STACK_GREY)],
+     {'settings': {'video_rotation': '1'}}),
+    ('screens-stack-turn-upright-root', 'stack_upright_root', 0xc, [
+        (320, 120, (0, 200, 200)), (715, 420, (200, 0, 0)),
+        (885, 540, (200, 200, 0)), (1280, 840, STACK_GREY)], {}),
+    ('screens-stack-turn-image-root', 'stack_image_root', 0xc, [
+        (320, 120, (0, 200, 200)), (715, 420, (200, 0, 0)),
+        (885, 540, (200, 200, 0)), (1280, 840, STACK_GREY)], {}),
+    ('screens-stack-turn-aim', 'stack_turn_aim', 0x2, [
+        (760, 420, STACK_BLUE), (520, 840, STACK_GREY)],
+     {'gun': [((670, 430), (36, 268)), ((845, 540), (160, 312))]}),
+    ('screens-stack-stereo', 'stack_stereo', 0x4, [
+        (400, 480, (240, 140, 90)), (1200, 480, (90, 140, 240)),
+        (120, 480, (200, 100, 50)), (1480, 480, (50, 100, 200))],
+     {'map': '3ds', 'settings': {'video_stereo_mode': '1'}}),
+    ('screens-stack-preset', 'stack_preset', 0x4, [
+        (400, 480, (155, 94, 125)), (120, 480, (155,) * 3),
+        (1200, 480, STACK_BLUE)],
+     {'preset': 'screen_a.slangp', 'files': STACK_PRESET_FILES}),
+    ('screens-stack-state', 'stack_state', 0x4, [
+        (400, 480, (155, 94, 125)), (120, 480, (155,) * 3),
+        (1000, 330, STACK_BLUE), (1450, 630, (140, 150, 120))],
+     {'preset': 'screen_a.slangp', 'files': STACK_PRESET_FILES}),
+    ('screens-stack-gl-edge', 'stack_gl_edge', 0x6, [
+        (400, 0, (240, 0, 0)), (400, 2, (240, 0, 0)),
+        (400, 957, (0, 240, 0)), (400, 959, (0, 240, 0)),
+        (1120, 0, (240, 240, 0)), (1120, 2, (240, 240, 0)),
+        (1120, 957, (240, 0, 240)), (1120, 959, (240, 0, 240)),
+        (480, 240, (130, 10, 10)), (640, 360, (130, 10, 10)),
+        (1119, 240, (20, 20, 200)), (960, 360, (20, 20, 200)),
+        (480, 719, (10, 10, 130)), (640, 600, (10, 10, 130)),
+        (1119, 719, (20, 240, 240)), (960, 600, (20, 240, 240)),
+        (798, 359, (76, 15, 15))],
+     {'settings': {'video_smooth': 'true'}}),
+    ('screens-stack-preset-stereo', 'stack_preset', 0x4, [
+        (220, 480, (55, 94, 165)), (1020, 480, (205, 94, 44)),
+        (80, 480, (55, 155, 205)), (880, 480, (205, 155, 55)),
+        (620, 480, STACK_BLUE), (1420, 480, STACK_BLUE)],
+     {'preset': 'screen_a.slangp', 'files': STACK_PRESET_FILES,
+      'map': '3ds', 'settings': {'video_stereo_mode': '1'}}),
+    ('screens-stack-repeat', 'stack_repeat', 0x4, [
+        (400, 480, STACK_GREY), (1200, 480, (50,) * 3)],
+     {'until': STACK_LATE_RE}),
+    ('screens-stack-nolayer', 'stack_nolayer', 0x0, STACK_SWITCH_ALL_OFF, {}),
+    ('screens-stack-switch', 'stack_switch', 0xc, STACK_SWITCH_ART,
+     {'switch': True}),
+    ('screens-stack-threaded', 'stack_switch', 0xc, STACK_SWITCH_ART,
+     {'switch': True, 'settings': {'video_threaded': 'true'}}),
+    ('screens-stack-runahead', 'stack_switch', 0xc, STACK_SWITCH_ART,
+     {'switch': True, 'settings': RUN_AHEAD_SECOND,
+      'drivers': ('gl', 'glcore', 'vulkan')}),
+    ('screens-stack-cfinal', 'stack_preset', 0x4, [
+        (400, 480, (155, 94, 125)), (120, 480, (155,) * 3),
+        (1200, 480, STACK_BLUE)],
+     {'preset': 'stack_root_final.slangp', 'art': 'stack_art_final',
+      'files': STACK_PRESET_FILES, 'drivers': ('d3d11',)}),
+    ('screens-stack-srgb', 'stack_srgb', 0x4, [
+        (400, 480, STACK_GREY), (1200, 480, (50,) * 3)],
+     {'hw': {'vulkan': 'vulkan_srgb', 'd3d11': 'd3d11_srgb'},
+      'drivers': ('vulkan', 'd3d11')}),
+    # Intact stack routed to Screen 2's own window.
+    ('screens-stack-window', 'stack_window', 0x3c, STACK_WINDOW_MAIN,
+     {'preset': HISTORY_PRESET, 'drivers': ('vulkan', 'glcore', 'gl', 'd3d11'),
+      'settings': SCREEN_WINDOWS, 'point_tolerance': 4,
+      'stack_window': {
+          'title': BOTTOM_WINDOW, 'points': STACK_WINDOW_POINTS,
+          'aim_points': STACK_WINDOW_AIM_POINTS,
+          'aim': [((600, 300), (128, 288)), ((100, 300), None)],
+          'resize': (1200, 400), 'resize_points': STACK_WINDOW_RESIZE_POINTS,
+          'resize_aim': [((600, 200), (128, 288)), ((260, 200), None)],
+          'reattach': STACK_WINDOW_REATTACH}}),
+    ('screens-stack-window-threaded', 'stack_window_repeat', 0x1c,
+     STACK_WINDOW_MAIN,
+     {'preset': HISTORY_PRESET, 'drivers': ('vulkan', 'glcore', 'gl', 'd3d11'),
+      'settings': dict(SCREEN_WINDOWS, video_threaded='true'),
+      'files': STACK_PRESET_FILES, 'until': STACK_LATE_RE,
+      'point_tolerance': 4,
+      'stack_window': {
+          'title': BOTTOM_WINDOW, 'points': STACK_WINDOW_REPEAT_POINTS,
+          'resize': (1200, 400), 'resize_points': STACK_WINDOW_REPEAT_RESIZE,
+          'reattach': STACK_WINDOW_REPEAT_REATTACH}}),
+]
+HDR_STACK_CASES = [
+    # Fake HDR10 output with an SDR stack still needs all four styles.
+    ('hdr-stack-sdr', 'stack_hdr_raw', STACK_GREY, [ALL_BLENDS],
+     [(0, 1, 4, 0), (1, 1, 4, 0)], {}),
+    # The raw HDR10 codes are deliberately passed through unencoded:
+    # the fallback supplies 100, neither the un-gelled 200 nor SDR PQ.
+    ('hdr-stack-hdr10', 'stack_hdr', STACK_GREY, [0],
+     [(0, 1, 4, 4), (1, 1, 0, 0)],
+     {'preset': 'hdr10_pass.slangp', 'raw': True, 'passes': (False, False)}),
+    # scRGB passthrough sends 100/255 * 80 nits. The PNG decoder
+    # normalizes by the 203-nit paper white and applies gamma 1/2.4.
+    ('hdr-stack-scrgb', 'stack_hdr', (117,) * 3, [0],
+     [(0, 1, 4, 4), (1, 1, 0, 0)],
+     {'preset': 'stack_scrgb.slangp', 'passes': (False, False),
+      'surface': 'scrgb', 'settings': {'video_hdr_mode': '2'},
+      'env_extra': {'FAKE_HDR_SURFACES': 'scrgb'}}),
+    ('hdr-stack-layer-hdr10', 'stack_hdr', STACK_GREY, [0],
+     [(0, 1, 4, 4), (1, 1, 0, 0)],
+     {'preset': 'pass.slangp',
+      'files': {CORE_FILE: 'video_screen3_shader = "%s"\n'
+                % os.path.join(HERE, 'hdr10_pass.slangp')}}),
+    # After the core starts baking for HDR10, switch just the preset.
+    # The SDR preset inverts un-baked 200 to 55, then one gel gives 28.
+    ('hdr-stack-recover', 'stack_hdr', (28,) * 3, [0, ALL_BLENDS],
+     [(0, 1, 4, 4), (1, 1, 0, 0), (1, 1, 4, 0)],
+     {'preset': 'hdr10_pass.slangp', 'switch': 'screen_a.slangp',
+      'pre_shot': ([(800, 480, STACK_GREY)], True)}),
+]
 # With no screen placed the menu still lays out over the whole window,
 # as it does over a frame without views: the second case, which the
 # first one's menu must match. Opaque, so the frame behind is not seen.
@@ -1666,10 +1952,6 @@ def screens_image_sbs(colours):
                                SCREENS_IMAGE_BESIDE_OUT)
     return points
 
-
-# Run-ahead two frames on, through its second instance
-RUN_AHEAD_SECOND = {'run_ahead_enabled': 'true', 'run_ahead_frames': '2',
-                    'run_ahead_secondary_instance': 'true'}
 
 # The image modes, on IMAGES_DRIVERS. Entries as SCREENS_DRAW_CASES',
 # with 'opts' added to the core's options, 'blends' pixels that must be
@@ -2320,7 +2602,7 @@ SCREEN_WINDOW_RE = re.compile(r'^\s*(0x[0-9a-f]+) "RetroArch - [^"]*":',
                               re.M)
 # The contexts the window cases need where the driver's default makes no
 # screen windows: GLX's.
-WINDOW_CONTEXTS = {'gl': 'egl_x'}
+WINDOW_CONTEXTS = {'gl': 'egl_x', 'glcore': 'egl_x'}
 
 
 # The last few files read_png() decoded on this thread, by path, with
@@ -2554,7 +2836,6 @@ HDR_CASES += [
 # its own, or OVER the bottom screen's corner in the bottom screen's, as
 # SCREENS_IMAGE_INSET over Top's. A point tagged 'sdr' is an sRGB code.
 SCREENS_WINDOWS = {'video_windows_enable': 'true', 'video_stereo_mode': '0'}
-BOTTOM_WINDOW = b'RetroArch - Bottom'
 VMU_WINDOW = b'RetroArch - VMU'
 # The picture alone in its window, 30 pixels to a core pixel.
 WINDOW_IMAGE = (80, 0, 1440, 960)
@@ -2639,6 +2920,22 @@ HDR_CASES += [
      {'opts': {'video_views_test_screens': 'upright_over'},
       'env': SDR_WINDOWS, 'left_out': [0x2],
       'absent': [SECOND_OUTPUT_SDR, SECOND_OUTPUT_HDR10], 'game': None}),
+    # SDR stack routed to an SDR or HDR10 secondary window beside an HDR10
+    # main window with an SDR preset.
+    ('hdr-window-stack-sdr', 'ds',
+     dict(SCREENS_WINDOWS, video_shader_enable='true'), STACK_WINDOW_MAIN,
+     {'preset': os.path.join(HERE, 'pass.slangp'),
+      'opts': {'video_views_test_screens': 'stack_window'},
+      'env': SDR_WINDOWS, 'log': [SECOND_OUTPUT_SDR],
+      'absent': [WINDOW_NOT_DRAWN],
+      'window': [p + ('sdr',) for p in STACK_WINDOW_POINTS],
+      'window_title': BOTTOM_WINDOW}),
+    ('hdr-window-stack-hdr', 'ds',
+     dict(SCREENS_WINDOWS, video_shader_enable='true'), STACK_WINDOW_MAIN,
+     {'preset': os.path.join(HERE, 'pass.slangp'),
+      'opts': {'video_views_test_screens': 'stack_window'},
+      'log': [SECOND_OUTPUT_HDR10], 'absent': [WINDOW_NOT_DRAWN],
+      'window': STACK_WINDOW_POINTS, 'window_title': BOTTOM_WINDOW}),
 ]
 
 
@@ -3420,6 +3717,11 @@ def x11_lib():
     x11.XSync.argtypes = [ctypes.c_void_p, ctypes.c_int]
     x11.XMoveWindow.argtypes = [ctypes.c_void_p, ctypes.c_ulong, ctypes.c_int,
                                 ctypes.c_int]
+    x11.XResizeWindow.argtypes = [ctypes.c_void_p, ctypes.c_ulong,
+                                  ctypes.c_uint, ctypes.c_uint]
+    x11.XRaiseWindow.argtypes = [ctypes.c_void_p, ctypes.c_ulong]
+    x11.XSendEvent.argtypes = [ctypes.c_void_p, ctypes.c_ulong, ctypes.c_int,
+                               ctypes.c_long, ctypes.c_void_p]
     x11.XCloseDisplay.argtypes = [ctypes.c_void_p]
     x11.XSetErrorHandler(ctypes.cast(X_IGNORE_ERRORS, ctypes.c_void_p))
     return x11
@@ -3768,13 +4070,264 @@ def case_dir(root, driver, name, hw='off'):
     return os.path.realpath(os.path.join(root, driver + '-' + name))
 
 
+def take_shot(port, d, dest, p, timeout=10, skip=()):
+    """Ask RetroArch for a screenshot and move it out of d/shots/."""
+    shots_dir = os.path.join(d, 'shots')
+    before = set(skip) | set(x for x in os.listdir(shots_dir)
+                             if x.endswith('.png'))
+    # RetroArch names screenshots by wall-clock second; wait out the same
+    # second so SCREENSHOT never overwrites an existing shot in d/shots/.
+    while before and any(time.strftime('%y%m%d-%H%M%S') in x for x in before):
+        time.sleep(0.1)
+    send('SCREENSHOT', port)
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline and p.poll() is None:
+        pngs = sorted(x for x in os.listdir(shots_dir)
+                      if x.endswith('.png') and x not in before)
+        if pngs:
+            src = os.path.join(shots_dir, pngs[0])
+            if png_done(src):
+                os.replace(src, dest)
+                return dest
+        time.sleep(0.05)
+    return None
+
+
+def send_screen_cmd(script_path, ack_path, serial, text, p, timeout=20):
+    """Write one acknowledged runtime harness script command and wait."""
+    tmp = script_path + '.tmp'
+    with open(tmp, 'w') as f:
+        f.write('%d %s\n' % (serial, text))
+    os.replace(tmp, script_path)
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline and p.poll() is None:
+        if os.path.exists(ack_path):
+            with open(ack_path, errors='replace') as f:
+                body = f.read()
+            if body.endswith('\n'):
+                parts = body.strip().split()
+                if parts and parts[0].isdigit() and int(parts[0]) >= serial:
+                    return True
+        time.sleep(0.02)
+    return False
+
+
+def check_png_points(path, points, raw, tolerance, label=''):
+    """Verify (x, y, rgb) probes against one captured screenshot."""
+    prefix = (label + ': ') if label else ''
+    if not path or not os.path.exists(path):
+        return [prefix + 'no screenshot']
+    try:
+        w, h, bpp, rows = read_png(path, raw)
+    except (OSError, ValueError) as e:
+        return [prefix + str(e)]
+    if (w, h) != (W, H):
+        return [prefix + 'screenshot is %dx%d, want %dx%d' % (w, h, W, H)]
+    if tolerance is None:
+        tolerance = HDR_TOLERANCE if png_depth(path) == 16 and not raw \
+            else TOLERANCE
+    errors = []
+    for x, y, want in points:
+        got = tuple(rows[y][x * bpp:x * bpp + 3])
+        if any(abs(g - e) > tolerance for g, e in zip(got, want)):
+            errors.append(prefix + '(%d,%d) got %s want %s' % (x, y, got, want))
+    return errors
+
+
+def send_wm_delete(x11, dpy, win):
+    """Send WM_DELETE_WINDOW to close a secondary window like a user click."""
+    class XClientMessageEvent(ctypes.Structure):
+        _fields_ = [('type', ctypes.c_int), ('serial', ctypes.c_ulong),
+                    ('send_event', ctypes.c_int), ('display', ctypes.c_void_p),
+                    ('window', ctypes.c_ulong),
+                    ('message_type', ctypes.c_ulong), ('format', ctypes.c_int),
+                    ('l', ctypes.c_long * 5)]
+    ev = XClientMessageEvent()
+    ev.type = 33  # ClientMessage
+    ev.window = win
+    ev.message_type = x11.XInternAtom(dpy, b'WM_PROTOCOLS', 0)
+    ev.format = 32
+    ev.l[0] = x11.XInternAtom(dpy, b'WM_DELETE_WINDOW', 0)
+    x11.XSendEvent(dpy, win, 0, 0, ctypes.byref(ev))
+    x11.XSync(dpy, 0)
+
+
+def check_window_shot_points(path, want_size, points, tolerance, label='',
+                             allow_frame=False):
+    """Verify (x, y, rgb) probes against a secondary window capture."""
+    prefix = (label + ': ') if label else ''
+    if not path or not os.path.exists(path):
+        return [prefix + 'no window shot']
+    try:
+        w, h, bpp, rows = read_png(path)
+    except (OSError, ValueError) as e:
+        return [prefix + str(e)]
+    # A Wine window's non-client frame takes a small border from W x H.
+    framed = (WINE and allow_frame and want_size == (W, H)
+              and W - 64 <= w <= W and H - 64 <= h <= H)
+    if (w, h) != want_size and not framed:
+        return [prefix + 'shot is %dx%d, want %dx%d'
+                % (w, h, want_size[0], want_size[1])]
+    errors = []
+    for x, y, want in points:
+        px = int(x * w / want_size[0]) if framed else x
+        py = int(y * h / want_size[1]) if framed else y
+        got = tuple(rows[py][px * bpp:px * bpp + 3])
+        if any(abs(g - e) > tolerance for g, e in zip(got, want)):
+            errors.append(prefix + '(%d,%d) got %s want %s' % (px, py, got, want))
+    return errors
+
+
+def stack_window_errors(p, d, env, port, spec, tolerance):
+    """Check one root window, resize, secondary pointer hits, and reattach."""
+    title = spec['title']
+    want_title = '"%s"' % title.decode()
+    seq = itertools.count()
+
+    def poll_window_shot(want_size, points, dest, label, timeout=20,
+                         allow_frame=False, resize_fn=None):
+        deadline = time.monotonic() + timeout
+        last = [label + ': timed out']
+        while time.monotonic() < deadline and p.poll() is None:
+            screen_window_shots(d, env)
+            tree = open(os.path.join(d, 'xwininfo.txt')).read()
+            wins = SCREEN_WINDOW_RE.findall(tree)
+            if len(wins) != 1:
+                last = ['%s: %d screen windows, want 1 (see %s)'
+                        % (label, len(wins), os.path.join(d, 'xwininfo.txt'))]
+                time.sleep(0.15)
+                continue
+            if want_title not in tree:
+                last = ['%s: window not titled %s' % (label, want_title)]
+                time.sleep(0.15)
+                continue
+            shot = os.path.join(d, 'window-0.png')
+            if dest and os.path.exists(shot):
+                shutil.copyfile(shot, dest)
+            last = check_window_shot_points(shot, want_size, points, tolerance,
+                                            label, allow_frame=allow_frame)
+            if not last:
+                return []
+            if resize_fn and any('shot is ' in e for e in last):
+                resize_fn()
+            time.sleep(0.15)
+        return last
+
+    def check_window_aim(x11, dpy, win, checks, label):
+        errs = []
+        x11.XRaiseWindow(dpy, win)
+        x11.XSync(dpy, 0)
+        wx, wy, child = ctypes.c_int(), ctypes.c_int(), ctypes.c_ulong()
+        x11.XTranslateCoordinates(dpy, win, x11.XDefaultRootWindow(dpy), 0, 0,
+                                  ctypes.byref(wx), ctypes.byref(wy),
+                                  ctypes.byref(child))
+        for (lx, ly), want in checks:
+            before = len(GUN_RE.findall(log_text(d)))
+            if not move_pointer(d, next(seq), (wx.value + lx, wy.value + ly)):
+                errs.append('%s: pointer helper failed at (%d,%d)'
+                            % (label, lx, ly))
+                continue
+            deadline = time.monotonic() + 10
+            matched = False
+            last_rep = None
+            while time.monotonic() < deadline and p.poll() is None:
+                reports = GUN_RE.findall(log_text(d))
+                if len(reports) > before:
+                    last_rep = reports[-1]
+                    _, _, offscreen, _, gx, gy = map(int, last_rep)
+                    if want is None:
+                        if offscreen:
+                            matched = True
+                            break
+                    elif (not offscreen and abs(gx - want[0]) <= 3
+                          and abs(gy - want[1]) <= 3):
+                        matched = True
+                        break
+                time.sleep(0.15)
+            if not matched:
+                if last_rep is None:
+                    errs.append('%s: (%d,%d) produced no gun report'
+                                % (label, lx, ly))
+                else:
+                    _, _, offscreen, _, gx, gy = map(int, last_rep)
+                    errs.append('%s: (%d,%d) packed=(%d,%d) off=%d want %s'
+                                % (label, lx, ly, gx, gy, offscreen, want))
+        return errs
+
+    errors = poll_window_shot((W, H), spec['points'],
+                              os.path.join(d, 'window-initial.png'), 'window',
+                              allow_frame=True)
+    x11 = x11_lib()
+    dpy = x11.XOpenDisplay(env['DISPLAY'].encode())
+    if not dpy:
+        return errors + ["can't open %s" % env['DISPLAY']]
+    try:
+        win = screen2_window(x11, dpy, title)
+        if win is None:
+            return errors + ['no window named %s' % want_title]
+        if spec.get('aim'):
+            # Shrink slightly so the pointer can cross into the window cleanly.
+            def resize_aim_win():
+                x11.XResizeWindow(dpy, win, 1200, 600)
+                x11.XSync(dpy, 0)
+            resize_aim_win()
+            if WINE or spec.get('aim_points'):
+                errors += poll_window_shot(
+                    (1200, 600), spec.get('aim_points', ()), None, 'aim-size',
+                    timeout=15, resize_fn=resize_aim_win if WINE else None)
+            else:
+                time.sleep(0.3)
+            move_pointer(d, next(seq), (1400, 300))
+            time.sleep(0.2)
+            errors += check_window_aim(x11, dpy, win, spec['aim'], 'aim')
+        if spec.get('resize'):
+            rw, rh = spec['resize']
+            def resize_win():
+                x11.XResizeWindow(dpy, win, rw, rh)
+                x11.XSync(dpy, 0)
+            resize_win()
+            errors += poll_window_shot((rw, rh), spec['resize_points'],
+                                       os.path.join(d, 'window-resized.png'),
+                                       'resize', timeout=15,
+                                       resize_fn=resize_win if WINE else None)
+            if spec.get('resize_aim'):
+                errors += check_window_aim(x11, dpy, win, spec['resize_aim'],
+                                           'resize-aim')
+        if spec.get('reattach'):
+            send_wm_delete(x11, dpy, win)
+            deadline = time.monotonic() + 10
+            while (screen2_window(x11, dpy, title) is not None
+                   and time.monotonic() < deadline and p.poll() is None):
+                time.sleep(0.1)
+            if screen2_window(x11, dpy, title) is not None:
+                errors.append('reattach: %s stayed open' % want_title)
+            else:
+                re_err = ['reattach: no screenshot']
+                deadline = time.monotonic() + 10
+                while time.monotonic() < deadline and p.poll() is None:
+                    dest = os.path.join(d, 'reattach.png')
+                    if take_shot(port, d, dest, p):
+                        re_err = check_png_points(dest, spec['reattach'],
+                                                  False, tolerance, 'reattach')
+                        if not re_err:
+                            break
+                    time.sleep(0.2)
+                errors += re_err
+    finally:
+        x11.XCloseDisplay(dpy)
+    return errors
+
+
 def run_case(retroarch, root, driver, case, hw='off', menu=False,
              opts=None, args=(), gpu=None, pointer=(), env_extra=None,
              pointer_check=None, raw=False, passes=None, after=None,
              window=(), surface=None, window_white=203.0, monitors=None,
              flips=(), shown=(), moves=(), until=None, aim=(), aimed=None,
              files=None, screens=None, screenshot=True, window_shots=False,
-             window_title=SCREEN2_WINDOW, cmds=(), window_wait=None):
+             window_title=SCREEN2_WINDOW, cmds=(), window_wait=None,
+             point_tolerance=None, aim_check=None, pre_shot=None,
+             screen_steps=None, bin_override=None, window_hook=None,
+             need_pointer=False):
     """gpu, a list, gets RetroArch's GPU memory in MiB sampled while it
     settles. pointer, window points, has the menu open with the pointer
     at each in turn, in d/pointer-N.png; pointer_check(d) gives the
@@ -3796,10 +4349,10 @@ def run_case(retroarch, root, driver, case, hw='off', menu=False,
     shown_errors() has them. until, a regex, keeps the case running
     until the logs have it. aim, window points, has the pointer at each
     in turn with the menu closed, until the core logs a light gun line
-    after the move; aimed, a list, gets for each move made how many
-    light gun lines the core had logged before it. files, {path under
-    the case directory: text}, are there when it starts. screens, given,
-    is the SCREENS bit every status must have. screenshot False takes
+    after the move; aimed gets each report's index. With aim_check,
+    wait for a report for the intended point within the same deadline.
+    files, {path under the case directory: text}, are there when it starts.
+    screens, given, is the SCREENS bit every status must have. screenshot False takes
     none: the statuses alone are checked. window_shots True takes the
     screens' own windows on Xvfb as screen_window_shots() does, before
     the screenshot, and with window_wait(d) given takes them again until
@@ -3834,7 +4387,7 @@ def run_case(retroarch, root, driver, case, hw='off', menu=False,
     # RetroArch's Wayland at a socket that does not exist (unset,
     # libwayland falls back to wayland-0).
     helper = ''
-    if pointer or aim:
+    if pointer or aim or need_pointer:
         helper = ' %s %s --pointer %s &' % (
             shlex.quote(sys.executable),
             shlex.quote(os.path.abspath(__file__)), shlex.quote(d))
@@ -3842,15 +4395,23 @@ def run_case(retroarch, root, driver, case, hw='off', menu=False,
              ' exit 99;; esac;' + helper +
              ' WAYLAND_DISPLAY=video-views-e2e-no-socket; export WAYLAND_DISPLAY;'
              ' exec "$0" "$@"')
+    exe = bin_override or retroarch
     cmd = ['gamescope', '--backend', 'headless',
            '-w', str(W), '-h', str(H), '-W', str(W), '-H', str(H),
            '-r', '60'] + \
         (['--hdr-enabled', '--hdr-debug-force-support'] if hdr else []) + \
         ['--', 'sh', '-c', guard,
-         retroarch, '--config', cfg, '-L', CORE, '--verbose'] + list(args)
+         exe, '--config', cfg, '-L', CORE, '--verbose'] + list(args)
     env = isolated_env()
     if hdr:
         env.update(hdr_env() if XVFB else {'ENABLE_GAMESCOPE_WSI': '1'})
+    script_path = ack_path = None
+    if screen_steps:
+        script_path = os.path.join(d, 'screens.txt')
+        ack_path = os.path.join(d, 'screens.ack')
+        open(script_path, 'w').close()
+        env['RA_SCREEN_TEST_SCRIPT'] = winpath(script_path) if WINE else script_path
+        env['RA_SCREEN_TEST_ACK'] = winpath(ack_path) if WINE else ack_path
     env.update(env_extra or {})
     # Xvfb has no XVideo adaptor: the stand-in's, preloaded
     if driver == 'xvideo' and XV_STANDIN:
@@ -3888,14 +4449,19 @@ def run_case(retroarch, root, driver, case, hw='off', menu=False,
         # A D3DCompiler_47.dll next to the binary (vkd3d-utils, say)
         # over Wine's own.
         env['WINEDLLOVERRIDES'] = 'd3dcompiler_47=n,b'
-        cmd = cmd[:cmd.index(retroarch)] + [
-            'wine', retroarch, '--config', winpath(cfg), '-L',
+        if bin_override:
+            front_dir = winpath(os.path.dirname(retroarch))
+            env['WINEPATH'] = front_dir + (
+                ';' + env['WINEPATH'] if env.get('WINEPATH') else '')
+        cmd = cmd[:cmd.index(exe)] + [
+            'wine', exe, '--config', winpath(cfg), '-L',
             winpath(CORE), '--verbose'] + [
                 a.replace('=/', '=Z:/') for a in args]
     log = open(os.path.join(d, 'run.log'), 'w')
     p = subprocess.Popen(cmd, stdout=log, stderr=subprocess.STDOUT,
                          env=env, start_new_session=True)
-    shot, window_got, flipped, unlogged = None, [], [], []
+    shot, pre_path, step_shots = None, None, []
+    window_got, flipped, unlogged = [], [], []
     try:
         if not wait_for_views(p, d):
             startup_stack(p, d)
@@ -3916,12 +4482,21 @@ def run_case(retroarch, root, driver, case, hw='off', menu=False,
             before = len(GUN_RE.findall(log_text(d)))
             if not move_pointer(d, i, point):
                 break
-            aimed.append(before)
-            # A slow frame logs late: the next move counts after it.
+            index = before
             deadline = time.time() + 10
-            while (len(GUN_RE.findall(log_text(d))) <= before
-                   and time.time() < deadline and p.poll() is None):
+            while True:
+                reports = GUN_RE.findall(log_text(d))
+                if len(reports) > before:
+                    if aim_check is None:
+                        break
+                    # X may still deliver a wiggle at the previous aim point.
+                    index = len(reports) - 1
+                    if aim_check(i, reports[index]):
+                        break
+                if time.time() >= deadline or p.poll() is not None:
+                    break
                 time.sleep(0.2)
+            aimed.append(index)
         settle = time.time() + 5
         while gpu is not None and time.time() < settle:
             time.sleep(0.5)
@@ -3929,6 +4504,27 @@ def run_case(retroarch, root, driver, case, hw='off', menu=False,
             mib = gpu_mib(pid) if pid else None
             if mib is not None:
                 gpu.append(mib)
+        if pre_shot:
+            pre_path = take_shot(port, d, os.path.join(d, 'pre-cmd.png'), p)
+        if screen_steps:
+            serial = 0
+            for label, wait_re, step_cmds, step_pts in screen_steps:
+                if wait_re and not wait_for_views(p, d, 20, wait_re):
+                    unlogged.append('%s: never logged /%s/'
+                                    % (label, wait_re.pattern))
+                    break
+                ok = True
+                for sc in step_cmds:
+                    serial += 1
+                    if not send_screen_cmd(script_path, ack_path, serial, sc, p):
+                        unlogged.append('%s: "%s" not acknowledged' % (label, sc))
+                        ok = False
+                        break
+                if not ok:
+                    break
+                if step_pts is not None:
+                    dest = os.path.join(d, 'step-%s.png' % label)
+                    step_shots.append((label, take_shot(port, d, dest, p), step_pts))
         for c in cmds:
             for b in c[:-1] if isinstance(c, tuple) else ():
                 send(b, port)
@@ -3994,13 +4590,15 @@ def run_case(retroarch, root, driver, case, hw='off', menu=False,
               if n == settings.get('video_screen2_display')]
         if on and XVFB:
             window_got += window_on_errors(env['DISPLAY'], (on[0], on[0] + W))
+        if window_hook and XVFB:
+            window_got += window_hook(p, d, env, port)
         send('QUIT', port)
         try:
             p.wait(10)
         except subprocess.TimeoutExpired:
             pass
     finally:
-        if pointer or aim:
+        if pointer or aim or need_pointer:
             open(os.path.join(d, 'pointer.quit'), 'w').close()
         if p.poll() is None:
             os.killpg(p.pid, signal.SIGTERM)
@@ -4033,21 +4631,23 @@ def run_case(retroarch, root, driver, case, hw='off', menu=False,
                              surface=surface)
     elif driver == 'vulkan':
         errors += validation_errors(log_text(d))
+    if pre_shot:
+        pre_pts, pre_raw = pre_shot
+        errors += check_png_points(pre_path, pre_pts, pre_raw,
+                                   point_tolerance, 'pre-switch')
+    for label, path, step_pts in step_shots:
+        errors += check_png_points(path, step_pts, raw,
+                                   point_tolerance, label)
+    if screen_steps and len(step_shots) < sum(
+            1 for _, _, _, pts in screen_steps if pts is not None):
+        errors.append('not all screen_steps completed')
     if not screenshot:
         return errors
     if not shot:
         return errors + ['no screenshot (see %s)'
                          % os.path.join(d, 'run.log')]
-    w, h, bpp, rows = read_png(shot, raw)
-    if (w, h) != (W, H):
-        return errors + ['screenshot is %dx%d, want %dx%d' % (w, h, W, H)]
-    tolerance = HDR_TOLERANCE if png_depth(shot) == 16 and not raw \
-        else TOLERANCE
-    for x, y, want in points:
-        got = tuple(rows[y][x * bpp:x * bpp + 3])
-        if any(abs(g - e) > tolerance for g, e in zip(got, want)):
-            errors.append('(%d,%d) got %s want %s' % (x, y, got, want))
-    return errors
+    return errors + check_png_points(
+        shot, points(d) if callable(points) else points, raw, point_tolerance)
 
 
 def noise(x, y):
@@ -4297,6 +4897,8 @@ def run_menu_case(retroarch, root, driver, case, brightness=False):
 def run_hdr_case(retroarch, root, driver, case):
     """An HDR_CASES case."""
     name, mapopt, settings, points, extra = case
+    if name == 'hdr-screens-upright-over':
+        points = upright_over_points
     if 'monitors' in extra and not XVFB:
         print('[e2e] %s: its monitors need Xvfb; not run' % name, flush=True)
         return []
@@ -4340,7 +4942,13 @@ def run_hdr_case(retroarch, root, driver, case):
                       moves=extra.get('moves', ()),
                       window_title=extra.get('window_title', SCREEN2_WINDOW),
                       files=extra.get('files'))
-    text, at = log_text(case_dir(root, driver, name)), 0
+    d = case_dir(root, driver, name)
+    upright_usable = (name in ('hdr-screens-upright-over', 'hdr-window-upright-over')
+                      and blend_caps(d) == [ALL_BLENDS])
+    if name == 'hdr-window-upright-over' and upright_usable:
+        lines = list(lines) + [SECOND_OUTPUT_SDR]
+        absent = [line for line in absent if line != SECOND_OUTPUT_SDR]
+    text, at = log_text(d), 0
     for line in lines:
         at = text.find(line, at)
         if at < 0:
@@ -4352,8 +4960,11 @@ def run_hdr_case(retroarch, root, driver, case):
     if 'chained' in extra and XVFB:
         errors += chain_errors(text, extra['chained'])
     if 'left_out' in extra:
-        errors += left_out_errors(case_dir(root, driver, name),
-                                  extra['left_out'])
+        errors += left_out_errors(d, [0] if upright_usable else extra['left_out'])
+    if name.startswith('hdr-window-stack-'):
+        status, _ = stack_status_errors(d, [ALL_BLENDS], [(0, 1, 0x3c, 0)],
+                                        phases=False)
+        errors += status
     return errors
 
 
@@ -4526,12 +5137,22 @@ def run_screens_rules_case(retroarch, root, driver):
     errors = run_case(retroarch, root, driver, case,
                       opts={'video_views_test_screens': 'rules'},
                       until=SCREENS_FULL_RE)
-    text = log_text(case_dir(root, driver, case[0]))
+    d = case_dir(root, driver, case[0])
+    text = log_text(d)
+    caps = blend_caps(d)
+    if caps != [0] and (driver not in SCREENS_STACK_DRIVERS
+                       or caps != [ALL_BLENDS]):
+        errors.append('unexpected blend masks: %s' % [hex(v) for v in caps])
+    alpha = bool(caps and caps[0] & 0x20)
     logged = {}
     for name, accepted, left_out in SCREENS_CASE_RE.findall(text):
         logged.setdefault(name, []).append(
             (int(accepted), int(left_out, 16)))
     for name, accepted, left_out in SCREENS_RULES:
+        if name == 'layer-styles' and alpha:
+            left_out = 0x40  # The unknown blend is still always left out.
+        elif name.startswith('layer-') and left_out == 0x4 and alpha:
+            left_out = 0
         if left_out is None:
             left_out = 0 if images else 0x4
         elif left_out == 'sentinel':
@@ -4916,7 +5537,200 @@ def left_out_errors(d, want):
         return []
     return ['left_out logged %s, want %s'
             % tuple('[%s]' % ', '.join('0x%x' % v for v in values)
-                    for values in (found, want))]
+                   for values in (found, want))]
+
+
+def blend_caps(d):
+    """Distinct consecutive style masks reported by GET, in run order."""
+    found = []
+    for v in BLEND_RE.findall(log_text(d)):
+        mask = int(v, 16)
+        if not found or mask != found[-1]:
+            found.append(mask)
+    return found
+
+
+def upright_over_points(d):
+    if blend_caps(d) != [ALL_BLENDS]:
+        return SCREENS_TOP_TURNED
+    # 192x256 rotated game at left, 256x192 upright screen at right.
+    # The upright screen's 3:2 picture is at its bottom right.
+    return [(350, 480, GREEN), (1050, 480, YELLOW),
+            (1405, 694, RED), (1535, 694, BLUE),
+            (1405, 780, WHITE), (1535, 780, MAGENTA)]
+
+
+def stack_status_errors(d, caps, want, phases=True):
+    errors = []
+    got_caps = blend_caps(d)
+    if got_caps != caps:
+        errors.append('blend caps %s, want %s' %
+                      ([hex(v) for v in got_caps], [hex(v) for v in caps]))
+    got = []
+    matches = STACK_RE.findall(log_text(d))
+    for _, phase, accepted, sent, left_out, _, _ in matches:
+        state = (int(phase) if phases else 0, int(accepted),
+                 int(sent, 16), int(left_out, 16))
+        if not got or got[-1] != state:
+            got.append(state)
+    if got != want:
+        def summary(states):
+            return ['phase=%d accepted=%d sent=0x%x left_out=0x%x' % s
+                    for s in states]
+        errors.append('stack %s, want %s' % (summary(got), summary(want)))
+    return errors, matches
+
+
+def run_screens_stack_case(retroarch, root, driver, case):
+    """Check raw members, accepted maps and composed RGB independently."""
+    name, mode, sent, points, extra = case
+    extra = dict(extra)
+    hw = extra.pop('hw', 'off')
+    if isinstance(hw, dict):
+        hw = hw[driver]
+    extra.pop('drivers', None)
+    switch = extra.pop('switch', False)
+    mapopt = extra.pop('map', 'ds')
+    gun = extra.pop('gun', ())
+    if not XVFB or WINE:
+        gun = ()
+    aimed = []
+
+    def gun_hit(i, report):
+        _, _, offscreen, _, x, y = map(int, report)
+        want = gun[i][1]
+        if want is None:
+            return bool(offscreen)
+        return not offscreen and abs(x - want[0]) <= 2 and abs(y - want[1]) <= 2
+
+    settings = dict(SCREENS_AIM_SETTINGS, **extra.pop('settings', {}))
+    run_ahead = 'run_ahead_enabled' in settings
+    if run_ahead and not WINE:
+        env_extra = dict(extra.get('env_extra') or {})
+        env_extra['TMPDIR'] = case_dir(root, driver, name, hw)
+        extra['env_extra'] = env_extra
+    opts = {'video_views_test_screens': mode}
+    if extra.pop('copy', False):
+        opts['video_views_test_image'] = 'copy'
+    lent = extra.pop('lent', None)
+    art_name = extra.pop('art', 'stack_art')
+    preset = extra.pop('preset', None)
+    stack_win = extra.pop('stack_window', None)
+    if stack_win:
+        if driver in WINDOW_CONTEXTS and XVFB:
+            settings['video_context_driver'] = WINDOW_CONTEXTS[driver]
+        tol = extra.get('point_tolerance', 2)
+        extra['window_hook'] = (
+            lambda p, d, env, port: stack_window_errors(
+                p, d, env, port, stack_win, tol))
+        extra['need_pointer'] = bool(
+            stack_win.get('aim') or stack_win.get('resize_aim'))
+    if preset:
+        ext = os.path.splitext(SCREENS_PRESETS[driver])[1]
+        if preset == HISTORY_PRESET:
+            preset_path = (os.path.join(HERE, SCREEN_HISTORY_PRESETS[driver])
+                           if driver in SCREEN_HISTORY_PRESETS
+                           else preset)
+        else:
+            preset_path = os.path.join(HERE, os.path.splitext(preset)[0] + ext)
+        settings['video_shader_enable'] = 'true'
+        extra['args'] = ('--set-shader=' + preset_path,)
+        art = winpath(os.path.join(HERE, art_name + ext))
+        extra['files'] = {p: v.format(art=art)
+                          for p, v in extra.get('files', {}).items()}
+    if switch:
+        runtime = os.environ.get('RA_E2E_RUNTIME')
+        if not runtime and os.path.basename(retroarch).startswith('video_screens_test'):
+            runtime = retroarch
+        if not runtime or not os.path.exists(runtime):
+            return ['%s requires RA_E2E_RUNTIME (build with '
+                    'samples/settings/video_screens/build.py --runtime)' % name]
+        fallback = 'gdi' if WINE else 'sdl2'
+        extra['bin_override'] = runtime
+        extra['screenshot'] = False
+        extra['screen_steps'] = [
+            ('art', None, ['sync 4'], STACK_SWITCH_ART),
+            ('bezel-off', STACK_LATE_RE,
+             ['display 3 off', 'sync 6'], STACK_SWITCH_BEZEL_OFF),
+            ('all-off', None,
+             ['display 2 off', 'sync 6'], STACK_SWITCH_ALL_OFF),
+            ('reenabled', None,
+             ['display 2 auto', 'display 3 auto', 'sync 6'], STACK_SWITCH_ART),
+            ('restarted', None,
+             ['restart', 'sync 8'], STACK_SWITCH_ART),
+            ('fallback', None,
+             ['driver ' + fallback, 'sync 12'], STACK_SWITCH_BEZEL_OFF),
+            ('restored', None,
+             ['driver ' + driver, 'sync 12'], STACK_SWITCH_ART),
+        ]
+    extra.setdefault('point_tolerance', 2)
+    errors = run_case(retroarch, root, driver, (name, mapopt, settings, points),
+                      hw=hw, opts=opts, screens=1, aim=[p for p, _ in gun],
+                      aimed=aimed, aim_check=gun_hit, **extra)
+    d = case_dir(root, driver, name, hw)
+    if switch:
+        if run_ahead:
+            states = [(0, 1, sent, 0), (0, 1, 0, 0), (0, 1, sent, 0)]
+        else:
+            states = [(0, 1, sent, 0), (1, 1, sent, 0),
+                      (1, 1, 0, 0), (1, 1, sent, 0)]
+        got, matches = stack_status_errors(d, [ALL_BLENDS, 0, ALL_BLENDS],
+                                           states, phases=not run_ahead)
+        errors += got
+        if matches:
+            if matches[0][0] != '1':
+                errors.append('no first-frame stack result')
+            if not any(int(row[1]) == 1 for row in matches):
+                errors.append('switch never reached NULL-refresh phase 1')
+            if any(int(row[3], 16) == sent and int(row[5], 16) != sent
+                   for row in matches):
+                errors.append('switch did not retain images on sent=0x%x' % sent)
+        gels = []
+        for g in GEL_RE.findall(log_text(d)):
+            if not gels or gels[-1] != g:
+                gels.append(g)
+        want_gels = [('1', '0'), ('0', '1'), ('1', '0')]
+        if gels != want_gels:
+            errors.append('gel (sent, baked) %s, want %s' % (gels, want_gels))
+        imgs = []
+        for s in statuses(d):
+            if not imgs or imgs[-1] != s[4]:
+                imgs.append(s[4])
+        if imgs != [1, 0, 1]:
+            errors.append('images status %s, want [1, 0, 1]' % imgs)
+        return errors
+    repeat = mode in ('stack_repeat', 'stack_window_repeat')
+    states = [(0, 1, sent, 0)]
+    if repeat:
+        states.append((1, 1, sent, 0))
+    got, matches = stack_status_errors(d, [ALL_BLENDS], states, phases=repeat)
+    errors += got
+    if matches:
+        if matches[0][0] != '1':
+            errors.append('no first-frame stack result')
+        if lent is not None and int(matches[-1][-1], 16) != lent:
+            errors.append('lent=0x%s, want 0x%x' % (matches[-1][-1], lent))
+        if repeat and any(int(row[-2], 16) != sent for row in matches):
+            errors.append('repeat did not retain images 0x%x from frame 1' % sent)
+    if not statuses(d) or any(s[4] != 1 for s in statuses(d)):
+        errors.append('missing images=1 in views status')
+    if gun:
+        shots = GUN_RE.findall(log_text(d))
+        if len(aimed) != len(gun) or len(shots) <= aimed[-1]:
+            errors.append('not all aim positions produced light gun reports')
+        else:
+            for i, ((point, want), index) in enumerate(zip(gun, aimed)):
+                if gun_hit(i, shots[index]):
+                    continue
+                _, _, offscreen, _, x, y = map(int, shots[index])
+                if want is None:
+                    errors.append('aim %s hit (%d, %d), want off-screen'
+                                  % (point, x, y))
+                else:
+                    errors.append('aim %s packed=(%d, %d) off-screen=%d, '
+                                  'want %s on-screen' %
+                                  (point, x, y, offscreen, want))
+    return errors
 
 
 def run_screens_layer_case(retroarch, root, driver, case):
@@ -4925,12 +5739,57 @@ def run_screens_layer_case(retroarch, root, driver, case):
     name, mode, points, extra = case
     extra = dict(extra)
     left_out = extra.pop('left_out')
+    fallback = name == 'screens-layer-fallback'
+    sent = name == 'screens-layer-sent'
+    if sent:
+        points = lambda d: (SCREENS_TOP_GEL if ALL_BLENDS in blend_caps(d)
+                            else SCREENS_TOP_ALONE)
     errors = run_screens_show_case(retroarch, root, driver,
                                    (name, mode, points, extra), 1)
     d = case_dir(root, driver, name)
+    caps = blend_caps(d)
+    if driver in SCREENS_STACK_DRIVERS and caps == [ALL_BLENDS]:
+        if sent or name == 'screens-upright-turned':
+            left_out = [0]
+    elif (sent or fallback) and caps != [0]:
+        errors.append('unexpected blend masks: %s' % [hex(v) for v in caps])
+    if sent or fallback:
+        got = set(GEL_RE.findall(log_text(d)))
+        want = {('1', '0')} if sent or caps == [ALL_BLENDS] else {('0', '1')}
+        if got != want:
+            errors.append('gel (sent, baked) %s, want %s'
+                          % (sorted(got), sorted(want)))
     if any(s[2] != 1 for s in statuses(d)):
         errors.append('a status with accepted=0')
     return errors + left_out_errors(d, left_out)
+
+
+def run_hdr_stack_case(retroarch, root, driver, case):
+    name, mode, colour, caps, states, extra = case
+    if not XVFB:
+        return ['stack HDR needs the Xvfb fake HDR layer']
+    extra = dict(extra)
+    settings = dict(SCREENS_AIM_SETTINGS, **extra.pop('settings', {}))
+    preset = extra.pop('preset', None)
+    switch = extra.pop('switch', None)
+    if preset:
+        settings['video_shader_enable'] = 'true'
+        extra['args'] = ('--set-shader=' + os.path.join(HERE, preset),)
+    if switch:
+        extra['cmds'] = ('SET_SHADER ' + os.path.join(HERE, switch),)
+    extra.setdefault('passes', (True, False))
+    errors = run_case(retroarch, root, driver,
+                      (name, 'ds', settings, [(800, 480, colour)]),
+                      opts={'video_views_test_screens': mode}, screens=1,
+                      until=STACK_LATE_RE, point_tolerance=2, **extra)
+    d = case_dir(root, driver, name)
+    status, matches = stack_status_errors(d, caps, states)
+    errors += status
+    if sum(row[0] == '1' for row in matches) != 1:
+        errors.append('expected one uninterrupted core run starting at frame 1')
+    if not statuses(d) or any(s[4] != 1 for s in statuses(d)):
+        errors.append('missing images=1 in views status')
+    return errors
 
 
 def run_screens_image_case(retroarch, root, driver, case, hw='off'):
@@ -4940,6 +5799,8 @@ def run_screens_image_case(retroarch, root, driver, case, hw='off'):
     and left_out where it has them, and its 'hard' runs as run_errors()
     has them."""
     name, mode, points, extra = case
+    if name == 'screens-upright-over':
+        points = upright_over_points
     extra = dict(extra)
     until = extra.get('until')
     preset = extra.pop('preset', False)
@@ -5019,6 +5880,8 @@ def run_screens_image_case(retroarch, root, driver, case, hw='off'):
     if window:
         errors += screen_window_errors(d, window)
     if left_out is not None:
+        if name == 'screens-upright-over' and blend_caps(d) == [ALL_BLENDS]:
+            left_out = [0]
         errors += left_out_errors(d, left_out)
     return errors
 
@@ -5319,6 +6182,10 @@ def driver_jobs(retroarch, root, driver):
         errors = run_hdr_case(retroarch, root, driver, case)
         return report('%s/%s' % (driver, case[0]), errors), bool(errors)
 
+    def hdr_stack(case):
+        errors = run_hdr_stack_case(retroarch, root, driver, case)
+        return report('%s/%s' % (driver, case[0]), errors), bool(errors)
+
     def menu_fit():
         errors = run_menu_fit_case(retroarch, root, driver, MENU_FIT_CASE)
         return report('%s/%s' % (driver, MENU_FIT_CASE[0]), errors), \
@@ -5344,6 +6211,10 @@ def driver_jobs(retroarch, root, driver):
 
     def screens_layer(case):
         errors = run_screens_layer_case(retroarch, root, driver, case)
+        return report('%s/%s' % (driver, case[0]), errors), bool(errors)
+
+    def screens_stack(case):
+        errors = run_screens_stack_case(retroarch, root, driver, case)
         return report('%s/%s' % (driver, case[0]), errors), bool(errors)
 
     def screens_status(case):
@@ -5421,6 +6292,9 @@ def driver_jobs(retroarch, root, driver):
     jobs += [lambda c=c: hdr_case(c)
              for c in (HDR_CASES if HDR and driver == 'vulkan' else [])
              if wanted(c[0])]
+    jobs += [lambda c=c: hdr_stack(c)
+             for c in (HDR_STACK_CASES if HDR and driver == 'vulkan' else [])
+             if wanted(c[0])]
     if driver in MENU_FIT_DRIVERS and wanted(MENU_FIT_CASE[0]):
         jobs.append(menu_fit)
     jobs += [lambda m=m, c=c: pointer(m, c) for m in sorted(POINTER_MENUS)
@@ -5452,6 +6326,11 @@ def driver_jobs(retroarch, root, driver):
              + (SCREENS_TURNED_CASES
                 if driver in SCREENS_DRIVERS + ('sdl3',) else [])
              if wanted(c[0])]
+    jobs += [lambda c=c: screens_stack(c)
+             for c in (SCREENS_STACK_CASES
+                       if driver in SCREENS_STACK_DRIVERS else [])
+             if wanted(c[0]) and driver in c[4].get('drivers', (driver,))
+             and (XVFB or 'stack_window' not in c[4])]
     if driver in SCREENS_DRIVERS and wanted(SCREENS_MENU_CASE[0]):
         jobs.append(screens_menu)
     jobs += [lambda c=c: screen_shader(c)

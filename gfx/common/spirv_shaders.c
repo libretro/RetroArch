@@ -80,6 +80,11 @@ const uint32_t spirv_stock_rect_frag[] =
       ;
 const size_t spirv_stock_rect_frag_size = sizeof(spirv_stock_rect_frag);
 
+const uint32_t spirv_views_compose_frag[] =
+#include "../drivers/vulkan_shaders/views_compose.frag.inc"
+      ;
+const size_t spirv_views_compose_frag_size = sizeof(spirv_views_compose_frag);
+
 #ifdef HAVE_SHADERPIPELINE
 const uint32_t spirv_pipeline_ribbon_vert[] =
 #include "../drivers/vulkan_shaders/effects/pipeline_ribbon.vert.inc"
@@ -175,6 +180,10 @@ static const char xmb_plastic_glsl[] = {
 #include "../drivers/vulkan_shaders/effects/xmb_plastic.frag.src.inc"
 };
 
+static const char views_compose_frag_glsl[] = {
+#include "../drivers/vulkan_shaders/views_compose.frag.src.inc"
+};
+
 static const struct
 {
    const uint32_t *spirv;
@@ -210,6 +219,7 @@ static const struct
    { spirv_stock_rect_frag,
 #include "../drivers/vulkan_shaders/stock_rect.frag.src.inc"
    },
+   { spirv_views_compose_frag, views_compose_frag_glsl },
    { spirv_opaque_vert,
 #include "../drivers/vulkan_shaders/opaque.vert.src.inc"
    },

@@ -30,16 +30,18 @@
 #define VIDEO_SCREEN_IMAGES_KEPT   (1u << 0)  /* the last picture taken */
 #define VIDEO_SCREEN_IMAGES_LENT   (1u << 1)
 #define VIDEO_SCREEN_IMAGES_PINNED (1u << 2)  /* read by an upload in flight */
-#define VIDEO_SCREEN_IMAGES_RGBA   (1u << 3)  /* kept in memory order R,G,B,X */
+#define VIDEO_SCREEN_IMAGES_RGBA   (1u << 3)  /* kept in memory order R,G,B,A/X */
 
 /* One screen of one core instance */
 typedef struct video_screen_images_screen
 {
-   uint32_t *slot[VIDEO_SCREEN_IMAGES_SLOTS];      /* XRGB8888, packed */
+   uint32_t *slot[VIDEO_SCREEN_IMAGES_SLOTS];      /* packed 8888 */
    unsigned slot_dims[VIDEO_SCREEN_IMAGES_SLOTS];  /* VIDEO_SCALE_PACK */
    uint8_t slot_flags[VIDEO_SCREEN_IMAGES_SLOTS];
    unsigned serial;        /* the kept picture's */
+   float aspect;           /* the kept picture's display aspect */
    unsigned format;        /* the kept picture's, as the core sent it */
+   unsigned lent_format;
    unsigned kept_gen;
    unsigned uploaded_gen;
    unsigned sent_gen;      /* the upload in flight's */
@@ -48,6 +50,8 @@ typedef struct video_screen_images_screen
    gfx_surface_t *old;     /* drawn until surface has a texture */
    unsigned surface_dims;
    uint8_t landed;         /* image_gen: moves with each upload landed */
+   bool landed_argb;       /* the texture still drawn, even from old */
+   bool sent_argb;         /* pixels pinned for the upload in flight */
 } video_screen_images_screen_t;
 
 static video_screen_images_screen_t video_screen_images_store
@@ -116,38 +120,51 @@ static bool video_screen_images_contains(const void *data)
    return false;
 }
 
-/* @im's pixels into @dst packed, as XRGB8888 or with @rgba as XBGR8888 */
+/* @im's pixels into @dst packed, keeping the high byte of 8888 inputs */
 static void video_screen_images_copy(uint32_t *dst,
       const struct retro_video_screen_image *im, bool rgba)
 {
    unsigned x, y;
-   const uint8_t *src = (const uint8_t*)im->data;
-   if (     im->format == RETRO_PIXEL_FORMAT_XRGB8888
-         && im->pitch == im->width * sizeof(uint32_t))
+   const uint8_t *pixels = (const uint8_t*)im->data;
+   bool aligned = !(((uintptr_t)pixels | im->pitch) & (sizeof(uint32_t) - 1));
+   if (     (   im->format == RETRO_PIXEL_FORMAT_XRGB8888
+             || im->format == RETRO_VIDEO_SCREEN_FORMAT_ARGB8888)
+         && im->pitch == im->width * sizeof(uint32_t)
+         && (!rgba || aligned))
    {
       if (rgba)
-         conv_argb8888_abgr8888(dst, src,
+         conv_argb8888_abgr8888(dst, pixels,
                (int)(im->width * im->height), 1, 0, 0);
       else
-         memcpy(dst, src, im->pitch * im->height);
+         memcpy(dst, pixels, im->pitch * im->height);
       return;
    }
-   for (y = 0; y < im->height; y++, src += im->pitch, dst += im->width)
+   for (y = 0; y < im->height; y++, dst += im->width)
    {
+      const uint8_t *src = pixels + y * im->pitch;
       if (im->format == RETRO_PIXEL_FORMAT_RGB565)
       {
-         const uint16_t *in = (const uint16_t*)src;
-         if (rgba)
-            for (x = 0; x < im->width; x++)
-               dst[x] = pixconv_rgb565_to_xbgr8888(in[x]);
-         else
-            for (x = 0; x < im->width; x++)
-               dst[x] = pixconv_rgb565_to_xrgb8888(in[x]);
+         for (x = 0; x < im->width; x++)
+         {
+            uint16_t pixel;
+            memcpy(&pixel, src + x * sizeof(pixel), sizeof(pixel));
+            dst[x] = rgba ? pixconv_rgb565_to_xbgr8888(pixel)
+                          : pixconv_rgb565_to_xrgb8888(pixel);
+         }
       }
-      else if (rgba)
+      else if (!rgba)
+         memcpy(dst, src, im->width * sizeof(uint32_t));
+      else if (aligned)
          conv_argb8888_abgr8888(dst, src, (int)im->width, 1, 0, 0);
       else
-         memcpy(dst, src, im->width * sizeof(uint32_t));
+         for (x = 0; x < im->width; x++)
+         {
+            uint32_t pixel;
+            memcpy(&pixel, src + x * sizeof(pixel), sizeof(pixel));
+            dst[x] = (pixel & 0xff00ff00u)
+                  | ((pixel & 0x00ff0000u) >> 16)
+                  | ((pixel & 0x000000ffu) << 16);
+         }
    }
 }
 
@@ -212,18 +229,20 @@ void video_screen_images_show_main(void)
 }
 
 bool video_screen_images_lend(struct retro_video_screen_buffer *buf,
-      bool images)
+      unsigned status)
 {
    video_screen_images_screen_t *scr;
    unsigned dims;
    int lent;
    int pick;
 
-   if (     !images
+   if (     !(status & RETRO_VIDEO_VIEWS_STATUS_IMAGES)
          || buf->screen >= RETRO_VIDEO_SCREENS_MAX
          || !buf->width  || buf->width  > VIDEO_VIEWS_IMAGE_MAX
          || !buf->height || buf->height > VIDEO_VIEWS_IMAGE_MAX
-         || buf->format != RETRO_PIXEL_FORMAT_XRGB8888)
+         || (     buf->format != RETRO_PIXEL_FORMAT_XRGB8888
+               && (   buf->format != RETRO_VIDEO_SCREEN_FORMAT_ARGB8888
+                   || !(status & VIDEO_VIEWS_CAP_BLENDS))))
       return false;
    scr  = &video_screen_images_store[video_screen_images_caller][buf->screen];
    dims = VIDEO_SCALE_PACK(buf->width, buf->height);
@@ -245,13 +264,14 @@ bool video_screen_images_lend(struct retro_video_screen_buffer *buf,
    if (lent >= 0)
       scr->slot_flags[lent] &= ~VIDEO_SCREEN_IMAGES_LENT;
    scr->slot_flags[pick] |= VIDEO_SCREEN_IMAGES_LENT;
+   scr->lent_format = buf->format;
    buf->data  = scr->slot[pick];
    buf->pitch = buf->width * sizeof(uint32_t);
    return true;
 }
 
 bool video_screen_images_set(const struct retro_video_views *in,
-      const video_views_map_t *map, unsigned *left_out)
+      const video_views_map_t *map, unsigned skip, unsigned *left_out)
 {
    video_screen_images_screen_t *store =
          video_screen_images_store[video_screen_images_caller];
@@ -303,11 +323,17 @@ bool video_screen_images_set(const struct retro_video_views *in,
       }
       /* Only the caller's lend for this screen, as it was lent */
       if (     dims       != scr->slot_dims[slot]
-            || im->format != RETRO_PIXEL_FORMAT_XRGB8888
+            || im->format != scr->lent_format
             || im->pitch  != im->width * sizeof(uint32_t))
          return false;
       take[s] = slot;
    }
+
+   /* An unsupported replacement cannot be shown on a later repeat.
+    * A matching retained serial was handled before take/copy above. */
+   for (s = 0; s < RETRO_VIDEO_SCREENS_MAX; s++)
+      if ((skip & (1u << s)) && (take[s] >= 0 || (copy & (1u << s))))
+         out |= 1u << s;
 
    /* A copy into a free slot, else the kept one; with no slot or no
     * memory the screen is left out */
@@ -348,11 +374,19 @@ bool video_screen_images_set(const struct retro_video_views *in,
       /* Left out: nothing taken, dropped or ended */
       if (out & (1u << s))
          continue;
+      if (skip & (1u << s))
+      {
+         if (     (map->image & (1u << s)) && slot < 0
+               && video_screen_images_with(scr, VIDEO_SCREEN_IMAGES_KEPT) >= 0)
+            scr->aspect = map->image_aspect[s];
+         continue;
+      }
       if (!(map->image & (1u << s)))
       {
          video_screen_images_drop(scr);
          continue;
       }
+      scr->aspect = map->image_aspect[s];
       if (slot < 0)
          continue;
       im   = in->screens[s].image;
@@ -392,7 +426,7 @@ bool video_screen_images_set(const struct retro_video_views *in,
 /* @scr's upload of generation @gen ended, on its surface's texture or
  * not */
 static void video_screen_images_settle(video_screen_images_screen_t *scr,
-      bool landed, unsigned gen)
+      bool landed, unsigned gen, bool argb)
 {
    if (!landed)
    {
@@ -400,6 +434,7 @@ static void video_screen_images_settle(video_screen_images_screen_t *scr,
       return;
    }
    scr->uploaded_gen = gen;
+   scr->landed_argb  = argb;
    scr->landed++;
 }
 
@@ -413,7 +448,7 @@ static void video_screen_images_released(void *user, gfx_surface_t *s,
    (void)slot;
    if (pinned >= 0)
       scr->slot_flags[pinned] &= ~VIDEO_SCREEN_IMAGES_PINNED;
-   video_screen_images_settle(scr, !s->dropped, scr->sent_gen);
+   video_screen_images_settle(scr, !s->dropped, scr->sent_gen, scr->sent_argb);
 }
 
 /* @scr's kept picture up, when it is newer than the one up and no upload
@@ -423,6 +458,7 @@ static void video_screen_images_upload(video_screen_images_screen_t *scr,
 {
    gfx_surface_src_t src;
    unsigned dims;
+   bool argb = scr->format == RETRO_VIDEO_SCREEN_FORMAT_ARGB8888;
    int kept = video_screen_images_with(scr, VIDEO_SCREEN_IMAGES_KEPT);
    if (     kept < 0
          || scr->kept_gen == scr->uploaded_gen
@@ -430,7 +466,9 @@ static void video_screen_images_upload(video_screen_images_screen_t *scr,
          || video_screen_images_with(scr, VIDEO_SCREEN_IMAGES_PINNED) >= 0)
       return;
    dims = scr->slot_dims[kept];
-   if (!scr->surface || scr->surface_dims != dims)
+   /* A frame naming the old texture may still use its alpha rule. */
+   if (     !scr->surface || scr->surface_dims != dims
+         || (GFX_SURFACE_HANDLE(scr->surface) && argb != scr->landed_argb))
    {
       gfx_surface_t *made = gfx_surface_new_static(dims,
             TEXTURE_FILTER_NEAREST);
@@ -465,11 +503,12 @@ static void video_screen_images_upload(video_screen_images_screen_t *scr,
             video_screen_images_released, scr))
    {
       case GFX_SURFACE_SUBMIT_DONE:
-         video_screen_images_settle(scr, true, scr->kept_gen);
+         video_screen_images_settle(scr, true, scr->kept_gen, argb);
          break;
       case GFX_SURFACE_SUBMIT_QUEUED:
          scr->slot_flags[kept] |= VIDEO_SCREEN_IMAGES_PINNED;
          scr->sent_gen          = scr->kept_gen;
+         scr->sent_argb         = argb;
          break;
       case GFX_SURFACE_SUBMIT_FAILED:
          scr->failed_gen = scr->kept_gen;
@@ -479,13 +518,14 @@ static void video_screen_images_upload(video_screen_images_screen_t *scr,
    }
 }
 
-void video_screen_images_frame(video_views_map_t *map, unsigned draw,
-      unsigned nearest)
+static void video_screen_images_present(video_views_map_t *map, unsigned draw,
+      unsigned nearest, bool retained)
 {
    video_screen_images_screen_t *store =
          video_screen_images_store[video_screen_images_shown];
    int rgba = -1;
    unsigned s;
+   unsigned argb = 0;
 #ifdef HAVE_THREADS
    /* Uploads landed since the last frame are named by this one */
    if (draw)
@@ -495,7 +535,23 @@ void video_screen_images_frame(video_views_map_t *map, unsigned draw,
    {
       video_screen_images_screen_t *scr = &store[s];
       uintptr_t tex                     = 0;
-      if (draw & (1u << s))
+      unsigned bit                      = 1u << s;
+      int kept = retained && (map->image & bit)
+         ? video_screen_images_with(scr, VIDEO_SCREEN_IMAGES_KEPT) : -1;
+      if (kept >= 0 && (   map->image_dims[s] != scr->slot_dims[kept]
+                        || map->image_aspect[s] != scr->aspect))
+      {
+         /* Only the previous texture fits this retained frame's geometry. */
+         uintptr_t previous = map->image_tex[s];
+         if (     previous
+               && (   previous == GFX_SURFACE_HANDLE(scr->surface)
+                   || previous == GFX_SURFACE_HANDLE(scr->old)))
+         {
+            argb |= map->image_argb & bit;
+            continue;
+         }
+      }
+      else if (draw & bit)
       {
          video_screen_images_upload(scr, &rgba);
          if ((tex = GFX_SURFACE_HANDLE(scr->surface)))
@@ -510,8 +566,23 @@ void video_screen_images_frame(video_views_map_t *map, unsigned draw,
       }
       map->image_tex[s] = tex;
       map->image_gen[s] = tex ? scr->landed : 0;
+      if (tex && scr->landed_argb)
+         argb |= bit;
    }
-   map->nearest = nearest;
+   map->image_argb = argb;
+   map->nearest    = nearest;
+}
+
+void video_screen_images_frame(video_views_map_t *map, unsigned draw,
+      unsigned nearest)
+{
+   video_screen_images_present(map, draw, nearest, false);
+}
+
+void video_screen_images_repeat(video_views_map_t *map, unsigned draw,
+      unsigned nearest)
+{
+   video_screen_images_present(map, draw, nearest, true);
 }
 
 void video_screen_images_driver_free(void)

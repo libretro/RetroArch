@@ -186,6 +186,30 @@ typedef struct video_views_rect
 struct video_shader;
 struct video_screen_shaders_report;
 
+#define VIDEO_VIEWS_CAP_BLENDS (RETRO_VIDEO_VIEWS_STATUS_BLEND_ALPHA \
+      | RETRO_VIDEO_VIEWS_STATUS_BLEND_ADD \
+      | RETRO_VIDEO_VIEWS_STATUS_BLEND_MULTIPLY \
+      | RETRO_VIDEO_VIEWS_STATUS_BLEND_NONE)
+#define VIDEO_VIEWS_CAP_UPRIGHT (1u << 31)
+
+typedef struct video_views_layer
+{
+   float x, y, width, height;  /* root-relative; a zero side is unresolved */
+   float opacity;             /* full precision; 1 is solid */
+   uint8_t root;
+   uint8_t blend;
+} video_views_layer_t;
+
+typedef struct video_views_stack
+{
+   unsigned caps;
+   unsigned bounds;   /* eligible layers, including ABSENT */
+   unsigned argb;     /* ARGB8888 image layers, set by validation */
+   video_views_layer_t layers[RETRO_VIDEO_VIEWS_MAX];
+   uint8_t order[RETRO_VIDEO_VIEWS_MAX];  /* bounds, in drawing order */
+   uint8_t count;
+} video_views_stack_t;
+
 /* A validated copy of a core's view map. */
 typedef struct video_views_map
 {
@@ -212,15 +236,17 @@ typedef struct video_views_map
    unsigned image;                              /* screens drawn from an image */
    unsigned image_dims[RETRO_VIDEO_VIEWS_MAX];  /* VIDEO_SCALE_PACK */
    float image_aspect[RETRO_VIDEO_VIEWS_MAX];   /* display w / h */
-   /* Left out by the map's rules at the call: validation's, then the
-    * frontend's. */
+   /* Map validation and unavailable submitted pixels. Output
+    * capability is resolved separately on each arrangement. */
    unsigned rules_out;
    /* Set by validation. */
    unsigned layer;       /* show LAYER */
    unsigned upright;     /* UPRIGHT where SET_ROTATION would turn it */
+   video_views_stack_t stack;
    /* The frontend's, set per frame; validation leaves them 0. */
    uintptr_t image_tex[RETRO_VIDEO_VIEWS_MAX];  /* 0 until a picture landed */
    uint8_t image_gen[RETRO_VIDEO_VIEWS_MAX];    /* moves when one lands */
+   unsigned image_argb;                         /* textures with straight alpha */
    unsigned nearest;                            /* screens sampled nearest */
    /* The frontend's, set by arrange. */
    unsigned integer;       /* resolved Integer Scale On, INTEGER included */
@@ -250,7 +276,7 @@ typedef struct video_views_frect
 } video_views_frect_t;
 
 #define VIDEO_VIEWS_NAME_SIZE 32   /* bytes kept of a screen's name, with its NUL */
-#define VIDEO_VIEWS_IMAGE_MAX 512  /* largest picture side taken */
+#define VIDEO_VIEWS_IMAGE_MAX 4096 /* largest picture side taken */
 #define VIDEO_VIEWS_LAYER_EXTENT 64.0f   /* a LAYER's rectangle bound */
 
 /* One validated retro_video_screen. */
@@ -329,6 +355,15 @@ bool video_views_validate(const struct retro_video_view *views,
 bool video_views_validate_map(const struct retro_video_views *in,
       video_views_map_t *out, video_views_screens_t *screens);
 
+/* Resolve layers after inset anchors are assigned. Extend left_out with
+ * layers and their dependent insets that cannot draw. */
+void video_views_stack_resolve(video_views_map_t *map,
+      const video_views_screens_t *screens, unsigned caps);
+
+/* Remove unsupported members from a copy of an arranged map. */
+void video_views_stack_restrict(video_views_map_t *map,
+      unsigned caps, bool turned);
+
 bool video_views_fit_frame(const video_views_map_t *map,
       unsigned frame_dims);
 
@@ -349,6 +384,16 @@ double video_views_aspect(const struct retro_video_view *v);
  * never turned. False with nothing to draw. */
 bool video_views_extent(const video_views_map_t *map, unsigned screen,
       unsigned rotation, double *w, double *h);
+
+typedef struct video_views_extent
+{
+   float x, y, width, height;
+} video_views_extent_t;
+
+/* Bounds in the root's displayed units, including eligible ABSENT
+ * members. Aspect is pre-turn; core_rotation is in quarter turns. */
+bool video_views_stack_bounds(const video_views_map_t *map, unsigned root,
+      float aspect, unsigned core_rotation, video_views_extent_t *out);
 
 /* A view or an image: @screen has something to draw, left out or not. */
 bool video_views_has_place(const video_views_map_t *map, unsigned screen);
@@ -398,9 +443,16 @@ bool video_views_snapshot(const video_views_map_t *map,
 #define VIDEO_VIEWS_PLACEMENT_BLANK (1u << 0)   /* drawn black */
 #define VIDEO_VIEWS_PLACEMENT_INSET (1u << 1)   /* drawn over its base's */
 #define VIDEO_VIEWS_PLACEMENT_IMAGE (1u << 2)   /* view holds the screen */
+#define VIDEO_VIEWS_PLACEMENT_LAYER (1u << 3)
+#define VIDEO_VIEWS_PLACEMENT_BLEND_BITS(b) ((b) << 4)
+#define VIDEO_VIEWS_PLACEMENT_BLEND(flags)  (((flags) >> 4) & 3u)
+#define VIDEO_VIEWS_PLACEMENT_TURN_BITS(t) (((t) & 3u) << 6)
+#define VIDEO_VIEWS_PLACEMENT_TURN(flags)  (((flags) >> 6) & 3u)
 /* Bits 8-15 hold 255 minus the opacity, so flags 0 is solid. */
 #define VIDEO_VIEWS_PLACEMENT_ALPHA_BITS(a) ((255u - (a)) << 8)
 #define VIDEO_VIEWS_PLACEMENT_ALPHA(flags)  (255u - (((flags) >> 8) & 0xffu))
+#define VIDEO_VIEWS_PLACEMENT_CUT (1u << 16)
+#define VIDEO_VIEWS_PLACEMENT_STACK_ROOT (1u << 17)
 
 /* One view drawn into one eye's area. */
 typedef struct video_views_placement
@@ -409,6 +461,8 @@ typedef struct video_views_placement
    unsigned view;            /* the map's view, or an IMAGE's screen */
    unsigned area;            /* 0: left eye or the only area, 1: right eye */
    unsigned flags;           /* VIDEO_VIEWS_PLACEMENT_* */
+   /* Fraction of the turned source, used only with PLACEMENT_CUT. */
+   video_views_extent_t src;
 } video_views_placement_t;
 
 typedef struct video_views_layout
@@ -440,6 +494,7 @@ typedef struct video_views_layout_settings
    unsigned stereo_mode;
    unsigned screen_layout;
    unsigned rotation;
+   unsigned core_rotation;    /* rotation minus this is the user's turn */
    bool stretch;
    bool swap_eyes;
    bool scale_integer;   /* global; the map's integer bits decide */
@@ -459,6 +514,7 @@ typedef struct video_views_layout_params
    unsigned screen_layout;
    unsigned exclude_screens;
    unsigned rotation;
+   unsigned core_rotation;
    bool swap_eyes;
    /* The global Integer Scale, read only for a root sharing its area
     * whose On came from the core's INTEGER; the map's bits decide */
@@ -509,6 +565,11 @@ unsigned video_views_roots(const video_views_map_t *map);
 
 /* @roots and the insets over them. */
 unsigned video_views_with_insets(const video_views_map_t *map,
+      unsigned roots);
+
+/* @roots, their insets and their visible stack layers, without
+ * separately routing layers. */
+unsigned video_views_stack_members(const video_views_map_t *map,
       unsigned roots);
 
 /* The size the menu and widgets lay out at: one eye's UI size when

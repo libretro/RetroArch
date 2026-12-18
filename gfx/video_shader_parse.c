@@ -1336,6 +1336,7 @@ void video_shader_resolve_parameters(struct video_shader *shader)
    }
 
    shader->num_parameters = 0;
+   shader->slang_final_hdr = false;
 
 #ifdef DEBUG
    /* Find all parameters in our shaders. */

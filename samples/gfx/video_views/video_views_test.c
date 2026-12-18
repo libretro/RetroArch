@@ -2259,6 +2259,29 @@ static void test_screens_image_left_out(void)
       }
    }
 
+   /* Up to VIDEO_VIEWS_IMAGE_MAX each side is accepted (bezel/backdrop). */
+   t_dsi(&in);
+   t_dsi_image.width  = 1200;
+   t_dsi_image.height = 1000;
+   t_dsi_image.pitch  = 1200 * sizeof(uint32_t);
+   CHECK(video_views_validate_map(&in, &map, &scr));
+   CHECK(map.rules_out == 0 && map.image == 0x4
+         && map.image_dims[2] == VIDEO_SCALE_PACK(1200, 1000));
+   t_dsi(&in);
+   t_dsi_image.width  = VIDEO_VIEWS_IMAGE_MAX;
+   t_dsi_image.height = 2;
+   t_dsi_image.pitch  = VIDEO_VIEWS_IMAGE_MAX * sizeof(uint32_t);
+   CHECK(video_views_validate_map(&in, &map, &scr));
+   CHECK(map.rules_out == 0 && map.image == 0x4
+         && map.image_dims[2] == VIDEO_SCALE_PACK(VIDEO_VIEWS_IMAGE_MAX, 2));
+   t_dsi(&in);
+   t_dsi_image.width  = 2;
+   t_dsi_image.height = VIDEO_VIEWS_IMAGE_MAX;
+   t_dsi_image.pitch  = 2 * sizeof(uint32_t);
+   CHECK(video_views_validate_map(&in, &map, &scr));
+   CHECK(map.rules_out == 0 && map.image == 0x4
+         && map.image_dims[2] == VIDEO_SCALE_PACK(2, VIDEO_VIEWS_IMAGE_MAX));
+
    /* On a LAYER, ARGB8888 is the frontend's to judge. */
    t_dsl(&in);
    t_dsl_image.format = RETRO_VIDEO_SCREEN_FORMAT_ARGB8888;
@@ -2418,12 +2441,6 @@ static void t_layer_on_over(struct retro_video_views *in)
    t_dsl_screens[3].base = 2;
 }
 
-static void t_over_on_layer(struct retro_video_views *in)
-{
-   t_dsl_screens[2].show = RETRO_VIDEO_SCREEN_SHOW_OVER;
-   t_dsl_screens[2].base = 3;
-}
-
 static void t_layer_x(struct retro_video_views *in)
 {
    t_dsl_screens[3].x = 64.5f;
@@ -2489,7 +2506,6 @@ static void test_screens_layer_refused(void)
       { "self",           t_layer_self           },
       { "on-layer",       t_layer_on_layer       },
       { "on-over",        t_layer_on_over        },
-      { "over-on-layer",  t_over_on_layer        },
       { "x",              t_layer_x              },
       { "y",              t_layer_y              },
       { "width-nan",      t_layer_width_nan      },
@@ -3027,7 +3043,7 @@ typedef struct fake_ctx
 static const fake_ctx_t fake_ctx = { 42 };
 static int bad_ctx;
 
-#define MAX_DRAWS 16
+#define MAX_DRAWS 32
 static struct
 {
    char kind;             /* D direct, P pass, A alpha, F fill, I image */
@@ -3037,8 +3053,12 @@ static struct
    int again;
    int nearest;
    unsigned alpha;
+   unsigned flags;
+   bool argb;
+   float src_x;
 } draws[MAX_DRAWS];
 static int num_draws;
+static unsigned fake_draw_alpha = 255;
 /* Presets' first, then stock */
 static fake_chain_t chain_objs[RETRO_VIDEO_VIEWS_MAX * 2];
 
@@ -3077,6 +3097,7 @@ static void fake_direct(fake_drv_t *d, const fake_ctx_t *x, unsigned view,
    draws[num_draws].cut   = *cut;
    draws[num_draws].again = 0;
    draws[num_draws].nearest = nearest ? 1 : 0;
+   draws[num_draws].alpha = fake_draw_alpha;
    num_draws++;
 }
 
@@ -3100,6 +3121,7 @@ static void fake_pass(fake_drv_t *d, const fake_ctx_t *x, fake_chain_t *c,
 
 static void fake_alpha(fake_drv_t *d, const fake_ctx_t *x, unsigned alpha)
 {
+   fake_draw_alpha = alpha;
    (void)d;
    if (x != &fake_ctx)
       bad_ctx++;
@@ -3148,6 +3170,34 @@ static void fake_image(fake_drv_t *d, const fake_ctx_t *x, unsigned screen,
    draws[num_draws].dst     = *dst;
    draws[num_draws].cut     = *cut;
    draws[num_draws].nearest = nearest ? 1 : 0;
+   num_draws++;
+}
+
+static void fake_views_compose(fake_drv_t *d, const fake_ctx_t *x,
+      const video_views_placement_t *p, const video_views_rect_t *dst,
+      const video_views_rect_t *cut, fake_chain_t *chain, bool nearest,
+      bool again)
+{
+   bool layer = (p->flags & VIDEO_VIEWS_PLACEMENT_LAYER) != 0;
+   bool image = (p->flags & VIDEO_VIEWS_PLACEMENT_IMAGE) != 0;
+   if (layer && chain)
+      fake_pass(d, x, chain, dst, cut, again);
+   if (num_draws >= MAX_DRAWS)
+      return;
+   draws[num_draws].kind    = !layer ? 'R'
+      : (p->flags & VIDEO_VIEWS_PLACEMENT_BLANK) ? 'K' : 'B';
+   draws[num_draws].view    = (int)p->view;
+   draws[num_draws].flags   = p->flags;
+   draws[num_draws].chain   = chain;
+   draws[num_draws].dst     = *dst;
+   draws[num_draws].cut     = *cut;
+   draws[num_draws].nearest = nearest;
+   draws[num_draws].again   = again;
+   draws[num_draws].alpha   = fake_draw_alpha;
+   draws[num_draws].src_x   = (p->flags & VIDEO_VIEWS_PLACEMENT_CUT)
+      ? p->src.x : 0.0f;
+   draws[num_draws].argb    = image && !(p->flags & VIDEO_VIEWS_PLACEMENT_BLANK)
+      && (x == &fake_ctx) && (fake_map->image_argb & (1u << p->view));
    num_draws++;
 }
 
@@ -3274,6 +3324,7 @@ static fake_chain_t *fake_image_create(fake_drv_t *d, unsigned screen,
 #define VV_DRAW                         fake_ctx_t
 #define VV_DIRECT(drv, x, v, dst, cut, n) fake_direct(drv, x, v, dst, cut, n)
 #define VV_PASS(drv, x, c, dst, cut, a) fake_pass(drv, x, c, dst, cut, a)
+#define VV_COMPOSE                     fake_views_compose
 #define VV_ALPHA(drv, x, a)             fake_alpha(drv, x, a)
 #define VV_FILL(drv, x, cut, a)         fake_fill(drv, x, cut, a)
 #define VV_IMAGE_MAP(drv, x)            fake_image_map(drv, x)
@@ -3295,6 +3346,9 @@ static fake_chain_t *fake_image_create(fake_drv_t *d, unsigned screen,
 #define VV_ROWS_UP
 static void fake_own_held(fake_drv_t *d, video_views_own_tally_t *tally);
 #include "gfx/video_views_draw.h"
+#ifdef VV_COMPOSE
+#error VV_COMPOSE must not leak into the other instances
+#endif
 
 static void fake_own_held(fake_drv_t *d, video_views_own_tally_t *tally)
 {
@@ -5768,8 +5822,7 @@ static void test_arrange_rules_out(void)
    CHECK(!a.map.left_out && t_arrange_clear_past(&a.map, 2));
 }
 
-/* A LAYER is left out whatever the map's rules_out and with or without
- * images, and an inset over it with it. */
+/* Without compositor support a LAYER has no place of its own. */
 static void test_arrange_layer(void)
 {
    static t_arrange_t a;
@@ -5791,6 +5844,998 @@ static void test_arrange_layer(void)
    t_arrange_user(&a, 1, "over:4");
    t_arrange_run(&a);
    CHECK(!a.map.over && a.map.left_out == 0x8);
+
+   /* The core's OVER can name a layer; the user's picker cannot. */
+   t_dsl_screens[2].show = RETRO_VIDEO_SCREEN_SHOW_OVER;
+   t_dsl_screens[2].base = 3;
+   CHECK(video_views_validate_map(&in, &a.map, &a.scr));
+   t_arrange_run(&a);
+   CHECK(a.map.over == 0x4 && a.map.left_out == 0xc);
+   a.map.stack.caps = RETRO_VIDEO_VIEWS_STATUS_BLEND_MULTIPLY;
+   t_arrange_run(&a);
+   CHECK(a.map.stack.bounds == 0x8 && !a.map.left_out);
+   CHECK(a.map.over == 0x4 && VIDEO_VIEWS_NIBBLE(a.map.base, 2) == 3);
+   CHECK(video_views_roots(&a.map) == 0x3);
+   CHECK(video_views_with_insets(&a.map, 0x9) == 0x5);
+   CHECK(video_views_with_insets(&a.map, 0x8) == 0);
+
+   /* Top's stack follows it over Bottom; the inset on Gel follows too. */
+   t_arrange_user(&a, 1, "");
+   t_arrange_user(&a, 0, "over:2");
+   t_arrange_run(&a);
+   CHECK(a.map.stack.bounds == 0x8 && !a.map.left_out);
+   CHECK(a.map.stack.layers[3].root == 0
+         && a.map.over == 0x5 && VIDEO_VIEWS_NIBBLE(a.map.base, 2) == 3);
+   CHECK(video_views_roots(&a.map) == 0x2);
+   CHECK(video_views_with_insets(&a.map, 0x2) == 0x7);
+   t_arrange_user(&a, 1, VIDEO_WINDOW_DISPLAY_OFF);
+   t_arrange_run(&a);
+   CHECK(!a.map.stack.bounds && a.map.left_out == 0xf);
+   CHECK(!a.map.rules_out && !video_views_roots(&a.map));
+
+   t_arrange_user(&a, 1, "");
+   t_arrange_user(&a, 3, VIDEO_WINDOW_DISPLAY_OFF);
+   t_arrange_run(&a);
+   CHECK(!a.map.stack.bounds && a.map.left_out == 0xc);
+}
+
+static void test_stack_bounds(void)
+{
+   static t_arrange_t a;
+   struct retro_video_views in;
+   video_views_extent_t bounds;
+   video_views_layout_params_t p;
+   video_views_layout_t l;
+   video_views_screen_t *art = &a.scr.screens[3];
+
+   t_arrange_begin(&a, 4);
+   t_dsl(&in);
+   t_dsl_image.aspect_ratio = 16.0f / 9.0f;
+   t_dsl_screens[3].flags = RETRO_VIDEO_SCREEN_FLAG_UPRIGHT;
+   CHECK(video_views_validate_map(&in, &a.map, &a.scr));
+   a.map.stack.caps = RETRO_VIDEO_VIEWS_STATUS_BLEND_MULTIPLY
+      | VIDEO_VIEWS_CAP_UPRIGHT;
+   a.turned = true;
+   t_arrange_user(&a, 1, VIDEO_WINDOW_DISPLAY_OFF);
+   t_arrange_user(&a, 2, VIDEO_WINDOW_DISPLAY_OFF);
+   art->x = 0.5f;
+   art->height = 1.0f;
+   t_arrange_run(&a);
+   CHECK(video_views_stack_bounds(&a.map, 0, 4.0f / 3.0f, 1, &bounds));
+   CHECK(fabs(bounds.x + 37.0 / 54.0) < 1e-6
+         && fabs(bounds.width - 64.0 / 27.0) < 1e-6
+         && bounds.y == 0.0f && bounds.height == 1.0f);
+   params_init(&p, &a.map, 640, 360);
+   p.rotation = p.core_rotation = 1;
+   video_views_layout(&p, &l);
+   CHECK(rect_is(&l.placements[0].dst, 185, 0, 270, 360));
+   CHECK(rect_is(&l.placements[1].dst, 0, 0, 640, 360));
+   CHECK(VIDEO_VIEWS_PLACEMENT_TURN(l.placements[0].flags) == 1
+         && VIDEO_VIEWS_PLACEMENT_TURN(l.placements[1].flags) == 0);
+   p.single_aspect = 2.0f;
+   video_views_layout(&p, &l);
+   CHECK(rect_is(&l.placements[0].dst, 230, 0, 180, 360));
+   CHECK(rect_is(&l.placements[1].dst, 0, 0, 640, 360));
+   p.single_aspect = 0.0f;
+
+   art->x = 0.0f;
+   art->y = 0.5f;
+   art->width = 3.0f;
+   art->height = 0.0f;
+   t_arrange_run(&a);
+   CHECK(video_views_stack_bounds(&a.map, 0, 4.0f / 3.0f, 3, &bounds));
+   CHECK(bounds.x == 0.0f && bounds.width == 3.0f
+         && fabs(bounds.y + 17.0 / 128.0) < 1e-6
+         && fabs(bounds.height - 81.0 / 64.0) < 1e-6);
+   art->width = 0.0f;
+   art->height = 64.0f;
+   art->x = 0.5f;
+   art->y = 0.0f;
+   t_arrange_run(&a);
+   CHECK(video_views_stack_bounds(&a.map, 0, 4.0f / 3.0f, 1, &bounds));
+   CHECK(bounds.x == -31.5f && bounds.width == 64.0f && bounds.height == 64.0f);
+
+   art->x = art->y = 64.0f;
+   art->height = 0.0f;
+   t_arrange_run(&a);
+   CHECK(video_views_stack_bounds(&a.map, 0, 4.0f / 3.0f, 1, &bounds));
+   CHECK(bounds.x == 0.0f && bounds.y == 0.0f
+         && bounds.width == 1.0f && bounds.height == 1.0f);
+   p.dims = VIDEO_SCALE_PACK(1, 1);
+   video_views_layout(&p, &l);
+   CHECK(l.num_placements == 2);
+   CHECK(rect_is(&l.placements[0].dst, 0, 0, 1, 1));
+   CHECK(rect_is(&l.placements[1].dst, 0, 0, 1, 1));
+   art->state = RETRO_VIDEO_SCREEN_STATE_ABSENT;
+   t_arrange_run(&a);
+   CHECK(video_views_stack_bounds(&a.map, 0, 4.0f / 3.0f, 1, &bounds));
+   CHECK(bounds.x == 0.0f && bounds.y == 0.0f
+         && bounds.width == 1.0f && bounds.height == 1.0f);
+   t_arrange_user(&a, 3, VIDEO_WINDOW_DISPLAY_OFF);
+   t_arrange_run(&a);
+   CHECK(!video_views_stack_bounds(&a.map, 0, 4.0f / 3.0f, 1, &bounds));
+   CHECK(!video_views_stack_bounds(&a.map, 8, 4.0f / 3.0f, 1, &bounds));
+}
+
+static void test_stack_turns(void)
+{
+   static t_arrange_t a;
+   struct retro_video_views in;
+   video_views_layout_params_t p;
+   video_views_layout_t l;
+
+   t_arrange_begin(&a, 4);
+   t_dsl(&in);
+   t_dsl_screens[3].x      = 0.25f;
+   t_dsl_screens[3].width  = 0.5f;
+   t_dsl_screens[3].height = 0.25f;
+   CHECK(video_views_validate_map(&in, &a.map, &a.scr));
+   a.map.stack.caps = RETRO_VIDEO_VIEWS_STATUS_BLEND_MULTIPLY
+      | VIDEO_VIEWS_CAP_UPRIGHT;
+   a.turned = true;
+   t_arrange_user(&a, 1, VIDEO_WINDOW_DISPLAY_OFF);
+   t_arrange_user(&a, 2, VIDEO_WINDOW_DISPLAY_OFF);
+   t_arrange_run(&a);
+   params_init(&p, &a.map, 300, 400);
+   p.core_rotation = p.rotation = 1;
+   video_views_layout(&p, &l);
+   CHECK(rect_is(&l.placements[1].dst, 0, 100, 75, 200));
+   p.core_rotation = p.rotation = 3;
+   video_views_layout(&p, &l);
+   CHECK(rect_is(&l.placements[1].dst, 225, 100, 75, 200));
+   a.map.upright = 1u << 3;
+   video_views_layout(&p, &l);
+   CHECK(rect_is(&l.placements[1].dst, 75, 0, 150, 100));
+   p.rotation = 0; /* user adds one CCW turn */
+   p.dims = VIDEO_SCALE_PACK(400, 300);
+   video_views_layout(&p, &l);
+   CHECK(rect_is(&l.placements[1].dst, 0, 75, 100, 150));
+   CHECK(!VIDEO_VIEWS_PLACEMENT_TURN(l.placements[0].flags)
+         && VIDEO_VIEWS_PLACEMENT_TURN(l.placements[1].flags) == 1);
+
+   a.map.upright |= 1u;
+   p.rotation = p.core_rotation;
+   video_views_layout(&p, &l);
+   CHECK(rect_is(&l.placements[1].dst, 100, 0, 200, 75));
+   CHECK(!VIDEO_VIEWS_PLACEMENT_TURN(l.placements[0].flags)
+         && !VIDEO_VIEWS_PLACEMENT_TURN(l.placements[1].flags));
+
+   t_dsl_screens[3].base = 2;
+   t_dsl_screens[3].flags = RETRO_VIDEO_SCREEN_FLAG_UPRIGHT;
+   CHECK(video_views_validate_map(&in, &a.map, &a.scr));
+   a.map.stack.caps = RETRO_VIDEO_VIEWS_STATUS_BLEND_MULTIPLY;
+   t_arrange_user(&a, 0, VIDEO_WINDOW_DISPLAY_OFF);
+   t_arrange_user(&a, 2, "");
+   t_arrange_run(&a);
+   p.dims = VIDEO_SCALE_PACK(300, 200);
+   video_views_layout(&p, &l);
+   CHECK(l.num_placements == 2 && l.placements[0].view == 2
+         && (l.placements[0].flags & VIDEO_VIEWS_PLACEMENT_IMAGE));
+   CHECK(rect_is(&l.placements[1].dst, 75, 0, 150, 50));
+   CHECK(!VIDEO_VIEWS_PLACEMENT_TURN(l.placements[0].flags)
+         && !VIDEO_VIEWS_PLACEMENT_TURN(l.placements[1].flags));
+}
+
+static void test_stack_layout(void)
+{
+   static t_arrange_t a;
+   struct retro_video_views in;
+   video_views_layout_params_t p;
+   video_views_layout_t l, before;
+   video_views_rect_t vp;
+   video_views_extent_t bounds;
+
+   t_arrange_begin(&a, 4);
+   t_dsl(&in);
+   t_dsl_screens[3].x      = -0.25f;
+   t_dsl_screens[3].y      = -0.5f;
+   t_dsl_screens[3].width  = 1.5f;
+   t_dsl_screens[3].height = 2.0f;
+   CHECK(video_views_validate_map(&in, &a.map, &a.scr));
+   a.map.stack.caps = RETRO_VIDEO_VIEWS_STATUS_BLEND_MULTIPLY
+      | RETRO_VIDEO_VIEWS_STATUS_BLEND_ADD;
+   t_arrange_user(&a, 1, VIDEO_WINDOW_DISPLAY_OFF);
+   t_arrange_user(&a, 2, VIDEO_WINDOW_DISPLAY_OFF);
+   t_arrange_run(&a);
+   params_init(&p, &a.map, 600, 600);
+   CHECK(video_views_stack_bounds(&a.map, 0, 4.0f / 3.0f, 0, &bounds));
+   CHECK(fabs(4.0 / 3.0 * bounds.width / bounds.height - 1.0) < 1e-6);
+   video_views_layout(&p, &l);
+   CHECK(l.num_placements == 2);
+   CHECK(rect_is(&l.placements[0].dst, 100, 150, 400, 300));
+   CHECK(rect_is(&l.placements[1].dst, 0, 0, 600, 600));
+   CHECK(video_views_placement_screen(&a.map, &l.placements[1]) == 3);
+   CHECK(l.placements[1].flags & VIDEO_VIEWS_PLACEMENT_LAYER);
+   CHECK(VIDEO_VIEWS_PLACEMENT_BLEND(l.placements[1].flags)
+         == RETRO_VIDEO_SCREEN_BLEND_MULTIPLY);
+   CHECK(VIDEO_VIEWS_PLACEMENT_ALPHA(l.placements[1].flags) == 255);
+   before = l;
+   a.scr.screens[3].blend = RETRO_VIDEO_SCREEN_BLEND_ADD;
+   t_arrange_run(&a);
+   video_views_layout(&p, &l);
+   CHECK(!video_views_layout_same(&before, &l));
+   a.scr.screens[3].opacity = 0.5f;
+   t_arrange_run(&a);
+   video_views_layout(&p, &l);
+   CHECK(VIDEO_VIEWS_PLACEMENT_ALPHA(l.placements[1].flags) == 128
+         && VIDEO_VIEWS_PLACEMENT_BLEND(l.placements[1].flags)
+               == RETRO_VIDEO_SCREEN_BLEND_ADD);
+
+   a.scr.screens[3].state = RETRO_VIDEO_SCREEN_STATE_BLANK;
+   t_arrange_run(&a);
+   video_views_layout(&p, &l);
+   CHECK(l.num_placements == 2
+         && (l.placements[1].flags & VIDEO_VIEWS_PLACEMENT_BLANK));
+   a.scr.screens[3].state = RETRO_VIDEO_SCREEN_STATE_ABSENT;
+   t_arrange_run(&a);
+   video_views_layout(&p, &l);
+   CHECK(l.num_placements == 1);
+   CHECK(rect_is(&l.placements[0].dst, 100, 150, 400, 300));
+   t_arrange_user(&a, 3, VIDEO_WINDOW_DISPLAY_OFF);
+   t_arrange_run(&a);
+   video_views_layout(&p, &l);
+   CHECK(l.num_placements == 1);
+   CHECK(rect_is(&l.placements[0].dst, 0, 75, 600, 450));
+   t_arrange_user(&a, 3, "");
+   a.scr.screens[3].state = RETRO_VIDEO_SCREEN_STATE_ACTIVE;
+   t_arrange_run(&a);
+
+   p.single_aspect = 2.0f;
+   video_views_layout(&p, &l);
+   CHECK(rect_is(&l.placements[0].dst, 100, 200, 400, 200));
+   p.single_aspect = 0.0f;
+   p.stretch = true;
+   p.dims = VIDEO_SCALE_PACK(600, 400);
+   video_views_layout(&p, &l);
+   CHECK(rect_is(&l.placements[0].dst, 100, 100, 400, 200));
+   p.stretch = false;
+   p.custom_vp = &vp;
+   vp.pos = VIDEO_POS_PACK(12, 10);
+   vp.dims = VIDEO_SCALE_PACK(480, 320);
+   video_views_layout(&p, &l);
+   CHECK(rect_is(&l.placements[0].dst, 92, 90, 320, 160));
+
+   p.custom_vp = NULL;
+   a.global[0].integer = VIDEO_SCREEN_INTEGER_ON;
+   t_arrange_run(&a);
+   p.dims = VIDEO_SCALE_PACK(850, 850);
+   video_views_layout(&p, &l);
+   CHECK(rect_is(&l.placements[0].dst, 169, 233, 512, 384));
+   p.dims = VIDEO_SCALE_PACK(300, 300);
+   video_views_layout(&p, &l);
+   CHECK(rect_is(&l.placements[0].dst, 22, 54, 256, 192));
+   CHECK(rect_is(&l.placements[1].dst, 0, 0, 300, 300));
+   CHECK(l.placements[1].flags & VIDEO_VIEWS_PLACEMENT_CUT);
+   CHECK(l.placements[1].src.x == 42.0f / 384.0f
+         && l.placements[1].src.y == 42.0f / 384.0f
+         && l.placements[1].src.width == 300.0f / 384.0f
+         && l.placements[1].src.height == 300.0f / 384.0f);
+
+   a.scr.screens[3].x = -63.5f;
+   a.scr.screens[3].width = 64.0f;
+   p.single_aspect = 10.0f;
+   t_arrange_run(&a);
+   video_views_layout(&p, &l);
+   CHECK(l.num_placements == 2
+         && (l.placements[1].flags & VIDEO_VIEWS_PLACEMENT_LAYER));
+   CHECK(rect_is(&l.placements[0].dst, 0, 54, 300, 192));
+   CHECK(rect_is(&l.placements[1].dst, 0, 0, 150, 300));
+   CHECK(l.placements[1].src.width == 150.0f / 122880.0f);
+   a.scr.screens[3].x = -63.0f;
+   t_arrange_run(&a);
+   video_views_layout(&p, &l);
+   CHECK(rect_is(&l.placements[1].dst, 0, 0, 300, 300));
+   before = l;
+   a.scr.screens[3].x = -62.75f;
+   t_arrange_run(&a);
+   video_views_layout(&p, &l);
+   CHECK(rect_is(&l.placements[1].dst, 0, 0, 300, 300));
+   CHECK(!video_views_layout_same(&before, &l));
+   a.scr.screens[3].x = 64.0f;
+   p.single_aspect = 0.0f;
+   t_arrange_run(&a);
+   video_views_layout(&p, &l);
+   CHECK(l.num_placements == 1);
+   CHECK(rect_is(&l.placements[0].dst, 22, 54, 256, 192));
+
+   p.exclude_screens = 1;
+   video_views_layout(&p, &l);
+   CHECK(!l.num_placements);
+   p.exclude_screens = 0;
+   a.scr.screens[0].state = RETRO_VIDEO_SCREEN_STATE_ABSENT;
+   t_arrange_run(&a);
+   video_views_layout(&p, &l);
+   CHECK(!l.num_placements);
+   a.scr.screens[0].state = RETRO_VIDEO_SCREEN_STATE_ACTIVE;
+   a.scr.screens[0].show = RETRO_VIDEO_SCREEN_SHOW_HIDDEN;
+   t_arrange_run(&a);
+   video_views_layout(&p, &l);
+   CHECK(!l.num_placements);
+}
+
+static void test_stack_insets(void)
+{
+   static t_arrange_t a;
+   struct retro_video_views in;
+   video_views_layout_params_t p;
+   video_views_layout_t l, before;
+
+   t_arrange_begin(&a, 4);
+   t_dsl(&in);
+   t_dsl_screens[0].base   = 1;
+   t_dsl_screens[0].size   = 0.5f;
+   t_dsl_screens[3].x      = -0.25f;
+   t_dsl_screens[3].y      = -0.5f;
+   t_dsl_screens[3].width  = 1.5f;
+   t_dsl_screens[3].height = 2.0f;
+   t_dsl_screens[2].show   = RETRO_VIDEO_SCREEN_SHOW_OVER;
+   t_dsl_screens[2].base   = 3;
+   t_dsl_screens[2].size   = 0.25f;
+   CHECK(video_views_validate_map(&in, &a.map, &a.scr));
+   a.map.stack.caps = RETRO_VIDEO_VIEWS_STATUS_BLEND_MULTIPLY;
+   t_arrange_run(&a);
+   params_init(&p, &a.map, 448, 192);
+   p.screen_layout = VIDEO_SCREEN_LAYOUT_HORIZONTAL;
+   video_views_layout(&p, &l);
+   CHECK(l.num_placements == 4);
+   CHECK(rect_is(&l.placements[0].dst, 32, 48, 128, 96));
+   CHECK(rect_is(&l.placements[1].dst, 0, 0, 192, 192));
+   CHECK(rect_is(&l.placements[2].dst, 120, 144, 72, 48));
+   CHECK(video_views_placement_screen(&a.map, &l.placements[2]) == 2);
+
+   t_arrange_user(&a, 0, "over:2");
+   t_arrange_run(&a);
+   p.dims = VIDEO_SCALE_PACK(400, 300);
+   video_views_layout(&p, &l);
+   CHECK(l.num_placements == 4);
+   CHECK(l.placements[0].view == 1 && l.placements[1].view == 0);
+   CHECK(l.placements[1].flags & VIDEO_VIEWS_PLACEMENT_INSET);
+   CHECK(rect_is(&l.placements[1].dst, 150, 75, 200, 150));
+   CHECK(rect_is(&l.placements[2].dst, 100, 0, 300, 300));
+   CHECK(rect_is(&l.placements[3].dst, 288, 225, 112, 75));
+
+   /* An OVER over a layer goes away when its base stops drawing. */
+   a.scr.screens[3].state = RETRO_VIDEO_SCREEN_STATE_ABSENT;
+   t_arrange_run(&a);
+   video_views_layout(&p, &l);
+   CHECK(l.num_placements == 2);
+   CHECK(rect_is(&l.placements[1].dst, 150, 75, 200, 150));
+
+   a.global[0].integer = VIDEO_SCREEN_INTEGER_ON;
+   t_arrange_run(&a);
+   video_views_layout(&p, &l);
+   CHECK(rect_is(&l.placements[1].dst, 80, 12, 256, 192));
+   a.global[0].integer = VIDEO_SCREEN_INTEGER_OFF;
+
+   /* Only z changes between these two otherwise identical layouts. */
+   t_arrange_user(&a, 0, "");
+   t_dsl_screens[2].show = RETRO_VIDEO_SCREEN_SHOW_LAYER;
+   t_dsl_screens[2].base = 0;
+   t_dsl_screens[2].blend = RETRO_VIDEO_SCREEN_BLEND_MULTIPLY;
+   CHECK(video_views_validate_map(&in, &a.map, &a.scr));
+   a.map.stack.caps = RETRO_VIDEO_VIEWS_STATUS_BLEND_MULTIPLY;
+   t_arrange_run(&a);
+   video_views_layout(&p, &before);
+   a.scr.screens[2].z = 2;
+   t_arrange_run(&a);
+   video_views_layout(&p, &l);
+   CHECK(before.num_placements == 4 && l.num_placements == 4);
+   CHECK(before.placements[1].view == 2 && l.placements[1].view == 3);
+   CHECK(!video_views_layout_same(&before, &l));
+}
+
+static void test_stack_shared_crop(void)
+{
+   static t_arrange_t a;
+   struct retro_video_views in;
+   struct retro_video_view v[8];
+   struct retro_video_screen scr[8];
+   video_views_layout_params_t p;
+   video_views_layout_t l;
+   unsigned i;
+
+   t_arrange_begin(&a, 4);
+   t_dsl(&in);
+   t_dsl_screens[3].x = t_dsl_screens[3].y = 64.0f;
+   t_dsl_screens[3].width = t_dsl_screens[3].height = 1.0f;
+   CHECK(video_views_validate_map(&in, &a.map, &a.scr));
+   a.map.stack.caps = RETRO_VIDEO_VIEWS_STATUS_BLEND_MULTIPLY;
+   t_arrange_user(&a, 2, VIDEO_WINDOW_DISPLAY_OFF);
+   a.global[0].integer = a.global[1].integer = VIDEO_SCREEN_INTEGER_ON;
+   t_arrange_run(&a);
+   params_init(&p, &a.map, 300, 300);
+   p.screen_layout = VIDEO_SCREEN_LAYOUT_HORIZONTAL;
+   video_views_layout(&p, &l);
+   CHECK(l.num_placements == 2);
+   CHECK(rect_is(&l.placements[0].dst, 0, 54, 150, 192));
+   CHECK(rect_is(&l.placements[1].dst, 150, 54, 150, 192));
+   p.screen_layout = VIDEO_SCREEN_LAYOUT_VERTICAL;
+   video_views_layout(&p, &l);
+   CHECK(l.num_placements == 2);
+   CHECK(rect_is(&l.placements[0].dst, 22, 0, 256, 150));
+   CHECK(rect_is(&l.placements[1].dst, 22, 150, 256, 150));
+   a.scr.screens[3].x = 0.5f;
+   a.scr.screens[3].y = 0.0f;
+   a.scr.screens[3].width = 64.0f;
+   t_arrange_run(&a);
+   p.screen_layout = VIDEO_SCREEN_LAYOUT_HORIZONTAL;
+   video_views_layout(&p, &l);
+   CHECK(l.num_placements == 3);
+   CHECK(rect_is(&l.placements[0].dst, 0, 54, 150, 192));
+   CHECK(rect_is(&l.placements[1].dst, 75, 54, 75, 192));
+   CHECK(l.placements[1].flags & VIDEO_VIEWS_PLACEMENT_CUT);
+   CHECK(rect_is(&l.placements[2].dst, 150, 54, 150, 192));
+
+   t_arrange_begin(&a, 8);
+   memset(scr, 0, sizeof(scr));
+   for (i = 0; i < 8; i++)
+   {
+      v[i] = mkview(256 * i, 0, 256, 256, i, RETRO_VIDEO_VIEW_EYE_NONE);
+      a.global[i].integer = VIDEO_SCREEN_INTEGER_ON;
+      if (i < 4)
+         continue;
+      scr[i].show = RETRO_VIDEO_SCREEN_SHOW_LAYER;
+      scr[i].base = i - 4;
+      scr[i].x = scr[i].y = 64.0f;
+      scr[i].width = scr[i].height = 1.0f;
+   }
+   in.views = v;
+   in.num_views = 8;
+   in.screens = scr;
+   in.num_screens = 8;
+   CHECK(video_views_validate_map(&in, &a.map, &a.scr));
+   a.map.stack.caps = RETRO_VIDEO_VIEWS_STATUS_BLEND_ALPHA;
+   t_arrange_run(&a);
+   params_init(&p, &a.map, 601, 301);
+   p.stereo_mode = VIDEO_STEREO_MODE_SBS_FULL;
+   p.screen_layout = VIDEO_SCREEN_LAYOUT_AUTO;
+   video_views_layout(&p, &l);
+   CHECK(l.num_placements == 8);
+   for (i = 0; i < 8; i++)
+   {
+      const video_views_placement_t *pl = &l.placements[i];
+      unsigned eye  = i / 4;
+      unsigned col  = i % 2;
+      unsigned row  = (i % 4) / 2;
+      CHECK(pl->view == i % 4 && pl->area == eye);
+      CHECK(rect_is(&pl->dst, eye * 300 + col * (150 + eye), row * 151,
+               150 + (col ? 0 : eye), row ? 150 : 151));
+      CHECK(pl->flags & VIDEO_VIEWS_PLACEMENT_CUT);
+   }
+}
+
+static void test_stack_narrow_cells(void)
+{
+   static t_arrange_t a;
+   struct retro_video_views in;
+   video_views_layout_params_t p;
+   video_views_layout_t l;
+   unsigned axis, last;
+
+   for (axis = 0; axis < 2; axis++)
+      for (last = 0; last < 2; last++)
+      {
+         unsigned i;
+         t_arrange_begin(&a, 4);
+         t_dsl(&in);
+         for (i = 0; i < 2; i++)
+         {
+            unsigned side = (i == last) ? 1 : 256;
+            t_dsi_views[i] = mkview(0, 256 * i, axis ? 128 : side,
+                  axis ? side : 128, i, RETRO_VIDEO_VIEW_EYE_NONE);
+         }
+         t_dsl_screens[3].base = last;
+         t_dsl_screens[3].x = t_dsl_screens[3].y = 64.0f;
+         t_dsl_screens[3].width = t_dsl_screens[3].height = 1.0f;
+         CHECK(video_views_validate_map(&in, &a.map, &a.scr));
+         a.map.stack.caps = RETRO_VIDEO_VIEWS_STATUS_BLEND_MULTIPLY;
+         t_arrange_user(&a, 2, VIDEO_WINDOW_DISPLAY_OFF);
+         a.global[0].integer = a.global[1].integer = VIDEO_SCREEN_INTEGER_ON;
+         t_arrange_run(&a);
+         params_init(&p, &a.map, axis ? 256 : 200, axis ? 200 : 256);
+         p.screen_layout = axis ? VIDEO_SCREEN_LAYOUT_VERTICAL
+            : VIDEO_SCREEN_LAYOUT_HORIZONTAL;
+         p.stereo_mode = axis ? VIDEO_STEREO_MODE_TOP_BOTTOM
+            : VIDEO_STEREO_MODE_SBS_FULL;
+         video_views_layout(&p, &l);
+         CHECK(l.num_placements == 4);
+         for (i = 0; i < 4; i++)
+         {
+            const video_views_placement_t *pl = &l.placements[i];
+            unsigned s = i % 2;
+            unsigned start = (i / 2) * 100 + (s ? (last ? 99 : 1) : 0);
+            unsigned extent = s == last ? 1 : 99;
+            CHECK(pl->view == s && pl->area == i / 2);
+            CHECK(rect_is(&pl->dst, axis ? 64 : start, axis ? start : 64,
+                     axis ? 128 : extent, axis ? extent : 128));
+         }
+
+         p.dims = axis ? VIDEO_SCALE_PACK(256, 2) : VIDEO_SCALE_PACK(2, 256);
+         video_views_layout(&p, &l);
+         CHECK(l.num_placements == 2);
+         CHECK(l.placements[0].view == 1 - last && l.placements[0].area == 0);
+         CHECK(l.placements[1].view == 1 - last && l.placements[1].area == 1);
+      }
+
+   /* The first cell rounds to one pixel already, but its subpixel
+    * root falls on the part of that cell lost to rounding. */
+   t_arrange_begin(&a, 4);
+   t_dsl(&in);
+   t_dsi_views[0] = mkview(0, 0, 1, 1, 0, RETRO_VIDEO_VIEW_EYE_NONE);
+   t_dsi_views[1] = mkview(1, 0, 1, 1, 1, RETRO_VIDEO_VIEW_EYE_NONE);
+   t_dsi_views[0].aspect_ratio = 0.01f;
+   t_dsi_views[1].aspect_ratio = 0.665f;
+   t_dsl_screens[3].x = -64.0f;
+   t_dsl_screens[3].y = 64.0f;
+   t_dsl_screens[3].width = 64.0f;
+   t_dsl_screens[3].height = 1.0f;
+   CHECK(video_views_validate_map(&in, &a.map, &a.scr));
+   a.map.stack.caps = RETRO_VIDEO_VIEWS_STATUS_BLEND_MULTIPLY;
+   t_arrange_user(&a, 2, VIDEO_WINDOW_DISPLAY_OFF);
+   a.global[0].integer = a.global[1].integer = VIDEO_SCREEN_INTEGER_ON;
+   t_arrange_run(&a);
+   params_init(&p, &a.map, 200, 32);
+   p.screen_layout = VIDEO_SCREEN_LAYOUT_HORIZONTAL;
+   p.stereo_mode = VIDEO_STEREO_MODE_SBS_FULL;
+   video_views_layout(&p, &l);
+   CHECK(l.num_placements == 4);
+   CHECK(rect_is(&l.placements[0].dst, 0, 16, 1, 1));
+   CHECK(rect_is(&l.placements[2].dst, 100, 16, 1, 1));
+}
+
+static void test_stack_image_integer_turn(void)
+{
+   static t_arrange_t a;
+   static uint32_t pixels[400 * 200];
+   struct retro_video_views in;
+   video_views_layout_params_t p;
+   video_views_layout_t l;
+
+   t_arrange_begin(&a, 4);
+   t_dsl(&in);
+   t_dsl_screens[3].base = 2;
+   t_dsi_image.data   = pixels;
+   t_dsi_image.width  = 400;
+   t_dsi_image.height = 200;
+   t_dsi_image.pitch  = 400 * sizeof(uint32_t);
+   CHECK(video_views_validate_map(&in, &a.map, &a.scr));
+   a.map.stack.caps = RETRO_VIDEO_VIEWS_STATUS_BLEND_MULTIPLY;
+   t_arrange_user(&a, 0, VIDEO_WINDOW_DISPLAY_OFF);
+   t_arrange_user(&a, 1, VIDEO_WINDOW_DISPLAY_OFF);
+   a.global[2].integer = VIDEO_SCREEN_INTEGER_ON;
+   t_arrange_run(&a);
+   params_init(&p, &a.map, 300, 600);
+   p.rotation = 1;
+   video_views_layout(&p, &l);
+   CHECK(l.num_placements == 2);
+   CHECK(rect_is(&l.placements[0].dst, 50, 100, 200, 400));
+   CHECK(rect_is(&l.placements[1].dst, 50, 100, 200, 400));
+}
+
+static void test_stack_cropped_over(void)
+{
+   static t_arrange_t a;
+   struct retro_video_views in;
+   video_views_layout_params_t p;
+   video_views_layout_t l;
+
+   t_arrange_begin(&a, 4);
+   t_dsl(&in);
+   t_dsl_screens[2].show = RETRO_VIDEO_SCREEN_SHOW_OVER;
+   t_dsl_screens[2].base = 3;
+   t_dsl_screens[2].size = 0.1f;
+   t_dsl_screens[3].x = -0.25f;
+   t_dsl_screens[3].y = -0.5f;
+   t_dsl_screens[3].width  = 1.5f;
+   t_dsl_screens[3].height = 2.0f;
+   CHECK(video_views_validate_map(&in, &a.map, &a.scr));
+   a.map.stack.caps = RETRO_VIDEO_VIEWS_STATUS_BLEND_MULTIPLY;
+   t_arrange_user(&a, 1, VIDEO_WINDOW_DISPLAY_OFF);
+   a.global[0].integer = VIDEO_SCREEN_INTEGER_ON;
+   t_arrange_run(&a);
+   params_init(&p, &a.map, 601, 300);
+   p.stereo_mode = VIDEO_STEREO_MODE_SBS_FULL;
+   video_views_layout(&p, &l);
+   CHECK(l.num_placements == 6);
+   CHECK(rect_is(&l.placements[1].dst, 0, 0, 300, 300));
+   CHECK(rect_is(&l.placements[2].dst, 255, 270, 45, 30));
+   CHECK(l.placements[2].flags & VIDEO_VIEWS_PLACEMENT_INSET);
+   CHECK(rect_is(&l.placements[4].dst, 300, 0, 301, 300));
+   CHECK(rect_is(&l.placements[5].dst, 556, 270, 45, 30));
+   CHECK(l.placements[5].area == 1 && l.placements[5].view == 2);
+}
+
+static void test_stack_wide_stereo(void)
+{
+   static t_arrange_t a;
+   struct retro_video_views in;
+   video_views_layout_params_t p;
+   video_views_layout_t l;
+   video_views_rect_t vp;
+
+   t_arrange_begin(&a, 4);
+   t_dsl(&in);
+   t_dsl_screens[3].x = 0.75f;
+   t_dsl_screens[3].width = 0.25f;
+   t_dsl_screens[3].height = 1.0f;
+   CHECK(video_views_validate_map(&in, &a.map, &a.scr));
+   a.map.stack.caps = RETRO_VIDEO_VIEWS_STATUS_BLEND_MULTIPLY;
+   t_arrange_user(&a, 1, VIDEO_WINDOW_DISPLAY_OFF);
+   t_arrange_user(&a, 2, VIDEO_WINDOW_DISPLAY_OFF);
+   t_arrange_run(&a);
+   params_init(&p, &a.map, 20000, 300);
+   p.stereo_mode = VIDEO_STEREO_MODE_INTERLACED;
+   p.stretch = true;
+   video_views_layout(&p, &l);
+   CHECK(l.num_placements == 4);
+   CHECK(l.canvas_dims == VIDEO_SCALE_PACK(32768, 300));
+   CHECK(rect_is(&l.areas[0], 0, 0, 16384, 300));
+   CHECK(rect_is(&l.areas[1], 16384, 0, 16384, 300));
+   CHECK(rect_is(&l.placements[1].dst, 12288, 0, 4096, 300));
+   CHECK(rect_is(&l.placements[3].dst, 28672, 0, 4096, 300));
+   CHECK(l.placements[3].area == 1 && l.placements[3].view == 3);
+
+   p.stretch   = false;
+   p.custom_vp = &vp;
+   p.dims      = VIDEO_SCALE_PACK(20000, 40000);
+   vp.pos      = VIDEO_POS_PACK(-2500, 5000);
+   vp.dims     = VIDEO_SCALE_PACK(10000, 20000);
+   video_views_layout(&p, &l);
+   CHECK(l.num_placements == 4);
+   CHECK(l.canvas_dims == VIDEO_SCALE_PACK(32768, 32768));
+   CHECK(rect_is(&l.placements[0].dst, 0, 4096, 6144, 16384));
+   CHECK(rect_is(&l.placements[1].dst, 4096, 4096, 2048, 16384));
+   CHECK(rect_is(&l.placements[2].dst, 16384, 4096, 6144, 16384));
+   CHECK(rect_is(&l.placements[3].dst, 20480, 4096, 2048, 16384));
+   CHECK(l.placements[0].flags & VIDEO_VIEWS_PLACEMENT_CUT);
+   CHECK(l.placements[2].flags & VIDEO_VIEWS_PLACEMENT_CUT);
+   CHECK(l.placements[0].src.x == 0.25f && l.placements[0].src.width == 0.75f);
+   CHECK(l.placements[2].src.x == 0.25f && l.placements[2].src.width == 0.75f);
+
+   p.stretch = true;
+   p.custom_vp = NULL;
+   p.dims = VIDEO_SCALE_PACK(20000, 300);
+   a.map.stack.caps = 0;
+   t_arrange_run(&a);
+   video_views_layout(&p, &l);
+   CHECK(l.num_placements == 2 && l.canvas_dims == VIDEO_SCALE_PACK(40000, 300));
+   CHECK(rect_is(&l.placements[0].dst, 0, 0, 20000, 300));
+   CHECK(rect_is(&l.placements[1].dst, 20000, 0, 20000, 300));
+}
+
+static void test_stack_stereo(void)
+{
+   static t_arrange_t a;
+   struct retro_video_views in;
+   struct retro_video_view v[8];
+   struct retro_video_screen scr[8];
+   video_views_layout_params_t p;
+   video_views_layout_t l;
+   unsigned i;
+
+   t_arrange_begin(&a, 8);
+   memset(scr, 0, sizeof(scr));
+   for (i = 0; i < 8; i++)
+   {
+      v[i] = mkview(64 * i, 0, 64, 64, i, RETRO_VIDEO_VIEW_EYE_NONE);
+      if (i)
+         scr[i].show = RETRO_VIDEO_SCREEN_SHOW_LAYER;
+   }
+   memset(&in, 0, sizeof(in));
+   in.flags = RETRO_VIDEO_VIEWS_FLAG_SCREENS;
+   in.views = v;
+   in.num_views = 8;
+   in.screens = scr;
+   in.num_screens = 8;
+   CHECK(video_views_validate_map(&in, &a.map, &a.scr));
+   a.map.stack.caps = RETRO_VIDEO_VIEWS_STATUS_BLEND_ALPHA;
+   t_arrange_run(&a);
+   params_init(&p, &a.map, 641, 320);
+   p.stereo_mode = VIDEO_STEREO_MODE_SBS_FULL;
+   video_views_layout(&p, &l);
+   CHECK(l.num_placements == VIDEO_VIEWS_MAX_PLACEMENTS);
+   for (i = 0; i < l.num_placements; i++)
+   {
+      CHECK(l.placements[i].view == i % 8 && l.placements[i].area == i / 8);
+      CHECK(rect_is(&l.placements[i].dst, i < 8 ? 0 : 320, 0,
+               i < 8 ? 320 : 321, 320));
+   }
+   p.dims = VIDEO_SCALE_PACK(1, 1);
+   video_views_layout(&p, &l);
+   CHECK(l.num_placements == 8);
+   CHECK(l.placements[0].area == 1 && l.placements[7].area == 1);
+   CHECK(rect_is(&l.placements[7].dst, 0, 0, 1, 1));
+   a.global[0].integer = VIDEO_SCREEN_INTEGER_ON;
+   a.scr.screens[7].x = a.scr.screens[7].y = -0.5f;
+   a.scr.screens[7].width = a.scr.screens[7].height = 2.0f;
+   t_arrange_run(&a);
+   p.dims = VIDEO_SCALE_PACK(101, 50);
+   video_views_layout(&p, &l);
+   CHECK(l.num_placements == VIDEO_VIEWS_MAX_PLACEMENTS);
+   CHECK(rect_is(&l.placements[7].dst, 0, 0, 50, 50));
+   CHECK(rect_is(&l.placements[15].dst, 50, 0, 51, 50));
+   CHECK(l.placements[7].flags & VIDEO_VIEWS_PLACEMENT_CUT);
+   CHECK(l.placements[15].flags & VIDEO_VIEWS_PLACEMENT_CUT);
+   a.global[0].integer = VIDEO_SCREEN_INTEGER_OFF;
+
+   for (i = 0; i < 4; i++)
+      v[i] = mkview(64 * i, 0, 64, 64, i / 2,
+            i % 2 ? RETRO_VIDEO_VIEW_EYE_RIGHT : RETRO_VIDEO_VIEW_EYE_LEFT);
+   {
+      struct retro_video_views image;
+      t_dsi(&image);
+   }
+   scr[2].image = &t_dsi_image;
+   in.num_views = 4;
+   in.num_screens = 3;
+   CHECK(video_views_validate_map(&in, &a.map, &a.scr));
+   a.map.stack.caps = RETRO_VIDEO_VIEWS_STATUS_BLEND_ALPHA;
+   t_arrange_run(&a);
+   p.dims = VIDEO_SCALE_PACK(320, 320);
+   p.stereo_mode = VIDEO_STEREO_MODE_INTERLACED;
+   p.swap_eyes = true;
+   video_views_layout(&p, &l);
+   CHECK(l.offscreen && l.canvas_dims == VIDEO_SCALE_PACK(640, 320));
+   CHECK(l.num_placements == 6);
+   CHECK(l.placements[0].view == 1 && l.placements[1].view == 3);
+   CHECK(l.placements[3].view == 0 && l.placements[4].view == 2);
+   CHECK(l.placements[2].view == 2 && l.placements[5].view == 2
+         && (l.placements[5].flags & VIDEO_VIEWS_PLACEMENT_IMAGE));
+   CHECK(rect_is(&l.placements[5].dst, 320, 0, 320, 320));
+}
+
+static void test_stack_input(void)
+{
+   static t_arrange_t a;
+   struct retro_video_views in;
+   struct retro_video_view v[5];
+   video_views_layout_params_t p;
+   video_views_layout_t l;
+   video_views_rect_t vp;
+   uint32_t pos;
+   unsigned frame = VIDEO_SCALE_PACK(500, 100);
+
+   t_arrange_begin(&a, 4);
+   t_dsl(&in);
+   v[0] = mkview(  0, 0, 100, 100, 0, RETRO_VIDEO_VIEW_EYE_LEFT);
+   v[1] = mkview(100, 0, 100, 100, 0, RETRO_VIDEO_VIEW_EYE_RIGHT);
+   v[2] = mkview(200, 0, 100, 100, 1, RETRO_VIDEO_VIEW_EYE_LEFT);
+   v[3] = mkview(300, 0, 100, 100, 1, RETRO_VIDEO_VIEW_EYE_RIGHT);
+   v[4] = mkview(400, 0, 100, 100, 2, RETRO_VIDEO_VIEW_EYE_NONE);
+   in.views     = v;
+   in.num_views = 5;
+   t_dsl_screens[1].show   = RETRO_VIDEO_SCREEN_SHOW_LAYER;
+   t_dsl_screens[1].x      = 0.5f;
+   t_dsl_screens[1].width  = 0.5f;
+   t_dsl_screens[1].height = 1.0f;
+   t_dsl_screens[2].image  = NULL;
+   t_dsl_screens[2].show   = RETRO_VIDEO_SCREEN_SHOW_LAYER;
+   t_dsl_screens[2].flags  = RETRO_VIDEO_SCREEN_FLAG_NO_INPUT;
+   t_dsl_screens[3].x      = -0.5f;
+   t_dsl_screens[3].width  = 1.5f;
+   t_dsl_screens[3].height = 1.0f;
+   CHECK(video_views_validate_map(&in, &a.map, &a.scr));
+   a.map.stack.caps = RETRO_VIDEO_VIEWS_STATUS_BLEND_ALPHA
+      | RETRO_VIDEO_VIEWS_STATUS_BLEND_MULTIPLY | VIDEO_VIEWS_CAP_UPRIGHT;
+   t_arrange_run(&a);
+   params_init(&p, &a.map, 600, 200);
+   p.stretch     = true;
+   p.stereo_mode = VIDEO_STEREO_MODE_SBS_HALF;
+   video_views_layout(&p, &l);
+
+   /* Each eye is 300x200: 100px of bezel, 200px of game. Both eyes
+    * hit the left packed view at (225,25) through the two top layers. */
+   CHECK(video_views_map_point(&l, &a.map, frame, 225, 50, true, &pos));
+   CHECK(pos == VIDEO_POS_PACK(-3219, -16219));
+   CHECK(video_views_map_point(&l, &a.map, frame, 525, 50, true, &pos));
+   CHECK(pos == VIDEO_POS_PACK(-3219, -16219));
+   CHECK(video_views_map_point(&l, &a.map, frame, 150, 50, true, &pos));
+   CHECK(pos == VIDEO_POS_PACK(-29485, -16219));
+   CHECK(video_views_map_point(&l, &a.map, frame, 0, 50, true, &pos));
+   CHECK(pos == VIDEO_POS_PACK(-0x8000, -0x8000));
+   CHECK(video_views_map_point(&l, &a.map, frame, 0, 50, false, &pos));
+   CHECK(pos == VIDEO_POS_PACK(-0x7fff, -16219));
+
+   a.scr.screens[1].x = a.scr.screens[3].x = 0.0f;
+   a.scr.screens[1].width = a.scr.screens[3].width = 1.0f;
+   t_arrange_run(&a);
+   p.stereo_mode = VIDEO_STEREO_MODE_2D;
+   p.dims = VIDEO_SCALE_PACK(200, 200);
+   p.rotation = p.core_rotation = 1;
+   video_views_layout(&p, &l);
+   CHECK(video_views_map_point(&l, &a.map, frame, 50, 100, true, &pos));
+   CHECK(pos == VIDEO_POS_PACK(-67, -16219)); /* (249,25) */
+
+   p.rotation = p.core_rotation = 3;
+   video_views_layout(&p, &l);
+   CHECK(video_views_map_point(&l, &a.map, frame, 50, 100, true, &pos));
+   CHECK(pos == VIDEO_POS_PACK(65, 16217)); /* (250,74) */
+
+   a.map.upright = 1u << 1;
+   p.rotation = 0; /* One user turn; the root's total turn is zero. */
+   video_views_layout(&p, &l);
+   CHECK(video_views_map_point(&l, &a.map, frame, 50, 100, true, &pos));
+   CHECK(pos == VIDEO_POS_PACK(-67, -16219));
+
+   a.map.no_input |= 1u << 1;
+   p.rotation = p.core_rotation = 1;
+   p.stretch = false;
+   vp.pos = VIDEO_POS_PACK(-50, 0);
+   vp.dims = VIDEO_SCALE_PACK(200, 200);
+   p.custom_vp = &vp;
+   video_views_layout(&p, &l);
+   /* The root starts a quarter of the way across the turned source. */
+   CHECK(video_views_map_point(&l, &a.map, frame, 0, 50, true, &pos));
+   CHECK(pos == VIDEO_POS_PACK(-23050, -16219)); /* (74,25) */
+
+   /* An image root does not take input and does not pass the core
+    * turn on to its packed layer. The user turn still applies. */
+   a.map.layer &= ~(1u << 3);
+   a.scr.screens[3].show = RETRO_VIDEO_SCREEN_SHOW_SHOWN;
+   a.scr.screens[1].base = 3;
+   a.map.no_input &= ~(1u << 1);
+   a.map.upright = 0;
+   t_arrange_user(&a, 0, VIDEO_WINDOW_DISPLAY_OFF);
+   t_arrange_run(&a);
+   p.custom_vp = NULL;
+   p.stretch = true;
+   p.rotation = 2;
+   video_views_layout(&p, &l);
+   CHECK(l.num_placements == 2);
+   CHECK(l.placements[0].flags & VIDEO_VIEWS_PLACEMENT_IMAGE);
+   CHECK(video_views_map_point(&l, &a.map, frame, 50, 100, true, &pos));
+   CHECK(pos == VIDEO_POS_PACK(-67, -16219));
+}
+
+/* Inverse CUT sampling uses output pixel centers so non-binary float
+ * crops (e.g. 0.7f * 10 = 6.99999988...) map cx=0 to texel 7, not 6. */
+static void test_map_point_cut_nonbinary(void)
+{
+   video_views_map_t map;
+   video_views_layout_t l;
+   video_views_placement_t *pl;
+   uint32_t pos;
+   unsigned frame = VIDEO_SCALE_PACK(10, 10);
+
+   memset(&map, 0, sizeof(map));
+   map.num_views   = 1;
+   map.num_screens = 1;
+   map.views[0]    = mkview(0, 0, 10, 10, 0, RETRO_VIDEO_VIEW_EYE_NONE);
+
+   memset(&l, 0, sizeof(l));
+   l.num_placements = 1;
+   pl               = &l.placements[0];
+   pl->view         = 0;
+   pl->flags        = VIDEO_VIEWS_PLACEMENT_CUT;
+   pl->dst.pos      = VIDEO_POS_PACK(0, 0);
+   pl->dst.dims     = VIDEO_SCALE_PACK(3, 3);
+   pl->src.x        = 0.7f;
+   pl->src.y        = 0.7f;
+   pl->src.width    = 0.3f;
+   pl->src.height   = 0.3f;
+
+   CHECK(video_views_map_point(&l, &map, frame, 0, 0, true, &pos));
+   CHECK(pos == VIDEO_POS_PACK(18203, 18203)); /* (7,7) in 10x10 */
+   CHECK(video_views_map_point(&l, &map, frame, 1, 1, true, &pos));
+   CHECK(pos == VIDEO_POS_PACK(25485, 25485)); /* (8,8) in 10x10 */
+   CHECK(video_views_map_point(&l, &map, frame, 2, 2, true, &pos));
+   CHECK(pos == VIDEO_POS_PACK(0x7fff, 0x7fff)); /* (9,9) in 10x10 */
+}
+
+/* video_views_stack_members includes stack layers whose root is a
+ * user-placed OVER inset, and omits them when the inset root is left_out. */
+static void test_stack_members_over_root(void)
+{
+   static t_arrange_t a;
+   struct retro_video_views in;
+   struct retro_video_view v[3];
+
+   t_arrange_begin(&a, 3);
+   t_dsl(&in);
+   v[0] = mkview(  0, 0, 100, 100, 0, RETRO_VIDEO_VIEW_EYE_NONE);
+   v[1] = mkview(100, 0, 100, 100, 1, RETRO_VIDEO_VIEW_EYE_NONE);
+   v[2] = mkview(200, 0, 100, 100, 2, RETRO_VIDEO_VIEW_EYE_NONE);
+   in.views     = v;
+   in.num_views = 3;
+   in.num_screens = 3;
+   t_dsl_screens[1].show   = RETRO_VIDEO_SCREEN_SHOW_SHOWN;
+   t_dsl_screens[2].image  = NULL;
+   t_dsl_screens[2].show   = RETRO_VIDEO_SCREEN_SHOW_LAYER;
+   t_dsl_screens[2].base   = 1;
+   t_dsl_screens[2].x      = 0.0f;
+   t_dsl_screens[2].y      = 0.0f;
+   t_dsl_screens[2].width  = 1.0f;
+   t_dsl_screens[2].height = 1.0f;
+   CHECK(video_views_validate_map(&in, &a.map, &a.scr));
+   a.map.stack.caps = RETRO_VIDEO_VIEWS_STATUS_BLEND_ALPHA
+      | VIDEO_VIEWS_CAP_UPRIGHT;
+   t_arrange_user(&a, 1, "over:1");
+   t_arrange_run(&a);
+   CHECK((a.map.over & (1u << 1)) != 0);
+   CHECK((a.map.layer & (1u << 2)) != 0);
+   CHECK(a.map.stack.layers[2].root == 1);
+   CHECK(video_views_stack_members(&a.map, 1u << 0) == 0x7u);
+
+   /* When the OVER inset root is left_out, its stack layer is excluded. */
+   a.map.left_out |= 1u << 1;
+   CHECK(video_views_stack_members(&a.map, 1u << 0) == 0x1u);
+}
+
+static void test_arrange_layer_order(void)
+{
+   static t_arrange_t a;
+   struct retro_video_views in;
+   video_views_stack_t *stack = &a.map.stack;
+   unsigned caps = RETRO_VIDEO_VIEWS_STATUS_BLEND_ALPHA
+      | RETRO_VIDEO_VIEWS_STATUS_BLEND_MULTIPLY;
+
+   t_arrange_begin(&a, 4);
+   t_dsl(&in);
+   t_dsl_screens[1].show    = RETRO_VIDEO_SCREEN_SHOW_LAYER;
+   t_dsl_screens[1].z       = 9;
+   t_dsl_screens[1].opacity = 0.013f;
+   t_dsl_screens[1].x       = -0.25f;
+   t_dsl_screens[1].width   = 1.5f;
+   t_dsl_screens[1].height  = 1.0f;
+   t_dsl_screens[1].flags   = RETRO_VIDEO_SCREEN_FLAG_INTEGER
+      | RETRO_VIDEO_SCREEN_FLAG_LAYER_OFF;
+   t_dsl_screens[2].show    = RETRO_VIDEO_SCREEN_SHOW_LAYER;
+   t_dsl_screens[2].z       = 1;
+   t_dsl_screens[2].base    = 0;
+   t_dsl_image.format       = RETRO_VIDEO_SCREEN_FORMAT_ARGB8888;
+   CHECK(video_views_validate_map(&in, &a.map, &a.scr));
+   CHECK(stack->argb == 0x8 && !stack->caps);
+   stack->caps = caps;
+   t_arrange_run(&a);
+   CHECK(stack->bounds == 0xc && a.map.left_out == 0x2);
+   t_arrange_user(&a, 1, "");
+   a.global[1].integer = VIDEO_SCREEN_INTEGER_ON;
+   t_arrange_run(&a);
+   CHECK(stack->bounds == 0xe && !a.map.left_out);
+   CHECK(stack->count == 3 && stack->order[0] == 2
+         && stack->order[1] == 3 && stack->order[2] == 1);
+   CHECK(stack->layers[1].x == -0.25f && stack->layers[1].y == 0.0f
+         && stack->layers[1].width == 1.5f && stack->layers[1].height == 1.0f);
+   CHECK(stack->layers[1].root == 0
+         && stack->layers[1].blend == RETRO_VIDEO_SCREEN_BLEND_ALPHA
+         && stack->layers[1].opacity == 0.013f
+         && stack->layers[2].opacity == 1.0f);
+   CHECK(!(a.map.integer | a.map.integer_core | a.map.anchor)
+         && a.map.size[1] == 0.0f);
+
+   a.scr.screens[2].z = 65537;
+   t_arrange_run(&a);
+   CHECK(stack->count == 3 && stack->order[0] == 3
+         && stack->order[1] == 1 && stack->order[2] == 2);
+   a.scr.screens[2].state = RETRO_VIDEO_SCREEN_STATE_ABSENT;
+   a.scr.screens[3].state = RETRO_VIDEO_SCREEN_STATE_BLANK;
+   t_arrange_run(&a);
+   CHECK(stack->bounds == 0xe && a.map.left_out == 0x4 && a.map.blank == 0x8);
+   stack->caps = RETRO_VIDEO_VIEWS_STATUS_BLEND_ALPHA;
+   t_arrange_run(&a);
+   CHECK(stack->bounds == 0x6 && a.map.left_out == 0xc && !a.map.blank);
+   stack->caps = caps;
+   a.map.rules_out = 0x2;
+   t_arrange_run(&a);
+   CHECK(stack->bounds == 0xc && a.map.left_out == 0x6 && a.map.blank == 0x8);
+   a.map.rules_out = 0;
+   a.scr.screens[0].state = RETRO_VIDEO_SCREEN_STATE_ABSENT;
+   t_arrange_run(&a);
+   CHECK(!stack->bounds && !stack->count && a.map.left_out == 0xf);
+   CHECK(!a.map.rules_out && !a.map.blank);
+
+   a.scr.screens[0].state = RETRO_VIDEO_SCREEN_STATE_ACTIVE;
+   t_arrange_run(&a);
+   CHECK(stack->bounds == 0xe && stack->order[0] == 3);
+   a.map.num_screens = 3;
+   t_arrange_run(&a);
+   CHECK(stack->bounds == 0x6 && stack->count == 2
+         && stack->order[0] == 1 && stack->order[1] == 2
+         && !stack->order[2] && !stack->layers[3].opacity);
+   CHECK(t_arrange_clear_past(&a.map, 3));
+   stack->caps = 0;
+   t_arrange_run(&a);
+   CHECK(!stack->bounds && !stack->count && a.map.left_out == 0x6);
 }
 
 /* A LAYER's Display is Auto or Off whoever placed its screen, and the
@@ -5806,33 +6851,53 @@ static void test_resolve_layer(void)
    struct retro_video_views in;
    video_screen_values_t global, mine, out;
    unsigned i;
+   unsigned defaults;
+   bool default_off, explicit_auto_visible, saved_auto_visible;
 
    t_dsl(&in);
    CHECK(video_views_validate_map(&in, &map, &scr));
    CHECK(scr.screens[3].show == RETRO_VIDEO_SCREEN_SHOW_LAYER);
    t_prefs_values(&global);
    t_prefs_values(&mine);
-   /* Its show gives no default, with LAYER_OFF or without */
-   strcpy(out.display, "unset");
-   CHECK(video_screen_prefs_resolve(NULL, &scr, &global, 3, &out) == 0);
-   CHECK(!out.display[0]);
+   defaults = video_screen_prefs_resolve(NULL, &scr, &global, 3, &out);
+   CHECK(defaults == T_PREF(SHADER));
+   CHECK(!out.display[0] && out.shader == VIDEO_SCREEN_SHADER_NONE);
    t_dsl_screens[3].flags = RETRO_VIDEO_SCREEN_FLAG_LAYER_OFF;
+   t_dsl_screens[1].flags = RETRO_VIDEO_SCREEN_FLAG_LAYER_OFF;
    CHECK(video_views_validate_map(&in, &map, &scr));
-   CHECK(video_screen_prefs_resolve(NULL, &scr, &global, 3, &out) == 0);
+   defaults = video_screen_prefs_resolve(NULL, &scr, &global, 3, &out);
+   default_off = (defaults & T_PREF(DISPLAY))
+      && !strcmp(out.display, VIDEO_WINDOW_DISPLAY_OFF);
+   memset(&prefs, 0, sizeof(prefs));
+   video_screen_prefs_set(&prefs, 3, T_PREF(DISPLAY), &mine);
+   video_screen_prefs_resolve(&prefs, &scr, &global, 3, &out);
+   explicit_auto_visible = !out.display[0];
+   kept = prefs;
+   video_screen_prefs_resolve(&kept, &scr, &global, 3, &out);
+   saved_auto_visible = (kept.set[3] & T_PREF(DISPLAY)) && !out.display[0];
+   CHECK(default_off && explicit_auto_visible && saved_auto_visible);
+   CHECK(video_screen_prefs_resolve(NULL, &scr, &global, 1, &out) == 0);
    CHECK(!out.display[0]);
+   mine.shader = VIDEO_SCREEN_SHADER_GAME;
+   video_screen_prefs_set(&prefs, 3, T_PREF(SHADER), &mine);
+   CHECK(video_screen_prefs_resolve(&prefs, &scr, &global, 3, &out) == 0);
+   CHECK(out.shader == VIDEO_SCREEN_SHADER_GAME);
+   scr.screens[3].flags = 0;
    for (i = 0; i < sizeof(placed) / sizeof(placed[0]); i++)
    {
       memset(&prefs, 0, sizeof(prefs));
       strcpy(mine.display, placed[i]);
       video_screen_prefs_set(&prefs, 3, T_PREF(DISPLAY), &mine);
       memcpy(&kept, &prefs, sizeof(kept));
-      CHECK(video_screen_prefs_resolve(&prefs, &scr, &global, 3, &out) == 0);
+      CHECK(video_screen_prefs_resolve(&prefs, &scr, &global, 3, &out)
+            == T_PREF(SHADER));
       CHECK(!out.display[0]);
       CHECK(!memcmp(&prefs, &kept, sizeof(prefs)));
       CHECK(!strcmp(prefs.values[3].display, placed[i]));
       /* The global setting's */
       strcpy(global.display, placed[i]);
-      CHECK(video_screen_prefs_resolve(NULL, &scr, &global, 3, &out) == 0);
+      CHECK(video_screen_prefs_resolve(NULL, &scr, &global, 3, &out)
+            == T_PREF(SHADER));
       CHECK(!out.display[0]);
       global.display[0] = '\0';
    }
@@ -5840,15 +6905,18 @@ static void test_resolve_layer(void)
    memset(&prefs, 0, sizeof(prefs));
    strcpy(mine.display, VIDEO_WINDOW_DISPLAY_OFF);
    video_screen_prefs_set(&prefs, 3, T_PREF(DISPLAY), &mine);
-   CHECK(video_screen_prefs_resolve(&prefs, &scr, &global, 3, &out) == 0);
+   CHECK(video_screen_prefs_resolve(&prefs, &scr, &global, 3, &out)
+         == T_PREF(SHADER));
    CHECK(!strcmp(out.display, VIDEO_WINDOW_DISPLAY_OFF));
    strcpy(global.display, VIDEO_WINDOW_DISPLAY_OFF);
-   CHECK(video_screen_prefs_resolve(NULL, &scr, &global, 3, &out) == 0);
+   CHECK(video_screen_prefs_resolve(NULL, &scr, &global, 3, &out)
+         == T_PREF(SHADER));
    CHECK(!strcmp(out.display, VIDEO_WINDOW_DISPLAY_OFF));
    /* Auto chosen over a global Off */
    mine.display[0] = '\0';
    video_screen_prefs_set(&prefs, 3, T_PREF(DISPLAY), &mine);
-   CHECK(video_screen_prefs_resolve(&prefs, &scr, &global, 3, &out) == 0);
+   CHECK(video_screen_prefs_resolve(&prefs, &scr, &global, 3, &out)
+         == T_PREF(SHADER));
    CHECK(!out.display[0]);
    global.display[0] = '\0';
 
@@ -5867,6 +6935,7 @@ static void test_resolve_layer(void)
 static void test_arrange_upright(void)
 {
    static t_arrange_t a;
+   struct retro_video_views in;
 
    t_arrange_begin(&a, 3);
    map_dsi(&a.map);
@@ -5879,9 +6948,30 @@ static void test_arrange_upright(void)
    CHECK(a.map.over == 0x4 && a.map.left_out == 0x6);
    CHECK(a.map.upright == 0x2 && !a.map.rules_out);
    CHECK(t_arrange_clear_past(&a.map, 3));
+   a.map.stack.caps = VIDEO_VIEWS_CAP_UPRIGHT;
+   t_arrange_run(&a);
+   CHECK(a.map.over == 0x4 && !a.map.left_out);
+   a.map.stack.caps = 0;
    a.turned = false;
    t_arrange_run(&a);
    CHECK(!a.map.left_out);
+
+   t_arrange_begin(&a, 4);
+   t_dsl(&in);
+   t_dsl_screens[3].flags = RETRO_VIDEO_SCREEN_FLAG_UPRIGHT;
+   t_dsl_screens[3].base  = 2;
+   CHECK(video_views_validate_map(&in, &a.map, &a.scr));
+   a.map.stack.caps = RETRO_VIDEO_VIEWS_STATUS_BLEND_MULTIPLY;
+   a.turned = true;
+   t_arrange_run(&a);
+   CHECK(a.map.stack.bounds == 0x8 && !a.map.left_out);
+
+   a.scr.screens[3].base = 0;
+   t_arrange_run(&a);
+   CHECK(!a.map.stack.bounds && a.map.left_out == 0x8);
+   a.map.stack.caps |= VIDEO_VIEWS_CAP_UPRIGHT;
+   t_arrange_run(&a);
+   CHECK(a.map.stack.bounds == 0x8 && !a.map.left_out);
 }
 
 /* Each screen's Integer Scale, and which came from the core's INTEGER */
@@ -6857,6 +7947,7 @@ static void test_select_screens_image(void)
    map_dsi(&map);
    map.image_tex[2] = 77;
    map.image_gen[2] = 3;
+   map.image_argb   = 0x4;
    map.nearest      = 0x4;
    CHECK(video_views_select_screens(&map, 0x5, &out, index));
    CHECK(out.num_screens == 2 && out.num_views == 1 && index[0] == 0);
@@ -6864,11 +7955,13 @@ static void test_select_screens_image(void)
    CHECK(out.image_dims[1] == VIDEO_SCALE_PACK(48, 32));
    CHECK(out.image_aspect[1] == 1.5f);
    CHECK(out.image_tex[1] == 77 && out.image_gen[1] == 3);
+   CHECK(out.image_argb == 0x2);
    CHECK(out.image_dims[0] == 0 && out.image_tex[0] == 0);
 
    CHECK(video_views_select_screens(&map, 0x4, &out, index));
    CHECK(out.num_screens == 1 && out.num_views == 0);
    CHECK(out.image == 0x1 && out.nearest == 0x1);
+   CHECK(out.image_argb == 0x1);
    CHECK(   out.image_dims[0] == VIDEO_SCALE_PACK(48, 32)
          && out.image_aspect[0] == 1.5f && out.image_tex[0] == 77);
    params_init(&p, &out, 1600, 960);
@@ -7067,6 +8160,109 @@ static void test_draw_placements_image(void)
          && draws[1].view == 2);
    fake_map = NULL;
    CHECK(!bad_ctx);
+}
+
+static void test_stack_draw(void)
+{
+   video_views_map_t map;
+   video_views_layout_t layout;
+   video_views_chains_t set;
+   video_views_picks_t picks;
+   video_views_rect_t rects[RETRO_VIDEO_VIEWS_MAX];
+   fake_chain_t *chains[RETRO_VIDEO_VIEWS_MAX];
+   fake_drv_t d;
+   unsigned eye, i;
+   unsigned dims = VIDEO_SCALE_PACK(80, 40);
+
+   memset(&map, 0, sizeof(map));
+   memset(&layout, 0, sizeof(layout));
+   memset(&set, 0, sizeof(set));
+   memset(&d, 0, sizeof(d));
+   map.num_views      = set.count = 4;
+   map.num_screens    = 6;
+   map.views[1].screen = 1;
+   map.views[2].screen = 4;
+   map.views[3].screen = 5;
+   map.layer          = 0xe;
+   map.image          = 0xc;
+   map.image_tex[2]   = 71;
+   map.stack.argb     = 0x8;
+   map.image_argb     = 0x4;
+   map.nearest        = 0x6;
+   map.own            = 0x2;
+   map.unshaded       = 0x4;
+   map.own_gen[0]     = set.own_gen[1] = 7;
+   set.own[1]        = &t_own_objs[1];
+   set.own_nearest   = 0x2;
+   for (i = 0; i < map.num_views; i++)
+      set.preset[i] = &chain_objs[i];
+   layout.num_areas      = 2;
+   layout.canvas_dims    = dims;
+   layout.num_placements = 12;
+   for (eye = 0; eye < 2; eye++)
+   {
+      video_views_placement_t *p = &layout.placements[eye * 6];
+      layout.areas[eye].pos  = VIDEO_POS_PACK(eye * 40, 0);
+      layout.areas[eye].dims = VIDEO_SCALE_PACK(40, 40);
+      for (i = 0; i < 6; i++)
+      {
+         p[i].area = eye;
+         p[i].dst  = layout.areas[eye];
+      }
+      p[0].flags = VIDEO_VIEWS_PLACEMENT_STACK_ROOT
+         | VIDEO_VIEWS_PLACEMENT_TURN_BITS(1 - eye);
+      p[1].view  = 1;
+      p[1].flags = VIDEO_VIEWS_PLACEMENT_LAYER
+         | VIDEO_VIEWS_PLACEMENT_BLEND_BITS(RETRO_VIDEO_SCREEN_BLEND_ADD)
+         | VIDEO_VIEWS_PLACEMENT_ALPHA_BITS(71) | VIDEO_VIEWS_PLACEMENT_CUT;
+      p[1].src.x = 0.25f;
+      p[1].src.width = 0.75f;
+      p[1].src.height = 1.0f;
+      p[1].dst.pos = VIDEO_POS_PACK(eye * 40, -4);
+      p[2].view  = 2;
+      p[2].flags = VIDEO_VIEWS_PLACEMENT_LAYER | VIDEO_VIEWS_PLACEMENT_IMAGE;
+      p[3].view  = 3;
+      p[3].flags = p[2].flags | VIDEO_VIEWS_PLACEMENT_BLANK;
+      p[4].view  = 2;
+      p[4].flags = VIDEO_VIEWS_PLACEMENT_INSET
+         | VIDEO_VIEWS_PLACEMENT_ALPHA_BITS(93);
+      p[5].view  = 3;
+   }
+   fake_map = &map;
+   CHECK(fake_vv_pick_chains(&d, &set, &map, &layout, false, true,
+            dims, chains, rects, &picks));
+   CHECK(chains[1] == &t_own_objs[1] && !picks.image[2]);
+   num_draws = 0;
+   fake_vv_draw_placements(&d, &fake_ctx, &layout, chains, true, dims,
+         &picks, 0xcu, false);
+   CHECK(t_calls_are("RPBBKADADRPBBKADAD"));
+   if (num_draws == 18)
+      for (eye = 0; eye < 2; eye++)
+      {
+         unsigned step = eye * 9;
+         CHECK(draws[step].chain == &chain_objs[0]
+               && draws[step].again == (int)eye
+               && VIDEO_VIEWS_PLACEMENT_TURN(draws[step].flags) == 1 - eye);
+         CHECK(draws[step + 1].chain == &t_own_objs[1]
+               && draws[step + 1].again == (int)eye);
+         CHECK(draws[step + 2].nearest && draws[step + 2].alpha == 255
+               && draws[step + 2].src_x == 0.25f
+               && VIDEO_VIEWS_PLACEMENT_ALPHA(draws[step + 2].flags) == 71
+               && VIDEO_VIEWS_PLACEMENT_BLEND(draws[step + 2].flags)
+                  == RETRO_VIDEO_SCREEN_BLEND_ADD
+               && rect_is(&draws[step + 2].cut, eye * 40, 0, 40, 36));
+         CHECK(!draws[step + 3].chain && draws[step + 3].argb
+               && draws[step + 3].nearest);
+         CHECK(!draws[step + 4].chain && !draws[step + 4].argb);
+         CHECK(draws[step + 6].alpha == 93 && draws[step + 8].alpha == 255);
+      }
+   map.image_argb = 0;
+   map.stack.argb = 0x4;
+   num_draws = 0;
+   fake_vv_draw_placements(&d, &fake_ctx, &layout, chains, false, dims,
+         &picks, 0xcu, false);
+   CHECK(t_calls_are("RPBBKADAD") && !draws[3].argb && !bad_ctx);
+   fake_map = NULL;
 }
 
 /* Without VV_IMAGE an image placement is not drawn. */
@@ -8459,6 +9655,7 @@ int main(void)
    test_map_point_image_inset();
    test_map_point_image_root();
    test_draw_placements_image();
+   test_stack_draw();
    test_draw_placements_image_no_hook();
    test_roots_with_insets();
    test_select_screens_screen0_inset();
@@ -8497,6 +9694,20 @@ int main(void)
    test_arrange_images_off();
    test_arrange_rules_out();
    test_arrange_layer();
+   test_stack_bounds();
+   test_stack_turns();
+   test_stack_layout();
+   test_stack_insets();
+   test_stack_stereo();
+   test_stack_shared_crop();
+   test_stack_narrow_cells();
+   test_stack_image_integer_turn();
+   test_stack_cropped_over();
+   test_stack_wide_stereo();
+   test_stack_input();
+   test_map_point_cut_nonbinary();
+   test_stack_members_over_root();
+   test_arrange_layer_order();
    test_resolve_layer();
    test_arrange_upright();
    test_arrange_integer();

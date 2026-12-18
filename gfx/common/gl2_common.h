@@ -84,6 +84,7 @@ struct gl2_views_fbo
 {
    GLuint fbo;
    GLuint tex;
+   bool   low_bpc;
 };
 
 /* A program views draw with, and where its uniforms are */
@@ -94,6 +95,8 @@ struct gl2_views_prog
    GLint  loc_tex;
    GLint  loc_clamp;
    GLint  loc_height;
+   GLint  loc_tex_size;
+   GLint  loc_compose;
 };
 
 /* A window of screens' own: the context's record, which stays put
@@ -104,6 +107,9 @@ struct gl2_window
    /* Anaglyph and interlaced draw both eyes into it first */
    struct gl2_views_fbo  canvas;
    video_views_target_t  canvas_target;
+   unsigned              compose_failed_dims;
+   bool                  compose_failed;
+   bool                  compose_failed_stock;
 };
 
 enum gl2_flags
@@ -387,11 +393,16 @@ struct gl2
       /* Each slot's generation a frame may build from, held */
       int                   own_named[RETRO_VIDEO_SCREENS_MAX];
       struct gl2_views_fbo  canvas;
+      struct gl2_views_fbo  stack_canvas;
+      struct gl2_views_fbo  member;
       struct gl2_views_fbo  ui;
       video_views_target_t  canvas_target;
+      video_views_target_t  stack_target;
+      video_views_target_t  member_target;
       video_views_target_t  ui_target;
       video_views_ui_dims_t saved;
       struct gl2_views_prog rect;
+      struct gl2_views_prog compose;
       struct gl2_views_prog layer;
       struct gl2_views_prog anaglyph;
       struct gl2_views_prog interlaced;
@@ -431,6 +442,7 @@ struct gl2
        * instance's serial, the last of which own_serial holds */
       unsigned              chain_serial;
       unsigned              own_serial;
+      unsigned              compose_output_dims;
       /* For the view being drawn: its earlier frames and feedback */
       const struct video_tex_info *prev_cur;
       struct video_tex_info feedback_cur;
@@ -457,6 +469,10 @@ struct gl2
       GLuint                in_place_tex;
       /* Some copy or feedback target is held */
       bool                  copies;
+      /* gl2_views_alpha's constant blend is active */
+      bool                  alpha_blend;
+      bool                  compose_failed;
+      bool                  backbuffer_low_bpc;
       /* Each view's prev is filled */
       bool                  prev_live[GL2_VIEWS_SLOTS];
    } views;

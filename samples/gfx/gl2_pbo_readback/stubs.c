@@ -94,6 +94,9 @@ bool video_driver_thread_wrapper_active(void) { return false; }
 void video_driver_update_viewport(struct video_viewport *vp, bool force_full,
       bool keep_aspect, bool y_down)
 { (void)vp; (void)force_full; (void)keep_aspect; (void)y_down; }
+void video_driver_views_publish_caps(unsigned caps) { (void)caps; }
+void video_driver_views_without_blends(video_frame_info_t *info, unsigned dims)
+{ (void)info; (void)dims; }
 unsigned video_driver_window_generation(void) { return 0; }
 void video_driver_window_layout_screens(const video_windows_frame_t *frame,
       const video_views_layout_settings_t *settings, unsigned screens,
@@ -109,6 +112,15 @@ video_views_layout_t *video_driver_window_layout_lent(
       video_driver_window_layout_screens(frame, settings, screens, dims,
             out);
    return out;
+}
+video_views_layout_t *video_driver_window_layout_lent_caps(
+      const video_windows_frame_t *frame,
+      const video_views_layout_settings_t *settings, unsigned window,
+      unsigned screens, unsigned dims, unsigned caps)
+{
+   (void)caps;
+   return video_driver_window_layout_lent(frame, settings, window, screens,
+         dims);
 }
 video_views_layout_t *video_driver_window_layout_blank(unsigned window,
       unsigned dims)

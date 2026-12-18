@@ -36,6 +36,7 @@ typedef float GLfloat;
 #define GL_TEXTURE_MAG_FILTER 0x2800
 #define GL_LINEAR 0x2601
 #define GL_ONE 1
+#define GL_TRUE 1
 #define GL_ONE_MINUS_SRC_ALPHA 0x0303
 #define GL_FUNC_ADD 0x8006
 #define VIDEO_NOINLINE
@@ -48,6 +49,7 @@ typedef float GLfloat;
 #define GL3_FLAG_MENU_TEXTURE_ENABLE   (1 << 3)
 #define GL3_FLAG_OVERLAY_FULLSCREEN    (1 << 4)
 #define GL3_FLAG_FRAME_DUPE_LOCK       (1 << 5)
+#define GL3_FLAG_PBO_READBACK_ENABLE   (1 << 6)
 #define MENU_ST_FLAG_ALIVE             (1 << 0)
 
 static int warnings;
@@ -104,12 +106,15 @@ typedef struct gl3
    struct { float data[16]; } mvp, mvp_yflip, mvp_no_rot;
    struct video_viewport vp;
    struct gl3_viewport filter_chain_vp;
-   struct { bool active; } scrgb;
+   struct { bool active; bool tex_fp16; unsigned content_hdr_mode; } scrgb;
+   struct { bool source_fp16; } video_info;
    struct
    {
       GLuint stereo_anaglyph;
       GLuint stereo_interlaced;
       GLuint alpha_blend;
+      GLuint stock_rect;
+      GLuint views_compose;
       struct gl3_buffer_locations stereo_anaglyph_loc;
       struct gl3_buffer_locations stereo_interlaced_loc;
       struct gl3_buffer_locations alpha_blend_loc;
@@ -121,9 +126,13 @@ typedef struct gl3
       unsigned tex_dims[RETRO_VIDEO_VIEWS_MAX];
       GLenum tex_format[RETRO_VIDEO_VIEWS_MAX];
       struct gl3_views_fbo canvas;
+      struct gl3_views_fbo stack_canvas;
+      video_views_target_t stack_target;
       unsigned image_drawn;
+      unsigned compose_output_dims;
       bool blend_tried;
       bool ui_pass;
+      bool compose_failed;
    } views;
    struct
    {
@@ -169,6 +178,7 @@ static float window_clear_alpha = -1.0f;
 static void glClear(GLenum m);
 static void glDisable(GLenum c) { }
 static void glEnable(GLenum c) { }
+static void glColorMask(unsigned r, unsigned g, unsigned b, unsigned a) { }
 static void glBlendFunc(GLenum s, GLenum d) { }
 static void glBlendEquation(GLenum m) { }
 static void glBindTexture(GLenum t, GLuint tex) { }
@@ -304,6 +314,14 @@ video_views_layout_t *video_driver_window_layout_lent(
    video_driver_window_layout_screens(f, settings, screens, dims, out);
    return out;
 }
+video_views_layout_t *video_driver_window_layout_lent_caps(
+      const video_windows_frame_t *f,
+      const video_views_layout_settings_t *settings, unsigned w,
+      unsigned screens, unsigned dims, unsigned caps)
+{
+   (void)caps;
+   return video_driver_window_layout_lent(f, settings, w, screens, dims);
+}
 video_views_layout_t *video_driver_window_layout_blank(unsigned w,
       unsigned dims)
 {
@@ -338,11 +356,17 @@ static gl3_filter_chain_t *pick_window[RETRO_VIDEO_VIEWS_MAX];
 static gl3_filter_chain_t *drawn_window[RETRO_VIDEO_VIEWS_MAX];
 static unsigned passes[3], ends[3];
 static unsigned window_target;
+static GLuint main_target;
+static bool main_compose_ready;
+static bool preset_hdr;
+static unsigned flags_published;
 static const video_views_layout_t *window_layout;
 static bool canvas_ok = true;
 static video_frame_info_t info;
 
 static bool gl3_views_allowed(const gl3_t *gl) { return true; }
+static bool gl3_views_preset_hdr(const gl3_t *gl) { return preset_hdr; }
+static void gl3_publish_flags(gl3_t *gl) { flags_published++; }
 static bool gl3_views_stock(const gl3_t *gl,
       const video_frame_info_t *video_info)
 {
@@ -407,6 +431,8 @@ static void gl3_vv_draw_placements(gl3_t *gl, const struct gl3_views_draw *d,
    /* Into the main window unless a window is bound */
    if (cx.bound == CX_MAIN)
    {
+      main_target        = d->target;
+      main_compose_ready = d->compose_ready;
       mark('m');
       return;
    }
@@ -552,6 +578,10 @@ static void reset(void)
    memset(ends, 0, sizeof(ends));
    memset(&ui, 0, sizeof(ui));
    canvas_ok             = true;
+   preset_hdr            = false;
+   flags_published       = 0;
+   main_target           = 0;
+   main_compose_ready    = false;
    warnings              = 0;
    gl.ctx_driver         = &ctx_driver;
    cx.bound              = CX_MAIN;
@@ -867,6 +897,69 @@ int main(void)
    run_frame(false);
    gl3_windows_retire_all(&gl);
    CHECK(cx.kept == 1 && !cx.destroyed && !gl.windows.held.live);
+
+   /* Stack blend readiness and scRGB FP16 target prediction */
+   reset();
+   gl.pipelines.stock_rect    = 11;
+   gl.pipelines.views_compose = 12;
+   CHECK(gl3_views_blends_ready(&gl));
+   gl.pipelines.stock_rect = 0;
+   CHECK(!gl3_views_blends_ready(&gl));
+   gl.pipelines.stock_rect    = 11;
+   gl.pipelines.views_compose = 0;
+   CHECK(!gl3_views_blends_ready(&gl));
+   gl.pipelines.views_compose  = 12;
+   gl.video_info.source_fp16   = true;
+   CHECK(!gl3_views_blends_ready(&gl));
+   gl.video_info.source_fp16   = false;
+   preset_hdr                  = true;
+   CHECK(!gl3_views_blends_ready(&gl));
+   preset_hdr                  = false;
+   gl3_views_compose_fail(&gl, VIDEO_SCALE_PACK(640, 480));
+   CHECK(gl.views.compose_failed && flags_published == 1
+         && gl.views.compose_output_dims == VIDEO_SCALE_PACK(640, 480)
+         && !gl3_views_blends_ready(&gl));
+   gl3_views_compose_fail(&gl, VIDEO_SCALE_PACK(800, 600));
+   CHECK(flags_published == 1
+         && gl.views.compose_output_dims == VIDEO_SCALE_PACK(800, 600));
+
+   /* Frame 1 under scRGB: tex_fp16 lags until gl3_frame_target_fbo runs,
+    * so views_unorm follows gl3_scrgb_wants_fp16 and renders into stack_canvas */
+   reset();
+   pick_main[0]               = &chain_a;
+   info.windows               = NULL;
+   info.views.stack.count     = 1;
+   info.views_layout.num_placements = 2;
+   info.views_layout.placements[1].flags = VIDEO_VIEWS_PLACEMENT_LAYER;
+   gl.pipelines.stock_rect    = 11;
+   gl.pipelines.views_compose = 12;
+   gl.scrgb.active            = true;
+   gl.scrgb.tex_fp16          = false;
+   gl.views.stack_target.made = true;
+   gl.views.stack_canvas.fbo  = 77;
+   gl.views.stack_canvas.tex  = 78;
+   CHECK(gl3_scrgb_wants_fp16(&gl));
+   run_frame(false);
+   CHECK(main_compose_ready && main_target == 77 && !strcmp(order, "omeq"));
+
+   /* Recording readback uses RGBA8 scRGB target: no stack_canvas blit */
+   gl.flags |= GL3_FLAG_PBO_READBACK_ENABLE;
+   CHECK(!gl3_scrgb_wants_fp16(&gl));
+   order_reset();
+   run_frame(false);
+   CHECK(main_compose_ready && main_target == 0 && !strcmp(order, "ome"));
+   gl.flags &= ~GL3_FLAG_PBO_READBACK_ENABLE;
+
+   /* HDR preset or missing stock_rect suppresses stack compose on draw too */
+   preset_hdr = true;
+   order_reset();
+   run_frame(false);
+   CHECK(!main_compose_ready && main_target == 0 && !strcmp(order, "ome"));
+   preset_hdr              = false;
+   gl.pipelines.stock_rect = 0;
+   order_reset();
+   run_frame(false);
+   CHECK(!main_compose_ready && main_target == 0 && !strcmp(order, "ome"));
 
    if (failures)
    {

@@ -9198,6 +9198,319 @@ static void test_xr_image_menu(void)
    CHECK(set.quads[1].pose.position.z > set.quads[0].pose.position.z);
 }
 
+/* Stack in the headset: one slot/edit identity per root, aspect from
+ * stack bounds, per-eye packed views with mono art unchanged on eye
+ * swap, topmost input member hit-testing, and head-tracked projection
+ * omitting only its own layers while preserving unrelated stacks. */
+static void test_stack_quad(void)
+{
+   struct retro_video_view v[5];
+   struct retro_video_screen scr[6];
+   struct retro_video_screen_image img[3];
+   struct retro_video_views in;
+   video_views_screens_t screens;
+   video_views_map_t map;
+   video_xr_params_t p;
+   video_xr_layout_t lay;
+   video_xr_quad_set_t set, swapped;
+   unsigned placed = 0, images_placed = 0;
+   unsigned frame = VIDEO_SCALE_PACK(800, 480);
+   int16_t x, y, lx, ly;
+   int q0l = -1, q0r = -1, q1 = -1;
+   unsigned i;
+
+   /* Root 0: stereo 400x240; Root 1: mono 320x240;
+    * Layer 2: mono bezel image on root 0 extending left/right (-0.25..1.25);
+    * Layer 3: stereo packed layer on root 0 (takes input);
+    * Layer 4: mono image on root 0 above layer 3 (NO_INPUT);
+    * Layer 5: mono image on root 1 (unrelated stack). */
+   v[0] = mkview(  0,   0, 400, 240, 0, RETRO_VIDEO_VIEW_EYE_LEFT);
+   v[1] = mkview(400,   0, 400, 240, 0, RETRO_VIDEO_VIEW_EYE_RIGHT);
+   v[2] = mkview(240, 240, 320, 240, 1, RETRO_VIDEO_VIEW_EYE_NONE);
+   v[3] = mkview(  0, 240, 120, 120, 3, RETRO_VIDEO_VIEW_EYE_LEFT);
+   v[4] = mkview(120, 240, 120, 120, 3, RETRO_VIDEO_VIEW_EYE_RIGHT);
+   memset(scr, 0, sizeof(scr));
+   memset(img, 0, sizeof(img));
+   for (i = 0; i < 3; i++)
+   {
+      img[i].data   = xr_dsi_pixels;
+      img[i].width  = 48;
+      img[i].height = 32;
+      img[i].pitch  = 48 * sizeof(uint32_t);
+      img[i].format = RETRO_VIDEO_SCREEN_FORMAT_ARGB8888;
+      img[i].serial = i + 1;
+   }
+   scr[2].show   = RETRO_VIDEO_SCREEN_SHOW_LAYER;
+   scr[2].base   = 0;
+   scr[2].blend  = RETRO_VIDEO_SCREEN_BLEND_NONE;
+   scr[2].z      = 0;
+   scr[2].x      = -0.25f;
+   scr[2].y      = 0.0f;
+   scr[2].width  = 1.5f;
+   scr[2].height = 1.0f;
+   scr[2].image  = &img[0];
+
+   scr[3].show   = RETRO_VIDEO_SCREEN_SHOW_LAYER;
+   scr[3].base   = 0;
+   scr[3].blend  = RETRO_VIDEO_SCREEN_BLEND_ALPHA;
+   scr[3].z      = 1;
+   scr[3].x      = 0.25f;
+   scr[3].y      = 0.25f;
+   scr[3].width  = 0.5f;
+   scr[3].height = 0.5f;
+
+   scr[4].show   = RETRO_VIDEO_SCREEN_SHOW_LAYER;
+   scr[4].base   = 0;
+   scr[4].blend  = RETRO_VIDEO_SCREEN_BLEND_ADD;
+   scr[4].z      = 2;
+   scr[4].x      = 0.25f;
+   scr[4].y      = 0.25f;
+   scr[4].width  = 0.5f;
+   scr[4].height = 0.5f;
+   scr[4].image  = &img[1];
+
+   scr[5].show   = RETRO_VIDEO_SCREEN_SHOW_LAYER;
+   scr[5].base   = 1;
+   scr[5].blend  = RETRO_VIDEO_SCREEN_BLEND_MULTIPLY;
+   scr[5].z      = 0;
+   scr[5].image  = &img[2];
+
+   memset(&in, 0, sizeof(in));
+   in.views       = v;
+   in.num_views   = 5;
+   in.flags       = RETRO_VIDEO_VIEWS_FLAG_SCREENS;
+   in.screens     = scr;
+   in.num_screens = 6;
+   CHECK(video_views_validate_map(&in, &map, &screens));
+   video_views_stack_resolve(&map, &screens,
+         VIDEO_VIEWS_CAP_BLENDS | VIDEO_VIEWS_CAP_UPRIGHT);
+   map.image_tex[2] = 77;
+   map.image_gen[2] = 3;
+   map.image_tex[4] = 88;
+   map.image_gen[4] = 5;
+   map.image_tex[5] = 99;
+   map.image_gen[5] = 7;
+   map.image_argb   = (1u << 2) | (1u << 4) | (1u << 5);
+
+   params_init(&p, &map);
+   video_xr_layout(&p, &lay);
+   CHECK(lay.width[0] > 0.0f && lay.width[1] > 0.0f);
+   /* Layer screens take no layout spot of their own. */
+   for (i = 2; i < 6; i++)
+      CHECK(lay.width[i] == 0.0f && lay.height[i] == 0.0f);
+   /* Root 0 aspect = (400/240) * 1.5 = 2.5. */
+   CHECK(NEAR(lay.width[0] / lay.height[0], 2.5));
+
+   video_xr_place(&p, &set);
+   /* One edit/grab identity per root: 2 quads for stereo root 0, 1 for root 1. */
+   CHECK(set.num_quads == 3);
+   for (i = 2; i < VIDEO_XR_MENU_SLOT; i++)
+      CHECK(set.slots[i].dims == 0 && set.slots[i].layers == 0);
+   for (i = 0; i < set.num_quads; i++)
+   {
+      if (set.quads[i].screen == 0 && set.quads[i].eye == VIDEO_XR_EYE_LEFT)
+         q0l = (int)i;
+      else if (set.quads[i].screen == 0 && set.quads[i].eye == VIDEO_XR_EYE_RIGHT)
+         q0r = (int)i;
+      else if (set.quads[i].screen == 1)
+         q1 = (int)i;
+   }
+   CHECK(q0l >= 0 && q0r >= 0 && q1 >= 0);
+   if (q0l < 0 || q0r < 0 || q1 < 0)
+      return;
+   CHECK(set.quads[q0l].slot == 0 && set.quads[q0r].slot == 0);
+   CHECK(set.quads[q0l].layer == 0 && set.quads[q0r].layer == 1);
+   CHECK(NEAR(set.quads[q0l].width / set.quads[q0l].height, 2.5));
+   CHECK(set.slots[0].layers == 2
+         && set.slots[0].view[0] == 0 && set.slots[0].view[1] == 1);
+   CHECK(set.slots[1].layers == 1 && set.slots[1].view[0] == 2);
+
+   /* Packed members and art placed on their roots' slots. */
+   CHECK(set.num_insets == 4);
+   if (set.num_insets == 4)
+   {
+      CHECK(set.insets[0].slot == 0 && set.insets[0].screen == 2
+            && set.insets[0].image && set.insets[0].image_tex == 77
+            && set.insets[0].view[0] == -1 && set.insets[0].view[1] == -1);
+      CHECK(set.insets[1].slot == 0 && set.insets[1].screen == 3
+            && !set.insets[1].image
+            && set.insets[1].view[0] == 3 && set.insets[1].view[1] == 4);
+      CHECK(set.insets[2].slot == 0 && set.insets[2].screen == 4
+            && set.insets[2].image && set.insets[2].image_tex == 88);
+      CHECK(set.insets[3].slot == 1 && set.insets[3].screen == 5
+            && set.insets[3].image && set.insets[3].image_tex == 99);
+   }
+   video_xr_placed(&set, &placed, &images_placed);
+   CHECK(placed == 0x1fu);
+   CHECK(images_placed == ((1u << 2) | (1u << 4) | (1u << 5)));
+
+   /* Eye swap exchanges eye layers while mono art entries stay identical. */
+   p.swap_eyes = true;
+   video_xr_place(&p, &swapped);
+   CHECK(swapped.num_quads == 3 && swapped.num_insets == set.num_insets);
+   CHECK(swapped.quads[q0l].layer == 1 && swapped.quads[q0r].layer == 0);
+   if (swapped.num_insets == set.num_insets)
+      CHECK(!memcmp(swapped.insets, set.insets,
+               set.num_insets * sizeof(set.insets[0])));
+   p.swap_eyes = false;
+
+   /* Laser hit-testing: bezel misses, image passes through to topmost
+    * packed layer 3, root-only area hits root 0. Edit pick on the bezel
+    * still grabs root 0's single identity. */
+   {
+      video_xr_vec3_t orig, dir;
+      float eu = 0.0f, ev = 0.0f, et = 0.0f;
+      int ep;
+      orig.x = set.quads[q0l].pose.position.x - 0.45f * set.quads[q0l].width;
+      orig.y = set.quads[q0l].pose.position.y;
+      orig.z = 0.0f;
+      dir.x  = 0.0f;
+      dir.y  = 0.0f;
+      dir.z  = -1.0f;
+      ep     = video_xr_pick_edit(&set, false, &orig, &dir, &eu, &ev, &et, NULL);
+      CHECK(ep >= 0 && set.quads[ep].slot == 0 && set.quads[ep].screen == 0);
+   }
+   x = y = 12345;
+   CHECK(!video_xr_quad_to_frame(&set, &set.quads[q0l], 0.05f, 0.5f,
+            VIDEO_OPENXR_LASER_ALWAYS, &map, frame, &x, &y));
+   CHECK(x == 12345 && y == 12345);
+   /* Centre (0.5, 0.5) lies under image layer 4 and packed layer 3: hits layer 3. */
+   CHECK(video_xr_quad_to_frame(&set, &set.quads[q0l], 0.5f, 0.5f,
+            VIDEO_OPENXR_LASER_ALWAYS, &map, frame, &lx, &ly));
+   CHECK(lx < -0x4000 && ly > 0);
+   /* Root-only region u = 0.25 (inside root [1/6..5/6], left of layer 3 [1/3..2/3]). */
+   CHECK(video_xr_quad_to_frame(&set, &set.quads[q0l], 0.25f, 0.5f,
+            VIDEO_OPENXR_LASER_ALWAYS, &map, frame, &x, &y));
+   CHECK(y < 0);
+   /* Mark layer 3 NO_INPUT: centre passes through layers 4 and 3 to root 0. */
+   map.no_input |= 1u << 3;
+   video_xr_place(&p, &set);
+   CHECK(video_xr_quad_to_frame(&set, &set.quads[q0l], 0.5f, 0.5f,
+            VIDEO_OPENXR_LASER_ALWAYS, &map, frame, &x, &y));
+   CHECK(y < 0);
+   map.no_input &= ~(1u << 3);
+
+   /* Head-tracked projection skips root 0 and only its layers; root 1's
+    * stack stays intact, and fallback restores root 0's stack. */
+   p.skip_screens = 1u << 0;
+   video_xr_place(&p, &set);
+   CHECK(set.num_quads == 1 && set.quads[0].screen == 1);
+   CHECK(set.slots[0].dims == 0 && set.slots[1].dims != 0);
+   CHECK(set.num_insets == 1
+         && set.insets[0].slot == 1 && set.insets[0].screen == 5);
+   video_xr_placed(&set, &placed, &images_placed);
+   CHECK(placed == (1u << 2) && images_placed == (1u << 5));
+
+   p.skip_screens = 0;
+   video_xr_place(&p, &set);
+   CHECK(set.num_quads == 3 && set.num_insets == 4);
+   video_xr_placed(&set, &placed, &images_placed);
+   CHECK(placed == 0x1fu
+         && images_placed == ((1u << 2) | (1u << 4) | (1u << 5)));
+}
+
+/* An OVER inset that owns stack layers (and a further OVER inset placed on
+ * one of those layers) is flattened inside the host slot with its stack
+ * bounds, draw order, and laser hit-testing intact. */
+static void test_stack_inset_quad(void)
+{
+   struct retro_video_view v[3];
+   struct retro_video_screen scr[4];
+   struct retro_video_screen_image img;
+   struct retro_video_views in;
+   video_views_screens_t screens;
+   video_views_map_t map;
+   video_xr_params_t p;
+   video_xr_quad_set_t set;
+   unsigned placed = 0, images_placed = 0;
+   unsigned frame  = VIDEO_SCALE_PACK(640, 240);
+   int16_t x, y;
+   double cx, cy;
+
+   /* Root 0 (mono, no layers of its own); Screen 1 (OVER on 0, owns image
+    * bezel layer 2 extending -0.25..1.25); Screen 3 (OVER on layer 2). */
+   v[0] = mkview(  0, 0, 320, 240, 0, RETRO_VIDEO_VIEW_EYE_NONE);
+   v[1] = mkview(320, 0, 160, 120, 1, RETRO_VIDEO_VIEW_EYE_NONE);
+   v[2] = mkview(480, 0,  80,  60, 3, RETRO_VIDEO_VIEW_EYE_NONE);
+   memset(scr, 0, sizeof(scr));
+   memset(&img, 0, sizeof(img));
+   img.data        = xr_dsi_pixels;
+   img.width       = 48;
+   img.height      = 32;
+   img.pitch       = 48 * sizeof(uint32_t);
+   img.format      = RETRO_VIDEO_SCREEN_FORMAT_ARGB8888;
+   img.serial      = 1;
+   scr[2].show     = RETRO_VIDEO_SCREEN_SHOW_LAYER;
+   scr[2].base     = 1;
+   scr[2].blend    = RETRO_VIDEO_SCREEN_BLEND_ALPHA;
+   scr[2].z        = 1;
+   scr[2].x        = -0.25f;
+   scr[2].y        = 0.0f;
+   scr[2].width    = 1.5f;
+   scr[2].height   = 1.0f;
+   scr[2].image    = &img;
+   memset(&in, 0, sizeof(in));
+   in.views        = v;
+   in.num_views    = 3;
+   in.flags        = RETRO_VIDEO_VIEWS_FLAG_SCREENS;
+   in.screens      = scr;
+   in.num_screens  = 4;
+   CHECK(video_views_validate_map(&in, &map, &screens));
+   map.over        = (1u << 1) | (1u << 3);
+   map.base        = (0u << 4) | (2u << 12);
+   map.anchor      = (RETRO_VIDEO_SCREEN_ANCHOR_TOP_LEFT << 4)
+                   | (RETRO_VIDEO_SCREEN_ANCHOR_BOTTOM_RIGHT << 12);
+   map.size[1]     = 0.5f;
+   map.size[3]     = 0.5f;
+   map.opacity[1]  = 255;
+   map.opacity[3]  = 255;
+   map.image_tex[2] = 77;
+   map.image_gen[2] = 1;
+   map.image_argb  = 1u << 2;
+   video_views_stack_resolve(&map, &screens,
+         VIDEO_VIEWS_CAP_BLENDS | VIDEO_VIEWS_CAP_UPRIGHT);
+   CHECK((map.stack.bounds & (1u << 2)) != 0);
+
+   params_init(&p, &map);
+   video_xr_place(&p, &set);
+
+   CHECK(set.num_quads == 1 && set.quads[0].screen == 0);
+   CHECK(set.slots[0].stack);
+   CHECK(fabs(set.slots[0].rect.x) < 1e-5
+         && fabs(set.slots[0].rect.y) < 1e-5
+         && fabs(set.slots[0].rect.w - 1.0) < 1e-5
+         && fabs(set.slots[0].rect.h - 1.0) < 1e-5);
+   CHECK(set.num_insets == 3);
+   if (set.num_insets == 3)
+   {
+      CHECK(set.insets[0].slot == 0 && set.insets[0].screen == 1
+            && set.insets[0].layer);
+      CHECK(set.insets[1].slot == 0 && set.insets[1].screen == 2
+            && set.insets[1].layer && set.insets[1].image
+            && set.insets[1].image_argb
+            && set.insets[1].blend == RETRO_VIDEO_SCREEN_BLEND_ALPHA);
+      CHECK(fabs((set.insets[1].rect.w / set.insets[0].rect.w) - 1.5) < 1e-4);
+      CHECK(set.insets[2].slot == 0 && set.insets[2].screen == 3
+            && !set.insets[2].layer);
+      video_xr_placed(&set, &placed, &images_placed);
+      CHECK(placed == 0x7u && images_placed == (1u << 2));
+
+      /* Aim at inset 1 center (passes through image layer 2 to screen 1). */
+      cx = set.insets[0].rect.x + 0.5 * set.insets[0].rect.w;
+      cy = set.insets[0].rect.y + 0.5 * set.insets[0].rect.h;
+      CHECK(video_xr_quad_to_frame(&set, &set.quads[0], (float)cx, (float)cy,
+               VIDEO_OPENXR_LASER_ALWAYS, &map, frame, &x, &y));
+      CHECK(x > 0 && x < 16384 && y < 0);
+
+      /* Aim at nested inset 3 center (hits screen 3). */
+      cx = set.insets[2].rect.x + 0.5 * set.insets[2].rect.w;
+      cy = set.insets[2].rect.y + 0.5 * set.insets[2].rect.h;
+      CHECK(video_xr_quad_to_frame(&set, &set.quads[0], (float)cx, (float)cy,
+               VIDEO_OPENXR_LASER_ALWAYS, &map, frame, &x, &y));
+      CHECK(x > 16384 && y < -16384);
+   }
+}
+
 int main(void)
 {
    test_screen_defaults();
@@ -9379,6 +9692,8 @@ int main(void)
    test_xr_image_inset();
    test_xr_image_quad_to_frame();
    test_xr_image_menu();
+   test_stack_quad();
+   test_stack_inset_quad();
 
    if (failures)
    {

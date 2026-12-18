@@ -884,6 +884,13 @@ video_views_layout_t *video_driver_window_layout_lent(
       const video_views_layout_settings_t *settings, unsigned window,
       unsigned screens, unsigned dims);
 
+/* As video_driver_window_layout_lent(), restricting the slot's copy of
+ * @frame's map to @caps when the window output cannot draw all styles. */
+video_views_layout_t *video_driver_window_layout_lent_caps(
+      const video_windows_frame_t *frame,
+      const video_views_layout_settings_t *settings, unsigned window,
+      unsigned screens, unsigned dims, unsigned caps);
+
 /* As the lend above, with the slot emptied to a layout of @dims with no
  * placements, which maps every touch off-screen. */
 video_views_layout_t *video_driver_window_layout_blank(unsigned window,

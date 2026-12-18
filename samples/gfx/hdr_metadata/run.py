@@ -104,6 +104,9 @@ with tempfile.TemporaryDirectory(prefix="retroarch-hdr-query-") as directory:
     for driver in (11, 12):
         code = (root / ("gfx/drivers/d3d%d.c" % driver)).read_text(encoding="utf-8")
         extracted = source_block(code, "static bool d3d%d_views_allowed(" % driver)
+        if driver == 11:
+            extracted += source_block(code, "static bool d3d11_views_preset_hdr(")
+            extracted += source_block(code, "static bool d3d11_views_blends_ready(")
         publisher = "static void d3d%d_views_publish(" % driver
         definition = code.index(publisher, code.index(publisher) + len(publisher))
         extracted += source_block(code[definition:], publisher)

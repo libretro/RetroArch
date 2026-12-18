@@ -110,11 +110,15 @@ typedef struct video_xr_slot
    /* A BLANK screen's: it keeps its place and is drawn black. */
    bool blank;
    bool image;             /* an image screen's, drawn from image_tex */
+   bool stack;             /* root drawn through the stack compositor */
    uint8_t image_gen;      /* moves with each new picture */
+   uint8_t turn;           /* quarter turns CCW for stack root */
    uintptr_t image_tex;    /* 0: not landed, nothing drawn */
+   /* Stack root's rectangle in the slot, fractions from top left */
+   video_views_frect_t rect;
 } video_xr_slot_t;
 
-/* An inset drawn into its base's slot, after the base */
+/* An inset or stack layer drawn into its root's slot, after the root */
 typedef struct video_xr_inset
 {
    /* Fractions of the slot's image, from its top left */
@@ -124,11 +128,16 @@ typedef struct video_xr_inset
    int view[2];                /* per layer of the base's slot; -1 none */
    unsigned slot;              /* its base's */
    unsigned screen;
+   float opacity;              /* LAYER: full precision; 1 solid */
    bool blank;
    bool no_input;
    bool image;                 /* as video_xr_slot_t's */
+   bool image_argb;            /* LAYER image with straight alpha */
+   bool layer;                 /* stack LAYER, vs OVER inset */
    uint8_t image_gen;
    uint8_t alpha;              /* its opacity; 255 solid */
+   uint8_t blend;              /* LAYER: RETRO_VIDEO_SCREEN_BLEND_* */
+   uint8_t turn;               /* LAYER: quarter turns CCW */
    uintptr_t image_tex;
 } video_xr_inset_t;
 
@@ -162,6 +171,7 @@ typedef struct video_xr_params
    unsigned max_dim;
    unsigned screen_layout;
    unsigned rotation;
+   unsigned core_rotation;
    /* The UI layer's size, or 0 for no menu quad. */
    unsigned ui_dims;
    /* Edit mode's count of let-go grabs, carried by every slot. */
@@ -725,6 +735,12 @@ bool video_xr_window_point(const video_viewport_t *vp, float *u, float *v);
  * its top left, reaching past the window where vp does. */
 void video_xr_window_rect(const video_viewport_t *vp, unsigned frame_dims,
       unsigned rotation, const struct retro_video_view *v,
+      video_views_rect_t *out);
+
+/* @rect in a slot's image of dims, in pixels from the image's top left:
+ * edges rounded, cut to the image, a pixel at least each way. False for
+ * a zero rect, which is not drawn. */
+bool video_xr_rect_px(const video_views_frect_t *rect, unsigned dims,
       video_views_rect_t *out);
 
 /* in's rect in its slot's image of dims, in pixels from the image's top
