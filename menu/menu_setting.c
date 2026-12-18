@@ -1617,12 +1617,11 @@ static VIDEO_NOINLINE void setting_bool_refresh_actions(rarch_setting_t *setting
 }
 
 #if defined(HAVE_CHEATS) || defined(HAVE_LANGEXTRA) || (defined(HAVE_CHEEVOS) && defined(HAVE_GFX_WIDGETS))
-static VIDEO_NOINLINE void setting_uint_refresh_actions(rarch_setting_t *setting)
+static VIDEO_NOINLINE void setting_uint_refresh_actions(rarch_setting_t *setting,
+      action_ok_handler_t ok, get_string_representation_t repr)
 {
-   setting_actions_t actions = *setting->actions;
-   actions.left  = setting_uint_action_left_with_refresh;
-   actions.right = setting_uint_action_right_with_refresh;
-   setting->actions = settings_actions_intern(&actions);
+   setting_direction_actions(setting, setting_uint_action_left_with_refresh,
+         setting_uint_action_right_with_refresh, ok, repr);
 }
 #endif
 
@@ -18324,8 +18323,8 @@ static void settings_build_cheat_search(
             general_write_handler,
             general_read_handler);
       menu_settings_list_current_add_range(list, list_info, 0, cheat_manager_state.num_matches-1, 1, true, true);
-      setting_uint_refresh_actions(&(*list)[list_info->index - 1]);
-      SETTINGS_ACTION_SET(ok, &(*list)[list_info->index - 1], &cheat_manager_delete_match)
+      setting_uint_refresh_actions(&(*list)[list_info->index - 1],
+            cheat_manager_delete_match, NULL);
 
       CONFIG_UINT(
             list, list_info,
@@ -18339,8 +18338,8 @@ static void settings_build_cheat_search(
             general_write_handler,
             general_read_handler);
       menu_settings_list_current_add_range(list, list_info, 0, cheat_manager_state.num_matches-1, 1, true, true);
-      setting_uint_refresh_actions(&(*list)[list_info->index - 1]);
-      SETTINGS_ACTION_SET(ok, &(*list)[list_info->index - 1], &cheat_manager_copy_match)
+      setting_uint_refresh_actions(&(*list)[list_info->index - 1],
+            cheat_manager_copy_match, NULL);
 
       CONFIG_UINT(
             list, list_info,
@@ -18360,8 +18359,8 @@ static void settings_build_cheat_search(
             1,
             true,
             true);
-      setting_uint_refresh_actions(&(*list)[list_info->index - 1]);
-      SETTINGS_ACTION_SET(repr, &(*list)[list_info->index - 1], &setting_get_string_representation_uint_cheat_browse_address)
+      setting_uint_refresh_actions(&(*list)[list_info->index - 1],
+            NULL, setting_get_string_representation_uint_cheat_browse_address);
 
       GROUP_END();
 #endif
@@ -20884,9 +20883,8 @@ static void settings_build_cheevos_appearance(
          parent_group,
          cheevos_appearance_write_handler,
          general_read_handler);
-      SETTINGS_ACTION_SET(ok, &(*list)[list_info->index - 1], &setting_action_ok_uint)
-      setting_uint_refresh_actions(&(*list)[list_info->index - 1]);
-      SETTINGS_ACTION_SET(repr, &(*list)[list_info->index - 1], &setting_get_string_representation_uint_cheevos_appearance_anchor)
+      setting_uint_refresh_actions(&(*list)[list_info->index - 1],
+            setting_action_ok_uint, setting_get_string_representation_uint_cheevos_appearance_anchor);
       menu_settings_list_current_add_range(list, list_info, 0, CHEEVOS_APPEARANCE_ANCHOR_LAST - 1, 1, true, true);
       (*list)[list_info->index - 1].ui_type = ST_UI_TYPE_UINT_COMBOBOX;
 
@@ -21546,9 +21544,8 @@ static void settings_build_user(
             1,
             true,
             true);
-      SETTINGS_ACTION_SET(ok, &(*list)[list_info->index - 1], &setting_action_ok_uint)
-      setting_uint_refresh_actions(&(*list)[list_info->index - 1]);
-      SETTINGS_ACTION_SET(repr, &(*list)[list_info->index - 1], &setting_get_string_representation_uint_user_language)
+      setting_uint_refresh_actions(&(*list)[list_info->index - 1],
+            setting_action_ok_uint, setting_get_string_representation_uint_user_language);
       (*list)[list_info->index - 1].ui_type       = ST_UI_TYPE_UINT_COMBOBOX;
 #endif
 
