@@ -15,6 +15,8 @@
 #ifndef __INPUT_POINTER_FRAME_H
 #define __INPUT_POINTER_FRAME_H
 
+#include <compat/intrinsics.h>
+
 /* What the frontend keeps of the mice and touches an input driver
  * publishes at its poll, and how it answers for the mouse, the pointer
  * and the lightgun's aim from them. input_driver.c is its one user; it
@@ -348,16 +350,26 @@ static bool input_touch_in_list(unsigned t, bool second)
 /* The slot of index @idx of a list, present or not; -1 for none. */
 static int input_touch_slot(unsigned idx, bool second)
 {
-   unsigned t;
-   for (t = 0; t < input_pointers.touch_count; t++)
+   if (idx >= input_pointers.touch_count)
+      return -1;
+#ifdef HAVE_VIDEO_WINDOWS
+   /* Only a split main list or an overlay needs window filtering. */
+   if (input_pointers.touch_in_window
+         && (second || (input_pointers.flags & INPUT_POINTERS_WINDOWS_SECOND)))
    {
-      if (!input_touch_in_list(t, second))
-         continue;
-      if (!idx)
-         return (int)t;
-      idx--;
+      unsigned t;
+      for (t = 0; t < input_pointers.touch_count; t++)
+      {
+         if (!input_touch_in_list(t, second))
+            continue;
+         if (!idx)
+            return (int)t;
+         idx--;
+      }
+      return -1;
    }
-   return -1;
+#endif
+   return second ? -1 : (int)idx;
 }
 
 /* Whether touch @t is inside what it is read against: the viewport or
@@ -391,16 +403,17 @@ static uint32_t input_pointer_screen_place(unsigned i)
 static void input_pointer_place_windows(unsigned i, bool touches)
 {
    uint32_t pos, screen_pos;
-   unsigned t;
+   uint32_t pending;
    if (     i < input_pointers.count
          && (input_pointers.in_window & (1 << i))
          && input_pointers.frame[i].buttons)
       input_pointer_place(i, true, &pos, &screen_pos);
-   if (touches)
-      for (t = 0; t < input_pointers.touch_count; t++)
-         if (     input_pointers.touch_in_window & input_pointers.touch_down
-               & ((uint32_t)1 << t))
-            input_touch_place(t, true, &pos, &screen_pos);
+   if (!touches)
+      return;
+   pending = input_pointers.touch_in_window & input_pointers.touch_down
+           & ~input_pointers.have_touch;
+   for (; pending; pending &= pending - 1)
+      input_touch_place((unsigned)compat_ctz(pending), true, &pos, &screen_pos);
 }
 #endif
 
@@ -454,14 +467,15 @@ static bool input_pointer_touch(unsigned i, unsigned idx, bool second,
 static unsigned input_pointer_count(unsigned i, bool second)
 {
    unsigned n = 0;
-   unsigned t;
+   uint32_t down;
    int first;
 #ifdef HAVE_VIDEO_WINDOWS
    input_pointer_place_windows(i, true);
 #endif
-   for (t = 0; t < input_pointers.touch_count; t++)
-      if (     input_touch_in_list(t, second)
-            && (input_pointers.touch_down & ((uint32_t)1 << t)))
+   /* Placement may have released a touch whose window disappeared. */
+   down = input_pointers.touch_down;
+   for (; down; down &= down - 1)
+      if (input_touch_in_list((unsigned)compat_ctz(down), second))
          n++;
    if (n || second || (input_pointers.flags & INPUT_POINTERS_TOUCH_SLOTS))
       return n;
@@ -886,6 +900,7 @@ static void input_pointer_frames_clear(void)
 {
    input_pointers.count       = 0;
    input_pointers.touch_count = 0;
+   input_pointers.touch_down  = 0;
    /* and the viewport is asked for afresh, by whoever wants it first */
    input_pointers.vp_asked    = false;
 }

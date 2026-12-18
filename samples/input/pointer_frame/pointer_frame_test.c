@@ -1672,6 +1672,18 @@ int main(void)
    CHECK(input_pointer_viewport() && vp_asked == 2,
          "and afresh after the next poll");
 
+   /* A hover at slot 0 and a press in the last slot of a sparse list. */
+   {
+      uint32_t sparse[32] = {0};
+      input_pointer_frames_set(f, NULL, 1, INPUT_POINTERS_TOUCH_SLOTS);
+      input_pointer_touches_set(sparse, NULL, 32, 0x80000001u, 0x80000000u);
+      CHECK(input_touch_slot(31, false) == 31 && input_touch_slot(32, false) == -1
+            && input_pointer_count(0, false) == 1 && input_pointer_count(0, true) == 0,
+            "sparse touches keep slot indices and count only the press");
+      input_pointer_frames_clear();
+      CHECK(input_pointer_count(0, false) == 0,
+            "a poll without a touch report keeps no old presses");
+   }
    test_flags();
    test_android_answers();
    test_android_gun_fingers();
