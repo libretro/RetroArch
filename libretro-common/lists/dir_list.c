@@ -466,9 +466,25 @@ static bool dir_list_filter_matches(const char *ext,
    if (!lengths)
       return string_is_equal_noncase(ext + (*ext == '.'), candidate);
 
-   len = strlen(candidate);
-   if (!(*lengths++ & (1u << (len < 7 ? len : 7))))
-      return false;
+   {
+      unsigned mask = *lengths++;
+      /* Bit 7 covers all longer tokens. Otherwise the mask runs out
+       * as soon as the candidate exceeds the longest extension. */
+      if (mask & (1u << 7))
+      {
+         len = strlen(candidate);
+         if (!(mask & (1u << (len < 7 ? len : 7))))
+            return false;
+      }
+      else
+      {
+         for (len = 0; candidate[len]; len++)
+            if (!(mask >>= 1))
+               return false;
+         if (!(mask & 1))
+            return false;
+      }
+   }
    while (*ext)
    {
       unsigned token = *lengths++;
