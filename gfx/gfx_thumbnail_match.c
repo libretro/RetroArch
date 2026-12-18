@@ -2414,7 +2414,7 @@ static bool gtm_single_fuzzy(const char *name, size_t stem_len, int ext,
    gfx_thumbnail_match_query_t q = {0};
    struct gtm_rec *rec = &idx.work.first;
    struct gtm_parse *p;
-   uint16_t lengths[2];
+   uint16_t lengths[2] = {0};
    bool matched;
    /* Reject invalid label and fallback lengths before reserving parses.
     * Reuse the lengths for duplicate detection and query setup. */
