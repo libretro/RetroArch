@@ -263,23 +263,23 @@ static void multi_touch(void)
    /* first finger lifts; the emulation follows the second */
    SLOT(0); TRACK(-1); ST_AT(200, 100); SYN();
    CHECK(PRESSED() == 1, "first of two fingers lifted: pointer released while a finger is down");
-   CHECK(panel.touch.current_active == 1, "%d contacts after one of two lifted, want 1",
-         (int)panel.touch.current_active);
+   CHECK(panel.touch.staging_active == 1, "%d contacts after one of two lifted, want 1",
+         (int)panel.touch.staging_active);
 
    /* a new finger in slot 0 while the emulation still reports slot 1 */
    TRACK(12); MT_AT(900, 500); ST_AT(200, 100); SYN();
-   CHECK(VIDEO_POS_X(panel.touch.current[0].pos) == 900
-         && VIDEO_POS_Y(panel.touch.current[0].pos) == 500,
+   CHECK(VIDEO_POS_X(panel.touch.staging[0].pos) == 900
+         && VIDEO_POS_Y(panel.touch.staging[0].pos) == 500,
          "new contact in slot 0 is at %d,%d, want 900,500 (taken over by the single-touch emulation)",
-         VIDEO_POS_X(panel.touch.current[0].pos), VIDEO_POS_Y(panel.touch.current[0].pos));
-   CHECK(VIDEO_POS_X(panel.touch.current[0].td_pos) == 900,
-         "new contact in slot 0 went down at x %d, want 900", VIDEO_POS_X(panel.touch.current[0].td_pos));
+         VIDEO_POS_X(panel.touch.staging[0].pos), VIDEO_POS_Y(panel.touch.staging[0].pos));
+   CHECK(VIDEO_POS_X(panel.touch.staging[0].td_pos) == 900,
+         "new contact in slot 0 went down at x %d, want 900", VIDEO_POS_X(panel.touch.staging[0].td_pos));
 
    /* both lift */
    TRACK(-1); SLOT(1); TRACK(-1); TOUCH(0); SYN();
    CHECK(PRESSED() == 0, "all fingers lifted: pointer still pressed");
-   CHECK(panel.touch.current_active == 0, "%d contacts after all lifted, want 0",
-         (int)panel.touch.current_active);
+   CHECK(panel.touch.staging_active == 0, "%d contacts after all lifted, want 0",
+         (int)panel.touch.staging_active);
    CHECK(errors == 0, "%d errors logged (a contact lifted twice?)", errors);
 
    /* a plain tap */
@@ -309,8 +309,8 @@ static void multi_touch_held_at_open(void)
          (int)panel.touch.current_slot);
    SLOT(2); TRACK(-1); TOUCH(0); SYN();
    CHECK(errors == 0, "%d errors logged lifting a finger held since open", errors);
-   CHECK(panel.touch.current_active == 0, "%d contacts after it lifted, want 0",
-         (int)panel.touch.current_active);
+   CHECK(panel.touch.staging_active == 0, "%d contacts after it lifted, want 0",
+         (int)panel.touch.staging_active);
    panel_tracking[2] = -1;
    close_panel();
 }
@@ -341,7 +341,7 @@ static void single_touch(void)
 
    /* position reports with nothing touching are no contact */
    ST_AT(300, 300); SYN();
-   CHECK(PRESSED() == 0 && panel.touch.current_active == 0,
+   CHECK(PRESSED() == 0 && panel.touch.staging_active == 0,
          "single-touch hover pressed the pointer");
    CHECK(errors == 0, "%d errors logged on the single-touch panel", errors);
 

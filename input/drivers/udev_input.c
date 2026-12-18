@@ -404,9 +404,6 @@ typedef struct
    /* Staging data for the slot states. Sized to [info_slots->range]. */
    udev_slot_state_t *staging;
    uint16_t staging_active;
-   /* Current data for the slot states. Sized to [info_slots->range]. */
-   udev_slot_state_t *current;
-   uint16_t current_active;
 
    /* Timestamp of when the last touch state update occurred */
    udev_touch_ts_t last_state_update;
@@ -1305,18 +1302,6 @@ static void udev_dump_touch_device_slots(const char *indent, const udev_input_to
       RARCH_DBG("[udev] %s\tNOT ALLOCATED\n", indent);
    }
    RARCH_DBG("[udev] %s}\n", indent);
-
-   RARCH_DBG("[udev] %sCurrentSlots: {\n", indent);
-   if (touch->staging != NULL)
-   {
-      for (iii = 0; iii < touch->info_slots.range; ++iii)
-         udev_dump_touch_slot(indent, &touch->current[iii]);
-   }
-   else
-   {
-      RARCH_DBG("[udev] %s\tNOT ALLOCATED\n", indent);
-   }
-   RARCH_DBG("[udev] %s}\n", indent);
 }
 
 /**
@@ -1412,12 +1397,6 @@ static void udev_destroy_touch_dev(udev_input_device_t *dev)
    {
        free(touch->staging);
        touch->staging = NULL;
-   }
-
-   if (touch->current)
-   {
-       free(touch->current);
-       touch->current = NULL;
    }
 
    touch->current_slot = UDEV_INPUT_TOUCH_SLOT_ID_NONE;
@@ -1608,19 +1587,8 @@ static void udev_init_touch_dev(udev_input_device_t *dev)
       udev_destroy_touch_dev(dev);
       return;
    }
-   touch->current        = calloc(1, sizeof(*touch->current) * touch->info_slots.range);
-   touch->current_active = 0;
-   if (!touch->current)
-   {
-      RARCH_ERR("[udev] Failed to allocate current for touch state tracking.\n");
-      udev_destroy_touch_dev(dev);
-      return;
-   }
    for (iii = 0; iii < touch->info_slots.range; ++iii)
-   {
       touch->staging[iii].tracking_id = UDEV_INPUT_TOUCH_TRACKING_ID_NONE;
-      touch->current[iii].tracking_id = UDEV_INPUT_TOUCH_TRACKING_ID_NONE;
-   }
 
    /* Initialize touch device; the kernel starts on slot 0 and does
     * not announce it */
@@ -2293,7 +2261,6 @@ static void udev_report_touch(udev_input_t *udev, udev_input_device_t *dev)
    video_viewport_t vp;
    udev_touch_ts_t now;
    udev_slot_state_t *slot_curr;
-   udev_slot_state_t *slot_prev;
 
    /* Main panel information for coordinate translation: the poll's */
    vp = udev_vp;
@@ -2305,10 +2272,6 @@ static void udev_report_touch(udev_input_t *udev, udev_input_device_t *dev)
    for (iii = 0; iii < touch->info_slots.range; ++iii)
    {
       slot_curr = &touch->staging[iii];
-      slot_prev = &touch->current[iii];
-
-      /* TODO - Unused for now */
-      UDEV_INPUT_TOUCH_UNUSED(slot_prev);
 
       switch (slot_curr->change)
       {
@@ -2601,10 +2564,6 @@ static void udev_report_touch(udev_input_t *udev, udev_input_device_t *dev)
       }
 
    }
-
-   /* Copy staging to current slots and prepare for next round */
-   memcpy(touch->current, touch->staging, sizeof(udev_slot_state_t) * touch->info_slots.range);
-   touch->current_active = touch->staging_active;
 
    /* Reset the change flag to prepare for next round */
    for (iii = 0; iii < touch->info_slots.range; ++iii)
