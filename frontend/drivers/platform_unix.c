@@ -605,6 +605,9 @@ JNIEXPORT void JNICALL Java_com_retroarch_browser_retroactivity_SecondDisplayCon
    static uint32_t down_ids        = 0;
    retro_spsc_t *queue;
    size_t room;
+   android_second_touch_t *span    = NULL;
+   size_t available                = 0;
+   size_t used                     = 0;
    jint i;
    bool wrote                      = false;
    struct android_app *android_app = g_android_early;
@@ -620,7 +623,6 @@ JNIEXPORT void JNICALL Java_com_retroarch_browser_retroactivity_SecondDisplayCon
    room = retro_spsc_write_avail(queue) / sizeof(android_second_touch_t);
    for (i = 0; i < count; i++)
    {
-      void *slot;
       android_second_touch_t *touch;
       uint32_t bit;
       int32_t word     = shared->touches[i * 2 + 1];
@@ -638,16 +640,24 @@ JNIEXPORT void JNICALL Java_com_retroarch_browser_retroactivity_SecondDisplayCon
       if (down ? room <= MAX_TOUCH : (!room || !(down_ids & bit)))
          continue;
 
-      /* The ring holds 64 fixed 16-byte records, so a reservation
-       * never straddles the wrap point. Publish only a complete touch. */
-      if (!retro_spsc_write_reserve(queue, &slot, sizeof(*touch)))
-         break;
-      touch             = (android_second_touch_t*)slot;
+      /* Publish the event together unless the ring wraps. Only accepted
+       * fingers occupy slots, so a skipped move leaves room for an up. */
+      if (used == available)
+      {
+         void *slot;
+         if (used)
+            retro_spsc_write_end(queue, used * sizeof(*span));
+         used      = 0;
+         available = retro_spsc_write_begin(queue, &slot) / sizeof(*span);
+         if (!available)
+            break;
+         span = (android_second_touch_t*)slot;
+      }
+      touch             = &span[used++];
       touch->pointer_id = id;
       touch->pos        = (uint32_t)shared->touches[i * 2];
       touch->generation = generation;
       touch->down       = down;
-      retro_spsc_write_end(queue, sizeof(*touch));
       if (down)
          down_ids |= bit;
       else
@@ -655,6 +665,8 @@ JNIEXPORT void JNICALL Java_com_retroarch_browser_retroactivity_SecondDisplayCon
       room--;
       wrote = true;
    }
+   if (used)
+      retro_spsc_write_end(queue, used * sizeof(*span));
    if (wrote)
       android_second_wake(android_app);
 }
