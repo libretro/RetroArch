@@ -568,10 +568,10 @@ static bool check_core_rows(const char *dir)
    /* Cancel both a running walk and one awaiting pickup. */
    for (pass = 0; pass < 2; pass++)
    {
-      struct menu_dirwalk_cores cancelled = {0};
+      struct menu_dirwalk_names cancelled = {0};
       unsigned fired = refresh_fired;
-      if (menu_dirwalk_request_cores(dir, "bin", false, &list.strings,
-               &cancelled) != MENU_DIRWALK_PENDING)
+      if (menu_dirwalk_request_names(dir, "bin", true, false,
+               MENU_DIRWALK_TAG_CORES, &list.strings, &cancelled) != MENU_DIRWALK_PENDING)
          goto done;
       if (pass && (!pump_until_refresh(fired, NULL)
                || menu_dirwalk_result_size() != ref->size))
@@ -580,18 +580,18 @@ static bool check_core_rows(const char *dir)
    }
    for (pass = 0; pass < 2; pass++)
    {
-      struct menu_dirwalk_cores cores = {0};
+      struct menu_dirwalk_names cores = {0};
       unsigned fired = refresh_fired;
       size_t i;
       const char *filter = pass ? ".BIN" : "bin";
-      enum menu_dirwalk_status status = menu_dirwalk_request_cores(
-            dir, filter, false, &list.strings, &cores);
+      enum menu_dirwalk_status status = menu_dirwalk_request_names(
+            dir, filter, true, false, MENU_DIRWALK_TAG_CORES, &list.strings, &cores);
       if (status == MENU_DIRWALK_PENDING)
       {
          if (!pump_until_refresh(fired, NULL))
             goto done;
-         status = menu_dirwalk_request_cores(dir, filter, false,
-               &list.strings, &cores);
+         status = menu_dirwalk_request_names(dir, filter, true, false,
+               MENU_DIRWALK_TAG_CORES, &list.strings, &cores);
       }
       if (status != MENU_DIRWALK_DONE)
          goto done;
@@ -611,7 +611,36 @@ static bool check_core_rows(const char *dir)
       file_list_clear(&list);
       ok = false;
    }
-   ok = true;
+   /* The thumbnail downloader keeps the full name as label and a
+    * separate display stem. Neither string needs another copy. */
+   {
+      struct menu_dirwalk_names files = {0};
+      unsigned fired = refresh_fired;
+      size_t i;
+      enum menu_dirwalk_status status = menu_dirwalk_request_names(
+            dir, "bin", false, false, MENU_DIRWALK_TAG_PL_THUMBNAILS,
+            &list.strings, &files);
+      if (status == MENU_DIRWALK_PENDING)
+      {
+         if (!pump_until_refresh(fired, NULL))
+            goto done;
+         status = menu_dirwalk_request_names(dir, "bin", false, false,
+               MENU_DIRWALK_TAG_PL_THUMBNAILS, &list.strings, &files);
+      }
+      ok = status == MENU_DIRWALK_DONE && files.size == SMALL_FILES / 2;
+      for (i = 0; ok && i < files.size; i++)
+      {
+         const char *label = files.rows[i].data;
+         const char *dot = strrchr(label, '.');
+         char *stem = dot ? file_list_strings_dup_len(list.strings,
+               label, (size_t)(dot - label)) : NULL;
+         ok = stem && !strcmp(dot, ".bin") && strlen(stem) == (size_t)(dot - label)
+               && !strncmp(stem, label, strlen(stem))
+               && file_list_append_owned(&list, stem, label, 0, 0, i)
+               && list.list[i].path == stem && list.list[i].label == label;
+      }
+      free(files.rows);
+   }
 done:
    file_list_deinitialize(&list);
    string_list_free(ref);
@@ -686,10 +715,10 @@ int main(int argc, char *argv[])
    clock_frozen = true;
    {
       file_list_t list = {0};
-      struct menu_dirwalk_cores cores = {0};
+      struct menu_dirwalk_names cores = {0};
       /* No matching files, just the directories, below the sort limit. */
-      bool ok = menu_dirwalk_request_cores(small_dir, "zzz", false,
-            &list.strings, &cores) == MENU_DIRWALK_DONE
+      bool ok = menu_dirwalk_request_names(small_dir, "zzz", true, false,
+            MENU_DIRWALK_TAG_CORES, &list.strings, &cores) == MENU_DIRWALK_DONE
             && cores.size == SMALL_DIRS && !menu_dirwalk_pending();
       free(cores.rows);
       file_list_deinitialize(&list);

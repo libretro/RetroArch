@@ -134,7 +134,8 @@ bool file_list_append(file_list_t *userdata, const char *path,
  * As file_list_append(), but a non-empty @path is a heap string
  * (malloc/strdup) the list takes over instead of copying: on success
  * the list frees it with the entry.  On failure @path stays the
- * caller's.
+ * caller's. A non-empty path or label already in this list's string
+ * store stays there, without another copy.
  **/
 bool file_list_append_owned(file_list_t *list, char *path,
       const char *label, unsigned type, size_t current_directory_ptr,
@@ -228,8 +229,8 @@ bool file_list_set_strings(file_list_t *list, size_t block_size);
  * file_list_strings_new() makes one (@block_size 0 for the default),
  * with its creator holding it; file_list_strings_dup() copies a string
  * into it (NULL when no block could be had: copy it yourself), as does
- * file_list_strings_dup_len() for a string whose length is known
- * (@s[@len] its terminator), and only
+ * file_list_strings_dup_len() for the first @len bytes of a string
+ * (@s[@len] must be readable). Only
  * its holder adds to it, from one thread; file_list_strings_has() says
  * whether a pointer is in it, so its owner knows not to free() it.
  * Its strings are never freed or rewritten one by one: they live as

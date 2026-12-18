@@ -7604,7 +7604,7 @@ static bool menu_history_in_main_menu(const char *menu_ident,
 /* The thumbnail updater uses archive-aware names and includes history
  * and favourites. Collection menus handle those playlists separately. */
 static VIDEO_NOINLINE const char *menu_playlist_file(
-      const char *path, char *display_name, bool thumbnails)
+      const char *path, size_t *stem, bool thumbnails)
 {
    const char *file;
    const char *ext;
@@ -7624,16 +7624,18 @@ static VIDEO_NOINLINE const char *menu_playlist_file(
             || !strcmp(file, FILE_PATH_CONTENT_FAVORITES))
          return NULL;
    }
-   if (display_name)
-   {
-      size_t stem = (size_t)(ext - file);
-      if (stem < NAME_MAX_LENGTH - 1)
-         menu_displaylist_copy_option(display_name, NAME_MAX_LENGTH, file, stem);
-      else
-         /* A truncated filename may lose the dot before its extension. */
-         fill_pathname(display_name, file, "", NAME_MAX_LENGTH);
-   }
+   if (stem)
+      *stem = (size_t)(ext - file);
    return file;
+}
+
+static void menu_playlist_display_name(char *name, const char *file, size_t stem)
+{
+   if (stem < NAME_MAX_LENGTH - 1)
+      menu_displaylist_copy_option(name, NAME_MAX_LENGTH, file, stem);
+   else
+      /* A truncated filename may lose the dot before its extension. */
+      fill_pathname(name, file, "", NAME_MAX_LENGTH);
 }
 
 static unsigned menu_displaylist_parse_playlists(
@@ -7897,7 +7899,7 @@ static unsigned menu_displaylist_parse_cores(menu_handle_t *menu,
 {
    size_t i, list_size;
    char buf[PATH_MAX_LENGTH];
-   struct menu_dirwalk_cores cores = {0};
+   struct menu_dirwalk_names cores = {0};
    struct string_list *str_list = NULL;
    struct string_list_elem *rows;
    unsigned count               = 0;
@@ -7934,8 +7936,8 @@ static unsigned menu_displaylist_parse_cores(menu_handle_t *menu,
    {
       enum menu_dirwalk_status status;
       menu_dirwalk_set_refresh_cb(menu_displaylist_dirwalk_refresh);
-      status = menu_dirwalk_request_cores(path, info->exts, show_hidden_files,
-            &info->list->strings, &cores);
+      status = menu_dirwalk_request_names(path, info->exts, true, show_hidden_files,
+            MENU_DIRWALK_TAG_CORES, &info->list->strings, &cores);
       walk_pending = status == MENU_DIRWALK_PENDING;
    }
 #endif
@@ -8095,12 +8097,15 @@ static unsigned menu_displaylist_parse_add_to_playlist_list(file_list_t *list,
       for (i = 0; i < str_list->size; i++)
       {
          const char *path = str_list->elems[i].data;
+         const char *file;
+         size_t stem;
 
          if (str_list->elems[i].attr.i == FILE_TYPE_DIRECTORY)
             continue;
 
-         if (!menu_playlist_file(path, playlist_display_name, false))
+         if (!(file = menu_playlist_file(path, &stem, false)))
             continue;
+         menu_playlist_display_name(playlist_display_name, file, stem);
 
          menu_entries_append(list, playlist_display_name, path,
                (type == DISPLAYLIST_ADD_TO_PLAYLIST_LIST ?
@@ -8391,14 +8396,15 @@ static unsigned menu_displaylist_parse_pl_thumbnail_download_list(
       const char *dir_playlist,
       bool show_hidden_files)
 {
-   unsigned count               = 0;
-   struct string_list *str_list = NULL;
+   unsigned count = 0;
+   size_t i;
+   struct menu_dirwalk_names names = {0};
    enum menu_dirwalk_status walk_status;
 
    menu_dirwalk_set_refresh_cb(menu_displaylist_dirwalk_refresh);
-   walk_status = menu_dirwalk_request(dir_playlist, "lpl", false,
-         show_hidden_files, false, MENU_DIRWALK_SORT_DIR_FIRST,
-         MENU_DIRWALK_TAG_PL_THUMBNAILS, &str_list);
+   walk_status = menu_dirwalk_request_names(dir_playlist, "lpl", false,
+         show_hidden_files, MENU_DIRWALK_TAG_PL_THUMBNAILS,
+         &list->strings, &names);
 
    if (walk_status == MENU_DIRWALK_PENDING)
    {
@@ -8409,33 +8415,33 @@ static unsigned menu_displaylist_parse_pl_thumbnail_download_list(
       return count;
    }
 
-   if (str_list && str_list->size)
+   for (i = 0; i < names.size; i++)
    {
-      unsigned i;
+      size_t stem;
+      char *display = NULL;
+      const char *file = menu_playlist_file(names.rows[i].data, &stem, true);
+      if (!file)
+         continue;
 
-      for (i = 0; i < str_list->size; i++)
+      /* The filename is already the action label. Copy only the stem
+       * into the same store, leaving the full label intact. */
+      if (stem && stem < NAME_MAX_LENGTH - 1)
+         display = file_list_strings_dup_len(list->strings, file, stem);
+      if (display)
+         menu_entries_append_owned(list, display, file,
+               MENU_ENUM_LABEL_PL_THUMBNAILS_UPDATER_ENTRY,
+               FILE_TYPE_DOWNLOAD_PL_THUMBNAIL_CONTENT, 0, 0, NULL);
+      else
       {
          char path_base[NAME_MAX_LENGTH];
-         const char *path;
-
-         if (str_list->elems[i].attr.i == FILE_TYPE_DIRECTORY)
-            continue;
-
-         path = menu_playlist_file(str_list->elems[i].data, path_base, true);
-         if (!path)
-            continue;
-
-         menu_entries_append(list, path_base, path,
+         menu_playlist_display_name(path_base, file, stem);
+         menu_entries_append(list, path_base, file,
                MENU_ENUM_LABEL_PL_THUMBNAILS_UPDATER_ENTRY,
-               FILE_TYPE_DOWNLOAD_PL_THUMBNAIL_CONTENT,
-               0, 0, NULL);
-         count++;
+               FILE_TYPE_DOWNLOAD_PL_THUMBNAIL_CONTENT, 0, 0, NULL);
       }
+      count++;
    }
-
-   /* Not necessary to check for NULL here */
-   string_list_free(str_list);
-
+   free(names.rows);
    return count;
 }
 #endif

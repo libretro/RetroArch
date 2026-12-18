@@ -213,9 +213,13 @@ char *file_list_strings_dup(struct file_list_strings *strings,
 char *file_list_strings_dup_len(struct file_list_strings *strings,
       const char *s, size_t len)
 {
-   if (!strings || !s)
+   char *out;
+   if (!strings || !s || len == (size_t)-1)
       return NULL;
-   return file_list_strings_copy(strings, s, len);
+   /* The copy includes s[len], which may begin an unwanted suffix. */
+   if ((out = file_list_strings_copy(strings, s, len)))
+      out[len] = '\0';
+   return out;
 }
 
 bool file_list_strings_has(const struct file_list_strings *strings,
@@ -457,7 +461,11 @@ bool file_list_append_owned(file_list_t *list,
          return false;
    }
    item        = &list->list[idx];
-   item->label = file_list_strdup(list, label);
+   /* A directory walk can already have placed the label in this
+    * list's store. Its lifetime then covers the whole row. */
+   item->label = label && *label && list->strings
+         && file_list_strings_has(list->strings, label)
+         ? (char*)label : file_list_strdup(list, label);
    if (label && !item->label)
       return false;
    /* The heap string is the entry's from here: no copy made. */
