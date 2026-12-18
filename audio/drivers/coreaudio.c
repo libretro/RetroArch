@@ -1124,9 +1124,12 @@ static void *coreaudio_init(const char *device,
       {
          i_size = sizeof(real_desc);
          if (AudioUnitGetProperty(dev->dev, kAudioUnitProperty_StreamFormat,
-                  kAudioUnitScope_Input, 0, &real_desc, &i_size) != noErr)
+                  kAudioUnitScope_Input, 0, &real_desc, &i_size) != noErr ||
+               i_size != sizeof(real_desc))
             goto error;
-         if (real_desc.mChannelsPerFrame == stream_desc.mChannelsPerFrame)
+         /* The ring stores adjacent floats with no padding between frames. */
+         if (real_desc.mChannelsPerFrame == stream_desc.mChannelsPerFrame &&
+               real_desc.mBytesPerFrame == stream_desc.mBytesPerFrame)
             break;
       }
       if (dev->channels <= 2)
