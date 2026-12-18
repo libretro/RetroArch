@@ -1338,7 +1338,7 @@ static void stereo_ring_fold_case(bool source_float, bool ring_float,
          memset(inf + f * 6, 0, 6 * sizeof(float));
          memcpy(inf + f * 6, &bits[f], sizeof(float));
       }
-      memcpy(inf + (frames - 1) * 6, inf, 6 * sizeof(float));
+      memmove(inf + (frames - 1) * 6, inf, 6 * sizeof(float));
    }
    audio_downmix_s16(fi, ini, frames, AUDIO_LAYOUT_5POINT1, 6);
    audio_downmix_f32(ff, inf, frames, AUDIO_LAYOUT_5POINT1, 6);

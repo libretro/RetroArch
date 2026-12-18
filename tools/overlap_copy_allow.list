@@ -40,19 +40,13 @@ libretro-common/formats/aac/raac.c|memcpy|c->bs_invf_mode|c->bs_invf_mode
 libretro-common/formats/aac/raac.c|memcpy|c->env_facs_q|c->env_facs_q
 libretro-common/formats/aac/raac.c|memcpy|c->noise_facs_q|c->noise_facs_q
 libretro-common/formats/aac/raac.c|memcpy|c->s_indexmapped|c->s_indexmapped
-libretro-common/formats/aac/raac.c|memcpy|q->W|q->W
-libretro-common/formats/aac/raac.c|memcpy|q->Y|q->Y
-libretro-common/formats/aac/raac.c|memcpy|q->g_temp|q->g_temp
-libretro-common/formats/aac/raac.c|memcpy|q->q_temp|q->q_temp
 libretro-common/formats/aac/raac.c|memcpy|s->d|s->d
 libretro-common/formats/aac/raac.c|raac_decode_cpe|a->ch|a->ch
 libretro-common/formats/aac/raac.c|raac_sbr_copy_grid|s->d|s->d
 libretro-common/formats/atrac3/ratrac3.c|memcpy|d->js_sel|d->js_sel
 libretro-common/formats/mp3/rmp3.c|memcpy|dst|dst
-libretro-common/formats/opus/ropus.c|memcpy|buf|buf
 libretro-common/formats/opus/ropus.c|memcpy|ctrl->PredCoef_Q12|ctrl->PredCoef_Q12
 libretro-common/formats/opus/ropus.c|memcpy|oldBandE|oldBandE
-libretro-common/formats/opus/ropus.c|memcpy|sLPC_Q14|sLPC_Q14
 libretro-common/include/array/rhmap.h|memcpy|((char*)(hdr + 1))|((char*)(hdr + 1))
 menu/cbs/menu_cbs_ok.c|memcpy|cheat_manager_state.cheats|cheat_manager_state.cheats
 network/netplay/netplay_frontend.c|memcpy|chat->messages|chat->messages
