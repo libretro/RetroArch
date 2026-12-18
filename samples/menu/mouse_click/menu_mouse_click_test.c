@@ -1065,6 +1065,41 @@ static void lane_tiles(const char *driver, const char *fixture)
    lift_touch();
    menu_tiles_action(MENU_ACTION_SCROLL_UP);
    frames(2);
+
+   /* The old Tiles switch overlaps Ozone's back target after switching.
+    * A repeat there must stay in the folder. The new switch still works. */
+   for (i = 0; i < 2; i++)
+   {
+      touch_at(31000, -31000);
+      lift_touch();
+      CHECK(!menu_tiles_grid_active() && stack_depth() == depth,
+            "tap %u on the Tiles switch changed folders or missed", i + 1);
+   }
+   touch_at(23000, 25500);
+   lift_touch();
+   CHECK(menu_tiles_grid_active(), "could not return to Tiles by touch");
+   held.x = 700;
+   held.y = 25;
+   frames(2);
+   for (i = 0; i < 2; i++)
+   {
+      held.left = true;
+      frames(2);
+      held.left = false;
+      frames(2);
+      CHECK(!menu_tiles_grid_active() && stack_depth() == depth,
+            "click %u on the Tiles switch changed folders or missed", i + 1);
+   }
+   held.x = 610;
+   held.y = 850;
+   frames(2);
+   held.left = true;
+   frames(2);
+   held.left = false;
+   frames(2);
+   CHECK(menu_tiles_grid_active(), "could not return to Tiles by mouse");
+   /* Hovering in the other view can change the selected row. */
+   st->selection_ptr = 0;
    tiles_resize(VIDEO_SCALE_PACK(960, 720));
    frames(3);
 

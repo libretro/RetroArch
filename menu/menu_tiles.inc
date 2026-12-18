@@ -62,6 +62,7 @@ static bool tiles_initialized, tiles_in_archive;
 #define MENU_TILES_DENSITY_FIRST (-14)
 #define MENU_TILES_DENSITY_LABEL (-17)
 #define MENU_TILES_SCROLLBAR (-18)
+#define MENU_TILES_SWITCH_REPEAT (-19)
 static int64_t tiles_thumb_origin;
 static int tiles_press_x;
 static int tiles_press = -1, tiles_y;
@@ -74,6 +75,7 @@ static struct
    retro_time_t until;
    enum menu_pointer_type device;
    int x, y;
+   bool switched;
 } tiles_last_open;
 static retro_time_t tiles_feedback_time;
 static uintptr_t tiles_path;
@@ -332,7 +334,8 @@ static void menu_tiles_release_page(void)
    tiles_feedback_time = 0;
    tiles.sort.open = false;
    tiles_press = -1;
-   tiles_last_open.until = 0;
+   if (!tiles_last_open.switched)
+      tiles_last_open.until = 0;
    tiles_path = 0;
    tiles_return_path = 0;
    menu_tiles_publish();
@@ -341,6 +344,7 @@ static void menu_tiles_release_page(void)
 void menu_tiles_reset(void)
 {
    tiles_switch_start = 0;
+   tiles_last_open.until = 0;
    memset(tiles_history, 0, sizeof(tiles_history));
    menu_tiles_release_page();
 }
@@ -887,6 +891,16 @@ static void menu_tiles_drag(int y, int release_step)
       tiles_y = y;
 }
 
+static void menu_tiles_remember_open(const char *path, int x, int y, bool switched)
+{
+   tiles_last_open.path   = (uintptr_t)path;
+   tiles_last_open.device = menu_state_get_ptr()->input_state.pointer.type;
+   tiles_last_open.x      = x;
+   tiles_last_open.y      = y;
+   tiles_last_open.until  = menu_driver_get_current_time() + 250000;
+   tiles_last_open.switched = switched;
+}
+
 bool menu_tiles_pointer(int x, int y, unsigned dims, bool down,
       enum menu_input_pointer_gesture gesture, int *result)
 {
@@ -915,16 +929,28 @@ bool menu_tiles_pointer(int x, int y, unsigned dims, bool down,
    if (down && tiles_last_open.until)
    {
       int radius = (int)tiles.header / 2;
-      if (tiles.grid && hit >= 0 && (uintptr_t)path != tiles_last_open.path &&
-            st->input_state.pointer.type == tiles_last_open.device &&
+      if (st->input_state.pointer.type == tiles_last_open.device &&
             menu_driver_get_current_time() < tiles_last_open.until &&
             abs(x - tiles_last_open.x) <= radius && abs(y - tiles_last_open.y) <= radius)
-         hit = -1;
+      {
+         /* A repeat on the old view button can reach the new driver's
+          * header and navigate back. Consume both halves of that press. */
+         if (tiles_last_open.switched && !tiles.grid && (uintptr_t)path == tiles_last_open.path)
+            hit = MENU_TILES_SWITCH_REPEAT;
+         else if (!tiles_last_open.switched && tiles.grid && hit >= 0 &&
+               (uintptr_t)path != tiles_last_open.path)
+            hit = -1;
+      }
       tiles_last_open.until = 0;
    }
    if (down && tiles_sort_name)
       menu_tiles_forget_sort_name();
    tiles_press = down ? hit : -1;
+   if ((down ? hit : pressed) == MENU_TILES_SWITCH_REPEAT)
+   {
+      *result = 0;
+      return true;
+   }
    if (down)
    {
       tiles_press_x = x;
@@ -1031,7 +1057,13 @@ bool menu_tiles_pointer(int x, int y, unsigned dims, bool down,
    if (st->input_state.pointer.flags & MENU_INP_PTR_FLG_DRAGGED)
       return true;
    if (pressed != hit || hit == -1) return true;
-   if (hit == -2) return menu_tiles_action(MENU_ACTION_START);
+   if (hit == -2)
+   {
+      bool changed = menu_tiles_action(MENU_ACTION_START);
+      if (changed && tiles.grid)
+         menu_tiles_remember_open(path, x, y, true);
+      return changed;
+   }
    if (hit == MENU_TILES_SEARCH_BUTTON)
    {
       *result = menu_input_dialog_start_search() ? 0 : -1;
@@ -1060,11 +1092,7 @@ bool menu_tiles_pointer(int x, int y, unsigned dims, bool down,
       if (tiles_press_type == FILE_TYPE_DIRECTORY ||
             tiles_press_type == FILE_TYPE_PARENT_DIRECTORY)
       {
-         tiles_last_open.path   = (uintptr_t)path;
-         tiles_last_open.device = st->input_state.pointer.type;
-         tiles_last_open.x      = x;
-         tiles_last_open.y      = y;
-         tiles_last_open.until  = menu_driver_get_current_time() + 250000;
+         menu_tiles_remember_open(path, x, y, false);
       }
    }
    MENU_ENTRY_INITIALIZE(entry);
@@ -1097,6 +1125,7 @@ bool menu_tiles_update(struct menu_media_controls *media, unsigned dims, bool bl
    if (blocked || w < 160 || h < 120 || !menu_tiles_context(&list, &path))
    {
       tiles_switch_start = 0;
+      tiles_last_open.until = 0;
       if (tiles.available)
       {
          /* Release preview textures during fullscreen playback, but keep
