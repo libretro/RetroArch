@@ -2830,7 +2830,7 @@ static void canonical_narrow_case(void)
       AUDIO_LAYOUT_STEREO | AUDIO_SPEAKER_FRONT_CENTER };
    static const uint32_t bits[] = { 0x7fc01234u, 0x7f800000u, 0xff800000u,
       0x37800000u, 0xb7800000u, 0x3f800000u, 0xbf800000u, 0x3e800000u,
-      0xbe800000u, 0x7fa12345u, 0x80000000u };
+      0xbe800000u, 0x7fa12345u, 0x80000000u, 0xffc01234u, 0xffa12345u };
    float input[257 * 8 + 1];
    int16_t output[257 * AUDIO_PIPE_CANON_CHANNELS + 2], packed[257 * 8];
    unsigned l, n, i;

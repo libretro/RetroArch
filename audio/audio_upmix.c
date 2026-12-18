@@ -266,10 +266,12 @@ static INLINE __m128i upmix_narrow_four(__m128 input)
    /* Floating-point self-comparisons may disappear under fast-math. */
    __m128i magnitude = _mm_and_si128(_mm_castps_si128(v), _mm_set1_epi32(INT32_MAX));
    __m128i nan_mask = _mm_cmpgt_epi32(magnitude, _mm_set1_epi32(0x7f800000));
-   v = _mm_andnot_ps(_mm_castsi128_ps(nan_mask), v);
    bias = _mm_or_ps(_mm_and_ps(v, _mm_castsi128_ps(_mm_set1_epi32(INT32_MIN))),
          _mm_set1_ps(0.5f));
-   v = _mm_min_ps(_mm_add_ps(v, bias), _mm_set1_ps(32767.0f));
+   /* Compute the rounding bias in parallel with the NaN check, then
+    * clear NaNs before the floating-point min/max operations. */
+   v = _mm_andnot_ps(_mm_castsi128_ps(nan_mask), _mm_add_ps(v, bias));
+   v = _mm_min_ps(v, _mm_set1_ps(32767.0f));
    samples = _mm_cvttps_epi32(_mm_max_ps(v, _mm_set1_ps(-32768.0f)));
    return samples;
 }
