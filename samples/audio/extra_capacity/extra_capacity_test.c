@@ -433,6 +433,30 @@ static void check_direct_pair(void)
       }
 }
 
+static void check_sparse_bypass(void)
+{
+   static audio_driver_state_t st;
+   struct audio_record_source span;
+   float data[3 * AUDIO_PIPE_CANON_CHANNELS];
+   const unsigned slots[] = {2, 4, 5, 9, 10};
+   unsigned i;
+   st.resampler = &sinc_resampler;
+   st.resampler_quality = RESAMPLER_QUALITY_NORMAL;
+   st.src_ratio_orig = 2;
+   for (i = 0; i < 3 * AUDIO_PIPE_CANON_CHANNELS; i++)
+      data[i] = (float)i;
+   CHECK(audio_driver_render_extras(&st, &span, data, 3, 3,
+         AUDIO_PIPE_CANON_CHANNELS, 0x637u, true, false));
+   CHECK(st.extra.render_source == &span);
+   audio_driver_extra_resample(&st, 1, 3, true);
+   CHECK(!span.borrow_extras && st.extra.out_frames == 3);
+   for (i = 0; i < 15; i++)
+      CHECK(st.extra.read_f[i] == data[i / 5 * AUDIO_PIPE_CANON_CHANNELS + slots[i % 5]]);
+   audio_driver_render_extras_done(&st);
+   CHECK(!st.extra.render_source);
+   audio_driver_extra_free(&st);
+}
+
 static void check_multichannel_alignment(bool hq)
 {
    static float core_f[127 * AUDIO_PIPE_CANON_CHANNELS];
@@ -475,8 +499,14 @@ static void check_multichannel_alignment(bool hq)
                size_t frames = counts[pass] > 127 ? 127 : counts[pass];
                size_t produced = 0, bytes, tail;
                unsigned before = heap_calls;
-               bool canonical = (ch == 2 || ch == 4 || ch == 6) && (pass == 3 || pass == 7);
-               core.layout = ch == 2 ? AUDIO_LAYOUT_QUAD :
+               static const uint8_t sparse_slots[] = {2, 4, 5, 9, 10};
+               bool sparse = ch == 5 && (pass == 3 || pass == 7);
+               bool canonical = sparse ||
+                     ((ch == 2 || ch == 4 || ch == 6) && (pass == 3 || pass == 7));
+               core.slots[0] = 0;
+               if (sparse)
+                  memcpy(core.slots, sparse_slots, sizeof(sparse_slots));
+               core.layout = sparse ? 0x637u : ch == 2 ? AUDIO_LAYOUT_QUAD :
                      ch == 4 ? AUDIO_LAYOUT_5POINT1_SURROUND : AUDIO_LAYOUT_7POINT1;
                core.channels = canonical ? AUDIO_PIPE_CANON_CHANNELS : ch + 2;
                st.extra.render_source = canonical ? &core : NULL;
@@ -495,7 +525,9 @@ static void check_multichannel_alignment(bool hq)
                      if (st.record_source || canonical)
                      {
                         unsigned slot = c + 2;
-                        if (canonical && c >= ch - 2)
+                        if (sparse)
+                           slot = sparse_slots[c];
+                        else if (canonical && c >= ch - 2)
                            slot = ch == 2 ? 4 + c : 9 + c - (ch - 2);
                         core_f[i * core.channels + slot] = source_f[c][i];
                         core_i[i * core.channels + slot] = source_i[c][i];
@@ -563,7 +595,7 @@ static void check_multichannel_alignment(bool hq)
                      else
                         CHECK(st.extra.in_f[i] == pcm / 32768.0f);
                   }
-               if (st.record_source && !(lane && source_float) &&
+               if ((st.record_source || sparse) && !(lane && source_float) &&
                      (ch != 2 || (!lane && !source_float)))
                {
                   const unsigned char *unused = source_float
@@ -1751,7 +1783,7 @@ static void check_pcm_float_pairs(void)
    for (i = 0; i < 8 * 9; i++)
       src[i] = values[i % (sizeof(values) / sizeof(values[0]))];
    for (stride = 3; stride <= 8; stride++)
-      for (right = 0; right <= 1; right++)
+      for (right = 0; right < stride; right++)
          for (n = 0; n <= 9; n++)
          {
             /* The last pair (or single channel) ends at the array boundary. */
@@ -1874,6 +1906,7 @@ int main(void)
    check_bypass();
    check_direct_bypass();
    check_direct_pair();
+   check_sparse_bypass();
    check_multichannel_alignment(false);
    check_multichannel_alignment(true);
    check_scratch_lifecycle();

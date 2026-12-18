@@ -439,6 +439,8 @@ struct audio_record_source
    unsigned channels;
    bool floating;
    bool borrow_extras;
+   /* Render-only canonical slot map. Zero denotes the standard layout paths. */
+   uint8_t slots[AUDIO_PIPE_CANON_CHANNELS];
 };
 
 /**
@@ -1947,7 +1949,7 @@ static INLINE void audio_gather_pcm_gain_f32(float *dst, const int16_t *src,
 {
    size_t f = 0;
 #ifdef __SSE2__
-   if (audio_upmix_simd_enabled && right)
+   if (audio_upmix_simd_enabled && right == 1)
    {
       const __m128 scale = _mm_set1_ps(gain / 2147483648.0f);
       for (; f + 1 < frames; f += 2)
@@ -2034,6 +2036,7 @@ static void audio_driver_extra_resample(audio_driver_state_t *audio_st,
    const float *input_f = audio_st->extra.in_f;
    const int16_t *input_i = audio_st->extra.in_i;
    unsigned stride = ch;
+   const uint8_t *slots = NULL;
    if (!audio_st->extra.pending)
       return;
    audio_st->extra.read_int16 = int16_path;
@@ -2050,14 +2053,34 @@ static void audio_driver_extra_resample(audio_driver_state_t *audio_st,
       unsigned first_extra = audio_driver_first_extra(source);
       if (input_frames > source->frames)
          input_frames = source->frames;
-      source->borrow_extras = bypass && audio_driver_can_borrow_extras(
+      if (source == audio_st->extra.render_source && source->slots[0])
+      {
+         slots = source->slots;
+         first_extra = 0;
+      }
+      source->borrow_extras = bypass && !slots && audio_driver_can_borrow_extras(
             audio_st, source->floating, int16_path);
-      if ((bypass && !source->borrow_extras) || (int16_path && source->floating))
+      if ((bypass && !source->borrow_extras) || (int16_path && source->floating)
+            || (slots && ch == 2))
       {
          size_t sample = source->floating ? sizeof(float) : sizeof(int16_t);
          uint8_t *dst = source->floating ? (uint8_t*)audio_st->extra.in_f
                                         : (uint8_t*)audio_st->extra.in_i;
-         if (audio_driver_last_pair(source, ch, source->channels) == 7)
+         if (slots)
+         {
+            unsigned c;
+            for (f = 0; f < input_frames; f++)
+               for (c = 0; c < ch; c++)
+               {
+                  size_t pos = f * source->channels + slots[c];
+                  if (source->floating)
+                     audio_st->extra.in_f[f * ch + c] = ((const float*)source->data)[pos];
+                  else
+                     audio_st->extra.in_i[f * ch + c] = ((const int16_t*)source->data)[pos];
+               }
+            slots = NULL;
+         }
+         else if (audio_driver_last_pair(source, ch, source->channels) == 7)
          {
             const uint8_t *src = (const uint8_t*)source->data;
             for (f = 0; f < input_frames; f++)
@@ -2206,21 +2229,22 @@ static void audio_driver_extra_resample(audio_driver_state_t *audio_st,
    for (i = 0; i < audio_st->extra.nres; i++)
    {
       unsigned c0 = 2 * i, c1 = 2 * i + 1 < ch ? 2 * i + 1 : 2 * i;
-      unsigned offset = c0 + 2 == ch
+      unsigned offset = slots ? slots[c0] : c0 + 2 == ch
             ? audio_driver_last_pair(source, ch, stride) : c0;
+      unsigned right = slots ? slots[c1] - offset : c1 - c0;
       size_t n;
       if (int16_path)
       {
          struct resampler_data_int16 d;
-         if (c0 != c1)
+         if (right == 1)
             audio_copy_strided_pair(audio_st->extra.pair_in_i, 2 * sizeof(int16_t),
                   input_i + offset, stride * sizeof(int16_t), 2 * sizeof(int16_t), input_frames);
          else
             for (f = 0; f < input_frames; f++)
             {
-               int16_t mono = input_i[f * stride + c0];
-               audio_st->extra.pair_in_i[2 * f]     = mono;
-               audio_st->extra.pair_in_i[2 * f + 1] = mono;
+               const int16_t *p = input_i + f * stride + offset;
+               audio_st->extra.pair_in_i[2 * f]     = p[0];
+               audio_st->extra.pair_in_i[2 * f + 1] = p[right];
             }
          d.data_in       = audio_st->extra.pair_in_i;
          d.data_out      = audio_st->extra.pair_out_i;
@@ -2242,20 +2266,20 @@ static void audio_driver_extra_resample(audio_driver_state_t *audio_st,
          struct resampler_data d;
          if (audio_st->extra.is_float)
          {
-            if (c0 != c1)
+            if (right == 1)
                audio_gather_pair_f32(audio_st->extra.pair_in,
                      input_f + offset, stride, input_frames);
             else
                for (f = 0; f < input_frames; f++)
                {
-                  float mono = input_f[f * stride + c0];
-                  audio_st->extra.pair_in[2 * f]     = mono;
-                  audio_st->extra.pair_in[2 * f + 1] = mono;
+                  const float *p = input_f + f * stride + offset;
+                  audio_st->extra.pair_in[2 * f]     = p[0];
+                  audio_st->extra.pair_in[2 * f + 1] = p[right];
                }
          }
          else
             audio_gather_pcm_f32(audio_st->extra.pair_in, input_i + offset,
-                  stride, c1 - c0, input_frames);
+                  stride, right, input_frames);
          d.data_in       = audio_st->extra.pair_in;
          d.data_out      = audio_st->extra.pair_out;
          d.input_frames  = input_frames;
@@ -7378,16 +7402,15 @@ static bool audio_driver_render_extras(audio_driver_state_t *st,
       size_t capacity, unsigned channels, uint32_t layout, bool floating,
       bool packed)
 {
-   unsigned slots[AUDIO_PIPE_CANON_CHANNELS], bit, ex = 0, c;
+   unsigned bit, ex = 0;
    unsigned limit = packed ? AUDIO_PIPE_CANON_CHANNELS : channels;
    uint32_t positions = 0;
-   size_t f;
    bool borrow;
    bool integer = audio_driver_mixer_use_s16(floating);
    for (bit = 2; bit < limit; bit++)
       if (layout & (1u << bit))
       {
-         slots[ex] = bit;
+         span->slots[ex] = (uint8_t)bit;
          ex++;
          positions |= 1u << bit;
       }
@@ -7402,33 +7425,17 @@ static bool audio_driver_render_extras(audio_driver_state_t *st,
       if (!audio_driver_extra_prepare_input(st, ex, positions, capacity,
                floating, integer, true))
          return false;
-      span->data = source;
-      span->frames = frames;
-      span->channels = channels;
-      span->layout = layout;
-      span->floating = floating;
-      span->borrow_extras = false;
-      st->extra.render_source = span;
+      span->slots[0] = 0;
    }
-   else
-   {
-      if (!audio_driver_extra_prepare(st, ex, positions, capacity, floating, integer))
-         return false;
-      if (floating)
-      {
-         const float *w = (const float*)source;
-         for (f = 0; f < frames; f++)
-            for (c = 0; c < ex; c++)
-               st->extra.in_f[f * ex + c] = w[f * channels + slots[c]];
-      }
-      else
-      {
-         const int16_t *w = (const int16_t*)source;
-         for (f = 0; f < frames; f++)
-            for (c = 0; c < ex; c++)
-               st->extra.in_i[f * ex + c] = w[f * channels + slots[c]];
-      }
-   }
+   else if (!audio_driver_extra_prepare(st, ex, positions, capacity, floating, integer))
+      return false;
+   span->data = source;
+   span->frames = frames;
+   span->channels = channels;
+   span->layout = layout;
+   span->floating = floating;
+   span->borrow_extras = false;
+   st->extra.render_source = span;
    st->extra.in_frames = frames;
    st->extra.pending = true;
    return true;
