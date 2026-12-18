@@ -68,6 +68,16 @@ snd_pcm_sframes_t __wrap_snd_pcm_mmap_writei(snd_pcm_t *pcm, const void *buf,
       CHECK(snd_pcm_get_params(pcm, &buffer, &fallback_period) == 0,
             "could not query the fallback period");
       CHECK(frames <= fallback_period, "fallback staged more than a period");
+      if (refreshed_room >= 0)
+      {
+         size_t offset = fallback_frames * frame_bytes;
+         size_t bytes  = frames * frame_bytes;
+         CHECK(frames <= (snd_pcm_uframes_t)refreshed_room,
+               "fallback staged more than the available frames");
+         CHECK(offset + bytes <= got_bytes && !memcmp(buf, got + offset, bytes),
+               "fallback samples differ from direct mmap playback");
+         refreshed_room = 0;
+      }
       fallback_frames += frames;
       return frames;
    }
@@ -299,6 +309,22 @@ static void run_lend(void)
             for (k = 0; k < 6; k++)
                CHECK(sample_at(got, f * 6 + k, flt) == (float)(f * 10 + alsa51[k] + 1),
                      "wrong mapped sample at frame %u, channel %u", f, k);
+
+         /* Replay the same samples through fallback with room for just
+          * the first frame, then resume at the unaccepted suffix. */
+         refuse_span = 1;
+         audio_alsa.set_nonblock_state(h, true);
+         refreshed_room = 1;
+         CHECK(audio_alsa.write(h, input, 3 * frame_bytes) == (ssize_t)frame_bytes,
+               "fallback did not return the accepted prefix");
+         refreshed_room = 2;
+         CHECK(audio_alsa.write(h, input + frame_bytes, 2 * frame_bytes) == (ssize_t)(2 * frame_bytes),
+               "fallback did not resume the remaining frames");
+         CHECK(fallback_frames == 3, "expected three fallback frames");
+         refreshed_room = -1;
+         fallback_frames = 0;
+         audio_alsa.set_nonblock_state(h, false);
+         refuse_span = 0;
          span = audio_alsa.write_begin(h, frame_bytes, &region);
          CHECK(span >= frame_bytes, "could not borrow another frame to cancel");
          if (span)
@@ -319,9 +345,6 @@ static void run_lend(void)
             refreshed_room = 0;
             CHECK(audio_alsa.write(h, input, bytes) == 0 && !fallback_frames,
                   "full PCM attempted a staged transfer");
-            refreshed_room = 1;
-            CHECK(audio_alsa.write(h, input, frame_bytes) == (ssize_t)frame_bytes,
-                  "stale position hid newly available space");
             refreshed_room = -1;
             audio_alsa.set_nonblock_state(h, false);
             fallback_frames = 0;
