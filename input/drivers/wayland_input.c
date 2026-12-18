@@ -55,29 +55,9 @@
 
 void flush_wayland_fd(void *data);
 
-static bool wayland_context_gettouchpos(
-      gfx_ctx_wayland_data_t *wl,
-      unsigned id,
-      unsigned* touch_x, unsigned* touch_y,
-      input_video_window_t *window)
-{
-   *touch_x           = wl->active_touch_positions[id].x;
-   *touch_y           = wl->active_touch_positions[id].y;
-   window->window     = wl->active_touch_positions[id].window;
-   window->generation = wl->active_touch_positions[id].generation;
-   return wl->active_touch_positions[id].active;
-}
-
 static void input_wl_poll(void *data)
 {
    int id;
-   unsigned touch_x             = 0;
-   unsigned touch_y             = 0;
-#ifdef HAVE_VIDEO_WINDOWS
-   input_video_window_t *touch_windows = input_driver_touch_windows_lend();
-#else
-   input_video_window_t touch_windows[MAX_TOUCHES];
-#endif
    input_ctx_wayland_data_t *wl = (input_ctx_wayland_data_t*)data;
    if (!wl)
       return;
@@ -112,25 +92,17 @@ static void input_wl_poll(void *data)
          VIDEO_POS_PUT_Y(wl->mouse.pos, ((int)VIDEO_SCALE_H(wl->gfx->buffer_dims) - 1));
    }
 
-   for (id = 0; id < MAX_TOUCHES; id++)
-   {
-      if (wayland_context_gettouchpos(wl->gfx, id, &touch_x, &touch_y,
-               &touch_windows[id]))
-         wl->touches[id].active = true;
-      else
-         wl->touches[id].active = false;
-      wl->touches[id].x         = touch_x;
-      wl->touches[id].y         = touch_y;
-   }
-
    /* The mouse's frame and the touches, handed to the frontend, which
     * answers for the mouse, the pointer and the lightgun's aim. The
     * motion and the wheel are taken here, once, for every reader. */
    {
       input_pointer_frame_t *frame = input_driver_pointers_lend();
       uint32_t *touch_pos = input_driver_touches_lend();
-      unsigned present = 0;
-      unsigned down    = 0;
+#ifdef HAVE_VIDEO_WINDOWS
+      input_video_window_t *touch_windows = input_driver_touch_windows_lend();
+      input_video_window_t *mouse_window  = input_driver_pointer_windows_lend();
+#endif
+      unsigned active  = 0;
       unsigned buttons = 0;
 
       if (wl->mouse.left)
@@ -162,30 +134,28 @@ static void input_wl_poll(void *data)
 
       for (id = 0; id < MAX_TOUCHES; id++)
       {
-         touch_pos[id] = VIDEO_POS_PACK(wl->touches[id].x, wl->touches[id].y);
-         /* A touch that lifts is cleared, place and all: one is there
-          * while it is down, at 0,0 too */
-         if (wl->touches[id].active)
-         {
-            present   |= (1 << id);
-            down      |= (1 << id);
-         }
+         const touch_pos_t *touch = &wl->gfx->active_touch_positions[id];
+         touch_pos[id] = VIDEO_POS_PACK((int16_t)touch->x, (int16_t)touch->y);
+#ifdef HAVE_VIDEO_WINDOWS
+         touch_windows[id].window     = touch->window;
+         touch_windows[id].generation = touch->generation;
+#endif
+         /* A contact is present exactly while down, even at (0, 0). */
+         if (touch->active)
+            active |= 1u << id;
       }
       /* the one mouse is every port's; it stands for three touches */
 #ifdef HAVE_VIDEO_WINDOWS
-      {
-         input_video_window_t mouse_window;
-         mouse_window.window     = wl->mouse.window;
-         mouse_window.generation = wl->mouse.generation;
-         input_driver_publish_window_pointers(frame, &mouse_window, 1,
-               INPUT_POINTERS_MOUSE_3_TOUCHES);
-      }
+      mouse_window->window     = wl->mouse.window;
+      mouse_window->generation = wl->mouse.generation;
+      input_driver_publish_window_pointers(frame, mouse_window, 1,
+            INPUT_POINTERS_MOUSE_3_TOUCHES);
       input_driver_publish_window_touches(touch_pos, touch_windows,
-            MAX_TOUCHES, present, down);
+            MAX_TOUCHES, active, active);
 #else
       input_driver_publish_pointers(frame, 1,
             INPUT_POINTERS_MOUSE_3_TOUCHES);
-      input_driver_publish_touches(touch_pos, MAX_TOUCHES, present, down);
+      input_driver_publish_touches(touch_pos, MAX_TOUCHES, active, active);
 #endif
    }
 }
