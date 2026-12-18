@@ -3567,10 +3567,11 @@ static size_t wdmks_wait_writable(void *data, size_t len)
       avail = wdmks_caller_bytes(w, w->stream.looped
             ? wdmks_rt_free(w) : wdmks_free_bytes(w, &p));
       /* With the next packet busy, PCM short of a full encoder block
-       * can still be gathered without waiting for the pin. */
+       * can still be gathered without waiting for the pin. A nonblocking
+       * write can also finish the block and retain its encoded frame. */
       if (!avail && p && w->ac3 && !w->ac3_pending_frame_bytes
             && !w->ac3_burst_len)
-         avail = (1535 - w->ac3_in_frames) * w->ac3_frame_size;
+         avail = (1536 - w->ac3_in_frames - (w->nonblock ? 0 : 1)) * w->ac3_frame_size;
 
       if (avail >= len)
          return avail;

@@ -2329,14 +2329,15 @@ static void run_mono_ac3_packets(bool blocking)
             if (!w.packets[i].overlapped.hEvent)
                break;
          }
-         check(wdmks_wait_writable(&w, sizeof(float)) == sizeof(pcm) - sizeof(float)
+         check(wdmks_wait_writable(&w, sizeof(float)) == sizeof(pcm) - (blocking ? sizeof(float) : 0)
                && w.packets[i].pending && ioctl_calls == calls,
                "a short PCM gather can proceed while the AC-3 packet is busy");
+         check(wdmks_write(&w, pcm, sizeof(pcm) - sizeof(float)) == sizeof(pcm) - sizeof(float)
+               && wdmks_wait_writable(&w, 0) == (blocking ? 0 : sizeof(float)),
+               "only a nonblocking write can finish the block without a free packet");
          completed_packet = &w.packets[i].overlapped;
          completion_polls = 0;
-         check(wdmks_write(&w, pcm, sizeof(float)) == sizeof(float)
-               && wdmks_write(&w, pcm + 1, sizeof(pcm) - sizeof(float))
-                  == sizeof(pcm) - sizeof(float)
+         check(wdmks_write(&w, pcm + 1535, sizeof(float)) == sizeof(float)
                && w.ac3_pending_frame_bytes == expected && !memcmp(storage, pcm, sizeof(pcm)),
                "busy packet retains the encoded mono frame and leaves gathered PCM intact");
          check(completion_polls == 1 && ioctl_calls == calls && w.next == i
