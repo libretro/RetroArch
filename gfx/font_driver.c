@@ -29,6 +29,7 @@
 #include <math.h>
 
 #include <vfs/vfs.h>
+#include <file/archive_mount.h>
 
 #include "../configuration.h"
 #include "../msg_hash.h"
@@ -107,7 +108,7 @@ static font_list_head_t font_file_refs;
  * read into memory of their own. */
 static void font_file_data_free(RFILE *mapped, void *data)
 {
-#if defined(VFS_HAVE_FILE_MAPPING) && defined(HAVE_MMAP)
+#if defined(VFS_HAVE_FILE_MAPPING) && (defined(HAVE_MMAP) || defined(HAVE_ASSET_MOUNTS))
    if (mapped)
    {
       filestream_close(mapped);
@@ -126,7 +127,7 @@ static bool font_file_ref_read(font_file_ref_t *ref, const char *path)
    void    *data   = NULL;
    int64_t  len    = 0;
 
-#if defined(VFS_HAVE_FILE_MAPPING) && defined(HAVE_MMAP)
+#if defined(VFS_HAVE_FILE_MAPPING) && (defined(HAVE_MMAP) || defined(HAVE_ASSET_MOUNTS))
    /* Mapped where there is mmap(): the pages of a face are only read in
     * as its glyphs are drawn, and stay the file's, so a fallback font
     * of megabytes costs what is used of it rather than all of it. Every
@@ -136,9 +137,17 @@ static bool font_file_ref_read(font_file_ref_t *ref, const char *path)
     * a mapping does not survive the file being truncated under it.
     * Win32 is left reading: a mapped file there cannot be replaced at
     * all, which would stop the assets updating. */
+#ifdef HAVE_MMAP
    {
-      RFILE *f = filestream_open(path, RETRO_VFS_FILE_ACCESS_READ,
-            RETRO_VFS_FILE_ACCESS_HINT_FREQUENT_ACCESS);
+      unsigned hint = RETRO_VFS_FILE_ACCESS_HINT_FREQUENT_ACCESS;
+#else
+   /* A plain read pins the archive's existing buffer without mapping
+    * a loose override. Keep the stream until the last face is gone. */
+   if (file_archive_mounted(0))
+   {
+      unsigned hint = RETRO_VFS_FILE_ACCESS_HINT_NONE;
+#endif
+      RFILE *f = filestream_open(path, RETRO_VFS_FILE_ACCESS_READ, hint);
       if (f)
       {
          int64_t        map_len = 0;
@@ -311,6 +320,61 @@ void *font_driver_data_hold(void *owner)
 void font_driver_data_drop(void *hold)
 {
    font_file_ref_release((font_file_ref_t*)hold);
+}
+
+#if defined(HAVE_THREADS) && defined(RETRO_ATOMIC_LOCK_FREE) && defined(RETRO_ATOMIC_HAS_PTR) && defined(HAVE_MENU)
+#define FONT_PRELOAD_THREADED
+struct font_preload
+{
+   sthread_t *thread;
+   char paths[2][PATH_MAX_LENGTH];
+   font_file_ref_t *refs[2];
+};
+
+static void font_preload_worker(void *arg)
+{
+   font_preload_t *job = (font_preload_t*)arg;
+   job->refs[0] = font_file_ref_acquire(job->paths[0]);
+   if (*job->paths[1])
+      job->refs[1] = font_file_ref_acquire(job->paths[1]);
+}
+#endif
+
+font_preload_t *font_driver_preload_begin(const char *first, const char *second)
+{
+#ifdef FONT_PRELOAD_THREADED
+   font_preload_t *job;
+   if (!first || !*first || strstr(first, "://")
+         || !(job = (font_preload_t*)calloc(1, sizeof(*job))))
+      return NULL;
+   if (strlcpy(job->paths[0], first, PATH_MAX_LENGTH) >= PATH_MAX_LENGTH
+         || (second && strlcpy(job->paths[1], second, PATH_MAX_LENGTH) >= PATH_MAX_LENGTH)
+         || !(job->thread = sthread_create(font_preload_worker, job)))
+   {
+      free(job);
+      return NULL;
+   }
+   return job;
+#else
+   (void)first;
+   (void)second;
+   return NULL;
+#endif
+}
+
+void font_driver_preload_end(font_preload_t *job)
+{
+#ifdef FONT_PRELOAD_THREADED
+   if (job)
+   {
+      sthread_join(job->thread);
+      font_file_ref_release(job->refs[0]);
+      font_file_ref_release(job->refs[1]);
+      free(job);
+   }
+#else
+   (void)job;
+#endif
 }
 
 /* ------------------------------------------------------------------

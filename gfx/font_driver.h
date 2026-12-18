@@ -152,6 +152,12 @@ typedef struct font_rasterizer
 void *font_driver_data_hold(void *owner);
 void font_driver_data_drop(void *hold);
 
+/* Load the bytes of up to two menu faces during video bring-up. No
+ * renderer calls are made on the worker. End after menu font creation. */
+typedef struct font_preload font_preload_t;
+font_preload_t *font_driver_preload_begin(const char *first, const char *second);
+void font_driver_preload_end(font_preload_t *job);
+
 /* NOTE: All functions are required to be implemented for font_renderer_driver */
 
 typedef struct font_renderer_driver

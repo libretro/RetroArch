@@ -1800,6 +1800,54 @@ void driver_set_nonblock_state(void)
       audio_driver_set_nonblock_state(audio_sync ? enable : true);
 }
 
+#if defined(HAVE_MENU) && defined(HAVE_THREADS) && (defined(HAVE_XMB) || defined(HAVE_OZONE))
+#define HAVE_MENU_FONT_PRELOAD
+/* Resolve paths on the main thread. The live menu takes its own
+ * references by path, so a change of theme still loads the right face. */
+static font_preload_t *menu_preload_fonts(const settings_t *settings)
+{
+   const char *driver = menu_driver_ident();
+   const char *lang = font_driver_language_font_file();
+   const char *assets = settings->paths.directory_assets;
+   char first[PATH_MAX_LENGTH];
+   char second[PATH_MAX_LENGTH];
+   if (!driver || !*assets)
+      return NULL;
+#ifdef HAVE_OZONE
+   if (string_is_equal(driver, "ozone"))
+   {
+      if (*settings->paths.path_menu_ozone_font)
+         return NULL;
+      if (!lang)
+      {
+         fill_pathname_join_special(second, assets, "ozone" PATH_DEFAULT_SLASH() "bold.ttf", sizeof(second));
+         fill_pathname_join_special(first, assets, "ozone" PATH_DEFAULT_SLASH() "regular.ttf", sizeof(first));
+         return font_driver_preload_begin(second, first);
+      }
+   }
+   else
+#endif
+#ifdef HAVE_XMB
+   if (string_is_equal(driver, "xmb"))
+   {
+      if (*settings->paths.path_menu_xmb_font)
+         return NULL;
+      if (!lang)
+      {
+         fill_pathname_application_special(first, sizeof(first),
+               APPLICATION_SPECIAL_DIRECTORY_ASSETS_XMB_FONT);
+         return font_driver_preload_begin(first, NULL);
+      }
+   }
+   else
+#endif
+      return NULL;
+   fill_pathname_join_special(first, assets, "pkg", sizeof(first));
+   fill_pathname_join_special(second, first, lang, sizeof(second));
+   return font_driver_preload_begin(second, NULL);
+}
+#endif
+
 void drivers_init(
       settings_t *settings,
       int flags,
@@ -1820,6 +1868,9 @@ void drivers_init(
    bool video_is_threaded         = VIDEO_DRIVER_IS_THREADED_INTERNAL(video_st);
    gfx_display_t *p_disp          = disp_get_ptr();
    double carried_input           = 0.0;
+#ifdef HAVE_MENU_FONT_PRELOAD
+   font_preload_t *menu_fonts     = NULL;
+#endif
 #if defined(HAVE_GFX_WIDGETS)
    bool video_font_enable         = settings->bools.video_font_enable;
    bool menu_enable_widgets       = settings->bools.menu_enable_widgets;
@@ -1857,9 +1908,18 @@ void drivers_init(
       video_driver_filter_free();
 #endif
       video_driver_cached_frame_invalidate();
+#ifdef HAVE_MENU_FONT_PRELOAD
+      if ((flags & DRIVER_MENU_MASK) && !menu_st->driver_data)
+         menu_fonts = menu_preload_fonts(settings);
+#endif
       if (!video_driver_init_internal(&video_is_threaded,
                verbosity_enabled))
+      {
+#ifdef HAVE_MENU_FONT_PRELOAD
+         font_driver_preload_end(menu_fonts);
+#endif
          retroarch_fail(1, "video_driver_init_internal()");
+      }
       /* An input driver kept across the restart has been handed back
        * by now; if nothing took it, it is not left behind. */
       input_driver_drop_kept();
@@ -1953,7 +2013,12 @@ void drivers_init(
       AUDIO_FLAGS_SET(audio_st, AUDIO_FLAG_ACTIVE);
       if (!audio_driver_find_driver(settings->arrays.audio_driver,
                "audio driver", verbosity_enabled))
+      {
+#ifdef HAVE_MENU_FONT_PRELOAD
+         font_driver_preload_end(menu_fonts);
+#endif
          retroarch_fail(1, "audio_driver_find()");
+      }
       if (carried_input > 0.0)
          audio_st->input = (float)carried_input;
       flags |= DRIVER_AUDIO_MASK;
@@ -1993,7 +2058,12 @@ void drivers_init(
             camera_driver_preview_release();
             if (!camera_driver_find_driver("camera driver",
                      verbosity_enabled))
+            {
+#ifdef HAVE_MENU_FONT_PRELOAD
+               font_driver_preload_end(menu_fonts);
+#endif
                retroarch_fail(1, "find_camera_driver()");
+            }
 
             if (camera_st->driver)
             {
@@ -2110,6 +2180,9 @@ void drivers_init(
       {
          if (!menu_driver_init(video_is_threaded))
              RARCH_ERR("Unable to init menu driver.\n");
+#ifdef HAVE_MENU_FONT_PRELOAD
+         font_driver_preload_end(menu_fonts);
+#endif
 
 #ifdef HAVE_LIBRETRODB
          menu_explore_context_init();
