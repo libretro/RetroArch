@@ -945,7 +945,9 @@ static void check_matching_surround_merge(void)
       { AUDIO_LAYOUT_5POINT1_SURROUND, AUDIO_LAYOUT_5POINT1_SURROUND },
       { AUDIO_LAYOUT_7POINT1, AUDIO_LAYOUT_7POINT1 },
       { AUDIO_LAYOUT_5POINT1, AUDIO_LAYOUT_5POINT1_SURROUND },
-      { AUDIO_LAYOUT_5POINT1_SURROUND, AUDIO_LAYOUT_5POINT1 }
+      { AUDIO_LAYOUT_5POINT1_SURROUND, AUDIO_LAYOUT_5POINT1 },
+      { AUDIO_LAYOUT_QUAD, AUDIO_LAYOUT_5POINT1 },
+      { AUDIO_LAYOUT_QUAD, AUDIO_LAYOUT_5POINT1_SURROUND }
    };
    int16_t input[3 * 6], output[2 * 8];
    float input_f[3 * 6], output_f[2 * 8];
@@ -957,7 +959,8 @@ static void check_matching_surround_merge(void)
    for (layout = 0; layout < sizeof(layouts) / sizeof(layouts[0]); layout++)
    {
       unsigned channels = audio_layout_channels(layouts[layout].device);
-      unsigned extras = channels - 2;
+      unsigned extras = audio_layout_channels(layouts[layout].source) - 2;
+      unsigned prefix = channels - extras;
       st.out_layout = layouts[layout].device;
       st.out_channels = channels;
       st.extra.positions = layouts[layout].source & ~AUDIO_LAYOUT_STEREO;
@@ -968,13 +971,15 @@ static void check_matching_surround_merge(void)
       audio_driver_extra_merge_f32(&st, output_f, 1, 2);
       for (f = 0; f < 2; f++)
       {
-         CHECK(output[f * channels] == (int16_t)(100 + f * channels));
-         CHECK(output[f * channels + 1] == (int16_t)(101 + f * channels));
-         CHECK(!memcmp(output + f * channels + 2, input + (1 + f) * extras,
+         for (i = 0; i < prefix; i++)
+         {
+            unsigned index = f * channels + i;
+            CHECK(output[index] == (int16_t)(100 + index));
+            CHECK(output_f[index] == (100 + index) / 512.0f);
+         }
+         CHECK(!memcmp(output + f * channels + prefix, input + (1 + f) * extras,
                   extras * sizeof(*input)));
-         CHECK(output_f[f * channels] == (100 + f * channels) / 512.0f);
-         CHECK(output_f[f * channels + 1] == (101 + f * channels) / 512.0f);
-         CHECK(!memcmp(output_f + f * channels + 2, input_f + (1 + f) * extras,
+         CHECK(!memcmp(output_f + f * channels + prefix, input_f + (1 + f) * extras,
                   extras * sizeof(*input_f)));
       }
    }

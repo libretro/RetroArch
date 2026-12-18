@@ -4031,22 +4031,29 @@ static int audio_driver_extra_slot(uint32_t layout, uint32_t position)
    return (int)audio_layout_channels(below);
 }
 
-/* Matching layouts put every extra immediately after the two fronts. */
+/* Copy a packed suffix while preserving the device frame's leading samples. */
 static INLINE void audio_driver_copy_extra(uint8_t *dev, const uint8_t *src,
-      size_t frames, size_t front_bytes, size_t extra_bytes)
+      size_t frames, size_t prefix_bytes, size_t extra_bytes)
 {
    size_t f;
-   for (f = 0; f < frames; f++, dev += front_bytes + extra_bytes, src += extra_bytes)
-      memcpy(dev + front_bytes, src, extra_bytes);
+   for (f = 0; f < frames; f++, dev += prefix_bytes + extra_bytes, src += extra_bytes)
+      memcpy(dev + prefix_bytes, src, extra_bytes);
 }
 
-static INLINE bool audio_driver_copy_matching_extra(void *dev, const void *input,
-      size_t first, size_t frames, size_t sample, unsigned ch, unsigned och,
+/* Number of device channels before a directly copyable suffix, or zero
+ * when the extras need individual speaker mapping. */
+static unsigned audio_driver_extra_prefix(unsigned ch, unsigned och,
       uint32_t positions, uint32_t layout)
 {
-   const uint8_t *src;
    if (och != ch + 2)
-      return false;
+   {
+      /* Quad rears replace the surround pair in either 5.1 layout.
+       * The upmixer has already supplied centre and LFE. */
+      if (ch != 2 || och != 6 || positions != (AUDIO_LAYOUT_QUAD & ~AUDIO_LAYOUT_STEREO)
+            || (layout != AUDIO_LAYOUT_5POINT1 && layout != AUDIO_LAYOUT_5POINT1_SURROUND))
+         return 0;
+      return 4;
+   }
    if (positions != (layout & ~AUDIO_LAYOUT_STEREO))
    {
       /* Both 5.1 variants store centre, LFE, then the surround pair.
@@ -4054,14 +4061,25 @@ static INLINE bool audio_driver_copy_matching_extra(void *dev, const void *input
       uint32_t source_layout = positions | AUDIO_LAYOUT_STEREO;
       if (!(source_layout == AUDIO_LAYOUT_5POINT1 && layout == AUDIO_LAYOUT_5POINT1_SURROUND)
             && !(source_layout == AUDIO_LAYOUT_5POINT1_SURROUND && layout == AUDIO_LAYOUT_5POINT1))
-         return false;
+         return 0;
    }
+   return 2;
+}
+
+static INLINE bool audio_driver_copy_matching_extra(void *dev, const void *input,
+      size_t first, size_t frames, size_t sample, unsigned ch, unsigned och,
+      uint32_t positions, uint32_t layout)
+{
+   const uint8_t *src;
+   unsigned prefix = audio_driver_extra_prefix(ch, och, positions, layout);
+   if (!prefix)
+      return false;
    if (!frames)
       return true;
    src = (const uint8_t*)input + first * ch * sample;
    switch (ch)
    {
-      case 2: audio_driver_copy_extra((uint8_t*)dev, src, frames, 2 * sample, 2 * sample); break;
+      case 2: audio_driver_copy_extra((uint8_t*)dev, src, frames, prefix * sample, 2 * sample); break;
       case 4: audio_driver_copy_extra((uint8_t*)dev, src, frames, 2 * sample, 4 * sample); break;
       case 6: audio_driver_copy_extra((uint8_t*)dev, src, frames, 2 * sample, 6 * sample); break;
       default: return false;
