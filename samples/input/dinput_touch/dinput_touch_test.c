@@ -122,9 +122,22 @@ static void touch(UINT msg, int id, int x, int y)
 
 int main(void)
 {
-   di = (struct dinput_input*)calloc(1, sizeof(*di));
+   char driver_name[] = "xinput";
+
+   di = dinput_alloc("");
    if (!di)
       return 1;
+   CHECK(!di->joypad_drv_name, "empty driver name should select the default");
+   dinput_free(di);
+
+   di = dinput_alloc(driver_name);
+   if (!di)
+      return 1;
+
+   driver_name[0] = 'X';
+   CHECK(di->joypad_drv_name == (char*)(di + 1)
+         && !strcmp(di->joypad_drv_name, "xinput"),
+         "hotplug name should live in the driver allocation");
 
    touch(WM_POINTERDOWN, 5, 30, 40);
    touch(WM_POINTERDOWN, 6, 312, 30);
@@ -165,7 +178,7 @@ int main(void)
    dinput_publish_pointers(di);
    CHECK(pub_touch_n == 0, "lifted again: %u left", pub_touch_n);
 
-   free(di);
+   dinput_free(di);
    if (failures)
    {
       printf("FAIL dinput_touch_test: %u checks\n", failures);
