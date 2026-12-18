@@ -11464,12 +11464,7 @@ static void settings_lazy_free(void)
          settings_lazy_lists[k] = NULL;
       }
    }
-   if (settings_lazy_enum2b)
-      free(settings_lazy_enum2b);
-   if (settings_lazy_name_hash)
-      free(settings_lazy_name_hash);
-   if (settings_lazy_name_builder)
-      free(settings_lazy_name_builder);
+   free(settings_lazy_name_hash);
    settings_lazy_enum2b       = NULL;
    settings_lazy_name_hash    = NULL;
    settings_lazy_name_builder = NULL;
@@ -11479,19 +11474,26 @@ static void settings_lazy_free(void)
 
 static void settings_lazy_learn(rarch_setting_t *list)
 {
-   uint32_t i = 0;
+   uint32_t i;
    unsigned k = 0;
+   size_t names = 0;
+
    settings_lazy_free();
-   settings_lazy_enum2b = (uint8_t*)calloc(MSG_LAST, sizeof(uint8_t));
-   settings_lazy_name_hash    = (uint32_t*)malloc(0xFFFF * sizeof(uint32_t));
-   settings_lazy_name_builder = (uint8_t*)malloc(0xFFFF);
-   if (!settings_lazy_enum2b || !settings_lazy_name_hash
-         || !settings_lazy_name_builder)
-   {
-      settings_lazy_free();
+   for (i = 0; list[i].type != ST_NONE && names < 0xFFFF; i++)
+      if (list[i].type <= ST_GROUP && list[i].name)
+         names++;
+
+   /* One allocation owns all three arrays. Put the hashes first for
+    * alignment. Only the enum map needs zero initialization. */
+   settings_lazy_name_hash = (uint32_t*)malloc(
+         names * (sizeof(uint32_t) + sizeof(uint8_t)) + MSG_LAST);
+   if (!settings_lazy_name_hash)
       return;
-   }
-   for (; list[i].type != ST_NONE; i++)
+   settings_lazy_name_builder = (uint8_t*)(settings_lazy_name_hash + names);
+   settings_lazy_enum2b       = settings_lazy_name_builder + names;
+   memset(settings_lazy_enum2b, 0, MSG_LAST);
+
+   for (i = 0; list[i].type != ST_NONE; i++)
    {
       while (k + 1 < settings_lazy_nbuilders && i >= settings_lazy_bounds[k])
          k++;
@@ -11501,26 +11503,33 @@ static void settings_lazy_learn(rarch_setting_t *list)
             && (uint32_t)list[i].enum_idx < (uint32_t)MSG_LAST
             && !settings_lazy_enum2b[list[i].enum_idx])
          settings_lazy_enum2b[list[i].enum_idx] = (uint8_t)(k + 1);
-      if (list[i].name && settings_lazy_names_n < 0xFFFF)
+      if (list[i].name && settings_lazy_names_n < names)
       {
          /* stable insertion keeps walk order among equal hashes */
          uint32_t h = settings_lazy_hash(list[i].name);
-         uint32_t p = settings_lazy_names_n;
-         while (p > 0 && settings_lazy_name_hash[p - 1] > h)
+         uint32_t p = 0;
+         uint32_t end = settings_lazy_names_n;
+         while (p < end)
          {
-            settings_lazy_name_hash[p]    = settings_lazy_name_hash[p - 1];
-            settings_lazy_name_builder[p] = settings_lazy_name_builder[p - 1];
-            p--;
+            uint32_t mid = p + ((end - p) >> 1);
+            if (settings_lazy_name_hash[mid] <= h)
+               p = mid + 1;
+            else
+               end = mid;
+         }
+         if (p < settings_lazy_names_n)
+         {
+            size_t tail = settings_lazy_names_n - p;
+            memmove(settings_lazy_name_hash + p + 1,
+                  settings_lazy_name_hash + p, tail * sizeof(uint32_t));
+            memmove(settings_lazy_name_builder + p + 1,
+                  settings_lazy_name_builder + p, tail);
          }
          settings_lazy_name_hash[p]    = h;
          settings_lazy_name_builder[p] = (uint8_t)k;
          settings_lazy_names_n++;
       }
    }
-   settings_lazy_name_hash    = (uint32_t*)realloc(settings_lazy_name_hash,
-         settings_lazy_names_n * sizeof(uint32_t));
-   settings_lazy_name_builder = (uint8_t*)realloc(settings_lazy_name_builder,
-         settings_lazy_names_n ? settings_lazy_names_n : 1);
 }
 
 static rarch_setting_t *settings_lazy_get(unsigned k);
@@ -23325,18 +23334,9 @@ rarch_setting_t *menu_setting_new(void)
 {
    rarch_setting_t *list           = NULL;
    rarch_setting_t *token          = NULL;
-   rarch_setting_info_t *list_info = (rarch_setting_info_t*)
-      malloc(sizeof(*list_info));
+   rarch_setting_info_t list_info = {0, 32};
 
-   if (!list_info)
-      return NULL;
-
-   list_info->index = 0;
-   list_info->size  = 32;
-
-   list             = menu_setting_new_internal(list_info);
-
-   free(list_info);
+   list = menu_setting_new_internal(&list_info);
 
    if (!list)
       return NULL;
