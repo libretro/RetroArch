@@ -5318,6 +5318,7 @@ void video_driver_hw_request_take(struct video_hw_request *req)
    retro_atomic_store_release_int(&video_st->hw_context_type,
          RETRO_HW_CONTEXT_NONE);
    video_st->hw_render_context_negotiation = NULL;
+   video_st->hw_request_taken              = (int)req->cb.context_type;
 }
 
 void video_driver_hw_request_restore(const struct video_hw_request *req)
@@ -5325,6 +5326,7 @@ void video_driver_hw_request_restore(const struct video_hw_request *req)
    video_driver_state_t *video_st = &video_driver_st;
    memcpy(&video_st->hw_render, &req->cb, sizeof(video_st->hw_render));
    video_st->hw_render_context_negotiation = req->negotiation;
+   video_st->hw_request_taken              = RETRO_HW_CONTEXT_NONE;
    retro_atomic_store_release_int(&video_st->hw_context_type,
          (int)req->cb.context_type);
 }

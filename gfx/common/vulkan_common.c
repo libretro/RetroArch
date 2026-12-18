@@ -6908,10 +6908,15 @@ void vulkan_context_destroy(gfx_ctx_vulkan_data_t *vk,
 
 #ifdef __SWITCH2__
    /* The default NWindow takes one producer: the surface and its
-    * swapchain stay for the next Vulkan context, and only for one */
+    * swapchain stay for the next Vulkan context, and only for one.
+    * A core waiting behind this teardown with a request for another
+    * API gets that API's driver whatever is configured, and the
+    * window with it. */
    sw2_keep = destroy_surface
       && vk->vk_surface != VK_NULL_HANDLE
       && !(vk->flags & VK_DATA_FLAG_DROP_CONTEXT)
+      && (     video_st->hw_request_taken == RETRO_HW_CONTEXT_NONE
+            || video_st->hw_request_taken == RETRO_HW_CONTEXT_VULKAN)
       && string_is_equal(config_get_ptr()->arrays.video_driver, "vulkan");
    sw2_keep_swapchain_now = sw2_keep;
    if (sw2_keep)

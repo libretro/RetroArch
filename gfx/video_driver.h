@@ -2138,6 +2138,10 @@ typedef struct
     * video_driver_is_hw_context() reads only this; the hw_render
     * struct itself stays main-thread state. */
    retro_atomic_int_t hw_context_type;
+   /* enum retro_hw_context_type of a request taken out for a driver
+    * teardown, until it is restored: the context the next driver
+    * builds, which that teardown cannot read from hw_render. */
+   int hw_request_taken;
 
    /* Used for 15-bit -> 16-bit conversions that take place before
     * being passed to video driver. */
