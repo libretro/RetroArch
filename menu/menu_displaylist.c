@@ -3391,7 +3391,7 @@ static unsigned menu_displaylist_parse_core_option_dropdown_list(
       file_list_t *info_list, const char *info_path)
 {
    int j;
-   char val_d[8];
+   char val_d[16];
    const char *val_d_row;
    unsigned count                  = 0;
    unsigned option_index           = 0;
@@ -3425,11 +3425,8 @@ static unsigned menu_displaylist_parse_core_option_dropdown_list(
    if (option_index >= coreopts->size)
       return 0;
 
-   val_d[0]     = '\0';
-   snprintf(val_d, sizeof(val_d), "%d", option_index);
    /* One copy of the label every row shares, lent to all of them */
-   val_d_row    = menu_displaylist_lend_copy(
-         &menu_displaylist_setting_lend, val_d);
+   val_d_row = menu_displaylist_lend_int(val_d + sizeof(val_d), option_index);
 
    /* Get option itself + current value */
    option = (struct core_option*)&coreopts->opts[option_index];
@@ -9116,7 +9113,7 @@ static int menu_displaylist_parse_input_retropad_bind_list(
       file_list_t *info_list, const char *info_path,
       settings_t *settings)
 {
-   char id[4];
+   char id[16];
    size_t menu_index             = 0;
    unsigned count                = 0;
    unsigned i                    = 0;
@@ -9148,16 +9145,13 @@ static int menu_displaylist_parse_input_retropad_bind_list(
 
    for (i = 0; i < RARCH_ANALOG_BIND_LIST_END; i++)
    {
-      char *row_id;
+      const char *row_id;
       int retro_id = input_config_bind_order[i];
 
       if (!turbo_bind && i >= RARCH_FIRST_CUSTOM_BIND)
          continue;
 
-      row_id = menu_displaylist_lend_room(&menu_displaylist_setting_lend,
-            id, sizeof(id));
-      menu_displaylist_lend_commit(&menu_displaylist_setting_lend, row_id,
-            (size_t)snprintf(row_id, sizeof(id), "%d", retro_id));
+      row_id = menu_displaylist_lend_int(id + sizeof(id), retro_id);
 
       /* Add menu entry: the bind's name is passed as msg_hash_to_str()
        * returns it, not copied into a buffer first (the US strings
@@ -13370,7 +13364,7 @@ unsigned menu_displaylist_build_list(
                   char val_d[16], str[NAME_MAX_LENGTH];
                   char *row_s = menu_displaylist_lend_room(&menu_displaylist_setting_lend,
                         str, sizeof(str));
-                  char *row_d;
+                  const char *row_d;
                   /* If there is exact refresh rate available, use it */
                   if (video_list[i].refreshrate_float > 0.0f)
                      _len = snprintf(row_s, sizeof(str), "%dx%d (%.3f Hz)%s%s",
@@ -13386,10 +13380,7 @@ unsigned menu_displaylist_build_list(
                         video_list[i].refreshrate,
                         video_list[i].interlaced ? "[i]":"");
                   menu_displaylist_lend_commit(&menu_displaylist_setting_lend, row_s, _len);
-                  row_d = menu_displaylist_lend_room(&menu_displaylist_setting_lend,
-                        val_d, sizeof(val_d));
-                  menu_displaylist_lend_commit(&menu_displaylist_setting_lend, row_d,
-                        (size_t)snprintf(row_d, sizeof(val_d), "%d", i));
+                  row_d = menu_displaylist_lend_int(val_d + sizeof(val_d), i);
                   if (menu_entries_append(list,
                            row_s,
                            row_d,
@@ -17365,15 +17356,14 @@ static unsigned menu_displaylist_build_shader_parameter(
 
    if (half_step <= 0.0) /* safety check */
    {
-      char val_s[16], val_d[16];
+      char val_s[16];
       char *row_s = menu_displaylist_lend_room(
             &menu_displaylist_setting_lend, val_s, sizeof(val_s));
       menu_displaylist_lend_commit(&menu_displaylist_setting_lend, row_s,
             (size_t)snprintf(row_s, sizeof(val_s), "%.2f", current_value));
-      snprintf(val_d, sizeof(val_d), "%d", 0);
       menu_entries_append(list,
                row_s,
-               val_d,
+               "0",
                MENU_ENUM_LABEL_NO_ITEMS,
                setting_type,
                i, entry_type, NULL);
@@ -17386,15 +17376,13 @@ static unsigned menu_displaylist_build_shader_parameter(
       for (i = 0; current_value < (max + 0.0001f); i++)
       {
          char val_s[16], val_d[16];
-         char *row_s, *row_d;
+         char *row_s;
+         const char *row_d;
          row_s = menu_displaylist_lend_room(
                &menu_displaylist_setting_lend, val_s, sizeof(val_s));
          menu_displaylist_lend_commit(&menu_displaylist_setting_lend, row_s,
                (size_t)snprintf(row_s, sizeof(val_s), "%.2f", current_value));
-         row_d = menu_displaylist_lend_room(
-               &menu_displaylist_setting_lend, val_d, sizeof(val_d));
-         menu_displaylist_lend_commit(&menu_displaylist_setting_lend, row_d,
-               (size_t)snprintf(row_d, sizeof(val_d), "%d", i));
+         row_d = menu_displaylist_lend_int(val_d + sizeof(val_d), i);
 
          if (menu_entries_append(list,
                   row_s,
