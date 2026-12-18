@@ -509,12 +509,13 @@ static void menu_file_browser_format_display_name(const char *path,
 
    stem_len = menu_file_browser_stem_length(path);
    _len     = (stem_len < len) ? stem_len : len - 1;
-   strlcpy(s, path, _len + 1);
+   memcpy(s, path, _len);
+   s[_len] = '\0';
 
    if (state != MENU_FILE_BROWSER_EXTENSION_STATE_HINT)
       return;
 
-   _len += strlcpy(s + _len, " (", len - _len);
+   _len += strlcpy_lit(s + _len, " (", len - _len);
    if (_len >= len)
       return;
    _len += strlcpy(s + _len, path[stem_len]
@@ -523,7 +524,7 @@ static void menu_file_browser_format_display_name(const char *path,
          len - _len);
    if (_len >= len)
       return;
-   strlcpy(s + _len, ")", len - _len);
+   strlcpy_lit(s + _len, ")", len - _len);
 }
 
 size_t menu_entries_restorable_selection(const file_list_t *list,

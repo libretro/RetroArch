@@ -602,7 +602,7 @@ static void menu_file_browser_stem_insert(menu_file_browser_stem_t *stems,
  * zero when that would overflow an allocation. */
 static size_t menu_file_browser_stem_cap(size_t count)
 {
-   size_t cap = 16;
+   size_t cap = 4;
    while (cap / 2 < count && cap <= (size_t)-1 / 2)
       cap *= 2;
    if (cap / 2 < count || cap > (size_t)-1 / sizeof(menu_file_browser_stem_t))
@@ -629,7 +629,7 @@ static void menu_file_browser_prepare_extensions(
       file_list_t *list, unsigned mode)
 {
    menu_file_browser_stem_t *stems;
-   size_t i, cap, count = 0;
+   size_t i, cap, count = 0, last = 0;
    uint8_t initial;
 
    if (mode == MENU_FILE_BROWSER_EXTENSION_DISPLAY_ALWAYS)
@@ -647,6 +647,7 @@ static void menu_file_browser_prepare_extensions(
       {
          ((menu_file_list_cbs_t*)list->list[i].actiondata)
                ->file_extension_state = initial;
+         last = i;
          count++;
       }
    }
@@ -654,13 +655,21 @@ static void menu_file_browser_prepare_extensions(
    if (mode != MENU_FILE_BROWSER_EXTENSION_DISPLAY_DUPLICATES_ONLY || !count)
       return;
 
+   /* A lone file cannot need a disambiguating extension. */
+   if (count == 1)
+   {
+      ((menu_file_list_cbs_t*)list->list[last].actiondata)
+            ->file_extension_state = MENU_FILE_BROWSER_EXTENSION_STATE_HIDDEN;
+      return;
+   }
+
    /* The visible list keeps its order: one pass over a hash of the
     * stems finds the duplicates without sorting anything. */
    if (   !(cap = menu_file_browser_stem_cap(count))
        || !(stems = (menu_file_browser_stem_t*)calloc(cap, sizeof(*stems))))
       return;
 
-   for (i = 0; i < list->size; i++)
+   for (i = 0; i <= last; i++)
    {
       if (menu_file_browser_entry_is_file(list, i))
          menu_file_browser_stem_insert(stems, cap, list, i);
