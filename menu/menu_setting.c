@@ -3307,6 +3307,13 @@ static void end_sub_group(
 
 /* MENU SETTINGS */
 
+static VIDEO_NOINLINE void setting_notify(const char *msg,
+      unsigned duration, enum message_queue_category category)
+{
+   runloop_msg_queue_push(msg, strlen(msg), 1, duration, true, NULL,
+         MESSAGE_QUEUE_ICON_DEFAULT, category);
+}
+
 static int setting_action_ok_bind_all(rarch_setting_t *setting,
       size_t idx, bool wraparound)
 {
@@ -3349,8 +3356,7 @@ static int setting_action_ok_bind_all_save_autoconfig(
    else
    {
       const char *_msg = msg_hash_to_str(MSG_AUTOCONFIG_FILE_ERROR_SAVING);
-      runloop_msg_queue_push(_msg, strlen(_msg), 1, 100, true, NULL,
-            MESSAGE_QUEUE_ICON_DEFAULT, MESSAGE_QUEUE_CATEGORY_ERROR);
+      setting_notify(_msg, 100, MESSAGE_QUEUE_CATEGORY_ERROR);
    }
 
    return 0;
@@ -8215,8 +8221,7 @@ static int setting_action_asio_control_panel(
    if (!audio_asio_open_control_panel())
    {
       const char *_msg = msg_hash_to_str(MSG_AUDIO_ASIO_NOT_RUNNING);
-      runloop_msg_queue_push(_msg, strlen(_msg), 1, 180, true, NULL,
-            MESSAGE_QUEUE_ICON_DEFAULT, MESSAGE_QUEUE_CATEGORY_WARNING);
+      setting_notify(_msg, 180, MESSAGE_QUEUE_CATEGORY_WARNING);
    }
    return 0;
 }
@@ -13026,8 +13031,7 @@ static void general_write_handler(rarch_setting_t *setting)
 #endif
                /* If we failed to enable game mode, display
                 * a notification and force disable the feature */
-               runloop_msg_queue_push(_msg, strlen(_msg), 1, 180, true, NULL,
-                     MESSAGE_QUEUE_ICON_DEFAULT, MESSAGE_QUEUE_CATEGORY_INFO);
+               setting_notify(_msg, 180, MESSAGE_QUEUE_CATEGORY_INFO);
                configuration_set_bool(settings,
                      settings->bools.gamemode_enable, false);
             }
@@ -13740,8 +13744,7 @@ static void general_write_handler(rarch_setting_t *setting)
                configuration_set_bool(settings,
                      settings->bools.win32_power_plan, false);
             }
-            runloop_msg_queue_push(_msg, strlen(_msg), 1, 180, true, NULL,
-                  MESSAGE_QUEUE_ICON_DEFAULT, MESSAGE_QUEUE_CATEGORY_INFO);
+            setting_notify(_msg, 180, MESSAGE_QUEUE_CATEGORY_INFO);
          }
          break;
 #endif
@@ -13856,15 +13859,13 @@ static void general_write_handler(rarch_setting_t *setting)
             case MANUAL_CONTENT_SCAN_DAT_FILE_INVALID:
                {
                   const char *_msg = msg_hash_to_str(MSG_MANUAL_CONTENT_SCAN_DAT_FILE_INVALID);
-                  runloop_msg_queue_push(_msg, strlen(_msg), 1, 100, true, NULL,
-                        MESSAGE_QUEUE_ICON_DEFAULT, MESSAGE_QUEUE_CATEGORY_INFO);
+                  setting_notify(_msg, 100, MESSAGE_QUEUE_CATEGORY_INFO);
                }
                break;
             case MANUAL_CONTENT_SCAN_DAT_FILE_TOO_LARGE:
                {
                   const char *_msg = msg_hash_to_str(MSG_MANUAL_CONTENT_SCAN_DAT_FILE_TOO_LARGE);
-                  runloop_msg_queue_push(_msg, strlen(_msg), 1, 100, true, NULL,
-                        MESSAGE_QUEUE_ICON_DEFAULT, MESSAGE_QUEUE_CATEGORY_INFO);
+                  setting_notify(_msg, 100, MESSAGE_QUEUE_CATEGORY_INFO);
                }
                break;
             default:
@@ -13966,8 +13967,7 @@ static void general_write_handler(rarch_setting_t *setting)
                    * so we simply force-disable the feature */
                   configuration_set_bool(settings,
                         settings->bools.core_info_cache_enable, false);
-                  runloop_msg_queue_push(_msg, strlen(_msg), 1, 100, true, NULL,
-                        MESSAGE_QUEUE_ICON_DEFAULT, MESSAGE_QUEUE_CATEGORY_INFO);
+                  setting_notify(_msg, 100, MESSAGE_QUEUE_CATEGORY_INFO);
                }
          }
          break;
