@@ -21,6 +21,28 @@ int last_open_used_default_endpoint(void)
 #include "../../../audio/drivers/xaudio27.h"
 #endif
 
+static WAVEFORMATEXTENSIBLE source_format;
+
+static void capture_format(const WAVEFORMATEX *format)
+{
+   memset(&source_format, 0, sizeof(source_format));
+   if (format->wFormatTag == WAVE_FORMAT_EXTENSIBLE &&
+         format->cbSize >= sizeof(source_format) - sizeof(*format))
+      memcpy(&source_format, format, sizeof(source_format));
+}
+
+int source_format_matches(unsigned mask, unsigned channels, unsigned frame_bytes)
+{
+   return source_format.dwChannelMask == mask &&
+      source_format.Format.nChannels == channels &&
+      source_format.Format.nBlockAlign == frame_bytes;
+}
+
+#undef IXAudio2_CreateSourceVoice
+#define IXAudio2_CreateSourceVoice(engine, voice, fmt, flags, ratio, cb, sends, fx) \
+   (capture_format(fmt), \
+    (engine)->lpVtbl->CreateSourceVoice(engine, voice, fmt, flags, ratio, cb, sends, fx))
+
 static unsigned until_failure;
 static int manual_completion;
 static const unsigned char *expected_audio;

@@ -27,6 +27,10 @@
 
 #include "audio/audio_driver.h"
 #include "configuration.h"
+#include "audio/audio_upmix.h"
+
+extern uint32_t test_layout;
+extern int source_format_matches(unsigned mask, unsigned channels, unsigned frame_bytes);
 
 extern audio_driver_t audio_xa;
 extern void fail_nth_submit(unsigned n);
@@ -450,6 +454,35 @@ int main(void)
       }
       else if (region)
          d->write_end(xa, 0);
+      d->free(xa);
+   }
+   for (i = 0; i < 4; i++)
+   {
+      unsigned frame_bytes = 6 * (i & 1 ? sizeof(float) : sizeof(int16_t));
+      size_t capacity = 16 * 91 * frame_bytes;
+      void *region = NULL;
+      test_layout = i < 2 ? AUDIO_LAYOUT_5POINT1 : AUDIO_LAYOUT_5POINT1_SURROUND;
+      config_get_ptr()->uints.audio_format_negotiation = i & 1
+            ? AUDIO_FORMAT_NEGOTIATION_FLOAT : AUDIO_FORMAT_NEGOTIATION_INT16;
+      xa = d->init(NULL, RATE, 33, &new_rate);
+      check(xa && source_format_matches(test_layout, 6, frame_bytes),
+            "5.1 source voice preserves speaker positions and frame size");
+      if (!xa)
+         continue;
+      check(d->buffer_size(xa) == capacity, "5.1 slots contain whole frames");
+      if (d->write_begin(xa, capacity, &region) == capacity && region)
+      {
+         memset(region, 0, capacity);
+         expect_submitted_audio(region, capacity, capacity / 16);
+         check(d->write_end(xa, capacity) == (ssize_t)capacity && submitted_audio_matches(),
+               "5.1 PCM reaches all sixteen source buffers directly");
+      }
+      else
+      {
+         if (region)
+            d->write_end(xa, 0);
+         check(false, "lend the full 5.1 ring");
+      }
       d->free(xa);
    }
    printf("\n%s\n", failures ? "FAILURES" : "all passed");
