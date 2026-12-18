@@ -52,13 +52,27 @@ static void astretch_copy(const audio_stretch_t *s, void *dst,
             (frames - first) * s->frame_bytes);
 }
 
+/* At most 512 native samples give energy <= 2^39. Use a scalar
+ * estimate only when its integer bounds prove the exact floor. */
+static INLINE uint64_t astretch_energy_root(uint64_t energy)
+{
+#if defined(__x86_64__) || defined(_M_X64) || defined(_M_ARM64) || \
+      (defined(__ARM_FP) && (__ARM_FP & 8)) || \
+      (defined(__riscv_flen) && __riscv_flen >= 64)
+   uint64_t root = (uint32_t)sqrt((double)(int64_t)energy);
+   if (root * root <= energy && (root + 1) * (root + 1) > energy)
+      return root;
+#endif
+   return wsola_isqrt64(energy);
+}
+
 static AUDIO_SIMD_BASE INLINE int64_t astretch_corr_finish(const int16_t *a,
       const int16_t *b, unsigned i, unsigned n, int64_t dot, uint64_t energy)
 {
    uint64_t root;
    for (; i < n; i++)
       dot += (int64_t)a[i] * b[i];
-   root = wsola_isqrt64(energy);
+   root = astretch_energy_root(energy);
    return (dot * 65536) / (int64_t)(root ? root : 1);
 }
 

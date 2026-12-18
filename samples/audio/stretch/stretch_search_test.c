@@ -87,6 +87,25 @@ static unsigned search_oracle(const audio_stretch_t *s)
    return best;
 }
 
+static void check_energy_roots(void)
+{
+   uint64_t limit = (uint64_t)512 * 32768 * 32768;
+   uint64_t r;
+   if (astretch_energy_root(0) || astretch_energy_root(limit) != wsola_isqrt64(limit))
+      failures++;
+   for (r = 1; r * r <= limit; r++)
+   {
+      uint64_t square = r * r;
+      if (astretch_energy_root(square - 1) != r - 1 ||
+          astretch_energy_root(square) != r ||
+          astretch_energy_root(square + 1) != r)
+      {
+         failures++;
+         break;
+      }
+   }
+}
+
 static void correlation_oracle(void)
 {
    audio_stretch_t state;
@@ -191,6 +210,7 @@ int main(void)
    static const unsigned rates[] = {8000, 11025, 32000, 44100, 48000, 96000, 192000};
    static const unsigned channels[] = {1, 2, 6, 8, 11};
    unsigned r, ch, lane, head, next, pattern, f, c;
+   check_energy_roots();
    correlation_oracle();
    check_seed_at_wrap();
    for (r = 0; r < sizeof(rates) / sizeof(rates[0]); r++)
