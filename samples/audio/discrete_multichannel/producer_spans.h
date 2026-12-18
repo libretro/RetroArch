@@ -61,9 +61,10 @@ static void unity_clamp_cases(void)
 {
    static const uint32_t bits[] = {0, 0x80000000u, 0x7f800000u, 0xff800000u,
       0x7fc00001u, 0xffc00001u, 0x40000000u, 0xc0000000u, 0x3e800000u};
-   float input[25], saved[25], expected[25], actual[27];
+   float input[65], saved[65], expected[65], actual[67];
    unsigned n, i, before = failures;
-   for (i = 0; i < 25; i++)
+   CHECK(up(true, AUDIO_LAYOUT_STEREO, true), "unity clamp frontend setup");
+   for (i = 0; i < 65; i++)
    {
       uint32_t b = bits[i % ARRAY_SIZE(bits)];
       memcpy(input + i, &b, sizeof(b));
@@ -71,20 +72,23 @@ static void unity_clamp_cases(void)
          : input[i] > 1.0f ? 1.0f : input[i] < -1.0f ? -1.0f : input[i];
    }
    memcpy(saved, input, sizeof(input));
-   for (n = 0; n <= 25; n++)
+   for (n = 0; n <= 65; n++)
    {
-      for (i = 0; i < 27; i++) actual[i] = 17.0f;
+      for (i = 0; i < 67; i++) actual[i] = 17.0f;
       audio_driver_copy_clamp(actual + 1, input, n);
       CHECK(actual[0] == 17.0f && actual[n + 1] == 17.0f, "clamp exceeded output span");
       CHECK(!memcmp(actual + 1, expected, n * sizeof(float)), "clamp copy special values");
       CHECK(!memcmp(input, saved, sizeof(input)), "clamp modified borrowed input");
+      memcpy(actual + 1, input, n * sizeof(float));
+      audio_driver_copy_clamp(actual + 1, actual + 1, n);
+      CHECK(!memcmp(actual + 1, expected, n * sizeof(float)), "in-place clamp special values");
+      CHECK(actual[0] == 17.0f && actual[n + 1] == 17.0f, "in-place clamp exceeded span");
    }
-   CHECK(up(true, AUDIO_LAYOUT_STEREO, true), "unity clamp frontend setup");
    audio_driver_st.src_ratio_orig = audio_driver_st.src_ratio_curr = 1.0;
    AUDIO_FLAGS_CLEAR(&audio_driver_st, AUDIO_FLAG_CONTROL | AUDIO_FLAG_MIXER_ACTIVE);
    audio_driver_flush(&audio_driver_st, 1.0f, input, 24, true, false, false);
    CHECK(cap_frames == 12 && !memcmp(cap, expected, 24 * sizeof(float)), "unity frontend sanitization");
    CHECK(!memcmp(input, saved, sizeof(input)), "unity frontend modified source");
    audio_driver_deinit_internal(true);
-   printf("unity copy clamp: 27 cases, %u failures\n", failures - before);
+   printf("unity copy clamp: 67 cases, %u failures\n", failures - before);
 }

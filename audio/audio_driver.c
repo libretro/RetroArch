@@ -61,9 +61,12 @@
 #include <audio/cc_resampler_int16.h>
 #endif
 #include <audio/conversion/dual_mono.h>
+#include <audio/audio_mix.h>
+#ifdef AUDIO_MIX_HAVE_AVX2_TARGET
+#include <immintrin.h>
+#endif
 #ifdef HAVE_AUDIOMIXER
 #include <audio/audio_mixer.h>
-#include <audio/audio_mix.h>
 #include "../tasks/task_audio_mixer.h"
 #endif
 #ifdef HAVE_DSP_FILTER
@@ -5031,6 +5034,53 @@ static INLINE void audio_driver_retain_output(audio_driver_state_t *audio_st,
    }
 }
 
+#ifdef AUDIO_MIX_HAVE_AVX2_TARGET
+static unsigned (*audio_driver_wide_clamp)(float *, const float *, unsigned);
+
+#if defined(_MSC_VER) && !defined(__clang__)
+#define AUDIO_CLAMP_TARGET(isa) __declspec(noinline)
+#else
+#define AUDIO_CLAMP_TARGET(isa) __attribute__((target(isa)))
+#endif
+
+/* Clear unordered lanes before min/max so NaNs become silence even
+ * with finite-math optimizations. Leave the remainder to SSE. */
+AUDIO_CLAMP_TARGET("avx2")
+static unsigned audio_driver_clamp_avx2(float *dst, const float *src, unsigned n)
+{
+   unsigned i = 0;
+   for (; n - i >= 8; i += 8)
+   {
+      __m256i bits = _mm256_loadu_si256((const __m256i*)(src + i));
+      __m256i mag = _mm256_and_si256(bits, _mm256_set1_epi32(INT32_MAX));
+      __m256i nan = _mm256_cmpgt_epi32(mag, _mm256_set1_epi32(0x7f800000));
+      __m256 x = _mm256_castsi256_ps(_mm256_andnot_si256(nan, bits));
+      x = _mm256_min_ps(x, _mm256_set1_ps(1.0f));
+      _mm256_storeu_ps(dst + i, _mm256_max_ps(x, _mm256_set1_ps(-1.0f)));
+   }
+   return i;
+}
+
+#ifdef AUDIO_MIX_HAVE_AVX512_GAIN
+AUDIO_CLAMP_TARGET("avx512f")
+static unsigned audio_driver_clamp_avx512(float *dst, const float *src, unsigned n)
+{
+   unsigned i = 0;
+   for (; n - i >= 16; i += 16)
+   {
+      __m512i bits = _mm512_loadu_si512(src + i);
+      __m512i mag = _mm512_and_si512(bits, _mm512_set1_epi32(INT32_MAX));
+      __mmask16 ordered = _mm512_cmple_epi32_mask(mag, _mm512_set1_epi32(0x7f800000));
+      __m512 x = _mm512_maskz_min_ps(ordered, _mm512_castsi512_ps(bits),
+            _mm512_set1_ps(1.0f));
+      _mm512_storeu_ps(dst + i, _mm512_max_ps(x, _mm512_set1_ps(-1.0f)));
+   }
+   return i;
+}
+#endif
+#undef AUDIO_CLAMP_TARGET
+#endif
+
 /* Copy or sanitize in place without modifying borrowed core/ring input. */
 static void audio_driver_copy_clamp(float *buf, const float *input,
       unsigned total_samples)
@@ -5080,7 +5130,11 @@ static void audio_driver_copy_clamp(float *buf, const float *input,
    {
       __m128 vpos1 = _mm_set1_ps( 1.0f);
       __m128 vneg1 = _mm_set1_ps(-1.0f);
-      for (; i + 4 <= total_samples; i += 4)
+#ifdef AUDIO_MIX_HAVE_AVX2_TARGET
+      if (total_samples >= 32 && audio_driver_wide_clamp)
+         i = audio_driver_wide_clamp(buf, input, total_samples);
+#endif
+      for (; total_samples - i >= 4; i += 4)
       {
          __m128 v = _mm_loadu_ps(input + i);
 #if defined(__FINITE_MATH_ONLY__) && __FINITE_MATH_ONLY__
@@ -7069,7 +7123,18 @@ bool audio_driver_init_internal(void *settings_data, bool audio_cb_inited)
 
    convert_s16_to_float_init_simd();
 #if defined(__SSE2__)
-   audio_pause_history_wide = (cpu_features_get() & RETRO_SIMD_AVX2) != 0;
+   {
+      uint64_t features = cpu_features_get();
+      audio_pause_history_wide = (features & RETRO_SIMD_AVX2) != 0;
+#ifdef AUDIO_MIX_HAVE_AVX2_TARGET
+      audio_driver_wide_clamp = audio_pause_history_wide
+            ? audio_driver_clamp_avx2 : NULL;
+#ifdef AUDIO_MIX_HAVE_AVX512_GAIN
+      if (features & RETRO_SIMD_AVX512)
+         audio_driver_wide_clamp = audio_driver_clamp_avx512;
+#endif
+#endif
+   }
 #endif
    convert_float_to_s16_init_simd();
    audio_driver_clamp_init_simd();
