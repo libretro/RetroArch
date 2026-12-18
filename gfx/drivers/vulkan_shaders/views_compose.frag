@@ -9,7 +9,8 @@ layout(std140, set = 0, binding = 0) uniform UBO
 {
    mat4 MVP;
    vec4 Clamp;
-   /* Opacity, blend, straight alpha (-1 for blank), linear. */
+   /* Opacity, blend, straight alpha (-1 for blank),
+    * linear + 2 to re-encode an sRGB-decoded source. */
    vec4 Compose;
 } global;
 
@@ -24,10 +25,12 @@ void main()
    vec2 uv = clamp(vTexCoord, global.Clamp.xy, global.Clamp.zw);
    float blend = global.Compose.y;
    bool argb = global.Compose.z > 0.0 && blend != 3.0;
+   bool encode = global.Compose.w >= 2.0;
+   bool linear = global.Compose.w - (encode ? 2.0 : 0.0) != 0.0;
    vec4 s;
    if (global.Compose.z < 0.0)
       s = vec4(0.0, 0.0, 0.0, 1.0);
-   else if (argb && global.Compose.w != 0.0)
+   else if (argb && linear)
    {
       vec2 size = vec2(textureSize(uTex, 0));
       vec2 pos = uv * size - 0.5;
@@ -46,6 +49,9 @@ void main()
 
    float a = (argb ? s.a : 1.0) * global.Compose.x;
    vec3 rgb = clamp(s.rgb, 0.0, 1.0);
+   if (encode)
+      rgb = mix(rgb * 12.92, 1.055 * pow(rgb, vec3(1.0 / 2.4)) - 0.055,
+            step(vec3(0.0031308), rgb));
    if (blend == 3.0)
       FragColor = vec4(rgb, 1.0);
    else if (blend == 2.0)

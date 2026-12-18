@@ -147,7 +147,6 @@ typedef struct
    struct vk_image view_retired[2];
    struct vulkan_filter_chain *chain_retired[RETRO_VIDEO_VIEWS_MAX];
    int own_retired_gen[VIDEO_SCREEN_SHADERS_SLOTS];
-   VkImageView hw_unorm_view;
 } test_chain_t;
 
 struct retro_vulkan_image
@@ -1561,7 +1560,7 @@ static void test_compose_member_failure(void)
          && info.views_layout.placements[0].dst.dims == dims);
 }
 
-static void test_compose_hw_unorm_view(void)
+static void test_compose_hw_srgb(void)
 {
    vk_t vk;
    test_context_t context;
@@ -1586,7 +1585,9 @@ static void test_compose_hw_unorm_view(void)
    hw_img.create_info.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO;
    hw_img.create_info.image = (VkImage)(uintptr_t)0x88;
    hw_img.create_info.viewType = VK_IMAGE_VIEW_TYPE_2D;
-   hw_img.create_info.format = VK_FORMAT_B8G8R8A8_UNORM;
+   hw_img.create_info.format = VK_FORMAT_B8G8R8A8_SRGB;
+   /* The core's own chain: a UNORM view of its image is not ours to make */
+   hw_img.create_info.pNext = &dummy_next;
    vk.hw.image = &hw_img;
 
    info.views.num_screens = 2;
@@ -1607,64 +1608,23 @@ static void test_compose_hw_unorm_view(void)
          VIDEO_STEREO_MODE_2D, true, 0, &info.views_layout);
    CHECK(info.views_layout.num_placements == 2);
 
-   /* Non-sRGB HW image creates no UNORM view */
+   /* A direct 8-bit sRGB root keeps the stack and makes no image view,
+    * even where creating one would fail */
+   fail_image_view = true;
    CHECK(vulkan_views_prepare_members_for(&vk, &info, &info.views_layout,
             chains, &picks, 1, true, dims, false, &vk.views.shaded_members));
-   CHECK(views_made == 0 && chain.hw_unorm_view == VK_NULL_HANDLE);
+   CHECK(views_made == 0 && !vk.views.shaded_members);
+   fail_image_view = false;
 
-   /* 8-bit sRGB HW image creates one UNORM twin view per slot */
-   hw_img.create_info.format = VK_FORMAT_B8G8R8A8_SRGB;
-   CHECK(vulkan_views_prepare_members_for(&vk, &info, &info.views_layout,
-            chains, &picks, 1, true, dims, false, &vk.views.shaded_members));
-   CHECK(views_made == 1 && view_format_made == VK_FORMAT_B8G8R8A8_UNORM
-         && chain.hw_unorm_view != VK_NULL_HANDLE);
-   /* Reused within the same slot */
-   CHECK(vulkan_views_prepare_members_for(&vk, &info, &info.views_layout,
-            chains, &picks, 1, true, dims, false, &vk.views.shaded_members));
-   CHECK(views_made == 1);
-
-   /* Shaded root + image layer needs no UNORM view */
-   chain.hw_unorm_view = VK_NULL_HANDLE;
-   chains[0] = (vulkan_filter_chain_t*)(uintptr_t)2;
-   CHECK(vulkan_views_prepare_members_for(&vk, &info, &info.views_layout,
-            chains, &picks, 0, true, dims, false, &vk.views.shaded_members));
-   CHECK(views_made == 1 && chain.hw_unorm_view == VK_NULL_HANDLE);
-   chains[0] = NULL;
-   vk.views.shaded_members = 0;
-
-   /* Movie texture overrides HW image and needs no UNORM view */
-   vk.movie_texture = &dummy_next;
-   CHECK(vulkan_views_prepare_members_for(&vk, &info, &info.views_layout,
-            chains, &picks, 1, true, dims, false, &vk.views.shaded_members));
-   CHECK(views_made == 1 && chain.hw_unorm_view == VK_NULL_HANDLE);
-   vk.movie_texture = NULL;
-
-   /* Other 8-bit sRGB formats map to their UNORM twins */
+   CHECK(vulkan_srgb_to_unorm(VK_FORMAT_B8G8R8A8_SRGB)
+         == VK_FORMAT_B8G8R8A8_UNORM);
    CHECK(vulkan_srgb_to_unorm(VK_FORMAT_R8G8B8A8_SRGB)
          == VK_FORMAT_R8G8B8A8_UNORM);
    CHECK(vulkan_srgb_to_unorm(VK_FORMAT_A8B8G8R8_SRGB_PACK32)
          == VK_FORMAT_A8B8G8R8_UNORM_PACK32);
    CHECK(vulkan_srgb_to_unorm(VK_FORMAT_R8_SRGB) == VK_FORMAT_R8_UNORM);
-
-   /* Chained pNext declines without calling vkCreateImageView */
-   hw_img.create_info.pNext = &dummy_next;
-   CHECK(!vulkan_views_prepare_members_for(&vk, &info, &info.views_layout,
-            chains, &picks, 1, true, dims, false, &vk.views.shaded_members));
-   CHECK(views_made == 1 && !vk.views.shaded_members);
-   hw_img.create_info.pNext = NULL;
-
-   /* vkCreateImageView failure withdraws blend caps and keeps root full */
-   fail_image_view = true;
-   CHECK(!vulkan_views_prepare_members_for(&vk, &info, &info.views_layout,
-            chains, &picks, 1, true, dims, false, &vk.views.shaded_members));
-   fail_image_view = false;
-   CHECK(!vk.views.shaded_members && chain.hw_unorm_view == VK_NULL_HANDLE);
-   vulkan_views_compose_fail(&vk);
-   video_driver_views_without_blends(&info, dims);
-   CHECK(published_caps == VIDEO_VIEWS_CAP_UPRIGHT);
-   CHECK(info.views_layout.num_placements == 1
-         && info.views_layout.placements[0].view == 0
-         && info.views_layout.placements[0].dst.dims == dims);
+   CHECK(vulkan_srgb_to_unorm(VK_FORMAT_B8G8R8A8_UNORM)
+         == VK_FORMAT_UNDEFINED);
 }
 
 /* A screen load's chain is refused at its finalize once a new
@@ -4445,7 +4405,7 @@ int main(void)
    test_desktop_failure(true);
    test_compose_setup_failure();
    test_compose_member_failure();
-   test_compose_hw_unorm_view();
+   test_compose_hw_srgb();
    test_retirement_saturation();
    test_own_moved();
    test_xr_draw_unready();

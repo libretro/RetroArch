@@ -63,7 +63,6 @@ parts.append(function(shared, 'VV_FN(target_drop)'))
 parts.append(function(driver, 'vulkan_views_stack_canvas'))
 parts.append(function(driver, 'vulkan_views_placement_chain'))
 parts.append(function(driver, 'vulkan_srgb_to_unorm'))
-parts.append(function(driver, 'vulkan_hw_unorm_view'))
 parts.append(function(driver, 'vulkan_views_prepare_members_for'))
 frontend = (root / 'gfx/video_driver.c').read_text()
 for name in ('video_driver_views_layout_params', 'video_driver_views_layout',

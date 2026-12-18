@@ -335,9 +335,6 @@ struct vk_per_frame
     * frame read its views in place through; destroyed when the slot
     * next comes round, as the image may not outlive the frame */
    VkImageView hw_level_view;
-   /* UNORM twin of a core's 8-bit sRGB image for direct stack draws;
-    * destroyed with the slot like hw_level_view */
-   VkImageView hw_unorm_view;
    struct vk_buffer_chain vbo;         /* uint64_t alignment */
    struct vk_buffer_chain ubo;
    struct vk_descriptor_manager descriptor_manager;
@@ -7345,10 +7342,6 @@ static void vulkan_deinit_textures(vk_t *vk)
          vkDestroyImageView(vk->context->device,
                vk->swapchain[i].hw_level_view, NULL);
       vk->swapchain[i].hw_level_view = VK_NULL_HANDLE;
-      if (vk->swapchain[i].hw_unorm_view != VK_NULL_HANDLE)
-         vkDestroyImageView(vk->context->device,
-               vk->swapchain[i].hw_unorm_view, NULL);
-      vk->swapchain[i].hw_unorm_view = VK_NULL_HANDLE;
    }
 
    if (vk->default_texture.memory != VK_NULL_HANDLE)
@@ -13406,6 +13399,7 @@ static void vulkan_views_compose(vk_t *vk,
    unsigned slot       = d->layout
       ? (unsigned)(p - d->layout->placements) : 0;
    bool staged         = member && (d->shaded_members & (1u << slot));
+   bool encode         = false;
    unsigned style      = layer ? VIDEO_VIEWS_PLACEMENT_BLEND(flags)
       : RETRO_VIDEO_SCREEN_BLEND_NONE;
    struct vk_texture shaded, *tex;
@@ -13457,14 +13451,15 @@ static void vulkan_views_compose(vk_t *vk,
    }
    else
    {
+      VkFormat fmt;
       tex = d->direct;
-      if (     member && vk->chain->hw_unorm_view != VK_NULL_HANDLE
-            && vk->hw.image && tex->view == vk->hw.image->image_view)
-      {
-         shaded      = *tex;
-         shaded.view = vk->chain->hw_unorm_view;
-         tex         = &shaded;
-      }
+      fmt = tex->format;
+      if (     vk->hw.image && (tex->view == vk->hw.image->image_view
+               || tex->view == vk->chain->hw_level_view))
+         fmt = vk->hw.image->create_info.format;
+      /* A core's image may not allow a UNORM view: blend what the
+       * sRGB view decodes, encoded again. */
+      encode = member && vulkan_srgb_to_unorm(fmt) != VK_FORMAT_UNDEFINED;
       src = &(vk->views.map ? vk->views.map : map)->views[p->view];
    }
    vk->tracker.pipeline = VK_NULL_HANDLE;
@@ -13476,7 +13471,7 @@ static void vulkan_views_compose(vk_t *vk,
    opts[1] = (float)style;
    opts[2] = blank ? -1.0f
       : (float)(image && (map->image_argb & (1u << p->view)));
-   opts[3] = !nearest;
+   opts[3] = (float)(!nearest) + (encode ? 2.0f : 0.0f);
    vulkan_views_draw_stock(vk, tex, src, &vp, &sci, &mvp,
          nearest ? vk->samplers.nearest : vk->samplers.linear,
          member && (vk->views.on_unorm || vk->views.compose_direct)
@@ -13764,29 +13759,6 @@ static VkFormat vulkan_srgb_to_unorm(VkFormat format)
    }
 }
 
-/* Slot's UNORM view of a core's 8-bit sRGB image so direct stack draws
- * blend stored values; retired with the slot like hw_level_view. */
-static bool vulkan_hw_unorm_view(vk_t *vk)
-{
-   VkImageViewCreateInfo info;
-   VkFormat unorm;
-   if (     vk->movie_texture || !(vk->flags & VK_FLAG_HW_ENABLE)
-         || !vk->hw.image || !vk->hw.image->create_info.image)
-      return true;
-   unorm = vulkan_srgb_to_unorm(vk->hw.image->create_info.format);
-   if (unorm == VK_FORMAT_UNDEFINED)
-      return true;
-   if (vk->chain->hw_unorm_view != VK_NULL_HANDLE)
-      return true;
-   info = vk->hw.image->create_info;
-   /* Chained structures the core's call pointed to are not ours */
-   if (info.pNext)
-      return false;
-   info.format = unorm;
-   return vkCreateImageView(vk->context->device, &info, NULL,
-         &vk->chain->hw_unorm_view) == VK_SUCCESS;
-}
-
 /* Pick every target before recording the frame, so one failed member
  * can withdraw the entire stack without dropping the root or its preset. */
 static VIDEO_NOINLINE bool vulkan_views_prepare_members_for(vk_t *vk,
@@ -13811,15 +13783,7 @@ static VIDEO_NOINLINE bool vulkan_views_prepare_members_for(vk_t *vk,
          continue;
       fc = vulkan_views_placement_chain(info, p, chains, picks, direct);
       if (!fc)
-      {
-         if (     member && !(p->flags & VIDEO_VIEWS_PLACEMENT_IMAGE)
-               && !vulkan_hw_unorm_view(vk))
-         {
-            *shaded_out = 0;
-            return false;
-         }
          continue;
-      }
       if (!vulkan_filter_chain_use_final_target(fc, vk->views.compose_pass))
       {
          *shaded_out = 0;
@@ -18695,11 +18659,6 @@ static bool vulkan_frame(void *data, const void *frame,
    {
       vkDestroyImageView(vk->context->device, chain->hw_level_view, NULL);
       chain->hw_level_view = VK_NULL_HANDLE;
-   }
-   if (chain->hw_unorm_view != VK_NULL_HANDLE)
-   {
-      vkDestroyImageView(vk->context->device, chain->hw_unorm_view, NULL);
-      chain->hw_unorm_view = VK_NULL_HANDLE;
    }
 
    vulkan_descriptor_manager_reset(vk->context->device, manager);
