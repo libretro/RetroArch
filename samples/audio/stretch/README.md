@@ -43,6 +43,9 @@ The integer square root handles other targets and failed estimates.
 Integer overlap synthesis uses Q15 weights and nearest rounding, halfway away from zero.
 Both formats select scalar, SSE2 or NEON correlation at stream creation.
 Integer searches also select AVX2 when supported by the CPU and OS.
+On AVX hosts, float searches can score two adjacent windows in parallel,
+using one 128-bit half per window to preserve SSE2 accumulation order.
+The nominal window and unpaired candidates use the single-window routine.
 
 Fractional source advance is Q32 with rounding error at most half a Q32 unit
 per hop. Scheduling follows the nominal position, not the correlation offset,

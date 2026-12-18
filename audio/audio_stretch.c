@@ -24,7 +24,7 @@ struct audio_stretch
    unsigned channels, hop, radius, capacity, head, count, next;
    unsigned pending, read, tail_end, tail_read;
    uint32_t fraction, search_channels;
-   bool is_float, started, draining, source_gap, gap_reported;
+   bool is_float, started, draining, source_gap, gap_reported, pair_avx;
    size_t bytes, frame_bytes;
    void *ring, *overlap, *output, *reference, *search, *window;
    union
@@ -84,14 +84,49 @@ static AUDIO_SIMD_BASE int64_t astretch_corr_i_scalar(const int16_t *a,
 
 #if WSOLA_HAVE_SSE2 && !defined(AUDIO_STRETCH_SCALAR)
 #if defined(_MSC_VER) && !defined(__clang__) && _MSC_VER >= 1911 && !defined(_M_ARM64EC)
+#define ASTRETCH_AVX_TARGET __declspec(noinline)
 #define ASTRETCH_AVX2_TARGET __declspec(noinline)
 #elif (defined(__clang__) && !defined(_MSC_VER) && !defined(__SCE__)) || \
       (defined(__GNUC__) && !defined(__clang__) && __GNUC__ >= 5)
+#define ASTRETCH_AVX_TARGET __attribute__((target("avx")))
 #define ASTRETCH_AVX2_TARGET __attribute__((target("avx2")))
 #endif
 
 #ifdef ASTRETCH_AVX2_TARGET
 #include <immintrin.h>
+/* Each half scores one adjacent window in the same order as SSE2. */
+static ASTRETCH_AVX_TARGET void astretch_pair_avx(const float *a,
+      const float *b, unsigned n, double ae, double scores[2])
+{
+   unsigned i = 0, k;
+   float dots[8], energies[8];
+   __m256 vd = _mm256_setzero_ps(), ve = _mm256_setzero_ps();
+   for (; i + 4 <= n; i += 4)
+   {
+      __m128 ref = _mm_loadu_ps(a + i);
+      __m256 x = _mm256_insertf128_ps(_mm256_castps128_ps256(ref), ref, 1);
+      __m256 y = _mm256_insertf128_ps(_mm256_castps128_ps256(
+            _mm_loadu_ps(b + i)), _mm_loadu_ps(b + i + 1), 1);
+      vd = _mm256_add_ps(vd, _mm256_mul_ps(x, y));
+      ve = _mm256_add_ps(ve, _mm256_mul_ps(y, y));
+   }
+   _mm256_storeu_ps(dots, vd);
+   _mm256_storeu_ps(energies, ve);
+   for (k = 0; k < 2; k++)
+   {
+      unsigned j, p = 4 * k;
+      double dot = (double)dots[p] + dots[p + 1] + dots[p + 2] + dots[p + 3];
+      double be = (double)energies[p] + energies[p + 1] + energies[p + 2] + energies[p + 3];
+      for (j = i; j < n; j++)
+      {
+         double x = a[j], y = b[j + k];
+         dot += x * y;
+         be += y * y;
+      }
+      scores[k] = dot / sqrt(ae * be + 1.0e-30);
+   }
+}
+
 static ASTRETCH_AVX2_TARGET int64_t astretch_corr_i_avx2(const int16_t *a,
       const int16_t *b, unsigned n, uint64_t energy)
 {
@@ -163,6 +198,9 @@ static void astretch_select_correlation(audio_stretch_t *s, uint64_t features)
 {
    enum wsola_simd simd = WSOLA_SIMD_SCALAR;
    (void)features;
+#ifdef ASTRETCH_AVX_TARGET
+   s->pair_avx = (features & RETRO_SIMD_AVX) != 0;
+#endif
 #if !defined(AUDIO_STRETCH_SCALAR)
 #if WSOLA_HAVE_SSE2
    if (features & RETRO_SIMD_SSE2)
@@ -293,20 +331,37 @@ static unsigned astretch_search(audio_stretch_t *s)
             (const float*)seed, s->hop, energy_f);
       for (candidate = begin; candidate <= end; candidate++, window++)
       {
-         unsigned d = candidate > s->next ? candidate - s->next : s->next - candidate;
-         double score;
+         double scores[2];
+         unsigned k, count = 1;
          if (candidate == wrap)
             window = (const float*)s->ring;
-         if (!d)
+         if (candidate == s->next)
             continue;
-         score = s->correlation.f32((const float*)reference,
-               window, s->hop, energy_f);
-         if (score > score_f || (score == score_f && d < distance))
+#ifdef ASTRETCH_AVX_TARGET
+         if (s->pair_avx && candidate < end && candidate + 1 != wrap
+               && candidate + 1 != s->next)
          {
-            score_f = score;
-            best = candidate;
-            distance = d;
+            astretch_pair_avx((const float*)reference, window, s->hop,
+                  energy_f, scores);
+            count = 2;
          }
+         else
+#endif
+            scores[0] = s->correlation.f32((const float*)reference,
+                  window, s->hop, energy_f);
+         for (k = 0; k < count; k++)
+         {
+            unsigned pos = candidate + k;
+            unsigned d = pos > s->next ? pos - s->next : s->next - pos;
+            if (scores[k] > score_f || (scores[k] == score_f && d < distance))
+            {
+               score_f = scores[k];
+               best = pos;
+               distance = d;
+            }
+         }
+         candidate += count - 1;
+         window += count - 1;
       }
    }
    else

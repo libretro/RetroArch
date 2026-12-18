@@ -106,6 +106,39 @@ static void check_energy_roots(void)
    }
 }
 
+#ifdef ASTRETCH_AVX_TARGET
+static void check_float_pairs(void)
+{
+   audio_stretch_t state;
+   float a[513], b[514];
+   unsigned i, n, k;
+   uint64_t features = cpu_features_get();
+   state.is_float = true;
+   astretch_select_correlation(&state, RETRO_SIMD_SSE2);
+   if (state.pair_avx)
+      failures++;
+   astretch_select_correlation(&state, features);
+   if (state.pair_avx != ((features & RETRO_SIMD_AVX) != 0))
+      failures++;
+   if (!state.pair_avx)
+      return;
+   for (i = 0; i < 513; i++)
+   {
+      a[i] = sample_value(4, i) / 32768.0f;
+      b[i] = sample_value(4, i) / 32768.0f;
+   }
+   b[513] = -1.0f;
+   for (n = 1; n <= 512; n++)
+   {
+      double scores[2];
+      astretch_pair_avx(a + 1, b + 1, n, 17.0, scores);
+      for (k = 0; k < 2; k++)
+         if (scores[k] != wsola_corr_sse2(a + 1, b + 1 + k, n, 17.0))
+            failures++;
+   }
+}
+#endif
+
 static void correlation_oracle(void)
 {
    audio_stretch_t state;
@@ -224,6 +257,9 @@ int main(void)
    static const unsigned channels[] = {1, 2, 6, 8, 11};
    unsigned r, ch, lane, head, next, pattern, f, c;
    check_energy_roots();
+#ifdef ASTRETCH_AVX_TARGET
+   check_float_pairs();
+#endif
    correlation_oracle();
    check_seed_at_wrap();
    for (r = 0; r < sizeof(rates) / sizeof(rates[0]); r++)
