@@ -2038,7 +2038,12 @@ static void check_front_view(void)
          CHECK(actual[34] == 9.0f);
          CHECK(!memcmp(scratch, untouched, sizeof(scratch)));
       }
-      audio_driver_front_make(&st, scratch, 17, borrowed);
+      CHECK(audio_driver_front_make(&st, scratch, 17, borrowed) == scratch);
+      CHECK(!audio_driver_front_make(&st, packed, 17, borrowed));
+      CHECK(!audio_driver_front_make(&st, packed, 17, NULL));
+      st.sample_accum = scratch;
+      CHECK(audio_driver_front_make(&st, scratch, 17, NULL) == scratch);
+      st.sample_accum = NULL;
       CHECK(!memcmp(packed, scratch, sizeof(packed)));
    }
 }

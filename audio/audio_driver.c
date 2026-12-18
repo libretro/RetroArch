@@ -6185,13 +6185,17 @@ struct audio_front_view
    unsigned stride;
 };
 
-static INLINE void audio_driver_front_make(audio_driver_state_t *st,
+/* Return writable storage only for fronts owned by this flush. */
+static INLINE int16_t *audio_driver_front_make(audio_driver_state_t *st,
       const void *data, size_t frames, const struct audio_front_view *view)
 {
    if (view && data == view->dst)
+   {
       audio_gather_fronts_s16(view->dst, view->src, view->stride, frames);
-   else
-      audio_driver_fold_make(st, data, frames);
+      return view->dst;
+   }
+   audio_driver_fold_make(st, data, frames);
+   return data == st->sample_accum ? st->sample_accum : NULL;
 }
 
 /* The int16 batch @data to float in input_data: where it is a fold not
@@ -6450,15 +6454,9 @@ static void audio_driver_flush_view(audio_driver_state_t *audio_st,
          void *output;
          bool     synth_on    = midi_driver_synth_active()
                && audio_st->synth_buf && audio_st->input_data_int16;
-         /* Writable view of the input for the synth sum and the DSP
-          * chain. The single-sample accumulator is this driver's own
-          * buffer and is discarded when the flush returns, so it can be
-          * modified in place; any other source is a core's const buffer
-          * and is copied into the scratch on first use. */
-         int16_t *work        = (rs_in == audio_st->sample_accum)
-               ? audio_st->sample_accum : NULL;
-
-         audio_driver_front_make(audio_st, data, samples >> 1, view);
+         /* The gathered fronts and sample accumulator are discarded after
+          * this flush. Synth and DSP can modify either in place. */
+         int16_t *work = audio_driver_front_make(audio_st, data, rs_frames, view);
          audio_st->stat_frontend_is_float = false;
 
          /* If an in-process synth is sounding, render its PCM at the input
