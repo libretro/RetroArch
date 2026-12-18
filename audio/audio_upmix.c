@@ -303,27 +303,48 @@ static INLINE void downmix_store_f32_sse2(float *out, int16_t *pcm,
 }
 
 #if !defined(__FAST_MATH__) && !defined(_M_FP_FAST)
+static INLINE __m128 downmix_six_pair_sse2(const float *in, const __m128 *g, bool reverse)
+{
+   /* Two frames fill three vectors. The middle vector holds the
+    * last pair of frame A and the first pair of frame B. */
+   __m128 a = _mm_loadu_ps(in);
+   __m128 b = _mm_loadu_ps(in + 4);
+   __m128 c = _mm_loadu_ps(in + 8);
+   __m128 acc = _mm_setzero_ps();
+   if (reverse)
+   {
+      acc = _mm_add_ps(acc, _mm_mul_ps(_mm_shuffle_ps(b, a, 0x0a), g[0]));
+      acc = _mm_add_ps(acc, _mm_mul_ps(_mm_shuffle_ps(b, a, 0x5f), g[1]));
+      acc = _mm_add_ps(acc, _mm_mul_ps(_mm_shuffle_ps(c, a, 0xa0), g[2]));
+      acc = _mm_add_ps(acc, _mm_mul_ps(_mm_shuffle_ps(c, a, 0xf5), g[3]));
+      acc = _mm_add_ps(acc, _mm_mul_ps(_mm_shuffle_ps(c, b, 0x0a), g[4]));
+      acc = _mm_add_ps(acc, _mm_mul_ps(_mm_shuffle_ps(c, b, 0x5f), g[5]));
+   }
+   else
+   {
+      acc = _mm_add_ps(acc, _mm_mul_ps(_mm_shuffle_ps(a, b, 0xa0), g[0]));
+      acc = _mm_add_ps(acc, _mm_mul_ps(_mm_shuffle_ps(a, b, 0xf5), g[1]));
+      acc = _mm_add_ps(acc, _mm_mul_ps(_mm_shuffle_ps(a, c, 0x0a), g[2]));
+      acc = _mm_add_ps(acc, _mm_mul_ps(_mm_shuffle_ps(a, c, 0x5f), g[3]));
+      acc = _mm_add_ps(acc, _mm_mul_ps(_mm_shuffle_ps(b, c, 0xa0), g[4]));
+      acc = _mm_add_ps(acc, _mm_mul_ps(_mm_shuffle_ps(b, c, 0xf5), g[5]));
+   }
+   return acc;
+}
+
 /* Keep the six-channel loop separate to limit register pressure in
  * the other channel counts. */
 #if defined(__GNUC__)
 __attribute__((noinline))
 #endif
 static size_t downmix_six_f32_sse2(float *out, int16_t *pcm, const float *in,
-      size_t frames, const __m128 *g, bool reverse, unsigned stride)
+      size_t frames, const __m128 *__restrict g, bool reverse, unsigned stride)
 {
-   size_t first = reverse ? 6 : 0;
-   size_t second = reverse ? 0 : 6;
-   size_t f = 0;
-   for (; f + 2 <= frames; f += 2, in += 12)
+   size_t f;
+   for (f = 0; f + 2 <= frames; f += 2, in += 12)
    {
       size_t o = (reverse ? frames - f - 2 : f) * stride;
-      __m128 acc = downmix_four_channels_sse2(_mm_setzero_ps(),
-            in + first, in + second, g);
-      /* Load only the final pair of each frame at the span end. */
-      __m128 xy = _mm_loadl_pi(_mm_setzero_ps(), (const __m64*)(in + first + 4));
-      xy = _mm_loadh_pi(xy, (const __m64*)(in + second + 4));
-      acc = _mm_add_ps(acc, _mm_mul_ps(_mm_shuffle_ps(xy, xy, 0xa0), g[4]));
-      acc = _mm_add_ps(acc, _mm_mul_ps(_mm_shuffle_ps(xy, xy, 0xf5), g[5]));
+      __m128 acc = downmix_six_pair_sse2(in, g, reverse);
       downmix_store_f32_sse2(out, pcm, o, stride, acc);
    }
    return f;
@@ -390,18 +411,7 @@ static size_t downmix_forward_f32_sse2(float *out, const float *in,
 #endif
       for (f = 0; f + 2 <= frames; f += 2, in += 12, out += 2 * stride)
       {
-         /* Two frames fill three vectors. The middle vector holds the
-          * last pair of frame A and the first pair of frame B. */
-         __m128 a = _mm_loadu_ps(in);
-         __m128 b = _mm_loadu_ps(in + 4);
-         __m128 c = _mm_loadu_ps(in + 8);
-         __m128 acc = _mm_setzero_ps();
-         acc = _mm_add_ps(acc, _mm_mul_ps(_mm_shuffle_ps(a, b, 0xa0), g[0]));
-         acc = _mm_add_ps(acc, _mm_mul_ps(_mm_shuffle_ps(a, b, 0xf5), g[1]));
-         acc = _mm_add_ps(acc, _mm_mul_ps(_mm_shuffle_ps(a, c, 0x0a), g[2]));
-         acc = _mm_add_ps(acc, _mm_mul_ps(_mm_shuffle_ps(a, c, 0x5f), g[3]));
-         acc = _mm_add_ps(acc, _mm_mul_ps(_mm_shuffle_ps(b, c, 0xa0), g[4]));
-         acc = _mm_add_ps(acc, _mm_mul_ps(_mm_shuffle_ps(b, c, 0xf5), g[5]));
+         __m128 acc = downmix_six_pair_sse2(in, g, false);
          downmix_store_two(out, &acc, stride, sizeof(float));
       }
       return f;
