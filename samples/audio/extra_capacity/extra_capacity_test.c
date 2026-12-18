@@ -1072,6 +1072,42 @@ static void check_direct_narrow_scratch(void)
 }
 #endif
 
+static void check_headphone_scratch(void)
+{
+   static audio_driver_state_t st;
+   unsigned ch;
+   st.resampler = &sinc_resampler;
+   st.resampler_quality = RESAMPLER_QUALITY_NORMAL;
+   st.src_ratio_orig = 1;
+   for (ch = 1; ch <= 6; ch++)
+   {
+      unsigned pos = ((1u << ch) - 1) << 2;
+      size_t capacity;
+      void *history;
+      st.virtualize = true;
+      st.out_layout = AUDIO_LAYOUT_STEREO;
+      st.out_channels = 2;
+      CHECK(audio_driver_extra_prepare(&st, ch, pos, 128, true, false));
+      CHECK(st.extra.out_f && !st.extra.out_i);
+      CHECK((st.extra.pair_in != NULL) == (ch != 2));
+      memset(st.extra.in_f, 0, 128 * ch * sizeof(float));
+      st.extra.pending = true;
+      audio_driver_extra_resample(&st, 1.25, 128, false);
+      CHECK(st.extra.out_frames && st.extra.read_f == st.extra.out_f);
+      capacity = st.extra.cap_out;
+      history = st.extra.res[0];
+      /* A shorter speaker batch must still cover the retained capacity. */
+      st.virtualize = false;
+      st.out_layout = AUDIO_LAYOUT_7POINT1;
+      st.out_channels = 8;
+      CHECK(audio_driver_extra_prepare(&st, ch, pos, 7, true, false));
+      CHECK(allocation_size(st.extra.out_i) == capacity * ch * sizeof(int16_t));
+      CHECK(st.extra.res[0] == history);
+      audio_driver_extra_free(&st);
+      CHECK(live_allocations() == 0);
+   }
+}
+
 static void check_borrowed_input_storage(void)
 {
    static audio_driver_state_t st;
@@ -1647,6 +1683,7 @@ static void check_borrowed_surround_remap(void)
             from[route], floating, packed));
       audio_driver_extra_resample(&st, 1, 7, true);
       CHECK(span.borrow_extras == (!floating || float_device || st.virtualize));
+      if (st.virtualize && !st.extra.res_int16) CHECK(!st.extra.out_i);
       ref.extra.channels = ch;
       ref.extra.positions = from[route] & ~AUDIO_LAYOUT_STEREO;
       ref.extra.read_i = compact_i;
@@ -2620,6 +2657,7 @@ int main(void)
    check_multichannel_alignment(true);
    check_scratch_lifecycle();
    check_pair_input_after_output_growth();
+   check_headphone_scratch();
    check_borrowed_input_storage();
 #ifdef __SSE2__
    check_direct_narrow_scratch();

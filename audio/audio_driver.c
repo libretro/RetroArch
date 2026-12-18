@@ -1730,7 +1730,9 @@ static bool audio_driver_extra_prepare_input(audio_driver_state_t *audio_st,
       }
    }
    /* Direct narrowing writes into the device stage without PCM scratch. */
-   need_pcm = int16_path || !(AUDIO_FLAGS_GET(audio_st) & AUDIO_FLAG_USE_FLOAT);
+   /* Headphones narrow only the final stereo mix, even on a PCM device. */
+   need_pcm = int16_path || (!(AUDIO_FLAGS_GET(audio_st) & AUDIO_FLAG_USE_FLOAT)
+         && !(audio_st->virtualize && audio_st->out_channels <= 2));
 #ifdef __SSE2__
    if (!int16_path && need_pcm && audio_driver_can_narrow_surround(audio_st))
       need_pcm = false;
