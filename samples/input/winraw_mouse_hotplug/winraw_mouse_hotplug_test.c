@@ -32,6 +32,7 @@
 /* ---- the list of devices, as the test says ---------------------- */
 static HANDLE   fake_mice[8];
 static unsigned fake_mice_n;
+static unsigned extra_hids;
 static unsigned list_calls;   /* times the list was fetched */
 
 static UINT WINAPI fake_GetRawInputDeviceList(PRAWINPUTDEVICELIST list,
@@ -39,18 +40,21 @@ static UINT WINAPI fake_GetRawInputDeviceList(PRAWINPUTDEVICELIST list,
 {
    unsigned i;
    (void)size;
-   if (!list)
-   {
-      *count = fake_mice_n;
-      return 0;
-   }
    list_calls++;
+   if (!list || *count < fake_mice_n + extra_hids)
+   {
+      *count = fake_mice_n + extra_hids;
+      SetLastError(ERROR_INSUFFICIENT_BUFFER);
+      return list ? (UINT)-1 : 0;
+   }
    for (i = 0; i < fake_mice_n && i < *count; i++)
    {
       list[i].hDevice = fake_mice[i];
       list[i].dwType  = RIM_TYPEMOUSE;
    }
-   return fake_mice_n;
+   for (; i < fake_mice_n + extra_hids; i++)
+      list[i].dwType = RIM_TYPEHID;
+   return fake_mice_n + extra_hids;
 }
 #define GetRawInputDeviceList fake_GetRawInputDeviceList
 
@@ -227,6 +231,7 @@ int main(void)
    fake_mice[0] = M(1);
    fake_mice_n  = 1;
    wr = (winraw_input_t*)winraw_init("null");
+   CHECK(list_calls == 1, "startup made %u device list calls, want one", list_calls);
    CHECK(wr && wr->mouse_cnt == 1, "start with one mouse");
    if (!wr)
       return 1;
@@ -309,8 +314,12 @@ int main(void)
          "two new mice in quick succession: %u fetches, %u in the list",
          list_calls - calls, wr->mouse_cnt);
    Sleep(1100);
+   /* More devices than fit in the borrowed list. */
+   extra_hids = 40;
+   calls = list_calls;
    move(M(4), 1, 0);
    winraw_poll(wr);
+   CHECK(list_calls == calls + 2, "large list should need one retry");
    CHECK(wr->mouse_cnt == 4, "the fourth mouse was not picked up after the second had passed");
    printf("   ok   the list is made again at most once a second, and the mouse that had to wait is picked up after\n");
 

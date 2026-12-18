@@ -34,6 +34,7 @@ extern "C" {
 #include <compat/strl.h>
 #include <string/stdstring.h>
 #include <retro_atomic.h>
+#include "../common/win_raw_device_list.h"
 #include "winraw_mouse_pending.h"
 #include "winraw_mouse_buttons.h"
 
@@ -844,7 +845,8 @@ static void winraw_push_names_task(
  * - one that is part of a device with a USB boot keyboard on it and
  *   no boot mouse: a keyboard that can send pointer events. Where it
  *   is not known what a part is, it is taken for a mouse. */
-static bool winraw_init_devices(winraw_mouse_t **mice, unsigned *mouse_cnt)
+static bool winraw_init_devices(winraw_mouse_t **mice, unsigned *mouse_cnt,
+      const RAWINPUTDEVICELIST *devs, UINT dev_cnt)
 {
    UINT i;
    POINT crs_pos;
@@ -855,20 +857,8 @@ static bool winraw_init_devices(winraw_mouse_t **mice, unsigned *mouse_cnt)
    bool *unlisted           = NULL;
    winraw_mouse_t *mice_r   = NULL;
    unsigned mouse_cnt_r     = 0;
-   RAWINPUTDEVICELIST *devs = NULL;
-   UINT dev_cnt             = 0;
-   UINT r                   = GetRawInputDeviceList(
-         NULL, &dev_cnt, sizeof(RAWINPUTDEVICELIST));
 
-   if (r == (UINT)-1)
-      goto error;
-
-   if (!(devs = (RAWINPUTDEVICELIST*)malloc(
-         dev_cnt * sizeof(RAWINPUTDEVICELIST))))
-      goto error;
-
-   if ((dev_cnt = GetRawInputDeviceList(devs,
-         &dev_cnt, sizeof(RAWINPUTDEVICELIST))) == (UINT)-1)
+   if (!devs)
       goto error;
 
    for (i = 0; i < dev_cnt; ++i)
@@ -1017,14 +1007,12 @@ static bool winraw_init_devices(winraw_mouse_t **mice, unsigned *mouse_cnt)
    winraw_push_names_task(mice_r, ids, unlisted, NULL, mouse_cnt_r);
    free(ids);
    free(unlisted);
-   free(devs);
 
    return true;
 
 error:
    free(ids);
    free(unlisted);
-   free(devs);
    free(mice_r);
    *mice      = NULL;
    *mouse_cnt = 0;
@@ -1078,13 +1066,12 @@ static retro_atomic_int_t winraw_devices_changed;
  * not. The listed keyboards' names are asked for here and reach the
  * menu's Information > Input Information when the task is done; a
  * device that gives no name goes by what Windows calls it. */
-static void winraw_keyboards_list(winraw_input_t *wr)
+static void winraw_keyboards_list(winraw_input_t *wr,
+      const RAWINPUTDEVICELIST *devs, UINT dev_cnt)
 {
    UINT i;
    unsigned k, o, g, bit;
    unsigned n               = 0, total = 0;
-   RAWINPUTDEVICELIST *devs = NULL;
-   UINT dev_cnt             = 0;
    /* the list as it was, for what carries over and what does not */
    unsigned old_cnt         = wr->kb_cnt;
    HANDLE   old_kbs[WINRAW_KB_RAW_MAX];
@@ -1107,14 +1094,7 @@ static void winraw_keyboards_list(winraw_input_t *wr)
    wr->kb_cnt = 0;
    wr->kg_cnt = 0;
 
-   if (GetRawInputDeviceList(NULL, &dev_cnt,
-            sizeof(RAWINPUTDEVICELIST)) == (UINT)-1 || !dev_cnt)
-      goto done;
-   if (!(devs = (RAWINPUTDEVICELIST*)malloc(
-         dev_cnt * sizeof(RAWINPUTDEVICELIST))))
-      goto done;
-   if ((dev_cnt = GetRawInputDeviceList(devs,
-         &dev_cnt, sizeof(RAWINPUTDEVICELIST))) == (UINT)-1)
+   if (!dev_cnt)
       goto done;
 
    for (i = 0; i < dev_cnt; i++)
@@ -1210,7 +1190,6 @@ static void winraw_keyboards_list(winraw_input_t *wr)
    }
 
 done:
-   free(devs);
    /* the ports' keyboards are looked up in the new list */
    input_keyboard_pins_set_devices((const char (*)[64])pins, wr->kg_cnt);
 
@@ -1266,6 +1245,24 @@ done:
    winraw_push_names_task(NULL, NULL, NULL, req, wr->kg_cnt);
 }
 
+/* Startup lists mice and keyboards from the same snapshot. A hotplug
+ * refresh can request either list alone. Neither reader retains devs. */
+static bool winraw_list_devices(winraw_input_t *keyboards,
+      winraw_mouse_t **mice, unsigned *mouse_cnt)
+{
+   RAWINPUTDEVICELIST local_raw[32];
+   UINT count = 0;
+   RAWINPUTDEVICELIST *devs = win_raw_device_list_read(local_raw,
+         ARRAY_SIZE(local_raw), &count);
+   bool ok = !mice || winraw_init_devices(mice, mouse_cnt, devs, count);
+
+   if (ok && keyboards)
+      winraw_keyboards_list(keyboards, devs, count);
+   if (devs != local_raw)
+      free(devs);
+   return ok;
+}
+
 /* Whether a key is down on one keyboard's own state. */
 static INLINE bool winraw_kb_own_pressed(const uint8_t *own, unsigned mcode)
 {
@@ -1313,7 +1310,7 @@ static void winraw_keyboards_refresh(winraw_input_t *wr)
       return;
    wr->kb_refresh_tick = now ? now : 1;
 
-   winraw_keyboards_list(wr);
+   winraw_list_devices(wr, NULL, NULL);
    for (i = 0; i < wr->kb_cnt; i++)
       if (wr->kbs[i] == wr->kb_unknown)
          found = true;
@@ -1902,7 +1899,7 @@ static void winraw_mice_refresh(winraw_input_t *wr)
       return;
    wr->mouse_refresh_tick   = now ? now : 1;
 
-   if (!winraw_init_devices(&new_all, &new_cnt))
+   if (!winraw_list_devices(NULL, &new_all, &new_cnt))
       return;
 
    for (i = 0; i < new_cnt; i++)
@@ -1962,9 +1959,8 @@ static void *winraw_init(const char *joypad_driver)
    input_keymaps_init_keyboard_lut(rarch_key_map_winraw);
 
    /* The window is made by the first poll, on the thread that polls. */
-   if (!winraw_init_devices(&g_mice, &wr->mouse_cnt))
+   if (!winraw_list_devices(wr, &g_mice, &wr->mouse_cnt))
       goto error;
-   winraw_keyboards_list(wr);
    return wr;
 
 error:
@@ -2300,7 +2296,7 @@ static void winraw_poll(void *data)
    if (     retro_atomic_load_relaxed_int(&winraw_devices_changed)
          && retro_atomic_exchange_int(&winraw_devices_changed, 0))
    {
-      winraw_keyboards_list(wr);
+      winraw_list_devices(wr, NULL, NULL);
       wr->kb_refresh_tick = GetTickCount();
       wr->kb_unknown_seen = false;
       wr->kb_not_listed   = NULL;

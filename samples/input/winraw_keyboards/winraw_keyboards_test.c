@@ -79,12 +79,12 @@ static UINT WINAPI fake_GetRawInputDeviceList(PRAWINPUTDEVICELIST list,
 {
    unsigned i;
    (void)size;
+   list_calls++;
    if (!list)
    {
       *count = fake_devs_n;
       return 0;
    }
-   list_calls++;
    for (i = 0; i < fake_devs_n && i < *count; i++)
    {
       list[i].hDevice = fake_devs[i].h;
@@ -443,6 +443,7 @@ int main(void)
    /* ---- two keyboards and a mouse when the driver starts --------- */
    devices(3, K(2), M(1), K(1));
    wr = (winraw_input_t*)winraw_init("null");
+   CHECK(list_calls == 1, "startup made %u device list calls, want one", list_calls);
    CHECK(wr != NULL, "the driver did not start");
    if (!wr)
       return 1;
