@@ -13409,6 +13409,45 @@ static INLINE bool audio_driver_pipe_widen_sparse(void *output, const void *inpu
    }
    if (channels == 4 && layout == AUDIO_LAYOUT_QUAD)
    {
+#if defined(__SSE2__) && AUDIO_PIPE_CANON_CHANNELS == 11
+      if (audio_upmix_simd_enabled)
+      {
+         /* Leave center and LFE silent between the front and back pairs.
+          * The final store overlaps only silent slots. */
+         const __m128i zero = _mm_setzero_si128();
+         if (floating)
+            for (f = 0; f < frames; f++)
+            {
+               uint8_t *out = dst + f * AUDIO_PIPE_CANON_CHANNELS * sizeof(float);
+               const uint8_t *in = src + f * 4 * sizeof(float);
+               __m128i front = _mm_loadl_epi64((const __m128i*)in);
+               __m128i back = _mm_loadl_epi64((const __m128i*)(in + 8));
+               _mm_storeu_si128((__m128i*)out, front);
+               _mm_storeu_si128((__m128i*)(out + 16), back);
+               _mm_storeu_si128((__m128i*)(out + 28), zero);
+            }
+         else
+         {
+            for (f = 0; f + 2 <= frames; f += 2)
+            {
+               uint8_t *out = dst + f * AUDIO_PIPE_CANON_CHANNELS * sizeof(int16_t);
+               __m128i pairs = _mm_loadu_si128((const __m128i*)(src + f * 8));
+               _mm_storeu_si128((__m128i*)out, _mm_unpacklo_epi32(pairs, zero));
+               _mm_storel_epi64((__m128i*)(out + 14), zero);
+               _mm_storeu_si128((__m128i*)(out + 22), _mm_unpackhi_epi32(pairs, zero));
+               _mm_storel_epi64((__m128i*)(out + 36), zero);
+            }
+            if (f < frames)
+            {
+               uint8_t *out = dst + f * AUDIO_PIPE_CANON_CHANNELS * sizeof(int16_t);
+               __m128i pairs = _mm_loadl_epi64((const __m128i*)(src + f * 8));
+               _mm_storeu_si128((__m128i*)out, _mm_unpacklo_epi32(pairs, zero));
+               _mm_storel_epi64((__m128i*)(out + 14), zero);
+            }
+         }
+         return true;
+      }
+#endif
       if (floating)
          for (f = 0; f < frames; f++)
          {
