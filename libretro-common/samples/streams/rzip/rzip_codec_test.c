@@ -81,6 +81,102 @@ static bool read_back(const char *path, const uint8_t *data, size_t len, double 
    return ok;
 }
 
+/* A frontend with short headers, optional chunk loans and a stalled
+ * suffix. Poison the previous loan on every subsequent read. */
+static uint8_t *packed;
+static uint8_t loan[2 * RZIP_DEFAULT_CHUNK_SIZE];
+static size_t packed_len, cursor, limit, loan_bytes, read_bytes;
+static bool stall;
+
+static int64_t RETRO_CALLCONV read_piece(struct retro_vfs_file_handle *f,
+      void *dst, uint64_t len)
+{
+   if (loan_bytes && stall)
+      return 0;
+   if (len > 997)
+      len = 997;
+   if (len <= 20 && len > 2)
+      len = 2;
+   if (len > packed_len - cursor)
+      len = packed_len - cursor;
+   memset(loan, 0xff, 13);
+   memcpy(dst, packed + cursor, (size_t)len);
+   cursor += (size_t)len;
+   read_bytes += (size_t)len;
+   return (int64_t)len;
+}
+
+static int64_t RETRO_CALLCONV lend_piece(struct retro_vfs_file_handle *f,
+      uint64_t len, const uint8_t **ptr)
+{
+   if (!limit)
+      return -1;
+   if (len > limit)
+      len = limit;
+   if (len > packed_len - cursor)
+      return 0;
+   memcpy(loan, packed + cursor, (size_t)len);
+   *ptr = loan;
+   loan_bytes += (size_t)len;
+   cursor += (size_t)len;
+   return (int64_t)len;
+}
+
+static int64_t RETRO_CALLCONV rewind_raw(struct retro_vfs_file_handle *f,
+      int64_t offset, int origin)
+{
+   if (offset || origin != RETRO_VFS_SEEK_POSITION_START)
+      return -1;
+   cursor = 0;
+   return 0;
+}
+
+static void check_loans(const char *path, const uint8_t *data, size_t len)
+{
+   struct retro_vfs_interface v = {0};
+   struct retro_vfs_interface_info info = {7, &v};
+   int64_t size;
+   void *input = NULL;
+   unsigned i;
+   if (!filestream_read_file(path, &input, &size))
+   {
+      CHECK(false, "cannot load compressed fixture");
+      return;
+   }
+   packed = (uint8_t*)input;
+   packed_len = (size_t)size;
+   v.read = read_piece;
+   v.view = lend_piece;
+   filestream_vfs_init(&info);
+   for (i = 0; i < 4; i++)
+   {
+      double ms;
+      cursor = loan_bytes = read_bytes = 0;
+      limit = i == 0 ? 0 : i == 1 ? sizeof(loan) : 13;
+      stall = i == 3;
+      if (stall)
+      {
+         void *out = NULL;
+         int64_t got = 0;
+         CHECK(!rzipstream_read_file(path, &out, &got) && !out && got == -1,
+               "stalled suffix accepted");
+         free(out);
+      }
+      else
+      {
+         CHECK(read_back(path, data, len, &ms) && cursor == packed_len
+               && read_bytes + loan_bytes == packed_len,
+               "incorrect loan or short read, mode %u", i);
+         CHECK(!limit || loan_bytes, "no compressed bytes borrowed");
+         CHECK(i != 1 || read_bytes == 20 + 4 * (len / RZIP_DEFAULT_CHUNK_SIZE),
+               "full loan copied through read");
+      }
+   }
+   info.iface = NULL;
+   filestream_vfs_init(&info);
+   free(input);
+}
+
 /* Written through the stream in writes of @quantum bytes, as the save
  * task writes */
 static bool write_in(const char *path, const uint8_t *data, size_t len,
@@ -190,6 +286,8 @@ int main(void)
    rzipstream_set_write_codec(RZIP_CODEC_ZSTD);
    CHECK(read_back(p1, data, n, &r1), "a deflate file did not read with zstd set for writing");
 
+   check_loans(p1, data, n);
+   check_loans(p2, data, n);
    printf("   read through the stream in any quantum, whole chunks or not\n");
    {
       static const size_t quanta[] = { 1, 4095, 100 * 1024,
@@ -231,6 +329,20 @@ int main(void)
    CHECK(st && !rzipstream_is_compressed(st), "an uncompressed file is reported compressed");
    if (st) rzipstream_close(st);
    CHECK(read_back(pr, data, n, &rr), "the uncompressed file did not read back");
+   {
+      struct retro_vfs_interface v = {0};
+      struct retro_vfs_interface_info info = {7, &v};
+      v.read = read_piece;
+      v.seek = rewind_raw;
+      cursor = read_bytes = loan_bytes = 0;
+      stall = false;
+      packed = data;
+      packed_len = n;
+      filestream_vfs_init(&info);
+      CHECK(read_back(pr, data, n, &rr) && cursor == n, "short raw reads");
+      info.iface = NULL;
+      filestream_vfs_init(&info);
+   }
    (void)wr;
 
    printf("   the setting's default here is zstd\n");

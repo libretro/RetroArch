@@ -197,6 +197,22 @@ struct rzipstream
 
 /* Header Functions */
 
+/* Fill a fixed-size field, preserving the short raw-file probe at EOF. */
+static int64_t rzipstream_read_bytes(RFILE *file, uint8_t *dst, size_t len)
+{
+   size_t done = 0;
+   while (done < len)
+   {
+      int64_t n = filestream_read(file, dst + done, len - done);
+      if (n < 0 || (uint64_t)n > len - done)
+         return -1;
+      if (!n)
+         break;
+      done += (size_t)n;
+   }
+   return (int64_t)done;
+}
+
 /* Reads header information from RZIP file
  * > Detects whether file is compressed or
  *   uncompressed data
@@ -204,18 +220,14 @@ struct rzipstream
  *   file/chunk sizes */
 static bool rzipstream_read_file_header(rzipstream_t *stream)
 {
-   unsigned i;
    int64_t length;
    uint8_t header_bytes[RZIP_HEADER_SIZE];
 
    if (!stream)
       return false;
 
-   for (i = 0; i < RZIP_HEADER_SIZE; i++)
-      header_bytes[i] = 0;
-
    /* Attempt to read header bytes */
-   if ((length = filestream_read(stream->file,
+   if ((length = rzipstream_read_bytes(stream->file,
         header_bytes, sizeof(header_bytes))) <= 0)
       return false;
 
@@ -240,7 +252,8 @@ static bool rzipstream_read_file_header(rzipstream_t *stream)
        || (header_bytes[7] !=           35)) /* # */
    {
       /* Reset file to start */
-      filestream_seek(stream->file, 0, SEEK_SET);
+      if (filestream_seek(stream->file, 0, SEEK_SET) < 0)
+         return false;
       /* Get 'raw' file size */
       stream->size          = filestream_get_size(stream->file);
       stream->is_compressed = false;
@@ -464,23 +477,10 @@ static bool rzipstream_init_stream(
       if (!(stream->inflate_stream = stream->inflate_backend->stream_new()))
          return false;
 
-      /* Buffers
-       * > Input: compressed
-       * > Output: uncompressed
-       * Note 1: Actual compressed chunk sizes are read
-       *         from the file - just allocate a sensible
-       *         default to minimise memory reallocations
-       * Note 2: If file header is valid, output buffer
-       *         should have a size of exactly stream->chunk_size.
-       *         Allocate some additional space, just for
-       *         redundant safety... */
-      stream->in_buf_size  = stream->chunk_size * 2;
+      /* A complete VFS loan needs no input scratch. Whole chunks
+       * inflate into the caller's destination without output scratch. */
       stream->out_buf_size = stream->chunk_size + (stream->chunk_size >> 2);
-
-      /* Redundant safety check */
-      if (   (stream->in_buf_size  == 0)
-          || (stream->out_buf_size == 0))
-         return false;
+      return true;
    }
 
    /* Allocate buffers */
@@ -622,7 +622,8 @@ rzipstream_t* rzipstream_open(const char *path, unsigned mode)
 static bool rzipstream_inflate_chunk(rzipstream_t *stream,
       uint8_t *dst, uint32_t dst_size, uint32_t *written)
 {
-   unsigned i;
+   const uint8_t *src = NULL;
+   int64_t got;
    uint8_t chunk_header_bytes[RZIP_CHUNK_HEADER_SIZE];
    uint32_t compressed_chunk_size;
    uint32_t inflate_read;
@@ -632,13 +633,8 @@ static bool rzipstream_inflate_chunk(rzipstream_t *stream,
    if (!stream || !stream->inflate_backend || !stream->inflate_stream)
       return false;
 
-   for (i = 0; i < RZIP_CHUNK_HEADER_SIZE; i++)
-      chunk_header_bytes[i] = 0;
-
-   /* Attempt to read chunk header bytes */
-   if (filestream_read(
-         stream->file, chunk_header_bytes, sizeof(chunk_header_bytes)) !=
-         RZIP_CHUNK_HEADER_SIZE)
+   if (rzipstream_read_bytes(stream->file, chunk_header_bytes,
+            sizeof(chunk_header_bytes)) != RZIP_CHUNK_HEADER_SIZE)
       return false;
 
    /* Get size of next compressed chunk */
@@ -653,38 +649,42 @@ static bool rzipstream_inflate_chunk(rzipstream_t *stream,
     * counterpart by more than zlib's small worst-case overhead.  Cap
     * at twice the declared chunk_size (which is itself already
     * sanity-capped on header read) to reject malformed inputs that
-    * would otherwise provoke multi-gigabyte calloc() calls on each
+    * would otherwise provoke multi-gigabyte allocations on each
     * chunk read. */
    if (compressed_chunk_size > stream->chunk_size * 2)
       return false;
 
-   /* Resize input buffer, if required */
-   if (compressed_chunk_size > stream->in_buf_size)
-   {
-      free(stream->in_buf);
-      stream->in_buf      = NULL;
-
-      stream->in_buf_size = compressed_chunk_size;
-      stream->in_buf      = (uint8_t *)calloc(stream->in_buf_size, 1);
-      if (!stream->in_buf)
-         return false;
-
-      /* Note: Uncompressed data size is fixed, and read
-       * from the file header - we therefore don't attempt
-       * to resize the output buffer (if it's too small, then
-       * that's an error condition) */
-   }
-
-   /* Read compressed chunk from file */
-   if (filestream_read(
-         stream->file, stream->in_buf, compressed_chunk_size) !=
-         compressed_chunk_size)
+   /* The decoder consumes the entire span synchronously, before
+    * the next file operation can invalidate it. */
+   got = filestream_view(stream->file, compressed_chunk_size, &src);
+   if (!got || got > compressed_chunk_size || (got > 0 && !src))
       return false;
-
-   /* Decompress chunk data */
-   stream->inflate_backend->set_in(
-         stream->inflate_stream,
-         stream->in_buf, compressed_chunk_size);
+   if (got != compressed_chunk_size)
+   {
+      size_t used = got > 0 ? (size_t)got : 0;
+      size_t left = compressed_chunk_size - used;
+      if (compressed_chunk_size > stream->in_buf_size)
+      {
+         uint32_t cap = 4096;
+         while (cap < compressed_chunk_size)
+            cap <<= 1;
+         /* The previous chunk is consumed. Growing scratch need
+          * not preserve its bytes or keep both allocations live. */
+         free(stream->in_buf);
+         stream->in_buf_size = 0;
+         if (!(stream->in_buf = (uint8_t*)malloc(cap)))
+            return false;
+         stream->in_buf_size = cap;
+      }
+      if (used)
+         memcpy(stream->in_buf, src, used);
+      if (rzipstream_read_bytes(stream->file, stream->in_buf + used,
+               left) != (int64_t)left)
+         return false;
+      src = stream->in_buf;
+   }
+   stream->inflate_backend->set_in(stream->inflate_stream,
+         src, compressed_chunk_size);
 
    stream->inflate_backend->set_out(
          stream->inflate_stream, dst, dst_size);
@@ -725,6 +725,9 @@ static bool rzipstream_inflate_chunk(rzipstream_t *stream,
 static bool rzipstream_read_chunk(rzipstream_t *stream)
 {
    uint32_t written = 0;
+   if (!stream->out_buf &&
+         !(stream->out_buf = (uint8_t*)malloc(stream->out_buf_size)))
+      return false;
    if (!rzipstream_inflate_chunk(stream,
             stream->out_buf, stream->out_buf_size, &written))
       return false;
@@ -974,21 +977,25 @@ bool rzipstream_read_file(const char *path, void **s, int64_t *len)
    if ((content_buf_size = rzipstream_get_size(stream)) < 0)
       goto error;
 
-   if ((int64_t)(uint64_t)(content_buf_size + 1) != (content_buf_size + 1))
+   if ((uint64_t)content_buf_size >= SIZE_MAX)
       goto error;
 
    /* Allocate buffer */
-   if (!(content_buf = malloc((size_t)(content_buf_size + 1))))
+   if (!(content_buf = malloc((size_t)content_buf_size + 1)))
       goto error;
 
-   /* Read file contents */
-   if ((bytes_read = rzipstream_read(stream, content_buf, content_buf_size)) <
-         0)
+   bytes_read = stream->is_compressed
+      ? rzipstream_read(stream, content_buf, content_buf_size)
+      : rzipstream_read_bytes(stream->file, (uint8_t*)content_buf,
+            (size_t)content_buf_size);
+   if (bytes_read != content_buf_size)
       goto error;
 
-   /* Close file */
-   rzipstream_close(stream);
-   stream = NULL;
+   if (rzipstream_close(stream) != 0)
+   {
+      stream = NULL;
+      goto error;
+   }
 
    /* Add NUL termination for easy/safe handling of strings.
     * Will only work with sane character formatting (Unix). */
