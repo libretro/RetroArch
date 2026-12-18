@@ -10960,6 +10960,18 @@ static size_t audio_driver_pipe_write_mapped(audio_driver_state_t *audio_st,
       {
          union { float f[AUDIO_PIPE_CANON_CHANNELS]; int16_t i[AUDIO_PIPE_CANON_CHANNELS]; } frame;
          retro_spsc_write_end(&audio_st->pipe_ring, 0);
+         /* A packed prefix needs no staging at wrap. Publish the
+          * source and silent suffix together, or neither if full. */
+         if (floating == audio_st->pipe_float && pc == AUDIO_PIPE_CANON_CHANNELS &&
+               channels <= pc && layout == (1u << channels) - 1u)
+         {
+            static const uint8_t silence[AUDIO_PIPE_CANON_CHANNELS * sizeof(float)] = {0};
+            if (!retro_spsc_write_pair(&audio_st->pipe_ring, src, input_fb,
+                     silence, fb - input_fb))
+               break;
+            done++;
+            continue;
+         }
          if (retro_spsc_write_avail(&audio_st->pipe_ring) < fb) break;
          /* A physical wrap can split a logical frame. Publish it atomically
           * through the frame writer; never expose a partial frame. */

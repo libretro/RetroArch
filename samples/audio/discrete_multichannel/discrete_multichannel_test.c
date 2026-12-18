@@ -2843,6 +2843,60 @@ static void canonical_widen_case(void)
    retro_spsc_free(&st.pipe_ring);
 }
 
+static void packed_prefix_wrap_case(void)
+{
+   static audio_driver_state_t st;
+   retro_spsc_t *q = &st.pipe_ring;
+   const unsigned slots[] = {0, 1, 2, 3, 4, 5};
+   uint8_t input[2 * 6 * sizeof(float)];
+   uint8_t output[AUDIO_PIPE_CANON_CHANNELS * sizeof(float)];
+   unsigned floating, channels;
+   size_t i;
+   if (!retro_spsc_init(q, 256))
+   {
+      CHECK(false, "prefix wrap ring allocation");
+      return;
+   }
+   for (i = 0; i < sizeof(input); i++)
+      input[i] = (uint8_t)(i * 73 + 1);
+   st.pipe_channels = AUDIO_PIPE_CANON_CHANNELS;
+   for (floating = 0; floating < 2; floating++)
+   {
+      size_t sample = floating ? sizeof(float) : sizeof(int16_t);
+      size_t fb = sample * AUDIO_PIPE_CANON_CHANNELS;
+      st.pipe_float = floating != 0;
+      st.pipe_frame_bytes = fb;
+      for (channels = 2; channels <= 6; channels++)
+      {
+         size_t split;
+         for (split = 1; split < fb; split++)
+         {
+            size_t head = 2 * q->capacity - split;
+            size_t held = q->capacity - fb + 1;
+            unsigned layout = (1u << channels) - 1u;
+            retro_atomic_size_init(&q->head, head);
+            retro_atomic_size_init(&q->tail, head - held);
+            q->cached_head = head;
+            q->cached_tail = head - held;
+            CHECK(!audio_driver_pipe_write_mapped(&st, input, 2, channels,
+                     layout, slots, st.pipe_float) && retro_spsc_read_avail(q) == held,
+                  "prefix wrap published a partial frame");
+            retro_spsc_skip(q, 1);
+            CHECK(audio_driver_pipe_write_mapped(&st, input, 2, channels,
+                     layout, slots, st.pipe_float) == fb,
+                  "prefix wrap did not accept exactly one frame");
+            retro_spsc_skip(q, held - 1);
+            CHECK(retro_spsc_read(q, output, fb) == fb && !retro_spsc_read_avail(q),
+                  "prefix wrap drain");
+            for (i = 0; i < fb; i++)
+               CHECK(output[i] == (i < channels * sample ? input[i] : 0),
+                     "prefix split at %u changed byte %u", (unsigned)split, (unsigned)i);
+         }
+      }
+   }
+   retro_spsc_free(q);
+}
+
 static void stereo_narrow_wrap_case(void)
 {
    static audio_driver_state_t st;
@@ -4568,6 +4622,7 @@ int main(void)
    RUN("suspended", suspended_multichannel_case(false, false));
    RUN("prefix", runtime_simd_case());
    RUN("prefix", canonical_widen_case());
+   RUN("prefix", packed_prefix_wrap_case());
    RUN("prefix", stereo_narrow_wrap_case());
    RUN("prefix", canonical_narrow_case());
    RUN("prefix", canonical_prefix_case());
