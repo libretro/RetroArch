@@ -985,22 +985,21 @@ bool string_ext_list_find(const char *delim_str, size_t delim_len,
    const char *p   = delim_str;
    const char *end = delim_str + delim_len;
 
+   /* Search for possible starts instead of visiting every delimiter.
+    * An empty token starts at a leading or repeated separator. */
+   if (ext_len > delim_len)
+      return false;
    while (p < end)
    {
-      const char *tok_end = (const char*)memchr(p, '|', end - p);
-      size_t tok_len;
-
-      if (!tok_end)
-         tok_end = end;
-
-      tok_len = tok_end - p;
-
-      if (tok_len == ext_len && memcmp(p, ext, ext_len) == 0)
-         return true;
-
-      p = tok_end + 1;
+      p = (const char*)memchr(p, ext_len ? *ext : '|', end - p);
+      if (!p || (size_t)(end - p) < ext_len)
+         return false;
+      if ((p == delim_str || p[-1] == '|')
+            && (p + ext_len == end || p[ext_len] == '|')
+            && (!ext_len || !memcmp(p, ext, ext_len)))
+         return !ext_len || !memchr(ext, '|', ext_len);
+      p++;
    }
-
    return false;
 }
 
@@ -1063,27 +1062,17 @@ void string_ext_list_merge_dedup(char *dst, size_t *dst_len,
       size_t dst_size, const char *src)
 {
    const char *p;
-   const char *end;
-
-   if (!src || !*src)
+   if (!src)
       return;
 
-   end = src + strlen(src);
-   p   = src;
-
-   while (p < end)
+   for (p = src; *p; )
    {
-      const char *tok_end = (const char*)memchr(p, '|', end - p);
-      size_t tok_len;
-
-      if (!tok_end)
-         tok_end = end;
-
-      tok_len = tok_end - p;
-
-      if (tok_len > 0)
-         string_ext_list_append_dedup(dst, dst_len, dst_size, p, tok_len);
-
-      p = tok_end + 1;
+      const char *start = p;
+      while (*p && *p != '|')
+         p++;
+      if (p != start)
+         string_ext_list_append_dedup(dst, dst_len, dst_size, start, p - start);
+      if (*p)
+         p++;
    }
 }
