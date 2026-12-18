@@ -8,7 +8,8 @@
 
 struct vtt_entity
 {
-   uint32_t first, second;
+   uint32_t first;
+   uint16_t second;
    uint16_t name;
 };
 
