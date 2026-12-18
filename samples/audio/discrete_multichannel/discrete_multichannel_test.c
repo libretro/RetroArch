@@ -2805,8 +2805,8 @@ static void canonical_narrow_case(void)
    static const uint32_t bits[] = { 0x7fc01234u, 0x7f800000u, 0xff800000u,
       0x37800000u, 0xb7800000u, 0x3f800000u, 0xbf800000u, 0x3e800000u,
       0xbe800000u, 0x7fa12345u, 0x80000000u };
-   float input[17 * 8 + 1];
-   int16_t output[17 * AUDIO_PIPE_CANON_CHANNELS + 2], packed[17 * 8];
+   float input[257 * 8 + 1];
+   int16_t output[257 * AUDIO_PIPE_CANON_CHANNELS + 2], packed[257 * 8];
    unsigned l, n, i;
    for (i = 1; i < sizeof(input) / sizeof(input[0]); i++)
       memcpy(input + i, bits + i % (sizeof(bits) / sizeof(bits[0])), sizeof(float));
@@ -2827,7 +2827,7 @@ static void canonical_narrow_case(void)
          for (i = 0; i < AUDIO_PIPE_CANON_CHANNELS; i++)
             CHECK(output[i + 1] == 0x5a5a, "rejected layout changed reservation");
 #endif
-      for (n = 0; n <= 17; n++)
+      for (n = 0; n <= 257; n += n < 17 ? 1 : 16)
       {
          unsigned f;
          memset(output, 0x5a, sizeof(output));
