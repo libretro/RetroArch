@@ -54,6 +54,7 @@ static pid_t hog = -1;
 static UInt32 mixing = 1;
 static bool reject_virtual, listening, registered;
 static unsigned physical_writes;
+static bool reject_format, fail_readback;
 static int AudioUnitGetProperty(void *u, unsigned k, unsigned s, unsigned bus,
       UInt32 *id, UInt32 *size)
 {
@@ -83,7 +84,11 @@ static int AudioObjectGetPropertyData(unsigned id, AudioObjectPropertyAddress *a
       case kAudioStreamPropertyVirtualFormat:
          if (reject_virtual) return -1;
          /* fall through */
-      case kAudioStreamPropertyPhysicalFormat: src = &physical; break;
+      case kAudioStreamPropertyPhysicalFormat:
+         if (fail_readback && physical.mFormatID == kAudioFormat60958AC3)
+            return -1;
+         src = &physical;
+         break;
       default: return -1;
    }
    memcpy(value, src, *size);
@@ -97,6 +102,7 @@ static int AudioObjectSetPropertyData(unsigned id, AudioObjectPropertyAddress *a
    {
       case kAudioStreamPropertyPhysicalFormat:
          physical_writes++;
+         if (reject_format) return -1;
          memcpy(&physical, value, size);
          break;
       case kAudioDevicePropertySupportsMixing: memcpy(&mixing, value, size); break;
@@ -145,6 +151,16 @@ int main(void)
    formats[1].mSampleRateRange.mMinimum = formats[1].mSampleRateRange.mMaximum = 48000;
    assert(!ca_digital_open(&dev, 48000, 64));
    formats[0].mFormat.mChannelsPerFrame = 2;
+   reject_format = true;
+   assert(!ca_digital_open(&dev, 48000, 64));
+   assert(physical_writes == 1 && hog == -1 && mixing);
+   reject_format = false;
+   physical_writes = 0;
+   fail_readback = true;
+   assert(!ca_digital_open(&dev, 48000, 64));
+   assert(physical_writes == 2 && physical.mFormatID == kAudioFormatLinearPCM);
+   assert(hog == -1 && mixing && !listening && !registered);
+   fail_readback = false;
    reject_virtual = true;
    assert(!ca_digital_open(&dev, 48000, 64));
    assert(hog == -1 && mixing && !listening && !registered);

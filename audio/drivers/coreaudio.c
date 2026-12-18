@@ -800,11 +800,9 @@ static OSStatus ca_digital_render(AudioDeviceID id, const AudioTimeStamp *now,
    return noErr;
 }
 
-static bool ca_digital_format(AudioStreamID stream, const AudioStreamBasicDescription *want)
+static bool ca_digital_wait_format(AudioStreamID stream, const AudioStreamBasicDescription *want)
 {
    unsigned i;
-   if (!ca_digital_set(stream, kAudioStreamPropertyPhysicalFormat, want, sizeof(*want)))
-      return false;
    for (i = 0; i < 50; i++)
    {
       AudioStreamBasicDescription got;
@@ -833,7 +831,10 @@ static void ca_digital_close(coreaudio_t *dev)
             kAudioObjectPropertyScopeGlobal, 0 };
       AudioObjectRemovePropertyListener(dev->digital.stream, &addr, ca_digital_changed, dev);
    }
-   if (dev->digital.restore && !ca_digital_format(dev->digital.stream, &dev->digital.original))
+   if (dev->digital.restore &&
+         (!ca_digital_set(dev->digital.stream, kAudioStreamPropertyPhysicalFormat,
+               &dev->digital.original, sizeof(dev->digital.original)) ||
+          !ca_digital_wait_format(dev->digital.stream, &dev->digital.original)))
       RARCH_WARN("[CoreAudio] Could not restore the output stream format.\n");
    if (dev->digital.mixing)
    {
@@ -901,9 +902,12 @@ static bool ca_digital_open(coreaudio_t *dev, unsigned rate, unsigned latency)
       goto error;
    if (!ca_digital_carrier(&dev->digital.original, rate))
    {
-      /* A set can take effect even if its readback times out. */
+      if (!ca_digital_set(dev->digital.stream, kAudioStreamPropertyPhysicalFormat,
+               &carrier, sizeof(carrier)))
+         goto error;
+      /* An accepted set can take effect even if its readback times out. */
       dev->digital.restore = true;
-      if (!ca_digital_format(dev->digital.stream, &carrier))
+      if (!ca_digital_wait_format(dev->digital.stream, &carrier))
          goto error;
    }
    {
