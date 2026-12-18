@@ -424,6 +424,21 @@ bool dir_list_deinitialize(struct string_list *list)
    return string_list_deinitialize(list);
 }
 
+/* Keep short, non-empty single filters out of the token list. */
+#define DIR_LIST_SINGLE_EXT_SIZE 16
+static size_t dir_list_single_ext_len(const char *ext)
+{
+   size_t len;
+   for (len = 0; len < DIR_LIST_SINGLE_EXT_SIZE; len++)
+   {
+      if (!ext[len])
+         return len;
+      if (ext[len] == '|')
+         break;
+   }
+   return 0;
+}
+
 /**
  * dir_list_read:
  * @dir                : directory path.
@@ -442,6 +457,7 @@ struct dir_list_ctx
 {
    struct string_list *list;
    struct string_list *ext_list;
+   const char         *single_ext; /* borrowed for the synchronous walk */
    char               *path;  /* single buffer, used as a prefix stack */
    bool                include_dirs;
    bool                include_hidden;
@@ -530,10 +546,10 @@ static int dir_list_read_ctx(size_t dir_len, struct dir_list_ctx *ctx)
       {
          attr.i                  = RARCH_FILETYPE_UNSET;
 
-         /* No list, no match: the extension is not needed */
-         if (     ctx->ext_list
-               && string_list_find_elem_prefix(ctx->ext_list, ".",
-                     path_get_extension(name)))
+         if (ctx->single_ext
+               ? string_is_equal_noncase(ctx->single_ext, path_get_extension(name))
+               : ctx->ext_list && string_list_find_elem_prefix(ctx->ext_list,
+                     ".", path_get_extension(name)))
             attr.i            = RARCH_PLAIN_FILE;
          else
          {
@@ -541,7 +557,7 @@ static int dir_list_read_ctx(size_t dir_len, struct dir_list_ctx *ctx)
             if ((is_compressed_file = path_is_compressed_file(path)))
                attr.i               = RARCH_COMPRESSED_ARCHIVE;
 
-            if (ctx->ext_list &&
+            if ((ctx->single_ext || ctx->ext_list) &&
                   (!is_compressed_file || !ctx->include_compressed))
                continue;
          }
@@ -592,7 +608,7 @@ struct dir_list_iter
 {
    dir_list_emit_t emit;
    void *emit_ctx;
-   char single_ext[16];
+   char single_ext[DIR_LIST_SINGLE_EXT_SIZE];
    struct string_list *list;             /* borrowed                 */
    struct string_list  ext_list;         /* owned storage...         */
    struct string_list *ext_list_ptr;     /* ...NULL when no filter   */
@@ -662,14 +678,17 @@ static dir_list_iter_t *dir_list_iter_init(const char *dir, const char *ext,
 
    /* A core normally has a single short extension. Own it across
     * yields without building a token list or prefixing each candidate. */
-   if (ext && (!emit || !*ext || strchr(ext, '|')
-         || strlcpy(iter->single_ext, ext, sizeof(iter->single_ext))
-               >= sizeof(iter->single_ext)))
+   if (ext)
    {
-      iter->single_ext[0] = 0;
-      string_list_initialize(&iter->ext_list);
-      string_split_noalloc(&iter->ext_list, ext, "|");
-      iter->ext_list_ptr    = &iter->ext_list;
+      size_t len = dir_list_single_ext_len(ext);
+      if (len)
+         memcpy(iter->single_ext, ext, len + 1);
+      else
+      {
+         string_list_initialize(&iter->ext_list);
+         string_split_noalloc(&iter->ext_list, ext, "|");
+         iter->ext_list_ptr = &iter->ext_list;
+      }
    }
 
    iter->emit               = emit;
@@ -952,8 +971,12 @@ bool dir_list_append(struct string_list *list,
    bool ret                         = false;
    struct string_list ext_list      = {0};
    struct string_list *ext_list_ptr = NULL;
+   const char *single_ext           = NULL;
 
-   if (ext)
+   /* The caller keeps the filter alive for the entire walk. */
+   if (ext && dir_list_single_ext_len(ext))
+      single_ext = ext + (*ext == '.');
+   else if (ext)
    {
       string_list_initialize(&ext_list);
       string_split_noalloc(&ext_list, ext, "|");
@@ -969,6 +992,7 @@ bool dir_list_append(struct string_list *list,
       }
       ctx.list               = list;
       ctx.ext_list           = ext_list_ptr;
+      ctx.single_ext         = single_ext;
       ctx.path               = path;
       ctx.include_dirs       = include_dirs;
       ctx.include_hidden     = include_hidden;
