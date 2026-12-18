@@ -1729,20 +1729,20 @@ static bool audio_driver_extra_prepare_input(audio_driver_state_t *audio_st,
          }
       }
    }
-   /* Synchronous input gathers straight into stereo SRC buffers and
-    * packs into idle output on bypass. Bulk float-to-PCM conversion
-    * still needs separate storage for both formats. */
-   if (synchronous && !(is_float && int16_path))
-   {
-      need_float_input = channels == 2 && !int16_path;
-      need_pcm_input   = channels == 2 && int16_path;
-   }
    /* Direct narrowing writes into the device stage without PCM scratch. */
    need_pcm = int16_path || !(AUDIO_FLAGS_GET(audio_st) & AUDIO_FLAG_USE_FLOAT);
 #ifdef __SSE2__
    if (!int16_path && need_pcm && audio_driver_can_narrow_surround(audio_st))
       need_pcm = false;
 #endif
+   /* Synchronous input gathers straight into stereo SRC buffers and
+    * packs into idle output on bypass. Bulk float-to-PCM conversion
+    * still needs separate storage for both formats. */
+   if (synchronous && !(is_float && int16_path))
+   {
+      need_float_input = channels == 2 && !int16_path && !need_pcm;
+      need_pcm_input   = channels == 2 && int16_path;
+   }
    if (frames > audio_st->extra.cap_in)
    {
       size_t width = channels > 2 ? channels : 2;
@@ -2029,8 +2029,10 @@ static void audio_driver_extra_resample(audio_driver_state_t *audio_st,
    unsigned i, ch = audio_st->extra.channels;
    size_t f, out_frames = 0;
    struct audio_record_source *source = audio_driver_extra_source(audio_st);
-   float *packed_f = audio_st->extra.in_f
-         ? audio_st->extra.in_f : audio_st->extra.out_f;
+   /* A single float pair may use idle PCM storage for input. On
+    * bypass keep PCM storage free for narrowing the packed floats. */
+   float *packed_f = audio_st->extra.in_f ? audio_st->extra.in_f
+         : (!bypass && ch == 2 ? (float*)audio_st->extra.out_i : audio_st->extra.out_f);
    int16_t *packed_i = audio_st->extra.in_i
          ? audio_st->extra.in_i : audio_st->extra.out_i;
    const float *input_f = packed_f;
@@ -2187,7 +2189,7 @@ static void audio_driver_extra_resample(audio_driver_state_t *audio_st,
          struct resampler_data d;
          /* Sparse PCM can go straight into the float resampler input. */
          if (slots)
-            audio_gather_pcm_f32(audio_st->extra.in_f, input_i + slots[0],
+            audio_gather_pcm_f32(packed_f, input_i + slots[0],
                   stride, slots[1] - slots[0], input_frames);
          else if (stride == 4 && !audio_st->extra.is_float)
          {
@@ -2202,26 +2204,26 @@ static void audio_driver_extra_resample(audio_driver_state_t *audio_st,
                __m128i lo = _mm_unpacklo_epi16(_mm_setzero_si128(), rear);
                __m128i hi = _mm_unpackhi_epi16(_mm_setzero_si128(), rear);
                __m128 gain = _mm_set1_ps(1.0f / 2147483648.0f);
-               _mm_storeu_ps(audio_st->extra.in_f + 2 * f,
+               _mm_storeu_ps(packed_f + 2 * f,
                      _mm_mul_ps(_mm_cvtepi32_ps(lo), gain));
-               _mm_storeu_ps(audio_st->extra.in_f + 2 * f + 4,
+               _mm_storeu_ps(packed_f + 2 * f + 4,
                      _mm_mul_ps(_mm_cvtepi32_ps(hi), gain));
             }
 #endif
             for (; f < input_frames; f++)
             {
-               audio_st->extra.in_f[2 * f]     = input_i[4 * f] * scale;
-               audio_st->extra.in_f[2 * f + 1] = input_i[4 * f + 1] * scale;
+               packed_f[2 * f]     = input_i[4 * f] * scale;
+               packed_f[2 * f + 1] = input_i[4 * f + 1] * scale;
             }
          }
          else if (stride == AUDIO_PIPE_CANON_CHANNELS && !audio_st->extra.is_float)
-            audio_gather_pcm_f32(audio_st->extra.in_f, input_i, stride, 1, input_frames);
+            audio_gather_pcm_f32(packed_f, input_i, stride, 1, input_frames);
          else if (stride != ch)
-            audio_gather_pair_f32(audio_st->extra.in_f, input_f, stride, input_frames);
+            audio_gather_pair_f32(packed_f, input_f, stride, input_frames);
          else if (!audio_st->extra.is_float)
-            convert_s16_to_float(audio_st->extra.in_f, audio_st->extra.in_i,
+            convert_s16_to_float(packed_f, audio_st->extra.in_i,
                   input_frames * 2, 1.0f);
-         d.data_in       = audio_st->extra.in_f;
+         d.data_in       = packed_f;
          d.data_out      = audio_st->extra.out_f;
          d.input_frames  = input_frames;
          d.output_frames = 0;

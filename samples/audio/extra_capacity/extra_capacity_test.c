@@ -478,35 +478,63 @@ static void check_sparse_pcm_storage(void)
 {
    static audio_driver_state_t st;
    int16_t data[17 * AUDIO_PIPE_CANON_CHANNELS];
+   float samples[17 * AUDIO_PIPE_CANON_CHANNELS], reference[2 * 64];
+   size_t produced = 0;
    unsigned i, mode;
    for (i = 0; i < ARRAY_SIZE(data); i++)
-      data[i] = (int16_t)(i - 90);
-   for (mode = 0; mode < 2; mode++)
+   {
+      data[i] = (int16_t)(i * 331 - 30000);
+      samples[i] = data[i] / 32768.0f;
+   }
+   for (mode = 0; mode < 4; mode++)
    {
       struct audio_record_source span;
+      bool floating = mode >= 2;
+      bool float_device = (mode & 1) != 0;
+      const void *input = floating ? (const void*)samples : (const void*)data;
       unsigned before;
       memset(&st, 0, sizeof(st));
       st.resampler = &sinc_resampler;
       st.resampler_quality = RESAMPLER_QUALITY_NORMAL;
       st.src_ratio_orig = 2;
-      if (mode)
+      if (float_device)
          AUDIO_FLAGS_SET(&st, AUDIO_FLAG_USE_FLOAT);
-      CHECK(audio_driver_render_extras(&st, &span, data, 17, 17,
-            AUDIO_PIPE_CANON_CHANNELS, 0x407u, false, false));
-      CHECK(!st.extra.res_int16 && st.extra.in_f);
+      CHECK(audio_driver_render_extras(&st, &span, input, 17, 17,
+            AUDIO_PIPE_CANON_CHANNELS, 0x407u, floating, false));
+      CHECK(!st.extra.res_int16 && (st.extra.in_f != NULL) == float_device);
       CHECK(!st.extra.in_i);
       before = heap_calls;
       audio_driver_extra_resample(&st, 1.25, 17, false);
+      if (!mode)
+      {
+         produced = st.extra.out_frames;
+         if (!produced || produced > 64) exit(2);
+         memcpy(reference, st.extra.read_f, produced * 2 * sizeof(float));
+      }
+      CHECK(st.extra.out_frames == produced);
+      CHECK(!memcmp(reference, st.extra.read_f, produced * 2 * sizeof(float)));
       audio_driver_render_extras_done(&st);
-      CHECK(audio_driver_render_extras(&st, &span, data, 17, 17,
-            AUDIO_PIPE_CANON_CHANNELS, 0x407u, false, false));
+      CHECK(audio_driver_render_extras(&st, &span, input, 17, 17,
+            AUDIO_PIPE_CANON_CHANNELS, 0x407u, floating, false));
       audio_driver_extra_resample(&st, 1, 17, true);
-      CHECK(!span.borrow_extras && st.extra.read_int16);
-      CHECK(st.extra.read_i == (mode ? (int16_t*)st.extra.out_f : st.extra.out_i));
+      CHECK(!span.borrow_extras && st.extra.read_int16 == !floating);
+      if (!floating)
+         CHECK(st.extra.read_i == (float_device ? (int16_t*)st.extra.out_f : st.extra.out_i));
+      else
+         CHECK(st.extra.read_f == (float_device ? st.extra.in_f : st.extra.out_f));
       for (i = 0; i < 17; i++)
       {
-         CHECK(st.extra.read_i[2 * i] == data[i * AUDIO_PIPE_CANON_CHANNELS + 2]);
-         CHECK(st.extra.read_i[2 * i + 1] == data[i * AUDIO_PIPE_CANON_CHANNELS + 10]);
+         unsigned pos = i * AUDIO_PIPE_CANON_CHANNELS;
+         if (floating)
+         {
+            CHECK(st.extra.read_f[2 * i] == samples[pos + 2]);
+            CHECK(st.extra.read_f[2 * i + 1] == samples[pos + 10]);
+         }
+         else
+         {
+            CHECK(st.extra.read_i[2 * i] == data[pos + 2]);
+            CHECK(st.extra.read_i[2 * i + 1] == data[pos + 10]);
+         }
       }
       CHECK(heap_calls == before);
       audio_driver_render_extras_done(&st);
