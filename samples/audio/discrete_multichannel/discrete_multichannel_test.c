@@ -4378,7 +4378,7 @@ static void surround_pcm_dispatch_case(uint64_t features, unsigned layout)
    int16_t input[count * 8 + 1];
    union { float f[count * stride + 2]; int16_t i[count * stride + 2]; } result[2];
    unsigned base, mode, pass, j;
-   /* Sweep every rear value against both clipping limits and changing
+   /* Sweep every center or rear value against both clipping limits and changing
     * front samples. Vary the final SIMD group's remainder as well. */
    for (base = 0; base < 65536; base += 254)
    {
@@ -4397,7 +4397,8 @@ static void surround_pcm_dispatch_case(uint64_t features, unsigned layout)
             p += 2;
          }
          p[2] = (int16_t)(base + j);
-         p[3] = (int16_t)(65535u - base - j);
+         if (channels > 3)
+            p[3] = (int16_t)(65535u - base - j);
          if (channels == 8)
          {
             /* Aligned peaks overflow a 32-bit Q15 accumulator. Also
@@ -4473,6 +4474,7 @@ static void runtime_simd_case(void)
    float_fold_dispatch_case(features, AUDIO_LAYOUT_7POINT1);
    float_fold_dispatch_case(features, AUDIO_LAYOUT_STEREO |
          AUDIO_SPEAKER_FRONT_CENTER | AUDIO_SPEAKER_LOW_FREQUENCY);
+   surround_pcm_dispatch_case(features, AUDIO_LAYOUT_STEREO | AUDIO_SPEAKER_FRONT_CENTER);
    surround_pcm_dispatch_case(features, AUDIO_LAYOUT_QUAD);
    surround_pcm_dispatch_case(features, AUDIO_LAYOUT_5POINT1);
    surround_pcm_dispatch_case(features, AUDIO_LAYOUT_5POINT1_SURROUND);

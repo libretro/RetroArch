@@ -568,6 +568,31 @@ static INLINE void downmix_store_pcm_sse2(int16_t *out, float *outf,
       downmix_store_two(out + o, &pairs, stride, sizeof(int16_t));
 }
 
+/* Two overlapping loads cover FL FR C fl fr c. Duplicate each center
+ * and round its Q15 contribution before adding the unity fronts. */
+static size_t downmix_30_s16_sse2(int16_t *out, float *outf, float factor,
+      const int16_t *in, size_t frames, int32_t gain, bool reverse,
+      unsigned stride)
+{
+   const __m128i weight = _mm_set1_epi32(gain | (1 << 16));
+   const __m128i half = _mm_set1_epi16(16384);
+   const __m128 scale = _mm_set1_ps(factor);
+   size_t f;
+   for (f = 0; f + 2 <= frames; f += 2, in += 6)
+   {
+      size_t o = (reverse ? frames - f - 2 : f) * stride;
+      __m128i a = _mm_loadl_epi64((const __m128i*)in);
+      __m128i b = _mm_loadl_epi64((const __m128i*)(in + 2));
+      __m128i front = _mm_unpacklo_epi32(a, _mm_srli_epi64(b, 16));
+      __m128i center = _mm_shufflelo_epi16(b, _MM_SHUFFLE(3, 3, 0, 0));
+      __m128i mix = _mm_madd_epi16(_mm_unpacklo_epi16(center, half), weight);
+      front = _mm_srai_epi32(_mm_unpacklo_epi16(front, front), 16);
+      mix = _mm_add_epi32(front, _mm_srai_epi32(mix, 15));
+      downmix_store_pcm_sse2(out, outf, o, stride, reverse, scale, mix);
+   }
+   return f;
+}
+
 /* Both 5.1 layouts store FL, FR, center, LFE and a surround pair.
  * Center and surround have the same Q15 gain. Their two products plus
  * rounding fit in 32 bits. Add the unity front before saturating. */
@@ -976,6 +1001,9 @@ static AUDIO_SIMD_BASE void downmix_s16_to(int16_t *out, float *outf, float fact
 #if defined(__SSE2__)
    if (audio_upmix_simd_enabled && layout == AUDIO_LAYOUT_QUAD && frames >= 4)
       done = downmix_quad_s16_sse2(out, outf, factor, in, frames, ql[2], reverse, stride);
+   else if (audio_upmix_simd_enabled &&
+         layout == (AUDIO_LAYOUT_STEREO | AUDIO_SPEAKER_FRONT_CENTER))
+      done = downmix_30_s16_sse2(out, outf, factor, in, frames, ql[2], reverse, stride);
    else if (audio_upmix_simd_enabled && (layout == AUDIO_LAYOUT_5POINT1 ||
             layout == AUDIO_LAYOUT_5POINT1_SURROUND))
       done = downmix_51_s16_sse2(out, outf, factor, in, frames, ql[2], reverse, stride);
