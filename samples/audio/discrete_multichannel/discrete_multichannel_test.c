@@ -2755,6 +2755,33 @@ static void pending_lifecycle_case(bool floating)
    config_get_ptr()->bools.audio_sync = sync;
 }
 
+static void stereo_widen_blocks_case(void)
+{
+   static const unsigned counts[] = {255, 256, 257, 512, 515, 800};
+   static int16_t input[2 * 800 + 1];
+   static float output[800 * AUDIO_PIPE_CANON_CHANNELS + 2];
+   unsigned i, n, f, c;
+   for (i = 0; i < 1600; i++)
+      input[i + 1] = (int16_t)(i * 9193u);
+   for (n = 0; n < ARRAY_SIZE(counts); n++)
+   {
+      unsigned frames = counts[n];
+      for (i = 0; i < ARRAY_SIZE(output); i++)
+         output[i] = 2.0f;
+      audio_driver_pipe_widen_stereo(output + 1, input + 1, frames,
+            AUDIO_PIPE_CANON_CHANNELS, false, true);
+      for (f = 0; f < frames; f++)
+         for (c = 0; c < AUDIO_PIPE_CANON_CHANNELS; c++)
+         {
+            float expected = c < 2 ? input[1 + 2 * f + c] / 32768.0f : 0.0f;
+            CHECK(output[1 + f * AUDIO_PIPE_CANON_CHANNELS + c] == expected,
+                  "stereo widening changed frame %u channel %u", f, c);
+         }
+      CHECK(output[0] == 2.0f && output[1 + frames * AUDIO_PIPE_CANON_CHANNELS] == 2.0f,
+            "stereo widening overran %u frames", frames);
+   }
+}
+
 static void canonical_widen_case(void)
 {
    static const unsigned layouts[] = { AUDIO_LAYOUT_STEREO, AUDIO_LAYOUT_QUAD, AUDIO_LAYOUT_5POINT1,
@@ -4452,6 +4479,7 @@ static void runtime_simd_case(void)
    audio_upmix_init_simd(0);
    CHECK(!audio_upmix_simd_enabled, "zero feature mask enabled SIMD");
    canonical_prefix_case();
+   stereo_widen_blocks_case();
    canonical_widen_case();
    canonical_narrow_case();
    audio_downmix_s16(scalar, pcm, 5, AUDIO_LAYOUT_5POINT1, 6);
@@ -4464,6 +4492,7 @@ static void runtime_simd_case(void)
    CHECK(audio_upmix_simd_enabled == !!(features & RETRO_SIMD_VMX), "VMX dispatch");
 #endif
    canonical_prefix_case();
+   stereo_widen_blocks_case();
    audio_downmix_s16(selected, pcm, 5, AUDIO_LAYOUT_5POINT1, 6);
    CHECK(!memcmp(scalar, selected, sizeof(scalar)), "PCM dispatch changed fold");
    audio_upmix_init_simd(0);

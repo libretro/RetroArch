@@ -10723,7 +10723,7 @@ static AUDIO_NEON_TARGET void audio_driver_widen_stereo_neon(float *dst,
 }
 #endif
 
-static AUDIO_SIMD_BASE INLINE void audio_driver_pipe_widen_stereo(void *output, const void *input,
+static AUDIO_SIMD_BASE INLINE void audio_driver_pipe_widen_stereo_block(void *output, const void *input,
       size_t frames, unsigned channels, bool input_float, bool output_float)
 {
    size_t f;
@@ -10787,6 +10787,24 @@ static AUDIO_SIMD_BASE INLINE void audio_driver_pipe_widen_stereo(void *output, 
          dst[f * channels + 1] = (int16_t)audio_float_to_s16_sat(src[2 * f + 1]);
       }
    }
+}
+
+static AUDIO_SIMD_BASE INLINE void audio_driver_pipe_widen_stereo(void *output, const void *input,
+      size_t frames, unsigned channels, bool input_float, bool output_float)
+{
+   /* Clear and convert 11 KiB at a time so the front pairs are
+    * written while the cleared output is still in cache. */
+   enum { block_frames = 256 };
+   if (!input_float && output_float && channels == AUDIO_PIPE_CANON_CHANNELS)
+      while (frames > block_frames)
+      {
+         audio_driver_pipe_widen_stereo_block(output, input, block_frames,
+               AUDIO_PIPE_CANON_CHANNELS, false, true);
+         output = (float*)output + block_frames * AUDIO_PIPE_CANON_CHANNELS;
+         input  = (const int16_t*)input + block_frames * 2;
+         frames -= block_frames;
+      }
+   audio_driver_pipe_widen_stereo_block(output, input, frames, channels, input_float, output_float);
 }
 #endif
 
