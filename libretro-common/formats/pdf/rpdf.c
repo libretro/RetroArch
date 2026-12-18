@@ -2222,7 +2222,7 @@ static uint32_t *rpdf_render_scaled(const rpdf_t *p,unsigned page,int *width,int
       unsigned alpha;
       int blend;
       const uint32_t *mask;
-   } state = {0, 12, 0, 0, 0, 0, 0, 1, 1, 0, 0, NULL, 12, 0, 0}, *saved=NULL;
+   } *state=NULL, *saved=NULL;
    unsigned saved_capacity=0;
    struct rpdf_form_frame {
       struct rpdf_graphics_state state;
@@ -2231,7 +2231,11 @@ static uint32_t *rpdf_render_scaled(const rpdf_t *p,unsigned page,int *width,int
       unsigned floor;
       uint32_t *parent_pixels;
       int making_mask;
-   } forms[16];
+   } *forms=NULL;
+   struct rpdf_shading_tables {
+      uint8_t values[256][4], tints[256][4];
+      uint32_t colors[256];
+   } *tables=NULL;
    unsigned form_count=0, calls=0,mask_count=0;
    uint32_t *masks[16];
    const char *invoke=NULL;
@@ -2273,15 +2277,12 @@ static uint32_t *rpdf_render_scaled(const rpdf_t *p,unsigned page,int *width,int
       scale--;
    if (scale*(x_max-x_min)>4096) scale=4096/(x_max-x_min);
    if (scale*(y_max-y_min)>4096) scale=4096/(y_max-y_min);
-   state.sx = state.sy = scale;
    x_min *= scale;
    y_min *= scale;
    x_max *= scale;
    y_max *= scale;
    w = (unsigned)ceil(x_max - x_min);
    h = (unsigned)ceil(y_max - y_min);
-   state.clip.right = w; state.clip.top = h;
-   state.text_scale=1; state.alpha = 255; state.line_width = 1;
    s = rpdf_field(obj,"/Contents");
    if (s && isdigit((unsigned char)*s))
    {
@@ -2310,7 +2311,13 @@ static uint32_t *rpdf_render_scaled(const rpdf_t *p,unsigned page,int *width,int
       return NULL;
    end = s + length;
    pixels = (uint32_t*)malloc(w*h*sizeof(*pixels));
-   if (!pixels) goto fail;
+   state = (struct rpdf_graphics_state*)calloc(1,sizeof(*state));
+   if (!pixels || !state) goto fail;
+   state->sx = state->sy = scale;
+   state->font_size = 12;
+   state->text_size = 12;
+   state->clip.right = w; state->clip.top = h;
+   state->text_scale=1; state->alpha=255; state->line_width=1;
    memset(pixels,255,w*h*sizeof(*pixels));
    for (;;)
    {
@@ -2336,8 +2343,8 @@ static uint32_t *rpdf_render_scaled(const rpdf_t *p,unsigned page,int *width,int
          }
          if (n || saved_count!=frame->floor) goto fail;
          s=frame->resume; end=frame->end; resources=frame->resources;
-         fonts=frame->fonts; state=frame->state;
-         rpdf_release_clips(&clip_head,state.clip.mask);
+         fonts=frame->fonts; *state=frame->state;
+         rpdf_release_clips(&clip_head,state->clip.mask);
          continue;
       }
 
@@ -2353,15 +2360,15 @@ static uint32_t *rpdf_render_scaled(const rpdf_t *p,unsigned page,int *width,int
          s += 3;
          continue;
       }
-      if (in_text && state.font && !state.cid_string && (*s=='[' || *s=='(' || *s=='<') &&
-          (state.embedded_simple || (*s=='[' && !state.invisible_text &&
-            rpdf_match_name(rpdf_field(state.font,"/Subtype"),"/Type1"))))
+      if (in_text && state->font && !state->cid_string && (*s=='[' || *s=='(' || *s=='<') &&
+          (state->embedded_simple || (*s=='[' && !state->invisible_text &&
+            rpdf_match_name(rpdf_field(state->font,"/Subtype"),"/Type1"))))
       {
          unsigned i;
          double pen=0;
          int array=*s=='[';
-         double xx=state.sx*ta+state.shear_x*tb,xy=state.shear_y*ta+state.sy*tb;
-         double yx=state.sx*tc+state.shear_x*td,yy=state.shear_y*tc+state.sy*td;
+         double xx=state->sx*ta+state->shear_x*tb,xy=state->shear_y*ta+state->sy*tb;
+         double yx=state->sx*tc+state->shear_x*td,yy=state->shear_y*tc+state->sy*td;
          if (!array)
          {
             const char *op=rpdf_skip_bounded(s,0,end);
@@ -2372,13 +2379,13 @@ static uint32_t *rpdf_render_scaled(const rpdf_t *p,unsigned page,int *width,int
                if (*op==34)
                {
                   if (n!=2) goto fail;
-                  state.word_spacing=args[0]; state.char_spacing=args[1]; n=0;
+                  state->word_spacing=args[0]; state->char_spacing=args[1]; n=0;
                }
                else if (n) goto fail;
-               text_x=line_x; text_y-=state.leading;
+               text_x=line_x; text_y-=state->leading;
             }
          }
-         for (i=0;i<map_count && maps[i]->font!=state.font;i++) {}
+         for (i=0;i<map_count && maps[i]->font!=state->font;i++) {}
          if (i==map_count)
          {
             /* Only the current text operation borrows a cached face. */
@@ -2389,7 +2396,7 @@ static uint32_t *rpdf_render_scaled(const rpdf_t *p,unsigned page,int *width,int
             }
             if (!(maps[i]=(struct rpdf_cmap*)calloc(1,sizeof(*maps[i])))) goto fail;
             map_count++;
-            if (!rpdf_simple_face(p,state.font,maps[i])) goto fail;
+            if (!rpdf_simple_face(p,state->font,maps[i])) goto fail;
          }
          if (array) s++;
          do
@@ -2399,16 +2406,16 @@ static uint32_t *rpdf_render_scaled(const rpdf_t *p,unsigned page,int *width,int
             if (array && *s==']') { s++; break; }
             if (*s=='(' || *s=='<')
             {
-               if (!rpdf_simple_string(&s,end,maps[i],&pen,state.text_size,state.char_spacing,
-                     state.word_spacing,xx*state.text_scale,xy*state.text_scale,yx,yy,state.tx+state.sx*text_x+state.shear_x*text_y+yx*state.rise-x_min,
-                     h-(state.ty+state.sy*text_y+state.shear_y*text_x+yy*state.rise-y_min),
-                     state.color,!state.invisible_text,pixels,w,h)) goto fail;
+               if (!rpdf_simple_string(&s,end,maps[i],&pen,state->text_size,state->char_spacing,
+                     state->word_spacing,xx*state->text_scale,xy*state->text_scale,yx,yy,state->tx+state->sx*text_x+state->shear_x*text_y+yx*state->rise-x_min,
+                     h-(state->ty+state->sy*text_y+state->shear_y*text_x+yy*state->rise-y_min),
+                     state->color,!state->invisible_text,pixels,w,h)) goto fail;
             }
             else
             {
                double adjust;
                if (!array || !rpdf_coordinate(&s,&adjust) || s>end) goto fail;
-               pen-=adjust*state.text_size/1000;
+               pen-=adjust*state->text_size/1000;
             }
          } while (array);
          s=rpdf_content_space(s,end);
@@ -2418,10 +2425,10 @@ static uint32_t *rpdf_render_scaled(const rpdf_t *p,unsigned page,int *width,int
             if (end-s<2 || memcmp(s,array ? "TJ" : "Tj",2)) goto fail;
             s+=2;
          }
-         text_x+=ta*pen*state.text_scale; text_y+=tb*pen*state.text_scale;
+         text_x+=ta*pen*state->text_scale; text_y+=tb*pen*state->text_scale;
          continue;
       }
-      if (in_text && state.invisible_text && *s=='[' && !state.font_stream)
+      if (in_text && state->invisible_text && *s=='[' && !state->font_stream)
       {
          /* An OCR layer can position invisible words with TJ as well as Tj. */
          const char *after=rpdf_skip_bounded(s,0,end);
@@ -2431,14 +2438,14 @@ static uint32_t *rpdf_render_scaled(const rpdf_t *p,unsigned page,int *width,int
          s+=2;
          continue;
       }
-      if (in_text && !state.cid_string && (*s == '(' || *s == '<'))
+      if (in_text && !state->cid_string && (*s == '(' || *s == '<'))
       {
          int hex = *s == '<';
          const char *closing = ++s;
          const char *op;
          double pen;
          int baseline;
-         int bitmap_size = (int)ceil(state.font_size*scale);
+         int bitmap_size = (int)ceil(state->font_size*scale);
          unsigned nesting = 1;
          if (hex)
             closing = (const char*)memchr(s, '>', (size_t)(end-s));
@@ -2460,15 +2467,15 @@ static uint32_t *rpdf_render_scaled(const rpdf_t *p,unsigned page,int *width,int
             if (*op == '"')
             {
                if (n != 2) goto fail;
-               state.word_spacing = args[0];
-               state.char_spacing = args[1];
+               state->word_spacing = args[0];
+               state->char_spacing = args[1];
                n = 0;
             }
             else if (n)
                goto fail;
             if (fabs(text_y)>100000) goto fail;
             text_x = line_x;
-            text_y -= state.leading;
+            text_y -= state->leading;
             op++;
          }
          else if (!n && end-op >= 2 && !memcmp(op, "Tj", 2))
@@ -2478,7 +2485,7 @@ static uint32_t *rpdf_render_scaled(const rpdf_t *p,unsigned page,int *width,int
          if (op < end && !rpdf_delimiter(*op))
             goto fail;
          pen = text_x;
-         baseline = (int)floor(state.ty + state.sy*(text_y + state.rise) - y_min);
+         baseline = (int)floor(state->ty + state->sy*(text_y + state->rise) - y_min);
          while (s < closing)
          {
             unsigned ch=(unsigned char)*s++;
@@ -2515,35 +2522,35 @@ static uint32_t *rpdf_render_scaled(const rpdf_t *p,unsigned page,int *width,int
                   }
                   ch &= 255;
                }
-               else if (!state.invisible_text && (ch == 'n' || ch == 'r' || ch == 't' ||
+               else if (!state->invisible_text && (ch == 'n' || ch == 'r' || ch == 't' ||
                         ch == 'b' || ch == 'f'))
                   goto fail; /* No glyph for these control bytes. */
             }
-            if (!state.invisible_text && (ch < 32 || ch > 126)) goto fail;
-            if (!state.invisible_text && state.tx+pen*state.sx < x_max && state.tx+pen*state.sx+bitmap_size>=x_min && baseline+bitmap_size>=0 && baseline-bitmap_size<(int)h)
+            if (!state->invisible_text && (ch < 32 || ch > 126)) goto fail;
+            if (!state->invisible_text && state->tx+pen*state->sx < x_max && state->tx+pen*state->sx+bitmap_size>=x_min && baseline+bitmap_size>=0 && baseline-bitmap_size<(int)h)
             for (dy=0;dy<bitmap_size;dy++)
                for (dx=0;dx<(bitmap_size+1)/2;dx++)
                {
                   int bit=(dy*10/bitmap_size)*5+(dx*10/bitmap_size);
-                  int px=(int)floor(state.tx+pen*state.sx-x_min)+dx, py=(int)h-baseline-bitmap_size*8/10+dy;
+                  int px=(int)floor(state->tx+pen*state->sx-x_min)+dx, py=(int)h-baseline-bitmap_size*8/10+dy;
                   if (px>=0 && px<(int)w && py>=0 && py<(int)h &&
                       (rpdf_font[ch-32][bit/8] & (1u<<(bit%8))))
-                     pixels[py*w+px]=state.color;
+                     pixels[py*w+px]=state->color;
                }
-            pen += (state.font_size*6+5)/10 + state.char_spacing;
+            pen += (state->font_size*6+5)/10 + state->char_spacing;
             if (ch == ' ')
-               pen += state.word_spacing;
+               pen += state->word_spacing;
          }
          s = op;
          text_x=pen;
          continue;
       }
-      if (in_text && (*s == '[' || *s == '<' || *s == '(') && (state.cid_string || state.font_stream))
+      if (in_text && (*s == '[' || *s == '<' || *s == '(') && (state->cid_string || state->font_stream))
       {
          unsigned i;
          int array = *s == '[';
          double pen = text_x;
-         for (i = 0; i < map_count && maps[i]->font != state.font; i++) {}
+         for (i = 0; i < map_count && maps[i]->font != state->font; i++) {}
          if (i == map_count)
          {
             /* Only the current text operation borrows a cached face. */
@@ -2554,8 +2561,8 @@ static uint32_t *rpdf_render_scaled(const rpdf_t *p,unsigned page,int *width,int
             }
             if (!(maps[i] = (struct rpdf_cmap*)calloc(1,sizeof(*maps[i])))) goto fail;
             map_count++;
-            rpdf_load_face(p,state.font,maps[i]);
-            if (state.font_stream && !rpdf_load_cmap(p,state.font_stream,maps[i])) goto fail;
+            rpdf_load_face(p,state->font,maps[i]);
+            if (state->font_stream && !rpdf_load_cmap(p,state->font_stream,maps[i])) goto fail;
          }
          if (array) s++;
          while ((s = rpdf_content_space(s,end)) < end && *s != ']')
@@ -2568,10 +2575,10 @@ static uint32_t *rpdf_render_scaled(const rpdf_t *p,unsigned page,int *width,int
                {
                   unsigned cid, ch;
                   int x,y,dx,dy;
-                  int height_px = (int)ceil(fabs(state.sy)*state.font_size);
-                  int width_px = (int)ceil(fabs(state.sx)*state.font_size*0.5);
-                  double px = state.tx+state.sx*pen-x_min;
-                  double py = h-(state.ty+state.sy*text_y-y_min);
+                  int height_px = (int)ceil(fabs(state->sy)*state->font_size);
+                  int width_px = (int)ceil(fabs(state->sx)*state->font_size*0.5);
+                  double px = state->tx+state->sx*pen-x_min;
+                  double py = h-(state->ty+state->sy*text_y-y_min);
                   if (rpdf_text_byte(&s,end,hex,&depth,&low)!=1) goto fail;
                   cid=(high<<8)|low;
                   if (height_px > scale*256 || width_px > scale*256 ||
@@ -2579,28 +2586,28 @@ static uint32_t *rpdf_render_scaled(const rpdf_t *p,unsigned page,int *width,int
                   if (maps[i]->embedded && cid < (unsigned)maps[i]->face.num_glyphs)
                   {
                      int advance, bearing;
-                     if (!state.invisible_text)
+                     if (!state->invisible_text)
                         rpdf_paint_glyph(maps[i],cid,px,py,
-                              fabs(state.sx)*state.text_size,fabs(state.sy)*state.text_size,
-                              state.color,pixels,w,h);
+                              fabs(state->sx)*state->text_size,fabs(state->sy)*state->text_size,
+                              state->color,pixels,w,h);
                      rtt_glyph_hmetrics(&maps[i]->face,cid,&advance,&bearing);
-                     pen += state.text_size*advance/maps[i]->face.units_per_em + state.char_spacing;
+                     pen += state->text_size*advance/maps[i]->face.units_per_em + state->char_spacing;
                      continue;
                   }
                   ch = maps[i]->glyph[cid];
                   if (!ch) ch = '?';
                   x = (int)floor(px);
                   y = (int)floor(py-height_px*0.8);
-                  if (!state.invisible_text)
+                  if (!state->invisible_text)
                      for (dy=0; dy<height_px; dy++)
                         for (dx=0; dx<width_px; dx++)
                         {
                            int bit = dy*10/height_px*5 + dx*5/width_px;
                            if ((unsigned)(x+dx)<w && (unsigned)(y+dy)<h &&
                                (rpdf_font[ch-32][bit/8] & (1u<<(bit%8))))
-                              pixels[(y+dy)*w+x+dx] = state.color;
+                              pixels[(y+dy)*w+x+dx] = state->color;
                         }
-                  pen += state.font_size*0.55 + state.char_spacing;
+                  pen += state->font_size*0.55 + state->char_spacing;
                }
                if (status<0) goto fail;
             }
@@ -2608,7 +2615,7 @@ static uint32_t *rpdf_render_scaled(const rpdf_t *p,unsigned page,int *width,int
             {
                double adjust;
                if (!rpdf_coordinate(&s,&adjust) || s>end) goto fail;
-               pen -= adjust*state.text_size/1000;
+               pen -= adjust*state->text_size/1000;
             }
             if (!array) break;
          }
@@ -2645,14 +2652,14 @@ static uint32_t *rpdf_render_scaled(const rpdf_t *p,unsigned page,int *width,int
             if (!grown) goto fail;
             saved=grown; saved_capacity=capacity;
          }
-         saved[saved_count++] = state;
+         saved[saved_count++] = *state;
       }
       else if (s-token == 1 && *token == 'Q' && !n)
       {
          if (!saved_count || (form_count && saved_count==forms[form_count-1].floor))
             goto fail;
-         state = saved[--saved_count];
-         rpdf_release_clips(&clip_head,state.clip.mask);
+         *state = saved[--saved_count];
+         rpdf_release_clips(&clip_head,state->clip.mask);
       }
       else if (!n && s-token==2 && (!memcmp(token,"BX",2) || !memcmp(token,"EX",2))) {}
       else if (!n && s-token==2 && !memcmp(token,"sh",2))
@@ -2662,43 +2669,42 @@ static uint32_t *rpdf_render_scaled(const rpdf_t *p,unsigned page,int *width,int
          const char *space=rpdf_resolve(p,rpdf_field(sh,"/ColorSpace"));
          const char *sep=space && *space=='[' ? rpdf_match_name(rpdf_dict_space(space+1),"/Separation") : NULL;
          unsigned n=rpdf_components(p,space),type,i;
-         uint8_t values[256][4],tints[256][4];
-         uint32_t colors[256];
-         double c[6],box[4],det=state.sx*state.sy-state.shear_x*state.shear_y;
+         double c[6],box[4],det=state->sx*state->sy-state->shear_x*state->shear_y;
          int boxed=rpdf_numbers(rpdf_field(sh,"/BBox"),box,4),x,y;
+         if (!tables && !(tables=(struct rpdf_shading_tables*)malloc(sizeof(*tables)))) goto fail;
          if (sep)
          {
             const char *alt=rpdf_skip_value(rpdf_dict_space(sep),0),*tint;
             if (!alt) goto fail;
             alt=rpdf_dict_space(alt); n=rpdf_components(p,alt);
             tint=rpdf_skip_value(alt,0);
-            if (!tint || !rpdf_function_table(p,rpdf_dict_space(tint),n,tints,0)) goto fail;
+            if (!tint || !rpdf_function_table(p,rpdf_dict_space(tint),n,tables->tints,0)) goto fail;
          }
          if (!rpdf_uint_field(sh,"/ShadingType",&type) || (type!=2 && type!=3) ||
              !rpdf_numbers(rpdf_field(sh,"/Coords"),c,type==2 ? 4 : 6) ||
-             !rpdf_function_table(p,rpdf_field(sh,"/Function"),sep ? 1 : n,values,0) ||
+             !rpdf_function_table(p,rpdf_field(sh,"/Function"),sep ? 1 : n,tables->values,0) ||
              fabs(det)<1e-12) goto fail;
          if (type==2 && c[0]==c[2] && c[1]==c[3]) goto fail;
          if (type==3 && (c[0]!=c[3] || c[1]!=c[4] || c[2]==c[5])) goto fail;
-         for (i=0;i<256;i++) colors[i]=rpdf_sample_color(sep ? tints[values[i][0]] : values[i],n);
-         for (y=state.clip.bottom;y<state.clip.top;y++)
-            for (x=state.clip.left;x<state.clip.right;x++)
+         for (i=0;i<256;i++) tables->colors[i]=rpdf_sample_color(sep ? tables->tints[tables->values[i][0]] : tables->values[i],n);
+         for (y=state->clip.bottom;y<state->clip.top;y++)
+            for (x=state->clip.left;x<state->clip.right;x++)
             {
-               double dx=x+0.5+x_min-state.tx,dy=y+0.5+y_min-state.ty;
-               double u=(state.sy*dx-state.shear_x*dy)/det,v=(state.sx*dy-state.shear_y*dx)/det,t;
+               double dx=x+0.5+x_min-state->tx,dy=y+0.5+y_min-state->ty;
+               double u=(state->sy*dx-state->shear_x*dy)/det,v=(state->sx*dy-state->shear_y*dx)/det,t;
                if ((boxed && (u<box[0] || u>box[2] || v<box[1] || v>box[3])) ||
-                   !rpdf_inside_clip(&state.clip,x,y)) continue;
+                   !rpdf_inside_clip(&state->clip,x,y)) continue;
                u-=c[0]; v-=c[1];
                if (type==3) t=(hypot(u,v)-c[2])/(c[5]-c[2]);
                else t=(u*(c[2]-c[0])+v*(c[3]-c[1]))/
                      ((c[2]-c[0])*(c[2]-c[0])+(c[3]-c[1])*(c[3]-c[1]));
-               pixels[(h-1-y)*w+x]=colors[(unsigned)(rpdf_fmin(1,rpdf_fmax(0,t))*255+0.5)];
+               pixels[(h-1-y)*w+x]=tables->colors[(unsigned)(rpdf_fmin(1,rpdf_fmax(0,t))*255+0.5)];
             }
       }
       else if (!n && ((s-token==3 && (!memcmp(token,"BDC",3) || !memcmp(token,"BMC",3))) ||
                (s-token==2 && !memcmp(token,"ri",2)))) {}
       else if (!n && s-token==3 && !memcmp(token,"EMC",3)) {}
-      else if (in_text && state.invisible_text && s-token==2 &&
+      else if (in_text && state->invisible_text && s-token==2 &&
                ((!memcmp(token,"Tz",2) && n==1) || (!memcmp(token,"Tm",2) && n==6)))
       {
          if (n==6) { line_x=text_x=args[4]; line_y=text_y=args[5]; ta=args[0]; tb=args[1]; tc=args[2]; td=args[3]; }
@@ -2724,20 +2730,20 @@ static uint32_t *rpdf_render_scaled(const rpdf_t *p,unsigned page,int *width,int
          if (!s) goto fail;
          if (paint)
          {
-            double ax=state.tx-x_min, bx=ax+state.sx;
-            double ay=h-(state.ty-y_min), by=ay-state.sy;
+            double ax=state->tx-x_min, bx=ax+state->sx;
+            double ay=h-(state->ty-y_min), by=ay-state->sy;
             int x,y,left=(int)ceil((ax<bx ? ax : bx)-0.5);
             int right=(int)ceil((ax>bx ? ax : bx)-0.5);
             int top=(int)ceil((ay<by ? ay : by)-0.5);
             int bottom=(int)ceil((ay>by ? ay : by)-0.5);
-            if (left<state.clip.left) left=state.clip.left;
-            if (right>state.clip.right) right=state.clip.right;
-            if (top<(int)h-state.clip.top) top=(int)h-state.clip.top;
-            if (bottom>(int)h-state.clip.bottom) bottom=(int)h-state.clip.bottom;
+            if (left<state->clip.left) left=state->clip.left;
+            if (right>state->clip.right) right=state->clip.right;
+            if (top<(int)h-state->clip.top) top=(int)h-state->clip.top;
+            if (bottom>(int)h-state->clip.bottom) bottom=(int)h-state->clip.bottom;
             for (y=top;y<bottom;y++)
                for (x=left;x<right;x++)
-                  if (rpdf_inside_clip(&state.clip,x,h-1-y))
-                     pixels[y*w+x]=rpdf_blend(pixels[y*w+x],state.color,state.alpha,state.blend);
+                  if (rpdf_inside_clip(&state->clip,x,h-1-y))
+                     pixels[y*w+x]=rpdf_blend(pixels[y*w+x],state->color,state->alpha,state->blend);
          }
       }
       else if (!in_text && !n && s-token==2 && !memcmp(token,"Do",2))
@@ -2746,20 +2752,20 @@ static uint32_t *rpdf_render_scaled(const rpdf_t *p,unsigned page,int *width,int
          const char *ref=rpdf_field(images,resource_name);
          const char *item=rpdf_resolve(p,ref);
          if (rpdf_match_name(rpdf_field(item,"/Subtype"),"/Form")) invoke=ref;
-         else if (!rpdf_draw_image(p,ref,state.tx-x_min,
-                  state.ty-y_min,state.sx,state.sy,state.shear_x,state.shear_y,
-                  state.clip,state.alpha,state.blend,pixels,w,h)) goto fail;
+         else if (!rpdf_draw_image(p,ref,state->tx-x_min,
+                  state->ty-y_min,state->sx,state->sy,state->shear_x,state->shear_y,
+                  state->clip,state->alpha,state->blend,pixels,w,h)) goto fail;
       }
       else if (s-token==2 && !memcmp(token,"cm",2) && n==6)
       {
-         double a=state.sx, b=state.shear_y, c=state.shear_x, d=state.sy;
-         state.tx += a*args[4]+c*args[5];
-         state.ty += b*args[4]+d*args[5];
-         state.sx=a*args[0]+c*args[1]; state.shear_y=b*args[0]+d*args[1];
-         state.shear_x=a*args[2]+c*args[3]; state.sy=b*args[2]+d*args[3];
-         if (fabs(state.shear_x)>65536 || fabs(state.shear_y)>65536) goto fail;
-         if (fabs(state.sx)>65536 || fabs(state.sy)>65536 ||
-             fabs(state.tx)>1000000 || fabs(state.ty)>1000000) goto fail;
+         double a=state->sx, b=state->shear_y, c=state->shear_x, d=state->sy;
+         state->tx += a*args[4]+c*args[5];
+         state->ty += b*args[4]+d*args[5];
+         state->sx=a*args[0]+c*args[1]; state->shear_y=b*args[0]+d*args[1];
+         state->shear_x=a*args[2]+c*args[3]; state->sy=b*args[2]+d*args[3];
+         if (fabs(state->shear_x)>65536 || fabs(state->shear_y)>65536) goto fail;
+         if (fabs(state->sx)>65536 || fabs(state->sy)>65536 ||
+             fabs(state->tx)>1000000 || fabs(state->ty)>1000000) goto fail;
       }
       else if (s-token==2 && !memcmp(token,"Tf",2) && n==1 &&
                args[0]>=1 && args[0]<=128)
@@ -2768,37 +2774,37 @@ static uint32_t *rpdf_render_scaled(const rpdf_t *p,unsigned page,int *width,int
          const char *map = rpdf_field(font,"/ToUnicode");
          const char *desc=rpdf_resolve(p,rpdf_field(font,"/FontDescriptor"));
          const char *cff=rpdf_resolve(p,rpdf_field(desc,"/FontFile3"));
-         state.embedded_simple=(rpdf_field(font,"/Widths") && rpdf_serif_substitute(font,NULL)) || (!desc && rpdf_standard_sans(font)) || (rpdf_match_name(rpdf_field(font,"/Subtype"),"/Type1") &&
+         state->embedded_simple=(rpdf_field(font,"/Widths") && rpdf_serif_substitute(font,NULL)) || (!desc && rpdf_standard_sans(font)) || (rpdf_match_name(rpdf_field(font,"/Subtype"),"/Type1") &&
                rpdf_match_name(rpdf_field(cff,"/Subtype"),"/Type1C")) ||
                (rpdf_match_name(rpdf_field(font,"/Subtype"),"/TrueType") && rpdf_field(desc,"/FontFile2"));
-         state.font = font;
-         state.text_size = args[0];
-         state.font_stream = 0;
-         if (map) rpdf_reference(p,&map,&state.font_stream);
-         state.cid_string = rpdf_match_name(rpdf_field(font,"/Encoding"),"/Identity-H") != NULL;
-         state.font_size=(int)args[0];
+         state->font = font;
+         state->text_size = args[0];
+         state->font_stream = 0;
+         if (map) rpdf_reference(p,&map,&state->font_stream);
+         state->cid_string = rpdf_match_name(rpdf_field(font,"/Encoding"),"/Identity-H") != NULL;
+         state->font_size=(int)args[0];
       }
       else if (s-token==2 && !memcmp(token,"Tz",2) && n==1)
-         state.text_scale=args[0]/100;
+         state->text_scale=args[0]/100;
       else if (s-token == 2 && !memcmp(token,"Tr",2) && n == 1)
       {
          if (args[0]<0 || args[0]>3) goto fail;
-         state.invisible_text = args[0] == 3;
+         state->invisible_text = args[0] == 3;
       }
       else if (s-token == 2 && !memcmp(token,"Ts",2) && n == 1)
-         state.rise = args[0];
+         state->rise = args[0];
       else if (s-token == 2 && !memcmp(token,"Tc",2) && n == 1)
-         state.char_spacing = args[0];
+         state->char_spacing = args[0];
       else if (s-token == 2 && !memcmp(token,"Tw",2) && n == 1)
-         state.word_spacing = args[0];
+         state->word_spacing = args[0];
       else if (s-token == 2 && !memcmp(token,"TL",2) && n == 1)
-         state.leading = args[0];
+         state->leading = args[0];
       else if (in_text && s-token == 2 && token[0] == 'T' &&
                (token[1] == 'd' || token[1] == 'D') && n == 2)
       {
          if (fabs(line_x)>100000 || fabs(text_y)>100000) goto fail;
          if (token[1] == 'D')
-            state.leading = -args[1];
+            state->leading = -args[1];
          line_x += ta*args[0]+tc*args[1];
          line_y += tb*args[0]+td*args[1];
          text_x = line_x;
@@ -2808,7 +2814,7 @@ static uint32_t *rpdf_render_scaled(const rpdf_t *p,unsigned page,int *width,int
       {
          if (fabs(text_y)>100000) goto fail;
          text_x = line_x;
-         line_x-=tc*state.leading; line_y-=td*state.leading;
+         line_x-=tc*state->leading; line_y-=td*state->leading;
          text_x=line_x; text_y=line_y;
       }
       else if (s-token==2 && !memcmp(token,"Tm",2) && n==6)
@@ -2823,7 +2829,7 @@ static uint32_t *rpdf_render_scaled(const rpdf_t *p,unsigned page,int *width,int
       {
          const char *patterns=rpdf_resolve(p,rpdf_field(resources,"/Pattern"));
          if (!rpdf_radial_pattern(p,rpdf_resolve(p,rpdf_field(patterns,resource_name)),
-                  scale,x_min,y_min,&state.gradient)) goto fail;
+                  scale,x_min,y_min,&state->gradient)) goto fail;
       }
       else if (!n && s-token==2 && (!memcmp(token,"cs",2) || !memcmp(token,"CS",2)))
       {
@@ -2839,8 +2845,8 @@ static uint32_t *rpdf_render_scaled(const rpdf_t *p,unsigned page,int *width,int
          unsigned inks[4];
          if (!space || (!rpdf_components(p,space) && !rpdf_process_inks(space,inks) &&
                !(*space=='[' && rpdf_match_name(rpdf_dict_space(space+1),"/Separation")))) goto fail;
-         if (*token=='c') state.fill_space=space;
-         else state.stroke_space=space;
+         if (*token=='c') state->fill_space=space;
+         else state->stroke_space=space;
          }
       }
       else if ((s-token==3 || s-token==2) && n==2 &&
@@ -2848,15 +2854,15 @@ static uint32_t *rpdf_render_scaled(const rpdf_t *p,unsigned page,int *width,int
       {
          unsigned inks[4],i;
          uint8_t cmyk[4]={0};
-         const char *space=*token=='s' ? state.fill_space : state.stroke_space;
+         const char *space=*token=='s' ? state->fill_space : state->stroke_space;
          if (rpdf_process_inks(space,inks)!=n) goto fail;
          for (i=0;i<n;i++) cmyk[inks[i]]=(uint8_t)(255*rpdf_fmin(1,rpdf_fmax(0,args[i])));
-         if (*token=='s') state.color=rpdf_sample_color(cmyk,4);
-         else { state.stroke=rpdf_sample_color(cmyk,4); state.gradient.count=0; }
+         if (*token=='s') state->color=rpdf_sample_color(cmyk,4);
+         else { state->stroke=rpdf_sample_color(cmyk,4); state->gradient.count=0; }
       }
       else if (((s-token==2 && (!memcmp(token,"sc",2) || !memcmp(token,"SC",2))) || (s-token==3 && (!memcmp(token,"scn",3) || !memcmp(token,"SCN",3)))) && (n==3 || n==1))
       {
-         const char *space=*token=='s' ? state.fill_space : state.stroke_space;
+         const char *space=*token=='s' ? state->fill_space : state->stroke_space;
          uint32_t color;
          unsigned j;
          for (j=0;j<n;j++) if (args[j]<0 || args[j]>1) goto fail;
@@ -2898,17 +2904,17 @@ static uint32_t *rpdf_render_scaled(const rpdf_t *p,unsigned page,int *width,int
                }
             }
          }
-         if (*token=='s') state.color=color;
-         else { state.stroke=color; state.gradient.count=0; }
+         if (*token=='s') state->color=color;
+         else { state->stroke=color; state->gradient.count=0; }
       }
       else if ((s-token==3 && !memcmp(token,"SCN",3) && (n==1 || n==3)) ||
                (s-token==1 && n==1 && (*token=='J' || *token=='j' || *token=='M' || *token=='i'))) {}
       else if (s-token==1 && *token=='g' && n==1 && args[0]>=0 && args[0]<=1)
-         state.color=(unsigned)(args[0]*255)*0x010101u;
+         state->color=(unsigned)(args[0]*255)*0x010101u;
       else if (s-token == 2 && !memcmp(token,"rg",2) && n==3)
       {
          if (args[0]<0 || args[0]>1 || args[1]<0 || args[1]>1 || args[2]<0 || args[2]>1) goto fail;
-         state.color = ((unsigned)(args[0]*255)<<16) | ((unsigned)(args[1]*255)<<8) | (unsigned)(args[2]*255);
+         state->color = ((unsigned)(args[0]*255)<<16) | ((unsigned)(args[1]*255)<<8) | (unsigned)(args[2]*255);
       }
       else if (n==4 && ((s-token==1 && (*token=='k' || *token=='K')) || (((s-token==2 && (!memcmp(token,"sc",2) || !memcmp(token,"SC",2))) || (s-token==3 && (!memcmp(token,"scn",3) || !memcmp(token,"SCN",3)))))))
       {
@@ -2921,8 +2927,8 @@ static uint32_t *rpdf_render_scaled(const rpdf_t *p,unsigned page,int *width,int
             if (args[channel] < 0 || args[channel] > 1) goto fail;
             rgb = (rgb << 8) | (ink >= 1 ? 0u : (unsigned)((1-ink)*255));
          }
-         if (*token=='K' || *token=='S') { state.stroke=rgb; state.gradient.count=0; }
-         else state.color=rgb;
+         if (*token=='K' || *token=='S') { state->stroke=rgb; state->gradient.count=0; }
+         else state->color=rgb;
       }
       else if ((s-token==2 && !memcmp(token,"re",2) && n==4) ||
                (s-token==1 && (((*token=='m' || *token=='l') && n==2) ||
@@ -2936,8 +2942,8 @@ static uint32_t *rpdf_render_scaled(const rpdf_t *p,unsigned page,int *width,int
          {
             double x=rect ? args[0]+((i==1 || i==2) ? args[2] : 0) : args[2*i];
             double y=rect ? args[1]+(i>=2 ? args[3] : 0) : args[2*i+1];
-            pts[i].x=state.tx+state.sx*x+state.shear_x*y-x_min;
-            pts[i].y=state.ty+state.shear_y*x+state.sy*y-y_min;
+            pts[i].x=state->tx+state->sx*x+state->shear_x*y-x_min;
+            pts[i].y=state->ty+state->shear_y*x+state->sy*y-y_min;
          }
          if (rect || *token=='m')
          {
@@ -2962,23 +2968,23 @@ static uint32_t *rpdf_render_scaled(const rpdf_t *p,unsigned page,int *width,int
                (s-token==2 && strchr("fBb",*token) && token[1]=='*')))
       {
          if (*token!='S' && path.active && !rpdf_edge_to(&path,path.start)) goto fail;
-         if (strchr("fFBb",*token) && !rpdf_fill_path(&path,state.clip,pixels,w,h,state.color,
-                  state.alpha,state.blend,s-token==2)) goto fail;
+         if (strchr("fFBb",*token) && !rpdf_fill_path(&path,state->clip,pixels,w,h,state->color,
+                  state->alpha,state->blend,s-token==2)) goto fail;
          if (strchr("SsBb",*token))
-            rpdf_stroke_path(&path,state.clip,pixels,w,h,state.stroke,
-                  state.line_width*hypot(state.sx,state.shear_y),state.alpha,state.blend,&state.gradient);
-         if (pending_clip && !rpdf_intersect_clip(&path,&state.clip,pending_clip==2,&clip_head)) goto fail;
+            rpdf_stroke_path(&path,state->clip,pixels,w,h,state->stroke,
+                  state->line_width*hypot(state->sx,state->shear_y),state->alpha,state->blend,&state->gradient);
+         if (pending_clip && !rpdf_intersect_clip(&path,&state->clip,pending_clip==2,&clip_head)) goto fail;
          pending_clip=0; path.count=0; path.active=0;
       }
-      else if (s-token==1 && *token=='w' && n==1) state.line_width=fabs(args[0]);
+      else if (s-token==1 && *token=='w' && n==1) state->line_width=fabs(args[0]);
       else if (s-token==1 && *token=='G' && n==1 && args[0]>=0 && args[0]<=1)
-      { state.gradient.count=0; state.stroke=(unsigned)(args[0]*255)*0x10101u; }
+      { state->gradient.count=0; state->stroke=(unsigned)(args[0]*255)*0x10101u; }
       else if (s-token==2 && !memcmp(token,"RG",2) && n==3)
       {
          unsigned i;
          for (i=0;i<3;i++) if (args[i]<0 || args[i]>1) goto fail;
-         state.gradient.count=0;
-         state.stroke=((unsigned)(args[0]*255)<<16)|((unsigned)(args[1]*255)<<8)|(unsigned)(args[2]*255);
+         state->gradient.count=0;
+         state->stroke=((unsigned)(args[0]*255)<<16)|((unsigned)(args[1]*255)<<8)|(unsigned)(args[2]*255);
       }
       else if (!n && s-token==2 && !memcmp(token,"gs",2))
       {
@@ -2987,10 +2993,10 @@ static uint32_t *rpdf_render_scaled(const rpdf_t *p,unsigned page,int *width,int
          const char *ca=rpdf_field(gs,"/ca"), *bm=rpdf_field(gs,"/BM");
          double alpha;
          if (ca && rpdf_coordinate(&ca,&alpha) && alpha>=0 && alpha<=1)
-            state.alpha=(unsigned)(alpha*255+0.5);
+            state->alpha=(unsigned)(alpha*255+0.5);
          {
             const char *sm=rpdf_field(gs,"/SMask");
-            if (rpdf_match_name(sm,"/None")) state.mask=NULL;
+            if (rpdf_match_name(sm,"/None")) state->mask=NULL;
             else if (sm)
             {
                const char *mask=rpdf_resolve(p,sm);
@@ -2999,7 +3005,7 @@ static uint32_t *rpdf_render_scaled(const rpdf_t *p,unsigned page,int *width,int
                making_mask=1;
             }
          }
-         if (bm) state.blend=rpdf_match_name(bm,"/Multiply") ? 1 :
+         if (bm) state->blend=rpdf_match_name(bm,"/Multiply") ? 1 :
                rpdf_match_name(bm,"/HardLight") ? 2 : 0;
       }
       else
@@ -3020,14 +3026,15 @@ static uint32_t *rpdf_render_scaled(const rpdf_t *p,unsigned page,int *width,int
             struct rpdf_form_frame *frame;
             const char *local=rpdf_resolve(p,rpdf_field(item,"/Resources"));
             if (form_count==16 || ++calls>4096 || !rpdf_reference(p,&ref,&id)) goto fail;
+            if (!forms && !(forms=(struct rpdf_form_frame*)malloc(16*sizeof(*forms)))) goto fail;
             frame=&forms[form_count];
             frame->parent_pixels=NULL;
             frame->making_mask=making_mask;
-            frame->end=end; frame->resume=s; frame->state=state;
+            frame->end=end; frame->resume=s; frame->state=*state;
             frame->resources=resources; frame->fonts=fonts; frame->floor=saved_count;
             if (!rpdf_read_stream(p,id,&s,&length,&frame->owned)) goto fail;
             form_count++;
-            if (making_mask || state.mask)
+            if (making_mask || state->mask)
             {
                uint32_t *layer;
                if (making_mask && (mask_count==16 || (size_t)(mask_count+1)*w*h>32*1024*1024)) goto fail;
@@ -3037,7 +3044,7 @@ static uint32_t *rpdf_render_scaled(const rpdf_t *p,unsigned page,int *width,int
                else memcpy(layer,pixels,(size_t)w*h*sizeof(*layer));
                frame->parent_pixels=pixels;
                pixels=layer;
-               state.mask=NULL;
+               state->mask=NULL;
             }
             end=s+length;
             if (local) { resources=local; fonts=rpdf_resolve(p,rpdf_field(local,"/Font")); }
@@ -3082,6 +3089,9 @@ static uint32_t *rpdf_render_scaled(const rpdf_t *p,unsigned page,int *width,int
    while (map_count) rpdf_free_font(maps[--map_count]);
    while (mask_count) free(masks[--mask_count]);
    rpdf_release_clips(&clip_head,NULL);
+   free(state);
+   free(tables);
+   free(forms);
    free(saved);
    free(path.edges);
    free(decoded);
@@ -3100,6 +3110,9 @@ fail:
    while (map_count) rpdf_free_font(maps[--map_count]);
    while (mask_count) free(masks[--mask_count]);
    rpdf_release_clips(&clip_head,NULL);
+   free(state);
+   free(tables);
+   free(forms);
    free(saved);
    free(path.edges);
    free(decoded);
