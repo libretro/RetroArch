@@ -236,7 +236,7 @@ void win32_menubar_rebuild(void);
    config_int_alt(a, b, c, d, e, f, g, h, i, j, k)
 
 #define CONFIG_UINT_ALT(a, b, c, d, e, f, g, h, i, j, k) \
-   config_uint_alt(a, b, c, d, e, f, g, h, i, j, k)
+   config_uint_alt(a, b, c, d, e, f, g, h, i, j, k, NULL)
 
 #define CONFIG_UINT(a, b, c, d, e, f, g, h, i, j, k) \
    config_uint(a, b, c, d, e, f, g, h, i, j, k)
@@ -245,7 +245,7 @@ void win32_menubar_rebuild(void);
    config_string(a, b, c, d, e, f, g, h, i, j, k, l)
 
 #define CONFIG_STRING_ALT(a, b, c, d, e, f, g, h, i, j, k, l) \
-   config_string_alt(a, b, c, d, e, f, g, h, i, j, k, l, true)
+   config_string_alt(a, b, c, d, e, f, g, h, i, j, k, l, true, NULL)
 
 #define CONFIG_FLOAT(a, b, c, d, e, f, g, h, i, j, k, l) \
    config_float(a, b, c, d, e, f, g, h, i, j, k, l)
@@ -257,7 +257,7 @@ void win32_menubar_rebuild(void);
    config_path(a, b, c, d, e, f, g, h, i, j, k, l)
 
 #define CONFIG_ACTION_ALT(a, b, c, d, e, f, g) \
-   config_action_alt(a, b, c, d, e, f, g)
+   config_action_alt(a, b, c, d, e, f, g, NULL)
 
 #define CONFIG_ACTION(a, b, c, d, e, f, g) \
    config_action(a, b, c, d, e, f, g)
@@ -2862,6 +2862,39 @@ static void config_int_alt(
 }
 #endif
 
+struct player_setting_labels
+{
+   struct bind_label_block block;
+   char number[16];
+};
+
+/* Player setting descriptions are static translations. Pack only the
+ * generated keys into the same blocks as the player's bindings. */
+static VIDEO_NOINLINE struct setting_labels player_setting_label(
+      struct player_setting_labels *player, const char *format,
+      const char *description)
+{
+   /* These config keys contain a single %u and no other conversions. */
+   char key[64];
+   char *out = key;
+   const char *number = player->number;
+   char *end = key + sizeof(key) - 1;
+   while (out < end && *format)
+   {
+      if (format[0] == '%' && format[1] == 'u')
+      {
+         while (out < end && *number)
+            *out++ = *number++;
+         format += 2;
+      }
+      else
+         *out++ = *format++;
+   }
+   *out = '\0';
+   return setting_copy_labels_sized(key, description, out - key + 1,
+         0, &player->block);
+}
+
 static void config_uint_alt(
       rarch_setting_t **list,
       rarch_setting_info_t *list_info,
@@ -2871,7 +2904,8 @@ static void config_uint_alt(
       rarch_setting_group_info_t *group_info,
       rarch_setting_group_info_t *subgroup_info,
       const char *parent_group,
-      change_handler_t change_handler, change_handler_t read_handler)
+      change_handler_t change_handler, change_handler_t read_handler,
+      struct player_setting_labels *player)
 {
    struct setting_labels labels;
    /* Capacity check lives here now instead of inlined at every
@@ -2879,7 +2913,8 @@ static void config_uint_alt(
    if (!SETTINGS_LIST_APPEND(list, list_info))
       return;
 
-   labels = setting_copy_labels(name, SHORT);
+   labels = player ? player_setting_label(player, name, SHORT)
+            : setting_copy_labels(name, SHORT);
    (*list)[list_info->index++] = setting_uint_setting(
          labels.name, labels.description,
          target, default_value,
@@ -3085,7 +3120,8 @@ static void config_string_alt(
       rarch_setting_group_info_t *subgroup_info,
       const char *parent_group,
       change_handler_t change_handler, change_handler_t read_handler,
-      bool copy_labels)
+      bool copy_labels,
+      struct player_setting_labels *player)
 {
    struct setting_labels labels = { label, shortname, 0 };
    /* Capacity check lives here now instead of inlined at every
@@ -3094,7 +3130,8 @@ static void config_string_alt(
       return;
 
    if (copy_labels)
-      labels = setting_copy_labels(label, shortname);
+      labels = player ? player_setting_label(player, label, shortname)
+            : setting_copy_labels(label, shortname);
    (*list)[list_info->index++] = setting_string_setting(ST_STRING,
          labels.name, labels.description,
          s, (unsigned)len,
@@ -3170,7 +3207,8 @@ static void config_action_alt(
       const char *name, const char *SHORT,
       rarch_setting_group_info_t *group_info,
       rarch_setting_group_info_t *subgroup_info,
-      const char *parent_group)
+      const char *parent_group,
+      struct player_setting_labels *player)
 {
    struct setting_labels labels;
    /* Capacity check lives here now instead of inlined at every
@@ -3178,7 +3216,8 @@ static void config_action_alt(
    if (!SETTINGS_LIST_APPEND(list, list_info))
       return;
 
-   labels = setting_copy_labels(name, SHORT);
+   labels = player ? player_setting_label(player, name, SHORT)
+            : setting_copy_labels(name, SHORT);
    (*list)[list_info->index++] = setting_action_setting(
          labels.name, labels.description,
          group_info->name, subgroup_info->name, parent_group,
@@ -15067,28 +15106,6 @@ static void settings_list_add_desc(
    }
 }
 
-/* The ALT constructors copy the key before the next row reuses it. */
-static VIDEO_NOINLINE char *player_setting_name(char *key,
-      const char *format, const char *number)
-{
-   /* These config keys contain a single %u and no other conversions. */
-   char *out = key;
-   char *end = key + 63;
-   while (out < end && *format)
-   {
-      if (format[0] == '%' && format[1] == 'u')
-      {
-         while (out < end && *number)
-            *out++ = *number++;
-         format += 2;
-      }
-      else
-         *out++ = *format++;
-   }
-   *out = '\0';
-   return key;
-}
-
 static bool setting_append_list_input_player_options(
       rarch_setting_t **list,
       rarch_setting_info_t *list_info,
@@ -15096,6 +15113,7 @@ static bool setting_append_list_input_player_options(
       unsigned user)
 {
    unsigned i, j;
+   struct player_setting_labels player = { { NULL, 0 }, { 0 } };
    rarch_setting_group_info_t group_info;
    rarch_setting_group_info_t subgroup_info;
    settings_t *settings                       = config_get_ptr();
@@ -15119,26 +15137,23 @@ static bool setting_append_list_input_player_options(
          parent_group);
 
    {
-      char key[64];
-      char number[16];
 #ifdef HAVE_LIBNX
       char split_joycon[64];
       char label_split_joycon[64];
 #endif
-      snprintf(number, sizeof(number), "%u", user + 1);
+      snprintf(player.number, sizeof(player.number), "%u", user + 1);
 
-      /* Descriptor holdout: dynamic runtime label through the ALT macro. */
-      CONFIG_UINT_ALT(
+      config_uint_alt(
             list, list_info,
             &settings->uints.input_joypad_index[user],
-            player_setting_name(key, MENU_ENUM_LABEL_INPUT_JOYPAD_INDEX_STR, number),
+            MENU_ENUM_LABEL_INPUT_JOYPAD_INDEX_STR,
             msg_hash_to_str(MENU_ENUM_LABEL_VALUE_INPUT_DEVICE_INDEX),
             user,
             &group_info,
             &subgroup_info,
             parent_group,
             general_write_handler,
-            general_read_handler);
+            general_read_handler, &player);
       (*list)[list_info->index - 1].index_offset  = user;
       setting_input_actions(&(*list)[list_info->index - 1],
             setting_action_left_input_device_index,
@@ -15172,17 +15187,17 @@ static bool setting_append_list_input_player_options(
       menu_settings_list_current_add_range(list, list_info, 0, 1, 1.0, true, true);
 #endif
 
-      CONFIG_UINT_ALT(
+      config_uint_alt(
             list, list_info,
             &settings->uints.input_mouse_index[user],
-            player_setting_name(key, MENU_ENUM_LABEL_INPUT_MOUSE_INDEX_STR, number),
+            MENU_ENUM_LABEL_INPUT_MOUSE_INDEX_STR,
             msg_hash_to_str(MENU_ENUM_LABEL_VALUE_INPUT_MOUSE_INDEX),
             user,
             &group_info,
             &subgroup_info,
             parent_group,
             general_write_handler,
-            general_read_handler);
+            general_read_handler, &player);
       (*list)[list_info->index - 1].index_offset  = user;
       setting_input_actions(&(*list)[list_info->index - 1],
             setting_action_left_input_mouse_index,
@@ -15194,17 +15209,17 @@ static bool setting_append_list_input_player_options(
       MENU_SETTINGS_LIST_CURRENT_ADD_ENUM_IDX_PTR(list, list_info,
             (enum msg_hash_enums)(MENU_ENUM_LABEL_INPUT_MOUSE_INDEX + user));
 
-      CONFIG_UINT_ALT(
+      config_uint_alt(
             list, list_info,
             &settings->uints.input_keyboard_index[user],
-            player_setting_name(key, MENU_ENUM_LABEL_INPUT_KEYBOARD_INDEX_STR, number),
+            MENU_ENUM_LABEL_INPUT_KEYBOARD_INDEX_STR,
             msg_hash_to_str(MENU_ENUM_LABEL_VALUE_INPUT_KEYBOARD_INDEX),
             0,
             &group_info,
             &subgroup_info,
             parent_group,
             general_write_handler,
-            general_read_handler);
+            general_read_handler, &player);
       (*list)[list_info->index - 1].index_offset  = user;
       setting_input_actions(&(*list)[list_info->index - 1],
             setting_action_left_input_keyboard_index,
@@ -15216,17 +15231,17 @@ static bool setting_append_list_input_player_options(
       MENU_SETTINGS_LIST_CURRENT_ADD_ENUM_IDX_PTR(list, list_info,
             (enum msg_hash_enums)(MENU_ENUM_LABEL_INPUT_KEYBOARD_INDEX + user));
 
-      CONFIG_UINT_ALT(
+      config_uint_alt(
             list, list_info,
             &settings->uints.input_analog_dpad_mode[user],
-            player_setting_name(key, MENU_ENUM_LABEL_INPUT_PLAYER_ANALOG_DPAD_MODE_STR, number),
+            MENU_ENUM_LABEL_INPUT_PLAYER_ANALOG_DPAD_MODE_STR,
             msg_hash_to_str(MENU_ENUM_LABEL_VALUE_INPUT_ADC_TYPE),
             ANALOG_DPAD_LSTICK,
             &group_info,
             &subgroup_info,
             parent_group,
             general_write_handler,
-            general_read_handler);
+            general_read_handler, &player);
       (*list)[list_info->index - 1].index_offset  = user;
       setting_input_actions(&(*list)[list_info->index - 1],
             setting_action_left_analog_dpad_mode,
@@ -15238,17 +15253,17 @@ static bool setting_append_list_input_player_options(
       MENU_SETTINGS_LIST_CURRENT_ADD_ENUM_IDX_PTR(list, list_info,
             (enum msg_hash_enums)(MENU_ENUM_LABEL_INPUT_PLAYER_ANALOG_DPAD_MODE + user));
 
-      CONFIG_UINT_ALT(
+      config_uint_alt(
             list, list_info,
             &settings->uints.input_aim_stick[user],
-            player_setting_name(key, MENU_ENUM_LABEL_INPUT_AIM_STICK_STR, number),
+            MENU_ENUM_LABEL_INPUT_AIM_STICK_STR,
             msg_hash_to_str(MENU_ENUM_LABEL_VALUE_INPUT_AIM_STICK),
             INPUT_AIM_STICK_NONE,
             &group_info,
             &subgroup_info,
             parent_group,
             general_write_handler,
-            general_read_handler);
+            general_read_handler, &player);
       (*list)[list_info->index - 1].index_offset  = user;
       setting_ok_repr_actions(&(*list)[list_info->index - 1],
             setting_action_ok_uint, setting_get_string_representation_input_aim_stick);
@@ -15256,17 +15271,17 @@ static bool setting_append_list_input_player_options(
       MENU_SETTINGS_LIST_CURRENT_ADD_ENUM_IDX_PTR(list, list_info,
             (enum msg_hash_enums)(MENU_ENUM_LABEL_INPUT_AIM_STICK + user));
 
-      CONFIG_UINT_ALT(
+      config_uint_alt(
             list, list_info,
             &settings->uints.input_touchpad[user],
-            player_setting_name(key, MENU_ENUM_LABEL_INPUT_TOUCHPAD_STR, number),
+            MENU_ENUM_LABEL_INPUT_TOUCHPAD_STR,
             msg_hash_to_str(MENU_ENUM_LABEL_VALUE_INPUT_TOUCHPAD),
             INPUT_TOUCHPAD_POINTER,
             &group_info,
             &subgroup_info,
             parent_group,
             general_write_handler,
-            general_read_handler);
+            general_read_handler, &player);
       (*list)[list_info->index - 1].index_offset  = user;
       setting_ok_repr_actions(&(*list)[list_info->index - 1],
             setting_action_ok_uint, setting_get_string_representation_input_touchpad);
@@ -15274,17 +15289,17 @@ static bool setting_append_list_input_player_options(
       MENU_SETTINGS_LIST_CURRENT_ADD_ENUM_IDX_PTR(list, list_info,
             (enum msg_hash_enums)(MENU_ENUM_LABEL_INPUT_TOUCHPAD + user));
 
-      CONFIG_UINT_ALT(
+      config_uint_alt(
             list, list_info,
             &settings->uints.input_touchpad_left[user],
-            player_setting_name(key, MENU_ENUM_LABEL_INPUT_TOUCHPAD_LEFT_STR, number),
+            MENU_ENUM_LABEL_INPUT_TOUCHPAD_LEFT_STR,
             msg_hash_to_str(MENU_ENUM_LABEL_VALUE_INPUT_TOUCHPAD_LEFT),
             RETRO_DEVICE_ID_JOYPAD_SELECT,
             &group_info,
             &subgroup_info,
             parent_group,
             general_write_handler,
-            general_read_handler);
+            general_read_handler, &player);
       (*list)[list_info->index - 1].index_offset  = user;
       setting_ok_repr_actions(&(*list)[list_info->index - 1],
             setting_action_ok_uint, setting_get_string_representation_input_touchpad_half);
@@ -15292,17 +15307,17 @@ static bool setting_append_list_input_player_options(
       MENU_SETTINGS_LIST_CURRENT_ADD_ENUM_IDX_PTR(list, list_info,
             (enum msg_hash_enums)(MENU_ENUM_LABEL_INPUT_TOUCHPAD_LEFT + user));
 
-      CONFIG_UINT_ALT(
+      config_uint_alt(
             list, list_info,
             &settings->uints.input_touchpad_right[user],
-            player_setting_name(key, MENU_ENUM_LABEL_INPUT_TOUCHPAD_RIGHT_STR, number),
+            MENU_ENUM_LABEL_INPUT_TOUCHPAD_RIGHT_STR,
             msg_hash_to_str(MENU_ENUM_LABEL_VALUE_INPUT_TOUCHPAD_RIGHT),
             RETRO_DEVICE_ID_JOYPAD_START,
             &group_info,
             &subgroup_info,
             parent_group,
             general_write_handler,
-            general_read_handler);
+            general_read_handler, &player);
       (*list)[list_info->index - 1].index_offset  = user;
       setting_ok_repr_actions(&(*list)[list_info->index - 1],
             setting_action_ok_uint, setting_get_string_representation_input_touchpad_half);
@@ -15310,17 +15325,17 @@ static bool setting_append_list_input_player_options(
       MENU_SETTINGS_LIST_CURRENT_ADD_ENUM_IDX_PTR(list, list_info,
             (enum msg_hash_enums)(MENU_ENUM_LABEL_INPUT_TOUCHPAD_RIGHT + user));
 
-      CONFIG_UINT_ALT(
+      config_uint_alt(
             list, list_info,
             &settings->uints.input_device_reservation_type[user],
-            player_setting_name(key, MENU_ENUM_LABEL_INPUT_DEVICE_RESERVATION_TYPE_STR, number),
+            MENU_ENUM_LABEL_INPUT_DEVICE_RESERVATION_TYPE_STR,
             msg_hash_to_str(MENU_ENUM_LABEL_VALUE_INPUT_DEVICE_RESERVATION_TYPE),
             INPUT_DEVICE_RESERVATION_NONE,
             &group_info,
             &subgroup_info,
             parent_group,
             general_write_handler,
-            general_read_handler);
+            general_read_handler, &player);
       (*list)[list_info->index - 1].index_offset  = user;
       setting_input_actions(&(*list)[list_info->index - 1],
             setting_action_left_input_device_reservation_type,
@@ -15332,18 +15347,18 @@ static bool setting_append_list_input_player_options(
       MENU_SETTINGS_LIST_CURRENT_ADD_ENUM_IDX_PTR(list, list_info,
             (enum msg_hash_enums)(MENU_ENUM_LABEL_INPUT_DEVICE_RESERVATION_TYPE + user));
 
-      CONFIG_STRING_ALT(
+      config_string_alt(
             list, list_info,
             settings->arrays.input_reserved_devices[user],
             sizeof(settings->arrays.input_reserved_devices[user]),
-            player_setting_name(key, MENU_ENUM_LABEL_INPUT_DEVICE_RESERVED_DEVICE_NAME_STR, number),
+            MENU_ENUM_LABEL_INPUT_DEVICE_RESERVED_DEVICE_NAME_STR,
             msg_hash_to_str(MENU_ENUM_LABEL_VALUE_INPUT_DEVICE_RESERVED_DEVICE_NAME),
             msg_hash_to_str(MENU_ENUM_LABEL_VALUE_OFF),
             &group_info,
             &subgroup_info,
             parent_group,
             general_write_handler,
-            general_read_handler);
+            general_read_handler, true, &player);
       (*list)[list_info->index - 1].index_offset  = user;
       setting_ok_repr_actions(&(*list)[list_info->index - 1],
             setting_action_ok_select_reserved_device, setting_get_string_representation_input_device_reserved_device_name);
@@ -15353,34 +15368,34 @@ static bool setting_append_list_input_player_options(
       MENU_SETTINGS_LIST_CURRENT_ADD_ENUM_VALUE_IDX(list, list_info,
             (enum msg_hash_enums)(MENU_ENUM_LABEL_VALUE_INPUT_DEVICE_RESERVED_DEVICE_NAME));
 
-      CONFIG_ACTION_ALT(
+      config_action_alt(
             list, list_info,
-            player_setting_name(key, MENU_ENUM_LABEL_INPUT_BIND_ALL_INDEX_STR, number),
+            MENU_ENUM_LABEL_INPUT_BIND_ALL_INDEX_STR,
             msg_hash_to_str(MENU_ENUM_LABEL_VALUE_INPUT_BIND_ALL),
             &group_info,
             &subgroup_info,
-            parent_group);
+            parent_group, &player);
       (*list)[list_info->index - 1].index_offset   = user;
       SETTINGS_ACTION_SET(ok, &(*list)[list_info->index - 1], &setting_action_ok_bind_all)
 
-      CONFIG_ACTION_ALT(
+      config_action_alt(
             list, list_info,
-            player_setting_name(key, MENU_ENUM_LABEL_INPUT_BIND_DEFAULTS_INDEX_STR, number),
+            MENU_ENUM_LABEL_INPUT_BIND_DEFAULTS_INDEX_STR,
             msg_hash_to_str(MENU_ENUM_LABEL_VALUE_INPUT_BIND_DEFAULT_ALL),
             &group_info,
             &subgroup_info,
-            parent_group);
+            parent_group, &player);
       (*list)[list_info->index - 1].index_offset   = user;
       SETTINGS_ACTION_SET(ok, &(*list)[list_info->index - 1], &setting_action_ok_bind_defaults)
 
 #ifdef HAVE_CONFIGFILE
-      CONFIG_ACTION_ALT(
+      config_action_alt(
             list, list_info,
-            player_setting_name(key, MENU_ENUM_LABEL_INPUT_SAVE_AUTOCONFIG_INDEX_STR, number),
+            MENU_ENUM_LABEL_INPUT_SAVE_AUTOCONFIG_INDEX_STR,
             msg_hash_to_str(MENU_ENUM_LABEL_VALUE_INPUT_SAVE_AUTOCONFIG),
             &group_info,
             &subgroup_info,
-            parent_group);
+            parent_group, &player);
       (*list)[list_info->index - 1].index_offset   = user;
       SETTINGS_ACTION_SET(ok, &(*list)[list_info->index - 1], &setting_action_ok_bind_all_save_autoconfig)
 #endif
@@ -15391,7 +15406,6 @@ static bool setting_append_list_input_player_options(
       bool input_descriptor_label_show   = settings->bools.input_descriptor_label_show
             && core_has_set_input_descriptor();
       bool input_descriptor_hide_unbound = settings->bools.input_descriptor_hide_unbound;
-      struct bind_label_block block = { NULL, 0 };
       char name[NAME_MAX_LENGTH];
       size_t prefix_len = snprintf(name, sizeof(name), "p%u_", user + 1);
 
@@ -15459,7 +15473,7 @@ static bool setting_append_list_input_player_options(
                input_config_bind_def(user, i),
                &group_info,
                &subgroup_info,
-               parent_group, &block,
+               parent_group, &player.block,
                name_len < sizeof(name) ? name_len + 1 : sizeof(name),
                label_size);
          (*list)[list_info->index - 1].bind_type = i + MENU_SETTINGS_BIND_BEGIN;
@@ -19857,7 +19871,7 @@ static void settings_build_input_hotkey(
                      menu_entry_labels[i].description[k], "",
                      &group_info, &subgroup_info, parent_group,
                      k ? setting_macro_text_change : setting_entry_text_change,
-                     NULL, false);
+                     NULL, false, NULL);
                (*list)[list_info->index - 1].index_offset = i + 1;
                (*list)[list_info->index - 1].ui_type      = ST_UI_TYPE_STRING_LINE_EDIT;
                SETTINGS_DATA_LIST_CURRENT_ADD_FLAGS(list, list_info, SD_FLAG_ALLOW_INPUT);
