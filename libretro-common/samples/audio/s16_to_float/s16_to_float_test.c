@@ -55,7 +55,7 @@ static void check(const int16_t *in, size_t n, size_t out_off, float gain,
 int main(void)
 {
    static const float gains[] = { 1.0f, 0.5f, 0.0f, 1.37f, 3.98107f,
-      0.000123f };
+      0.000123f, -0.0f, -1.0f };
    int16_t *in = (int16_t*)malloc(65536 * sizeof(int16_t));
    size_t   i, n, o, g;
    int      tier;

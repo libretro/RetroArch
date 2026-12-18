@@ -450,13 +450,10 @@ static void convert_float_to_s16_base(int16_t *s, const float *in, size_t len)
    for (; len - i >= 8; i += 8)
       _mm_storeu_si128((__m128i*)(s + i), float_to_s16_sse2_pair(in + i));
 #elif defined(__ALTIVEC__)
-   int samples_in    = len;
-
    /* Unaligned loads/store is a bit expensive,
     * so we optimize for the good path (very likely). */
    if (((uintptr_t)s & 15) + ((uintptr_t)in & 15) == 0)
    {
-      size_t i;
       const vector float        vscale =
          (vector float){32768.0f, 32768.0f, 32768.0f, 32768.0f};
       const vector float        vzero  =
@@ -467,7 +464,7 @@ static void convert_float_to_s16_base(int16_t *s, const float *in, size_t len)
          (vector unsigned int){0x80000000u, 0x80000000u,
                                0x80000000u, 0x80000000u};
       /* Round half away from zero, matching the scalar/SSE2/NEON paths. */
-      for (i = 0; i + 8 <= len; i += 8, in += 8, s += 8)
+      for (; len >= 8; len -= 8, in += 8, s += 8)
       {
          vector float       input0  = vec_ld( 0, in);
          vector float       input1  = vec_ld(16, in);
@@ -483,12 +480,7 @@ static void convert_float_to_s16_base(int16_t *s, const float *in, size_t len)
          vector signed int  result1 = vec_cts(vec_add(sc1, b1), 0);
          vec_st(vec_packs(result0, result1), 0, s);
       }
-
-      samples_in    -= i;
    }
-
-   len               = samples_in;
-   i                 = 0;
 #elif defined(_MIPS_ARCH_ALLEGREX)
    /* lv.q and sv.q take only 16-byte aligned addresses, and callers
     * convert into ring and lent regions at any offset. The head runs

@@ -230,7 +230,7 @@ static void s16_to_float_avx512(float *s, const int16_t *in, size_t len,
 static void convert_s16_to_float_base(float *s,
       const int16_t *in, size_t len, float gain)
 {
-   unsigned i      = 0;
+   size_t i        = 0;
 
 #if defined(__SSE2__)
    float fgain   = gain / UINT32_C(0x80000000);
@@ -248,16 +248,15 @@ static void convert_s16_to_float_base(float *s,
       _mm_storeu_ps(s + 4, output_r);
    }
 #elif defined(__ALTIVEC__)
-   size_t samples_in = len;
-
    /* Unaligned loads/store is a bit expensive, so we
     * optimize for the good path (very likely). */
    if (((uintptr_t)s & 15) + ((uintptr_t)in & 15) == 0)
    {
       const vector float gain_vec = { gain, gain , gain, gain };
-      const vector float zero_vec = { 0.0f, 0.0f, 0.0f, 0.0f};
+      /* Adding positive zero would erase a negative zero product. */
+      const vector float zero_vec = { -0.0f, -0.0f, -0.0f, -0.0f };
 
-      for (i = 0; i + 8 <= len; i += 8, in += 8, s += 8)
+      for (; len >= 8; len -= 8, in += 8, s += 8)
       {
          vector signed short input = vec_ld(0, in);
          vector signed int hi      = vec_unpackh(input);
@@ -268,12 +267,7 @@ static void convert_s16_to_float_base(float *s,
          vec_st(out_hi,  0, s);
          vec_st(out_lo, 16, s);
       }
-
-      samples_in -= i;
    }
-
-   len     = samples_in;
-   i       = 0;
 #endif
 
    gain   /= 0x8000;
