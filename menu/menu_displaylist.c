@@ -6196,6 +6196,45 @@ static enum msg_hash_enums month_uint_to_menu_label_value(unsigned month)
    return months[month - 1];
 }
 
+/* Playlist checksums are "value|type", optionally followed by more
+ * fields. Compare the borrowed slices without splitting the entry. */
+static bool rdb_checksum_matches(const char *checksum,
+      const database_info_t *entry, const char *crc)
+{
+   const char *type;
+   const char *expected;
+   size_t len;
+
+   if (!checksum || !(type = strchr(checksum, '|')))
+      return false;
+   len = (size_t)(type - checksum);
+   type++;
+   if (!strncmp(type, "crc", 3))
+   {
+      expected = crc;
+      type += 3;
+   }
+   else if (!strncmp(type, "sha1", 4))
+   {
+      expected = entry->sha1;
+      type += 4;
+   }
+   else if (!strncmp(type, "md5", 3))
+   {
+      expected = entry->md5;
+      type += 3;
+   }
+   else
+      return false;
+
+   /* Preserve the old 256-byte limit, including any extra fields. */
+   if (*type == '|')
+      while (*type && type - checksum < 256)
+         type++;
+   return !*type && type - checksum < 256 && expected
+         && !strncmp(checksum, expected, len) && !expected[len];
+}
+
 static int menu_displaylist_parse_database_entry(menu_handle_t *menu,
       menu_displaylist_info_t *info,
       bool show_advanced_settings,
@@ -6287,67 +6326,21 @@ static int menu_displaylist_parse_database_entry(menu_handle_t *menu,
    for (i = 0; i < db_info->count; i++)
    {
       char tmp[NAME_MAX_LENGTH];
-      char crc_str[20];
+      char crc_str[9];
       database_info_t *db_info_entry = &db_info->list[i];
       size_t tmp_len;
 
-      snprintf(crc_str, sizeof(crc_str), "%08lX", (unsigned long)db_info_entry->crc32);
+      if (playlist || (show_advanced_settings && db_info_entry->crc32))
+         snprintf(crc_str, sizeof(crc_str), "%08lX", (unsigned long)db_info_entry->crc32);
 
       if (playlist)
       {
          size_t pl_size = playlist_size(playlist);
          for (j = 0; j < pl_size; j++)
          {
-            const struct playlist_entry *entry  = NULL;
-            bool match_found                    = false;
-
+            const struct playlist_entry *entry = NULL;
             playlist_get_index(playlist, j, &entry);
-
-            if (entry->crc32)
-            {
-               char entry_crc32_buf[256];
-               size_t crc_len = strlcpy(entry_crc32_buf,
-                     entry->crc32, sizeof(entry_crc32_buf));
-
-               if (crc_len < sizeof(entry_crc32_buf))
-               {
-                  const char *elem0     = entry_crc32_buf;
-                  char       *hash_type = NULL;
-                  char *delim           = strchr(entry_crc32_buf, '|');
-
-                  if (delim)
-                  {
-                     *delim    = '\0';
-                     hash_type = delim + 1;
-
-                     delim = strchr(hash_type, '|');
-                     if (delim)
-                        *delim = '\0';
-                  }
-
-                  if (hash_type)
-                  {
-                     switch (msg_hash_to_file_type(hash_type))
-                     {
-                        case FILE_TYPE_CRC:
-                           match_found = string_is_equal(crc_str, elem0);
-                           break;
-                        case FILE_TYPE_SHA1:
-                           match_found = string_is_equal(
-                                 db_info_entry->sha1, elem0);
-                           break;
-                        case FILE_TYPE_MD5:
-                           match_found = string_is_equal(
-                                 db_info_entry->md5, elem0);
-                           break;
-                        default:
-                           break;
-                     }
-                  }
-               }
-            }
-
-            if (!match_found)
+            if (!rdb_checksum_matches(entry->crc32, db_info_entry, crc_str))
                continue;
 
             menu->scratchpad.unsigned_var = j;
