@@ -2205,6 +2205,27 @@ static INLINE unsigned audio_driver_last_pair(const struct audio_record_source *
    return ch - 2;
 }
 
+/* Reuse each speaker lookup across four frames. Width and sample are bytes. */
+static INLINE void audio_pack_sparse(uint8_t *dst, const uint8_t *src,
+      size_t frames, size_t width, size_t sample, unsigned ch, const uint8_t *slots)
+{
+   size_t f = 0;
+   unsigned c;
+   for (; f + 3 < frames; f += 4)
+      for (c = 0; c < ch; c++)
+      {
+         const uint8_t *p = src + f * width + slots[c] * sample;
+         uint8_t *out = dst + (f * ch + c) * sample;
+         memcpy(out, p, sample);
+         memcpy(out + ch * sample, p + width, sample);
+         memcpy(out + 2 * ch * sample, p + 2 * width, sample);
+         memcpy(out + 3 * ch * sample, p + 3 * width, sample);
+      }
+   for (; f < frames; f++)
+      for (c = 0; c < ch; c++)
+         memcpy(dst + (f * ch + c) * sample, src + f * width + slots[c] * sample, sample);
+}
+
 /* Canonical side speakers start seven slots after the first extra.
  * Pass constant channel counts and sample sizes for surround layouts. */
 static INLINE void audio_pack_surround(uint8_t *dst, const uint8_t *src,
@@ -2328,16 +2349,12 @@ static void audio_driver_extra_resample(audio_driver_state_t *audio_st,
          }
          else if (slots)
          {
-            unsigned c;
-            for (f = 0; f < input_frames; f++)
-               for (c = 0; c < ch; c++)
-               {
-                  size_t pos = f * source->channels + slots[c];
-                  if (source->floating)
-                     packed_f[f * ch + c] = ((const float*)source->data)[pos];
-                  else
-                     packed_i[f * ch + c] = ((const int16_t*)source->data)[pos];
-               }
+            const uint8_t *src = (const uint8_t*)source->data;
+            size_t width = source->channels * sample;
+            if (source->floating)
+               audio_pack_sparse(dst, src, input_frames, width, sizeof(float), ch, slots);
+            else
+               audio_pack_sparse(dst, src, input_frames, width, sizeof(int16_t), ch, slots);
             slots = NULL;
          }
          else if (input_frames)

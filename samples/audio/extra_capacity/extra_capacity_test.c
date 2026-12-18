@@ -440,6 +440,39 @@ static void check_direct_pair(void)
       }
 }
 
+static void check_sparse_packing(void)
+{
+   uint8_t src[11 * 17 * sizeof(float)], slots[9];
+   uint8_t actual[8 * 17 * sizeof(float) + 2], expected[sizeof(actual)];
+   unsigned mask, bit, i, n, sample;
+   for (i = 0; i < sizeof(src); i++)
+      src[i] = (uint8_t)(i * 73);
+   for (mask = 0; mask < 512; mask++)
+   {
+      unsigned ch = 0;
+      for (bit = 0; bit < 9; bit++)
+         if (mask & (1u << bit))
+            slots[ch++] = (uint8_t)(bit + 2);
+      if (ch < 3 || ch > 8)
+         continue;
+      for (sample = sizeof(int16_t); sample <= sizeof(float); sample *= 2)
+         for (n = 0; n <= 17; n++)
+         {
+            const uint8_t *in = src + sizeof(src) - n * 11 * sample;
+            memset(actual, 0xa5, sizeof(actual));
+            memset(expected, 0xa5, sizeof(expected));
+            for (i = 0; i < n * ch; i++)
+               memcpy(expected + 1 + i * sample,
+                     in + (i / ch * 11 + slots[i % ch]) * sample, sample);
+            if (sample == sizeof(float))
+               audio_pack_sparse(actual + 1, in, n, 11 * sample, sizeof(float), ch, slots);
+            else
+               audio_pack_sparse(actual + 1, in, n, 11 * sample, sizeof(int16_t), ch, slots);
+            CHECK(!memcmp(actual, expected, sizeof(actual)));
+         }
+   }
+}
+
 static void check_sparse_bypass(void)
 {
    static audio_driver_state_t st;
@@ -2372,6 +2405,7 @@ int main(void)
    check_bypass();
    check_direct_bypass();
    check_direct_pair();
+   check_sparse_packing();
    check_sparse_bypass();
    check_pcm_bypass_storage();
    check_sparse_pcm_storage();
