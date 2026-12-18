@@ -2204,13 +2204,14 @@ static void content_load_init_wrap(
       unsigned i;
       if (*argc < MAX_ARGS)
          argv[(*argc)++] = strldup("--", sizeof("--"));
+      /* Lent by the job, which owns them past the parse */
       for (i = 0; i < args->session_count && *argc < MAX_ARGS; i++)
       {
          if (args->session_roms[i])
          {
             RARCH_LOG("[Core] Using session content %u: \"%s\".\n",
                   i, args->session_roms[i]);
-            argv[(*argc)++] = strdup(args->session_roms[i]);
+            argv[(*argc)++] = (char*)args->session_roms[i];
          }
       }
    }
@@ -2876,6 +2877,18 @@ static void content_load_job_args(struct content_load_job *job)
    {
       content_load_init_wrap(wrap_args, &job->rarch_argc, job->rarch_argv);
       memcpy(job->argv_copy, job->rarch_argv, sizeof(job->rarch_argv));
+      /* The lent session ROMs are freed with the job, not the argv */
+      if (wrap_args->session_count)
+      {
+         int a;
+         for (a = 0; a < job->rarch_argc; a++)
+         {
+            unsigned r;
+            for (r = 0; r < job->session_count; r++)
+               if (job->argv_copy[a] == job->session_roms[r])
+                  job->argv_copy[a] = NULL;
+         }
+      }
       job->argv_ptr = job->rarch_argv;
       job->argc_ptr = &job->rarch_argc;
    }
