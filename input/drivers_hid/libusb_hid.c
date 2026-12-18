@@ -113,7 +113,6 @@ struct libusb_adapter
    uint8_t manufacturer_name[NAME_MAX_LENGTH];
    uint8_t name[NAME_MAX_LENGTH];
    uint8_t data[2048];
-   uint8_t send_buf[4096];
 
    int32_t slot;
 
@@ -124,9 +123,10 @@ struct libusb_adapter
     * handler on the event-handling thread - and are pushed on
     * 'pending'. Whichever thread holds 'out_busy' sends them, one at a
     * time and in order: it alone touches 'queue' (those taken off
-    * 'pending', in send order) and 'send_buf'. */
+    * 'pending', in send order) and 'in_flight'. */
    mpsc_stack_t pending;
    libusb_command_t *queue;
+   libusb_command_t *in_flight;
    retro_atomic_int_t out_busy;
    retro_atomic_int_t queued_bytes;
    /* Removal (bit 0) and send_control() calls (increments of 2). */
@@ -201,16 +201,19 @@ static void libusb_adapter_send_next(struct libusb_adapter *adapter)
             free(cmd);
             continue;
          }
-         memcpy(adapter->send_buf, cmd->data, _len);
-         free(cmd);
+         /* The transfer borrows the payload until its callback, even
+          * on cancellation. Publish ownership before submission. */
+         adapter->in_flight = cmd;
          libusb_fill_interrupt_transfer(adapter->out_transfer,
                adapter->handle, (unsigned char)adapter->endpoint_out,
-               adapter->send_buf, (int)_len,
+               cmd->data, (int)_len,
                libusb_adapter_out_cb, adapter, 1000);
          /* The callback sends the next one. A command that fails to
           * go is dropped, as one that fails on the wire is. */
          if (libusb_submit_transfer(adapter->out_transfer) == LIBUSB_SUCCESS)
             return;
+         adapter->in_flight = NULL;
+         free(cmd);
       }
 
       retro_atomic_store_release_int(&adapter->out_busy, 0);
@@ -223,9 +226,13 @@ static void libusb_adapter_send_next(struct libusb_adapter *adapter)
 
 static void LIBUSB_CALL libusb_adapter_out_cb(struct libusb_transfer *transfer)
 {
+   struct libusb_adapter *adapter = (struct libusb_adapter*)transfer->user_data;
+   free(adapter->in_flight);
+   adapter->in_flight = NULL;
+
    /* Whatever happened to this one, send the next. A command that
     * failed or timed out is dropped, as it was when sent inline. */
-   libusb_adapter_send_next((struct libusb_adapter*)transfer->user_data);
+   libusb_adapter_send_next(adapter);
 }
 
 static void LIBUSB_CALL libusb_adapter_in_cb(struct libusb_transfer *transfer)
@@ -278,11 +285,11 @@ static void libusb_hid_device_send_control(void *data,
          & LIBUSB_REMOVING)
       goto done;
 
-   if (     len > sizeof(adapter->send_buf)
+   if (     len > LIBUSB_SEND_QUEUE_MAX
          || retro_atomic_fetch_add_int(&adapter->queued_bytes, (int)len)
             + len > LIBUSB_SEND_QUEUE_MAX)
    {
-      if (len <= sizeof(adapter->send_buf))
+      if (len <= LIBUSB_SEND_QUEUE_MAX)
          retro_atomic_fetch_sub_int(&adapter->queued_bytes, (int)len);
       RARCH_WARN("[libusb] Adapter write buffer is full, cannot write send control.\n");
       goto done;
