@@ -475,7 +475,8 @@ static void check_multichannel_alignment(bool hq)
                size_t frames = counts[pass] > 127 ? 127 : counts[pass];
                size_t produced = 0, bytes, tail;
                unsigned before = heap_calls;
-               bool canonical = ch == 6 && (pass == 3 || pass == 7);
+               bool canonical = (ch == 4 || ch == 6) && (pass == 3 || pass == 7);
+               core.layout = ch == 4 ? AUDIO_LAYOUT_5POINT1_SURROUND : AUDIO_LAYOUT_7POINT1;
                core.channels = canonical ? AUDIO_PIPE_CANON_CHANNELS : ch + 2;
                st.extra.render_source = canonical ? &core : NULL;
                core.frames = frames;
@@ -492,7 +493,7 @@ static void check_multichannel_alignment(bool hq)
                      source_f[c][i] = value / 24576.0f;
                      if (st.record_source || canonical)
                      {
-                        unsigned slot = canonical && c >= 4 ? c + 5 : c + 2;
+                        unsigned slot = canonical && c >= ch - 2 ? 9 + c - (ch - 2) : c + 2;
                         core_f[i * core.channels + slot] = source_f[c][i];
                         core_i[i * core.channels + slot] = source_i[c][i];
                      }
@@ -1687,7 +1688,7 @@ static void check_narrow_surround(void)
       convert_float_to_s16(converted, extras, 3 * (ch - 2));
       CHECK(audio_upmix_init(&st.upmix, layouts[i], 48000));
       reference = st.upmix;
-      audio_upmix_discrete_s16(&reference, expected, front, converted, ch - 2, 3);
+      audio_upmix_discrete_s16(&reference, expected, front, converted, ch - 2, ch - 4, 3);
       audio_stage_narrow_surround(&st, actual, 0, 2, &u);
       audio_stage_narrow_surround(&st, actual + 2 * ch, 2, 1, &u);
       CHECK(!memcmp(actual, expected, 3 * ch * sizeof(*actual)));
@@ -1713,20 +1714,20 @@ static void check_narrow_surround(void)
       CHECK(!memcmp(actual, expected, 3 * ch * sizeof(*actual)));
       CHECK(st.upmix.lfe_state_q30 == reference.lfe_state_q30);
       st.record_source = NULL;
-      if (ch == 8)
+      if (ch == 8 || layouts[i] == AUDIO_LAYOUT_5POINT1_SURROUND)
       {
          float canonical[33] = {0};
          for (f = 0; f < 3; f++)
          {
-            memcpy(canonical + 11 * f + 2, extras + 6 * f, 4 * sizeof(float));
-            memcpy(canonical + 11 * f + 9, extras + 6 * f + 4, 2 * sizeof(float));
+            memcpy(canonical + 11 * f + 2, extras + (ch - 2) * f, (ch - 4) * sizeof(float));
+            memcpy(canonical + 11 * f + 9, extras + (ch - 2) * f + ch - 4, 2 * sizeof(float));
          }
          core.data = canonical;
          core.channels = 11;
          st.extra.render_source = &core;
          CHECK(audio_upmix_init(&st.upmix, layouts[i], 48000));
          audio_stage_narrow_surround(&st, actual, 0, 3, &u);
-         CHECK(!memcmp(actual, expected, sizeof(actual)));
+         CHECK(!memcmp(actual, expected, 3 * ch * sizeof(*actual)));
          CHECK(st.upmix.lfe_state_q30 == reference.lfe_state_q30);
          st.extra.render_source = NULL;
       }

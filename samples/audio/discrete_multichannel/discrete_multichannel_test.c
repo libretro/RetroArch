@@ -1778,14 +1778,14 @@ static void pending_identity_case(bool wide)
          CHECK(cap[f] == expected[f] / 32768.0f, "identity retry sample order");
 }
 
-static void pending_71_case(bool floating)
+static void pending_side_pair_case(bool floating, uint32_t layout, uint32_t device)
 {
    audio_driver_state_t *st = &audio_driver_st;
    union { float f[65 * 11]; int16_t i[65 * 11]; } input;
-   unsigned f, c;
-   if (!pipe_up_layout(floating, floating, AUDIO_LAYOUT_7POINT1))
+   unsigned f, c, channels = audio_layout_channels(layout);
+   if (!pipe_up_layout(floating, floating, device))
    {
-      CHECK(false, "7.1 retry stand-up");
+      CHECK(false, "side pair retry stand-up");
       return;
    }
    st->src_ratio_orig = st->src_ratio_curr = 1.0;
@@ -1797,19 +1797,19 @@ static void pending_71_case(bool floating)
       if (floating) input.f[f] = (f + 1) / 32768.0f;
       else input.i[f] = (int16_t)(f + 1);
    }
-   audio_driver_pipeline_render(st, &input, 65, AUDIO_LAYOUT_7POINT1, 0);
+   audio_driver_pipeline_render(st, &input, 65, layout, 0);
    CHECK(!st->extra.render_source && !st->extra.in_i && !st->extra.in_f,
-         "7.1 retained or packed the source");
-   CHECK(st->pipe_pending_bytes != 0, "7.1 missed partial write");
+         "side pair retained or packed the source");
+   CHECK(st->pipe_pending_bytes != 0, "side pair missed partial write");
    memset(&input, 0, sizeof(input));
    for (f = 0; f < 8 && st->pipe_pending_bytes; f++)
       audio_driver_pipeline_retry(st);
-   CHECK(!st->pipe_pending_bytes && cap_frames == 65, "7.1 retry length");
+   CHECK(!st->pipe_pending_bytes && cap_frames == 65, "side pair retry length");
    if (cap_frames == 65)
       for (f = 0; f < 65; f++)
-         for (c = 0; c < 8; c++)
-            CHECK(cap[f * 8 + c] == (f * 11 + c + (c >= 6 ? 4 : 1)) / 32768.0f,
-                  "7.1 canonical channel order");
+         for (c = 0; c < channels; c++)
+            CHECK(cap[f * channels + c] == (f * 11 + c + (c >= channels - 2 ? 12 - channels : 1)) / 32768.0f,
+                  "side pair canonical channel order");
 }
 
 static void pending_output_case(bool floating, bool stereo)
@@ -3402,8 +3402,10 @@ int main(void)
    RUN("prefix", canonical_prefix_case());
    RUN("pending", pending_lifecycle_case(false));
    RUN("pending", pending_lifecycle_case(true));
-   RUN("pending", pending_71_case(false));
-   RUN("pending", pending_71_case(true));
+   RUN("pending", pending_side_pair_case(false, AUDIO_LAYOUT_7POINT1, AUDIO_LAYOUT_7POINT1));
+   RUN("pending", pending_side_pair_case(true, AUDIO_LAYOUT_7POINT1, AUDIO_LAYOUT_7POINT1));
+   RUN("pending", pending_side_pair_case(false, AUDIO_LAYOUT_5POINT1_SURROUND, AUDIO_LAYOUT_5POINT1));
+   RUN("pending", pending_side_pair_case(true, AUDIO_LAYOUT_5POINT1_SURROUND, AUDIO_LAYOUT_5POINT1_SURROUND));
    RUN("pending", pending_identity_case(false));
    RUN("pending", pending_identity_case(true));
    RUN("pending", pending_output_case(false, false));

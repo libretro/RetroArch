@@ -1989,6 +1989,18 @@ static INLINE struct audio_record_source *audio_driver_extra_source(
    return st->extra.render_source ? st->extra.render_source : st->record_source;
 }
 
+/* Canonical side speakers occupy slots 9 and 10 regardless of whether
+ * the back pair is present. The extra view begins at slot 2. */
+static INLINE unsigned audio_driver_last_pair(const struct audio_record_source *source,
+      unsigned ch, unsigned stride)
+{
+   if (stride == AUDIO_PIPE_CANON_CHANNELS && source &&
+         (source->layout == AUDIO_LAYOUT_5POINT1_SURROUND ||
+          source->layout == AUDIO_LAYOUT_7POINT1))
+      return 7;
+   return ch - 2;
+}
+
 /* The extras through their resamplers, in pairs, at the front pair's
  * ratio on the front pair's input count, just after the fronts went
  * through: the same kind of resampler on the same count at the same
@@ -2026,14 +2038,14 @@ static void audio_driver_extra_resample(audio_driver_state_t *audio_st,
          size_t sample = source->floating ? sizeof(float) : sizeof(int16_t);
          uint8_t *dst = source->floating ? (uint8_t*)audio_st->extra.in_f
                                         : (uint8_t*)audio_st->extra.in_i;
-         if (ch == 6 && source->channels == AUDIO_PIPE_CANON_CHANNELS)
+         if (audio_driver_last_pair(source, ch, source->channels) == 7)
          {
             const uint8_t *src = (const uint8_t*)source->data;
             for (f = 0; f < input_frames; f++)
             {
                const uint8_t *p = src + f * source->channels * sample;
-               memcpy(dst + f * ch * sample, p + 2 * sample, 4 * sample);
-               memcpy(dst + (f * ch + 4) * sample, p + 9 * sample, 2 * sample);
+               memcpy(dst + f * ch * sample, p + 2 * sample, (ch - 2) * sample);
+               memcpy(dst + (f * ch + ch - 2) * sample, p + 9 * sample, 2 * sample);
             }
          }
          else
@@ -2170,7 +2182,8 @@ static void audio_driver_extra_resample(audio_driver_state_t *audio_st,
    for (i = 0; i < audio_st->extra.nres; i++)
    {
       unsigned c0 = 2 * i, c1 = 2 * i + 1 < ch ? 2 * i + 1 : 2 * i;
-      unsigned offset = ch == 6 && c0 == 4 ? audio_upmix_71_side_offset(stride) : c0;
+      unsigned offset = c0 + 2 == ch
+            ? audio_driver_last_pair(source, ch, stride) : c0;
       size_t n;
       if (int16_path)
       {
@@ -4875,7 +4888,8 @@ static const float *audio_stage_narrow_surround(audio_driver_state_t *audio_st, 
    unsigned stride = borrowed ? core->channels : audio_st->extra.channels;
    const float *extras = borrowed ? (const float*)core->data + 2 : audio_st->extra.read_f;
    audio_upmix_narrow_surround(&audio_st->upmix, (int16_t*)dst,
-         (const int16_t*)u->in + first * 2, extras + first * stride, stride, n);
+         (const int16_t*)u->in + first * 2, extras + first * stride, stride,
+            audio_driver_last_pair(core, audio_st->extra.channels, stride), n);
    return NULL;
 }
 #endif
@@ -4909,7 +4923,8 @@ static const float *audio_stage_upmix_s16(audio_driver_state_t *audio_st, void *
       const int16_t *extras = borrowed ? (const int16_t*)core->data + 2 : audio_st->extra.read_i;
       audio_upmix_discrete_s16(&audio_st->upmix, (int16_t*)dst,
             (const int16_t*)u->in + first * 2,
-            extras + first * stride, stride, n);
+            extras + first * stride, stride,
+            audio_driver_last_pair(core, audio_st->extra.channels, stride), n);
       return NULL;
    }
    audio_upmix_process_s16(&audio_st->upmix, (int16_t*)dst,
@@ -4938,7 +4953,8 @@ static void audio_driver_render_surround_f32(audio_driver_state_t *audio_st,
             u->floating ? (const float*)u->in + first * 2 : NULL,
             u->floating ? NULL : (const int16_t*)u->in + first * 2,
             audio_st->extra.read_int16 ? NULL : extras + offset,
-            audio_st->extra.read_int16 ? pcm + offset : NULL, stride, n);
+            audio_st->extra.read_int16 ? pcm + offset : NULL, stride,
+            audio_driver_last_pair(core, audio_st->extra.channels, stride), n);
       return;
    }
    if (u->floating)
@@ -10520,10 +10536,9 @@ static INLINE void audio_driver_pipeline_render(audio_driver_state_t *audio_st,
             slot[ex++] = bit;
             pos       |= 1u << bit;
          }
-      /* Both layouts start with six adjacent slots. Canonical 7.1
-       * carries its final pair separately in slots 9 and 10. */
       borrow = (layout == AUDIO_LAYOUT_5POINT1 && ex == 4) ||
-            (layout == AUDIO_LAYOUT_7POINT1 && pc == AUDIO_PIPE_CANON_CHANNELS);
+            (pc == AUDIO_PIPE_CANON_CHANNELS &&
+             (layout == AUDIO_LAYOUT_7POINT1 || layout == AUDIO_LAYOUT_5POINT1_SURROUND));
       if (ex && audio_driver_extra_prepare_input(audio_st, ex, pos, have,
                audio_st->pipe_float, audio_driver_mixer_use_s16(audio_st->pipe_float), borrow))
       {
