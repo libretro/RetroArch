@@ -18432,8 +18432,7 @@ static bool menu_displaylist_ctl_internal(
              * a single instance where this case is met... */
             menu_entries_clear(info->list);
 
-            if (     string_starts_with_size(info->path, "content_", STRLEN_CONST("content_"))
-                  && string_ends_with_size  (info->path, ".lpl", strlen(info->path), STRLEN_CONST(".lpl")))
+            if (info->path)
             {
                if (!strcmp(info->path, FILE_PATH_CONTENT_HISTORY))
                {
