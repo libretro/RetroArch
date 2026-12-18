@@ -71,7 +71,10 @@ def main():
         start = source.rindex("typedef struct", 0, end)
         exe = pathlib.Path(tmp) / "digital.exe"
         test = pathlib.Path(tmp) / "digital.c"
-        test.write_text(digital.replace("/* DIGITAL_TYPE */", source[start:end])
+        digital_start = source.index("static bool ca_digital_get(")
+        digital_end = source.index("\n#endif", digital_start)
+        test.write_text(digital.replace("/* DIGITAL_FUNCTIONS */", source[digital_start:digital_end])
+                        .replace("/* DIGITAL_TYPE */", source[start:end])
                         .replace("/* RB_ADVANCE */", function(source, "rb_advance"))
                         .replace("/* DIGITAL_WRITER */", "\n\n".join(
                             function(source, name) for name in ("rb_write_avail", "rb_write",

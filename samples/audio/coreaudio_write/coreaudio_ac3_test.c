@@ -108,7 +108,7 @@ static int AudioObjectSetPropertyData(unsigned id, AudioObjectPropertyAddress *a
 #define AudioDeviceStop(i,p) ((void)0)
 static void coreaudio_signal(coreaudio_t *dev) { (void)dev; }
 /* RB_ADVANCE */
-#include "../../../audio/drivers/coreaudio_ac3.h"
+/* DIGITAL_FUNCTIONS */
 
 #define CORE_AUDIO_HAS_DIGITAL 1
 static void coreaudio_run(coreaudio_t *dev, bool force) { (void)dev; (void)force; }
