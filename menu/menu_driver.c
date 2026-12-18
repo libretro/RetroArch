@@ -4816,6 +4816,13 @@ bool menu_entries_append(
          type, directory_ptr, entry_idx, setting);
 }
 
+unsigned menu_entries_append_action(file_list_t *list,
+      enum msg_hash_enums value, const char *label, enum msg_hash_enums id)
+{
+   return menu_entries_append_internal(list, msg_hash_to_str(value), NULL,
+         label, id, MENU_SETTING_ACTION, 0, 0, NULL);
+}
+
 bool menu_entries_append_owned(
       file_list_t *list,
       char *path,

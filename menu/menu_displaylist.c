@@ -3192,12 +3192,10 @@ static unsigned menu_displaylist_parse_core_manager_list(file_list_t *list,
 #if !TARGET_OS_IPHONE
    /* Add 'sideload core' entry */
    if (!kiosk_mode_enable)
-      if (menu_entries_append(list,
-            msg_hash_to_str(MENU_ENUM_LABEL_VALUE_SIDELOAD_CORE_LIST),
+      count += menu_entries_append_action(list,
+            MENU_ENUM_LABEL_VALUE_SIDELOAD_CORE_LIST,
             MENU_ENUM_LABEL_SIDELOAD_CORE_LIST_STR,
-            MENU_ENUM_LABEL_SIDELOAD_CORE_LIST,
-            MENU_SETTING_ACTION, 0, 0, NULL))
-         count++;
+            MENU_ENUM_LABEL_SIDELOAD_CORE_LIST);
 #endif
 
 #if defined(HAVE_IMAGEVIEWER) || defined(HAVE_MENU) || defined(HAVE_FFMPEG) || defined(HAVE_MPV) || defined(HAVE_AUDIOMIXER)
@@ -4091,12 +4089,10 @@ static unsigned menu_displaylist_parse_display_info(file_list_t *list)
 
 #ifdef HAVE_MODELINE
    /* EDID submenu */
-   if (menu_entries_append(list,
-         msg_hash_to_str(MENU_ENUM_LABEL_VALUE_DISPLAY_EDID_INFORMATION),
+   count += menu_entries_append_action(list,
+         MENU_ENUM_LABEL_VALUE_DISPLAY_EDID_INFORMATION,
          MENU_ENUM_LABEL_DISPLAY_EDID_INFORMATION_STR,
-         MENU_ENUM_LABEL_DISPLAY_EDID_INFORMATION,
-         MENU_SETTING_ACTION, 0, 0, NULL))
-      count++;
+         MENU_ENUM_LABEL_DISPLAY_EDID_INFORMATION);
 #endif
 
    return count;
@@ -6999,12 +6995,10 @@ static int menu_displaylist_parse_load_content_settings(
       if (     savestates_enabled
             && settings->bools.quick_menu_show_savestate_submenu)
       {
-         if (menu_entries_append(list,
-               msg_hash_to_str(MENU_ENUM_LABEL_VALUE_SAVESTATE_LIST),
+         count += menu_entries_append_action(list,
+               MENU_ENUM_LABEL_VALUE_SAVESTATE_LIST,
                MENU_ENUM_LABEL_SAVESTATE_LIST_STR,
-               MENU_ENUM_LABEL_SAVESTATE_LIST,
-               MENU_SETTING_ACTION, 0, 0, NULL))
-            count++;
+               MENU_ENUM_LABEL_SAVESTATE_LIST);
       }
       else if (savestates_enabled)
       {
@@ -7067,12 +7061,10 @@ static int menu_displaylist_parse_load_content_settings(
 
          if (settings->bools.quick_menu_show_controls)
          {
-            if (menu_entries_append(list,
-                     msg_hash_to_str(MENU_ENUM_LABEL_VALUE_CORE_INPUT_REMAPPING_OPTIONS),
-                     MENU_ENUM_LABEL_CORE_INPUT_REMAPPING_OPTIONS_STR,
-                     MENU_ENUM_LABEL_CORE_INPUT_REMAPPING_OPTIONS,
-                     MENU_SETTING_ACTION, 0, 0, NULL))
-               count++;
+            count += menu_entries_append_action(list,
+                  MENU_ENUM_LABEL_VALUE_CORE_INPUT_REMAPPING_OPTIONS,
+                  MENU_ENUM_LABEL_CORE_INPUT_REMAPPING_OPTIONS_STR,
+                  MENU_ENUM_LABEL_CORE_INPUT_REMAPPING_OPTIONS);
          }
 
          if (     settings->bools.quick_menu_show_game_screens
@@ -7104,9 +7096,10 @@ static int menu_displaylist_parse_load_content_settings(
 #endif
 
 #ifdef HAVE_PYROWAVE
-      if (menu_entries_append(list, msg_hash_to_str(MENU_ENUM_LABEL_VALUE_PYROWAVE_DEVICES),
-               MENU_ENUM_LABEL_PYROWAVE_DEVICES_STR, MENU_ENUM_LABEL_PYROWAVE_DEVICES,
-               MENU_SETTING_ACTION, 0, 0, NULL)) count++;
+      count += menu_entries_append_action(list,
+            MENU_ENUM_LABEL_VALUE_PYROWAVE_DEVICES,
+            MENU_ENUM_LABEL_PYROWAVE_DEVICES_STR,
+            MENU_ENUM_LABEL_PYROWAVE_DEVICES);
 #endif
       if (string_is_not_equal(settings->arrays.record_driver, "null"))
       {
@@ -7117,21 +7110,19 @@ static int menu_displaylist_parse_load_content_settings(
             {
                if (settings->bools.quick_menu_show_start_recording)
                {
-                  if (menu_entries_append(list,
-                           msg_hash_to_str(MENU_ENUM_LABEL_VALUE_QUICK_MENU_START_RECORDING),
-                           MENU_ENUM_LABEL_QUICK_MENU_START_RECORDING_STR,
-                           MENU_ENUM_LABEL_QUICK_MENU_START_RECORDING, MENU_SETTING_ACTION, 0, 0, NULL))
-                     count++;
+                  count += menu_entries_append_action(list,
+                        MENU_ENUM_LABEL_VALUE_QUICK_MENU_START_RECORDING,
+                        MENU_ENUM_LABEL_QUICK_MENU_START_RECORDING_STR,
+                        MENU_ENUM_LABEL_QUICK_MENU_START_RECORDING);
                }
 
                if (     settings->bools.quick_menu_show_start_streaming
                      && recording_driver_can_stream(settings->arrays.record_driver))
                {
-                  if (menu_entries_append(list,
-                           msg_hash_to_str(MENU_ENUM_LABEL_VALUE_QUICK_MENU_START_STREAMING),
-                           MENU_ENUM_LABEL_QUICK_MENU_START_STREAMING_STR,
-                           MENU_ENUM_LABEL_QUICK_MENU_START_STREAMING, MENU_SETTING_ACTION, 0, 0, NULL))
-                     count++;
+                  count += menu_entries_append_action(list,
+                        MENU_ENUM_LABEL_VALUE_QUICK_MENU_START_STREAMING,
+                        MENU_ENUM_LABEL_QUICK_MENU_START_STREAMING_STR,
+                        MENU_ENUM_LABEL_QUICK_MENU_START_STREAMING);
                }
             }
          }
@@ -7139,19 +7130,17 @@ static int menu_displaylist_parse_load_content_settings(
          {
             if (recording_st->streaming_enable)
             {
-               if (menu_entries_append(list,
-                        msg_hash_to_str(MENU_ENUM_LABEL_VALUE_QUICK_MENU_STOP_STREAMING),
-                        MENU_ENUM_LABEL_QUICK_MENU_STOP_STREAMING_STR,
-                        MENU_ENUM_LABEL_QUICK_MENU_STOP_STREAMING, MENU_SETTING_ACTION, 0, 0, NULL))
-                  count++;
+               count += menu_entries_append_action(list,
+                     MENU_ENUM_LABEL_VALUE_QUICK_MENU_STOP_STREAMING,
+                     MENU_ENUM_LABEL_QUICK_MENU_STOP_STREAMING_STR,
+                     MENU_ENUM_LABEL_QUICK_MENU_STOP_STREAMING);
             }
             else
             {
-               if (menu_entries_append(list,
-                        msg_hash_to_str(MENU_ENUM_LABEL_VALUE_QUICK_MENU_STOP_RECORDING),
-                        MENU_ENUM_LABEL_QUICK_MENU_STOP_RECORDING_STR,
-                        MENU_ENUM_LABEL_QUICK_MENU_STOP_RECORDING, MENU_SETTING_ACTION, 0, 0, NULL))
-                  count++;
+               count += menu_entries_append_action(list,
+                     MENU_ENUM_LABEL_VALUE_QUICK_MENU_STOP_RECORDING,
+                     MENU_ENUM_LABEL_QUICK_MENU_STOP_RECORDING_STR,
+                     MENU_ENUM_LABEL_QUICK_MENU_STOP_RECORDING);
             }
          }
       }
@@ -7220,46 +7209,38 @@ static int menu_displaylist_parse_load_content_settings(
 
       if (settings->bools.quick_menu_show_add_to_playlist)
       {
-         if (menu_entries_append(list,
-               msg_hash_to_str(MENU_ENUM_LABEL_VALUE_ADD_TO_PLAYLIST),
+         count += menu_entries_append_action(list,
+               MENU_ENUM_LABEL_VALUE_ADD_TO_PLAYLIST,
                MENU_ENUM_LABEL_ADD_TO_PLAYLIST_QUICKMENU_STR,
-               MENU_ENUM_LABEL_ADD_TO_PLAYLIST_QUICKMENU,
-               MENU_SETTING_ACTION, 0, 0, NULL))
-         count++;
+               MENU_ENUM_LABEL_ADD_TO_PLAYLIST_QUICKMENU);
       }
 
       if (!settings->bools.kiosk_mode_enable)
       {
          if (settings->bools.menu_show_overlays)
          {
-            if (menu_entries_append(list,
-                     msg_hash_to_str(MENU_ENUM_LABEL_VALUE_ONSCREEN_OVERLAY_SETTINGS),
-                     MENU_ENUM_LABEL_ONSCREEN_OVERLAY_SETTINGS_STR,
-                     MENU_ENUM_LABEL_ONSCREEN_OVERLAY_SETTINGS,
-                     MENU_SETTING_ACTION, 0, 0, NULL))
-               count++;
+            count += menu_entries_append_action(list,
+                  MENU_ENUM_LABEL_VALUE_ONSCREEN_OVERLAY_SETTINGS,
+                  MENU_ENUM_LABEL_ONSCREEN_OVERLAY_SETTINGS_STR,
+                  MENU_ENUM_LABEL_ONSCREEN_OVERLAY_SETTINGS);
          }
 
          if (settings->bools.menu_show_latency)
          {
-            if (menu_entries_append(list,
-                     msg_hash_to_str(MENU_ENUM_LABEL_VALUE_LATENCY_SETTINGS),
-                     MENU_ENUM_LABEL_LATENCY_SETTINGS_STR,
-                     MENU_ENUM_LABEL_LATENCY_SETTINGS,
-                     MENU_SETTING_ACTION, 0, 0, NULL))
-               count++;
+            count += menu_entries_append_action(list,
+                  MENU_ENUM_LABEL_VALUE_LATENCY_SETTINGS,
+                  MENU_ENUM_LABEL_LATENCY_SETTINGS_STR,
+                  MENU_ENUM_LABEL_LATENCY_SETTINGS);
          }
 
 #ifdef HAVE_REWIND
          if (      settings->bools.menu_show_rewind
                &&  core_info_current_supports_rewind())
          {
-            if (menu_entries_append(list,
-                     msg_hash_to_str(MENU_ENUM_LABEL_VALUE_REWIND_SETTINGS),
-                     MENU_ENUM_LABEL_REWIND_SETTINGS_STR,
-                     MENU_ENUM_LABEL_REWIND_SETTINGS,
-                     MENU_SETTING_ACTION, 0, 0, NULL))
-               count++;
+            count += menu_entries_append_action(list,
+                  MENU_ENUM_LABEL_VALUE_REWIND_SETTINGS,
+                  MENU_ENUM_LABEL_REWIND_SETTINGS_STR,
+                  MENU_ENUM_LABEL_REWIND_SETTINGS);
          }
 #endif
 
@@ -7267,36 +7248,30 @@ static int menu_displaylist_parse_load_content_settings(
                   || settings->bools.quick_menu_show_save_content_dir_overrides
                   || settings->bools.quick_menu_show_save_game_overrides))
          {
-            if (menu_entries_append(list,
-                     msg_hash_to_str(MENU_ENUM_LABEL_VALUE_QUICK_MENU_OVERRIDE_OPTIONS),
-                     MENU_ENUM_LABEL_QUICK_MENU_OVERRIDE_OPTIONS_STR,
-                     MENU_ENUM_LABEL_QUICK_MENU_OVERRIDE_OPTIONS,
-                     MENU_SETTING_ACTION, 0, 0, NULL))
-               count++;
+            count += menu_entries_append_action(list,
+                  MENU_ENUM_LABEL_VALUE_QUICK_MENU_OVERRIDE_OPTIONS,
+                  MENU_ENUM_LABEL_QUICK_MENU_OVERRIDE_OPTIONS_STR,
+                  MENU_ENUM_LABEL_QUICK_MENU_OVERRIDE_OPTIONS);
          }
       }
 
 #ifdef HAVE_CHEEVOS
       if (settings->bools.cheevos_enable)
       {
-         if (menu_entries_append(list,
-            msg_hash_to_str(MENU_ENUM_LABEL_VALUE_ACHIEVEMENT_LIST),
-            MENU_ENUM_LABEL_ACHIEVEMENT_LIST_STR,
-            MENU_ENUM_LABEL_ACHIEVEMENT_LIST,
-            MENU_SETTING_ACTION, 0, 0, NULL))
-            count++;
+         count += menu_entries_append_action(list,
+               MENU_ENUM_LABEL_VALUE_ACHIEVEMENT_LIST,
+               MENU_ENUM_LABEL_ACHIEVEMENT_LIST_STR,
+               MENU_ENUM_LABEL_ACHIEVEMENT_LIST);
       }
 #endif
 
 #ifdef HAVE_CHEATS
       if (settings->bools.quick_menu_show_cheats)
       {
-         if (menu_entries_append(list,
-               msg_hash_to_str(MENU_ENUM_LABEL_VALUE_CORE_CHEAT_OPTIONS),
+         count += menu_entries_append_action(list,
+               MENU_ENUM_LABEL_VALUE_CORE_CHEAT_OPTIONS,
                MENU_ENUM_LABEL_CORE_CHEAT_OPTIONS_STR,
-               MENU_ENUM_LABEL_CORE_CHEAT_OPTIONS,
-               MENU_SETTING_ACTION, 0, 0, NULL))
-            count++;
+               MENU_ENUM_LABEL_CORE_CHEAT_OPTIONS);
       }
 #endif
 
@@ -7314,12 +7289,10 @@ static int menu_displaylist_parse_load_content_settings(
          {
             if (settings->bools.quick_menu_show_shaders && !settings->bools.kiosk_mode_enable)
             {
-               if (menu_entries_append(list,
-                        msg_hash_to_str(MENU_ENUM_LABEL_VALUE_SHADER_OPTIONS),
-                        MENU_ENUM_LABEL_SHADER_OPTIONS_STR,
-                        MENU_ENUM_LABEL_SHADER_OPTIONS,
-                        MENU_SETTING_ACTION, 0, 0, NULL))
-                  count++;
+               count += menu_entries_append_action(list,
+                     MENU_ENUM_LABEL_VALUE_SHADER_OPTIONS,
+                     MENU_ENUM_LABEL_SHADER_OPTIONS_STR,
+                     MENU_ENUM_LABEL_SHADER_OPTIONS);
             }
          }
       }
@@ -7327,12 +7300,10 @@ static int menu_displaylist_parse_load_content_settings(
 
       if (settings->bools.quick_menu_show_information)
       {
-         if (menu_entries_append(list,
-               msg_hash_to_str(MENU_ENUM_LABEL_VALUE_INFORMATION),
+         count += menu_entries_append_action(list,
+               MENU_ENUM_LABEL_VALUE_INFORMATION,
                MENU_ENUM_LABEL_INFORMATION_STR,
-               MENU_ENUM_LABEL_INFORMATION,
-               MENU_SETTING_ACTION, 0, 0, NULL))
-            count++;
+               MENU_ENUM_LABEL_INFORMATION);
       }
 #if HAVE_GAME_AI
       count += menu_displaylist_add_setting(list, settings,
@@ -7340,12 +7311,10 @@ static int menu_displaylist_parse_load_content_settings(
 
       if (settings->bools.quick_menu_show_game_ai)
       {
-         if (menu_entries_append(list,
-               msg_hash_to_str(MENU_ENUM_LABEL_VALUE_CORE_GAME_AI_OPTIONS),
+         count += menu_entries_append_action(list,
+               MENU_ENUM_LABEL_VALUE_CORE_GAME_AI_OPTIONS,
                MENU_ENUM_LABEL_CORE_GAME_AI_OPTIONS_STR,
-               MENU_ENUM_LABEL_CORE_CHEAT_OPTIONS,
-               MENU_SETTING_ACTION, 0, 0, NULL))
-            count++;
+               MENU_ENUM_LABEL_CORE_CHEAT_OPTIONS);
       }
 #endif
    }
@@ -7621,12 +7590,10 @@ static unsigned menu_displaylist_parse_information_list(file_list_t *info_list)
          &&  core_info
          && (core_info->flags & CORE_INFO_FLAG_HAS_INFO)
       )
-      if (menu_entries_append(info_list,
-            msg_hash_to_str(MENU_ENUM_LABEL_VALUE_CORE_INFORMATION),
+      count += menu_entries_append_action(info_list,
+            MENU_ENUM_LABEL_VALUE_CORE_INFORMATION,
             MENU_ENUM_LABEL_CORE_INFORMATION_STR,
-            MENU_ENUM_LABEL_CORE_INFORMATION,
-            MENU_SETTING_ACTION, 0, 0, NULL))
-         count++;
+            MENU_ENUM_LABEL_CORE_INFORMATION);
 
 #ifdef HAVE_CDROM
    {
@@ -7636,12 +7603,10 @@ static unsigned menu_displaylist_parse_information_list(file_list_t *info_list)
       {
          if (drive_list->size)
          {
-            if (menu_entries_append(info_list,
-                  msg_hash_to_str(MENU_ENUM_LABEL_VALUE_DISC_INFORMATION),
+            count += menu_entries_append_action(info_list,
+                  MENU_ENUM_LABEL_VALUE_DISC_INFORMATION,
                   MENU_ENUM_LABEL_DISC_INFORMATION_STR,
-                  MENU_ENUM_LABEL_DISC_INFORMATION,
-                  MENU_SETTING_ACTION, 0, 0, NULL))
-               count++;
+                  MENU_ENUM_LABEL_DISC_INFORMATION);
          }
 
          string_list_free(drive_list);
@@ -7649,60 +7614,46 @@ static unsigned menu_displaylist_parse_information_list(file_list_t *info_list)
    }
 #endif
 
-   if (menu_entries_append(info_list,
-         msg_hash_to_str(MENU_ENUM_LABEL_VALUE_SYSTEM_INFORMATION),
+   count += menu_entries_append_action(info_list,
+         MENU_ENUM_LABEL_VALUE_SYSTEM_INFORMATION,
          MENU_ENUM_LABEL_SYSTEM_INFORMATION_STR,
-         MENU_ENUM_LABEL_SYSTEM_INFORMATION,
-         MENU_SETTING_ACTION, 0, 0, NULL))
-      count++;
+         MENU_ENUM_LABEL_SYSTEM_INFORMATION);
 
-   if (menu_entries_append(info_list,
-         msg_hash_to_str(MENU_ENUM_LABEL_VALUE_DISPLAY_INFORMATION),
+   count += menu_entries_append_action(info_list,
+         MENU_ENUM_LABEL_VALUE_DISPLAY_INFORMATION,
          MENU_ENUM_LABEL_DISPLAY_INFORMATION_STR,
-         MENU_ENUM_LABEL_DISPLAY_INFORMATION,
-         MENU_SETTING_ACTION, 0, 0, NULL))
-      count++;
+         MENU_ENUM_LABEL_DISPLAY_INFORMATION);
 
-   if (menu_entries_append(info_list,
-         msg_hash_to_str(MENU_ENUM_LABEL_VALUE_INPUT_INFORMATION),
+   count += menu_entries_append_action(info_list,
+         MENU_ENUM_LABEL_VALUE_INPUT_INFORMATION,
          MENU_ENUM_LABEL_INPUT_INFORMATION_STR,
-         MENU_ENUM_LABEL_INPUT_INFORMATION,
-         MENU_SETTING_ACTION, 0, 0, NULL))
-      count++;
+         MENU_ENUM_LABEL_INPUT_INFORMATION);
 
 #if defined(HAVE_NETWORKING) && defined(HAVE_IFINFO)
-   if (menu_entries_append(info_list,
-         msg_hash_to_str(MENU_ENUM_LABEL_VALUE_NETWORK_INFORMATION),
+   count += menu_entries_append_action(info_list,
+         MENU_ENUM_LABEL_VALUE_NETWORK_INFORMATION,
          MENU_ENUM_LABEL_NETWORK_INFORMATION_STR,
-         MENU_ENUM_LABEL_NETWORK_INFORMATION,
-         MENU_SETTING_ACTION, 0, 0, NULL))
-      count++;
+         MENU_ENUM_LABEL_NETWORK_INFORMATION);
 #endif
 
 #ifdef HAVE_LIBRETRODB
-   if (menu_entries_append(info_list,
-         msg_hash_to_str(MENU_ENUM_LABEL_VALUE_DATABASE_MANAGER),
+   count += menu_entries_append_action(info_list,
+         MENU_ENUM_LABEL_VALUE_DATABASE_MANAGER,
          MENU_ENUM_LABEL_DATABASE_MANAGER_LIST_STR,
-         MENU_ENUM_LABEL_DATABASE_MANAGER_LIST,
-         MENU_SETTING_ACTION, 0, 0, NULL))
-      count++;
+         MENU_ENUM_LABEL_DATABASE_MANAGER_LIST);
 #endif
 
    if (retroarch_ctl(RARCH_CTL_IS_PERFCNT_ENABLE, NULL))
    {
-      if (menu_entries_append(info_list,
-            msg_hash_to_str(MENU_ENUM_LABEL_VALUE_FRONTEND_COUNTERS),
+      count += menu_entries_append_action(info_list,
+            MENU_ENUM_LABEL_VALUE_FRONTEND_COUNTERS,
             MENU_ENUM_LABEL_FRONTEND_COUNTERS_STR,
-            MENU_ENUM_LABEL_FRONTEND_COUNTERS,
-            MENU_SETTING_ACTION, 0, 0, NULL))
-         count++;
+            MENU_ENUM_LABEL_FRONTEND_COUNTERS);
 
-      if (menu_entries_append(info_list,
-            msg_hash_to_str(MENU_ENUM_LABEL_VALUE_CORE_COUNTERS),
+      count += menu_entries_append_action(info_list,
+            MENU_ENUM_LABEL_VALUE_CORE_COUNTERS,
             MENU_ENUM_LABEL_CORE_COUNTERS_STR,
-            MENU_ENUM_LABEL_CORE_COUNTERS,
-            MENU_SETTING_ACTION, 0, 0, NULL))
-         count++;
+            MENU_ENUM_LABEL_CORE_COUNTERS);
    }
 
    /* Move password-hidden enablers under Information if visible */
@@ -7842,20 +7793,16 @@ static unsigned menu_displaylist_parse_playlists(
 #endif
 
       if (show_netplay)
-         if (menu_entries_append(info_list,
-                  msg_hash_to_str(MENU_ENUM_LABEL_VALUE_NETPLAY),
-                  MENU_ENUM_LABEL_NETPLAY_STR,
-                  MENU_ENUM_LABEL_NETPLAY,
-                  MENU_SETTING_ACTION, 0, 0, NULL))
-            count++;
+         count += menu_entries_append_action(info_list,
+               MENU_ENUM_LABEL_VALUE_NETPLAY,
+               MENU_ENUM_LABEL_NETPLAY_STR,
+               MENU_ENUM_LABEL_NETPLAY);
 
       if (show_add_content)
-         if (menu_entries_append(info_list,
-                  msg_hash_to_str(MENU_ENUM_LABEL_VALUE_ADD_CONTENT_LIST),
-                  MENU_ENUM_LABEL_ADD_CONTENT_LIST_STR,
-                  MENU_ENUM_LABEL_ADD_CONTENT_LIST,
-                  MENU_SETTING_ACTION, 0, 0, NULL))
-            count++;
+         count += menu_entries_append_action(info_list,
+               MENU_ENUM_LABEL_VALUE_ADD_CONTENT_LIST,
+               MENU_ENUM_LABEL_ADD_CONTENT_LIST_STR,
+               MENU_ENUM_LABEL_ADD_CONTENT_LIST);
 
 #if defined(HAVE_DYNAMIC)
       if (settings->uints.menu_content_show_contentless_cores !=
@@ -8956,12 +8903,10 @@ static unsigned menu_displaylist_parse_disk_options(file_list_t *list)
 
    if (runloop_state_get_ptr()->pending_disk_control_insert)
    {
-      if (menu_entries_append(list,
-               msg_hash_to_str(MENU_ENUM_LABEL_VALUE_DISK_INSERT_PENDING),
-               MENU_ENUM_LABEL_DISK_INSERT_PENDING_STR,
-               MENU_ENUM_LABEL_DISK_INSERT_PENDING,
-               MENU_SETTING_ACTION, 0, 0, NULL))
-         count++;
+      count += menu_entries_append_action(list,
+            MENU_ENUM_LABEL_VALUE_DISK_INSERT_PENDING,
+            MENU_ENUM_LABEL_DISK_INSERT_PENDING_STR,
+            MENU_ENUM_LABEL_DISK_INSERT_PENDING);
    }
    else if (disk_ejected)
    {
@@ -10964,60 +10909,46 @@ static unsigned menu_displaylist_netplay_refresh_rooms(file_list_t *list)
 
    menu_entries_clear(list);
 
-   if (menu_entries_append(list,
-         msg_hash_to_str(MENU_ENUM_LABEL_VALUE_NETWORK_HOSTING_SETTINGS),
+   count += menu_entries_append_action(list,
+         MENU_ENUM_LABEL_VALUE_NETWORK_HOSTING_SETTINGS,
          MENU_ENUM_LABEL_NETWORK_HOSTING_SETTINGS_STR,
-         MENU_ENUM_LABEL_NETWORK_HOSTING_SETTINGS,
-         MENU_SETTING_ACTION, 0, 0, NULL))
-      count++;
+         MENU_ENUM_LABEL_NETWORK_HOSTING_SETTINGS);
 
    if (      netplay_driver_ctl(RARCH_NETPLAY_CTL_IS_ENABLED, NULL)
          && !netplay_driver_ctl(RARCH_NETPLAY_CTL_IS_SERVER, NULL)
          &&  netplay_driver_ctl(RARCH_NETPLAY_CTL_IS_CONNECTED, NULL))
    {
-      if (menu_entries_append(list,
-            msg_hash_to_str(MENU_ENUM_LABEL_VALUE_NETPLAY_DISCONNECT),
+      count += menu_entries_append_action(list,
+            MENU_ENUM_LABEL_VALUE_NETPLAY_DISCONNECT,
             MENU_ENUM_LABEL_NETPLAY_DISCONNECT_STR,
-            MENU_ENUM_LABEL_NETPLAY_DISCONNECT,
-            MENU_SETTING_ACTION, 0, 0, NULL))
-         count++;
+            MENU_ENUM_LABEL_NETPLAY_DISCONNECT);
    }
 
-   if (menu_entries_append(list,
-         msg_hash_to_str(MENU_ENUM_LABEL_VALUE_NETPLAY_ENABLE_CLIENT),
+   count += menu_entries_append_action(list,
+         MENU_ENUM_LABEL_VALUE_NETPLAY_ENABLE_CLIENT,
          MENU_ENUM_LABEL_NETPLAY_ENABLE_CLIENT_STR,
-         MENU_ENUM_LABEL_NETPLAY_ENABLE_CLIENT,
-         MENU_SETTING_ACTION, 0, 0, NULL))
-      count++;
+         MENU_ENUM_LABEL_NETPLAY_ENABLE_CLIENT);
 
-   if (menu_entries_append(list,
-         msg_hash_to_str(MENU_ENUM_LABEL_VALUE_NETWORK_SETTINGS),
+   count += menu_entries_append_action(list,
+         MENU_ENUM_LABEL_VALUE_NETWORK_SETTINGS,
          MENU_ENUM_LABEL_NETWORK_SETTINGS_STR,
-         MENU_ENUM_LABEL_NETWORK_SETTINGS,
-         MENU_SETTING_ACTION, 0, 0, NULL))
-      count++;
+         MENU_ENUM_LABEL_NETWORK_SETTINGS);
 
-   if (menu_entries_append(list,
-         msg_hash_to_str(MENU_ENUM_LABEL_VALUE_NETPLAY_LOBBY_FILTERS),
+   count += menu_entries_append_action(list,
+         MENU_ENUM_LABEL_VALUE_NETPLAY_LOBBY_FILTERS,
          MENU_ENUM_LABEL_NETPLAY_LOBBY_FILTERS_STR,
-         MENU_ENUM_LABEL_NETPLAY_LOBBY_FILTERS,
-         MENU_SETTING_ACTION, 0, 0, NULL))
-      count++;
+         MENU_ENUM_LABEL_NETPLAY_LOBBY_FILTERS);
 
-   if (menu_entries_append(list,
-         msg_hash_to_str(MENU_ENUM_LABEL_VALUE_NETPLAY_REFRESH_ROOMS),
+   count += menu_entries_append_action(list,
+         MENU_ENUM_LABEL_VALUE_NETPLAY_REFRESH_ROOMS,
          MENU_ENUM_LABEL_NETPLAY_REFRESH_ROOMS_STR,
-         MENU_ENUM_LABEL_NETPLAY_REFRESH_ROOMS,
-         MENU_SETTING_ACTION, 0, 0, NULL))
-      count++;
+         MENU_ENUM_LABEL_NETPLAY_REFRESH_ROOMS);
 
 #ifdef HAVE_NETPLAYDISCOVERY
-   if (menu_entries_append(list,
-         msg_hash_to_str(MENU_ENUM_LABEL_VALUE_NETPLAY_REFRESH_LAN),
+   count += menu_entries_append_action(list,
+         MENU_ENUM_LABEL_VALUE_NETPLAY_REFRESH_LAN,
          MENU_ENUM_LABEL_NETPLAY_REFRESH_LAN_STR,
-         MENU_ENUM_LABEL_NETPLAY_REFRESH_LAN,
-         MENU_SETTING_ACTION, 0, 0, NULL))
-      count++;
+         MENU_ENUM_LABEL_NETPLAY_REFRESH_LAN);
 #endif
 
    core_info_get_list(&coreinfos);
@@ -11893,95 +11824,77 @@ unsigned menu_displaylist_build_list(
                count++;
 
             /* Load override file */
-            if (menu_entries_append(list,
-                  msg_hash_to_str(MENU_ENUM_LABEL_VALUE_OVERRIDE_FILE_LOAD),
+            count += menu_entries_append_action(list,
+                  MENU_ENUM_LABEL_VALUE_OVERRIDE_FILE_LOAD,
                   MENU_ENUM_LABEL_OVERRIDE_FILE_LOAD_STR,
-                  MENU_ENUM_LABEL_OVERRIDE_FILE_LOAD,
-                  MENU_SETTING_ACTION, 0, 0, NULL))
-               count++;
+                  MENU_ENUM_LABEL_OVERRIDE_FILE_LOAD);
 
             if (!settings->bools.kiosk_mode_enable)
             {
                /* Save as */
-               if (menu_entries_append(list,
-                        msg_hash_to_str(MENU_ENUM_LABEL_VALUE_OVERRIDE_FILE_SAVE_AS),
-                        MENU_ENUM_LABEL_OVERRIDE_FILE_SAVE_AS_STR,
-                        MENU_ENUM_LABEL_OVERRIDE_FILE_SAVE_AS,
-                        MENU_SETTING_ACTION, 0, 0, NULL))
-                  count++;
+               count += menu_entries_append_action(list,
+                     MENU_ENUM_LABEL_VALUE_OVERRIDE_FILE_SAVE_AS,
+                     MENU_ENUM_LABEL_OVERRIDE_FILE_SAVE_AS_STR,
+                     MENU_ENUM_LABEL_OVERRIDE_FILE_SAVE_AS);
 
                /* Save/Remove game/content_dir/core */
                if (has_content)
                {
                   if (settings->bools.quick_menu_show_save_game_overrides)
                   {
-                     if (menu_entries_append(list,
-                              msg_hash_to_str(MENU_ENUM_LABEL_VALUE_SAVE_CURRENT_CONFIG_OVERRIDE_GAME),
-                              MENU_ENUM_LABEL_SAVE_CURRENT_CONFIG_OVERRIDE_GAME_STR,
-                              MENU_ENUM_LABEL_SAVE_CURRENT_CONFIG_OVERRIDE_GAME,
-                              MENU_SETTING_ACTION, 0, 0, NULL))
-                        count++;
+                     count += menu_entries_append_action(list,
+                           MENU_ENUM_LABEL_VALUE_SAVE_CURRENT_CONFIG_OVERRIDE_GAME,
+                           MENU_ENUM_LABEL_SAVE_CURRENT_CONFIG_OVERRIDE_GAME_STR,
+                           MENU_ENUM_LABEL_SAVE_CURRENT_CONFIG_OVERRIDE_GAME);
 
                      if (game_override_remove)
                      {
-                        if (menu_entries_append(list,
-                                 msg_hash_to_str(MENU_ENUM_LABEL_VALUE_REMOVE_CURRENT_CONFIG_OVERRIDE_GAME),
-                                 MENU_ENUM_LABEL_REMOVE_CURRENT_CONFIG_OVERRIDE_GAME_STR,
-                                 MENU_ENUM_LABEL_REMOVE_CURRENT_CONFIG_OVERRIDE_GAME,
-                                 MENU_SETTING_ACTION, 0, 0, NULL))
-                           count++;
+                        count += menu_entries_append_action(list,
+                              MENU_ENUM_LABEL_VALUE_REMOVE_CURRENT_CONFIG_OVERRIDE_GAME,
+                              MENU_ENUM_LABEL_REMOVE_CURRENT_CONFIG_OVERRIDE_GAME_STR,
+                              MENU_ENUM_LABEL_REMOVE_CURRENT_CONFIG_OVERRIDE_GAME);
                      }
                   }
 
                   if (settings->bools.quick_menu_show_save_content_dir_overrides)
                   {
-                     if (menu_entries_append(list,
-                              msg_hash_to_str(MENU_ENUM_LABEL_VALUE_SAVE_CURRENT_CONFIG_OVERRIDE_CONTENT_DIR),
-                              MENU_ENUM_LABEL_SAVE_CURRENT_CONFIG_OVERRIDE_CONTENT_DIR_STR,
-                              MENU_ENUM_LABEL_SAVE_CURRENT_CONFIG_OVERRIDE_CONTENT_DIR,
-                              MENU_SETTING_ACTION, 0, 0, NULL))
-                        count++;
+                     count += menu_entries_append_action(list,
+                           MENU_ENUM_LABEL_VALUE_SAVE_CURRENT_CONFIG_OVERRIDE_CONTENT_DIR,
+                           MENU_ENUM_LABEL_SAVE_CURRENT_CONFIG_OVERRIDE_CONTENT_DIR_STR,
+                           MENU_ENUM_LABEL_SAVE_CURRENT_CONFIG_OVERRIDE_CONTENT_DIR);
 
                      if (content_dir_override_remove)
                      {
-                        if (menu_entries_append(list,
-                                 msg_hash_to_str(MENU_ENUM_LABEL_VALUE_REMOVE_CURRENT_CONFIG_OVERRIDE_CONTENT_DIR),
-                                 MENU_ENUM_LABEL_REMOVE_CURRENT_CONFIG_OVERRIDE_CONTENT_DIR_STR,
-                                 MENU_ENUM_LABEL_REMOVE_CURRENT_CONFIG_OVERRIDE_CONTENT_DIR,
-                                 MENU_SETTING_ACTION, 0, 0, NULL))
-                           count++;
+                        count += menu_entries_append_action(list,
+                              MENU_ENUM_LABEL_VALUE_REMOVE_CURRENT_CONFIG_OVERRIDE_CONTENT_DIR,
+                              MENU_ENUM_LABEL_REMOVE_CURRENT_CONFIG_OVERRIDE_CONTENT_DIR_STR,
+                              MENU_ENUM_LABEL_REMOVE_CURRENT_CONFIG_OVERRIDE_CONTENT_DIR);
                      }
                   }
                }
 
                if (settings->bools.quick_menu_show_save_core_overrides)
                {
-                  if (menu_entries_append(list,
-                           msg_hash_to_str(MENU_ENUM_LABEL_VALUE_SAVE_CURRENT_CONFIG_OVERRIDE_CORE),
-                           MENU_ENUM_LABEL_SAVE_CURRENT_CONFIG_OVERRIDE_CORE_STR,
-                           MENU_ENUM_LABEL_SAVE_CURRENT_CONFIG_OVERRIDE_CORE,
-                           MENU_SETTING_ACTION, 0, 0, NULL))
-                     count++;
+                  count += menu_entries_append_action(list,
+                        MENU_ENUM_LABEL_VALUE_SAVE_CURRENT_CONFIG_OVERRIDE_CORE,
+                        MENU_ENUM_LABEL_SAVE_CURRENT_CONFIG_OVERRIDE_CORE_STR,
+                        MENU_ENUM_LABEL_SAVE_CURRENT_CONFIG_OVERRIDE_CORE);
 
                   if (core_override_remove)
                   {
-                     if (menu_entries_append(list,
-                              msg_hash_to_str(MENU_ENUM_LABEL_VALUE_REMOVE_CURRENT_CONFIG_OVERRIDE_CORE),
-                              MENU_ENUM_LABEL_REMOVE_CURRENT_CONFIG_OVERRIDE_CORE_STR,
-                              MENU_ENUM_LABEL_REMOVE_CURRENT_CONFIG_OVERRIDE_CORE,
-                              MENU_SETTING_ACTION, 0, 0, NULL))
-                        count++;
+                     count += menu_entries_append_action(list,
+                           MENU_ENUM_LABEL_VALUE_REMOVE_CURRENT_CONFIG_OVERRIDE_CORE,
+                           MENU_ENUM_LABEL_REMOVE_CURRENT_CONFIG_OVERRIDE_CORE_STR,
+                           MENU_ENUM_LABEL_REMOVE_CURRENT_CONFIG_OVERRIDE_CORE);
                   }
                }
             }
 
             /* Unload overrides */
-            if (menu_entries_append(list,
-                  msg_hash_to_str(MENU_ENUM_LABEL_VALUE_OVERRIDE_UNLOAD),
+            count += menu_entries_append_action(list,
+                  MENU_ENUM_LABEL_VALUE_OVERRIDE_UNLOAD,
                   MENU_ENUM_LABEL_OVERRIDE_UNLOAD_STR,
-                  MENU_ENUM_LABEL_OVERRIDE_UNLOAD,
-                  MENU_SETTING_ACTION, 0, 0, NULL))
-               count++;
+                  MENU_ENUM_LABEL_OVERRIDE_UNLOAD);
          }
          break;
       case DISPLAYLIST_SUBSYSTEM_SETTINGS_LIST:
@@ -12017,12 +11930,10 @@ unsigned menu_displaylist_build_list(
                count++;
          break;
       case DISPLAYLIST_PLAYLIST_SETTINGS_LIST:
-         if (menu_entries_append(list,
-                  msg_hash_to_str(MENU_ENUM_LABEL_VALUE_PLAYLIST_MANAGER_LIST),
-                  MENU_ENUM_LABEL_PLAYLIST_MANAGER_LIST_STR,
-                  MENU_ENUM_LABEL_PLAYLIST_MANAGER_LIST,
-                  MENU_SETTING_ACTION, 0, 0, NULL))
-            count++;
+         count += menu_entries_append_action(list,
+               MENU_ENUM_LABEL_VALUE_PLAYLIST_MANAGER_LIST,
+               MENU_ENUM_LABEL_PLAYLIST_MANAGER_LIST_STR,
+               MENU_ENUM_LABEL_PLAYLIST_MANAGER_LIST);
 
          {
             bool playlist_show_sublabels = settings->bools.playlist_show_sublabels;
@@ -12338,81 +12249,61 @@ unsigned menu_displaylist_build_list(
                   MENU_SETTINGS_CORE_INFO_NONE, 0, 0, NULL))
                count++;
 
-            if (menu_entries_append(list,
-                     msg_hash_to_str(MENU_ENUM_LABEL_VALUE_VIDEO_SHADER_PRESET_SAVE_AS),
-                     MENU_ENUM_LABEL_VIDEO_SHADER_PRESET_SAVE_AS_STR,
-                     MENU_ENUM_LABEL_VIDEO_SHADER_PRESET_SAVE_AS,
-                     MENU_SETTING_ACTION, 0, 0, NULL))
-               count++;
+            count += menu_entries_append_action(list,
+                  MENU_ENUM_LABEL_VALUE_VIDEO_SHADER_PRESET_SAVE_AS,
+                  MENU_ENUM_LABEL_VIDEO_SHADER_PRESET_SAVE_AS_STR,
+                  MENU_ENUM_LABEL_VIDEO_SHADER_PRESET_SAVE_AS);
 
-            if (menu_entries_append(list,
-                     msg_hash_to_str(MENU_ENUM_LABEL_VALUE_VIDEO_SHADER_PRESET_SAVE_CURRENT),
-                     MENU_ENUM_LABEL_VIDEO_SHADER_PRESET_SAVE_CURRENT_STR,
-                     MENU_ENUM_LABEL_VIDEO_SHADER_PRESET_SAVE_CURRENT,
-                     MENU_SETTING_ACTION, 0, 0, NULL))
-               count++;
+            count += menu_entries_append_action(list,
+                  MENU_ENUM_LABEL_VALUE_VIDEO_SHADER_PRESET_SAVE_CURRENT,
+                  MENU_ENUM_LABEL_VIDEO_SHADER_PRESET_SAVE_CURRENT_STR,
+                  MENU_ENUM_LABEL_VIDEO_SHADER_PRESET_SAVE_CURRENT);
 
-            if (menu_entries_append(list,
-                     msg_hash_to_str(MENU_ENUM_LABEL_VALUE_VIDEO_SHADER_PRESET_SAVE_GLOBAL),
-                     MENU_ENUM_LABEL_VIDEO_SHADER_PRESET_SAVE_GLOBAL_STR,
-                     MENU_ENUM_LABEL_VIDEO_SHADER_PRESET_SAVE_GLOBAL,
-                     MENU_SETTING_ACTION, 0, 0, NULL))
-               count++;
+            count += menu_entries_append_action(list,
+                  MENU_ENUM_LABEL_VALUE_VIDEO_SHADER_PRESET_SAVE_GLOBAL,
+                  MENU_ENUM_LABEL_VIDEO_SHADER_PRESET_SAVE_GLOBAL_STR,
+                  MENU_ENUM_LABEL_VIDEO_SHADER_PRESET_SAVE_GLOBAL);
             if (menu_shader_manager_auto_preset_exists(SHADER_PRESET_GLOBAL,
                      dir_video_shader, dir_menu_config))
-               if (menu_entries_append(list,
-                        msg_hash_to_str(MENU_ENUM_LABEL_VALUE_VIDEO_SHADER_PRESET_REMOVE_GLOBAL),
-                        MENU_ENUM_LABEL_VIDEO_SHADER_PRESET_REMOVE_GLOBAL_STR,
-                        MENU_ENUM_LABEL_VIDEO_SHADER_PRESET_REMOVE_GLOBAL,
-                        MENU_SETTING_ACTION, 0, 0, NULL))
-                  count++;
+               count += menu_entries_append_action(list,
+                     MENU_ENUM_LABEL_VALUE_VIDEO_SHADER_PRESET_REMOVE_GLOBAL,
+                     MENU_ENUM_LABEL_VIDEO_SHADER_PRESET_REMOVE_GLOBAL_STR,
+                     MENU_ENUM_LABEL_VIDEO_SHADER_PRESET_REMOVE_GLOBAL);
 
-            if (menu_entries_append(list,
-                     msg_hash_to_str(MENU_ENUM_LABEL_VALUE_VIDEO_SHADER_PRESET_SAVE_CORE),
-                     MENU_ENUM_LABEL_VIDEO_SHADER_PRESET_SAVE_CORE_STR,
-                     MENU_ENUM_LABEL_VIDEO_SHADER_PRESET_SAVE_CORE,
-                     MENU_SETTING_ACTION, 0, 0, NULL))
-               count++;
+            count += menu_entries_append_action(list,
+                  MENU_ENUM_LABEL_VALUE_VIDEO_SHADER_PRESET_SAVE_CORE,
+                  MENU_ENUM_LABEL_VIDEO_SHADER_PRESET_SAVE_CORE_STR,
+                  MENU_ENUM_LABEL_VIDEO_SHADER_PRESET_SAVE_CORE);
             if (menu_shader_manager_auto_preset_exists(SHADER_PRESET_CORE,
                      dir_video_shader, dir_menu_config))
-               if (menu_entries_append(list,
-                        msg_hash_to_str(MENU_ENUM_LABEL_VALUE_VIDEO_SHADER_PRESET_REMOVE_CORE),
-                        MENU_ENUM_LABEL_VIDEO_SHADER_PRESET_REMOVE_CORE_STR,
-                        MENU_ENUM_LABEL_VIDEO_SHADER_PRESET_REMOVE_CORE,
-                        MENU_SETTING_ACTION, 0, 0, NULL))
-                  count++;
+               count += menu_entries_append_action(list,
+                     MENU_ENUM_LABEL_VALUE_VIDEO_SHADER_PRESET_REMOVE_CORE,
+                     MENU_ENUM_LABEL_VIDEO_SHADER_PRESET_REMOVE_CORE_STR,
+                     MENU_ENUM_LABEL_VIDEO_SHADER_PRESET_REMOVE_CORE);
 
             if (has_content)
             {
-               if (menu_entries_append(list,
-                        msg_hash_to_str(MENU_ENUM_LABEL_VALUE_VIDEO_SHADER_PRESET_SAVE_PARENT),
-                        MENU_ENUM_LABEL_VIDEO_SHADER_PRESET_SAVE_PARENT_STR,
-                        MENU_ENUM_LABEL_VIDEO_SHADER_PRESET_SAVE_PARENT,
-                        MENU_SETTING_ACTION, 0, 0, NULL))
-                  count++;
+               count += menu_entries_append_action(list,
+                     MENU_ENUM_LABEL_VALUE_VIDEO_SHADER_PRESET_SAVE_PARENT,
+                     MENU_ENUM_LABEL_VIDEO_SHADER_PRESET_SAVE_PARENT_STR,
+                     MENU_ENUM_LABEL_VIDEO_SHADER_PRESET_SAVE_PARENT);
                if (menu_shader_manager_auto_preset_exists(SHADER_PRESET_PARENT,
                         dir_video_shader, dir_menu_config))
-                  if (menu_entries_append(list,
-                           msg_hash_to_str(MENU_ENUM_LABEL_VALUE_VIDEO_SHADER_PRESET_REMOVE_PARENT),
-                           MENU_ENUM_LABEL_VIDEO_SHADER_PRESET_REMOVE_PARENT_STR,
-                           MENU_ENUM_LABEL_VIDEO_SHADER_PRESET_REMOVE_PARENT,
-                           MENU_SETTING_ACTION, 0, 0, NULL))
-                     count++;
+                  count += menu_entries_append_action(list,
+                        MENU_ENUM_LABEL_VALUE_VIDEO_SHADER_PRESET_REMOVE_PARENT,
+                        MENU_ENUM_LABEL_VIDEO_SHADER_PRESET_REMOVE_PARENT_STR,
+                        MENU_ENUM_LABEL_VIDEO_SHADER_PRESET_REMOVE_PARENT);
 
-               if (menu_entries_append(list,
-                        msg_hash_to_str(MENU_ENUM_LABEL_VALUE_VIDEO_SHADER_PRESET_SAVE_GAME),
-                        MENU_ENUM_LABEL_VIDEO_SHADER_PRESET_SAVE_GAME_STR,
-                        MENU_ENUM_LABEL_VIDEO_SHADER_PRESET_SAVE_GAME,
-                        MENU_SETTING_ACTION, 0, 0, NULL))
-                  count++;
+               count += menu_entries_append_action(list,
+                     MENU_ENUM_LABEL_VALUE_VIDEO_SHADER_PRESET_SAVE_GAME,
+                     MENU_ENUM_LABEL_VIDEO_SHADER_PRESET_SAVE_GAME_STR,
+                     MENU_ENUM_LABEL_VIDEO_SHADER_PRESET_SAVE_GAME);
                if (menu_shader_manager_auto_preset_exists(SHADER_PRESET_GAME,
                         dir_video_shader, dir_menu_config))
-                  if (menu_entries_append(list,
-                           msg_hash_to_str(MENU_ENUM_LABEL_VALUE_VIDEO_SHADER_PRESET_REMOVE_GAME),
-                           MENU_ENUM_LABEL_VIDEO_SHADER_PRESET_REMOVE_GAME_STR,
-                           MENU_ENUM_LABEL_VIDEO_SHADER_PRESET_REMOVE_GAME,
-                           MENU_SETTING_ACTION, 0, 0, NULL))
-                     count++;
+                  count += menu_entries_append_action(list,
+                        MENU_ENUM_LABEL_VALUE_VIDEO_SHADER_PRESET_REMOVE_GAME,
+                        MENU_ENUM_LABEL_VIDEO_SHADER_PRESET_REMOVE_GAME_STR,
+                        MENU_ENUM_LABEL_VIDEO_SHADER_PRESET_REMOVE_GAME);
             }
 #endif
          }
@@ -12572,25 +12463,19 @@ unsigned menu_displaylist_build_list(
          break;
       case DISPLAYLIST_SCAN_DIRECTORY_LIST:
 #if 0
-         if (menu_entries_append(list,
-                  msg_hash_to_str(MENU_ENUM_LABEL_VALUE_SCAN_DIRECTORY),
-                  MENU_ENUM_LABEL_SCAN_DIRECTORY_STR,
-                  MENU_ENUM_LABEL_SCAN_DIRECTORY,
-                  MENU_SETTING_ACTION, 0, 0, NULL))
-            count++;
-         if (menu_entries_append(list,
-                  msg_hash_to_str(MENU_ENUM_LABEL_VALUE_SCAN_FILE),
-                  MENU_ENUM_LABEL_SCAN_FILE_STR,
-                  MENU_ENUM_LABEL_SCAN_FILE,
-                  MENU_SETTING_ACTION, 0, 0, NULL))
-            count++;
+         count += menu_entries_append_action(list,
+               MENU_ENUM_LABEL_VALUE_SCAN_DIRECTORY,
+               MENU_ENUM_LABEL_SCAN_DIRECTORY_STR,
+               MENU_ENUM_LABEL_SCAN_DIRECTORY);
+         count += menu_entries_append_action(list,
+               MENU_ENUM_LABEL_VALUE_SCAN_FILE,
+               MENU_ENUM_LABEL_SCAN_FILE_STR,
+               MENU_ENUM_LABEL_SCAN_FILE);
 #endif
-         if (menu_entries_append(list,
-                  msg_hash_to_str(MENU_ENUM_LABEL_VALUE_MANUAL_CONTENT_SCAN_LIST),
-                  MENU_ENUM_LABEL_MANUAL_CONTENT_SCAN_LIST_STR,
-                  MENU_ENUM_LABEL_MANUAL_CONTENT_SCAN_LIST,
-                  MENU_SETTING_ACTION, 0, 0, NULL))
-            count++;
+         count += menu_entries_append_action(list,
+               MENU_ENUM_LABEL_VALUE_MANUAL_CONTENT_SCAN_LIST,
+               MENU_ENUM_LABEL_MANUAL_CONTENT_SCAN_LIST_STR,
+               MENU_ENUM_LABEL_MANUAL_CONTENT_SCAN_LIST);
          break;
       case DISPLAYLIST_INFORMATION_LIST:
          count              = menu_displaylist_parse_information_list(list);
@@ -12901,12 +12786,10 @@ unsigned menu_displaylist_build_list(
                   MENU_SETTING_ACTION_REMAP_FILE_MANAGER_LIST, 0, 0, NULL))
                count++;
 #endif
-            if (menu_entries_append(list,
-                     msg_hash_to_str(MENU_ENUM_LABEL_VALUE_INPUT_TURBO_FIRE_SETTINGS),
-                     MENU_ENUM_LABEL_INPUT_TURBO_FIRE_SETTINGS_STR,
-                     MENU_ENUM_LABEL_INPUT_TURBO_FIRE_SETTINGS,
-                     MENU_SETTING_ACTION, 0, 0, NULL))
-               count++;
+            count += menu_entries_append_action(list,
+                  MENU_ENUM_LABEL_VALUE_INPUT_TURBO_FIRE_SETTINGS,
+                  MENU_ENUM_LABEL_INPUT_TURBO_FIRE_SETTINGS_STR,
+                  MENU_ENUM_LABEL_INPUT_TURBO_FIRE_SETTINGS);
 
             for (p = 0; p < max_users; p++)
             {
@@ -13029,18 +12912,14 @@ unsigned menu_displaylist_build_list(
                &&  settings->bools.settings_show_file_browser
                &&  type != DISPLAYLIST_MANUAL_CONTENT_SCAN_DIR_LIST)
          {
-            if (menu_entries_append(list,
-                     msg_hash_to_str(MENU_ENUM_LABEL_VALUE_MENU_FILE_BROWSER_SETTINGS),
-                     MENU_ENUM_LABEL_MENU_FILE_BROWSER_SETTINGS_STR,
-                     MENU_ENUM_LABEL_MENU_FILE_BROWSER_SETTINGS,
-                     MENU_SETTING_ACTION, 0, 0, NULL))
-               count++;
-            if (menu_entries_append(list,
-                     msg_hash_to_str(MENU_ENUM_LABEL_VALUE_MEDIA_PLAYER_SETTINGS),
-                     MENU_ENUM_LABEL_MEDIA_PLAYER_SETTINGS_STR,
-                     MENU_ENUM_LABEL_MEDIA_PLAYER_SETTINGS,
-                     MENU_SETTING_ACTION, 0, 0, NULL))
-               count++;
+            count += menu_entries_append_action(list,
+                  MENU_ENUM_LABEL_VALUE_MENU_FILE_BROWSER_SETTINGS,
+                  MENU_ENUM_LABEL_MENU_FILE_BROWSER_SETTINGS_STR,
+                  MENU_ENUM_LABEL_MENU_FILE_BROWSER_SETTINGS);
+            count += menu_entries_append_action(list,
+                  MENU_ENUM_LABEL_VALUE_MEDIA_PLAYER_SETTINGS,
+                  MENU_ENUM_LABEL_MEDIA_PLAYER_SETTINGS_STR,
+                  MENU_ENUM_LABEL_MEDIA_PLAYER_SETTINGS);
          }
          break;
       }
@@ -13258,25 +13137,19 @@ unsigned menu_displaylist_build_list(
          break;
       case DISPLAYLIST_ADD_CONTENT_LIST:
 #ifdef HAVE_LIBRETRODB
-         if (menu_entries_append(list,
-                  msg_hash_to_str(MENU_ENUM_LABEL_VALUE_SCAN_DIRECTORY),
-                  MENU_ENUM_LABEL_SCAN_DIRECTORY_STR,
-                  MENU_ENUM_LABEL_SCAN_DIRECTORY,
-                  MENU_SETTING_ACTION, 0, 0, NULL))
-            count++;
-         if (menu_entries_append(list,
-                  msg_hash_to_str(MENU_ENUM_LABEL_VALUE_SCAN_FILE),
-                  MENU_ENUM_LABEL_SCAN_FILE_STR,
-                  MENU_ENUM_LABEL_SCAN_FILE,
-                  MENU_SETTING_ACTION, 0, 0, NULL))
-            count++;
+         count += menu_entries_append_action(list,
+               MENU_ENUM_LABEL_VALUE_SCAN_DIRECTORY,
+               MENU_ENUM_LABEL_SCAN_DIRECTORY_STR,
+               MENU_ENUM_LABEL_SCAN_DIRECTORY);
+         count += menu_entries_append_action(list,
+               MENU_ENUM_LABEL_VALUE_SCAN_FILE,
+               MENU_ENUM_LABEL_SCAN_FILE_STR,
+               MENU_ENUM_LABEL_SCAN_FILE);
 #endif
-         if (menu_entries_append(list,
-                  msg_hash_to_str(MENU_ENUM_LABEL_VALUE_MANUAL_CONTENT_SCAN_LIST),
-                  MENU_ENUM_LABEL_MANUAL_CONTENT_SCAN_LIST_STR,
-                  MENU_ENUM_LABEL_MANUAL_CONTENT_SCAN_LIST,
-                  MENU_SETTING_ACTION, 0, 0, NULL))
-            count++;
+         count += menu_entries_append_action(list,
+               MENU_ENUM_LABEL_VALUE_MANUAL_CONTENT_SCAN_LIST,
+               MENU_ENUM_LABEL_MANUAL_CONTENT_SCAN_LIST_STR,
+               MENU_ENUM_LABEL_MANUAL_CONTENT_SCAN_LIST);
          break;
       case DISPLAYLIST_NETWORK_INFO:
 #if defined(HAVE_NETWORKING) && defined(HAVE_IFINFO)
@@ -13348,66 +13221,48 @@ unsigned menu_displaylist_build_list(
             }
             else
             {
-               if (menu_entries_append(list,
-                        msg_hash_to_str(MENU_ENUM_LABEL_VALUE_CHEAT_START_OR_CONT),
-                        MENU_ENUM_LABEL_CHEAT_START_OR_CONT_STR,
-                        MENU_ENUM_LABEL_CHEAT_START_OR_CONT,
-                        MENU_SETTING_ACTION, 0, 0, NULL))
-                  count++;
+               count += menu_entries_append_action(list,
+                     MENU_ENUM_LABEL_VALUE_CHEAT_START_OR_CONT,
+                     MENU_ENUM_LABEL_CHEAT_START_OR_CONT_STR,
+                     MENU_ENUM_LABEL_CHEAT_START_OR_CONT);
                count += menu_displaylist_add_setting(list, settings,
                      MENU_ENUM_LABEL_CHEAT_APPLY_AFTER_LOAD, PARSE_ONLY_BOOL, false);
                count += menu_displaylist_add_setting(list, settings,
                      MENU_ENUM_LABEL_CHEAT_APPLY_AFTER_TOGGLE, PARSE_ONLY_BOOL, false);
-               if (menu_entries_append(list,
-                        msg_hash_to_str(MENU_ENUM_LABEL_VALUE_CHEAT_FILE_LOAD),
-                        MENU_ENUM_LABEL_CHEAT_FILE_LOAD_STR,
-                        MENU_ENUM_LABEL_CHEAT_FILE_LOAD,
-                        MENU_SETTING_ACTION, 0, 0, NULL))
-                  count++;
-               if (menu_entries_append(list,
-                        msg_hash_to_str(MENU_ENUM_LABEL_VALUE_CHEAT_FILE_LOAD_APPEND),
-                        MENU_ENUM_LABEL_CHEAT_FILE_LOAD_APPEND_STR,
-                        MENU_ENUM_LABEL_CHEAT_FILE_LOAD_APPEND,
-                        MENU_SETTING_ACTION, 0, 0, NULL))
-                  count++;
-               if (menu_entries_append(list,
-                        msg_hash_to_str(MENU_ENUM_LABEL_VALUE_CHEAT_FILE_SAVE_AS),
-                        MENU_ENUM_LABEL_CHEAT_FILE_SAVE_AS_STR,
-                        MENU_ENUM_LABEL_CHEAT_FILE_SAVE_AS,
-                        MENU_SETTING_ACTION, 0, 0, NULL))
-                  count++;
-               if (menu_entries_append(list,
-                        msg_hash_to_str(MENU_ENUM_LABEL_VALUE_CHEAT_ADD_NEW_TOP),
-                        MENU_ENUM_LABEL_CHEAT_ADD_NEW_TOP_STR,
-                        MENU_ENUM_LABEL_CHEAT_ADD_NEW_TOP,
-                        MENU_SETTING_ACTION, 0, 0, NULL))
-                  count++;
-               if (menu_entries_append(list,
-                        msg_hash_to_str(MENU_ENUM_LABEL_VALUE_CHEAT_ADD_NEW_BOTTOM),
-                        MENU_ENUM_LABEL_CHEAT_ADD_NEW_BOTTOM_STR,
-                        MENU_ENUM_LABEL_CHEAT_ADD_NEW_BOTTOM,
-                        MENU_SETTING_ACTION, 0, 0, NULL))
-                  count++;
-               if (menu_entries_append(list,
-                        msg_hash_to_str(MENU_ENUM_LABEL_VALUE_CHEAT_DELETE_ALL),
-                        MENU_ENUM_LABEL_CHEAT_DELETE_ALL_STR,
-                        MENU_ENUM_LABEL_CHEAT_DELETE_ALL,
-                        MENU_SETTING_ACTION, 0, 0, NULL))
-                  count++;
-               if (menu_entries_append(list,
-                        msg_hash_to_str(MENU_ENUM_LABEL_VALUE_CHEAT_RELOAD_CHEATS),
-                        MENU_ENUM_LABEL_CHEAT_RELOAD_CHEATS_STR,
-                        MENU_ENUM_LABEL_CHEAT_RELOAD_CHEATS,
-                        MENU_SETTING_ACTION, 0, 0, NULL))
-                  count++;
+               count += menu_entries_append_action(list,
+                     MENU_ENUM_LABEL_VALUE_CHEAT_FILE_LOAD,
+                     MENU_ENUM_LABEL_CHEAT_FILE_LOAD_STR,
+                     MENU_ENUM_LABEL_CHEAT_FILE_LOAD);
+               count += menu_entries_append_action(list,
+                     MENU_ENUM_LABEL_VALUE_CHEAT_FILE_LOAD_APPEND,
+                     MENU_ENUM_LABEL_CHEAT_FILE_LOAD_APPEND_STR,
+                     MENU_ENUM_LABEL_CHEAT_FILE_LOAD_APPEND);
+               count += menu_entries_append_action(list,
+                     MENU_ENUM_LABEL_VALUE_CHEAT_FILE_SAVE_AS,
+                     MENU_ENUM_LABEL_CHEAT_FILE_SAVE_AS_STR,
+                     MENU_ENUM_LABEL_CHEAT_FILE_SAVE_AS);
+               count += menu_entries_append_action(list,
+                     MENU_ENUM_LABEL_VALUE_CHEAT_ADD_NEW_TOP,
+                     MENU_ENUM_LABEL_CHEAT_ADD_NEW_TOP_STR,
+                     MENU_ENUM_LABEL_CHEAT_ADD_NEW_TOP);
+               count += menu_entries_append_action(list,
+                     MENU_ENUM_LABEL_VALUE_CHEAT_ADD_NEW_BOTTOM,
+                     MENU_ENUM_LABEL_CHEAT_ADD_NEW_BOTTOM_STR,
+                     MENU_ENUM_LABEL_CHEAT_ADD_NEW_BOTTOM);
+               count += menu_entries_append_action(list,
+                     MENU_ENUM_LABEL_VALUE_CHEAT_DELETE_ALL,
+                     MENU_ENUM_LABEL_CHEAT_DELETE_ALL_STR,
+                     MENU_ENUM_LABEL_CHEAT_DELETE_ALL);
+               count += menu_entries_append_action(list,
+                     MENU_ENUM_LABEL_VALUE_CHEAT_RELOAD_CHEATS,
+                     MENU_ENUM_LABEL_CHEAT_RELOAD_CHEATS_STR,
+                     MENU_ENUM_LABEL_CHEAT_RELOAD_CHEATS);
             }
 
-            if (menu_entries_append(list,
-                     msg_hash_to_str(MENU_ENUM_LABEL_VALUE_CHEAT_APPLY_CHANGES),
-                     MENU_ENUM_LABEL_CHEAT_APPLY_CHANGES_STR,
-                     MENU_ENUM_LABEL_CHEAT_APPLY_CHANGES,
-                     MENU_SETTING_ACTION, 0, 0, NULL))
-               count++;
+            count += menu_entries_append_action(list,
+                  MENU_ENUM_LABEL_VALUE_CHEAT_APPLY_CHANGES,
+                  MENU_ENUM_LABEL_CHEAT_APPLY_CHANGES_STR,
+                  MENU_ENUM_LABEL_CHEAT_APPLY_CHANGES);
 
             _len = strlcpy(cheat_label, msg_hash_to_str(MENU_ENUM_LABEL_VALUE_CHEAT), sizeof(cheat_label));
 
@@ -14232,12 +14087,10 @@ unsigned menu_displaylist_build_list(
                   build_list, ARRAY_SIZE(build_list), include_everything);
 
             /* one entry for the sixteen Request Device switches */
-            if (menu_entries_append(list,
-                  msg_hash_to_str(MENU_ENUM_LABEL_VALUE_NETPLAY_REQUEST_DEVICES),
+            count += menu_entries_append_action(list,
+                  MENU_ENUM_LABEL_VALUE_NETPLAY_REQUEST_DEVICES,
                   MENU_ENUM_LABEL_NETPLAY_REQUEST_DEVICES_STR,
-                  MENU_ENUM_LABEL_NETPLAY_REQUEST_DEVICES,
-                  MENU_SETTING_ACTION, 0, 0, NULL))
-               count++;
+                  MENU_ENUM_LABEL_NETPLAY_REQUEST_DEVICES);
 
             count += menu_displaylist_add_setting(list, settings,
                   MENU_ENUM_LABEL_NETWORK_CMD_ENABLE, PARSE_ONLY_BOOL, false);
@@ -14273,12 +14126,10 @@ unsigned menu_displaylist_build_list(
 #endif
 
                /* one entry for the users' switches */
-               if (menu_entries_append(list,
-                     msg_hash_to_str(MENU_ENUM_LABEL_VALUE_NETWORK_REMOTE_USERS),
+               count += menu_entries_append_action(list,
+                     MENU_ENUM_LABEL_VALUE_NETWORK_REMOTE_USERS,
                      MENU_ENUM_LABEL_NETWORK_REMOTE_USERS_STR,
-                     MENU_ENUM_LABEL_NETWORK_REMOTE_USERS,
-                     MENU_SETTING_ACTION, 0, 0, NULL))
-                  count++;
+                     MENU_ENUM_LABEL_NETWORK_REMOTE_USERS);
             }
 
             count += menu_displaylist_add_setting(list, settings,
@@ -14447,36 +14298,26 @@ unsigned menu_displaylist_build_list(
 
             /* Inspect Memory At this Address */
 
-            if (menu_entries_append(list,
-                     msg_hash_to_str(MENU_ENUM_LABEL_VALUE_CHEAT_ADD_NEW_AFTER),
-                     MENU_ENUM_LABEL_CHEAT_ADD_NEW_AFTER_STR,
-                     MENU_ENUM_LABEL_CHEAT_ADD_NEW_AFTER,
-                     MENU_SETTING_ACTION, 0, 0, NULL))
-               count++;
-            if (menu_entries_append(list,
-                     msg_hash_to_str(MENU_ENUM_LABEL_VALUE_CHEAT_ADD_NEW_BEFORE),
-                     MENU_ENUM_LABEL_CHEAT_ADD_NEW_BEFORE_STR,
-                     MENU_ENUM_LABEL_CHEAT_ADD_NEW_BEFORE,
-                     MENU_SETTING_ACTION, 0, 0, NULL))
-               count++;
-            if (menu_entries_append(list,
-                     msg_hash_to_str(MENU_ENUM_LABEL_VALUE_CHEAT_COPY_AFTER),
-                     MENU_ENUM_LABEL_CHEAT_COPY_AFTER_STR,
-                     MENU_ENUM_LABEL_CHEAT_COPY_AFTER,
-                     MENU_SETTING_ACTION, 0, 0, NULL))
-               count++;
-            if (menu_entries_append(list,
-                     msg_hash_to_str(MENU_ENUM_LABEL_VALUE_CHEAT_COPY_BEFORE),
-                     MENU_ENUM_LABEL_CHEAT_COPY_BEFORE_STR,
-                     MENU_ENUM_LABEL_CHEAT_COPY_BEFORE,
-                     MENU_SETTING_ACTION, 0, 0, NULL))
-               count++;
-            if (menu_entries_append(list,
-                     msg_hash_to_str(MENU_ENUM_LABEL_VALUE_CHEAT_DELETE),
-                     MENU_ENUM_LABEL_CHEAT_DELETE_STR,
-                     MENU_ENUM_LABEL_CHEAT_DELETE,
-                     MENU_SETTING_ACTION, 0, 0, NULL))
-               count++;
+            count += menu_entries_append_action(list,
+                  MENU_ENUM_LABEL_VALUE_CHEAT_ADD_NEW_AFTER,
+                  MENU_ENUM_LABEL_CHEAT_ADD_NEW_AFTER_STR,
+                  MENU_ENUM_LABEL_CHEAT_ADD_NEW_AFTER);
+            count += menu_entries_append_action(list,
+                  MENU_ENUM_LABEL_VALUE_CHEAT_ADD_NEW_BEFORE,
+                  MENU_ENUM_LABEL_CHEAT_ADD_NEW_BEFORE_STR,
+                  MENU_ENUM_LABEL_CHEAT_ADD_NEW_BEFORE);
+            count += menu_entries_append_action(list,
+                  MENU_ENUM_LABEL_VALUE_CHEAT_COPY_AFTER,
+                  MENU_ENUM_LABEL_CHEAT_COPY_AFTER_STR,
+                  MENU_ENUM_LABEL_CHEAT_COPY_AFTER);
+            count += menu_entries_append_action(list,
+                  MENU_ENUM_LABEL_VALUE_CHEAT_COPY_BEFORE,
+                  MENU_ENUM_LABEL_CHEAT_COPY_BEFORE_STR,
+                  MENU_ENUM_LABEL_CHEAT_COPY_BEFORE);
+            count += menu_entries_append_action(list,
+                  MENU_ENUM_LABEL_VALUE_CHEAT_DELETE,
+                  MENU_ENUM_LABEL_CHEAT_DELETE_STR,
+                  MENU_ENUM_LABEL_CHEAT_DELETE);
          }
 #endif
          break;
@@ -14551,17 +14392,20 @@ unsigned menu_displaylist_build_list(
                            lan_settings[peer_index].parse_type, false) == 0) count++;
                if (record_pyrowave_receiver_incoming())
                {
-                  if (menu_entries_append(list, msg_hash_to_str(MENU_ENUM_LABEL_VALUE_PYROWAVE_ACCEPT),
-                           MENU_ENUM_LABEL_PYROWAVE_ACCEPT_STR, MENU_ENUM_LABEL_PYROWAVE_ACCEPT,
-                           MENU_SETTING_ACTION, 0, 0, NULL)) count++;
-                  if (menu_entries_append(list, msg_hash_to_str(MENU_ENUM_LABEL_VALUE_PYROWAVE_DECLINE),
-                           MENU_ENUM_LABEL_PYROWAVE_DECLINE_STR, MENU_ENUM_LABEL_PYROWAVE_DECLINE,
-                           MENU_SETTING_ACTION, 0, 0, NULL)) count++;
+                  count += menu_entries_append_action(list,
+                        MENU_ENUM_LABEL_VALUE_PYROWAVE_ACCEPT,
+                        MENU_ENUM_LABEL_PYROWAVE_ACCEPT_STR,
+                        MENU_ENUM_LABEL_PYROWAVE_ACCEPT);
+                  count += menu_entries_append_action(list,
+                        MENU_ENUM_LABEL_VALUE_PYROWAVE_DECLINE,
+                        MENU_ENUM_LABEL_PYROWAVE_DECLINE_STR,
+                        MENU_ENUM_LABEL_PYROWAVE_DECLINE);
                }
                if (record_pyrowave_receiver_active() || record_pyrowave_lan_sending())
-                  if (menu_entries_append(list, msg_hash_to_str(MENU_ENUM_LABEL_VALUE_PYROWAVE_STOP),
-                           MENU_ENUM_LABEL_PYROWAVE_STOP_STR, MENU_ENUM_LABEL_PYROWAVE_STOP,
-                           MENU_SETTING_ACTION, 0, 0, NULL)) count++;
+                  count += menu_entries_append_action(list,
+                        MENU_ENUM_LABEL_VALUE_PYROWAVE_STOP,
+                        MENU_ENUM_LABEL_PYROWAVE_STOP_STR,
+                        MENU_ENUM_LABEL_PYROWAVE_STOP);
                for (peer_index = 0; peer_index < record_pyrowave_lan_count(); peer_index++)
                {
                   const record_pyrowave_lan_peer_t *peer = record_pyrowave_lan_peer(peer_index);
@@ -16324,42 +16168,30 @@ unsigned menu_displaylist_build_list(
       case DISPLAYLIST_CONFIGURATIONS_LIST:
          {
             rarch_system_info_t *sys_info = &runloop_state_get_ptr()->system;
-            if (menu_entries_append(list,
-                     msg_hash_to_str(MENU_ENUM_LABEL_VALUE_CONFIGURATIONS),
-                     MENU_ENUM_LABEL_CONFIGURATIONS_STR,
-                     MENU_ENUM_LABEL_CONFIGURATIONS,
-                     MENU_SETTING_ACTION, 0, 0, NULL))
-               count++;
-            if (menu_entries_append(list,
-                     msg_hash_to_str(MENU_ENUM_LABEL_VALUE_SAVE_CURRENT_CONFIG),
-                     MENU_ENUM_LABEL_SAVE_CURRENT_CONFIG_STR,
-                     MENU_ENUM_LABEL_SAVE_CURRENT_CONFIG,
-                     MENU_SETTING_ACTION, 0, 0, NULL))
-               count++;
-            if (menu_entries_append(list,
-                     msg_hash_to_str(MENU_ENUM_LABEL_VALUE_SAVE_NEW_CONFIG),
-                     MENU_ENUM_LABEL_SAVE_NEW_CONFIG_STR,
-                     MENU_ENUM_LABEL_SAVE_NEW_CONFIG,
-                     MENU_SETTING_ACTION, 0, 0, NULL))
-               count++;
-            if (menu_entries_append(list,
-                     msg_hash_to_str(MENU_ENUM_LABEL_VALUE_SAVE_MAIN_CONFIG),
-                     MENU_ENUM_LABEL_SAVE_MAIN_CONFIG_STR,
-                     MENU_ENUM_LABEL_SAVE_MAIN_CONFIG,
-                     MENU_SETTING_ACTION, 0, 0, NULL))
-               count++;
-            if (menu_entries_append(list,
-                     msg_hash_to_str(MENU_ENUM_LABEL_VALUE_SAVE_AS_CONFIG),
-                     MENU_ENUM_LABEL_SAVE_AS_CONFIG_STR,
-                     MENU_ENUM_LABEL_SAVE_AS_CONFIG,
-                     MENU_SETTING_ACTION, 0, 0, NULL))
-               count++;
-            if (menu_entries_append(list,
-                     msg_hash_to_str(MENU_ENUM_LABEL_VALUE_RESET_TO_DEFAULT_CONFIG),
-                     MENU_ENUM_LABEL_RESET_TO_DEFAULT_CONFIG_STR,
-                     MENU_ENUM_LABEL_RESET_TO_DEFAULT_CONFIG,
-                     MENU_SETTING_ACTION, 0, 0, NULL))
-               count++;
+            count += menu_entries_append_action(list,
+                  MENU_ENUM_LABEL_VALUE_CONFIGURATIONS,
+                  MENU_ENUM_LABEL_CONFIGURATIONS_STR,
+                  MENU_ENUM_LABEL_CONFIGURATIONS);
+            count += menu_entries_append_action(list,
+                  MENU_ENUM_LABEL_VALUE_SAVE_CURRENT_CONFIG,
+                  MENU_ENUM_LABEL_SAVE_CURRENT_CONFIG_STR,
+                  MENU_ENUM_LABEL_SAVE_CURRENT_CONFIG);
+            count += menu_entries_append_action(list,
+                  MENU_ENUM_LABEL_VALUE_SAVE_NEW_CONFIG,
+                  MENU_ENUM_LABEL_SAVE_NEW_CONFIG_STR,
+                  MENU_ENUM_LABEL_SAVE_NEW_CONFIG);
+            count += menu_entries_append_action(list,
+                  MENU_ENUM_LABEL_VALUE_SAVE_MAIN_CONFIG,
+                  MENU_ENUM_LABEL_SAVE_MAIN_CONFIG_STR,
+                  MENU_ENUM_LABEL_SAVE_MAIN_CONFIG);
+            count += menu_entries_append_action(list,
+                  MENU_ENUM_LABEL_VALUE_SAVE_AS_CONFIG,
+                  MENU_ENUM_LABEL_SAVE_AS_CONFIG_STR,
+                  MENU_ENUM_LABEL_SAVE_AS_CONFIG);
+            count += menu_entries_append_action(list,
+                  MENU_ENUM_LABEL_VALUE_RESET_TO_DEFAULT_CONFIG,
+                  MENU_ENUM_LABEL_RESET_TO_DEFAULT_CONFIG_STR,
+                  MENU_ENUM_LABEL_RESET_TO_DEFAULT_CONFIG);
             if (!settings->bools.global_core_options && (sys_info->info.library_name && *sys_info->info.library_name)
                 && menu_entries_append(list,
                   msg_hash_to_str(MENU_ENUM_LABEL_VALUE_CORE_OPTIONS_RESET),
@@ -16927,12 +16759,10 @@ unsigned menu_displaylist_build_list(
 #endif
             };
 
-            if (menu_entries_append(list,
-                     msg_hash_to_str(MENU_ENUM_LABEL_VALUE_CORE_MANAGER_LIST),
-                     MENU_ENUM_LABEL_CORE_MANAGER_LIST_STR,
-                     MENU_ENUM_LABEL_CORE_MANAGER_LIST,
-                     MENU_SETTING_ACTION, 0, 0, NULL))
-               count++;
+            count += menu_entries_append_action(list,
+                  MENU_ENUM_LABEL_VALUE_CORE_MANAGER_LIST,
+                  MENU_ENUM_LABEL_CORE_MANAGER_LIST_STR,
+                  MENU_ENUM_LABEL_CORE_MANAGER_LIST);
 
             /* core_manager_list has no backing setting, so it cannot
              * be a PARSE_ACTION array entry; the raw append above is
@@ -17846,37 +17676,29 @@ unsigned menu_displaylist_parse_online_updater(file_list_t *list,
    video_context_driver_get_flags(&flags);
 #endif
 #ifdef HAVE_LAKKA
-   if (menu_entries_append(list,
-            msg_hash_to_str(MENU_ENUM_LABEL_VALUE_UPDATE_LAKKA),
-            MENU_ENUM_LABEL_UPDATE_LAKKA_STR,
-            MENU_ENUM_LABEL_UPDATE_LAKKA,
-            MENU_SETTING_ACTION, 0, 0, NULL))
-      count++;
+   count += menu_entries_append_action(list,
+         MENU_ENUM_LABEL_VALUE_UPDATE_LAKKA,
+         MENU_ENUM_LABEL_UPDATE_LAKKA_STR,
+         MENU_ENUM_LABEL_UPDATE_LAKKA);
 
-   if (menu_entries_append(list,
-            msg_hash_to_str(MENU_ENUM_LABEL_VALUE_DOWNLOAD_CORE_CONTENT),
-            MENU_ENUM_LABEL_DOWNLOAD_CORE_CONTENT_DIRS_STR,
-            MENU_ENUM_LABEL_DOWNLOAD_CORE_CONTENT_DIRS,
-            MENU_SETTING_ACTION, 0, 0, NULL))
-      count++;
+   count += menu_entries_append_action(list,
+         MENU_ENUM_LABEL_VALUE_DOWNLOAD_CORE_CONTENT,
+         MENU_ENUM_LABEL_DOWNLOAD_CORE_CONTENT_DIRS_STR,
+         MENU_ENUM_LABEL_DOWNLOAD_CORE_CONTENT_DIRS);
 
-   if (menu_entries_append(list,
-            msg_hash_to_str(MENU_ENUM_LABEL_VALUE_PL_THUMBNAILS_UPDATER_LIST),
-            MENU_ENUM_LABEL_PL_THUMBNAILS_UPDATER_LIST_STR,
-            MENU_ENUM_LABEL_PL_THUMBNAILS_UPDATER_LIST,
-            MENU_SETTING_ACTION, 0, 0, NULL))
-      count++;
+   count += menu_entries_append_action(list,
+         MENU_ENUM_LABEL_VALUE_PL_THUMBNAILS_UPDATER_LIST,
+         MENU_ENUM_LABEL_PL_THUMBNAILS_UPDATER_LIST_STR,
+         MENU_ENUM_LABEL_PL_THUMBNAILS_UPDATER_LIST);
 
 #elif defined(HAVE_NETWORKING)
 #ifdef HAVE_UPDATE_CORES
    if (settings->bools.menu_show_core_updater)
    {
-      if (menu_entries_append(list,
-               msg_hash_to_str(MENU_ENUM_LABEL_VALUE_CORE_UPDATER_LIST),
-               MENU_ENUM_LABEL_CORE_UPDATER_LIST_STR,
-               MENU_ENUM_LABEL_CORE_UPDATER_LIST,
-               MENU_SETTING_ACTION, 0, 0, NULL))
-         count++;
+      count += menu_entries_append_action(list,
+            MENU_ENUM_LABEL_VALUE_CORE_UPDATER_LIST,
+            MENU_ENUM_LABEL_CORE_UPDATER_LIST_STR,
+            MENU_ENUM_LABEL_CORE_UPDATER_LIST);
 
       /* Only show 'update installed cores' if
        * one or more cores are installed */
@@ -17892,52 +17714,42 @@ unsigned menu_displaylist_parse_online_updater(file_list_t *list,
           * version */
          if (play_feature_delivery_enabled())
          {
-            if (menu_entries_append(list,
-                     msg_hash_to_str(MENU_ENUM_LABEL_VALUE_SWITCH_INSTALLED_CORES_PFD),
-                     MENU_ENUM_LABEL_SWITCH_INSTALLED_CORES_PFD_STR,
-                     MENU_ENUM_LABEL_SWITCH_INSTALLED_CORES_PFD,
-                     MENU_SETTING_ACTION, 0, 0, NULL))
-               count++;
+            count += menu_entries_append_action(list,
+                  MENU_ENUM_LABEL_VALUE_SWITCH_INSTALLED_CORES_PFD,
+                  MENU_ENUM_LABEL_SWITCH_INSTALLED_CORES_PFD_STR,
+                  MENU_ENUM_LABEL_SWITCH_INSTALLED_CORES_PFD);
          }
          else
 #endif
-            if (menu_entries_append(list,
-                     msg_hash_to_str(MENU_ENUM_LABEL_VALUE_UPDATE_INSTALLED_CORES),
-                     MENU_ENUM_LABEL_UPDATE_INSTALLED_CORES_STR,
-                     MENU_ENUM_LABEL_UPDATE_INSTALLED_CORES,
-                     MENU_SETTING_ACTION, 0, 0, NULL))
-               count++;
+            count += menu_entries_append_action(list,
+                  MENU_ENUM_LABEL_VALUE_UPDATE_INSTALLED_CORES,
+                  MENU_ENUM_LABEL_UPDATE_INSTALLED_CORES_STR,
+                  MENU_ENUM_LABEL_UPDATE_INSTALLED_CORES);
       }
    }
 #endif /* HAVE_UPDATE_CORES */
 
 #if defined(HAVE_COMPRESSION) && !defined(HAVE_MIST)
-   if (menu_entries_append(list,
-            msg_hash_to_str(MENU_ENUM_LABEL_VALUE_DOWNLOAD_CORE_SYSTEM_FILES),
-            MENU_ENUM_LABEL_DOWNLOAD_CORE_SYSTEM_FILES_STR,
-            MENU_ENUM_LABEL_DOWNLOAD_CORE_SYSTEM_FILES,
-            MENU_SETTING_ACTION, 0, 0, NULL))
-      count++;
+   count += menu_entries_append_action(list,
+         MENU_ENUM_LABEL_VALUE_DOWNLOAD_CORE_SYSTEM_FILES,
+         MENU_ENUM_LABEL_DOWNLOAD_CORE_SYSTEM_FILES_STR,
+         MENU_ENUM_LABEL_DOWNLOAD_CORE_SYSTEM_FILES);
 #endif
 
-   if (menu_entries_append(list,
-            msg_hash_to_str(MENU_ENUM_LABEL_VALUE_DOWNLOAD_CORE_CONTENT),
-            MENU_ENUM_LABEL_DOWNLOAD_CORE_CONTENT_DIRS_STR,
-            MENU_ENUM_LABEL_DOWNLOAD_CORE_CONTENT_DIRS,
-            MENU_SETTING_ACTION, 0, 0, NULL))
-      count++;
+   count += menu_entries_append_action(list,
+         MENU_ENUM_LABEL_VALUE_DOWNLOAD_CORE_CONTENT,
+         MENU_ENUM_LABEL_DOWNLOAD_CORE_CONTENT_DIRS_STR,
+         MENU_ENUM_LABEL_DOWNLOAD_CORE_CONTENT_DIRS);
 
 #ifdef HAVE_ONLINE_UPDATER
    count += menu_displaylist_add_setting(list, settings,
          MENU_ENUM_LABEL_UPDATER_SETTINGS, PARSE_ACTION, false);
 #endif
 
-   if (menu_entries_append(list,
-            msg_hash_to_str(MENU_ENUM_LABEL_VALUE_PL_THUMBNAILS_UPDATER_LIST),
-            MENU_ENUM_LABEL_PL_THUMBNAILS_UPDATER_LIST_STR,
-            MENU_ENUM_LABEL_PL_THUMBNAILS_UPDATER_LIST,
-            MENU_SETTING_ACTION, 0, 0, NULL))
-      count++;
+   count += menu_entries_append_action(list,
+         MENU_ENUM_LABEL_VALUE_PL_THUMBNAILS_UPDATER_LIST,
+         MENU_ENUM_LABEL_PL_THUMBNAILS_UPDATER_LIST_STR,
+         MENU_ENUM_LABEL_PL_THUMBNAILS_UPDATER_LIST);
 
 #ifdef HAVE_NETWORKING
    if (MENU_DISPLAYLIST_PARSE_SETTINGS_ENUM(list,
@@ -17950,85 +17762,67 @@ unsigned menu_displaylist_parse_online_updater(file_list_t *list,
 #ifdef HAVE_UPDATE_CORE_INFO
    if (settings->bools.menu_show_core_updater)
    {
-      if (menu_entries_append(list,
-               msg_hash_to_str(MENU_ENUM_LABEL_VALUE_UPDATE_CORE_INFO_FILES),
-               MENU_ENUM_LABEL_UPDATE_CORE_INFO_FILES_STR,
-               MENU_ENUM_LABEL_UPDATE_CORE_INFO_FILES,
-               MENU_SETTING_ACTION, 0, 0, NULL))
-         count++;
+      count += menu_entries_append_action(list,
+            MENU_ENUM_LABEL_VALUE_UPDATE_CORE_INFO_FILES,
+            MENU_ENUM_LABEL_UPDATE_CORE_INFO_FILES_STR,
+            MENU_ENUM_LABEL_UPDATE_CORE_INFO_FILES);
    }
 #endif
 
 #ifdef HAVE_UPDATE_ASSETS
-   if (menu_entries_append(list,
-            msg_hash_to_str(MENU_ENUM_LABEL_VALUE_UPDATE_ASSETS),
-            MENU_ENUM_LABEL_UPDATE_ASSETS_STR,
-            MENU_ENUM_LABEL_UPDATE_ASSETS,
-            MENU_SETTING_ACTION, 0, 0, NULL))
-      count++;
+   count += menu_entries_append_action(list,
+         MENU_ENUM_LABEL_VALUE_UPDATE_ASSETS,
+         MENU_ENUM_LABEL_UPDATE_ASSETS_STR,
+         MENU_ENUM_LABEL_UPDATE_ASSETS);
 #endif
 #if !defined(_3DS)
-   if (menu_entries_append(list,
-            msg_hash_to_str(MENU_ENUM_LABEL_VALUE_UPDATE_AUTOCONFIG_PROFILES),
-            MENU_ENUM_LABEL_UPDATE_AUTOCONFIG_PROFILES_STR,
-            MENU_ENUM_LABEL_UPDATE_AUTOCONFIG_PROFILES,
-            MENU_SETTING_ACTION, 0, 0, NULL))
-      count++;
+   count += menu_entries_append_action(list,
+         MENU_ENUM_LABEL_VALUE_UPDATE_AUTOCONFIG_PROFILES,
+         MENU_ENUM_LABEL_UPDATE_AUTOCONFIG_PROFILES_STR,
+         MENU_ENUM_LABEL_UPDATE_AUTOCONFIG_PROFILES);
 
-   if (menu_entries_append(list,
-            msg_hash_to_str(MENU_ENUM_LABEL_VALUE_UPDATE_CHEATS),
-            MENU_ENUM_LABEL_UPDATE_CHEATS_STR,
-            MENU_ENUM_LABEL_UPDATE_CHEATS,
-            MENU_SETTING_ACTION, 0, 0, NULL))
-      count++;
+   count += menu_entries_append_action(list,
+         MENU_ENUM_LABEL_VALUE_UPDATE_CHEATS,
+         MENU_ENUM_LABEL_UPDATE_CHEATS_STR,
+         MENU_ENUM_LABEL_UPDATE_CHEATS);
 #endif
 #ifdef HAVE_LIBRETRODB
 #if !defined(VITA)
-   if (menu_entries_append(list,
-            msg_hash_to_str(MENU_ENUM_LABEL_VALUE_UPDATE_DATABASES),
-            MENU_ENUM_LABEL_UPDATE_DATABASES_STR,
-            MENU_ENUM_LABEL_UPDATE_DATABASES,
-            MENU_SETTING_ACTION, 0, 0, NULL))
-      count++;
+   count += menu_entries_append_action(list,
+         MENU_ENUM_LABEL_VALUE_UPDATE_DATABASES,
+         MENU_ENUM_LABEL_UPDATE_DATABASES_STR,
+         MENU_ENUM_LABEL_UPDATE_DATABASES);
 #endif
 #endif /* HAVE_LIBRETRODB */
 #if !defined(_3DS)
-   if (menu_entries_append(list,
-            msg_hash_to_str(MENU_ENUM_LABEL_VALUE_UPDATE_OVERLAYS),
-            MENU_ENUM_LABEL_UPDATE_OVERLAYS_STR,
-            MENU_ENUM_LABEL_UPDATE_OVERLAYS,
-            MENU_SETTING_ACTION, 0, 0, NULL))
-      count++;
+   count += menu_entries_append_action(list,
+         MENU_ENUM_LABEL_VALUE_UPDATE_OVERLAYS,
+         MENU_ENUM_LABEL_UPDATE_OVERLAYS_STR,
+         MENU_ENUM_LABEL_UPDATE_OVERLAYS);
 
 #if defined(HAVE_CG) || defined(HAVE_GLSL) || defined(HAVE_SLANG) || defined(HAVE_HLSL)
    if (BIT32_GET(flags.flags, GFX_CTX_FLAGS_SHADERS_CG))
    {
-      if (menu_entries_append(list,
-               msg_hash_to_str(MENU_ENUM_LABEL_VALUE_UPDATE_CG_SHADERS),
-               MENU_ENUM_LABEL_UPDATE_CG_SHADERS_STR,
-               MENU_ENUM_LABEL_UPDATE_CG_SHADERS,
-               MENU_SETTING_ACTION, 0, 0, NULL))
-         count++;
+      count += menu_entries_append_action(list,
+            MENU_ENUM_LABEL_VALUE_UPDATE_CG_SHADERS,
+            MENU_ENUM_LABEL_UPDATE_CG_SHADERS_STR,
+            MENU_ENUM_LABEL_UPDATE_CG_SHADERS);
    }
 
    if (BIT32_GET(flags.flags, GFX_CTX_FLAGS_SHADERS_GLSL))
    {
-      if (menu_entries_append(list,
-               msg_hash_to_str(MENU_ENUM_LABEL_VALUE_UPDATE_GLSL_SHADERS),
-               MENU_ENUM_LABEL_UPDATE_GLSL_SHADERS_STR,
-               MENU_ENUM_LABEL_UPDATE_GLSL_SHADERS,
-               MENU_SETTING_ACTION, 0, 0, NULL))
-         count++;
+      count += menu_entries_append_action(list,
+            MENU_ENUM_LABEL_VALUE_UPDATE_GLSL_SHADERS,
+            MENU_ENUM_LABEL_UPDATE_GLSL_SHADERS_STR,
+            MENU_ENUM_LABEL_UPDATE_GLSL_SHADERS);
    }
 
    if (BIT32_GET(flags.flags, GFX_CTX_FLAGS_SHADERS_SLANG))
    {
-      if (menu_entries_append(list,
-               msg_hash_to_str(MENU_ENUM_LABEL_VALUE_UPDATE_SLANG_SHADERS),
-               MENU_ENUM_LABEL_UPDATE_SLANG_SHADERS_STR,
-               MENU_ENUM_LABEL_UPDATE_SLANG_SHADERS,
-               MENU_SETTING_ACTION, 0, 0, NULL))
-         count++;
+      count += menu_entries_append_action(list,
+            MENU_ENUM_LABEL_VALUE_UPDATE_SLANG_SHADERS,
+            MENU_ENUM_LABEL_UPDATE_SLANG_SHADERS_STR,
+            MENU_ENUM_LABEL_UPDATE_SLANG_SHADERS);
    }
 #endif
 #endif /* !defined(_3DS) */
@@ -19018,19 +18812,15 @@ static bool menu_displaylist_ctl_internal(
                   const char *val_scale =
                      msg_hash_to_str(MENU_ENUM_LABEL_VALUE_SCALE);
 
-                  if (menu_entries_append(info->list,
-                           msg_hash_to_str(MENU_ENUM_LABEL_VALUE_VIDEO_SHADER_PRESET_MANAGER),
-                           MENU_ENUM_LABEL_VIDEO_SHADER_PRESET_MANAGER_STR,
-                           MENU_ENUM_LABEL_VIDEO_SHADER_PRESET_MANAGER,
-                           MENU_SETTING_ACTION, 0, 0, NULL))
-                     count++;
+                  count += menu_entries_append_action(info->list,
+                        MENU_ENUM_LABEL_VALUE_VIDEO_SHADER_PRESET_MANAGER,
+                        MENU_ENUM_LABEL_VIDEO_SHADER_PRESET_MANAGER_STR,
+                        MENU_ENUM_LABEL_VIDEO_SHADER_PRESET_MANAGER);
 
-                  if (menu_entries_append(info->list,
-                           msg_hash_to_str(MENU_ENUM_LABEL_VALUE_VIDEO_SHADER_PARAMETERS),
-                           MENU_ENUM_LABEL_VIDEO_SHADER_PARAMETERS_STR,
-                           MENU_ENUM_LABEL_VIDEO_SHADER_PARAMETERS,
-                           MENU_SETTING_ACTION, 0, 0, NULL))
-                     count++;
+                  count += menu_entries_append_action(info->list,
+                        MENU_ENUM_LABEL_VALUE_VIDEO_SHADER_PARAMETERS,
+                        MENU_ENUM_LABEL_VIDEO_SHADER_PARAMETERS_STR,
+                        MENU_ENUM_LABEL_VIDEO_SHADER_PARAMETERS);
 
                   if (menu_entries_append(info->list,
                            msg_hash_to_str(MENU_ENUM_LABEL_VALUE_VIDEO_SHADER_PRESET),
@@ -19053,12 +18843,10 @@ static bool menu_displaylist_ctl_internal(
                            FILE_TYPE_PATH, 0, 0, NULL))
                      count++;
 
-                  if (menu_entries_append(info->list,
-                           msg_hash_to_str(MENU_ENUM_LABEL_VALUE_SHADER_APPLY_CHANGES),
-                           MENU_ENUM_LABEL_SHADER_APPLY_CHANGES_STR,
-                           MENU_ENUM_LABEL_SHADER_APPLY_CHANGES,
-                           MENU_SETTING_ACTION, 0, 0, NULL))
-                     count++;
+                  count += menu_entries_append_action(info->list,
+                        MENU_ENUM_LABEL_VALUE_SHADER_APPLY_CHANGES,
+                        MENU_ENUM_LABEL_SHADER_APPLY_CHANGES_STR,
+                        MENU_ENUM_LABEL_SHADER_APPLY_CHANGES);
 
 #ifdef HAVE_SLANG
                   /* Only slang passes are told the simulated size. */
@@ -20939,20 +20727,16 @@ static bool menu_displaylist_ctl_internal(
 #endif
 
                if (show_playlists)
-                  if (menu_entries_append(info->list,
-                           msg_hash_to_str(MENU_ENUM_LABEL_VALUE_PLAYLISTS_TAB),
-                           MENU_ENUM_LABEL_PLAYLISTS_TAB_STR,
-                           MENU_ENUM_LABEL_PLAYLISTS_TAB,
-                           MENU_SETTING_ACTION, 0, 0, NULL))
-                     count++;
+                  count += menu_entries_append_action(info->list,
+                        MENU_ENUM_LABEL_VALUE_PLAYLISTS_TAB,
+                        MENU_ENUM_LABEL_PLAYLISTS_TAB_STR,
+                        MENU_ENUM_LABEL_PLAYLISTS_TAB);
 
                if (show_add_content)
-                  if (menu_entries_append(info->list,
-                           msg_hash_to_str(MENU_ENUM_LABEL_VALUE_ADD_CONTENT_LIST),
-                           MENU_ENUM_LABEL_ADD_CONTENT_LIST_STR,
-                           MENU_ENUM_LABEL_ADD_CONTENT_LIST,
-                           MENU_SETTING_ACTION, 0, 0, NULL))
-                     count++;
+                  count += menu_entries_append_action(info->list,
+                        MENU_ENUM_LABEL_VALUE_ADD_CONTENT_LIST,
+                        MENU_ENUM_LABEL_ADD_CONTENT_LIST_STR,
+                        MENU_ENUM_LABEL_ADD_CONTENT_LIST);
 
 #ifdef HAVE_NETWORKING
                if (settings->uints.menu_content_show_netplay
