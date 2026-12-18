@@ -760,7 +760,7 @@ static int check_pcm_source(void)
 {
    unsigned mode, i;
    int bad = 0;
-   for (mode = 0; mode < 3; mode++)
+   for (mode = 0; mode < 5; mode++)
    {
       pcm_fixture_t p;
       audio_mixer_observer_t observer = {0};
@@ -776,12 +776,12 @@ static int check_pcm_source(void)
       sound = audio_mixer_load_pcm_source(&p, pcm_fixture_begin,
             pcm_fixture_end, pcm_fixture_release);
       if (!sound) return 1;
-      if (mode == 2)
+      if (mode >= 2)
       {
          observer.user = &p;
          observer.samples = pcm_fixture_observe;
       }
-      audio_mixer_sound_set_observer(sound, mode == 2 ? &observer : NULL);
+      audio_mixer_sound_set_observer(sound, mode >= 2 ? &observer : NULL);
       bad += p.releases != 0;
       voice = mode ? audio_mixer_play_s16(sound, false, 0x8000, NULL,
             RESAMPLER_QUALITY_DONTCARE, NULL)
@@ -797,7 +797,19 @@ static int check_pcm_source(void)
       else audio_mixer_mix(floating, 8, 1.0f, false);
       bad += p.position != 0;
       audio_mixer_voice_set_paused(voice, false);
-      if (mode == 2)
+      if (mode >= 3)
+      {
+         /* A zero override leaves both buffers intact. With override
+          * disabled the same argument must use the voice's half gain. */
+         for (i = 0; i < 16; i++)
+         {
+            fixed[i] = 1234;
+            floating[i] = 0.25f;
+         }
+         audio_mixer_mix_s16_into_float(floating, fixed, 8, 0, mode == 3);
+         bad += p.observed != 8;
+      }
+      else if (mode == 2)
       {
          audio_mixer_mix_s16_over(fixed, base, 8, 0, true);
          bad += p.observed != 8;
@@ -805,7 +817,11 @@ static int check_pcm_source(void)
       else if (mode) audio_mixer_mix_s16_over(fixed, base, 8, 0x10000, false);
       else audio_mixer_mix(floating, 8, 1.0f, false);
       for (i = 0; i < 16; i++)
-         if (mode == 2) bad += fixed[i] != base[i];
+         if (mode == 3)
+            bad += fixed[i] != 1234 || floating[i] != 0.25f;
+         else if (mode == 4)
+            bad += floating[i] != 0.25f + (i & 1 ? -0.03125f : 0.015625f);
+         else if (mode == 2) bad += fixed[i] != base[i];
          else if (mode) bad += fixed[i] != (i & 1 ? -924 : 612);
          else bad += fabs(floating[i] - (i & 1 ? -0.03125f : 0.015625f)) > 0.000001f;
       bad += p.position != 8 || p.lent || p.lends != 4 || p.commits != 4;

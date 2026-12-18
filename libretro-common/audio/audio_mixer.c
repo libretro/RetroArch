@@ -3469,6 +3469,13 @@ static INLINE void audio_mixer_add_s16_to_float(float *dst,
 void audio_mixer_mix_s16_into_float(float *dst, int16_t *scratch,
       unsigned frames, int32_t gain_override, bool override)
 {
+   /* Zero gain skips all S16 accumulation. Still run the voices for
+    * decoding, observers and clocks, without touching either buffer. */
+   if (override && !gain_override)
+   {
+      audio_mixer_mix_s16(scratch, frames, 0, true);
+      return;
+   }
    memset(scratch, 0, (size_t)frames * 2 * sizeof(*scratch));
    audio_mixer_mix_s16(scratch, frames, gain_override, override);
    audio_mixer_add_s16_to_float(dst, scratch, frames, 1.0f / 32768.0f);
