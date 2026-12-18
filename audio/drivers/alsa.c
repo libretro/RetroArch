@@ -50,6 +50,18 @@
 
 #ifdef HAVE_ALSA
 
+/* Bound readiness waits to two periods, clamped to 20-200 ms. */
+static int alsa_ready_timeout_ms(const alsa_stream_info_t *info)
+{
+   int timeout_ms = (int)(((unsigned long)info->period_frames * 2000ul)
+         / (info->rate ? info->rate : 48000u));
+   if (timeout_ms < 20)
+      return 20;
+   if (timeout_ms > 200)
+      return 200;
+   return timeout_ms;
+}
+
 #ifdef HAVE_MICROPHONE
 #include "../microphone_driver.h"
 
@@ -114,20 +126,6 @@ static int alsa_microphone_recover(alsa_microphone_handle_t *mic, int err)
 {
    int rc = snd_pcm_recover(mic->pcm, err, 1);
    return rc < 0 ? rc : alsa_microphone_start_prepared(mic);
-}
-
-/* How long one capture wait may block: two periods, the time the device
- * takes to deliver what a read asks for, clamped so an unset or absurd
- * rate still leaves a usable bound. */
-static int alsa_microphone_wait_ms(const alsa_stream_info_t *info)
-{
-   int timeout_ms = (int)(((unsigned long)info->period_frames * 2000ul)
-         / (info->rate ? info->rate : 48000u));
-   if (timeout_ms < 20)
-      return 20;
-   if (timeout_ms > 200)
-      return 200;
-   return timeout_ms;
 }
 
 static int alsa_microphone_read(void *driver_context, void *mic_context, void *s, size_t len)
@@ -260,7 +258,7 @@ static void *alsa_microphone_open_mic(void *driver_context,
    mic->period_frames = info.period_frames;
    mic->frame_bits    = info.frame_bits;
    mic->has_float     = info.has_float;
-   mic->timeout_ms    = alsa_microphone_wait_ms(&info);
+   mic->timeout_ms    = alsa_ready_timeout_ms(&info);
    return mic;
 
 error:
@@ -417,6 +415,8 @@ typedef struct alsa
    uint8_t *stage;
    snd_pcm_uframes_t stage_frames;
    alsa_stream_info_t stream_info;
+   int ready_timeout_ms;
+   int write_timeout_ms;
    uint32_t requested_layout;
    /* Frames snd_pcm_writei() accepted since open; less what the device
     * still holds, it is what the device has consumed. */
@@ -823,6 +823,12 @@ static void *alsa_init(const char *device, unsigned rate, unsigned latency,
             &alsa->stream_info, new_rate, SND_PCM_NONBLOCK) < 0)
       goto error;
 
+   alsa->ready_timeout_ms = alsa_ready_timeout_ms(&alsa->stream_info);
+   alsa->write_timeout_ms = 100;
+   if (alsa->stream_info.buffer_frames && alsa->stream_info.rate)
+      alsa->write_timeout_ms = (int)((uint64_t)alsa->stream_info.buffer_frames
+            * 1000 / alsa->stream_info.rate) + 1;
+
    if (alsa->stream_info.permute)
    {
       alsa->stage_frames = alsa->stream_info.buffer_frames;
@@ -1015,11 +1021,7 @@ static ssize_t alsa_write(void *data, const void *buf_, size_t len)
        * draining costs a bounded pause and a short write, never the
        * audio thread. A wait that returns without space, twice, is
        * that device. */
-      unsigned waits    = 0;
-      int      wait_ms  = 100;
-      if (alsa->stream_info.buffer_size && alsa->stream_info.rate)
-         wait_ms = (int)((uint64_t)BYTES_TO_FRAMES(alsa->stream_info.buffer_size,
-                     alsa->stream_info.frame_bits) * 1000 / alsa->stream_info.rate) + 1;
+      unsigned waits = 0;
 
       while (size)
       {
@@ -1038,7 +1040,7 @@ static ssize_t alsa_write(void *data, const void *buf_, size_t len)
             int rc;
             if (waits++ >= 2)
                break;
-            rc = snd_pcm_wait(alsa->pcm, wait_ms);
+            rc = snd_pcm_wait(alsa->pcm, alsa->write_timeout_ms);
             if (rc == -EPIPE || rc == -ESTRPIPE || rc == -EINTR)
             {
                if (alsa_recover(alsa, rc) < 0)
@@ -1197,19 +1199,10 @@ static size_t alsa_wait_writable(void *data, size_t len)
    alsa_t *alsa            = (alsa_t*)data;
    snd_pcm_sframes_t want  = BYTES_TO_FRAMES(len, alsa->stream_info.frame_bits);
    int laps                = ALSA_WAIT_WRITABLE_LAPS;
-   int timeout_ms          = (int)(((unsigned long)
-         alsa->stream_info.period_frames * 2000ul)
-         / (alsa->stream_info.rate ? alsa->stream_info.rate : 48000u));
-
 #ifdef HAVE_RAC3
    if (alsa->ac3)
       return alsa_ac3_wait(alsa, len);
 #endif
-   if (timeout_ms < 20)
-      timeout_ms = 20;
-   if (timeout_ms > 200)
-      timeout_ms = 200;
-
    if (want > (snd_pcm_sframes_t)alsa->stream_info.period_frames)
       want = (snd_pcm_sframes_t)alsa->stream_info.period_frames;
 
@@ -1243,7 +1236,7 @@ static size_t alsa_wait_writable(void *data, size_t len)
             return 0;
       }
 
-      rc = snd_pcm_wait(alsa->pcm, timeout_ms);
+      rc = snd_pcm_wait(alsa->pcm, alsa->ready_timeout_ms);
       if (rc == 0)
          return 0;
       if (rc == -EPIPE || rc == -ESTRPIPE || rc == -EINTR)
