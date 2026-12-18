@@ -1121,9 +1121,18 @@ static void lane_tiles(const char *driver, const char *fixture)
    held.left = false;
    frames(2);
    CHECK(stack_depth() == depth + 1, "double click opened two folders");
+   /* Rotate on the release frame, before the next layout pass. Pix16
+    * keeps the same pointer framebuffer across the output resize. */
    touch_at(-6000, -19000);
+   tiles_dims = VIDEO_SCALE_PACK(720, 960);
+   video_driver_set_output_dims(tiles_dims);
+   if (!st->driver_ctx->set_texture)
+      disp_get_ptr()->framebuf_dims = tiles_dims;
    lift_touch();
-   CHECK(stack_depth() == depth + 2, "fresh tap did not open child");
+   CHECK(stack_depth() == depth + 1, "rotation opened a folder on release");
+   touch_at(12000, -19000);
+   lift_touch();
+   CHECK(stack_depth() == depth + 2, "fresh portrait tap did not open child");
 }
 
 int main(int argc, char *argv[])

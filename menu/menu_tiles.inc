@@ -898,6 +898,15 @@ bool menu_tiles_pointer(int x, int y, unsigned dims, bool down,
    if (!tiles.available || !VIDEO_SCALE_W(dims) || !VIDEO_SCALE_H(dims)
          || !menu_tiles_context(&list, &path))
       return false;
+   /* Pointer dispatch precedes layout. A resize on the release frame
+    * can leave old cells under new coordinates. Compare the UI layer,
+    * since a software menu's pointer framebuffer may not resize. */
+   if (tiles.grid && tiles.dims != video_driver_get_ui_layer_dims(VIDEO_WINDOW_UI_MENU))
+   {
+      tiles_press = -1;
+      *result = 0;
+      return true;
+   }
    x = x * VIDEO_SCALE_W(tiles.dims) / VIDEO_SCALE_W(dims);
    y = y * VIDEO_SCALE_H(tiles.dims) / VIDEO_SCALE_H(dims);
    hit = menu_tiles_hit(x, y);
