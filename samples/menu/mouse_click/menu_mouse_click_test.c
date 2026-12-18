@@ -986,6 +986,29 @@ static void lane_tiles(const char *driver, const char *fixture)
    frames(2);
    CHECK(!st->selection_ptr && stack_depth() == depth, "offscreen drag moved grid");
 
+   /* A wheel notch cancels a held click even at the top. On the
+    * release frame it must still scroll the original directory. */
+   held.x = 390;
+   held.y = 150;
+   frames(2);
+   held.left = true;
+   frames(2);
+   held.wheel_up = true;
+   frames(2);
+   held.left = false;
+   frames(2);
+   CHECK(stack_depth() == depth, "wheel at top opened a folder");
+   held.left = true;
+   frames(2);
+   held.wheel_down = true;
+   held.left = false;
+   frames(2);
+   CHECK(stack_depth() == depth && st->selection_ptr > 0,
+         "wheel on release did not scroll the original folder");
+   menu_tiles_action(MENU_ACTION_SCROLL_UP);
+   frames(2);
+   CHECK(!st->selection_ptr, "could not return to top after wheel");
+
    /* Even without DPI, returning to the starting tile after a
     * horizontal drag must not turn the release into a tap. */
    touch_at(-6000, -19000);

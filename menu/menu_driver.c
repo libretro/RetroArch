@@ -6665,7 +6665,7 @@ unsigned menu_event(
          video_driver_get_ui_layer_window(VIDEO_WINDOW_UI_MENU);
       menu_input_pointer_hw_state_t mouse_hw_state       = {0};
       menu_input_pointer_hw_state_t touchscreen_hw_state = {0};
-      bool cancel_touch;
+      bool cancel_press;
       bool multiple_touches = false;
       bool reset_pointer = window != last_window || menu_event_opens;
       bool was_pressed                                   =
@@ -6722,7 +6722,7 @@ unsigned menu_event(
 
       /* Switching to the mouse for Back would otherwise deliver
        * a touch release at the mouse position before cancelling. */
-      cancel_touch = was_pressed
+      cancel_press = was_pressed
             && menu_input->pointer.type == MENU_POINTER_TOUCHSCREEN
             && (mouse_hw_state.flags & MENU_INP_PTR_FLG_PRESS_CANCEL)
             && (mouse_hw_state.flags & MENU_INP_PTR_FLG_ACTIVE);
@@ -6783,12 +6783,19 @@ unsigned menu_event(
          memcpy(pointer_hw_state, &touchscreen_hw_state, sizeof(menu_input_pointer_hw_state_t));
 
       if (multiple_touches && menu_input->pointer.type == MENU_POINTER_TOUCHSCREEN)
-         cancel_touch = true;
+         cancel_press = true;
+
+      /* Tiles dispatches the release before the wheel. Cancel the click
+       * even when a notch arrives on release or cannot move past an edge. */
+      if ((pointer_hw_state->flags & (MENU_INP_PTR_FLG_PRESS_UP | MENU_INP_PTR_FLG_PRESS_DOWN))
+            && (was_pressed || (pointer_hw_state->flags & MENU_INP_PTR_FLG_PRESS_SELECT))
+            && menu_input->pointer.type == MENU_POINTER_MOUSE && menu_tiles_grid_active())
+         cancel_press = true;
 
       /* A press held as the menu changes window, down where it goes,
        * down as it opens, or let go while it was closed, is no tap or
        * cancel there: dropped until it lifts */
-      if (cancel_touch || (reset_pointer
+      if (cancel_press || (reset_pointer
             && (was_pressed || (pointer_hw_state->flags & MENU_INP_PTR_FLG_PRESS_SELECT))))
       {
          menu_input->select_inhibit          = true;
