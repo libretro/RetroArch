@@ -2648,6 +2648,14 @@ int main(void)
    check_front_view();
    check_float_front_view();
    check_wide_front_clamp();
+#if defined(AUDIO_MIX_HAVE_AVX2_TARGET) && (defined(__GNUC__) || defined(__clang__))
+   if (__builtin_cpu_supports("avx2"))
+   {
+      audio_driver_gather_avx2 = true;
+      check_wide_front_clamp();
+      audio_driver_gather_avx2 = false;
+   }
+#endif
 #endif
    check_pcm_float_pairs();
    check_pcm_fronts();

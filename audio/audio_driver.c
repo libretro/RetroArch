@@ -5781,6 +5781,7 @@ static INLINE void audio_driver_retain_output(audio_driver_state_t *audio_st,
 #ifdef AUDIO_MIX_HAVE_AVX2_TARGET
 static unsigned (*audio_driver_widen_clamp)(float *, const int16_t *, unsigned, float);
 static unsigned (*audio_driver_scale_clamp)(float *, const float *, unsigned, float);
+static bool audio_driver_gather_avx2;
 static unsigned (*audio_driver_wide_clamp)(float *, const float *, unsigned);
 
 #if defined(_MSC_VER) && !defined(__clang__)
@@ -5901,6 +5902,34 @@ static unsigned audio_driver_scale_clamp_avx(float *dst,
    return i;
 }
 #endif
+
+/* Each load reads one complete front pair, including at the end of
+ * a ring span. Combine four frames before applying gain and clipping. */
+AUDIO_CLAMP_TARGET("avx2")
+static size_t audio_driver_gather_clamp_avx2(float *dst, const float *src,
+      unsigned stride, size_t frames, float gain)
+{
+   size_t f = 0;
+   for (; frames - f >= 4; f += 4, src += 4 * stride)
+   {
+      __m128 lo = _mm_loadl_pi(_mm_setzero_ps(), (const __m64*)src);
+      __m128 hi = _mm_loadl_pi(_mm_setzero_ps(), (const __m64*)(src + 2 * stride));
+      __m256 x;
+      __m256i bits, mag, nan;
+      lo = _mm_loadh_pi(lo, (const __m64*)(src + stride));
+      hi = _mm_loadh_pi(hi, (const __m64*)(src + 3 * stride));
+      x = _mm256_insertf128_ps(_mm256_castps128_ps256(lo), hi, 1);
+      if (gain != 1.0f)
+         x = _mm256_mul_ps(x, _mm256_set1_ps(gain));
+      bits = _mm256_castps_si256(x);
+      mag = _mm256_and_si256(bits, _mm256_set1_epi32(INT32_MAX));
+      nan = _mm256_cmpgt_epi32(mag, _mm256_set1_epi32(0x7f800000));
+      x = _mm256_castsi256_ps(_mm256_andnot_si256(nan, bits));
+      x = _mm256_min_ps(x, _mm256_set1_ps(1.0f));
+      _mm256_storeu_ps(dst + 2 * f, _mm256_max_ps(x, _mm256_set1_ps(-1.0f)));
+   }
+   return f;
+}
 
 AUDIO_CLAMP_TARGET("avx2")
 static unsigned audio_driver_scale_clamp_avx2(float *dst,
@@ -6027,6 +6056,13 @@ static AUDIO_SIMD_BASE void audio_driver_gather_clamp(float *dst, const float *s
    if (audio_upmix_simd_enabled && audio_clamp_simd_enabled)
    {
       const __m128 scale = _mm_set1_ps(gain);
+#ifdef AUDIO_MIX_HAVE_AVX2_TARGET
+      if (audio_driver_gather_avx2 && frames >= 8)
+      {
+         f = audio_driver_gather_clamp_avx2(dst, src, stride, frames, gain);
+         src += f * stride;
+      }
+#endif
       for (; f + 1 < frames; f += 2, src += 2 * stride)
       {
          __m128 x = _mm_loadl_pi(_mm_setzero_ps(), (const __m64*)src);
@@ -7494,7 +7530,13 @@ static void audio_driver_flush_view(audio_driver_state_t *audio_st,
 #ifdef HAVE_AUDIOMIXER
             && !(aflags & AUDIO_FLAG_MIXER_ACTIVE)
 #endif
-            && ((view && view->stride > 2)
+            && ((view && view->stride > 2
+#ifdef AUDIO_MIX_HAVE_AVX2_TARGET
+               /* At 64 frames and above the contiguous wide clamp
+                * amortizes the separate front gather. */
+               && (!audio_driver_wide_clamp || samples < 2 * 64)
+#endif
+               )
 #ifdef AUDIO_MIX_HAVE_AVX2_TARGET
                || (!view && audio_volume_gain != 1.0f && audio_driver_scale_clamp)
 #endif
@@ -8558,6 +8600,7 @@ bool audio_driver_init_internal(void *settings_data, bool audio_cb_inited)
          audio_driver_widen_clamp = audio_driver_widen_clamp_avx2;
          audio_driver_scale_clamp = audio_driver_scale_clamp_avx2;
       }
+      audio_driver_gather_avx2 = has_avx2;
       audio_driver_wide_clamp = has_avx2
             ? audio_driver_clamp_avx2 : NULL;
 #ifdef AUDIO_MIX_HAVE_AVX512_GAIN
