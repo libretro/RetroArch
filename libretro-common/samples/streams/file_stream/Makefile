@@ -7,6 +7,7 @@ LIBRETRO_COMM_DIR := ../../..
 
 SOURCES := \
 	filestream_printf_test.c \
+	$(LIBRETRO_COMM_DIR)/streams/file_stream_transforms.c \
 	$(LIBRETRO_COMM_DIR)/streams/file_stream.c \
 	$(LIBRETRO_COMM_DIR)/vfs/vfs_implementation.c \
 	$(LIBRETRO_COMM_DIR)/file/file_path.c \

@@ -30,7 +30,8 @@
 
 #include <boolean.h>
 #include <rthreads/rthreads.h>
-#include <streams/file_stream.h>
+#define SKIP_STDIO_REDEFINES
+#include <streams/file_stream_transforms.h>
 
 #define LINES 2000
 
@@ -147,19 +148,68 @@ static int64_t RETRO_CALLCONV write_piece(struct retro_vfs_file_handle *file,
    return (int64_t)len;
 }
 
+static int64_t RETRO_CALLCONV read_piece(struct retro_vfs_file_handle *file,
+      void *buf, uint64_t len)
+{
+   (void)file;
+   if (++calls == 2 && fault)
+      return fault == 1 ? 0 : fault == 2 ? -1 : (int64_t)len + 1;
+   if (len > 7)
+      len = 7;
+   if (len > sizeof(captured) - accepted)
+      return -1;
+   memcpy(buf, captured + accepted, (size_t)len);
+   accepted += (size_t)len;
+   return (int64_t)len;
+}
+
+/* Seven-byte transfers split four-byte elements. A failure on the
+ * second call must report just the one complete element. */
+static void test_elements(RFILE *f)
+{
+   static const char text[] = "0123456789abcdef";
+   char buf[16];
+   calls = 0;
+   CHECK(!rfread(buf, SIZE_MAX, 2, f) && !rfwrite(text, 2, SIZE_MAX, f)
+         && !rfread(buf, 0, 3, f) && !rfwrite(text, 4, 0, f)
+         && !rfgets(buf, -1, f) && !calls, "invalid sizes skip VFS calls");
+   for (fault = 0; fault <= 3; fault++)
+   {
+      int expected = fault ? 1 : 4;
+      size_t bytes = fault ? 7 : 16;
+      calls = 0;
+      accepted = 0;
+      CHECK(rfwrite(text, 4, 4, f) == expected && accepted == bytes
+            && !memcmp(captured, text, bytes), "write complete elements");
+      calls = 0;
+      accepted = 0;
+      memset(buf, 0, sizeof(buf));
+      CHECK(rfread(buf, 4, 4, f) == expected && accepted == bytes
+            && !memcmp(buf, text, bytes), "read complete elements");
+   }
+   fault = 2;
+   calls = 1;
+   CHECK(!rfread(buf, 4, 4, f), "failed first read returns zero");
+   calls = 1;
+   CHECK(!rfwrite(text, 4, 4, f), "failed first write returns zero");
+   fault = 0;
+}
+
 static void test_short_writes(void)
 {
    const char *path = "filestream_printf_partial.txt";
    struct retro_vfs_interface v = {0};
    struct retro_vfs_interface_info info = {FILESTREAM_REQUIRED_VFS_VERSION, &v};
    RFILE *f;
+   v.read = read_piece;
    v.write = write_piece;
    filestream_vfs_init(&info);
-   f = filestream_open(path, RETRO_VFS_FILE_ACCESS_WRITE, 0);
+   f = filestream_open(path, RETRO_VFS_FILE_ACCESS_READ_WRITE, 0);
    CHECK(f, "open for short writes");
    if (f)
    {
       int width;
+      test_elements(f);
       for (width = 1022; width <= 4094; width += 32)
       {
          int i;
