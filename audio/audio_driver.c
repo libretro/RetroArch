@@ -13364,6 +13364,33 @@ static INLINE bool audio_driver_pipe_widen_sparse(void *output, const void *inpu
     * Ring spans can start at an unaligned byte offset. */
    if (channels == 2 && layout == AUDIO_LAYOUT_STEREO)
    {
+#if defined(__SSE2__) && AUDIO_PIPE_CANON_CHANNELS == 11
+      if (audio_upmix_simd_enabled)
+      {
+         /* A narrow load zeroes the rest of the vector. Overlap only
+          * zero lanes at the end of each eleven-channel frame. */
+         const __m128i zero = _mm_setzero_si128();
+         if (floating)
+            for (f = 0; f < frames; f++)
+            {
+               uint8_t *out = dst + f * AUDIO_PIPE_CANON_CHANNELS * sizeof(float);
+               __m128i pair = _mm_loadl_epi64((const __m128i*)(src + f * 8));
+               _mm_storeu_si128((__m128i*)out, pair);
+               _mm_storeu_si128((__m128i*)(out + 16), zero);
+               _mm_storeu_si128((__m128i*)(out + 28), zero);
+            }
+         else
+            for (f = 0; f < frames; f++)
+            {
+               uint8_t *out = dst + f * AUDIO_PIPE_CANON_CHANNELS * sizeof(int16_t);
+               int32_t pair;
+               memcpy(&pair, src + f * 4, sizeof(pair));
+               _mm_storeu_si128((__m128i*)out, _mm_cvtsi32_si128(pair));
+               _mm_storel_epi64((__m128i*)(out + 14), zero);
+            }
+         return true;
+      }
+#endif
       if (floating)
          for (f = 0; f < frames; f++)
          {

@@ -4451,6 +4451,7 @@ static void runtime_simd_case(void)
    }
    audio_upmix_init_simd(0);
    CHECK(!audio_upmix_simd_enabled, "zero feature mask enabled SIMD");
+   canonical_prefix_case();
    canonical_widen_case();
    canonical_narrow_case();
    audio_downmix_s16(scalar, pcm, 5, AUDIO_LAYOUT_5POINT1, 6);
@@ -4462,6 +4463,7 @@ static void runtime_simd_case(void)
 #elif defined(__ALTIVEC__)
    CHECK(audio_upmix_simd_enabled == !!(features & RETRO_SIMD_VMX), "VMX dispatch");
 #endif
+   canonical_prefix_case();
    audio_downmix_s16(selected, pcm, 5, AUDIO_LAYOUT_5POINT1, 6);
    CHECK(!memcmp(scalar, selected, sizeof(scalar)), "PCM dispatch changed fold");
    audio_upmix_init_simd(0);
