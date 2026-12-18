@@ -85,7 +85,7 @@ enum
 
 static const rmpeg1_vlc_t * const rmpeg1_vlc_tables[RM_VLC_COUNT] =
 {
-   rmpeg1_vlc_dct_first,
+   rmpeg1_vlc_dct_next, /* FIRST uses the same run/level entries */
    rmpeg1_vlc_dct_next,
    rmpeg1_vlc_mba,
    rmpeg1_vlc_dc_lum,
@@ -382,9 +382,9 @@ static void byte_align(rmpeg1_video_t *v)
 
 static void build_luts(rmpeg1_video_t *v)
 {
-   int t;
+   int t, prefix;
 
-   for (t = 0; t < RM_VLC_COUNT; t++)
+   for (t = RM_VLC_DCT_NEXT; t < RM_VLC_COUNT; t++)
    {
       const rmpeg1_vlc_t *tab = rmpeg1_vlc_tables[t];
       const rmpeg1_vlc_t *e;
@@ -415,6 +415,17 @@ static void build_luts(rmpeg1_video_t *v)
             v->lut[t][base + k].len = e->len;
          }
       }
+   }
+
+   /* B.14 spells (run 0, level 1) as 1 instead of 11 for the first
+    * coefficient. All codes starting with 0, including long codes
+    * handled by the fallback scan, are identical. */
+   memcpy(v->lut[RM_VLC_DCT_FIRST], v->lut[RM_VLC_DCT_NEXT],
+         sizeof(v->lut[RM_VLC_DCT_FIRST]) / 2);
+   for (prefix = RMPEG1_LUT_SIZE / 2; prefix < RMPEG1_LUT_SIZE; prefix++)
+   {
+      v->lut[RM_VLC_DCT_FIRST][prefix].idx = 0;
+      v->lut[RM_VLC_DCT_FIRST][prefix].len = 1;
    }
 }
 

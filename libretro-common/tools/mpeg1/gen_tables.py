@@ -205,7 +205,9 @@ typedef struct
 #define RMPEG1_MBA_STUFFING_CODE 0xF   /* \'00000001111\', 11 bits, MPEG-1 */
 #define RMPEG1_MBA_STUFFING_LEN  11
 """)
-emit("rmpeg1_vlc_dct_first", first)
+# build_luts derives the first-coefficient lookup from the next one.
+assert first[0] == ('1', 0, 1) and rest[0] == ('11', 0, 1)
+assert first[1:] == rest[1:]
 emit("rmpeg1_vlc_dct_next",  rest)
 emit("rmpeg1_vlc_mba",       b1)
 emit("rmpeg1_vlc_dc_lum",    b12)
