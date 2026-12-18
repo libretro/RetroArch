@@ -10,12 +10,42 @@
 #include <string.h>
 
 static unsigned path_queries;
+static UINT device_count, retry_count;
+static unsigned list_reads;
+
+static UINT WINAPI read_test_list(PRAWINPUTDEVICELIST devices,
+      PUINT capacity, UINT stride)
+{
+   UINT i;
+   list_reads++;
+   if (!devices || *capacity < device_count)
+   {
+      *capacity = device_count;
+      device_count = retry_count;
+      SetLastError(ERROR_INSUFFICIENT_BUFFER);
+      return devices ? (UINT)-1 : 0;
+   }
+   for (i = 0; i < device_count; i++)
+   {
+      devices[i].dwType  = i ? RIM_TYPEHID : RIM_TYPEMOUSE;
+      devices[i].hDevice = (HANDLE)(uintptr_t)(i + 1);
+   }
+   return device_count;
+}
 
 static UINT WINAPI read_test_device(HANDLE device, UINT command,
       LPVOID data, PUINT capacity)
 {
    const char *path = (const char*)device;
    UINT needed;
+
+   if (command == RIDI_DEVICEINFO)
+   {
+      RID_DEVICE_INFO *info = (RID_DEVICE_INFO*)data;
+      info->hid.dwVendorId  = 123;
+      info->hid.dwProductId = (DWORD)(uintptr_t)device;
+      return sizeof(*info);
+   }
 
    path_queries++;
    if (!path || command != RIDI_DEVICENAME)
@@ -40,13 +70,37 @@ static UINT WINAPI read_test_device(HANDLE device, UINT command,
    return needed;
 }
 
+#define GetRawInputDeviceList read_test_list
 #define GetRawInputDeviceInfoA read_test_device
 #include "../../../input/drivers_joypad/xinput_hybrid_joypad.c"
 #undef GetRawInputDeviceInfoA
+#undef GetRawInputDeviceList
 
 #include "bridge_view.h"
 
 #include "dinput_enum_check.h"
+
+static unsigned check_device_list(UINT initial, UINT count, unsigned reads)
+{
+   static struct dinput_enum_job job;
+   dinput_hid_dev_cache_entry_t local_hid[DINPUT_LOCAL_DEVICES];
+   dinput_hid_dev_cache_entry_t *entries;
+   unsigned i, errors;
+
+   device_count = initial;
+   retry_count  = count;
+   list_reads   = 0;
+   dinput_hid_dev_cache_build(&job, local_hid);
+   entries = (dinput_hid_dev_cache_entry_t*)job.hid_cache;
+   errors  = list_reads != reads || job.hid_cache_cnt != (count ? count - 1 : 0);
+   if (count && (entries == local_hid) != (count <= DINPUT_LOCAL_DEVICES))
+      errors++;
+   for (i = 0; i < job.hid_cache_cnt; i++)
+      if (entries[i].vidpid != MAKELONG(123, i + 2) || entries[i].is_ig != -1)
+         errors++;
+   dinput_hid_dev_cache_free(&job, local_hid);
+   return errors || job.hid_cache || job.hid_cache_cnt;
+}
 
 static unsigned check_hid_paths(void)
 {
@@ -92,6 +146,10 @@ int main(void)
    for (i = 2; i < MAX_USERS; i++)
       g_xinput_pad_indexes[i] = -1;
 
+   bad += check_device_list(0, 0, 1);
+   bad += check_device_list(3, 3, 1);
+   bad += check_device_list(65, 65, 2);
+   bad += check_device_list(65, 3, 2); /* devices left before the retry */
    bad += check_ignored_pad(enum_joypad_cb_hybrid);
    for (n = 0; n < 4000; n++)
    {
