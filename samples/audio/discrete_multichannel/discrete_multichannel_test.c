@@ -4295,7 +4295,7 @@ static void inline_core_thread_case(void)
 #include "inline_wide.h"
 #include "producer_spans.h"
 
-static void mono_float_dispatch_case(uint64_t features)
+static void float_fold_dispatch_case(uint64_t features, unsigned layout)
 {
    static const uint32_t bits[] = {
 #ifdef __FAST_MATH__
@@ -4309,10 +4309,14 @@ static void mono_float_dispatch_case(uint64_t features)
    };
    enum { count = 19, stride = AUDIO_PIPE_CANON_CHANNELS };
    union { float f[count * stride + 2]; int16_t i[count * stride + 2]; } result[2];
-   float input[count + 1];
+   unsigned channels = audio_layout_channels(layout);
+   float input[count * 8 + 1];
    unsigned n, mode, pass;
-   for (n = 0; n < count; n++)
-      memcpy(input + 1 + n, bits + n % ARRAY_SIZE(bits), sizeof(float));
+   for (n = 0; n < count * channels; n++)
+      input[1 + n] = ((int)(n * 9193u % 65536) - 32768) / 32768.0f;
+   /* One special value per frame, including zero-weight channels. */
+   for (n = 0; n < ARRAY_SIZE(bits); n++)
+      memcpy(input + 1 + n * channels + n % channels, bits + n, sizeof(float));
    for (mode = 0; mode < 6; mode++)
       for (n = 0; n <= count; n++)
       {
@@ -4324,13 +4328,13 @@ static void mono_float_dispatch_case(uint64_t features)
             audio_upmix_init_simd(pass ? features : 0);
             if (mode >= 4)
                audio_downmix_rewind(dst, mode & 1, input + 1, true,
-                     n, AUDIO_SPEAKER_FRONT_CENTER, 1);
+                     n, layout, channels);
             else
                audio_downmix_wide(dst, mode & 1, input + 1, true,
-                     n, AUDIO_SPEAKER_FRONT_CENTER, 1, mode < 2 ? 2 : stride);
+                     n, layout, channels, mode < 2 ? 2 : stride);
          }
          CHECK(!memcmp(result, result + 1, sizeof(result[0])),
-               "mono float dispatch changed mode %u at %u frames", mode, n);
+               "float fold mask %x changed mode %u at %u frames", layout, mode, n);
       }
 }
 
@@ -4426,7 +4430,12 @@ static void runtime_simd_case(void)
    audio_upmix_init_simd(features);
    audio_downmix_f32_to_s16(selected, input, 5, AUDIO_LAYOUT_5POINT1, 6);
    CHECK(!memcmp(scalar, selected, sizeof(scalar)), "float dispatch changed fold");
-   mono_float_dispatch_case(features);
+   float_fold_dispatch_case(features, AUDIO_SPEAKER_FRONT_CENTER);
+   float_fold_dispatch_case(features, AUDIO_LAYOUT_STEREO);
+   float_fold_dispatch_case(features, AUDIO_LAYOUT_QUAD);
+   float_fold_dispatch_case(features, AUDIO_LAYOUT_7POINT1);
+   float_fold_dispatch_case(features, AUDIO_LAYOUT_STEREO |
+         AUDIO_SPEAKER_FRONT_CENTER | AUDIO_SPEAKER_LOW_FREQUENCY);
    surround_pcm_dispatch_case(features, AUDIO_LAYOUT_QUAD);
    surround_pcm_dispatch_case(features, AUDIO_LAYOUT_5POINT1);
    surround_pcm_dispatch_case(features, AUDIO_LAYOUT_5POINT1_SURROUND);

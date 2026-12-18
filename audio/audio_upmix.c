@@ -274,6 +274,32 @@ static INLINE __m128i upmix_narrow_four(__m128 input)
    return samples;
 }
 
+#if !defined(__FAST_MATH__) && !defined(_M_FP_FAST)
+static INLINE __m128 downmix_four_channels_sse2(__m128 acc,
+      const float *a, const float *b, const __m128 *g)
+{
+   __m128 x = _mm_loadu_ps(a);
+   __m128 y = _mm_loadu_ps(b);
+   acc = _mm_add_ps(acc, _mm_mul_ps(_mm_shuffle_ps(x, y, 0x00), g[0]));
+   acc = _mm_add_ps(acc, _mm_mul_ps(_mm_shuffle_ps(x, y, 0x55), g[1]));
+   acc = _mm_add_ps(acc, _mm_mul_ps(_mm_shuffle_ps(x, y, 0xaa), g[2]));
+   return _mm_add_ps(acc, _mm_mul_ps(_mm_shuffle_ps(x, y, 0xff), g[3]));
+}
+#endif
+
+static INLINE void downmix_store_f32_sse2(float *out, int16_t *pcm,
+      size_t o, unsigned stride, __m128 acc)
+{
+   if (pcm)
+   {
+      __m128i samples = upmix_narrow_four(acc);
+      __m128i pairs = _mm_packs_epi32(samples, samples);
+      downmix_store_two(pcm + o, &pairs, stride, sizeof(int16_t));
+   }
+   else
+      downmix_store_two(out + o, &acc, stride, sizeof(float));
+}
+
 static size_t downmix_f32_simd(float *out, int16_t *pcm, const float *in, size_t frames,
       unsigned n, const float *gl, const float *gr, bool reverse, unsigned stride)
 {
@@ -330,6 +356,40 @@ static size_t downmix_f32_simd(float *out, int16_t *pcm, const float *in, size_t
    }
    for (c = 0; c < n; c++)
       g[c] = _mm_setr_ps(gl[c], gr[c], gl[c], gr[c]);
+#if !defined(__FAST_MATH__) && !defined(_M_FP_FAST)
+   /* Load whole frames in groups of four samples. Keep zero-weight products
+    * for nonfinite samples. Under fast-math the unrolled additions
+    * can be reassociated, so retain the original SIMD loop there. */
+   if (n == 2)
+   {
+      for (; f + 2 <= frames; f += 2, in += 4)
+      {
+         size_t o = (reverse ? frames - f - 2 : f) * stride;
+         __m128 xy = _mm_loadu_ps(in);
+         __m128 acc = _mm_setzero_ps();
+         if (reverse)
+            xy = _mm_shuffle_ps(xy, xy, _MM_SHUFFLE(1, 0, 3, 2));
+         acc = _mm_add_ps(acc, _mm_mul_ps(_mm_shuffle_ps(xy, xy, 0xa0), g[0]));
+         acc = _mm_add_ps(acc, _mm_mul_ps(_mm_shuffle_ps(xy, xy, 0xf5), g[1]));
+         downmix_store_f32_sse2(out, pcm, o, stride, acc);
+      }
+      return f;
+   }
+   if (n == 4 || n == 8)
+   {
+      for (; f + 2 <= frames; f += 2, in += 2 * n)
+      {
+         size_t o = (reverse ? frames - f - 2 : f) * stride;
+         __m128 acc = downmix_four_channels_sse2(_mm_setzero_ps(),
+               in + first, in + second, g);
+         if (n == 8)
+            acc = downmix_four_channels_sse2(acc,
+                  in + first + 4, in + second + 4, g + 4);
+         downmix_store_f32_sse2(out, pcm, o, stride, acc);
+      }
+      return f;
+   }
+#endif
    for (; f + 2 <= frames; f += 2)
    {
       const float *a = in + first;
@@ -341,14 +401,7 @@ static size_t downmix_f32_simd(float *out, int16_t *pcm, const float *in, size_t
          __m128 ab = _mm_unpacklo_ps(_mm_load_ss(a + c), _mm_load_ss(b + c));
          acc = _mm_add_ps(acc, _mm_mul_ps(_mm_unpacklo_ps(ab, ab), g[c]));
       }
-      if (pcm)
-      {
-         __m128i samples = upmix_narrow_four(acc);
-         __m128i pairs = _mm_packs_epi32(samples, samples);
-         downmix_store_two(pcm + o, &pairs, stride, sizeof(int16_t));
-      }
-      else
-         downmix_store_two(out + o, &acc, stride, sizeof(float));
+      downmix_store_f32_sse2(out, pcm, o, stride, acc);
       first += 2 * n;
       second += 2 * n;
    }
