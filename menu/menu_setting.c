@@ -11650,7 +11650,7 @@ static void settings_lazy_free(void)
          settings_lazy_lists[k] = NULL;
       }
    }
-   free(settings_lazy_names);
+   /* The caller frees the token and its trailing lookup tables. */
    settings_lazy_enum_count = 0;
    settings_lazy_enum2b     = NULL;
    settings_lazy_names      = NULL;
@@ -11658,8 +11658,9 @@ static void settings_lazy_free(void)
    settings_lazy_token      = NULL;
 }
 
-static void settings_lazy_learn(rarch_setting_t *list)
+static rarch_setting_t *settings_lazy_learn(rarch_setting_t *list)
 {
+   rarch_setting_t *token;
    uint16_t counts[256] = {0};
    uint32_t i;
    unsigned k = 0;
@@ -11693,10 +11694,14 @@ static void settings_lazy_learn(rarch_setting_t *list)
 
    /* Count first so each bucket can be filled in list order without
     * moving earlier entries. Only the enum map needs zeroing. */
-   settings_lazy_names = (uint32_t*)malloc(
+   token = (rarch_setting_t*)malloc(sizeof(*token) +
          names * sizeof(uint32_t) + 257 * sizeof(uint16_t) + (end - first));
-   if (!settings_lazy_names)
-      return;
+   if (!token)
+      return NULL;
+   memset(token, 0, sizeof(*token));
+   token->type         = ST_NONE;
+   token->actions      = &settings_actions_none;
+   settings_lazy_names = (uint32_t*)(token + 1);
    settings_lazy_offsets = (uint16_t*)(settings_lazy_names + names);
    settings_lazy_enum2b  = (uint8_t*)(settings_lazy_offsets + 257);
    settings_lazy_enum_base  = (uint16_t)first;
@@ -11725,6 +11730,7 @@ static void settings_lazy_learn(rarch_setting_t *list)
          names--;
       }
    }
+   return token;
 }
 
 static rarch_setting_t *settings_lazy_get(unsigned k);
@@ -23337,7 +23343,7 @@ rarch_setting_t *menu_setting_new(void)
     * The dumps run while the full list is still alive - the
     * displaylist dump resolves its settings through the cache and so
     * validates the lazy path against the full build every run. */
-   settings_lazy_learn(list);
+   token = settings_lazy_learn(list);
 
 #if defined(RETROARCH_VALIDATION_DUMPS)
    /* Descriptor-index referee: for every enum-bearing entry the
@@ -23494,16 +23500,7 @@ rarch_setting_t *menu_setting_new(void)
    menu_setting_free(list);
    free(list);
 
-   /* The caller stores and later frees one list pointer; hand it a
-    * terminator-only token whose free tears the cache down. */
-   if (!(token = (rarch_setting_t*)calloc(1, sizeof(*token))))
-   {
-      settings_lazy_free();
-      return NULL;
-   }
-   token->type          = ST_NONE;
-   token->actions       = &settings_actions_none;
-   settings_lazy_token  = token;
-
+   /* The caller owns this terminator and the tables following it. */
+   settings_lazy_token = token;
    return token;
 }
