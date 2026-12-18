@@ -51,7 +51,8 @@ static bool ca_digital_select(coreaudio_t *dev, unsigned rate,
    UInt32 streams, i;
    AudioStreamID *ids = ca_digital_array(dev->device_id, kAudioDevicePropertyStreams,
          kAudioDevicePropertyScopeOutput, sizeof(*ids), &streams);
-   bool found = false;
+   const unsigned rates[] = { rate, 48000, 44100, 32000 };
+   unsigned best = (sizeof(rates) / sizeof(rates[0]));
    for (i = 0; i < streams; ++i)
    {
       UInt32 n, j;
@@ -60,6 +61,7 @@ static bool ca_digital_select(coreaudio_t *dev, unsigned rate,
             sizeof(*formats), &n);
       for (j = 0; j < n; ++j)
       {
+         unsigned r;
          AudioStreamBasicDescription f = formats[j].mFormat;
          if (f.mFormatID == kAudioFormatLinearPCM && f.mChannelsPerFrame >= dev->channels)
          {
@@ -67,30 +69,38 @@ static bool ca_digital_select(coreaudio_t *dev, unsigned rate,
             free(ids);
             return false;
          }
-         if (!found && formats[j].mSampleRateRange.mMinimum <= rate
-               && formats[j].mSampleRateRange.mMaximum >= rate)
+         for (r = 0; r < best; r++)
          {
-            f.mSampleRate = rate;
-            if (ca_digital_carrier(&f, rate))
+            if (formats[j].mSampleRateRange.mMinimum > rates[r] ||
+                  formats[j].mSampleRateRange.mMaximum < rates[r])
+               continue;
+            f.mSampleRate = rates[r];
+            if (ca_digital_carrier(&f, rates[r]))
             {
                *carrier = f;
                dev->digital.stream = ids[i];
                dev->digital.index = i;
-               found = true;
+               best = r;
+               break;
             }
          }
       }
       free(formats);
    }
    free(ids);
-   return found;
+   return best < (sizeof(rates) / sizeof(rates[0]));
 }
 
 static OSStatus ca_digital_changed(AudioObjectID id, UInt32 count,
       const AudioObjectPropertyAddress *addresses, void *data)
 {
    coreaudio_t *dev = (coreaudio_t*)data;
-   (void)id; (void)count; (void)addresses;
+   AudioStreamBasicDescription current;
+   (void)count; (void)addresses;
+   if (ca_digital_get(id, kAudioStreamPropertyVirtualFormat,
+            kAudioObjectPropertyScopeGlobal, &current, sizeof(current))
+         && ca_digital_carrier(&current, dev->digital.rate))
+      return noErr;
    retro_atomic_store_release_int(&dev->digital.invalid, 1);
    if (dev->reinit_request)
       retro_atomic_store_release_int(dev->reinit_request, 1);
@@ -200,16 +210,20 @@ static bool ca_digital_open(coreaudio_t *dev, unsigned rate, unsigned latency)
     * layouts carry those samples in the same two interleaved slots. */
    uint32_t enc_layout = layout;
    unsigned channels = audio_layout_channels(layout);
-   uint64_t slots = ((uint64_t)latency * rate + 1535999) / 1536000;
+   uint64_t slots;
    if (layout == AUDIO_LAYOUT_5POINT1 || layout == AUDIO_LAYOUT_QUAD)
       enc_layout = (layout & ~(AUDIO_SPEAKER_BACK_LEFT | AUDIO_SPEAKER_BACK_RIGHT))
             | AUDIO_SPEAKER_SIDE_LEFT | AUDIO_SPEAKER_SIDE_RIGHT;
-   if (slots < 2)
-      slots = 2;
-   if (dev->channels <= 2 || !channels || slots > SIZE_MAX / (1536 * channels * sizeof(float))
+   if (dev->channels <= 2 || !channels
          || AudioUnitGetProperty(dev->dev, kAudioOutputUnitProperty_CurrentDevice,
                kAudioUnitScope_Global, 0, &dev->device_id, &size)
          || !ca_digital_select(dev, rate, &carrier))
+      return false;
+   dev->digital.rate = rate = (unsigned)carrier.mSampleRate;
+   slots = ((uint64_t)latency * rate + 1535999) / 1536000;
+   if (slots < 2)
+      slots = 2;
+   if (slots > SIZE_MAX / (1536 * channels * sizeof(float)))
       return false;
    if (!ca_digital_get(dev->device_id, kAudioDevicePropertyHogMode,
             kAudioObjectPropertyScopeGlobal, &owner, sizeof(owner)) || owner != -1

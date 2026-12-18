@@ -311,6 +311,7 @@ typedef struct
    AudioDeviceIOProcID proc;
    AudioStreamBasicDescription original;
    UInt32 index;
+   unsigned rate;
    bool hog, restore, mixing, listening;
    retro_atomic_int_t invalid;
    rac3_encoder_t *encoder;
@@ -1131,9 +1132,9 @@ static void *coreaudio_init(const char *device,
          if (AudioDeviceStart(dev->device_id, dev->digital.proc) == noErr)
          {
             dev->unit_running = dev->want_running = true;
-            dev->output_rate = *new_rate = enc_rate;
+            dev->output_rate = *new_rate = dev->digital.rate;
             RARCH_LOG("[CoreAudio] AC-3 over IEC 61937: %u channels, %u Hz.\n",
-                  dev->channels, enc_rate);
+                  dev->channels, *new_rate);
             return dev;
          }
          ca_digital_close(dev);

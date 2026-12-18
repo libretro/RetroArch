@@ -146,7 +146,8 @@ int main(void)
    assert(hog == -1 && mixing && !listening && !registered);
    assert(physical.mFormatID == kAudioFormatLinearPCM);
    reject_virtual = false;
-   assert(ca_digital_open(&dev, 48000, 64));
+   assert(ca_digital_open(&dev, 44100, 64));
+   assert(dev.digital.rate == 48000);
    assert(dev.channels == 6 && registered && listening && !mixing && hog == getpid());
    list.mNumberBuffers = 1;
    list.mBuffers[0].mData = out;
@@ -172,13 +173,24 @@ int main(void)
    assert(retro_atomic_load_acquire_size(&dev.filled) == 0);
    assert(coreaudio_write(&dev, pcm, sizeof(pcm)) == (ssize_t)sizeof(pcm));
    assert(dev.write_ptr == 0);
-   ca_digital_changed(0,0,NULL,&dev);
+   ca_digital_changed(dev.digital.stream,0,NULL,&dev);
+   assert(!retro_atomic_load_acquire_int(&dev.digital.invalid));
+   physical.mFormatID = kAudioFormatLinearPCM;
+   ca_digital_changed(dev.digital.stream,0,NULL,&dev);
+   assert(retro_atomic_load_acquire_int(&dev.digital.invalid));
    ca_digital_render(0,NULL,NULL,NULL,&list,NULL,&dev);
    assert(retro_atomic_load_acquire_size(&dev.filled) == 1536 * 6);
    ca_digital_close(&dev);
    free(dev.buffer);
    assert(hog == -1 && mixing && !listening && !registered);
    assert(physical.mFormatID == kAudioFormatLinearPCM);
+   /* A fallback on the first descriptor must not mask a later exact rate. */
+   formats[0] = formats[1];
+   formats[1].mSampleRateRange.mMinimum = formats[1].mSampleRateRange.mMaximum = 44100;
+   assert(ca_digital_open(&dev, 44100, 64));
+   assert(dev.digital.rate == 44100 && physical.mSampleRate == 44100);
+   ca_digital_close(&dev);
+   free(dev.buffer);
    puts("CoreAudio AC-3 negotiation, rollback, burst accounting and invalidation passed");
    return 0;
 }
