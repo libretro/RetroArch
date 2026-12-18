@@ -18568,6 +18568,22 @@ static void setting_append_list_video_screen_display(
 }
 
 #ifdef HAVE_VIDEO_WINDOWS
+#ifndef VIDEO_WINDOWS_PLACED
+/* All screens share the same actions for each window setting type. */
+static VIDEO_NOINLINE void setting_window_actions(rarch_setting_t *setting,
+      const setting_actions_t **cache, get_string_representation_t repr)
+{
+   if (!*cache)
+   {
+      setting_actions_t actions = *setting->actions;
+      actions.start = setting_video_screen_window_start;
+      actions.repr  = repr;
+      *cache        = settings_actions_intern(&actions);
+   }
+   setting->actions = *cache;
+}
+#endif
+
 /* Each screen's window rows on the desktop, then the menu's display */
 static void setting_append_list_video_screen_windows(
       settings_t *settings,
@@ -18577,6 +18593,9 @@ static void setting_append_list_video_screen_windows(
       const char *parent_group)
 {
 #ifndef VIDEO_WINDOWS_PLACED
+   const setting_actions_t *fullscreen = NULL;
+   const setting_actions_t *size       = NULL;
+   const setting_actions_t *position   = NULL;
    unsigned screen;
    for (screen = 0; screen < RETRO_VIDEO_VIEWS_MAX; screen++)
    {
@@ -18616,8 +18635,8 @@ static void setting_append_list_video_screen_windows(
             setting_video_screen_window_read,
             SD_FLAG_NONE);
       (*list)[list_info->index - 1].index_offset = screen;
-      SETTINGS_ACTION_SET(start, &(*list)[list_info->index - 1], &setting_video_screen_window_start)
-      SETTINGS_ACTION_SET(repr, &(*list)[list_info->index - 1], &setting_get_string_representation_video_screen_window_fullscreen)
+      setting_window_actions(&(*list)[list_info->index - 1], &fullscreen,
+            setting_get_string_representation_video_screen_window_fullscreen);
       MENU_SETTINGS_LIST_CURRENT_ADD_ENUM_IDX_PTR(list, list_info,
             (enum msg_hash_enums)
             (MENU_ENUM_LABEL_VIDEO_SCREEN_WINDOW_FULLSCREEN + screen));
@@ -18640,8 +18659,8 @@ static void setting_append_list_video_screen_windows(
       (*list)[list_info->index - 1].index_offset = screen;
       menu_settings_list_current_add_range(list, list_info,
             0, VIDEO_SCALE_DIM_MAX, 10, true, true);
-      SETTINGS_ACTION_SET(start, &(*list)[list_info->index - 1], &setting_video_screen_window_start)
-      SETTINGS_ACTION_SET(repr, &(*list)[list_info->index - 1], &setting_get_string_representation_video_screen_window_size)
+      setting_window_actions(&(*list)[list_info->index - 1], &size,
+            setting_get_string_representation_video_screen_window_size);
       MENU_SETTINGS_LIST_CURRENT_ADD_ENUM_IDX_PTR(list, list_info,
             (enum msg_hash_enums)
             (MENU_ENUM_LABEL_VIDEO_SCREEN_WINDOW_WIDTH + screen));
@@ -18664,8 +18683,8 @@ static void setting_append_list_video_screen_windows(
       (*list)[list_info->index - 1].index_offset = screen;
       menu_settings_list_current_add_range(list, list_info,
             0, VIDEO_SCALE_DIM_MAX, 10, true, true);
-      SETTINGS_ACTION_SET(start, &(*list)[list_info->index - 1], &setting_video_screen_window_start)
-      SETTINGS_ACTION_SET(repr, &(*list)[list_info->index - 1], &setting_get_string_representation_video_screen_window_size)
+      setting_window_actions(&(*list)[list_info->index - 1], &size,
+            setting_get_string_representation_video_screen_window_size);
       MENU_SETTINGS_LIST_CURRENT_ADD_ENUM_IDX_PTR(list, list_info,
             (enum msg_hash_enums)
             (MENU_ENUM_LABEL_VIDEO_SCREEN_WINDOW_HEIGHT + screen));
@@ -18688,8 +18707,8 @@ static void setting_append_list_video_screen_windows(
       (*list)[list_info->index - 1].index_offset = screen;
       menu_settings_list_current_add_range(list, list_info,
             VIDEO_POS_MIN, VIDEO_POS_MAX, 10, true, true);
-      SETTINGS_ACTION_SET(start, &(*list)[list_info->index - 1], &setting_video_screen_window_start)
-      SETTINGS_ACTION_SET(repr, &(*list)[list_info->index - 1], &setting_get_string_representation_video_screen_window_pos)
+      setting_window_actions(&(*list)[list_info->index - 1], &position,
+            setting_get_string_representation_video_screen_window_pos);
       MENU_SETTINGS_LIST_CURRENT_ADD_ENUM_IDX_PTR(list, list_info,
             (enum msg_hash_enums)
             (MENU_ENUM_LABEL_VIDEO_SCREEN_WINDOW_X + screen));
@@ -18712,8 +18731,8 @@ static void setting_append_list_video_screen_windows(
       (*list)[list_info->index - 1].index_offset = screen;
       menu_settings_list_current_add_range(list, list_info,
             VIDEO_POS_MIN, VIDEO_POS_MAX, 10, true, true);
-      SETTINGS_ACTION_SET(start, &(*list)[list_info->index - 1], &setting_video_screen_window_start)
-      SETTINGS_ACTION_SET(repr, &(*list)[list_info->index - 1], &setting_get_string_representation_video_screen_window_pos)
+      setting_window_actions(&(*list)[list_info->index - 1], &position,
+            setting_get_string_representation_video_screen_window_pos);
       MENU_SETTINGS_LIST_CURRENT_ADD_ENUM_IDX_PTR(list, list_info,
             (enum msg_hash_enums)
             (MENU_ENUM_LABEL_VIDEO_SCREEN_WINDOW_Y + screen));
