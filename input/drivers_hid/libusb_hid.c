@@ -86,12 +86,12 @@ typedef struct libusb_hid
  * come back - by the poll thread between event batches, never from a
  * callback. Nothing waits on a transfer, and nothing takes a lock. */
 
-/* One queued command; the payload follows. */
+/* One queued command. Heap commands carry their payload immediately after the header. */
 typedef struct libusb_command
 {
    mpsc_stack_node_t link;   /* first: a node is its command */
    size_t len;
-   uint8_t data[1];
+   uint8_t *data;
 } libusb_command_t;
 
 /* Bytes of commands an adapter holds before it drops new ones. */
@@ -127,6 +127,11 @@ struct libusb_adapter
    mpsc_stack_t pending;
    libusb_command_t *queue;
    libusb_command_t *in_flight;
+   /* One short report can stay entirely within the adapter. Producers
+    * claim it before enqueue and release it only after the last use. */
+   retro_atomic_int_t short_busy;
+   libusb_command_t short_cmd;
+   uint8_t short_data[64];
    retro_atomic_int_t out_busy;
    retro_atomic_int_t queued_bytes;
    /* Removal (bit 0) and send_control() calls (increments of 2). */
@@ -154,6 +159,15 @@ static void libusb_hid_wake(libusb_hid_t *hid)
 #else
    (void)hid;
 #endif
+}
+
+static void libusb_command_release(struct libusb_adapter *adapter,
+      libusb_command_t *cmd)
+{
+   if (cmd == &adapter->short_cmd)
+      retro_atomic_store_release_int(&adapter->short_busy, 0);
+   else
+      free(cmd);
 }
 
 /* The holder of out_busy: the next command in send order, or NULL. */
@@ -198,7 +212,7 @@ static void libusb_adapter_send_next(struct libusb_adapter *adapter)
          retro_atomic_fetch_sub_int(&adapter->queued_bytes, (int)_len);
          if (retro_atomic_load_seq_cst_int(&adapter->sender_gate) & LIBUSB_REMOVING)
          {
-            free(cmd);
+            libusb_command_release(adapter, cmd);
             continue;
          }
          /* The transfer borrows the payload until its callback, even
@@ -213,7 +227,7 @@ static void libusb_adapter_send_next(struct libusb_adapter *adapter)
          if (libusb_submit_transfer(adapter->out_transfer) == LIBUSB_SUCCESS)
             return;
          adapter->in_flight = NULL;
-         free(cmd);
+         libusb_command_release(adapter, cmd);
       }
 
       retro_atomic_store_release_int(&adapter->out_busy, 0);
@@ -227,7 +241,7 @@ static void libusb_adapter_send_next(struct libusb_adapter *adapter)
 static void LIBUSB_CALL libusb_adapter_out_cb(struct libusb_transfer *transfer)
 {
    struct libusb_adapter *adapter = (struct libusb_adapter*)transfer->user_data;
-   free(adapter->in_flight);
+   libusb_command_release(adapter, adapter->in_flight);
    adapter->in_flight = NULL;
 
    /* Whatever happened to this one, send the next. A command that
@@ -294,11 +308,20 @@ static void libusb_hid_device_send_control(void *data,
       RARCH_WARN("[libusb] Adapter write buffer is full, cannot write send control.\n");
       goto done;
    }
-   if (!(cmd = (libusb_command_t*)malloc(
-               offsetof(libusb_command_t, data) + len)))
+   if (len <= sizeof(adapter->short_data)
+         && !retro_atomic_exchange_int(&adapter->short_busy, 1))
    {
-      retro_atomic_fetch_sub_int(&adapter->queued_bytes, (int)len);
-      goto done;
+      cmd       = &adapter->short_cmd;
+      cmd->data = adapter->short_data;
+   }
+   else
+   {
+      if (!(cmd = (libusb_command_t*)malloc(sizeof(*cmd) + len)))
+      {
+         retro_atomic_fetch_sub_int(&adapter->queued_bytes, (int)len);
+         goto done;
+      }
+      cmd->data = (uint8_t*)(cmd + 1);
    }
    cmd->len = len;
    memcpy(cmd->data, s, len);
@@ -340,7 +363,7 @@ static void libusb_adapter_destroy(struct libusb_adapter *adapter)
    {
       libusb_command_t *cmd;
       while ((cmd = libusb_adapter_next_command(adapter)))
-         free(cmd);
+         libusb_command_release(adapter, cmd);
    }
    free(adapter);
 }
@@ -473,6 +496,7 @@ static int add_adapter(void *data, struct libusb_device *dev)
    }
 
    mpsc_stack_init(&adapter->pending);
+   retro_atomic_int_init(&adapter->short_busy, 0);
    retro_atomic_int_init(&adapter->out_busy, 0);
    retro_atomic_int_init(&adapter->queued_bytes, 0);
    retro_atomic_int_init(&adapter->sender_gate, 0);
