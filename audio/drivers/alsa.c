@@ -387,16 +387,14 @@ microphone_driver_t microphone_alsa = {
 #include <limits.h>
 #define ALSA_AC3_FRAMES (IEC61937_AC3_BURST_BYTES / 4)
 #define ALSA_AC3_STOPPED INT_MIN
-/* Leave the eight-byte preamble and an equally large payload region
- * before the encoder scratch. AC-3 frames contain whole 16-bit words. */
-#define ALSA_AC3_SCRATCH_BYTES ((IEC61937_AC3_BURST_BYTES - 8) / 2)
+
 
 typedef struct
 {
    rac3_encoder_t *encoder;
    unsigned stride;
    snd_pcm_uframes_t capacity;
-   uint8_t burst[IEC61937_AC3_BURST_BYTES];
+   uint8_t encoded[RAC3_MAX_FRAME_BYTES];
    unsigned fill, pending;
    /* Gathered input frames, negative pending carrier frames, or ALSA_AC3_STOPPED. */
    retro_atomic_int_t buffered;
@@ -587,12 +585,11 @@ static bool alsa_ac3_init(alsa_t *alsa, const char *device, unsigned rate, unsig
           !alsa_ac3_open_carrier(alsa, name, rate, latency, &period))
          goto carrier_error;
    }
-   /* At 32 kHz a 640 kbit/s frame exceeds the burst-tail scratch. */
-   kbps = channels >= 5 && rate != 32000 ? 640 : channels >= 3 ? 448 : 256;
+   kbps = channels >= 5 ? 640 : channels >= 3 ? 448 : 256;
    a->encoder = rac3_encoder_new(rate, layout == AUDIO_LAYOUT_QUAD
          ? AUDIO_LAYOUT_STEREO | AUDIO_SPEAKER_SIDE_LEFT | AUDIO_SPEAKER_SIDE_RIGHT
          : layout, kbps);
-   if (!a->encoder || rac3_encoder_frame_bytes(a->encoder) > ALSA_AC3_SCRATCH_BYTES)
+   if (!a->encoder || rac3_encoder_frame_bytes(a->encoder) > sizeof(a->encoded))
       return false;
    retro_atomic_int_init(&a->buffered, 0);
    if (new_rate)
@@ -621,7 +618,7 @@ static int alsa_ac3_flush(alsa_t *alsa)
    while (a->pending)
    {
       snd_pcm_sframes_t n = snd_pcm_writei(alsa->pcm,
-            a->burst + (ALSA_AC3_FRAMES - a->pending) * 4, a->pending);
+            (uint8_t*)a->input + (ALSA_AC3_FRAMES - a->pending) * 4, a->pending);
       if (n > 0)
       {
          alsa->frames_written += (uint64_t)n;
@@ -684,12 +681,13 @@ static ssize_t alsa_ac3_write(alsa_t *alsa, const void *buf, size_t len)
       a->fill += (unsigned)take;
       if (a->fill == ALSA_AC3_FRAMES)
       {
-         /* Packing reads the tail into the payload in carrier byte order,
-          * then clears the tail as part of the required zero padding. */
-         uint8_t *encoded = a->burst + sizeof(a->burst) - ALSA_AC3_SCRATCH_BYTES;
-         size_t n = rac3_encode_frame(a->encoder, pcm, encoded, ALSA_AC3_SCRATCH_BYTES);
+         size_t n = rac3_encode_frame(a->encoder, pcm, a->encoded, sizeof(a->encoded));
          a->fill = 0;
-         if (!n || !iec61937_wrap_ac3(encoded, n, 0, a->burst, sizeof(a->burst)))
+         /* The encoder has consumed the input. Even a mono block of
+          * floats holds one burst, and no new input is lent or copied
+          * here until the pending carrier frames have drained. */
+         if (!n || !iec61937_wrap_ac3(a->encoded, n, 0, (uint8_t*)a->input,
+                  (size_t)ALSA_AC3_FRAMES * a->stride))
          {
             rc = -1;
             break;

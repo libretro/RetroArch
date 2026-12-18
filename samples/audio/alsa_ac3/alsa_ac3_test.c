@@ -130,7 +130,7 @@ static void check_burst(rac3_decoder_t *decoder, const uint8_t *burst, unsigned 
       assert(burst[i] == 0);
    assert(rac3_parse_frame_info(frame, n, &info) == RAC3_OK);
    assert(info.sample_rate == expected_rate && info.channels == channels && info.lfe == (channels == 6));
-   assert(info.bitrate == (channels == 6 && expected_rate != 32000 ? 640000u : channels >= 4 ? 448000u : 256000u) && rac3_frame_crc_ok(frame, n));
+   assert(info.bitrate == (channels == 6 ? 640000u : channels >= 4 ? 448000u : 256000u) && rac3_frame_crc_ok(frame, n));
    assert(rac3_decode_frame(decoder, frame, n, NULL, &info) == 1536);
 }
 
