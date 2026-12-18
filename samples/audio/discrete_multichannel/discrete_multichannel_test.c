@@ -1548,6 +1548,7 @@ static void record_folded_playback_case(bool floating, uint32_t source_layout,
       input[i] = (int16_t)((int)(i * 37 % 20000) - 10000);
       input_f[i] = input[i] / 32768.0f;
    }
+   memset(st->multi_fold, 0xa5, st->multi_fold_frames * 2 * sizeof(float));
    if (floating)
    {
       audio_driver_sample_batch_multi_float(input_f, frames, channels, source_layout);
@@ -1555,6 +1556,13 @@ static void record_folded_playback_case(bool floating, uint32_t source_layout,
    }
    else
       audio_driver_sample_batch_multi_int16(input, frames, channels, source_layout);
+   if (!floating && channels == 6 && device_layout == AUDIO_LAYOUT_5POINT1)
+      for (i = 0; i < st->multi_fold_frames * 2 * sizeof(float); i++)
+         if (((uint8_t*)st->multi_fold)[i] != 0xa5)
+         {
+            CHECK(0, "classic PCM fronts staged before float resampling");
+            break;
+         }
    CHECK(rec_frames == frames, "record fold lost or duplicated frames");
    if (rec_frames == frames)
       CHECK(!memcmp(rec_cap, input, frames * channels * sizeof(int16_t)),
