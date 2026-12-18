@@ -50,20 +50,28 @@ static AUDIO_NEON_TARGET void s16_to_float_neon(float *s, const int16_t *in, siz
 #ifdef HAVE_ARM_NEON_ASM_OPTIMIZATIONS
    convert_s16_float_asm(s, in, len, &gain);
 #else
-   float        gf    = gain / (1 << 15);
-   float32x4_t vgf    = {gf, gf, gf, gf};
+   float32x4_t scale = vdupq_n_f32(gain / 32768.0f);
    while (len >= 8)
    {
+#if defined(__aarch64__) || defined(_M_ARM64)
+      int16x8_t pcm = vld1q_s16(in);
+      int32x4_t lo  = vmovl_s16(vget_low_s16(pcm));
+      int32x4_t hi  = vmovl_s16(vget_high_s16(pcm));
+      vst1q_f32(s,     vmulq_f32(vcvtq_f32_s32(lo), scale));
+      vst1q_f32(s + 4, vmulq_f32(vcvtq_f32_s32(hi), scale));
+#else
+      /* ARMv7 can store both vectors with one post-incrementing vst2. */
       float32x4x2_t oreg;
       int16x4x2_t inreg   = vld2_s16(in);
       int32x4_t      p1   = vmovl_s16(inreg.val[0]);
       int32x4_t      p2   = vmovl_s16(inreg.val[1]);
-      oreg.val[0]         = vmulq_f32(vcvtq_f32_s32(p1), vgf);
-      oreg.val[1]         = vmulq_f32(vcvtq_f32_s32(p2), vgf);
+      oreg.val[0]         = vmulq_f32(vcvtq_f32_s32(p1), scale);
+      oreg.val[1]         = vmulq_f32(vcvtq_f32_s32(p2), scale);
       vst2q_f32(s, oreg);
-      in                 += 8;
-      s                  += 8;
-      len                -= 8;
+#endif
+      in  += 8;
+      s   += 8;
+      len -= 8;
    }
 #endif
 }
@@ -71,7 +79,7 @@ static AUDIO_NEON_TARGET void s16_to_float_neon(float *s, const int16_t *in, siz
 AUDIO_SIMD_BASE void convert_s16_to_float(float *s,
       const int16_t *in, size_t len, float gain)
 {
-   unsigned i      = 0;
+   size_t i        = 0;
 
    if (s16_to_float_neon_enabled && len >= 8)
    {
