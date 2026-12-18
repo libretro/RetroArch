@@ -1099,9 +1099,11 @@ static void lane_tiles(const char *driver, const char *fixture)
 
    /* Even without DPI, returning to the starting tile after a
     * horizontal drag must not turn the release into a tap. */
-   touch_at(-6000, -19000);
-   touch_at(16000, -19000);
-   touch_at(-6000, -19000);
+   touch_at(-6000, 19000);
+   touch_at(10000, 17800);
+   touch_at(24000, 12000);
+   CHECK(!st->selection_ptr, "vertical drift during a side swipe scrolled the grid");
+   touch_at(-6000, 19000);
    lift_touch();
    CHECK(stack_depth() == depth, "horizontal drag opened a folder");
 
@@ -1125,7 +1127,7 @@ static void lane_tiles(const char *driver, const char *fixture)
     * A click opens one folder and lifting the finger cannot open another. */
    touch_at(0, -5000);
    touch_at(0, 9500);
-   touch_at(0, 1000);
+   touch_at(19000, 1000);
    CHECK(st->selection_ptr > 0, "drag stuck at top");
    held.x = 390;
    held.y = 150;

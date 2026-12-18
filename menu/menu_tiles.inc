@@ -63,9 +63,9 @@ static bool tiles_initialized, tiles_in_archive;
 #define MENU_TILES_DENSITY_LABEL (-17)
 #define MENU_TILES_SCROLLBAR (-18)
 static int64_t tiles_thumb_origin;
-static int tiles_thumb_x;
+static int tiles_press_x;
 static int tiles_press = -1, tiles_y;
-static bool tiles_scrolled;
+static bool tiles_scrolled, tiles_drag_active;
 static char tiles_press_name[PATH_MAX_LENGTH];
 static unsigned tiles_press_type;
 static struct
@@ -931,7 +931,11 @@ bool menu_tiles_pointer(int x, int y, unsigned dims, bool down,
       menu_tiles_forget_sort_name();
    tiles_press = down ? hit : -1;
    if (down)
+   {
+      tiles_press_x = x;
       tiles_scrolled = false;
+      tiles_drag_active = st->input_state.pointer.type != MENU_POINTER_TOUCHSCREEN;
+   }
    else if (tiles.grid && (pressed >= 0 || pressed == MENU_TILES_EMPTY_PRESS)
          && (tiles_scrolled || (st->input_state.pointer.flags & MENU_INP_PTR_FLG_DRAGGED)
             || abs(y-tiles_y) > (int)tiles.height/2))
@@ -954,8 +958,7 @@ bool menu_tiles_pointer(int x, int y, unsigned dims, bool down,
       *result = 0;
       if (down)
       {
-         tiles_thumb_x = x;
-         tiles_scrolled = st->input_state.pointer.type != MENU_POINTER_TOUCHSCREEN;
+         tiles_scrolled = tiles_drag_active;
          menu_tiles_drag_thumb(y, true);
       }
       else if (st->input_state.pointer.type == MENU_POINTER_TOUCHSCREEN &&
@@ -1286,28 +1289,34 @@ bool menu_tiles_update(struct menu_media_controls *media, unsigned dims, bool bl
             (unsigned)VIDEO_POS_X(pos) >= VIDEO_SCALE_W(pd) ||
             (unsigned)VIDEO_POS_Y(pos) >= VIDEO_SCALE_H(pd))
          tiles_press = -1;
-      else if (!changed && tiles_press == MENU_TILES_SCROLLBAR)
+      else if (!changed && (tiles_press >= 0 || tiles_press == MENU_TILES_EMPTY_PRESS ||
+               tiles_press == MENU_TILES_SCROLLBAR))
       {
          int y = VIDEO_POS_Y(pos) * (int)h / (int)VIDEO_SCALE_H(pd);
-         /* A sideways swipe from the edge is not a track jump. Check
-          * direction only once so a vertical drag can leave the track. */
-         if (!tiles_scrolled && (st->input_state.pointer.flags & MENU_INP_PTR_FLG_DRAGGED))
+         /* Choose the touch axis once, before the first row moves.
+          * A vertical drag can then drift sideways without losing it. */
+         if (!tiles_drag_active && (st->input_state.pointer.flags & MENU_INP_PTR_FLG_DRAGGED))
          {
             int x = VIDEO_POS_X(pos) * (int)w / (int)VIDEO_SCALE_W(pd);
-            if (abs(x - tiles_thumb_x) > abs(y - tiles_y))
+            if (abs(x - tiles_press_x) > abs(y - tiles_y))
                tiles_press = -1;
             else
-               tiles_scrolled = true;
+               tiles_drag_active = true;
          }
-         if (tiles_scrolled)
-            menu_tiles_drag_thumb(y, false);
-      }
-      else if (!changed && (tiles_press >= 0 || tiles_press == MENU_TILES_EMPTY_PRESS))
-      {
-         int y = VIDEO_POS_Y(pos) * (int)h / (int)VIDEO_SCALE_H(pd);
-         menu_tiles_drag(y, MENU_INPUT_GESTURE_NONE);
-         if (tiles_scrolled)
-            tiles_press = MENU_TILES_EMPTY_PRESS;
+         if (tiles_drag_active)
+         {
+            if (tiles_press == MENU_TILES_SCROLLBAR)
+            {
+               tiles_scrolled = true;
+               menu_tiles_drag_thumb(y, false);
+            }
+            else
+            {
+               menu_tiles_drag(y, MENU_INPUT_GESTURE_NONE);
+               if (tiles_scrolled)
+                  tiles_press = MENU_TILES_EMPTY_PRESS;
+            }
+         }
       }
    }
    tiles.selected = MIN(st->selection_ptr, list->size-1);
