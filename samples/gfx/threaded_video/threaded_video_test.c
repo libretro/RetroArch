@@ -13847,7 +13847,7 @@ static unsigned cached_views_before_width;
 static unsigned cached_views_before_pixel;
 static bool cached_views_retire_upload;
 static bool cached_views_defer_upload;
-static retro_atomic_int_t cached_views_retire_step;
+static geometry_gate_t cached_views_retire_gate;
 static geometry_gate_t *cached_stock_gate;
 static retro_video_refresh_t cached_stock_frame_cb;
 static const void *cached_stock_submission;
@@ -13877,10 +13877,11 @@ static void cached_stock_replay(const void *frame, unsigned width,
 static void cached_views_retire_run(void *unused)
 {
    (void)unused;
-   while (!retro_atomic_load_acquire_int(&cached_views_retire_step))
-      retro_sleep(1);
+   geometry_gate_wait(&cached_views_retire_gate,
+         &cached_views_retire_gate.held);
    video_driver_cached_frame_retire();
-   retro_atomic_store_release_int(&cached_views_retire_step, 2);
+   retro_atomic_store_release_int(&cached_views_retire_gate.done, 1);
+   retro_eventcount_notify(&cached_views_retire_gate.event);
 }
 
 static bool cached_views_push(void *data, const void *frame, unsigned dims,
@@ -13931,12 +13932,10 @@ static bool cached_views_frame(void *data, const void *frame, unsigned dims,
       }
       if (cached_views_retire_upload && video_thread_is_video_thread())
       {
-         unsigned attempt;
-         retro_atomic_store_release_int(&cached_views_retire_step, 1);
-         for (attempt = 0; attempt < 250
-               && retro_atomic_load_acquire_int(&cached_views_retire_step) != 2; attempt++)
-            retro_sleep(1);
-         CHECK(retro_atomic_load_acquire_int(&cached_views_retire_step) == 2,
+         retro_atomic_store_release_int(&cached_views_retire_gate.held, 1);
+         retro_eventcount_notify(&cached_views_retire_gate.event);
+         CHECK(geometry_gate_wait(&cached_views_retire_gate,
+                  &cached_views_retire_gate.done),
                "cached views: cache retirement waited for the stock callback");
       }
    }
@@ -14263,8 +14262,10 @@ static void test_cached_views(bool threaded)
          video_driver_frame(fb.data, fb.width, fb.height, fb.pitch);
          video_thread_wait_idle();
       }
-      retro_atomic_store_relaxed_int(&cached_views_retire_step, 0);
-      retirement = sthread_create(cached_views_retire_run, NULL);
+      retro_atomic_int_init(&cached_views_retire_gate.held, 0);
+      retro_atomic_int_init(&cached_views_retire_gate.done, 0);
+      retirement = retro_eventcount_init(&cached_views_retire_gate.event)
+         ? sthread_create(cached_views_retire_run, NULL) : NULL;
       CHECK(retirement, "cached views: failed to start retirement probe");
       video_st->main_flags = (video_st->main_flags & ~ff_mask) | VIDEO_FLAG_FF_DECIDED;
       cached_views_retire_upload = retirement != NULL;
@@ -14273,9 +14274,10 @@ static void test_cached_views(bool threaded)
       cached_views_retire_upload = false;
       if (retirement)
       {
-         if (!retro_atomic_load_acquire_int(&cached_views_retire_step))
-            retro_atomic_store_release_int(&cached_views_retire_step, 1);
+         retro_atomic_store_release_int(&cached_views_retire_gate.held, 1);
+         retro_eventcount_notify(&cached_views_retire_gate.event);
          sthread_join(retirement);
+         retro_eventcount_free(&cached_views_retire_gate.event);
       }
       draws++;
       CHECK(cached_views_drawn == draws && cached_views_pixel == 0x50
