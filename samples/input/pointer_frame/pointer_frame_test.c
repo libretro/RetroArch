@@ -465,7 +465,8 @@ struct was_pointer
 
 static struct was_pointer was_main[16], was_second[16];
 static unsigned was_count, was_second_count;
-static struct input_pointer now_main[16], now_second[16];
+static struct input_pointer now_main[16];
+static struct android_second_pointer now_second[16];
 static unsigned now_count, now_second_count;
 static input_video_window_t now_window;
 static bool mouse_used;
@@ -527,7 +528,7 @@ static void second_place(unsigned i, int x, int y)
       was_second[i].pos = VIDEO_POS_PACK(-0x8000, -0x8000);
    was_second[i].full_pos = VIDEO_POS_PACK(-0x8000, -0x8000);
    now_second[i].pos        = VIDEO_POS_PACK(x, y);
-   now_second[i].placed     = true;
+   now_second[i].id         = (int32_t)i;
    now_window.window        = 1;
    now_window.generation    = 5;
    if (i == was_second_count)

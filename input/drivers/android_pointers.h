@@ -38,10 +38,18 @@ struct input_pointer
    bool placed;     /* a place was ever written here */
 };
 
+/* Only fingers still down are kept on the second display. Their IDs
+ * move with their positions when a finger lifts. */
+struct android_second_pointer
+{
+   int32_t id;
+   uint32_t pos;
+};
+
 typedef struct android_pointers
 {
    const struct input_pointer *main_slots;
-   const struct input_pointer *second;
+   const struct android_second_pointer *second;
    unsigned slots;                      /* main_slots */
    unsigned main_count;                 /* fingers down on the main window */
    unsigned second_count;               /* on the second display, all down */

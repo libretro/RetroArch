@@ -258,8 +258,7 @@ typedef struct android_input
    int16_t contact_angle[MAX_TOUCH];
    /* The second display's fingers (RARCH_DEVICE_POINTER_SECOND), by the
     * order they went down */
-   struct input_pointer second_pointer[MAX_TOUCH];
-   int32_t second_pointer_id[MAX_TOUCH];
+   struct android_second_pointer second_pointer[MAX_TOUCH];
    unsigned second_pointer_count;
    /* The bound_surface those fingers are on */
    int32_t second_surface;
@@ -1209,33 +1208,29 @@ static void android_input_poll_second_touches(android_input_t *android,
       if (!surface || !window || touch.generation != surface)
          continue;
       for (i = 0; i < count; i++)
-         if (android->second_pointer_id[i] == touch.pointer_id)
+         if (android->second_pointer[i].id == touch.pointer_id)
             break;
       if (!touch.down)
       {
-         if (i < count)
-         {
+         if (i == count)
+            continue;
+         android->second_pointer_count--;
+         if (i + 1 < count)
             memmove(&android->second_pointer[i],
                   &android->second_pointer[i + 1],
                   (count - i - 1) * sizeof(android->second_pointer[0]));
-            memmove(&android->second_pointer_id[i],
-                  &android->second_pointer_id[i + 1],
-                  (count - i - 1) * sizeof(android->second_pointer_id[0]));
-            android->second_pointer_count--;
-         }
          continue;
       }
       if (i == count)
       {
          if (count >= MAX_TOUCH)
             continue;
-         android->second_pointer_id[i] = touch.pointer_id;
+         android->second_pointer[i].id = touch.pointer_id;
          android->second_pointer_count++;
       }
-      android->second_pointer[i].pos    = touch.pos;
-      android->second_pointer[i].placed = true;
-      android->second_window            = window;
-      android->second_generation        = generation;
+      android->second_pointer[i].pos = touch.pos;
+      android->second_window         = window;
+      android->second_generation     = generation;
    }
 }
 
