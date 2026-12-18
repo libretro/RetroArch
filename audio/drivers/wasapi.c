@@ -2870,22 +2870,23 @@ static size_t wasapi_wait_ring_room(wasapi_t *w, size_t needed, int *laps)
 }
 #endif
 
-static ssize_t wasapi_write_ac3_burst(wasapi_t *w, size_t frame_bytes)
+static ssize_t wasapi_write_ac3_burst(wasapi_t *w, size_t frame_bytes, bool has_room)
 {
    void *dest;
-   size_t burst, room;
+   size_t burst;
 #ifdef HAVE_THREADS
    int laps = 0;
 #endif
    if (!frame_bytes)
       return -1;
-   room = wasapi_ring_room(w);
+   /* Only this writer consumes free space during the synchronous encode. */
+   if (!has_room)
+      has_room = wasapi_ring_room(w) >= IEC61937_AC3_BURST_BYTES;
 #ifdef HAVE_THREADS
-   if (room < IEC61937_AC3_BURST_BYTES &&
-         !(room = wasapi_wait_ring_room(w, IEC61937_AC3_BURST_BYTES, &laps)))
-      return 0;
+   if (!has_room)
+      has_room = wasapi_wait_ring_room(w, IEC61937_AC3_BURST_BYTES, &laps) != 0;
 #endif
-   if (room >= IEC61937_AC3_BURST_BYTES &&
+   if (has_room &&
          retro_spsc_write_reserve(&w->ring, &dest, IEC61937_AC3_BURST_BYTES))
    {
       burst = iec61937_wrap_ac3(w->ac3_frame, frame_bytes, 0,
@@ -2898,7 +2899,7 @@ static ssize_t wasapi_write_ac3_burst(wasapi_t *w, size_t frame_bytes)
 #endif
       return (ssize_t)burst;
    }
-   if (room >= IEC61937_AC3_BURST_BYTES)
+   if (has_room)
    {
       /* A physical wrap prevents packing in place. Stage just the IEC
        * preamble and word-aligned payload, then publish the padding from
@@ -2943,6 +2944,7 @@ static ssize_t wasapi_write_ac3(wasapi_t *w, const void *data, size_t len)
    {
       const float *pcm = w->ac3_in;
       uint8_t *slot = (uint8_t*)w->ac3_in + (size_t)w->ac3_in_frames * w->ac3_frame_size;
+      bool has_room = false;
       size_t take = 1536 - w->ac3_in_frames;
       if (take > frames - done)
          take = frames - done;
@@ -2965,6 +2967,7 @@ static ssize_t wasapi_write_ac3(wasapi_t *w, const void *data, size_t len)
 #endif
          if (room < IEC61937_AC3_BURST_BYTES)
             break;
+         has_room = true;
       }
       /* A complete block is borrowed only for this synchronous encode. */
       if (take == 1536 && !((uintptr_t)(src + done * w->ac3_frame_size) % sizeof(float)))
@@ -2979,7 +2982,7 @@ static ssize_t wasapi_write_ac3(wasapi_t *w, const void *data, size_t len)
       if (w->ac3_in_frames == 1536)
       {
          size_t n = rac3_encode_frame(w->ac3, pcm, w->ac3_frame, rac3_encoder_frame_bytes(w->ac3));
-         ssize_t written = wasapi_write_ac3_burst(w, n);
+         ssize_t written = wasapi_write_ac3_burst(w, n, has_room);
          w->ac3_in_frames = 0;
          if (written != IEC61937_AC3_BURST_BYTES)
          {

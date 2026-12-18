@@ -73,7 +73,7 @@ static void test_split_ac3_burst(wasapi_t *w)
    retro_spsc_write(&w->ring, expected, 4096);
    retro_spsc_skip(&w->ring, 4096);
    memset(pcm, 0x5a, sizeof(pcm));
-   presentation_test_require(wasapi_write_ac3_burst(w, sizeof(frame)) == (ssize_t)bytes &&
+   presentation_test_require(wasapi_write_ac3_burst(w, sizeof(frame), false) == (ssize_t)bytes &&
          retro_spsc_read(&w->ring, actual, bytes) == bytes &&
          !memcmp(expected, actual, bytes) && ((BYTE*)pcm)[12] == 0x5a,
          "split AC-3 burst pads the ring without staging zeros");
