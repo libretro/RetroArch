@@ -913,18 +913,22 @@ static void ac3_bitstream_case(void)
    st->context_audio_data = NULL;
 }
 
-static float short_float_lend[17 * 2];
+static union
+{
+   float f[17 * 2];
+   int16_t i[34 * 2];
+} short_lend;
 
-static size_t short_float_begin(void *d, size_t bytes, void **region)
+static size_t short_lend_begin(void *d, size_t bytes, void **region)
 {
    (void)d;
-   *region = short_float_lend;
-   return MIN(bytes, sizeof(short_float_lend));
+   *region = dev_float ? (void*)short_lend.f : (void*)short_lend.i;
+   return MIN(bytes, sizeof(short_lend));
 }
 
-static ssize_t short_float_end(void *d, size_t bytes)
+static ssize_t short_lend_end(void *d, size_t bytes)
 {
-   return dev_write(d, short_float_lend, bytes);
+   return dev_write(d, dev_float ? (void*)short_lend.f : (void*)short_lend.i, bytes);
 }
 
 static void virtual_pcm_identity_case(bool float_device)
@@ -984,8 +988,8 @@ static void virtual_pcm_identity_case(bool float_device)
          if (float_device)
          {
             driver = *st->current_audio;
-            driver.write_begin = short_float_begin;
-            driver.write_end = short_float_end;
+            driver.write_begin = short_lend_begin;
+            driver.write_end = short_lend_end;
             driver.lend_complete = true;
             st->current_audio = &driver;
             st->pipe_float = false;
@@ -1792,8 +1796,8 @@ static void remapped_pcm_identity_case(void)
       CHECK(canonical ? pipe_up_layout(false, floating, dst) : up(false, dst, floating),
             "remap stand-up");
       driver = *st->current_audio;
-      driver.write_begin = short_float_begin;
-      driver.write_end = short_float_end;
+      driver.write_begin = short_lend_begin;
+      driver.write_end = short_lend_end;
       driver.lend_complete = true;
       st->current_audio = &driver;
       st->input = 48000;
@@ -1870,6 +1874,63 @@ static void check_muted_fronts(void)
    }
 }
 
+static void enable_integer_pcm(audio_driver_state_t *st)
+{
+   config_get_ptr()->bools.audio_fastpath_s16 = true;
+   st->resampler_data_int16 = audio_driver_int16_resampler_new(st);
+   st->resampler_int16_process = sinc_resampler_int16_process;
+   st->resampler_int16_free = sinc_resampler_int16_free;
+   st->resampler_int16_reset = sinc_resampler_int16_reset;
+   snap_pause(false);
+   CHECK(audio_driver_mixer_use_s16(false), "integer PCM unity unavailable");
+}
+
+static void check_wide_pcm_destination(void)
+{
+   static const float gains[] = {1.0f, 0.75f, 2.0f, 0.0f};
+   static audio_driver_t driver;
+   audio_driver_state_t *st = &audio_driver_st;
+   int16_t input[33 * 6], expected[66], scratch[66];
+   unsigned i, pass;
+   for (i = 0; i < ARRAY_SIZE(input); i++)
+      input[i] = (int16_t)(i * 997 - 32768);
+   for (pass = 0; pass < 2 * ARRAY_SIZE(gains); pass++)
+   {
+      struct audio_front_view view;
+      float gain = gains[pass / 2];
+      CHECK(up(false, AUDIO_LAYOUT_STEREO, false), "PCM destination stand-up");
+      enable_integer_pcm(st);
+      driver = scripted;
+      if (pass & 1)
+      {
+         driver.write_begin = short_lend_begin;
+         driver.write_end = short_lend_end;
+         driver.lend_complete = true;
+      }
+      st->current_audio = &driver;
+      st->input = 48000;
+      st->src_ratio_orig = st->src_ratio_curr = 1.0;
+      st->volume_gain = gain;
+      st->pause_mute_frames = 3;
+      memset(scratch, 0xa5, sizeof(scratch));
+      memset(st->output_samples_int16, 0x5a, sizeof(scratch));
+      audio_driver_render_fronts(&view, scratch, input, 6);
+      audio_driver_flush_view(st, 1.0f, scratch, 66, false, false, false, &view);
+      CHECK(cap_frames == 33, "PCM destination frame count");
+      for (i = 0; i < 66; i++)
+         expected[i] = i < 6 ? 0 : input[i / 2 * 6 + i % 2];
+      audio_driver_gain_s16(expected, expected, 66, gain);
+      for (i = 0; i < 66; i++)
+      {
+         CHECK(scratch[i] == (int16_t)0xa5a5, "PCM fronts staged");
+         if (pass & 1)
+            CHECK(st->output_samples_int16[i] == 0x5a5a, "PCM lend staged");
+         if (cap_frames == 33)
+            CHECK(cap[i] == expected[i] / 32768.0f, "PCM destination sample");
+      }
+   }
+}
+
 static void check_wide_pcm_unity(void)
 {
    audio_driver_state_t *st = &audio_driver_st;
@@ -1884,18 +1945,10 @@ static void check_wide_pcm_unity(void)
       float gain = gains[pass / 2];
       CHECK(up(false, AUDIO_LAYOUT_5POINT1, true), "PCM unity stand-up");
       if (pass & 1)
-      {
-         config_get_ptr()->bools.audio_fastpath_s16 = true;
-         st->resampler_data_int16 = audio_driver_int16_resampler_new(st);
-         st->resampler_int16_process = sinc_resampler_int16_process;
-         st->resampler_int16_free = sinc_resampler_int16_free;
-         st->resampler_int16_reset = sinc_resampler_int16_reset;
-         snap_pause(false);
-         CHECK(audio_driver_mixer_use_s16(false), "integer PCM unity unavailable");
-      }
+         enable_integer_pcm(st);
       driver = scripted;
-      driver.write_begin = short_float_begin;
-      driver.write_end = short_float_end;
+      driver.write_begin = short_lend_begin;
+      driver.write_end = short_lend_end;
       driver.lend_complete = true;
       st->current_audio = &driver;
       st->input = 48000;
@@ -4342,6 +4395,7 @@ int main(void)
    RUN("rawcapture", check_packed_pcm_identity());
    RUN("rawcapture", remapped_pcm_identity_case());
    RUN("rawcapture", check_muted_fronts());
+   RUN("rawcapture", check_wide_pcm_destination());
    RUN("rawcapture", check_wide_pcm_unity());
 #ifdef AUDIO_MIX_HAVE_AVX2_TARGET
    RUN("rawcapture", check_wide_float_gain());

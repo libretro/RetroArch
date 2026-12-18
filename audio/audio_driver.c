@@ -7279,10 +7279,6 @@ static void audio_driver_flush_view(audio_driver_state_t *audio_st,
                      rs_frames, deferred);
                return;
             }
-            /* Float output can gather and widen from the borrowed layout.
-             * Integer output still needs packed pairs for gain and mixing. */
-            if (deferred && !(aflags & AUDIO_FLAG_USE_FLOAT))
-               audio_driver_front_make(audio_st, data, rs_frames, deferred);
             borrowed = rs_in;
             if (!(aflags & AUDIO_FLAG_USE_FLOAT))
             {
@@ -7394,7 +7390,7 @@ static void audio_driver_flush_view(audio_driver_state_t *audio_st,
              * No overflow risk: the largest |p| is 32768 * gain_q16,
              * and gain_q16 tops out at 260904 (+12 dB), so |p| stays
              * under 2^33. */
-            if (audio_volume_gain != 1.0f)
+            if (audio_volume_gain != 1.0f || (borrowed && deferred))
             {
                const int16_t *src = borrowed ? borrowed : out_s16;
                unsigned skip = audio_st->pause_mute_frames;
@@ -7402,8 +7398,18 @@ static void audio_driver_flush_view(audio_driver_state_t *audio_st,
                if (aflags & AUDIO_FLAG_MIXER_ACTIVE)
                   skip = 0;
 #endif
+               /* Gather directly into the final PCM span. Gain and voices
+                * can work in place, and zero gain never reads the input. */
+               if (borrowed && deferred && skip < out_frames)
+               {
+                  if (audio_volume_gain != 0.0f)
+                     audio_gather_fronts_s16(out_s16 + skip * 2,
+                           (const int16_t*)deferred->src + (size_t)skip * deferred->stride,
+                           deferred->stride, out_frames - skip);
+                  src = out_s16;
+               }
                /* Pause tracking overwrites this prefix before use. */
-               if (skip < out_frames)
+               if (skip < out_frames && audio_volume_gain != 1.0f)
                   audio_driver_gain_s16(out_s16 + skip * 2, src + skip * 2,
                         (out_frames - skip) * 2, audio_volume_gain);
                borrowed = NULL;
