@@ -1152,8 +1152,47 @@ static void check_71_to_quad(void)
    CHECK(native[6] == src[14] && native[7] == src[15]);
 }
 
+static void check_quad_stages(void)
+{
+   static audio_driver_state_t st;
+   audio_stage_upmix_src_t u;
+   int16_t front[] = { 0, 0, 1, -2, 3, -4 };
+   int16_t rear[] = { 0, 0, 5, -6, 7, -8 };
+   float front_f[] = { 0, 0, .1f, -.2f, .3f, -.4f };
+   float rear_f[] = { 0, 0, .5f, -.6f, .7f, -.8f };
+   int16_t pcm[8];
+   float out[8];
+   unsigned mode, i;
+   st.out_layout = AUDIO_LAYOUT_QUAD;
+   st.out_channels = 4;
+   st.extra.positions = AUDIO_LAYOUT_QUAD & ~AUDIO_LAYOUT_STEREO;
+   st.extra.channels = 2;
+   st.extra.read_i = rear;
+   st.extra.read_f = rear_f;
+   u.in = front;
+   u.merge = true;
+   u.floating = false;
+   st.extra.res_int16 = true;
+   audio_stage_upmix_s16(&st, pcm, 1, 2, &u);
+   for (mode = 0; mode < 4; mode++)
+   {
+      u.floating = (mode & 1) != 0;
+      u.in = u.floating ? (const void*)front_f : (const void*)front;
+      st.extra.res_int16 = (mode & 2) != 0;
+      audio_stage_upmix_f32(&st, out, 1, 2, &u);
+      for (i = 0; i < 4; i++)
+      {
+         unsigned d = (i / 2) * 4 + i % 2;
+         CHECK(pcm[d] == front[i + 2] && pcm[d + 2] == rear[i + 2]);
+         CHECK(out[d] == (u.floating ? front_f[i + 2] : front[i + 2] / 32768.0f));
+         CHECK(out[d + 2] == (st.extra.res_int16 ? rear[i + 2] / 32768.0f : rear_f[i + 2]));
+      }
+   }
+}
+
 int main(void)
 {
+   check_quad_stages();
    check_71_to_quad();
    check_51_to_quad();
    check_71_to_51_merge();

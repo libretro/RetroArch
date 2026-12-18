@@ -4578,11 +4578,32 @@ static ssize_t audio_driver_stage_write(audio_driver_state_t *audio_st,
    return (ssize_t)done + w;
 }
 
+/* Quad has no LFE filter to advance. Interleave the two supplied pairs
+ * directly instead of generating rear samples that the merge replaces. */
+static INLINE bool audio_driver_has_quad_pairs(const audio_driver_state_t *audio_st)
+{
+   return audio_st->out_layout == AUDIO_LAYOUT_QUAD && audio_st->out_channels == 4 &&
+         audio_st->extra.channels == 2 &&
+         audio_st->extra.positions == (AUDIO_LAYOUT_QUAD & ~AUDIO_LAYOUT_STEREO);
+}
+
 /* The stages. @src is the stereo, or what the stage reads in its place. */
 static const float *audio_stage_upmix_s16(audio_driver_state_t *audio_st, void *dst,
       size_t first, size_t n, const void *src)
 {
    const audio_stage_upmix_src_t *u = (const audio_stage_upmix_src_t*)src;
+   if (u->merge && audio_driver_has_quad_pairs(audio_st))
+   {
+      int16_t *out = (int16_t*)dst;
+      size_t f;
+      for (f = 0; f < n; f++, out += 4)
+      {
+         size_t i = (first + f) * 2;
+         memcpy(out, (const int16_t*)u->in + i, 2 * sizeof(*out));
+         memcpy(out + 2, audio_st->extra.read_i + i, 2 * sizeof(*out));
+      }
+      return NULL;
+   }
    audio_upmix_process_s16(&audio_st->upmix, (int16_t*)dst,
          (const int16_t*)u->in + first * 2, n);
    if (u->merge)
@@ -4594,6 +4615,25 @@ static const float *audio_stage_upmix_f32(audio_driver_state_t *audio_st, void *
       size_t first, size_t n, const void *src)
 {
    const audio_stage_upmix_src_t *u = (const audio_stage_upmix_src_t*)src;
+   if (u->merge && audio_driver_has_quad_pairs(audio_st))
+   {
+      float *out = (float*)dst;
+      size_t f;
+      for (f = 0; f < n; f++, out += 4)
+      {
+         size_t i = (first + f) * 2;
+         unsigned k;
+         for (k = 0; k < 2; k++)
+         {
+            out[k] = u->floating ? ((const float*)u->in)[i + k]
+                  : ((const int16_t*)u->in)[i + k] * (1.0f / 32768.0f);
+            out[2 + k] = audio_st->extra.res_int16
+                  ? audio_st->extra.read_i[i + k] * (1.0f / 32768.0f)
+                  : audio_st->extra.read_f[i + k];
+         }
+      }
+      return NULL;
+   }
    if (u->floating)
       audio_upmix_process(&audio_st->upmix, (float*)dst,
             (const float*)u->in + first * 2, n);
