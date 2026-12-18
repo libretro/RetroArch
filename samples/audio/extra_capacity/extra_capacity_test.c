@@ -1198,6 +1198,39 @@ static void check_quad_stages(void)
    }
 }
 
+static void check_mapped_headphone_spans(void)
+{
+   enum { frames = 99 };
+   static audio_driver_state_t st;
+   audio_stage_upmix_src_t u;
+   audio_binaural_t reference;
+   float fronts[2 * frames], centers[frames], speakers[6 * frames];
+   float expected[2 * frames], actual[2 * frames];
+   unsigned i;
+   for (i = 0; i < frames; i++)
+   {
+      fronts[2 * i] = i / 256.0f;
+      fronts[2 * i + 1] = (float)(i % 7) / 16.0f;
+      centers[i] = (float)(i % 13) / 32.0f;
+   }
+   CHECK(audio_upmix_init(&st.upmix, AUDIO_LAYOUT_5POINT1, 48000));
+   CHECK(audio_binaural_init(&st.binaural, AUDIO_LAYOUT_5POINT1, 48000));
+   reference = st.binaural;
+   st.extra.channels = 1;
+   st.extra.positions = AUDIO_SPEAKER_FRONT_CENTER;
+   st.extra.read_f = centers;
+   u.in = fronts;
+   u.floating = true;
+   u.merge = true;
+   audio_driver_render_surround_f32(&st, speakers, 0, frames, &u, AUDIO_LAYOUT_5POINT1, 6);
+   audio_binaural_process(&reference, expected, speakers, frames);
+   CHECK(audio_upmix_init(&st.upmix, AUDIO_LAYOUT_5POINT1, 48000));
+   audio_stage_binaural_f32(&st, actual, 0, 33, &u);
+   audio_stage_binaural_f32(&st, actual + 66, 33, frames - 33, &u);
+   CHECK(!memcmp(actual, expected, sizeof(actual)));
+   CHECK(st.upmix.lfe_state == speakers[6 * (frames - 1) + 3]);
+}
+
 static void check_virtual_surround_input(void)
 {
    static audio_driver_state_t st;
@@ -1260,12 +1293,6 @@ static void check_virtual_surround_input(void)
       direct.extra.channels = st.extra.channels;
       direct.extra.positions = st.extra.positions;
       CHECK(audio_driver_direct_headphone_extras(&direct) == (mode < 160));
-      if (u.merge && !audio_driver_direct_headphone_extras(&direct))
-      {
-         direct.virt_buf = actual;
-         audio_driver_render_surround_f32(&direct, actual, 0, 2, &u, AUDIO_LAYOUT_5POINT1, 6);
-         u.in = NULL;
-      }
       audio_binaural_process(&st.binaural, ears, expected, 2);
       audio_stage_binaural_f32(&direct, split, 0, 1, &u);
       audio_stage_binaural_f32(&direct, split + 2, 1, 1, &u);
@@ -1406,6 +1433,7 @@ int main(void)
    check_narrow_quad();
    check_narrow_surround();
 #endif
+   check_mapped_headphone_spans();
    check_virtual_surround_input();
    check_discrete_stages();
    check_quad_stages();

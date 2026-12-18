@@ -1225,11 +1225,9 @@ typedef struct
    /* Headphones on a stereo device: the stereo mix is widened to a
     * virtual 5.1 by the upmix and rendered back to two ears by the
     * binaural stage, so the rears are behind the listener. On when
-    * the setting is and the device is stereo; the render lands in
-    * upmix_buf's second half. */
+    * the setting is and the device is stereo. */
    bool             virtualize;
    audio_binaural_t binaural;
-   float           *virt_buf;      /* frames * 6 floats, the virtual 5.1 */
    /* Keep existing hot audio fields together when adding transport state. */
    audio_pipeline_layout_t pipe_layouts;
    /* Consumer-owned view into output scratch until a short write completes. */

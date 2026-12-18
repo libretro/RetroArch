@@ -930,12 +930,11 @@ static void virtual_surround_case(void)
    /* The virtual 5.1, as audio_driver_init stands it up. */
    {
       size_t up_frames = st->output_samples_buf_length / (2 * sizeof(float));
-      st->virt_buf     = (float*)malloc(up_frames * 6 * sizeof(float));
       free(st->upmix_buf);
       free(st->upmix_i16);
       st->upmix_buf    = (float*)malloc(up_frames * 2 * sizeof(float));
-      st->upmix_i16    = (int16_t*)malloc(up_frames * 6 * sizeof(int16_t));
-      CHECK(st->virt_buf && st->upmix_buf && st->upmix_i16, "no room for the virtual 5.1");
+      st->upmix_i16    = (int16_t*)malloc(up_frames * 2 * sizeof(int16_t));
+      CHECK(st->upmix_buf && st->upmix_i16, "no room for the virtual 5.1");
       CHECK(audio_upmix_init(&st->upmix, AUDIO_LAYOUT_5POINT1, 48000), "upmix");
       CHECK(audio_binaural_init(&st->binaural, AUDIO_LAYOUT_5POINT1, 48000), "binaural");
       st->virtualize   = true;
