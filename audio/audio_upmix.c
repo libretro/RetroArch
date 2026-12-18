@@ -329,6 +329,31 @@ static size_t downmix_six_f32_sse2(float *out, int16_t *pcm, const float *in,
    return f;
 }
 
+#if defined(__GNUC__)
+__attribute__((noinline))
+#endif
+static size_t downmix_seven_f32_sse2(float *out, int16_t *pcm, const float *in,
+      size_t frames, const __m128 *__restrict g, bool reverse, unsigned stride)
+{
+   size_t first = reverse ? 7 : 0;
+   size_t second = reverse ? 0 : 7;
+   size_t f;
+   for (f = 0; f + 2 <= frames; f += 2, in += 14)
+   {
+      size_t o = (reverse ? frames - f - 2 : f) * stride;
+      __m128 acc = downmix_four_channels_sse2(_mm_setzero_ps(),
+            in + first, in + second, g);
+      /* Overlap channel four to keep both loads within their frames. */
+      __m128 x = _mm_loadu_ps(in + first + 3);
+      __m128 y = _mm_loadu_ps(in + second + 3);
+      acc = _mm_add_ps(acc, _mm_mul_ps(_mm_shuffle_ps(x, y, 0x55), g[4]));
+      acc = _mm_add_ps(acc, _mm_mul_ps(_mm_shuffle_ps(x, y, 0xaa), g[5]));
+      acc = _mm_add_ps(acc, _mm_mul_ps(_mm_shuffle_ps(x, y, 0xff), g[6]));
+      downmix_store_f32_sse2(out, pcm, o, stride, acc);
+   }
+   return f;
+}
+
 /* Rewind always writes packed pairs. Read the second frame first
  * and step back through the output without a per-pair format check. */
 #if defined(__GNUC__)
@@ -519,6 +544,8 @@ static size_t downmix_f32_simd(float *out, int16_t *pcm, const float *in, size_t
    }
    if (n == 6)
       return downmix_six_f32_sse2(out, pcm, in, frames, g, reverse, stride);
+   if (n == 7)
+      return downmix_seven_f32_sse2(out, pcm, in, frames, g, reverse, stride);
 #endif
    for (; f + 2 <= frames; f += 2)
    {

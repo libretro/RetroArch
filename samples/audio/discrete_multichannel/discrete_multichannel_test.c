@@ -4478,6 +4478,7 @@ static void runtime_simd_case(void)
    float_fold_dispatch_case(features, AUDIO_LAYOUT_5POINT1_SURROUND & ~AUDIO_SPEAKER_LOW_FREQUENCY);
    float_fold_dispatch_case(features, AUDIO_LAYOUT_5POINT1);
    float_fold_dispatch_case(features, AUDIO_LAYOUT_5POINT1_SURROUND);
+   float_fold_dispatch_case(features, AUDIO_LAYOUT_7POINT1 & ~AUDIO_SPEAKER_LOW_FREQUENCY);
    float_fold_dispatch_case(features, AUDIO_LAYOUT_7POINT1);
    float_fold_dispatch_case(features, AUDIO_LAYOUT_STEREO |
          AUDIO_SPEAKER_FRONT_CENTER | AUDIO_SPEAKER_LOW_FREQUENCY);
