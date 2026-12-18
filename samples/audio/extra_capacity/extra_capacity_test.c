@@ -1553,23 +1553,30 @@ static void check_surround_to_71_merge(void)
    }
 }
 
-static void check_borrowed_71_to_51(void)
+static void check_borrowed_surround_remap(void)
 {
    static audio_driver_state_t st, ref;
    int16_t pcm[11 * 7], compact_i[6 * 7];
    float samples[11 * 7], compact_f[6 * 7];
+   static const unsigned from[] = { AUDIO_LAYOUT_7POINT1, AUDIO_LAYOUT_7POINT1,
+      AUDIO_LAYOUT_7POINT1, AUDIO_LAYOUT_5POINT1, AUDIO_LAYOUT_5POINT1_SURROUND };
+   static const unsigned to[] = { AUDIO_LAYOUT_5POINT1, AUDIO_LAYOUT_5POINT1_SURROUND,
+      AUDIO_LAYOUT_QUAD, AUDIO_LAYOUT_QUAD, AUDIO_LAYOUT_QUAD };
    unsigned mode, i;
    for (i = 0; i < ARRAY_SIZE(pcm); i++)
    {
       pcm[i] = (int16_t)(i * 997 - 32768);
       samples[i] = pcm[i] / 32768.0f;
    }
-   for (mode = 0; mode < 16; mode++)
+   for (mode = 0; mode < 8 * ARRAY_SIZE(from); mode++)
    {
       struct audio_record_source span;
       bool packed = (mode & 1) != 0, floating = (mode & 2) != 0;
       bool float_device = (mode & 4) != 0;
-      unsigned width = packed ? 8 : 11;
+      unsigned route = mode / 8;
+      unsigned ch = audio_layout_channels(from[route]) - 2;
+      unsigned width = packed ? ch + 2 : 11;
+      unsigned och = audio_layout_channels(to[route]);
       const void *input = floating ? (const void*)samples : (const void*)pcm;
       int16_t actual_i[36] = {0}, expected_i[36] = {0};
       float actual_f[36] = {0}, expected_f[36] = {0};
@@ -1577,24 +1584,24 @@ static void check_borrowed_71_to_51(void)
       st.resampler = &sinc_resampler;
       st.resampler_quality = RESAMPLER_QUALITY_NORMAL;
       st.src_ratio_orig = 2;
-      st.out_channels = ref.out_channels = 6;
-      st.out_layout = ref.out_layout = (mode & 8)
-            ? AUDIO_LAYOUT_5POINT1_SURROUND : AUDIO_LAYOUT_5POINT1;
+      st.out_channels = ref.out_channels = och;
+      st.out_layout = ref.out_layout = to[route];
       if (float_device)
          AUDIO_FLAGS_SET(&st, AUDIO_FLAG_USE_FLOAT);
       CHECK(audio_driver_render_extras(&st, &span, input, 7, 7, width,
-            AUDIO_LAYOUT_7POINT1, floating, packed));
+            from[route], floating, packed));
       audio_driver_extra_resample(&st, 1, 7, true);
       CHECK(span.borrow_extras == (!floating || float_device));
-      ref.extra.channels = 6;
-      ref.extra.positions = AUDIO_LAYOUT_7POINT1 & ~AUDIO_LAYOUT_STEREO;
+      ref.extra.channels = ch;
+      ref.extra.positions = from[route] & ~AUDIO_LAYOUT_STEREO;
       ref.extra.read_i = compact_i;
       ref.extra.read_f = compact_f;
       ref.extra.read_int16 = !floating;
-      for (i = 0; i < 42; i++)
+      for (i = 0; i < 7 * ch; i++)
       {
-         unsigned pos = i / 6 * width + i % 6 + 2;
-         if (!packed && i % 6 >= 4) pos += 3;
+         unsigned pos = i / ch * width + i % ch + 2;
+         if (!packed && from[route] != AUDIO_LAYOUT_5POINT1 && i % ch >= ch - 2)
+            pos = i / ch * width + 9 + i % ch - (ch - 2);
          compact_i[i] = pcm[pos];
          compact_f[i] = samples[pos];
       }
@@ -1602,14 +1609,14 @@ static void check_borrowed_71_to_51(void)
       {
          audio_driver_extra_merge_s16(&ref, expected_i, 1, 6);
          audio_driver_extra_merge_s16(&st, actual_i, 1, 2);
-         audio_driver_extra_merge_s16(&st, actual_i + 12, 3, 4);
+         audio_driver_extra_merge_s16(&st, actual_i + 2 * och, 3, 4);
          CHECK(!memcmp(actual_i, expected_i, sizeof(actual_i)));
       }
       else
       {
          audio_driver_extra_merge_f32(&ref, expected_f, 1, 6);
          audio_driver_extra_merge_f32(&st, actual_f, 1, 2);
-         audio_driver_extra_merge_f32(&st, actual_f + 12, 3, 4);
+         audio_driver_extra_merge_f32(&st, actual_f + 2 * och, 3, 4);
          CHECK(!memcmp(actual_f, expected_f, sizeof(actual_f)));
       }
       audio_driver_render_extras_done(&st);
@@ -2460,7 +2467,7 @@ int main(void)
    check_71_to_quad();
    check_51_to_quad();
    check_71_to_51_merge();
-   check_borrowed_71_to_51();
+   check_borrowed_surround_remap();
    check_surround_to_71_merge();
    check_matching_surround_merge();
    check_integer_surround_merge();
