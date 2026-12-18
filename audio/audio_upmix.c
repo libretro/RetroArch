@@ -1780,7 +1780,8 @@ void audio_upmix_narrow_surround(audio_upmix_t *up, int16_t *out,
 
 static INLINE void audio_upmix_float_output(audio_upmix_t *up, float *out,
       const float *in, const int16_t *pcm, const float *extras,
-      const int16_t *extra_pcm, unsigned stride, unsigned last_pair, size_t frames)
+      const int16_t *extra_pcm, unsigned stride, unsigned last_pair,
+      unsigned front_stride, size_t frames)
 {
    size_t i;
    float  lfe   = up->lfe_state;
@@ -1798,8 +1799,8 @@ static INLINE void audio_upmix_float_output(audio_upmix_t *up, float *out,
    }
    for (i = 0; i < frames; i++)
    {
-      float l = pcm ? pcm[2 * i] * (1.0f / 32768.0f) : in[2 * i];
-      float r = pcm ? pcm[2 * i + 1] * (1.0f / 32768.0f) : in[2 * i + 1];
+      float l = pcm ? pcm[front_stride * i] * (1.0f / 32768.0f) : in[2 * i];
+      float r = pcm ? pcm[front_stride * i + 1] * (1.0f / 32768.0f) : in[2 * i + 1];
       float m = (l + r) * UPMIX_CENTRE_GAIN;
       out[up->fl] = l;
       out[up->fr] = r;
@@ -1843,18 +1844,20 @@ static INLINE void audio_upmix_float_output(audio_upmix_t *up, float *out,
 
 void audio_upmix_process(audio_upmix_t *up, float *out, const float *in, size_t frames)
 {
-   audio_upmix_float_output(up, out, in, NULL, NULL, NULL, 0, 0, frames);
+   audio_upmix_float_output(up, out, in, NULL, NULL, NULL, 0, 0, 2, frames);
 }
 
 void audio_upmix_discrete_f32(audio_upmix_t *up, float *out,
       const float *in, const int16_t *pcm, const float *extras,
-      const int16_t *extra_pcm, unsigned stride, unsigned last_pair, size_t frames)
+      const int16_t *extra_pcm, unsigned stride, unsigned last_pair,
+      unsigned front_stride, size_t frames)
 {
-   audio_upmix_float_output(up, out, in, pcm, extras, extra_pcm, stride, last_pair, frames);
+   audio_upmix_float_output(up, out, in, pcm, extras, extra_pcm, stride,
+         last_pair, front_stride, frames);
 }
 
 void audio_upmix_process_s16_to_float(audio_upmix_t *up, float *out,
       const int16_t *in, size_t frames)
 {
-   audio_upmix_float_output(up, out, NULL, in, NULL, NULL, 0, 0, frames);
+   audio_upmix_float_output(up, out, NULL, in, NULL, NULL, 0, 0, 2, frames);
 }

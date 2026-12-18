@@ -913,18 +913,18 @@ static void ac3_bitstream_case(void)
    st->context_audio_data = NULL;
 }
 
-static float ear_lend[17 * 2];
+static float short_float_lend[17 * 2];
 
-static size_t ear_begin(void *d, size_t bytes, void **region)
+static size_t short_float_begin(void *d, size_t bytes, void **region)
 {
    (void)d;
-   *region = ear_lend;
-   return MIN(bytes, sizeof(ear_lend));
+   *region = short_float_lend;
+   return MIN(bytes, sizeof(short_float_lend));
 }
 
-static ssize_t ear_end(void *d, size_t bytes)
+static ssize_t short_float_end(void *d, size_t bytes)
 {
-   return dev_write(d, ear_lend, bytes);
+   return dev_write(d, short_float_lend, bytes);
 }
 
 static void virtual_pcm_identity_case(bool float_device)
@@ -984,8 +984,8 @@ static void virtual_pcm_identity_case(bool float_device)
          if (float_device)
          {
             driver = *st->current_audio;
-            driver.write_begin = ear_begin;
-            driver.write_end = ear_end;
+            driver.write_begin = short_float_begin;
+            driver.write_end = short_float_end;
             driver.lend_complete = true;
             st->current_audio = &driver;
             st->pipe_float = false;
@@ -1753,6 +1753,7 @@ static void check_wide_pcm_unity(void)
 {
    audio_driver_state_t *st = &audio_driver_st;
    static const float gains[] = {1.0f, 0.75f, 2.0f};
+   static audio_driver_t driver;
    int16_t input[257 * 6];
    size_t i, pass;
    for (i = 0; i < ARRAY_SIZE(input); i++)
@@ -1760,12 +1761,36 @@ static void check_wide_pcm_unity(void)
    for (pass = 0; pass < ARRAY_SIZE(gains); pass++)
    {
       CHECK(up(false, AUDIO_LAYOUT_5POINT1, true), "PCM unity stand-up");
+      driver = scripted;
+      driver.write_begin = short_float_begin;
+      driver.write_end = short_float_end;
+      driver.lend_complete = true;
+      st->current_audio = &driver;
       st->input = 48000;
       st->src_ratio_orig = st->src_ratio_curr = 1.0;
       st->volume_gain = gains[pass];
+      memset(st->output_samples_buf, 0xa5, 257 * 2 * sizeof(float));
       memset(st->multi_fold, 0xa5, 257 * 2 * sizeof(int16_t));
       audio_driver_sample_batch_multi_int16(input, 257, 6, AUDIO_LAYOUT_5POINT1);
       CHECK(cap_frames == 257, "PCM unity frame count");
+      if (gains[pass] == 1.0f)
+      {
+         audio_upmix_t reference;
+         float front[257 * 2], surround[257 * 6];
+         CHECK(audio_upmix_init(&reference, AUDIO_LAYOUT_5POINT1, 48000), "PCM bass reference");
+         for (i = 0; i < ARRAY_SIZE(front); i++)
+            front[i] = input[i / 2 * 6 + i % 2] / 32768.0f;
+         audio_upmix_process(&reference, surround, front, 257);
+         CHECK(st->upmix.lfe_state == reference.lfe_state && !st->upmix.lfe_state_q30,
+               "PCM float lends changed bass history");
+      }
+      if (gains[pass] == 1.0f)
+         for (i = 0; i < 257 * 2 * sizeof(float); i++)
+            if (((uint8_t*)st->output_samples_buf)[i] != 0xa5)
+            {
+               CHECK(0, "packed PCM widened into stereo scratch");
+               break;
+            }
       for (i = 0; i < 257 * 2 * sizeof(int16_t); i++)
          if (((uint8_t*)st->multi_fold)[i] != 0xa5)
          {
@@ -2222,20 +2247,23 @@ static ssize_t canonical_short_end(void *d, size_t size)
    return accepted;
 }
 
-static void pending_surround_pair_case(bool floating, uint32_t layout, uint32_t device)
+static void pending_surround_pair_case(bool floating, bool float_device, uint32_t layout, uint32_t device)
 {
    audio_driver_state_t *st = &audio_driver_st;
    union { float f[65 * 11]; int16_t i[65 * 11]; } input;
    unsigned f, c, channels = audio_layout_channels(layout);
-   if (!pipe_up_layout(floating, floating, device))
+   if (!pipe_up_layout(floating, float_device, device))
    {
       CHECK(false, "surround pair retry stand-up");
       return;
    }
    st->src_ratio_orig = st->src_ratio_curr = 1.0;
+   st->pipe_float = floating;
+   st->pipe_frame_bytes = 11 * (floating ? sizeof(float) : sizeof(int16_t));
+   memset(st->output_samples_buf, 0xa5, 65 * 2 * sizeof(float));
    scripted_threaded.write = short_device_write;
    scripted_threaded.wait_writable = short_device_wait;
-   if (!floating)
+   if (!float_device)
    {
       scripted_threaded.write_begin = packed_begin;
       scripted_threaded.write_end = canonical_short_end;
@@ -2249,7 +2277,7 @@ static void pending_surround_pair_case(bool floating, uint32_t layout, uint32_t 
       if (floating) input.f[f] = (f + 1) / 32768.0f;
       else input.i[f] = (int16_t)(f + 1);
    }
-   if (!floating)
+   if (!float_device)
    {
       struct audio_record_source core = {0};
       audio_driver_t driver = scripted_threaded;
@@ -2278,9 +2306,16 @@ static void pending_surround_pair_case(bool floating, uint32_t layout, uint32_t 
          }
    CHECK(!st->extra.render_source && (channels == 4 || (!st->extra.in_i && !st->extra.in_f)),
          "surround pair retained or packed the source");
+   if (!floating && float_device)
+      for (f = 0; f < 65 * 2 * sizeof(float); f++)
+         if (((uint8_t*)st->output_samples_buf)[f] != 0xa5)
+         {
+            CHECK(0, "canonical PCM widened into stereo scratch");
+            break;
+         }
    /* The first three-frame lend and one frame of the second succeeded.
     * Only the rejected suffix belongs in owned retry storage. */
-   if (!floating)
+   if (!float_device)
       for (f = 0; f < 4 * channels * sizeof(int16_t); f++)
          if (((uint8_t*)st->upmix_i16)[f] != 0xa5)
          {
@@ -4090,13 +4125,17 @@ int main(void)
    RUN("prefix", canonical_prefix_case());
    RUN("pending", pending_lifecycle_case(false));
    RUN("pending", pending_lifecycle_case(true));
-   RUN("pending", pending_surround_pair_case(false, AUDIO_LAYOUT_QUAD, AUDIO_LAYOUT_QUAD));
-   RUN("pending", pending_surround_pair_case(true, AUDIO_LAYOUT_QUAD, AUDIO_LAYOUT_QUAD));
-   RUN("pending", pending_surround_pair_case(false, AUDIO_LAYOUT_7POINT1, AUDIO_LAYOUT_7POINT1));
-   RUN("pending", pending_surround_pair_case(true, AUDIO_LAYOUT_7POINT1, AUDIO_LAYOUT_7POINT1));
-   RUN("pending", pending_surround_pair_case(false, AUDIO_LAYOUT_5POINT1, AUDIO_LAYOUT_5POINT1_SURROUND));
-   RUN("pending", pending_surround_pair_case(false, AUDIO_LAYOUT_5POINT1_SURROUND, AUDIO_LAYOUT_5POINT1));
-   RUN("pending", pending_surround_pair_case(true, AUDIO_LAYOUT_5POINT1_SURROUND, AUDIO_LAYOUT_5POINT1_SURROUND));
+   RUN("pending", pending_surround_pair_case(false, true, AUDIO_LAYOUT_QUAD, AUDIO_LAYOUT_QUAD));
+   RUN("pending", pending_surround_pair_case(false, true, AUDIO_LAYOUT_5POINT1, AUDIO_LAYOUT_5POINT1_SURROUND));
+   RUN("pending", pending_surround_pair_case(false, true, AUDIO_LAYOUT_5POINT1_SURROUND, AUDIO_LAYOUT_5POINT1));
+   RUN("pending", pending_surround_pair_case(false, true, AUDIO_LAYOUT_7POINT1, AUDIO_LAYOUT_7POINT1));
+   RUN("pending", pending_surround_pair_case(false, false, AUDIO_LAYOUT_QUAD, AUDIO_LAYOUT_QUAD));
+   RUN("pending", pending_surround_pair_case(true, true, AUDIO_LAYOUT_QUAD, AUDIO_LAYOUT_QUAD));
+   RUN("pending", pending_surround_pair_case(false, false, AUDIO_LAYOUT_7POINT1, AUDIO_LAYOUT_7POINT1));
+   RUN("pending", pending_surround_pair_case(true, true, AUDIO_LAYOUT_7POINT1, AUDIO_LAYOUT_7POINT1));
+   RUN("pending", pending_surround_pair_case(false, false, AUDIO_LAYOUT_5POINT1, AUDIO_LAYOUT_5POINT1_SURROUND));
+   RUN("pending", pending_surround_pair_case(false, false, AUDIO_LAYOUT_5POINT1_SURROUND, AUDIO_LAYOUT_5POINT1));
+   RUN("pending", pending_surround_pair_case(true, true, AUDIO_LAYOUT_5POINT1_SURROUND, AUDIO_LAYOUT_5POINT1_SURROUND));
    RUN("pending", pending_identity_case(false));
    RUN("pending", pending_identity_case(true));
    RUN("pending", pending_output_case(false, false));

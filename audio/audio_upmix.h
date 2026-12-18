@@ -197,10 +197,11 @@ void audio_upmix_track_bass_s16(audio_upmix_t *up, const int16_t *in, unsigned s
  * FC and to this frame's final surround pair respectively. */
 void audio_upmix_discrete_s16(audio_upmix_t *up, int16_t *out,
       const int16_t *in, const int16_t *extras, unsigned stride, unsigned last_pair, size_t frames);
-/* Supply one of in/pcm for the fronts and one of extras/extra_pcm. */
+/* Supply stereo in or PCM at front_stride, and one of extras/extra_pcm. */
 void audio_upmix_discrete_f32(audio_upmix_t *up, float *out,
       const float *in, const int16_t *pcm, const float *extras,
-      const int16_t *extra_pcm, unsigned stride, unsigned last_pair, size_t frames);
+      const int16_t *extra_pcm, unsigned stride, unsigned last_pair,
+      unsigned front_stride, size_t frames);
 
 /* frames of interleaved stereo in, frames * channels floats out.
  * out must not overlap in. With stereo this is a copy. */
