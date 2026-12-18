@@ -82,6 +82,11 @@ bool audio_layout_supported(uint32_t layout);
  * entry, RETRO_ENVIRONMENT_GET_AUDIO_SAMPLE_BATCH_MULTI). 'channels'
  * is the layout's count, which the caller has checked. */
 void audio_downmix_f32(float *out, const float *in, size_t frames, uint32_t layout, unsigned channels);
+/* Fold into FL/FR and silence the remaining slots. Stride is in samples
+ * and must be at least two. Input and output must not overlap. */
+void audio_downmix_wide(void *out, bool output_float, const void *in,
+      bool input_float, size_t frames, uint32_t layout, unsigned channels,
+      unsigned stride);
 void audio_downmix_rewind(void *out, bool output_float, const void *in,
       bool input_float, size_t frames, uint32_t layout, unsigned channels);
 void audio_downmix_f32_to_s16(int16_t *out, const float *in, size_t frames,

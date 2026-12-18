@@ -983,6 +983,48 @@ static void virtual_surround_case(void)
    free(inf);
 }
 
+static void wide_fold_case(void)
+{
+   const unsigned layouts[] = { AUDIO_LAYOUT_QUAD, AUDIO_LAYOUT_5POINT1,
+      AUDIO_LAYOUT_7POINT1 };
+   enum { stride = AUDIO_PIPE_CANON_CHANNELS };
+   float input[17 * 8];
+   int16_t pcm[17 * 8];
+   union { float f[17 * stride + 2]; int16_t i[17 * stride + 2]; } out, packed, ref;
+   unsigned l, mode, n, j;
+   for (j = 0; j < 17 * 8; j++)
+   {
+      pcm[j] = (int16_t)(j * 9193);
+      input[j] = pcm[j] / 16384.0f;
+   }
+   for (l = 0; l < 3; l++)
+      for (mode = 0; mode < 4; mode++)
+         for (n = 0; n <= 17; n++)
+         {
+            unsigned layout = layouts[l], channels = audio_layout_channels(layout);
+            size_t bytes = mode & 1 ? sizeof(float) : sizeof(int16_t);
+            memset(&out, 0xa5, sizeof(out));
+            memset(&ref, 0xa5, sizeof(ref));
+            memset((char*)&ref + bytes, 0, n * stride * bytes);
+            if (mode == 0)
+               audio_downmix_s16(packed.i, pcm, n, layout, channels);
+            else if (mode == 1)
+               audio_downmix_s16_to_float(packed.f, pcm, n, layout, channels, 1.0f);
+            else if (mode == 2)
+               audio_downmix_f32_to_s16(packed.i, input, n, layout, channels);
+            else
+               audio_downmix_f32(packed.f, input, n, layout, channels);
+            for (j = 0; j < n; j++)
+               memcpy((char*)&ref + (1 + j * stride) * bytes,
+                     (char*)&packed + j * 2 * bytes, 2 * bytes);
+            audio_downmix_wide((char*)&out + bytes, mode & 1,
+                  mode & 2 ? (void*)input : (void*)pcm, !!(mode & 2),
+                  n, layout, channels, stride);
+            CHECK(!memcmp(&out, &ref, sizeof(out)),
+                  "wide fold channels=%u mode=%u frames=%u", channels, mode, n);
+         }
+}
+
 static void fold_case(void)
 {
    size_t frames = 4410, f; unsigned c;
@@ -3608,6 +3650,7 @@ int main(void)
    RUN("recordentry", record_stereo_entry_case(2, AUDIO_LAYOUT_7POINT1));
    RUN("ac3",      ac3_bitstream_case());
    RUN("virtual",  virtual_surround_case());
+   RUN("fold",     wide_fold_case());
    RUN("fold",     fold_case());
    RUN("ringfold", stereo_ring_fold_case(false, false, false));
    RUN("ringfold", stereo_ring_fold_case(true, true, false));

@@ -9983,42 +9983,7 @@ static size_t audio_driver_pipe_write_mapped(audio_driver_state_t *audio_st,
    return done * fb;
 }
 
-/* n packed stereo frames at the start of buf spread over frames pc
- * slots wide, FL and FR first and silence after. In place, from the
- * last frame back: a frame is read before anything lands on it. */
-static void audio_driver_pipe_widen_in_place(void *buf, size_t n,
-      unsigned pc, bool floating)
-{
-   size_t f = n;
-   if (floating)
-   {
-      float *b = (float*)buf;
-      while (f--)
-      {
-         float l = b[2 * f], r = b[2 * f + 1];
-         float *o = b + f * pc;
-         o[0] = l;
-         o[1] = r;
-         memset(o + 2, 0, (pc - 2) * sizeof(float));
-      }
-   }
-   else
-   {
-      int16_t *b = (int16_t*)buf;
-      while (f--)
-      {
-         int16_t l = b[2 * f], r = b[2 * f + 1];
-         int16_t *o = b + f * pc;
-         o[0] = l;
-         o[1] = r;
-         memset(o + 2, 0, (pc - 2) * sizeof(int16_t));
-      }
-   }
-}
-
-/* A wider layout folded straight into the ring's reservation: one pass,
- * the fold the classic entry would publish, spread over the frame in
- * place on a wide ring. */
+/* Fold directly into the front slots of each reserved frame. */
 static size_t audio_driver_pipe_write_folded(audio_driver_state_t *audio_st,
       const void *data, size_t frames, unsigned channels, unsigned layout,
       bool floating)
@@ -10052,7 +10017,10 @@ static size_t audio_driver_pipe_write_folded(audio_driver_state_t *audio_st,
       else if (n > frames - done)
          n = frames - done;
 
-      if (floating == audio_st->pipe_float)
+      if (pc > 2)
+         audio_downmix_wide(dst, audio_st->pipe_float, src, floating,
+               n, layout, channels, pc);
+      else if (floating == audio_st->pipe_float)
       {
          if (floating)
             audio_downmix_f32((float*)dst, (const float*)src, n, layout, channels);
@@ -10065,8 +10033,6 @@ static size_t audio_driver_pipe_write_folded(audio_driver_state_t *audio_st,
       else
          audio_downmix_f32_to_s16((int16_t*)dst, (const float*)src,
                n, layout, channels);
-      if (pc > 2)
-         audio_driver_pipe_widen_in_place(dst, n, pc, audio_st->pipe_float);
       if (contiguous)
          retro_spsc_write_end(&audio_st->pipe_ring, n * fb);
       else if (!retro_spsc_write_frames(&audio_st->pipe_ring, dst, 1, fb))
