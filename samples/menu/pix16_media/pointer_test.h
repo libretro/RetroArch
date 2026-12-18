@@ -86,6 +86,52 @@ static void pix16_pointer_test(struct menu_state *menu_st, const char *fixture)
    render(menu_st);
    list = pix16_selection_buf();
    menu_entries_clear(list);
+   {
+      char dir[PATH_MAX_LENGTH];
+      bool found = false;
+      fill_pathname_basedir(dir, fixture, sizeof(dir));
+      menu_entries_append(stack, dir, MENU_ENUM_LABEL_FAVORITES_STR,
+            MENU_ENUM_LABEL_FAVORITES, FILE_TYPE_DIRECTORY, 0, 0, NULL);
+      menu_entries_append(list, "..", "", MENU_ENUM_LABEL_PARENT_DIRECTORY,
+            FILE_TYPE_PARENT_DIRECTORY, 0, 0, NULL);
+      menu_entries_append(list, path_basename(fixture), "", MENU_ENUM_LABEL_FILE_BROWSER_IMAGE,
+            FILE_TYPE_IMAGEVIEWER, 0, 0, NULL);
+      menu_st->selection_ptr = 1;
+      pix16_populate_entries(pix, NULL, NULL, 0);
+      render(menu_st);
+      CHECK("preview waits for scrolling to settle", pix->preview
+            && pix->preview->due && !pix->preview->pending);
+      for (i = 0; i < pix->hit_count; i++)
+         if (pix->hits[i].kind == PIX16_HIT_ENTRY && pix->hits[i].value == 1)
+            found = pix->hits[i].rect.x > PIX16_FB_WIDTH / 3;
+      CHECK("preview stays outside file row hit targets", found);
+      menu_st->current_time_us += 150000;
+      render(menu_st);
+      CHECK("preview queued for settled row", pix->preview && pix->preview->pending);
+      menu_st->selection_ptr = 0;
+      pix->flags |= PIX16_FLAG_FORCE_REDRAW;
+      render(menu_st);
+      for (i = 0; i < 30; i++) task_queue_check();
+      CHECK("late preview cannot replace parent row", !pix->preview);
+      menu_st->selection_ptr = 1;
+      pix->flags |= PIX16_FLAG_FORCE_REDRAW;
+      render(menu_st);
+      menu_st->current_time_us += 150000;
+      render(menu_st);
+      for (i = 0; i < 1000 && pix->preview && pix->preview->pending; i++)
+      {
+         task_queue_check();
+         retro_sleep(1);
+      }
+      render(menu_st);
+      CHECK("preview decoded without opening media", pix->preview
+            && pix->preview->image && !pix->media_active);
+      menu_entries_clear(list);
+      file_list_pop(stack, NULL);
+      menu_st->selection_ptr = 0;
+      pix16_populate_entries(pix, NULL, NULL, 0);
+      CHECK("preview reset on leaving directory", !pix->preview && !pix->preview_available);
+   }
    for (i = 0; i < PIX16_GRID_PER_PAGE + 2; i++)
    {
       char name[32];
@@ -845,7 +891,7 @@ static void pix16_pointer_test(struct menu_state *menu_st, const char *fixture)
             pointer->flags = 0;
 
             pix->hit_count = 0;
-            pix16_draw_list(pix, 20, 20, 240, 160, 0, 0);
+            pix16_draw_list(pix, 20, 20, 240, 160, 0, 0, false);
             hit = pix16_hit_at(pix, 256, pix->scroll_top + 1);
             CHECK("classic list track wins over the row", hit && hit->kind == PIX16_HIT_SCROLL);
 

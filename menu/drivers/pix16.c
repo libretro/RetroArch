@@ -72,6 +72,7 @@
 #include <memory/mem_stats.h>
 #include "../../manual_content_scan.h"
 #include "../../tasks/tasks_internal.h"
+#include "../../tasks/task_image_art_path.h"
 #include "../menu_cbs.h"
 #ifdef HAVE_NETWORKING
 #include "../../core_updater_list.h"
@@ -488,6 +489,9 @@ typedef struct
    unsigned media_dims;
    bool media_active, media_reopen, media_blank, media_wait_image;
    bool tiles_active;
+   struct pix16_preview *preview;
+   size_t preview_checked;
+   bool preview_available;
    char media_title[NAME_MAX_LENGTH];
    uint16_t *fb;              /* private frame or current drawing loan */
    size_t fb_stride;          /* pixels, including any driver padding */
@@ -2747,8 +2751,13 @@ static const char *pix16_display_label(pix16_t *pix, size_t idx)
    return pix16_entry_label(&pix->entry);
 }
 
-static const char *pix16_entry_value(const menu_entry_t *entry)
+static const char *pix16_entry_value(const menu_entry_t *entry,
+      bool split, unsigned type)
 {
+   /* In the preview layout the extension already identifies a file.
+    * Keep directory markers, but give filenames the rest of the row. */
+   if (split && type != FILE_TYPE_DIRECTORY && type != FILE_TYPE_PARENT_DIRECTORY)
+      return NULL;
    if (entry->enum_idx == MENU_ENUM_LABEL_CHEEVOS_PASSWORD)
       return entry->password_value;
    return entry->value;
@@ -2929,7 +2938,7 @@ static void pix16_draw_browser_status(pix16_t *pix, enum msg_hash_enums message,
 }
 
 static void pix16_draw_list(pix16_t *pix, int x, int y, int w, int h,
-      uint16_t hl_bg, uint16_t hl_fg)
+      uint16_t hl_bg, uint16_t hl_fg, bool split)
 {
    size_t i, begin, rows, count;
    struct menu_state *menu_st = menu_state_get_ptr();
@@ -2980,7 +2989,7 @@ static void pix16_draw_list(pix16_t *pix, int x, int y, int w, int h,
       pix16_hit_add(pix, inner_x, row_y, inner_w, PIX16_ROW_H, PIX16_HIT_ENTRY, i);
       pix16_get_entry(pix, i, false);
       label = pix16_entry_label(&pix->entry);
-      value = pix16_entry_value(&pix->entry);
+      value = pix16_entry_value(&pix->entry, split, list->list[i].type);
 
       if (selected)
       {
@@ -6766,7 +6775,7 @@ static void pix16_heart(pix16_t *pix, int x, int y)
       }
 }
 
-static void pix16_j_list(pix16_t *pix, int x, int y, int w, int h)
+static void pix16_j_list(pix16_t *pix, int x, int y, int w, int h, bool split)
 {
    struct menu_state *menu_st = menu_state_get_ptr();
    file_list_t *list          = pix16_selection_buf();
@@ -6851,7 +6860,7 @@ static void pix16_j_list(pix16_t *pix, int x, int y, int w, int h)
       pix16_hit_add(pix, x + 6, row_y, w - 12, PIX16_J_ROW_H, PIX16_HIT_ENTRY, i);
       pix16_get_entry(pix, i, false);
       label = pix16_entry_label(&pix->entry);
-      value = pix16_entry_value(&pix->entry);
+      value = pix16_entry_value(&pix->entry, split, list->list[i].type);
       if (list->list[i].label && string_is_equal(list->list[i].label, PIX16_FAV_LABEL))
          value = NULL;   /* the toggle has no "..." */
 
@@ -7654,6 +7663,191 @@ static void pix16_j_grid_footer(pix16_t *pix, int y)
          pix->colors[PIX16_C_J_GOLD], pix->colors[PIX16_C_J_BORDER_LO]);
 }
 
+/* The image task borrows the path until its main-thread callback.
+ * A selection change can detach the request, even during teardown. */
+struct pix16_preview
+{
+   pix16_t *owner;
+   struct texture_image *image;
+   size_t bytes;
+   retro_time_t due;
+   bool pending;
+   char path[1];
+};
+
+static void pix16_preview_drop(pix16_t *pix)
+{
+   struct pix16_preview *p = pix->preview;
+   if (!p)
+      return;
+   pix->preview = NULL;
+   p->owner = NULL;
+   if (p->pending)
+      return;
+   if (p->image)
+   {
+      image_texture_free(p->image);
+      free(p->image);
+   }
+   free(p);
+}
+
+static void pix16_preview_reset(pix16_t *pix)
+{
+   pix16_preview_drop(pix);
+   pix->preview_checked = 0;
+   pix->preview_available = false;
+}
+
+static void pix16_preview_done(retro_task_t *task, void *data,
+      void *userdata, const char *err)
+{
+   struct pix16_preview *p = (struct pix16_preview*)userdata;
+   struct texture_image *img = (struct texture_image*)data;
+   p->pending = false;
+   if (p->owner)
+   {
+      p->owner->flags |= PIX16_FLAG_FORCE_REDRAW;
+      if (!err && img && img->pixels && img->width && img->height)
+      {
+         p->bytes = task_image_source_size(task);
+         p->image = img;
+         return;
+      }
+   }
+   else
+      free(p);
+   if (img)
+   {
+      image_texture_free(img);
+      free(img);
+   }
+}
+
+static bool pix16_previewable(const struct item_file *item)
+{
+   return item->type != FILE_TYPE_DIRECTORY
+       && item->type != FILE_TYPE_PARENT_DIRECTORY
+       && !string_is_empty(item->path)
+       && (image_texture_get_type(item->path) != IMAGE_TYPE_NONE
+             || task_image_art_path(item->path));
+}
+
+static void pix16_preview_select(pix16_t *pix, const char *dir,
+      const struct item_file *item)
+{
+   struct pix16_preview *p = pix->preview;
+   char path[PATH_MAX_LENGTH];
+   size_t len;
+   if (!pix16_previewable(item))
+   {
+      pix16_preview_drop(pix);
+      return;
+   }
+   len = path_is_absolute(item->path)
+      ? strlcpy(path, item->path, sizeof(path))
+      : fill_pathname_join(path, dir, item->path, sizeof(path));
+   if (p && string_is_equal(p->path, path))
+      return;
+   pix16_preview_drop(pix);
+   if (len >= sizeof(path))
+      return;
+   p = (struct pix16_preview*)calloc(1, sizeof(*p) + len);
+   if (!p)
+      return;
+   memcpy(p->path, path, len + 1);
+   p->owner = pix;
+   /* Let wheel and touch scrolling settle before starting a decode. */
+   p->due = menu_driver_get_current_time() + 120000;
+   pix->preview = p;
+}
+
+/* Sample directly into the current framebuffer loan, preserving aspect. */
+static void pix16_preview_blit(pix16_t *pix, const struct texture_image *img,
+      int x, int y, int w, int h)
+{
+   int i, j;
+   int dw = w, dh = h;
+   if ((uint64_t)img->width * h > (uint64_t)img->height * w)
+      dh = (int)((uint64_t)img->height * w / img->width);
+   else
+      dw = (int)((uint64_t)img->width * h / img->height);
+   if (!dw) dw = 1;
+   if (!dh) dh = 1;
+   x += (w - dw) / 2;
+   y += (h - dh) / 2;
+   for (j = 0; j < dh; j++)
+   {
+      const uint32_t *src = img->pixels + (size_t)(j * img->height / dh) * img->width;
+      if (y + j < pix->clip_y0 || y + j >= pix->clip_y1)
+         continue;
+      for (i = 0; i < dw; i++)
+      {
+         uint32_t c = src[i * img->width / dw];
+         if ((c >> 24) >= 128 && x + i >= pix->clip_x0 && x + i < pix->clip_x1)
+            pix->fb[(size_t)(y + j - pix->fb_y) * pix->fb_stride
+                  + (x + i - pix->fb_x)] = pix->conv(c | 0xff000000u);
+      }
+   }
+}
+
+static int pix16_browser_panel(pix16_t *pix, int x, int y,
+      int width, int h, bool jrpg)
+{
+   file_list_t *stack = pix16_menu_stack();
+   file_list_t *list = pix16_selection_buf();
+   size_t sel = menu_state_get_ptr()->selection_ptr;
+   const char *dir;
+   struct pix16_preview *p;
+   char count[48];
+   int w = width * 2 / 5;
+   int cols = (w - 16) / PIX16_GLYPH_W;
+   uint16_t gold = pix->colors[jrpg ? PIX16_C_J_GOLD : PIX16_C_YELLOW];
+   uint16_t text = pix->colors[jrpg ? PIX16_C_J_TEXT : PIX16_C_TEXT];
+
+   if (!stack || !stack->size || !list || sel >= list->size
+         || (list->list[0].type != FILE_TYPE_PARENT_DIRECTORY
+             && !list->browser_sortable))
+      return 0;
+   dir = stack->list[stack->size - 1].path;
+   if (string_is_empty(dir) || path_extension_is_compressed(path_get_extension(dir)))
+      return 0;
+
+   /* Directory walks may append rows in batches. Keep the split stable
+    * across folders and non-media rows in a mixed listing. */
+   while (!pix->preview_available && pix->preview_checked < list->size)
+      pix->preview_available = pix16_previewable(&list->list[pix->preview_checked++]);
+   if (!pix->preview_available)
+      return 0;
+   pix16_preview_select(pix, dir, &list->list[sel]);
+   p = pix->preview;
+   if (jrpg)
+      pix16_window(pix, x, y, w, h);
+   else
+      pix16_panel(pix, x, y, w, h, pix->colors[PIX16_C_PANEL]);
+   pix16_fill(pix, x + 7, y + 7, w - 14, h - 48,
+         pix->colors[jrpg ? PIX16_C_J_BORDER_LO : PIX16_C_LAVENDER]);
+   pix16_fill(pix, x + 8, y + 8, w - 16, h - 50, pix->bg_dark);
+   if (p && p->image)
+      pix16_preview_blit(pix, p->image, x + 8, y + 8, w - 16, h - 50);
+   else if (p && (p->due || p->pending))
+      pix16_text(pix, x + w / 2 - 12, y + h / 2 - 21, "...", gold, 1, 3);
+   else
+      pix16_wrap(pix, x + 9, y + h / 2 - 30,
+            pix16_msg(MSG_NO_THUMBNAIL_AVAILABLE), text, cols, 3, 10);
+
+   snprintf(count, sizeof(count), "%u / %u", (unsigned)sel + 1, (unsigned)list->size);
+   pix16_text_fit(pix, x + 8, y + h - 34, count, gold, cols);
+   if (p && p->bytes)
+   {
+      snprintf(count, sizeof(count), "%.1f %s",
+            p->bytes >= 1048576 ? p->bytes / 1048576.0 : p->bytes / 1024.0,
+            p->bytes >= 1048576 ? "MB" : "KB");
+      pix16_text_fit(pix, x + 8, y + h - 19, count, text, cols);
+   }
+   return w + (jrpg ? 2 : PIX16_GAP);
+}
+
 /* Everything except the systems grid, JRPG style */
 static void pix16_j_screen(pix16_t *pix, bool quick, bool at_root,
       int tab, size_t depth)
@@ -7675,7 +7869,7 @@ static void pix16_j_screen(pix16_t *pix, bool quick, bool at_root,
       pix16_fill(pix, 0, 0, PIX16_FB_WIDTH, PIX16_FB_HEIGHT,
             pix->colors[PIX16_C_SCRIM]);
       pix16_j_title(pix, pix16_msg(MENU_ENUM_LABEL_VALUE_CONTENT_SETTINGS), false, x, y, qw, PIX16_J_BAR_H);
-      pix16_j_list(pix, x, list_y, qw, bottom - list_y);
+      pix16_j_list(pix, x, list_y, qw, bottom - list_y, false);
       pix16_draw_guide_c(pix, x, x + w, guide_y, true);
       return;
    }
@@ -7690,8 +7884,11 @@ static void pix16_j_screen(pix16_t *pix, bool quick, bool at_root,
    if (at_root && pix->opt_back)
       pix16_j_about(pix, x, list_y, w, bottom - PIX16_J_HELP_H - 2 - list_y);
    else
-      pix16_j_list(pix, x, list_y, w,
-            bottom - PIX16_J_HELP_H - 2 - list_y);
+   {
+      int h = bottom - PIX16_J_HELP_H - 2 - list_y;
+      int side = at_root ? 0 : pix16_browser_panel(pix, x, list_y, w, h, true);
+      pix16_j_list(pix, x + side, list_y, w - side, h, side != 0);
+   }
 
    if (at_root && pix->opt_back)
       pix16_j_help(pix, pix16_msg(MSG_PIX16_ABOUT_HELP),
@@ -11739,6 +11936,15 @@ static void pix16_render(void *data, unsigned dims, bool is_idle)
       pix->flags |= PIX16_FLAG_FORCE_REDRAW;
    }
 
+   if (pix->preview && pix->preview->due
+         && menu_driver_get_current_time() >= pix->preview->due)
+   {
+      struct pix16_preview *p = pix->preview;
+      p->due = 0;
+      p->pending = task_push_image_load_ex(p->path, TASK_IMAGE_LOAD_BORROW_PATHS,
+            0, 192, pix16_preview_done, p);
+      pix->flags |= PIX16_FLAG_FORCE_REDRAW;
+   }
    if (!(pix->flags & PIX16_FLAG_FORCE_REDRAW))
    {
       if (MENU_ENTRIES_NEEDS_REFRESH(menu_st))
@@ -11905,7 +12111,7 @@ static void pix16_render(void *data, unsigned dims, bool is_idle)
             PIX16_SHADOW, PIX16_BAR_H, pix->colors[PIX16_C_SHADOW]);
       pix16_draw_list(pix, PIX16_SAFE, PIX16_SAFE + PIX16_BAR_H + 2, w,
             h - PIX16_BAR_H - 2,
-            pix->colors[PIX16_C_YELLOW], pix->colors[PIX16_C_DARK_TEXT]);
+            pix->colors[PIX16_C_YELLOW], pix->colors[PIX16_C_DARK_TEXT], false);
    }
    else
    {
@@ -11947,8 +12153,11 @@ static void pix16_render(void *data, unsigned dims, bool is_idle)
          size_t sel = menu_st->selection_ptr;
          file_list_t *list = pix16_selection_buf();
 
-         pix16_draw_list(pix, PIX16_SAFE, list_y, full_w,
-               desc_y - PIX16_GAP - list_y, hl_bg, hl_fg);
+         int h = desc_y - PIX16_GAP - list_y;
+         int side = at_root ? 0 : pix16_browser_panel(pix, PIX16_SAFE,
+               list_y, full_w, h, false);
+         pix16_draw_list(pix, PIX16_SAFE + side, list_y, full_w - side,
+               h, hl_bg, hl_fg, side != 0);
 
          if (list && sel < list->size)
          {
@@ -12256,6 +12465,7 @@ static void pix16_free(void *data)
    pix16_order_work = NULL;
    pix16_order_cap = pix16_order_n = 0;
    pix16_order_tried = false;
+   pix16_preview_reset(pix);
    free(pix->grid_map);
    pix->grid_map = NULL;
    free(pix->arcade_idx);
@@ -12342,6 +12552,7 @@ static void pix16_populate_entries(void *data, const char *path,
    pix16_t *pix = (pix16_t*)data;
    if (!pix)
       return;
+   pix16_preview_reset(pix);
    pix16_cancel_press(pix);
    pix16_clear_hits(pix);
    pix->flags |= PIX16_FLAG_FORCE_REDRAW;
@@ -12390,6 +12601,7 @@ static void pix16_toggle(void *userdata, bool menu_on)
    pix16_t *pix = (pix16_t*)userdata;
    if (!pix)
       return;
+   pix16_preview_reset(pix);
    pix16_cancel_press(pix);
    pix16_clear_hits(pix);
    if (menu_on)
