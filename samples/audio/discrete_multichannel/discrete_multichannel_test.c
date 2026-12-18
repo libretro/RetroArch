@@ -983,6 +983,21 @@ static void virtual_surround_case(void)
    free(inf);
 }
 
+static void float_fold_rounding_case(void)
+{
+   const float input[] = {
+      -0.5f / 32768, 0.5f / 32768, -1.5f / 32768, 1.5f / 32768,
+      -32767.5f / 32768, 32767.5f / 32768, -2.0f, 2.0f
+   };
+   const int16_t expected[] = { -1, 1, -2, 2, -32768, 32767, -32768, 32767 };
+   int16_t out[16];
+   unsigned j;
+   audio_downmix_f32_to_s16(out, input, 8, AUDIO_SPEAKER_FRONT_CENTER, 1);
+   for (j = 0; j < 8; j++)
+      CHECK(out[2 * j] == expected[j] && out[2 * j + 1] == expected[j],
+            "mono fold rounding at frame %u", j);
+}
+
 /* A one-frame call always takes the scalar tail. Compare it with
  * paired frames for every speaker mask, including odd channel counts. */
 static void pcm_fold_case(void)
@@ -3669,6 +3684,7 @@ int main(void)
    RUN("recordentry", record_stereo_entry_case(2, AUDIO_LAYOUT_7POINT1));
    RUN("ac3",      ac3_bitstream_case());
    RUN("virtual",  virtual_surround_case());
+   RUN("fold",     float_fold_rounding_case());
    RUN("fold",     pcm_fold_case());
    RUN("fold",     wide_fold_case());
    RUN("fold",     fold_case());

@@ -234,7 +234,7 @@ static INLINE void downmix_store_two(void *dst, const void *pairs,
          2 * sample);
 }
 
-#ifndef __SSE2__
+#if defined(__ALTIVEC__)
 static INLINE void downmix_narrow_four(int16_t *dst, const float *pair, unsigned stride)
 {
    unsigned i;
@@ -372,6 +372,16 @@ static size_t downmix_s16_simd(int16_t *out, float *outf, float factor,
    return f;
 }
 #elif defined(__ARM_NEON) || defined(__ARM_NEON__)
+/* FCVTZS/VCVT truncate towards zero, saturate overflow and map NaN to
+ * zero. Add the signed half before truncating, as in the scalar fold. */
+static INLINE int16x4_t downmix_narrow_neon(float32x4_t input)
+{
+   float32x4_t scaled = vmulq_n_f32(input, 32768.0f);
+   float32x4_t bias = vbslq_f32(vcltq_f32(scaled, vdupq_n_f32(0.0f)),
+         vdupq_n_f32(-0.5f), vdupq_n_f32(0.5f));
+   return vqmovn_s32(vcvtq_s32_f32(vaddq_f32(scaled, bias)));
+}
+
 static size_t downmix_f32_simd(float *out, int16_t *pcm, const float *in, size_t frames,
       unsigned n, const float *gl, const float *gr, bool reverse, unsigned stride)
 {
@@ -395,9 +405,9 @@ static size_t downmix_f32_simd(float *out, int16_t *pcm, const float *in, size_t
                   vcombine_f32(vdup_n_f32(a[c]), vdup_n_f32(b[c])), g[c]));
       if (pcm)
       {
-         float pair[4];
-         vst1q_f32(pair, acc);
-         downmix_narrow_four(pcm + o, pair, stride);
+         int16_t pairs[4];
+         vst1_s16(pairs, downmix_narrow_neon(acc));
+         downmix_store_two(pcm + o, pairs, stride, sizeof(int16_t));
       }
       else
       {
@@ -415,7 +425,7 @@ static size_t downmix_s16_simd(int16_t *out, float *outf, float factor,
       const int32_t *qr, bool reverse, unsigned stride)
 {
    int32x2_t g[11];
-   const int64x2_t half = vdupq_n_s64(16384);
+   const int64x2_t zero = vdupq_n_s64(0);
    unsigned c;
    size_t f;
    for (c = 0; c < n; c++)
@@ -426,16 +436,16 @@ static size_t downmix_s16_simd(int16_t *out, float *outf, float factor,
       const int16_t *src = in + f * n;
       const int16_t *a = reverse ? src + n : src;
       const int16_t *b = reverse ? src : src + n;
-      int64x2_t acc0   = half;
-      int64x2_t acc1   = half;
+      int64x2_t acc0   = zero;
+      int64x2_t acc1   = zero;
       int32x4_t both;
       for (c = 0; c < n; c++)
       {
          acc0 = vmlal_s32(acc0, vdup_n_s32(a[c]), g[c]);
          acc1 = vmlal_s32(acc1, vdup_n_s32(b[c]), g[c]);
       }
-      both = vcombine_s32(vqmovn_s64(vshrq_n_s64(acc0, 15)),
-            vqmovn_s64(vshrq_n_s64(acc1, 15)));
+      /* Even eleven full-scale products fit in 32 bits after rounding. */
+      both = vcombine_s32(vrshrn_n_s64(acc0, 15), vrshrn_n_s64(acc1, 15));
       if (outf)
          /* the int16 the narrow below makes, widened back exactly */
       {
