@@ -21128,7 +21128,10 @@ static void settings_build_netplay(
          unsigned user;
          const char *dev_req_format = msg_hash_to_str(
                MENU_ENUM_LABEL_VALUE_NETPLAY_REQUEST_DEVICE_I);
-         char dev_req_label[64];
+         /* The internal key ends in %u. Only the display text is translated. */
+         enum { dev_prefix_len = sizeof(MENU_ENUM_LABEL_NETPLAY_REQUEST_DEVICE_I_STR)
+               - sizeof("%u") };
+         char dev_req_label[dev_prefix_len + 16];
          char dev_req_value[64];
 
             ADD_DESC(np_desc_1);
@@ -21192,10 +21195,12 @@ static void settings_build_netplay(
 
             ADD_DESC(np_desc_4);
 
+         memcpy(dev_req_label, MENU_ENUM_LABEL_NETPLAY_REQUEST_DEVICE_I_STR,
+               dev_prefix_len);
          for (user = 0; user < MAX_USERS; user++)
          {
-            snprintf(dev_req_label, sizeof(dev_req_label),
-                  MENU_ENUM_LABEL_NETPLAY_REQUEST_DEVICE_I_STR, user + 1);
+            player_setting_number(dev_req_label + dev_prefix_len,
+                  sizeof(dev_req_label) - dev_prefix_len, user + 1);
             snprintf(dev_req_value, sizeof(dev_req_value),
                   dev_req_format, user + 1);
             /* Descriptor holdout: dynamic runtime label through the ALT macro. */
@@ -21269,16 +21274,15 @@ static void settings_build_netplay(
          /* TODO/FIXME - add enum_idx */
          {
             unsigned max_users                    = settings->uints.input_max_users;
-            char s1[sizeof(MENU_ENUM_LABEL_NETWORK_REMOTE_ENABLE_STR)
-                  + sizeof("_user_p") + 16];
-            size_t prefix_len = strlcpy(s1,
-                  MENU_ENUM_LABEL_NETWORK_REMOTE_ENABLE_STR, sizeof(s1));
+            enum { base_len = sizeof(MENU_ENUM_LABEL_NETWORK_REMOTE_ENABLE_STR) - 1,
+                   prefix_len = base_len + sizeof("_user_p") - 1 };
+            char s1[prefix_len + 16];
             const char *val_network_remote_enable =
                msg_hash_to_str(MENU_ENUM_LABEL_VALUE_NETWORK_USER_REMOTE_ENABLE);
             if (max_users > MAX_USERS)
                max_users = MAX_USERS;
-            prefix_len += strlcpy_lit(s1 + prefix_len, "_user_p",
-                  sizeof(s1) - prefix_len);
+            memcpy(s1, MENU_ENUM_LABEL_NETWORK_REMOTE_ENABLE_STR, base_len);
+            memcpy(s1 + base_len, "_user_p", sizeof("_user_p") - 1);
             for (user = 0; user < max_users; user++)
             {
                char s2[64];
