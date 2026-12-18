@@ -13,6 +13,8 @@
 #  - cloudsync_async_test: a blocking driver's calls run on a worker
 #    and complete through cloud_sync_poll() on the caller's thread
 #    (network/cloud_sync_driver.c).
+#  - stack-check: no frame in tasks/task_cloudsync.c over the tree's
+#    4 KiB ceiling (CODING-GUIDELINES); its handler runs on a worker.
 #
 #   make check
 #   make check SANITIZER=address
@@ -126,6 +128,13 @@ $(ASYNC_TARGET): $(ASYNC_SOURCES) $(CORE_DIR)/network/cloud_sync_driver.h
 $(COMMIT_TARGET): cloudsync_commit_test.c $(filter-out cloudsync_manifest_adds_test.c,$(ADDS_SOURCES)) $(CORE_DIR)/tasks/task_cloudsync.c
 	$(CC) -o $@ cloudsync_commit_test.c $(filter-out cloudsync_manifest_adds_test.c,$(ADDS_SOURCES)) $(filter-out -pedantic,$(CFLAGS)) $(ADDS_DEFS) $(LDFLAGS) -lpthread
 
+STACK_LIMIT := 4096
+stack-check:
+	$(CC) -c -o task_cloudsync_stack.o $(CORE_DIR)/tasks/task_cloudsync.c \
+	   -O2 -fstack-usage -I$(LIBRETRO_COMM_DIR)/include -I$(CORE_DIR) $(ADDS_DEFS)
+	awk -F'\t' '$$2 > $(STACK_LIMIT) { print "over $(STACK_LIMIT): " $$1 " " $$2; bad = 1 } END { exit bad }' \
+	   task_cloudsync_stack.su
+
 check: $(TARGET) $(PATH_TARGET) $(ADDS_TARGET) $(PACING_TARGET) $(ASYNC_TARGET) $(COMMIT_TARGET)
 	./$(TARGET)
 	./$(PATH_TARGET)
@@ -136,6 +145,7 @@ check: $(TARGET) $(PATH_TARGET) $(ADDS_TARGET) $(PACING_TARGET) $(ASYNC_TARGET) 
 
 clean:
 	rm -rf $(SAMPLE_OBJDIR)
-	rm -f $(TARGET) $(OBJS) $(PATH_TARGET) $(PATH_OBJS) $(ADDS_TARGET) $(PACING_TARGET) $(ASYNC_TARGET) $(COMMIT_TARGET) $(COMMIT_TARGET).exe
+	rm -f $(TARGET) $(OBJS) $(PATH_TARGET) $(PATH_OBJS) $(ADDS_TARGET) $(PACING_TARGET) $(ASYNC_TARGET) $(COMMIT_TARGET) $(COMMIT_TARGET).exe \
+	   task_cloudsync_stack.o task_cloudsync_stack.su
 
-.PHONY: all check clean
+.PHONY: all check clean stack-check

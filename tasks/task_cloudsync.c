@@ -1235,9 +1235,10 @@ typedef struct tcs_fetch
    /* Once downloaded, queued for the task thread to hash */
    struct tcs_fetch        *next;
    RFILE                   *file;
-   /* Where the download goes once it is complete; the driver writes it
-    * beside that, under CS_FETCHING_SUFFIX. */
-   char                     local[PATH_MAX_LENGTH];
+   /* In the same block: where the download goes once it is complete,
+    * and where the driver writes it until then. */
+   char                    *local;
+   char                    *fetching;
 } task_cloud_sync_fetch_state_t;
 
 /* A download is written here first and moved into place only once it
@@ -1246,29 +1247,16 @@ typedef struct tcs_fetch
  * skips names ending in it. */
 #define CS_FETCHING_SUFFIX ".rafetching"
 
-/* @local's download, under CS_FETCHING_SUFFIX, into @s. False when the
- * name does not fit. */
-static bool task_cloud_sync_fetching_path(char *s, size_t len,
-      const char *local)
-{
-   size_t _len = strlcpy(s, local, len);
-   return    _len < len
-          && strlcpy(s + _len, CS_FETCHING_SUFFIX, len - _len)
-               < len - _len;
-}
-
 /* Moves a whole download into place. A core that has taken the file
  * since the fetch began keeps it, and the download goes, as at the
  * start of the fetch. False when the download did not land. */
 static bool task_cloud_sync_fetch_commit(
       task_cloud_sync_fetch_state_t *fetch_state, const char *key)
 {
-   char tmp[PATH_MAX_LENGTH];
    task_cloud_sync_state_t *sync_state = fetch_state->sync_state;
    const char *server_hash = CS_FILE_HASH(fetch_state->server_file);
+   const char *tmp         = fetch_state->fetching;
 
-   if (!task_cloud_sync_fetching_path(tmp, sizeof(tmp), fetch_state->local))
-      return false;
    if (content_savefile_is_live(fetch_state->local))
    {
       RARCH_LOG(CSPFX "Deferring \"%s\", the running core took it during the fetch.\n", key);
@@ -1304,9 +1292,7 @@ static bool task_cloud_sync_fetch_commit(
 static void task_cloud_sync_fetch_discard(
       task_cloud_sync_fetch_state_t *fetch_state)
 {
-   char tmp[PATH_MAX_LENGTH];
-   if (task_cloud_sync_fetching_path(tmp, sizeof(tmp), fetch_state->local))
-      filestream_delete(tmp);
+   filestream_delete(fetch_state->fetching);
 }
 
 /* What a complete download leaves in the manifests. */
@@ -1395,15 +1381,12 @@ static void task_cloud_sync_fetched_take(task_cloud_sync_state_t *sync_state)
  * mapping the new stream reads as the old one did. */
 static void task_cloud_sync_fetched_lend(task_cloud_sync_fetch_state_t *rec)
 {
-   char   tmp[PATH_MAX_LENGTH];
    RFILE *lent;
 
    if (     filestream_get_size(rec->file) < CS_HASH_CHUNK
-         || !task_cloud_sync_fetching_path(tmp, sizeof(tmp),
-               rec->local)
          || filestream_flush(rec->file) != 0)
       return;
-   if (!(lent = filestream_open(tmp, RETRO_VFS_FILE_ACCESS_READ,
+   if (!(lent = filestream_open(rec->fetching, RETRO_VFS_FILE_ACCESS_READ,
                RETRO_VFS_FILE_ACCESS_HINT_FREQUENT_ACCESS)))
       return;
    filestream_close(rec->file);
@@ -1501,10 +1484,8 @@ static void task_cloud_sync_fetch_cb(void *user_data, const char *path, bool suc
 
 static void task_cloud_sync_fetch_server_file(task_cloud_sync_state_t *sync_state)
 {
-   size_t                         i;
-   char                           filename[PATH_MAX_LENGTH];
-   char                           fetching[PATH_MAX_LENGTH];
-   char                           directory[DIR_MAX_LENGTH];
+   size_t                         i, cap, _len;
+   const char                    *dir         = NULL;
    struct string_list            *dirlist     = sync_state->dirlist;
    struct item_file              *server_file = &sync_state->server_manifest->list[sync_state->server_idx];
    const char                    *key         = CS_FILE_KEY(server_file);
@@ -1544,18 +1525,15 @@ static void task_cloud_sync_fetch_server_file(task_cloud_sync_state_t *sync_stat
    }
    RARCH_LOG(CSPFX "Fetching %s.\n", key);
 
-   filename[0] = '\0';
    for (i = 0; dirlist && i < dirlist->size; i++)
    {
-      if (!string_starts_with(key, dirlist->elems[i].data))
-         continue;
-      fill_pathname_join_special(filename,
-            (const char*)dirlist->elems[i].userdata,
-            path, sizeof(filename));
-      pathname_conform_slashes_to_os(filename);
-      break;
+      if (string_starts_with(key, dirlist->elems[i].data))
+      {
+         dir = (const char*)dirlist->elems[i].userdata;
+         break;
+      }
    }
-   if (!*filename)
+   if (!dir)
    {
       /* how did this end up here? we don't know where to put it... */
       RARCH_WARN(CSPFX "Don't know where to put %s!\n", key);
@@ -1564,14 +1542,10 @@ static void task_cloud_sync_fetch_server_file(task_cloud_sync_state_t *sync_stat
       return;
    }
 
-   if (task_cloud_sync_defer_live_savefile(sync_state, key, filename,
-            CS_FILE_HASH(server_file)))
-      return;
-
-   fill_pathname_basedir(directory, filename, sizeof(directory));
-   path_mkdir(directory);
-   fetch_state = (task_cloud_sync_fetch_state_t*)malloc(sizeof(task_cloud_sync_fetch_state_t));
-   if (!fetch_state)
+   /* Both paths in the state's own block, built in place */
+   cap = strlen(dir) + strlen(path) + 2;
+   if (!(fetch_state = (task_cloud_sync_fetch_state_t*)malloc(
+               sizeof(*fetch_state) + 2 * cap + STRLEN_CONST(CS_FETCHING_SUFFIX))))
    {
       RARCH_WARN(CSPFX "Wanted to fetch %s but failed to malloc.\n", key);
       task_cloud_sync_add_to_updated_manifest(sync_state, key, CS_FILE_HASH(server_file), true);
@@ -1580,9 +1554,26 @@ static void task_cloud_sync_fetch_server_file(task_cloud_sync_state_t *sync_stat
    }
    fetch_state->sync_state  = sync_state;
    fetch_state->server_file = server_file;
-   strlcpy(fetch_state->local, filename, sizeof(fetch_state->local));
-   if (     task_cloud_sync_fetching_path(fetching, sizeof(fetching), filename)
-         && cloud_sync_read(key, fetching, task_cloud_sync_fetch_cb, fetch_state))
+   fetch_state->local       = (char*)(fetch_state + 1);
+   fetch_state->fetching    = fetch_state->local + cap;
+   _len = fill_pathname_join_special(fetch_state->local, dir, path, cap);
+   pathname_conform_slashes_to_os(fetch_state->local);
+
+   if (task_cloud_sync_defer_live_savefile(sync_state, key,
+            fetch_state->local, CS_FILE_HASH(server_file)))
+   {
+      free(fetch_state);
+      return;
+   }
+
+   fill_pathname_basedir(fetch_state->fetching, fetch_state->local, cap);
+   path_mkdir(fetch_state->fetching);
+   memcpy(fetch_state->fetching, fetch_state->local, _len);
+   memcpy(fetch_state->fetching + _len, CS_FETCHING_SUFFIX,
+         sizeof(CS_FETCHING_SUFFIX));
+   if (     _len + STRLEN_CONST(CS_FETCHING_SUFFIX) < PATH_MAX_LENGTH
+         && cloud_sync_read(key, fetch_state->fetching,
+            task_cloud_sync_fetch_cb, fetch_state))
       task_cloud_sync_waiting_inc(sync_state);
    else
    {

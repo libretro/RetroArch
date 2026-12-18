@@ -287,6 +287,17 @@ jobs:
           timeout 60 ./cloudsync_path_safety_test
           echo "[pass] cloudsync_path_safety_test"
 
+      - name: Check the cloud sync task's stack frames (gcc, mingw-w64)
+        shell: bash
+        working-directory: samples/tasks/cloudsync
+        run: |
+          set -eu
+          # Its handler runs on a task worker: no frame over the tree's
+          # 4 KiB ceiling, on SysV and on the Windows x64 ABI.
+          make clean && make stack-check
+          make clean && make stack-check CC=x86_64-w64-mingw32-gcc
+          make clean >/dev/null
+
       - name: Build and run cloudsync_manifest_adds_test (ASan + UBSan, TSan)
         shell: bash
         working-directory: samples/tasks/cloudsync
