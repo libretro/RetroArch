@@ -4543,14 +4543,10 @@ size_t menu_setting_video_screen_display_repr(unsigned screen, char *s,
 static int setting_video_screen_display_step(rarch_setting_t *setting,
       bool right)
 {
-   char cur[VIDEO_WINDOW_DISPLAY_NAME_SIZE];
+   const char *first;
    const char *tok;
-   const char *end;
+   const char *prev = NULL;
    size_t _len;
-   unsigned i;
-   unsigned count = 0;
-   unsigned pos   = 0;
-   bool found     = false;
    bool off;
    char *value;
    if (!setting)
@@ -4566,28 +4562,35 @@ static int setting_video_screen_display_step(rarch_setting_t *setting,
       setting_video_screen_display_menu_build();
 #endif
    value = setting->value.target.string;
-   strlcpy(cur, value, sizeof(cur));
-   for (tok = setting->aux.values; ; tok = end + 1)
+   first = setting->aux.values;
+   /* The value stays valid until the choice is written below. */
+   for (tok = first; ; tok += _len + 1)
    {
-      end  = strchr(tok, '|');
-      _len = end ? (size_t)(end - tok) : strlen(tok);
-      if (!found && !strncmp(tok, cur, _len) && !cur[_len])
+      _len = strcspn(tok, "|");
+      if (_len < VIDEO_WINDOW_DISPLAY_NAME_SIZE &&
+          !strncmp(tok, value, _len) &&
+          (_len == VIDEO_WINDOW_DISPLAY_NAME_SIZE - 1 || !value[_len]))
       {
-         found = true;
-         pos   = count;
-      }
-      count++;
-      if (!end)
+         if (right)
+            tok = tok[_len] ? tok + _len + 1 : first;
+         else if (prev)
+            tok = prev;
+         else
+         {
+            const char *last = strrchr(first, '|');
+            tok = last ? last + 1 : first;
+         }
          break;
+      }
+      if (!tok[_len])
+      {
+         if (right)
+            tok = first;
+         break;
+      }
+      prev = tok;
    }
-   if (!found)
-      pos = right ? 0 : count - 1;
-   else
-      pos = right ? (pos + 1) % count : (pos + count - 1) % count;
-   for (tok = setting->aux.values, i = 0; i < pos; i++)
-      tok = strchr(tok, '|') + 1;
-   end  = strchr(tok, '|');
-   _len = end ? (size_t)(end - tok) : strlen(tok);
+   _len = strcspn(tok, "|");
    if (_len >= setting->size)
       _len = setting->size - 1;
    memcpy(value, tok, _len);

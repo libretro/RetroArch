@@ -5283,21 +5283,19 @@ static bool video_thread_frame(void *data, const void *frame_,
                   thr->frame.slot[slot].menu_msgbox;
          }
 #endif
-         /* The text belongs to the main thread's buffer, which it
-          * rewrites next frame: this frame keeps its own copy. */
-         if (video_info->stat_text_len)
+         /* The formatter already counted the bytes. Keep a snapshot
+          * while the main thread builds the next statistics overlay. */
          {
-            size_t _len = strlcpy(thr->frame.slot[slot].stat_text,
-                  video_info->stat_text,
-                  sizeof(thr->frame.slot[slot].stat_text));
-            if (_len >= sizeof(thr->frame.slot[slot].stat_text))
-               _len = sizeof(thr->frame.slot[slot].stat_text) - 1;
-            thr->frame.slot[slot].video_info.stat_text_len = _len;
+            char *dst   = thr->frame.slot[slot].stat_text;
+            size_t len  = video_info->stat_text_len;
+            if (len >= sizeof(thr->frame.slot[slot].stat_text))
+               len = sizeof(thr->frame.slot[slot].stat_text) - 1;
+            if (len)
+               memcpy(dst, video_info->stat_text, len);
+            dst[len] = '\0';
+            thr->frame.slot[slot].video_info.stat_text     = dst;
+            thr->frame.slot[slot].video_info.stat_text_len = len;
          }
-         else
-            thr->frame.slot[slot].stat_text[0]             = '\0';
-         thr->frame.slot[slot].video_info.stat_text        =
-            thr->frame.slot[slot].stat_text;
 #ifdef HAVE_VIDEO_WINDOWS
          if (video_info->windows)
             video_thread_windows_slot(thr, slot, video_info->windows);

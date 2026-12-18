@@ -14121,8 +14121,9 @@ static bool video_driver_frame_present(const void *data, unsigned width,
          static float fps_text_val = -1.0f;
          if (last_fps != fps_text_val)
          {
-            snprintf(fps_text, sizeof(fps_text), "FPS: %6.2f", last_fps);
-            fps_len = strlen(fps_text);
+            int written = snprintf(fps_text, sizeof(fps_text), "FPS: %6.2f", last_fps);
+            fps_len = (size_t)written < sizeof(fps_text)
+                  ? (size_t)written : strlen(fps_text);
             fps_text_val = last_fps;
          }
          /* Borrow cached single-field lines. Only compose into the
@@ -14180,10 +14181,11 @@ static bool video_driver_frame_present(const void *data, unsigned width,
             uint64_t used_memory  = (total_memory > free_memory)
                                   ? (total_memory - free_memory)
                                   : 0;
-            snprintf(mem_text, sizeof(mem_text), "MEM: %.2f/%.2fMB",
+            int written = snprintf(mem_text, sizeof(mem_text), "MEM: %.2f/%.2fMB",
                   used_memory  / (1024.0f * 1024.0f),
                   total_memory / (1024.0f * 1024.0f));
-            mem_len = strlen(mem_text);
+            mem_len = (size_t)written < sizeof(mem_text)
+                  ? (size_t)written : strlen(mem_text);
             last_memory_count = video_st->frame_count;
          }
 
@@ -14292,25 +14294,26 @@ static bool video_driver_frame_present(const void *data, unsigned width,
          switch (video_info.time_show)
          {
             case TIME_SHOW_HM:
-               strftime(time_text, sizeof(time_text), "%H:%M", &tm_);
+               time_len = strftime(time_text, sizeof(time_text), "%H:%M", &tm_);
                time_update_interval = (60 - tm_.tm_sec) * 1000000;
                break;
             case TIME_SHOW_HMS:
-               strftime(time_text, sizeof(time_text), "%H:%M:%S", &tm_);
+               time_len = strftime(time_text, sizeof(time_text), "%H:%M:%S", &tm_);
                time_update_interval = 500000;
                break;
             case TIME_SHOW_HM_AMPM:
-               strftime_am_pm(time_text, sizeof(time_text), "%I:%M %p", &tm_);
+               time_len = strftime_am_pm(time_text, sizeof(time_text), "%I:%M %p", &tm_);
                time_update_interval = (60 - tm_.tm_sec) * 1000000;
                break;
             case TIME_SHOW_HMS_AMPM:
-               strftime_am_pm(time_text, sizeof(time_text), "%I:%M:%S %p", &tm_);
+               time_len = strftime_am_pm(time_text, sizeof(time_text), "%I:%M:%S %p", &tm_);
                time_update_interval = 500000;
                break;
          }
 
          time_text[sizeof(time_text) - 1] = '\0';
-         time_len = strlen(time_text);
+         if (!time_len)
+            time_text[0] = '\0';
          next_time_update = new_time + time_update_interval;
       }
 

@@ -2133,7 +2133,7 @@ static int filebrowser_parse(
                FILE_TYPE_USE_DIRECTORY, 0, 0);
          break;
       default:
-         if (exts && memchr(exts, '/', strlen(exts) + 1))
+         if (exts && strchr(exts, '/'))
             menu_entries_prepend(info_list,
                   msg_hash_to_str(MENU_ENUM_LABEL_VALUE_USE_THIS_DIRECTORY),
                   MENU_ENUM_LABEL_USE_THIS_DIRECTORY_STR,
@@ -8058,8 +8058,7 @@ static unsigned menu_displaylist_parse_cores(menu_handle_t *menu,
 
       menu_entries_get_last_stack(&dir, NULL, NULL, NULL, NULL);
 
-      fill_pathname_join_special(buf, dir, "", sizeof(buf));
-      _len                           = strlen(buf);
+      _len = fill_pathname_join_special(buf, dir, "", sizeof(buf));
       list_size                      = info->list->size;
 
       for (i = 0; i < list_size; i++)
@@ -8302,6 +8301,7 @@ static bool menu_displaylist_parse_playlist_manager_settings(
    const char *playlist_file    = NULL;
    playlist_t *playlist         = NULL;
    const char *menu_driver      = menu_driver_ident();
+   size_t path_len;
 
    if (!playlist_path || !*playlist_path)
       return false;
@@ -8323,19 +8323,20 @@ static bool menu_displaylist_parse_playlist_manager_settings(
       return false;
 
    /* Check whether this is a content history playlist */
+   path_len = strlen(playlist_path);
    is_content_history = string_ends_with_size(
-         playlist_path, "_history.lpl", strlen(playlist_path),
+         playlist_path, "_history.lpl", path_len,
          STRLEN_CONST("_history.lpl"));
-   is_media_history   =
+   is_media_history   = is_content_history && (
             string_ends_with_size(
-               playlist_path, "_image_history.lpl", strlen(playlist_path),
+               playlist_path, "_image_history.lpl", path_len,
                STRLEN_CONST("_image_history.lpl"))
          || string_ends_with_size(
-               playlist_path, "_music_history.lpl", strlen(playlist_path),
+               playlist_path, "_music_history.lpl", path_len,
                STRLEN_CONST("_music_history.lpl"))
          || string_ends_with_size(
-               playlist_path, "_video_history.lpl", strlen(playlist_path),
-               STRLEN_CONST("_video_history.lpl"));
+               playlist_path, "_video_history.lpl", path_len,
+               STRLEN_CONST("_video_history.lpl")));
 
    /* Label display mode */
    menu_entries_append(list,

@@ -417,6 +417,30 @@ char *find_last_slash(const char *str)
 #endif
 }
 
+/* The join already knows the stored length. On Windows only the
+ * last separator determines which style to append. */
+static size_t fill_pathname_slash_len(char *s, size_t len, size_t used)
+{
+   char slash = PATH_DEFAULT_SLASH_C();
+   if (used + 2 > len)
+      return used;
+#ifdef _WIN32
+   {
+      size_t i = used;
+      while (i && s[i - 1] != '/' && s[i - 1] != '\\')
+         i--;
+      if (i)
+         slash = s[i - 1];
+   }
+#endif
+   if (!used || s[used - 1] != slash)
+   {
+      s[used++] = slash;
+      s[used]   = '\0';
+   }
+   return used;
+}
+
 /**
  * fill_pathname_slash:
  * @s                  : path
@@ -427,26 +451,7 @@ char *find_last_slash(const char *str)
  **/
 size_t fill_pathname_slash(char *s, size_t len)
 {
-   size_t _len         = strlen(s);
-   char *last_slash    = find_last_slash(s);
-   if (!last_slash)
-   {
-      if (_len + 2 <= len)
-      {
-         s[  _len]     = PATH_DEFAULT_SLASH_C();
-         s[++_len]     = '\0';
-      }
-   }
-   else if (last_slash != (s + _len - 1))
-   {
-      /* Try to preserve slash type. */
-      if (_len + 2 <= len)
-      {
-         s[  _len]     = last_slash[0];
-         s[++_len]     = '\0';
-      }
-   }
-   return _len;
+   return fill_pathname_slash_len(s, len, strlen(s));
 }
 
 /**
@@ -1237,7 +1242,7 @@ size_t fill_pathname_join(char *s, const char *dir,
       _len     = 0;
 
    if (_len)
-      _len     = fill_pathname_slash(s, len);
+      _len     = fill_pathname_slash_len(s, len, _len);
    return _len + strlcpy(s + _len, path, len - _len);
 }
 
