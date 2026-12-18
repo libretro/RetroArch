@@ -47,7 +47,7 @@ typedef struct DiscordRichPresence
    const char *details;        /* max 128 bytes */
    int64_t     startTimestamp;
    int64_t     endTimestamp;
-   const char *largeImageKey;  /* max 32  bytes */
+   const char *largeImageKey;  /* asset key or external URL */
    const char *largeImageText; /* max 128 bytes */
    const char *smallImageKey;  /* max 32  bytes */
    const char *smallImageText; /* max 128 bytes */
@@ -127,6 +127,7 @@ struct discord_state
 
    char self_party_id[128];
    char peer_party_id[128];
+   char join_secret[128];
    char user_name[344];
    char user_avatar[344];
 
@@ -135,7 +136,7 @@ struct discord_state
    char cheevos_badge_url[256];
 #endif
    char game_state[128];
-   char game_image_key[32];
+   char game_image_key[256];
    char game_image_text[128];
 
    bool ready;
