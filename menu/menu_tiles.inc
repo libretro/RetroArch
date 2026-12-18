@@ -606,6 +606,10 @@ static void menu_tiles_drag_thumb(int y, bool down)
          int offset = y - (int)tiles.header - height / 2;
          tiles_thumb_origin = MAX(0, MIN(offset, travel)) * last;
       }
+      /* A second finger can still cancel a touch. Wait for a drag
+       * or a completed tap before moving the viewport. */
+      if (menu_state_get_ptr()->input_state.pointer.type == MENU_POINTER_TOUCHSCREEN)
+         return;
    }
    position = tiles_thumb_origin + (y - tiles_y) * last;
    position = MAX(0, MIN(position, last * travel));
@@ -952,6 +956,9 @@ bool menu_tiles_pointer(int x, int y, unsigned dims, bool down,
          tiles_scrolled = true;
          menu_tiles_drag_thumb(y, true);
       }
+      else if (st->input_state.pointer.type == MENU_POINTER_TOUCHSCREEN &&
+            !(st->input_state.pointer.flags & MENU_INP_PTR_FLG_DRAGGED))
+         menu_tiles_drag_thumb(tiles_y, false);
       return true;
    }
    if (hit <= TILE_PATH_HIT || (!down && pressed <= TILE_PATH_HIT))

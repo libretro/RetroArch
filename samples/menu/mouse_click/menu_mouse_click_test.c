@@ -1041,10 +1041,22 @@ static void lane_tiles(const char *driver, const char *fixture)
    frames(2);
    CHECK(!menu_tiles_activation_visible(64, false), "drag stuck at bottom of track");
    touch_at(32400, -27500);
-   CHECK(menu_tiles_activation_visible(0, false), "track press missed first row");
+   held.second = true;
+   frames(2);
+   held.second = false;
+   lift_touch();
+   CHECK(!menu_tiles_activation_visible(0, false), "two fingers jumped the track");
+   touch_at(32400, -27500);
    touch_at(32400, -22000);
    lift_touch();
-   CHECK(!menu_tiles_activation_visible(0, false), "drag stuck at top of track");
+   CHECK(!menu_tiles_activation_visible(0, false) && menu_tiles_activation_visible(6, false),
+         "drag stuck at top of track");
+   touch_at(32400, 32600);
+   lift_touch();
+   CHECK(menu_tiles_activation_visible(64, false), "track tap missed last row");
+   touch_at(32400, -27500);
+   lift_touch();
+   CHECK(menu_tiles_activation_visible(0, false), "track tap missed first row");
    menu_tiles_action(MENU_ACTION_SCROLL_UP);
    frames(2);
 
