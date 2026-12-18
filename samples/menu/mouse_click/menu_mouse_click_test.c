@@ -1017,6 +1017,13 @@ static void lane_tiles(const char *driver, const char *fixture)
    lift_touch();
    CHECK(stack_depth() == depth, "horizontal drag opened a folder");
 
+   /* A hold with a little finger movement is still not a tap. */
+   touch_at(31600, -31400);
+   touch_at(31700, -31300);
+   frames(MENU_INPUT_PRESS_TIME_LONG / FRAME_US + 5);
+   lift_touch();
+   CHECK(menu_tiles_grid_active(), "long press switched views");
+
    /* A second contact cancels even a stationary press on the view button. */
    touch_at(31600, -31400);
    held.second = true;

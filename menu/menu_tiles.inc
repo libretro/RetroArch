@@ -880,6 +880,13 @@ bool menu_tiles_pointer(int x, int y, unsigned dims, bool down,
          menu_tiles_drag(y, gesture);
       return true;
    }
+   /* Long presses select entries only. Releasing a hold over a
+    * header or sort control must not navigate or change settings. */
+   if (tiles.grid && !down && pressed < 0 && gesture == MENU_INPUT_GESTURE_LONG_PRESS)
+   {
+      *result = 0;
+      return true;
+   }
    if (hit <= TILE_PATH_HIT || (!down && pressed <= TILE_PATH_HIT))
    {
       *result = 0;
