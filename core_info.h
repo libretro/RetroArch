@@ -202,6 +202,10 @@ bool core_info_list_update_missing_firmware(core_info_ctx_firmware_t *info);
 bool core_info_find(const char *core_path,
       core_info_t **core_info);
 
+/* The core at exactly @path, not matched by file ID: an explicit core
+ * may share an installed core's ID. NULL if none. */
+core_info_t *core_info_find_path(const char *path);
+
 /* Writes the file id of 'core_filename' (no extension or
  * platform suffix) to 's'; returns its length */
 size_t core_info_get_file_id(const char *core_filename,

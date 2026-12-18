@@ -2534,27 +2534,8 @@ static core_info_t *content_firmware_find_core(const char *path, bool session)
          return core;
       return NULL;
    }
-   /* A session's explicit core may share an installed core's file ID. */
-   if (path && *path)
-   {
-      core_info_list_t *list = NULL;
-      if (core_info_get_list(&list) && list)
-      {
-         size_t i;
-         for (i = 0; i < list->count; i++)
-         {
-            core = core_info_get(list, i);
-            if (     core && core->path
-#ifdef _WIN32
-                  && string_is_equal_noncase(path, core->path)
-#else
-                  && string_is_equal(path, core->path)
-#endif
-               )
-               return core->firmware_count ? core : NULL;
-         }
-      }
-   }
+   if ((core = core_info_find_path(path)) && core->firmware_count)
+      return core;
    return NULL;
 }
 

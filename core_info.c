@@ -2668,6 +2668,27 @@ bool core_info_find(const char *core_path,
    return true;
 }
 
+core_info_t *core_info_find_path(const char *path)
+{
+   core_info_list_t *list = core_info_st.curr_list;
+   size_t i;
+   if (!list || !path || !*path)
+      return NULL;
+   for (i = 0; i < list->count; i++)
+   {
+      core_info_t *info = &list->list[i];
+      if (     info->path
+#ifdef _WIN32
+            && string_is_equal_noncase(path, info->path)
+#else
+            && string_is_equal(path, info->path)
+#endif
+         )
+         return info;
+   }
+   return NULL;
+}
+
 core_info_t *core_info_get(core_info_list_t *list, size_t i)
 {
    core_info_t *info = NULL;

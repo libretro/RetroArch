@@ -1058,31 +1058,9 @@ uintptr_t menu_session_setup_get_revision(void)
 }
 
 #if defined(CORE_INSTANCE_HAVE_CONSOLES) && defined(HAVE_DYNAMIC)
-static core_info_t *menu_session_setup_core_info(const char *path)
-{
-   core_info_list_t *list = NULL;
-   if (path && *path && core_info_get_list(&list) && list)
-   {
-      size_t i;
-      for (i = 0; i < list->count; i++)
-      {
-         core_info_t *core_info = core_info_get(list, i);
-         if (     core_info && core_info->path
-#ifdef _WIN32
-               && string_is_equal_noncase(path, core_info->path)
-#else
-               && string_is_equal(path, core_info->path)
-#endif
-            )
-            return core_info;
-      }
-   }
-   return NULL;
-}
-
 static void menu_session_setup_resolve_core_name(void)
 {
-   core_info_t *core_info = menu_session_setup_core_info(menu_session_setup.core_path);
+   core_info_t *core_info = core_info_find_path(menu_session_setup.core_path);
    if (core_info && !string_is_empty(core_info->display_name))
       strlcpy(menu_session_setup.core_name, core_info->display_name,
             sizeof(menu_session_setup.core_name));
@@ -1444,7 +1422,7 @@ bool menu_session_setup_seed_from_playlist(const char *content_path,
          playlist_resolve_path(PLAYLIST_LOAD, true,
                menu_session_setup.core_path,
                sizeof(menu_session_setup.core_path));
-         core_info = menu_session_setup_core_info(resolved);
+         core_info = core_info_find_path(resolved);
          if (     (core_info && (core_info->flags & CORE_INFO_FLAG_IS_INSTALLED))
                || menu_session_setup_queue_core_check(resolved))
          {
@@ -1502,7 +1480,7 @@ const char *menu_session_setup_supported_exts(void)
    if (!string_is_empty(core_path))
    {
 #if defined(CORE_INSTANCE_HAVE_CONSOLES) && defined(HAVE_DYNAMIC)
-      core_info = menu_session_setup_core_info(core_path);
+      core_info = core_info_find_path(core_path);
 #endif
       return core_info ? core_info->supported_extensions : NULL;
    }
