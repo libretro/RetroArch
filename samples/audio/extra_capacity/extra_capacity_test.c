@@ -446,6 +446,8 @@ static void check_multichannel_alignment(bool hq)
             CHECK(audio_driver_resampler_realloc(&st, hq));
             CHECK(st.resampler_hq == hq);
             CHECK(audio_driver_extra_prepare(&st, ch, 0, 127, source_float, lane));
+            if (!source_float && !lane && ch != 2)
+               CHECK(!st.extra.in_f && st.extra.in_i && st.extra.pair_in);
             for (pair = 0; pair < pairs; pair++)
             {
                reference[pair] = lane

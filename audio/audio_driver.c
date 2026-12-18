@@ -1668,7 +1668,8 @@ static bool audio_driver_extra_prepare(audio_driver_state_t *audio_st,
       unsigned channels, uint32_t positions, size_t frames, bool is_float, bool int16_path)
 {
    unsigned nres = (channels + 1) / 2, i;
-   bool need_float_input = is_float || !int16_path;
+   /* Wider integer inputs are widened while gathering each float pair. */
+   bool need_float_input = is_float || (!int16_path && channels == 2);
    bool need_pcm_input = !is_float || int16_path;
    /* Float extras may still need narrowing for an integer device. */
    bool need_pcm = int16_path || !(AUDIO_FLAGS_GET(audio_st) & AUDIO_FLAG_USE_FLOAT);
@@ -1881,8 +1882,6 @@ static void audio_driver_extra_resample(audio_driver_state_t *audio_st,
    /* the front path decided its format; the extras follow it */
    if (int16_path && audio_st->extra.is_float)
       convert_float_to_s16(audio_st->extra.in_i, audio_st->extra.in_f, input_frames * ch);
-   else if (!int16_path && !audio_st->extra.is_float)
-      convert_s16_to_float(audio_st->extra.in_f, audio_st->extra.in_i, input_frames * ch, 1.0f);
    /* One pair already has the resampler's interleaved stereo layout. */
    if (ch == 2)
    {
@@ -1900,6 +1899,9 @@ static void audio_driver_extra_resample(audio_driver_state_t *audio_st,
       else
       {
          struct resampler_data d;
+         if (!audio_st->extra.is_float)
+            convert_s16_to_float(audio_st->extra.in_f, audio_st->extra.in_i,
+                  input_frames * 2, 1.0f);
          d.data_in       = audio_st->extra.in_f;
          d.data_out      = audio_st->extra.out_f;
          d.input_frames  = input_frames;
@@ -1943,10 +1945,22 @@ static void audio_driver_extra_resample(audio_driver_state_t *audio_st,
       else
       {
          struct resampler_data d;
-         for (f = 0; f < input_frames; f++)
+         if (audio_st->extra.is_float)
          {
-            audio_st->extra.pair_in[2 * f]     = audio_st->extra.in_f[f * ch + c0];
-            audio_st->extra.pair_in[2 * f + 1] = audio_st->extra.in_f[f * ch + c1];
+            for (f = 0; f < input_frames; f++)
+            {
+               audio_st->extra.pair_in[2 * f]     = audio_st->extra.in_f[f * ch + c0];
+               audio_st->extra.pair_in[2 * f + 1] = audio_st->extra.in_f[f * ch + c1];
+            }
+         }
+         else
+         {
+            const float scale = 1.0f / 32768.0f;
+            for (f = 0; f < input_frames; f++)
+            {
+               audio_st->extra.pair_in[2 * f]     = audio_st->extra.in_i[f * ch + c0] * scale;
+               audio_st->extra.pair_in[2 * f + 1] = audio_st->extra.in_i[f * ch + c1] * scale;
+            }
          }
          d.data_in       = audio_st->extra.pair_in;
          d.data_out      = audio_st->extra.pair_out;
