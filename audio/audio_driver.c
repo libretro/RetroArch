@@ -4330,14 +4330,6 @@ static void audio_driver_extra_merge_layout_f32(audio_driver_state_t *audio_st,
    }
 }
 
-/* The device's own frame, which is the usual case. */
-static void audio_driver_extra_merge_f32(audio_driver_state_t *audio_st,
-      float *dev, size_t first, size_t frames)
-{
-   audio_driver_extra_merge_layout_f32(audio_st, dev, first, frames,
-         audio_st->out_layout, audio_st->out_channels);
-}
-
 static void audio_driver_extra_merge_s16(audio_driver_state_t *audio_st,
       int16_t *dev, size_t first, size_t frames)
 {
@@ -4587,15 +4579,16 @@ static INLINE bool audio_driver_has_quad_pairs(const audio_driver_state_t *audio
          audio_st->extra.positions == (AUDIO_LAYOUT_QUAD & ~AUDIO_LAYOUT_STEREO);
 }
 
-static INLINE bool audio_driver_has_full_surround(const audio_driver_state_t *st)
+static INLINE bool audio_driver_has_full_layout(const audio_driver_state_t *st,
+      uint32_t layout, unsigned channels)
 {
-   return (st->out_layout == AUDIO_LAYOUT_5POINT1 ||
-           st->out_layout == AUDIO_LAYOUT_5POINT1_SURROUND ||
-           st->out_layout == AUDIO_LAYOUT_7POINT1) &&
-         st->upmix.layout == st->out_layout &&
-         st->upmix.channels == st->out_channels &&
-         audio_driver_extra_prefix(st->extra.channels, st->out_channels,
-               st->extra.positions, st->out_layout) == 2;
+   return (layout == AUDIO_LAYOUT_5POINT1 ||
+           layout == AUDIO_LAYOUT_5POINT1_SURROUND ||
+           layout == AUDIO_LAYOUT_7POINT1) &&
+         st->upmix.layout == layout &&
+         st->upmix.channels == channels &&
+         audio_driver_extra_prefix(st->extra.channels, channels,
+               st->extra.positions, layout) == 2;
 }
 
 #ifdef __SSE2__
@@ -4626,7 +4619,7 @@ static const float *audio_stage_upmix_s16(audio_driver_state_t *audio_st, void *
       }
       return NULL;
    }
-   if (u->merge && audio_driver_has_full_surround(audio_st))
+   if (u->merge && audio_driver_has_full_layout(audio_st, audio_st->out_layout, audio_st->out_channels))
    {
       audio_upmix_discrete_s16(&audio_st->upmix, (int16_t*)dst,
             (const int16_t*)u->in + first * 2,
@@ -4638,6 +4631,31 @@ static const float *audio_stage_upmix_s16(audio_driver_state_t *audio_st, void *
    if (u->merge)
       audio_driver_extra_merge_s16(audio_st, (int16_t*)dst, first, n);
    return NULL;
+}
+
+/* The headphone renderer consumes virtual 5.1 even on a stereo device. */
+static void audio_driver_render_surround_f32(audio_driver_state_t *audio_st,
+      float *dst, size_t first, size_t n, const audio_stage_upmix_src_t *u,
+      uint32_t layout, unsigned channels)
+{
+   if (u->merge && audio_driver_has_full_layout(audio_st, layout, channels))
+   {
+      size_t offset = first * audio_st->extra.channels;
+      audio_upmix_discrete_f32(&audio_st->upmix, dst,
+            u->floating ? (const float*)u->in + first * 2 : NULL,
+            u->floating ? NULL : (const int16_t*)u->in + first * 2,
+            audio_st->extra.res_int16 ? NULL : audio_st->extra.read_f + offset,
+            audio_st->extra.res_int16 ? audio_st->extra.read_i + offset : NULL, n);
+      return;
+   }
+   if (u->floating)
+      audio_upmix_process(&audio_st->upmix, dst,
+            (const float*)u->in + first * 2, n);
+   else
+      audio_upmix_process_s16_to_float(&audio_st->upmix, dst,
+            (const int16_t*)u->in + first * 2, n);
+   if (u->merge)
+      audio_driver_extra_merge_layout_f32(audio_st, dst, first, n, layout, channels);
 }
 
 static const float *audio_stage_upmix_f32(audio_driver_state_t *audio_st, void *dst,
@@ -4663,24 +4681,8 @@ static const float *audio_stage_upmix_f32(audio_driver_state_t *audio_st, void *
       }
       return NULL;
    }
-   if (u->merge && audio_driver_has_full_surround(audio_st))
-   {
-      size_t offset = first * audio_st->extra.channels;
-      audio_upmix_discrete_f32(&audio_st->upmix, (float*)dst,
-            u->floating ? (const float*)u->in + first * 2 : NULL,
-            u->floating ? NULL : (const int16_t*)u->in + first * 2,
-            audio_st->extra.res_int16 ? NULL : audio_st->extra.read_f + offset,
-            audio_st->extra.res_int16 ? audio_st->extra.read_i + offset : NULL, n);
-      return NULL;
-   }
-   if (u->floating)
-      audio_upmix_process(&audio_st->upmix, (float*)dst,
-            (const float*)u->in + first * 2, n);
-   else
-      audio_upmix_process_s16_to_float(&audio_st->upmix, (float*)dst,
-            (const int16_t*)u->in + first * 2, n);
-   if (u->merge)
-      audio_driver_extra_merge_f32(audio_st, (float*)dst, first, n);
+   audio_driver_render_surround_f32(audio_st, (float*)dst, first, n, u,
+         audio_st->out_layout, audio_st->out_channels);
    return NULL;
 }
 
@@ -4726,25 +4728,13 @@ static ssize_t audio_driver_write_frames(audio_driver_state_t *audio_st,
       /* Headphones: stereo to a virtual 5.1 and back to two ears. */
       if (frames > audio_st->upmix_frames)
          frames = audio_st->upmix_frames;
-      if (stereo_is_float)
-         audio_upmix_process(&audio_st->upmix, audio_st->virt_buf, (const float*)stereo, frames);
-      else
-         audio_upmix_process_s16_to_float(&audio_st->upmix, audio_st->virt_buf,
-               (const int16_t*)stereo, frames);
-      /* The virtual 5.1 the binaural stage renders was, until here,
-       * always the upmix's guess at one: the stereo widened, with the
-       * rears a copy of the fronts at -3 dB. A core that delivered its
-       * own rears had them folded into that stereo and then invented
-       * again from it. Where the entry left the core's channels
-       * beside the fronts, they replace the invented ones - so what
-       * reaches the ears is the core's rear, placed behind the
-       * listener, rather than its front placed behind them. */
-      if (audio_st->extra.out_frames >= frames && audio_st->extra.channels)
-      {
-         audio_driver_extra_merge_layout_f32(audio_st, audio_st->virt_buf,
-               0, frames, AUDIO_LAYOUT_5POINT1, 6);
+      u.in = stereo;
+      u.floating = stereo_is_float;
+      u.merge = audio_st->extra.out_frames >= frames && audio_st->extra.channels;
+      audio_driver_render_surround_f32(audio_st, audio_st->virt_buf, 0, frames,
+            &u, AUDIO_LAYOUT_5POINT1, 6);
+      if (u.merge)
          audio_st->extra.out_frames = 0;
-      }
       /* the ears rendered where the driver lends, as many spans as it
        * takes */
       if (dev_float)
@@ -4786,7 +4776,7 @@ static ssize_t audio_driver_write_frames(audio_driver_state_t *audio_st,
       if (u.merge && !audio_st->extra.res_int16)
       {
 #ifdef __SSE2__
-         if (audio_driver_has_full_surround(audio_st) ||
+         if (audio_driver_has_full_layout(audio_st, audio_st->out_layout, audio_st->out_channels) ||
                (audio_driver_has_quad_pairs(audio_st) &&
                 audio_st->upmix.layout == AUDIO_LAYOUT_QUAD && audio_st->upmix.channels == 4))
             stage = audio_stage_narrow_surround;

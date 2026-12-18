@@ -936,6 +936,14 @@ static void check_integer_surround_merge(void)
    CHECK(!memcmp(reference, actual, sizeof(actual)));
 }
 
+/* The device's own frame, which is the usual case. */
+static void audio_driver_extra_merge_f32(audio_driver_state_t *audio_st,
+      float *dev, size_t first, size_t frames)
+{
+   audio_driver_extra_merge_layout_f32(audio_st, dev, first, frames,
+         audio_st->out_layout, audio_st->out_channels);
+}
+
 static void check_matching_surround_merge(void)
 {
    static audio_driver_state_t st;
@@ -1190,6 +1198,45 @@ static void check_quad_stages(void)
    }
 }
 
+static void check_virtual_surround_input(void)
+{
+   static audio_driver_state_t st;
+   audio_stage_upmix_src_t u;
+   audio_upmix_t reference;
+   int16_t pcm[12];
+   float src[12], expected[12], actual[12];
+   unsigned i, mode;
+   for (i = 0; i < 12; i++)
+   {
+      pcm[i] = (int16_t)(i * 1700 - 12000);
+      src[i] = pcm[i] / 65536.0f;
+   }
+   st.out_layout = AUDIO_LAYOUT_STEREO;
+   st.out_channels = 2;
+   st.extra.read_i = pcm;
+   st.extra.read_f = src;
+   st.extra.channels = 4;
+   st.extra.positions = AUDIO_LAYOUT_5POINT1_SURROUND & ~AUDIO_LAYOUT_STEREO;
+   CHECK(audio_upmix_init(&st.upmix, AUDIO_LAYOUT_5POINT1, 48000));
+   reference = st.upmix;
+   for (mode = 0; mode < 5; mode++)
+   {
+      u.merge = mode < 4;
+      u.floating = (mode & 1) != 0;
+      u.in = u.floating ? (const void*)src : (const void*)pcm;
+      st.extra.res_int16 = (mode & 2) != 0;
+      if (u.floating)
+         audio_upmix_process(&reference, expected, src, 2);
+      else
+         audio_upmix_process_s16_to_float(&reference, expected, pcm, 2);
+      if (u.merge)
+         audio_driver_extra_merge_layout_f32(&st, expected, 0, 2, AUDIO_LAYOUT_5POINT1, 6);
+      audio_driver_render_surround_f32(&st, actual, 0, 2, &u, AUDIO_LAYOUT_5POINT1, 6);
+      CHECK(!memcmp(actual, expected, sizeof(actual)));
+      CHECK(st.upmix.lfe_state == reference.lfe_state);
+   }
+}
+
 static void check_discrete_stages(void)
 {
    const uint32_t layouts[] = { AUDIO_LAYOUT_5POINT1,
@@ -1322,6 +1369,7 @@ int main(void)
    check_narrow_quad();
    check_narrow_surround();
 #endif
+   check_virtual_surround_input();
    check_discrete_stages();
    check_quad_stages();
    check_71_to_quad();
