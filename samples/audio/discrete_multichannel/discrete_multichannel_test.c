@@ -4471,6 +4471,8 @@ static void runtime_simd_case(void)
    CHECK(!memcmp(scalar, selected, sizeof(scalar)), "float dispatch changed fold");
    float_fold_dispatch_case(features, AUDIO_SPEAKER_FRONT_CENTER);
    float_fold_dispatch_case(features, AUDIO_LAYOUT_STEREO);
+   float_fold_dispatch_case(features, AUDIO_SPEAKER_FRONT_CENTER |
+         AUDIO_SPEAKER_LOW_FREQUENCY);
    float_fold_dispatch_case(features, AUDIO_LAYOUT_STEREO | AUDIO_SPEAKER_LOW_FREQUENCY);
    float_fold_dispatch_case(features, AUDIO_LAYOUT_STEREO | AUDIO_SPEAKER_FRONT_CENTER);
    float_fold_dispatch_case(features, AUDIO_LAYOUT_QUAD);

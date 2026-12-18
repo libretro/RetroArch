@@ -395,6 +395,19 @@ static INLINE __m128 downmix_small_pair_sse2(const float *a, const float *b,
 {
    __m128 acc = _mm_setzero_ps();
    __m128 xy;
+   if (n == 2)
+   {
+      /* Both frames fit in one load. Select the frame order while
+       * broadcasting each speaker to its two output lanes. */
+      xy = _mm_loadu_ps(reverse ? b : a);
+      if (reverse)
+      {
+         acc = _mm_add_ps(acc, _mm_mul_ps(_mm_shuffle_ps(xy, xy, 0x0a), g[0]));
+         return _mm_add_ps(acc, _mm_mul_ps(_mm_shuffle_ps(xy, xy, 0x5f), g[1]));
+      }
+      acc = _mm_add_ps(acc, _mm_mul_ps(_mm_shuffle_ps(xy, xy, 0xa0), g[0]));
+      return _mm_add_ps(acc, _mm_mul_ps(_mm_shuffle_ps(xy, xy, 0xf5), g[1]));
+   }
    if (n == 3)
    {
       /* Overlap the loads within the six samples. The later frame
@@ -687,20 +700,7 @@ static size_t downmix_f32_simd(float *out, int16_t *pcm, const float *in, size_t
     * for nonfinite samples. Under fast-math the unrolled additions
     * can be reassociated, so retain the original SIMD loop there. */
    if (n == 2)
-   {
-      for (; f + 2 <= frames; f += 2, in += 4)
-      {
-         size_t o = (reverse ? frames - f - 2 : f) * stride;
-         __m128 xy = _mm_loadu_ps(in);
-         __m128 acc = _mm_setzero_ps();
-         if (reverse)
-            xy = _mm_shuffle_ps(xy, xy, _MM_SHUFFLE(1, 0, 3, 2));
-         acc = _mm_add_ps(acc, _mm_mul_ps(_mm_shuffle_ps(xy, xy, 0xa0), g[0]));
-         acc = _mm_add_ps(acc, _mm_mul_ps(_mm_shuffle_ps(xy, xy, 0xf5), g[1]));
-         downmix_store_f32_sse2(out, pcm, o, stride, acc);
-      }
-      return f;
-   }
+      return downmix_small_sse2(out, pcm, in, frames, g, reverse, stride, 2);
    if (n == 3 && !pcm && !reverse)
    {
 #if defined(__GNUC__) && !defined(__clang__) && __GNUC__ >= 8
