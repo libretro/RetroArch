@@ -10253,7 +10253,11 @@ static int rgui_environ(
             struct video_viewport vp;
             unsigned i, x, y;
             int dx, dy;
-            if (!(rgui->drop_dims[0] | rgui->drop_dims[1])
+            gfx_thumbnail_path_data_t *path = menu_state_get_ptr()->thumbnail_path_data;
+            if (!path || !(rgui->flags & (RGUI_FLAG_IS_PLAYLIST | RGUI_FLAG_IS_QUICK_MENU | RGUI_FLAG_IS_EXPLORE_LIST))
+                  || !(config_get_ptr()->bools.menu_rgui_inline_thumbnails || (rgui->flags & RGUI_FLAG_IS_QUICK_MENU))
+                  || (rgui->flags & RGUI_FLAG_SHOW_FULLSCREEN_THUMBNAIL)
+                  || *rgui->savestate_thumbnail_file_path || rgui->media.settings_open
                   || menu_input_dialog_get_display_kb()
                   || (rgui->flags & RGUI_FLAG_SHOW_SCREENSAVER)
                   || !video_driver_get_viewport_info(&vp)
@@ -10274,6 +10278,24 @@ static int rgui_environ(
                      && y - VIDEO_POS_Y(rgui->drop_pos[i]) < VIDEO_SCALE_H(rgui->drop_dims[i]))
                {
                   if (menu_thumbnail_replace(drop, thumb->path, menu_state_get_ptr()->thumbnail_path_data))
+                     rgui_refresh_thumbnail_image(rgui, 0, MENU_THUMBNAIL_REFRESH_CONTENT);
+                  return 0;
+               }
+            }
+            for (i = 0; i < 2; i++)
+            {
+               enum gfx_thumbnail_id id = i ? GFX_THUMBNAIL_LEFT : GFX_THUMBNAIL_RIGHT;
+               unsigned w = VIDEO_SCALE_W(rgui->mini_thumbnail_max_dims);
+               unsigned h = VIDEO_SCALE_H(rgui->mini_thumbnail_max_dims);
+               unsigned left = rgui->term_layout.start_x + rgui->term_layout.width * rgui->font_width_stride - w;
+               unsigned top = rgui->term_layout.start_y;
+               if ((i != 0) != config_get_ptr()->bools.menu_rgui_swap_thumbnails)
+                  top += rgui->term_layout.height * rgui->font_height_stride - h;
+               if (!(i ? rgui->mini_left_thumbnail.is_valid : rgui->mini_thumbnail.is_valid)
+                     && x - left < w && y - top < h && gfx_thumbnail_is_enabled(path, id)
+                     && gfx_thumbnail_update_path(path, id))
+               {
+                  if (menu_thumbnail_replace(drop, i ? path->left_path : path->right_path, path))
                      rgui_refresh_thumbnail_image(rgui, 0, MENU_THUMBNAIL_REFRESH_CONTENT);
                   return 0;
                }

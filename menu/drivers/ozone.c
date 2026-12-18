@@ -17139,6 +17139,20 @@ static int ozone_drop_sidebar_image(ozone_handle_t *ozone,
          || ozone->thumbnails.savestate.status == GFX_THUMBNAIL_STATUS_AVAILABLE
          || ozone->thumbnails.savestate.status == GFX_THUMBNAIL_STATUS_PENDING)
       return -1;
+   /* With neither image present the sidebar shows one placeholder
+    * above the metadata. It represents the primary enabled slot. */
+   if ((ozone->flags & OZONE_FLAG_NO_THUMBNAIL_AVAILABLE)
+         && !ozone_uses_cover_details(ozone)
+         && drop->x >= x && drop->x < x + w && drop->y >= y && drop->y < y + h)
+   {
+      enum gfx_thumbnail_id id = gfx_thumbnail_is_enabled(path, GFX_THUMBNAIL_RIGHT)
+            ? GFX_THUMBNAIL_RIGHT : GFX_THUMBNAIL_LEFT;
+      if (gfx_thumbnail_is_enabled(path, id) && gfx_thumbnail_update_path(path, id)
+            && menu_thumbnail_replace(drop, id == GFX_THUMBNAIL_RIGHT
+               ? path->right_path : path->left_path, path))
+         ozone_refresh_thumbnail_image(ozone, path->playlist_index, MENU_THUMBNAIL_REFRESH_CONTENT);
+      return 0;
+   }
    right = !ozone_uses_cover_details(ozone)
          && ozone->thumbnails.right.status != GFX_THUMBNAIL_STATUS_MISSING
          && gfx_thumbnail_is_enabled(path, GFX_THUMBNAIL_RIGHT);

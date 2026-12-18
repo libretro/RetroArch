@@ -4735,6 +4735,9 @@ bool menu_drop_hits_thumbnail(const struct menu_file_drop *drop,
       enum gfx_thumbnail_alignment alignment)
 {
    float dw, dh;
+   if (thumb->status == GFX_THUMBNAIL_STATUS_MISSING)
+      return drop->x >= x && drop->x < x + VIDEO_SCALE_W(box)
+            && drop->y >= y && drop->y < y + VIDEO_SCALE_H(box);
    if (!box || thumb->status != GFX_THUMBNAIL_STATUS_AVAILABLE || thumb->alpha <= 0.0f)
       return false;
    gfx_thumbnail_get_draw_dimensions(thumb, box, 1.0f, &dw, &dh);
@@ -4801,6 +4804,9 @@ bool menu_thumbnail_replace(const struct menu_file_drop *drop, const char *shown
    if (len > 0 && image_texture_load_buffer_request(&image, type, bytes,
             (size_t)len, &request, NULL, NULL) && image.pixels)
    {
+      fill_pathname_basedir(relative, dst, sizeof(relative));
+      if (!path_is_directory(relative) && !path_mkdir(relative))
+         goto end;
       if (type == IMAGE_TYPE_PNG)
          ok = filestream_write_file_atomic(dst, bytes, len);
       else if (filestream_atomic_temp_name(relative, sizeof(relative), dst))
@@ -4810,6 +4816,7 @@ bool menu_thumbnail_replace(const struct menu_file_drop *drop, const char *shown
          ok = filestream_finish_atomic_temp(dst, relative, ok) == 0;
       }
    }
+end:
    image_texture_free(&image);
    free(bytes);
    return ok;

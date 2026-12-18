@@ -4547,7 +4547,8 @@ static void xmb_refresh_system_tabs_list(xmb_handle_t *xmb)
 }
 
 /* Resolve the two side panels on release. No tracking while scrolling. */
-static int xmb_drop_side_image(xmb_handle_t *xmb, const struct menu_file_drop *drop)
+static int xmb_drop_side_image(xmb_handle_t *xmb, const struct menu_file_drop *drop,
+      bool include_empty)
 {
    settings_t *settings = config_get_ptr();
    gfx_thumbnail_path_data_t *path = menu_state_get_ptr()->thumbnail_path_data;
@@ -4566,9 +4567,9 @@ static int xmb_drop_side_image(xmb_handle_t *xmb, const struct menu_file_drop *d
          || menu_input_dialog_get_display_kb())
       return -1;
    right = xmb->show_thumbnails && gfx_thumbnail_is_enabled(path, GFX_THUMBNAIL_RIGHT)
-         && xmb->thumbnails.right.status == GFX_THUMBNAIL_STATUS_AVAILABLE;
+         && (xmb->thumbnails.right.status == GFX_THUMBNAIL_STATUS_AVAILABLE || include_empty);
    left = gfx_thumbnail_is_enabled(path, GFX_THUMBNAIL_LEFT)
-         && xmb->thumbnails.left.status == GFX_THUMBNAIL_STATUS_AVAILABLE;
+         && (xmb->thumbnails.left.status == GFX_THUMBNAIL_STATUS_AVAILABLE || include_empty);
    for (i = 0; i < 2; i++)
    {
       float w = rw, h = height - xmb->margins_screen_top - icon;
@@ -4598,7 +4599,9 @@ static int xmb_drop_side_image(xmb_handle_t *xmb, const struct menu_file_drop *d
             continue;
       }
       x += w * (1.0f - scale) * 0.5f;
-      if (w > 0 && h > 0 && menu_drop_hits_thumbnail(drop,
+      if ((!include_empty || (i ? xmb->thumbnails.left.status : xmb->thumbnails.right.status)
+               == GFX_THUMBNAIL_STATUS_MISSING)
+            && w > 0 && h > 0 && menu_drop_hits_thumbnail(drop,
                i ? &xmb->thumbnails.left : &xmb->thumbnails.right, x, y,
                VIDEO_SCALE_PACK((unsigned)(w * scale), (unsigned)(h * scale)),
                centre ? GFX_THUMBNAIL_ALIGN_CENTRE : GFX_THUMBNAIL_ALIGN_TOP))
@@ -4622,7 +4625,9 @@ static int xmb_environ(enum menu_environ_cb type, void *data, void *userdata)
    switch (type)
    {
       case MENU_ENVIRON_DROP_THUMBNAIL:
-         return xmb_drop_side_image(xmb, (const struct menu_file_drop*)data);
+         if (xmb_drop_side_image(xmb, (const struct menu_file_drop*)data, false) == 0)
+            return 0;
+         return xmb_drop_side_image(xmb, (const struct menu_file_drop*)data, true);
       case MENU_ENVIRON_OPEN_DVD:
          if (!menu_media_open_dvd_file(&xmb->thumbnails.left,
                   &xmb->thumbnails.right, (const char*)data)) return -1;
