@@ -249,6 +249,55 @@ static void resume_silence_case(void)
    commit_limit = span_cap = 0;
 }
 
+static void bounded_render_case(bool headphones)
+{
+   enum { frames = 2 * AUDIO_UPMIX_SCRATCH_FRAMES + 3 };
+   static audio_driver_state_t st;
+   static float input[frames * 2], speakers[frames * 6], ears[frames * 2];
+   static int16_t expected[frames * 6];
+   audio_driver_t driver = audio_null;
+   audio_upmix_t up;
+   audio_binaural_t binaural;
+   unsigned pass, channels = headphones ? 2 : 6;
+   size_t bytes = frames * channels * sizeof(int16_t);
+   memset(&st, 0, sizeof(st));
+   st.out_channels = channels;
+   st.out_layout = headphones ? AUDIO_LAYOUT_STEREO : AUDIO_LAYOUT_5POINT1;
+   st.virtualize = headphones;
+   st.upmix_frames = frames;
+   if (!audio_driver_alloc_upmix(&st, frames, channels) ||
+       !audio_upmix_init(&up, AUDIO_LAYOUT_5POINT1, 48000) ||
+       !audio_binaural_init(&binaural, AUDIO_LAYOUT_5POINT1, 48000))
+      abort();
+   for (pass = 0; pass < frames * 2; pass++)
+      input[pass] = source_f[pass % (FRAMES * 2)];
+   audio_upmix_process(&up, speakers, input, frames);
+   if (headphones)
+      audio_binaural_process(&binaural, ears, speakers, frames);
+   convert_float_to_s16(expected, headphones ? ears : speakers, frames * channels);
+   driver.lend_complete = false;
+   for (pass = 0; pass < 3; pass++)
+   {
+      audio_upmix_init(&st.upmix, AUDIO_LAYOUT_5POINT1, 48000);
+      audio_binaural_init(&st.binaural, AUDIO_LAYOUT_5POINT1, 48000);
+      driver.write_begin = pass ? test_begin : NULL;
+      driver.write_end = pass ? test_end : NULL;
+      captured_bytes = begin_calls = end_calls = write_calls = 0;
+      commit_limit = pass == 2 ? 17 : 0;
+      if (audio_driver_write_frames(&st, &driver, input, frames, true, false) != (ssize_t)bytes ||
+          captured_bytes != bytes || memcmp(captured, expected, bytes) ||
+          st.upmix.lfe_state != up.lfe_state || begin_calls != end_calls ||
+          (pass == 1 && (write_calls || end_calls != 3)))
+      {
+         printf("FAIL: bounded %u-channel render, pass %u\n", channels, pass);
+         failures++;
+      }
+   }
+   commit_limit = 0;
+   free(st.upmix_buf);
+   free(st.upmix_i16);
+}
+
 static void narrow_commit_case(void)
 {
    const float input[8] = { -1.0f, 0.1f, 0.2f, -0.3f, 0.4f, 0.5f, 0.6f, 1.0f };
@@ -540,6 +589,8 @@ int main(void)
 
    fit_case();
    narrow_commit_case();
+   bounded_render_case(false);
+   bounded_render_case(true);
    resume_silence_case();
    pause_tail_case(true);
    pause_tail_case(false);

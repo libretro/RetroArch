@@ -4478,6 +4478,14 @@ static const float *audio_stage_narrow(audio_driver_state_t *audio_st, void *dst
    return (const float*)src + first * 2;
 }
 
+/* Keep a whole conversion span live through write_end so a short commit
+ * can recover even a partially written PCM sample without rendering twice. */
+#define AUDIO_UPMIX_SCRATCH_FRAMES 1024
+static const float *audio_stage_upmix_f32_s16(audio_driver_state_t *audio_st,
+      void *dst, size_t first, size_t n, const void *src);
+static const float *audio_stage_binaural_s16(audio_driver_state_t *audio_st,
+      void *dst, size_t first, size_t n, const void *src);
+
 /* @frames of @stage into the driver's own buffer, in as many spans as
  * it lends - two where its ring wraps - rather than produced in the
  * stage's buffer and copied in by write(). Each span takes whole
@@ -4488,7 +4496,7 @@ static const float *audio_stage_narrow(audio_driver_state_t *audio_st, void *dst
  * bytes published and records how many frames are ready to write. */
 static size_t audio_driver_stage_spans(audio_driver_state_t *audio_st,
       const audio_driver_t *audio, audio_stage_t stage, const void *src,
-      size_t frames, size_t fb, uint8_t *own, size_t *staged)
+      size_t frames, size_t fb, uint8_t *own, size_t *staged, size_t span_limit)
 {
    size_t done = 0;
    if (!audio->write_begin || !audio->write_end || !frames || !fb)
@@ -4505,8 +4513,9 @@ static size_t audio_driver_stage_spans(audio_driver_state_t *audio_st,
    while (done < frames)
    {
       void  *region = NULL;
+      size_t request = frames - done;
       size_t got    = audio->write_begin(audio_st->context_audio_data,
-            (frames - done) * fb, &region);
+            (request < span_limit ? request : span_limit) * fb, &region);
       size_t n      = got / fb;
       const float *narrow_src;
       ssize_t written;
@@ -4555,14 +4564,22 @@ static ssize_t audio_driver_stage_write(audio_driver_state_t *audio_st,
       size_t frames, size_t fb, uint8_t *own, bool wait_room)
 {
    size_t staged = 0;
+   size_t span_limit = (stage == audio_stage_upmix_f32_s16 ||
+         stage == audio_stage_binaural_s16) ? AUDIO_UPMIX_SCRATCH_FRAMES : frames;
    size_t done = audio_driver_stage_spans(audio_st, audio, stage, src,
-         frames, fb, own, &staged);
+         frames, fb, own, &staged, span_limit);
    size_t bytes = frames * fb;
    ssize_t w;
    if (done == bytes)
       return (ssize_t)bytes;
-   if (stage && staged < frames)
-      stage(audio_st, own + staged * fb, staged, frames - staged, src);
+   while (stage && staged < frames)
+   {
+      size_t count = frames - staged;
+      if (count > span_limit)
+         count = span_limit;
+      stage(audio_st, own + staged * fb, staged, count, src);
+      staged += count;
+   }
    w = audio_driver_dev_write(audio_st, audio, own + done,
          bytes - done, wait_room);
    if (w < 0)
@@ -4690,7 +4707,7 @@ static const float *audio_stage_upmix_f32(audio_driver_state_t *audio_st, void *
 static const float *audio_stage_upmix_f32_s16(audio_driver_state_t *audio_st,
       void *dst, size_t first, size_t n, const void *src)
 {
-   float *wide = audio_st->upmix_buf + first * audio_st->out_channels;
+   float *wide = audio_st->upmix_buf;
    audio_stage_upmix_f32(audio_st, wide, first, n, src);
    convert_float_to_s16((int16_t*)dst, wide, n * audio_st->out_channels);
    return wide;
@@ -4787,7 +4804,7 @@ static const float *audio_stage_binaural_f32(audio_driver_state_t *audio_st,
 static const float *audio_stage_binaural_s16(audio_driver_state_t *audio_st,
       void *dst, size_t first, size_t n, const void *src)
 {
-   float *ears = audio_st->upmix_buf + first * 2;
+   float *ears = audio_st->upmix_buf;
    audio_driver_render_ears(audio_st, ears, first, n, (const audio_stage_upmix_src_t*)src);
    convert_float_to_s16((int16_t*)dst, ears, n * 2);
    return ears;
@@ -6852,14 +6869,15 @@ static bool audio_driver_alloc_upmix(audio_driver_state_t *st, size_t frames,
       unsigned channels)
 {
    bool floating = (AUDIO_FLAGS_GET(st) & AUDIO_FLAG_USE_FLOAT) != 0;
-   size_t samples = frames * channels;
-   st->upmix_buf = (float*)malloc(samples * sizeof(float));
+   size_t render_frames = !floating && frames > AUDIO_UPMIX_SCRATCH_FRAMES
+         ? AUDIO_UPMIX_SCRATCH_FRAMES : frames;
+   st->upmix_buf = (float*)malloc(render_frames * channels * sizeof(float));
    st->upmix_i16 = NULL;
    if (!st->upmix_buf)
       return false;
    if (!floating)
    {
-      st->upmix_i16 = (int16_t*)malloc(samples * sizeof(int16_t));
+      st->upmix_i16 = (int16_t*)malloc(frames * channels * sizeof(int16_t));
       if (!st->upmix_i16)
       {
          free(st->upmix_buf);
