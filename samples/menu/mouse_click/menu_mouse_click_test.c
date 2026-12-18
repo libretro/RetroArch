@@ -937,6 +937,14 @@ static void lift_touch(void)
    frames(2);
 }
 
+static void tiles_resize(unsigned dims)
+{
+   tiles_dims = dims;
+   video_driver_set_output_dims(dims);
+   if (!menu_state_get_ptr()->driver_ctx->set_texture)
+      disp_get_ptr()->framebuf_dims = dims;
+}
+
 /* Run each driver in a fresh process. The null video driver needs a
  * window size, but Pix16 still maps that window to its own framebuffer. */
 static void lane_tiles(const char *driver, const char *fixture)
@@ -949,10 +957,7 @@ static void lane_tiles(const char *driver, const char *fixture)
 
    CHECK(string_is_equal(st->driver_ctx->ident, driver),
          "requested %s, got %s", driver, st->driver_ctx->ident);
-   tiles_dims = VIDEO_SCALE_PACK(960, 720);
-   video_driver_set_output_dims(tiles_dims);
-   if (!st->driver_ctx->set_texture)
-      disp_get_ptr()->framebuf_dims = tiles_dims;
+   tiles_resize(VIDEO_SCALE_PACK(960, 720));
    settings->bools.menu_pointer_enable = true;
    settings->uints.menu_file_browser_view = MENU_FILE_BROWSER_VIEW_TILES;
 
@@ -973,6 +978,20 @@ static void lane_tiles(const char *driver, const char *fixture)
    depth = stack_depth();
    CHECK(menu_tiles_grid_active() && entries()->size == 65,
          "%s did not open the fixture in Tiles", driver);
+
+   /* A slow drag can be shorter than half a tall portrait cell. */
+   tiles_resize(VIDEO_SCALE_PACK(720, 960));
+   frames(3);
+   touch_at(-11000, 19000);
+   for (i = 1; i <= 18; i++)
+      touch_at(-11000, 19000 - (int)i * 520);
+   lift_touch();
+   CHECK(st->selection_ptr == 2 && stack_depth() == depth,
+         "slow portrait drag selected %u", (unsigned)st->selection_ptr);
+   menu_tiles_action(MENU_ACTION_SCROLL_UP);
+   frames(2);
+   tiles_resize(VIDEO_SCALE_PACK(960, 720));
+   frames(3);
 
    /* Refresh under a stationary finger. The first folder changes but
     * its cell, the parent directory and the row count stay the same. */
@@ -1148,10 +1167,7 @@ static void lane_tiles(const char *driver, const char *fixture)
    /* Rotate on the release frame, before the next layout pass. Pix16
     * keeps the same pointer framebuffer across the output resize. */
    touch_at(-6000, -19000);
-   tiles_dims = VIDEO_SCALE_PACK(720, 960);
-   video_driver_set_output_dims(tiles_dims);
-   if (!st->driver_ctx->set_texture)
-      disp_get_ptr()->framebuf_dims = tiles_dims;
+   tiles_resize(VIDEO_SCALE_PACK(720, 960));
    lift_touch();
    CHECK(stack_depth() == depth + 1, "rotation opened a folder on release");
    touch_at(12000, -19000);

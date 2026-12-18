@@ -861,7 +861,7 @@ static int menu_tiles_jump(struct menu_state *st, const char *path, int index)
 
 /* Keep the fractional row between updates. After the first half-row
  * step, require two thirds of a row to avoid jitter at the midpoint. */
-static void menu_tiles_drag(int y, enum menu_input_pointer_gesture gesture)
+static void menu_tiles_drag(int y, int release_step)
 {
    int height = (int)tiles.height;
    int delta = tiles_y - y;
@@ -872,12 +872,7 @@ static void menu_tiles_drag(int y, enum menu_input_pointer_gesture gesture)
       return;
    rows = (delta + (delta < 0 ? -bias : bias)) / height;
    if (!rows && !tiles_scrolled)
-   {
-      if (gesture == MENU_INPUT_GESTURE_SWIPE_UP)
-         rows = 1;
-      else if (gesture == MENU_INPUT_GESTURE_SWIPE_DOWN)
-         rows = -1;
-   }
+      rows = release_step;
    if (rows && menu_tiles_scroll(rows))
    {
       int moved = tiles_first_row >= first ? (int)(tiles_first_row - first)
@@ -940,10 +935,21 @@ bool menu_tiles_pointer(int x, int y, unsigned dims, bool down,
          && (tiles_scrolled || (st->input_state.pointer.flags & MENU_INP_PTR_FLG_DRAGGED)
             || abs(y-tiles_y) > (int)tiles.height/2))
    {
+      int release_step = 0;
       *result = 0;
+      if (gesture == MENU_INPUT_GESTURE_SWIPE_UP)
+         release_step = 1;
+      else if (gesture == MENU_INPUT_GESTURE_SWIPE_DOWN)
+         release_step = -1;
+      /* Tall portrait cells can exceed half the viewport. Let a slow
+       * vertical drag of one header height finish a single row on lift. */
+      else if (gesture == MENU_INPUT_GESTURE_NONE &&
+            abs(y - tiles_y) >= (int)tiles.header &&
+            abs(y - tiles_y) >= abs(x - tiles_press_x))
+         release_step = y < tiles_y ? 1 : -1;
       /* Without DPI data the driver releases at the original position. */
       if (!tiles_scrolled || (st->input_state.pointer.flags & MENU_INP_PTR_FLG_DRAGGED))
-         menu_tiles_drag(y, gesture);
+         menu_tiles_drag(y, release_step);
       return true;
    }
    /* Long presses select entries only. Releasing a hold over a
@@ -1312,7 +1318,7 @@ bool menu_tiles_update(struct menu_media_controls *media, unsigned dims, bool bl
             }
             else
             {
-               menu_tiles_drag(y, MENU_INPUT_GESTURE_NONE);
+               menu_tiles_drag(y, 0);
                if (tiles_scrolled)
                   tiles_press = MENU_TILES_EMPTY_PRESS;
             }
