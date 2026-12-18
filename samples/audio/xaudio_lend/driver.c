@@ -76,9 +76,8 @@ static HRESULT test_submit(IXAudio2SourceVoice *voice, const XAUDIO2_BUFFER *buf
 #undef IXAudio2SourceVoice_SubmitSourceBuffer
 #define IXAudio2SourceVoice_SubmitSourceBuffer test_submit
 
-/* Two completions 160 ms apart fit the 256 ms stall timeout only if
- * the first completion renews it. Advance a test clock so scheduler
- * delays on the host cannot change which deadline the writer sees. */
+/* Use a test clock so scheduler delays cannot change which deadline
+ * the writer sees. The second completion races the renewed timeout. */
 void complete_slot(void *stream);
 static void *progress_stream;
 static retro_time_t progress_time;
@@ -88,7 +87,10 @@ static bool test_wait(retro_eventcount_t *ec, int key, int64_t timeout)
 {
    if (progress_stream)
    {
+      bool completes_at_timeout = !notify_only && progress_time == 160000;
       int64_t interval = notify_only ? 20000 : 160000;
+      if (completes_at_timeout)
+         interval = 256000;
       if (timeout < interval || progress_time >= 320000)
       {
          progress_time += timeout;
@@ -96,6 +98,14 @@ static bool test_wait(retro_eventcount_t *ec, int key, int64_t timeout)
          return false;
       }
       progress_time += interval;
+      if (completes_at_timeout)
+      {
+         /* The wait expired, but OnBufferEnd ran before the writer
+          * could observe the queue. */
+         retro_eventcount_cancel_wait(ec);
+         complete_slot(progress_stream);
+         return false;
+      }
       if (notify_only)
          retro_eventcount_notify(ec);
       else

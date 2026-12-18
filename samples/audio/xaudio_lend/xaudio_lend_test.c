@@ -130,7 +130,7 @@ static bool completion_releases_one_slot(audio_driver_t *d, void *xa, size_t tot
       return false;
    if (wait_across_completions(xa, 2 * slot) != 2 * slot)
    {
-      check(false, "partial progress renews the writer timeout");
+      check(false, "a completion at the renewed timeout satisfies the writer");
       return false;
    }
    for (offset = 2 * slot; offset < total; offset += slot)
