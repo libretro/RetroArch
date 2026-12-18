@@ -18,6 +18,11 @@ static ULONG WINAPI release_ignored_pad(LPDIRECTINPUTDEVICE8 dev)
    return 0;
 }
 
+static HRESULT WINAPI unacquire_test_pad(LPDIRECTINPUTDEVICE8 dev)
+{
+   return DI_OK;
+}
+
 static HRESULT WINAPI create_ignored_pad(LPDIRECTINPUT8 ctx, REFGUID guid,
       LPDIRECTINPUTDEVICE8 *out_dev, LPUNKNOWN outer)
 {
@@ -28,7 +33,8 @@ static HRESULT WINAPI create_ignored_pad(LPDIRECTINPUT8 ctx, REFGUID guid,
    static IDirectInputDevice8AVtbl methods;
    static IDirectInputDevice8A dev;
 #endif
-   methods.Release = release_ignored_pad;
+   methods.Unacquire = unacquire_test_pad;
+   methods.Release   = release_ignored_pad;
    dev.lpVtbl      = &methods;
    *out_dev        = &dev;
    return DI_OK;

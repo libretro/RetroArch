@@ -139,7 +139,8 @@ static void dinput_enum_job_unref(struct dinput_enum_job *job)
 
    if (retro_atomic_fetch_sub_int(&job->refs, 1) != 1)
       return;
-   for (i = 0; i < MAX_USERS; i++)
+   /* An abandoned walk still owns the pads it accepted. */
+   for (i = 0; i < job->cnt; i++)
       dinput_pad_release(&job->pads[i]);
    if (job->ctx)
       IDirectInput8_Release(job->ctx);
@@ -157,13 +158,12 @@ void dinput_enum_job_poll(void)
    g_dinput_enum_job      = NULL;
    g_dinput_enum_inflight = false;
 
-   /* g_pads[] is empty: init() zeroed it and nothing else fills it.
-    * Move the pads over whole; the job gives up ownership. */
-   memcpy(g_pads, job->pads, sizeof(g_pads));
-   for (i = 0; i < MAX_USERS; i++)
+   /* Both drivers zero g_pads at init. Move only the accepted pads,
+    * then drop the job's ownership before either thread can free it. */
+   memcpy(g_pads, job->pads, job->cnt * sizeof(*g_pads));
+   for (i = 0; i < job->cnt; i++)
       dinput_pad_rebind_rumble(&g_pads[i]);
    g_joypad_cnt = job->cnt;
-   memset(job->pads, 0, sizeof(job->pads));
    job->cnt     = 0;
 
    job->done(job);
