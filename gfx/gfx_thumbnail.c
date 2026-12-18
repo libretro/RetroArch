@@ -1378,6 +1378,14 @@ void gfx_thumbnail_animate(gfx_thumbnail_t *thumbnail,
    enum image_type_enum type;
 
    gfx_thumbnail_anim_reap();
+#ifdef HAVE_MENU
+   if (thumbnail && thumbnail->reader)
+   {
+      if (gfx_spread_animate(thumbnail->reader,now))
+         gfx_thumbnail_scroll_spread(thumbnail,0);
+      return;
+   }
+#endif
 #ifdef HAVE_MENU_DVD
    gfx_dvd_player_reap();
    if (thumbnail && thumbnail->dvd_player)
@@ -2395,18 +2403,55 @@ static bool gfx_thumbnail_read_page(struct texture_image *image,struct rpdf *pdf
    return false;
 }
 
-bool gfx_thumbnail_read_view(struct texture_image *image,struct rpdf *pdf,
-      unsigned page,const char *path,const char *next_path,bool spread)
+static uint32_t gfx_spread_pixel(uint32_t color,bool swap_rb)
+{
+   if (!swap_rb) return color;
+   return (color&0xff00ff00u)|((color>>16)&255)|((color&255)<<16);
+}
+
+static bool gfx_spread_read_image(struct texture_image *image,struct rpdf *pdf,
+      unsigned page,const char *path,gfx_anim_preview_t **animation)
+{
+   if (animation && path && gfx_anim_preview_probe(path)==1)
+   {
+      gfx_anim_preview_t *session=gfx_anim_preview_open(path,1);
+      bool argb=false;
+      int delay;
+      const uint32_t *frame=gfx_anim_preview_next(session,&delay,&argb);
+      if (frame)
+      {
+         size_t i,n;
+         image->width=VIDEO_SCALE_W(session->dims);
+         image->height=VIDEO_SCALE_H(session->dims);
+         n=(size_t)image->width*image->height;
+         image->pixels=(uint32_t*)malloc(n*sizeof(*frame));
+         if (image->pixels)
+         {
+            for (i=0;i<n;i++)
+               image->pixels[i]=gfx_spread_pixel(frame[i],argb==image->supports_rgba);
+            gfx_anim_preview_rewind(session);
+            *animation=session;
+            return true;
+         }
+      }
+      gfx_anim_preview_close(session);
+   }
+   return gfx_thumbnail_read_page(image,pdf,page,path);
+}
+
+static bool gfx_thumbnail_compose_view(struct texture_image *image,struct rpdf *pdf,
+      unsigned page,const char *path,const char *next_path,bool spread,unsigned *split,gfx_anim_preview_t **animations)
 {
    struct texture_image other={0};
    uint32_t *pixels;
    unsigned x,y,left,right,w,h;
    double scale;
+   if (split) *split=0;
    other.supports_rgba=image->supports_rgba;
-   if (!gfx_thumbnail_read_page(image,pdf,page,path))
+   if (!gfx_spread_read_image(image,pdf,page,path,animations))
       return false;
    if (!spread || (pdf && page+1>=rpdf_pages(pdf)) || (!pdf && !next_path)) return true;
-   if (!gfx_thumbnail_read_page(&other,pdf,page+1,next_path))
+   if (!gfx_spread_read_image(&other,pdf,page+1,next_path,animations ? animations+1 : NULL))
    {
       image_texture_free(&other);
       return true;
@@ -2431,6 +2476,7 @@ bool gfx_thumbnail_read_view(struct texture_image *image,struct rpdf *pdf,
          for (x=0;x<left;x++) dst[x]=l[(uint64_t)x*image->width/left];
          for (x=0;x<right;x++) dst[left+4+x]=r[(uint64_t)x*other.width/right];
       }
+      if (split) *split=left;
       image_texture_free(image);
       image->pixels=pixels; image->width=w; image->height=h;
       image->supports_rgba=other.supports_rgba;
@@ -2439,6 +2485,19 @@ bool gfx_thumbnail_read_view(struct texture_image *image,struct rpdf *pdf,
    return true;
 }
 
+bool gfx_thumbnail_read_view(struct texture_image *image,struct rpdf *pdf,
+      unsigned page,const char *path,const char *next_path,bool spread)
+{
+   return gfx_thumbnail_compose_view(image,pdf,page,path,next_path,spread,NULL,NULL);
+}
+
+struct gfx_spread_animation
+{
+   gfx_anim_preview_t *session;
+   int64_t due;
+   unsigned x, width;
+};
+
 struct gfx_spread_reader
 {
    struct rpdf *pdf;
@@ -2446,13 +2505,76 @@ struct gfx_spread_reader
    unsigned count,start,width,height,first[2];
    double position;
    bool rgba;
+   struct gfx_spread_animation animations[2][2];
    struct texture_image rows[2];
    struct texture_image view;
 };
 
+static void gfx_spread_clear_animations(struct gfx_spread_reader *r,unsigned slot)
+{
+   unsigned i;
+   for (i=0;i<2;i++)
+      gfx_anim_preview_close(r->animations[slot][i].session);
+   memset(r->animations[slot],0,sizeof(r->animations[slot]));
+}
+
+bool gfx_spread_animate(struct gfx_spread_reader *r,int64_t now)
+{
+   unsigned row,side;
+   bool changed=false;
+   if (!r || !r->files) return false;
+   for (row=(unsigned)r->position;row<(unsigned)r->position+1u+(r->position>(unsigned)r->position);row++)
+   {
+      unsigned slot=row%2;
+      struct texture_image *image=&r->rows[slot];
+      for (side=0;side<2;side++)
+      {
+         struct gfx_spread_animation *a=&r->animations[slot][side];
+         gfx_anim_preview_t *session=a->session;
+         const uint32_t *frame=NULL;
+         bool argb=false;
+         int duration;
+         unsigned x,y,w,h;
+         if (!session || now<a->due) continue;
+         if (gfx_anim_preview_feed(session))
+         {
+            frame=gfx_anim_preview_next(session,&duration,&argb);
+            if (!frame)
+            {
+               gfx_anim_preview_rewind(session);
+               frame=gfx_anim_preview_next(session,&duration,&argb);
+            }
+         }
+         if (!frame)
+         {
+            gfx_anim_preview_close(session);
+            a->session=NULL;
+            continue;
+         }
+         w=VIDEO_SCALE_W(session->dims);
+         h=VIDEO_SCALE_H(session->dims);
+         for (y=0;y<image->height;y++)
+         {
+            const uint32_t *src=frame+(size_t)((uint64_t)y*h/image->height)*w;
+            uint32_t *dst=image->pixels+(size_t)y*image->width+a->x;
+            for (x=0;x<a->width;x++)
+            {
+               uint32_t c=src[(uint64_t)x*w/a->width];
+               dst[x]=gfx_spread_pixel(c,argb==r->rgba);
+            }
+         }
+         a->due=now+(int64_t)duration*1000;
+         changed=true;
+      }
+   }
+   return changed;
+}
+
 void gfx_spread_close(struct gfx_spread_reader *r)
 {
    if (!r) return;
+   gfx_spread_clear_animations(r,0);
+   gfx_spread_clear_animations(r,1);
    if (r->files) dir_list_free(r->files);
    image_texture_free(&r->rows[0]);
    image_texture_free(&r->rows[1]);
@@ -2488,13 +2610,23 @@ struct gfx_spread_reader *gfx_spread_open(struct rpdf *pdf,unsigned page,const c
 
 static struct texture_image *gfx_spread_row(struct gfx_spread_reader *r,unsigned row)
 {
-   unsigned first=r->start+row*2,slot=row%2;
+   gfx_anim_preview_t *sessions[2]={NULL,NULL};
+   unsigned first=r->start+row*2,slot=row%2,split,side;
    struct texture_image image={0};
    image.supports_rgba=r->rgba;
    if (r->first[slot]==first) return &r->rows[slot];
-   if (!gfx_thumbnail_read_view(&image,r->pdf,first,r->files ? r->files->elems[first].data : NULL,
-         r->files && first+1<r->count ? r->files->elems[first+1].data : NULL,true))
+   if (!gfx_thumbnail_compose_view(&image,r->pdf,first,r->files ? r->files->elems[first].data : NULL,
+         r->files && first+1<r->count ? r->files->elems[first+1].data : NULL,true,&split,r->files ? sessions : NULL))
    { image_texture_free(&image); return NULL; }
+   if (!split) gfx_anim_preview_close(sessions[1]);
+   gfx_spread_clear_animations(r,slot);
+   for (side=0;r->files && side<(split ? 2u : 1u);side++)
+   {
+      struct gfx_spread_animation *a=&r->animations[slot][side];
+      a->session=sessions[side];
+      a->x=side ? split+4 : 0;
+      a->width=side ? image.width-a->x : (split ? split : image.width);
+   }
    image_texture_free(&r->rows[slot]);
    r->rows[slot]=image; r->first[slot]=first;
    return &r->rows[slot];
