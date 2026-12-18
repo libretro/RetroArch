@@ -1899,15 +1899,30 @@ static void check_wide_float_gain(void)
    audio_driver_state_t *st = &audio_driver_st;
    unsigned (*saved)(float *, const float *, unsigned, float) = audio_driver_scale_clamp;
    float input[257 * 6], scaled[257 * 6], expected[512 * 6];
+   static const unsigned counts[] = {257, 257, 63, 64, 65};
+   unsigned (*saved_wide)(float *, const float *, unsigned) = audio_driver_wide_clamp;
+   bool saved_gather = audio_driver_gather_avx2;
+   bool saved_clamp = audio_clamp_simd_enabled;
+   bool saved_upmix = audio_upmix_simd_enabled;
    size_t i, n, pass;
    for (i = 0; i < ARRAY_SIZE(input); i++)
    {
       input[i] = ((int)(i % 101) - 50) / 32.0f;
       scaled[i] = i % 6 < 2 ? input[i] * 0.75f : input[i];
    }
-   for (pass = 0; pass < 2; pass++)
+   for (pass = 0; pass < ARRAY_SIZE(counts); pass++)
    {
+      unsigned frames = counts[pass];
       CHECK(up(true, AUDIO_LAYOUT_5POINT1, true), "float gain stand-up");
+#if defined(__GNUC__) || defined(__clang__)
+      if (pass >= 2 && __builtin_cpu_supports("avx2"))
+      {
+         audio_upmix_simd_enabled = true;
+         audio_clamp_simd_enabled = true;
+         audio_driver_gather_avx2 = true;
+         audio_driver_wide_clamp = audio_driver_clamp_avx2;
+      }
+#endif
       if (pass)
       {
          st->input = 48000;
@@ -1915,9 +1930,9 @@ static void check_wide_float_gain(void)
       }
       st->volume_gain = 0.75f;
       audio_driver_scale_clamp = audio_driver_scale_clamp_sse2;
-      memset(st->multi_fold, 0xa5, sizeof(float) * 257 * 2);
-      audio_driver_sample_batch_multi_float(input, 257, 6, AUDIO_LAYOUT_5POINT1);
-      for (i = 0; i < sizeof(float) * 257 * 2; i++)
+      memset(st->multi_fold, 0xa5, sizeof(float) * frames * 2);
+      audio_driver_sample_batch_multi_float(input, frames, 6, AUDIO_LAYOUT_5POINT1);
+      for (i = 0; i < sizeof(float) * frames * 2; i++)
          if (((uint8_t*)st->multi_fold)[i] != 0xa5)
          {
             CHECK(0, "wide float gain staged fronts (unity %u)", (unsigned)pass);
@@ -1934,11 +1949,13 @@ static void check_wide_float_gain(void)
          st->input = 48000;
          st->src_ratio_orig = st->src_ratio_curr = 1.0;
       }
+      audio_driver_gather_avx2 = false;
+      audio_driver_wide_clamp = NULL;
       audio_driver_scale_clamp = NULL;
-      memset(st->multi_fold, 0xa5, sizeof(float) * 257 * 2);
-      memset(st->output_samples_buf, 0xa5, sizeof(float) * 257 * 2);
-      audio_driver_sample_batch_multi_float(scaled, 257, 6, AUDIO_LAYOUT_5POINT1);
-      for (i = 0; i < sizeof(float) * 257 * 2; i++)
+      memset(st->multi_fold, 0xa5, sizeof(float) * frames * 2);
+      memset(st->output_samples_buf, 0xa5, sizeof(float) * frames * 2);
+      audio_driver_sample_batch_multi_float(scaled, frames, 6, AUDIO_LAYOUT_5POINT1);
+      for (i = 0; i < sizeof(float) * frames * 2; i++)
          if (((uint8_t*)st->multi_fold)[i] != 0xa5 ||
                (pass && ((uint8_t*)st->output_samples_buf)[i] != 0xa5))
          {
@@ -1946,8 +1963,12 @@ static void check_wide_float_gain(void)
             break;
          }
       CHECK(n == cap_frames && !memcmp(cap, expected, n * 6 * sizeof(float)),
-            "wide float gain changed samples");
+            "wide float gain changed samples at %u frames", frames);
    }
+   audio_upmix_simd_enabled = saved_upmix;
+   audio_clamp_simd_enabled = saved_clamp;
+   audio_driver_gather_avx2 = saved_gather;
+   audio_driver_wide_clamp = saved_wide;
    audio_driver_scale_clamp = saved;
 }
 #endif
