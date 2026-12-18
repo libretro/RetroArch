@@ -4832,7 +4832,7 @@ static uint32_t rslc_p_expr(struct rslc_parser *p)
 /* A storage image's format qualifier, by its GLSL name. */
 static bool rslc_p_image_format(const char *s, uint32_t len, uint8_t *fmt)
 {
-   static const struct { const char *name; uint8_t fmt; } formats[] = {
+   static const struct { char name[15]; uint8_t fmt; } formats[] = {
       { "rgba32f", RSLC_IMGFMT_RGBA32F }, { "rgba16f", RSLC_IMGFMT_RGBA16F },
       { "r32f", RSLC_IMGFMT_R32F }, { "rgba8", RSLC_IMGFMT_RGBA8 },
       { "rg8", RSLC_IMGFMT_RG8 }, { "r8", RSLC_IMGFMT_R8 },
@@ -4847,8 +4847,13 @@ static bool rslc_p_image_format(const char *s, uint32_t len, uint8_t *fmt)
       { "rgba8ui", RSLC_IMGFMT_RGBA8UI }, { "r32ui", RSLC_IMGFMT_R32UI }
    };
    unsigned i;
+   /* The names are zero-padded. Check the last character and terminator
+    * to match the length without scanning each name. */
+   if (!len || len >= sizeof(formats[0].name))
+      return false;
    for (i = 0; i < sizeof(formats) / sizeof(formats[0]); i++)
-      if (strlen(formats[i].name) == len && !memcmp(s, formats[i].name, len))
+      if (formats[i].name[len - 1] && !formats[i].name[len]
+            && !memcmp(s, formats[i].name, len))
       {
          *fmt = formats[i].fmt;
          return true;
