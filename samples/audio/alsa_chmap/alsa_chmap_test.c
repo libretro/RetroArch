@@ -29,6 +29,7 @@ static unsigned failures = 0;
 static unsigned scr_max_channels = 8;
 static int      scr_map_n;            /* 0: no map */
 static int      scr_map[8];
+static int      check_period;
 static int      scr_first_short;      /* the first writei takes one frame */
 static int      scr_fake_hw;          /* type HW, so the mmap path opens */
 
@@ -113,7 +114,12 @@ int __wrap_snd_pcm_hw_params_test_channels(snd_pcm_t *pcm, snd_pcm_hw_params_t *
 snd_pcm_sframes_t __wrap_snd_pcm_writei(snd_pcm_t *pcm, const void *buf, snd_pcm_uframes_t size)
 {
    static const unsigned char *next;
-   (void)pcm;
+   if (check_period)
+   {
+      snd_pcm_uframes_t buffer, period;
+      CHECK(snd_pcm_get_params(pcm, &buffer, &period) == 0 && size <= period,
+            "writei staged more than a period");
+   }
    if (next)
    {
       CHECK(buf == next, "short-write retry did not advance to the remaining samples");
@@ -182,13 +188,14 @@ static void fill(unsigned char *p, unsigned frames, unsigned ch, bool flt)
       }
 }
 
-/* Three frames through write(), the first writei short; the card's
+/* Multiple periods through write(), the first writei short; the card's
  * channel k of frame f must carry frontend slot expect[k] of that
  * frame. */
 static void run(const char *what, uint32_t asked, unsigned expect_ch,
       uint32_t expect_layout, const unsigned *expect)
 {
-   unsigned char in[3 * 8 * 4];
+   enum { frames = 128 };
+   unsigned char in[frames * 8 * 4];
    unsigned new_rate = 0, f, k;
    bool flt;
    void *h;
@@ -197,7 +204,7 @@ static void run(const char *what, uint32_t asked, unsigned expect_ch,
    test_requested_layout = asked;
    got_bytes             = 0;
    scr_first_short       = 1;
-   h = audio_alsa.init("null", 48000, 64, &new_rate);
+   h = audio_alsa.init("null", 48000, 4, &new_rate);
    CHECK(h != NULL, "init failed");
    if (!h)
       return;
@@ -205,18 +212,23 @@ static void run(const char *what, uint32_t asked, unsigned expect_ch,
    CHECK(audio_alsa.layout(h) == expect_layout, "layout 0x%03x, 0x%03x expected",
          audio_alsa.layout(h), expect_layout);
    frame_bytes = expect_ch * (flt ? 4 : 2);
-   fill(in, 3, expect_ch, flt);
-   CHECK(audio_alsa.write(h, in, 3 * frame_bytes) == (ssize_t)(3 * frame_bytes),
-         "three frames were not taken");
-   CHECK(got_bytes == 3 * frame_bytes, "%u bytes reached the card, %u expected",
-         (unsigned)got_bytes, 3 * frame_bytes);
-   for (f = 0; f < 3 && got_bytes == 3 * frame_bytes; f++)
+   check_period = 0;
+   for (k = 0; k < expect_ch; k++)
+      if (expect[k] != k)
+         check_period = 1;
+   fill(in, frames, expect_ch, flt);
+   CHECK(audio_alsa.write(h, in, frames * frame_bytes) == (ssize_t)(frames * frame_bytes),
+         "multi-period write was incomplete");
+   CHECK(got_bytes == frames * frame_bytes, "%u bytes reached the card, %u expected",
+         (unsigned)got_bytes, frames * frame_bytes);
+   for (f = 0; f < frames && got_bytes == frames * frame_bytes; f++)
       for (k = 0; k < expect_ch; k++)
       {
          float v = sample_at(got, f * expect_ch + k, flt);
          CHECK(v == (float)(f * 10 + expect[k] + 1),
                "frame %u, card channel %u carries %g, slot %u expected", f, k, v, expect[k]);
       }
+   check_period = 0;
    audio_alsa.free(h);
 }
 

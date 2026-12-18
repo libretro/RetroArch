@@ -834,9 +834,8 @@ static void *alsa_init(const char *device, unsigned rate, unsigned latency,
       alsa->stage_frames = alsa->stream_info.buffer_frames;
       if (!alsa->stage_frames)
          alsa->stage_frames = 1024;
-      /* Packed mmap writes reorder directly into the PCM. Reserve one
-       * period for fallback and process larger writes a period at a time. */
-      if (alsa->stream_info.mmap && alsa->stream_info.period_frames
+      /* Drain one reordered period at a time for writei and mmap fallback. */
+      if (alsa->stream_info.period_frames
             && alsa->stream_info.period_frames < alsa->stage_frames)
          alsa->stage_frames = alsa->stream_info.period_frames;
       if (!(alsa->stage = (uint8_t*)malloc(alsa->stage_frames
