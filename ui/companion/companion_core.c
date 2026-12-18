@@ -1051,10 +1051,7 @@ const char *companion_core_option_value_label(companion_core_t *core, size_t i, 
    opt = &o->opts[i];
    if (!opt->vals || v >= opt->vals->size)
       return "";
-   if (opt->val_labels && v < opt->val_labels->size
-         && !string_is_empty(opt->val_labels->elems[v].data))
-      return opt->val_labels->elems[v].data;
-   return opt->vals->elems[v].data;
+   return core_option_value_label(opt, v);
 }
 
 size_t companion_core_option_current(companion_core_t *core, size_t i)

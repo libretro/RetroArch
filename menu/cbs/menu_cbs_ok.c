@@ -5277,8 +5277,8 @@ int action_ok_core_option_dropdown_list(const char *path,
 
    /* > Check whether option values correspond
     *   to a boolean toggle */
-   value_label_0 = option->val_labels->elems[0].data;
-   value_label_1 = option->val_labels->elems[1].data;
+   value_label_0 = core_option_value_label(option, 0);
+   value_label_1 = core_option_value_label(option, 1);
 
    if (   (!value_label_0 || !*value_label_0)
        || (!value_label_1 || !*value_label_1)

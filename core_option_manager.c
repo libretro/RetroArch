@@ -771,29 +771,23 @@ static struct string_list *core_option_manager_new_list(size_t count)
    return list;
 }
 
-/* Share the immutable values until a custom or localized label differs.
- * At that point copy the matching prefix into a separately owned list. */
-static bool core_option_manager_append_label(struct core_option *option,
+/* Only distinct display labels need storage. Values already belong to
+ * the manager, including those preceding the first custom label. */
+static bool core_option_manager_set_label(struct core_option *option,
       size_t index, size_t count, const char *value, const char *label)
 {
-   union string_list_elem_attr attr;
-   attr.i = 0;
-   label  = core_option_manager_parse_value_label(value, label);
-   if (!label || !*label)
-      label = value;
+   label = core_option_manager_parse_value_label(value, label);
+   if (!label || !*label || label == value || string_is_equal(label, value))
+      return true;
 
-   if (option->val_labels == option->vals)
+   if (!option->val_labels)
    {
-      size_t i;
-      if (label == value || string_is_equal(label, value))
-         return true;
-      if (!(option->val_labels = core_option_manager_new_list(count)))
+      option->val_labels = (char**)calloc(count, sizeof(*option->val_labels));
+      if (!option->val_labels)
          return false;
-      for (i = 0; i < index; i++)
-         if (!string_list_append(option->val_labels, option->vals->elems[i].data, attr))
-            return false;
    }
-   return string_list_append(option->val_labels, label, attr);
+   option->val_labels[index] = strdup(label);
+   return option->val_labels[index] != NULL;
 }
 
 /* Keep the key and description in one allocation. A legacy description
@@ -863,13 +857,12 @@ static bool core_option_manager_parse_variable(
    if (!option->vals)
       return false;
 
-   option->val_labels = option->vals;
    option->val_hashes = val_hashes;
    for (i = 0; i < option->vals->size; i++)
    {
       const char *value = option->vals->elems[i].data;
       val_hashes[i]     = core_option_manager_hash_string(value);
-      if (!core_option_manager_append_label(option, i, option->vals->size,
+      if (!core_option_manager_set_label(option, i, option->vals->size,
                value, NULL))
          return false;
    }
@@ -1127,7 +1120,6 @@ static bool core_option_manager_parse_option(
    /* Initialise string lists */
    attr.i             = 0;
    option->vals       = core_option_manager_new_list(num_vals);
-   option->val_labels = option->vals;
    option->val_hashes = val_hashes;
 
    if (!option->vals)
@@ -1151,7 +1143,7 @@ static bool core_option_manager_parse_option(
       /* > Set value hash */
       val_hashes[i] = core_option_manager_hash_string(value);
 
-      if (!core_option_manager_append_label(option, i, num_vals, value, value_label))
+      if (!core_option_manager_set_label(option, i, num_vals, value, value_label))
          return false;
 
       /* Check whether this value is the default setting */
@@ -1422,8 +1414,13 @@ void core_option_manager_free(core_option_manager_t *opt)
          if (option->info_categorized)
             free(option->info_categorized);
 
-         if (option->val_labels && option->val_labels != option->vals)
-            string_list_free(option->val_labels);
+         if (option->val_labels)
+         {
+            size_t j;
+            for (j = 0; j < option->vals->size; j++)
+               free(option->val_labels[j]);
+            free(option->val_labels);
+         }
          if (option->vals)
             string_list_free(option->vals);
 
@@ -1782,7 +1779,7 @@ const char *core_option_manager_get_val_label(core_option_manager_t *opt,
 
    option = (struct core_option*)&opt->opts[idx];
 
-   return option->val_labels->elems[option->index].data;
+   return core_option_value_label(option, option->index);
 }
 
 /**

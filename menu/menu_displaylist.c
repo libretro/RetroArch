@@ -3516,7 +3516,7 @@ static unsigned menu_displaylist_parse_core_option_dropdown_list(
    for (j = 0; j < (int)option->vals->size; j++)
    {
       const char *val_str       = option->vals->elems[j].data;
-      const char *val_label_str = option->val_labels->elems[j].data;
+      const char *val_label_str = core_option_value_label(option, j);
 
       if (val_label_str && *val_label_str)
       {

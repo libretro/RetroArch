@@ -33,7 +33,7 @@ SOURCES_C := \
 
 CFLAGS  += -std=gnu99 -O1 -g1 -Wall -Werror=implicit-function-declaration \
 	$(INCDIRS) -DRARCH_INTERNAL -DHAVE_CONFIGFILE -D_GNU_SOURCE
-LDFLAGS += -Wl,--wrap=string_list_append
+LDFLAGS += -Wl,--wrap=string_list_append -Wl,--wrap=strdup
 
 ifneq ($(SAN),)
    SANITIZER := $(SAN)

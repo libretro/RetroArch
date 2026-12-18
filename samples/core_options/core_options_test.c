@@ -65,6 +65,20 @@ bool __wrap_string_list_append(struct string_list *list, const char *elem,
    return __real_string_list_append(list, elem, attr);
 }
 
+/* Count copies of the fixture's distinct labels alongside value appends.
+ * Other strdup calls belong to configuration and map setup. */
+char *__real_strdup(const char *s);
+char *__wrap_strdup(const char *s)
+{
+   if (!strcmp(s, "Double") || !strcmp(s, "ON") || !strcmp(s, "OFF"))
+   {
+      append_calls++;
+      if (append_fail_at && append_calls == append_fail_at)
+         return NULL;
+   }
+   return __real_strdup(s);
+}
+
 static void fail_append(unsigned n)
 {
    append_calls   = 0;
@@ -168,12 +182,12 @@ static void t_v2(void)
    if (i != (size_t)-1)
    {
       CHECK(opt->opts[i].vals->size == 3, "t_res value count");
-      CHECK(opt->opts[i].val_labels->size == 3, "t_res label count");
-      CHECK(opt->opts[i].vals->cap == 3 && opt->opts[i].val_labels->cap == 3,
-            "t_res reserves only the defined slots");
-      CHECK(!strcmp(opt->opts[i].val_labels->elems[0].data, "320x240")
-            && !strcmp(opt->opts[i].val_labels->elems[2].data, "1280x960"),
-            "t_res keeps values before and after the custom label");
+      CHECK(opt->opts[i].vals->cap == 3, "t_res reserves only the defined slots");
+      CHECK(opt->opts[i].val_labels && !opt->opts[i].val_labels[0]
+            && !opt->opts[i].val_labels[2], "only custom labels are copied");
+      CHECK(core_option_value_label(&opt->opts[i], 0) == opt->opts[i].vals->elems[0].data
+            && core_option_value_label(&opt->opts[i], 2) == opt->opts[i].vals->elems[2].data,
+            "t_res borrows values before and after the custom label");
       CHECK(opt->opts[i].index == 1, "t_res default not applied");
       CHECK(!strcmp(core_option_manager_get_val(opt, i), "640x480"), "t_res value");
       CHECK(!strcmp(core_option_manager_get_val_label(opt, i), "Double"), "t_res label");
@@ -198,7 +212,7 @@ static void t_v2(void)
    {
       CHECK(opt->opts[i].vals->size == RETRO_NUM_CORE_OPTION_VALUES_MAX,
             "t_full value count");
-      CHECK(opt->opts[i].vals == opt->opts[i].val_labels, "t_full shares values");
+      CHECK(!opt->opts[i].val_labels, "t_full shares values");
       CHECK(opt->opts[i].index == 5, "t_full default");
       CHECK(core_option_manager_get_val_idx(opt, i, "127", &idx) && idx == 127,
             "t_full lookup of the last value");
@@ -216,7 +230,7 @@ static void t_v2_append_failures(void)
    unsigned n, total;
    core_option_manager_t *opt;
 
-   printf("   v2: every value/label append failing in turn\n");
+   printf("   v2: every value append and label copy failing in turn\n");
    build_v2();
    write_conf("");
 
@@ -269,7 +283,7 @@ static void t_legacy(void)
    if (i != (size_t)-1)
    {
       CHECK(opt->opts[i].desc && !strcmp(opt->opts[i].desc, "Mode"), "t_mode desc");
-      CHECK(opt->opts[i].vals == opt->opts[i].val_labels, "t_mode shares values");
+      CHECK(!opt->opts[i].val_labels, "t_mode shares values");
       CHECK(opt->opts[i].vals->size == 3, "t_mode value count");
       CHECK(opt->opts[i].index == 2, "t_mode config value not applied");
       CHECK(core_option_manager_get_val_idx(opt, i, "fast", &idx) && idx == 0,
@@ -281,7 +295,8 @@ static void t_legacy(void)
    if (i != (size_t)-1)
    {
       CHECK(opt->opts[i].desc == NULL, "t_nodesc was given a description");
-      CHECK(opt->opts[i].vals->cap == 0 && opt->opts[i].val_labels->cap == 2,
+      CHECK(opt->opts[i].vals->cap == 0 && opt->opts[i].val_labels && opt->opts[i].val_labels[0]
+            && opt->opts[i].val_labels[1],
             "t_nodesc packs values and reserves two translated labels");
       CHECK(!strcmp(core_option_manager_get_val_label(opt, i), "ON"),
             "t_nodesc label not sanitised");
@@ -303,7 +318,7 @@ static void t_legacy_append_failures(void)
    unsigned n, total;
    core_option_manager_t *opt;
 
-   printf("   legacy: every label append failing in turn\n");
+   printf("   legacy: every label copy failing in turn\n");
    write_conf("");
 
    fail_append(0);
