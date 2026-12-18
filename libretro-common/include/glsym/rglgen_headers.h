@@ -46,6 +46,20 @@
 #define GL_BGRA_EXT GL_BGRA
 #endif
 
+/* macOS gl3.h omits the legacy channel sizes queried by GL2
+ * when running with a compatibility context. */
+#ifndef GL_RED_BITS
+#define GL_RED_BITS 0x0D52
+#endif
+
+#ifndef GL_GREEN_BITS
+#define GL_GREEN_BITS 0x0D53
+#endif
+
+#ifndef GL_BLUE_BITS
+#define GL_BLUE_BITS 0x0D54
+#endif
+
 #ifndef GL_LUMINANCE_ALPHA
 #define GL_LUMINANCE_ALPHA 0x190A
 #endif
