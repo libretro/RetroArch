@@ -1980,7 +1980,7 @@ end:
 }
 
 /* WinRAR passes one extracted file. Its temporary directory identifies the
- * source process; recover the ZIP only during argument conversion at startup. */
+ * source process; recover the archive only during argument conversion at startup. */
 static char *frontend_win32_winrar_image(const char *image)
 {
    const char *component;
@@ -2043,7 +2043,10 @@ static char *frontend_win32_winrar_image(const char *image)
    for (i = 1; arguments && i < count; i++)
    {
       char *archive = utf16_to_utf8_string_alloc(arguments[i]);
-      if (archive && string_is_equal_noncase(path_get_extension(archive), "zip")
+      const char *ext = archive ? path_get_extension(archive) : NULL;
+      if (ext && (string_is_equal_noncase(ext, "zip")
+               || (string_is_equal_noncase(ext, "rar")
+                  && file_archive_get_rar_file_backend()))
             && path_is_valid(archive))
          result = frontend_win32_winrar_member(archive, image);
       free(archive);
