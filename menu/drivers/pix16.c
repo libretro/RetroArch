@@ -487,6 +487,7 @@ typedef struct
    retro_atomic_int_t media_states[3];
    unsigned media_dims;
    bool media_active, media_reopen, media_blank, media_wait_image;
+   bool tiles_active;
    char media_title[NAME_MAX_LENGTH];
    uint16_t *fb;              /* private frame or current drawing loan */
    size_t fb_stride;          /* pixels, including any driver padding */
@@ -11056,6 +11057,7 @@ static void pix16_finish_view(pix16_t *pix, gfx_display_t *disp, uint16_t *own)
       disp->flags &= ~GFX_DISP_FLAG_FB_DIRTY;
       video->poke->set_texture_frame(video->data, frame, false,
             disp->framebuf_dims, 1.0f);
+      pix->media_blank = false;
    }
    else
    {
@@ -11510,7 +11512,17 @@ static void pix16_render(void *data, unsigned dims, bool is_idle)
       return;
    if (menu_tiles_update(&pix->media, dims, pix->media_active || pix->media.settings_open,
             &pix->media_image, &pix->media_secondary))
+   {
+      /* Tiles draw directly behind the cached software menu texture. */
+      pix->tiles_active = true;
+      pix16_media_clear_browser(pix);
       return;
+   }
+   if (pix->tiles_active)
+   {
+      pix->tiles_active = false;
+      pix->flags |= PIX16_FLAG_FORCE_REDRAW;
+   }
    pix16_media_update(pix, dims);
    if (pix->media_active)
    {
@@ -12057,9 +12069,9 @@ static void pix16_set_texture(void *data)
    if (!pix || !pix->fb)
       return;
 
-   if (pix->media_active)
+   if (pix->tiles_active || pix->media_active)
    {
-      if (!pix->media_wait_image)
+      if (pix->tiles_active || !pix->media_wait_image)
          pix16_media_clear_browser(pix);
       return;
    }
