@@ -394,7 +394,8 @@ typedef struct
    rac3_encoder_t *encoder;
    unsigned stride;
    snd_pcm_uframes_t capacity;
-   uint8_t encoded[RAC3_MAX_FRAME_BYTES];
+   uint8_t *encoded;
+   size_t encoded_size;
    unsigned fill, pending;
    /* Gathered input frames, negative pending carrier frames, or ALSA_AC3_STOPPED. */
    retro_atomic_int_t buffered;
@@ -523,14 +524,13 @@ static size_t alsa_ac3_input_frames(size_t carrier_room)
 }
 
 static bool alsa_ac3_open_carrier(alsa_t *alsa, const char *name, unsigned rate,
-      unsigned latency, snd_pcm_uframes_t *period)
+      unsigned latency, snd_pcm_uframes_t *capacity, snd_pcm_uframes_t *period)
 {
-   alsa_ac3_t *a = alsa->ac3;
    if (snd_pcm_open(&alsa->pcm, name, SND_PCM_STREAM_PLAYBACK, SND_PCM_NONBLOCK
           | SND_PCM_NO_AUTO_RESAMPLE | SND_PCM_NO_AUTO_CHANNELS | SND_PCM_NO_AUTO_FORMAT) < 0 ||
        snd_pcm_set_params(alsa->pcm, SND_PCM_FORMAT_S16_LE, SND_PCM_ACCESS_RW_INTERLEAVED,
           2, rate, 0, (latency < 64 ? 64 : latency) * 1000) < 0 ||
-       snd_pcm_get_params(alsa->pcm, &a->capacity, period) < 0 || a->capacity < ALSA_AC3_FRAMES)
+       snd_pcm_get_params(alsa->pcm, capacity, period) < 0 || *capacity < ALSA_AC3_FRAMES)
       return false;
    {
       snd_pcm_sw_params_t *sw;
@@ -551,7 +551,9 @@ static bool alsa_ac3_init(alsa_t *alsa, const char *device, unsigned rate, unsig
    char name[256];
    uint32_t layout = alsa->requested_layout;
    unsigned channels, kbps;
-   snd_pcm_uframes_t period;
+   snd_pcm_uframes_t capacity, period;
+   rac3_encoder_t *encoder;
+   size_t encoded_size;
    alsa_ac3_t *a;
    if (rate != 32000 && rate != 44100)
       rate = 48000;
@@ -565,14 +567,9 @@ static bool alsa_ac3_init(alsa_t *alsa, const char *device, unsigned rate, unsig
    channels = audio_layout_channels(layout);
    if (!channels || channels > 6)
       return false;
-   a = (alsa_ac3_t*)calloc(1, sizeof(*a) + ALSA_AC3_FRAMES * channels * sizeof(float));
-   if (!a)
-      return false;
-   alsa->ac3 = a;
-   a->stride = channels * sizeof(float);
    if (latency > UINT_MAX / 1000)
       return false;
-   if (!alsa_ac3_open_carrier(alsa, name, rate, latency, &period))
+   if (!alsa_ac3_open_carrier(alsa, name, rate, latency, &capacity, &period))
    {
       if (rate == 48000)
          goto carrier_error;
@@ -582,15 +579,29 @@ static bool alsa_ac3_init(alsa_t *alsa, const char *device, unsigned rate, unsig
       alsa->pcm = NULL;
       rate = 48000;
       if (!alsa_ac3_device(device, rate, name, sizeof(name)) ||
-          !alsa_ac3_open_carrier(alsa, name, rate, latency, &period))
+          !alsa_ac3_open_carrier(alsa, name, rate, latency, &capacity, &period))
          goto carrier_error;
    }
    kbps = channels >= 5 ? 640 : channels >= 3 ? 448 : 256;
-   a->encoder = rac3_encoder_new(rate, layout == AUDIO_LAYOUT_QUAD
+   encoder = rac3_encoder_new(rate, layout == AUDIO_LAYOUT_QUAD
          ? AUDIO_LAYOUT_STEREO | AUDIO_SPEAKER_SIDE_LEFT | AUDIO_SPEAKER_SIDE_RIGHT
          : layout, kbps);
-   if (!a->encoder || rac3_encoder_frame_bytes(a->encoder) > sizeof(a->encoded))
+   if (!encoder)
       return false;
+   encoded_size = rac3_encoder_frame_bytes(encoder);
+   a = (alsa_ac3_t*)calloc(1, sizeof(*a) +
+         ALSA_AC3_FRAMES * channels * sizeof(float) + encoded_size);
+   if (!a)
+   {
+      rac3_encoder_free(encoder);
+      return false;
+   }
+   alsa->ac3       = a;
+   a->encoder      = encoder;
+   a->capacity     = capacity;
+   a->stride       = channels * sizeof(float);
+   a->encoded      = (uint8_t*)(a->input + ALSA_AC3_FRAMES * channels);
+   a->encoded_size = encoded_size;
    retro_atomic_int_init(&a->buffered, 0);
    if (new_rate)
       *new_rate = rate;
@@ -681,7 +692,7 @@ static ssize_t alsa_ac3_write(alsa_t *alsa, const void *buf, size_t len)
       a->fill += (unsigned)take;
       if (a->fill == ALSA_AC3_FRAMES)
       {
-         size_t n = rac3_encode_frame(a->encoder, pcm, a->encoded, sizeof(a->encoded));
+         size_t n = rac3_encode_frame(a->encoder, pcm, a->encoded, a->encoded_size);
          a->fill = 0;
          /* The encoder has consumed the input. Even a mono block of
           * floats holds one burst, and no new input is lent or copied
