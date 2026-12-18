@@ -309,6 +309,10 @@ bool menu_media_step_viewer(struct menu_media_controls *media,
          break;
       if (menu_media_viewer_row(&list->list[next], media->viewer_opened_on_movie))
       {
+         /* Manual browsing can skip between pictures and movies outside
+          * the playback queue. Rebuild it for the new selection. */
+         menu_media_queue_free(media->queue);
+         media->queue = NULL;
          menu_st->selection_ptr = next;
          if (menu_st->driver_ctx && menu_st->driver_ctx->navigation_set)
             menu_st->driver_ctx->navigation_set(menu_st->userdata, true);

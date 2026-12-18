@@ -29,7 +29,8 @@ typedef struct menu_tiles_theme
 void menu_tiles_list_header(int x, int y, int width, int height);
 bool menu_tiles_draw_path(const font_data_t *font, video_frame_info_t *info,
       int baseline, float scale, unsigned color, int search_hover_x);
-bool menu_tiles_update(unsigned dims, bool blocked,
+struct menu_media_controls;
+bool menu_tiles_update(struct menu_media_controls *media, unsigned dims, bool blocked,
       gfx_thumbnail_t *primary, gfx_thumbnail_t *secondary);
 bool menu_tiles_frame(video_frame_info_t *info, const font_data_t *font,
       uintptr_t cursor, float cursor_size, const menu_tiles_theme_t *theme);
@@ -51,7 +52,6 @@ unsigned menu_media_queue_directions(const menu_media_queue_t *queue);
 bool menu_media_queue_step(menu_media_queue_t *queue,
       struct menu_state *menu_st, int direction);
 
-struct menu_media_controls;
 void menu_media_viewer_begin(struct menu_media_controls *media,
       struct menu_state *menu_st);
 /* Consume vertical navigation among pictures and, for movie sessions, movies. */

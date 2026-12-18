@@ -8652,7 +8652,7 @@ static void xmb_render(void *data,
    if (!xmb)
       return;
 
-   if (menu_tiles_update(dims, xmb->show_fullscreen_thumbnails || xmb->show_screensaver
+   if (menu_tiles_update(&xmb->media, dims, xmb->show_fullscreen_thumbnails || xmb->show_screensaver
             || xmb->media.settings_open,
             &xmb->thumbnails.left, &xmb->thumbnails.right))
       return;

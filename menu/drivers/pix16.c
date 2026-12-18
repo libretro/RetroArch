@@ -11508,7 +11508,7 @@ static void pix16_render(void *data, unsigned dims, bool is_idle)
 
    if (!pix || !pix->fb)
       return;
-   if (menu_tiles_update(dims, pix->media_active || pix->media.settings_open,
+   if (menu_tiles_update(&pix->media, dims, pix->media_active || pix->media.settings_open,
             &pix->media_image, &pix->media_secondary))
       return;
    pix16_media_update(pix, dims);

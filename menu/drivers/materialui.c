@@ -5574,7 +5574,7 @@ static void materialui_render(void *data,
    menu_tiles_list_header(mui->icon_size, mui->sys_bar_height,
          (int)VIDEO_SCALE_W(dims) - (int)VIDEO_SCALE_W(materialui_visible_nav_dims(mui))
          - 2*(int)mui->icon_size, mui->title_bar_height);
-   if (menu_tiles_update(dims, (mui->flags & (MUI_FLAG_SHOW_FULLSCREEN_THUMBNAILS | MUI_FLAG_SHOW_SCREENSAVER))
+   if (menu_tiles_update(&mui->media, dims, (mui->flags & (MUI_FLAG_SHOW_FULLSCREEN_THUMBNAILS | MUI_FLAG_SHOW_SCREENSAVER))
             || mui->media.settings_open,
             mui->browser_thumbnail, NULL))
       return;

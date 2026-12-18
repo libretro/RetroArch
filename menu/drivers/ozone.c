@@ -13356,7 +13356,7 @@ static void ozone_render(void *data,
    if (!ozone)
       return;
 
-   if (menu_tiles_update(dims,
+   if (menu_tiles_update(&ozone->media, dims,
             (ozone->flags2 & OZONE_FLAG2_SHOW_FULLSCREEN_THUMBNAILS)
             || (ozone->flags & OZONE_FLAG_SHOW_SCREENSAVER)
             || ozone->more_open || ozone->media.settings_open,

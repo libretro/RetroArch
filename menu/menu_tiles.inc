@@ -878,7 +878,7 @@ bool menu_tiles_pointer(int x, int y, unsigned dims, bool down, int *result)
    return true;
 }
 
-bool menu_tiles_update(unsigned dims, bool blocked,
+bool menu_tiles_update(struct menu_media_controls *media, unsigned dims, bool blocked,
       gfx_thumbnail_t *primary, gfx_thumbnail_t *secondary)
 {
    struct menu_state *st = menu_state_get_ptr();
@@ -1081,6 +1081,10 @@ bool menu_tiles_update(unsigned dims, bool blocked,
       tiles.height -= header;
    tiles.total = list->size;
    tiles.selected = MIN(st->selection_ptr, list->size-1);
+   /* Grid mode skips the normal viewer teardown. Drop the old
+    * controls and file queue while the tile keeps its decoder. */
+   if (media->fullscreen)
+      menu_media_controls_cancel(media);
    /* Grid mode bypasses the driver's normal preview update. Keep the
     * open stream ticking even while its poster is still queued. */
    tiles.live = NULL;
