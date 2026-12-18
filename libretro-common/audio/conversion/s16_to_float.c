@@ -236,7 +236,7 @@ static void convert_s16_to_float_base(float *s,
    float fgain   = gain / UINT32_C(0x80000000);
    __m128 factor = _mm_set1_ps(fgain);
 
-   for (i = 0; i + 8 <= len; i += 8, in += 8, s += 8)
+   for (; len >= 8; len -= 8, in += 8, s += 8)
    {
       __m128i input    = _mm_loadu_si128((const __m128i *)in);
       __m128i regs_l   = _mm_unpacklo_epi16(_mm_setzero_si128(), input);
@@ -247,9 +247,6 @@ static void convert_s16_to_float_base(float *s,
       _mm_storeu_ps(s + 0, output_l);
       _mm_storeu_ps(s + 4, output_r);
    }
-
-   len     = len - i;
-   i       = 0;
 #elif defined(__ALTIVEC__)
    size_t samples_in = len;
 
