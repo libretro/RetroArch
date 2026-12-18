@@ -346,7 +346,7 @@ static void *libandroid_handle;
  * text arrives via the onSystemKeyboardInput JNI callback on that
  * thread. Each callback publishes an immutable snapshot - the whole
  * text plus the finished/cancel flags - into a one-slot atomic
- * mailbox: publish is exchange-in, freeing whatever snapshot was
+ * mailbox: publish is exchange-in, releasing whatever snapshot was
  * never taken, and android_keyboard_poll() on the RetroArch input
  * thread exchanges it out. Text events supersede each other and only
  * the latest matters (the Java side sends the whole line every
@@ -357,19 +357,12 @@ static void *libandroid_handle;
  * buffer and its cursors, the callback, the open flag's writers -
  * all live on the input thread alone. */
 #define ANDROID_KBD_BUFFER_SIZE INPUT_NATIVE_KEYBOARD_BUFFER_SIZE
+#include "android_kbd_mailbox.h"
 
-struct android_kbd_msg
-{
-   char text[ANDROID_KBD_BUFFER_SIZE];
-   bool finished;
-   bool cancel;
-};
-
-/* The mailbox, and the gate the UI thread checks before producing.
+/* The gate the UI thread checks before producing.
  * The gate is stored on the input thread at start/end; a snapshot
  * that slips in as the session closes sits in the mailbox unread
  * and is drained at the next start (and at end itself). */
-static retro_atomic_ptr_t android_kbd_pending;
 static retro_atomic_int_t android_kbd_open;
 
 /* Input-thread session state; no other thread touches these. */
@@ -379,14 +372,6 @@ static size_t  *android_kbd_ptr_ptr     = NULL;
 static input_keyboard_line_complete_t android_kbd_cb = NULL;
 static void    *android_kbd_userdata    = NULL;
 
-static void android_kbd_drain_pending(void)
-{
-   struct android_kbd_msg *stale = (struct android_kbd_msg *)
-         retro_atomic_exchange_ptr(&android_kbd_pending, NULL);
-   if (stale)
-      free(stale);
-}
-
 /* Called by Java (UI thread) on every text change, and once more with
  * finished = true on Done/Enter. A null text means the keyboard was
  * dismissed without confirming, i.e. cancel. */
@@ -394,33 +379,19 @@ JNIEXPORT void JNICALL Java_com_retroarch_browser_retroactivity_RetroActivityCom
       JNIEnv *env, jobject this_obj, jstring text_obj, jboolean finished)
 {
    struct android_kbd_msg *node;
-   struct android_kbd_msg *stale;
+   const char *text = NULL;
 
    if (!retro_atomic_load_acquire_int(&android_kbd_open))
       return;
 
-   if (!(node = (struct android_kbd_msg *)malloc(sizeof(*node))))
+   if (!(node = android_kbd_claim()))
       return;
-
-   node->text[0]  = '\0';
-   node->finished = (finished != JNI_FALSE);
-   node->cancel   = false;
    if (text_obj)
-   {
-      const char *text = (*env)->GetStringUTFChars(env, text_obj, NULL);
-      if (text)
-      {
-         strlcpy(node->text, text, sizeof(node->text));
-         (*env)->ReleaseStringUTFChars(env, text_obj, text);
-      }
-   }
-   else
-      node->cancel = true;
-
-   stale = (struct android_kbd_msg *)
-         retro_atomic_exchange_ptr(&android_kbd_pending, node);
-   if (stale)
-      free(stale);
+      text = (*env)->GetStringUTFChars(env, text_obj, NULL);
+   android_kbd_fill(node, text, finished != JNI_FALSE, !text_obj);
+   if (text)
+      (*env)->ReleaseStringUTFChars(env, text_obj, text);
+   android_kbd_publish(node);
 }
 
 /* Input devices the OS has removed, on their way from the UI thread
@@ -538,8 +509,7 @@ void android_keyboard_poll(void)
    if (!retro_atomic_load_relaxed_int(&android_kbd_open))
       return;
 
-   node = (struct android_kbd_msg *)
-         retro_atomic_exchange_ptr(&android_kbd_pending, NULL);
+   node = android_kbd_take();
    if (!node)
       return;
 
@@ -547,9 +517,8 @@ void android_keyboard_poll(void)
     * displays it (same role as the iOS UITextField delegate). */
    if (!node->cancel && android_kbd_buffer)
    {
-      size_t len;
-      strlcpy(android_kbd_buffer, node->text, ANDROID_KBD_BUFFER_SIZE);
-      len = strlen(android_kbd_buffer);
+      size_t len = node->len;
+      memcpy(android_kbd_buffer, node->text, len + 1);
       if (android_kbd_size_ptr)
          *android_kbd_size_ptr = len;
       if (android_kbd_ptr_ptr)
@@ -562,7 +531,7 @@ void android_keyboard_poll(void)
    cb       = android_kbd_cb;
    userdata = android_kbd_userdata;
    buffer   = android_kbd_buffer;
-   free(node);
+   android_kbd_release(node);
 
    if (finished)
    {

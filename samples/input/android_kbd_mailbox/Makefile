@@ -4,10 +4,6 @@ TARGET := android_kbd_mailbox_test
 
 LIBRETRO_COMM_DIR := ../../../libretro-common
 
-# Self-contained: the hazard protocol under test is reproduced in the
-# harness (see the file header for why), so the only tree dependency
-# is rthreads.c for portable threads and locks.  retro_atomic.h and
-# retro_miscellaneous.h are header-only.
 SOURCES := \
 	android_kbd_mailbox_test.c \
 	$(LIBRETRO_COMM_DIR)/rthreads/rthreads.c \
@@ -25,6 +21,8 @@ ifneq ($(SANITIZER),)
 endif
 
 all: $(TARGET)
+
+$(call sample_objs,android_kbd_mailbox_test.o): ../../../input/drivers/android_kbd_mailbox.h
 
 $(TARGET): $(OBJS)
 	$(CC) -o $@ $(OBJS) $(LDFLAGS)
