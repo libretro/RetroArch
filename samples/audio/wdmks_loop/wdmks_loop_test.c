@@ -2257,8 +2257,16 @@ static void run_ac3_packets(void)
    check(wdmks_wait_writable(&w, sizeof(pcm) - w.ac3_frame_size)
          == sizeof(pcm) - w.ac3_frame_size,
          "blocking gather reserves its final frame after draining padding");
-   w.nonblock = true;
    w.packets[2].pending = false;
+   w.packets[3].pending = true;
+   check(wdmks_wait_writable(&w, 0) == sizeof(pcm) - w.ac3_frame_size,
+         "a spare packet cannot finish the next two-packet burst in blocking mode");
+   w.nonblock = true;
+   check(wdmks_wait_writable(&w, 0) == sizeof(pcm),
+         "a spare packet permits one nonblocking block after the tail");
+   w.packets[3].pending = false;
+   check(wdmks_wait_writable(&w, 0) == 2 * sizeof(pcm),
+         "the full queue holds the tail, a complete burst and one gathered block");
    check(wdmks_write(&w, pcm, 0) == 0 && !w.ac3_burst_len
          && w.packets[1].header.DataUsed == 2048
          && !memcmp(packets[1], expected + 4096, 2048) && packets[1][2048] == 0x55,

@@ -3606,31 +3606,34 @@ static size_t wdmks_wait_writable(void *data, size_t len)
       }
 #endif
       avail = w->stream.looped ? wdmks_rt_free(w) : wdmks_free_bytes(w, &p);
-      /* A write must drain earlier carrier data before taking any PCM.
-       * If the tail exceeds the whole queue, let the writer advance it
-       * in pieces instead of waiting for impossible capacity. */
-      if (p && w->ac3 && (w->ac3_burst_len || w->ac3_pending_frame_bytes))
+      if (avail && (w->ac3_burst_len || w->ac3_pending_frame_bytes))
       {
          size_t remaining = w->ac3_pending_frame_bytes
                ? IEC61937_AC3_BURST_BYTES : w->ac3_burst_len - w->ac3_burst_at;
-         if (avail < remaining && remaining <= w->packet_bytes * WDMKS_PACKETS)
+         if (avail >= remaining)
+         {
+            /* Each burst starts in a fresh packet. Discard unused space
+             * in the last packet of the tail and of each new burst. */
+            size_t slots = (avail - remaining) / w->packet_bytes;
+            size_t per_burst = 1 + (IEC61937_AC3_BURST_BYTES - 1) / w->packet_bytes;
+            size_t blocks = slots / per_burst;
+            /* One further block can be gathered. Its final frame can
+             * trigger a packet wait unless the write is nonblocking. */
+            avail = ((blocks + 1) * 1536 - (w->nonblock ? 0 : 1)) * w->ac3_frame_size;
+            if (!p)
+               return avail;
+         }
+         else if (remaining > w->packet_bytes * WDMKS_PACKETS)
+            /* Let the writer advance a tail larger than the queue. */
+            avail = wdmks_caller_bytes(w, avail);
+         else
             avail = 0;
       }
-      /* Once the held tail fits, we can gather the next block even if
-       * draining that tail consumes every free packet. A blocking write
-       * needs another packet to take the final input frame. */
-      if (w->ac3 && !w->ac3_pending_frame_bytes
-            && ((!avail && p && !w->ac3_burst_len)
-               || (w->ac3_burst_len && avail < IEC61937_AC3_BURST_BYTES
-                  && avail >= w->ac3_burst_len - w->ac3_burst_at)))
+      else if (!avail && p && w->ac3 && !w->ac3_pending_frame_bytes
+            && !w->ac3_burst_len)
          avail = (1536 - w->ac3_in_frames - (w->nonblock ? 0 : 1)) * w->ac3_frame_size;
       else
          avail = wdmks_caller_bytes(w, avail);
-      if (avail && w->ac3_pending_frame_bytes && !w->nonblock
-            && w->packet_bytes >= IEC61937_AC3_BURST_BYTES)
-         /* The deferred burst takes the first free packet. The last new
-          * block can gather all but its final PCM frame without waiting. */
-         avail -= w->ac3_frame_size;
 
       if (avail >= len)
          return avail;
