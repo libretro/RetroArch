@@ -1844,7 +1844,8 @@ bool gl_planar_update(gl_planar_t *p, unsigned tex,
  * Filtering Y/U/V independently would move chroma edges and interpolate
  * unclamped colours differently. Four RGB taps preserve that contract. */
 #include "gl_planar_sample.h"
-static const char gl_planar_sample_fs[] = GL_PLANAR_SAMPLE_SOURCE
+const char gl_planar_sample_source[] = GL_PLANAR_SAMPLE_SOURCE;
+static const char gl_planar_sample_fs[] =
    "uniform vec4 uTint;\n"
    "void main(){OUT=RARCH_P_sample(vUV)*uTint;}\n";
 
@@ -1872,7 +1873,7 @@ static bool gl_planar_sample_init(gl_planar_t *p)
         "out vec4 FragColor; in vec2 vUV;\n"
       : "#define TEX texture2D\n#define CH ra\n#define OUT gl_FragColor\n"
         "varying vec2 vUV;\n";
-   src[2] = "";
+   src[2] = gl_planar_sample_source;
    src[3] = gl_planar_sample_fs;
    fs = gl_planar_shader(GL_FRAGMENT_SHADER, src, 4);
    if (vs && fs && (p->draw_prog = glCreateProgram()))

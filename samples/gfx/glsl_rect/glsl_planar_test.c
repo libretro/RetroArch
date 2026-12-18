@@ -2,6 +2,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include "../../../gfx/drivers_shader/glsl_planar.h"
+const char gl_planar_sample_source[] = GL_PLANAR_SAMPLE_SOURCE;
 static unsigned failures;
 #define CHECK(x) do { if(!(x)){fprintf(stderr,"planar FAIL %d: %s\n",__LINE__,#x);failures++;} } while(0)
 static const char *names[]={"Texture","OrigTexture"};

@@ -35,4 +35,6 @@
    "      mix(RARCH_P_pixel(p+vec2(0,1)),RARCH_P_pixel(p+vec2(1,1)),f.x),f.y);\n" \
    " }else rgb=RARCH_P_pixel(floor(q));\n" \
    " return vec4(rgb,1.0);}\n#endif\n"
+
+extern const char gl_planar_sample_source[sizeof(GL_PLANAR_SAMPLE_SOURCE)];
 #endif

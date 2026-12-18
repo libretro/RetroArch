@@ -15,11 +15,13 @@ static char *glsl_planar_rewrite(const char *src,const char *const *frame,
       unsigned num_frame,bool *changed)
 {
    static const char *const reads[]={"texture2D","texture"};
-   static const char declare[]=GL_PLANAR_SAMPLE_SOURCE
+   static const char wrapper[] =
       "\n#ifndef RARCH_P_WRAPPER\n#define RARCH_P_WRAPPER\n"
       "RARCH_P_HP vec4 RARCH_P_read(sampler2D unused,RARCH_P_HP vec2 uv)"
       "{return RARCH_P_sample(uv);}\n#endif\n";
-   static const char *const text[]={declare,"RARCH_P_read"};
+   static const char read_name[] = "RARCH_P_read";
+   const size_t sample_len = sizeof(gl_planar_sample_source) - 1;
+   const size_t declare_len = sample_len + sizeof(wrapper) - 1;
    struct glsl_rect_scan s;
    struct glsl_planar_edit *edit=NULL;
    char *buf=NULL,*out=NULL;
@@ -85,7 +87,7 @@ static char *glsl_planar_rewrite(const char *src,const char *const *frame,
    qsort(edit,n,sizeof(*edit),glsl_planar_order);out_len=len+1;
    for(i=0;i<n;i++)
    {
-      size_t add=strlen(text[edit[i].kind]);
+      size_t add = edit[i].kind ? sizeof(read_name) - 1 : declare_len;
       if(out_len>(size_t)-1-add)goto done;
       out_len+=add;
    }
@@ -93,10 +95,20 @@ static char *glsl_planar_rewrite(const char *src,const char *const *frame,
    at=o=0;
    for(i=0;i<n;i++)
    {
-      size_t add=strlen(text[edit[i].kind]);
       if(edit[i].at<at){free(out);out=NULL;goto done;}
       memcpy(out+o,src+at,edit[i].at-at);o+=edit[i].at-at;
-      memcpy(out+o,text[edit[i].kind],add);o+=add;at=edit[i].at+edit[i].remove;
+      if (edit[i].kind)
+      {
+         memcpy(out + o, read_name, sizeof(read_name) - 1);
+         o += sizeof(read_name) - 1;
+      }
+      else
+      {
+         memcpy(out + o, gl_planar_sample_source, sample_len);
+         memcpy(out + o + sample_len, wrapper, sizeof(wrapper) - 1);
+         o += declare_len;
+      }
+      at=edit[i].at+edit[i].remove;
    }
    memcpy(out+o,src+at,len-at+1);
 done:
