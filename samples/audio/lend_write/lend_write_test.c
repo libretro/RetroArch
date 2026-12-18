@@ -189,14 +189,40 @@ static void pause_tail_case(bool use_float)
    uint8_t expected[AUDIO_PAUSE_TAIL_FRAMES * 2 * sizeof(float)];
    size_t bytes = AUDIO_PAUSE_TAIL_FRAMES * 2 * (use_float ? sizeof(float) : sizeof(int16_t));
    audio_driver_t driver = audio_null;
+   float mono[AUDIO_PAUSE_SEARCH_SAMPLES];
    unsigned pass;
    unsigned i;
    memset(&st, 0, sizeof(st));
    st.out_channels = 2;
+   st.pause_hist_pos = 17;
+   st.pause_hist_fill = AUDIO_PAUSE_TAIL_MIN_PERIOD + AUDIO_PAUSE_TAIL_CORR_FRAMES;
+   if (audio_driver_pause_tail_period(&st, mono) != 0)
+   {
+      puts("FAIL: silent pause history selected a period");
+      failures++;
+   }
+   for (i = 0; i < st.pause_hist_fill; i++)
+      st.pause_hist[2 * audio_driver_pause_hist_idx(&st, i + 1)] =
+            (float)(i % AUDIO_PAUSE_TAIL_MIN_PERIOD);
+   if (audio_driver_pause_tail_period(&st, mono) != AUDIO_PAUSE_TAIL_MIN_PERIOD)
+   {
+      puts("FAIL: minimum pause period across history wrap");
+      failures++;
+   }
+   st.pause_hist_fill = AUDIO_PAUSE_SEARCH_SAMPLES;
+   for (i = 0; i < st.pause_hist_fill; i++)
+      st.pause_hist[2 * audio_driver_pause_hist_idx(&st, i + 1)] =
+            (float)(1 + i % AUDIO_PAUSE_TAIL_MAX_PERIOD);
+   if (audio_driver_pause_tail_period(&st, mono) != AUDIO_PAUSE_TAIL_MAX_PERIOD)
+   {
+      puts("FAIL: maximum pause period across history wrap");
+      failures++;
+   }
+   st.pause_hist_pos = 0;
    for (i = 0; i < AUDIO_PAUSE_HIST_FRAMES; i++)
       st.pause_hist[2 * i] = (float)(i % 128) / 128.0f;
    st.pause_hist_fill = AUDIO_PAUSE_HIST_FRAMES;
-   if (audio_driver_pause_tail_period(&st) != 128)
+   if (audio_driver_pause_tail_period(&st, mono) != 128)
    {
       puts("FAIL: pause fade did not select the shortest matching period");
       failures++;

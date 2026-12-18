@@ -1346,6 +1346,7 @@ static void audio_driver_mixer_reap(void);
 #define AUDIO_PAUSE_TAIL_MIN_PERIOD    96
 #define AUDIO_PAUSE_TAIL_MAX_PERIOD    1024
 #define AUDIO_PAUSE_TAIL_CORR_FRAMES   128
+#define AUDIO_PAUSE_SEARCH_SAMPLES (AUDIO_PAUSE_TAIL_MAX_PERIOD + AUDIO_PAUSE_TAIL_CORR_FRAMES)
 
 /* Frames over which the tail's join to what was playing is eased in. */
 #define AUDIO_PAUSE_TAIL_JOIN_FRAMES   128
@@ -9594,9 +9595,6 @@ static void audio_driver_write_float(audio_driver_state_t *audio_st,
    }
 }
 
-/* Index into pause_hist for a given age. The one modulo here is paid once
- * per call; audio_driver_pause_tail_period()'s search instead walks the
- * ring with audio_driver_pause_hist_prev() to avoid paying it per frame. */
 static unsigned audio_driver_pause_hist_idx(
       audio_driver_state_t *audio_st, unsigned age)
 {
@@ -9613,12 +9611,6 @@ static const float *audio_driver_pause_hist_at(
    return &audio_st->pause_hist[audio_driver_pause_hist_idx(audio_st, age) * 2];
 }
 
-/* Steps a pause_hist index one frame older, wrapping without a modulo. */
-static INLINE unsigned audio_driver_pause_hist_prev(unsigned idx)
-{
-   return idx ? (idx - 1) : (AUDIO_PAUSE_HIST_FRAMES - 1);
-}
-
 /* Period, in output frames, that the pause tail should repeat: the lag whose
  * copy of the last AUDIO_PAUSE_TAIL_CORR_FRAMES frames matches them best.
  *
@@ -9630,15 +9622,13 @@ static INLINE unsigned audio_driver_pause_hist_prev(unsigned idx)
  * Returns 0 when there is not enough history to search, leaving the caller on
  * the DC ramp. */
 static unsigned audio_driver_pause_tail_period(
-      audio_driver_state_t *audio_st)
+      audio_driver_state_t *audio_st, float *mono)
 {
    unsigned p;
-   unsigned best      = 0;
-   float    best_diff = -1.0f;
+   unsigned best      = AUDIO_PAUSE_TAIL_MIN_PERIOD;
+   float    best_diff = 0.0f;
    unsigned max_p     = AUDIO_PAUSE_TAIL_MAX_PERIOD;
-   float    e_ref     = 0.0f;
    unsigned k;
-   unsigned idx;
 
    if (audio_st->pause_hist_fill
          < AUDIO_PAUSE_TAIL_MIN_PERIOD + AUDIO_PAUSE_TAIL_CORR_FRAMES)
@@ -9650,37 +9640,56 @@ static unsigned audio_driver_pause_tail_period(
    /* Matched on the channel sum: the two channels share a fundamental, and
     * scoring them together stops a quiet channel's noise choosing the period
     * for a loud one. The energy only decides whether there is anything here
-    * worth matching. */
-   idx = audio_driver_pause_hist_idx(audio_st, 1);
+    * worth matching. Check the rest only if the newest sum is silent. */
+   {
+      const float *f = audio_driver_pause_hist_at(audio_st, 1);
+      float v = f[0] + f[1];
+      if (v * v == 0.0f)
+      {
+         float e_ref = 0.0f;
+         for (k = 1; k < AUDIO_PAUSE_TAIL_CORR_FRAMES; k++)
+         {
+            f = audio_driver_pause_hist_at(audio_st, 1 + k);
+            v = f[0] + f[1];
+            e_ref += v * v;
+         }
+         if (e_ref <= 0.0f)
+            return 0;
+      }
+   }
+
+   /* Seed both overlapping windows at the first lag. Later lags need only
+    * one new channel sum each. Keep the original accumulation order. */
    for (k = 0; k < AUDIO_PAUSE_TAIL_CORR_FRAMES; k++)
    {
-      const float *f = &audio_st->pause_hist[idx * 2];
-      float        v = f[0] + f[1];
-      e_ref         += v * v;
-      idx            = audio_driver_pause_hist_prev(idx);
+      const float *a = audio_driver_pause_hist_at(audio_st, 1 + k);
+      const float *b = audio_driver_pause_hist_at(audio_st, 1 + best + k);
+      float v = a[0] + a[1];
+      float w = b[0] + b[1];
+      float d = v - w;
+      mono[k] = v;
+      mono[best + k] = w;
+      best_diff += d * d;
    }
-   if (e_ref <= 0.0f)
-      return 0;
+   if (best_diff == 0.0f)
+      return best;
 
-   for (p = AUDIO_PAUSE_TAIL_MIN_PERIOD; p <= max_p; p++)
+   for (p = AUDIO_PAUSE_TAIL_MIN_PERIOD + 1; p <= max_p; p++)
    {
-      float    diff = 0.0f;
-      unsigned ia   = audio_driver_pause_hist_idx(audio_st, 1);
-      unsigned ib   = audio_driver_pause_hist_idx(audio_st, 1 + p);
+      float diff = 0.0f;
+      const float *f = audio_driver_pause_hist_at(audio_st,
+            p + AUDIO_PAUSE_TAIL_CORR_FRAMES);
+      mono[p + AUDIO_PAUSE_TAIL_CORR_FRAMES - 1] = f[0] + f[1];
       for (k = 0; k < AUDIO_PAUSE_TAIL_CORR_FRAMES; k++)
       {
-         const float *a = &audio_st->pause_hist[ia * 2];
-         const float *b = &audio_st->pause_hist[ib * 2];
-         float        d = (a[0] + a[1]) - (b[0] + b[1]);
-         diff          += d * d;
-         ia             = audio_driver_pause_hist_prev(ia);
-         ib             = audio_driver_pause_hist_prev(ib);
+         float d = mono[k] - mono[p + k];
+         diff += d * d;
       }
       /* Scored by distance rather than correlation: a normalised
        * correlation is blind to level, so the same phrase at half or twice
        * the volume scores a perfect 1.0 and repeating it steps the
        * waveform. */
-      if (best_diff < 0.0f || diff < best_diff)
+      if (diff < best_diff)
       {
          best_diff = diff;
          best      = p;
@@ -9722,8 +9731,11 @@ static void audio_driver_pause_tail(audio_driver_state_t *audio_st,
          && (  audio_st->last_out[0] != 0.0f
             || audio_st->last_out[1] != 0.0f))
    {
-      float    scratch[AUDIO_PAUSE_TAIL_FRAMES * 2];
-      float   *ramp = scratch;
+      union {
+         float mono[AUDIO_PAUSE_SEARCH_SAMPLES];
+         float stereo[AUDIO_PAUSE_TAIL_FRAMES * 2];
+      } scratch;
+      float   *ramp = scratch.stereo;
       void    *region = NULL;
       unsigned period;
       unsigned n      = AUDIO_PAUSE_TAIL_FRAMES;
@@ -9743,7 +9755,7 @@ static void audio_driver_pause_tail(audio_driver_state_t *audio_st,
 
       /* With room for one frame the envelope starts at its silent end.
        * Its waveform does not need a history search. */
-      period = n > 1 ? audio_driver_pause_tail_period(audio_st) : 0;
+      period = n > 1 ? audio_driver_pause_tail_period(audio_st, scratch.mono) : 0;
 
       /* However good the match, the repeat starts at its own value rather
        * than the one the stream stopped on, and that difference is a step at
