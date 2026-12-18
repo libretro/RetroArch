@@ -1400,6 +1400,27 @@ static void check_sidebar_index(ozone_handle_t *ozone)
    file_list_deinitialize(&ozone->horizontal_list);
 }
 
+static void check_zoom_bars(void)
+{
+   gfx_media_view_t view = {0};
+   view.image_zoom = 1;
+   CHECK(ozone_image_overlaps_bars(&view, 840, 840, 900),
+         "portrait zoom hides both bars");
+   CHECK(!ozone_image_overlaps_bars(&view, 600, 840, 900),
+         "exact vertical fit keeps bars visible");
+   CHECK(!ozone_image_overlaps_bars(&view, 400, 840, 900),
+         "wide image can zoom without touching bars");
+   view.pan_y = -1.0f;
+   CHECK(ozone_image_overlaps_bars(&view, 590, 840, 900),
+         "pan into header hides both bars");
+   view.pan_y = 1.0f;
+   CHECK(ozone_image_overlaps_bars(&view, 590, 840, 900),
+         "pan into footer hides both bars");
+   view.image_zoom = 0;
+   CHECK(!ozone_image_overlaps_bars(&view, 840, 840, 900),
+         "zooming back to fit restores bars");
+}
+
 int main(void)
 {
    static const unsigned widths[] = {320, 640, 1280, 1920};
@@ -1414,6 +1435,7 @@ int main(void)
       check_footer(ozone, widths[i], 0.75f, false);
       check_footer(ozone, widths[i], 0.75f, true);
    }
+   check_zoom_bars();
    check_footer_font_refresh(ozone);
    check_columns(ozone);
    check_motion(ozone);

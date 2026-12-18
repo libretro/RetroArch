@@ -9672,6 +9672,17 @@ static bool ozone_picture_transition_pending(const gfx_thumbnail_t *thumbnail)
          || (status == GFX_THUMBNAIL_STATUS_AVAILABLE && thumbnail->alpha < 1.0f);
 }
 
+/* Keep the original fit box while zooming. Vertical pan moves the
+ * centre by up to half the excess over the box (menu_media_draw_thumbnail). */
+static bool ozone_image_overlaps_bars(const gfx_media_view_t *view,
+      float fitted_height, int box_height, int view_height)
+{
+   float height = fitted_height * gfx_media_image_scale(view);
+   if (height > box_height)
+      height += fabsf(view->pan_y) * (height - box_height);
+   return height > view_height;
+}
+
 OZONE_NOINLINE static void ozone_draw_fullscreen_thumbnails(
       ozone_handle_t *ozone,
       void *userdata,
@@ -9708,7 +9719,8 @@ OZONE_NOINLINE static void ozone_draw_fullscreen_thumbnails(
       float right_thumbnail_draw_height = 0.0f;
       float left_thumbnail_draw_width   = 0.0f;
       float left_thumbnail_draw_height  = 0.0f;
-      float background_alpha            = (ozone->flags & OZONE_FLAG_IS_FILE_LIST) ? 1.0f : 0.95f;
+      float background_alpha            = ozone->animations.fullscreen_thumbnail_alpha
+            * ((ozone->flags & OZONE_FLAG_IS_FILE_LIST) ? 1.0f : 0.95f);
       float background_color[16] = {
          0.0f, 0.0f, 0.0f, 1.0f,
          0.0f, 0.0f, 0.0f, 1.0f,
@@ -9733,6 +9745,7 @@ OZONE_NOINLINE static void ozone_draw_fullscreen_thumbnails(
       uint8_t num_thumbnails            = 0;
       bool show_right_thumbnail         = false;
       bool show_left_thumbnail          = false;
+      bool hide_bars                    = ozone->media.view.statusbars_hidden;
 
       /* Sanity check: Return immediately if the view
        * width/height is < 1 */
@@ -9868,12 +9881,22 @@ OZONE_NOINLINE static void ozone_draw_fullscreen_thumbnails(
          right_thumbnail_x -= left_padding;
       }
 
+      /* Cover both bars in the same pass, including during fades.
+       * Do not change the user's status bar setting or rescale the image. */
+      if (!hide_bars && ozone->media.view.image_zoom
+            && ozone_image_overlaps_bars(&ozone->media.view,
+               MAX(show_left_thumbnail ? left_thumbnail_draw_height : 0.0f,
+                   show_right_thumbnail ? right_thumbnail_draw_height : 0.0f),
+               thumbnail_box_height, view_height))
+      {
+         hide_bars = true;
+         background_alpha = 1.0f;
+      }
+
       /* Set colour values */
 
       /* > Background */
-      gfx_display_set_alpha(
-            background_color,
-            background_alpha * ozone->animations.fullscreen_thumbnail_alpha);
+      gfx_display_set_alpha(background_color, background_alpha);
 
       /* > Separators */
       memcpy(separator_color, ozone->theme->header_footer_separator, sizeof(separator_color));
@@ -9893,16 +9916,15 @@ OZONE_NOINLINE static void ozone_draw_fullscreen_thumbnails(
             userdata,
             video_dims,
             0,
-            ozone->media.view.statusbars_hidden ? 0
-               : ozone->dimensions.header_height + ozone->dimensions.spacer_1px,
-            ozone->media.view.statusbars_hidden ? video_dims
+            hide_bars ? 0 : view_top,
+            hide_bars ? video_dims
                : VIDEO_SCALE_PACK(view_width, (unsigned)view_height),
             video_dims,
             background_color,
             NULL);
 
       /* Draw full-width separators */
-      if (!ozone->media.view.statusbars_hidden)
+      if (!hide_bars)
       {
          gfx_display_draw_quad(
                p_disp,
@@ -9933,7 +9955,7 @@ OZONE_NOINLINE static void ozone_draw_fullscreen_thumbnails(
       if (show_right_thumbnail)
       {
          /* Background */
-         if (!ozone->media.view.statusbars_hidden)
+         if (!hide_bars)
             gfx_display_draw_quad(
                   p_disp,
                   userdata,
@@ -9967,7 +9989,7 @@ OZONE_NOINLINE static void ozone_draw_fullscreen_thumbnails(
       if (show_left_thumbnail)
       {
          /* Background */
-         if (!ozone->media.view.statusbars_hidden)
+         if (!hide_bars)
             gfx_display_draw_quad(
                   p_disp,
                   userdata,
