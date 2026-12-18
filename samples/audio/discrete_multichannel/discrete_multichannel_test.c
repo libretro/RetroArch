@@ -4388,7 +4388,12 @@ static void surround_pcm_dispatch_case(uint64_t features, unsigned layout)
          int16_t *p = input + 1 + j * channels;
          p[0] = j & 1 ? INT16_MIN : INT16_MAX;
          p[1] = (int16_t)(j * 9193u + base);
-         if (channels >= 6)
+         if (channels == 5)
+         {
+            p[2] = j & 2 ? (int16_t)(base + j) : (int16_t)(j * 3319u);
+            p++;
+         }
+         else if (channels >= 6)
          {
             /* Exercise cancellation after the weighted sum exceeds s16.
              * The LFE channel must have no effect on either output. */
@@ -4476,6 +4481,8 @@ static void runtime_simd_case(void)
          AUDIO_SPEAKER_FRONT_CENTER | AUDIO_SPEAKER_LOW_FREQUENCY);
    surround_pcm_dispatch_case(features, AUDIO_LAYOUT_STEREO | AUDIO_SPEAKER_FRONT_CENTER);
    surround_pcm_dispatch_case(features, AUDIO_LAYOUT_QUAD);
+   surround_pcm_dispatch_case(features, AUDIO_LAYOUT_5POINT1 & ~AUDIO_SPEAKER_LOW_FREQUENCY);
+   surround_pcm_dispatch_case(features, AUDIO_LAYOUT_5POINT1_SURROUND & ~AUDIO_SPEAKER_LOW_FREQUENCY);
    surround_pcm_dispatch_case(features, AUDIO_LAYOUT_5POINT1);
    surround_pcm_dispatch_case(features, AUDIO_LAYOUT_5POINT1_SURROUND);
    surround_pcm_dispatch_case(features, AUDIO_LAYOUT_7POINT1);
