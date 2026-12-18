@@ -2870,7 +2870,7 @@ struct player_setting_labels
    size_t description_size;
 };
 
-static size_t player_setting_number(char *digits, size_t size,
+static size_t setting_number_digits(char *digits, size_t size,
       unsigned number)
 {
    char *out = digits;
@@ -2883,17 +2883,12 @@ static size_t player_setting_number(char *digits, size_t size,
    return out - digits;
 }
 
-/* Borrow static translations and pack generated keys and any truncated
- * descriptions into the same blocks as the player's bindings. */
-static VIDEO_NOINLINE struct setting_labels player_setting_label(
-      struct player_setting_labels *player, const char *format,
-      const char *description)
+/* Internal config keys with a single %u and no other conversions. */
+static VIDEO_NOINLINE size_t setting_numbered_key(char *key, size_t size,
+      const char *format, const char *number)
 {
-   /* These config keys contain a single %u and no other conversions. */
-   char key[64];
    char *out = key;
-   const char *number = player->number;
-   char *end = key + sizeof(key) - 1;
+   char *end = key + size - 1;
    while (out < end && *format)
    {
       if (format[0] == '%' && format[1] == 'u')
@@ -2906,7 +2901,18 @@ static VIDEO_NOINLINE struct setting_labels player_setting_label(
          *out++ = *format++;
    }
    *out = '\0';
-   return setting_copy_labels_sized(key, description, out - key + 1,
+   return out - key;
+}
+
+/* Borrow static translations and pack generated keys and any truncated
+ * descriptions into the same blocks as the player's bindings. */
+static VIDEO_NOINLINE struct setting_labels player_setting_label(
+      struct player_setting_labels *player, const char *format,
+      const char *description)
+{
+   char key[64];
+   size_t len = setting_numbered_key(key, sizeof(key), format, player->number);
+   return setting_copy_labels_sized(key, description, len + 1,
          player->description_size, &player->block);
 }
 
@@ -15179,7 +15185,7 @@ static bool setting_append_list_input_player_options(
       char split_joycon[64];
       char label_split_joycon[64];
 #endif
-      number_len = player_setting_number(player.number, sizeof(player.number), user + 1);
+      number_len = setting_number_digits(player.number, sizeof(player.number), user + 1);
 
       config_uint_alt(
             list, list_info,
@@ -15567,7 +15573,7 @@ static void setting_append_list_input_port_options(
    for (user = 0; user < MAX_USERS; user++)
    {
       rarch_setting_t *setting;
-      player_setting_number(player.number, sizeof(player.number), user + 1);
+      setting_number_digits(player.number, sizeof(player.number), user + 1);
       config_uint_alt(list, list_info,
             remap ? &settings->uints.input_remap_ports[user]
                   : input_config_get_device_ptr(user),
@@ -18451,12 +18457,14 @@ static void setting_append_list_video_screen_display(
    unsigned screen;
    for (screen = 0; screen < RETRO_VIDEO_VIEWS_MAX; screen++)
    {
+      char number[16];
       char name[64];
       char label[64];
       unsigned r;
 
-      snprintf(name, sizeof(name),
-            MENU_ENUM_LABEL_VIDEO_SCREEN_DISPLAY_STR, screen + 1);
+      setting_number_digits(number, sizeof(number), screen + 1);
+      setting_numbered_key(name, sizeof(name),
+            MENU_ENUM_LABEL_VIDEO_SCREEN_DISPLAY_STR, number);
       snprintf(label, sizeof(label), msg_hash_to_str(
                MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_DISPLAY), screen + 1);
       CONFIG_STRING_ALT(
@@ -18489,7 +18497,7 @@ static void setting_append_list_video_screen_display(
 
       for (r = 0; r < ARRAY_SIZE(insets); r++)
       {
-         snprintf(name, sizeof(name), insets[r].name, screen + 1);
+         setting_numbered_key(name, sizeof(name), insets[r].name, number);
          snprintf(label, sizeof(label), msg_hash_to_str(insets[r].label),
                screen + 1);
          CONFIG_UINT_ALT(
@@ -18522,7 +18530,7 @@ static void setting_append_list_video_screen_display(
 
       for (r = 0; r < ARRAY_SIZE(draws); r++)
       {
-         snprintf(name, sizeof(name), draws[r].name, screen + 1);
+         setting_numbered_key(name, sizeof(name), draws[r].name, number);
          snprintf(label, sizeof(label), msg_hash_to_str(draws[r].label),
                screen + 1);
          CONFIG_UINT_ALT(
@@ -18572,11 +18580,13 @@ static void setting_append_list_video_screen_windows(
    unsigned screen;
    for (screen = 0; screen < RETRO_VIDEO_VIEWS_MAX; screen++)
    {
+      char number[16];
       char name[64];
       char label[64];
 
-      snprintf(name, sizeof(name),
-            MENU_ENUM_LABEL_VIDEO_SCREEN_SETTINGS_STR, screen + 1);
+      setting_number_digits(number, sizeof(number), screen + 1);
+      setting_numbered_key(name, sizeof(name),
+            MENU_ENUM_LABEL_VIDEO_SCREEN_SETTINGS_STR, number);
       snprintf(label, sizeof(label), msg_hash_to_str(
                MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_SETTINGS), screen + 1);
       CONFIG_ACTION_ALT(list, list_info, name, label,
@@ -18586,8 +18596,8 @@ static void setting_append_list_video_screen_windows(
             (enum msg_hash_enums)
             (MENU_ENUM_LABEL_VIDEO_SCREEN_SETTINGS + screen));
 
-      snprintf(name, sizeof(name),
-            MENU_ENUM_LABEL_VIDEO_SCREEN_WINDOW_FULLSCREEN_STR, screen + 1);
+      setting_numbered_key(name, sizeof(name),
+            MENU_ENUM_LABEL_VIDEO_SCREEN_WINDOW_FULLSCREEN_STR, number);
       snprintf(label, sizeof(label), msg_hash_to_str(
                MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_WINDOW_FULLSCREEN),
             screen + 1);
@@ -18612,8 +18622,8 @@ static void setting_append_list_video_screen_windows(
             (enum msg_hash_enums)
             (MENU_ENUM_LABEL_VIDEO_SCREEN_WINDOW_FULLSCREEN + screen));
 
-      snprintf(name, sizeof(name),
-            MENU_ENUM_LABEL_VIDEO_SCREEN_WINDOW_WIDTH_STR, screen + 1);
+      setting_numbered_key(name, sizeof(name),
+            MENU_ENUM_LABEL_VIDEO_SCREEN_WINDOW_WIDTH_STR, number);
       snprintf(label, sizeof(label), msg_hash_to_str(
                MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_WINDOW_WIDTH), screen + 1);
       CONFIG_UINT_ALT(
@@ -18636,8 +18646,8 @@ static void setting_append_list_video_screen_windows(
             (enum msg_hash_enums)
             (MENU_ENUM_LABEL_VIDEO_SCREEN_WINDOW_WIDTH + screen));
 
-      snprintf(name, sizeof(name),
-            MENU_ENUM_LABEL_VIDEO_SCREEN_WINDOW_HEIGHT_STR, screen + 1);
+      setting_numbered_key(name, sizeof(name),
+            MENU_ENUM_LABEL_VIDEO_SCREEN_WINDOW_HEIGHT_STR, number);
       snprintf(label, sizeof(label), msg_hash_to_str(
                MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_WINDOW_HEIGHT), screen + 1);
       CONFIG_UINT_ALT(
@@ -18660,8 +18670,8 @@ static void setting_append_list_video_screen_windows(
             (enum msg_hash_enums)
             (MENU_ENUM_LABEL_VIDEO_SCREEN_WINDOW_HEIGHT + screen));
 
-      snprintf(name, sizeof(name),
-            MENU_ENUM_LABEL_VIDEO_SCREEN_WINDOW_X_STR, screen + 1);
+      setting_numbered_key(name, sizeof(name),
+            MENU_ENUM_LABEL_VIDEO_SCREEN_WINDOW_X_STR, number);
       snprintf(label, sizeof(label), msg_hash_to_str(
                MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_WINDOW_X), screen + 1);
       CONFIG_INT_ALT(
@@ -18684,8 +18694,8 @@ static void setting_append_list_video_screen_windows(
             (enum msg_hash_enums)
             (MENU_ENUM_LABEL_VIDEO_SCREEN_WINDOW_X + screen));
 
-      snprintf(name, sizeof(name),
-            MENU_ENUM_LABEL_VIDEO_SCREEN_WINDOW_Y_STR, screen + 1);
+      setting_numbered_key(name, sizeof(name),
+            MENU_ENUM_LABEL_VIDEO_SCREEN_WINDOW_Y_STR, number);
       snprintf(label, sizeof(label), msg_hash_to_str(
                MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_WINDOW_Y), screen + 1);
       CONFIG_INT_ALT(
@@ -21199,7 +21209,7 @@ static void settings_build_netplay(
                dev_prefix_len);
          for (user = 0; user < MAX_USERS; user++)
          {
-            player_setting_number(dev_req_label + dev_prefix_len,
+            setting_number_digits(dev_req_label + dev_prefix_len,
                   sizeof(dev_req_label) - dev_prefix_len, user + 1);
             snprintf(dev_req_value, sizeof(dev_req_value),
                   dev_req_format, user + 1);
@@ -21286,7 +21296,7 @@ static void settings_build_netplay(
             for (user = 0; user < max_users; user++)
             {
                char s2[64];
-               player_setting_number(s1 + prefix_len, sizeof(s1) - prefix_len,
+               setting_number_digits(s1 + prefix_len, sizeof(s1) - prefix_len,
                      user + 1);
                snprintf(s2, sizeof(s2), val_network_remote_enable, user + 1);
 
