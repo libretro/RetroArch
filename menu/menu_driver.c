@@ -4823,6 +4823,13 @@ unsigned menu_entries_append_action(file_list_t *list,
          label, id, MENU_SETTING_ACTION, 0, 0, NULL);
 }
 
+unsigned menu_entries_append_info(file_list_t *list, const char *path,
+      enum msg_hash_enums id, size_t entry_idx)
+{
+   return menu_entries_append_internal(list, path, NULL, "", id,
+         MENU_SETTINGS_CORE_INFO_NONE, 0, entry_idx, NULL);
+}
+
 bool menu_entries_append_owned(
       file_list_t *list,
       char *path,

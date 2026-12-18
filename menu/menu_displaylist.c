@@ -2529,10 +2529,8 @@ static int menu_displaylist_parse_core_info(
                sizeof(tmp));
          _len       += strlcpy_lit(tmp + _len, ": ", sizeof(tmp) - _len);
          strlcpy(tmp + _len, info_list[i].name, sizeof(tmp) - _len);
-         if (menu_entries_append(list, tmp, "",
-               MENU_ENUM_LABEL_CORE_INFO_ENTRY,
-               MENU_SETTINGS_CORE_INFO_NONE, 0, 0, NULL))
-            count++;
+         count += menu_entries_append_info(list, tmp,
+               MENU_ENUM_LABEL_CORE_INFO_ENTRY, 0);
       }
    }
 
@@ -2544,9 +2542,8 @@ static int menu_displaylist_parse_core_info(
       _len       += strlcpy_lit(tmp + _len, ": ", sizeof(tmp) - _len);
       string_list_join_concat_special(tmp + _len, sizeof(tmp) - _len,
             core_info->categories_list, ", ");
-      if (menu_entries_append(list, tmp, "",
-            MENU_ENUM_LABEL_CORE_INFO_ENTRY, MENU_SETTINGS_CORE_INFO_NONE, 0, 0, NULL))
-         count++;
+      count += menu_entries_append_info(list, tmp,
+            MENU_ENUM_LABEL_CORE_INFO_ENTRY, 0);
    }
 
    if (core_info->authors_list)
@@ -2557,9 +2554,8 @@ static int menu_displaylist_parse_core_info(
       _len       += strlcpy_lit(tmp + _len, ": ", sizeof(tmp) - _len);
       string_list_join_concat_special(tmp + _len, sizeof(tmp) - _len,
             core_info->authors_list, ", ");
-      if (menu_entries_append(list, tmp, "",
-            MENU_ENUM_LABEL_CORE_INFO_ENTRY, MENU_SETTINGS_CORE_INFO_NONE, 0, 0, NULL))
-         count++;
+      count += menu_entries_append_info(list, tmp,
+            MENU_ENUM_LABEL_CORE_INFO_ENTRY, 0);
    }
 
    if (core_info->permissions_list)
@@ -2570,9 +2566,8 @@ static int menu_displaylist_parse_core_info(
       _len       += strlcpy_lit(tmp + _len, ": ", sizeof(tmp) - _len);
       string_list_join_concat_special(tmp + _len, sizeof(tmp) - _len,
             core_info->permissions_list, ", ");
-      if (menu_entries_append(list, tmp, "",
-            MENU_ENUM_LABEL_CORE_INFO_ENTRY, MENU_SETTINGS_CORE_INFO_NONE, 0, 0, NULL))
-         count++;
+      count += menu_entries_append_info(list, tmp,
+            MENU_ENUM_LABEL_CORE_INFO_ENTRY, 0);
    }
 
    if (core_info->licenses_list)
@@ -2583,9 +2578,8 @@ static int menu_displaylist_parse_core_info(
       _len       += strlcpy_lit(tmp + _len, ": ", sizeof(tmp) - _len);
       string_list_join_concat_special(tmp + _len, sizeof(tmp) - _len,
             core_info->licenses_list, ", ");
-      if (menu_entries_append(list, tmp, "",
-            MENU_ENUM_LABEL_CORE_INFO_ENTRY, MENU_SETTINGS_CORE_INFO_NONE, 0, 0, NULL))
-         count++;
+      count += menu_entries_append_info(list, tmp,
+            MENU_ENUM_LABEL_CORE_INFO_ENTRY, 0);
    }
 
    if (core_info->supported_extensions_list)
@@ -2597,9 +2591,8 @@ static int menu_displaylist_parse_core_info(
       _len       += strlcpy_lit(tmp + _len, ": ", sizeof(tmp) - _len);
       string_list_join_concat_special(tmp + _len, sizeof(tmp) - _len,
             core_info->supported_extensions_list, ", ");
-      if (menu_entries_append(list, tmp, "",
-            MENU_ENUM_LABEL_CORE_INFO_ENTRY, MENU_SETTINGS_CORE_INFO_NONE, 0, 0, NULL))
-         count++;
+      count += menu_entries_append_info(list, tmp,
+            MENU_ENUM_LABEL_CORE_INFO_ENTRY, 0);
    }
 
    if (core_info->required_hw_api)
@@ -2610,9 +2603,8 @@ static int menu_displaylist_parse_core_info(
       _len       += strlcpy_lit(tmp + _len, ": ", sizeof(tmp) - _len);
       string_list_join_concat_special(tmp + _len, sizeof(tmp) - _len,
             core_info->required_hw_api_list, ", ");
-      if (menu_entries_append(list, tmp, "",
-            MENU_ENUM_LABEL_CORE_INFO_ENTRY, MENU_SETTINGS_CORE_INFO_NONE, 0, 0, NULL))
-         count++;
+      count += menu_entries_append_info(list, tmp,
+            MENU_ENUM_LABEL_CORE_INFO_ENTRY, 0);
    }
 
    switch (core_info->savestate_support_level)
@@ -2647,9 +2639,8 @@ static int menu_displaylist_parse_core_info(
       strlcpy(tmp + _len, savestate_support, sizeof(tmp) - _len);
    }
 
-   if (menu_entries_append(list, tmp, "",
-         MENU_ENUM_LABEL_CORE_INFO_ENTRY, MENU_SETTINGS_CORE_INFO_NONE, 0, 0, NULL))
-      count++;
+   count += menu_entries_append_info(list, tmp,
+         MENU_ENUM_LABEL_CORE_INFO_ENTRY, 0);
 
    if (core_path)
    {
@@ -2762,9 +2753,8 @@ static int menu_displaylist_parse_core_info(
 
             if (!settings->bools.menu_show_sublabels)
             {
-               if (menu_entries_append(list, tmp, "",
-                     MENU_ENUM_LABEL_CORE_INFO_ENTRY, MENU_SETTINGS_CORE_INFO_NONE, 0, 0, NULL))
-                  count++;
+               count += menu_entries_append_info(list, tmp,
+                     MENU_ENUM_LABEL_CORE_INFO_ENTRY, 0);
 
                __len = strlcpy_lit(tmp, "- ", sizeof(tmp));
                strlcpy(tmp + __len, tmp_desc, sizeof(tmp) - __len);
@@ -2784,9 +2774,8 @@ static int menu_displaylist_parse_core_info(
                         msg_hash_to_str(MENU_ENUM_LABEL_VALUE_CORE_INFO_FIRMWARE_IN_CONTENT_DIRECTORY),
                         sizeof(tmp_desc) - __len2);
 
-                  if (menu_entries_append(list, tmp_desc, "",
-                        MENU_ENUM_LABEL_CORE_INFO_ENTRY, MENU_SETTINGS_CORE_INFO_NONE, 0, 0, NULL))
-                     count++;
+                  count += menu_entries_append_info(list, tmp_desc,
+                        MENU_ENUM_LABEL_CORE_INFO_ENTRY, 0);
                   tmp_desc[0] = '\0';
                }
                else
@@ -2850,10 +2839,8 @@ static int menu_displaylist_parse_core_info(
                         core_info->note_list->elems[j].data + pos,
                         sizeof(tmp) - __len);
 
-                  if (menu_entries_append(list, tmp, "",
-                        MENU_ENUM_LABEL_CORE_INFO_ENTRY,
-                        MENU_SETTINGS_CORE_INFO_NONE, 0, 0, NULL))
-                     count++;
+                  count += menu_entries_append_info(list, tmp,
+                        MENU_ENUM_LABEL_CORE_INFO_ENTRY, 0);
                }
             }
          }
@@ -2871,9 +2858,8 @@ static int menu_displaylist_parse_core_info(
 
          strlcpy(tmp,
                core_info->note_list->elems[i].data, sizeof(tmp));
-         if (menu_entries_append(list, tmp, "",
-               MENU_ENUM_LABEL_CORE_INFO_ENTRY, MENU_SETTINGS_CORE_INFO_NONE, 0, 0, NULL))
-            count++;
+         count += menu_entries_append_info(list, tmp,
+               MENU_ENUM_LABEL_CORE_INFO_ENTRY, 0);
       }
    }
 
@@ -3906,10 +3892,8 @@ static unsigned menu_displaylist_parse_display_info(file_list_t *list)
          sizeof(entry));
    _len += strlcpy_lit(entry + _len, ": ", sizeof(entry) - _len);
    strlcpy(entry + _len, video_display_server_get_ident(), sizeof(entry) - _len);
-   if (menu_entries_append(list, entry, "",
-         MENU_ENUM_LABEL_DISPLAY_INFO_ENTRY, MENU_SETTINGS_CORE_INFO_NONE,
-         0, 0, NULL))
-      count++;
+   count += menu_entries_append_info(list, entry,
+         MENU_ENUM_LABEL_DISPLAY_INFO_ENTRY, 0);
 
    /* Outputs: name, size, placement */
    n_out = video_display_server_list_outputs(outputs,
@@ -3922,10 +3906,8 @@ static unsigned menu_displaylist_parse_display_info(file_list_t *list)
       _len += snprintf(entry + _len, sizeof(entry) - _len, " %d: %s %ux%u @ %d,%d%s",
             i + 1, outputs[i].name, VIDEO_SCALE_W(outputs[i].dims), VIDEO_SCALE_H(outputs[i].dims),
             outputs[i].x, outputs[i].y, outputs[i].primary ? " *" : "");
-      if (menu_entries_append(list, entry, "",
-            MENU_ENUM_LABEL_DISPLAY_INFO_ENTRY, MENU_SETTINGS_CORE_INFO_NONE,
-            0, 0, NULL))
-         count++;
+      count += menu_entries_append_info(list, entry,
+            MENU_ENUM_LABEL_DISPLAY_INFO_ENTRY, 0);
    }
 
    /* Resolution: the desktop mode of the display in use */
@@ -3940,10 +3922,8 @@ static unsigned menu_displaylist_parse_display_info(file_list_t *list)
                sizeof(entry));
          _len += snprintf(entry + _len, sizeof(entry) - _len, ": %ux%u",
                VIDEO_SCALE_W(dims), VIDEO_SCALE_H(dims));
-         if (menu_entries_append(list, entry, "",
-               MENU_ENUM_LABEL_DISPLAY_INFO_ENTRY, MENU_SETTINGS_CORE_INFO_NONE,
-               0, 0, NULL))
-            count++;
+         count += menu_entries_append_info(list, entry,
+               MENU_ENUM_LABEL_DISPLAY_INFO_ENTRY, 0);
       }
    }
 
@@ -3955,10 +3935,8 @@ static unsigned menu_displaylist_parse_display_info(file_list_t *list)
             msg_hash_to_str(MENU_ENUM_LABEL_VALUE_DISPLAY_INFO_REFRESH_RATE),
             sizeof(entry));
       snprintf(entry + _len, sizeof(entry) - _len, ": %.3f Hz", hz);
-      if (menu_entries_append(list, entry, "",
-            MENU_ENUM_LABEL_DISPLAY_INFO_ENTRY, MENU_SETTINGS_CORE_INFO_NONE,
-            0, 0, NULL))
-         count++;
+      count += menu_entries_append_info(list, entry,
+            MENU_ENUM_LABEL_DISPLAY_INFO_ENTRY, 0);
    }
 
    /* Orientation */
@@ -3985,10 +3963,8 @@ static unsigned menu_displaylist_parse_display_info(file_list_t *list)
             sizeof(entry));
       _len += strlcpy_lit(entry + _len, ": ", sizeof(entry) - _len);
       strlcpy(entry + _len, msg_hash_to_str(name), sizeof(entry) - _len);
-      if (menu_entries_append(list, entry, "",
-            MENU_ENUM_LABEL_DISPLAY_INFO_ENTRY, MENU_SETTINGS_CORE_INFO_NONE,
-            0, 0, NULL))
-         count++;
+      count += menu_entries_append_info(list, entry,
+            MENU_ENUM_LABEL_DISPLAY_INFO_ENTRY, 0);
    }
 
    /* Pacing: the same line as the statistics overlay, here because
@@ -4003,10 +3979,8 @@ static unsigned menu_displaylist_parse_display_info(file_list_t *list)
             sizeof(entry));
       _len +=  strlcpy_lit(entry + _len, ": ", sizeof(entry) - _len);
       strlcpy(entry + _len, pbuf, sizeof(entry) - _len);
-      if (menu_entries_append(list, entry, "",
-            MENU_ENUM_LABEL_DISPLAY_INFO_ENTRY, MENU_SETTINGS_CORE_INFO_NONE,
-            0, 0, NULL))
-         count++;
+      count += menu_entries_append_info(list, entry,
+            MENU_ENUM_LABEL_DISPLAY_INFO_ENTRY, 0);
       /* Whether the low-latency release the setting asks for is in
        * effect, and why not when it is not: asked for and working
        * are two different things. */
@@ -4018,10 +3992,8 @@ static unsigned menu_displaylist_parse_display_info(file_list_t *list)
                sizeof(entry));
          _len +=  strlcpy_lit(entry + _len, ": ", sizeof(entry) - _len);
          strlcpy(entry + _len, pbuf, sizeof(entry) - _len);
-         if (menu_entries_append(list, entry, "",
-               MENU_ENUM_LABEL_DISPLAY_INFO_ENTRY, MENU_SETTINGS_CORE_INFO_NONE,
-               0, 0, NULL))
-            count++;
+         count += menu_entries_append_info(list, entry,
+               MENU_ENUM_LABEL_DISPLAY_INFO_ENTRY, 0);
       }
 #ifdef HAVE_TEMPORAL_UPSCALER
       /* Whether the upscaler can be offered, and where its runtime is
@@ -4032,10 +4004,8 @@ static unsigned menu_displaylist_parse_display_info(file_list_t *list)
             sizeof(entry));
       _len +=  strlcpy_lit(entry + _len, ": ", sizeof(entry) - _len);
       strlcpy(entry + _len, pbuf, sizeof(entry) - _len);
-      if (menu_entries_append(list, entry, "",
-            MENU_ENUM_LABEL_DISPLAY_INFO_ENTRY, MENU_SETTINGS_CORE_INFO_NONE,
-            0, 0, NULL))
-         count++;
+      count += menu_entries_append_info(list, entry,
+            MENU_ENUM_LABEL_DISPLAY_INFO_ENTRY, 0);
 #endif
    }
 
@@ -4053,10 +4023,8 @@ static unsigned menu_displaylist_parse_display_info(file_list_t *list)
                msg_hash_to_str(MENU_ENUM_LABEL_VALUE_SYSTEM_INFO_DISPLAY_METRIC_MM_WIDTH),
                sizeof(entry));
          snprintf(entry + _len, sizeof(entry) - _len, ": %.2f", val);
-         if (menu_entries_append(list, entry, "",
-               MENU_ENUM_LABEL_DISPLAY_INFO_ENTRY, MENU_SETTINGS_CORE_INFO_NONE,
-               0, 0, NULL))
-            count++;
+         count += menu_entries_append_info(list, entry,
+               MENU_ENUM_LABEL_DISPLAY_INFO_ENTRY, 0);
       }
 
       metrics.type  = DISPLAY_METRIC_MM_HEIGHT;
@@ -4066,10 +4034,8 @@ static unsigned menu_displaylist_parse_display_info(file_list_t *list)
                msg_hash_to_str(MENU_ENUM_LABEL_VALUE_SYSTEM_INFO_DISPLAY_METRIC_MM_HEIGHT),
                sizeof(entry));
          snprintf(entry + _len, sizeof(entry) - _len, ": %.2f", val);
-         if (menu_entries_append(list, entry, "",
-               MENU_ENUM_LABEL_DISPLAY_INFO_ENTRY, MENU_SETTINGS_CORE_INFO_NONE,
-               0, 0, NULL))
-            count++;
+         count += menu_entries_append_info(list, entry,
+               MENU_ENUM_LABEL_DISPLAY_INFO_ENTRY, 0);
       }
 
       metrics.type  = DISPLAY_METRIC_DPI;
@@ -4079,10 +4045,8 @@ static unsigned menu_displaylist_parse_display_info(file_list_t *list)
                msg_hash_to_str(MENU_ENUM_LABEL_VALUE_SYSTEM_INFO_DISPLAY_METRIC_DPI),
                sizeof(entry));
          snprintf(entry + _len, sizeof(entry) - _len, ": %.2f", val);
-         if (menu_entries_append(list, entry, "",
-               MENU_ENUM_LABEL_DISPLAY_INFO_ENTRY, MENU_SETTINGS_CORE_INFO_NONE,
-               0, 0, NULL))
-            count++;
+         count += menu_entries_append_info(list, entry,
+               MENU_ENUM_LABEL_DISPLAY_INFO_ENTRY, 0);
       }
    }
 
@@ -4167,11 +4131,8 @@ static unsigned menu_displaylist_parse_display_edid(file_list_t *list)
       if (menu_displaylist_edid_line(list, MENU_ENUM_LABEL_VALUE_DISPLAY_EDID_SOURCE,
             msg_hash_to_str(MENU_ENUM_LABEL_VALUE_NOT_AVAILABLE)))
          count++;
-      if (menu_entries_append(list,
-            msg_hash_to_str(why), "",
-            MENU_ENUM_LABEL_DISPLAY_EDID_ENTRY, MENU_SETTINGS_CORE_INFO_NONE,
-            0, 0, NULL))
-         count++;
+      count += menu_entries_append_info(list, msg_hash_to_str(why),
+            MENU_ENUM_LABEL_DISPLAY_EDID_ENTRY, 0);
       free(raw);
       return count;
    }
@@ -4182,11 +4143,9 @@ static unsigned menu_displaylist_parse_display_edid(file_list_t *list)
    if (menu_displaylist_edid_line(list, MENU_ENUM_LABEL_VALUE_DISPLAY_EDID_SOURCE, value))
       count++;
    if (info->truncated)
-      if (menu_entries_append(list,
-            msg_hash_to_str(MENU_ENUM_LABEL_VALUE_DISPLAY_EDID_TRUNCATED), "",
-            MENU_ENUM_LABEL_DISPLAY_EDID_ENTRY, MENU_SETTINGS_CORE_INFO_NONE,
-            0, 0, NULL))
-         count++;
+      count += menu_entries_append_info(list,
+            msg_hash_to_str(MENU_ENUM_LABEL_VALUE_DISPLAY_EDID_TRUNCATED),
+            MENU_ENUM_LABEL_DISPLAY_EDID_ENTRY, 0);
 
    /* Version */
    snprintf(value, sizeof(value), "%u.%u", info->ver_major, info->ver_minor);
@@ -4389,10 +4348,8 @@ static unsigned menu_displaylist_parse_display_edid(file_list_t *list)
             MENU_ENUM_LABEL_VALUE_DISPLAY_EDID_DETAILED_TIMING, (unsigned)i + 1, value))
          count++;
       modeline_edid_modeline_str(t, value, sizeof(value));
-      if (menu_entries_append(list, value, "",
-            MENU_ENUM_LABEL_DISPLAY_EDID_ENTRY, MENU_SETTINGS_CORE_INFO_NONE,
-            0, 0, NULL))
-         count++;
+      count += menu_entries_append_info(list, value,
+            MENU_ENUM_LABEL_DISPLAY_EDID_ENTRY, 0);
    }
 
    /* Checksum of the base block */
@@ -4558,10 +4515,8 @@ static unsigned menu_displaylist_parse_display_edid(file_list_t *list)
             msg_hash_to_str(MENU_ENUM_LABEL_VALUE_DISPLAY_EDID_RAW), (unsigned)i);
       for (j = 0; j < 16 && i + j < n; j++)
          _len += snprintf(value + _len, sizeof(value) - _len, " %02X", raw[i + j]);
-      if (menu_entries_append(list, value, "",
-            MENU_ENUM_LABEL_DISPLAY_EDID_ENTRY, MENU_SETTINGS_CORE_INFO_NONE,
-            0, 0, NULL))
-         count++;
+      count += menu_entries_append_info(list, value,
+            MENU_ENUM_LABEL_DISPLAY_EDID_ENTRY, 0);
    }
 
    free(raw);
@@ -4622,10 +4577,8 @@ static unsigned menu_displaylist_parse_input_info(file_list_t *list)
       if (!input_config_get_device_autoconfigured(port) && _len < sizeof(entry))
          snprintf(entry + _len, sizeof(entry) - _len, " (%s)",
                msg_hash_to_str(MENU_ENUM_LABEL_VALUE_PORT_DEVICE_NO_PROFILE));
-      if (menu_entries_append(list, entry, "",
-            MENU_ENUM_LABEL_SYSTEM_INFO_CONTROLLER_ENTRY,
-            MENU_SETTINGS_CORE_INFO_NONE, 0, port, NULL))
-         count++;
+      count += menu_entries_append_info(list, entry,
+            MENU_ENUM_LABEL_SYSTEM_INFO_CONTROLLER_ENTRY, port);
 
 #ifdef HAVE_RGUI
       if (!strcmp(menu_driver, "rgui"))
@@ -4648,10 +4601,8 @@ static unsigned menu_displaylist_parse_input_info(file_list_t *list)
             strlcpy(entry + _len,
                   msg_hash_to_str(MENU_ENUM_LABEL_VALUE_NOT_AVAILABLE),
                   sizeof(entry) - _len);
-         if (menu_entries_append(list, entry, "",
-               MENU_ENUM_LABEL_SYSTEM_INFO_CONTROLLER_ENTRY,
-               MENU_SETTINGS_CORE_INFO_NONE, 0, port, NULL))
-            count++;
+         count += menu_entries_append_info(list, entry,
+               MENU_ENUM_LABEL_SYSTEM_INFO_CONTROLLER_ENTRY, port);
 
          /* Device Config Name */
          snprintf(entry, sizeof(entry), /* TODO: localize */
@@ -4659,20 +4610,16 @@ static unsigned menu_displaylist_parse_input_info(file_list_t *list)
                input_config_get_device_config_name(port)
                ? input_config_get_device_config_name(port)
                : msg_hash_to_str(MENU_ENUM_LABEL_VALUE_NOT_AVAILABLE));
-         if (menu_entries_append(list, entry, "",
-               MENU_ENUM_LABEL_SYSTEM_INFO_CONTROLLER_ENTRY,
-               MENU_SETTINGS_CORE_INFO_NONE, 0, port, NULL))
-            count++;
+         count += menu_entries_append_info(list, entry,
+               MENU_ENUM_LABEL_SYSTEM_INFO_CONTROLLER_ENTRY, port);
 
          /* Device VID/PID */
          snprintf(entry, sizeof(entry), /* TODO: localize */
                "- Device VID/PID: %d/%d",
                input_config_get_device_vid(port),
                input_config_get_device_pid(port));
-         if (menu_entries_append(list, entry, "",
-               MENU_ENUM_LABEL_SYSTEM_INFO_CONTROLLER_ENTRY,
-               MENU_SETTINGS_CORE_INFO_NONE, 0, port, NULL))
-            count++;
+         count += menu_entries_append_info(list, entry,
+               MENU_ENUM_LABEL_SYSTEM_INFO_CONTROLLER_ENTRY, port);
       }
 #endif
 
@@ -4692,10 +4639,8 @@ static unsigned menu_displaylist_parse_input_info(file_list_t *list)
                      : MENU_ENUM_LABEL_VALUE_PORT_BT_HOST), addr);
             /* a line of its own: the controller's details are the
              * port's entry's, not this one's */
-            if (menu_entries_append(list, entry, "",
-                  MENU_ENUM_LABEL_SYSTEM_INFO_ENTRY,
-                  MENU_SETTINGS_CORE_INFO_NONE, 0, port, NULL))
-               count++;
+            count += menu_entries_append_info(list, entry,
+                  MENU_ENUM_LABEL_SYSTEM_INFO_ENTRY, port);
             if (host_known && !this_host && menu_entries_append(list,
                   msg_hash_to_str(MENU_ENUM_LABEL_VALUE_PORT_BT_PAIR), "",
                   MENU_ENUM_LABEL_INPUT_BT_PAIR,
@@ -4747,10 +4692,8 @@ static unsigned menu_displaylist_parse_input_info(file_list_t *list)
          snprintf(entry, sizeof(entry),
                msg_hash_to_str(MENU_ENUM_LABEL_VALUE_INPUT_IGNORED_DEVICE),
                (unsigned)vid, (unsigned)pid);
-         if (menu_entries_append(list, entry, "",
-               MENU_ENUM_LABEL_INPUT_DEVICE_UNIGNORE,
-               MENU_SETTINGS_CORE_INFO_NONE, 0, n, NULL))
-            count++;
+         count += menu_entries_append_info(list, entry,
+               MENU_ENUM_LABEL_INPUT_DEVICE_UNIGNORE, n);
       }
    }
 
@@ -4777,10 +4720,8 @@ static unsigned menu_displaylist_parse_input_info(file_list_t *list)
       snprintf(entry, sizeof(entry),
             msg_hash_to_str(MENU_ENUM_LABEL_VALUE_BLUETOOTH_HOST_INFO),
             host_name, host_str);
-      if (menu_entries_append(list, entry, "",
-            MENU_ENUM_LABEL_SYSTEM_INFO_ENTRY,
-            MENU_SETTINGS_CORE_INFO_NONE, 0, 0, NULL))
-         count++;
+      count += menu_entries_append_info(list, entry,
+            MENU_ENUM_LABEL_SYSTEM_INFO_ENTRY, 0);
    }
 
    /* The keyboards, where the input driver can tell them apart */
@@ -4894,10 +4835,8 @@ static unsigned menu_displaylist_parse_input_info(file_list_t *list)
          snprintf(entry, sizeof(entry),
                msg_hash_to_str(MENU_ENUM_LABEL_VALUE_NETWORK_REMOTE_INFO_WAITING),
                port + 1, udp);
-      if (menu_entries_append(list, entry, "",
-            MENU_ENUM_LABEL_SYSTEM_INFO_ENTRY,
-            MENU_SETTINGS_CORE_INFO_NONE, 0, 0, NULL))
-         count++;
+      count += menu_entries_append_info(list, entry,
+            MENU_ENUM_LABEL_SYSTEM_INFO_ENTRY, 0);
    }
 #endif
 
@@ -4915,10 +4854,8 @@ static unsigned menu_displaylist_parse_system_info(file_list_t *list)
          sizeof(entry));
    _len       += strlcpy_lit(entry + _len, ": ", sizeof(entry) - _len);
    strlcpy(entry + _len, PACKAGE_VERSION, sizeof(entry) - _len);
-   if (menu_entries_append(list, entry, "",
-         MENU_ENUM_LABEL_SYSTEM_INFO_ENTRY, MENU_SETTINGS_CORE_INFO_NONE,
-         0, 0, NULL))
-      count++;
+   count += menu_entries_append_info(list, entry,
+         MENU_ENUM_LABEL_SYSTEM_INFO_ENTRY, 0);
 
 #ifdef HAVE_GIT_VERSION
    /* Git Version */
@@ -4927,10 +4864,8 @@ static unsigned menu_displaylist_parse_system_info(file_list_t *list)
          sizeof(entry));
    _len       += strlcpy_lit(entry + _len, ": ", sizeof(entry) - _len);
    strlcpy(entry + _len, retroarch_git_version, sizeof(entry) - _len);
-   if (menu_entries_append(list, entry, "",
-         MENU_ENUM_LABEL_SYSTEM_INFO_ENTRY, MENU_SETTINGS_CORE_INFO_NONE,
-         0, 0, NULL))
-      count++;
+   count += menu_entries_append_info(list, entry,
+         MENU_ENUM_LABEL_SYSTEM_INFO_ENTRY, 0);
 #endif
 
 #if defined(HAVE_VULKAN) && defined(__APPLE__)
@@ -4947,10 +4882,8 @@ static unsigned menu_displaylist_parse_system_info(file_list_t *list)
                sizeof(entry) - _len);
       else
          strlcpy(entry + _len, moltenvk_version, sizeof(entry) - _len);
-      if (menu_entries_append(list, entry, "",
-            MENU_ENUM_LABEL_SYSTEM_INFO_ENTRY, MENU_SETTINGS_CORE_INFO_NONE,
-            0, 0, NULL))
-         count++;
+      count += menu_entries_append_info(list, entry,
+            MENU_ENUM_LABEL_SYSTEM_INFO_ENTRY, 0);
    }
 #endif
 
@@ -4963,17 +4896,13 @@ static unsigned menu_displaylist_parse_system_info(file_list_t *list)
 #ifdef DEBUG
    _len       += strlcpy_lit(entry + _len, " (DEBUG)", sizeof(entry) - _len);
 #endif
-   if (menu_entries_append(list, entry, "",
-         MENU_ENUM_LABEL_SYSTEM_INFO_ENTRY, MENU_SETTINGS_CORE_INFO_NONE,
-         0, 0, NULL))
-      count++;
+   count += menu_entries_append_info(list, entry,
+         MENU_ENUM_LABEL_SYSTEM_INFO_ENTRY, 0);
 
    /* Compiler */
    retroarch_get_capabilities(RARCH_CAPABILITIES_COMPILER, entry, sizeof(entry));
-   if (menu_entries_append(list, entry, "",
-         MENU_ENUM_LABEL_SYSTEM_INFO_ENTRY, MENU_SETTINGS_CORE_INFO_NONE,
-         0, 0, NULL))
-      count++;
+   count += menu_entries_append_info(list, entry,
+         MENU_ENUM_LABEL_SYSTEM_INFO_ENTRY, 0);
 
 #ifdef ANDROID
    /* Internal Storage Status */
@@ -4984,10 +4913,8 @@ static unsigned menu_displaylist_parse_system_info(file_list_t *list)
             ? msg_hash_to_str(MSG_READ_WRITE)
             : msg_hash_to_str(MSG_READ_ONLY),
             sizeof(entry));
-      if (menu_entries_append(list, entry, "",
-            MENU_ENUM_LABEL_SYSTEM_INFO_ENTRY, MENU_SETTINGS_CORE_INFO_NONE,
-            0, 0, NULL))
-         count++;
+      count += menu_entries_append_info(list, entry,
+            MENU_ENUM_LABEL_SYSTEM_INFO_ENTRY, 0);
    }
 #endif
 
@@ -5004,10 +4931,8 @@ static unsigned menu_displaylist_parse_system_info(file_list_t *list)
                sizeof(entry) - _len);
       else
          strlcpy(entry + _len, cpu_model, sizeof(entry) - _len);
-      if (menu_entries_append(list, entry, "",
-            MENU_ENUM_LABEL_SYSTEM_INFO_ENTRY, MENU_SETTINGS_CORE_INFO_NONE,
-            0, 0, NULL))
-         count++;
+      count += menu_entries_append_info(list, entry,
+            MENU_ENUM_LABEL_SYSTEM_INFO_ENTRY, 0);
    }
 
    /* CPU Features */
@@ -5016,10 +4941,8 @@ static unsigned menu_displaylist_parse_system_info(file_list_t *list)
          sizeof(entry));
    _len           += strlcpy_lit(entry + _len, ": ", sizeof(entry) - _len);
    retroarch_get_capabilities(RARCH_CAPABILITIES_CPU, entry + _len, sizeof(entry) - _len);
-   if (menu_entries_append(list, entry, "",
-         MENU_ENUM_LABEL_SYSTEM_INFO_ENTRY, MENU_SETTINGS_CORE_INFO_NONE,
-         0, 0, NULL))
-      count++;
+   count += menu_entries_append_info(list, entry,
+         MENU_ENUM_LABEL_SYSTEM_INFO_ENTRY, 0);
 
    /* CPU Architecture */
    _len            = strlcpy(entry,
@@ -5027,10 +4950,8 @@ static unsigned menu_displaylist_parse_system_info(file_list_t *list)
          sizeof(entry));
    _len           += strlcpy_lit(entry + _len, ": ", sizeof(entry) - _len);
    frontend_driver_get_cpu_architecture_str(entry + _len, sizeof(entry) - _len);
-   if (menu_entries_append(list, entry, "",
-         MENU_ENUM_LABEL_CPU_ARCHITECTURE, MENU_SETTINGS_CORE_INFO_NONE,
-         0, 0, NULL))
-      count++;
+   count += menu_entries_append_info(list, entry,
+         MENU_ENUM_LABEL_CPU_ARCHITECTURE, 0);
 
    /* CPU Cores */
    {
@@ -5049,10 +4970,8 @@ static unsigned menu_displaylist_parse_system_info(file_list_t *list)
       else
          snprintf(entry + _len, sizeof(entry) - _len,
                ": %u", cores);
-      if (menu_entries_append(list, entry, "",
-            MENU_ENUM_LABEL_CPU_CORES, MENU_SETTINGS_CORE_INFO_NONE,
-            0, 0, NULL))
-         count++;
+      count += menu_entries_append_info(list, entry,
+            MENU_ENUM_LABEL_CPU_CORES, 0);
    }
 
 #if TARGET_OS_IPHONE
@@ -5068,10 +4987,8 @@ static unsigned menu_displaylist_parse_system_info(file_list_t *list)
          strlcpy(entry + _len, val_yes_str, sizeof(entry) - _len);
       else
          strlcpy(entry + _len, val_no_str,  sizeof(entry) - _len);
-      if (menu_entries_append(list, entry, "",
-            MENU_ENUM_LABEL_SYSTEM_INFO_ENTRY, MENU_SETTINGS_CORE_INFO_NONE,
-            0, 0, NULL))
-         count++;
+      count += menu_entries_append_info(list, entry,
+            MENU_ENUM_LABEL_SYSTEM_INFO_ENTRY, 0);
    }
 #endif
 #ifdef __APPLE__
@@ -5089,10 +5006,8 @@ static unsigned menu_displaylist_parse_system_info(file_list_t *list)
             _len          += strlcpy_lit(entry + _len, ": ", sizeof(entry) - _len);
             result         = CFStringGetCString(bundleIdentifier, entry + _len, sizeof(entry) - _len, kCFStringEncodingUTF8);
             if (result) {
-               if (menu_entries_append(list, entry, "",
-                           MENU_ENUM_LABEL_SYSTEM_INFO_ENTRY, MENU_SETTINGS_CORE_INFO_NONE,
-                           0, 0, NULL))
-                  count++;
+               count += menu_entries_append_info(list, entry,
+                     MENU_ENUM_LABEL_SYSTEM_INFO_ENTRY, 0);
             }
          }
       }
@@ -5109,10 +5024,8 @@ static unsigned menu_displaylist_parse_system_info(file_list_t *list)
                sizeof(entry));
          _len           += strlcpy_lit(entry + _len, ": ", sizeof(entry) - _len);
          strlcpy(entry + _len, frontend->ident, sizeof(entry) - _len);
-         if (menu_entries_append(list, entry, "",
-               MENU_ENUM_LABEL_SYSTEM_INFO_ENTRY, MENU_SETTINGS_CORE_INFO_NONE,
-               0, 0, NULL))
-            count++;
+         count += menu_entries_append_info(list, entry,
+               MENU_ENUM_LABEL_SYSTEM_INFO_ENTRY, 0);
 
          /* Lakka Version */
          if (frontend->get_lakka_version)
@@ -5122,10 +5035,8 @@ static unsigned menu_displaylist_parse_system_info(file_list_t *list)
                   sizeof(entry));
             _len           += strlcpy_lit(entry + _len, ": ", sizeof(entry) - _len);
             frontend->get_lakka_version(entry + _len, sizeof(entry) - _len);
-            if (menu_entries_append(list, entry, "",
-                  MENU_ENUM_LABEL_SYSTEM_INFO_ENTRY, MENU_SETTINGS_CORE_INFO_NONE,
-                  0, 0, NULL))
-               count++;
+            count += menu_entries_append_info(list, entry,
+                  MENU_ENUM_LABEL_SYSTEM_INFO_ENTRY, 0);
          }
 
          /* Frontend name */
@@ -5136,10 +5047,8 @@ static unsigned menu_displaylist_parse_system_info(file_list_t *list)
                   sizeof(entry));
             _len           += strlcpy_lit(entry + _len, ": ", sizeof(entry) - _len);
             frontend->get_name(entry + _len, sizeof(entry) - _len);
-            if (menu_entries_append(list, entry, "",
-                  MENU_ENUM_LABEL_SYSTEM_INFO_ENTRY, MENU_SETTINGS_CORE_INFO_NONE,
-                  0, 0, NULL))
-               count++;
+            count += menu_entries_append_info(list, entry,
+                  MENU_ENUM_LABEL_SYSTEM_INFO_ENTRY, 0);
          }
 
          /* Frontend OS */
@@ -5156,10 +5065,8 @@ static unsigned menu_displaylist_parse_system_info(file_list_t *list)
             snprintf(entry + _len,
                   sizeof(entry) - _len,
                   " (v%d.%d)", major, minor);
-            if (menu_entries_append(list, entry, "",
-                  MENU_ENUM_LABEL_SYSTEM_INFO_ENTRY, MENU_SETTINGS_CORE_INFO_NONE,
-                  0, 0, NULL))
-               count++;
+            count += menu_entries_append_info(list, entry,
+                  MENU_ENUM_LABEL_SYSTEM_INFO_ENTRY, 0);
          }
 
          /* Memory */
@@ -5172,11 +5079,8 @@ static unsigned menu_displaylist_parse_system_info(file_list_t *list)
                      msg_hash_to_str(MSG_MEMORY), sizeof(entry));
                snprintf(entry + _len, sizeof(entry) - _len, ": %" PRIu64 "/%" PRIu64 " MB",
                      BYTES_TO_MB(memory_used), BYTES_TO_MB(memory_total));
-               if (menu_entries_append(list, entry, "",
-                     MENU_ENUM_LABEL_SYSTEM_INFO_ENTRY,
-                     MENU_SETTINGS_CORE_INFO_NONE,
-                     0, 0, NULL))
-                  count++;
+               count += menu_entries_append_info(list, entry,
+                     MENU_ENUM_LABEL_SYSTEM_INFO_ENTRY, 0);
             }
          }
 
@@ -5213,10 +5117,8 @@ static unsigned menu_displaylist_parse_system_info(file_list_t *list)
             else if (state == FRONTEND_POWERSTATE_ON_POWER_SOURCE)
                snprintf(entry + _len, sizeof(entry) - _len, "%d%% (%s)", percent,
                      msg_hash_to_str(MENU_ENUM_LABEL_VALUE_SYSTEM_INFO_POWER_SOURCE_DISCHARGING));
-            if (menu_entries_append(list, entry, "",
-                  MENU_ENUM_LABEL_SYSTEM_INFO_ENTRY, MENU_SETTINGS_CORE_INFO_NONE,
-                  0, 0, NULL))
-               count++;
+            count += menu_entries_append_info(list, entry,
+                  MENU_ENUM_LABEL_SYSTEM_INFO_ENTRY, 0);
          }
       }
    }
@@ -5237,10 +5139,8 @@ static unsigned menu_displaylist_parse_system_info(file_list_t *list)
             ? ident_info.ident
             : msg_hash_to_str(MENU_ENUM_LABEL_VALUE_NOT_AVAILABLE),
             sizeof(entry) - _len);
-      if (menu_entries_append(list, entry, "",
-            MENU_ENUM_LABEL_SYSTEM_INFO_ENTRY, MENU_SETTINGS_CORE_INFO_NONE,
-            0, 0, NULL))
-         count++;
+      count += menu_entries_append_info(list, entry,
+            MENU_ENUM_LABEL_SYSTEM_INFO_ENTRY, 0);
    }
 #endif
 
@@ -5478,10 +5378,8 @@ static unsigned menu_displaylist_parse_system_info(file_list_t *list)
          _len += strlcpy(entry + _len,
                (info_list[info_idx].enabled) ? val_yes_str : val_no_str, sizeof(entry) - _len);
 
-         if (menu_entries_append(list, entry, "",
-               MENU_ENUM_LABEL_SYSTEM_INFO_ENTRY, MENU_SETTINGS_CORE_INFO_NONE,
-               0, 0, NULL))
-            count++;
+         count += menu_entries_append_info(list, entry,
+               MENU_ENUM_LABEL_SYSTEM_INFO_ENTRY, 0);
       }
    }
 

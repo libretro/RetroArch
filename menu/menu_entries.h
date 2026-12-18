@@ -216,6 +216,10 @@ bool menu_entries_append(file_list_t *list,
 unsigned menu_entries_append_action(file_list_t *list,
       enum msg_hash_enums value, const char *label, enum msg_hash_enums id);
 
+/* Return the number of information rows appended (zero or one). */
+unsigned menu_entries_append_info(file_list_t *list, const char *path,
+      enum msg_hash_enums id, size_t entry_idx);
+
 /* As menu_entries_append(), but a non-empty heap @path is handed to
  * the list rather than copied; on false it stays the caller's. */
 bool menu_entries_append_owned(file_list_t *list,
