@@ -37,8 +37,8 @@ platform_sim.c: $(PLATFORM_SRC)
 
 # The ANSI drop handler through the #endif after the Unicode one.
 ui_sim.c: $(UI_SRC)
-	awk '/^static bool win32_drag_query_file_ansi\(HWND hwnd, WPARAM wparam\)$$/ { on = 1 } \
-	     on { print } \
+	awk '/^static struct string_list \*win32_menu_drop_new\(HDROP handle\)$$/ { on = 1 } \
+	     on { if (!started++) print "#ifdef HAVE_MENU"; print } \
 	     on && /^bool win32_drag_query_file\(HWND hwnd, WPARAM wparam\)$$/ { n++ } \
 	     n == 2 && /^}$$/ { done = 1 } \
 	     done && /^#endif$$/ { exit }' $< > $@

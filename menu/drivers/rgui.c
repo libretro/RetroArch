@@ -389,6 +389,8 @@ typedef struct
    unsigned upscale_map_width;
 
    thumbnail_t fs_thumbnail;
+   /* Framebuffer rectangles of the playlist images in the last redraw. */
+   unsigned drop_pos[2], drop_dims[2];
    thumbnail_t mini_thumbnail;
    thumbnail_t mini_left_thumbnail;
    thumbnail_t camera_thumbnail;
@@ -4235,6 +4237,14 @@ static void rgui_render_mini_thumbnail(
                rgui->colors.shadow_color,
                false);
 
+      if (!savestate && thumbnail != &rgui->camera_thumbnail
+            && (rgui->flags & (RGUI_FLAG_IS_PLAYLIST | RGUI_FLAG_IS_EXPLORE_LIST
+                  | RGUI_FLAG_IS_QUICK_MENU)) && !rgui->media.settings_open)
+      {
+         rgui->drop_pos[thumbnail_id] = VIDEO_POS_PACK(fb_x_offset, fb_y_offset);
+         rgui->drop_dims[thumbnail_id] = thumbnail->dims;
+      }
+
       /* Copy thumbnail to framebuffer */
       for (y = 0; y < thumb_height; y++)
       {
@@ -7374,6 +7384,7 @@ static void rgui_render(void *data, unsigned dims,
          return;
    }
 
+   rgui->drop_dims[0] = rgui->drop_dims[1] = 0;
    display_kb = current_display_cb;
    fb_width   = VIDEO_SCALE_W(p_disp->framebuf_dims);
    fb_pitch   = p_disp->framebuf_pitch;
@@ -10236,6 +10247,39 @@ static int rgui_environ(
 
    switch (type)
    {
+      case MENU_ENVIRON_DROP_THUMBNAIL:
+         {
+            struct menu_file_drop *drop = (struct menu_file_drop*)data;
+            struct video_viewport vp;
+            unsigned i, x, y;
+            int dx, dy;
+            if (!(rgui->drop_dims[0] | rgui->drop_dims[1])
+                  || menu_input_dialog_get_display_kb()
+                  || (rgui->flags & RGUI_FLAG_SHOW_SCREENSAVER)
+                  || !video_driver_get_viewport_info(&vp)
+                  || !VIDEO_SCALE_W(vp.dims) || !VIDEO_SCALE_H(vp.dims))
+               return -1;
+            dx = drop->x - VIDEO_POS_X(vp.pos);
+            dy = drop->y - VIDEO_POS_Y(vp.pos);
+            if (dx < 0 || dy < 0 || (unsigned)dx >= VIDEO_SCALE_W(vp.dims)
+                  || (unsigned)dy >= VIDEO_SCALE_H(vp.dims))
+               return -1;
+            x = (unsigned)dx * rgui->frame_buf.width / VIDEO_SCALE_W(vp.dims);
+            y = (unsigned)dy * rgui->frame_buf.height / VIDEO_SCALE_H(vp.dims);
+            for (i = 0; i < 2; i++)
+            {
+               thumbnail_t *thumb = i ? &rgui->mini_left_thumbnail : &rgui->mini_thumbnail;
+               if (thumb->is_valid && thumb->dims == rgui->drop_dims[i]
+                     && x - VIDEO_POS_X(rgui->drop_pos[i]) < VIDEO_SCALE_W(rgui->drop_dims[i])
+                     && y - VIDEO_POS_Y(rgui->drop_pos[i]) < VIDEO_SCALE_H(rgui->drop_dims[i]))
+               {
+                  if (menu_thumbnail_replace(drop, thumb->path, menu_state_get_ptr()->thumbnail_path_data))
+                     rgui_refresh_thumbnail_image(rgui, 0, MENU_THUMBNAIL_REFRESH_CONTENT);
+                  return 0;
+               }
+            }
+            return -1;
+         }
       case MENU_ENVIRON_QUERY_FULLSCREEN_THUMBNAILS:
          return (rgui->flags & RGUI_FLAG_SHOW_FULLSCREEN_THUMBNAIL) ? 0 : -1;
       case MENU_ENVIRON_FULLSCREEN_SHADERS:

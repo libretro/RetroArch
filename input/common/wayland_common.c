@@ -1397,6 +1397,11 @@ static void wl_data_device_handle_enter(void *data,
 
    offer_data             = wl_data_offer_get_user_data(offer);
    wl->current_drag_offer = offer_data;
+   if (!offer_data)
+      return;
+   offer_data->surface = surface;
+   offer_data->x = x;
+   offer_data->y = y;
 
    wl_data_offer_accept(offer, serial,
       offer_data->is_file_mime_type ? FILE_MIME : NULL);
@@ -1427,7 +1432,15 @@ static void wl_data_device_handle_leave(void *data,
 
 static void wl_data_device_handle_motion(void *data,
       struct wl_data_device *data_device, uint32_t time,
-      wl_fixed_t x, wl_fixed_t y) { }
+      wl_fixed_t x, wl_fixed_t y)
+{
+   gfx_ctx_wayland_data_t *wl = (gfx_ctx_wayland_data_t*)data;
+   if (wl->current_drag_offer)
+   {
+      wl->current_drag_offer->x = x;
+      wl->current_drag_offer->y = y;
+   }
+}
 
 static void wl_data_device_handle_drop(void *data,
       struct wl_data_device *data_device)
@@ -1448,12 +1461,17 @@ static void wl_data_device_handle_drop(void *data,
    if (wl_data_offer_get_version(offer_data->offer) >= WL_DATA_OFFER_FINISH_SINCE_VERSION)
       wl_data_offer_finish(offer_data->offer);
    wl_data_offer_destroy(offer_data->offer);
-   free(offer_data);
-
 #ifdef HAVE_MENU
    if (buffer)
-      menu_driver_drop_uri_list(buffer);
+   {
+      unsigned window, generation;
+      uint32_t pos = wl_pointer_place(wl, offer_data->surface,
+            offer_data->x, offer_data->y, &window, &generation);
+      menu_driver_drop_uri_list(buffer, window ? -1 : VIDEO_POS_X(pos),
+            window ? -1 : VIDEO_POS_Y(pos));
+   }
 #endif
+   free(offer_data);
    free(buffer);
 }
 

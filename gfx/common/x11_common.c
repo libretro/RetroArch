@@ -162,6 +162,7 @@ enum x11_dnd_atom
    X11_DND_ATOM_LAST
 };
 static Atom   g_x11_dnd_atoms[X11_DND_ATOM_LAST];
+static int g_x11_dnd_x = -1, g_x11_dnd_y = -1;
 static Window g_x11_dnd_source              = None;
 static bool   g_x11_dnd_accept              = false;
 #endif
@@ -1013,13 +1014,21 @@ static void x11_dnd_client_message(const XClientMessageEvent *m)
    if (m->message_type == a[X11_DND_ENTER])
    {
       g_x11_dnd_source = (Window)m->data.l[0];
+      g_x11_dnd_x = g_x11_dnd_y = -1;
       g_x11_dnd_accept = x11_dnd_offers_uri_list(m);
    }
    else if ((Window)m->data.l[0] != g_x11_dnd_source)
       return;
    else if (m->message_type == a[X11_DND_POSITION])
-      x11_dnd_send(a[X11_DND_STATUS], g_x11_dnd_accept ? 1 : 0, 0,
+   {
+      Window child;
+      if (!XTranslateCoordinates(g_x11_dpy, DefaultRootWindow(g_x11_dpy),
+               g_x11_win, (int16_t)(m->data.l[2] >> 16),
+               (int16_t)m->data.l[2], &g_x11_dnd_x, &g_x11_dnd_y, &child))
+         g_x11_dnd_x = g_x11_dnd_y = -1;
+      x11_dnd_send(a[X11_DND_STATUS], g_x11_dnd_accept ? 3 : 0, 0,
             g_x11_dnd_accept ? (long)a[X11_DND_ACTION_COPY] : None);
+   }
    else if (m->message_type == a[X11_DND_LEAVE])
       g_x11_dnd_source = None;
    else if (m->message_type == a[X11_DND_DROP])
@@ -1053,7 +1062,7 @@ static void x11_dnd_selection(const XSelectionEvent *s)
                   &type, &format, &n, &after, &data) == Success
             && data
             && format == 8)
-         dropped = menu_driver_drop_uri_list((char*)data);
+         dropped = menu_driver_drop_uri_list((char*)data, g_x11_dnd_x, g_x11_dnd_y);
       if (data)
          XFree(data);
    }

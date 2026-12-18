@@ -17118,6 +17118,54 @@ static void ozone_list_insert(void *userdata,
    list->list[i].userdata = node;
 }
 
+static int ozone_drop_sidebar_image(ozone_handle_t *ozone,
+      const struct menu_file_drop *drop)
+{
+   gfx_thumbnail_path_data_t *path = menu_state_get_ptr()->thumbnail_path_data;
+   unsigned padding = ozone->dimensions.sidebar_entry_icon_padding;
+   int w = ozone->dimensions.thumbnail_bar_width - 3 * padding;
+   int h = (VIDEO_SCALE_H(ozone->last_dims) - (int)ozone->dimensions.header_height
+         - ozone->dimensions.spacer_2px - ozone->dimensions.footer_height
+         - 3 * (int)padding) / 2;
+   int x = VIDEO_SCALE_W(ozone->last_dims) - (int)ozone->animations.thumbnail_bar_position + padding;
+   int y = ozone->dimensions.header_height + ozone->dimensions.spacer_1px + padding;
+   bool right;
+   unsigned i;
+   if (!path || !ozone->show_thumbnail_bar || w <= 0 || h <= 0
+         || !(ozone->flags & OZONE_FLAG_WANT_THUMBNAIL_BAR)
+         || ozone->flags & (OZONE_FLAG_IS_STATE_SLOT | OZONE_FLAG_SHOW_SCREENSAVER)
+         || ozone->flags2 & (OZONE_FLAG2_SHOW_FULLSCREEN_THUMBNAILS | OZONE_FLAG2_SELECTION_CORE_IS_VIEWER)
+         || ozone->media.view.settings_preview || menu_input_dialog_get_display_kb()
+         || ozone->thumbnails.savestate.status == GFX_THUMBNAIL_STATUS_AVAILABLE
+         || ozone->thumbnails.savestate.status == GFX_THUMBNAIL_STATUS_PENDING)
+      return -1;
+   right = !ozone_uses_cover_details(ozone)
+         && ozone->thumbnails.right.status != GFX_THUMBNAIL_STATUS_MISSING
+         && gfx_thumbnail_is_enabled(path, GFX_THUMBNAIL_RIGHT);
+   for (i = 0; i < 2; i++)
+   {
+      gfx_thumbnail_t *thumb = i ? &ozone->thumbnails.left : &ozone->thumbnails.right;
+      enum gfx_thumbnail_alignment align;
+      bool bottom = i && right;
+      if ((!i && !right) || (i && !gfx_thumbnail_is_enabled(path, GFX_THUMBNAIL_LEFT))
+            || thumb->status != GFX_THUMBNAIL_STATUS_AVAILABLE || thumb->alpha <= 0.0f
+            || (bottom && ozone->animations.left_thumbnail_alpha <= 0.0f))
+         continue;
+      align = config_get_ptr()->bools.menu_thumbnail_background_enable
+            ? GFX_THUMBNAIL_ALIGN_CENTRE
+            : (bottom ? GFX_THUMBNAIL_ALIGN_TOP : GFX_THUMBNAIL_ALIGN_BOTTOM);
+      if (menu_drop_hits_thumbnail(drop, thumb, x, y + (bottom ? h + padding : 0),
+               VIDEO_SCALE_PACK(w, h), align))
+      {
+         if (gfx_thumbnail_update_path(path, i ? GFX_THUMBNAIL_LEFT : GFX_THUMBNAIL_RIGHT)
+               && menu_thumbnail_replace(drop, i ? path->left_path : path->right_path, path))
+            ozone_refresh_thumbnail_image(ozone, path->playlist_index, MENU_THUMBNAIL_REFRESH_CONTENT);
+         return 0;
+      }
+   }
+   return -1;
+}
+
 static int ozone_environ_cb(enum menu_environ_cb type, void *data, void *userdata)
 {
    ozone_handle_t *ozone = (ozone_handle_t*)userdata;
@@ -17127,6 +17175,8 @@ static int ozone_environ_cb(enum menu_environ_cb type, void *data, void *userdat
 
    switch (type)
    {
+      case MENU_ENVIRON_DROP_THUMBNAIL:
+         return ozone_drop_sidebar_image(ozone, (const struct menu_file_drop*)data);
       case MENU_ENVIRON_OPEN_DVD:
          ozone->flags |= OZONE_FLAG_FULLSCREEN_THUMBNAILS_AVAILABLE;
          ozone_show_fullscreen_thumbnails(ozone);

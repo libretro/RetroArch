@@ -788,6 +788,15 @@ void win32_load_core_from_gui(const char *core_path)
 #endif
 }
 
+#ifdef HAVE_MENU
+static struct string_list *win32_menu_drop_new(HDROP handle)
+{
+   POINT point;
+   if (DragQueryPoint(handle, &point))
+      return menu_driver_drop_new(point.x, point.y);
+   return menu_driver_drop_new(-1, -1);
+}
+#endif
 /* Windows 9x hands over ANSI paths, and DragQueryFileA has been in
  * shell32 since Windows 95. */
 static bool win32_drag_query_file_ansi(HWND hwnd, WPARAM wparam)
@@ -799,7 +808,7 @@ static bool win32_drag_query_file_ansi(HWND hwnd, WPARAM wparam)
 #ifdef HAVE_MENU
       UINT i;
       union string_list_elem_attr attr;
-      struct string_list *files = string_list_new();
+      struct string_list *files = win32_menu_drop_new((HDROP)wparam);
       attr.i                    = 0;
 
       for (i = 0; files && i < count; i++)
@@ -859,7 +868,7 @@ bool win32_drag_query_file(HWND hwnd, WPARAM wparam)
 #ifdef HAVE_MENU
       UINT i;
       union string_list_elem_attr attr;
-      struct string_list *files = string_list_new();
+      struct string_list *files = win32_menu_drop_new((HDROP)wparam);
       attr.i                    = 0;
 
       for (i = 0; files && i < count; i++)

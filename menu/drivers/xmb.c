@@ -4546,6 +4546,72 @@ static void xmb_refresh_system_tabs_list(xmb_handle_t *xmb)
 #endif
 }
 
+/* Resolve the two side panels on release. No tracking while scrolling. */
+static int xmb_drop_side_image(xmb_handle_t *xmb, const struct menu_file_drop *drop)
+{
+   settings_t *settings = config_get_ptr();
+   gfx_thumbnail_path_data_t *path = menu_state_get_ptr()->thumbnail_path_data;
+   float icon = xmb->icon_size;
+   float width = VIDEO_SCALE_W(xmb->last_dims);
+   float height = VIDEO_SCALE_H(xmb->last_dims);
+   float scale = settings->uints.menu_xmb_thumbnail_scale_factor / 100.0f;
+   float rw = width - icon * 0.25f - xmb->margins_screen_left * xmb->scale_mod[5]
+         - 5 * xmb->icon_spacing_horizontal;
+   bool stacked = xmb->use_ps3_layout && settings->bools.menu_xmb_vertical_thumbnails;
+   bool right, left;
+   unsigned i;
+   if (!path || !xmb->fullscreen_thumbnails_available || xmb->show_fullscreen_thumbnails
+         || xmb->show_screensaver || xmb->media.view.settings_preview
+         || ((xmb->is_quick_menu || xmb->is_state_slot) && *xmb->savestate_thumbnail_file_path)
+         || menu_input_dialog_get_display_kb())
+      return -1;
+   right = xmb->show_thumbnails && gfx_thumbnail_is_enabled(path, GFX_THUMBNAIL_RIGHT)
+         && xmb->thumbnails.right.status == GFX_THUMBNAIL_STATUS_AVAILABLE;
+   left = gfx_thumbnail_is_enabled(path, GFX_THUMBNAIL_LEFT)
+         && xmb->thumbnails.left.status == GFX_THUMBNAIL_STATUS_AVAILABLE;
+   for (i = 0; i < 2; i++)
+   {
+      float w = rw, h = height - xmb->margins_screen_top - icon;
+      float x = width - icon * 0.25f - rw, y = xmb->margins_screen_top + icon / 1.5f;
+      bool centre = settings->bools.menu_thumbnail_background_enable;
+      if ((i && !left) || (!i && !right) || (!xmb->use_ps3_layout && !i && left)
+            || (stacked && !xmb->show_thumbnails))
+         continue;
+      if (stacked && left && right)
+      {
+         h = (height - xmb->margins_title_top - 0.75f * icon) * 0.5f;
+         y = xmb->margins_title_top + icon * 0.25f + h * (1.0f - scale) * 0.5f;
+         if (i)
+            y += h + icon / 8.0f;
+         centre = true;
+      }
+      else if (!xmb->use_ps3_layout || (i && !stacked))
+      {
+         bool icons = settings->uints.menu_icon_thumbnails != 0;
+         float offset = (settings->uints.menu_xmb_current_menu_icon != XMB_CURRENT_MENU_ICON_NORMAL && !icons)
+               ? 0.0f : icon * (!xmb->use_ps3_layout ? 1.25f : (icons ? 2.05f : 1.5f));
+         w = floorf(icon * (xmb->use_ps3_layout ? 3.3f : 2.0f));
+         x = xmb->use_ps3_layout ? icon / 4.0f : 0.0f;
+         h -= MAX(xmb->margins_title_bottom, -icon / 5.0f) + offset;
+         y += offset;
+         if (h <= icon)
+            continue;
+      }
+      x += w * (1.0f - scale) * 0.5f;
+      if (w > 0 && h > 0 && menu_drop_hits_thumbnail(drop,
+               i ? &xmb->thumbnails.left : &xmb->thumbnails.right, x, y,
+               VIDEO_SCALE_PACK((unsigned)(w * scale), (unsigned)(h * scale)),
+               centre ? GFX_THUMBNAIL_ALIGN_CENTRE : GFX_THUMBNAIL_ALIGN_TOP))
+      {
+         if (gfx_thumbnail_update_path(path, i ? GFX_THUMBNAIL_LEFT : GFX_THUMBNAIL_RIGHT)
+               && menu_thumbnail_replace(drop, i ? path->left_path : path->right_path, path))
+            xmb_refresh_thumbnail_image(xmb, path->playlist_index, MENU_THUMBNAIL_REFRESH_CONTENT);
+         return 0;
+      }
+   }
+   return -1;
+}
+
 static int xmb_environ(enum menu_environ_cb type, void *data, void *userdata)
 {
    xmb_handle_t *xmb     = (xmb_handle_t*)userdata;
@@ -4555,6 +4621,8 @@ static int xmb_environ(enum menu_environ_cb type, void *data, void *userdata)
 
    switch (type)
    {
+      case MENU_ENVIRON_DROP_THUMBNAIL:
+         return xmb_drop_side_image(xmb, (const struct menu_file_drop*)data);
       case MENU_ENVIRON_OPEN_DVD:
          if (!menu_media_open_dvd_file(&xmb->thumbnails.left,
                   &xmb->thumbnails.right, (const char*)data)) return -1;

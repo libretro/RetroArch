@@ -12994,6 +12994,89 @@ static void materialui_context_reset(void *data, bool is_threaded)
    video_driver_monitor_reset();
 }
 
+static int materialui_drop_playlist_image(materialui_handle_t *mui,
+      const struct menu_file_drop *drop)
+{
+   struct menu_state *menu = menu_state_get_ptr();
+   file_list_t *list = menu->entries.list ? MENU_LIST_GET_SELECTION(menu->entries.list, 0) : NULL;
+   unsigned header = disp_get_ptr()->header_height;
+   bool desktop = mui->list_view_type == MUI_LIST_VIEW_PLAYLIST_THUMB_DESKTOP;
+   bool dual = mui->list_view_type == MUI_LIST_VIEW_PLAYLIST_THUMB_DUAL_ICON;
+   bool secondary = (mui->flags & MUI_FLAG_SECONDARY_THUMBNAIL_ENABLED) != 0;
+   unsigned w = mui->thumbnail_width_max, h = mui->thumbnail_height_max;
+   size_t first = desktop ? menu->selection_ptr : mui->first_onscreen_entry;
+   size_t last = desktop ? first : mui->last_onscreen_entry;
+   size_t i;
+   if (!list || !mui->playlist || !menu->thumbnail_path_data
+         || (!desktop && !dual && !materialui_is_thumbnail_list(mui))
+         || mui->transition_x_offset || menu_input_dialog_get_display_kb()
+         || mui->flags & (MUI_FLAG_SHOW_SCREENSAVER | MUI_FLAG_SHOW_FULLSCREEN_THUMBNAILS)
+         || drop->y < (int)header || drop->y >= (int)VIDEO_SCALE_H(mui->last_dims)
+            - (int)VIDEO_SCALE_H(mui->nav_bar_layout_dims) - (int)mui->status_bar.height)
+      return -1;
+   if (!desktop && first)
+      first--;
+   for (i = first; i <= last && i < list->size; i++)
+   {
+      size_t row = i;
+      materialui_node_t *node = (materialui_node_t*)list->list[row].userdata;
+      float x, y;
+      unsigned slot;
+      if (!node)
+         continue;
+      if (desktop)
+      {
+         if (node->thumbnails.primary.status == GFX_THUMBNAIL_STATUS_UNKNOWN
+               && node->thumbnails.secondary.status == GFX_THUMBNAIL_STATUS_UNKNOWN
+               && mui->desktop_thumbnail_last_selection < list->size)
+         {
+            row = mui->desktop_thumbnail_last_selection;
+            node = (materialui_node_t*)list->list[row].userdata;
+            if (!node)
+               continue;
+         }
+         x = mui->landscape_optimization.border_width + mui->margin
+               + (mui->landscape_optimization.enabled ? mui->entry_divider_width : 0);
+         y = header + mui->margin;
+      }
+      else
+      {
+         x = node->x + mui->margin;
+         y = header - mui->scroll_y + node->y;
+         if (dual)
+         {
+            if (!secondary)
+               x += w * 0.5f;
+            y += mui->dip_base_unit_size / 10.0f;
+         }
+         else
+            y += (node->entry_height - h) * 0.5f;
+      }
+      for (slot = 0; slot < (secondary ? 2u : 1u); slot++)
+      {
+         gfx_thumbnail_path_data_t *path;
+         enum gfx_thumbnail_id id = slot ? GFX_THUMBNAIL_LEFT : GFX_THUMBNAIL_RIGHT;
+         if (slot && desktop)
+            y += h + mui->margin;
+         else if (slot)
+            x = node->x + node->entry_width - mui->margin - w;
+         if (!menu_drop_hits_thumbnail(drop, slot ? &node->thumbnails.secondary
+                  : &node->thumbnails.primary, x, y, VIDEO_SCALE_PACK(w, h),
+                  GFX_THUMBNAIL_ALIGN_CENTRE))
+            continue;
+         path = gfx_thumbnail_path_init();
+         if (path && gfx_thumbnail_set_system(path, menu->thumbnail_path_data->system, mui->playlist)
+               && gfx_thumbnail_set_content_playlist(path, mui->playlist, list->list[row].entry_idx)
+               && gfx_thumbnail_update_path(path, id)
+               && menu_thumbnail_replace(drop, slot ? path->left_path : path->right_path, path))
+            gfx_thumbnail_reset(slot ? &node->thumbnails.secondary : &node->thumbnails.primary);
+         free(path);
+         return 0;
+      }
+   }
+   return -1;
+}
+
 static int materialui_environ(enum menu_environ_cb type, void *data,
       void *userdata)
 {
@@ -13004,6 +13087,8 @@ static int materialui_environ(enum menu_environ_cb type, void *data,
 
    switch (type)
    {
+      case MENU_ENVIRON_DROP_THUMBNAIL:
+         return materialui_drop_playlist_image(mui, (const struct menu_file_drop*)data);
       case MENU_ENVIRON_QUERY_FULLSCREEN_THUMBNAILS:
          return (mui->flags & MUI_FLAG_SHOW_FULLSCREEN_THUMBNAILS) ? 0 : -1;
       case MENU_ENVIRON_FULLSCREEN_SHADERS:

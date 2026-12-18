@@ -200,6 +200,20 @@ char *utf16_to_utf8_string_alloc(const wchar_t *str)
    return out;
 }
 
+BOOL DragQueryPoint(HDROP handle, POINT *point)
+{
+   point->x = 71;
+   point->y = 93;
+   return TRUE;
+}
+
+struct string_list *menu_driver_drop_new(int x, int y)
+{
+   if (x != 71 || y != 93)
+      abort();
+   return string_list_new();
+}
+
 bool menu_driver_drop(struct string_list *files)
 {
    size_t i;

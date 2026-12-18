@@ -765,7 +765,9 @@ retro_time_t cocoa_last_vblank_time(void)
     {
         NSUInteger i;
         union string_list_elem_attr attr;
-        struct string_list *list = string_list_new();
+        NSPoint p = [self convertPoint:[sender draggingLocation] fromView:nil];
+        p = [self convertPointToBacking:p];
+        struct string_list *list = menu_driver_drop_new((int)p.x, (int)p.y);
         attr.i                   = 0;
 
         for (i = 0; list && i < [files count]; i++)

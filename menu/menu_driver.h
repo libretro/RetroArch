@@ -27,6 +27,7 @@
 #include <boolean.h>
 #include <retro_common_api.h>
 #include <formats/image.h>
+#include <lists/string_list.h>
 #include <queues/task_queue.h>
 #include <retro_miscellaneous.h>
 
@@ -887,7 +888,22 @@ void menu_driver_set_pending_selection(const char *pending_selection);
 
 struct menu_state *menu_state_get_ptr(void);
 
-/* Hands @payload (local UTF-8 paths) to the selected menu entry on
+/* The file list is first so its normal ownership/free API also owns
+ * the event. Coordinates travel with the paths across the video thread. */
+struct menu_file_drop
+{
+   struct string_list files;
+   int x, y;
+};
+
+bool menu_drop_hits_thumbnail(const struct menu_file_drop *drop,
+      gfx_thumbnail_t *thumb, float x, float y, unsigned box,
+      enum gfx_thumbnail_alignment alignment);
+bool menu_thumbnail_replace(const struct menu_file_drop *drop, const char *shown,
+      const gfx_thumbnail_path_data_t *entry);
+struct string_list *menu_driver_drop_new(int x, int y);
+
+/* Queues a file list from menu_driver_drop_new() for dispatch on
  * the next menu frame. Any thread; takes ownership of @payload.
  * Returns false when the menu is not open, so the caller can fall
  * back to its own handling. */
@@ -895,7 +911,7 @@ bool menu_driver_drop(struct string_list *payload);
 
 /* As menu_driver_drop(), for the file:// entries of a text/uri-list.
  * Decodes @list in place. */
-bool menu_driver_drop_uri_list(char *list);
+bool menu_driver_drop_uri_list(char *list, int x, int y);
 
 /* Whether a picture, a movie or artwork fills the screen. */
 bool menu_driver_fullscreen_viewer(void);

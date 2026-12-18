@@ -33,6 +33,7 @@
 #include <memory/mempool.h>
 #include <retro_atomic.h>
 #include <formats/image.h>
+#include <formats/rpng.h>
 #include <lrc_hash.h>
 
 #include "menu_str.h"
@@ -4729,26 +4730,127 @@ static retro_atomic_ptr_t menu_drop_pending;
 static retro_atomic_int_t menu_drop_accept;
 #endif
 
-bool menu_driver_drop(struct string_list *payload)
+bool menu_drop_hits_thumbnail(const struct menu_file_drop *drop,
+      gfx_thumbnail_t *thumb, float x, float y, unsigned box,
+      enum gfx_thumbnail_alignment alignment)
+{
+   float dw, dh;
+   if (!box || thumb->status != GFX_THUMBNAIL_STATUS_AVAILABLE || thumb->alpha <= 0.0f)
+      return false;
+   gfx_thumbnail_get_draw_dimensions(thumb, box, 1.0f, &dw, &dh);
+   x += (VIDEO_SCALE_W(box) - dw) * 0.5f;
+   if (alignment == GFX_THUMBNAIL_ALIGN_CENTRE)
+      y += (VIDEO_SCALE_H(box) - dh) * 0.5f;
+   else if (alignment == GFX_THUMBNAIL_ALIGN_BOTTOM)
+      y += VIDEO_SCALE_H(box) - dh;
+   return drop->x >= x && drop->x < x + dw && drop->y >= y && drop->y < y + dh;
+}
+
+/* Only a repository artwork path may be replaced. A driver's preview
+ * may also display the content itself, a savestate or a camera frame. */
+bool menu_thumbnail_replace(const struct menu_file_drop *drop, const char *shown,
+      const gfx_thumbnail_path_data_t *entry)
+{
+#ifdef HAVE_RPNG
+   const char *root = config_get_ptr()->paths.directory_thumbnails;
+   char dst[PATH_MAX_LENGTH], relative[PATH_MAX_LENGTH];
+   char *system_end, *type_end;
+   enum image_type_enum type;
+   const char *src;
+   void *bytes = NULL;
+   int64_t len = 0;
+   struct texture_image image = {0};
+   image_texture_request_t request = {0};
+   bool ok = false;
+
+   if (!shown || !*shown || !*root || drop->files.size != 1 || !entry
+         || !entry->content_img[0] || strpbrk(entry->content_img, "/\\")
+         || string_is_equal(shown, entry->content_path)
+         || image_texture_get_type(entry->content_img) != IMAGE_TYPE_PNG)
+      return false;
+   {
+      size_t used = fill_pathname_basedir(dst, shown, sizeof(dst));
+      size_t n = strlen(root);
+      if (used >= sizeof(dst) || strlcpy(dst + used, entry->content_img,
+               sizeof(dst) - used) >= sizeof(dst) - used)
+         return false;
+      while (n && PATH_CHAR_IS_SLASH(root[n-1]))
+         n--;
+      if (strncmp(root, dst, n) || !PATH_CHAR_IS_SLASH(dst[n])
+            || strlcpy(relative, dst + n + 1, sizeof(relative)) >= sizeof(relative))
+         return false;
+   }
+   system_end = strpbrk(relative, "/\\");
+   if (!system_end || system_end == relative)
+      return false;
+   *system_end++ = 0;
+   type_end = strpbrk(system_end, "/\\");
+   if (!type_end || !type_end[1] || strpbrk(type_end + 1, "/\\")
+         || string_is_equal(relative, "..") || string_is_equal(relative, "."))
+      return false;
+   *type_end = 0;
+   if (!string_is_equal(system_end, "Named_Boxarts")
+         && !string_is_equal(system_end, "Named_Snaps")
+         && !string_is_equal(system_end, "Named_Titles"))
+      return false;
+   src = drop->files.elems[0].data;
+   type = image_texture_get_type(src);
+   if (type == IMAGE_TYPE_NONE || type == IMAGE_TYPE_PDF || image_type_is_movie(type)
+         || !filestream_read_file(src, &bytes, &len))
+      return false;
+   if (len > 0 && image_texture_load_buffer_request(&image, type, bytes,
+            (size_t)len, &request, NULL, NULL) && image.pixels)
+   {
+      if (type == IMAGE_TYPE_PNG)
+         ok = filestream_write_file_atomic(dst, bytes, len);
+      else if (filestream_atomic_temp_name(relative, sizeof(relative), dst))
+      {
+         ok = rpng_save_image_argb(relative, image.pixels, image.width,
+               image.height, image.width * sizeof(uint32_t));
+         ok = filestream_finish_atomic_temp(dst, relative, ok) == 0;
+      }
+   }
+   image_texture_free(&image);
+   free(bytes);
+   return ok;
+#else
+   return false;
+#endif
+}
+
+struct string_list *menu_driver_drop_new(int x, int y)
+{
+   struct menu_file_drop *drop = (struct menu_file_drop*)calloc(1, sizeof(*drop));
+   if (!drop)
+      return NULL;
+   if (!string_list_initialize(&drop->files))
+   {
+      free(drop);
+      return NULL;
+   }
+   drop->x = x;
+   drop->y = y;
+   return &drop->files;
+}
+
+bool menu_driver_drop(struct string_list *files)
 {
 #ifdef RETRO_ATOMIC_HAS_PTR
-   if (     payload
-         && payload->size
-         && retro_atomic_load_acquire_int(&menu_drop_accept))
+   if (files && files->size && retro_atomic_load_acquire_int(&menu_drop_accept))
    {
       string_list_free((struct string_list*)
-            retro_atomic_exchange_ptr(&menu_drop_pending, payload));
+            retro_atomic_exchange_ptr(&menu_drop_pending, files));
       return true;
    }
 #endif
-   string_list_free(payload);
+   string_list_free(files);
    return false;
 }
 
-bool menu_driver_drop_uri_list(char *list)
+bool menu_driver_drop_uri_list(char *list, int x, int y)
 {
    union string_list_elem_attr attr;
-   struct string_list *files = string_list_new();
+   struct string_list *files = menu_driver_drop_new(x, y);
    char *line                = list;
 
    if (!files)
@@ -10426,12 +10528,16 @@ bool menu_driver_iterate(
 #ifdef RETRO_ATOMIC_HAS_PTR
    if (retro_atomic_load_relaxed_ptr(&menu_drop_pending))
    {
-      struct string_list *files = (struct string_list*)
+      struct menu_file_drop *drop = (struct menu_file_drop*)
             retro_atomic_exchange_ptr(&menu_drop_pending, NULL);
-      if (files)
+      if (drop)
       {
-         menu_entry_drop(menu_st->selection_ptr, files);
-         string_list_free(files);
+         if (drop->x < 0 || drop->y < 0 || !menu_st->driver_ctx
+               || !menu_st->driver_ctx->environ_cb
+               || menu_st->driver_ctx->environ_cb(MENU_ENVIRON_DROP_THUMBNAIL,
+                     drop, menu_st->userdata) != 0)
+            menu_entry_drop(menu_st->selection_ptr, &drop->files);
+         string_list_free(&drop->files);
       }
    }
 #endif
