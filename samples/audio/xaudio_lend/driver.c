@@ -20,6 +20,7 @@ int last_open_used_default_endpoint(void)
 #endif
 
 static unsigned until_failure;
+static int manual_completion;
 static const unsigned char *expected_audio;
 static size_t expected_bytes;
 static size_t expected_slot_size;
@@ -49,6 +50,8 @@ static HRESULT test_submit(IXAudio2SourceVoice *voice, const XAUDIO2_BUFFER *buf
       const XAUDIO2_BUFFER_WMA *wma)
 {
    HRESULT hr;
+   if (manual_completion)
+      return S_OK;
    if (until_failure && --until_failure == 0)
       return E_FAIL;
    hr = voice->lpVtbl->SubmitSourceBuffer(voice, buffer, wma);
@@ -71,3 +74,16 @@ static HRESULT test_submit(IXAudio2SourceVoice *voice, const XAUDIO2_BUFFER *buf
 #undef IXAudio2SourceVoice_SubmitSourceBuffer
 #define IXAudio2SourceVoice_SubmitSourceBuffer test_submit
 #include "../../../audio/drivers/xaudio.c"
+
+/* For this case only, accept submissions without queuing them on the
+ * native voice. Only the test can deliver OnBufferEnd for those slots. */
+void set_manual_completion(int enabled)
+{
+   manual_completion = enabled;
+}
+
+void complete_slot(void *stream)
+{
+   xaudio2_t *handle = ((xa_t*)stream)->xa;
+   handle->lpVtbl->OnBufferEnd((IXAudio2VoiceCallback*)handle, NULL);
+}

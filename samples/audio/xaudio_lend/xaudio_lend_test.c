@@ -29,6 +29,8 @@
 
 extern audio_driver_t audio_xa;
 extern void fail_nth_submit(unsigned n);
+extern void set_manual_completion(int enabled);
+extern void complete_slot(void *stream);
 extern void expect_submitted_audio(const unsigned char *bytes, size_t size, size_t slot_size);
 extern int submitted_audio_matches(void);
 #if _WIN32_WINNT >= 0x0602
@@ -86,6 +88,35 @@ static double play_second(audio_driver_t *d, void *xa, const uint8_t *block,
    return now_ms() - t0;
 }
 
+static bool completion_releases_one_slot(audio_driver_t *d, void *xa, size_t total)
+{
+   void *base = NULL;
+   size_t offset, slot = total / 16;
+   if (d->write_begin(xa, total, &base) != total || !base)
+      return false;
+   memset(base, 0, total);
+   if (d->write_end(xa, total) != (ssize_t)total)
+      return false;
+   for (offset = 0; offset < total; offset += slot)
+   {
+      void *region = base;
+      if (d->write_avail(xa) || d->write_begin(xa, total, &region) || region)
+         return false;
+      complete_slot(xa);
+      if (d->write_avail(xa) != slot || d->write_begin(xa, total, &region) != slot
+            || region != (uint8_t*)base + offset)
+         return false;
+      memset(region, 0, slot);
+      if (d->write_end(xa, slot) != (ssize_t)slot)
+         return false;
+   }
+   if (d->write_avail(xa))
+      return false;
+   for (offset = 0; offset < total; offset += slot)
+      complete_slot(xa);
+   return d->write_avail(xa) == total;
+}
+
 int main(void)
 {
    audio_driver_t *d = &audio_xa;
@@ -115,6 +146,13 @@ int main(void)
    check(total == 16 * 91 * 2 * sizeof(int16_t), "all sixteen slots hold whole frames");
    check(d->write_avail(xa) == total,
          "the empty queue exposes its full reported capacity");
+   if (!failures)
+   {
+      set_manual_completion(1);
+      check(completion_releases_one_slot(d, xa, total),
+            "each OnBufferEnd releases exactly the oldest slot through a full wrap");
+      set_manual_completion(0);
+   }
    check(d->write(xa, block, (size_t)PTRDIFF_MAX + 1) == -1
          && d->write_avail(xa) == total,
          "an unrepresentable write is rejected before accepting bytes");
