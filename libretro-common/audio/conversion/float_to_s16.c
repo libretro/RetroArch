@@ -37,12 +37,66 @@
 #include <audio/conversion/simd.h>
 #include <audio/conversion/float_to_s16.h>
 
+/* The scalar rule every vector body matches: x * 32768, NaN -> 0,
+ * round half away from zero, saturate. */
+static int16_t float_to_s16_sample(float value)
+{
+   float scaled = value * 0x8000;
+   uint32_t bits;
+   /* Test the representation since fast-math can discard a NaN comparison. */
+   memcpy(&bits, &scaled, sizeof(bits));
+   if ((bits & 0x7fffffffu) > 0x7f800000u)
+      return 0;
+   scaled += scaled >= 0.0f ? 0.5f : -0.5f;
+   if (scaled > 32767.0f)
+      return INT16_MAX;
+   if (scaled < -32768.0f)
+      return INT16_MIN;
+   return (int16_t)(int32_t)scaled;
+}
+
+static AUDIO_SIMD_BASE void float_to_s16_scalar(int16_t *s, const float *in, size_t len)
+{
+   size_t i;
+   for (i = 0; i < len; i++)
+      s[i] = float_to_s16_sample(in[i]);
+}
+
 #if (defined(__ARM_NEON) || defined(__ARM_NEON__) || defined(HAVE_NEON))
 static bool float_to_s16_neon_enabled = false;
 #ifdef HAVE_ARM_NEON_ASM_OPTIMIZATIONS
 void convert_float_s16_asm(int16_t *s, const float *in, size_t len);
 #else
 #include <arm_neon.h>
+#include <retro_inline.h>
+#define FLOAT_TO_S16_NEON_INTRINSICS 1
+
+static AUDIO_NEON_TARGET INLINE int16x4_t float_to_s16_neon_four(float32x4_t input)
+{
+   float32x4_t scaled = vmulq_n_f32(input, 32768.0f);
+   uint32x4_t sign = vandq_u32(vreinterpretq_u32_f32(scaled),
+         vdupq_n_u32(0x80000000u));
+   float32x4_t bias = vreinterpretq_f32_u32(vorrq_u32(sign,
+         vreinterpretq_u32_f32(vdupq_n_f32(0.5f))));
+   return vqmovn_s32(vcvtq_s32_f32(vaddq_f32(scaled, bias)));
+}
+
+static AUDIO_NEON_TARGET INLINE int16x8_t float_to_s16_neon_eight(const float *in)
+{
+   return vcombine_s16(float_to_s16_neon_four(vld1q_f32(in)),
+         float_to_s16_neon_four(vld1q_f32(in + 4)));
+}
+
+static AUDIO_NEON_TARGET void float_to_s16_add_neon(int16_t *dst,
+      const float *in, size_t count)
+{
+   size_t i;
+   for (i = 0; i < count; i += 8)
+   {
+      int16x8_t pcm = float_to_s16_neon_eight(in + i);
+      vst1q_s16(dst + i, vqaddq_s16(vld1q_s16(dst + i), pcm));
+   }
+}
 #endif
 
 static AUDIO_NEON_TARGET void float_to_s16_neon(int16_t *s, const float *in, size_t len)
@@ -50,38 +104,18 @@ static AUDIO_NEON_TARGET void float_to_s16_neon(int16_t *s, const float *in, siz
 #ifdef HAVE_ARM_NEON_ASM_OPTIMIZATIONS
    convert_float_s16_asm(s, in, len);
 #else
-   float        gf    = (1<<15);
-   float32x4_t vgf    = {gf, gf, gf, gf};
-   float32x4_t vhalf  = vdupq_n_f32(0.5f);
-   uint32x4_t  vsign  = vdupq_n_u32(0x80000000u);
    while (len >= 8)
    {
-      int16x4x2_t oreg;
-      int32x4x2_t creg;
-      float32x4x2_t inreg = vld2q_f32(in);
-      float32x4_t   sc0   = vmulq_f32(inreg.val[0], vgf);
-      float32x4_t   sc1   = vmulq_f32(inreg.val[1], vgf);
-      float32x4_t   b0    = vreinterpretq_f32_u32(vorrq_u32(
-            vandq_u32(vreinterpretq_u32_f32(sc0), vsign),
-            vreinterpretq_u32_f32(vhalf)));
-      float32x4_t   b1    = vreinterpretq_f32_u32(vorrq_u32(
-            vandq_u32(vreinterpretq_u32_f32(sc1), vsign),
-            vreinterpretq_u32_f32(vhalf)));
-      creg.val[0]         = vcvtq_s32_f32(vaddq_f32(sc0, b0));
-      creg.val[1]         = vcvtq_s32_f32(vaddq_f32(sc1, b1));
-      oreg.val[0]         = vqmovn_s32(creg.val[0]);
-      oreg.val[1]         = vqmovn_s32(creg.val[1]);
-      vst2_s16(s, oreg);
-      in      += 8;
-      s       += 8;
-      len     -= 8;
+      vst1q_s16(s, float_to_s16_neon_eight(in));
+      in  += 8;
+      s   += 8;
+      len -= 8;
    }
 #endif
 }
 
 AUDIO_SIMD_BASE void convert_float_to_s16(int16_t *s, const float *in, size_t len)
 {
-   size_t i           = 0;
    if (float_to_s16_neon_enabled && len >= 8)
    {
       size_t count = len & ~(size_t)7;
@@ -91,31 +125,7 @@ AUDIO_SIMD_BASE void convert_float_to_s16(int16_t *s, const float *in, size_t le
       len -= count;
    }
 
-   for (; i < len; i++)
-   {
-      float    scaled = in[i] * 0x8000;
-      uint32_t bits;
-      /* Casting a non-finite or out-of-int32-range float is undefined,
-       * and on x86 it yields the "integer indefinite" INT32_MIN, which
-       * then saturates to -32768 - so a NaN or a large positive sample
-       * came out as full-scale negative. The NEON and AltiVec paths
-       * already give NaN -> 0 with correct saturation; match them. The
-       * NaN test is on the bit pattern rather than (scaled != scaled)
-       * because -ffast-math is entitled to fold the latter to false. */
-      memcpy(&bits, &scaled, sizeof(bits));
-      if ((bits & 0x7FFFFFFFu) > 0x7F800000u)
-         s[i]         = 0;
-      else
-      {
-         scaled      += (scaled >= 0.0f ? 0.5f : -0.5f);
-         if (scaled >  32767.0f)
-            s[i]      =  0x7FFF;
-         else if (scaled < -32768.0f)
-            s[i]      = -0x8000;
-         else
-            s[i]      = (int16_t)(int32_t)scaled;
-      }
-   }
+   float_to_s16_scalar(s, in, len);
 }
 
 void convert_float_to_s16_init_simd(void)
@@ -340,31 +350,6 @@ static void float_to_s16_avx512(int16_t *s, const float *in, size_t len)
 }
 #endif
 #endif
-
-/* The scalar rule every vector body matches: x * 32768, NaN -> 0,
- * round half away from zero, saturate. */
-static int16_t float_to_s16_sample(float value)
-{
-   float scaled = value * 0x8000;
-   uint32_t bits;
-   /* Test the representation since fast-math can discard a NaN comparison. */
-   memcpy(&bits, &scaled, sizeof(bits));
-   if ((bits & 0x7fffffffu) > 0x7f800000u)
-      return 0;
-   scaled += scaled >= 0.0f ? 0.5f : -0.5f;
-   if (scaled > 32767.0f)
-      return INT16_MAX;
-   if (scaled < -32768.0f)
-      return INT16_MIN;
-   return (int16_t)(int32_t)scaled;
-}
-
-static AUDIO_SIMD_BASE void float_to_s16_scalar(int16_t *s, const float *in, size_t len)
-{
-   size_t i;
-   for (i = 0; i < len; i++)
-      s[i] = float_to_s16_sample(in[i]);
-}
 
 #if defined(_MIPS_ARCH_ALLEGREX)
 /* Eight samples from c100/c110 to s16 pairs in c100, by the scalar
@@ -637,6 +622,17 @@ AUDIO_SIMD_BASE void convert_float_to_s16_add(int16_t *dst, const float *in, siz
       in  += 8;
       len -= 8;
    }
+#elif defined(FLOAT_TO_S16_NEON_INTRINSICS)
+   if (float_to_s16_neon_enabled && len >= 8)
+   {
+      size_t count = len & ~(size_t)7;
+      float_to_s16_add_neon(dst, in, count);
+      dst += count;
+      in  += count;
+      len -= count;
+   }
+#endif
+#if defined(__SSE2__) || defined(FLOAT_TO_S16_NEON_INTRINSICS)
    while (len)
    {
       int32_t sum = (int32_t)*dst + float_to_s16_sample(*in++);
