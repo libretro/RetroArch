@@ -2936,6 +2936,9 @@ static void canonical_narrow_case(void)
 {
    static const unsigned layouts[] = { AUDIO_LAYOUT_QUAD, AUDIO_LAYOUT_5POINT1,
       AUDIO_LAYOUT_5POINT1_SURROUND, AUDIO_LAYOUT_7POINT1, AUDIO_LAYOUT_STEREO,
+      AUDIO_LAYOUT_5POINT1 & ~AUDIO_SPEAKER_LOW_FREQUENCY,
+      AUDIO_LAYOUT_5POINT1_SURROUND & ~AUDIO_SPEAKER_LOW_FREQUENCY,
+      AUDIO_LAYOUT_7POINT1 & ~AUDIO_SPEAKER_LOW_FREQUENCY,
       AUDIO_SPEAKER_FRONT_CENTER,
       AUDIO_SPEAKER_FRONT_CENTER | AUDIO_SPEAKER_LOW_FREQUENCY,
       AUDIO_LAYOUT_STEREO | AUDIO_SPEAKER_LOW_FREQUENCY,
@@ -2951,17 +2954,25 @@ static void canonical_narrow_case(void)
    for (l = 0; l < sizeof(layouts) / sizeof(layouts[0]); l++)
    {
       unsigned slots[8], channels = 0;
+#if defined(__SSE2__) || defined(AUDIO_HAVE_NEON)
+      bool supported = audio_layout_supported(layouts[l]);
+#endif
       for (i = 0; i < AUDIO_PIPE_CANON_CHANNELS; i++)
          if (layouts[l] & (1u << i))
             slots[channels++] = i;
 #if defined(__SSE2__) || defined(AUDIO_HAVE_NEON)
+#ifdef __SSE2__
+      supported = supported || layouts[l] == (AUDIO_LAYOUT_5POINT1 & ~AUDIO_SPEAKER_LOW_FREQUENCY)
+            || layouts[l] == (AUDIO_LAYOUT_5POINT1_SURROUND & ~AUDIO_SPEAKER_LOW_FREQUENCY)
+            || layouts[l] == (AUDIO_LAYOUT_7POINT1 & ~AUDIO_SPEAKER_LOW_FREQUENCY);
+#endif
       /* Exercise the direct path explicitly so fallback cannot hide a
        * missed layout. A rejected mapping must leave the span intact. */
       memset(output, 0x5a, sizeof(output));
       CHECK(audio_upmix_narrow_canonical(output + 1, input + 1, 1, channels,
-               layouts[l]) == (audio_upmix_simd_enabled && audio_layout_supported(layouts[l])),
+               layouts[l]) == (audio_upmix_simd_enabled && supported),
             "unexpected direct narrowing support for mask %x", layouts[l]);
-      if (!audio_upmix_simd_enabled || !audio_layout_supported(layouts[l]))
+      if (!audio_upmix_simd_enabled || !supported)
          for (i = 0; i < AUDIO_PIPE_CANON_CHANNELS; i++)
             CHECK(output[i + 1] == 0x5a5a, "rejected layout changed reservation");
 #endif

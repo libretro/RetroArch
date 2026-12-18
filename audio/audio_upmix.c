@@ -2456,6 +2456,24 @@ static INLINE void upmix_narrow_six_sse2(int16_t *out, const float *in,
    }
 }
 
+/* For 5.0 and 7.0 the first four floats include the first surround
+ * sample. Mask that lane to silence LFE and load the surrounds from
+ * slot three, staying within the last packed frame. */
+static INLINE void upmix_narrow_no_lfe_sse2(int16_t *out, const float *in,
+      size_t frames, unsigned channels, unsigned layout)
+{
+   size_t f;
+   for (f = 0; f < frames; f++, in += channels, out += AUDIO_PIPE_CANON_CHANNELS)
+   {
+      __m128i front = upmix_narrow_four(_mm_loadu_ps(in));
+      __m128 rear = channels == 7 ? _mm_loadu_ps(in + 3)
+         : _mm_castsi128_ps(_mm_loadl_epi64((const __m128i*)(in + 3)));
+      front = _mm_and_si128(front, _mm_set_epi32(0, -1, -1, -1));
+      upmix_store_surround_sse2(out,
+            _mm_packs_epi32(front, upmix_narrow_four(rear)), layout);
+   }
+}
+
 /* Each canonical frame holds eight low slots, an unused back-centre
  * slot, then the side pair. The input is packed in speaker order. */
 bool audio_upmix_narrow_canonical(int16_t *out, const float *in,
@@ -2488,9 +2506,15 @@ bool audio_upmix_narrow_canonical(int16_t *out, const float *in,
       }
       return true;
    }
-   if (!upmix_canonical_layout(channels, layout))
+   if (channels == 5 && layout == (AUDIO_LAYOUT_5POINT1 & ~AUDIO_SPEAKER_LOW_FREQUENCY))
+      upmix_narrow_no_lfe_sse2(out, in, frames, 5, AUDIO_LAYOUT_5POINT1);
+   else if (channels == 5 && layout == (AUDIO_LAYOUT_5POINT1_SURROUND & ~AUDIO_SPEAKER_LOW_FREQUENCY))
+      upmix_narrow_no_lfe_sse2(out, in, frames, 5, AUDIO_LAYOUT_5POINT1_SURROUND);
+   else if (channels == 7 && layout == (AUDIO_LAYOUT_7POINT1 & ~AUDIO_SPEAKER_LOW_FREQUENCY))
+      upmix_narrow_no_lfe_sse2(out, in, frames, 7, AUDIO_LAYOUT_7POINT1);
+   else if (!upmix_canonical_layout(channels, layout))
       return false;
-   if (channels == 4)
+   else if (channels == 4)
    {
       for (f = 0; f + 2 <= frames; f += 2, in += 8, out += 2 * AUDIO_PIPE_CANON_CHANNELS)
       {
