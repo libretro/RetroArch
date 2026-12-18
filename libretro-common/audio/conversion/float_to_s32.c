@@ -60,7 +60,7 @@ static void convert_float_to_s32_c(int32_t *s, const float *in,
    {
       float    scaled = in[i] * FLOAT_TO_S32_SCALE;
       uint32_t bits;
-      memcpy(&bits, &scaled, sizeof(bits));
+      memcpy(&bits, in + i, sizeof(bits));
       if ((bits & 0x7FFFFFFFu) > 0x7F800000u)
          s[i] = 0;
       else if (scaled >= FLOAT_TO_S32_SCALE)
@@ -106,6 +106,108 @@ void convert_float_to_s32_init_simd(void)
       float_to_s32_neon_enabled = true;
 }
 #else
+#if defined(__SSE2__) && (defined(__x86_64__) || defined(__i386__) \
+      || defined(_M_X64) || defined(_M_IX86))
+#if defined(_MSC_VER) && !defined(__clang__)
+#if _MSC_VER >= 1911
+#define FLOAT_TO_S32_HAVE_WIDE 1
+#define FLOAT_TO_S32_HAVE_AVX512 1
+#define FLOAT_TO_S32_TARGET_AVX2
+#define FLOAT_TO_S32_TARGET_AVX512
+#endif
+#elif defined(__clang__) && (defined(__SCE__) || defined(_MSC_VER))
+/* Clang's immintrin.h for PlayStation and clang-cl only declares the
+ * intrinsics of ISAs enabled for the whole build, so per-function
+ * targets cannot reach them; build a tier only when the baseline has
+ * it (PS5's Zen 2 keeps AVX2, PS4's Jaguar has neither). */
+#ifdef __AVX2__
+#define FLOAT_TO_S32_HAVE_WIDE 1
+#define FLOAT_TO_S32_TARGET_AVX2
+#ifdef __AVX512F__
+#define FLOAT_TO_S32_HAVE_AVX512 1
+#define FLOAT_TO_S32_TARGET_AVX512
+#endif
+#endif
+#elif (defined(__clang__) && __clang_major__ >= 4) \
+   || (defined(__GNUC__) && !defined(__clang__) && __GNUC__ >= 5)
+#define FLOAT_TO_S32_HAVE_WIDE 1
+#define FLOAT_TO_S32_HAVE_AVX512 1
+#define FLOAT_TO_S32_TARGET_AVX2   __attribute__((target("avx2")))
+#define FLOAT_TO_S32_TARGET_AVX512 __attribute__((target("avx512f")))
+#endif
+#endif
+
+#ifdef FLOAT_TO_S32_HAVE_WIDE
+#include <immintrin.h>
+
+/* 0 = SSE2, 1 = AVX2, 2 = AVX-512F; set once by init, before audio runs. */
+static int float_to_s32_tier = 0;
+
+#if defined(_MSC_VER) && !defined(__clang__)
+#define FLOAT_TO_S32_ZEROUPPER() _mm256_zeroupper()
+#else
+#define FLOAT_TO_S32_ZEROUPPER()
+#endif
+
+FLOAT_TO_S32_TARGET_AVX2
+static size_t float_to_s32_avx2(int32_t *out, const float *in, size_t len,
+      int32_t mask)
+{
+   size_t i;
+   __m256 scale = _mm256_set1_ps(FLOAT_TO_S32_SCALE);
+   for (i = 0; len - i >= 8; i += 8)
+   {
+      __m256i bits = _mm256_loadu_si256((const __m256i*)(in + i));
+      __m256i magnitude = _mm256_and_si256(bits, _mm256_set1_epi32(INT32_MAX));
+      __m256i nan = _mm256_cmpgt_epi32(magnitude, _mm256_set1_epi32(0x7f800000));
+      __m256 x = _mm256_mul_ps(_mm256_castsi256_ps(
+               _mm256_andnot_si256(nan, bits)), scale);
+      __m256 top = _mm256_cmp_ps(x, scale, _CMP_GE_OQ);
+      __m256i result;
+      x = _mm256_max_ps(_mm256_min_ps(x, _mm256_set1_ps(FLOAT_TO_S32_MAX)),
+            _mm256_set1_ps(-FLOAT_TO_S32_SCALE));
+      result = _mm256_blendv_epi8(_mm256_cvttps_epi32(x),
+            _mm256_set1_epi32(INT32_MAX), _mm256_castps_si256(top));
+      _mm256_storeu_si256((__m256i*)(out + i),
+            _mm256_and_si256(result, _mm256_set1_epi32(mask)));
+   }
+   FLOAT_TO_S32_ZEROUPPER();
+   return i;
+}
+
+#ifdef FLOAT_TO_S32_HAVE_AVX512
+FLOAT_TO_S32_TARGET_AVX512
+static void float_to_s32_avx512(int32_t *out, const float *in, size_t len,
+      int32_t mask)
+{
+   __m512 scale = _mm512_set1_ps(FLOAT_TO_S32_SCALE);
+   while (len)
+   {
+      size_t count = len < 16 ? len : 16;
+      __mmask16 lanes = (__mmask16)((1u << count) - 1);
+      __m512i bits = _mm512_maskz_loadu_epi32(lanes, in);
+      __m512i magnitude = _mm512_and_si512(bits, _mm512_set1_epi32(INT32_MAX));
+      __mmask16 ordered = _mm512_cmple_epi32_mask(magnitude,
+            _mm512_set1_epi32(0x7f800000));
+      __m512 x = _mm512_mul_ps(_mm512_castsi512_ps(
+               _mm512_maskz_mov_epi32(ordered, bits)), scale);
+      __mmask16 top = _mm512_cmp_ps_mask(x, scale, _CMP_GE_OQ);
+      __m512i result;
+      x = _mm512_max_ps(_mm512_min_ps(x, _mm512_set1_ps(FLOAT_TO_S32_MAX)),
+            _mm512_set1_ps(-FLOAT_TO_S32_SCALE));
+      result = _mm512_mask_mov_epi32(_mm512_cvttps_epi32(x), top,
+            _mm512_set1_epi32(INT32_MAX));
+      _mm512_mask_storeu_epi32(out, lanes,
+            _mm512_and_si512(result, _mm512_set1_epi32(mask)));
+      in  += count;
+      out += count;
+      len -= count;
+   }
+   FLOAT_TO_S32_ZEROUPPER();
+}
+#endif
+#endif
+
 void convert_float_to_s32(int32_t *s, const float *in, size_t len,
       unsigned valid_bits)
 {
@@ -116,6 +218,22 @@ void convert_float_to_s32(int32_t *s, const float *in, size_t len,
    __m128  vmin   = _mm_set1_ps(-FLOAT_TO_S32_SCALE);
    __m128i vmask  = _mm_set1_epi32(mask);
    __m128i vtop   = _mm_set1_epi32(0x7FFFFFFF);
+
+#ifdef FLOAT_TO_S32_HAVE_WIDE
+#ifdef FLOAT_TO_S32_HAVE_AVX512
+   if (float_to_s32_tier == 2)
+   {
+      float_to_s32_avx512(s, in, len, mask);
+      return;
+   }
+#endif
+   if (float_to_s32_tier == 1)
+   {
+      size_t done = float_to_s32_avx2(s, in, len, mask);
+      convert_float_to_s32_c(s + done, in + done, len - done, mask);
+      return;
+   }
+#endif
 
    /* _mm_cvttps_epi32 returns INT32_MIN for NaN and for anything
     * outside int32; the ordered-compare mask zeroes NaN and the clamp
@@ -146,5 +264,15 @@ void convert_float_to_s32(int32_t *s, const float *in, size_t len,
 
 void convert_float_to_s32_init_simd(void)
 {
+#ifdef FLOAT_TO_S32_HAVE_WIDE
+   uint64_t cpu      = cpu_features_get();
+   float_to_s32_tier = 0;
+   if (cpu & RETRO_SIMD_AVX2)
+      float_to_s32_tier = 1;
+#ifdef FLOAT_TO_S32_HAVE_AVX512
+   if (cpu & RETRO_SIMD_AVX512)
+      float_to_s32_tier = 2;
+#endif
+#endif
 }
 #endif
