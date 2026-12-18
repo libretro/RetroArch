@@ -1016,6 +1016,33 @@ static void lane_tiles(const char *driver, const char *fixture)
          "reversing a mouse drag did not restore the viewport");
    menu_tiles_action(MENU_ACTION_SCROLL_UP);
    frames(2);
+
+   /* A stationary hold selects a folder. Moving after the same
+    * delay must still scroll without opening the release target. */
+   touch_at(15000, -12000);
+   frames(MENU_INPUT_PRESS_TIME_LONG / FRAME_US + 5);
+   lift_touch();
+   CHECK(st->selection_ptr == 1 && stack_depth() == depth,
+         "holding a folder did not select it in place");
+   touch_at(-11000, 19000);
+   frames(MENU_INPUT_PRESS_TIME_LONG / FRAME_US + 5);
+   touch_at(-11000, -8000);
+   lift_touch();
+   CHECK(!menu_tiles_activation_visible(1, false) && stack_depth() == depth,
+         "touch drag after a hold did not scroll in place");
+   held.x = 230;
+   held.y = 260;
+   frames(3);
+   held.left = true;
+   frames(MENU_INPUT_PRESS_TIME_LONG / FRAME_US + 5);
+   held.y = 720;
+   frames(3);
+   held.left = false;
+   frames(3);
+   CHECK(menu_tiles_activation_visible(1, false) && stack_depth() == depth,
+         "mouse drag after a hold did not scroll back in place");
+   menu_tiles_action(MENU_ACTION_SCROLL_UP);
+   frames(2);
    tiles_resize(VIDEO_SCALE_PACK(960, 720));
    frames(3);
 
