@@ -66,6 +66,19 @@ static void check(const float *in, size_t n, size_t out_off,
                tier, what, (unsigned)n, (unsigned)i, in[i],
                (unsigned)bits, out[i], want);
    }
+   /* Exercise both saturation steps with positive and negative bases. */
+   for (i = 0; i < n; i++)
+      out[i] = (i & 1) ? 25000 : -25000;
+   convert_float_to_s16_add(out, in, n);
+   for (i = 0; i < n; i++)
+   {
+      int32_t sum = ((i & 1) ? 25000 : -25000) + reference(in[i]);
+      int16_t want = sum > INT16_MAX ? INT16_MAX :
+            (sum < INT16_MIN ? INT16_MIN : (int16_t)sum);
+      if (out[i] != want && bad++ < 4)
+         printf("FAIL tier %d %s add [%u]: got %d want %d\n",
+               tier, what, (unsigned)i, out[i], want);
+   }
    if (out[n] != 0x5A5A)
    {
       printf("FAIL tier %d %s n=%u: wrote past the end\n", tier, what,

@@ -183,12 +183,10 @@ int float_to_s16_tier_cap = -1;
 #define FLOAT_TO_S16_ZEROUPPER()
 #endif
 
-/* Sixteen samples a step; returns how many it converted, leaving the
- * rest (under 16) to the SSE2 loop and the scalar tail. */
+/* Convert two vectors and pack them in sample order. */
 FLOAT_TO_S16_TARGET_AVX2
-static size_t float_to_s16_avx2(int16_t *s, const float *in, size_t len)
+static __m256i float_to_s16_pair(const float *in)
 {
-   size_t i;
    const __m256 factor   = _mm256_set1_ps((float)0x8000);
    const __m256 half     = _mm256_set1_ps(0.5f);
    const __m256 signmask = _mm256_castsi256_ps(
@@ -196,36 +194,53 @@ static size_t float_to_s16_avx2(int16_t *s, const float *in, size_t len)
    const __m256 vmax     = _mm256_set1_ps( 32767.0f);
    const __m256 vmin     = _mm256_set1_ps(-32768.0f);
 
-   for (i = 0; i + 16 <= len; i += 16)
-   {
-      __m256 a = _mm256_mul_ps(_mm256_loadu_ps(in + i), factor);
-      __m256 b = _mm256_mul_ps(_mm256_loadu_ps(in + i + 8), factor);
-      __m256i packed;
+   __m256 a = _mm256_mul_ps(_mm256_loadu_ps(in), factor);
+   __m256 b = _mm256_mul_ps(_mm256_loadu_ps(in + 8), factor);
+   __m256i packed;
 #if defined(__FINITE_MATH_ONLY__) && __FINITE_MATH_ONLY__
-      /* Clang can fold ordered comparisons to true under fast-math. */
-      __m256i limit = _mm256_set1_epi32(0x7f800000);
-      __m256i mask  = _mm256_set1_epi32(INT32_MAX);
-      a = _mm256_andnot_ps(_mm256_castsi256_ps(_mm256_cmpgt_epi32(
-               _mm256_and_si256(_mm256_castps_si256(a), mask), limit)), a);
-      b = _mm256_andnot_ps(_mm256_castsi256_ps(_mm256_cmpgt_epi32(
-               _mm256_and_si256(_mm256_castps_si256(b), mask), limit)), b);
+   /* Clang can fold ordered comparisons to true under fast-math. */
+   __m256i limit = _mm256_set1_epi32(0x7f800000);
+   __m256i mask  = _mm256_set1_epi32(INT32_MAX);
+   a = _mm256_andnot_ps(_mm256_castsi256_ps(_mm256_cmpgt_epi32(
+            _mm256_and_si256(_mm256_castps_si256(a), mask), limit)), a);
+   b = _mm256_andnot_ps(_mm256_castsi256_ps(_mm256_cmpgt_epi32(
+            _mm256_and_si256(_mm256_castps_si256(b), mask), limit)), b);
 #else
-      a = _mm256_and_ps(a, _mm256_cmp_ps(a, a, _CMP_ORD_Q));
-      b = _mm256_and_ps(b, _mm256_cmp_ps(b, b, _CMP_ORD_Q));
+   a = _mm256_and_ps(a, _mm256_cmp_ps(a, a, _CMP_ORD_Q));
+   b = _mm256_and_ps(b, _mm256_cmp_ps(b, b, _CMP_ORD_Q));
 #endif
-      a = _mm256_max_ps(_mm256_min_ps(_mm256_add_ps(a, _mm256_or_ps(
-                  _mm256_and_ps(a, signmask), half)), vmax), vmin);
-      b = _mm256_max_ps(_mm256_min_ps(_mm256_add_ps(b, _mm256_or_ps(
-                  _mm256_and_ps(b, signmask), half)), vmax), vmin);
-      /* packs works per 128-bit lane: a0-3 b0-3 a4-7 b4-7; the
-       * permute restores sample order. */
-      packed = _mm256_packs_epi32(_mm256_cvttps_epi32(a),
-            _mm256_cvttps_epi32(b));
-      _mm256_storeu_si256((__m256i*)(s + i),
-            _mm256_permute4x64_epi64(packed, 0xD8));
-   }
+   a = _mm256_max_ps(_mm256_min_ps(_mm256_add_ps(a, _mm256_or_ps(
+               _mm256_and_ps(a, signmask), half)), vmax), vmin);
+   b = _mm256_max_ps(_mm256_min_ps(_mm256_add_ps(b, _mm256_or_ps(
+               _mm256_and_ps(b, signmask), half)), vmax), vmin);
+   /* packs works per 128-bit lane: a0-3 b0-3 a4-7 b4-7; the
+    * permute restores sample order. */
+   packed = _mm256_packs_epi32(_mm256_cvttps_epi32(a),
+         _mm256_cvttps_epi32(b));
+   return _mm256_permute4x64_epi64(packed, 0xD8);
+}
+
+FLOAT_TO_S16_TARGET_AVX2
+static size_t float_to_s16_avx2(int16_t *s, const float *in, size_t len)
+{
+   size_t i;
+   for (i = 0; len - i >= 16; i += 16)
+      _mm256_storeu_si256((__m256i*)(s + i), float_to_s16_pair(in + i));
    FLOAT_TO_S16_ZEROUPPER();
    return i;
+}
+
+FLOAT_TO_S16_TARGET_AVX2
+static void float_to_s16_add_avx2(int16_t *dst, const float *in, size_t len)
+{
+   size_t i;
+   for (i = 0; i < len; i += 16)
+   {
+      __m256i base = _mm256_loadu_si256((const __m256i*)(dst + i));
+      __m256i pcm = float_to_s16_pair(in + i);
+      _mm256_storeu_si256((__m256i*)(dst + i), _mm256_adds_epi16(base, pcm));
+   }
+   FLOAT_TO_S16_ZEROUPPER();
 }
 
 /* Sixteen samples a step, the last step masked: the loads and the
@@ -256,6 +271,20 @@ static __m512i float_to_s16_vector(__m512 input)
    x = _mm512_maskz_add_ps(ordered, x, bias);
    x = _mm512_max_ps(_mm512_min_ps(x, vmax), vmin);
    return _mm512_cvttps_epi32(x);
+}
+
+FLOAT_TO_S16_TARGET_AVX512
+static void float_to_s16_add_avx512(int16_t *dst, const float *in, size_t len)
+{
+   size_t i;
+   for (i = 0; i < len; i += 16)
+   {
+      __m256i base = _mm256_loadu_si256((const __m256i*)(dst + i));
+      __m512i pcm = float_to_s16_vector(_mm512_loadu_ps(in + i));
+      __m256i sum = _mm256_adds_epi16(base, _mm512_cvtsepi32_epi16(pcm));
+      _mm256_storeu_si256((__m256i*)(dst + i), sum);
+   }
+   FLOAT_TO_S16_ZEROUPPER();
 }
 
 FLOAT_TO_S16_TARGET_AVX512
@@ -481,14 +510,22 @@ static void convert_float_to_s16_base(int16_t *s, const float *in, size_t len)
    float_to_s16_scalar(s + i, in + i, len - i);
 }
 
-void convert_float_to_s16(int16_t *s, const float *in, size_t len)
-{
 #ifdef FLOAT_TO_S16_HAVE_WIDE
+static int float_to_s16_active_tier(void)
+{
    int tier = float_to_s16_tier;
 #ifdef FLOAT_TO_S16_TEST_HOOKS
    if (float_to_s16_tier_cap >= 0 && tier > float_to_s16_tier_cap)
       tier = float_to_s16_tier_cap;
 #endif
+   return tier;
+}
+#endif
+
+void convert_float_to_s16(int16_t *s, const float *in, size_t len)
+{
+#ifdef FLOAT_TO_S16_HAVE_WIDE
+   int tier = float_to_s16_active_tier();
 #ifdef FLOAT_TO_S16_HAVE_AVX512
    if (tier == 2)
    {
@@ -521,3 +558,47 @@ void convert_float_to_s16_init_simd(void)
 #endif
 }
 #endif
+
+void convert_float_to_s16_add(int16_t *dst, const float *in, size_t len)
+{
+#ifdef FLOAT_TO_S16_HAVE_WIDE
+   int tier = float_to_s16_active_tier();
+   size_t count = len & ~(size_t)15;
+   if (tier && count)
+   {
+#ifdef FLOAT_TO_S16_HAVE_AVX512
+      if (tier == 2)
+         float_to_s16_add_avx512(dst, in, count);
+      else
+#endif
+         float_to_s16_add_avx2(dst, in, count);
+      dst += count;
+      in  += count;
+      len -= count;
+   }
+#endif
+   while (len)
+   {
+      int16_t pcm[128];
+      size_t i = 0;
+      size_t n = len < 128 ? len : 128;
+      convert_float_to_s16(pcm, in, n);
+#ifdef __SSE2__
+      for (; n - i >= 8; i += 8)
+      {
+         __m128i a = _mm_loadu_si128((const __m128i*)(dst + i));
+         __m128i b = _mm_loadu_si128((const __m128i*)(pcm + i));
+         _mm_storeu_si128((__m128i*)(dst + i), _mm_adds_epi16(a, b));
+      }
+#endif
+      for (; i < n; i++)
+      {
+         int32_t sum = (int32_t)dst[i] + pcm[i];
+         dst[i] = sum > INT16_MAX ? INT16_MAX :
+               (sum < INT16_MIN ? INT16_MIN : (int16_t)sum);
+      }
+      in += n;
+      dst += n;
+      len -= n;
+   }
+}

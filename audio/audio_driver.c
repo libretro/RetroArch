@@ -4003,25 +4003,16 @@ static bool audio_driver_mixer_use_s16(bool is_float)
 static void audio_mixer_fold_float_voices_into_s16(int16_t *dst,
       float *scratch, unsigned frames, float gain, bool override)
 {
+#ifndef AUDIO_MIX_HAVE_SSE2
    unsigned k;
+#endif
    unsigned total = frames * 2;
    memset(scratch, 0, total * sizeof(float));
    audio_mixer_mix(scratch, frames, gain, override);
-   k = 0;
 #ifdef AUDIO_MIX_HAVE_SSE2
-   /* Convert a small block before adding it. The conversion and the
-    * addition each saturate separately. */
-   while (total - k >= 8)
-   {
-      int16_t converted[128];
-      unsigned count = total - k;
-      if (count > ARRAY_SIZE(converted))
-         count = ARRAY_SIZE(converted);
-      convert_float_to_s16(converted, scratch + k, count);
-      audio_mix_add_s16_SSE2(dst + k, dst + k, converted, count);
-      k += count;
-   }
-#endif
+   convert_float_to_s16_add(dst, scratch, total);
+#else
+   k = 0;
    for (; k < total; k++)
    {
       int32_t s  = (int32_t)dst[k] + audio_float_to_s16_sat(scratch[k]);
@@ -4029,6 +4020,7 @@ static void audio_mixer_fold_float_voices_into_s16(int16_t *dst,
       else if (s < -32768) s = -32768;
       dst[k]     = (int16_t)s;
    }
+#endif
 }
 #endif
 
