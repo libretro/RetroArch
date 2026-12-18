@@ -1553,6 +1553,44 @@ static void check_surround_to_71_merge(void)
    }
 }
 
+static void check_speaker_borrow_routes(void)
+{
+   static const unsigned layouts[] = { AUDIO_LAYOUT_QUAD, AUDIO_LAYOUT_5POINT1,
+      AUDIO_LAYOUT_5POINT1_SURROUND, AUDIO_LAYOUT_7POINT1 };
+   static audio_driver_state_t st;
+   unsigned i, mask;
+   for (i = 0; i < ARRAY_SIZE(layouts); i++)
+   {
+      st.out_layout = layouts[i];
+      st.out_channels = audio_layout_channels(layouts[i]);
+      CHECK(audio_upmix_init(&st.upmix, layouts[i], 48000));
+      AUDIO_FLAGS_SET(&st, AUDIO_FLAG_USE_FLOAT);
+      for (mask = 4; mask < (1u << AUDIO_PIPE_CANON_CHANNELS); mask += 4)
+      {
+         unsigned layout = mask | AUDIO_LAYOUT_STEREO;
+         bool standard = layout == AUDIO_LAYOUT_QUAD || layout == AUDIO_LAYOUT_5POINT1 ||
+               layout == AUDIO_LAYOUT_5POINT1_SURROUND || layout == AUDIO_LAYOUT_7POINT1;
+         struct audio_record_source span;
+         unsigned bit, n = 0;
+         for (bit = 2; bit < AUDIO_PIPE_CANON_CHANNELS; bit++)
+            if (mask & (1u << bit))
+               span.slots[n++] = (uint8_t)bit;
+         st.extra.channels = n;
+         st.extra.positions = mask;
+         CHECK(audio_driver_can_borrow_extras(&st, false, true, NULL));
+         CHECK(audio_driver_can_borrow_extras(&st, true, false, NULL));
+         CHECK(audio_driver_can_borrow_extras(&st, true, false, span.slots) == !standard);
+         CHECK(!audio_driver_can_borrow_extras(&st, true, true, NULL));
+      }
+      /* Without the matching upmixer, the copy needs packed input. */
+      st.upmix.layout = 0;
+      st.extra.positions = layouts[i] & ~AUDIO_LAYOUT_STEREO;
+      st.extra.channels = st.out_channels - 2;
+      CHECK(audio_driver_can_borrow_extras(&st, false, true, NULL) ==
+            (layouts[i] == AUDIO_LAYOUT_QUAD));
+   }
+}
+
 static void check_borrowed_surround_remap(void)
 {
    static audio_driver_state_t st, ref;
@@ -2560,6 +2598,7 @@ int main(void)
    check_71_to_quad();
    check_51_to_quad();
    check_71_to_51_merge();
+   check_speaker_borrow_routes();
    check_borrowed_surround_remap();
    check_surround_to_71_merge();
    check_matching_surround_merge();

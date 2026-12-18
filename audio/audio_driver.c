@@ -1956,26 +1956,17 @@ static INLINE bool audio_driver_can_borrow_extras(const audio_driver_state_t *st
       return false;
 #endif
    }
-   /* The generic speaker map reads packed and canonical sources. An
-    * exact layout match still uses the contiguous copy path. */
-   if (!st->virtualize && st->out_channels > 2 && !audio_driver_standard_extras(st))
-      return !audio_driver_extra_prefix(st->extra.channels, st->out_channels,
-            st->extra.positions, st->out_layout);
-   if (slots)
+   /* Only the generic map understands an explicit source slot table. */
+   if (slots && audio_driver_standard_extras(st))
       return false;
+   /* All remaps can read strided frames. Matching layouts need a
+    * direct interleaver since the fallback copies packed channels. */
+   if (!st->virtualize && st->out_channels > 2 &&
+         audio_driver_extra_prefix(st->extra.channels, st->out_channels,
+            st->extra.positions, st->out_layout) != 2)
+      return true;
    return audio_driver_has_quad_pairs(st) ||
-         audio_driver_has_full_layout(st, st->out_layout, st->out_channels) ||
-         (!st->virtualize &&
-          (audio_driver_extra_prefix(st->extra.channels, st->out_channels,
-                st->extra.positions, st->out_layout) == 4 ||
-           audio_driver_51_to_71_pair(st->extra.channels, st->out_channels,
-                st->extra.positions, st->out_layout) ||
-           audio_driver_is_71_to_51(st->extra.channels, st->out_channels,
-                st->extra.positions, st->out_layout) ||
-           audio_driver_is_71_to_quad(st->extra.channels, st->out_channels,
-                st->extra.positions, st->out_layout) ||
-           audio_driver_is_51_to_quad(st->extra.channels, st->out_channels,
-                st->extra.positions, st->out_layout)));
+         audio_driver_has_full_layout(st, st->out_layout, st->out_channels);
 }
 
 /* Gather adjacent channels without reading past the last pair. */
