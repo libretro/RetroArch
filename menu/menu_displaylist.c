@@ -2678,9 +2678,7 @@ static int menu_displaylist_parse_core_info(
 
    if (core_info->firmware_count > 0)
    {
-      /* Only the content directory variant needs a copy of the system
-       * directory, so only it allocates one */
-      char *tmp_path                  = NULL;
+      char *long_path                 = NULL;
       char tmp_desc[PATH_MAX_LENGTH];
       size_t tmp_desc_len;
       core_info_ctx_firmware_t firmware_info;
@@ -2691,33 +2689,31 @@ static int menu_displaylist_parse_core_info(
 
       firmware_info.path              = core_info->path;
 
-      /* If 'System Files are in Content Directory' is enabled and content is inited,
-       * adjust the path to check for firmware files */
-      if (     systemfiles_in_content_dir
-            && content_is_inited
-            && (tmp_path = (char*)malloc(PATH_MAX_LENGTH)))
+      firmware_info.directory.system = settings->paths.directory_system;
+      if (systemfiles_in_content_dir && content_is_inited)
       {
-         size_t __len = fill_pathname_basedir(tmp_path,
-               path_get(RARCH_PATH_CONTENT),
-               PATH_MAX_LENGTH);
+         const char *content = path_get(RARCH_PATH_CONTENT);
+         size_t len = strlen(content);
+         char *dir = tmp;
 
-         /* If content path is empty, fall back to global system dir path */
-         if (!*tmp_path)
-            firmware_info.directory.system = settings->paths.directory_system;
-         else
+         /* The row buffer is idle until the directory has been checked
+          * and formatted into tmp_desc. Keep the old path limit. */
+         if (len >= PATH_MAX_LENGTH)
+            len = PATH_MAX_LENGTH - 1;
+         if (len >= sizeof(tmp))
+            dir = long_path = (char*)malloc(len + 1);
+         if (dir && len)
          {
-            /* Removes trailing slash (unless root dir), doesn't really matter
-             * but it's more consistent with how the path is stored and
-             * displayed without 'System Files are in Content Directory' */
-            if (     string_count_occurrences_single_character(tmp_path, PATH_DEFAULT_SLASH_C()) > 1
-                  && tmp_path[__len - 1] == PATH_DEFAULT_SLASH_C())
-                     tmp_path[__len - 1] = '\0';
-
-            firmware_info.directory.system = tmp_path;
+            memcpy(dir, content, len);
+            dir[len] = '\0';
+            len = path_basedir(dir);
+            /* Keep a sole separator, including a drive root. */
+            if (len && dir[len - 1] == PATH_DEFAULT_SLASH_C()
+                  && memchr(dir, PATH_DEFAULT_SLASH_C(), len - 1))
+               dir[len - 1] = '\0';
+            firmware_info.directory.system = dir;
          }
       }
-      else
-         firmware_info.directory.system = settings->paths.directory_system;
 
       update_missing_firmware         = core_info_list_update_missing_firmware(&firmware_info);
 
@@ -2730,12 +2726,7 @@ static int menu_displaylist_parse_core_info(
          const char *rdb_entry_name   =
             msg_hash_to_str(MENU_ENUM_LABEL_VALUE_RDB_ENTRY_NAME);
          const char *fw_desc          = NULL;
-         size_t __len = strlcpy(tmp,
-               msg_hash_to_str(MENU_ENUM_LABEL_VALUE_CORE_INFO_FIRMWARE),
-               sizeof(tmp));
-         tmp[  __len] = ':';
-         tmp[++__len] = ' ';
-         tmp[++__len] = '\0';
+         size_t __len;
 
          /* Show the path that was checked */
          {
@@ -2759,6 +2750,15 @@ static int menu_displaylist_parse_core_info(
                tmp_desc_len = sizeof(tmp_desc) - 1;
             else
                tmp_desc_len = (size_t)_snprintf_ret;
+
+            __len = strlcpy(tmp,
+                  msg_hash_to_str(MENU_ENUM_LABEL_VALUE_CORE_INFO_FIRMWARE),
+                  sizeof(tmp));
+            if (__len > sizeof(tmp) - 3)
+               __len = sizeof(tmp) - 3;
+            tmp[  __len] = ':';
+            tmp[++__len] = ' ';
+            tmp[++__len] = '\0';
 
             if (!settings->bools.menu_show_sublabels)
             {
@@ -2855,7 +2855,7 @@ static int menu_displaylist_parse_core_info(
          }
       }
 
-      free(tmp_path);
+      free(long_path);
    }
 
    if (core_info->notes)
