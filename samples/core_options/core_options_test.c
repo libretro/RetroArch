@@ -157,6 +157,8 @@ static void t_v2(void)
    {
       CHECK(opt->opts[i].vals->size == 3, "t_res value count");
       CHECK(opt->opts[i].val_labels->size == 3, "t_res label count");
+      CHECK(opt->opts[i].vals->cap == 3 && opt->opts[i].val_labels->cap == 3,
+            "t_res reserves only the defined slots");
       CHECK(!strcmp(opt->opts[i].val_labels->elems[0].data, "320x240")
             && !strcmp(opt->opts[i].val_labels->elems[2].data, "1280x960"),
             "t_res keeps values before and after the custom label");
@@ -267,6 +269,8 @@ static void t_legacy(void)
    if (i != (size_t)-1)
    {
       CHECK(opt->opts[i].desc == NULL, "t_nodesc was given a description");
+      CHECK(opt->opts[i].vals->cap == 0 && opt->opts[i].val_labels->cap == 2,
+            "t_nodesc packs values and reserves two translated labels");
       CHECK(!strcmp(core_option_manager_get_val_label(opt, i), "ON"),
             "t_nodesc label not sanitised");
    }

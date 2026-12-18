@@ -739,7 +739,7 @@ static const char *core_option_manager_var_values(
    return NULL;
 }
 
-/* Upper bound on the number of values string_split()
+/* Upper bound on the number of values string_split_packed()
  * extracts from a legacy value list */
 static size_t core_option_manager_var_num_values(const char *val_start)
 {
@@ -750,10 +750,23 @@ static size_t core_option_manager_var_num_values(const char *val_start)
    return n;
 }
 
+/* The final count is known. Avoid the default 32 slots for small
+ * options and repeated growth for larger ones. */
+static struct string_list *core_option_manager_new_list(size_t count)
+{
+   struct string_list *list = (struct string_list*)calloc(1, sizeof(*list));
+   if (list && !string_list_capacity(list, count))
+   {
+      free(list);
+      return NULL;
+   }
+   return list;
+}
+
 /* Share the immutable values until a custom or localized label differs.
  * At that point copy the matching prefix into a separately owned list. */
 static bool core_option_manager_append_label(struct core_option *option,
-      size_t index, const char *value, const char *label)
+      size_t index, size_t count, const char *value, const char *label)
 {
    union string_list_elem_attr attr;
    attr.i = 0;
@@ -766,7 +779,7 @@ static bool core_option_manager_append_label(struct core_option *option,
       size_t i;
       if (label == value || string_is_equal(label, value))
          return true;
-      if (!(option->val_labels = string_list_new()))
+      if (!(option->val_labels = core_option_manager_new_list(count)))
          return false;
       for (i = 0; i < index; i++)
          if (!string_list_append(option->val_labels, option->vals->elems[i].data, attr))
@@ -816,7 +829,7 @@ static bool core_option_manager_parse_variable(
       option->desc[desc_len] = '\0';
    }
 
-   option->vals       = string_split(val_start, "|");
+   option->vals       = string_split_packed(val_start, "|");
 
    if (!option->vals)
       return false;
@@ -827,7 +840,8 @@ static bool core_option_manager_parse_variable(
    {
       const char *value = option->vals->elems[i].data;
       val_hashes[i]     = core_option_manager_hash_string(value);
-      if (!core_option_manager_append_label(option, i, value, NULL))
+      if (!core_option_manager_append_label(option, i, option->vals->size,
+               value, NULL))
          return false;
    }
 
@@ -1096,7 +1110,7 @@ static bool core_option_manager_parse_option(
 
    /* Initialise string lists */
    attr.i             = 0;
-   option->vals       = string_list_new();
+   option->vals       = core_option_manager_new_list(num_vals);
    option->val_labels = option->vals;
    option->val_hashes = val_hashes;
 
@@ -1121,7 +1135,7 @@ static bool core_option_manager_parse_option(
       /* > Set value hash */
       val_hashes[i] = core_option_manager_hash_string(value);
 
-      if (!core_option_manager_append_label(option, i, value, value_label))
+      if (!core_option_manager_append_label(option, i, num_vals, value, value_label))
          return false;
 
       /* Check whether this value is the default setting */
