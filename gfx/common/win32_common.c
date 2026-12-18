@@ -1207,7 +1207,7 @@ static LRESULT CALLBACK wnd_proc_common(
          }
          break;
       case WM_DROPFILES:
-         win32_drag_query_file(hwnd, wparam);
+         win32_drag_query_file(hwnd, wparam, NULL);
          DragFinish((HDROP)wparam);
          break;
       case WM_CHAR:
@@ -1891,9 +1891,8 @@ LRESULT CALLBACK win32_window_proc(HWND hwnd, UINT message,
 #endif
 
 #if defined(HAVE_MENU) && !defined(_XBOX) && !defined(__WINRT__)
-   if (message == WIN32_WM_TEXT_ENTRY || message == WM_CREATE)
-      win32_text_drop_sync(hwnd, menu_driver_accepts_osk_text()
-            && retro_atomic_load_acquire_int(&win32_text_entry_on));
+   if (message == WM_CREATE)
+      win32_text_drop_sync(hwnd, true);
 #endif
    if (message == WIN32_WM_TEXT_ENTRY)
    {

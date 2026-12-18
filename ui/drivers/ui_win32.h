@@ -132,7 +132,7 @@ enum
  * UI logic that the WndProc and window-setup code calls into. */
 bool win32_load_content_from_gui(const char *szFilename);
 void win32_load_core_from_gui(const char *core_path);
-bool win32_drag_query_file(HWND hwnd, WPARAM wparam);
+bool win32_drag_query_file(HWND hwnd, WPARAM wparam, const POINT *position);
 LRESULT win32_menu_loop(HWND owner, WPARAM wparam);
 #ifdef HAVE_MENU
 void win32_localize_menu(HMENU menu);

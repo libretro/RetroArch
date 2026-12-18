@@ -207,9 +207,11 @@ BOOL DragQueryPoint(HDROP handle, POINT *point)
    return TRUE;
 }
 
+static POINT expected_point = { 71, 93 };
+
 struct string_list *menu_driver_drop_new(int x, int y)
 {
-   if (x != 71 || y != 93)
+   if (x != expected_point.x || y != expected_point.y)
       abort();
    return string_list_new();
 }
@@ -287,7 +289,7 @@ static void check_drop(void)
    bool ansi = (sys == SYS_WIN9X || sys == SYS_WSTUB);
 
    menu_takes = true;
-   expect(win32_drag_query_file(&window_token, 1), "the menu takes the drop");
+   expect(win32_drag_query_file(&window_token, 1, NULL), "the menu takes the drop");
    expect(menu_got_count == 2, "both dropped files reach the menu");
    expect(!strcmp(menu_got[0], drop_files[0])
          && !strcmp(menu_got[1], drop_files[1]),
@@ -299,8 +301,15 @@ static void check_drop(void)
       expect(query_w_calls > 0 && query_a_calls == 0,
             "the Unicode query reads the drop");
 
+   expected_point.x = 200;
+   expected_point.y = 100;
+   expect(win32_drag_query_file(&window_token, 1, &expected_point),
+         "OLE drop uses the supplied client point");
+   expected_point.x = 71;
+   expected_point.y = 93;
+
    menu_takes = false;
-   expect(win32_drag_query_file(&window_token, 1),
+   expect(win32_drag_query_file(&window_token, 1, NULL),
          "content loads when the menu declines");
    expect(!strcmp(loaded, drop_files[0]), "the first dropped file is loaded");
 }

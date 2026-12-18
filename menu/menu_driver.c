@@ -4920,10 +4920,30 @@ bool menu_thumbnail_replace(const struct menu_file_drop *drop, const char *shown
          && !string_is_equal(system_end, "Named_Titles"))
       return false;
    src = drop->files.elems[0].data;
-   type = image_texture_get_type(src);
-   if (type == IMAGE_TYPE_NONE || type == IMAGE_TYPE_PDF || image_type_is_movie(type)
-         || !filestream_read_file(src, &bytes, &len))
-      return false;
+   if (drop->image_size)
+   {
+      len = drop->image_size;
+      bytes = drop->files.elems[0].data;
+      if (len >= 8 && !memcmp(src, "\x89PNG\r\n\x1a\n", 8))
+         type = IMAGE_TYPE_PNG;
+      else if (len >= 3 && !memcmp(src, "\xff\xd8\xff", 3))
+         type = IMAGE_TYPE_JPEG;
+      else if (len >= 12 && !memcmp(src, "RIFF", 4) && !memcmp(src + 8, "WEBP", 4))
+         type = IMAGE_TYPE_WEBP;
+      else if (len >= 14 && !memcmp(src, "BM", 2))
+         type = IMAGE_TYPE_BMP;
+      else if (len >= 6 && (!memcmp(src, "GIF89a", 6) || !memcmp(src, "GIF87a", 6)))
+         type = IMAGE_TYPE_GIF;
+      else
+         return false;
+   }
+   else
+   {
+      type = image_texture_get_type(src);
+      if (type == IMAGE_TYPE_NONE || type == IMAGE_TYPE_PDF || image_type_is_movie(type)
+            || !filestream_read_file(src, &bytes, &len))
+         return false;
+   }
    if (len > 0 && image_texture_load_buffer_request(&image, type, bytes,
             (size_t)len, &request, NULL, NULL) && image.pixels)
    {
@@ -4941,7 +4961,8 @@ bool menu_thumbnail_replace(const struct menu_file_drop *drop, const char *shown
    }
 end:
    image_texture_free(&image);
-   free(bytes);
+   if (!drop->image_size)
+      free(bytes);
    return ok;
 #else
    return false;
@@ -10748,7 +10769,10 @@ bool menu_driver_iterate(
                || !menu_st->driver_ctx->environ_cb
                || menu_st->driver_ctx->environ_cb(MENU_ENVIRON_DROP_THUMBNAIL,
                      drop, menu_st->userdata) != 0)
-            menu_dispatch_entry_drop(menu_st, drop);
+         {
+            if (!drop->image_size)
+               menu_dispatch_entry_drop(menu_st, drop);
+         }
          string_list_free(&drop->files);
       }
    }

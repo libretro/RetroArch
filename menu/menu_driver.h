@@ -902,6 +902,7 @@ struct menu_file_drop
    struct string_list files;
    int x, y;
    bool text;
+   size_t image_size; /* Encoded image in the first list element. */
 };
 
 bool menu_drop_hits_thumbnail(const struct menu_file_drop *drop,
