@@ -63,6 +63,13 @@ static bool tiles_initialized, tiles_in_archive;
 #define MENU_TILES_DENSITY_LABEL (-17)
 static int tiles_press = -1, tiles_y;
 static bool tiles_scrolled;
+static struct
+{
+   uintptr_t path;
+   retro_time_t until;
+   enum menu_pointer_type device;
+   int x, y;
+} tiles_last_open;
 static retro_time_t tiles_feedback_time;
 static uintptr_t tiles_path;
 static uintptr_t tiles_return_path;
@@ -320,6 +327,7 @@ static void menu_tiles_release_page(void)
    tiles_feedback_time = 0;
    tiles.sort.open = false;
    tiles_press = -1;
+   tiles_last_open.until = 0;
    tiles_path = 0;
    tiles_return_path = 0;
    menu_tiles_publish();
@@ -836,6 +844,18 @@ bool menu_tiles_pointer(int x, int y, unsigned dims, bool down,
    x = x * VIDEO_SCALE_W(tiles.dims) / VIDEO_SCALE_W(dims);
    y = y * VIDEO_SCALE_H(tiles.dims) / VIDEO_SCALE_H(dims);
    hit = menu_tiles_hit(x, y);
+   /* A double click or tap on a folder should only open it once.
+    * Treat the second press as empty space so it can still scroll. */
+   if (down && tiles_last_open.until)
+   {
+      int radius = (int)tiles.header / 2;
+      if (tiles.grid && hit >= 0 && (uintptr_t)path != tiles_last_open.path &&
+            st->input_state.pointer.type == tiles_last_open.device &&
+            menu_driver_get_current_time() < tiles_last_open.until &&
+            abs(x - tiles_last_open.x) <= radius && abs(y - tiles_last_open.y) <= radius)
+         hit = -1;
+      tiles_last_open.until = 0;
+   }
    if (down && tiles_sort_name)
       menu_tiles_forget_sort_name();
    tiles_press = down ? hit : -1;
@@ -920,6 +940,15 @@ bool menu_tiles_pointer(int x, int y, unsigned dims, bool down,
       menu_tiles_select(tiles.start + hit);
       if (gesture == MENU_INPUT_GESTURE_LONG_PRESS)
          return true;
+      if (list->list[tiles.start + hit].type == FILE_TYPE_DIRECTORY ||
+            list->list[tiles.start + hit].type == FILE_TYPE_PARENT_DIRECTORY)
+      {
+         tiles_last_open.path   = (uintptr_t)path;
+         tiles_last_open.device = st->input_state.pointer.type;
+         tiles_last_open.x      = x;
+         tiles_last_open.y      = y;
+         tiles_last_open.until  = menu_driver_get_current_time() + 250000;
+      }
    }
    MENU_ENTRY_INITIALIZE(entry);
    entry.flags |= MENU_ENTRY_FLAG_PATH_ENABLED | MENU_ENTRY_FLAG_LABEL_ENABLED;
