@@ -1895,6 +1895,14 @@ static INLINE __m128i audio_quad_pairs(const int16_t *frames, bool rear)
 }
 #endif
 
+/* In a 7.1 extras frame, FC/LFE precede the back and side pairs. */
+static INLINE bool audio_driver_is_71_to_51(unsigned ch, unsigned och,
+      uint32_t pos, uint32_t layout)
+{
+   return ch == 6 && och == 6 && pos == (AUDIO_LAYOUT_7POINT1 & ~AUDIO_LAYOUT_STEREO)
+         && (layout == AUDIO_LAYOUT_5POINT1 || layout == AUDIO_LAYOUT_5POINT1_SURROUND);
+}
+
 static INLINE bool audio_driver_can_borrow_extras(const audio_driver_state_t *st,
       bool floating, bool int16_path)
 {
@@ -1912,7 +1920,9 @@ static INLINE bool audio_driver_can_borrow_extras(const audio_driver_state_t *st
       }
    }
    return audio_driver_has_quad_pairs(st) ||
-         audio_driver_has_full_layout(st, st->out_layout, st->out_channels);
+         audio_driver_has_full_layout(st, st->out_layout, st->out_channels) ||
+         (!st->virtualize && audio_driver_is_71_to_51(st->extra.channels,
+               st->out_channels, st->extra.positions, st->out_layout));
 }
 
 /* Gather adjacent channels without reading past the last pair. */
@@ -4765,14 +4775,6 @@ static INLINE bool audio_driver_is_51_to_quad(unsigned ch, unsigned och,
           pos == (AUDIO_LAYOUT_5POINT1_SURROUND & ~AUDIO_LAYOUT_STEREO));
 }
 
-/* In a 7.1 extras frame, FC/LFE precede the back and side pairs. */
-static INLINE bool audio_driver_is_71_to_51(unsigned ch, unsigned och,
-      uint32_t pos, uint32_t layout)
-{
-   return ch == 6 && och == 6 && pos == (AUDIO_LAYOUT_7POINT1 & ~AUDIO_LAYOUT_STEREO)
-         && (layout == AUDIO_LAYOUT_5POINT1 || layout == AUDIO_LAYOUT_5POINT1_SURROUND);
-}
-
 /* @dev holds frames [@first, @first + @frames) of the flush */
 static void audio_driver_extra_merge_layout_f32(audio_driver_state_t *audio_st,
       float *dev, size_t first, size_t frames, uint32_t into_layout,
@@ -4878,14 +4880,20 @@ static void audio_driver_extra_merge_layout_f32(audio_driver_state_t *audio_st,
    }
    if (audio_driver_is_71_to_51(ch, och, pos, dev_layout))
    {
-      unsigned keep = dev_layout == AUDIO_LAYOUT_5POINT1 ? 2 : 4;
-      unsigned fold = 6 - keep;
+      const struct audio_record_source *core = audio_driver_extra_source(audio_st);
+      bool borrowed = core && core->borrow_extras;
+      unsigned stride = borrowed ? core->channels : ch;
+      unsigned side = audio_driver_last_pair(core, ch, stride);
+      unsigned keep = dev_layout == AUDIO_LAYOUT_5POINT1 ? 2 : side;
+      unsigned fold = dev_layout == AUDIO_LAYOUT_5POINT1 ? side : 2;
+      const float *samples;
       if (audio_st->extra.read_int16)
       {
+         const int16_t *pcm = borrowed ? (const int16_t*)core->data + 2 : audio_st->extra.read_i;
          const float scale = 1.0f / 32768.0f;
          for (f = 0; f < frames; f++, dev += 6)
          {
-            const int16_t *e = audio_st->extra.read_i + (first + f) * 6;
+            const int16_t *e = pcm + (first + f) * stride;
             dev[0] += (e[fold] * scale) * 0.70710678f;
             dev[1] += (e[fold + 1] * scale) * 0.70710678f;
             dev[2] = e[0] * scale;
@@ -4895,9 +4903,10 @@ static void audio_driver_extra_merge_layout_f32(audio_driver_state_t *audio_st,
          }
          return;
       }
+      samples = borrowed ? (const float*)core->data + 2 : audio_st->extra.read_f;
       for (f = 0; f < frames; f++, dev += 6)
       {
-         const float *e = audio_st->extra.read_f + (first + f) * 6;
+         const float *e = samples + (first + f) * stride;
          dev[0] += e[fold] * 0.70710678f;
          dev[1] += e[fold + 1] * 0.70710678f;
          memcpy(dev + 2, e, 2 * sizeof(*dev));
@@ -5002,11 +5011,16 @@ static void audio_driver_extra_merge_s16(audio_driver_state_t *audio_st,
    }
    if (audio_driver_is_71_to_51(ch, och, pos, dev_layout))
    {
-      unsigned keep = dev_layout == AUDIO_LAYOUT_5POINT1 ? 2 : 4;
-      unsigned fold = 6 - keep;
+      const struct audio_record_source *core = audio_driver_extra_source(audio_st);
+      bool borrowed = core && core->borrow_extras;
+      unsigned stride = borrowed ? core->channels : ch;
+      unsigned side = audio_driver_last_pair(core, ch, stride);
+      unsigned keep = dev_layout == AUDIO_LAYOUT_5POINT1 ? 2 : side;
+      unsigned fold = dev_layout == AUDIO_LAYOUT_5POINT1 ? side : 2;
+      const int16_t *pcm = borrowed ? (const int16_t*)core->data + 2 : audio_st->extra.read_i;
       for (f = 0; f < frames; f++, dev += 6)
       {
-         const int16_t *e = audio_st->extra.read_i + (first + f) * 6;
+         const int16_t *e = pcm + (first + f) * stride;
          unsigned k;
          for (k = 0; k < 2; k++)
          {

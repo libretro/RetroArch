@@ -1553,6 +1553,71 @@ static void check_surround_to_71_merge(void)
    }
 }
 
+static void check_borrowed_71_to_51(void)
+{
+   static audio_driver_state_t st, ref;
+   int16_t pcm[11 * 7], compact_i[6 * 7];
+   float samples[11 * 7], compact_f[6 * 7];
+   unsigned mode, i;
+   for (i = 0; i < ARRAY_SIZE(pcm); i++)
+   {
+      pcm[i] = (int16_t)(i * 997 - 32768);
+      samples[i] = pcm[i] / 32768.0f;
+   }
+   for (mode = 0; mode < 16; mode++)
+   {
+      struct audio_record_source span;
+      bool packed = (mode & 1) != 0, floating = (mode & 2) != 0;
+      bool float_device = (mode & 4) != 0;
+      unsigned width = packed ? 8 : 11;
+      const void *input = floating ? (const void*)samples : (const void*)pcm;
+      int16_t actual_i[36] = {0}, expected_i[36] = {0};
+      float actual_f[36] = {0}, expected_f[36] = {0};
+      memset(&st, 0, sizeof(st));
+      st.resampler = &sinc_resampler;
+      st.resampler_quality = RESAMPLER_QUALITY_NORMAL;
+      st.src_ratio_orig = 2;
+      st.out_channels = ref.out_channels = 6;
+      st.out_layout = ref.out_layout = (mode & 8)
+            ? AUDIO_LAYOUT_5POINT1_SURROUND : AUDIO_LAYOUT_5POINT1;
+      if (float_device)
+         AUDIO_FLAGS_SET(&st, AUDIO_FLAG_USE_FLOAT);
+      CHECK(audio_driver_render_extras(&st, &span, input, 7, 7, width,
+            AUDIO_LAYOUT_7POINT1, floating, packed));
+      audio_driver_extra_resample(&st, 1, 7, true);
+      CHECK(span.borrow_extras == (!floating || float_device));
+      ref.extra.channels = 6;
+      ref.extra.positions = AUDIO_LAYOUT_7POINT1 & ~AUDIO_LAYOUT_STEREO;
+      ref.extra.read_i = compact_i;
+      ref.extra.read_f = compact_f;
+      ref.extra.read_int16 = !floating;
+      for (i = 0; i < 42; i++)
+      {
+         unsigned pos = i / 6 * width + i % 6 + 2;
+         if (!packed && i % 6 >= 4) pos += 3;
+         compact_i[i] = pcm[pos];
+         compact_f[i] = samples[pos];
+      }
+      if (!floating && !float_device)
+      {
+         audio_driver_extra_merge_s16(&ref, expected_i, 1, 6);
+         audio_driver_extra_merge_s16(&st, actual_i, 1, 2);
+         audio_driver_extra_merge_s16(&st, actual_i + 12, 3, 4);
+         CHECK(!memcmp(actual_i, expected_i, sizeof(actual_i)));
+      }
+      else
+      {
+         audio_driver_extra_merge_f32(&ref, expected_f, 1, 6);
+         audio_driver_extra_merge_f32(&st, actual_f, 1, 2);
+         audio_driver_extra_merge_f32(&st, actual_f + 12, 3, 4);
+         CHECK(!memcmp(actual_f, expected_f, sizeof(actual_f)));
+      }
+      audio_driver_render_extras_done(&st);
+      CHECK(!st.extra.render_source && (!span.borrow_extras || !st.extra.out_frames));
+      audio_driver_extra_free(&st);
+   }
+}
+
 static void check_71_to_51_merge(void)
 {
    static audio_driver_state_t st;
@@ -2395,6 +2460,7 @@ int main(void)
    check_71_to_quad();
    check_51_to_quad();
    check_71_to_51_merge();
+   check_borrowed_71_to_51();
    check_surround_to_71_merge();
    check_matching_surround_merge();
    check_integer_surround_merge();
