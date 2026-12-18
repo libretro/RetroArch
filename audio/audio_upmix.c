@@ -2409,14 +2409,6 @@ bool audio_upmix_widen_canonical(float *out, const int16_t *in,
    return true;
 }
 
-/* Each 32-bit lane contains a complete stereo frame. */
-static INLINE void upmix_store_stereo_pair(int16_t *out, __m128i pairs)
-{
-   int32_t pair = _mm_cvtsi128_si32(pairs);
-   memcpy(out, &pair, sizeof(pair));
-   memset(out + 2, 0, (AUDIO_PIPE_CANON_CHANNELS - 2) * sizeof(*out));
-}
-
 /* The two stores overlap only at silent slot seven. */
 static INLINE void upmix_store_surround_sse2(int16_t *out, __m128i frame,
       unsigned layout)
@@ -2478,13 +2470,21 @@ bool audio_upmix_narrow_canonical(int16_t *out, const float *in,
       for (f = 0; f + 1 < frames; f += 2, in += 4, out += 2 * AUDIO_PIPE_CANON_CHANNELS)
       {
          __m128i pairs = _mm_packs_epi32(upmix_narrow_four(_mm_loadu_ps(in)), zero);
-         upmix_store_stereo_pair(out, pairs);
-         upmix_store_stereo_pair(out + AUDIO_PIPE_CANON_CHANNELS, _mm_srli_si128(pairs, 4));
+         /* Place the second pair in slots 11 and 12. Lane three
+          * supplies zeros for the surrounding silent slots. */
+         __m128i second = _mm_shuffle_epi32(pairs, _MM_SHUFFLE(3, 1, 3, 3));
+         int32_t first = _mm_cvtsi128_si32(pairs);
+         memcpy(out, &first, sizeof(first));
+         _mm_storeu_si128((__m128i*)(out + 2), zero);
+         _mm_storeu_si128((__m128i*)(out + 7), second);
+         _mm_storeu_si128((__m128i*)(out + 14), zero);
       }
       if (f < frames)
       {
          __m128 tail = _mm_castsi128_ps(_mm_loadl_epi64((const __m128i*)in));
-         upmix_store_stereo_pair(out, _mm_packs_epi32(upmix_narrow_four(tail), zero));
+         __m128i pair = _mm_packs_epi32(upmix_narrow_four(tail), zero);
+         _mm_storeu_si128((__m128i*)out, pair);
+         _mm_storel_epi64((__m128i*)(out + 7), zero);
       }
       return true;
    }
