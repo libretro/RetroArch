@@ -2958,24 +2958,22 @@ static bool wdmks_packet_done(wdmks_t *w, wdmks_packet_t *p)
    return false;
 }
 
+/* A completed packet may carry metadata from the previous request. */
+static void wdmks_prepare_packet(wdmks_packet_t *p, size_t capacity, size_t used)
+{
+   memset(&p->header, 0, sizeof(p->header));
+   p->header.Size        = sizeof(p->header);
+   p->header.Data        = p->data;
+   p->header.FrameExtent = (ULONG)capacity;
+   p->header.DataUsed    = (ULONG)used;
+}
+
 static bool wdmks_packet_submit(wdmks_t *w, wdmks_packet_t *p, size_t bytes)
 {
    DWORD written = 0;
    DWORD error;
 
-   p->header.Size                         = sizeof(p->header);
-   p->header.Data                         = p->data;
-   p->header.FrameExtent                  = (ULONG)w->packet_bytes;
-   p->header.DataUsed                     = (ULONG)bytes;
-   p->header.TypeSpecificFlags            = 0;
-   p->header.PresentationTime.Time        = 0;
-   p->header.PresentationTime.Numerator   = 0;
-   p->header.PresentationTime.Denominator = 0;
-   p->header.Duration                     = 0;
-   p->header.OptionsFlags                 = 0;
-#ifdef _WIN64
-   p->header.Reserved                     = 0;
-#endif
+   wdmks_prepare_packet(p, w->packet_bytes, bytes);
 
    /* The I/O manager clears the event as it takes the request and sets
     * it when the packet comes back, inline or not. */
@@ -4446,19 +4444,7 @@ static bool wdmks_mic_packet_submit(wdmks_mic_t *m, wdmks_packet_t *p)
    DWORD written = 0;
    DWORD error;
 
-   p->header.Size                         = sizeof(p->header);
-   p->header.Data                         = p->data;
-   p->header.FrameExtent                  = (ULONG)m->packet_bytes;
-   p->header.DataUsed                     = 0;
-   p->header.TypeSpecificFlags            = 0;
-   p->header.PresentationTime.Time        = 0;
-   p->header.PresentationTime.Numerator   = 0;
-   p->header.PresentationTime.Denominator = 0;
-   p->header.Duration                     = 0;
-   p->header.OptionsFlags                 = 0;
-#ifdef _WIN64
-   p->header.Reserved                     = 0;
-#endif
+   wdmks_prepare_packet(p, m->packet_bytes, 0);
 
    /* The event is the I/O manager's: cleared as it takes the request,
     * set when it completes, inline or not. */
