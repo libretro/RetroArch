@@ -253,7 +253,7 @@ typedef struct menu_filebrowser_rows
    size_t index;
    size_t depth;
    size_t selection;
-   size_t cached_selection;
+   char **cached_paths;
    const char *path;
    const char *exts;
    const char *label;
@@ -264,6 +264,8 @@ typedef struct menu_filebrowser_rows
    unsigned count;
    unsigned smb_generation;
    enum filebrowser_enums browser_type;
+   uint16_t cached_count;
+   uint16_t cached_capacity;
    bool hidden;
    bool media;
    bool images;
@@ -993,6 +995,7 @@ static void *menu_rows_alloc(size_t size, const char *strings[4],
 static void menu_filebrowser_rows_free(menu_filebrowser_rows_t *rows)
 {
    free(rows->source.elems);
+   free(rows->cached_paths);
    file_list_deinitialize(&rows->list);
    free(rows->stems);
    free(rows);
@@ -1020,7 +1023,9 @@ static void menu_filebrowser_rows_reap(void)
    {
       if (!(n & 15) && CPU_FEATURES_MARK_TO_USEC(CPU_FEATURES_MARK() - mark) >= 1000)
          break;
-      if (rows->index < rows->source.size)
+      if (rows->cached_count)
+         free(rows->cached_paths[--rows->cached_count]);
+      else if (rows->index < rows->source.size)
       {
          free(rows->source.elems[rows->index].userdata);
          free(rows->source.elems[rows->index++].data);
@@ -1644,12 +1649,18 @@ static menu_filebrowser_rows_t *menu_filebrowser_cache_find(
    return NULL;
 }
 
-/* Cached previews never grow. Their extension states follow the
- * last reserved element and are freed with the element array. */
-static uint8_t *menu_filebrowser_cached_extensions(
+/* Store the owned path pointers first, then two bytes per cache slot.
+ * Preview rows need neither userdata nor the full string list union. */
+typedef struct menu_cached_file
+{
+   uint8_t attr;
+   uint8_t extension;
+} menu_cached_file_t;
+
+static menu_cached_file_t *menu_filebrowser_cached_files(
       const menu_filebrowser_rows_t *view)
 {
-   return (uint8_t*)(view->source.elems + view->source.cap);
+   return (menu_cached_file_t*)(view->cached_paths + view->cached_capacity);
 }
 
 /* The driver has released its nodes. Lend the window's owned filenames
@@ -1695,23 +1706,24 @@ void menu_displaylist_filebrowser_capture(file_list_t *list)
    end = start + MENU_FILEBROWSER_CACHE_WINDOW;
    if (end > list->size)
       end = list->size;
-   view->source.cap = end - start;
-   if (view->source.cap)
+   view->cached_capacity = (uint16_t)(end - start);
+   if (view->cached_capacity)
    {
-      view->source.elems = (struct string_list_elem*)calloc(
-            view->source.cap, sizeof(*view->source.elems) + sizeof(uint8_t));
-      if (!view->source.elems)
+      view->cached_paths = (char**)malloc(view->cached_capacity
+            * (sizeof(*view->cached_paths) + sizeof(menu_cached_file_t)));
+      if (!view->cached_paths)
       {
          menu_filebrowser_rows_free(view);
          return;
       }
    }
-   view->cached_selection = (size_t)-1;
+   /* The selected index is now relative to the filtered window. */
+   view->selection = (size_t)-1;
    for (i = start; i < end; i++)
    {
       struct item_file *item = &list->list[i];
       menu_file_list_cbs_t *cbs = (menu_file_list_cbs_t*)item->actiondata;
-      struct string_list_elem *elem;
+      menu_cached_file_t *file;
       if (!item->path || !*item->path || !cbs
             || item->type == FILE_TYPE_PARENT_DIRECTORY
             || item->type == FILE_TYPE_USE_DIRECTORY
@@ -1723,15 +1735,15 @@ void menu_displaylist_filebrowser_capture(file_list_t *list)
             || item->type == MENU_SETTING_DROPDOWN_ITEM_VIDEO_SCREEN_SHADER
             || item->type == MENU_SETTING_NO_ITEM)
          continue;
-      elem = &view->source.elems[view->source.size];
-      elem->attr.i = item->type == FILE_TYPE_DIRECTORY ? RARCH_DIRECTORY
+      file = &menu_filebrowser_cached_files(view)[view->cached_count];
+      file->attr = item->type == FILE_TYPE_DIRECTORY ? RARCH_DIRECTORY
          : item->type == FILE_TYPE_CARCHIVE ? RARCH_COMPRESSED_ARCHIVE
          : item->type == FILE_TYPE_IN_CARCHIVE ? RARCH_COMPRESSED_FILE_IN_ARCHIVE
          : RARCH_PLAIN_FILE;
       if (i == selected)
-         view->cached_selection = view->source.size;
-      menu_filebrowser_cached_extensions(view)[view->source.size++] = cbs->file_extension_state;
-      elem->data = item->path;
+         view->selection = view->cached_count;
+      file->extension = cbs->file_extension_state;
+      view->cached_paths[view->cached_count++] = item->path;
       item->path = NULL;
    }
    view->target = NULL;
@@ -2141,7 +2153,6 @@ static int filebrowser_parse(
             && info_list != &menu_filebrowser_rows->list
             && (cached = menu_filebrowser_cache_find(menu_filebrowser_rows)))
       {
-         str_list = cached->source;
          list_presorted = walk_preview = ret = true;
          walk_deferred = false;
          cache_failed = walk_status == MENU_DIRWALK_FAILED;
@@ -2212,13 +2223,13 @@ static int filebrowser_parse(
    if (!list_presorted)
       dir_list_sort(&str_list, true);
 
-   list_size = str_list.size;
+   list_size = cached ? cached->cached_count : str_list.size;
 
    /* An archive with many members shows its first batch and builds the
     * rest in steps, as a large folder does.  The sorted listing goes to
     * the staged rows, which take its strings over one by one; this
     * view borrows its first batch. */
-   if (     path_is_compressed && list_size > MENU_FILEBROWSER_ROW_BATCH * 2
+   if (     !cached && path_is_compressed && list_size > MENU_FILEBROWSER_ROW_BATCH * 2
          && (!menu_filebrowser_rows || info_list != &menu_filebrowser_rows->list))
    {
       struct menu_state *menu_st = menu_state_get_ptr();
@@ -2268,12 +2279,27 @@ static int filebrowser_parse(
       return 0;
    }
 
-   /* A listing this build owns hands its strings to the rows; the
-    * borrowed preview's are copied. */
+   /* Only a listing this build owns can hand filenames to the rows.
+    * Both cached windows and live previews retain their strings. */
    for (i = 0; i < list_size; i++)
-      if (filebrowser_append_row(info_list, str_list.elems[i].data,
-               walk_preview ? NULL : &str_list.elems[i].data,
-               str_list.elems[i].attr.i, type_default, type, filebrowser_type,
+   {
+      const char *name;
+      char **adopt = NULL;
+      int attr;
+      if (cached)
+      {
+         name = cached->cached_paths[i];
+         attr = menu_filebrowser_cached_files(cached)[i].attr;
+      }
+      else
+      {
+         name = str_list.elems[i].data;
+         attr = str_list.elems[i].attr.i;
+         if (!walk_preview)
+            adopt = &str_list.elems[i].data;
+      }
+      if (filebrowser_append_row(info_list, name, adopt, attr,
+               type_default, type, filebrowser_type,
                path_is_compressed, builtin_mediaplayer_enable,
                builtin_imageviewer_enable, search_terms ? search_terms->terms : NULL,
                search_terms ? search_terms->size : 0) > 0)
@@ -2281,8 +2307,9 @@ static int filebrowser_parse(
          count++;
          if (cached)
             ((menu_file_list_cbs_t*)info_list->list[info_list->size - 1].actiondata)
-               ->file_extension_state = menu_filebrowser_cached_extensions(cached)[i];
+               ->file_extension_state = menu_filebrowser_cached_files(cached)[i].extension;
       }
+   }
 
    if (!walk_preview)
       dir_list_deinitialize(&str_list);
@@ -2349,10 +2376,10 @@ end:
 #endif
    if (type == DISPLAYLIST_VIDEO_SCREEN_SHADER_LIST)
       filebrowser_prepend_video_screen_shader(info_list, true);
-   if (cached && cached->cached_selection < cached->source.size)
+   if (cached && cached->selection < cached->cached_count)
    {
       struct menu_state *menu_st = menu_state_get_ptr();
-      const char *selected = cached->source.elems[cached->cached_selection].data;
+      const char *selected = cached->cached_paths[cached->selection];
       for (i = 0; i < info_list->size; i++)
          if (string_is_equal(info_list->list[i].path, selected))
          {
