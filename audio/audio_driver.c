@@ -10399,10 +10399,9 @@ menu_device_write:
          }
          else
          {
-            retro_spsc_read_end(&audio_st->pipe_ring, 0);
             audio_driver_pipeline_render(audio_st, span_data, n,
                   audio_st->pipe_layouts.current_layout, snap);
-            retro_spsc_skip(&audio_st->pipe_ring, n * fb);
+            retro_spsc_read_end(&audio_st->pipe_ring, n * fb);
             have -= n;
          }
          /* A short write parked a tail; the rest of the chunk stays in
