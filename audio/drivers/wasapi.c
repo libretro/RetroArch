@@ -2794,8 +2794,8 @@ static ssize_t wasapi_write_shared_once(wasapi_t *w, const uint8_t *src, size_t 
    accepted = queued < w->fifo_size ? w->fifo_size - queued : 0;
    accepted = MIN(accepted, len);
    /* No complete frame can reach the endpoint on this write. */
-   if (len && len < w->frame_size && queued < w->frame_size - len)
-      return (ssize_t)retro_spsc_write(&w->ring, src, accepted);
+   if (len < w->frame_size && queued < w->frame_size - len)
+      return accepted ? (ssize_t)retro_spsc_write(&w->ring, src, accepted) : 0;
    if (!wasapi_shared_padding(w, &padding))
       return -1;
 
