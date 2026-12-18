@@ -380,6 +380,11 @@ size_t retro_spsc_peek(const retro_spsc_t *q, void *data, size_t bytes);
  * whole view. A zero count gives no readable bytes. */
 size_t retro_spsc_peek_span(retro_spsc_t *q, const void **ptr);
 
+/* Consumer only. Same lifetime as peek_span. Return all readable bytes
+ * and the contiguous prefix (*ptr, *span) from one producer snapshot.
+ * Both outputs are required. A zero return gives no readable bytes. */
+size_t retro_spsc_peek_available(retro_spsc_t *q, const void **ptr, size_t *span);
+
 /* Producer-only reservation of exactly bytes contiguous writable bytes.
  * Unlike write_begin(), this refreshes the consumer cursor only when its
  * cached value does not cover the requested record. No cursor is published.

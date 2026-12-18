@@ -797,7 +797,7 @@ static bool audio_pipeline_stretch_next(audio_pipeline_stretch_t *s,
       struct audio_pipeline_stretch_block *block)
 {
    const void *data;
-   size_t frames, bytes, span, used = 0;
+   size_t frames, bytes, limited, span, used = 0;
    uint32_t control;
    bool active;
    if (!block)
@@ -840,14 +840,21 @@ static bool audio_pipeline_stretch_next(audio_pipeline_stretch_t *s,
       s->reset_serial++;
       s->draining_layout = false;
    }
-   bytes = retro_spsc_read_avail(s->ring);
+   bytes = retro_spsc_peek_available(s->ring, &data, &span);
    if (bytes % s->frame_bytes) return false;
    frames = bytes / s->frame_bytes;
    if (frames > input_budget) frames = input_budget;
-   bytes = audio_pipeline_layout_limit_transport(s->metadata,
+   /* The budget only reduces a count already bounded by the ring. */
+   bytes = frames * s->frame_bytes;
+   limited = audio_pipeline_layout_limit_transport(s->metadata,
          retro_atomic_load_relaxed_size(&s->ring->tail),
-         frames * s->frame_bytes, s->ring->capacity);
-   if (bytes % s->frame_bytes) return false;
+         bytes, s->ring->capacity);
+   if (limited < bytes)
+   {
+      if (limited % s->frame_bytes) return false;
+      frames = limited / s->frame_bytes;
+      bytes  = limited;
+   }
    if (s->layout != s->metadata->current_layout
          && s->seen_reset == s->metadata->reset_serial
          && !audio_stretch_stream_quiescent(s->stream))
@@ -872,7 +879,6 @@ static bool audio_pipeline_stretch_next(audio_pipeline_stretch_t *s,
       s->seen_reset = s->metadata->reset_serial;
       s->reset_serial++;
    }
-   frames = bytes / s->frame_bytes;
    if (s->cutoff != s->metadata->current_cutoff)
    {
       uint32_t cutoff = s->metadata->current_cutoff;
@@ -880,14 +886,16 @@ static bool audio_pipeline_stretch_next(audio_pipeline_stretch_t *s,
        * Render that prefix with its old cutoff before changing the filter. */
       if (!audio_stretch_stream_quiescent(s->stream))
       {
+         size_t pending;
+         const void *buffered;
          if (!audio_stretch_stream_push_limit(s->stream, NULL, 0, &used,
                   (double)(s->control & AUDIO_PIPELINE_TEMPO_MASK) / 65536.0,
                   (s->control & AUDIO_PIPELINE_STRETCH) != 0, output_budget))
             return false;
-         data = audio_stretch_stream_peek(s->stream, &span);
-         if (span)
+         buffered = audio_stretch_stream_peek(s->stream, &pending);
+         if (pending)
          {
-            apstretch_offer(s, block, data, span, output_budget);
+            apstretch_offer(s, block, buffered, pending, output_budget);
             return true;
          }
       }
@@ -895,20 +903,20 @@ static bool audio_pipeline_stretch_next(audio_pipeline_stretch_t *s,
             cutoff ? cutoff : (s->cutoff ? s->cutoff : 20));
       s->cutoff = cutoff;
    }
-   data = NULL;
-   if (frames)
+   if (!frames)
+      data = NULL;
+   else
    {
-      span = retro_spsc_peek_span(s->ring, &data) / s->frame_bytes;
       /* An incomplete or unaligned physical frame needs just one-frame
        * staging. The source remains owned by the ring until acknowledged. */
-      if (!span || (uintptr_t)data % s->sample_bytes)
+      if (span < s->frame_bytes || ((uintptr_t)data & (s->sample_bytes - 1)))
       {
          if (retro_spsc_peek(s->ring, &s->wrap, s->frame_bytes) != s->frame_bytes)
             return false;
          data = &s->wrap; frames = 1;
       }
-      else if (frames > span)
-         frames = span;
+      else if (span < bytes)
+         frames = span / s->frame_bytes;
    }
    control    = s->metadata->current_control;
    s->control = control;

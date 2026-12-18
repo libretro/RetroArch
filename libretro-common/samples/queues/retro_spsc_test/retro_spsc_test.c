@@ -867,17 +867,21 @@ static int run_peek_suffix(void)
    retro_spsc_t q;
    const void *view;
    uint8_t input[64], replacement[32];
-   size_t i;
+   size_t i, span;
    int failed;
    for (i = 0; i < sizeof(input); i++)
       input[i] = (uint8_t)i;
    memset(replacement, 0xff, sizeof(replacement));
    if (!retro_spsc_init(&q, sizeof(input))) return 1;
-   failed = retro_spsc_write(&q, input, 64) != 64
+   failed = retro_spsc_peek_available(&q, &view, &span) != 0 || span != 0
+         || retro_spsc_write(&q, input, 64) != 64
          || retro_spsc_peek_span(&q, &view) != 64
          || retro_spsc_skip(&q, 32) != 32
          || retro_spsc_write(&q, replacement, 32) != 32
-         || memcmp((const uint8_t*)view + 32, input + 32, 32);
+         || memcmp((const uint8_t*)view + 32, input + 32, 32)
+         || retro_spsc_peek_available(&q, &view, &span) != 64 || span != 32
+         || memcmp(view, input + 32, 32)
+         || retro_spsc_read_avail(&q) != 64;
    retro_spsc_free(&q);
    if (failed) fprintf(stderr, "FAIL: peeked suffix after prefix reuse\n");
    return failed;

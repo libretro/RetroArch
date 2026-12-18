@@ -715,6 +715,19 @@ size_t retro_spsc_read_begin_pair(retro_spsc_t *q, const void **first,
    return bytes;
 }
 
+size_t retro_spsc_peek_available(retro_spsc_t *q, const void **ptr, size_t *span)
+{
+   size_t tail  = retro_atomic_load_relaxed_size(&q->tail);
+   size_t head  = retro_atomic_load_acquire_size(&q->head);
+   size_t avail = head - tail;
+   size_t index = tail & q->mask;
+   size_t first = spsc_contig(q, index);
+   q->cached_head = head;
+   *ptr  = q->buffer + index;
+   *span = avail < first ? avail : first;
+   return avail;
+}
+
 size_t retro_spsc_peek_span(retro_spsc_t *q, const void **ptr)
 {
    size_t tail_idx, span;
