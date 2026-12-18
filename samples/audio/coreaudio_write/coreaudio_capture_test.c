@@ -30,7 +30,7 @@ typedef struct
 } coreaudio_mic_t;
 
 enum { noErr = 0 };
-enum render_mode { NORMAL, SHORT_RENDER, SUBFRAME_RENDER, REPLACED_BUFFER, OFFSET_BUFFER,
+enum render_mode { NORMAL, SHORT_RENDER, SUBFRAME_RENDER, REPLACED_BUFFER, OFFSET_BUFFER, OFFSET_FULL_SIZE,
    EMPTY_RENDER, NULL_RENDER, RENDER_ERROR };
 static enum render_mode mode;
 static unsigned char scratch[8], replacement[8];
@@ -64,7 +64,7 @@ static OSStatus render(AudioBufferList *list)
       list->mBuffers[0].mDataByteSize = 0;
    if (mode == REPLACED_BUFFER)
       list->mBuffers[0].mData = dst = replacement;
-   if (mode == OFFSET_BUFFER)
+   if (mode == OFFSET_BUFFER || mode == OFFSET_FULL_SIZE)
    {
       dst += 2;
       list->mBuffers[0].mData = dst;
@@ -76,6 +76,8 @@ static OSStatus render(AudioBufferList *list)
       list->mBuffers[0].mDataByteSize = 1;
    for (i = 0; i < list->mBuffers[0].mDataByteSize; i++)
       dst[i] = (unsigned char)(i + 1);
+   if (mode == OFFSET_FULL_SIZE)
+      list->mBuffers[0].mDataByteSize = sizeof(scratch);
    return noErr;
 }
 
@@ -170,7 +172,7 @@ static void capture_case(bool mirror, bool wrap, unsigned limit, unsigned queued
       expected = 0;
       assert(mic.cached_room == 0);
    }
-   if (result == OFFSET_BUFFER)
+   if (result == OFFSET_BUFFER || result == OFFSET_FULL_SIZE)
       expected = 6;
    if (expected > mic.ring_size - queued)
       expected = mic.ring_size - queued;

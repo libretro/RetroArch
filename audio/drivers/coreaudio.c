@@ -2619,6 +2619,15 @@ static OSStatus coreaudio_mic_input_cb(void *ref,
    if (AudioUnitRender(mic->unit, flags, ts, 1, frames, &list) == noErr
          && list.mBuffers[0].mData && list.mBuffers[0].mDataByteSize)
    {
+      void *offered = span ? span : mic->cb_buf;
+      if (list.mBuffers[0].mData != offered)
+      {
+         /* A returned subspan can hold only the bytes after its offset,
+          * even if the unit leaves the original byte count in the list. */
+         uintptr_t offset = (uintptr_t)list.mBuffers[0].mData - (uintptr_t)offered;
+         if (offset < bytes)
+            bytes -= offset;
+      }
       got = list.mBuffers[0].mDataByteSize;
       if (got > bytes)
          got = bytes;
