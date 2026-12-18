@@ -28,10 +28,11 @@
 
 struct queue_elem
 {
-   /* Message then title follow the header. Sizes include the NUL,
-    * with zero reserved for an absent string. */
+   /* Message then title follow the header. msg_size includes the NUL
+    * or is zero for an absent message. Any spare space starts with a
+    * NUL when there is no title. */
    size_t msg_size;
-   size_t title_size;
+   size_t capacity;
    unsigned duration;
    unsigned prio;
    enum message_queue_icon icon;
@@ -154,7 +155,10 @@ static bool msg_queue_push_internal(msg_queue_t *queue, const char *msg,
       struct queue_elem *reuse = queue->tmp;
       if (!reuse && queue->ptr > 1)
          reuse = queue->elems[1];
-      if (reuse && reuse->msg_size + reuse->title_size == msg_len + title_len)
+      /* Allow the status line to shrink and grow again without
+       * retaining a large notification for a small counter. */
+      if (reuse && reuse->capacity >= msg_len + title_len
+            && reuse->capacity - (msg_len + title_len) <= 256)
       {
          if (reuse == queue->tmp)
             queue->tmp = NULL;
@@ -162,18 +166,24 @@ static bool msg_queue_push_internal(msg_queue_t *queue, const char *msg,
             queue->elems[1] = NULL;
          new_elem = reuse;
       }
-      msg_queue_clear(queue);
+      if (queue->ptr > 1 || queue->tmp)
+         msg_queue_clear(queue);
    }
 
-   if (!new_elem && !(new_elem = (struct queue_elem*)malloc(block_len)))
-      return false;
+   if (!new_elem)
+   {
+      if (!(new_elem = (struct queue_elem*)malloc(block_len)))
+         return false;
+      new_elem->capacity = msg_len + title_len;
+   }
    block = (char*)(new_elem + 1);
-   new_elem->msg_size   = msg_len;
-   new_elem->title_size = title_len;
+   new_elem->msg_size = msg_len;
    if (msg)
       memcpy(block, msg, msg_len);
    if (title)
       memcpy(block + msg_len, title, title_len);
+   else if (msg_len < new_elem->capacity)
+      block[msg_len] = '\0';
 
    /* A duration is pulls: a message asked for none at all is shown
     * once and gone, not kept until something replaces it. Nothing in
@@ -369,8 +379,18 @@ bool msg_queue_extract(msg_queue_t *queue, msg_queue_entry_t *queue_entry)
    queue_entry->category = front->category;
    msg_queue_copy_text(queue_entry->msg, sizeof(queue_entry->msg),
          (const char*)(front + 1), front->msg_size);
-   msg_queue_copy_text(queue_entry->title, sizeof(queue_entry->title),
-         (const char*)(front + 1) + front->msg_size, front->title_size);
+   if (front->msg_size < front->capacity)
+   {
+      const char *title = (const char*)(front + 1) + front->msg_size;
+      size_t available = front->capacity - front->msg_size;
+      const char *end = (const char*)memchr(title, 0,
+            available < sizeof(queue_entry->title)
+            ? available : sizeof(queue_entry->title));
+      msg_queue_copy_text(queue_entry->title, sizeof(queue_entry->title),
+            title, end ? (size_t)(end - title) + 1 : available);
+   }
+   else
+      queue_entry->title[0] = '\0';
 
    free(front);
 

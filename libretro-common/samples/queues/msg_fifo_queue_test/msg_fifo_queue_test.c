@@ -31,8 +31,10 @@ static unsigned failures = 0;
 
 /* --- fault injection ---------------------------------------------------- */
 
-static int fail_alloc_at = -1;   /* the Nth allocation from now fails; -1 = never */
-static int alloc_count;
+/* The linker redirects malloc after optimization. Keep these accesses
+ * visible even when the compiler treats malloc as a builtin. */
+static volatile int fail_alloc_at = -1;   /* the Nth allocation from now fails; -1 = never */
+static volatile int alloc_count;
 
 void *__real_malloc(size_t n);
 char *__real_strdup(const char *s);
@@ -242,6 +244,39 @@ static void t_replace(void)
    CHECK(alloc_count == 0, "fixed-width status allocated");
    fail_alloc_at = -1;
 
+   /* Alternate shorter and longer messages, with and without titles.
+    * A title from a previous frame must never leak into a later one. */
+   msg_queue_replace(&q, "Frame 100000", 2, 1, NULL,
+         MESSAGE_QUEUE_ICON_DEFAULT, MESSAGE_QUEUE_CATEGORY_INFO);
+   alloc_count   = 0;
+   fail_alloc_at = 0;
+   for (i = 0; i < 1000; i++)
+   {
+      const char *line = (i & 1) ? "Frame 100000" : "9";
+      msg_queue_replace(&q, line, 2, 1, (i & 1) ? NULL : "Frame",
+            MESSAGE_QUEUE_ICON_DEFAULT, MESSAGE_QUEUE_CATEGORY_INFO);
+      msg_queue_pull_copy(&q, text, sizeof(text));
+      CHECK(!strcmp(text, line), "wrong variable frame %u", i);
+   }
+   msg_queue_replace(&q, "x", 1, 1, "title",
+         MESSAGE_QUEUE_ICON_DEFAULT, MESSAGE_QUEUE_CATEGORY_INFO);
+   msg_queue_replace(&q, "y", 1, 1, NULL,
+         MESSAGE_QUEUE_ICON_DEFAULT, MESSAGE_QUEUE_CATEGORY_INFO);
+   CHECK(msg_queue_extract(&q, &entry) && !strcmp(entry.msg, "y")
+         && !entry.title[0], "stale title after reuse");
+   CHECK(!alloc_count, "variable status allocated within capacity");
+   fail_alloc_at = -1;
+
+   /* Do not keep a large notification for a short status line. */
+   memset(entry.msg, 'x', sizeof(entry.msg) - 1);
+   entry.msg[sizeof(entry.msg) - 1] = '\0';
+   msg_queue_replace(&q, entry.msg, 1, 1, NULL,
+         MESSAGE_QUEUE_ICON_DEFAULT, MESSAGE_QUEUE_CATEGORY_INFO);
+   msg_queue_replace(&q, "FPS", 1, 1, NULL,
+         MESSAGE_QUEUE_ICON_DEFAULT, MESSAGE_QUEUE_CATEGORY_INFO);
+   CHECK(q.ptr == 2 && q.elems[1]->capacity == sizeof("FPS"),
+         "short status retained a large block");
+
    msg_queue_clear(&q);
    msg_queue_push(&q, "first", 3, 1, NULL, MESSAGE_QUEUE_ICON_DEFAULT,
          MESSAGE_QUEUE_CATEGORY_INFO);
@@ -316,7 +351,7 @@ static void t_lifetime(void)
    msg_queue_push(&q, "blk", 2, 5, "ttl", MESSAGE_QUEUE_ICON_DEFAULT, MESSAGE_QUEUE_CATEGORY_INFO);
    {
       const char *text = (const char*)(q.elems[1] + 1);
-      CHECK(q.elems[1]->msg_size == 4 && q.elems[1]->title_size == 4,
+      CHECK(q.elems[1]->msg_size == 4 && q.elems[1]->capacity == 8,
             "wrong stored string sizes");
       CHECK(!memcmp(text, "blk\0ttl", 8), "the block's strings are wrong");
    }
