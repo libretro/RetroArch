@@ -1883,21 +1883,20 @@ static INLINE void audio_gather_pair_f32(float *dst, const float *src,
    }
 }
 
-/* Scatter a complete resampled pair two frames at a time. Both sizes
- * are in bytes, with pair_size fixed by the caller's sample format. */
-static INLINE void audio_scatter_pair(void *dst, const void *src,
-      size_t stride, size_t pair_size, size_t frames)
+/* Gather or scatter complete stereo pairs. Strides and pair size are in bytes. */
+static INLINE void audio_copy_strided_pair(void *dst, size_t dst_stride,
+      const void *src, size_t src_stride, size_t pair_size, size_t frames)
 {
    uint8_t *out = (uint8_t*)dst;
    const uint8_t *in = (const uint8_t*)src;
    size_t f;
    for (f = 0; f + 1 < frames; f += 2)
    {
-      memcpy(out + f * stride, in + f * pair_size, pair_size);
-      memcpy(out + (f + 1) * stride, in + (f + 1) * pair_size, pair_size);
+      memcpy(out + f * dst_stride, in + f * src_stride, pair_size);
+      memcpy(out + (f + 1) * dst_stride, in + (f + 1) * src_stride, pair_size);
    }
    if (f < frames)
-      memcpy(out + f * stride, in + f * pair_size, pair_size);
+      memcpy(out + f * dst_stride, in + f * src_stride, pair_size);
 }
 
 /* The extras through their resamplers, in pairs, at the front pair's
@@ -2086,11 +2085,16 @@ static void audio_driver_extra_resample(audio_driver_state_t *audio_st,
       if (int16_path)
       {
          struct resampler_data_int16 d;
-         for (f = 0; f < input_frames; f++)
-         {
-            audio_st->extra.pair_in_i[2 * f]     = input_i[f * stride + c0];
-            audio_st->extra.pair_in_i[2 * f + 1] = input_i[f * stride + c1];
-         }
+         if (c0 != c1)
+            audio_copy_strided_pair(audio_st->extra.pair_in_i, 2 * sizeof(int16_t),
+                  input_i + c0, stride * sizeof(int16_t), 2 * sizeof(int16_t), input_frames);
+         else
+            for (f = 0; f < input_frames; f++)
+            {
+               int16_t mono = input_i[f * stride + c0];
+               audio_st->extra.pair_in_i[2 * f]     = mono;
+               audio_st->extra.pair_in_i[2 * f + 1] = mono;
+            }
          d.data_in       = audio_st->extra.pair_in_i;
          d.data_out      = audio_st->extra.pair_out_i;
          d.input_frames  = (unsigned)input_frames;
@@ -2100,8 +2104,8 @@ static void audio_driver_extra_resample(audio_driver_state_t *audio_st,
          n = d.output_frames;
          if (n > audio_st->extra.cap_out) n = audio_st->extra.cap_out;
          if (c1 != c0)
-            audio_scatter_pair(audio_st->extra.out_i + c0, audio_st->extra.pair_out_i,
-                  ch * sizeof(int16_t), 2 * sizeof(int16_t), n);
+            audio_copy_strided_pair(audio_st->extra.out_i + c0, ch * sizeof(int16_t),
+                  audio_st->extra.pair_out_i, 2 * sizeof(int16_t), 2 * sizeof(int16_t), n);
          else
             for (f = 0; f < n; f++)
                audio_st->extra.out_i[f * ch + c0] = audio_st->extra.pair_out_i[2 * f];
@@ -2140,8 +2144,8 @@ static void audio_driver_extra_resample(audio_driver_state_t *audio_st,
          n = d.output_frames;
          if (n > audio_st->extra.cap_out) n = audio_st->extra.cap_out;
          if (c1 != c0)
-            audio_scatter_pair(audio_st->extra.out_f + c0, audio_st->extra.pair_out,
-                  ch * sizeof(float), 2 * sizeof(float), n);
+            audio_copy_strided_pair(audio_st->extra.out_f + c0, ch * sizeof(float),
+                  audio_st->extra.pair_out, 2 * sizeof(float), 2 * sizeof(float), n);
          else
             for (f = 0; f < n; f++)
                audio_st->extra.out_f[f * ch + c0] = audio_st->extra.pair_out[2 * f];
