@@ -930,10 +930,7 @@ static void virtual_surround_case(void)
    /* The virtual 5.1, as audio_driver_init stands it up. */
    {
       size_t up_frames = st->output_samples_buf_length / (2 * sizeof(float));
-      free(st->upmix_buf);
-      free(st->upmix_i16);
-      CHECK(audio_driver_alloc_upmix(st, up_frames, 2), "headphone output storage");
-      CHECK(!st->upmix_i16, "float headphones allocated PCM scratch");
+      CHECK(!st->upmix_buf && !st->upmix_i16, "headphones allocated upmix scratch");
       CHECK(audio_upmix_init(&st->upmix, AUDIO_LAYOUT_5POINT1, 48000), "upmix");
       CHECK(audio_binaural_init(&st->binaural, AUDIO_LAYOUT_5POINT1, 48000), "binaural");
       st->virtualize   = true;

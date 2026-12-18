@@ -4483,8 +4483,6 @@ static const float *audio_stage_narrow(audio_driver_state_t *audio_st, void *dst
 #define AUDIO_UPMIX_SCRATCH_FRAMES 1024
 static const float *audio_stage_upmix_f32_s16(audio_driver_state_t *audio_st,
       void *dst, size_t first, size_t n, const void *src);
-static const float *audio_stage_binaural_s16(audio_driver_state_t *audio_st,
-      void *dst, size_t first, size_t n, const void *src);
 
 /* @frames of @stage into the driver's own buffer, in as many spans as
  * it lends - two where its ring wraps - rather than produced in the
@@ -4564,8 +4562,8 @@ static ssize_t audio_driver_stage_write(audio_driver_state_t *audio_st,
       size_t frames, size_t fb, uint8_t *own, bool wait_room)
 {
    size_t staged = 0;
-   size_t span_limit = (stage == audio_stage_upmix_f32_s16 ||
-         stage == audio_stage_binaural_s16) ? AUDIO_UPMIX_SCRATCH_FRAMES : frames;
+   size_t span_limit = stage == audio_stage_upmix_f32_s16
+         ? AUDIO_UPMIX_SCRATCH_FRAMES : frames;
    size_t done = audio_driver_stage_spans(audio_st, audio, stage, src,
          frames, fb, own, &staged, span_limit);
    size_t bytes = frames * fb;
@@ -4804,7 +4802,9 @@ static const float *audio_stage_binaural_f32(audio_driver_state_t *audio_st,
 static const float *audio_stage_binaural_s16(audio_driver_state_t *audio_st,
       void *dst, size_t first, size_t n, const void *src)
 {
-   float *ears = audio_st->upmix_buf;
+   /* The stereo arena may also hold the input. Render at the same
+    * offset so each frame is consumed before its storage is reused. */
+   float *ears = audio_st->output_samples_buf + first * 2;
    audio_driver_render_ears(audio_st, ears, first, n, (const audio_stage_upmix_src_t*)src);
    convert_float_to_s16((int16_t*)dst, ears, n * 2);
    return ears;
@@ -4833,10 +4833,10 @@ static ssize_t audio_driver_write_frames(audio_driver_state_t *audio_st,
       if (dev_float)
          return audio_driver_stage_write(audio_st, audio,
                audio_stage_binaural_f32, &u, frames,
-               2 * sizeof(float), (uint8_t*)audio_st->upmix_buf, wait_room);
+               2 * sizeof(float), (uint8_t*)audio_st->output_samples_buf, wait_room);
       return audio_driver_stage_write(audio_st, audio,
             audio_stage_binaural_s16, &u, frames,
-            2 * sizeof(int16_t), (uint8_t*)audio_st->upmix_i16, wait_room);
+            2 * sizeof(int16_t), (uint8_t*)audio_st->output_samples_int16, wait_room);
    }
 
    if (audio_st->out_channels <= 2 || !audio_st->upmix_buf)
@@ -4921,8 +4921,13 @@ static INLINE void audio_driver_retain_output(audio_driver_state_t *audio_st,
       size_t sample = dev_float ? sizeof(float) : sizeof(int16_t);
       unsigned channels = 2;
       const uint8_t *data = (const uint8_t*)stereo;
-      if ((audio_st->out_channels <= 2 && audio_st->virtualize)
-            || (audio_st->out_channels > 2 && audio_st->upmix_buf))
+      if (audio_st->out_channels <= 2 && audio_st->virtualize)
+      {
+         if (frames > audio_st->upmix_frames) frames = audio_st->upmix_frames;
+         data = dev_float ? (const uint8_t*)audio_st->output_samples_buf
+                          : (const uint8_t*)audio_st->output_samples_int16;
+      }
+      else if (audio_st->out_channels > 2 && audio_st->upmix_buf)
       {
          if (frames > audio_st->upmix_frames) frames = audio_st->upmix_frames;
          channels = audio_st->out_channels > 2 ? audio_st->out_channels : 2;
@@ -7266,8 +7271,7 @@ bool audio_driver_init_internal(void *settings_data, bool audio_cb_inited)
          && settings->bools.audio_headphone_virtual_surround)
    {
       size_t frames = audio_driver_st.output_samples_buf_length / (2 * sizeof(float));
-      if (audio_driver_alloc_upmix(&audio_driver_st, frames, 2)
-            && audio_upmix_init(&audio_driver_st.upmix, AUDIO_LAYOUT_5POINT1,
+      if (audio_upmix_init(&audio_driver_st.upmix, AUDIO_LAYOUT_5POINT1,
                settings->uints.audio_output_sample_rate)
             && audio_binaural_init(&audio_driver_st.binaural, AUDIO_LAYOUT_5POINT1,
                settings->uints.audio_output_sample_rate))
@@ -7275,13 +7279,6 @@ bool audio_driver_init_internal(void *settings_data, bool audio_cb_inited)
          audio_driver_st.virtualize   = true;
          audio_driver_st.upmix_frames = frames;
          RARCH_LOG("[Audio] Headphone virtual surround: The stereo mix goes through a virtual 5.1 to two ears.\n");
-      }
-      else
-      {
-         free(audio_driver_st.upmix_buf);
-         free(audio_driver_st.upmix_i16);
-         audio_driver_st.upmix_buf = NULL;
-         audio_driver_st.upmix_i16 = NULL;
       }
    }
 
