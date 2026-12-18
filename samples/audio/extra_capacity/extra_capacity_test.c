@@ -936,8 +936,38 @@ static void check_integer_surround_merge(void)
    CHECK(!memcmp(reference, actual, sizeof(actual)));
 }
 
+static void check_matching_surround_merge(void)
+{
+   static audio_driver_state_t st;
+   const uint32_t layouts[] = { AUDIO_LAYOUT_QUAD, AUDIO_LAYOUT_5POINT1,
+      AUDIO_LAYOUT_5POINT1_SURROUND, AUDIO_LAYOUT_7POINT1 };
+   int16_t input[3 * 6], output[2 * 8];
+   unsigned i, layout, f;
+   for (i = 0; i < 18; i++) input[i] = (int16_t)(31 * i - 250);
+   st.extra.read_i = input;
+   for (layout = 0; layout < sizeof(layouts) / sizeof(layouts[0]); layout++)
+   {
+      unsigned channels = audio_layout_channels(layouts[layout]);
+      unsigned extras = channels - 2;
+      st.out_layout = layouts[layout];
+      st.out_channels = channels;
+      st.extra.positions = layouts[layout] & ~AUDIO_LAYOUT_STEREO;
+      st.extra.channels = extras;
+      for (i = 0; i < 16; i++) output[i] = (int16_t)(100 + i);
+      audio_driver_extra_merge_s16(&st, output, 1, 2);
+      for (f = 0; f < 2; f++)
+      {
+         CHECK(output[f * channels] == (int16_t)(100 + f * channels));
+         CHECK(output[f * channels + 1] == (int16_t)(101 + f * channels));
+         CHECK(!memcmp(output + f * channels + 2, input + (1 + f) * extras,
+                  extras * sizeof(*input)));
+      }
+   }
+}
+
 int main(void)
 {
+   check_matching_surround_merge();
    check_integer_surround_merge();
    check_record_chunks();
    check_wide_stereo();

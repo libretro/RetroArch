@@ -4095,6 +4095,16 @@ static void audio_driver_extra_merge_f32(audio_driver_state_t *audio_st,
          audio_st->out_layout, audio_st->out_channels);
 }
 
+/* Matching layouts put every extra immediately after the two fronts.
+ * The three native widths give the compiler constant-size copies. */
+static INLINE void audio_driver_copy_extra_s16(int16_t *dev, const int16_t *src,
+      size_t frames, unsigned channels)
+{
+   size_t f;
+   for (f = 0; f < frames; f++, dev += channels + 2, src += channels)
+      memcpy(dev + 2, src, channels * sizeof(*src));
+}
+
 static void audio_driver_extra_merge_s16(audio_driver_state_t *audio_st,
       int16_t *dev, size_t first, size_t frames)
 {
@@ -4105,6 +4115,18 @@ static void audio_driver_extra_merge_s16(audio_driver_state_t *audio_st,
    int dst[11], srcslot[11];
    unsigned n = 0, bit, k;
    size_t f;
+   if (!frames)
+      return;
+   if (pos == (dev_layout & ~AUDIO_LAYOUT_STEREO) && och == ch + 2)
+   {
+      const int16_t *src = audio_st->extra.read_i + first * ch;
+      switch (ch)
+      {
+         case 2: audio_driver_copy_extra_s16(dev, src, frames, 2); return;
+         case 4: audio_driver_copy_extra_s16(dev, src, frames, 4); return;
+         case 6: audio_driver_copy_extra_s16(dev, src, frames, 6); return;
+      }
+   }
    for (bit = 2; bit < 11; bit++)
    {
       uint32_t p = 1u << bit, to = p;
