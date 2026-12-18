@@ -8527,11 +8527,11 @@ void runloop_msg_queue_push(
 #endif
    {
       if (flush)
-         msg_queue_clear(&runloop_st->msg_queue);
-
-      msg_queue_push(&runloop_st->msg_queue, msg,
-            prio, duration,
-            title, icon, category);
+         msg_queue_replace(&runloop_st->msg_queue, msg,
+               prio, duration, title, icon, category);
+      else
+         msg_queue_push(&runloop_st->msg_queue, msg,
+               prio, duration, title, icon, category);
 
       runloop_st->msg_queue_size = msg_queue_size(
             &runloop_st->msg_queue);

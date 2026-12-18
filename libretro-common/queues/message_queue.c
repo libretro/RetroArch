@@ -122,44 +122,58 @@ bool msg_queue_deinitialize(msg_queue_t *queue)
  * Push a new message onto the queue. Silent when the queue is full
  * or an allocation fails; msg_queue_try_push() says so instead.
  **/
-bool msg_queue_try_push(msg_queue_t *queue, const char *msg,
+static bool msg_queue_push_internal(msg_queue_t *queue, const char *msg,
       unsigned prio, unsigned duration,
       const char *title,
-      enum message_queue_icon icon, enum message_queue_category category)
+      enum message_queue_icon icon, enum message_queue_category category,
+      bool flush)
 {
    size_t tmp_ptr = 0;
    struct queue_elem *new_elem = NULL;
 
-   if (!queue || queue->ptr >= queue->size)
+   size_t msg_len, title_len, block_len;
+   char *block;
+
+   if (!queue || queue->size <= 1 || (!flush && queue->ptr >= queue->size))
       return false;
 
-   /* The node and its strings are one block - the node first, the
-    * strings after it - allocated before the heap is touched, so a
-    * failure leaves the queue as it was, and freed as one. */
+   msg_len   = msg   ? strlen(msg)   + 1 : 0;
+   title_len = title ? strlen(title) + 1 : 0;
+   block_len = sizeof(struct queue_elem);
+   if (msg_len > (size_t)-1 - block_len)
+      return false;
+   block_len += msg_len;
+   if (title_len > (size_t)-1 - block_len)
+      return false;
+   block_len += title_len;
+
+   if (flush)
    {
-      size_t msg_len   = msg   ? strlen(msg)   + 1 : 0;
-      size_t title_len = title ? strlen(title) + 1 : 0;
-      size_t block_len = sizeof(struct queue_elem);
-      char  *block;
-      /* The three parts are summed under check: a wrapped total would
-       * allocate less than the copies below write. */
-      if (msg_len > ((size_t)-1) - block_len)
-         return false;
-      block_len       += msg_len;
-      if (title_len > ((size_t)-1) - block_len)
-         return false;
-      block_len       += title_len;
-      if (!(block = (char*)malloc(block_len)))
-         return false;
-      new_elem        = (struct queue_elem*)block;
-      block          += sizeof(struct queue_elem);
-      new_elem->msg_size   = msg_len;
-      new_elem->title_size = title_len;
-      if (msg)
-         memcpy(block, msg, msg_len);
-      if (title)
-         memcpy(block + msg_len, title, title_len);
+      /* A flush ends the lifetime of the last pull. Reuse its storage
+       * for per-frame status text, or the front if it was never pulled. */
+      struct queue_elem *reuse = queue->tmp;
+      if (!reuse && queue->ptr > 1)
+         reuse = queue->elems[1];
+      if (reuse && reuse->msg_size + reuse->title_size == msg_len + title_len)
+      {
+         if (reuse == queue->tmp)
+            queue->tmp = NULL;
+         else
+            queue->elems[1] = NULL;
+         new_elem = reuse;
+      }
+      msg_queue_clear(queue);
    }
+
+   if (!new_elem && !(new_elem = (struct queue_elem*)malloc(block_len)))
+      return false;
+   block = (char*)(new_elem + 1);
+   new_elem->msg_size   = msg_len;
+   new_elem->title_size = title_len;
+   if (msg)
+      memcpy(block, msg, msg_len);
+   if (title)
+      memcpy(block + msg_len, title, title_len);
 
    /* A duration is pulls: a message asked for none at all is shown
     * once and gone, not kept until something replaces it. Nothing in
@@ -188,6 +202,24 @@ bool msg_queue_try_push(msg_queue_t *queue, const char *msg,
       tmp_ptr >>= 1;
    }
    return true;
+}
+
+bool msg_queue_try_push(msg_queue_t *queue, const char *msg,
+      unsigned prio, unsigned duration,
+      const char *title,
+      enum message_queue_icon icon, enum message_queue_category category)
+{
+   return msg_queue_push_internal(queue, msg, prio, duration, title, icon,
+         category, false);
+}
+
+void msg_queue_replace(msg_queue_t *queue, const char *msg,
+      unsigned prio, unsigned duration,
+      const char *title,
+      enum message_queue_icon icon, enum message_queue_category category)
+{
+   msg_queue_push_internal(queue, msg, prio, duration, title, icon,
+         category, true);
 }
 
 void msg_queue_push(msg_queue_t *queue, const char *msg,

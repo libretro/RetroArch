@@ -213,6 +213,63 @@ static void t_extract_text(void)
    msg_queue_deinitialize(&q);
 }
 
+/* A one-frame status line is flushed every frame, including when a
+ * frame was skipped and the previous line has not been pulled. */
+static void t_replace(void)
+{
+   msg_queue_t q;
+   msg_queue_entry_t entry;
+   unsigned i;
+   char text[16];
+
+   msg_queue_initialize(&q, 2);
+   msg_queue_push(&q, "FPS 00", 1, 1, NULL, MESSAGE_QUEUE_ICON_DEFAULT,
+         MESSAGE_QUEUE_CATEGORY_INFO);
+   alloc_count   = 0;
+   fail_alloc_at = 0;
+   for (i = 0; i < 1000; i++)
+   {
+      const char *pulled;
+      const char *line = (i & 1) ? "FPS 60" : "FPS 59";
+      msg_queue_replace(&q, line, 2, 1, NULL,
+            MESSAGE_QUEUE_ICON_DEFAULT, MESSAGE_QUEUE_CATEGORY_INFO);
+      CHECK(msg_queue_size(&q) == 1, "replace lost frame %u", i);
+      if (i % 3 == 0)
+         continue;
+      pulled = msg_queue_pull(&q);
+      CHECK(pulled && !strcmp(pulled, line), "wrong frame %u", i);
+   }
+   CHECK(alloc_count == 0, "fixed-width status allocated");
+   fail_alloc_at = -1;
+
+   msg_queue_clear(&q);
+   msg_queue_push(&q, "first", 3, 1, NULL, MESSAGE_QUEUE_ICON_DEFAULT,
+         MESSAGE_QUEUE_CATEGORY_INFO);
+   msg_queue_pull_copy(&q, text, sizeof(text));
+   msg_queue_push(&q, "old", 4, 2, NULL, MESSAGE_QUEUE_ICON_DEFAULT,
+         MESSAGE_QUEUE_CATEGORY_INFO);
+   msg_queue_push(&q, "older", 2, 1, NULL, MESSAGE_QUEUE_ICON_DEFAULT,
+         MESSAGE_QUEUE_CATEGORY_INFO);
+   msg_queue_replace(&q, "ab", 7, 0, "cd", MESSAGE_QUEUE_ICON_DEFAULT,
+         MESSAGE_QUEUE_CATEGORY_WARNING);
+   heap_invariants(&q, "after replacing a full queue");
+   CHECK(msg_queue_size(&q) == 1 && msg_queue_extract(&q, &entry)
+         && !strcmp(entry.msg, "ab") && !strcmp(entry.title, "cd")
+         && entry.prio == 7 && entry.duration == 1
+         && entry.category == MESSAGE_QUEUE_CATEGORY_WARNING,
+         "replace retained old metadata or text");
+
+   msg_queue_push(&q, "old", 1, 1, NULL, MESSAGE_QUEUE_ICON_DEFAULT,
+         MESSAGE_QUEUE_CATEGORY_INFO);
+   alloc_count   = 0;
+   fail_alloc_at = 0;
+   msg_queue_replace(&q, "longer", 2, 1, NULL, MESSAGE_QUEUE_ICON_DEFAULT,
+         MESSAGE_QUEUE_CATEGORY_INFO);
+   fail_alloc_at = -1;
+   CHECK(!msg_queue_size(&q), "failed replacement did not flush");
+   msg_queue_deinitialize(&q);
+}
+
 static void t_pull_copy(void)
 {
    msg_queue_t q;
@@ -435,6 +492,7 @@ int main(void)
    t_consume();
    t_extract_text();
    t_pull_copy();
+   t_replace();
    printf("   lifetime\n");        t_lifetime();
    printf("   allocation failure\n"); t_alloc_failure();
    printf("   construction\n");     t_msg_init();

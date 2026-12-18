@@ -98,6 +98,13 @@ bool msg_queue_try_push(msg_queue_t *queue, const char *msg,
       const char *title,
       enum message_queue_icon icon, enum message_queue_category category);
 
+/* Clear and push, reusing a matching node when possible. As with clear,
+ * all borrowed messages expire. Inputs must be independent of the queue. */
+void msg_queue_replace(msg_queue_t *queue, const char *msg,
+      unsigned prio, unsigned duration,
+      const char *title,
+      enum message_queue_icon icon, enum message_queue_category category);
+
 void msg_queue_push(msg_queue_t *queue, const char *msg,
       unsigned prio, unsigned duration,
       char *title,
