@@ -6092,7 +6092,7 @@ static void rdb_entry_append_n(char *s, size_t len, size_t *pos,
    s[*pos] = '\0';
 }
 
-static VIDEO_NOINLINE int rdb_entry_append_value(
+static VIDEO_NOINLINE void rdb_entry_append_value(
       enum msg_hash_enums enum_idx,
       const char *desc,
       const char *label,
@@ -6117,45 +6117,27 @@ static VIDEO_NOINLINE int rdb_entry_append_value(
    menu_entries_append(list, tmp, out_lbl,
          enum_idx,
          0, 0, 0, NULL);
-   return 0;
 }
 
-static VIDEO_NOINLINE int create_string_list_rdb_entry_string_n(
-      enum msg_hash_enums enum_idx,
-      const char *desc,
-      const char *label,
-      const char *actual_string,
-      size_t actual_len,
-      const char *path,
-      file_list_t *list)
+static VIDEO_NOINLINE void rdb_entry_string(
+      const menu_displaylist_info_t *info,
+      enum msg_hash_enums enum_idx, enum msg_hash_enums desc_idx,
+      const char *value)
 {
    char out_lbl[NAME_MAX_LENGTH];
-   return rdb_entry_append_value(enum_idx, desc, label, actual_string,
-         actual_len, path, list, out_lbl, sizeof(out_lbl));
-}
-
-static int create_string_list_rdb_entry_string(
-      enum msg_hash_enums enum_idx,
-      const char *desc,
-      const char *label,
-      const char *actual_string,
-      const char *path,
-      file_list_t *list)
-{
-   return create_string_list_rdb_entry_string_n(enum_idx, desc, label,
-         actual_string, strlen(actual_string), path, list);
+   rdb_entry_append_value(enum_idx, msg_hash_to_str(desc_idx),
+         msg_hash_to_str(enum_idx), value, strlen(value),
+         info->path, info->list, out_lbl, sizeof(out_lbl));
 }
 
 /* One entry per " / "-separated value, as Explore splits them. */
-static VIDEO_NOINLINE int create_string_list_rdb_entry_list(
-      enum msg_hash_enums enum_idx,
-      const char *desc,
-      const char *label,
-      const char *actual_string,
-      const char *path,
-      file_list_t *list)
+static VIDEO_NOINLINE void rdb_entry_list(
+      const menu_displaylist_info_t *info,
+      enum msg_hash_enums enum_idx, enum msg_hash_enums desc_idx,
+      const char *s)
 {
-   const char *s = actual_string;
+   const char *desc  = msg_hash_to_str(desc_idx);
+   const char *label = msg_hash_to_str(enum_idx);
    for (;;)
    {
       const char *sep = strstr(s, " / ");
@@ -6168,25 +6150,26 @@ static VIDEO_NOINLINE int create_string_list_rdb_entry_list(
       {
          char out_lbl[NAME_MAX_LENGTH];
          rdb_entry_append_value(enum_idx, desc, label, s, (size_t)(end - s),
-               path, list, out_lbl, sizeof(out_lbl));
+               info->path, info->list, out_lbl, sizeof(out_lbl));
       }
       if (!sep)
-         return 0;
+         return;
       s = sep + 3;
    }
 }
 
-static VIDEO_NOINLINE int create_string_list_rdb_entry_int(
-      enum msg_hash_enums enum_idx,
-      const char *desc, const char *label,
-      int actual_int, const char *path, file_list_t *list)
+static VIDEO_NOINLINE void rdb_entry_int(
+      const menu_displaylist_info_t *info,
+      enum msg_hash_enums enum_idx, enum msg_hash_enums desc_idx,
+      int actual_int)
 {
    char out_lbl[NAME_MAX_LENGTH * 2];
    char number[16];
    char *end         = number + sizeof(number);
    const char *value = menu_displaylist_format_int(end, actual_int);
-   return rdb_entry_append_value(enum_idx, desc, label, value,
-         (size_t)(end - value) - 1, path, list, out_lbl, sizeof(out_lbl));
+   rdb_entry_append_value(enum_idx, msg_hash_to_str(desc_idx),
+         msg_hash_to_str(enum_idx), value, (size_t)(end - value) - 1,
+         info->path, info->list, out_lbl, sizeof(out_lbl));
 }
 
 /* Translatable name for a 1-based release month, or MSG_UNKNOWN when
@@ -6401,48 +6384,23 @@ static int menu_displaylist_parse_database_entry(menu_handle_t *menu,
 
 #define RDB_ENTRY_STR(field, enum_label, enum_val_label) \
       if (db_info_entry->field) \
-      { \
-         if (create_string_list_rdb_entry_string( \
-                  enum_label, \
-                  msg_hash_to_str(enum_val_label), \
-                  msg_hash_to_str(enum_label), \
-                  db_info_entry->field, info->path, info->list) == -1) \
-            goto error; \
-      }
+         rdb_entry_string(info, enum_label, enum_val_label, \
+               db_info_entry->field);
 
 #define RDB_ENTRY_LIST(field, enum_label, enum_val_label) \
       if (db_info_entry->field) \
-      { \
-         if (create_string_list_rdb_entry_list( \
-                  enum_label, \
-                  msg_hash_to_str(enum_val_label), \
-                  msg_hash_to_str(enum_label), \
-                  db_info_entry->field, info->path, info->list) == -1) \
-            goto error; \
-      }
+         rdb_entry_list(info, enum_label, enum_val_label, \
+               db_info_entry->field);
 
 #define RDB_ENTRY_INT(field, enum_label, enum_val_label) \
       if (db_info_entry->field) \
-      { \
-         if (create_string_list_rdb_entry_int( \
-                  enum_label, \
-                  msg_hash_to_str(enum_val_label), \
-                  msg_hash_to_str(enum_label), \
-                  db_info_entry->field, info->path, info->list) == -1) \
-            goto error; \
-      }
+         rdb_entry_int(info, enum_label, enum_val_label, \
+               db_info_entry->field);
 
 #define RDB_ENTRY_BOOL(field, enum_label, enum_val_label) \
       if (db_info_entry->field == 1) \
-      { \
-         if (create_string_list_rdb_entry_string( \
-                  enum_label, \
-                  msg_hash_to_str(enum_val_label), \
-                  msg_hash_to_str(enum_label), \
-                  msg_hash_to_str(MENU_ENUM_LABEL_VALUE_TRUE), \
-                  info->path, info->list) == -1) \
-            goto error; \
-      }
+         rdb_entry_string(info, enum_label, enum_val_label, \
+               msg_hash_to_str(MENU_ENUM_LABEL_VALUE_TRUE));
 
       RDB_ENTRY_LIST(genre,      MENU_ENUM_LABEL_RDB_ENTRY_GENRE,
                                   MENU_ENUM_LABEL_VALUE_RDB_ENTRY_GENRE)
@@ -6511,12 +6469,10 @@ static int menu_displaylist_parse_database_entry(menu_handle_t *menu,
             RDB_ENTRY_INT(releasemonth,  MENU_ENUM_LABEL_RDB_ENTRY_RELEASE_MONTH,
                                           MENU_ENUM_LABEL_VALUE_RDB_ENTRY_RELEASE_MONTH)
          }
-         else if (create_string_list_rdb_entry_string(
-                  MENU_ENUM_LABEL_RDB_ENTRY_RELEASE_MONTH,
-                  msg_hash_to_str(MENU_ENUM_LABEL_VALUE_RDB_ENTRY_RELEASE_MONTH),
-                  msg_hash_to_str(MENU_ENUM_LABEL_RDB_ENTRY_RELEASE_MONTH),
-                  msg_hash_to_str(month_enum), info->path, info->list) == -1)
-            goto error;
+         else
+            rdb_entry_string(info, MENU_ENUM_LABEL_RDB_ENTRY_RELEASE_MONTH,
+                  MENU_ENUM_LABEL_VALUE_RDB_ENTRY_RELEASE_MONTH,
+                  msg_hash_to_str(month_enum));
       }
 
       RDB_ENTRY_INT(releaseyear,         MENU_ENUM_LABEL_RDB_ENTRY_RELEASE_YEAR,
@@ -6555,12 +6511,11 @@ static int menu_displaylist_parse_database_entry(menu_handle_t *menu,
 
       if (db_info_entry->crc32)
       {
-         if (create_string_list_rdb_entry_string(
-                  MENU_ENUM_LABEL_RDB_ENTRY_CRC32,
-                  msg_hash_to_str(MENU_ENUM_LABEL_VALUE_RDB_ENTRY_CRC32),
-                  MENU_ENUM_LABEL_RDB_ENTRY_CRC32_STR,
-                  crc_str, info->path, info->list) == -1)
-            goto error;
+         char out_lbl[NAME_MAX_LENGTH];
+         rdb_entry_append_value(MENU_ENUM_LABEL_RDB_ENTRY_CRC32,
+               msg_hash_to_str(MENU_ENUM_LABEL_VALUE_RDB_ENTRY_CRC32),
+               MENU_ENUM_LABEL_RDB_ENTRY_CRC32_STR, crc_str, 8,
+               info->path, info->list, out_lbl, sizeof(out_lbl));
       }
 
       RDB_ENTRY_STR(sha1, MENU_ENUM_LABEL_RDB_ENTRY_SHA1,
@@ -6582,12 +6537,6 @@ static int menu_displaylist_parse_database_entry(menu_handle_t *menu,
    /* db_info is owned by the dbinfo cache - do not free */
 
    return 0;
-
-error:
-   if (!playlist_is_cached)
-      playlist_free(playlist);
-
-   return -1;
 }
 #endif
 
