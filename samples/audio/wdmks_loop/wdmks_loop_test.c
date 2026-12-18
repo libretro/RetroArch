@@ -2390,6 +2390,17 @@ static void run_ac3_multiblock_write(bool reject_submit)
       check(wdmks_write(&w, pcm[2], sizeof(pcm[2])) == 0 && w.next == 1,
             "third block waits for the staged burst");
       w.packets[1].pending = false;
+      if (reject_submit)
+      {
+         rejected_submission = &w.packets[1].overlapped;
+         submission_error = ERROR_BUSY;
+         check(wdmks_write(&w, pcm[2], sizeof(pcm[2])) == -1
+               && w.next == 1 && w.ac3_pending_frame_bytes
+               && !w.packets[1].pending && !w.dead,
+               "rejected deferred burst retains its frame for retry");
+         rejected_submission = NULL;
+         submission_error = ERROR_DEVICE_NOT_CONNECTED;
+      }
       check(wdmks_write(&w, pcm[2], sizeof(pcm[2])) == sizeof(pcm[2])
             && w.next == 3 && !w.ac3_pending_frame_bytes,
             "retry drains the staged burst before accepting the third block");
