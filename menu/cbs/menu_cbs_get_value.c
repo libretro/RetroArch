@@ -414,6 +414,19 @@ static size_t menu_action_setting_disp_set_label_netplay_mitm_server(
 }
 #endif
 
+/* An empty alternate label is intentional. Only NULL uses the path. */
+static VIDEO_NOINLINE void menu_value_copy_alt(const file_list_t *list,
+      unsigned i, char *dst, size_t len)
+{
+   if (len)
+   {
+      const struct item_file *item = &list->list[i];
+      const char *text = item->alt ? item->alt : item->path;
+      if (text)
+         strlcpy(dst, text, len);
+   }
+}
+
 static size_t menu_action_setting_disp_set_label_menu_file_core(
       file_list_t* list,
       unsigned *w, unsigned type, unsigned i,
@@ -422,12 +435,8 @@ static size_t menu_action_setting_disp_set_label_menu_file_core(
       const char *path,
       char *s2, size_t len2)
 {
-   const char *alt = list->list[i].alt
-      ? list->list[i].alt
-      : list->list[i].path;
    *w = 0;
-   if (alt)
-      strlcpy(s2, alt, len2);
+   menu_value_copy_alt(list, i, s2, len2);
    return 0;
 }
 
@@ -442,13 +451,10 @@ static size_t menu_action_setting_disp_set_label_core_updater_entry(
 {
    core_updater_list_t *core_list         = core_updater_list_get_cached();
    const core_updater_list_entry_t *entry = NULL;
-   const char *alt                        = list->list[i].alt
-      ? list->list[i].alt : list->list[i].path;
    *s                                     = '\0';
    *w                                     = 0;
 
-   if (alt)
-      strlcpy(s2, alt, len2);
+   menu_value_copy_alt(list, i, s2, len2);
 
    /* Search for specified core */
    if (   core_list
@@ -486,12 +492,8 @@ static size_t menu_action_setting_disp_set_label_core_manager_entry(
       char *s2, size_t len2)
 {
    core_info_t *core_info = NULL;
-   const char *alt        = list->list[i].alt
-         ? list->list[i].alt
-         : list->list[i].path;
 
-   if (alt)
-      strlcpy(s2, alt, len2);
+   menu_value_copy_alt(list, i, s2, len2);
 
    /* Check whether core is locked
     * > Note: We search core_info here instead of
@@ -559,14 +561,9 @@ static size_t menu_action_setting_disp_set_label_contentless_core(
       const char *path,
       char *s2, size_t len2)
 {
-   const char *alt = list->list[i].alt
-      ? list->list[i].alt
-      : list->list[i].path;
-
    *s = '\0';
    *w = 0;
-   if (alt)
-      strlcpy(s2, alt, len2);
+   menu_value_copy_alt(list, i, s2, len2);
    return 0;
 }
 
@@ -579,12 +576,8 @@ static size_t menu_action_setting_disp_cpu_gov_mode(
       const char *path,
       char *s2, size_t len2)
 {
-   const char *alt        = list->list[i].alt
-         ? list->list[i].alt
-         : list->list[i].path;
    enum cpu_scaling_mode mode = get_cpu_scaling_mode(NULL);
-   if (alt)
-      strlcpy(s2, alt, len2);
+   menu_value_copy_alt(list, i, s2, len2);
    return strlcpy(s, msg_hash_to_str(
       MENU_ENUM_LABEL_VALUE_CPU_PERF_MODE_MANAGED_PERF + (int)mode), len);
 }
@@ -598,14 +591,10 @@ static size_t menu_action_setting_disp_cpu_gov_choose(
       char *s2, size_t len2)
 {
    cpu_scaling_opts_t opts;
-   const char *alt            = list->list[i].alt
-         ? list->list[i].alt
-         : list->list[i].path;
    int fnum                   = atoi(list->list[i].label);
    enum cpu_scaling_mode mode = get_cpu_scaling_mode(&opts);
 
-   if (alt)
-      strlcpy(s2, alt, len2);
+   menu_value_copy_alt(list, i, s2, len2);
 
    if (!fnum)
       return strlcpy(s, opts.main_policy, len);
@@ -778,12 +767,8 @@ static size_t menu_action_setting_disp_set_label_core_lock(
 {
    size_t _len;
    core_info_t *core_info = NULL;
-   const char *alt        = list->list[i].alt
-         ? list->list[i].alt
-         : list->list[i].path;
 
-   if (alt)
-      strlcpy(s2, alt, len2);
+   menu_value_copy_alt(list, i, s2, len2);
 
    /* Check whether core is locked
     * > Note: We search core_info here instead of
@@ -808,10 +793,7 @@ static size_t menu_action_setting_disp_set_label_core_set_standalone_exempt(
 {
    size_t _len;
    core_info_t *core_info = NULL;
-   const char *alt        = list->list[i].alt
-         ? list->list[i].alt : list->list[i].path;
-   if (alt)
-      strlcpy(s2, alt, len2);
+   menu_value_copy_alt(list, i, s2, len2);
    /* Check whether core is excluded from the
     * contentless cores menu
     * > Note: We search core_info here instead of
@@ -855,12 +837,8 @@ static size_t menu_action_setting_disp_set_label_core_trust(
 {
    size_t _len;
    enum msg_hash_enums value = MENU_ENUM_LABEL_VALUE_CORE_TRUST_UNCHECKED;
-   const char *alt           = list->list[i].alt
-         ? list->list[i].alt
-         : list->list[i].path;
 
-   if (alt)
-      strlcpy(s2, alt, len2);
+   menu_value_copy_alt(list, i, s2, len2);
 
    switch (list->list[i].entry_idx)
    {
@@ -1238,23 +1216,18 @@ static size_t menu_action_setting_disp_set_label_core_content_entry(
       const char *path,
       char *s2, size_t len2)
 {
-   const char *alt = list->list[i].alt
-      ? list->list[i].alt : list->list[i].path;
    /* Content downloader will store a "[#]" in the entry
     * label when the file already exists in the download directory. */
    const char *entry_label = list->list[i].label;
-   *s = '\0';
-   *w = 0;
+   size_t size = 0;
 
-   if (alt)
-      strlcpy(s2, alt, len2);
-
+   menu_value_copy_alt(list, i, s2, len2);
    if (entry_label && *entry_label)
-   {
-      *w = (unsigned)strlen(entry_label);
-      return strlcpy(s, entry_label, len);
-   }
-   return 0;
+      size = strlcpy(s, entry_label, len);
+   else if (len)
+      *s = '\0';
+   *w = (unsigned)size;
+   return size;
 }
 #endif
 
