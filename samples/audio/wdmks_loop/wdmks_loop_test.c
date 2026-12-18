@@ -2163,6 +2163,7 @@ static void run_ac3_packets(void)
    w.nonblock = true;
    w.frame_bytes = 4;
    w.ac3_frame_size = 2 * sizeof(float);
+   w.ac3_encoded_capacity = RAC3_MAX_FRAME_BYTES;
    w.ac3_in = gather;
    w.packet_bytes = sizeof(expected);
    w.packets[0].data = packets[0];
@@ -2299,6 +2300,7 @@ static void run_mono_ac3_packets(bool blocking)
    if (storage)
    {
       storage[capacity] = 0xa5;
+      w.ac3_encoded_capacity = max_frame;
       w.ac3_in = (float*)storage;
       w.ac3_frame_size = sizeof(float);
       w.nonblock = !blocking;
@@ -2364,6 +2366,7 @@ static void run_ac3_multiblock_write(bool reject_submit)
       w.frame_bytes = 4;
       w.ac3_frame_size = sizeof(float);
       w.packet_bytes = sizeof(expected);
+      w.ac3_encoded_capacity = RAC3_MAX_FRAME_BYTES;
       w.ac3_in = gather;
       w.nonblock = true;
       memset(packets, 0, sizeof(packets));
