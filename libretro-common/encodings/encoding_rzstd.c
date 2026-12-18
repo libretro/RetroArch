@@ -2861,7 +2861,7 @@ struct rzstd_blocks
    size_t               src_len;
    size_t               at;       /* where in src the next block is */
    size_t               cap;
-   size_t               window;   /* how far back matches reach */
+   int                  linear;   /* the entire output fits without wrapping */
    size_t               out;      /* where in buf the next block goes */
    size_t               ext;      /* where the ring's last time round
                                      ended, 0 before it has come round */
@@ -2900,11 +2900,16 @@ static int rzstd_blocks_buffer(rzstd_blocks_t *z)
    cap    = window + RZSTD_RING_SPARE;
    if (!z->h.single_segment && cap < RZSTD_RING_MIN)
       cap = RZSTD_RING_MIN;
-   if (     window > (uint64_t)((size_t)-1) - RZSTD_RING_SPARE
-         || !(z->buf = (uint8_t*)malloc((size_t)cap)))
+   if (window > (uint64_t)SIZE_MAX - RZSTD_RING_SPARE)
       return 0;
-   z->cap    = (size_t)cap;
-   z->window = (size_t)window;
+   /* When the frame fits, keep its entire history without wrapping. */
+   z->linear = z->h.has_content_size && z->h.content_size <= cap
+         && z->h.content_size <= SIZE_MAX - RZSTD_BLOCK_MAX;
+   if (z->linear)
+      cap = z->h.content_size;
+   if (!(z->buf = (uint8_t*)malloc(cap ? (size_t)cap : 1)))
+      return 0;
+   z->cap = (size_t)cap;
    return 1;
 }
 
@@ -2932,6 +2937,8 @@ static rzstd_blocks_t *rzstd_blocks_alloc(void)
  * have written over */
 static size_t rzstd_blocks_room(rzstd_blocks_t *z)
 {
+   if (z->linear)
+      return 0;
    if (z->out + RZSTD_BLOCK_MAX > z->cap)
    {
       z->ext = z->out;

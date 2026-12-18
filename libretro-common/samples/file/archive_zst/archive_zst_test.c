@@ -40,6 +40,7 @@
 #include <boolean.h>
 #include <libretro.h>
 #include <file/archive_file.h>
+#include <file/file_path.h>
 #include <encodings/crc32.h>
 #include <encodings/rzstd.h>
 #include <streams/file_stream.h>
@@ -130,9 +131,14 @@ static int64_t RETRO_CALLCONV count_seek(struct retro_vfs_file_handle *h,
    return retro_vfs_file_seek_impl(h, offset, origin);
 }
 
+static unsigned writes;
+static bool stall;
+
 static int64_t RETRO_CALLCONV write_piece(struct retro_vfs_file_handle *h,
       const void *src, uint64_t len)
 {
+   if (++writes > 1 && stall)
+      return 0;
    return retro_vfs_file_write_impl(h, src,
          io_limit && len > io_limit ? io_limit : len);
 }
@@ -251,6 +257,37 @@ static void check_extract(const char *what, bool lend)
    remove(OUT_PATH);
 }
 
+static void check_direct(void)
+{
+   const char *member = ZST_PATH "#archive_zst_test.bin";
+   int64_t len = 0;
+   void *got = NULL;
+
+   remove(OUT_PATH);
+   view_limit = 5003;
+   io_limit = 997;
+   install_vfs(false);
+   writes = 0;
+   if (!file_archive_compressed_read(member, NULL, OUT_PATH, &len)
+         || len != DATA_LEN || view_bytes != view_limit || writes < 2)
+      fail("direct output", "partial loan and short writes");
+   io_limit = 0;
+   view_limit = 0;
+   install_vfs(false);
+   if (!filestream_read_file(OUT_PATH, &got, &len)
+         || len != DATA_LEN || memcmp(got, data, DATA_LEN))
+      fail("direct output", "member differs");
+   free(got);
+   remove(OUT_PATH);
+
+   stall = true;
+   writes = 0;
+   if (file_archive_compressed_read(member, NULL, OUT_PATH, &len)
+         || writes < 2 || path_is_valid(OUT_PATH) || path_is_valid(OUT_PATH ".tmp"))
+      fail("direct output", "stalled write accepted or output left behind");
+   stall = false;
+}
+
 static void gen(uint8_t *d, size_t n, uint32_t x, unsigned alpha)
 {
    size_t i;
@@ -332,9 +369,62 @@ static void check_window(void)
          fail(what, "member differs");
       free(got);
       remove(OUT_PATH);
+      if (k && (file_archive_compressed_read(WIN_PATH "#archive_zst_win.bin",
+               NULL, OUT_PATH, &got_len) || path_is_valid(OUT_PATH)
+               || path_is_valid(OUT_PATH ".tmp")))
+         fail(what, "direct output accepted a corrupt frame");
    }
    remove(WIN_PATH);
    free(want);
+}
+
+static void check_compact(void)
+{
+   static const uint8_t empty[] = {0x28,0xb5,0x2f,0xfd,0x20,0,1,0,0};
+   uint8_t packed[46] = {0x28,0xb5,0x2f,0xfd,0x80,0x38,0,0,0x12,0};
+   const char *member = WIN_PATH "#archive_zst_win.bin";
+   int64_t len = -1;
+   void *got = NULL;
+   unsigned i;
+
+   /* Nine 128 KiB RLE blocks in a single short read. */
+   for (i = 0; i < 9; i++)
+   {
+      packed[10 + 4*i] = 2 + (i == 8);
+      packed[12 + 4*i] = 0x10;
+      packed[13 + 4*i] = 'A' + i;
+   }
+   remove(OUT_PATH);
+   if (!filestream_write_file(WIN_PATH, packed, sizeof(packed)))
+      fail("RLE", "fixture write");
+   read_octets = 0;
+   io_limit = 997;
+   if (!file_archive_compressed_read(member, NULL, OUT_PATH, &len)
+         || len != 9 * 131072 || read_octets != sizeof(packed))
+      fail("RLE", "failed extraction or reread frame");
+   io_limit = 0;
+   if (!filestream_read_file(OUT_PATH, &got, &len) || len != 9 * 131072)
+      fail("RLE", "wrong output size");
+   else
+      for (i = 0; i < 9 * 131072; i++)
+         if (((uint8_t*)got)[i] != 'A' + i / 131072)
+         {
+            fail("RLE", "wrong output byte");
+            break;
+         }
+   free(got);
+   remove(OUT_PATH);
+   packed[6]++;
+   if (!filestream_write_file(WIN_PATH, packed, sizeof(packed))
+         || file_archive_compressed_read(member, NULL, OUT_PATH, &len)
+         || path_is_valid(OUT_PATH) || path_is_valid(OUT_PATH ".tmp"))
+      fail("RLE", "bad size accepted or output left behind");
+   if (!filestream_write_file(WIN_PATH, empty, sizeof(empty))
+         || !file_archive_compressed_read(member, NULL, OUT_PATH, &len)
+         || len || path_get_size(OUT_PATH) != 0)
+      fail("empty", "missing or nonempty output");
+   remove(OUT_PATH);
+   remove(WIN_PATH);
 }
 
 int main(void)
@@ -362,6 +452,7 @@ int main(void)
    fclose(f);
 
    /* Without v6 the decoder reads sequentially. With it, read at offsets. */
+   check_direct();
    check_read("read, plain file", false);
    check_read("read, lent", true);
    view_limit = 4093;
@@ -403,6 +494,7 @@ int main(void)
       fail("file_archive_get_file_crc32", "did not use the lent frame");
    view_limit = 0;
    install_vfs(false);
+   check_compact();
    remove(ZST_PATH);
    free(frame);
    free(data);

@@ -39,14 +39,17 @@
 
 /* One spelling for whichever decoder is compiled in. */
 #define ZSTD_FRAME_HEADER_MAX RZSTD_FRAME_HEADER_MAX
-#define ZSTD_SIZE_UNKNOWN     RZSTD_CONTENT_SIZE_UNKNOWN
-#define ZSTD_SIZE_ERROR       RZSTD_CONTENT_SIZE_ERROR
 
 #define ZSTD_MAGIC         "\x28\xB5\x2F\xFD"
 #define ZSTD_MAGIC_LEN     4
 
 /* Bigger than this, a file bound for disk is written out a block at a
  * time */
+/* A small direct extraction can verify the whole member before
+ * opening the destination. Larger ones use the incremental decoder
+ * and the archive layer's temporary-file commit. */
+#define ZSTD_DIRECT_LIMIT (1024 * 1024)
+
 #define ZSTD_STREAM_OVER   (256 * 1024)
 
 struct zstd_file_context
@@ -324,8 +327,16 @@ static bool zstd_stream_decompress_data_to_file_init(
    struct zstd_file_context *ctx = (struct zstd_file_context*)context;
    if (!ctx)
       return false;
-   if (!ctx->state->pending_sink || size <= ZSTD_STREAM_OVER)
+   if (!ctx->state->pending_sink
+         || (size <= ZSTD_STREAM_OVER && csize <= ZSTD_DIRECT_LIMIT))
       return true;
+   /* A direct extraction may already hold the entire compressed
+    * frame. The blocking caller keeps it live through the last step. */
+   if (cdata)
+   {
+      ctx->whole = true;
+      return (ctx->zs = rzstd_blocks_begin(cdata, (size_t)csize)) != NULL;
+   }
    return zstd_src_begin(ctx);
 }
 
@@ -367,7 +378,8 @@ static int zstd_stream_decompress_data_to_file_iterate(
                &owned)))
       return -1;
 
-   ctx->decompressed_data = (uint8_t*)malloc(ctx->decompressed_size);
+   ctx->decompressed_data = (uint8_t*)malloc(ctx->decompressed_size
+         ? ctx->decompressed_size : 1);
    if (!ctx->decompressed_data)
    {
       free(owned);
@@ -388,6 +400,36 @@ static int zstd_stream_decompress_data_to_file_iterate(
 
    handle->data = ctx->decompressed_data;
    return 1;
+}
+
+static bool zstd_output_blocks(RFILE *file, const char *path,
+      const uint8_t *frame, int64_t packed, size_t size)
+{
+   /* Keep the path buffers off small thread stacks. */
+   struct zstd_transfer
+   {
+      file_archive_transfer_t state;
+      struct archive_extract_userdata userdata;
+      struct zstd_file_context ctx;
+   } *t;
+   bool ok;
+   if (strlen(path) >= PATH_MAX_LENGTH
+         || !(t = (struct zstd_transfer*)calloc(1, sizeof(*t))))
+      return false;
+   t->state.backend      = &zstd_backend;
+   t->state.archive_file = file;
+   t->state.archive_size = packed;
+   t->state.context      = &t->ctx;
+   t->ctx.state          = &t->state;
+   t->ctx.archive_size   = packed;
+   t->ctx.decompressed_size = size;
+   t->userdata.transfer  = &t->state;
+   ok = file_archive_perform_mode(path, NULL, frame, 0,
+         (uint64_t)packed, size, 0, &t->userdata);
+   zstd_src_end(&t->ctx);
+   free(t->ctx.decompressed_data);
+   free(t);
+   return ok;
 }
 
 /* Extract the file from a .zst archive (single-file container).
@@ -417,15 +459,24 @@ static int64_t zstd_file_read(
                file_archive_open_hints(path_get_size(path)))))
       return -1;
 
-   /* The frame is decoded where the stream lends it, so the stream
-    * stays open until it is */
-   if (     (file_size = filestream_get_size(file)) <= 0
-         || !(src = file_archive_whole(file, file_size, &owned)))
+   if ((file_size = filestream_get_size(file)) <= 0)
       goto done;
 
-   content_size = rzstd_frame_content_size(src, (size_t)file_size);
-   if (  content_size == ZSTD_SIZE_UNKNOWN
-      || content_size == ZSTD_SIZE_ERROR)
+   src = NULL;
+   if (optional_outfile && file_size > ZSTD_DIRECT_LIMIT)
+   {
+      uint8_t header[ZSTD_FRAME_HEADER_MAX];
+      if (file_archive_read_at(file, 0, header, sizeof(header)) != sizeof(header))
+         goto done;
+      content_size = rzstd_frame_content_size(header, sizeof(header));
+   }
+   else
+   {
+      if (!(src = file_archive_whole(file, file_size, &owned)))
+         goto done;
+      content_size = rzstd_frame_content_size(src, (size_t)file_size);
+   }
+   if (content_size < 0)
       goto done;
 
    /* Reject sizes that would overflow the "+1" NUL-byte allocation or
@@ -436,7 +487,15 @@ static int64_t zstd_file_read(
    if ((uint64_t)content_size >= (uint64_t)SIZE_MAX)
       goto done;
 
-   if (!(decompressed = (uint8_t*)malloc((size_t)(content_size + 1))))
+   if (optional_outfile && (!src || content_size > ZSTD_DIRECT_LIMIT))
+   {
+      e = !zstd_output_blocks(file, optional_outfile, src,
+            file_size, (size_t)content_size);
+      result = (size_t)content_size;
+      goto done;
+   }
+
+   if (!(decompressed = (uint8_t*)malloc((size_t)content_size + 1)))
       goto done;
 
    e = (rzstd_decode(decompressed, (size_t)content_size,
@@ -453,21 +512,25 @@ done:
       return -1;
    }
 
-   if (optional_outfile)
-   {
-      if (!filestream_write_file(optional_outfile, decompressed, (int64_t)result))
-      {
-         free(decompressed);
-         return -1;
-      }
-      free(decompressed);
-   }
-   else
+   if (!optional_outfile)
    {
       decompressed[result] = '\0';
       *buf = decompressed;
    }
-
+   else if (decompressed)
+   {
+      RFILE *out = filestream_open(optional_outfile, RETRO_VFS_FILE_ACCESS_WRITE,
+            RETRO_VFS_FILE_ACCESS_HINT_SEQUENTIAL_BULK);
+      bool ok = out && file_archive_write_all(out, decompressed, result);
+      free(decompressed);
+      if (!out)
+         return -1;
+      if (filestream_close(out) != 0 || !ok)
+      {
+         filestream_delete(optional_outfile);
+         return -1;
+      }
+   }
    return (int64_t)result;
 }
 
