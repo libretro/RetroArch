@@ -1,0 +1,106 @@
+#include <alsa/asoundlib.h>
+#include <assert.h>
+#include <errno.h>
+#include <string.h>
+#include <formats/iec61937.h>
+#include <formats/rac3.h>
+#include "../../../audio/audio_driver.h"
+
+extern uint32_t test_requested_layout;
+static uint8_t carrier[IEC61937_AC3_BURST_BYTES * 2];
+static size_t received;
+static int block_once, underrun_once;
+
+int __real_snd_pcm_open(snd_pcm_t **, const char *, snd_pcm_stream_t, int);
+int __wrap_snd_pcm_open(snd_pcm_t **pcm, const char *name, snd_pcm_stream_t stream, int mode)
+{
+   assert(!strcmp(name, "hdmi:CARD=test,DEV=0,AES0=0x06,AES3=0x02"));
+   return __real_snd_pcm_open(pcm, "null", stream, mode);
+}
+
+snd_pcm_sframes_t __wrap_snd_pcm_writei(snd_pcm_t *pcm, const void *buf, snd_pcm_uframes_t n)
+{
+   snd_pcm_hw_params_t *hw;
+   snd_pcm_format_t format;
+   unsigned channels, rate;
+   snd_pcm_hw_params_alloca(&hw);
+   assert(snd_pcm_hw_params_current(pcm, hw) == 0);
+   assert(snd_pcm_hw_params_get_channels(hw, &channels) == 0 && channels == 2);
+   assert(snd_pcm_hw_params_get_rate(hw, &rate, NULL) == 0 && rate == 48000);
+   assert(snd_pcm_hw_params_get_format(hw, &format) == 0 && format == SND_PCM_FORMAT_S16_LE);
+   if (underrun_once && received == 91 * 4)
+   {
+      underrun_once = 0;
+      received = 0; /* The old carrier fragment is lost on prepare. */
+      return -EPIPE;
+   }
+   if (block_once && received)
+   {
+      block_once = 0;
+      return -EAGAIN;
+   }
+   if (n > 91)
+      n = 91;
+   assert(received + n * 4 <= sizeof(carrier));
+   memcpy(carrier + received, buf, n * 4);
+   received += n * 4;
+   return n;
+}
+
+static void check_burst(rac3_decoder_t *decoder, const uint8_t *burst)
+{
+   size_t n, i;
+   unsigned type;
+   uint8_t frame[RAC3_MAX_FRAME_BYTES];
+   rac3_frame_info_t info;
+   assert(iec61937_probe(burst, IEC61937_AC3_BURST_BYTES, &type, &n));
+   assert(type == IEC61937_AC3 && n <= sizeof(frame) && !(n & 1));
+   for (i = 0; i < n; i++)
+      frame[i] = burst[8 + (i ^ 1)];
+   assert(rac3_parse_frame_info(frame, n, &info) == RAC3_OK);
+   assert(info.sample_rate == 48000 && info.channels == 6 && info.lfe);
+   assert(info.bitrate == 640000 && rac3_frame_crc_ok(frame, n));
+   assert(rac3_decode_frame(decoder, frame, n, NULL, &info) == 1536);
+}
+
+int main(void)
+{
+   audio_driver_t *d = &audio_alsa_ac3;
+   static float input[1536 * 6];
+   unsigned rate = 0;
+   rac3_decoder_t *decoder = rac3_decoder_new();
+   assert(decoder);
+   void *h, *region;
+   unsigned i;
+   test_requested_layout = AUDIO_LAYOUT_7POINT1;
+   assert(!d->init("default", 44100, 64, &rate));
+   h = d->init("hdmi:CARD=test,DEV=0", 44100, 64, &rate);
+   assert(h && rate == 48000 && d->use_float(h));
+   assert(d->layout(h) == AUDIO_LAYOUT_5POINT1_SURROUND);
+   d->set_nonblock_state(h, true);
+   assert(d->write(h, input, 24) == 24);
+   assert(d->stop(h) && d->start(h, false));
+   for (i = 0; i < sizeof(input) / sizeof(input[0]); i++)
+      input[i] = ((int)(i % 71) - 35) / 64.0f;
+   assert(d->write_begin(h, sizeof(input), &region) == sizeof(input));
+   assert(d->write_end(h, 0) == 0 && !received);
+   block_once = 1;
+   assert(d->write(h, input, sizeof(input)) == sizeof(input));
+   assert(received == 91 * 4);
+   assert(d->write(h, input, 24) == 24);
+   assert(received == IEC61937_AC3_BURST_BYTES);
+   assert(d->write_begin(h, sizeof(input), &region) == sizeof(input) - 24);
+   memcpy(region, input + 6, sizeof(input) - 24);
+   assert(d->write_end(h, sizeof(input) - 24) == sizeof(input) - 24);
+   assert(received == sizeof(carrier));
+   check_burst(decoder, carrier);
+   check_burst(decoder, carrier + IEC61937_AC3_BURST_BYTES);
+   received = 0;
+   underrun_once = 1;
+   assert(d->write(h, input, sizeof(input)) == sizeof(input));
+   assert(received == IEC61937_AC3_BURST_BYTES);
+   check_burst(decoder, carrier);
+   rac3_decoder_free(decoder);
+   d->free(h);
+   return 0;
+}
