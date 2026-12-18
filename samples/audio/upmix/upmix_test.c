@@ -161,6 +161,18 @@ int main(void)
          inf[2 * j + 1]  = in16[2 * j + 1] / 32768.0f;
       }
       audio_upmix_process(&uf, of, inf, m);
+      {
+         audio_upmix_t fused;
+         float chunk[37 * 6];
+         audio_upmix_init(&fused, AUDIO_LAYOUT_5POINT1, 48000);
+         for (j = 0; j < m; j += 37)
+         {
+            size_t frames = m - j < 37 ? m - j : 37;
+            audio_upmix_process_s16_to_float(&fused, chunk, in16 + j * 2, frames);
+            CHECK(!memcmp(chunk, of + j * 6, frames * 6 * sizeof(float)),
+                  "direct int16-to-float upmix differs at frame %u", (unsigned)j);
+         }
+      }
       audio_upmix_process_s16(&ui, o16, in16, m);
       {
          /* the LFE against a double-precision run of the same filter:

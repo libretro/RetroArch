@@ -1282,7 +1282,8 @@ void audio_upmix_process_s16(audio_upmix_t *up, int16_t *out, const int16_t *in,
    up->lfe_state_q30 = lfe;
 }
 
-void audio_upmix_process(audio_upmix_t *up, float *out, const float *in, size_t frames)
+static INLINE void audio_upmix_float_output(audio_upmix_t *up, float *out,
+      const float *in, const int16_t *pcm, size_t frames)
 {
    size_t i;
    float  lfe   = up->lfe_state;
@@ -1291,12 +1292,17 @@ void audio_upmix_process(audio_upmix_t *up, float *out, const float *in, size_t 
 
    if (up->layout == AUDIO_LAYOUT_STEREO)
    {
-      memcpy(out, in, frames * 2 * sizeof(float));
+      if (pcm)
+         for (i = 0; i < frames * 2; i++)
+            out[i] = pcm[i] * (1.0f / 32768.0f);
+      else
+         memcpy(out, in, frames * 2 * sizeof(float));
       return;
    }
    for (i = 0; i < frames; i++)
    {
-      float l = in[2 * i], r = in[2 * i + 1];
+      float l = pcm ? pcm[2 * i] * (1.0f / 32768.0f) : in[2 * i];
+      float r = pcm ? pcm[2 * i + 1] * (1.0f / 32768.0f) : in[2 * i + 1];
       float m = (l + r) * UPMIX_CENTRE_GAIN;
       out[up->fl] = l;
       out[up->fr] = r;
@@ -1313,4 +1319,15 @@ void audio_upmix_process(audio_upmix_t *up, float *out, const float *in, size_t 
       out += ch;
    }
    up->lfe_state = lfe;
+}
+
+void audio_upmix_process(audio_upmix_t *up, float *out, const float *in, size_t frames)
+{
+   audio_upmix_float_output(up, out, in, NULL, frames);
+}
+
+void audio_upmix_process_s16_to_float(audio_upmix_t *up, float *out,
+      const int16_t *in, size_t frames)
+{
+   audio_upmix_float_output(up, out, NULL, in, frames);
 }

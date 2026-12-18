@@ -406,6 +406,7 @@ typedef struct
 {
    const void *in;
    bool        merge;
+   bool        floating;
 } audio_stage_upmix_src_t;
 
 #ifdef HAVE_THREADS
@@ -4287,8 +4288,12 @@ static const float *audio_stage_upmix_f32(audio_driver_state_t *audio_st, void *
       size_t first, size_t n, const void *src)
 {
    const audio_stage_upmix_src_t *u = (const audio_stage_upmix_src_t*)src;
-   audio_upmix_process(&audio_st->upmix, (float*)dst,
-         (const float*)u->in + first * 2, n);
+   if (u->floating)
+      audio_upmix_process(&audio_st->upmix, (float*)dst,
+            (const float*)u->in + first * 2, n);
+   else
+      audio_upmix_process_s16_to_float(&audio_st->upmix, (float*)dst,
+            (const int16_t*)u->in + first * 2, n);
    if (u->merge)
       audio_driver_extra_merge_f32(audio_st, (float*)dst, first, n);
    return NULL;
@@ -4334,16 +4339,13 @@ static ssize_t audio_driver_write_frames(audio_driver_state_t *audio_st,
    if (audio_st->out_channels <= 2 && audio_st->virtualize && audio_st->virt_buf)
    {
       /* Headphones: stereo to a virtual 5.1 and back to two ears. */
-      const float *src = (const float*)stereo;
       if (frames > audio_st->upmix_frames)
          frames = audio_st->upmix_frames;
-      if (!stereo_is_float)
-      {
-         float *stage = (float*)audio_st->upmix_i16;
-         convert_s16_to_float(stage, (const int16_t*)stereo, frames * 2, 1.0f);
-         src = stage;
-      }
-      audio_upmix_process(&audio_st->upmix, audio_st->virt_buf, src, frames);
+      if (stereo_is_float)
+         audio_upmix_process(&audio_st->upmix, audio_st->virt_buf, (const float*)stereo, frames);
+      else
+         audio_upmix_process_s16_to_float(&audio_st->upmix, audio_st->virt_buf,
+               (const int16_t*)stereo, frames);
       /* The virtual 5.1 the binaural stage renders was, until here,
        * always the upmix's guess at one: the stereo widened, with the
        * rears a copy of the fronts at -3 dB. A core that delivered its
@@ -4392,6 +4394,7 @@ static ssize_t audio_driver_write_frames(audio_driver_state_t *audio_st,
    /* The core's own surround channels, for the stages to merge: whole,
     * in the format they are merged in, before the first span */
    u.in    = stereo;
+   u.floating = stereo_is_float;
    u.merge = audio_st->extra.out_frames >= frames && audio_st->extra.channels;
    /* An int16 mix into an int16 device stays int16 through the upmix:
     * the fixed-point form, so the all-integer pipeline never rounds
@@ -4420,17 +4423,6 @@ static ssize_t audio_driver_write_frames(audio_driver_state_t *audio_st,
    }
    {
       ssize_t w;
-      if (!stereo_is_float)
-      {
-         /* Narrowed stereo from the int16 path into a float device: the
-          * one conversion the mixed formats need, into the head of the
-          * int16 scratch reinterpreted as float (frames * channels int16
-          * is frames * channels / 2 floats, enough for stereo when
-          * channels >= 4), then upmixed from there. */
-         float *stage = (float*)audio_st->upmix_i16;
-         convert_s16_to_float(stage, (const int16_t*)stereo, frames * 2, 1.0f);
-         u.in = stage;
-      }
       if (dev_float)
          w = audio_driver_stage_write(audio_st, audio, audio_stage_upmix_f32,
                &u, frames, audio_st->out_channels * sizeof(float),
@@ -6790,7 +6782,7 @@ bool audio_driver_init_internal(void *settings_data, bool audio_cb_inited)
       size_t frames = audio_driver_st.output_samples_buf_length / (2 * sizeof(float));
       audio_driver_st.virt_buf  = (float*)malloc(frames * 6 * sizeof(float));
       audio_driver_st.upmix_buf = (float*)malloc(frames * 2 * sizeof(float));
-      audio_driver_st.upmix_i16 = (int16_t*)malloc(frames * 6 * sizeof(int16_t));
+      audio_driver_st.upmix_i16 = (int16_t*)malloc(frames * 2 * sizeof(int16_t));
       if (audio_driver_st.virt_buf && audio_driver_st.upmix_buf && audio_driver_st.upmix_i16
             && audio_upmix_init(&audio_driver_st.upmix, AUDIO_LAYOUT_5POINT1,
                settings->uints.audio_output_sample_rate)

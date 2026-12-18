@@ -164,6 +164,8 @@ void audio_upmix_process(audio_upmix_t *up, float *out, const float *in, size_t 
  * the whole path stays integer and never rounds through float. The
  * two forms keep their own filter memory; a pipeline uses one. */
 void audio_upmix_process_s16(audio_upmix_t *up, int16_t *out, const int16_t *in, size_t frames);
+void audio_upmix_process_s16_to_float(audio_upmix_t *up, float *out,
+      const int16_t *in, size_t frames);
 
 RETRO_END_DECLS
 
