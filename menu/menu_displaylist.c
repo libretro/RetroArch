@@ -7601,6 +7601,29 @@ static bool menu_history_in_main_menu(const char *menu_ident,
          || (!strcmp(menu_ident, "xmb") && !settings->bools.menu_xmb_show_horizontal_list);
 }
 
+/* Return the borrowed filename for a regular playlist. History and
+ * favourites are handled separately by the calling menus. */
+static VIDEO_NOINLINE const char *menu_playlist_collection_file(const char *path)
+{
+   const char *file;
+   const char *ext;
+   size_t len;
+
+   if (!path || !*path)
+      return NULL;
+   file = path_basename_nocompression(path);
+   ext  = strrchr(file, '.');
+   if (!ext || !string_is_equal_noncase(ext + 1, "lpl"))
+      return NULL;
+
+   /* Only the extension check is case insensitive. */
+   len = (size_t)(ext - file) + STRLEN_CONST(".lpl");
+   if (string_ends_with_size(file, "_history.lpl", len, STRLEN_CONST("_history.lpl"))
+         || !strcmp(file, FILE_PATH_CONTENT_FAVORITES))
+      return NULL;
+   return file;
+}
+
 static unsigned menu_displaylist_parse_playlists(
       file_list_t *info_list,
       unsigned type_default,
@@ -7829,25 +7852,8 @@ static unsigned menu_displaylist_parse_playlists(
       if (file_type == FILE_TYPE_DIRECTORY)
          continue;
 
-      if (!path || !*path)
-         continue;
-
-      playlist_file = path_basename_nocompression(path);
-
-      if (!playlist_file || !*playlist_file)
-         continue;
-
-      /* Ignore non-playlist files */
-      if (!string_is_equal_noncase(path_get_extension(playlist_file),
-               "lpl"))
-         continue;
-
-      /* Ignore history/favourites */
-      if (
-               string_ends_with_size(path, "_history.lpl",
-                  strlen(path), STRLEN_CONST("_history.lpl"))
-            || string_is_equal(playlist_file,
-               FILE_PATH_CONTENT_FAVORITES))
+      playlist_file = menu_playlist_collection_file(path);
+      if (!playlist_file)
          continue;
 
       file_type = FILE_TYPE_PLAYLIST_COLLECTION;
@@ -8110,24 +8116,8 @@ static unsigned menu_displaylist_parse_add_to_playlist_list(file_list_t *list,
          if (str_list->elems[i].attr.i == FILE_TYPE_DIRECTORY)
             continue;
 
-         if (!path || !*path)
-            continue;
-
-         playlist_file = path_basename_nocompression(path);
-
-         if (!playlist_file || !*playlist_file)
-            continue;
-
-         /* Ignore non-playlist files */
-         if (!string_is_equal_noncase(path_get_extension(playlist_file),
-                  "lpl"))
-            continue;
-
-         /* Ignore history/favourites
-          * > content_history + favorites are handled separately
-          * > music/video/image_history are ignored */
-         if (     string_ends_with_size(path, "_history.lpl", strlen(path), STRLEN_CONST("_history.lpl"))
-               || !strcmp(playlist_file, FILE_PATH_CONTENT_FAVORITES))
+         playlist_file = menu_playlist_collection_file(path);
+         if (!playlist_file)
             continue;
 
          fill_pathname(playlist_display_name, playlist_file, "",
@@ -8179,32 +8169,11 @@ static unsigned menu_displaylist_parse_playlist_manager_list(
       for (i = 0; i < str_list->size; i++)
       {
          const char *path          = str_list->elems[i].data;
-         const char *playlist_file = NULL;
 
          if (str_list->elems[i].attr.i == FILE_TYPE_DIRECTORY)
             continue;
 
-         if (!path || !*path)
-            continue;
-
-         playlist_file = path_basename_nocompression(path);
-
-         if (!playlist_file || !*playlist_file)
-            continue;
-
-         /* Ignore non-playlist files */
-         if (!string_is_equal_noncase(path_get_extension(playlist_file),
-                  "lpl"))
-            continue;
-
-         /* Ignore history/favourites
-          * > content_history + favorites are handled separately
-          * > music/video/image_history are ignored */
-         if (
-                  string_ends_with_size(path, "_history.lpl",
-                  strlen(path), STRLEN_CONST("_history.lpl"))
-               || !strcmp(playlist_file,
-                  FILE_PATH_CONTENT_FAVORITES))
+         if (!menu_playlist_collection_file(path))
             continue;
 
          menu_entries_append(list, path, "",
