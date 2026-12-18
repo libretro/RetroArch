@@ -13286,6 +13286,8 @@ static size_t audio_driver_sample_batch_inst(unsigned slot,
 
    if ((aflags & AUDIO_FLAG_SUSPENDED) || (frames < 1))
       return frames;
+   if (audio_st->data_ptr)
+      audio_driver_sample_accum_flush(audio_st);
    return audio_driver_batch_submit(audio_st, aflags, data, frames);
 }
 
@@ -13736,6 +13738,8 @@ static size_t audio_driver_sample_batch_multi_int16_inst(
    audio_driver_inline_settle(audio_st);
    if (AUDIO_FLAGS_GET(audio_st) & AUDIO_FLAG_SUSPENDED)
       return frames;
+   if (audio_st->data_ptr)
+      audio_driver_sample_accum_flush(audio_st);
    if (audio_st->inline_transport
          && audio_driver_inline_multi(audio_st, data, frames, channels, layout, false))
       return frames;
@@ -13824,6 +13828,8 @@ static size_t audio_driver_sample_batch_multi_float_inst(
    audio_driver_inline_settle(audio_st);
    if (AUDIO_FLAGS_GET(audio_st) & AUDIO_FLAG_SUSPENDED)
       return frames;
+   if (audio_st->data_ptr)
+      audio_driver_sample_accum_flush(audio_st);
    if (audio_st->inline_transport
          && audio_driver_inline_multi(audio_st, data, frames, channels, layout, true))
       return frames;
@@ -13966,6 +13972,8 @@ static size_t audio_driver_sample_batch_float_inst(unsigned slot,
    if ((aflags & AUDIO_FLAG_SUSPENDED) || (frames < 1))
       return frames;
    audio_driver_inline_settle(audio_st);
+   if (audio_st->data_ptr)
+      audio_driver_sample_accum_flush(audio_st);
    /* Netplay's interception, for the entry it cannot swap. */
    if (audio_st->float_gate && audio_st->float_gate())
       return frames;
