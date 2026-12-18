@@ -339,25 +339,14 @@ static int general_push(menu_displaylist_info_t *info,
       unsigned id, enum menu_displaylist_ctl_state state)
 {
    size_t _len                                = 0;
-   /* The path scratch buffers and the extension filter share one heap
-    * block; info->exts is strdup()d out of it. */
-   struct general_push_bufs
-   {
-      char tmp_str[PATH_MAX_LENGTH];
-      char tmp_path[PATH_MAX_LENGTH];
-   } *gb = NULL;
-   char *ext_filter = NULL;
-   /* Fixed lists (archive, audio mixer, media player, image viewer)
-    * plus every variable-length source merged below. */
-   size_t ext_size                            = 2048;
-   struct retro_system_info *cur_sysinfo      = &runloop_state_get_ptr()->system.info;
-   core_info_list_t *core_list                = NULL;
-   settings_t                  *settings      = config_get_ptr();
-   menu_handle_t                  *menu       = menu_state_get_ptr()->driver_data;
-   bool is_session_browser                    =
-      (filebrowser_get_type() == FILEBROWSER_SELECT_FILE_SESSION);
-   const char *session_exts                   = is_session_browser
-      ? menu_session_setup_supported_exts() : NULL;
+   char *ext_filter;
+   const char *extensions                     = NULL;
+   const char *manual_exts                    = NULL;
+   size_t ext_size;
+   settings_t *settings                       = config_get_ptr();
+   menu_handle_t *menu                        = menu_state_get_ptr()->driver_data;
+   bool is_session_browser;
+   bool manual;
 #if defined(HAVE_FFMPEG) || defined(HAVE_MPV) || defined (HAVE_AUDIOMIXER) || defined(HAVE_RDVDPLAYER) || defined(HAVE_RAVI)
    bool multimedia_builtin_mediaplayer_enable = settings->bools.multimedia_builtin_mediaplayer_enable;
 #endif
@@ -367,26 +356,75 @@ static int general_push(menu_displaylist_info_t *info,
    if (!menu)
       return -1;
 
-   core_info_get_list(&core_list);
-   if (session_exts)
-      ext_size += strlen(session_exts);
-   if (cur_sysinfo->valid_extensions)
-      ext_size += strlen(cur_sysinfo->valid_extensions);
-   if (info->exts)
-      ext_size += strlen(info->exts);
-   if (core_list && core_list->all_ext)
-      ext_size += strlen(core_list->all_ext);
-   ext_size += strlen(manual_content_scan_get_file_exts());
+   info->type_default = FILE_TYPE_PLAIN;
+   if (id != PUSH_DETECT_CORE_LIST)
+      info->setting = menu_setting_find_enum(info->enum_idx);
 
-   if (!(gb = (struct general_push_bufs*)calloc(1, sizeof(*gb) + ext_size)))
-      return -1;
-   ext_filter = (char*)(gb + 1);
+   /* Dropdowns, histories and playlist views never parse a directory. */
+   if (id == PUSH_DEFAULT && state != DISPLAYLIST_DEFAULT)
+      return deferred_push_dlist(info, state, settings);
 
-   if (   (id == PUSH_ARCHIVE_OPEN_DETECT_CORE)
-       || (id == PUSH_ARCHIVE_OPEN))
+   is_session_browser = filebrowser_get_type() == FILEBROWSER_SELECT_FILE_SESSION;
+   manual = string_is_equal(info->label, MENU_ENUM_LABEL_MANUAL_CONTENT_SCAN_DIR_STR);
+   if (manual)
    {
-      /* Need to use the scratch buffer here */
-      char *tmp_str = gb->tmp_str;
+      if (manual_content_scan_get_scan_method_enum() == MANUAL_CONTENT_SCAN_METHOD_CUSTOM)
+         manual_exts = manual_content_scan_get_file_exts();
+   }
+   else if (id == PUSH_DEFAULT)
+   {
+      if (is_session_browser)
+         extensions = menu_session_setup_supported_exts();
+      else
+      {
+         if (menu_setting_get_browser_selection_type(info->setting) != ST_DIR)
+            extensions = runloop_state_get_ptr()->system.info.valid_extensions;
+         if (!extensions || !*extensions)
+            extensions = info->exts;
+      }
+   }
+   else if (id == PUSH_DETECT_CORE_LIST || id == PUSH_ARCHIVE_OPEN_DETECT_CORE)
+   {
+      if (settings->bools.filter_by_current_core)
+         extensions = runloop_state_get_ptr()->system.info.valid_extensions;
+      if (!extensions || !*extensions)
+      {
+         core_info_list_t *list = NULL;
+         core_info_get_list(&list);
+         extensions = list ? list->all_ext : NULL;
+      }
+   }
+
+   /* Manual scans replace the filter outright. Browse Archive needs at
+    * most "cfg". Other browsers merge fixed media types with one source. */
+   if (manual)
+      ext_size = manual_exts ? strlen(manual_exts) + 1 : 1;
+   else if (id == PUSH_ARCHIVE_OPEN)
+      ext_size = sizeof("cfg");
+   else
+   {
+      size_t len = extensions ? strlen(extensions) : 0;
+      if (len > (size_t)-1 - 2048)
+         return -1;
+      ext_size = 2048 + len;
+   }
+#if TARGET_OS_IPHONE
+   if ((id == PUSH_ARCHIVE_OPEN_DETECT_CORE || id == PUSH_ARCHIVE_OPEN)
+         && ext_size < PATH_MAX_LENGTH)
+      ext_size = PATH_MAX_LENGTH;
+#endif
+   if (!(ext_filter = (char*)malloc(ext_size)))
+      return -1;
+
+   if (id == PUSH_ARCHIVE_OPEN_DETECT_CORE || id == PUSH_ARCHIVE_OPEN)
+   {
+      char *tmp_str = (char*)malloc(PATH_MAX_LENGTH);
+      if (!tmp_str)
+      {
+         free(ext_filter);
+         return -1;
+      }
+      tmp_str[0] = '\0';
       /* scratch_buf may already be a full VFS URL (smb://...); do not
        * join that onto the parent directory. */
       if (path_is_absolute(menu->scratch_buf))
@@ -401,7 +439,7 @@ static int general_push(menu_displaylist_info_t *info,
       else
       {
 #if TARGET_OS_IPHONE
-         char *tmp_path = gb->tmp_path;
+         char *tmp_path = ext_filter; /* Unused until the path is complete. */
          fill_pathname_expand_special(tmp_path,
                menu->scratch2_buf, PATH_MAX_LENGTH);
          fill_pathname_join_special(tmp_str, tmp_path,
@@ -414,82 +452,49 @@ static int general_push(menu_displaylist_info_t *info,
 
       if (info->path)
          free(info->path);
-      info->path      = strdup(tmp_str);
+      info->path = tmp_str;
    }
 
-   info->type_default = FILE_TYPE_PLAIN;
-   if (id != PUSH_DETECT_CORE_LIST)
-      info->setting   = menu_setting_find_enum(info->enum_idx);
-
    ext_filter[0] = '\0';
+
+   /* Browse Archive lists every member except in the overlay picker. */
+   if (id == PUSH_ARCHIVE_OPEN && filebrowser_get_type() != FILEBROWSER_SELECT_OVERLAY)
+   {
+      free(info->exts);
+      info->exts = NULL;
+   }
+   if (manual)
+   {
+      if (manual_exts)
+      {
+         strlcpy(ext_filter, manual_exts, ext_size);
+         string_replace_all_chars(ext_filter, ' ', '|');
+      }
+      goto filter_ready;
+   }
 
    switch (id)
    {
       case PUSH_ARCHIVE_OPEN:
          /* Overlay picker still wants only .cfg inside the archive. */
          if (filebrowser_get_type() == FILEBROWSER_SELECT_OVERLAY)
-            string_ext_list_merge_dedup(ext_filter, &_len, ext_size, "cfg");
-         else
-         {
-            /* Browse Archive from Load Content uses this push (not
-             * DETECT_CORE).  Seeding only the current core's extensions
-             * — or worse, leaving the list empty so the multimedia
-             * blocks below fill it with image/audio types — hides ROM
-             * members (e.g. .smc in a zip under a nes/ folder) and
-             * presents an empty list.  List every member; core choice
-             * still happens when the user selects a file. */
-            if (info->exts)
-            {
-               free(info->exts);
-               info->exts = NULL;
-            }
-         }
+            memcpy(ext_filter, "cfg", sizeof("cfg"));
          break;
       case PUSH_DEFAULT:
+         if (extensions && *extensions)
          {
-            const char *valid_extensions     = NULL;
-
-            if (is_session_browser)
-               valid_extensions = session_exts;
-            else if (menu_setting_get_browser_selection_type(info->setting) != ST_DIR)
-            {
-               struct retro_system_info *sysinfo = &runloop_state_get_ptr()->system.info;
-               if (    sysinfo 
-                   &&  sysinfo->valid_extensions 
-                   && *sysinfo->valid_extensions)
-                  valid_extensions = sysinfo->valid_extensions;
-            }
-
-            if (!valid_extensions && !is_session_browser)
-               valid_extensions = info->exts;
-
-            if (valid_extensions && *valid_extensions)
-            {
-               string_ext_list_merge_dedup(ext_filter, &_len, ext_size, valid_extensions);
+            string_ext_list_merge_dedup(ext_filter, &_len, ext_size, extensions);
 #ifdef HAVE_RMODTRACKER
-               if (!is_session_browser)
-                  string_ext_list_merge_dedup(ext_filter, &_len, ext_size, "s3m|mod|xm");
+            if (!is_session_browser)
+               string_ext_list_merge_dedup(ext_filter, &_len, ext_size, "s3m|mod|xm");
 #endif
-            }
          }
          break;
       case PUSH_ARCHIVE_OPEN_DETECT_CORE:
       case PUSH_DETECT_CORE_LIST:
          {
-            struct retro_system_info *sysinfo =
-               &runloop_state_get_ptr()->system.info;
-            bool filter_by_current_core       = settings->bools.filter_by_current_core;
-
-            if (sysinfo && sysinfo->valid_extensions && *sysinfo->valid_extensions
-                && filter_by_current_core)
-               string_ext_list_merge_dedup(ext_filter, &_len, ext_size, sysinfo->valid_extensions);
-            else
-            {
-               core_info_list_t *list = NULL;
-               core_info_get_list(&list);
-               if (list && *list->all_ext)
-                  string_ext_list_merge_dedup(ext_filter, &_len, ext_size, list->all_ext);
-            }
+            if (extensions && *extensions)
+               string_ext_list_merge_dedup(ext_filter, &_len, ext_size, extensions);
 #if defined(HAVE_AUDIOMIXER)
             if (multimedia_builtin_mediaplayer_enable)
             {
@@ -607,25 +612,14 @@ static int general_push(menu_displaylist_info_t *info,
    }
 #endif
 
-   /* Content Location lists what the scan reads: in Custom its
-    * extensions, in Automatic every file */
-   if (string_is_equal(info->label, MENU_ENUM_LABEL_MANUAL_CONTENT_SCAN_DIR_STR))
-   {
-      if (manual_content_scan_get_scan_method_enum() == MANUAL_CONTENT_SCAN_METHOD_CUSTOM)
-         strlcpy(ext_filter, manual_content_scan_get_file_exts(), ext_size);
-      else
-         ext_filter[0] = '\0';
-      string_replace_all_chars(ext_filter, ' ', '|');
-   }
-
+filter_ready:
    if (*ext_filter)
    {
-      if (info->exts)
-         free(info->exts);
-      info->exts = strdup(ext_filter);
+      free(info->exts);
+      info->exts = ext_filter;
    }
-
-   free(gb);
+   else
+      free(ext_filter);
    return deferred_push_dlist(info, state, settings);
 }
 
