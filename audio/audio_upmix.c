@@ -2337,18 +2337,23 @@ bool audio_upmix_widen_canonical(float *out, const int16_t *in,
 #endif
 
 #ifdef __SSE2__
-bool audio_upmix_widen_canonical(float *out, const int16_t *in,
+#if defined(__GNUC__)
+__attribute__((always_inline))
+#endif
+static INLINE void upmix_widen_frames_sse2(float *out, const int16_t *in,
       size_t frames, unsigned channels, uint32_t layout)
 {
    const __m128 zero = _mm_setzero_ps();
    const __m128 scale = _mm_set1_ps(1.0f / 2147483648.0f);
    size_t f;
-   if (!audio_upmix_simd_enabled || !upmix_canonical_layout(channels, layout))
-      return false;
+#if defined(__GNUC__) && !defined(__clang__) && __GNUC__ >= 8
+#pragma GCC unroll 2
+#endif
    for (f = 0; f < frames; f++, in += channels, out += AUDIO_PIPE_CANON_CHANNELS)
    {
       /* Shift signed PCM into the high half of each lane before scaling. */
-      __m128i pcm = _mm_loadl_epi64((const __m128i*)in);
+      __m128i pcm = channels == 8 ? _mm_loadu_si128((const __m128i*)in)
+         : _mm_loadl_epi64((const __m128i*)in);
       __m128 first = _mm_mul_ps(scale, _mm_cvtepi32_ps(
                _mm_unpacklo_epi16(_mm_setzero_si128(), pcm)));
       __m128 back, side = zero;
@@ -2360,31 +2365,47 @@ bool audio_upmix_widen_canonical(float *out, const int16_t *in,
       else
       {
          if (channels == 8)
-            pcm = _mm_loadl_epi64((const __m128i*)(in + 4));
+            pcm = _mm_unpackhi_epi16(_mm_setzero_si128(), pcm);
          else
          {
             int32_t pair;
             memcpy(&pair, in + 4, sizeof(pair));
-            pcm = _mm_cvtsi32_si128(pair);
+            pcm = _mm_unpacklo_epi16(_mm_setzero_si128(), _mm_cvtsi32_si128(pair));
          }
-         back = _mm_mul_ps(scale, _mm_cvtepi32_ps(
-                  _mm_unpacklo_epi16(_mm_setzero_si128(), pcm)));
+         back = _mm_mul_ps(scale, _mm_cvtepi32_ps(pcm));
          if (channels == 8)
          {
-            side = _mm_movehl_ps(zero, back);
+            side = _mm_movehl_ps(back, zero);
             back = _mm_movelh_ps(back, zero);
          }
          else if (layout == AUDIO_LAYOUT_5POINT1_SURROUND)
          {
-            side = back;
+            side = _mm_movelh_ps(zero, back);
             back = zero;
          }
       }
       _mm_storeu_ps(out, first);
       _mm_storeu_ps(out + 4, back);
-      out[8] = 0.0f;
-      _mm_storel_epi64((__m128i*)(out + 9), _mm_castps_si128(side));
+      /* Slot seven is silent in every supported layout. Overlap it
+       * to clear slot eight and write the side pair in one store. */
+      _mm_storeu_ps(out + 7, side);
    }
+}
+
+bool audio_upmix_widen_canonical(float *out, const int16_t *in,
+      size_t frames, unsigned channels, uint32_t layout)
+{
+   if (!audio_upmix_simd_enabled || !upmix_canonical_layout(channels, layout))
+      return false;
+   /* Specialize the loads and speaker placement before entering the loop. */
+   if (channels == 4)
+      upmix_widen_frames_sse2(out, in, frames, 4, AUDIO_LAYOUT_QUAD);
+   else if (channels == 8)
+      upmix_widen_frames_sse2(out, in, frames, 8, AUDIO_LAYOUT_7POINT1);
+   else if (layout == AUDIO_LAYOUT_5POINT1_SURROUND)
+      upmix_widen_frames_sse2(out, in, frames, 6, AUDIO_LAYOUT_5POINT1_SURROUND);
+   else
+      upmix_widen_frames_sse2(out, in, frames, 6, AUDIO_LAYOUT_5POINT1);
    return true;
 }
 
