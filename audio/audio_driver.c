@@ -4117,6 +4117,14 @@ static INLINE bool audio_driver_copy_matching_extra(void *dev, const void *input
    return true;
 }
 
+/* In a 7.1 extras frame, FC/LFE precede the back and side pairs. */
+static INLINE bool audio_driver_is_71_to_51(unsigned ch, unsigned och,
+      uint32_t pos, uint32_t layout)
+{
+   return ch == 6 && och == 6 && pos == (AUDIO_LAYOUT_7POINT1 & ~AUDIO_LAYOUT_STEREO)
+         && (layout == AUDIO_LAYOUT_5POINT1 || layout == AUDIO_LAYOUT_5POINT1_SURROUND);
+}
+
 /* @dev holds frames [@first, @first + @frames) of the flush */
 static void audio_driver_extra_merge_layout_f32(audio_driver_state_t *audio_st,
       float *dev, size_t first, size_t frames, uint32_t into_layout,
@@ -4134,6 +4142,20 @@ static void audio_driver_extra_merge_layout_f32(audio_driver_state_t *audio_st,
          || audio_driver_copy_51_to_71(dev, audio_st->extra.read_f,
             first, frames, sizeof(float), ch, och, pos, dev_layout)))
       return;
+   if (!audio_st->extra.res_int16 && audio_driver_is_71_to_51(ch, och, pos, dev_layout))
+   {
+      unsigned keep = dev_layout == AUDIO_LAYOUT_5POINT1 ? 2 : 4;
+      unsigned fold = 6 - keep;
+      for (f = 0; f < frames; f++, dev += 6)
+      {
+         const float *e = audio_st->extra.read_f + (first + f) * 6;
+         dev[0] += e[fold] * 0.70710678f;
+         dev[1] += e[fold + 1] * 0.70710678f;
+         memcpy(dev + 2, e, 2 * sizeof(*dev));
+         memcpy(dev + 4, e + keep, 2 * sizeof(*dev));
+      }
+      return;
+   }
    /* each extra: its slot in the extras frame, and where it goes */
    for (bit = 2; bit < 11; bit++)
    {
@@ -4204,6 +4226,24 @@ static void audio_driver_extra_merge_s16(audio_driver_state_t *audio_st,
          || audio_driver_copy_51_to_71(dev, audio_st->extra.read_i,
             first, frames, sizeof(int16_t), ch, och, pos, dev_layout))
       return;
+   if (audio_driver_is_71_to_51(ch, och, pos, dev_layout))
+   {
+      unsigned keep = dev_layout == AUDIO_LAYOUT_5POINT1 ? 2 : 4;
+      unsigned fold = 6 - keep;
+      for (f = 0; f < frames; f++, dev += 6)
+      {
+         const int16_t *e = audio_st->extra.read_i + (first + f) * 6;
+         unsigned k;
+         for (k = 0; k < 2; k++)
+         {
+            int32_t v = dev[k] + (((int32_t)e[fold + k] * 23170 + 16384) >> 15);
+            dev[k] = (int16_t)(v > 32767 ? 32767 : v < -32768 ? -32768 : v);
+         }
+         memcpy(dev + 2, e, 2 * sizeof(*dev));
+         memcpy(dev + 4, e + keep, 2 * sizeof(*dev));
+      }
+      return;
+   }
    for (bit = 2; bit < 11; bit++)
    {
       uint32_t p = 1u << bit, to = p;
