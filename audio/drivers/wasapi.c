@@ -3330,10 +3330,24 @@ static void wasapi_device_list_free(void *u, void *slp)
       string_list_free(sl);
 }
 
+/* Report free bytes across the FIFO and the shared endpoint. */
+static size_t wasapi_shared_write_avail(wasapi_t *w, size_t ring_room)
+{
+   UINT32 padding;
+   if (!wasapi_shared_padding(w, &padding))
+   {
+#ifdef HAVE_THREADS
+      return ring_room;
+#else
+      return 0;
+#endif
+   }
+   return ring_room + (w->engine_buffer_size - padding * w->frame_size);
+}
+
 static size_t wasapi_write_avail(void *wh)
 {
-   wasapi_t *w    = (wasapi_t*)wh;
-   UINT32 padding = 0;
+   wasapi_t *w = (wasapi_t*)wh;
 
    if (w->flags & WASAPI_FLG_EXCLUSIVE)
    {
@@ -3354,26 +3368,7 @@ static size_t wasapi_write_avail(void *wh)
       }
       return wasapi_room_at_capacity(w, w->fifo_size);
    }
-#ifdef HAVE_THREADS
-   {
-      size_t room = wasapi_room_at_capacity(w, w->fifo_size);
-      if (!wasapi_shared_padding(w, &padding))
-         return room;
-      return room + (w->engine_buffer_size - padding * w->frame_size);
-   }
-#endif
-   if (!wasapi_shared_padding(w, &padding))
-      return 0;
-   /* Free space across the whole pipeline the writer can fill:
-    * free fifo bytes plus free engine-buffer bytes.  The previous
-    * form added GetCurrentPadding() directly - a frame count
-    * (1/8 scale for float frames) added to a byte count, and a
-    * measure of *queued* data rather than free space, so a fuller
-    * engine reported more room.  Rate control consumed that as a
-    * mis-scaled, inverted, period-rate noise term in its occupancy
-    * measurement. */
-   return wasapi_ring_room(w)
-         + (w->engine_buffer_size - padding * w->frame_size);
+   return wasapi_shared_write_avail(w, wasapi_room_at_capacity(w, w->fifo_size));
 }
 
 /* Lets the fifo take a whole pass of the frontend's past fifo_size:
@@ -3496,9 +3491,11 @@ static size_t wasapi_wait_writable(void *wh, size_t len)
             return 0;
       return room;
    }
-   if (!wasapi_ring_room(w))
    {
-      size_t engine_room, ring_room;
+      size_t engine_room, ring_room = wasapi_ring_room(w);
+      (void)len;
+      if (ring_room)
+         return wasapi_shared_write_avail(w, ring_room);
       for (;;)
       {
          /* An earlier wait may already have consumed the event while
@@ -3512,8 +3509,6 @@ static size_t wasapi_wait_writable(void *wh, size_t len)
             return 0;
       }
    }
-   (void)len;
-   return wasapi_write_avail(w);
 #endif
 }
 
