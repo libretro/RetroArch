@@ -4128,6 +4128,13 @@ static INLINE bool audio_driver_copy_matching_extra(void *dev, const void *input
    return true;
 }
 
+static INLINE bool audio_driver_is_71_to_quad(unsigned ch, unsigned och,
+      uint32_t pos, uint32_t layout)
+{
+   return layout == AUDIO_LAYOUT_QUAD && och == 4 && ch == 6 &&
+         pos == (AUDIO_LAYOUT_7POINT1 & ~AUDIO_LAYOUT_STEREO);
+}
+
 static INLINE bool audio_driver_is_51_to_quad(unsigned ch, unsigned och,
       uint32_t pos, uint32_t layout)
 {
@@ -4214,6 +4221,36 @@ static void audio_driver_extra_merge_layout_f32(audio_driver_state_t *audio_st,
          center *= 0.70710678f;
          dev[0] += center;
          dev[1] += center;
+      }
+      return;
+   }
+   if (audio_driver_is_71_to_quad(ch, och, pos, dev_layout))
+   {
+      for (f = 0; f < frames; f++, dev += 4)
+      {
+         size_t base = (first + f) * 6;
+         float center, left, right;
+         if (audio_st->extra.res_int16)
+         {
+            const int16_t *src = audio_st->extra.read_i + base;
+            const float scale = 1.0f / 32768.0f;
+            center = src[0] * scale;
+            left = src[4] * scale;
+            right = src[5] * scale;
+            dev[2] = src[2] * scale;
+            dev[3] = src[3] * scale;
+         }
+         else
+         {
+            const float *src = audio_st->extra.read_f + base;
+            center = src[0];
+            left = src[4];
+            right = src[5];
+            memcpy(dev + 2, src + 2, 2 * sizeof(*dev));
+         }
+         center *= 0.70710678f;
+         dev[0] = (dev[0] + center) + left * 0.70710678f;
+         dev[1] = (dev[1] + center) + right * 0.70710678f;
       }
       return;
    }
@@ -4325,6 +4362,24 @@ static void audio_driver_extra_merge_s16(audio_driver_state_t *audio_st,
          for (k = 0; k < 2; k++)
          {
             int32_t v = dev[k] + center;
+            dev[k] = (int16_t)(v > 32767 ? 32767 : v < -32768 ? -32768 : v);
+         }
+         memcpy(dev + 2, e + 2, 2 * sizeof(*dev));
+      }
+      return;
+   }
+   if (audio_driver_is_71_to_quad(ch, och, pos, dev_layout))
+   {
+      for (f = 0; f < frames; f++, dev += 4)
+      {
+         const int16_t *e = audio_st->extra.read_i + (first + f) * 6;
+         int32_t center = ((int32_t)e[0] * 23170 + 16384) >> 15;
+         for (k = 0; k < 2; k++)
+         {
+            /* The center contribution clips before the side is added. */
+            int32_t v = dev[k] + center;
+            v = v > 32767 ? 32767 : v < -32768 ? -32768 : v;
+            v += ((int32_t)e[4 + k] * 23170 + 16384) >> 15;
             dev[k] = (int16_t)(v > 32767 ? 32767 : v < -32768 ? -32768 : v);
          }
          memcpy(dev + 2, e + 2, 2 * sizeof(*dev));

@@ -1122,8 +1122,39 @@ static void check_51_to_quad(void)
    }
 }
 
+static void check_71_to_quad(void)
+{
+   static audio_driver_state_t st;
+   int16_t input[] = { 0, 0, 0, 0, 0, 0,
+      512, 32767, 11, -22, -512, 512, -512, -32768, 33, -44, -512, 512 };
+   int16_t out[] = { 32700, 32200, 0, 0, -32200, -32700, 0, 0 };
+   const int16_t expected[] = { 32405, 32767, 11, -22, -32768, -32406, 33, -44 };
+   float src[18], native[8] = {0}, converted[8] = {0};
+   float delta = (512.0f / 32768.0f) * .70710678f;
+   unsigned i;
+   for (i = 0; i < 18; i++)
+      src[i] = input[i] / 32768.0f;
+   st.extra.read_i = input;
+   st.extra.read_f = src;
+   st.extra.channels = 6;
+   st.extra.positions = AUDIO_LAYOUT_7POINT1 & ~AUDIO_LAYOUT_STEREO;
+   st.out_layout = AUDIO_LAYOUT_QUAD;
+   st.out_channels = 4;
+   audio_driver_extra_merge_s16(&st, out, 1, 2);
+   CHECK(!memcmp(out, expected, sizeof(expected)));
+   audio_driver_extra_merge_f32(&st, native, 1, 2);
+   st.extra.res_int16 = true;
+   audio_driver_extra_merge_f32(&st, converted, 1, 2);
+   CHECK(!memcmp(native, converted, sizeof(native)));
+   CHECK(native[0] == 0 && native[1] == 2 * delta);
+   CHECK(native[4] == -2 * delta && native[5] == 0);
+   CHECK(native[2] == src[8] && native[3] == src[9]);
+   CHECK(native[6] == src[14] && native[7] == src[15]);
+}
+
 int main(void)
 {
+   check_71_to_quad();
    check_51_to_quad();
    check_71_to_51_merge();
    check_surround_to_71_merge();
