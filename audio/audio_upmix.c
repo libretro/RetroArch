@@ -1254,7 +1254,10 @@ static INLINE __m128i upmix_narrow_four(__m128 input)
    __m128 v = _mm_mul_ps(input, _mm_set1_ps(32768.0f));
    __m128 bias;
    __m128i samples;
-   v = _mm_and_ps(v, _mm_cmpord_ps(v, v));
+   /* Floating-point self-comparisons may disappear under fast-math. */
+   __m128i magnitude = _mm_and_si128(_mm_castps_si128(v), _mm_set1_epi32(INT32_MAX));
+   __m128i nan_mask = _mm_cmpgt_epi32(magnitude, _mm_set1_epi32(0x7f800000));
+   v = _mm_andnot_ps(_mm_castsi128_ps(nan_mask), v);
    bias = _mm_or_ps(_mm_and_ps(v, _mm_castsi128_ps(_mm_set1_epi32(INT32_MIN))),
          _mm_set1_ps(0.5f));
    v = _mm_min_ps(_mm_add_ps(v, bias), _mm_set1_ps(32767.0f));
@@ -1349,6 +1352,48 @@ void audio_upmix_discrete_s16(audio_upmix_t *up, int16_t *out,
 }
 
 #ifdef __SSE2__
+/* Each canonical frame holds eight low slots, an unused back-centre
+ * slot, then the side pair. The input is packed in speaker order. */
+bool audio_upmix_narrow_canonical(int16_t *out, const float *in,
+      size_t frames, unsigned channels, uint32_t layout)
+{
+   const __m128i zero = _mm_setzero_si128();
+   size_t f;
+   if (!((channels == 4 && layout == AUDIO_LAYOUT_QUAD) ||
+         (channels == 6 && (layout == AUDIO_LAYOUT_5POINT1 ||
+                            layout == AUDIO_LAYOUT_5POINT1_SURROUND)) ||
+         (channels == 8 && layout == AUDIO_LAYOUT_7POINT1)))
+      return false;
+   for (f = 0; f < frames; f++, in += channels, out += AUDIO_PIPE_CANON_CHANNELS)
+   {
+      __m128i first = upmix_narrow_four(_mm_loadu_ps(in));
+      __m128i low;
+      int32_t sides = 0;
+      if (channels == 4)
+         low = _mm_unpacklo_epi32(_mm_packs_epi32(first, zero), zero);
+      else
+      {
+         __m128 tail = channels == 8 ? _mm_loadu_ps(in + 4)
+               : _mm_castsi128_ps(_mm_loadl_epi64((const __m128i*)(in + 4)));
+         low = _mm_packs_epi32(first, upmix_narrow_four(tail));
+         if (layout == AUDIO_LAYOUT_5POINT1_SURROUND)
+         {
+            sides = _mm_cvtsi128_si32(_mm_srli_si128(low, 8));
+            low = _mm_unpacklo_epi64(low, zero);
+         }
+         else if (channels == 8)
+         {
+            sides = _mm_cvtsi128_si32(_mm_srli_si128(low, 12));
+            low = _mm_srli_si128(_mm_slli_si128(low, 4), 4);
+         }
+      }
+      _mm_storeu_si128((__m128i*)out, low);
+      out[8] = 0;
+      memcpy(out + 9, &sides, sizeof(sides));
+   }
+   return true;
+}
+
 static void audio_upmix_narrow_quad(int16_t *out, const int16_t *in,
       const float *extras, unsigned stride, size_t frames)
 {

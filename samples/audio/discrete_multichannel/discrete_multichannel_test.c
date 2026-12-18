@@ -1955,6 +1955,47 @@ static void pending_lifecycle_case(bool floating)
    config_get_ptr()->bools.audio_sync = sync;
 }
 
+static void canonical_narrow_case(void)
+{
+   static const unsigned layouts[] = { AUDIO_LAYOUT_QUAD, AUDIO_LAYOUT_5POINT1,
+      AUDIO_LAYOUT_5POINT1_SURROUND, AUDIO_LAYOUT_7POINT1, AUDIO_LAYOUT_STEREO };
+   static const uint32_t bits[] = { 0x7fc01234u, 0x7f800000u, 0xff800000u,
+      0x37800000u, 0xb7800000u, 0x3f800000u, 0xbf800000u, 0x3e800000u,
+      0xbe800000u, 0x7fa12345u, 0x80000000u };
+   float input[17 * 8 + 1];
+   int16_t output[17 * AUDIO_PIPE_CANON_CHANNELS + 2], packed[17 * 8];
+   unsigned l, n, i;
+   for (i = 1; i < sizeof(input) / sizeof(input[0]); i++)
+      memcpy(input + i, bits + i % (sizeof(bits) / sizeof(bits[0])), sizeof(float));
+   for (l = 0; l < sizeof(layouts) / sizeof(layouts[0]); l++)
+   {
+      unsigned slots[8], channels = 0;
+      for (i = 0; i < AUDIO_PIPE_CANON_CHANNELS; i++)
+         if (layouts[l] & (1u << i))
+            slots[channels++] = i;
+      for (n = 0; n <= 17; n++)
+      {
+         unsigned f;
+         memset(output, 0x5a, sizeof(output));
+         convert_float_to_s16(packed, input + 1, n * channels);
+         audio_driver_pipe_narrow_mapped(output + 1, input + 1, n, channels,
+               AUDIO_PIPE_CANON_CHANNELS, layouts[l], slots);
+         CHECK(output[0] == 0x5a5a && output[1 + n * AUDIO_PIPE_CANON_CHANNELS] == 0x5a5a,
+               "canonical narrowing crossed reservation");
+         for (f = 0; f < n; f++)
+         {
+            unsigned c = 0;
+            for (i = 0; i < AUDIO_PIPE_CANON_CHANNELS; i++)
+            {
+               int16_t expected = layouts[l] & (1u << i) ? packed[f * channels + c++] : 0;
+               CHECK(output[1 + f * AUDIO_PIPE_CANON_CHANNELS + i] == expected,
+                     "canonical narrowing changed PCM or padding");
+            }
+         }
+      }
+   }
+}
+
 static void canonical_prefix_case(void)
 {
    static uint8_t input[1024 * 8 * sizeof(float) + 2];
@@ -3414,6 +3455,7 @@ int main(void)
    RUN("suspended", suspended_multichannel_case(false, true));
    RUN("suspended", suspended_multichannel_case(true, false));
    RUN("suspended", suspended_multichannel_case(false, false));
+   RUN("prefix", canonical_narrow_case());
    RUN("prefix", canonical_prefix_case());
    RUN("pending", pending_lifecycle_case(false));
    RUN("pending", pending_lifecycle_case(true));

@@ -9885,8 +9885,16 @@ static void audio_driver_pipe_map(void *dst, const void *src, size_t frames,
  * the ascending speaker slots expand toward higher addresses, so
  * filling them from the end preserves every unread packed sample. */
 static void audio_driver_pipe_narrow_mapped(int16_t *dst, const float *src,
-      size_t frames, unsigned channels, unsigned pc, const unsigned *slots)
+      size_t frames, unsigned channels, unsigned pc, unsigned layout,
+      const unsigned *slots)
 {
+#ifdef __SSE2__
+   if (pc == AUDIO_PIPE_CANON_CHANNELS &&
+         audio_upmix_narrow_canonical(dst, src, frames, channels, layout))
+      return;
+#else
+   (void)layout;
+#endif
    convert_float_to_s16(dst, src, frames * channels);
    while (frames)
    {
@@ -9927,7 +9935,7 @@ static size_t audio_driver_pipe_write_mapped(audio_driver_state_t *audio_st,
       {
          if (layout && floating && !audio_st->pipe_float)
             audio_driver_pipe_narrow_mapped((int16_t*)dst, (const float*)src,
-                  n, channels, pc, slots);
+                  n, channels, pc, layout, slots);
          else
             audio_driver_pipe_map(dst, src, n, channels, pc, layout, slots,
                   floating, audio_st->pipe_float);
