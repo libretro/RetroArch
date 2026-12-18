@@ -157,7 +157,7 @@ int main(void)
          {
             audio_stretch_t *s = audio_stretch_new(rates[r], channels[ch], lane, 1);
             if (!s) return 2;
-            for (head = 0; head < (s->channels == 1 ? 7u : 3u); head++)
+            for (head = 0; head < 7; head++)
                for (next = 0; next < 3; next++)
                   for (pattern = 0; pattern < 5; pattern++)
                   {

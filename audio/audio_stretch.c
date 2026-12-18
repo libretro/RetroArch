@@ -154,6 +154,26 @@ static void astretch_select_correlation(audio_stretch_t *s, uint64_t features)
       s->correlation.s16 = astretch_corr_i_scalar;
 }
 
+/* Each span is contiguous in frames, so the inner loop only strides
+ * over channels. The search and reference buffers never alias input. */
+static INLINE void astretch_gather(const audio_stretch_t *s, void *dst,
+      const void *src, unsigned selected, unsigned frames)
+{
+   unsigned f;
+   if (s->is_float)
+   {
+      const float *in = (const float*)src + selected;
+      for (f = 0; f < frames; f++)
+         ((float*)dst)[f] = in[f * s->channels];
+   }
+   else
+   {
+      const int16_t *in = (const int16_t*)src + selected;
+      for (f = 0; f < frames; f++)
+         ((int16_t*)dst)[f] = in[f * s->channels];
+   }
+}
+
 static unsigned astretch_search(audio_stretch_t *s)
 {
    unsigned c, f, selected = 0, begin, end, candidate, best, distance;
@@ -218,22 +238,17 @@ static unsigned astretch_search(audio_stretch_t *s)
    }
    else
    {
-      seed = (const char*)search + (best - begin) * (s->is_float ? sizeof(float) : sizeof(int16_t));
-      for (f = 0; f < frames; f++)
-      {
-         if (s->is_float)
-            ((float*)s->search)[f] = ((const float*)s->ring)[index * s->channels + selected];
-         else
-            ((int16_t*)s->search)[f] = ((const int16_t*)s->ring)[index * s->channels + selected];
-         if (++index == s->capacity) index = 0;
-      }
-      for (f = 0; f < s->hop; f++)
-      {
-         if (s->is_float)
-            ((float*)s->reference)[f] = ((const float*)s->overlap)[f * s->channels + selected];
-         else
-            ((int16_t*)s->reference)[f] = ((const int16_t*)s->overlap)[f * s->channels + selected];
-      }
+      size_t sample = s->is_float ? sizeof(float) : sizeof(int16_t);
+      unsigned first = s->capacity - index;
+      if (first > frames)
+         first = frames;
+      seed = (const char*)search + (best - begin) * sample;
+      astretch_gather(s, s->search,
+            (const char*)s->ring + index * s->frame_bytes, selected, first);
+      if (first < frames)
+         astretch_gather(s, (char*)s->search + first * sample,
+               s->ring, selected, frames - first);
+      astretch_gather(s, s->reference, s->overlap, selected, s->hop);
    }
    /* Seed at the nominal position so silence/equal scores cannot drift. */
    if (s->is_float)
