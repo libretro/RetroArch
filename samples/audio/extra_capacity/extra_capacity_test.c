@@ -435,6 +435,9 @@ static void check_direct_pair(void)
 
 static void check_multichannel_alignment(bool hq)
 {
+   static float core_f[127 * 10];
+   static int16_t core_i[127 * 10];
+   struct audio_record_source core = {0};
    static audio_driver_state_t st;
    static float source_f[8][127], expected_f[8][512];
    static int16_t source_i[8][127], expected_i[8][512];
@@ -472,6 +475,11 @@ static void check_multichannel_alignment(bool hq)
                size_t frames = counts[pass] > 127 ? 127 : counts[pass];
                size_t produced = 0, bytes, tail;
                unsigned before = heap_calls;
+               core.channels = ch + 2;
+               core.frames = frames;
+               core.floating = source_float;
+               core.data = source_float ? (const void*)core_f : (const void*)core_i;
+               st.record_source = (pass & 1) ? &core : NULL;
                if (st.extra.in_f) memset(st.extra.in_f, 0x5a, 127 * ch * sizeof(float));
                if (st.extra.in_i) memset(st.extra.in_i, 0x5a, 127 * ch * sizeof(int16_t));
                for (c = 0; c < ch; c++)
@@ -480,7 +488,12 @@ static void check_multichannel_alignment(bool hq)
                      int value = (int)((i * 997 + c * 7919 + pass * 3571) % 65536) - 32768;
                      source_i[c][i] = (int16_t)value;
                      source_f[c][i] = value / 24576.0f;
-                     if (source_float) st.extra.in_f[i * ch + c] = source_f[c][i];
+                     if (st.record_source)
+                     {
+                        core_f[i * core.channels + 2 + c] = source_f[c][i];
+                        core_i[i * core.channels + 2 + c] = source_i[c][i];
+                     }
+                     else if (source_float) st.extra.in_f[i * ch + c] = source_f[c][i];
                      else st.extra.in_i[i * ch + c] = source_i[c][i];
                   }
                /* Separate planar sources keep the oracle independent of
@@ -534,6 +547,14 @@ static void check_multichannel_alignment(bool hq)
                memset(lane ? (void*)st.extra.out_i : (void*)st.extra.out_f, 0xa5, bytes);
                st.extra.pending = true;
                audio_driver_extra_resample(&st, ratios[pass], counts[pass], false);
+               if (st.record_source && ch != 2 && !(lane && source_float))
+               {
+                  const unsigned char *unused = source_float
+                        ? (const unsigned char*)st.extra.in_f : (const unsigned char*)st.extra.in_i;
+                  for (i = 0; i < frames * ch * (source_float ? sizeof(float) : sizeof(int16_t)); i++)
+                     CHECK(unused[i] == 0x5a);
+               }
+               st.record_source = NULL;
                CHECK(!st.extra.pending && st.extra.out_frames == produced);
                CHECK(heap_calls == before);
                for (c = 0; c < ch; c++)

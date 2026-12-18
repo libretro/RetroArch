@@ -1827,6 +1827,10 @@ static void audio_driver_extra_resample(audio_driver_state_t *audio_st,
    bool int16_path = audio_st->extra.res_int16;
    unsigned i, ch = audio_st->extra.channels;
    size_t f, out_frames = 0;
+   const struct audio_record_source *source = audio_st->record_source;
+   const float *input_f = audio_st->extra.in_f;
+   const int16_t *input_i = audio_st->extra.in_i;
+   unsigned stride = ch;
    if (!audio_st->extra.pending)
       return;
    audio_st->extra.read_int16 = int16_path;
@@ -1834,6 +1838,32 @@ static void audio_driver_extra_resample(audio_driver_state_t *audio_st,
    audio_st->extra.read_i = audio_st->extra.out_i;
    if (input_frames > audio_st->extra.in_frames)
       input_frames = audio_st->extra.in_frames;
+   /* The synchronous batch keeps the core frame alive through this
+    * flush. Gather pairs straight from it unless a contiguous input
+    * is required by bypass, the single pair, or bulk narrowing. */
+   if (source && source->channels == ch + 2 &&
+         source->floating == audio_st->extra.is_float)
+   {
+      if (input_frames > source->frames)
+         input_frames = source->frames;
+      if (bypass || ch == 2 || (int16_path && source->floating))
+      {
+         size_t sample = source->floating ? sizeof(float) : sizeof(int16_t);
+         uint8_t *dst = source->floating ? (uint8_t*)audio_st->extra.in_f
+                                        : (uint8_t*)audio_st->extra.in_i;
+         for (f = 0; f < input_frames; f++)
+            memcpy(dst + f * ch * sample, (const uint8_t*)source->data +
+                  (f * source->channels + 2) * sample, ch * sample);
+      }
+      else
+      {
+         stride = source->channels;
+         if (source->floating)
+            input_f = (const float*)source->data + 2;
+         else
+            input_i = (const int16_t*)source->data + 2;
+      }
+   }
    /* Keep the extra histories fresh while the front pair bypasses SRC.
     *
     * Only where there is a front resampler to borrow the entry point
@@ -1921,8 +1951,8 @@ static void audio_driver_extra_resample(audio_driver_state_t *audio_st,
          struct resampler_data_int16 d;
          for (f = 0; f < input_frames; f++)
          {
-            audio_st->extra.pair_in_i[2 * f]     = audio_st->extra.in_i[f * ch + c0];
-            audio_st->extra.pair_in_i[2 * f + 1] = audio_st->extra.in_i[f * ch + c1];
+            audio_st->extra.pair_in_i[2 * f]     = input_i[f * stride + c0];
+            audio_st->extra.pair_in_i[2 * f + 1] = input_i[f * stride + c1];
          }
          d.data_in       = audio_st->extra.pair_in_i;
          d.data_out      = audio_st->extra.pair_out_i;
@@ -1946,8 +1976,8 @@ static void audio_driver_extra_resample(audio_driver_state_t *audio_st,
          {
             for (f = 0; f < input_frames; f++)
             {
-               audio_st->extra.pair_in[2 * f]     = audio_st->extra.in_f[f * ch + c0];
-               audio_st->extra.pair_in[2 * f + 1] = audio_st->extra.in_f[f * ch + c1];
+               audio_st->extra.pair_in[2 * f]     = input_f[f * stride + c0];
+               audio_st->extra.pair_in[2 * f + 1] = input_f[f * stride + c1];
             }
          }
          else
@@ -1955,8 +1985,8 @@ static void audio_driver_extra_resample(audio_driver_state_t *audio_st,
             const float scale = 1.0f / 32768.0f;
             for (f = 0; f < input_frames; f++)
             {
-               audio_st->extra.pair_in[2 * f]     = audio_st->extra.in_i[f * ch + c0] * scale;
-               audio_st->extra.pair_in[2 * f + 1] = audio_st->extra.in_i[f * ch + c1] * scale;
+               audio_st->extra.pair_in[2 * f]     = input_i[f * stride + c0] * scale;
+               audio_st->extra.pair_in[2 * f + 1] = input_i[f * stride + c1] * scale;
             }
          }
          d.data_in       = audio_st->extra.pair_in;
@@ -11782,15 +11812,13 @@ static bool audio_driver_multi_pipe(audio_driver_state_t *audio_st,
    return true;
 }
 
-/* The non-threaded pipeline: the front pair to the fold buffer, the
- * rest to the extras; the front pair then goes through the classic
- * entry with the extras pending beside it, following whichever
- * resampler path the flush takes. */
+/* Only the fronts need splitting here. audio_driver_record_multi keeps
+ * the original batch available to the synchronous extra resampler. */
 static bool audio_driver_multi_split_f32(audio_driver_state_t *audio_st,
       const float *data, size_t frames, unsigned channels, unsigned layout)
 {
    unsigned ch = channels - 2;
-   size_t f; unsigned c;
+   size_t f;
    bool int16_path = audio_driver_mixer_use_s16(true);
    float *fronts;
    if (!audio_driver_multi_fold_room(audio_st, frames, sizeof(float)))
@@ -11802,8 +11830,6 @@ static bool audio_driver_multi_split_f32(audio_driver_state_t *audio_st,
    {
       fronts[2 * f]     = data[f * channels];
       fronts[2 * f + 1] = data[f * channels + 1];
-      for (c = 0; c < ch; c++)
-         audio_st->extra.in_f[f * ch + c] = data[f * channels + 2 + c];
    }
    audio_st->extra.pending = true;
    return true;
@@ -11813,7 +11839,7 @@ static bool audio_driver_multi_split_s16(audio_driver_state_t *audio_st,
       const int16_t *data, size_t frames, unsigned channels, unsigned layout)
 {
    unsigned ch = channels - 2;
-   size_t f; unsigned c;
+   size_t f;
    bool int16_path = audio_driver_mixer_use_s16(false);
    int16_t *fronts;
    if (!audio_driver_multi_fold_room(audio_st, frames, sizeof(int16_t)))
@@ -11825,8 +11851,6 @@ static bool audio_driver_multi_split_s16(audio_driver_state_t *audio_st,
    {
       fronts[2 * f]     = data[f * channels];
       fronts[2 * f + 1] = data[f * channels + 1];
-      for (c = 0; c < ch; c++)
-         audio_st->extra.in_i[f * ch + c] = data[f * channels + 2 + c];
    }
    audio_st->extra.pending = true;
    return true;
