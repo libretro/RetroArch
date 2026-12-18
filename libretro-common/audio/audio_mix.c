@@ -118,6 +118,30 @@ void audio_mix_volume_AVX(float *dst, const float *src, float vol, size_t sample
    for (; i < samples; i++)
       dst[i] += src[i] * vol;
 }
+
+AUDIO_MIX_TARGET("avx")
+#if defined(__GNUC__)
+__attribute__((noinline))
+#endif
+void audio_mix_s16_to_float_AVX(float *dst, const int16_t *src,
+      float scale, size_t samples)
+{
+   size_t i = 0;
+   __m256 gain = _mm256_set1_ps(scale);
+   for (; samples - i >= 8; i += 8)
+   {
+      __m128i pcm = _mm_loadu_si128((const __m128i*)(src + i));
+      __m128i sign = _mm_srai_epi16(pcm, 15);
+      __m256i wide = _mm256_insertf128_si256(
+            _mm256_castsi128_si256(_mm_unpacklo_epi16(pcm, sign)),
+            _mm_unpackhi_epi16(pcm, sign), 1);
+      __m256 value = _mm256_cvtepi32_ps(wide);
+      _mm256_storeu_ps(dst + i, _mm256_add_ps(_mm256_loadu_ps(dst + i),
+               _mm256_mul_ps(value, gain)));
+   }
+   for (; i < samples; i++)
+      dst[i] += src[i] * scale;
+}
 #endif
 
 #ifdef AUDIO_MIX_HAVE_SSE2

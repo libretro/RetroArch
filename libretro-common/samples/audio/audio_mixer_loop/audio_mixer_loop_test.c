@@ -82,6 +82,8 @@
 #include <string.h>
 
 #include <audio/audio_mixer.h>
+#include <audio/audio_mix.h>
+#include <features/features_cpu.h>
 #include <formats/audio.h>
 #ifdef HAVE_RAC3
 #include <formats/rac3.h>
@@ -654,6 +656,37 @@ static void pcm_fixture_end(void *user, size_t frames)
 static void pcm_fixture_release(void *user)
 { ((pcm_fixture_t*)user)->releases++; }
 
+#ifdef AUDIO_MIX_HAVE_AVX_TARGET
+static int check_pcm_avx(void)
+{
+   int16_t pcm[132];
+   float out[132];
+   unsigned i, n;
+   if (!(cpu_features_get() & RETRO_SIMD_AVX))
+      return 0;
+   for (i = 0; i < 132; i++)
+      pcm[i] = (int16_t)((int)(i * 991 % 65536) - 32768);
+   for (n = 0; n <= 130; n++)
+   {
+      for (i = 0; i < 132; i++)
+         out[i] = 0.25f;
+      audio_mix_s16_to_float_AVX(out + 1, pcm + 1, -0.75f / 32768.0f, n);
+      for (i = 0; i < 132; i++)
+      {
+         float expected = 0.25f;
+         if (i && i <= n)
+            expected += pcm[i] * (-0.75f / 32768.0f);
+         if (out[i] != expected)
+         {
+            printf("FAIL AVX PCM mix at length %u sample %u\n", n, i);
+            return 1;
+         }
+      }
+   }
+   return 0;
+}
+#endif
+
 static int check_pcm_source(void)
 {
    unsigned mode, i;
@@ -759,6 +792,9 @@ int main(void)
    audio_mixer_init(MIX_RATE);
    fails += check_float_clip();
    fails += check_pcm_source();
+#ifdef AUDIO_MIX_HAVE_AVX_TARGET
+   fails += check_pcm_avx();
+#endif
 
    current_case = "mix over audio";
    fails += check_mix_over();

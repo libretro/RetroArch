@@ -810,12 +810,9 @@ static bool one_shot_resample(const float* in, size_t samples_in,
 #ifdef AUDIO_MIX_HAVE_AVX2_TARGET
 static bool mix_has_avx2;
 #ifdef AUDIO_MIX_HAVE_AVX512_GAIN
-static void (*mix_pcm_float)(float *, const int16_t *, float, size_t)
-      = audio_mix_s16_to_float_AVX2;
 static size_t (*mix_gain_s16)(int16_t *, const int16_t *, const int16_t *,
       size_t, int32_t) = audio_mix_gain_s16_AVX2;
 #else
-#define mix_pcm_float audio_mix_s16_to_float_AVX2
 #define mix_gain_s16 audio_mix_gain_s16_AVX2
 #endif
 static void (*mix_unity_s16)(int16_t *, const int16_t *, const int16_t *, size_t)
@@ -825,6 +822,7 @@ static void (*mix_unity_s16)(int16_t *, const int16_t *, const int16_t *, size_t
 #endif
 
 #ifdef AUDIO_MIX_HAVE_AVX_TARGET
+static void (*mix_pcm_float)(float *, const int16_t *, float, size_t);
 static void (*mix_clip)(float *, size_t) = audio_mix_clip_SSE2;
 static void (*mix_volume)(float *, const float *, float, size_t) = audio_mix_volume;
 #else
@@ -842,9 +840,14 @@ void audio_mixer_init(unsigned rate)
 
 #ifdef AUDIO_MIX_HAVE_AVX_TARGET
    uint64_t features = cpu_features_get();
+   mix_pcm_float = (features & RETRO_SIMD_AVX) ? audio_mix_s16_to_float_AVX : NULL;
+#ifdef AUDIO_MIX_HAVE_AVX2_TARGET
+   if (features & RETRO_SIMD_AVX2)
+      mix_pcm_float = audio_mix_s16_to_float_AVX2;
+#endif
 #ifdef AUDIO_MIX_HAVE_AVX512_GAIN
-   mix_pcm_float = (features & RETRO_SIMD_AVX512)
-      ? audio_mix_s16_to_float_AVX512 : audio_mix_s16_to_float_AVX2;
+   if (features & RETRO_SIMD_AVX512)
+      mix_pcm_float = audio_mix_s16_to_float_AVX512;
    mix_gain_s16 = (features & RETRO_SIMD_AVX512)
       ? audio_mix_gain_s16_AVX512 : audio_mix_gain_s16_AVX2;
 #endif
@@ -3448,9 +3451,9 @@ static INLINE void audio_mixer_add_s16_to_float(float *dst,
       const int16_t *pcm, size_t frames, float scale)
 {
    size_t i;
-#ifdef AUDIO_MIX_HAVE_AVX2_TARGET
+#ifdef AUDIO_MIX_HAVE_AVX_TARGET
    /* Keep short spans in the inline loop. */
-   if (frames >= 32 && mix_has_avx2)
+   if (frames >= 32 && mix_pcm_float)
    {
       mix_pcm_float(dst, pcm, scale, frames * 2);
       return;

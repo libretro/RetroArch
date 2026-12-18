@@ -59,6 +59,8 @@ void audio_mix_volume_NEON(float *out,
       (defined(_MSC_VER) && _MSC_VER >= 1911 && !defined(_M_ARM64EC)))
 #define AUDIO_MIX_HAVE_AVX_TARGET 1
 void audio_mix_volume_AVX(float *dst, const float *src, float vol, size_t samples);
+void audio_mix_s16_to_float_AVX(float *dst, const int16_t *src,
+      float scale, size_t samples);
 
 /* SCE Clang exposes only the intrinsics enabled for the console CPU. */
 #if !defined(__SCE__) || defined(__AVX2__)
