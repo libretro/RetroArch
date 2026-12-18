@@ -11,9 +11,14 @@ s = (root/'menu/menu_driver.c').read_text()
 functions = []
 for name, tail in [('static bool menu_entries_append_internal(', 'return true;'),
                    ('void menu_entries_prepend(', 'return;')]:
-    start = s.index(name)
+    start = s.rindex(name)
     end = s.index('   if (mlist && mlist->size)', start)
     functions.append(s[start:end] + '\n   continued++;\n   ' + tail + '\n}\n')
+# Extract the two wrappers explicitly. Other helpers between the internal
+# prototype and definition depend on the full menu driver.
+for name in ('bool menu_entries_append(', 'bool menu_entries_append_owned('):
+    start = s.index(name)
+    functions.append(s[start:s.index('\n}', start) + 2])
 program = r'''
 #include <assert.h>
 #include <stdio.h>

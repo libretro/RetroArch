@@ -7603,7 +7603,8 @@ static bool menu_history_in_main_menu(const char *menu_ident,
 
 /* Return the borrowed filename for a regular playlist. History and
  * favourites are handled separately by the calling menus. */
-static VIDEO_NOINLINE const char *menu_playlist_collection_file(const char *path)
+static VIDEO_NOINLINE const char *menu_playlist_collection_file(
+      const char *path, char *display_name)
 {
    const char *file;
    const char *ext;
@@ -7621,6 +7622,15 @@ static VIDEO_NOINLINE const char *menu_playlist_collection_file(const char *path
    if (string_ends_with_size(file, "_history.lpl", len, STRLEN_CONST("_history.lpl"))
          || !strcmp(file, FILE_PATH_CONTENT_FAVORITES))
       return NULL;
+   if (display_name)
+   {
+      size_t stem = (size_t)(ext - file);
+      if (stem < NAME_MAX_LENGTH - 1)
+         menu_displaylist_copy_option(display_name, NAME_MAX_LENGTH, file, stem);
+      else
+         /* A truncated filename may lose the dot before its extension. */
+         fill_pathname(display_name, file, "", NAME_MAX_LENGTH);
+   }
    return file;
 }
 
@@ -7852,19 +7862,26 @@ static unsigned menu_displaylist_parse_playlists(
       if (file_type == FILE_TYPE_DIRECTORY)
          continue;
 
-      playlist_file = menu_playlist_collection_file(path);
+      playlist_file = menu_playlist_collection_file(path, NULL);
       if (!playlist_file)
          continue;
 
-      file_type = FILE_TYPE_PLAYLIST_COLLECTION;
-
+      /* A basename can point inside the directory entry. Only hand
+       * over the allocation when the row uses the whole path. */
       if (horizontal)
-         path = playlist_file;
-
-      if (menu_entries_append(info_list, path, "",
+      {
+         if (menu_entries_append(info_list, playlist_file, "",
+               MENU_ENUM_LABEL_PLAYLIST_COLLECTION_ENTRY,
+               FILE_TYPE_PLAYLIST_COLLECTION, 0, count - content_count, NULL))
+            count++;
+      }
+      else if (menu_entries_append_owned(info_list, str_list.elems[i].data, "",
             MENU_ENUM_LABEL_PLAYLIST_COLLECTION_ENTRY,
-            file_type, 0, (count - content_count), NULL))
+            FILE_TYPE_PLAYLIST_COLLECTION, 0, count - content_count, NULL))
+      {
+         str_list.elems[i].data = NULL;
          count++;
+      }
    }
 
    dir_list_deinitialize(&str_list);
@@ -8110,18 +8127,13 @@ static unsigned menu_displaylist_parse_add_to_playlist_list(file_list_t *list,
 
       for (i = 0; i < str_list->size; i++)
       {
-         const char *path          = str_list->elems[i].data;
-         const char *playlist_file = NULL;
+         const char *path = str_list->elems[i].data;
 
          if (str_list->elems[i].attr.i == FILE_TYPE_DIRECTORY)
             continue;
 
-         playlist_file = menu_playlist_collection_file(path);
-         if (!playlist_file)
+         if (!menu_playlist_collection_file(path, playlist_display_name))
             continue;
-
-         fill_pathname(playlist_display_name, playlist_file, "",
-               sizeof(playlist_display_name));
 
          menu_entries_append(list, playlist_display_name, path,
                (type == DISPLAYLIST_ADD_TO_PLAYLIST_LIST ?
@@ -8168,17 +8180,18 @@ static unsigned menu_displaylist_parse_playlist_manager_list(
 
       for (i = 0; i < str_list->size; i++)
       {
-         const char *path          = str_list->elems[i].data;
+         char *path = str_list->elems[i].data;
 
          if (str_list->elems[i].attr.i == FILE_TYPE_DIRECTORY)
             continue;
 
-         if (!menu_playlist_collection_file(path))
+         if (!menu_playlist_collection_file(path, NULL))
             continue;
 
-         menu_entries_append(list, path, "",
+         if (menu_entries_append_owned(list, path, "",
                MENU_ENUM_LABEL_PLAYLIST_MANAGER_SETTINGS,
-               MENU_SETTING_ACTION, 0, 0, NULL);
+               MENU_SETTING_ACTION, 0, 0, NULL))
+            str_list->elems[i].data = NULL;
          count++;
       }
    }
