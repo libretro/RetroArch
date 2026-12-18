@@ -114,6 +114,7 @@ static void test_stopped_ac3_pump(void)
 
 static void test_pass_room(wasapi_t *w)
 {
+   void *region = NULL;
    static const BYTE data[24] = {0};
    w->flags = WASAPI_FLG_EXCLUSIVE;
    w->fifo_size = 16;
@@ -127,6 +128,13 @@ static void test_pass_room(wasapi_t *w)
    retro_spsc_write(&w->ring, data, 8);
    presentation_test_require(!wasapi_write_avail(w) && wasapi_ring_room(w) == 4,
          "occupancy above configured capacity clamps reported room to zero");
+   retro_spsc_skip(&w->ring, 20);
+   w->flags |= WASAPI_FLG_RUNNING;
+   presentation_test_require(wasapi_write_begin(w, 24, &region) == 12 && region &&
+         wasapi_write_end(w, 0) == 0 && !retro_spsc_read_avail(&w->ring),
+         "cancel partial PCM lend at the physical wrap");
+   presentation_test_require(wasapi_write_begin(w, 8, &region) == 8 && region &&
+         wasapi_write_end(w, 0) == 0, "reserve exact PCM lend after cancellation");
    retro_spsc_free(&w->ring);
    retro_atomic_store_release_size(&w->fifo_pass_room, 0);
    w->flags = 0;

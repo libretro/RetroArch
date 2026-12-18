@@ -3071,7 +3071,7 @@ static size_t wasapi_write_begin(void *wh, size_t len, void **region)
 {
    wasapi_t *w = (wasapi_t*)wh;
    *region     = NULL;
-   if (!(w->flags & WASAPI_FLG_RUNNING))
+   if (!len || !(w->flags & WASAPI_FLG_RUNNING))
       return 0;
    if (w->ac3)
    {
@@ -3094,10 +3094,6 @@ static size_t wasapi_write_begin(void *wh, size_t len, void **region)
       *region = (uint8_t*)w->ac3_in + (size_t)w->ac3_in_frames * w->ac3_frame_size;
       return frames * w->ac3_frame_size;
    }
-#ifndef HAVE_THREADS
-   if (!len)
-      return 0;
-#endif
    {
       void  *ptr  = NULL;
       size_t room, span;
@@ -3112,15 +3108,23 @@ static size_t wasapi_write_begin(void *wh, size_t len, void **region)
             wasapi_drain_exclusive(w, 0) == S_OK)
          room = wasapi_ring_room(w);
 #endif
+      len = MIN(len, room);
+#ifdef WASAPI_PRESENTATION
+      if (w->presentation) len -= len % w->frame_size;
+#endif
+      if (!len)
+         return 0;
+      /* The producer already checked total room. Usually the request
+       * fits contiguously, so reserve that size without querying the
+       * maximum span. A physical wrap can still yield a shorter lend. */
+      if (retro_spsc_write_reserve(&w->ring, region, len))
+         return len;
       span = retro_spsc_write_begin(&w->ring, &ptr);
-      if (span > room)
-         span = room;
-      if (span > len)
-         span = len;
+      span = MIN(span, len);
 #ifdef WASAPI_PRESENTATION
       if (w->presentation) span -= span % w->frame_size;
 #endif
-      if (!span || !ptr)
+      if (!span)
       {
          retro_spsc_write_end(&w->ring, 0);
          return 0;
