@@ -1739,6 +1739,10 @@ static bool audio_driver_extra_prepare_input(audio_driver_state_t *audio_st,
       need_float_input = channels == 2 && !int16_path;
       need_pcm_input   = channels == 2 && int16_path;
    }
+   /* Multi-pair float SRC gathers directly. On bypass its unused output
+    * has room for the entire input, even when speaker slots need packing. */
+   if (synchronous && is_float && !int16_path && channels != 2)
+      need_float_input = false;
    /* Direct narrowing writes into the device stage without PCM scratch. */
    need_pcm = int16_path || !(AUDIO_FLAGS_GET(audio_st) & AUDIO_FLAG_USE_FLOAT);
 #ifdef __SSE2__
@@ -2033,7 +2037,9 @@ static void audio_driver_extra_resample(audio_driver_state_t *audio_st,
    unsigned i, ch = audio_st->extra.channels;
    size_t f, out_frames = 0;
    struct audio_record_source *source = audio_driver_extra_source(audio_st);
-   const float *input_f = audio_st->extra.in_f;
+   float *packed_f = audio_st->extra.in_f
+         ? audio_st->extra.in_f : audio_st->extra.out_f;
+   const float *input_f = packed_f;
    const int16_t *input_i = audio_st->extra.in_i;
    unsigned stride = ch;
    const uint8_t *slots = NULL;
@@ -2064,7 +2070,7 @@ static void audio_driver_extra_resample(audio_driver_state_t *audio_st,
             || (slots && ch == 2 && (int16_path || source->floating)))
       {
          size_t sample = source->floating ? sizeof(float) : sizeof(int16_t);
-         uint8_t *dst = source->floating ? (uint8_t*)audio_st->extra.in_f
+         uint8_t *dst = source->floating ? (uint8_t*)packed_f
                                         : (uint8_t*)audio_st->extra.in_i;
          if (slots)
          {
@@ -2074,7 +2080,7 @@ static void audio_driver_extra_resample(audio_driver_state_t *audio_st,
                {
                   size_t pos = f * source->channels + slots[c];
                   if (source->floating)
-                     audio_st->extra.in_f[f * ch + c] = ((const float*)source->data)[pos];
+                     packed_f[f * ch + c] = ((const float*)source->data)[pos];
                   else
                      audio_st->extra.in_i[f * ch + c] = ((const int16_t*)source->data)[pos];
                }
@@ -2141,7 +2147,7 @@ static void audio_driver_extra_resample(audio_driver_state_t *audio_st,
       else if (int16_path)
          convert_float_to_s16(audio_st->extra.out_i, audio_st->extra.in_f, n * ch);
       else
-         audio_st->extra.read_f = audio_st->extra.in_f;
+         audio_st->extra.read_f = packed_f;
       audio_st->extra.out_frames = n;
       audio_st->extra.pending    = false;
       return;
@@ -7425,11 +7431,12 @@ static bool audio_driver_render_extras(audio_driver_state_t *st,
           (layout == AUDIO_LAYOUT_QUAD || layout == AUDIO_LAYOUT_7POINT1 ||
            layout == AUDIO_LAYOUT_5POINT1_SURROUND));
    if (borrow)
+      span->slots[0] = 0;
+   if (borrow || (floating && !integer))
    {
       if (!audio_driver_extra_prepare_input(st, ex, positions, capacity,
                floating, integer, true))
          return false;
-      span->slots[0] = 0;
    }
    else if (!audio_driver_extra_prepare(st, ex, positions, capacity, floating, integer))
       return false;

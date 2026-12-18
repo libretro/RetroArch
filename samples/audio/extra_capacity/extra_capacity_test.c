@@ -448,8 +448,18 @@ static void check_sparse_bypass(void)
    CHECK(audio_driver_render_extras(&st, &span, data, 3, 3,
          AUDIO_PIPE_CANON_CHANNELS, 0x637u, true, false));
    CHECK(st.extra.render_source == &span);
+   CHECK(!st.extra.in_f && st.extra.out_f);
+   {
+      unsigned before = heap_calls;
+      audio_driver_extra_resample(&st, 1.25, 3, false);
+      audio_driver_render_extras_done(&st);
+      CHECK(audio_driver_render_extras(&st, &span, data, 3, 3,
+            AUDIO_PIPE_CANON_CHANNELS, 0x637u, true, false));
+      CHECK(heap_calls == before);
+   }
    audio_driver_extra_resample(&st, 1, 3, true);
    CHECK(!span.borrow_extras && st.extra.out_frames == 3);
+   CHECK(st.extra.read_f == st.extra.out_f);
    for (i = 0; i < 15; i++)
       CHECK(st.extra.read_f[i] == data[i / 5 * AUDIO_PIPE_CANON_CHANNELS + slots[i % 5]]);
    audio_driver_render_extras_done(&st);
