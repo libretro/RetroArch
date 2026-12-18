@@ -1883,6 +1883,23 @@ static INLINE void audio_gather_pair_f32(float *dst, const float *src,
    }
 }
 
+/* Scatter a complete resampled pair two frames at a time. Both sizes
+ * are in bytes, with pair_size fixed by the caller's sample format. */
+static INLINE void audio_scatter_pair(void *dst, const void *src,
+      size_t stride, size_t pair_size, size_t frames)
+{
+   uint8_t *out = (uint8_t*)dst;
+   const uint8_t *in = (const uint8_t*)src;
+   size_t f;
+   for (f = 0; f + 1 < frames; f += 2)
+   {
+      memcpy(out + f * stride, in + f * pair_size, pair_size);
+      memcpy(out + (f + 1) * stride, in + (f + 1) * pair_size, pair_size);
+   }
+   if (f < frames)
+      memcpy(out + f * stride, in + f * pair_size, pair_size);
+}
+
 /* The extras through their resamplers, in pairs, at the front pair's
  * ratio on the front pair's input count, just after the fronts went
  * through: the same kind of resampler on the same count at the same
@@ -2082,12 +2099,12 @@ static void audio_driver_extra_resample(audio_driver_state_t *audio_st,
          audio_st->resampler_int16_process(audio_st->extra.res[i], &d);
          n = d.output_frames;
          if (n > audio_st->extra.cap_out) n = audio_st->extra.cap_out;
-         for (f = 0; f < n; f++)
-         {
-            audio_st->extra.out_i[f * ch + c0] = audio_st->extra.pair_out_i[2 * f];
-            if (c1 != c0)
-               audio_st->extra.out_i[f * ch + c1] = audio_st->extra.pair_out_i[2 * f + 1];
-         }
+         if (c1 != c0)
+            audio_scatter_pair(audio_st->extra.out_i + c0, audio_st->extra.pair_out_i,
+                  ch * sizeof(int16_t), 2 * sizeof(int16_t), n);
+         else
+            for (f = 0; f < n; f++)
+               audio_st->extra.out_i[f * ch + c0] = audio_st->extra.pair_out_i[2 * f];
       }
       else
       {
@@ -2122,12 +2139,12 @@ static void audio_driver_extra_resample(audio_driver_state_t *audio_st,
          audio_st->resampler->process(audio_st->extra.res[i], &d);
          n = d.output_frames;
          if (n > audio_st->extra.cap_out) n = audio_st->extra.cap_out;
-         for (f = 0; f < n; f++)
-         {
-            audio_st->extra.out_f[f * ch + c0] = audio_st->extra.pair_out[2 * f];
-            if (c1 != c0)
-               audio_st->extra.out_f[f * ch + c1] = audio_st->extra.pair_out[2 * f + 1];
-         }
+         if (c1 != c0)
+            audio_scatter_pair(audio_st->extra.out_f + c0, audio_st->extra.pair_out,
+                  ch * sizeof(float), 2 * sizeof(float), n);
+         else
+            for (f = 0; f < n; f++)
+               audio_st->extra.out_f[f * ch + c0] = audio_st->extra.pair_out[2 * f];
       }
       out_frames = n;
    }
