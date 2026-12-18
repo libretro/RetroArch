@@ -159,8 +159,10 @@ bool audio_upmix_init(audio_upmix_t *up, uint32_t layout, unsigned rate);
  * FL/FR in device order. Keep the low-pass current for stereo fallback. */
 void audio_upmix_discrete_s16(audio_upmix_t *up, int16_t *out,
       const int16_t *in, const int16_t *extras, size_t frames);
+/* Supply one of in/pcm for the fronts and one of extras/extra_pcm. */
 void audio_upmix_discrete_f32(audio_upmix_t *up, float *out,
-      const float *in, const float *extras, size_t frames);
+      const float *in, const int16_t *pcm, const float *extras,
+      const int16_t *extra_pcm, size_t frames);
 
 /* frames of interleaved stereo in, frames * channels floats out.
  * out must not overlap in. With stereo this is a copy. */

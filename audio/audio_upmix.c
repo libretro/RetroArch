@@ -1306,7 +1306,8 @@ void audio_upmix_discrete_s16(audio_upmix_t *up, int16_t *out,
 }
 
 static INLINE void audio_upmix_float_output(audio_upmix_t *up, float *out,
-      const float *in, const int16_t *pcm, const float *extras, size_t frames)
+      const float *in, const int16_t *pcm, const float *extras,
+      const int16_t *extra_pcm, size_t frames)
 {
    size_t i;
    float  lfe   = up->lfe_state;
@@ -1329,12 +1330,20 @@ static INLINE void audio_upmix_float_output(audio_upmix_t *up, float *out,
       float m = (l + r) * UPMIX_CENTRE_GAIN;
       out[up->fl] = l;
       out[up->fr] = r;
-      if (!extras && up->fc >= 0) out[up->fc] = m;
+      if (!extras && !extra_pcm && up->fc >= 0) out[up->fc] = m;
       if (up->lfe >= 0)
       {
          lfe += a * (m - lfe);
-         if (!extras)
+         if (!extras && !extra_pcm)
             out[up->lfe] = lfe;
+      }
+      if (extra_pcm)
+      {
+         unsigned k;
+         for (k = 2; k < ch; k++)
+            out[k] = *extra_pcm++ * (1.0f / 32768.0f);
+         out += ch;
+         continue;
       }
       if (extras)
       {
@@ -1357,17 +1366,18 @@ static INLINE void audio_upmix_float_output(audio_upmix_t *up, float *out,
 
 void audio_upmix_process(audio_upmix_t *up, float *out, const float *in, size_t frames)
 {
-   audio_upmix_float_output(up, out, in, NULL, NULL, frames);
+   audio_upmix_float_output(up, out, in, NULL, NULL, NULL, frames);
 }
 
 void audio_upmix_discrete_f32(audio_upmix_t *up, float *out,
-      const float *in, const float *extras, size_t frames)
+      const float *in, const int16_t *pcm, const float *extras,
+      const int16_t *extra_pcm, size_t frames)
 {
-   audio_upmix_float_output(up, out, in, NULL, extras, frames);
+   audio_upmix_float_output(up, out, in, pcm, extras, extra_pcm, frames);
 }
 
 void audio_upmix_process_s16_to_float(audio_upmix_t *up, float *out,
       const int16_t *in, size_t frames)
 {
-   audio_upmix_float_output(up, out, NULL, in, NULL, frames);
+   audio_upmix_float_output(up, out, NULL, in, NULL, NULL, frames);
 }

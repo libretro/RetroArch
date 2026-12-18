@@ -1202,14 +1202,14 @@ static void check_discrete_stages(void)
    for (i = 0; i < 18; i++)
    {
       pcm[i] = (int16_t)(i * 1700 - 12000);
-      src[i] = pcm[i] / 32768.0f;
+      src[i] = pcm[i] / 65536.0f;
    }
    st.extra.read_i = pcm;
    st.extra.read_f = src;
    for (i = 0; i < sizeof(layouts) / sizeof(layouts[0]); i++)
    {
       audio_upmix_t reference;
-      unsigned ch = audio_layout_channels(layouts[i]);
+      unsigned mode, ch = audio_layout_channels(layouts[i]);
       CHECK(audio_upmix_init(&st.upmix, layouts[i], 48000));
       reference = st.upmix;
       st.out_layout = layouts[i];
@@ -1224,13 +1224,20 @@ static void check_discrete_stages(void)
       audio_driver_extra_merge_s16(&st, expected, 1, 2);
       audio_stage_upmix_s16(&st, actual, 1, 2, &u);
       CHECK(!memcmp(actual, expected, 2 * ch * sizeof(*actual)));
-      u.in = src;
-      u.floating = true;
-      st.extra.res_int16 = false;
-      audio_upmix_process(&reference, expected_f, src + 2, 2);
-      audio_driver_extra_merge_f32(&st, expected_f, 1, 2);
-      audio_stage_upmix_f32(&st, actual_f, 1, 2, &u);
-      CHECK(!memcmp(actual_f, expected_f, 2 * ch * sizeof(*actual_f)));
+      for (mode = 0; mode < 4; mode++)
+      {
+         u.floating = (mode & 1) != 0;
+         u.in = u.floating ? (const void*)src : (const void*)pcm;
+         st.extra.res_int16 = (mode & 2) != 0;
+         if (u.floating)
+            audio_upmix_process(&reference, expected_f, src + 2, 2);
+         else
+            audio_upmix_process_s16_to_float(&reference, expected_f, pcm + 2, 2);
+         audio_driver_extra_merge_f32(&st, expected_f, 1, 2);
+         audio_stage_upmix_f32(&st, actual_f, 1, 1, &u);
+         audio_stage_upmix_f32(&st, actual_f + ch, 2, 1, &u);
+         CHECK(!memcmp(actual_f, expected_f, 2 * ch * sizeof(*actual_f)));
+      }
       CHECK(st.upmix.lfe_state == reference.lfe_state);
       CHECK(st.upmix.lfe_state_q30 == reference.lfe_state_q30);
       u.merge = false;

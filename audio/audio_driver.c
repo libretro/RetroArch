@@ -4652,12 +4652,14 @@ static const float *audio_stage_upmix_f32(audio_driver_state_t *audio_st, void *
       }
       return NULL;
    }
-   if (u->merge && u->floating && !audio_st->extra.res_int16 &&
-         audio_driver_has_full_surround(audio_st))
+   if (u->merge && audio_driver_has_full_surround(audio_st))
    {
+      size_t offset = first * audio_st->extra.channels;
       audio_upmix_discrete_f32(&audio_st->upmix, (float*)dst,
-            (const float*)u->in + first * 2,
-            audio_st->extra.read_f + first * audio_st->extra.channels, n);
+            u->floating ? (const float*)u->in + first * 2 : NULL,
+            u->floating ? NULL : (const int16_t*)u->in + first * 2,
+            audio_st->extra.res_int16 ? NULL : audio_st->extra.read_f + offset,
+            audio_st->extra.res_int16 ? audio_st->extra.read_i + offset : NULL, n);
       return NULL;
    }
    if (u->floating)
