@@ -1229,12 +1229,12 @@ const char *companion_core_action(companion_core_t *core, size_t i,
       {
          if (cbs->action_get_value)
          {
-            char shown[NAME_MAX_LENGTH];
+            char unused_path = 0;
             unsigned w = 0;
             cbs->action_get_value(core->actions[core->action_list], &w,
                   item->type,
                   (unsigned)idx, item->label, s, len, item->path,
-                  shown, sizeof(shown));
+                  &unused_path, 0);
          }
       }
       else if (cbs->action_sublabel)

@@ -1299,8 +1299,10 @@ static size_t menu_action_setting_disp_set_label_menu_disk_index(
       return 0;
 
    *w = 19;
-   *s = '\0';
    menu_value_copy_path(s2, len2, path);
+
+   if (!len)
+      return 0;
 
    images  = disk_control_get_num_images(&sys_info->disk_control);
    current = disk_control_get_image_index(&sys_info->disk_control);
@@ -1311,9 +1313,25 @@ static size_t menu_action_setting_disp_set_label_menu_disk_index(
    /* The core writes the label straight into the row value
     * after the "n: " prefix, which is cut back to "n" if the
     * disc has no label */
-   n = snprintf(s, len, "%u: ", current + 1);
-   if (n <= 2 || (size_t)n >= len)
-      return strlen(s);
+   if (current < 9 && len > 3)
+   {
+      s[0] = (char)('1' + current);
+      s[1] = ':';
+      s[2] = ' ';
+      s[3] = '\0';
+      n = 3;
+   }
+   else
+   {
+      n = snprintf(s, len, "%u: ", current + 1);
+      if (n < 0)
+      {
+         *s = '\0';
+         return 0;
+      }
+      if ((size_t)n >= len)
+         return len - 1;
+   }
    disk_control_get_image_label(&sys_info->disk_control, current,
          s + n, len - (size_t)n);
    s[len - 1] = '\0';
