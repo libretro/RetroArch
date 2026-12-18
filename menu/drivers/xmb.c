@@ -6550,7 +6550,8 @@ XMB_NOINLINE static int xmb_draw_item(
             ctx->dispctx,
             video_dims,
             (show_icon_thumbnail) ? false : shadows_enable,
-            (video_info->menu.flags & VIDEO_MENU_FLAG_XMB_PLASTIC_EFFECT_ENABLE) != 0,
+            /* Keep selection crisp, matching the contextual parent view. */
+            i != current && (video_info->menu.flags & VIDEO_MENU_FLAG_XMB_PLASTIC_EFFECT_ENABLE) != 0,
             gfx_icon_width,
             gfx_icon_height,
             texture,
