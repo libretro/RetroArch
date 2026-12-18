@@ -899,9 +899,13 @@ static bool ca_digital_open(coreaudio_t *dev, unsigned rate, unsigned latency)
    if (!ca_digital_get(dev->digital.stream, kAudioStreamPropertyPhysicalFormat,
             kAudioObjectPropertyScopeGlobal, &dev->digital.original, sizeof(carrier)))
       goto error;
-   dev->digital.restore = true;
-   if (!ca_digital_format(dev->digital.stream, &carrier))
-      goto error;
+   if (!ca_digital_carrier(&dev->digital.original, rate))
+   {
+      /* A set can take effect even if its readback times out. */
+      dev->digital.restore = true;
+      if (!ca_digital_format(dev->digital.stream, &carrier))
+         goto error;
+   }
    {
       AudioObjectPropertyAddress addr = { kAudioStreamPropertyVirtualFormat,
             kAudioObjectPropertyScopeGlobal, 0 };

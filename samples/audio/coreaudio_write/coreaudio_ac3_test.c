@@ -53,6 +53,7 @@ static AudioStreamBasicDescription physical;
 static pid_t hog = -1;
 static UInt32 mixing = 1;
 static bool reject_virtual, listening, registered;
+static unsigned physical_writes;
 static int AudioUnitGetProperty(void *u, unsigned k, unsigned s, unsigned bus,
       UInt32 *id, UInt32 *size)
 {
@@ -94,7 +95,10 @@ static int AudioObjectSetPropertyData(unsigned id, AudioObjectPropertyAddress *a
    (void)id; (void)q; (void)p;
    switch (a->key)
    {
-      case kAudioStreamPropertyPhysicalFormat: memcpy(&physical, value, size); break;
+      case kAudioStreamPropertyPhysicalFormat:
+         physical_writes++;
+         memcpy(&physical, value, size);
+         break;
       case kAudioDevicePropertySupportsMixing: memcpy(&mixing, value, size); break;
       case kAudioDevicePropertyHogMode: memcpy(&hog, value, size); break;
       default: return -1;
@@ -246,6 +250,9 @@ int main(void)
    retro_atomic_size_init(&dev.filled, 0);
    formats[0] = formats[1];
    formats[1].mSampleRateRange.mMinimum = formats[1].mSampleRateRange.mMaximum = 44100;
+   physical = formats[1].mFormat;
+   physical.mSampleRate = 44100;
+   physical_writes = 0;
    assert(ca_digital_open(&dev, 44100, 64));
    assert(dev.digital.rate == 44100 && physical.mSampleRate == 44100);
    {
@@ -268,6 +275,7 @@ int main(void)
    assert(retro_atomic_load_acquire_size(&dev.underruns) == 1);
    ca_digital_close(&dev);
    free(dev.buffer);
+   assert(physical_writes == 0 && physical.mSampleRate == 44100);
    puts("CoreAudio AC-3 negotiation, rollback, burst accounting and invalidation passed");
    return 0;
 }
