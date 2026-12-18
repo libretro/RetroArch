@@ -78,6 +78,7 @@ static void *tracked_realloc(void *ptr, size_t bytes)
 #define malloc tracked_malloc
 #define AUDIO_DRIVER_PIPE_TEST 1
 #include "../../../audio/audio_driver.c"
+#include "../binaural/binaural_reference.h"
 #undef malloc
 #undef realloc
 

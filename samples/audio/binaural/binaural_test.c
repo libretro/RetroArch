@@ -17,6 +17,7 @@
 
 /* The render is static in audio_driver.c. */
 #include "../../../audio/audio_driver.c"
+#include "binaural_reference.h"
 
 static unsigned failures = 0;
 #define CHECK(cond, ...) do { if (!(cond)) { printf("      FAIL: "); printf(__VA_ARGS__); printf("\n"); failures++; } } while (0)

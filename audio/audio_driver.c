@@ -1059,10 +1059,6 @@ static float audio_driver_input_rate(const audio_driver_state_t *audio_st);
  * too (fronts at +/-30 degrees, a mild crossfeed). */
 static bool audio_binaural_init(audio_binaural_t *b, uint32_t layout, unsigned rate);
 
-/* frames of interleaved layout in, frames * 2 floats out. out may
- * not overlap in. */
-static void audio_binaural_process(audio_binaural_t *b, float *out, const float *in, size_t frames);
-
 #define PI_F 3.14159265358979f
 
 /* A speaker's direction and how the head treats it. Azimuth in
@@ -1163,18 +1159,6 @@ static INLINE void audio_binaural_render_frame(audio_binaural_t *b, float *out)
    out[0]     = l * b->gain;
    out[1] = r * b->gain;
    b->at = (at + 1) & (AUDIO_BINAURAL_MAX_DELAY - 1);
-}
-
-static void audio_binaural_process(audio_binaural_t *b, float *out, const float *in, size_t frames)
-{
-   size_t i;
-   for (i = 0; i < frames; i++)
-   {
-      unsigned k;
-      for (k = 0; k < b->channels; k++)
-         b->delay[k][b->at] = in[i * b->channels + k];
-      audio_binaural_render_frame(b, out + 2 * i);
-   }
 }
 
 /* ---- end of the binaural render ---- */

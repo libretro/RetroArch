@@ -16,6 +16,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include "../../../audio/audio_driver.c"
+#include "../binaural/binaural_reference.h"
 
 #define FRAMES   800
 #define CAPTURE  (FRAMES * 2 + 256)
