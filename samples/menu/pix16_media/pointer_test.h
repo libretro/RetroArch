@@ -89,19 +89,20 @@ static void pix16_pointer_test(struct menu_state *menu_st, const char *fixture)
    {
       char dir[PATH_MAX_LENGTH];
       bool found = false;
+      bool movie = image_texture_get_type(fixture) == IMAGE_TYPE_MP4;
       fill_pathname_basedir(dir, fixture, sizeof(dir));
       menu_entries_append(stack, dir, MENU_ENUM_LABEL_FAVORITES_STR,
             MENU_ENUM_LABEL_FAVORITES, FILE_TYPE_DIRECTORY, 0, 0, NULL);
       menu_entries_append(list, "..", "", MENU_ENUM_LABEL_PARENT_DIRECTORY,
             FILE_TYPE_PARENT_DIRECTORY, 0, 0, NULL);
       menu_entries_append(list, path_basename(fixture), "", MENU_ENUM_LABEL_FILE_BROWSER_IMAGE,
-            FILE_TYPE_IMAGEVIEWER, 0, 0, NULL);
+            movie ? FILE_TYPE_MOVIE : FILE_TYPE_IMAGEVIEWER, 0, 0, NULL);
       menu_st->selection_ptr = 1;
       pix16_populate_entries(pix, NULL, NULL, 0);
       render(menu_st);
       /* Run the pointer harness with --video-driver glcore and an
-       * animated GIF to exercise both poster and playback in place. */
-      if (native_gpu && image_texture_get_type(fixture) == IMAGE_TYPE_GIF)
+       * animated GIF or seekable MP4 to exercise the viewer handoff. */
+      if (native_gpu && (movie || image_texture_get_type(fixture) == IMAGE_TYPE_GIF))
       {
          settings_t *settings = config_get_ptr();
          unsigned pass;
@@ -126,11 +127,81 @@ static void pix16_pointer_test(struct menu_state *menu_st, const char *fixture)
                   && !pix->preview->image && !pix->media_active);
             CHECK("only list autoplay controls the preview player",
                   !!(pix16_poster.flags & GFX_THUMB_FLAG_ANIM_ACTIVE) == (pass != 0));
+            {
+               void *player;
+               gfx_thumbnail_playback_state_t state;
+               int64_t seek = 0;
+               CHECK("open animated file from list", pix16_media_open(pix));
+               for (i = 0; i < 500; i++)
+               {
+                  task_queue_check();
+                  render(menu_st);
+                  if (pix->media_image.texture && pix->media_image.anim_player)
+                     break;
+                  retro_sleep(5);
+               }
+               player = pix->media_image.anim_player;
+               if (pass && movie && gfx_thumbnail_get_playback_state(&pix->media_image,
+                        menu_st->current_time_us, &state) && state.seekable)
+               {
+                  seek = state.duration_us / 2;
+                  CHECK("seek in fullscreen viewer", gfx_thumbnail_seek(&pix->media_image,
+                        seek, menu_st->current_time_us));
+                  for (i = 0; i < 500; i++)
+                  {
+                     render(menu_st);
+                     if (gfx_thumbnail_get_playback_state(&pix->media_image,
+                              menu_st->current_time_us, &state) && !state.seeking
+                           && state.position_us >= seek - 100000)
+                        break;
+                     retro_sleep(5);
+                  }
+               }
+               pix16_menu_entry_action(pix, NULL, 1, MENU_ACTION_CANCEL);
+               render(menu_st);
+               if (pass)
+                  CHECK("Back keeps the running viewer in the list preview",
+                        player && pix->media_image.anim_player == player
+                        && !pix->media_active && pix->preview && pix->preview->live);
+               else
+                  CHECK("Back respects disabled list autoplay",
+                        !pix->media_active && !pix->media_image.anim_player);
+               if (seek > 0)
+               {
+                  int64_t position;
+                  CHECK("preview retains the viewer seek position",
+                        gfx_thumbnail_get_playback_state(&pix->media_image,
+                              menu_st->current_time_us, &state)
+                        && state.position_us >= seek - 100000 && !state.paused);
+                  position = state.position_us;
+                  for (i = 0; i < 200; i++)
+                  {
+                     render(menu_st);
+                     if (gfx_thumbnail_get_playback_state(&pix->media_image,
+                              menu_st->current_time_us, &state) && state.position_us > position)
+                        break;
+                     retro_sleep(5);
+                  }
+                  CHECK("preview advances after Back", i < 200);
+               }
+               if (pass)
+               {
+                  CHECK("reopening the preview retains playback", pix16_media_open(pix)
+                        && pix->media_image.anim_player == player);
+                  render(menu_st);
+                  settings->uints.menu_file_browser_view = MENU_FILE_BROWSER_VIEW_TILES;
+                  pix16_menu_entry_action(pix, NULL, 1, MENU_ACTION_CANCEL);
+                  render(menu_st);
+                  CHECK("Back keeps the viewer playing in the selected tile",
+                        pix->tiles_active && pix->media_image.anim_player == player);
+               }
+            }
             menu_st->selection_ptr = 0;
             pix->flags |= PIX16_FLAG_FORCE_REDRAW;
             render(menu_st);
             CHECK("changing rows releases preview playback",
-                  !pix->preview && !pix16_poster.anim && !pix16_poster.texture);
+                  !pix->preview && !pix16_poster.anim && !pix16_poster.texture
+                  && !pix->media_image.anim_player);
             menu_st->selection_ptr = 1;
          }
          return;
