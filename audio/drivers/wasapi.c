@@ -2730,6 +2730,12 @@ static bool wasapi_push_sh(wasapi_t *w, size_t *engine_room)
 {
    UINT32 padding    = 0;
    size_t read_avail, engine_free, n, audio_bytes;
+#ifndef HAVE_THREADS
+   read_avail = retro_spsc_read_avail(&w->ring);
+   /* Reserving or committing a partial frame needs no device query. */
+   if (!engine_room && read_avail < w->frame_size)
+      return true;
+#endif
    if (!wasapi_shared_padding(w, &padding))
    {
 #ifdef WASAPI_PRESENTATION
@@ -2737,7 +2743,9 @@ static bool wasapi_push_sh(wasapi_t *w, size_t *engine_room)
 #endif
       return false;
    }
-   read_avail  = retro_spsc_read_avail(&w->ring);
+#ifdef HAVE_THREADS
+   read_avail = retro_spsc_read_avail(&w->ring);
+#endif
    engine_free = w->engine_buffer_size - padding * w->frame_size;
    n           = read_avail < engine_free ? read_avail : engine_free;
    n           = (n / w->frame_size) * w->frame_size;
@@ -3108,11 +3116,7 @@ static size_t wasapi_write_begin(void *wh, size_t len, void **region)
       void  *ptr  = NULL;
       size_t room, span;
 #ifndef HAVE_THREADS
-      /* The endpoint only takes whole frames. Leave a sub-frame prefix
-       * queued for the caller to complete in the borrowed span. */
-      if (!(w->flags & WASAPI_FLG_EXCLUSIVE) &&
-            retro_spsc_read_avail(&w->ring) >= w->frame_size &&
-            !wasapi_push_sh(w, NULL))
+      if (!(w->flags & WASAPI_FLG_EXCLUSIVE) && !wasapi_push_sh(w, NULL))
          return 0;
 #endif
       room = wasapi_ring_room(w);

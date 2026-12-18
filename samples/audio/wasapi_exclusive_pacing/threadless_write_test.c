@@ -151,6 +151,13 @@ static int shared_lend(IAudioRenderClient *renderer)
    passed = passed && wasapi_write(&w, "uvwx", 4) < 0 && !retro_spsc_read_avail(&w.ring);
    reject_release = false;
    passed = passed && wasapi_write(&w, "uvwx", 4) == 4 && !memcmp(period, "uvwx", 4);
+   /* A one-byte commit stays in the FIFO until a later write completes it. */
+   padding_queries = 0;
+   passed = passed && audio_wasapi.write_begin(&w, 1, &region) == 1;
+   if (passed)
+      memcpy(region, "q", 1);
+   passed = passed && audio_wasapi.write_end(&w, 1) == 1 && !padding_queries &&
+         wasapi_write(&w, "rst", 3) == 3 && !memcmp(period, "qrst", 4);
    /* A full queue frees only one endpoint period for this call. */
    padding = 2;
    passed = passed && wasapi_write(&w, "abcdefgh", 8) == 8;
