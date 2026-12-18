@@ -99,11 +99,7 @@ for name in ('vulkan_views_own_writes_hdr',
              'vulkan_views_own_fail', 'vulkan_views_own_retarget',
              'vulkan_xr_own_take', 'vulkan_xr_own_settle'):
     parts.append(function(driver, name))
-# The test's stock_rect_hdr_frag stands in for the shader the maker holds
-blob = ('   static const uint32_t stock_rect_hdr_frag[] =\n'
-        '#include "vulkan_shaders/stock_rect_hdr.frag.inc"\n'
-        '      ;\n')
-if sum(part.count(blob) for part in parts) != 1:
-    raise RuntimeError('stock_rect_hdr_frag missing')
-parts = [part.replace(blob, '') for part in parts]
+# The test supplies a stand-in for the shared file-scope shader.
+if driver.count('#include "vulkan_shaders/stock_rect_hdr.frag.inc"') != 1:
+    raise RuntimeError('expected one copy of stock_rect_hdr.frag')
 Path(sys.argv[1]).write_text('\n\n'.join(parts) + '\n')

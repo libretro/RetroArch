@@ -5915,6 +5915,10 @@ static void vulkan_effect_capture(struct vk_effect_template *t,
 }
 
 #ifdef VULKAN_HDR_SWAPCHAIN
+static const uint32_t stock_rect_hdr_frag[] =
+#include "vulkan_shaders/stock_rect_hdr.frag.inc"
+   ;
+
 /* The HDR pass's pipelines against @pass, in the menu effects' state:
  * hdr.frag opaque for the game pass and blended for the composite, and
  * stock_rect_hdr, opaque. False, with none made, when hdr.frag's can't
@@ -5922,9 +5926,6 @@ static void vulkan_effect_capture(struct vk_effect_template *t,
 static bool vulkan_hdr_pipelines_make(vk_t *vk, VkRenderPass pass,
       VkPipeline *hdr_opaque, VkPipeline *hdr, VkPipeline *stock_rect_hdr)
 {
-   static const uint32_t stock_rect_hdr_frag[] =
-#include "vulkan_shaders/stock_rect_hdr.frag.inc"
-      ;
    VkShaderModuleCreateInfo module_info;
    VkPipelineShaderStageCreateInfo stages[2];
    struct vk_effect_template tpl;
@@ -6692,9 +6693,6 @@ static void vulkan_init_pipelines(vk_t *vk)
       /* The views' pipelines again, with the same states, for views
        * drawn into FP16 */
       {
-         static const uint32_t stock_rect_hdr_frag[] =
-#include "vulkan_shaders/stock_rect_hdr.frag.inc"
-            ;
          VkPipelineColorBlendAttachmentState saved = blend_attachment;
          VkShaderModule alpha_frag                  = shader_stages[1].module;
          blend_attachment.blendEnable               = VK_FALSE;
