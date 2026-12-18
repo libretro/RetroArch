@@ -1883,11 +1883,12 @@ static void handle_discord_join_request(const DiscordUser *request)
 #endif
 }
 
-/* Only return static assets. A custom playlist name may be private. */
-static const char *discord_playlist_image(const char *name)
+/* Only static catalog entries are returned: a custom playlist name
+ * may be private. */
+static const struct discord_icon *discord_playlist_icon(const char *name)
 {
    size_t lo = 0;
-   size_t hi = ARRAY_SIZE(discord_playlist_icons);
+   size_t hi = ARRAY_SIZE(discord_icons);
    size_t len;
 
    if (!name || !*name)
@@ -1900,14 +1901,21 @@ static const char *discord_playlist_image(const char *name)
    while (lo < hi)
    {
       size_t mid        = lo + (hi - lo) / 2;
-      const char *entry = discord_playlist_icons[mid].name;
+      const char *entry = discord_icon_blob + discord_icons[mid].key;
       size_t i          = 0;
+      int a, b;
 
-      while (i < len && TOLOWER((unsigned char)name[i]) == entry[i])
+      for (;;)
+      {
+         a = (i < len) ? TOLOWER((unsigned char)name[i]) : 0;
+         b = TOLOWER((unsigned char)entry[i]);
+         if (a != b || !a)
+            break;
          i++;
-      if (i == len && !entry[i])
-         return discord_playlist_icons[mid].image;
-      if (i < len && TOLOWER((unsigned char)name[i]) > entry[i])
+      }
+      if (a == b)
+         return &discord_icons[mid];
+      if (a > b)
          lo = mid + 1;
       else
          hi = mid;
@@ -1915,7 +1923,8 @@ static const char *discord_playlist_image(const char *name)
    return NULL;
 }
 
-static const char *discord_content_icon(const core_info_t *info,
+static const struct discord_icon *discord_content_icon(
+      const core_info_t *info,
       const char *db_name, const char *path)
 {
    static const struct
@@ -1943,14 +1952,14 @@ static const char *discord_content_icon(const core_info_t *info,
       { "ngp", "SNK - Neo Geo Pocket" },
       { "ngc", "SNK - Neo Geo Pocket Color" }
    };
-   const char *image = discord_playlist_image(db_name);
+   const struct discord_icon *icon = discord_playlist_icon(db_name);
    const char *ext;
    size_t i;
 
-   if (image || !info->databases_list)
-      return image;
+   if (icon || !info->databases_list)
+      return icon;
    if (info->databases_list->size == 1)
-      return discord_playlist_image(info->databases_list->elems[0].data);
+      return discord_playlist_icon(info->databases_list->elems[0].data);
 
    /* Without a recognized playlist, only infer a cartridge format
     * that the core actually claims. */
@@ -1958,33 +1967,63 @@ static const char *discord_content_icon(const core_info_t *info,
    for (i = 0; i < ARRAY_SIZE(formats); i++)
       if (string_is_equal_case_insensitive(ext, formats[i].ext)
             && string_list_find_elem(info->databases_list, formats[i].database))
-         return discord_playlist_image(formats[i].database);
+         return discord_playlist_icon(formats[i].database);
 
    return NULL;
 }
 
+/* Writes the artwork URL straight into the presence's key buffer. */
 static const char *discord_game_image(discord_state_t *discord_st,
       const core_info_t *info, const char *db_name, const char *path)
 {
-   const char *image = discord_content_icon(info, db_name, path);
+   static const char hex[]          = "0123456789ABCDEF";
+   const struct discord_icon *icon  = discord_content_icon(info, db_name, path);
+   char *out                        = discord_st->game_image_key;
+   size_t len                       = sizeof(discord_st->game_image_key);
 
-   if (image)
+   if (icon)
    {
+      const unsigned char *stem = (const unsigned char*)
+            discord_icon_blob + icon->stem;
       size_t pos;
-      if (*image != '/')
-         return image;
-      pos = strlcpy_lit(discord_st->game_image_key, DISCORD_XMB_URL,
-            sizeof(discord_st->game_image_key));
-      if (strlcpy_append(discord_st->game_image_key,
-               sizeof(discord_st->game_image_key), &pos, image) == 0)
-         return discord_st->game_image_key;
+      int ret;
+
+      if (!icon->theme)
+         return (const char*)stem;
+
+      pos = strlcpy_lit(out, DISCORD_XMB_URL "/", len);
+      ret = strlcpy_append(out, len, &pos, discord_icon_themes[icon->theme]);
+      ret |= strlcpy_append(out, len, &pos, "/png/");
+      for (; *stem && !ret; stem++)
+      {
+         if (ISALNUM(*stem) || *stem == '-' || *stem == '.'
+               || *stem == '_' || *stem == '~')
+         {
+            if (pos + 1 >= len)
+               ret = -1;
+            else
+               out[pos++] = (char)*stem;
+         }
+         else if (pos + 3 >= len)
+            ret = -1;
+         else
+         {
+            out[pos++] = '%';
+            out[pos++] = hex[*stem >> 4];
+            out[pos++] = hex[*stem & 15];
+         }
+      }
+      if (!ret)
+      {
+         out[pos] = '\0';
+         if (!strlcpy_append(out, len, &pos, ".png"))
+            return out;
+      }
    }
 
    /* The presence can outlive the core info. */
-   strlcpy(discord_st->game_image_key,
-         info->system_id ? info->system_id : "core",
-         sizeof(discord_st->game_image_key));
-   return discord_st->game_image_key;
+   strlcpy(out, info->system_id ? info->system_id : "core", len);
+   return out;
 }
 
 void discord_update(enum presence presence)

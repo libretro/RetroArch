@@ -2,565 +2,1185 @@
 #ifndef RARCH_DISCORD_ICONS_H
 #define RARCH_DISCORD_ICONS_H
 
-static const struct
+/* Theme 0 is a Discord asset key; others are XMB theme directories. */
+static const char *const discord_icon_themes[] = {
+   "", "monochrome", "automatic", "daite", "dot-art", "flatui", "flatux", "pixel", "retrosystem", "systematic"
+};
+
+static const char discord_icon_blob[] =
+   "1292 Advanced Programmable Video System\0"
+   "2048\0"
+   "3DO\0"
+   "3do\0"
+   "3DO - Interactive Multiplayer\0"
+   "Acorn - Archimedes\0"
+   "Acorn - Atom\0"
+   "Acorn - Atom (Tapes)\0"
+   "Acorn - BBC Micro\0"
+   "Acorn - Risc PC\0"
+   "Acorn RISC OS - Flash Media\0"
+   "ACT - Apricot PC Xi\0"
+   "Amazon - Fire TV\0"
+   "Amazon - Luna\0"
+   "Amstrad - CPC\0"
+   "cpc\0"
+   "Amstrad - GX4000\0"
+   "Analogue - Analogue Pocket\0"
+   "Anarch\0"
+   "APF - Imagination Machine\0"
+   "APF - MP-1000\0"
+   "Apple - I\0"
+   "Apple - I (Tapes)\0"
+   "Apple - II\0"
+   "Apple - II Plus\0"
+   "Apple - IIe\0"
+   "Apple - IIGS\0"
+   "Apple - Macintosh\0"
+   "Apple - Macintosh (BETA)\0"
+   "Apple - Macintosh II\0"
+   "Apple-Bandai - Pippin\0"
+   "Arcade - Action\0"
+   "Arcade - BeatEmUp\0"
+   "Arcade - Driving\0"
+   "Arcade - FBNeo\0"
+   "fb_alpha\0"
+   "Arcade - Fighting\0"
+   "Arcade - Lightgun\0"
+   "Arcade - Mature\0"
+   "Arcade - Maze\0"
+   "Arcade - Misc\0"
+   "Arcade - Platform\0"
+   "Arcade - PlatformSingle\0"
+   "Arcade - Puzzle\0"
+   "Arcade - Sports\0"
+   "Arcade - STGHori\0"
+   "Arcade - STGMisc\0"
+   "Arcade - STGSingle\0"
+   "Arcade - STGVert\0"
+   "Arduboy Inc - Arduboy\0"
+   "Atari - 2600\0"
+   "atari_2600\0"
+   "Atari - 5200\0"
+   "atari_5200\0"
+   "Atari - 7800\0"
+   "atari_7800\0"
+   "Atari - 8-bit Family\0"
+   "Atari - 800\0"
+   "Atari - Jaguar\0"
+   "atari_jaguar\0"
+   "Atari - Jaguar CD\0"
+   "Atari - Lynx\0"
+   "atari_lynx\0"
+   "Atari - Pong\0"
+   "Atari - ST\0"
+   "atari_st\0"
+   "Atari - ST (Tapes)\0"
+   "Atari - VCS\0"
+   "Atari - XEGS\0"
+   "Atomiswave\0"
+   "Atomiswave (alt)\0"
+   "Bally - Astrocade\0"
+   "Bally - Astrocade (Tapes)\0"
+   "Bandai - Design Master Denshi Mangajuku\0"
+   "Bandai - Digi Casse\0"
+   "Bandai - Gundam RX-78\0"
+   "Bandai - Playdia\0"
+   "Bandai - Super Vision 8000\0"
+   "Bandai - Tamagotchi P1\0"
+   "Bandai - Terebikko\0"
+   "Bandai - WonderSwan\0"
+   "wonderswan\0"
+   "Bandai - WonderSwan Color\0"
+   "BBC - Bridge Companion\0"
+   "BBK Electronics - Longman 4980\0"
+   "Benesse - Pocket Challenge V2\0"
+   "Benesse - Pocket Challenge W\0"
+   "Bit Corporation - Gamate\0"
+   "Cannonball\0"
+   "Capcom - CP System I\0"
+   "Capcom - CP System II\0"
+   "Capcom - CP System III\0"
+   "Casio - Loopy\0"
+   "Casio - PV-1000\0"
+   "Cave Story\0"
+   "nxengine\0"
+   "ChaiLove\0"
+   "chailove\0"
+   "CHIP-8\0"
+   "chip_8\0"
+   "Coleco - ColecoVision\0"
+   "Coleco - ColecoVision ADAM\0"
+   "Commodore - 128\0"
+   "Commodore - 64\0"
+   "commodore_64\0"
+   "Commodore - 64 (PP)\0"
+   "Commodore - 64 (Tapes)\0"
+   "Commodore - Amiga\0"
+   "amiga\0"
+   "Commodore - C64\0"
+   "Commodore - CBM-II\0"
+   "Commodore - CD32\0"
+   "Commodore - CDTV\0"
+   "Commodore - PET\0"
+   "Commodore - Plus-4\0"
+   "commodore_plus_4\0"
+   "Commodore - VIC-20\0"
+   "commodore_vic_20\0"
+   "Commodore Amiga\0"
+   "Connor - VideoSmarts\0"
+   "default\0"
+   "DICE\0"
+   "Digital Media Cartridge - Firecore\0"
+   "Dinothawr\0"
+   "dinothawr\0"
+   "DOOM\0"
+   "doom\0"
+   "DOOM 3\0"
+   "DOOM 3 - Resurrection of Evil\0"
+   "DOS\0"
+   "dos\0"
+   "Dragons Lair\0"
+   "Dreamcast\0"
+   "dreamcast\0"
+   "Dungeon Crawl Stone Soup\0"
+   "Elektor - TV Games Computer\0"
+   "Elektronika - BK-0010_BK-0011\0"
+   "Elektronika Inzenjering Galaksija\0"
+   "Emerson - Arcadia 2001\0"
+   "Enterprise - 128\0"
+   "Entex - Adventure Vision\0"
+   "Entex - Select-A-Game\0"
+   "Epoch - Cassette Vision\0"
+   "Epoch - Game Pocket Computer\0"
+   "Epoch - Super Cassette Vision\0"
+   "Epoch - TV Tennis Electrotennis\0"
+   "explore\0"
+   "Fairchild - Channel F\0"
+   "favorites\0"
+   "FB Alpha - Arcade Games\0"
+   "FB Alpha 2012 - Arcade Games\0"
+   "FBNeo - Arcade Games\0"
+   "FFmpeg\0"
+   "FinalBurn Neo\0"
+   "Flashback\0"
+   "Fujitsu - FM Towns\0"
+   "Fujitsu - FM Towns Marty\0"
+   "Fujitsu - FM-7\0"
+   "Fujitsu - FM-7 (Tapes)\0"
+   "Fujitsu - FMR50\0"
+   "Fukutake Publishing - StudyBox\0"
+   "Funtech - Super Acan\0"
+   "Gakken - Compact Vision TV Boy\0"
+   "Game\0"
+   "Game Boy\0"
+   "game_boy\0"
+   "Game Boy Advance\0"
+   "game_boy_advance\0"
+   "Game Boy Color\0"
+   "Nintendo - Game Boy Color\0"
+   "Game Gear\0"
+   "game_gear\0"
+   "Game Music Emu\0"
+   "GameMaker\0"
+   "GamePark - GP2X\0"
+   "GamePark - GP2X (Digital)\0"
+   "GamePark - GP32\0"
+   "GCE - Vectrex\0"
+   "vectrex\0"
+   "Genesis\0"
+   "mega_drive\0"
+   "Gong\0"
+   "Google - Android (Amazon Appstore)\0"
+   "Google - Android (Misc)\0"
+   "Google - Android (Samsung Galaxy Apps)\0"
+   "Google - Nexus Player\0"
+   "Google - Stadia\0"
+   "Handheld Electronic Game\0"
+   "Hartung - Game Master\0"
+   "HBMAME\0"
+   "Hitachi - S1\0"
+   "HyperScan\0"
+   "Mattel - HyperScan\0"
+   "IBM - PC and Compatibles\0"
+   "IBM - PC and Compatibles (Digital) (Desura)\0"
+   "IBM - PC and Compatibles (Digital) (Groupees)\0"
+   "IBM - PC and Compatibles (Digital) (JAST USA)\0"
+   "IBM - PC and Compatibles (Digital) (Misc)\0"
+   "IBM - PC and Compatibles (Digital) (Misc) (Adult)\0"
+   "IBM - PC and Compatibles (Digital) (Steam) (Hentai)\0"
+   "IBM - PC and Compatibles (Digital) (Unknown)\0"
+   "IBM - PC and Compatibles (Digital) (Updates and DLC)\0"
+   "IBM - PC and Compatibles (Flash Media)\0"
+   "Infocom - Z-Machine\0"
+   "Intelligent Software - Enterprise\0"
+   "Intellivision - Amico\0"
+   "Interton - VC 4000\0"
+   "Interton - Video 2000\0"
+   "iQue - iQue\0"
+   "J2ME\0"
+   "Mobile - J2ME\0"
+   "Jump 'n Bump\0"
+   "Konami - Picno\0"
+   "LeapFrog - Explorer\0"
+   "LeapFrog - LeapPad\0"
+   "LeapFrog - Leapster Learning Game System\0"
+   "LeapFrog - My First LeapPad\0"
+   "LowRes NX\0"
+   "Lutro\0"
+   "Luxor - ABC 800\0"
+   "Magnavox - Odyssey\0"
+   "Magnavox - Odyssey2\0"
+   "odyssey2\0"
+   "MAME\0"
+   "mame\0"
+   "MAME 2000\0"
+   "MAME 2003\0"
+   "MAME 2003 (Midway)\0"
+   "MAME 2003 Midway\0"
+   "MAME 2003-Plus\0"
+   "MAME 2010\0"
+   "MAME 2015\0"
+   "MAME 2016\0"
+   "Master System\0"
+   "master_system\0"
+   "Mattel - Intellivision\0"
+   "intellivision\0"
+   "McSoftServe\0"
+   "Mega Drive\0"
+   "Mega Duck\0"
+   "Memorex - Video Information System\0"
+   "Microsoft - MSX\0"
+   "msx\0"
+   "Microsoft - MSX Disk\0"
+   "Microsoft - MSX2\0"
+   "Microsoft - MSX2 Disk\0"
+   "Microsoft - Xbox\0"
+   "Microsoft - Xbox (Development Kit Hard Drives)\0"
+   "Microsoft - Xbox 360\0"
+   "Microsoft - Xbox 360 (Development Kit Hard Drives)\0"
+   "Microsoft - Xbox 360 (Digital)\0"
+   "Microsoft - Xbox 360 (Digital) (CDN)\0"
+   "Microsoft - Xbox One\0"
+   "Microsoft - Xbox One (Digital)\0"
+   "Microsoft - Xbox Series X\0"
+   "MicroW8\0"
+   "Milton Bradley - Microvision\0"
+   "Milton Bradley - Omni\0"
+   "Milton-Bradley - Omni\0"
+   "Minecraft\0"
+   "craft\0"
+   "Mobile - Palm OS\0"
+   "Mobile - Palm OS (Digital)\0"
+   "Mobile - Pocket PC\0"
+   "Mobile - Pocket PC (Digital)\0"
+   "Mobile - Symbian\0"
+   "MojoZork\0"
+   "MrBoom\0"
+   "bomberman\0"
+   "N64\0"
+   "nintendo_64\0"
+   "Namco, Sega, Nintendo - TriForce (Cartridges)\0"
+   "NEC - PC Engine\0"
+   "pc_engine\0"
+   "NEC - PC Engine - TurboGrafx 16\0"
+   "NEC - PC Engine - TurboGrafx 16 (E)\0"
+   "NEC - PC Engine - TurboGrafx 16 (U)\0"
+   "NEC - PC Engine CD\0"
+   "NEC - PC Engine CD - TurboGrafx-CD\0"
+   "NEC - PC Engine SuperGrafx\0"
+   "NEC - PC-8000 _ PC-8800 series\0"
+   "NEC - PC-8001 - PC-8801\0"
+   "NEC - PC-88\0"
+   "NEC - PC-98\0"
+   "pc_98\0"
+   "NEC - PC-98 Disk\0"
+   "NEC - PC-FX\0"
+   "pc_fx\0"
+   "NEC - TurboGrafx-16\0"
+   "NEC - TurboGrafx-CD\0"
+   "Neo Geo CD\0"
+   "SNK - Neo Geo CD\0"
+   "NES\0"
+   "nes\0"
+   "Nichibutsu - My Vision\0"
+   "Nintendo - amiibo\0"
+   "Nintendo - e-Reader\0"
+   "Nintendo - Famicom\0"
+   "Nintendo - Family BASIC (Cartridges)\0"
+   "Nintendo - Family BASIC (Tapes)\0"
+   "Nintendo - Family Computer\0"
+   "Nintendo - Family Computer Disk System\0"
+   "Nintendo - Family Computer Network System\0"
+   "Nintendo - FDS\0"
+   "Nintendo - Game & Watch\0"
+   "Nintendo - Game Boy\0"
+   "Nintendo - Game Boy Advance\0"
+   "Nintendo - Game Boy Advance (e-Cards)\0"
+   "Nintendo - Game Boy Advance (e-Reader)\0"
+   "Nintendo - Game Boy Advance (Multiboot)\0"
+   "Nintendo - Game Boy Advance (Play-Yan)\0"
+   "Nintendo - Game Boy Advance (Video)\0"
+   "Nintendo - GameCube\0"
+   "gamecube\0"
+   "Nintendo - GB\0"
+   "Nintendo - GBA\0"
+   "Nintendo - GBC\0"
+   "Nintendo - Kiosk Video Compact Flash\0"
+   "Nintendo - Misc\0"
+   "Nintendo - N64\0"
+   "Nintendo - NES\0"
+   "Nintendo - New Nintendo 3DS\0"
+   "Nintendo - New Nintendo 3DS (Digital) (Deprecated)\0"
+   "Nintendo - Nintendo 3DS\0"
+   "3ds\0"
+   "Nintendo - Nintendo 3DS (AR Cards)\0"
+   "Nintendo - Nintendo 3DS (Digital)\0"
+   "Nintendo - Nintendo 3DS (Digital) (CDN)\0"
+   "Nintendo - Nintendo 3DS (Digital) (Deprecated)\0"
+   "Nintendo - Nintendo 3DS (Digital) (Dev ROMs)\0"
+   "Nintendo - Nintendo 3DS (Digital) (Pre Install)\0"
+   "Nintendo - Nintendo 3DS (DLC)\0"
+   "Nintendo - Nintendo 64\0"
+   "Nintendo - Nintendo 64 (Mario no Photopi SmartMedia)\0"
+   "Nintendo - Nintendo 64DD\0"
+   "Nintendo - Nintendo DS\0"
+   "nds\0"
+   "Nintendo - Nintendo DS (Download Play)\0"
+   "Nintendo - Nintendo DS (Download Play) (BETA)\0"
+   "Nintendo - Nintendo DS Decrypted\0"
+   "Nintendo - Nintendo DSi\0"
+   "Nintendo - Nintendo DSi (Digital)\0"
+   "Nintendo - Nintendo DSi (Digital) (CDN)\0"
+   "Nintendo - Nintendo DSi (DLC)\0"
+   "Nintendo - Nintendo DSi Decrypted\0"
+   "Nintendo - Nintendo Entertainment System\0"
+   "Nintendo - Nintendo Entertainment System (J)\0"
+   "Nintendo - Nintendo GameCube (NPDP Carts)\0"
+   "Nintendo - Nintendo Switch\0"
+   "Nintendo - Switch\0"
+   "Nintendo - Pokemon Mini\0"
+   "pokemini\0"
+   "Nintendo - Satellaview\0"
+   "Nintendo - SNES\0"
+   "super_nes\0"
+   "Nintendo - Sufami Turbo\0"
+   "Nintendo - Super Famicom\0"
+   "Nintendo - Super Nintendo Entertainment System\0"
+   "Nintendo - Super Nintendo Entertainment System (J)\0"
+   "Nintendo - Switch 2\0"
+   "Nintendo - Virtual Boy\0"
+   "virtual_boy\0"
+   "Nintendo - Wallpapers\0"
+   "Nintendo - Wii\0"
+   "Nintendo - Wii (Digital)\0"
+   "Nintendo - Wii (Digital) (CDN)\0"
+   "Nintendo - Wii [Controller]\0"
+   "Nintendo - Wii [Motion]\0"
+   "Nintendo - Wii U\0"
+   "Nintendo - Wii U (Digital)\0"
+   "Nintendo - Wii U (Digital) (CDN)\0"
+   "Nintendo - Wii U (Digital) (CDN) (Dev)\0"
+   "Nintendo - Wii U (Digital) (CDN) (Lotcheck)\0"
+   "Nintendo 64\0"
+   "Nintendo Entertainment System\0"
+   "Nokia - N Gage (WIP)\0"
+   "Nokia - N-Gage\0"
+   "Nokia - N-Gage 2.0\0"
+   "Non Redump - Apple - Macintosh (Discs) (Non Game)\0"
+   "Non Redump - BD Video\0"
+   "Non Redump - IBM - PC Compatible (Discs) (Non Game)\0"
+   "Non Redump - Konami - Python 2\0"
+   "Non Redump - Microsoft - Pocket PC\0"
+   "Non Redump - Microsoft - Xbox Series X\0"
+   "Non Redump - Sega - ALLS\0"
+   "Non Redump - Sony - PlayStation Portable\0"
+   "Non Redump - Sony Electronic Book\0"
+   "Non Redump - Super Audio CD\0"
+   "Non Redump - ZAPiT Games - Game Wave Family Entertainment System\0"
+   "Non-Redump - Apple-Bandai - Pippin\0"
+   "Non-Redump - Atari - Atari Jaguar CD\0"
+   "Non-Redump - Audio CD\0"
+   "Non-Redump - DVD-Video\0"
+   "Non-Redump - IBM - PC Compatible (Discs)\0"
+   "Non-Redump - IBM - PC Compatible (Discs) (Adult)\0"
+   "Non-Redump - Microsoft - Microsoft Xbox\0"
+   "Non-Redump - Microsoft - Microsoft Xbox 360\0"
+   "Non-Redump - Microsoft - Xbox One\0"
+   "Non-Redump - NEC - PC Engine CD + TurboGrafx CD\0"
+   "Non-Redump - Nintendo - Nintendo GameCube\0"
+   "Non-Redump - Nintendo - Wii\0"
+   "Non-Redump - Nintendo - Wii U\0"
+   "Non-Redump - Panasonic - 3DO Interactive Multiplayer\0"
+   "Non-Redump - Philips - CD-i\0"
+   "Non-Redump - Sega - Dreamcast\0"
+   "Non-Redump - Sega - Sega Mega CD + Sega CD\0"
+   "Non-Redump - Sega - Sega Saturn\0"
+   "Non-Redump - Sony - PlayStation\0"
+   "Non-Redump - Sony - PlayStation 2\0"
+   "Non-Redump - Sony - PlayStation 3\0"
+   "Nvidia - Shield Portable\0"
+   "Oberon - RISC\0"
+   "Ouya - Ouya\0"
+   "Palm Inc - PalmPilot\0"
+   "Palmtex - Super Micro\0"
+   "PC Engine\0"
+   "PC Engine CD\0"
+   "Philips - CD-i\0"
+   "Philips - P2000T\0"
+   "Philips - Videopac+\0"
+   "PICO-8\0"
+   "Pioneer - Laseractive\0"
+   "PlayStation\0"
+   "playstation\0"
+   "PocketCDG\0"
+   "PuzzleScript\0"
+   "Quake\0"
+   "quake_1\0"
+   "Quake II\0"
+   "Quake II - Rogue\0"
+   "Quake II - Xatrix\0"
+   "Quake II - Zaero\0"
+   "Quake III\0"
+   "Quake1\0"
+   "RCA - Studio II\0"
+   "Rick Dangerous\0"
+   "xrick\0"
+   "Rom Cleaner\0"
+   "RPG Maker\0"
+   "SAMMY - Atomiswave\0"
+   "Sanyo - MBC 550\0"
+   "Sanyo - MBC-550\0"
+   "Saturn\0"
+   "sega_saturn\0"
+   "ScummVM\0"
+   "scummvm\0"
+   "Sega - 32X\0"
+   "Sega - Beena\0"
+   "Sega - CD\0"
+   "Sega - Mega-CD - Sega CD\0"
+   "Sega - Chihiro\0"
+   "Sega - Dreamcast\0"
+   "Sega - Dreamcast (Visual Memory Unit)\0"
+   "Sega - Game Gear\0"
+   "Sega - Genesis\0"
+   "Sega - Mark III\0"
+   "Sega - Master System\0"
+   "Sega - Master System - Mark III\0"
+   "Sega - Mega Drive\0"
+   "Sega - Mega Drive - Genesis\0"
+   "Sega - Mega Drive - Genesis (E)\0"
+   "Sega - Mega Drive - Genesis (J)\0"
+   "Sega - Mega-CD\0"
+   "SEGA - NAOMI\0"
+   "SEGA - NAOMI 2\0"
+   "Sega - PICO\0"
+   "Sega - Saturn\0"
+   "Sega - Sega CD\0"
+   "Sega - SG-1000\0"
+   "Sega - Video Driver\0"
+   "Sega - VMU\0"
+   "Sega 32X\0"
+   "Sega CD\0"
+   "Seta - Aleck64\0"
+   "Sharp - MZ-2200\0"
+   "Sharp - MZ-700\0"
+   "Sharp - X1\0"
+   "Sharp - X68000\0"
+   "sharp_x68000\0"
+   "Sinclair - ZX 81\0"
+   "zx81\0"
+   "Sinclair - ZX Spectrum\0"
+   "zx_spectrum\0"
+   "Sinclair - ZX Spectrum +3\0"
+   "SNES\0"
+   "SNK - Neo Geo\0"
+   "SNK - Neo Geo Pocket\0"
+   "neo_geo_pocket\0"
+   "SNK - Neo Geo Pocket Color\0"
+   "SNK - Neo Geo X\0"
+   "Sony - PlayStation\0"
+   "Sony - PlayStation (PocketStation)\0"
+   "Sony - PlayStation (PS one Classics) (PSN)\0"
+   "Sony - PlayStation 2\0"
+   "Sony - PlayStation 3\0"
+   "Sony - PlayStation 3 (Development Kit Hard Drives) (Decrypted)\0"
+   "Sony - PlayStation 3 (DLC)\0"
+   "Sony - PlayStation 3 (Downloadable)\0"
+   "Sony - PlayStation 3 (PSN)\0"
+   "Sony - PlayStation 3 (PSN) (Content)\0"
+   "Sony - PlayStation 3 (PSN) (Updates)\0"
+   "Sony - PlayStation 4\0"
+   "Sony - PlayStation 5\0"
+   "Sony - PlayStation Mobile (PSN)\0"
+   "Sony - PlayStation Portable\0"
+   "playstation_portable\0"
+   "Sony - PlayStation Portable (DLC)\0"
+   "Sony - PlayStation Portable (PSN)\0"
+   "Sony - PlayStation Portable (PSN) (Encrypted)\0"
+   "Sony - PlayStation Portable (PSX2PSP)\0"
+   "Sony - PlayStation Portable (UMD Music)\0"
+   "Sony - PlayStation Portable (UMD Video)\0"
+   "Sony - PlayStation Vita\0"
+   "Sony - PlayStation Vita (DLC)\0"
+   "Sony - PlayStation Vita (PSN)\0"
+   "Sony - PlayStation Vita (PSN) (Content)\0"
+   "Sony - PlayStation Vita (PSN) (Updates)\0"
+   "Sony - PocketStation\0"
+   "Sony - PS1\0"
+   "Sony - PSX\0"
+   "Source Code - Apple - I\0"
+   "Source Code - Apple - II\0"
+   "Source Code - Apple - IIGS\0"
+   "Source Code - Atari - 8-bit Family\0"
+   "Source Code - IBM - PC and Compatibles\0"
+   "Source Code - Microsoft - Xbox 360\0"
+   "Source Code - Mobile - Palm OS\0"
+   "Source Code - Nintendo - Game Boy\0"
+   "Source Code - Nintendo - Game Boy Advance\0"
+   "Source Code - Nintendo - Game Boy Color\0"
+   "Source Code - Nintendo - GameCube\0"
+   "Source Code - Nintendo - Nintendo DS\0"
+   "Source Code - Nintendo - Nintendo Entertainment System\0"
+   "Source Code - Nintendo - Super Nintendo Entertainment System\0"
+   "Source Code - Panasonic - 3DO Interactive Multiplayer\0"
+   "Source Code - Sega - DreamCast\0"
+   "Source Code - Various\0"
+   "Source Code - VM Labs - NUON\0"
+   "Spectravideo - SVI-318 - SVI-328\0"
+   "SSD - Xavixport\0"
+   "Star Trek Voyager - Elite Force\0"
+   "Super Bros War\0"
+   "Super Nintendo\0"
+   "SyobonAction\0"
+   "Takara - Video Challenger\0"
+   "Tangerine Computer Systems - Oric\0"
+   "Tapwave - Zodiac\0"
+   "TeleNova - Compis\0"
+   "Texas Instruments - TI 99 4A\0"
+   "Texas Instruments - TI-83\0"
+   "The 3DO Company - 3DO\0"
+   "The Powder Toy\0"
+   "Thomson - MOTO\0"
+   "TIC-80\0"
+   "Tiger - Game.com\0"
+   "Tiger - Gizmondo\0"
+   "Tiger - R-Zone\0"
+   "Tomb Raider\0"
+   "openlara\0"
+   "Tomy - Tutor\0"
+   "Toshiba - Pasopia\0"
+   "Toshiba - Visicom\0"
+   "TurboGrafx-16\0"
+   "Umtech - VideoBrain\0"
+   "Unisonic - Champion 2711\0"
+   "Unofficial - Microsoft - Xbox 360 (Title Updates)\0"
+   "Unofficial - Nintendo - Nintendo 3DS (Digital) (Updates and DLC)\0"
+   "Unofficial - Nintendo - Wii (Digital) (Deprecated)\0"
+   "Unofficial - Nintendo - Wii (Digital) (Split DLC) (Deprecated)\0"
+   "Unofficial - Nintendo - Wii U (Digital) (Deprecated)\0"
+   "Unofficial - Sony - PlayStation 3 (PSN) (Decrypted)\0"
+   "Unofficial - Sony - PlayStation 4 (PSN)\0"
+   "Unofficial - Sony - PlayStation Portable\0"
+   "Unofficial - Sony - PlayStation Portable (PSN) (Decrypted)\0"
+   "Unofficial - Sony - PlayStation Portable (PSX2PSP)\0"
+   "Unofficial - Sony - PlayStation Portable (UMD Music)\0"
+   "Unofficial - Sony - PlayStation Portable (UMD Video)\0"
+   "Unofficial - Sony - PlayStation Vita\0"
+   "Unofficial - Sony - PlayStation Vita (PSN) (Decrypted)\0"
+   "Unofficial - Video Game Documents\0"
+   "Unofficial - Video Game Guide Scans\0"
+   "Unofficial - Video Game Magazine Scans\0"
+   "Unofficial - Video Game Manual Scans\0"
+   "Unofficial - Video Game Scans\0"
+   "Uzebox\0"
+   "uzebox\0"
+   "Valve - Steam Deck\0"
+   "VaporSpec\0"
+   "Videoton - TV-Computer\0"
+   "View-Master - Interactive Vision\0"
+   "Vircon32\0"
+   "VirtualXT\0"
+   "VM Labs - NUON\0"
+   "VM-Labs - NUON\0"
+   "VM-Labs - NUON-(Digital)\0"
+   "VTech - 3D Gamate\0"
+   "VTech - CreatiVision\0"
+   "VTech - Mobigo\0"
+   "VTech - Socrates\0"
+   "VTech - V.Flash\0"
+   "VTech - V.Smile\0"
+   "WASM-4\0"
+   "Watara - Supervision\0"
+   "Welback - Mega Duck\0"
+   "Welback - Mega-Duck\0"
+   "Wolfenstein 3D\0"
+   "Worlds of Wonder - Action Max\0"
+   "Yamaha - Copera\0"
+   "ZAPiT - Game Wave\0"
+   "Zeebo - Zeebo\0";
+
+struct discord_icon
 {
-   const char *name;
-   const char *image;
-} discord_playlist_icons[] = {
-   { "1292 advanced programmable video system", "/monochrome/png/1292%20Advanced%20Programmable%20Video%20System.png" },
-   { "2048", "2048" },
-   { "3do", "3do" },
-   { "3do - interactive multiplayer", "3do" },
-   { "acorn - archimedes", "/monochrome/png/Acorn%20-%20Archimedes.png" },
-   { "acorn - atom", "/monochrome/png/Acorn%20-%20Atom.png" },
-   { "acorn - atom (tapes)", "/automatic/png/Acorn%20-%20Atom%20%28Tapes%29.png" },
-   { "acorn - bbc micro", "/monochrome/png/Acorn%20-%20BBC%20Micro.png" },
-   { "acorn - risc pc", "/monochrome/png/Acorn%20-%20Risc%20PC.png" },
-   { "acorn risc os - flash media", "/monochrome/png/Acorn%20RISC%20OS%20-%20Flash%20Media.png" },
-   { "act - apricot pc xi", "/monochrome/png/ACT%20-%20Apricot%20PC%20Xi.png" },
-   { "amazon - fire tv", "/monochrome/png/Amazon%20-%20Fire%20TV.png" },
-   { "amazon - luna", "/monochrome/png/Amazon%20-%20Luna.png" },
-   { "amstrad - cpc", "cpc" },
-   { "amstrad - gx4000", "/monochrome/png/Amstrad%20-%20GX4000.png" },
-   { "analogue - analogue pocket", "/monochrome/png/Analogue%20-%20Analogue%20Pocket.png" },
-   { "anarch", "/monochrome/png/Anarch.png" },
-   { "apf - imagination machine", "/monochrome/png/APF%20-%20Imagination%20Machine.png" },
-   { "apf - mp-1000", "/monochrome/png/APF%20-%20MP-1000.png" },
-   { "apple - i", "/monochrome/png/Apple%20-%20I.png" },
-   { "apple - i (tapes)", "/automatic/png/Apple%20-%20I%20%28Tapes%29.png" },
-   { "apple - ii", "/monochrome/png/Apple%20-%20II.png" },
-   { "apple - ii plus", "/monochrome/png/Apple%20-%20II%20Plus.png" },
-   { "apple - iie", "/monochrome/png/Apple%20-%20IIe.png" },
-   { "apple - iigs", "/monochrome/png/Apple%20-%20IIGS.png" },
-   { "apple - macintosh", "/monochrome/png/Apple%20-%20Macintosh.png" },
-   { "apple - macintosh (beta)", "/monochrome/png/Apple%20-%20Macintosh%20%28BETA%29.png" },
-   { "apple - macintosh ii", "/monochrome/png/Apple%20-%20Macintosh%20II.png" },
-   { "apple-bandai - pippin", "/monochrome/png/Apple-Bandai%20-%20Pippin.png" },
-   { "arcade - action", "/retrosystem/png/Arcade%20-%20Action.png" },
-   { "arcade - beatemup", "/retrosystem/png/Arcade%20-%20BeatEmUp.png" },
-   { "arcade - driving", "/retrosystem/png/Arcade%20-%20Driving.png" },
-   { "arcade - fbneo", "/monochrome/png/FBNeo%20-%20Arcade%20Games.png" },
-   { "arcade - fighting", "/retrosystem/png/Arcade%20-%20Fighting.png" },
-   { "arcade - lightgun", "/retrosystem/png/Arcade%20-%20Lightgun.png" },
-   { "arcade - mature", "/retrosystem/png/Arcade%20-%20Mature.png" },
-   { "arcade - maze", "/retrosystem/png/Arcade%20-%20Maze.png" },
-   { "arcade - misc", "/retrosystem/png/Arcade%20-%20Misc.png" },
-   { "arcade - platform", "/retrosystem/png/Arcade%20-%20Platform.png" },
-   { "arcade - platformsingle", "/retrosystem/png/Arcade%20-%20PlatformSingle.png" },
-   { "arcade - puzzle", "/retrosystem/png/Arcade%20-%20Puzzle.png" },
-   { "arcade - sports", "/retrosystem/png/Arcade%20-%20Sports.png" },
-   { "arcade - stghori", "/retrosystem/png/Arcade%20-%20STGHori.png" },
-   { "arcade - stgmisc", "/retrosystem/png/Arcade%20-%20STGMisc.png" },
-   { "arcade - stgsingle", "/retrosystem/png/Arcade%20-%20STGSingle.png" },
-   { "arcade - stgvert", "/retrosystem/png/Arcade%20-%20STGVert.png" },
-   { "arduboy inc - arduboy", "/monochrome/png/Arduboy%20Inc%20-%20Arduboy.png" },
-   { "atari - 2600", "atari_2600" },
-   { "atari - 5200", "atari_5200" },
-   { "atari - 7800", "atari_7800" },
-   { "atari - 8-bit family", "/monochrome/png/Atari%20-%208-bit%20Family.png" },
-   { "atari - 800", "/monochrome/png/Atari%20-%20800.png" },
-   { "atari - jaguar", "atari_jaguar" },
-   { "atari - jaguar cd", "/monochrome/png/Atari%20-%20Jaguar%20CD.png" },
-   { "atari - lynx", "atari_lynx" },
-   { "atari - pong", "/monochrome/png/Atari%20-%20Pong.png" },
-   { "atari - st", "atari_st" },
-   { "atari - st (tapes)", "/monochrome/png/Atari%20-%20ST%20%28Tapes%29.png" },
-   { "atari - vcs", "/monochrome/png/Atari%20-%20VCS.png" },
-   { "atari - xegs", "/monochrome/png/Atari%20-%20XEGS.png" },
-   { "atomiswave", "/automatic/png/Atomiswave.png" },
-   { "atomiswave (alt)", "/systematic/png/Atomiswave%20%28alt%29.png" },
-   { "bally - astrocade", "/monochrome/png/Bally%20-%20Astrocade.png" },
-   { "bally - astrocade (tapes)", "/monochrome/png/Bally%20-%20Astrocade%20%28Tapes%29.png" },
-   { "bandai - design master denshi mangajuku", "/monochrome/png/Bandai%20-%20Design%20Master%20Denshi%20Mangajuku.png" },
-   { "bandai - digi casse", "/automatic/png/Bandai%20-%20Digi%20Casse.png" },
-   { "bandai - gundam rx-78", "/monochrome/png/Bandai%20-%20Gundam%20RX-78.png" },
-   { "bandai - playdia", "/monochrome/png/Bandai%20-%20Playdia.png" },
-   { "bandai - super vision 8000", "/monochrome/png/Bandai%20-%20Super%20Vision%208000.png" },
-   { "bandai - tamagotchi p1", "/monochrome/png/Bandai%20-%20Tamagotchi%20P1.png" },
-   { "bandai - terebikko", "/monochrome/png/Bandai%20-%20Terebikko.png" },
-   { "bandai - wonderswan", "wonderswan" },
-   { "bandai - wonderswan color", "/monochrome/png/Bandai%20-%20WonderSwan%20Color.png" },
-   { "bbc - bridge companion", "/monochrome/png/BBC%20-%20Bridge%20Companion.png" },
-   { "bbk electronics - longman 4980", "/monochrome/png/BBK%20Electronics%20-%20Longman%204980.png" },
-   { "benesse - pocket challenge v2", "/monochrome/png/Benesse%20-%20Pocket%20Challenge%20V2.png" },
-   { "benesse - pocket challenge w", "/monochrome/png/Benesse%20-%20Pocket%20Challenge%20W.png" },
-   { "bit corporation - gamate", "/monochrome/png/Bit%20Corporation%20-%20Gamate.png" },
-   { "cannonball", "/monochrome/png/Cannonball.png" },
-   { "capcom - cp system i", "/monochrome/png/Capcom%20-%20CP%20System%20I.png" },
-   { "capcom - cp system ii", "/monochrome/png/Capcom%20-%20CP%20System%20II.png" },
-   { "capcom - cp system iii", "/monochrome/png/Capcom%20-%20CP%20System%20III.png" },
-   { "casio - loopy", "/monochrome/png/Casio%20-%20Loopy.png" },
-   { "casio - pv-1000", "/monochrome/png/Casio%20-%20PV-1000.png" },
-   { "cave story", "nxengine" },
-   { "chailove", "chailove" },
-   { "chip-8", "chip_8" },
-   { "coleco - colecovision", "/monochrome/png/Coleco%20-%20ColecoVision.png" },
-   { "coleco - colecovision adam", "/monochrome/png/Coleco%20-%20ColecoVision%20ADAM.png" },
-   { "commodore - 128", "/monochrome/png/Commodore%20-%20128.png" },
-   { "commodore - 64", "commodore_64" },
-   { "commodore - 64 (pp)", "/monochrome/png/Commodore%20-%2064%20%28PP%29.png" },
-   { "commodore - 64 (tapes)", "/monochrome/png/Commodore%20-%2064%20%28Tapes%29.png" },
-   { "commodore - amiga", "amiga" },
-   { "commodore - c64", "/monochrome/png/Commodore%20-%20C64.png" },
-   { "commodore - cbm-ii", "/monochrome/png/Commodore%20-%20CBM-II.png" },
-   { "commodore - cd32", "/monochrome/png/Commodore%20-%20CD32.png" },
-   { "commodore - cdtv", "/monochrome/png/Commodore%20-%20CDTV.png" },
-   { "commodore - pet", "/monochrome/png/Commodore%20-%20PET.png" },
-   { "commodore - plus-4", "commodore_plus_4" },
-   { "commodore - vic-20", "commodore_vic_20" },
-   { "commodore amiga", "/pixel/png/Commodore%20Amiga.png" },
-   { "connor - videosmarts", "/monochrome/png/Connor%20-%20VideoSmarts.png" },
-   { "default", "/monochrome/png/default.png" },
-   { "dice", "/monochrome/png/DICE.png" },
-   { "digital media cartridge - firecore", "/automatic/png/Digital%20Media%20Cartridge%20-%20Firecore.png" },
-   { "dinothawr", "dinothawr" },
-   { "doom", "doom" },
-   { "doom 3", "/monochrome/png/DOOM%203.png" },
-   { "doom 3 - resurrection of evil", "/monochrome/png/DOOM%203%20-%20Resurrection%20of%20Evil.png" },
-   { "dos", "dos" },
-   { "dragons lair", "/automatic/png/Dragons%20Lair.png" },
-   { "dreamcast", "dreamcast" },
-   { "dungeon crawl stone soup", "/monochrome/png/Dungeon%20Crawl%20Stone%20Soup.png" },
-   { "elektor - tv games computer", "/monochrome/png/Elektor%20-%20TV%20Games%20Computer.png" },
-   { "elektronika - bk-0010_bk-0011", "/monochrome/png/Elektronika%20-%20BK-0010_BK-0011.png" },
-   { "elektronika inzenjering galaksija", "/monochrome/png/Elektronika%20Inzenjering%20Galaksija.png" },
-   { "emerson - arcadia 2001", "/monochrome/png/Emerson%20-%20Arcadia%202001.png" },
-   { "enterprise - 128", "/monochrome/png/Enterprise%20-%20128.png" },
-   { "entex - adventure vision", "/monochrome/png/Entex%20-%20Adventure%20Vision.png" },
-   { "entex - select-a-game", "/monochrome/png/Entex%20-%20Select-A-Game.png" },
-   { "epoch - cassette vision", "/monochrome/png/Epoch%20-%20Cassette%20Vision.png" },
-   { "epoch - game pocket computer", "/monochrome/png/Epoch%20-%20Game%20Pocket%20Computer.png" },
-   { "epoch - super cassette vision", "/monochrome/png/Epoch%20-%20Super%20Cassette%20Vision.png" },
-   { "epoch - tv tennis electrotennis", "/monochrome/png/Epoch%20-%20TV%20Tennis%20Electrotennis.png" },
-   { "explore", "/monochrome/png/explore.png" },
-   { "fairchild - channel f", "/monochrome/png/Fairchild%20-%20Channel%20F.png" },
-   { "favorites", "/monochrome/png/favorites.png" },
-   { "fb alpha - arcade games", "/dot-art/png/FB%20Alpha%20-%20Arcade%20Games.png" },
-   { "fb alpha 2012 - arcade games", "/dot-art/png/FB%20Alpha%202012%20-%20Arcade%20Games.png" },
-   { "fbneo - arcade games", "/monochrome/png/FBNeo%20-%20Arcade%20Games.png" },
-   { "ffmpeg", "/monochrome/png/FFmpeg.png" },
-   { "finalburn neo", "/monochrome/png/FBNeo%20-%20Arcade%20Games.png" },
-   { "flashback", "/monochrome/png/Flashback.png" },
-   { "fujitsu - fm towns", "/monochrome/png/Fujitsu%20-%20FM%20Towns.png" },
-   { "fujitsu - fm towns marty", "/automatic/png/Fujitsu%20-%20FM%20Towns%20Marty.png" },
-   { "fujitsu - fm-7", "/monochrome/png/Fujitsu%20-%20FM-7.png" },
-   { "fujitsu - fm-7 (tapes)", "/automatic/png/Fujitsu%20-%20FM-7%20%28Tapes%29.png" },
-   { "fujitsu - fmr50", "/monochrome/png/Fujitsu%20-%20FMR50.png" },
-   { "fukutake publishing - studybox", "/monochrome/png/Fukutake%20Publishing%20-%20StudyBox.png" },
-   { "funtech - super acan", "/monochrome/png/Funtech%20-%20Super%20Acan.png" },
-   { "gakken - compact vision tv boy", "/automatic/png/Gakken%20-%20Compact%20Vision%20TV%20Boy.png" },
-   { "game", "/automatic/png/Game.png" },
-   { "game boy", "game_boy" },
-   { "game boy advance", "game_boy_advance" },
-   { "game boy color", "/monochrome/png/Nintendo%20-%20Game%20Boy%20Color.png" },
-   { "game gear", "game_gear" },
-   { "game music emu", "/monochrome/png/Game%20Music%20Emu.png" },
-   { "gamemaker", "/monochrome/png/GameMaker.png" },
-   { "gamepark - gp2x", "/monochrome/png/GamePark%20-%20GP2X.png" },
-   { "gamepark - gp2x (digital)", "/monochrome/png/GamePark%20-%20GP2X%20%28Digital%29.png" },
-   { "gamepark - gp32", "/monochrome/png/GamePark%20-%20GP32.png" },
-   { "gce - vectrex", "vectrex" },
-   { "genesis", "mega_drive" },
-   { "gong", "/monochrome/png/Gong.png" },
-   { "google - android (amazon appstore)", "/monochrome/png/Google%20-%20Android%20%28Amazon%20Appstore%29.png" },
-   { "google - android (misc)", "/monochrome/png/Google%20-%20Android%20%28Misc%29.png" },
-   { "google - android (samsung galaxy apps)", "/monochrome/png/Google%20-%20Android%20%28Samsung%20Galaxy%20Apps%29.png" },
-   { "google - nexus player", "/automatic/png/Google%20-%20Nexus%20Player.png" },
-   { "google - stadia", "/automatic/png/Google%20-%20Stadia.png" },
-   { "handheld electronic game", "/monochrome/png/Handheld%20Electronic%20Game.png" },
-   { "hartung - game master", "/monochrome/png/Hartung%20-%20Game%20Master.png" },
-   { "hbmame", "/automatic/png/HBMAME.png" },
-   { "hitachi - s1", "/monochrome/png/Hitachi%20-%20S1.png" },
-   { "hyperscan", "/automatic/png/Mattel%20-%20HyperScan.png" },
-   { "ibm - pc and compatibles", "/monochrome/png/IBM%20-%20PC%20and%20Compatibles.png" },
-   { "ibm - pc and compatibles (digital) (desura)", "/monochrome/png/IBM%20-%20PC%20and%20Compatibles%20%28Digital%29%20%28Desura%29.png" },
-   { "ibm - pc and compatibles (digital) (groupees)", "/monochrome/png/IBM%20-%20PC%20and%20Compatibles%20%28Digital%29%20%28Groupees%29.png" },
-   { "ibm - pc and compatibles (digital) (jast usa)", "/monochrome/png/IBM%20-%20PC%20and%20Compatibles%20%28Digital%29%20%28JAST%20USA%29.png" },
-   { "ibm - pc and compatibles (digital) (misc)", "/monochrome/png/IBM%20-%20PC%20and%20Compatibles%20%28Digital%29%20%28Misc%29.png" },
-   { "ibm - pc and compatibles (digital) (misc) (adult)", "/monochrome/png/IBM%20-%20PC%20and%20Compatibles%20%28Digital%29%20%28Misc%29%20%28Adult%29.png" },
-   { "ibm - pc and compatibles (digital) (steam) (hentai)", "/monochrome/png/IBM%20-%20PC%20and%20Compatibles%20%28Digital%29%20%28Steam%29%20%28Hentai%29.png" },
-   { "ibm - pc and compatibles (digital) (unknown)", "/monochrome/png/IBM%20-%20PC%20and%20Compatibles%20%28Digital%29%20%28Unknown%29.png" },
-   { "ibm - pc and compatibles (digital) (updates and dlc)", "/monochrome/png/IBM%20-%20PC%20and%20Compatibles%20%28Digital%29%20%28Updates%20and%20DLC%29.png" },
-   { "ibm - pc and compatibles (flash media)", "/monochrome/png/IBM%20-%20PC%20and%20Compatibles%20%28Flash%20Media%29.png" },
-   { "infocom - z-machine", "/monochrome/png/Infocom%20-%20Z-Machine.png" },
-   { "intelligent software - enterprise", "/systematic/png/Intelligent%20Software%20-%20Enterprise.png" },
-   { "intellivision - amico", "/automatic/png/Intellivision%20-%20Amico.png" },
-   { "interton - vc 4000", "/monochrome/png/Interton%20-%20VC%204000.png" },
-   { "interton - video 2000", "/automatic/png/Interton%20-%20Video%202000.png" },
-   { "ique - ique", "/monochrome/png/iQue%20-%20iQue.png" },
-   { "j2me", "/monochrome/png/Mobile%20-%20J2ME.png" },
-   { "jump 'n bump", "/monochrome/png/Jump%20%27n%20Bump.png" },
-   { "konami - picno", "/monochrome/png/Konami%20-%20Picno.png" },
-   { "leapfrog - explorer", "/automatic/png/LeapFrog%20-%20Explorer.png" },
-   { "leapfrog - leappad", "/monochrome/png/LeapFrog%20-%20LeapPad.png" },
-   { "leapfrog - leapster learning game system", "/monochrome/png/LeapFrog%20-%20Leapster%20Learning%20Game%20System.png" },
-   { "leapfrog - my first leappad", "/monochrome/png/LeapFrog%20-%20My%20First%20LeapPad.png" },
-   { "lowres nx", "/monochrome/png/LowRes%20NX.png" },
-   { "lutro", "/monochrome/png/Lutro.png" },
-   { "luxor - abc 800", "/monochrome/png/Luxor%20-%20ABC%20800.png" },
-   { "magnavox - odyssey", "/monochrome/png/Magnavox%20-%20Odyssey.png" },
-   { "magnavox - odyssey2", "odyssey2" },
-   { "mame", "mame" },
-   { "mame 2000", "/monochrome/png/MAME%202000.png" },
-   { "mame 2003", "/monochrome/png/MAME%202003.png" },
-   { "mame 2003 (midway)", "/monochrome/png/MAME%202003%20Midway.png" },
-   { "mame 2003 midway", "/monochrome/png/MAME%202003%20Midway.png" },
-   { "mame 2003-plus", "/monochrome/png/MAME%202003-Plus.png" },
-   { "mame 2010", "/monochrome/png/MAME%202010.png" },
-   { "mame 2015", "/monochrome/png/MAME%202015.png" },
-   { "mame 2016", "/monochrome/png/MAME%202016.png" },
-   { "master system", "master_system" },
-   { "mattel - hyperscan", "/automatic/png/Mattel%20-%20HyperScan.png" },
-   { "mattel - intellivision", "intellivision" },
-   { "mcsoftserve", "/monochrome/png/McSoftServe.png" },
-   { "mega drive", "mega_drive" },
-   { "mega duck", "/monochrome/png/Mega%20Duck.png" },
-   { "memorex - video information system", "/automatic/png/Memorex%20-%20Video%20Information%20System.png" },
-   { "microsoft - msx", "msx" },
-   { "microsoft - msx disk", "/dot-art/png/Microsoft%20-%20MSX%20Disk.png" },
-   { "microsoft - msx2", "/monochrome/png/Microsoft%20-%20MSX2.png" },
-   { "microsoft - msx2 disk", "/dot-art/png/Microsoft%20-%20MSX2%20Disk.png" },
-   { "microsoft - xbox", "/monochrome/png/Microsoft%20-%20Xbox.png" },
-   { "microsoft - xbox (development kit hard drives)", "/monochrome/png/Microsoft%20-%20Xbox%20%28Development%20Kit%20Hard%20Drives%29.png" },
-   { "microsoft - xbox 360", "/monochrome/png/Microsoft%20-%20Xbox%20360.png" },
-   { "microsoft - xbox 360 (development kit hard drives)", "/monochrome/png/Microsoft%20-%20Xbox%20360%20%28Development%20Kit%20Hard%20Drives%29.png" },
-   { "microsoft - xbox 360 (digital)", "/automatic/png/Microsoft%20-%20Xbox%20360%20%28Digital%29.png" },
-   { "microsoft - xbox 360 (digital) (cdn)", "/monochrome/png/Microsoft%20-%20Xbox%20360%20%28Digital%29%20%28CDN%29.png" },
-   { "microsoft - xbox one", "/monochrome/png/Microsoft%20-%20Xbox%20One.png" },
-   { "microsoft - xbox one (digital)", "/monochrome/png/Microsoft%20-%20Xbox%20One%20%28Digital%29.png" },
-   { "microsoft - xbox series x", "/automatic/png/Microsoft%20-%20Xbox%20Series%20X.png" },
-   { "microw8", "/monochrome/png/MicroW8.png" },
-   { "milton bradley - microvision", "/automatic/png/Milton%20Bradley%20-%20Microvision.png" },
-   { "milton bradley - omni", "/monochrome/png/Milton%20Bradley%20-%20Omni.png" },
-   { "milton-bradley - omni", "/flatux/png/Milton-Bradley%20-%20Omni.png" },
-   { "minecraft", "/monochrome/png/Minecraft.png" },
-   { "mobile - j2me", "/monochrome/png/Mobile%20-%20J2ME.png" },
-   { "mobile - palm os", "/monochrome/png/Mobile%20-%20Palm%20OS.png" },
-   { "mobile - palm os (digital)", "/monochrome/png/Mobile%20-%20Palm%20OS%20%28Digital%29.png" },
-   { "mobile - pocket pc", "/monochrome/png/Mobile%20-%20Pocket%20PC.png" },
-   { "mobile - pocket pc (digital)", "/monochrome/png/Mobile%20-%20Pocket%20PC%20%28Digital%29.png" },
-   { "mobile - symbian", "/monochrome/png/Mobile%20-%20Symbian.png" },
-   { "mojozork", "/monochrome/png/MojoZork.png" },
-   { "mrboom", "/monochrome/png/MrBoom.png" },
-   { "n64", "nintendo_64" },
-   { "namco, sega, nintendo - triforce (cartridges)", "/monochrome/png/Namco%2C%20Sega%2C%20Nintendo%20-%20TriForce%20%28Cartridges%29.png" },
-   { "nec - pc engine", "pc_engine" },
-   { "nec - pc engine - turbografx 16", "pc_engine" },
-   { "nec - pc engine - turbografx 16 (e)", "/retrosystem/png/NEC%20-%20PC%20Engine%20-%20TurboGrafx%2016%20%28E%29.png" },
-   { "nec - pc engine - turbografx 16 (u)", "/retrosystem/png/NEC%20-%20PC%20Engine%20-%20TurboGrafx%2016%20%28U%29.png" },
-   { "nec - pc engine cd", "/monochrome/png/NEC%20-%20PC%20Engine%20CD%20-%20TurboGrafx-CD.png" },
-   { "nec - pc engine cd - turbografx-cd", "/monochrome/png/NEC%20-%20PC%20Engine%20CD%20-%20TurboGrafx-CD.png" },
-   { "nec - pc engine supergrafx", "/monochrome/png/NEC%20-%20PC%20Engine%20SuperGrafx.png" },
-   { "nec - pc-8000 _ pc-8800 series", "/monochrome/png/NEC%20-%20PC-8000%20_%20PC-8800%20series.png" },
-   { "nec - pc-8001 - pc-8801", "/monochrome/png/NEC%20-%20PC-8001%20-%20PC-8801.png" },
-   { "nec - pc-88", "/monochrome/png/NEC%20-%20PC-88.png" },
-   { "nec - pc-98", "pc_98" },
-   { "nec - pc-98 disk", "/dot-art/png/NEC%20-%20PC-98%20Disk.png" },
-   { "nec - pc-fx", "pc_fx" },
-   { "nec - turbografx-16", "pc_engine" },
-   { "nec - turbografx-cd", "/monochrome/png/NEC%20-%20PC%20Engine%20CD%20-%20TurboGrafx-CD.png" },
-   { "neo geo cd", "/monochrome/png/SNK%20-%20Neo%20Geo%20CD.png" },
-   { "nes", "nes" },
-   { "nichibutsu - my vision", "/monochrome/png/Nichibutsu%20-%20My%20Vision.png" },
-   { "nintendo - amiibo", "/monochrome/png/Nintendo%20-%20amiibo.png" },
-   { "nintendo - e-reader", "/monochrome/png/Nintendo%20-%20e-Reader.png" },
-   { "nintendo - famicom", "nes" },
-   { "nintendo - family basic (cartridges)", "/flatux/png/Nintendo%20-%20Family%20BASIC%20%28Cartridges%29.png" },
-   { "nintendo - family basic (tapes)", "/flatux/png/Nintendo%20-%20Family%20BASIC%20%28Tapes%29.png" },
-   { "nintendo - family computer", "/monochrome/png/Nintendo%20-%20Family%20Computer.png" },
-   { "nintendo - family computer disk system", "/monochrome/png/Nintendo%20-%20Family%20Computer%20Disk%20System.png" },
-   { "nintendo - family computer network system", "/monochrome/png/Nintendo%20-%20Family%20Computer%20Network%20System.png" },
-   { "nintendo - fds", "/monochrome/png/Nintendo%20-%20Family%20Computer%20Disk%20System.png" },
-   { "nintendo - game & watch", "/monochrome/png/Nintendo%20-%20Game%20%26%20Watch.png" },
-   { "nintendo - game boy", "game_boy" },
-   { "nintendo - game boy advance", "game_boy_advance" },
-   { "nintendo - game boy advance (e-cards)", "/monochrome/png/Nintendo%20-%20Game%20Boy%20Advance%20%28e-Reader%29.png" },
-   { "nintendo - game boy advance (e-reader)", "/monochrome/png/Nintendo%20-%20Game%20Boy%20Advance%20%28e-Reader%29.png" },
-   { "nintendo - game boy advance (multiboot)", "/monochrome/png/Nintendo%20-%20Game%20Boy%20Advance%20%28Multiboot%29.png" },
-   { "nintendo - game boy advance (play-yan)", "/monochrome/png/Nintendo%20-%20Game%20Boy%20Advance%20%28Play-Yan%29.png" },
-   { "nintendo - game boy advance (video)", "/monochrome/png/Nintendo%20-%20Game%20Boy%20Advance%20%28Video%29.png" },
-   { "nintendo - game boy color", "/monochrome/png/Nintendo%20-%20Game%20Boy%20Color.png" },
-   { "nintendo - gamecube", "gamecube" },
-   { "nintendo - gb", "game_boy" },
-   { "nintendo - gba", "game_boy_advance" },
-   { "nintendo - gbc", "/monochrome/png/Nintendo%20-%20Game%20Boy%20Color.png" },
-   { "nintendo - kiosk video compact flash", "/monochrome/png/Nintendo%20-%20Kiosk%20Video%20Compact%20Flash.png" },
-   { "nintendo - misc", "/monochrome/png/Nintendo%20-%20Misc.png" },
-   { "nintendo - n64", "nintendo_64" },
-   { "nintendo - nes", "nes" },
-   { "nintendo - new nintendo 3ds", "/monochrome/png/Nintendo%20-%20New%20Nintendo%203DS.png" },
-   { "nintendo - new nintendo 3ds (digital) (deprecated)", "/monochrome/png/Nintendo%20-%20New%20Nintendo%203DS%20%28Digital%29%20%28Deprecated%29.png" },
-   { "nintendo - nintendo 3ds", "3ds" },
-   { "nintendo - nintendo 3ds (ar cards)", "/monochrome/png/Nintendo%20-%20Nintendo%203DS%20%28AR%20Cards%29.png" },
-   { "nintendo - nintendo 3ds (digital)", "/monochrome/png/Nintendo%20-%20Nintendo%203DS%20%28Digital%29.png" },
-   { "nintendo - nintendo 3ds (digital) (cdn)", "/monochrome/png/Nintendo%20-%20Nintendo%203DS%20%28Digital%29%20%28CDN%29.png" },
-   { "nintendo - nintendo 3ds (digital) (deprecated)", "/monochrome/png/Nintendo%20-%20Nintendo%203DS%20%28Digital%29%20%28Deprecated%29.png" },
-   { "nintendo - nintendo 3ds (digital) (dev roms)", "/monochrome/png/Nintendo%20-%20Nintendo%203DS%20%28Digital%29%20%28Dev%20ROMs%29.png" },
-   { "nintendo - nintendo 3ds (digital) (pre install)", "/monochrome/png/Nintendo%20-%20Nintendo%203DS%20%28Digital%29%20%28Pre%20Install%29.png" },
-   { "nintendo - nintendo 3ds (dlc)", "/monochrome/png/Nintendo%20-%20Nintendo%203DS%20%28DLC%29.png" },
-   { "nintendo - nintendo 64", "nintendo_64" },
-   { "nintendo - nintendo 64 (mario no photopi smartmedia)", "/monochrome/png/Nintendo%20-%20Nintendo%2064%20%28Mario%20no%20Photopi%20SmartMedia%29.png" },
-   { "nintendo - nintendo 64dd", "/monochrome/png/Nintendo%20-%20Nintendo%2064DD.png" },
-   { "nintendo - nintendo ds", "nds" },
-   { "nintendo - nintendo ds (download play)", "/monochrome/png/Nintendo%20-%20Nintendo%20DS%20%28Download%20Play%29.png" },
-   { "nintendo - nintendo ds (download play) (beta)", "/monochrome/png/Nintendo%20-%20Nintendo%20DS%20%28Download%20Play%29%20%28BETA%29.png" },
-   { "nintendo - nintendo ds decrypted", "/automatic/png/Nintendo%20-%20Nintendo%20DS%20Decrypted.png" },
-   { "nintendo - nintendo dsi", "/monochrome/png/Nintendo%20-%20Nintendo%20DSi.png" },
-   { "nintendo - nintendo dsi (digital)", "/monochrome/png/Nintendo%20-%20Nintendo%20DSi%20%28Digital%29.png" },
-   { "nintendo - nintendo dsi (digital) (cdn)", "/monochrome/png/Nintendo%20-%20Nintendo%20DSi%20%28Digital%29%20%28CDN%29.png" },
-   { "nintendo - nintendo dsi (dlc)", "/monochrome/png/Nintendo%20-%20Nintendo%20DSi%20%28DLC%29.png" },
-   { "nintendo - nintendo dsi decrypted", "/monochrome/png/Nintendo%20-%20Nintendo%20DSi%20Decrypted.png" },
-   { "nintendo - nintendo entertainment system", "nes" },
-   { "nintendo - nintendo entertainment system (j)", "/retrosystem/png/Nintendo%20-%20Nintendo%20Entertainment%20System%20%28J%29.png" },
-   { "nintendo - nintendo gamecube (npdp carts)", "/monochrome/png/Nintendo%20-%20Nintendo%20GameCube%20%28NPDP%20Carts%29.png" },
-   { "nintendo - nintendo switch", "/monochrome/png/Nintendo%20-%20Switch.png" },
-   { "nintendo - pokemon mini", "pokemini" },
-   { "nintendo - satellaview", "/monochrome/png/Nintendo%20-%20Satellaview.png" },
-   { "nintendo - snes", "super_nes" },
-   { "nintendo - sufami turbo", "/monochrome/png/Nintendo%20-%20Sufami%20Turbo.png" },
-   { "nintendo - super famicom", "super_nes" },
-   { "nintendo - super nintendo entertainment system", "super_nes" },
-   { "nintendo - super nintendo entertainment system (j)", "/retrosystem/png/Nintendo%20-%20Super%20Nintendo%20Entertainment%20System%20%28J%29.png" },
-   { "nintendo - switch", "/monochrome/png/Nintendo%20-%20Switch.png" },
-   { "nintendo - switch 2", "/flatux/png/Nintendo%20-%20Switch%202.png" },
-   { "nintendo - virtual boy", "virtual_boy" },
-   { "nintendo - wallpapers", "/monochrome/png/Nintendo%20-%20Wallpapers.png" },
-   { "nintendo - wii", "/monochrome/png/Nintendo%20-%20Wii.png" },
-   { "nintendo - wii (digital)", "/monochrome/png/Nintendo%20-%20Wii%20%28Digital%29.png" },
-   { "nintendo - wii (digital) (cdn)", "/monochrome/png/Nintendo%20-%20Wii%20%28Digital%29%20%28CDN%29.png" },
-   { "nintendo - wii [controller]", "/daite/png/Nintendo%20-%20Wii%20%5BController%5D.png" },
-   { "nintendo - wii [motion]", "/daite/png/Nintendo%20-%20Wii%20%5BMotion%5D.png" },
-   { "nintendo - wii u", "/monochrome/png/Nintendo%20-%20Wii%20U.png" },
-   { "nintendo - wii u (digital)", "/monochrome/png/Nintendo%20-%20Wii%20U%20%28Digital%29.png" },
-   { "nintendo - wii u (digital) (cdn)", "/monochrome/png/Nintendo%20-%20Wii%20U%20%28Digital%29%20%28CDN%29.png" },
-   { "nintendo - wii u (digital) (cdn) (dev)", "/monochrome/png/Nintendo%20-%20Wii%20U%20%28Digital%29%20%28CDN%29%20%28Dev%29.png" },
-   { "nintendo - wii u (digital) (cdn) (lotcheck)", "/monochrome/png/Nintendo%20-%20Wii%20U%20%28Digital%29%20%28CDN%29%20%28Lotcheck%29.png" },
-   { "nintendo 64", "nintendo_64" },
-   { "nintendo entertainment system", "nes" },
-   { "nokia - n gage (wip)", "/monochrome/png/Nokia%20-%20N%20Gage%20%28WIP%29.png" },
-   { "nokia - n-gage", "/monochrome/png/Nokia%20-%20N-Gage.png" },
-   { "nokia - n-gage 2.0", "/monochrome/png/Nokia%20-%20N-Gage%202.0.png" },
-   { "non redump - apple - macintosh (discs) (non game)", "/monochrome/png/Non%20Redump%20-%20Apple%20-%20Macintosh%20%28Discs%29%20%28Non%20Game%29.png" },
-   { "non redump - bd video", "/monochrome/png/Non%20Redump%20-%20BD%20Video.png" },
-   { "non redump - ibm - pc compatible (discs) (non game)", "/monochrome/png/Non%20Redump%20-%20IBM%20-%20PC%20Compatible%20%28Discs%29%20%28Non%20Game%29.png" },
-   { "non redump - konami - python 2", "/monochrome/png/Non%20Redump%20-%20Konami%20-%20Python%202.png" },
-   { "non redump - microsoft - pocket pc", "/monochrome/png/Non%20Redump%20-%20Microsoft%20-%20Pocket%20PC.png" },
-   { "non redump - microsoft - xbox series x", "/monochrome/png/Non%20Redump%20-%20Microsoft%20-%20Xbox%20Series%20X.png" },
-   { "non redump - sega - alls", "/monochrome/png/Non%20Redump%20-%20Sega%20-%20ALLS.png" },
-   { "non redump - sony - playstation portable", "/monochrome/png/Non%20Redump%20-%20Sony%20-%20PlayStation%20Portable.png" },
-   { "non redump - sony electronic book", "/monochrome/png/Non%20Redump%20-%20Sony%20Electronic%20Book.png" },
-   { "non redump - super audio cd", "/monochrome/png/Non%20Redump%20-%20Super%20Audio%20CD.png" },
-   { "non redump - zapit games - game wave family entertainment system", "/monochrome/png/Non%20Redump%20-%20ZAPiT%20Games%20-%20Game%20Wave%20Family%20Entertainment%20System.png" },
-   { "non-redump - apple-bandai - pippin", "/monochrome/png/Non-Redump%20-%20Apple-Bandai%20-%20Pippin.png" },
-   { "non-redump - atari - atari jaguar cd", "/monochrome/png/Non-Redump%20-%20Atari%20-%20Atari%20Jaguar%20CD.png" },
-   { "non-redump - audio cd", "/monochrome/png/Non-Redump%20-%20Audio%20CD.png" },
-   { "non-redump - dvd-video", "/monochrome/png/Non-Redump%20-%20DVD-Video.png" },
-   { "non-redump - ibm - pc compatible (discs)", "/monochrome/png/Non-Redump%20-%20IBM%20-%20PC%20Compatible%20%28Discs%29.png" },
-   { "non-redump - ibm - pc compatible (discs) (adult)", "/monochrome/png/Non-Redump%20-%20IBM%20-%20PC%20Compatible%20%28Discs%29%20%28Adult%29.png" },
-   { "non-redump - microsoft - microsoft xbox", "/monochrome/png/Non-Redump%20-%20Microsoft%20-%20Microsoft%20Xbox.png" },
-   { "non-redump - microsoft - microsoft xbox 360", "/monochrome/png/Non-Redump%20-%20Microsoft%20-%20Microsoft%20Xbox%20360.png" },
-   { "non-redump - microsoft - xbox one", "/monochrome/png/Non-Redump%20-%20Microsoft%20-%20Xbox%20One.png" },
-   { "non-redump - nec - pc engine cd + turbografx cd", "/monochrome/png/Non-Redump%20-%20NEC%20-%20PC%20Engine%20CD%20%2B%20TurboGrafx%20CD.png" },
-   { "non-redump - nintendo - nintendo gamecube", "/monochrome/png/Non-Redump%20-%20Nintendo%20-%20Nintendo%20GameCube.png" },
-   { "non-redump - nintendo - wii", "/monochrome/png/Non-Redump%20-%20Nintendo%20-%20Wii.png" },
-   { "non-redump - nintendo - wii u", "/monochrome/png/Non-Redump%20-%20Nintendo%20-%20Wii%20U.png" },
-   { "non-redump - panasonic - 3do interactive multiplayer", "/monochrome/png/Non-Redump%20-%20Panasonic%20-%203DO%20Interactive%20Multiplayer.png" },
-   { "non-redump - philips - cd-i", "/monochrome/png/Non-Redump%20-%20Philips%20-%20CD-i.png" },
-   { "non-redump - sega - dreamcast", "/monochrome/png/Non-Redump%20-%20Sega%20-%20Dreamcast.png" },
-   { "non-redump - sega - sega mega cd + sega cd", "/monochrome/png/Non-Redump%20-%20Sega%20-%20Sega%20Mega%20CD%20%2B%20Sega%20CD.png" },
-   { "non-redump - sega - sega saturn", "/monochrome/png/Non-Redump%20-%20Sega%20-%20Sega%20Saturn.png" },
-   { "non-redump - sony - playstation", "/monochrome/png/Non-Redump%20-%20Sony%20-%20PlayStation.png" },
-   { "non-redump - sony - playstation 2", "/monochrome/png/Non-Redump%20-%20Sony%20-%20PlayStation%202.png" },
-   { "non-redump - sony - playstation 3", "/monochrome/png/Non-Redump%20-%20Sony%20-%20PlayStation%203.png" },
-   { "nvidia - shield portable", "/automatic/png/Nvidia%20-%20Shield%20Portable.png" },
-   { "oberon - risc", "/monochrome/png/Oberon%20-%20RISC.png" },
-   { "ouya - ouya", "/monochrome/png/Ouya%20-%20Ouya.png" },
-   { "palm inc - palmpilot", "/monochrome/png/Palm%20Inc%20-%20PalmPilot.png" },
-   { "palmtex - super micro", "/automatic/png/Palmtex%20-%20Super%20Micro.png" },
-   { "pc engine", "pc_engine" },
-   { "pc engine cd", "/monochrome/png/NEC%20-%20PC%20Engine%20CD%20-%20TurboGrafx-CD.png" },
-   { "philips - cd-i", "/monochrome/png/Philips%20-%20CD-i.png" },
-   { "philips - p2000t", "/monochrome/png/Philips%20-%20P2000T.png" },
-   { "philips - videopac+", "/monochrome/png/Philips%20-%20Videopac%2B.png" },
-   { "pico-8", "/monochrome/png/PICO-8.png" },
-   { "pioneer - laseractive", "/flatux/png/Pioneer%20-%20Laseractive.png" },
-   { "playstation", "playstation" },
-   { "pocketcdg", "/monochrome/png/PocketCDG.png" },
-   { "puzzlescript", "/monochrome/png/PuzzleScript.png" },
-   { "quake", "quake_1" },
-   { "quake ii", "/monochrome/png/Quake%20II.png" },
-   { "quake ii - rogue", "/monochrome/png/Quake%20II%20-%20Rogue.png" },
-   { "quake ii - xatrix", "/monochrome/png/Quake%20II%20-%20Xatrix.png" },
-   { "quake ii - zaero", "/monochrome/png/Quake%20II%20-%20Zaero.png" },
-   { "quake iii", "/monochrome/png/Quake%20III.png" },
-   { "quake1", "/flatui/png/Quake1.png" },
-   { "rca - studio ii", "/monochrome/png/RCA%20-%20Studio%20II.png" },
-   { "rick dangerous", "xrick" },
-   { "rom cleaner", "/monochrome/png/Rom%20Cleaner.png" },
-   { "rpg maker", "/monochrome/png/RPG%20Maker.png" },
-   { "sammy - atomiswave", "/monochrome/png/SAMMY%20-%20Atomiswave.png" },
-   { "sanyo - mbc 550", "/monochrome/png/Sanyo%20-%20MBC%20550.png" },
-   { "sanyo - mbc-550", "/flatux/png/Sanyo%20-%20MBC-550.png" },
-   { "saturn", "sega_saturn" },
-   { "scummvm", "scummvm" },
-   { "sega - 32x", "/monochrome/png/Sega%20-%2032X.png" },
-   { "sega - beena", "/monochrome/png/Sega%20-%20Beena.png" },
-   { "sega - cd", "/monochrome/png/Sega%20-%20Mega-CD%20-%20Sega%20CD.png" },
-   { "sega - chihiro", "/automatic/png/Sega%20-%20Chihiro.png" },
-   { "sega - dreamcast", "dreamcast" },
-   { "sega - dreamcast (visual memory unit)", "/monochrome/png/Sega%20-%20Dreamcast%20%28Visual%20Memory%20Unit%29.png" },
-   { "sega - game gear", "game_gear" },
-   { "sega - genesis", "mega_drive" },
-   { "sega - mark iii", "/retrosystem/png/Sega%20-%20Mark%20III.png" },
-   { "sega - master system", "master_system" },
-   { "sega - master system - mark iii", "master_system" },
-   { "sega - mega drive", "mega_drive" },
-   { "sega - mega drive - genesis", "mega_drive" },
-   { "sega - mega drive - genesis (e)", "/retrosystem/png/Sega%20-%20Mega%20Drive%20-%20Genesis%20%28E%29.png" },
-   { "sega - mega drive - genesis (j)", "/retrosystem/png/Sega%20-%20Mega%20Drive%20-%20Genesis%20%28J%29.png" },
-   { "sega - mega-cd", "/monochrome/png/Sega%20-%20Mega-CD%20-%20Sega%20CD.png" },
-   { "sega - mega-cd - sega cd", "/monochrome/png/Sega%20-%20Mega-CD%20-%20Sega%20CD.png" },
-   { "sega - naomi", "/monochrome/png/SEGA%20-%20NAOMI.png" },
-   { "sega - naomi 2", "/monochrome/png/SEGA%20-%20NAOMI%202.png" },
-   { "sega - pico", "/monochrome/png/Sega%20-%20PICO.png" },
-   { "sega - saturn", "sega_saturn" },
-   { "sega - sega cd", "/monochrome/png/Sega%20-%20Mega-CD%20-%20Sega%20CD.png" },
-   { "sega - sg-1000", "/monochrome/png/Sega%20-%20SG-1000.png" },
-   { "sega - video driver", "/automatic/png/Sega%20-%20Video%20Driver.png" },
-   { "sega - vmu", "/monochrome/png/Sega%20-%20VMU.png" },
-   { "sega 32x", "/monochrome/png/Sega%20-%2032X.png" },
-   { "sega cd", "/monochrome/png/Sega%20-%20Mega-CD%20-%20Sega%20CD.png" },
-   { "seta - aleck64", "/monochrome/png/Seta%20-%20Aleck64.png" },
-   { "sharp - mz-2200", "/monochrome/png/Sharp%20-%20MZ-2200.png" },
-   { "sharp - mz-700", "/monochrome/png/Sharp%20-%20MZ-700.png" },
-   { "sharp - x1", "/monochrome/png/Sharp%20-%20X1.png" },
-   { "sharp - x68000", "sharp_x68000" },
-   { "sinclair - zx 81", "zx81" },
-   { "sinclair - zx spectrum", "zx_spectrum" },
-   { "sinclair - zx spectrum +3", "/monochrome/png/Sinclair%20-%20ZX%20Spectrum%20%2B3.png" },
-   { "snes", "super_nes" },
-   { "snk - neo geo", "/monochrome/png/SNK%20-%20Neo%20Geo.png" },
-   { "snk - neo geo cd", "/monochrome/png/SNK%20-%20Neo%20Geo%20CD.png" },
-   { "snk - neo geo pocket", "neo_geo_pocket" },
-   { "snk - neo geo pocket color", "/monochrome/png/SNK%20-%20Neo%20Geo%20Pocket%20Color.png" },
-   { "snk - neo geo x", "/automatic/png/SNK%20-%20Neo%20Geo%20X.png" },
-   { "sony - playstation", "playstation" },
-   { "sony - playstation (pocketstation)", "/monochrome/png/Sony%20-%20PlayStation%20%28PocketStation%29.png" },
-   { "sony - playstation (ps one classics) (psn)", "/monochrome/png/Sony%20-%20PlayStation%20%28PS%20one%20Classics%29%20%28PSN%29.png" },
-   { "sony - playstation 2", "/monochrome/png/Sony%20-%20PlayStation%202.png" },
-   { "sony - playstation 3", "/monochrome/png/Sony%20-%20PlayStation%203.png" },
-   { "sony - playstation 3 (development kit hard drives) (decrypted)", "/monochrome/png/Sony%20-%20PlayStation%203%20%28Development%20Kit%20Hard%20Drives%29%20%28Decrypted%29.png" },
-   { "sony - playstation 3 (dlc)", "/monochrome/png/Sony%20-%20PlayStation%203%20%28DLC%29.png" },
-   { "sony - playstation 3 (downloadable)", "/monochrome/png/Sony%20-%20PlayStation%203%20%28Downloadable%29.png" },
-   { "sony - playstation 3 (psn)", "/monochrome/png/Sony%20-%20PlayStation%203%20%28PSN%29.png" },
-   { "sony - playstation 3 (psn) (content)", "/monochrome/png/Sony%20-%20PlayStation%203%20%28PSN%29%20%28Content%29.png" },
-   { "sony - playstation 3 (psn) (updates)", "/monochrome/png/Sony%20-%20PlayStation%203%20%28PSN%29%20%28Updates%29.png" },
-   { "sony - playstation 4", "/monochrome/png/Sony%20-%20PlayStation%204.png" },
-   { "sony - playstation 5", "/monochrome/png/Sony%20-%20PlayStation%205.png" },
-   { "sony - playstation mobile (psn)", "/monochrome/png/Sony%20-%20PlayStation%20Mobile%20%28PSN%29.png" },
-   { "sony - playstation portable", "playstation_portable" },
-   { "sony - playstation portable (dlc)", "/monochrome/png/Sony%20-%20PlayStation%20Portable%20%28DLC%29.png" },
-   { "sony - playstation portable (psn)", "/monochrome/png/Sony%20-%20PlayStation%20Portable%20%28PSN%29.png" },
-   { "sony - playstation portable (psn) (encrypted)", "/monochrome/png/Sony%20-%20PlayStation%20Portable%20%28PSN%29%20%28Encrypted%29.png" },
-   { "sony - playstation portable (psx2psp)", "/monochrome/png/Sony%20-%20PlayStation%20Portable%20%28PSX2PSP%29.png" },
-   { "sony - playstation portable (umd music)", "/monochrome/png/Sony%20-%20PlayStation%20Portable%20%28UMD%20Music%29.png" },
-   { "sony - playstation portable (umd video)", "/monochrome/png/Sony%20-%20PlayStation%20Portable%20%28UMD%20Video%29.png" },
-   { "sony - playstation vita", "/monochrome/png/Sony%20-%20PlayStation%20Vita.png" },
-   { "sony - playstation vita (dlc)", "/monochrome/png/Sony%20-%20PlayStation%20Vita%20%28DLC%29.png" },
-   { "sony - playstation vita (psn)", "/monochrome/png/Sony%20-%20PlayStation%20Vita%20%28PSN%29.png" },
-   { "sony - playstation vita (psn) (content)", "/monochrome/png/Sony%20-%20PlayStation%20Vita%20%28PSN%29%20%28Content%29.png" },
-   { "sony - playstation vita (psn) (updates)", "/monochrome/png/Sony%20-%20PlayStation%20Vita%20%28PSN%29%20%28Updates%29.png" },
-   { "sony - pocketstation", "/monochrome/png/Sony%20-%20PocketStation.png" },
-   { "sony - ps1", "playstation" },
-   { "sony - psx", "playstation" },
-   { "source code - apple - i", "/monochrome/png/Source%20Code%20-%20Apple%20-%20I.png" },
-   { "source code - apple - ii", "/monochrome/png/Source%20Code%20-%20Apple%20-%20II.png" },
-   { "source code - apple - iigs", "/monochrome/png/Source%20Code%20-%20Apple%20-%20IIGS.png" },
-   { "source code - atari - 8-bit family", "/monochrome/png/Source%20Code%20-%20Atari%20-%208-bit%20Family.png" },
-   { "source code - ibm - pc and compatibles", "/monochrome/png/Source%20Code%20-%20IBM%20-%20PC%20and%20Compatibles.png" },
-   { "source code - microsoft - xbox 360", "/monochrome/png/Source%20Code%20-%20Microsoft%20-%20Xbox%20360.png" },
-   { "source code - mobile - palm os", "/monochrome/png/Source%20Code%20-%20Mobile%20-%20Palm%20OS.png" },
-   { "source code - nintendo - game boy", "/monochrome/png/Source%20Code%20-%20Nintendo%20-%20Game%20Boy.png" },
-   { "source code - nintendo - game boy advance", "/monochrome/png/Source%20Code%20-%20Nintendo%20-%20Game%20Boy%20Advance.png" },
-   { "source code - nintendo - game boy color", "/monochrome/png/Source%20Code%20-%20Nintendo%20-%20Game%20Boy%20Color.png" },
-   { "source code - nintendo - gamecube", "/monochrome/png/Source%20Code%20-%20Nintendo%20-%20GameCube.png" },
-   { "source code - nintendo - nintendo ds", "/monochrome/png/Source%20Code%20-%20Nintendo%20-%20Nintendo%20DS.png" },
-   { "source code - nintendo - nintendo entertainment system", "/monochrome/png/Source%20Code%20-%20Nintendo%20-%20Nintendo%20Entertainment%20System.png" },
-   { "source code - nintendo - super nintendo entertainment system", "/monochrome/png/Source%20Code%20-%20Nintendo%20-%20Super%20Nintendo%20Entertainment%20System.png" },
-   { "source code - panasonic - 3do interactive multiplayer", "/monochrome/png/Source%20Code%20-%20Panasonic%20-%203DO%20Interactive%20Multiplayer.png" },
-   { "source code - sega - dreamcast", "/monochrome/png/Source%20Code%20-%20Sega%20-%20DreamCast.png" },
-   { "source code - various", "/monochrome/png/Source%20Code%20-%20Various.png" },
-   { "source code - vm labs - nuon", "/monochrome/png/Source%20Code%20-%20VM%20Labs%20-%20NUON.png" },
-   { "spectravideo - svi-318 - svi-328", "/monochrome/png/Spectravideo%20-%20SVI-318%20-%20SVI-328.png" },
-   { "ssd - xavixport", "/automatic/png/SSD%20-%20Xavixport.png" },
-   { "star trek voyager - elite force", "/monochrome/png/Star%20Trek%20Voyager%20-%20Elite%20Force.png" },
-   { "super bros war", "/monochrome/png/Super%20Bros%20War.png" },
-   { "super nintendo", "super_nes" },
-   { "syobonaction", "/monochrome/png/SyobonAction.png" },
-   { "takara - video challenger", "/automatic/png/Takara%20-%20Video%20Challenger.png" },
-   { "tangerine computer systems - oric", "/monochrome/png/Tangerine%20Computer%20Systems%20-%20Oric.png" },
-   { "tapwave - zodiac", "/automatic/png/Tapwave%20-%20Zodiac.png" },
-   { "telenova - compis", "/monochrome/png/TeleNova%20-%20Compis.png" },
-   { "texas instruments - ti 99 4a", "/monochrome/png/Texas%20Instruments%20-%20TI%2099%204A.png" },
-   { "texas instruments - ti-83", "/monochrome/png/Texas%20Instruments%20-%20TI-83.png" },
-   { "the 3do company - 3do", "3do" },
-   { "the powder toy", "/monochrome/png/The%20Powder%20Toy.png" },
-   { "thomson - moto", "/monochrome/png/Thomson%20-%20MOTO.png" },
-   { "tic-80", "/monochrome/png/TIC-80.png" },
-   { "tiger - game.com", "/monochrome/png/Tiger%20-%20Game.com.png" },
-   { "tiger - gizmondo", "/automatic/png/Tiger%20-%20Gizmondo.png" },
-   { "tiger - r-zone", "/automatic/png/Tiger%20-%20R-Zone.png" },
-   { "tomb raider", "openlara" },
-   { "tomy - tutor", "/automatic/png/Tomy%20-%20Tutor.png" },
-   { "toshiba - pasopia", "/monochrome/png/Toshiba%20-%20Pasopia.png" },
-   { "toshiba - visicom", "/monochrome/png/Toshiba%20-%20Visicom.png" },
-   { "turbografx-16", "pc_engine" },
-   { "umtech - videobrain", "/automatic/png/Umtech%20-%20VideoBrain.png" },
-   { "unisonic - champion 2711", "/automatic/png/Unisonic%20-%20Champion%202711.png" },
-   { "unofficial - microsoft - xbox 360 (title updates)", "/monochrome/png/Unofficial%20-%20Microsoft%20-%20Xbox%20360%20%28Title%20Updates%29.png" },
-   { "unofficial - nintendo - nintendo 3ds (digital) (updates and dlc)", "/monochrome/png/Unofficial%20-%20Nintendo%20-%20Nintendo%203DS%20%28Digital%29%20%28Updates%20and%20DLC%29.png" },
-   { "unofficial - nintendo - wii (digital) (deprecated)", "/monochrome/png/Unofficial%20-%20Nintendo%20-%20Wii%20%28Digital%29%20%28Deprecated%29.png" },
-   { "unofficial - nintendo - wii (digital) (split dlc) (deprecated)", "/monochrome/png/Unofficial%20-%20Nintendo%20-%20Wii%20%28Digital%29%20%28Split%20DLC%29%20%28Deprecated%29.png" },
-   { "unofficial - nintendo - wii u (digital) (deprecated)", "/monochrome/png/Unofficial%20-%20Nintendo%20-%20Wii%20U%20%28Digital%29%20%28Deprecated%29.png" },
-   { "unofficial - sony - playstation 3 (psn) (decrypted)", "/monochrome/png/Unofficial%20-%20Sony%20-%20PlayStation%203%20%28PSN%29%20%28Decrypted%29.png" },
-   { "unofficial - sony - playstation 4 (psn)", "/monochrome/png/Unofficial%20-%20Sony%20-%20PlayStation%204%20%28PSN%29.png" },
-   { "unofficial - sony - playstation portable", "/monochrome/png/Unofficial%20-%20Sony%20-%20PlayStation%20Portable.png" },
-   { "unofficial - sony - playstation portable (psn) (decrypted)", "/monochrome/png/Unofficial%20-%20Sony%20-%20PlayStation%20Portable%20%28PSN%29%20%28Decrypted%29.png" },
-   { "unofficial - sony - playstation portable (psx2psp)", "/monochrome/png/Unofficial%20-%20Sony%20-%20PlayStation%20Portable%20%28PSX2PSP%29.png" },
-   { "unofficial - sony - playstation portable (umd music)", "/monochrome/png/Unofficial%20-%20Sony%20-%20PlayStation%20Portable%20%28UMD%20Music%29.png" },
-   { "unofficial - sony - playstation portable (umd video)", "/monochrome/png/Unofficial%20-%20Sony%20-%20PlayStation%20Portable%20%28UMD%20Video%29.png" },
-   { "unofficial - sony - playstation vita", "/monochrome/png/Unofficial%20-%20Sony%20-%20PlayStation%20Vita.png" },
-   { "unofficial - sony - playstation vita (psn) (decrypted)", "/monochrome/png/Unofficial%20-%20Sony%20-%20PlayStation%20Vita%20%28PSN%29%20%28Decrypted%29.png" },
-   { "unofficial - video game documents", "/monochrome/png/Unofficial%20-%20Video%20Game%20Documents.png" },
-   { "unofficial - video game guide scans", "/monochrome/png/Unofficial%20-%20Video%20Game%20Guide%20Scans.png" },
-   { "unofficial - video game magazine scans", "/monochrome/png/Unofficial%20-%20Video%20Game%20Magazine%20Scans.png" },
-   { "unofficial - video game manual scans", "/monochrome/png/Unofficial%20-%20Video%20Game%20Manual%20Scans.png" },
-   { "unofficial - video game scans", "/monochrome/png/Unofficial%20-%20Video%20Game%20Scans.png" },
-   { "uzebox", "uzebox" },
-   { "valve - steam deck", "/automatic/png/Valve%20-%20Steam%20Deck.png" },
-   { "vaporspec", "/monochrome/png/VaporSpec.png" },
-   { "videoton - tv-computer", "/monochrome/png/Videoton%20-%20TV-Computer.png" },
-   { "view-master - interactive vision", "/automatic/png/View-Master%20-%20Interactive%20Vision.png" },
-   { "vircon32", "/monochrome/png/Vircon32.png" },
-   { "virtualxt", "/monochrome/png/VirtualXT.png" },
-   { "vm labs - nuon", "/automatic/png/VM%20Labs%20-%20NUON.png" },
-   { "vm-labs - nuon", "/monochrome/png/VM-Labs%20-%20NUON.png" },
-   { "vm-labs - nuon-(digital)", "/monochrome/png/VM-Labs%20-%20NUON-%28Digital%29.png" },
-   { "vtech - 3d gamate", "/automatic/png/VTech%20-%203D%20Gamate.png" },
-   { "vtech - creativision", "/monochrome/png/VTech%20-%20CreatiVision.png" },
-   { "vtech - mobigo", "/monochrome/png/VTech%20-%20Mobigo.png" },
-   { "vtech - socrates", "/automatic/png/VTech%20-%20Socrates.png" },
-   { "vtech - v.flash", "/automatic/png/VTech%20-%20V.Flash.png" },
-   { "vtech - v.smile", "/monochrome/png/VTech%20-%20V.Smile.png" },
-   { "wasm-4", "/monochrome/png/WASM-4.png" },
-   { "watara - supervision", "/monochrome/png/Watara%20-%20Supervision.png" },
-   { "welback - mega duck", "/automatic/png/Welback%20-%20Mega%20Duck.png" },
-   { "welback - mega-duck", "/monochrome/png/Welback%20-%20Mega-Duck.png" },
-   { "wolfenstein 3d", "/monochrome/png/Wolfenstein%203D.png" },
-   { "worlds of wonder - action max", "/automatic/png/Worlds%20of%20Wonder%20-%20Action%20Max.png" },
-   { "yamaha - copera", "/monochrome/png/Yamaha%20-%20Copera.png" },
-   { "zapit - game wave", "/automatic/png/ZAPiT%20-%20Game%20Wave.png" },
-   { "zeebo - zeebo", "/monochrome/png/Zeebo%20-%20Zeebo.png" },
+   unsigned short key;
+   unsigned short stem;
+   unsigned char  theme;
+};
+
+static const struct discord_icon discord_icons[] = {
+   {     0,     0, 1 }, /* 1292 advanced programmable video system */
+   {    40,    40, 0 }, /* 2048 */
+   {    45,    49, 0 }, /* 3do */
+   {    53,    49, 0 }, /* 3do - interactive multiplayer */
+   {    83,    83, 1 }, /* acorn - archimedes */
+   {   102,   102, 1 }, /* acorn - atom */
+   {   115,   115, 2 }, /* acorn - atom (tapes) */
+   {   136,   136, 1 }, /* acorn - bbc micro */
+   {   154,   154, 1 }, /* acorn - risc pc */
+   {   170,   170, 1 }, /* acorn risc os - flash media */
+   {   198,   198, 1 }, /* act - apricot pc xi */
+   {   218,   218, 1 }, /* amazon - fire tv */
+   {   235,   235, 1 }, /* amazon - luna */
+   {   249,   263, 0 }, /* amstrad - cpc */
+   {   267,   267, 1 }, /* amstrad - gx4000 */
+   {   284,   284, 1 }, /* analogue - analogue pocket */
+   {   311,   311, 1 }, /* anarch */
+   {   318,   318, 1 }, /* apf - imagination machine */
+   {   344,   344, 1 }, /* apf - mp-1000 */
+   {   358,   358, 1 }, /* apple - i */
+   {   368,   368, 2 }, /* apple - i (tapes) */
+   {   386,   386, 1 }, /* apple - ii */
+   {   397,   397, 1 }, /* apple - ii plus */
+   {   413,   413, 1 }, /* apple - iie */
+   {   425,   425, 1 }, /* apple - iigs */
+   {   438,   438, 1 }, /* apple - macintosh */
+   {   456,   456, 1 }, /* apple - macintosh (beta) */
+   {   481,   481, 1 }, /* apple - macintosh ii */
+   {   502,   502, 1 }, /* apple-bandai - pippin */
+   {   524,   524, 8 }, /* arcade - action */
+   {   540,   540, 8 }, /* arcade - beatemup */
+   {   558,   558, 8 }, /* arcade - driving */
+   {   575,   590, 0 }, /* arcade - fbneo */
+   {   599,   599, 8 }, /* arcade - fighting */
+   {   617,   617, 8 }, /* arcade - lightgun */
+   {   635,   635, 8 }, /* arcade - mature */
+   {   651,   651, 8 }, /* arcade - maze */
+   {   665,   665, 8 }, /* arcade - misc */
+   {   679,   679, 8 }, /* arcade - platform */
+   {   697,   697, 8 }, /* arcade - platformsingle */
+   {   721,   721, 8 }, /* arcade - puzzle */
+   {   737,   737, 8 }, /* arcade - sports */
+   {   753,   753, 8 }, /* arcade - stghori */
+   {   770,   770, 8 }, /* arcade - stgmisc */
+   {   787,   787, 8 }, /* arcade - stgsingle */
+   {   806,   806, 8 }, /* arcade - stgvert */
+   {   823,   823, 1 }, /* arduboy inc - arduboy */
+   {   845,   858, 0 }, /* atari - 2600 */
+   {   869,   882, 0 }, /* atari - 5200 */
+   {   893,   906, 0 }, /* atari - 7800 */
+   {   917,   917, 1 }, /* atari - 8-bit family */
+   {   938,   938, 1 }, /* atari - 800 */
+   {   950,   965, 0 }, /* atari - jaguar */
+   {   978,   978, 1 }, /* atari - jaguar cd */
+   {   996,  1009, 0 }, /* atari - lynx */
+   {  1020,  1020, 1 }, /* atari - pong */
+   {  1033,  1044, 0 }, /* atari - st */
+   {  1053,  1053, 1 }, /* atari - st (tapes) */
+   {  1072,  1072, 1 }, /* atari - vcs */
+   {  1084,  1084, 1 }, /* atari - xegs */
+   {  1097,  1097, 2 }, /* atomiswave */
+   {  1108,  1108, 9 }, /* atomiswave (alt) */
+   {  1125,  1125, 1 }, /* bally - astrocade */
+   {  1143,  1143, 1 }, /* bally - astrocade (tapes) */
+   {  1169,  1169, 1 }, /* bandai - design master denshi mangajuku */
+   {  1209,  1209, 2 }, /* bandai - digi casse */
+   {  1229,  1229, 1 }, /* bandai - gundam rx-78 */
+   {  1251,  1251, 1 }, /* bandai - playdia */
+   {  1268,  1268, 1 }, /* bandai - super vision 8000 */
+   {  1295,  1295, 1 }, /* bandai - tamagotchi p1 */
+   {  1318,  1318, 1 }, /* bandai - terebikko */
+   {  1337,  1357, 0 }, /* bandai - wonderswan */
+   {  1368,  1368, 1 }, /* bandai - wonderswan color */
+   {  1394,  1394, 1 }, /* bbc - bridge companion */
+   {  1417,  1417, 1 }, /* bbk electronics - longman 4980 */
+   {  1448,  1448, 1 }, /* benesse - pocket challenge v2 */
+   {  1478,  1478, 1 }, /* benesse - pocket challenge w */
+   {  1507,  1507, 1 }, /* bit corporation - gamate */
+   {  1532,  1532, 1 }, /* cannonball */
+   {  1543,  1543, 1 }, /* capcom - cp system i */
+   {  1564,  1564, 1 }, /* capcom - cp system ii */
+   {  1586,  1586, 1 }, /* capcom - cp system iii */
+   {  1609,  1609, 1 }, /* casio - loopy */
+   {  1623,  1623, 1 }, /* casio - pv-1000 */
+   {  1639,  1650, 0 }, /* cave story */
+   {  1659,  1668, 0 }, /* chailove */
+   {  1677,  1684, 0 }, /* chip-8 */
+   {  1691,  1691, 1 }, /* coleco - colecovision */
+   {  1713,  1713, 1 }, /* coleco - colecovision adam */
+   {  1740,  1740, 1 }, /* commodore - 128 */
+   {  1756,  1771, 0 }, /* commodore - 64 */
+   {  1784,  1784, 1 }, /* commodore - 64 (pp) */
+   {  1804,  1804, 1 }, /* commodore - 64 (tapes) */
+   {  1827,  1845, 0 }, /* commodore - amiga */
+   {  1851,  1851, 1 }, /* commodore - c64 */
+   {  1867,  1867, 1 }, /* commodore - cbm-ii */
+   {  1886,  1886, 1 }, /* commodore - cd32 */
+   {  1903,  1903, 1 }, /* commodore - cdtv */
+   {  1920,  1920, 1 }, /* commodore - pet */
+   {  1936,  1955, 0 }, /* commodore - plus-4 */
+   {  1972,  1991, 0 }, /* commodore - vic-20 */
+   {  2008,  2008, 7 }, /* commodore amiga */
+   {  2024,  2024, 1 }, /* connor - videosmarts */
+   {  2045,  2045, 1 }, /* default */
+   {  2053,  2053, 1 }, /* dice */
+   {  2058,  2058, 2 }, /* digital media cartridge - firecore */
+   {  2093,  2103, 0 }, /* dinothawr */
+   {  2113,  2118, 0 }, /* doom */
+   {  2123,  2123, 1 }, /* doom 3 */
+   {  2130,  2130, 1 }, /* doom 3 - resurrection of evil */
+   {  2160,  2164, 0 }, /* dos */
+   {  2168,  2168, 2 }, /* dragons lair */
+   {  2181,  2191, 0 }, /* dreamcast */
+   {  2201,  2201, 1 }, /* dungeon crawl stone soup */
+   {  2226,  2226, 1 }, /* elektor - tv games computer */
+   {  2254,  2254, 1 }, /* elektronika - bk-0010_bk-0011 */
+   {  2284,  2284, 1 }, /* elektronika inzenjering galaksija */
+   {  2318,  2318, 1 }, /* emerson - arcadia 2001 */
+   {  2341,  2341, 1 }, /* enterprise - 128 */
+   {  2358,  2358, 1 }, /* entex - adventure vision */
+   {  2383,  2383, 1 }, /* entex - select-a-game */
+   {  2405,  2405, 1 }, /* epoch - cassette vision */
+   {  2429,  2429, 1 }, /* epoch - game pocket computer */
+   {  2458,  2458, 1 }, /* epoch - super cassette vision */
+   {  2488,  2488, 1 }, /* epoch - tv tennis electrotennis */
+   {  2520,  2520, 1 }, /* explore */
+   {  2528,  2528, 1 }, /* fairchild - channel f */
+   {  2550,  2550, 1 }, /* favorites */
+   {  2560,   590, 0 }, /* fb alpha - arcade games */
+   {  2584,   590, 0 }, /* fb alpha 2012 - arcade games */
+   {  2613,   590, 0 }, /* fbneo - arcade games */
+   {  2634,  2634, 1 }, /* ffmpeg */
+   {  2641,   590, 0 }, /* finalburn neo */
+   {  2655,  2655, 1 }, /* flashback */
+   {  2665,  2665, 1 }, /* fujitsu - fm towns */
+   {  2684,  2684, 2 }, /* fujitsu - fm towns marty */
+   {  2709,  2709, 1 }, /* fujitsu - fm-7 */
+   {  2724,  2724, 2 }, /* fujitsu - fm-7 (tapes) */
+   {  2747,  2747, 1 }, /* fujitsu - fmr50 */
+   {  2763,  2763, 1 }, /* fukutake publishing - studybox */
+   {  2794,  2794, 1 }, /* funtech - super acan */
+   {  2815,  2815, 2 }, /* gakken - compact vision tv boy */
+   {  2846,  2846, 2 }, /* game */
+   {  2851,  2860, 0 }, /* game boy */
+   {  2869,  2886, 0 }, /* game boy advance */
+   {  2903,  2918, 1 }, /* game boy color */
+   {  2944,  2954, 0 }, /* game gear */
+   {  2964,  2964, 1 }, /* game music emu */
+   {  2979,  2979, 1 }, /* gamemaker */
+   {  2989,  2989, 1 }, /* gamepark - gp2x */
+   {  3005,  3005, 1 }, /* gamepark - gp2x (digital) */
+   {  3031,  3031, 1 }, /* gamepark - gp32 */
+   {  3047,  3061, 0 }, /* gce - vectrex */
+   {  3069,  3077, 0 }, /* genesis */
+   {  3088,  3088, 1 }, /* gong */
+   {  3093,  3093, 1 }, /* google - android (amazon appstore) */
+   {  3128,  3128, 1 }, /* google - android (misc) */
+   {  3152,  3152, 1 }, /* google - android (samsung galaxy apps) */
+   {  3191,  3191, 2 }, /* google - nexus player */
+   {  3213,  3213, 2 }, /* google - stadia */
+   {  3229,  3229, 1 }, /* handheld electronic game */
+   {  3254,  3254, 1 }, /* hartung - game master */
+   {  3276,  3276, 2 }, /* hbmame */
+   {  3283,  3283, 1 }, /* hitachi - s1 */
+   {  3296,  3306, 2 }, /* hyperscan */
+   {  3325,  3325, 1 }, /* ibm - pc and compatibles */
+   {  3350,  3350, 1 }, /* ibm - pc and compatibles (digital) (desura) */
+   {  3394,  3394, 1 }, /* ibm - pc and compatibles (digital) (groupees) */
+   {  3440,  3440, 1 }, /* ibm - pc and compatibles (digital) (jast usa) */
+   {  3486,  3486, 1 }, /* ibm - pc and compatibles (digital) (misc) */
+   {  3528,  3528, 1 }, /* ibm - pc and compatibles (digital) (misc) (adult) */
+   {  3578,  3578, 1 }, /* ibm - pc and compatibles (digital) (steam) (hentai) */
+   {  3630,  3630, 1 }, /* ibm - pc and compatibles (digital) (unknown) */
+   {  3675,  3675, 1 }, /* ibm - pc and compatibles (digital) (updates and dlc) */
+   {  3728,  3728, 1 }, /* ibm - pc and compatibles (flash media) */
+   {  3767,  3767, 1 }, /* infocom - z-machine */
+   {  3787,  3787, 9 }, /* intelligent software - enterprise */
+   {  3821,  3821, 2 }, /* intellivision - amico */
+   {  3843,  3843, 1 }, /* interton - vc 4000 */
+   {  3862,  3862, 2 }, /* interton - video 2000 */
+   {  3884,  3884, 1 }, /* ique - ique */
+   {  3896,  3901, 1 }, /* j2me */
+   {  3915,  3915, 1 }, /* jump 'n bump */
+   {  3928,  3928, 1 }, /* konami - picno */
+   {  3943,  3943, 2 }, /* leapfrog - explorer */
+   {  3963,  3963, 1 }, /* leapfrog - leappad */
+   {  3982,  3982, 1 }, /* leapfrog - leapster learning game system */
+   {  4023,  4023, 1 }, /* leapfrog - my first leappad */
+   {  4051,  4051, 1 }, /* lowres nx */
+   {  4061,  4061, 1 }, /* lutro */
+   {  4067,  4067, 1 }, /* luxor - abc 800 */
+   {  4083,  4083, 1 }, /* magnavox - odyssey */
+   {  4102,  4122, 0 }, /* magnavox - odyssey2 */
+   {  4131,  4136, 0 }, /* mame */
+   {  4141,  4136, 0 }, /* mame 2000 */
+   {  4151,  4136, 0 }, /* mame 2003 */
+   {  4161,  4136, 0 }, /* mame 2003 (midway) */
+   {  4180,  4136, 0 }, /* mame 2003 midway */
+   {  4197,  4136, 0 }, /* mame 2003-plus */
+   {  4212,  4136, 0 }, /* mame 2010 */
+   {  4222,  4136, 0 }, /* mame 2015 */
+   {  4232,  4136, 0 }, /* mame 2016 */
+   {  4242,  4256, 0 }, /* master system */
+   {  3306,  3306, 2 }, /* mattel - hyperscan */
+   {  4270,  4293, 0 }, /* mattel - intellivision */
+   {  4307,  4307, 1 }, /* mcsoftserve */
+   {  4319,  3077, 0 }, /* mega drive */
+   {  4330,  4330, 1 }, /* mega duck */
+   {  4340,  4340, 2 }, /* memorex - video information system */
+   {  4375,  4391, 0 }, /* microsoft - msx */
+   {  4395,  4395, 4 }, /* microsoft - msx disk */
+   {  4416,  4416, 1 }, /* microsoft - msx2 */
+   {  4433,  4433, 4 }, /* microsoft - msx2 disk */
+   {  4455,  4455, 1 }, /* microsoft - xbox */
+   {  4472,  4472, 1 }, /* microsoft - xbox (development kit hard drives) */
+   {  4519,  4519, 1 }, /* microsoft - xbox 360 */
+   {  4540,  4540, 1 }, /* microsoft - xbox 360 (development kit hard drives) */
+   {  4591,  4591, 2 }, /* microsoft - xbox 360 (digital) */
+   {  4622,  4622, 1 }, /* microsoft - xbox 360 (digital) (cdn) */
+   {  4659,  4659, 1 }, /* microsoft - xbox one */
+   {  4680,  4680, 1 }, /* microsoft - xbox one (digital) */
+   {  4711,  4711, 2 }, /* microsoft - xbox series x */
+   {  4737,  4737, 1 }, /* microw8 */
+   {  4745,  4745, 2 }, /* milton bradley - microvision */
+   {  4774,  4774, 1 }, /* milton bradley - omni */
+   {  4796,  4796, 6 }, /* milton-bradley - omni */
+   {  4818,  4828, 0 }, /* minecraft */
+   {  3901,  3901, 1 }, /* mobile - j2me */
+   {  4834,  4834, 1 }, /* mobile - palm os */
+   {  4851,  4851, 1 }, /* mobile - palm os (digital) */
+   {  4878,  4878, 1 }, /* mobile - pocket pc */
+   {  4897,  4897, 1 }, /* mobile - pocket pc (digital) */
+   {  4926,  4926, 1 }, /* mobile - symbian */
+   {  4943,  4943, 1 }, /* mojozork */
+   {  4952,  4959, 0 }, /* mrboom */
+   {  4969,  4973, 0 }, /* n64 */
+   {  4985,  4985, 1 }, /* namco, sega, nintendo - triforce (cartridges) */
+   {  5031,  5047, 0 }, /* nec - pc engine */
+   {  5057,  5047, 0 }, /* nec - pc engine - turbografx 16 */
+   {  5089,  5089, 8 }, /* nec - pc engine - turbografx 16 (e) */
+   {  5125,  5125, 8 }, /* nec - pc engine - turbografx 16 (u) */
+   {  5161,  5180, 1 }, /* nec - pc engine cd */
+   {  5180,  5180, 1 }, /* nec - pc engine cd - turbografx-cd */
+   {  5215,  5215, 1 }, /* nec - pc engine supergrafx */
+   {  5242,  5242, 1 }, /* nec - pc-8000 _ pc-8800 series */
+   {  5273,  5273, 1 }, /* nec - pc-8001 - pc-8801 */
+   {  5297,  5297, 1 }, /* nec - pc-88 */
+   {  5309,  5321, 0 }, /* nec - pc-98 */
+   {  5327,  5327, 4 }, /* nec - pc-98 disk */
+   {  5344,  5356, 0 }, /* nec - pc-fx */
+   {  5362,  5047, 0 }, /* nec - turbografx-16 */
+   {  5382,  5180, 1 }, /* nec - turbografx-cd */
+   {  5402,  5413, 1 }, /* neo geo cd */
+   {  5430,  5434, 0 }, /* nes */
+   {  5438,  5438, 1 }, /* nichibutsu - my vision */
+   {  5461,  5461, 1 }, /* nintendo - amiibo */
+   {  5479,  5479, 1 }, /* nintendo - e-reader */
+   {  5499,  5434, 0 }, /* nintendo - famicom */
+   {  5518,  5518, 6 }, /* nintendo - family basic (cartridges) */
+   {  5555,  5555, 6 }, /* nintendo - family basic (tapes) */
+   {  5587,  5587, 1 }, /* nintendo - family computer */
+   {  5614,  5614, 1 }, /* nintendo - family computer disk system */
+   {  5653,  5653, 1 }, /* nintendo - family computer network system */
+   {  5695,  5614, 1 }, /* nintendo - fds */
+   {  5710,  5710, 1 }, /* nintendo - game & watch */
+   {  5734,  2860, 0 }, /* nintendo - game boy */
+   {  5754,  2886, 0 }, /* nintendo - game boy advance */
+   {  5782,  5820, 1 }, /* nintendo - game boy advance (e-cards) */
+   {  5820,  5820, 1 }, /* nintendo - game boy advance (e-reader) */
+   {  5859,  5859, 1 }, /* nintendo - game boy advance (multiboot) */
+   {  5899,  5899, 1 }, /* nintendo - game boy advance (play-yan) */
+   {  5938,  5938, 1 }, /* nintendo - game boy advance (video) */
+   {  2918,  2918, 1 }, /* nintendo - game boy color */
+   {  5974,  5994, 0 }, /* nintendo - gamecube */
+   {  6003,  2860, 0 }, /* nintendo - gb */
+   {  6017,  2886, 0 }, /* nintendo - gba */
+   {  6032,  2918, 1 }, /* nintendo - gbc */
+   {  6047,  6047, 1 }, /* nintendo - kiosk video compact flash */
+   {  6084,  6084, 1 }, /* nintendo - misc */
+   {  6100,  4973, 0 }, /* nintendo - n64 */
+   {  6115,  5434, 0 }, /* nintendo - nes */
+   {  6130,  6130, 1 }, /* nintendo - new nintendo 3ds */
+   {  6158,  6158, 1 }, /* nintendo - new nintendo 3ds (digital) (deprecated) */
+   {  6209,  6233, 0 }, /* nintendo - nintendo 3ds */
+   {  6237,  6237, 1 }, /* nintendo - nintendo 3ds (ar cards) */
+   {  6272,  6272, 1 }, /* nintendo - nintendo 3ds (digital) */
+   {  6306,  6306, 1 }, /* nintendo - nintendo 3ds (digital) (cdn) */
+   {  6346,  6346, 1 }, /* nintendo - nintendo 3ds (digital) (deprecated) */
+   {  6393,  6393, 1 }, /* nintendo - nintendo 3ds (digital) (dev roms) */
+   {  6438,  6438, 1 }, /* nintendo - nintendo 3ds (digital) (pre install) */
+   {  6486,  6486, 1 }, /* nintendo - nintendo 3ds (dlc) */
+   {  6516,  4973, 0 }, /* nintendo - nintendo 64 */
+   {  6539,  6539, 1 }, /* nintendo - nintendo 64 (mario no photopi smartmedia) */
+   {  6592,  6592, 1 }, /* nintendo - nintendo 64dd */
+   {  6617,  6640, 0 }, /* nintendo - nintendo ds */
+   {  6644,  6644, 1 }, /* nintendo - nintendo ds (download play) */
+   {  6683,  6683, 1 }, /* nintendo - nintendo ds (download play) (beta) */
+   {  6729,  6729, 2 }, /* nintendo - nintendo ds decrypted */
+   {  6762,  6762, 1 }, /* nintendo - nintendo dsi */
+   {  6786,  6786, 1 }, /* nintendo - nintendo dsi (digital) */
+   {  6820,  6820, 1 }, /* nintendo - nintendo dsi (digital) (cdn) */
+   {  6860,  6860, 1 }, /* nintendo - nintendo dsi (dlc) */
+   {  6890,  6890, 1 }, /* nintendo - nintendo dsi decrypted */
+   {  6924,  5434, 0 }, /* nintendo - nintendo entertainment system */
+   {  6965,  6965, 8 }, /* nintendo - nintendo entertainment system (j) */
+   {  7010,  7010, 1 }, /* nintendo - nintendo gamecube (npdp carts) */
+   {  7052,  7079, 1 }, /* nintendo - nintendo switch */
+   {  7097,  7121, 0 }, /* nintendo - pokemon mini */
+   {  7130,  7130, 1 }, /* nintendo - satellaview */
+   {  7153,  7169, 0 }, /* nintendo - snes */
+   {  7179,  7179, 1 }, /* nintendo - sufami turbo */
+   {  7203,  7169, 0 }, /* nintendo - super famicom */
+   {  7228,  7169, 0 }, /* nintendo - super nintendo entertainment system */
+   {  7275,  7275, 8 }, /* nintendo - super nintendo entertainment system (j) */
+   {  7079,  7079, 1 }, /* nintendo - switch */
+   {  7326,  7326, 6 }, /* nintendo - switch 2 */
+   {  7346,  7369, 0 }, /* nintendo - virtual boy */
+   {  7381,  7381, 1 }, /* nintendo - wallpapers */
+   {  7403,  7403, 1 }, /* nintendo - wii */
+   {  7418,  7418, 1 }, /* nintendo - wii (digital) */
+   {  7443,  7443, 1 }, /* nintendo - wii (digital) (cdn) */
+   {  7474,  7474, 3 }, /* nintendo - wii [controller] */
+   {  7502,  7502, 3 }, /* nintendo - wii [motion] */
+   {  7526,  7526, 1 }, /* nintendo - wii u */
+   {  7543,  7543, 1 }, /* nintendo - wii u (digital) */
+   {  7570,  7570, 1 }, /* nintendo - wii u (digital) (cdn) */
+   {  7603,  7603, 1 }, /* nintendo - wii u (digital) (cdn) (dev) */
+   {  7642,  7642, 1 }, /* nintendo - wii u (digital) (cdn) (lotcheck) */
+   {  7686,  4973, 0 }, /* nintendo 64 */
+   {  7698,  5434, 0 }, /* nintendo entertainment system */
+   {  7728,  7728, 1 }, /* nokia - n gage (wip) */
+   {  7749,  7749, 1 }, /* nokia - n-gage */
+   {  7764,  7764, 1 }, /* nokia - n-gage 2.0 */
+   {  7783,  7783, 1 }, /* non redump - apple - macintosh (discs) (non game) */
+   {  7833,  7833, 1 }, /* non redump - bd video */
+   {  7855,  7855, 1 }, /* non redump - ibm - pc compatible (discs) (non game) */
+   {  7907,  7907, 1 }, /* non redump - konami - python 2 */
+   {  7938,  7938, 1 }, /* non redump - microsoft - pocket pc */
+   {  7973,  7973, 1 }, /* non redump - microsoft - xbox series x */
+   {  8012,  8012, 1 }, /* non redump - sega - alls */
+   {  8037,  8037, 1 }, /* non redump - sony - playstation portable */
+   {  8078,  8078, 1 }, /* non redump - sony electronic book */
+   {  8112,  8112, 1 }, /* non redump - super audio cd */
+   {  8140,  8140, 1 }, /* non redump - zapit games - game wave family entertainment system */
+   {  8205,  8205, 1 }, /* non-redump - apple-bandai - pippin */
+   {  8240,  8240, 1 }, /* non-redump - atari - atari jaguar cd */
+   {  8277,  8277, 1 }, /* non-redump - audio cd */
+   {  8299,  8299, 1 }, /* non-redump - dvd-video */
+   {  8322,  8322, 1 }, /* non-redump - ibm - pc compatible (discs) */
+   {  8363,  8363, 1 }, /* non-redump - ibm - pc compatible (discs) (adult) */
+   {  8412,  8412, 1 }, /* non-redump - microsoft - microsoft xbox */
+   {  8452,  8452, 1 }, /* non-redump - microsoft - microsoft xbox 360 */
+   {  8496,  8496, 1 }, /* non-redump - microsoft - xbox one */
+   {  8530,  8530, 1 }, /* non-redump - nec - pc engine cd + turbografx cd */
+   {  8578,  8578, 1 }, /* non-redump - nintendo - nintendo gamecube */
+   {  8620,  8620, 1 }, /* non-redump - nintendo - wii */
+   {  8648,  8648, 1 }, /* non-redump - nintendo - wii u */
+   {  8678,  8678, 1 }, /* non-redump - panasonic - 3do interactive multiplayer */
+   {  8731,  8731, 1 }, /* non-redump - philips - cd-i */
+   {  8759,  8759, 1 }, /* non-redump - sega - dreamcast */
+   {  8789,  8789, 1 }, /* non-redump - sega - sega mega cd + sega cd */
+   {  8832,  8832, 1 }, /* non-redump - sega - sega saturn */
+   {  8864,  8864, 1 }, /* non-redump - sony - playstation */
+   {  8896,  8896, 1 }, /* non-redump - sony - playstation 2 */
+   {  8930,  8930, 1 }, /* non-redump - sony - playstation 3 */
+   {  8964,  8964, 2 }, /* nvidia - shield portable */
+   {  8989,  8989, 1 }, /* oberon - risc */
+   {  9003,  9003, 1 }, /* ouya - ouya */
+   {  9015,  9015, 1 }, /* palm inc - palmpilot */
+   {  9036,  9036, 2 }, /* palmtex - super micro */
+   {  9058,  5047, 0 }, /* pc engine */
+   {  9068,  5180, 1 }, /* pc engine cd */
+   {  9081,  9081, 1 }, /* philips - cd-i */
+   {  9096,  9096, 1 }, /* philips - p2000t */
+   {  9113,  9113, 1 }, /* philips - videopac+ */
+   {  9133,  9133, 1 }, /* pico-8 */
+   {  9140,  9140, 6 }, /* pioneer - laseractive */
+   {  9162,  9174, 0 }, /* playstation */
+   {  9186,  9186, 1 }, /* pocketcdg */
+   {  9196,  9196, 1 }, /* puzzlescript */
+   {  9209,  9215, 0 }, /* quake */
+   {  9223,  9223, 1 }, /* quake ii */
+   {  9232,  9232, 1 }, /* quake ii - rogue */
+   {  9249,  9249, 1 }, /* quake ii - xatrix */
+   {  9267,  9267, 1 }, /* quake ii - zaero */
+   {  9284,  9284, 1 }, /* quake iii */
+   {  9294,  9294, 5 }, /* quake1 */
+   {  9301,  9301, 1 }, /* rca - studio ii */
+   {  9317,  9332, 0 }, /* rick dangerous */
+   {  9338,  9338, 1 }, /* rom cleaner */
+   {  9350,  9350, 1 }, /* rpg maker */
+   {  9360,  9360, 1 }, /* sammy - atomiswave */
+   {  9379,  9379, 1 }, /* sanyo - mbc 550 */
+   {  9395,  9395, 6 }, /* sanyo - mbc-550 */
+   {  9411,  9418, 0 }, /* saturn */
+   {  9430,  9438, 0 }, /* scummvm */
+   {  9446,  9446, 1 }, /* sega - 32x */
+   {  9457,  9457, 1 }, /* sega - beena */
+   {  9470,  9480, 1 }, /* sega - cd */
+   {  9505,  9505, 2 }, /* sega - chihiro */
+   {  9520,  2191, 0 }, /* sega - dreamcast */
+   {  9537,  9537, 1 }, /* sega - dreamcast (visual memory unit) */
+   {  9575,  2954, 0 }, /* sega - game gear */
+   {  9592,  3077, 0 }, /* sega - genesis */
+   {  9607,  9607, 8 }, /* sega - mark iii */
+   {  9623,  4256, 0 }, /* sega - master system */
+   {  9644,  4256, 0 }, /* sega - master system - mark iii */
+   {  9676,  3077, 0 }, /* sega - mega drive */
+   {  9694,  3077, 0 }, /* sega - mega drive - genesis */
+   {  9722,  9722, 8 }, /* sega - mega drive - genesis (e) */
+   {  9754,  9754, 8 }, /* sega - mega drive - genesis (j) */
+   {  9786,  9480, 1 }, /* sega - mega-cd */
+   {  9480,  9480, 1 }, /* sega - mega-cd - sega cd */
+   {  9801,  9801, 1 }, /* sega - naomi */
+   {  9814,  9814, 1 }, /* sega - naomi 2 */
+   {  9829,  9829, 1 }, /* sega - pico */
+   {  9841,  9418, 0 }, /* sega - saturn */
+   {  9855,  9480, 1 }, /* sega - sega cd */
+   {  9870,  9870, 1 }, /* sega - sg-1000 */
+   {  9885,  9885, 2 }, /* sega - video driver */
+   {  9905,  9905, 1 }, /* sega - vmu */
+   {  9916,  9446, 1 }, /* sega 32x */
+   {  9925,  9480, 1 }, /* sega cd */
+   {  9933,  9933, 1 }, /* seta - aleck64 */
+   {  9948,  9948, 1 }, /* sharp - mz-2200 */
+   {  9964,  9964, 1 }, /* sharp - mz-700 */
+   {  9979,  9979, 1 }, /* sharp - x1 */
+   {  9990, 10005, 0 }, /* sharp - x68000 */
+   { 10018, 10035, 0 }, /* sinclair - zx 81 */
+   { 10040, 10063, 0 }, /* sinclair - zx spectrum */
+   { 10075, 10075, 1 }, /* sinclair - zx spectrum +3 */
+   { 10101,  7169, 0 }, /* snes */
+   { 10106, 10106, 1 }, /* snk - neo geo */
+   {  5413,  5413, 1 }, /* snk - neo geo cd */
+   { 10120, 10141, 0 }, /* snk - neo geo pocket */
+   { 10156, 10156, 1 }, /* snk - neo geo pocket color */
+   { 10183, 10183, 2 }, /* snk - neo geo x */
+   { 10199,  9174, 0 }, /* sony - playstation */
+   { 10218, 10218, 1 }, /* sony - playstation (pocketstation) */
+   { 10253, 10253, 1 }, /* sony - playstation (ps one classics) (psn) */
+   { 10296, 10296, 1 }, /* sony - playstation 2 */
+   { 10317, 10317, 1 }, /* sony - playstation 3 */
+   { 10338, 10338, 1 }, /* sony - playstation 3 (development kit hard drives) (decrypted) */
+   { 10401, 10401, 1 }, /* sony - playstation 3 (dlc) */
+   { 10428, 10428, 1 }, /* sony - playstation 3 (downloadable) */
+   { 10464, 10464, 1 }, /* sony - playstation 3 (psn) */
+   { 10491, 10491, 1 }, /* sony - playstation 3 (psn) (content) */
+   { 10528, 10528, 1 }, /* sony - playstation 3 (psn) (updates) */
+   { 10565, 10565, 1 }, /* sony - playstation 4 */
+   { 10586, 10586, 1 }, /* sony - playstation 5 */
+   { 10607, 10607, 1 }, /* sony - playstation mobile (psn) */
+   { 10639, 10667, 0 }, /* sony - playstation portable */
+   { 10688, 10688, 1 }, /* sony - playstation portable (dlc) */
+   { 10722, 10722, 1 }, /* sony - playstation portable (psn) */
+   { 10756, 10756, 1 }, /* sony - playstation portable (psn) (encrypted) */
+   { 10802, 10802, 1 }, /* sony - playstation portable (psx2psp) */
+   { 10840, 10840, 1 }, /* sony - playstation portable (umd music) */
+   { 10880, 10880, 1 }, /* sony - playstation portable (umd video) */
+   { 10920, 10920, 1 }, /* sony - playstation vita */
+   { 10944, 10944, 1 }, /* sony - playstation vita (dlc) */
+   { 10974, 10974, 1 }, /* sony - playstation vita (psn) */
+   { 11004, 11004, 1 }, /* sony - playstation vita (psn) (content) */
+   { 11044, 11044, 1 }, /* sony - playstation vita (psn) (updates) */
+   { 11084, 11084, 1 }, /* sony - pocketstation */
+   { 11105,  9174, 0 }, /* sony - ps1 */
+   { 11116,  9174, 0 }, /* sony - psx */
+   { 11127, 11127, 1 }, /* source code - apple - i */
+   { 11151, 11151, 1 }, /* source code - apple - ii */
+   { 11176, 11176, 1 }, /* source code - apple - iigs */
+   { 11203, 11203, 1 }, /* source code - atari - 8-bit family */
+   { 11238, 11238, 1 }, /* source code - ibm - pc and compatibles */
+   { 11277, 11277, 1 }, /* source code - microsoft - xbox 360 */
+   { 11312, 11312, 1 }, /* source code - mobile - palm os */
+   { 11343, 11343, 1 }, /* source code - nintendo - game boy */
+   { 11377, 11377, 1 }, /* source code - nintendo - game boy advance */
+   { 11419, 11419, 1 }, /* source code - nintendo - game boy color */
+   { 11459, 11459, 1 }, /* source code - nintendo - gamecube */
+   { 11493, 11493, 1 }, /* source code - nintendo - nintendo ds */
+   { 11530, 11530, 1 }, /* source code - nintendo - nintendo entertainment system */
+   { 11585, 11585, 1 }, /* source code - nintendo - super nintendo entertainment system */
+   { 11646, 11646, 1 }, /* source code - panasonic - 3do interactive multiplayer */
+   { 11700, 11700, 1 }, /* source code - sega - dreamcast */
+   { 11731, 11731, 1 }, /* source code - various */
+   { 11753, 11753, 1 }, /* source code - vm labs - nuon */
+   { 11782, 11782, 1 }, /* spectravideo - svi-318 - svi-328 */
+   { 11815, 11815, 2 }, /* ssd - xavixport */
+   { 11831, 11831, 1 }, /* star trek voyager - elite force */
+   { 11863, 11863, 1 }, /* super bros war */
+   { 11878,  7169, 0 }, /* super nintendo */
+   { 11893, 11893, 1 }, /* syobonaction */
+   { 11906, 11906, 2 }, /* takara - video challenger */
+   { 11932, 11932, 1 }, /* tangerine computer systems - oric */
+   { 11966, 11966, 2 }, /* tapwave - zodiac */
+   { 11983, 11983, 1 }, /* telenova - compis */
+   { 12001, 12001, 1 }, /* texas instruments - ti 99 4a */
+   { 12030, 12030, 1 }, /* texas instruments - ti-83 */
+   { 12056,    49, 0 }, /* the 3do company - 3do */
+   { 12078, 12078, 1 }, /* the powder toy */
+   { 12093, 12093, 1 }, /* thomson - moto */
+   { 12108, 12108, 1 }, /* tic-80 */
+   { 12115, 12115, 1 }, /* tiger - game.com */
+   { 12132, 12132, 2 }, /* tiger - gizmondo */
+   { 12149, 12149, 2 }, /* tiger - r-zone */
+   { 12164, 12176, 0 }, /* tomb raider */
+   { 12185, 12185, 2 }, /* tomy - tutor */
+   { 12198, 12198, 1 }, /* toshiba - pasopia */
+   { 12216, 12216, 1 }, /* toshiba - visicom */
+   { 12234,  5047, 0 }, /* turbografx-16 */
+   { 12248, 12248, 2 }, /* umtech - videobrain */
+   { 12268, 12268, 2 }, /* unisonic - champion 2711 */
+   { 12293, 12293, 1 }, /* unofficial - microsoft - xbox 360 (title updates) */
+   { 12343, 12343, 1 }, /* unofficial - nintendo - nintendo 3ds (digital) (updates and dlc) */
+   { 12408, 12408, 1 }, /* unofficial - nintendo - wii (digital) (deprecated) */
+   { 12459, 12459, 1 }, /* unofficial - nintendo - wii (digital) (split dlc) (deprecated) */
+   { 12522, 12522, 1 }, /* unofficial - nintendo - wii u (digital) (deprecated) */
+   { 12575, 12575, 1 }, /* unofficial - sony - playstation 3 (psn) (decrypted) */
+   { 12627, 12627, 1 }, /* unofficial - sony - playstation 4 (psn) */
+   { 12667, 12667, 1 }, /* unofficial - sony - playstation portable */
+   { 12708, 12708, 1 }, /* unofficial - sony - playstation portable (psn) (decrypted) */
+   { 12767, 12767, 1 }, /* unofficial - sony - playstation portable (psx2psp) */
+   { 12818, 12818, 1 }, /* unofficial - sony - playstation portable (umd music) */
+   { 12871, 12871, 1 }, /* unofficial - sony - playstation portable (umd video) */
+   { 12924, 12924, 1 }, /* unofficial - sony - playstation vita */
+   { 12961, 12961, 1 }, /* unofficial - sony - playstation vita (psn) (decrypted) */
+   { 13016, 13016, 1 }, /* unofficial - video game documents */
+   { 13050, 13050, 1 }, /* unofficial - video game guide scans */
+   { 13086, 13086, 1 }, /* unofficial - video game magazine scans */
+   { 13125, 13125, 1 }, /* unofficial - video game manual scans */
+   { 13162, 13162, 1 }, /* unofficial - video game scans */
+   { 13192, 13199, 0 }, /* uzebox */
+   { 13206, 13206, 2 }, /* valve - steam deck */
+   { 13225, 13225, 1 }, /* vaporspec */
+   { 13235, 13235, 1 }, /* videoton - tv-computer */
+   { 13258, 13258, 2 }, /* view-master - interactive vision */
+   { 13291, 13291, 1 }, /* vircon32 */
+   { 13300, 13300, 1 }, /* virtualxt */
+   { 13310, 13310, 2 }, /* vm labs - nuon */
+   { 13325, 13325, 1 }, /* vm-labs - nuon */
+   { 13340, 13340, 1 }, /* vm-labs - nuon-(digital) */
+   { 13365, 13365, 2 }, /* vtech - 3d gamate */
+   { 13383, 13383, 1 }, /* vtech - creativision */
+   { 13404, 13404, 1 }, /* vtech - mobigo */
+   { 13419, 13419, 2 }, /* vtech - socrates */
+   { 13436, 13436, 2 }, /* vtech - v.flash */
+   { 13452, 13452, 1 }, /* vtech - v.smile */
+   { 13468, 13468, 1 }, /* wasm-4 */
+   { 13475, 13475, 1 }, /* watara - supervision */
+   { 13496, 13496, 2 }, /* welback - mega duck */
+   { 13516, 13516, 1 }, /* welback - mega-duck */
+   { 13536, 13536, 1 }, /* wolfenstein 3d */
+   { 13551, 13551, 2 }, /* worlds of wonder - action max */
+   { 13581, 13581, 1 }, /* yamaha - copera */
+   { 13597, 13597, 2 }, /* zapit - game wave */
+   { 13615, 13615, 1 }, /* zeebo - zeebo */
 };
 
 #endif
