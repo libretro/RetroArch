@@ -5864,7 +5864,7 @@ static menu_staged_rows_t *menu_staged_rows_start(uint8_t kind,
    if (!stack || !stack->size)
       return NULL;
    top                  = &stack->list[stack->size - 1];
-   strings[0]           = source_path ? source_path : "";
+   strings[0]           = source_path;
    strings[1]           = source_query;
    strings[2]           = top->path; /* Absent on a menu tab. */
    strings[3]           = top->label;
@@ -5875,7 +5875,7 @@ static menu_staged_rows_t *menu_staged_rows_start(uint8_t kind,
    rows->source         = source;
    rows->size           = size;
    rows->depth          = stack->size;
-   rows->source_path    = strings[0];
+   rows->source_path    = strings[0] ? strings[0] : "";
    rows->source_query   = strings[1];
    rows->stack_path     = strings[2];
    rows->stack_label    = strings[3];
@@ -5982,9 +5982,18 @@ static int menu_displaylist_parse_playlist(
    bool pl_show_sublabels            = settings->bools.playlist_show_sublabels;
    size_t (*sanitization)(char*)     = NULL;
    unsigned count                    = 0;
+   const bool dynamic_name           = !path_playlist;
 
    if (list_size == 0)
       return 0;
+
+   /* A NULL name requests the basename of info_path. Only this
+    * name needs a snapshot when rows outlive the menu request. */
+   if (dynamic_name)
+   {
+      path_playlist = path_basename_nocompression(info_path);
+      path_playlist_size -= (size_t)(path_playlist - info_path);
+   }
 
    /* Check whether core name should be added to playlist entries */
    if (    strcmp(menu_driver, "ozone")
@@ -6086,10 +6095,12 @@ static int menu_displaylist_parse_playlist(
       if (     info_list == live
             && list_size > MENU_FILEBROWSER_ROW_BATCH * 2
             && (rows = menu_staged_rows_start(MENU_STAGED_ROWS_PLAYLIST,
-                  playlist, list_size, reserve, path_playlist, NULL)))
+                  playlist, list_size, reserve,
+                  dynamic_name ? path_playlist : NULL, NULL)))
       {
-         rows->ctx               = ctx;
-         rows->ctx.path_playlist = rows->source_path;
+         rows->ctx = ctx;
+         if (dynamic_name)
+            rows->ctx.path_playlist = rows->source_path;
          if (search_terms)
          {
             rows->search           = *search_terms;
@@ -9361,14 +9372,14 @@ static int menu_displaylist_parse_playlist_generic(
 {
    unsigned count       = 0;
    playlist_t *playlist = NULL;
-
-   menu_displaylist_set_new_playlist(menu, settings,
+   size_t path_len      = menu_displaylist_set_new_playlist(menu, settings,
          playlist_path, sort_enabled);
 
    if ((playlist = playlist_get_cached()))
    {
       if ((count = menu_displaylist_parse_playlist(info->list, info->path,
-            playlist, settings, playlist_name, playlist_name_size, is_collection)) == 0)
+            playlist, settings, playlist_name,
+            playlist_name ? playlist_name_size : path_len, is_collection)) == 0)
          info->flags |= MD_FLAG_NEED_PUSH_NO_PLAYLIST_ENTRIES;
       *ret  = 0;
    }
@@ -20322,14 +20333,12 @@ static bool menu_displaylist_ctl_internal(
             goto parse_browser;
          case DISPLAYLIST_PLAYLIST:
             {
-               const char *_msg = path_basename_nocompression(info->path);
                menu_entries_clear(info->list);
                count = menu_displaylist_parse_playlist_generic(
                      menu,
                      info,
                      settings,
-                     _msg,
-                     strlen(_msg),
+                     NULL, 0, /* Use the playlist basename */
                      info->path,
                      true, /* Is a collection */
                      true, /* Enable sorting (if allowed by user config) */
