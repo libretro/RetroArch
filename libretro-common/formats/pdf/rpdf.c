@@ -1134,6 +1134,7 @@ struct rpdf_cmap
    rtt_scratch_t scratch;
    char *font_data;
    int embedded;
+   int oblique;
    const char *font;
    uint8_t *coverage;
    size_t capacity;
@@ -1330,6 +1331,10 @@ static const uint8_t *rpdf_serif_substitute(const char *font,size_t *size)
 static int rpdf_standard_sans(const char *font)
 {
    const char *name=rpdf_field(font,"/BaseFont");
+   if (rpdf_match_name(name,"/Helvetica-Oblique")) return 1;
+   if (rpdf_match_name(name,"/Helvetica-BoldOblique")) return 2;
+   if (rpdf_match_name(name,"/Courier")) return 3;
+   if (rpdf_match_name(name,"/Symbol")) return 4;
    if (rpdf_match_name(name,"/Helvetica")) return 1;
    if (rpdf_match_name(name,"/Helvetica-Bold")) return 2;
    return 0;
@@ -1366,7 +1371,7 @@ static int rpdf_simple_face(const rpdf_t *p,const char *font,struct rpdf_cmap *m
    unsigned short sid[391];
    unsigned first,i,id,flags=0;
    const uint8_t *substitute=NULL;
-   int encoded;
+   int encoded,style=rpdf_standard_sans(font);
    size_t size;
    rpdf_uint_field(desc,"/Flags",&flags);
    encoded=!cff && (((flags&4) && !rpdf_field(font,"/Encoding")) ||
@@ -1388,7 +1393,10 @@ static int rpdf_simple_face(const rpdf_t *p,const char *font,struct rpdf_cmap *m
    }
    else if (!file)
    {
-      if (!rpdf_sans_face(map,rpdf_standard_sans(font))) return 0;
+      const char *base=rpdf_field(font,"/BaseFont");
+      if (!rpdf_sans_face(map,style)) return 0;
+      map->oblique=rpdf_match_name(base,"/Helvetica-Oblique") ||
+            rpdf_match_name(base,"/Helvetica-BoldOblique");
    }
    else if (!rpdf_reference(p,&file,&id) ||
        !rpdf_read_stream(p,id,&bytes,&size,&map->font_data)) return 0;
@@ -1406,6 +1414,18 @@ static int rpdf_simple_face(const rpdf_t *p,const char *font,struct rpdf_cmap *m
       if (!file && !substitute)
       {
          int advance,bearing;
+         if (i==127) map->simple_gid[i]=rtt_find_glyph(&map->face,0x2022);
+         if (style==4 && i==174)
+         {
+            map->simple_gid[i]=rtt_find_glyph(&map->face,0x2192);
+            map->widths[i]=987;
+            continue;
+         }
+         if (style==3)
+         {
+            map->widths[i]=600;
+            continue;
+         }
          rtt_glyph_hmetrics(&map->face,map->simple_gid[i],&advance,&bearing);
          map->widths[i]=floor(1000.0*advance/map->face.units_per_em+0.5);
       }
@@ -1599,6 +1619,11 @@ static int rpdf_simple_string(const char **cursor,const char *end,
    const char *s=*cursor;
    int hex=*s++=='<',depth=1,status;
    unsigned ch;
+   if (map->oblique)
+   {
+      yx+=0.21256*xx;
+      yy+=0.21256*xy;
+   }
    while ((status=rpdf_text_byte(&s,end,hex,&depth,&ch))>0)
    {
       if (visible && map->simple_gid[ch])
