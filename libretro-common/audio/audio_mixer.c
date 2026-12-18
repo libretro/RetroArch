@@ -3001,7 +3001,8 @@ again:
    if (pcm_available < buf_free)
    {
       voice->mixed_frames += pcm_available / 2;
-      mix_volume(buffer, pcm, volume, pcm_available);
+      if (volume != 0.0f)
+         mix_volume(buffer, pcm, volume, pcm_available);
       buffer += pcm_available;
 
       if (retro_atomic_load_acquire_int(&voice->repeat))
@@ -3023,7 +3024,8 @@ again:
    }
    else
    {
-      mix_volume(buffer, pcm, volume, buf_free);
+      if (volume != 0.0f)
+         mix_volume(buffer, pcm, volume, buf_free);
 
       voice->types.wav.position += buf_free;
       voice->mixed_frames += buf_free / 2;
@@ -3295,7 +3297,8 @@ again:
    if (voice->types.stream.samples < buf_free)
    {
       voice->mixed_frames += voice->types.stream.samples / 2;
-      mix_volume(buffer, pcm, volume, voice->types.stream.samples);
+      if (volume != 0.0f)
+         mix_volume(buffer, pcm, volume, voice->types.stream.samples);
       buffer += voice->types.stream.samples;
 
       buf_free -= voice->types.stream.samples;
@@ -3307,7 +3310,8 @@ again:
       goto again;
    }
 
-   mix_volume(buffer, pcm, volume, buf_free);
+   if (volume != 0.0f)
+      mix_volume(buffer, pcm, volume, buf_free);
 
    voice->types.stream.position += buf_free;
    voice->types.stream.samples  -= buf_free;
@@ -3500,7 +3504,7 @@ static void audio_mixer_mix_pcm(audio_mixer_voice_t *voice, void *output,
          int16_t *dst = (int16_t*)output + 2 * offset;
          audio_mixer_add_s16(dst, pcm, got * 2, gain);
       }
-      else
+      else if (volume != 0.0f)
       {
          float *dst = (float*)output + 2 * offset;
          audio_mixer_add_s16_to_float(dst, pcm, got, volume / 32768.0f);

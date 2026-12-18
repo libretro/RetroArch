@@ -260,7 +260,9 @@ void audio_mixer_voice_set_gain(audio_mixer_voice_t *voice, int32_t gain);
 void audio_mixer_mix(float* buffer, size_t num_frames, float volume_override, bool override);
 
 /* Accumulate float voices without clipping when the next operation
- * already saturates the mix to the destination format. */
+ * already saturates the mix to the destination format. A zero volume
+ * override advances all float voices without reading or writing buffer.
+ * The caller must still supply valid storage for num_frames. */
 void audio_mixer_mix_unclipped(float *buffer, size_t num_frames,
       float volume_override, bool override);
 

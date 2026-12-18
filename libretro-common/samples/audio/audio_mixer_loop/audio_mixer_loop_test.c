@@ -760,8 +760,9 @@ static int check_pcm_source(void)
 {
    unsigned mode, i;
    int bad = 0;
-   for (mode = 0; mode < 5; mode++)
+   for (mode = 0; mode < 6; mode++)
    {
+      bool s16 = mode > 0 && mode < 5;
       pcm_fixture_t p;
       audio_mixer_observer_t observer = {0};
       audio_mixer_sound_t *sound;
@@ -783,21 +784,28 @@ static int check_pcm_source(void)
       }
       audio_mixer_sound_set_observer(sound, mode >= 2 ? &observer : NULL);
       bad += p.releases != 0;
-      voice = mode ? audio_mixer_play_s16(sound, false, 0x8000, NULL,
+      voice = s16 ? audio_mixer_play_s16(sound, false, 0x8000, NULL,
             RESAMPLER_QUALITY_DONTCARE, NULL)
          : audio_mixer_play(sound, false, 0.5f, NULL,
                RESAMPLER_QUALITY_DONTCARE, NULL);
       if (!voice) { audio_mixer_destroy(sound); return 1; }
-      if (mode) audio_mixer_mix_s16(fixed, 8, 0x10000, false);
+      if (s16) audio_mixer_mix_s16(fixed, 8, 0x10000, false);
       else audio_mixer_mix(floating, 8, 1.0f, false);
       bad += p.position != 0; /* Starvation must retain the voice. */
       p.available = 8;
       audio_mixer_voice_set_paused(voice, true);
-      if (mode) audio_mixer_mix_s16(fixed, 8, 0x10000, false);
+      if (s16) audio_mixer_mix_s16(fixed, 8, 0x10000, false);
       else audio_mixer_mix(floating, 8, 1.0f, false);
       bad += p.position != 0;
       audio_mixer_voice_set_paused(voice, false);
-      if (mode >= 3)
+      if (mode == 5)
+      {
+         for (i = 0; i < 16; i++)
+            floating[i] = -0.0f;
+         audio_mixer_mix_unclipped(floating, 8, 0.0f, true);
+         bad += p.observed != 8;
+      }
+      else if (mode >= 3)
       {
          /* A zero override leaves both buffers intact. With override
           * disabled the same argument must use the voice's half gain. */
@@ -817,7 +825,12 @@ static int check_pcm_source(void)
       else if (mode) audio_mixer_mix_s16_over(fixed, base, 8, 0x10000, false);
       else audio_mixer_mix(floating, 8, 1.0f, false);
       for (i = 0; i < 16; i++)
-         if (mode == 3)
+         if (mode == 5)
+         {
+            float untouched = -0.0f;
+            bad += memcmp(&floating[i], &untouched, sizeof(float)) != 0;
+         }
+         else if (mode == 3)
             bad += fixed[i] != 1234 || floating[i] != 0.25f;
          else if (mode == 4)
             bad += floating[i] != 0.25f + (i & 1 ? -0.03125f : 0.015625f);

@@ -4293,6 +4293,12 @@ static void audio_mixer_fold_float_voices_into_s16(int16_t *dst,
    unsigned k;
 #endif
    unsigned total = frames * 2;
+   if (override && gain == 0.0f)
+   {
+      /* Keep the voices running without clearing or converting silence. */
+      audio_mixer_mix_unclipped(scratch, frames, 0.0f, true);
+      return;
+   }
    memset(scratch, 0, total * sizeof(float));
 #ifdef AUDIO_MIX_HAVE_SSE2
    /* The converter saturates the voice sum before adding it to dst. */
