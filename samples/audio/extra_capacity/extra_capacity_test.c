@@ -985,12 +985,14 @@ static void check_matching_surround_merge(void)
    }
 }
 
-static void check_51_to_71_merge(void)
+static void check_surround_to_71_merge(void)
 {
+   const uint32_t layouts[] = { AUDIO_LAYOUT_QUAD, AUDIO_LAYOUT_5POINT1,
+      AUDIO_LAYOUT_5POINT1_SURROUND };
    static audio_driver_state_t st;
    int16_t input[12], output[16];
    float input_f[12], output_f[16];
-   unsigned i, sides, frame, slot;
+   unsigned i, layout, frame, slot;
    for (i = 0; i < 12; i++)
    {
       input[i] = (int16_t)(41 * i - 250);
@@ -998,14 +1000,14 @@ static void check_51_to_71_merge(void)
    }
    st.out_layout = AUDIO_LAYOUT_7POINT1;
    st.out_channels = 8;
-   st.extra.channels = 4;
    st.extra.read_i = input;
    st.extra.read_f = input_f;
-   for (sides = 0; sides < 2; sides++)
+   for (layout = 0; layout < sizeof(layouts) / sizeof(layouts[0]); layout++)
    {
-      unsigned pair = sides ? 6 : 4;
-      st.extra.positions = (sides ? AUDIO_LAYOUT_5POINT1_SURROUND : AUDIO_LAYOUT_5POINT1)
-            & ~AUDIO_LAYOUT_STEREO;
+      unsigned extras = audio_layout_channels(layouts[layout]) - 2;
+      unsigned pair = layouts[layout] == AUDIO_LAYOUT_5POINT1_SURROUND ? 6 : 4;
+      st.extra.channels = extras;
+      st.extra.positions = layouts[layout] & ~AUDIO_LAYOUT_STEREO;
       for (i = 0; i < 16; i++)
       {
          output[i] = (int16_t)(100 + i);
@@ -1018,10 +1020,10 @@ static void check_51_to_71_merge(void)
          {
             unsigned index = 8 * frame + slot;
             int16_t expected = (int16_t)(100 + index);
-            if (slot == 2 || slot == 3)
-               expected = input[(frame + 1) * 4 + slot - 2];
+            if (extras == 4 && (slot == 2 || slot == 3))
+               expected = input[(frame + 1) * extras + slot - 2];
             if (slot == pair || slot == pair + 1)
-               expected = input[(frame + 1) * 4 + 2 + slot - pair];
+               expected = input[(frame + 2) * extras - 2 + slot - pair];
             CHECK(output[index] == expected);
             CHECK(output_f[index] == expected / 512.0f);
          }
@@ -1030,7 +1032,7 @@ static void check_51_to_71_merge(void)
 
 int main(void)
 {
-   check_51_to_71_merge();
+   check_surround_to_71_merge();
    check_matching_surround_merge();
    check_integer_surround_merge();
    check_record_chunks();
