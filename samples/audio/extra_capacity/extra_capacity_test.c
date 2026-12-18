@@ -547,7 +547,8 @@ static void check_multichannel_alignment(bool hq)
                memset(lane ? (void*)st.extra.out_i : (void*)st.extra.out_f, 0xa5, bytes);
                st.extra.pending = true;
                audio_driver_extra_resample(&st, ratios[pass], counts[pass], false);
-               if (st.record_source && ch != 2 && !(lane && source_float))
+               if (st.record_source && !(lane && source_float) &&
+                     (ch != 2 || (!lane && !source_float)))
                {
                   const unsigned char *unused = source_float
                         ? (const unsigned char*)st.extra.in_f : (const unsigned char*)st.extra.in_i;

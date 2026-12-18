@@ -1840,13 +1840,13 @@ static void audio_driver_extra_resample(audio_driver_state_t *audio_st,
       input_frames = audio_st->extra.in_frames;
    /* The synchronous batch keeps the core frame alive through this
     * flush. Gather pairs straight from it unless a contiguous input
-    * is required by bypass, the single pair, or bulk narrowing. */
+    * is required by bypass or bulk narrowing. */
    if (source && source->channels == ch + 2 &&
          source->floating == audio_st->extra.is_float)
    {
       if (input_frames > source->frames)
          input_frames = source->frames;
-      if (bypass || ch == 2 || (int16_path && source->floating))
+      if (bypass || (int16_path && source->floating))
       {
          size_t sample = source->floating ? sizeof(float) : sizeof(int16_t);
          uint8_t *dst = source->floating ? (uint8_t*)audio_st->extra.in_f
@@ -1909,12 +1909,16 @@ static void audio_driver_extra_resample(audio_driver_state_t *audio_st,
    /* the front path decided its format; the extras follow it */
    if (int16_path && audio_st->extra.is_float)
       convert_float_to_s16(audio_st->extra.in_i, audio_st->extra.in_f, input_frames * ch);
-   /* One pair already has the resampler's interleaved stereo layout. */
+   /* A single pair needs only the resampler's own stereo input.
+    * For borrowed quad frames gather the rears directly into it. */
    if (ch == 2)
    {
       if (int16_path)
       {
          struct resampler_data_int16 d;
+         if (stride == 4)
+            for (f = 0; f < input_frames; f++)
+               memcpy(audio_st->extra.in_i + 2 * f, input_i + 4 * f, 2 * sizeof(int16_t));
          d.data_in       = audio_st->extra.in_i;
          d.data_out      = audio_st->extra.out_i;
          d.input_frames  = (unsigned)input_frames;
@@ -1926,7 +1930,21 @@ static void audio_driver_extra_resample(audio_driver_state_t *audio_st,
       else
       {
          struct resampler_data d;
-         if (!audio_st->extra.is_float)
+         if (stride == 4 && !audio_st->extra.is_float)
+         {
+            const float scale = 1.0f / 32768.0f;
+            for (f = 0; f < input_frames; f++)
+            {
+               audio_st->extra.in_f[2 * f]     = input_i[4 * f] * scale;
+               audio_st->extra.in_f[2 * f + 1] = input_i[4 * f + 1] * scale;
+            }
+         }
+         else if (stride == 4)
+         {
+            for (f = 0; f < input_frames; f++)
+               memcpy(audio_st->extra.in_f + 2 * f, input_f + 4 * f, 2 * sizeof(float));
+         }
+         else if (!audio_st->extra.is_float)
             convert_s16_to_float(audio_st->extra.in_f, audio_st->extra.in_i,
                   input_frames * 2, 1.0f);
          d.data_in       = audio_st->extra.in_f;
