@@ -391,7 +391,11 @@ static int general_push(menu_displaylist_info_t *info,
       {
          core_info_list_t *list = NULL;
          core_info_get_list(&list);
-         extensions = list ? list->all_ext : NULL;
+         if (list)
+         {
+            extensions = list->all_ext;
+            _len       = list->all_ext_len;
+         }
       }
    }
 
@@ -403,7 +407,7 @@ static int general_push(menu_displaylist_info_t *info,
       ext_size = sizeof("cfg");
    else
    {
-      size_t len = extensions ? strlen(extensions) : 0;
+      size_t len = _len ? _len : (extensions ? strlen(extensions) : 0);
       if (len > (size_t)-1 - 2048)
          return -1;
       ext_size = 2048 + len;
@@ -493,7 +497,11 @@ static int general_push(menu_displaylist_info_t *info,
       case PUSH_ARCHIVE_OPEN_DETECT_CORE:
       case PUSH_DETECT_CORE_LIST:
          {
-            if (extensions && *extensions)
+            /* The aggregate is already unique. Only raw core filters
+             * need token-by-token merging into the empty buffer. */
+            if (_len)
+               memcpy(ext_filter, extensions, _len + 1);
+            else if (extensions && *extensions)
                string_ext_list_merge_dedup(ext_filter, &_len, ext_size, extensions);
 #if defined(HAVE_AUDIOMIXER)
             if (multimedia_builtin_mediaplayer_enable)

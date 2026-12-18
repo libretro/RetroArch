@@ -2186,6 +2186,7 @@ static core_info_list_t *core_info_list_new(const char *path,
    core_info_list->count      = 0;
    core_info_list->info_count = 0;
    core_info_list->all_ext    = NULL;
+   core_info_list->all_ext_len = 0;
 
    if (!(core_info = (core_info_t*)calloc(path_list->core_list->size,
          sizeof(*core_info))))
@@ -2326,7 +2327,7 @@ static core_info_list_t *core_info_list_new(const char *path,
          core_info_cache_list->refresh = true;
    }
 
-   core_info_list_resolve_all_extensions(core_info_list);
+   core_info_list->all_ext_len = core_info_list_resolve_all_extensions(core_info_list);
 
    /* If info cache is enabled
     * > Check whether any cached cores have been

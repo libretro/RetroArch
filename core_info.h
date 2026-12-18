@@ -136,6 +136,7 @@ typedef struct
    char *all_ext;
    size_t count;
    size_t info_count;
+   size_t all_ext_len; /* Unique pipe-separated extensions, excluding NUL. */
 } core_info_list_t;
 
 typedef struct core_info_ctx_firmware
