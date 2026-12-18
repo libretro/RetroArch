@@ -12235,6 +12235,24 @@ static INLINE void audio_gather_fronts_s16(int16_t *fronts,
          memcpy(fronts + 2 * f, data + 4 * f, 2 * sizeof(*fronts));
       return;
    }
+   if (channels == 6)
+   {
+      /* Four 5.1 frames span three vectors. Treat each stereo pair
+       * as a 32-bit lane and gather lanes 0, 3, 6 and 9. */
+      for (f = 0; f + 3 < frames; f += 4)
+      {
+         const int16_t *p = data + 6 * f;
+         __m128 a = _mm_castsi128_ps(_mm_loadu_si128((const __m128i*)p));
+         __m128 b = _mm_castsi128_ps(_mm_loadu_si128((const __m128i*)(p + 8)));
+         __m128 c = _mm_castsi128_ps(_mm_loadu_si128((const __m128i*)(p + 16)));
+         __m128 last = _mm_shuffle_ps(b, c, _MM_SHUFFLE(1, 1, 2, 2));
+         __m128 pairs = _mm_shuffle_ps(a, last, _MM_SHUFFLE(2, 0, 3, 0));
+         _mm_storeu_si128((__m128i*)(fronts + 2 * f), _mm_castps_si128(pairs));
+      }
+      for (; f < frames; f++)
+         memcpy(fronts + 2 * f, data + 6 * f, 2 * sizeof(*fronts));
+      return;
+   }
 #endif
    for (f = 0; f < frames; f++)
    {
