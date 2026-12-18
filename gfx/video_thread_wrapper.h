@@ -692,10 +692,11 @@ typedef struct thread_video
    slock_t *lock;
 #endif
 #ifdef HAVE_GFX_WIDGETS
-   /* Main thread: the panels' text for the next frame pushed,
-    * staged by video_thread_status_text() */
-   char status_text[NAME_MAX_LENGTH];
-   size_t status_text_len;
+   /* One buffer for the producer and one per frame slot. A queued
+    * slot owns its buffer until the producer can reclaim the slot. */
+   char status_text[3][NAME_MAX_LENGTH];
+   uint16_t status_text_idx;
+   uint16_t status_text_len;
 #endif
 #ifdef HAVE_VIDEO_FILTER
    /* The next frame from each caller is raw, for the worker to
@@ -935,7 +936,8 @@ typedef struct thread_video
 #ifdef HAVE_GFX_WIDGETS
          /* The on-screen panels' text for the widgets, which this
           * thread draws; zero length leaves what they show */
-         char status_text[NAME_MAX_LENGTH];
+         uint16_t status_text_idx;
+         uint16_t status_text_len;
          /* The widget paths this frame was handed, copied for the same
           * reason the status text is: they are the main thread's, and
           * it may write them again while this frame is drawn. */
@@ -944,7 +946,6 @@ typedef struct thread_video
          /* And the two the menu's frame() watches for a change */
          char menu_rgui_theme_preset[PATH_MAX_LENGTH];
          char menu_dynamic_wallpapers_dir[PATH_MAX_LENGTH];
-         size_t status_text_len;
 #endif
 #ifdef HAVE_VIDEO_FILTER
          /* A raw core frame for this thread to run the software filter

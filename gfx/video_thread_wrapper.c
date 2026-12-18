@@ -3511,7 +3511,7 @@ static void video_thread_loop(void *data)
                else if (video_info->widgets_active)
                {
                   gfx_widgets_worker_step(video_info,
-                        thr->frame.slot[slot].status_text,
+                        thr->status_text[thr->frame.slot[slot].status_text_idx],
                         thr->frame.slot[slot].status_text_len);
                   video_info->widgets_visible =
                         gfx_widgets_visible(video_info);
@@ -5332,9 +5332,14 @@ static bool video_thread_frame(void *data, const void *frame_,
 #ifdef HAVE_GFX_WIDGETS
       thr->frame.slot[slot].status_text_len = thr->status_text_len;
       if (thr->status_text_len)
-         memcpy(thr->frame.slot[slot].status_text, thr->status_text,
-               thr->status_text_len + 1);
-      thr->status_text_len = 0;
+      {
+         /* Exchange buffers only on submission. A dropped dupe
+          * leaves the staged text available for the next frame. */
+         uint16_t spare = thr->frame.slot[slot].status_text_idx;
+         thr->frame.slot[slot].status_text_idx = thr->status_text_idx;
+         thr->status_text_idx = spare;
+         thr->status_text_len = 0;
+      }
 #endif
    }
 
@@ -7330,6 +7335,11 @@ bool video_init_thread(const video_driver_t **out_driver, void **out_data,
    if (!thr)
       return false;
 
+#ifdef HAVE_GFX_WIDGETS
+   /* calloc leaves buffer zero with the producer. */
+   thr->frame.slot[0].status_text_idx = 1;
+   thr->frame.slot[1].status_text_idx = 2;
+#endif
    video_thread_set_callbacks(thr, drv);
 
    thr->driver = drv;
@@ -7697,7 +7707,8 @@ void video_thread_status_text(const char *s, size_t len)
       return;
    if (!(thr = (thread_video_t*)video_st->data))
       return;
-   thr->status_text_len = gfx_widgets_copy_status(thr->status_text, s, len);
+   thr->status_text_len = (uint16_t)gfx_widgets_copy_status(
+         thr->status_text[thr->status_text_idx], s, len);
 }
 #endif
 
