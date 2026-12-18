@@ -1094,7 +1094,9 @@ static void clipboard_cancel(void *data, struct wl_data_source *source)
    gfx_ctx_wayland_data_t *wl = (gfx_ctx_wayland_data_t*)data;
    wl_data_source_destroy(source);
    wl->clipboard_source = NULL;
-   free(wl->clipboard_text);
+   wl->clipboard_release(wl->clipboard_owner);
+   wl->clipboard_release = NULL;
+   wl->clipboard_owner = NULL;
    wl->clipboard_text = NULL;
 }
 
@@ -1140,21 +1142,15 @@ static const struct wl_data_source_listener clipboard_listener = {
    clipboard_target, clipboard_send, clipboard_cancel
 };
 
-bool wayland_clipboard_set(const char *text)
+bool wayland_clipboard_offer(const char *text, void *owner, frontend_clipboard_release_t release)
 {
    gfx_ctx_wayland_data_t *wl = clipboard_wl;
    struct wl_data_source *source;
-   char *copy;
    if (!wl || !wl->clipboard_serial || !text || strlen(text) > PIPE_BUF)
-      return false;
-   if (!(copy = strdup(text)))
       return false;
    source = wl_data_device_manager_create_data_source(wl->data_device_manager);
    if (!source)
-   {
-      free(copy);
       return false;
-   }
    wl_data_source_add_listener(source, &clipboard_listener, wl);
    wl_data_source_offer(source, TEXT_MIME);
    wl_data_source_offer(source, "text/plain");
@@ -1162,7 +1158,9 @@ bool wayland_clipboard_set(const char *text)
    if (wl->clipboard_source)
       clipboard_cancel(wl, wl->clipboard_source);
    wl->clipboard_source = source;
-   wl->clipboard_text = copy;
+   wl->clipboard_owner = owner;
+   wl->clipboard_release = release;
+   wl->clipboard_text = text;
    return true;
 }
 
@@ -1618,6 +1616,19 @@ char *wayland_clipboard_get(void)
       return NULL;
    return (char*)wayland_data_offer_receive(wl->input.dpy, wl->clipboard_offer->offer,
          &len, wl->clipboard_offer->text_mime, true, true);
+}
+
+bool wayland_clipboard_read(frontend_clipboard_reader_t reader, void *userdata)
+{
+   char *text;
+   bool ok;
+   if (clipboard_wl && clipboard_wl->clipboard_source)
+      return reader(clipboard_wl->clipboard_text, strlen(clipboard_wl->clipboard_text), userdata);
+   if (!(text = wayland_clipboard_get()))
+      return false;
+   ok = reader(text, strlen(text), userdata);
+   free(text);
+   return ok;
 }
 
 static void wl_data_offer_handle_offer(void *data, struct wl_data_offer *offer,

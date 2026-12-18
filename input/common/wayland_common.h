@@ -17,6 +17,7 @@
 #define _WAYLAND_COMMON_H
 
 #include <stdint.h>
+#include "../../frontend/clipboard.h"
 #include <time.h>
 #include <boolean.h>
 #include <retro_inline.h>
@@ -371,7 +372,9 @@ typedef struct gfx_ctx_wayland_data
    data_offer_ctx *current_drag_offer;
    data_offer_ctx *clipboard_offer;
    struct wl_data_source *clipboard_source;
-   char *clipboard_text;
+   const char *clipboard_text;
+   void *clipboard_owner;
+   frontend_clipboard_release_t clipboard_release;
    uint32_t clipboard_serial;
 #ifdef HAVE_LIBDECOR_H
    struct libdecor *libdecor_context;

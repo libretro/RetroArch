@@ -1041,17 +1041,33 @@ frontend_ctx_driver_t frontend_ctx_darwin = {
 #import <UIKit/UIPasteboard.h>
 #endif
 
-char *frontend_clipboard_get_text(void)
+static NSString *darwin_clipboard_string(void)
 {
    NSString *value = nil;
-   const char *utf8;
 #if TARGET_OS_OSX
    value = [[NSPasteboard generalPasteboard] stringForType:NSStringPboardType];
 #elif TARGET_OS_IPHONE && !TARGET_OS_TV
    value = [UIPasteboard generalPasteboard].string;
 #endif
-   utf8 = [value UTF8String];
+   return value;
+}
+
+char *frontend_clipboard_get_text(void)
+{
+   const char *utf8 = [darwin_clipboard_string() UTF8String];
    return utf8 ? strdup(utf8) : NULL;
+}
+
+bool frontend_clipboard_read_text(frontend_clipboard_reader_t reader, void *userdata)
+{
+   /* UTF8String borrows the NSString's storage. Keep the receiver live
+    * through the callback even under ARC's early-release optimization. */
+#if __has_feature(objc_arc)
+   __attribute__((objc_precise_lifetime))
+#endif
+   NSString *value = darwin_clipboard_string();
+   const char *utf8 = [value UTF8String];
+   return utf8 && reader && reader(utf8, strlen(utf8), userdata);
 }
 
 bool frontend_clipboard_set_text(const char *text)

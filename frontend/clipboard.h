@@ -1,6 +1,7 @@
 #ifndef RETROARCH_CLIPBOARD_H
 #define RETROARCH_CLIPBOARD_H
 
+#include <stddef.h>
 #include <boolean.h>
 #include <retro_common_api.h>
 
@@ -10,6 +11,26 @@ RETRO_BEGIN_DECLS
  * The caller frees the returned string. NULL indicates unavailable text. */
 char *frontend_clipboard_get_text(void);
 bool frontend_clipboard_set_text(const char *text);
+
+/* Transfer one reference to immutable, NUL-terminated UTF-8. Its owner
+ * must keep text valid until release(owner). Success calls release once,
+ * immediately or when the selection is replaced/destroyed. A failed
+ * offer leaves the reference with the caller. All on the event thread. */
+typedef void (*frontend_clipboard_release_t)(void *owner);
+bool frontend_clipboard_offer_text(const char *text, void *owner,
+      frontend_clipboard_release_t release);
+
+/* A successful call consumes malloc-owned text. On failure it remains
+ * owned by the caller. Useful when a formatter already allocated it. */
+bool frontend_clipboard_take_text(char *text);
+
+/* The UTF-8 bytes are NUL terminated. The view expires when the callback
+ * returns. Consume it synchronously without re-entering the frontend or
+ * pumping events. The return value reports the consumer's result. */
+typedef bool (*frontend_clipboard_reader_t)(const char *text, size_t length,
+      void *userdata);
+bool frontend_clipboard_read_text(frontend_clipboard_reader_t reader,
+      void *userdata);
 
 RETRO_END_DECLS
 

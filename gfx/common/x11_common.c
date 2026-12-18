@@ -22,6 +22,7 @@
 #include <sys/wait.h>
 
 #include <errno.h>
+#include "../../frontend/clipboard.h"
 #include <poll.h>
 #include <unistd.h>
 
@@ -124,30 +125,37 @@ retro_atomic_int_t g_x11_key_window_gens[RETRO_VIDEO_VIEWS_MAX];
 Display *g_x11_dpy                          = NULL;
 unsigned g_x11_screen                       = 0;
 Window   g_x11_win                          = None;
-static char *x11_clipboard_text;
+static const char *x11_clipboard_text;
+static void *x11_clipboard_owner;
+static frontend_clipboard_release_t x11_clipboard_release;
+
+static void x11_clipboard_clear(void)
+{
+   if (x11_clipboard_release)
+      x11_clipboard_release(x11_clipboard_owner);
+   x11_clipboard_release = NULL;
+   x11_clipboard_owner = NULL;
+   x11_clipboard_text = NULL;
+}
 
 bool x11_clipboard_active(void)
 {
    return g_x11_dpy && g_x11_win;
 }
 
-bool x11_clipboard_set(const char *text)
+bool x11_clipboard_offer(const char *text, void *owner, frontend_clipboard_release_t release)
 {
    Atom selection = XInternAtom(g_x11_dpy, "CLIPBOARD", False);
-   char *copy;
    /* One property per transfer. Leave ownership alone for larger values. */
    if (!text || strlen(text) > (size_t)(XMaxRequestSize(g_x11_dpy) - 8) * 4)
       return false;
-   if (!(copy = strdup(text)))
-      return false;
    XSetSelectionOwner(g_x11_dpy, selection, g_x11_win, CurrentTime);
    if (XGetSelectionOwner(g_x11_dpy, selection) != g_x11_win)
-   {
-      free(copy);
       return false;
-   }
-   free(x11_clipboard_text);
-   x11_clipboard_text = copy;
+   x11_clipboard_clear();
+   x11_clipboard_owner = owner;
+   x11_clipboard_release = release;
+   x11_clipboard_text = text;
    return true;
 }
 
@@ -227,7 +235,7 @@ static Bool x11_clipboard_notify(Display *dpy, XEvent *event, XPointer arg)
    return event->type == SelectionNotify && event->xselection.requestor == *(Window*)arg;
 }
 
-char *x11_clipboard_get(void)
+bool x11_clipboard_read(frontend_clipboard_reader_t reader, void *userdata)
 {
    Atom selection = XInternAtom(g_x11_dpy, "CLIPBOARD", False);
    Window owner = XGetSelectionOwner(g_x11_dpy, selection);
@@ -236,11 +244,12 @@ char *x11_clipboard_get(void)
    Window window;
    XEvent event;
    char *result = NULL;
+   bool ok = false;
    retro_time_t deadline;
    if (!owner)
-      return NULL;
+      return false;
    if (owner == g_x11_win)
-      return x11_clipboard_text ? strdup(x11_clipboard_text) : NULL;
+      return x11_clipboard_text && reader(x11_clipboard_text, strlen(x11_clipboard_text), userdata);
    window = XCreateSimpleWindow(g_x11_dpy, DefaultRootWindow(g_x11_dpy),
          0, 0, 1, 1, 0, 0, 0);
    XConvertSelection(g_x11_dpy, selection, utf8, selection, window, CurrentTime);
@@ -248,7 +257,10 @@ char *x11_clipboard_get(void)
    deadline = cpu_features_get_time_usec() + 500000;
    while (cpu_features_get_time_usec() < deadline)
    {
-      struct pollfd fd = {ConnectionNumber(g_x11_dpy), POLLIN, 0};
+      struct pollfd fd;
+      fd.fd = ConnectionNumber(g_x11_dpy);
+      fd.events = POLLIN;
+      fd.revents = 0;
       if (XCheckIfEvent(g_x11_dpy, &event, x11_clipboard_notify, (XPointer)&window))
       {
          Atom type;
@@ -268,7 +280,7 @@ char *x11_clipboard_get(void)
                type == target && format == 8 && !extra && data)
          {
             if (target == utf8)
-               result = strdup((char*)data);
+               ok = reader((const char*)data, strlen((const char*)data), userdata);
             else if ((result = (char*)malloc(2 * len + 1)) != NULL)
             {
                unsigned long i;
@@ -284,6 +296,8 @@ char *x11_clipboard_get(void)
                   }
                }
                *out = 0;
+               ok = reader(result, out - result, userdata);
+               free(result);
             }
          }
          if (data)
@@ -294,7 +308,7 @@ char *x11_clipboard_get(void)
          break;
    }
    XDestroyWindow(g_x11_dpy, window);
-   return result;
+   return ok;
 }
 
 Colormap g_x11_cmap;
@@ -2455,6 +2469,12 @@ bool x11_alive(void *data)
 
       switch (event.type)
       {
+         case SelectionClear:
+            if (x11_clipboard_release && event.xselectionclear.selection ==
+                  XInternAtom(g_x11_dpy, "CLIPBOARD", False) &&
+                  XGetSelectionOwner(g_x11_dpy, event.xselectionclear.selection) != g_x11_win)
+               x11_clipboard_clear();
+            break;
          case SelectionRequest:
             x11_clipboard_request(&event.xselectionrequest);
             break;
@@ -2829,8 +2849,7 @@ void x11_window_destroy(bool fullscreen)
       XUnmapWindow(g_x11_dpy, g_x11_win);
    if (!fullscreen)
       XDestroyWindow(g_x11_dpy, g_x11_win);
-   free(x11_clipboard_text);
-   x11_clipboard_text = NULL;
+   x11_clipboard_clear();
    g_x11_win = None;
    retro_atomic_store_relaxed_int(&g_x11_size, 0);
    retro_atomic_store_relaxed_int(&g_x11_focused, 0);
