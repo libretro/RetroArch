@@ -1668,6 +1668,8 @@ static bool audio_driver_extra_prepare(audio_driver_state_t *audio_st,
       unsigned channels, uint32_t positions, size_t frames, bool is_float, bool int16_path)
 {
    unsigned nres = (channels + 1) / 2, i;
+   /* Float extras may still need narrowing for an integer device. */
+   bool need_pcm = int16_path || !(AUDIO_FLAGS_GET(audio_st) & AUDIO_FLAG_USE_FLOAT);
    size_t cap_out = frames * 4 + 1024;
    size_t front_cap = int16_path
       ? audio_st->output_samples_int16_length / (2 * sizeof(int16_t))
@@ -1736,7 +1738,7 @@ static bool audio_driver_extra_prepare(audio_driver_state_t *audio_st,
       }
       audio_st->extra.cap_in = frames;
    }
-   if (cap_out > audio_st->extra.cap_out)
+   if (cap_out > audio_st->extra.cap_out || (need_pcm && !audio_st->extra.out_i))
    {
       size_t width = channels > 2 ? channels : 2;
       if (cap_out > (size_t)-1 / width / sizeof(float))
@@ -1755,12 +1757,15 @@ static bool audio_driver_extra_prepare(audio_driver_state_t *audio_st,
          else
             audio_st->extra.pair_out = (float*)malloc(cap_out * 2 * sizeof(float));
       }
-      audio_st->extra.out_f      = (float*)malloc(cap_out * channels * sizeof(float));
-      audio_st->extra.out_i      = (int16_t*)malloc(cap_out * channels * sizeof(int16_t));
+      audio_st->extra.out_f = int16_path ? NULL
+            : (float*)malloc(cap_out * channels * sizeof(float));
+      audio_st->extra.out_i = need_pcm
+            ? (int16_t*)malloc(cap_out * channels * sizeof(int16_t)) : NULL;
       audio_st->extra.cap_out    = cap_out;
    }
    if (!audio_st->extra.in_f || !audio_st->extra.in_i
-         || !audio_st->extra.out_f || !audio_st->extra.out_i
+         || (!int16_path && !audio_st->extra.out_f)
+         || (need_pcm && !audio_st->extra.out_i)
          || (channels != 2 && (int16_path
             ? (!audio_st->extra.pair_in_i || !audio_st->extra.pair_out_i)
             : (!audio_st->extra.pair_in || !audio_st->extra.pair_out))))
@@ -1807,8 +1812,9 @@ static void audio_driver_reset_resamplers(audio_driver_state_t *audio_st)
  * ratio produces the same number of frames, which is what keeps the
  * channels aligned. bypass: the fronts were copied at unity. */
 static void audio_driver_extra_resample(audio_driver_state_t *audio_st,
-      double ratio, size_t input_frames, bool bypass, bool int16_path)
+      double ratio, size_t input_frames, bool bypass)
 {
+   bool int16_path = audio_st->extra.res_int16;
    unsigned i, ch = audio_st->extra.channels;
    size_t f, out_frames = 0;
    if (!audio_st->extra.pending)
@@ -5831,7 +5837,7 @@ static void audio_driver_flush(audio_driver_state_t *audio_st,
             {
                /* s16 end to end: the input reaches the driver as it is. */
                audio_driver_extra_resample(audio_st, i16_ratio, rs_frames,
-                     true, true);
+                     true);
                audio_driver_write_identity_s16(audio_st, audio, rs_in,
                      rs_frames);
                return;
@@ -5889,7 +5895,7 @@ static void audio_driver_flush(audio_driver_state_t *audio_st,
             out_frames = (unsigned)s16.output_frames;
          }
          audio_driver_extra_resample(audio_st, i16_ratio, rs_frames,
-               audio_st->resampler_bypassed, true);
+               audio_st->resampler_bypassed);
 
          if (aflags & AUDIO_FLAG_USE_FLOAT)
          {
@@ -6262,7 +6268,7 @@ static void audio_driver_flush(audio_driver_state_t *audio_st,
          audio_st->stat_frontend_is_float = false;
          audio_st->resampler_bypassed     = true;
          audio_driver_extra_resample(audio_st, src_data.ratio,
-               src_data.input_frames, true, false);
+               src_data.input_frames, true);
          audio_driver_fold_make(audio_st, s16_in, src_data.input_frames);
          audio_driver_write_identity_s16(audio_st, audio, s16_in,
                src_data.input_frames);
@@ -6299,7 +6305,7 @@ static void audio_driver_flush(audio_driver_state_t *audio_st,
       }
    }
    audio_driver_extra_resample(audio_st, src_data.ratio, src_data.input_frames,
-         audio_st->resampler_bypassed, false);
+         audio_st->resampler_bypassed);
 
    /* For complete float lends, the output stage - the resampler or the bypass's
     * copy, the mixer, the clamp, the ramp - produces its frames in the
