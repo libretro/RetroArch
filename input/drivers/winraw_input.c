@@ -630,15 +630,6 @@ typedef struct
    bool remote;
 } winraw_mouse_name_entry_t;
 
-/* a listed keyboard, as the names task is asked about it */
-typedef struct
-{
-   HANDLE hnd;
-   char fallback[80];
-   uint16_t vid;
-   uint16_t pid;
-} winraw_kb_name_req_t;
-
 typedef struct
 {
    winraw_mouse_name_entry_t *entries;
@@ -648,14 +639,9 @@ typedef struct
 
 static void winraw_mouse_names_free(retro_task_t *task)
 {
-   winraw_mouse_names_handle_t *h = NULL;
    if (!task)
       return;
-   if ((h = (winraw_mouse_names_handle_t*)task->state))
-   {
-      free(h->entries);
-      free(h);
-   }
+   free(task->state);
    task->state = NULL;
 }
 
@@ -757,65 +743,32 @@ static void winraw_mouse_names_cb(retro_task_t *task,
    }
 }
 
-/* The names of mice (from @mice) or, with @mice NULL, of keyboards
- * (from @kbs), looked up off the main thread and set on it. */
-static void winraw_push_names_task(
-      winraw_mouse_t *mice, const winraw_dev_ident_t *mouse_ids,
-      const bool *mouse_unlisted,
-      const winraw_kb_name_req_t *kbs, unsigned mouse_cnt)
+/* The worker outlives enumeration. Fill its entries in place, in the
+ * same allocation as the task state. */
+static winraw_mouse_names_handle_t *winraw_names_alloc(unsigned count,
+      bool keyboards)
 {
-   unsigned i;
-   retro_task_t *task             = NULL;
-   winraw_mouse_names_handle_t *h = NULL;
+   winraw_mouse_names_handle_t *h;
 
-   if (!mouse_cnt)
-   {
-      /* none is a list too: what was listed goes */
-      if (!mice)
-         input_config_clear_keyboard_display_names();
-      else
-         input_config_clear_mouse_info();
-      return;
-   }
+   if (!count || count > ((size_t)-1 - sizeof(*h)) / sizeof(*h->entries))
+      return NULL;
+   if (!(h = (winraw_mouse_names_handle_t*)calloc(1,
+               sizeof(*h) + count * sizeof(*h->entries))))
+      return NULL;
+   h->entries   = (winraw_mouse_name_entry_t*)(h + 1);
+   h->count     = count;
+   h->keyboards = keyboards;
+   return h;
+}
 
-   if (!(h = (winraw_mouse_names_handle_t*)calloc(1, sizeof(*h))))
-      return;
-   if (!(h->entries = (winraw_mouse_name_entry_t*)calloc(
-         mouse_cnt, sizeof(*h->entries))))
-   {
-      free(h);
-      return;
-   }
-   h->count     = mouse_cnt;
-   h->keyboards = (mice == NULL);
-   for (i = 0; i < mouse_cnt; ++i)
-   {
-      if (mice)
-      {
-         /* what Windows says of it, for its name of last resort and
-          * for telling which mice are one mouse on the desk */
-         h->entries[i].hnd    = mice[i].hnd;
-         h->entries[i].vid    = mouse_ids[i].vid;
-         h->entries[i].pid    = mouse_ids[i].pid;
-         h->entries[i].remote = mouse_unlisted[i];
-         strlcpy(h->entries[i].device, mouse_ids[i].key,
-               sizeof(h->entries[i].device));
-         strlcpy(h->entries[i].fallback, mouse_ids[i].desc,
-               sizeof(h->entries[i].fallback));
-      }
-      else
-      {
-         h->entries[i].hnd = kbs[i].hnd;
-         h->entries[i].vid = kbs[i].vid;
-         h->entries[i].pid = kbs[i].pid;
-         strlcpy(h->entries[i].fallback, kbs[i].fallback,
-               sizeof(h->entries[i].fallback));
-      }
-   }
+static void winraw_push_names_task(winraw_mouse_names_handle_t *h)
+{
+   retro_task_t *task;
 
+   if (!h)
+      return;
    if (!(task = task_init()))
    {
-      free(h->entries);
       free(h);
       return;
    }
@@ -1006,7 +959,26 @@ static bool winraw_init_devices(winraw_mouse_t **mice, unsigned *mouse_cnt,
       }
    }
 
-   winraw_push_names_task(mice_r, ids, unlisted, NULL, mouse_cnt_r);
+   if (!mouse_cnt_r)
+      input_config_clear_mouse_info();
+   else
+   {
+      winraw_mouse_names_handle_t *h = winraw_names_alloc(mouse_cnt_r, false);
+      if (h)
+      {
+         for (k = 0; k < mouse_cnt_r; k++)
+         {
+            winraw_mouse_name_entry_t *entry = &h->entries[k];
+            entry->hnd    = mice_r[k].hnd;
+            entry->vid    = ids[k].vid;
+            entry->pid    = ids[k].pid;
+            entry->remote = unlisted[k];
+            strlcpy(entry->device, ids[k].key, sizeof(entry->device));
+            strlcpy(entry->fallback, ids[k].desc, sizeof(entry->fallback));
+         }
+         winraw_push_names_task(h);
+      }
+   }
    free(ids);
    free(unlisted);
 
@@ -1082,7 +1054,8 @@ static void winraw_keyboards_list(winraw_input_t *wr,
    winraw_dev_ident_t ident[WINRAW_KB_RAW_MAX];
    input_kbdev_t devices[WINRAW_KB_RAW_MAX * 2];
    char     pins[WINRAW_KEYBOARDS_MAX][64];
-   winraw_kb_name_req_t req[WINRAW_KEYBOARDS_MAX];
+   winraw_mouse_names_handle_t *names = NULL;
+   bool named[WINRAW_KEYBOARDS_MAX] = {false};
    char path[256], container[48], compat[256], desc[80], parents[256];
 
    memset(pins, 0, sizeof(pins));
@@ -1091,7 +1064,6 @@ static void winraw_keyboards_list(winraw_input_t *wr,
    memset(rows, WINRAW_KB_NONE, sizeof(rows));
    memset(wr->kg_down, 0, sizeof(wr->kg_down));
    memset(wr->kb_grp, WINRAW_KB_NONE, sizeof(wr->kb_grp));
-   memset(req, 0, sizeof(req));
 
    wr->kb_cnt = 0;
    wr->kg_cnt = 0;
@@ -1149,6 +1121,7 @@ static void winraw_keyboards_list(winraw_input_t *wr,
    }
 
    wr->kg_cnt = input_kbdev_group(devices, n, WINRAW_KEYBOARDS_MAX);
+   names = winraw_names_alloc(wr->kg_cnt, true);
 
    for (k = 0; k < wr->kb_cnt; k++)
    {
@@ -1175,12 +1148,17 @@ static void winraw_keyboards_list(winraw_input_t *wr,
          continue;
       }
       /* a listed keyboard's name is asked of the oldest of its parts */
-      if (g < WINRAW_KEYBOARDS_MAX && !req[g].hnd)
+      if (g < wr->kg_cnt && !named[g])
       {
-         req[g].hnd = wr->kbs[k];
-         req[g].vid = ident[k].vid;
-         req[g].pid = ident[k].pid;
-         strlcpy(req[g].fallback, ident[k].desc, sizeof(req[g].fallback));
+         named[g] = true;
+         if (names)
+         {
+            winraw_mouse_name_entry_t *entry = &names->entries[g];
+            entry->hnd = wr->kbs[k];
+            entry->vid = ident[k].vid;
+            entry->pid = ident[k].pid;
+            strlcpy(entry->fallback, ident[k].desc, sizeof(entry->fallback));
+         }
          /* and what a port is pinned to it by: its USB ids, or with
           * none what Windows calls it */
          if (ident[k].vid || ident[k].pid)
@@ -1254,7 +1232,10 @@ done:
          wr->kg_down[wr->kb_grp[k]][b] |= wr->kb_down[rows[k]][b];
    }
 
-   winraw_push_names_task(NULL, NULL, NULL, req, wr->kg_cnt);
+   if (!wr->kg_cnt)
+      input_config_clear_keyboard_display_names();
+   else
+      winraw_push_names_task(names);
 }
 
 /* Startup lists mice and keyboards from the same snapshot. A hotplug

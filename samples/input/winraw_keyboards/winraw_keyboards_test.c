@@ -253,21 +253,40 @@ void input_keymaps_init_keyboard_lut(const struct rarch_key_map *map)
 { (void)map; }
 void joypad_driver_reinit(void *data, const char *name)
 { (void)data; (void)name; }
-/* A task is run to its end where it is pushed: the names are looked up
- * and set before the push returns. */
+/* Normally run tasks immediately. One refresh explicitly holds the
+ * keyboard task until enumeration has returned. */
 static retro_task_t the_task;
+static unsigned packed_names;
+static bool defer_names;
+static retro_task_t *pending_names;
 retro_task_t *task_init(void)
 {
    memset(&the_task, 0, sizeof(the_task));
    return &the_task;
 }
-bool task_queue_push(retro_task_t *task)
+static void run_names_task(retro_task_t *task)
 {
    task->handler(task);
    if (task->callback)
       task->callback(task, NULL, NULL, NULL);
    if (task->cleanup)
       task->cleanup(task);
+}
+
+bool task_queue_push(retro_task_t *task)
+{
+   if (task->handler == winraw_mouse_names_handler)
+   {
+      winraw_mouse_names_handle_t *h = (winraw_mouse_names_handle_t*)task->state;
+      if (defer_names && h->keyboards)
+      {
+         pending_names = task;
+         return true;
+      }
+      if (h->entries == (winraw_mouse_name_entry_t*)(h + 1))
+         packed_names |= h->keyboards ? 1 : 2;
+   }
+   run_names_task(task);
    return true;
 }
 void task_set_flags(retro_task_t *task, uint8_t flags, bool set)
@@ -446,6 +465,7 @@ int main(void)
    wr = (winraw_input_t*)winraw_init("null");
    CHECK(list_calls == 1, "startup made %u device list calls, want one", list_calls);
    CHECK(wr != NULL, "the driver did not start");
+   CHECK(packed_names == 3, "mouse and keyboard tasks should each own one block");
    if (!wr)
       return 1;
    retro_atomic_store_release_int(&winraw_focus_flag, 1);
@@ -779,7 +799,16 @@ int main(void)
    /* newest first, as Windows lists them */
    devices(10, M(50), K(50), M(20), K(21), K(20), K(40), M(40), M(31), K(31), K(30));
    winraw_handle_message(WM_TIMER, WIN32_HOTPLUG_TIMER_ID, 0);
+   defer_names = true;
    winraw_poll(wr);
+   defer_names = false;
+   CHECK(pending_names != NULL, "no deferred keyboard names task");
+   if (pending_names)
+   {
+      run_names_task(pending_names);
+      CHECK(!pending_names->state, "keyboard task still owns its names");
+      pending_names = NULL;
+   }
    CHECK(wr->kb_cnt == 6, "%u raw input keyboards, want 6", wr->kb_cnt);
    CHECK(wr->kg_cnt == 2 && names() == 2,
          "%u keyboards listed and %u named, want 2: the keyboard, and the one on the receiver",
@@ -959,6 +988,19 @@ int main(void)
       CHECK(wr->kb_cnt == ARRAY_SIZE(raw) && wr->kb_row[0] == row
             && !winraw_kb_own_pressed(wr->kb_down[row], SC_KEY_A)
             && !wr->kb_keys[SC_KEY_A], "replacement inherited a held key");
+   }
+
+   /* No mice is a mouse update, even with no mouse array. */
+   {
+      winraw_mouse_t *mice = NULL;
+      unsigned count = 0;
+      devices(1, K(1));
+      clears = kb_clears;
+      strcpy(ms_names[0], "old mouse");
+      CHECK(winraw_list_devices(NULL, &mice, &count)
+            && !count && !ms_names[0][0] && kb_clears == clears,
+            "an empty mouse list must clear only mouse names");
+      free(mice);
    }
 
    winraw_free(wr);
