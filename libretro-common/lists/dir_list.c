@@ -424,26 +424,83 @@ bool dir_list_deinitialize(struct string_list *list)
    return string_list_deinitialize(list);
 }
 
-/* Keep short, non-empty single filters out of the token list. */
-#define DIR_LIST_SINGLE_EXT_SIZE 16
-static size_t dir_list_single_ext_len(const char *ext)
+/* Keep the original filter and index its pipe-separated tokens with
+ * one byte each. A single short extension needs no index. */
+static size_t dir_list_filter_size(const char *ext, size_t *bytes)
+{
+   const char *p;
+   size_t count = 1;
+   *bytes = 0;
+   if (!ext)
+      return 0;
+   p = ext;
+   for (;;)
+   {
+      const char *sep = strchr(p, '|');
+      if (!sep)
+         break;
+      p = sep + 1;
+      count++;
+   }
+   *bytes = (p - ext) + strlen(p) + 1;
+   return count == 1 && *ext && *bytes <= 16 ? 0 : count;
+}
+
+static void dir_list_filter_index(const char *ext, unsigned char *lengths)
+{
+   const char *start = ext;
+   for (;; ext++)
+   {
+      if (*ext && *ext != '|')
+         continue;
+      *lengths++ = ext - start < 255 ? (unsigned char)(ext - start) : 255;
+      if (!*ext)
+         return;
+      start = ext + 1;
+   }
+}
+
+static bool dir_list_filter_matches(const char *ext,
+      const unsigned char *lengths, const char *candidate)
 {
    size_t len;
-   for (len = 0; len < DIR_LIST_SINGLE_EXT_SIZE; len++)
+   if (!lengths)
+      return string_is_equal_noncase(ext + (*ext == '.'), candidate);
+
+   len = strlen(candidate);
+   while (*ext)
    {
-      if (!ext[len])
-         return len;
-      if (ext[len] == '|')
+      size_t n = *lengths++;
+      size_t dot = *ext == '.';
+      if (n == 255)
+      {
+         const char *end = strchr(ext, '|');
+         n = end ? (size_t)(end - ext) : strlen(ext);
+      }
+      /* The old dotted comparison used a 255-byte buffer. */
+      if (n && n - dot == (dot && len > 253 ? 253 : len))
+      {
+         size_t i;
+         for (i = 0; i < n - dot; i++)
+            if (tolower((unsigned char)ext[i + dot]) !=
+                tolower((unsigned char)candidate[i]))
+               break;
+         if (i == n - dot)
+            return true;
+      }
+      ext += n;
+      if (!*ext)
          break;
+      ext++;
    }
-   return 0;
+   return false;
 }
 
 /**
  * dir_list_read:
  * @dir                : directory path.
  * @list               : the string list to add files to
- * @ext_list           : the string list of extensions to include
+ * @ext                : pipe-separated extensions to include
  * @include_dirs       : include directories as part of the finished directory listing?
  * @include_hidden     : include hidden files and directories as part of the finished directory listing?
  * @include_compressed : Only include files which match ext. Do not try to match compressed files, etc.
@@ -456,8 +513,8 @@ static size_t dir_list_single_ext_len(const char *ext)
 struct dir_list_ctx
 {
    struct string_list *list;
-   struct string_list *ext_list;
-   const char         *single_ext; /* borrowed for the synchronous walk */
+   const char         *ext; /* borrowed for the synchronous walk */
+   unsigned char      *lengths;
    char               *path;  /* single buffer, used as a prefix stack */
    bool                include_dirs;
    bool                include_hidden;
@@ -546,10 +603,8 @@ static int dir_list_read_ctx(size_t dir_len, struct dir_list_ctx *ctx)
       {
          attr.i                  = RARCH_FILETYPE_UNSET;
 
-         if (ctx->single_ext
-               ? string_is_equal_noncase(ctx->single_ext, path_get_extension(name))
-               : ctx->ext_list && string_list_find_elem_prefix(ctx->ext_list,
-                     ".", path_get_extension(name)))
+         if (ctx->ext && dir_list_filter_matches(ctx->ext,
+                  ctx->lengths, path_get_extension(name)))
             attr.i            = RARCH_PLAIN_FILE;
          else
          {
@@ -557,7 +612,7 @@ static int dir_list_read_ctx(size_t dir_len, struct dir_list_ctx *ctx)
             if ((is_compressed_file = path_is_compressed_file(path)))
                attr.i               = RARCH_COMPRESSED_ARCHIVE;
 
-            if ((ctx->single_ext || ctx->ext_list) &&
+            if (ctx->ext &&
                   (!is_compressed_file || !ctx->include_compressed))
                continue;
          }
@@ -608,10 +663,9 @@ struct dir_list_iter
 {
    dir_list_emit_t emit;
    void *emit_ctx;
-   char single_ext[DIR_LIST_SINGLE_EXT_SIZE];
+   char *ext;
+   unsigned char *lengths;
    struct string_list *list;             /* borrowed                 */
-   struct string_list  ext_list;         /* owned storage...         */
-   struct string_list *ext_list_ptr;     /* ...NULL when no filter   */
    char               *path;             /* shared prefix buffer     */
    struct dir_list_iter_frame *stack;
    size_t              depth;            /* frames in use            */
@@ -656,16 +710,20 @@ static dir_list_iter_t *dir_list_iter_init(const char *dir, const char *ext,
 {
    dir_list_iter_t *iter;
    struct RDIR *entry;
-   size_t dir_len;
+   size_t dir_len, ext_bytes, count, base;
+   char *storage;
 
    if (!dir || (!list && !emit))
       return NULL;
 
    /* A flat walk needs exactly one frame. Recursive walks retain a
     * growable stack. Only full-path listings need the prefix buffer. */
-   if (!(iter = (dir_list_iter_t*)malloc(sizeof(*iter)
-               + (recursive ? 0 : sizeof(*iter->stack))
-               + (emit ? 0 : PATH_MAX_LENGTH))))
+   base = sizeof(*iter) + (recursive ? 0 : sizeof(*iter->stack))
+         + (emit ? 0 : PATH_MAX_LENGTH);
+   count = dir_list_filter_size(ext, &ext_bytes);
+   if (ext_bytes > (size_t)-1 - base || count > (size_t)-1 - base - ext_bytes)
+      return NULL;
+   if (!(iter = (dir_list_iter_t*)malloc(base + ext_bytes + count)))
       return NULL;
    memset(iter, 0, sizeof(*iter));
    if (!recursive)
@@ -673,21 +731,19 @@ static dir_list_iter_t *dir_list_iter_init(const char *dir, const char *ext,
       iter->stack = (struct dir_list_iter_frame*)(iter + 1);
       iter->cap   = 1;
    }
+   storage = recursive ? (char*)(iter + 1) : (char*)(iter->stack + 1);
    if (!emit)
-      iter->path = recursive ? (char*)(iter + 1) : (char*)(iter->stack + 1);
+      iter->path = storage + ext_bytes + count;
 
-   /* A core normally has a single short extension. Own it across
-    * yields without building a token list or prefixing each candidate. */
+   /* The caller can reuse its filter buffer between steps. */
    if (ext)
    {
-      size_t len = dir_list_single_ext_len(ext);
-      if (len)
-         memcpy(iter->single_ext, ext, len + 1);
-      else
+      iter->ext = storage;
+      memcpy(iter->ext, ext, ext_bytes);
+      if (count)
       {
-         string_list_initialize(&iter->ext_list);
-         string_split_noalloc(&iter->ext_list, ext, "|");
-         iter->ext_list_ptr = &iter->ext_list;
+         iter->lengths = (unsigned char*)iter->ext + ext_bytes;
+         dir_list_filter_index(ext, iter->lengths);
       }
    }
 
@@ -892,11 +948,8 @@ int dir_list_iter_step(dir_list_iter_t *iter,
          attr.i                  = RARCH_FILETYPE_UNSET;
 
          /* No list, no match: the extension is not needed */
-         if (iter->single_ext[0]
-               ? string_is_equal_noncase(iter->single_ext + (iter->single_ext[0] == '.'),
-                     path_get_extension(name))
-               : iter->ext_list_ptr && string_list_find_elem_prefix(
-                     iter->ext_list_ptr, ".", path_get_extension(name)))
+         if (iter->ext && dir_list_filter_matches(iter->ext,
+                  iter->lengths, path_get_extension(name)))
             attr.i            = RARCH_PLAIN_FILE;
          else
          {
@@ -904,7 +957,7 @@ int dir_list_iter_step(dir_list_iter_t *iter,
             if ((is_compressed_file = path_is_compressed_file(candidate)))
                attr.i               = RARCH_COMPRESSED_ARCHIVE;
 
-            if ((iter->ext_list_ptr || iter->single_ext[0]) &&
+            if (iter->ext &&
                   (!is_compressed_file || !iter->include_compressed))
                continue;
          }
@@ -944,7 +997,6 @@ void dir_list_iter_free(dir_list_iter_t *iter)
       retro_closedir(iter->stack[i].entry);
    if (iter->recursive)
       free(iter->stack);
-   string_list_deinitialize(&iter->ext_list);
    free(iter);
 }
 
@@ -968,40 +1020,31 @@ bool dir_list_append(struct string_list *list,
       bool include_hidden, bool include_compressed,
       bool recursive)
 {
-   bool ret                         = false;
-   struct string_list ext_list      = {0};
-   struct string_list *ext_list_ptr = NULL;
-   const char *single_ext           = NULL;
+   struct dir_list_ctx ctx;
+   char *storage;
+   size_t ext_bytes;
+   size_t count = dir_list_filter_size(ext, &ext_bytes);
+   bool ret;
 
-   /* The caller keeps the filter alive for the entire walk. */
-   if (ext && dir_list_single_ext_len(ext))
-      single_ext = ext + (*ext == '.');
-   else if (ext)
+   if (count > (size_t)-1 - PATH_MAX_LENGTH)
+      return false;
+   if (!(storage = (char*)malloc(PATH_MAX_LENGTH + count)))
+      return false;
+   ctx.path               = storage + count;
+   ctx.ext                = ext;
+   ctx.lengths            = NULL;
+   if (count)
    {
-      string_list_initialize(&ext_list);
-      string_split_noalloc(&ext_list, ext, "|");
-      ext_list_ptr                  = &ext_list;
+      ctx.lengths = (unsigned char*)storage;
+      dir_list_filter_index(ext, ctx.lengths);
    }
-   {
-      struct dir_list_ctx ctx;
-      char *path = (char*)malloc(PATH_MAX_LENGTH);
-      if (!path)
-      {
-         string_list_deinitialize(&ext_list);
-         return false;
-      }
-      ctx.list               = list;
-      ctx.ext_list           = ext_list_ptr;
-      ctx.single_ext         = single_ext;
-      ctx.path               = path;
-      ctx.include_dirs       = include_dirs;
-      ctx.include_hidden     = include_hidden;
-      ctx.include_compressed = include_compressed;
-      ctx.recursive          = recursive;
-      ret = dir_list_read_ctx(strlcpy(path, dir, PATH_MAX_LENGTH), &ctx) != -1;
-      free(path);
-   }
-   string_list_deinitialize(&ext_list);
+   ctx.list               = list;
+   ctx.include_dirs       = include_dirs;
+   ctx.include_hidden     = include_hidden;
+   ctx.include_compressed = include_compressed;
+   ctx.recursive          = recursive;
+   ret = dir_list_read_ctx(strlcpy(ctx.path, dir, PATH_MAX_LENGTH), &ctx) != -1;
+   free(storage);
    return ret;
 }
 
