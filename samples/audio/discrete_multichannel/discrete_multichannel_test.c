@@ -2858,7 +2858,8 @@ static void canonical_prefix_case(void)
    static const size_t counts[] = { 0, 1, 32, 512, 1024 };
    static const uint32_t bits[] = { 0, 0x80000000u, 0x7fc01234u, 0x7fa12345u,
       0x7f800000u, 0xff800000u, 1, 0xffffffffu };
-   static const unsigned layouts[] = { AUDIO_LAYOUT_QUAD, AUDIO_LAYOUT_5POINT1,
+   static const unsigned layouts[] = { AUDIO_LAYOUT_STEREO,
+      AUDIO_LAYOUT_QUAD, AUDIO_LAYOUT_5POINT1,
       AUDIO_LAYOUT_5POINT1_SURROUND, AUDIO_LAYOUT_7POINT1 };
    unsigned floating, l, count;
    size_t i, f, sample, frames, bytes;

@@ -10728,6 +10728,10 @@ static AUDIO_SIMD_BASE INLINE void audio_driver_pipe_widen_stereo(void *output, 
 {
    size_t f;
    size_t sample = output_float ? sizeof(float) : sizeof(int16_t);
+   if (channels == AUDIO_PIPE_CANON_CHANNELS && input_float == output_float &&
+         audio_driver_pipe_widen_prefix(output, input, frames, 2,
+               AUDIO_LAYOUT_STEREO, input_float))
+      return;
    memset(output, 0, frames * channels * sample);
    if (input_float == output_float)
    {
@@ -13348,6 +13352,26 @@ static INLINE bool audio_driver_pipe_widen_sparse(void *output, const void *inpu
    size_t f;
    uint8_t *dst = (uint8_t*)output;
    const uint8_t *src = (const uint8_t*)input;
+   /* Preserve the source bits and clear only the absent speaker slots.
+    * Ring spans can start at an unaligned byte offset. */
+   if (channels == 2 && layout == AUDIO_LAYOUT_STEREO)
+   {
+      if (floating)
+         for (f = 0; f < frames; f++)
+         {
+            uint8_t *out = dst + f * AUDIO_PIPE_CANON_CHANNELS * sizeof(float);
+            memcpy(out, src + f * 2 * sizeof(float), 2 * sizeof(float));
+            memset(out + 2 * sizeof(float), 0, (AUDIO_PIPE_CANON_CHANNELS - 2) * sizeof(float));
+         }
+      else
+         for (f = 0; f < frames; f++)
+         {
+            uint8_t *out = dst + f * AUDIO_PIPE_CANON_CHANNELS * sizeof(int16_t);
+            memcpy(out, src + f * 2 * sizeof(int16_t), 2 * sizeof(int16_t));
+            memset(out + 2 * sizeof(int16_t), 0, (AUDIO_PIPE_CANON_CHANNELS - 2) * sizeof(int16_t));
+         }
+      return true;
+   }
    if (channels == 4 && layout == AUDIO_LAYOUT_QUAD)
    {
       if (floating)
