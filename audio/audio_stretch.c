@@ -22,12 +22,13 @@
 struct audio_stretch
 {
    unsigned channels, hop, radius, capacity, head, count, next;
-   unsigned pending, read, tail_end, tail_read;
+   unsigned pending, tail_end, tail_read;
    uint32_t fraction, search_channels;
+   bool pending_mix;
    bool is_float, started, draining, source_gap, gap_reported, pair_avx, quad_avx512, synth_simd;
    size_t bytes, frame_bytes;
    const void *ring;
-   void *overlap, *output, *reference, *search, *window;
+   void *overlap, *reference, *search, *window;
    union
    {
       wsola_corr_func_t f32;
@@ -532,31 +533,32 @@ static INLINE void astretch_store6(int16_t *dst, __m128i v)
 }
 
 static INLINE void astretch_synthesize_sse2(audio_stretch_t *s, int16_t *dst,
-      unsigned a, unsigned b, unsigned channels)
+      unsigned a, unsigned b, unsigned channels, unsigned offset, unsigned frames)
 {
    unsigned f;
    const int16_t *ring = (const int16_t*)s->ring;
-   const uint16_t *window = (const uint16_t*)s->window;
-   int16_t *prev = (int16_t*)s->overlap;
+   const uint16_t *window = (const uint16_t*)s->window + offset;
+   int16_t *prev = (int16_t*)s->overlap + offset * s->channels;
    /* The first frame has zero incoming weight. Copy it separately
     * so both remaining Q15 weights fit in signed 16-bit lanes. */
-   memcpy(dst, prev, channels * 2);
-   memcpy(prev, ring + b * channels, channels * 2);
-   for (f = 1; f < s->hop; f++)
+   for (f = 0; f < frames; f++)
    {
       unsigned o = f * channels;
       int w = window[f];
       __m128i weights = _mm_set1_epi32((w << 16) | (32768 - w));
-      if (++a == s->capacity) a = 0;
-      if (++b == s->capacity) b = 0;
-      if (channels == 6)
+      if (!w)
+      {
+         memcpy(dst + o, prev + o, channels * 2);
+         memcpy(prev + o, ring + b * channels, channels * 2);
+      }
+      else if (channels == 6)
       {
          __m128i mixed = astretch_mix_sse2(astretch_load6(prev + o),
                astretch_load6(ring + a * 6), weights, weights);
          astretch_store6(dst + o, mixed);
          memcpy(prev + o, ring + b * 6, 12);
       }
-      else if (channels == 2 && (f + 4 > s->hop ||
+      else if (channels == 2 && (f + 4 > frames ||
                a + 4 > s->capacity || b + 4 > s->capacity))
       {
          unsigned c;
@@ -591,6 +593,8 @@ static INLINE void astretch_synthesize_sse2(audio_stretch_t *s, int16_t *dst,
             b += 3;
          }
       }
+      if (++a == s->capacity) a = 0;
+      if (++b == s->capacity) b = 0;
    }
 }
 
@@ -599,13 +603,13 @@ static INLINE void astretch_synthesize_sse2(audio_stretch_t *s, int16_t *dst,
 #if !defined(__FMA__) && !(defined(__clang__) && defined(__FAST_MATH__))
 #define ASTRETCH_FLOAT_SSE2
 static INLINE void astretch_synthesize_float_sse2(audio_stretch_t *s,
-      float *dst, unsigned a, unsigned b, unsigned channels)
+      float *dst, unsigned a, unsigned b, unsigned channels, unsigned offset, unsigned frames)
 {
    const float *ring = (const float*)s->ring;
-   const float *window = (const float*)s->window;
-   float *prev = (float*)s->overlap;
+   const float *window = (const float*)s->window + offset;
+   float *prev = (float*)s->overlap + offset * s->channels;
    unsigned f;
-   for (f = 0; f < s->hop; f++)
+   for (f = 0; f < frames; f++)
    {
       unsigned o = f * channels;
       const float *current = ring + a * channels;
@@ -613,7 +617,7 @@ static INLINE void astretch_synthesize_float_sse2(audio_stretch_t *s,
       __m128 w = _mm_set1_ps(window[f]);
       __m128 inv;
       unsigned c, count = channels;
-      if (channels == 2 && f + 1 < s->hop &&
+      if (channels == 2 && f + 1 < frames &&
             a + 1 < s->capacity && b + 1 < s->capacity)
       {
          w = _mm_loadl_pi(_mm_setzero_ps(), (const __m64*)(window + f));
@@ -664,13 +668,13 @@ static AUDIO_NEON_TARGET INLINE int16x4_t astretch_mix_neon(
 #if defined(__aarch64__) && defined(__GNUC__) && !defined(__clang__)
 #define ASTRETCH_FLOAT_NEON
 static AUDIO_NEON_TARGET void astretch_synthesize_float_neon(audio_stretch_t *s,
-      float *dst, unsigned a, unsigned b)
+      float *dst, unsigned a, unsigned b, unsigned offset, unsigned frames)
 {
    const float *ring = (const float*)s->ring;
-   const float *window = (const float*)s->window;
-   float *prev = (float*)s->overlap;
+   const float *window = (const float*)s->window + offset;
+   float *prev = (float*)s->overlap + offset * s->channels;
    unsigned channels = s->channels, f;
-   for (f = 0; f < s->hop; f++)
+   for (f = 0; f < frames; f++)
    {
       unsigned o = f * channels;
       unsigned c, count = channels;
@@ -678,7 +682,7 @@ static AUDIO_NEON_TARGET void astretch_synthesize_float_neon(audio_stretch_t *s,
       const float *next = ring + b * channels;
       float32x4_t w = vdupq_n_f32(window[f]);
       float32x4_t inv;
-      if (channels == 2 && f + 1 < s->hop &&
+      if (channels == 2 && f + 1 < frames &&
             a + 1 < s->capacity && b + 1 < s->capacity)
       {
          w = vcombine_f32(vget_low_f32(w), vdup_n_f32(window[f + 1]));
@@ -710,24 +714,25 @@ static AUDIO_NEON_TARGET void astretch_synthesize_float_neon(audio_stretch_t *s,
 #endif
 
 static AUDIO_NEON_TARGET void astretch_synthesize_neon(audio_stretch_t *s,
-      int16_t *dst, unsigned a, unsigned b)
+      int16_t *dst, unsigned a, unsigned b, unsigned offset, unsigned frames)
 {
    const int16_t *ring = (const int16_t*)s->ring;
-   const uint16_t *window = (const uint16_t*)s->window;
-   int16_t *prev = (int16_t*)s->overlap;
+   const uint16_t *window = (const uint16_t*)s->window + offset;
+   int16_t *prev = (int16_t*)s->overlap + offset * s->channels;
    unsigned channels = s->channels, f;
    /* The first outgoing weight is 32768, outside signed Q15. */
-   memcpy(dst, prev, s->frame_bytes);
-   memcpy(prev, ring + b * channels, s->frame_bytes);
-   for (f = 1; f < s->hop; f++)
+   for (f = 0; f < frames; f++)
    {
       unsigned o = f * channels;
       int16x4_t w = vdup_n_s16((int16_t)window[f]);
-      if (++a == s->capacity) a = 0;
-      if (++b == s->capacity) b = 0;
-      if (channels == 2)
+      if (!window[f])
       {
-         if (f + 1 < s->hop && a + 1 < s->capacity && b + 1 < s->capacity)
+         memcpy(dst + o, prev + o, s->frame_bytes);
+         memcpy(prev + o, ring + b * channels, s->frame_bytes);
+      }
+      else if (channels == 2)
+      {
+         if (f + 1 < frames && a + 1 < s->capacity && b + 1 < s->capacity)
          {
             int16x4_t next = vdup_n_s16((int16_t)window[f + 1]);
             w = vext_s16(w, next, 2);
@@ -765,78 +770,87 @@ static AUDIO_NEON_TARGET void astretch_synthesize_neon(audio_stretch_t *s,
          if (tail)
             vst1_s16(prev + o + tail, vld1_s16(next + tail));
       }
+      if (++a == s->capacity) a = 0;
+      if (++b == s->capacity) b = 0;
    }
 }
 #endif
 
-static void astretch_synthesize(audio_stretch_t *s, void *dst, unsigned start)
+static void astretch_synthesize(audio_stretch_t *s, void *dst, unsigned start,
+      unsigned offset, unsigned frames)
 {
    unsigned f, c;
-   unsigned a = astretch_index(s, start);
-   unsigned b = astretch_index(s, start + s->hop);
-#if WSOLA_HAVE_SSE2 && !defined(AUDIO_STRETCH_SCALAR)
+   unsigned a = astretch_index(s, start + offset);
+   unsigned b = astretch_index(s, start + s->hop + offset);
+#if (WSOLA_HAVE_SSE2 || WSOLA_HAVE_NEON) && !defined(AUDIO_STRETCH_SCALAR)
+   bool vector = s->synth_simd &&
+         (uintptr_t)dst % (s->is_float ? sizeof(float) : sizeof(int16_t)) == 0;
+#if WSOLA_HAVE_SSE2
 #ifdef ASTRETCH_FLOAT_SSE2
-   if (s->synth_simd && s->is_float)
+   if (vector && s->is_float)
    {
       switch (s->channels)
       {
-         case 2: astretch_synthesize_float_sse2(s, (float*)dst, a, b, 2); return;
-         case 4: astretch_synthesize_float_sse2(s, (float*)dst, a, b, 4); return;
-         case 6: astretch_synthesize_float_sse2(s, (float*)dst, a, b, 6); return;
-         case 8: astretch_synthesize_float_sse2(s, (float*)dst, a, b, 8); return;
+         case 2: astretch_synthesize_float_sse2(s, (float*)dst, a, b, 2, offset, frames); return;
+         case 4: astretch_synthesize_float_sse2(s, (float*)dst, a, b, 4, offset, frames); return;
+         case 6: astretch_synthesize_float_sse2(s, (float*)dst, a, b, 6, offset, frames); return;
+         case 8: astretch_synthesize_float_sse2(s, (float*)dst, a, b, 8, offset, frames); return;
       }
    }
 #endif
-   if (s->synth_simd && !s->is_float)
+   if (vector && !s->is_float)
    {
       switch (s->channels)
       {
-         case 2: astretch_synthesize_sse2(s, (int16_t*)dst, a, b, 2); return;
-         case 6: astretch_synthesize_sse2(s, (int16_t*)dst, a, b, 6); return;
-         case 8: astretch_synthesize_sse2(s, (int16_t*)dst, a, b, 8); return;
+         case 2: astretch_synthesize_sse2(s, (int16_t*)dst, a, b, 2, offset, frames); return;
+         case 6: astretch_synthesize_sse2(s, (int16_t*)dst, a, b, 6, offset, frames); return;
+         case 8: astretch_synthesize_sse2(s, (int16_t*)dst, a, b, 8, offset, frames); return;
       }
    }
-#elif WSOLA_HAVE_NEON && !defined(AUDIO_STRETCH_SCALAR)
+#elif WSOLA_HAVE_NEON
 #ifdef ASTRETCH_FLOAT_NEON
-   if (s->synth_simd && s->is_float && s->channels <= 8 && !(s->channels & 1))
+   if (vector && s->is_float && s->channels <= 8 && !(s->channels & 1))
    {
-      astretch_synthesize_float_neon(s, (float*)dst, a, b);
+      astretch_synthesize_float_neon(s, (float*)dst, a, b, offset, frames);
       return;
    }
 #endif
-   if (s->synth_simd && !s->is_float &&
+   if (vector && !s->is_float &&
          (s->channels == 2 || (s->channels >= 4 && s->channels <= 8)))
    {
-      astretch_synthesize_neon(s, (int16_t*)dst, a, b);
+      astretch_synthesize_neon(s, (int16_t*)dst, a, b, offset, frames);
       return;
    }
 #endif
-   for (f = 0; f < s->hop; f++)
+#endif
+   for (f = 0; f < frames; f++)
    {
       if (s->is_float)
       {
-         float w = ((const float*)s->window)[f];
+         float w = ((const float*)s->window)[offset + f];
          for (c = 0; c < s->channels; c++)
          {
             unsigned o = f * s->channels + c;
-            float previous = ((float*)s->overlap)[o];
+            float previous = ((float*)s->overlap)[offset * s->channels + o];
             float current = ((const float*)s->ring)[a * s->channels + c];
-            ((float*)dst)[o] = previous * (1.0f - w) + current * w;
-            ((float*)s->overlap)[o] = ((const float*)s->ring)[b * s->channels + c];
+            float mixed = previous * (1.0f - w) + current * w;
+            memcpy((char*)dst + o * sizeof(mixed), &mixed, sizeof(mixed));
+            ((float*)s->overlap)[offset * s->channels + o] = ((const float*)s->ring)[b * s->channels + c];
          }
       }
       else
       {
-         unsigned w = ((const uint16_t*)s->window)[f];
+         unsigned w = ((const uint16_t*)s->window)[offset + f];
          for (c = 0; c < s->channels; c++)
          {
             unsigned o = f * s->channels + c;
-            int64_t sum = (int64_t)((int16_t*)s->overlap)[o] * (32768 - w)
+            int64_t sum = (int64_t)((int16_t*)s->overlap)[offset * s->channels + o] * (32768 - w)
                + (int64_t)((const int16_t*)s->ring)[a * s->channels + c] * w;
             /* Convex Q15 mix; nearest, half away from zero, no clipping. */
-            ((int16_t*)dst)[o] = (int16_t)(sum < 0
+            int16_t mixed = (int16_t)(sum < 0
                   ? -((-sum + 16384) / 32768) : (sum + 16384) / 32768);
-            ((int16_t*)s->overlap)[o] = ((const int16_t*)s->ring)[b * s->channels + c];
+            memcpy((char*)dst + o * sizeof(mixed), &mixed, sizeof(mixed));
+            ((int16_t*)s->overlap)[offset * s->channels + o] = ((const int16_t*)s->ring)[b * s->channels + c];
          }
       }
       if (++a == s->capacity) a = 0;
@@ -858,7 +872,7 @@ audio_stretch_t *audio_stretch_new(unsigned rate, unsigned channels,
    radius = hop * 4;
    capacity = 2 * hop + 2 * radius;
    sample = is_float ? sizeof(float) : sizeof(int16_t);
-   native_bytes = (capacity + 2 * hop) * channels * sample;
+   native_bytes = (capacity + hop) * channels * sample;
    mirror_bytes = channels == 1 ? (hop - 1) * sample : 0;
    scratch_bytes = channels == 1 ? 0 : (2 * hop + 2 * radius) * sample;
    bytes = sizeof(*s) + native_bytes + mirror_bytes + scratch_bytes + hop * sample;
@@ -871,7 +885,6 @@ audio_stretch_t *audio_stretch_new(unsigned rate, unsigned channels,
    p = (char*)(s + 1);
    s->ring = p;
    s->overlap = p + capacity * s->frame_bytes + mirror_bytes;
-   s->output = (char*)s->overlap + hop * s->frame_bytes;
    s->reference = channels == 1 ? NULL : p + native_bytes;
    s->search = channels == 1 ? p + capacity * sample
       : p + native_bytes + hop * sample;
@@ -891,10 +904,22 @@ unsigned audio_stretch_hop(const audio_stretch_t *s) { return s ? s->hop : 0; }
 void audio_stretch_reset(audio_stretch_t *s)
 {
    if (!s) return;
-   s->head = s->count = s->next = s->pending = s->read = 0;
+   s->head = s->count = s->next = s->pending = 0;
    s->fraction = 0;
    s->tail_end = s->tail_read = 0;
    s->started = s->draining = s->source_gap = s->gap_reported = false;
+}
+
+/* The ring is pinned until the pending slice is complete. A resumed
+ * mix advances only the matching part of the window and overlap. */
+static void astretch_emit(audio_stretch_t *s, void *dst, unsigned frames)
+{
+   unsigned offset = s->hop - s->pending;
+   if (s->pending_mix)
+      astretch_synthesize(s, dst, s->tail_end - 2 * s->hop, offset, frames);
+   else
+      astretch_copy(s, dst, offset, frames);
+   s->pending -= frames;
 }
 
 bool audio_stretch_process(audio_stretch_t *s, struct audio_stretch_io *io,
@@ -921,8 +946,7 @@ bool audio_stretch_process(audio_stretch_t *s, struct audio_stretch_io *io,
       if (s->pending)
       {
          size_t n = s->pending < remaining ? s->pending : remaining;
-         memcpy(dst, (const char*)s->output + s->read * s->frame_bytes, n * s->frame_bytes);
-         s->pending -= (unsigned)n; s->read += (unsigned)n;
+         astretch_emit(s, dst, (unsigned)n);
          io->output_frames += n;
          continue;
       }
@@ -971,18 +995,18 @@ bool audio_stretch_process(audio_stretch_t *s, struct audio_stretch_io *io,
       }
       if (s->count < needed) break;
       start = s->started ? astretch_search(s) : 0;
-      if (remaining < s->hop) dst = s->output;
-      if (s->started) astretch_synthesize(s, dst, start);
-      else
+      s->pending_mix = s->started;
+      if (!s->started)
       {
-         astretch_copy(s, dst, 0, s->hop);
          astretch_copy(s, s->overlap, s->hop, s->hop);
          s->started = true;
       }
       s->tail_end = start + 2 * s->hop;
       s->source_gap = false;
-      if (remaining < s->hop) { s->pending = s->hop; s->read = 0; }
-      else io->output_frames += s->hop;
+      s->pending = s->hop;
+      if (remaining > s->hop) remaining = s->hop;
+      astretch_emit(s, dst, (unsigned)remaining);
+      io->output_frames += remaining;
       {
          uint64_t advance = step + s->fraction;
          s->next += (unsigned)(advance >> 32);
@@ -1017,21 +1041,22 @@ bool audio_stretch_drain(audio_stretch_t *s, struct audio_stretch_drain_io *io)
          && s->count == s->tail_end;
       return true;
    }
-   if (!s->draining)
-   {
-      s->draining = true;
-      s->head = astretch_index(s, s->tail_end);
-      s->count -= s->tail_end;
-      s->tail_end = 0;
-   }
+   s->draining = true;
    dst = (char*)io->output;
    remaining = io->output_capacity;
    n = s->pending < remaining ? s->pending : remaining;
    if (n)
    {
-      memcpy(dst, (const char*)s->output + s->read * s->frame_bytes, n * s->frame_bytes);
-      s->pending -= (unsigned)n; s->read += (unsigned)n;
+      astretch_emit(s, dst, (unsigned)n);
       io->output_frames += n; remaining -= n; dst += n * s->frame_bytes;
+   }
+   if (s->pending)
+      return true;
+   if (s->tail_end)
+   {
+      s->head = astretch_index(s, s->tail_end);
+      s->count -= s->tail_end;
+      s->tail_end = 0;
    }
    if (s->started && remaining)
    {

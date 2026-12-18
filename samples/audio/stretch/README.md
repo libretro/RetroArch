@@ -63,8 +63,9 @@ next analysis advance using that call's tempo. Large tempo changes should be
 slewed by the future transport owner, not by an independent queue controller.
 
 Processing reports actual input consumed and output produced. It emits directly
-into caller storage whenever a complete hop fits. Otherwise it retains at most
-one hop for partial-output calls. Zero output capacity consumes nothing. Invalid
+into caller storage even when only part of a hop fits. The engine keeps the
+source ring and unfinished overlap in place until processing or drain emits
+the remaining frames. Zero output capacity consumes nothing. Invalid
 parameters return false and leave state unchanged (result counts are zeroed).
 Input/output storage must not overlap, and its sample format must match creation.
 
@@ -97,9 +98,9 @@ from the reference, duration bounds and a coarse 440 Hz pitch check. They do not
 constitute listening or device-latency acceptance.
 
 The tests print allocated bytes (including state) for 2/6/8 channels at several
-rates. On x86-64, 48 kHz uses 9,096/21,384/27,528 bytes for int16 and
-18,056/42,632/54,920 bytes for float. The largest supported eight-channel float
-instance uses 219,272 bytes at 192 kHz. ABI padding can change these figures.
+rates. On x86-64, 48 kHz uses 8,576/19,840/25,472 bytes for int16 and
+17,024/39,552/50,816 bytes for float. The largest supported eight-channel float
+instance uses 202,880 bytes at 192 kHz. ABI padding can change these figures.
 
 ## Native transition spans
 

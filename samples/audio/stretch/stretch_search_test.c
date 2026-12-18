@@ -326,8 +326,22 @@ static void check_synthesis(unsigned channels, bool is_float)
             }
             memcpy(simd->overlap, ref->overlap, bytes);
             ((unsigned char*)&actual)[bytes] = 0xa5;
-            astretch_synthesize(ref, &expected, 0);
-            astretch_synthesize(simd, &actual, 0);
+            astretch_synthesize(ref, &expected, 0, 0, ref->hop);
+            {
+               unsigned pos = 0;
+               while (pos < simd->hop)
+               {
+                  unsigned n = 1 + (pos + j) % 17;
+                  unsigned char *dst = (unsigned char*)&actual + pos * simd->frame_bytes;
+                  if (n > simd->hop - pos)
+                     n = simd->hop - pos;
+                  dst[n * simd->frame_bytes] = 0xa5;
+                  astretch_synthesize(simd, dst, 0, pos, n);
+                  if (dst[n * simd->frame_bytes] != 0xa5)
+                     failures++;
+                  pos += n;
+               }
+            }
             if (((unsigned char*)&actual)[bytes] != 0xa5 ||
                   memcmp(&expected, &actual, bytes) ||
                   memcmp(ref->overlap, simd->overlap, bytes))
@@ -442,11 +456,67 @@ static void check_borrowed_partial(void)
    audio_stretch_free(s[1]);
 }
 
+/* A drain starting inside a mixed hop must finish that hop before
+ * releasing the ring and emitting the next overlap and lookahead. */
+static void check_partial_drain(void)
+{
+   static float input[4096], reference[4096];
+   static unsigned char split[sizeof(reference) + 1];
+   audio_stretch_t *s = audio_stretch_new(48000, 2, true, 3);
+   unsigned i, pass;
+   size_t total = 0, used = 0;
+   if (!s)
+   {
+      failures++;
+      return;
+   }
+   for (i = 0; i < 4096; i++)
+      input[i] = sample_value(4, i) / 32768.0f;
+   for (pass = 0; pass < 2; pass++)
+   {
+      struct audio_stretch_io io;
+      struct audio_stretch_drain_io drain;
+      unsigned char *dst = pass ? split + 1 : (unsigned char*)reference;
+      size_t made;
+      audio_stretch_reset(s);
+      io.input = input;
+      io.input_frames = 2048;
+      io.output = dst;
+      io.output_capacity = pass ? s->hop + 1 : 2 * s->hop;
+      if (!audio_stretch_process(s, &io, 2.0) ||
+            io.output_frames != io.output_capacity)
+         failures++;
+      made = io.output_frames;
+      do
+      {
+         drain.output = dst + made * s->frame_bytes;
+         drain.output_capacity = pass ? 3 : 2048 - made;
+         if (!audio_stretch_drain(s, &drain) ||
+               (!drain.complete && !drain.output_frames))
+         {
+            failures++;
+            break;
+         }
+         made += drain.output_frames;
+      } while (!drain.complete);
+      if (!pass)
+      {
+         total = made;
+         used = io.input_used;
+      }
+      else if (made != total || used != io.input_used ||
+            memcmp(reference, dst, total * s->frame_bytes))
+         failures++;
+   }
+   audio_stretch_free(s);
+}
+
 int main(void)
 {
    static const unsigned rates[] = {8000, 11025, 32000, 44100, 48000, 96000, 192000};
    static const unsigned channels[] = {1, 2, 6, 8, 11};
    unsigned r, ch, lane, head, next, pattern, f, c;
+   check_partial_drain();
    check_input_lifetime();
    check_borrowed_partial();
    check_energy_roots();
