@@ -1133,10 +1133,33 @@ static void pcm_fold_case(void)
    }
 }
 
+static void mono_pcm_fold_case(void)
+{
+   int16_t input[256], pcm[512], reverse[512];
+   float scaled[512], backwards[512];
+   unsigned base, i;
+   for (base = 0; base < 65536; base += 256)
+   {
+      for (i = 0; i < 256; i++)
+         input[i] = (int16_t)((int)(base + i) - 32768);
+      audio_downmix_s16(pcm, input, 256, AUDIO_SPEAKER_FRONT_CENTER, 1);
+      audio_downmix_s16_to_float(scaled, input, 256, AUDIO_SPEAKER_FRONT_CENTER, 1, 1.25f);
+      audio_downmix_rewind(reverse, false, input, false, 256, AUDIO_SPEAKER_FRONT_CENTER, 1);
+      audio_downmix_rewind(backwards, true, input, false, 256, AUDIO_SPEAKER_FRONT_CENTER, 1);
+      for (i = 0; i < 512; i++)
+      {
+         int16_t v = input[i / 2], r = input[255 - i / 2];
+         CHECK(pcm[i] == v && scaled[i] == v * (1.25f / 32768.0f) &&
+               reverse[i] == r && backwards[i] == r / 32768.0f,
+               "mono PCM fold at %u", base + i / 2);
+      }
+   }
+}
+
 static void wide_fold_case(void)
 {
    const unsigned layouts[] = { AUDIO_LAYOUT_QUAD, AUDIO_LAYOUT_5POINT1,
-      AUDIO_LAYOUT_7POINT1 };
+      AUDIO_LAYOUT_7POINT1, AUDIO_SPEAKER_FRONT_CENTER };
    enum { stride = AUDIO_PIPE_CANON_CHANNELS };
    float input[17 * 8];
    int16_t pcm[17 * 8];
@@ -1147,7 +1170,7 @@ static void wide_fold_case(void)
       pcm[j] = (int16_t)(j * 9193);
       input[j] = pcm[j] / 16384.0f;
    }
-   for (l = 0; l < 3; l++)
+   for (l = 0; l < ARRAY_SIZE(layouts); l++)
       for (mode = 0; mode < 4; mode++)
          for (n = 0; n <= 17; n++)
          {
@@ -4431,6 +4454,7 @@ int main(void)
    RUN("virtual",  virtual_surround_case());
    RUN("fold",     float_fold_rounding_case());
    RUN("fold",     pcm_fold_case());
+   RUN("fold",     mono_pcm_fold_case());
    RUN("fold",     wide_fold_case());
    RUN("fold",     fold_case());
    RUN("ringfold", stereo_ring_fold_case(false, false, false));

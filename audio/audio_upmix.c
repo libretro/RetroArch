@@ -585,6 +585,24 @@ static AUDIO_SIMD_BASE void downmix_s16_to(int16_t *out, float *outf, float fact
    downmix_gains(layout, gl, gr, &n);
    if (n != channels)
       return;
+   /* A single speaker feeds both fronts at unity. Its Q15 fold is
+    * exact, so only float output needs a scale, once per frame. */
+   if (n == 1)
+   {
+      size_t f;
+      for (f = 0; f < frames; f++)
+      {
+         size_t o = (reverse ? frames - 1 - f : f) * stride;
+         if (outf)
+            outf[o] = outf[o + 1] = (float)in[f] * factor;
+         else
+         {
+            uint32_t pair = (uint32_t)(uint16_t)in[f] * 0x10001u;
+            memcpy(out + o, &pair, sizeof(pair));
+         }
+      }
+      return;
+   }
    for (c = 0; c < n; c++)
    {
       ql[c] = (int32_t)(gl[c] * 32768.0f + 0.5f);
