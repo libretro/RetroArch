@@ -2002,30 +2002,9 @@ static rarch_setting_t setting_action_setting(const char* name,
 {
    rarch_setting_t result = {0};
 
-   result.enum_idx                  = MSG_UNKNOWN;
    result.type                      = ST_ACTION;
-
-   result.size                      = 0;
-
    result.name                      = name;
    result.short_description         = short_description;
-
-   result.index_offset              = 0;
-   result.offset_by                 = 0;
-
-   result.min                       = 0.0;
-   result.max                       = 0.0;
-
-   result.flags                     = 0;
-   result.free_flags                = 0;
-
-
-   result.bind_type                 = 0;
-   result.browser_selection_type    = ST_NONE;
-   result.step                      = 0.0f;
-   result.aux.rounding_fraction         = NULL;
-
-   result.cmd_trigger_idx           = CMD_EVENT_NONE;
 
    if (dont_use_enum_idx)
       result.flags |= SD_FLAG_DONT_USE_ENUM_IDX_REPRESENTATION;
@@ -2061,35 +2040,12 @@ static rarch_setting_t setting_group_setting(
 {
    rarch_setting_t result = {0};
 
-   result.enum_idx                  = MSG_UNKNOWN;
    result.type                      = type;
-
-   result.size                      = 0;
-
    result.name                      = name;
    result.short_description         = name;
    if (     type == ST_GROUP
          && string_is_equal(parent_group, MENU_ENUM_LABEL_MAIN_MENU_STR))
       result.free_flags |= SD_FREE_FLAG_MAIN_MENU_GROUP;
-
-   result.index_offset              = 0;
-   result.offset_by                 = 0;
-
-   result.min                       = 0.0;
-   result.max                       = 0.0;
-
-   result.flags                     = 0;
-   /* Note: free_flags is already zero-initialised by 'result = {0}'
-    * above; do not reset it here, or the SD_FREE_FLAG_MAIN_MENU_GROUP
-    * bit set for top-level groups gets clobbered (breaks the main-menu
-    * / tab titles, left/right handlers). */
-
-   result.bind_type                 = 0;
-   result.browser_selection_type    = ST_NONE;
-   result.step                      = 0.0f;
-   result.aux.rounding_fraction         = NULL;
-
-   result.cmd_trigger_idx           = CMD_EVENT_NONE;
 
    {
       setting_actions_t _t;
@@ -2132,33 +2088,16 @@ static rarch_setting_t setting_float_setting(const char* name,
 {
    rarch_setting_t result = {0};
 
-   result.enum_idx                  = MSG_UNKNOWN;
    result.type                      = ST_FLOAT;
-
    result.size                      = sizeof(float);
 
    result.name                      = name;
    result.short_description         = short_description;
 
-   result.index_offset              = 0;
-   result.offset_by                 = 0;
-
-   result.min                       = 0.0;
-   result.max                       = 0.0;
-
-   result.flags                     = 0;
-   result.free_flags                = 0;
-
-
-   result.bind_type                 = 0;
-   result.browser_selection_type    = ST_NONE;
-   result.step                      = 0.0f;
    result.aux.rounding_fraction         = rounding;
 
    result.value.target.fraction     = target;
    result.default_value.fraction    = default_value;
-
-   result.cmd_trigger_idx           = CMD_EVENT_NONE;
 
    if (dont_use_enum_idx)
       result.flags |= SD_FLAG_DONT_USE_ENUM_IDX_REPRESENTATION;
@@ -2203,9 +2142,7 @@ static rarch_setting_t setting_uint_setting(const char* name,
 {
    rarch_setting_t result = {0};
 
-   result.enum_idx                  = MSG_UNKNOWN;
    result.type                      = ST_UINT;
-
    result.size                      = sizeof(unsigned int);
 
    /* Callers that build a runtime name hand over their own copies
@@ -2214,25 +2151,8 @@ static rarch_setting_t setting_uint_setting(const char* name,
    result.name                      = name;
    result.short_description         = short_description;
 
-   result.index_offset              = 0;
-   result.offset_by                 = 0;
-
-   result.min                       = 0.0;
-   result.max                       = 0.0;
-
-   result.flags                     = 0;
-   result.free_flags                = 0;
-
-
-   result.bind_type                       = 0;
-   result.browser_selection_type          = ST_NONE;
-   result.step                            = 0.0f;
-   result.aux.rounding_fraction               = NULL;
-
    result.value.target.unsigned_integer   = target;
    result.default_value.unsigned_integer  = default_value;
-
-   result.cmd_trigger_idx                 = CMD_EVENT_NONE;
 
    if (dont_use_enum_idx)
       result.flags |= SD_FLAG_DONT_USE_ENUM_IDX_REPRESENTATION;
@@ -2279,33 +2199,14 @@ static rarch_setting_t setting_size_setting(const char* name,
 {
    rarch_setting_t result = {0};
 
-   result.enum_idx                  = MSG_UNKNOWN;
    result.type                      = ST_SIZE;
-
    result.size                      = sizeof(size_t);
 
    result.name                      = name;
    result.short_description         = short_description;
 
-   result.index_offset              = 0;
-   result.offset_by                 = 0;
-
-   result.min                       = 0.0;
-   result.max                       = 0.0;
-
-   result.flags                     = 0;
-   result.free_flags                = 0;
-
-
-   result.bind_type                 = 0;
-   result.browser_selection_type    = ST_NONE;
-   result.step                      = 0.0f;
-   result.aux.rounding_fraction         = NULL;
-
    result.value.target.sizet        = target;
    result.default_value.sizet       = default_value;
-
-   result.cmd_trigger_idx           = CMD_EVENT_NONE;
 
    if (dont_use_enum_idx)
       result.flags |= SD_FLAG_DONT_USE_ENUM_IDX_REPRESENTATION;
@@ -2354,32 +2255,13 @@ static rarch_setting_t setting_bind_setting(const char* name,
 {
    rarch_setting_t result = {0};
 
-   result.enum_idx                  = MSG_UNKNOWN;
    result.type                      = ST_BIND;
-
-   result.size                      = 0;
-
    result.name                      = name;
    result.short_description         = short_description;
 
    result.index_offset              = (uint16_t)idx_offset;
-   result.offset_by                 = 0;
-
-   result.min                       = 0.0;
-   result.max                       = 0.0;
-
-   result.flags                     = 0;
-   result.free_flags                = 0;
-
-
-   result.bind_type                 = 0;
-   result.browser_selection_type    = ST_NONE;
-   result.step                      = 0.0f;
-   result.aux.rounding_fraction         = NULL;
 
    result.default_value.keybind     = default_value;
-
-   result.cmd_trigger_idx           = CMD_EVENT_NONE;
 
    if (dont_use_enum_idx)
       result.flags |= SD_FLAG_DONT_USE_ENUM_IDX_REPRESENTATION;
@@ -2473,9 +2355,7 @@ static rarch_setting_t setting_string_setting(enum setting_type type,
 {
    rarch_setting_t result = {0};
 
-   result.enum_idx                  = MSG_UNKNOWN;
    result.type                      = type;
-
    result.size                      = (uint16_t)size;
 
    /* Callers that build a runtime name hand over their own copies
@@ -2484,24 +2364,8 @@ static rarch_setting_t setting_string_setting(enum setting_type type,
    result.name                      = name;
    result.short_description         = short_description;
 
-   result.index_offset              = 0;
-   result.offset_by                 = 0;
-
-   result.min                       = 0.0;
-   result.max                       = 0.0;
-
-   result.flags                     = 0;
-   result.free_flags                = 0;
-
-
-   result.bind_type                 = 0;
-   result.browser_selection_type    = ST_NONE;
-   result.step                      = 0.0f;
-   result.aux.rounding_fraction         = NULL;
    result.value.target.string       = target;
    result.default_value.string      = default_value;
-
-   result.cmd_trigger_idx           = CMD_EVENT_NONE;
 
    switch (type)
    {
@@ -2569,7 +2433,6 @@ static rarch_setting_t setting_string_setting_options(enum setting_type type,
         subgroup, parent_group, change_handler, read_handler,
         dont_use_enum_idx);
 
-
   result.aux.values      = values;
    SETTINGS_ACTION_SET(start, &result, setting_generic_action_start_default)
   return result;
@@ -2591,30 +2454,9 @@ static rarch_setting_t setting_subgroup_setting(enum setting_type type,
 {
    rarch_setting_t result = {0};
 
-   result.enum_idx                  = MSG_UNKNOWN;
    result.type                      = type;
-
-   result.size                      = 0;
-
    result.name                      = name;
    result.short_description         = name;
-
-   result.index_offset              = 0;
-   result.offset_by                 = 0;
-
-   result.min                       = 0.0;
-   result.max                       = 0.0;
-
-   result.flags                     = 0;
-   result.free_flags                = 0;
-
-
-   result.bind_type                 = 0;
-   result.browser_selection_type    = ST_NONE;
-   result.step                      = 0.0f;
-   result.aux.rounding_fraction         = NULL;
-
-   result.cmd_trigger_idx           = CMD_EVENT_NONE;
 
    if (dont_use_enum_idx)
       result.flags |= SD_FLAG_DONT_USE_ENUM_IDX_REPRESENTATION;
@@ -2661,33 +2503,14 @@ static rarch_setting_t setting_bool_setting(const char* name,
 {
    rarch_setting_t result = {0};
 
-   result.enum_idx                  = MSG_UNKNOWN;
    result.type                      = ST_BOOL;
-
    result.size                      = sizeof(bool);
 
    result.name                      = name;
    result.short_description         = short_description;
 
-   result.index_offset              = 0;
-   result.offset_by                 = 0;
-
-   result.min                       = 0.0;
-   result.max                       = 0.0;
-
-   result.flags                     = 0;
-   result.free_flags                = 0;
-
-
-   result.bind_type                 = 0;
-   result.browser_selection_type    = ST_NONE;
-   result.step                      = 0.0f;
-   result.aux.rounding_fraction         = NULL;
-
    result.value.target.boolean      = target;
    result.default_value.boolean     = default_value;
-
-   result.cmd_trigger_idx           = CMD_EVENT_NONE;
 
    if (dont_use_enum_idx)
       result.flags |= SD_FLAG_DONT_USE_ENUM_IDX_REPRESENTATION;
@@ -2732,33 +2555,14 @@ static rarch_setting_t setting_int_setting(const char* name,
 {
    rarch_setting_t result = {0};
 
-   result.enum_idx                  = MSG_UNKNOWN;
    result.type                      = ST_INT;
-
    result.size                      = sizeof(int);
 
    result.name                      = name;
    result.short_description         = short_description;
 
-   result.index_offset              = 0;
-   result.offset_by                 = 0;
-
-   result.min                       = 0.0;
-   result.max                       = 0.0;
-
-   result.flags                     = 0;
-   result.free_flags                = 0;
-
-
-   result.bind_type                 = 0;
-   result.browser_selection_type    = ST_NONE;
-   result.step                      = 0.0f;
-   result.aux.rounding_fraction         = NULL;
-
    result.value.target.integer      = target;
    result.default_value.integer     = default_value;
-
-   result.cmd_trigger_idx           = CMD_EVENT_NONE;
 
    if (dont_use_enum_idx)
       result.flags |= SD_FLAG_DONT_USE_ENUM_IDX_REPRESENTATION;
@@ -11433,7 +11237,7 @@ enum setting_type menu_setting_get_browser_selection_type(rarch_setting_t *setti
    return setting->browser_selection_type;
 }
 
-static void menu_settings_list_current_add_range(
+static VIDEO_NOINLINE void menu_settings_list_current_add_range(
       rarch_setting_t **list,
       rarch_setting_info_t *list_info,
       float min, float max, float step,
