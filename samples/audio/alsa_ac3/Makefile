@@ -11,7 +11,15 @@ CC      := $(compiler)
 flags   += -std=gnu99
 
 SOURCES_C := alsa_ac3_test.c ../alsa_chmap/stubs_retroarch.c \
-   $(CORE_DIR)/audio/drivers/alsa_ac3.c $(CORE_DIR)/audio/audio_upmix.c \
+   $(CORE_DIR)/audio/drivers/alsa.c \
+	$(CORE_DIR)/audio/common/alsa.c \
+	$(LIBRETRO_COMM_DIR)/lists/string_list.c \
+	$(LIBRETRO_COMM_DIR)/queues/fifo_queue.c \
+	$(LIBRETRO_COMM_DIR)/rthreads/rthreads.c \
+	$(LIBRETRO_COMM_DIR)/compat/compat_strl.c \
+	$(LIBRETRO_COMM_DIR)/compat/compat_strldup.c \
+	$(LIBRETRO_COMM_DIR)/string/stdstring.c \
+	$(LIBRETRO_COMM_DIR)/encodings/encoding_utf.c $(CORE_DIR)/audio/audio_upmix.c \
    $(LIBRETRO_COMM_DIR)/formats/ac3/rac3_decode.c \
    $(LIBRETRO_COMM_DIR)/formats/ac3/rac3_frame.c \
    $(LIBRETRO_COMM_DIR)/formats/ac3/rac3_encode.c \

@@ -381,8 +381,33 @@ microphone_driver_t microphone_alsa = {
 };
 #endif
 
+#ifdef HAVE_RAC3
+#include <formats/rac3.h>
+#include <formats/iec61937.h>
+#include <limits.h>
+#define ALSA_AC3_FRAMES (IEC61937_AC3_BURST_BYTES / 4)
+
+typedef struct
+{
+   rac3_encoder_t *encoder;
+   uint32_t layout;
+   unsigned stride;
+   snd_pcm_uframes_t capacity;
+   float input[ALSA_AC3_FRAMES * 6];
+   uint8_t encoded[RAC3_MAX_FRAME_BYTES];
+   uint8_t burst[IEC61937_AC3_BURST_BYTES];
+   unsigned fill, pending;
+   /* Gathered input frames, or negative carrier frames still to write. */
+   retro_atomic_int_t buffered;
+} alsa_ac3_t;
+
+#endif
+
 typedef struct alsa
 {
+#ifdef HAVE_RAC3
+   alsa_ac3_t *ac3;
+#endif
    snd_pcm_t *pcm;
    /* The frontend's frames in the device's channel order, where the
     * two differ and the write is not lent (stream_info.permute). */
@@ -488,6 +513,246 @@ static bool alsa_use_float(void *data)
    return alsa->stream_info.has_float;
 }
 
+#ifdef HAVE_RAC3
+/* Each complete carrier burst frees the gather buffer for another
+ * input block. A short carrier write leaves that buffer unavailable
+ * to the next write until the pending burst has drained. */
+static size_t alsa_ac3_input_frames(size_t carrier_room)
+{
+   return carrier_room - carrier_room % ALSA_AC3_FRAMES + ALSA_AC3_FRAMES;
+}
+
+/* Only digital aliases accept the IEC958 channel status arguments.
+ * The selector may supply a card and device, never another PCM chain. */
+static bool alsa_ac3_device(const char *device, char *out, size_t cap)
+{
+   const char *args;
+   size_t base;
+   int n;
+   if (!device || !*device)
+      device = "iec958";
+   base = strcspn(device, ":");
+   if (!((base == 6 && !strncmp(device, "iec958", 6))
+         || (base == 4 && !strncmp(device, "hdmi", 4))))
+      return false;
+   args = device + base;
+   if (*args && (strspn(args + 1,
+            "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_-,=")
+            != strlen(args + 1) || strstr(args, "AES")))
+      return false;
+   n = snprintf(out, cap, "%s%sAES0=0x06,AES3=0x02", device,
+         *args ? (args[1] ? "," : "") : ":");
+   return n >= 0 && (size_t)n < cap;
+}
+
+static bool alsa_ac3_init(alsa_t *alsa, const char *device, unsigned latency,
+      unsigned *new_rate)
+{
+   char name[256];
+   unsigned channels;
+   snd_pcm_uframes_t period;
+   alsa_ac3_t *a;
+   if (!alsa_ac3_device(device, name, sizeof(name)))
+   {
+      RARCH_ERR("[ALSA AC-3] Select an iec958 or hdmi playback device.\n");
+      return false;
+   }
+   if (!(a = (alsa_ac3_t*)calloc(1, sizeof(*a))))
+      return false;
+   alsa->ac3 = a;
+   a->layout = alsa->requested_layout;
+   if (a->layout == AUDIO_LAYOUT_5POINT1 || a->layout == AUDIO_LAYOUT_7POINT1)
+      a->layout = AUDIO_LAYOUT_5POINT1_SURROUND;
+   channels = audio_layout_channels(a->layout);
+   a->stride = channels * sizeof(float);
+   /* Quad's rear pair occupies the same two input slots as AC-3 Ls/Rs. */
+   a->encoder = rac3_encoder_new(48000, a->layout == AUDIO_LAYOUT_QUAD
+         ? AUDIO_LAYOUT_STEREO | AUDIO_SPEAKER_SIDE_LEFT | AUDIO_SPEAKER_SIDE_RIGHT
+         : a->layout, channels >= 5 ? 640 : channels >= 3 ? 448 : 256);
+   if (!a->encoder || channels > 6 || latency > UINT_MAX / 1000 ||
+       snd_pcm_open(&alsa->pcm, name, SND_PCM_STREAM_PLAYBACK, SND_PCM_NONBLOCK
+          | SND_PCM_NO_AUTO_RESAMPLE | SND_PCM_NO_AUTO_CHANNELS | SND_PCM_NO_AUTO_FORMAT) < 0 ||
+       snd_pcm_set_params(alsa->pcm, SND_PCM_FORMAT_S16_LE, SND_PCM_ACCESS_RW_INTERLEAVED,
+          2, 48000, 0, (latency < 64 ? 64 : latency) * 1000) < 0 ||
+       snd_pcm_get_params(alsa->pcm, &a->capacity, &period) < 0 || a->capacity < ALSA_AC3_FRAMES)
+   {
+      RARCH_ERR("[ALSA AC-3] Could not configure %s for the 48 kHz digital carrier.\n", name);
+      return false;
+   }
+   {
+      snd_pcm_sw_params_t *sw;
+      snd_pcm_sw_params_alloca(&sw);
+      if (snd_pcm_sw_params_current(alsa->pcm, sw) < 0 ||
+          snd_pcm_sw_params_set_start_threshold(alsa->pcm, sw, ALSA_AC3_FRAMES) < 0 ||
+          snd_pcm_sw_params(alsa->pcm, sw) < 0)
+      {
+         return false;
+      }
+   }
+   retro_atomic_int_init(&a->buffered, 0);
+   if (new_rate)
+      *new_rate = 48000;
+   alsa->stream_info.channels = channels;
+   alsa->stream_info.layout = a->layout;
+   alsa->stream_info.has_float = true;
+   alsa->stream_info.rate = 48000;
+   alsa->stream_info.frame_bits = a->stride * 8;
+   alsa->stream_info.period_frames = period;
+   alsa->stream_info.buffer_frames = a->capacity;
+   alsa->stream_info.buffer_size = alsa_ac3_input_frames(a->capacity) * a->stride;
+   return true;
+}
+
+/* Return positive once the whole burst is queued, zero under backpressure.
+ * A prepare discards the old carrier fragment: restart at the preamble. */
+static int alsa_ac3_flush(alsa_t *alsa)
+{
+   alsa_ac3_t *a = alsa->ac3;
+   unsigned retries = 0;
+   while (a->pending)
+   {
+      snd_pcm_sframes_t n = snd_pcm_writei(alsa->pcm,
+            a->burst + (ALSA_AC3_FRAMES - a->pending) * 4, a->pending);
+      if (n > 0)
+      {
+         alsa->frames_written += (uint64_t)n;
+         a->pending -= (unsigned)n;
+         retries = 0;
+         continue;
+      }
+      if (retries++ >= 3)
+         return 0;
+      if (!n || n == -EAGAIN)
+      {
+         if (alsa->nonblock)
+            return 0;
+         n = snd_pcm_wait(alsa->pcm, 100);
+         if (!n)
+            return 0;
+         if (n > 0)
+            continue;
+      }
+      if (n == -EINTR)
+         continue;
+      if ((n != -EPIPE && n != -ESTRPIPE) || snd_pcm_prepare(alsa->pcm) < 0)
+         return -1;
+      a->pending = ALSA_AC3_FRAMES;
+   }
+   return 1;
+}
+
+static ssize_t alsa_ac3_write(alsa_t *alsa, const void *buf, size_t len)
+{
+   alsa_ac3_t *a = alsa->ac3;
+   const uint8_t *src = (const uint8_t*)buf;
+   size_t done = 0;
+   int rc = 1;
+   while (!alsa->is_paused)
+   {
+      const float *pcm = a->input;
+      size_t take, bytes;
+      if (a->pending && (rc = alsa_ac3_flush(alsa)) <= 0)
+         break;
+      take = (len - done) / a->stride;
+      if (!take)
+         break;
+      if (take > ALSA_AC3_FRAMES - a->fill)
+         take = ALSA_AC3_FRAMES - a->fill;
+      bytes = take * a->stride;
+      if (take == ALSA_AC3_FRAMES && !((uintptr_t)(src + done) % sizeof(float)))
+         pcm = (const float*)(src + done);
+      else if (src + done != (uint8_t*)a->input + a->fill * a->stride)
+         memcpy((uint8_t*)a->input + a->fill * a->stride, src + done, bytes);
+      a->fill += (unsigned)take;
+      if (a->fill == ALSA_AC3_FRAMES)
+      {
+         size_t n = rac3_encode_frame(a->encoder, pcm, a->encoded, sizeof(a->encoded));
+         a->fill = 0;
+         if (!n || !iec61937_wrap_ac3(a->encoded, n, 0, a->burst, sizeof(a->burst)))
+         {
+            rc = -1;
+            break;
+         }
+         a->pending = ALSA_AC3_FRAMES;
+      }
+      done += bytes;
+   }
+   retro_atomic_store_release_int(&a->buffered, a->pending ? -(int)a->pending : (int)a->fill);
+   return !done && rc < 0 ? -1 : (ssize_t)done;
+}
+
+static size_t alsa_ac3_avail(alsa_t *alsa)
+{
+   alsa_ac3_t *a = alsa->ac3;
+   snd_pcm_sframes_t n = snd_pcm_avail_update(alsa->pcm);
+   int buffered = retro_atomic_load_acquire_int(&a->buffered);
+   if (n == -EPIPE || n == -ESTRPIPE)
+   {
+      n = a->capacity;
+      if (buffered < 0)
+         buffered = -ALSA_AC3_FRAMES; /* recovery restarts at the preamble */
+   }
+   else if (n < 0)
+      return 0;
+   else if ((snd_pcm_uframes_t)n > a->capacity)
+      n = a->capacity;
+   if (buffered < 0)
+   {
+      if (n < -buffered)
+         return 0;
+      n += buffered;
+      buffered = 0;
+   }
+   return (alsa_ac3_input_frames((size_t)n) - buffered) * a->stride;
+}
+
+static size_t alsa_ac3_wait(alsa_t *alsa, size_t len)
+{
+   alsa_ac3_t *a = alsa->ac3;
+   size_t avail;
+   if (alsa->is_paused)
+      return 0;
+   /* The device writer also drives a short carrier transfer to completion
+    * when the frontend waits before its next PCM submission. */
+   if (a->pending)
+   {
+      int rc = alsa_ac3_flush(alsa);
+      retro_atomic_store_release_int(&a->buffered, -(int)a->pending);
+      if (rc <= 0)
+         return 0;
+   }
+   avail = alsa_ac3_avail(alsa);
+   if (avail < len && !alsa->nonblock)
+   {
+      snd_pcm_wait(alsa->pcm, 100);
+      avail = alsa_ac3_avail(alsa);
+   }
+   return avail;
+}
+
+static size_t alsa_ac3_begin(alsa_t *alsa, size_t len, void **region)
+{
+   alsa_ac3_t *a = alsa->ac3;
+   size_t frames = len / a->stride;
+   *region = NULL;
+   if (alsa->is_paused || a->pending || !frames)
+      return 0;
+   if (frames > ALSA_AC3_FRAMES - a->fill)
+      frames = ALSA_AC3_FRAMES - a->fill;
+   *region = (uint8_t*)a->input + a->fill * a->stride;
+   return frames * a->stride;
+}
+
+static ssize_t alsa_ac3_end(alsa_t *alsa, size_t len)
+{
+   alsa_ac3_t *a = alsa->ac3;
+   if (!len)
+      return 0;
+   return alsa_ac3_write(alsa, (uint8_t*)a->input + a->fill * a->stride, len);
+}
+
+#endif
+
 static void alsa_free(void *data);
 static void alsa_clock_sample(alsa_t *alsa);
 static void *alsa_init(const char *device, unsigned rate, unsigned latency,
@@ -504,6 +769,16 @@ static void *alsa_init(const char *device, unsigned rate, unsigned latency,
    RARCH_LOG("[ALSA] Using ALSA version %s.\n", snd_asoundlib_version());
 
    alsa->requested_layout = audio_driver_requested_layout();
+   if (device && !strncmp(device, "ac3:", 4))
+   {
+#ifdef HAVE_RAC3
+      if (alsa_ac3_init(alsa, device + 4, latency, new_rate))
+         return alsa;
+#else
+      RARCH_ERR("[ALSA] AC-3 encoding is unavailable in this build.\n");
+#endif
+      goto error;
+   }
    if (alsa_init_pcm(&alsa->pcm, device, SND_PCM_STREAM_PLAYBACK, rate,
             latency, audio_layout_channels(alsa->requested_layout),
             &alsa->stream_info, new_rate, SND_PCM_NONBLOCK) < 0)
@@ -652,6 +927,10 @@ static ssize_t alsa_write(void *data, const void *buf_, size_t len)
    const uint8_t *buf     = (const uint8_t*)buf_;
    snd_pcm_sframes_t size = BYTES_TO_FRAMES(len, alsa->stream_info.frame_bits);
 
+#ifdef HAVE_RAC3
+   if (alsa->ac3)
+      return alsa_ac3_write(alsa, buf_, len);
+#endif
    /* Workaround buggy menu code.
     * If a write happens while we're paused, we might never progress. */
    if (alsa->is_paused && !alsa_start(alsa, false))
@@ -774,6 +1053,13 @@ static bool alsa_stop(void *data)
       return false;
    }
    alsa->is_paused = true;
+#ifdef HAVE_RAC3
+   if (alsa->ac3)
+   {
+      alsa->ac3->fill = alsa->ac3->pending = 0;
+      retro_atomic_store_release_int(&alsa->ac3->buffered, 0);
+   }
+#endif
    alsa->held      = false;
    alsa_presentation_reset(alsa);
    retro_atomic_store_release_int(&alsa->clk_rebase, 1);
@@ -809,6 +1095,13 @@ static void alsa_free(void *data)
          RARCH_LOG("[ALSA] Device clock: not enough usable timestamps"
                " to fit one.\n");
 
+#ifdef HAVE_RAC3
+      if (alsa->ac3)
+      {
+         rac3_encoder_free(alsa->ac3->encoder);
+         free(alsa->ac3);
+      }
+#endif
       alsa_free_pcm(alsa->pcm);
 
       snd_config_update_free_global();
@@ -820,8 +1113,12 @@ static void alsa_free(void *data)
 static size_t alsa_write_avail(void *data)
 {
    alsa_t *alsa            = (alsa_t*)data;
-   snd_pcm_sframes_t avail = snd_pcm_avail(alsa->pcm);
-
+   snd_pcm_sframes_t avail;
+#ifdef HAVE_RAC3
+   if (alsa->ac3)
+      return alsa_ac3_avail(alsa);
+#endif
+   avail = snd_pcm_avail(alsa->pcm);
    if (avail < 0)
       return alsa->stream_info.buffer_size;
 
@@ -861,6 +1158,10 @@ static size_t alsa_wait_writable(void *data, size_t len)
          alsa->stream_info.period_frames * 2000ul)
          / (alsa->stream_info.rate ? alsa->stream_info.rate : 48000u));
 
+#ifdef HAVE_RAC3
+   if (alsa->ac3)
+      return alsa_ac3_wait(alsa, len);
+#endif
    if (timeout_ms < 20)
       timeout_ms = 20;
    if (timeout_ms > 200)
@@ -1099,6 +1400,10 @@ static bool alsa_presentation_position(void *data,
    alsa_t *alsa = (alsa_t*)data;
    snd_pcm_sframes_t delay = 0;
    snd_pcm_state_t state;
+#ifdef HAVE_RAC3
+   if (alsa && alsa->ac3)
+      return false;
+#endif
    if (!alsa || !alsa->pcm || !position) return false;
    memset(position, 0, sizeof(*position));
    position->epoch = alsa->presentation_epoch + 1;
@@ -1157,6 +1462,10 @@ static size_t alsa_write_begin(void *data, size_t len, void **region)
    snd_pcm_uframes_t off, frames;
    snd_pcm_sframes_t avail;
    size_t fb;
+#ifdef HAVE_RAC3
+   if (alsa && alsa->ac3)
+      return alsa_ac3_begin(alsa, len, region);
+#endif
    *region = NULL;
    if (!alsa || !alsa->stream_info.mmap || alsa->is_paused)
       return 0;
@@ -1186,6 +1495,10 @@ static ssize_t alsa_write_end(void *data, size_t len)
    alsa_t           *alsa = (alsa_t*)data;
    size_t            fb   = alsa->stream_info.frame_bits / 8;
    snd_pcm_sframes_t c;
+#ifdef HAVE_RAC3
+   if (alsa->ac3)
+      return alsa_ac3_end(alsa, len);
+#endif
    /* the lent span holds the frontend's order; the device's, in place */
    if (alsa->stream_info.permute && len)
       audio_layout_permute(alsa->lend_region, alsa->lend_region, len / fb,

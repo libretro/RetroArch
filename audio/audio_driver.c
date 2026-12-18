@@ -174,9 +174,6 @@ audio_driver_t audio_null = {
 audio_driver_t *audio_drivers[] = {
 #ifdef HAVE_ALSA
    &audio_alsa,
-#if defined(HAVE_RAC3) && !defined(__QNX__)
-   &audio_alsa_ac3,
-#endif
 #endif
 #ifdef HAVE_TINYALSA
    &audio_tinyalsa,

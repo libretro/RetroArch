@@ -1380,9 +1380,6 @@ AUDIO
 #else
 #include "../audio/drivers/alsa.c"
 #include "../audio/common/alsa.c"
-#ifdef HAVE_RAC3
-#include "../audio/drivers/alsa_ac3.c"
-#endif
 #endif
 #endif
 

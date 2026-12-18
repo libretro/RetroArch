@@ -9,7 +9,7 @@
 extern uint32_t test_requested_layout;
 static uint8_t carrier[IEC61937_AC3_BURST_BYTES * 2];
 static size_t received;
-static int block_once, underrun_once;
+static int block_once, underrun_once, plain_pcm;
 static snd_pcm_sframes_t carrier_room;
 snd_pcm_sframes_t __wrap_snd_pcm_avail_update(snd_pcm_t *pcm)
 {
@@ -20,15 +20,23 @@ snd_pcm_sframes_t __wrap_snd_pcm_avail_update(snd_pcm_t *pcm)
 int __real_snd_pcm_open(snd_pcm_t **, const char *, snd_pcm_stream_t, int);
 int __wrap_snd_pcm_open(snd_pcm_t **pcm, const char *name, snd_pcm_stream_t stream, int mode)
 {
+   if (plain_pcm)
+   {
+      assert(!strcmp(name, "null"));
+      return __real_snd_pcm_open(pcm, name, stream, mode);
+   }
    assert(!strcmp(name, "hdmi:CARD=test,DEV=0,AES0=0x06,AES3=0x02"));
    return __real_snd_pcm_open(pcm, "null", stream, mode);
 }
 
+snd_pcm_sframes_t __real_snd_pcm_writei(snd_pcm_t *, const void *, snd_pcm_uframes_t);
 snd_pcm_sframes_t __wrap_snd_pcm_writei(snd_pcm_t *pcm, const void *buf, snd_pcm_uframes_t n)
 {
    snd_pcm_hw_params_t *hw;
    snd_pcm_format_t format;
    unsigned channels, rate;
+   if (plain_pcm)
+      return __real_snd_pcm_writei(pcm, buf, n);
    snd_pcm_hw_params_alloca(&hw);
    assert(snd_pcm_hw_params_current(pcm, hw) == 0);
    assert(snd_pcm_hw_params_get_channels(hw, &channels) == 0 && channels == 2);
@@ -71,16 +79,24 @@ static void check_burst(rac3_decoder_t *decoder, const uint8_t *burst)
 
 int main(void)
 {
-   audio_driver_t *d = &audio_alsa_ac3;
+   audio_driver_t *d = &audio_alsa;
    static float input[1536 * 6];
    unsigned rate = 0;
    rac3_decoder_t *decoder = rac3_decoder_new();
    assert(decoder);
    void *h, *region;
    unsigned i;
+   assert(!strcmp(d->ident, "alsa"));
+   plain_pcm = 1;
+   test_requested_layout = AUDIO_LAYOUT_STEREO;
+   h = d->init("null", 44100, 64, &rate);
+   assert(h && rate == 44100 && d->layout(h) == AUDIO_LAYOUT_STEREO);
+   assert(d->write(h, input, 32) == 32);
+   d->free(h);
+   plain_pcm = 0;
    test_requested_layout = AUDIO_LAYOUT_7POINT1;
-   assert(!d->init("default", 44100, 64, &rate));
-   h = d->init("hdmi:CARD=test,DEV=0", 44100, 64, &rate);
+   assert(!d->init("ac3:default", 44100, 64, &rate));
+   h = d->init("ac3:hdmi:CARD=test,DEV=0", 44100, 64, &rate);
    assert(h && rate == 48000 && d->use_float(h));
    assert(d->layout(h) == AUDIO_LAYOUT_5POINT1_SURROUND);
    d->set_nonblock_state(h, true);
