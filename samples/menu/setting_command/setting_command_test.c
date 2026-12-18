@@ -2053,15 +2053,15 @@ static void lane_disc_insert(const char *dir)
    disc_ejected = false;
    disc_index = 0;
    memset(&cbs, 0, sizeof(cbs));
-   menu_cbs_init_bind_right(&cbs, "", "",
-         MENU_SETTINGS_CORE_DISK_OPTIONS_DISK_INDEX, 0, MENU_CBS_PARENT_OTHER);
+   menu_cbs_init_bind_right(&cbs,
+         MENU_SETTINGS_CORE_DISK_OPTIONS_DISK_INDEX, MENU_CBS_PARENT_OTHER, MENU_CBS_NAV_DEFAULT);
    CHECK(cbs.action_right && cbs.action_right(
             MENU_SETTINGS_CORE_DISK_OPTIONS_DISK_INDEX, "", false) == 0
          && disc_index == 1 && loop->pending_disk_control_insert,
          "right on Disc Index must select the next disc and schedule insertion");
    memset(&cbs, 0, sizeof(cbs));
-   menu_cbs_init_bind_left(&cbs, "", "",
-         MENU_SETTINGS_CORE_DISK_OPTIONS_DISK_INDEX, 0, MENU_CBS_PARENT_OTHER);
+   menu_cbs_init_bind_left(&cbs,
+         MENU_SETTINGS_CORE_DISK_OPTIONS_DISK_INDEX, MENU_CBS_PARENT_OTHER, MENU_CBS_NAV_DEFAULT);
    CHECK(cbs.action_left && cbs.action_left(
             MENU_SETTINGS_CORE_DISK_OPTIONS_DISK_INDEX, "", false) == 0
          && disc_index == 0 && loop->pending_disk_control_insert,
@@ -2086,8 +2086,8 @@ static void lane_disc_insert(const char *dir)
    CHECK(cbs.action_ok && cbs.action_ok("", "", 0, index, 0) == 0,
          "a refused manual selection must keep the menu open");
    memset(&cbs, 0, sizeof(cbs));
-   menu_cbs_init_bind_right(&cbs, "", "",
-         MENU_SETTINGS_CORE_DISK_OPTIONS_DISK_INDEX, 0, MENU_CBS_PARENT_OTHER);
+   menu_cbs_init_bind_right(&cbs,
+         MENU_SETTINGS_CORE_DISK_OPTIONS_DISK_INDEX, MENU_CBS_PARENT_OTHER, MENU_CBS_NAV_DEFAULT);
    CHECK(cbs.action_right && cbs.action_right(
             MENU_SETTINGS_CORE_DISK_OPTIONS_DISK_INDEX, "", false) == 0,
          "a refused right press must be handled");

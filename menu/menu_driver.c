@@ -2824,6 +2824,7 @@ static void menu_cbs_init(
 {
    size_t menu_lbl_len;
    enum menu_cbs_parent parent;
+   enum menu_cbs_navigation nav;
    const char *menu_lbl           = NULL;
    file_list_t *menu_list         = MENU_LIST_GET(menu_st->entries.list, 0);
 #ifdef DEBUG_LOG
@@ -2909,13 +2910,25 @@ static void menu_cbs_init(
     * menu_cbs_info.c, then map this callback to the entry. */
    menu_cbs_init_bind_info(cbs, path, label, type, idx);
 
-   /* It will try to find a corresponding callback function inside
-    * menu_cbs_left.c, then map this callback to the entry. */
-   menu_cbs_init_bind_left(cbs, path, label, type, idx, parent);
-
-   /* It will try to find a corresponding callback function inside
-    * menu_cbs_right.c, then map this callback to the entry. */
-   menu_cbs_init_bind_right(cbs, path, label, type, idx, parent);
+   /* Resolve common overrides once. Main menu groups use different
+    * actions for left and right, before playlist or label matching. */
+   if (type == MENU_SETTING_NO_ITEM && (parent == MENU_CBS_PARENT_TAB
+            || parent == MENU_CBS_PARENT_PLAYLISTS || parent == MENU_CBS_PARENT_MAIN))
+      nav = MENU_CBS_NAV_MAIN;
+   else if (cbs->setting && (cbs->setting->free_flags & SD_FREE_FLAG_MAIN_MENU_GROUP))
+      nav = MENU_CBS_NAV_GROUP;
+   else if (parent == MENU_CBS_PARENT_PLAYLISTS)
+      nav = MENU_CBS_NAV_MAIN;
+   else if (parent == MENU_CBS_PARENT_CORE
+         || string_starts_with_size(label, MENU_ENUM_LABEL_RDB_ENTRY_STR,
+               STRLEN_CONST(MENU_ENUM_LABEL_RDB_ENTRY_STR))
+         || string_starts_with_size(label, MENU_ENUM_LABEL_CONTENT_INFO_STR,
+               STRLEN_CONST(MENU_ENUM_LABEL_CONTENT_INFO_STR)))
+      nav = MENU_CBS_NAV_SCROLL;
+   else
+      nav = MENU_CBS_NAV_DEFAULT;
+   menu_cbs_init_bind_left(cbs, type, parent, nav);
+   menu_cbs_init_bind_right(cbs, type, parent, nav);
 
    /* It will try to find a corresponding callback function inside
     * menu_cbs_deferred_push.c, then map this callback to the entry. */

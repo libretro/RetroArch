@@ -374,17 +374,19 @@ enum menu_cbs_parent
    MENU_CBS_PARENT_PLAYLISTS
 };
 
+enum menu_cbs_navigation
+{
+   MENU_CBS_NAV_DEFAULT,
+   MENU_CBS_NAV_MAIN,
+   MENU_CBS_NAV_GROUP,
+   MENU_CBS_NAV_SCROLL
+};
+
 int menu_cbs_init_bind_left(menu_file_list_cbs_t *cbs,
-      const char *path,
-      const char *label,
-      unsigned type, size_t idx,
-      enum menu_cbs_parent parent);
+      unsigned type, enum menu_cbs_parent parent, enum menu_cbs_navigation nav);
 
 int menu_cbs_init_bind_right(menu_file_list_cbs_t *cbs,
-      const char *path,
-      const char *label,
-      unsigned type, size_t idx,
-      enum menu_cbs_parent parent);
+      unsigned type, enum menu_cbs_parent parent, enum menu_cbs_navigation nav);
 
 int menu_cbs_init_bind_get_string_representation(menu_file_list_cbs_t *cbs,
       const char *path, const char *label,
