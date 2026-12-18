@@ -301,10 +301,32 @@ static bool ca_prop_has(ca_obj_id_t id, const ca_addr_t *addr, bool is_stream)
 #include <AudioToolbox/AudioToolbox.h>
 
 
+#if !TARGET_OS_IPHONE && (defined(HAVE_RAC3) || defined(HAVE_COREAUDIO_AC3)) && MAC_OS_X_VERSION_MIN_REQUIRED >= 1050
+#define CORE_AUDIO_HAS_DIGITAL 1
+#include <formats/rac3.h>
+#include <formats/iec61937.h>
+typedef struct
+{
+   AudioStreamID stream;
+   AudioDeviceIOProcID proc;
+   AudioStreamBasicDescription original;
+   UInt32 index;
+   bool hog, restore, mixing, listening;
+   retro_atomic_int_t invalid;
+   rac3_encoder_t *encoder;
+   uint8_t frame[RAC3_MAX_FRAME_BYTES];
+   uint8_t *bursts;
+   size_t capacity, partial, offset;
+} coreaudio_digital_t;
+#endif
+
 typedef struct coreaudio
 {
    /* What the writer waits on between render callbacks; see
     * coreaudio_signal() and coreaudio_wait(). */
+#ifdef CORE_AUDIO_HAS_DIGITAL
+   coreaudio_digital_t digital;
+#endif
    semaphore_t sema;
    bool        sema_alive;
    /* Writers currently inside coreaudio_wait(); the callback signals
@@ -579,6 +601,10 @@ static void coreaudio_wait(coreaudio_t *dev, size_t want_samples, unsigned ms)
 static void coreaudio_listen_default_output(coreaudio_t *dev, bool on);
 #endif
 
+#ifdef CORE_AUDIO_HAS_DIGITAL
+#include "coreaudio_ac3.h"
+#endif
+
 static void coreaudio_free(void *data)
 {
    coreaudio_t *dev = (coreaudio_t*)data;
@@ -647,6 +673,10 @@ static void coreaudio_free(void *data)
    coreaudio_listen_default_output(dev, false);
 #endif
 
+#ifdef CORE_AUDIO_HAS_DIGITAL
+   if (dev->digital.encoder)
+      ca_digital_close(dev);
+#endif
    if (dev->dev_alive)
    {
       AudioOutputUnitStop(dev->dev);
@@ -1085,6 +1115,36 @@ static void *coreaudio_init(const char *device,
 
    dev->dev_alive                = true;
 
+#ifdef CORE_AUDIO_HAS_DIGITAL
+   {
+      unsigned enc_rate = rate == 32000 || rate == 44100 ? rate : 48000;
+      unsigned pcm_channels = dev->channels;
+      uint32_t pcm_layout = dev->layout;
+      dev->reinit_request = &audio_state_get_ptr()->reinit_request;
+      if (ca_digital_open(dev, enc_rate, latency))
+      {
+         retro_atomic_size_init(&dev->filled, 0);
+         retro_atomic_size_init(&dev->consumed, 0);
+         retro_atomic_size_init(&dev->underruns, 0);
+         retro_atomic_int_init(&dev->ct_ppm, AUDIO_CLOCK_PPM_NONE);
+         retro_atomic_int_init(&dev->ct_scalar_ppm, AUDIO_CLOCK_PPM_NONE);
+         if (AudioDeviceStart(dev->device_id, dev->digital.proc) == noErr)
+         {
+            dev->unit_running = dev->want_running = true;
+            dev->output_rate = *new_rate = enc_rate;
+            RARCH_LOG("[CoreAudio] AC-3 over IEC 61937: %u channels, %u Hz.\n",
+                  dev->channels, enc_rate);
+            return dev;
+         }
+         ca_digital_close(dev);
+         free(dev->buffer);
+         dev->buffer = NULL;
+         dev->channels = pcm_channels;
+         dev->layout = pcm_layout;
+      }
+   }
+#endif
+
    /* Query actual hardware sample rate to avoid double resampling */
    {
       unsigned hw_rate = coreaudio_get_hardware_sample_rate(dev->dev);
@@ -1520,6 +1580,13 @@ static void coreaudio_run(coreaudio_t *dev, bool force)
       if (filled < dev->usable && filled < dev->period_pull * dev->channels)
          return;
    }
+#ifdef CORE_AUDIO_HAS_DIGITAL
+   if (dev->digital.proc)
+   {
+      dev->unit_running = AudioDeviceStart(dev->device_id, dev->digital.proc) == noErr;
+      return;
+   }
+#endif
    if (AudioOutputUnitStart(dev->dev) == noErr)
       dev->unit_running = true;
 }
@@ -1531,6 +1598,10 @@ static bool coreaudio_unit_stalled(coreaudio_t *dev)
 {
    UInt32 running = 0;
    UInt32 size    = sizeof(running);
+#ifdef CORE_AUDIO_HAS_DIGITAL
+   if (dev->digital.proc)
+      return !dev->unit_running;
+#endif
    if (!dev->unit_running)
       return false;
    return AudioUnitGetProperty(dev->dev,
@@ -1558,13 +1629,28 @@ static ssize_t coreaudio_write(void *data, const void *buf_, size_t len)
 
       if (to_write > 0)
       {
-         rb_write(dev, buf, to_write);
+#ifdef CORE_AUDIO_HAS_DIGITAL
+         if (dev->digital.encoder)
+         {
+            size_t span = 1536 * dev->channels - dev->digital.partial;
+            if (to_write > span)
+               to_write = span;
+            if (!ca_digital_commit(dev, buf, to_write))
+               return written ? (ssize_t)(written * sizeof(float)) : -1;
+         }
+         else
+#endif
+            rb_write(dev, buf, to_write);
          buf     += to_write;
          written += to_write;
          samples -= to_write;
          laps     = 8;
       }
 
+#ifdef CORE_AUDIO_HAS_DIGITAL
+      if (dev->digital.encoder && to_write && samples && rb_write_avail(dev))
+         continue;
+#endif
       if (!samples || dev->nonblock)
       {
          coreaudio_run(dev, false);
@@ -1613,7 +1699,12 @@ static bool coreaudio_stop(void *data)
          dev->is_paused = true;
          return true;
       }
-      dev->is_paused = (AudioOutputUnitStop(dev->dev) == noErr) ? true : false;
+#ifdef CORE_AUDIO_HAS_DIGITAL
+      if (dev->digital.proc)
+         dev->is_paused = AudioDeviceStop(dev->device_id, dev->digital.proc) == noErr;
+      else
+#endif
+         dev->is_paused = (AudioOutputUnitStop(dev->dev) == noErr) ? true : false;
       if (dev->is_paused)
       {
          dev->unit_running = false;
@@ -1703,6 +1794,12 @@ static size_t coreaudio_wait_writable(void *data, size_t len)
     * Above that there is no wait that could end in a yes, so the
     * ceiling is the ring rather than half of it, and the free space
     * returned says what was really there. */
+#ifdef CORE_AUDIO_HAS_DIGITAL
+   /* Only the producer can complete a partial AC-3 block. Waiting for
+    * its space as well would stall both sides of an empty burst queue. */
+   if (dev->digital.encoder && want > dev->usable - dev->digital.partial)
+      want = dev->usable - dev->digital.partial;
+#endif
    if (want > dev->usable)
       want = dev->usable;
 
@@ -1871,7 +1968,12 @@ static size_t coreaudio_write_begin(void *data, size_t len, void **region)
    *region = NULL;
    if (!dev || dev->is_paused || !dev->channels)
       return 0;
-   span = dev->usable - dev->write_ptr;
+#ifdef CORE_AUDIO_HAS_DIGITAL
+   if (dev->digital.encoder)
+      span = 1536 * dev->channels - dev->digital.partial;
+   else
+#endif
+      span = dev->usable - dev->write_ptr;
    room = rb_write_avail(dev);
    if (span > room)
       span = room;
@@ -1884,7 +1986,12 @@ static size_t coreaudio_write_begin(void *data, size_t len, void **region)
    }
    if (!span)
       return 0;
-   *region = dev->buffer + dev->write_ptr;
+#ifdef CORE_AUDIO_HAS_DIGITAL
+   if (dev->digital.encoder)
+      *region = dev->buffer + dev->digital.partial;
+   else
+#endif
+      *region = dev->buffer + dev->write_ptr;
    return span * sizeof(float);
 }
 
@@ -1895,8 +2002,20 @@ static ssize_t coreaudio_write_end(void *data, size_t len)
    if (samples < dev->channels)
       return 0;
    samples -= samples % dev->channels;
-   dev->write_ptr = rb_advance(dev->write_ptr, samples, dev->usable);
-   retro_atomic_fetch_add_size(&dev->filled, samples);
+#ifdef CORE_AUDIO_HAS_DIGITAL
+   if (dev->digital.encoder)
+   {
+      if (samples > 1536 * dev->channels - dev->digital.partial ||
+            samples > rb_write_avail(dev) ||
+            !ca_digital_commit(dev, dev->buffer + dev->digital.partial, samples))
+         return -1;
+   }
+   else
+#endif
+   {
+      dev->write_ptr = rb_advance(dev->write_ptr, samples, dev->usable);
+      retro_atomic_fetch_add_size(&dev->filled, samples);
+   }
    coreaudio_run(dev, false);
    return (ssize_t)(samples * sizeof(float));
 }

@@ -702,6 +702,17 @@ VIDEO IMAGE
 #include "../libretro-common/formats/ac3/rac3_decode.c"
 #include "../libretro-common/formats/ac3/rac3_encode.c"
 #include "../libretro-common/formats/iec61937/iec61937.c"
+#elif defined(__MACH__) && defined(HAVE_COREAUDIO) && !TARGET_OS_IPHONE
+#include <AvailabilityMacros.h>
+#if MAC_OS_X_VERSION_MIN_REQUIRED >= 1050
+/* The Xcode unity builds do not consume the Makefile's RAC3 objects. */
+#define HAVE_COREAUDIO_AC3 1
+#include "../libretro-common/formats/ac3/rac3_frame.c"
+#include "../libretro-common/formats/ac3/rac3_encode.c"
+#define put16 coreaudio_iec61937_put16
+#include "../libretro-common/formats/iec61937/iec61937.c"
+#undef put16
+#endif
 #endif
 
 #ifdef HAVE_RLPCM

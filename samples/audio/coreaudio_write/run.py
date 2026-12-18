@@ -64,6 +64,23 @@ def main():
         subprocess.run([args.cc, "-std=gnu99", "-Wall", "-Wextra", "-Werror",
                         "-I" + str(common / "include"), str(test),
                         str(common / "queues/retro_spsc.c"), "-o", str(exe)], check=True)
+        subprocess.run([str(exe)], check=True)
+
+        digital = (HERE / "coreaudio_ac3_test.c").read_text()
+        end = source.index("} coreaudio_digital_t;") + len("} coreaudio_digital_t;")
+        start = source.rindex("typedef struct", 0, end)
+        exe = pathlib.Path(tmp) / "digital.exe"
+        test = pathlib.Path(tmp) / "digital.c"
+        test.write_text(digital.replace("/* DIGITAL_TYPE */", source[start:end])
+                        .replace("/* RB_ADVANCE */", function(source, "rb_advance"))
+                        .replace("/* DIGITAL_WRITER */", "\n\n".join(
+                            function(source, name) for name in ("rb_write_avail", "rb_write",
+                            "coreaudio_write", "coreaudio_write_begin", "coreaudio_write_end"))))
+        subprocess.run([args.cc, "-std=gnu99", "-Wall", "-Wextra", "-Werror",
+                        "-I" + str(HERE), "-I" + str(common / "include"), str(test),
+                        str(ROOT / "audio/audio_upmix.c"), str(common / "formats/iec61937/iec61937.c"),
+                        str(common / "formats/ac3/rac3_encode.c"),
+                        str(common / "formats/ac3/rac3_frame.c"), "-lm", "-o", str(exe)], check=True)
         return subprocess.run([str(exe)]).returncode
 
 
