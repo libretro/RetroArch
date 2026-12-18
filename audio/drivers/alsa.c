@@ -941,6 +941,13 @@ static INLINE snd_pcm_sframes_t alsa_writei(alsa_t *alsa, const void *buf,
                   alsa_mmap_start_if_ready(alsa);
                return frames ? frames : -EAGAIN;
             }
+            /* A refused span can mean a stale hardware position. Refresh
+             * it before reordering only what the fallback can accept. */
+            frames = snd_pcm_avail(alsa->pcm);
+            if (frames <= 0)
+               return frames ? frames : -EAGAIN;
+            if (size > (snd_pcm_uframes_t)frames)
+               size = (snd_pcm_uframes_t)frames;
          }
          if (size > alsa->stage_frames)
             size = alsa->stage_frames;

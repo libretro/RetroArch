@@ -41,6 +41,21 @@ static unsigned      frame_bytes;
 /* Exercise a split at a contiguous-span boundary on the null PCM. */
 static int one_frame_spans;
 static int refuse_span;
+static int refreshed_room = -1;
+
+snd_pcm_sframes_t __real_snd_pcm_avail_update(snd_pcm_t *);
+snd_pcm_sframes_t __wrap_snd_pcm_avail_update(snd_pcm_t *pcm)
+{
+   return refreshed_room >= 0 ? 0 : __real_snd_pcm_avail_update(pcm);
+}
+
+snd_pcm_sframes_t __real_snd_pcm_avail(snd_pcm_t *);
+snd_pcm_sframes_t __wrap_snd_pcm_avail(snd_pcm_t *pcm)
+{
+   if (refreshed_room >= 0)
+      return refreshed_room;
+   return __real_snd_pcm_avail(pcm);
+}
 static snd_pcm_uframes_t fallback_period, fallback_frames;
 
 snd_pcm_sframes_t __real_snd_pcm_mmap_writei(snd_pcm_t *, const void *, snd_pcm_uframes_t);
@@ -300,6 +315,16 @@ static void run_lend(void)
          if (input && bytes)
          {
             refuse_span = 1;
+            audio_alsa.set_nonblock_state(h, true);
+            refreshed_room = 0;
+            CHECK(audio_alsa.write(h, input, bytes) == 0 && !fallback_frames,
+                  "full PCM attempted a staged transfer");
+            refreshed_room = 1;
+            CHECK(audio_alsa.write(h, input, frame_bytes) == (ssize_t)frame_bytes,
+                  "stale position hid newly available space");
+            refreshed_room = -1;
+            audio_alsa.set_nonblock_state(h, false);
+            fallback_frames = 0;
             CHECK(audio_alsa.write(h, input, bytes) == (ssize_t)bytes,
                   "fallback did not finish a full buffer");
             CHECK(fallback_frames == bytes / frame_bytes && fallback_frames > fallback_period,
