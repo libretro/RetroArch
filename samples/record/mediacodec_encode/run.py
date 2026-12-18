@@ -31,9 +31,11 @@ with tempfile.TemporaryDirectory(prefix="mediacodec-encode-") as directory:
     # legacy audio functions, which have different historical stack budgets.
     shipping_audio = (root / "audio/audio_driver.c").read_text(encoding="utf-8")
     audio_fragment = ['#include "audio_sample_convert.h"']
-    for signature in ("static float audio_driver_pause_read(",
-                      "static void audio_driver_pause_write(",
-                      "static void audio_driver_pause_track(",
+    # History runs after the tap and belongs to the separate pause tests.
+    audio_fragment.append("#define audio_driver_pause_history(st, buf, frames, fp, stride) ((void)0)")
+    for signature in ("static INLINE int16_t audio_driver_resume_s16(",
+                      "static void audio_driver_pause_track_from(",
+                      "static INLINE void audio_driver_pause_track(",
                       "void audio_driver_state_lock(void)\n{",
                       "void audio_driver_state_unlock(void)\n{",
                       "int audio_driver_record_tap_install(",

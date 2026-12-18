@@ -6216,26 +6216,13 @@ static void audio_driver_widen_output(const audio_driver_state_t *audio_st,
       convert_s16_to_float(dst, src, samples, gain);
 }
 
-/* The pause ramp runs on whichever buffer is about to reach the device:
- * float on the resampler path, int16 on the deterministic one. History is
- * kept in normalised float so the tail can go back out through
- * audio_driver_write_float(). */
-static float audio_driver_pause_read(const void *buf, bool is_float, size_t i)
+/* The resume gain is in [0, 1], so a PCM16 sample stays in range.
+ * Round halfway away from zero as in audio_float_to_s16_sat, without
+ * normalising to float and scaling back to PCM units. */
+static INLINE int16_t audio_driver_resume_s16(int16_t sample, float gain)
 {
-   if (is_float)
-      return ((const float*)buf)[i];
-   return (float)((const int16_t*)buf)[i] * (1.0f / 0x8000);
-}
-
-static void audio_driver_pause_write(void *buf, bool is_float, size_t i,
-      float v)
-{
-   if (is_float)
-   {
-      ((float*)buf)[i] = v;
-      return;
-   }
-   ((int16_t*)buf)[i] = (int16_t)audio_float_to_s16_sat(v);
+   float scaled = (float)sample * gain;
+   return (int16_t)(scaled + (sample < 0 ? -0.5f : 0.5f));
 }
 
 #if defined(__SSE2__)
@@ -6291,10 +6278,21 @@ static void audio_driver_pause_track_from(audio_driver_state_t *audio_st,
                - audio_st->fade_in_frames + (unsigned)j + 1;
          float    g     = 0.5f * (1.0f - cosf((float)M_PI * (float)done
                / (float)AUDIO_PAUSE_TAIL_FRAMES));
-         audio_driver_pause_write(buf, is_float, (j * 2) + 0,
-               audio_driver_pause_read(src, is_float, (j * 2) + 0) * g);
-         audio_driver_pause_write(buf, is_float, (j * 2) + 1,
-               audio_driver_pause_read(src, is_float, (j * 2) + 1) * g);
+         if (is_float)
+         {
+            const float *in = (const float*)src + 2 * j;
+            float *out = (float*)buf + 2 * j;
+            float left = in[0], right = in[1];
+            out[0] = left * g;
+            out[1] = right * g;
+         }
+         else
+         {
+            const int16_t *in = (const int16_t*)src + 2 * j;
+            int16_t *out = (int16_t*)buf + 2 * j;
+            out[0] = audio_driver_resume_s16(in[0], g);
+            out[1] = audio_driver_resume_s16(in[1], g);
+         }
       }
       audio_st->fade_in_frames -= (unsigned)n;
    }

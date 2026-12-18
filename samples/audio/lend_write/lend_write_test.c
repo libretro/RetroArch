@@ -183,6 +183,41 @@ static void pause_history_case(void)
 }
 #endif
 
+static void resume_pcm_case(void)
+{
+   static audio_driver_state_t st;
+   enum { RESUME_FRAMES = AUDIO_PAUSE_TAIL_FRAMES + 5, SPLIT = 131 };
+   int16_t input[2 * RESUME_FRAMES], output[2 * RESUME_FRAMES];
+   unsigned i;
+   memset(&st, 0, sizeof(st));
+   st.fade_in_frames = AUDIO_PAUSE_TAIL_FRAMES;
+   st.pause_mute_frames = 7;
+   for (i = 0; i < RESUME_FRAMES; i++)
+   {
+      input[2 * i]     = i % 2 ? -32768 : -1;
+      input[2 * i + 1] = i % 2 ?  32767 :  1;
+   }
+   memcpy(output, input, sizeof(input));
+   audio_driver_pause_track_from(&st, input, output, SPLIT, false);
+   audio_driver_pause_track(&st, output + 2 * SPLIT, RESUME_FRAMES - SPLIT, false);
+   for (i = 0; i < 2 * RESUME_FRAMES; i++)
+   {
+      unsigned frame = i / 2;
+      float gain = frame >= AUDIO_PAUSE_TAIL_FRAMES ? 1.0f :
+            0.5f * (1.0f - cosf((float)M_PI * (float)(frame + 1)
+                  / (float)AUDIO_PAUSE_TAIL_FRAMES));
+      int expected = frame < 7 ? 0 : audio_float_to_s16_sat(
+            (float)input[i] * (1.0f / 32768) * gain);
+      if (output[i] != expected)
+         break;
+   }
+   if (i != 2 * RESUME_FRAMES || st.fade_in_frames || st.pause_mute_frames)
+   {
+      puts("FAIL: split PCM16 resume ramp with muted prefix");
+      failures++;
+   }
+}
+
 static void pause_tail_case(bool use_float)
 {
    static audio_driver_state_t st;
@@ -998,6 +1033,7 @@ int main(void)
 #ifdef __SSE2__
    pause_history_case();
 #endif
+   resume_pcm_case();
    pause_tail_case(true);
    pause_tail_case(false);
 
