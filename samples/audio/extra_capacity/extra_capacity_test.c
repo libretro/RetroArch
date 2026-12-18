@@ -939,8 +939,14 @@ static void check_integer_surround_merge(void)
 static void check_matching_surround_merge(void)
 {
    static audio_driver_state_t st;
-   const uint32_t layouts[] = { AUDIO_LAYOUT_QUAD, AUDIO_LAYOUT_5POINT1,
-      AUDIO_LAYOUT_5POINT1_SURROUND, AUDIO_LAYOUT_7POINT1 };
+   const struct { uint32_t source, device; } layouts[] = {
+      { AUDIO_LAYOUT_QUAD, AUDIO_LAYOUT_QUAD },
+      { AUDIO_LAYOUT_5POINT1, AUDIO_LAYOUT_5POINT1 },
+      { AUDIO_LAYOUT_5POINT1_SURROUND, AUDIO_LAYOUT_5POINT1_SURROUND },
+      { AUDIO_LAYOUT_7POINT1, AUDIO_LAYOUT_7POINT1 },
+      { AUDIO_LAYOUT_5POINT1, AUDIO_LAYOUT_5POINT1_SURROUND },
+      { AUDIO_LAYOUT_5POINT1_SURROUND, AUDIO_LAYOUT_5POINT1 }
+   };
    int16_t input[3 * 6], output[2 * 8];
    float input_f[3 * 6], output_f[2 * 8];
    unsigned i, layout, f;
@@ -950,11 +956,11 @@ static void check_matching_surround_merge(void)
    st.extra.read_f = input_f;
    for (layout = 0; layout < sizeof(layouts) / sizeof(layouts[0]); layout++)
    {
-      unsigned channels = audio_layout_channels(layouts[layout]);
+      unsigned channels = audio_layout_channels(layouts[layout].device);
       unsigned extras = channels - 2;
-      st.out_layout = layouts[layout];
+      st.out_layout = layouts[layout].device;
       st.out_channels = channels;
-      st.extra.positions = layouts[layout] & ~AUDIO_LAYOUT_STEREO;
+      st.extra.positions = layouts[layout].source & ~AUDIO_LAYOUT_STEREO;
       st.extra.channels = extras;
       for (i = 0; i < 16; i++) output[i] = (int16_t)(100 + i);
       for (i = 0; i < 16; i++) output_f[i] = output[i] / 512.0f;

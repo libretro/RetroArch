@@ -4045,8 +4045,17 @@ static INLINE bool audio_driver_copy_matching_extra(void *dev, const void *input
       uint32_t positions, uint32_t layout)
 {
    const uint8_t *src;
-   if (positions != (layout & ~AUDIO_LAYOUT_STEREO) || och != ch + 2)
+   if (och != ch + 2)
       return false;
+   if (positions != (layout & ~AUDIO_LAYOUT_STEREO))
+   {
+      /* Both 5.1 variants store centre, LFE, then the surround pair.
+       * Substituting sides for backs (or vice versa) preserves that order. */
+      uint32_t source_layout = positions | AUDIO_LAYOUT_STEREO;
+      if (!(source_layout == AUDIO_LAYOUT_5POINT1 && layout == AUDIO_LAYOUT_5POINT1_SURROUND)
+            && !(source_layout == AUDIO_LAYOUT_5POINT1_SURROUND && layout == AUDIO_LAYOUT_5POINT1))
+         return false;
+   }
    if (!frames)
       return true;
    src = (const uint8_t*)input + first * ch * sample;
