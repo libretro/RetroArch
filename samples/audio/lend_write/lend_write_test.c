@@ -147,6 +147,38 @@ static void test_free(void *data) { (void)data; }
 
 static bool threaded = true;
 
+#ifdef __SSE2__
+static void pause_history_case(void)
+{
+   static audio_driver_state_t st;
+   bool saved = audio_pause_history_wide;
+   unsigned pass, i;
+   /* Cross the wrap with a short first span and a long second span. */
+   convert_s16_to_float_init_simd();
+   for (pass = 0; pass < 2; pass++)
+   {
+      unsigned start = AUDIO_PAUSE_HIST_FRAMES - 13;
+      memset(&st, 0, sizeof(st));
+      st.pause_hist_pos = start;
+      audio_pause_history_wide = pass != 0;
+      audio_driver_pause_track(&st, source_i, FRAMES, false);
+      for (i = 0; i < FRAMES * 2; i++)
+         if (st.pause_hist[(2 * start + i) % (2 * AUDIO_PAUSE_HIST_FRAMES)]
+               != source_i[i] * (1.0f / 32768.0f))
+            break;
+      if (i != FRAMES * 2 || st.pause_hist_pos != FRAMES - 13
+            || st.pause_hist_fill != FRAMES
+            || st.last_out[0] != source_i[FRAMES * 2 - 2] / 32768.0f
+            || st.last_out[1] != source_i[FRAMES * 2 - 1] / 32768.0f)
+      {
+         printf("FAIL: S16 pause history wrap, wide=%u\n", pass);
+         failures++;
+      }
+   }
+   audio_pause_history_wide = saved;
+}
+#endif
+
 static void pause_tail_case(bool use_float)
 {
    static audio_driver_state_t st;
@@ -771,6 +803,9 @@ int main(void)
    bounded_render_case(false);
    bounded_render_case(true);
    resume_silence_case();
+#ifdef __SSE2__
+   pause_history_case();
+#endif
    pause_tail_case(true);
    pause_tail_case(false);
 

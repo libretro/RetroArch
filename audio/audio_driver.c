@@ -7558,10 +7558,11 @@ bool audio_driver_init_internal(void *settings_data, bool audio_cb_inited)
 #if defined(__SSE2__)
    {
       uint64_t features = cpu_features_get();
-      audio_pause_history_wide = (features & RETRO_SIMD_AVX2) != 0;
+      bool has_avx2 = (features & RETRO_SIMD_AVX2) != 0;
+      audio_pause_history_wide = has_avx2;
 #ifdef AUDIO_MIX_HAVE_AVX2_TARGET
 #ifdef HAVE_AUDIOMIXER
-      audio_driver_gain_kernel = audio_pause_history_wide
+      audio_driver_gain_kernel = has_avx2
             ? audio_mix_gain_s16_AVX2 : audio_mix_gain_s16_SSE2;
 #ifdef AUDIO_MIX_HAVE_AVX512_GAIN
       if (features & RETRO_SIMD_AVX512)
@@ -7572,17 +7573,22 @@ bool audio_driver_init_internal(void *settings_data, bool audio_cb_inited)
       audio_driver_scale_clamp = audio_driver_scale_clamp_sse2;
       if (features & RETRO_SIMD_AVX)
       {
+         /* Console Clang and clang-cl build the history converter's
+          * wide tiers only with an AVX2 baseline. */
+#if !defined(__clang__) || (!defined(__SCE__) && !defined(_MSC_VER))
+         audio_pause_history_wide = true;
+#endif
          audio_driver_widen_clamp = audio_driver_widen_clamp_avx;
 #ifdef AUDIO_DRIVER_HAVE_AVX_SCALE_CLAMP
          audio_driver_scale_clamp = audio_driver_scale_clamp_avx;
 #endif
       }
-      if (audio_pause_history_wide)
+      if (has_avx2)
       {
          audio_driver_widen_clamp = audio_driver_widen_clamp_avx2;
          audio_driver_scale_clamp = audio_driver_scale_clamp_avx2;
       }
-      audio_driver_wide_clamp = audio_pause_history_wide
+      audio_driver_wide_clamp = has_avx2
             ? audio_driver_clamp_avx2 : NULL;
 #ifdef AUDIO_MIX_HAVE_AVX512_GAIN
       if (features & RETRO_SIMD_AVX512)
