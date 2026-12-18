@@ -1173,7 +1173,7 @@ static database_info_crc_index_t *db_crc_index_finish(
 
 /* The archive types a rom_name can end in.  A kind is the place here
  * plus one; 0 is none. */
-static const char *const db_arc_exts[] = { "zip", "7z", "apk", "rar", "zst" };
+static const char *const db_arc_exts[] = { "zip", "7z", "apk", "rar", "zst", "pkg" };
 
 static unsigned db_arc_kind(const char *ext)
 {
@@ -1212,9 +1212,13 @@ static void db_arc_collect(struct db_arc_build *b, const char *name,
    const char *dot;
    unsigned    kind;
 
-   if (   !name_len
-       || !(dot = strrchr(name, '.'))
-       || !(kind = db_arc_kind(dot + 1)))
+   /* An unnamed CRC record could be a package. */
+   if (!name_len || !(dot = strrchr(name, '.')))
+   {
+      b->unsized |= (uint8_t)(1u << db_arc_kind("pkg"));
+      return;
+   }
+   if (!(kind = db_arc_kind(dot + 1)))
       return;
    /* A size the key cannot hold counts as none: read whole. */
    if (!size || (*size >> 61))

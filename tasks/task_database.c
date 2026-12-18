@@ -391,6 +391,7 @@ typedef struct database_state_handle
    bool wiiu;
    char wiiu_maker[3];
    bool crc_done;
+   bool console_pkg;
    /* The index build in flight, run by task_database_index_step()
     * until index_ready, then taken by the lookup that began it. */
    database_info_index_job_t *index_job;
@@ -1767,6 +1768,7 @@ static void task_database_crc_close(database_state_handle_t *db_state)
 static void task_database_crc_reset(database_state_handle_t *db_state)
 {
    task_database_crc_close(db_state);
+   db_state->console_pkg = false;
    db_state->serial[0]    = '\0';
    db_state->crc          = 0;
    db_state->archive_crc  = 0;
@@ -2767,12 +2769,15 @@ static int task_database_iterate_playlist(
          break;
       case FILE_TYPE_PKG:
          db_state->serial[0] = '\0';
-         if (task_database_pkg_get_serial(name, db_state->serial, sizeof(db_state->serial),&db_state->size))
+         if (task_database_pkg_get_serial(name, db_state->serial,
+               sizeof(db_state->serial), &db_state->size, &db_state->console_pkg))
             db->type         = DATABASE_TYPE_SERIAL_LOOKUP;
          else
          {
             db->type         = DATABASE_TYPE_CRC_LOOKUP;
             db_state->serial[0] = '\0';
+            if (db_state->console_pkg)
+               break;
             RARCH_DBG("[Scanner] PKG file serial not detected, fallback to crc.\n");
             return task_database_crc_begin(db_state, name,
                   TASK_DATABASE_CRC_FILE, DB_CRC_DEST_FILE, DB_CRC_FAIL_ERROR);
@@ -4169,7 +4174,8 @@ static enum scan_verdict task_database_iterate_crc_lookup(
 
    /* Archive did not contain a CRC for this entry,
     * or the file is empty. */
-   if (!db_state->crc && db_state->crc_pass == DB_CRC_PASS_FILE)
+   if (   !db_state->crc && db_state->crc_pass == DB_CRC_PASS_FILE
+       && (!db_state->console_pkg || db_state->crc_done))
    {
 #ifdef DEBUG
       RARCH_DBG("[Scanner] Extra crc check 1: %x %d / %x %d %s\n",
@@ -4243,6 +4249,20 @@ static enum scan_verdict task_database_iterate_crc_lookup(
          return database_info_list_iterate_next(db_state);
       }
 
+   }
+
+   /* A console package can be several GB. Wait until a claimed
+    * database can match its package size before reading the payload. */
+   if (db_state->console_pkg && !db_state->crc_done)
+   {
+      if (!database_info_crc_index_may_hold_archive(
+               db_state->crc_index[db_state->list_index], "pkg", db_state->size))
+         return database_info_list_iterate_next(db_state);
+      if (!task_database_crc_begin(db_state, name, TASK_DATABASE_CRC_FILE,
+               DB_CRC_DEST_FILE, DB_CRC_FAIL_ERROR))
+         return SCAN_VERDICT_ERROR;
+      db_state->crc_claim_pending = 0;
+      return SCAN_VERDICT_CONTINUE;
    }
 
    if (db_state->entry_index == 0)
@@ -4540,7 +4560,7 @@ static int task_database_iterate_serial_lookup(
    /* The serial index the size walk builds: taken below, or freed
     * where a gate passes the database over. */
    database_info_serial_index_t *si = NULL;
-   /* 3DS images and Vita packages are files, not discs: an unmatched
+   /* 3DS images and PlayStation packages are files, not discs: an unmatched
     * one goes on to the crc lookup, and each keeps its core gate */
    enum msg_file_type serial_ft     =
       extension_to_file_type(path_get_extension(name));
@@ -4561,7 +4581,7 @@ static int task_database_iterate_serial_lookup(
          && db_state->flags[0] & DB_STATE_FLAG_MATCHED)
       )
    {
-      /* A 3DS file or Vita package the serial pass left unmatched goes
+      /* A 3DS file or PlayStation package the serial pass left unmatched goes
        * to the crc lookup, reusing any crc the serial check computed. */
       if (db_state->list && serial_is_file)
       {
@@ -4569,7 +4589,7 @@ static int task_database_iterate_serial_lookup(
          db_state->list_index  = 0;
          db_state->entry_index = 0;
          db->type              = DATABASE_TYPE_CRC_LOOKUP;
-         if (   !db_state->crc_done
+         if (   !db_state->crc_done && !db_state->console_pkg
              && !task_database_crc_begin(db_state, name,
                   TASK_DATABASE_CRC_FILE, DB_CRC_DEST_FILE,
                   DB_CRC_FAIL_ERROR))
@@ -4580,7 +4600,7 @@ static int task_database_iterate_serial_lookup(
             path_contains_compressed_file);
    }
 
-   /* 3DS images and Vita packages, unlike discs, keep the crc
+   /* 3DS images and PlayStation packages, unlike discs, keep the crc
     * lookup's core gate: a database no installed core claims the
     * file's extension for is passed over before its serial index is
     * built. */

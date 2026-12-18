@@ -2968,7 +2968,7 @@ static int write_pkg(const char *path, const char *title_id, uint32_t type,
 static void vita_lane(const char *root, const char *pl_dir,
       const char *db_dir)
 {
-   db_rec_t  recs[8];
+   db_rec_t  recs[12];
    uint32_t  crc  = 0;
    uint32_t  size = 0;
    char     *v_db = (char*)malloc(512);
@@ -3033,6 +3033,40 @@ static void vita_lane(const char *root, const char *pl_dir,
    sprintf(p, "%s/84_dlc.pkg", v_in);
    if (!write_pkg(p, "PCSE00303", 0x16, &recs[4].crc, &recs[4].size))
    { check(0, "fixture", "could not write package"); goto end; }
+   {
+      uint8_t out[0x100] = {0};
+      unsigned i;
+      recs[8].name   = "PS3 Game";
+      recs[8].serial = "NPUB12345";
+      recs[9].name   = "PS4 Game";
+      recs[9].serial = "CUSA12345";
+      recs[10].name  = "PS4 Patch";
+      recs[11].name  = "PS4 Costume";
+      memcpy(out, "\177PKG", 4);
+      out[7] = 1;
+      xbox_put_be32(out + 8, 0xC0);
+      xbox_put_be32(out + 12, 1);
+      memcpy(out + 0x30, "UP0000-NPUB12345_00-TESTTESTTEST0000", 36);
+      xbox_put_be32(out + 0xC0, 2);
+      xbox_put_be32(out + 0xC4, 4);
+      xbox_put_be32(out + 0xC8, 5);
+      sprintf(p, "%s/88_ps3.pkg", v_in);
+      check(write_bytes(p, out, sizeof(out)), "PS3 fixture", p);
+      memset(out, 0, sizeof(out));
+      memcpy(out, "\177CNT", 4);
+      memcpy(out + 0x40, "UP0000-CUSA12345_00-TESTTESTTEST0000", 36);
+      for (i = 9; i <= 11; i++)
+      {
+         xbox_put_be32(out + 0x74, i == 11 ? 0x1B : 0x1A);
+         xbox_put_be32(out + 0x78, i == 10 ? 0x00100000 : 0);
+         sprintf(p, "%s/%u_ps4.pkg", v_in, 80 + i);
+         check(write_bytes(p, out, sizeof(out)), "PS4 fixture", p);
+         if (i > 9)
+            recs[i].crc = encoding_crc32(0, out, sizeof(out));
+      }
+      for (i = 8; i <= 11; i++)
+         recs[i].size = sizeof(out);
+   }
    sprintf(p, "%s/Test Vita.rdb", v_db);
    if (!write_db_set(p, recs, ARRAY_SIZE(recs)))
    { check(0, "fixture", "could not write database"); goto end; }
@@ -3070,6 +3104,13 @@ static void vita_lane(const char *root, const char *pl_dir,
    check(   file_contains(p, "84_dlc.pkg")
          && file_contains(p, "Costume The Pack"),
          "PKG of add-on content matches as itself", "84_dlc.pkg");
+   check(file_contains(p, "88_ps3.pkg") && file_contains(p, "NPUB12345|serial"),
+         "PS3 game matches by title ID", p);
+   check(file_contains(p, "89_ps4.pkg") && file_contains(p, "CUSA12345|serial"),
+         "PS4 game matches by title ID", p);
+   check(file_contains(p, "90_ps4.pkg") && file_contains(p, "PS4 Patch")
+         && file_contains(p, "91_ps4.pkg") && file_contains(p, "PS4 Costume"),
+         "PS4 patch and DLC match by their own CRC", p);
    check(   file_contains(p, "85_wrapped.vpk")
          && file_contains(p, "Wrapped Sfo The Game")
          && !file_contains(p, "PCSE-00305|serial"),

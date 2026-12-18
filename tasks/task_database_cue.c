@@ -814,13 +814,14 @@ static uint32_t pkg_read_be32(const uint8_t *p)
  *   0x30 char[0x30] content ID
  *
  * Info block: u32 type, u32 size, then size bytes. Type 2 holds the
- * content type, 0x15 for a PlayStation Vita game.
+ * content type, 0x15 for a Vita game or 0x05 for a PS3 executable.
+ * PS4 uses a CNT header with a fixed content type and patch flags.
  *
  * The info blocks follow the header closely (0xC0 in the packages
  * seen), so one read of the file's start serves the header and every
  * block that lies inside it; a block past it is read on its own.
  */
-static int detect_pkg_game(intfstream_t *fd, char *s, size_t len)
+static int detect_pkg_game(intfstream_t *fd, char *s, size_t len, bool *console_pkg)
 {
 #define PKG_HEAD_SIZE         0x60
 #define PKG_READ_SIZE         0x400
@@ -834,13 +835,41 @@ static int detect_pkg_game(intfstream_t *fd, char *s, size_t len)
    uint32_t count;
    uint32_t i;
    const uint8_t *id = pkg_buf + 0x37;
+   bool ps4;
 
    if (     len < 11
          || (pkg_got = intfstream_read_at(fd, pkg_buf, sizeof(pkg_buf), 0))
-               < PKG_HEAD_SIZE
-         || pkg_read_be32(pkg_buf) != 0x7F504B47
-         || pkg_buf[0x36] != '-')
+               < PKG_HEAD_SIZE)
       return 0;
+
+   ps4 = pkg_read_be32(pkg_buf) == 0x7F434E54;
+   if (ps4)
+   {
+      if (pkg_got < 0x7C)
+         return 0;
+      id = pkg_buf + 0x47;
+   }
+   else if (pkg_read_be32(pkg_buf) != 0x7F504B47)
+      return 0;
+
+   if (id[-1] != '-')
+      return 0;
+   for (i = 0; i < 9; i++)
+      if (i < 4 ? !ISUPPER(id[i]) : !ISDIGIT(id[i]))
+         return 0;
+
+   if (ps4)
+   {
+      /* First and subsequent patches share the application's type
+       * and title ID. Delta and cumulative patches set bit 30 too. */
+      *console_pkg = true;
+      if (   pkg_read_be32(pkg_buf + 0x74) != 0x1A
+          || (pkg_read_be32(pkg_buf + 0x78) & 0x40100000u))
+         return 0;
+      memcpy(s, id, 9);
+      s[9] = '\0';
+      return 1;
+   }
 
    off   = pkg_read_be32(pkg_buf + 0x08);
    count = pkg_read_be32(pkg_buf + 0x0C);
@@ -864,7 +893,12 @@ static int detect_pkg_game(intfstream_t *fd, char *s, size_t len)
       size = pkg_read_be32(blk + 4);
       if (pkg_read_be32(blk) == 2)
       {
-         if (size < 4 || pkg_read_be32(blk + 8) != PKG_CONTENT_VITA_GAME)
+         uint32_t type;
+         if (size < 4)
+            return 0;
+         type = pkg_read_be32(blk + 8);
+         *console_pkg = pkg_buf[6] == 0 && pkg_buf[7] == 1;
+         if (*console_pkg ? type != 0x05 : type != PKG_CONTENT_VITA_GAME)
             return 0;
          break;
       }
@@ -876,10 +910,13 @@ static int detect_pkg_game(intfstream_t *fd, char *s, size_t len)
    if (i == count)
       return 0;
 
+   if (*console_pkg)
+   {
+      memcpy(s, id, 9);
+      s[9] = '\0';
+      return 1;
+   }
    /* "PCSE00300" -> "PCSE-00300" */
-   for (i = 0; i < 9; i++)
-      if (i < 4 ? !ISUPPER(id[i]) : !ISDIGIT(id[i]))
-         return 0;
    memcpy(s, id, 4);
    s[4]  = '-';
    memcpy(s + 5, id + 4, 5);
@@ -2368,7 +2405,7 @@ int task_database_3ds_get_serial(const char *name, char *s, size_t len,
 }
 
 int task_database_pkg_get_serial(const char *name, char *s, size_t len,
-   uint64_t *filesize)
+   uint64_t *filesize, bool *console_pkg)
 {
    int rv;
    /* The descriptor path: the header and its info blocks are read at
@@ -2377,11 +2414,12 @@ int task_database_pkg_get_serial(const char *name, char *s, size_t len,
          RETRO_VFS_FILE_ACCESS_READ,
          RETRO_VFS_FILE_ACCESS_HINT_SEQUENTIAL_BULK);
 
+   *console_pkg = false;
    if (!fd)
       return 0;
 
    *filesize = (uint64_t)intfstream_get_size(fd);
-   rv        = detect_pkg_game(fd, s, len);
+   rv        = detect_pkg_game(fd, s, len, console_pkg);
    intfstream_close(fd);
    free(fd);
    return rv;
