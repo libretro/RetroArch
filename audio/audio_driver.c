@@ -4698,12 +4698,26 @@ static const float *audio_stage_upmix_f32_s16(audio_driver_state_t *audio_st,
    return wide;
 }
 
-/* Stereo and complete 5.1 feed the delay lines directly. A NULL input
- * selects the virtual frames already mapped into virt_buf. */
+static bool audio_driver_direct_headphone_extras(const audio_driver_state_t *st)
+{
+   unsigned ch = st->extra.channels;
+   uint32_t pos = st->extra.positions;
+   return audio_driver_extra_prefix(ch, 6, pos, AUDIO_LAYOUT_5POINT1) != 0 ||
+         audio_driver_is_71_to_51(ch, 6, pos, AUDIO_LAYOUT_5POINT1);
+}
+
+static INLINE float audio_driver_headphone_extra(const audio_driver_state_t *st, size_t i)
+{
+   return st->extra.res_int16 ? st->extra.read_i[i] * (1.0f / 32768.0f)
+         : st->extra.read_f[i];
+}
+
+/* A NULL input selects virtual frames already mapped into virt_buf. */
 static void audio_driver_render_ears(audio_driver_state_t *st, float *out,
       size_t first, size_t n, const audio_stage_upmix_src_t *u)
 {
    audio_binaural_t *b = &st->binaural;
+   unsigned extras = u->merge ? st->extra.channels : 0;
    size_t f;
    float bass = st->upmix.lfe_state;
    if (!u->in)
@@ -4721,18 +4735,24 @@ static void audio_driver_render_ears(audio_driver_state_t *st, float *out,
                : ((const int16_t*)u->in)[front + k] * (1.0f / 32768.0f);
       center = (b->delay[0][at] + b->delay[1][at]) * UPMIX_CENTRE_GAIN;
       bass += st->upmix.lfe_coeff * (center - bass);
-      if (u->merge)
-      {
-         size_t extra = (first + f) * 4;
-         for (k = 0; k < 4; k++)
-            b->delay[k + 2][at] = st->extra.res_int16
-                  ? st->extra.read_i[extra + k] * (1.0f / 32768.0f)
-                  : st->extra.read_f[extra + k];
-      }
-      else
+      if (extras < 4)
       {
          b->delay[2][at] = center;
          b->delay[3][at] = bass;
+      }
+      if (extras)
+      {
+         size_t base = (first + f) * extras;
+         unsigned start = extras == 2 ? 4 : 2;
+         for (k = start; k < 6; k++)
+            b->delay[k][at] = audio_driver_headphone_extra(st, base + k - start);
+         /* Fold sides after advancing the filter from the original fronts. */
+         if (extras == 6)
+            for (k = 0; k < 2; k++)
+               b->delay[k][at] += audio_driver_headphone_extra(st, base + 4 + k) * 0.70710678f;
+      }
+      else
+      {
          b->delay[4][at] = b->delay[0][at] * UPMIX_REAR_GAIN;
          b->delay[5][at] = b->delay[1][at] * UPMIX_REAR_GAIN;
       }
@@ -4775,7 +4795,7 @@ static ssize_t audio_driver_write_frames(audio_driver_state_t *audio_st,
       u.merge = audio_st->extra.out_frames >= frames && audio_st->extra.channels;
       if (u.merge)
          audio_st->extra.out_frames = 0;
-      if (u.merge && !audio_driver_has_full_layout(audio_st, AUDIO_LAYOUT_5POINT1, 6))
+      if (u.merge && !audio_driver_direct_headphone_extras(audio_st))
       {
          audio_driver_render_surround_f32(audio_st, audio_st->virt_buf, 0, frames,
                &u, AUDIO_LAYOUT_5POINT1, 6);

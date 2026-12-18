@@ -1225,14 +1225,24 @@ static void check_virtual_surround_input(void)
    direct.extra.read_i = pcm;
    direct.extra.read_f = src;
    reference = st.upmix;
-   for (mode = 0; mode < 88; mode++)
+   for (mode = 0; mode < 204; mode++)
    {
       float ears[4], split[4];
-      u.merge = mode < 40 || mode >= 80;
-      if (mode == 84)
+      u.merge = mode < 40 || (mode >= 80 && mode < 200);
+      if (mode == 80)
       {
          st.extra.channels = 2;
          st.extra.positions = AUDIO_LAYOUT_QUAD & ~AUDIO_LAYOUT_STEREO;
+      }
+      if (mode == 120)
+      {
+         st.extra.channels = 6;
+         st.extra.positions = AUDIO_LAYOUT_7POINT1 & ~AUDIO_LAYOUT_STEREO;
+      }
+      if (mode == 160)
+      {
+         st.extra.channels = 1;
+         st.extra.positions = AUDIO_SPEAKER_FRONT_CENTER;
       }
       u.floating = (mode & 1) != 0;
       u.in = u.floating ? (const void*)src : (const void*)pcm;
@@ -1247,11 +1257,11 @@ static void check_virtual_surround_input(void)
       CHECK(!memcmp(actual, expected, sizeof(actual)));
       CHECK(st.upmix.lfe_state == reference.lfe_state);
       direct.extra.res_int16 = st.extra.res_int16;
-      if (mode >= 84)
+      direct.extra.channels = st.extra.channels;
+      direct.extra.positions = st.extra.positions;
+      CHECK(audio_driver_direct_headphone_extras(&direct) == (mode < 160));
+      if (u.merge && !audio_driver_direct_headphone_extras(&direct))
       {
-         /* Quad needs the virtual center and LFE before rendering. */
-         direct.extra.channels = st.extra.channels;
-         direct.extra.positions = st.extra.positions;
          direct.virt_buf = actual;
          audio_driver_render_surround_f32(&direct, actual, 0, 2, &u, AUDIO_LAYOUT_5POINT1, 6);
          u.in = NULL;
