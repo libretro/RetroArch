@@ -1027,6 +1027,33 @@ static void lane_tiles(const char *driver, const char *fixture)
    frames(2);
    CHECK(!st->selection_ptr, "could not return to top after wheel");
 
+   /* The scrollbar covers the rightmost tile. A click must stay on
+    * the thumb, and a drag must keep tracking after the page changes. */
+   held.x = 959;
+   held.y = 85;
+   frames(2);
+   held.left = true;
+   frames(2);
+   held.left = false;
+   frames(2);
+   CHECK(stack_depth() == depth && !st->selection_ptr, "scrollbar click reached a tile");
+   held.left = true;
+   frames(2);
+   held.y = 360;
+   frames(2);
+   held.y = 710;
+   frames(2);
+   held.left = false;
+   frames(2);
+   CHECK(st->selection_ptr >= 48, "mouse thumb drag did not reach the last page");
+   touch_at(32400, 29000);
+   touch_at(20500, -26200);
+   lift_touch();
+   CHECK(stack_depth() == depth && st->selection_ptr < 18,
+         "touch lost the scrollbar when moving away from the edge");
+   menu_tiles_action(MENU_ACTION_SCROLL_UP);
+   frames(2);
+
    /* Even without DPI, returning to the starting tile after a
     * horizontal drag must not turn the release into a tap. */
    touch_at(-6000, -19000);

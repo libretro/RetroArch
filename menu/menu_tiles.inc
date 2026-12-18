@@ -61,6 +61,8 @@ static bool tiles_initialized, tiles_in_archive;
 #define MENU_TILES_SORT_ROWS (MENU_BROWSER_SORT_LAST + 1)
 #define MENU_TILES_DENSITY_FIRST (-14)
 #define MENU_TILES_DENSITY_LABEL (-17)
+#define MENU_TILES_SCROLLBAR (-18)
+static int tiles_thumb_grab;
 static int tiles_press = -1, tiles_y;
 static bool tiles_scrolled;
 static char tiles_press_name[PATH_MAX_LENGTH];
@@ -439,6 +441,9 @@ static int menu_tiles_hit(int x, int y)
       if (tiles.search_depth && x < 2*h) return MENU_TILES_CLEAR_BUTTON;
       return -1;
    }
+   /* Give the narrow scrollbar a wider target inside the right edge. */
+   if (tiles.total > tiles.count && x >= w - MAX(6, h/4))
+      return MENU_TILES_SCROLLBAR;
    /* Match the integer cell width used by menu_tiles_frame. Ignore
     * leftover pixels instead of wrapping them onto the next row. */
    column = x / (w / tiles.columns);
@@ -566,6 +571,36 @@ bool menu_tiles_scroll(int rows)
    else if (selected >= end)
       menu_tiles_select(end - tiles.columns + selected % tiles.columns);
    return true;
+}
+
+/* Share thumb geometry between rendering and pointer input. */
+static int menu_tiles_thumb(const menu_tile_page_t *page, int *height, int *travel)
+{
+   size_t last = menu_tiles_last_start(page);
+   int track = VIDEO_SCALE_H(page->dims) - page->header;
+   *height = MAX((int)page->header/2, (int)(track * page->rows / (last + page->rows)));
+   *travel = track - *height;
+   return page->header + (int)((uint64_t)*travel * (page->start / page->columns) / last);
+}
+
+static void menu_tiles_drag_thumb(int y, bool down)
+{
+   int height, travel;
+   int top = menu_tiles_thumb(&tiles, &height, &travel);
+   int offset;
+   size_t target;
+   if (down)
+   {
+      /* Grab the thumb where pressed. A track press centers it instead. */
+      tiles_thumb_grab = y >= top && y < top + height ? y - top : height / 2;
+   }
+   if (travel <= 0 || y - tiles_thumb_grab == top)
+      return;
+   offset = y - tiles_thumb_grab - (int)tiles.header;
+   offset = MAX(0, MIN(offset, travel));
+   target = ((uint64_t)offset * menu_tiles_last_start(&tiles) + travel/2) / travel;
+   if (target != tiles_first_row)
+      menu_tiles_scroll((int)target - (int)tiles_first_row);
 }
 
 /* Main-thread activation only. Native list geometry is frozen while
@@ -889,6 +924,16 @@ bool menu_tiles_pointer(int x, int y, unsigned dims, bool down,
       *result = 0;
       return true;
    }
+   if (tiles.grid && (down ? hit : pressed) == MENU_TILES_SCROLLBAR)
+   {
+      *result = 0;
+      if (down)
+      {
+         tiles_scrolled = true;
+         menu_tiles_drag_thumb(y, true);
+      }
+      return true;
+   }
    if (hit <= TILE_PATH_HIT || (!down && pressed <= TILE_PATH_HIT))
    {
       *result = 0;
@@ -1127,7 +1172,8 @@ bool menu_tiles_update(struct menu_media_controls *media, unsigned dims, bool bl
     * header or its sort panel can still finish on the same control. */
    keep_header_press = tiles.grid && tiles.dims == dims && tiles_path == (uintptr_t)path &&
          tiles.search_depth == search_depth && tiles.search_button == search_button &&
-         tiles_press < -1 && tiles_press != MENU_TILES_EMPTY_PRESS;
+         tiles_press < -1 && tiles_press != MENU_TILES_EMPTY_PRESS &&
+         tiles_press != MENU_TILES_SCROLLBAR;
    changed = !tiles.grid || dims != tiles.dims || unit != tiles.unit || tiles_path != (uintptr_t)path
          || tiles.search_depth != search_depth || tiles.search_button != search_button
          || tiles.browser_status != list->browser_status
@@ -1211,6 +1257,8 @@ bool menu_tiles_update(struct menu_media_controls *media, unsigned dims, bool bl
             (unsigned)VIDEO_POS_X(pos) >= VIDEO_SCALE_W(pd) ||
             (unsigned)VIDEO_POS_Y(pos) >= VIDEO_SCALE_H(pd))
          tiles_press = -1;
+      else if (!changed && tiles_press == MENU_TILES_SCROLLBAR)
+         menu_tiles_drag_thumb(VIDEO_POS_Y(pos) * (int)h / (int)VIDEO_SCALE_H(pd), false);
       else if (!changed && (tiles_press >= 0 || tiles_press == MENU_TILES_EMPTY_PRESS))
       {
          int y = VIDEO_POS_Y(pos) * (int)h / (int)VIDEO_SCALE_H(pd);
@@ -2581,10 +2629,9 @@ bool menu_tiles_frame(video_frame_info_t *info, const font_data_t *font,
    last_header_scale = header_scale;
    if (tiles_view.total > tiles_view.count)
    {
-      size_t last = menu_tiles_last_start(&tiles_view);
-      int height = MAX(u/2, (int)((h-u)*tiles_view.rows / (last+tiles_view.rows)));
-      int offset = (int)((uint64_t)(h-u-height) * (tiles_view.start/tiles_view.columns) / last);
-      menu_tile_rect(info,w-3,u+offset,3,height,theme->scrollbar);
+      int height, travel;
+      int top = menu_tiles_thumb(&tiles_view, &height, &travel);
+      menu_tile_rect(info,w-3,top,3,height,theme->scrollbar);
    }
    menu_tiles_draw_transition(info,theme->background);
    menu_tiles_draw_tip(info,font,header_scale,theme->header_text,&tile_tip);
