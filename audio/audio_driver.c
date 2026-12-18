@@ -29,8 +29,8 @@
 
 #if (defined(__ARM_NEON) || defined(__ARM_NEON__) || defined(HAVE_NEON))
 #include <arm_neon.h>
-#include <features/features_cpu.h>
 #endif
+#include <features/features_cpu.h>
 
 #include "audio_driver.h"
 #include "audio_sample_convert.h"
@@ -5134,6 +5134,10 @@ static void audio_driver_pause_write(void *buf, bool is_float, size_t i,
    ((int16_t*)buf)[i] = (int16_t)audio_float_to_s16_sat(v);
 }
 
+#if defined(__SSE2__)
+static bool audio_pause_history_wide;
+#endif
+
 /**
  * audio_driver_pause_track:
  * @buf        : interleaved stereo, the last buffer before the device.
@@ -5217,9 +5221,17 @@ static void audio_driver_pause_track(audio_driver_state_t *audio_st,
          else
          {
             const int16_t *src = (const int16_t*)buf + first * 2;
-            size_t i;
-            for (i = 0; i < span * 2; i++)
-               dst[i] = (float)src[i] * (1.0f / 0x8000);
+#if defined(__SSE2__)
+            /* Amortize the converter call over a contiguous ring span. */
+            if (audio_pause_history_wide && span >= 32)
+               convert_s16_to_float(dst, src, span * 2, 1.0f);
+            else
+#endif
+            {
+               size_t i;
+               for (i = 0; i < span * 2; i++)
+                  dst[i] = (float)src[i] * (1.0f / 0x8000);
+            }
          }
          audio_st->pause_hist_pos =
                (audio_st->pause_hist_pos + (unsigned)span) % AUDIO_PAUSE_HIST_FRAMES;
@@ -7050,6 +7062,9 @@ bool audio_driver_init_internal(void *settings_data, bool audio_cb_inited)
    audio_driver_st.away_stopped = false;
 
    convert_s16_to_float_init_simd();
+#if defined(__SSE2__)
+   audio_pause_history_wide = (cpu_features_get() & RETRO_SIMD_AVX2) != 0;
+#endif
    convert_float_to_s16_init_simd();
    audio_driver_clamp_init_simd();
 
