@@ -696,6 +696,13 @@ static struct buffer query_parse_value(char *s, size_t len,
    else if (   (size_t)buff.offset < buff.len
             && ISDIGIT((int)buff.data[buff.offset]))
       buff = query_parse_integer(s, len, buff, value, err);
+   else
+   {
+      /* A successful argument is owned by the invocation. Do not
+       * count a missing value and then free an uninitialized slot. */
+      snprintf(s, len, "%" PRIu64 "::Expected value", (uint64_t)buff.offset);
+      *err = s;
+   }
    return buff;
 }
 
@@ -895,7 +902,7 @@ static struct buffer query_parse_table(
          *err = s;
          goto clean;
       }
-      if (ISALPHA((int)buff.data[buff.offset]))
+      if ((size_t)buff.offset < buff.len && ISALPHA((int)buff.data[buff.offset]))
       {
          buff = query_get_ident(s, len,
                buff, &ident_name, &_len, err);

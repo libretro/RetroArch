@@ -739,6 +739,13 @@ static void case_query_slices(const char *dir)
       free(exact);
    }
 
+   {
+      const char *err = NULL;
+      void *q = libretrodb_query_compile(db, "{'a':}", 6, &err);
+      check(!q && err, "missing query value", "closing brace after colon");
+      if (q)
+         libretrodb_query_free((libretrodb_query_t*)q);
+   }
    libretrodb_close(db);
    libretrodb_free(db);
 }
