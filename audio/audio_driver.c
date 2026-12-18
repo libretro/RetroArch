@@ -1938,6 +1938,34 @@ static INLINE void audio_gather_pair_f32(float *dst, const float *src,
    }
 }
 
+/* A zero offset duplicates the final mono channel for stereo SRC. */
+static INLINE void audio_gather_sparse_f32(float *dst, const float *src,
+      unsigned stride, unsigned right, size_t frames)
+{
+   size_t f = 0;
+#ifdef __SSE2__
+   if (audio_upmix_simd_enabled && !right)
+      for (; f + 3 < frames; f += 4)
+      {
+         const float *p = src + f * stride;
+         __m128 v = _mm_setr_ps(p[0], p[stride], p[2 * stride], p[3 * stride]);
+         _mm_storeu_ps(dst + 2 * f, _mm_unpacklo_ps(v, v));
+         _mm_storeu_ps(dst + 2 * f + 4, _mm_unpackhi_ps(v, v));
+      }
+   else if (audio_upmix_simd_enabled && frames >= 16)
+      for (; f + 1 < frames; f += 2)
+      {
+         const float *p = src + f * stride;
+         _mm_storeu_ps(dst + 2 * f, _mm_setr_ps(p[0], p[right], p[stride], p[stride + right]));
+      }
+#endif
+   for (; f < frames; f++)
+   {
+      dst[2 * f]     = src[f * stride];
+      dst[2 * f + 1] = src[f * stride + right];
+   }
+}
+
 /* Gather PCM directly into the float resampler's stereo input.
  * A zero right offset duplicates an unpaired final channel. */
 static INLINE void audio_gather_pcm_gain_f32(float *dst, const int16_t *src,
@@ -2131,7 +2159,7 @@ static void audio_driver_extra_resample(audio_driver_state_t *audio_st,
       source->borrow_extras = bypass && !slots && audio_driver_can_borrow_extras(
             audio_st, source->floating, int16_path);
       if ((bypass && !source->borrow_extras) || (int16_path && source->floating)
-            || (slots && ch == 2 && (int16_path || source->floating)))
+            || (slots && ch == 2 && int16_path))
       {
          size_t sample = source->floating ? sizeof(float) : sizeof(int16_t);
          uint8_t *dst = source->floating ? (uint8_t*)packed_f
@@ -2251,8 +2279,11 @@ static void audio_driver_extra_resample(audio_driver_state_t *audio_st,
       else
       {
          struct resampler_data d;
-         /* Sparse PCM can go straight into the float resampler input. */
-         if (slots)
+         /* Gather sparse slots directly into the stereo SRC input. */
+         if (slots && audio_st->extra.is_float)
+            audio_gather_sparse_f32(packed_f, input_f + slots[0],
+                  stride, slots[1] - slots[0], input_frames);
+         else if (slots)
             audio_gather_pcm_f32(packed_f, input_i + slots[0],
                   stride, slots[1] - slots[0], input_frames);
          else if (stride == 4 && !audio_st->extra.is_float)
@@ -2346,12 +2377,8 @@ static void audio_driver_extra_resample(audio_driver_state_t *audio_st,
                audio_gather_pair_f32(pair_in,
                      input_f + offset, stride, input_frames);
             else
-               for (f = 0; f < input_frames; f++)
-               {
-                  const float *p = input_f + f * stride + offset;
-                  pair_in[2 * f]     = p[0];
-                  pair_in[2 * f + 1] = p[right];
-               }
+               audio_gather_sparse_f32(pair_in, input_f + offset,
+                     stride, right, input_frames);
          }
          else
             audio_gather_pcm_f32(pair_in, input_i + offset,
