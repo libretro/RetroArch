@@ -230,7 +230,7 @@ bool file_list_set_strings(file_list_t *list, size_t block_size);
  * with its creator holding it; file_list_strings_dup() copies a string
  * into it (NULL when no block could be had: copy it yourself), as does
  * file_list_strings_dup_len() for the first @len bytes of a string
- * (@s[@len] must be readable). Only
+ * (the source need not be terminated). Only
  * its holder adds to it, from one thread; file_list_strings_has() says
  * whether a pointer is in it, so its owner knows not to free() it.
  * Its strings are never freed or rewritten one by one: they live as
@@ -242,6 +242,9 @@ bool file_list_set_strings(file_list_t *list, size_t block_size);
  * blocks. One atomic each, no lock.
  */
 struct file_list_strings *file_list_strings_new(size_t block_size);
+/* Reserve @size bytes including the terminator. Fill once before sharing.
+ * The store owns the result. Returns NULL on allocation failure. */
+char *file_list_strings_alloc(struct file_list_strings *strings, size_t size);
 char *file_list_strings_dup(struct file_list_strings *strings,
       const char *s);
 char *file_list_strings_dup_len(struct file_list_strings *strings,

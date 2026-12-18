@@ -107,6 +107,10 @@ struct menu_dirwalk_names
    size_t size;
    size_t capacity;
    struct file_list_strings *strings;
+   /* Add-to-playlist and manager rows sort by basename (data) but
+    * also need the whole path (userdata). Both point into one string. */
+   const char *prefix;
+   size_t prefix_len;
 };
 
 enum menu_dirwalk_status menu_dirwalk_request_names(const char *dir,

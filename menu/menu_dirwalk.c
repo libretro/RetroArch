@@ -26,6 +26,7 @@
 #endif
 #include <lists/dir_list.h>
 #include <lists/file_list.h>
+#include <retro_miscellaneous.h>
 #include <lists/retro_msort.h>
 #include <lists/string_list.h>
 #include <queues/task_queue.h>
@@ -266,8 +267,29 @@ static void menu_dirwalk_names_free(struct menu_dirwalk_names *names)
    }
 }
 
-/* Reuse the directory comparator's record layout, but put just the
- * basename in its final store. No individual row owns a string. */
+/* Keep the directory prefix across yields without borrowing menu state.
+ * Match the directory iterator's separator rule. */
+static bool menu_dirwalk_prefix(struct menu_dirwalk_names *names,
+      const char *dir)
+{
+   size_t len = strlen(dir);
+   bool slash = dir[len - 1] != '/' && dir[len - 1] != '\\';
+   char *prefix;
+   if (len + slash >= PATH_MAX_LENGTH)
+      return false;
+   prefix = file_list_strings_alloc(names->strings, len + slash + 1);
+   if (!prefix)
+      return false;
+   memcpy(prefix, dir, len);
+   if (slash)
+      prefix[len++] = '/';
+   prefix[len] = '\0';
+   names->prefix = prefix;
+   names->prefix_len = len;
+   return true;
+}
+
+/* Sort by basename without comparing the common directory prefix. */
 static bool menu_dirwalk_name_emit(void *ctx, const char *path, int type)
 {
    struct menu_dirwalk_names *names = (struct menu_dirwalk_names*)ctx;
@@ -284,11 +306,26 @@ static bool menu_dirwalk_name_emit(void *ctx, const char *path, int type)
       names->capacity = cap;
    }
    row = &names->rows[names->size];
-   if (!(row->data = file_list_strings_dup(names->strings,
-               path_basename_nocompression(path))))
-      return false;
    row->attr.i   = type;
    row->userdata = NULL;
+   if (names->prefix)
+   {
+      size_t len = strlen(path);
+      size_t off = names->prefix_len;
+      char *full;
+      if (len >= PATH_MAX_LENGTH - off)
+         len = PATH_MAX_LENGTH - off - 1;
+      if (!(full = file_list_strings_alloc(names->strings, off + len + 1)))
+         return false;
+      memcpy(full, names->prefix, off);
+      memcpy(full + off, path, len);
+      full[off + len] = '\0';
+      row->userdata = full;
+      row->data     = full + off;
+   }
+   else if (!(row->data = file_list_strings_dup(names->strings,
+                  path_basename_nocompression(path))))
+      return false;
    names->size++;
    return true;
 }
@@ -476,7 +513,9 @@ static void menu_dirwalk_task_run(retro_task_t *task)
             strlcpy_lit(path, "smb://", sizeof(path));
             strlcat(path, smb_discovery_host(state->discovery, i), sizeof(path));
             if (!(state->names
-                     ? menu_dirwalk_name_emit(state->names, path, attr.i)
+                     ? menu_dirwalk_name_emit(state->names,
+                           state->names->prefix ? path + STRLEN_CONST("smb://") : path,
+                           attr.i)
                      : string_list_append(state->list, path, attr)))
             {
                state->ok = false;
@@ -859,6 +898,13 @@ static enum menu_dirwalk_status menu_dirwalk_request_internal(
          return MENU_DIRWALK_FAILED;
       }
       *strings = NULL;
+      if ((tag == MENU_DIRWALK_TAG_ADD_TO_PLAYLIST ||
+           tag == MENU_DIRWALK_TAG_PLAYLIST_MANAGER) &&
+          !menu_dirwalk_prefix(names, dir))
+      {
+         menu_dirwalk_names_free(names);
+         return MENU_DIRWALK_FAILED;
+      }
    }
    else if (!(list = string_list_new()))
       return MENU_DIRWALK_FAILED;

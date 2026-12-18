@@ -119,13 +119,14 @@ static file_list_strings_block_t *file_list_strings_block_new(size_t size)
    return block;
 }
 
-/* @len + 1 bytes of @s into the store: NULL when no block could be had */
-static char *file_list_strings_copy(struct file_list_strings *strings,
-      const char *s, size_t len)
+char *file_list_strings_alloc(struct file_list_strings *strings, size_t want)
 {
    char *out;
-   size_t want                     = len + 1;
-   file_list_strings_block_t *head = strings->head;
+   file_list_strings_block_t *head;
+
+   if (!strings || !want || want > (size_t)-1 - sizeof(*head))
+      return NULL;
+   head = strings->head;
 
    if (!head || head->size - head->used < want)
    {
@@ -144,7 +145,6 @@ static char *file_list_strings_copy(struct file_list_strings *strings,
          else
             strings->head = block;
          block->used      = want;
-         memcpy(FILE_LIST_STRINGS_DATA(block), s, want);
          return FILE_LIST_STRINGS_DATA(block);
       }
       if (!(block = file_list_strings_block_new(strings->block_size)))
@@ -156,8 +156,16 @@ static char *file_list_strings_copy(struct file_list_strings *strings,
          strings->block_size *= 2;
    }
    out         = FILE_LIST_STRINGS_DATA(head) + head->used;
-   memcpy(out, s, want);
    head->used += want;
+   return out;
+}
+
+static char *file_list_strings_copy(struct file_list_strings *strings,
+      const char *s, size_t len)
+{
+   char *out = file_list_strings_alloc(strings, len + 1);
+   if (out)
+      memcpy(out, s, len + 1);
    return out;
 }
 
@@ -216,9 +224,11 @@ char *file_list_strings_dup_len(struct file_list_strings *strings,
    char *out;
    if (!strings || !s || len == (size_t)-1)
       return NULL;
-   /* The copy includes s[len], which may begin an unwanted suffix. */
-   if ((out = file_list_strings_copy(strings, s, len)))
+   if ((out = file_list_strings_alloc(strings, len + 1)))
+   {
+      memcpy(out, s, len);
       out[len] = '\0';
+   }
    return out;
 }
 

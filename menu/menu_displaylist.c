@@ -8066,113 +8066,85 @@ static unsigned menu_displaylist_parse_cores(menu_handle_t *menu,
    return count;
 }
 
-static unsigned menu_displaylist_parse_add_to_playlist_list(file_list_t *list,
-      enum menu_displaylist_ctl_state type, const char *dir_playlist, bool show_hidden_files)
+static unsigned menu_displaylist_parse_playlist_files(file_list_t *list,
+      enum menu_displaylist_ctl_state type, settings_t *settings)
 {
-   char playlist_display_name[NAME_MAX_LENGTH];
-   unsigned count               = 0;
-   struct string_list *str_list = NULL;
+   struct menu_dirwalk_names names = {0};
+   bool manager    = type == DISPLAYLIST_PLAYLIST_MANAGER_LIST;
+   bool thumbnails = type == DISPLAYLIST_PL_THUMBNAILS_UPDATER;
+   enum menu_dirwalk_tag tag = manager ? MENU_DIRWALK_TAG_PLAYLIST_MANAGER
+         : thumbnails ? MENU_DIRWALK_TAG_PL_THUMBNAILS
+         : MENU_DIRWALK_TAG_ADD_TO_PLAYLIST;
    enum menu_dirwalk_status walk_status;
+   enum msg_hash_enums action = MENU_ENUM_LABEL_PL_THUMBNAILS_UPDATER_ENTRY;
+   unsigned item_type = thumbnails ? FILE_TYPE_DOWNLOAD_PL_THUMBNAIL_CONTENT
+         : MENU_SETTING_ACTION;
+   unsigned count = 0;
+   size_t i;
 
-   /* The playlist-directory listing DIR_LIST_COLLECTIONS produced:
-    * "lpl" extension, no directories, no compressed files. */
+   /* The walk takes the cleared store, so request it before appending
+    * even the first button. */
    menu_dirwalk_set_refresh_cb(menu_displaylist_dirwalk_refresh);
-   walk_status = menu_dirwalk_request(dir_playlist, "lpl", false,
-         show_hidden_files, false, MENU_DIRWALK_SORT_DIR_FIRST,
-         MENU_DIRWALK_TAG_ADD_TO_PLAYLIST, &str_list);
+   walk_status = menu_dirwalk_request_names(settings->paths.directory_playlist,
+         "lpl", false, settings->bools.show_hidden_files, tag,
+         &list->strings, &names);
+
+   if (!manager && !thumbnails)
+   {
+      bool quick = type == DISPLAYLIST_ADD_TO_PLAYLIST_QUICKMENU;
+      enum msg_hash_enums create = quick
+            ? MENU_ENUM_LABEL_CREATE_NEW_PLAYLIST_QUICKMENU
+            : MENU_ENUM_LABEL_CREATE_NEW_PLAYLIST;
+      action = quick ? MENU_ENUM_LABEL_ADD_ENTRY_TO_PLAYLIST_QUICKMENU
+                     : MENU_ENUM_LABEL_ADD_ENTRY_TO_PLAYLIST;
+      menu_entries_append(list,
+            msg_hash_to_str(MENU_ENUM_LABEL_VALUE_CREATE_NEW_PLAYLIST),
+            msg_hash_to_str(create), create, MENU_SETTING_ACTION, 0, 0, NULL);
+   }
 
    if (walk_status == MENU_DIRWALK_PENDING)
-   {
-      if (menu_entries_append(list,
-            msg_hash_to_str(MSG_LOADING), "",
-            MSG_UNKNOWN, MENU_SETTING_NO_ITEM, 0, 0, NULL))
-         count++;
-      return count;
-   }
+      return menu_entries_append(list, msg_hash_to_str(MSG_LOADING), "",
+            MSG_UNKNOWN, MENU_SETTING_NO_ITEM, 0, 0, NULL) ? 1 : 0;
 
-   if (str_list && str_list->size)
+   for (i = 0; i < names.size; i++)
    {
-      unsigned i;
-
-      for (i = 0; i < str_list->size; i++)
+      size_t stem;
+      char *display = NULL;
+      char *full = (char*)names.rows[i].userdata;
+      const char *label;
+      const char *file = menu_playlist_file(names.rows[i].data,
+            &stem, thumbnails);
+      if (!file)
+         continue;
+      count++;
+      if (manager)
       {
-         const char *path = str_list->elems[i].data;
-         const char *file;
-         size_t stem;
-
-         if (str_list->elems[i].attr.i == FILE_TYPE_DIRECTORY)
-            continue;
-
-         if (!(file = menu_playlist_file(path, &stem, false)))
-            continue;
-         menu_playlist_display_name(playlist_display_name, file, stem);
-
-         menu_entries_append(list, playlist_display_name, path,
-               (type == DISPLAYLIST_ADD_TO_PLAYLIST_LIST ?
-                     MENU_ENUM_LABEL_ADD_ENTRY_TO_PLAYLIST :
-                     MENU_ENUM_LABEL_ADD_ENTRY_TO_PLAYLIST_QUICKMENU),
-               MENU_SETTING_ACTION, 0, 0, NULL);
-         count++;
-      }
-   }
-
-   /* Not necessary to check for NULL here */
-   string_list_free(str_list);
-
-   return count;
-}
-
-static unsigned menu_displaylist_parse_playlist_manager_list(
-      file_list_t *list, settings_t *settings)
-{
-   unsigned count               = 0;
-   const char *dir_playlist     = settings->paths.directory_playlist;
-   bool show_hidden_files       = settings->bools.show_hidden_files;
-   bool history_list_enable     = settings->bools.history_list_enable;
-   struct string_list *str_list = NULL;
-   enum menu_dirwalk_status walk_status;
-
-   menu_dirwalk_set_refresh_cb(menu_displaylist_dirwalk_refresh);
-   walk_status = menu_dirwalk_request(dir_playlist, "lpl", false,
-         show_hidden_files, false, MENU_DIRWALK_SORT_DIR_FIRST,
-         MENU_DIRWALK_TAG_PLAYLIST_MANAGER, &str_list);
-
-   if (walk_status == MENU_DIRWALK_PENDING)
-   {
-      if (menu_entries_append(list,
-            msg_hash_to_str(MSG_LOADING), "",
-            MSG_UNKNOWN, MENU_SETTING_NO_ITEM, 0, 0, NULL))
-         count++;
-      return count;
-   }
-
-   if (str_list && str_list->size)
-   {
-      unsigned i;
-
-      for (i = 0; i < str_list->size; i++)
-      {
-         char *path = str_list->elems[i].data;
-
-         if (str_list->elems[i].attr.i == FILE_TYPE_DIRECTORY)
-            continue;
-
-         if (!menu_playlist_file(path, NULL, false))
-            continue;
-
-         if (menu_entries_append_owned(list, path, "",
+         menu_entries_append_owned(list, full, "",
                MENU_ENUM_LABEL_PLAYLIST_MANAGER_SETTINGS,
-               MENU_SETTING_ACTION, 0, 0, NULL))
-            str_list->elems[i].data = NULL;
-         count++;
+               MENU_SETTING_ACTION, 0, 0, NULL);
+         continue;
+      }
+
+      label = thumbnails ? file : full;
+      if (stem && stem < NAME_MAX_LENGTH - 1)
+         display = file_list_strings_dup_len(list->strings, file, stem);
+      if (display)
+         menu_entries_append_owned(list, display, label,
+               action, item_type, 0, 0, NULL);
+      else
+      {
+         char path_base[NAME_MAX_LENGTH];
+         menu_playlist_display_name(path_base, file, stem);
+         menu_entries_append(list, path_base, label,
+               action, item_type, 0, 0, NULL);
       }
    }
-
-   /* Not necessary to check for NULL here */
-   string_list_free(str_list);
+   free(names.rows);
+   if (!manager)
+      return count;
 
    /* Add content history */
-   if (history_list_enable)
+   if (settings->bools.history_list_enable)
       if (g_defaults.content_history)
          if (playlist_size(g_defaults.content_history) > 0)
             if (menu_entries_append(list,
@@ -8389,62 +8361,6 @@ static bool menu_displaylist_parse_playlist_manager_settings(
 
    return true;
 }
-
-#ifdef HAVE_NETWORKING
-static unsigned menu_displaylist_parse_pl_thumbnail_download_list(
-      file_list_t *list,
-      const char *dir_playlist,
-      bool show_hidden_files)
-{
-   unsigned count = 0;
-   size_t i;
-   struct menu_dirwalk_names names = {0};
-   enum menu_dirwalk_status walk_status;
-
-   menu_dirwalk_set_refresh_cb(menu_displaylist_dirwalk_refresh);
-   walk_status = menu_dirwalk_request_names(dir_playlist, "lpl", false,
-         show_hidden_files, MENU_DIRWALK_TAG_PL_THUMBNAILS,
-         &list->strings, &names);
-
-   if (walk_status == MENU_DIRWALK_PENDING)
-   {
-      if (menu_entries_append(list,
-            msg_hash_to_str(MSG_LOADING), "",
-            MSG_UNKNOWN, MENU_SETTING_NO_ITEM, 0, 0, NULL))
-         count++;
-      return count;
-   }
-
-   for (i = 0; i < names.size; i++)
-   {
-      size_t stem;
-      char *display = NULL;
-      const char *file = menu_playlist_file(names.rows[i].data, &stem, true);
-      if (!file)
-         continue;
-
-      /* The filename is already the action label. Copy only the stem
-       * into the same store, leaving the full label intact. */
-      if (stem && stem < NAME_MAX_LENGTH - 1)
-         display = file_list_strings_dup_len(list->strings, file, stem);
-      if (display)
-         menu_entries_append_owned(list, display, file,
-               MENU_ENUM_LABEL_PL_THUMBNAILS_UPDATER_ENTRY,
-               FILE_TYPE_DOWNLOAD_PL_THUMBNAIL_CONTENT, 0, 0, NULL);
-      else
-      {
-         char path_base[NAME_MAX_LENGTH];
-         menu_playlist_display_name(path_base, file, stem);
-         menu_entries_append(list, path_base, file,
-               MENU_ENUM_LABEL_PL_THUMBNAILS_UPDATER_ENTRY,
-               FILE_TYPE_DOWNLOAD_PL_THUMBNAIL_CONTENT, 0, 0, NULL);
-      }
-      count++;
-   }
-   free(names.rows);
-   return count;
-}
-#endif
 
 static unsigned menu_displaylist_parse_content_information(
       menu_handle_t *menu, settings_t *settings, file_list_t *info_list)
@@ -18436,11 +18352,7 @@ static bool menu_displaylist_ctl_internal(
          case DISPLAYLIST_PL_THUMBNAILS_UPDATER:
             menu_entries_clear(info->list);
 #ifdef HAVE_NETWORKING
-            count = menu_displaylist_parse_pl_thumbnail_download_list(
-                  info->list,
-                  settings->paths.directory_playlist,
-                  settings->bools.show_hidden_files);
-
+            count = menu_displaylist_parse_playlist_files(info->list, type, settings);
             menu_displaylist_no_entries_fallback(info->list, count, FILE_TYPE_NONE);
 
             info->flags       |= MD_FLAG_NEED_REFRESH
@@ -19344,36 +19256,12 @@ static bool menu_displaylist_ctl_internal(
             info->flags    |= MD_FLAG_NEED_PUSH;
             break;
          case DISPLAYLIST_PLAYLIST_MANAGER_LIST:
-            menu_entries_clear(info->list);
-            count = menu_displaylist_parse_playlist_manager_list(info->list, settings);
-
-            menu_displaylist_no_entries_fallback(info->list, count, FILE_TYPE_NONE);
-
-            info->flags    |= MD_FLAG_NEED_PUSH;
-            break;
          case DISPLAYLIST_ADD_TO_PLAYLIST_LIST:
          case DISPLAYLIST_ADD_TO_PLAYLIST_QUICKMENU:
-            {
-               enum msg_hash_enums lbl = (type == DISPLAYLIST_ADD_TO_PLAYLIST_LIST ?
-                     MENU_ENUM_LABEL_CREATE_NEW_PLAYLIST : MENU_ENUM_LABEL_CREATE_NEW_PLAYLIST_QUICKMENU);
-               menu_entries_clear(info->list);
-
-               /*  add new list button here */
-               menu_entries_append(info->list,
-               msg_hash_to_str(MENU_ENUM_LABEL_VALUE_CREATE_NEW_PLAYLIST),
-               msg_hash_to_str(lbl),
-               lbl,
-               MENU_SETTING_ACTION, 0, 0, NULL);
-
-               count = menu_displaylist_parse_add_to_playlist_list(info->list,
-                     type,
-                     settings->paths.directory_playlist,
-                     settings->bools.show_hidden_files);
-
-               menu_displaylist_no_entries_fallback(info->list, count, FILE_TYPE_NONE);
-
-               info->flags    |= MD_FLAG_NEED_PUSH;
-            }
+            menu_entries_clear(info->list);
+            count = menu_displaylist_parse_playlist_files(info->list, type, settings);
+            menu_displaylist_no_entries_fallback(info->list, count, FILE_TYPE_NONE);
+            info->flags |= MD_FLAG_NEED_PUSH;
             break;
          case DISPLAYLIST_PLAYLIST_MANAGER_SETTINGS:
             menu_entries_clear(info->list);

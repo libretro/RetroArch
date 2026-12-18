@@ -611,35 +611,63 @@ static bool check_core_rows(const char *dir)
       file_list_clear(&list);
       ok = false;
    }
-   /* The thumbnail downloader keeps the full name as label and a
-    * separate display stem. Neither string needs another copy. */
+   /* Compare full action paths against the original directory walk,
+    * including sort order, and check that all three menus reuse storage. */
+   string_list_free(ref);
+   ref = reference_list(dir, "bin", false, false, false,
+         MENU_DIRWALK_SORT_DIR_FIRST);
+   if (!ref)
+      goto done;
+   for (pass = 0; pass < 3; pass++)
    {
+      static const enum menu_dirwalk_tag tags[] = {
+         MENU_DIRWALK_TAG_PL_THUMBNAILS,
+         MENU_DIRWALK_TAG_PLAYLIST_MANAGER,
+         MENU_DIRWALK_TAG_ADD_TO_PLAYLIST
+      };
       struct menu_dirwalk_names files = {0};
       unsigned fired = refresh_fired;
       size_t i;
       enum menu_dirwalk_status status = menu_dirwalk_request_names(
-            dir, "bin", false, false, MENU_DIRWALK_TAG_PL_THUMBNAILS,
-            &list.strings, &files);
+            dir, "bin", false, false, tags[pass], &list.strings, &files);
       if (status == MENU_DIRWALK_PENDING)
       {
          if (!pump_until_refresh(fired, NULL))
             goto done;
          status = menu_dirwalk_request_names(dir, "bin", false, false,
-               MENU_DIRWALK_TAG_PL_THUMBNAILS, &list.strings, &files);
+               tags[pass], &list.strings, &files);
       }
-      ok = status == MENU_DIRWALK_DONE && files.size == SMALL_FILES / 2;
+      ok = status == MENU_DIRWALK_DONE && files.size == ref->size;
       for (i = 0; ok && i < files.size; i++)
       {
-         const char *label = files.rows[i].data;
-         const char *dot = strrchr(label, '.');
-         char *stem = dot ? file_list_strings_dup_len(list.strings,
-               label, (size_t)(dot - label)) : NULL;
-         ok = stem && !strcmp(dot, ".bin") && strlen(stem) == (size_t)(dot - label)
-               && !strncmp(stem, label, strlen(stem))
-               && file_list_append_owned(&list, stem, label, 0, 0, i)
-               && list.list[i].path == stem && list.list[i].label == label;
+         const char *name = files.rows[i].data;
+         char *full = (char*)files.rows[i].userdata;
+         const char *label = pass ? full : name;
+         const char *dot = strrchr(name, '.');
+         ok = !strcmp(name, path_basename_nocompression(ref->elems[i].data))
+               && (!pass || (full && !strcmp(full, ref->elems[i].data)
+                     && full + files.prefix_len == name));
+         if (!ok)
+            break;
+         if (tags[pass] == MENU_DIRWALK_TAG_PLAYLIST_MANAGER)
+            ok = file_list_append_owned(&list, full, "", 0, 0, i)
+                  && list.list[i].path == full;
+         else
+         {
+            char *stem = dot ? file_list_strings_dup_len(list.strings,
+                  name, (size_t)(dot - name)) : NULL;
+            ok = stem && !strcmp(dot, ".bin") && strlen(stem) == (size_t)(dot - name)
+                  && !strncmp(stem, name, strlen(stem))
+                  && file_list_append_owned(&list, stem, label, 0, 0, i)
+                  && list.list[i].path == stem && list.list[i].label == label;
+         }
       }
       free(files.rows);
+      if (!ok)
+         goto done;
+      file_list_clear(&list);
+      if (pass < 2)
+         ok = false;
    }
 done:
    file_list_deinitialize(&list);
