@@ -7520,7 +7520,7 @@ bool audio_driver_init_internal(void *settings_data, bool audio_cb_inited)
 #ifdef AUDIO_MIX_HAVE_AVX2_TARGET
 #ifdef HAVE_AUDIOMIXER
       audio_driver_gain_kernel = audio_pause_history_wide
-            ? audio_mix_gain_s16_AVX2 : NULL;
+            ? audio_mix_gain_s16_AVX2 : audio_mix_gain_s16_SSE2;
 #ifdef AUDIO_MIX_HAVE_AVX512_GAIN
       if (features & RETRO_SIMD_AVX512)
          audio_driver_gain_kernel = audio_mix_gain_s16_AVX512;

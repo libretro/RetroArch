@@ -808,16 +808,12 @@ static bool one_shot_resample(const float* in, size_t samples_in,
 #endif
 
 #ifdef AUDIO_MIX_HAVE_AVX2_TARGET
-static bool mix_has_avx2;
-#ifdef AUDIO_MIX_HAVE_AVX512_GAIN
 static size_t (*mix_gain_s16)(int16_t *, const int16_t *, const int16_t *,
-      size_t, int32_t) = audio_mix_gain_s16_AVX2;
-#else
-#define mix_gain_s16 audio_mix_gain_s16_AVX2
-#endif
+      size_t, int32_t) = audio_mix_gain_s16_SSE2;
 static void (*mix_unity_s16)(int16_t *, const int16_t *, const int16_t *, size_t)
       = audio_mix_add_s16_SSE2;
 #elif defined(AUDIO_MIX_HAVE_SSE2)
+#define mix_gain_s16 audio_mix_gain_s16_SSE2
 #define mix_unity_s16 audio_mix_add_s16_SSE2
 #endif
 
@@ -848,16 +844,18 @@ void audio_mixer_init(unsigned rate)
 #ifdef AUDIO_MIX_HAVE_AVX512_GAIN
    if (features & RETRO_SIMD_AVX512)
       mix_pcm_float = audio_mix_s16_to_float_AVX512;
-   mix_gain_s16 = (features & RETRO_SIMD_AVX512)
-      ? audio_mix_gain_s16_AVX512 : audio_mix_gain_s16_AVX2;
 #endif
 #ifdef AUDIO_MIX_HAVE_AVX2_TARGET
-   mix_has_avx2 = (features & RETRO_SIMD_AVX2) != 0;
+   mix_gain_s16 = (features & RETRO_SIMD_AVX2)
+      ? audio_mix_gain_s16_AVX2 : audio_mix_gain_s16_SSE2;
    mix_unity_s16 = (features & RETRO_SIMD_AVX2)
       ? audio_mix_add_s16_AVX2 : audio_mix_add_s16_SSE2;
 #ifdef AUDIO_MIX_HAVE_AVX512_GAIN
    if (features & RETRO_SIMD_AVX512)
+   {
+      mix_gain_s16 = audio_mix_gain_s16_AVX512;
       mix_unity_s16 = audio_mix_add_s16_AVX512;
+   }
 #endif
 #endif
    mix_clip = (features & RETRO_SIMD_AVX) ? audio_mix_clip_AVX : audio_mix_clip_SSE2;
@@ -3072,8 +3070,8 @@ static void audio_mixer_add_scaled_s16(int16_t *dst, const int16_t *base,
    int32_t whole    = gain_q16 >> 16;
    int32_t fraction = gain_q16 & 0xffff;
    i = 0;
-#ifdef AUDIO_MIX_HAVE_AVX2_TARGET
-   if (samples >= 16 && mix_has_avx2)
+#ifdef AUDIO_MIX_HAVE_SSE2
+   if (samples >= 16)
       i = mix_gain_s16(dst, base, pcm, samples, gain_q16);
 #endif
    for (; i < samples; i++)

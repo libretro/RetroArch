@@ -170,6 +170,40 @@ void audio_mix_add_s16_SSE2(int16_t *dst, const int16_t *base,
    if (i < samples)
       audio_mix_add_s16_tail(dst + i, base + i, pcm + i, samples - i);
 }
+
+size_t audio_mix_gain_s16_SSE2(int16_t *dst, const int16_t *base,
+      const int16_t *pcm, size_t samples, int32_t gain_q16)
+{
+   size_t i = 0;
+   __m128i whole = _mm_set1_epi32(0x10000 | ((uint32_t)gain_q16 >> 16));
+   __m128i frac  = _mm_set1_epi16((int16_t)gain_q16);
+   __m128i sign  = _mm_set1_epi16(gain_q16 < 0 ? -1 : 0);
+   for (; samples - i >= 8; i += 8)
+   {
+      __m128i x = _mm_loadu_si128((const __m128i*)(pcm + i));
+      __m128i game = base ? _mm_loadu_si128((const __m128i*)(base + i))
+                          : _mm_setzero_si128();
+      /* Correct unsigned high products for negative PCM. Subtract one
+       * from a negative product's remainder before testing the half bit,
+       * saturating at zero so exact integers stay exact. */
+      __m128i hi = _mm_sub_epi16(_mm_mulhi_epu16(x, frac),
+            _mm_and_si128(_mm_srai_epi16(x, 15), frac));
+      __m128i lo = _mm_mullo_epi16(x, frac);
+      __m128i neg = _mm_srli_epi16(_mm_xor_si128(x, sign), 15);
+      __m128i part = _mm_add_epi16(hi,
+            _mm_srli_epi16(_mm_subs_epu16(lo, neg), 15));
+      __m128i ext = _mm_srai_epi16(part, 15);
+      /* Pair each sample with its base and multiply by (whole, 1).
+       * Saturate only after the fractional contribution is added. */
+      __m128i a = _mm_madd_epi16(_mm_unpacklo_epi16(x, game), whole);
+      __m128i b = _mm_madd_epi16(_mm_unpackhi_epi16(x, game), whole);
+      a = _mm_add_epi32(a, _mm_unpacklo_epi16(part, ext));
+      b = _mm_add_epi32(b, _mm_unpackhi_epi16(part, ext));
+      _mm_storeu_si128((__m128i*)(dst + i), _mm_packs_epi32(a, b));
+   }
+   return i;
+}
+
 #ifdef AUDIO_MIX_HAVE_AVX2_TARGET
 AUDIO_MIX_TARGET("avx2")
 #if defined(__GNUC__)

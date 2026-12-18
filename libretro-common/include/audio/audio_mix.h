@@ -38,6 +38,11 @@ RETRO_BEGIN_DECLS
 #define AUDIO_MIX_HAVE_SSE2 1
 #define audio_mix_volume           audio_mix_volume_SSE2
 
+/* Return the vector prefix consumed. A NULL base applies gain alone,
+ * including in place when dst == pcm. */
+size_t audio_mix_gain_s16_SSE2(int16_t *dst, const int16_t *base,
+      const int16_t *pcm, size_t samples, int32_t gain_q16);
+
 void audio_mix_add_s16_SSE2(int16_t *dst, const int16_t *base,
       const int16_t *pcm, size_t samples);
 
