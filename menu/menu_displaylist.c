@@ -20292,10 +20292,21 @@ static bool menu_displaylist_ctl_internal(
             break;
          case DISPLAYLIST_USER_BINDS_LIST:
             {
-               unsigned val              = atoi(info->path);
-               const char *temp_val      = msg_hash_to_str(
-                     (enum msg_hash_enums)(MENU_ENUM_LABEL_INPUT_USER_1_BINDS + (val-1)));
+               unsigned val;
+               const char *temp_val;
+               const menu_search_terms_t *terms = menu_entries_search_get_terms();
                menu_entries_clear(info->list);
+               /* Port Controls builds a named group outside the usual
+                * Settings switch. Keep its path intact for Back. */
+               if (terms && terms->settings_scope)
+               {
+                  menu_settings_search_build(info->list, settings, terms);
+                  info->flags |= MD_FLAG_NEED_REFRESH | MD_FLAG_NEED_PUSH;
+                  break;
+               }
+               val = atoi(info->path);
+               temp_val = msg_hash_to_str(
+                     (enum msg_hash_enums)(MENU_ENUM_LABEL_INPUT_USER_1_BINDS + (val-1)));
                /* Controllers, carrying N */
                if (val >= 1 && val <= MAX_USERS)
                   menu_entries_append(info->list,

@@ -2436,6 +2436,23 @@ static void lane_settings_search(void)
                stack->list[stack->size - 1].actiondata;
          terms.settings_scope = true;
          frame->search = &terms;
+         {
+            menu_displaylist_info_t info;
+            file_list_t results = {0};
+            menu_displaylist_info_init(&info);
+            info.list = &results;
+            info.path = strdup("1");
+            menu_displaylist_ctl(DISPLAYLIST_USER_BINDS_LIST, &info, settings);
+            CHECK(hdr_list_find(&results, MENU_ENUM_LABEL_VIDEO_SMOOTH) < results.size,
+                  "search from Port Controls reaches video settings");
+            frame->search = NULL;
+            menu_displaylist_ctl(DISPLAYLIST_USER_BINDS_LIST, &info, settings);
+            CHECK(results.size && hdr_list_find(&results, MENU_ENUM_LABEL_VIDEO_SMOOTH)
+                  == results.size, "leaving search restores the port list");
+            frame->search = &terms;
+            menu_displaylist_info_free(&info);
+            file_list_deinitialize(&results);
+         }
          menu_entries_get_title(entry.label, sizeof(entry.label));
          CHECK(strstr(entry.label, "Settings > video_smooth"),
                "results title shows the active global query");
