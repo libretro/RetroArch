@@ -44,6 +44,7 @@ static bool    lending;
 static unsigned begin_calls, end_calls, write_calls;
 static size_t  span_cap;            /* 0: full spans; else cut to this */
 static size_t commit_limit;
+static size_t write_limit;
 /* 0: a flat area; else the device is a ring of this many bytes, whose
  * span stops where it wraps (the capture stays flat behind it) */
 static size_t  ring_bytes;
@@ -81,6 +82,8 @@ static ssize_t test_write(void *data, const void *buf, size_t len)
 #endif
    if (captured_bytes + len > sizeof(captured))
       abort();
+   if (write_limit && len > write_limit)
+      len = write_limit;
    memcpy(captured + captured_bytes, buf, len);
    captured_bytes += len;
    write_calls++;
@@ -281,6 +284,7 @@ static void run_stream(bool dev_float, bool with_lend, unsigned in_rate,
    audio_driver_state_t *st = &audio_driver_st;
    settings_t *settings     = config_get_ptr();
    unsigned passes = 0;
+   bool retried_input = false;
 
    device_float = dev_float;
    span_cap     = cap;
@@ -342,11 +346,22 @@ static void run_stream(bool dev_float, bool with_lend, unsigned in_rate,
       failures++;
    }
    /* Inline, the batch above was flushed as it came */
-   while (st->pipe_threaded && retro_spsc_read_avail(&st->pipe_ring))
+   while (st->pipe_threaded && (retro_spsc_read_avail(&st->pipe_ring) || st->pipe_pending_bytes))
    {
       if (++passes > FRAMES)
          abort();
+      if (write_limit && st->pipe_pending_bytes)
+      {
+         uintptr_t offset = (uintptr_t)st->pipe_pending - (uintptr_t)st->input_data;
+         if (offset < sizeof(source_f) && st->pipe_pending_bytes <= sizeof(source_f) - offset)
+            retried_input = true;
+      }
       audio_driver_pipeline_consume(st);
+   }
+   if (write_limit && !retried_input)
+   {
+      puts("FAIL: short write did not retain the owned float input");
+      failures++;
    }
    if (check_owned_float_bypass && (st->fade_in_frames
             || st->output_samples_buf[0] != 1234.0f))
@@ -549,6 +564,22 @@ int main(void)
    audio_null.lend_complete = false;
    compare_case("owned float gain and fade to float, staged write",
          true, 48000, 508, true);
+   threaded = true;
+   {
+      size_t ref_bytes, got_bytes;
+      run_stream(true, false, 48000, 0, ref, &ref_bytes);
+      write_limit = 113;
+      commit_limit = 37;
+      run_stream(true, true, 48000, 508, got, &got_bytes);
+      if (ref_bytes != sizeof(source_f) || got_bytes != ref_bytes
+            || memcmp(ref, got, ref_bytes) || write_calls < 2)
+      {
+         puts("FAIL: threaded float retries changed the gain-scaled stream");
+         failures++;
+      }
+      write_limit = commit_limit = 0;
+   }
+   threaded = false;
    check_owned_float_bypass = false;
    core_float = false;
    native_s16 = true;

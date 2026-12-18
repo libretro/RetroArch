@@ -5871,7 +5871,7 @@ static void audio_driver_flush(audio_driver_state_t *audio_st,
             && !(audio_st->virtualize && audio_st->virt_buf);
       const void  *in_all    = src_data.data_in;
       const bool direct_float = dev_float && lendable && audio->lend_complete;
-      const bool inline_float_stage = !direct_float && !audio_st->pipe_threaded
+      const bool staged_float = !direct_float
 #ifdef HAVE_PYROWAVE
             && !audio_driver_pyrowave_output
 #endif
@@ -5885,11 +5885,11 @@ static void audio_driver_flush(audio_driver_state_t *audio_st,
       float       *own       = audio_st->output_samples_buf;
 
       /* Gain, synthesis or conversion may already have produced writable
-       * unity-rate input. A staged inline float write consumes it before
-       * return; an s16 write retains its separately narrowed output. */
+       * unity-rate input. The consumer retries a staged float write before
+       * rendering more input; an s16 write retains separately narrowed output. */
       if (bypass && !s16_in && in_all == audio_st->input_data
             && in_all != data && in_total <= samples / 2
-            && (!dev_float || inline_float_stage))
+            && (!dev_float || staged_float))
          own = audio_st->input_data;
 
       AUDIO_FLAGS_SET(audio_st, AUDIO_FLAG_WROTE);
