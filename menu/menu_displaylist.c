@@ -17326,7 +17326,7 @@ static unsigned menu_displaylist_build_shader_parameter(
    float    current_value               = 0.0f;
    float    original_value              = 0.0f;
    unsigned count                       = 0;
-   float    min                         = 0.0f;
+   bool     single_value;
    float    max                         = 0.0f;
    float    half_step                   = 0.0f;
    unsigned i                           = 0;
@@ -17348,61 +17348,41 @@ static unsigned menu_displaylist_build_shader_parameter(
          menu_displaylist_lend.setting_rows,
          sizeof(menu_displaylist_lend.setting_rows));
 
-   min                         = param->minimum;
+   current_value               = param->minimum;
    max                         = param->maximum;
    half_step                   = param->step * 0.5f;
-   current_value               = min;
+   single_value                = half_step <= 0.0f;
    original_value              = video_shader_param_get(param);
 
-   if (half_step <= 0.0) /* safety check */
+   /* A non-advancing step offers only the minimum, at index zero. */
+   for (i = 0; single_value || current_value < max + 0.0001f; i++)
    {
-      char val_s[16];
+      char val_s[16], val_d[16];
       char *row_s = menu_displaylist_lend_room(
             &menu_displaylist_setting_lend, val_s, sizeof(val_s));
+      const char *row_d;
+      float next_value;
       menu_displaylist_lend_commit(&menu_displaylist_setting_lend, row_s,
             (size_t)snprintf(row_s, sizeof(val_s), "%.2f", current_value));
-      menu_entries_append(list,
-               row_s,
-               "0",
-               MENU_ENUM_LABEL_NO_ITEMS,
-               setting_type,
-               i, entry_type, NULL);
-      count = 1;
-      checked = 1.0;
-      checked_found = true;
-   }
-   else
-   {
-      for (i = 0; current_value < (max + 0.0001f); i++)
+      row_d = menu_displaylist_lend_int(val_d + sizeof(val_d), i);
+
+      if (menu_entries_append(list, row_s, row_d, MENU_ENUM_LABEL_NO_ITEMS,
+               setting_type, i, entry_type, NULL))
       {
-         char val_s[16], val_d[16];
-         char *row_s;
-         const char *row_d;
-         row_s = menu_displaylist_lend_room(
-               &menu_displaylist_setting_lend, val_s, sizeof(val_s));
-         menu_displaylist_lend_commit(&menu_displaylist_setting_lend, row_s,
-               (size_t)snprintf(row_s, sizeof(val_s), "%.2f", current_value));
-         row_d = menu_displaylist_lend_int(val_d + sizeof(val_d), i);
-
-         if (menu_entries_append(list,
-                  row_s,
-                  row_d,
-                  MENU_ENUM_LABEL_NO_ITEMS,
-                  setting_type,
-                  i, entry_type, NULL))
+         if (!checked_found && (single_value ||
+               fabs(current_value - original_value) < half_step))
          {
-            if (!checked_found &&
-               (fabs(current_value - original_value) < half_step))
-            {
-               checked       = count;
-               checked_found = true;
-            }
-
-            count++;
+            checked       = count;
+            checked_found = true;
          }
-
-         current_value += param->step;
+         count++;
       }
+
+      /* A positive step may also round away at this magnitude. */
+      next_value = current_value + param->step;
+      if (single_value || next_value <= current_value)
+         break;
+      current_value = next_value;
    }
 
    if (checked_found)
