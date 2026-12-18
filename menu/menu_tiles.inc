@@ -595,7 +595,7 @@ static void menu_tiles_set_density(unsigned density)
 }
 
 /* Sorting a large folder temporarily replaces its entries with a preview.
- * Keep an existing grid's Sort control usable until the final rows arrive. */
+ * Keep the existing grid's header controls until the final rows arrive. */
 static bool menu_tiles_can_sort(const file_list_t *list, const char *path)
 {
    return list->browser_sortable || (tiles.grid && tiles.sort.available &&
@@ -985,7 +985,7 @@ bool menu_tiles_update(struct menu_media_controls *media, unsigned dims, bool bl
    bool changed, restore, resized, grid;
    const menu_search_terms_t *search;
    unsigned search_depth;
-   bool search_button, keep_sort_press;
+   bool search_button, keep_header_press;
    if (blocked || w < 160 || h < 120 || !menu_tiles_context(&list, &path))
    {
       tiles_switch_start = 0;
@@ -1042,7 +1042,7 @@ bool menu_tiles_update(struct menu_media_controls *media, unsigned dims, bool bl
    tiles.sort.available = grid ? menu_tiles_can_sort(list, path) : list->browser_sortable;
    search = menu_entries_search_get_terms();
    search_depth = search ? (unsigned)search->size : 0;
-   search_button = grid && list->browser_sortable && !settings->bools.menu_disable_search_button;
+   search_button = grid && tiles.sort.available && !settings->bools.menu_disable_search_button;
    if (search_depth && w < 6*header)
       search_button = false;
    if (!tiles.sort.available || tiles_path != (uintptr_t)path || grid != tiles.grid)
@@ -1098,10 +1098,11 @@ bool menu_tiles_update(struct menu_media_controls *media, unsigned dims, bool bl
             break;
       }
    }
-   /* Row replacement does not move the sort button or panel. */
-   keep_sort_press = tiles.grid && tiles.sort.available && tiles.dims == dims &&
-         tiles_path == (uintptr_t)path &&
-         (tiles_press == MENU_TILES_SORT_BUTTON || tiles.sort.open);
+   /* Replacing rows invalidates cell hits, but a press on an unchanged
+    * header or its sort panel can still finish on the same control. */
+   keep_header_press = tiles.grid && tiles.dims == dims && tiles_path == (uintptr_t)path &&
+         tiles.search_depth == search_depth && tiles.search_button == search_button &&
+         tiles_press < -1 && tiles_press != MENU_TILES_EMPTY_PRESS;
    changed = !tiles.grid || dims != tiles.dims || unit != tiles.unit || tiles_path != (uintptr_t)path
          || tiles.search_depth != search_depth || tiles.search_button != search_button
          || tiles.browser_status != list->browser_status
@@ -1141,7 +1142,7 @@ bool menu_tiles_update(struct menu_media_controls *media, unsigned dims, bool bl
    tiles.grid = grid;
    {
       file_list_t *stack = MENU_LIST_GET(st->entries.list,0);
-      menu_tiles_path_layout(path, list->browser_sortable && !search_depth &&
+      menu_tiles_path_layout(path, tiles.sort.available && !search_depth &&
             (grid || string_is_equal(st->driver_ctx->ident,"glui")) &&
             !menu_browser_archive_label(stack->list[stack->size-1].label));
    }
@@ -1246,7 +1247,7 @@ bool menu_tiles_update(struct menu_media_controls *media, unsigned dims, bool bl
    {
       tiles_folder_ready = menu_driver_get_current_time() + 250000;
       tiles_dirty = true;
-      if (!keep_sort_press && (changed || !tiles_scrolled))
+      if (!keep_header_press && (changed || !tiles_scrolled))
          tiles_press = -1;
       tiles.feedback[TILE_ENTRY] = 0;
       tiles_focus.start = 0;

@@ -2029,7 +2029,7 @@ void gfx_display_draw_keyboard(
 
    /* A native keyboard panel is already covering the screen; drawing
     * the built-in one on top of it gives two keyboards at once. */
-   if (input_osk_native_active())
+   if (!font || input_osk_native_active())
       return;
 
    gfx_display_draw_quad(
