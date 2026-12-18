@@ -114,10 +114,10 @@ static void check_float_batches(void)
    unsigned i, n, k;
    uint64_t features = cpu_features_get();
    state.is_float = true;
-   astretch_select_correlation(&state, RETRO_SIMD_SSE2);
+   astretch_select_kernels(&state, RETRO_SIMD_SSE2);
    if (state.pair_avx)
       failures++;
-   astretch_select_correlation(&state, features);
+   astretch_select_kernels(&state, features);
    if (state.pair_avx != ((features & RETRO_SIMD_AVX) != 0))
       failures++;
 #ifdef ASTRETCH_AVX512_TARGET
@@ -162,10 +162,10 @@ static void correlation_oracle(void)
    int16_t x[513], y[513];
    unsigned pa, pb, i, n, offset, checked = 0, before = failures;
    state.is_float = true;
-   astretch_select_correlation(&state, 0);
+   astretch_select_kernels(&state, 0);
    if (state.correlation.f32 != wsola_corr_scalar)
       failures++;
-   astretch_select_correlation(&state, features);
+   astretch_select_kernels(&state, features);
 #if WSOLA_HAVE_NEON && !defined(AUDIO_STRETCH_SCALAR)
    if ((features & RETRO_SIMD_NEON) && state.correlation.f32 != wsola_corr_neon)
       failures++;
@@ -175,27 +175,27 @@ static void correlation_oracle(void)
 #endif
    state.is_float = false;
    state.hop = 64;
-   astretch_select_correlation(&state, 0);
+   astretch_select_kernels(&state, 0);
    if (state.correlation.s16 != astretch_corr_i_scalar)
       failures++;
-   astretch_select_correlation(&state, features);
+   astretch_select_kernels(&state, features);
 #if WSOLA_HAVE_SSE2 && !defined(AUDIO_STRETCH_SCALAR)
-   astretch_select_correlation(&state, RETRO_SIMD_SSE2);
+   astretch_select_kernels(&state, RETRO_SIMD_SSE2);
    if (state.correlation.s16 != astretch_corr_i_sse2)
       failures++;
-   astretch_select_correlation(&state, features);
+   astretch_select_kernels(&state, features);
 #ifdef ASTRETCH_AVX2_TARGET
-   astretch_select_correlation(&state, RETRO_SIMD_SSE2 | RETRO_SIMD_AVX2);
+   astretch_select_kernels(&state, RETRO_SIMD_SSE2 | RETRO_SIMD_AVX2);
    if (state.correlation.s16 != astretch_corr_i_avx2)
       failures++;
 #ifdef ASTRETCH_AVX512BW_TARGET
    state.hop = 63;
-   astretch_select_correlation(&state, RETRO_SIMD_AVX2 | RETRO_SIMD_AVX512);
+   astretch_select_kernels(&state, RETRO_SIMD_AVX2 | RETRO_SIMD_AVX512);
    if (state.correlation.s16 != astretch_corr_i_avx2)
       failures++;
    state.hop = 64;
 #endif
-   astretch_select_correlation(&state, features);
+   astretch_select_kernels(&state, features);
 #endif
 #ifdef ASTRETCH_AVX512BW_TARGET
    if ((features & RETRO_SIMD_AVX512) &&
@@ -285,12 +285,57 @@ static void check_seed_at_wrap(void)
    audio_stretch_free(s);
 }
 
+#if WSOLA_HAVE_SSE2 && !defined(AUDIO_STRETCH_SCALAR)
+static void check_synthesis(void)
+{
+   static const unsigned rates[] = {8000, 44100, 48000, 192000};
+   int16_t expected[512 * 8], actual[512 * 8];
+   unsigned r, i, j;
+   if (!(cpu_features_get() & RETRO_SIMD_SSE2))
+      return;
+   for (r = 0; r < sizeof(rates) / sizeof(rates[0]); r++)
+   {
+      audio_stretch_t *ref = audio_stretch_new(rates[r], 8, false, 1);
+      audio_stretch_t *simd = audio_stretch_new(rates[r], 8, false, 1);
+      if (!ref || !simd)
+         failures++;
+      else
+      {
+         size_t bytes = ref->hop * ref->frame_bytes;
+         astretch_select_kernels(ref, 0);
+         if (ref->synth_sse2 || !simd->synth_sse2)
+            failures++;
+         for (i = 0; i < ref->capacity * 8; i++)
+            ((int16_t*)ref->ring)[i] = sample_value(i % 5, i);
+         memcpy(simd->ring, ref->ring, ref->capacity * ref->frame_bytes);
+         for (j = 0; j < 5; j++)
+         {
+            ref->head = simd->head = (ref->capacity - j * ref->hop / 2) % ref->capacity;
+            for (i = 0; i < ref->hop * 8; i++)
+               ((int16_t*)ref->overlap)[i] = sample_value(j, i);
+            memcpy(simd->overlap, ref->overlap, bytes);
+            astretch_synthesize(ref, expected, 0);
+            astretch_synthesize(simd, actual, 0);
+            if (memcmp(expected, actual, bytes) ||
+                  memcmp(ref->overlap, simd->overlap, bytes))
+               failures++;
+         }
+      }
+      audio_stretch_free(ref);
+      audio_stretch_free(simd);
+   }
+}
+#endif
+
 int main(void)
 {
    static const unsigned rates[] = {8000, 11025, 32000, 44100, 48000, 96000, 192000};
    static const unsigned channels[] = {1, 2, 6, 8, 11};
    unsigned r, ch, lane, head, next, pattern, f, c;
    check_energy_roots();
+#if WSOLA_HAVE_SSE2 && !defined(AUDIO_STRETCH_SCALAR)
+   check_synthesis();
+#endif
 #ifdef ASTRETCH_AVX_TARGET
    check_float_batches();
 #endif

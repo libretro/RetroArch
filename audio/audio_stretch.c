@@ -24,7 +24,7 @@ struct audio_stretch
    unsigned channels, hop, radius, capacity, head, count, next;
    unsigned pending, read, tail_end, tail_read;
    uint32_t fraction, search_channels;
-   bool is_float, started, draining, source_gap, gap_reported, pair_avx, quad_avx512;
+   bool is_float, started, draining, source_gap, gap_reported, pair_avx, quad_avx512, synth_sse2;
    size_t bytes, frame_bytes;
    void *ring, *overlap, *output, *reference, *search, *window;
    union
@@ -279,7 +279,7 @@ static AUDIO_NEON_TARGET int64_t astretch_corr_i_neon(const int16_t *a,
 }
 #endif
 
-static void astretch_select_correlation(audio_stretch_t *s, uint64_t features)
+static void astretch_select_kernels(audio_stretch_t *s, uint64_t features)
 {
    enum wsola_simd simd = WSOLA_SIMD_SCALAR;
    (void)features;
@@ -291,7 +291,8 @@ static void astretch_select_correlation(audio_stretch_t *s, uint64_t features)
 #endif
 #if !defined(AUDIO_STRETCH_SCALAR)
 #if WSOLA_HAVE_SSE2
-   if (features & RETRO_SIMD_SSE2)
+   s->synth_sse2 = (features & RETRO_SIMD_SSE2) != 0;
+   if (s->synth_sse2)
       simd = WSOLA_SIMD_SSE2;
 #elif WSOLA_HAVE_NEON
    if (features & RETRO_SIMD_NEON)
@@ -501,11 +502,52 @@ static unsigned astretch_search(audio_stretch_t *s)
    return best;
 }
 
+#if WSOLA_HAVE_SSE2 && !defined(AUDIO_STRETCH_SCALAR)
+static void astretch_synthesize_8_sse2(audio_stretch_t *s, void *dst,
+      unsigned a, unsigned b)
+{
+   unsigned f;
+   const __m128i bias = _mm_set1_epi32(16384);
+   const int16_t *ring = (const int16_t*)s->ring;
+   int16_t *prev = (int16_t*)s->overlap;
+   /* The first frame has zero incoming weight. Copy it separately
+    * so both remaining Q15 weights fit in signed 16-bit lanes. */
+   memcpy(dst, prev, 16);
+   memcpy(prev, ring + b * 8, 16);
+   for (f = 1; f < s->hop; f++)
+   {
+      int w = ((const uint16_t*)s->window)[f];
+      __m128i weights = _mm_set1_epi32((w << 16) | (32768 - w));
+      __m128i x = _mm_loadu_si128((const __m128i*)(prev + f * 8));
+      __m128i y, lo, hi;
+      if (++a == s->capacity) a = 0;
+      if (++b == s->capacity) b = 0;
+      y = _mm_loadu_si128((const __m128i*)(ring + a * 8));
+      lo = _mm_madd_epi16(_mm_unpacklo_epi16(x, y), weights);
+      hi = _mm_madd_epi16(_mm_unpackhi_epi16(x, y), weights);
+      /* Add 16383 for negative sums to round ties away from zero. */
+      lo = _mm_add_epi32(lo, _mm_add_epi32(bias, _mm_srai_epi32(lo, 31)));
+      hi = _mm_add_epi32(hi, _mm_add_epi32(bias, _mm_srai_epi32(hi, 31)));
+      _mm_storeu_si128((__m128i*)((int16_t*)dst + f * 8),
+            _mm_packs_epi32(_mm_srai_epi32(lo, 15), _mm_srai_epi32(hi, 15)));
+      _mm_storeu_si128((__m128i*)(prev + f * 8),
+            _mm_loadu_si128((const __m128i*)(ring + b * 8)));
+   }
+}
+#endif
+
 static void astretch_synthesize(audio_stretch_t *s, void *dst, unsigned start)
 {
    unsigned f, c;
    unsigned a = astretch_index(s, start);
    unsigned b = astretch_index(s, start + s->hop);
+#if WSOLA_HAVE_SSE2 && !defined(AUDIO_STRETCH_SCALAR)
+   if (s->synth_sse2 && !s->is_float && s->channels == 8)
+   {
+      astretch_synthesize_8_sse2(s, dst, a, b);
+      return;
+   }
+#endif
    for (f = 0; f < s->hop; f++)
    {
       if (s->is_float)
@@ -571,7 +613,7 @@ audio_stretch_t *audio_stretch_new(unsigned rate, unsigned channels,
    s->search = channels == 1 ? p + capacity * sample
       : p + native_bytes + hop * sample;
    s->window = p + native_bytes + mirror_bytes + scratch_bytes;
-   astretch_select_correlation(s, cpu_features_get());
+   astretch_select_kernels(s, cpu_features_get());
    for (f = 0; f < hop; f++)
    {
       if (is_float) ((float*)s->window)[f] = (float)f / hop;
