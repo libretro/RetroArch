@@ -2761,12 +2761,16 @@ static int menu_cbs_init_bind_get_string_representation_compare_type(
       },
    };
 
-   for (i = 0; i < ARRAY_SIZE(info_list); i++)
+   /* Skip the range table for ordinary file and setting types. */
+   if (type >= MENU_SETTINGS_AUDIO_MIXER_STREAM_BEGIN)
    {
-      if (type >= info_list[i].min && type <= info_list[i].max)
+      for (i = 0; i < ARRAY_SIZE(info_list); i++)
       {
-         BIND_ACTION_GET_VALUE(cbs, info_list[i].cb);
-         return 0;
+         if (type >= info_list[i].min && type <= info_list[i].max)
+         {
+            BIND_ACTION_GET_VALUE(cbs, info_list[i].cb);
+            return 0;
+         }
       }
    }
 
