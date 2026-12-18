@@ -11658,8 +11658,14 @@ static void settings_lazy_free(void)
    settings_lazy_token      = NULL;
 }
 
-static rarch_setting_t *settings_lazy_learn(rarch_setting_t *list)
+static rarch_setting_t *settings_lazy_learn(rarch_setting_t *list,
+      const rarch_setting_info_t *info)
 {
+   /* Reuse spare capacity after the terminator for the second pass.
+    * A full list still works without any scratch allocation. */
+   uint32_t *hashes = (uint32_t*)(list + info->index);
+   size_t capacity = (info->size - info->index) * sizeof(*list) / sizeof(*hashes);
+   size_t cached = 0;
    rarch_setting_t *token;
    uint16_t counts[256] = {0};
    uint32_t i;
@@ -11685,7 +11691,10 @@ static rarch_setting_t *settings_lazy_learn(rarch_setting_t *list)
       }
       if (list[i].name && names < UINT16_MAX)
       {
-         counts[settings_lazy_hash(list[i].name) & 255]++;
+         uint32_t h = settings_lazy_hash(list[i].name);
+         if (names < capacity)
+            hashes[names] = h;
+         counts[h & 255]++;
          names++;
       }
    }
@@ -11725,7 +11734,8 @@ static rarch_setting_t *settings_lazy_learn(rarch_setting_t *list)
          settings_lazy_enum2b[slot] = (uint8_t)(k + 1);
       if (names && list[i].name)
       {
-         uint32_t h = settings_lazy_hash(list[i].name);
+         uint32_t h = cached < capacity
+               ? hashes[cached++] : settings_lazy_hash(list[i].name);
          settings_lazy_names[counts[h & 255]++] = (h & ~255u) | k;
          names--;
       }
@@ -23104,8 +23114,7 @@ static const setting_desc_t *settings_master_find(enum msg_hash_enums e)
 static rarch_setting_t *menu_setting_new_internal(rarch_setting_info_t *list_info)
 {
    unsigned i;
-   rarch_setting_t* resized_list        = NULL;
-      settings_t *settings                 = config_get_ptr();
+   settings_t *settings                 = config_get_ptr();
    const char *root                     = NULL;
    rarch_setting_t **list_ptr           = NULL;
    rarch_setting_t *list                = (rarch_setting_t*)
@@ -23135,17 +23144,6 @@ static rarch_setting_t *menu_setting_new_internal(rarch_setting_info_t *list_inf
 
    MENU_SETTING_INITIALIZE(list, list_info->index);
    list_info->index++;
-
-   /* flatten this array to save ourselves some kilobytes. */
-   resized_list = (rarch_setting_t*)realloc(list,
-         list_info->index * sizeof(rarch_setting_t));
-   if (!resized_list)
-   {
-      free(list);
-      return NULL;
-   }
-
-   list = resized_list;
 
    return list;
 }
@@ -23343,7 +23341,7 @@ rarch_setting_t *menu_setting_new(void)
     * The dumps run while the full list is still alive - the
     * displaylist dump resolves its settings through the cache and so
     * validates the lazy path against the full build every run. */
-   token = settings_lazy_learn(list);
+   token = settings_lazy_learn(list, &list_info);
 
 #if defined(RETROARCH_VALIDATION_DUMPS)
    /* Descriptor-index referee: for every enum-bearing entry the
