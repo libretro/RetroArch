@@ -131,6 +131,10 @@ static bool rec_media_shader(void *data, uintptr_t texture, unsigned source,
 static const float *rec_effect_vertex;
 static unsigned     rec_effect_vertices;
 static float        rec_effect_time;
+static unsigned rec_dust_draws;
+static const float *rec_dust_source;
+static float rec_dust_x;
+static unsigned rec_distinct_dust;
 static void rec_pipeline(gfx_display_ctx_draw_t *d, gfx_display_t *p,
       void *data, unsigned vd)
 {
@@ -141,6 +145,16 @@ static void rec_pipeline(gfx_display_ctx_draw_t *d, gfx_display_t *p,
    rec_effect_vertex   = ec ? ec->vertex : NULL;
    rec_effect_vertices = ec ? ec->vertices : 0;
    rec_effect_time     = p->effect_time;
+   if (ec && ec->vertices == GFX_DISPLAY_RIBBON_STAR_VERTICES)
+   {
+      const float *light = gfx_display_ribbon_data(p);
+      rec_dust_draws++;
+      rec_dust_source = ec->vertex;
+      if (light && light[4] != rec_dust_x)
+         rec_distinct_dust++;
+      if (light)
+         rec_dust_x = light[4];
+   }
 }
 
 static unsigned rec_bloom_calls, rec_bloom_deferred, rec_bloom_composites;
@@ -1081,18 +1095,26 @@ int main(void)
          {
             md.bloom = true;
             md.time = test_time;
+            rec_dust_draws = rec_distinct_dust = 0;
             gfx_display_mesh_draw(p_disp, NULL, vd, stars, &md);
             CHECK(rec_bloom_vertices == 4,
                   "inline bloom captures the sheet without sparkle boxes");
-            CHECK(rec_effect_vertices == stars->vertex_count,
-                  "the main pass still draws every sparkle");
+            CHECK(rec_effect_vertices == GFX_DISPLAY_RIBBON_STAR_VERTICES
+                  && rec_dust_draws == 7 && rec_distinct_dust == 7,
+                  "seven distinct fine-light cohorts follow the main ribbon");
+            CHECK(rec_dust_source == stars->positions + 8,
+                  "fine lights borrow the existing strip without copying geometry");
+            CHECK(gfx_display_ribbon_data(p_disp)[49 * 4 + 2] == md.color[3],
+                  "fine-light draws restore the main ribbon uniforms");
             rec_ctx.bloom_composite = rec_bloom_composite;
             gfx_display_mesh_draw(p_disp, NULL, vd, stars, &md);
             gfx_display_bloom_prepass(NULL, test_time);
             CHECK(rec_bloom_vertices == 4,
                   "deferred bloom also captures the sheet alone");
             md.vertex_count = 2;
+            rec_dust_draws = 0;
             gfx_display_mesh_draw(p_disp, NULL, vd, stars, &md);
+            CHECK(rec_dust_draws == 0, "sheet-only spans suppress all fine lights");
             gfx_display_bloom_prepass(NULL, test_time);
             CHECK(rec_bloom_vertices == 2,
                   "bloom respects a shorter caller-supplied span");

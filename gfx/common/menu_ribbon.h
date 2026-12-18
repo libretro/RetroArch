@@ -28,6 +28,7 @@ typedef struct menu_ribbon
    float data[MENU_RIBBON_UNIFORMS][4];
    menu_ribbon_particle_t particles[MENU_RIBBON_PARTICLES];
    uint32_t random;
+   uint32_t seed;
 } menu_ribbon_t;
 
 static INLINE float menu_ribbon_random(menu_ribbon_t *r)
@@ -104,6 +105,9 @@ static INLINE void menu_ribbon_spawn(menu_ribbon_t *r,
    p->x0    = position[0] / position[3];
    p->y0    = position[1] / position[3]
          + (menu_ribbon_random(r) - 0.5f) * 0.055f;
+   /* Follow the broad ribbon wave without evaluating its full surface
+    * for every light on every frame. Preserve the spawn position. */
+   p->y0 -= 0.12f * sinf(p->x0 * 1.3f + (float)(born * MENU_RIBBON_SPEED * 0.08));
    p->vx    = (menu_ribbon_random(r) - 0.40f) * 0.008f;
    p->vy    = (menu_ribbon_random(r) - 0.55f) * 0.010f;
    p->life  = 10.0f + menu_ribbon_random(r) * 18.0f;
@@ -123,7 +127,7 @@ static INLINE void menu_ribbon_update(menu_ribbon_t *r, double now,
    float (*data)[4] = r->data;
    if (!r->random)
    {
-      r->random    = 0x584d4233u;
+      r->random    = 0x584d4233u ^ r->seed;
       r->time      = 0.0;
       r->last_time = now;
       for (i = 0; i < MENU_RIBBON_PARTICLES; i++)
@@ -182,7 +186,8 @@ static INLINE void menu_ribbon_update(menu_ribbon_t *r, double now,
       data[1 + i][0] = p->x0 + p->vx * p->age
             + sway * 0.018f * (0.4f + p->depth);
       data[1 + i][1] = p->y0 + p->vy * p->age
-            + lift * 0.012f * (0.5f + p->depth);
+            + lift * 0.012f * (0.5f + p->depth)
+            + 0.12f * sinf(p->x0 * 1.3f + (float)(r->time * MENU_RIBBON_SPEED * 0.08));
       if (i % 8 == 3)
       {
          /* A few dim, broad lights supply the foreground depth. */
@@ -191,8 +196,8 @@ static INLINE void menu_ribbon_update(menu_ribbon_t *r, double now,
       }
       else if (!(i % 4))
       {
-         radius = 1.5f + 1.4f * p->depth + 3.8f * sparkle;
-         light  = 0.24f + 0.20f * p->depth + 1.4f * sparkle;
+         radius = 1.2f + 0.9f * p->depth + 1.8f * sparkle;
+         light  = 0.20f + 0.16f * p->depth + 0.9f * sparkle;
       }
       else
       {

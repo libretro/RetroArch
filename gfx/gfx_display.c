@@ -883,6 +883,11 @@ const gfx_display_mesh_t *gfx_display_mesh_fullscreen(void)
 /* The ribbon's state, kept for the display's life rather than
  * allocated on the first ribbon frame */
 static menu_ribbon_t gfx_display_ribbon_st;
+/* Fixed fine-light cohorts reuse the existing 50-vec4 shader interface. */
+#define GFX_DISPLAY_RIBBON_DUST_COHORTS 7
+static menu_ribbon_t gfx_display_ribbon_dust[GFX_DISPLAY_RIBBON_DUST_COHORTS];
+static gfx_display_mesh_t gfx_display_ribbon_dust_mesh;
+static uint32_t gfx_display_ribbon_dust_source;
 typedef char gfx_display_ribbon_bytes_check[
    (sizeof(gfx_display_ribbon_st.data) == GFX_DISPLAY_RIBBON_BYTES) ? 1 : -1];
 #endif
@@ -1001,6 +1006,56 @@ static void gfx_display_effects_make(gfx_display_ctx_driver_t *dispctx,
 
 /* An effect, drawn with the program the driver made of it: over the
  * background's draw state, with the effect's own geometry */
+/* Borrow the immutable light strip from its owning ribbon mesh. A separate
+ * identity lets drivers retain this view on the GPU; no geometry is copied.
+ * It is submitted synchronously and never outlives the source mesh. */
+static void gfx_display_ribbon_draw_dust(gfx_display_t *p_disp,
+      gfx_display_ctx_driver_t *dispctx, void *userdata, unsigned video_dims,
+      gfx_display_ctx_draw_t *draw, const gfx_display_mesh_t *mesh,
+      retro_time_t now)
+{
+   unsigned layer, i;
+   unsigned first = mesh->vertex_count - GFX_DISPLAY_RIBBON_STAR_VERTICES;
+   unsigned dims = gfx_display_output_dims(p_disp, video_dims);
+   float scale = (float)VIDEO_SCALE_H(dims) / 1080.0f;
+   scale = MIN(2.0f, MAX(0.5f, scale));
+   if (gfx_display_ribbon_dust_source != mesh->id)
+   {
+      gfx_display_ribbon_dust_mesh = *mesh;
+      gfx_display_ribbon_dust_mesh.vertices = mesh->vertices + first;
+      gfx_display_ribbon_dust_mesh.positions = mesh->positions + first * 2;
+      gfx_display_ribbon_dust_mesh.vertex_count = GFX_DISPLAY_RIBBON_STAR_VERTICES;
+      gfx_display_ribbon_dust_mesh.id = (uint32_t)retro_atomic_fetch_add_int(
+            &gfx_display_mesh_next_id, 1);
+      gfx_display_ribbon_dust_source = mesh->id;
+   }
+   p_disp->effect_mesh = &gfx_display_ribbon_dust_mesh;
+   p_disp->effect_vertices = GFX_DISPLAY_RIBBON_STAR_VERTICES;
+   for (layer = 0; layer < GFX_DISPLAY_RIBBON_DUST_COHORTS; layer++)
+   {
+      menu_ribbon_t *dust = &gfx_display_ribbon_dust[layer];
+      dust->seed = (layer + 1) * 0x9e3779b9u;
+      menu_ribbon_update(dust, now * 0.000001,
+            VIDEO_SCALE_W(dims), VIDEO_SCALE_H(dims), draw->color[3]);
+      /* Small full-resolution lights, rather than a second sheet bloom.
+       * Write into the uniforms consumed by this draw, without a staging copy. */
+      for (i = 0; i < MENU_RIBBON_PARTICLES; i++)
+      {
+         /* Keep the narrow bright core sampled at 720p/1080p. The shader's
+          * dim outer halo stays small, even at the 2x viewport scale cap. */
+         dust->data[1 + i][2] = (2.0f + 1.2f * dust->particles[i].depth) * scale;
+         dust->data[1 + i][3] *= 0.9f;
+      }
+      p_disp->ribbon = dust;
+      if (dispctx->draw_pipeline)
+         dispctx->draw_pipeline(draw, p_disp, userdata, video_dims);
+      gfx_display_draw(dispctx, draw, userdata, video_dims);
+   }
+   p_disp->ribbon = &gfx_display_ribbon_st;
+   p_disp->effect_mesh = mesh;
+   p_disp->effect_vertices = mesh->vertex_count;
+}
+
 static void gfx_display_mesh_draw_effect(gfx_display_t *p_disp,
       gfx_display_ctx_driver_t *dispctx, void *userdata,
       unsigned video_dims, const gfx_display_mesh_t *mesh,
@@ -1104,6 +1159,11 @@ static void gfx_display_mesh_draw_effect(gfx_display_t *p_disp,
    if (dispctx->draw_pipeline)
       dispctx->draw_pipeline(&draw, p_disp, userdata, video_dims);
    gfx_display_draw(dispctx, &draw, userdata, video_dims);
+   if ((flags & GFX_EFFECT_RIBBON) && mesh->id && mesh->vertices
+         && mesh->vertex_count > GFX_DISPLAY_RIBBON_STAR_VERTICES
+         && p_disp->effect_vertices == mesh->vertex_count)
+      gfx_display_ribbon_draw_dust(p_disp, dispctx, userdata, video_dims,
+            &draw, mesh, now);
    p_disp->effect_mesh = NULL;
 
 #endif
@@ -2050,6 +2110,9 @@ void gfx_display_free(void)
    gfx_display_t *p_disp       = &dispgfx_st;
 #ifdef HAVE_SHADERPIPELINE
    memset(&gfx_display_ribbon_st, 0, sizeof(gfx_display_ribbon_st));
+   memset(gfx_display_ribbon_dust, 0, sizeof(gfx_display_ribbon_dust));
+   memset(&gfx_display_ribbon_dust_mesh, 0, sizeof(gfx_display_ribbon_dust_mesh));
+   gfx_display_ribbon_dust_source = 0;
 #endif
    p_disp->ribbon = NULL;
    p_disp->bloom_mesh   = NULL;

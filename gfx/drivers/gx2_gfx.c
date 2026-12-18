@@ -444,8 +444,9 @@ static void gfx_display_wiiu_draw(gfx_display_ctx_draw_t *draw,
             : (fx->flags & GFX_EFFECT_MESH) ? 1 : 2)
       {
          case 0:
-            GX2DrawEx(GX2_PRIMITIVE_MODE_TRIANGLE_STRIP,
-                  draw->coords->vertices, 0, 1);
+            if (draw->coords->vertices)
+               GX2DrawEx(GX2_PRIMITIVE_MODE_TRIANGLE_STRIP,
+                     draw->coords->vertices, 0, 1);
             if (wiiu->ribbon_dust && wiiu->ribbon_vertices)
             {
                GX2SetShader(&ribbon_stars_shader);
@@ -645,9 +646,12 @@ static void gfx_display_wiiu_draw_pipeline(
             const float *ribbon            = gfx_display_ribbon_data(p_disp);
             unsigned first;
             if (     !mesh || !ribbon || !mesh->positions
-                  || mesh->vertex_count <= GFX_DISPLAY_RIBBON_STAR_VERTICES)
+                  || mesh->vertex_count < GFX_DISPLAY_RIBBON_STAR_VERTICES)
                return;
             first = mesh->vertex_count - GFX_DISPLAY_RIBBON_STAR_VERTICES;
+            /* A fine-light cohort has no sheet and new frame constants. */
+            if (!first)
+               wiiu->ribbon_vertices = 0;
             wiiu->ribbon_dust = p_disp->effect_vertices >= mesh->vertex_count;
             wiiu_mesh_positions(wiiu, mesh);
             if (wiiu->ribbon_dust && !wiiu->ribbon_vertices)
