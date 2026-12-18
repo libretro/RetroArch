@@ -22490,39 +22490,41 @@ void menu_setting_free(rarch_setting_t *setting)
 
 static rarch_setting_t *settings_lazy_get(unsigned k)
 {
-   settings_t *settings = config_get_ptr();
-   rarch_setting_t *sl       = NULL;
-   rarch_setting_t **lp      = NULL;
+   rarch_setting_t *sl;
    rarch_setting_info_t li;
-   rarch_setting_info_t *lip = NULL;
-   unsigned j;
+   unsigned start;
+
    if (k >= settings_lazy_nbuilders)
       return NULL;
    if (settings_lazy_lists[k])
       return settings_lazy_lists[k];
+
+   /* Reserve the span seen at startup plus its terminator. Builders
+    * still grow the list if the available settings have changed. */
+   start    = k ? settings_lazy_bounds[k - 1] : 0;
    li.index = 0;
-   li.size  = 32;
+   li.size  = settings_lazy_bounds[k] >= start
+         ? settings_lazy_bounds[k] - start + 1 : 32;
    if (!(sl = (rarch_setting_t*)malloc(li.size * sizeof(*sl))))
       return NULL;
-   for (j = 0; j < (unsigned)li.size; j++)
-   {
-      MENU_SETTING_INITIALIZE((&sl)[0], j);
-   }
-   setting_append_list(settings, k, &sl, &li, MENU_ENUM_LABEL_MAIN_MENU_STR);
-   lp  = &sl;
-   lip = &li;
-   if (!SETTINGS_LIST_APPEND(lp, lip))
+
+   setting_append_list(config_get_ptr(), k, &sl, &li, MENU_ENUM_LABEL_MAIN_MENU_STR);
+   if (li.index == li.size && !SETTINGS_LIST_APPEND_internal(&sl, &li))
    {
       free(sl);
       return NULL;
    }
    MENU_SETTING_INITIALIZE(sl, li.index);
    li.index++;
-   settings_lazy_lists[k] = (rarch_setting_t*)realloc(sl,
-         li.index * sizeof(*sl));
-   if (!settings_lazy_lists[k])
-      settings_lazy_lists[k] = sl;
-   return settings_lazy_lists[k];
+   if (li.index < li.size)
+   {
+      rarch_setting_t *trimmed = (rarch_setting_t*)realloc(sl,
+            li.index * sizeof(*sl));
+      if (trimmed)
+         sl = trimmed;
+   }
+   settings_lazy_lists[k] = sl;
+   return sl;
 }
 
 
@@ -23116,11 +23118,8 @@ static rarch_setting_t *menu_setting_new_internal(rarch_setting_info_t *list_inf
 
    root                                 = MENU_ENUM_LABEL_MAIN_MENU_STR;
 
-   for (i = 0; i < (unsigned)list_info->size; i++)
-   {
-      MENU_SETTING_INITIALIZE(list, i);
-   }
-
+   /* Each append writes a complete setting. Only the terminator
+    * needs separate initialization. */
    for (i = 0; i < ARRAY_SIZE(settings_build_registry); i++)
    {
       setting_append_list(settings, i, &list, list_info, root);
