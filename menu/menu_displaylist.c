@@ -9343,25 +9343,32 @@ static int menu_displaylist_parse_playlist_generic(
 }
 
 #ifdef HAVE_BLUETOOTH
+struct bluetooth_menu_devices
+{
+   file_list_t *list;
+   const char *label;
+   unsigned count;
+};
+
+static void bluetooth_append_device(void *userdata, const char *name)
+{
+   struct bluetooth_menu_devices *devices = (struct bluetooth_menu_devices*)userdata;
+   menu_entries_append(devices->list, name, devices->label,
+         MENU_ENUM_LABEL_CONNECT_BLUETOOTH, MENU_BLUETOOTH, 0, 0, NULL);
+   devices->count++;
+}
+
 /* The devices the last scan found - their places in the list are the
  * driver's numbers for them - or that none were; then a scan again. */
 static unsigned bluetooth_list_fill(file_list_t *list)
 {
-   unsigned i, count;
-   struct string_list *device_list = string_list_new();
-   const char *msg_connect_bluetooth =
-      msg_hash_to_str(MENU_ENUM_LABEL_CONNECT_BLUETOOTH);
-
-   if (!device_list)
-      return 0;
-   driver_bluetooth_get_devices(device_list);
-   for (i = 0; i < device_list->size; i++)
-      menu_entries_append(list,
-            device_list->elems[i].data, msg_connect_bluetooth,
-            MENU_ENUM_LABEL_CONNECT_BLUETOOTH,
-            MENU_BLUETOOTH, 0, 0, NULL);
+   struct bluetooth_menu_devices devices;
+   devices.list  = list;
+   devices.label = msg_hash_to_str(MENU_ENUM_LABEL_CONNECT_BLUETOOTH);
+   devices.count = 0;
+   driver_bluetooth_get_devices(bluetooth_append_device, &devices);
    /* never left empty: a list with nothing in it cannot be left */
-   if (device_list->size == 0)
+   if (!devices.count)
       menu_entries_append(list,
             msg_hash_to_str(MENU_ENUM_LABEL_VALUE_NO_BT_DEVICES_FOUND),
             MENU_ENUM_LABEL_NO_BT_DEVICES_FOUND_STR,
@@ -9372,9 +9379,7 @@ static unsigned bluetooth_list_fill(file_list_t *list)
          MENU_ENUM_LABEL_BLUETOOTH_SCAN_STR,
          MENU_ENUM_LABEL_BLUETOOTH_SCAN,
          0, 0, 0, NULL);
-   count = (unsigned)device_list->size + (device_list->size ? 1 : 2);
-   string_list_free(device_list);
-   return count;
+   return devices.count ? devices.count + 1 : 2;
 }
 
 static void bluetooth_scan_callback(retro_task_t *task,

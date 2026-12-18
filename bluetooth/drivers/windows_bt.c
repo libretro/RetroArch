@@ -45,7 +45,6 @@
 
 #include <boolean.h>
 #include <compat/strl.h>
-#include <lists/string_list.h>
 #include <retro_atomic.h>
 #include <rthreads/rthreads.h>
 
@@ -525,13 +524,12 @@ static bool winbt_adapter_generic(void *data)
    return bt && retro_atomic_load_acquire_int(&bt->generic);
 }
 
-static void winbt_get_devices(void *data, struct string_list *list)
+static void winbt_get_devices(void *data,
+      bluetooth_device_cb_t visit, void *userdata)
 {
    winbt_t *bt = (winbt_t*)data;
-   union string_list_elem_attr attr;
    unsigned i;
 
-   attr.i = 0;
    if (!bt)
       return;
    for (i = 0; i < bt->count; i++)
@@ -543,7 +541,7 @@ static void winbt_get_devices(void *data, struct string_list *list)
       /* one that has not said its name yet: by its address */
       if (!name[0])
          winbt_device_get_sublabel(bt, name, i, sizeof(name));
-      string_list_append(list, name, attr);
+      visit(userdata, name);
    }
 }
 

@@ -19,7 +19,7 @@
 
 #include <boolean.h>
 #include <retro_common_api.h>
-#include <lists/string_list.h>
+#include <stddef.h>
 
 RETRO_BEGIN_DECLS
 
@@ -31,6 +31,10 @@ enum rarch_bluetooth_ctl_state
    RARCH_BLUETOOTH_CTL_FIND_DRIVER,
    RARCH_BLUETOOTH_CTL_INIT
 };
+
+/* Called synchronously in driver index order. The name is valid
+ * only for the duration of the callback. */
+typedef void (*bluetooth_device_cb_t)(void *userdata, const char *name);
 
 typedef struct bluetooth_driver
 {
@@ -45,7 +49,7 @@ typedef struct bluetooth_driver
     * itself). end is always called once after a begin. */
    void (*scan_begin)(void *data);
    void (*scan_end)(void *data);
-   void (*get_devices)(void *data, struct string_list *list);
+   void (*get_devices)(void *data, bluetooth_device_cb_t visit, void *userdata);
    bool (*device_is_connected)(void *data, unsigned i);
    void (*device_get_sublabel)(void *data, char *s, unsigned i, size_t len);
    bool (*connect_device)(void *data, unsigned i);
@@ -111,7 +115,7 @@ void driver_bluetooth_scan_end(struct bluetooth_hold *hold);
 bool driver_bluetooth_scan_done(struct bluetooth_hold *hold);
 bool driver_bluetooth_adapter_generic(void);
 
-void driver_bluetooth_get_devices(struct string_list *list);
+void driver_bluetooth_get_devices(bluetooth_device_cb_t visit, void *userdata);
 
 bool driver_bluetooth_device_is_connected(unsigned i);
 

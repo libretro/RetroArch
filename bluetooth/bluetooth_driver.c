@@ -132,13 +132,14 @@ bool driver_bluetooth_adapter_generic(void)
            &&  bt_st->drv->adapter_generic(bt_st->data);
 }
 
-void driver_bluetooth_get_devices(struct string_list* devices)
+void driver_bluetooth_get_devices(bluetooth_device_cb_t visit,
+      void *userdata)
 {
    bluetooth_driver_state_t *bt_st = &bluetooth_driver_st;
    if (     bt_st
         &&  bt_st->active
-        &&  bt_st->drv->get_devices )
-      bt_st->drv->get_devices(bt_st->data, devices);
+        &&  visit && bt_st->drv->get_devices)
+      bt_st->drv->get_devices(bt_st->data, visit, userdata);
 }
 
 bool driver_bluetooth_device_is_connected(unsigned i)

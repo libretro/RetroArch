@@ -557,13 +557,10 @@ static void bluez_scan_end(void *data)
 }
 
 static void bluez_get_devices(void *data,
-      struct string_list* devices_string_list)
+      bluetooth_device_cb_t visit, void *userdata)
 {
    unsigned i;
-   union string_list_elem_attr attr;
    bluez_t *bluez = (bluez_t*)data;
-
-   attr.i = 0;
 
    if (!bluez->devices)
       return;
@@ -572,7 +569,7 @@ static void bluez_get_devices(void *data,
    {
       char device[64];
       strlcpy(device, bluez->devices->data[i].name, sizeof(device));
-      string_list_append(devices_string_list, device, attr);
+      visit(userdata, device);
    }
 }
 

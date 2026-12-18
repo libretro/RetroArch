@@ -13,6 +13,7 @@
  */
 
 #include <compat/strl.h>
+#include <lists/string_list.h>
 #include <configuration.h>
 #include <string.h>
 
@@ -139,15 +140,13 @@ static void bluetoothctl_scan_end(void *data)
    pclose(dev_file);
 }
 
-static void bluetoothctl_get_devices(void *data, struct string_list* devices)
+static void bluetoothctl_get_devices(void *data,
+      bluetooth_device_cb_t visit, void *userdata)
 {
    unsigned i;
-   union string_list_elem_attr attr;
    bluetoothctl_t *btctl = (bluetoothctl_t*) data;
 
-   attr.i = 0;
-
-   if (!btctl->lines || !devices)
+   if (!btctl->lines)
       return;
 
    for (i = 0; i < btctl->lines->size; i++)
@@ -160,7 +159,7 @@ static void bluetoothctl_get_devices(void *data, struct string_list* devices)
        *     'Device (mac address) (device name)'
        */
       strlcpy(device, line + 25, sizeof(device));
-      string_list_append(devices, device, attr);
+      visit(userdata, device);
    }
 }
 
