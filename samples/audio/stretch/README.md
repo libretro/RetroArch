@@ -45,7 +45,10 @@ Both formats select scalar, SSE2 or NEON correlation at stream creation.
 Integer searches also select AVX2 when supported by the CPU and OS.
 On AVX hosts, float searches can score two adjacent windows in parallel,
 using one 128-bit half per window to preserve SSE2 accumulation order.
-The nominal window and unpaired candidates use the single-window routine.
+GCC 6+ and Clang 10+ builds can select four windows at runtime on AVX-512
+hosts. Clang fast-math builds retain the two-window path to avoid rounding
+differences. The nominal window and unpaired candidates use the single-window
+routine.
 
 Fractional source advance is Q32 with rounding error at most half a Q32 unit
 per hop. Scheduling follows the nominal position, not the correlation offset,

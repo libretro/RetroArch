@@ -24,7 +24,7 @@ struct audio_stretch
    unsigned channels, hop, radius, capacity, head, count, next;
    unsigned pending, read, tail_end, tail_read;
    uint32_t fraction, search_channels;
-   bool is_float, started, draining, source_gap, gap_reported, pair_avx;
+   bool is_float, started, draining, source_gap, gap_reported, pair_avx, quad_avx512;
    size_t bytes, frame_bytes;
    void *ring, *overlap, *output, *reference, *search, *window;
    union
@@ -94,11 +94,70 @@ static AUDIO_SIMD_BASE int64_t astretch_corr_i_scalar(const int16_t *a,
 
 #ifdef ASTRETCH_AVX2_TARGET
 #include <immintrin.h>
+static INLINE void astretch_scores(const float *a, const float *b,
+      unsigned i, unsigned n, double ae, const float *dots,
+      const float *energies, double *scores, unsigned count)
+{
+   unsigned k;
+   for (k = 0; k < count; k++)
+   {
+      unsigned j, p = 4 * k;
+      double dot = (double)dots[p] + dots[p + 1] + dots[p + 2] + dots[p + 3];
+      double be = (double)energies[p] + energies[p + 1] + energies[p + 2] + energies[p + 3];
+      for (j = i; j < n; j++)
+      {
+         double x = a[j], y = b[j + k];
+         dot += x * y;
+         be += y * y;
+      }
+      scores[k] = dot / sqrt(ae * be + 1.0e-30);
+   }
+}
+
+/* Match the baseline kernel's multiply-add contraction. Clang fast-math
+ * can change the four-window scores even with a local contract pragma. */
+#if defined(__GNUC__) && !defined(__clang__) && __GNUC__ >= 6
+#ifdef __FMA__
+#define ASTRETCH_AVX512_TARGET __attribute__((target("avx512f")))
+#else
+#define ASTRETCH_AVX512_TARGET __attribute__((target("avx512f"), optimize("fp-contract=off")))
+#endif
+#elif defined(__clang__) && __clang_major__ >= 10 && !defined(__FAST_MATH__)
+#define ASTRETCH_AVX512_TARGET __attribute__((target("avx512f")))
+#endif
+
+#ifdef ASTRETCH_AVX512_TARGET
+static ASTRETCH_AVX512_TARGET void astretch_quad_avx512(const float *a,
+      const float *b, unsigned n, double ae, double scores[4])
+{
+#ifdef __clang__
+#pragma clang fp contract(off)
+#endif
+   unsigned i = 0;
+   float dots[16], energies[16];
+   __m512 vd = _mm512_setzero_ps(), ve = _mm512_setzero_ps();
+   const __m512i lanes = _mm512_setr_epi32(0, 1, 2, 3, 1, 2, 3, 4,
+         2, 3, 4, 5, 3, 4, 5, 6);
+   for (; i + 4 <= n; i += 4)
+   {
+      /* Four overlapping windows need only seven readable samples. */
+      __m512 x = _mm512_broadcast_f32x4(_mm_loadu_ps(a + i));
+      __m512 y = _mm512_permutexvar_ps(lanes,
+            _mm512_maskz_loadu_ps(0x7f, b + i));
+      vd = _mm512_add_ps(vd, _mm512_mul_ps(x, y));
+      ve = _mm512_add_ps(ve, _mm512_mul_ps(y, y));
+   }
+   _mm512_storeu_ps(dots, vd);
+   _mm512_storeu_ps(energies, ve);
+   astretch_scores(a, b, i, n, ae, dots, energies, scores, 4);
+}
+#endif
+
 /* Each half scores one adjacent window in the same order as SSE2. */
 static ASTRETCH_AVX_TARGET void astretch_pair_avx(const float *a,
       const float *b, unsigned n, double ae, double scores[2])
 {
-   unsigned i = 0, k;
+   unsigned i = 0;
    float dots[8], energies[8];
    __m256 vd = _mm256_setzero_ps(), ve = _mm256_setzero_ps();
    for (; i + 4 <= n; i += 4)
@@ -112,19 +171,7 @@ static ASTRETCH_AVX_TARGET void astretch_pair_avx(const float *a,
    }
    _mm256_storeu_ps(dots, vd);
    _mm256_storeu_ps(energies, ve);
-   for (k = 0; k < 2; k++)
-   {
-      unsigned j, p = 4 * k;
-      double dot = (double)dots[p] + dots[p + 1] + dots[p + 2] + dots[p + 3];
-      double be = (double)energies[p] + energies[p + 1] + energies[p + 2] + energies[p + 3];
-      for (j = i; j < n; j++)
-      {
-         double x = a[j], y = b[j + k];
-         dot += x * y;
-         be += y * y;
-      }
-      scores[k] = dot / sqrt(ae * be + 1.0e-30);
-   }
+   astretch_scores(a, b, i, n, ae, dots, energies, scores, 2);
 }
 
 static ASTRETCH_AVX2_TARGET int64_t astretch_corr_i_avx2(const int16_t *a,
@@ -200,6 +247,9 @@ static void astretch_select_correlation(audio_stretch_t *s, uint64_t features)
    (void)features;
 #ifdef ASTRETCH_AVX_TARGET
    s->pair_avx = (features & RETRO_SIMD_AVX) != 0;
+#ifdef ASTRETCH_AVX512_TARGET
+   s->quad_avx512 = (features & RETRO_SIMD_AVX512) != 0;
+#endif
 #endif
 #if !defined(AUDIO_STRETCH_SCALAR)
 #if WSOLA_HAVE_SSE2
@@ -331,13 +381,23 @@ static unsigned astretch_search(audio_stretch_t *s)
             (const float*)seed, s->hop, energy_f);
       for (candidate = begin; candidate <= end; candidate++, window++)
       {
-         double scores[2];
+         double scores[4];
          unsigned k, count = 1;
          if (candidate == wrap)
             window = (const float*)s->ring;
          if (candidate == s->next)
             continue;
 #ifdef ASTRETCH_AVX_TARGET
+#ifdef ASTRETCH_AVX512_TARGET
+         if (s->quad_avx512 && end - candidate >= 3
+               && wrap - candidate > 3 && s->next - candidate > 3)
+         {
+            astretch_quad_avx512((const float*)reference, window, s->hop,
+                  energy_f, scores);
+            count = 4;
+         }
+         else
+#endif
          if (s->pair_avx && candidate < end && candidate + 1 != wrap
                && candidate + 1 != s->next)
          {

@@ -107,10 +107,10 @@ static void check_energy_roots(void)
 }
 
 #ifdef ASTRETCH_AVX_TARGET
-static void check_float_pairs(void)
+static void check_float_batches(void)
 {
    audio_stretch_t state;
-   float a[513], b[514];
+   float a[513], b[516];
    unsigned i, n, k;
    uint64_t features = cpu_features_get();
    state.is_float = true;
@@ -120,6 +120,10 @@ static void check_float_pairs(void)
    astretch_select_correlation(&state, features);
    if (state.pair_avx != ((features & RETRO_SIMD_AVX) != 0))
       failures++;
+#ifdef ASTRETCH_AVX512_TARGET
+   if (state.quad_avx512 != ((features & RETRO_SIMD_AVX512) != 0))
+      failures++;
+#endif
    if (!state.pair_avx)
       return;
    for (i = 0; i < 513; i++)
@@ -128,13 +132,24 @@ static void check_float_pairs(void)
       b[i] = sample_value(4, i) / 32768.0f;
    }
    b[513] = -1.0f;
+   b[514] = 0.125f;
+   b[515] = 0.75f;
    for (n = 1; n <= 512; n++)
    {
-      double scores[2];
+      double scores[4];
       astretch_pair_avx(a + 1, b + 1, n, 17.0, scores);
       for (k = 0; k < 2; k++)
          if (scores[k] != wsola_corr_sse2(a + 1, b + 1 + k, n, 17.0))
             failures++;
+#ifdef ASTRETCH_AVX512_TARGET
+      if (state.quad_avx512)
+      {
+         astretch_quad_avx512(a + 1, b + 1, n, 17.0, scores);
+         for (k = 0; k < 4; k++)
+            if (scores[k] != wsola_corr_sse2(a + 1, b + 1 + k, n, 17.0))
+               failures++;
+      }
+#endif
    }
 }
 #endif
@@ -258,7 +273,7 @@ int main(void)
    unsigned r, ch, lane, head, next, pattern, f, c;
    check_energy_roots();
 #ifdef ASTRETCH_AVX_TARGET
-   check_float_pairs();
+   check_float_batches();
 #endif
    correlation_oracle();
    check_seed_at_wrap();
