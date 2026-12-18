@@ -1560,10 +1560,12 @@ static void check_borrowed_surround_remap(void)
    float samples[11 * 7], compact_f[6 * 7];
    static const unsigned from[] = { AUDIO_LAYOUT_7POINT1, AUDIO_LAYOUT_7POINT1,
       AUDIO_LAYOUT_7POINT1, AUDIO_LAYOUT_5POINT1, AUDIO_LAYOUT_5POINT1_SURROUND,
-      AUDIO_LAYOUT_5POINT1, AUDIO_LAYOUT_5POINT1_SURROUND };
+      AUDIO_LAYOUT_5POINT1, AUDIO_LAYOUT_5POINT1_SURROUND,
+      AUDIO_LAYOUT_QUAD, AUDIO_LAYOUT_QUAD, AUDIO_LAYOUT_QUAD };
    static const unsigned to[] = { AUDIO_LAYOUT_5POINT1, AUDIO_LAYOUT_5POINT1_SURROUND,
       AUDIO_LAYOUT_QUAD, AUDIO_LAYOUT_QUAD, AUDIO_LAYOUT_QUAD,
-      AUDIO_LAYOUT_7POINT1, AUDIO_LAYOUT_7POINT1 };
+      AUDIO_LAYOUT_7POINT1, AUDIO_LAYOUT_7POINT1,
+      AUDIO_LAYOUT_5POINT1, AUDIO_LAYOUT_5POINT1_SURROUND, AUDIO_LAYOUT_7POINT1 };
    unsigned mode, i;
    for (i = 0; i < ARRAY_SIZE(pcm); i++)
    {
@@ -1607,7 +1609,9 @@ static void check_borrowed_surround_remap(void)
       for (i = 0; i < 7 * ch; i++)
       {
          unsigned pos = i / ch * width + i % ch + 2;
-         if (!packed && from[route] != AUDIO_LAYOUT_5POINT1 && i % ch >= ch - 2)
+         if (!packed && from[route] == AUDIO_LAYOUT_QUAD)
+            pos += 2;
+         else if (!packed && from[route] != AUDIO_LAYOUT_5POINT1 && i % ch >= ch - 2)
             pos = i / ch * width + 9 + i % ch - (ch - 2);
          compact_i[i] = pcm[pos];
          compact_f[i] = samples[pos];

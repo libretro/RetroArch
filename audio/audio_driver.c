@@ -1951,7 +1951,9 @@ static INLINE bool audio_driver_can_borrow_extras(const audio_driver_state_t *st
    return audio_driver_has_quad_pairs(st) ||
          audio_driver_has_full_layout(st, st->out_layout, st->out_channels) ||
          (!st->virtualize &&
-          (audio_driver_51_to_71_pair(st->extra.channels, st->out_channels,
+          (audio_driver_extra_prefix(st->extra.channels, st->out_channels,
+                st->extra.positions, st->out_layout) == 4 ||
+           audio_driver_51_to_71_pair(st->extra.channels, st->out_channels,
                 st->extra.positions, st->out_layout) ||
            audio_driver_is_71_to_51(st->extra.channels, st->out_channels,
                 st->extra.positions, st->out_layout) ||
@@ -4735,7 +4737,7 @@ static unsigned audio_driver_extra_prefix(unsigned ch, unsigned och,
    return 2;
 }
 
-static INLINE bool audio_driver_copy_matching_extra(void *dev, const void *input,
+static INLINE bool audio_driver_copy_matching_extra(void *dev, audio_driver_state_t *st,
       size_t first, size_t frames, size_t sample, unsigned ch, unsigned och,
       uint32_t positions, uint32_t layout)
 {
@@ -4745,7 +4747,22 @@ static INLINE bool audio_driver_copy_matching_extra(void *dev, const void *input
       return false;
    if (!frames)
       return true;
-   src = (const uint8_t*)input + first * ch * sample;
+   if (prefix == 4)
+   {
+      const struct audio_record_source *core = audio_driver_extra_source(st);
+      if (core && core->borrow_extras)
+      {
+         /* Quad supplies only the rear pair. Leave generated speakers intact. */
+         src = (const uint8_t*)core->data +
+               (first * core->channels + audio_driver_first_extra(core)) * sample;
+         audio_copy_strided_pair((uint8_t*)dev + prefix * sample, och * sample,
+               src, core->channels * sample, 2 * sample, frames);
+         return true;
+      }
+   }
+   src = sample == sizeof(float) ? (const uint8_t*)st->extra.read_f
+                                 : (const uint8_t*)st->extra.read_i;
+   src += first * ch * sample;
    /* Keep memcpy widths constant even when this helper is not inlined. */
    switch (ch * sample)
    {
@@ -4759,8 +4776,8 @@ static INLINE bool audio_driver_copy_matching_extra(void *dev, const void *input
    return true;
 }
 
-/* Surround remaps read FC/LFE first. The last pair may be separated
- * from the rest by unused canonical speaker slots. */
+/* Quad starts at its rear pair, other surround layouts at FC/LFE.
+ * The last pair may be separated by unused canonical speaker slots. */
 struct audio_surround_view
 {
    const int16_t *pcm;
@@ -4778,11 +4795,12 @@ static INLINE struct audio_surround_view audio_driver_surround_view(audio_driver
    v.stride  = st->extra.channels;
    if (core && core->borrow_extras)
    {
+      unsigned start = audio_driver_first_extra(core);
       v.stride = core->channels;
       if (core->floating)
-         v.samples = (const float*)core->data + 2;
+         v.samples = (const float*)core->data + start;
       else
-         v.pcm = (const int16_t*)core->data + 2;
+         v.pcm = (const int16_t*)core->data + start;
    }
    v.last = audio_driver_last_pair(core, st->extra.channels, v.stride);
    return v;
@@ -4833,9 +4851,10 @@ static void audio_driver_extra_merge_layout_f32(audio_driver_state_t *audio_st,
       unsigned prefix = audio_driver_extra_prefix(ch, och, pos, dev_layout);
       if (prefix)
       {
+         struct audio_surround_view vsrc = audio_driver_surround_view(audio_st);
          for (f = 0; f < frames; f++)
          {
-            const int16_t *src = audio_st->extra.read_i + (first + f) * ch;
+            const int16_t *src = vsrc.pcm + (first + f) * vsrc.stride;
             float *out = dev + f * och + prefix;
             for (k = 0; k < ch; k++)
                out[k] = src[k] * (1.0f / 32768.0f);
@@ -4859,7 +4878,7 @@ static void audio_driver_extra_merge_layout_f32(audio_driver_state_t *audio_st,
       }
    }
    if (!audio_st->extra.read_int16 && (audio_driver_copy_matching_extra(dev,
-            audio_st->extra.read_f, first, frames, sizeof(float), ch, och, pos, dev_layout)
+            audio_st, first, frames, sizeof(float), ch, och, pos, dev_layout)
          || audio_driver_copy_51_to_71(dev, audio_st,
             first, frames, sizeof(float), ch, och, pos, dev_layout)))
       return;
@@ -5009,7 +5028,7 @@ static void audio_driver_extra_merge_s16(audio_driver_state_t *audio_st,
    int dst[11], srcslot[11];
    unsigned n = 0, bit, k;
    size_t f;
-   if (audio_driver_copy_matching_extra(dev, audio_st->extra.read_i,
+   if (audio_driver_copy_matching_extra(dev, audio_st,
             first, frames, sizeof(int16_t), ch, och, pos, dev_layout)
          || audio_driver_copy_51_to_71(dev, audio_st,
             first, frames, sizeof(int16_t), ch, och, pos, dev_layout))
