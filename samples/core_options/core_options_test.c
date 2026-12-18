@@ -2,7 +2,7 @@
  *
  * core_option_manager.c is linked as shipped against the real
  * libretro-common config_file, string_list and nested_list.
- * string_list_append is wrapped (--wrap) so a test can make the
+ * string_list_append_alloc is wrapped (--wrap) so a test can make the
  * Nth append fail and check that the manager refuses the options
  * cleanly - no write outside a list, no leak - under ASan. */
 
@@ -49,34 +49,20 @@ void ui_companion_driver_notify_core_options(void) { notified++; }
 
 /* --- the failing append ------------------------------------------- */
 
-bool __real_string_list_append(struct string_list *list, const char *elem,
+char *__real_string_list_append_alloc(struct string_list *list, size_t len,
       union string_list_elem_attr attr);
 
 /* 0: never fail; N: the Nth append from now fails */
 static unsigned append_fail_at;
 static unsigned append_calls;
 
-bool __wrap_string_list_append(struct string_list *list, const char *elem,
+char *__wrap_string_list_append_alloc(struct string_list *list, size_t len,
       union string_list_elem_attr attr)
 {
    append_calls++;
    if (append_fail_at && append_calls == append_fail_at)
-      return false;
-   return __real_string_list_append(list, elem, attr);
-}
-
-/* Count copies of the fixture's distinct labels alongside value appends.
- * Other strdup calls belong to configuration and map setup. */
-char *__real_strdup(const char *s);
-char *__wrap_strdup(const char *s)
-{
-   if (!strcmp(s, "Double") || !strcmp(s, "ON") || !strcmp(s, "OFF"))
-   {
-      append_calls++;
-      if (append_fail_at && append_calls == append_fail_at)
-         return NULL;
-   }
-   return __real_strdup(s);
+      return NULL;
+   return __real_string_list_append_alloc(list, len, attr);
 }
 
 static void fail_append(unsigned n)
@@ -183,9 +169,9 @@ static void t_v2(void)
    {
       CHECK(opt->opts[i].vals->size == 3, "t_res value count");
       CHECK(opt->opts[i].vals->cap == 3, "t_res reserves only the defined slots");
-      CHECK(!opt->opts[i].vals->elems[0].userdata
-            && opt->opts[i].vals->elems[1].userdata
-            && !opt->opts[i].vals->elems[2].userdata, "only custom labels are copied");
+      CHECK(core_option_value_label(&opt->opts[i], 1)
+            == opt->opts[i].vals->elems[1].data + sizeof("640x480"),
+            "custom label follows the owned value");
       CHECK(core_option_value_label(&opt->opts[i], 0) == opt->opts[i].vals->elems[0].data
             && core_option_value_label(&opt->opts[i], 2) == opt->opts[i].vals->elems[2].data,
             "t_res borrows values before and after the custom label");
@@ -231,7 +217,7 @@ static void t_v2_append_failures(void)
    unsigned n, total;
    core_option_manager_t *opt;
 
-   printf("   v2: every value append and label copy failing in turn\n");
+   printf("   v2: every value/label allocation failing in turn\n");
    build_v2();
    write_conf("");
 

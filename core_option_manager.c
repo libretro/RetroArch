@@ -685,14 +685,14 @@ static const char *core_option_manager_parse_value_label(
    const char *label = (value_label && *value_label)
          ? value_label : value;
    if (!label || !*label)
-      return NULL;
+      return value;
    /* Any label starting with a digit (or +/-)
     * cannot be a boolean string, and requires
     * no further processing */
    if (     ISDIGIT((unsigned char)*label)
          || (*label == '+')
          || (*label == '-'))
-      return label;
+      return label == value || string_is_equal(label, value) ? value : label;
 
    /* Core devs have a habit of using arbitrary
     * strings to label boolean values (i.e. enabled,
@@ -724,7 +724,8 @@ static const char *core_option_manager_parse_value_label(
          || string_is_equal_noncase(label, msg_hash_to_str(MENU_ENUM_LABEL_VALUE_FALSE)))
       label = msg_hash_to_str(MENU_ENUM_LABEL_VALUE_OFF);
 
-   return label;
+   return !label || !*label || label == value || string_is_equal(label, value)
+         ? value : label;
 }
 
 /* Returns the start of the value list of a legacy
@@ -769,26 +770,6 @@ static struct string_list *core_option_manager_new_list(size_t count)
       return NULL;
    }
    return list;
-}
-
-/* Each value carries its display string. Normalized ON/OFF labels
- * live in static translation tables. Only explicit, distinct core
- * labels need a copy, owned by the v2 value list via userdata.
- * Packed legacy lists have no explicit labels and own no userdata. */
-static bool core_option_manager_set_label(struct string_list_elem *elem,
-      const char *value, const char *label)
-{
-   const char *display = core_option_manager_parse_value_label(value, label);
-   if (!display || !*display || display == value || string_is_equal(display, value))
-      display = elem->data;
-   else if (display == label)
-   {
-      if (!(elem->userdata = strdup(display)))
-         return false;
-      display = (const char*)elem->userdata;
-   }
-   elem->attr.str = display;
-   return true;
 }
 
 /* Keep the key and description in one allocation. A legacy description
@@ -863,8 +844,9 @@ static bool core_option_manager_parse_variable(
    {
       const char *value = option->vals->elems[i].data;
       val_hashes[i]     = core_option_manager_hash_string(value);
-      if (!core_option_manager_set_label(&option->vals->elems[i], value, NULL))
-         return false;
+      /* Legacy labels are the packed value or a static translation. */
+      option->vals->elems[i].attr.str =
+            core_option_manager_parse_value_label(value, NULL);
    }
 
    /* Legacy core option interface always uses first
@@ -1133,19 +1115,31 @@ static bool core_option_manager_parse_option(
    for (i = 0; i < num_vals; i++)
    {
       const char *value       = values[i].value;
-      const char *value_label = values[i].label;
+      const char *display     = core_option_manager_parse_value_label(
+            value, values[i].label);
+      const char *end;
+      size_t value_size, label_size = 0;
+      char *data;
 
-      /* Append value string
-       * > We know that 'value' is always valid */
-      if (!string_list_append(option->vals, value, attr))
+      /* The hash scan includes the terminator. Keep a distinct core
+       * label after the value and borrow static ON/OFF translations. */
+      val_hashes[i] = core_option_manager_hash_end(value, &end);
+      value_size    = (size_t)(end - value);
+      if (display == value)
+         display = NULL;
+      else if (display == values[i].label)
+         label_size = strlen(display) + 1;
+
+      if (label_size > SIZE_MAX - value_size)
          return false;
-
-      /* > Set value hash */
-      val_hashes[i] = core_option_manager_hash_string(value);
-
-      if (!core_option_manager_set_label(&option->vals->elems[i],
-               value, value_label))
+      data = string_list_append_alloc(option->vals,
+            value_size + label_size - 1, attr);
+      if (!data)
          return false;
+      memcpy(data, value, value_size);
+      if (label_size)
+         display = (const char*)memcpy(data + value_size, display, label_size);
+      option->vals->elems[i].attr.str = display ? display : data;
 
       /* Check whether this value is the default setting */
       if (option_def->default_value && *option_def->default_value)
