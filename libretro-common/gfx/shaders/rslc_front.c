@@ -337,11 +337,11 @@ static bool rslc_lex_next(struct rslc_lex *l, struct rslc_tok *t)
       struct rslc_sym *sym;
       const char      *s   = l->src + start;
       const char      *end = l->src + l->len;
-      uint32_t         h   = 2166136261u; /* FNV-1a, as rslc_hash */
+      uint32_t         h   = RSLC_FNV_OFFSET;
       do
       {
-         h ^= (uint8_t)*s++;
-         h *= 16777619u;
+         h = RSLC_FNV_STEP(h, *s);
+         s++;
       } while (s < end && rslc_is_ident(*s));
       l->pos = (size_t)(s - l->src);
       sym    = rslc_sym_hashed(l->c, l->src + start, l->pos - start, h);
@@ -3333,7 +3333,16 @@ static bool rslc_p_seed_builtins(struct rslc_parser *p)
    unsigned i;
    for (i = 0; i < sizeof(rslc_bsigs) / sizeof(rslc_bsigs[0]); i++)
    {
-      struct rslc_sym *s = rslc_sym(p->c, rslc_bsigs[i].name, strlen(rslc_bsigs[i].name));
+      const char *name = rslc_bsigs[i].name;
+      const char *end = name;
+      uint32_t h = RSLC_FNV_OFFSET;
+      struct rslc_sym *s;
+      while (*end)
+      {
+         h = RSLC_FNV_STEP(h, *end);
+         end++;
+      }
+      s = rslc_sym_hashed(p->c, name, end - name, h);
       if (!s)
          return false;
       s->bfn = rslc_bsigs[i].id;

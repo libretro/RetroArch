@@ -793,6 +793,9 @@ void  rslc_scratch_release(struct rslc_ctx *c, const struct rslc_mark *m);
 const char      *rslc_tok_text(const struct rslc_ctx *c, const struct rslc_tok *t);
 struct rslc_sym *rslc_tok_sym(const struct rslc_ctx *c, const struct rslc_tok *t);
 
+#define RSLC_FNV_OFFSET 2166136261u
+#define RSLC_FNV_STEP(h, ch) (((h) ^ (uint8_t)(ch)) * 16777619u)
+
 /* Intern.  rslc_sym returns the record for a spelling, creating it on
  * first sight; rslc_intern is the string of that record.  NULL on
  * arena exhaustion. */

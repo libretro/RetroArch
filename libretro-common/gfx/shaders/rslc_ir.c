@@ -287,9 +287,6 @@ struct rslc_sym *rslc_tok_sym(const struct rslc_ctx *c, const struct rslc_tok *t
 
 /* Intern */
 
-#define RSLC_FNV_OFFSET 2166136261u
-#define RSLC_FNV_STEP(h, ch) (((h) ^ (uint8_t)(ch)) * 16777619u)
-
 uint32_t rslc_hash(const char *s, size_t len)
 {
    /* FNV-1a */
