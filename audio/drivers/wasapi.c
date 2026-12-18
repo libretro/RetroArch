@@ -2959,7 +2959,8 @@ static ssize_t wasapi_write_ac3(wasapi_t *w, const void *data, size_t len)
             HRESULT hr = wasapi_drain_exclusive(w, 0);
             if (FAILED(hr))
                return done ? (ssize_t)(done * w->ac3_frame_size) : -1;
-            room = wasapi_ring_room(w);
+            if (hr == S_OK)
+               room += w->engine_buffer_size;
          }
 #endif
          if (room < IEC61937_AC3_BURST_BYTES)
@@ -3102,7 +3103,7 @@ static size_t wasapi_write_begin(void *wh, size_t len, void **region)
 #ifndef HAVE_THREADS
          if (room < IEC61937_AC3_BURST_BYTES &&
                wasapi_drain_exclusive(w, 0) == S_OK)
-            room = wasapi_ring_room(w);
+            room += w->engine_buffer_size;
 #endif
          frames = remaining;
          if (room < IEC61937_AC3_BURST_BYTES)
