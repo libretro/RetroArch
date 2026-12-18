@@ -479,7 +479,6 @@ static unsigned runloop_mmap_generation;
 struct runloop_deferred_msg
 {
    mpsc_stack_node_t link; /* first: the stack's, from push to drain */
-   char *msg;
    char *title;
    size_t len;
    unsigned prio;
@@ -504,6 +503,41 @@ static void runloop_core_status_copy(runloop_core_status_msg_t *status,
 }
 
 #ifdef HAVE_THREADS
+/* Worker buffers may be gone by the next frame. Keep both strings
+ * with the node so draining or discarding it takes one free. */
+static void runloop_defer_msg(runloop_state_t *runloop_st,
+      const char *msg, size_t len, unsigned prio, unsigned duration,
+      bool flush, const char *title, enum message_queue_icon icon,
+      enum message_queue_category category, bool core_status)
+{
+   struct runloop_deferred_msg *node;
+   size_t msg_size   = strlen(msg) + 1;
+   size_t title_size = title ? strlen(title) + 1 : 0;
+
+   if (msg_size > SIZE_MAX - sizeof(*node) ||
+       title_size > SIZE_MAX - sizeof(*node) - msg_size)
+      return;
+
+   node = (struct runloop_deferred_msg*)
+         malloc(sizeof(*node) + msg_size + title_size);
+   if (!node)
+      return;
+
+   memcpy(node + 1, msg, msg_size);
+   node->title = title ? (char*)(node + 1) + msg_size : NULL;
+   if (title)
+      memcpy(node->title, title, title_size);
+
+   node->core_status = core_status;
+   node->len         = len;
+   node->prio        = prio;
+   node->duration    = duration;
+   node->icon        = icon;
+   node->category    = category;
+   node->flush       = flush;
+   mpsc_stack_push(&runloop_st->msg_queue_deferred, &node->link);
+}
+
 /* True when the caller is not the thread the message queue belongs
  * to; such a caller hands its message to the deferral stack and the
  * main thread replays it at the top of the next iterate. */
@@ -3076,22 +3110,10 @@ bool runloop_environment_inst(unsigned slot, unsigned cmd, void *data)
 #ifdef HAVE_THREADS
                   if (runloop_msg_queue_off_main(runloop_st))
                   {
-                     struct runloop_deferred_msg *node =
-                           (struct runloop_deferred_msg *)
-                           malloc(sizeof(*node));
-                     if (!node)
-                        break;
-                     node->core_status = true;
-                     node->msg      = msg->msg ? strdup(msg->msg) : NULL;
-                     node->title    = NULL;
-                     node->len      = 0;
-                     node->prio     = msg->priority;
-                     node->duration = msg->duration;
-                     node->icon     = MESSAGE_QUEUE_ICON_DEFAULT;
-                     node->category = MESSAGE_QUEUE_CATEGORY_INFO;
-                     node->flush    = false;
-                     mpsc_stack_push(&runloop_st->msg_queue_deferred,
-                           &node->link);
+                     runloop_defer_msg(runloop_st, msg->msg ? msg->msg : "",
+                           0, msg->priority, msg->duration, false, NULL,
+                           MESSAGE_QUEUE_ICON_DEFAULT, MESSAGE_QUEUE_CATEGORY_INFO,
+                           true);
                      break;
                   }
 #endif
@@ -8468,20 +8490,8 @@ void runloop_msg_queue_push(
     * - the cadence the message queue shows things at anyway. */
    if (runloop_msg_queue_off_main(runloop_st))
    {
-      struct runloop_deferred_msg *node = (struct runloop_deferred_msg *)
-            malloc(sizeof(*node));
-      if (!node)
-         return;
-      node->core_status = false;
-      node->msg      = strdup(msg);
-      node->title    = title ? strdup(title) : NULL;
-      node->len      = len;
-      node->prio     = prio;
-      node->duration = duration;
-      node->icon     = icon;
-      node->category = category;
-      node->flush    = flush;
-      mpsc_stack_push(&runloop_st->msg_queue_deferred, &node->link);
+      runloop_defer_msg(runloop_st, msg, len, prio, duration,
+            flush, title, icon, category, false);
       return;
    }
 #endif
@@ -11915,8 +11925,6 @@ void runloop_msg_queue_deinit(void)
          struct runloop_deferred_msg *node =
                (struct runloop_deferred_msg *)link;
          link = link->next;
-         free(node->msg);
-         free(node->title);
          free(node);
       }
    }
@@ -11943,6 +11951,7 @@ void runloop_msg_queue_drain_deferred(void)
    {
       struct runloop_deferred_msg *node =
             (struct runloop_deferred_msg *)link;
+      const char *msg = (const char*)(node + 1);
       link = link->next;
       if (node->core_status)
       {
@@ -11951,11 +11960,11 @@ void runloop_msg_queue_drain_deferred(void)
          if (   !runloop_st->core_status_msg.len
              || (runloop_st->core_status_msg.priority <= node->prio))
          {
-            if (node->msg && *node->msg)
+            if (*msg)
             {
                /* The same store the direct path makes, for the same
                 * reason: the guard bites on the held priority. */
-               runloop_core_status_copy(&runloop_st->core_status_msg, node->msg);
+               runloop_core_status_copy(&runloop_st->core_status_msg, msg);
                runloop_st->core_status_msg.priority = node->prio;
                runloop_st->core_status_msg.duration = (float)node->duration;
             }
@@ -11968,12 +11977,10 @@ void runloop_msg_queue_drain_deferred(void)
             }
          }
       }
-      else if (node->msg)
-         runloop_msg_queue_push(node->msg, node->len, node->prio,
+      else
+         runloop_msg_queue_push(msg, node->len, node->prio,
                node->duration, node->flush, node->title,
                node->icon, node->category);
-      free(node->msg);
-      free(node->title);
       free(node);
    }
 #endif
