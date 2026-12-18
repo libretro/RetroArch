@@ -19,6 +19,8 @@
 
 #include "../menu_driver.h"
 #include "../menu_cbs.h"
+#include "../menu_setting.h"
+#include "../../manual_content_scan.h"
 #include "../../frontend/frontend_driver.h"
 #include "../../paths.h"
 #include "../../retroarch.h"
@@ -26,6 +28,35 @@
 #ifndef BIND_ACTION_DROP
 #define BIND_ACTION_DROP(cbs, name) (cbs)->action_drop = (name)
 #endif
+
+static int action_drop_directory(const char *path, const char *label,
+      unsigned type, size_t idx, size_t entry_idx,
+      const struct string_list *payload)
+{
+   const char *dir = payload->elems[0].data;
+   rarch_setting_t *setting = menu_setting_find(label);
+   if (payload->size != 1 || !setting || !setting->value.target.string
+         || strlen(dir) >= setting->size || !path_is_directory(dir))
+      return -1;
+   strlcpy(setting->value.target.string, dir, setting->size);
+   return menu_setting_generic(setting, 0, false);
+}
+
+static int action_drop_content_location(const char *path, const char *label,
+      unsigned type, size_t idx, size_t entry_idx,
+      const struct string_list *payload)
+{
+   const char *location = payload->elems[0].data;
+   int stat;
+   if (payload->size != 1 || strlen(location) >= PATH_MAX_LENGTH)
+      return -1;
+   stat = path_stat(location);
+   if (!(stat & RETRO_VFS_STAT_IS_VALID))
+      return -1;
+   return manual_content_scan_set_menu_content_dir_kind(location,
+         (stat & RETRO_VFS_STAT_IS_DIRECTORY) ? MANUAL_CONTENT_SCAN_PATH_FOLDER
+         : MANUAL_CONTENT_SCAN_PATH_FILE) ? 0 : -1;
+}
 
 static int action_drop_load_core(const char *path,
       const char *label, unsigned type, size_t idx, size_t entry_idx,
@@ -81,6 +112,18 @@ int menu_cbs_init_bind_drop(menu_file_list_cbs_t *cbs,
 {
    if (!cbs)
       return -1;
+
+   if (cbs->enum_idx == MENU_ENUM_LABEL_MANUAL_CONTENT_SCAN_DIR)
+   {
+      BIND_ACTION_DROP(cbs, action_drop_content_location);
+      return 0;
+   }
+
+   if (menu_setting_get_browser_selection_type(cbs->setting) == ST_DIR)
+   {
+      BIND_ACTION_DROP(cbs, action_drop_directory);
+      return 0;
+   }
 
    if (cbs->enum_idx == MENU_ENUM_LABEL_CORE_LIST)
    {
