@@ -1298,15 +1298,109 @@ static const unsigned short rpdf_winansi_sid[256] = {
 
 #include "rpdf_serif.h"
 
+/* Standard Times advances in thousandths of an em, indexed by
+ * WinAnsi byte minus 32. Base 14 fonts may omit the Widths array. */
+static const unsigned short rpdf_times_widths[4][224] = {
+   { /* Times-Roman */
+      250, 333, 408, 500, 500, 833, 778, 180, 333, 333, 500, 564,
+      250, 333, 250, 278, 500, 500, 500, 500, 500, 500, 500, 500,
+      500, 500, 278, 278, 564, 564, 564, 444, 921, 722, 667, 667,
+      722, 611, 556, 722, 722, 333, 389, 722, 611, 889, 722, 722,
+      556, 722, 667, 556, 611, 722, 722, 944, 722, 722, 611, 333,
+      278, 333, 469, 500, 333, 444, 500, 444, 500, 444, 333, 500,
+      500, 278, 278, 500, 278, 778, 500, 500, 500, 500, 333, 389,
+      278, 500, 500, 722, 500, 500, 444, 480, 200, 480, 541, 350,
+      500, 350, 333, 500, 444, 1000, 500, 500, 333, 1000, 556, 333,
+      889, 350, 611, 350, 350, 333, 333, 444, 444, 350, 500, 1000,
+      333, 980, 389, 333, 722, 350, 444, 722, 250, 333, 500, 500,
+      500, 500, 200, 500, 333, 760, 276, 500, 564, 333, 760, 333,
+      400, 564, 300, 300, 333, 500, 453, 250, 333, 300, 310, 500,
+      750, 750, 750, 444, 722, 722, 722, 722, 722, 722, 889, 667,
+      611, 611, 611, 611, 333, 333, 333, 333, 722, 722, 722, 722,
+      722, 722, 722, 564, 722, 722, 722, 722, 722, 722, 556, 500,
+      444, 444, 444, 444, 444, 444, 667, 444, 444, 444, 444, 444,
+      278, 278, 278, 278, 500, 500, 500, 500, 500, 500, 500, 564,
+      500, 500, 500, 500, 500, 500, 500, 500
+   },
+   { /* Times-Italic */
+      250, 333, 420, 500, 500, 833, 778, 214, 333, 333, 500, 675,
+      250, 333, 250, 278, 500, 500, 500, 500, 500, 500, 500, 500,
+      500, 500, 333, 333, 675, 675, 675, 500, 920, 611, 611, 667,
+      722, 611, 611, 722, 722, 333, 444, 667, 556, 833, 667, 722,
+      611, 722, 611, 500, 556, 722, 611, 833, 611, 556, 556, 389,
+      278, 389, 422, 500, 333, 500, 500, 444, 500, 444, 278, 500,
+      500, 278, 278, 444, 278, 722, 500, 500, 500, 500, 389, 389,
+      278, 500, 444, 667, 444, 444, 389, 400, 275, 400, 541, 350,
+      500, 350, 333, 500, 556, 889, 500, 500, 333, 1000, 500, 333,
+      944, 350, 556, 350, 350, 333, 333, 556, 556, 350, 500, 889,
+      333, 980, 389, 333, 667, 350, 389, 556, 250, 389, 500, 500,
+      500, 500, 275, 500, 333, 760, 276, 500, 675, 333, 760, 333,
+      400, 675, 300, 300, 333, 500, 523, 250, 333, 300, 310, 500,
+      750, 750, 750, 500, 611, 611, 611, 611, 611, 611, 889, 667,
+      611, 611, 611, 611, 333, 333, 333, 333, 722, 667, 722, 722,
+      722, 722, 722, 675, 722, 722, 722, 722, 722, 556, 611, 500,
+      500, 500, 500, 500, 500, 500, 667, 444, 444, 444, 444, 444,
+      278, 278, 278, 278, 500, 500, 500, 500, 500, 500, 500, 675,
+      500, 500, 500, 500, 500, 444, 500, 444
+   },
+   { /* Times-Bold */
+      250, 333, 555, 500, 500, 1000, 833, 278, 333, 333, 500, 570,
+      250, 333, 250, 278, 500, 500, 500, 500, 500, 500, 500, 500,
+      500, 500, 333, 333, 570, 570, 570, 500, 930, 722, 667, 722,
+      722, 667, 611, 778, 778, 389, 500, 778, 667, 944, 722, 778,
+      611, 778, 722, 556, 667, 722, 722, 1000, 722, 722, 667, 333,
+      278, 333, 581, 500, 333, 500, 556, 444, 556, 444, 333, 500,
+      556, 278, 333, 556, 278, 833, 556, 500, 556, 556, 444, 389,
+      333, 556, 500, 722, 500, 500, 444, 394, 220, 394, 520, 350,
+      500, 350, 333, 500, 500, 1000, 500, 500, 333, 1000, 556, 333,
+      1000, 350, 667, 350, 350, 333, 333, 500, 500, 350, 500, 1000,
+      333, 1000, 389, 333, 722, 350, 444, 722, 250, 333, 500, 500,
+      500, 500, 220, 500, 333, 747, 300, 500, 570, 333, 747, 333,
+      400, 570, 300, 300, 333, 556, 540, 250, 333, 300, 330, 500,
+      750, 750, 750, 500, 722, 722, 722, 722, 722, 722, 1000, 722,
+      667, 667, 667, 667, 389, 389, 389, 389, 722, 722, 778, 778,
+      778, 778, 778, 570, 778, 722, 722, 722, 722, 722, 611, 556,
+      500, 500, 500, 500, 500, 500, 722, 444, 444, 444, 444, 444,
+      278, 278, 278, 278, 500, 556, 500, 500, 500, 500, 500, 570,
+      500, 556, 556, 556, 556, 500, 556, 500
+   },
+   { /* Times-BoldItalic */
+      250, 389, 555, 500, 500, 833, 778, 278, 333, 333, 500, 570,
+      250, 333, 250, 278, 500, 500, 500, 500, 500, 500, 500, 500,
+      500, 500, 333, 333, 570, 570, 570, 500, 832, 667, 667, 667,
+      722, 667, 667, 722, 778, 389, 500, 667, 611, 889, 722, 722,
+      611, 722, 667, 556, 611, 722, 667, 889, 667, 611, 611, 333,
+      278, 333, 570, 500, 333, 500, 500, 444, 500, 444, 333, 500,
+      556, 278, 278, 500, 278, 778, 556, 500, 500, 500, 389, 389,
+      278, 556, 444, 667, 500, 444, 389, 348, 220, 348, 570, 350,
+      500, 350, 333, 500, 500, 1000, 500, 500, 333, 1000, 556, 333,
+      944, 350, 611, 350, 350, 333, 333, 500, 500, 350, 500, 1000,
+      333, 1000, 389, 333, 722, 350, 389, 611, 250, 389, 500, 500,
+      500, 500, 220, 500, 333, 747, 266, 500, 606, 333, 747, 333,
+      400, 570, 300, 300, 333, 576, 500, 250, 333, 300, 300, 500,
+      750, 750, 750, 500, 667, 667, 667, 667, 667, 667, 944, 667,
+      667, 667, 667, 667, 389, 389, 389, 389, 722, 722, 722, 722,
+      722, 722, 722, 570, 722, 722, 722, 722, 722, 611, 611, 500,
+      500, 500, 500, 500, 500, 500, 722, 444, 444, 444, 444, 444,
+      278, 278, 278, 278, 500, 556, 500, 500, 500, 500, 500, 570,
+      500, 556, 556, 556, 556, 444, 500, 444
+   },
+};
+
 /* A Type 1 subset can carry its encoding and advances separately from
  * its PostScript outlines. Match the family after the PDF subset tag. */
-static const uint8_t *rpdf_serif_substitute(const char *font,size_t *size)
+static const uint8_t *rpdf_serif_substitute(const char *font,size_t *size,
+      const unsigned short **advances)
 {
    static const struct {
       const char *name;
       const uint8_t *bytes;
       size_t size;
    } faces[] = {
+      {"Times-Roman",rpdf_serif_regular,sizeof(rpdf_serif_regular)},
+      {"Times-Italic",rpdf_serif_italic,sizeof(rpdf_serif_italic)},
+      {"Times-Bold",rpdf_serif_bold,sizeof(rpdf_serif_bold)},
+      {"Times-BoldItalic",rpdf_serif_bolditalic,sizeof(rpdf_serif_bolditalic)},
       {"NimbusRomNo9L-Regu",rpdf_serif_regular,sizeof(rpdf_serif_regular)},
       {"NimbusRomNo9L-ReguItal",rpdf_serif_italic,sizeof(rpdf_serif_italic)},
       {"NimbusRomNo9L-Medi",rpdf_serif_bold,sizeof(rpdf_serif_bold)},
@@ -1322,6 +1416,8 @@ static const uint8_t *rpdf_serif_substitute(const char *font,size_t *size)
       size_t n=strlen(faces[i].name);
       if (!strncmp(name,faces[i].name,n) && rpdf_delimiter(name[n]))
       {
+         if (i>=4 && !rpdf_field(font,"/Widths")) return NULL;
+         if (advances && i<4) *advances=rpdf_times_widths[i];
          if (size) *size=faces[i].size;
          return faces[i].bytes;
       }
@@ -1374,13 +1470,14 @@ static int rpdf_simple_face(const rpdf_t *p,const char *font,struct rpdf_cmap *m
    unsigned short sid[391];
    unsigned first,i,id,flags=0;
    const uint8_t *substitute=NULL;
+   const unsigned short *advances=NULL;
    int encoded,style=rpdf_standard_sans(font);
    size_t size;
    rpdf_uint_field(desc,"/Flags",&flags);
    encoded=!cff && (((flags&4) && !rpdf_field(font,"/Encoding")) ||
          rpdf_match_name(rpdf_field(font,"/Encoding"),"/MacRomanEncoding"));
    map->font=font;
-   if (!file && widths) substitute=rpdf_serif_substitute(font,&size);
+   if (!file) substitute=rpdf_serif_substitute(font,&size,&advances);
    if (!file && !substitute && !rpdf_standard_sans(font))
    {
       for (i=0;i<256;i++)
@@ -1415,7 +1512,8 @@ static int rpdf_simple_face(const rpdf_t *p,const char *font,struct rpdf_cmap *m
    {
       unsigned name=rpdf_winansi_sid[i];
       map->simple_gid[i]=(cff || substitute) ? sid[name] : rtt_find_glyph(&map->face,encoded ? i : rpdf_sid_unicode[name]);
-      map->widths[i]=500;
+      map->widths[i]=advances && i>=32 ? advances[i-32] : 500;
+      if (advances && i==127) map->simple_gid[i]=sid[rpdf_winansi_sid[149]];
       if (!file && !substitute)
       {
          int advance,bearing;
@@ -1919,36 +2017,17 @@ static int rpdf_indexed_image(const rpdf_t *p,unsigned id,const char *space,
    if (!rpdf_number(&s,&high) || high>255) return 0;
    count=(high+1)*channels;
    s=rpdf_dict_space(s);
-   if (*s=='(')
+   if (*s=='(' || *s=='<')
    {
-      const char *end=rpdf_skip_bounded(s,0,p->data+p->size);
-      if (!end) return 0;
-      s++;
-      for (i=0;i<count && s<end-1;)
+      int hex=*s++=='<',depth=1,status;
+      unsigned ch;
+      i=0;
+      while ((status=rpdf_text_byte(&s,p->data+p->size,hex,&depth,&ch))>0)
       {
-         unsigned ch=(unsigned char)*s++;
-         if (ch==92)
-         {
-            unsigned n;
-            if (s==end-1) return 0;
-            ch=(unsigned char)*s++;
-            if (ch==10 || ch==13) { if (ch==13 && s<end-1 && *s==10) s++; continue; }
-            if (ch=='r') ch=13;
-            else if (ch=='n') ch=10;
-            else if (ch=='t') ch=9;
-            else if (ch=='b') ch=8;
-            else if (ch=='f') ch=12;
-            else if (ch>='0' && ch<='7')
-            {
-               ch-='0';
-               for (n=1;n<3 && s<end-1 && *s>='0' && *s<='7';n++)
-                  ch=ch*8+(*s++-'0');
-            }
-         }
+         if (i>=count) return 0;
          palette[i++]=(uint8_t)ch;
       }
-      if (i!=count) return 0;
-      s=end;
+      if (status<0 || i!=count) return 0;
    }
    else
    {
@@ -2804,7 +2883,7 @@ static uint32_t *rpdf_render_scaled(const rpdf_t *p,unsigned page,int *width,int
          const char *map = rpdf_field(font,"/ToUnicode");
          const char *desc=rpdf_resolve(p,rpdf_field(font,"/FontDescriptor"));
          const char *cff=rpdf_resolve(p,rpdf_field(desc,"/FontFile3"));
-         state->embedded_simple=(rpdf_field(font,"/Widths") && rpdf_serif_substitute(font,NULL)) ||
+         state->embedded_simple=rpdf_serif_substitute(font,NULL,NULL) ||
                (rpdf_standard_sans(font) && !rpdf_field(desc,"/FontFile3") &&
                 !rpdf_field(desc,"/FontFile2") && !rpdf_field(desc,"/FontFile")) ||
                (rpdf_match_name(rpdf_field(font,"/Subtype"),"/Type1") &&
