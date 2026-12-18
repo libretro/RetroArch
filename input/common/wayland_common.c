@@ -582,61 +582,24 @@ static void wl_touch_handle_down(void *data,
       wl_fixed_t x,
       wl_fixed_t y)
 {
-   int i;
+   touch_pos_t *t;
+   uint32_t pos;
    gfx_ctx_wayland_data_t *wl = (gfx_ctx_wayland_data_t*)data;
    wl->clipboard_serial = serial;
 
-   if (!wl_takes_pointer(wl, surface))
+   /* Active contacts occupy the first num_active_touches slots in
+    * press order. A release closes its gap before the next event. */
+   if (wl->num_active_touches >= MAX_TOUCHES || !wl_takes_pointer(wl, surface))
       return;
 
-   if (wl->num_active_touches < MAX_TOUCHES)
-   {
-      for (i = 0; i < MAX_TOUCHES; i++)
-      {
-         /* Use next empty slot */
-         if (!wl->active_touch_positions[i].active)
-         {
-            touch_pos_t *t = &wl->active_touch_positions[wl->num_active_touches];
-            uint32_t pos   = wl_pointer_place(wl, surface, x, y,
-                  &t->window, &t->generation);
-            t->active  = true;
-            t->id      = id;
-            t->surface = t->window ? surface : NULL;
-            t->x       = (unsigned)VIDEO_POS_X(pos);
-            t->y       = (unsigned)VIDEO_POS_Y(pos);
-            wl->num_active_touches++;
-            break;
-         }
-      }
-   }
-}
-
-static void wl_reorder_touches(gfx_ctx_wayland_data_t *wl)
-{
-   int i, j;
-   if (wl->num_active_touches == 0)
-      return;
-
-   for (i = 0; i < MAX_TOUCHES; i++)
-   {
-      if (!wl->active_touch_positions[i].active)
-      {
-         for (j=i+1; j<MAX_TOUCHES; j++)
-         {
-            if (wl->active_touch_positions[j].active)
-            {
-               wl->active_touch_positions[i] = wl->active_touch_positions[j];
-               memset(&wl->active_touch_positions[j], 0,
-                     sizeof(wl->active_touch_positions[j]));
-               wl->active_touch_positions[j].id = -1;
-               break;
-            }
-
-            if (j == MAX_TOUCHES)
-               return;
-         }
-      }
-   }
+   t          = &wl->active_touch_positions[wl->num_active_touches];
+   pos        = wl_pointer_place(wl, surface, x, y, &t->window, &t->generation);
+   t->active  = true;
+   t->id      = id;
+   t->surface = t->window ? surface : NULL;
+   t->x       = (unsigned)VIDEO_POS_X(pos);
+   t->y       = (unsigned)VIDEO_POS_Y(pos);
+   wl->num_active_touches++;
 }
 
 static void wl_touch_handle_up(void *data,
@@ -648,18 +611,20 @@ static void wl_touch_handle_up(void *data,
    int i;
    gfx_ctx_wayland_data_t *wl = (gfx_ctx_wayland_data_t*)data;
 
-   for (i = 0; i < MAX_TOUCHES; i++)
+   for (i = 0; i < wl->num_active_touches; i++)
    {
-      if (     wl->active_touch_positions[i].active
-            && wl->active_touch_positions[i].id == id)
-      {
-         memset(&wl->active_touch_positions[i], 0,
-               sizeof(wl->active_touch_positions[i]));
-         wl->active_touch_positions[i].id     = -1;
-         wl->num_active_touches--;
-      }
+      touch_pos_t *t = &wl->active_touch_positions[i];
+      if (t->id != id)
+         continue;
+
+      wl->num_active_touches--;
+      if (i < wl->num_active_touches)
+         memmove(t, t + 1, (wl->num_active_touches - i) * sizeof(*t));
+      t     = &wl->active_touch_positions[wl->num_active_touches];
+      memset(t, 0, sizeof(*t));
+      t->id = -1;
+      break;
    }
-   wl_reorder_touches(wl);
 }
 
 static void wl_touch_handle_motion(void *data,
@@ -672,10 +637,9 @@ static void wl_touch_handle_motion(void *data,
    int i;
    gfx_ctx_wayland_data_t *wl = (gfx_ctx_wayland_data_t*)data;
 
-   for (i = 0; i < MAX_TOUCHES; i++)
+   for (i = 0; i < wl->num_active_touches; i++)
    {
-      if (  wl->active_touch_positions[i].active &&
-            wl->active_touch_positions[i].id == id)
+      if (wl->active_touch_positions[i].id == id)
       {
          unsigned window, generation;
          touch_pos_t *t = &wl->active_touch_positions[i];
@@ -683,11 +647,12 @@ static void wl_touch_handle_motion(void *data,
                &window, &generation);
          /* its window gone: it stays out of the main window */
          if (t->surface && !window)
-            continue;
+            return;
          t->window     = window;
          t->generation = generation;
          t->x          = (unsigned)VIDEO_POS_X(pos);
          t->y          = (unsigned)VIDEO_POS_Y(pos);
+         break;
       }
    }
 }
@@ -750,20 +715,14 @@ static void wl_touch_handle_frame(void *data, struct wl_touch *wl_touch) { }
 
 static void wl_touch_handle_cancel(void *data, struct wl_touch *wl_touch)
 {
-   /* If i understand the spec correctly we have to reset all touches here
-    * since they were not meant for us anyway */
-   int i;
    gfx_ctx_wayland_data_t *wl = (gfx_ctx_wayland_data_t*)data;
 
-   for (i = 0; i < MAX_TOUCHES; i++)
+   while (wl->num_active_touches > 0)
    {
-      wl->active_touch_positions[i].active = false;
-      wl->active_touch_positions[i].id     = -1;
-      wl->active_touch_positions[i].x      = (unsigned) 0;
-      wl->active_touch_positions[i].y      = (unsigned) 0;
+      touch_pos_t *t = &wl->active_touch_positions[--wl->num_active_touches];
+      memset(t, 0, sizeof(*t));
+      t->id = -1;
    }
-
-   wl->num_active_touches = 0;
 }
 
 static void wl_seat_handle_capabilities(void *data,
