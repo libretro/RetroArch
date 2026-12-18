@@ -287,16 +287,16 @@ struct rslc_sym *rslc_tok_sym(const struct rslc_ctx *c, const struct rslc_tok *t
 
 /* Intern */
 
+#define RSLC_FNV_OFFSET 2166136261u
+#define RSLC_FNV_STEP(h, ch) (((h) ^ (uint8_t)(ch)) * 16777619u)
+
 uint32_t rslc_hash(const char *s, size_t len)
 {
    /* FNV-1a */
-   uint32_t h = 2166136261u;
+   uint32_t h = RSLC_FNV_OFFSET;
    size_t   i;
    for (i = 0; i < len; i++)
-   {
-      h ^= (uint8_t)s[i];
-      h *= 16777619u;
-   }
+      h = RSLC_FNV_STEP(h, s[i]);
    return h;
 }
 
@@ -398,57 +398,73 @@ const char *rslc_intern_cstr(struct rslc_ctx *c, const char *s)
    return rslc_intern(c, s, strlen(s));
 }
 
-/* Keywords, in enum rslc_kw order from RSLC_KW_CONST. */
+/* Keywords in enum rslc_kw order from RSLC_KW_CONST. Pack each group
+ * as a double-NUL-terminated list to avoid a pointer per keyword.
+ * Keep individual literals within the C89 limit. */
 static const char *const rslc_keywords[] = {
-   "const", "in", "out", "inout", "uniform",
-   "flat", "smooth", "noperspective", "centroid",
-   "sample", "invariant", "precise", "layout",
-   "precision", "lowp", "mediump", "highp",
-   "struct",
-   "if", "else", "for", "while", "do",
-   "switch", "case", "default", "break",
-   "continue", "return", "discard",
-   "true", "false",
-   "void", "bool", "int", "uint", "float",
-   "bvec2", "bvec3", "bvec4",
-   "ivec2", "ivec3", "ivec4",
-   "uvec2", "uvec3", "uvec4",
-   "vec2", "vec3", "vec4",
-   "mat2", "mat3", "mat4",
-   "mat2x2", "mat2x3", "mat2x4",
-   "mat3x2", "mat3x3", "mat3x4",
-   "mat4x2", "mat4x3", "mat4x4",
-   "sampler2D", "isampler2D", "usampler2D"
+   "const\0in\0out\0inout\0uniform\0"
+   "flat\0smooth\0noperspective\0centroid\0"
+   "sample\0invariant\0precise\0layout\0"
+   "precision\0lowp\0mediump\0highp\0"
+   "struct\0"
+   "if\0else\0for\0while\0do\0"
+   "switch\0case\0default\0break\0"
+   "continue\0return\0discard\0"
+   "true\0false\0"
+   "void\0bool\0int\0uint\0float\0"
+   "bvec2\0bvec3\0bvec4\0"
+   "ivec2\0ivec3\0ivec4\0"
+   "uvec2\0uvec3\0uvec4\0"
+   "vec2\0vec3\0vec4\0"
+   "mat2\0mat3\0mat4\0"
+   "mat2x2\0mat2x3\0mat2x4\0"
+   "mat3x2\0mat3x3\0mat3x4\0"
+   "mat4x2\0mat4x3\0mat4x4\0"
+   "sampler2D\0isampler2D\0usampler2D\0",
 #ifdef RSLC_EXTENDED
-   , "sampler2DArray", "isampler2DArray", "usampler2DArray",
-   "sampler2DMSArray", "isampler2DMSArray", "usampler2DMSArray",
-   "samplerBuffer", "isamplerBuffer", "usamplerBuffer",
-   "sampler1D", "isampler1D", "usampler1D",
-   "sampler3D", "isampler3D", "usampler3D",
-   "samplerCube", "isamplerCube", "usamplerCube",
-   "samplerCubeArray", "isamplerCubeArray", "usamplerCubeArray",
-   "sampler1DShadow", "sampler2DShadow", "sampler2DArrayShadow",
-   "samplerCubeShadow", "samplerCubeArrayShadow",
-   "sampler2DMS", "isampler2DMS", "usampler2DMS",
-   "image2D", "iimage2D", "uimage2D", "image2DArray", "iimage2DArray", "uimage2DArray",
-   "image2DMS", "iimage2DMS", "uimage2DMS",
-   "subpassInput", "subpassInputMS",
-   "double",
-   "buffer", "readonly", "writeonly", "coherent", "restrict", "volatile", "shared",
-   "pervertexEXT"
+   "sampler2DArray\0isampler2DArray\0usampler2DArray\0"
+   "sampler2DMSArray\0isampler2DMSArray\0usampler2DMSArray\0"
+   "samplerBuffer\0isamplerBuffer\0usamplerBuffer\0"
+   "sampler1D\0isampler1D\0usampler1D\0"
+   "sampler3D\0isampler3D\0usampler3D\0"
+   "samplerCube\0isamplerCube\0usamplerCube\0"
+   "samplerCubeArray\0isamplerCubeArray\0usamplerCubeArray\0"
+   "sampler1DShadow\0sampler2DShadow\0sampler2DArrayShadow\0"
+   "samplerCubeShadow\0samplerCubeArrayShadow\0"
+   "sampler2DMS\0isampler2DMS\0usampler2DMS\0",
+   "image2D\0iimage2D\0uimage2D\0image2DArray\0iimage2DArray\0uimage2DArray\0"
+   "image2DMS\0iimage2DMS\0uimage2DMS\0"
+   "subpassInput\0subpassInputMS\0"
+   "double\0"
+   "buffer\0readonly\0writeonly\0coherent\0restrict\0volatile\0shared\0"
+   "pervertexEXT\0",
 #endif
+   NULL
 };
 
 static bool rslc_seed_keywords(struct rslc_ctx *c)
 {
-   unsigned i;
-   for (i = 0; i < sizeof(rslc_keywords) / sizeof(rslc_keywords[0]); i++)
+   const char *const *group = rslc_keywords;
+   const char *word = *group;
+   unsigned kw = RSLC_KW_CONST;
+   while (word)
    {
-      struct rslc_sym *e = rslc_sym(c, rslc_keywords[i],
-            strlen(rslc_keywords[i]));
+      /* Compute the hash while finding the end of the keyword. */
+      const char *end = word;
+      uint32_t h = RSLC_FNV_OFFSET;
+      struct rslc_sym *e;
+      while (*end)
+      {
+         h = RSLC_FNV_STEP(h, *end);
+         end++;
+      }
+      e = rslc_sym_hashed(c, word, end - word, h);
       if (!e)
          return false;
-      e->kw = (uint16_t)(RSLC_KW_CONST + i);
+      e->kw = (uint16_t)kw++;
+      word = end + 1;
+      if (!*word)
+         word = *++group;
    }
    return true;
 }
