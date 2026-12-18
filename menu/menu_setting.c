@@ -445,13 +445,38 @@ static VIDEO_NOINLINE void settings_action_set_##field(rarch_setting_t *s, type 
 SETTINGS_ACTION_SETTER(ok, action_ok_handler_t)
 SETTINGS_ACTION_SETTER(start, action_start_handler_t)
 SETTINGS_ACTION_SETTER(sel, action_select_handler_t)
-SETTINGS_ACTION_SETTER(left, action_left_handler_t)
-SETTINGS_ACTION_SETTER(right, action_right_handler_t)
 SETTINGS_ACTION_SETTER(change, change_handler_t)
 #ifdef ANDROID
 SETTINGS_ACTION_SETTER(read, change_handler_t)
 #endif
 SETTINGS_ACTION_SETTER(repr, get_string_representation_t)
+
+static VIDEO_NOINLINE void setting_direction_actions(rarch_setting_t *setting,
+      action_left_handler_t left, action_right_handler_t right)
+{
+   setting_actions_t actions = *setting->actions;
+   actions.left  = left;
+   actions.right = right;
+   setting->actions = settings_actions_intern(&actions);
+}
+
+/* Player input rows also use Right for Select. Keep the default
+ * Start handler when the row has no override. */
+static VIDEO_NOINLINE void setting_input_actions(rarch_setting_t *setting,
+      action_left_handler_t left, action_right_handler_t right,
+      action_start_handler_t start, action_ok_handler_t ok,
+      get_string_representation_t repr)
+{
+   setting_actions_t actions = *setting->actions;
+   actions.left  = left;
+   actions.right = right;
+   actions.sel   = right;
+   actions.ok    = ok;
+   actions.repr  = repr;
+   if (start)
+      actions.start = start;
+   setting->actions = settings_actions_intern(&actions);
+}
 
 #define SETTINGS_ACTION_SET(field, s, fn) \
 { \
@@ -475,8 +500,7 @@ SETTINGS_ACTION_SETTER(repr, get_string_representation_t)
             parent_group, \
             general_write_handler, \
             general_read_handler); \
-      SETTINGS_ACTION_SET(left, &(*list)[list_info->index - 1], a_left) \
-      SETTINGS_ACTION_SET(right, &(*list)[list_info->index - 1], a_right) \
+      setting_direction_actions(&(*list)[list_info->index - 1], a_left, a_right); \
       SETTINGS_ACTION_SET(repr, &(*list)[list_info->index - 1], string_rep) \
       (*list)[list_info->index - 1].index_offset = (uint16_t)msg_enum_base; \
       menu_settings_list_current_add_range(list, list_info, min, max, step, true, true);
@@ -15069,12 +15093,12 @@ static bool setting_append_list_input_player_options(
             general_write_handler,
             general_read_handler);
       (*list)[list_info->index - 1].index_offset  = user;
-      SETTINGS_ACTION_SET(start, &(*list)[list_info->index - 1], &setting_action_start_input_device_index)
-      SETTINGS_ACTION_SET(left, &(*list)[list_info->index - 1], &setting_action_left_input_device_index)
-      SETTINGS_ACTION_SET(right, &(*list)[list_info->index - 1], &setting_action_right_input_device_index)
-      SETTINGS_ACTION_SET(sel, &(*list)[list_info->index - 1], &setting_action_right_input_device_index)
-      SETTINGS_ACTION_SET(ok, &(*list)[list_info->index - 1], &setting_action_ok_uint)
-      SETTINGS_ACTION_SET(repr, &(*list)[list_info->index - 1], &get_string_representation_input_device_index)
+      setting_input_actions(&(*list)[list_info->index - 1],
+            setting_action_left_input_device_index,
+            setting_action_right_input_device_index,
+            setting_action_start_input_device_index,
+            setting_action_ok_uint,
+            get_string_representation_input_device_index);
       menu_settings_list_current_add_range(list, list_info, 0, MAX_INPUT_DEVICES - 1, 1.0, true, true);
       MENU_SETTINGS_LIST_CURRENT_ADD_ENUM_IDX_PTR(list, list_info,
             (enum msg_hash_enums)(MENU_ENUM_LABEL_INPUT_DEVICE_INDEX + user));
@@ -15113,12 +15137,12 @@ static bool setting_append_list_input_player_options(
             general_write_handler,
             general_read_handler);
       (*list)[list_info->index - 1].index_offset  = user;
-      SETTINGS_ACTION_SET(start, &(*list)[list_info->index - 1], &setting_action_start_input_mouse_index)
-      SETTINGS_ACTION_SET(left, &(*list)[list_info->index - 1], &setting_action_left_input_mouse_index)
-      SETTINGS_ACTION_SET(right, &(*list)[list_info->index - 1], &setting_action_right_input_mouse_index)
-      SETTINGS_ACTION_SET(sel, &(*list)[list_info->index - 1], &setting_action_right_input_mouse_index)
-      SETTINGS_ACTION_SET(ok, &(*list)[list_info->index - 1], &setting_action_ok_uint)
-      SETTINGS_ACTION_SET(repr, &(*list)[list_info->index - 1], &get_string_representation_input_mouse_index)
+      setting_input_actions(&(*list)[list_info->index - 1],
+            setting_action_left_input_mouse_index,
+            setting_action_right_input_mouse_index,
+            setting_action_start_input_mouse_index,
+            setting_action_ok_uint,
+            get_string_representation_input_mouse_index);
       menu_settings_list_current_add_range(list, list_info, 0, MAX_INPUT_DEVICES - 1, 1.0, true, true);
       MENU_SETTINGS_LIST_CURRENT_ADD_ENUM_IDX_PTR(list, list_info,
             (enum msg_hash_enums)(MENU_ENUM_LABEL_INPUT_MOUSE_INDEX + user));
@@ -15135,12 +15159,12 @@ static bool setting_append_list_input_player_options(
             general_write_handler,
             general_read_handler);
       (*list)[list_info->index - 1].index_offset  = user;
-      SETTINGS_ACTION_SET(start, &(*list)[list_info->index - 1], &setting_action_start_input_keyboard_index)
-      SETTINGS_ACTION_SET(left, &(*list)[list_info->index - 1], &setting_action_left_input_keyboard_index)
-      SETTINGS_ACTION_SET(right, &(*list)[list_info->index - 1], &setting_action_right_input_keyboard_index)
-      SETTINGS_ACTION_SET(sel, &(*list)[list_info->index - 1], &setting_action_right_input_keyboard_index)
-      SETTINGS_ACTION_SET(ok, &(*list)[list_info->index - 1], &setting_action_ok_uint)
-      SETTINGS_ACTION_SET(repr, &(*list)[list_info->index - 1], &get_string_representation_input_keyboard_index)
+      setting_input_actions(&(*list)[list_info->index - 1],
+            setting_action_left_input_keyboard_index,
+            setting_action_right_input_keyboard_index,
+            setting_action_start_input_keyboard_index,
+            setting_action_ok_uint,
+            get_string_representation_input_keyboard_index);
       menu_settings_list_current_add_range(list, list_info, 0, MAX_INPUT_DEVICES, 1.0, true, true);
       MENU_SETTINGS_LIST_CURRENT_ADD_ENUM_IDX_PTR(list, list_info,
             (enum msg_hash_enums)(MENU_ENUM_LABEL_INPUT_KEYBOARD_INDEX + user));
@@ -15157,11 +15181,12 @@ static bool setting_append_list_input_player_options(
             general_write_handler,
             general_read_handler);
       (*list)[list_info->index - 1].index_offset  = user;
-      SETTINGS_ACTION_SET(left, &(*list)[list_info->index - 1], &setting_action_left_analog_dpad_mode)
-      SETTINGS_ACTION_SET(right, &(*list)[list_info->index - 1], &setting_action_right_analog_dpad_mode)
-      SETTINGS_ACTION_SET(sel, &(*list)[list_info->index - 1], &setting_action_right_analog_dpad_mode)
-      SETTINGS_ACTION_SET(ok, &(*list)[list_info->index - 1], &setting_action_ok_uint)
-      SETTINGS_ACTION_SET(repr, &(*list)[list_info->index - 1], &setting_get_string_representation_uint_analog_dpad_mode)
+      setting_input_actions(&(*list)[list_info->index - 1],
+            setting_action_left_analog_dpad_mode,
+            setting_action_right_analog_dpad_mode,
+            NULL,
+            setting_action_ok_uint,
+            setting_get_string_representation_uint_analog_dpad_mode);
       menu_settings_list_current_add_range(list, list_info, 0, ANALOG_DPAD_LAST-1, 1.0, true, true);
       MENU_SETTINGS_LIST_CURRENT_ADD_ENUM_IDX_PTR(list, list_info,
             (enum msg_hash_enums)(MENU_ENUM_LABEL_INPUT_PLAYER_ANALOG_DPAD_MODE + user));
@@ -15250,12 +15275,12 @@ static bool setting_append_list_input_player_options(
             general_write_handler,
             general_read_handler);
       (*list)[list_info->index - 1].index_offset  = user;
-      SETTINGS_ACTION_SET(start, &(*list)[list_info->index - 1], &setting_action_start_input_device_reservation_type)
-      SETTINGS_ACTION_SET(left, &(*list)[list_info->index - 1], &setting_action_left_input_device_reservation_type)
-      SETTINGS_ACTION_SET(right, &(*list)[list_info->index - 1], &setting_action_right_input_device_reservation_type)
-      SETTINGS_ACTION_SET(sel, &(*list)[list_info->index - 1], &setting_action_right_input_device_reservation_type)
-      SETTINGS_ACTION_SET(ok, &(*list)[list_info->index - 1], &setting_action_ok_uint)
-      SETTINGS_ACTION_SET(repr, &(*list)[list_info->index - 1], &get_string_representation_input_device_reservation_type)
+      setting_input_actions(&(*list)[list_info->index - 1],
+            setting_action_left_input_device_reservation_type,
+            setting_action_right_input_device_reservation_type,
+            setting_action_start_input_device_reservation_type,
+            setting_action_ok_uint,
+            get_string_representation_input_device_reservation_type);
       menu_settings_list_current_add_range(list, list_info, 0, INPUT_DEVICE_RESERVATION_LAST - 1, 1.0, true, true);
       MENU_SETTINGS_LIST_CURRENT_ADD_ENUM_IDX_PTR(list, list_info,
             (enum msg_hash_enums)(MENU_ENUM_LABEL_INPUT_DEVICE_RESERVATION_TYPE + user));
@@ -15454,12 +15479,12 @@ static bool setting_append_list_input_libretro_device_options(
             general_write_handler,
             general_read_handler);
       (*list)[list_info->index - 1].index_offset  = user;
-      SETTINGS_ACTION_SET(left, &(*list)[list_info->index - 1], &setting_action_left_libretro_device_type)
-      SETTINGS_ACTION_SET(right, &(*list)[list_info->index - 1], &setting_action_right_libretro_device_type)
-      SETTINGS_ACTION_SET(sel, &(*list)[list_info->index - 1], &setting_action_right_libretro_device_type)
-      SETTINGS_ACTION_SET(start, &(*list)[list_info->index - 1], &setting_action_start_libretro_device_type)
-      SETTINGS_ACTION_SET(ok, &(*list)[list_info->index - 1], &setting_action_ok_libretro_device_type)
-      SETTINGS_ACTION_SET(repr, &(*list)[list_info->index - 1], &setting_get_string_representation_uint_libretro_device)
+      setting_input_actions(&(*list)[list_info->index - 1],
+            setting_action_left_libretro_device_type,
+            setting_action_right_libretro_device_type,
+            setting_action_start_libretro_device_type,
+            setting_action_ok_libretro_device_type,
+            setting_get_string_representation_uint_libretro_device);
       MENU_SETTINGS_LIST_CURRENT_ADD_ENUM_IDX_PTR(list, list_info,
             (enum msg_hash_enums)(MENU_ENUM_LABEL_INPUT_LIBRETRO_DEVICE + user));
    }
@@ -15518,12 +15543,12 @@ static bool setting_append_list_input_remap_port_options(
             general_write_handler,
             general_read_handler);
       (*list)[list_info->index - 1].index_offset  = user;
-      SETTINGS_ACTION_SET(left, &(*list)[list_info->index - 1], &setting_action_left_input_remap_port)
-      SETTINGS_ACTION_SET(right, &(*list)[list_info->index - 1], &setting_action_right_input_remap_port)
-      SETTINGS_ACTION_SET(sel, &(*list)[list_info->index - 1], &setting_action_right_input_remap_port)
-      SETTINGS_ACTION_SET(start, &(*list)[list_info->index - 1], &setting_action_start_input_remap_port)
-      SETTINGS_ACTION_SET(ok, &(*list)[list_info->index - 1], &setting_action_ok_uint)
-      SETTINGS_ACTION_SET(repr, &(*list)[list_info->index - 1], &setting_get_string_representation_uint_input_remap_port)
+      setting_input_actions(&(*list)[list_info->index - 1],
+            setting_action_left_input_remap_port,
+            setting_action_right_input_remap_port,
+            setting_action_start_input_remap_port,
+            setting_action_ok_uint,
+            setting_get_string_representation_uint_input_remap_port);
       menu_settings_list_current_add_range(list, list_info, 0, MAX_USERS, 1.0, true, true);
       MENU_SETTINGS_LIST_CURRENT_ADD_ENUM_IDX_PTR(list, list_info,
             (enum msg_hash_enums)(MENU_ENUM_LABEL_INPUT_REMAP_PORT + user));
@@ -17850,8 +17875,9 @@ static void settings_build_cloud_sync(
             general_read_handler);
       SETTINGS_DATA_LIST_CURRENT_ADD_FLAGS(list, list_info, SD_FLAG_IS_DRIVER);
       SETTINGS_ACTION_SET(ok, &(*list)[list_info->index - 1], setting_action_ok_uint)
-      SETTINGS_ACTION_SET(left, &(*list)[list_info->index - 1], setting_string_action_left_driver)
-      SETTINGS_ACTION_SET(right, &(*list)[list_info->index - 1], setting_string_action_right_driver)
+      setting_direction_actions(&(*list)[list_info->index - 1],
+            setting_string_action_left_driver,
+            setting_string_action_right_driver);
 
             ADD_DESC(cs_desc_1);
 
@@ -18470,8 +18496,9 @@ static void setting_append_list_video_screen_display(
       (*list)[list_info->index - 1].ui_type      = ST_UI_TYPE_STRING_COMBOBOX;
       (*list)[list_info->index - 1].aux.values   = setting_video_screen_display_list[screen];
       (*list)[list_info->index - 1].index_offset = screen;
-      SETTINGS_ACTION_SET(left, &(*list)[list_info->index - 1], &setting_string_action_left_video_screen_display)
-      SETTINGS_ACTION_SET(right, &(*list)[list_info->index - 1], &setting_string_action_right_video_screen_display)
+      setting_direction_actions(&(*list)[list_info->index - 1],
+            setting_string_action_left_video_screen_display,
+            setting_string_action_right_video_screen_display);
       SETTINGS_ACTION_SET(ok, &(*list)[list_info->index - 1], &setting_string_action_ok_video_screen_display)
       SETTINGS_ACTION_SET(start, &(*list)[list_info->index - 1], &setting_string_action_start_video_screen_display)
       SETTINGS_ACTION_SET(repr, &(*list)[list_info->index - 1], &setting_get_string_representation_video_screen_display)
@@ -18499,8 +18526,9 @@ static void setting_append_list_video_screen_display(
          menu_settings_list_current_add_range(list, list_info, 0,
                r ? 100 : RETRO_VIDEO_SCREEN_ANCHOR_BOTTOM_RIGHT, r ? 5 : 1,
                true, true);
-         SETTINGS_ACTION_SET(left, &(*list)[list_info->index - 1], &setting_uint_action_left_video_screen_inset)
-         SETTINGS_ACTION_SET(right, &(*list)[list_info->index - 1], &setting_uint_action_right_video_screen_inset)
+         setting_direction_actions(&(*list)[list_info->index - 1],
+               setting_uint_action_left_video_screen_inset,
+               setting_uint_action_right_video_screen_inset);
          SETTINGS_ACTION_SET(ok, &(*list)[list_info->index - 1], &setting_action_ok_uint)
          SETTINGS_ACTION_SET(start, &(*list)[list_info->index - 1], &setting_video_screen_inset_start)
          SETTINGS_ACTION_SET(repr, &(*list)[list_info->index - 1], &setting_get_string_representation_video_screen_inset)
@@ -18525,8 +18553,9 @@ static void setting_append_list_video_screen_display(
                setting_video_screen_draw_change,
                setting_video_screen_draw_read);
          (*list)[list_info->index - 1].index_offset = screen;
-         SETTINGS_ACTION_SET(left, &(*list)[list_info->index - 1], &setting_uint_action_left_video_screen_draw)
-         SETTINGS_ACTION_SET(right, &(*list)[list_info->index - 1], &setting_uint_action_right_video_screen_draw)
+         setting_direction_actions(&(*list)[list_info->index - 1],
+               setting_uint_action_left_video_screen_draw,
+               setting_uint_action_right_video_screen_draw);
          SETTINGS_ACTION_SET(start, &(*list)[list_info->index - 1], &setting_video_screen_draw_start)
          SETTINGS_ACTION_SET(repr, &(*list)[list_info->index - 1], &setting_get_string_representation_video_screen_draw)
          if (draws[r].row == MENU_ENUM_LABEL_VIDEO_SCREEN_SHADER)
@@ -18709,8 +18738,9 @@ static void setting_append_list_video_screen_windows(
    (*list)[list_info->index - 1].type       = ST_STRING_OPTIONS;
    (*list)[list_info->index - 1].ui_type    = ST_UI_TYPE_STRING_COMBOBOX;
    (*list)[list_info->index - 1].aux.values = setting_video_menu_display_list;
-   SETTINGS_ACTION_SET(left, &(*list)[list_info->index - 1], &setting_string_action_left_video_screen_display)
-   SETTINGS_ACTION_SET(right, &(*list)[list_info->index - 1], &setting_string_action_right_video_screen_display)
+   setting_direction_actions(&(*list)[list_info->index - 1],
+         setting_string_action_left_video_screen_display,
+         setting_string_action_right_video_screen_display);
    SETTINGS_ACTION_SET(ok, &(*list)[list_info->index - 1], &setting_string_action_ok_video_screen_display)
    SETTINGS_ACTION_SET(repr, &(*list)[list_info->index - 1], &setting_get_string_representation_video_screen_display)
 }
@@ -19731,8 +19761,9 @@ static void settings_build_recording(
             update_streaming_url_write_handler,
             general_read_handler);
             SETTINGS_ACTION_SET(ok, &(*list)[list_info->index - 1], &setting_action_ok_uint)
-            SETTINGS_ACTION_SET(left, &(*list)[list_info->index - 1], &setting_uint_action_left_streaming_mode)
-            SETTINGS_ACTION_SET(right, &(*list)[list_info->index - 1], &setting_uint_action_right_streaming_mode)
+            setting_direction_actions(&(*list)[list_info->index - 1],
+                  setting_uint_action_left_streaming_mode,
+                  setting_uint_action_right_streaming_mode);
             SETTINGS_ACTION_SET(repr, &(*list)[list_info->index - 1], &setting_get_string_representation_streaming_mode)
          menu_settings_list_current_add_range(list, list_info, 0, STREAMING_MODE_CUSTOM, 1, true, true);
 
@@ -19855,8 +19886,9 @@ static void settings_build_input_hotkey(
                      k ? setting_macro_text_repr : setting_entry_text_repr)
                if (!k)
                {
-                  SETTINGS_ACTION_SET(right, &(*list)[list_info->index - 1], setting_entry_text_right)
-                  SETTINGS_ACTION_SET(left,  &(*list)[list_info->index - 1], setting_entry_text_left)
+                  setting_direction_actions(&(*list)[list_info->index - 1],
+                        setting_entry_text_left,
+                        setting_entry_text_right);
                }
             }
          }
@@ -20257,8 +20289,9 @@ static void settings_build_menu(
             ADD_DESC(menu_desc_12);
 #ifdef RARCH_MOBILE
          /* We don't want mobile users being able to switch this off. */
-         SETTINGS_ACTION_SET(left, &(*list)[list_info->index - 1], NULL)
-         SETTINGS_ACTION_SET(right, &(*list)[list_info->index - 1], NULL)
+         setting_direction_actions(&(*list)[list_info->index - 1],
+               NULL,
+               NULL);
          SETTINGS_ACTION_SET(start, &(*list)[list_info->index - 1], NULL)
 #else
          setting_bool_refresh_actions(&(*list)[list_info->index - 1]);
@@ -20581,8 +20614,9 @@ static void settings_build_ai_service(
             general_write_handler,
             general_read_handler);
       SETTINGS_ACTION_SET(ok, &(*list)[list_info->index - 1], setting_action_ok_uint)
-      SETTINGS_ACTION_SET(left, &(*list)[list_info->index - 1], setting_string_action_left_driver)
-      SETTINGS_ACTION_SET(right, &(*list)[list_info->index - 1], setting_string_action_right_driver)
+      setting_direction_actions(&(*list)[list_info->index - 1],
+            setting_string_action_left_driver,
+            setting_string_action_right_driver);
 
       /* Descriptor holdout: poke tail outside the descriptor grammar. */
       CONFIG_STRING(
@@ -21134,8 +21168,9 @@ static void settings_build_netplay(
                general_read_handler);
       SETTINGS_ACTION_SET(start, &(*list)[list_info->index - 1], setting_generic_action_start_default)
       SETTINGS_ACTION_SET(ok, &(*list)[list_info->index - 1], setting_string_action_ok_netplay_mitm_server)
-      SETTINGS_ACTION_SET(left, &(*list)[list_info->index - 1], setting_string_action_left_netplay_mitm_server)
-      SETTINGS_ACTION_SET(right, &(*list)[list_info->index - 1], setting_string_action_right_netplay_mitm_server)
+      setting_direction_actions(&(*list)[list_info->index - 1],
+            setting_string_action_left_netplay_mitm_server,
+            setting_string_action_right_netplay_mitm_server);
       SETTINGS_ACTION_SET(repr, &(*list)[list_info->index - 1], &setting_get_string_representation_netplay_mitm_server)
 
             ADD_DESC(netplay2_desc_0);
