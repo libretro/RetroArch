@@ -10057,9 +10057,13 @@ static int ropus_decode_frame_q(ropus_dec_q *st,
          int fr, done = 0;
          for (fr = 0; fr < nfp; fr++)
          {
-            ropus_silk_output out = { pcm + done * st->channels, NULL,
-               st->channels, st->channels == 2 && stream_channels == 1 };
-            int r = ropus_silk2_decode(&st->silk, scr, &dec, &out,
+            ropus_silk_output out;
+            int r;
+            out.q         = pcm + done * st->channels;
+            out.f         = NULL;
+            out.channels  = st->channels;
+            out.duplicate = st->channels == 2 && stream_channels == 1;
+            r = ropus_silk2_decode(&st->silk, scr, &dec, &out,
                st->stream_channels, fs_khz, nb_subfr, nfp,
                newPacket && fr == 0);
             if (r <= 0)
@@ -10260,9 +10264,13 @@ static int ropus_decode_frame_f(ropus_dec_f *st,
       nb_subfr = audiosize == 480 ? 2 : 4;
       for (fr = 0; fr < nfp; fr++)
       {
-         ropus_silk_output out = { NULL, pcm + silk_n * st->channels,
-            st->channels, st->channels == 2 && stream_channels == 1 };
-         int r = ropus_silk2_decode(&st->silk, scr, &dec, &out,
+         ropus_silk_output out;
+         int r;
+         out.q         = NULL;
+         out.f         = pcm + silk_n * st->channels;
+         out.channels  = st->channels;
+         out.duplicate = st->channels == 2 && stream_channels == 1;
+         r = ropus_silk2_decode(&st->silk, scr, &dec, &out,
             st->stream_channels, fs_khz, nb_subfr, nfp,
             newPacket && fr == 0);
          if (r <= 0)

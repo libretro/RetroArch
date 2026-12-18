@@ -134,7 +134,12 @@ static int rpdf_unlock(rpdf_t *p,const char *ref,const char *ids)
 static void rpdf_unlock_stream(const rpdf_t *p,unsigned id,char *data,size_t size)
 {
    MD5_CTX ctx;
-   uint8_t key[16],suffix[5]={(uint8_t)id,(uint8_t)(id>>8),(uint8_t)(id>>16),0,0};
+   uint8_t key[16],suffix[5];
+   suffix[0]=(uint8_t)id;
+   suffix[1]=(uint8_t)(id>>8);
+   suffix[2]=(uint8_t)(id>>16);
+   suffix[3]=0;
+   suffix[4]=0;
    MD5_Init(&ctx); MD5_Update(&ctx,p->key,p->key_size);
    if (p->generation)
    {

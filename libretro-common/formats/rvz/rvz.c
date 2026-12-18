@@ -1089,9 +1089,9 @@ static int rvz_read_run(rvz_t *z)
          uint32_t b     = (uint32_t)(rel / RVZ_BLOCK);
          uint64_t in_b  = rel % RVZ_BLOCK;
          uint64_t b_end = (uint64_t)pt->base * RVZ_SECTOR + (uint64_t)(b + 1) * RVZ_BLOCK;
+         uint8_t *direct = NULL;
          if (b_end > r->end)
             b_end = r->end;
-         uint8_t *direct = NULL;
          if (take > b_end - pos)
             take = (size_t)(b_end - pos);
          if (z->block_part != (uint32_t)r->part || z->block_index != b)

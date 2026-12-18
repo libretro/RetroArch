@@ -63,11 +63,15 @@ static int rpdf_fax_run(struct rpdf_fax_bits *bits,const uint16_t *table,unsigne
 
 static uint8_t *rpdf_fax_g4(const uint8_t *src,size_t len,unsigned w,unsigned h,int align,int invert)
 {
-   struct rpdf_fax_bits bits={src,src+len,0,0};
+   struct rpdf_fax_bits bits;
    uint16_t *table;
    unsigned *storage,*previous,*current,previous_count=0;
    unsigned y,color,i,stride=(w+7)/8;
    uint8_t *bitmap;
+   bits.next=src;
+   bits.end=src+len;
+   bits.buffer=0;
+   bits.count=0;
    if (!w || !h || w>16777216/h) return NULL;
    table=(uint16_t*)calloc(16384,sizeof(*table));
    storage=(unsigned*)malloc(2*((size_t)w+2)*sizeof(*storage));

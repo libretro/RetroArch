@@ -2063,14 +2063,22 @@ static int rpdf_draw_image(const rpdf_t *p, const char *resource,
    const char *obj, *data;
    size_t len;
    struct rpdf_image image = {0,0,NULL};
-   struct rpdf_jpeg_scan scan = {&image,0,0,0};
-   struct rjpeg_rows rows = {rpdf_scan_size,rpdf_scan_row,rpdf_scan_done,&scan};
+   struct rpdf_jpeg_scan scan;
+   struct rjpeg_rows rows;
    uint8_t *mono = NULL, *mask = NULL;
    unsigned mw=0,mh=0;
    int gray_mask=0;
    const char *mask_ref;
    rjpeg_t *decoder;
    int ok;
+   scan.image  = &image;
+   scan.step   = 0;
+   scan.width  = 0;
+   scan.height = 0;
+   rows.size   = rpdf_scan_size;
+   rows.row    = rpdf_scan_row;
+   rows.done   = rpdf_scan_done;
+   rows.user   = &scan;
    if (!resource || !rpdf_reference(p,&resource,&id)) return 0;
    obj = rpdf_object(p,id);
    if (!rpdf_match_name(rpdf_field(obj,"/Subtype"),"/Image") ||
