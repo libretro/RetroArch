@@ -77,8 +77,9 @@ typedef struct
    /* What tells one device on the desk from another, the same for
     * every part of it: where it is plugged in, the system's own id
     * for the physical device, its address. "" if not known, and then
-    * the device is taken to be one on its own. */
-   char    key[64];
+    * the device is taken to be one on its own. Borrowed from the
+    * driver for the duration of grouping. */
+   const char *key;
    bool    keyboard; /* a keyboard in its own right: it has the keys of one */
    bool    pointer;  /* a mouse or other pointer, not something that sends keys */
    bool    remote;   /* nothing on the desk is behind it */
@@ -91,6 +92,11 @@ typedef struct
    /* out, of a pointer: it is a mouse on the desk */
    bool    mouse;
 } input_kbdev_t;
+
+static INLINE bool input_kbdev_same_key(const char *a, const char *b)
+{
+   return a && *a && b && (a == b || !strcmp(a, b));
+}
 
 /* Groups @devs; returns how many keyboards there are, at most @max. */
 static INLINE unsigned input_kbdev_group(input_kbdev_t *devs, unsigned n,
@@ -112,7 +118,7 @@ static INLINE unsigned input_kbdev_group(input_kbdev_t *devs, unsigned n,
          continue;
       for (j = 0; j < i; j++)
          if (     !devs[j].pointer && !devs[j].remote
-               && devs[i].key[0] && !strcmp(devs[i].key, devs[j].key))
+               && input_kbdev_same_key(devs[i].key, devs[j].key))
             break;
       if (j < i)
       {
@@ -124,7 +130,7 @@ static INLINE unsigned input_kbdev_group(input_kbdev_t *devs, unsigned n,
       {
          if (devs[j].remote)
             continue;
-         if (j != i && !(devs[i].key[0] && !strcmp(devs[i].key, devs[j].key)))
+         if (j != i && !input_kbdev_same_key(devs[i].key, devs[j].key))
             continue;
          if (devs[j].pointer)
             pointer = true;
@@ -165,7 +171,7 @@ static INLINE unsigned input_kbdev_mice(input_kbdev_t *devs, unsigned n)
       {
          if (devs[j].remote)
             continue;
-         if (j != i && !(devs[i].key[0] && !strcmp(devs[i].key, devs[j].key)))
+         if (j != i && !input_kbdev_same_key(devs[i].key, devs[j].key))
             continue;
          if (devs[j].pointer)
          {

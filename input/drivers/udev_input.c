@@ -539,6 +539,7 @@ typedef struct udev_input_device
     * (see input_keyboard_devices.h); kbdev.group is the listed
     * keyboard it belongs to, set by udev_input_list_keyboards(). */
    input_kbdev_t kbdev;
+   char kb_key[64];
    uint16_t vid;
    uint16_t pid;
    char devnode[NAME_MAX_LENGTH]; /* Device node path */
@@ -3127,6 +3128,8 @@ static void udev_input_describe_device(udev_input_device_t *device,
    unsigned i;
 
    memset(kb, 0, sizeof(*kb));
+   device->kb_key[0] = '\0';
+   kb->key     = device->kb_key;
    kb->boot    = -1;
    kb->group   = INPUT_KBDEV_NONE;
    kb->pointer = (type != UDEV_INPUT_KEYBOARD);
@@ -3148,10 +3151,10 @@ static void udev_input_describe_device(udev_input_device_t *device,
       char *part = strrchr(phys, '/');
       if (part && !strncmp(part, "/input", 6))
          *part   = '\0';
-      strlcpy(kb->key, phys, sizeof(kb->key));
+      strlcpy(device->kb_key, phys, sizeof(device->kb_key));
    }
    else if (uniq[0])
-      strlcpy(kb->key, uniq, sizeof(kb->key));
+      strlcpy(device->kb_key, uniq, sizeof(device->kb_key));
 
    kb->boot_mouse = -1;
 

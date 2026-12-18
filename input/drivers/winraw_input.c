@@ -783,6 +783,20 @@ static void winraw_push_names_task(winraw_mouse_names_handle_t *h)
    task_queue_push(task);
 }
 
+/* The other kind of input (a mouse when listing keyboards, or vice
+ * versa) matters only if it shares a device with one being listed.
+ * Borrow that device's key, since the next query reuses @key. */
+static const char *winraw_peer_key(const input_kbdev_t *devices,
+      unsigned count, const char *key)
+{
+   unsigned i;
+   if (*key)
+      for (i = 0; i < count; i++)
+         if (input_kbdev_same_key(key, devices[i].key))
+            return devices[i].key;
+   return "";
+}
+
 /* The mice, numbered as a port is given one (Mouse Index).
  *
  * What raw input calls a mouse is anything that can send pointer
@@ -881,7 +895,7 @@ static bool winraw_init_devices(winraw_mouse_t **mice, unsigned *mouse_cnt,
             goto error;
          for (k = 0; k < mouse_cnt_r; k++)
          {
-            strlcpy(all[k].key, ids[k].key, sizeof(all[k].key));
+            all[k].key        = ids[k].key;
             all[k].pointer    = true;
             all[k].remote     = ids[k].remote;
             all[k].boot       = -1;
@@ -894,7 +908,7 @@ static bool winraw_init_devices(winraw_mouse_t **mice, unsigned *mouse_cnt,
             WINRAW_DEVICE_STRINGS(devs[i].hDevice, path, container, compat,
                   desc, parents);
             winraw_dev_ident(path, container, compat, desc, parents, &kb);
-            strlcpy(all[total].key, kb.key, sizeof(all[total].key));
+            all[total].key        = winraw_peer_key(all, mouse_cnt_r, kb.key);
             all[total].keyboard   = true;
             all[total].remote     = kb.remote;
             all[total].boot       = kb.boot;
@@ -1096,7 +1110,7 @@ static void winraw_keyboards_list(winraw_input_t *wr,
             ident[k].boot > 0 ? "yes" : ident[k].boot == 0 ? "no" : "not known",
             ident[k].desc);
       memset(&devices[k], 0, sizeof(devices[k]));
-      strlcpy(devices[k].key, ident[k].key, sizeof(devices[k].key));
+      devices[k].key        = ident[k].key;
       devices[k].keyboard   = true;
       devices[k].remote     = ident[k].remote;
       devices[k].boot       = ident[k].boot;
@@ -1112,7 +1126,7 @@ static void winraw_keyboards_list(winraw_input_t *wr,
             desc, parents);
       winraw_dev_ident(path, container, compat, desc, parents, &m);
       memset(&devices[n], 0, sizeof(devices[n]));
-      strlcpy(devices[n].key, m.key, sizeof(devices[n].key));
+      devices[n].key        = winraw_peer_key(devices, wr->kb_cnt, m.key);
       devices[n].pointer    = true;
       devices[n].remote     = m.remote;
       devices[n].boot       = -1;

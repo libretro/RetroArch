@@ -176,7 +176,8 @@ static void device(unsigned i, enum udev_input_dev_type type,
    d->pid              = (uint16_t)pid;
    strlcpy(d->ident, name, sizeof(d->ident));
    snprintf(d->devnode, sizeof(d->devnode), "/dev/input/event%u", i);
-   strlcpy(d->kbdev.key, key, sizeof(d->kbdev.key));
+   strlcpy(d->kb_key, key, sizeof(d->kb_key));
+   d->kbdev.key        = d->kb_key;
    d->kbdev.keyboard   = keyboard;
    d->kbdev.pointer    = (type != UDEV_INPUT_KEYBOARD);
    d->kbdev.boot       = (int8_t)boot;

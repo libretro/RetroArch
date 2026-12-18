@@ -17,7 +17,7 @@ static input_kbdev_t dev(const char *key, bool keyboard, bool pointer, int boot)
 {
    input_kbdev_t d;
    memset(&d, 0, sizeof(d));
-   strncpy(d.key, key, sizeof(d.key) - 1);
+   d.key        = key;
    d.keyboard   = keyboard;
    d.pointer    = pointer;
    /* the one number is the part's own: a pointer's is whether it is a
@@ -121,6 +121,19 @@ int main(void)
          && d[4].group == 1 && d[6].group == 2,
          "the same desk's keyboards: %u listed, want the keyboard, the receiver's and the Bluetooth one", n);
    printf("   ok   the mice: a keyboard's pointer part and a pointer with nothing behind it are none; a mouse, a receiver's mouse, a trackpoint and a touchpad are\n");
+
+   /* Two physical devices can share a long path prefix. */
+   {
+      char left_key[68], right_key[68];
+      memset(left_key, 'x', sizeof(left_key));
+      left_key[67] = 0;
+      memcpy(right_key, left_key, sizeof(right_key));
+      right_key[66] = 'y';
+      d[0] = dev(left_key, true, false, 1);
+      d[1] = dev(right_key, true, false, 1);
+      CHECK(input_kbdev_group(d, 2, 16) == 2,
+            "distinct device keys were truncated to the same prefix");
+   }
 
    if (failures)
    {
