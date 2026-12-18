@@ -104,7 +104,9 @@ static rcheevos_locals_t rcheevos_locals =
    /* load_generation (atomic). Starts at 0; bumped by
     * rcheevos_unload and rcheevos_load. */
    RETRO_ATOMIC_INT_INITIALIZER(0),
+   RETRO_ATOMIC_INT_INITIALIZER(0), /* hash_done_generation */
 #endif
+   NULL, /* hash_data */
    "",   /* user_agent_prefix */
    "",   /* user_agent_core */
 #ifdef HAVE_MENU
@@ -120,6 +122,10 @@ static rcheevos_locals_t rcheevos_locals =
    false,/* hardcore_requires_reload */
    false,/* hardcore_being_enabled */
    true, /* core_supports */
+   false,/* hash_data_owned */
+#ifndef HAVE_THREADS
+   false,/* hash_pending */
+#endif
    false,/* has_unsupported_achievements */
    false,/* badges_loaded */
    false /* badges_loading */
@@ -848,6 +854,36 @@ void rcheevos_pause_hardcore(void)
       rcheevos_toggle_hardcore_paused();
 }
 
+static bool rcheevos_hash_in_flight(void)
+{
+#ifdef HAVE_THREADS
+   return retro_atomic_load_acquire_int(&rcheevos_locals.hash_done_generation)
+       != retro_atomic_load_acquire_int(&rcheevos_locals.load_generation);
+#else
+   return rcheevos_locals.hash_pending;
+#endif
+}
+
+/* Once the load callback has run, or the client dropped the load */
+static void rcheevos_hash_data_release(void)
+{
+   if (rcheevos_locals.hash_data_owned)
+      free(rcheevos_locals.hash_data);
+   rcheevos_locals.hash_data       = NULL;
+   rcheevos_locals.hash_data_owned = false;
+}
+
+bool rcheevos_hash_data_take(void* data)
+{
+   if (     !data
+         || data != rcheevos_locals.hash_data
+         || rcheevos_locals.hash_data_owned
+         || !rcheevos_hash_in_flight())
+      return false;
+   rcheevos_locals.hash_data_owned = true;
+   return true;
+}
+
 bool rcheevos_unload(void)
 {
    const bool was_loaded = rcheevos_is_game_loaded();
@@ -871,6 +907,11 @@ bool rcheevos_unload(void)
 #endif
 
    rc_client_unload_game(rcheevos_locals.client);
+#ifdef HAVE_THREADS
+   /* the load callback unloads from a worker: main thread frees */
+   if (task_is_on_main_thread())
+#endif
+      rcheevos_hash_data_release();
 
 #ifdef HAVE_THREADS
    retro_atomic_store_release_int(&rcheevos_locals.queued_command,
@@ -1218,6 +1259,9 @@ void rcheevos_test(void)
    }
 #endif
 
+   if (rcheevos_locals.hash_data_owned && !rcheevos_hash_in_flight())
+      rcheevos_hash_data_release();
+
    if (rcheevos_locals.memory.count != 0)
       rc_client_do_frame(rcheevos_locals.client);
    else
@@ -1226,6 +1270,9 @@ void rcheevos_test(void)
 
 void rcheevos_idle(void)
 {
+   if (rcheevos_locals.hash_data_owned && !rcheevos_hash_in_flight())
+      rcheevos_hash_data_release();
+
    rc_client_idle(rcheevos_locals.client);
 }
 
@@ -1905,6 +1952,16 @@ static void rcheevos_client_load_game_callback(int result,
    const settings_t *settings   = config_get_ptr();
    const rc_client_game_t *game = rc_client_get_game_info(client);
 
+   /* the hasher is done with the lent content data */
+#ifdef HAVE_THREADS
+   if ((int)(intptr_t)userdata == retro_atomic_load_acquire_int(
+            &rcheevos_locals.load_generation))
+      retro_atomic_store_release_int(&rcheevos_locals.hash_done_generation,
+            (int)(intptr_t)userdata);
+#else
+   rcheevos_locals.hash_pending = false;
+#endif
+
 #ifdef HAVE_THREADS
    /* Stale-load filter. The userdata is the load_generation
     * captured at rc_client_begin_identify_and_load_game time;
@@ -2064,6 +2121,9 @@ bool rcheevos_load(const void *data)
    retro_atomic_store_release_int(&rcheevos_locals.queued_command,
          CMD_EVENT_NONE);
 #endif
+   /* a lend not taken was the caller's, and may be freed by now */
+   if (!rcheevos_locals.hash_data_owned)
+      rcheevos_locals.hash_data = NULL;
 
    /* If achievements are not enabled, or the core doesn't
     * support achievements, disable hardcore and bail */
@@ -2095,7 +2155,10 @@ bool rcheevos_load(const void *data)
    runloop_frame_work_set(RUNLOOP_WORK_CHEEVOS, true);
 
    if (rcheevos_locals.client)
+   {
       rc_client_unload_game(rcheevos_locals.client);
+      rcheevos_hash_data_release();
+   }
    else
    {
       rcheevos_locals.client = rc_client_create(rcheevos_client_read_memory, rcheevos_client_server_call);
@@ -2204,6 +2267,14 @@ bool rcheevos_load(const void *data)
                data = NULL;
                data_size = 0;
             }
+         }
+
+         if (data)
+         {
+            rcheevos_locals.hash_data = (void*)data;
+#ifndef HAVE_THREADS
+            rcheevos_locals.hash_pending = true;
+#endif
          }
 
 #ifdef HAVE_THREADS

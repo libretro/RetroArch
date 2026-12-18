@@ -1845,7 +1845,17 @@ static bool content_file_load(
          {
             if (!core_session_pending())
             {
+               content_file_info_t *e = &p_content->content_list->entries[0];
                rcheevos_load(p_content->content_list->game_info);
+               /* lent to the hasher instead of freed after the load */
+               if (     e->data
+                     && !e->persistent_data
+                     && !e->data_borrowed
+                     && rcheevos_hash_data_take(e->data))
+               {
+                  e->data      = NULL;
+                  e->data_size = 0;
+               }
                return true;
             }
             p_content->flags |= CONTENT_ST_FLAG_SESSION_CHEEVOS_PENDING;

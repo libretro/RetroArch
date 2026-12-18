@@ -134,6 +134,7 @@
 #include "../../../cheevos/cheevos_menu.h"
 #endif
 #include "../../../deps/rcheevos/include/rc_util.h"
+#include "../../../deps/rcheevos/include/rc_hash.h"
 #endif
 #include <retro_atomic.h>
 
@@ -9796,6 +9797,153 @@ static void lane_single_cheevos_hardcore(void)
 #endif
 }
 
+#ifdef HAVE_CHEEVOS
+/* Identify requests held back, answered once rcheevos_load() returned */
+static rc_client_server_callback_t lane_hash_lend_cb[8];
+static void *lane_hash_lend_cb_data[8];
+static unsigned lane_hash_lend_held;
+static unsigned lane_hash_lend_identifies;
+static unsigned lane_hash_lend_tries;
+
+static void RC_CCONV lane_hash_lend_verbose(const char *message,
+      const struct rc_hash_iterator *iterator)
+{
+   (void)iterator;
+   if (!strncmp(message, "Trying console", 14))
+      lane_hash_lend_tries++;
+}
+
+static void RC_CCONV lane_hash_lend_server_call(const rc_api_request_t *request,
+      rc_client_server_callback_t callback, void *callback_data,
+      rc_client_t *client)
+{
+   const char *params = (request && request->post_data)
+      ? request->post_data
+      : ((request && request->url) ? request->url : "");
+   if (     strstr(params, "r=achievementsets")
+         && lane_hash_lend_held < ARRAY_SIZE(lane_hash_lend_cb))
+   {
+      lane_hash_lend_identifies++;
+      lane_hash_lend_cb[lane_hash_lend_held]      = callback;
+      lane_hash_lend_cb_data[lane_hash_lend_held] = callback_data;
+      lane_hash_lend_held++;
+      return;
+   }
+   lane_cheevos_server_call(request, callback, callback_data, client);
+}
+#endif
+
+/* Content data freed after the load (no run-ahead) is lent to the
+ * hasher, which hashes it again for the next console when the server
+ * does not know the first hash. ASan catches a read after the free. */
+static void lane_cheevos_hash_lend(void)
+{
+#ifdef HAVE_CHEEVOS
+   settings_t *settings         = config_get_ptr();
+   rcheevos_locals_t *locals    = get_rcheevos_locals();
+   rc_client_t *saved_client    = locals->client;
+   bool saved_core_supports     = locals->core_supports;
+   const char *saved_hash_error = locals->hash_error;
+   bool saved_cheevos_enable    = settings->bools.cheevos_enable;
+   bool saved_hardcore_enable   = settings->bools.cheevos_hardcore_mode_enable;
+   bool saved_work_cheevos      = (runloop_state_get_ptr()->frame_work
+         & RUNLOOP_WORK_CHEEVOS) != 0;
+   const char *unknown          =
+      "{\"Success\":false,\"Error\":\"Unknown game\",\"Code\":\"not_found\"}";
+   char saved_username[32];
+   char saved_token[32];
+   struct retro_game_info info;
+   rc_api_server_response_t resp;
+   rc_hash_callbacks_t hash_cbs;
+   unsigned had                 = failures;
+   unsigned tries_before_reply;
+   uint8_t *rom;
+
+   strlcpy(saved_username, settings->arrays.cheevos_username,
+         sizeof(saved_username));
+   strlcpy(saved_token, settings->arrays.cheevos_token,
+         sizeof(saved_token));
+   hardcore_forced                              = -1;
+   settings->bools.cheevos_hardcore_mode_enable = false;
+   strlcpy(settings->arrays.cheevos_username, "test",
+         sizeof(settings->arrays.cheevos_username));
+   strlcpy(settings->arrays.cheevos_token, "tok",
+         sizeof(settings->arrays.cheevos_token));
+   locals->client        = rc_client_create(lane_cheevos_read_mem,
+         lane_hash_lend_server_call);
+   locals->core_supports = true;
+   memset(&hash_cbs, 0, sizeof(hash_cbs));
+   hash_cbs.verbose_message = lane_hash_lend_verbose;
+   rc_client_set_hash_callbacks(locals->client, &hash_cbs);
+   lane_hash_lend_held       = 0;
+   lane_hash_lend_identifies = 0;
+   lane_hash_lend_tries      = 0;
+
+   memset(&info, 0, sizeof(info));
+   info.path = "test.dsk";
+   info.size = 64;
+
+   /* nothing hashing it: the lend is refused */
+   settings->bools.cheevos_enable = false;
+   rom       = (uint8_t*)calloc(1, info.size);
+   info.data = rom;
+   rcheevos_load(&info);
+   CHECK(!rcheevos_hash_data_take(rom),
+         "hash lend: taken with achievements off");
+   free(rom);
+
+   settings->bools.cheevos_enable = true;
+   rom       = (uint8_t*)calloc(1, info.size);
+   info.data = rom;
+   rcheevos_load(&info);
+   CHECK(lane_hash_lend_identifies == 1 && lane_hash_lend_held == 1,
+         "hash lend: no identify request held");
+   /* what content_file_load() does with its transient data */
+   if (!rcheevos_hash_data_take(rom))
+   {
+      CHECK(0, "hash lend: not taken while the hasher can read it");
+      free(rom);
+   }
+   rom                = NULL;
+   tries_before_reply = lane_hash_lend_tries;
+
+   memset(&resp, 0, sizeof(resp));
+   resp.http_status_code = 404;
+   resp.body             = unknown;
+   resp.body_length      = strlen(unknown);
+   while (lane_hash_lend_held)
+   {
+      lane_hash_lend_held--;
+      lane_hash_lend_cb[lane_hash_lend_held](&resp,
+            lane_hash_lend_cb_data[lane_hash_lend_held]);
+   }
+   CHECK(lane_hash_lend_tries > tries_before_reply,
+         "hash lend: no console was hashed after the server reply");
+   CHECK(locals->hash_data_owned,
+         "hash lend: freed before the next frame");
+   rcheevos_idle();
+   CHECK(!locals->hash_data && !locals->hash_data_owned,
+         "hash lend: kept after the load ended");
+
+   rcheevos_unload();
+   if (locals->client)
+      rc_client_destroy(locals->client);
+   locals->client                               = saved_client;
+   locals->core_supports                        = saved_core_supports;
+   locals->hash_error                           = saved_hash_error;
+   settings->bools.cheevos_enable               = saved_cheevos_enable;
+   settings->bools.cheevos_hardcore_mode_enable = saved_hardcore_enable;
+   strlcpy(settings->arrays.cheevos_username, saved_username,
+         sizeof(settings->arrays.cheevos_username));
+   strlcpy(settings->arrays.cheevos_token, saved_token,
+         sizeof(settings->arrays.cheevos_token));
+   runloop_frame_work_set(RUNLOOP_WORK_CHEEVOS, saved_work_cheevos);
+   if (failures == had)
+      printf("[pass] hash lend: transient content data outlives the"
+            " hasher's retries and is freed when the load ends\n");
+#endif
+}
+
 static void lane_sensor_snapshot_idle(void)
 {
    input_driver_state_t *input_st = input_state_get_ptr();
@@ -17711,6 +17859,7 @@ int main(int argc, char *argv[])
       lane_av_info_frame_limit();
       lane_hardcore_slow_fast_forward();
       lane_single_cheevos_hardcore();
+      lane_cheevos_hash_lend();
    }
 
    /* the instance lane has unloaded the core */

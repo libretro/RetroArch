@@ -122,7 +122,13 @@ typedef struct rcheevos_locals_t
     * main thread to apply game A's finalization to game B's
     * memory map. */
    retro_atomic_int_t load_generation;
+   /* The load_generation whose load callback has run. */
+   retro_atomic_int_t hash_done_generation;
 #endif
+   /* Content data lent to the hasher, which may hash it again after
+    * a server reply. Main thread only; owned once content hands it
+    * over with rcheevos_hash_data_take(). */
+   void* hash_data;
 
    char user_agent_prefix[128];       /* RetroArch/OS version information */
    char user_agent_core[256];         /* RetroArch/OS/Core version information */
@@ -143,6 +149,10 @@ typedef struct rcheevos_locals_t
    bool hardcore_being_enabled;       /* allows callers to detect hardcore mode while it's being enabled */
 
    bool core_supports;                /* false if core explicitly disables achievements */
+   bool hash_data_owned;              /* hash_data is ours to free */
+#ifndef HAVE_THREADS
+   bool hash_pending;                 /* the load callback has not run yet */
+#endif
    bool has_unsupported_achievements; /* true if unsupported achievements were detected */
    bool badges_loaded;                /* true once all badges have been loaded */
    bool badges_loading;               /* true if the download queue is running */
