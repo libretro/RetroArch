@@ -5641,12 +5641,29 @@ size_t menu_displaylist_playlist_view_sort(file_list_t *list,
          size_t index = selected ? list->list[selection].entry_idx : 0;
          /* A refreshed playlist may already be in display order. */
          for (i = start + 1; i < end; i++)
-            if (compare(&list->list[i - 1], &list->list[i]) > 0)
+            if (by_title
+                  ? playlist_view_title_cmp(&list->list[i - 1], &list->list[i]) > 0
+                  : list->list[i - 1].entry_idx > list->list[i].entry_idx)
             {
                qsort(list->list + start, end - start, sizeof(*list->list), compare);
                break;
             }
-         if (selected)
+         if (selected && !by_title)
+         {
+            /* The restored playlist order is sorted by entry index.
+             * Find the first matching row even if an index repeats. */
+            size_t lo = start, hi = end;
+            while (lo < hi)
+            {
+               size_t mid = lo + (hi - lo) / 2;
+               if (list->list[mid].entry_idx < index)
+                  lo = mid + 1;
+               else
+                  hi = mid;
+            }
+            selection = lo;
+         }
+         else if (selected)
             for (i = start; i < end; i++)
                if (list->list[i].entry_idx == index)
                {
@@ -6030,6 +6047,8 @@ static int menu_displaylist_parse_playlist(
       size_t reserve = search_terms ? 0 : list_size;
       const file_list_t *live    = menu_st->entries.list
          ? MENU_LIST_GET_SELECTION(menu_st->entries.list, 0) : NULL;
+      /* Refreshes restore selection separately. Pass (size_t)-1 to skip
+       * tracking a row through the title sort. */
       bool title_order = info_list == live && is_collection
             && menu_displaylist_playlist_view_title_order();
       ctx.label_spacer          = label_spacer;
@@ -6045,7 +6064,7 @@ static int menu_displaylist_parse_playlist(
          if (taken >= 0)
          {
             if (title_order)
-               menu_displaylist_playlist_view_sort(info_list, 0, true);
+               menu_displaylist_playlist_view_sort(info_list, (size_t)-1, true);
             return (unsigned)taken;
          }
       }
@@ -6072,7 +6091,7 @@ static int menu_displaylist_parse_playlist(
                || !string_is_equal(menu_driver, "ozone"))
          {
             if (title_order)
-               menu_displaylist_playlist_view_sort(info_list, 0, true);
+               menu_displaylist_playlist_view_sort(info_list, (size_t)-1, true);
             return count;
          }
          menu_staged_rows_retire();
@@ -6087,7 +6106,7 @@ static int menu_displaylist_parse_playlist(
          if (menu_displaylist_playlist_row(info_list, playlist, i, &ctx) > 0)
             count++;
       if (title_order)
-         menu_displaylist_playlist_view_sort(info_list, 0, true);
+         menu_displaylist_playlist_view_sort(info_list, (size_t)-1, true);
    }
    return count;
 }
