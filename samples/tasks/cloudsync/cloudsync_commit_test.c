@@ -1,20 +1,20 @@
 /* The real cloud-sync task, queued with threaded tasks on and off.
  * Downloads arrive on another thread. Save ownership and file commits
- * must stay on the content thread, including a failed hand-over. */
+ * must stay on the content thread. */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <rthreads/rthreads.h>
 #include <retro_timers.h>
+#include <retro_atomic.h>
+#include <queues/task_queue.h>
 
-static int fail_alloc;
+/* The sync's own allocations off the content thread */
+static retro_atomic_int_t worker_allocs;
 static void *test_malloc(size_t size)
 {
-   if (fail_alloc)
-   {
-      fail_alloc = 0;
-      return NULL;
-   }
+   if (!task_is_on_main_thread())
+      retro_atomic_inc_int(&worker_allocs);
    return malloc(size);
 }
 
@@ -130,8 +130,7 @@ static void complete_fetch(void *data)
    task_cloud_sync_fetch_cb(fetch, "saves/save.srm", true, f);
 }
 
-static void lane(bool threaded, bool deletion, bool owned, bool no_memory,
-      bool destructive)
+static void lane(bool threaded, bool deletion, bool owned, bool destructive)
 {
    retro_task_t *task = task_init();
    task_cloud_sync_state_t *st = (task_cloud_sync_state_t*)calloc(1, sizeof(*st));
@@ -141,8 +140,8 @@ static void lane(bool threaded, bool deletion, bool owned, bool no_memory,
    union string_list_elem_attr attr;
    retired = 0;
    live = 0;
-   expect_old = owned || no_memory;
-   expect_failure = no_memory;
+   expect_old = owned;
+   expect_failure = 0;
    retro_atomic_store_relaxed_int(&off_main, 0);
    retro_atomic_store_relaxed_int(&ownership_checks, 0);
    CHECK(filestream_write_file(local_path, "old", 3));
@@ -173,11 +172,13 @@ static void lane(bool threaded, bool deletion, bool owned, bool no_memory,
       CHECK(pending_fetch != NULL);
       CHECK(holds(local_path, "old"));
       CHECK(filestream_write_file(fetching_path, "new", 3));
-      fail_alloc = no_memory;
+      retro_atomic_store_relaxed_int(&worker_allocs, 0);
       worker = sthread_create(complete_fetch, pending_fetch);
       CHECK(worker != NULL);
       if (worker)
          sthread_join(worker);
+      /* The download is handed over in the fetch's own state */
+      CHECK(retro_atomic_load_relaxed_int(&worker_allocs) == 0);
       CHECK(holds(local_path, "old"));
    }
    /* A core takes the save after the transfer, before its commit. */
@@ -190,8 +191,7 @@ static void lane(bool threaded, bool deletion, bool owned, bool no_memory,
    }
    CHECK(retired == 1);
    CHECK(retro_atomic_load_relaxed_int(&off_main) == 0);
-   if (!no_memory)
-      CHECK(retro_atomic_load_relaxed_int(&ownership_checks) > 0);
+   CHECK(retro_atomic_load_relaxed_int(&ownership_checks) > 0);
    if (expect_old)
       CHECK(holds(local_path, "old"));
    else if (!deletion)
@@ -277,6 +277,7 @@ int main(void)
    unsigned t;
    retro_atomic_int_init(&off_main, 0);
    retro_atomic_int_init(&ownership_checks, 0);
+   retro_atomic_int_init(&worker_allocs, 0);
 #if defined(HAVE_THREADS) && !defined(TCS_LOCK_FREE)
    tcs_manifest_lock = slock_new();
 #endif
@@ -288,19 +289,17 @@ int main(void)
    for (t = 0; t < 2; t++)
    {
       wait_lane(t != 0);
-      lane(t != 0, false, false, false, true);
-      lane(t != 0, false, true, false, true);
-      lane(t != 0, false, false, true, true);
-      lane(t != 0, true, true, false, true);
-      lane(t != 0, true, false, false, true);
-      lane(t != 0, false, false, false, false);
-      lane(t != 0, false, true, false, false);
-      lane(t != 0, false, false, true, false);
-      lane(t != 0, true, true, false, false);
-      lane(t != 0, true, false, false, false);
+      lane(t != 0, false, false, true);
+      lane(t != 0, false, true, true);
+      lane(t != 0, true, true, true);
+      lane(t != 0, true, false, true);
+      lane(t != 0, false, false, false);
+      lane(t != 0, false, true, false);
+      lane(t != 0, true, true, false);
+      lane(t != 0, true, false, false);
       across_volumes = 1;
-      lane(t != 0, false, false, false, false);
-      lane(t != 0, true, false, false, false);
+      lane(t != 0, false, false, false);
+      lane(t != 0, true, false, false);
       across_volumes = 0;
    }
    puts(failures ? "FAIL cloudsync_commit_test" : "PASS cloudsync_commit_test");
