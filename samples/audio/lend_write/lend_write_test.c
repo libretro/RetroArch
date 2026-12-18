@@ -658,9 +658,44 @@ static void fit_case(void)
 #include "pyrowave_output_test.h"
 #endif
 
+#if defined(AUDIO_MIX_HAVE_AVX2_TARGET) && defined(__SSE2__)
+static void check_scale_clamp(unsigned (*kernel)(float*, const float*, unsigned, float))
+{
+   static const uint32_t special[] = { 0x7fc00001u, 0x7f800000u, 0xff800000u };
+   float input[130], ref[130], out[130];
+   unsigned i, n;
+   for (i = 0; i < 130; i++)
+      input[i] = ((int)i - 65) / 40.0f;
+   memcpy(input + 1, special, sizeof(special));
+   for (i = 0; i < 130; i++)
+      ref[i] = input[i] * 1.5f;
+   audio_driver_copy_clamp(ref, ref, 130);
+   for (n = 0; n <= 128; n++)
+   {
+      unsigned done;
+      memset(out, 0, sizeof(out));
+      done = kernel(out + 1, input + 1, n, 1.5f);
+      if (done > n || n - done >= 8 || out[done + 1] != 0.0f
+            || memcmp(out + 1, ref + 1, done * sizeof(float)))
+      {
+         printf("FAIL: float gain kernel at %u samples\n", n);
+         failures++;
+         break;
+      }
+   }
+}
+#endif
+
 int main(void)
 {
    size_t i;
+#if defined(AUDIO_MIX_HAVE_AVX2_TARGET) && defined(__SSE2__)
+   check_scale_clamp(audio_driver_scale_clamp_sse2);
+#ifdef AUDIO_DRIVER_HAVE_AVX_SCALE_CLAMP
+   if (cpu_features_get() & RETRO_SIMD_AVX)
+      check_scale_clamp(audio_driver_scale_clamp_avx);
+#endif
+#endif
    audio_null.init          = test_init;
    audio_null.write         = test_write;
    audio_null.free          = test_free;
