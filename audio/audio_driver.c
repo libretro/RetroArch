@@ -1677,13 +1677,21 @@ static INLINE bool audio_driver_can_narrow_surround(const audio_driver_state_t *
 static INLINE bool audio_driver_can_borrow_extras(const audio_driver_state_t *st,
       bool floating, bool int16_path);
 
+enum audio_extra_input
+{
+   AUDIO_EXTRA_OWNED,
+   AUDIO_EXTRA_DIRECT,
+   AUDIO_EXTRA_SPARSE
+};
+
 /* Room for a batch of extras: the buffers, and resampler instances of
  * the kind the front pair's path uses. The instances are remade when
  * the kind changes. */
 static bool audio_driver_extra_prepare_input(audio_driver_state_t *audio_st,
       unsigned channels, uint32_t positions, size_t frames, bool is_float,
-      bool int16_path, bool synchronous)
+      bool int16_path, enum audio_extra_input input)
 {
+   bool synchronous = input != AUDIO_EXTRA_OWNED;
    unsigned nres = (channels + 1) / 2, i;
    /* Wider integer inputs are widened while gathering each float pair. */
    bool need_float_input = is_float || (!int16_path && channels == 2);
@@ -1734,7 +1742,8 @@ static bool audio_driver_extra_prepare_input(audio_driver_state_t *audio_st,
    }
    /* Synchronous batches can gather from the core on both SRC and
     * bypass. A single pair still needs the resampler's stereo input. */
-   if (synchronous && audio_driver_can_borrow_extras(audio_st, is_float, int16_path))
+   if (input == AUDIO_EXTRA_DIRECT &&
+         audio_driver_can_borrow_extras(audio_st, is_float, int16_path))
    {
       need_float_input = channels == 2 && !int16_path;
       need_pcm_input   = channels == 2 && int16_path;
@@ -1824,13 +1833,6 @@ static bool audio_driver_extra_prepare_input(audio_driver_state_t *audio_st,
    audio_st->extra.is_float  = is_float;
    audio_st->extra.in_frames = frames;
    return true;
-}
-
-static bool audio_driver_extra_prepare(audio_driver_state_t *audio_st,
-      unsigned channels, uint32_t positions, size_t frames, bool is_float, bool int16_path)
-{
-   return audio_driver_extra_prepare_input(audio_st, channels, positions,
-         frames, is_float, int16_path, false);
 }
 
 /* Consumer-owned, or called after the wrapper has parked the consumer. */
@@ -7438,13 +7440,8 @@ static bool audio_driver_render_extras(audio_driver_state_t *st,
            layout == AUDIO_LAYOUT_5POINT1_SURROUND));
    if (borrow)
       span->slots[0] = 0;
-   if (borrow || floating || integer)
-   {
-      if (!audio_driver_extra_prepare_input(st, ex, positions, capacity,
-               floating, integer, true))
-         return false;
-   }
-   else if (!audio_driver_extra_prepare(st, ex, positions, capacity, floating, integer))
+   if (!audio_driver_extra_prepare_input(st, ex, positions, capacity,
+            floating, integer, borrow ? AUDIO_EXTRA_DIRECT : AUDIO_EXTRA_SPARSE))
       return false;
    span->data = source;
    span->frames = frames;
@@ -12715,7 +12712,7 @@ static bool audio_driver_multi_split_f32(audio_driver_state_t *audio_st,
    if (!audio_driver_multi_fold_room(audio_st, frames, sizeof(float)))
       return false;
    if (!audio_driver_extra_prepare_input(audio_st, ch, layout & ~AUDIO_LAYOUT_STEREO,
-            frames, true, int16_path, true))
+            frames, true, int16_path, AUDIO_EXTRA_DIRECT))
       return false;
    fronts = (float*)audio_st->multi_fold;
    audio_gather_pair_f32(fronts, data, channels, frames);
@@ -12772,7 +12769,7 @@ static bool audio_driver_multi_split_s16(audio_driver_state_t *audio_st,
    if (!audio_driver_multi_fold_room(audio_st, frames, sizeof(int16_t)))
       return false;
    if (!audio_driver_extra_prepare_input(audio_st, ch, layout & ~AUDIO_LAYOUT_STEREO,
-            frames, false, int16_path, true))
+            frames, false, int16_path, AUDIO_EXTRA_DIRECT))
       return false;
    fronts = (int16_t*)audio_st->multi_fold;
    audio_gather_fronts_s16(fronts, data, channels, frames);
