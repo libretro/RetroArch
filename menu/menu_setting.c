@@ -11456,7 +11456,9 @@ static bool setting_append_list_video_screen_settings(
 static uint16_t         settings_lazy_bounds[64];
 static unsigned         settings_lazy_nbuilders;
 static rarch_setting_t *settings_lazy_lists[64];
-static uint8_t         *settings_lazy_enum2b;    /* MSG_LAST slots: builder+1 */
+static uint8_t         *settings_lazy_enum2b;    /* builder+1 within the learned range */
+static uint16_t         settings_lazy_enum_base;
+static uint16_t         settings_lazy_enum_count;
 /* The bucket supplies the low hash byte. Each entry holds the
  * remaining 24 bits and the builder index in the low byte. */
 static uint32_t *settings_lazy_names;
@@ -11484,10 +11486,11 @@ static void settings_lazy_free(void)
       }
    }
    free(settings_lazy_names);
-   settings_lazy_enum2b  = NULL;
-   settings_lazy_names   = NULL;
-   settings_lazy_offsets = NULL;
-   settings_lazy_token   = NULL;
+   settings_lazy_enum_count = 0;
+   settings_lazy_enum2b     = NULL;
+   settings_lazy_names      = NULL;
+   settings_lazy_offsets    = NULL;
+   settings_lazy_token      = NULL;
 }
 
 static void settings_lazy_learn(rarch_setting_t *list)
@@ -11496,26 +11499,44 @@ static void settings_lazy_learn(rarch_setting_t *list)
    uint32_t i;
    unsigned k = 0;
    size_t names = 0;
-   size_t limit;
+   /* Message IDs outside the settings range need no builder slots.
+    * MSG_LAST fits in 16 bits by the check in msg_hash.h. */
+   unsigned first = MSG_LAST;
+   unsigned end   = 0;
 
    settings_lazy_free();
-   for (i = 0; list[i].type != ST_NONE && names < UINT16_MAX; i++)
-      if (list[i].type <= ST_GROUP && list[i].name)
+   for (i = 0; list[i].type != ST_NONE; i++)
+   {
+      unsigned id = (unsigned)list[i].enum_idx;
+      if (list[i].type > ST_GROUP)
+         continue;
+      if (id != MSG_UNKNOWN && id < MSG_LAST)
+      {
+         if (id < first)
+            first = id;
+         if (id >= end)
+            end = id + 1;
+      }
+      if (list[i].name && names < UINT16_MAX)
       {
          counts[settings_lazy_hash(list[i].name) & 255]++;
          names++;
       }
-   limit = i;
+   }
+   if (!end)
+      first = 0;
 
    /* Count first so each bucket can be filled in list order without
     * moving earlier entries. Only the enum map needs zeroing. */
    settings_lazy_names = (uint32_t*)malloc(
-         names * sizeof(uint32_t) + 257 * sizeof(uint16_t) + MSG_LAST);
+         names * sizeof(uint32_t) + 257 * sizeof(uint16_t) + (end - first));
    if (!settings_lazy_names)
       return;
    settings_lazy_offsets = (uint16_t*)(settings_lazy_names + names);
    settings_lazy_enum2b  = (uint8_t*)(settings_lazy_offsets + 257);
-   memset(settings_lazy_enum2b, 0, MSG_LAST);
+   settings_lazy_enum_base  = (uint16_t)first;
+   settings_lazy_enum_count = (uint16_t)(end - first);
+   memset(settings_lazy_enum2b, 0, end - first);
    settings_lazy_offsets[0] = 0;
    for (i = 0; i < 256; i++)
    {
@@ -11525,18 +11546,18 @@ static void settings_lazy_learn(rarch_setting_t *list)
 
    for (i = 0; list[i].type != ST_NONE; i++)
    {
+      unsigned slot = (unsigned)list[i].enum_idx - first;
       while (k + 1 < settings_lazy_nbuilders && i >= settings_lazy_bounds[k])
          k++;
       if (list[i].type > ST_GROUP)
          continue;
-      if (     list[i].enum_idx != MSG_UNKNOWN
-            && (uint32_t)list[i].enum_idx < (uint32_t)MSG_LAST
-            && !settings_lazy_enum2b[list[i].enum_idx])
-         settings_lazy_enum2b[list[i].enum_idx] = (uint8_t)(k + 1);
-      if (i < limit && list[i].name)
+      if (slot < settings_lazy_enum_count && !settings_lazy_enum2b[slot])
+         settings_lazy_enum2b[slot] = (uint8_t)(k + 1);
+      if (names && list[i].name)
       {
          uint32_t h = settings_lazy_hash(list[i].name);
          settings_lazy_names[counts[h & 255]++] = (h & ~255u) | k;
+         names--;
       }
    }
 }
@@ -11595,14 +11616,12 @@ rarch_setting_t *menu_setting_find_enum(enum msg_hash_enums enum_idx)
 {
    rarch_setting_t *sl;
    rarch_setting_t *setting;
+   /* Unsigned subtraction also rejects IDs below the first setting.
+    * A count of zero covers teardown and allocation failure. */
+   unsigned slot = (unsigned)enum_idx - settings_lazy_enum_base;
    uint8_t b;
 
-   if (enum_idx == 0 || !settings_lazy_enum2b)
-      return NULL;
-   if ((uint32_t)enum_idx >= (uint32_t)MSG_LAST)
-      return NULL;
-
-   if (!(b = settings_lazy_enum2b[enum_idx]))
+   if (slot >= settings_lazy_enum_count || !(b = settings_lazy_enum2b[slot]))
       return NULL;
    if (!(sl = settings_lazy_get((unsigned)b - 1)))
       return NULL;
