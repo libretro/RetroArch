@@ -76,6 +76,8 @@ size_t audio_mix_gain_s16_AVX2(int16_t *dst, const int16_t *base,
       (defined(__GNUC__) && !defined(__clang__) && __GNUC__ >= 7) || \
       (defined(_MSC_VER) && !defined(__clang__) && _MSC_VER >= 1911)
 #define AUDIO_MIX_HAVE_AVX512_GAIN 1
+void audio_mix_volume_AVX512(float *dst, const float *src, float vol,
+      size_t samples);
 void audio_mix_clip_AVX512(float *buffer, size_t samples);
 size_t audio_mix_gain_s16_AVX512(int16_t *dst, const int16_t *base,
       const int16_t *pcm, size_t samples, int32_t gain_q16);

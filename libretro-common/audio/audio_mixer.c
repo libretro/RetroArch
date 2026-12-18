@@ -855,6 +855,10 @@ void audio_mixer_init(unsigned rate)
 #endif
    mix_volume = (features & RETRO_SIMD_AVX)
       ? audio_mix_volume_AVX : audio_mix_volume;
+#ifdef AUDIO_MIX_HAVE_AVX512_GAIN
+   if (features & RETRO_SIMD_AVX512)
+      mix_volume = audio_mix_volume_AVX512;
+#endif
 #endif
    s_rate = rate;
 

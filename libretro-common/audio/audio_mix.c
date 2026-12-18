@@ -103,6 +103,9 @@ void audio_mix_volume_NEON(float *s, const float *in, float vol, size_t len)
 #endif
 
 AUDIO_MIX_TARGET("avx")
+#if defined(__GNUC__)
+__attribute__((noinline))
+#endif
 void audio_mix_volume_AVX(float *dst, const float *src, float vol, size_t samples)
 {
    size_t i = 0;
@@ -355,4 +358,31 @@ void audio_mix_clip_AVX512(float *buffer, size_t samples)
       _mm512_mask_storeu_epi32(buffer + i, lanes, audio_mix_clip_vector(value));
    }
 }
+#endif
+
+#ifdef AUDIO_MIX_HAVE_AVX512_GAIN
+#if defined(_MSC_VER) && !defined(__clang__) && !defined(__AVX2__)
+#pragma float_control(precise, on, push)
+#endif
+AUDIO_MIX_TARGET("avx512f")
+void audio_mix_volume_AVX512(float *dst, const float *src, float vol,
+      size_t samples)
+{
+   size_t i = 0;
+   __m512 gain = _mm512_set1_ps(vol);
+   for (; samples - i >= 16; i += 16)
+   {
+      __m512 scaled = _mm512_mul_ps(_mm512_loadu_ps(src + i), gain);
+#if defined(__GNUC__) && !defined(__FMA__)
+      /* Keep the product rounded separately, as in the AVX kernel. */
+      __asm__("" : "+v"(scaled));
+#endif
+      _mm512_storeu_ps(dst + i, _mm512_add_ps(_mm512_loadu_ps(dst + i), scaled));
+   }
+   if (i < samples)
+      audio_mix_volume_AVX(dst + i, src + i, vol, samples - i);
+}
+#if defined(_MSC_VER) && !defined(__clang__) && !defined(__AVX2__)
+#pragma float_control(pop)
+#endif
 #endif
