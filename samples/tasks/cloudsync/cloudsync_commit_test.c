@@ -39,6 +39,7 @@ static const char *directory = "cloudsync_commit_test_files";
 static char local_path[128], fetching_path[160];
 static retro_atomic_int_t off_main, ownership_checks;
 static int live, retired, failures, expect_old, expect_failure, wait_checks;
+static unsigned polls;
 static void *pending_fetch;
 
 #define CHECK(c) do { if (!(c)) { \
@@ -77,7 +78,8 @@ bool cloud_sync_update(const char *path, RFILE *file,
 bool cloud_sync_free(const char *path, cloud_sync_complete_handler_t cb, void *ud)
 { (void)path; (void)cb; (void)ud; return false; }
 void cloud_sync_poll(cloud_sync_poll_budget_t within, void *budget)
-{ (void)within; (void)budget; }
+{ (void)within; (void)budget; polls++; }
+void cloud_sync_wake_set(uint32_t ident) { (void)ident; }
 void task_nbio_slice_open(nbio_budget_t *b) { b->floor = 1; }
 void task_nbio_slice_close(nbio_budget_t *b) { (void)b; }
 bool task_nbio_slice_within_budget(void *ud, size_t avail, size_t len)
@@ -245,6 +247,31 @@ static void wait_lane(bool threaded)
    task_queue_deinit();
 }
 
+/* Threaded: a sync waiting on a transfer is parked, not run at every
+ * check, until the transfer's end wakes it. */
+static void park_lane(void)
+{
+   retro_task_t *task = task_init();
+   task_cloud_sync_state_t *st = (task_cloud_sync_state_t*)calloc(1, sizeof(*st));
+   unsigned i;
+   retired = expect_old = expect_failure = 0;
+   retro_atomic_int_init(&st->waiting, 1);
+   retro_atomic_int_init(&st->phase, CLOUD_SYNC_PHASE_END);
+   st->cb = done;
+   task_cloud_sync_task_setup(task, st, "Cloud Sync");
+   task_queue_init(true, NULL);
+   task_queue_push(task);
+   polls = 0;
+   for (i = 0; i < 10; i++)
+      task_queue_check();
+   CHECK(polls == 1);
+   task_cloud_sync_waiting_set(st, 0);
+   for (i = 0; i < 100 && !retired; i++)
+      task_queue_check();
+   CHECK(retired == 1);
+   task_queue_deinit();
+}
+
 int main(void)
 {
    unsigned t;
@@ -257,6 +284,7 @@ int main(void)
    snprintf(local_path, sizeof(local_path), "%s/save.srm", directory);
    pathname_conform_slashes_to_os(local_path);
    snprintf(fetching_path, sizeof(fetching_path), "%s.rafetching", local_path);
+   park_lane();
    for (t = 0; t < 2; t++)
    {
       wait_lane(t != 0);

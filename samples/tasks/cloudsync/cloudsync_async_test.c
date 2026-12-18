@@ -26,6 +26,8 @@
  *   their handlers, and gives up on a call stuck past its bound; that
  *   call's result, once it comes, is freed by the worker and never
  *   reaches a poll - not one of a sync begun after it either;
+ * - a finished call wakes the task that polls, once its result is
+ *   there to poll;
  * - a driver without the blocking flag is still called directly;
  * - cloud_sync_capture() runs the driver's capture hook on the calling
  *   thread, and is a no-op for a driver without one.
@@ -55,6 +57,14 @@ void RARCH_ERR(const char *fmt, ...) { (void)fmt; }
 void RARCH_WARN(const char *fmt, ...) { (void)fmt; }
 void RARCH_LOG_OUTPUT(const char *fmt, ...) { (void)fmt; }
 cloud_sync_driver_t cloud_sync_webdav;
+
+static retro_atomic_int_t wakes;
+static retro_atomic_int_t woken;
+void task_queue_wake(uint32_t ident)
+{
+   retro_atomic_store_release_int(&woken, (int)ident);
+   retro_atomic_inc_int(&wakes);
+}
 
 static unsigned failures;
 #define CHECK(cond, msg) \
@@ -244,6 +254,8 @@ int main(void)
    sthread_t *releaser;
    int       i;
 
+   retro_atomic_int_init(&wakes, 0);
+   retro_atomic_int_init(&woken, 0);
    gate_lock = slock_new();
    gate_cond = scond_new();
    cloud_sync_state_get_ptr()->driver = &blocking;
@@ -291,6 +303,22 @@ int main(void)
    CHECK(results[5].success, "end result");
    cloud_sync_poll(NULL, NULL);
    CHECK(nresults == 6, "each handler runs once");
+
+   /* a finished call wakes the poller, with its result ready */
+   reset();
+   cloud_sync_wake_set(77);
+   retro_atomic_store_release_int(&wakes, 0);
+   cloud_sync_begin(on_done, (void*)1);
+   gate_release(1);
+   for (i = 0; i < 5000 && !retro_atomic_load_acquire_int(&wakes); i++)
+      retro_sleep(1);
+   CHECK(retro_atomic_load_acquire_int(&wakes) == 1
+         && retro_atomic_load_acquire_int(&woken) == 77, "a finished call wakes the poller");
+   cloud_sync_poll(NULL, NULL);
+   CHECK(nresults == 1 && results[0].success, "its result is there when woken");
+   cloud_sync_end(on_done, (void*)2);
+   gate_release(1);
+   CHECK(wait_results(2), "end after the woken begin");
 
    /* refused calls fail; the upload's file goes back to be closed */
    reset();

@@ -24,6 +24,7 @@
 #include <queues/mpsc_stack.h>
 #include <rthreads/rthreads.h>
 #include <rthreads/retro_eventcount.h>
+#include <queues/task_queue.h>
 #endif
 
 #include "cloud_sync_driver.h"
@@ -163,6 +164,7 @@ static struct
     * of. */
    retro_atomic_int_t gen;
    retro_atomic_int_t worker;  /* a worker thread is running */
+   retro_atomic_int_t poller;  /* task::ident of the poller */
    bool               inited;  /* made on the calling thread */
 } cloud_sync_async;
 
@@ -301,7 +303,11 @@ static void cloud_sync_worker(void *data)
       if (op->gen != retro_atomic_load_acquire_int(&cloud_sync_async.gen))
          cloud_sync_op_drop(op);
       else
+      {
          mpsc_stack_push(&cloud_sync_async.done, &op->node);
+         task_queue_wake((uint32_t)retro_atomic_load_acquire_int(
+                  &cloud_sync_async.poller));
+      }
    }
 }
 
@@ -398,6 +404,11 @@ void cloud_sync_poll(cloud_sync_poll_budget_t within, void *budget)
    }
 }
 
+void cloud_sync_wake_set(uint32_t ident)
+{
+   retro_atomic_store_release_int(&cloud_sync_async.poller, (int)ident);
+}
+
 void cloud_sync_deinit(unsigned timeout_ms)
 {
    retro_time_t deadline;
@@ -441,6 +452,7 @@ void cloud_sync_poll(cloud_sync_poll_budget_t within, void *budget)
    (void)within;
    (void)budget;
 }
+void cloud_sync_wake_set(uint32_t ident) { (void)ident; }
 void cloud_sync_deinit(unsigned timeout_ms) { (void)timeout_ms; }
 #endif
 

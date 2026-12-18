@@ -49,6 +49,8 @@
 #endif
 
 #define CSPFX "[CloudSync] "
+/* Watchdog on a parked sync; a finished transfer wakes it. */
+#define CS_PARK_USEC 1000000
 
 #define MANIFEST_FILENAME_LOCAL  "manifest.local"
 #define MANIFEST_FILENAME_SERVER CLOUD_SYNC_SERVER_MANIFEST
@@ -149,6 +151,8 @@ typedef struct
    int conflict_resolution;
    uint32_t uploads;
    uint32_t downloads;
+   /* The task's, for task_queue_wake() */
+   uint32_t ident;
    retro_time_t start_time;
    /* Captured on the main thread when the task is pushed: the handler
     * runs on the threaded task queue's worker, and a worker takes what
@@ -195,11 +199,16 @@ static slock_t *tcs_manifest_lock = NULL;
  * acquire load, so once it observes the drained count all of those
  * writes are visible to it.  This reproduces the release/acquire
  * chain the old lock provided on the decrement side while also
- * covering the increments that previously raced. */
+ * covering the increments that previously raced.  A drop wakes the
+ * parked task; the ident is read first, as the task may finish and
+ * free @sync_state as soon as it sees the drop. */
 static INLINE void task_cloud_sync_waiting_set(
       task_cloud_sync_state_t *sync_state, int v)
 {
+   uint32_t ident = sync_state->ident;
    retro_atomic_store_release_int(&sync_state->waiting, v);
+   if (!v)
+      task_queue_wake(ident);
 }
 
 static INLINE void task_cloud_sync_waiting_inc(
@@ -211,7 +220,9 @@ static INLINE void task_cloud_sync_waiting_inc(
 static INLINE void task_cloud_sync_waiting_dec(
       task_cloud_sync_state_t *sync_state)
 {
+   uint32_t ident = sync_state->ident;
    retro_atomic_fetch_sub_int(&sync_state->waiting, 1);
+   task_queue_wake(ident);
 }
 
 static INLINE int task_cloud_sync_waiting_get(
@@ -1325,6 +1336,7 @@ static bool task_cloud_sync_fetched_push(
       RFILE *file)
 {
    task_cloud_sync_state_t *sync_state = fetch_state->sync_state;
+   uint32_t                 ident      = sync_state->ident;
    size_t                   len        = strlen(path) + 1;
    tcs_fetched_t           *rec        = (tcs_fetched_t*)malloc(sizeof(*rec) + len);
 #if defined(TCS_LOCK_FREE)
@@ -1353,6 +1365,7 @@ static bool task_cloud_sync_fetched_push(
    slock_unlock(tcs_manifest_lock);
 #endif
 #endif
+   task_queue_wake(ident);
    return true;
 }
 
@@ -2307,7 +2320,12 @@ static void task_cloud_sync_task_step(retro_task_t *task,
     * published beforehand is visible once the loads observe it. */
    if (task_cloud_sync_waiting_get(sync_state) >
          ((task_cloud_sync_phase_get(sync_state) == CLOUD_SYNC_PHASE_DIFF) ? 4 : 0))
+   {
+      /* Until a transfer is done; downloads left to hash keep it going */
+      if (!sync_state->fetched)
+         task_queue_park(task, CS_PARK_USEC);
       return;
+   }
 
    if (task_get_flags(task) & RETRO_TASK_FLG_FINISHED)
        goto task_finished;
@@ -2315,6 +2333,7 @@ static void task_cloud_sync_task_step(retro_task_t *task,
    switch (task_cloud_sync_phase_get(sync_state))
    {
       case CLOUD_SYNC_PHASE_BEGIN:
+         cloud_sync_wake_set(sync_state->ident);
          task_cloud_sync_waiting_set(sync_state, 1);
          if (!cloud_sync_begin(task_cloud_sync_begin_handler, task))
          {
@@ -2482,6 +2501,7 @@ static void task_cloud_sync_cleanup(retro_task_t *task)
 static void task_cloud_sync_task_setup(retro_task_t *task,
       task_cloud_sync_state_t *sync_state, const char *title)
 {
+   sync_state->ident = task->ident;
    task->state       = sync_state;
    task->title       = strdup(title);
    task->handler     = task_cloud_sync_task_handler;

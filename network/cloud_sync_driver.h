@@ -133,6 +133,15 @@ typedef bool (*cloud_sync_poll_budget_t)(void *budget, size_t avail,
 void cloud_sync_poll(cloud_sync_poll_budget_t within, void *budget);
 
 /**
+ * cloud_sync_wake_set:
+ * @ident : task::ident of the task that calls cloud_sync_poll().
+ *
+ * A blocking driver's finished call wakes that task with
+ * task_queue_wake(), so it can park between polls.
+ **/
+void cloud_sync_wake_set(uint32_t ident);
+
+/**
  * cloud_sync_deinit:
  * @timeout_ms : longest wait for a call already running on the worker
  *
