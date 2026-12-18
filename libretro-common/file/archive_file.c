@@ -160,14 +160,31 @@ unsigned file_archive_open_hints(int64_t size)
 const uint8_t *file_archive_whole(RFILE *file, int64_t size, void **owned)
 {
    const uint8_t *src = NULL;
+   int64_t got;
+   uint64_t cursor;
+   if (!owned)
+      return NULL;
    *owned = NULL;
-   filestream_seek(file, 0, RETRO_VFS_SEEK_POSITION_START);
-   if (filestream_view(file, size, &src) == size)
+   if (!file || size <= 0 || (uint64_t)size > SIZE_MAX
+         || filestream_seek(file, 0, RETRO_VFS_SEEK_POSITION_START) < 0)
+      return NULL;
+   got = filestream_view(file, size, &src);
+   if (!got || got > size || (got > 0 && !src))
+      return NULL;
+   if (got == size)
       return src;
    if (!(*owned = malloc((size_t)size)))
       return NULL;
-   filestream_seek(file, 0, RETRO_VFS_SEEK_POSITION_START);
-   if (filestream_read(file, *owned, size) != size)
+
+   /* A partial lend has already advanced the file. Preserve it before
+    * the next read reuses the stream's buffer. */
+   if (got < 0)
+      got = 0;
+   else
+      memcpy(*owned, src, (size_t)got);
+   cursor = (uint64_t)got;
+   if (file_archive_read_at_cursor(file, cursor, (uint8_t*)*owned + got,
+            (size_t)(size - got), &cursor) != size - got)
    {
       free(*owned);
       *owned = NULL;
@@ -241,7 +258,7 @@ int64_t file_archive_read_at_cursor(RFILE *f, uint64_t off, void *dst,
    while (done < len)
    {
       int64_t r = filestream_read(f, out + done, (int64_t)(len - done));
-      if (r < 0)
+      if (r < 0 || (uint64_t)r > len - done)
          return -1;
       if (r == 0)
          break;

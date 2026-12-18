@@ -59,6 +59,8 @@ static uint8_t       *frame;
 static size_t         frame_len;
 static uint64_t       read_octets;
 static unsigned       read_at_calls;
+static unsigned       seek_calls;
+static unsigned       read_limit;
 static bool           positional; /* the VFS offers v6 reads at offsets */
 
 static void fail(const char *what, const char *detail)
@@ -77,7 +79,8 @@ static const uint8_t *lend_mapped_ptr(void *hfile, int64_t *len)
 static int64_t count_read(struct retro_vfs_file_handle *h, void *s,
       uint64_t len)
 {
-   int64_t r = retro_vfs_file_read_impl(h, s, len);
+   int64_t r = retro_vfs_file_read_impl(h, s,
+         read_limit && len > read_limit ? read_limit : len);
    if (r > 0)
       read_octets += (uint64_t)r;
    return r;
@@ -87,7 +90,8 @@ static int64_t count_read_at(struct retro_vfs_file_handle *h, void *s,
       uint64_t len, int64_t offset)
 {
    int64_t r = retro_vfs_file_read_at_impl(
-         (libretro_vfs_implementation_file*)h, s, len, offset);
+         (libretro_vfs_implementation_file*)h, s,
+         read_limit && len > read_limit ? read_limit : len, offset);
    read_at_calls++;
    if (r > 0)
       read_octets += (uint64_t)r;
@@ -119,6 +123,13 @@ static int64_t RETRO_CALLCONV lend_piece(struct retro_vfs_file_handle *h,
    return (int64_t)len;
 }
 
+static int64_t RETRO_CALLCONV count_seek(struct retro_vfs_file_handle *h,
+      int64_t offset, int origin)
+{
+   seek_calls++;
+   return retro_vfs_file_seek_impl(h, offset, origin);
+}
+
 static void install_vfs(bool lend)
 {
    static struct retro_vfs_interface iface;
@@ -130,7 +141,7 @@ static void install_vfs(bool lend)
    iface.close    = retro_vfs_file_close_impl;
    iface.size     = retro_vfs_file_size_impl;
    iface.tell     = retro_vfs_file_tell_impl;
-   iface.seek     = retro_vfs_file_seek_impl;
+   iface.seek     = count_seek;
    iface.read     = count_read;
    iface.write    = retro_vfs_file_write_impl;
    iface.flush    = retro_vfs_file_flush_impl;
@@ -153,6 +164,7 @@ static void install_vfs(bool lend)
    filestream_set_mapped_ptr_cb(lend ? lend_mapped_ptr : NULL);
    read_octets   = 0;
    read_at_calls = 0;
+   seek_calls    = 0;
 }
 
 static int extract_cb(const char *name, const char *valid_exts,
@@ -182,6 +194,8 @@ static void check_read(const char *what, bool lend)
             (unsigned long long)read_octets);
       fail(what, detail);
    }
+   if (view_limit && (!view_bytes || read_octets + view_bytes != frame_len))
+      fail(what, "partial loan reread");
    free(buf);
 }
 
@@ -204,6 +218,9 @@ static void check_extract(const char *what, bool lend)
    while (file_archive_parse_file_iterate(&state, &returnerr, ZST_PATH,
             NULL, extract_cb, &userdata) == 0) { }
    archive_read = read_octets;
+   /* At most one seek for the header and one for the decoder. */
+   if (read_limit && seek_calls > 2)
+      fail(what, "sought between sequential block reads");
    if (view_limit)
    {
       if (view_bytes != view_limit || archive_read > frame_len - view_limit + 32)
@@ -337,10 +354,15 @@ int main(void)
       return 2;
    fclose(f);
 
-   /* without v6 an extract's blocks are sought and read; with it, read
-    * at their offsets */
+   /* Without v6 the decoder reads sequentially. With it, read at offsets. */
    check_read("read, plain file", false);
    check_read("read, lent", true);
+   view_limit = 4093;
+   read_limit = 997;
+   check_read("read, partial loan and short reads", false);
+   view_limit = 0;
+   check_extract("extract, short sequential reads", false);
+   read_limit = 0;
    check_extract("extract, plain file", false);
    check_extract("extract, lent", true);
    view_limit = frame_len;
@@ -350,6 +372,9 @@ int main(void)
    check_window();
    positional = true;
    check_read("read at offsets, plain file", false);
+   read_limit = 997;
+   check_extract("extract at offsets, short reads", false);
+   read_limit = 0;
    check_extract("extract at offsets, plain file", false);
    if (!read_at_calls)
       fail("extract at offsets, plain file", "no read at an offset");

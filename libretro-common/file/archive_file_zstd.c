@@ -56,6 +56,7 @@ struct zstd_file_context
    rzstd_blocks_t *zs;      /* the frame going out a block at a time */
    const uint8_t *view;     /* bytes still lent by the archive stream */
    size_t view_left;
+   uint64_t cursor;         /* sequential position, independent of read_at */
    bool whole;
    uint8_t *in;             /* a block of it read, where it is not lent */
    int64_t in_at;           /* where the next is read from */
@@ -92,10 +93,15 @@ static bool zstd_src_begin(struct zstd_file_context *ctx)
    ctx->view      = NULL;
    ctx->view_left = 0;
    ctx->whole     = false;
+   ctx->cursor    = UINT64_MAX;
    if ((uint64_t)ctx->archive_size <= (uint64_t)((size_t)-1))
    {
-      filestream_seek(f, 0, RETRO_VFS_SEEK_POSITION_START);
+      if (filestream_seek(f, 0, RETRO_VFS_SEEK_POSITION_START) < 0)
+         return false;
       got = filestream_view(f, ctx->archive_size, &ctx->view);
+      if (got > ctx->archive_size || (got > 0 && !ctx->view))
+         return false;
+      ctx->cursor = got > 0 ? (uint64_t)got : 0;
       if (got == ctx->archive_size)
       {
          ctx->whole = true;
@@ -125,7 +131,12 @@ static const uint8_t *zstd_src_input(struct zstd_file_context *ctx, size_t want)
       {
          got = filestream_view(f, (int64_t)need, &ctx->view);
          if (got > 0)
+         {
+            if ((uint64_t)got > need || !ctx->view)
+               return NULL;
+            ctx->cursor += (uint64_t)got;
             ctx->view_left = (size_t)got;
+         }
          else
             ctx->view = NULL;
       }
@@ -142,9 +153,13 @@ static const uint8_t *zstd_src_input(struct zstd_file_context *ctx, size_t want)
       {
          int64_t at = ctx->in_at + (int64_t)copied;
          got = filestream_read_at(f, ctx->in + copied, (int64_t)need, at);
-         if (got < 0 && filestream_seek(f, at, RETRO_VFS_SEEK_POSITION_START) == 0)
-            got = filestream_read(f, ctx->in + copied, (int64_t)need);
-         return got == (int64_t)need ? ctx->in : NULL;
+         if (got < 0)
+            got = file_archive_read_at_cursor(f, (uint64_t)at,
+                  ctx->in + copied, need, &ctx->cursor);
+         if (got <= 0 || (uint64_t)got > need)
+            return NULL;
+         copied += (size_t)got;
+         continue;
       }
       if (need > ctx->view_left)
          need = ctx->view_left;
@@ -210,18 +225,32 @@ static bool zstd_frame_crc(struct zstd_file_context *ctx, uint32_t *crc)
 static int zstd_parse_file_init(file_archive_transfer_t *state,
       const char *file)
 {
-   uint8_t magic_buf[ZSTD_MAGIC_LEN];
+   uint8_t header[ZSTD_FRAME_HEADER_MAX];
+   const uint8_t *src = header;
    struct zstd_file_context *ctx = NULL;
+   size_t len;
+   int64_t content_size;
 
    if (state->archive_size < ZSTD_MAGIC_LEN)
       goto error;
 
-   filestream_seek(state->archive_file, 0, SEEK_SET);
-   if (filestream_read(state->archive_file, magic_buf, ZSTD_MAGIC_LEN)
-         != ZSTD_MAGIC_LEN)
+   /* Check the magic and size from the same header. Only the decoded
+    * size needs to survive until the first iteration. */
+   len = state->archive_size < ZSTD_FRAME_HEADER_MAX
+      ? (size_t)state->archive_size : ZSTD_FRAME_HEADER_MAX;
+#ifdef VFS_HAVE_FILE_MAPPING
+   if (state->archive_mmap_data)
+      src = state->archive_mmap_data;
+   else
+#endif
+   if (file_archive_read_at(state->archive_file, 0, header, len) != (int64_t)len)
       goto error;
 
-   if (memcmp(magic_buf, ZSTD_MAGIC, ZSTD_MAGIC_LEN) != 0)
+   if (memcmp(src, ZSTD_MAGIC, ZSTD_MAGIC_LEN) != 0)
+      goto error;
+   content_size = rzstd_frame_content_size(src, len);
+   /* The decoder allocates the member by its stated size. */
+   if (content_size < 0 || (uint64_t)content_size > SIZE_MAX)
       goto error;
 
    ctx = (struct zstd_file_context*)calloc(1, sizeof(*ctx));
@@ -230,8 +259,9 @@ static int zstd_parse_file_init(file_archive_transfer_t *state,
 
    zstd_derive_inner_filename(file, ctx->inner_filename,
          sizeof(ctx->inner_filename));
-   ctx->archive_size = state->archive_size;
-   ctx->state        = state;
+   ctx->decompressed_size = (size_t)content_size;
+   ctx->archive_size      = state->archive_size;
+   ctx->state             = state;
 
    state->context    = ctx;
    state->step_total = 1;
@@ -250,56 +280,17 @@ static int zstd_parse_file_iterate_step(void *context,
       struct archive_extract_userdata *userdata, file_archive_file_cb file_cb)
 {
    struct zstd_file_context *ctx = (struct zstd_file_context*)context;
-   file_archive_transfer_t *state;
-   int64_t            content_size;
 
    if (!ctx || ctx->parsed)
       return 0;
 
    ctx->parsed = true;
-   state       = userdata->transfer;
-
-   /* Read the frame header to get decompressed size */
-   filestream_seek(state->archive_file, 0, SEEK_SET);
-
-#ifdef VFS_HAVE_FILE_MAPPING
-   if (state->archive_mmap_data)
-   {
-      content_size = rzstd_frame_content_size(
-            state->archive_mmap_data, (size_t)state->archive_size);
-   }
-   else
-#endif
-   {
-      /* Only the header is needed, and it is at most
-       * ZSTD_FRAME_HEADER_MAX bytes. */
-      uint8_t header_buf[ZSTD_FRAME_HEADER_MAX];
-      int64_t to_read = state->archive_size < ZSTD_FRAME_HEADER_MAX
-                       ? state->archive_size : ZSTD_FRAME_HEADER_MAX;
-      if (filestream_read(state->archive_file, header_buf, to_read) != to_read)
-         return -1;
-      content_size = rzstd_frame_content_size(header_buf, (size_t)to_read);
-   }
-
-   /* A frame that does not state its size is no use here: the whole
-    * member has to be allocated before it is decoded. */
-   if (  content_size == ZSTD_SIZE_UNKNOWN
-      || content_size == ZSTD_SIZE_ERROR)
-      return -1;
-
-   /* decompressed_size feeds a later malloc; reject values that would
-    * truncate on a 32-bit host and mismatch the length the decode
-    * actually produces. */
-   if ((uint64_t)content_size > (uint64_t)SIZE_MAX)
-      return -1;
-
-   ctx->decompressed_size = (size_t)content_size;
 
    strlcpy(userdata->current_file_path, ctx->inner_filename,
          sizeof(userdata->current_file_path));
 
    userdata->crc  = 0;
-   userdata->size = (uint64_t)content_size;
+   userdata->size = (uint64_t)ctx->decompressed_size;
 
    /* A frame holds no CRC of its content */
    if (userdata->crc_wanted && !zstd_frame_crc(ctx, &userdata->crc))
@@ -307,7 +298,7 @@ static int zstd_parse_file_iterate_step(void *context,
 
    if (file_cb && !file_cb(ctx->inner_filename, valid_exts,
             NULL, 0,
-            (uint64_t)state->archive_size, (uint64_t)content_size,
+            (uint64_t)ctx->archive_size, (uint64_t)ctx->decompressed_size,
             userdata->crc, userdata))
       return 0;
 
