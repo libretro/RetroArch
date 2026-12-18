@@ -5226,7 +5226,14 @@ static const float *audio_stage_upmix_f32_s16(audio_driver_state_t *audio_st,
 static const float *audio_stage_canonical_s16(audio_driver_state_t *st,
       void *dst, size_t first, size_t n, const void *src);
 
-static INLINE bool audio_driver_stage_replayable(const audio_driver_state_t *st,
+enum audio_stage_retry
+{
+   AUDIO_STAGE_PRESERVE,
+   AUDIO_STAGE_REPLAY,
+   AUDIO_STAGE_REPLAY_BASS
+};
+
+static INLINE enum audio_stage_retry audio_driver_stage_retry(const audio_driver_state_t *st,
       audio_stage_t stage);
 
 /* @frames of @stage into the driver's own buffer, in as many spans as
@@ -5242,7 +5249,7 @@ static size_t audio_driver_stage_spans(audio_driver_state_t *audio_st,
       size_t frames, size_t fb, uint8_t *own, size_t *staged, size_t span_limit)
 {
    size_t done = 0;
-   bool replay;
+   enum audio_stage_retry retry = AUDIO_STAGE_PRESERVE;
    if (!audio->write_begin || !audio->write_end || !frames || !fb)
       return 0;
 #ifdef HAVE_PYROWAVE
@@ -5254,7 +5261,8 @@ static size_t audio_driver_stage_spans(audio_driver_state_t *audio_st,
          && !(AUDIO_FLAGS_GET(audio_st) & AUDIO_FLAG_NONBLOCK)
          && audio->wait_writable)
       audio->wait_writable(audio_st->context_audio_data, frames * fb);
-   replay = !audio->lend_tail_readable && audio_driver_stage_replayable(audio_st, stage);
+   if (!audio->lend_complete && !audio->lend_tail_readable)
+      retry = audio_driver_stage_retry(audio_st, stage);
    while (done < frames)
    {
       void  *region = NULL;
@@ -5262,6 +5270,8 @@ static size_t audio_driver_stage_spans(audio_driver_state_t *audio_st,
       size_t got    = audio->write_begin(audio_st->context_audio_data,
             (request < span_limit ? request : span_limit) * fb, &region);
       size_t n      = got / fb;
+      float bass = 0.0f;
+      int64_t bass_q30 = 0;
       const float *narrow_src;
       ssize_t written;
       if (!region || !n)
@@ -5269,6 +5279,11 @@ static size_t audio_driver_stage_spans(audio_driver_state_t *audio_st,
          if (region)
             audio->write_end(audio_st->context_audio_data, 0);
          break;
+      }
+      if (retry == AUDIO_STAGE_REPLAY_BASS)
+      {
+         bass = audio_st->upmix.lfe_state;
+         bass_q30 = audio_st->upmix.lfe_state_q30;
       }
       narrow_src = NULL;
       if (stage)
@@ -5278,7 +5293,7 @@ static size_t audio_driver_stage_spans(audio_driver_state_t *audio_st,
       /* Preserve stateful output before commit only when the driver
        * can revoke access to rejected bytes. */
       if (stage && !audio->lend_complete && !audio->lend_tail_readable &&
-            !narrow_src && !replay)
+            !narrow_src && retry == AUDIO_STAGE_PRESERVE)
          memcpy(own + done * fb, region, n * fb);
       written = audio->write_end(audio_st->context_audio_data, n * fb);
       if (written < (ssize_t)(n * fb))
@@ -5295,9 +5310,16 @@ static size_t audio_driver_stage_spans(audio_driver_state_t *audio_st,
             convert_float_to_s16((int16_t*)(own + done * fb) + skip,
                   narrow_src + skip, n * fb / sizeof(int16_t) - skip);
          }
-         /* Replay from the first incomplete frame while the source is
-          * live, then retry from the exact byte offset returned below. */
-         if (replay)
+         else if (retry == AUDIO_STAGE_REPLAY_BASS)
+         {
+            /* Recreate this span with its original filter history. The
+             * next span must see exactly one advance through these frames. */
+            audio_st->upmix.lfe_state = bass;
+            audio_st->upmix.lfe_state_q30 = bass_q30;
+            stage(audio_st, own + done * fb, done, n, src);
+         }
+         /* Stateless stages can start at the first incomplete frame. */
+         if (retry == AUDIO_STAGE_REPLAY)
             *staged = done + accepted / fb;
          else
             *staged = done + n;
@@ -5467,20 +5489,21 @@ static const float *audio_stage_upmix_f32(audio_driver_state_t *audio_st, void *
    return NULL;
 }
 
-/* Canonical compaction and quad output have no filter state to advance.
- * Other layouts may update bass history, even with discrete speakers. */
-static INLINE bool audio_driver_stage_replayable(const audio_driver_state_t *st,
+/* Only the speaker stages below have at most one filter to restore.
+ * Headphone rendering also advances a delay line. */
+static INLINE enum audio_stage_retry audio_driver_stage_retry(const audio_driver_state_t *st,
       audio_stage_t stage)
 {
    if (stage == audio_stage_canonical_s16)
-      return true;
-   if (st->out_layout != AUDIO_LAYOUT_QUAD || st->out_channels != 4)
-      return false;
+      return AUDIO_STAGE_REPLAY;
+   if (stage != audio_stage_upmix_s16 && stage != audio_stage_upmix_f32
 #ifdef __SSE2__
-   if (stage == audio_stage_narrow_surround)
-      return true;
+         && stage != audio_stage_narrow_surround
 #endif
-   return stage == audio_stage_upmix_s16 || stage == audio_stage_upmix_f32;
+      )
+      return AUDIO_STAGE_PRESERVE;
+   return st->out_layout == AUDIO_LAYOUT_QUAD && st->out_channels == 4
+         ? AUDIO_STAGE_REPLAY : AUDIO_STAGE_REPLAY_BASS;
 }
 
 /* a float mix into an int16 device: upmixed in upmix_buf, narrowed */

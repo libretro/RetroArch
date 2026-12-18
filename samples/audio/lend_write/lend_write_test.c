@@ -433,6 +433,65 @@ static void borrowed_quad_commit_case(bool readable, bool floating)
    memset(&st, 0, sizeof(st));
 }
 
+static ssize_t short_second_end(void *data, size_t len)
+{
+   commit_limit = captured_bytes ? len / 2 + 1 : 0;
+   return test_end(data, len);
+}
+
+static void surround_history_commit_case(bool floating, unsigned layout)
+{
+   static audio_driver_state_t st;
+   audio_driver_t driver = audio_null;
+   audio_upmix_t reference;
+   int16_t front[14], pcm[56], expected_i[56];
+   float wide[56], expected_f[56];
+   uint8_t *storage = floating ? (uint8_t*)wide : (uint8_t*)pcm;
+   const void *expected = floating ? (const void*)expected_f : (const void*)expected_i;
+   size_t fb, i;
+   memset(&st, 0, sizeof(st));
+   st.out_layout = layout;
+   st.out_channels = audio_layout_channels(layout);
+   fb = st.out_channels * (floating ? sizeof(float) : sizeof(int16_t));
+   st.upmix_frames = 7;
+   st.upmix_buf = wide;
+   st.upmix_i16 = pcm;
+   if (!audio_upmix_init(&st.upmix, layout, 48000)) abort();
+   reference = st.upmix;
+   for (i = 0; i < 14; i++)
+      front[i] = (int16_t)(1000 + 937 * i);
+   if (floating)
+   {
+      AUDIO_FLAGS_SET(&st, AUDIO_FLAG_USE_FLOAT);
+      audio_upmix_process_s16_to_float(&reference, expected_f, front, 7);
+   }
+   else
+      audio_upmix_process_s16(&reference, expected_i, front, 7);
+   driver.write_begin = test_begin;
+   driver.write_end = short_second_end;
+   driver.lend_complete = driver.lend_tail_readable = false;
+   keep_rejected_bytes = false;
+   captured_bytes = write_limit = 0;
+   span_cap = 2 * fb;
+   memset(storage, 0xa5, 7 * fb);
+   if (audio_driver_write_frames(&st, &driver, front, 7, false, false) != (ssize_t)(7 * fb) ||
+       captured_bytes != 7 * fb || memcmp(captured, expected, 7 * fb) ||
+       st.upmix.lfe_state != reference.lfe_state ||
+       st.upmix.lfe_state_q30 != reference.lfe_state_q30)
+   {
+      puts("FAIL: short surround commit changed output or bass history");
+      failures++;
+   }
+   for (i = 0; i < 2 * fb; i++)
+      if (storage[i] != 0xa5)
+      {
+         puts("FAIL: backed up a complete surround lend");
+         failures++;
+         break;
+      }
+   span_cap = commit_limit = 0;
+}
+
 static void muted_narrow_commit_case(void)
 {
    const float input[8] = { 0, 0, 0, 0, 0.4f, -0.5f, -0.6f, 1.0f };
@@ -866,6 +925,10 @@ int main(void)
    fit_case();
    narrow_commit_case();
    muted_narrow_commit_case();
+   surround_history_commit_case(false, AUDIO_LAYOUT_5POINT1);
+   surround_history_commit_case(true, AUDIO_LAYOUT_5POINT1);
+   surround_history_commit_case(false, AUDIO_LAYOUT_7POINT1);
+   surround_history_commit_case(true, AUDIO_LAYOUT_7POINT1);
    borrowed_quad_commit_case(false, false);
    borrowed_quad_commit_case(true, false);
    borrowed_quad_commit_case(false, true);
