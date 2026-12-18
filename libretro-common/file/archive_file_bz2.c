@@ -199,19 +199,6 @@ static void bz2_src_free(struct bz2_src *s)
    s->ring = NULL;
 }
 
-static bool bz2_write(RFILE *out, const uint8_t *blk, size_t len)
-{
-   while (len)
-   {
-      int64_t n = filestream_write(out, blk, (int64_t)len);
-      if (n <= 0 || (uint64_t)n > len)
-         return false;
-      blk += n;
-      len -= (size_t)n;
-   }
-   return true;
-}
-
 static bool bz2_to_file(struct bz2_src *s, RFILE *file, RFILE *out)
 {
    const uint8_t *blk;
@@ -220,7 +207,7 @@ static bool bz2_to_file(struct bz2_src *s, RFILE *file, RFILE *out)
    if (!bz2_src_begin(s, file, filestream_get_size(file), NULL, 0))
       return false;
    while ((e = bz2_src_next(s, &blk, &len)) == RBZIP2_PENDING)
-      if (!bz2_write(out, blk, len))
+      if (!file_archive_write_all(out, blk, len))
          return false;
    return e == RBZIP2_OK;
 }
@@ -343,7 +330,7 @@ static int bz2_stream_decompress_data_to_file_iterate(
       size_t         len;
       int            e = bz2_src_next(&ctx->src, &blk, &len);
       if (e == RBZIP2_PENDING)
-         return bz2_write(ctx->state->pending_sink, blk, len) ? 0 : -1;
+         return file_archive_write_all(ctx->state->pending_sink, blk, len) ? 0 : -1;
       ctx->streaming = false;
       handle->data   = NULL;
       return e == RBZIP2_OK ? 1 : -1;

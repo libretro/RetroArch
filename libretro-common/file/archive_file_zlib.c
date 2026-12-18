@@ -185,16 +185,32 @@ static INLINE uint64_t read_le64(const uint8_t *data)
    return (uint64_t)read_le(data, 4) | ((uint64_t)read_le(data + 4, 4) << 32);
 }
 
-/* @len octets at @off: one read at the offset, or a seek and a read
- * where the file has none */
+/* Headers and whole blocks need every byte, including when a VFS
+ * limits the size of individual reads. */
 static int64_t zip_read_at(RFILE *f, void *buf, int64_t len, int64_t off)
 {
-   int64_t got = filestream_read_at(f, buf, len, off);
-   if (got >= 0)
-      return got;
-   if (filestream_seek(f, off, RETRO_VFS_SEEK_POSITION_START) < 0)
+   int64_t done = 0;
+   int64_t got;
+   if (len < 0 || (uint64_t)len > SIZE_MAX || off < 0 || len > INT64_MAX - off)
       return -1;
-   return filestream_read(f, buf, len);
+   got = filestream_read_at(f, buf, len, off);
+   if (got == len || !got)
+      return got;
+   for (;;)
+   {
+      if (got < 0)
+      {
+         got = file_archive_read_at(f, off + done, (uint8_t*)buf + done,
+               (size_t)(len - done));
+         return got < 0 ? -1 : done + got;
+      }
+      if (got > len - done)
+         return -1;
+      done += got;
+      if (!got || done == len)
+         return done;
+      got = filestream_read_at(f, (uint8_t*)buf + done, len - done, off + done);
+   }
 }
 
 static void zip_context_free_stream(
@@ -309,12 +325,12 @@ static bool zip_bzip2_fill(struct file_archive_transfer *state,
 }
 #endif
 
-/* Up to @len octets of member data at @off: lent from the stream
+/* Up to @len octets of member data: lent from the stream
  * where it can, otherwise read into @buf. A lent pointer holds until
  * the next call on @f. Callers keep @len to a slice whose output is
  * still in cache for the CRC. */
-static int64_t zip_member_input(RFILE *f, int64_t off, int64_t len,
-      uint8_t **buf, size_t *capacity, const uint8_t **ptr)
+static int64_t zip_member_input(RFILE *f, int64_t start, uint64_t consumed,
+      int64_t len, uint8_t **buf, size_t *capacity, const uint8_t **ptr)
 {
    int64_t rd;
    if (!len)
@@ -322,14 +338,18 @@ static int64_t zip_member_input(RFILE *f, int64_t off, int64_t len,
       *ptr = (const uint8_t*)"";
       return 0;
    }
-   if (filestream_seek(f, off, RETRO_VFS_SEEK_POSITION_START) < 0)
+   /* The member owns the stream through the last slice. A view or
+    * read advances it by exactly the count the decoder accounts for. */
+   if (!consumed && filestream_seek(f, start, RETRO_VFS_SEEK_POSITION_START) < 0)
       return -1;
-   if ((rd = filestream_view(f, len, ptr)) > 0)
-      return rd;
+   *ptr = NULL;
+   if ((rd = filestream_view(f, len, ptr)) >= 0)
+      return rd <= len && (!rd || *ptr) ? rd : -1;
    if (!zip_reserve_input(buf, capacity, (size_t)len))
       return -1;
    *ptr = *buf;
-   return filestream_read(f, *buf, len);
+   rd = filestream_read(f, *buf, len);
+   return rd <= len ? rd : -1;
 }
 
 #if defined(ZIP_HAVE_ZSTD) || defined(HAVE_RBZIP2)
@@ -340,13 +360,14 @@ static const uint8_t *zip_member_lent(struct file_archive_transfer *state,
       int64_t off, uint64_t csize)
 {
    const uint8_t *src = NULL;
-   if (csize > (uint64_t)((size_t)-1))
+   if (csize > SIZE_MAX || csize > INT64_MAX)
       return NULL;
 #ifdef VFS_HAVE_FILE_MAPPING
    if (state->archive_mmap_data)
       return state->archive_mmap_data + (size_t)off;
 #endif
-   filestream_seek(state->archive_file, off, RETRO_VFS_SEEK_POSITION_START);
+   if (filestream_seek(state->archive_file, off, RETRO_VFS_SEEK_POSITION_START) < 0)
+      return NULL;
    if (filestream_view(state->archive_file, csize, &src) == (int64_t)csize)
       return src;
    return NULL;
@@ -359,27 +380,40 @@ static const uint8_t *zip_member_lent(struct file_archive_transfer *state,
 static const uint8_t *zip_member_whole(struct file_archive_transfer *state,
       int64_t off, uint64_t csize, uint8_t **buf, size_t *cap)
 {
+   int64_t got;
+   uint64_t cursor;
    const uint8_t *src = NULL;
-   if (csize > (uint64_t)((size_t)-1))
+   if (csize > SIZE_MAX || csize > INT64_MAX)
       return NULL;
 #ifdef VFS_HAVE_FILE_MAPPING
    if (state->archive_mmap_data)
       return state->archive_mmap_data + (size_t)off;
 #endif
-   filestream_seek(state->archive_file, off, RETRO_VFS_SEEK_POSITION_START);
-   if (filestream_view(state->archive_file, csize, &src) == (int64_t)csize)
-      return src;
-   if (*cap < csize)
-   {
-      uint8_t *p = (uint8_t*)realloc(*buf, csize ? (size_t)csize : 1);
-      if (!p)
-         return NULL;
-      *buf = p;
-      *cap = (size_t)csize;
-   }
-   if (zip_read_at(state->archive_file, *buf, (int64_t)csize, off)
-         != (int64_t)csize)
+   if (filestream_seek(state->archive_file, off, RETRO_VFS_SEEK_POSITION_START) < 0)
       return NULL;
+   got = filestream_view(state->archive_file, (int64_t)csize, &src);
+   if (!got || got > (int64_t)csize || (got > 0 && !src))
+      return NULL;
+   if (got == (int64_t)csize)
+      return src;
+   if (!zip_reserve_input(buf, cap, (size_t)csize))
+      return NULL;
+   if (got < 0)
+   {
+      if (zip_read_at(state->archive_file, *buf, (int64_t)csize, off)
+            != (int64_t)csize)
+         return NULL;
+   }
+   else
+   {
+      /* Save the prefix before a read invalidates it. */
+      size_t left = (size_t)csize - (size_t)got;
+      memcpy(*buf, src, (size_t)got);
+      cursor = (uint64_t)off + (uint64_t)got;
+      if (file_archive_read_at_cursor(state->archive_file, cursor, *buf + got,
+               left, &cursor) != (int64_t)left)
+         return NULL;
+   }
    return *buf;
 }
 
@@ -581,9 +615,10 @@ static bool zlib_stream_decompress_data_to_file_init(
    }
 #endif
 
-   /* Stored output goes straight from a view to the sink. Only a
-    * stream that cannot lend bytes needs scratch, allocated on read. */
-   if (cmode == ZIP_MODE_STORED && zip_context->streaming)
+   /* Stored bytes come from the input. The bzip2 and Zstandard
+    * decoders lend their own output blocks directly to the sink. */
+   if (zip_context->streaming && (cmode == ZIP_MODE_STORED
+            || ZIP_WHOLE_BZIP2(cmode) || ZIP_WHOLE_ZSTD(cmode)))
       return true;
 
    /* NULL-check the decompressed_data malloc: the iterate step and
@@ -664,8 +699,8 @@ static bool zip_context_flush_window(zip_context_t *zip_context)
 #else
    filled = zip_context->win_pos;
 #endif
-   if (filled && filestream_write(zip_context->state->pending_sink,
-            zip_context->decompressed_data, filled) != (int64_t)filled)
+   if (!file_archive_write_all(zip_context->state->pending_sink,
+            zip_context->decompressed_data, filled))
       return false;
 #ifdef ARCHIVE_HAVE_ZLIB
    zip_context->zstream->next_out  = zip_context->decompressed_data;
@@ -702,7 +737,7 @@ static int zlib_stream_decompress_data_to_file_iterate(
 #endif
       {
          rd = zip_member_input(state->archive_file,
-               (int64_t)(zip_context->fdoffset + zip_context->out_off),
+               (int64_t)zip_context->fdoffset, zip_context->out_off,
                (int64_t)n, &zip_context->tmpbuf, &zip_context->tmpbuf_len, &src);
          if (rd < 0 || (!rd && n) || rd > (int64_t)n)
             return -1;
@@ -710,7 +745,7 @@ static int zlib_stream_decompress_data_to_file_iterate(
          n = (size_t)rd;
       }
       zip_context->crc      = encoding_crc32(zip_context->crc, src, n);
-      if (filestream_write(state->pending_sink, src, n) != (int64_t)n)
+      if (!file_archive_write_all(state->pending_sink, src, n))
          return -1;
       zip_context->out_off += n;
       if (zip_context->out_off < zip_context->usize)
@@ -768,7 +803,7 @@ static int zlib_stream_decompress_data_to_file_iterate(
 #endif
       {
          rd = zip_member_input(state->archive_file,
-               (int64_t)(zip_context->fdoffset + zip_context->boffset),
+               (int64_t)zip_context->fdoffset, zip_context->boffset,
                to_read, &zip_context->tmpbuf, &zip_context->tmpbuf_len, &dptr);
          /* Unexpected EOF before csize: returning 0 would spin forever
           * in file_archive_walk's tight iterate loop (seen with short
@@ -941,9 +976,8 @@ static int zlib_stream_decompress_data_to_file_iterate(
             zip_context->decompressed_data, got);
       zip_context->out_off += got;
       if (     zip_context->out_off > zip_context->usize
-            || (got && filestream_write(state->pending_sink,
-                  zip_context->decompressed_data, (int64_t)got)
-               != (int64_t)got))
+            || !file_archive_write_all(state->pending_sink,
+                  zip_context->decompressed_data, got))
          return -1;
 #ifdef VFS_HAVE_FILE_MAPPING
       if (state->archive_mmap_data)
@@ -1018,9 +1052,8 @@ static int zlib_stream_decompress_data_to_file_iterate(
       zip_context->crc      = encoding_crc32(zip_context->crc,
             zip_context->decompressed_data + zip_context->win_pos, made);
       zip_context->out_off += made;
-      if (made && filestream_write(state->pending_sink,
-               zip_context->decompressed_data + zip_context->win_pos,
-               (int64_t)made) != (int64_t)made)
+      if (!file_archive_write_all(state->pending_sink,
+               zip_context->decompressed_data + zip_context->win_pos, made))
          return -1;
       /* the dictionary wraps where it ends */
       zip_context->win_pos = lz->dic_pos;
@@ -1107,8 +1140,7 @@ static int zlib_stream_decompress_data_to_file_iterate(
          zip_context->crc      = encoding_crc32(zip_context->crc, blk, len);
          zip_context->out_off += len;
          if (     zip_context->out_off > zip_context->usize
-               || filestream_write(state->pending_sink, blk, (int64_t)len)
-               != (int64_t)len)
+               || !file_archive_write_all(state->pending_sink, blk, len))
             return -1;
       }
       if (e == RZSTD_PROCESS_NEXT)
@@ -1193,8 +1225,7 @@ static int zlib_stream_decompress_data_to_file_iterate(
          zip_context->crc      = encoding_crc32(zip_context->crc, blk, len);
          zip_context->out_off += len;
          if (     zip_context->out_off > zip_context->usize
-               || filestream_write(state->pending_sink, blk, (int64_t)len)
-               != (int64_t)len)
+               || !file_archive_write_all(state->pending_sink, blk, len))
             return -1;
          return 0;
       }
@@ -1995,7 +2026,7 @@ int64_t file_archive_entry_source_read(file_archive_entry_source_t *s,
                if (chunk > _READ_CHUNK_SIZE)
                   chunk = _READ_CHUNK_SIZE;
                rd = zip_member_input(s->state.archive_file,
-                     (int64_t)(s->fdoffset + s->in_off), (int64_t)chunk,
+                     (int64_t)s->fdoffset, s->in_off, (int64_t)chunk,
                      &s->tmpbuf, &s->tmpbuf_len, &iptr);
                if (rd <= 0)
                   return -1;
@@ -2056,7 +2087,7 @@ int64_t file_archive_entry_source_read(file_archive_entry_source_t *s,
             if (chunk > _READ_CHUNK_SIZE)
                chunk = _READ_CHUNK_SIZE;
             rd = zip_member_input(s->state.archive_file,
-                  (int64_t)(s->fdoffset + s->in_off), (int64_t)chunk,
+                  (int64_t)s->fdoffset, s->in_off, (int64_t)chunk,
                   &s->tmpbuf, &s->tmpbuf_len, &iptr);
             if (rd <= 0)
                return -1;

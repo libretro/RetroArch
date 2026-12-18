@@ -265,6 +265,9 @@ int64_t file_archive_read_at(void *ud, uint64_t off, void *dst, size_t len);
 int64_t file_archive_read_at_cursor(struct RFILE *file, uint64_t off,
       void *dst, size_t len, uint64_t *cursor);
 
+/* Consume a complete decoder block before its loan expires. */
+bool file_archive_write_all(struct RFILE *out, const uint8_t *blk, size_t len);
+
 /**
  * file_archive_perform_mode_start:
  *

@@ -270,6 +270,23 @@ int64_t file_archive_read_at_cursor(RFILE *f, uint64_t off, void *dst,
    return (int64_t)done;
 }
 
+bool file_archive_write_all(RFILE *out, const uint8_t *blk, size_t len)
+{
+   if (len > INT64_MAX)
+      return false;
+   while (len)
+   {
+      int64_t n = filestream_write(out, blk, (int64_t)len);
+      if (n == (int64_t)len)
+         return true;
+      if (n <= 0 || (uint64_t)n > len)
+         return false;
+      blk += n;
+      len -= (size_t)n;
+   }
+   return true;
+}
+
 /* Drops the output of a member that will not complete: the temporary
  * file beside the target goes, and the target is left as it was. */
 static void file_archive_pending_abandon(file_archive_transfer_t *state)
@@ -668,8 +685,9 @@ static int file_archive_pending_commit(file_archive_transfer_t *state)
 
    /* A backend that decoded the whole member at once */
    if (state->pending_handle.data)
-      ok = filestream_write(sink, state->pending_handle.data,
-            state->pending_size) == (int64_t)state->pending_size;
+      ok = state->pending_size <= SIZE_MAX
+            && file_archive_write_all(sink, state->pending_handle.data,
+                  (size_t)state->pending_size);
 
    if ((ret = filestream_commit_atomic(sink, state->pending_path, ok)) == 0)
       return 1;

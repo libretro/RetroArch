@@ -37,6 +37,8 @@
 #include <lists/string_list.h>
 #include <encodings/crc32.h>
 #include <streams/file_stream.h>
+#include <vfs/vfs_implementation.h>
+#include <libretro.h>
 
 #include "archive_zip_methods_fixtures.h"
 
@@ -139,6 +141,51 @@ static uint32_t get32(const uint8_t *p)
 {
    return (uint32_t)p[0] | ((uint32_t)p[1] << 8)
         | ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
+}
+
+/* A frontend with small transfers, including reads at offsets. */
+static int64_t RETRO_CALLCONV piece_read(struct retro_vfs_file_handle *f,
+      void *dst, uint64_t len)
+{
+   return retro_vfs_file_read_impl((libretro_vfs_implementation_file*)f,
+         dst, len > 97 ? 97 : len);
+}
+
+static int64_t RETRO_CALLCONV piece_at(struct retro_vfs_file_handle *f,
+      void *dst, uint64_t len, int64_t off)
+{
+   return retro_vfs_file_read_at_impl((libretro_vfs_implementation_file*)f,
+         dst, len > 113 ? 113 : len, off);
+}
+
+static int64_t RETRO_CALLCONV piece_write(struct retro_vfs_file_handle *f,
+      const void *src, uint64_t len)
+{
+   return retro_vfs_file_write_impl((libretro_vfs_implementation_file*)f,
+         src, len > 509 ? 509 : len);
+}
+
+static unsigned lends;
+static int64_t RETRO_CALLCONV piece_view(struct retro_vfs_file_handle *f,
+      uint64_t len, const uint8_t **ptr)
+{
+   static uint8_t prefix[17];
+   *ptr = prefix;
+   lends++;
+   return piece_read(f, prefix, len > sizeof(prefix) ? sizeof(prefix) : len);
+}
+
+static void piece_vfs(bool enable)
+{
+   static struct retro_vfs_interface iface;
+   struct retro_vfs_interface_info info;
+   iface.read = piece_read;
+   iface.write = piece_write;
+   iface.read_at = piece_at;
+   iface.view = piece_view;
+   info.required_interface_version = 7;
+   info.iface = enable ? &iface : NULL;
+   filestream_vfs_init(&info);
 }
 
 static int extract_cb(const char *name, const char *valid_exts,
@@ -261,6 +308,16 @@ static void test_archive(const char *what, const uint8_t *fx, size_t len,
    check_member(what, "far.bin", far_data, FAR_LEN);
    check_member(what, "near.bin", near_data, NEAR_LEN);
 
+   /* Whole-member decoding must preserve a partial lend across
+    * short reads, and drain short writes when committing the result. */
+   lends = 0;
+   piece_vfs(true);
+   if (extract_all(ZIP_PATH) != 2 || lends != 2)
+      fail(what, "partial member loans");
+   piece_vfs(false);
+   check_member(what, "far.bin", far_data, FAR_LEN);
+   check_member(what, "near.bin", near_data, NEAR_LEN);
+
    /* far.bin's CRC, wrong where both headers record it */
    memcpy(zip, fx, len);
    zip[cd + 16 - fx]  ^= 1;
@@ -307,6 +364,11 @@ static void test_big(const char *what, const uint8_t *fx, size_t len,
       fail(what, "cannot write");
    if (extract_all(ZIP_PATH) != 1)
       fail(what, "not extracted");
+   check_member(what, name, want, n);
+   piece_vfs(true);
+   if (extract_all(ZIP_PATH) != 1)
+      fail(what, "short transfers");
+   piece_vfs(false);
    check_member(what, name, want, n);
 
    snprintf(out, sizeof(out), "%s.%s", OUT_PATH, name);

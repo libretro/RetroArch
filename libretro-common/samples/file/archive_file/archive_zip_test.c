@@ -87,6 +87,7 @@ static int failures = 0;
 static const uint8_t *lend_map;
 static int64_t        lend_len;
 static uint64_t       lend_read;
+static unsigned       lend_seeks;
 
 static const uint8_t *lend_mapped_ptr(void *hfile, int64_t *len)
 {
@@ -98,10 +99,23 @@ static const uint8_t *lend_mapped_ptr(void *hfile, int64_t *len)
 static int64_t lend_read_cb(struct retro_vfs_file_handle *h, void *s,
       uint64_t len)
 {
-   int64_t r = retro_vfs_file_read_impl(h, s, len);
+   int64_t r = retro_vfs_file_read_impl(h, s, len > 251 ? 251 : len);
    if (r > 0)
       lend_read += (uint64_t)r;
    return r;
+}
+
+static int64_t RETRO_CALLCONV lend_write_cb(struct retro_vfs_file_handle *h,
+      const void *s, uint64_t len)
+{
+   return retro_vfs_file_write_impl(h, s, len > 997 ? 997 : len);
+}
+
+static int64_t RETRO_CALLCONV lend_seek_cb(struct retro_vfs_file_handle *h,
+      int64_t off, int origin)
+{
+   lend_seeks++;
+   return retro_vfs_file_seek_impl(h, off, origin);
 }
 
 static void lend_vfs(const uint8_t *map, int64_t len)
@@ -115,9 +129,10 @@ static void lend_vfs(const uint8_t *map, int64_t len)
    iface.close    = retro_vfs_file_close_impl;
    iface.size     = retro_vfs_file_size_impl;
    iface.tell     = retro_vfs_file_tell_impl;
-   iface.seek     = retro_vfs_file_seek_impl;
+   iface.seek     = lend_seek_cb;
+   lend_seeks = 0;
    iface.read     = lend_read_cb;
-   iface.write    = retro_vfs_file_write_impl;
+   iface.write    = lend_write_cb;
    iface.flush    = retro_vfs_file_flush_impl;
    iface.remove   = retro_vfs_file_remove_impl;
    iface.rename   = retro_vfs_file_rename_impl;
@@ -1062,6 +1077,26 @@ static void member_sequence(bool corrupt, bool lend)
                ok = false;
             }
          }
+         /* Refuse every loan. Even with 251-byte reads, the member
+          * only needs its initial seek. */
+         lend_len = 0;
+         done = 0;
+         if (got && (src = file_archive_entry_source_open(member, &usize)))
+         {
+            int64_t n;
+            lend_seeks = 0;
+            while ((n = file_archive_entry_source_read(src, got + done, 4096)) > 0)
+               done += n;
+            if (lend_seeks > 1 || done != (int64_t)m[2].size
+                  || memcmp(got, m[2].data, m[2].size))
+            {
+               printf("FAIL  short entry reads: %u seeks\n", lend_seeks);
+               ok = false;
+            }
+            file_archive_entry_source_close(src);
+         }
+         else
+            ok = false;
          free(got);
          lend_vfs(NULL, 0);
       }
