@@ -4388,7 +4388,7 @@ static void surround_pcm_dispatch_case(uint64_t features, unsigned layout)
          int16_t *p = input + 1 + j * channels;
          p[0] = j & 1 ? INT16_MIN : INT16_MAX;
          p[1] = (int16_t)(j * 9193u + base);
-         if (channels == 5)
+         if (channels == 5 || channels == 7)
          {
             p[2] = j & 2 ? (int16_t)(base + j) : (int16_t)(j * 3319u);
             p++;
@@ -4404,7 +4404,7 @@ static void surround_pcm_dispatch_case(uint64_t features, unsigned layout)
          p[2] = (int16_t)(base + j);
          if (channels > 3)
             p[3] = (int16_t)(65535u - base - j);
-         if (channels == 8)
+         if (channels == 7 || channels == 8)
          {
             /* Aligned peaks overflow a 32-bit Q15 accumulator. Also
              * vary the side pair independently to catch slot swaps. */
@@ -4487,6 +4487,7 @@ static void runtime_simd_case(void)
    surround_pcm_dispatch_case(features, AUDIO_LAYOUT_5POINT1_SURROUND & ~AUDIO_SPEAKER_LOW_FREQUENCY);
    surround_pcm_dispatch_case(features, AUDIO_LAYOUT_5POINT1);
    surround_pcm_dispatch_case(features, AUDIO_LAYOUT_5POINT1_SURROUND);
+   surround_pcm_dispatch_case(features, AUDIO_LAYOUT_7POINT1 & ~AUDIO_SPEAKER_LOW_FREQUENCY);
    surround_pcm_dispatch_case(features, AUDIO_LAYOUT_7POINT1);
 }
 

@@ -689,27 +689,40 @@ static size_t downmix_51_s16_sse2(int16_t *out, float *outf, float factor,
 /* Three weighted channels per side can overflow Q15 accumulation.
  * The -3 dB coefficient is even (23170), so Q14 is exact and the
  * magnitude including rounding is at most 3 * 32768 * 11585 + 8192. */
-static size_t downmix_71_s16_sse2(int16_t *out, float *outf, float factor,
+static INLINE size_t downmix_seven_s16_sse2(int16_t *out, float *outf, float factor,
       const int16_t *in, size_t frames, int32_t gain, bool reverse,
-      unsigned stride)
+      unsigned stride, bool lfe)
 {
    const __m128i weights = _mm_set1_epi16((int16_t)(gain >> 1));
    const __m128i side_gain = _mm_set1_epi32((gain >> 1) | (1 << 16));
    const __m128i half = _mm_set1_epi16(8192);
    const __m128 scale = _mm_set1_ps(factor);
    size_t f;
-   for (f = 0; f + 2 <= frames; f += 2, in += 16)
+   for (f = 0; f + 2 <= frames; f += 2, in += lfe ? 16 : 14)
    {
       size_t o = (reverse ? frames - f - 2 : f) * stride;
       __m128i a = _mm_loadu_si128((const __m128i*)in);
-      __m128i b = _mm_loadu_si128((const __m128i*)(in + 8));
-      __m128i front = _mm_unpacklo_epi32(a, b);
-      __m128i sides = _mm_unpackhi_epi32(a, b);
-      __m128i mix = _mm_castps_si128(_mm_shuffle_ps(_mm_castsi128_ps(a),
+      __m128i b = _mm_loadu_si128((const __m128i*)(in + (lfe ? 8 : 6)));
+      __m128i front, sides, mix;
+      /* For 7.0 the loads overlap by two samples. Align the surrounds
+       * in both high halves, leaving center in slot 3 instead of 2. */
+      front = _mm_unpacklo_epi32(a, lfe ? b : _mm_srli_si128(b, 2));
+      if (!lfe)
+         a = _mm_slli_si128(a, 2);
+      sides = _mm_unpackhi_epi32(a, b);
+      mix = _mm_castps_si128(_mm_shuffle_ps(_mm_castsi128_ps(a),
                _mm_castsi128_ps(b), _MM_SHUFFLE(2, 1, 2, 1)));
       /* Pair center with each back channel, skipping LFE. */
-      mix = _mm_shufflelo_epi16(mix, _MM_SHUFFLE(3, 0, 2, 0));
-      mix = _mm_shufflehi_epi16(mix, _MM_SHUFFLE(3, 0, 2, 0));
+      if (lfe)
+      {
+         mix = _mm_shufflelo_epi16(mix, _MM_SHUFFLE(3, 0, 2, 0));
+         mix = _mm_shufflehi_epi16(mix, _MM_SHUFFLE(3, 0, 2, 0));
+      }
+      else
+      {
+         mix = _mm_shufflelo_epi16(mix, _MM_SHUFFLE(3, 1, 2, 1));
+         mix = _mm_shufflehi_epi16(mix, _MM_SHUFFLE(3, 1, 2, 1));
+      }
       mix = _mm_madd_epi16(mix, weights);
       sides = _mm_madd_epi16(_mm_unpackhi_epi16(sides, half), side_gain);
       front = _mm_srai_epi32(_mm_unpacklo_epi16(front, front), 16);
@@ -1074,7 +1087,10 @@ static AUDIO_SIMD_BASE void downmix_s16_to(int16_t *out, float *outf, float fact
           layout == (AUDIO_LAYOUT_5POINT1_SURROUND & ~AUDIO_SPEAKER_LOW_FREQUENCY)))
       done = downmix_50_s16_sse2(out, outf, factor, in, frames, ql[2], reverse, stride);
    else if (audio_upmix_simd_enabled && layout == AUDIO_LAYOUT_7POINT1 && !(ql[2] & 1))
-      done = downmix_71_s16_sse2(out, outf, factor, in, frames, ql[2], reverse, stride);
+      done = downmix_seven_s16_sse2(out, outf, factor, in, frames, ql[2], reverse, stride, true);
+   else if (audio_upmix_simd_enabled &&
+         layout == (AUDIO_LAYOUT_7POINT1 & ~AUDIO_SPEAKER_LOW_FREQUENCY) && !(ql[2] & 1))
+      done = downmix_seven_s16_sse2(out, outf, factor, in, frames, ql[2], reverse, stride, false);
    else
 #endif
       done = audio_upmix_simd_enabled
