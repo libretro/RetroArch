@@ -1718,9 +1718,9 @@ static bool filestream_copy_write(RFILE *dst, const uint8_t *p, int64_t n)
  * the destination until a regular read is needed. */
 static int filestream_copy_loop(const char *src, const char *dst)
 {
-   char    small[512];
+   char    stack_buf[512];
    char   *buf     = NULL;
-   char   *scratch = small;
+   char   *scratch = stack_buf;
    size_t  buf_len = 256 * 1024;
    int64_t n;
    int     ret     = -1;
@@ -1730,7 +1730,7 @@ static int filestream_copy_loop(const char *src, const char *dst)
 
    /* Reuse the bulk buffer for long paths. Most destinations fit
     * on the stack, so a fully lent copy needs no scratch allocation. */
-   if (strlcpy(scratch, dst, sizeof(small)) >= sizeof(small))
+   if (strlcpy(scratch, dst, sizeof(stack_buf)) >= sizeof(stack_buf))
    {
       if (buf_len < PATH_MAX_LENGTH)
          buf_len = PATH_MAX_LENGTH;
@@ -1766,7 +1766,7 @@ static int filestream_copy_loop(const char *src, const char *dst)
       /* Bulk reads normally bypass read-ahead. Stop probing once
        * lending ends and continue at the first unread byte. */
       if (!buf && !(buf = (char*)malloc(buf_len)))
-         buf_len = sizeof(small);
+         buf_len = sizeof(stack_buf);
       else
          scratch = buf;
       while ((n = filestream_read(fp_src, scratch, buf_len)) > 0)
