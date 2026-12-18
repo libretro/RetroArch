@@ -11058,12 +11058,16 @@ static void pix16_finish_view(pix16_t *pix, gfx_display_t *disp, uint16_t *own)
             disp->framebuf_dims, 1.0f);
    }
    else
+   {
       disp->flags |= GFX_DISP_FLAG_FB_DIRTY;
-
-   /* The run loop presents before its usual texture upload. On return
-    * from the viewer, submit the restored browser in this frame. */
-   if (pix->media_blank && !own)
-      pix16_set_texture(pix);
+      /* Submit the finished private frame before the threaded renderer
+       * takes its menu texture, just as for a loan above. Returning from
+       * the viewer also needs the browser in the current submission. */
+      if (pix->media_blank || (!pix->media_active
+               && VIDEO_DRIVER_IS_THREADED_INTERNAL(video_state_get_ptr())
+               && !menu_driver_media_startup_token()))
+         pix16_set_texture(pix);
+   }
 }
 
 /* For effects that sample the original image, keep that image in
