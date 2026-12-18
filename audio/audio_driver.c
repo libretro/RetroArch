@@ -4137,6 +4137,21 @@ static void audio_driver_extra_merge_layout_f32(audio_driver_state_t *audio_st,
    int dst[11], srcslot[11];
    unsigned n = 0, bit, k;
    size_t f;
+   if (audio_st->extra.res_int16)
+   {
+      unsigned prefix = audio_driver_extra_prefix(ch, och, pos, dev_layout);
+      if (prefix)
+      {
+         for (f = 0; f < frames; f++)
+         {
+            const int16_t *src = audio_st->extra.read_i + (first + f) * ch;
+            float *out = dev + f * och + prefix;
+            for (k = 0; k < ch; k++)
+               out[k] = src[k] * (1.0f / 32768.0f);
+         }
+         return;
+      }
+   }
    if (!audio_st->extra.res_int16 && (audio_driver_copy_matching_extra(dev,
             audio_st->extra.read_f, first, frames, sizeof(float), ch, och, pos, dev_layout)
          || audio_driver_copy_51_to_71(dev, audio_st->extra.read_f,

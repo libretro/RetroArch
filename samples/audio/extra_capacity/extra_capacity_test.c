@@ -982,6 +982,16 @@ static void check_matching_surround_merge(void)
          CHECK(!memcmp(output_f + f * channels + prefix, input_f + (1 + f) * extras,
                   extras * sizeof(*input_f)));
       }
+      st.extra.res_int16 = true;
+      audio_driver_extra_merge_f32(&st, output_f, 1, 2);
+      st.extra.res_int16 = false;
+      for (f = 0; f < 2; f++)
+         for (i = 0; i < channels; i++)
+         {
+            unsigned index = f * channels + i;
+            CHECK(output_f[index] == (i < prefix ? (100 + index) / 512.0f
+                     : input[(1 + f) * extras + i - prefix] / 32768.0f));
+         }
    }
 }
 
