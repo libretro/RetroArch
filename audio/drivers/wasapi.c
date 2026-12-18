@@ -2930,6 +2930,34 @@ static ssize_t wasapi_write_ac3_burst(wasapi_t *w, size_t frame_bytes, bool has_
 #endif
 }
 
+/* Account for input already in place. A partial block needs no encode.
+ * For a complete block return the number of carrier bytes submitted. */
+static ssize_t wasapi_ac3_commit_frames(wasapi_t *w, const float *pcm,
+      unsigned frames, bool has_room)
+{
+   size_t n;
+   ssize_t written;
+   w->ac3_in_frames += frames;
+#ifdef HAVE_THREADS
+   retro_atomic_fetch_add_int(&w->ac3_inflight, (int)frames);
+#endif
+   if (w->ac3_in_frames < 1536)
+      return 0;
+   n = rac3_encode_frame(w->ac3, pcm, w->ac3_frame, rac3_encoder_frame_bytes(w->ac3));
+   written = wasapi_write_ac3_burst(w, n, has_room);
+   w->ac3_in_frames = 0;
+#ifdef HAVE_THREADS
+   if (written != IEC61937_AC3_BURST_BYTES)
+   {
+      /* The threaded writer publishes a whole burst or none. */
+      retro_atomic_fetch_add_int(&w->ac3_inflight, -1536);
+      if (written >= 0)
+         retro_atomic_fetch_add_size(&w->underruns, 1);
+   }
+#endif
+   return written;
+}
+
 /* AC-3: float frames of the layout in, bursts to the fifo. Frames are
  * collected until a syncframe's worth, encoded, wrapped, and the
  * burst written to the fifo through the raw path, which blocks or
@@ -2944,6 +2972,7 @@ static ssize_t wasapi_write_ac3(wasapi_t *w, const void *data, size_t len)
    {
       const float *pcm = w->ac3_in;
       uint8_t *slot = (uint8_t*)w->ac3_in + (size_t)w->ac3_in_frames * w->ac3_frame_size;
+      ssize_t written;
       bool has_room = false;
       size_t take = 1536 - w->ac3_in_frames;
       if (take > frames - done)
@@ -2974,31 +3003,12 @@ static ssize_t wasapi_write_ac3(wasapi_t *w, const void *data, size_t len)
          pcm = (const float*)(src + done * w->ac3_frame_size);
       else if (src + done * w->ac3_frame_size != slot)
          memcpy(slot, src + done * w->ac3_frame_size, take * w->ac3_frame_size);
-      w->ac3_in_frames += (unsigned)take;
-      done             += take;
-#ifdef HAVE_THREADS
-      retro_atomic_fetch_add_int(&w->ac3_inflight, (int)take);
-#endif
-      if (w->ac3_in_frames == 1536)
-      {
-         size_t n = rac3_encode_frame(w->ac3, pcm, w->ac3_frame, rac3_encoder_frame_bytes(w->ac3));
-         ssize_t written = wasapi_write_ac3_burst(w, n, has_room);
-         w->ac3_in_frames = 0;
-         if (written != IEC61937_AC3_BURST_BYTES)
-         {
-#ifdef HAVE_THREADS
-            /* The threaded writer publishes a whole burst or none.
-             * The pump cannot retire a discarded block. */
-            retro_atomic_fetch_add_int(&w->ac3_inflight, -1536);
-#endif
-            if (written < 0)
-               return -1;
-#ifdef HAVE_THREADS
-            retro_atomic_fetch_add_size(&w->underruns, 1);
-#endif
-            return (ssize_t)(done * w->ac3_frame_size);
-         }
-      }
+      written = wasapi_ac3_commit_frames(w, pcm, (unsigned)take, has_room);
+      if (written < 0)
+         return -1;
+      done += take;
+      if (!w->ac3_in_frames && written != IEC61937_AC3_BURST_BYTES)
+         break;
    }
    return (ssize_t)(done * w->ac3_frame_size);
 }
@@ -3167,10 +3177,12 @@ static ssize_t wasapi_write_end(void *wh, size_t len)
    }
    if (w->ac3)
    {
-      const uint8_t *slot = (const uint8_t*)w->ac3_in + (size_t)w->ac3_in_frames * w->ac3_frame_size;
-      if (len % w->ac3_frame_size || len / w->ac3_frame_size > 1536 - w->ac3_in_frames)
+      size_t frames = len / w->ac3_frame_size;
+      if (len % w->ac3_frame_size || frames > 1536 - w->ac3_in_frames)
          return -1;
-      return wasapi_write_ac3(w, slot, len);
+      /* write_begin only lends the final frame if the burst fits. */
+      return wasapi_ac3_commit_frames(w, w->ac3_in, (unsigned)frames, true) < 0
+            ? -1 : (ssize_t)len;
    }
 #ifdef WASAPI_PRESENTATION
    if (w->presentation && len % w->frame_size)
