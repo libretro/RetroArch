@@ -2794,6 +2794,25 @@ static void menu_cbs_remember(const menu_ctx_driver_t *menu_driver_ctx,
    menu_cbs_last.type     = type;
 }
 
+static enum menu_cbs_parent menu_cbs_parent_type(const char *label, size_t len)
+{
+#define PARENT_IS(str) (len == STRLEN_CONST(str) && !memcmp(label, str, len))
+   if (PARENT_IS(MENU_ENUM_LABEL_PLAYLISTS_TAB_STR))
+      return MENU_CBS_PARENT_PLAYLISTS;
+   if (PARENT_IS(MENU_ENUM_LABEL_MAIN_MENU_STR))
+      return MENU_CBS_PARENT_MAIN;
+   if (PARENT_IS(MENU_ENUM_LABEL_HORIZONTAL_MENU_STR)
+         || string_ends_with_size(label, "_tab", len, STRLEN_CONST("_tab")))
+      return MENU_CBS_PARENT_TAB;
+   if (PARENT_IS(MENU_ENUM_LABEL_DEFERRED_CORE_INFORMATION_LIST_STR)
+         || PARENT_IS(MENU_ENUM_LABEL_DEFERRED_CORE_OPTION_OVERRIDE_LIST_STR)
+         || PARENT_IS(MENU_ENUM_LABEL_DEFERRED_REMAP_FILE_MANAGER_LIST_STR)
+         || PARENT_IS(MENU_ENUM_LABEL_CORE_INPUT_REMAPPING_OPTIONS_STR))
+      return MENU_CBS_PARENT_CORE;
+#undef PARENT_IS
+   return MENU_CBS_PARENT_OTHER;
+}
+
 static void menu_cbs_init(
       struct menu_state *menu_st,
       const menu_ctx_driver_t *menu_driver_ctx,
@@ -2804,6 +2823,7 @@ static void menu_cbs_init(
       unsigned type, size_t idx)
 {
    size_t menu_lbl_len;
+   enum menu_cbs_parent parent;
    const char *menu_lbl           = NULL;
    file_list_t *menu_list         = MENU_LIST_GET(menu_st->entries.list, 0);
 #ifdef DEBUG_LOG
@@ -2850,6 +2870,7 @@ static void menu_cbs_init(
       label = "";
 
    menu_lbl_len = strlen(menu_lbl);
+   parent = menu_cbs_parent_type(menu_lbl, menu_lbl_len);
 
 #ifdef DEBUG_LOG
    if (cbs && cbs->enum_idx != MSG_UNKNOWN)
@@ -2890,11 +2911,11 @@ static void menu_cbs_init(
 
    /* It will try to find a corresponding callback function inside
     * menu_cbs_left.c, then map this callback to the entry. */
-   menu_cbs_init_bind_left(cbs, path, label, type, idx, menu_lbl, menu_lbl_len);
+   menu_cbs_init_bind_left(cbs, path, label, type, idx, parent);
 
    /* It will try to find a corresponding callback function inside
     * menu_cbs_right.c, then map this callback to the entry. */
-   menu_cbs_init_bind_right(cbs, path, label, type, idx, menu_lbl, menu_lbl_len);
+   menu_cbs_init_bind_right(cbs, path, label, type, idx, parent);
 
    /* It will try to find a corresponding callback function inside
     * menu_cbs_deferred_push.c, then map this callback to the entry. */

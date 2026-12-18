@@ -1280,7 +1280,7 @@ static int bind_right_generic(unsigned type, const char *label,
 }
 
 static int menu_cbs_init_bind_right_compare_type(menu_file_list_cbs_t *cbs,
-      unsigned type, const char *menu_lbl, size_t menu_lbl_len)
+      unsigned type, enum menu_cbs_parent parent)
 {
 #ifdef HAVE_CHEATS
    if (     (type >= MENU_SETTINGS_CHEAT_BEGIN)
@@ -1373,9 +1373,8 @@ static int menu_cbs_init_bind_right_compare_type(menu_file_list_cbs_t *cbs,
          case FILE_TYPE_VIDEO_FONT:
          case MENU_SETTING_GROUP:
          case MENU_SETTINGS_CORE_INFO_NONE:
-            if (     string_ends_with_size(menu_lbl, "_tab", menu_lbl_len, STRLEN_CONST("_tab"))
-                  || string_is_equal(menu_lbl, MENU_ENUM_LABEL_HORIZONTAL_MENU_STR)
-               )
+            if (parent == MENU_CBS_PARENT_TAB
+                  || parent == MENU_CBS_PARENT_PLAYLISTS)
             {
                BIND_ACTION_RIGHT(cbs, action_right_mainmenu);
                break;
@@ -1429,19 +1428,15 @@ static int menu_cbs_init_bind_right_compare_type(menu_file_list_cbs_t *cbs,
 }
 
 static int menu_cbs_init_bind_right_compare_label(menu_file_list_cbs_t *cbs,
-      const char *label, const char *menu_lbl, size_t menu_lbl_len)
+      const char *label, enum menu_cbs_parent parent)
 {
-   if (string_is_equal(menu_lbl, MENU_ENUM_LABEL_PLAYLISTS_TAB_STR))
+   if (parent == MENU_CBS_PARENT_PLAYLISTS)
    {
       BIND_ACTION_RIGHT(cbs, action_right_mainmenu);
       return 0;
    }
 
-   if (     string_is_equal(menu_lbl, MENU_ENUM_LABEL_DEFERRED_CORE_INFORMATION_LIST_STR)
-         || string_is_equal(menu_lbl, MENU_ENUM_LABEL_DEFERRED_CORE_OPTION_OVERRIDE_LIST_STR)
-         || string_is_equal(menu_lbl, MENU_ENUM_LABEL_DEFERRED_REMAP_FILE_MANAGER_LIST_STR)
-         || string_is_equal(menu_lbl, MENU_ENUM_LABEL_CORE_INPUT_REMAPPING_OPTIONS_STR)
-      )
+   if (parent == MENU_CBS_PARENT_CORE)
    {
       BIND_ACTION_RIGHT(cbs, action_right_scroll);
    }
@@ -1504,10 +1499,9 @@ static int menu_cbs_init_bind_right_compare_label(menu_file_list_cbs_t *cbs,
             case MENU_ENUM_LABEL_NO_PLAYLIST_ENTRIES_AVAILABLE:
             case MENU_ENUM_LABEL_NO_CORES_AVAILABLE:
             case MENU_ENUM_LABEL_EXPLORE_INITIALISING_LIST:
-               if (     string_ends_with_size(menu_lbl, "_tab", menu_lbl_len, STRLEN_CONST("_tab"))
-                     || string_is_equal(menu_lbl, MENU_ENUM_LABEL_MAIN_MENU_STR)
-                     || string_is_equal(menu_lbl, MENU_ENUM_LABEL_HORIZONTAL_MENU_STR)
-                  )
+               if (parent == MENU_CBS_PARENT_TAB
+                     || parent == MENU_CBS_PARENT_PLAYLISTS
+                     || parent == MENU_CBS_PARENT_MAIN)
                {
                   BIND_ACTION_RIGHT(cbs, action_right_mainmenu);
                }
@@ -1590,7 +1584,7 @@ int menu_cbs_init_bind_right(menu_file_list_cbs_t *cbs,
       const char *path,
       const char *label,
       unsigned type, size_t idx,
-      const char *menu_lbl, size_t menu_lbl_len)
+      enum menu_cbs_parent parent)
 {
    if (!cbs)
       return -1;
@@ -1599,10 +1593,9 @@ int menu_cbs_init_bind_right(menu_file_list_cbs_t *cbs,
 
    if (type == MENU_SETTING_NO_ITEM)
    {
-      if (     string_ends_with_size(menu_lbl, "_tab", menu_lbl_len, STRLEN_CONST("_tab"))
-            || string_is_equal(menu_lbl, MENU_ENUM_LABEL_MAIN_MENU_STR)
-            || string_is_equal(menu_lbl, MENU_ENUM_LABEL_HORIZONTAL_MENU_STR)
-         )
+      if (parent == MENU_CBS_PARENT_TAB
+            || parent == MENU_CBS_PARENT_PLAYLISTS
+            || parent == MENU_CBS_PARENT_MAIN)
       {
             BIND_ACTION_RIGHT(cbs, action_right_mainmenu);
             return 0;
@@ -1618,10 +1611,10 @@ int menu_cbs_init_bind_right(menu_file_list_cbs_t *cbs,
       }
    }
 
-   if (menu_cbs_init_bind_right_compare_label(cbs, label, menu_lbl, menu_lbl_len) == 0)
+   if (menu_cbs_init_bind_right_compare_label(cbs, label, parent) == 0)
       return 0;
 
-   if (menu_cbs_init_bind_right_compare_type(cbs, type, menu_lbl, menu_lbl_len) == 0)
+   if (menu_cbs_init_bind_right_compare_type(cbs, type, parent) == 0)
       return 0;
 
    return -1;
