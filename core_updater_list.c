@@ -40,12 +40,13 @@
  * installed-only parse makes instead of a stat per listing line */
 typedef struct
 {
-   /* In core_list->installed_names; an offset into it while the
-    * walk is still growing that buffer */
-   const char *name;
+   union
+   {
+      size_t offset; /* Distance from the end while storage can move. */
+      const char *name;
+   } file;
    int64_t size;
-   int64_t mtime;
-   bool metadata;
+   int64_t mtime; /* Zero when the CRC cache cannot be used. */
 } core_updater_installed_t;
 
 struct core_updater_list
@@ -57,9 +58,6 @@ struct core_updater_list
    /* The libretro directory, walked once per installed-only
     * parse and sorted by name */
    core_updater_installed_t *installed;
-   /* Every walked file's name, NUL-terminated, end to end: one
-    * buffer rather than an allocation per file */
-   char *installed_names;
    size_t parse_len;
    size_t parse_pos;
    size_t num_installed;
@@ -70,10 +68,10 @@ struct core_updater_list
 /* Internal parse_flags bit, above the public
  * core_updater_list_parse_flags: a listing line parsed */
 #define CORE_UPDATER_LIST_PARSE_WELL_FORMED (1u << 31)
-/* Internal parse_flags bit: the libretro directory has been walked
- * (core_list->installed is the result; NULL with this bit set means
- * the walk failed and lines fall back to a stat each) */
+/* A walk is attempted once. Only a complete index, including an
+ * empty one, can replace the per-file stat checks. */
 #define CORE_UPDATER_LIST_PARSE_WALKED      (1u << 30)
+#define CORE_UPDATER_LIST_PARSE_INDEXED     (1u << 29)
 
 /* Cached ('global') core updater list */
 static core_updater_list_t *core_list_cached = NULL;
@@ -146,7 +144,6 @@ core_updater_list_t *core_updater_list_init(void)
    core_list->entries   = NULL;
    core_list->parse_buf     = NULL;
    core_list->installed     = NULL;
-   core_list->installed_names = NULL;
    core_list->parse_len     = 0;
    core_list->parse_pos     = 0;
    core_list->num_installed = 0;
@@ -179,18 +176,16 @@ static int core_updater_list_name_cmp(const char *a, size_t a_len,
 
 static int core_updater_list_installed_qsort_cmp(const void *a, const void *b)
 {
-   const char *name_a = ((const core_updater_installed_t*)a)->name;
-   return core_updater_list_name_cmp(name_a, strlen(name_a),
-         ((const core_updater_installed_t*)b)->name);
+   const char *name_a = ((const core_updater_installed_t*)a)->file.name;
+   return core_updater_list_name_cmp(name_a, (size_t)-1,
+         ((const core_updater_installed_t*)b)->file.name);
 }
 
 static void core_updater_list_free_installed(core_updater_list_t *core_list)
 {
    if (!core_list->installed)
       return;
-   free(core_list->installed_names);
    free(core_list->installed);
-   core_list->installed_names = NULL;
    core_list->installed       = NULL;
    core_list->num_installed   = 0;
 }
@@ -205,10 +200,9 @@ static void core_updater_list_walk_installed(core_updater_list_t *core_list,
 {
    struct RDIR *rdir;
    size_t i;
-   size_t cap       = 1;
+   size_t cap       = 0;
    size_t names_len = 0;
-   size_t names_cap = 0;
-   char *names      = NULL;
+   size_t used      = 0;
 
    core_list->parse_flags |= CORE_UPDATER_LIST_PARSE_WALKED;
 
@@ -216,14 +210,6 @@ static void core_updater_list_walk_installed(core_updater_list_t *core_list,
       return;
    if (!(rdir = retro_opendir(path_dir_libretro)))
       return;
-
-   /* An empty but readable directory still counts as walked */
-   if (!(core_list->installed = (core_updater_installed_t*)
-            malloc(cap * sizeof(*core_list->installed))))
-   {
-      retro_closedir(rdir);
-      return;
-   }
 
    while (retro_readdir(rdir))
    {
@@ -237,54 +223,56 @@ static void core_updater_list_walk_installed(core_updater_list_t *core_list,
       if (!name || !*name || retro_dirent_is_dir(rdir, NULL))
          continue;
 
-      if (core_list->num_installed == cap)
-      {
-         core_updater_installed_t *tmp = (core_updater_installed_t*)
-               realloc(core_list->installed, cap * 2 * sizeof(*tmp));
-         if (!tmp)
-            break;
-         core_list->installed = tmp;
-         cap                 *= 2;
-      }
-
+      /* Records grow from the front, names from the back. Keep the
+       * distance to the end stable when growing the shared allocation. */
       name_size = strlen(name) + 1;
-      if (names_len + name_size > names_cap)
+      if (name_size > (size_t)-1 - sizeof(*slot)
+            || used > (size_t)-1 - sizeof(*slot) - name_size)
+         goto error;
+      used += sizeof(*slot) + name_size;
+      if (used > cap)
       {
-         size_t new_cap = names_cap ? names_cap * 2 : 4096;
-         char *tmp;
-         while (new_cap < names_len + name_size)
-            new_cap *= 2;
-         if (!(tmp = (char*)realloc(names, new_cap)))
-            break;
-         names     = tmp;
-         names_cap = new_cap;
+         /* Double small blocks, then limit spare space on large scans. */
+         size_t next = cap < 4096 ? cap * 2 : cap + cap / 2;
+         char *storage;
+         if (!cap)
+            next = 512;
+         if (next < used)
+            next = used;
+         if (!(storage = (char*)realloc(core_list->installed, next)))
+            goto error;
+         if (names_len)
+            memmove(storage + next - names_len,
+                  storage + cap - names_len, names_len);
+         core_list->installed = (core_updater_installed_t*)storage;
+         cap = next;
       }
-      memcpy(names + names_len, name, name_size);
-
+      names_len += name_size;
+      memcpy((char*)core_list->installed + cap - names_len, name, name_size);
       slot = &core_list->installed[core_list->num_installed];
-      /* An offset until the buffer stops moving */
-      slot->name     = (const char*)(uintptr_t)names_len;
-      names_len     += name_size;
-      st             = retro_dirent_stat(rdir, &size, &mtime);
-      slot->size     = size;
-      slot->mtime    = mtime;
-      /* Backends that report no mtime (SMB, SAF) leave it at 0: no
-       * usable cache key, so those cores are always hashed */
-      slot->metadata = (st & RETRO_VFS_STAT_IS_VALID) && mtime > 0;
+      slot->file.offset = names_len;
+      st = retro_dirent_stat(rdir, &size, &mtime);
+      slot->size = size;
+      slot->mtime = (st & RETRO_VFS_STAT_IS_VALID) && mtime > 0 ? mtime : 0;
       core_list->num_installed++;
    }
 
    retro_closedir(rdir);
 
-   core_list->installed_names = names;
+   core_list->parse_flags |= CORE_UPDATER_LIST_PARSE_INDEXED;
    for (i = 0; i < core_list->num_installed; i++)
-      core_list->installed[i].name =
-            names + (size_t)(uintptr_t)core_list->installed[i].name;
+      core_list->installed[i].file.name = (char*)core_list->installed
+            + cap - core_list->installed[i].file.offset;
 
    if (core_list->num_installed > 1)
       qsort(core_list->installed, core_list->num_installed,
             sizeof(*core_list->installed),
             core_updater_list_installed_qsort_cmp);
+   return;
+
+error:
+   retro_closedir(rdir);
+   core_updater_list_free_installed(core_list);
 }
 
 /* The walked file called the first @name_len bytes of @name, or NULL */
@@ -299,7 +287,7 @@ static const core_updater_installed_t *core_updater_list_find_installed(
    {
       size_t mid = lo + (hi - lo) / 2;
       int cmp    = core_updater_list_name_cmp(name, name_len,
-            core_list->installed[mid].name);
+            core_list->installed[mid].file.name);
       if (!cmp)
          return &core_list->installed[mid];
       if (cmp < 0)
@@ -844,7 +832,8 @@ static bool core_updater_list_add_entry(
     * of the libretro directory answers that, and gives the metadata
     * the CRC cache is keyed on.  The line has parsed by now, so it
     * counts as well-formed either way. */
-   if (installed_only && core_list->installed)
+   if (installed_only
+         && (core_list->parse_flags & CORE_UPDATER_LIST_PARSE_INDEXED))
    {
       /* The installed name is the listing's with any archive
        * extension left off: looked up in place, not copied */
@@ -859,7 +848,7 @@ static bool core_updater_list_add_entry(
       }
       entry.local_size     = installed->size;
       entry.local_mtime    = installed->mtime;
-      entry.local_metadata = installed->metadata;
+      entry.local_metadata = installed->mtime > 0;
    }
 
    if (!core_updater_list_set_paths(
@@ -875,7 +864,7 @@ static bool core_updater_list_add_entry(
 
    /* A libretro directory that could not be walked: a stat each */
    if (     installed_only
-         && !core_list->installed
+         && !(core_list->parse_flags & CORE_UPDATER_LIST_PARSE_INDEXED)
          && !path_is_valid(entry.local_core_path))
       goto error;
 
