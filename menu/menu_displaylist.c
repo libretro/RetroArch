@@ -10361,14 +10361,14 @@ void menu_displaylist_info_init(menu_displaylist_info_t *info)
 
 typedef struct menu_displaylist_build_info
 {
-   enum msg_hash_enums enum_idx;
-   enum menu_displaylist_parse_type parse_type;
+   msg_hash_id_t enum_idx;
+   uint8_t parse_type;   /* enum menu_displaylist_parse_type */
 } menu_displaylist_build_info_t;
 
 typedef struct menu_displaylist_build_info_selective
 {
-   enum msg_hash_enums enum_idx;
-   enum menu_displaylist_parse_type parse_type;
+   msg_hash_id_t enum_idx;
+   uint8_t parse_type;   /* enum menu_displaylist_parse_type */
    bool checked;
 } menu_displaylist_build_info_selective_t;
 
@@ -11399,9 +11399,9 @@ static bool menu_displaylist_is_refresh(const file_list_t *list,
 
 typedef struct menu_displaylist_settings_row
 {
-   enum msg_hash_enums label;
-   uint16_t parse_type;   /* enum menu_displaylist_parse_type */
-   uint16_t add_empty;
+   msg_hash_id_t label;
+   uint8_t parse_type;   /* enum menu_displaylist_parse_type */
+   uint8_t add_empty;
 } menu_displaylist_settings_row_t;
 
 /* One loop for the runs of settings entries the displaylist switch
@@ -11415,8 +11415,8 @@ static unsigned menu_displaylist_parse_settings_rows(
       if (menu_displaylist_parse_settings_enum(list,
             (enum menu_displaylist_parse_type)rows[i].parse_type,
             rows[i].add_empty != 0,
-            menu_setting_find_enum(rows[i].label),
-            rows[i].label, true,
+            menu_setting_find_enum((enum msg_hash_enums)rows[i].label),
+            (enum msg_hash_enums)rows[i].label, true,
             settings->bools.menu_show_advanced_settings) == 0)
          count++;
    return count;
