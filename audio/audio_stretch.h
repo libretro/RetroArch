@@ -61,7 +61,8 @@ unsigned audio_stretch_hop(const audio_stretch_t *state);
 /* Tempo: source frames per output frame, 0.25..32. Applied at hop
  * boundaries; fractional advance is retained across calls. Input and output
  * must not overlap. Counts describe actual consumption/production; retry
- * unconsumed input. Zero output capacity consumes nothing. No allocation,
+ * unconsumed input. Input is borrowed only until this call returns.
+ * Zero output capacity consumes nothing. No allocation,
  * device I/O or locking. Invalid requests return false without changing state.
  * A partial hop may be processed with zero input. After a positive-capacity
  * drain call, processing requires reset. Reset discards retained data.

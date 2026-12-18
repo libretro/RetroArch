@@ -314,7 +314,7 @@ static void check_synthesis(unsigned channels, bool is_float)
             if (is_float) ((float*)ref->ring)[i] = v / 32768.0f;
             else ((int16_t*)ref->ring)[i] = v;
          }
-         memcpy(simd->ring, ref->ring, ref->capacity * ref->frame_bytes);
+         memcpy(simd + 1, ref->ring, ref->capacity * ref->frame_bytes);
          for (j = 0; j < 15; j++)
          {
             ref->head = simd->head = (ref->capacity * 2 - (j % 5) * ref->hop / 2 - j / 5) % ref->capacity;
@@ -340,11 +340,115 @@ static void check_synthesis(unsigned channels, bool is_float)
 }
 #endif
 
+/* A large skip consumes the first two hops without retaining them.
+ * Leave a short suffix, then overwrite the caller storage before drain. */
+static void check_input_lifetime(void)
+{
+   audio_stretch_t *s = audio_stretch_new(48000, 1, false, 1);
+   int16_t input[4096], out[4096];
+   struct audio_stretch_io io;
+   struct audio_stretch_drain_io drain;
+   unsigned i;
+   if (!s)
+   {
+      failures++;
+      return;
+   }
+   for (i = 0; i < 4096; i++)
+      input[i] = (int16_t)(i + 1);
+   io.input = input;
+   io.input_frames = 12 * s->hop + 7;
+   io.output = out;
+   io.output_capacity = 4096;
+   if (!audio_stretch_process(s, &io, 16.0) ||
+         io.input_used != io.input_frames || io.output_frames != s->hop ||
+         s->ring != (const void*)(s + 1) || s->count != 7 ||
+         memcmp(out, input, s->hop * sizeof(int16_t)))
+      failures++;
+   /* Untouched storage beyond the seven retained frames proves the
+    * initial hop was not first staged through the owned ring. */
+   for (i = 7; i < s->capacity; i++)
+      if (((const int16_t*)s->ring)[i] != 0)
+      {
+         failures++;
+         break;
+      }
+   memset(input, 0, sizeof(input));
+   drain.output = out;
+   drain.output_capacity = 4096;
+   if (!audio_stretch_drain(s, &drain) || !drain.complete ||
+         drain.output_frames != s->hop + 7 || drain.gap_offset != s->hop)
+      failures++;
+   for (i = 0; i < s->hop + 7; i++)
+      if (out[i] != (int16_t)((i < s->hop ? s->hop : 11 * s->hop) + i + 1))
+         failures++;
+   audio_stretch_free(s);
+}
+
+/* Compare a borrowed block against byte-aligned input that must be
+ * staged. Resume after a partial hop with the original input gone. */
+static void check_borrowed_partial(void)
+{
+   static float input[8192 * 2], out[2][8192 * 2];
+   static unsigned char staging[sizeof(input) + 1];
+   struct audio_stretch_io io[2];
+   struct audio_stretch_drain_io drain[2];
+   audio_stretch_t *s[2];
+   unsigned i, pass, lane;
+   size_t offset = ((uintptr_t)staging % sizeof(float)) ? 0 : 1;
+   s[0] = audio_stretch_new(48000, 2, true, 3);
+   s[1] = audio_stretch_new(48000, 2, true, 3);
+   if (!s[0] || !s[1])
+      failures++;
+   else
+   {
+      for (i = 0; i < 8192 * 2; i++)
+         input[i] = sample_value(4, i) / 32768.0f;
+      memcpy(staging + offset, input, sizeof(input));
+      for (pass = 0; pass < 3; pass++)
+      {
+         for (lane = 0; lane < 2; lane++)
+         {
+            size_t start = pass == 1 ? 17 : 0;
+            io[lane].input = lane ? (const void*)(staging + offset + start * 2 * sizeof(float))
+                  : (const void*)(input + start * 2);
+            io[lane].input_frames = pass == 0 ? 17 : pass == 1 ? 8192 - 17 : 0;
+            io[lane].output = out[lane];
+            io[lane].output_capacity = pass == 1 ? 2049 : 8192;
+            if (!audio_stretch_process(s[lane], &io[lane], 2.0) ||
+                  s[lane]->ring != (const void*)(s[lane] + 1))
+               failures++;
+         }
+         if (io[0].input_used != io[1].input_used ||
+               io[0].output_frames != io[1].output_frames ||
+               memcmp(out[0], out[1], io[0].output_frames * 2 * sizeof(float)))
+            failures++;
+         if (pass == 1)
+            memset(input, 0, sizeof(input));
+      }
+      for (lane = 0; lane < 2; lane++)
+      {
+         drain[lane].output = out[lane];
+         drain[lane].output_capacity = 8192;
+         if (!audio_stretch_drain(s[lane], &drain[lane]) || !drain[lane].complete)
+            failures++;
+      }
+      if (drain[0].output_frames != drain[1].output_frames ||
+            drain[0].gap_offset != drain[1].gap_offset ||
+            memcmp(out[0], out[1], drain[0].output_frames * 2 * sizeof(float)))
+         failures++;
+   }
+   audio_stretch_free(s[0]);
+   audio_stretch_free(s[1]);
+}
+
 int main(void)
 {
    static const unsigned rates[] = {8000, 11025, 32000, 44100, 48000, 96000, 192000};
    static const unsigned channels[] = {1, 2, 6, 8, 11};
    unsigned r, ch, lane, head, next, pattern, f, c;
+   check_input_lifetime();
+   check_borrowed_partial();
    check_energy_roots();
 #if (WSOLA_HAVE_SSE2 || WSOLA_HAVE_NEON) && !defined(AUDIO_STRETCH_SCALAR)
    check_synthesis(2, false);
@@ -388,7 +492,7 @@ int main(void)
                         for (c = 0; c < s->channels; c++)
                         {
                            int16_t v = sample_value(pattern, f + c);
-                           void *buffer = f < s->capacity ? s->ring : s->overlap;
+                           void *buffer = f < s->capacity ? (void*)(s + 1) : s->overlap;
                            unsigned at = (f < s->capacity ? f : f - s->capacity) * s->channels + c;
                            if (lane) ((float*)buffer)[at] = v / 32768.0f;
                            else ((int16_t*)buffer)[at] = v;

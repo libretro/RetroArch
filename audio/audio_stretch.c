@@ -26,7 +26,8 @@ struct audio_stretch
    uint32_t fraction, search_channels;
    bool is_float, started, draining, source_gap, gap_reported, pair_avx, quad_avx512, synth_simd;
    size_t bytes, frame_bytes;
-   void *ring, *overlap, *output, *reference, *search, *window;
+   const void *ring;
+   void *overlap, *output, *reference, *search, *window;
    union
    {
       wsola_corr_func_t f32;
@@ -900,6 +901,8 @@ bool audio_stretch_process(audio_stretch_t *s, struct audio_stretch_io *io,
       double tempo)
 {
    uint64_t bits, step;
+   void *owned;
+   bool borrow = false, aligned;
    if (!io) return false;
    io->input_used = io->output_frames = 0;
    memcpy(&bits, &tempo, sizeof(bits));
@@ -907,6 +910,8 @@ bool audio_stretch_process(audio_stretch_t *s, struct audio_stretch_io *io,
          || (!io->input && io->input_frames) || (!io->output && io->output_capacity)
          || io->input_frames > (size_t)-1 / s->frame_bytes
          || io->output_capacity > (size_t)-1 / s->frame_bytes) return false;
+   owned = s + 1;
+   aligned = ((uintptr_t)io->input % (s->is_float ? sizeof(float) : sizeof(int16_t))) == 0;
    step = (uint64_t)(tempo * s->hop * 4294967296.0 + 0.5);
    while (io->output_frames < io->output_capacity)
    {
@@ -937,13 +942,30 @@ bool audio_stretch_process(audio_stretch_t *s, struct audio_stretch_io *io,
          if (s->next > s->radius) break;
       }
       needed = (s->started ? s->next + s->radius : 0) + 2 * s->hop;
-      while (s->count < needed && io->input_used < io->input_frames)
+      /* Once the old history has left the ring, every live frame is
+       * a suffix of the input consumed in this call. Rebase that suffix
+       * at zero each hop so search and synthesis never wrap into it. */
+      if (!borrow && aligned && s->count <= io->input_used &&
+            io->input_frames - io->input_used > s->capacity)
+         borrow = true;
+      if (borrow)
+      {
+         size_t n = needed > s->count ? needed - s->count : 0;
+         if (n > io->input_frames - io->input_used)
+            n = io->input_frames - io->input_used;
+         io->input_used += n;
+         s->count += (unsigned)n;
+         s->head = 0;
+         s->ring = (const char*)io->input +
+               (io->input_used - s->count) * s->frame_bytes;
+      }
+      else while (s->count < needed && io->input_used < io->input_frames)
       {
          unsigned index = astretch_index(s, s->count);
          size_t n = needed - s->count;
          if (n > s->capacity - index) n = s->capacity - index;
          if (n > io->input_frames - io->input_used) n = io->input_frames - io->input_used;
-         memcpy((char*)s->ring + index * s->frame_bytes,
+         memcpy((char*)owned + index * s->frame_bytes,
                (const char*)io->input + io->input_used * s->frame_bytes, n * s->frame_bytes);
          s->count += (unsigned)n; io->input_used += n;
       }
@@ -966,6 +988,15 @@ bool audio_stretch_process(audio_stretch_t *s, struct audio_stretch_io *io,
          s->next += (unsigned)(advance >> 32);
          s->fraction = (uint32_t)advance;
       }
+   }
+   if (borrow)
+   {
+      /* No caller storage may outlive this call, including on partial
+       * output, input starvation or a large tempo skip. */
+      if (s->count)
+         memcpy(owned, s->ring, s->count * s->frame_bytes);
+      s->ring = owned;
+      s->head = 0;
    }
    return true;
 }
