@@ -156,24 +156,41 @@ static int libretrodb_validate_document(const struct rmsgpack_dom_value *doc)
    return 0;
 }
 
+static bool libretrodb_write_all(intfstream_t *fd, const void *data, size_t len)
+{
+   const uint8_t *p = (const uint8_t*)data;
+   while (len)
+   {
+      int64_t n = intfstream_write(fd, p, len);
+      if (n <= 0 || (uint64_t)n > len)
+         return false;
+      p += n;
+      len -= (size_t)n;
+   }
+   return true;
+}
+
 int libretrodb_create(intfstream_t *fd, libretrodb_value_provider value_provider,
       void *ctx)
 {
    int rv;
-   libretrodb_metadata_t md;
-   static struct rmsgpack_dom_value sentinal;
+   /* MessagePack nil terminates the records. The metadata starts
+    * one byte later with a one-entry map and the fixstr "count". */
+   static const uint8_t trailer[] = {0xc0, 0x81, 0xa5, 'c','o','u','n','t'};
+   int64_t end;
    struct rmsgpack_dom_value item;
    uint64_t item_count        = 0;
    libretrodb_header_t header = {{0}};
-   ssize_t root               = intfstream_tell(fd);
+   int64_t root               = intfstream_tell(fd);
 
    memcpy(header.magic_number, MAGIC_NUMBER, sizeof(MAGIC_NUMBER)-1);
 
    /* We write the header in the end because we need to know the size of
     * the db first */
 
-   intfstream_seek(fd, sizeof(libretrodb_header_t),
-         RETRO_VFS_SEEK_POSITION_CURRENT);
+   if (root < 0 || intfstream_seek(fd, sizeof(header),
+            RETRO_VFS_SEEK_POSITION_CURRENT) < 0)
+      return -1;
 
    item.type = RDT_NULL;
    while ((rv = value_provider(ctx, &item)) == 0)
@@ -192,16 +209,16 @@ int libretrodb_create(intfstream_t *fd, libretrodb_value_provider value_provider
    if (rv < 0)
       goto clean;
 
-   if ((rv = rmsgpack_dom_write(fd, &sentinal)) < 0)
+   rv = -1;
+   if ((end = intfstream_tell(fd)) < 0 ||
+         !libretrodb_write_all(fd, trailer, sizeof(trailer)) ||
+         rmsgpack_write_uint(fd, item_count) < 0 ||
+         intfstream_seek(fd, root, RETRO_VFS_SEEK_POSITION_START) < 0)
       goto clean;
 
-   header.metadata_offset = swap_if_little64(intfstream_tell(fd));
-   md.count               = item_count;
-   rmsgpack_write_map_header(fd, 1);
-   rmsgpack_write_string(fd, "count", STRLEN_CONST("count"));
-   rmsgpack_write_uint(fd, md.count);
-   intfstream_seek(fd, root, RETRO_VFS_SEEK_POSITION_START);
-   intfstream_write(fd, &header, sizeof(header));
+   header.metadata_offset = swap_if_little64((uint64_t)end + 1);
+   if (libretrodb_write_all(fd, &header, sizeof(header)))
+      rv = 1;
 clean:
    rmsgpack_dom_value_free(&item);
    return rv;

@@ -72,6 +72,7 @@
 #include <string.h>
 #include <stdint.h>
 
+#include <streams/file_stream.h>
 #include "../../libretrodb.h"
 #include "../../rmsgpack_dom.h"
 #include "../../query.h"
@@ -1153,6 +1154,83 @@ static void case_name_field(const char *dir)
          ok ? "non-string and too long: absent, key kept" : "wrong");
 }
 
+/* A seekable output with two-byte writes. Fail each operation that
+ * can leave metadata or a header incomplete. */
+static uint8_t output[32];
+static unsigned pos, fault;
+static int empty_db(void *ctx, struct rmsgpack_dom_value *item)
+{
+   return 1;
+}
+
+static int64_t RETRO_CALLCONV output_tell(struct retro_vfs_file_handle *f)
+{
+   if ((fault == 1 && !pos) || (fault == 3 && pos))
+      return -1;
+   return pos;
+}
+
+static int64_t RETRO_CALLCONV output_seek(struct retro_vfs_file_handle *f,
+      int64_t offset, int origin)
+{
+   if (origin == RETRO_VFS_SEEK_POSITION_CURRENT)
+      return fault == 2 ? -1 : (int64_t)(pos += (unsigned)offset);
+   return fault == 6 ? -1 : (int64_t)(pos = (unsigned)offset);
+}
+
+static int64_t RETRO_CALLCONV output_write(struct retro_vfs_file_handle *f,
+      const void *data, uint64_t len)
+{
+   if ((fault == 4 && pos == 20) || (fault == 5 && pos == 24)
+         || (fault == 7 && pos == 8))
+      return 0;
+   if (len > 2)
+      len = 2;
+   if (pos + len > sizeof(output))
+      return -1;
+   memcpy(output + pos, data, (size_t)len);
+   pos += (unsigned)len;
+   return (int64_t)len;
+}
+
+static void case_create(const char *dir)
+{
+   static const uint8_t expected[] = {
+      'R','A','R','C','H','D','B',0, 0,0,0,0,0,0,0,17,
+      0xc0,0x81,0xa5,'c','o','u','n','t',0xcc,0
+   };
+   struct retro_vfs_interface v = {0};
+   struct retro_vfs_interface_info info = {FILESTREAM_REQUIRED_VFS_VERSION, &v};
+   char path[512];
+   int ok = 1;
+   sprintf(path, "%s/create_test.rdb", dir);
+   v.write = output_write;
+   v.tell = output_tell;
+   v.seek = output_seek;
+   filestream_vfs_init(&info);
+   for (fault = 0; fault <= 7; fault++)
+   {
+      intfstream_t *fd = intfstream_open_file(path, RETRO_VFS_FILE_ACCESS_WRITE, 0);
+      int rv;
+      if (!fd)
+      {
+         ok = 0;
+         break;
+      }
+      pos = 0;
+      memset(output, 0xff, sizeof(output));
+      rv = libretrodb_create(fd, empty_db, NULL);
+      if (fault ? rv >= 0 : (rv < 0 || memcmp(output, expected, sizeof(expected))))
+         ok = 0;
+      intfstream_close(fd);
+      free(fd);
+   }
+   info.iface = NULL;
+   filestream_vfs_init(&info);
+   remove(path);
+   check(ok, "database creation", "short writes and failed tell, seek, write");
+}
+
 int main(int argc, char **argv)
 {
    const char *dir = (argc > 1) ? argv[1] : "/tmp";
@@ -1164,6 +1242,7 @@ int main(int argc, char **argv)
 
    printf("libretrodb parser regression test (dir: %s)\n\n", dir);
 
+   case_create(dir);
    case_metadata(dir);
    case_nesting(dir);
    case_truncation(dir);
