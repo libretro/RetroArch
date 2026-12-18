@@ -25,6 +25,9 @@
 
 #if defined(__SSE__)
 #include <xmmintrin.h>
+#if defined(__SSE2__)
+#include <emmintrin.h>
+#endif
 #endif
 
 #if (defined(__ARM_NEON) || defined(__ARM_NEON__) || defined(HAVE_NEON))
@@ -5072,21 +5075,24 @@ static void audio_driver_copy_clamp(float *buf, const float *input,
          vst1q_f32(buf + i + 4, v1);
       }
    }
-#elif defined(__SSE__)
+#elif defined(__SSE__) && (defined(__SSE2__) \
+      || !defined(__FINITE_MATH_ONLY__) || !__FINITE_MATH_ONLY__)
    {
       __m128 vpos1 = _mm_set1_ps( 1.0f);
       __m128 vneg1 = _mm_set1_ps(-1.0f);
       for (; i + 4 <= total_samples; i += 4)
       {
          __m128 v = _mm_loadu_ps(input + i);
-         /* Squash NaN to silence first. _mm_min_ps/_mm_max_ps
-          * return their second operand when either input is NaN,
-          * which would silently turn a NaN into full scale here.
-          * _mm_cmpord_ps(v, v) is all-zero only for NaN lanes, and
-          * unlike a plain float compare it survives -ffast-math
-          * because it lowers to cmpordps directly. Kept as an SSE1
-          * op so the SSE-without-SSE2 build still compiles. */
-         v        = _mm_and_ps(v, _mm_cmpord_ps(v, v));
+#if defined(__FINITE_MATH_ONLY__) && __FINITE_MATH_ONLY__
+         /* Clang can fold even the ordered SIMD comparison to true.
+          * Clear NaNs before min/max can turn them into full scale. */
+         __m128i bits = _mm_castps_si128(v);
+         __m128i magnitude = _mm_and_si128(bits, _mm_set1_epi32(INT32_MAX));
+         __m128i nan = _mm_cmpgt_epi32(magnitude, _mm_set1_epi32(0x7f800000));
+         v = _mm_castsi128_ps(_mm_andnot_si128(nan, bits));
+#else
+         v = _mm_and_ps(v, _mm_cmpord_ps(v, v));
+#endif
          v        = _mm_min_ps(v, vpos1);
          v        = _mm_max_ps(v, vneg1);
          _mm_storeu_ps(buf + i, v);
