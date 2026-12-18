@@ -252,15 +252,16 @@ static void float_to_s16_avx512(int16_t *s, const float *in, size_t len)
       __m512    bias;
 #if defined(__FINITE_MATH_ONLY__) && __FINITE_MATH_ONLY__
       __m512i magnitude = _mm512_andnot_si512(signmask, _mm512_castps_si512(x));
-      x = _mm512_maskz_mov_ps(_mm512_cmple_epi32_mask(magnitude,
-               _mm512_set1_epi32(0x7f800000)), x);
+      __mmask16 ordered = _mm512_cmple_epi32_mask(magnitude,
+            _mm512_set1_epi32(0x7f800000));
 #else
-      x    = _mm512_maskz_mov_ps(_mm512_cmp_ps_mask(x, x, _CMP_ORD_Q), x);
+      __mmask16 ordered = _mm512_cmp_ps_mask(x, x, _CMP_ORD_Q);
 #endif
       bias = _mm512_castsi512_ps(_mm512_or_si512(
                _mm512_and_si512(_mm512_castps_si512(x), signmask), half));
-      x    = _mm512_max_ps(_mm512_min_ps(_mm512_add_ps(x, bias), vmax),
-            vmin);
+      /* Compute the bias independently and silence NaNs during rounding. */
+      x = _mm512_maskz_add_ps(ordered, x, bias);
+      x = _mm512_max_ps(_mm512_min_ps(x, vmax), vmin);
       _mm512_mask_cvtsepi32_storeu_epi16(s + i, m, _mm512_cvttps_epi32(x));
    }
    FLOAT_TO_S16_ZEROUPPER();
