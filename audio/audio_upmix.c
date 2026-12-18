@@ -2347,7 +2347,7 @@ static INLINE void upmix_widen_frames_sse2(float *out, const int16_t *in,
    const __m128 scale = _mm_set1_ps(1.0f / 2147483648.0f);
    size_t f;
 #if defined(__GNUC__) && !defined(__clang__) && __GNUC__ >= 8
-#pragma GCC unroll 2
+#pragma GCC unroll 4
 #endif
    for (f = 0; f < frames; f++, in += channels, out += AUDIO_PIPE_CANON_CHANNELS)
    {
@@ -2364,23 +2364,30 @@ static INLINE void upmix_widen_frames_sse2(float *out, const int16_t *in,
       }
       else
       {
+         /* Without LFE the fourth input sample belongs to the surrounds.
+          * Clear that lane and start the second load one sample earlier. */
+         if (channels & 1)
+            first = _mm_and_ps(first, _mm_castsi128_ps(_mm_set_epi32(0, -1, -1, -1)));
          if (channels == 8)
             pcm = _mm_unpackhi_epi16(_mm_setzero_si128(), pcm);
+         else if (channels == 7)
+            pcm = _mm_unpacklo_epi16(_mm_setzero_si128(),
+                  _mm_loadl_epi64((const __m128i*)(in + 3)));
          else
          {
             int32_t pair;
-            memcpy(&pair, in + 4, sizeof(pair));
+            memcpy(&pair, in + channels - 2, sizeof(pair));
             pcm = _mm_unpacklo_epi16(_mm_setzero_si128(), _mm_cvtsi32_si128(pair));
          }
          back = _mm_mul_ps(scale, _mm_cvtepi32_ps(pcm));
-         if (channels == 8)
+         if (channels >= 7)
          {
             side = _mm_movehl_ps(back, zero);
             back = _mm_movelh_ps(back, zero);
          }
          else if (layout == AUDIO_LAYOUT_5POINT1_SURROUND)
          {
-            side = _mm_movelh_ps(zero, back);
+            side = _mm_castsi128_ps(_mm_slli_si128(_mm_castps_si128(back), 8));
             back = zero;
          }
       }
@@ -2395,10 +2402,18 @@ static INLINE void upmix_widen_frames_sse2(float *out, const int16_t *in,
 bool audio_upmix_widen_canonical(float *out, const int16_t *in,
       size_t frames, unsigned channels, uint32_t layout)
 {
-   if (!audio_upmix_simd_enabled || !upmix_canonical_layout(channels, layout))
+   if (!audio_upmix_simd_enabled)
       return false;
    /* Specialize the loads and speaker placement before entering the loop. */
-   if (channels == 4)
+   if (channels == 5 && layout == (AUDIO_LAYOUT_5POINT1 & ~AUDIO_SPEAKER_LOW_FREQUENCY))
+      upmix_widen_frames_sse2(out, in, frames, 5, AUDIO_LAYOUT_5POINT1);
+   else if (channels == 5 && layout == (AUDIO_LAYOUT_5POINT1_SURROUND & ~AUDIO_SPEAKER_LOW_FREQUENCY))
+      upmix_widen_frames_sse2(out, in, frames, 5, AUDIO_LAYOUT_5POINT1_SURROUND);
+   else if (channels == 7 && layout == (AUDIO_LAYOUT_7POINT1 & ~AUDIO_SPEAKER_LOW_FREQUENCY))
+      upmix_widen_frames_sse2(out, in, frames, 7, AUDIO_LAYOUT_7POINT1);
+   else if (!upmix_canonical_layout(channels, layout))
+      return false;
+   else if (channels == 4)
       upmix_widen_frames_sse2(out, in, frames, 4, AUDIO_LAYOUT_QUAD);
    else if (channels == 8)
       upmix_widen_frames_sse2(out, in, frames, 8, AUDIO_LAYOUT_7POINT1);

@@ -2785,7 +2785,10 @@ static void stereo_widen_blocks_case(void)
 static void canonical_widen_case(void)
 {
    static const unsigned layouts[] = { AUDIO_LAYOUT_STEREO, AUDIO_LAYOUT_QUAD, AUDIO_LAYOUT_5POINT1,
-      AUDIO_LAYOUT_5POINT1_SURROUND, AUDIO_LAYOUT_7POINT1 };
+      AUDIO_LAYOUT_5POINT1_SURROUND, AUDIO_LAYOUT_7POINT1,
+      AUDIO_LAYOUT_5POINT1 & ~AUDIO_SPEAKER_LOW_FREQUENCY,
+      AUDIO_LAYOUT_5POINT1_SURROUND & ~AUDIO_SPEAKER_LOW_FREQUENCY,
+      AUDIO_LAYOUT_7POINT1 & ~AUDIO_SPEAKER_LOW_FREQUENCY };
    static const int16_t values[] = { INT16_MIN, INT16_MAX, -1, 0, 1, -32767, 12345 };
    static audio_driver_state_t st;
    int16_t input[6 * 8 + 1];
@@ -2802,6 +2805,12 @@ static void canonical_widen_case(void)
    for (l = 0; l < sizeof(layouts) / sizeof(layouts[0]); l++)
    {
       unsigned slots[8], channels = 0;
+#if defined(__SSE2__) || defined(AUDIO_HAVE_NEON)
+      bool direct = audio_upmix_simd_enabled && layouts[l] != AUDIO_LAYOUT_STEREO;
+#ifndef __SSE2__
+      direct = direct && audio_layout_supported(layouts[l]);
+#endif
+#endif
       for (i = 0; i < AUDIO_PIPE_CANON_CHANNELS; i++)
          if (layouts[l] & (1u << i))
             slots[channels++] = i;
@@ -2812,9 +2821,9 @@ static void canonical_widen_case(void)
          input[1 + i] = (int16_t)(i + 1);
       output[0] = output[AUDIO_PIPE_CANON_CHANNELS] = 2.0f;
       CHECK(audio_upmix_widen_canonical(output, input + 1, 1, channels,
-               layouts[l]) == (audio_upmix_simd_enabled && channels > 2), "direct widening layout %x", layouts[l]);
+               layouts[l]) == direct, "direct widening layout %x", layouts[l]);
       CHECK(output[AUDIO_PIPE_CANON_CHANNELS] == 2.0f &&
-            ((audio_upmix_simd_enabled && channels > 2) || output[0] == 2.0f), "direct widening crossed reservation");
+            (direct || output[0] == 2.0f), "direct widening crossed reservation");
 #endif
       for (round = 0; round < 32; round++)
       {
