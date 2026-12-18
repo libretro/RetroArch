@@ -2250,6 +2250,15 @@ static void run_ac3_packets(void)
          "completed first packet holds the complete payload without staging");
    completed_packet = NULL;
    w.packets[1].pending = false;
+   w.packets[2].pending = true;
+   check(wdmks_wait_writable(&w, sizeof(pcm)) == sizeof(pcm),
+         "one free packet drains the padding and permits a nonblocking block");
+   w.nonblock = false;
+   check(wdmks_wait_writable(&w, sizeof(pcm) - w.ac3_frame_size)
+         == sizeof(pcm) - w.ac3_frame_size,
+         "blocking gather reserves its final frame after draining padding");
+   w.nonblock = true;
+   w.packets[2].pending = false;
    check(wdmks_write(&w, pcm, 0) == 0 && !w.ac3_burst_len
          && w.packets[1].header.DataUsed == 2048
          && !memcmp(packets[1], expected + 4096, 2048) && packets[1][2048] == 0x55,

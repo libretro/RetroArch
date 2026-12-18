@@ -3605,15 +3605,18 @@ static size_t wdmks_wait_writable(void *data, size_t len)
          continue;
       }
 #endif
-      avail = wdmks_caller_bytes(w, w->stream.looped
-            ? wdmks_rt_free(w) : wdmks_free_bytes(w, &p));
-      /* With the next packet busy, PCM short of a full encoder block
-       * can still be gathered without waiting for the pin. A nonblocking
-       * write can also finish the block and retain its encoded frame. */
-      if (!avail && p && w->ac3 && !w->ac3_pending_frame_bytes
-            && !w->ac3_burst_len)
+      avail = w->stream.looped ? wdmks_rt_free(w) : wdmks_free_bytes(w, &p);
+      /* Once the held tail fits, we can gather the next block even if
+       * draining that tail consumes every free packet. A blocking write
+       * needs another packet to take the final input frame. */
+      if (w->ac3 && !w->ac3_pending_frame_bytes
+            && ((!avail && p && !w->ac3_burst_len)
+               || (w->ac3_burst_len && avail < IEC61937_AC3_BURST_BYTES
+                  && avail >= w->ac3_burst_len - w->ac3_burst_at)))
          avail = (1536 - w->ac3_in_frames - (w->nonblock ? 0 : 1)) * w->ac3_frame_size;
-      else if (avail && w->ac3_pending_frame_bytes && !w->nonblock
+      else
+         avail = wdmks_caller_bytes(w, avail);
+      if (avail && w->ac3_pending_frame_bytes && !w->nonblock
             && w->packet_bytes >= IEC61937_AC3_BURST_BYTES)
          /* The deferred burst takes the first free packet. The last new
           * block can gather all but its final PCM frame without waiting. */
