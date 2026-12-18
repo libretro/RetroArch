@@ -1668,6 +1668,8 @@ static bool audio_driver_extra_prepare(audio_driver_state_t *audio_st,
       unsigned channels, uint32_t positions, size_t frames, bool is_float, bool int16_path)
 {
    unsigned nres = (channels + 1) / 2, i;
+   bool need_float_input = is_float || !int16_path;
+   bool need_pcm_input = !is_float || int16_path;
    /* Float extras may still need narrowing for an integer device. */
    bool need_pcm = int16_path || !(AUDIO_FLAGS_GET(audio_st) & AUDIO_FLAG_USE_FLOAT);
    size_t cap_out = frames * 4 + 1024;
@@ -1727,8 +1729,8 @@ static bool audio_driver_extra_prepare(audio_driver_state_t *audio_st,
       free(audio_st->extra.in_i);
       free(audio_st->extra.pair_in);
       free(audio_st->extra.pair_in_i);
-      audio_st->extra.in_f = (float*)malloc(frames * channels * sizeof(float));
-      audio_st->extra.in_i = (int16_t*)malloc(frames * channels * sizeof(int16_t));
+      audio_st->extra.in_f = NULL;
+      audio_st->extra.in_i = NULL;
       if (channels != 2)
       {
          if (int16_path)
@@ -1738,6 +1740,12 @@ static bool audio_driver_extra_prepare(audio_driver_state_t *audio_st,
       }
       audio_st->extra.cap_in = frames;
    }
+   /* A source format change can require conversion without resizing or
+    * resetting the resamplers. Keep both inputs once that happens. */
+   if (need_float_input && !audio_st->extra.in_f && audio_st->extra.cap_in)
+      audio_st->extra.in_f = (float*)malloc(audio_st->extra.cap_in * channels * sizeof(float));
+   if (need_pcm_input && !audio_st->extra.in_i && audio_st->extra.cap_in)
+      audio_st->extra.in_i = (int16_t*)malloc(audio_st->extra.cap_in * channels * sizeof(int16_t));
    if (cap_out > audio_st->extra.cap_out || (need_pcm && !audio_st->extra.out_i))
    {
       size_t width = channels > 2 ? channels : 2;
@@ -1763,7 +1771,8 @@ static bool audio_driver_extra_prepare(audio_driver_state_t *audio_st,
             ? (int16_t*)malloc(cap_out * channels * sizeof(int16_t)) : NULL;
       audio_st->extra.cap_out    = cap_out;
    }
-   if (!audio_st->extra.in_f || !audio_st->extra.in_i
+   if ((need_float_input && !audio_st->extra.in_f)
+         || (need_pcm_input && !audio_st->extra.in_i)
          || (!int16_path && !audio_st->extra.out_f)
          || (need_pcm && !audio_st->extra.out_i)
          || (channels != 2 && (int16_path

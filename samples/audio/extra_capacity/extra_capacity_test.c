@@ -153,10 +153,14 @@ static void check_lane(int integer)
       if (step >= 3) CHECK(heap_calls == before);
       CHECK(!st.extra.pair_in && !st.extra.pair_in_i);
       CHECK(!st.extra.pair_out && !st.extra.pair_out_i);
-      CHECK(allocation_size(st.extra.in_f) >= counts[step] * 2 * sizeof(float));
-      CHECK(allocation_size(st.extra.in_i) >= counts[step] * 2 * sizeof(int16_t));
-      if (allocation_size(st.extra.in_f) < counts[step] * 2 * sizeof(float)
-            || allocation_size(st.extra.in_i) < counts[step] * 2 * sizeof(int16_t)) break;
+      CHECK((st.extra.in_f != NULL) == !integer);
+      CHECK((st.extra.in_i != NULL) == integer);
+      {
+         size_t bytes = counts[step] * 2 * (integer ? sizeof(int16_t) : sizeof(float));
+         size_t capacity = allocation_size(integer ? (void*)st.extra.in_i : (void*)st.extra.in_f);
+         CHECK(capacity >= bytes);
+         if (capacity < bytes) break;
+      }
       /* Refuse to exercise unsafe allocations when run against the old code. */
       if (st.extra.cap_out < 16384) break;
       for (i = 0; i < counts[step] * 2; i++)
@@ -279,10 +283,10 @@ static void check_direct_bypass(void)
             st.extra.cap_out = 19;
             for (i = 0; i < 32 * ch; i++)
             {
-               st.extra.in_i[i] = (int16_t)((int)(i * 977) - 32768);
-               st.extra.in_f[i] = ((int)(i % 13) - 6) / 4.0f;
+               if (!source_float) st.extra.in_i[i] = (int16_t)((int)(i * 977) - 32768);
+               else st.extra.in_f[i] = ((int)(i % 13) - 6) / 4.0f;
             }
-            for (i = 0; i < sizeof(special) / sizeof(special[0]); i++)
+            for (i = 0; source_float && i < sizeof(special) / sizeof(special[0]); i++)
                memcpy(st.extra.in_f + i, special + i, sizeof(float));
             for (pass = 0; pass < sizeof(counts) / sizeof(counts[0]); pass++)
             {
@@ -379,8 +383,8 @@ static void check_direct_pair(void)
             unsigned before = heap_calls;
             for (i = 0; i < 127 * 2; i++)
             {
-               st.extra.in_i[i] = (int16_t)((int)(i % 53) * 977 - 25000);
-               st.extra.in_f[i] = ((int)(i % 37) - 18) / 16.0f;
+               if (!source_float) st.extra.in_i[i] = (int16_t)((int)(i % 53) * 977 - 25000);
+               else st.extra.in_f[i] = ((int)(i % 37) - 18) / 16.0f;
             }
             if (integer)
             {
@@ -454,8 +458,8 @@ static void check_multichannel_alignment(bool hq)
                size_t frames = counts[pass] > 127 ? 127 : counts[pass];
                size_t produced = 0, bytes, tail;
                unsigned before = heap_calls;
-               memset(st.extra.in_f, 0x5a, 127 * ch * sizeof(float));
-               memset(st.extra.in_i, 0x5a, 127 * ch * sizeof(int16_t));
+               if (st.extra.in_f) memset(st.extra.in_f, 0x5a, 127 * ch * sizeof(float));
+               if (st.extra.in_i) memset(st.extra.in_i, 0x5a, 127 * ch * sizeof(int16_t));
                for (c = 0; c < ch; c++)
                   for (i = 0; i < 127; i++)
                   {
@@ -560,15 +564,15 @@ static void check_scratch_lifecycle(void)
          unsigned ch = layouts[step];
          unsigned before = heap_calls;
          CHECK(audio_driver_extra_prepare(&st, ch, step, 32, !integer, integer));
-         CHECK(heap_calls - before == (ch == 2 ? 2 : 4) + outputs);
+         CHECK(heap_calls - before == (ch == 2 ? 1 : 3) + outputs);
          CHECK((st.extra.out_f != NULL) == !integer);
          CHECK((st.extra.out_i != NULL) == (integer || !floating));
          CHECK((st.extra.pair_in != NULL) == (ch != 2 && !integer));
          CHECK((st.extra.pair_out != NULL) == (ch != 2 && !integer));
          CHECK((st.extra.pair_in_i != NULL) == (ch != 2 && integer));
          CHECK((st.extra.pair_out_i != NULL) == (ch != 2 && integer));
-         memset(st.extra.in_f, 0, 32 * ch * sizeof(float));
-         memset(st.extra.in_i, 0, 32 * ch * sizeof(int16_t));
+         if (st.extra.in_f) memset(st.extra.in_f, 0, 32 * ch * sizeof(float));
+         if (st.extra.in_i) memset(st.extra.in_i, 0, 32 * ch * sizeof(int16_t));
          st.extra.pending = true;
          audio_driver_extra_resample(&st, 1.25, 32, false);
          CHECK(!st.extra.pending && st.extra.out_frames <= st.extra.cap_out);
@@ -580,6 +584,17 @@ static void check_scratch_lifecycle(void)
          before = heap_calls;
          CHECK(audio_driver_extra_prepare(&st, ch, step, 32, !integer, integer));
          CHECK(heap_calls == before);
+         /* A smaller batch in the other source format needs a full-capacity
+          * conversion buffer. Switching back must reuse the same history. */
+         {
+            void *history = st.extra.res[0];
+            CHECK(audio_driver_extra_prepare(&st, ch, step, 7, integer, integer));
+            CHECK(heap_calls == before + 1);
+            CHECK(allocation_size(st.extra.in_f) == 32 * ch * sizeof(float));
+            CHECK(allocation_size(st.extra.in_i) == 32 * ch * sizeof(int16_t));
+            CHECK(audio_driver_extra_prepare(&st, ch, step, 32, !integer, integer));
+            CHECK(heap_calls == before + 1 && st.extra.res[0] == history);
+         }
          /* Rebuild on a native-lane switch, then grow in that lane. */
          for (pass = 0; pass < 4; pass++)
          {
@@ -587,7 +602,7 @@ static void check_scratch_lifecycle(void)
             size_t frames = (pass & 1) ? 65 : 33;
             before = heap_calls;
             CHECK(audio_driver_extra_prepare(&st, ch, step, frames, !lane, lane));
-            CHECK(heap_calls - before == (ch == 2 ? 2 : 4) + (lane || floating ? 1 : 2));
+            CHECK(heap_calls - before == (ch == 2 ? 1 : 3) + (lane || floating ? 1 : 2));
             CHECK((st.extra.out_f != NULL) == !lane);
             CHECK((st.extra.out_i != NULL) == (lane || !floating));
             CHECK((st.extra.pair_in != NULL) == (ch != 2 && !lane));
@@ -602,8 +617,8 @@ static void check_scratch_lifecycle(void)
                CHECK(allocation_size(lane ? (void*)st.extra.pair_out_i
                         : (void*)st.extra.pair_out) == st.extra.cap_out * 2 * sample);
             }
-            memset(st.extra.in_f, 0, frames * ch * sizeof(float));
-            memset(st.extra.in_i, 0, frames * ch * sizeof(int16_t));
+            if (st.extra.in_f) memset(st.extra.in_f, 0, frames * ch * sizeof(float));
+            if (st.extra.in_i) memset(st.extra.in_i, 0, frames * ch * sizeof(int16_t));
             st.extra.pending = true;
             before = heap_calls;
             audio_driver_extra_resample(&st, 1.25, frames, false);
@@ -619,7 +634,7 @@ static void check_scratch_lifecycle(void)
       }
       audio_driver_extra_free(&st);
       for (ch = 1; ch <= 5; ch++)
-         for (slot = 1; slot <= (ch == 2 ? 2 : 4) + outputs; slot++)
+         for (slot = 1; slot <= (ch == 2 ? 1 : 3) + outputs; slot++)
          {
             fail_at = heap_calls + slot;
             CHECK(!audio_driver_extra_prepare(&st, ch, 0, 32, !integer, integer));
@@ -629,6 +644,10 @@ static void check_scratch_lifecycle(void)
             CHECK(!st.extra.in_f && !st.extra.in_i && !st.extra.out_f && !st.extra.out_i);
             CHECK(!st.extra.pair_in && !st.extra.pair_out && !st.extra.pair_in_i && !st.extra.pair_out_i);
             CHECK(audio_driver_extra_prepare(&st, ch, 0, 32, !integer, integer));
+            fail_at = heap_calls + 1;
+            CHECK(!audio_driver_extra_prepare(&st, ch, 0, 32, integer, integer));
+            fail_at = 0;
+            CHECK(live_allocations() == 0);
             audio_driver_extra_free(&st);
          }
    }
