@@ -3192,6 +3192,7 @@ struct rslc_bsig
 #define RSLC_X(s) ""
 #endif
 
+/* Keep in enum rslc_bfn order starting at RSLC_BFN_RADIANS. */
 static const struct rslc_bsig rslc_bsigs[] = {
    { RSLC_BFN_RADIANS, "radians", "F:F" }, { RSLC_BFN_DEGREES, "degrees", "F:F" },
    { RSLC_BFN_SIN, "sin", "F:F" }, { RSLC_BFN_COS, "cos", "F:F" }, { RSLC_BFN_TAN, "tan", "F:F" },
@@ -3314,11 +3315,10 @@ static const struct rslc_bsig rslc_bsigs[] = {
 
 static const struct rslc_bsig *rslc_bsig_by_id(unsigned id)
 {
-   unsigned i;
-   for (i = 0; i < sizeof(rslc_bsigs) / sizeof(rslc_bsigs[0]); i++)
-      if (rslc_bsigs[i].id == id)
-         return &rslc_bsigs[i];
-   return NULL;
+   /* NONE has no entry and the standard build omits the extended tail. */
+   if (!id || id > sizeof(rslc_bsigs) / sizeof(rslc_bsigs[0]))
+      return NULL;
+   return &rslc_bsigs[id - 1];
 }
 
 /* The GLSL name of a builtin, for the printers. */
