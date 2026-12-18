@@ -1942,14 +1942,14 @@ static INLINE void audio_gather_pair_f32(float *dst, const float *src,
 
 /* Gather PCM directly into the float resampler's stereo input.
  * A zero right offset duplicates an unpaired final channel. */
-static INLINE void audio_gather_pcm_f32(float *dst, const int16_t *src,
-      unsigned stride, unsigned right, size_t frames)
+static INLINE void audio_gather_pcm_gain_f32(float *dst, const int16_t *src,
+      unsigned stride, unsigned right, size_t frames, float gain)
 {
    size_t f = 0;
 #ifdef __SSE2__
    if (audio_upmix_simd_enabled && right)
    {
-      const __m128 scale = _mm_set1_ps(1.0f / 2147483648.0f);
+      const __m128 scale = _mm_set1_ps(gain / 2147483648.0f);
       for (; f + 1 < frames; f += 2)
       {
          const int16_t *p = src + f * stride;
@@ -1966,9 +1966,15 @@ static INLINE void audio_gather_pcm_f32(float *dst, const int16_t *src,
 #endif
    for (; f < frames; f++)
    {
-      dst[2 * f]     = src[f * stride] * (1.0f / 32768.0f);
-      dst[2 * f + 1] = src[f * stride + right] * (1.0f / 32768.0f);
+      dst[2 * f]     = src[f * stride] * (gain / 32768.0f);
+      dst[2 * f + 1] = src[f * stride + right] * (gain / 32768.0f);
    }
+}
+
+static INLINE void audio_gather_pcm_f32(float *dst, const int16_t *src,
+      unsigned stride, unsigned right, size_t frames)
+{
+   audio_gather_pcm_gain_f32(dst, src, stride, right, frames, 1.0f);
 }
 
 /* Gather or scatter complete stereo pairs. Strides and pair size are in bytes. */
@@ -6131,12 +6137,37 @@ static void audio_driver_fold_make(audio_driver_state_t *audio_st,
    }
 }
 
+static INLINE void audio_gather_fronts_s16(int16_t *fronts,
+      const int16_t *data, unsigned channels, size_t frames);
+
+/* A wide render source stays live through the synchronous flush. Only
+ * materialize its front pair for readers that actually require PCM. */
+struct audio_front_view
+{
+   const int16_t *src;
+   int16_t *dst;
+   unsigned stride;
+};
+
+static INLINE void audio_driver_front_make(audio_driver_state_t *st,
+      const void *data, size_t frames, const struct audio_front_view *view)
+{
+   if (view && data == view->dst)
+      audio_gather_fronts_s16(view->dst, view->src, view->stride, frames);
+   else
+      audio_driver_fold_make(st, data, frames);
+}
+
 /* The int16 batch @data to float in input_data: where it is a fold not
  * yet made, folded and converted in one pass. */
 static void audio_driver_flush_to_float(audio_driver_state_t *audio_st,
-      const int16_t *data, size_t samples, float gain)
+      const int16_t *data, size_t samples, float gain,
+      const struct audio_front_view *view)
 {
-   if (audio_st->fold_src && (const void*)data == audio_st->fold_dst)
+   if (view && data == view->dst)
+      audio_gather_pcm_gain_f32(audio_st->input_data, view->src, view->stride,
+            1, samples >> 1, gain);
+   else if (audio_st->fold_src && (const void*)data == audio_st->fold_dst)
    {
       audio_downmix_s16_to_float(audio_st->input_data, audio_st->fold_src,
             samples >> 1, audio_st->fold_layout, audio_st->fold_channels,
@@ -6169,10 +6200,10 @@ static void *audio_driver_lend_stereo_block(audio_driver_state_t *audio_st,
    return region;
 }
 
-static void audio_driver_flush(audio_driver_state_t *audio_st,
+static void audio_driver_flush_view(audio_driver_state_t *audio_st,
       float slowmotion_ratio,
       const void *data, size_t samples, bool is_float,
-      bool is_slowmotion, bool is_fastforward)
+      bool is_slowmotion, bool is_fastforward, const struct audio_front_view *view)
 {
    struct resampler_data src_data;
    const int16_t *s16_in          = NULL;
@@ -6283,7 +6314,7 @@ static void audio_driver_flush(audio_driver_state_t *audio_st,
        * gain (0.0 when muted) to its output - a driver that drops it
        * silently disables the volume and mute settings. */
       audio_st->stat_frontend_is_float = false;
-      audio_driver_fold_make(audio_st, data, frames);
+      audio_driver_front_make(audio_st, data, frames, view);
       {
          ssize_t  w    = audio->write_raw(audio_st->context_audio_data,
                data, frames, input_rate, rate_adjust, audio_volume_gain);
@@ -6391,7 +6422,7 @@ static void audio_driver_flush(audio_driver_state_t *audio_st,
          int16_t *work        = (rs_in == audio_st->sample_accum)
                ? audio_st->sample_accum : NULL;
 
-         audio_driver_fold_make(audio_st, data, samples >> 1);
+         audio_driver_front_make(audio_st, data, samples >> 1, view);
          audio_st->stat_frontend_is_float = false;
 
          /* If an in-process synth is sounding, render its PCM at the input
@@ -6794,7 +6825,7 @@ static void audio_driver_flush(audio_driver_state_t *audio_st,
          else
          {
             audio_driver_flush_to_float(audio_st, (const int16_t*)data,
-                  samples, audio_volume_gain);
+                  samples, audio_volume_gain, view);
             if (synth_on)
             {
                size_t s;
@@ -6951,13 +6982,13 @@ static void audio_driver_flush(audio_driver_state_t *audio_st,
          audio_st->resampler_bypassed     = true;
          audio_driver_extra_resample(audio_st, src_data.ratio,
                src_data.input_frames, true);
-         audio_driver_fold_make(audio_st, s16_in, src_data.input_frames);
+         audio_driver_front_make(audio_st, s16_in, src_data.input_frames, view);
          audio_driver_write_identity_s16(audio_st, audio, s16_in,
                src_data.input_frames);
          return;
       }
       /* The output stage converts the int16 straight into its buffer */
-      audio_driver_fold_make(audio_st, s16_in, src_data.input_frames);
+      audio_driver_front_make(audio_st, s16_in, src_data.input_frames, view);
       audio_st->resampler_bypassed = true;
    }
    else
@@ -6982,7 +7013,7 @@ static void audio_driver_flush(audio_driver_state_t *audio_st,
       {
          /* The conversion the deferral held back. */
          audio_driver_flush_to_float(audio_st, s16_in,
-               src_data.input_frames * 2, audio_volume_gain);
+               src_data.input_frames * 2, audio_volume_gain, view);
          src_data.data_in = audio_st->input_data;
       }
 #ifdef AUDIO_MIX_HAVE_AVX2_TARGET
@@ -7265,6 +7296,14 @@ static void audio_driver_flush(audio_driver_state_t *audio_st,
    }
 }
 
+static INLINE void audio_driver_flush(audio_driver_state_t *audio_st,
+      float slowmotion_ratio, const void *data, size_t samples, bool is_float,
+      bool is_slowmotion, bool is_fastforward)
+{
+   audio_driver_flush_view(audio_st, slowmotion_ratio, data, samples, is_float,
+         is_slowmotion, is_fastforward, NULL);
+}
+
 #ifdef HAVE_AUDIOMIXER
 audio_mixer_stream_t *audio_driver_mixer_get_stream(unsigned i)
 {
@@ -7317,16 +7356,19 @@ static void audio_driver_inline_pack(struct audio_inline_transport *t,
    }
 }
 
-static INLINE void audio_gather_fronts_s16(int16_t *fronts,
-      const int16_t *data, unsigned channels, size_t frames);
-
-static INLINE void audio_driver_render_fronts(void *dst, const void *src,
+static INLINE const struct audio_front_view *audio_driver_render_fronts(
+      struct audio_front_view *view, void *dst, const void *src,
       unsigned channels, size_t frames, bool floating)
 {
    if (floating)
+   {
       audio_gather_pair_f32((float*)dst, (const float*)src, channels, frames);
-   else
-      audio_gather_fronts_s16((int16_t*)dst, (const int16_t*)src, channels, frames);
+      return NULL;
+   }
+   view->src = (const int16_t*)src;
+   view->dst = (int16_t*)dst;
+   view->stride = channels;
+   return view;
 }
 
 /* The caller owns the source until the flush returns. Packed input
@@ -7410,6 +7452,8 @@ static void audio_driver_inline_render(audio_driver_state_t *audio_st,
 {
    struct audio_inline_transport *t = audio_st->inline_transport;
    struct audio_record_source span;
+   struct audio_front_view view;
+   const struct audio_front_view *borrowed = NULL;
    const void *front = data;
    if (input_channels > 2)
    {
@@ -7420,7 +7464,8 @@ static void audio_driver_inline_render(audio_driver_state_t *audio_st,
                   AUDIO_CHUNK_SIZE_NONBLOCKING >> 1, input_channels, layout,
                   t->floating, !canonical);
       if (discrete || layout == AUDIO_LAYOUT_STEREO)
-         audio_driver_render_fronts(t->front, data, input_channels, frames, t->floating);
+         borrowed = audio_driver_render_fronts(&view, t->front, data,
+               input_channels, frames, t->floating);
       else if (t->floating)
          audio_downmix_f32((float*)t->front, (const float*)data, frames,
                input_layout, input_channels);
@@ -7434,8 +7479,8 @@ static void audio_driver_inline_render(audio_driver_state_t *audio_st,
       }
       front = t->front;
    }
-   audio_driver_flush(audio_st, slowmotion_ratio, front, frames * 2,
-         t->floating, slowmotion, fastforward);
+   audio_driver_flush_view(audio_st, slowmotion_ratio, front, frames * 2,
+         t->floating, slowmotion, fastforward, borrowed);
    audio_st->fold_src = NULL;
    audio_driver_render_extras_done(audio_st);
 }
@@ -10705,6 +10750,8 @@ static INLINE void audio_driver_pipeline_render(audio_driver_state_t *audio_st,
       const void *source, size_t have, uint32_t layout, int snap)
 {
    struct audio_record_source span;
+   struct audio_front_view view;
+   const struct audio_front_view *borrowed = NULL;
    const void *front = source;
    audio_driver_state_lock();
 #ifdef HAVE_MENU
@@ -10740,16 +10787,16 @@ static INLINE void audio_driver_pipeline_render(audio_driver_state_t *audio_st,
       const unsigned pc = audio_st->pipe_channels;
       audio_driver_render_extras(audio_st, &span, source, have, have, pc,
             layout, audio_st->pipe_float, false);
-      audio_driver_render_fronts(audio_st->pipe_scratch, source, pc, have,
+      borrowed = audio_driver_render_fronts(&view, audio_st->pipe_scratch, source, pc, have,
             audio_st->pipe_float);
       front = audio_st->pipe_scratch;
    }
-   audio_driver_flush(audio_st,
+   audio_driver_flush_view(audio_st,
          (snap & AUDIO_SNAP_SLOWMOTION)
                ? audio_driver_snapshot_slowmotion(audio_st) : 1.0f,
          front, have * 2, audio_st->pipe_float,
          (snap & AUDIO_SNAP_SLOWMOTION) ? true : false,
-         (snap & AUDIO_SNAP_FASTMOTION) ? true : false);
+         (snap & AUDIO_SNAP_FASTMOTION) ? true : false, borrowed);
    audio_driver_render_extras_done(audio_st);
    audio_driver_state_unlock();
 }

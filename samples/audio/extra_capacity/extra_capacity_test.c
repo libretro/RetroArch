@@ -1805,8 +1805,47 @@ static void check_float_gather(void)
          }
 }
 
+static void check_front_view(void)
+{
+   static const float gains[] = { 0.0f, 0.375f, 1.0f, 1.125f };
+   static audio_driver_state_t st;
+   int16_t wide[11 * 17], packed[34], scratch[34], untouched[34];
+   float actual[35], expected[34];
+   unsigned i, ch, g;
+   st.input_data = actual;
+   for (i = 0; i < ARRAY_SIZE(wide); i++)
+      wide[i] = (int16_t)(i * 997 - 32768);
+   memset(untouched, 0xa5, sizeof(untouched));
+   for (ch = 4; ch <= 11; ch++)
+   {
+      struct audio_front_view view;
+      const struct audio_front_view *borrowed;
+      memcpy(scratch, untouched, sizeof(scratch));
+      audio_gather_fronts_s16(packed, wide, ch, 17);
+      borrowed = audio_driver_render_fronts(&view, scratch, wide, ch, 17, false);
+      CHECK(borrowed == &view);
+      for (g = 0; g < ARRAY_SIZE(gains); g++)
+      {
+         actual[34] = 9.0f;
+         convert_s16_to_float(expected, packed, 34, gains[g]);
+         audio_driver_flush_to_float(&st, scratch, 34, gains[g], borrowed);
+         CHECK(!memcmp(expected, actual, sizeof(expected)));
+         CHECK(actual[34] == 9.0f);
+         CHECK(!memcmp(scratch, untouched, sizeof(scratch)));
+      }
+      audio_driver_front_make(&st, scratch, 17, borrowed);
+      CHECK(!memcmp(packed, scratch, sizeof(packed)));
+   }
+}
+
 int main(void)
 {
+   audio_upmix_init_simd(0);
+   check_front_view();
+#ifdef __SSE2__
+   audio_upmix_init_simd(RETRO_SIMD_SSE2);
+   check_front_view();
+#endif
    check_pcm_float_pairs();
    check_pcm_fronts();
    check_float_gather();
