@@ -913,6 +913,72 @@ static void ac3_bitstream_case(void)
    st->context_audio_data = NULL;
 }
 
+static void virtual_pcm_identity_case(void)
+{
+   enum { frames = 129 };
+   audio_driver_state_t *st = &audio_driver_st;
+   int16_t input[frames * 6], fronts[frames * 2], rear[frames * 4];
+   float expected[frames * 2];
+   audio_binaural_t reference;
+   size_t f, pass;
+   for (f = 0; f < frames; f++)
+   {
+      unsigned c;
+      for (c = 0; c < 6; c++)
+         input[f * 6 + c] = (int16_t)((int)((6 * f + c) * 317 % 32000) - 16000);
+      memcpy(fronts + f * 2, input + f * 6, 2 * sizeof(int16_t));
+      memcpy(rear + f * 4, input + f * 6 + 2, 4 * sizeof(int16_t));
+   }
+   for (pass = 0; pass < 3; pass++)
+   {
+      bool ready = pass == 2 ? pipe_up_layout(false, false, AUDIO_LAYOUT_STEREO)
+                            : up(false, AUDIO_LAYOUT_STEREO, false);
+      CHECK(ready, "PCM headphone stand-up");
+      if (!ready) return;
+      CHECK(audio_upmix_init(&st->upmix, AUDIO_LAYOUT_5POINT1, 48000), "PCM upmix");
+      CHECK(audio_binaural_init(&st->binaural, AUDIO_LAYOUT_5POINT1, 48000), "PCM ears");
+      st->virtualize = true;
+      st->upmix_frames = frames;
+      st->src_ratio_orig = st->src_ratio_curr = 1.0;
+      st->input = 48000;
+      if (!pass)
+      {
+         st->extra.channels = 4;
+         st->extra.positions = AUDIO_LAYOUT_5POINT1 & ~AUDIO_LAYOUT_STEREO;
+         st->extra.read_i = rear;
+         st->extra.read_int16 = true;
+         st->extra.out_frames = frames;
+         audio_driver_write_frames(st, &scripted, fronts, frames, false, false);
+         CHECK(cap_frames == frames, "PCM headphone reference length");
+         memcpy(expected, cap, sizeof(expected));
+         reference = st->binaural;
+      }
+      else
+      {
+         uint8_t *scratch = pass == 2 ? st->pipe_scratch : (uint8_t*)st->multi_fold;
+         memset(scratch, 0xa5, sizeof(fronts));
+         if (pass == 2)
+         {
+            int16_t canonical[frames * AUDIO_PIPE_CANON_CHANNELS] = {0};
+            for (f = 0; f < frames; f++)
+               memcpy(canonical + f * AUDIO_PIPE_CANON_CHANNELS, input + f * 6, 6 * sizeof(int16_t));
+            audio_driver_pipeline_render(st, canonical, frames, AUDIO_LAYOUT_5POINT1, 0);
+         }
+         else
+            audio_driver_sample_batch_multi_int16(input, frames, 6, AUDIO_LAYOUT_5POINT1);
+         CHECK(cap_frames == frames && !memcmp(cap, expected, sizeof(expected)),
+               "PCM headphone output changed");
+         CHECK(!memcmp(&reference, &st->binaural, sizeof(reference)), "PCM headphone state");
+         for (f = 0; f < sizeof(fronts); f++)
+            if (scratch[f] != 0xa5)
+            {
+               CHECK(0, "PCM headphone fronts staged");
+               break;
+            }
+      }
+   }
+}
+
 /* Headphones: a stereo device with the virtual surround on. The
  * binaural stage renders a 5.1 to two ears, and that 5.1 was always
  * the upmix's guess - the stereo widened, its rears a copy of its
@@ -4044,6 +4110,7 @@ int main(void)
    RUN("recordentry", record_stereo_entry_case(2, AUDIO_LAYOUT_5POINT1));
    RUN("recordentry", record_stereo_entry_case(2, AUDIO_LAYOUT_7POINT1));
    RUN("ac3",      ac3_bitstream_case());
+   RUN("virtual",  virtual_pcm_identity_case());
    RUN("virtual",  virtual_surround_case());
    RUN("fold",     float_fold_rounding_case());
    RUN("fold",     pcm_fold_case());

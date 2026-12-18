@@ -1712,7 +1712,7 @@ static void check_borrowed_surround_remap(void)
       }
       if (st.virtualize)
       {
-         audio_stage_upmix_src_t u;
+         audio_stage_upmix_src_t u = {NULL, false, false, 2};
          u.in = input;
          u.merge = true;
          u.floating = floating;
@@ -1863,7 +1863,7 @@ static void check_extra_borrow(uint32_t layout, unsigned ch)
 {
    static audio_driver_state_t st;
    struct audio_record_source core = {0};
-   audio_stage_upmix_src_t u;
+   audio_stage_upmix_src_t u = {NULL, false, false, 2};
    int16_t pcm[24];
    int16_t fronts[] = { -1, -2, -3, -4, -5, -6 };
    int16_t packed[18] = {0}, out[16], ref[16];
@@ -1928,7 +1928,7 @@ static void check_extra_borrow(uint32_t layout, unsigned ch)
 static void check_quad_stages(void)
 {
    static audio_driver_state_t st;
-   audio_stage_upmix_src_t u;
+   audio_stage_upmix_src_t u = {NULL, false, false, 2};
    int16_t front[] = { 0, 0, 1, -2, 3, -4 };
    int16_t rear[] = { 0, 0, 5, -6, 7, -8 };
    float front_f[] = { 0, 0, .1f, -.2f, .3f, -.4f };
@@ -1967,7 +1967,7 @@ static void check_mapped_headphone_spans(void)
 {
    enum { frames = 99 };
    static audio_driver_state_t st;
-   audio_stage_upmix_src_t u;
+   audio_stage_upmix_src_t u = {NULL, false, false, 2};
    audio_binaural_t reference;
    float fronts[2 * frames], centers[frames], speakers[6 * frames];
    float expected[2 * frames], actual[2 * frames];
@@ -2000,7 +2000,7 @@ static void check_mapped_headphone_layouts(void)
 {
    enum { frames = 67 };
    static audio_driver_state_t st;
-   audio_stage_upmix_src_t u;
+   audio_stage_upmix_src_t u = {NULL, false, false, 2};
    audio_binaural_t reference;
    int16_t pcm[frames * 8];
    float samples[frames * 8], speakers[frames * 6];
@@ -2045,7 +2045,7 @@ static void check_virtual_surround_input(void)
 {
    static audio_driver_state_t st;
    static audio_driver_state_t direct;
-   audio_stage_upmix_src_t u;
+   audio_stage_upmix_src_t u = {NULL, false, false, 2};
    audio_upmix_t reference;
    int16_t pcm[12];
    float src[12], expected[12], actual[12];
@@ -2116,7 +2116,7 @@ static void check_discrete_stages(void)
    const uint32_t layouts[] = { AUDIO_LAYOUT_5POINT1,
       AUDIO_LAYOUT_5POINT1_SURROUND, AUDIO_LAYOUT_7POINT1 };
    static audio_driver_state_t st;
-   audio_stage_upmix_src_t u;
+   audio_stage_upmix_src_t u = {NULL, false, false, 2};
    int16_t pcm[18], actual[16], expected[16];
    float src[18], actual_f[16], expected_f[16];
    unsigned i;
@@ -2177,7 +2177,7 @@ static void check_discrete_stages(void)
 static void check_narrow_quad(void)
 {
    static audio_driver_state_t st;
-   audio_stage_upmix_src_t u;
+   audio_stage_upmix_src_t u = {NULL, false, false, 2};
    int16_t front[16], rear[16], actual[32];
    float extras[] = { NAN, INFINITY, -INFINITY, 0, .5f / 32768, -.5f / 32768,
       1, -1, .125f, -.75f, 2, -2, .3f, -.4f, .5f, -.6f };
@@ -2238,7 +2238,7 @@ static void check_narrow_quad(void)
 static void check_narrow_surround(void)
 {
    static audio_driver_state_t st;
-   audio_stage_upmix_src_t u;
+   audio_stage_upmix_src_t u = {NULL, false, false, 2};
    audio_upmix_t reference;
    int16_t front[] = { 1, -2, 300, 400, -500, 60 };
    float extras[] = { NAN, INFINITY, -INFINITY, 0,

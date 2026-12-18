@@ -421,6 +421,7 @@ typedef struct
    const void *in;
    bool        merge;
    bool        floating;
+   unsigned    front_stride; /* headphone input, in samples */
 } audio_stage_upmix_src_t;
 
 #ifdef HAVE_THREADS
@@ -5568,7 +5569,7 @@ static void audio_driver_render_ears(audio_driver_state_t *st, float *out,
    for (f = 0; f < n; f++)
    {
       unsigned k, at = b->at;
-      size_t front = (first + f) * 2;
+      size_t front = (first + f) * u->front_stride;
       float center;
       for (k = 0; k < 2; k++)
          b->delay[k][at] = u->floating ? ((const float*)u->in)[front + k]
@@ -5639,6 +5640,7 @@ static ssize_t audio_driver_write_frames(audio_driver_state_t *audio_st,
       if (frames > audio_st->upmix_frames)
          frames = audio_st->upmix_frames;
       u.in = stereo;
+      u.front_stride = 2;
       u.floating = stereo_is_float;
       u.merge = audio_st->extra.out_frames >= frames && audio_st->extra.channels;
       if (u.merge)
@@ -6394,22 +6396,21 @@ static void audio_driver_write_identity_s16(audio_driver_state_t *audio_st,
    {
       const struct audio_record_source *core = fronts ? audio_driver_extra_source(audio_st) : NULL;
       ssize_t w;
-      /* Canonical input needs compaction into a lend or owned output.
-       * Packed input can be borrowed through the last synchronous retry. */
+      bool ears = audio_st->virtualize && audio_st->out_channels <= 2;
+      /* Headphones read strided fronts directly. Speaker output needs
+       * compatible device order and storage for asynchronous tails. */
       if (core && core->borrow_extras && !core->floating &&
-            core->data == fronts->src &&
-            (core->channels == AUDIO_PIPE_CANON_CHANNELS ||
-             (core->channels == audio_st->out_channels && !audio_st->pipe_threaded)) &&
-            /* Check the source mask here. The full-layout check below
-             * accepts either 5.1 surround pair in the same final slots. */
-            core->layout == (audio_st->extra.positions | AUDIO_LAYOUT_STEREO) &&
+            core->data == fronts->src && frames <= audio_st->upmix_frames &&
+            frames <= audio_st->extra.out_frames &&
 #ifdef HAVE_PYROWAVE
             !audio_driver_pyrowave_output &&
 #endif
-            audio_st->upmix_buf && frames <= audio_st->upmix_frames &&
-            frames <= audio_st->extra.out_frames &&
-            (audio_driver_has_quad_pairs(audio_st) ||
-             audio_driver_has_full_layout(audio_st, audio_st->out_layout, audio_st->out_channels)))
+            (ears || (audio_st->upmix_buf &&
+             (core->channels == AUDIO_PIPE_CANON_CHANNELS ||
+              (core->channels == audio_st->out_channels && !audio_st->pipe_threaded)) &&
+             core->layout == (audio_st->extra.positions | AUDIO_LAYOUT_STEREO) &&
+             (audio_driver_has_quad_pairs(audio_st) ||
+              audio_driver_has_full_layout(audio_st, audio_st->out_layout, audio_st->out_channels)))))
       {
 #if defined(HAVE_RECORD_MEDIACODEC) || defined(HAVE_PYROWAVE) || defined(RECORD_AUDIO_TAP_TEST)
          if (AUDIO_DRIVER_PTR_GET(&audio_st->record_tap))
@@ -6425,7 +6426,18 @@ static void audio_driver_write_identity_s16(audio_driver_state_t *audio_st,
                   core->channels, frames);
          AUDIO_FLAGS_SET(audio_st, AUDIO_FLAG_WROTE);
          audio_st->extra.out_frames = 0;
-         if (core->channels == AUDIO_PIPE_CANON_CHANNELS)
+         if (ears)
+         {
+            audio_stage_upmix_src_t u;
+            u.in = core->data;
+            u.front_stride = core->channels;
+            u.floating = false;
+            u.merge = true;
+            w = audio_driver_stage_write(audio_st, audio, audio_stage_binaural_s16,
+                  &u, frames, 2 * sizeof(int16_t),
+                  (uint8_t*)audio_st->output_samples_int16, true);
+         }
+         else if (core->channels == AUDIO_PIPE_CANON_CHANNELS)
             w = audio_driver_stage_write(audio_st, audio, audio_stage_canonical_s16,
                   core, frames, audio_st->out_channels * sizeof(int16_t),
                   (uint8_t*)audio_st->upmix_i16, true);
