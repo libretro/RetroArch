@@ -1961,6 +1961,29 @@ static INLINE void audio_gather_pcm_gain_f32(float *dst, const int16_t *src,
          _mm_storeu_ps(dst + 2 * f, _mm_mul_ps(_mm_cvtepi32_ps(pairs), scale));
       }
    }
+   else if (audio_upmix_simd_enabled && !right)
+   {
+      /* Convert each mono sample once, then duplicate it for stereo SRC. */
+      const __m128 scale = _mm_set1_ps(gain / 32768.0f);
+      for (; f + 3 < frames; f += 4)
+      {
+         const int16_t *p = src + f * stride;
+         __m128i mono = _mm_setr_epi32(p[0], p[stride], p[2 * stride], p[3 * stride]);
+         __m128 v = _mm_mul_ps(_mm_cvtepi32_ps(mono), scale);
+         _mm_storeu_ps(dst + 2 * f, _mm_unpacklo_ps(v, v));
+         _mm_storeu_ps(dst + 2 * f + 4, _mm_unpackhi_ps(v, v));
+      }
+   }
+   else if (audio_upmix_simd_enabled && frames >= 32)
+   {
+      const __m128 scale = _mm_set1_ps(gain / 32768.0f);
+      for (; f + 1 < frames; f += 2)
+      {
+         const int16_t *p = src + f * stride;
+         __m128i pairs = _mm_setr_epi32(p[0], p[right], p[stride], p[stride + right]);
+         _mm_storeu_ps(dst + 2 * f, _mm_mul_ps(_mm_cvtepi32_ps(pairs), scale));
+      }
+   }
 #endif
    for (; f < frames; f++)
    {

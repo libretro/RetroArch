@@ -1950,17 +1950,17 @@ static void check_narrow_surround(void)
 static void check_pcm_float_pairs(void)
 {
    static const int16_t values[] = { INT16_MIN, INT16_MAX, -1, 0, 1, -32767, 12345 };
-   int16_t src[8 * 9];
-   float dst[2 * 9 + 1];
+   int16_t src[AUDIO_PIPE_CANON_CHANNELS * 35];
+   float dst[2 * 35 + 1];
    unsigned i, stride, right, n;
-   for (i = 0; i < 8 * 9; i++)
+   for (i = 0; i < ARRAY_SIZE(src); i++)
       src[i] = values[i % (sizeof(values) / sizeof(values[0]))];
-   for (stride = 3; stride <= 8; stride++)
+   for (stride = 3; stride <= AUDIO_PIPE_CANON_CHANNELS; stride++)
       for (right = 0; right < stride; right++)
-         for (n = 0; n <= 9; n++)
+         for (n = 0; n <= 35; n++)
          {
             /* The last pair (or single channel) ends at the array boundary. */
-            const int16_t *p = src + 8 * 9;
+            const int16_t *p = src + ARRAY_SIZE(src);
             if (n)
                p -= (n - 1) * stride + right + 1;
             dst[2 * n] = 2.0f;
@@ -2128,6 +2128,7 @@ int main(void)
 {
    audio_upmix_init_simd(0);
 #ifdef __SSE2__
+   check_pcm_float_pairs();
    check_float_gather();
    check_float_scatter();
    check_pcm_pair_gather();
