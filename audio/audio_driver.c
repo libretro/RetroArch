@@ -6361,18 +6361,13 @@ static void audio_driver_flush(audio_driver_state_t *audio_st,
          struct resampler_data_int16 s16;
          int16_t *out_s16       = audio_st->output_samples_int16;
          const int16_t *rs_in   = (const int16_t*)data;
-         const int16_t *pause_src = NULL;
-         const int16_t *res_src = audio_st->output_samples_int16;
+         /* The first writable stage consumes the borrowed bypass input.
+          * Resampled PCM is already in the destination. */
+         const int16_t *borrowed = NULL;
          unsigned rs_frames   = (unsigned)(samples >> 1);
          double   i16_ratio;
          unsigned out_frames;
          void *output;
-         /* The master gain already applied on the way into the output
-          * scratch (see the unity branch). */
-         bool gained          = false;
-#ifdef HAVE_AUDIOMIXER
-         const int16_t *mix_over = NULL;
-#endif
          bool     synth_on    = midi_driver_synth_active()
                && audio_st->synth_buf && audio_st->input_data_int16;
          /* Writable view of the input for the synth sum and the DSP
@@ -6497,25 +6492,13 @@ static void audio_driver_flush(audio_driver_state_t *audio_st,
                      rs_frames);
                return;
             }
-            if (aflags & AUDIO_FLAG_USE_FLOAT)
-               res_src = rs_in;
-            else
+            borrowed = rs_in;
+            if (!(aflags & AUDIO_FLAG_USE_FLOAT))
             {
                size_t bytes = (size_t)rs_frames * 2 * sizeof(int16_t);
                lend = audio_driver_lend_stereo_block(audio_st, audio, bytes);
                if (lend)
                   out_s16 = (int16_t*)lend;
-               if (audio_volume_gain != 1.0f)
-               {
-                  audio_driver_gain_s16(out_s16, rs_in, rs_frames * 2, audio_volume_gain);
-                  gained = true;
-               }
-#ifdef HAVE_AUDIOMIXER
-               else if (aflags & AUDIO_FLAG_MIXER_ACTIVE)
-                  mix_over = rs_in;
-#endif
-               else
-                  pause_src = rs_in;
             }
             out_frames = rs_frames;
          }
@@ -6558,8 +6541,9 @@ static void audio_driver_flush(audio_driver_state_t *audio_st,
             lend = audio_driver_lend_stereo_block(audio_st, audio,
                   (size_t)out_frames * 2 * sizeof(float));
             out_f = lend ? (float*)lend : audio_st->output_samples_buf;
-            audio_driver_widen_output(audio_st, out_f, res_src, out_frames * 2,
-                  audio_volume_gain, aflags);
+            audio_driver_widen_output(audio_st, out_f, borrowed ? borrowed : out_s16,
+                  out_frames * 2, audio_volume_gain, aflags);
+            borrowed = NULL;
 #ifdef HAVE_AUDIOMIXER
             /* Sum the mixer voices in float on top of the (already
              * volume-scaled) game audio, mirroring the float path: game gets
@@ -6613,9 +6597,20 @@ static void audio_driver_flush(audio_driver_state_t *audio_st,
              * No overflow risk: the largest |p| is 32768 * gain_q16,
              * and gain_q16 tops out at 260904 (+12 dB), so |p| stays
              * under 2^33. */
-            if (audio_volume_gain != 1.0f && !gained)
-               audio_driver_gain_s16(out_s16, out_s16, out_frames * 2,
-                     audio_volume_gain);
+            if (audio_volume_gain != 1.0f)
+            {
+               const int16_t *src = borrowed ? borrowed : out_s16;
+               unsigned skip = audio_st->pause_mute_frames;
+#ifdef HAVE_AUDIOMIXER
+               if (aflags & AUDIO_FLAG_MIXER_ACTIVE)
+                  skip = 0;
+#endif
+               /* Pause tracking overwrites this prefix before use. */
+               if (skip < out_frames)
+                  audio_driver_gain_s16(out_s16 + skip * 2, src + skip * 2,
+                        (out_frames - skip) * 2, audio_volume_gain);
+               borrowed = NULL;
+            }
 #ifdef HAVE_AUDIOMIXER
             /* Sum the mixer voices onto the int16 game audio, in the integer
              * domain.  Voices played on the s16 path (the common case here,
@@ -6639,9 +6634,12 @@ static void audio_driver_flush(audio_driver_state_t *audio_st,
                   mixer_gain                       = audio_st->mixer_volume_gain;
                }
 
-               if (mix_over)
-                  audio_mixer_mix_s16_over(ob, mix_over, out_frames,
+               if (borrowed)
+               {
+                  audio_mixer_mix_s16_over(ob, borrowed, out_frames,
                         GAIN_TO_Q16(mixer_gain), override);
+                  borrowed = NULL;
+               }
                else
                   audio_mixer_mix_s16(ob, out_frames,
                         GAIN_TO_Q16(mixer_gain), override);
@@ -6657,7 +6655,7 @@ static void audio_driver_flush(audio_driver_state_t *audio_st,
             bool dev_float = (aflags & AUDIO_FLAG_USE_FLOAT) != 0;
             size_t fb = audio_driver_dev_frame_bytes(audio_st);
             ssize_t w;
-            audio_driver_pause_track_from(audio_st, pause_src ? (const void*)pause_src : output,
+            audio_driver_pause_track_from(audio_st, borrowed ? (const void*)borrowed : output,
                   output, out_frames, dev_float);
             AUDIO_FLAGS_SET(audio_st, AUDIO_FLAG_WROTE);
             if (lend)

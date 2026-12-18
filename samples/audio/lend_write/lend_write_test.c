@@ -23,6 +23,7 @@ static int16_t source_i[FRAMES * 2];
 static float source_f[FRAMES * 2];
 static bool core_float;
 static bool native_s16;
+static unsigned pause_prefix;
 static bool check_owned_float_bypass;
 static bool check_deferred_gain;
 static float game_gain = 1.0f;
@@ -521,6 +522,7 @@ static void run_stream(bool dev_float, bool with_lend, unsigned in_rate,
    if (native_s16 && !audio_driver_mixer_use_s16(false))
       abort();
    st->pipe_priming = false;
+   st->pause_mute_frames = pause_prefix;
    /* the stage under test is the one running */
    if (     st->out_channels != audio_layout_channels(dev_layout)
          || st->virtualize != virtual_surround)
@@ -950,6 +952,28 @@ int main(void)
       }
    }
    game_gain = 0.5f;
+   {
+      static const unsigned rates[] = { 48000, 32000 };
+      static const unsigned prefixes[] = { 17, FRAMES * 2 };
+      unsigned r, p;
+      for (r = 0; r < 2; r++)
+         for (p = 0; p < 2; p++)
+         {
+            size_t ref_bytes, got_bytes;
+            pause_prefix = 0;
+            run_stream(false, false, rates[r], 0, ref, &ref_bytes);
+            pause_prefix = prefixes[p];
+            memset(ref, 0, MIN(ref_bytes, pause_prefix * 2 * sizeof(int16_t)));
+            run_stream(false, true, rates[r], p ? 508 : 0, got, &got_bytes);
+            if (!ref_bytes || got_bytes != ref_bytes || memcmp(ref, got, ref_bytes))
+            {
+               printf("FAIL: native gain with %u muted frames at %u Hz\n",
+                     pause_prefix, rates[r]);
+               failures++;
+            }
+         }
+      pause_prefix = 0;
+   }
    compare_case("native s16, unity rate with gain", false, 48000, 0, false);
    if (!end_calls || captured_bytes != sizeof(source_i)
          || !memcmp(got, source_i, captured_bytes))
