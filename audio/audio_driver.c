@@ -10010,7 +10010,7 @@ static void audio_driver_pipe_narrow_mapped(int16_t *dst, const float *src,
       size_t frames, unsigned channels, unsigned pc, unsigned layout,
       const unsigned *slots)
 {
-#ifdef __SSE2__
+#if defined(__SSE2__) || defined(__ARM_NEON) || defined(__ARM_NEON__)
    if (pc == AUDIO_PIPE_CANON_CHANNELS &&
          audio_upmix_narrow_canonical(dst, src, frames, channels, layout))
       return;

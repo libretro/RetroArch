@@ -168,13 +168,17 @@ typedef struct audio_upmix
 /* Refuses a layout audio_layout_supported() does not, leaving stereo. */
 bool audio_upmix_init(audio_upmix_t *up, uint32_t layout, unsigned rate);
 
+#if defined(__SSE2__) || defined(__ARM_NEON) || defined(__ARM_NEON__)
+/* Narrow stereo or surround directly into canonical ring frames.
+ * Unsupported layouts leave the destination untouched. */
+bool audio_upmix_narrow_canonical(int16_t *out, const float *in,
+      size_t frames, unsigned channels, uint32_t layout);
+#endif
+
 #ifdef __SSE2__
 /* Write packed surround input directly to canonical ring frames.
  * Unsupported layouts return false without touching the destination. */
 bool audio_upmix_widen_canonical(float *out, const int16_t *in,
-      size_t frames, unsigned channels, uint32_t layout);
-/* Narrowing also accepts stereo and silences all non-front slots. */
-bool audio_upmix_narrow_canonical(int16_t *out, const float *in,
       size_t frames, unsigned channels, uint32_t layout);
 
 /* Packed or strided quad, 5.1 or 7.1 with integer fronts and float extras. */

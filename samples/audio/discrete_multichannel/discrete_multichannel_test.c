@@ -2135,6 +2135,17 @@ static void canonical_narrow_case(void)
       for (i = 0; i < AUDIO_PIPE_CANON_CHANNELS; i++)
          if (layouts[l] & (1u << i))
             slots[channels++] = i;
+#if defined(__SSE2__) || defined(__ARM_NEON) || defined(__ARM_NEON__)
+      /* Exercise the direct path explicitly so fallback cannot hide a
+       * missed layout. A rejected mapping must leave the span intact. */
+      memset(output, 0x5a, sizeof(output));
+      CHECK(audio_upmix_narrow_canonical(output + 1, input + 1, 1, channels,
+               layouts[l]) == audio_layout_supported(layouts[l]),
+            "unexpected direct narrowing support for mask %x", layouts[l]);
+      if (!audio_layout_supported(layouts[l]))
+         for (i = 0; i < AUDIO_PIPE_CANON_CHANNELS; i++)
+            CHECK(output[i + 1] == 0x5a5a, "rejected layout changed reservation");
+#endif
       for (n = 0; n <= 17; n++)
       {
          unsigned f;

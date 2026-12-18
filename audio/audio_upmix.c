@@ -1428,7 +1428,7 @@ void audio_upmix_discrete_s16(audio_upmix_t *up, int16_t *out,
    audio_upmix_integer_output(up, out, in, extras, NULL, stride, last_pair, frames);
 }
 
-#ifdef __SSE2__
+#if defined(__SSE2__) || defined(__ARM_NEON) || defined(__ARM_NEON__)
 static INLINE bool upmix_canonical_layout(unsigned channels, uint32_t layout)
 {
    return (channels == 4 && layout == AUDIO_LAYOUT_QUAD) ||
@@ -1436,7 +1436,73 @@ static INLINE bool upmix_canonical_layout(unsigned channels, uint32_t layout)
                             layout == AUDIO_LAYOUT_5POINT1_SURROUND)) ||
          (channels == 8 && layout == AUDIO_LAYOUT_7POINT1);
 }
+#endif
 
+#if defined(__ARM_NEON) || defined(__ARM_NEON__)
+static INLINE int16x4_t upmix_front_neon(int16x4_t pairs)
+{
+   return vreinterpret_s16_s32(vset_lane_s32(0, vreinterpret_s32_s16(pairs), 1));
+}
+
+/* Load exactly two samples at a stereo or 5.1 frame boundary. */
+static INLINE int16x4_t upmix_narrow_pair_neon(const float *in)
+{
+   return downmix_narrow_neon(vcombine_f32(vld1_f32(in), vdup_n_f32(0.0f)));
+}
+
+bool audio_upmix_narrow_canonical(int16_t *out, const float *in,
+      size_t frames, unsigned channels, uint32_t layout)
+{
+   const int16x4_t zero = vdup_n_s16(0);
+   size_t f;
+   if (channels == 2 && layout == AUDIO_LAYOUT_STEREO)
+   {
+      for (f = 0; f + 1 < frames; f += 2, in += 4, out += 2 * AUDIO_PIPE_CANON_CHANNELS)
+      {
+         int16x4_t pairs = downmix_narrow_neon(vld1q_f32(in));
+         vst1_s16(out, upmix_front_neon(pairs));
+         vst1_s16(out + AUDIO_PIPE_CANON_CHANNELS, vext_s16(pairs, zero, 2));
+         memset(out + 4, 0, (AUDIO_PIPE_CANON_CHANNELS - 4) * sizeof(*out));
+         memset(out + AUDIO_PIPE_CANON_CHANNELS + 4, 0,
+               (AUDIO_PIPE_CANON_CHANNELS - 4) * sizeof(*out));
+      }
+      if (f < frames)
+      {
+         vst1_s16(out, upmix_narrow_pair_neon(in));
+         memset(out + 4, 0, (AUDIO_PIPE_CANON_CHANNELS - 4) * sizeof(*out));
+      }
+      return true;
+   }
+   if (!upmix_canonical_layout(channels, layout))
+      return false;
+   for (f = 0; f < frames; f++, in += channels, out += AUDIO_PIPE_CANON_CHANNELS)
+   {
+      int16x4_t front = downmix_narrow_neon(vld1q_f32(in));
+      int16x4_t back = zero, side = zero;
+      if (channels == 4)
+      {
+         back = vext_s16(front, zero, 2);
+         front = upmix_front_neon(front);
+      }
+      else if (channels == 8)
+      {
+         int16x4_t rear = downmix_narrow_neon(vld1q_f32(in + 4));
+         back = upmix_front_neon(rear);
+         side = vext_s16(rear, zero, 2);
+      }
+      else if (layout == AUDIO_LAYOUT_5POINT1_SURROUND)
+         side = upmix_narrow_pair_neon(in + 4);
+      else
+         back = upmix_narrow_pair_neon(in + 4);
+      vst1q_s16(out, vcombine_s16(front, back));
+      /* Slot seven is unused in all four layouts. */
+      vst1_s16(out + 7, vext_s16(zero, side, 2));
+   }
+   return true;
+}
+#endif
+
+#ifdef __SSE2__
 bool audio_upmix_widen_canonical(float *out, const int16_t *in,
       size_t frames, unsigned channels, uint32_t layout)
 {
