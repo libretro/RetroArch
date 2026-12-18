@@ -13472,6 +13472,38 @@ static INLINE bool audio_driver_pipe_widen_sparse(void *output, const void *inpu
    }
    if (channels == 6 && layout == AUDIO_LAYOUT_5POINT1_SURROUND)
    {
+#if defined(__SSE2__) && AUDIO_PIPE_CANON_CHANNELS == 11
+      if (audio_upmix_simd_enabled)
+      {
+         /* Right-align the side pair in the final store so the overlap
+          * falls entirely within the five silent slots. */
+         if (floating)
+            for (f = 0; f < frames; f++)
+            {
+               uint8_t *out = dst + f * AUDIO_PIPE_CANON_CHANNELS * sizeof(float);
+               const uint8_t *in = src + f * 6 * sizeof(float);
+               __m128i front = _mm_loadu_si128((const __m128i*)in);
+               __m128i sides = _mm_loadl_epi64((const __m128i*)(in + 16));
+               _mm_storeu_si128((__m128i*)out, front);
+               _mm_storeu_si128((__m128i*)(out + 16), _mm_setzero_si128());
+               _mm_storeu_si128((__m128i*)(out + 28), _mm_slli_si128(sides, 8));
+            }
+         else
+            for (f = 0; f < frames; f++)
+            {
+               uint8_t *out = dst + f * AUDIO_PIPE_CANON_CHANNELS * sizeof(int16_t);
+               const uint8_t *in = src + f * 6 * sizeof(int16_t);
+               __m128i front = _mm_loadl_epi64((const __m128i*)in);
+               uint32_t pair;
+               uint64_t sides;
+               memcpy(&pair, in + 8, sizeof(pair));
+               sides = (uint64_t)pair << 32;
+               _mm_storeu_si128((__m128i*)out, front);
+               memcpy(out + 14, &sides, sizeof(sides));
+            }
+         return true;
+      }
+#endif
       if (floating)
          for (f = 0; f < frames; f++)
          {
