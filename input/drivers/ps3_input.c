@@ -497,17 +497,32 @@ static void ps3_input_poll(void *data)
          ps3_connect_keyboard(ps3, i);
    }
 
-   memcpy(last_kbdata, ps3->kbdata, sizeof(last_kbdata));
+   /* Read every port before dispatch so callbacks see one poll's state.
+    * Only the previous key codes are needed for edge detection. */
    for (i = 0; i < PS3_MAX_KB_PORT_NUM; i++)
    {
-      if (ps3->kbinfo.status[i])
-         ioKbRead(i, &ps3->kbdata[i]);
+      KbData *keys = &ps3->kbdata[i];
+      if (!ps3->kbinfo.status[i])
+         continue;
+
+      last_kbdata[i].nb_keycode = keys->nb_keycode;
+      if (keys->nb_keycode > 0)
+         memcpy(last_kbdata[i].keycode, keys->keycode,
+               keys->nb_keycode * sizeof(keys->keycode[0]));
+
+      ioKbRead(i, keys);
+      if ((unsigned)keys->nb_keycode >
+            sizeof(keys->keycode) / sizeof(keys->keycode[0]))
+         keys->nb_keycode = 0;
    }
 
    for (i = 0; i < PS3_MAX_KB_PORT_NUM; i++)
    {
       /* Set keyboard modifier based on shift,ctrl and alt state */
       uint16_t mod          = 0;
+
+      if (!ps3->kbinfo.status[i])
+         continue;
 
       if (     ps3->kbdata[i].mkey._KbMkeyU._KbMkeyS.l_alt 
             || ps3->kbdata[i].mkey._KbMkeyU._KbMkeyS.r_alt)
@@ -527,7 +542,7 @@ static void ps3_input_poll(void *data)
          int code            = last_kbdata[i].keycode[j];
          int newly_depressed = 1;
 
-         for (k = 0; k < PS3_MAX_KB_PORT_NUM; i++)
+         for (k = 0; k < (unsigned)ps3->kbdata[i].nb_keycode; k++)
          {
             if (ps3->kbdata[i].keycode[k] == code)
             {
@@ -549,7 +564,7 @@ static void ps3_input_poll(void *data)
          int code          = ps3->kbdata[i].keycode[j];
          int newly_pressed = 1;
 
-         for (k = 0; k < PS3_MAX_KB_PORT_NUM; i++)
+         for (k = 0; k < (unsigned)last_kbdata[i].nb_keycode; k++)
          {
             if (last_kbdata[i].keycode[k] == code)
             {
