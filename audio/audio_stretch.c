@@ -174,6 +174,44 @@ static ASTRETCH_AVX_TARGET void astretch_pair_avx(const float *a,
    astretch_scores(a, b, i, n, ae, dots, energies, scores, 2);
 }
 
+#if (defined(__GNUC__) && !defined(__clang__) && __GNUC__ >= 7) || \
+      (defined(__clang__) && __clang_major__ >= 10)
+#define ASTRETCH_AVX512BW_TARGET __attribute__((target("avx512f,avx512bw")))
+#endif
+
+#ifdef ASTRETCH_AVX512BW_TARGET
+static ASTRETCH_AVX512BW_TARGET int64_t astretch_corr_i_avx512(const int16_t *a,
+      const int16_t *b, unsigned n, uint64_t energy)
+{
+   unsigned i;
+   int64_t dot;
+   __m512i sum = _mm512_setzero_si512();
+   for (i = 0; i < n; i += 32)
+   {
+      __m512i x, y, d, sign;
+      if (n - i >= 32)
+      {
+         x = _mm512_loadu_si512(a + i);
+         y = _mm512_loadu_si512(b + i);
+      }
+      else
+      {
+         __mmask32 mask = (1u << (n - i)) - 1;
+         x = _mm512_maskz_loadu_epi16(mask, a + i);
+         y = _mm512_maskz_loadu_epi16(mask, b + i);
+      }
+      /* As in AVX2, bias every pair before sign extension. Count
+       * zero-padded pairs too when restoring the bias. */
+      d = _mm512_sub_epi32(_mm512_madd_epi16(x, y), _mm512_set1_epi32(1));
+      sign = _mm512_srai_epi32(d, 31);
+      sum = _mm512_add_epi64(sum, _mm512_unpacklo_epi32(d, sign));
+      sum = _mm512_add_epi64(sum, _mm512_unpackhi_epi32(d, sign));
+   }
+   dot = _mm512_reduce_add_epi64(sum) + i / 2;
+   return astretch_corr_finish(a, b, n, n, dot, energy);
+}
+#endif
+
 static ASTRETCH_AVX2_TARGET int64_t astretch_corr_i_avx2(const int16_t *a,
       const int16_t *b, unsigned n, uint64_t energy)
 {
@@ -263,6 +301,10 @@ static void astretch_select_correlation(audio_stretch_t *s, uint64_t features)
    if (s->is_float)
       s->correlation.f32 = wsola_corr_get(simd);
 #if WSOLA_HAVE_SSE2 && !defined(AUDIO_STRETCH_SCALAR)
+#ifdef ASTRETCH_AVX512BW_TARGET
+   else if (s->hop >= 64 && (features & RETRO_SIMD_AVX512))
+      s->correlation.s16 = astretch_corr_i_avx512;
+#endif
 #ifdef ASTRETCH_AVX2_TARGET
    else if (features & RETRO_SIMD_AVX2)
       s->correlation.s16 = astretch_corr_i_avx2;

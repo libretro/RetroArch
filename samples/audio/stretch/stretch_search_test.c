@@ -174,6 +174,7 @@ static void correlation_oracle(void)
       failures++;
 #endif
    state.is_float = false;
+   state.hop = 64;
    astretch_select_correlation(&state, 0);
    if (state.correlation.s16 != astretch_corr_i_scalar)
       failures++;
@@ -184,8 +185,21 @@ static void correlation_oracle(void)
       failures++;
    astretch_select_correlation(&state, features);
 #ifdef ASTRETCH_AVX2_TARGET
-   if ((features & RETRO_SIMD_AVX2) &&
-         state.correlation.s16 != astretch_corr_i_avx2)
+   astretch_select_correlation(&state, RETRO_SIMD_SSE2 | RETRO_SIMD_AVX2);
+   if (state.correlation.s16 != astretch_corr_i_avx2)
+      failures++;
+#ifdef ASTRETCH_AVX512BW_TARGET
+   state.hop = 63;
+   astretch_select_correlation(&state, RETRO_SIMD_AVX2 | RETRO_SIMD_AVX512);
+   if (state.correlation.s16 != astretch_corr_i_avx2)
+      failures++;
+   state.hop = 64;
+#endif
+   astretch_select_correlation(&state, features);
+#endif
+#ifdef ASTRETCH_AVX512BW_TARGET
+   if ((features & RETRO_SIMD_AVX512) &&
+         state.correlation.s16 != astretch_corr_i_avx512)
       failures++;
 #endif
 #elif WSOLA_HAVE_NEON && !defined(AUDIO_STRETCH_SCALAR)
@@ -213,6 +227,11 @@ static void correlation_oracle(void)
 #if WSOLA_HAVE_SSE2 && !defined(AUDIO_STRETCH_SCALAR)
                if ((features & RETRO_SIMD_SSE2) && expected !=
                      astretch_corr_i_sse2(x + offset, y + offset, n, energy))
+                  failures++;
+#endif
+#ifdef ASTRETCH_AVX2_TARGET
+               if ((features & RETRO_SIMD_AVX2) && expected !=
+                     astretch_corr_i_avx2(x + offset, y + offset, n, energy))
                   failures++;
 #endif
                checked++;

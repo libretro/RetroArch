@@ -42,7 +42,9 @@ a scalar square-root estimate against exact integer bounds before using it.
 The integer square root handles other targets and failed estimates.
 Integer overlap synthesis uses Q15 weights and nearest rounding, halfway away from zero.
 Both formats select scalar, SSE2 or NEON correlation at stream creation.
-Integer searches also select AVX2 when supported by the CPU and OS.
+Integer searches also select AVX2 or AVX-512BW when the build, CPU and OS
+support them. AVX-512BW is used for hops of at least 64 samples and masks
+the final partial group of 32 samples.
 On AVX hosts, float searches can score two adjacent windows in parallel,
 using one 128-bit half per window to preserve SSE2 accumulation order.
 GCC 6+ and Clang 10+ builds can select four windows at runtime on AVX-512
