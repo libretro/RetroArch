@@ -2329,6 +2329,9 @@ static void run_mono_ac3_packets(bool blocking)
             if (!w.packets[i].overlapped.hEvent)
                break;
          }
+         check(wdmks_wait_writable(&w, sizeof(float)) == sizeof(pcm) - sizeof(float)
+               && w.packets[i].pending && ioctl_calls == calls,
+               "a short PCM gather can proceed while the AC-3 packet is busy");
          completed_packet = &w.packets[i].overlapped;
          completion_polls = 0;
          check(wdmks_write(&w, pcm, sizeof(float)) == sizeof(float)
