@@ -95,6 +95,34 @@ static int64_t astretch_corr_i_sse2(const int32_t *a, const int32_t *b,
    root = wsola_isqrt64(energy);
    return (dot * 65536) / (int64_t)(root ? root : 1);
 }
+#elif WSOLA_HAVE_NEON && !defined(AUDIO_STRETCH_SCALAR)
+static AUDIO_NEON_TARGET int64_t astretch_corr_i_neon(const int32_t *a,
+      const int32_t *b, unsigned n)
+{
+   unsigned i = 0;
+   int64_t dot;
+   uint64_t energy, root;
+   int64x2_t sum = vdupq_n_s64(0);
+   int64x2_t squares = vdupq_n_s64(0);
+   for (; i + 4 <= n; i += 4)
+   {
+      /* Gathered samples fit in int16. Widen before adding pairs
+       * since two INT16_MIN squares exceed signed int32. */
+      int16x4_t x = vmovn_s32(vld1q_s32(a + i));
+      int16x4_t y = vmovn_s32(vld1q_s32(b + i));
+      sum = vpadalq_s32(sum, vmull_s16(x, y));
+      squares = vpadalq_s32(squares, vmull_s16(y, y));
+   }
+   dot = vgetq_lane_s64(sum, 0) + vgetq_lane_s64(sum, 1);
+   energy = vgetq_lane_s64(squares, 0) + vgetq_lane_s64(squares, 1);
+   for (; i < n; i++)
+   {
+      dot += (int64_t)a[i] * b[i];
+      energy += (uint64_t)((int64_t)b[i] * b[i]);
+   }
+   root = wsola_isqrt64(energy);
+   return (dot * 65536) / (int64_t)(root ? root : 1);
+}
 #endif
 
 static void astretch_select_correlation(audio_stretch_t *s, uint64_t features)
@@ -115,6 +143,9 @@ static void astretch_select_correlation(audio_stretch_t *s, uint64_t features)
 #if WSOLA_HAVE_SSE2 && !defined(AUDIO_STRETCH_SCALAR)
    else if (simd == WSOLA_SIMD_SSE2)
       s->correlation.s16 = astretch_corr_i_sse2;
+#elif WSOLA_HAVE_NEON && !defined(AUDIO_STRETCH_SCALAR)
+   else if (simd == WSOLA_SIMD_NEON)
+      s->correlation.s16 = astretch_corr_i_neon;
 #endif
    else
       s->correlation.s16 = wsola_corr_i;

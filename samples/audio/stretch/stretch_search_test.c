@@ -112,6 +112,10 @@ static void correlation_oracle(void)
 #if WSOLA_HAVE_SSE2 && !defined(AUDIO_STRETCH_SCALAR)
    if ((cpu_features_get() & RETRO_SIMD_SSE2) && state.correlation.s16 != astretch_corr_i_sse2)
       failures++;
+#elif WSOLA_HAVE_NEON && !defined(AUDIO_STRETCH_SCALAR)
+   if (state.correlation.s16 != ((cpu_features_get() & RETRO_SIMD_NEON)
+            ? astretch_corr_i_neon : wsola_corr_i))
+      failures++;
 #endif
    for (pa = 0; pa < 5; pa++)
       for (pb = 0; pb < 5; pb++)
