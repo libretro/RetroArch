@@ -3043,7 +3043,8 @@ static ssize_t wasapi_write_raw(wasapi_t *w, const void *data, size_t len)
                break;
             if (FAILED(hr))
                return _len ? (ssize_t)_len : -1;
-            write_avail = wasapi_ring_room(w);
+            /* The FIFO was full and this thread just removed one period. */
+            write_avail = w->engine_buffer_size;
          }
          ir = (len - _len < write_avail) ? len - _len : write_avail;
          retro_spsc_write(&w->ring, (const char*)data + _len, ir);
@@ -3109,7 +3110,7 @@ static size_t wasapi_write_begin(void *wh, size_t len, void **region)
 #ifndef HAVE_THREADS
       if (!room && (w->flags & WASAPI_FLG_EXCLUSIVE) &&
             wasapi_drain_exclusive(w, 0) == S_OK)
-         room = wasapi_ring_room(w);
+         room = w->engine_buffer_size;
 #endif
       len = MIN(len, room);
 #ifdef WASAPI_PRESENTATION
