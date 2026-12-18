@@ -5871,6 +5871,11 @@ static void audio_driver_flush(audio_driver_state_t *audio_st,
             && !(audio_st->virtualize && audio_st->virt_buf);
       const void  *in_all    = src_data.data_in;
       const bool direct_float = dev_float && lendable && audio->lend_complete;
+      const bool inline_float_stage = !direct_float && !audio_st->pipe_threaded
+#ifdef HAVE_PYROWAVE
+            && !audio_driver_pyrowave_output
+#endif
+            ;
       const size_t in_total  = src_data.input_frames;
       size_t       in_done   = 0;
       /* frames finished in output_samples_buf, waiting for a span */
@@ -5879,12 +5884,12 @@ static void audio_driver_flush(audio_driver_state_t *audio_st,
       unsigned     parts     = 0;
       float       *own       = audio_st->output_samples_buf;
 
-      /* The s16 device narrows the whole float mix before retaining a
-       * short write. At unity ratio, gain, synthesis or conversion may
-       * already have produced that mix's writable input in our arena.
-       * An in-place DSP can return the same buffer with fewer frames. */
-      if (!dev_float && bypass && !s16_in && in_all == audio_st->input_data
-            && in_all != data && in_total <= samples / 2)
+      /* Gain, synthesis or conversion may already have produced writable
+       * unity-rate input. A staged inline float write consumes it before
+       * return; an s16 write retains its separately narrowed output. */
+      if (bypass && !s16_in && in_all == audio_st->input_data
+            && in_all != data && in_total <= samples / 2
+            && (!dev_float || inline_float_stage))
          own = audio_st->input_data;
 
       AUDIO_FLAGS_SET(audio_st, AUDIO_FLAG_WROTE);

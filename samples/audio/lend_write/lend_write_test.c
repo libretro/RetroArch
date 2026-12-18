@@ -546,6 +546,9 @@ int main(void)
    check_owned_float_bypass = true;
    compare_case("owned float gain and fade to s16, short lend",
          false, 48000, 508, true);
+   audio_null.lend_complete = false;
+   compare_case("owned float gain and fade to float, staged write",
+         true, 48000, 508, true);
    check_owned_float_bypass = false;
    core_float = false;
    native_s16 = true;
