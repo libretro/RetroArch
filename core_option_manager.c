@@ -805,10 +805,6 @@ static bool core_option_manager_parse_variable(
    struct config_entry_list
          *entry               = NULL;
 
-   /* Record option index (required to facilitate
-    * option map handling) */
-   option->opt_idx            = idx;
-
    /* All options are visible by default */
    option->visible            = true;
 
@@ -1045,10 +1041,6 @@ static bool core_option_manager_parse_option(
    const char *category_key   = option_def->category_key;
    const struct retro_core_option_value
          *values              = option_def->values;
-
-   /* Record option index (required to facilitate
-    * option map handling) */
-   option->opt_idx            = idx;
 
    /* All options are visible by default */
    option->visible            = true;

@@ -879,7 +879,7 @@ static void companion_core_opt_layout(companion_core_t *core,
       if (option)
       {
          if (companion_core_opt_shown(option))
-            companion_core_opt_row_add(core, NULL, option->opt_idx,
+            companion_core_opt_row_add(core, NULL, (size_t)(option - o->opts),
                   (size_t)-1);
       }
       else if (item)
@@ -895,7 +895,7 @@ static void companion_core_opt_layout(companion_core_t *core,
             option = (const struct core_option*)nested_list_item_get_value(
                   nested_list_get_item_idx(members, j));
             if (companion_core_opt_shown(option))
-               companion_core_opt_row_add(core, NULL, option->opt_idx,
+               companion_core_opt_row_add(core, NULL, (size_t)(option - o->opts),
                      heading);
          }
          /* a category with nothing to show is not listed */

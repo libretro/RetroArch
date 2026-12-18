@@ -42,9 +42,6 @@ struct core_option
    /* val_hashes[i]: hash of vals->elems[i].data; points
     * into the manager's val_hashes pool */
    uint32_t *val_hashes;
-   /* opt_idx: option index, used for internal
-    * bookkeeping */
-   size_t opt_idx;
    /* default_index, index: correspond to
     * option *value* indices */
    size_t default_index;

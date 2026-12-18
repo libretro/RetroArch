@@ -19164,9 +19164,9 @@ static bool menu_displaylist_ctl_internal(
                            if (option)
                            {
                               /* This is a regular option */
-                              size_t opt_idx = option->opt_idx;
+                              size_t opt_idx = (size_t)(option - coreopts->opts);
 
-                              if (core_option_manager_get_visible(coreopts, opt_idx))
+                              if (option->visible)
                                  if (menu_entries_append(info->list,
                                           core_option_manager_get_desc(coreopts, opt_idx, true),
                                           "", MENU_ENUM_LABEL_CORE_OPTION_ENTRY,
