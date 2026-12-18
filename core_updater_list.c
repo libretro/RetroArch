@@ -89,6 +89,11 @@ static void core_updater_list_free_entry(core_updater_list_entry_t *entry)
    if (!entry)
       return;
 
+   /* A missing display name borrows the filename in the path block. */
+   if (entry->display_name != entry->remote_filename)
+      free(entry->display_name);
+   entry->display_name = NULL;
+
    /* The four paths share one allocation, remote_filename's
     * (core_updater_list_set_paths) */
    if (entry->remote_filename)
@@ -98,12 +103,6 @@ static void core_updater_list_free_entry(core_updater_list_entry_t *entry)
       entry->remote_core_path = NULL;
       entry->local_core_path  = NULL;
       entry->local_info_path  = NULL;
-   }
-
-   if (entry->display_name)
-   {
-      free(entry->display_name);
-      entry->display_name = NULL;
    }
 
    if (entry->description)
@@ -721,18 +720,15 @@ static bool core_updater_list_set_paths(
  * stays NULL rather than an allocated "": every reader of
  * entry->description checks for NULL. */
 static bool core_updater_list_set_core_info(
-      core_updater_list_entry_t *entry,
-      const char *local_info_path,
-      const char *filename_str)
+      core_updater_list_entry_t *entry)
 {
    core_updater_info_t core_info;
 
-   if (  !entry
-       || (!local_info_path || !*local_info_path)
-       || (!filename_str || !*filename_str))
+   if (!entry || !entry->local_info_path || !*entry->local_info_path
+         || !entry->remote_filename || !*entry->remote_filename)
       return false;
 
-   if (core_info_get_core_updater_info(local_info_path, &core_info))
+   if (core_info_get_core_updater_info(entry->local_info_path, &core_info))
    {
       entry->is_experimental = core_info.is_experimental;
 
@@ -766,7 +762,7 @@ static bool core_updater_list_set_core_info(
    }
 
    if (!entry->display_name)
-      entry->display_name       = strdup(filename_str);
+      entry->display_name = entry->remote_filename;
 
    return true;
 }
@@ -881,10 +877,7 @@ static bool core_updater_list_add_entry(
          && !path_is_valid(entry.local_core_path))
       goto error;
 
-   if (!core_updater_list_set_core_info(
-         &entry,
-         entry.local_info_path,
-         filename_str))
+   if (!core_updater_list_set_core_info(&entry))
       goto error;
 
    /* Add entry to list */
@@ -1173,10 +1166,7 @@ static void core_updater_list_add_pfd_entry(
             CORE_UPDATER_LIST_TYPE_PFD))
       goto error;
 
-   if (!core_updater_list_set_core_info(
-         &entry,
-         entry.local_info_path,
-         filename_str))
+   if (!core_updater_list_set_core_info(&entry))
       goto error;
 
    /* Add entry to list */

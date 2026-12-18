@@ -18280,6 +18280,11 @@ static bool menu_displaylist_ctl_internal(
                   size_t list_size  = core_updater_list_size(core_list);
                   size_t i;
 
+                  /* The cache can be replaced while these rows are visible.
+                   * Keep filenames and display names in the menu's store. */
+                  if (list_size)
+                     file_list_set_strings(info->list, 4096);
+
                   for (i = 0; i < list_size; i++)
                   {
                      const core_updater_list_entry_t *entry = NULL;
