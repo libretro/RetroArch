@@ -1043,6 +1043,28 @@ static void lane_tiles(const char *driver, const char *fixture)
          "mouse drag after a hold did not scroll back in place");
    menu_tiles_action(MENU_ACTION_SCROLL_UP);
    frames(2);
+
+   /* A second finger cancels a live drag. Removing just one finger
+    * must not resume it, even if the remaining contact moves. */
+   touch_at(-11000, 19000);
+   touch_at(-11000, -1000);
+   CHECK(!menu_tiles_activation_visible(1, false), "drag did not start");
+   held.second = true;
+   touch_at(-11000, 30000);
+   CHECK(!menu_tiles_activation_visible(1, false), "second contact reversed drag");
+   held.second = false;
+   touch_at(-11000, -29000);
+   lift_touch();
+   CHECK(menu_tiles_activation_visible(2, false) &&
+         !menu_tiles_activation_visible(1, false) && stack_depth() == depth,
+         "drag resumed before both fingers lifted");
+   touch_at(32400, 32600);
+   lift_touch();
+   CHECK(menu_tiles_activation_visible(64, false), "tap after cancellation ignored");
+   touch_at(32400, -27000);
+   lift_touch();
+   menu_tiles_action(MENU_ACTION_SCROLL_UP);
+   frames(2);
    tiles_resize(VIDEO_SCALE_PACK(960, 720));
    frames(3);
 
