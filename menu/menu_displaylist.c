@@ -21876,6 +21876,9 @@ static bool menu_displaylist_ctl_internal(
                                     char val_s[NAME_MAX_LENGTH];
                                     int val = i;
                                     char *row = menu_displaylist_lend_room(&menu_displaylist_setting_lend, val_s, sizeof(val_s));
+                                    if (setting->enum_idx == MENU_ENUM_LABEL_VIDEO_HW_DECODE
+                                          && !video_driver_hw_decode_offered((unsigned)val))
+                                       continue;
                                     if (setting->enum_idx == MENU_ENUM_LABEL_STREAMING_MODE
                                           && !recording_driver_streaming_mode_supported(
                                              settings->arrays.record_driver, (unsigned)val))
