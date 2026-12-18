@@ -515,6 +515,11 @@ int main(void)
          unsigned j;
          for (j = 0; j < sizeof(errors) / sizeof(errors[0]); j++)
          {
+            ealsa_mock_inject_poll(errors[j], 8);
+            before = ealsa_mock_polls();
+            CHECK(drv->wait_writable(h, chunk) == 0, "fatal poll reported space");
+            CHECK(ealsa_mock_polls() - before == 1, "readiness retried a fatal poll");
+
             ealsa_mock_inject_poll(errors[j], 2);
             before = ealsa_mock_polls();
             CHECK(drv->write(h, frame, chunk) < 0, "fatal poll without progress returned success");

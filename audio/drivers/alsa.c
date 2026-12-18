@@ -2422,7 +2422,9 @@ static size_t tinyalsa_wait_writable(void *data, size_t len)
          int pr = ealsa_poll(&pfd, 1, ms);
          if (pr < 0 && errno == EINTR)
             continue;      /* a signal, not a device short of room */
-         if (pr <= 0)
+         if (pr < 0 || (pfd.revents & (POLLHUP | POLLNVAL)))
+            return 0;
+         if (!pr)
             break;
       }
    }
