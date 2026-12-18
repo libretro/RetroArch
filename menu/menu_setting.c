@@ -456,16 +456,6 @@ SETTINGS_ACTION_SETTER(repr, get_string_representation_t)
       (*list)[list_info->index - 1].index_offset = (uint16_t)msg_enum_base; \
       menu_settings_list_current_add_range(list, list_info, min, max, step, true, true);
 
-struct string_options_entry
-{
-   const char *default_value;
-   const char *values;
-   char *target;
-   size_t len;
-   enum msg_hash_enums name_enum_idx;
-   enum msg_hash_enums SHORT_enum_idx;
-};
-
 typedef struct rarch_setting_info
 {
    int index;
@@ -17572,217 +17562,105 @@ static void settings_build_drivers(
       rarch_setting_t **list, rarch_setting_info_t *list_info,
       const char *parent_group)
 {
+   static const struct driver_row
+   {
+      const char *(*get_default)(void);
+      const char *(*get_options)(void);
+      uint32_t offset;
+      uint32_t len;
+      msg_hash_id_t name;
+      msg_hash_id_t value;
+   } rows[] = {
+#define DRIVER_ROW(field, label, driver) \
+      { config_get_default_##driver, config_get_##driver##_driver_options, \
+        offsetof(settings_t, arrays.field), sizeof(((settings_t*)0)->arrays.field), \
+        MENU_ENUM_LABEL_##label, MENU_ENUM_LABEL_VALUE_##label }
+      DRIVER_ROW(input_driver, INPUT_DRIVER, input),
+      DRIVER_ROW(input_joypad_driver, JOYPAD_DRIVER, joypad),
+      DRIVER_ROW(video_driver, VIDEO_DRIVER, video),
+      DRIVER_ROW(audio_driver, AUDIO_DRIVER, audio),
+#ifdef HAVE_MICROPHONE
+      DRIVER_ROW(microphone_driver, MICROPHONE_DRIVER, microphone),
+#endif
+      DRIVER_ROW(audio_resampler, AUDIO_RESAMPLER_DRIVER, audio_resampler),
+#ifdef HAVE_MICROPHONE
+      DRIVER_ROW(microphone_resampler, MICROPHONE_RESAMPLER_DRIVER, audio_resampler),
+#endif
+      DRIVER_ROW(camera_driver, CAMERA_DRIVER, camera),
+#ifdef HAVE_BLUETOOTH
+      DRIVER_ROW(bluetooth_driver, BLUETOOTH_DRIVER, bluetooth),
+#endif
+#ifdef HAVE_WIFI
+      DRIVER_ROW(wifi_driver, WIFI_DRIVER, wifi),
+#endif
+      DRIVER_ROW(location_driver, LOCATION_DRIVER, location),
+      DRIVER_ROW(menu_driver, MENU_DRIVER, menu),
+      DRIVER_ROW(record_driver, RECORD_DRIVER, record),
+      DRIVER_ROW(midi_driver, MIDI_DRIVER, midi),
+#ifdef HAVE_COMPANION_WIMP
+      DRIVER_ROW(ui_companion_driver, UI_COMPANION_DRIVER, ui_companion),
+#endif
+#undef DRIVER_ROW
+   };
    rarch_setting_group_info_t group_info;
    rarch_setting_group_info_t subgroup_info;
+   unsigned i;
    group_info.name    = NULL;
    subgroup_info.name = NULL;
-   (void)settings; (void)group_info; (void)subgroup_info;
+
+   START_GROUP(list, list_info, &group_info, msg_hash_to_str(MENU_ENUM_LABEL_VALUE_DRIVER_SETTINGS), parent_group);
+   MENU_SETTINGS_LIST_CURRENT_ADD_ENUM_IDX_PTR(list, list_info, MENU_ENUM_LABEL_DRIVER_SETTINGS);
+
+   parent_group = MENU_ENUM_LABEL_SETTINGS_STR;
+
+   START_SUB_GROUP(list, list_info, "State", &group_info,
+         &subgroup_info, parent_group);
+
+   for (i = 0; i < ARRAY_SIZE(rows); i++)
    {
+      const struct driver_row *row = &rows[i];
+      const char *default_value    = row->get_default();
+      const char *values           = row->get_options();
 
-         unsigned i, j = 0;
-         struct string_options_entry string_options_entries[15] = {{0}};
+      CONFIG_STRING_OPTIONS(
+            list, list_info,
+            (char*)settings + row->offset,
+            row->len,
+            (enum msg_hash_enums)row->name,
+            (enum msg_hash_enums)row->value,
+            default_value,
+            values,
+            &group_info,
+            &subgroup_info,
+            parent_group,
+            general_write_handler,
+            general_read_handler);
+      SETTINGS_DATA_LIST_CURRENT_ADD_FLAGS(list, list_info, SD_FLAG_IS_DRIVER);
+      {
+         rarch_setting_t *entry = &(*list)[list_info->index - 1];
+         setting_actions_t actions = *entry->actions;
+         actions.ok    = setting_action_ok_uint;
+         actions.left  = setting_string_action_left_driver;
+         actions.right = setting_string_action_right_driver;
 
-         START_GROUP(list, list_info, &group_info, msg_hash_to_str(MENU_ENUM_LABEL_VALUE_DRIVER_SETTINGS), parent_group);
-         MENU_SETTINGS_LIST_CURRENT_ADD_ENUM_IDX_PTR(list, list_info, MENU_ENUM_LABEL_DRIVER_SETTINGS);
-
-         parent_group = MENU_ENUM_LABEL_SETTINGS_STR;
-
-         START_SUB_GROUP(list, list_info, "State", &group_info,
-               &subgroup_info, parent_group);
-
-         string_options_entries[j].target         = settings->arrays.input_driver;
-         string_options_entries[j].len            = sizeof(settings->arrays.input_driver);
-         string_options_entries[j].name_enum_idx  = MENU_ENUM_LABEL_INPUT_DRIVER;
-         string_options_entries[j].SHORT_enum_idx = MENU_ENUM_LABEL_VALUE_INPUT_DRIVER;
-         string_options_entries[j].default_value  = config_get_default_input();
-         string_options_entries[j].values         = config_get_input_driver_options();
-
-         j++;
-
-         string_options_entries[j].target         = settings->arrays.input_joypad_driver;
-         string_options_entries[j].len            = sizeof(settings->arrays.input_joypad_driver);
-         string_options_entries[j].name_enum_idx  = MENU_ENUM_LABEL_JOYPAD_DRIVER;
-         string_options_entries[j].SHORT_enum_idx = MENU_ENUM_LABEL_VALUE_JOYPAD_DRIVER;
-         string_options_entries[j].default_value  = config_get_default_joypad();
-         string_options_entries[j].values         = config_get_joypad_driver_options();
-
-         j++;
-
-         string_options_entries[j].target         = settings->arrays.video_driver;
-         string_options_entries[j].len            = sizeof(settings->arrays.video_driver);
-         string_options_entries[j].name_enum_idx  = MENU_ENUM_LABEL_VIDEO_DRIVER;
-         string_options_entries[j].SHORT_enum_idx = MENU_ENUM_LABEL_VALUE_VIDEO_DRIVER;
-         string_options_entries[j].default_value  = config_get_default_video();
-         string_options_entries[j].values         = config_get_video_driver_options();
-
-         j++;
-
-         string_options_entries[j].target         = settings->arrays.audio_driver;
-         string_options_entries[j].len            = sizeof(settings->arrays.audio_driver);
-         string_options_entries[j].name_enum_idx  = MENU_ENUM_LABEL_AUDIO_DRIVER;
-         string_options_entries[j].SHORT_enum_idx = MENU_ENUM_LABEL_VALUE_AUDIO_DRIVER;
-         string_options_entries[j].default_value  = config_get_default_audio();
-         string_options_entries[j].values         = config_get_audio_driver_options();
-
-         j++;
-
-#ifdef HAVE_MICROPHONE
-         string_options_entries[j].target         = settings->arrays.microphone_driver;
-         string_options_entries[j].len            = sizeof(settings->arrays.microphone_driver);
-         string_options_entries[j].name_enum_idx  = MENU_ENUM_LABEL_MICROPHONE_DRIVER;
-         string_options_entries[j].SHORT_enum_idx = MENU_ENUM_LABEL_VALUE_MICROPHONE_DRIVER;
-         string_options_entries[j].default_value  = config_get_default_microphone();
-         string_options_entries[j].values         = config_get_microphone_driver_options();
-
-         j++;
-#endif
-
-         string_options_entries[j].target         = settings->arrays.audio_resampler;
-         string_options_entries[j].len            = sizeof(settings->arrays.audio_resampler);
-         string_options_entries[j].name_enum_idx  = MENU_ENUM_LABEL_AUDIO_RESAMPLER_DRIVER;
-         string_options_entries[j].SHORT_enum_idx = MENU_ENUM_LABEL_VALUE_AUDIO_RESAMPLER_DRIVER;
-         string_options_entries[j].default_value  = config_get_default_audio_resampler();
-         string_options_entries[j].values         = config_get_audio_resampler_driver_options();
-
-         j++;
-
-#ifdef HAVE_MICROPHONE
-         string_options_entries[j].target         = settings->arrays.microphone_resampler;
-         string_options_entries[j].len            = sizeof(settings->arrays.microphone_resampler);
-         string_options_entries[j].name_enum_idx  = MENU_ENUM_LABEL_MICROPHONE_RESAMPLER_DRIVER;
-         string_options_entries[j].SHORT_enum_idx = MENU_ENUM_LABEL_VALUE_MICROPHONE_RESAMPLER_DRIVER;
-         string_options_entries[j].default_value  = config_get_default_audio_resampler();
-         string_options_entries[j].values         = config_get_audio_resampler_driver_options();
-
-         j++;
-#endif
-
-         string_options_entries[j].target         = settings->arrays.camera_driver;
-         string_options_entries[j].len            = sizeof(settings->arrays.camera_driver);
-         string_options_entries[j].name_enum_idx  = MENU_ENUM_LABEL_CAMERA_DRIVER;
-         string_options_entries[j].SHORT_enum_idx = MENU_ENUM_LABEL_VALUE_CAMERA_DRIVER;
-         string_options_entries[j].default_value  = config_get_default_camera();
-         string_options_entries[j].values         = config_get_camera_driver_options();
-
-         j++;
-
-#ifdef HAVE_BLUETOOTH
-         string_options_entries[j].target         = settings->arrays.bluetooth_driver;
-         string_options_entries[j].len            = sizeof(settings->arrays.bluetooth_driver);
-         string_options_entries[j].name_enum_idx  = MENU_ENUM_LABEL_BLUETOOTH_DRIVER;
-         string_options_entries[j].SHORT_enum_idx = MENU_ENUM_LABEL_VALUE_BLUETOOTH_DRIVER;
-         string_options_entries[j].default_value  = config_get_default_bluetooth();
-         string_options_entries[j].values         = config_get_bluetooth_driver_options();
-
-         j++;
-#endif
-
-#ifdef HAVE_WIFI
-         string_options_entries[j].target         = settings->arrays.wifi_driver;
-         string_options_entries[j].len            = sizeof(settings->arrays.wifi_driver);
-         string_options_entries[j].name_enum_idx  = MENU_ENUM_LABEL_WIFI_DRIVER;
-         string_options_entries[j].SHORT_enum_idx = MENU_ENUM_LABEL_VALUE_WIFI_DRIVER;
-         string_options_entries[j].default_value  = config_get_default_wifi();
-         string_options_entries[j].values         = config_get_wifi_driver_options();
-
-         j++;
-#endif
-
-         string_options_entries[j].target         = settings->arrays.location_driver;
-         string_options_entries[j].len            = sizeof(settings->arrays.location_driver);
-         string_options_entries[j].name_enum_idx  = MENU_ENUM_LABEL_LOCATION_DRIVER;
-         string_options_entries[j].SHORT_enum_idx = MENU_ENUM_LABEL_VALUE_LOCATION_DRIVER;
-         string_options_entries[j].default_value  = config_get_default_location();
-         string_options_entries[j].values         = config_get_location_driver_options();
-
-         j++;
-
-         string_options_entries[j].target         = settings->arrays.menu_driver;
-         string_options_entries[j].len            = sizeof(settings->arrays.menu_driver);
-         string_options_entries[j].name_enum_idx  = MENU_ENUM_LABEL_MENU_DRIVER;
-         string_options_entries[j].SHORT_enum_idx = MENU_ENUM_LABEL_VALUE_MENU_DRIVER;
-         string_options_entries[j].default_value  = config_get_default_menu();
-         string_options_entries[j].values         = config_get_menu_driver_options();
-
-         j++;
-
-         string_options_entries[j].target          = settings->arrays.record_driver;
-         string_options_entries[j].len             = sizeof(settings->arrays.record_driver);
-         string_options_entries[j].name_enum_idx   = MENU_ENUM_LABEL_RECORD_DRIVER;
-         string_options_entries[j].SHORT_enum_idx  = MENU_ENUM_LABEL_VALUE_RECORD_DRIVER;
-         string_options_entries[j].default_value   = config_get_default_record();
-         string_options_entries[j].values          = config_get_record_driver_options();
-
-         j++;
-
-         string_options_entries[j].target          = settings->arrays.midi_driver;
-         string_options_entries[j].len             = sizeof(settings->arrays.midi_driver);
-         string_options_entries[j].name_enum_idx   = MENU_ENUM_LABEL_MIDI_DRIVER;
-         string_options_entries[j].SHORT_enum_idx  = MENU_ENUM_LABEL_VALUE_MIDI_DRIVER;
-         string_options_entries[j].default_value   = config_get_default_midi();
-         string_options_entries[j].values          = config_get_midi_driver_options();
-
-         j++;
-
-#ifdef HAVE_COMPANION_WIMP
-         string_options_entries[j].target          = settings->arrays.ui_companion_driver;
-         string_options_entries[j].len             = sizeof(settings->arrays.ui_companion_driver);
-         string_options_entries[j].name_enum_idx   = MENU_ENUM_LABEL_UI_COMPANION_DRIVER;
-         string_options_entries[j].SHORT_enum_idx  = MENU_ENUM_LABEL_VALUE_UI_COMPANION_DRIVER;
-         string_options_entries[j].default_value   = config_get_default_ui_companion();
-         string_options_entries[j].values          = config_get_ui_companion_driver_options();
-
-         j++;
-#endif
-
-         for (i = 0; i < j; i++)
+         /* Refresh recording options on scroll and audio options on
+          * any change, including selection from the dropdown. */
+         if (row->name == MENU_ENUM_LABEL_RECORD_DRIVER)
          {
-            CONFIG_STRING_OPTIONS(
-                  list, list_info,
-                  string_options_entries[i].target,
-                  string_options_entries[i].len,
-                  string_options_entries[i].name_enum_idx,
-                  string_options_entries[i].SHORT_enum_idx,
-                  string_options_entries[i].default_value,
-                  string_options_entries[i].values,
-                  &group_info,
-                  &subgroup_info,
-                  parent_group,
-                  general_write_handler,
-                  general_read_handler);
-            SETTINGS_DATA_LIST_CURRENT_ADD_FLAGS(list, list_info, SD_FLAG_IS_DRIVER);
-            SETTINGS_ACTION_SET(ok, &(*list)[list_info->index - 1], setting_action_ok_uint)
-            SETTINGS_ACTION_SET(left, &(*list)[list_info->index - 1], setting_string_action_left_driver)
-            SETTINGS_ACTION_SET(right, &(*list)[list_info->index - 1], setting_string_action_right_driver)
-
-            /* Record driver needs refresh-aware handlers so that the
-             * recording settings page rebuilds when the driver changes. */
-            if (string_options_entries[i].name_enum_idx
-                  == MENU_ENUM_LABEL_RECORD_DRIVER)
-            {
-               SETTINGS_ACTION_SET(left, &(*list)[list_info->index - 1], setting_record_driver_action_left)
-               SETTINGS_ACTION_SET(right, &(*list)[list_info->index - 1], setting_record_driver_action_right)
-            }
-
-            /* Audio driver needs a refresh-aware write handler so that
-             * the audio output settings page rebuilds when the driver
-             * changes, hiding/showing driver-specific items such as
-             * the WASAPI options. Using change_handler (rather than
-             * action_left/right wrappers) covers both the left/right
-             * scroll and the dropdown OK selection paths, since each
-             * invokes setting->actions->change after writing. */
-            if (string_options_entries[i].name_enum_idx
-                  == MENU_ENUM_LABEL_AUDIO_DRIVER)
-               SETTINGS_ACTION_SET(change, &(*list)[list_info->index - 1], audio_driver_write_handler)
+            actions.left  = setting_record_driver_action_left;
+            actions.right = setting_record_driver_action_right;
          }
+         if (row->name == MENU_ENUM_LABEL_AUDIO_DRIVER)
+            actions.change = audio_driver_write_handler;
+         entry->actions = settings_actions_intern(&actions);
+      }
+   }
 
 #if defined(HAVE_RSLC) && defined(HAVE_GLSLANG)
-         ADD_DESC(shader_compiler_desc);
+   ADD_DESC(shader_compiler_desc);
 #endif
 
-         GROUP_END();
-
-   }
+   GROUP_END();
 }
 
 /* These toggles all use the standard on/off labels and handlers.
