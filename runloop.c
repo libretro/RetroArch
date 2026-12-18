@@ -9601,10 +9601,11 @@ static enum runloop_state_enum runloop_check_state(
 
 #ifdef HAVE_MENU
 #ifdef HAVE_CONFIGFILE
-   /* The request outlives menu visibility: a staged launch may close
-    * the menu before releasing the paths. Replacing the config can
-    * recreate the menu driver, so do it before taking menu pointers. */
-   if (     (menu_st->flags & MENU_ST_FLAG_PENDING_CONFIG_REPLACE)
+   /* A staged launch may close the menu before the request runs.
+    * Replacing the config can recreate the menu driver, so do it
+    * before taking menu pointers. */
+   if (     !(menu_st->flags & MENU_ST_FLAG_ALIVE)
+         && (menu_st->flags & MENU_ST_FLAG_PENDING_CONFIG_REPLACE)
          && !runloop_st->content_switching
          && !task_content_load_pending())
    {
@@ -9643,8 +9644,8 @@ static enum runloop_state_enum runloop_check_state(
 
       /* What is newly down, and this frame kept as the next one's
        * last, in one pass. Recorded here, not at the end of the
-       * block: several pending-action paths below (quick menu,
-       * startup page, close content) return early, which
+       * block: several pending-action paths below (config replace,
+       * quick menu, startup page, close content) return early, which
        * would otherwise leave 'menu_old_bits' a stale baseline and a
        * still-held button re-reported as a fresh press next frame */
       {
@@ -9693,6 +9694,21 @@ static enum runloop_state_enum runloop_check_state(
             && retroarch_ctl(RARCH_CTL_CORE_OPTION_UPDATE_DISPLAY, NULL))
          menu_st->flags |= MENU_ST_FLAG_ENTRIES_NEED_REFRESH
                          | MENU_ST_FLAG_PREVENT_POPULATE;
+
+#ifdef HAVE_CONFIGFILE
+      /* config_replace() may free and recreate the menu driver, so it
+       * never runs from within menu iteration. A content load in
+       * flight owns the session until it is through. */
+      if (     (menu_st->flags & MENU_ST_FLAG_PENDING_CONFIG_REPLACE)
+            && !runloop_st->content_switching
+            && !task_content_load_pending())
+      {
+         bool config_save_on_exit = settings->bools.config_save_on_exit;
+         menu_st->flags          &= ~MENU_ST_FLAG_PENDING_CONFIG_REPLACE;
+         config_replace(config_save_on_exit, menu_st->pending_config_path);
+         return RUNLOOP_STATE_POLLED_AND_CONTINUE;
+      }
+#endif
 
       /* If the user had requested that the Quick Menu
        * be spawned during the previous frame, do this now

@@ -7553,6 +7553,111 @@ static void lane_close_content(void)
       fprintf(stderr, "[pass] close-content lane\n");
 }
 
+/* Staged loads started over @frames frames, the close's included. */
+static unsigned count_loads(unsigned frames)
+{
+   unsigned i, loads = 0;
+   bool was = runloop_is_content_switching();
+   for (i = 0; i < frames; i++)
+   {
+      bool now;
+      runloop_iterate();
+      task_queue_check();
+      now = runloop_is_content_switching();
+      if (now && !was)
+         loads++;
+      was = now;
+   }
+   return loads;
+}
+
+static void start_current_core(const char *why)
+{
+   struct load_frame log[LOAD_FRAMES];
+   content_ctx_info_t content_info = {0};
+   unsigned n;
+   CHECK(task_push_start_current_core(&content_info),
+         "%s: Start Core was not started", why);
+   n = run_load(log, LOAD_FRAMES);
+   CHECK(n < LOAD_FRAMES && core_is_up()
+         && runloop_state_get_ptr()->current_core_type != CORE_TYPE_DUMMY,
+         "%s: Start Core did not go through", why);
+   runloop_iterate();
+}
+
+/* A Close Content beside a core's own shutdown loads the dummy core
+ * once; beside only a stale flush marker it still unloads. */
+static void lane_close_after_core_shutdown(void)
+{
+   unsigned had = failures, loads;
+   struct menu_state *menu_st  = menu_state_get_ptr();
+   runloop_state_t *runloop_st = runloop_state_get_ptr();
+   settings_t *settings        = config_get_ptr();
+   bool dummy_on_shutdown      = settings->bools.load_dummy_on_core_shutdown;
+
+   if (runloop_st->current_core_type == CORE_TYPE_DUMMY)
+      start_current_core("core shutdown close");
+   open_menu();
+
+   settings->bools.load_dummy_on_core_shutdown = true;
+   runloop_st->flags |= RUNLOOP_FLAG_CORE_SHUTDOWN_INITIATED
+                      | RUNLOOP_FLAG_SHUTDOWN_INITIATED;
+   menu_st->flags    |= MENU_ST_FLAG_PENDING_ENV_SHUTDOWN_FLUSH
+                      | MENU_ST_FLAG_PENDING_CLOSE_CONTENT;
+   loads = count_loads(LOAD_FRAMES);
+   settings->bools.load_dummy_on_core_shutdown = dummy_on_shutdown;
+   CHECK(loads == 1, "core shutdown with a close pending loaded the "
+         "dummy core %u times", loads);
+   CHECK(runloop_st->current_core_type == CORE_TYPE_DUMMY
+         && !runloop_is_content_switching(),
+         "the dummy core is not up after the core's shutdown");
+   pump(4);
+
+   start_current_core("stale flush close");
+   open_menu();
+   menu_st->flags |= MENU_ST_FLAG_PENDING_ENV_SHUTDOWN_FLUSH
+                   | MENU_ST_FLAG_PENDING_CLOSE_CONTENT;
+   loads = count_loads(LOAD_FRAMES);
+   CHECK(loads == 1 && runloop_st->current_core_type == CORE_TYPE_DUMMY,
+         "a close beside a stale flush marker did not unload "
+         "(%u loads)", loads);
+   pump(4);
+   start_current_core("after core shutdown close");
+
+   if (failures == had)
+      fprintf(stderr, "[pass] close beside a core shutdown\n");
+}
+
+#ifdef HAVE_CONFIGFILE
+/* With the menu up a config replace runs after that frame's input
+ * poll and baseline, so a held button is not reported again. */
+static void lane_config_replace_menu_input(void)
+{
+   unsigned had = failures;
+   char config[600];
+   struct menu_state *menu_st = menu_state_get_ptr();
+
+   open_menu();
+   strlcpy(config, path_get(RARCH_PATH_CONFIG), sizeof(config));
+   CHECK(*config, "config replace: no configuration loaded");
+   strlcpy(menu_st->pending_config_path, config,
+         sizeof(menu_st->pending_config_path));
+   menu_st->input_time_us = 0;
+   menu_st->flags        |= MENU_ST_FLAG_PENDING_CONFIG_REPLACE;
+   runloop_iterate();
+   task_queue_check();
+   CHECK(!(menu_st->flags & MENU_ST_FLAG_PENDING_CONFIG_REPLACE),
+         "config replace: the request did not run with the menu up");
+   CHECK(menu_st->input_time_us != 0,
+         "config replace: ran before the menu's input poll of its frame");
+   pump(4);
+   CHECK(menu_is_up(), "config replace: menu not up after the replace");
+
+   if (failures == had)
+      fprintf(stderr, "[pass] config replace after the menu input poll\n");
+}
+#endif
+
 /* Close Content walks the menu stack back to a known parent; an
  * entry without a label is stepped over, not walked forever.  The
  * alarm turns a walk that never ends into a failure. */
@@ -8356,6 +8461,10 @@ int main(int argc, char *argv[])
    lane_hw_request();
    lane_queue_survives();
    lane_close_content();
+   lane_close_after_core_shutdown();
+#ifdef HAVE_CONFIGFILE
+   lane_config_replace_menu_input();
+#endif
    lane_close_unlabelled_stack();
    lane_dummy_selected_core();
    lane_focus_follows_frames();
