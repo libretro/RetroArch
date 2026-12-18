@@ -1190,8 +1190,64 @@ static void check_quad_stages(void)
    }
 }
 
+static void check_discrete_stages(void)
+{
+   const uint32_t layouts[] = { AUDIO_LAYOUT_5POINT1,
+      AUDIO_LAYOUT_5POINT1_SURROUND, AUDIO_LAYOUT_7POINT1 };
+   static audio_driver_state_t st;
+   audio_stage_upmix_src_t u;
+   int16_t pcm[18], actual[16], expected[16];
+   float src[18], actual_f[16], expected_f[16];
+   unsigned i;
+   for (i = 0; i < 18; i++)
+   {
+      pcm[i] = (int16_t)(i * 1700 - 12000);
+      src[i] = pcm[i] / 32768.0f;
+   }
+   st.extra.read_i = pcm;
+   st.extra.read_f = src;
+   for (i = 0; i < sizeof(layouts) / sizeof(layouts[0]); i++)
+   {
+      audio_upmix_t reference;
+      unsigned ch = audio_layout_channels(layouts[i]);
+      CHECK(audio_upmix_init(&st.upmix, layouts[i], 48000));
+      reference = st.upmix;
+      st.out_layout = layouts[i];
+      st.out_channels = ch;
+      st.extra.channels = ch - 2;
+      st.extra.positions = layouts[i] & ~AUDIO_LAYOUT_STEREO;
+      u.merge = true;
+      u.in = pcm;
+      u.floating = false;
+      st.extra.res_int16 = true;
+      audio_upmix_process_s16(&reference, expected, pcm + 2, 2);
+      audio_driver_extra_merge_s16(&st, expected, 1, 2);
+      audio_stage_upmix_s16(&st, actual, 1, 2, &u);
+      CHECK(!memcmp(actual, expected, 2 * ch * sizeof(*actual)));
+      u.in = src;
+      u.floating = true;
+      st.extra.res_int16 = false;
+      audio_upmix_process(&reference, expected_f, src + 2, 2);
+      audio_driver_extra_merge_f32(&st, expected_f, 1, 2);
+      audio_stage_upmix_f32(&st, actual_f, 1, 2, &u);
+      CHECK(!memcmp(actual_f, expected_f, 2 * ch * sizeof(*actual_f)));
+      CHECK(st.upmix.lfe_state == reference.lfe_state);
+      CHECK(st.upmix.lfe_state_q30 == reference.lfe_state_q30);
+      u.merge = false;
+      audio_upmix_process(&reference, expected_f, src, 2);
+      audio_stage_upmix_f32(&st, actual_f, 0, 2, &u);
+      CHECK(!memcmp(actual_f, expected_f, 2 * ch * sizeof(*actual_f)));
+      u.in = pcm;
+      u.floating = false;
+      audio_upmix_process_s16(&reference, expected, pcm, 2);
+      audio_stage_upmix_s16(&st, actual, 0, 2, &u);
+      CHECK(!memcmp(actual, expected, 2 * ch * sizeof(*actual)));
+   }
+}
+
 int main(void)
 {
+   check_discrete_stages();
    check_quad_stages();
    check_71_to_quad();
    check_51_to_quad();

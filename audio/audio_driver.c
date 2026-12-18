@@ -4587,6 +4587,17 @@ static INLINE bool audio_driver_has_quad_pairs(const audio_driver_state_t *audio
          audio_st->extra.positions == (AUDIO_LAYOUT_QUAD & ~AUDIO_LAYOUT_STEREO);
 }
 
+static INLINE bool audio_driver_has_full_surround(const audio_driver_state_t *st)
+{
+   return (st->out_layout == AUDIO_LAYOUT_5POINT1 ||
+           st->out_layout == AUDIO_LAYOUT_5POINT1_SURROUND ||
+           st->out_layout == AUDIO_LAYOUT_7POINT1) &&
+         st->upmix.layout == st->out_layout &&
+         st->upmix.channels == st->out_channels &&
+         audio_driver_extra_prefix(st->extra.channels, st->out_channels,
+               st->extra.positions, st->out_layout) == 2;
+}
+
 /* The stages. @src is the stereo, or what the stage reads in its place. */
 static const float *audio_stage_upmix_s16(audio_driver_state_t *audio_st, void *dst,
       size_t first, size_t n, const void *src)
@@ -4602,6 +4613,13 @@ static const float *audio_stage_upmix_s16(audio_driver_state_t *audio_st, void *
          memcpy(out, (const int16_t*)u->in + i, 2 * sizeof(*out));
          memcpy(out + 2, audio_st->extra.read_i + i, 2 * sizeof(*out));
       }
+      return NULL;
+   }
+   if (u->merge && audio_driver_has_full_surround(audio_st))
+   {
+      audio_upmix_discrete_s16(&audio_st->upmix, (int16_t*)dst,
+            (const int16_t*)u->in + first * 2,
+            audio_st->extra.read_i + first * audio_st->extra.channels, n);
       return NULL;
    }
    audio_upmix_process_s16(&audio_st->upmix, (int16_t*)dst,
@@ -4632,6 +4650,14 @@ static const float *audio_stage_upmix_f32(audio_driver_state_t *audio_st, void *
                   : audio_st->extra.read_f[i + k];
          }
       }
+      return NULL;
+   }
+   if (u->merge && u->floating && !audio_st->extra.res_int16 &&
+         audio_driver_has_full_surround(audio_st))
+   {
+      audio_upmix_discrete_f32(&audio_st->upmix, (float*)dst,
+            (const float*)u->in + first * 2,
+            audio_st->extra.read_f + first * audio_st->extra.channels, n);
       return NULL;
    }
    if (u->floating)

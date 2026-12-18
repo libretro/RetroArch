@@ -1240,7 +1240,8 @@ bool audio_upmix_init(audio_upmix_t *up, uint32_t layout, unsigned rate)
    return true;
 }
 
-void audio_upmix_process_s16(audio_upmix_t *up, int16_t *out, const int16_t *in, size_t frames)
+static INLINE void audio_upmix_integer_output(audio_upmix_t *up, int16_t *out,
+      const int16_t *in, const int16_t *extras, size_t frames)
 {
    size_t i;
    int64_t lfe = up->lfe_state_q30;   /* the state: an int16 in Q30 */
@@ -1262,7 +1263,7 @@ void audio_upmix_process_s16(audio_upmix_t *up, int16_t *out, const int16_t *in,
       int32_t m     = (m_q15 + 16384) >> 15;
       out[up->fl] = (int16_t)l;
       out[up->fr] = (int16_t)r;
-      if (up->fc  >= 0) out[up->fc]  = (int16_t)m;
+      if (!extras && up->fc >= 0) out[up->fc] = (int16_t)m;
       if (up->lfe >= 0)
       {
          /* lfe += a * (m - lfe): the state in Q30, the coefficient in
@@ -1271,7 +1272,18 @@ void audio_upmix_process_s16(audio_upmix_t *up, int16_t *out, const int16_t *in,
           * tone: at a hundredth, its own rounding was a tenth of a
           * percent of the cutoff. */
          lfe += (a * (((int64_t)m_q15 * 32768 - lfe) >> 15)) >> 15;
-         out[up->lfe] = (int16_t)((lfe + (1 << 29)) >> 30);
+         if (!extras)
+            out[up->lfe] = (int16_t)((lfe + (1 << 29)) >> 30);
+      }
+      if (extras)
+      {
+         if (ch == 6)
+            memcpy(out + 2, extras, 4 * sizeof(*out));
+         else
+            memcpy(out + 2, extras, 6 * sizeof(*out));
+         extras += ch - 2;
+         out += ch;
+         continue;
       }
       if (up->bl  >= 0) out[up->bl]  = (int16_t)((l * rear + 16384) >> 15);
       if (up->br  >= 0) out[up->br]  = (int16_t)((r * rear + 16384) >> 15);
@@ -1282,8 +1294,19 @@ void audio_upmix_process_s16(audio_upmix_t *up, int16_t *out, const int16_t *in,
    up->lfe_state_q30 = lfe;
 }
 
+void audio_upmix_process_s16(audio_upmix_t *up, int16_t *out, const int16_t *in, size_t frames)
+{
+   audio_upmix_integer_output(up, out, in, NULL, frames);
+}
+
+void audio_upmix_discrete_s16(audio_upmix_t *up, int16_t *out,
+      const int16_t *in, const int16_t *extras, size_t frames)
+{
+   audio_upmix_integer_output(up, out, in, extras, frames);
+}
+
 static INLINE void audio_upmix_float_output(audio_upmix_t *up, float *out,
-      const float *in, const int16_t *pcm, size_t frames)
+      const float *in, const int16_t *pcm, const float *extras, size_t frames)
 {
    size_t i;
    float  lfe   = up->lfe_state;
@@ -1306,11 +1329,22 @@ static INLINE void audio_upmix_float_output(audio_upmix_t *up, float *out,
       float m = (l + r) * UPMIX_CENTRE_GAIN;
       out[up->fl] = l;
       out[up->fr] = r;
-      if (up->fc  >= 0) out[up->fc]  = m;
+      if (!extras && up->fc >= 0) out[up->fc] = m;
       if (up->lfe >= 0)
       {
          lfe += a * (m - lfe);
-         out[up->lfe] = lfe;
+         if (!extras)
+            out[up->lfe] = lfe;
+      }
+      if (extras)
+      {
+         if (ch == 6)
+            memcpy(out + 2, extras, 4 * sizeof(*out));
+         else
+            memcpy(out + 2, extras, 6 * sizeof(*out));
+         extras += ch - 2;
+         out += ch;
+         continue;
       }
       if (up->bl  >= 0) out[up->bl]  = l * UPMIX_REAR_GAIN;
       if (up->br  >= 0) out[up->br]  = r * UPMIX_REAR_GAIN;
@@ -1323,11 +1357,17 @@ static INLINE void audio_upmix_float_output(audio_upmix_t *up, float *out,
 
 void audio_upmix_process(audio_upmix_t *up, float *out, const float *in, size_t frames)
 {
-   audio_upmix_float_output(up, out, in, NULL, frames);
+   audio_upmix_float_output(up, out, in, NULL, NULL, frames);
+}
+
+void audio_upmix_discrete_f32(audio_upmix_t *up, float *out,
+      const float *in, const float *extras, size_t frames)
+{
+   audio_upmix_float_output(up, out, in, NULL, extras, frames);
 }
 
 void audio_upmix_process_s16_to_float(audio_upmix_t *up, float *out,
       const int16_t *in, size_t frames)
 {
-   audio_upmix_float_output(up, out, NULL, in, frames);
+   audio_upmix_float_output(up, out, NULL, in, NULL, frames);
 }
