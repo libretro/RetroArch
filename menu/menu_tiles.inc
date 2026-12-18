@@ -1089,15 +1089,18 @@ bool menu_tiles_update(unsigned dims, bool blocked,
       gfx_thumbnail_t *thumb = i ? secondary : primary;
       const char *name = list->list[tiles.selected].path;
       char full[PATH_MAX_LENGTH];
-      if (!thumb || !(thumb->flags & GFX_THUMB_FLAG_ANIM_ACTIVE))
+      if (!thumb || (!thumb->document && !(thumb->flags & GFX_THUMB_FLAG_ANIM_ACTIVE)))
          continue;
       if (!name || !*name || fill_pathname_join(full, path, name, sizeof(full)) >= sizeof(full)
             || !gfx_thumbnail_has_file(thumb, full))
       {
-         gfx_thumbnail_reset(thumb);
+         if (!thumb->document)
+            gfx_thumbnail_reset(thumb);
          continue;
       }
-      gfx_thumbnail_animate(thumb, menu_driver_get_current_time());
+      /* The PDF viewer already holds the last rendered page or spread. */
+      if (!thumb->document)
+         gfx_thumbnail_animate(thumb, menu_driver_get_current_time());
       if (!(thumb->flags & GFX_THUMB_FLAG_MEDIA_ENDED))
          tiles.live = thumb;
    }
