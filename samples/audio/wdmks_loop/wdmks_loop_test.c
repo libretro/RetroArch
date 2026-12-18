@@ -2259,10 +2259,25 @@ static void run_ac3_packets(void)
    completion_polls = 0;
    check(wdmks_write(&w, pcm, sizeof(pcm)) == sizeof(pcm)
          && completion_polls == 1 && w.next == 2 && !w.ac3_burst_at
-         && w.ac3_burst_len == sizeof(expected) && packets[2][0] == 0x55,
-         "busy payload packet is polled once and left untouched");
-   check(wdmks_write(&w, pcm, 0) == 0 && !w.ac3_burst_len && !w.next,
-         "staged payload drains on the next completion");
+         && w.ac3_pending_frame_bytes && packets[2][0] == 0x55
+         && ((uint8_t*)gather)[0] == 0x55,
+         "busy payload packet retains only the encoded frame");
+   {
+      uint8_t reference[IEC61937_AC3_BURST_BYTES];
+      check(iec61937_wrap_ac3((uint8_t*)gather + sizeof(pcm),
+               w.ac3_pending_frame_bytes, 0, reference, sizeof(reference)) == sizeof(reference),
+            "reference burst for deferred split payload");
+      rejected_submission = &w.packets[3].overlapped;
+      submission_error = ERROR_BUSY;
+      check(wdmks_write(&w, pcm, 0) == 0 && !w.ac3_pending_frame_bytes
+            && w.ac3_burst_at == 4096 && !memcmp(packets[2], reference, 4096),
+            "retry packs the payload directly and retains the padding offset");
+      rejected_submission = NULL;
+      submission_error = ERROR_DEVICE_NOT_CONNECTED;
+      check(wdmks_write(&w, pcm, 0) == 0 && !w.ac3_burst_len && !w.next
+            && !memcmp(packets[3], reference + 4096, 2048),
+            "remaining padding drains on the next completion");
+   }
    completed_packet = NULL;
 
    rac3_encoder_free(w.ac3);

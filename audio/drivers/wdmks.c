@@ -3067,8 +3067,9 @@ static ssize_t wdmks_write(void *data, const void *buf, size_t size)
       const bool fits = w->packet_bytes >= IEC61937_AC3_BURST_BYTES;
       size_t frames = size / w->ac3_frame_size;
       size_t at     = 0;
+      bool submitted_payload = false;
 
-      /* A busy full-size packet can wait with just the encoded frame. */
+      /* Keep the encoded frame until the first packet can take its payload. */
       if (w->ac3_pending_frame_bytes)
       {
          wdmks_packet_t *p = &w->packets[w->next];
@@ -3076,14 +3077,22 @@ static ssize_t wdmks_write(void *data, const void *buf, size_t size)
          size_t b;
          if (!wdmks_packet_writable(w, p))
             return retro_atomic_load_acquire_int(&w->dead) ? -1 : 0;
-         b = iec61937_wrap_ac3(frame, w->ac3_pending_frame_bytes, 0,
-               p->data, IEC61937_AC3_BURST_BYTES);
+         b = iec61937_burst(IEC61937_AC3, frame, w->ac3_pending_frame_bytes, true,
+               fits ? IEC61937_AC3_BURST_BYTES : w->packet_bytes, p->data, w->packet_bytes);
          if (!b)
             return wdmks_ac3_write_error(w, 0);
          if (!wdmks_packet_submit(w, p, b))
             return -1;
          w->next = (w->next + 1) % WDMKS_PACKETS;
          w->ac3_pending_frame_bytes = 0;
+         if (!fits)
+         {
+            /* Only padding remains. Resume it through the short-write path. */
+            submitted_payload = true;
+            w->ac3_packed_bytes = 0;
+            w->ac3_burst_at = b;
+            w->ac3_burst_len = IEC61937_AC3_BURST_BYTES;
+         }
       }
 
       /* A burst the pin took only part of last time goes first, and
@@ -3099,7 +3108,7 @@ static ssize_t wdmks_write(void *data, const void *buf, size_t size)
                w->ac3_packed_bytes > w->ac3_burst_at
                   ? w->ac3_packed_bytes - w->ac3_burst_at : 0);
          if (sent < 0)
-            return -1;
+            return submitted_payload && !retro_atomic_load_acquire_int(&w->dead) ? 0 : -1;
          w->ac3_burst_at += (size_t)sent;
          if (w->ac3_burst_at < w->ac3_burst_len)
             return retro_atomic_load_acquire_int(&w->dead) ? -1 : 0;
@@ -3143,7 +3152,7 @@ static ssize_t wdmks_write(void *data, const void *buf, size_t size)
             w->ac3_in_frames = 0;
             if (!n || (payload_fits && !direct && retro_atomic_load_acquire_int(&w->dead)))
                return wdmks_ac3_write_error(w, at - take);
-            if (fits && !direct)
+            if (payload_fits && !direct)
             {
                w->ac3_pending_frame_bytes = n;
                return (ssize_t)(at * w->ac3_frame_size);
@@ -3178,8 +3187,7 @@ static ssize_t wdmks_write(void *data, const void *buf, size_t size)
                if (!iec61937_burst(IEC61937_AC3, frame, n, true,
                         w->ac3_packed_bytes, burst, b))
                   return wdmks_ac3_write_error(w, at - take);
-               /* A packet checked above has already had its wait. */
-               written = payload_fits ? 0 : wdmks_write_packets(w, burst, b, packed);
+               written = wdmks_write_packets(w, burst, b, packed);
                if (written < 0)
                   return wdmks_ac3_write_error(w, at - take);
             }
@@ -3605,7 +3613,8 @@ static size_t wdmks_wait_writable(void *data, size_t len)
       if (!avail && p && w->ac3 && !w->ac3_pending_frame_bytes
             && !w->ac3_burst_len)
          avail = (1536 - w->ac3_in_frames - (w->nonblock ? 0 : 1)) * w->ac3_frame_size;
-      else if (avail && w->ac3_pending_frame_bytes && !w->nonblock)
+      else if (avail && w->ac3_pending_frame_bytes && !w->nonblock
+            && w->packet_bytes >= IEC61937_AC3_BURST_BYTES)
          /* The deferred burst takes the first free packet. The last new
           * block can gather all but its final PCM frame without waiting. */
          avail -= w->ac3_frame_size;
