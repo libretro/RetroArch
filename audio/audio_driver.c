@@ -2122,6 +2122,43 @@ static INLINE void audio_scatter_pair_f32(float *dst, const float *src,
             src + 2 * f, 2 * sizeof(float), 2 * sizeof(float), frames - f);
 }
 
+/* A lone extra is resampled as stereo. Load each block before writing
+ * its left channels back to the start of the same allocation. */
+static INLINE void audio_compact_mono_s16(int16_t *samples, size_t frames)
+{
+   size_t f = 0;
+#ifdef __SSE2__
+   if (audio_upmix_simd_enabled && frames >= 16)
+      for (; f + 7 < frames; f += 8)
+      {
+         __m128i a = _mm_loadu_si128((const __m128i*)(samples + 2 * f));
+         __m128i b = _mm_loadu_si128((const __m128i*)(samples + 2 * f + 8));
+         /* Sign extend the low half of each stereo pair before packing. */
+         a = _mm_srai_epi32(_mm_slli_epi32(a, 16), 16);
+         b = _mm_srai_epi32(_mm_slli_epi32(b, 16), 16);
+         _mm_storeu_si128((__m128i*)(samples + f), _mm_packs_epi32(a, b));
+      }
+#endif
+   for (; f < frames; f++)
+      samples[f] = samples[2 * f];
+}
+
+static INLINE void audio_compact_mono_f32(float *samples, size_t frames)
+{
+   size_t f = 0;
+#ifdef __SSE2__
+   if (audio_upmix_simd_enabled && frames >= 16)
+      for (; f + 3 < frames; f += 4)
+      {
+         __m128 a = _mm_loadu_ps(samples + 2 * f);
+         __m128 b = _mm_loadu_ps(samples + 2 * f + 4);
+         _mm_storeu_ps(samples + f, _mm_shuffle_ps(a, b, _MM_SHUFFLE(2, 0, 2, 0)));
+      }
+#endif
+   for (; f < frames; f++)
+      samples[f] = samples[2 * f];
+}
+
 /* The consumer owns its span independently of the producer's recorder. */
 static INLINE struct audio_record_source *audio_driver_extra_source(
       audio_driver_state_t *st)
@@ -2399,6 +2436,8 @@ static void audio_driver_extra_resample(audio_driver_state_t *audio_st,
          if (c1 != c0)
             audio_copy_strided_pair(audio_st->extra.out_i + c0, ch * sizeof(int16_t),
                   audio_st->extra.pair_out_i, 2 * sizeof(int16_t), 2 * sizeof(int16_t), n);
+         else if (ch == 1)
+            audio_compact_mono_s16(audio_st->extra.out_i, n);
          else
             for (f = 0; f < n; f++)
                audio_st->extra.out_i[f * ch + c0] = d.data_out[2 * f];
@@ -2431,6 +2470,8 @@ static void audio_driver_extra_resample(audio_driver_state_t *audio_st,
          if (c1 != c0)
             audio_scatter_pair_f32(audio_st->extra.out_f + c0,
                   audio_st->extra.pair_out, ch, n);
+         else if (ch == 1)
+            audio_compact_mono_f32(audio_st->extra.out_f, n);
          else
             for (f = 0; f < n; f++)
                audio_st->extra.out_f[f * ch + c0] = d.data_out[2 * f];

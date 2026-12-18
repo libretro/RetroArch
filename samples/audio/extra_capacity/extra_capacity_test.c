@@ -2036,6 +2036,40 @@ static void check_float_scatter(void)
          }
 }
 
+static void check_mono_compaction(void)
+{
+   int16_t pcm[2 * 65 + 1], expected_i[2 * 65 + 1];
+   float samples[2 * 65 + 1], expected_f[2 * 65 + 1];
+   unsigned i, n;
+   for (n = 0; n <= 65; n++)
+   {
+      unsigned start = ARRAY_SIZE(pcm) - 2 * n;
+      for (i = 0; i < ARRAY_SIZE(pcm); i++)
+      {
+         pcm[i] = (int16_t)(i * 997 - 32768);
+         samples[i] = (float)i - 63.5f;
+      }
+      if (n)
+      {
+         pcm[start] = INT16_MIN;
+         samples[start] = -0.0f;
+      }
+      if (n > 1)
+         pcm[start + 2] = INT16_MAX;
+      memcpy(expected_i, pcm, sizeof(pcm));
+      memcpy(expected_f, samples, sizeof(samples));
+      for (i = 0; i < n; i++)
+      {
+         expected_i[start + i] = pcm[start + 2 * i];
+         expected_f[start + i] = samples[start + 2 * i];
+      }
+      audio_compact_mono_s16(pcm + start, n);
+      audio_compact_mono_f32(samples + start, n);
+      CHECK(!memcmp(pcm, expected_i, sizeof(pcm)));
+      CHECK(!memcmp(samples, expected_f, sizeof(samples)));
+   }
+}
+
 static void check_sparse_pcm_gather(void)
 {
    int16_t src[11 * 35], dst[2 * 35 + 2];
@@ -2183,6 +2217,7 @@ int main(void)
    check_float_gather();
    check_sparse_float_gather();
    check_sparse_pcm_gather();
+   check_mono_compaction();
    check_float_scatter();
    check_pcm_pair_gather();
 #endif
@@ -2198,6 +2233,7 @@ int main(void)
    check_float_gather();
    check_sparse_float_gather();
    check_sparse_pcm_gather();
+   check_mono_compaction();
    check_float_scatter();
    check_pcm_pair_gather();
 #ifdef __SSE2__
