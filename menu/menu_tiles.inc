@@ -9,6 +9,7 @@ typedef struct menu_tile
    int64_t duration_us;
    uint64_t bytes;
    bool folder, poster, parent, movie, music, archive, image;
+   bool playback_checked;
 } menu_tile_t;
 
 typedef struct menu_tile_sort
@@ -887,6 +888,7 @@ bool menu_tiles_update(struct menu_media_controls *media, unsigned dims, bool bl
    unsigned w = VIDEO_SCALE_W(dims), h = VIDEO_SCALE_H(dims);
    unsigned i, header, unit, capacity, requests = 0;
    unsigned folders[2], folder_count = 0;
+   bool attempted = false;
    unsigned old_rows = tiles.rows;
    unsigned old_row = 0;
    uintptr_t previous_path = tiles.grid ? tiles_path : tiles_return_path;
@@ -1216,6 +1218,7 @@ bool menu_tiles_update(struct menu_media_controls *media, unsigned dims, bool bl
             gfx_thumbnail_reset(&tiles_art[slot]);
          tile->index = start+i;
          strlcpy(tile->name, name, sizeof(tile->name));
+         tile->playback_checked = false;
          tile->duration_us = 0;
          tile->bytes = 0;
          tile->parent = type == FILE_TYPE_PARENT_DIRECTORY;
@@ -1231,6 +1234,33 @@ bool menu_tiles_update(struct menu_media_controls *media, unsigned dims, bool bl
           * by joining the archive filename and member as a directory. */
          tile->poster = !tiles_in_archive && (tile->image || tile->movie
                || (tile->folder && !tile->parent && *name && name[0] != '.'));
+      }
+      if (!tiles_in_archive && (tile->movie || tile->image))
+      {
+         gfx_thumbnail_t *art = &tiles_art[slot];
+         bool selected = start + i == tiles.selected;
+         bool automatic = settings->bools.menu_file_browser_tile_autoplay;
+         bool play = (automatic || selected) && !(selected && tiles.live);
+         if (!play && (art->flags & GFX_THUMB_FLAG_ANIM_ACTIVE))
+         {
+            gfx_thumbnail_reset(art);
+            tile->poster = true;
+            tile->playback_checked = false;
+         }
+         /* Stagger player opens after scrolling. A fullscreen stream
+          * returning to the selected tile already has its own player. */
+         if (play && !tile->playback_checked && !attempted
+               && menu_driver_get_current_time() >= tiles_folder_ready
+               && retro_atomic_load_acquire_int(&art->status) == GFX_THUMBNAIL_STATUS_AVAILABLE)
+         {
+            char full[PATH_MAX_LENGTH];
+            if (fill_pathname_join(full, path, name, sizeof(full)) < sizeof(full))
+               gfx_thumbnail_play_poster(art, full, automatic);
+            tile->playback_checked = true;
+            attempted = true;
+         }
+         if (art->flags & GFX_THUMB_FLAG_ANIM_ACTIVE)
+            gfx_thumbnail_animate(art, menu_driver_get_current_time());
       }
       if (tile->poster && !tile->folder && requests < 2)
       {
@@ -2310,7 +2340,8 @@ bool menu_tiles_frame(video_frame_info_t *info, const font_data_t *font,
          gfx_thumbnail_draw(info->userdata,info->dims,&tiles_art[slot],
                x+size/5,top+size/3,VIDEO_SCALE_PACK(size*3/5,size*5/12),
                GFX_THUMBNAIL_ALIGN_CENTRE,1,1,NULL);
-      if (!live && tile->movie && preview && theme->play_icon && theme->icon_backplate)
+      if (!live && !(art->flags & GFX_THUMB_FLAG_ANIM_ACTIVE)
+            && tile->movie && preview && theme->play_icon && theme->icon_backplate)
       {
          /* Anchor to the fitted poster, including portrait and letterboxed
           * videos. The play icon has a transparent triangle at its centre. */

@@ -99,6 +99,39 @@ static void pix16_pointer_test(struct menu_state *menu_st, const char *fixture)
       menu_st->selection_ptr = 1;
       pix16_populate_entries(pix, NULL, NULL, 0);
       render(menu_st);
+      /* Run the pointer harness with --video-driver glcore and an
+       * animated GIF to exercise both poster and playback in place. */
+      if (native_gpu && image_texture_get_type(fixture) == IMAGE_TYPE_GIF)
+      {
+         settings_t *settings = config_get_ptr();
+         unsigned pass;
+         for (pass = 0; pass < 2; pass++)
+         {
+            settings->bools.menu_file_browser_list_autoplay = pass != 0;
+            settings->bools.menu_file_browser_tile_autoplay = pass == 0;
+            pix16_populate_entries(pix, NULL, NULL, 0);
+            for (i = 0; i < 500; i++)
+            {
+               task_queue_check();
+               render(menu_st);
+               if (pix->preview && pix->preview->ready)
+                  break;
+               retro_sleep(5);
+            }
+            CHECK("full-color preview uses a texture without opening the viewer",
+                  pix->preview && pix->preview->ready && pix16_poster.texture
+                  && !pix->preview->image && !pix->media_active);
+            CHECK("only list autoplay controls the preview player",
+                  !!(pix16_poster.flags & GFX_THUMB_FLAG_ANIM_ACTIVE) == (pass != 0));
+            menu_st->selection_ptr = 0;
+            pix->flags |= PIX16_FLAG_FORCE_REDRAW;
+            render(menu_st);
+            CHECK("changing rows releases preview playback",
+                  !pix->preview && !pix16_poster.anim && !pix16_poster.texture);
+            menu_st->selection_ptr = 1;
+         }
+         return;
+      }
       CHECK("preview waits for scrolling to settle", pix->preview
             && pix->preview->due && !pix->preview->pending);
       for (i = 0; i < pix->hit_count; i++)

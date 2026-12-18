@@ -453,6 +453,9 @@ typedef struct pix16_media_view
    unsigned dims;
    uint8_t flags;
    bool active, available, missing, missing_image;
+   bool preview_fullscreen;
+   pix16_rect_t preview;
+   unsigned preview_dims, aspect;
    char title[NAME_MAX_LENGTH];
 } pix16_media_view_t;
 
@@ -7665,13 +7668,20 @@ static void pix16_j_grid_footer(pix16_t *pix, int y)
 
 /* The image task borrows the path until its main-thread callback.
  * A selection change can detach the request, even during teardown. */
+/* Poster callbacks can arrive after a driver switch. Keep their slot
+ * and metadata alive, as Tiles does, and reset its file identity on exit. */
+static gfx_thumbnail_t pix16_poster;
+static uint64_t pix16_poster_bytes;
+static void pix16_media_publish(pix16_t *pix);
+
 struct pix16_preview
 {
    pix16_t *owner;
    struct texture_image *image;
    size_t bytes;
    retro_time_t due;
-   bool pending;
+   pix16_rect_t box;
+   bool pending, gpu, ready;
    char path[1];
 };
 
@@ -7682,6 +7692,12 @@ static void pix16_preview_drop(pix16_t *pix)
       return;
    pix->preview = NULL;
    p->owner = NULL;
+   if (p->gpu)
+   {
+      gfx_thumbnail_reset(&pix16_poster);
+      if (!pix->media_active)
+         pix16_media_publish(pix);
+   }
    if (p->pending)
       return;
    if (p->image)
@@ -7828,9 +7844,20 @@ static int pix16_browser_panel(pix16_t *pix, int x, int y,
    pix16_fill(pix, x + 7, y + 7, w - 14, h - 48,
          pix->colors[jrpg ? PIX16_C_J_BORDER_LO : PIX16_C_LAVENDER]);
    pix16_fill(pix, x + 8, y + 8, w - 16, h - 50, pix->bg_dark);
-   if (p && p->image)
+   if (p && p->ready)
+   {
+      /* The video driver composites the 16-bit menu over the preview.
+       * Later software draws (dialogs, cursor) still cover the opening. */
+      p->box.x = x + 8 - pix->view_x;
+      p->box.y = y + 8 - pix->view_y;
+      p->box.w = w - 16;
+      p->box.h = h - 50;
+      pix16_fill(pix, x + 8, y + 8, w - 16, h - 50, 0);
+      pix16_media_publish(pix);
+   }
+   else if (p && p->image)
       pix16_preview_blit(pix, p->image, x + 8, y + 8, w - 16, h - 50);
-   else if (p && (p->due || p->pending))
+   else if (p && (p->due || p->pending || p->gpu))
       pix16_text(pix, x + w / 2 - 12, y + h / 2 - 21, "...", gold, 1, 3);
    else
       pix16_wrap(pix, x + 9, y + h / 2 - 30,
@@ -11396,6 +11423,16 @@ static void pix16_media_publish(pix16_t *pix)
          view.flags = pix->previous_picture.flags;
       }
    }
+   if (!view.active && pix->preview && pix->preview->ready)
+   {
+      view.preview = pix->preview->box;
+      view.preview_dims = VIDEO_SCALE_PACK(pix->view_w, pix->view_h);
+      view.preview_fullscreen = pix->wide_cfg && !pix16_content_running();
+      view.texture = pix16_poster.texture;
+      view.dims = pix16_poster.dims;
+      view.flags = pix16_poster.flags;
+      view.aspect = retro_atomic_load_acquire_int(&pix16_poster.display_aspect);
+   }
    pix->media_views[slot] = view;
    for (i = 0; i < 3; i++)
       if (i != slot) retro_atomic_cas_int(&pix->media_states[i], 2, 0);
@@ -11506,6 +11543,102 @@ static void pix16_media_quad(gfx_display_t *display, void *userdata,
          VIDEO_SCALE_PACK(VIDEO_SCALE_W(dims), height), dims, color, NULL);
 }
 
+static void pix16_preview_update(pix16_t *pix)
+{
+   struct pix16_preview *p = pix->preview;
+   retro_time_t now = menu_driver_get_current_time();
+   video_driver_state_t *video = video_state_get_ptr();
+   if (!p)
+      return;
+   if (p->due && now >= p->due)
+   {
+      p->due = 0;
+      if (!pix->fmt_565 && disp_get_ptr()->dispctx && disp_get_ptr()->dispctx->draw
+            && video->poke && video->poke->load_texture)
+      {
+         p->gpu = true;
+         pix16_poster_bytes = 0;
+         gfx_thumbnail_request_poster(p->path, &pix16_poster, NULL, &pix16_poster_bytes);
+      }
+      else
+         p->pending = task_push_image_load_ex(p->path, TASK_IMAGE_LOAD_BORROW_PATHS,
+               0, 192, pix16_preview_done, p);
+      pix->flags |= PIX16_FLAG_FORCE_REDRAW;
+   }
+   if (p->gpu)
+   {
+      int status = retro_atomic_load_acquire_int(&pix16_poster.status);
+      if (gfx_thumbnail_reset_if_orphaned(&pix16_poster))
+      {
+         p->due = now + 120000;
+         return;
+      }
+      if (!p->ready && status == GFX_THUMBNAIL_STATUS_AVAILABLE
+            && !(pix16_poster.flags & GFX_THUMB_FLAG_ANIM_ACTIVE)
+            && config_get_ptr()->bools.menu_file_browser_list_autoplay)
+         gfx_thumbnail_play_poster(&pix16_poster, p->path, false);
+      if (status == GFX_THUMBNAIL_STATUS_MISSING)
+      {
+         gfx_thumbnail_reset(&pix16_poster);
+         p->gpu = false;
+         pix->flags |= PIX16_FLAG_FORCE_REDRAW;
+      }
+      if (pix16_poster.flags & GFX_THUMB_FLAG_ANIM_ACTIVE)
+      {
+         gfx_thumbnail_animate(&pix16_poster, now);
+         if (p->box.w)
+            pix16_media_publish(pix);
+      }
+      /* Starting playback may replace the poster surface. Wait for
+       * its first texture before opening the software panel. */
+      if (!p->ready && status == GFX_THUMBNAIL_STATUS_AVAILABLE && pix16_poster.texture)
+      {
+         p->ready = true;
+         p->bytes = pix16_poster_bytes;
+         pix->flags |= PIX16_FLAG_FORCE_REDRAW;
+      }
+   }
+}
+
+static void pix16_preview_frame(const pix16_media_view_t *view, video_frame_info_t *info)
+{
+   video_driver_state_t *video = video_state_get_ptr();
+   gfx_display_t *display = disp_get_ptr();
+   struct video_viewport vp = {0};
+   gfx_thumbnail_t image;
+   unsigned dims = info->dims;
+   float sx, sy, x, y;
+   unsigned box;
+   float black[16] = {0,0,0,1, 0,0,0,1, 0,0,0,1, 0,0,0,1};
+   if (!view->preview.w || !view->texture || !display->dispctx)
+      return;
+   if (!view->preview_fullscreen && video->current_video && video->current_video->viewport_info)
+      video->current_video->viewport_info(video->data, &vp);
+   if (!vp.dims)
+      vp.dims = dims;
+   sx = (float)VIDEO_SCALE_W(vp.dims) / VIDEO_SCALE_W(view->preview_dims);
+   sy = (float)VIDEO_SCALE_H(vp.dims) / VIDEO_SCALE_H(view->preview_dims);
+   x = VIDEO_POS_X(vp.pos) + view->preview.x * sx;
+   y = VIDEO_POS_Y(vp.pos) + view->preview.y * sy;
+   box = VIDEO_SCALE_PACK((unsigned)(view->preview.w * sx), (unsigned)(view->preview.h * sy));
+   gfx_thumbnail_init_blank(&image);
+   image.texture = view->texture;
+   image.dims = view->dims;
+   image.flags = view->flags;
+   image.alpha = 1.0f;
+   retro_atomic_store_release_int(&image.display_aspect, view->aspect);
+   retro_atomic_store_release_int(&image.status, GFX_THUMBNAIL_STATUS_AVAILABLE);
+   if (video->current_video && video->current_video->set_viewport)
+      video->current_video->set_viewport(video->data, dims, true, false);
+   if (display->dispctx->blend_begin) display->dispctx->blend_begin(info->userdata);
+   gfx_display_draw_quad(display, info->userdata, dims, (int)x, (int)y, box, dims, black, NULL);
+   gfx_thumbnail_draw(info->userdata, dims, &image, x, y, box,
+         GFX_THUMBNAIL_ALIGN_CENTRE, 1.0f, 1.0f, NULL);
+   if (display->dispctx->blend_end) display->dispctx->blend_end(info->userdata);
+   if (video->current_video && video->current_video->set_viewport)
+      video->current_video->set_viewport(video->data, dims, false, true);
+}
+
 static bool pix16_media_frame(pix16_t *pix, video_frame_info_t *info)
 {
    gfx_display_t *display = disp_get_ptr();
@@ -11522,7 +11655,11 @@ static bool pix16_media_frame(pix16_t *pix, video_frame_info_t *info)
          retro_atomic_store_release_int(&pix->media_states[i], 0);
          break;
       }
-   if (!view->active) return false;
+   if (!view->active)
+   {
+      pix16_preview_frame(view, info);
+      return false;
+   }
    menu_media_controls_frame(&pix->media);
    if (view->missing) menu_driver_media_startup_ready(menu_driver_media_startup_token());
    if (!display->dispctx) return true;
@@ -11711,6 +11848,7 @@ static void pix16_render(void *data, unsigned dims, bool is_idle)
             &pix->media_image, &pix->media_secondary))
    {
       /* Tiles draw directly behind the cached software menu texture. */
+      pix16_preview_reset(pix);
       pix->tiles_active = true;
       pix16_media_clear_browser(pix);
       return;
@@ -11723,6 +11861,7 @@ static void pix16_render(void *data, unsigned dims, bool is_idle)
    pix16_media_update(pix, dims);
    if (pix->media_active)
    {
+      pix16_preview_reset(pix);
       if (pix->media_wait_image) return;
       pix16_apply_size(pix);
       pix->view_x = pix->view_y = 0;
@@ -11936,15 +12075,7 @@ static void pix16_render(void *data, unsigned dims, bool is_idle)
       pix->flags |= PIX16_FLAG_FORCE_REDRAW;
    }
 
-   if (pix->preview && pix->preview->due
-         && menu_driver_get_current_time() >= pix->preview->due)
-   {
-      struct pix16_preview *p = pix->preview;
-      p->due = 0;
-      p->pending = task_push_image_load_ex(p->path, TASK_IMAGE_LOAD_BORROW_PATHS,
-            0, 192, pix16_preview_done, p);
-      pix->flags |= PIX16_FLAG_FORCE_REDRAW;
-   }
+   pix16_preview_update(pix);
    if (!(pix->flags & PIX16_FLAG_FORCE_REDRAW))
    {
       if (MENU_ENTRIES_NEEDS_REFRESH(menu_st))
@@ -12399,6 +12530,7 @@ static void *pix16_init(void **userdata, bool video_is_threaded)
       pix->boot_enabled = settings && settings->bools.menu_pix16_boot_screen;
       pix16_load_settings(pix);
    }
+   gfx_thumbnail_init_blank(&pix16_poster);
    gfx_thumbnail_init_blank(&pix->previous_picture);
    gfx_thumbnail_init_blank(&pix->media_image);
    gfx_thumbnail_init_blank(&pix->media_secondary);
@@ -12539,6 +12671,7 @@ static void pix16_context_destroy(void *data)
 {
    pix16_t *pix = (pix16_t*)data;
    if (!pix) return;
+   pix16_preview_reset(pix);
    menu_media_icons_free(&pix->media);
    pix16_media_close(pix, true);
    pix->media_blank = false;

@@ -1430,7 +1430,7 @@ void gfx_anim_preview_audio_begin(gfx_anim_preview_t *p)
    const uint8_t *base = NULL;
    size_t blen = 0, prime_hi;
 
-   if (!p || p->paused || p->seeking || !p->stream || !p->path || !*p->path)
+   if (!p || p->silent || p->paused || p->seeking || !p->stream || !p->path || !*p->path)
       return;
    if (   !image_type_is_movie(p->type)
        || !config_get_ptr()->bools.menu_thumbnail_preview_audio)

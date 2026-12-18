@@ -128,6 +128,7 @@ typedef struct gfx_anim_preview
    size_t audio_tell;   /* the decoder's position at the last feed */
    int    audio_slot;
    bool   paused;               /* main-thread media transport state */
+   bool   silent;               /* background tile, no mixer voice */
    bool   playback_started;     /* playback sink ready, main thread */
    bool   clock_initialized;
    bool   clock_audio;

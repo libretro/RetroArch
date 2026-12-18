@@ -2448,6 +2448,22 @@ static void gfx_thumbnail_folder_done(retro_task_t *task,
    free(tag);
 }
 
+void gfx_thumbnail_play_poster(gfx_thumbnail_t *thumbnail, const char *path,
+      bool silent)
+{
+   enum image_type_enum type = image_texture_get_type(path);
+   if ((!image_type_is_movie(type) && type != IMAGE_TYPE_GIF
+            && type != IMAGE_TYPE_WEBP && type != IMAGE_TYPE_PNG)
+         || GFX_THUMB_STATUS_LOAD(&thumbnail->status) != GFX_THUMBNAIL_STATUS_AVAILABLE
+         || !gfx_thumbnail_has_file(thumbnail, path) || thumbnail->anim)
+      return;
+   gfx_thumbnail_anim_open(thumbnail, path);
+   if (thumbnail->anim_sess)
+      ((gfx_anim_preview_t*)thumbnail->anim_sess)->silent = silent;
+   if (thumbnail->anim_player)
+      gfx_surface_player_set_cap((gfx_surface_player_t*)thumbnail->anim_player, 192);
+}
+
 void gfx_thumbnail_request_poster(const char *path, gfx_thumbnail_t *thumbnail,
       int64_t *duration_us, uint64_t *bytes)
 {
