@@ -46,6 +46,7 @@ SOURCES := gfx_thumbnail_preview_test.c \
            $(REPO_ROOT)/gfx/gfx_media.c \
            stubs_retroarch.c music_player_stubs.c \
            $(REPO_ROOT)/libretro-common/audio/audio_mixer.c \
+           $(LIBRETRO_COMM_DIR)/audio/audio_mix.c \
            $(LIBRETRO_COMM_DIR)/audio/resampler/audio_resampler.c \
  $(LIBRETRO_COMM_DIR)/audio/resampler/audio_resampler_int16.c \
            $(LIBRETRO_COMM_DIR)/audio/resampler/drivers/sinc_resampler.c \
@@ -83,6 +84,13 @@ SOURCES := gfx_thumbnail_preview_test.c \
            $(LIBRETRO_COMM_DIR)/formats/webm/rwebm.c \
            $(LIBRETRO_COMM_DIR)/formats/webm/rwebm_video.c \
            $(LIBRETRO_COMM_DIR)/lists/string_list.c \
+           $(LIBRETRO_COMM_DIR)/lists/dir_list.c \
+           $(LIBRETRO_COMM_DIR)/file/retro_dirent.c \
+           $(LIBRETRO_COMM_DIR)/formats/image_texture_scale.c \
+           $(LIBRETRO_COMM_DIR)/gfx/scaler/pixconv.c \
+           $(LIBRETRO_COMM_DIR)/gfx/scaler/scaler.c \
+           $(LIBRETRO_COMM_DIR)/gfx/scaler/scaler_filter.c \
+           $(LIBRETRO_COMM_DIR)/gfx/scaler/scaler_int.c \
            $(LIBRETRO_COMM_DIR)/memmap/memmap.c \
            $(LIBRETRO_COMM_DIR)/memmap/memalign.c \
            $(LIBRETRO_COMM_DIR)/memory/mem_stats.c \
@@ -122,6 +130,7 @@ OBJS := $(call sample_objs,$(SOURCES:.c=.o))
 # walked off the committed head).
 DECODE_SOURCES := preview_audio_decode_test.c \
            $(REPO_ROOT)/libretro-common/audio/audio_mixer.c \
+           $(LIBRETRO_COMM_DIR)/audio/audio_mix.c \
            $(LIBRETRO_COMM_DIR)/audio/resampler/audio_resampler.c \
            $(LIBRETRO_COMM_DIR)/audio/resampler/audio_resampler_int16.c \
            $(LIBRETRO_COMM_DIR)/audio/resampler/drivers/sinc_resampler.c \

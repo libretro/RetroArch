@@ -4113,7 +4113,10 @@ jobs:
           ffmpeg -v error -y -f lavfi \
              -i 'testsrc2=size=1280x720:rate=1,noise=alls=100:allf=t+u:all_seed=10' \
              -t 3 -c:v libx264 -preset ultrafast -qp 0 -pix_fmt yuv420p \
-             -moov_size 16777216 fixtures/packet_span/large.mp4
+             fixtures/packet_span/seed.mp4
+          # the 16 MiB ahead of the media is placed, not left to ffmpeg
+          python3 mkfixtures.py --packet-span fixtures/packet_span/seed.mp4 \
+             fixtures/packet_span/large.mp4
           for bin in gfx_thumbnail_preview_test gfx_thumbnail_preview_test_threaded; do
              ASAN_OPTIONS=detect_leaks=1 MP4_PACKET_SPAN=1 timeout 120 \
                 ./$bin fixtures/packet_span/large.mp4

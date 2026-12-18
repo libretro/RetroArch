@@ -7321,8 +7321,10 @@ static void audio_driver_flush_view(audio_driver_state_t *audio_st,
             {
                /* Only direct float lends can leave a carry. The mute
                 * starts at frame zero for either PCM destination. */
-               audio_muted_mix_t block = { mix, muted };
+               audio_muted_mix_t block;
                int16_t *pcm = audio_st->output_samples_int16;
+               block.mix   = mix;
+               block.muted = muted;
                if (narrow_late)
                   w = audio_driver_stage_write(audio_st, audio,
                         audio_stage_narrow_muted, &block, out, fb, (uint8_t*)pcm, true);

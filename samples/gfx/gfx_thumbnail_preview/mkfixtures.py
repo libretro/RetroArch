@@ -223,6 +223,40 @@ def leading_padded(src, dst, target):
     os.unlink(dst + '.fs.mp4')
 
 
+def sample_table(buf, start, end, out):
+    """Every stsz size and chunk offset under @start..@end"""
+    for (pos, sz, typ, hdr) in parse(buf, start, end):
+        body = buf[pos + hdr:pos + sz]
+        if typ == b'stsz':
+            n = struct.unpack('>I', body[8:12])[0]
+            fixed = struct.unpack('>I', body[4:8])[0]
+            out['sizes'] += [fixed] * n if fixed else \
+                list(struct.unpack('>%dI' % n, body[12:12 + 4 * n]))
+        elif typ in (b'stco', b'co64'):
+            n = struct.unpack('>I', body[4:8])[0]
+            fmt = '>%d%s' % (n, 'I' if typ == b'stco' else 'Q')
+            out['offsets'] += list(struct.unpack(
+                fmt, body[8:8 + struct.calcsize(fmt)]))
+        elif typ in CONTAINERS:
+            sample_table(buf, pos + hdr, pos + sz, out)
+    return out
+
+
+def packet_span(src, dst, gap=16 * 1024 * 1024, keep=4 * 1024 * 1024,
+                budget=512 * 1024):
+    """Leading moov, the media past @gap: the first packet lies beyond
+    the window the preview keeps, and is larger than one feed."""
+    leading_padded(src, dst, os.path.getsize(src) + gap)
+    head = open(dst, 'rb').read(64 * 1024)
+    t = sample_table(head, 0, len(head), {'sizes': [], 'offsets': []})
+    if not t['offsets'] or min(t['offsets']) <= keep \
+          or max(t['sizes']) <= budget:
+        raise SystemExit('%s: first chunk at %s, largest sample %s: '
+                         'not a large distant packet'
+                         % (dst, min(t['offsets'] or [0]),
+                            max(t['sizes'] or [0])))
+
+
 def anim_webp(dst, secs, w, h, fps):
     """Lossless animated WebP, one ANMF per frame.  Lossless so the
     frames are large (hundreds of KB at 720p): the windowed-open test
@@ -578,4 +612,7 @@ def main():
 
 
 if __name__ == '__main__':
-    main()
+    if len(sys.argv) == 4 and sys.argv[1] == '--packet-span':
+        packet_span(sys.argv[2], sys.argv[3])
+    else:
+        main()

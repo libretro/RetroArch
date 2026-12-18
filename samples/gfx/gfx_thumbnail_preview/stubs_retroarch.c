@@ -15,6 +15,7 @@
 #include <sys/stat.h>
 
 #include <formats/image.h>
+#include <formats/rpdf.h>
 
 #include "../../../gfx/video_defines.h"
 
@@ -551,3 +552,22 @@ bool video_thread_lend_get(int idx, void **mem, size_t *pitch)
 
 bool playlist_thumbnail_match_with_filename(void *playlist)
 { (void)playlist; return false; }
+
+/* The thumbnail's PDF and image-task paths, which the harness never
+ * reaches: no PDF opens, no task is made, and a task carries no image
+ * source, as the real functions report for each. */
+void RARCH_LOG(const char *fmt, ...) { (void)fmt; }
+rpdf_t *rpdf_open(const char *path) { (void)path; return NULL; }
+void rpdf_close(rpdf_t *pdf) { (void)pdf; }
+unsigned rpdf_pages(const rpdf_t *pdf) { (void)pdf; return 0; }
+unsigned rpdf_chapter_step(const rpdf_t *p, unsigned page, int next)
+{ (void)p; (void)next; return page; }
+uint32_t *rpdf_render(const rpdf_t *pdf, unsigned page, int *w, int *h)
+{ (void)pdf; (void)page; (void)w; (void)h; return NULL; }
+uint32_t *rpdf_render_view(const rpdf_t *pdf, unsigned page,
+      unsigned zoom, int *w, int *h)
+{ (void)pdf; (void)page; (void)zoom; (void)w; (void)h; return NULL; }
+void *task_init(void) { return NULL; }
+bool task_queue_push(void *t) { (void)t; return false; }
+uint8_t task_get_flags(void *t) { (void)t; return 0; }
+size_t task_image_source_size(void *t) { (void)t; return 0; }

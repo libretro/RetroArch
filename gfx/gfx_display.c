@@ -1006,6 +1006,7 @@ static void gfx_display_effects_make(gfx_display_ctx_driver_t *dispctx,
 
 /* An effect, drawn with the program the driver made of it: over the
  * background's draw state, with the effect's own geometry */
+#ifdef HAVE_SHADERPIPELINE
 /* Borrow the immutable light strip from its owning ribbon mesh. A separate
  * identity lets drivers retain this view on the GPU; no geometry is copied.
  * It is submitted synchronously and never outlives the source mesh. */
@@ -1056,6 +1057,7 @@ static void gfx_display_ribbon_draw_dust(gfx_display_t *p_disp,
    p_disp->effect_mesh = mesh;
    p_disp->effect_vertices = mesh->vertex_count;
 }
+#endif
 
 static void gfx_display_mesh_draw_effect(gfx_display_t *p_disp,
       gfx_display_ctx_driver_t *dispctx, void *userdata,
