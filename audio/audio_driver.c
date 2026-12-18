@@ -6017,6 +6017,44 @@ static AUDIO_NEON_TARGET unsigned audio_driver_clamp_neon(float *buf, const floa
 }
 #endif
 
+/* Clip only after the ratio decision. Resampling and voice mixing
+ * must see the original amplitude of each front channel. */
+static AUDIO_SIMD_BASE void audio_driver_gather_clamp(float *dst, const float *src,
+      unsigned stride, size_t frames, float gain)
+{
+   size_t f = 0;
+#ifdef __SSE2__
+   if (audio_upmix_simd_enabled && audio_clamp_simd_enabled)
+   {
+      const __m128 scale = _mm_set1_ps(gain);
+      for (; f + 1 < frames; f += 2, src += 2 * stride)
+      {
+         __m128 x = _mm_loadl_pi(_mm_setzero_ps(), (const __m64*)src);
+         __m128i bits, magnitude, nan;
+         x = _mm_loadh_pi(x, (const __m64*)(src + stride));
+         bits = _mm_castps_si128(gain == 1.0f ? x : _mm_mul_ps(x, scale));
+         magnitude = _mm_and_si128(bits, _mm_set1_epi32(INT32_MAX));
+         nan = _mm_cmpgt_epi32(magnitude, _mm_set1_epi32(0x7f800000));
+         x = _mm_castsi128_ps(_mm_andnot_si128(nan, bits));
+         x = _mm_min_ps(x, _mm_set1_ps(1.0f));
+         _mm_storeu_ps(dst + 2 * f, _mm_max_ps(x, _mm_set1_ps(-1.0f)));
+      }
+   }
+#endif
+   for (; f < frames; f++, src += stride)
+   {
+      unsigned k;
+      for (k = 0; k < 2; k++)
+      {
+         float v = gain == 1.0f ? src[k] : src[k] * gain;
+         uint32_t bits;
+         memcpy(&bits, &v, sizeof(bits));
+         dst[2 * f + k] = (bits & 0x7fffffffu) > 0x7f800000u ? 0.0f :
+               (v > 1.0f ? 1.0f : v < -1.0f ? -1.0f : v);
+      }
+   }
+}
+
 /* Copy or sanitize in place without modifying borrowed core/ring input. */
 static AUDIO_SIMD_BASE void audio_driver_copy_clamp(float *buf, const float *input,
       unsigned total_samples)
@@ -6538,23 +6576,28 @@ static void audio_driver_write_identity_s16(audio_driver_state_t *audio_st,
  * a writable destination. The caller supplies it when finishing. */
 static size_t audio_driver_flush_produce(audio_driver_state_t *audio_st,
       struct resampler_data *src_data, const void *in_all,
-      const int16_t *s16_in, unsigned s16_stride, float gain,
+      const int16_t *s16_in, unsigned input_stride, float gain,
       size_t in_off, size_t in_now, float *out_f,
       bool bypass, uint32_t aflags, bool *sanitized, const float **view)
 {
    /* The deferred int16 bypass has no float input to advance. */
-   src_data->data_in      = in_all ? (const float*)in_all + in_off * 2 : NULL;
+   src_data->data_in      = in_all ? (const float*)in_all + in_off * input_stride : NULL;
    src_data->input_frames = in_now;
    src_data->data_out     = out_f;
    *sanitized             = false;
    if (bypass)
    {
-      if (s16_in && s16_stride > 2)
+      if (!s16_in && input_stride > 2)
+      {
+         audio_driver_gather_clamp(out_f, src_data->data_in, input_stride, in_now, gain);
+         *sanitized = true;
+      }
+      else if (s16_in && input_stride > 2)
       {
          /* Gather and widen borrowed fronts directly into this span.
           * Amplified samples go through the normal post-mix clamp. */
-         audio_gather_pcm_gain_f32(out_f, s16_in + in_off * s16_stride,
-               s16_stride, 1, in_now, gain);
+         audio_gather_pcm_gain_f32(out_f, s16_in + in_off * input_stride,
+               input_stride, 1, in_now, gain);
          *sanitized = gain >= -1.0f && gain <= 1.0f;
       }
       else if (s16_in)
@@ -6862,7 +6905,7 @@ static void audio_driver_flush_view(audio_driver_state_t *audio_st,
 {
    struct resampler_data src_data;
    const int16_t *s16_in          = NULL;
-   unsigned s16_stride            = 2;
+   unsigned input_stride            = 2;
    void    *lend                  = NULL;
    /* a stereo int16 device the lend missed: narrowed into its spans */
    bool     narrow_late           = false;
@@ -7442,24 +7485,25 @@ static void audio_driver_flush_view(audio_driver_state_t *audio_st,
          s16_in                      = (const int16_t*)data;
          src_data.data_in            = NULL;
       }
-#ifdef AUDIO_MIX_HAVE_AVX2_TARGET
-      /* Hold float gain for the output span only when clipping can
-       * follow immediately. Strided fronts can apply gain while gathering
-       * into input_data, avoiding a separate stereo staging pass. */
-      else if (is_float && !view && audio_volume_gain != 1.0f && !synth_on
-            && (aflags & AUDIO_FLAG_USE_FLOAT) && audio_driver_scale_clamp
+      /* Delay gathering until the ratio is known. Only bypass output
+       * can combine the gather, gain and final clip in one pass. */
+      else if (is_float && !synth_on && (aflags & AUDIO_FLAG_USE_FLOAT)
 #ifdef HAVE_DSP_FILTER
             && !dsp
 #endif
 #ifdef HAVE_AUDIOMIXER
             && !(aflags & AUDIO_FLAG_MIXER_ACTIVE)
 #endif
-            )
-      {
-         output_gain = audio_volume_gain;
-         src_data.data_in = (const float*)data;
-      }
+            && ((view && view->stride > 2)
+#ifdef AUDIO_MIX_HAVE_AVX2_TARGET
+               || (!view && audio_volume_gain != 1.0f && audio_driver_scale_clamp)
 #endif
+               ))
+      {
+         src_data.data_in = view ? (const float*)view->src : (const float*)data;
+         input_stride = view ? view->stride : 2;
+         output_gain = audio_volume_gain;
+      }
       else if (!copy_input)
          src_data.data_in            = (const float*)data;
       else
@@ -7654,7 +7698,7 @@ static void audio_driver_flush_view(audio_driver_state_t *audio_st,
       if (s16_in && view && (aflags & AUDIO_FLAG_USE_FLOAT))
       {
          s16_in = (const int16_t*)view->src;
-         s16_stride = view->stride;
+         input_stride = view->stride;
       }
       else
          audio_driver_front_make(audio_st, s16_in, src_data.input_frames, view);
@@ -7678,7 +7722,15 @@ static void audio_driver_flush_view(audio_driver_state_t *audio_st,
                && audio_st->resampler_data_int16)
             audio_st->resampler_int16_reset(audio_st->resampler_data_int16);
       }
-      if (s16_in)
+      if (input_stride > 2)
+      {
+         audio_driver_front_float(audio_st->input_data, view, src_data.input_frames,
+               output_gain, NULL);
+         src_data.data_in = audio_st->input_data;
+         input_stride = 2;
+         output_gain = 1.0f;
+      }
+      else if (s16_in)
       {
          /* The conversion the deferral held back. */
          audio_driver_flush_to_float(audio_st, s16_in,
@@ -7754,7 +7806,7 @@ static void audio_driver_flush_view(audio_driver_state_t *audio_st,
       if (bypass && !s16_in && in_total <= samples / 2
             && (!dev_float || staged_float)
             && data != audio_st->input_data
-            && (in_all == audio_st->input_data || output_gain != 1.0f))
+            && (in_all == audio_st->input_data || output_gain != 1.0f || input_stride > 2))
          own = audio_st->input_data;
 
       AUDIO_FLAGS_SET(audio_st, AUDIO_FLAG_WROTE);
@@ -7819,7 +7871,7 @@ static void audio_driver_flush_view(audio_driver_state_t *audio_st,
             {
                const float *made = own + carry * 2;
                out += audio_driver_flush_produce(audio_st, &src_data, in_all,
-                     s16_in, s16_stride, output_gain, in_done, rest, own + carry * 2,
+                     s16_in, input_stride, output_gain, in_done, rest, own + carry * 2,
                      bypass, aflags, &sanitized,
                      (!dev_float && !carry) ? &made : NULL);
                if (made != own + carry * 2 &&
@@ -7912,7 +7964,7 @@ static void audio_driver_flush_view(audio_driver_state_t *audio_st,
          {
             /* Straight into the span, as much input as is sure to fit */
             out = audio_driver_flush_produce(audio_st, &src_data, in_all,
-                  s16_in, s16_stride, output_gain, in_done, fits, (float*)lend + filled * 2,
+                  s16_in, input_stride, output_gain, in_done, fits, (float*)lend + filled * 2,
                   bypass, aflags, &sanitized, NULL);
             audio_driver_flush_finish(audio_st, (float*)lend + filled * 2,
                   out, sanitized, aflags);
@@ -7930,7 +7982,7 @@ static void audio_driver_flush_view(audio_driver_state_t *audio_st,
             if (in_now > rest)
                in_now = rest;
             out = audio_driver_flush_produce(audio_st, &src_data, in_all,
-                  s16_in, s16_stride, output_gain, in_done, in_now, own,
+                  s16_in, input_stride, output_gain, in_done, in_now, own,
                   bypass, aflags, &sanitized, NULL);
             audio_driver_flush_finish(audio_st, own, out, sanitized, aflags);
             in_done += in_now;

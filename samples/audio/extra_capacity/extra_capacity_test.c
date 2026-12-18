@@ -2528,6 +2528,36 @@ static void check_float_gather(void)
          }
 }
 
+static void check_wide_front_clamp(void)
+{
+   static const uint32_t special[] = {0x7fc12345, 0xffc12345, 0x7f800000,
+      0xff800000, 0x80000000, 0, 0x3f800001, 0xbf800001};
+   static const float gains[] = {1.0f, 0.375f, 2.0f, 0.0f};
+   float wide[17 * 11], expected[34], actual[35];
+   bool saved = audio_clamp_simd_enabled;
+   unsigned ch, g, n, i;
+   audio_clamp_simd_enabled = audio_upmix_simd_enabled;
+   for (i = 0; i < ARRAY_SIZE(wide); i++)
+      wide[i] = ((int)i - 77) / 61.0f;
+   for (ch = 3; ch <= 11; ch++)
+   {
+      for (i = 0; i < ARRAY_SIZE(special); i++)
+         memcpy(wide + i * ch + i % 2, special + i, sizeof(float));
+      for (g = 0; g < ARRAY_SIZE(gains); g++)
+         for (n = 0; n <= 17; n++)
+         {
+            for (i = 0; i < n * 2; i++)
+               expected[i] = wide[i / 2 * ch + i % 2] * gains[g];
+            audio_driver_copy_clamp(expected, expected, n * 2);
+            actual[n * 2] = 9.0f;
+            audio_driver_gather_clamp(actual, wide, ch, n, gains[g]);
+            CHECK(!memcmp(actual, expected, n * 2 * sizeof(float)));
+            CHECK(actual[n * 2] == 9.0f);
+         }
+   }
+   audio_clamp_simd_enabled = saved;
+}
+
 static void check_float_front_view(void)
 {
    const float gains[] = {0.0f, 0.375f, 1.0f, 1.125f};
@@ -2612,10 +2642,12 @@ int main(void)
 #endif
    check_front_view();
    check_float_front_view();
+   check_wide_front_clamp();
 #ifdef __SSE2__
    audio_upmix_init_simd(RETRO_SIMD_SSE2);
    check_front_view();
    check_float_front_view();
+   check_wide_front_clamp();
 #endif
    check_pcm_float_pairs();
    check_pcm_fronts();
