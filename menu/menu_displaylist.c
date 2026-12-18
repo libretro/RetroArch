@@ -21355,94 +21355,38 @@ static bool menu_displaylist_ctl_internal(
                      switch (setting->type)
                      {
                         case ST_STRING_OPTIONS:
-                           if (special)
                            {
                               char val_d[16];
+                              char val_s[NAME_MAX_LENGTH > 256 ? NAME_MAX_LENGTH : 256];
+                              char orig_val[NAME_MAX_LENGTH];
                               const char *val_d_row;
                               const char *p       = setting->aux.values;
-                              unsigned i          = 0;
+                              size_t capacity     = special ? 256 : NAME_MAX_LENGTH;
+                              unsigned item_type  = special
+                                    ? MENU_SETTING_DROPDOWN_SETTING_STRING_OPTIONS_ITEM_SPECIAL
+                                    : MENU_SETTING_DROPDOWN_SETTING_STRING_OPTIONS_ITEM;
+                              bool has_repr       = !special && setting->actions->repr;
                               bool checked_found  = false;
                               unsigned checked    = 0;
-                              size_t tok_len;
-
-                              snprintf(val_d, sizeof(val_d), "%d", setting->enum_idx);
-                              val_d_row = menu_displaylist_lend_copy(&menu_displaylist_setting_lend, val_d);
-
-                              while (p && *p)
-                              {
-                                 const char *delim = strchr(p, '|');
-                                 char tmp[256];
-                                 char *row = menu_displaylist_lend_room(&menu_displaylist_setting_lend, tmp, sizeof(tmp));
-
-                                 if (delim)
-                                    tok_len = (size_t)(delim - p);
-                                 else
-                                    tok_len = strlen(p);
-
-                                 if (tok_len >= sizeof(tmp))
-                                    tok_len = sizeof(tmp) - 1;
-
-                                 memcpy(row, p, tok_len);
-                                 row[tok_len] = '\0';
-
-                                 menu_displaylist_lend_commit(&menu_displaylist_setting_lend, row, tok_len);
-                                 if (menu_entries_append(info->list,
-                                          row,
-                                          val_d_row,
-                                          MENU_ENUM_LABEL_NO_ITEMS,
-                                          MENU_SETTING_DROPDOWN_SETTING_STRING_OPTIONS_ITEM_SPECIAL, i, 0, NULL))
-                                    count++;
-
-                                 if (!checked_found
-                                       && tok_len == strlen(setting->value.target.string)
-                                       && memcmp(row, setting->value.target.string, tok_len) == 0)
-                                 {
-                                    checked       = i;
-                                    checked_found = true;
-                                 }
-
-                                 i++;
-                                 p = delim ? delim + 1 : NULL;
-                              }
-
-                              if (checked_found)
-                              {
-                                 menu_file_list_cbs_t *cbs = (menu_file_list_cbs_t*)
-                                    info->list->list[checked].actiondata;
-                                 if (cbs)
-                                    cbs->checked        = true;
-                                 menu_st->selection_ptr  = checked;
-                              }
-                           }
-                           else
-                           {
-                              char val_d[16];
-                              const char *val_d_row;
-                              char val_s[NAME_MAX_LENGTH];
-                              char orig_val[NAME_MAX_LENGTH];
-                              const char *values        = setting->aux.values;
-                              const char *p             = values;
-                              unsigned i                = 0;
-                              bool checked_found        = false;
-                              unsigned checked          = 0;
-                              int has_repr              = (setting->actions->repr != NULL);
+                              unsigned i          = 0;
+                              const char *cur;
+                              size_t cur_len;
 
                               snprintf(val_d, sizeof(val_d), "%d", setting->enum_idx);
                               val_d_row = menu_displaylist_lend_copy(&menu_displaylist_setting_lend, val_d);
 
                               if (has_repr)
                                  strlcpy(orig_val, setting->value.target.string, sizeof(orig_val));
+                              cur     = has_repr ? orig_val : setting->value.target.string;
+                              cur_len = cur ? strlen(cur) : 0;
 
-                              while (*p)
+                              while (p && *p)
                               {
-                                 const char *end = p;
-                                 size_t len;
-                                 char *row = menu_displaylist_lend_room(&menu_displaylist_setting_lend, val_s, sizeof(val_s));
-
-                                 while (*end && *end != '|')
-                                    end++;
-
-                                 len = (size_t)(end - p);
+                                 const char *end = strchr(p, '|');
+                                 size_t len      = end ? (size_t)(end - p) : strlen(p);
+                                 size_t row_len;
+                                 char *row       = menu_displaylist_lend_room(
+                                       &menu_displaylist_setting_lend, val_s, capacity);
 
                                  if (has_repr)
                                  {
@@ -21454,54 +21398,31 @@ static bool menu_displaylist_ctl_internal(
                                     else
                                        strlcpy(setting->value.target.string, p, setting->size);
 
-                                    setting->actions->repr(setting,
-                                          row, sizeof(val_s));
-
-                                    menu_displaylist_lend_commit(&menu_displaylist_setting_lend, row, strlen(row));
-                                    if (menu_entries_append(info->list,
-                                             row,
-                                             val_d_row,
-                                             MENU_ENUM_LABEL_NO_ITEMS,
-                                             MENU_SETTING_DROPDOWN_SETTING_STRING_OPTIONS_ITEM,
-                                             i, 0, NULL))
-                                       count++;
+                                    setting->actions->repr(setting, row, capacity);
+                                    row_len = strlen(row);
                                  }
                                  else
                                  {
-                                    if (len < sizeof(val_s))
-                                    {
-                                       memcpy(row, p, len);
-                                       row[len] = '\0';
-                                    }
-                                    else
-                                    {
-                                       memcpy(row, p, sizeof(val_s) - 1);
-                                       row[sizeof(val_s) - 1] = '\0';
-                                    }
-
-                                    menu_displaylist_lend_commit(&menu_displaylist_setting_lend, row, strlen(row));
-                                    if (menu_entries_append(info->list,
-                                             row,
-                                             val_d_row,
-                                             MENU_ENUM_LABEL_NO_ITEMS,
-                                             MENU_SETTING_DROPDOWN_SETTING_STRING_OPTIONS_ITEM,
-                                             i, 0, NULL))
-                                       count++;
+                                    row_len = len < capacity ? len : capacity - 1;
+                                    memcpy(row, p, row_len);
+                                    row[row_len] = '\0';
                                  }
 
-                                 if (!checked_found)
+                                 menu_displaylist_lend_commit(&menu_displaylist_setting_lend, row, row_len);
+                                 if (menu_entries_append(info->list, row, val_d_row,
+                                          MENU_ENUM_LABEL_NO_ITEMS, item_type, i, 0, NULL))
+                                    count++;
+
+                                 /* Special lists match the displayed, possibly truncated token. */
+                                 if (!checked_found && cur && cur_len == (special ? row_len : len)
+                                       && memcmp(p, cur, cur_len) == 0)
                                  {
-                                    const char *cur = has_repr ? orig_val : setting->value.target.string;
-                                    size_t cur_len  = strlen(cur);
-                                    if (cur_len == len && memcmp(p, cur, len) == 0)
-                                    {
-                                       checked       = i;
-                                       checked_found = true;
-                                    }
+                                    checked       = i;
+                                    checked_found = true;
                                  }
 
                                  i++;
-                                 p = *end ? end + 1 : end;
+                                 p = end ? end + 1 : NULL;
                               }
 
                               if (has_repr)
