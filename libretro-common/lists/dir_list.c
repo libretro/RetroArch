@@ -410,11 +410,12 @@ bool dir_list_deinitialize(struct string_list *list)
 }
 
 /* Keep the original filter and index its pipe-separated tokens with
- * one byte each. A single short extension needs no index. */
+ * one byte each plus a shared length mask. A single short extension
+ * needs no index. */
 static size_t dir_list_filter_size(const char *ext, size_t *bytes)
 {
    const char *p;
-   size_t count = 1;
+   size_t count = 2; /* Mask and first token. */
    *bytes = 0;
    if (!ext)
       return 0;
@@ -428,17 +429,30 @@ static size_t dir_list_filter_size(const char *ext, size_t *bytes)
       count++;
    }
    *bytes = (p - ext) + strlen(p) + 1;
-   return count == 1 && *ext && *bytes <= 16 ? 0 : count;
+   return count == 2 && *ext && *bytes <= 16 ? 0 : count;
 }
 
 static void dir_list_filter_index(const char *ext, unsigned char *lengths)
 {
    const char *start = ext;
+   unsigned char *mask = lengths++;
+   *mask = 0;
    for (;; ext++)
    {
+      size_t len;
       if (*ext && *ext != '|')
          continue;
-      *lengths++ = ext - start < 255 ? (unsigned char)(ext - start) : 255;
+      len = ext - start;
+      /* Store the raw length and a leading-dot bit. Reserve 255
+       * for long tokens whose length must be measured on demand. */
+      *lengths++ = len < 127
+            ? (unsigned char)((len << 1) | (*start == '.')) : 255;
+      /* A leading dot is optional. All lengths >= 7 share a bit. */
+      if (len)
+      {
+         len -= *start == '.';
+         *mask |= 1u << (len < 7 ? len : 7);
+      }
       if (!*ext)
          return;
       start = ext + 1;
@@ -453,14 +467,18 @@ static bool dir_list_filter_matches(const char *ext,
       return string_is_equal_noncase(ext + (*ext == '.'), candidate);
 
    len = strlen(candidate);
+   if (!(*lengths++ & (1u << (len < 7 ? len : 7))))
+      return false;
    while (*ext)
    {
-      size_t n = *lengths++;
-      size_t dot = *ext == '.';
-      if (n == 255)
+      unsigned token = *lengths++;
+      size_t n = token >> 1;
+      size_t dot = token & 1;
+      if (token == 255)
       {
          const char *end = strchr(ext, '|');
          n = end ? (size_t)(end - ext) : strlen(ext);
+         dot = *ext == '.';
       }
       /* The old dotted comparison used a 255-byte buffer. */
       if (n && n - dot == (dot && len > 253 ? 253 : len))
