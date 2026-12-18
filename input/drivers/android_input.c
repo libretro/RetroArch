@@ -1155,6 +1155,8 @@ static void android_input_poll_second_touches(android_input_t *android,
 {
    const void *slot;
    const size_t bytes = sizeof(android_second_touch_t);
+   unsigned next = 0;
+   bool placed = false;
    struct android_second_display *second = &android_app->second_display;
    int32_t surface     = retro_atomic_load_acquire_int(&second->bound_surface);
    unsigned window     = (unsigned)
@@ -1178,18 +1180,22 @@ static void android_input_poll_second_touches(android_input_t *android,
          retro_spsc_read_end(&second->touches, bytes))
    {
       const android_second_touch_t *touch = (const android_second_touch_t*)slot;
-      unsigned i;
       unsigned count = android->second_pointer_count;
+      unsigned i = next < count ? next : 0;
       /* Window 0 would map through the main viewport: a clear raced */
       if (!surface || !window || touch->generation != surface)
          continue;
-      for (i = 0; i < count; i++)
-         if (android->second_pointer[i].id == touch->pointer_id)
-            break;
+      /* A move usually visits the fingers in order. Android can reorder
+       * them, so verify the ID and fall back to a search on a miss. */
+      if (count && android->second_pointer[i].id != touch->pointer_id)
+         for (i = 0; i < count; i++)
+            if (android->second_pointer[i].id == touch->pointer_id)
+               break;
       if (!touch->down)
       {
          if (i == count)
             continue;
+         next = i; /* the following finger shifts into this slot */
          android->second_pointer_count--;
          if (i + 1 < count)
             memmove(&android->second_pointer[i],
@@ -1205,8 +1211,13 @@ static void android_input_poll_second_touches(android_input_t *android,
          android->second_pointer_count++;
       }
       android->second_pointer[i].pos = touch->pos;
-      android->second_window         = window;
-      android->second_generation     = generation;
+      next   = i + 1;
+      placed = true;
+   }
+   if (placed)
+   {
+      android->second_window     = window;
+      android->second_generation = generation;
    }
 }
 
