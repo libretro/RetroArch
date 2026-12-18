@@ -453,7 +453,6 @@ typedef struct pix16_media_view
    unsigned dims;
    uint8_t flags;
    bool active, available, missing, missing_image;
-   bool preview_fullscreen;
    pix16_rect_t preview;
    unsigned preview_dims, aspect;
    char title[NAME_MAX_LENGTH];
@@ -11427,7 +11426,6 @@ static void pix16_media_publish(pix16_t *pix)
    {
       view.preview = pix->preview->box;
       view.preview_dims = VIDEO_SCALE_PACK(pix->view_w, pix->view_h);
-      view.preview_fullscreen = pix->wide_cfg && !pix16_content_running();
       view.texture = pix16_poster.texture;
       view.dims = pix16_poster.dims;
       view.flags = pix16_poster.flags;
@@ -11600,7 +11598,18 @@ static void pix16_preview_update(pix16_t *pix)
    }
 }
 
-static void pix16_preview_frame(const pix16_media_view_t *view, video_frame_info_t *info)
+/* The threaded driver applies the runloop's texture enable before
+ * menu_driver_frame. A fullscreen request here would only be queued
+ * for the next frame, where the runloop sets it back to false. */
+static bool pix16_menu_fullscreen(bool wide)
+{
+   video_driver_state_t *video = video_state_get_ptr();
+   return wide && !video_driver_thread_wrapper_active()
+      && !pix16_content_running() && video->poke && video->poke->set_texture_enable;
+}
+
+static void pix16_preview_frame(const pix16_media_view_t *view,
+      video_frame_info_t *info, bool fullscreen)
 {
    video_driver_state_t *video = video_state_get_ptr();
    gfx_display_t *display = disp_get_ptr();
@@ -11612,7 +11621,7 @@ static void pix16_preview_frame(const pix16_media_view_t *view, video_frame_info
    float black[16] = {0,0,0,1, 0,0,0,1, 0,0,0,1, 0,0,0,1};
    if (!view->preview.w || !view->texture || !display->dispctx)
       return;
-   if (!view->preview_fullscreen && video->current_video && video->current_video->viewport_info)
+   if (!fullscreen && video->current_video && video->current_video->viewport_info)
       video->current_video->viewport_info(video->data, &vp);
    if (!vp.dims)
       vp.dims = dims;
@@ -11639,7 +11648,7 @@ static void pix16_preview_frame(const pix16_media_view_t *view, video_frame_info
       video->current_video->set_viewport(video->data, dims, false, true);
 }
 
-static bool pix16_media_frame(pix16_t *pix, video_frame_info_t *info)
+static bool pix16_media_frame(pix16_t *pix, video_frame_info_t *info, bool fullscreen)
 {
    gfx_display_t *display = disp_get_ptr();
    video_driver_state_t *video = video_state_get_ptr();
@@ -11657,7 +11666,7 @@ static bool pix16_media_frame(pix16_t *pix, video_frame_info_t *info)
       }
    if (!view->active)
    {
-      pix16_preview_frame(view, info);
+      pix16_preview_frame(view, info, fullscreen);
       return false;
    }
    menu_media_controls_frame(&pix->media);
@@ -12480,13 +12489,13 @@ static void pix16_frame(void *data, video_frame_info_t *video_info)
 {
    pix16_t *pix                   = (pix16_t*)data;
    video_driver_state_t *video_st = video_state_get_ptr();
-   if (pix && menu_tiles_frame(video_info, pix->media_font, 0, 0, NULL))
+   bool fullscreen;
+   if (!pix || menu_tiles_frame(video_info, pix->media_font, 0, 0, NULL))
       return;
-   if (pix && pix16_media_frame(pix, video_info)) return;
-   /* widescreen with no game: the menu fills the whole screen whatever
-    * the aspect ratio setting is (that one is for the games) */
-   if (     pix && pix->wide_cfg && !pix16_content_running()
-         && video_st->poke && video_st->poke->set_texture_enable)
+   fullscreen = pix16_menu_fullscreen(pix->wide_cfg);
+   if (pix16_media_frame(pix, video_info, fullscreen))
+      return;
+   if (fullscreen)
       video_st->poke->set_texture_enable(video_st->data, true, true);
 }
 

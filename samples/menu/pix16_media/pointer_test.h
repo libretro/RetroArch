@@ -105,6 +105,9 @@ static void pix16_pointer_test(struct menu_state *menu_st, const char *fixture)
       {
          settings_t *settings = config_get_ptr();
          unsigned pass;
+         if (video_driver_thread_wrapper_active())
+            CHECK("threaded widescreen previews follow the menu viewport",
+                  !pix16_menu_fullscreen(true));
          for (pass = 0; pass < 2; pass++)
          {
             settings->bools.menu_file_browser_list_autoplay = pass != 0;
