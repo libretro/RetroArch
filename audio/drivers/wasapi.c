@@ -2785,9 +2785,10 @@ static ssize_t wasapi_write_shared_once(wasapi_t *w, const uint8_t *src, size_t 
    /* This writer also drains the ring, so the same queue fill gives
     * both the packet prefix and the space available for staging. */
    accepted = queued < w->fifo_size ? w->fifo_size - queued : 0;
-   accepted += prefix - prefix % w->frame_size;
-   if (accepted > len)
-      accepted = len;
+   accepted = MIN(accepted, len);
+   /* Each endpoint byte either takes caller data directly or frees a
+    * queued byte for staging. Count both parts of the writable space. */
+   accepted += MIN(space, len - accepted);
    packet = prefix + MIN(accepted, space - prefix);
    frames = (UINT32)(packet / w->frame_size);
    packet = (size_t)frames * w->frame_size;

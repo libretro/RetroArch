@@ -153,15 +153,21 @@ static int shared_lend(IAudioRenderClient *renderer)
    passed = passed && wasapi_write(&w, "ijklmnop", 8) == 4 &&
          !memcmp(period, "abcd", 4) &&
          retro_spsc_read(&w.ring, period, 8) == 8 && !memcmp(period, "efghijkl", 8);
+   /* A queued odd byte combines with three caller bytes at the endpoint.
+    * The entire FIFO is then available for the remaining eight bytes. */
+   retro_spsc_write(&w.ring, "a", 1);
+   passed = passed && wasapi_write_avail(&w) == 11 &&
+         wasapi_write(&w, "bcdefghijkl", 11) == 11 && !memcmp(period, "abcd", 4) &&
+         retro_spsc_read(&w.ring, period, 8) == 8 && !memcmp(period, "efghijkl", 8);
    /* A blocking call can span submissions. Failure on the second one
     * must report the accepted prefix and retain its queued tail. */
    w.flags &= ~WASAPI_FLG_NONBLOCK;
    fail_on_release = 2;
-   passed = passed && wasapi_write(&w, "abcdefghijkl", 12) == 8 &&
-         retro_spsc_read_avail(&w.ring) == 4;
-   passed = passed && wasapi_write(&w, "ijkl", 4) == 4 &&
-         !memcmp(period, "efgh", 4) && retro_spsc_read(&w.ring, period, 4) == 4 &&
-         !memcmp(period, "ijkl", 4);
+   passed = passed && wasapi_write(&w, "abcdefghijklmnop", 16) == 12 &&
+         retro_spsc_read_avail(&w.ring) == 8;
+   passed = passed && wasapi_write(&w, "mnop", 4) == 4 &&
+         !memcmp(period, "efgh", 4) && retro_spsc_read(&w.ring, period, 8) == 8 &&
+         !memcmp(period, "ijklmnop", 8);
    passed = passed && wasapi_write(&w, "mnop", 4) == 4 &&
          !memcmp(period, "mnop", 4) && !retro_spsc_read_avail(&w.ring);
    /* One event and padding snapshot suffice to move a queued period
