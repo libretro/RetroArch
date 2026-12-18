@@ -174,6 +174,12 @@ int rbzip2_step_block(rbzip2_t *bz, const uint8_t **block, size_t *len);
  * On pending or error *dst is NULL and the decoder retains storage. */
 int rbzip2_step_alloc(rbzip2_t *bz, uint8_t **dst, size_t *wrote);
 
+/* As step_alloc, also lending just the appended block on PENDING
+ * until the next decoder call. To abandon accumulation, continue
+ * with step_block instead. It reuses storage from the beginning. */
+int rbzip2_step_alloc_view(rbzip2_t *bz, uint8_t **dst, size_t *wrote,
+      const uint8_t **block, size_t *len);
+
 /**
  * rbzip2_decode_alloc:
  * @dst      : receives the decoded octets, allocated with malloc() and

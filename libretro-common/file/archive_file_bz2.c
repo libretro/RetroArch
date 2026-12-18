@@ -91,22 +91,25 @@ static bool bz2_fill(struct bz2_src *s, uint64_t taken)
    uint64_t to = taken + s->cap;
    if (to > s->size)
       to = s->size;
-   filestream_seek(s->file, (int64_t)s->at, RETRO_VFS_SEEK_POSITION_START);
+   /* The decoder owns the stream from begin through the last block.
+    * Each lend and read has already advanced it to s->at. */
    while (s->at < to)
    {
       size_t at = (size_t)((s->at - s->origin) % s->cap);
       size_t n  = s->cap - at;
+      int64_t got;
       if (n > to - s->at)
          n = (size_t)(to - s->at);
-      if (filestream_read(s->file, s->ring + at, (int64_t)n) != (int64_t)n)
+      got = filestream_read(s->file, s->ring + at, (int64_t)n);
+      if (got <= 0 || (uint64_t)got > n)
          return false;
-      s->at += n;
+      s->at += (uint64_t)got;
    }
    return true;
 }
 
 /* Start the ring at the first unread byte. Preserve any remainder
- * of the loan and rebind the decoder before seeking invalidates it. */
+ * of the loan and rebind the decoder before reading invalidates it. */
 static bool bz2_start_ring(struct bz2_src *s, uint64_t taken)
 {
    size_t cap = 2 * (size_t)ARCHIVE_BZ2_AHEAD;
@@ -140,8 +143,13 @@ static bool bz2_src_begin(struct bz2_src *s, RFILE *file, int64_t size,
    s->file = file;
    s->size = (uint64_t)size;
    s->prefix = NULL;
-   filestream_seek(file, 0, RETRO_VFS_SEEK_POSITION_START);
+   if (filestream_seek(file, 0, RETRO_VFS_SEEK_POSITION_START) < 0)
+      return false;
    got = filestream_view(file, size, &s->prefix);
+   if (got > size || (got > 0 && !s->prefix))
+      return false;
+   if (got <= 0)
+      s->prefix = NULL;
    s->at = got > 0 ? (uint64_t)got : 0;
    if (got != size && got < (int64_t)ARCHIVE_BZ2_AHEAD + 4
          && !bz2_start_ring(s, 0))
@@ -191,73 +199,30 @@ static void bz2_src_free(struct bz2_src *s)
    s->ring = NULL;
 }
 
-/* What every block is handed to by bz2_pass() */
-typedef bool (*bz2_sink_t)(void *ud, const uint8_t *blk, size_t len);
-
-/* The whole stream of @file through @sink; false if it is not one */
-static bool bz2_pass(struct bz2_src *s, RFILE *file, int64_t size,
-      bz2_sink_t sink, void *ud)
+static bool bz2_write(RFILE *out, const uint8_t *blk, size_t len)
 {
-   const uint8_t *blk;
-   size_t         len;
-   int            e;
-   if (!bz2_src_begin(s, file, size, NULL, 0))
-      return false;
-   while ((e = bz2_src_next(s, &blk, &len)) == RBZIP2_PENDING)
-      if (!sink(ud, blk, len))
-         return false;
-   return e == RBZIP2_OK;
-}
-
-/* Listing needs the full size and CRC, but keeps only small members. */
-struct bz2_whole
-{
-   uint8_t *data;
-   size_t   len;
-   size_t   cap;
-   uint32_t crc;
-   uint64_t total;
-   bool     dropped;
-};
-
-static bool bz2_gather(void *ud, const uint8_t *blk, size_t len)
-{
-   struct bz2_whole *w = (struct bz2_whole*)ud;
-   w->crc    = encoding_crc32(w->crc, blk, len);
-   w->total += len;
-   if (w->dropped)
-      return true;
-   if (len > ARCHIVE_BZ2_KEEP - w->len)
+   while (len)
    {
-      free(w->data);
-      w->data    = NULL;
-      w->dropped = true;
-      return true;
-   }
-   if (len > w->cap - w->len)
-   {
-      /* the octet to spare after it, for a NUL */
-      size_t   cap = w->cap ? w->cap + 1 : 65536;
-      uint8_t *d;
-      while (cap - 1 - w->len < len)
-      {
-         if (cap > ((size_t)-1) / 2)
-            return false;
-         cap *= 2;
-      }
-      if (!(d = (uint8_t*)realloc(w->data, cap)))
+      int64_t n = filestream_write(out, blk, (int64_t)len);
+      if (n <= 0 || (uint64_t)n > len)
          return false;
-      w->data = d;
-      w->cap  = cap - 1;
+      blk += n;
+      len -= (size_t)n;
    }
-   memcpy(w->data + w->len, blk, len);
-   w->len += len;
    return true;
 }
 
-static bool bz2_write(void *ud, const uint8_t *blk, size_t len)
+static bool bz2_to_file(struct bz2_src *s, RFILE *file, RFILE *out)
 {
-   return filestream_write((RFILE*)ud, blk, (int64_t)len) == (int64_t)len;
+   const uint8_t *blk;
+   size_t len;
+   int e;
+   if (!bz2_src_begin(s, file, filestream_get_size(file), NULL, 0))
+      return false;
+   while ((e = bz2_src_next(s, &blk, &len)) == RBZIP2_PENDING)
+      if (!bz2_write(out, blk, len))
+         return false;
+   return e == RBZIP2_OK;
 }
 
 static int bz2_parse_file_init(file_archive_transfer_t *state,
@@ -269,8 +234,7 @@ static int bz2_parse_file_init(file_archive_transfer_t *state,
    state->context = NULL;
    if (state->archive_size < 4)
       return -1;
-   filestream_seek(state->archive_file, 0, RETRO_VFS_SEEK_POSITION_START);
-   if (     filestream_read(state->archive_file, magic, 4) != 4
+   if (     file_archive_read_at(state->archive_file, 0, magic, 4) != 4
          || memcmp(magic, "BZh", 3) || magic[3] < '1' || magic[3] > '9')
       return -1;
    if (!(ctx = (struct bz2_file_context*)calloc(1, sizeof(*ctx))))
@@ -287,32 +251,50 @@ static int bz2_parse_file_iterate_step(void *context,
       struct archive_extract_userdata *userdata, file_archive_file_cb file_cb)
 {
    struct bz2_file_context *ctx = (struct bz2_file_context*)context;
-   struct bz2_whole         w;
+   uint32_t crc = 0;
+   size_t total = 0;
 
    if (!ctx || ctx->parsed)
       return 0;
    ctx->parsed = true;
 
-   memset(&w, 0, sizeof(w));
-   if (     !bz2_pass(&ctx->src, ctx->state->archive_file,
-               ctx->state->archive_size, bz2_gather, &w)
-         || w.total > UINT32_MAX
-         || w.total > (uint64_t)((size_t)-1))
-   {
-      free(w.data);
+   if (!bz2_src_begin(&ctx->src, ctx->state->archive_file,
+            ctx->state->archive_size, NULL, 0))
       return -1;
+
+   /* Hash each block before the next step can move the decoder's
+    * buffer. Only a verified end hands that buffer to the archive.
+    * Past the retention limit, reuse it for one block at a time. */
+   for (;;)
+   {
+      const uint8_t *blk;
+      size_t len, wrote;
+      int e;
+      if (!bz2_src_ready(&ctx->src))
+         return -1;
+      if (total <= ARCHIVE_BZ2_KEEP)
+         e = rbzip2_step_alloc_view(ctx->src.bz, &ctx->data, &wrote,
+               &blk, &len);
+      else
+         e = rbzip2_step_block(ctx->src.bz, &blk, &len);
+      if (e == RBZIP2_OK)
+         break;
+      if (e != RBZIP2_PENDING || len > UINT32_MAX - total
+            || len > SIZE_MAX - total)
+         return -1;
+      crc = encoding_crc32(crc, blk, len);
+      total += len;
    }
-   ctx->data = w.data;
-   ctx->size = (size_t)w.total;
+   ctx->size = total;
 
    strlcpy(userdata->current_file_path, ctx->inner_filename,
          sizeof(userdata->current_file_path));
-   userdata->crc  = w.crc;
-   userdata->size = w.total;
+   userdata->crc  = crc;
+   userdata->size = total;
 
    if (file_cb && !file_cb(ctx->inner_filename, valid_exts, NULL, 0,
             (uint32_t)ctx->state->archive_size, (uint32_t)ctx->size,
-            w.crc, userdata))
+            crc, userdata))
       return 0;
    return 1;
 }
@@ -419,8 +401,7 @@ static int64_t bz2_file_read(const char *path, const char *needle,
       RFILE *out = filestream_open(optional_outfile,
             RETRO_VFS_FILE_ACCESS_WRITE,
             RETRO_VFS_FILE_ACCESS_HINT_SEQUENTIAL_BULK);
-      ok = out && bz2_pass(&src, file, filestream_get_size(file),
-            bz2_write, out);
+      ok = out && bz2_to_file(&src, file, out);
       if (out)
       {
          if (ok)

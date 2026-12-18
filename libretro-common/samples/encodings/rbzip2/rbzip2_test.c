@@ -277,10 +277,19 @@ int main(void)
    {
       uint8_t *dst;
       int e;
-      while ((e = rbzip2_step_alloc(bz, &dst, &w)) == RBZIP2_PENDING)
+      const uint8_t *block;
+      size_t len, at = 0;
+      while ((e = rbzip2_step_alloc_view(bz, &dst, &w, &block, &len))
+            == RBZIP2_PENDING)
+      {
          if (dst || w)
             fail("unfinished output handed off", 0);
-      if (e != RBZIP2_OK || !dst || w != 350000 || memcmp(dst, d, w))
+         if (!block || !len || len > 350000 - at || memcmp(block, d + at, len))
+            fail("appended block differs", 0);
+         at += len;
+      }
+      if (e != RBZIP2_OK || !dst || block || len || at != 350000
+            || w != 350000 || memcmp(dst, d, w))
          fail("complete growing output", 0);
       else
          dst[w] = 0;

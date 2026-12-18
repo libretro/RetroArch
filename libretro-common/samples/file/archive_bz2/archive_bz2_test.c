@@ -64,6 +64,25 @@ static void fail(const char *what, const char *detail)
 static const uint8_t *lend_map;
 static int64_t        lend_len;
 static uint64_t       lend_read;
+static unsigned       seeks;
+static bool           stall_write;
+
+static int64_t RETRO_CALLCONV count_seek(struct retro_vfs_file_handle *h,
+      int64_t off, int origin)
+{
+   seeks++;
+   return retro_vfs_file_seek_impl((libretro_vfs_implementation_file*)h,
+         off, origin);
+}
+
+static int64_t RETRO_CALLCONV short_write(struct retro_vfs_file_handle *h,
+      const void *s, uint64_t len)
+{
+   if (stall_write)
+      return 0;
+   return retro_vfs_file_write_impl((libretro_vfs_implementation_file*)h,
+         s, len > 509 ? 509 : len);
+}
 
 static const uint8_t *lend_mapped_ptr(void *hfile, int64_t *len)
 {
@@ -75,7 +94,8 @@ static const uint8_t *lend_mapped_ptr(void *hfile, int64_t *len)
 static int64_t lend_read_cb(struct retro_vfs_file_handle *h, void *s,
       uint64_t len)
 {
-   int64_t r = retro_vfs_file_read_impl((libretro_vfs_implementation_file*)h, s, len);
+   int64_t r = retro_vfs_file_read_impl((libretro_vfs_implementation_file*)h,
+         s, len > 997 ? 997 : len);
    if (r > 0)
       lend_read += (uint64_t)r;
    return r;
@@ -88,6 +108,9 @@ static void lend_vfs(const uint8_t *map, int64_t len)
 
    memset(&iface, 0, sizeof(iface));
    iface.read = lend_read_cb;
+   iface.write = short_write;
+   iface.seek = count_seek;
+   seeks = 0;
 
    lend_map  = map;
    lend_len  = len;
@@ -396,11 +419,27 @@ static void test_bz2(const char *what, size_t n, unsigned level)
             fail(what, "partial view lost bytes at the ring transition");
          if (lend_read != plen - prefix)
             fail(what, "borrowed prefix read again");
+         if (seeks > 2)
+            fail(what, "unexpected seek during ring refill");
          lend_vfs(NULL, 0);
          free(buf);
          buf = NULL;
       }
    }
+
+   lend_vfs(bz, 3);
+   if (file_archive_compressed_read(BZ2_PATH "#archive_bz2_test.bin",
+            NULL, OUT_PATH, &len) <= 0 || len != (int64_t)n)
+      fail(what, "short reads and writes");
+   lend_vfs(NULL, 0);
+   check_extracted(what, NULL, data, n);
+   lend_vfs(bz, 3);
+   stall_write = true;
+   if (file_archive_compressed_read(BZ2_PATH "#archive_bz2_test.bin",
+            NULL, OUT_PATH, &len) || path_is_valid(OUT_PATH))
+      fail(what, "stalled write left output");
+   stall_write = false;
+   lend_vfs(NULL, 0);
 
    /* a byte of the last block's changed */
    bz[plen - 20] ^= 0x10;

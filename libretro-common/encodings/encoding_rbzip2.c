@@ -281,7 +281,8 @@ static int rbz_room(struct rbz_out *o, size_t n)
    if (!o->grow)
       return RBZIP2_ERROR_SPACE;
    cap = o->cap + o->cap / 2 + n + 65536;
-   if (cap < o->cap || !(d = (uint8_t*)realloc(o->dst, cap + 1)))
+   if (cap <= o->cap || cap == (size_t)-1
+         || !(d = (uint8_t*)realloc(o->dst, cap + 1)))
       return RBZIP2_ERROR_MEM;
    o->dst = d;
    o->cap = cap;
@@ -495,6 +496,13 @@ static int rbz_block(rbzip2_t *bz, struct rbz_in *in, uint32_t max_block,
       else
          for (i = 0; i < nblock; i++)
             tt[bz->unz[tt[i] & 0xff]++] |= i << 8;
+
+      /* Most blocks emit about nblock bytes. Reserve before the
+       * output loop to avoid growing repeatedly mid-block. The run
+       * counts can shrink or expand it, so keep the exact checks
+       * below, including when this speculative allocation fails. */
+      if (out->grow && nblock > 65536 && nblock > out->cap - out->at)
+         rbz_room(out, nblock);
 
       /* and out, undoing the runs of four and a count */
       {
@@ -752,6 +760,21 @@ int rbzip2_step_alloc(rbzip2_t *bz, uint8_t **dst, size_t *wrote)
    bz->own_cap = bz->out.cap = bz->out.at = 0;
    bz->blocks = 0;
    return RBZIP2_OK;
+}
+
+int rbzip2_step_alloc_view(rbzip2_t *bz, uint8_t **dst, size_t *wrote,
+      const uint8_t **block, size_t *len)
+{
+   size_t from = bz ? bz->out.at : 0;
+   int e = rbzip2_step_alloc(bz, dst, wrote);
+   *block = NULL;
+   *len = 0;
+   if (e == RBZIP2_PENDING)
+   {
+      *block = bz->own + from;
+      *len = bz->out.at - from;
+   }
+   return e;
 }
 
 int rbzip2_step_block(rbzip2_t *bz, const uint8_t **block, size_t *len)
