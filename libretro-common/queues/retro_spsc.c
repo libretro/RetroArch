@@ -452,6 +452,16 @@ static INLINE void spsc_copy_fragment(uint8_t *dst, const void *data, size_t byt
    }
 }
 
+/* Keep the bulk wrap copy out of the common path. Both spans are
+ * private until publication, so copying the suffix first lets the
+ * compiler tail-call memcpy for the large prefix. */
+static void spsc_write_split(uint8_t *buffer, size_t index,
+      const uint8_t *src, size_t first, size_t bytes)
+{
+   spsc_copy_fragment(buffer, src + first, bytes - first);
+   memcpy(buffer + index, src, first);
+}
+
 /* Copy a nonempty span at a producer-private cursor; publish only after
  * every span in the record has been copied. */
 #if defined(__GNUC__) && !defined(__OPTIMIZE_SIZE__)
@@ -464,6 +474,11 @@ static INLINE void spsc_copy_span(retro_spsc_t *q, size_t head,
    size_t first = spsc_contig(q, index);
    if (bytes > first)
    {
+      if (first > 64)
+      {
+         spsc_write_split(q->buffer, index, (const uint8_t *)data, first, bytes);
+         return;
+      }
       spsc_copy_fragment(q->buffer + index, data, first);
       data = (const uint8_t *)data + first;
       bytes -= first;
@@ -530,14 +545,12 @@ size_t retro_spsc_write_pair(retro_spsc_t *q, const void *first,
 size_t retro_spsc_write_frames(retro_spsc_t *q, const void *data,
       size_t frames, size_t frame_bytes)
 {
-   size_t head, avail, bytes;
+   size_t head, avail, bytes, end;
    if (!frames || !frame_bytes) return 0;
    head = retro_atomic_load_relaxed_size(&q->head);
    /* Compare in bytes so a complete write needs no frame division.
     * An overflowing request can never fit, but its prefix still can. */
-   bytes = frame_bytes;
-   if (frames != 1)
-      bytes = frames > SIZE_MAX / frame_bytes ? SIZE_MAX : frames * frame_bytes;
+   bytes = frames > SIZE_MAX / frame_bytes ? SIZE_MAX : frames * frame_bytes;
    avail = q->capacity - (head - q->cached_tail);
    if (avail < bytes)
    {
@@ -550,8 +563,9 @@ size_t retro_spsc_write_frames(retro_spsc_t *q, const void *data,
          bytes = frames * frame_bytes;
       }
    }
+   end = head + bytes;
    spsc_copy_span(q, head, data, bytes);
-   retro_atomic_store_release_size(&q->head, head + bytes);
+   retro_atomic_store_release_size(&q->head, end);
    return frames;
 }
 
