@@ -1838,6 +1838,7 @@ typedef struct
    /* What is left of a burst the pin took only part of.  A burst is
     * one frame to the receiver and has to go out whole. */
    size_t          ac3_burst_len;
+   size_t          ac3_burst_capacity; /* whole packet space per burst */
    size_t          ac3_packed_bytes; /* preamble and payload before zero padding */
    size_t          ac3_pending_frame_bytes;
    size_t          ac3_burst_at;
@@ -3546,7 +3547,6 @@ static size_t wdmks_wait_writable(void *data, size_t len)
    wdmks_t *w    = (wdmks_t*)data;
    unsigned laps = WDMKS_WAIT_LAPS;
    size_t   cap;
-   size_t   burst_capacity = 0;
    DWORD    watchdog_ms = 0;
 
    if (   !w || w->stream.handle == INVALID_HANDLE_VALUE
@@ -3566,14 +3566,6 @@ static size_t wdmks_wait_writable(void *data, size_t len)
    cap = wdmks_caller_bytes(w, cap);
    if (len > cap)
       len = cap;
-
-   /* Each burst uses whole packets, including its short final packet.
-    * The packet size stays fixed throughout the wait. */
-   if (w->ac3)
-   {
-      size_t packets = 1 + (IEC61937_AC3_BURST_BYTES - 1) / w->packet_bytes;
-      burst_capacity = packets * w->packet_bytes;
-   }
 
    for (;;)
    {
@@ -3621,13 +3613,13 @@ static size_t wdmks_wait_writable(void *data, size_t len)
                ? IEC61937_AC3_BURST_BYTES : w->ac3_burst_len - w->ac3_burst_at;
          if (avail >= remaining)
          {
-            size_t blocks = (avail - remaining) / burst_capacity;
+            size_t blocks = (avail - remaining) / w->ac3_burst_capacity;
             /* One further block can be gathered. Its final frame can
              * trigger a packet wait unless the write is nonblocking. */
             size_t frames = (blocks + 1) * 1536 - w->ac3_in_frames;
             /* If a burst spans more than the entire queue, the writer
              * must start it before any more packets can come back. */
-            if (!w->nonblock && (p || burst_capacity <= w->packet_bytes * WDMKS_PACKETS))
+            if (!w->nonblock && (p || w->ac3_burst_capacity <= w->packet_bytes * WDMKS_PACKETS))
                frames--;
             avail = frames * w->ac3_frame_size;
             if (!p)
@@ -3882,6 +3874,20 @@ static size_t wdmks_render_packet_bytes(unsigned latency, unsigned rate,
          || frames > SIZE_MAX / WDMKS_PACKETS / frame_bytes)
       return 0;
    return (size_t)frames * frame_bytes;
+}
+
+static bool wdmks_set_render_packet_bytes(wdmks_t *w, size_t bytes)
+{
+   if (!bytes)
+      return false;
+   w->packet_bytes = bytes;
+   if (w->ac3)
+   {
+      /* A short final submission still consumes a whole packet. */
+      size_t packets = 1 + (IEC61937_AC3_BURST_BYTES - 1) / bytes;
+      w->ac3_burst_capacity = packets * bytes;
+   }
+   return true;
 }
 
 static void *wdmks_init(const char *device, unsigned rate,
@@ -4164,9 +4170,8 @@ static void *wdmks_init(const char *device, unsigned rate,
       return w;
    }
 
-   w->packet_bytes = wdmks_render_packet_bytes(latency, w->rate,
-         w->frame_bytes, w->ac3 != NULL);
-   if (!w->packet_bytes)
+   if (!wdmks_set_render_packet_bytes(w, wdmks_render_packet_bytes(
+               latency, w->rate, w->frame_bytes, w->ac3 != NULL)))
    {
       RARCH_ERR("[WDM-KS] Requested playback packet size is out of range.\n");
       wdmks_free(w);

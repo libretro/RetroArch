@@ -2173,10 +2173,10 @@ static void run_ac3_packets(void)
    w.ac3_frame_size = 2 * sizeof(float);
    w.ac3_encoded_capacity = RAC3_MAX_FRAME_BYTES;
    w.ac3_in = gather;
-   w.packet_bytes = sizeof(expected);
    for (i = 0; i < WDMKS_PACKETS; i++)
       w.packets[i].data = packets[i];
    w.ac3 = rac3_encoder_new(48000, 3, 448);
+   wdmks_set_render_packet_bytes(&w, sizeof(expected));
    check(w.ac3 != NULL, "stereo AC-3 encoder created");
    if (!w.ac3)
       return;
@@ -2237,7 +2237,7 @@ static void run_ac3_packets(void)
       return;
    }
    w.next = 0;
-   w.packet_bytes = 4096;
+   wdmks_set_render_packet_bytes(&w, 4096);
    w.packets[0].pending = true;
    completed_packet = &w.packets[0].overlapped;
    completion_polls = 1;
@@ -2303,7 +2303,7 @@ static void run_ac3_packets(void)
    if (!w.ac3)
       return;
    w.next = 0;
-   w.packet_bytes = packet_bytes;
+   wdmks_set_render_packet_bytes(&w, packet_bytes);
    w.packets[1].pending = true;
    memset(packets, 0x55, sizeof(packets));
    check(wdmks_start(&w, false), "packet stream starts");
@@ -2329,10 +2329,10 @@ static void run_ac3_packets(void)
    w.packets[2].pending = true;
    check(wdmks_wait_writable(&w, 0) == 0,
          "one packet cannot drain the held tail before accepting PCM");
-   w.packet_bytes = 1024;
+   wdmks_set_render_packet_bytes(&w, 1024);
    check(wdmks_wait_writable(&w, 0) == 2 * w.packet_bytes,
          "a tail larger than the queue can still make partial progress");
-   w.packet_bytes = packet_bytes;
+   wdmks_set_render_packet_bytes(&w, packet_bytes);
    check(wdmks_write(&w, pcm, sizeof(pcm)) == 0 && w.next == 2
          && w.ac3_burst_at == 2 * packet_bytes && w.ac3_burst_len == sizeof(expected)
          && !w.ac3_in_frames && packets[2][0] == 0x55,
@@ -2355,7 +2355,7 @@ static void run_ac3_packets(void)
          && wdmks_wait_writable(&w, 0) == sizeof(pcm) / 2 - w.ac3_frame_size,
          "blocking room excludes gathered PCM and the frame that would wait");
    w.packets[1].pending = false;
-   w.packet_bytes = 1024;
+   wdmks_set_render_packet_bytes(&w, 1024);
    check(wdmks_wait_writable(&w, 0) == sizeof(pcm) / 2,
          "a fully free undersized queue allows the first burst to start");
    w.ac3_in_frames = 0;
@@ -2363,7 +2363,7 @@ static void run_ac3_packets(void)
    {
       unsigned calls = ioctl_calls;
       w.next = 0;
-      w.packet_bytes = sizeof(expected);
+      wdmks_set_render_packet_bytes(&w, sizeof(expected));
       w.packets[0].pending = true;
       memset(gather, 0x55, sizeof(pcm));
       memset(expected, 0x55, sizeof(expected));
@@ -2374,7 +2374,7 @@ static void run_ac3_packets(void)
       retro_atomic_store_release_int(&w.dead, 0);
       w.packets[0].pending = false;
       w.packets[1].pending = true;
-      w.packet_bytes = packet_bytes;
+      wdmks_set_render_packet_bytes(&w, packet_bytes);
       w.ac3_burst_at = 0;
       w.ac3_burst_len = sizeof(expected);
       check(wdmks_write(&w, pcm, sizeof(pcm)) == -1
@@ -2414,7 +2414,7 @@ static void run_mono_ac3_packets(bool blocking)
       w.nonblock = !blocking;
       w.rate = 44100;
       w.frame_bytes = 4;
-      w.packet_bytes = sizeof(packet);
+      wdmks_set_render_packet_bytes(&w, sizeof(packet));
       for (i = 0; i < 2; i++)
       {
          unsigned calls = ioctl_calls;
@@ -2484,7 +2484,7 @@ static void run_ac3_queue_capacity(bool nonblock)
    w.ac3_frame_size = sizeof(float);
    w.ac3_encoded_capacity = RAC3_MAX_FRAME_BYTES;
    w.ac3_in = gather;
-   w.packet_bytes = sizeof(packets[0]);
+   wdmks_set_render_packet_bytes(&w, sizeof(packets[0]));
    w.nonblock = nonblock;
    for (i = 0; i < WDMKS_PACKETS; i++)
       w.packets[i].data = packets[i];
@@ -2518,7 +2518,7 @@ static void run_ac3_multiblock_write(bool reject_submit)
    {
       w.frame_bytes = 4;
       w.ac3_frame_size = sizeof(float);
-      w.packet_bytes = sizeof(expected);
+      wdmks_set_render_packet_bytes(&w, sizeof(expected));
       w.ac3_encoded_capacity = RAC3_MAX_FRAME_BYTES;
       w.ac3_in = gather;
       w.nonblock = true;
