@@ -56,7 +56,7 @@
 #define VFS_ERROR_RETURN_VALUE -1
 
 /* Size of the per-handle sequential lookahead buffer filled by
- * filestream_gets()/filestream_getc().  Large enough that the
+ * gets/getc/getline.  Large enough that the
  * per-call cost of crossing the VFS interface (which for a core
  * running under a frontend-supplied VFS is an indirect call across
  * the libretro ABI) amortizes to nothing, small enough to be an
@@ -140,7 +140,7 @@ struct RFILE
     * byte; never clearing costs per-byte reads without bound. */
    bool rbuf_no_tell;
    /* Sequential read lookahead.  Only filestream_rbuf_fill() ever
-    * puts bytes here, and only filestream_gets()/filestream_getc()
+    * puts bytes here, and only gets/getc/getline
     * trigger a fill; every other operation on the handle either
     * serves from it (read, tell) or discards it (seek, write,
     * truncate, flush) so the logical stream position stays exact.
@@ -2792,53 +2792,76 @@ bool filestream_write_file_atomic(const char *path,
 
 char *filestream_getline(RFILE *stream)
 {
-   char  *newline     = NULL;
-   char  *newline_tmp = NULL;
-   size_t cur_size    = 256;
-   size_t idx         = 0;
-   int    in;
+   char *line = NULL;
+   size_t used = 0;
+   size_t cap  = 0;
 
    if (!stream)
       return NULL;
 
-   newline = (char*)malloc(cur_size + 1);
-   if (!newline)
-      return NULL;
-
-   in = filestream_getc(stream);
-   if (in == EOF)
+   for (;;)
    {
-      free(newline);
-      return NULL;
-   }
+      const uint8_t *span, *nl;
+      size_t take, need;
+      uint8_t byte;
+      int filled = 1;
 
-   while (in != EOF && in != '\n')
-   {
-      newline[idx++] = (char)in;
-      if (idx == cur_size)
+      if (stream->rbuf_pos == stream->rbuf_len)
+         filled = filestream_rbuf_fill(stream);
+      if (filled > 0)
       {
-         cur_size   *= 2;
-         newline_tmp = (char*)realloc(newline, cur_size + 1);
-         if (!newline_tmp)
-         {
-            free(newline);
-            return NULL;
-         }
-         newline = newline_tmp;
+         span = stream->rbuf + stream->rbuf_pos;
+         take = stream->rbuf_len - stream->rbuf_pos;
+         if ((nl = (const uint8_t*)memchr(span, '\n', take)))
+            take = (size_t)(nl - span);
       }
-      in = filestream_getc(stream);
+      else
+      {
+         /* Without lookahead retry the buffer on the next byte in
+          * case allocation failed transiently. */
+         if (!filled || filestream_raw_read(stream, &byte, 1) != 1)
+            break;
+         span = &byte;
+         nl   = byte == '\n' ? span : NULL;
+         take = nl ? 0 : 1;
+      }
+
+      if (take >= SIZE_MAX - used)
+         goto error;
+      need = used + take + 1;
+      if (need > cap)
+      {
+         char *grown;
+         /* A complete buffered line needs just one exact allocation.
+          * Grow geometrically for long lines and short VFS reads. */
+         cap = !nl && cap <= SIZE_MAX / 2 ? cap * 2 : need;
+         if (!nl && cap < 256)
+            cap = 256;
+         if (cap < need)
+            cap = need;
+         if (!(grown = (char*)realloc(line, cap)))
+            goto error;
+         line = grown;
+      }
+      memcpy(line + used, span, take);
+      used += take;
+      if (filled > 0)
+      {
+         stream->rbuf_pos += take + (nl != NULL);
+         if (stream->rbuf_pos == stream->rbuf_len)
+            stream->rbuf_pos = stream->rbuf_len = 0;
+      }
+      if (nl)
+         break;
    }
 
-   /* Shrink to fit if we overallocated significantly */
-   if (cur_size > idx + 64)
-   {
-      newline_tmp = (char*)realloc(newline, idx + 1);
-      if (newline_tmp)
-         newline = newline_tmp;
-   }
+   if (line)
+      line[used] = '\0';
+   return line;
 
-   newline[idx] = '\0';
-   return newline;
+error:
+   free(line);
+   return NULL;
 }
 
 libretro_vfs_implementation_file* filestream_get_vfs_handle(RFILE *stream)

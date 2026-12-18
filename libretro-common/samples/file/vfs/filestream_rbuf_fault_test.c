@@ -668,6 +668,58 @@ static void case_smaller_buffer_is_kept(void)
    filestream_close(fp);
 }
 
+static void case_getline(void)
+{
+   static const char tail[] = "\nA\0B\r\nZ";
+   size_t n = 2 * RBUF_LEN + 17;
+   unsigned mode;
+   FILE *out = fopen(FIXTURE_PATH, "wb");
+   char *bytes = (char*)malloc(n);
+   CHECK(out && bytes, "getline: fixture setup");
+   if (!out || !bytes)
+   {
+      if (out)
+         fclose(out);
+      free(bytes);
+      return;
+   }
+   memset(bytes, 'x', n);
+   CHECK(fwrite(bytes, 1, n, out) == n && fputc('\n', out) != EOF
+         && fwrite(tail, 1, sizeof(tail) - 1, out) == sizeof(tail) - 1,
+         "getline: fixture written");
+   fclose(out);
+
+   for (mode = 0; mode < 3; mode++)
+   {
+      char *line, *empty, *binary, *last;
+      RFILE *fp;
+      reset_counters();
+      vfs_tell_fails = mode == 1;
+      alloc_refuse_first_n = mode == 2 ? 3 : 0;
+      fp = filestream_open(FIXTURE_PATH, RETRO_VFS_FILE_ACCESS_READ,
+            RETRO_VFS_FILE_ACCESS_HINT_NONE);
+      CHECK(fp != NULL, "getline: fixture opened");
+      if (!fp)
+         break;
+      line   = filestream_getline(fp);
+      empty  = filestream_getline(fp);
+      binary = filestream_getline(fp);
+      last   = filestream_getline(fp);
+      CHECK(!filestream_getline(fp), "getline: EOF");
+      filestream_close(fp);
+      CHECK(line && !memcmp(line, bytes, n) && !line[n],
+            "getline: long line survives close");
+      CHECK(empty && !*empty, "getline: empty line");
+      CHECK(binary && !memcmp(binary, "A\0B\r", 5), "getline: NUL and CR");
+      CHECK(last && !strcmp(last, "Z"), "getline: unterminated last line");
+      free(line);
+      free(empty);
+      free(binary);
+      free(last);
+   }
+   free(bytes);
+}
+
 int main(void)
 {
    if (!make_fixture())
@@ -690,6 +742,7 @@ int main(void)
    case_alloc_falls_back_to_smaller();
    case_smaller_buffer_is_kept();
    case_transient_alloc_failure_recovers();
+   case_getline();
 
    remove(FIXTURE_PATH);
    free(fixture);
