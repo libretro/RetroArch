@@ -38,10 +38,13 @@
 #include <libretro.h>
 #include <lists/file_list.h>
 #include <file/config_file.h>
+#include <file/file_path.h>
 #include <time/rtime.h>
 #include <string/stdstring.h>
 
 #include "../../../menu/menu_driver.h"
+#include "../../../menu/menu_cbs.h"
+#include "../../../menu/menu_media_browser.h"
 #include "../../../input/input_driver.h"
 #include "../../../gfx/video_driver.h"
 #include "../../../gfx/gfx_display.h"
@@ -51,6 +54,8 @@
 #include "../../../frontend/frontend_driver.h"
 
 static unsigned failures = 0;
+static unsigned tiles_dims;
+static bool no_metrics;
 
 #define CHECK(cond, ...) \
    do { \
@@ -71,8 +76,8 @@ struct mouse
 {
    int16_t x, y;
    bool    left, right, wheel_up, wheel_down;
-   int16_t touch_y;
-   bool    touch;
+   int16_t touch_x, touch_y;
+   bool    touch, second;
 };
 
 static struct mouse held;     /* what the "user" is doing */
@@ -106,6 +111,10 @@ static int16_t scripted_input_state(
    {
       if (id == RETRO_DEVICE_ID_POINTER_PRESSED)
          return latched.touch;
+      if (id == RETRO_DEVICE_ID_POINTER_COUNT)
+         return latched.touch + latched.second;
+      if (id == RETRO_DEVICE_ID_POINTER_X)
+         return latched.touch_x;
       if (id == RETRO_DEVICE_ID_POINTER_Y)
          return latched.touch_y;
       return 0;
@@ -150,7 +159,7 @@ static bool scripted_metrics(void *data, enum display_metric_types type,
       float *value)
 {
    (void)data;
-   if (type != DISPLAY_METRIC_DPI)
+   if (no_metrics || type != DISPLAY_METRIC_DPI)
       return false;
    *value = 96.0f;
    return true;
@@ -160,7 +169,7 @@ static void scripted_viewport_info(void *data, struct video_viewport *vp)
 {
    (void)data;
    memset(vp, 0, sizeof(*vp));
-   vp->dims = disp_get_ptr()->framebuf_dims;
+   vp->dims = tiles_dims ? tiles_dims : disp_get_ptr()->framebuf_dims;
 }
 
 static bool scripted_frame(void *data, const void *frame, unsigned dims,
@@ -914,6 +923,113 @@ static void lane_disable_during_drag(void)
          && pointer->y_accel == 0.0f, "disabled pointer kept drag state");
 }
 
+static void touch_at(int x, int y)
+{
+   held.touch_x = x;
+   held.touch_y = y;
+   held.touch   = true;
+   frames(2);
+}
+
+static void lift_touch(void)
+{
+   held.touch = false;
+   frames(2);
+}
+
+/* Run each driver in a fresh process. The null video driver needs a
+ * window size, but Pix16 still maps that window to its own framebuffer. */
+static void lane_tiles(const char *driver, const char *fixture)
+{
+   struct menu_state *st = menu_state_get_ptr();
+   settings_t *settings  = config_get_ptr();
+   char root[640], path[700];
+   unsigned i;
+   size_t depth;
+
+   CHECK(string_is_equal(st->driver_ctx->ident, driver),
+         "requested %s, got %s", driver, st->driver_ctx->ident);
+   tiles_dims = VIDEO_SCALE_PACK(960, 720);
+   video_driver_set_output_dims(tiles_dims);
+   if (!st->driver_ctx->set_texture)
+      disp_get_ptr()->framebuf_dims = tiles_dims;
+   settings->bools.menu_pointer_enable = true;
+   settings->uints.menu_file_browser_view = MENU_FILE_BROWSER_VIEW_TILES;
+
+   /* Every folder has another folder under the same point. */
+   snprintf(root, sizeof(root), "%s/tiles", fixture);
+   for (i = 0; i < 64; i++)
+   {
+      snprintf(path, sizeof(path), "%s/%02u/child", root, i);
+      if (!path_mkdir(path))
+      {
+         CHECK(false, "cannot create %s", path);
+         return;
+      }
+   }
+   generic_action_ok_displaylist_push(NULL, root, "favorites",
+         FILE_TYPE_DIRECTORY, 0, 0, ACTION_OK_DL_CONTENT_LIST);
+   frames(6);
+   depth = stack_depth();
+   CHECK(menu_tiles_grid_active() && entries()->size == 65,
+         "%s did not open the fixture in Tiles", driver);
+
+   /* Leaving the window must not look like a drag to the top left. */
+   held.x = 300;
+   held.y = 580;
+   frames(2);
+   held.left = true;
+   frames(2);
+   held.x = held.y = -1;
+   frames(2);
+   held.left = false;
+   frames(2);
+   CHECK(!st->selection_ptr && stack_depth() == depth, "offscreen drag moved grid");
+
+   /* Even without DPI, returning to the starting tile after a
+    * horizontal drag must not turn the release into a tap. */
+   touch_at(-6000, -19000);
+   touch_at(16000, -19000);
+   touch_at(-6000, -19000);
+   lift_touch();
+   CHECK(stack_depth() == depth, "horizontal drag opened a folder");
+
+   /* A second contact cancels even a stationary press on the view button. */
+   touch_at(31600, -31400);
+   held.second = true;
+   frames(2);
+   held.second = false;
+   frames(2);
+   lift_touch();
+   CHECK(menu_tiles_grid_active(), "two fingers switched views");
+
+   /* Reverse at the top without lifting, then hand the drag to a mouse.
+    * A click opens one folder and lifting the finger cannot open another. */
+   touch_at(0, -5000);
+   touch_at(0, 9500);
+   touch_at(0, 1000);
+   CHECK(st->selection_ptr > 0, "drag stuck at top");
+   held.x = 390;
+   held.y = 150;
+   held.left = true;
+   frames(2);
+   held.left = false;
+   frames(2);
+   CHECK(stack_depth() == depth + 1, "mouse did not take over touch drag");
+   lift_touch();
+   CHECK(stack_depth() == depth + 1, "old touch reached new folder");
+
+   /* A quick repeat at the same spot cannot drill through the child. */
+   held.left = true;
+   frames(2);
+   held.left = false;
+   frames(2);
+   CHECK(stack_depth() == depth + 1, "double click opened two folders");
+   touch_at(-6000, -19000);
+   lift_touch();
+   CHECK(stack_depth() == depth + 2, "fresh tap did not open child");
+}
+
 int main(int argc, char *argv[])
 {
    char cmd[700];
@@ -922,8 +1038,9 @@ int main(int argc, char *argv[])
    char *rarch_argv[8];
    int rarch_argc = 0;
    FILE *cfg;
+   const char *driver = argc > 1 ? argv[1] : NULL;
 
-   (void)argc; (void)argv;
+   no_metrics = argc > 2 && string_is_equal(argv[2], "--no-dpi");
 
    snprintf(fixture_dir, sizeof(fixture_dir),
          "/tmp/menu_mouse_%ld", (long)getpid());
@@ -950,7 +1067,10 @@ int main(int argc, char *argv[])
    fprintf(cfg, "audio_driver = \"null\"\n");
    fprintf(cfg, "input_driver = \"null\"\n");
    fprintf(cfg, "input_joypad_driver = \"null\"\n");
-   fprintf(cfg, "menu_driver = \"rgui\"\n");
+   fprintf(cfg, "menu_driver = \"%s\"\n", driver ? driver : "rgui");
+   if (driver)
+      fprintf(cfg, "menu_pix16_boot_screen = false\n"
+            "menu_pix16_start_screen = false\nmenu_pix16_screen_asked = true\n");
    fprintf(cfg, "video_threaded = \"false\"\n");
    fprintf(cfg, "menu_mouse_enable = \"true\"\n");
    fprintf(cfg, "menu_pointer_enable = \"false\"\n");
@@ -977,19 +1097,24 @@ int main(int argc, char *argv[])
 
    scripted_install();
 
-   lane_pointer_moves();
-   lane_click_wheel_and_back();
-   lane_long_press_is_not_a_click();
-   lane_reenable_mouse(false);
-   lane_reenable_mouse(true);
-   config_get_ptr()->bools.menu_pointer_enable = true;
-   lane_reenable_mouse(false);
-   lane_reenable_mouse(true);
-   lane_reenable_touch();
-   lane_touch_after_mouse_drag();
-   lane_resume_mouse_buttons();
-   config_get_ptr()->bools.menu_pointer_enable = false;
-   lane_disable_during_drag();
+   if (driver)
+      lane_tiles(driver, fixture_dir);
+   else
+   {
+      lane_pointer_moves();
+      lane_click_wheel_and_back();
+      lane_long_press_is_not_a_click();
+      lane_reenable_mouse(false);
+      lane_reenable_mouse(true);
+      config_get_ptr()->bools.menu_pointer_enable = true;
+      lane_reenable_mouse(false);
+      lane_reenable_mouse(true);
+      lane_reenable_touch();
+      lane_touch_after_mouse_drag();
+      lane_resume_mouse_buttons();
+      config_get_ptr()->bools.menu_pointer_enable = false;
+      lane_disable_during_drag();
+   }
 
    snprintf(cmd, sizeof(cmd), "rm -rf %s", fixture_dir);
    if (system(cmd) != 0) { }
