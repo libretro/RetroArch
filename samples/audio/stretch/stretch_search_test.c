@@ -157,7 +157,7 @@ int main(void)
          {
             audio_stretch_t *s = audio_stretch_new(rates[r], channels[ch], lane, 1);
             if (!s) return 2;
-            for (head = 0; head < (s->channels == 1 ? 5u : 3u); head++)
+            for (head = 0; head < (s->channels == 1 ? 7u : 3u); head++)
                for (next = 0; next < 3; next++)
                   for (pattern = 0; pattern < 5; pattern++)
                   {
@@ -166,6 +166,8 @@ int main(void)
                      s->next = next * s->radius / 2;
                      if (head >= 3)
                         s->head = s->capacity - (s->next + s->radius + s->hop) + (head - 3);
+                     if (head >= 5)
+                        s->head = s->capacity - s->next - (head == 5 ? 1 : s->hop);
                      s->search_channels = pattern % 2 ? 1u << (s->channels - 1)
                         : ((1u << s->channels) - 1) & ~(s->channels > 3 ? 8u : 0u);
                      for (f = 0; f < s->capacity + s->hop; f++)
@@ -179,12 +181,12 @@ int main(void)
                         }
                      expected = search_oracle(s);
                      if (s->channels == 1)
-                        memset(s->search, 0xa5, (s->hop + 2 * s->radius) * s->frame_bytes);
+                        memset(s->search, 0xa5, (s->hop - 1) * s->frame_bytes);
                      actual = astretch_search(s);
-                     if (s->channels == 1 && (head == 0 || head == 3))
+                     if (s->channels == 1 && (head == 0 || head == 3 || head == 4))
                      {
                         size_t i;
-                        for (i = 0; i < (s->hop + 2 * s->radius) * s->frame_bytes; i++)
+                        for (i = head == 4 ? s->frame_bytes : 0; i < (s->hop - 1) * s->frame_bytes; i++)
                            if (((unsigned char*)s->search)[i] != 0xa5)
                            {
                               failures++;

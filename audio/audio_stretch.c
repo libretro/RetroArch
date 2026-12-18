@@ -157,7 +157,8 @@ static void astretch_select_correlation(audio_stretch_t *s, uint64_t features)
 static unsigned astretch_search(audio_stretch_t *s)
 {
    unsigned c, f, selected = 0, begin, end, candidate, best, distance;
-   unsigned index, frames;
+   unsigned index, frames, wrap;
+   const void *seed;
    const void *reference = s->reference;
    const void *search = s->search;
    double energy_f = 0.0, score_f = 0.0;
@@ -197,18 +198,27 @@ static unsigned astretch_search(audio_stretch_t *s)
       return best;
    index = astretch_index(s, begin);
    frames = end - begin + s->hop;
+   wrap = end + 1;
    if (s->channels == 1)
    {
-      /* Both buffers stay read-only until synthesis. Only a wrapped
-       * search needs a contiguous scratch copy. */
+      unsigned tail = s->capacity - index;
       reference = s->overlap;
-      if (frames <= s->capacity - index)
-         search = (const char*)s->ring + index * s->frame_bytes;
-      else
-         astretch_copy(s, s->search, begin, frames);
+      search = (const char*)s->ring + index * s->frame_bytes;
+      /* Mirror only the prefix needed by windows starting before
+       * the boundary. Later candidates read from the ring start. */
+      if (frames > tail)
+      {
+         unsigned prefix = frames - tail;
+         if (prefix >= s->hop)
+            prefix = s->hop - 1;
+         memcpy(s->search, s->ring, prefix * s->frame_bytes);
+         wrap = begin + tail;
+      }
+      seed = (const char*)s->ring + astretch_index(s, best) * s->frame_bytes;
    }
    else
    {
+      seed = (const char*)search + (best - begin) * (s->is_float ? sizeof(float) : sizeof(int16_t));
       for (f = 0; f < frames; f++)
       {
          if (s->is_float)
@@ -228,14 +238,19 @@ static unsigned astretch_search(audio_stretch_t *s)
    /* Seed at the nominal position so silence/equal scores cannot drift. */
    if (s->is_float)
       score_f = s->correlation.f32((const float*)reference,
-            (const float*)search + (best - begin), s->hop, energy_f);
+            (const float*)seed, s->hop, energy_f);
    else
       score_i = s->correlation.s16((const int16_t*)reference,
-            (const int16_t*)search + (best - begin), s->hop);
+            (const int16_t*)seed, s->hop);
    for (candidate = begin; candidate <= end; candidate++)
    {
       unsigned d = candidate > s->next ? candidate - s->next : s->next - candidate;
       bool better;
+      if (candidate == wrap)
+      {
+         search = s->ring;
+         begin = wrap;
+      }
       if (s->is_float)
       {
          double score = s->correlation.f32((const float*)reference,
@@ -298,7 +313,7 @@ audio_stretch_t *audio_stretch_new(unsigned rate, unsigned channels,
 {
    audio_stretch_t *s;
    unsigned hop, radius, capacity, f;
-   size_t sample, native_bytes, reference_bytes, bytes;
+   size_t sample, native_bytes, mirror_bytes, scratch_bytes, bytes;
    char *p;
    if (rate < 8000 || rate > 192000 || !channels
          || channels > AUDIO_STRETCH_MAX_CHANNELS
@@ -308,9 +323,9 @@ audio_stretch_t *audio_stretch_new(unsigned rate, unsigned channels,
    capacity = 2 * hop + 2 * radius;
    sample = is_float ? sizeof(float) : sizeof(int16_t);
    native_bytes = (capacity + 2 * hop) * channels * sample;
-   reference_bytes = channels == 1 ? 0 : hop * sample;
-   bytes = sizeof(*s) + native_bytes + reference_bytes
-      + (2 * hop + 2 * radius) * sample;
+   mirror_bytes = channels == 1 ? (hop - 1) * sample : 0;
+   scratch_bytes = channels == 1 ? 0 : (2 * hop + 2 * radius) * sample;
+   bytes = sizeof(*s) + native_bytes + mirror_bytes + scratch_bytes + hop * sample;
    s = (audio_stretch_t*)calloc(1, bytes);
    if (!s) return NULL;
    s->channels = channels; s->hop = hop; s->radius = radius;
@@ -319,11 +334,12 @@ audio_stretch_t *audio_stretch_new(unsigned rate, unsigned channels,
    s->bytes = bytes; s->frame_bytes = channels * sample;
    p = (char*)(s + 1);
    s->ring = p;
-   s->overlap = p + capacity * s->frame_bytes;
-   s->output = p + (capacity + hop) * s->frame_bytes;
-   s->reference = reference_bytes ? p + native_bytes : NULL;
-   s->search = p + native_bytes + reference_bytes;
-   s->window = (char*)s->search + (hop + 2 * radius) * sample;
+   s->overlap = p + capacity * s->frame_bytes + mirror_bytes;
+   s->output = (char*)s->overlap + hop * s->frame_bytes;
+   s->reference = channels == 1 ? NULL : p + native_bytes;
+   s->search = channels == 1 ? p + capacity * sample
+      : p + native_bytes + hop * sample;
+   s->window = p + native_bytes + mirror_bytes + scratch_bytes;
    astretch_select_correlation(s, cpu_features_get());
    for (f = 0; f < hop; f++)
    {
