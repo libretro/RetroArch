@@ -3078,7 +3078,7 @@ static ssize_t wdmks_write(void *data, const void *buf, size_t size)
             return -1;
          w->ac3_burst_at += (size_t)sent;
          if (w->ac3_burst_at < w->ac3_burst_len)
-            return 0;
+            return retro_atomic_load_acquire_int(&w->dead) ? -1 : 0;
          w->ac3_burst_at  = 0;
          w->ac3_burst_len = 0;
       }

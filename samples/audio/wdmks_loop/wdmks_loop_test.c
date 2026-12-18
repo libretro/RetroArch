@@ -2262,6 +2262,16 @@ static void run_ac3_packets(void)
       check(wdmks_write(&w, pcm, sizeof(pcm)) == -1 && w.packets[0].pending
             && !memcmp(gather, expected, sizeof(expected)) && ioctl_calls == calls,
             "fatal packet completion stops AC-3 wrapping and submission");
+      retro_atomic_store_release_int(&w.dead, 0);
+      w.packets[0].pending = false;
+      w.packets[1].pending = true;
+      w.packet_bytes = half;
+      w.ac3_burst_at = 0;
+      w.ac3_burst_len = sizeof(expected);
+      check(wdmks_write(&w, pcm, sizeof(pcm)) == -1
+            && w.ac3_burst_at == half && !w.ac3_in_frames
+            && ioctl_calls == calls + 1,
+            "fatal completion after a staged packet rejects new PCM immediately");
       packet_result = ERROR_IO_INCOMPLETE;
    }
    rac3_encoder_free(w.ac3);
