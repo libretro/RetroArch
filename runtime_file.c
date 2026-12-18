@@ -339,6 +339,20 @@ end:
    free(file_buf);
 }
 
+static bool runtime_path_in_dir(const char *path,
+      const char *dir, size_t len)
+{
+#ifdef _WIN32
+   for (; len; len--, path++, dir++)
+      if (     TOLOWER(*path) != TOLOWER(*dir)
+            && !(PATH_CHAR_IS_SLASH(*path) && PATH_CHAR_IS_SLASH(*dir)))
+         return false;
+   return true;
+#else
+   return string_starts_with_size(path, dir, len);
+#endif
+}
+
 /* Initialise runtime log, loading current parameters
  * if log file exists. Returned object must be free()'d.
  * Returns NULL if core_path is invalid, or content_path
@@ -356,9 +370,19 @@ runtime_log_t *runtime_log_init(
    char core_name[NAME_MAX_LENGTH];
    char log_file_path[PATH_MAX_LENGTH];
    char tmp_buf[PATH_MAX_LENGTH];
+   size_t root_len            = 0;
    bool supports_no_game      = false;
    core_info_t *core_info     = NULL;
    runtime_log_t *runtime_log = NULL;
+   settings_t *settings       = config_get_ptr();
+   bool subfolder             = log_per_core
+         ? settings->bools.content_runtime_log_subfolder
+         : settings->bools.content_runtime_log_aggregate_subfolder;
+   /* Content folders sort within the aggregate subfolder, which no
+    * per-core log's core folder can share */
+   bool sort_by_content       = !log_per_core && subfolder
+         && content_path && *content_path
+         && settings->bools.content_runtime_log_aggregate_sort_by_content;
 
    content_name[0]            = '\0';
    core_name[0]               = '\0';
@@ -408,6 +432,53 @@ runtime_log_t *runtime_log_init(
 
    if (!*tmp_buf)
       return NULL;
+
+   if (subfolder)
+      fill_pathname_join_special(tmp_buf, tmp_buf,
+            log_per_core ? "per-core" : "aggregate", sizeof(tmp_buf));
+
+   if (sort_by_content)
+   {
+      const char *content_file = content_path;
+      const char *delim        = path_get_archive_delim(content_path);
+      const char *start        = settings->paths.directory_menu_content;
+      size_t _len              = fill_pathname_slash(tmp_buf, sizeof(tmp_buf));
+      char *name               = tmp_buf + _len;
+      size_t name_size         = sizeof(tmp_buf) - _len;
+      char *slash              = NULL;
+
+      root_len                 = _len;
+
+      if (delim)
+      {
+         _len = delim - content_path + 1;
+         strlcpy(log_file_path, content_path,
+               _len < sizeof(log_file_path) ? _len : sizeof(log_file_path));
+         content_file = log_file_path;
+      }
+
+      _len = strlen(start);
+      if (_len && PATH_CHAR_IS_SLASH(start[_len - 1]))
+         _len--;
+
+      if (     settings->bools.content_runtime_log_aggregate_sort_by_content_subfolders
+            && *start
+            && runtime_path_in_dir(content_file, start, _len)
+            && PATH_CHAR_IS_SLASH(content_file[_len]))
+      {
+         strlcpy(name, content_file + _len + 1, name_size);
+         if ((slash = find_last_slash(name)))
+            *slash = '\0';
+      }
+
+      if (!slash)
+         fill_pathname_parent_dir_name(name, content_file, name_size);
+
+      if (     (_len = strlen(name))
+            && name[_len - 1] == ':'
+            && string_starts_with_size(content_file, name, _len))
+         *name = '\0';
+   }
 
    if (log_per_core)
       fill_pathname_join_special(
@@ -476,6 +547,27 @@ runtime_log_t *runtime_log_init(
 
    if (!*log_file_path)
       return NULL;
+
+   if (     sort_by_content
+         && settings->bools.content_runtime_log_aggregate_sort_by_content_subfolders
+         && settings->bools.content_runtime_log_aggregate_sort_by_content_parent_lookup
+         && !path_is_valid(log_file_path))
+   {
+      char *slash;
+
+      while (     (slash = find_last_slash(log_file_dir))
+               && (size_t)(slash - log_file_dir) > root_len)
+      {
+         *slash = '\0';
+         fill_pathname_join_special(tmp_buf, log_file_dir,
+               content_name, sizeof(tmp_buf));
+         if (path_is_valid(tmp_buf))
+         {
+            strlcpy(log_file_path, tmp_buf, sizeof(log_file_path));
+            break;
+         }
+      }
+   }
 
    /* Phew... If we get this far then all is well.
     * > Create 'runtime_log' object */

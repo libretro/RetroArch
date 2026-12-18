@@ -89,14 +89,39 @@ S_BOOL_H(replay_checkpoint_deserialize, REPLAY_CHECKPOINT_DESERIALIZE,
 #endif
 S_BOOL(content_runtime_log, CONTENT_RUNTIME_LOG,
       "content_runtime_log",
-      DEFAULT_CONTENT_RUNTIME_LOG, SD_FLAG_NONE, 0, 0,
+      DEFAULT_CONTENT_RUNTIME_LOG, SD_FLAG_NONE, SDESC_FLG_REFRESH, 0,
       "Save Runtime Log (Per Core)",
       "Keep track of how long each item of content has run for, with records separated by core.")
 S_BOOL(content_runtime_log_aggregate, CONTENT_RUNTIME_LOG_AGGREGATE,
       "content_runtime_log_aggregate",
-      DEFAULT_CONTENT_RUNTIME_LOG_AGGREGATE, SD_FLAG_NONE, 0, 0,
+      DEFAULT_CONTENT_RUNTIME_LOG_AGGREGATE, SD_FLAG_NONE, SDESC_FLG_REFRESH, 0,
       "Save Runtime Log (Aggregate)",
       "Keep track of how long each item of content has run for, recorded as the aggregate total across all cores.")
+S_BOOL(content_runtime_log_subfolder, CONTENT_RUNTIME_LOG_SUBFOLDER,
+      "content_runtime_log_subfolder",
+      DEFAULT_CONTENT_RUNTIME_LOG_SUBFOLDER, SD_FLAG_NONE, 0, 0,
+      "Runtime Logs (Per Core): Save in \"per-core\" Subfolder",
+      "Save per-core runtime logs in a subfolder named \"per-core\", inside the user-defined directory for runtime logs.")
+S_BOOL(content_runtime_log_aggregate_subfolder, CONTENT_RUNTIME_LOG_AGGREGATE_SUBFOLDER,
+      "content_runtime_log_aggregate_subfolder",
+      DEFAULT_CONTENT_RUNTIME_LOG_AGGREGATE_SUBFOLDER, SD_FLAG_NONE, SDESC_FLG_REFRESH, 0,
+      "Runtime Logs (Aggregate): Save in \"aggregate\" Subfolder",
+      "Save aggregate runtime logs in a subfolder named \"aggregate\", inside the user-defined directory for runtime logs.")
+S_BOOL(content_runtime_log_aggregate_sort_by_content, CONTENT_RUNTIME_LOG_AGGREGATE_SORT_BY_CONTENT,
+      "content_runtime_log_aggregate_sort_by_content",
+      DEFAULT_CONTENT_RUNTIME_LOG_AGGREGATE_SORT_BY_CONTENT, SD_FLAG_NONE, SDESC_FLG_REFRESH, 0,
+      "Runtime Logs (Aggregate): Sort into Folders by Content Directory",
+      "Sort aggregate runtime logs, within the \"aggregate\" subfolder, into folders named after the directory in which the content is located.")
+S_BOOL(content_runtime_log_aggregate_sort_by_content_subfolders, CONTENT_RUNTIME_LOG_AGGREGATE_SORT_BY_CONTENT_SUBFOLDERS,
+      "content_runtime_log_aggregate_sort_by_content_subfolders",
+      DEFAULT_CONTENT_RUNTIME_LOG_AGGREGATE_SORT_BY_CONTENT_SUBFOLDERS, SD_FLAG_NONE, SDESC_FLG_REFRESH, 0,
+      "Runtime Logs (Aggregate): Honor Content Directory Subfolders",
+      "Sort aggregate runtime logs into the full subfolder path leading from the File Browser Start Directory to the content directory. Content outside the subfolders of the Start Directory falls back to the content directory name.")
+S_BOOL(content_runtime_log_aggregate_sort_by_content_parent_lookup, CONTENT_RUNTIME_LOG_AGGREGATE_SORT_BY_CONTENT_PARENT_LOOKUP,
+      "content_runtime_log_aggregate_sort_by_content_parent_lookup",
+      DEFAULT_CONTENT_RUNTIME_LOG_AGGREGATE_SORT_BY_CONTENT_PARENT_LOOKUP, SD_FLAG_NONE, 0, 0,
+      "Runtime Logs (Aggregate): Look in Parent Folder if Content Folder Has No Runtime Log",
+      "If the subfolder matching the content holds no runtime log for it, use the closest parent subfolder that holds a log with the same file name. Allows versions of a game kept in separate folders to share their runtime. Unrelated content with the same file name will also share it.")
 /* Descriptor and configuration rows are #if defined(HAVE_COMPRESSION); the string
  * tables always carry this row via the strings pass. */
 #if defined(HAVE_COMPRESSION) || defined(SETTINGS_DEF_STRINGS_PASS)

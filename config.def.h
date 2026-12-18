@@ -2207,6 +2207,12 @@
  * for over time (ignores core) */
 #define DEFAULT_CONTENT_RUNTIME_LOG_AGGREGATE false
 
+#define DEFAULT_CONTENT_RUNTIME_LOG_SUBFOLDER false
+#define DEFAULT_CONTENT_RUNTIME_LOG_AGGREGATE_SUBFOLDER false
+#define DEFAULT_CONTENT_RUNTIME_LOG_AGGREGATE_SORT_BY_CONTENT false
+#define DEFAULT_CONTENT_RUNTIME_LOG_AGGREGATE_SORT_BY_CONTENT_SUBFOLDERS false
+#define DEFAULT_CONTENT_RUNTIME_LOG_AGGREGATE_SORT_BY_CONTENT_PARENT_LOOKUP false
+
 #define DEFAULT_UI_MENUBAR_ENABLE true
 
 #if defined(__QNX__) || defined(_XBOX1) || defined(_XBOX360) || (defined(__MACH__) && TARGET_OS_IPHONE) || defined(ANDROID) || defined(WIIU) || defined(HAVE_NEON) || defined(GEKKO) || defined(__ARM_NEON) || defined(__ARM_NEON__) || defined(__PS3__)
