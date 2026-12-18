@@ -6056,7 +6056,12 @@ struct libretro_vfs_implementation_dir
 #endif
    HANDLE directory;
    bool next;
-   char name_utf8[VFS_WIN32_NAME_UTF8_MAX];
+   /* The search pattern is consumed before the first filename. */
+   union
+   {
+      wchar_t pattern[VFS_WIN32_NAME_UTF8_MAX / 2];
+      char name_utf8[VFS_WIN32_NAME_UTF8_MAX];
+   } scratch;
 #elif defined(VITA)
    SceUID directory;
    SceIoDirent entry;
@@ -6810,6 +6815,25 @@ int retro_vfs_copy_close_impl(struct retro_vfs_copy_handle *h)
    return status == RETRO_VFS_COPY_DONE ? 0 : -1;
 }
 
+#if defined(_WIN32) && (!defined(LEGACY_WIN32) || defined(LEGACY_WIN32_RUNTIME))
+static HANDLE vfs_find_first_wide(libretro_vfs_implementation_dir *rdir,
+      const char *path, WIN32_FIND_DATAW *entry)
+{
+   wchar_t *pattern = rdir->scratch.pattern;
+   HANDLE result;
+   if (MultiByteToWideChar(CP_UTF8, 0, path, -1, pattern,
+            sizeof(rdir->scratch.pattern) / sizeof(*pattern)))
+      return FindFirstFileW(pattern, entry);
+
+   /* Preserve long paths and the converter's codepage fallback. */
+   if (!(pattern = utf8_to_utf16_string_alloc(path)))
+      return INVALID_HANDLE_VALUE;
+   result = FindFirstFileW(pattern, entry);
+   free(pattern);
+   return result;
+}
+#endif
+
 libretro_vfs_implementation_dir *retro_vfs_opendir_impl(
       const char *name, bool include_hidden)
 {
@@ -6818,9 +6842,6 @@ libretro_vfs_implementation_dir *retro_vfs_opendir_impl(
    size_t _len;
 #if defined(LEGACY_WIN32) || defined(LEGACY_WIN32_RUNTIME)
    char *path_local   = NULL;
-#endif
-#if !defined(LEGACY_WIN32) || defined(LEGACY_WIN32_RUNTIME)
-   wchar_t *path_wide = NULL;
 #endif
 #endif
    libretro_vfs_implementation_dir *rdir;
@@ -6915,10 +6936,7 @@ libretro_vfs_implementation_dir *retro_vfs_opendir_impl(
    }
    else
    {
-      path_wide            = utf8_to_utf16_string_alloc(path_buf);
-      rdir->directory      = FindFirstFileW(path_wide, &rdir->entry.w);
-      if (path_wide)
-         free(path_wide);
+      rdir->directory = vfs_find_first_wide(rdir, path_buf, &rdir->entry.w);
    }
 #elif defined(LEGACY_WIN32)
    path_local              = utf8_to_local_string_alloc(path_buf);
@@ -6926,10 +6944,7 @@ libretro_vfs_implementation_dir *retro_vfs_opendir_impl(
    if (path_local)
       free(path_local);
 #else
-   path_wide               = utf8_to_utf16_string_alloc(path_buf);
-   rdir->directory         = FindFirstFileW(path_wide, &rdir->entry);
-   if (path_wide)
-      free(path_wide);
+   rdir->directory = vfs_find_first_wide(rdir, path_buf, &rdir->entry);
 #endif
    path_buf[name_len] = '\0';
 
@@ -7048,9 +7063,10 @@ bool retro_vfs_readdir_impl(libretro_vfs_implementation_dir *rdir)
 static const char *vfs_win32_name_local(
       libretro_vfs_implementation_dir *rdir, const char *src)
 {
-   if (!local_to_utf8_string(src, rdir->name_utf8, sizeof(rdir->name_utf8)))
+   if (!local_to_utf8_string(src, rdir->scratch.name_utf8,
+            sizeof(rdir->scratch.name_utf8)))
       return NULL;
-   return rdir->name_utf8;
+   return rdir->scratch.name_utf8;
 }
 #endif
 
@@ -7070,11 +7086,11 @@ static const char *vfs_win32_name_utf16(
    while (src[in_len])
       in_len++;
 
-   if (utf16_conv_utf8((uint8_t*)rdir->name_utf8, &out_len,
+   if (utf16_conv_utf8((uint8_t*)rdir->scratch.name_utf8, &out_len,
             (const uint16_t*)src, in_len))
    {
-      rdir->name_utf8[out_len] = '\0';
-      return rdir->name_utf8;
+      rdir->scratch.name_utf8[out_len] = '\0';
+      return rdir->scratch.name_utf8;
    }
 
    /* Unpaired surrogate: utf16_conv_utf8() stops at one, and NTFS
@@ -7084,9 +7100,9 @@ static const char *vfs_win32_name_utf16(
     * costs does not matter. */
    if (!(name = utf16_to_utf8_string_alloc(src)))
       return NULL;
-   strlcpy(rdir->name_utf8, name, sizeof(rdir->name_utf8));
+   strlcpy(rdir->scratch.name_utf8, name, sizeof(rdir->scratch.name_utf8));
    free(name);
-   return rdir->name_utf8;
+   return rdir->scratch.name_utf8;
 }
 #endif
 #endif
