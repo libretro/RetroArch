@@ -285,7 +285,7 @@ static void check_seed_at_wrap(void)
    audio_stretch_free(s);
 }
 
-#if WSOLA_HAVE_SSE2 && !defined(AUDIO_STRETCH_SCALAR)
+#if (WSOLA_HAVE_SSE2 || WSOLA_HAVE_NEON) && !defined(AUDIO_STRETCH_SCALAR)
 static void check_synthesis(unsigned channels, bool is_float)
 {
    static const unsigned rates[] = {8000, 44100, 48000, 192000};
@@ -295,8 +295,7 @@ static void check_synthesis(unsigned channels, bool is_float)
       int16_t s16[512 * 8 + 1];
    } expected, actual;
    unsigned r, i, j;
-   if (!(cpu_features_get() & RETRO_SIMD_SSE2))
-      return;
+   bool enabled = (cpu_features_get() & (WSOLA_HAVE_SSE2 ? RETRO_SIMD_SSE2 : RETRO_SIMD_NEON)) != 0;
    for (r = 0; r < sizeof(rates) / sizeof(rates[0]); r++)
    {
       audio_stretch_t *ref = audio_stretch_new(rates[r], channels, is_float, 1);
@@ -307,7 +306,7 @@ static void check_synthesis(unsigned channels, bool is_float)
       {
          size_t bytes = ref->hop * ref->frame_bytes;
          astretch_select_kernels(ref, 0);
-         if (ref->synth_sse2 || !simd->synth_sse2)
+         if (ref->synth_simd || simd->synth_simd != enabled)
             failures++;
          for (i = 0; i < ref->capacity * channels; i++)
          {
@@ -347,8 +346,13 @@ int main(void)
    static const unsigned channels[] = {1, 2, 6, 8, 11};
    unsigned r, ch, lane, head, next, pattern, f, c;
    check_energy_roots();
-#if WSOLA_HAVE_SSE2 && !defined(AUDIO_STRETCH_SCALAR)
+#if (WSOLA_HAVE_SSE2 || WSOLA_HAVE_NEON) && !defined(AUDIO_STRETCH_SCALAR)
    check_synthesis(2, false);
+#if WSOLA_HAVE_NEON
+   check_synthesis(4, false);
+   check_synthesis(5, false);
+   check_synthesis(7, false);
+#endif
    check_synthesis(6, false);
    check_synthesis(8, false);
    check_synthesis(2, true);

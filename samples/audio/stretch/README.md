@@ -41,6 +41,10 @@ sum of squares. On selected hardware with double precision, the engine checks
 a scalar square-root estimate against exact integer bounds before using it.
 The integer square root handles other targets and failed estimates.
 Integer overlap synthesis uses Q15 weights and nearest rounding, halfway away from zero.
+On ARM, the runtime NEON mask enables integer synthesis for stereo and
+4 through 8 channels. AArch64 GCC also uses NEON for even float layouts through
+eight channels. Other ARM builds retain the original float loop to preserve
+rounding and subnormal handling.
 Both formats select scalar, SSE2 or NEON correlation at stream creation.
 Integer searches also select AVX2 or AVX-512BW when the build, CPU and OS
 support them. AVX-512BW is used for hops of at least 64 samples and masks

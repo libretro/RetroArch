@@ -24,7 +24,7 @@ struct audio_stretch
    unsigned channels, hop, radius, capacity, head, count, next;
    unsigned pending, read, tail_end, tail_read;
    uint32_t fraction, search_channels;
-   bool is_float, started, draining, source_gap, gap_reported, pair_avx, quad_avx512, synth_sse2;
+   bool is_float, started, draining, source_gap, gap_reported, pair_avx, quad_avx512, synth_simd;
    size_t bytes, frame_bytes;
    void *ring, *overlap, *output, *reference, *search, *window;
    union
@@ -291,14 +291,14 @@ static void astretch_select_kernels(audio_stretch_t *s, uint64_t features)
 #endif
 #if !defined(AUDIO_STRETCH_SCALAR)
 #if WSOLA_HAVE_SSE2
-   s->synth_sse2 = (features & RETRO_SIMD_SSE2) != 0;
-   if (s->synth_sse2)
+   if (features & RETRO_SIMD_SSE2)
       simd = WSOLA_SIMD_SSE2;
 #elif WSOLA_HAVE_NEON
    if (features & RETRO_SIMD_NEON)
       simd = WSOLA_SIMD_NEON;
 #endif
 #endif
+   s->synth_simd = simd != WSOLA_SIMD_SCALAR;
    if (s->is_float)
       s->correlation.f32 = wsola_corr_get(simd);
 #if WSOLA_HAVE_SSE2 && !defined(AUDIO_STRETCH_SCALAR)
@@ -647,6 +647,127 @@ static INLINE void astretch_synthesize_float_sse2(audio_stretch_t *s,
 #endif
 #endif
 
+#if WSOLA_HAVE_NEON && !defined(AUDIO_STRETCH_SCALAR)
+static AUDIO_NEON_TARGET INLINE int16x4_t astretch_mix_neon(
+      const int16_t *prev, const int16_t *current, int16x4_t w)
+{
+   int16x4_t inv = vsub_s16(vdup_n_s16(INT16_MIN), w);
+   int32x4_t sum = vmull_s16(vld1_s16(prev), inv);
+   sum = vmlal_s16(sum, vld1_s16(current), w);
+   /* Rounded shift adds 16384. Subtract one first for negative ties. */
+   return vrshrn_n_s32(vaddq_s32(sum, vshrq_n_s32(sum, 31)), 15);
+}
+
+/* ARMv7 NEON flushes subnormals, and Clang can contract the original
+ * float expression differently from the explicit vector operations. */
+#if defined(__aarch64__) && defined(__GNUC__) && !defined(__clang__)
+#define ASTRETCH_FLOAT_NEON
+static AUDIO_NEON_TARGET void astretch_synthesize_float_neon(audio_stretch_t *s,
+      float *dst, unsigned a, unsigned b)
+{
+   const float *ring = (const float*)s->ring;
+   const float *window = (const float*)s->window;
+   float *prev = (float*)s->overlap;
+   unsigned channels = s->channels, f;
+   for (f = 0; f < s->hop; f++)
+   {
+      unsigned o = f * channels;
+      unsigned c, count = channels;
+      const float *current = ring + a * channels;
+      const float *next = ring + b * channels;
+      float32x4_t w = vdupq_n_f32(window[f]);
+      float32x4_t inv;
+      if (channels == 2 && f + 1 < s->hop &&
+            a + 1 < s->capacity && b + 1 < s->capacity)
+      {
+         w = vcombine_f32(vget_low_f32(w), vdup_n_f32(window[f + 1]));
+         count = 4;
+         f++;
+         a++;
+         b++;
+      }
+      inv = vsubq_f32(vdupq_n_f32(1.0f), w);
+      for (c = 0; c + 4 <= count; c += 4)
+      {
+         float32x4_t x = vmulq_f32(vld1q_f32(prev + o + c), inv);
+         float32x4_t y = vmulq_f32(vld1q_f32(current + c), w);
+         vst1q_f32(dst + o + c, vaddq_f32(x, y));
+         vst1q_f32(prev + o + c, vld1q_f32(next + c));
+      }
+      if (c < count)
+      {
+         float32x2_t x = vmul_f32(vld1_f32(prev + o + c), vget_low_f32(inv));
+         float32x2_t y = vmul_f32(vld1_f32(current + c), vget_low_f32(w));
+         vst1_f32(dst + o + c, vadd_f32(x, y));
+         vst1_f32(prev + o + c, vld1_f32(next + c));
+      }
+      if (++a == s->capacity) a = 0;
+      if (++b == s->capacity) b = 0;
+   }
+}
+
+#endif
+
+static AUDIO_NEON_TARGET void astretch_synthesize_neon(audio_stretch_t *s,
+      int16_t *dst, unsigned a, unsigned b)
+{
+   const int16_t *ring = (const int16_t*)s->ring;
+   const uint16_t *window = (const uint16_t*)s->window;
+   int16_t *prev = (int16_t*)s->overlap;
+   unsigned channels = s->channels, f;
+   /* The first outgoing weight is 32768, outside signed Q15. */
+   memcpy(dst, prev, s->frame_bytes);
+   memcpy(prev, ring + b * channels, s->frame_bytes);
+   for (f = 1; f < s->hop; f++)
+   {
+      unsigned o = f * channels;
+      int16x4_t w = vdup_n_s16((int16_t)window[f]);
+      if (++a == s->capacity) a = 0;
+      if (++b == s->capacity) b = 0;
+      if (channels == 2)
+      {
+         if (f + 1 < s->hop && a + 1 < s->capacity && b + 1 < s->capacity)
+         {
+            int16x4_t next = vdup_n_s16((int16_t)window[f + 1]);
+            w = vext_s16(w, next, 2);
+            vst1_s16(dst + o, astretch_mix_neon(prev + o, ring + a * 2, w));
+            vst1_s16(prev + o, vld1_s16(ring + b * 2));
+            f++;
+            a++;
+            b++;
+         }
+         else
+         {
+            unsigned c;
+            for (c = 0; c < 2; c++)
+            {
+               int weight = window[f];
+               int32_t sum = prev[o + c] * (32768 - weight) + ring[a * 2 + c] * weight;
+               dst[o + c] = (int16_t)(sum < 0
+                     ? -((-sum + 16384) / 32768) : (sum + 16384) / 32768);
+               prev[o + c] = ring[b * 2 + c];
+            }
+         }
+      }
+      else
+      {
+         /* Overlap the two groups for 5..7 channels, keeping both
+          * reads within this frame before replacing the history. */
+         unsigned tail = channels - 4;
+         const int16_t *current = ring + a * channels;
+         const int16_t *next = ring + b * channels;
+         vst1_s16(dst + o, astretch_mix_neon(prev + o, current, w));
+         if (tail)
+            vst1_s16(dst + o + tail,
+                  astretch_mix_neon(prev + o + tail, current + tail, w));
+         vst1_s16(prev + o, vld1_s16(next));
+         if (tail)
+            vst1_s16(prev + o + tail, vld1_s16(next + tail));
+      }
+   }
+}
+#endif
+
 static void astretch_synthesize(audio_stretch_t *s, void *dst, unsigned start)
 {
    unsigned f, c;
@@ -654,7 +775,7 @@ static void astretch_synthesize(audio_stretch_t *s, void *dst, unsigned start)
    unsigned b = astretch_index(s, start + s->hop);
 #if WSOLA_HAVE_SSE2 && !defined(AUDIO_STRETCH_SCALAR)
 #ifdef ASTRETCH_FLOAT_SSE2
-   if (s->synth_sse2 && s->is_float)
+   if (s->synth_simd && s->is_float)
    {
       switch (s->channels)
       {
@@ -665,7 +786,7 @@ static void astretch_synthesize(audio_stretch_t *s, void *dst, unsigned start)
       }
    }
 #endif
-   if (s->synth_sse2 && !s->is_float)
+   if (s->synth_simd && !s->is_float)
    {
       switch (s->channels)
       {
@@ -673,6 +794,20 @@ static void astretch_synthesize(audio_stretch_t *s, void *dst, unsigned start)
          case 6: astretch_synthesize_sse2(s, (int16_t*)dst, a, b, 6); return;
          case 8: astretch_synthesize_sse2(s, (int16_t*)dst, a, b, 8); return;
       }
+   }
+#elif WSOLA_HAVE_NEON && !defined(AUDIO_STRETCH_SCALAR)
+#ifdef ASTRETCH_FLOAT_NEON
+   if (s->synth_simd && s->is_float && s->channels <= 8 && !(s->channels & 1))
+   {
+      astretch_synthesize_float_neon(s, (float*)dst, a, b);
+      return;
+   }
+#endif
+   if (s->synth_simd && !s->is_float &&
+         (s->channels == 2 || (s->channels >= 4 && s->channels <= 8)))
+   {
+      astretch_synthesize_neon(s, (int16_t*)dst, a, b);
+      return;
    }
 #endif
    for (f = 0; f < s->hop; f++)
