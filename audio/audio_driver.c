@@ -4846,6 +4846,98 @@ static INLINE bool audio_driver_copy_51_to_71(void *dev, audio_driver_state_t *s
    return true;
 }
 
+struct audio_extra_map
+{
+   const float *samples;
+   const int16_t *pcm;
+   unsigned stride;
+   unsigned count;
+   uint8_t src[AUDIO_PIPE_CANON_CHANNELS];
+   int8_t dst[AUDIO_PIPE_CANON_CHANNELS];
+};
+
+static void audio_driver_map_extras(audio_driver_state_t *audio_st,
+      struct audio_extra_map *map, uint32_t dev_layout)
+{
+   const struct audio_record_source *core = audio_driver_extra_source(audio_st);
+   uint32_t pos = audio_st->extra.positions;
+   bool canonical = false;
+   unsigned start = 0, n = 0, bit;
+   /* Mapped headphones can read the original frame through the last
+    * span. Packed frames start with two fronts, canonical slots use bits. */
+   map->pcm = audio_st->extra.read_i;
+   map->samples = audio_st->extra.read_f;
+   map->stride = audio_st->extra.channels;
+   if (core && core->borrow_extras)
+   {
+      map->stride = core->channels;
+      start = 2;
+      canonical = core == audio_st->extra.render_source && core->slots[0];
+      if (core->floating)
+         map->samples = (const float*)core->data;
+      else
+         map->pcm = (const int16_t*)core->data;
+   }
+   /* each extra: its slot in the extras frame, and where it goes */
+   for (bit = 2; bit < AUDIO_PIPE_CANON_CHANNELS; bit++)
+   {
+      uint32_t p = 1u << bit, to = p;
+      if (!(pos & p))
+         continue;
+      map->src[n] = canonical ? bit : start + n;
+      if (!(dev_layout & to))
+      {
+         /* a back pair for a side-only device and the reverse */
+         if (p == AUDIO_SPEAKER_BACK_LEFT)  to = AUDIO_SPEAKER_SIDE_LEFT;
+         if (p == AUDIO_SPEAKER_BACK_RIGHT) to = AUDIO_SPEAKER_SIDE_RIGHT;
+         if (p == AUDIO_SPEAKER_SIDE_LEFT)  to = AUDIO_SPEAKER_BACK_LEFT;
+         if (p == AUDIO_SPEAKER_SIDE_RIGHT) to = AUDIO_SPEAKER_BACK_RIGHT;
+         /* Reserve the alternate slot for its exact source when present. */
+         if (pos & to)
+            to = p;
+      }
+      map->dst[n] = (dev_layout & to) ? audio_driver_extra_slot(dev_layout, to) : -(int)bit - 1;
+      n++;
+   }
+   if (!audio_st->extra.read_int16)
+      map->pcm = NULL;
+   map->count = n;
+}
+
+/* Merge into either an interleaved output frame or the current delay tap. */
+static INLINE void audio_driver_merge_mapped_frame(const struct audio_extra_map *map,
+      size_t frame, float *dev, audio_binaural_t *ears)
+{
+   unsigned k;
+   size_t base = frame * map->stride;
+   for (k = 0; k < map->count; k++)
+   {
+      size_t index = base + map->src[k];
+      int slot = map->dst[k];
+      float sample = map->pcm ? map->pcm[index] * (1.0f / 32768.0f)
+                              : map->samples[index];
+      if (slot >= 0)
+      {
+         if (ears)
+            ears->delay[slot][ears->at] = sample;
+         else
+            dev[slot] = sample;
+      }
+      else
+      {
+         /* No speaker for it. Fold into the fronts, dropping LFE. */
+         unsigned b = (unsigned)(-slot - 1);
+         float v = sample * 0.70710678f;
+         float *left = ears ? &ears->delay[0][ears->at] : dev;
+         float *right = ears ? &ears->delay[1][ears->at] : dev + 1;
+         if (b == 3) continue;
+         if (b == 2 || b == 8) { *left += v; *right += v; }
+         else if (b == 4 || b == 6 || b == 9) *left += v;
+         else *right += v;
+      }
+   }
+}
+
 /* @dev holds frames [@first, @first + @frames) of the flush */
 static void audio_driver_extra_merge_layout_f32(audio_driver_state_t *audio_st,
       float *dev, size_t first, size_t frames, uint32_t into_layout,
@@ -4855,13 +4947,8 @@ static void audio_driver_extra_merge_layout_f32(audio_driver_state_t *audio_st,
    const unsigned och = into_channels;
    const uint32_t pos = audio_st->extra.positions;
    const uint32_t dev_layout = into_layout;
-   const struct audio_record_source *core;
-   const float *mapped_f = audio_st->extra.read_f;
-   const int16_t *mapped_i = audio_st->extra.read_i;
-   bool canonical = false;
-   unsigned stride = ch, start = 0;
-   int dst[11], srcslot[11];
-   unsigned n = 0, bit, k;
+   struct audio_extra_map map;
+   unsigned k;
    size_t f;
    if (audio_st->extra.read_int16)
    {
@@ -4989,64 +5076,9 @@ static void audio_driver_extra_merge_layout_f32(audio_driver_state_t *audio_st,
       }
       return;
    }
-   /* Mapped headphones can read the original frame through the last
-    * span. Packed frames start with two fronts, canonical slots use bits. */
-   core = audio_driver_extra_source(audio_st);
-   if (core && core->borrow_extras)
-   {
-      stride = core->channels;
-      start = 2;
-      canonical = core == audio_st->extra.render_source && core->slots[0];
-      if (core->floating)
-         mapped_f = (const float*)core->data;
-      else
-         mapped_i = (const int16_t*)core->data;
-   }
-   /* each extra: its slot in the extras frame, and where it goes */
-   for (bit = 2; bit < 11; bit++)
-   {
-      uint32_t p = 1u << bit, to = p;
-      if (!(pos & p))
-         continue;
-      srcslot[n] = canonical ? bit : start + n;
-      if (!(dev_layout & to))
-      {
-         /* a back pair for a side-only device and the reverse */
-         if (p == AUDIO_SPEAKER_BACK_LEFT)  to = AUDIO_SPEAKER_SIDE_LEFT;
-         if (p == AUDIO_SPEAKER_BACK_RIGHT) to = AUDIO_SPEAKER_SIDE_RIGHT;
-         if (p == AUDIO_SPEAKER_SIDE_LEFT)  to = AUDIO_SPEAKER_BACK_LEFT;
-         if (p == AUDIO_SPEAKER_SIDE_RIGHT) to = AUDIO_SPEAKER_BACK_RIGHT;
-         /* Reserve the alternate slot for its exact source when present. */
-         if (pos & to)
-            to = p;
-      }
-      dst[n] = (dev_layout & to) ? audio_driver_extra_slot(dev_layout, to) : -(int)bit - 1;
-      n++;
-   }
+   audio_driver_map_extras(audio_st, &map, dev_layout);
    for (f = 0; f < frames; f++)
-   {
-      size_t base = (first + f) * stride;
-      float *d = dev + f * och;
-      for (k = 0; k < n; k++)
-      {
-         size_t index = base + srcslot[k];
-         float sample = audio_st->extra.read_int16
-               ? mapped_i[index] * (1.0f / 32768.0f)
-               : mapped_f[index];
-         if (dst[k] >= 0)
-            d[dst[k]] = sample;
-         else
-         {
-            /* no speaker for it: fold into the fronts, LFE dropped */
-            unsigned b = (unsigned)(-dst[k] - 1);
-            float v = sample * 0.70710678f;
-            if (b == 3) continue;
-            if (b == 2 || b == 8) { d[0] += v; d[1] += v; }
-            else if (b == 4 || b == 6 || b == 9) d[0] += v;
-            else d[1] += v;
-         }
-      }
-   }
+      audio_driver_merge_mapped_frame(&map, first + f, dev + f * och, NULL);
 }
 
 static void audio_driver_extra_merge_s16(audio_driver_state_t *audio_st,
@@ -5474,39 +5506,19 @@ static INLINE float audio_driver_headphone_extra(const struct audio_surround_vie
    return v->pcm ? v->pcm[i] * (1.0f / 32768.0f) : v->samples[i];
 }
 
-/* Only layouts requiring remapping need temporary virtual speakers.
- * Consume each block before reusing its storage, including on short lends. */
-static void audio_driver_render_mapped_ears(audio_driver_state_t *st, float *out,
-      size_t first, size_t n, const audio_stage_upmix_src_t *u)
-{
-   enum { block_frames = 32 };
-   float speakers[block_frames * 6];
-   while (n)
-   {
-      size_t count = n < block_frames ? n : block_frames;
-      audio_driver_render_surround_f32(st, speakers, first, count, u,
-            AUDIO_LAYOUT_5POINT1, 6);
-      audio_binaural_process(&st->binaural, out, speakers, count);
-      first += count;
-      out += 2 * count;
-      n -= count;
-   }
-}
-
 static void audio_driver_render_ears(audio_driver_state_t *st, float *out,
       size_t first, size_t n, const audio_stage_upmix_src_t *u)
 {
    audio_binaural_t *b = &st->binaural;
    unsigned extras = u->merge ? st->extra.channels : 0;
    struct audio_surround_view vsrc = {0};
+   struct audio_extra_map map;
+   bool mapped = extras && !audio_driver_direct_headphone_extras(st);
    size_t f;
    float bass = st->upmix.lfe_state;
-   if (u->merge && !audio_driver_direct_headphone_extras(st))
-   {
-      audio_driver_render_mapped_ears(st, out, first, n, u);
-      return;
-   }
-   if (extras)
+   if (mapped)
+      audio_driver_map_extras(st, &map, AUDIO_LAYOUT_5POINT1);
+   else if (extras)
    {
       vsrc = audio_driver_surround_view(st);
       if (!st->extra.read_int16)
@@ -5522,12 +5534,12 @@ static void audio_driver_render_ears(audio_driver_state_t *st, float *out,
                : ((const int16_t*)u->in)[front + k] * (1.0f / 32768.0f);
       center = (b->delay[0][at] + b->delay[1][at]) * UPMIX_CENTRE_GAIN;
       bass += st->upmix.lfe_coeff * (center - bass);
-      if (extras < 4)
+      if (mapped || extras < 4)
       {
          b->delay[2][at] = center;
          b->delay[3][at] = bass;
       }
-      if (extras)
+      if (extras && !mapped)
       {
          size_t base = (first + f) * vsrc.stride;
          unsigned rear = extras == 6 ? 2 : vsrc.last;
@@ -5546,6 +5558,8 @@ static void audio_driver_render_ears(audio_driver_state_t *st, float *out,
       {
          b->delay[4][at] = b->delay[0][at] * UPMIX_REAR_GAIN;
          b->delay[5][at] = b->delay[1][at] * UPMIX_REAR_GAIN;
+         if (mapped)
+            audio_driver_merge_mapped_frame(&map, first + f, NULL, b);
       }
       audio_binaural_render_frame(b, out + 2 * f);
    }

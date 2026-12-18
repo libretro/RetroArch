@@ -1906,6 +1906,51 @@ static void check_mapped_headphone_spans(void)
    CHECK(st.upmix.lfe_state == speakers[6 * (frames - 1) + 3]);
 }
 
+static void check_mapped_headphone_layouts(void)
+{
+   enum { frames = 67 };
+   static audio_driver_state_t st;
+   audio_stage_upmix_src_t u;
+   audio_binaural_t reference;
+   int16_t pcm[frames * 8];
+   float samples[frames * 8], speakers[frames * 6];
+   float expected[frames * 2], actual[frames * 2];
+   unsigned i, mask, mode;
+   for (i = 0; i < ARRAY_SIZE(pcm); i++)
+   {
+      pcm[i] = (int16_t)(i * 997 - 32768);
+      samples[i] = pcm[i] / 65536.0f;
+   }
+   st.extra.read_i = pcm;
+   st.extra.read_f = samples;
+   u.merge = true;
+   for (mask = 1; mask < 511; mask++)
+   {
+      st.extra.positions = mask << 2;
+      st.extra.channels = audio_layout_channels(st.extra.positions);
+      if (audio_driver_direct_headphone_extras(&st))
+         continue;
+      for (mode = 0; mode < 4; mode++)
+      {
+         u.floating = (mode & 1) != 0;
+         u.in = u.floating ? (const void*)samples : (const void*)pcm;
+         st.extra.read_int16 = (mode & 2) != 0;
+         CHECK(audio_upmix_init(&st.upmix, AUDIO_LAYOUT_5POINT1, 48000));
+         CHECK(audio_binaural_init(&st.binaural, AUDIO_LAYOUT_5POINT1, 48000));
+         reference = st.binaural;
+         audio_driver_render_surround_f32(&st, speakers, 0, frames, &u,
+               AUDIO_LAYOUT_5POINT1, 6);
+         audio_binaural_process(&reference, expected, speakers, frames);
+         CHECK(audio_upmix_init(&st.upmix, AUDIO_LAYOUT_5POINT1, 48000));
+         audio_stage_binaural_f32(&st, actual, 0, 31, &u);
+         audio_stage_binaural_f32(&st, actual + 62, 31, frames - 31, &u);
+         CHECK(!memcmp(actual, expected, sizeof(actual)));
+         CHECK(!memcmp(st.binaural.delay, reference.delay, sizeof(reference.delay)));
+         CHECK(st.binaural.at == reference.at);
+      }
+   }
+}
+
 static void check_virtual_surround_input(void)
 {
    static audio_driver_state_t st;
@@ -2495,6 +2540,7 @@ int main(void)
    check_narrow_surround();
 #endif
    check_mapped_headphone_spans();
+   check_mapped_headphone_layouts();
    check_virtual_surround_input();
    check_discrete_stages();
    check_extra_borrow(AUDIO_LAYOUT_QUAD, 4);
