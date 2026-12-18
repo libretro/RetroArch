@@ -79,42 +79,36 @@ static int qstrcmp_plain(const void *a_, const void *b_)
    return dir_list_casecmp(a->data, b->data, (size_t)-1);
 }
 
-/**
- * find_ext_dot:
- * @path : file path
- *
- * Finds the '.' that begins the file extension, considering only
- * dots after the last directory separator. This avoids treating
- * dots in directory names (e.g. ".config") as extension separators.
- *
- * @return pointer to the extension '.', or to the trailing '\0'
- * if no extension is found.
- **/
-static const char *find_ext_dot(const char *path)
+static bool dir_list_is_separator(char c)
 {
-   const char *last_slash = strrchr(path, '/');
 #ifdef _WIN32
-   {
-      const char *last_bslash = strrchr(path, '\\');
-      if (last_bslash && (!last_slash || last_bslash > last_slash))
-         last_slash = last_bslash;
-   }
+   return c == '/' || c == '\\';
+#else
+   return c == '/';
 #endif
+}
+
+/* Only dots in the final component can start an extension. */
+static size_t dir_list_stem_len(const char *path, size_t len)
+{
+   size_t i = len;
+   while (i)
    {
-      const char *start = last_slash ? last_slash + 1 : path;
-      const char *dot   = strrchr(start, '.');
-      return dot ? dot : path + strlen(path);
+      char c = path[--i];
+      if (c == '.')
+         return i;
+      if (dir_list_is_separator(c))
+         break;
    }
+   return len;
 }
 
 static int qstrcmp_plain_noext(const void *a_, const void *b_)
 {
    const struct string_list_elem *a = (const struct string_list_elem*)a_;
    const struct string_list_elem *b = (const struct string_list_elem*)b_;
-   const char *ea = find_ext_dot(a->data);
-   const char *eb = find_ext_dot(b->data);
-   size_t la      = (size_t)(ea - a->data);
-   size_t lb      = (size_t)(eb - b->data);
+   size_t la      = dir_list_stem_len(a->data, strlen(a->data));
+   size_t lb      = dir_list_stem_len(b->data, strlen(b->data));
    size_t len     = la < lb ? la : lb;
    int rv         = dir_list_casecmp(a->data, b->data, len);
    if (rv != 0)
@@ -168,15 +162,6 @@ dir_list_sort_cmp_t dir_list_sort_cmp(bool dir_first, bool ignore_ext)
    return dir_first ? qstrcmp_dir : qstrcmp_plain;
 }
 
-static bool dir_list_is_separator(char c)
-{
-#ifdef _WIN32
-   return c == '/' || c == '\\';
-#else
-   return c == '/';
-#endif
-}
-
 size_t dir_list_sort_shift(struct string_list *list)
 {
    size_t i, len = 0;
@@ -185,7 +170,7 @@ size_t dir_list_sort_shift(struct string_list *list)
    if (!list || list->size < 2 || !(first = list->elems[0].data))
       return 0;
    /* The first entry's folder, up to and including its last
-    * separator (the one find_ext_dot() starts after) */
+    * separator */
    for (i = 0; first[i]; i++)
       if (dir_list_is_separator(first[i]))
          len = i + 1;
@@ -297,7 +282,7 @@ bool dir_list_sort_keys_fill(struct string_list *list,
          key[j] = (char)keys->fold[(unsigned char)data[j]];
       key[j]     = '\0';
       head->data = data;
-      head->ext  = (size_t)(find_ext_dot(data) - data);
+      head->ext  = dir_list_stem_len(data, j);
       list->elems[i].data = key;
       keys->rec += DIR_LIST_SORT_KEY_RECORD(j);
    }
