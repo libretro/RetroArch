@@ -2720,6 +2720,13 @@ int menu_enum_index_find(menu_label_index_t *ix,
    return -1;
 }
 
+enum menu_cbs_cache_state
+{
+   MENU_CBS_CACHE_EMPTY,
+   MENU_CBS_CACHE_PENDING,
+   MENU_CBS_CACHE_READY
+};
+
 /* The last row bound, for the next one appended to the same list.
  * The binders read neither a row's path nor its index, so a row of
  * the same type, entry, setting and label as the row before it, under
@@ -2737,7 +2744,7 @@ static struct
    char menu_lbl[64];
    uint8_t menu_lbl_len;
    uint8_t parent;
-   bool valid;
+   uint8_t state;
 } menu_cbs_last;
 
 static bool menu_cbs_reuse(const menu_ctx_driver_t *menu_driver_ctx,
@@ -2781,15 +2788,12 @@ static bool menu_cbs_reuse(const menu_ctx_driver_t *menu_driver_ctx,
 
 static void menu_cbs_remember(const menu_ctx_driver_t *menu_driver_ctx,
       const file_list_t *list, const menu_file_list_cbs_t *cbs,
-      unsigned type, size_t idx, const char *menu_lbl, size_t menu_lbl_len,
-      enum menu_cbs_parent parent)
+      unsigned type, size_t idx)
 {
-   menu_cbs_last.valid = menu_lbl_len < sizeof(menu_cbs_last.menu_lbl);
-   if (!menu_cbs_last.valid)
+   /* A nested bind may already have consumed the pending snapshot. */
+   if (menu_cbs_last.state != MENU_CBS_CACHE_PENDING)
       return;
-   memcpy(menu_cbs_last.menu_lbl, menu_lbl, menu_lbl_len + 1);
-   menu_cbs_last.menu_lbl_len = (uint8_t)menu_lbl_len;
-   menu_cbs_last.parent       = (uint8_t)parent;
+   menu_cbs_last.state    = MENU_CBS_CACHE_READY;
    menu_cbs_last.list     = list;
    menu_cbs_last.driver   = menu_driver_ctx;
    menu_cbs_last.bound    = *cbs;
@@ -2843,7 +2847,8 @@ static void menu_cbs_init(
 
    /* Different settings can still share the same parent. Compare the
     * saved text, since a menu may reuse its label buffer. */
-   same_parent = label && menu_lbl && menu_cbs_last.valid
+   same_parent = label && menu_lbl
+         && menu_cbs_last.state == MENU_CBS_CACHE_READY
          && !strcmp(menu_cbs_last.menu_lbl, menu_lbl);
    if (same_parent && menu_cbs_reuse(menu_driver_ctx, list, cbs, label, type, idx))
       return;
@@ -2870,6 +2875,9 @@ static void menu_cbs_init(
    if (!label || !menu_lbl)
       return;
 
+   /* Keep the parent snapshot across rows, but do not expose the old
+    * actions while binding a new row. */
+   menu_cbs_last.state = MENU_CBS_CACHE_PENDING;
    if (same_parent)
    {
       menu_lbl_len = menu_cbs_last.menu_lbl_len;
@@ -2879,6 +2887,14 @@ static void menu_cbs_init(
    {
       menu_lbl_len = strlen(menu_lbl);
       parent       = menu_cbs_parent_type(menu_lbl, menu_lbl_len);
+      if (menu_lbl_len < sizeof(menu_cbs_last.menu_lbl))
+      {
+         memcpy(menu_cbs_last.menu_lbl, menu_lbl, menu_lbl_len + 1);
+         menu_cbs_last.menu_lbl_len = (uint8_t)menu_lbl_len;
+         menu_cbs_last.parent       = (uint8_t)parent;
+      }
+      else
+         menu_cbs_last.state = MENU_CBS_CACHE_EMPTY;
    }
 
    /* A playlist row's label is its content path, never a menu label:
@@ -2968,8 +2984,7 @@ static void menu_cbs_init(
    if (menu_driver_ctx && menu_driver_ctx->bind_init)
       menu_driver_ctx->bind_init(cbs, path, label, type, idx);
 
-   menu_cbs_remember(menu_driver_ctx, list, cbs, type, idx, menu_lbl,
-         menu_lbl_len, parent);
+   menu_cbs_remember(menu_driver_ctx, list, cbs, type, idx);
 }
 
 #if defined(HAVE_CG) || defined(HAVE_GLSL) || defined(HAVE_SLANG) || defined(HAVE_HLSL)
