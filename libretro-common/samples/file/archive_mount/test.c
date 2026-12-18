@@ -43,6 +43,44 @@ static void install_ranges(void)
             plan.length, 1, "\"tag\""));
 }
 
+static void check_cache(void)
+{
+   uint8_t *a, *b, *other;
+   uint64_t size;
+   void *first, *second, *held, *temp;
+   file_archive_mount(0, "assets", "cache.zip");
+   first = file_archive_acquire("assets/a", &a, &size);
+   assert(first && size == 6 * 1024 * 1024);
+   second = file_archive_acquire("assets/a", &other, &size);
+   assert(second && a == other);
+   file_archive_release(second);
+   held = file_archive_acquire("assets/b", &b, &size);
+   assert(held && *b == 'b');
+
+   /* Two pinned 6 MiB buffers leave too little room for a third. */
+   temp = file_archive_acquire("assets/c", &other, &size);
+   assert(temp && *other == 'c');
+   file_archive_release(temp);
+   file_archive_release(held);
+
+   /* Only b can be evicted. The next open of c must share its bytes. */
+   temp = file_archive_acquire("assets/c", &other, &size);
+   assert(temp && *other == 'c');
+   held = file_archive_acquire("assets/c", &b, &size);
+   assert(held && b == other);
+   file_archive_release(temp);
+   file_archive_release(held);
+   temp = file_archive_acquire("assets/d", &other, &size);
+   assert(temp && *other == 'd' && a[size - 1] == 'a');
+   file_archive_release(temp);
+   file_archive_mount(0, "assets", "corrupt.zip");
+   assert(*a == 'a');
+   file_archive_release(first);
+   assert(!file_archive_acquire("assets/stored", &other, &size));
+   assert(!file_archive_acquire("assets/stored", &other, &size));
+   file_archive_mount(0, NULL, NULL);
+}
+
 int main(void)
 {
    const char *path = "assets/menu/profile";
@@ -86,5 +124,6 @@ int main(void)
    file_archive_mount(0, NULL, NULL);
    assert(!path_is_valid("assets/menu/icon"));
    assert(path_get_size(path) == 5);
+   check_cache();
    return 0;
 }

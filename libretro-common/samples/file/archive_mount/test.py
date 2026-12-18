@@ -19,6 +19,7 @@ compat/fopen_utf8 string/stdstring string/rstrtod features/features_cpu time/rti
 
 with tempfile.TemporaryDirectory() as work:
     os.chdir(work)
+    Path("assets").mkdir()
     for version in ("old", "new"):
         with zipfile.ZipFile(version + ".zip", "w") as archive:
             archive.writestr(zipfile.ZipInfo("menu/icon"), bytes(range(256)) * 300)
@@ -27,6 +28,13 @@ with tempfile.TemporaryDirectory() as work:
             archive.writestr(zipfile.ZipInfo("menu/font"), bytes(range(256)) * 300)
     with zipfile.ZipFile("bad.zip", "w") as archive:
         archive.writestr("../outside", "bad")
+    with zipfile.ZipFile("assets/cache.zip", "w", zipfile.ZIP_DEFLATED) as archive:
+        for name in "abcd":
+            archive.writestr(name, name.encode() * (6 * 1024 * 1024))
+    with zipfile.ZipFile("assets/corrupt.zip", "w") as archive:
+        archive.writestr("stored", b"original")
+    corrupt = Path("assets/corrupt.zip")
+    corrupt.write_bytes(corrupt.read_bytes().replace(b"original", b"modified"))
     exe = Path(work) / ("test.exe" if windows else "test")
     flags = ["-lwinmm"] if windows else ["-DHAVE_MMAP", "-lm"]
     subprocess.run([os.environ.get("CC", "gcc"), "-O2", "-std=gnu99",

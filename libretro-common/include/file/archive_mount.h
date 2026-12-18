@@ -31,6 +31,8 @@ bool file_archive_validator(unsigned slot, const char *root, const char *name,
       uint32_t source, char *tag, size_t capacity);
 int file_archive_stat(const char *path, int64_t *size);
 struct string_list *file_archive_children(const char *path, bool hidden);
+/* On success the handle pins read-only data, possibly shared between
+ * concurrent readers, until file_archive_release(). */
 void *file_archive_acquire(const char *path, uint8_t **data, uint64_t *size);
 void file_archive_release(void *handle);
 #endif

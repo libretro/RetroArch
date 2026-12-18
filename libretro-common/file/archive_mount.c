@@ -15,9 +15,15 @@
 #include <retro_atomic.h>
 #include <compat/strl.h>
 
-typedef struct
+typedef struct archive_member
 {
    const rzip_entry_t *entry;
+   struct archive_member *prev, *next;
+   union
+   {
+      unsigned pins; /* deflated member */
+      bool verified; /* stored member */
+   } state;
    unsigned index;
    uint8_t *decoded;
 } member_t;
@@ -27,6 +33,8 @@ typedef struct
    char root[PATH_MAX_LENGTH];
    size_t prefix;
    size_t cached;
+   size_t idle;
+   member_t *oldest, *newest;
    size_t length;
    bool from_delta;
    uint8_t *bytes;
@@ -40,6 +48,7 @@ typedef struct
 typedef struct
 {
    layer_t *layer;
+   member_t *pinned;
    uint8_t *owned;
 } lease_t;
 
@@ -285,13 +294,97 @@ struct string_list *file_archive_children(const char *path, bool hidden)
    return list;
 }
 
+#define ARCHIVE_CACHE_LIMIT (16u * 1024 * 1024)
+
+/* Only idle decoded members are linked. The oldest last close is at
+ * the head. All cache links and pin counts are protected by busy. */
+static void unlink_idle(layer_t *l, member_t *m)
+{
+   if (m->prev)
+      m->prev->next = m->next;
+   else
+      l->oldest = m->next;
+   if (m->next)
+      m->next->prev = m->prev;
+   else
+      l->newest = m->prev;
+   l->idle -= (size_t)m->entry->size;
+}
+
 void file_archive_release(void *handle)
 {
    lease_t *h = (lease_t*)handle;
+   layer_t *l = h->layer;
+   member_t *m = h->pinned;
+   if (m)
+   {
+      enter_layers();
+      if (!--m->state.pins)
+      {
+         m->prev = l->newest;
+         m->next = NULL;
+         if (l->newest)
+            l->newest->next = m;
+         else
+            l->oldest = m;
+         l->newest = m;
+         l->idle += (size_t)m->entry->size;
+      }
+      leave_layers();
+   }
    free(h->owned);
-   drop_layer(h->layer);
+   drop_layer(l);
    free(h);
 }
+
+/* On a miss, inflate outside the lock. A concurrent reader may have
+ * filled the same entry in the meantime, so try to pin it again before
+ * publishing the new bytes. Never discard a buffer held by a reader. */
+static uint8_t *pin_decoded(lease_t *h, member_t *m)
+{
+   layer_t *l = h->layer;
+   size_t len = (size_t)m->entry->size;
+   unsigned budget = l->count;
+   enter_layers();
+   while (!m->decoded && h->owned && l->cached + len > ARCHIVE_CACHE_LIMIT
+         && l->cached - l->idle + len <= ARCHIVE_CACHE_LIMIT
+         && l->oldest && budget--)
+   {
+      member_t *victim = l->oldest;
+      uint8_t *bytes = victim->decoded;
+      unlink_idle(l, victim);
+      l->cached -= (size_t)victim->entry->size;
+      victim->decoded = NULL;
+      leave_layers();
+      free(bytes);
+      enter_layers();
+   }
+   if (m->decoded)
+   {
+      if (!m->state.pins)
+         unlink_idle(l, m);
+      m->state.pins++;
+      h->pinned = m;
+   }
+   else if (h->owned && l->cached + len <= ARCHIVE_CACHE_LIMIT)
+   {
+      m->decoded = h->owned;
+      m->state.pins = 1;
+      l->cached += len;
+      h->pinned = m;
+      h->owned = NULL;
+   }
+   leave_layers();
+   if (!h->pinned)
+      return h->owned;
+   if (h->owned)
+   {
+      free(h->owned);
+      h->owned = NULL;
+   }
+   return m->decoded;
+}
+
 
 void *file_archive_acquire(const char *path, uint8_t **data, uint64_t *size)
 {
@@ -316,36 +409,36 @@ void *file_archive_acquire(const char *path, uint8_t **data, uint64_t *size)
    *data = (uint8_t*)rzip_archive_entry_view(l->zip, m->index, &len);
    if (*data)
    {
-      if (encoding_crc32(0, *data, len) == m->entry->crc)
+      /* The generation owns immutable bytes. Check stored entries on
+       * first use after mounting, or once at install time. */
+      bool verified;
+      enter_layers();
+      verified = m->state.verified;
+      leave_layers();
+      if (verified)
          return h;
+      if (encoding_crc32(0, *data, len) == m->entry->crc)
+      {
+         enter_layers();
+         m->state.verified = true;
+         leave_layers();
+         return h;
+      }
    }
    else
    {
-      enter_layers();
-      *data = m->decoded;
-      leave_layers();
-      if (*data)
+      if ((*data = pin_decoded(h, m)))
          return h;
       if (!rzip_archive_extract(l->zip, m->index, &h->owned, &len))
       {
-         *data = h->owned;
-         if (len <= 65536)
-         {
-            enter_layers();
-            if (!m->decoded && l->cached + len <= 16 * 1024 * 1024)
-            {
-               m->decoded = h->owned;
-               l->cached += len;
-               h->owned = NULL;
-            }
-            leave_layers();
-         }
+         *data = pin_decoded(h, m);
          return h;
       }
    }
    file_archive_release(h);
    return NULL;
 }
+
 /* A delta is a recipe for the exact new ZIP, including its central
  * directory. Each record supplies literal bytes then a span copied from
  * the original ZIP. No chains: replace the recipe atomically, compact
@@ -797,6 +890,7 @@ bool file_archive_install_take(unsigned slot, const char *root, const char *name
       {
          if (encoding_crc32(0, stored, n) != m->entry->crc)
             goto done;
+         m->state.verified = true;
          continue;
       }
       if (rzip_archive_extract(next->zip, m->index, &decoded, &n))
