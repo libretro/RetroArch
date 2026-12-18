@@ -8705,7 +8705,7 @@ bool menu_driver_ctl(enum rarch_menu_ctl_state state, void *data)
                point->retcode = 0;
                return false;
             }
-            if (menu_tiles_pointer(point->x, point->y, dims, true, &point->retcode))
+            if (menu_tiles_pointer(point->x, point->y, dims, true, MENU_INPUT_GESTURE_NONE, &point->retcode))
                return true;
             if (!menu_st->driver_ctx || !menu_st->driver_ctx->pointer_down)
             {
@@ -8737,7 +8737,7 @@ bool menu_driver_ctl(enum rarch_menu_ctl_state state, void *data)
                point->retcode = 0;
                return false;
             }
-            if (menu_tiles_pointer(point->x, point->y, dims, false, &point->retcode))
+            if (menu_tiles_pointer(point->x, point->y, dims, false, point->gesture, &point->retcode))
                return true;
             if (!menu_st->driver_ctx || !menu_st->driver_ctx->pointer_up)
             {

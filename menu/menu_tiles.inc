@@ -62,6 +62,7 @@ static bool tiles_initialized, tiles_in_archive;
 #define MENU_TILES_DENSITY_FIRST (-14)
 #define MENU_TILES_DENSITY_LABEL (-17)
 static int tiles_press = -1, tiles_y;
+static bool tiles_scrolled;
 static retro_time_t tiles_feedback_time;
 static uintptr_t tiles_path;
 static uintptr_t tiles_return_path;
@@ -783,7 +784,33 @@ static int menu_tiles_jump(struct menu_state *st, const char *path, int index)
          st->selection_ptr,0,ACTION_OK_DL_CONTENT_LIST);
 }
 
-bool menu_tiles_pointer(int x, int y, unsigned dims, bool down, int *result)
+/* Consume whole rows while held. Keep the fractional remainder and
+ * require another full row to reverse direction after the first step. */
+static void menu_tiles_drag(int y, enum menu_input_pointer_gesture gesture)
+{
+   int height = (int)tiles.height;
+   int delta = tiles_y - y;
+   int rows;
+   if (!height)
+      return;
+   rows = delta / height;
+   if (!tiles_scrolled)
+   {
+      rows = (delta + (delta < 0 ? -height/2 : height/2)) / height;
+      if (!rows && gesture == MENU_INPUT_GESTURE_SWIPE_UP)
+         rows = 1;
+      if (!rows && gesture == MENU_INPUT_GESTURE_SWIPE_DOWN)
+         rows = -1;
+   }
+   if (rows && menu_tiles_scroll(rows))
+   {
+      tiles_y -= rows * height;
+      tiles_scrolled = true;
+   }
+}
+
+bool menu_tiles_pointer(int x, int y, unsigned dims, bool down,
+      enum menu_input_pointer_gesture gesture, int *result)
 {
    struct menu_state *st = menu_state_get_ptr();
    int hit, pressed = tiles_press;
@@ -799,6 +826,18 @@ bool menu_tiles_pointer(int x, int y, unsigned dims, bool down, int *result)
    if (down && tiles_sort_name)
       menu_tiles_forget_sort_name();
    tiles_press = down ? hit : -1;
+   if (down)
+      tiles_scrolled = false;
+   else if (tiles.grid && (pressed >= 0 || pressed == MENU_TILES_EMPTY_PRESS)
+         && (tiles_scrolled || (st->input_state.pointer.flags & MENU_INP_PTR_FLG_DRAGGED)
+            || abs(y-tiles_y) > (int)tiles.height/2))
+   {
+      *result = 0;
+      /* Without DPI data the driver releases at the original position. */
+      if (!tiles_scrolled || (st->input_state.pointer.flags & MENU_INP_PTR_FLG_DRAGGED))
+         menu_tiles_drag(y, gesture);
+      return true;
+   }
    if (hit <= TILE_PATH_HIT || (!down && pressed <= TILE_PATH_HIT))
    {
       *result = 0;
@@ -841,10 +880,6 @@ bool menu_tiles_pointer(int x, int y, unsigned dims, bool down, int *result)
       tiles_y = y;
       return true;
    }
-   if (tiles.grid && (pressed >= 0 || pressed == MENU_TILES_EMPTY_PRESS)
-         && abs(y-tiles_y) > (int)tiles.height/2)
-      return menu_tiles_scroll((tiles_y-y + (y < tiles_y ? 1 : -1)
-               * (int)tiles.height/2) / (int)tiles.height);
    /* A drag may finish inside the same wide tile it started on. */
    if (st->input_state.pointer.flags & MENU_INP_PTR_FLG_DRAGGED)
       return true;
@@ -870,6 +905,8 @@ bool menu_tiles_pointer(int x, int y, unsigned dims, bool down, int *result)
       if (tiles.start + hit >= list->size || (uintptr_t)path != tiles_path)
          return true;
       menu_tiles_select(tiles.start + hit);
+      if (gesture == MENU_INPUT_GESTURE_LONG_PRESS)
+         return true;
    }
    MENU_ENTRY_INITIALIZE(entry);
    entry.flags |= MENU_ENTRY_FLAG_PATH_ENABLED | MENU_ENTRY_FLAG_LABEL_ENABLED;
@@ -1082,6 +1119,18 @@ bool menu_tiles_update(struct menu_media_controls *media, unsigned dims, bool bl
          && tiles.height >= 2*header)
       tiles.height -= header;
    tiles.total = list->size;
+   if (!changed && (tiles_press >= 0 || tiles_press == MENU_TILES_EMPTY_PRESS)
+         && (st->input_state.pointer.flags & MENU_INP_PTR_FLG_PRESSED))
+   {
+      unsigned pd = st->driver_ctx->set_texture ? disp_get_ptr()->framebuf_dims : dims;
+      if (VIDEO_SCALE_H(pd))
+      {
+         int y = VIDEO_POS_Y(st->input_state.pointer.pos) * (int)h / (int)VIDEO_SCALE_H(pd);
+         menu_tiles_drag(y, MENU_INPUT_GESTURE_NONE);
+         if (tiles_scrolled)
+            tiles_press = MENU_TILES_EMPTY_PRESS;
+      }
+   }
    tiles.selected = MIN(st->selection_ptr, list->size-1);
    /* Grid mode skips the normal viewer teardown. Drop the old
     * controls and file queue while the tile keeps its decoder. */
@@ -1135,7 +1184,8 @@ bool menu_tiles_update(struct menu_media_controls *media, unsigned dims, bool bl
    {
       tiles_folder_ready = menu_driver_get_current_time() + 250000;
       tiles_dirty = true;
-      tiles_press = -1;
+      if (changed || !tiles_scrolled)
+         tiles_press = -1;
       tiles.feedback[TILE_ENTRY] = 0;
       tiles_focus.start = 0;
    }
