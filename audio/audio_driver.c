@@ -5206,25 +5206,38 @@ static const float *audio_stage_narrow(audio_driver_state_t *audio_st, void *dst
    return (const float*)src + first * 2;
 }
 
-typedef struct audio_muted_mix
+typedef struct audio_resume_mix
 {
    const float *mix;
    size_t muted;
-} audio_muted_mix_t;
+   const float *fade;
+   size_t fade_end;
+} audio_resume_mix_t;
 
 /* The borrowed mix may still contain audio under the mute. Replay
  * from the first incomplete frame on a short commit so those samples
  * stay silent even when the device splits a PCM16 sample. */
-static const float *audio_stage_narrow_muted(audio_driver_state_t *audio_st,
+static const float *audio_stage_narrow_resume(audio_driver_state_t *audio_st,
       void *dst, size_t first, size_t n, const void *src)
 {
-   const audio_muted_mix_t *block = (const audio_muted_mix_t*)src;
+   const audio_resume_mix_t *block = (const audio_resume_mix_t*)src;
    size_t skip = first < block->muted ? MIN(n, block->muted - first) : 0;
    if (skip)
       memset(dst, 0, skip * 2 * sizeof(int16_t));
-   if (skip < n)
+   first += skip;
+   n -= skip;
+   if (n && first < block->fade_end)
+   {
+      size_t count = MIN(n, block->fade_end - first);
       audio_stage_narrow(audio_st, (int16_t*)dst + skip * 2,
-            first + skip, n - skip, block->mix);
+            first, count, block->fade);
+      first += count;
+      skip  += count;
+      n     -= count;
+   }
+   if (n)
+      audio_stage_narrow(audio_st, (int16_t*)dst + skip * 2,
+            first, n, block->mix);
    return NULL;
 }
 
@@ -5546,7 +5559,7 @@ static const float *audio_stage_remap_pcm(audio_driver_state_t *st,
 static INLINE enum audio_stage_retry audio_driver_stage_retry(const audio_driver_state_t *st,
       audio_stage_t stage)
 {
-   if (stage == audio_stage_canonical_s16 || stage == audio_stage_narrow_muted)
+   if (stage == audio_stage_canonical_s16 || stage == audio_stage_narrow_resume)
       return AUDIO_STAGE_REPLAY;
    if (stage != audio_stage_remap_pcm && stage != audio_stage_upmix_s16 && stage != audio_stage_upmix_f32
 #ifdef __SSE2__
@@ -7925,6 +7938,7 @@ static void audio_driver_flush_view(audio_driver_state_t *audio_st,
              * input itself, narrowed where it lies */
             const float *mix;
             size_t muted = audio_st->pause_mute_frames;
+            size_t fade_end = 0;
             if (carry && carry_at)
             {
                size_t capacity = audio_st->output_samples_buf_length
@@ -7948,18 +7962,20 @@ static void audio_driver_flush_view(audio_driver_state_t *audio_st,
                if (made != own + carry * 2 &&
                      (audio_st->fade_in_frames || audio_st->pause_mute_frames))
                {
-                  /* With no audible ramp or recording tap, only the
-                   * muted prefix needs scratch. Keep the suffix borrowed
-                   * through narrowing, including any short-commit replay. */
-                  if (muted && muted < out && audio_st->fade_in_frames <= muted
+                  /* A tap needs the whole block together. Otherwise only
+                   * the mute and fade need scratch. Keep the original input
+                   * base for absolute frame offsets during short retries. */
+                  size_t changed = MAX(muted, audio_st->fade_in_frames);
+                  if (changed < out
 #if defined(HAVE_RECORD_MEDIACODEC) || defined(HAVE_PYROWAVE) || defined(RECORD_AUDIO_TAP_TEST)
                         && !AUDIO_DRIVER_PTR_GET(&audio_st->record_tap)
 #endif
                      )
                   {
-                     audio_driver_pause_track_from(audio_st, made, own, muted, true);
-                     audio_driver_pause_history(audio_st, made + muted * 2,
-                           out - muted, true, 2);
+                     audio_driver_pause_track_from(audio_st, made, own, changed, true);
+                     audio_driver_pause_history(audio_st, made + changed * 2,
+                           out - changed, true, 2);
+                     fade_end = changed;
                      mix = made;
                   }
                   else
@@ -7976,20 +7992,22 @@ static void audio_driver_flush_view(audio_driver_state_t *audio_st,
             }
             carry = 0;
             narrow_late = !dev_float && lendable;
-            if (!dev_float && muted)
+            if (!dev_float && (muted || fade_end))
             {
                /* Only direct float lends can leave a carry. The mute
                 * starts at frame zero for either PCM destination. */
-               audio_muted_mix_t block;
+               audio_resume_mix_t block;
                int16_t *pcm = audio_st->output_samples_int16;
-               block.mix   = mix;
-               block.muted = muted;
+               block.mix      = mix;
+               block.muted    = muted;
+               block.fade     = own;
+               block.fade_end = fade_end;
                if (narrow_late)
                   w = audio_driver_stage_write(audio_st, audio,
-                        audio_stage_narrow_muted, &block, out, fb, (uint8_t*)pcm, true);
+                        audio_stage_narrow_resume, &block, out, fb, (uint8_t*)pcm, true);
                else
                {
-                  audio_stage_narrow_muted(audio_st, pcm, 0, out, &block);
+                  audio_stage_narrow_resume(audio_st, pcm, 0, out, &block);
                   w = audio_driver_write_frames(audio_st, audio, pcm, out, false, true);
                }
             }

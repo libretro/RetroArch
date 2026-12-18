@@ -24,7 +24,7 @@ static int16_t source_i[FRAMES * 2];
 static float source_f[FRAMES * 2];
 static bool core_float;
 static bool native_s16;
-static unsigned pause_prefix;
+static unsigned pause_prefix, resume_prefix;
 static bool check_owned_float_bypass;
 static bool check_deferred_gain;
 static float game_gain = 1.0f;
@@ -589,7 +589,7 @@ static void surround_history_commit_case(bool floating, unsigned layout)
 static void muted_narrow_commit_case(void)
 {
    const float input[8] = { 1, -1, 0.5f, -0.5f, 0.4f, -0.5f, -0.6f, 1.0f };
-   audio_muted_mix_t block = { input, 2 };
+   audio_resume_mix_t block = { input, 2, NULL, 0 };
    int16_t expected[8], scratch[8];
    audio_driver_t driver = audio_null;
    size_t pass;
@@ -609,7 +609,7 @@ static void muted_narrow_commit_case(void)
        * commits inside a silent sample and an audible sample. */
       span_cap = pass == 0 ? 4 : 12;
       commit_limit = pass < 2 ? 0 : pass == 2 ? 3 : 9;
-      n = audio_driver_stage_write(&audio_driver_st, &driver, audio_stage_narrow_muted,
+      n = audio_driver_stage_write(&audio_driver_st, &driver, audio_stage_narrow_resume,
             &block, 4, 4, (uint8_t*)scratch, false);
       if (n != sizeof(expected) || captured_bytes != sizeof(expected)
             || memcmp(captured, expected, sizeof(expected)) || write_calls != (pass >= 2))
@@ -688,10 +688,11 @@ static void run_stream(bool dev_float, bool with_lend, unsigned in_rate,
       abort();
    st->pipe_priming = false;
    st->pause_mute_frames = pause_prefix;
-   if (core_float && pause_prefix == 17)
+   if (core_float && (pause_prefix == 17 || resume_prefix))
    {
+      st->fade_in_frames = resume_prefix;
       st->pause_hist_pos = AUDIO_PAUSE_HIST_FRAMES - 9;
-      st->output_samples_buf[2 * pause_prefix] = 1234.0f;
+      st->output_samples_buf[2 * MAX(pause_prefix, resume_prefix)] = 1234.0f;
    }
    /* the stage under test is the one running */
    if (     st->out_channels != audio_layout_channels(dev_layout)
@@ -776,22 +777,32 @@ static void run_stream(bool dev_float, bool with_lend, unsigned in_rate,
       failures++;
       lending = false;
    }
-   if (core_float && pause_prefix == 17)
+   if (core_float && (pause_prefix == 17 || resume_prefix))
    {
       size_t k;
       for (k = 0; k < FRAMES * 2; k++)
       {
          size_t pos = (2 * (AUDIO_PAUSE_HIST_FRAMES - 9) + k)
                % (2 * AUDIO_PAUSE_HIST_FRAMES);
+         int16_t pcm;
          float expected = k < 2 * pause_prefix ? 0.0f : source_f[k];
-         if (st->pause_hist[pos] != expected)
+         if (k / 2 < resume_prefix)
+         {
+            unsigned done = AUDIO_PAUSE_TAIL_FRAMES - resume_prefix + k / 2 + 1;
+            expected *= 0.5f * (1.0f - cosf((float)M_PI * (float)done
+                  / (float)AUDIO_PAUSE_TAIL_FRAMES));
+         }
+         memcpy(&pcm, captured + k * sizeof(pcm), sizeof(pcm));
+         if (st->pause_hist[pos] != expected ||
+             pcm != audio_float_to_s16_sat(expected))
             break;
       }
-      if (k != 2 * FRAMES || st->pause_hist_fill != FRAMES ||
-          st->output_samples_buf[2 * pause_prefix] != 1234.0f ||
-          st->pause_mute_frames || st->last_out[0] != source_f[FRAMES * 2 - 2])
+      if (captured_bytes != sizeof(source_i) || k != 2 * FRAMES ||
+          st->pause_hist_fill != FRAMES ||
+          st->output_samples_buf[2 * MAX(pause_prefix, resume_prefix)] != 1234.0f ||
+          st->fade_in_frames || st->pause_mute_frames || st->last_out[0] != source_f[FRAMES * 2 - 2])
       {
-         puts("FAIL: muted float bypass copied its suffix or lost history");
+         puts("FAIL: float resume bypass scratch, history or PCM mismatch");
          failures++;
       }
    }
@@ -1238,7 +1249,15 @@ int main(void)
    pause_prefix = 17;
    commit_limit = 3;
    compare_case("borrowed float after mute, split silent sample", false, 48000, 508, true);
-   commit_limit = pause_prefix = 0;
+   resume_prefix = 93;
+   commit_limit = 4 * resume_prefix - 1;
+   compare_case("mute and fade, split last faded sample", false, 48000, 508, true);
+   pause_prefix = 0;
+   commit_limit = 4 * resume_prefix + 1;
+   compare_case("fade, split first borrowed sample", false, 48000, 508, true);
+   commit_limit = 0;
+   compare_case("fade across multiple lends", false, 48000, 64, false);
+   resume_prefix = 0;
    compare_case("inline, float input to short s16 spans", false, 48000, 508, false);
    if (captured_bytes != sizeof(source_i) || end_calls < 2)
    {
