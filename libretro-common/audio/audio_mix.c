@@ -323,3 +323,36 @@ void audio_mix_clip_AVX(float *buffer, size_t samples)
       audio_mix_clip_C(buffer + i, samples - i);
 }
 #endif
+
+#ifdef AUDIO_MIX_HAVE_AVX512_GAIN
+#if !defined(_MSC_VER) || defined(__clang__)
+AUDIO_MIX_TARGET("avx512f")
+#endif
+static __m512i audio_mix_clip_vector(__m512i value)
+{
+   __m512i sign = _mm512_set1_epi32(INT32_MIN);
+   __m512i one = _mm512_set1_epi32(0x3f800000);
+   __m512i magnitude = _mm512_andnot_si512(sign, value);
+   __m512i limit = _mm512_or_si512(one, _mm512_and_si512(sign, value));
+   __mmask16 clip = _mm512_cmp_ps_mask(_mm512_castsi512_ps(magnitude),
+         _mm512_castsi512_ps(one), _CMP_GT_OQ);
+   return _mm512_mask_mov_epi32(value, clip, limit);
+}
+
+AUDIO_MIX_TARGET("avx512f")
+void audio_mix_clip_AVX512(float *buffer, size_t samples)
+{
+   size_t i = 0;
+   for (; samples - i >= 16; i += 16)
+   {
+      __m512i value = _mm512_loadu_si512(buffer + i);
+      _mm512_storeu_si512(buffer + i, audio_mix_clip_vector(value));
+   }
+   if (i < samples)
+   {
+      __mmask16 lanes = (__mmask16)((1u << (samples - i)) - 1);
+      __m512i value = _mm512_maskz_loadu_epi32(lanes, buffer + i);
+      _mm512_mask_storeu_epi32(buffer + i, lanes, audio_mix_clip_vector(value));
+   }
+}
+#endif

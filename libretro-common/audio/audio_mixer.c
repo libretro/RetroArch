@@ -849,6 +849,10 @@ void audio_mixer_init(unsigned rate)
       ? audio_mix_add_s16_AVX2 : audio_mix_add_s16_SSE2;
 #endif
    mix_clip = (features & RETRO_SIMD_AVX) ? audio_mix_clip_AVX : audio_mix_clip_SSE2;
+#ifdef AUDIO_MIX_HAVE_AVX512_GAIN
+   if (features & RETRO_SIMD_AVX512)
+      mix_clip = audio_mix_clip_AVX512;
+#endif
    mix_volume = (features & RETRO_SIMD_AVX)
       ? audio_mix_volume_AVX : audio_mix_volume;
 #endif
