@@ -326,6 +326,49 @@ static size_t downmix_six_f32_sse2(float *out, int16_t *pcm, const float *in,
    }
    return f;
 }
+
+/* Forward float output needs neither reversal nor PCM conversion. Keep
+ * this loop separate so the local gain table can stay in registers.
+ * Only the gains are disjoint by construction. */
+#if defined(__GNUC__)
+__attribute__((noinline))
+#endif
+static size_t downmix_forward_f32_sse2(float *out, const float *in,
+      size_t frames, const __m128 *__restrict g, unsigned stride, unsigned n)
+{
+   size_t f;
+   if (n == 6)
+   {
+      /* Two iterations reduce sensitivity to loop alignment on GCC. */
+#if defined(__GNUC__) && !defined(__clang__) && __GNUC__ >= 8
+#pragma GCC unroll 2
+#endif
+      for (f = 0; f + 2 <= frames; f += 2, in += 12, out += 2 * stride)
+      {
+         /* Two frames fill three vectors. The middle vector holds the
+          * last pair of frame A and the first pair of frame B. */
+         __m128 a = _mm_loadu_ps(in);
+         __m128 b = _mm_loadu_ps(in + 4);
+         __m128 c = _mm_loadu_ps(in + 8);
+         __m128 acc = _mm_setzero_ps();
+         acc = _mm_add_ps(acc, _mm_mul_ps(_mm_shuffle_ps(a, b, 0xa0), g[0]));
+         acc = _mm_add_ps(acc, _mm_mul_ps(_mm_shuffle_ps(a, b, 0xf5), g[1]));
+         acc = _mm_add_ps(acc, _mm_mul_ps(_mm_shuffle_ps(a, c, 0x0a), g[2]));
+         acc = _mm_add_ps(acc, _mm_mul_ps(_mm_shuffle_ps(a, c, 0x5f), g[3]));
+         acc = _mm_add_ps(acc, _mm_mul_ps(_mm_shuffle_ps(b, c, 0xa0), g[4]));
+         acc = _mm_add_ps(acc, _mm_mul_ps(_mm_shuffle_ps(b, c, 0xf5), g[5]));
+         downmix_store_two(out, &acc, stride, sizeof(float));
+      }
+      return f;
+   }
+   for (f = 0; f + 2 <= frames; f += 2, in += 16, out += 2 * stride)
+   {
+      __m128 acc = downmix_four_channels_sse2(_mm_setzero_ps(), in, in + 8, g);
+      acc = downmix_four_channels_sse2(acc, in + 4, in + 12, g + 4);
+      downmix_store_two(out, &acc, stride, sizeof(float));
+   }
+   return f;
+}
 #endif
 
 static size_t downmix_f32_simd(float *out, int16_t *pcm, const float *in, size_t frames,
@@ -403,6 +446,8 @@ static size_t downmix_f32_simd(float *out, int16_t *pcm, const float *in, size_t
       }
       return f;
    }
+   if ((n == 6 || n == 8) && !pcm && !reverse)
+      return downmix_forward_f32_sse2(out, in, frames, g, stride, n);
    if (n == 4 || n == 8)
    {
       for (; f + 2 <= frames; f += 2, in += 2 * n)

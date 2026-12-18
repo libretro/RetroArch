@@ -4329,6 +4329,8 @@ static void float_fold_dispatch_case(uint64_t features, unsigned layout)
             if (mode >= 4)
                audio_downmix_rewind(dst, mode & 1, input + 1, true,
                      n, layout, channels);
+            else if (mode == 1)
+               audio_downmix_f32((float*)dst, input + 1, n, layout, channels);
             else
                audio_downmix_wide(dst, mode & 1, input + 1, true,
                      n, layout, channels, mode < 2 ? 2 : stride);
