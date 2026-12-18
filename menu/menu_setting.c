@@ -448,7 +448,9 @@ SETTINGS_ACTION_SETTER(sel, action_select_handler_t)
 SETTINGS_ACTION_SETTER(left, action_left_handler_t)
 SETTINGS_ACTION_SETTER(right, action_right_handler_t)
 SETTINGS_ACTION_SETTER(change, change_handler_t)
+#ifdef ANDROID
 SETTINGS_ACTION_SETTER(read, change_handler_t)
+#endif
 SETTINGS_ACTION_SETTER(repr, get_string_representation_t)
 
 #define SETTINGS_ACTION_SET(field, s, fn) \
@@ -22247,6 +22249,7 @@ static bool setting_append_list_video_screen_settings(
       rarch_setting_t **list, rarch_setting_info_t *list_info,
       const char *parent_group)
 {
+   const setting_actions_t *shared = NULL;
    settings_t *settings = config_get_ptr();
    rarch_setting_group_info_t group_info;
    rarch_setting_group_info_t subgroup_info;
@@ -22262,29 +22265,37 @@ static bool setting_append_list_video_screen_settings(
    settings_list_add_desc(list, list_info, settings, video_screens_desc + 1,
          ARRAY_SIZE(video_screens_desc) - 1, &group_info, &subgroup_info,
          parent_group);
+   /* All value rows replace every callback. Intern the final set once
+    * instead of retaining each intermediate combination in the pool. */
    for (i = first; i < list_info->index; i++)
    {
       rarch_setting_t *setting = &(*list)[i];
-      SETTINGS_ACTION_SET(read, setting, setting_video_screen_read)
-      SETTINGS_ACTION_SET(change, setting, setting_video_screen_change)
-      if (setting->enum_idx == MENU_ENUM_LABEL_VIDEO_SCREEN_XR_EDIT)
+      bool edit = setting->enum_idx == MENU_ENUM_LABEL_VIDEO_SCREEN_XR_EDIT;
+      if (edit || setting->type == ST_ACTION)
       {
-         SETTINGS_ACTION_SET(ok, setting, setting_video_screen_edit)
-         SETTINGS_ACTION_SET(sel, setting, setting_video_screen_edit)
-      }
-      else if (setting->type == ST_ACTION)
-      {
-         SETTINGS_ACTION_SET(ok, setting, setting_video_screen_reset)
-         SETTINGS_ACTION_SET(sel, setting, setting_video_screen_reset)
+         setting_actions_t actions = *setting->actions;
+         actions.read   = setting_video_screen_read;
+         actions.change = setting_video_screen_change;
+         actions.ok     = edit ? setting_video_screen_edit : setting_video_screen_reset;
+         actions.sel    = actions.ok;
+         setting->actions = settings_actions_intern(&actions);
       }
       else
       {
-         SETTINGS_ACTION_SET(repr, setting, setting_video_screen_repr)
-         SETTINGS_ACTION_SET(left, setting, setting_video_screen_left)
-         SETTINGS_ACTION_SET(right, setting, setting_video_screen_right)
-         SETTINGS_ACTION_SET(ok, setting, setting_video_screen_right)
-         SETTINGS_ACTION_SET(sel, setting, setting_video_screen_right)
-         SETTINGS_ACTION_SET(start, setting, setting_video_screen_start)
+         if (!shared)
+         {
+            setting_actions_t actions = {0};
+            actions.read   = setting_video_screen_read;
+            actions.change = setting_video_screen_change;
+            actions.repr   = setting_video_screen_repr;
+            actions.left   = setting_video_screen_left;
+            actions.right  = setting_video_screen_right;
+            actions.ok     = setting_video_screen_right;
+            actions.sel    = setting_video_screen_right;
+            actions.start  = setting_video_screen_start;
+            shared = settings_actions_intern(&actions);
+         }
+         setting->actions = shared;
       }
       setting_video_screen_bind(setting);
    }
