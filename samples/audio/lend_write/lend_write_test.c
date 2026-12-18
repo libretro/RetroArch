@@ -413,6 +413,7 @@ static void run_stream(bool dev_float, bool with_lend, unsigned in_rate,
    settings_t *settings     = config_get_ptr();
    unsigned passes = 0;
    bool retried_input = false;
+   bool check_scratch = check_deferred_gain;
 
    device_float = dev_float;
    span_cap     = cap;
@@ -456,7 +457,14 @@ static void run_stream(bool dev_float, bool with_lend, unsigned in_rate,
       st->fade_in_frames = AUDIO_PAUSE_TAIL_FRAMES;
       st->output_samples_buf[0] = 1234.0f;
    }
-   if (check_deferred_gain)
+#ifdef AUDIO_MIX_HAVE_AVX2_TARGET
+   if (core_float && check_scratch)
+      check_scratch = with_lend && audio_driver_scale_clamp;
+#else
+   if (core_float)
+      check_scratch = false;
+#endif
+   if (check_scratch)
       st->input_data[0] = 1234.0f;
    captured_bytes = 0;
    begin_calls = end_calls = write_calls = 0;
@@ -493,7 +501,7 @@ static void run_stream(bool dev_float, bool with_lend, unsigned in_rate,
       puts("FAIL: short write did not retain the owned float input");
       failures++;
    }
-   if (check_deferred_gain && st->input_data[0] != 1234.0f)
+   if (check_scratch && st->input_data[0] != 1234.0f)
    {
       puts("FAIL: gain used intermediate float input at unity rate");
       failures++;
@@ -719,6 +727,24 @@ int main(void)
    }
    threaded = false;
    check_owned_float_bypass = false;
+   audio_null.lend_complete = true;
+   game_gain = 1.5f;
+   {
+      uint32_t special[] = { 0x7fc00001u, 0x7f800000u, 0xff800000u };
+      float saved[3], result[3];
+      memcpy(saved, source_f, sizeof(saved));
+      memcpy(source_f, special, sizeof(special));
+      check_deferred_gain = true;
+      compare_case("float gain across short lends", true, 48000, 508, true);
+      check_deferred_gain = false;
+      memcpy(result, got, sizeof(result));
+      if (result[0] != 0.0f || result[1] != 1.0f || result[2] != -1.0f)
+         failures++;
+      memcpy(source_f, saved, sizeof(saved));
+   }
+   compare_case("float gain before resampling", true, 32000, 1012, true);
+   game_gain = 0.5f;
+   audio_null.lend_complete = false;
    core_float = false;
    check_deferred_gain = true;
    compare_case("S16 attenuation to float across short lends", true, 48000, 508, true);

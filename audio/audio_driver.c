@@ -5098,6 +5098,7 @@ static INLINE void audio_driver_retain_output(audio_driver_state_t *audio_st,
 
 #ifdef AUDIO_MIX_HAVE_AVX2_TARGET
 static unsigned (*audio_driver_widen_clamp)(float *, const int16_t *, unsigned, float);
+static unsigned (*audio_driver_scale_clamp)(float *, const float *, unsigned, float);
 static unsigned (*audio_driver_wide_clamp)(float *, const float *, unsigned);
 
 #if defined(_MSC_VER) && !defined(__clang__)
@@ -5141,6 +5142,24 @@ static unsigned audio_driver_clamp_avx2(float *dst, const float *src, unsigned n
    return i;
 }
 
+AUDIO_CLAMP_TARGET("avx2")
+static unsigned audio_driver_scale_clamp_avx2(float *dst,
+      const float *src, unsigned n, float gain)
+{
+   unsigned i = 0;
+   for (; n - i >= 8; i += 8)
+   {
+      __m256i bits = _mm256_castps_si256(_mm256_mul_ps(
+            _mm256_loadu_ps(src + i), _mm256_set1_ps(gain)));
+      __m256i mag = _mm256_and_si256(bits, _mm256_set1_epi32(INT32_MAX));
+      __m256i nan = _mm256_cmpgt_epi32(mag, _mm256_set1_epi32(0x7f800000));
+      __m256 x = _mm256_castsi256_ps(_mm256_andnot_si256(nan, bits));
+      x = _mm256_min_ps(x, _mm256_set1_ps(1.0f));
+      _mm256_storeu_ps(dst + i, _mm256_max_ps(x, _mm256_set1_ps(-1.0f)));
+   }
+   return i;
+}
+
 #ifdef AUDIO_MIX_HAVE_AVX512_GAIN
 AUDIO_CLAMP_TARGET("avx512f")
 static unsigned audio_driver_widen_clamp_avx512f(float *dst,
@@ -5166,6 +5185,24 @@ static unsigned audio_driver_clamp_avx512(float *dst, const float *src, unsigned
    for (; n - i >= 16; i += 16)
    {
       __m512i bits = _mm512_loadu_si512(src + i);
+      __m512i mag = _mm512_and_si512(bits, _mm512_set1_epi32(INT32_MAX));
+      __mmask16 ordered = _mm512_cmple_epi32_mask(mag, _mm512_set1_epi32(0x7f800000));
+      __m512 x = _mm512_maskz_min_ps(ordered, _mm512_castsi512_ps(bits),
+            _mm512_set1_ps(1.0f));
+      _mm512_storeu_ps(dst + i, _mm512_max_ps(x, _mm512_set1_ps(-1.0f)));
+   }
+   return i;
+}
+
+AUDIO_CLAMP_TARGET("avx512f")
+static unsigned audio_driver_scale_clamp_avx512(float *dst,
+      const float *src, unsigned n, float gain)
+{
+   unsigned i = 0;
+   for (; n - i >= 16; i += 16)
+   {
+      __m512i bits = _mm512_castps_si512(_mm512_mul_ps(
+            _mm512_loadu_ps(src + i), _mm512_set1_ps(gain)));
       __m512i mag = _mm512_and_si512(bits, _mm512_set1_epi32(INT32_MAX));
       __mmask16 ordered = _mm512_cmple_epi32_mask(mag, _mm512_set1_epi32(0x7f800000));
       __m512 x = _mm512_maskz_min_ps(ordered, _mm512_castsi512_ps(bits),
@@ -5599,7 +5636,20 @@ static size_t audio_driver_flush_produce(audio_driver_state_t *audio_st,
 #endif
          )
       {
-         audio_driver_copy_clamp(out_f, src_data->data_in, (unsigned)in_now * 2);
+         unsigned n = (unsigned)in_now * 2;
+#ifdef AUDIO_MIX_HAVE_AVX2_TARGET
+         if (gain != 1.0f)
+         {
+            unsigned i = audio_driver_scale_clamp(out_f, src_data->data_in, n, gain);
+            unsigned tail = i;
+            for (; i < n; i++)
+               out_f[i] = src_data->data_in[i] * gain;
+            if (tail < n)
+               audio_driver_copy_clamp(out_f + tail, out_f + tail, n - tail);
+         }
+         else
+#endif
+            audio_driver_copy_clamp(out_f, src_data->data_in, n);
          *sanitized = true;
       }
       else if (view
@@ -5809,6 +5859,7 @@ static void audio_driver_flush(audio_driver_state_t *audio_st,
    void    *lend                  = NULL;
    /* a stereo int16 device the lend missed: narrowed into its spans */
    bool     narrow_late           = false;
+   float output_gain              = 1.0f;
    bool bypass;
    int snap                       = retro_atomic_load_acquire_int(
          &audio_st->runloop_snapshot);
@@ -6375,9 +6426,28 @@ static void audio_driver_flush(audio_driver_state_t *audio_st,
 #endif
          )
       {
+         output_gain                 = audio_volume_gain;
          s16_in                      = (const int16_t*)data;
          src_data.data_in            = NULL;
       }
+#ifdef AUDIO_MIX_HAVE_AVX2_TARGET
+      /* Hold float gain for the device span only when clipping can
+       * follow immediately. Staged writes keep their owned input. */
+      else if (is_float && audio_volume_gain != 1.0f && !synth_on
+            && (aflags & AUDIO_FLAG_USE_FLOAT) && audio_driver_scale_clamp
+            && audio->lend_complete && audio->write_begin && audio->write_end
+#ifdef HAVE_DSP_FILTER
+            && !dsp
+#endif
+#ifdef HAVE_AUDIOMIXER
+            && !(aflags & AUDIO_FLAG_MIXER_ACTIVE)
+#endif
+            )
+      {
+         output_gain = audio_volume_gain;
+         src_data.data_in = (const float*)data;
+      }
+#endif
       else if (!copy_input)
          src_data.data_in            = (const float*)data;
       else
@@ -6596,6 +6666,15 @@ static void audio_driver_flush(audio_driver_state_t *audio_st,
                src_data.input_frames * 2, audio_volume_gain);
          src_data.data_in = audio_st->input_data;
       }
+#ifdef AUDIO_MIX_HAVE_AVX2_TARGET
+      else if (output_gain != 1.0f)
+      {
+         size_t s;
+         for (s = 0; s < samples; s++)
+            audio_st->input_data[s] = src_data.data_in[s] * output_gain;
+         src_data.data_in = audio_st->input_data;
+      }
+#endif
    }
    audio_driver_extra_resample(audio_st, src_data.ratio, src_data.input_frames,
          audio_st->resampler_bypassed);
@@ -6713,7 +6792,7 @@ static void audio_driver_flush(audio_driver_state_t *audio_st,
             {
                const float *made = own + carry * 2;
                out += audio_driver_flush_produce(audio_st, &src_data, in_all,
-                     s16_in, audio_volume_gain, in_done, rest, own + carry * 2,
+                     s16_in, output_gain, in_done, rest, own + carry * 2,
                      bypass, aflags, &sanitized,
                      (!dev_float && !carry) ? &made : NULL);
                /* finish only reads a view: see the produce */
@@ -6778,7 +6857,7 @@ static void audio_driver_flush(audio_driver_state_t *audio_st,
          {
             /* Straight into the span, as much input as is sure to fit */
             out = audio_driver_flush_produce(audio_st, &src_data, in_all,
-                  s16_in, audio_volume_gain, in_done, fits, (float*)lend + filled * 2,
+                  s16_in, output_gain, in_done, fits, (float*)lend + filled * 2,
                   bypass, aflags, &sanitized, NULL);
             audio_driver_flush_finish(audio_st, (float*)lend + filled * 2,
                   out, sanitized, aflags);
@@ -6796,7 +6875,7 @@ static void audio_driver_flush(audio_driver_state_t *audio_st,
             if (in_now > rest)
                in_now = rest;
             out = audio_driver_flush_produce(audio_st, &src_data, in_all,
-                  s16_in, audio_volume_gain, in_done, in_now, own,
+                  s16_in, output_gain, in_done, in_now, own,
                   bypass, aflags, &sanitized, NULL);
             audio_driver_flush_finish(audio_st, own, out, sanitized, aflags);
             in_done += in_now;
@@ -7281,11 +7360,14 @@ bool audio_driver_init_internal(void *settings_data, bool audio_cb_inited)
 #endif
       audio_driver_widen_clamp = audio_pause_history_wide
             ? audio_driver_widen_clamp_avx2 : NULL;
+      audio_driver_scale_clamp = audio_pause_history_wide
+            ? audio_driver_scale_clamp_avx2 : NULL;
       audio_driver_wide_clamp = audio_pause_history_wide
             ? audio_driver_clamp_avx2 : NULL;
 #ifdef AUDIO_MIX_HAVE_AVX512_GAIN
       if (features & RETRO_SIMD_AVX512)
       {
+         audio_driver_scale_clamp = audio_driver_scale_clamp_avx512;
          audio_driver_wide_clamp = audio_driver_clamp_avx512;
          audio_driver_widen_clamp = audio_driver_widen_clamp_avx512f;
       }
