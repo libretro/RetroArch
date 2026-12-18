@@ -292,6 +292,8 @@ typedef struct data_offer_ctx
   struct wl_data_device *data_device;
   struct wl_surface *surface;
   wl_fixed_t x, y;
+  const char *text_mime;  /* Preferred plain text format offered by the source. */
+  const char *accepted_mime;
   bool is_file_mime_type;
   bool dropped;
   enum wl_data_device_manager_dnd_action supported_actions;

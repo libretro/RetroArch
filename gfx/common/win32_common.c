@@ -156,6 +156,9 @@ typedef char win32_dwm_timing_info_size_check[
 
 #ifdef HAVE_MENU
 #include "../../menu/menu_driver.h"
+#if !defined(__WINRT__)
+#include "win32_text_drop.h"
+#endif
 #endif
 
 #include <encodings/utf.h>
@@ -1872,6 +1875,10 @@ LRESULT CALLBACK win32_window_proc(HWND hwnd, UINT message,
     * driver are the next driver's, and what the desktop sends a
     * window on its way out (its size, position, activation and focus)
     * is none of theirs. */
+#if defined(HAVE_MENU) && !defined(_XBOX) && !defined(__WINRT__)
+   if (message == WM_DESTROY)
+      win32_text_drop_sync(hwnd, false);
+#endif
    if (hwnd == win32_retiring_hwnd)
       return DefWindowProc(hwnd, message, wparam, lparam);
 
@@ -1883,6 +1890,11 @@ LRESULT CALLBACK win32_window_proc(HWND hwnd, UINT message,
    }
 #endif
 
+#if defined(HAVE_MENU) && !defined(_XBOX) && !defined(__WINRT__)
+   if (message == WIN32_WM_TEXT_ENTRY || message == WM_CREATE)
+      win32_text_drop_sync(hwnd, menu_driver_accepts_search_text()
+            && retro_atomic_load_acquire_int(&win32_text_entry_on));
+#endif
    if (message == WIN32_WM_TEXT_ENTRY)
    {
       win32_ime_sync(hwnd);

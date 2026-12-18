@@ -1389,6 +1389,7 @@ static void wl_data_device_handle_enter(void *data,
 {
    data_offer_ctx *offer_data;
    gfx_ctx_wayland_data_t *wl = (gfx_ctx_wayland_data_t*)data;
+   enum wl_data_device_manager_dnd_action preferred = DND_ACTION;
    enum wl_data_device_manager_dnd_action dnd_action =
       WL_DATA_DEVICE_MANAGER_DND_ACTION_NONE;
 
@@ -1406,9 +1407,9 @@ static void wl_data_device_handle_enter(void *data,
    wl_data_offer_accept(offer, serial,
       offer_data->is_file_mime_type ? FILE_MIME : NULL);
 
-   if (     offer_data->is_file_mime_type
-         && offer_data->supported_actions & DND_ACTION)
-      dnd_action = DND_ACTION;
+   if (     offer_data->accepted_mime
+         && (offer_data->supported_actions & preferred))
+      dnd_action = preferred;
 
    if (     wl_data_offer_get_version(offer)
          >= WL_DATA_OFFER_SET_ACTIONS_SINCE_VERSION)
@@ -1454,11 +1455,13 @@ static void wl_data_device_handle_drop(void *data,
       return;
 
    offer_data->dropped        = true;
-   buffer                     = (char*)wayland_data_offer_receive(
-         wl->input.dpy, offer_data->offer, &_len, FILE_MIME, true);
+   if (offer_data->accepted_mime)
+      buffer = (char*)wayland_data_offer_receive(
+            wl->input.dpy, offer_data->offer, &_len, offer_data->accepted_mime, true);
 
    wl->current_drag_offer = NULL;
-   if (wl_data_offer_get_version(offer_data->offer) >= WL_DATA_OFFER_FINISH_SINCE_VERSION)
+   if (offer_data->accepted_mime && wl_data_offer_get_version(offer_data->offer)
+         >= WL_DATA_OFFER_FINISH_SINCE_VERSION)
       wl_data_offer_finish(offer_data->offer);
    wl_data_offer_destroy(offer_data->offer);
 #ifdef HAVE_MENU
@@ -1467,8 +1470,14 @@ static void wl_data_device_handle_drop(void *data,
       unsigned window, generation;
       uint32_t pos = wl_pointer_place(wl, offer_data->surface,
             offer_data->x, offer_data->y, &window, &generation);
-      menu_driver_drop_uri_list(buffer, window ? -1 : VIDEO_POS_X(pos),
-            window ? -1 : VIDEO_POS_Y(pos));
+      if (offer_data->text_mime && offer_data->accepted_mime == offer_data->text_mime)
+      {
+         if (!window)
+            menu_driver_drop_text(buffer, _len, VIDEO_POS_X(pos), VIDEO_POS_Y(pos));
+      }
+      else
+         menu_driver_drop_uri_list(buffer, window ? -1 : VIDEO_POS_X(pos),
+               window ? -1 : VIDEO_POS_Y(pos));
    }
 #endif
    free(offer_data);
@@ -1483,9 +1492,15 @@ static void wl_data_offer_handle_offer(void *data, struct wl_data_offer *offer,
 {
    data_offer_ctx *offer_data = data;
 
-   /* TODO: Keep list of mime types for offer if beneficial */
+
    if (string_is_equal(mime_type, FILE_MIME))
       offer_data->is_file_mime_type = true;
+#ifdef HAVE_MENU
+   else if (string_is_equal(mime_type, "text/plain;charset=utf-8"))
+      offer_data->text_mime = "text/plain;charset=utf-8";
+   else if (!offer_data->text_mime && string_is_equal(mime_type, "text/plain"))
+      offer_data->text_mime = "text/plain";
+#endif
 }
 
 static void wl_data_offer_handle_source_actions(void *data,

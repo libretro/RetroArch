@@ -901,6 +901,7 @@ struct menu_file_drop
 {
    struct string_list files;
    int x, y;
+   bool text;
 };
 
 bool menu_drop_hits_thumbnail(const struct menu_file_drop *drop,
@@ -915,6 +916,8 @@ struct string_list *menu_driver_drop_new(int x, int y);
  * Returns false when the menu is not open, so the caller can fall
  * back to its own handling. */
 bool menu_driver_drop(struct string_list *payload);
+bool menu_driver_accepts_search_text(void);
+bool menu_driver_drop_text(const char *text, size_t len, int x, int y);
 
 /* As menu_driver_drop(), for the file:// entries of a text/uri-list.
  * Decodes @list in place. */

@@ -4730,6 +4730,13 @@ static retro_atomic_ptr_t menu_drop_pending;
 static retro_atomic_int_t menu_drop_accept;
 #endif
 
+static retro_atomic_int_t menu_search_open;
+
+bool menu_driver_accepts_search_text(void)
+{
+   return retro_atomic_load_acquire_int(&menu_search_open) != 0;
+}
+
 bool menu_drop_hits_thumbnail(const struct menu_file_drop *drop,
       gfx_thumbnail_t *thumb, float x, float y, unsigned box,
       enum gfx_thumbnail_alignment alignment)
@@ -4852,6 +4859,24 @@ bool menu_driver_drop(struct string_list *files)
 #endif
    string_list_free(files);
    return false;
+}
+
+bool menu_driver_drop_text(const char *text, size_t len, int x, int y)
+{
+   struct string_list *list;
+   union string_list_elem_attr attr = {0};
+   if (!len || !menu_driver_accepts_search_text())
+      return false;
+   list = menu_driver_drop_new(x, y);
+   if (!list)
+      return false;
+   if (!string_list_append_n(list, text, len, attr))
+   {
+      string_list_free(list);
+      return false;
+   }
+   ((struct menu_file_drop*)list)->text = true;
+   return menu_driver_drop(list);
 }
 
 bool menu_driver_drop_uri_list(char *list, int x, int y)
@@ -5410,6 +5435,7 @@ static void menu_input_key_event(bool down, unsigned keycode,
 void menu_input_dialog_end(void)
 {
    struct menu_state *menu_st                 = &menu_driver_state;
+   retro_atomic_store_release_int(&menu_search_open, 0);
    menu_st->input_dialog_kb_idx               = 0;
    menu_st->input_dialog_kb_text_type         = MENU_INPUT_DIALOG_KB_TYPE_TEXT;
    menu_st->flags                            &= ~MENU_ST_FLAG_INP_DLG_KB_DISPLAY;
@@ -10589,7 +10615,20 @@ bool menu_driver_iterate(
             retro_atomic_exchange_ptr(&menu_drop_pending, NULL);
       if (drop)
       {
-         if (drop->x < 0 || drop->y < 0 || !menu_st->driver_ctx
+         if (drop->text)
+         {
+            if (menu_driver_accepts_search_text() && menu_input_dialog_get_display_kb()
+                  && !input_osk_native_active() && menu_st->driver_ctx
+                  && menu_st->driver_ctx->osk_pointer_over_textbox
+                  && menu_st->driver_ctx->osk_pointer_over_textbox(menu_st->userdata,
+                     drop->x, drop->y, video_driver_get_ui_layer_dims(VIDEO_WINDOW_UI_MENU)))
+            {
+               const char *text = drop->files.elems[0].data;
+               input_driver_keyboard_line_append(text, strlen(text));
+               input_driver_set_keyboard_textbox_focus(true);
+            }
+         }
+         else if (drop->x < 0 || drop->y < 0 || !menu_st->driver_ctx
                || !menu_st->driver_ctx->environ_cb
                || menu_st->driver_ctx->environ_cb(MENU_ENVIRON_DROP_THUMBNAIL,
                      drop, menu_st->userdata) != 0)
@@ -10628,6 +10667,7 @@ bool menu_input_dialog_start_search(void)
 
    if (!menu || settings->bools.menu_disable_search_button)
       return false;
+   retro_atomic_store_release_int(&menu_search_open, 1);
 
 #ifdef HAVE_MIST
    steam_open_osk();

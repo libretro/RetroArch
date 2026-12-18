@@ -159,12 +159,15 @@ enum x11_dnd_atom
    X11_DND_TYPE_LIST,
    X11_DND_ACTION_COPY,
    X11_DND_URI_LIST,
+   X11_DND_UTF8,
+   X11_DND_TEXT_UTF8,
+   X11_DND_TEXT,
    X11_DND_ATOM_LAST
 };
 static Atom   g_x11_dnd_atoms[X11_DND_ATOM_LAST];
 static int g_x11_dnd_x = -1, g_x11_dnd_y = -1;
 static Window g_x11_dnd_source              = None;
-static bool   g_x11_dnd_accept              = false;
+static Atom   g_x11_dnd_target              = None;
 #endif
 static XIM g_x11_xim;
 static XIC g_x11_xic;
@@ -973,38 +976,40 @@ static void x11_dnd_send(Atom type, long l1, long l2, long l4)
    XSendEvent(g_x11_dpy, g_x11_dnd_source, False, NoEventMask, &xev);
 }
 
-static bool x11_dnd_offers_uri_list(const XClientMessageEvent *m)
+static Atom x11_dnd_choose_target(const Atom *types, unsigned long count)
 {
-   int i;
-   Atom uri_list = g_x11_dnd_atoms[X11_DND_URI_LIST];
-
-   /* More than three types: the rest are on the source's type list. */
-   if (m->data.l[1] & 1)
+   unsigned first = menu_driver_accepts_search_text() ? X11_DND_UTF8 : X11_DND_URI_LIST;
+   unsigned end   = first == X11_DND_UTF8 ? X11_DND_ATOM_LAST : first + 1;
+   unsigned i;
+   for (i = first; i < end; i++)
    {
-      Atom type;
-      int format;
-      unsigned long n, after;
-      unsigned char *data = NULL;
-      bool found          = false;
-
-      if (     XGetWindowProperty(g_x11_dpy, (Window)m->data.l[0],
-                  g_x11_dnd_atoms[X11_DND_TYPE_LIST], 0, 1024, False,
-                  XA_ATOM, &type, &format, &n, &after, &data) == Success
-            && data)
-      {
-         unsigned long j;
-         for (j = 0; j < n && !found; j++)
-            found = ((Atom*)data)[j] == uri_list;
-      }
-      if (data)
-         XFree(data);
-      return found;
+      unsigned long j;
+      for (j = 0; j < count; j++)
+         if (types[j] == g_x11_dnd_atoms[i])
+            return types[j];
    }
+   return None;
+}
 
-   for (i = 2; i < 5; i++)
-      if ((Atom)m->data.l[i] == uri_list)
-         return true;
-   return false;
+static Atom x11_dnd_offered_target(const XClientMessageEvent *m)
+{
+   Atom type, target = None;
+   int format;
+   unsigned long n, after;
+   unsigned char *data = NULL;
+   if (!(m->data.l[1] & 1))
+   {
+      Atom types[3] = { (Atom)m->data.l[2], (Atom)m->data.l[3], (Atom)m->data.l[4] };
+      return x11_dnd_choose_target(types, 3);
+   }
+   if (XGetWindowProperty(g_x11_dpy, (Window)m->data.l[0],
+            g_x11_dnd_atoms[X11_DND_TYPE_LIST], 0, 1024, False,
+            XA_ATOM, &type, &format, &n, &after, &data) == Success
+         && data && format == 32 && type == XA_ATOM)
+      target = x11_dnd_choose_target((Atom*)data, n);
+   if (data)
+      XFree(data);
+   return target;
 }
 
 static void x11_dnd_client_message(const XClientMessageEvent *m)
@@ -1015,7 +1020,7 @@ static void x11_dnd_client_message(const XClientMessageEvent *m)
    {
       g_x11_dnd_source = (Window)m->data.l[0];
       g_x11_dnd_x = g_x11_dnd_y = -1;
-      g_x11_dnd_accept = x11_dnd_offers_uri_list(m);
+      g_x11_dnd_target = x11_dnd_offered_target(m);
    }
    else if ((Window)m->data.l[0] != g_x11_dnd_source)
       return;
@@ -1026,16 +1031,16 @@ static void x11_dnd_client_message(const XClientMessageEvent *m)
                g_x11_win, (int16_t)(m->data.l[2] >> 16),
                (int16_t)m->data.l[2], &g_x11_dnd_x, &g_x11_dnd_y, &child))
          g_x11_dnd_x = g_x11_dnd_y = -1;
-      x11_dnd_send(a[X11_DND_STATUS], g_x11_dnd_accept ? 3 : 0, 0,
-            g_x11_dnd_accept ? (long)a[X11_DND_ACTION_COPY] : None);
+      x11_dnd_send(a[X11_DND_STATUS], g_x11_dnd_target ? 3 : 0, 0,
+            g_x11_dnd_target ? (long)a[X11_DND_ACTION_COPY] : None);
    }
    else if (m->message_type == a[X11_DND_LEAVE])
       g_x11_dnd_source = None;
    else if (m->message_type == a[X11_DND_DROP])
    {
-      if (g_x11_dnd_accept)
+      if (g_x11_dnd_target)
          XConvertSelection(g_x11_dpy, a[X11_DND_SELECTION],
-               a[X11_DND_URI_LIST], a[X11_DND_SELECTION], g_x11_win,
+               g_x11_dnd_target, a[X11_DND_SELECTION], g_x11_win,
                (Time)m->data.l[2]);
       else
       {
@@ -1061,8 +1066,10 @@ static void x11_dnd_selection(const XSelectionEvent *s)
                   0, 65536, True, AnyPropertyType,
                   &type, &format, &n, &after, &data) == Success
             && data
-            && format == 8)
-         dropped = menu_driver_drop_uri_list((char*)data, g_x11_dnd_x, g_x11_dnd_y);
+            && format == 8 && !after && type == g_x11_dnd_target)
+         dropped = type == g_x11_dnd_atoms[X11_DND_URI_LIST]
+            ? menu_driver_drop_uri_list((char*)data, g_x11_dnd_x, g_x11_dnd_y)
+            : menu_driver_drop_text((char*)data, n, g_x11_dnd_x, g_x11_dnd_y);
       if (data)
          XFree(data);
    }
@@ -2688,7 +2695,8 @@ void x11_install_quit_atom(void)
       static char *names[X11_DND_ATOM_LAST] = {
          "XdndAware", "XdndEnter", "XdndPosition", "XdndStatus",
          "XdndLeave", "XdndDrop", "XdndFinished", "XdndSelection",
-         "XdndTypeList", "XdndActionCopy", "text/uri-list" };
+         "XdndTypeList", "XdndActionCopy", "text/uri-list",
+         "UTF8_STRING", "text/plain;charset=utf-8", "text/plain" };
       Atom version = 5;
       g_x11_dnd_source = None;
       if (XInternAtoms(g_x11_dpy, names, X11_DND_ATOM_LAST, False,
