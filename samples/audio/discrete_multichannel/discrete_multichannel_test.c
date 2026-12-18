@@ -913,9 +913,24 @@ static void ac3_bitstream_case(void)
    st->context_audio_data = NULL;
 }
 
-static void virtual_pcm_identity_case(void)
+static float ear_lend[17 * 2];
+
+static size_t ear_begin(void *d, size_t bytes, void **region)
+{
+   (void)d;
+   *region = ear_lend;
+   return MIN(bytes, sizeof(ear_lend));
+}
+
+static ssize_t ear_end(void *d, size_t bytes)
+{
+   return dev_write(d, ear_lend, bytes);
+}
+
+static void virtual_pcm_identity_case(bool float_device)
 {
    enum { frames = 129 };
+   static audio_driver_t driver;
    audio_driver_state_t *st = &audio_driver_st;
    int16_t input[frames * 6], fronts[frames * 2], rear[frames * 4];
    float expected[frames * 2];
@@ -929,10 +944,10 @@ static void virtual_pcm_identity_case(void)
       memcpy(fronts + f * 2, input + f * 6, 2 * sizeof(int16_t));
       memcpy(rear + f * 4, input + f * 6 + 2, 4 * sizeof(int16_t));
    }
-   for (pass = 0; pass < 3; pass++)
+   for (pass = 0; pass < 4; pass++)
    {
-      bool ready = pass == 2 ? pipe_up_layout(false, false, AUDIO_LAYOUT_STEREO)
-                            : up(false, AUDIO_LAYOUT_STEREO, false);
+      bool ready = pass == 2 ? pipe_up_layout(false, float_device, AUDIO_LAYOUT_STEREO)
+                            : up(false, AUDIO_LAYOUT_STEREO, float_device);
       CHECK(ready, "PCM headphone stand-up");
       if (!ready) return;
       CHECK(audio_upmix_init(&st->upmix, AUDIO_LAYOUT_5POINT1, 48000), "PCM upmix");
@@ -956,6 +971,27 @@ static void virtual_pcm_identity_case(void)
       else
       {
          uint8_t *scratch = pass == 2 ? st->pipe_scratch : (uint8_t*)st->multi_fold;
+         if (pass == 3)
+         {
+            config_get_ptr()->bools.audio_fastpath_s16 = true;
+            st->resampler_data_int16 = audio_driver_int16_resampler_new(st);
+            st->resampler_int16_process = sinc_resampler_int16_process;
+            st->resampler_int16_free = sinc_resampler_int16_free;
+            st->resampler_int16_reset = sinc_resampler_int16_reset;
+            snap_pause(false);
+            CHECK(audio_driver_mixer_use_s16(false), "PCM headphone integer path unavailable");
+         }
+         if (float_device)
+         {
+            driver = *st->current_audio;
+            driver.write_begin = ear_begin;
+            driver.write_end = ear_end;
+            driver.lend_complete = true;
+            st->current_audio = &driver;
+            st->pipe_float = false;
+            st->pipe_frame_bytes = AUDIO_PIPE_CANON_CHANNELS * sizeof(int16_t);
+            memset(st->output_samples_buf, 0xa5, sizeof(expected));
+         }
          memset(scratch, 0xa5, sizeof(fronts));
          if (pass == 2)
          {
@@ -969,6 +1005,16 @@ static void virtual_pcm_identity_case(void)
          CHECK(cap_frames == frames && !memcmp(cap, expected, sizeof(expected)),
                "PCM headphone output changed");
          CHECK(!memcmp(&reference, &st->binaural, sizeof(reference)), "PCM headphone state");
+         CHECK(st->pause_hist_fill == frames, "PCM headphone history length");
+         for (f = 0; f < frames * 2; f++)
+            CHECK(st->pause_hist[f] == fronts[f] / 32768.0f, "PCM headphone history");
+         if (float_device)
+            for (f = 0; f < sizeof(expected); f++)
+               if (((uint8_t*)st->output_samples_buf)[f] != 0xa5)
+               {
+                  CHECK(0, "PCM headphone fronts widened into scratch");
+                  break;
+               }
          for (f = 0; f < sizeof(fronts); f++)
             if (scratch[f] != 0xa5)
             {
@@ -4110,7 +4156,8 @@ int main(void)
    RUN("recordentry", record_stereo_entry_case(2, AUDIO_LAYOUT_5POINT1));
    RUN("recordentry", record_stereo_entry_case(2, AUDIO_LAYOUT_7POINT1));
    RUN("ac3",      ac3_bitstream_case());
-   RUN("virtual",  virtual_pcm_identity_case());
+   RUN("virtual",  virtual_pcm_identity_case(false));
+   RUN("virtual",  virtual_pcm_identity_case(true));
    RUN("virtual",  virtual_surround_case());
    RUN("fold",     float_fold_rounding_case());
    RUN("fold",     pcm_fold_case());

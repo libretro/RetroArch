@@ -5626,6 +5626,17 @@ static const float *audio_stage_binaural_s16(audio_driver_state_t *audio_st,
    return ears;
 }
 
+static ssize_t audio_driver_write_ears(audio_driver_state_t *st,
+      const audio_driver_t *audio, const audio_stage_upmix_src_t *u,
+      size_t frames, bool dev_float, bool wait_room)
+{
+   if (dev_float)
+      return audio_driver_stage_write(st, audio, audio_stage_binaural_f32,
+            u, frames, 2 * sizeof(float), (uint8_t*)st->output_samples_buf, wait_room);
+   return audio_driver_stage_write(st, audio, audio_stage_binaural_s16,
+         u, frames, 2 * sizeof(int16_t), (uint8_t*)st->output_samples_int16, wait_room);
+}
+
 static ssize_t audio_driver_write_frames(audio_driver_state_t *audio_st,
       const audio_driver_t *audio, const void *stereo, size_t frames,
       bool stereo_is_float, bool wait_room)
@@ -5645,15 +5656,7 @@ static ssize_t audio_driver_write_frames(audio_driver_state_t *audio_st,
       u.merge = audio_st->extra.out_frames >= frames && audio_st->extra.channels;
       if (u.merge)
          audio_st->extra.out_frames = 0;
-      /* the ears rendered where the driver lends, as many spans as it
-       * takes */
-      if (dev_float)
-         return audio_driver_stage_write(audio_st, audio,
-               audio_stage_binaural_f32, &u, frames,
-               2 * sizeof(float), (uint8_t*)audio_st->output_samples_buf, wait_room);
-      return audio_driver_stage_write(audio_st, audio,
-            audio_stage_binaural_s16, &u, frames,
-            2 * sizeof(int16_t), (uint8_t*)audio_st->output_samples_int16, wait_room);
+      return audio_driver_write_ears(audio_st, audio, &u, frames, dev_float, wait_room);
    }
 
    if (audio_st->out_channels <= 2 || !audio_st->upmix_buf)
@@ -6384,11 +6387,28 @@ static const float *audio_stage_canonical_s16(audio_driver_state_t *st,
    return NULL;
 }
 
-/* The unity passthrough's identity write: s16 stereo already at the
- * output rate goes to the driver as it is.  Callers have excluded the
- * resume ramp and the pause mute, so pause_track() only reads the
- * buffer - and reads true history, since the data is at the output
- * rate. */
+/* The headphone renderer widens PCM itself. Keep float staging when
+ * a tap needs the float mix or the output clock tracks float production. */
+static INLINE bool audio_driver_accepts_identity_pcm(audio_driver_state_t *st,
+      uint32_t flags)
+{
+   if (!(flags & AUDIO_FLAG_USE_FLOAT))
+      return true;
+   if (!st->virtualize || st->out_channels > 2)
+      return false;
+#ifdef HAVE_PYROWAVE
+   if (audio_driver_pyrowave_output)
+      return false;
+#endif
+#if defined(HAVE_RECORD_MEDIACODEC) || defined(HAVE_PYROWAVE) || defined(RECORD_AUDIO_TAP_TEST)
+   if (AUDIO_DRIVER_PTR_GET(&st->record_tap))
+      return false;
+#endif
+   return true;
+}
+
+/* At unity rate the device or headphone renderer can consume PCM.
+ * Callers have excluded the resume ramp and pause mute. */
 static void audio_driver_write_identity_s16(audio_driver_state_t *audio_st,
       const audio_driver_t *audio, const int16_t *data, size_t frames,
       const struct audio_front_view *fronts)
@@ -6433,9 +6453,8 @@ static void audio_driver_write_identity_s16(audio_driver_state_t *audio_st,
             u.front_stride = core->channels;
             u.floating = false;
             u.merge = true;
-            w = audio_driver_stage_write(audio_st, audio, audio_stage_binaural_s16,
-                  &u, frames, 2 * sizeof(int16_t),
-                  (uint8_t*)audio_st->output_samples_int16, true);
+            w = audio_driver_write_ears(audio_st, audio, &u, frames,
+                  (AUDIO_FLAGS_GET(audio_st) & AUDIO_FLAG_USE_FLOAT) != 0, true);
          }
          else if (core->channels == AUDIO_PIPE_CANON_CHANNELS)
             w = audio_driver_stage_write(audio_st, audio, audio_stage_canonical_s16,
@@ -7132,14 +7151,13 @@ static void audio_driver_flush_view(audio_driver_state_t *audio_st,
          {
             audio_st->resampler_bypassed = true;
             if (     audio_volume_gain == 1.0f
-                  && !(aflags & AUDIO_FLAG_USE_FLOAT)
+                  && audio_driver_accepts_identity_pcm(audio_st, aflags)
 #ifdef HAVE_AUDIOMIXER
                   && !(aflags & AUDIO_FLAG_MIXER_ACTIVE)
 #endif
                   && !audio_st->fade_in_frames
                   && !audio_st->pause_mute_frames)
             {
-               /* s16 end to end: the input reaches the driver as it is. */
                audio_driver_extra_resample(audio_st, i16_ratio, rs_frames,
                      true);
                audio_driver_write_identity_s16(audio_st, audio, rs_in,
@@ -7589,16 +7607,15 @@ static void audio_driver_flush_view(audio_driver_state_t *audio_st,
          && !audio_st->resampler_hq;
    if (bypass)
    {
-      if (     s16_in
-            && !(aflags & AUDIO_FLAG_USE_FLOAT)
+      if (     s16_in && output_gain == 1.0f
+            && audio_driver_accepts_identity_pcm(audio_st, aflags)
 #ifdef HAVE_AUDIOMIXER
             && !(aflags & AUDIO_FLAG_MIXER_ACTIVE)
 #endif
             && !audio_st->fade_in_frames
             && !audio_st->pause_mute_frames)
       {
-         /* s16 end to end: the input reaches the driver as it is. */
-         audio_st->stat_frontend_is_float = false;
+         audio_st->stat_frontend_is_float = (aflags & AUDIO_FLAG_USE_FLOAT) != 0;
          audio_st->resampler_bypassed     = true;
          audio_driver_extra_resample(audio_st, src_data.ratio,
                src_data.input_frames, true);
