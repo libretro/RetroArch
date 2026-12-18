@@ -331,7 +331,7 @@ void menu_tiles_reset(void)
    menu_tiles_release_page();
 }
 
-static bool menu_tiles_archive_label(const char *label)
+bool menu_browser_archive_label(const char *label)
 {
    return string_is_equal(label, MENU_ENUM_LABEL_DEFERRED_ARCHIVE_OPEN_STR)
        || string_is_equal(label, MENU_ENUM_LABEL_DEFERRED_ARCHIVE_OPEN_DETECT_CORE_STR);
@@ -354,7 +354,7 @@ static bool menu_tiles_context(file_list_t **out, const char **path)
    return label && *path && **path &&
          (list->list[0].type == FILE_TYPE_PARENT_DIRECTORY
           || string_is_equal(label, MENU_ENUM_LABEL_FAVORITES_STR)
-          || menu_tiles_archive_label(label));
+          || menu_browser_archive_label(label));
 }
 
 /* Tiles adds a density control below the five common sort options. */
@@ -1051,7 +1051,7 @@ bool menu_tiles_update(struct menu_media_controls *media, unsigned dims, bool bl
       file_list_t *stack = MENU_LIST_GET(st->entries.list,0);
       menu_tiles_path_layout(path, list->browser_sortable && !search_depth &&
             (grid || string_is_equal(st->driver_ctx->ident,"glui")) &&
-            !menu_tiles_archive_label(stack->list[stack->size-1].label));
+            !menu_browser_archive_label(stack->list[stack->size-1].label));
    }
    if (!tiles.grid)
    {
@@ -1166,7 +1166,7 @@ bool menu_tiles_update(struct menu_media_controls *media, unsigned dims, bool bl
    if (changed)
    {
       file_list_t *stack = MENU_LIST_GET(st->entries.list, 0);
-      tiles_in_archive = menu_tiles_archive_label(stack->list[stack->size-1].label);
+      tiles_in_archive = menu_browser_archive_label(stack->list[stack->size-1].label);
       tiles_column_offset = 0;
       if (search_depth)
          strlcpy(tiles.title,search->terms[search_depth-1],sizeof(tiles.title));
@@ -1230,10 +1230,11 @@ bool menu_tiles_update(struct menu_media_controls *media, unsigned dims, bool bl
          tile->movie = type == FILE_TYPE_MOVIE || image_type_is_movie(format);
          tile->image = !tile->movie && (type == FILE_TYPE_IMAGEVIEWER
                      || type == FILE_TYPE_IMAGE || format != IMAGE_TYPE_NONE);
-         /* Archive members retain media types but cannot be opened
-          * by joining the archive filename and member as a directory. */
-         tile->poster = !tiles_in_archive && (tile->image || tile->movie
-               || (tile->folder && !tile->parent && *name && name[0] != '.'));
+         /* Only image members use the archive-aware still loader. */
+         tile->poster = tiles_in_archive
+               ? (type == FILE_TYPE_IMAGEVIEWER || type == FILE_TYPE_IMAGE)
+               : (tile->image || tile->movie
+                  || (tile->folder && !tile->parent && *name && name[0] != '.'));
       }
       if (!tiles_in_archive && (tile->movie || tile->image))
       {
@@ -1265,10 +1266,15 @@ bool menu_tiles_update(struct menu_media_controls *media, unsigned dims, bool bl
       if (tile->poster && !tile->folder && requests < 2)
       {
          char full[PATH_MAX_LENGTH];
-         fill_pathname_join(full, path, name, sizeof(full));
-         gfx_thumbnail_request_poster(full, &tiles_art[slot], &tile->duration_us, &tile->bytes);
+         size_t len = tiles_in_archive
+               ? fill_pathname_join_delim(full, path, name, '#', sizeof(full))
+               : fill_pathname_join(full, path, name, sizeof(full));
          tile->poster = false;
-         requests++;
+         if (len < sizeof(full) - 1)
+         {
+            gfx_thumbnail_request_poster(full, &tiles_art[slot], &tile->duration_us, &tile->bytes);
+            requests++;
+         }
       }
       if (gfx_thumbnail_reset_if_orphaned(&tiles_art[slot]))
          tile->poster = true;

@@ -64,6 +64,48 @@ static int test_release(test_viewer_t *pix, unsigned x, unsigned y)
          MENU_INPUT_GESTURE_TAP, NULL, NULL, 0);
 }
 #include "../texture_media/external_settings_test.h"
+/* The archive fixture starts with an image, a movie and a nested image.
+ * Exercise the browser before the navigation test opens the viewer. */
+static void pix16_archive_draw(struct menu_state *menu_st)
+{
+   static bool checked;
+   pix16_t *pix = (pix16_t*)menu_st->userdata;
+   if (!checked)
+   {
+      unsigned row, i;
+      checked = true;
+      config_get_ptr()->bools.menu_pix16_screen_asked = true;
+      pix->screen_asked = true;
+      pix->screen_prompt = false;
+      pix->boot_active = false;
+      pix->flags &= ~PIX16_FLAG_BOOT_PENDING;
+      for (row = 0; row <= 2; row++)
+      {
+         menu_st->selection_ptr = row;
+         pix->flags |= PIX16_FLAG_FORCE_REDRAW;
+         render(menu_st);
+         if (row == 1)
+         {
+            CHECK("archive movie clears the image preview", !pix->preview);
+            continue;
+         }
+         for (i = 0; i < 1000; i++)
+         {
+            task_queue_check();
+            render(menu_st);
+            if (pix->preview && (pix->preview->image || pix->preview->ready))
+               break;
+            retro_sleep(1);
+         }
+         CHECK("archive image preview before opening", i < 1000 && !pix->media_active
+               && path_contains_compressed_file(pix->preview->path));
+      }
+      menu_st->selection_ptr = 0;
+      pix->flags |= PIX16_FLAG_FORCE_REDRAW;
+   }
+   render(menu_st);
+}
+
 static uint32_t pix16_archive_picture(struct menu_state *menu_st)
 {
    uint32_t hash = 0;
@@ -151,7 +193,7 @@ int main(int argc, char **argv)
    }
    if (getenv("MEDIA_TEST_ARCHIVE_IMAGES"))
    {
-      CHECK("ZIP image navigation", media_archive_images(menu_st, argv[1], render, pix16_archive_picture));
+      CHECK("ZIP image navigation", media_archive_images(menu_st, argv[1], pix16_archive_draw, pix16_archive_picture));
       goto done;
    }
    config_get_ptr()->uints.gfx_thumbnails = 0;

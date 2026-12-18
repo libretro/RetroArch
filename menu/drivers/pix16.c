@@ -7739,8 +7739,11 @@ static void pix16_preview_done(retro_task_t *task, void *data,
    }
 }
 
-static bool pix16_previewable(const struct item_file *item)
+static bool pix16_previewable(const struct item_file *item, bool archive)
 {
+   if (archive)
+      return (item->type == FILE_TYPE_IMAGEVIEWER || item->type == FILE_TYPE_IMAGE)
+         && !string_is_empty(item->path);
    return item->type != FILE_TYPE_DIRECTORY
        && item->type != FILE_TYPE_PARENT_DIRECTORY
        && !string_is_empty(item->path)
@@ -7749,23 +7752,27 @@ static bool pix16_previewable(const struct item_file *item)
 }
 
 static void pix16_preview_select(pix16_t *pix, const char *dir,
-      const struct item_file *item)
+      const struct item_file *item, bool archive)
 {
    struct pix16_preview *p = pix->preview;
    char path[PATH_MAX_LENGTH];
    size_t len;
-   if (!pix16_previewable(item))
+   if (!pix16_previewable(item, archive))
    {
       pix16_preview_drop(pix);
       return;
    }
-   len = path_is_absolute(item->path)
-      ? strlcpy(path, item->path, sizeof(path))
-      : fill_pathname_join(path, dir, item->path, sizeof(path));
+   /* Preserve the entire member name, including any nested directory. */
+   if (archive)
+      len = fill_pathname_join_delim(path, dir, item->path, '#', sizeof(path));
+   else if (path_is_absolute(item->path))
+      len = strlcpy(path, item->path, sizeof(path));
+   else
+      len = fill_pathname_join(path, dir, item->path, sizeof(path));
    if (p && string_is_equal(p->path, path))
       return;
    pix16_preview_drop(pix);
-   if (len >= sizeof(path))
+   if (len >= sizeof(path) - 1)
       return;
    p = (struct pix16_preview*)calloc(1, sizeof(*p) + len);
    if (!p)
@@ -7820,21 +7827,23 @@ static int pix16_browser_panel(pix16_t *pix, int x, int y,
    uint16_t gold = pix->colors[jrpg ? PIX16_C_J_GOLD : PIX16_C_YELLOW];
    uint16_t text = pix->colors[jrpg ? PIX16_C_J_TEXT : PIX16_C_TEXT];
 
-   if (!stack || !stack->size || !list || sel >= list->size
-         || (list->list[0].type != FILE_TYPE_PARENT_DIRECTORY
-             && !list->browser_sortable))
+   bool archive;
+   if (!stack || !stack->size || !list || sel >= list->size)
       return 0;
+   archive = menu_browser_archive_label(stack->list[stack->size - 1].label);
    dir = stack->list[stack->size - 1].path;
-   if (string_is_empty(dir) || path_extension_is_compressed(path_get_extension(dir)))
+   if (string_is_empty(dir) || (!archive &&
+         ((list->list[0].type != FILE_TYPE_PARENT_DIRECTORY && !list->browser_sortable)
+            || path_extension_is_compressed(path_get_extension(dir)))))
       return 0;
 
    /* Directory walks may append rows in batches. Keep the split stable
     * across folders and non-media rows in a mixed listing. */
    while (!pix->preview_available && pix->preview_checked < list->size)
-      pix->preview_available = pix16_previewable(&list->list[pix->preview_checked++]);
+      pix->preview_available = pix16_previewable(&list->list[pix->preview_checked++], archive);
    if (!pix->preview_available)
       return 0;
-   pix16_preview_select(pix, dir, &list->list[sel]);
+   pix16_preview_select(pix, dir, &list->list[sel], archive);
    p = pix->preview;
    if (jrpg)
       pix16_window(pix, x, y, w, h);
@@ -11573,6 +11582,7 @@ static void pix16_preview_update(pix16_t *pix)
       }
       if (!p->ready && status == GFX_THUMBNAIL_STATUS_AVAILABLE
             && !(pix16_poster.flags & GFX_THUMB_FLAG_ANIM_ACTIVE)
+            && !path_contains_compressed_file(p->path)
             && config_get_ptr()->bools.menu_file_browser_list_autoplay)
          gfx_thumbnail_play_poster(&pix16_poster, p->path, false);
       if (status == GFX_THUMBNAIL_STATUS_MISSING)
