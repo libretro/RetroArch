@@ -1562,12 +1562,14 @@ static void check_borrowed_surround_remap(void)
       AUDIO_LAYOUT_7POINT1, AUDIO_LAYOUT_5POINT1, AUDIO_LAYOUT_5POINT1_SURROUND,
       AUDIO_LAYOUT_5POINT1, AUDIO_LAYOUT_5POINT1_SURROUND,
       AUDIO_LAYOUT_QUAD, AUDIO_LAYOUT_QUAD, AUDIO_LAYOUT_QUAD,
-      AUDIO_LAYOUT_QUAD, AUDIO_LAYOUT_5POINT1, AUDIO_LAYOUT_5POINT1_SURROUND, AUDIO_LAYOUT_7POINT1 };
+      AUDIO_LAYOUT_QUAD, AUDIO_LAYOUT_5POINT1, AUDIO_LAYOUT_5POINT1_SURROUND, AUDIO_LAYOUT_7POINT1,
+      AUDIO_LAYOUT_STEREO | AUDIO_SPEAKER_FRONT_CENTER, 0x407u, 0x637u };
    static const unsigned to[] = { AUDIO_LAYOUT_5POINT1, AUDIO_LAYOUT_5POINT1_SURROUND,
       AUDIO_LAYOUT_QUAD, AUDIO_LAYOUT_QUAD, AUDIO_LAYOUT_QUAD,
       AUDIO_LAYOUT_7POINT1, AUDIO_LAYOUT_7POINT1,
       AUDIO_LAYOUT_5POINT1, AUDIO_LAYOUT_5POINT1_SURROUND, AUDIO_LAYOUT_7POINT1,
-      AUDIO_LAYOUT_STEREO, AUDIO_LAYOUT_STEREO, AUDIO_LAYOUT_STEREO, AUDIO_LAYOUT_STEREO };
+      AUDIO_LAYOUT_STEREO, AUDIO_LAYOUT_STEREO, AUDIO_LAYOUT_STEREO, AUDIO_LAYOUT_STEREO,
+      AUDIO_LAYOUT_STEREO, AUDIO_LAYOUT_STEREO, AUDIO_LAYOUT_STEREO };
    unsigned mode, i;
    for (i = 0; i < ARRAY_SIZE(pcm); i++)
    {
@@ -1612,10 +1614,15 @@ static void check_borrowed_surround_remap(void)
       for (i = 0; i < 7 * ch; i++)
       {
          unsigned pos = i / ch * width + i % ch + 2;
-         if (!packed && from[route] == AUDIO_LAYOUT_QUAD)
-            pos += 2;
-         else if (!packed && from[route] != AUDIO_LAYOUT_5POINT1 && i % ch >= ch - 2)
-            pos = i / ch * width + 9 + i % ch - (ch - 2);
+         if (!packed)
+         {
+            unsigned bit, index = 0;
+            for (bit = 2; bit < width; bit++)
+               if ((from[route] & (1u << bit)) && index++ == i % ch)
+                  break;
+            CHECK(bit < width);
+            pos = i / ch * width + bit;
+         }
          compact_i[i] = pcm[pos];
          compact_f[i] = samples[pos];
       }

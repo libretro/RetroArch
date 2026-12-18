@@ -1941,13 +1941,15 @@ static bool audio_driver_direct_headphone_extras(const audio_driver_state_t *st)
 }
 
 static INLINE bool audio_driver_can_borrow_extras(const audio_driver_state_t *st,
-      bool floating, bool int16_path)
+      bool floating, bool int16_path, const uint8_t *slots)
 {
    if (floating && int16_path)
       return false;
    /* Headphones mix in float before the final device conversion. */
    if (st->virtualize && st->out_channels <= 2)
-      return audio_driver_direct_headphone_extras(st);
+      return !slots || !audio_driver_direct_headphone_extras(st);
+   if (slots)
+      return false;
    if (floating)
    {
       if (!(AUDIO_FLAGS_GET(st) & AUDIO_FLAG_USE_FLOAT))
@@ -2368,8 +2370,8 @@ static void audio_driver_extra_resample(audio_driver_state_t *audio_st,
          slots = source->slots;
          first_extra = 0;
       }
-      source->borrow_extras = bypass && !slots && audio_driver_can_borrow_extras(
-            audio_st, source->floating, int16_path);
+      source->borrow_extras = bypass && audio_driver_can_borrow_extras(
+            audio_st, source->floating, int16_path, slots);
       if ((bypass && !source->borrow_extras) || (int16_path && source->floating))
       {
          size_t sample = source->floating ? sizeof(float) : sizeof(int16_t);
@@ -4853,6 +4855,11 @@ static void audio_driver_extra_merge_layout_f32(audio_driver_state_t *audio_st,
    const unsigned och = into_channels;
    const uint32_t pos = audio_st->extra.positions;
    const uint32_t dev_layout = into_layout;
+   const struct audio_record_source *core;
+   const float *mapped_f = audio_st->extra.read_f;
+   const int16_t *mapped_i = audio_st->extra.read_i;
+   bool canonical = false;
+   unsigned stride = ch, start = 0;
    int dst[11], srcslot[11];
    unsigned n = 0, bit, k;
    size_t f;
@@ -4982,13 +4989,26 @@ static void audio_driver_extra_merge_layout_f32(audio_driver_state_t *audio_st,
       }
       return;
    }
+   /* Mapped headphones can read the original frame through the last
+    * span. Packed frames start with two fronts, canonical slots use bits. */
+   core = audio_driver_extra_source(audio_st);
+   if (core && core->borrow_extras)
+   {
+      stride = core->channels;
+      start = 2;
+      canonical = core == audio_st->extra.render_source && core->slots[0];
+      if (core->floating)
+         mapped_f = (const float*)core->data;
+      else
+         mapped_i = (const int16_t*)core->data;
+   }
    /* each extra: its slot in the extras frame, and where it goes */
    for (bit = 2; bit < 11; bit++)
    {
       uint32_t p = 1u << bit, to = p;
       if (!(pos & p))
          continue;
-      srcslot[n] = audio_driver_extra_slot(pos, p);
+      srcslot[n] = canonical ? bit : start + n;
       if (!(dev_layout & to))
       {
          /* a back pair for a side-only device and the reverse */
@@ -5005,14 +5025,14 @@ static void audio_driver_extra_merge_layout_f32(audio_driver_state_t *audio_st,
    }
    for (f = 0; f < frames; f++)
    {
-      size_t base = (first + f) * ch;
+      size_t base = (first + f) * stride;
       float *d = dev + f * och;
       for (k = 0; k < n; k++)
       {
          size_t index = base + srcslot[k];
          float sample = audio_st->extra.read_int16
-               ? audio_st->extra.read_i[index] * (1.0f / 32768.0f)
-               : audio_st->extra.read_f[index];
+               ? mapped_i[index] * (1.0f / 32768.0f)
+               : mapped_f[index];
          if (dst[k] >= 0)
             d[dst[k]] = sample;
          else
