@@ -1991,6 +1991,29 @@ static void check_pcm_fronts(void)
       }
 }
 
+static void check_pcm_pair_gather(void)
+{
+   static const unsigned counts[] = {0, 1, 255, 256, 257, 258, 259, 511, 512};
+   int16_t source[11 * 512], output[2 * 512 + 2];
+   unsigned i, stride, k;
+   for (i = 0; i < ARRAY_SIZE(source); i++)
+      source[i] = (int16_t)(i * 997);
+   for (stride = 3; stride <= 11; stride++)
+      for (k = 0; k < ARRAY_SIZE(counts); k++)
+      {
+         unsigned n = counts[k];
+         const int16_t *src = source + ARRAY_SIZE(source);
+         if (n)
+            src -= (n - 1) * stride + 2;
+         memset(output, 0xff, sizeof(output));
+         audio_copy_strided_pair(output + 1, 2 * sizeof(*output), src,
+               stride * sizeof(*src), 2 * sizeof(*src), n);
+         CHECK(output[0] == -1 && output[2 * n + 1] == -1);
+         for (i = 0; i < n; i++)
+            CHECK(!memcmp(output + 1 + 2 * i, src + stride * i, 2 * sizeof(*src)));
+      }
+}
+
 static void check_float_scatter(void)
 {
    static const unsigned counts[] = {0, 1, 3, 4, 15, 16, 17, 18, 19, 31, 32, 511, 512};
@@ -2107,6 +2130,7 @@ int main(void)
 #ifdef __SSE2__
    check_float_gather();
    check_float_scatter();
+   check_pcm_pair_gather();
 #endif
    check_front_view();
    check_float_front_view();
@@ -2119,6 +2143,7 @@ int main(void)
    check_pcm_fronts();
    check_float_gather();
    check_float_scatter();
+   check_pcm_pair_gather();
 #ifdef __SSE2__
    check_narrow_quad();
    check_narrow_surround();

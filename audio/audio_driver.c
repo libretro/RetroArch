@@ -1981,8 +1981,27 @@ static INLINE void audio_copy_strided_pair(void *dst, size_t dst_stride,
 {
    uint8_t *out = (uint8_t*)dst;
    const uint8_t *in = (const uint8_t*)src;
-   size_t f;
-   for (f = 0; f + 1 < frames; f += 2)
+   size_t f = 0;
+#ifdef __SSE2__
+   /* Gather four PCM pairs without reading neighboring speakers. */
+   if (pair_size == sizeof(int32_t) && dst_stride == pair_size &&
+         audio_upmix_simd_enabled && frames >= 256)
+   {
+      for (; f + 3 < frames; f += 4)
+      {
+         int32_t a, b, c, d;
+         memcpy(&a, in + f * src_stride, sizeof(a));
+         memcpy(&b, in + (f + 1) * src_stride, sizeof(b));
+         memcpy(&c, in + (f + 2) * src_stride, sizeof(c));
+         memcpy(&d, in + (f + 3) * src_stride, sizeof(d));
+         _mm_storeu_si128((__m128i*)(out + f * dst_stride), _mm_set_epi32(d, c, b, a));
+      }
+      for (; f < frames; f++)
+         memcpy(out + f * dst_stride, in + f * src_stride, pair_size);
+      return;
+   }
+#endif
+   for (; f + 1 < frames; f += 2)
    {
       memcpy(out + f * dst_stride, in + f * src_stride, pair_size);
       memcpy(out + (f + 1) * dst_stride, in + (f + 1) * src_stride, pair_size);
