@@ -249,7 +249,6 @@ typedef struct menu_filebrowser_rows
    file_list_t list;
    struct menu_file_browser_stem *stems;
    file_list_t *target;
-   uint8_t *cached_extensions;
    size_t stem_cap;
    size_t index;
    size_t depth;
@@ -996,7 +995,6 @@ static void menu_filebrowser_rows_free(menu_filebrowser_rows_t *rows)
    free(rows->source.elems);
    file_list_deinitialize(&rows->list);
    free(rows->stems);
-   free(rows->cached_extensions);
    free(rows);
 }
 
@@ -1646,6 +1644,14 @@ static menu_filebrowser_rows_t *menu_filebrowser_cache_find(
    return NULL;
 }
 
+/* Cached previews never grow. Their extension states follow the
+ * last reserved element and are freed with the element array. */
+static uint8_t *menu_filebrowser_cached_extensions(
+      const menu_filebrowser_rows_t *view)
+{
+   return (uint8_t*)(view->source.elems + view->source.cap);
+}
+
 /* The driver has released its nodes. Lend the window's owned filenames
  * to the cache instead of duplicating them just before the UI frees them. */
 void menu_displaylist_filebrowser_capture(file_list_t *list)
@@ -1689,15 +1695,17 @@ void menu_displaylist_filebrowser_capture(file_list_t *list)
    end = start + MENU_FILEBROWSER_CACHE_WINDOW;
    if (end > list->size)
       end = list->size;
-   view->source.elems = (struct string_list_elem*)calloc(
-         MENU_FILEBROWSER_CACHE_WINDOW, sizeof(*view->source.elems));
-   view->cached_extensions = (uint8_t*)calloc(MENU_FILEBROWSER_CACHE_WINDOW, 1);
-   if (!view->source.elems || !view->cached_extensions)
+   view->source.cap = end - start;
+   if (view->source.cap)
    {
-      menu_filebrowser_rows_free(view);
-      return;
+      view->source.elems = (struct string_list_elem*)calloc(
+            view->source.cap, sizeof(*view->source.elems) + sizeof(uint8_t));
+      if (!view->source.elems)
+      {
+         menu_filebrowser_rows_free(view);
+         return;
+      }
    }
-   view->source.cap = MENU_FILEBROWSER_CACHE_WINDOW;
    view->cached_selection = (size_t)-1;
    for (i = start; i < end; i++)
    {
@@ -1722,7 +1730,7 @@ void menu_displaylist_filebrowser_capture(file_list_t *list)
          : RARCH_PLAIN_FILE;
       if (i == selected)
          view->cached_selection = view->source.size;
-      view->cached_extensions[view->source.size++] = cbs->file_extension_state;
+      menu_filebrowser_cached_extensions(view)[view->source.size++] = cbs->file_extension_state;
       elem->data = item->path;
       item->path = NULL;
    }
@@ -2273,7 +2281,7 @@ static int filebrowser_parse(
          count++;
          if (cached)
             ((menu_file_list_cbs_t*)info_list->list[info_list->size - 1].actiondata)
-               ->file_extension_state = cached->cached_extensions[i];
+               ->file_extension_state = menu_filebrowser_cached_extensions(cached)[i];
       }
 
    if (!walk_preview)
