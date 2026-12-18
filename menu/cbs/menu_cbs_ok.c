@@ -7912,9 +7912,9 @@ static void action_ok_session_start_cb(retro_task_t *task,
       void *task_data, void *user_data, const char *error)
 {
    (void)task;
-   (void)user_data;
+   (void)task_data;
 
-   if (!error && (uintptr_t)task_data == menu_session_setup_get_revision())
+   if (!error && (uintptr_t)user_data == menu_session_setup_get_revision())
       menu_session_setup_clear_roms();
 }
 

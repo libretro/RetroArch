@@ -1332,9 +1332,9 @@ static void session_load_reply(retro_task_t *task, void *task_data,
       void *user_data, const char *error)
 {
    struct session_load_result *result =
-      (struct session_load_result*)task_data;
+      (struct session_load_result*)user_data;
    (void)task;
-   (void)user_data;
+   (void)task_data;
    result->calls++;
    result->error = error;
    result->up = core_session_up();

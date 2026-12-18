@@ -3485,7 +3485,7 @@ static void content_load_finish(struct content_load_job *job,
       content_load_release_session();
    }
    if (cb)
-      cb(NULL, user_data, NULL, ok ? NULL : (error ? error : "failed"));
+      cb(NULL, NULL, user_data, ok ? NULL : (error ? error : "failed"));
 }
 
 bool task_content_session_finished(bool ok)
@@ -3541,7 +3541,7 @@ static void content_load_parked_free(void *ud)
       content_load_release_session();
    }
    if (d->cb)
-      d->cb(NULL, d->user_data, NULL, "failed");
+      d->cb(NULL, NULL, d->user_data, "failed");
    for (i = 0; i < RARCH_MAX_SUBSYSTEM_ROMS; i++)
       free(d->subsystem_roms[i]);
    for (i = 0; i < CORE_SESSION_MAX; i++)
@@ -3584,7 +3584,7 @@ static void content_load_parked_run(void *ud)
       {
          const char *error = content_load_session_error(refusal);
          if (cb)
-            cb(NULL, user_data, NULL, error);
+            cb(NULL, NULL, user_data, error);
       }
       return;
    }
@@ -5891,7 +5891,7 @@ static void content_session_validation_done(retro_task_t *task,
    if (refusal != MSG_UNKNOWN)
       err = content_load_session_error(refusal);
    if (load->cb)
-      load->cb(NULL, load->user_data, NULL, err ? err : "cancelled");
+      load->cb(NULL, NULL, load->user_data, err ? err : "cancelled");
 }
 
 bool task_push_load_session_with_core(

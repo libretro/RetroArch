@@ -204,7 +204,7 @@ bool task_push_load_subsystem_with_core(
  * false invokes no callback. Validation failure completes
  * via cb before any switch. The request copies the paths and takes only
  * the optional environ_get from content_info (no startup arguments).
- * On completion cb receives user_data as its second argument. */
+ * On completion cb receives user_data as its user_data. */
 bool task_push_load_session_with_core(
       const char *core_path,
       const char *const *roms,
