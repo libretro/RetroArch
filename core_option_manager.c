@@ -594,13 +594,21 @@ void core_option_manager_free_converted(
 /**************************************/
 
 /* Generates a hash key for the specified string */
-static uint32_t core_option_manager_hash_string(const char *str)
+static INLINE uint32_t core_option_manager_hash_end(const char *str,
+      const char **end)
 {
    unsigned char c;
    uint32_t hash = (uint32_t)0x811c9dc5;
    while ((c = (unsigned char)*(str++)) != '\0')
       hash = ((hash * (uint32_t)0x01000193) ^ (uint32_t)c);
+   if (end)
+      *end = str;
    return (hash ? hash : 1);
+}
+
+static uint32_t core_option_manager_hash_string(const char *str)
+{
+   return core_option_manager_hash_end(str, NULL);
 }
 
 /* Up to this many options are looked for in order, which is quicker
@@ -788,6 +796,43 @@ static bool core_option_manager_append_label(struct core_option *option,
    return string_list_append(option->val_labels, label, attr);
 }
 
+/* Keep the key and description in one allocation. A legacy description
+ * is a span ending before the option values, not a terminated string. */
+static bool core_option_manager_copy_key_desc(struct core_option *option,
+      const char *key, const char *desc, size_t desc_len)
+{
+   const char *end;
+   size_t key_size = 0;
+   size_t desc_size = desc_len ? desc_len + 1 : 0;
+   char *text;
+
+   if (*key)
+   {
+      /* The hash scan already advances past the terminator. */
+      option->key_hash = core_option_manager_hash_end(key, &end);
+      key_size = (size_t)(end - key);
+   }
+   if (!key_size && !desc_size)
+      return true;
+   if (key_size > SIZE_MAX - desc_size)
+      return false;
+   if (!(text = (char*)malloc(key_size + desc_size)))
+      return false;
+
+   if (key_size)
+   {
+      option->key = text;
+      memcpy(text, key, key_size);
+   }
+   if (desc_size)
+   {
+      option->desc = text + key_size;
+      memcpy(option->desc, desc, desc_len);
+      option->desc[desc_len] = '\0';
+   }
+   return true;
+}
+
 /* Parses a single legacy core options interface
  * variable, extracting all present core_option
  * information. @val_hashes has room for every value
@@ -808,22 +853,10 @@ static bool core_option_manager_parse_variable(
    /* All options are visible by default */
    option->visible            = true;
 
-   if (var->key && *var->key)
-   {
-      option->key             = strdup(var->key);
-      option->key_hash        = core_option_manager_hash_string(var->key);
-   }
-
    if (!(val_start = core_option_manager_var_values(var->value, &desc_len)))
       return false;
-
-   if (desc_len > 0)
-   {
-      if (!(option->desc = (char*)malloc(desc_len + 1)))
-         return false;
-      memcpy(option->desc, var->value, desc_len);
-      option->desc[desc_len] = '\0';
-   }
+   if (!core_option_manager_copy_key_desc(option, var->key, var->value, desc_len))
+      return false;
 
    option->vals       = string_split_packed(val_start, "|");
 
@@ -1045,9 +1078,6 @@ static bool core_option_manager_parse_option(
    /* All options are visible by default */
    option->visible            = true;
 
-   if (option_def->desc && *option_def->desc)
-      option->desc            = strdup(option_def->desc);
-
    if (option_def->info && *option_def->info)
       option->info            = strdup(option_def->info);
 
@@ -1084,18 +1114,12 @@ static bool core_option_manager_parse_option(
       }
    }
 
-   /* Have to set key *after* checking for option
-    * categories */
-   if (option_def->key && *option_def->key)
-   {
-      /* If option has a category, option key
-       * cannot contain a map delimiter character */
-      if (*matched_category && strchr(key, ':'))
-         return false;
-
-      option->key      = strdup(key);
-      option->key_hash = core_option_manager_hash_string(key);
-   }
+   /* Categorized keys cannot contain the map delimiter. */
+   if (*matched_category && strchr(key, ':'))
+      return false;
+   if (!core_option_manager_copy_key_desc(option, key, option_def->desc,
+            strlen(option_def->desc)))
+      return false;
 
    if ((num_vals = core_option_manager_def_num_values(values)) < 1)
       return false;
@@ -1389,16 +1413,14 @@ void core_option_manager_free(core_option_manager_t *opt)
       struct core_option *option = (struct core_option*)&opt->opts[i];
       if (option)
       {
-         if (option->desc)
-            free(option->desc);
+         /* With an empty key the description owns the allocation. */
+         free(option->key ? option->key : option->desc);
          if (option->desc_categorized)
             free(option->desc_categorized);
          if (option->info)
             free(option->info);
          if (option->info_categorized)
             free(option->info_categorized);
-         if (option->key)
-            free(option->key);
 
          if (option->val_labels && option->val_labels != option->vals)
             string_list_free(option->val_labels);
