@@ -414,6 +414,17 @@ static void test_short_io(void)
    shim_iface.write = short_write_cb;
    filestream_vfs_init(&info);
    CHECK(filestream_copy(FIXTURE, copy) == 0, "copy drains short writes");
+   {
+      RFILE *f;
+      shim_iface.truncate = NULL;
+      filestream_vfs_init(&info);
+      f = filestream_open(copy, RETRO_VFS_FILE_ACCESS_READ_WRITE |
+            RETRO_VFS_FILE_ACCESS_UPDATE_EXISTING, 0);
+      CHECK(f && filestream_truncate(f, 0) < 0,
+            "frontend without truncate keeps the file intact");
+      if (f)
+         filestream_close(f);
+   }
    CHECK(filestream_cmp(FIXTURE, copy) == 0, "uneven short reads compare equal");
    CHECK(filestream_matches_buf(copy, body, FILE_LEN), "short reads match memory");
    info.required_interface_version = 7;

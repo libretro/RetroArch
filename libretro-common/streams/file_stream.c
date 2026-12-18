@@ -378,6 +378,9 @@ int64_t filestream_truncate(RFILE *stream, int64_t length)
 
    if (filestream_truncate_cb)
       output = filestream_truncate_cb(stream->hfile, length);
+   else if (filestream_open_cb)
+      /* A frontend handle need not be a native file. */
+      output = VFS_ERROR_RETURN_VALUE;
    else
       output = retro_vfs_file_truncate_impl(
             (libretro_vfs_implementation_file*)stream->hfile, length);
