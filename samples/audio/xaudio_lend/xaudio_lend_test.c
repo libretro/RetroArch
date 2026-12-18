@@ -31,6 +31,7 @@ extern audio_driver_t audio_xa;
 extern void fail_nth_submit(unsigned n);
 extern void set_manual_completion(int enabled);
 extern void complete_slot(void *stream);
+extern size_t wait_across_completions(void *stream, size_t bytes);
 extern void expect_submitted_audio(const unsigned char *bytes, size_t size, size_t slot_size);
 extern int submitted_audio_matches(void);
 #if _WIN32_WINNT >= 0x0602
@@ -124,7 +125,12 @@ static bool completion_releases_one_slot(audio_driver_t *d, void *xa, size_t tot
    }
    if (d->write_avail(xa))
       return false;
-   for (offset = 0; offset < total; offset += slot)
+   if (wait_across_completions(xa, 2 * slot) != 2 * slot)
+   {
+      check(false, "partial progress renews the writer timeout");
+      return false;
+   }
+   for (offset = 2 * slot; offset < total; offset += slot)
       complete_slot(xa);
    return d->write_avail(xa) == total;
 }

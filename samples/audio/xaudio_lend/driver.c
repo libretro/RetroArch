@@ -2,6 +2,8 @@
  * callbacks on the native voice. Only the producer calls this wrapper. */
 #include <windows.h>
 #include <string.h>
+#include <features/features_cpu.h>
+#include <rthreads/retro_eventcount.h>
 #if _WIN32_WINNT >= 0x0602
 #include "../../../audio/drivers/xaudio29.h"
 static int used_default_endpoint;
@@ -73,7 +75,47 @@ static HRESULT test_submit(IXAudio2SourceVoice *voice, const XAUDIO2_BUFFER *buf
 
 #undef IXAudio2SourceVoice_SubmitSourceBuffer
 #define IXAudio2SourceVoice_SubmitSourceBuffer test_submit
+
+/* Two completions 160 ms apart fit the 256 ms stall timeout only if
+ * the first completion renews it. Advance a test clock so scheduler
+ * delays on the host cannot change which deadline the writer sees. */
+void complete_slot(void *stream);
+static void *progress_stream;
+static retro_time_t progress_time;
+
+static bool test_wait(retro_eventcount_t *ec, int key, int64_t timeout)
+{
+   if (progress_stream)
+   {
+      if (timeout < 160000 || progress_time >= 320000)
+      {
+         retro_eventcount_cancel_wait(ec);
+         return false;
+      }
+      progress_time += 160000;
+      complete_slot(progress_stream);
+   }
+   return retro_eventcount_commit_wait_timeout(ec, key, timeout);
+}
+
+static retro_time_t test_time_usec(void)
+{
+   return progress_stream ? progress_time : cpu_features_get_time_usec();
+}
+
+#define cpu_features_get_time_usec test_time_usec
+#define retro_eventcount_commit_wait_timeout test_wait
 #include "../../../audio/drivers/xaudio.c"
+
+size_t wait_across_completions(void *stream, size_t bytes)
+{
+   size_t avail;
+   progress_stream = stream;
+   progress_time = 0;
+   avail = audio_xa.wait_writable(stream, bytes);
+   progress_stream = NULL;
+   return avail;
+}
 
 /* For this case only, accept submissions without queuing them on the
  * native voice. Only the test can deliver OnBufferEnd for those slots. */
