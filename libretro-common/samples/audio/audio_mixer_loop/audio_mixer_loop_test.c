@@ -756,6 +756,57 @@ static void pcm_fixture_observe(void *user, const void *pcm,
       p->observed += frames;
 }
 
+static int check_pcm_starvation_over(void)
+{
+   pcm_fixture_t p[2];
+   audio_mixer_sound_t *sound[2] = {NULL, NULL};
+   audio_mixer_voice_t *voice[2] = {NULL, NULL};
+   int16_t base[8], out[8];
+   unsigned i, pass;
+   int bad = 0;
+   memset(p, 0, sizeof(p));
+   for (i = 0; i < 2; i++)
+   {
+      sound[i] = audio_mixer_load_pcm_source(&p[i], pcm_fixture_begin,
+            pcm_fixture_end, pcm_fixture_release);
+      if (sound[i])
+         voice[i] = audio_mixer_play_s16(sound[i], false, 0x10000, NULL,
+               RESAMPLER_QUALITY_DONTCARE, NULL);
+      if (!voice[i])
+      {
+         bad = 1;
+         goto cleanup;
+      }
+   }
+   for (i = 0; i < 16; i++)
+   {
+      p[0].samples[i] = 100;
+      p[1].samples[i] = 20;
+   }
+   p[1].available = 8;
+   /* First voice starves immediately, then after three frames. */
+   for (pass = 0; pass < 2; pass++)
+   {
+      p[0].available = pass * 3;
+      for (i = 0; i < 8; i++)
+         base[i] = (int16_t)i;
+      memset(out, 0, sizeof(out));
+      audio_mixer_mix_s16_over(out, base, 4, 0, false);
+      for (i = 0; i < 8; i++)
+         bad += base[i] != (int)i ||
+               out[i] != (int)i + 20 + (pass && i < 6 ? 100 : 0);
+   }
+   bad += p[0].position != 3 || p[1].position != 8;
+cleanup:
+   for (i = 0; i < 2; i++)
+   {
+      if (voice[i]) audio_mixer_stop(voice[i]);
+      if (sound[i]) audio_mixer_destroy(sound[i]);
+   }
+   printf("%s borrowed base with a starved first PCM voice\n", bad ? "FAIL" : "ok");
+   return bad != 0;
+}
+
 static int check_pcm_source(void)
 {
    unsigned mode, i;
@@ -902,6 +953,7 @@ int main(void)
    audio_mixer_init(MIX_RATE);
    fails += check_float_clip();
    fails += check_pcm_source();
+   fails += check_pcm_starvation_over();
 #ifdef AUDIO_MIX_HAVE_SSE2
    fails += check_gain_kernel(audio_mix_gain_s16_SSE2, false);
 #ifdef AUDIO_MIX_HAVE_AVX2_TARGET

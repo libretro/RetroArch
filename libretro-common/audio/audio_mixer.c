@@ -3780,7 +3780,9 @@ void audio_mixer_mix_s16(int16_t* buffer, size_t num_frames,
             break;
       }
 
-      if (gain_q16)
+      /* A starved or muted voice consumed no base samples. Let the
+       * next voice read the borrowed buffer directly in that case. */
+      if (mix_base && mix_base != mix_base_start)
          audio_mixer_base_flush();
       audio_mixer_feed_publish(voice);
       audio_mixer_voice_disown(voice);
