@@ -448,6 +448,24 @@ static size_t downmix_f32_simd(float *out, int16_t *pcm, const float *in, size_t
       }
       return f;
    }
+   if (n == 3)
+   {
+      for (; f + 2 <= frames; f += 2, in += 6)
+      {
+         size_t o = (reverse ? frames - f - 2 : f) * stride;
+         /* Overlap the loads to stay within the six input samples. */
+         __m128 a = _mm_loadu_ps(in);
+         __m128 b = _mm_loadu_ps(in + 2);
+         __m128 acc = _mm_setzero_ps();
+         acc = _mm_add_ps(acc, _mm_mul_ps(_mm_shuffle_ps(a, b, _MM_SHUFFLE(1, 1, 0, 0)), g[0]));
+         acc = _mm_add_ps(acc, _mm_mul_ps(_mm_shuffle_ps(a, b, _MM_SHUFFLE(2, 2, 1, 1)), g[1]));
+         acc = _mm_add_ps(acc, _mm_mul_ps(_mm_shuffle_ps(a, b, _MM_SHUFFLE(3, 3, 2, 2)), g[2]));
+         if (reverse)
+            acc = _mm_shuffle_ps(acc, acc, _MM_SHUFFLE(1, 0, 3, 2));
+         downmix_store_f32_sse2(out, pcm, o, stride, acc);
+      }
+      return f;
+   }
    if ((n == 6 || n == 8) && !pcm && !reverse)
       return downmix_forward_f32_sse2(out, in, frames, g, stride, n);
    if (n == 4 || n == 8)
