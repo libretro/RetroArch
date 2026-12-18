@@ -29,6 +29,14 @@
 
 #include <stdint.h>
 
+/* Both codecs can build independently. Let MinGW coalesce the tables
+ * they have in common when linked into the same executable. */
+#if defined(__MINGW32__) && !defined(__cplusplus)
+#define RAC3_SHARED_TABLE __attribute__((selectany))
+#else
+#define RAC3_SHARED_TABLE static
+#endif
+
 /* Tables 7.6 to 7.11: the bit allocation parameters by code. */
 static const uint8_t  rac3_slowdec[4]  = { 0x0f, 0x11, 0x13, 0x15 };
 static const uint8_t  rac3_fastdec[4]  = { 0x3f, 0x53, 0x67, 0x7b };
@@ -38,14 +46,14 @@ static const uint16_t rac3_floortab[8] = { 0x2f0, 0x2b0, 0x270, 0x230, 0x1f0, 0x
 static const uint16_t rac3_fastgain[8] = { 0x080, 0x100, 0x180, 0x200, 0x280, 0x300, 0x380, 0x400 };
 
 /* Table 7.12: the fifty bands of the bit allocation, start bin and width. */
-static const uint8_t rac3_bndtab[50] = {
+RAC3_SHARED_TABLE const uint8_t rac3_bndtab[50] = {
      0,   1,   2,   3,   4,   5,   6,   7,   8,   9,
     10,  11,  12,  13,  14,  15,  16,  17,  18,  19,
     20,  21,  22,  23,  24,  25,  26,  27,  28,  31,
     34,  37,  40,  43,  46,  49,  55,  61,  67,  73,
     79,  85,  97, 109, 121, 133, 157, 181, 205, 229,
 };
-static const uint8_t rac3_bndsz[50] = {
+RAC3_SHARED_TABLE const uint8_t rac3_bndsz[50] = {
      1,   1,   1,   1,   1,   1,   1,   1,   1,   1,
      1,   1,   1,   1,   1,   1,   1,   1,   1,   1,
      1,   1,   1,   1,   1,   1,   1,   1,   3,   3,
@@ -54,7 +62,7 @@ static const uint8_t rac3_bndsz[50] = {
 };
 
 /* Table 7.13: bin to band. */
-static const uint8_t rac3_masktab[256] = {
+RAC3_SHARED_TABLE const uint8_t rac3_masktab[256] = {
     0,  1,  2,  3,  4,  5,  6,  7,  8,  9, 10, 11, 12, 13, 14, 15,
    16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 28, 28, 29,
    29, 29, 30, 30, 30, 31, 31, 31, 32, 32, 32, 33, 33, 33, 34, 34,
@@ -74,7 +82,7 @@ static const uint8_t rac3_masktab[256] = {
 };
 
 /* Table 7.14: the log-addition table. */
-static const uint8_t rac3_latab[256] = {
+RAC3_SHARED_TABLE const uint8_t rac3_latab[256] = {
    0x40, 0x3f, 0x3e, 0x3d, 0x3c, 0x3b, 0x3a, 0x39, 0x38, 0x37, 0x36, 0x35, 0x34, 0x34, 0x33, 0x32,
    0x31, 0x30, 0x2f, 0x2f, 0x2e, 0x2d, 0x2c, 0x2c, 0x2b, 0x2a, 0x29, 0x29, 0x28, 0x27, 0x26, 0x26,
    0x25, 0x24, 0x24, 0x23, 0x23, 0x22, 0x21, 0x21, 0x20, 0x20, 0x1f, 0x1e, 0x1e, 0x1d, 0x1d, 0x1c,
@@ -94,7 +102,7 @@ static const uint8_t rac3_latab[256] = {
 };
 
 /* Table 7.15: the hearing threshold per band at each sample rate. */
-static const uint16_t rac3_hth[3][50] = {
+RAC3_SHARED_TABLE const uint16_t rac3_hth[3][50] = {
    {
    0x04d0, 0x04d0, 0x0440, 0x0400, 0x03e0, 0x03c0, 0x03b0, 0x03b0,
    0x03a0, 0x03a0, 0x03a0, 0x03a0, 0x03a0, 0x0390, 0x0390, 0x0390,
@@ -125,7 +133,7 @@ static const uint16_t rac3_hth[3][50] = {
 };
 
 /* Table 7.16: address to bit allocation pointer. */
-static const uint8_t rac3_baptab[64] = {
+RAC3_SHARED_TABLE const uint8_t rac3_baptab[64] = {
     0,  1,  1,  1,  1,  1,  2,  2,  3,  3,  3,  4,  4,  5,  5,  6,
     6,  6,  6,  7,  7,  7,  7,  8,  8,  8,  8,  9,  9,  9,  9, 10,
    10, 10, 10, 11, 11, 11, 11, 12, 12, 12, 12, 13, 13, 13, 13, 14,
@@ -148,10 +156,10 @@ static const uint8_t rac3_frmexpstr[32][6] = {
    {3,3,3,2,0,0}, {3,3,3,2,0,3}, {3,3,3,3,2,0}, {3,3,3,3,3,3}
 };
 
-static const uint8_t rac3_bap_bits[16] = { 0, 0, 0, 0, 0, 0, 5, 6, 7, 8, 9, 10, 11, 12, 14, 16 };
+RAC3_SHARED_TABLE const uint8_t rac3_bap_bits[16] = { 0, 0, 0, 0, 0, 0, 5, 6, 7, 8, 9, 10, 11, 12, 14, 16 };
 
 /* Table 7.33: the window, the first half; the second half mirrors it. */
-static const float rac3_window[256] = {
+RAC3_SHARED_TABLE const float rac3_window[256] = {
    0.00014f, 0.00024f, 0.00037f, 0.00051f, 0.00067f, 0.00086f, 0.00107f, 0.00130f,
    0.00157f, 0.00187f, 0.00220f, 0.00256f, 0.00297f, 0.00341f, 0.00390f, 0.00443f,
    0.00501f, 0.00564f, 0.00632f, 0.00706f, 0.00785f, 0.00871f, 0.00962f, 0.01061f,
@@ -185,5 +193,7 @@ static const float rac3_window[256] = {
    0.99999f, 0.99999f, 0.99999f, 1.00000f, 1.00000f, 1.00000f, 1.00000f, 1.00000f,
    1.00000f, 1.00000f, 1.00000f, 1.00000f, 1.00000f, 1.00000f, 1.00000f, 1.00000f,
 };
+
+#undef RAC3_SHARED_TABLE
 
 #endif
