@@ -1240,13 +1240,39 @@ bool audio_upmix_init(audio_upmix_t *up, uint32_t layout, unsigned rate)
    return true;
 }
 
+#ifdef __SSE2__
+/* Match the bulk converter's NaN handling and half-away rounding. */
+static INLINE __m128i upmix_narrow_four(__m128 input)
+{
+   __m128 v = _mm_mul_ps(input, _mm_set1_ps(32768.0f));
+   __m128 bias;
+   __m128i samples;
+   v = _mm_and_ps(v, _mm_cmpord_ps(v, v));
+   bias = _mm_or_ps(_mm_and_ps(v, _mm_castsi128_ps(_mm_set1_epi32(INT32_MIN))),
+         _mm_set1_ps(0.5f));
+   v = _mm_min_ps(_mm_add_ps(v, bias), _mm_set1_ps(32767.0f));
+   samples = _mm_cvttps_epi32(_mm_max_ps(v, _mm_set1_ps(-32768.0f)));
+   return samples;
+}
+#endif
+
+static INLINE int32_t upmix_center_q15(const int16_t *in)
+{
+   const int32_t gain = (int32_t)(UPMIX_CENTRE_GAIN * 32768.0f + 0.5f);
+   return (in[0] + in[1]) * gain;
+}
+
+static INLINE int64_t upmix_advance_bass(int32_t center, int64_t state, int64_t coeff)
+{
+   return state + ((coeff * (((int64_t)center * 32768 - state) >> 15)) >> 15);
+}
+
 static INLINE void audio_upmix_integer_output(audio_upmix_t *up, int16_t *out,
       const int16_t *in, const int16_t *extras, const float *float51, size_t frames)
 {
    size_t i;
    int64_t lfe = up->lfe_state_q30;   /* the state: an int16 in Q30 */
    const int64_t a = up->lfe_coeff_q30;
-   const int32_t centre = (int32_t)(UPMIX_CENTRE_GAIN * 32768.0f + 0.5f);
    const int32_t rear   = (int32_t)(UPMIX_REAR_GAIN * 32768.0f + 0.5f);
    const unsigned ch = up->channels;
 
@@ -1259,7 +1285,7 @@ static INLINE void audio_upmix_integer_output(audio_upmix_t *up, int16_t *out,
    {
       int32_t l = in[2 * i], r = in[2 * i + 1];
       /* the centre: (l + r) * gain, rounded; in Q15 for the filter */
-      int32_t m_q15 = (l + r) * centre;                 /* |l+r| < 2^16, centre 2^14: fits */
+      int32_t m_q15 = upmix_center_q15(in + 2 * i);                 /* |l+r| < 2^16, centre 2^14: fits */
       int32_t m     = (m_q15 + 16384) >> 15;
       out[up->fl] = (int16_t)l;
       out[up->fr] = (int16_t)r;
@@ -1271,23 +1297,14 @@ static INLINE void audio_upmix_integer_output(audio_upmix_t *up, int16_t *out,
           * 64 bits. A Q15 coefficient was five LSB off on a 60 Hz
           * tone: at a hundredth, its own rounding was a tenth of a
           * percent of the cutoff. */
-         lfe += (a * (((int64_t)m_q15 * 32768 - lfe) >> 15)) >> 15;
+         lfe = upmix_advance_bass(m_q15, lfe, a);
          if (!extras && !float51)
             out[up->lfe] = (int16_t)((lfe + (1 << 29)) >> 30);
       }
 #ifdef __SSE2__
       if (float51)
       {
-         /* One vector holds FC, LFE and the surround pair. Match the
-          * bulk converter's NaN handling and half-away rounding. */
-         __m128 v = _mm_mul_ps(_mm_loadu_ps(float51), _mm_set1_ps(32768.0f));
-         __m128 bias;
-         __m128i samples;
-         v = _mm_and_ps(v, _mm_cmpord_ps(v, v));
-         bias = _mm_or_ps(_mm_and_ps(v, _mm_castsi128_ps(_mm_set1_epi32(INT32_MIN))),
-               _mm_set1_ps(0.5f));
-         v = _mm_min_ps(_mm_add_ps(v, bias), _mm_set1_ps(32767.0f));
-         samples = _mm_cvttps_epi32(_mm_max_ps(v, _mm_set1_ps(-32768.0f)));
+         __m128i samples = upmix_narrow_four(_mm_loadu_ps(float51));
          _mm_storel_epi64((__m128i*)(out + 2), _mm_packs_epi32(samples, samples));
          float51 += 4;
          out += 6;
@@ -1325,10 +1342,48 @@ void audio_upmix_discrete_s16(audio_upmix_t *up, int16_t *out,
 }
 
 #ifdef __SSE2__
-void audio_upmix_narrow_51(audio_upmix_t *up, int16_t *out,
+static void audio_upmix_narrow_71(audio_upmix_t *up, int16_t *out,
       const int16_t *in, const float *extras, size_t frames)
 {
-   audio_upmix_integer_output(up, out, in, NULL, extras, frames);
+   int64_t state = up->lfe_state_q30;
+   const int64_t coeff = up->lfe_coeff_q30;
+   /* Three vectors span two frames. The middle vector straddles the
+    * boundary, so each packed frame uses a different half of it. */
+   for (; frames >= 2; frames -= 2, extras += 12, in += 4, out += 16)
+   {
+      __m128i first = upmix_narrow_four(_mm_loadu_ps(extras));
+      __m128i middle = upmix_narrow_four(_mm_loadu_ps(extras + 4));
+      __m128i last = upmix_narrow_four(_mm_loadu_ps(extras + 8));
+      __m128i fronts = _mm_loadl_epi64((const __m128i*)in);
+      __m128i a = _mm_slli_si128(_mm_packs_epi32(first, middle), 4);
+      __m128i b = _mm_packs_epi32(middle, last);
+      b = _mm_slli_si128(_mm_srli_si128(b, 4), 4);
+      a = _mm_or_si128(a, _mm_cvtsi32_si128(_mm_cvtsi128_si32(fronts)));
+      b = _mm_or_si128(b, _mm_srli_si128(fronts, 4));
+      _mm_storeu_si128((__m128i*)out, a);
+      _mm_storeu_si128((__m128i*)(out + 8), b);
+      state = upmix_advance_bass(upmix_center_q15(in), state, coeff);
+      state = upmix_advance_bass(upmix_center_q15(in + 2), state, coeff);
+   }
+   if (frames)
+   {
+      __m128i first = upmix_narrow_four(_mm_loadu_ps(extras));
+      __m128 tail = _mm_castsi128_ps(_mm_loadl_epi64((const __m128i*)(extras + 4)));
+      __m128i packed = _mm_packs_epi32(first, upmix_narrow_four(tail));
+      memcpy(out, in, 2 * sizeof(*out));
+      memcpy(out + 2, &packed, 6 * sizeof(*out));
+      state = upmix_advance_bass(upmix_center_q15(in), state, coeff);
+   }
+   up->lfe_state_q30 = state;
+}
+
+void audio_upmix_narrow_surround(audio_upmix_t *up, int16_t *out,
+      const int16_t *in, const float *extras, size_t frames)
+{
+   if (up->channels == 8)
+      audio_upmix_narrow_71(up, out, in, extras, frames);
+   else
+      audio_upmix_integer_output(up, out, in, NULL, extras, frames);
 }
 #endif
 

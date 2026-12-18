@@ -4599,12 +4599,12 @@ static INLINE bool audio_driver_has_full_surround(const audio_driver_state_t *st
 }
 
 #ifdef __SSE2__
-static const float *audio_stage_narrow_51(audio_driver_state_t *audio_st, void *dst,
+static const float *audio_stage_narrow_surround(audio_driver_state_t *audio_st, void *dst,
       size_t first, size_t n, const void *src)
 {
    const audio_stage_upmix_src_t *u = (const audio_stage_upmix_src_t*)src;
-   audio_upmix_narrow_51(&audio_st->upmix, (int16_t*)dst,
-         (const int16_t*)u->in + first * 2, audio_st->extra.read_f + first * 4, n);
+   audio_upmix_narrow_surround(&audio_st->upmix, (int16_t*)dst,
+         (const int16_t*)u->in + first * 2, audio_st->extra.read_f + first * audio_st->extra.channels, n);
    return NULL;
 }
 #endif
@@ -4786,8 +4786,8 @@ static ssize_t audio_driver_write_frames(audio_driver_state_t *audio_st,
       if (u.merge && !audio_st->extra.res_int16)
       {
 #ifdef __SSE2__
-         if (audio_st->out_channels == 6 && audio_driver_has_full_surround(audio_st))
-            stage = audio_stage_narrow_51;
+         if (audio_driver_has_full_surround(audio_st))
+            stage = audio_stage_narrow_surround;
          else
 #endif
          {
