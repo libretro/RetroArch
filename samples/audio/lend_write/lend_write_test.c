@@ -683,6 +683,27 @@ static void fit_case(void)
 #endif
 
 #if defined(AUDIO_MIX_HAVE_AVX2_TARGET) && defined(__SSE2__)
+static void check_widen_clamp(unsigned (*kernel)(float*, const int16_t*, unsigned, float))
+{
+   int16_t pcm[257];
+   float ref[256], out[257];
+   unsigned base, i;
+   for (base = 0; base < 65536; base += 256)
+   {
+      for (i = 0; i < 256; i++)
+         pcm[i + 1] = (int16_t)((int)(base + i) - 32768);
+      convert_s16_to_float(ref, pcm + 1, 256, 1.75f);
+      audio_driver_copy_clamp(ref, ref, 256);
+      if (kernel(out + 1, pcm + 1, 256, 1.75f) != 256
+            || memcmp(ref, out + 1, sizeof(ref)))
+      {
+         printf("FAIL: amplified S16 conversion at block %u\n", base);
+         failures++;
+         break;
+      }
+   }
+}
+
 static void check_scale_clamp(unsigned (*kernel)(float*, const float*, unsigned, float))
 {
    static const uint32_t special[] = { 0x7fc00001u, 0x7f800000u, 0xff800000u };
@@ -714,6 +735,10 @@ int main(void)
 {
    size_t i;
 #if defined(AUDIO_MIX_HAVE_AVX2_TARGET) && defined(__SSE2__)
+   convert_s16_to_float_init_simd();
+   check_widen_clamp(audio_driver_widen_clamp_sse2);
+   if (cpu_features_get() & RETRO_SIMD_AVX)
+      check_widen_clamp(audio_driver_widen_clamp_avx);
    check_scale_clamp(audio_driver_scale_clamp_sse2);
 #ifdef AUDIO_DRIVER_HAVE_AVX_SCALE_CLAMP
    if (cpu_features_get() & RETRO_SIMD_AVX)

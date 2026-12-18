@@ -5151,6 +5151,47 @@ static unsigned (*audio_driver_wide_clamp)(float *, const float *, unsigned);
 #define AUDIO_CLAMP_TARGET(isa) __attribute__((target(isa)))
 #endif
 
+/* Put each signed sample in the high half of a 32-bit lane, as in
+ * convert_s16_to_float. The scale absorbs the extra 16 bits. */
+static unsigned audio_driver_widen_clamp_sse2(float *dst,
+      const int16_t *src, unsigned n, float gain)
+{
+   unsigned i = 0;
+   __m128 scale = _mm_set1_ps(gain / 2147483648.0f);
+   for (; n - i >= 8; i += 8)
+   {
+      __m128i pcm = _mm_loadu_si128((const __m128i*)(src + i));
+      __m128i lo = _mm_unpacklo_epi16(_mm_setzero_si128(), pcm);
+      __m128i hi = _mm_unpackhi_epi16(_mm_setzero_si128(), pcm);
+      __m128 a = _mm_mul_ps(_mm_cvtepi32_ps(lo), scale);
+      __m128 b = _mm_mul_ps(_mm_cvtepi32_ps(hi), scale);
+      a = _mm_min_ps(a, _mm_set1_ps(1.0f));
+      b = _mm_min_ps(b, _mm_set1_ps(1.0f));
+      _mm_storeu_ps(dst + i, _mm_max_ps(a, _mm_set1_ps(-1.0f)));
+      _mm_storeu_ps(dst + i + 4, _mm_max_ps(b, _mm_set1_ps(-1.0f)));
+   }
+   return i;
+}
+
+AUDIO_CLAMP_TARGET("avx")
+static unsigned audio_driver_widen_clamp_avx(float *dst,
+      const int16_t *src, unsigned n, float gain)
+{
+   unsigned i = 0;
+   __m256 scale = _mm256_set1_ps(gain / 2147483648.0f);
+   for (; n - i >= 8; i += 8)
+   {
+      __m128i pcm = _mm_loadu_si128((const __m128i*)(src + i));
+      __m128i lo = _mm_unpacklo_epi16(_mm_setzero_si128(), pcm);
+      __m128i hi = _mm_unpackhi_epi16(_mm_setzero_si128(), pcm);
+      __m256i both = _mm256_insertf128_si256(_mm256_castsi128_si256(lo), hi, 1);
+      __m256 x = _mm256_mul_ps(_mm256_cvtepi32_ps(both), scale);
+      x = _mm256_min_ps(x, _mm256_set1_ps(1.0f));
+      _mm256_storeu_ps(dst + i, _mm256_max_ps(x, _mm256_set1_ps(-1.0f)));
+   }
+   return i;
+}
+
 AUDIO_CLAMP_TARGET("avx2")
 static unsigned audio_driver_widen_clamp_avx2(float *dst,
       const int16_t *src, unsigned n, float gain)
@@ -7441,15 +7482,20 @@ bool audio_driver_init_internal(void *settings_data, bool audio_cb_inited)
          audio_driver_gain_kernel = audio_mix_gain_s16_AVX512;
 #endif
 #endif
-      audio_driver_widen_clamp = audio_pause_history_wide
-            ? audio_driver_widen_clamp_avx2 : NULL;
+      audio_driver_widen_clamp = audio_driver_widen_clamp_sse2;
       audio_driver_scale_clamp = audio_driver_scale_clamp_sse2;
-#ifdef AUDIO_DRIVER_HAVE_AVX_SCALE_CLAMP
       if (features & RETRO_SIMD_AVX)
+      {
+         audio_driver_widen_clamp = audio_driver_widen_clamp_avx;
+#ifdef AUDIO_DRIVER_HAVE_AVX_SCALE_CLAMP
          audio_driver_scale_clamp = audio_driver_scale_clamp_avx;
 #endif
+      }
       if (audio_pause_history_wide)
+      {
+         audio_driver_widen_clamp = audio_driver_widen_clamp_avx2;
          audio_driver_scale_clamp = audio_driver_scale_clamp_avx2;
+      }
       audio_driver_wide_clamp = audio_pause_history_wide
             ? audio_driver_clamp_avx2 : NULL;
 #ifdef AUDIO_MIX_HAVE_AVX512_GAIN
