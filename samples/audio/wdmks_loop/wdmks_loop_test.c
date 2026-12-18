@@ -2468,6 +2468,42 @@ static void run_mono_ac3_packets(bool blocking)
    rac3_encoder_free(w.ac3);
 }
 
+static void run_ac3_queue_capacity(bool nonblock)
+{
+   wdmks_t w = {0};
+   float pcm[WDMKS_PACKETS + 1][1536] = {0};
+   float gather[1536 + RAC3_MAX_FRAME_BYTES / sizeof(float)];
+   uint8_t packets[WDMKS_PACKETS][IEC61937_AC3_BURST_BYTES];
+   size_t expected = sizeof(pcm) - (nonblock ? 0 : sizeof(float));
+   unsigned i;
+   w.ac3 = rac3_encoder_new(48000, AUDIO_SPEAKER_FRONT_CENTER, 192);
+   check(w.ac3 != NULL, "queue capacity encoder created");
+   if (!w.ac3)
+      return;
+   w.frame_bytes = 4;
+   w.ac3_frame_size = sizeof(float);
+   w.ac3_encoded_capacity = RAC3_MAX_FRAME_BYTES;
+   w.ac3_in = gather;
+   w.packet_bytes = sizeof(packets[0]);
+   w.nonblock = nonblock;
+   for (i = 0; i < WDMKS_PACKETS; i++)
+      w.packets[i].data = packets[i];
+
+   /* Keep the first submission in flight when the writer wraps. */
+   rejected_submission = &w.packets[0].overlapped;
+   submission_error = ERROR_IO_PENDING;
+   check(wdmks_buffer_size(&w) == WDMKS_PACKETS * sizeof(pcm[0])
+         && wdmks_wait_writable(&w, sizeof(pcm)) == expected,
+         "AC-3 write room includes gather space beyond the packet queue");
+   check(wdmks_write(&w, pcm, expected) == (ssize_t)expected
+         && !w.next && w.packets[0].pending && !wdmks_wait_writable(&w, 0)
+         && (nonblock ? w.ac3_pending_frame_bytes != 0 : w.ac3_in_frames == 1535),
+         "advertised AC-3 room is consumed exactly when the ring wraps");
+   rejected_submission = NULL;
+   submission_error = ERROR_DEVICE_NOT_CONNECTED;
+   rac3_encoder_free(w.ac3);
+}
+
 static void run_ac3_multiblock_write(bool reject_submit)
 {
    wdmks_t w = {0};
@@ -2587,6 +2623,8 @@ int main(void)
    run_pcm_submit_disconnect();
    run_render_packet_sizes();
    run_ac3_packets();
+   run_ac3_queue_capacity(false);
+   run_ac3_queue_capacity(true);
    run_ac3_multiblock_write(false);
    run_ac3_multiblock_write(true);
    run_mono_ac3_packets(false);
