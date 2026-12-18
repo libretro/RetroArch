@@ -1240,7 +1240,12 @@ static bool gfx_anim_preview_seek_feed(gfx_anim_preview_t *p)
    if (anchor > p->len)
       return false;
    if (sparse && span_lo >= p->seek_feed_anchor && span_hi <= p->seek_feed_hi)
+   {
+      /* Playback can expose less than the resident window. A cached
+       * index request still needs the decoder's read limit raised. */
+      image_transfer_anim_stream_set_avail(p->stream, p->type, p->seek_feed_hi);
       return true;
+   }
    ahead = sparse ? span_hi - span_lo : p->feed_ahead;
    if (sparse && ahead < GFX_ANIM_PREVIEW_SEEK_AHEAD
          && (anchor <= p->seek_feed_hi

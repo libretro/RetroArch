@@ -1111,6 +1111,17 @@ static int bounded_video_seek(void)
             }
             seek_probe_boundary = 0;
             seek_probe_sparse = seek_probe_wait = true;
+            /* The index is resident beyond playback's read limit. */
+            seek_probe_anchor = 65536;
+            seek_probe_avail = seek_probe_anchor;
+            seek_probe_stride = 0;
+            seek_probe_calls = seek_probe_end = 0;
+            p.seek_phase = 1;
+            p.seek_feed_anchor = seek_probe_anchor;
+            p.seek_feed_hi = seek_probe_anchor + 4096;
+            if (!seek_pending(gfx_anim_preview_seek_step(&p, 0, false, &position))
+                  || seek_probe_avail < seek_probe_anchor + 10)
+               failed = 1;
             seek_probe_calls = seek_probe_end = 0;
             seek_probe_stride = 128;
             seek_probe_anchor = 65536;
