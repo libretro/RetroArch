@@ -745,47 +745,33 @@ static void filebrowser_prepend_video_screen_shader(file_list_t *list,
    }
 }
 
-/* A Shader row's browser: the preset files of the types the driver runs
- * for a screen, as Load Shader Preset lists the context's. False for
- * none. */
-static bool filebrowser_video_screen_shader_exts(
-      menu_displaylist_info_t *info)
+#if defined(HAVE_CG) || defined(HAVE_GLSL) || defined(HAVE_SLANG) || defined(HAVE_HLSL)
+/* Context and screen flags use different bit positions. */
+static const char *filebrowser_shader_exts(bool preset, bool cg,
+      bool glsl, bool slang)
+{
+   static const char filters[2][8][17] = {
+      { "", "cg", "glsl", "cg|glsl", "slang", "cg|slang",
+        "glsl|slang", "cg|glsl|slang" },
+      { "", "cgp", "glslp", "cgp|glslp", "slangp", "cgp|slangp",
+        "glslp|slangp", "cgp|glslp|slangp" }
+   };
+   return filters[preset ? 1 : 0][(cg ? 1 : 0) | (glsl ? 2 : 0) | (slang ? 4 : 0)];
+}
+#endif
+
+static const char *filebrowser_video_screen_shader_exts(void)
 {
 #if defined(HAVE_CG) || defined(HAVE_GLSL) || defined(HAVE_SLANG) || defined(HAVE_HLSL)
-   static const struct
-   {
-      unsigned type;
-      const char *ext;
-   } exts[] = {
-      { RARCH_SHADER_CG,    "cgp" },
-      { RARCH_SHADER_GLSL,  "glslp" },
-      { RARCH_SHADER_SLANG, "slangp" }
-   };
-   char new_exts[32];
-   unsigned i;
-   size_t _len    = 0;
    unsigned types = video_state_get_ptr()->screen_presets;
-   new_exts[0]    = '\0';
-   for (i = 0; i < ARRAY_SIZE(exts); i++)
-   {
-      if (!(types & (1u << exts[i].type)))
-         continue;
-      if (_len > 0)
-         _len += strlcpy_lit(new_exts + _len, "|", sizeof(new_exts) - _len);
-      _len    += strlcpy(new_exts + _len, exts[i].ext,
-            sizeof(new_exts) - _len);
-   }
-   if (!_len)
-      return false;
-   filebrowser_clear_type();
-   info->type_default = FILE_TYPE_SHADER_PRESET;
-   if (info->exts && *info->exts)
-      free(info->exts);
-   info->exts         = strdup(new_exts);
-   return true;
-#else
-   return false;
+   const char *exts = filebrowser_shader_exts(true,
+         !!(types & (1u << RARCH_SHADER_CG)),
+         !!(types & (1u << RARCH_SHADER_GLSL)),
+         !!(types & (1u << RARCH_SHADER_SLANG)));
+   if (*exts)
+      return exts;
 #endif
+   return NULL;
 }
 
 /* With @adopt (the heap string @source_path came from), the row takes
@@ -7916,6 +7902,7 @@ static unsigned menu_displaylist_parse_cores(menu_handle_t *menu,
    unsigned count               = 0;
    const char *path             = info->path;
    bool walk_pending            = false;
+   const char *exts;
 
    if (!path || !*path)
    {
@@ -7926,18 +7913,21 @@ static unsigned menu_displaylist_parse_cores(menu_handle_t *menu,
       return count;
    }
 
+   /* The walk snapshots its filter before buf is reused for the parent. */
+   exts = frontend_driver_get_core_extension(buf, sizeof(buf)) ? buf : info->exts;
+
 #if defined(__WINRT__) || defined(WINAPI_FAMILY) && WINAPI_FAMILY == WINAPI_FAMILY_PHONE_APP
    /* UWP joins the optional core packages into the same listing:
     * keep the one-shot construction (a handful of package
     * directories) and the local sort below. */
    str_list = string_list_new();
-   dir_list_append(str_list, path, info->exts,
+   dir_list_append(str_list, path, exts,
          true, show_hidden_files, false, false);
    /* UWP: browse the optional packages for additional cores */
    struct string_list *core_packages = string_list_new();
    uwp_fill_installed_core_packages(core_packages);
    for (i = 0; i < core_packages->size; i++)
-      dir_list_append(str_list, core_packages->elems[i].data, info->exts,
+      dir_list_append(str_list, core_packages->elems[i].data, exts,
             true, show_hidden_files, true, false);
 
    string_list_free(core_packages);
@@ -7947,7 +7937,7 @@ static unsigned menu_displaylist_parse_cores(menu_handle_t *menu,
    {
       enum menu_dirwalk_status status;
       menu_dirwalk_set_refresh_cb(menu_displaylist_dirwalk_refresh);
-      status = menu_dirwalk_request_names(path, info->exts, true, show_hidden_files,
+      status = menu_dirwalk_request_names(path, exts, true, show_hidden_files,
             MENU_DIRWALK_TAG_CORES, &info->list->strings, &cores);
       walk_pending = status == MENU_DIRWALK_PENDING;
    }
@@ -17101,7 +17091,9 @@ static bool menu_displaylist_ctl_internal(
    {
       menu_handle_t *menu         = menu_st->driver_data;
       bool load_content           = true;
-      bool use_filebrowser        = false;
+      /* Borrow filters for this parse. Deferred walks snapshot them. */
+      const char *browser_exts    = NULL;
+      char ext_names[32];
       unsigned count              = 0;
       int ret                     = 0;
 
@@ -20160,8 +20152,12 @@ static bool menu_displaylist_ctl_internal(
             break;
          case DISPLAYLIST_VIDEO_SCREEN_SHADER_LIST:
             menu_entries_clear(info->list);
-            if (filebrowser_video_screen_shader_exts(info))
-               use_filebrowser = true;
+            if ((browser_exts = filebrowser_video_screen_shader_exts()))
+            {
+               filebrowser_clear_type();
+               info->type_default = FILE_TYPE_SHADER_PRESET;
+               goto parse_browser;
+            }
             else
             {
                filebrowser_prepend_video_screen_shader(info->list, true);
@@ -20213,118 +20209,32 @@ static bool menu_displaylist_ctl_internal(
          case DISPLAYLIST_DATABASES:
             menu_entries_clear(info->list);
             filebrowser_clear_type();
-            if (info->exts && *info->exts)
-               free(info->exts);
             if (info->path)
                free(info->path);
             info->type_default = FILE_TYPE_RDB;
-            info->exts         = strldup(".rdb", sizeof(".rdb"));
+            browser_exts       = ".rdb";
             info->enum_idx     = MENU_ENUM_LABEL_PLAYLISTS_TAB;
             info->path         = strdup(settings->paths.path_content_database);
             load_content       = false;
-            use_filebrowser    = true;
-            break;
+            goto parse_browser;
          case DISPLAYLIST_SHADER_PASS:
          case DISPLAYLIST_SHADER_PRESET:
-            menu_entries_clear(info->list);
-#if defined(HAVE_CG) || defined(HAVE_GLSL) || defined(HAVE_SLANG) || defined(HAVE_HLSL)
-            {
-               char new_exts[128];
-               gfx_ctx_flags_t flags;
-               size_t _len     = 0;
-               new_exts[0]     = '\0';
-               flags.flags     = 0;
-
-               filebrowser_clear_type();
-               video_context_driver_get_flags(&flags);
-
-               switch (type)
-               {
-                  case DISPLAYLIST_SHADER_PRESET:
-                     {
-                        info->type_default   = FILE_TYPE_SHADER_PRESET;
-                        if (BIT32_GET(flags.flags, GFX_CTX_FLAGS_SHADERS_CG))
-                           _len    += strlcpy_lit(new_exts + _len, "cgp", sizeof(new_exts) - _len);
-                        if (BIT32_GET(flags.flags, GFX_CTX_FLAGS_SHADERS_GLSL))
-                        {
-                           if (_len > 0)
-                              _len += strlcpy_lit(new_exts + _len, "|",   sizeof(new_exts) - _len);
-                           _len    += strlcpy_lit(new_exts + _len, "glslp", sizeof(new_exts) - _len);
-                        }
-                        if (BIT32_GET(flags.flags, GFX_CTX_FLAGS_SHADERS_SLANG))
-                        {
-                           if (_len > 0)
-                              _len += strlcpy_lit(new_exts + _len, "|",   sizeof(new_exts) - _len);
-                           strlcpy_lit(new_exts + _len, "slangp", sizeof(new_exts) - _len);
-                        }
-                     }
-                     break;
-
-                  case DISPLAYLIST_SHADER_PASS:
-                     {
-                        info->type_default   = FILE_TYPE_SHADER;
-                        if (BIT32_GET(flags.flags, GFX_CTX_FLAGS_SHADERS_CG))
-                           _len    += strlcpy_lit(new_exts + _len, "cg", sizeof(new_exts) - _len);
-                        if (BIT32_GET(flags.flags, GFX_CTX_FLAGS_SHADERS_GLSL))
-                        {
-                           if (_len > 0)
-                              _len += strlcpy_lit(new_exts + _len, "|",   sizeof(new_exts) - _len);
-                           _len    += strlcpy_lit(new_exts + _len, "glsl", sizeof(new_exts) - _len);
-                        }
-                        if (BIT32_GET(flags.flags, GFX_CTX_FLAGS_SHADERS_SLANG))
-                        {
-                           if (_len > 0)
-                              _len += strlcpy_lit(new_exts + _len, "|",   sizeof(new_exts) - _len);
-                           strlcpy_lit(new_exts + _len, "slang", sizeof(new_exts) - _len);
-                        }
-                     }
-                     break;
-                  default:
-                     break;
-               }
-
-               if (info->exts && *info->exts)
-                  free(info->exts);
-               info->exts         = strdup(new_exts);
-               use_filebrowser    = true;
-            }
-#endif
-            break;
          case DISPLAYLIST_SHADER_PRESET_PREPEND:
          case DISPLAYLIST_SHADER_PRESET_APPEND:
             menu_entries_clear(info->list);
 #if defined(HAVE_CG) || defined(HAVE_GLSL) || defined(HAVE_SLANG) || defined(HAVE_HLSL)
             {
-               char new_exts[128];
                gfx_ctx_flags_t flags;
-               size_t _len          = 0;
-
-               flags.flags          = 0;
-               new_exts[0]          = '\0';
-
+               bool preset = type != DISPLAYLIST_SHADER_PASS;
+               flags.flags = 0;
                filebrowser_clear_type();
                video_context_driver_get_flags(&flags);
-
-               info->type_default = FILE_TYPE_SHADER_PRESET;
-
-               if (BIT32_GET(flags.flags, GFX_CTX_FLAGS_SHADERS_CG))
-                  _len    += strlcpy_lit(new_exts + _len, "cgp", sizeof(new_exts) - _len);
-               if (BIT32_GET(flags.flags, GFX_CTX_FLAGS_SHADERS_GLSL))
-               {
-                  if (_len > 0)
-                     _len += strlcpy_lit(new_exts + _len, "|",   sizeof(new_exts) - _len);
-                  _len    += strlcpy_lit(new_exts + _len, "glslp", sizeof(new_exts) - _len);
-               }
-               if (BIT32_GET(flags.flags, GFX_CTX_FLAGS_SHADERS_SLANG))
-               {
-                  if (_len > 0)
-                     _len += strlcpy_lit(new_exts + _len, "|",   sizeof(new_exts) - _len);
-                  strlcpy_lit(new_exts + _len, "slangp", sizeof(new_exts) - _len);
-               }
-               if (info->exts && *info->exts)
-                  free(info->exts);
-               info->exts         = strdup(new_exts);
-               use_filebrowser    = true;
+               info->type_default = preset ? FILE_TYPE_SHADER_PRESET : FILE_TYPE_SHADER;
+               browser_exts = filebrowser_shader_exts(preset,
+                     !!BIT32_GET(flags.flags, GFX_CTX_FLAGS_SHADERS_CG),
+                     !!BIT32_GET(flags.flags, GFX_CTX_FLAGS_SHADERS_GLSL),
+                     !!BIT32_GET(flags.flags, GFX_CTX_FLAGS_SHADERS_SLANG));
+               goto parse_browser;
             }
 #endif
             break;
@@ -20335,51 +20245,32 @@ static bool menu_displaylist_ctl_internal(
                filebrowser_clear_type();
             info->type_default = FILE_TYPE_IMAGE;
             {
-               char new_exts[128];
-               size_t _len          = 0;
-               new_exts[0]          = '\0';
+               static const char images[] =
 #ifdef HAVE_RBMP
-               _len    += strlcpy_lit(new_exts + _len, "bmp", sizeof(new_exts) - _len);
+                  "|bmp"
 #endif
 #ifdef HAVE_RPNG
-               if (_len > 0)
-                  _len += strlcpy_lit(new_exts + _len, "|",   sizeof(new_exts) - _len);
-               _len    += strlcpy_lit(new_exts + _len, "png", sizeof(new_exts) - _len);
+                  "|png"
 #endif
 #ifdef HAVE_RJPEG
-               if (_len > 0)
-                  _len += strlcpy_lit(new_exts + _len, "|",   sizeof(new_exts) - _len);
-               _len    += strlcpy_lit(new_exts + _len, "jpeg", sizeof(new_exts) - _len);
-               if (_len > 0)
-                  _len += strlcpy_lit(new_exts + _len, "|",   sizeof(new_exts) - _len);
-               _len    += strlcpy_lit(new_exts + _len, "jpg", sizeof(new_exts) - _len);
+                  "|jpeg|jpg"
 #endif
 #ifdef HAVE_RTGA
-               if (_len > 0)
-                  _len += strlcpy_lit(new_exts + _len, "|",   sizeof(new_exts) - _len);
-               _len    += strlcpy_lit(new_exts + _len, "tga", sizeof(new_exts) - _len);
+                  "|tga"
 #endif
 #ifdef HAVE_RGIF
-               if (_len > 0)
-                  _len += strlcpy_lit(new_exts + _len, "|",   sizeof(new_exts) - _len);
-               _len    += strlcpy_lit(new_exts + _len, "gif", sizeof(new_exts) - _len);
+                  "|gif"
 #endif
 #ifdef HAVE_RWEBP
-               if (_len > 0)
-                  _len += strlcpy_lit(new_exts + _len, "|",    sizeof(new_exts) - _len);
-               _len    += strlcpy_lit(new_exts + _len, "webp", sizeof(new_exts) - _len);
+                  "|webp"
 #endif
 #ifdef HAVE_RDDS
-               if (_len > 0)
-                  _len += strlcpy_lit(new_exts + _len, "|",   sizeof(new_exts) - _len);
-               _len    += strlcpy_lit(new_exts + _len, "dds", sizeof(new_exts) - _len);
+                  "|dds"
 #endif
-               if (info->exts && *info->exts)
-                  free(info->exts);
-               info->exts = strdup(new_exts);
+                  "";
+               browser_exts = images + (sizeof(images) > 1);
             }
-            use_filebrowser    = true;
-            break;
+            goto parse_browser;
          case DISPLAYLIST_PLAYLIST:
             {
                const char *_msg = path_basename_nocompression(info->path);
@@ -20462,75 +20353,72 @@ static bool menu_displaylist_ctl_internal(
          case DISPLAYLIST_FILE_BROWSER_SELECT_SIDELOAD_CORE:
             menu_entries_clear(info->list);
             filebrowser_clear_type();
-            if (info->exts && *info->exts)
-               free(info->exts);
             switch (type)
             {
                case DISPLAYLIST_VIDEO_FILTERS:
                   info->type_default = FILE_TYPE_VIDEOFILTER;
-                  info->exts         = strldup("filt", sizeof("filt"));
+                  browser_exts       = "filt";
                   break;
                case DISPLAYLIST_CONFIG_FILES:
                   info->type_default = FILE_TYPE_CONFIG;
-                  info->exts         = strldup("cfg", sizeof("cfg"));
+                  browser_exts       = "cfg";
                   break;
                case DISPLAYLIST_REMAP_FILES:
                   info->type_default = FILE_TYPE_REMAP;
-                  info->exts         = strldup("rmp", sizeof("rmp"));
+                  browser_exts       = "rmp";
                   break;
                case DISPLAYLIST_RGUI_THEME_PRESETS:
                   info->type_default = FILE_TYPE_RGUI_THEME_PRESET;
-                  info->exts         = strldup("cfg", sizeof("cfg"));
+                  browser_exts       = "cfg";
                   break;
                case DISPLAYLIST_VULKAN_DRIVERS:
                   info->type_default = FILE_TYPE_VULKAN_DRIVER;
 #ifdef ANDROID
-                  info->exts         = strldup("zip", sizeof("zip"));
+                  browser_exts       = "zip";
 #else
-                  info->exts         = strldup("json", sizeof("json"));
+                  browser_exts       = "json";
 #endif
                   break;
                case DISPLAYLIST_STREAM_CONFIG_FILES:
                   info->type_default = FILE_TYPE_STREAM_CONFIG;
-                  info->exts         = strldup("cfg", sizeof("cfg"));
+                  browser_exts       = "cfg";
                   break;
                case DISPLAYLIST_RECORD_CONFIG_FILES:
                   info->type_default = FILE_TYPE_RECORD_CONFIG;
-                  info->exts         = strldup("cfg", sizeof("cfg"));
+                  browser_exts       = "cfg";
                   break;
                case DISPLAYLIST_OVERLAYS:
                   info->type_default = FILE_TYPE_OVERLAY;
-                  info->exts         = strldup("cfg", sizeof("cfg"));
+                  browser_exts       = "cfg";
                   filebrowser_set_type(FILEBROWSER_SELECT_OVERLAY);
                   break;
                case DISPLAYLIST_OSK_OVERLAYS:
                   info->type_default = FILE_TYPE_OSK_OVERLAY;
-                  info->exts         = strldup("cfg", sizeof("cfg"));
+                  browser_exts       = "cfg";
                   break;
                case DISPLAYLIST_FONTS:
                   info->type_default = FILE_TYPE_FONT;
-                  info->exts         = strldup("ttf", sizeof("ttf"));
+                  browser_exts       = "ttf";
                   break;
                case DISPLAYLIST_VIDEO_FONTS:
                   info->type_default = FILE_TYPE_VIDEO_FONT;
-                  info->exts         = strldup("ttf", sizeof("ttf"));
+                  browser_exts       = "ttf";
                   break;
                case DISPLAYLIST_AUDIO_FILTERS:
                   info->type_default = FILE_TYPE_AUDIOFILTER;
-                  info->exts         = strldup("dsp", sizeof("dsp"));
+                  browser_exts       = "dsp";
                   break;
                case DISPLAYLIST_CHEAT_FILES:
                   info->type_default = FILE_TYPE_CHEAT;
-                  info->exts         = strldup("cht", sizeof("cht"));
+                  browser_exts       = "cht";
                   break;
                case DISPLAYLIST_MANUAL_CONTENT_SCAN_DAT_FILES:
                   info->type_default = FILE_TYPE_MANUAL_SCAN_DAT;
-                  info->exts         = strldup("dat|xml", sizeof("dat|xml"));
+                  browser_exts       = "dat|xml";
                   break;
                case DISPLAYLIST_FILE_BROWSER_SELECT_SIDELOAD_CORE:
                   {
                      size_t _len;
-                     char ext_names[32];
 
                      info->type_default = FILE_TYPE_SIDELOAD_CORE;
 
@@ -20543,15 +20431,14 @@ static bool menu_displaylist_ctl_internal(
                      else
                         strlcpy(ext_names, FILE_PATH_CORE_BACKUP_EXTENSION_NO_DOT, sizeof(ext_names));
 
-                     info->exts      = strdup(ext_names);
+                     browser_exts = ext_names;
                   }
                   break;
                default:
                   break;
             }
             load_content       = false;
-            use_filebrowser    = true;
-            break;
+            goto parse_browser;
          case DISPLAYLIST_DATABASE_PLAYLISTS:
          case DISPLAYLIST_DATABASE_PLAYLISTS_HORIZONTAL:
             {
@@ -20575,19 +20462,8 @@ static bool menu_displaylist_ctl_internal(
             break;
          case DISPLAYLIST_CORES:
             menu_entries_clear(info->list);
-            {
-               char ext_name[16];
-               filebrowser_clear_type();
-               info->type_default = FILE_TYPE_PLAIN;
-               if (frontend_driver_get_core_extension(
-                        ext_name, sizeof(ext_name)))
-               {
-                  if (info->exts && *info->exts)
-                     free(info->exts);
-                  info->exts = strdup(ext_name);
-               }
-            }
-
+            filebrowser_clear_type();
+            info->type_default = FILE_TYPE_PLAIN;
             count = menu_displaylist_parse_cores(menu,
                   settings->bools.show_hidden_files, info);
 
@@ -20605,12 +20481,12 @@ static bool menu_displaylist_ctl_internal(
          case DISPLAYLIST_DEFAULT:
             menu_entries_clear(info->list);
             load_content    = false;
-            use_filebrowser = true;
-            break;
+            browser_exts = info->exts;
+            goto parse_browser;
          case DISPLAYLIST_CORES_DETECTED:
             menu_entries_clear(info->list);
-            use_filebrowser = true;
-            break;
+            browser_exts = info->exts;
+            goto parse_browser;
          case DISPLAYLIST_MANUAL_CONTENT_SCAN_LIST:
             menu_entries_clear(info->list);
             count = menu_displaylist_parse_manual_content_scan_list(info->list);
@@ -20951,7 +20827,9 @@ static bool menu_displaylist_ctl_internal(
             break;
       }
 
-      if (use_filebrowser)
+      return ret == 0;
+
+parse_browser:
       {
          if (!info->path || !*info->path)
          {
@@ -21003,7 +20881,8 @@ static bool menu_displaylist_ctl_internal(
             bool multimedia_builtin_imageviewer_enable = settings->bools.multimedia_builtin_imageviewer_enable;
             bool filter_supported_extensions_enable    = settings->bools.menu_navigation_browser_filter_supported_extensions_enable;
 
-            filebrowser_parse(info->list, info->path, info->exts, info->label,
+            filebrowser_parse(info->list, info->path,
+                  browser_exts, info->label,
                   info->type_default, type, show_hidden_files,
                   multimedia_builtin_mediaplayer_enable,
                   multimedia_builtin_imageviewer_enable,
@@ -21029,9 +20908,6 @@ static bool menu_displaylist_ctl_internal(
          info->flags |= MD_FLAG_NEED_REFRESH
                       | MD_FLAG_NEED_PUSH;
       }
-
-      if (ret != 0)
-         return false;
    }
 
    return true;
