@@ -2790,16 +2790,17 @@ static ssize_t wasapi_write_shared_once(wasapi_t *w, const uint8_t *src, size_t 
    UINT32 padding, frames;
    size_t space, queued, prefix, accepted, packet, direct;
    BYTE *dest;
+   queued = retro_spsc_read_avail(&w->ring);
+   accepted = queued < w->fifo_size ? w->fifo_size - queued : 0;
+   accepted = MIN(accepted, len);
+   /* No complete frame can reach the endpoint on this write. */
+   if (len && len < w->frame_size && queued < w->frame_size - len)
+      return (ssize_t)retro_spsc_write(&w->ring, src, accepted);
    if (!wasapi_shared_padding(w, &padding))
       return -1;
 
    space = w->engine_buffer_size - (size_t)padding * w->frame_size;
-   queued = retro_spsc_read_avail(&w->ring);
    prefix = MIN(queued, space);
-   /* This writer also drains the ring, so the same queue fill gives
-    * both the packet prefix and the space available for staging. */
-   accepted = queued < w->fifo_size ? w->fifo_size - queued : 0;
-   accepted = MIN(accepted, len);
    /* Each endpoint byte either takes caller data directly or frees a
     * queued byte for staging. Count both parts of the writable space. */
    accepted += MIN(space, len - accepted);
