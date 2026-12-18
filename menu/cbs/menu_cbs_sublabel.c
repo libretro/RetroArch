@@ -4832,32 +4832,23 @@ int menu_cbs_init_bind_sublabel(menu_file_list_cbs_t *cbs,
          },
       };
 
-      const char* idx_placeholder = "%u";
-      /* A match needs a non-empty prefix before the placeholder: an
-       * empty label (every file browser row) matches none, and need
-       * not look up all of them */
       if (!label || !*label)
          return 0;
       for (i = 0; i < ARRAY_SIZE(info_list); i++)
       {
-         int idxpos;
-         size_t _lbl_len;
          const char *pat = msg_hash_to_str(
                (enum msg_hash_enums)info_list[i].label_idx);
-         /* A match needs a non-empty prefix before the placeholder,
-          * so a differing first character rules the row out. */
-         if (!label || *pat != *label)
+         size_t pos = 1;
+         if (*pat != *label || (*pat == '%' && pat[1] == 'u'))
             continue;
-         idxpos   = string_find_index_substring_string(pat, idx_placeholder);
-         _lbl_len = strlen(pat);
-         if (   (idxpos > 0)
-              && string_starts_with_size(label, pat, idxpos)
-              && (((size_t)idxpos == _lbl_len - 2)
-              || ((size_t)idxpos  <  _lbl_len - 2
-              && string_ends_with_size(label,
-                  pat + idxpos + 2,
-                  lbl_len,
-                  _lbl_len - idxpos - 2))))
+         /* Match the prefix while looking for the first %u. Only
+          * measure the suffix if the entire nonempty prefix matched. */
+         while (pat[pos] && pat[pos] == label[pos]
+               && !(pat[pos] == '%' && pat[pos + 1] == 'u'))
+            pos++;
+         if (pat[pos] == '%' && pat[pos + 1] == 'u'
+               && (!pat[pos + 2] || string_ends_with_size(label,
+                     pat + pos + 2, lbl_len, strlen(pat + pos + 2))))
          {
             BIND_ACTION_SUBLABEL(cbs, info_list[i].cb);
             return 0;
