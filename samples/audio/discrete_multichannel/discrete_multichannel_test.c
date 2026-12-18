@@ -370,8 +370,9 @@ static bool up(bool core_float, uint32_t layout, bool float_dev)
    if (dev_channels > 2)
    {
       size_t frames = st->output_samples_buf_length / (2 * sizeof(float));
-      st->upmix_buf = (float*)malloc(frames * dev_channels * sizeof(float));
-      st->upmix_i16 = (int16_t*)malloc(frames * dev_channels * sizeof(int16_t));
+      if (!audio_driver_alloc_upmix(st, frames, dev_channels))
+         return false;
+      CHECK((st->upmix_i16 == NULL) == float_dev, "unexpected PCM scratch allocation");
       audio_upmix_init(&st->upmix, layout, 48000);
       st->out_layout   = layout;
       st->out_channels = dev_channels;
@@ -752,8 +753,7 @@ static void ac3_bitstream_case(void)
    CHECK(st->out_channels == 6, "the driver reports %u channels", st->out_channels);
    {
       size_t up = st->output_samples_buf_length / (2 * sizeof(float));
-      st->upmix_buf    = (float*)malloc(up * st->out_channels * sizeof(float));
-      st->upmix_i16    = (int16_t*)malloc(up * st->out_channels * sizeof(int16_t));
+      CHECK(audio_driver_alloc_upmix(st, up, st->out_channels), "WASAPI upmix storage");
       st->upmix_frames = up;
       audio_upmix_init(&st->upmix, st->out_layout, 48000);
    }
@@ -932,9 +932,8 @@ static void virtual_surround_case(void)
       size_t up_frames = st->output_samples_buf_length / (2 * sizeof(float));
       free(st->upmix_buf);
       free(st->upmix_i16);
-      st->upmix_buf    = (float*)malloc(up_frames * 2 * sizeof(float));
-      st->upmix_i16    = (int16_t*)malloc(up_frames * 2 * sizeof(int16_t));
-      CHECK(st->upmix_buf && st->upmix_i16, "no room for the virtual 5.1");
+      CHECK(audio_driver_alloc_upmix(st, up_frames, 2), "headphone output storage");
+      CHECK(!st->upmix_i16, "float headphones allocated PCM scratch");
       CHECK(audio_upmix_init(&st->upmix, AUDIO_LAYOUT_5POINT1, 48000), "upmix");
       CHECK(audio_binaural_init(&st->binaural, AUDIO_LAYOUT_5POINT1, 48000), "binaural");
       st->virtualize   = true;

@@ -671,16 +671,14 @@ static bool pipeline_up(unsigned latency_ms)
    st->pipe_channels       = channels > 2 ? AUDIO_PIPE_CANON_CHANNELS : 2;
    st->pipe_frame_bytes    = st->pipe_channels * (source_float ? sizeof(float) : sizeof(int16_t));
    audio_pipeline_layout_init(&st->pipe_layouts, source_layout);
+   if (!device_int16) AUDIO_FLAGS_SET(st, AUDIO_FLAG_USE_FLOAT);
    if (channels > 2)
    {
       st->upmix_frames = (1 << 20) / (2 * sizeof(float));
-      st->upmix_buf = (float*)malloc(st->upmix_frames * channels * sizeof(float));
-      st->upmix_i16 = (int16_t*)malloc(st->upmix_frames * channels * sizeof(int16_t));
-      if (!st->upmix_buf || !st->upmix_i16
+      if (!audio_driver_alloc_upmix(st, st->upmix_frames, channels)
             || !audio_upmix_init(&st->upmix, source_layout, OUT_RATE))
          return false;
    }
-   if (!device_int16) AUDIO_FLAGS_SET(st, AUDIO_FLAG_USE_FLOAT);
    strcpy(st->resampler_ident, "sinc");
    st->resampler_quality    = RESAMPLER_QUALITY_NORMAL;
    if (!retro_resampler_realloc(&st->resampler_data, &st->resampler,

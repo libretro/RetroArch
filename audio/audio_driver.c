@@ -6846,6 +6846,30 @@ static size_t audio_driver_pipe_ring_frames(double input, bool audio_sync,
 }
 #endif
 
+/* Float devices retain short writes in the float render buffer itself.
+ * Integer devices also need PCM storage while the float source is live. */
+static bool audio_driver_alloc_upmix(audio_driver_state_t *st, size_t frames,
+      unsigned channels)
+{
+   bool floating = (AUDIO_FLAGS_GET(st) & AUDIO_FLAG_USE_FLOAT) != 0;
+   size_t samples = frames * channels;
+   st->upmix_buf = (float*)malloc(samples * sizeof(float));
+   st->upmix_i16 = NULL;
+   if (!st->upmix_buf)
+      return false;
+   if (!floating)
+   {
+      st->upmix_i16 = (int16_t*)malloc(samples * sizeof(int16_t));
+      if (!st->upmix_i16)
+      {
+         free(st->upmix_buf);
+         st->upmix_buf = NULL;
+         return false;
+      }
+   }
+   return true;
+}
+
 bool audio_driver_init_internal(void *settings_data, bool audio_cb_inited)
 {
    unsigned new_rate              = 0;
@@ -7192,9 +7216,7 @@ bool audio_driver_init_internal(void *settings_data, bool audio_cb_inited)
          unsigned ch   = audio_layout_channels(layout);
          size_t frames = audio_driver_st.output_samples_buf_length
                / (2 * sizeof(float));
-         audio_driver_st.upmix_buf = (float*)malloc(frames * ch * sizeof(float));
-         audio_driver_st.upmix_i16 = (int16_t*)malloc(frames * ch * sizeof(int16_t));
-         if (audio_driver_st.upmix_buf && audio_driver_st.upmix_i16
+         if (audio_driver_alloc_upmix(&audio_driver_st, frames, ch)
                && audio_upmix_init(&audio_driver_st.upmix, layout,
                   settings->uints.audio_output_sample_rate))
          {
@@ -7226,9 +7248,7 @@ bool audio_driver_init_internal(void *settings_data, bool audio_cb_inited)
          && settings->bools.audio_headphone_virtual_surround)
    {
       size_t frames = audio_driver_st.output_samples_buf_length / (2 * sizeof(float));
-      audio_driver_st.upmix_buf = (float*)malloc(frames * 2 * sizeof(float));
-      audio_driver_st.upmix_i16 = (int16_t*)malloc(frames * 2 * sizeof(int16_t));
-      if (audio_driver_st.upmix_buf && audio_driver_st.upmix_i16
+      if (audio_driver_alloc_upmix(&audio_driver_st, frames, 2)
             && audio_upmix_init(&audio_driver_st.upmix, AUDIO_LAYOUT_5POINT1,
                settings->uints.audio_output_sample_rate)
             && audio_binaural_init(&audio_driver_st.binaural, AUDIO_LAYOUT_5POINT1,
