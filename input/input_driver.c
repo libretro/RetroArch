@@ -16164,6 +16164,17 @@ static size_t input_entry_pad_names(unsigned pad, char *s, size_t len)
    return at;
 }
 
+/* Append a target name, reserving the last byte for the terminator. */
+static size_t input_entry_append_target(char *s, size_t at, size_t limit,
+      const char *name)
+{
+   if (at && at < limit)
+      s[at++] = '|';
+   while (at < limit && *name)
+      s[at++] = *name++;
+   return at;
+}
+
 /* What an entry can be, as the configuration names them, with | between
  * them: the hotkeys but the enabler, the commands, and the macros
  * there are. Its length. */
@@ -16173,22 +16184,24 @@ size_t input_entry_targets(char *s, size_t len)
    size_t at = 0;
    if (!len)
       return 0;
-   s[0] = '\0';
-   for (i = RARCH_FIRST_META_KEY; i < RARCH_BIND_LIST_END; i++)
+   for (i = RARCH_FIRST_META_KEY; i < RARCH_BIND_LIST_END && at < len - 1; i++)
    {
       const char *base = input_config_bind_map_get_base(i);
-      if (i == RARCH_ENABLE_HOTKEY || !base || !*base)
-         continue;
-      at += (size_t)snprintf(s + at, at < len ? len - at : 0, "%s%s",
-            at ? "|" : "", base);
+      if (i != RARCH_ENABLE_HOTKEY && base && *base)
+         at = input_entry_append_target(s, at, len - 1, base);
    }
-   for (i = 0; i < ARRAY_SIZE(input_entry_commands); i++)
-      at += (size_t)snprintf(s + at, at < len ? len - at : 0, "%s%s",
-            at ? "|" : "", input_entry_commands[i].name);
-   for (i = 0; i < input_macros.count; i++)
-      at += (size_t)snprintf(s + at, at < len ? len - at : 0, "%smacro_%u",
+   for (i = 0; i < ARRAY_SIZE(input_entry_commands) && at < len - 1; i++)
+      at = input_entry_append_target(s, at, len - 1, input_entry_commands[i].name);
+   s[at] = '\0';
+   for (i = 0; i < input_macros.count && at < len - 1; i++)
+   {
+      int n = snprintf(s + at, len - at, "%smacro_%u",
             at ? "|" : "", (unsigned)input_macros.macro[i].number);
-   return at < len ? at : len - 1;
+      if (n < 0 || (size_t)n >= len - at)
+         return len - 1;
+      at += (size_t)n;
+   }
+   return at;
 }
 
 /* What a target is called in the menu: a hotkey by its name there, a

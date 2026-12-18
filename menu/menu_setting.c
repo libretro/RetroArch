@@ -1096,12 +1096,13 @@ void menu_setting_entry_target_pick(unsigned number, unsigned pad)
    /* checked in the list: what it does now, or the first there is */
    if (!input_entry_target(number, menu_target_text, sizeof(menu_target_text)))
    {
-      const char *bar = strchr(menu_target_values, '|');
-      size_t      n   = bar ? (size_t)(bar - menu_target_values)
-                            : strlen(menu_target_values);
-      if (n >= sizeof(menu_target_text))
-         n = sizeof(menu_target_text) - 1;
-      memcpy(menu_target_text, menu_target_values, n);
+      size_t n = 0;
+      while (n < sizeof(menu_target_text) - 1
+            && menu_target_values[n] && menu_target_values[n] != '|')
+      {
+         menu_target_text[n] = menu_target_values[n];
+         n++;
+      }
       menu_target_text[n] = '\0';
    }
    snprintf(enum_idx, sizeof(enum_idx), "%d", MENU_ENUM_LABEL_INPUT_COMBO_TARGET);
