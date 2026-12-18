@@ -7203,8 +7203,9 @@ static void audio_driver_flush_view(audio_driver_state_t *audio_st,
       }
 #ifdef AUDIO_MIX_HAVE_AVX2_TARGET
       /* Hold float gain for the output span only when clipping can
-       * follow immediately. Staged writes keep their owned input. */
-      else if (is_float && audio_volume_gain != 1.0f && !synth_on
+       * follow immediately. Strided fronts can apply gain while gathering
+       * into input_data, avoiding a separate stereo staging pass. */
+      else if (is_float && !view && audio_volume_gain != 1.0f && !synth_on
             && (aflags & AUDIO_FLAG_USE_FLOAT) && audio_driver_scale_clamp
 #ifdef HAVE_DSP_FILTER
             && !dsp
@@ -7260,7 +7261,7 @@ static void audio_driver_flush_view(audio_driver_state_t *audio_st,
 
          src_data.data_in            = audio_st->input_data;
       }
-      /* Unity and deferred gain still use the transport front buffer. */
+      /* Unity gain still uses the transport front buffer. */
       if (is_float && view && src_data.data_in == data)
          audio_driver_front_float((float*)view->dst, view, samples >> 1, 1.0f, NULL);
    }

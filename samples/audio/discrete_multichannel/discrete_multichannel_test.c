@@ -1526,6 +1526,56 @@ static void full_wide_ring_case(bool floating)
 
 }
 
+#ifdef AUDIO_MIX_HAVE_AVX2_TARGET
+static void check_wide_float_gain(void)
+{
+   audio_driver_state_t *st = &audio_driver_st;
+   unsigned (*saved)(float *, const float *, unsigned, float) = audio_driver_scale_clamp;
+   float input[257 * 6], scaled[257 * 6], expected[512 * 6];
+   size_t i, n, pass;
+   for (i = 0; i < ARRAY_SIZE(input); i++)
+   {
+      input[i] = ((int)(i % 101) - 50) / 32.0f;
+      scaled[i] = i % 6 < 2 ? input[i] * 0.75f : input[i];
+   }
+   for (pass = 0; pass < 2; pass++)
+   {
+      CHECK(up(true, AUDIO_LAYOUT_5POINT1, true), "float gain stand-up");
+      if (pass)
+      {
+         st->input = 48000;
+         st->src_ratio_orig = st->src_ratio_curr = 1.0;
+      }
+      st->volume_gain = 0.75f;
+      audio_driver_scale_clamp = audio_driver_scale_clamp_sse2;
+      memset(st->multi_fold, 0xa5, sizeof(float) * 257 * 2);
+      audio_driver_sample_batch_multi_float(input, 257, 6, AUDIO_LAYOUT_5POINT1);
+      for (i = 0; i < sizeof(float) * 257 * 2; i++)
+         if (((uint8_t*)st->multi_fold)[i] != 0xa5)
+         {
+            CHECK(0, "wide float gain staged fronts (unity %u)", (unsigned)pass);
+            break;
+         }
+      n = cap_frames;
+      CHECK(n && n <= ARRAY_SIZE(expected) / 6, "float gain output size");
+      if (!n || n > ARRAY_SIZE(expected) / 6) continue;
+      memcpy(expected, cap, n * 6 * sizeof(float));
+      /* Compare against a unity-gain batch with pre-scaled fronts. */
+      CHECK(up(true, AUDIO_LAYOUT_5POINT1, true), "float gain reference");
+      if (pass)
+      {
+         st->input = 48000;
+         st->src_ratio_orig = st->src_ratio_curr = 1.0;
+      }
+      audio_driver_scale_clamp = NULL;
+      audio_driver_sample_batch_multi_float(scaled, 257, 6, AUDIO_LAYOUT_5POINT1);
+      CHECK(n == cap_frames && !memcmp(cap, expected, n * 6 * sizeof(float)),
+            "wide float gain changed samples");
+   }
+   audio_driver_scale_clamp = saved;
+}
+#endif
+
 static bool record_gate_drop(void) { return true; }
 static void record_folded_playback_case(bool floating, uint32_t source_layout,
       uint32_t device_layout)
@@ -3748,6 +3798,9 @@ int main(void)
    RUN("threaded", threaded_case(false, false));
    RUN("threaded", stereo_on_wide_ring_case());
    RUN("record",   record_case());
+#ifdef AUDIO_MIX_HAVE_AVX2_TARGET
+   RUN("rawcapture", check_wide_float_gain());
+#endif
    RUN("rawcapture", record_folded_playback_case(false, AUDIO_LAYOUT_5POINT1, AUDIO_LAYOUT_STEREO));
    RUN("rawcapture", record_folded_playback_case(false, AUDIO_LAYOUT_5POINT1, AUDIO_LAYOUT_5POINT1));
    RUN("rawcapture", record_folded_playback_case(false, AUDIO_LAYOUT_5POINT1_SURROUND, AUDIO_LAYOUT_STEREO));
