@@ -842,6 +842,49 @@ static void xmb_test_context(xmb_handle_t *xmb)
    xmb->depth = 1;
 }
 
+
+static void xmb_test_status(xmb_handle_t *xmb)
+{
+   static const unsigned sizes[][2] = {{320,240},{1280,720},{1920,1080},{3840,2160}};
+   xmb_status_data_t data = {0};
+   xmb_status_layout_t layout, no_icon;
+   unsigned i;
+   float saved_font = xmb->font_size;
+   data.timedate = "12/12 0:40";
+   data.timedate_width = 132;
+   data.clock_icon = 1;
+   for (i = 0; i < ARRAY_SIZE(sizes); i++)
+   {
+      unsigned dims = VIDEO_SCALE_PACK(sizes[i][0], sizes[i][1]);
+      xmb->font_size = 32.0f * sizes[i][1] / 1080.0f;
+      xmb_status_layout(xmb, dims, &data, &layout);
+      CHECK(fabsf(layout.x + layout.width - sizes[i][0]) < 0.1f,
+            "clock glass reaches the right screen edge");
+      CHECK(layout.y > 0 && layout.y + layout.height < sizes[i][1],
+            "clock glass remains within vertical safe bounds");
+      CHECK(layout.date_right < layout.clock_x && layout.date_width > 0,
+            "date and clock have separate nonoverlapping fields");
+      CHECK(layout.date_right - layout.date_width >= layout.x,
+            "clock text fits the strip at compact and UHD sizes");
+      data.clock_icon = 0;
+      xmb_status_layout(xmb, dims, &data, &no_icon);
+      CHECK(no_icon.date_right > layout.date_right,
+            "hidden title icons release their clock spacing");
+      data.clock_icon = 1;
+   }
+   xmb->font_size = 32;
+   data.battery = "100%";
+   data.battery_width = 48;
+   data.battery_icon = 1;
+   data.timedate_width = 1800;
+   xmb_status_layout(xmb, VIDEO_SCALE_PACK(320,240), &data, &layout);
+   CHECK(layout.date_width < data.timedate_width * layout.scale,
+         "long date formats use a bounded field instead of overflowing");
+   CHECK(layout.battery_icon_x >= layout.x && layout.battery_right < layout.date_right - layout.date_width,
+         "battery remains inside the strip and separate from long dates");
+   xmb->font_size = saved_font;
+}
+
 int main(int argc, char **argv)
 {
    static menu_handle_t driver;
@@ -871,6 +914,7 @@ int main(int argc, char **argv)
    xmb->tabs[1] = XMB_SYSTEM_TAB_SETTINGS;
    file_list_append(&list, "selected-title", "", FILE_TYPE_PLAIN, 0, 0);
    file_list_append(&list, "other-title", "", FILE_TYPE_PLAIN, 0, 0);
+   xmb_test_status(xmb);
    xmb_test_context_icons(xmb);
    xmb_test_context(xmb);
    xmb_test_controls_setting(argc > 1 ? argv[1] : NULL);

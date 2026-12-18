@@ -391,6 +391,19 @@ typedef struct
    unsigned type;
 } xmb_context_row_t;
 
+typedef struct
+{
+   const char *timedate, *battery;
+   uintptr_t clock_icon, battery_icon;
+   int timedate_width, battery_width;
+} xmb_status_data_t;
+
+typedef struct
+{
+   float x, y, width, height, scale, baseline, icon_size;
+   float date_right, date_width, clock_x, battery_right, battery_icon_x;
+} xmb_status_layout_t;
+
 typedef struct xmb_handle
 {
    /* The ribbon's grid, drawn by the ribbon programs */
@@ -6803,6 +6816,203 @@ static void xmb_draw_fitted_label(xmb_handle_t *xmb,
          scale, alpha, TEXT_ALIGN_LEFT, video_info->dims, xmb->font);
 }
 
+/* Strings and texture handles are borrowed for this synchronous draw. */
+static void xmb_status_layout(const xmb_handle_t *xmb, unsigned dims,
+      const xmb_status_data_t *data, xmb_status_layout_t *layout)
+{
+   float width = VIDEO_SCALE_W(dims), height = VIDEO_SCALE_H(dims);
+   float font = MAX(7.0f, xmb->font_size);
+   float right_pad = MAX(8.0f, width * 0.055f);
+   float padding = MAX(8.0f, font * 0.75f);
+   float gap = MAX(4.0f, font * 0.35f);
+   float date_units = data->timedate ? MAX(0, data->timedate_width) : 0;
+   float battery_units = data->battery ? MAX(0, data->battery_width) : 0;
+   float group_gap = data->timedate && data->battery ? font * 0.8f : 0;
+   float units, available, date_available;
+   bool clock = data->timedate && data->clock_icon;
+   bool battery_icon = data->battery && data->battery_icon;
+   if (clock)
+      date_units += font * 1.25f + gap;
+   if (battery_icon)
+      battery_units += font * 1.25f + gap;
+   units = date_units + battery_units + group_gap;
+   layout->scale = width > 480 ? 0.8f : 1.0f;
+   available = MAX(1.0f, width - MAX(4.0f, width * 0.02f) - right_pad - padding);
+   if (units > 0)
+      layout->scale = MAX(0.65f, MIN(layout->scale, available / units));
+   layout->icon_size = font * layout->scale * 1.25f;
+   layout->width = MIN(MAX(1.0f, width - MAX(4.0f, width * 0.02f)),
+         MAX(width * 0.30f, units * layout->scale + right_pad + padding));
+   layout->x = width - layout->width;
+   layout->y = MAX(2.0f, height * 0.07f);
+   layout->height = MAX(24.0f, MAX(height * 0.052f, font * layout->scale * 2.15f));
+   layout->height = MAX(1.0f, MIN(layout->height, height - layout->y - 2.0f));
+   layout->baseline = layout->y + (layout->height + font * layout->scale * 0.72f) * 0.5f;
+   layout->clock_x = width - right_pad - layout->icon_size;
+   layout->date_right = clock ? layout->clock_x - gap * layout->scale : width - right_pad;
+   date_available = MAX(1.0f, layout->date_right - layout->x - padding
+         - (battery_units + group_gap) * layout->scale);
+   layout->date_width = data->timedate
+         ? MIN(MAX(0, data->timedate_width) * layout->scale, date_available) : 0;
+   layout->battery_right = data->timedate
+         ? layout->date_right - layout->date_width - group_gap * layout->scale
+         : width - right_pad;
+   layout->battery_icon_x = layout->battery_right
+         - MAX(0, data->battery_width) * layout->scale
+         - gap * layout->scale - layout->icon_size;
+}
+
+static void xmb_status_rect(gfx_display_t *p_disp, void *userdata,
+      unsigned dims, float x, float y, float width, float height,
+      float tint, float alpha)
+{
+   float color[16];
+   unsigned i;
+   if (width < 1 || height < 1 || alpha <= 0)
+      return;
+   for (i = 0; i < 16; i += 4)
+   {
+      color[i] = color[i + 1] = color[i + 2] = tint;
+      color[i + 3] = alpha;
+   }
+   gfx_display_draw_quad(p_disp, userdata, dims, (int)x, (int)y,
+         VIDEO_SCALE_PACK((unsigned)width, (unsigned)height), dims, color, NULL);
+}
+
+static void xmb_status_icon(xmb_handle_t *xmb, const video_frame_info_t *video_info,
+      bool shadows, gfx_display_t *p_disp, void *userdata,
+      const xmb_status_layout_t *layout, uintptr_t texture, float x,
+      math_matrix_4x4 *matrix)
+{
+   float color[16];
+   float size = xmb->icon_size * layout->scale * 1.1f;
+   unsigned i;
+   if (!texture || size < 1)
+      return;
+   for (i = 0; i < 16; i += 4)
+   {
+      color[i] = xmb->item_color_base[0];
+      color[i + 1] = xmb->item_color_base[1];
+      color[i + 2] = xmb->item_color_base[2];
+      color[i + 3] = xmb->alpha;
+   }
+   xmb_draw_icon(userdata, p_disp, p_disp->dispctx, video_info->dims,
+         shadows, false, (int)size, (int)size, texture,
+         x + (layout->icon_size - size) * 0.5f,
+         layout->baseline + size * 0.5f - 7.0f * xmb->last_scale_factor * layout->scale,
+         xmb->alpha, 0, 1, color, xmb->shadow_offset, matrix);
+}
+
+XMB_NOINLINE static size_t xmb_draw_status_strip(xmb_handle_t *xmb,
+      const video_frame_info_t *video_info, bool shadows,
+      gfx_display_t *p_disp, void *userdata, const xmb_status_data_t *data,
+      math_matrix_4x4 *matrix)
+{
+   xmb_status_layout_t layout;
+   float stroke = MAX(1.0f, VIDEO_SCALE_H(video_info->dims) / 1080.0f);
+   float tint = (video_info->menu.font_color_red * 299
+         + video_info->menu.font_color_green * 587
+         + video_info->menu.font_color_blue * 114) >= 128000 ? 1.0f : 0.0f;
+   float alpha = xmb->alpha;
+   if ((!data->timedate && !data->battery)
+         || !VIDEO_SCALE_W(video_info->dims) || !VIDEO_SCALE_H(video_info->dims))
+      return 0;
+   xmb_status_layout(xmb, video_info->dims, data, &layout);
+   gfx_display_blend_begin(p_disp->dispctx, userdata);
+   /* Two faint outer bands supply the glass edge without a blur target. */
+   xmb_status_rect(p_disp, userdata, video_info->dims,
+         layout.x - 3 * stroke, layout.y - 3 * stroke,
+         layout.width + 3 * stroke, layout.height + 6 * stroke, tint, alpha * 0.02f);
+   xmb_status_rect(p_disp, userdata, video_info->dims,
+         layout.x - stroke, layout.y - stroke,
+         layout.width + stroke, layout.height + 2 * stroke, tint, alpha * 0.035f);
+   xmb_status_rect(p_disp, userdata, video_info->dims,
+         layout.x, layout.y, layout.width, layout.height, 1.0f - tint, alpha * 0.10f);
+   xmb_status_rect(p_disp, userdata, video_info->dims,
+         layout.x + 2 * stroke, layout.y, layout.width - 2 * stroke, stroke, tint, alpha * 0.18f);
+   xmb_status_rect(p_disp, userdata, video_info->dims,
+         layout.x + 2 * stroke, layout.y + layout.height - stroke,
+         layout.width - 2 * stroke, stroke, tint, alpha * 0.18f);
+   xmb_status_rect(p_disp, userdata, video_info->dims,
+         layout.x, layout.y + 2 * stroke, stroke, layout.height - 4 * stroke, tint, alpha * 0.18f);
+   xmb_status_rect(p_disp, userdata, video_info->dims,
+         layout.x + stroke, layout.y + stroke, stroke, stroke, tint, alpha * 0.14f);
+   xmb_status_rect(p_disp, userdata, video_info->dims,
+         layout.x + stroke, layout.y + layout.height - 2 * stroke,
+         stroke, stroke, tint, alpha * 0.14f);
+   if (data->timedate)
+   {
+      if (data->timedate_width * layout.scale <= layout.date_width)
+         xmb_draw_text(shadows, xmb, video_info, data->timedate,
+               layout.date_right, layout.baseline, layout.scale, 1,
+               TEXT_ALIGN_RIGHT, video_info->dims, xmb->font);
+      else
+         xmb_draw_fitted_label(xmb, video_info, shadows, data->timedate,
+               layout.date_right - layout.date_width, layout.baseline,
+               layout.date_width, layout.scale, 1, false, false);
+      xmb_status_icon(xmb, video_info, shadows, p_disp, userdata, &layout,
+            data->clock_icon, layout.clock_x, matrix);
+   }
+   if (data->battery)
+   {
+      xmb_draw_text(shadows, xmb, video_info, data->battery,
+            layout.battery_right, layout.baseline, layout.scale, 1,
+            TEXT_ALIGN_RIGHT, video_info->dims, xmb->font);
+      xmb_status_icon(xmb, video_info, shadows, p_disp, userdata, &layout,
+            data->battery_icon, layout.battery_icon_x, matrix);
+   }
+   gfx_display_blend_end(p_disp->dispctx, userdata);
+   return (size_t)(layout.width + 3 * stroke);
+}
+
+XMB_NOINLINE static size_t xmb_draw_status(xmb_handle_t *xmb,
+      const video_frame_info_t *video_info, bool shadows, gfx_display_t *p_disp,
+      void *userdata, const uintptr_t *textures, math_matrix_4x4 *matrix)
+{
+   xmb_status_data_t data = {0};
+   char battery[12];
+   bool icons = !xmb->assets_missing
+         && (video_info->menu.flags & VIDEO_MENU_FLAG_XMB_TITLE_ICONS);
+   if (video_info->timedate_enable)
+   {
+      size_t length = 0;
+      unsigned gen = 0;
+      data.timedate = menu_display_timedate(video_info->menu.timedate_style,
+            video_info->menu.timedate_date_separator, &length, &gen);
+      if (gen != xmb->timedate_gen || (const void*)xmb->font != xmb->timedate_font
+            || xmb->font_size != xmb->timedate_font_size)
+      {
+         xmb->timedate_width = font_driver_get_message_width(xmb->font,
+               data.timedate, length, 1.0f);
+         xmb->timedate_gen = gen;
+         xmb->timedate_font = xmb->font;
+         xmb->timedate_font_size = xmb->font_size;
+      }
+      data.timedate_width = xmb->timedate_width;
+      data.clock_icon = icons ? textures[XMB_TEXTURE_CLOCK] : 0;
+   }
+   if (video_info->battery_level_enable)
+   {
+      gfx_display_ctx_powerstate_t power;
+      battery[0] = '\0';
+      menu_display_powerstate(&power, battery, sizeof(battery));
+      if (power.battery_enabled)
+      {
+         data.battery = battery;
+         data.battery_width = font_driver_get_message_width(xmb->font,
+               battery, strlen(battery), 1.0f);
+         data.battery_icon = !icons ? 0 : textures[
+               power.charging ? XMB_TEXTURE_BATTERY_CHARGING :
+               power.percent > 80 ? XMB_TEXTURE_BATTERY_FULL :
+               power.percent > 60 ? XMB_TEXTURE_BATTERY_80 :
+               power.percent > 40 ? XMB_TEXTURE_BATTERY_60 :
+               power.percent > 20 ? XMB_TEXTURE_BATTERY_40 : XMB_TEXTURE_BATTERY_20];
+      }
+   }
+   return xmb_draw_status_strip(xmb, video_info, shadows, p_disp,
+         userdata, &data, matrix);
+}
+
 static void xmb_draw_category_caption(xmb_handle_t *xmb,
       const video_frame_info_t *video_info, bool shadows,
       unsigned index, float x, float y, float alpha)
@@ -9941,7 +10151,6 @@ static void xmb_frame(void *data, video_frame_info_t *video_info)
    const char *box                     = msg;
    gfx_thumbnail_shadow_t thumbnail_shadow;
    size_t selection                    = 0;
-   size_t percent_width                = 0;
    size_t title_header_max_width       = 0;
    float left_thumbnail_margin_width   = 0.0f;
    float right_thumbnail_margin_width  = 0.0f;
@@ -9963,8 +10172,6 @@ static void xmb_frame(void *data, video_frame_info_t *video_info)
    unsigned video_height               = VIDEO_SCALE_H(video_info->dims);
    bool shadows_enable                 = video_info->xmb_shadows_enable;
    float alpha_factor                  = video_info->xmb_alpha_factor;
-   bool timedate_enable                = video_info->timedate_enable;
-   bool battery_level_enable           = video_info->battery_level_enable;
    bool video_fullscreen               = video_info->fullscreen;
    bool mouse_grabbed                  = video_info->input_driver_grab_mouse_state;
    bool menu_mouse_enable              = video_info->menu_mouse_enable;
@@ -10793,147 +11000,8 @@ static void xmb_frame(void *data, video_frame_info_t *video_info)
 
    if (!xmb->media.view.statusbars_hidden)
    {
-      /* Battery */
-      gfx_display_set_alpha(xmb_item_color, MIN(xmb->alpha, 1.00f));
-
-      if (battery_level_enable)
-      {
-         gfx_display_ctx_powerstate_t powerstate;
-         char msg[12];
-         msg[0] = '\0';
-
-         menu_display_powerstate(&powerstate, msg, sizeof(msg));
-
-         if (powerstate.battery_enabled)
-         {
-            float scale_factor = xmb->scale_cap;
-            float icon_size    = (!xmb->assets_missing) ? xmb->icon_size * 0.90f : 0;
-            size_t x_pos       = (float)(icon_size / 4 * scale_factor);
-
-            if (!show_title_icons)
-               icon_size = x_pos = 0;
-
-            if (!xmb->assets_missing && show_title_icons)
-            {
-               float margin_offset = -(icon_size / 2) - (7 * xmb->last_scale_factor);
-
-               gfx_display_blend_begin(dispctx, userdata);
-               xmb_draw_icon(
-                     userdata,
-                     p_disp,
-                     dispctx,
-                     video_info->dims,
-                     shadows_enable,
-                     plastic_enable,
-                     icon_size,
-                     icon_size,
-                     tex_list[
-                     powerstate.charging       ? XMB_TEXTURE_BATTERY_CHARGING   :
-                     (powerstate.percent > 80) ? XMB_TEXTURE_BATTERY_FULL :
-                     (powerstate.percent > 60) ? XMB_TEXTURE_BATTERY_80   :
-                     (powerstate.percent > 40) ? XMB_TEXTURE_BATTERY_60   :
-                     (powerstate.percent > 20) ? XMB_TEXTURE_BATTERY_40   :
-                     XMB_TEXTURE_BATTERY_20
-                     ],
-                     video_width - xmb->margins_title_left + margin_offset,
-                     icon_size + xmb->margins_title_top + margin_offset,
-                     xmb->alpha,
-                     0,
-                     scale_factor,
-                     &xmb_item_color[0],
-                     xmb->shadow_offset,
-                     &mymat);
-               gfx_display_blend_end(dispctx, userdata);
-            }
-
-            percent_width = (unsigned)
-               font_driver_get_message_width(
-                     xmb->font, msg, strlen(msg), 1.0f);
-
-            title_header_max_width = x_pos;
-
-            xmb_draw_text(shadows_enable, xmb, video_info, msg,
-                  video_width - xmb->margins_title_left - x_pos,
-                  xmb->margins_title_top, 1, 1, TEXT_ALIGN_RIGHT,
-                  video_info->dims, xmb->font);
-         }
-      }
-
-      /* Clock */
-      if (timedate_enable)
-      {
-         const char *timedate;
-         size_t _len        = 0;
-         size_t x_pos       = 0;
-         unsigned gen       = 0;
-         float scale_factor = xmb->scale_cap;
-         float icon_size    = (!xmb->assets_missing) ? xmb->icon_size * 0.90f : 0;
-
-         if (!show_title_icons)
-            icon_size = 0;
-
-         /* Offset for battery if visible */
-         if (percent_width)
-         {
-            x_pos += percent_width;
-
-            /* Use font size based padding with missing assets instead of icon size */
-            if (!icon_size)
-               x_pos += font_driver_get_message_width(xmb->font, "00", 2, 1.0f);
-            else
-               x_pos += (float)(icon_size / 2 * scale_factor);
-         }
-
-         if (!xmb->assets_missing && show_title_icons)
-         {
-            float margin_offset = -(icon_size / 2) - (7 * xmb->last_scale_factor);
-
-            gfx_display_blend_begin(dispctx, userdata);
-            xmb_draw_icon(
-                  userdata,
-                  p_disp,
-                  dispctx,
-                  video_info->dims,
-                  shadows_enable,
-                  plastic_enable,
-                  icon_size,
-                  icon_size,
-                  tex_list[XMB_TEXTURE_CLOCK],
-                  video_width - xmb->margins_title_left + margin_offset - x_pos,
-                  icon_size + xmb->margins_title_top + margin_offset,
-                  xmb->alpha,
-                  0,
-                  scale_factor,
-                  &xmb_item_color[0],
-                  xmb->shadow_offset,
-                  &mymat);
-            gfx_display_blend_end(dispctx, userdata);
-         }
-
-         timedate = menu_display_timedate(video_info->menu.timedate_style,
-               video_info->menu.timedate_date_separator, &_len, &gen);
-
-         /* Measured again only when the text or the font changes */
-         if (     gen                 != xmb->timedate_gen
-               || (const void*)xmb->font != xmb->timedate_font
-               || xmb->font_size      != xmb->timedate_font_size)
-         {
-            xmb->timedate_width     = font_driver_get_message_width(
-                  xmb->font, timedate, _len, 1.0f);
-            xmb->timedate_gen       = gen;
-            xmb->timedate_font      = xmb->font;
-            xmb->timedate_font_size = xmb->font_size;
-         }
-         title_header_max_width = x_pos + xmb->timedate_width;
-
-         if (show_title_icons)
-            x_pos += (float)(icon_size / 4 * scale_factor);
-
-         xmb_draw_text(shadows_enable, xmb, video_info, timedate,
-               video_width - xmb->margins_title_left - x_pos,
-               xmb->margins_title_top, 1, 1, TEXT_ALIGN_RIGHT,
-               video_info->dims, xmb->font);
-      }
+      title_header_max_width = xmb_draw_status(xmb, video_info, shadows_enable,
+            p_disp, userdata, tex_list, &mymat);
 
       /* Title text */
       if (show_title_header)
