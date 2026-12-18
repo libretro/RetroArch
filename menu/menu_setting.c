@@ -2866,10 +2866,11 @@ struct player_setting_labels
 {
    struct bind_label_block block;
    char number[16];
+   size_t description_size;
 };
 
-/* Player setting descriptions are static translations. Pack only the
- * generated keys into the same blocks as the player's bindings. */
+/* Borrow static translations and pack generated keys and any truncated
+ * descriptions into the same blocks as the player's bindings. */
 static VIDEO_NOINLINE struct setting_labels player_setting_label(
       struct player_setting_labels *player, const char *format,
       const char *description)
@@ -2892,7 +2893,7 @@ static VIDEO_NOINLINE struct setting_labels player_setting_label(
    }
    *out = '\0';
    return setting_copy_labels_sized(key, description, out - key + 1,
-         0, &player->block);
+         player->description_size, &player->block);
 }
 
 static void config_uint_alt(
@@ -15113,7 +15114,7 @@ static bool setting_append_list_input_player_options(
       unsigned user)
 {
    unsigned i, j;
-   struct player_setting_labels player = { { NULL, 0 }, { 0 } };
+   struct player_setting_labels player = { { NULL, 0 }, { 0 }, 0 };
    rarch_setting_group_info_t group_info;
    rarch_setting_group_info_t subgroup_info;
    settings_t *settings                       = config_get_ptr();
@@ -15485,132 +15486,76 @@ static bool setting_append_list_input_player_options(
    return true;
 }
 
-static bool setting_append_list_input_libretro_device_options(
+static void setting_append_list_input_port_options(
       rarch_setting_t **list,
       rarch_setting_info_t *list_info,
-      const char *parent_group)
+      const char *parent_group, bool remap)
 {
    rarch_setting_group_info_t group_info;
    rarch_setting_group_info_t subgroup_info;
-   char key_device_type[64];
-   char label_device_type[64];
+   struct player_setting_labels player = { { NULL, 0 }, { 0 }, 0 };
+   settings_t *settings = remap ? config_get_ptr() : NULL;
+   const char *format = remap ? MENU_ENUM_LABEL_INPUT_REMAP_PORT_STR
+         : MENU_ENUM_LABEL_INPUT_LIBRETRO_DEVICE_STR;
+   const char *description = msg_hash_to_str(remap
+         ? MENU_ENUM_LABEL_VALUE_INPUT_REMAP_PORT
+         : MENU_ENUM_LABEL_VALUE_INPUT_DEVICE_TYPE);
+   enum msg_hash_enums base = remap ? MENU_ENUM_LABEL_INPUT_REMAP_PORT
+         : MENU_ENUM_LABEL_INPUT_LIBRETRO_DEVICE;
+   char truncated[64];
    unsigned user;
+
+   /* Preserve the previous label limit. Only truncated translations
+    * need an owned copy since the original lives in a static table. */
+   if (strlen(description) >= sizeof(truncated))
+   {
+      memcpy(truncated, description, sizeof(truncated) - 1);
+      truncated[sizeof(truncated) - 1] = '\0';
+      description = truncated;
+      player.description_size = sizeof(truncated);
+   }
 
    group_info.name    = NULL;
    subgroup_info.name = NULL;
-
    START_GROUP(list, list_info, &group_info,
-         "Libretro Device Type", parent_group);
-
+         remap ? "Mapped Ports" : "Libretro Device Type", parent_group);
    parent_group = MENU_ENUM_LABEL_SETTINGS_STR;
-
    START_SUB_GROUP(list, list_info, "State", &group_info,
          &subgroup_info, parent_group);
 
    for (user = 0; user < MAX_USERS; user++)
    {
-      key_device_type[0]   = '\0';
-      label_device_type[0] = '\0';
-
-      snprintf(key_device_type, sizeof(key_device_type),
-            MENU_ENUM_LABEL_INPUT_LIBRETRO_DEVICE_STR,
-            user + 1);
-
-      strlcpy(label_device_type,
-            msg_hash_to_str(MENU_ENUM_LABEL_VALUE_INPUT_DEVICE_TYPE),
-            sizeof(label_device_type));
-
-      /* Descriptor holdout: dynamic runtime label through the ALT macro. */
-      CONFIG_UINT_ALT(
-            list, list_info,
-            input_config_get_device_ptr(user),
-            key_device_type,
-            label_device_type,
-            user,
-            &group_info,
-            &subgroup_info,
-            parent_group,
-            general_write_handler,
-            general_read_handler);
-      (*list)[list_info->index - 1].index_offset  = user;
-      setting_input_actions(&(*list)[list_info->index - 1],
-            setting_action_left_libretro_device_type,
-            setting_action_right_libretro_device_type,
-            setting_action_start_libretro_device_type,
-            setting_action_ok_libretro_device_type,
-            setting_get_string_representation_uint_libretro_device);
+      rarch_setting_t *setting;
+      snprintf(player.number, sizeof(player.number), "%u", user + 1);
+      config_uint_alt(list, list_info,
+            remap ? &settings->uints.input_remap_ports[user]
+                  : input_config_get_device_ptr(user),
+            format, description, user, &group_info, &subgroup_info,
+            parent_group, general_write_handler, general_read_handler, &player);
+      setting = &(*list)[list_info->index - 1];
+      setting->index_offset = user;
+      if (remap)
+      {
+         setting_input_actions(setting,
+               setting_action_left_input_remap_port,
+               setting_action_right_input_remap_port,
+               setting_action_start_input_remap_port,
+               setting_action_ok_uint,
+               setting_get_string_representation_uint_input_remap_port);
+         menu_settings_list_current_add_range(list, list_info, 0, MAX_USERS,
+               1.0, true, true);
+      }
+      else
+         setting_input_actions(setting,
+               setting_action_left_libretro_device_type,
+               setting_action_right_libretro_device_type,
+               setting_action_start_libretro_device_type,
+               setting_action_ok_libretro_device_type,
+               setting_get_string_representation_uint_libretro_device);
       MENU_SETTINGS_LIST_CURRENT_ADD_ENUM_IDX_PTR(list, list_info,
-            (enum msg_hash_enums)(MENU_ENUM_LABEL_INPUT_LIBRETRO_DEVICE + user));
+            (enum msg_hash_enums)(base + user));
    }
-
    GROUP_END();
-
-   return true;
-}
-
-static bool setting_append_list_input_remap_port_options(
-      rarch_setting_t **list,
-      rarch_setting_info_t *list_info,
-      const char *parent_group)
-{
-   unsigned user;
-   rarch_setting_group_info_t group_info;
-   rarch_setting_group_info_t subgroup_info;
-   char key_port[64];
-   char label_port[64];
-   settings_t *settings = config_get_ptr();
-
-   group_info.name      = NULL;
-   subgroup_info.name   = NULL;
-
-   START_GROUP(list, list_info, &group_info,
-         "Mapped Ports", parent_group);
-
-   parent_group = MENU_ENUM_LABEL_SETTINGS_STR;
-
-   START_SUB_GROUP(list, list_info, "State", &group_info,
-         &subgroup_info, parent_group);
-
-   for (user = 0; user < MAX_USERS; user++)
-   {
-      key_port[0]   = '\0';
-      label_port[0] = '\0';
-
-      snprintf(key_port, sizeof(key_port),
-            MENU_ENUM_LABEL_INPUT_REMAP_PORT_STR,
-            user + 1);
-
-      strlcpy(label_port,
-            msg_hash_to_str(MENU_ENUM_LABEL_VALUE_INPUT_REMAP_PORT),
-            sizeof(label_port));
-
-      /* Descriptor holdout: dynamic runtime label through the ALT macro. */
-      CONFIG_UINT_ALT(
-            list, list_info,
-            &settings->uints.input_remap_ports[user],
-            key_port,
-            label_port,
-            user,
-            &group_info,
-            &subgroup_info,
-            parent_group,
-            general_write_handler,
-            general_read_handler);
-      (*list)[list_info->index - 1].index_offset  = user;
-      setting_input_actions(&(*list)[list_info->index - 1],
-            setting_action_left_input_remap_port,
-            setting_action_right_input_remap_port,
-            setting_action_start_input_remap_port,
-            setting_action_ok_uint,
-            setting_get_string_representation_uint_input_remap_port);
-      menu_settings_list_current_add_range(list, list_info, 0, MAX_USERS, 1.0, true, true);
-      MENU_SETTINGS_LIST_CURRENT_ADD_ENUM_IDX_PTR(list, list_info,
-            (enum msg_hash_enums)(MENU_ENUM_LABEL_INPUT_REMAP_PORT + user));
-   }
-
-   GROUP_END();
-
-   return true;
 }
 
 /**
@@ -17507,8 +17452,8 @@ static void settings_build_main_menu(
       for (user = 0; user < MAX_USERS; user++)
          setting_append_list_input_player_options(list, list_info, parent_group, user);
 
-      setting_append_list_input_libretro_device_options(list, list_info, parent_group);
-      setting_append_list_input_remap_port_options(list, list_info, parent_group);
+      setting_append_list_input_port_options(list, list_info, parent_group, false);
+      setting_append_list_input_port_options(list, list_info, parent_group, true);
 
       GROUP_END();
    }
