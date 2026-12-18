@@ -51,8 +51,8 @@ typedef struct
 struct core_updater_list
 {
    core_updater_list_entry_t *entries;
-   /* Incremental buildbot parse: a NUL-terminated copy of the
-    * listing and the offset of the next line to parse */
+   /* The consumed prefix holds one filename hash byte per entry
+    * until the incremental buildbot parse finishes. */
    char *parse_buf;
    /* The libretro directory, walked once per installed-only
     * parse and sorted by name */
@@ -808,22 +808,24 @@ static bool core_updater_list_add_entry(
       const char *date_str,
       const char *crc_str,
       const char *filename_str, size_t filename_len,
-      bool installed_only)
+      unsigned char hash, bool installed_only)
 {
-   const core_updater_list_entry_t *search_entry = NULL;
-   core_updater_list_entry_t entry               = {0};
-   bool well_formed                              = false;
+   core_updater_list_entry_t entry = {0};
+   bool well_formed                = false;
    const char *ext;
    bool is_archive;
+   size_t count = RBUF_LEN(core_list->entries);
+   const char *hashes = core_list->parse_buf;
+   const char *p = hashes;
 
-   /* Check whether core file is already included
-    * in the list (this is *not* an error condition,
-    * it just means we can skip the current listing) */
-   if (core_updater_list_get_filename(core_list,
-         filename_str, &search_entry))
+   /* Entries stay in insertion order until the final sort. A hash
+    * match only selects a candidate; compare the exact filename. */
+   while ((p = (const char*)memchr(p, hash, hashes + count - p)))
    {
-      well_formed = true;
-      goto error;
+      if (string_is_equal(filename_str,
+               core_list->entries[p - hashes].remote_filename))
+         return true;
+      p++;
    }
 
    /* Parse individual listing strings */
@@ -884,6 +886,9 @@ static bool core_updater_list_add_entry(
    if (!core_updater_list_push_entry(core_list, &entry))
       goto error;
 
+   /* Each accepted row consumed at least one complete line. Its
+    * strings have been copied, so this byte is free even across yields. */
+   core_list->parse_buf[count] = (char)hash;
    return true;
 
 error:
@@ -1023,6 +1028,7 @@ bool core_updater_list_parse_network_step(
       char *elem0    = NULL; /* date     */
       char *elem1    = NULL; /* crc      */
       char *elem2    = NULL; /* filename */
+      uint32_t hash  = 2166136261u;
 
       if (within_budget && !within_budget(budget, 0, 0))
          return false;
@@ -1069,7 +1075,10 @@ bool core_updater_list_parse_network_step(
       {
          elem2 = p;
          while (*p != ' ' && *p != '\0')
-            p++;
+         {
+            hash ^= (unsigned char)*p++;
+            hash *= 16777619u;
+         }
          if (*p == ' ')
             *p = '\0';
       }
@@ -1084,7 +1093,7 @@ bool core_updater_list_parse_network_step(
                path_dir_libretro,
                path_libretro_info,
                network_buildbot_url,
-               elem0, elem1, elem2, (size_t)(p - elem2),
+               elem0, elem1, elem2, (size_t)(p - elem2), (unsigned char)(hash >> 24),
                (core_list->parse_flags
                 & CORE_UPDATER_LIST_PARSE_INSTALLED_ONLY) != 0))
          core_list->parse_flags |= CORE_UPDATER_LIST_PARSE_WELL_FORMED;
