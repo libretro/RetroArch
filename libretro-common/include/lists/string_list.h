@@ -36,6 +36,7 @@ union string_list_elem_attr
    bool  b;
    int   i;
    void *p;
+   const char *str;
 };
 
 struct string_list_elem
@@ -94,7 +95,8 @@ struct string_list *string_split(const char *str, const char *delim);
  * @delim            : delimiter characters
  *
  * Like string_split(), in one allocation holding the list, its
- * elements and the tokens. The list is read-only: it cannot grow,
+ * elements and the tokens. Only the non-owning element attributes
+ * may be set after creation. The list cannot grow,
  * and string_list_deinitialize() refuses it. Free it with
  * string_list_free(). A packed list has cap 0 and non-NULL elems.
  *

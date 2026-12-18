@@ -183,8 +183,9 @@ static void t_v2(void)
    {
       CHECK(opt->opts[i].vals->size == 3, "t_res value count");
       CHECK(opt->opts[i].vals->cap == 3, "t_res reserves only the defined slots");
-      CHECK(opt->opts[i].val_labels && !opt->opts[i].val_labels[0]
-            && !opt->opts[i].val_labels[2], "only custom labels are copied");
+      CHECK(!opt->opts[i].vals->elems[0].userdata
+            && opt->opts[i].vals->elems[1].userdata
+            && !opt->opts[i].vals->elems[2].userdata, "only custom labels are copied");
       CHECK(core_option_value_label(&opt->opts[i], 0) == opt->opts[i].vals->elems[0].data
             && core_option_value_label(&opt->opts[i], 2) == opt->opts[i].vals->elems[2].data,
             "t_res borrows values before and after the custom label");
@@ -212,7 +213,7 @@ static void t_v2(void)
    {
       CHECK(opt->opts[i].vals->size == RETRO_NUM_CORE_OPTION_VALUES_MAX,
             "t_full value count");
-      CHECK(!opt->opts[i].val_labels, "t_full shares values");
+      CHECK(core_option_value_label(&opt->opts[i], 127) == opt->opts[i].vals->elems[127].data, "t_full shares values");
       CHECK(opt->opts[i].index == 5, "t_full default");
       CHECK(core_option_manager_get_val_idx(opt, i, "127", &idx) && idx == 127,
             "t_full lookup of the last value");
@@ -274,6 +275,7 @@ static void t_legacy(void)
    fail_append(0);
 
    opt = core_option_manager_new_vars(CONF_PATH, NULL, legacy_vars);
+   CHECK(append_calls == 0, "legacy values and labels require no separate copies");
    CHECK(opt != NULL, "manager not created");
    if (!opt)
       return;
@@ -283,7 +285,7 @@ static void t_legacy(void)
    if (i != (size_t)-1)
    {
       CHECK(opt->opts[i].desc && !strcmp(opt->opts[i].desc, "Mode"), "t_mode desc");
-      CHECK(!opt->opts[i].val_labels, "t_mode shares values");
+      CHECK(core_option_value_label(&opt->opts[i], 0) == opt->opts[i].vals->elems[0].data, "t_mode shares values");
       CHECK(opt->opts[i].vals->size == 3, "t_mode value count");
       CHECK(opt->opts[i].index == 2, "t_mode config value not applied");
       CHECK(core_option_manager_get_val_idx(opt, i, "fast", &idx) && idx == 0,
@@ -295,9 +297,10 @@ static void t_legacy(void)
    if (i != (size_t)-1)
    {
       CHECK(opt->opts[i].desc == NULL, "t_nodesc was given a description");
-      CHECK(opt->opts[i].vals->cap == 0 && opt->opts[i].val_labels && opt->opts[i].val_labels[0]
-            && opt->opts[i].val_labels[1],
-            "t_nodesc packs values and reserves two translated labels");
+      CHECK(opt->opts[i].vals->cap == 0
+            && core_option_value_label(&opt->opts[i], 0) == msg_hash_to_str(MENU_ENUM_LABEL_VALUE_ON)
+            && core_option_value_label(&opt->opts[i], 1) == msg_hash_to_str(MENU_ENUM_LABEL_VALUE_OFF),
+            "t_nodesc packs values and borrows translated labels");
       CHECK(!strcmp(core_option_manager_get_val_label(opt, i), "ON"),
             "t_nodesc label not sanitised");
    }
@@ -311,35 +314,6 @@ static void t_legacy(void)
    }
 
    core_option_manager_free(opt);
-}
-
-static void t_legacy_append_failures(void)
-{
-   unsigned n, total;
-   core_option_manager_t *opt;
-
-   printf("   legacy: every label copy failing in turn\n");
-   write_conf("");
-
-   fail_append(0);
-   opt   = core_option_manager_new_vars(CONF_PATH, NULL, legacy_vars);
-   total = append_calls;
-   core_option_manager_free(opt);
-   CHECK(total > 0, "no appends counted");
-
-   for (n = 1; n <= total; n++)
-   {
-      fail_append(n);
-      opt = core_option_manager_new_vars(CONF_PATH, NULL, legacy_vars);
-      if (opt)
-      {
-         printf("      FAIL: append %u of %u failed and a manager was still made\n",
-               n, total);
-         failures++;
-         core_option_manager_free(opt);
-      }
-   }
-   fail_append(0);
 }
 
 /* Keys found by their index, @n of them: few enough to be looked for in
@@ -409,7 +383,6 @@ int main(void)
    t_v2();
    t_v2_append_failures();
    t_legacy();
-   t_legacy_append_failures();
    t_lookup(30);
    t_lookup(LOOKUP_N);
    remove(CONF_PATH);

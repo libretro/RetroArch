@@ -38,7 +38,6 @@ struct core_option
    char *info_categorized;
    char *key;
    struct string_list *vals;
-   char **val_labels; /* Optional overrides, NULL entries use vals. */
    /* val_hashes[i]: hash of vals->elems[i].data; points
     * into the manager's val_hashes pool */
    uint32_t *val_hashes;
@@ -54,9 +53,7 @@ struct core_option
 static INLINE const char *core_option_value_label(const struct core_option *option,
       size_t index)
 {
-   if (option->val_labels && option->val_labels[index])
-      return option->val_labels[index];
-   return option->vals->elems[index].data;
+   return option->vals->elems[index].attr.str;
 }
 
 struct core_category

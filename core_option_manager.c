@@ -771,23 +771,24 @@ static struct string_list *core_option_manager_new_list(size_t count)
    return list;
 }
 
-/* Only distinct display labels need storage. Values already belong to
- * the manager, including those preceding the first custom label. */
-static bool core_option_manager_set_label(struct core_option *option,
-      size_t index, size_t count, const char *value, const char *label)
+/* Each value carries its display string. Normalized ON/OFF labels
+ * live in static translation tables. Only explicit, distinct core
+ * labels need a copy, owned by the v2 value list via userdata.
+ * Packed legacy lists have no explicit labels and own no userdata. */
+static bool core_option_manager_set_label(struct string_list_elem *elem,
+      const char *value, const char *label)
 {
-   label = core_option_manager_parse_value_label(value, label);
-   if (!label || !*label || label == value || string_is_equal(label, value))
-      return true;
-
-   if (!option->val_labels)
+   const char *display = core_option_manager_parse_value_label(value, label);
+   if (!display || !*display || display == value || string_is_equal(display, value))
+      display = elem->data;
+   else if (display == label)
    {
-      option->val_labels = (char**)calloc(count, sizeof(*option->val_labels));
-      if (!option->val_labels)
+      if (!(elem->userdata = strdup(display)))
          return false;
+      display = (const char*)elem->userdata;
    }
-   option->val_labels[index] = strdup(label);
-   return option->val_labels[index] != NULL;
+   elem->attr.str = display;
+   return true;
 }
 
 /* Keep the key and description in one allocation. A legacy description
@@ -862,8 +863,7 @@ static bool core_option_manager_parse_variable(
    {
       const char *value = option->vals->elems[i].data;
       val_hashes[i]     = core_option_manager_hash_string(value);
-      if (!core_option_manager_set_label(option, i, option->vals->size,
-               value, NULL))
+      if (!core_option_manager_set_label(&option->vals->elems[i], value, NULL))
          return false;
    }
 
@@ -1143,7 +1143,8 @@ static bool core_option_manager_parse_option(
       /* > Set value hash */
       val_hashes[i] = core_option_manager_hash_string(value);
 
-      if (!core_option_manager_set_label(option, i, num_vals, value, value_label))
+      if (!core_option_manager_set_label(&option->vals->elems[i],
+               value, value_label))
          return false;
 
       /* Check whether this value is the default setting */
@@ -1414,13 +1415,6 @@ void core_option_manager_free(core_option_manager_t *opt)
          if (option->info_categorized)
             free(option->info_categorized);
 
-         if (option->val_labels)
-         {
-            size_t j;
-            for (j = 0; j < option->vals->size; j++)
-               free(option->val_labels[j]);
-            free(option->val_labels);
-         }
          if (option->vals)
             string_list_free(option->vals);
 
