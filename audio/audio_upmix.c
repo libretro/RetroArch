@@ -390,40 +390,81 @@ static INLINE __m128 downmix_seven_pair_sse2(const float *a, const float *b,
    return acc;
 }
 
-static INLINE __m128 downmix_five_pair_sse2(const float *a, const float *b,
-      const __m128 *g)
+static INLINE __m128 downmix_four_or_five_pair_sse2(const float *a, const float *b,
+      const __m128 *g, unsigned n)
 {
    __m128 acc = downmix_four_channels_sse2(_mm_setzero_ps(), a, b, g);
-   /* Read only the last sample of each frame for the fifth gain. */
-   __m128 xy = _mm_unpacklo_ps(_mm_load_ss(a + 4), _mm_load_ss(b + 4));
-   return _mm_add_ps(acc, _mm_mul_ps(_mm_unpacklo_ps(xy, xy), g[4]));
+   __m128 xy;
+   if (n == 4)
+      return acc;
+   /* Load through the fifth sample and broadcast it in one shuffle. */
+   xy = _mm_shuffle_ps(_mm_loadu_ps(a + 1), _mm_loadu_ps(b + 1), 0xff);
+   return _mm_add_ps(acc, _mm_mul_ps(xy, g[4]));
 }
 
-static INLINE size_t downmix_five_pcm_sse2(int16_t *pcm, const float *in,
-      size_t frames, const __m128 *g, bool reverse)
+static INLINE size_t downmix_four_or_five_pcm_sse2(int16_t *pcm, const float *in,
+      size_t frames, const __m128 *g, bool reverse, unsigned n)
 {
-   size_t first = reverse ? 5 : 0;
-   size_t second = reverse ? 0 : 5;
+   size_t first = reverse ? n : 0;
+   size_t second = reverse ? 0 : n;
    size_t f = 0;
    /* Pack two pairs per store. Rewind reverses both the pair order
     * and the frames within each pair. */
-   for (; f + 4 <= frames; f += 4, in += 20)
+   for (; f + 4 <= frames; f += 4, in += 4 * n)
    {
       size_t o = (reverse ? frames - f - 4 : f) * 2;
-      __m128i a = upmix_narrow_four(downmix_five_pair_sse2(
-            in + first, in + second, g));
-      __m128i b = upmix_narrow_four(downmix_five_pair_sse2(
-            in + first + 10, in + second + 10, g));
+      __m128i a = upmix_narrow_four(downmix_four_or_five_pair_sse2(
+            in + first, in + second, g, n));
+      __m128i b = upmix_narrow_four(downmix_four_or_five_pair_sse2(
+            in + first + 2 * n, in + second + 2 * n, g, n));
       _mm_storeu_si128((__m128i*)(pcm + o),
             reverse ? _mm_packs_epi32(b, a) : _mm_packs_epi32(a, b));
    }
    if (frames - f >= 2)
    {
       size_t o = (reverse ? frames - f - 2 : f) * 2;
-      __m128 acc = downmix_five_pair_sse2(in + first, in + second, g);
+      __m128 acc = downmix_four_or_five_pair_sse2(in + first, in + second, g, n);
       __m128i samples = upmix_narrow_four(acc);
       _mm_storel_epi64((__m128i*)(pcm + o), _mm_packs_epi32(samples, samples));
       f += 2;
+   }
+   return f;
+}
+
+/* Specialize the frame width at each call site. */
+#if defined(__GNUC__)
+__attribute__((always_inline))
+#endif
+static INLINE size_t downmix_four_or_five_sse2(float *out, int16_t *pcm,
+      const float *in, size_t frames, const __m128 *g, bool reverse,
+      unsigned stride, unsigned n)
+{
+   size_t first = reverse ? n : 0;
+   size_t second = reverse ? 0 : n;
+   size_t f = 0;
+   if (pcm && stride == 2)
+      return downmix_four_or_five_pcm_sse2(pcm, in, frames, g, reverse, n);
+   if (!pcm)
+   {
+      size_t o = reverse && frames >= 2 ? (frames - 2) * stride : 0;
+      size_t step = 2 * (size_t)stride;
+      if (reverse)
+         step = 0 - step;
+#if defined(__GNUC__) && !defined(__clang__) && __GNUC__ >= 8
+#pragma GCC unroll 2
+#endif
+      for (; f + 2 <= frames; f += 2, in += 2 * n, o += step)
+      {
+         __m128 acc = downmix_four_or_five_pair_sse2(in + first, in + second, g, n);
+         downmix_store_two(out + o, &acc, stride, sizeof(float));
+      }
+      return f;
+   }
+   for (; f + 2 <= frames; f += 2, in += 2 * n)
+   {
+      size_t o = (reverse ? frames - f - 2 : f) * stride;
+      __m128 acc = downmix_four_or_five_pair_sse2(in + first, in + second, g, n);
+      downmix_store_f32_sse2(out, pcm, o, stride, acc);
    }
    return f;
 }
@@ -665,46 +706,24 @@ static size_t downmix_f32_simd(float *out, int16_t *pcm, const float *in, size_t
       return downmix_forward_f32_sse2(out, in, frames, g, stride, n);
    if (n == 8 && !pcm && reverse && stride == 2)
       return downmix_reverse_eight_f32_sse2(out, in, frames, g);
+   if (n == 4)
+      return downmix_four_or_five_sse2(out, pcm, in, frames, g, reverse, stride, 4);
    if (n == 5)
-   {
-      if (pcm && stride == 2)
-         return downmix_five_pcm_sse2(pcm, in, frames, g, reverse);
-      if (!pcm)
-      {
-         size_t o = reverse && frames >= 2 ? (frames - 2) * stride : 0;
-         size_t step = 2 * (size_t)stride;
-         if (reverse)
-            step = 0 - step;
-         for (; f + 2 <= frames; f += 2, in += 10, o += step)
-         {
-            __m128 acc = downmix_five_pair_sse2(in + first, in + second, g);
-            downmix_store_two(out + o, &acc, stride, sizeof(float));
-         }
-         return f;
-      }
-      for (; f + 2 <= frames; f += 2, in += 10)
-      {
-         size_t o = (reverse ? frames - f - 2 : f) * stride;
-         __m128 acc = downmix_five_pair_sse2(in + first, in + second, g);
-         downmix_store_f32_sse2(out, pcm, o, stride, acc);
-      }
-      return f;
-   }
+      return downmix_four_or_five_sse2(out, pcm, in, frames, g, reverse, stride, 5);
    if (n == 8 && pcm && stride == 2 && frames >= 4)
    {
       f = downmix_eight_pcm_sse2(pcm, in, frames, g, reverse);
       in += 8 * f;
    }
-   if (n == 4 || n == 8)
+   if (n == 8)
    {
       for (; f + 2 <= frames; f += 2, in += 2 * n)
       {
          size_t o = (reverse ? frames - f - 2 : f) * stride;
          __m128 acc = downmix_four_channels_sse2(_mm_setzero_ps(),
                in + first, in + second, g);
-         if (n == 8)
-            acc = downmix_four_channels_sse2(acc,
-                  in + first + 4, in + second + 4, g + 4);
+         acc = downmix_four_channels_sse2(acc,
+               in + first + 4, in + second + 4, g + 4);
          downmix_store_f32_sse2(out, pcm, o, stride, acc);
       }
       return f;
