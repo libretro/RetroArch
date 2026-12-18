@@ -30,7 +30,7 @@ struct audio_stretch
    union
    {
       wsola_corr_func_t f32;
-      int64_t (*s16)(const int16_t *, const int16_t *, unsigned);
+      int64_t (*s16)(const int16_t *, const int16_t *, unsigned, uint64_t);
    } correlation;
 };
 
@@ -57,62 +57,51 @@ static AUDIO_SIMD_BASE INLINE int64_t astretch_corr_finish(const int16_t *a,
 {
    uint64_t root;
    for (; i < n; i++)
-   {
       dot += (int64_t)a[i] * b[i];
-      energy += (uint64_t)((int64_t)b[i] * b[i]);
-   }
    root = wsola_isqrt64(energy);
    return (dot * 65536) / (int64_t)(root ? root : 1);
 }
 
 static AUDIO_SIMD_BASE int64_t astretch_corr_i_scalar(const int16_t *a,
-      const int16_t *b, unsigned n)
+      const int16_t *b, unsigned n, uint64_t energy)
 {
-   return astretch_corr_finish(a, b, 0, n, 0, 0);
+   return astretch_corr_finish(a, b, 0, n, 0, energy);
 }
 
 #if WSOLA_HAVE_SSE2 && !defined(AUDIO_STRETCH_SCALAR)
 /* These gathered values are native int16, unlike the shared helper's
  * wider stereo sums. Keep all accumulation and normalization exact. */
 static int64_t astretch_corr_i_sse2(const int16_t *a, const int16_t *b,
-      unsigned n)
+      unsigned n, uint64_t energy)
 {
    unsigned i = 0;
    int64_t dots[2], dot;
-   uint64_t energies[2], energy;
    __m128i zero = _mm_setzero_si128();
    __m128i overflow = _mm_set1_epi32(INT32_MIN);
-   __m128i sum = zero, squares = zero;
+   __m128i sum = zero;
    for (; i + 8 <= n; i += 8)
    {
       __m128i x = _mm_loadu_si128((const __m128i*)(a + i));
       __m128i y = _mm_loadu_si128((const __m128i*)(b + i));
       __m128i d = _mm_madd_epi16(x, y);
-      __m128i e = _mm_madd_epi16(y, y);
       /* Two (-32768 * -32768) products yield +2^31. This is the only
        * overflowing pair; its INT32_MIN encoding must zero-extend. */
       __m128i sign = _mm_andnot_si128(_mm_cmpeq_epi32(d, overflow),
             _mm_srai_epi32(d, 31));
       sum = _mm_add_epi64(sum, _mm_unpacklo_epi32(d, sign));
       sum = _mm_add_epi64(sum, _mm_unpackhi_epi32(d, sign));
-      squares = _mm_add_epi64(squares, _mm_unpacklo_epi32(e, zero));
-      squares = _mm_add_epi64(squares, _mm_unpackhi_epi32(e, zero));
    }
    _mm_storeu_si128((__m128i*)dots, sum);
-   _mm_storeu_si128((__m128i*)energies, squares);
    dot = dots[0] + dots[1];
-   energy = energies[0] + energies[1];
    return astretch_corr_finish(a, b, i, n, dot, energy);
 }
 #elif WSOLA_HAVE_NEON && !defined(AUDIO_STRETCH_SCALAR)
 static AUDIO_NEON_TARGET int64_t astretch_corr_i_neon(const int16_t *a,
-      const int16_t *b, unsigned n)
+      const int16_t *b, unsigned n, uint64_t energy)
 {
    unsigned i = 0;
    int64_t dot;
-   uint64_t energy;
    int64x2_t sum = vdupq_n_s64(0);
-   int64x2_t squares = vdupq_n_s64(0);
    for (; i + 4 <= n; i += 4)
    {
       /* Gathered samples fit in int16. Widen before adding pairs
@@ -120,10 +109,8 @@ static AUDIO_NEON_TARGET int64_t astretch_corr_i_neon(const int16_t *a,
       int16x4_t x = vld1_s16(a + i);
       int16x4_t y = vld1_s16(b + i);
       sum = vpadalq_s32(sum, vmull_s16(x, y));
-      squares = vpadalq_s32(squares, vmull_s16(y, y));
    }
    dot = vgetq_lane_s64(sum, 0) + vgetq_lane_s64(sum, 1);
-   energy = vgetq_lane_s64(squares, 0) + vgetq_lane_s64(squares, 1);
    return astretch_corr_finish(a, b, i, n, dot, energy);
 }
 #endif
@@ -183,7 +170,7 @@ static unsigned astretch_search(audio_stretch_t *s)
    const void *search = s->search;
    double energy_f = 0.0, score_f = 0.0;
    uint64_t energy_i = 0;
-   int64_t score_i = 0;
+   int64_t score_i = INT64_MIN;
    begin = s->next > s->radius ? s->next - s->radius : 0;
    end = s->next + s->radius;
    best = s->next;
@@ -250,40 +237,61 @@ static unsigned astretch_search(audio_stretch_t *s)
                s->ring, selected, frames - first);
       astretch_gather(s, s->reference, s->overlap, selected, s->hop);
    }
-   /* Seed at the nominal position so silence/equal scores cannot drift. */
    if (s->is_float)
+   {
+      const float *window = (const float*)search;
+      /* Preserve nominal-first comparisons for floating point. */
       score_f = s->correlation.f32((const float*)reference,
             (const float*)seed, s->hop, energy_f);
+      for (candidate = begin; candidate <= end; candidate++, window++)
+      {
+         unsigned d = candidate > s->next ? candidate - s->next : s->next - candidate;
+         double score;
+         if (candidate == wrap)
+            window = (const float*)s->ring;
+         if (!d)
+            continue;
+         score = s->correlation.f32((const float*)reference,
+               window, s->hop, energy_f);
+         if (score > score_f || (score == score_f && d < distance))
+         {
+            score_f = score;
+            best = candidate;
+            distance = d;
+         }
+      }
+   }
    else
-      score_i = s->correlation.s16((const int16_t*)reference,
-            (const int16_t*)seed, s->hop);
-   for (candidate = begin; candidate <= end; candidate++)
    {
-      unsigned d = candidate > s->next ? candidate - s->next : s->next - candidate;
-      bool better;
-      if (candidate == wrap)
+      /* Adjacent windows share all but one sample. Carry the exact
+       * energy of that overlap, even when the ring pointer wraps. */
+      const int16_t *window = (const int16_t*)search;
+      energy_i = 0;
+      for (f = 0; f + 1 < s->hop; f++)
       {
-         search = s->ring;
-         begin = wrap;
+         int32_t v = window[f];
+         energy_i += v * v;
       }
-      /* The seed was scored above, but can still be the wrap point. */
-      if (!d)
-         continue;
-      if (s->is_float)
+      for (candidate = begin; candidate <= end; candidate++, window++)
       {
-         double score = s->correlation.f32((const float*)reference,
-               (const float*)search + (candidate - begin), s->hop, energy_f);
-         better = score > score_f || (score == score_f && d < distance);
-         if (better) score_f = score;
+         unsigned d = candidate > s->next ? candidate - s->next : s->next - candidate;
+         int32_t incoming, outgoing;
+         int64_t score;
+         if (candidate == wrap)
+            window = (const int16_t*)s->ring;
+         incoming = window[s->hop - 1];
+         outgoing = window[0];
+         energy_i += incoming * incoming;
+         score = s->correlation.s16((const int16_t*)reference,
+               window, s->hop, energy_i);
+         energy_i -= outgoing * outgoing;
+         if (score > score_i || (score == score_i && d < distance))
+         {
+            score_i = score;
+            best = candidate;
+            distance = d;
+         }
       }
-      else
-      {
-         int64_t score = s->correlation.s16((const int16_t*)reference,
-               (const int16_t*)search + (candidate - begin), s->hop);
-         better = score > score_i || (score == score_i && d < distance);
-         if (better) score_i = score;
-      }
-      if (better) { best = candidate; distance = d; }
    }
    return best;
 }

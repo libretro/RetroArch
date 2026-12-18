@@ -130,10 +130,14 @@ static void correlation_oracle(void)
             for (n = 0; n <= 512; n++)
             {
                int64_t expected = wsola_corr_i(a + offset, b + offset, n);
-               int64_t actual = state.correlation.s16(x + offset, y + offset, n);
+               uint64_t energy = 0;
+               int64_t actual;
+               for (i = 0; i < n; i++)
+                  energy += (int64_t)b[i + offset] * b[i + offset];
+               actual = state.correlation.s16(x + offset, y + offset, n, energy);
                checked++;
                if (expected != actual || expected !=
-                     astretch_corr_i_scalar(x + offset, y + offset, n))
+                     astretch_corr_i_scalar(x + offset, y + offset, n, energy))
                {
                   if (failures < 10)
                      printf("correlation mismatch: patterns=%u/%u offset=%u length=%u\n",
@@ -147,10 +151,16 @@ static void correlation_oracle(void)
 
 static unsigned score_calls;
 
-static int64_t count_score(const int16_t *a, const int16_t *b, unsigned n)
+static int64_t count_score(const int16_t *a, const int16_t *b,
+      unsigned n, uint64_t energy)
 {
+   unsigned i;
+   uint64_t expected = 0;
    (void)a;
-   (void)n;
+   for (i = 0; i < n; i++)
+      expected += (int64_t)b[i] * b[i];
+   if (expected != energy)
+      failures++;
    score_calls++;
    return b[0];
 }
@@ -167,6 +177,8 @@ static void check_seed_at_wrap(void)
    s->head = s->capacity - s->next;
    s->correlation.s16 = count_score;
    ((int16_t*)s->overlap)[0] = 1;
+   ((int16_t*)s->ring)[s->capacity - 1] = INT16_MIN;
+   ((int16_t*)s->ring)[0] = INT16_MIN;
    ((int16_t*)s->ring)[s->hop] = 2;
    score_calls = 0;
    if (astretch_search(s) != s->next + s->hop || score_calls != 2 * s->radius + 1)
