@@ -2122,6 +2122,26 @@ static INLINE void audio_scatter_pair_f32(float *dst, const float *src,
             src + 2 * f, 2 * sizeof(float), 2 * sizeof(float), frames - f);
 }
 
+/* Scatter the left sample of each resampled mono frame into the last
+ * speaker slot. The sample size is constant at both call sites. */
+static INLINE void audio_scatter_mono(void *dst, const void *src,
+      unsigned channels, size_t sample, size_t frames)
+{
+   uint8_t *out = (uint8_t*)dst;
+   const uint8_t *in = (const uint8_t*)src;
+   size_t stride = channels * sample;
+   size_t f = 0;
+   for (; f + 3 < frames; f += 4)
+   {
+      memcpy(out + f * stride, in + 2 * f * sample, sample);
+      memcpy(out + (f + 1) * stride, in + (2 * f + 2) * sample, sample);
+      memcpy(out + (f + 2) * stride, in + (2 * f + 4) * sample, sample);
+      memcpy(out + (f + 3) * stride, in + (2 * f + 6) * sample, sample);
+   }
+   for (; f < frames; f++)
+      memcpy(out + f * stride, in + 2 * f * sample, sample);
+}
+
 /* A lone extra is resampled as stereo. Load each block before writing
  * its left channels back to the start of the same allocation. */
 static INLINE void audio_compact_mono_s16(int16_t *samples, size_t frames)
@@ -2439,8 +2459,8 @@ static void audio_driver_extra_resample(audio_driver_state_t *audio_st,
          else if (ch == 1)
             audio_compact_mono_s16(audio_st->extra.out_i, n);
          else
-            for (f = 0; f < n; f++)
-               audio_st->extra.out_i[f * ch + c0] = d.data_out[2 * f];
+            audio_scatter_mono(audio_st->extra.out_i + c0, d.data_out,
+                  ch, sizeof(int16_t), n);
       }
       else
       {
@@ -2473,8 +2493,8 @@ static void audio_driver_extra_resample(audio_driver_state_t *audio_st,
          else if (ch == 1)
             audio_compact_mono_f32(audio_st->extra.out_f, n);
          else
-            for (f = 0; f < n; f++)
-               audio_st->extra.out_f[f * ch + c0] = d.data_out[2 * f];
+            audio_scatter_mono(audio_st->extra.out_f + c0, d.data_out,
+                  ch, sizeof(float), n);
       }
       out_frames = n;
    }

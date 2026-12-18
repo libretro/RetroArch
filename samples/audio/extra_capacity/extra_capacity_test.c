@@ -2036,6 +2036,31 @@ static void check_float_scatter(void)
          }
 }
 
+static void check_mono_scatter(void)
+{
+   uint8_t src[2 * 65 * sizeof(float)];
+   uint8_t actual[7 * 65 * sizeof(float) + 2], expected[sizeof(actual)];
+   size_t sample, i, ch, n;
+   for (i = 0; i < sizeof(src); i++)
+      src[i] = (uint8_t)(i * 37);
+   for (sample = sizeof(int16_t); sample <= sizeof(float); sample *= 2)
+      for (ch = 3; ch <= 7; ch += 2)
+         for (n = 0; n <= 65; n++)
+         {
+            const uint8_t *in = src + sizeof(src) - 2 * n * sample;
+            memset(expected, 0xa5, sizeof(expected));
+            memset(actual, 0xa5, sizeof(actual));
+            for (i = 0; i < n; i++)
+               memcpy(expected + 1 + ((i + 1) * ch - 1) * sample,
+                     in + 2 * i * sample, sample);
+            if (sample == sizeof(float))
+               audio_scatter_mono(actual + 1 + (ch - 1) * sample, in, ch, sizeof(float), n);
+            else
+               audio_scatter_mono(actual + 1 + (ch - 1) * sample, in, ch, sizeof(int16_t), n);
+            CHECK(!memcmp(actual, expected, sizeof(actual)));
+         }
+}
+
 static void check_mono_compaction(void)
 {
    int16_t pcm[2 * 65 + 1], expected_i[2 * 65 + 1];
@@ -2211,6 +2236,7 @@ static void check_front_view(void)
 
 int main(void)
 {
+   check_mono_scatter();
    audio_upmix_init_simd(0);
 #ifdef __SSE2__
    check_pcm_float_pairs();
