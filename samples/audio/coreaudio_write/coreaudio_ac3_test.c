@@ -18,6 +18,7 @@ typedef struct { UInt32 key, scope, element; } AudioObjectPropertyAddress;
 typedef struct {
    double mSampleRate;
    UInt32 mFormatID, mFormatFlags, mChannelsPerFrame, mBytesPerPacket, mFramesPerPacket;
+   UInt32 mBytesPerFrame, mBitsPerChannel;
 } AudioStreamBasicDescription;
 typedef struct {
    AudioStreamBasicDescription mFormat;
@@ -53,7 +54,7 @@ static AudioStreamBasicDescription physical;
 static pid_t hog = -1;
 static UInt32 mixing = 1;
 static bool reject_virtual, listening, registered;
-static unsigned physical_writes;
+static unsigned physical_writes, unsettled_reads;
 static bool reject_format, fail_readback;
 static int AudioUnitGetProperty(void *u, unsigned k, unsigned s, unsigned bus,
       UInt32 *id, UInt32 *size)
@@ -92,6 +93,17 @@ static int AudioObjectGetPropertyData(unsigned id, AudioObjectPropertyAddress *a
       default: return -1;
    }
    memcpy(value, src, *size);
+   if (a->key == kAudioStreamPropertyPhysicalFormat && unsettled_reads &&
+         physical.mFormatID == kAudioFormat60958AC3)
+   {
+      AudioStreamBasicDescription *format = (AudioStreamBasicDescription*)value;
+      switch (unsettled_reads--)
+      {
+         case 3: format->mFramesPerPacket++; break;
+         case 2: format->mBytesPerFrame++; break;
+         case 1: format->mBitsPerChannel++; break;
+      }
+   }
    return 0;
 }
 static int AudioObjectSetPropertyData(unsigned id, AudioObjectPropertyAddress *a,
@@ -166,7 +178,9 @@ int main(void)
    assert(hog == -1 && mixing && !listening && !registered);
    assert(physical.mFormatID == kAudioFormatLinearPCM);
    reject_virtual = false;
+   unsettled_reads = 3;
    assert(ca_digital_open(&dev, 44100, 64));
+   assert(!unsettled_reads);
    assert(dev.digital.rate == 48000);
    assert(dev.channels == 6 && registered && listening && !mixing && hog == getpid());
    list.mNumberBuffers = 1;

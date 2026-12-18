@@ -810,7 +810,11 @@ static bool ca_digital_wait_format(AudioStreamID stream, const AudioStreamBasicD
                kAudioObjectPropertyScopeGlobal, &got, sizeof(got))
             && got.mFormatID == want->mFormatID && got.mSampleRate == want->mSampleRate
             && got.mChannelsPerFrame == want->mChannelsPerFrame
-            && got.mFormatFlags == want->mFormatFlags && got.mBytesPerPacket == want->mBytesPerPacket)
+            && got.mFormatFlags == want->mFormatFlags
+            && got.mBytesPerPacket == want->mBytesPerPacket
+            && got.mFramesPerPacket == want->mFramesPerPacket
+            && got.mBytesPerFrame == want->mBytesPerFrame
+            && got.mBitsPerChannel == want->mBitsPerChannel)
          return true;
       usleep(10000);
    }
