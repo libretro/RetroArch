@@ -23,6 +23,7 @@ static float source_f[FRAMES * 2];
 static bool core_float;
 static bool native_s16;
 static bool check_owned_float_bypass;
+static bool check_deferred_gain;
 static float game_gain = 1.0f;
 /* a core that sends its own 5.1, each channel its own signal */
 static int16_t source_51[FRAMES * 6];
@@ -455,6 +456,8 @@ static void run_stream(bool dev_float, bool with_lend, unsigned in_rate,
       st->fade_in_frames = AUDIO_PAUSE_TAIL_FRAMES;
       st->output_samples_buf[0] = 1234.0f;
    }
+   if (check_deferred_gain)
+      st->input_data[0] = 1234.0f;
    captured_bytes = 0;
    begin_calls = end_calls = write_calls = 0;
    memset(captured, 0, sizeof(captured));
@@ -488,6 +491,11 @@ static void run_stream(bool dev_float, bool with_lend, unsigned in_rate,
    if (write_limit && !retried_input)
    {
       puts("FAIL: short write did not retain the owned float input");
+      failures++;
+   }
+   if (check_deferred_gain && st->input_data[0] != 1234.0f)
+   {
+      puts("FAIL: gain used intermediate float input at unity rate");
       failures++;
    }
    if (check_owned_float_bypass && (st->fade_in_frames
@@ -712,6 +720,17 @@ int main(void)
    threaded = false;
    check_owned_float_bypass = false;
    core_float = false;
+   check_deferred_gain = true;
+   compare_case("S16 attenuation to float across short lends", true, 48000, 508, true);
+   {
+      float last;
+      memcpy(&last, got + sizeof(source_f) - sizeof(last), sizeof(last));
+      if (captured_bytes != sizeof(source_f)
+            || last != source_i[FRAMES * 2 - 1] * (0.5f / 32768.0f))
+         failures++;
+   }
+   check_deferred_gain = false;
+   compare_case("S16 attenuation before resampling", true, 32000, 1012, true);
    native_s16 = true;
    audio_null.lend_complete = true;
    game_gain = 0.5f;
@@ -737,6 +756,15 @@ int main(void)
          printf("FAIL: amplified S16 output reached %g, %g\n", pair[0], pair[1]);
          failures++;
       }
+      native_s16 = false;
+      check_deferred_gain = true;
+      compare_case("S16 boost to float across short lends", true, 48000, 508, true);
+      memcpy(pair, got + last * sizeof(float), sizeof(pair));
+      if (captured_bytes != sizeof(source_f)
+            || pair[0] != 1.0f || pair[1] != -1.0f)
+         failures++;
+      check_deferred_gain = false;
+      native_s16 = true;
       source_i[last] = left;
       source_i[last + 1] = right;
    }

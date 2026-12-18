@@ -5256,6 +5256,22 @@ static void audio_driver_widen_amplified(float *dst, const int16_t *src,
    audio_driver_copy_clamp(dst, dst, samples);
 }
 
+static void audio_driver_widen_output(float *dst, const int16_t *src,
+      unsigned samples, float gain, uint32_t aflags)
+{
+   bool needs_clamp = gain > 1.0f || gain < -1.0f;
+#ifdef HAVE_AUDIOMIXER
+   if (aflags & AUDIO_FLAG_MIXER_ACTIVE)
+      needs_clamp = false;
+#else
+   (void)aflags;
+#endif
+   if (needs_clamp)
+      audio_driver_widen_amplified(dst, src, samples, gain);
+   else
+      convert_s16_to_float(dst, src, samples, gain);
+}
+
 /* The pause ramp runs on whichever buffer is about to reach the device:
  * float on the resampler path, int16 on the deterministic one. History is
  * kept in normalised float so the tail can go back out through
@@ -5524,7 +5540,7 @@ static void audio_driver_write_identity_s16(audio_driver_state_t *audio_st,
  * otherwise. */
 static size_t audio_driver_flush_produce(audio_driver_state_t *audio_st,
       struct resampler_data *src_data, const void *in_all,
-      const int16_t *s16_in, size_t in_off, size_t in_now, float *out_f,
+      const int16_t *s16_in, float gain, size_t in_off, size_t in_now, float *out_f,
       bool bypass, uint32_t aflags, bool *sanitized, const float **view)
 {
    /* The deferred int16 bypass has no float input to advance. */
@@ -5536,9 +5552,10 @@ static size_t audio_driver_flush_produce(audio_driver_state_t *audio_st,
    {
       if (s16_in)
       {
-         /* A float device, the mixer or the ramp: one conversion,
-          * straight to the output buffer.  s16 widened is in range. */
-         convert_s16_to_float(out_f, s16_in + in_off * 2, in_now * 2, 1.0f);
+         /* Apply gain directly in the output span. If voices follow,
+          * the mixer clips the final sum. */
+         audio_driver_widen_output(out_f, s16_in + in_off * 2,
+               (unsigned)in_now * 2, gain, aflags);
          *sanitized = true;
       }
       else if ((aflags & AUDIO_FLAG_USE_FLOAT)
@@ -6147,16 +6164,8 @@ static void audio_driver_flush(audio_driver_state_t *audio_st,
             lend = audio_driver_lend_stereo_block(audio_st, audio,
                   (size_t)out_frames * 2 * sizeof(float));
             out_f = lend ? (float*)lend : audio_st->output_samples_buf;
-            if ((audio_volume_gain > 1.0f || audio_volume_gain < -1.0f)
-#ifdef HAVE_AUDIOMIXER
-                  && !(aflags & AUDIO_FLAG_MIXER_ACTIVE)
-#endif
-                  )
-               audio_driver_widen_amplified(out_f, res_src, out_frames * 2,
-                     audio_volume_gain);
-            else
-               convert_s16_to_float(out_f, res_src, out_frames * 2,
-                     audio_volume_gain);
+            audio_driver_widen_output(out_f, res_src, out_frames * 2,
+                  audio_volume_gain, aflags);
 #ifdef HAVE_AUDIOMIXER
             /* Sum the mixer voices in float on top of the (already
              * volume-scaled) game audio, mirroring the float path: game gets
@@ -6323,7 +6332,8 @@ static void audio_driver_flush(audio_driver_state_t *audio_st,
        * conversion until the ratio is known, so the unity passthrough can
        * take the s16 as it is; the resampler branch converts late. */
       if (     !is_float
-            && audio_volume_gain == 1.0f
+            && (audio_volume_gain == 1.0f
+               || ((aflags & AUDIO_FLAG_USE_FLOAT) && !audio_st->fold_src))
             && !synth_on
 #ifdef HAVE_DSP_FILTER
             && !dsp
@@ -6548,7 +6558,7 @@ static void audio_driver_flush(audio_driver_state_t *audio_st,
       {
          /* The conversion the deferral held back. */
          audio_driver_flush_to_float(audio_st, s16_in,
-               src_data.input_frames * 2, 1.0f);
+               src_data.input_frames * 2, audio_volume_gain);
          src_data.data_in = audio_st->input_data;
       }
    }
@@ -6668,8 +6678,9 @@ static void audio_driver_flush(audio_driver_state_t *audio_st,
             {
                const float *made = own + carry * 2;
                out += audio_driver_flush_produce(audio_st, &src_data, in_all,
-                     s16_in, in_done, rest, own + carry * 2, bypass, aflags,
-                     &sanitized, (!dev_float && !carry) ? &made : NULL);
+                     s16_in, audio_volume_gain, in_done, rest, own + carry * 2,
+                     bypass, aflags, &sanitized,
+                     (!dev_float && !carry) ? &made : NULL);
                /* finish only reads a view: see the produce */
                audio_driver_flush_finish(audio_st, (float*)made,
                      out - carry, sanitized, aflags);
@@ -6732,8 +6743,8 @@ static void audio_driver_flush(audio_driver_state_t *audio_st,
          {
             /* Straight into the span, as much input as is sure to fit */
             out = audio_driver_flush_produce(audio_st, &src_data, in_all,
-                  s16_in, in_done, fits, (float*)lend + filled * 2, bypass,
-                  aflags, &sanitized, NULL);
+                  s16_in, audio_volume_gain, in_done, fits, (float*)lend + filled * 2,
+                  bypass, aflags, &sanitized, NULL);
             audio_driver_flush_finish(audio_st, (float*)lend + filled * 2,
                   out, sanitized, aflags);
             in_done += fits;
@@ -6750,7 +6761,8 @@ static void audio_driver_flush(audio_driver_state_t *audio_st,
             if (in_now > rest)
                in_now = rest;
             out = audio_driver_flush_produce(audio_st, &src_data, in_all,
-                  s16_in, in_done, in_now, own, bypass, aflags, &sanitized, NULL);
+                  s16_in, audio_volume_gain, in_done, in_now, own,
+                  bypass, aflags, &sanitized, NULL);
             audio_driver_flush_finish(audio_st, own, out, sanitized, aflags);
             in_done += in_now;
             take = out < cap ? out : cap;
