@@ -316,7 +316,7 @@ typedef struct
    bool hog, restore, mixing, listening;
    retro_atomic_int_t invalid;
    rac3_encoder_t *encoder;
-   uint8_t frame[RAC3_MAX_FRAME_BYTES];
+   size_t frame_capacity;
    uint8_t *bursts;
    size_t capacity, partial, offset;
 } coreaudio_digital_t;
@@ -800,7 +800,6 @@ static void ca_digital_close(coreaudio_t *dev)
    if (dev->digital.hog)
       ca_digital_set(dev->device_id, kAudioDevicePropertyHogMode, &owner, sizeof(owner));
    rac3_encoder_free(dev->digital.encoder);
-   free(dev->digital.bursts);
    memset(&dev->digital, 0, sizeof(dev->digital));
 }
 
@@ -814,6 +813,7 @@ static bool ca_digital_open(coreaudio_t *dev, unsigned rate, unsigned latency)
     * layouts carry those samples in the same two interleaved slots. */
    uint32_t enc_layout = layout;
    unsigned channels = audio_layout_channels(layout);
+   size_t pcm_bytes;
    uint64_t slots;
    if (layout == AUDIO_LAYOUT_5POINT1 || layout == AUDIO_LAYOUT_QUAD)
       enc_layout = (layout & ~(AUDIO_SPEAKER_BACK_LEFT | AUDIO_SPEAKER_BACK_RIGHT))
@@ -872,11 +872,20 @@ static bool ca_digital_open(coreaudio_t *dev, unsigned rate, unsigned latency)
          || !ca_digital_carrier(&client, rate))
       goto error;
    dev->digital.capacity = (size_t)slots * IEC61937_AC3_BURST_BYTES;
-   dev->digital.bursts = (uint8_t*)malloc(dev->digital.capacity);
-   dev->buffer = (float*)malloc(1536 * channels * sizeof(float));
    dev->digital.encoder = rac3_encoder_new(rate, enc_layout, channels >= 5 ? 640 : 448);
-   if (!dev->buffer || !dev->digital.bursts || !dev->digital.encoder ||
-         AudioDeviceCreateIOProcID(dev->device_id, ca_digital_render, dev, &dev->digital.proc))
+   if (!dev->digital.encoder)
+      goto error;
+   dev->digital.frame_capacity = rac3_encoder_frame_bytes(dev->digital.encoder);
+   pcm_bytes = 1536 * channels * sizeof(float);
+   /* One allocation owns the PCM staging block, queued bursts and encoder
+    * output, in that order. The wrapper swaps words into the queue. */
+   if (dev->digital.capacity > SIZE_MAX - pcm_bytes - dev->digital.frame_capacity)
+      goto error;
+   dev->buffer = (float*)malloc(pcm_bytes + dev->digital.capacity + dev->digital.frame_capacity);
+   if (!dev->buffer)
+      goto error;
+   dev->digital.bursts = (uint8_t*)dev->buffer + pcm_bytes;
+   if (AudioDeviceCreateIOProcID(dev->device_id, ca_digital_render, dev, &dev->digital.proc))
       goto error;
    dev->channels = channels;
    dev->layout = layout;
@@ -904,9 +913,10 @@ static bool ca_digital_commit(coreaudio_t *dev, const float *src, size_t count)
    }
    if (used + count == block)
    {
-      size_t bytes = rac3_encode_frame(dev->digital.encoder, src, dev->digital.frame,
-            sizeof(dev->digital.frame));
-      if (!bytes || !iec61937_wrap_ac3(dev->digital.frame, bytes, 0,
+      uint8_t *frame = dev->digital.bursts + dev->digital.capacity;
+      size_t bytes = rac3_encode_frame(dev->digital.encoder, src, frame,
+            dev->digital.frame_capacity);
+      if (!bytes || !iec61937_wrap_ac3(frame, bytes, 0,
                dev->digital.bursts + dev->write_ptr, IEC61937_AC3_BURST_BYTES))
          return false;
       dev->write_ptr = rb_advance(dev->write_ptr, IEC61937_AC3_BURST_BYTES,
