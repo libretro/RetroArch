@@ -80,6 +80,8 @@ void audio_mix_volume_AVX512(float *dst, const float *src, float vol,
       size_t samples);
 void audio_mix_add_s16_AVX512(int16_t *dst, const int16_t *base,
       const int16_t *pcm, size_t samples);
+void audio_mix_s16_to_float_AVX512(float *dst, const int16_t *src,
+      float scale, size_t samples);
 void audio_mix_clip_AVX512(float *buffer, size_t samples);
 size_t audio_mix_gain_s16_AVX512(int16_t *dst, const int16_t *base,
       const int16_t *pcm, size_t samples, int32_t gain_q16);
