@@ -6147,7 +6147,7 @@ static int create_string_list_rdb_entry_string(
 }
 
 /* One entry per " / "-separated value, as Explore splits them. */
-static int create_string_list_rdb_entry_list(
+static VIDEO_NOINLINE int create_string_list_rdb_entry_list(
       enum msg_hash_enums enum_idx,
       const char *desc,
       const char *label,
@@ -6165,8 +6165,11 @@ static int create_string_list_rdb_entry_list(
       while (end > s && end[-1] == ' ')
          end--;
       if (end > s)
-         create_string_list_rdb_entry_string_n(enum_idx, desc, label,
-               s, (size_t)(end - s), path, list);
+      {
+         char out_lbl[NAME_MAX_LENGTH];
+         rdb_entry_append_value(enum_idx, desc, label, s, (size_t)(end - s),
+               path, list, out_lbl, sizeof(out_lbl));
+      }
       if (!sep)
          return 0;
       s = sep + 3;
