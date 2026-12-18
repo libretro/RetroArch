@@ -3728,7 +3728,7 @@ float audio_mixer_voice_get_volume(audio_mixer_voice_t *voice)
          retro_atomic_load_relaxed_int(&voice->volume));
 }
 
-/* Whether any active voice would be handled by audio_mixer_mix (float) /
+/* Whether any unpaused voice would be handled by audio_mixer_mix (float) /
  * audio_mixer_mix_s16 (int16).  The frontend uses these to skip the
  * cross-format fold when every active voice already matches the buffer it
  * is mixing into. */
@@ -3738,7 +3738,8 @@ bool audio_mixer_has_float_voices(void)
    const audio_mixer_voice_t *voice = s_voices;
    for (i = 0; i < AUDIO_MIXER_MAX_VOICES; i++, voice++)
       if (retro_atomic_load_acquire_int(&voice->type)
-               != AUDIO_MIXER_TYPE_NONE && !voice->is_s16)
+               != AUDIO_MIXER_TYPE_NONE && !voice->is_s16
+            && !retro_atomic_load_acquire_int(&voice->paused))
          return true;
    return false;
 }
@@ -3749,7 +3750,8 @@ bool audio_mixer_has_s16_voices(void)
    const audio_mixer_voice_t *voice = s_voices;
    for (i = 0; i < AUDIO_MIXER_MAX_VOICES; i++, voice++)
       if (retro_atomic_load_acquire_int(&voice->type)
-               != AUDIO_MIXER_TYPE_NONE && voice->is_s16)
+               != AUDIO_MIXER_TYPE_NONE && voice->is_s16
+            && !retro_atomic_load_acquire_int(&voice->paused))
          return true;
    return false;
 }

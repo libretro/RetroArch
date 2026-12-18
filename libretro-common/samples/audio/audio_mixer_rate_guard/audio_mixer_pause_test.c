@@ -72,6 +72,8 @@ static void render(bool s16, bool stream, bool pause, unsigned rate)
                || hz != rate) failures++;
          audio_mixer_voice_set_paused(v, true);
          audio_mixer_voice_set_paused(v, true);
+         if (audio_mixer_has_float_voices() || audio_mixer_has_s16_voices())
+            failures++;
          for (i = 0; i < 8; i++)
          {
             unsigned j;
@@ -88,6 +90,8 @@ static void render(bool s16, bool stream, bool pause, unsigned rate)
                || clock_after != clock_before) failures++;
          audio_mixer_voice_set_paused(v, false);
          audio_mixer_voice_set_paused(v, false);
+         if (s16 ? !audio_mixer_has_s16_voices() : !audio_mixer_has_float_voices())
+            failures++;
       }
       if (s16) audio_mixer_mix_s16((pause ? actual_i : baseline_i)
             + block * BLOCK * 2, BLOCK, AUDIO_MIXER_GAIN_UNITY, false);
