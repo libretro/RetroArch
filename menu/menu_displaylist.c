@@ -13282,7 +13282,12 @@ unsigned menu_displaylist_build_list(
             unsigned i;
             unsigned num_images           = 0;
             unsigned current_image        = 0;
-            unsigned num_digits           = 0;
+            unsigned num_digits           = 1;
+            char current_image_str[NAME_MAX_LENGTH + 16];
+            char *end;
+            char *start;
+            unsigned remaining;
+            bool has_labels;
             rarch_system_info_t *sys_info = &runloop_state_get_ptr()->system;
 
             if (!sys_info || !disk_control_enabled(&sys_info->disk_control))
@@ -13291,44 +13296,39 @@ unsigned menu_displaylist_build_list(
             num_images    = disk_control_get_num_images(&sys_info->disk_control);
             current_image = disk_control_get_image_index(&sys_info->disk_control);
 
-            /* If core supports labels, index value string
-             * should be padded to maximum width (otherwise
-             * labels will be misaligned/ugly) */
-            if (disk_control_image_label_enabled(&sys_info->disk_control))
-            {
-               unsigned digit_counter = num_images;
-               do
-               {
-                  num_digits++;
-                  digit_counter = digit_counter / 10;
-               } while (digit_counter > 0);
-            }
+            has_labels = disk_control_image_label_enabled(&sys_info->disk_control);
+            for (remaining = num_images; remaining >= 10; remaining /= 10)
+               num_digits++;
 
-            /* Loop through disk images */
+            /* Keep the digits between rows. Show leading zeroes only
+             * when aligning labels supplied by the core. */
+            memset(current_image_str, '0', num_digits);
+            end = current_image_str + num_digits;
+            start = has_labels ? current_image_str : end - 1;
             for (i = 0; i < num_images; i++)
             {
-               char current_image_str[NAME_MAX_LENGTH + 16];
-               /* Displayed index starts at '1', not '0' */
-               int n = snprintf(current_image_str,
-                     sizeof(current_image_str) - 2, "%0*u: ",
-                     num_digits, i + 1);
+               char *digit = end - 1;
+               while (digit > current_image_str && *digit == '9')
+                  *digit-- = '0';
+               (*digit)++;
+               if (digit < start)
+                  start = digit;
+               *end = '\0';
 
-               /* The core writes its label straight into the
-                * entry after the ": " separator, which is cut
-                * off again if the disc has no label */
-               if (n > 2 && (size_t)n < sizeof(current_image_str) - 2)
+               if (has_labels)
                {
-                  disk_control_get_image_label(
-                        &sys_info->disk_control, i,
-                        current_image_str + n,
-                        sizeof(current_image_str) - (size_t)n);
+                  end[2] = '\0';
+                  disk_control_get_image_label(&sys_info->disk_control, i,
+                        end + 2, sizeof(current_image_str) - num_digits - 2);
                   current_image_str[sizeof(current_image_str) - 1] = '\0';
-                  if (!current_image_str[n])
-                     current_image_str[n - 2] = '\0';
+                  if (end[2])
+                  {
+                     end[0] = ':';
+                     end[1] = ' ';
+                  }
                }
 
-               /* Add menu entry */
-               count += menu_entries_append_dropdown(list, current_image_str, "",
+               count += menu_entries_append_dropdown(list, start, "",
                      (enum msg_hash_enums)MENU_SETTING_DROPDOWN_ITEM_DISK_INDEX,
                      MENU_SETTING_DROPDOWN_ITEM_DISK_INDEX, i, 0,
                      i == current_image);
