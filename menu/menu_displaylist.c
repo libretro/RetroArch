@@ -9148,240 +9148,123 @@ static unsigned menu_displaylist_parse_input_plays_as_list(
    return count;
 }
 
-static int menu_displaylist_parse_input_select_reserved_device_list(
-      file_list_t *info_list, const char *info_path,
-      settings_t *settings)
+/* Only strip a complete "hhhh:hhhh " vendor/product prefix. */
+static VIDEO_NOINLINE const char *menu_displaylist_device_name(const char *name)
 {
-    char device_lbl[NAME_MAX_LENGTH];
-    const char *val_disabled      = NULL;
-    enum msg_hash_enums enum_idx  = (enum msg_hash_enums)atoi(info_path);
-    struct menu_state *menu_st    = menu_state_get_ptr();
-    rarch_setting_t   *setting    = menu_setting_find_enum(enum_idx);
-    size_t menu_index             = 0;
-    unsigned count                = 0;
-    int i                         = 0;
-    char reserved_device_name[sizeof(settings->arrays.input_reserved_devices[0])];
-    bool device_added             = false;
-
-    device_lbl[0]                 = '\0';
-
-    if (!settings || !setting)
-       return 0;
-
-    val_disabled = msg_hash_to_str(MENU_ENUM_LABEL_VALUE_OFF);
-    if (!*settings->arrays.input_reserved_devices[enum_idx - MENU_ENUM_LABEL_INPUT_DEVICE_RESERVED_DEVICE_NAME])
-        strlcpy(reserved_device_name, val_disabled, sizeof(reserved_device_name));
-    else
-        strlcpy(reserved_device_name, settings->arrays.input_reserved_devices[
-              enum_idx - MENU_ENUM_LABEL_INPUT_DEVICE_RESERVED_DEVICE_NAME],
-              sizeof(reserved_device_name));
-
-    /* List elements: none/disabled, all existing reservations, all existing devices */
-    for (i = MAX_INPUT_DEVICES + MAX_USERS; i >= 0; --i)
-    {
-        device_lbl[0] = '\0';
-
-        if (i == MAX_INPUT_DEVICES + MAX_USERS)
-            strlcpy(device_lbl, val_disabled, sizeof(device_lbl));
-        else if (i < MAX_INPUT_DEVICES)
-        {
-            const char *device_name =   input_config_get_device_display_name(i)
-                                      ? input_config_get_device_display_name(i)
-                                      : input_config_get_device_name(i);
-
-            if (device_name && *device_name)
-            {
-                unsigned idx = input_config_get_device_name_index(i);
-                size_t _len  = strlcpy(device_lbl, device_name,
-                                       sizeof(device_lbl));
-                /* If idx is non-zero, it's part of a set*/
-                if (idx > 0)
-                    snprintf(device_lbl           + _len,
-                             sizeof(device_lbl)   - _len, " (#%u)", idx);
-            }
-        }
-        else
-        {
-            if (*settings->arrays.input_reserved_devices[i-MAX_INPUT_DEVICES])
-            {
-               const char *str = settings->arrays.input_reserved_devices[i-MAX_INPUT_DEVICES];
-               if (((str[0] >= '0' && str[0] <= '9') || (str[0] >= 'a' && str[0] <= 'f') || (str[0] >= 'A' && str[0] <= 'F'))
-                     && ((str[1] >= '0' && str[1] <= '9') || (str[1] >= 'a' && str[1] <= 'f') || (str[1] >= 'A' && str[1] <= 'F'))
-                     && ((str[2] >= '0' && str[2] <= '9') || (str[2] >= 'a' && str[2] <= 'f') || (str[2] >= 'A' && str[2] <= 'F'))
-                     && ((str[3] >= '0' && str[3] <= '9') || (str[3] >= 'a' && str[3] <= 'f') || (str[3] >= 'A' && str[3] <= 'F'))
-                     && str[4] == ':'
-                     && ((str[5] >= '0' && str[5] <= '9') || (str[5] >= 'a' && str[5] <= 'f') || (str[5] >= 'A' && str[5] <= 'F'))
-                     && ((str[6] >= '0' && str[6] <= '9') || (str[6] >= 'a' && str[6] <= 'f') || (str[6] >= 'A' && str[6] <= 'F'))
-                     && ((str[7] >= '0' && str[7] <= '9') || (str[7] >= 'a' && str[7] <= 'f') || (str[7] >= 'A' && str[7] <= 'F'))
-                     && ((str[8] >= '0' && str[8] <= '9') || (str[8] >= 'a' && str[8] <= 'f') || (str[8] >= 'A' && str[8] <= 'F'))
-                     && str[9] == ' ')
-                  strlcpy(device_lbl, &str[10], sizeof(reserved_device_name));
-               else
-                  strlcpy(device_lbl, str, sizeof(reserved_device_name));
-            }
-        }
-
-        if (*device_lbl)
-        {
-            size_t previous_position;
-            if (file_list_search(info_list, device_lbl, &previous_position))
-                continue;
-
-            /* Add menu entry */
-            if (menu_entries_append(info_list,
-                     device_lbl, device_lbl,
-                     MSG_UNKNOWN,
-                     MENU_SETTING_DROPDOWN_ITEM_INPUT_SELECT_RESERVED_DEVICE,
-                     0, menu_index, NULL))
-            {
-                /* Add checkmark if input is currently
-                 * mapped to this entry - with or without vid:pid prefix */
-                if (   string_is_equal(device_lbl, &reserved_device_name[10])
-                    || string_is_equal(device_lbl, reserved_device_name))
-                {
-                    menu_file_list_cbs_t *cbs = (menu_file_list_cbs_t*)info_list->list[menu_index].actiondata;
-                    if (cbs)
-                        cbs->checked        = true;
-                    menu_st->selection_ptr  = menu_index;
-                    device_added            = true;
-                }
-                count++;
-                menu_index++;
-            }
-        }
-    }
-
-    /* if nothing is configured, select None by default */
-    if (!device_added)
-    {
-        menu_file_list_cbs_t *cbs = (menu_file_list_cbs_t*)info_list->list[0].actiondata;
-        if (cbs)
-            cbs->checked          = true;
-        menu_st->selection_ptr    = 0;
-    }
-    return count;
+   unsigned i;
+   for (i = 0; i < 9; i++)
+   {
+      char c = name[i];
+      if (i == 4)
+      {
+         if (c != ':')
+            return name;
+      }
+      else if (!(c >= '0' && c <= '9') &&
+               !(c >= 'a' && c <= 'f') &&
+               !(c >= 'A' && c <= 'F'))
+         return name;
+   }
+   return name[9] == ' ' ? name + 10 : name;
 }
+
+static unsigned menu_displaylist_parse_input_device_names(
+      file_list_t *list, const char *info_path, settings_t *settings,
+      bool keyboard)
+{
+   enum msg_hash_enums id = (enum msg_hash_enums)atoi(info_path);
+   unsigned type          = MENU_SETTING_DROPDOWN_ITEM_INPUT_SELECT_RESERVED_DEVICE;
+   const char *disabled;
+   const char *configured;
+   const char *current;
+   char label[NAME_MAX_LENGTH];
+   size_t capacity        = sizeof(label);
+   unsigned count         = 0;
+   unsigned checked       = UINT_MAX;
+   int first              = MAX_INPUT_DEVICES + MAX_USERS;
+   int i;
+
+   if (!settings || !menu_setting_find_enum(id))
+      return 0;
 
 #ifdef ANDROID
-static int menu_displaylist_parse_input_select_physical_keyboard_list(
-      file_list_t *info_list, const char *info_path,
-      settings_t *settings)
-{
-    char device_lbl[128];
-    const char *val_disabled      = NULL;
-    enum msg_hash_enums enum_idx  = (enum msg_hash_enums)atoi(info_path);
-    struct menu_state *menu_st    = menu_state_get_ptr();
-    rarch_setting_t     *setting  = menu_setting_find_enum(enum_idx);
-    size_t menu_index             = 0;
-    unsigned count                = 0;
-    int i                         = 0;
-    char keyboard[sizeof(settings->arrays.input_android_physical_keyboard)];
-    bool keyboard_added           = false;
-    bool is_android_driver        = string_is_equal(input_driver_get_ident(), "android");
-
-    device_lbl[0]                 = '\0';
-
-    if (!settings || !setting || !is_android_driver)
-       return 0;
-
-    val_disabled = msg_hash_to_str(MENU_ENUM_LABEL_VALUE_NONE);
-    if (!*settings->arrays.input_android_physical_keyboard)
-        strlcpy(keyboard, val_disabled, sizeof(keyboard));
-    else
-    {
-       const char *name = settings->arrays.input_android_physical_keyboard;
-       size_t len = strlen(name);
-
-       if (len > 10
-             && ((name[0] >= '0' && name[0] <= '9') || (name[0] >= 'a' && name[0] <= 'f') || (name[0] >= 'A' && name[0] <= 'F'))
-             && ((name[1] >= '0' && name[1] <= '9') || (name[1] >= 'a' && name[1] <= 'f') || (name[1] >= 'A' && name[1] <= 'F'))
-             && ((name[2] >= '0' && name[2] <= '9') || (name[2] >= 'a' && name[2] <= 'f') || (name[2] >= 'A' && name[2] <= 'F'))
-             && ((name[3] >= '0' && name[3] <= '9') || (name[3] >= 'a' && name[3] <= 'f') || (name[3] >= 'A' && name[3] <= 'F'))
-             && name[4] == ':'
-             && ((name[5] >= '0' && name[5] <= '9') || (name[5] >= 'a' && name[5] <= 'f') || (name[5] >= 'A' && name[5] <= 'F'))
-             && ((name[6] >= '0' && name[6] <= '9') || (name[6] >= 'a' && name[6] <= 'f') || (name[6] >= 'A' && name[6] <= 'F'))
-             && ((name[7] >= '0' && name[7] <= '9') || (name[7] >= 'a' && name[7] <= 'f') || (name[7] >= 'A' && name[7] <= 'F'))
-             && ((name[8] >= '0' && name[8] <= '9') || (name[8] >= 'a' && name[8] <= 'f') || (name[8] >= 'A' && name[8] <= 'F'))
-             && name[9] == ' ')
-          strlcpy(keyboard, &name[10], sizeof(keyboard));
-       else
-          strlcpy(keyboard, name, sizeof(keyboard));
-    }
-
-    for (i = MAX_INPUT_DEVICES; i >= -1; --i)
-    {
-        device_lbl[0] = '\0';
-
-        if (i < 0)
-            strlcpy(device_lbl, keyboard, sizeof(device_lbl));
-        else if (i == MAX_INPUT_DEVICES)
-            strlcpy(device_lbl, val_disabled, sizeof(device_lbl));
-        else if (i < MAX_INPUT_DEVICES)
-        {
-            /*
-             * Skip devices that do not look like keyboards
-             */
-            if (!android_input_can_be_keyboard(input_driver_current_data(), i))
-                continue;
-
-            const char *device_name =   input_config_get_device_display_name(i)
-                                      ? input_config_get_device_display_name(i)
-                                      : input_config_get_device_name(i);
-
-            if (device_name && *device_name)
-            {
-                unsigned idx = input_config_get_device_name_index(i);
-                size_t _len  = strlcpy(device_lbl, device_name,
-                                       sizeof(device_lbl));
-                /* If idx is non-zero, it's part of a set*/
-                if (idx > 0)
-                    snprintf(device_lbl         + _len,
-                             sizeof(device_lbl) - _len, " (#%u)", idx);
-            }
-        }
-
-        if (*device_lbl)
-        {
-            size_t previous_position;
-            if (file_list_search(info_list, device_lbl, &previous_position))
-                continue;
-
-            /* Add menu entry */
-            if (menu_entries_append(info_list,
-                                    device_lbl,
-                                    device_lbl,
-                                    MSG_UNKNOWN,
-                                    MENU_SETTING_DROPDOWN_ITEM_INPUT_SELECT_PHYSICAL_KEYBOARD,
-                                    0, menu_index, NULL))
-            {
-                /* Add checkmark if input is currently
-                 * mapped to this entry */
-                if (string_is_equal(device_lbl, keyboard))
-                {
-                    menu_file_list_cbs_t *cbs = (menu_file_list_cbs_t*)info_list->list[menu_index].actiondata;
-                    if (cbs)
-                        cbs->checked          = true;
-                    menu_st->selection_ptr    = menu_index;
-                    keyboard_added            = true;
-                }
-                count++;
-                menu_index++;
-            }
-        }
-    }
-
-    /* if nothing is configured, select None by default */
-    if (!keyboard_added)
-    {
-        menu_file_list_cbs_t *cbs = (menu_file_list_cbs_t*)info_list->list[0].actiondata;
-        if (cbs)
-            cbs->checked          = true;
-        menu_st->selection_ptr    = 0;
-    }
-
-    return count;
-}
+   if (keyboard)
+   {
+      if (!string_is_equal(input_driver_get_ident(), "android"))
+         return 0;
+      type       = MENU_SETTING_DROPDOWN_ITEM_INPUT_SELECT_PHYSICAL_KEYBOARD;
+      disabled   = msg_hash_to_str(MENU_ENUM_LABEL_VALUE_NONE);
+      configured = settings->arrays.input_android_physical_keyboard;
+      first      = MAX_INPUT_DEVICES;
+      capacity   = sizeof(label) < 128 ? sizeof(label) : 128;
+   }
+   else
 #endif
+   {
+      unsigned user = id - MENU_ENUM_LABEL_INPUT_DEVICE_RESERVED_DEVICE_NAME;
+      if (user >= MAX_USERS)
+         return 0;
+      disabled   = msg_hash_to_str(MENU_ENUM_LABEL_VALUE_OFF);
+      configured = settings->arrays.input_reserved_devices[user];
+   }
+
+   current = *configured ? menu_displaylist_device_name(configured) : disabled;
+
+   /* Disabled first, then reservations and connected devices. Keep a
+    * configured Android keyboard available when it is disconnected. */
+   for (i = first; i >= (keyboard ? -1 : 0); i--)
+   {
+      size_t previous;
+      const char *entry = label;
+      if (i == first)
+         strlcpy(label, disabled, capacity);
+      else if (i >= MAX_INPUT_DEVICES)
+         entry = menu_displaylist_device_name(
+               settings->arrays.input_reserved_devices[i - MAX_INPUT_DEVICES]);
+      else if (i < 0)
+         strlcpy(label, current, capacity);
+      else
+      {
+         const char *name;
+         size_t len;
+         unsigned idx;
+#ifdef ANDROID
+         if (keyboard && !android_input_can_be_keyboard(input_driver_current_data(), i))
+            continue;
+#endif
+         name = input_config_get_device_display_name(i);
+         if (!name)
+            name = input_config_get_device_name(i);
+         if (!name || !*name)
+            continue;
+         idx = input_config_get_device_name_index(i);
+         len = strlcpy(label, name, capacity);
+         if (idx && len < capacity)
+            snprintf(label + len, capacity - len, " (#%u)", idx);
+      }
+
+      if (!*entry || file_list_search(list, entry, &previous))
+         continue;
+      if (!menu_entries_append(list, entry, entry, MSG_UNKNOWN,
+               type, 0, count, NULL))
+         continue;
+
+      if (i == first || string_is_equal(entry, current) ||
+            (!keyboard && current != configured && string_is_equal(entry, configured)))
+         checked = count;
+      count++;
+   }
+
+   if (checked < count)
+   {
+      menu_file_list_cbs_t *cbs = (menu_file_list_cbs_t*)
+            list->list[checked].actiondata;
+      if (cbs)
+         cbs->checked = true;
+      menu_state_get_ptr()->selection_ptr = checked;
+   }
+   return count;
+}
 
 static int menu_displaylist_parse_input_description_list(
       menu_displaylist_info_t *info, settings_t *settings)
@@ -19685,8 +19568,8 @@ static bool menu_displaylist_ctl_internal(
             break;
          case DISPLAYLIST_DROPDOWN_LIST_INPUT_SELECT_RESERVED_DEVICE:
             menu_entries_clear(info->list);
-            count              = menu_displaylist_parse_input_select_reserved_device_list(
-                  info->list, info->path, settings);
+            count              = menu_displaylist_parse_input_device_names(
+                  info->list, info->path, settings, false);
 
             count = menu_displaylist_no_entries_fallback(info->list, count, FILE_TYPE_NONE);
             info->flags       |= MD_FLAG_NEED_REFRESH
@@ -19713,8 +19596,8 @@ static bool menu_displaylist_ctl_internal(
 #ifdef ANDROID
          case DISPLAYLIST_DROPDOWN_LIST_INPUT_SELECT_PHYSICAL_KEYBOARD:
             menu_entries_clear(info->list);
-            count              = menu_displaylist_parse_input_select_physical_keyboard_list(
-                  info->list, info->path, settings);
+            count              = menu_displaylist_parse_input_device_names(
+                  info->list, info->path, settings, true);
 
             count = menu_displaylist_no_entries_fallback(info->list, count, FILE_TYPE_NONE);
             info->flags       |= MD_FLAG_NEED_REFRESH
