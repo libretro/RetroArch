@@ -103,6 +103,18 @@ static bool completion_releases_one_slot(audio_driver_t *d, void *xa, size_t tot
       if (d->write_avail(xa) || d->write_begin(xa, total, &region) || region)
          return false;
       complete_slot(xa);
+      if (!offset)
+      {
+         /* One slot is free. A writer asking for two must time out
+          * without consuming or lending the already available slot. */
+         double start = now_ms();
+         check(d->wait_writable(xa, 2 * slot) == 0,
+               "a stalled wait for two slots returns zero");
+         check(now_ms() - start >= 230,
+               "the stalled writer waits for the 256 ms timeout");
+         check(d->wait_writable(xa, slot) == slot,
+               "the completed slot remains writable after timeout");
+      }
       if (d->write_avail(xa) != slot || d->write_begin(xa, total, &region) != slot
             || region != (uint8_t*)base + offset)
          return false;
