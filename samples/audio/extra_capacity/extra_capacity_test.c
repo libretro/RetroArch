@@ -741,6 +741,58 @@ static void check_direct_narrow_scratch(void)
 }
 #endif
 
+static void check_borrowed_input_storage(void)
+{
+   static audio_driver_state_t st;
+   const uint32_t layouts[] = { AUDIO_LAYOUT_QUAD, AUDIO_LAYOUT_5POINT1,
+      AUDIO_LAYOUT_5POINT1_SURROUND, AUDIO_LAYOUT_7POINT1 };
+   int16_t pcm[8 * 32] = {0};
+   float samples[8 * 32] = {0};
+   unsigned i, mode;
+   for (i = 0; i < sizeof(layouts) / sizeof(layouts[0]); i++)
+      for (mode = 0; mode < 3; mode++)
+      {
+         struct audio_record_source core = {0};
+         unsigned ch = audio_layout_channels(layouts[i]) - 2;
+         uint32_t pos = layouts[i] & ~AUDIO_LAYOUT_STEREO;
+         bool floating = mode == 2, integer = mode == 0;
+         unsigned before;
+         memset(&st, 0, sizeof(st));
+         st.resampler = &sinc_resampler;
+         st.resampler_quality = RESAMPLER_QUALITY_NORMAL;
+         st.resampler_int16_free = sinc_resampler_int16_free;
+         st.resampler_int16_process = sinc_resampler_int16_process;
+         st.src_ratio_orig = 1;
+         AUDIO_FLAGS_SET(&st, AUDIO_FLAG_USE_FLOAT);
+         st.out_layout = core.layout = layouts[i];
+         st.out_channels = core.channels = ch + 2;
+         CHECK(audio_upmix_init(&st.upmix, layouts[i], 48000));
+         CHECK(audio_driver_extra_prepare_input(&st, ch, pos, 32, floating, integer, true));
+         CHECK((st.extra.in_i != NULL) == (ch == 2 && integer));
+         CHECK((st.extra.in_f != NULL) == (ch == 2 && !integer));
+         core.floating = floating;
+         core.data = floating ? (const void*)samples : (const void*)pcm;
+         core.frames = 32;
+         st.record_source = &core;
+         before = heap_calls;
+         st.extra.pending = true;
+         audio_driver_extra_resample(&st, 1.25, 32, false);
+         CHECK(!st.extra.pending && st.extra.out_frames <= st.extra.cap_out);
+         st.extra.pending = true;
+         audio_driver_extra_resample(&st, 1, 32, true);
+         CHECK(core.borrow_extras && heap_calls == before);
+         st.record_source = NULL;
+         /* A later owned batch can use the entire retained capacity. */
+         CHECK(audio_driver_extra_prepare(&st, ch, pos, 7, floating, integer));
+         if (floating)
+            CHECK(allocation_size(st.extra.in_f) == 32 * ch * sizeof(float));
+         else
+            CHECK(allocation_size(st.extra.in_i) == 32 * ch * sizeof(int16_t));
+         audio_driver_extra_free(&st);
+         CHECK(live_allocations() == 0);
+      }
+}
+
 static void check_size_limits(void)
 {
    static audio_driver_state_t st;
@@ -1757,6 +1809,7 @@ int main(void)
    check_multichannel_alignment(false);
    check_multichannel_alignment(true);
    check_scratch_lifecycle();
+   check_borrowed_input_storage();
 #ifdef __SSE2__
    check_direct_narrow_scratch();
 #endif
