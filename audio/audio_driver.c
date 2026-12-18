@@ -1991,6 +1991,28 @@ static INLINE void audio_copy_strided_pair(void *dst, size_t dst_stride,
       memcpy(out + f * dst_stride, in + f * src_stride, pair_size);
 }
 
+/* Scatter resampled stereo frames without touching neighboring speakers. */
+static INLINE void audio_scatter_pair_f32(float *dst, const float *src,
+      unsigned stride, size_t frames)
+{
+   size_t f = 0;
+#ifdef __SSE2__
+   if (audio_upmix_simd_enabled && frames >= 16)
+      for (; f + 3 < frames; f += 4)
+      {
+         __m128 a = _mm_loadu_ps(src + 2 * f);
+         __m128 b = _mm_loadu_ps(src + 2 * f + 4);
+         _mm_storel_pi((__m64*)(dst + f * stride), a);
+         _mm_storeh_pi((__m64*)(dst + (f + 1) * stride), a);
+         _mm_storel_pi((__m64*)(dst + (f + 2) * stride), b);
+         _mm_storeh_pi((__m64*)(dst + (f + 3) * stride), b);
+      }
+#endif
+   if (f < frames)
+      audio_copy_strided_pair(dst + f * stride, stride * sizeof(float),
+            src + 2 * f, 2 * sizeof(float), 2 * sizeof(float), frames - f);
+}
+
 /* The consumer owns its span independently of the producer's recorder. */
 static INLINE struct audio_record_source *audio_driver_extra_source(
       audio_driver_state_t *st)
@@ -2301,8 +2323,8 @@ static void audio_driver_extra_resample(audio_driver_state_t *audio_st,
          n = d.output_frames;
          if (n > audio_st->extra.cap_out) n = audio_st->extra.cap_out;
          if (c1 != c0)
-            audio_copy_strided_pair(audio_st->extra.out_f + c0, ch * sizeof(float),
-                  audio_st->extra.pair_out, 2 * sizeof(float), 2 * sizeof(float), n);
+            audio_scatter_pair_f32(audio_st->extra.out_f + c0,
+                  audio_st->extra.pair_out, ch, n);
          else
             for (f = 0; f < n; f++)
                audio_st->extra.out_f[f * ch + c0] = d.data_out[2 * f];

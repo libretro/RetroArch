@@ -1991,6 +1991,28 @@ static void check_pcm_fronts(void)
       }
 }
 
+static void check_float_scatter(void)
+{
+   static const unsigned counts[] = {0, 1, 3, 4, 15, 16, 17, 18, 19, 31, 32, 511, 512};
+   float source[2 * 512 + 1], output[8 * 512 + 2], expected[8 * 512 + 2];
+   unsigned i, stride, channel, k;
+   for (i = 0; i < ARRAY_SIZE(source); i++)
+      source[i] = (float)i;
+   for (stride = 3; stride <= 8; stride++)
+      for (channel = 0; channel + 1 < stride; channel++)
+         for (k = 0; k < ARRAY_SIZE(counts); k++)
+         {
+            unsigned n = counts[k];
+            const float *src = source + ARRAY_SIZE(source) - 2 * n;
+            memset(output, 0xa5, sizeof(output));
+            memset(expected, 0xa5, sizeof(expected));
+            for (i = 0; i < n; i++)
+               memcpy(expected + 1 + channel + stride * i, src + 2 * i, 2 * sizeof(float));
+            audio_scatter_pair_f32(output + 1 + channel, src, stride, n);
+            CHECK(!memcmp(output, expected, sizeof(output)));
+         }
+}
+
 static void check_float_gather(void)
 {
    float source[AUDIO_PIPE_CANON_CHANNELS * 259], output[2 * 259 + 1];
@@ -2084,6 +2106,7 @@ int main(void)
    audio_upmix_init_simd(0);
 #ifdef __SSE2__
    check_float_gather();
+   check_float_scatter();
 #endif
    check_front_view();
    check_float_front_view();
@@ -2095,6 +2118,7 @@ int main(void)
    check_pcm_float_pairs();
    check_pcm_fronts();
    check_float_gather();
+   check_float_scatter();
 #ifdef __SSE2__
    check_narrow_quad();
    check_narrow_surround();
