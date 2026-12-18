@@ -2672,7 +2672,8 @@ struct bind_label_block
 };
 
 /* Generated names and descriptions often come from stack buffers.
- * Both live until the row is freed. Only the name owns the block. */
+ * Only the name owns the block. A zero description size borrows
+ * a static translation instead of storing a second string. */
 static VIDEO_NOINLINE struct setting_labels setting_copy_labels_sized(
       const char *name, const char *description,
       size_t name_size, size_t desc_size, struct bind_label_block *pool)
@@ -2709,14 +2710,19 @@ static VIDEO_NOINLINE struct setting_labels setting_copy_labels_sized(
    {
       /* Separate copies may still fit in a fragmented heap. */
       labels.name        = strdup(name);
-      labels.description = strdup(description);
-      labels.flags       = SD_FREE_FLAG_NAME | SD_FREE_FLAG_SHORT;
+      labels.description = desc_size ? strdup(description) : description;
+      if (desc_size)
+         labels.flags |= SD_FREE_FLAG_SHORT;
       return labels;
    }
    memcpy(block, name, name_size);
-   memcpy(block + name_size, description, desc_size);
    labels.name        = block;
-   labels.description = block + name_size;
+   labels.description = description;
+   if (desc_size)
+   {
+      memcpy(block + name_size, description, desc_size);
+      labels.description = block + name_size;
+   }
    return labels;
 }
 
@@ -15421,7 +15427,8 @@ static bool setting_append_list_input_player_options(
       for (j = 0; j < RARCH_BIND_LIST_END; j++)
       {
          char label[NAME_MAX_LENGTH];
-         size_t name_len, label_len;
+         const char *description = label;
+         size_t name_len, label_size;
          i = (j < RARCH_ANALOG_BIND_LIST_END)
                ? input_config_bind_order[j]
                : j;
@@ -15431,6 +15438,7 @@ static bool setting_append_list_input_player_options(
 
          if (input_descriptor_label_show && i < RARCH_LIGHTGUN_BIND_LIST_END)
          {
+            size_t label_len;
             const char *desc = sys_info->input_desc_btn[user][i];
             if (desc && *desc)
             {
@@ -15451,10 +15459,21 @@ static bool setting_append_list_input_player_options(
                label_len = snprintf(label, sizeof(label), "%s (%s)",
                      input_config_bind_map_get_desc(i), value_na);
             }
+            label_size = label_len < sizeof(label) ? label_len + 1 : sizeof(label);
          }
          else
-            label_len = strlcpy(label, input_config_bind_map_get_desc(i),
-                  sizeof(label));
+         {
+            /* Match the old buffer limit for long translations. */
+            description = input_config_bind_map_get_desc(i);
+            label_size  = 0;
+            if (strlen(description) >= sizeof(label))
+            {
+               memcpy(label, description, sizeof(label) - 1);
+               label[sizeof(label) - 1] = '\0';
+               description = label;
+               label_size  = sizeof(label);
+            }
+         }
 
          name_len = prefix_len + strlcpy(name + prefix_len,
                input_config_bind_map_get_base(i), sizeof(name) - prefix_len);
@@ -15465,13 +15484,13 @@ static bool setting_append_list_input_player_options(
                list, list_info,
                user,
                name,
-               label,
+               description,
                input_config_bind_def(user, i),
                &group_info,
                &subgroup_info,
                parent_group, &block,
                name_len < sizeof(name) ? name_len + 1 : sizeof(name),
-               label_len < sizeof(label) ? label_len + 1 : sizeof(label));
+               label_size);
          (*list)[list_info->index - 1].bind_type = i + MENU_SETTINGS_BIND_BEGIN;
       }
    }
@@ -19839,7 +19858,7 @@ static void settings_build_input_hotkey(
                continue;
 #endif
             /* Hotkey names and translations live in static tables.
-             * Player bindings above build both strings on the stack. */
+             * Player bindings above always generate their names. */
             config_bind_alt(
                   list, list_info,
                   0,
