@@ -166,9 +166,11 @@ int main(void)
       size_t prefix = 100 % sizeof(pause);
       assert(iec61937_pause_burst(sizeof(pause) / 4, pause, sizeof(pause)) == sizeof(pause));
       assert(!memcmp(out, pause, sizeof(pause)) && !memcmp(out + sizeof(pause), pause, prefix));
-      list.mBuffers[0].mDataByteSize = (UInt32)(sizeof(pause) - prefix);
+      /* Finish the pause and read the first carrier frame in the same pull. */
+      list.mBuffers[0].mDataByteSize = (UInt32)(sizeof(pause) - prefix + 4);
       ca_digital_render(0,NULL,NULL,NULL,&list,NULL,&dev);
       assert(!memcmp(out, pause + prefix, sizeof(pause) - prefix));
+      assert(!memcmp(out + sizeof(pause) - prefix, dev.digital.bursts, 4));
       assert(retro_atomic_load_acquire_size(&dev.underruns) == 1);
       assert(retro_atomic_load_acquire_size(&dev.filled) == 1536 * 6);
    }
@@ -178,9 +180,10 @@ int main(void)
    ca_digital_render(0,NULL,NULL,NULL,&list,NULL,&dev);
    assert(!out[0] && !out[1] && !out[2] && out[3] == 0x7f);
    assert(retro_atomic_load_acquire_size(&dev.format_errors) == 1);
-   assert(dev.read_ptr == 0 && dev.digital.offset == 0);
+   assert(dev.read_ptr == 0 && dev.digital.offset == 4);
    assert(retro_atomic_load_acquire_size(&dev.filled) == 1536 * 6);
-   list.mBuffers[0].mDataByteSize = 100;
+   list.mBuffers[0].mData = out + 4;
+   list.mBuffers[0].mDataByteSize = 96;
    memcpy(expected, dev.digital.bursts, sizeof(expected));
    assert(iec61937_probe(expected, sizeof(expected), &type, &bytes));
    assert(type == IEC61937_AC3 && bytes > 0);
@@ -189,7 +192,7 @@ int main(void)
    list.mBuffers[0].mData = out + 100;
    list.mBuffers[0].mDataByteSize = sizeof(out) - 100;
    ca_digital_render(0,NULL,NULL,NULL,&list,NULL,&dev);
-   assert(!memcmp(expected, out, sizeof(out)));
+   assert(!memcmp(expected + 4, out + 4, sizeof(out) - 4));
    assert(retro_atomic_load_acquire_size(&dev.filled) == 0);
    assert(coreaudio_write(&dev, pcm, sizeof(pcm)) == (ssize_t)sizeof(pcm));
    assert(dev.write_ptr == 0);

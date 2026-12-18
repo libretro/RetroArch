@@ -748,10 +748,10 @@ static OSStatus ca_digital_render(AudioDeviceID id, const AudioTimeStamp *now,
    }
    while (at < room)
    {
-      size_t blocks = retro_atomic_load_acquire_size(&dev->filled) / block;
+      size_t filled = retro_atomic_load_acquire_size(&dev->filled);
       size_t contiguous = dev->digital.capacity - dev->read_ptr;
       size_t take, completed;
-      if (!blocks || dev->digital.pause_offset)
+      if (filled < block || dev->digital.pause_offset)
       {
          /* Complete a split pause burst before starting queued audio. */
          take = IEC61937_PAUSE_BURST_BYTES - dev->digital.pause_offset;
@@ -761,13 +761,19 @@ static OSStatus ca_digital_render(AudioDeviceID id, const AudioTimeStamp *now,
          dev->digital.pause_offset = (unsigned)((dev->digital.pause_offset + take)
                % IEC61937_PAUSE_BURST_BYTES);
          at += take;
-         if (!blocks)
+         if (filled < block)
+         {
             underrun = true;
-         continue;
+            continue;
+         }
+         if (at == room)
+            break;
+         /* Only this callback consumes queued audio. The complete blocks
+          * observed before finishing the pause are still available. */
       }
       /* Adjacent published bursts share one span up to the ring wrap.
        * Keep the partially consumed slot reserved until its last byte. */
-      take = blocks * IEC61937_AC3_BURST_BYTES;
+      take = (filled / block) * IEC61937_AC3_BURST_BYTES;
       if (take > contiguous)
          take = contiguous;
       take -= dev->digital.offset;
