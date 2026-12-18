@@ -303,26 +303,26 @@ static size_t downmix_f32_simd(float *out, int16_t *pcm, const float *in, size_t
    return f;
 }
 
-/* Each product is made exact in 32 bits by _mm_madd_epi16 over the
- * sample twice and the gain split into halves (a unit gain is 32768,
- * which no int16 holds); the sums are widened to 64 bits, as the
- * scalar form's are, before they can overflow. */
+/* Negated Q15 gains represent unity exactly as -32768. Each side
+ * has at most one unity gain, so two products fit in a signed dword.
+ * Subtract each pair in 64 bits before rounding and saturating. */
 static size_t downmix_s16_simd(int16_t *out, float *outf, float factor,
       const int16_t *in, size_t frames, unsigned n, const int32_t *ql,
       const int32_t *qr, bool reverse, unsigned stride)
 {
    size_t first = reverse ? n : 0;
    size_t second = reverse ? 0 : n;
-   __m128i g[11];
+   __m128i g[6];
    const __m128i half = _mm_set_epi32(0, 16384, 0, 16384);
    const __m128 factor4 = _mm_set1_ps(factor);
    unsigned c;
    size_t f;
-   for (c = 0; c < n; c++)
+   for (c = 0; c < n; c += 2)
    {
-      int16_t la = (int16_t)(ql[c] >> 1), lb = (int16_t)(ql[c] - (ql[c] >> 1));
-      int16_t ra = (int16_t)(qr[c] >> 1), rb = (int16_t)(qr[c] - (qr[c] >> 1));
-      g[c] = _mm_setr_epi16(la, lb, ra, rb, la, lb, ra, rb);
+      int16_t la = (int16_t)-ql[c], ra = (int16_t)-qr[c];
+      int16_t lb = c + 1 < n ? (int16_t)-ql[c + 1] : 0;
+      int16_t rb = c + 1 < n ? (int16_t)-qr[c + 1] : 0;
+      g[c / 2] = _mm_setr_epi16(la, lb, ra, rb, la, lb, ra, rb);
    }
    for (f = 0; f + 2 <= frames; f += 2)
    {
@@ -332,17 +332,25 @@ static size_t downmix_s16_simd(int16_t *out, float *outf, float factor,
       __m128i lo       = half;
       __m128i hi       = half;
       __m128i sat;
-      for (c = 0; c < n; c++)
+      for (c = 0; c < n; c += 2)
       {
-         __m128i v = _mm_cvtsi32_si128((int)((uint32_t)(uint16_t)a[c]
-               | ((uint32_t)(uint16_t)b[c] << 16)));
-         __m128i p, s;
-         v  = _mm_unpacklo_epi16(v, v);
-         v  = _mm_shuffle_epi32(v, _MM_SHUFFLE(1, 1, 0, 0));
-         p  = _mm_madd_epi16(v, g[c]);
-         s  = _mm_srai_epi32(p, 31);
-         lo = _mm_add_epi64(lo, _mm_unpacklo_epi32(p, s));
-         hi = _mm_add_epi64(hi, _mm_unpackhi_epi32(p, s));
+         int32_t x, y;
+         __m128i v, p, sign;
+         if (c + 1 < n)
+         {
+            memcpy(&x, a + c, sizeof(x));
+            memcpy(&y, b + c, sizeof(y));
+         }
+         else
+         {
+            x = a[c];
+            y = b[c];
+         }
+         v = _mm_set_epi32(y, y, x, x);
+         p = _mm_madd_epi16(v, g[c / 2]);
+         sign = _mm_srai_epi32(p, 31);
+         lo = _mm_sub_epi64(lo, _mm_unpacklo_epi32(p, sign));
+         hi = _mm_sub_epi64(hi, _mm_unpackhi_epi32(p, sign));
       }
       /* The sums are under 2^34, so the shifted value is in the low
        * dword of each lane whichever way the shift fills; the saturating

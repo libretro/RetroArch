@@ -983,6 +983,25 @@ static void virtual_surround_case(void)
    free(inf);
 }
 
+/* A one-frame call always takes the scalar tail. Compare it with
+ * paired frames for every speaker mask, including odd channel counts. */
+static void pcm_fold_case(void)
+{
+   int16_t input[5 * AUDIO_PIPE_CANON_CHANNELS], packed[10], scalar[10];
+   unsigned layout, j;
+   for (layout = 1; layout < (1u << AUDIO_PIPE_CANON_CHANNELS); layout++)
+   {
+      unsigned channels = audio_layout_channels(layout);
+      for (j = 0; j < channels * 5; j++)
+         input[j] = j < channels ? INT16_MIN : j < channels * 2 ? INT16_MAX
+               : (int16_t)(j * 9193u + layout);
+      audio_downmix_s16(packed, input, 5, layout, channels);
+      for (j = 0; j < 5; j++)
+         audio_downmix_s16(scalar + 2 * j, input + channels * j, 1, layout, channels);
+      CHECK(!memcmp(packed, scalar, sizeof(packed)), "PCM fold mask=%x", layout);
+   }
+}
+
 static void wide_fold_case(void)
 {
    const unsigned layouts[] = { AUDIO_LAYOUT_QUAD, AUDIO_LAYOUT_5POINT1,
@@ -3650,6 +3669,7 @@ int main(void)
    RUN("recordentry", record_stereo_entry_case(2, AUDIO_LAYOUT_7POINT1));
    RUN("ac3",      ac3_bitstream_case());
    RUN("virtual",  virtual_surround_case());
+   RUN("fold",     pcm_fold_case());
    RUN("fold",     wide_fold_case());
    RUN("fold",     fold_case());
    RUN("ringfold", stereo_ring_fold_case(false, false, false));
