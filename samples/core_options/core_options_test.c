@@ -149,7 +149,9 @@ static void t_v2(void)
    v2_defs[0].category_key = "video";
    v2_defs[1].category_key = "unknown";
    v2_defs[2].category_key = "video";
-   write_conf("t_flag = \"enabled\"\n");
+   write_conf("t_flag = \"enabled\"\n"
+              "t_res = \"invalid\"\n"
+              "t_full = \"\"\n");
    fail_allocation(0);
 
    opt = core_option_manager_new(CONF_PATH, NULL, &v2_opts, true);

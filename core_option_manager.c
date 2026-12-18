@@ -796,6 +796,17 @@ static bool core_option_manager_copy_key_desc(struct core_option *option,
    return true;
 }
 
+/* A missing or unrecognized config value leaves the default intact. */
+static void core_option_manager_apply_config(core_option_manager_t *opt,
+      size_t idx, config_file_t *config_src)
+{
+   struct core_option *option = &opt->opts[idx];
+   struct config_entry_list *entry = config_get_entry(
+         config_src ? config_src : opt->conf, option->key);
+   if (entry)
+      core_option_manager_get_val_idx(opt, idx, entry->value, &option->index);
+}
+
 /* Parses a single legacy core options interface
  * variable, extracting all present core_option
  * information. @val_hashes has room for every value
@@ -810,8 +821,6 @@ static bool core_option_manager_parse_variable(
    size_t desc_len            = 0;
    const char *val_start      = NULL;
    struct core_option *option = (struct core_option*)&opt->opts[idx];
-   struct config_entry_list
-         *entry               = NULL;
 
    /* All options are visible by default */
    option->visible            = true;
@@ -841,32 +850,7 @@ static bool core_option_manager_parse_variable(
    option->default_index = 0;
    option->index         = 0;
 
-   if (config_src)
-      entry              = config_get_entry(config_src, option->key);
-   else
-      entry              = config_get_entry(opt->conf,  option->key);
-
-   /* Set current config value */
-   if (entry && entry->value && *entry->value)
-   {
-      uint32_t entry_value_hash = core_option_manager_hash_string(entry->value);
-
-      for (i = 0; i < option->vals->size; i++)
-      {
-         if (     val_hashes[i] == entry_value_hash
-               && string_is_equal(option->vals->elems[i].data, entry->value))
-         {
-            option->index = i;
-            break;
-         }
-      }
-   }
-
-   /* Legacy core option interface has no concept
-    * of categories */
-   option->desc_categorized = NULL;
-   option->info_categorized = NULL;
-
+   core_option_manager_apply_config(opt, idx, config_src);
    return true;
 }
 
@@ -1032,8 +1016,6 @@ static bool core_option_manager_parse_option(
    uint16_t label_sizes[RETRO_NUM_CORE_OPTION_VALUES_MAX];
    size_t bytes = 0;
    char *data;
-   struct config_entry_list
-         *entry               = NULL;
    size_t num_vals            = 0;
    struct core_option *option = (struct core_option*)&opt->opts[idx];
    const char *key            = option_def->key;
@@ -1087,9 +1069,6 @@ static bool core_option_manager_parse_option(
             strlen(option_def->desc)))
       return false;
 
-   if ((num_vals = core_option_manager_def_num_values(values)) < 1)
-      return false;
-
    /* Size the block while hashing. Cache common lengths separately
     * from pointers to avoid padding. UINT16_MAX means remeasure on
     * copy, so the cache imposes no limit on core strings. */
@@ -1099,8 +1078,9 @@ static bool core_option_manager_parse_option(
    option->default_index = 0;
    option->index         = 0;
 
-   /* Extract value/label pairs */
-   for (i = 0; i < num_vals; i++)
+   /* Count the values during extraction instead of walking them again. */
+   for (i = 0; i < RETRO_NUM_CORE_OPTION_VALUES_MAX
+         && values[i].value && *values[i].value; i++)
    {
       const char *value       = values[i].value;
       const char *display     = core_option_manager_parse_value_label(
@@ -1135,7 +1115,8 @@ static bool core_option_manager_parse_option(
       }
    }
 
-   if (!(option->vals = string_list_new_packed(num_vals, bytes, &data)))
+   num_vals = i;
+   if (!num_vals || !(option->vals = string_list_new_packed(num_vals, bytes, &data)))
       return false;
    for (i = 0; i < num_vals; i++)
    {
@@ -1160,27 +1141,7 @@ static bool core_option_manager_parse_option(
          elem->attr.str = displays[i] ? displays[i] : elem->data;
    }
 
-   if (config_src)
-      entry              = config_get_entry(config_src, option->key);
-   else
-      entry              = config_get_entry(opt->conf,  option->key);
-
-   /* Set current config value */
-   if (entry && entry->value && *entry->value)
-   {
-      uint32_t entry_value_hash = core_option_manager_hash_string(entry->value);
-
-      for (i = 0; i < option->vals->size; i++)
-      {
-         if (     val_hashes[i] == entry_value_hash
-               && string_is_equal(option->vals->elems[i].data, entry->value))
-         {
-            option->index = i;
-            break;
-         }
-      }
-   }
-
+   core_option_manager_apply_config(opt, idx, config_src);
    return true;
 }
 
