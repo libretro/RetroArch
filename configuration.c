@@ -352,6 +352,7 @@ enum menu_driver_enum
 enum record_driver_enum
 {
    RECORD_FFMPEG            = MENU_NULL + 1,
+   RECORD_MEDIACODEC,
    RECORD_WAV,
    RECORD_NULL
 };
@@ -677,7 +678,9 @@ static const enum audio_resampler_driver_enum AUDIO_DEFAULT_RESAMPLER_DRIVER = A
 static const enum audio_resampler_driver_enum AUDIO_DEFAULT_RESAMPLER_DRIVER = AUDIO_RESAMPLER_SINC;
 #endif
 
-#if defined(HAVE_FFMPEG)
+#if defined(__ANDROID__) && defined(HAVE_RECORD_MEDIACODEC)
+static const enum record_driver_enum RECORD_DEFAULT_DRIVER = RECORD_MEDIACODEC;
+#elif defined(HAVE_FFMPEG)
 static const enum record_driver_enum RECORD_DEFAULT_DRIVER = RECORD_FFMPEG;
 #else
 static const enum record_driver_enum RECORD_DEFAULT_DRIVER = RECORD_WAV;
@@ -1544,6 +1547,8 @@ const char *config_get_default_record(void)
    {
       case RECORD_FFMPEG:
          return "ffmpeg";
+      case RECORD_MEDIACODEC:
+         return "mediacodec";
       case RECORD_WAV:
          return "wav";
       case RECORD_NULL:
