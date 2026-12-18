@@ -420,7 +420,7 @@ static void build_luts(rmpeg1_video_t *v)
    /* B.14 spells (run 0, level 1) as 1 instead of 11 for the first
     * coefficient. All codes starting with 0, including long codes
     * handled by the fallback scan, are identical. */
-   memcpy(v->lut[RM_VLC_DCT_FIRST], v->lut[RM_VLC_DCT_NEXT],
+   memmove(v->lut[RM_VLC_DCT_FIRST], v->lut[RM_VLC_DCT_NEXT],
          sizeof(v->lut[RM_VLC_DCT_FIRST]) / 2);
    for (prefix = RMPEG1_LUT_SIZE / 2; prefix < RMPEG1_LUT_SIZE; prefix++)
    {
