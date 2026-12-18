@@ -26,6 +26,7 @@
 #include <lists/string_list.h>
 
 #include "audio/audio_driver.h"
+#include "configuration.h"
 
 extern audio_driver_t audio_xa;
 extern void fail_nth_submit(unsigned n);
@@ -426,6 +427,30 @@ int main(void)
          puts("  [skip] no named endpoint");
       if (devices)
          d->device_list_free(NULL, devices);
+   }
+   config_get_ptr()->uints.audio_format_negotiation = AUDIO_FORMAT_NEGOTIATION_FLOAT;
+   xa = d->init(NULL, RATE, 33, &new_rate);
+   check(xa && d->use_float(xa), "open a floating-point PCM stream");
+   if (xa)
+   {
+      void *region = NULL;
+      size_t capacity = d->buffer_size(xa);
+      size_t got = d->write_begin(xa, capacity, &region);
+      check(capacity == total / sizeof(int16_t) * sizeof(float),
+            "float and int16 rings hold the same number of stereo frames");
+      check(region && got == capacity, "lend the full float ring");
+      if (region && got == capacity)
+      {
+         memset(region, 0, got);
+         expect_submitted_audio(region, got, got / 16);
+         check(d->write_end(xa, got) == (ssize_t)got && submitted_audio_matches(),
+               "float PCM reaches all sixteen source buffers directly");
+         check(d->wait_writable(xa, capacity / 2) >= capacity / 2,
+               "playback releases the submitted float buffers");
+      }
+      else if (region)
+         d->write_end(xa, 0);
+      d->free(xa);
    }
    printf("\n%s\n", failures ? "FAILURES" : "all passed");
    return failures ? 1 : 0;
