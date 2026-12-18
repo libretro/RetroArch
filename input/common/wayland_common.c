@@ -23,6 +23,7 @@
 
 #include <fcntl.h>
 #include <errno.h>
+#include <signal.h>
 #include <sys/mman.h>
 #include <poll.h>
 #include <unistd.h>
@@ -126,6 +127,7 @@ static void wl_keyboard_handle_key(void *data,
    int value                  = 1;
    gfx_ctx_wayland_data_t *wl = (gfx_ctx_wayland_data_t*)data;
    uint32_t keysym            = key;
+   wl->clipboard_serial = serial;
 
    wl_input_event_seen(wl);
 
@@ -364,6 +366,7 @@ static void wl_pointer_handle_button(void *data,
       uint32_t state)
 {
    gfx_ctx_wayland_data_t *wl = (gfx_ctx_wayland_data_t*)data;
+   wl->clipboard_serial = serial;
 
    wl_input_event_seen(wl);
 
@@ -581,6 +584,7 @@ static void wl_touch_handle_down(void *data,
 {
    int i;
    gfx_ctx_wayland_data_t *wl = (gfx_ctx_wayland_data_t*)data;
+   wl->clipboard_serial = serial;
 
    if (!wl_takes_pointer(wl, surface))
       return;
@@ -1068,6 +1072,100 @@ static void wl_output_handle_scale(void *data,
    oi->scale         = factor;
 }
 
+static gfx_ctx_wayland_data_t *clipboard_wl;
+
+bool wayland_clipboard_active(void)
+{
+   return clipboard_wl != NULL;
+}
+
+static void wayland_clipboard_clear_offer(gfx_ctx_wayland_data_t *wl)
+{
+   if (wl->clipboard_offer)
+   {
+      wl_data_offer_destroy(wl->clipboard_offer->offer);
+      free(wl->clipboard_offer);
+      wl->clipboard_offer = NULL;
+   }
+}
+
+static void clipboard_cancel(void *data, struct wl_data_source *source)
+{
+   gfx_ctx_wayland_data_t *wl = (gfx_ctx_wayland_data_t*)data;
+   wl_data_source_destroy(source);
+   wl->clipboard_source = NULL;
+   free(wl->clipboard_text);
+   wl->clipboard_text = NULL;
+}
+
+void wayland_clipboard_destroy(gfx_ctx_wayland_data_t *wl)
+{
+   if (clipboard_wl == wl)
+      clipboard_wl = NULL;
+   wayland_clipboard_clear_offer(wl);
+   if (wl->clipboard_source)
+      clipboard_cancel(wl, wl->clipboard_source);
+}
+
+static void clipboard_target(void *data, struct wl_data_source *source,
+      const char *mime) { }
+
+static void clipboard_send(void *data, struct wl_data_source *source,
+      const char *mime, int32_t fd)
+{
+   gfx_ctx_wayland_data_t *wl = (gfx_ctx_wayland_data_t*)data;
+   sigset_t mask, oldmask, pending;
+   struct timespec zero = {0, 0};
+   int flags = fcntl(fd, F_GETFL);
+   /* Menu text fits in a single atomic pipe write. Never stall the display
+    * thread or terminate the process if the receiver closes early. */
+   sigemptyset(&mask);
+   sigaddset(&mask, SIGPIPE);
+   if (flags >= 0 && fcntl(fd, F_SETFL, flags | O_NONBLOCK) == 0 &&
+         sigprocmask(SIG_BLOCK, &mask, &oldmask) == 0)
+   {
+      ssize_t n;
+      sigpending(&pending);
+      do
+         n = write(fd, wl->clipboard_text, strlen(wl->clipboard_text));
+      while (n < 0 && errno == EINTR);
+      if (n < 0 && errno == EPIPE && !sigismember(&pending, SIGPIPE))
+         sigtimedwait(&mask, NULL, &zero);
+      sigprocmask(SIG_SETMASK, &oldmask, NULL);
+   }
+   close(fd);
+}
+
+static const struct wl_data_source_listener clipboard_listener = {
+   clipboard_target, clipboard_send, clipboard_cancel
+};
+
+bool wayland_clipboard_set(const char *text)
+{
+   gfx_ctx_wayland_data_t *wl = clipboard_wl;
+   struct wl_data_source *source;
+   char *copy;
+   if (!wl || !wl->clipboard_serial || !text || strlen(text) > PIPE_BUF)
+      return false;
+   if (!(copy = strdup(text)))
+      return false;
+   source = wl_data_device_manager_create_data_source(wl->data_device_manager);
+   if (!source)
+   {
+      free(copy);
+      return false;
+   }
+   wl_data_source_add_listener(source, &clipboard_listener, wl);
+   wl_data_source_offer(source, TEXT_MIME);
+   wl_data_source_offer(source, "text/plain");
+   wl_data_device_set_selection(wl->data_device, source, wl->clipboard_serial);
+   if (wl->clipboard_source)
+      clipboard_cancel(wl, wl->clipboard_source);
+   wl->clipboard_source = source;
+   wl->clipboard_text = copy;
+   return true;
+}
+
 static bool wl_setup_data_device(gfx_ctx_wayland_data_t *wl)
 {
    if (!wl->data_device && wl->data_device_manager && wl->seat)
@@ -1076,6 +1174,7 @@ static bool wl_setup_data_device(gfx_ctx_wayland_data_t *wl)
             wl->data_device_manager, wl->seat);
       if (wl->data_device)
       {
+         clipboard_wl = wl;
          wl_data_device_add_listener(wl->data_device,
                &data_device_listener, wl);
          return true;
@@ -1288,11 +1387,12 @@ static int wl_ioready(int fd, int flags, int timeoutMS)
  * doubling, so the bytes land where the caller gets them; a stall,
  * an error or a failed growth ends it with what has arrived. Returns
  * NULL with *len 0 when nothing did. */
-static void *wl_read_pipe_all(int fd, size_t *len, bool null_terminate)
+static void *wl_read_pipe_all(int fd, size_t *len, bool null_terminate, bool require_eof)
 {
    char  *buf = NULL;
    size_t cap = 0;
    size_t pos = 0;
+   bool eof = false;
 
    for (;;)
    {
@@ -1307,7 +1407,7 @@ static void *wl_read_pipe_all(int fd, size_t *len, bool null_terminate)
          buf         = nbuf;
          cap         = ncap;
       }
-      if (wl_ioready(fd, IOR_READ, PIPE_MS_TIMEOUT) <= 0)
+      if (wl_ioready(fd, IOR_READ, require_eof ? 500 : PIPE_MS_TIMEOUT) <= 0)
          break;
       if ((got = read(fd, buf + pos, cap - pos - 1)) < 0)
       {
@@ -1316,11 +1416,14 @@ static void *wl_read_pipe_all(int fd, size_t *len, bool null_terminate)
          break;
       }
       if (!got)
+      {
+         eof = true;
          break;
+      }
       pos += (size_t)got;
    }
 
-   if (!pos)
+   if (require_eof ? !eof : !pos)
    {
       free(buf);
       *len = 0;
@@ -1334,7 +1437,7 @@ static void *wl_read_pipe_all(int fd, size_t *len, bool null_terminate)
 
 static void *wayland_data_offer_receive(
       struct wl_display *display, struct wl_data_offer *offer,
-      size_t *length, const char* mime_type, bool null_terminate)
+      size_t *length, const char* mime_type, bool null_terminate, bool require_eof)
 {
    int pipefd[2];
    void *buffer = NULL;
@@ -1349,11 +1452,14 @@ static void *wayland_data_offer_receive(
       wl_data_offer_receive(offer, mime_type, pipefd[1]);
 
       /* Wait for sending client to transfer */
-      wl_display_roundtrip(display);
+      if (require_eof)
+         wl_display_flush(display);
+      else
+         wl_display_roundtrip(display);
 
       close(pipefd[1]);
 
-      buffer = wl_read_pipe_all(pipefd[0], length, null_terminate);
+      buffer = wl_read_pipe_all(pipefd[0], length, null_terminate, require_eof);
       close(pipefd[0]);
    }
    return buffer;
@@ -1464,7 +1570,7 @@ static void wl_data_device_handle_drop(void *data,
    offer_data->dropped        = true;
    if (offer_data->accepted_mime)
       buffer = (char*)wayland_data_offer_receive(
-            wl->input.dpy, offer_data->offer, &_len, offer_data->accepted_mime, true);
+            wl->input.dpy, offer_data->offer, &_len, offer_data->accepted_mime, true, false);
 
    wl->current_drag_offer = NULL;
    if (offer_data->accepted_mime && wl_data_offer_get_version(offer_data->offer)
@@ -1492,7 +1598,27 @@ static void wl_data_device_handle_drop(void *data,
 }
 
 static void wl_data_device_handle_selection(void *data,
-      struct wl_data_device *data_device, struct wl_data_offer *offer) { }
+      struct wl_data_device *data_device, struct wl_data_offer *offer)
+{
+   gfx_ctx_wayland_data_t *wl = (gfx_ctx_wayland_data_t*)data;
+   wayland_clipboard_clear_offer(wl);
+   if (offer)
+      wl->clipboard_offer = wl_data_offer_get_user_data(offer);
+}
+
+char *wayland_clipboard_get(void)
+{
+   gfx_ctx_wayland_data_t *wl = clipboard_wl;
+   size_t len;
+   if (!wl)
+      return NULL;
+   if (wl->clipboard_source)
+      return strdup(wl->clipboard_text);
+   if (!wl->clipboard_offer || !wl->clipboard_offer->text_mime)
+      return NULL;
+   return (char*)wayland_data_offer_receive(wl->input.dpy, wl->clipboard_offer->offer,
+         &len, wl->clipboard_offer->text_mime, true, true);
+}
 
 static void wl_data_offer_handle_offer(void *data, struct wl_data_offer *offer,
       const char *mime_type)
@@ -1502,12 +1628,10 @@ static void wl_data_offer_handle_offer(void *data, struct wl_data_offer *offer,
 
    if (string_is_equal(mime_type, FILE_MIME))
       offer_data->is_file_mime_type = true;
-#ifdef HAVE_MENU
-   else if (string_is_equal(mime_type, "text/plain;charset=utf-8"))
-      offer_data->text_mime = "text/plain;charset=utf-8";
+   else if (string_is_equal(mime_type, TEXT_MIME))
+      offer_data->text_mime = TEXT_MIME;
    else if (!offer_data->text_mime && string_is_equal(mime_type, "text/plain"))
       offer_data->text_mime = "text/plain";
-#endif
 }
 
 static void wl_data_offer_handle_source_actions(void *data,

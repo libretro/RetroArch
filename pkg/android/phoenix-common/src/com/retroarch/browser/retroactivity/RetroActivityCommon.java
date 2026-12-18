@@ -82,6 +82,22 @@ import java.util.Locale;
  */
 public class RetroActivityCommon extends NativeActivity
 {
+   @SuppressWarnings("deprecation")
+   private android.text.ClipboardManager clipboard;
+
+   @SuppressWarnings("deprecation")
+   public byte[] readClipboardText() throws java.io.UnsupportedEncodingException
+   {
+      CharSequence text = clipboard.getText();
+      return text == null ? null : text.toString().getBytes("UTF-8");
+   }
+
+   @SuppressWarnings("deprecation")
+   public void writeClipboardText(byte[] text) throws java.io.UnsupportedEncodingException
+   {
+      clipboard.setText(new String(text, "UTF-8"));
+   }
+
   static {
     System.loadLibrary("retroarch-activity");
   }
@@ -258,6 +274,7 @@ public class RetroActivityCommon extends NativeActivity
     setVolumeControlStream(AudioManager.STREAM_MUSIC);
 
     PlayCoreManager.getInstance().onCreate(this);
+    clipboard = (android.text.ClipboardManager)getSystemService(CLIPBOARD_SERVICE);
     super.onCreate(savedInstanceState);
     if (Build.VERSION.SDK_INT >= 17)
       secondDisplay = new SecondDisplayController(this);

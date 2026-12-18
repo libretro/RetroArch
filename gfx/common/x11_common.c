@@ -124,6 +124,179 @@ retro_atomic_int_t g_x11_key_window_gens[RETRO_VIDEO_VIEWS_MAX];
 Display *g_x11_dpy                          = NULL;
 unsigned g_x11_screen                       = 0;
 Window   g_x11_win                          = None;
+static char *x11_clipboard_text;
+
+bool x11_clipboard_active(void)
+{
+   return g_x11_dpy && g_x11_win;
+}
+
+bool x11_clipboard_set(const char *text)
+{
+   Atom selection = XInternAtom(g_x11_dpy, "CLIPBOARD", False);
+   char *copy;
+   /* One property per transfer. Leave ownership alone for larger values. */
+   if (!text || strlen(text) > (size_t)(XMaxRequestSize(g_x11_dpy) - 8) * 4)
+      return false;
+   if (!(copy = strdup(text)))
+      return false;
+   XSetSelectionOwner(g_x11_dpy, selection, g_x11_win, CurrentTime);
+   if (XGetSelectionOwner(g_x11_dpy, selection) != g_x11_win)
+   {
+      free(copy);
+      return false;
+   }
+   free(x11_clipboard_text);
+   x11_clipboard_text = copy;
+   return true;
+}
+
+/* ICCCM STRING is ISO-8859-1. Advertise it when every character fits. */
+static char *x11_clipboard_latin1(const char *text)
+{
+   const unsigned char *src = (const unsigned char*)text;
+   char *result = (char*)malloc(strlen(text) + 1);
+   char *dst = result;
+   if (!result)
+      return NULL;
+   while (*src)
+   {
+      if (*src < 128)
+         *dst++ = *src++;
+      else if ((*src == 0xc2 || *src == 0xc3) && (src[1] & 0xc0) == 0x80)
+      {
+         *dst++ = ((*src & 3) << 6) | (src[1] & 63);
+         src += 2;
+      }
+      else
+      {
+         free(result);
+         return NULL;
+      }
+   }
+   *dst = 0;
+   return result;
+}
+
+static void x11_clipboard_request(XSelectionRequestEvent *request)
+{
+   XEvent reply = {0};
+   Atom targets = XInternAtom(g_x11_dpy, "TARGETS", False);
+   Atom utf8 = XInternAtom(g_x11_dpy, "UTF8_STRING", False);
+   Atom prop = request->property ? request->property : request->target;
+   reply.xselection.type = SelectionNotify;
+   reply.xselection.selection = request->selection;
+   reply.xselection.requestor = request->requestor;
+   reply.xselection.time = request->time;
+   reply.xselection.target = request->target;
+   if (x11_clipboard_text && request->selection == XInternAtom(g_x11_dpy, "CLIPBOARD", False))
+   {
+      if (request->target == targets)
+      {
+         char *latin1 = x11_clipboard_latin1(x11_clipboard_text);
+         Atom types[3] = {targets, utf8, XA_STRING};
+         XChangeProperty(g_x11_dpy, request->requestor, prop, XA_ATOM,
+               32, PropModeReplace, (unsigned char*)types, latin1 ? 3 : 2);
+         free(latin1);
+         reply.xselection.property = prop;
+      }
+      else if (request->target == XA_STRING)
+      {
+         char *latin1 = x11_clipboard_latin1(x11_clipboard_text);
+         if (latin1)
+         {
+            XChangeProperty(g_x11_dpy, request->requestor, prop, XA_STRING, 8,
+                  PropModeReplace, (unsigned char*)latin1, strlen(latin1));
+            reply.xselection.property = prop;
+            free(latin1);
+         }
+      }
+      else if (request->target == utf8)
+      {
+         XChangeProperty(g_x11_dpy, request->requestor, prop, utf8, 8,
+               PropModeReplace, (unsigned char*)x11_clipboard_text, strlen(x11_clipboard_text));
+         reply.xselection.property = prop;
+      }
+   }
+   XSendEvent(g_x11_dpy, request->requestor, False, 0, &reply);
+   XFlush(g_x11_dpy);
+}
+
+static Bool x11_clipboard_notify(Display *dpy, XEvent *event, XPointer arg)
+{
+   return event->type == SelectionNotify && event->xselection.requestor == *(Window*)arg;
+}
+
+char *x11_clipboard_get(void)
+{
+   Atom selection = XInternAtom(g_x11_dpy, "CLIPBOARD", False);
+   Window owner = XGetSelectionOwner(g_x11_dpy, selection);
+   Atom utf8 = XInternAtom(g_x11_dpy, "UTF8_STRING", False);
+   Atom target = utf8;
+   Window window;
+   XEvent event;
+   char *result = NULL;
+   retro_time_t deadline;
+   if (!owner)
+      return NULL;
+   if (owner == g_x11_win)
+      return x11_clipboard_text ? strdup(x11_clipboard_text) : NULL;
+   window = XCreateSimpleWindow(g_x11_dpy, DefaultRootWindow(g_x11_dpy),
+         0, 0, 1, 1, 0, 0, 0);
+   XConvertSelection(g_x11_dpy, selection, utf8, selection, window, CurrentTime);
+   XFlush(g_x11_dpy);
+   deadline = cpu_features_get_time_usec() + 500000;
+   while (cpu_features_get_time_usec() < deadline)
+   {
+      struct pollfd fd = {ConnectionNumber(g_x11_dpy), POLLIN, 0};
+      if (XCheckIfEvent(g_x11_dpy, &event, x11_clipboard_notify, (XPointer)&window))
+      {
+         Atom type;
+         int format;
+         unsigned long len, extra;
+         unsigned char *data = NULL;
+         if (!event.xselection.property && target == utf8)
+         {
+            target = XA_STRING;
+            XConvertSelection(g_x11_dpy, selection, target, selection, window, CurrentTime);
+            XFlush(g_x11_dpy);
+            continue;
+         }
+         if (event.xselection.property == selection &&
+               XGetWindowProperty(g_x11_dpy, window, selection, 0, 4*1024*1024,
+                  True, target, &type, &format, &len, &extra, &data) == Success &&
+               type == target && format == 8 && !extra && data)
+         {
+            if (target == utf8)
+               result = strdup((char*)data);
+            else if ((result = (char*)malloc(2 * len + 1)) != NULL)
+            {
+               unsigned long i;
+               char *out = result;
+               for (i = 0; i < len && data[i]; i++)
+               {
+                  if (data[i] < 128)
+                     *out++ = data[i];
+                  else
+                  {
+                     *out++ = 0xc0 | (data[i] >> 6);
+                     *out++ = 0x80 | (data[i] & 63);
+                  }
+               }
+               *out = 0;
+            }
+         }
+         if (data)
+            XFree(data);
+         break;
+      }
+      if (poll(&fd, 1, 25) < 0 && errno != EINTR)
+         break;
+   }
+   XDestroyWindow(g_x11_dpy, window);
+   return result;
+}
+
 Colormap g_x11_cmap;
 
 /* TODO/FIXME - static globals */
@@ -2282,6 +2455,9 @@ bool x11_alive(void *data)
 
       switch (event.type)
       {
+         case SelectionRequest:
+            x11_clipboard_request(&event.xselectionrequest);
+            break;
          case ClientMessage:
             if (        event.xclient.window    == g_x11_win &&
                   (Atom)event.xclient.data.l[0] == g_x11_quit_atom)
@@ -2653,6 +2829,8 @@ void x11_window_destroy(bool fullscreen)
       XUnmapWindow(g_x11_dpy, g_x11_win);
    if (!fullscreen)
       XDestroyWindow(g_x11_dpy, g_x11_win);
+   free(x11_clipboard_text);
+   x11_clipboard_text = NULL;
    g_x11_win = None;
    retro_atomic_store_relaxed_int(&g_x11_size, 0);
    retro_atomic_store_relaxed_int(&g_x11_focused, 0);

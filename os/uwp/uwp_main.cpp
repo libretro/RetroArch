@@ -54,6 +54,8 @@
 #include "../../gfx/video_defines.h"
 #include "uwp_func.h"
 #include "uwp_async.h"
+#include "../../frontend/clipboard.h"
+#include <winrt/Windows.ApplicationModel.DataTransfer.h>
 #include <compat/strl.h>
 
 using namespace RetroArchUWP;
@@ -1273,4 +1275,35 @@ extern "C" {
       }
       return "Unknown";
    }
+}
+
+char *frontend_clipboard_get_text(void)
+{
+   using namespace winrt::Windows::ApplicationModel::DataTransfer;
+   try
+   {
+      auto view = Clipboard::GetContent();
+      if (view.Contains(StandardDataFormats::Text()))
+      {
+         auto value = RunAsync<winrt::hstring>([&view]() { return view.GetTextAsync(); });
+         return _strdup(winrt::to_string(value).c_str());
+      }
+   }
+   catch (...) { }
+   return nullptr;
+}
+
+bool frontend_clipboard_set_text(const char *text)
+{
+   using namespace winrt::Windows::ApplicationModel::DataTransfer;
+   if (!text)
+      return false;
+   try
+   {
+      DataPackage data;
+      data.SetText(winrt::to_hstring(text));
+      Clipboard::SetContent(data);
+      return true;
+   }
+   catch (...) { return false; }
 }

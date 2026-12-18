@@ -5350,3 +5350,85 @@ frontend_ctx_driver_t frontend_ctx_unix = {
    NULL                          /* root_in_drive_list  */
 #endif
 };
+
+#ifdef ANDROID
+#include "../clipboard.h"
+
+/* Exchange byte arrays so JNI modified UTF-8 cannot corrupt supplementary
+ * characters. A local frame also bounds references on the native thread. */
+static bool android_clipboard_transfer(const char *input, char **output)
+{
+   struct android_app *app = g_android;
+   JNIEnv *env;
+   jobject activity;
+   jclass cls;
+   jmethodID method;
+   jbyteArray bytes;
+   bool ok = false;
+
+   if (!app || !app->activity || !(env = jni_thread_getenv()))
+      return false;
+   if ((*env)->PushLocalFrame(env, 4) < 0)
+   {
+      (*env)->ExceptionClear(env);
+      return false;
+   }
+   activity = app->activity->clazz;
+   cls = (*env)->GetObjectClass(env, activity);
+   if (!cls)
+      goto done;
+   if (input)
+   {
+      size_t len = strlen(input);
+      if (len > INT32_MAX)
+         goto done;
+      method = (*env)->GetMethodID(env, cls, "writeClipboardText", "([B)V");
+      if (!method || !(bytes = (*env)->NewByteArray(env, (jsize)len)))
+         goto done;
+      (*env)->SetByteArrayRegion(env, bytes, 0, (jsize)len, (const jbyte*)input);
+      if (!(*env)->ExceptionCheck(env))
+         (*env)->CallVoidMethod(env, activity, method, bytes);
+      ok = true;
+   }
+   else
+   {
+      jsize len;
+      method = (*env)->GetMethodID(env, cls, "readClipboardText", "()[B");
+      if (!method)
+         goto done;
+      bytes = (jbyteArray)(*env)->CallObjectMethod(env, activity, method);
+      if (!bytes || (*env)->ExceptionCheck(env))
+         goto done;
+      len = (*env)->GetArrayLength(env, bytes);
+      if (!(*output = (char*)malloc((size_t)len + 1)))
+         goto done;
+      (*env)->GetByteArrayRegion(env, bytes, 0, len, (jbyte*)*output);
+      (*output)[len] = 0;
+      ok = true;
+   }
+done:
+   if ((*env)->ExceptionCheck(env))
+   {
+      (*env)->ExceptionClear(env);
+      ok = false;
+   }
+   (*env)->PopLocalFrame(env, NULL);
+   return ok;
+}
+
+char *frontend_clipboard_get_text(void)
+{
+   char *result = NULL;
+   if (!android_clipboard_transfer(NULL, &result))
+   {
+      free(result);
+      return NULL;
+   }
+   return result;
+}
+
+bool frontend_clipboard_set_text(const char *text)
+{
+   return text && android_clipboard_transfer(text, NULL);
+}
+#endif

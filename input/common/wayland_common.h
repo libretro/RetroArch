@@ -369,6 +369,10 @@ typedef struct gfx_ctx_wayland_data
 #endif
 #endif
    data_offer_ctx *current_drag_offer;
+   data_offer_ctx *clipboard_offer;
+   struct wl_data_source *clipboard_source;
+   char *clipboard_text;
+   uint32_t clipboard_serial;
 #ifdef HAVE_LIBDECOR_H
    struct libdecor *libdecor_context;
    struct libdecor_frame *libdecor_frame;
@@ -546,6 +550,7 @@ extern const struct wl_registry_listener registry_listener;
 
 extern const struct wl_buffer_listener shm_buffer_listener;
 
+void wayland_clipboard_destroy(gfx_ctx_wayland_data_t *wl);
 extern const struct wl_data_device_listener data_device_listener;
 
 extern const struct wl_data_offer_listener data_offer_listener;

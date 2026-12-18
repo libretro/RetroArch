@@ -1033,3 +1033,40 @@ frontend_ctx_driver_t frontend_ctx_darwin = {
    "darwin",                        /* ident               */
    NULL                             /* get_video_driver    */
 };
+
+#include "../clipboard.h"
+#if TARGET_OS_OSX
+#import <AppKit/NSPasteboard.h>
+#elif TARGET_OS_IPHONE && !TARGET_OS_TV
+#import <UIKit/UIPasteboard.h>
+#endif
+
+char *frontend_clipboard_get_text(void)
+{
+   NSString *value = nil;
+   const char *utf8;
+#if TARGET_OS_OSX
+   value = [[NSPasteboard generalPasteboard] stringForType:NSStringPboardType];
+#elif TARGET_OS_IPHONE && !TARGET_OS_TV
+   value = [UIPasteboard generalPasteboard].string;
+#endif
+   utf8 = [value UTF8String];
+   return utf8 ? strdup(utf8) : NULL;
+}
+
+bool frontend_clipboard_set_text(const char *text)
+{
+   NSString *value = text ? [NSString stringWithUTF8String:text] : nil;
+   if (!value)
+      return false;
+#if TARGET_OS_OSX
+   NSPasteboard *board = [NSPasteboard generalPasteboard];
+   [board declareTypes:[NSArray arrayWithObject:NSStringPboardType] owner:nil];
+   return [board setString:value forType:NSStringPboardType];
+#elif TARGET_OS_IPHONE && !TARGET_OS_TV
+   [UIPasteboard generalPasteboard].string = value;
+   return true;
+#else
+   return false;
+#endif
+}

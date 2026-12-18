@@ -572,6 +572,7 @@ void gfx_ctx_wl_destroy_resources_common(gfx_ctx_wayland_data_t *wl)
       wayland_seat_release(wl->seat);
    if (wl->xdg_shell)
       xdg_wm_base_destroy(wl->xdg_shell);
+   wayland_clipboard_destroy(wl);
    if (wl->data_device)
    {
       if (wl_data_device_get_version(wl->data_device)

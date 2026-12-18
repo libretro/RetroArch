@@ -611,3 +611,198 @@ bool frontend_driver_set_power_plan(bool on, bool idle_disable)
       return frontend->set_power_plan(on, idle_disable);
    return false;
 }
+
+#include "clipboard.h"
+
+#if defined(_WIN32) && !defined(_XBOX) && !defined(__WINRT__)
+#include <windows.h>
+#include <encodings/utf.h>
+
+/* Windows 95 has the ANSI code page converters, but may lack CP_UTF8. */
+static char *clipboard_wide_to_utf8(const wchar_t *wide, size_t units)
+{
+   size_t bytes;
+   char *utf8;
+   if (units > SIZE_MAX / 4 ||
+         !utf16_conv_utf8(NULL, &bytes, (const uint16_t*)wide, units))
+      return NULL;
+   if (!(utf8 = (char*)malloc(bytes + 1)))
+      return NULL;
+   utf16_conv_utf8((uint8_t*)utf8, &bytes, (const uint16_t*)wide, units);
+   utf8[bytes] = 0;
+   return utf8;
+}
+
+static char *clipboard_ansi_to_utf8(const char *ansi)
+{
+   int units = MultiByteToWideChar(CP_ACP, 0, ansi, -1, NULL, 0);
+   wchar_t *wide;
+   char *utf8 = NULL;
+   if (units <= 0 || !(wide = (wchar_t*)calloc(units, sizeof(*wide))))
+      return NULL;
+   if (MultiByteToWideChar(CP_ACP, 0, ansi, -1, wide, units))
+      utf8 = clipboard_wide_to_utf8(wide, units - 1);
+   free(wide);
+   return utf8;
+}
+
+char *frontend_clipboard_get_text(void)
+{
+   UINT format = IsClipboardFormatAvailable(CF_UNICODETEXT)
+      ? CF_UNICODETEXT : CF_TEXT;
+   HANDLE handle;
+   void *data;
+   char *result = NULL;
+   if (!OpenClipboard(NULL))
+      return NULL;
+   handle = GetClipboardData(format);
+   if (handle && (data = GlobalLock(handle)) != NULL)
+   {
+      size_t size = GlobalSize(handle);
+      if (format == CF_UNICODETEXT)
+      {
+         size_t i;
+         const wchar_t *wide = (const wchar_t*)data;
+         for (i = 0; i < size / sizeof(*wide); i++)
+            if (!wide[i])
+            {
+               result = clipboard_wide_to_utf8(wide, i);
+               break;
+            }
+      }
+      else if (memchr(data, 0, size))
+         result = clipboard_ansi_to_utf8((const char*)data);
+      GlobalUnlock(handle);
+   }
+   CloseClipboard();
+   return result;
+}
+
+bool frontend_clipboard_set_text(const char *text)
+{
+   HWND owner = GetActiveWindow();
+   UINT format = (GetVersion() & 0x80000000UL) ? CF_TEXT : CF_UNICODETEXT;
+   wchar_t *wide;
+   size_t units, bytes;
+   void *converted;
+   size_t size;
+   HGLOBAL handle;
+   void *data;
+   bool ok = false;
+
+   if (!owner)
+   {
+      DWORD pid = 0;
+      owner = GetForegroundWindow();
+      if (!owner || !GetWindowThreadProcessId(owner, &pid) || pid != GetCurrentProcessId())
+         return false;
+   }
+   if (!text || (bytes = strlen(text)) >= SIZE_MAX / sizeof(*wide))
+      return false;
+   wide = (wchar_t*)malloc((bytes + 1) * sizeof(*wide));
+   if (!wide)
+      return false;
+   units = utf8_conv_utf16((uint16_t*)wide, bytes + 1, text, bytes + 1);
+   if (!units || wide[units - 1])
+   {
+      free(wide);
+      return false;
+   }
+   size = units * sizeof(*wide);
+   converted = wide;
+   if (format == CF_TEXT)
+   {
+      int count = WideCharToMultiByte(CP_ACP, 0, wide, -1, NULL, 0, NULL, NULL);
+      converted = count ? malloc(count) : NULL;
+      if (converted && !WideCharToMultiByte(CP_ACP, 0, wide, -1,
+               (char*)converted, count, NULL, NULL))
+      {
+         free(converted);
+         converted = NULL;
+      }
+      free(wide);
+      if (!converted)
+         return false;
+      size = count;
+   }
+   handle = GlobalAlloc(GMEM_MOVEABLE, size);
+   if (handle && (data = GlobalLock(handle)) != NULL)
+   {
+      memcpy(data, converted, size);
+      GlobalUnlock(handle);
+      if (OpenClipboard(owner))
+      {
+         ok = EmptyClipboard() && SetClipboardData(format, handle);
+         CloseClipboard();
+      }
+   }
+   if (handle && !ok)
+      GlobalFree(handle);
+   free(converted);
+   return ok;
+}
+#elif defined(__WINRT__) || defined(ANDROID) || (defined(__APPLE__) && defined(__MACH__))
+/* Implemented in the native frontend. */
+#else
+#ifdef HAVE_WAYLAND
+bool wayland_clipboard_active(void);
+char *wayland_clipboard_get(void);
+bool wayland_clipboard_set(const char *text);
+#endif
+#ifdef HAVE_X11
+bool x11_clipboard_active(void);
+char *x11_clipboard_get(void);
+bool x11_clipboard_set(const char *text);
+#endif
+#ifdef HAVE_SDL3
+#include <SDL3/SDL.h>
+#elif defined(HAVE_SDL2)
+#include "SDL.h"
+#endif
+
+char *frontend_clipboard_get_text(void)
+{
+#if defined(HAVE_SDL3) || defined(HAVE_SDL2)
+   char *native;
+   char *result;
+#endif
+#ifdef HAVE_WAYLAND
+   if (wayland_clipboard_active())
+      return wayland_clipboard_get();
+#endif
+#ifdef HAVE_X11
+   if (x11_clipboard_active())
+      return x11_clipboard_get();
+#endif
+#if defined(HAVE_SDL3) || defined(HAVE_SDL2)
+   if (!SDL_HasClipboardText())
+      return NULL;
+   native = SDL_GetClipboardText();
+   result = native ? strdup(native) : NULL;
+   SDL_free(native);
+   return result;
+#else
+   return NULL;
+#endif
+}
+
+bool frontend_clipboard_set_text(const char *text)
+{
+#ifdef HAVE_WAYLAND
+   if (wayland_clipboard_active())
+      return wayland_clipboard_set(text);
+#endif
+#ifdef HAVE_X11
+   if (x11_clipboard_active())
+      return x11_clipboard_set(text);
+#endif
+#ifdef HAVE_SDL3
+   return text && SDL_SetClipboardText(text);
+#elif defined(HAVE_SDL2)
+   return text && SDL_SetClipboardText(text) == 0;
+#else
+   (void)text;
+   return false;
+#endif
+}
+#endif
