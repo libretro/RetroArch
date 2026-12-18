@@ -169,6 +169,7 @@ void gfx_dvd_player_target(gfx_thumbnail_t *t, struct gfx_media_target *target)
 
 static int pdf_page;
 void gfx_thumbnail_document_boundary(void *user, bool last) {}
+void gfx_thumbnail_leave_spread(gfx_thumbnail_t *thumbnail) { (void)thumbnail; }
 bool gfx_thumbnail_toggle_spread(void *user, const char *path) { return false; }
 bool gfx_thumbnail_scroll_spread(void *user, float rows) { return false; }
 void gfx_thumbnail_get_draw_dimensions(gfx_thumbnail_t *thumbnail,
@@ -2261,6 +2262,17 @@ static void windowed_statusbars(void)
    }
    test_settings.uints.media_player_statusbars = 0;
    test_settings.bools.video_fullscreen = false;
+   target.image = true;
+   test_menu.external_image_row = test_menu.selection_ptr + 1;
+   m->statusbars_activity = 3000;
+   menu_media_controls_update(m, &target, 640, 480, NULL, 3000);
+   CHECK(m->controls.external_image && m->controls.visible && !m->controls.statusbars_hidden);
+   menu_media_controls_update(m, &target, 640, 480, NULL, 3003000);
+   CHECK(m->controls.statusbars_hidden);
+   m->fullscreen = false;
+   menu_media_controls_update(m, NULL, 640, 480, NULL, 3003001);
+   CHECK(!m->controls.external_image && !test_menu.external_image_row);
+   m->fullscreen = true;
    test_settings.bools.media_player_statusbars_windowed_hide = false;
    m->statusbars_activity = 3000;
    menu_media_controls_update(m, NULL, 640, 480, NULL, 3000);

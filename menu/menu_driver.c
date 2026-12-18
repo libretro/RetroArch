@@ -405,6 +405,7 @@ static struct menu_state menu_driver_state = { 0 };
 static bool menu_pointer_outside_press;
 static char *menu_media_launch_path;
 static bool menu_media_launch_browsing;
+static bool menu_media_launch_external_image;
 static bool menu_media_launch_activate;
 static unsigned menu_media_launch_serial;
 static retro_atomic_int_t menu_media_startup = RETRO_ATOMIC_INT_INITIALIZER(0);
@@ -4749,6 +4750,8 @@ static void menu_open_image_texture(struct menu_state *menu, struct texture_imag
       runloop_msg_queue_push(msg, strlen(msg), 1, 180, true, NULL,
             MESSAGE_QUEUE_ICON_DEFAULT, MESSAGE_QUEUE_CATEGORY_ERROR);
    }
+   else
+      menu->external_image_row = menu->selection_ptr + 1;
 }
 #endif
 
@@ -5077,6 +5080,8 @@ bool menu_driver_drop_uri_list(char *list, int x, int y)
 
 static void menu_driver_drop_accept(bool accept)
 {
+   if (!accept)
+      menu_driver_state.external_image_row = 0;
 #ifdef RETRO_ATOMIC_HAS_PTR
    retro_atomic_store_release_int(&menu_drop_accept, accept ? 1 : 0);
    if (!accept)
@@ -10363,6 +10368,7 @@ static void menu_driver_media_launch_clear(void)
    free(menu_media_launch_path);
    menu_media_launch_path = NULL;
    menu_media_launch_browsing = false;
+   menu_media_launch_external_image = false;
 }
 
 bool menu_driver_media_can_open(const char *path)
@@ -10432,6 +10438,7 @@ static bool menu_driver_launch_open(const char *path, bool cover)
    free(menu_media_launch_path);
    menu_media_launch_path = copy;
    menu_media_launch_browsing = menu_media_launch_activate = false;
+   menu_media_launch_external_image = false;
    menu_media_launch_serial = menu_media_launch_serial >= 0x3fffffffU
       ? 1 : menu_media_launch_serial + 1;
    retro_atomic_store_release_int(&menu_media_startup,
@@ -10455,6 +10462,14 @@ bool menu_driver_media_open(const char *path)
       return menu_driver_launch_open(path, false);
 #endif
    return menu_driver_launch_open(path, true);
+}
+
+bool menu_driver_open_external_image(const char *path)
+{
+   if (!menu_driver_media_open(path))
+      return false;
+   menu_media_launch_external_image = true;
+   return true;
 }
 
 bool menu_driver_detect_core_open(const char *path)
@@ -10546,6 +10561,8 @@ static enum menu_action menu_driver_media_launch(struct menu_state *menu_st,
          menu_st->selection_ptr = i;
          if (menu_st->driver_ctx->navigation_set)
             menu_st->driver_ctx->navigation_set(menu_st->userdata, true);
+         if (menu_media_launch_external_image)
+            menu_st->external_image_row = i + 1;
          menu_driver_media_launch_clear();
          menu_media_launch_activate = true;
          return MENU_ACTION_OK;

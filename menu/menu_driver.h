@@ -612,6 +612,7 @@ struct menu_state
       size_t begin;
    } entries;
    size_t   selection_ptr;
+   size_t   external_image_row; /* One-based selection for the open pasted/dropped image. */
    size_t   contentless_core_ptr;
 
    /* Quick jumping indices with L/R.
@@ -992,6 +993,7 @@ void menu_driver_toggle(
 
 /* Queue a fullscreen file-browser launch; NULL cancels it. */
 bool menu_driver_media_open(const char *path);
+bool menu_driver_open_external_image(const char *path);
 /* Whether menu_driver_media_open() would take path; queues nothing. */
 bool menu_driver_media_can_open(const char *path);
 /* Queue content no single core claims: the menu opens on it in the file

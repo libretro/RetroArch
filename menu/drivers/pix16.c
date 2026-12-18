@@ -11766,7 +11766,8 @@ static bool pix16_media_frame(pix16_t *pix, video_frame_info_t *info, bool fulls
       pix16_media_quad(display, info->userdata, dims, 0, bar, 0.12f);
       pix16_media_quad(display, info->userdata, dims, (int)(h - bar), bar, 0.12f);
       if (pix->media_font)
-         gfx_display_draw_text(pix->media_font, view->title,
+         gfx_display_draw_text(pix->media_font, pix->media.view.external_image
+               ? msg_hash_to_str(MENU_ENUM_LABEL_VALUE_IMAGE) : view->title,
                (float)bar, bar * 0.8f, dims, 0xffffffffU,
                TEXT_ALIGN_LEFT, bar * 0.65f / pix->media_font->size,
                false, 0.0f, false);

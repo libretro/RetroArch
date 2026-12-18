@@ -262,7 +262,7 @@ void menu_media_controls_resume(menu_media_controls_t *media,
  * auto-hide their bars. Use the menu clock, never query a clock here. */
 static bool menu_media_statusbars_update(menu_media_controls_t *media,
       const gfx_media_target_t *target, const menu_input_pointer_t *pointer,
-      int64_t now)
+      int64_t now, bool external_image)
 {
    settings_t *settings = config_get_ptr();
    bool active = media->fullscreen || (target && target->user);
@@ -280,7 +280,7 @@ static bool menu_media_statusbars_update(menu_media_controls_t *media,
    if (valid) media->statusbars_pointer = pointer->pos;
    hidden = active && !media->settings_open && (mode == 2
       || (mode != 1 && (now - media->statusbars_activity >= 3000000
-            || (settings->bools.media_player_statusbars_windowed_hide
+            || (!external_image && settings->bools.media_player_statusbars_windowed_hide
                && !settings->bools.video_fullscreen))));
    if (hidden == media->controls.statusbars_hidden) return false;
    media->controls.statusbars_hidden = hidden;
@@ -297,10 +297,14 @@ bool menu_media_controls_update(menu_media_controls_t *media,
    bool old_tip = media->controls.mouse_tip;
    bool old_dragging = media->controls.dragging;
    int old_x = media->controls.last_x, old_y = media->controls.last_y;
+   struct menu_state *menu = menu_state_get_ptr();
    bool bars_hidden, bars_changed;
    menu_media_controls_resume(media, target, now);
    if (media->settings_open) return false;
-   bars_changed = menu_media_statusbars_update(media, target, pointer, now);
+   if (!media->fullscreen || menu->external_image_row != menu->selection_ptr + 1)
+      menu->external_image_row = 0;
+   bars_changed = menu_media_statusbars_update(media, target, pointer, now,
+         menu->external_image_row != 0);
    bars_hidden = media->controls.statusbars_hidden;
    if (!bars_hidden)
    {
@@ -386,6 +390,7 @@ bool menu_media_controls_update(menu_media_controls_t *media,
          media->settings_returning = false;
       }
    }
+   media->controls.external_image = menu->external_image_row != 0;
    media->controls.statusbars_hidden = bars_hidden;
    /* A picture's toolbar goes with its status bars: hidden bars leave
     * the picture the whole viewport. */

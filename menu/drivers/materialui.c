@@ -2766,6 +2766,8 @@ static const char *materialui_header_title(const materialui_handle_t *mui)
 {
    if (!(mui->flags & MUI_FLAG_SHOW_FULLSCREEN_THUMBNAILS))
       return mui->menu_title;
+   if (mui->media.view.external_image)
+      return msg_hash_to_str(MENU_ENUM_LABEL_VALUE_IMAGE);
    return *mui->browser_path ? materialui_browser_name(mui) : mui->fullscreen_thumbnail_label;
 }
 

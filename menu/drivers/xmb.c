@@ -9886,8 +9886,9 @@ XMB_NOINLINE static void xmb_draw_fullscreen_thumbnails(
       bool menu_ticker_smooth           = ((video_info->menu.flags & VIDEO_MENU_FLAG_TICKER_SMOOTH) ? true : false);
       enum gfx_animation_ticker_type menu_ticker_type
                                         = (enum gfx_animation_ticker_type)video_info->menu.ticker_type;
-      bool show_header                  = !xmb->media.view.statusbars_hidden
-         && *xmb->fullscreen_thumbnail_label;
+      const char *title = xmb->media.view.external_image
+         ? msg_hash_to_str(MENU_ENUM_LABEL_VALUE_IMAGE) : xmb->fullscreen_thumbnail_label;
+      bool show_header                  = !xmb->media.view.statusbars_hidden && *title;
       bool show_right_thumbnail         = false;
       bool show_left_thumbnail          = false;
 
@@ -10102,7 +10103,7 @@ XMB_NOINLINE static void xmb_draw_fullscreen_thumbnails(
             ticker_smooth.dst_str_width = &ticker_str_width;
             ticker_smooth.selected      = true;
             ticker_smooth.field_width   = (unsigned)view_width;
-            ticker_smooth.src_str       = xmb->fullscreen_thumbnail_label;
+            ticker_smooth.src_str       = title;
             ticker_smooth.dst_str       = title_buf;
             ticker_smooth.dst_str_len   = sizeof(title_buf);
 
@@ -10132,7 +10133,7 @@ XMB_NOINLINE static void xmb_draw_fullscreen_thumbnails(
          else
             gfx_display_draw_text(
                   xmb->font,
-                  xmb->fullscreen_thumbnail_label,
+                  title,
                   view_width >> 1,
                   xmb->font_size * 1.33f,
                   VIDEO_SCALE_PACK(view_width, view_height),

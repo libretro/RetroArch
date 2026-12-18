@@ -987,6 +987,7 @@ void gfx_media_controls_publish(const gfx_media_controls_t *c, gfx_media_mailbox
    {
       v->settings_preview = c->settings_preview;
       v->statusbars_hidden = c->statusbars_hidden;
+      v->external_image = c->external_image;
    }
    if (c && c->target.user)
    {

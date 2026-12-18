@@ -14174,7 +14174,8 @@ OZONE_NOINLINE static void ozone_draw_header(
    char title[NAME_MAX_LENGTH];
    const char *title_source = (ozone->flags2 & (OZONE_FLAG2_WANT_FULLSCREEN_THUMBNAILS
          | OZONE_FLAG2_SHOW_FULLSCREEN_THUMBNAILS))
-         ? ozone->fullscreen_thumbnail_label : ozone->title;
+         ? (ozone->media.view.external_image ? msg_hash_to_str(MENU_ENUM_LABEL_VALUE_IMAGE)
+               : ozone->fullscreen_thumbnail_label) : ozone->title;
    gfx_animation_ctx_ticker_t ticker;
    gfx_animation_ctx_ticker_smooth_t ticker_smooth;
    unsigned ticker_x_offset                 = 0;

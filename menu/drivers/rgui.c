@@ -7559,11 +7559,13 @@ static void rgui_render(void *data, unsigned dims,
 
       /* Get thumbnail title */
       if (!rgui->media.view.statusbars_hidden
-            && (gfx_thumbnail_get_label(menu_st->thumbnail_path_data, &thumbnail_title)
+            && (rgui->media.view.external_image
+               || gfx_thumbnail_get_label(menu_st->thumbnail_path_data, &thumbnail_title)
                || is_state_slot))
       {
-         /* State slot title */
-         if (is_state_slot)
+         if (rgui->media.view.external_image)
+            thumbnail_title = msg_hash_to_str(MENU_ENUM_LABEL_VALUE_IMAGE);
+         else if (is_state_slot)
          {
             menu_update_fullscreen_thumbnail_label(
                   thumbnail_title_buf,
