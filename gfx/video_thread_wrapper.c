@@ -6323,17 +6323,19 @@ static bool video_thread_frame_slots_fit(thread_video_t *thr,
       bool rgb32, unsigned input_scale)
 {
    unsigned i;
+   bool withdrawn;
    uint8_t *buf[2];
    size_t size = (size_t)input_scale * RARCH_SCALE_BASE;
    size       *= size;
    size       *= thr->info.source_fp16 ? 8 :
       (rgb32 ? sizeof(uint32_t) : sizeof(uint16_t));
 
-   if (!video_thread_stock_withdraw(thr))
-      return false;
+   /* A worker redraw may still read the stock loan; only replacing
+    * the buffers needs it back. */
+   withdrawn = video_thread_stock_withdraw(thr);
    if (size <= thr->frame.buffer_size)
       return true;
-   if (thr->frame.lent >= 0)
+   if (!withdrawn || thr->frame.lent >= 0)
       return false;
 
    buf[0] = video_thread_host_alloc(size);

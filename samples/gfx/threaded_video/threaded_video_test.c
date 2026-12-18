@@ -9869,6 +9869,18 @@ static void framebuffer_capacity_updates(video_driver_state_t *video_st,
    CHECK(thr->frame.pixel_capacity == thr->frame.buffer_size /
          (thr->info.source_fp16 ? 8 : (rgb32 ? 4 : 2)),
          "restored framebuffer format left a stale pixel capacity");
+   /* A worker redraw holding the stock loan: a format that fits the
+    * buffers is taken, one that must replace them is not. */
+   retro_atomic_store_release_int(&thr->frame.stock_loan, -1);
+   CHECK(video_st->poke->set_frame_format(video_st->data, rgb32, scale),
+         "a format that fits was refused while a redraw held the stock loan");
+   bytes = thr->frame.buffer_size;
+   CHECK(!video_st->poke->set_frame_format(video_st->data, rgb32, scale * 4)
+         && thr->frame.buffer_size == bytes,
+         "buffers held by a redraw's stock loan were replaced");
+   CHECK(retro_atomic_load_acquire_int(&thr->frame.stock_loan) == -1,
+         "a format change took the stock loan from the redraw");
+   retro_atomic_store_release_int(&thr->frame.stock_loan, 0);
    set_poke(thr, saved_poke);
 }
 
