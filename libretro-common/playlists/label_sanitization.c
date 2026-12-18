@@ -146,12 +146,20 @@ static bool left_exclusion(const char *left,
       const struct label_exclusion *strings, size_t count)
 {
    size_t i;
+   unsigned char initial;
    /* All retained markers start with a parenthesis. */
    if (*left != '(')
       return false;
+   /* Rule out different ASCII initials before the full comparison.
+    * Leave non-ASCII input to the platform's case folding. */
+   initial = (unsigned char)left[1] | 0x20;
    for (i = 0; i < count; i++)
+   {
+      if (initial < 128 && initial != (strings[i].text[1] | 0x20))
+         continue;
       if (!strncasecmp(left, strings[i].text, strings[i].len))
          return true;
+   }
    return false;
 }
 
