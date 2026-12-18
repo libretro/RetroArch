@@ -496,6 +496,7 @@ static void case_index(const char *dir)
             uint8_t count; int payload; int expect_found;
             const char *what; } cases[] = {
       { "crc", 4, 12, 1,   12, 1, "index well formed"          },
+      { "crc", 4, 24, 1,   12, 0, "truncated index extent"     },
       { "crc", 4, 12, 200, 12, 0, "index count exceeds payload" },
       { "crc", 4,  0, 50,   0, 0, "index payload empty"         },
       { "crc", 0, 64,  8,  64, 0, "index key_size zero"         },
@@ -762,6 +763,71 @@ static int64_t RETRO_CALLCONV index_piece(struct retro_vfs_file_handle *f,
          data, len > 31 ? 31 : len);
 }
 
+static uint8_t index_loan[72000];
+static unsigned loan_limit, index_bytes, index_loans;
+static bool stall_index;
+
+static int64_t RETRO_CALLCONV lend_index(struct retro_vfs_file_handle *f,
+      uint64_t len, const uint8_t **ptr)
+{
+   if (len != sizeof(index_loan) || !loan_limit)
+      return -1;
+   index_loans++;
+   *ptr = index_loan;
+   return retro_vfs_file_read_impl((libretro_vfs_implementation_file*)f,
+         index_loan, loan_limit);
+}
+
+static int64_t RETRO_CALLCONV read_index_piece(struct retro_vfs_file_handle *f,
+      void *dst, uint64_t len)
+{
+   if (index_loans && len > 256)
+   {
+      memset(index_loan, 0xff, sizeof(index_loan));
+      if (stall_index)
+         return 0;
+      len = 257;
+   }
+   index_bytes += (unsigned)len;
+   return retro_vfs_file_read_impl((libretro_vfs_implementation_file*)f, dst, len);
+}
+
+static void check_index_loans(libretrodb_t *db)
+{
+   struct retro_vfs_interface v = {0};
+   struct retro_vfs_interface_info info = {7, &v};
+   struct rmsgpack_dom_value out;
+   unsigned char key[4] = {0, 0, 3, 232}; /* entry 1000 */
+   struct rmsgpack_dom_value field;
+   struct rmsgpack_dom_value *crc;
+   unsigned i;
+   field.type = RDT_STRING;
+   field.val.string.buff = (char*)"crc";
+   field.val.string.len = 3;
+   v.view = lend_index;
+   v.read = read_index_piece;
+   filestream_vfs_init(&info);
+   for (i = 0; i < 4; i++)
+   {
+      int rv;
+      index_bytes = index_loans = 0;
+      loan_limit = i == 0 ? sizeof(index_loan) : i == 1 ? 12012 : 12005;
+      stall_index = i == 3;
+      rv = libretrodb_find_entry(db, "crc", key, &out);
+      crc = rv == 0 ? rmsgpack_dom_value_map_value(&out, &field) : NULL;
+      check(index_loans == 1 && (stall_index ? rv < 0 :
+               crc && crc->type == RDT_BINARY && crc->val.binary.len == 4 &&
+               !memcmp(crc->val.binary.buff, key, 4) &&
+               index_bytes < (i < 2 ? 256u : 60200u)),
+            "index loan", i == 0 ? "full" : i == 1 ? "resident prefix" :
+            stall_index ? "stalled suffix" : "split offset and short reads");
+      if (rv == 0)
+         rmsgpack_dom_value_free(&out);
+   }
+   info.iface = NULL;
+   filestream_vfs_init(&info);
+}
+
 /* Build from descending keys. Fail after a partial payload, retry
  * with short writes and verify both a middle and the first record. */
 static void case_index_round_trip(const char *dir)
@@ -769,7 +835,7 @@ static void case_index_round_trip(const char *dir)
    char   path[512];
    buf_t  body, meta;
    int    i;
-   const int records = 600;
+   const int records = 6000;
    struct retro_vfs_interface v = {0};
    struct retro_vfs_interface_info info = {FILESTREAM_REQUIRED_VFS_VERSION, &v};
    libretrodb_t *db;
@@ -851,13 +917,17 @@ static void case_index_round_trip(const char *dir)
       }
       check(ok, "index lookup", ok ? "resolved to the right record"
                                    : "wrong or missing record");
-      key[2] = (uint8_t)(599 >> 8);
-      key[3] = (uint8_t)599;
+      key[2] = (uint8_t)((records - 1) >> 8);
+      key[3] = (uint8_t)(records - 1);
       ok = libretrodb_find_entry(db, "crc", key, &out) == 0;
       check(ok && out.type == RDT_MAP && out.val.map.len == 3,
             "first indexed record", "cursor starts after database header");
       if (ok)
          rmsgpack_dom_value_free(&out);
+      memset(key, 0xff, sizeof(key));
+      check(libretrodb_find_entry(db, "crc", key, &out) < 0,
+            "missing index key", "above the last entry");
+      check_index_loans(db);
       libretrodb_close(db);
    }
    else

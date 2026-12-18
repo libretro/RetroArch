@@ -442,64 +442,132 @@ static int binsearch(const void *buff, const void *item,
    return -1;
 }
 
+/* Keep positional probes out of the sequential read-ahead buffer.
+ * Without positional I/O, seek at most once per block. */
+static bool index_read(intfstream_t *fd, uint8_t *dst, size_t len,
+      int64_t pos, bool positioned)
+{
+   bool direct = true;
+   while (len)
+   {
+      int64_t n = direct ? intfstream_read_at_direct(fd, dst, len, pos)
+                         : intfstream_read(fd, dst, len);
+      if (direct && n < 0)
+      {
+         if (!positioned &&
+               intfstream_seek(fd, pos, RETRO_VFS_SEEK_POSITION_START) < 0)
+            return false;
+         direct = false;
+         continue;
+      }
+      positioned = false;
+      if (n <= 0 || (uint64_t)n > len)
+         return false;
+      dst += n;
+      pos += n;
+      len -= (size_t)n;
+   }
+   return true;
+}
+
+static int index_search(intfstream_t *fd, const libretrodb_index_t *idx,
+      const void *key, uint64_t *offset)
+{
+   const uint8_t *loan = NULL;
+   uint64_t width = idx->key_size;
+   uint64_t stride = width + sizeof(uint64_t);
+   uint64_t count = idx->count;
+   uint64_t bytes;
+   int64_t start, size, got;
+   uint8_t *buf;
+   int rv = -1;
+   bool positioned = true;
+
+   if (!width || width > LIBRETRODB_MAX_KEY_SIZE || !count ||
+         count > idx->next / stride)
+      return -1;
+   start = intfstream_tell(fd);
+   size  = intfstream_get_size(fd);
+   if (start < 0 || size < start || idx->next > (uint64_t)(size - start))
+      return -1;
+
+   bytes = count * stride;
+   got = bytes <= SIZE_MAX ? intfstream_view(fd, bytes, &loan) : -1;
+   if (!got || (got > 0 && (!loan || (uint64_t)got > bytes)))
+      return -1;
+   if (got > 0)
+   {
+      uint64_t full = (uint64_t)got / stride;
+      size_t used = (size_t)(full * stride);
+      if (full == count || (full &&
+            memcmp(loan + used - stride, key, (size_t)width) >= 0))
+         return binsearch(loan, key, full, width, offset);
+      /* Only a split entry can still matter. */
+      count -= full;
+      bytes -= used;
+      start += (int64_t)used;
+      loan  += used;
+      got   -= (int64_t)used;
+   }
+   else
+      got = 0;
+
+   /* Narrow a large index before allocating scratch. Each probe
+    * excludes the tested entry, including on an unsuccessful search. */
+   if (bytes > 64 * 1024)
+   {
+      uint8_t entry[LIBRETRODB_MAX_KEY_SIZE + sizeof(uint64_t)];
+      uint64_t lo = 0, hi = count;
+      while ((hi - lo) * stride > 32 * 1024)
+      {
+         uint64_t mid = lo + (hi - lo) / 2;
+         int cmp;
+         if (!index_read(fd, entry, (size_t)stride,
+                  start + (int64_t)(mid * stride), false))
+            return -1;
+         cmp = memcmp(entry, key, (size_t)width);
+         if (!cmp)
+         {
+            memcpy(offset, entry + width, sizeof(*offset));
+            return 0;
+         }
+         if (cmp < 0)
+            lo = mid + 1;
+         else
+            hi = mid;
+      }
+      start += (int64_t)(lo * stride);
+      positioned = false;
+      count = hi - lo;
+      bytes = count * stride;
+      got = 0;
+      loan = NULL;
+   }
+   if (!(buf = (uint8_t*)malloc((size_t)bytes)))
+      return -1;
+   if (got)
+      memcpy(buf, loan, (size_t)got);
+   if (index_read(fd, buf + got, (size_t)bytes - (size_t)got,
+            start + got, positioned))
+      rv = binsearch(buf, key, count, width, offset);
+   free(buf);
+   return rv;
+}
+
 int libretrodb_find_entry(libretrodb_t *db, const char *index_name,
       const void *key, struct rmsgpack_dom_value *out)
 {
    libretrodb_index_t idx;
-   int rv;
-   uint8_t *buff;
    uint64_t offset;
-   uint64_t item_size;
-   uint64_t bufflen;
-   int64_t  nread = 0;
-
-   if (libretrodb_find_index(db, index_name, &idx) < 0)
+   if (!db || !index_name || !key || !out ||
+         libretrodb_find_index(db, index_name, &idx) < 0 ||
+         index_search(db->fd, &idx, key, &offset) < 0 ||
+         offset < db->root + sizeof(libretrodb_header_t) ||
+         offset >= db->first_index_offset ||
+         intfstream_seek(db->fd, (int64_t)offset,
+            RETRO_VFS_SEEK_POSITION_START) < 0)
       return -1;
-
-   /* idx.next, idx.count and idx.key_size all come from the file
-    * with no relationship enforced between them.  binsearch() walks
-    * idx.count entries of (key_size + 8) bytes, so without this
-    * check a small "next" and a large "count" send it off the end of
-    * the allocation.  Require the payload the header describes to
-    * actually fit in the payload the header reserved, and reject
-    * degenerate key sizes outright. */
-   if (idx.key_size == 0 || idx.key_size > LIBRETRODB_MAX_KEY_SIZE)
-      return -1;
-
-   item_size = idx.key_size + sizeof(uint64_t);
-   if (idx.count > idx.next / item_size)
-      return -1;
-
-   bufflen        = idx.next;
-   if (bufflen == 0 || bufflen > (uint64_t)INT64_MAX)
-      return -1;
-   if (!(buff = (uint8_t*)malloc((size_t)bufflen)))
-      return -1;
-
-   while (nread < (int64_t)bufflen)
-   {
-      void *buff_ = (buff + nread);
-      rv          = (int)intfstream_read(db->fd, buff_,
-            (uint64_t)((int64_t)bufflen - nread));
-
-      if (rv <= 0)
-      {
-         free(buff);
-         return -1;
-      }
-      nread += rv;
-   }
-
-   rv = binsearch(buff, key, idx.count, idx.key_size, &offset);
-   free(buff);
-
-   if (rv == 0)
-   {
-      intfstream_seek(db->fd, (ssize_t)offset, RETRO_VFS_SEEK_POSITION_START);
-      rmsgpack_dom_read(db->fd, out);
-      return 0;
-   }
-   return -1;
+   return rmsgpack_dom_read(db->fd, out);
 }
 
 /**
