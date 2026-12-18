@@ -181,6 +181,8 @@ struct discord_rpc
    /* Inbound frames, parsed in place; also the handshake, which is
     * sent before any frame arrives. */
    struct discord_frame frame;
+   /* Bytes of the inbound frame received so far */
+   size_t frame_fill;
 };
 
 /* ------------------------------------------------------------------------ */
@@ -334,32 +336,34 @@ static bool discord_pipe_write(struct discord_rpc *rpc,
    return bytes_written == bytes_length;
 }
 
-static bool discord_pipe_read(struct discord_rpc *rpc,
+/* Reads what is there, up to @length: the byte count, or -1 once
+ * the pipe has closed. */
+static int discord_pipe_read(struct discord_rpc *rpc,
       void *data, size_t length)
 {
    DWORD bytes_available = 0;
+   DWORD bytes_read      = 0;
 
-   if (!data)
-      return false;
    if (rpc->pipe == INVALID_HANDLE_VALUE)
-      return false;
+      return -1;
 
    if (!PeekNamedPipe(rpc->pipe, NULL, 0, NULL,
             &bytes_available, NULL))
    {
       discord_pipe_close(rpc);
-      return false;
+      return -1;
    }
-
-   if (bytes_available >= length)
+   if (!bytes_available)
+      return 0;
+   if (bytes_available > length)
+      bytes_available = (DWORD)length;
+   if (ReadFile(rpc->pipe, data, bytes_available,
+            &bytes_read, NULL) != TRUE)
    {
-      DWORD bytes_read = 0;
-      if (ReadFile(rpc->pipe, data, (DWORD)length,
-               &bytes_read, NULL) == TRUE)
-         return true;
       discord_pipe_close(rpc);
+      return -1;
    }
-   return false;
+   return (int)bytes_read;
 }
 
 #else /* !_WIN32 --- Unix domain socket backend ---------------------------- */
@@ -450,20 +454,23 @@ static bool discord_pipe_write(struct discord_rpc *rpc,
    return sent == (ssize_t)length;
 }
 
-static bool discord_pipe_read(struct discord_rpc *rpc,
+/* Reads what is there, up to @length: the byte count, or -1 once
+ * the socket has closed. */
+static int discord_pipe_read(struct discord_rpc *rpc,
       void *data, size_t length)
 {
-   int res;
+   ssize_t res;
    if (rpc->sock == -1)
-      return false;
-   res = (int)recv(rpc->sock, data, length, DISCORD_MSG_FLAGS);
-   if (res < 0)
-   {
-      if (errno == EAGAIN)
-         return false;
-      discord_pipe_close(rpc);
-   }
-   return res == (int)length;
+      return -1;
+   res = recv(rpc->sock, data, length, DISCORD_MSG_FLAGS);
+   if (res > 0)
+      return (int)res;
+   if (res < 0 && (errno == EAGAIN || errno == EWOULDBLOCK
+            || errno == EINTR))
+      return 0;
+   /* 0 is the other end closing */
+   discord_pipe_close(rpc);
+   return -1;
 }
 
 #endif /* _WIN32 */
@@ -883,7 +890,8 @@ static void discord_rpc_close(struct discord_rpc *rpc)
       discord_on_disconnect(rpc->last_error_code,
             rpc->last_error_message);
    discord_pipe_close(rpc);
-   rpc->state = DISCORD_STATE_DISCONNECTED;
+   rpc->state      = DISCORD_STATE_DISCONNECTED;
+   rpc->frame_fill = 0;
 }
 
 static bool discord_rpc_write(struct discord_rpc *rpc,
@@ -912,20 +920,11 @@ static rjson_t *discord_rpc_read(struct discord_rpc *rpc)
 
    for (;;)
    {
-      if (!discord_pipe_read(rpc, read_frame,
-               sizeof(struct discord_frame_header)))
-      {
-         if (!rpc->is_open)
-         {
-            rpc->last_error_code = DISCORD_ERR_PIPE_CLOSED;
-            strlcpy_lit(rpc->last_error_message, "Pipe closed",
-                  sizeof(rpc->last_error_message));
-            discord_rpc_close(rpc);
-         }
-         return NULL;
-      }
+      /* A frame may arrive over several polls; it is gathered in
+       * place and handled once whole. */
+      size_t need = sizeof(struct discord_frame_header);
 
-      if (read_frame->hdr.length > 0)
+      if (rpc->frame_fill >= need)
       {
          if (read_frame->hdr.length > sizeof(read_frame->message) - 1)
          {
@@ -935,17 +934,30 @@ static rjson_t *discord_rpc_read(struct discord_rpc *rpc)
             discord_rpc_close(rpc);
             return NULL;
          }
-         if (!discord_pipe_read(rpc, read_frame->message,
-                  read_frame->hdr.length))
+         need += read_frame->hdr.length;
+      }
+
+      if (rpc->frame_fill < need)
+      {
+         int got = discord_pipe_read(rpc,
+               (char*)read_frame + rpc->frame_fill,
+               need - rpc->frame_fill);
+         if (got < 0)
          {
-            rpc->last_error_code = DISCORD_ERR_READ_CORRUPT;
-            strlcpy_lit(rpc->last_error_message, "Partial data in frame",
+            rpc->last_error_code = DISCORD_ERR_PIPE_CLOSED;
+            strlcpy_lit(rpc->last_error_message, "Pipe closed",
                   sizeof(rpc->last_error_message));
             discord_rpc_close(rpc);
             return NULL;
          }
-         read_frame->message[read_frame->hdr.length] = '\0';
+         if (!got)
+            return NULL;
+         rpc->frame_fill += (size_t)got;
+         continue;
       }
+
+      rpc->frame_fill                              = 0;
+      read_frame->message[read_frame->hdr.length] = '\0';
 
       switch (read_frame->hdr.opcode)
       {

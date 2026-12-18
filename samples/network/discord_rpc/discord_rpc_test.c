@@ -204,6 +204,7 @@ static bool ipc_setup(void)
          "%s/discord-ipc-0", ipc_dir);
    ipc_server = socket(AF_UNIX, SOCK_STREAM, 0);
    return ipc_server >= 0
+       && fcntl(ipc_server, F_SETFL, O_NONBLOCK) == 0
        && bind(ipc_server, (struct sockaddr*)&addr, sizeof(addr)) == 0
        && listen(ipc_server, 1) == 0;
 }
@@ -325,6 +326,52 @@ static void test_ipc(void)
    CHECK(ipc_recv(&op, buf, sizeof(buf)));
    CHECK(op == DISCORD_OP_PONG);
    CHECK(!strcmp(buf, "{\"p\":7}"));
+
+   /* Discord quitting is noticed, and a restarted one reconnected */
+   close(ipc_peer);
+   ipc_peer = -1;
+   ipc_pump();
+   CHECK(!discord_rpc_is_open(discord_rpc_inst));
+   ipc_pump();
+   ipc_peer = accept(ipc_server, NULL, NULL);
+   CHECK(ipc_peer >= 0);
+   if (ipc_peer >= 0)
+   {
+      CHECK(ipc_recv(&op, buf, sizeof(buf)));
+      CHECK(op == DISCORD_OP_HANDSHAKE);
+   }
+   CHECK(ipc_send(DISCORD_OP_FRAME, "{\"cmd\":\"DISPATCH\",\"data\":"
+            "{\"user\":{\"id\":\"42\",\"username\":\"alice\"}},"
+            "\"evt\":\"READY\"}"));
+   ipc_pump();
+   CHECK(ready_calls == 2);
+   CHECK(discord_rpc_is_open(discord_rpc_inst));
+   while (ipc_recv(&op, buf, sizeof(buf)))
+      ;
+
+   /* A frame that arrives over several polls is gathered, not lost */
+   {
+      static const char body[] = "{\"cmd\":\"DISPATCH\",\"data\":"
+            "{\"secret\":\"split\"},\"evt\":\"ACTIVITY_JOIN\"}";
+      struct discord_frame_header hdr;
+      hdr.opcode = DISCORD_OP_FRAME;
+      hdr.length = (uint32_t)(sizeof(body) - 1);
+      join_secret[0] = '\0';
+      CHECK(write(ipc_peer, &hdr, 5) == 5);
+      ipc_pump();
+      CHECK(write(ipc_peer, (char*)&hdr + 5, sizeof(hdr) - 5)
+            == (ssize_t)(sizeof(hdr) - 5));
+      CHECK(write(ipc_peer, body, 20) == 20);
+      ipc_pump();
+      CHECK(!*join_secret);
+      CHECK(discord_rpc_is_open(discord_rpc_inst));
+      CHECK(write(ipc_peer, body + 20, sizeof(body) - 1 - 20)
+            == (ssize_t)(sizeof(body) - 1 - 20));
+      ipc_pump();
+      CHECK(!strcmp(join_secret, "split"));
+      CHECK(discord_rpc_is_open(discord_rpc_inst));
+   }
+
 
    ipc_teardown();
 }
