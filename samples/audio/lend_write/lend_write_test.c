@@ -421,6 +421,40 @@ static void borrowed_quad_commit_case(bool readable)
    memset(&st, 0, sizeof(st));
 }
 
+static void muted_narrow_commit_case(void)
+{
+   const float input[8] = { 0, 0, 0, 0, 0.4f, -0.5f, -0.6f, 1.0f };
+   audio_muted_mix_t block = { input, 2 };
+   int16_t expected[8], scratch[8];
+   audio_driver_t driver = audio_null;
+   size_t pass;
+   driver.write_begin = test_begin;
+   driver.write_end = test_end;
+   driver.lend_complete = false;
+   driver.lend_tail_readable = false;
+   convert_float_to_s16(expected, input, 8);
+   for (pass = 0; pass < 4; pass++)
+   {
+      ssize_t n;
+      captured_bytes = write_calls = 0;
+      memset(captured, 0x55, sizeof(expected));
+      memset(scratch, 0x55, sizeof(scratch));
+      /* One frame per span, a span straddling the mute, then short
+       * commits inside a silent sample and an audible sample. */
+      span_cap = pass == 0 ? 4 : 12;
+      commit_limit = pass < 2 ? 0 : pass == 2 ? 3 : 9;
+      n = audio_driver_stage_write(&audio_driver_st, &driver, audio_stage_narrow_muted,
+            &block, 4, 4, (uint8_t*)scratch, false);
+      if (n != sizeof(expected) || captured_bytes != sizeof(expected)
+            || memcmp(captured, expected, sizeof(expected)) || write_calls != (pass >= 2))
+      {
+         printf("FAIL: muted narrowing, pass %u\n", (unsigned)pass);
+         failures++;
+      }
+   }
+   span_cap = commit_limit = 0;
+}
+
 static void narrow_commit_case(void)
 {
    const float input[8] = { -1.0f, 0.1f, 0.2f, -0.3f, 0.4f, 0.5f, 0.6f, 1.0f };
@@ -810,6 +844,7 @@ int main(void)
 
    fit_case();
    narrow_commit_case();
+   muted_narrow_commit_case();
    borrowed_quad_commit_case(false);
    borrowed_quad_commit_case(true);
    bounded_render_case(false);

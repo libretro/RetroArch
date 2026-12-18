@@ -24,7 +24,7 @@ static size_t  captured_samples, device_bytes;
 static bool    device_float;
 static unsigned failures;
 
-static size_t widened_samples;
+static size_t widened_samples, narrowed_samples;
 static unsigned s16_to_float_calls, float_to_s16_calls;
 void __real_convert_s16_to_float(float *out, const int16_t *in,
       size_t samples, float gain);
@@ -52,9 +52,10 @@ void __wrap_convert_float_to_s16(int16_t *out, const float *in,
 {
    const float *own = audio_driver_st.output_samples_buf;
    float_to_s16_calls++;
+   narrowed_samples += samples;
    f2s_last_in = in;
-   /* what is narrowed from there starts at its head */
-   if (own && in == own)
+   /* Narrowing may start past the pause-muted prefix. */
+   if (own && (uintptr_t)in - (uintptr_t)own < audio_driver_st.output_samples_buf_length)
       f2s_from_own = true;
    __real_convert_float_to_s16(out, in, samples);
 }
@@ -94,7 +95,7 @@ static void test_free(void *data) { (void)data; }
 static void counters_reset(void)
 {
    captured_samples   = 0;
-   widened_samples = 0;
+   widened_samples = narrowed_samples = 0;
    s16_to_float_calls = 0;
    float_to_s16_calls = 0;
    f2s_last_in        = NULL;
@@ -345,12 +346,13 @@ static ssize_t test_end(void *data, size_t len)
  * first. Inline, threaded, and into a driver's lent span; the output is
  * the source narrowed, bit for bit. A resume ramp writes to scratch
  * and must leave the input untouched. */
-static void float_core_s16_case(bool threaded, bool lend, bool fade)
+static void float_core_s16_case(bool threaded, bool lend, unsigned mute)
 {
    audio_driver_state_t *st = &audio_driver_st;
    static audio_driver_state_t reference;
    static float original[FRAMES * 2], finished[FRAMES * 2];
    static int16_t expect[FRAMES * 2];
+   bool fade = mute != 0;
    const char *what = fade ? "float core, s16 device, resume ramp"
          : lend ? "float core, s16 device, lent span"
          : threaded ? "float core, s16 device, threaded"
@@ -366,7 +368,7 @@ static void float_core_s16_case(bool threaded, bool lend, bool fade)
    setup(false, threaded, false, false, 1.0f);
    audio_driver_set_core_float(true);
    st->fade_in_frames = fade ? AUDIO_PAUSE_TAIL_FRAMES : 0;
-   st->pause_mute_frames = fade ? 17 : 0;
+   st->pause_mute_frames = mute;
    memcpy(original, source_f, sizeof(original));
    memcpy(finished, original, sizeof(finished));
    reference.fade_in_frames = st->fade_in_frames;
@@ -384,11 +386,12 @@ static void float_core_s16_case(bool threaded, bool lend, bool fade)
    for (i = 0; i < FRAMES * 2; i++)
       m += captured_i[i] != expect[i];
 
-   if (     captured_samples != FRAMES * 2 || m || !float_to_s16_calls
+   if (     captured_samples != FRAMES * 2 || m || (!!float_to_s16_calls != (mute < FRAMES))
          || !st->resampler_bypassed
          || (!fade && f2s_from_own)
          || (!fade && !threaded && f2s_last_in != source_f)
-         || (fade && !f2s_from_own)
+         || narrowed_samples != (FRAMES - MIN(mute, FRAMES)) * 2
+         || (fade && mute < FRAMES && !f2s_from_own)
          || memcmp(original, source_f, sizeof(original)))
    {
       printf("FAIL %s: frames=%u mismatches=%u f->s16=%u bypassed=%d "
@@ -592,12 +595,14 @@ int main(void)
    synth_case(false, true,  false);
    synth_case(true,  false, true);
    synth_case(false, false, true);
-   float_core_s16_case(false, false, false);
-   float_core_s16_case(true,  false, false);
-   float_core_s16_case(false, true,  false);
-   float_core_s16_case(false, false, true);
-   float_core_s16_case(false, true,  true);
-   float_core_s16_case(true,  false, true);
+   float_core_s16_case(false, false, 0);
+   float_core_s16_case(true,  false, 0);
+   float_core_s16_case(false, true,  0);
+   float_core_s16_case(false, false, 17);
+   float_core_s16_case(false, true,  17);
+   float_core_s16_case(true,  false, 17);
+   float_core_s16_case(false, false, FRAMES);
+   float_core_s16_case(false, true,  FRAMES);
    staged_case("resume ramp",  false, 1.0f, 8, true);
    staged_case("rate control", true,  1.0f, 0, false);
    if (failures)

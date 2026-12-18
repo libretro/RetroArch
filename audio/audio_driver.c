@@ -4790,6 +4790,27 @@ static const float *audio_stage_narrow(audio_driver_state_t *audio_st, void *dst
    return (const float*)src + first * 2;
 }
 
+typedef struct audio_muted_mix
+{
+   const float *mix;
+   size_t muted;
+} audio_muted_mix_t;
+
+/* The finished mix already contains silence. Keep its span available
+ * for byte-granular retry, but skip converting the silent prefix. */
+static const float *audio_stage_narrow_muted(audio_driver_state_t *audio_st,
+      void *dst, size_t first, size_t n, const void *src)
+{
+   const audio_muted_mix_t *block = (const audio_muted_mix_t*)src;
+   size_t skip = first < block->muted ? MIN(n, block->muted - first) : 0;
+   if (skip)
+      memset(dst, 0, skip * 2 * sizeof(int16_t));
+   if (skip < n)
+      audio_stage_narrow(audio_st, (int16_t*)dst + skip * 2,
+            first + skip, n - skip, block->mix);
+   return block->mix + first * 2;
+}
+
 /* Keep a whole conversion span live through write_end so a short commit
  * can recover even a partially written PCM sample without rendering twice. */
 #define AUDIO_UPMIX_SCRATCH_FRAMES 1024
@@ -7065,6 +7086,7 @@ static void audio_driver_flush(audio_driver_state_t *audio_st,
              * device's bypass with nothing to change the input - the
              * input itself, narrowed where it lies */
             const float *mix;
+            size_t muted = audio_st->pause_mute_frames;
             if (carry && carry_at)
             {
                size_t capacity = audio_st->output_samples_buf_length
@@ -7103,7 +7125,22 @@ static void audio_driver_flush(audio_driver_state_t *audio_st,
             }
             carry = 0;
             narrow_late = !dev_float && lendable;
-            if (!dev_float && !narrow_late)
+            if (!dev_float && muted)
+            {
+               /* Only direct float lends can leave a carry. The mute
+                * starts at frame zero for either PCM destination. */
+               audio_muted_mix_t block = { mix, muted };
+               int16_t *pcm = audio_st->output_samples_int16;
+               if (narrow_late)
+                  w = audio_driver_stage_write(audio_st, audio,
+                        audio_stage_narrow_muted, &block, out, fb, (uint8_t*)pcm, true);
+               else
+               {
+                  audio_stage_narrow_muted(audio_st, pcm, 0, out, &block);
+                  w = audio_driver_write_frames(audio_st, audio, pcm, out, false, true);
+               }
+            }
+            else if (!dev_float && !narrow_late)
             {
                convert_float_to_s16(audio_st->output_samples_int16, mix, out * 2);
                w = audio_driver_write_frames(audio_st, audio,
