@@ -6,10 +6,59 @@
  * the kernel's events said. */
 #include <fcntl.h>
 #include <unistd.h>
+#include <stdlib.h>
+
+static unsigned poll_allocs;
+
+static void *count_calloc(size_t count, size_t size)
+{
+   poll_allocs++;
+   return calloc(count, size);
+}
+
+#define calloc count_calloc
 
 #include "../../../input/drivers_joypad/linuxraw_joypad.c"
 
+#undef calloc
+
 #include "bridge_view.h"
+
+/* Reuse the drained pipe as an inotify queue. An overflow has no
+ * name, and must not hide the disconnect in the same read. */
+static int check_hotplug(int *fds)
+{
+   struct epoll_event ready;
+   struct inotify_event event;
+   char name[16] = "js1";
+   static char ident[] = "pad";
+   struct linuxraw_joypad *pad = &linuxraw_pads[1];
+
+   linuxraw_epoll   = epoll_create(1);
+   linuxraw_inotify = fds[0];
+   memset(&ready, 0, sizeof(ready));
+   ready.events = EPOLLIN;
+   if (epoll_ctl(linuxraw_epoll, EPOLL_CTL_ADD, fds[0], &ready) < 0)
+      return 1;
+
+   memset(&event, 0, sizeof(event));
+   event.mask = IN_Q_OVERFLOW;
+   if (write(fds[1], &event, sizeof(event)) != sizeof(event))
+      return 1;
+   event.mask = IN_DELETE;
+   event.len  = sizeof(name);
+   if (write(fds[1], &event, sizeof(event)) != sizeof(event)
+         || write(fds[1], name, sizeof(name)) != sizeof(name))
+      return 1;
+
+   pad->ident        = ident;
+   pad->fd           = dup(fds[0]);
+   pad->view.axes[0] = 123;
+   poll_allocs = 0;
+   linuxraw_joypad_poll();
+   close(linuxraw_epoll);
+   return poll_allocs || pad->fd != -1 || *ident || pad->view.axes[0];
+}
 
 int main(void)
 {
@@ -72,6 +121,9 @@ int main(void)
       bad += bv_compare_view(&linuxraw_joypad, p);
    }
 
+   bad += check_hotplug(fds);
+   close(fds[0]);
+   close(fds[1]);
    if (bad)
    {
       printf("FAIL linuxraw_checked_test: %u disagreements\n", bad);

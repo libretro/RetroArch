@@ -145,24 +145,26 @@ retry:
       {
          /* handle plugged pad */
          int j, rc;
-         size_t event_size  = sizeof(struct inotify_event) + NAME_MAX + 1;
-         uint8_t *event_buf = (uint8_t*)calloc(1, event_size);
-
-         while ((rc = (int)read(linuxraw_inotify, event_buf, event_size)) >= 0)
+         /* One maximum-length name or several shorter records.
+          * inotify pads each record to the alignment of the first. */
+         union
          {
-            struct inotify_event *event = (struct inotify_event*)&event_buf[0];
+            struct inotify_event first;
+            uint8_t bytes[sizeof(struct inotify_event) + NAME_MAX + 1];
+         } batch;
 
-            event_buf[rc-1] = '\0';
-
-            /* Can read multiple events in one read() call. */
-
-            for (j = 0; j < rc; j += event->len + sizeof(struct inotify_event))
+         while ((rc = (int)read(linuxraw_inotify,
+                     batch.bytes, sizeof(batch.bytes))) > 0)
+         {
+            for (j = 0; j < rc; )
             {
+               const struct inotify_event *event =
+                  (const struct inotify_event*)&batch.bytes[j];
                unsigned idx;
 
-               event = (struct inotify_event*)&event_buf[j];
-
-               if (strstr(event->name, "js") != event->name)
+               j += sizeof(*event) + event->len;
+               /* Named events include the terminator in len. */
+               if (!event->len || strncmp(event->name, "js", 2) != 0)
                   continue;
 
                idx = (unsigned)strtoul(event->name + 2, NULL, 0);
@@ -222,8 +224,6 @@ retry:
                }
             }
          }
-
-         free(event_buf);
       }
    }
 }
