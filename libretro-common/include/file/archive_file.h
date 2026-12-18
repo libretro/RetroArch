@@ -95,7 +95,7 @@ typedef struct file_archive_transfer
    file_archive_file_handle_t pending_handle;
    uint64_t pending_size;
    /* The member's output, opened beside pending_path and renamed over
-    * it when the member completes (filestream_open_atomic()).  A
+    * it when the member completes.  A
     * backend that can produce output a piece at a time writes it here
     * as it goes and leaves pending_handle.data NULL; any other fills
     * pending_handle.data, which is written here at the end. */
@@ -126,6 +126,9 @@ typedef struct file_archive_transfer
    size_t borrowed_name_len; /* valid only when borrowed_name is set */
    /* Borrowed during a named CRC lookup. NULL for ordinary walks. */
    const char *crc_target;
+   /* Long temporary names only. Short ones occupy the second half
+    * of pending_path. Owned for the lifetime of pending_sink. */
+   char *pending_temp_heap;
 } file_archive_transfer_t;
 
 typedef struct

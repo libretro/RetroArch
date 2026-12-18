@@ -143,6 +143,39 @@ static int64_t RETRO_CALLCONV write_piece(struct retro_vfs_file_handle *h,
          io_limit && len > io_limit ? io_limit : len);
 }
 
+/* Map long virtual output names to a short local fixture. */
+static char target[PATH_MAX_LENGTH + 1], sibling[PATH_MAX_LENGTH + 5];
+static unsigned opened, removed, renamed;
+
+static struct retro_vfs_file_handle *RETRO_CALLCONV open_target(
+      const char *path, unsigned mode, unsigned hints)
+{
+   if (mode == RETRO_VFS_FILE_ACCESS_WRITE)
+   {
+      opened++;
+      if (strcmp(path, sibling))
+         fail("pending", "wrong open path");
+      path = OUT_PATH ".tmp";
+   }
+   return retro_vfs_file_open_impl(path, mode, hints);
+}
+
+static int RETRO_CALLCONV remove_target(const char *path)
+{
+   removed++;
+   if (strcmp(path, sibling))
+      fail("pending", "wrong cleanup path");
+   return retro_vfs_file_remove_impl(OUT_PATH ".tmp");
+}
+
+static int RETRO_CALLCONV rename_target(const char *from, const char *to)
+{
+   renamed++;
+   if (strcmp(from, sibling) || strcmp(to, target))
+      fail("pending", "wrong commit path");
+   return retro_vfs_file_rename_impl(OUT_PATH ".tmp", OUT_PATH);
+}
+
 static void install_vfs(bool lend)
 {
    static struct retro_vfs_interface iface;
@@ -160,6 +193,12 @@ static void install_vfs(bool lend)
    iface.flush    = retro_vfs_file_flush_impl;
    iface.remove   = retro_vfs_file_remove_impl;
    iface.rename   = retro_vfs_file_rename_impl;
+   if (*target)
+   {
+      iface.open = open_target;
+      iface.remove = remove_target;
+      iface.rename = rename_target;
+   }
    info.required_interface_version = FILESTREAM_REQUIRED_VFS_VERSION;
    if (positional)
    {
@@ -255,6 +294,64 @@ static void check_extract(const char *what, bool lend)
    }
    free(got);
    remove(OUT_PATH);
+}
+
+static int park_cb(const char *name, const char *exts, const uint8_t *src,
+      unsigned mode, uint64_t packed, uint64_t size, uint32_t crc,
+      struct archive_extract_userdata *u)
+{
+   if (file_archive_perform_mode_start(target, exts, src, mode,
+            packed, size, crc, u) != 0)
+      fail("pending", "member did not park");
+   return 0;
+}
+
+static void check_pending(void)
+{
+   static const size_t lengths[] = {PATH_MAX_LENGTH/2 - 5,
+      PATH_MAX_LENGTH/2 - 4, PATH_MAX_LENGTH - 1, PATH_MAX_LENGTH};
+   unsigned i;
+   int64_t len;
+   for (i = 0; i < sizeof(lengths)/sizeof(lengths[0]); i++)
+   {
+      bool ok;
+      memset(target, 'x', lengths[i]);
+      target[lengths[i]] = 0;
+      strcpy(sibling, target);
+      strcat(sibling, ".tmp");
+      opened = removed = renamed = 0;
+      install_vfs(false);
+      ok = file_archive_compressed_read(ZST_PATH "#archive_zst_test.bin",
+            NULL, target, &len);
+      if (lengths[i] == PATH_MAX_LENGTH)
+      {
+         if (ok || opened || removed || renamed)
+            fail("pending", "overlong path touched output");
+      }
+      else
+      {
+         if (!ok || opened != 1 || renamed != 1 || removed || len != DATA_LEN)
+            fail("pending", "long path commit");
+         remove(OUT_PATH);
+      }
+   }
+   {
+      file_archive_transfer_t state = {0};
+      struct archive_extract_userdata u = {0};
+      bool result = true;
+      target[PATH_MAX_LENGTH - 1] = 0;
+      strcpy(sibling, target);
+      strcat(sibling, ".tmp");
+      state.type = ARCHIVE_TRANSFER_INIT;
+      while (!state.pending_active && file_archive_parse_file_iterate(
+               &state, &result, ZST_PATH, NULL, park_cb, &u) == 0) { }
+      target[0] = 0; /* The caller can release its path after start. */
+      file_archive_parse_file_iterate_stop(&state);
+      if (opened != 1 || removed != 1 || renamed || state.pending_sink
+            || state.pending_temp_heap || path_is_valid(OUT_PATH ".tmp"))
+         fail("pending", "cancelled member cleanup");
+   }
+   install_vfs(false);
 }
 
 static void check_direct(void)
@@ -452,6 +549,7 @@ int main(void)
    fclose(f);
 
    /* Without v6 the decoder reads sequentially. With it, read at offsets. */
+   check_pending();
    check_direct();
    check_read("read, plain file", false);
    check_read("read, lent", true);

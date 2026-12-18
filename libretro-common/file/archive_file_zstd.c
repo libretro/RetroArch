@@ -413,8 +413,7 @@ static bool zstd_output_blocks(RFILE *file, const char *path,
       struct zstd_file_context ctx;
    } *t;
    bool ok;
-   if (strlen(path) >= PATH_MAX_LENGTH
-         || !(t = (struct zstd_transfer*)calloc(1, sizeof(*t))))
+   if (!(t = (struct zstd_transfer*)calloc(1, sizeof(*t))))
       return false;
    t->state.backend      = &zstd_backend;
    t->state.archive_file = file;

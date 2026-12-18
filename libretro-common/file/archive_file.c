@@ -293,15 +293,33 @@ bool file_archive_write_all(RFILE *out, const uint8_t *blk, size_t len)
    return true;
 }
 
+/* Keep the exact sibling name until close, even across yields. This
+ * avoids allocating on the error path when a write must be abandoned. */
+static char *file_archive_pending_temp(file_archive_transfer_t *state)
+{
+   return state->pending_temp_heap ? state->pending_temp_heap
+      : state->pending_path + sizeof(state->pending_path) / 2;
+}
+
+static void file_archive_pending_release(file_archive_transfer_t *state)
+{
+   if (state->pending_temp_heap)
+   {
+      free(state->pending_temp_heap);
+      state->pending_temp_heap = NULL;
+   }
+   state->pending_sink = NULL;
+}
+
 /* Drops the output of a member that will not complete: the temporary
  * file beside the target goes, and the target is left as it was. */
 static void file_archive_pending_abandon(file_archive_transfer_t *state)
 {
    if (state->pending_sink)
    {
-      filestream_commit_atomic(state->pending_sink,
-            state->pending_path, false);
-      state->pending_sink = NULL;
+      filestream_close(state->pending_sink);
+      filestream_delete(file_archive_pending_temp(state));
+      file_archive_pending_release(state);
    }
 }
 
@@ -672,8 +690,7 @@ static int file_archive_pending_commit(file_archive_transfer_t *state)
    int ret;
    bool ok          = true;
    RFILE *sink      = state->pending_sink;
-
-   state->pending_sink = NULL;
+   const char *temp_path;
 
    /* No temporary file could be opened: the whole member is in hand,
     * so write it as the one-shot path always did */
@@ -695,26 +712,19 @@ static int file_archive_pending_commit(file_archive_transfer_t *state)
             && file_archive_write_all(sink, state->pending_handle.data,
                   (size_t)state->pending_size);
 
-   if ((ret = filestream_commit_atomic(sink, state->pending_path, ok)) == 0)
-      return 1;
-   if (ret == -1)
-      return -1;
-
-   /* Complete, but not renameable into place */
+   temp_path = file_archive_pending_temp(state);
+   if (filestream_close(sink) != 0)
+      ok = false;
+   ret = filestream_finish_atomic_temp(state->pending_path, temp_path, ok);
+   if (ret == 1)
    {
-      bool copied     = false;
-      size_t _len     = strlen(state->pending_path);
-      char *temp_path = (char*)malloc(_len + sizeof(".tmp"));
-      if (!temp_path)
-         return -1;
-      memcpy(temp_path, state->pending_path, _len);
-      memcpy(temp_path + _len, ".tmp", sizeof(".tmp"));
-      copied = file_archive_pending_copy_in_place(temp_path,
-            state->pending_path);
+      /* Complete, but not renameable into place. */
+      ret = file_archive_pending_copy_in_place(temp_path,
+            state->pending_path) ? 0 : -1;
       filestream_delete(temp_path);
-      free(temp_path);
-      return copied ? 1 : -1;
    }
+   file_archive_pending_release(state);
+   return ret == 0 ? 1 : -1;
 }
 
 /* Finish a member whose decode is parked in the transfer, doing one
@@ -755,6 +765,8 @@ int file_archive_perform_mode_start(const char *path, const char *valid_exts,
       const uint8_t *cdata, unsigned cmode, uint64_t csize, uint64_t size,
       uint32_t crc32, struct archive_extract_userdata *userdata)
 {
+   size_t len;
+   char *temp_path;
    file_archive_transfer_t *state;
 
    if (!userdata || !userdata->transfer || !userdata->transfer->backend)
@@ -772,8 +784,24 @@ int file_archive_perform_mode_start(const char *path, const char *valid_exts,
 
    /* The output file comes first: a backend that can stream sees it
     * at init and sizes its buffers for a window, not the member */
-   strlcpy(state->pending_path, path, sizeof(state->pending_path));
-   state->pending_sink = filestream_open_atomic(path);
+   if (!path || !*path || (len = strlen(path)) >= sizeof(state->pending_path))
+      return -1;
+   state->pending_temp_heap = NULL;
+   if (len + sizeof(".tmp") > sizeof(state->pending_path) / 2)
+   {
+      state->pending_temp_heap = (char*)malloc(len + sizeof(".tmp"));
+      if (!state->pending_temp_heap)
+         return -1;
+   }
+   if (path != state->pending_path)
+      memcpy(state->pending_path, path, len + 1);
+   temp_path = file_archive_pending_temp(state);
+   memcpy(temp_path, state->pending_path, len);
+   memcpy(temp_path + len, ".tmp", sizeof(".tmp"));
+   state->pending_sink = filestream_open(temp_path,
+         RETRO_VFS_FILE_ACCESS_WRITE, RETRO_VFS_FILE_ACCESS_HINT_SEQUENTIAL_BULK);
+   if (!state->pending_sink)
+      file_archive_pending_release(state);
 
    if (!state->backend->stream_decompress_data_to_file_init(
             state->context, &state->pending_handle,
