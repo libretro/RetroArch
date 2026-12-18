@@ -5223,6 +5223,9 @@ static const float *audio_stage_narrow_muted(audio_driver_state_t *audio_st,
 static const float *audio_stage_upmix_f32_s16(audio_driver_state_t *audio_st,
       void *dst, size_t first, size_t n, const void *src);
 
+static const float *audio_stage_canonical_s16(audio_driver_state_t *st,
+      void *dst, size_t first, size_t n, const void *src);
+
 /* @frames of @stage into the driver's own buffer, in as many spans as
  * it lends - two where its ring wraps - rather than produced in the
  * stage's buffer and copied in by write(). Each span takes whole
@@ -5269,7 +5272,8 @@ static size_t audio_driver_stage_spans(audio_driver_state_t *audio_st,
          memcpy(region, own + done * fb, n * fb);
       /* Preserve stateful output before commit only when the driver
        * can revoke access to rejected bytes. */
-      if (stage && !audio->lend_complete && !audio->lend_tail_readable && !narrow_src)
+      if (stage && !audio->lend_complete && !audio->lend_tail_readable &&
+            !narrow_src && stage != audio_stage_canonical_s16)
          memcpy(own + done * fb, region, n * fb);
       written = audio->write_end(audio_st->context_audio_data, n * fb);
       if (written < (ssize_t)(n * fb))
@@ -5286,7 +5290,13 @@ static size_t audio_driver_stage_spans(audio_driver_state_t *audio_st,
             convert_float_to_s16((int16_t*)(own + done * fb) + skip,
                   narrow_src + skip, n * fb / sizeof(int16_t) - skip);
          }
-         *staged = done + n;
+         /* Canonical PCM compaction is stateless and the ring span is
+          * still live. Repack from the first incomplete frame, then
+          * write from the exact byte offset returned below. */
+         if (stage == audio_stage_canonical_s16 && !audio->lend_tail_readable)
+            *staged = done + accepted / fb;
+         else
+            *staged = done + n;
          return done * fb + accepted;
       }
       done += n;

@@ -2093,10 +2093,19 @@ static void pending_identity_case(bool wide)
          CHECK(cap[f] == expected[f] / 32768.0f, "identity retry sample order");
 }
 
+static ssize_t canonical_byte_retry(void *d, const void *buf, size_t size)
+{
+   (void)d;
+   CHECK(size == 5 * dev_channels * sizeof(int16_t) - 3 &&
+         !memcmp(buf, (const uint8_t*)expected_packed + 3, size),
+         "canonical retry lost a partial sample");
+   return (ssize_t)size;
+}
+
 static ssize_t canonical_short_end(void *d, size_t size)
 {
    size_t fb = dev_channels * sizeof(int16_t);
-   ssize_t accepted = dev_write(d, packed_lend, MIN(size, fb));
+   ssize_t accepted = dev_write(d, packed_lend, cap_frames ? MIN(size, fb) : size);
    memset(packed_lend, 0, sizeof(packed_lend));
    return accepted;
 }
@@ -2118,6 +2127,7 @@ static void pending_surround_pair_case(bool floating, uint32_t layout, uint32_t 
    {
       scripted_threaded.write_begin = packed_begin;
       scripted_threaded.write_end = canonical_short_end;
+      memset(st->upmix_i16, 0xa5, 65 * channels * sizeof(int16_t));
       scripted_threaded.lend_complete = false;
       scripted_threaded.lend_tail_readable = false;
    }
@@ -2126,6 +2136,24 @@ static void pending_surround_pair_case(bool floating, uint32_t layout, uint32_t 
    {
       if (floating) input.f[f] = (f + 1) / 32768.0f;
       else input.i[f] = (int16_t)(f + 1);
+   }
+   if (!floating)
+   {
+      struct audio_record_source core = {0};
+      audio_driver_t driver = scripted_threaded;
+      int16_t expected[5 * 8], scratch[5 * 8];
+      size_t fb = channels * sizeof(int16_t);
+      core.data = input.i;
+      core.layout = layout;
+      driver.write_end = packed_end;
+      driver.write = canonical_byte_retry;
+      audio_stage_canonical_s16(st, expected, 0, 5, &core);
+      expected_packed = expected;
+      memset(scratch, 0xa5, sizeof(scratch));
+      CHECK(audio_driver_stage_write(st, &driver, audio_stage_canonical_s16,
+            &core, 5, fb, (uint8_t*)scratch, false) == (ssize_t)(5 * fb),
+            "canonical byte retry length");
+      expected_packed = NULL;
    }
    memset(st->pipe_scratch, 0xa5, 65 * 2 * sizeof(int16_t));
    audio_driver_pipeline_render(st, &input, 65, layout, 0);
@@ -2138,6 +2166,15 @@ static void pending_surround_pair_case(bool floating, uint32_t layout, uint32_t 
          }
    CHECK(!st->extra.render_source && (channels == 4 || (!st->extra.in_i && !st->extra.in_f)),
          "surround pair retained or packed the source");
+   /* The first three-frame lend and one frame of the second succeeded.
+    * Only the rejected suffix belongs in owned retry storage. */
+   if (!floating)
+      for (f = 0; f < 4 * channels * sizeof(int16_t); f++)
+         if (((uint8_t*)st->upmix_i16)[f] != 0xa5)
+         {
+            CHECK(0, "canonical PCM copied committed frames");
+            break;
+         }
    CHECK(st->pipe_pending_bytes != 0, "surround pair missed partial write");
    memset(&input, 0, sizeof(input));
    for (f = 0; f < 8 && st->pipe_pending_bytes; f++)
