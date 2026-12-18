@@ -608,7 +608,7 @@ static bool core_updater_list_set_paths(
       const char *path_dir_libretro,
       const char *path_libretro_info,
       const char *network_buildbot_url,
-      const char *filename_str,
+      const char *filename_str, size_t filename_len, bool is_archive,
       enum core_updater_list_type list_type)
 {
    size_t _len;
@@ -616,7 +616,6 @@ static bool core_updater_list_set_paths(
    size_t remote_core_size;
    size_t local_core_size;
    size_t local_info_size;
-   bool is_archive;
    bool resolve_symlinks;
    char *block;
    char remote_core_path[PATH_MAX_LENGTH];
@@ -634,7 +633,6 @@ static bool core_updater_list_set_paths(
        && (!network_buildbot_url || !*network_buildbot_url))
       return false;
 
-   is_archive       = path_is_compressed_file(filename_str);
    resolve_symlinks = (list_type != CORE_UPDATER_LIST_TYPE_PFD);
 
    /* remote_core_path: the URL is joined in local_core_path, free
@@ -677,21 +675,21 @@ static bool core_updater_list_set_paths(
       path_remove_extension(local_info_path);
 
    last_underscore = (char*)strrchr(local_info_path, '_');
-   if (last_underscore && *last_underscore)
-      if (memcmp(last_underscore, "_libretro", 9) != 0)
-         *last_underscore = '\0';
+   if (last_underscore && strncmp(last_underscore, "_libretro", 9) != 0)
+      *last_underscore = '\0';
 
    _len = strlen(local_info_path);
-   strlcpy(
+   _len += strlcpy(
          local_info_path         + _len,
          FILE_PATH_CORE_INFO_EXTENSION,
          sizeof(local_info_path) - _len);
 
    /* One allocation for all four */
-   filename_size    = strlen(filename_str)     + 1;
+   filename_size    = filename_len + 1;
    remote_core_size = strlen(remote_core_path) + 1;
    local_core_size  = strlen(local_core_path)  + 1;
-   local_info_size  = strlen(local_info_path)  + 1;
+   local_info_size  = _len < sizeof(local_info_path)
+         ? _len + 1 : sizeof(local_info_path);
 
    if (!(block = (char*)malloc(filename_size + remote_core_size
                + local_core_size + local_info_size)))
@@ -809,12 +807,14 @@ static bool core_updater_list_add_entry(
       const char *network_buildbot_url,
       const char *date_str,
       const char *crc_str,
-      const char *filename_str,
+      const char *filename_str, size_t filename_len,
       bool installed_only)
 {
    const core_updater_list_entry_t *search_entry = NULL;
    core_updater_list_entry_t entry               = {0};
    bool well_formed                              = false;
+   const char *ext;
+   bool is_archive;
 
    /* Check whether core file is already included
     * in the list (this is *not* an error condition,
@@ -833,9 +833,12 @@ static bool core_updater_list_add_entry(
    if (!core_updater_list_set_crc(&entry, crc_str))
       goto error;
 
+   ext        = path_get_extension(filename_str);
+   is_archive = path_extension_is_compressed(ext);
+
    /* Not an error either: a core that is not installed is left
     * out - before its paths are built (a URL-encode, a realpath and
-    * four allocations) and before its info file is read.  The walk
+    * a path block) and before its info file is read.  The walk
     * of the libretro directory answers that, and gives the metadata
     * the CRC cache is keyed on.  The line has parsed by now, so it
     * counts as well-formed either way. */
@@ -844,11 +847,8 @@ static bool core_updater_list_add_entry(
       /* The installed name is the listing's with any archive
        * extension left off: looked up in place, not copied */
       const core_updater_installed_t *installed;
-      size_t local_len = strlen(filename_str);
-
-      if (path_is_compressed_file(filename_str))
-         local_len = (size_t)(path_get_extension(filename_str) - 1
-               - filename_str);
+      size_t local_len = is_archive
+            ? (size_t)(ext - filename_str - 1) : filename_len;
       if (!(installed = core_updater_list_find_installed(
                   core_list, filename_str, local_len)))
       {
@@ -865,7 +865,7 @@ static bool core_updater_list_add_entry(
             path_dir_libretro,
             path_libretro_info,
             network_buildbot_url,
-            filename_str,
+            filename_str, filename_len, is_archive,
             CORE_UPDATER_LIST_TYPE_BUILDBOT))
       goto error;
 
@@ -934,16 +934,13 @@ static void core_updater_list_qsort(core_updater_list_t *core_list)
 
 /* Starts an incremental parse of a buildbot core listing into
  * @core_list, which is emptied first.  Takes ownership of @data, a
- * heap buffer of @len bytes that need not be NUL-terminated: it is
- * grown by one byte for the terminator, normally in place, and freed
- * by the list.  Returns false on a missing listing or OOM, having
+ * heap buffer of @len bytes. Only an unterminated final line needs
+ * an extra byte. Returns false on a missing listing or OOM, having
  * freed @data either way. */
 bool core_updater_list_parse_network_take(
       core_updater_list_t *core_list,
       char *data, size_t len, unsigned flags)
 {
-   char *buf;
-
    if (!core_list)
    {
       free(data);
@@ -952,20 +949,31 @@ bool core_updater_list_parse_network_take(
 
    core_updater_list_reset(core_list);
 
-   if (!data || (len < 1) || !*data)
+   if (!data || !len || len == (size_t)-1 || !*data)
    {
       free(data);
       return false;
    }
 
-   if (!(buf = (char*)realloc(data, len + 1)))
+   /* Every line ends in a writable newline. The parser replaces it
+    * with NUL in place, including the last line of the download. */
+   if (data[len - 1] != '\n')
    {
-      free(data);
-      return false;
+      if (data[len - 1])
+      {
+         char *grown = (char*)realloc(data, len + 1);
+         if (!grown)
+         {
+            free(data);
+            return false;
+         }
+         data = grown;
+         len++;
+      }
+      data[len - 1] = '\n';
    }
 
-   buf[len]               = '\0';
-   core_list->parse_buf   = buf;
+   core_list->parse_buf   = data;
    core_list->parse_len   = len;
    core_list->parse_pos   = 0;
    core_list->parse_flags = flags;
@@ -1020,8 +1028,7 @@ bool core_updater_list_parse_network_step(
          return false;
 
       /* Find end of current line and terminate it */
-      for (line_end = line; line_end < data_end && *line_end != '\n'; line_end++)
-         ;
+      line_end = (char*)memchr(line, '\n', data_end - line);
       *line_end = '\0';
       core_list->parse_pos = (size_t)(line_end - core_list->parse_buf) + 1;
 
@@ -1077,7 +1084,7 @@ bool core_updater_list_parse_network_step(
                path_dir_libretro,
                path_libretro_info,
                network_buildbot_url,
-               elem0, elem1, elem2,
+               elem0, elem1, elem2, (size_t)(p - elem2),
                (core_list->parse_flags
                 & CORE_UPDATER_LIST_PARSE_INSTALLED_ONLY) != 0))
          core_list->parse_flags |= CORE_UPDATER_LIST_PARSE_WELL_FORMED;
@@ -1114,11 +1121,13 @@ bool core_updater_list_parse_network_data(
 {
    char *copy;
 
-   if (!data || (len < 1))
+   if (!data || !len || len == (size_t)-1)
       return false;
-   if (!(copy = (char*)malloc(len)))
+   if (!(copy = (char*)malloc(len + 1)))
       return false;
    memcpy(copy, data, len);
+   if (copy[len - 1] && copy[len - 1] != '\n')
+      copy[len++] = '\n';
 
    if (!core_updater_list_parse_network_take(core_list, copy, len, 0))
       return false;
@@ -1162,7 +1171,7 @@ static void core_updater_list_add_pfd_entry(
             path_dir_libretro,
             path_libretro_info,
             NULL,
-            filename_str,
+            filename_str, strlen(filename_str), path_is_compressed_file(filename_str),
             CORE_UPDATER_LIST_TYPE_PFD))
       goto error;
 
