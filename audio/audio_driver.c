@@ -1847,6 +1847,17 @@ static INLINE bool audio_driver_has_full_layout(const audio_driver_state_t *st,
                st->extra.positions, layout) == 2;
 }
 
+#ifdef __SSE2__
+/* Each 32-bit lane is a stereo pair. Load four complete core frames
+ * and keep their rear pairs in frame order. */
+static INLINE __m128i audio_quad_rear_pairs(const int16_t *frames)
+{
+   __m128 a = _mm_castsi128_ps(_mm_loadu_si128((const __m128i*)frames));
+   __m128 b = _mm_castsi128_ps(_mm_loadu_si128((const __m128i*)(frames + 8)));
+   return _mm_castps_si128(_mm_shuffle_ps(a, b, _MM_SHUFFLE(3, 1, 3, 1)));
+}
+#endif
+
 /* The extras through their resamplers, in pairs, at the front pair's
  * ratio on the front pair's input count, just after the fronts went
  * through: the same kind of resampler on the same count at the same
@@ -1962,8 +1973,16 @@ static void audio_driver_extra_resample(audio_driver_state_t *audio_st,
       {
          struct resampler_data_int16 d;
          if (stride == 4)
-            for (f = 0; f < input_frames; f++)
+         {
+            f = 0;
+#ifdef __SSE2__
+            for (; f + 3 < input_frames; f += 4)
+               _mm_storeu_si128((__m128i*)(audio_st->extra.in_i + 2 * f),
+                     audio_quad_rear_pairs(input_i - 2 + 4 * f));
+#endif
+            for (; f < input_frames; f++)
                memcpy(audio_st->extra.in_i + 2 * f, input_i + 4 * f, 2 * sizeof(int16_t));
+         }
          d.data_in       = audio_st->extra.in_i;
          d.data_out      = audio_st->extra.out_i;
          d.input_frames  = (unsigned)input_frames;
@@ -1978,7 +1997,23 @@ static void audio_driver_extra_resample(audio_driver_state_t *audio_st,
          if (stride == 4 && !audio_st->extra.is_float)
          {
             const float scale = 1.0f / 32768.0f;
-            for (f = 0; f < input_frames; f++)
+            f = 0;
+#ifdef __SSE2__
+            /* Putting each sample in the high half of a signed lane
+             * shifts it by 16 bits, so normalize by 2^31. */
+            for (; f + 3 < input_frames; f += 4)
+            {
+               __m128i rear = audio_quad_rear_pairs(input_i - 2 + 4 * f);
+               __m128i lo = _mm_unpacklo_epi16(_mm_setzero_si128(), rear);
+               __m128i hi = _mm_unpackhi_epi16(_mm_setzero_si128(), rear);
+               __m128 gain = _mm_set1_ps(1.0f / 2147483648.0f);
+               _mm_storeu_ps(audio_st->extra.in_f + 2 * f,
+                     _mm_mul_ps(_mm_cvtepi32_ps(lo), gain));
+               _mm_storeu_ps(audio_st->extra.in_f + 2 * f + 4,
+                     _mm_mul_ps(_mm_cvtepi32_ps(hi), gain));
+            }
+#endif
+            for (; f < input_frames; f++)
             {
                audio_st->extra.in_f[2 * f]     = input_i[4 * f] * scale;
                audio_st->extra.in_f[2 * f + 1] = input_i[4 * f + 1] * scale;

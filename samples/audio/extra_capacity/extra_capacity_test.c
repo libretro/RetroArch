@@ -443,8 +443,8 @@ static void check_multichannel_alignment(bool hq)
    static int16_t source_i[8][127], expected_i[8][512];
    static float pair_f[127 * 2], output_f[512 * 2];
    static int16_t pair_i[127 * 2], output_i[512 * 2];
-   const size_t counts[] = {0, 1, 31, 127, 128, 63, 17, 127};
-   const double ratios[] = {2, 2, 1.999, 2.001, 0.5, 1, 4, 1.25};
+   const size_t counts[] = {0, 1, 31, 127, 128, 63, 17, 127, 8, 4, 9, 6};
+   const double ratios[] = {2, 2, 1.999, 2.001, 0.5, 1, 4, 1.25, 1, 2, 1, 2};
    unsigned ch, lane, source_float, pass, c, i, pair;
    for (ch = 1; ch <= 8; ch++)
       for (lane = 0; lane < 2; lane++)
@@ -547,6 +547,15 @@ static void check_multichannel_alignment(bool hq)
                memset(lane ? (void*)st.extra.out_i : (void*)st.extra.out_f, 0xa5, bytes);
                st.extra.pending = true;
                audio_driver_extra_resample(&st, ratios[pass], counts[pass], false);
+               if (st.record_source && ch == 2 && !source_float)
+                  for (i = 0; i < frames * 2; i++)
+                  {
+                     int16_t pcm = source_i[i % 2][i / 2];
+                     if (lane)
+                        CHECK(st.extra.in_i[i] == pcm);
+                     else
+                        CHECK(st.extra.in_f[i] == pcm / 32768.0f);
+                  }
                if (st.record_source && !(lane && source_float) &&
                      (ch != 2 || (!lane && !source_float)))
                {
