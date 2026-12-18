@@ -1,5 +1,8 @@
 /* Read-only ZIP layers below loose files. A published generation is
  * immutable. Open streams pin it across updater replacements. */
+#ifdef HAVE_CONFIG_H
+#include "config.h"
+#endif
 #include <file/archive_mount.h>
 #include <retro_miscellaneous.h>
 #ifdef HAVE_ASSET_MOUNTS

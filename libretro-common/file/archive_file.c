@@ -278,7 +278,7 @@ int64_t file_archive_read_at_cursor(RFILE *f, uint64_t off, void *dst,
 
 bool file_archive_write_all(RFILE *out, const uint8_t *blk, size_t len)
 {
-   if (len > INT64_MAX)
+   if ((uint64_t)len > INT64_MAX)
       return false;
    while (len)
    {

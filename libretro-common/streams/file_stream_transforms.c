@@ -131,7 +131,7 @@ int64_t rfread(void* buffer,
    if (!stream || !elem_size || elem_count > SIZE_MAX / elem_size)
       return 0;
    bytes = elem_size * elem_count;
-   if (!bytes || bytes > INT64_MAX)
+   if (!bytes || (uint64_t)bytes > INT64_MAX)
       return 0;
    n = filestream_read(stream, buffer, (int64_t)bytes);
    if (n == (int64_t)bytes)
@@ -162,7 +162,7 @@ int64_t rfwrite(void const* buffer,
    if (!stream || !elem_size || elem_count > SIZE_MAX / elem_size)
       return 0;
    bytes = elem_size * elem_count;
-   if (!bytes || bytes > INT64_MAX)
+   if (!bytes || (uint64_t)bytes > INT64_MAX)
       return 0;
    n = filestream_write(stream, buffer, (int64_t)bytes);
    if (n == (int64_t)bytes)
