@@ -94,7 +94,7 @@ void convert_s16_to_float_init_simd(void)
       s16_to_float_neon_enabled = true;
 }
 #else
-/* AVX2 and AVX-512 forms of the SSE2 loop below, built per function and
+/* AVX, AVX2 and AVX-512 forms of the SSE2 loop below, built per function and
  * chosen by convert_s16_to_float_init_simd(), so older CPUs keep SSE2
  * and compilers without per-function targets leave them out. Each
  * sample is one exact widen and one multiply by gain / 32768 - the same
@@ -106,6 +106,7 @@ void convert_s16_to_float_init_simd(void)
 #if _MSC_VER >= 1911
 #define S16_TO_FLOAT_HAVE_WIDE 1
 #define S16_TO_FLOAT_HAVE_AVX512 1
+#define S16_TO_FLOAT_TARGET_AVX
 #define S16_TO_FLOAT_TARGET_AVX2
 #define S16_TO_FLOAT_TARGET_AVX512
 #endif
@@ -116,6 +117,7 @@ void convert_s16_to_float_init_simd(void)
  * it (PS5's Zen 2 keeps AVX2, PS4's Jaguar has neither). */
 #ifdef __AVX2__
 #define S16_TO_FLOAT_HAVE_WIDE 1
+#define S16_TO_FLOAT_TARGET_AVX
 #define S16_TO_FLOAT_TARGET_AVX2
 #if defined(__AVX512F__) && defined(__AVX512BW__) && defined(__AVX512VL__)
 #define S16_TO_FLOAT_HAVE_AVX512 1
@@ -126,6 +128,7 @@ void convert_s16_to_float_init_simd(void)
    || (defined(__GNUC__) && !defined(__clang__) && __GNUC__ >= 5)
 #define S16_TO_FLOAT_HAVE_WIDE 1
 #define S16_TO_FLOAT_HAVE_AVX512 1
+#define S16_TO_FLOAT_TARGET_AVX    __attribute__((target("avx")))
 #define S16_TO_FLOAT_TARGET_AVX2   __attribute__((target("avx2")))
 #define S16_TO_FLOAT_TARGET_AVX512 \
    __attribute__((target("avx512f,avx512bw,avx512vl")))
@@ -135,7 +138,7 @@ void convert_s16_to_float_init_simd(void)
 #ifdef S16_TO_FLOAT_HAVE_WIDE
 #include <immintrin.h>
 
-/* 0 = SSE2, 1 = AVX2, 2 = AVX-512; set once by init, before audio runs. */
+/* 0 = SSE2, 1 = AVX, 2 = AVX2, 3 = AVX-512; set once by init, before audio runs. */
 static int s16_to_float_tier = 0;
 
 #ifdef S16_TO_FLOAT_TEST_HOOKS
@@ -148,6 +151,33 @@ int s16_to_float_tier_cap = -1;
 #else
 #define S16_TO_FLOAT_ZEROUPPER()
 #endif
+
+/* AVX lacks the packed sign extension used by AVX2. Join two
+ * unpacked halves and account for their shift in the scale. */
+S16_TO_FLOAT_TARGET_AVX
+static size_t s16_to_float_avx(float *s, const int16_t *in, size_t len,
+      float gain)
+{
+   size_t i;
+   const __m256 factor = _mm256_set1_ps(gain / UINT32_C(0x80000000));
+   for (i = 0; len - i >= 16; i += 16)
+   {
+      __m128i zero = _mm_setzero_si128();
+      __m128i pcm = _mm_loadu_si128((const __m128i*)(in + i));
+      __m256i x = _mm256_insertf128_si256(
+            _mm256_castsi128_si256(_mm_unpacklo_epi16(zero, pcm)),
+            _mm_unpackhi_epi16(zero, pcm), 1);
+      _mm256_storeu_ps(s + i, _mm256_mul_ps(_mm256_cvtepi32_ps(x), factor));
+
+      pcm = _mm_loadu_si128((const __m128i*)(in + i + 8));
+      x = _mm256_insertf128_si256(
+            _mm256_castsi128_si256(_mm_unpacklo_epi16(zero, pcm)),
+            _mm_unpackhi_epi16(zero, pcm), 1);
+      _mm256_storeu_ps(s + i + 8, _mm256_mul_ps(_mm256_cvtepi32_ps(x), factor));
+   }
+   S16_TO_FLOAT_ZEROUPPER();
+   return i;
+}
 
 /* Sixteen samples a step; returns how many it converted, leaving the
  * rest (under 16) to the SSE2 loop and the scalar tail. */
@@ -322,15 +352,17 @@ void convert_s16_to_float(float *s,
       tier = s16_to_float_tier_cap;
 #endif
 #ifdef S16_TO_FLOAT_HAVE_AVX512
-   if (tier == 2)
+   if (tier == 3)
    {
       s16_to_float_avx512(s, in, len, gain);
       return;
    }
 #endif
-   if (tier == 1)
+   if (tier == 2 || (tier == 1 && len >= 32))
    {
-      size_t done = s16_to_float_avx2(s, in, len, gain);
+      size_t done = tier == 2
+            ? s16_to_float_avx2(s, in, len, gain)
+            : s16_to_float_avx(s, in, len, gain);
       s          += done;
       in         += done;
       len        -= done;
@@ -344,11 +376,13 @@ void convert_s16_to_float_init_simd(void)
 #ifdef S16_TO_FLOAT_HAVE_WIDE
    uint64_t cpu      = cpu_features_get();
    s16_to_float_tier = 0;
-   if (cpu & RETRO_SIMD_AVX2)
+   if (cpu & RETRO_SIMD_AVX)
       s16_to_float_tier = 1;
+   if (cpu & RETRO_SIMD_AVX2)
+      s16_to_float_tier = 2;
 #ifdef S16_TO_FLOAT_HAVE_AVX512
    if (cpu & RETRO_SIMD_AVX512)
-      s16_to_float_tier = 2;
+      s16_to_float_tier = 3;
 #endif
 #endif
 }

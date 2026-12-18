@@ -2,7 +2,7 @@
  * 32768), bit for bit: every s16 value at several gains, then every
  * length up to 100 at odd offsets so each vector body, the AVX-512
  * masked tail and the scalar remainder run, with a guard word after
- * each buffer. Every tier the CPU has (SSE2, AVX2, AVX-512) is pinned
+ * each buffer. Every tier the CPU has (SSE2, AVX, AVX2, AVX-512) is pinned
  * in turn; all must give the same float for the same sample.
  *
  * Input and output are also placed at every offset within 16 bytes and
@@ -65,7 +65,7 @@ int main(void)
 
    convert_s16_to_float_init_simd();
 
-   for (tier = 0; tier <= 2; tier++)
+   for (tier = 0; tier <= 3; tier++)
    {
 #ifdef S16_TO_FLOAT_TEST_HOOKS
       s16_to_float_tier_cap = tier;
