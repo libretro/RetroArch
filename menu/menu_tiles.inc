@@ -600,7 +600,12 @@ static void menu_tiles_drag_thumb(int y, bool down)
       if (y >= top && y < top + height)
          tiles_thumb_origin = (int64_t)tiles_first_row * travel;
       else
-         tiles_thumb_origin = (y - (int)tiles.header - height / 2) * last;
+      {
+         /* At either end the thumb cannot center under the pointer.
+          * Start dragging from the clamped position without overshoot. */
+         int offset = y - (int)tiles.header - height / 2;
+         tiles_thumb_origin = MAX(0, MIN(offset, travel)) * last;
+      }
    }
    position = tiles_thumb_origin + (y - tiles_y) * last;
    position = MAX(0, MIN(position, last * travel));
