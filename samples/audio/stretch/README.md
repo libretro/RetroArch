@@ -42,6 +42,7 @@ a scalar square-root estimate against exact integer bounds before using it.
 The integer square root handles other targets and failed estimates.
 Integer overlap synthesis uses Q15 weights and nearest rounding, halfway away from zero.
 Both formats select scalar, SSE2 or NEON correlation at stream creation.
+Integer searches also select AVX2 when supported by the CPU and OS.
 
 Fractional source advance is Q32 with rounding error at most half a Q32 unit
 per hop. Scheduling follows the nominal position, not the correlation offset,

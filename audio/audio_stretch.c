@@ -83,6 +83,39 @@ static AUDIO_SIMD_BASE int64_t astretch_corr_i_scalar(const int16_t *a,
 }
 
 #if WSOLA_HAVE_SSE2 && !defined(AUDIO_STRETCH_SCALAR)
+#if defined(_MSC_VER) && !defined(__clang__) && _MSC_VER >= 1911 && !defined(_M_ARM64EC)
+#define ASTRETCH_AVX2_TARGET __declspec(noinline)
+#elif (defined(__clang__) && !defined(_MSC_VER) && !defined(__SCE__)) || \
+      (defined(__GNUC__) && !defined(__clang__) && __GNUC__ >= 5)
+#define ASTRETCH_AVX2_TARGET __attribute__((target("avx2")))
+#endif
+
+#ifdef ASTRETCH_AVX2_TARGET
+#include <immintrin.h>
+static ASTRETCH_AVX2_TARGET int64_t astretch_corr_i_avx2(const int16_t *a,
+      const int16_t *b, unsigned n, uint64_t energy)
+{
+   unsigned i = 0;
+   int64_t dots[4], dot;
+   __m256i sum = _mm256_setzero_si256();
+   for (; i + 16 <= n; i += 16)
+   {
+      __m256i x = _mm256_loadu_si256((const __m256i*)(a + i));
+      __m256i y = _mm256_loadu_si256((const __m256i*)(b + i));
+      /* Pair sums range from -2147418112 to +2147483648. Subtract
+       * one modulo 2^32 before sign extension and restore it below. */
+      __m256i d = _mm256_sub_epi32(_mm256_madd_epi16(x, y),
+            _mm256_set1_epi32(1));
+      __m256i sign = _mm256_srai_epi32(d, 31);
+      sum = _mm256_add_epi64(sum, _mm256_unpacklo_epi32(d, sign));
+      sum = _mm256_add_epi64(sum, _mm256_unpackhi_epi32(d, sign));
+   }
+   _mm256_storeu_si256((__m256i*)dots, sum);
+   dot = dots[0] + dots[1] + dots[2] + dots[3] + i / 2;
+   return astretch_corr_finish(a, b, i, n, dot, energy);
+}
+#endif
+
 /* These gathered values are native int16, unlike the shared helper's
  * wider stereo sums. Keep all accumulation and normalization exact. */
 static int64_t astretch_corr_i_sse2(const int16_t *a, const int16_t *b,
@@ -145,6 +178,10 @@ static void astretch_select_correlation(audio_stretch_t *s, uint64_t features)
    if (s->is_float)
       s->correlation.f32 = wsola_corr_get(simd);
 #if WSOLA_HAVE_SSE2 && !defined(AUDIO_STRETCH_SCALAR)
+#ifdef ASTRETCH_AVX2_TARGET
+   else if (features & RETRO_SIMD_AVX2)
+      s->correlation.s16 = astretch_corr_i_avx2;
+#endif
    else if (simd == WSOLA_SIMD_SSE2)
       s->correlation.s16 = astretch_corr_i_sse2;
 #elif WSOLA_HAVE_NEON && !defined(AUDIO_STRETCH_SCALAR)
