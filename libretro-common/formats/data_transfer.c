@@ -550,6 +550,20 @@ data_transfer_t *data_transfer_from_view(const uint8_t *data, size_t len,
    return dt;
 }
 
+data_transfer_t *data_transfer_window_from_view(const uint8_t *data, size_t len,
+      void *owner, data_transfer_release_t release)
+{
+   data_transfer_t *dt = data_transfer_from_view(data, len, owner, release);
+   if (dt)
+   {
+      /* As for a window without a reservation, nothing needs filling
+       * or decommitting. Keep map NULL: only the owner frees the bytes. */
+      dt->window = 1;
+      dt->readable_head = dt->keep = dt->whi = len;
+   }
+   return dt;
+}
+
 uint8_t *data_transfer_source_detach(data_transfer_t *dt, size_t *len)
 {
    uint8_t *out;
@@ -696,7 +710,7 @@ const uint8_t *data_transfer_window_base(data_transfer_t *dt, size_t *len)
    }
    if (len)
       *len = dt->len;
-   return dt->map;
+   return dt->borrowed ? dt->borrowed : dt->map;
 }
 
 bool data_transfer_window_extend(data_transfer_t *dt, size_t hi)
@@ -863,7 +877,7 @@ bool data_transfer_window_peek(data_transfer_t *dt, size_t off,
     * the permanent head up to its first hole, or the resident file. */
    if (!dt->map_len || off + n <= dt->readable_head)
    {
-      memcpy(dst, dt->map + off, n);
+      memcpy(dst, (dt->borrowed ? dt->borrowed : dt->map) + off, n);
       return true;
    }
    return data_transfer_read_at(dt, off, (uint8_t*)dst, n) != 0;

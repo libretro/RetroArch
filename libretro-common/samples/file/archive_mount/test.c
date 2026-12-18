@@ -5,6 +5,7 @@
 #include <file/archive_mount.h>
 #include <file/file_path.h>
 #include <streams/file_stream.h>
+#include <streams/data_transfer_file.h>
 #include <retro_dirent.h>
 
 static bool install(const char *path)
@@ -43,11 +44,39 @@ static void install_ranges(void)
             plan.length, 1, "\"tag\""));
 }
 
+static void check_view(const char *path)
+{
+   uint8_t *bytes;
+   uint8_t last;
+   uint64_t size;
+   size_t n;
+   void *lease = file_archive_acquire(path, &bytes, &size);
+   data_transfer_t *prefix = data_transfer_open_prefix(path, 0);
+   data_transfer_t *window = data_transfer_open_window(path, 0);
+   assert(lease && prefix && window && size);
+   assert(data_transfer_complete(prefix));
+   assert(data_transfer_ptr(prefix, &n) == bytes && n == size);
+   assert(data_transfer_window_base(window, &n) == bytes && n == size);
+   last = bytes[n - 1];
+   file_archive_release(lease);
+   file_archive_mount(0, NULL, NULL);
+   assert(data_transfer_ptr(prefix, NULL)[n - 1] == last);
+   data_transfer_free(prefix);
+   data_transfer_window_advance(window, n);
+   data_transfer_window_rewind(window);
+   assert(data_transfer_window_extend(window, n));
+   assert(data_transfer_window_peek(window, n - 1, &last, 1));
+   assert(last == data_transfer_window_base(window, NULL)[n - 1]);
+   data_transfer_free(window);
+}
+
 static void check_cache(void)
 {
    uint8_t *a, *b, *other;
    uint64_t size;
    void *first, *second, *held, *temp;
+   file_archive_mount(0, "assets", "cache.zip");
+   check_view("assets/d");
    file_archive_mount(0, "assets", "cache.zip");
    first = file_archive_acquire("assets/a", &a, &size);
    assert(first && size == 6 * 1024 * 1024);
@@ -121,6 +150,9 @@ int main(void)
          count++;
    retro_closedir(dir);
    assert(count == 4);
+   check_view("assets/menu/icon");
+   file_archive_mount(0, "assets", "bundle.zip");
+   check_view("assets/menu/new");
    file_archive_mount(0, NULL, NULL);
    assert(!path_is_valid("assets/menu/icon"));
    assert(path_get_size(path) == 5);

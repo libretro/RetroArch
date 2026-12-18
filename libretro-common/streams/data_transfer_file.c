@@ -71,6 +71,23 @@ static RFILE *data_transfer_file_open(const char *path, size_t *len)
    return f;
 }
 
+#ifdef HAVE_ZIP_ASSETS
+/* Ask only for an existing view. Opening an ordinary loose file must
+ * not force a mapping. The transfer keeps the stream (and therefore
+ * the archive generation and decoded entry) alive until teardown. */
+static data_transfer_t *data_transfer_file_view(RFILE *f, size_t len,
+      bool window)
+{
+   int64_t size;
+   const uint8_t *data = filestream_get_mapped_ptr(f, &size);
+   if (!data || size != (int64_t)len)
+      return NULL;
+   return window
+      ? data_transfer_window_from_view(data, len, f, data_transfer_file_release)
+      : data_transfer_from_view(data, len, f, data_transfer_file_release);
+}
+#endif
+
 data_transfer_t *data_transfer_open_prefix(const char *path,
       size_t commit_cap)
 {
@@ -79,6 +96,10 @@ data_transfer_t *data_transfer_open_prefix(const char *path,
    RFILE           *f   = data_transfer_file_open(path, &len);
    if (!f)
       return NULL;
+#ifdef HAVE_ZIP_ASSETS
+   if (!commit_cap && (dt = data_transfer_file_view(f, len, false)))
+      return dt;
+#endif
    if (!(dt = data_transfer_open_prefix_reader(len, commit_cap,
                data_transfer_file_read_at, f)))
    {
@@ -96,6 +117,10 @@ data_transfer_t *data_transfer_open_window(const char *path, size_t keep)
    RFILE           *f   = data_transfer_file_open(path, &len);
    if (!f)
       return NULL;
+#ifdef HAVE_ZIP_ASSETS
+   if ((dt = data_transfer_file_view(f, len, true)))
+      return dt;
+#endif
    if (!(dt = data_transfer_open_window_reader(len, keep,
                data_transfer_file_read_at, f)))
    {

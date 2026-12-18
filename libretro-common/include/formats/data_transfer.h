@@ -182,6 +182,11 @@ void data_transfer_set_release(data_transfer_t *dt,
 data_transfer_t *data_transfer_from_view(const uint8_t *data, size_t len,
       void *owner, data_transfer_release_t release);
 
+/* The same read-only view as a fully resident window. All positions
+ * remain readable, including after advance, rewind and rebase. */
+data_transfer_t *data_transfer_window_from_view(const uint8_t *data, size_t len,
+      void *owner, data_transfer_release_t release);
+
 const uint8_t *data_transfer_window_base(data_transfer_t *dt, size_t *len);
 /* True when the transfer is genuinely windowed - address space was
  * reserved and only the window is committed.  False when the platform
