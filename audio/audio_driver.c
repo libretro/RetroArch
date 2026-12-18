@@ -6297,7 +6297,10 @@ static void audio_driver_write_identity_s16(audio_driver_state_t *audio_st,
        * Asynchronous tails still need the owned upmix buffer. */
       if (core && core->borrow_extras && !core->floating &&
             core->data == fronts->src && core->channels == audio_st->out_channels &&
-            core->layout == audio_st->out_layout && !audio_st->pipe_threaded &&
+            /* Check the source mask here. The full-layout check below
+             * accepts either 5.1 surround pair in the same final slots. */
+            core->layout == (audio_st->extra.positions | AUDIO_LAYOUT_STEREO) &&
+            !audio_st->pipe_threaded &&
 #ifdef HAVE_PYROWAVE
             !audio_driver_pyrowave_output &&
 #endif

@@ -1561,19 +1561,25 @@ static ssize_t packed_retry(void *d, const void *buf, size_t size)
 
 static void check_packed_pcm_identity(void)
 {
-   static const unsigned layouts[] = { AUDIO_LAYOUT_QUAD, AUDIO_LAYOUT_5POINT1,
-      AUDIO_LAYOUT_5POINT1_SURROUND, AUDIO_LAYOUT_7POINT1 };
+   static const struct { unsigned source, device; } routes[] = {
+      { AUDIO_LAYOUT_QUAD, AUDIO_LAYOUT_QUAD },
+      { AUDIO_LAYOUT_5POINT1, AUDIO_LAYOUT_5POINT1 },
+      { AUDIO_LAYOUT_5POINT1_SURROUND, AUDIO_LAYOUT_5POINT1_SURROUND },
+      { AUDIO_LAYOUT_7POINT1, AUDIO_LAYOUT_7POINT1 },
+      { AUDIO_LAYOUT_5POINT1, AUDIO_LAYOUT_5POINT1_SURROUND },
+      { AUDIO_LAYOUT_5POINT1_SURROUND, AUDIO_LAYOUT_5POINT1 }
+   };
    static audio_driver_t driver;
    audio_driver_state_t *st = &audio_driver_st;
    int16_t input[257 * 8], fronts[257 * 2], scratch[257 * 8];
    size_t i, pass;
    for (i = 0; i < ARRAY_SIZE(input); i++)
       input[i] = (int16_t)((int)(i * 997 % 65536) - 32768);
-   for (pass = 0; pass < 2 * ARRAY_SIZE(layouts); pass++)
+   for (pass = 0; pass < 2 * ARRAY_SIZE(routes); pass++)
    {
-      unsigned ch = audio_layout_channels(layouts[pass / 2]);
+      unsigned ch = audio_layout_channels(routes[pass / 2].source);
       audio_upmix_t reference;
-      CHECK(up(false, layouts[pass / 2], false), "packed PCM stand-up");
+      CHECK(up(false, routes[pass / 2].device, false), "packed PCM stand-up");
       driver = scripted;
       driver.write = packed_write;
       st->current_audio = &driver;
@@ -1597,7 +1603,7 @@ static void check_packed_pcm_identity(void)
       st->pause_hist_pos = AUDIO_PAUSE_HIST_FRAMES - 17;
       memset(st->multi_fold, 0xa5, sizeof(fronts));
       expected_packed = input;
-      audio_driver_sample_batch_multi_int16(input, 257, ch, layouts[pass / 2]);
+      audio_driver_sample_batch_multi_int16(input, 257, ch, routes[pass / 2].source);
       CHECK(cap_frames == 257, "packed PCM frame count");
       CHECK(st->pause_hist_pos == 240 && st->pause_hist_fill == 257, "packed history cursor");
       for (i = 0; i < sizeof(fronts); i++)
@@ -1624,7 +1630,7 @@ static void check_packed_pcm_identity(void)
       driver.write = packed_retry;
       driver.lend_complete = false;
       packed_retried = 0;
-      audio_driver_sample_batch_multi_int16(input, 257, ch, layouts[pass / 2]);
+      audio_driver_sample_batch_multi_int16(input, 257, ch, routes[pass / 2].source);
       CHECK(packed_retried == 257 * ch * sizeof(int16_t) - 3, "packed retry length");
       st->current_audio = &scripted;
    }
