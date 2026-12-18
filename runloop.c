@@ -12418,6 +12418,12 @@ bool core_load_game(retro_ctx_load_content_info_t *load_info)
    calendar_time_capture();
 
    CORE_SESSION_CONSOLE_ENTER(runloop_st, 0);
+#ifdef HAVE_IMAGEVIEWER
+   if (!load_info && runloop_st->current_core_type == CORE_TYPE_IMAGEVIEWER &&
+         task_content_pending_image())
+      game_loaded = libretro_imageviewer_load_memory(task_content_pending_image());
+   else
+#endif
    if (load_info && load_info->special)
       game_loaded = runloop_st->current_core.retro_load_game_special(
             load_info->special->id, load_info->info, load_info->content->size);

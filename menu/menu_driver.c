@@ -4743,10 +4743,39 @@ bool menu_driver_paste_load_content(void)
    char path[PATH_MAX_LENGTH];
    struct item_file *item;
    size_t idx;
+#ifdef HAVE_IMAGEVIEWER
+   bool file_reference = false;
+#endif
    if (!menu_selected_load_content())
       return false;
-   if (!frontend_clipboard_read_text(menu_clipboard_path, path))
-      return true;
+   {
+      char *file = frontend_clipboard_get_file();
+      if (file)
+      {
+         size_t len = strlcpy(path, file, sizeof(path));
+#ifdef HAVE_IMAGEVIEWER
+         file_reference = true;
+#endif
+         free(file);
+         if (!len || len >= sizeof(path))
+            return true;
+      }
+      else
+      {
+#ifdef HAVE_IMAGEVIEWER
+         struct clipboard_image image = {0};
+         if (frontend_clipboard_get_image(&image))
+         {
+            if (menu_selected_load_content())
+               task_push_clipboard_image(&image);
+            free(image.pixels);
+            return true;
+         }
+#endif
+         if (!frontend_clipboard_read_text(menu_clipboard_path, path))
+            return true;
+      }
+   }
    /* Some native clipboard readers pump events while awaiting a reply. */
    if (!(item = menu_selected_load_content()))
       return true;
@@ -4757,6 +4786,10 @@ bool menu_driver_paste_load_content(void)
       generic_action_ok_displaylist_push(item->path, path, MENU_ENUM_LABEL_FAVORITES_STR,
             FILE_TYPE_DIRECTORY, idx, item->entry_idx, ACTION_OK_DL_CONTENT_LIST);
    }
+#ifdef HAVE_IMAGEVIEWER
+   else if (file_reference && retroarch_builtin_core_type(path) == CORE_TYPE_IMAGEVIEWER && path_is_valid(path))
+      menu_load_content_path(path, CORE_TYPE_IMAGEVIEWER);
+#endif
    else
       menu_load_content_file(path, item->path, item->label, item->type, idx, item->entry_idx);
    return true;

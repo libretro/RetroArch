@@ -64,6 +64,12 @@ bool task_push_load_new_core(
       retro_task_callback_t cb,
       void *user_data);
 
+#ifdef HAVE_IMAGEVIEWER
+struct clipboard_image;
+bool task_push_clipboard_image(struct clipboard_image *image);
+struct clipboard_image *task_content_pending_image(void);
+#endif
+
 bool task_push_start_builtin_core(content_ctx_info_t *content_info,
       enum rarch_core_type type,
       retro_task_callback_t cb,

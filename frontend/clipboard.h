@@ -2,6 +2,7 @@
 #define RETROARCH_CLIPBOARD_H
 
 #include <stddef.h>
+#include <stdint.h>
 #include <boolean.h>
 #include <retro_common_api.h>
 
@@ -31,6 +32,23 @@ typedef bool (*frontend_clipboard_reader_t)(const char *text, size_t length,
       void *userdata);
 bool frontend_clipboard_read_text(frontend_clipboard_reader_t reader,
       void *userdata);
+
+/* A single native file reference, returned as a malloc-owned UTF-8 path. */
+char *frontend_clipboard_get_file(void);
+
+#define CLIPBOARD_MAX_PIXELS (64u * 1024u * 1024u)
+
+struct clipboard_image
+{
+   /* Top-down, tightly packed XRGB8888. Owned by the caller. */
+   uint32_t *pixels;
+   unsigned width;
+   unsigned height;
+};
+
+#ifdef HAVE_IMAGEVIEWER
+bool frontend_clipboard_get_image(struct clipboard_image *image);
+#endif
 
 RETRO_END_DECLS
 

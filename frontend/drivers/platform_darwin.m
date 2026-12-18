@@ -1086,3 +1086,92 @@ bool frontend_clipboard_set_text(const char *text)
    return false;
 #endif
 }
+
+char *frontend_clipboard_get_file(void)
+{
+   NSString *path = nil;
+   const char *utf8;
+#if TARGET_OS_OSX
+   NSPasteboard *board = [NSPasteboard generalPasteboard];
+   NSArray *files = [board propertyListForType:NSFilenamesPboardType];
+   if ([files isKindOfClass:[NSArray class]] && [files count] == 1)
+      path = [files objectAtIndex:0];
+   else
+   {
+      NSString *value = [board stringForType:@"public.file-url"];
+      NSURL *url = value ? [NSURL URLWithString:value] : nil;
+      if ([url isFileURL])
+         path = [url path];
+   }
+#elif TARGET_OS_IPHONE && !TARGET_OS_TV
+   NSURL *url = [[UIPasteboard generalPasteboard] URL];
+   if ([url isFileURL])
+      path = [url path];
+#endif
+   utf8 = [path isKindOfClass:[NSString class]] ? [path UTF8String] : NULL;
+   return utf8 ? strdup(utf8) : NULL;
+}
+
+#ifdef HAVE_IMAGEVIEWER
+#if TARGET_OS_OSX
+#import <AppKit/NSBitmapImageRep.h>
+#endif
+bool frontend_clipboard_get_image(struct clipboard_image *image)
+{
+#if TARGET_OS_OSX || (TARGET_OS_IPHONE && !TARGET_OS_TV)
+   CGImageRef source;
+   CGColorSpaceRef space;
+   CGContextRef ctx;
+   size_t w, h;
+#if TARGET_OS_OSX
+   NSData *data = [[NSPasteboard generalPasteboard] dataForType:@"public.png"];
+#if __has_feature(objc_arc)
+   __attribute__((objc_precise_lifetime))
+#endif
+   NSBitmapImageRep *rep;
+   if (!data)
+      data = [[NSPasteboard generalPasteboard] dataForType:NSTIFFPboardType];
+   rep = data ? [NSBitmapImageRep imageRepWithData:data] : nil;
+   source = [rep CGImage];
+#else
+#if __has_feature(objc_arc)
+   __attribute__((objc_precise_lifetime))
+#endif
+   UIImage *value = [[UIPasteboard generalPasteboard] image];
+   source = [value CGImage];
+#endif
+   if (!source)
+      return false;
+   CGImageRetain(source);
+   w = CGImageGetWidth(source);
+   h = CGImageGetHeight(source);
+   if (!w || !h || w > CLIPBOARD_MAX_PIXELS / h ||
+         !(image->pixels = (uint32_t*)calloc(w * h, 4)))
+   {
+      CGImageRelease(source);
+      return false;
+   }
+   space = CGColorSpaceCreateDeviceRGB();
+   ctx = space ? CGBitmapContextCreate(image->pixels, w, h, 8, 4 * w, space,
+         kCGBitmapByteOrder32Host | kCGImageAlphaNoneSkipFirst) : NULL;
+   if (space)
+      CGColorSpaceRelease(space);
+   if (ctx)
+   {
+      CGContextDrawImage(ctx, CGRectMake(0, 0, w, h), source);
+      CGContextRelease(ctx);
+      image->width = (unsigned)w;
+      image->height = (unsigned)h;
+   }
+   else
+   {
+      free(image->pixels);
+      image->pixels = NULL;
+   }
+   CGImageRelease(source);
+   return image->pixels != NULL;
+#else
+   return false;
+#endif
+}
+#endif

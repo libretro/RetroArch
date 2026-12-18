@@ -37,12 +37,12 @@ namespace
       * async I/O. I hope you like this hack I made instead.
       */
    template<typename T>
-   T RunAsync(std::function<winrt::Windows::Foundation::IAsyncOperation<T>()> func)
+   T RunAsync(std::function<winrt::Windows::Foundation::IAsyncOperation<T>()> func, T initial = T{})
    {
       retro_atomic_int_t finished;
       retro_atomic_int_init(&finished, 0);
       std::exception_ptr exception = nullptr;
-      T result{};
+      T result = std::move(initial);
 
       auto op = func();
       op.Completed([&finished, &exception, &result](

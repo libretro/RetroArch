@@ -85,6 +85,68 @@ public class RetroActivityCommon extends NativeActivity
    @SuppressWarnings("deprecation")
    private android.text.ClipboardManager clipboard;
 
+   /* Keep ClipData references out of the legacy Activity's verifier path. */
+   private static class ClipboardUris
+   {
+      static Uri first(RetroActivityCommon activity)
+      {
+         android.content.ClipboardManager manager =
+               (android.content.ClipboardManager)activity.clipboard;
+         android.content.ClipData clip = manager.getPrimaryClip();
+         return clip != null && clip.getItemCount() == 1 ? clip.getItemAt(0).getUri() : null;
+      }
+   }
+
+   public byte[] readClipboardFile() throws java.io.IOException
+   {
+      Uri uri = Build.VERSION.SDK_INT >= 11 ? ClipboardUris.first(this) : null;
+      if (uri == null || !"file".equals(uri.getScheme()) || uri.getPath() == null)
+         return null;
+      return uri.getPath().getBytes("UTF-8");
+   }
+
+   public int[] readClipboardImage() throws java.io.IOException
+   {
+      Uri uri = Build.VERSION.SDK_INT >= 11 ? ClipboardUris.first(this) : null;
+      if (uri == null || !"content".equals(uri.getScheme()))
+         return null;
+      android.graphics.BitmapFactory.Options options = new android.graphics.BitmapFactory.Options();
+      options.inJustDecodeBounds = true;
+      java.io.InputStream stream = getContentResolver().openInputStream(uri);
+      if (stream == null)
+         return null;
+      try
+      {
+         android.graphics.BitmapFactory.decodeStream(stream, null, options);
+      }
+      finally { stream.close(); }
+      if (options.outWidth <= 0 || options.outHeight <= 0 ||
+            (long)options.outWidth * options.outHeight > 64L * 1024 * 1024)
+         return null;
+      options.inJustDecodeBounds = false;
+      options.inPreferredConfig = android.graphics.Bitmap.Config.ARGB_8888;
+      stream = getContentResolver().openInputStream(uri);
+      if (stream == null)
+         return null;
+      android.graphics.Bitmap bitmap;
+      try { bitmap = android.graphics.BitmapFactory.decodeStream(stream, null, options); }
+      finally { stream.close(); }
+      if (bitmap == null)
+         return null;
+      try
+      {
+         int w = bitmap.getWidth(), h = bitmap.getHeight();
+         if ((long)w * h > 64L * 1024 * 1024)
+            return null;
+         int[] pixels = new int[2 + w * h];
+         pixels[0] = w;
+         pixels[1] = h;
+         bitmap.getPixels(pixels, 2, w, 0, 0, w, h);
+         return pixels;
+      }
+      finally { bitmap.recycle(); }
+   }
+
    @SuppressWarnings("deprecation")
    public byte[] readClipboardText() throws java.io.UnsupportedEncodingException
    {

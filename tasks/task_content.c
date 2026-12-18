@@ -105,6 +105,7 @@ void win32_window_release_kept(void);
 #endif
 
 #include "task_content.h"
+#include "../frontend/clipboard.h"
 #ifdef HAVE_NFSCLIENT
 #include "../libretro-common/vfs/vfs_implementation_nfs.h"
 #endif
@@ -2358,6 +2359,9 @@ static void content_firmware_downloaded(retro_task_t *task,
 
 struct content_load_job
 {
+#ifdef HAVE_IMAGEVIEWER
+   struct clipboard_image image;
+#endif
 #ifdef HAVE_MENU
    struct content_firmware *firmware;
 #endif
@@ -2825,6 +2829,10 @@ static void content_load_job_clear_session(struct content_load_job *job)
 static void content_load_job_free(struct content_load_job *job)
 {
    size_t i;
+#ifdef HAVE_IMAGEVIEWER
+   free(job->image.pixels);
+   job->image.pixels = NULL;
+#endif
    for (i = 0; i < ARRAY_SIZE(job->argv_copy); i++)
    {
       free(job->argv_copy[i]);
@@ -5721,6 +5729,37 @@ bool task_push_start_builtin_core(
 }
 
 
+#ifdef HAVE_IMAGEVIEWER
+struct clipboard_image *task_content_pending_image(void)
+{
+   return content_load_job.image.pixels ? &content_load_job.image : NULL;
+}
+
+bool task_push_clipboard_image(struct clipboard_image *image)
+{
+   content_ctx_info_t info = {0};
+   runloop_state_t *runloop_st = runloop_state_get_ptr();
+   if (!image->pixels || content_load_refused())
+      return false;
+   info.environ_get = menu_content_environment_get;
+   /* The queued stage runs on the main thread after this call returns.
+    * With no filesystem content there is no history entry to record. */
+   if (!content_load_session(&info, content_state_get_ptr(),
+            CONTENT_LOAD_AFTER_MENU_ON_FAIL | CONTENT_LOAD_AFTER_FIRMWARE_ASKED, true, NULL, NULL, 0,
+            NULL, NULL, NULL))
+      return false;
+#ifdef HAVE_MENU
+   content_load_prev_save();
+#endif
+   path_clear(RARCH_PATH_CONTENT);
+   runloop_st->flags &= ~RUNLOOP_FLAG_HAS_SET_CORE;
+   runloop_set_current_core_type(CORE_TYPE_IMAGEVIEWER, true);
+   content_load_job.image = *image;
+   image->pixels = NULL;
+   return true;
+}
+#endif
+
 bool task_push_load_content_with_core(
       const char *fullpath,
       content_ctx_info_t *content_info,
@@ -6233,6 +6272,18 @@ bool content_init(void)
 
    p_content->flags |= CONTENT_ST_FLAG_IS_INITED;
 
+#ifdef HAVE_IMAGEVIEWER
+   if (runloop_st->current_core_type == CORE_TYPE_IMAGEVIEWER && task_content_pending_image())
+   {
+      ret = core_load_game(NULL);
+      if (!ret)
+      {
+         error_enum = MSG_FAILED_TO_LOAD_CONTENT;
+         content_deinit();
+      }
+   }
+   else
+#endif
    if (string_list_initialize(&content))
    {
       if (!content_file_init(&content_ctx, p_content,

@@ -614,6 +614,31 @@ bool frontend_driver_set_power_plan(bool on, bool idle_disable)
 
 #include "clipboard.h"
 
+#if defined(HAVE_IMAGEVIEWER) && defined(HAVE_RPNG) && !defined(ANDROID) && !defined(__APPLE__) && !defined(__WINRT__)
+#include <formats/image.h>
+static bool clipboard_decode_png(const char *data, size_t len, void *userdata)
+{
+   struct clipboard_image *image = (struct clipboard_image*)userdata;
+   struct texture_image tex = {0};
+   const unsigned char *p = (const unsigned char*)data;
+   uint32_t w, h;
+   if (len < 33 || len > 64u * 1024u * 1024u || memcmp(p, "\x89PNG\r\n\x1a\n", 8) || memcmp(p + 12, "IHDR", 4))
+      return false;
+   w = ((uint32_t)p[16] << 24) | (p[17] << 16) | (p[18] << 8) | p[19];
+   h = ((uint32_t)p[20] << 24) | (p[21] << 16) | (p[22] << 8) | p[23];
+   if (!w || !h || w > CLIPBOARD_MAX_PIXELS / h ||
+         !image_texture_load_buffer(&tex, IMAGE_TYPE_PNG, (void*)data, len))
+      return false;
+   image->pixels = tex.pixels;
+   image->width = tex.width;
+   image->height = tex.height;
+   tex.pixels = NULL;
+   image_texture_free(&tex);
+   return image->pixels != NULL;
+}
+
+#endif
+
 #if defined(_WIN32) && !defined(_XBOX) && !defined(__WINRT__)
 #include <windows.h>
 #include <encodings/utf.h>
@@ -645,6 +670,109 @@ static char *clipboard_ansi_to_utf8(const char *ansi)
    free(wide);
    return utf8;
 }
+
+/* Read the packed DROPFILES list in place. Windows 9x can publish the
+ * ANSI form and does not need the wide Shell query entry points. */
+#include <shlobj.h>
+
+char *frontend_clipboard_get_file(void)
+{
+   HANDLE handle;
+   DROPFILES *drop;
+   char *result = NULL;
+   if (!IsClipboardFormatAvailable(CF_HDROP) || !OpenClipboard(NULL))
+      return NULL;
+   handle = GetClipboardData(CF_HDROP);
+   drop = handle ? (DROPFILES*)GlobalLock(handle) : NULL;
+   if (drop)
+   {
+      size_t size = GlobalSize(handle);
+      if (size >= sizeof(*drop) && drop->pFiles >= sizeof(*drop) && drop->pFiles < size)
+      {
+         const char *names = (const char*)drop + drop->pFiles;
+         size_t left = size - drop->pFiles;
+         if (drop->fWide && !(drop->pFiles % sizeof(wchar_t)))
+         {
+            const wchar_t *wide = (const wchar_t*)names;
+            size_t i;
+            for (i = 0; i + 1 < left / sizeof(*wide); i++)
+               if (!wide[i])
+               {
+                  if (i && !wide[i + 1])
+                     result = clipboard_wide_to_utf8(wide, i);
+                  break;
+               }
+         }
+         else if (!drop->fWide && left >= 2 && *names)
+         {
+            const char *end = (const char*)memchr(names, 0, left - 1);
+            if (end && !end[1])
+               result = clipboard_ansi_to_utf8(names);
+         }
+      }
+      GlobalUnlock(handle);
+   }
+   CloseClipboard();
+   return result;
+}
+
+#ifdef HAVE_IMAGEVIEWER
+bool frontend_clipboard_get_image(struct clipboard_image *image)
+{
+   BITMAP bitmap;
+   BITMAPINFO info;
+   HBITMAP handle;
+   HDC dc;
+   bool ok = false;
+#ifdef HAVE_RPNG
+   UINT png = RegisterClipboardFormatA("PNG");
+   if (png && IsClipboardFormatAvailable(png) && OpenClipboard(NULL))
+   {
+      HANDLE h = GetClipboardData(png);
+      char *bytes = h ? (char*)GlobalLock(h) : NULL;
+      if (bytes)
+      {
+         ok = clipboard_decode_png(bytes, GlobalSize(h), image);
+         GlobalUnlock(h);
+      }
+      CloseClipboard();
+      if (ok)
+         return true;
+   }
+#endif
+   if (!IsClipboardFormatAvailable(CF_BITMAP) || !OpenClipboard(NULL))
+      return false;
+   handle = (HBITMAP)GetClipboardData(CF_BITMAP);
+   if (handle && GetObject(handle, sizeof(bitmap), &bitmap) &&
+         bitmap.bmWidth > 0 && bitmap.bmHeight > 0 &&
+         (unsigned)bitmap.bmWidth <= CLIPBOARD_MAX_PIXELS / (unsigned)bitmap.bmHeight &&
+         (dc = GetDC(NULL)) != NULL)
+   {
+      memset(&info, 0, sizeof(info));
+      info.bmiHeader.biSize = sizeof(info.bmiHeader);
+      info.bmiHeader.biWidth = bitmap.bmWidth;
+      info.bmiHeader.biHeight = -bitmap.bmHeight;
+      info.bmiHeader.biPlanes = 1;
+      info.bmiHeader.biBitCount = 32;
+      image->pixels = (uint32_t*)malloc((size_t)bitmap.bmWidth * bitmap.bmHeight * 4);
+      if (image->pixels && GetDIBits(dc, handle, 0, bitmap.bmHeight,
+               image->pixels, &info, DIB_RGB_COLORS) == bitmap.bmHeight)
+      {
+         image->width = bitmap.bmWidth;
+         image->height = bitmap.bmHeight;
+         ok = true;
+      }
+      else
+      {
+         free(image->pixels);
+         image->pixels = NULL;
+      }
+      ReleaseDC(NULL, dc);
+   }
+   CloseClipboard();
+   return ok;
+}
+#endif
 
 char *frontend_clipboard_get_text(void)
 {
@@ -782,6 +910,117 @@ char *frontend_clipboard_get_text(void)
    return NULL;
 #endif
 }
+
+#ifdef HAVE_X11
+bool x11_clipboard_read_format(const char *mime, frontend_clipboard_reader_t reader, void *userdata);
+#endif
+#ifdef HAVE_WAYLAND
+bool wayland_clipboard_read_format(const char *mime, frontend_clipboard_reader_t reader, void *userdata);
+#endif
+
+static bool clipboard_read_format(const char *mime, frontend_clipboard_reader_t reader, void *userdata)
+{
+#ifdef HAVE_WAYLAND
+   if (wayland_clipboard_active())
+      return wayland_clipboard_read_format(mime, reader, userdata);
+#endif
+#ifdef HAVE_X11
+   if (x11_clipboard_active())
+      return x11_clipboard_read_format(mime, reader, userdata);
+#endif
+#ifdef HAVE_SDL3
+   {
+      size_t len = 0;
+      void *data = SDL_GetClipboardData(mime, &len);
+      bool ok = data && reader((const char*)data, len, userdata);
+      SDL_free(data);
+      return ok;
+   }
+#else
+   return false;
+#endif
+}
+
+/* Clipboard URI lists use CRLF and may contain comment lines. Only
+ * one local file can be the target of a single Load Content operation. */
+static bool clipboard_read_uri(const char *data, size_t len, void *userdata)
+{
+   char **result = (char**)userdata;
+   const char *path = NULL;
+   size_t size = 0;
+   /* GNOME prefixes the URI list with the file manager operation. */
+   if (len >= 5 && !memcmp(data, "copy\n", 5))
+   {
+      data += 5;
+      len -= 5;
+   }
+   else if (len >= 4 && !memcmp(data, "cut\n", 4))
+   {
+      data += 4;
+      len -= 4;
+   }
+   while (len)
+   {
+      const char *end = (const char*)memchr(data, '\n', len);
+      size_t step = end ? (size_t)(end - data) + 1 : len;
+      size_t n = end ? step - 1 : step;
+      if (n && data[n - 1] == '\r')
+         n--;
+      if (n && data[0] != '#')
+      {
+         size_t prefix;
+         if (path)
+            return false;
+         if (n >= 8 && !memcmp(data, "file:///", 8))
+            prefix = 7;
+         else if (n >= 17 && !memcmp(data, "file://localhost/", 17))
+            prefix = 16;
+         else
+            return false;
+         path = data + prefix;
+         size = n - prefix;
+      }
+      len -= step;
+      data += step;
+   }
+   if (path && size < PATH_MAX_LENGTH && !memchr(path, 0, size))
+   {
+      char *copy = (char*)malloc(size + 1);
+      int decoded;
+      if (!copy)
+         return false;
+      memcpy(copy, path, size);
+      copy[size] = 0;
+      decoded = string_percent_decode(copy, size + 1, copy);
+      if (decoded > 0 && (size_t)decoded == strlen(copy))
+      {
+         *result = copy;
+         return true;
+      }
+      free(copy);
+   }
+   return false;
+}
+
+char *frontend_clipboard_get_file(void)
+{
+   char *result = NULL;
+   if (!clipboard_read_format("text/uri-list", clipboard_read_uri, &result))
+      clipboard_read_format("x-special/gnome-copied-files", clipboard_read_uri, &result);
+   return result;
+}
+
+#ifdef HAVE_IMAGEVIEWER
+bool frontend_clipboard_get_image(struct clipboard_image *image)
+{
+#ifdef HAVE_RPNG
+   return clipboard_read_format("image/png", clipboard_decode_png, image);
+#else
+   (void)image;
+   return false;
+#endif
+}
+#endif
 
 typedef bool (*clipboard_offer_t)(const char *text, void *owner, frontend_clipboard_release_t release);
 

@@ -1901,6 +1901,35 @@ static void mode_fw_load_once(void)
          "the refused core's Cancel left a session, asked or failed");
 }
 
+#ifdef HAVE_IMAGEVIEWER
+#include "../../../frontend/clipboard.h"
+static bool clipboard_viewer_runs(void) { return core_is(CORE_TYPE_IMAGEVIEWER); }
+
+static void mode_clipboard_image(void)
+{
+   unsigned n;
+   /* The second paste tears down a viewer that already owns pixels. */
+   for (n = 0; n < 2; n++)
+   {
+      struct retro_system_av_info av;
+      struct clipboard_image image;
+      image.width = 3 + n;
+      image.height = 2;
+      image.pixels = (uint32_t*)calloc(image.width * image.height, sizeof(uint32_t));
+      CHECK(image.pixels && task_push_clipboard_image(&image), "image launch not queued");
+      CHECK(!image.pixels, "image ownership not transferred");
+      CHECK(wait_for(clipboard_viewer_runs, 600), "clipboard viewer did not start");
+      if (!clipboard_viewer_runs())
+         return;
+      runloop_state_get_ptr()->current_core.retro_get_system_av_info(&av);
+      CHECK(av.geometry.base_width == 3 + n && av.geometry.base_height == 2,
+            "wrong clipboard image geometry");
+      CHECK(path_is_empty(RARCH_PATH_CONTENT), "clipboard image acquired a filesystem path");
+      pump(2);
+   }
+}
+#endif
+
 #ifdef HAVE_NETWORKGAMEPAD
 static bool pad_runs(void) { return core_is(CORE_TYPE_NETRETROPAD); }
 
@@ -3895,6 +3924,12 @@ int main(int argc, char *argv[])
          mode_fw_cancel_restores();
       else if (string_is_equal(mode, "fw-load-once"))
          mode_fw_load_once();
+      else if (string_is_equal(mode, "clipboard-image"))
+#ifdef HAVE_IMAGEVIEWER
+         mode_clipboard_image();
+#else
+         fprintf(stderr, "clipboard-image: not in this build\n");
+#endif
       else if (string_is_equal(mode, "builtin"))
 #ifdef HAVE_NETWORKGAMEPAD
          mode_builtin();

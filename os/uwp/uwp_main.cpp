@@ -56,6 +56,8 @@
 #include "uwp_async.h"
 #include "../../frontend/clipboard.h"
 #include <winrt/Windows.ApplicationModel.DataTransfer.h>
+#include <winrt/Windows.Graphics.Imaging.h>
+#include <winrt/Windows.Storage.Streams.h>
 #include <compat/strl.h>
 
 using namespace RetroArchUWP;
@@ -1307,3 +1309,63 @@ bool frontend_clipboard_set_text(const char *text)
    }
    catch (...) { return false; }
 }
+
+char *frontend_clipboard_get_file(void)
+{
+   using namespace winrt::Windows::ApplicationModel::DataTransfer;
+   using namespace winrt::Windows::Foundation::Collections;
+   try
+   {
+      auto view = Clipboard::GetContent();
+      if (view.Contains(StandardDataFormats::StorageItems()))
+      {
+         auto items = RunAsync<IVectorView<winrt::Windows::Storage::IStorageItem>>(
+               [&view]() { return view.GetStorageItemsAsync(); });
+         if (items.Size() == 1)
+         {
+            auto path = items.GetAt(0).Path();
+            if (!path.empty())
+               return _strdup(winrt::to_string(path).c_str());
+         }
+      }
+   }
+   catch (...) { }
+   return nullptr;
+}
+
+#ifdef HAVE_IMAGEVIEWER
+bool frontend_clipboard_get_image(struct clipboard_image *image)
+{
+   using namespace winrt::Windows::ApplicationModel::DataTransfer;
+   using namespace winrt::Windows::Graphics::Imaging;
+   using namespace winrt::Windows::Storage::Streams;
+   try
+   {
+      auto view = Clipboard::GetContent();
+      if (!view.Contains(StandardDataFormats::Bitmap()))
+         return false;
+      auto ref = RunAsync<RandomAccessStreamReference>([&view]() { return view.GetBitmapAsync(); }, nullptr);
+      auto stream = RunAsync<IRandomAccessStreamWithContentType>([&ref]() { return ref.OpenReadAsync(); });
+      auto decoder = RunAsync<BitmapDecoder>([&stream]() { return BitmapDecoder::CreateAsync(stream); }, nullptr);
+      unsigned w = decoder.PixelWidth(), h = decoder.PixelHeight();
+      if (!w || !h || w > CLIPBOARD_MAX_PIXELS / h)
+         return false;
+      auto provider = RunAsync<PixelDataProvider>([&decoder]() {
+         return decoder.GetPixelDataAsync(BitmapPixelFormat::Bgra8, BitmapAlphaMode::Ignore,
+               BitmapTransform(), ExifOrientationMode::IgnoreExifOrientation,
+               ColorManagementMode::DoNotColorManage);
+      }, nullptr);
+      auto bytes = provider.DetachPixelData();
+      if (bytes.size() != w * h * 4)
+         return false;
+      image->pixels = (uint32_t*)malloc(bytes.size());
+      if (!image->pixels)
+         return false;
+      memcpy(image->pixels, bytes.data(), bytes.size());
+      image->width = w;
+      image->height = h;
+      return true;
+   }
+   catch (...) { return false; }
+}
+#endif

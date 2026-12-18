@@ -1399,7 +1399,10 @@ static void *wl_read_pipe_all(int fd, size_t *len, bool null_terminate, bool req
       if (cap - pos < PIPE_BUF + 1)
       {
          size_t ncap = cap ? cap * 2 : PIPE_BUF * 2;
-         char  *nbuf = (char*)realloc(buf, ncap);
+         char *nbuf;
+         if (require_eof && !null_terminate && ncap > 64u * 1024u * 1024u)
+            break;
+         nbuf = (char*)realloc(buf, ncap);
          if (!nbuf)
             break;
          buf         = nbuf;
@@ -1631,6 +1634,23 @@ bool wayland_clipboard_read(frontend_clipboard_reader_t reader, void *userdata)
    return ok;
 }
 
+bool wayland_clipboard_read_format(const char *mime, frontend_clipboard_reader_t reader, void *userdata)
+{
+   gfx_ctx_wayland_data_t *wl = clipboard_wl;
+   data_offer_ctx *offer = wl ? wl->clipboard_offer : NULL;
+   size_t len;
+   char *data;
+   bool ok;
+   if (!offer || wl->clipboard_source ||
+         !(string_is_equal(mime, FILE_MIME) ? offer->is_file_mime_type :
+           string_is_equal(mime, "image/png") ? offer->is_png : offer->is_gnome_files))
+      return false;
+   data = (char*)wayland_data_offer_receive(wl->input.dpy, offer->offer, &len, mime, false, true);
+   ok = data && reader(data, len, userdata);
+   free(data);
+   return ok;
+}
+
 static void wl_data_offer_handle_offer(void *data, struct wl_data_offer *offer,
       const char *mime_type)
 {
@@ -1639,6 +1659,10 @@ static void wl_data_offer_handle_offer(void *data, struct wl_data_offer *offer,
 
    if (string_is_equal(mime_type, FILE_MIME))
       offer_data->is_file_mime_type = true;
+   else if (string_is_equal(mime_type, "x-special/gnome-copied-files"))
+      offer_data->is_gnome_files = true;
+   else if (string_is_equal(mime_type, "image/png"))
+      offer_data->is_png = true;
    else if (string_is_equal(mime_type, TEXT_MIME))
       offer_data->text_mime = TEXT_MIME;
    else if (!offer_data->text_mime && string_is_equal(mime_type, "text/plain"))

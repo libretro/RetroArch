@@ -255,6 +255,8 @@ size_t libretro_mpv_retro_get_memory_size(unsigned id);
 #endif
 
 #ifdef HAVE_IMAGEVIEWER
+struct clipboard_image;
+bool libretro_imageviewer_load_memory(struct clipboard_image *image);
 /* Internal image viewer core. */
 
 void libretro_imageviewer_retro_init(void);

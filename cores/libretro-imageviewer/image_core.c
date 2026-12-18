@@ -3,6 +3,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <limits.h>
+#include "../../frontend/clipboard.h"
 
 #include <boolean.h>
 #include <lists/dir_list.h>
@@ -615,7 +616,7 @@ static bool imageviewer_load(const char *path, int image_index)
    return true;
 }
 
-bool IMAGE_CORE_PREFIX(retro_load_game)(const struct retro_game_info *info)
+static bool imageviewer_load_game(const struct retro_game_info *info, struct clipboard_image *image)
 {
    enum retro_pixel_format fmt = RETRO_PIXEL_FORMAT_XRGB8888;
 
@@ -636,6 +637,20 @@ bool IMAGE_CORE_PREFIX(retro_load_game)(const struct retro_game_info *info)
             &can_dupe))
       can_dupe = false;
 
+   if (image)
+   {
+      image_width  = image->width;
+      image_height = image->height;
+      image_buffer = image->pixels;
+#ifndef STB_IMAGE_IMPLEMENTATION
+      image_texture.pixels = image_buffer;
+#endif
+      image->pixels = NULL;
+      process_new_image = true;
+      return true;
+   }
+   if (!info || !info->path)
+      goto error;
    if (strcasecmp(path_get_extension(info->path), "pdf") == 0)
    {
       document = rpdf_open(info->path);
@@ -671,6 +686,18 @@ error:
    image_file_list = NULL;
    return false;
 }
+
+bool IMAGE_CORE_PREFIX(retro_load_game)(const struct retro_game_info *info)
+{
+   return imageviewer_load_game(info, NULL);
+}
+
+#ifdef RARCH_INTERNAL
+bool libretro_imageviewer_load_memory(struct clipboard_image *image)
+{
+   return imageviewer_load_game(NULL, image);
+}
+#endif
 
 bool IMAGE_CORE_PREFIX(retro_load_game_special)(unsigned a,
       const struct retro_game_info *b, size_t c) { return false; }
@@ -708,6 +735,9 @@ void IMAGE_CORE_PREFIX(retro_run)(void)
    int i;
 
    IMAGE_CORE_PREFIX(input_poll_cb)();
+
+   if (!image_file_list && !document)
+      goto display;
 
    if (slideshow_enable)
    {
@@ -839,7 +869,7 @@ display:
       int x, y;
       uint32_t *buf = &image_buffer[0];
 
-      for (y = 0; !document && y < image_height; y++)
+      for (y = 0; image_file_list && !document && y < image_height; y++)
       {
          for (x = 0; x < image_width; x++, buf++)
          {

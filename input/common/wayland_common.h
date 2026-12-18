@@ -296,6 +296,8 @@ typedef struct data_offer_ctx
   const char *text_mime;  /* Preferred plain text format offered by the source. */
   const char *accepted_mime;
   bool is_file_mime_type;
+  bool is_png;
+  bool is_gnome_files;
   bool dropped;
   enum wl_data_device_manager_dnd_action supported_actions;
 } data_offer_ctx;

@@ -5356,7 +5356,7 @@ frontend_ctx_driver_t frontend_ctx_unix = {
 
 /* Exchange byte arrays so JNI modified UTF-8 cannot corrupt supplementary
  * characters. A local frame also bounds references on the native thread. */
-static bool android_clipboard_transfer(const char *input, char **output)
+static bool android_clipboard_transfer(const char *input, char **output, const char *read_method)
 {
    struct android_app *app = g_android;
    JNIEnv *env;
@@ -5393,7 +5393,7 @@ static bool android_clipboard_transfer(const char *input, char **output)
    else
    {
       jsize len;
-      method = (*env)->GetMethodID(env, cls, "readClipboardText", "()[B");
+      method = (*env)->GetMethodID(env, cls, read_method, "()[B");
       if (!method)
          goto done;
       bytes = (jbyteArray)(*env)->CallObjectMethod(env, activity, method);
@@ -5416,10 +5416,10 @@ done:
    return ok;
 }
 
-char *frontend_clipboard_get_text(void)
+static char *android_clipboard_string(const char *method)
 {
    char *result = NULL;
-   if (!android_clipboard_transfer(NULL, &result))
+   if (!android_clipboard_transfer(NULL, &result, method))
    {
       free(result);
       return NULL;
@@ -5427,8 +5427,64 @@ char *frontend_clipboard_get_text(void)
    return result;
 }
 
+char *frontend_clipboard_get_text(void)
+{
+   return android_clipboard_string("readClipboardText");
+}
+
+char *frontend_clipboard_get_file(void)
+{
+   return android_clipboard_string("readClipboardFile");
+}
+
+#ifdef HAVE_IMAGEVIEWER
+bool frontend_clipboard_get_image(struct clipboard_image *image)
+{
+   struct android_app *app = g_android;
+   JNIEnv *env;
+   jclass cls;
+   jmethodID method;
+   jintArray array;
+   jint dims[2];
+   jsize count;
+   if (!app || !app->activity || !(env = jni_thread_getenv()))
+      return false;
+   if ((*env)->PushLocalFrame(env, 4) < 0)
+   {
+      (*env)->ExceptionClear(env);
+      return false;
+   }
+   cls = (*env)->GetObjectClass(env, app->activity->clazz);
+   method = cls ? (*env)->GetMethodID(env, cls, "readClipboardImage", "()[I") : NULL;
+   array = method ? (jintArray)(*env)->CallObjectMethod(env, app->activity->clazz, method) : NULL;
+   if (!(*env)->ExceptionCheck(env) && array && (count = (*env)->GetArrayLength(env, array)) > 2)
+   {
+      (*env)->GetIntArrayRegion(env, array, 0, 2, dims);
+      if (dims[0] > 0 && dims[1] > 0 && (unsigned)dims[0] <= CLIPBOARD_MAX_PIXELS / (unsigned)dims[1]
+            && dims[0] * dims[1] == count - 2)
+      {
+         image->pixels = (uint32_t*)malloc((size_t)(count - 2) * 4);
+         if (image->pixels)
+         {
+            (*env)->GetIntArrayRegion(env, array, 2, count - 2, (jint*)image->pixels);
+            image->width = dims[0];
+            image->height = dims[1];
+         }
+      }
+   }
+   if ((*env)->ExceptionCheck(env))
+   {
+      (*env)->ExceptionClear(env);
+      free(image->pixels);
+      image->pixels = NULL;
+   }
+   (*env)->PopLocalFrame(env, NULL);
+   return image->pixels != NULL;
+}
+#endif
+
 bool frontend_clipboard_set_text(const char *text)
 {
-   return text && android_clipboard_transfer(text, NULL);
+   return text && android_clipboard_transfer(text, NULL, NULL);
 }
 #endif

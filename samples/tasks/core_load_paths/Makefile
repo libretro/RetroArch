@@ -14,7 +14,7 @@ MODES  := startup startup-always startup-outside startup-cached \
           probe load-core-start \
           load-core-moved load-core-broken null-load-core seed \
           seed-said runahead \
-          load-once park-ends builtin builtin-first-press fw-stack fw-contentless \
+          load-once park-ends builtin clipboard-image builtin-first-press fw-stack fw-contentless \
           fw-hidden-confirm fw-null fw-twice fw-cancel-restores \
           fw-load-once fw-builtin \
           warn-cancel-restores warn-cancel-live warn-cancel-startup fw-cancel-startup \
