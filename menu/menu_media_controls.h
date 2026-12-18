@@ -23,6 +23,8 @@ typedef struct menu_media_controls
    /* The file a driver's own browser shows, where it keeps one apart
     * from the menu's thumbnail paths; borrowed, main thread */
    const char *picture_path;
+   /* Explicitly opened artwork, borrowed from a driver's thumbnail slot. */
+   gfx_thumbnail_t *artwork;
    struct menu_media_queue *queue;
    bool viewer_origin_known, viewer_opened_on_movie;
    void *settings_user;

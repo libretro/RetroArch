@@ -1400,6 +1400,100 @@ static void check_sidebar_index(ozone_handle_t *ozone)
    file_list_deinitialize(&ozone->horizontal_list);
 }
 
+static void check_sidebar_artwork(ozone_handle_t *ozone)
+{
+   struct menu_state *menu_st = menu_state_get_ptr();
+   menu_list_t *saved_list = menu_st->entries.list;
+   gfx_thumbnail_path_data_t *saved_path = menu_st->thumbnail_path_data;
+   size_t saved_selection = menu_st->selection_ptr;
+   settings_t *saved_settings = config_get_ptr();
+   gfx_thumbnail_path_data_t *path = (gfx_thumbnail_path_data_t*)calloc(1, sizeof(*path));
+   menu_list_t lists = {0};
+   file_list_t list = {0};
+   file_list_t *ptr = &list;
+   struct item_file items[2] = {{0}};
+   unsigned i;
+   CHECK(path != NULL, "artwork paths");
+   if (!path)
+      return;
+   if (!saved_settings)
+      retroarch_config_init();
+   memset(ozone, 0, sizeof(*ozone));
+   lists.menu_stack = lists.selection_buf = &ptr;
+   lists.menu_stack_size = lists.selection_buf_size = 1;
+   list.list = items;
+   list.size = 2;
+   items[1].path = "Game";
+   items[1].label = "Game";
+   items[1].type = FILE_TYPE_RPL_ENTRY;
+   menu_st->entries.list = &lists;
+   menu_st->selection_ptr = ozone->selection = 1;
+   menu_st->thumbnail_path_data = path;
+   path->playlist_left_mode = path->playlist_right_mode = PLAYLIST_THUMBNAIL_MODE_BOXARTS;
+   ozone->flags = OZONE_FLAG_IS_PLAYLIST | OZONE_FLAG_WANT_THUMBNAIL_BAR;
+   ozone->show_thumbnail_bar = ozone->reduce_motion = true;
+   ozone->last_dims = VIDEO_SCALE_PACK(800, 600);
+   ozone->dimensions.thumbnail_bar_width = 200;
+   ozone->animations.thumbnail_bar_position = 200;
+   ozone->animations.left_thumbnail_alpha = 1.0f;
+   ozone->thumbnails.left.status = ozone->thumbnails.right.status = GFX_THUMBNAIL_STATUS_AVAILABLE;
+   ozone->thumbnails.left.alpha = ozone->thumbnails.right.alpha = 1.0f;
+   ozone->thumbnails.left.dims = ozone->thumbnails.right.dims = VIDEO_SCALE_PACK(100, 150);
+   for (i = 0; i < 2; i++)
+   {
+      gfx_thumbnail_t *thumb = i ? &ozone->thumbnails.left : &ozone->thumbnails.right;
+      ozone->pointer.type = i ? MENU_POINTER_TOUCHSCREEN : MENU_POINTER_MOUSE;
+      ozone_pointer_up(ozone, 700, i ? 450 : 150, 0,
+            MENU_INPUT_GESTURE_TAP, NULL, NULL, 0);
+      CHECK(ozone->media.artwork == thumb
+            && (ozone->flags2 & OZONE_FLAG2_SHOW_FULLSCREEN_THUMBNAILS),
+            "open only the selected sidebar image");
+      menu_media_controls_thumbnail(&ozone->media, &ozone->thumbnails.left,
+            &ozone->thumbnails.right, true, 800, 600, NULL, 1000);
+      CHECK(ozone->media.controls.target.image
+            && ozone->media.controls.target.user == thumb
+            && !ozone->media.controls.target.source_path, "image controls without game path");
+      if (i)
+         ozone_pointer_up(ozone, 400, 100, 0, MENU_INPUT_GESTURE_TAP, NULL, NULL, 0);
+      else
+         ozone_parse_menu_entry_action(ozone, false, false, MENU_ACTION_CANCEL);
+      CHECK(!ozone->media.artwork && !(ozone->flags2 & OZONE_FLAG2_SHOW_FULLSCREEN_THUMBNAILS)
+            && menu_st->selection_ptr == 1 && list.size == 2, "return to selected playlist row");
+   }
+   {
+      ozone_node_t node = {0};
+      ozone_cover_t cover = {0};
+      ozone->cover_list = true;
+      ozone->depth = 1;
+      ozone->categories_selection_ptr = 1;
+      ozone->cover_end = 2;
+      ozone->cover_row_height = 180;
+      ozone->last_scale_factor = 1.0f;
+      items[1].userdata = &node;
+      node.cover = &cover;
+      node.position_y = 180;
+      OZONE_NODE_SET_HEIGHT(&node, 180);
+      cover.image.status = GFX_THUMBNAIL_STATUS_AVAILABLE;
+      cover.image.alpha = 1.0f;
+      cover.image.dims = VIDEO_SCALE_PACK(100, 150);
+      CHECK(!ozone_hits_row_cover(ozone, &list, 1, 250, 270),
+            "title area keeps the playlist action");
+      ozone_pointer_up(ozone, 60, 270, 1, MENU_INPUT_GESTURE_TAP, NULL, NULL, 0);
+      CHECK(ozone->media.artwork == &ozone->thumbnails.right
+            && (ozone->flags2 & OZONE_FLAG2_SHOW_FULLSCREEN_THUMBNAILS),
+            "row cover opens viewer without retaining a row pointer");
+      ozone_parse_menu_entry_action(ozone, false, false, MENU_ACTION_CANCEL);
+      items[1].userdata = NULL;
+   }
+   menu_media_controls_cancel(&ozone->media);
+   menu_st->entries.list = saved_list;
+   menu_st->selection_ptr = saved_selection;
+   menu_st->thumbnail_path_data = saved_path;
+   free(path);
+   if (!saved_settings)
+      retroarch_config_deinit();
+}
+
 static void check_zoom_bars(void)
 {
    gfx_media_view_t view = {0};
@@ -1436,6 +1530,7 @@ int main(void)
       check_footer(ozone, widths[i], 0.75f, true);
    }
    check_zoom_bars();
+   check_sidebar_artwork(ozone);
    check_footer_font_refresh(ozone);
    check_columns(ozone);
    check_motion(ozone);

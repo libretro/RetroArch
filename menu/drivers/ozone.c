@@ -9527,6 +9527,13 @@ static void ozone_hide_fullscreen_thumbnails(ozone_handle_t *ozone, bool animate
    /* Kill any existing fade in/out animations */
    gfx_animation_kill_by_tag(&alpha_tag);
 
+   /* Never fade back through the two-thumbnail comparison layout. */
+   if (ozone->media.artwork && !menu_media_controls_settings_active(&ozone->media))
+   {
+      ozone->media.artwork = NULL;
+      animate = false;
+   }
+
    /* Restoring the browser bars would shrink the picture during fade-out. */
    if (animate && (ozone->flags & OZONE_FLAG_IS_FILE_LIST) && ozone->media.view.statusbars_hidden
          && menu_media_selected_is_image(menu_state_get_ptr()))
@@ -9760,7 +9767,17 @@ OZONE_NOINLINE static void ozone_draw_fullscreen_thumbnails(
             (  left_thumbnail->status  == GFX_THUMBNAIL_STATUS_AVAILABLE
             || left_thumbnail->status  == GFX_THUMBNAIL_STATUS_PENDING);
 
-      if (ozone->thumbnails.previous_picture.texture
+      if (ozone->media.artwork)
+      {
+         /* The primary slot can still be loading after a cover-row tap.
+          * Borrow its ready row image only for this draw. */
+         if (ozone->media.artwork == &ozone->thumbnails.right)
+            show_right_thumbnail = false;
+         else
+            show_left_thumbnail = false;
+         background_alpha = ozone->animations.fullscreen_thumbnail_alpha;
+      }
+      else if (ozone->thumbnails.previous_picture.texture
             && (ozone_picture_transition_pending(right_thumbnail)
                || ozone_picture_transition_pending(left_thumbnail)))
       {
@@ -10920,6 +10937,16 @@ static enum menu_action ozone_parse_menu_entry_action(
          && menu_media_controls_action(&ozone->media, action,
             menu_driver_get_current_time()))
       return MENU_ACTION_NOOP;
+   if (ozone->media.artwork && (ozone->flags2 & OZONE_FLAG2_SHOW_FULLSCREEN_THUMBNAILS))
+   {
+      if (action == MENU_ACTION_CANCEL || action == MENU_ACTION_OK
+            || action == MENU_ACTION_SELECT)
+      {
+         ozone->flags2 &= ~OZONE_FLAG2_WANT_FULLSCREEN_THUMBNAILS;
+         ozone_hide_fullscreen_thumbnails(ozone, true);
+      }
+      return MENU_ACTION_NOOP;
+   }
    if ((ozone->flags2 & OZONE_FLAG2_SHOW_FULLSCREEN_THUMBNAILS)
          && action == MENU_ACTION_OK
          && (((ozone->flags & OZONE_FLAG_IS_FILE_LIST)
@@ -17140,8 +17167,10 @@ static void ozone_list_insert(void *userdata,
    list->list[i].userdata = node;
 }
 
-static int ozone_drop_sidebar_image(ozone_handle_t *ozone,
-      const struct menu_file_drop *drop)
+/* Clicks, touch and drops must hit the same fitted image. Only a drop
+ * can target an empty slot. */
+static int ozone_sidebar_image(ozone_handle_t *ozone,
+      const struct menu_file_drop *drop, bool open)
 {
    gfx_thumbnail_path_data_t *path = menu_state_get_ptr()->thumbnail_path_data;
    unsigned padding = ozone->dimensions.sidebar_entry_icon_padding;
@@ -17169,6 +17198,8 @@ static int ozone_drop_sidebar_image(ozone_handle_t *ozone,
    {
       enum gfx_thumbnail_id id = gfx_thumbnail_is_enabled(path, GFX_THUMBNAIL_RIGHT)
             ? GFX_THUMBNAIL_RIGHT : GFX_THUMBNAIL_LEFT;
+      if (open)
+         return -1;
       if (gfx_thumbnail_is_enabled(path, id) && gfx_thumbnail_update_path(path, id)
             && menu_thumbnail_replace(drop, id == GFX_THUMBNAIL_RIGHT
                ? path->right_path : path->left_path, path))
@@ -17193,6 +17224,12 @@ static int ozone_drop_sidebar_image(ozone_handle_t *ozone,
       if (menu_drop_hits_thumbnail(drop, thumb, x, y + (bottom ? h + padding : 0),
                VIDEO_SCALE_PACK(w, h), align))
       {
+         if (open)
+         {
+            ozone_show_fullscreen_thumbnails(ozone);
+            ozone->media.artwork = thumb;
+            return 0;
+         }
          if (gfx_thumbnail_update_path(path, i ? GFX_THUMBNAIL_LEFT : GFX_THUMBNAIL_RIGHT)
                && menu_thumbnail_replace(drop, i ? path->left_path : path->right_path, path))
             ozone_refresh_thumbnail_image(ozone, path->playlist_index, MENU_THUMBNAIL_REFRESH_CONTENT);
@@ -17230,7 +17267,7 @@ static int ozone_environ_cb(enum menu_environ_cb type, void *data, void *userdat
                   && row->y > y && row->y < y + OZONE_NODE_HEIGHT(node) ? 0 : -1;
          }
       case MENU_ENVIRON_DROP_THUMBNAIL:
-         return ozone_drop_sidebar_image(ozone, (const struct menu_file_drop*)data);
+         return ozone_sidebar_image(ozone, (const struct menu_file_drop*)data, false);
       case MENU_ENVIRON_OPEN_CLIPBOARD_IMAGE:
          if (!gfx_thumbnail_show_image(&ozone->thumbnails.left,
                   (struct texture_image*)data))
@@ -17368,6 +17405,33 @@ static enum menu_action ozone_footer_action(
    return MENU_ACTION_NOOP;
 }
 
+static bool ozone_hits_row_cover(ozone_handle_t *ozone, file_list_t *list,
+      size_t idx, unsigned x, unsigned y)
+{
+   struct menu_file_drop point = {0};
+   ozone_node_t *node = (ozone_node_t*)list->list[idx].userdata;
+   int pad = ozone->dimensions.entry_icon_padding;
+   int margin = ozone_get_entries_padding(ozone);
+   int left = ozone->dimensions_sidebar_width + ozone->sidebar_offset + margin;
+   int width = (int)VIDEO_SCALE_W(ozone->last_dims) - left - margin
+         - ozone->animations.thumbnail_bar_position;
+   int box = VIDEO_PX(120 * ozone->last_scale_factor);
+   int height;
+   float top;
+   if (!node || !node->cover || idx < ozone->cover_first || idx >= ozone->cover_end
+         || width <= pad * 3 || !ozone->cover_row_height
+         || node->cover->image.status != GFX_THUMBNAIL_STATUS_AVAILABLE)
+      return false;
+   height = OZONE_NODE_HEIGHT(node) - ozone->dimensions.entry_spacing - 2 * pad;
+   top = ozone->dimensions.header_height + ozone->dimensions.entry_padding_vertical
+         + ozone->dimensions.spacer_1px + node->position_y + ozone->animations.scroll_y;
+   point.x = x;
+   point.y = y;
+   return height > 0 && menu_drop_hits_thumbnail(&point, &node->cover->image,
+         left + pad, top + pad, VIDEO_SCALE_PACK(MIN(box, width / 3), height),
+         GFX_THUMBNAIL_ALIGN_CENTRE);
+}
+
 static int ozone_pointer_up(void *userdata,
       unsigned x,
       unsigned y,
@@ -17484,6 +17548,16 @@ static int ozone_pointer_up(void *userdata,
                && ((int)x > (int)(ozone->dimensions_sidebar_width + ozone->sidebar_offset))
                && ((int)x < (int)((float)width - ozone->animations.thumbnail_bar_position)))
          {
+            if (ozone_uses_cover_details(ozone)
+                  && !(ozone->flags & OZONE_FLAG_CURSOR_IN_SIDEBAR)
+                  && ozone_hits_row_cover(ozone, selection_buf, ptr, x, y))
+            {
+               menu_st->selection_ptr = ptr;
+               ozone_selection_changed(ozone, false);
+               ozone_show_fullscreen_thumbnails(ozone);
+               ozone->media.artwork = &ozone->thumbnails.right;
+               return 0;
+            }
             if (gesture == MENU_INPUT_GESTURE_TAP)
             {
                /* A 'tap' always produces a menu action */
@@ -17543,14 +17617,18 @@ static int ozone_pointer_up(void *userdata,
                }
             }
          }
-         /* Tap/press thumbnail bar: toggle content metadata
-          * override */
+         /* Open only the artwork under the pointer. Leave taps on
+          * metadata available for toggling details. */
          else if (x > width - ozone->animations.thumbnail_bar_position)
          {
-            /* Want to capture all input here, but only act
-             * upon it if the content metadata toggle is
-             * available (i.e. viewing a playlist with dual
-             * thumbnails) */
+            if (ozone->flags & OZONE_FLAG_IS_PLAYLIST)
+            {
+               struct menu_file_drop point = {0};
+               point.x = x;
+               point.y = y;
+               if (!ozone_sidebar_image(ozone, &point, true))
+                  return 0;
+            }
             if (ozone_cover_details_available(ozone)
                   || ozone_metadata_override_available(ozone,
                      settings->uints.menu_left_thumbnails))

@@ -462,6 +462,19 @@ void menu_media_controls_thumbnail(menu_media_controls_t *media,
       gfx_thumbnail_leave_spread(secondary);
    }
    media->fullscreen = shown;
+   if (shown && media->artwork)
+   {
+      /* Artwork belongs to the playlist. Never treat its game path as
+       * an image source or offer document navigation for the cover. */
+      memset(&target, 0, sizeof(target));
+      target.user       = media->artwork;
+      target.identity   = media->artwork;
+      target.state      = menu_media_controls_image_state;
+      target.image      = true;
+      target.image_dims = media->artwork->dims;
+      menu_media_controls_update(media, &target, width, height, pointer, now);
+      return;
+   }
    once = menu_media_controls_continuous(media, shown);
    completed = gfx_thumbnail_take_completed(primary);
    completed = gfx_thumbnail_take_completed(secondary) || completed;
@@ -769,6 +782,7 @@ void menu_media_controls_subtitle_caption(const gfx_media_subtitle_view_t *view,
 
 void menu_media_controls_cancel(menu_media_controls_t *media)
 {
+   media->artwork = NULL;
    free(media->resume_path);
    media->resume_path = NULL;
    menu_media_display_publish(media, true);
