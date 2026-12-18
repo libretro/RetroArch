@@ -1838,6 +1838,7 @@ typedef struct
    /* What is left of a burst the pin took only part of.  A burst is
     * one frame to the receiver and has to go out whole. */
    size_t          ac3_burst_len;
+   size_t          ac3_pending_frame_bytes;
    size_t          ac3_burst_at;
    bool            convert_to_s32; /* float input for a wide integer PCM pin */
    bool            running;
@@ -3066,6 +3067,24 @@ static ssize_t wdmks_write(void *data, const void *buf, size_t size)
       size_t frames = size / w->ac3_frame_size;
       size_t at     = 0;
 
+      /* A busy full-size packet can wait with just the encoded frame. */
+      if (w->ac3_pending_frame_bytes)
+      {
+         wdmks_packet_t *p = &w->packets[w->next];
+         const uint8_t *frame = burst + 1536 * w->ac3_frame_size;
+         size_t b;
+         if (!wdmks_packet_writable(w, p))
+            return retro_atomic_load_acquire_int(&w->dead) ? -1 : 0;
+         b = iec61937_wrap_ac3(frame, w->ac3_pending_frame_bytes, 0,
+               p->data, IEC61937_AC3_BURST_BYTES);
+         if (!b)
+            return wdmks_ac3_write_error(w, 0);
+         if (!wdmks_packet_submit(w, p, b))
+            return -1;
+         w->next = (w->next + 1) % WDMKS_PACKETS;
+         w->ac3_pending_frame_bytes = 0;
+      }
+
       /* A burst the pin took only part of last time goes first, and
        * nothing new is encoded until it is out: a receiver handed the
        * front of one burst and then the front of the next has lost
@@ -3119,6 +3138,11 @@ static ssize_t wdmks_write(void *data, const void *buf, size_t size)
             w->ac3_in_frames = 0;
             if (!n || (fits && !direct && retro_atomic_load_acquire_int(&w->dead)))
                return wdmks_ac3_write_error(w, at - take);
+            if (fits && !direct)
+            {
+               w->ac3_pending_frame_bytes = n;
+               return (ssize_t)(at * w->ac3_frame_size);
+            }
             b = iec61937_wrap_ac3(frame, n, 0, direct ? p->data : burst,
                   IEC61937_AC3_BURST_BYTES);
             if (!b)
@@ -3132,7 +3156,7 @@ static ssize_t wdmks_write(void *data, const void *buf, size_t size)
             }
             /* The burst goes out as the carrier's own samples, which
              * is what the packet path below already does. */
-            written = fits ? 0 : wdmks_write_packets(w, burst, b);
+            written = wdmks_write_packets(w, burst, b);
             if (written < 0)
                return wdmks_ac3_write_error(w, at - take);
             if ((size_t)written < b)

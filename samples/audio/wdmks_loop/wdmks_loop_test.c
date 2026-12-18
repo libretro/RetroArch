@@ -2253,7 +2253,7 @@ static void run_ac3_packets(void)
    check(wdmks_stop(&w) && wdmks_start(&w, false),
          "packet stream resumes with a partially submitted burst");
    w.packets[1].pending = false;
-   check(wdmks_write(&w, pcm, 0) == 0 && !w.ac3_burst_len
+   check(wdmks_write(&w, pcm, 0) == 0 && !w.ac3_pending_frame_bytes && !w.ac3_burst_len
          && !memcmp(packets[1], expected + half, half),
          "released packet receives the remaining carrier bytes");
    w.packets[(w.next + 1) % WDMKS_PACKETS].pending = true;
@@ -2334,15 +2334,15 @@ static void run_mono_ac3_packets(bool blocking)
          check(wdmks_write(&w, pcm, sizeof(float)) == sizeof(float)
                && wdmks_write(&w, pcm + 1, sizeof(pcm) - sizeof(float))
                   == sizeof(pcm) - sizeof(float)
-               && w.ac3_burst_len == sizeof(packet),
-               "fragmented mono input stages one complete carrier burst");
+               && w.ac3_pending_frame_bytes == expected && !memcmp(storage, pcm, sizeof(pcm)),
+               "busy packet retains the encoded mono frame and leaves gathered PCM intact");
          check(completion_polls == 1 && ioctl_calls == calls && w.next == i
                && !w.ac3_burst_at && w.packets[i].pending,
                blocking ? "timed-out write retains the entire burst without submitting"
                         : "busy full-size AC-3 packet is polled once");
          if (blocking)
             SetEvent(w.packets[i].overlapped.hEvent);
-         check(wdmks_write(&w, pcm, 0) == 0 && !w.ac3_burst_len
+         check(wdmks_write(&w, pcm, 0) == 0 && !w.ac3_pending_frame_bytes && !w.ac3_burst_len
                && iec61937_probe(packet, sizeof(packet), &type, &payload)
                && type == IEC61937_AC3 && payload == expected,
                i ? "larger 44.1 kHz frame drains" : "smaller 44.1 kHz frame drains");
@@ -2385,13 +2385,13 @@ static void run_ac3_multiblock_write(bool reject_submit)
       }
       w.packets[1].pending = true;
       check(wdmks_write(&w, pcm, sizeof(pcm)) == 2 * sizeof(pcm[0])
-            && w.next == 1 && w.ac3_burst_len == sizeof(expected),
+            && w.next == 1 && w.ac3_pending_frame_bytes,
             "multi-block write accepts the submitted and staged blocks");
       check(wdmks_write(&w, pcm[2], sizeof(pcm[2])) == 0 && w.next == 1,
             "third block waits for the staged burst");
       w.packets[1].pending = false;
       check(wdmks_write(&w, pcm[2], sizeof(pcm[2])) == sizeof(pcm[2])
-            && w.next == 3 && !w.ac3_burst_len,
+            && w.next == 3 && !w.ac3_pending_frame_bytes,
             "retry drains the staged burst before accepting the third block");
       for (i = 0; i < 3; i++)
       {
