@@ -247,11 +247,8 @@ static gfx_widgets_task_cmd_t *gfx_widgets_task_cmd_alloc(
 {
    gfx_widgets_task_cmd_t *cmd;
    if (!retro_atomic_fetch_add_int(&widgets->task_cmds_count, 1))
-   {
-      memset(&gfx_widgets_first_cmd, 0, sizeof(gfx_widgets_first_cmd));
       return &gfx_widgets_first_cmd;
-   }
-   cmd = (gfx_widgets_task_cmd_t*)calloc(1, sizeof(*cmd));
+   cmd = (gfx_widgets_task_cmd_t*)malloc(sizeof(*cmd));
    if (!cmd)
       retro_atomic_fetch_sub_int(&widgets->task_cmds_count, 1);
    return cmd;
@@ -472,6 +469,9 @@ void gfx_widgets_task_transfer(retro_task_t *from, retro_task_t *to)
          || gfx_widgets_task_cmds_backlogged(p_dispwidget)
          || !(cmd = gfx_widgets_task_cmd_alloc(p_dispwidget)))
       return;
+   /* A transfer carries no text, but cleanup always releases both. */
+   cmd->title  = NULL;
+   cmd->error  = NULL;
    cmd->key    = key;
    cmd->ident  = to->ident;
    cmd->rebind = true;
@@ -797,6 +797,7 @@ void gfx_widgets_msg_queue_push(retro_task_t *task, const char *msg,
          key                     = p_dispwidget->task_key_last;
          task->frontend_userdata = (void*)key;
       }
+      cmd->rebind     = false;
       cmd->title      = snapshot.title;
       cmd->error      = snapshot.error;
       cmd->key        = key;
