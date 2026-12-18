@@ -12789,7 +12789,7 @@ static int pix16_environ(enum menu_environ_cb type, void *data,
          return -1;
       hit = pix16_hit_at(pix, pix->view_x + (row->x - VIDEO_POS_X(vp.pos)) * (int)pix->view_w / (int)VIDEO_SCALE_W(vp.dims),
             pix->view_y + (row->y - VIDEO_POS_Y(vp.pos)) * (int)pix->view_h / (int)VIDEO_SCALE_H(vp.dims));
-      return hit && hit->kind == PIX16_HIT_ENTRY && hit->value == (int)row->index ? 0 : -1;
+      return hit && hit->kind == PIX16_HIT_ENTRY && hit->value == row->index ? 0 : -1;
    }
    if (type == MENU_ENVIRON_ENABLE_MOUSE_CURSOR)
    {

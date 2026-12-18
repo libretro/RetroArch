@@ -17204,7 +17204,7 @@ static int ozone_environ_cb(enum menu_environ_cb type, void *data, void *userdat
                   + ozone->dimensions.entry_padding_vertical + ozone->animations.scroll_y + node->position_y;
             return row->x > x && row->x < VIDEO_SCALE_W(ozone->last_dims) - pad - ozone->animations.thumbnail_bar_position
                   && row->y > ozone->dimensions.header_height
-                  && row->y < VIDEO_SCALE_H(ozone->last_dims) - ozone->dimensions.footer_height
+                  && row->y < (int)VIDEO_SCALE_H(ozone->last_dims) - ozone->dimensions.footer_height
                   && row->y > y && row->y < y + OZONE_NODE_HEIGHT(node) ? 0 : -1;
          }
       case MENU_ENVIRON_DROP_THUMBNAIL:
