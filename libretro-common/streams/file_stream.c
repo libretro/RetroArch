@@ -163,7 +163,7 @@ struct RFILE
    size_t rbuf_len;
    size_t rbuf_pos;
    int64_t rbuf_file_off;
-   /* filestream_vprintf()'s, grown to the longest line printed */
+   /* filestream_vprintf()'s, reused across formatted writes */
    char *pbuf;
    size_t pbuf_cap;
    /* C89 7.9.5.3: on an update stream, output followed by input (or
@@ -2341,10 +2341,45 @@ int filestream_putc(RFILE *stream, int c)
 
 #define FILESTREAM_PRINTF_CAP 1024
 
+/* Reformat only when a line outgrows the reusable buffer. Leave
+ * some slack for gradually increasing lines, bounded for large ones. */
+#if defined(__GNUC__) && (__GNUC__ >= 4)
+__attribute__((noinline))
+#endif
+static int filestream_printf_grow(RFILE *stream, const char *format,
+      va_list args, int len)
+{
+   size_t cap = (size_t)len + 1;
+   size_t extra = stream->pbuf_cap / 2;
+   char *grown;
+   if (extra > 65536)
+      extra = 65536;
+   if (cap < stream->pbuf_cap + extra)
+      cap = stream->pbuf_cap + extra;
+   if (!(grown = (char*)malloc(cap)))
+      return -1;
+   free(stream->pbuf);
+   stream->pbuf = grown;
+   stream->pbuf_cap = cap;
+   return vsnprintf(grown, cap, format, args) == len ? len : -1;
+}
+
+#if defined(__GNUC__) && (__GNUC__ >= 4)
+__attribute__((noinline))
+#endif
+static int filestream_printf_retry(RFILE *stream, int len, int64_t written)
+{
+   if (written <= 0 || written > len)
+      return -1;
+   return filestream_write_all(stream,
+         (const uint8_t*)stream->pbuf + written, len - written) ? len : -1;
+}
+
 int filestream_vprintf(RFILE *stream, const char* format, va_list args)
 {
    va_list args_copy;
    int     _len;
+   int64_t written;
 
    if (!stream)
       return -1;
@@ -2361,26 +2396,15 @@ int filestream_vprintf(RFILE *stream, const char* format, va_list args)
    va_copy(args_copy, args);
 #endif
    _len = vsnprintf(stream->pbuf, stream->pbuf_cap, format, args);
-   /* a longer line: once more, into room for it, kept for the next */
-   if (_len >= 0 && (size_t)_len >= stream->pbuf_cap)
-   {
-      char *grown = (char*)malloc((size_t)_len + 1);
-      if (grown)
-      {
-         free(stream->pbuf);
-         stream->pbuf     = grown;
-         stream->pbuf_cap = (size_t)_len + 1;
-         vsnprintf(stream->pbuf, stream->pbuf_cap, format, args_copy);
-      }
-      else
-         _len = -1;
-   }
+   if (_len > 0 && (size_t)_len >= stream->pbuf_cap)
+      _len = filestream_printf_grow(stream, format, args_copy, _len);
    va_end(args_copy);
-   if (_len < 0)
-      return -1;
-   if (_len == 0)
-      return 0;
-   return (int)filestream_write(stream, stream->pbuf, _len);
+   if (_len <= 0)
+      return _len < 0 ? -1 : 0;
+   written = filestream_write(stream, stream->pbuf, _len);
+   if (written == _len)
+      return _len;
+   return filestream_printf_retry(stream, _len, written);
 }
 
 int filestream_printf(RFILE *stream, const char* format, ...)

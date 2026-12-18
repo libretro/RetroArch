@@ -128,11 +128,70 @@ static bool lines_are(const char *path, char tag)
    return ok;
 }
 
+static unsigned calls, fault;
+static size_t accepted;
+static char captured[4096];
+
+static int64_t RETRO_CALLCONV write_piece(struct retro_vfs_file_handle *file,
+      const void *buf, uint64_t len)
+{
+   (void)file;
+   if (++calls == 2 && fault)
+      return fault == 1 ? 0 : fault == 2 ? -1 : (int64_t)len + 1;
+   if (len > 7)
+      len = 7;
+   if (len > sizeof(captured) - accepted)
+      return -1;
+   memcpy(captured + accepted, buf, (size_t)len);
+   accepted += (size_t)len;
+   return (int64_t)len;
+}
+
+static void test_short_writes(void)
+{
+   const char *path = "filestream_printf_partial.txt";
+   struct retro_vfs_interface v = {0};
+   struct retro_vfs_interface_info info = {FILESTREAM_REQUIRED_VFS_VERSION, &v};
+   RFILE *f;
+   v.write = write_piece;
+   filestream_vfs_init(&info);
+   f = filestream_open(path, RETRO_VFS_FILE_ACCESS_WRITE, 0);
+   CHECK(f, "open for short writes");
+   if (f)
+   {
+      int width;
+      for (width = 1022; width <= 4094; width += 32)
+      {
+         int i;
+         accepted = 0;
+         CHECK(filestream_printf(f, "%0*d!", width, 7) == width + 1
+               && accepted == (size_t)width + 1
+               && captured[width - 1] == '7' && captured[width] == '!',
+               "a growing line survives short writes");
+         for (i = 0; i < width - 1 && captured[i] == '0'; i++)
+            ;
+         CHECK(i == width - 1, "padding survived short writes");
+      }
+      for (fault = 1; fault <= 3; fault++)
+      {
+         calls = 0;
+         accepted = 0;
+         CHECK(filestream_printf(f, "%s", "abcdefghijk") == -1
+               && calls == 2 && accepted == 7, "failed retry stops the line");
+      }
+      filestream_close(f);
+      filestream_delete(path);
+   }
+   info.iface = NULL;
+   filestream_vfs_init(&info);
+}
+
 int main(void)
 {
    struct writer a, b;
    sthread_t    *ta, *tb;
 
+   test_short_writes();
    CHECK(long_line("filestream_printf_short.txt", 10),
          "a short line is written whole");
    CHECK(long_line("filestream_printf_edge.txt", 1019),
