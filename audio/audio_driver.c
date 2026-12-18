@@ -9901,6 +9901,13 @@ static INLINE void audio_driver_pipe_widen_stereo(void *output, const void *inpu
             _mm_storeh_pi((__m64*)(dst + 3 * AUDIO_PIPE_CANON_CHANNELS), hi);
          }
       }
+#elif defined(__ARM_NEON) || defined(__ARM_NEON__)
+      for (; frames >= 2; frames -= 2, src += 4, dst += 2 * channels)
+      {
+         float32x4_t pairs = vcvtq_n_f32_s32(vmovl_s16(vld1_s16(src)), 15);
+         vst1_f32(dst, vget_low_f32(pairs));
+         vst1_f32(dst + channels, vget_high_f32(pairs));
+      }
 #endif
       for (f = 0; f < frames; f++)
       {
@@ -9978,7 +9985,7 @@ static void audio_driver_pipe_map(void *dst, const void *src, size_t frames,
       audio_driver_pipe_widen_stereo(dst, src, frames, pc, input_float, output_float);
       return;
    }
-#ifdef __SSE2__
+#if defined(__SSE2__) || defined(__ARM_NEON) || defined(__ARM_NEON__)
    if (pc == AUDIO_PIPE_CANON_CHANNELS && !input_float && output_float &&
          audio_upmix_widen_canonical((float*)dst, (const int16_t*)src,
                frames, channels, layout))

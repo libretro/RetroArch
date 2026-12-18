@@ -2054,6 +2054,17 @@ static void canonical_widen_case(void)
       for (i = 0; i < AUDIO_PIPE_CANON_CHANNELS; i++)
          if (layouts[l] & (1u << i))
             slots[channels++] = i;
+#if defined(__SSE2__) || defined(__ARM_NEON) || defined(__ARM_NEON__)
+      /* Stereo has its own writer. A rejected layout must not touch
+       * the reservation before the caller takes the fallback. */
+      for (i = 0; i < channels; i++)
+         input[1 + i] = (int16_t)(i + 1);
+      output[0] = output[AUDIO_PIPE_CANON_CHANNELS] = 2.0f;
+      CHECK(audio_upmix_widen_canonical(output, input + 1, 1, channels,
+               layouts[l]) == (channels > 2), "direct widening layout %x", layouts[l]);
+      CHECK(output[AUDIO_PIPE_CANON_CHANNELS] == 2.0f &&
+            (channels > 2 || output[0] == 2.0f), "direct widening crossed reservation");
+#endif
       for (round = 0; round < 32; round++)
       {
          unsigned f;

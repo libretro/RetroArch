@@ -1439,6 +1439,47 @@ static INLINE bool upmix_canonical_layout(unsigned channels, uint32_t layout)
 #endif
 
 #if defined(__ARM_NEON) || defined(__ARM_NEON__)
+bool audio_upmix_widen_canonical(float *out, const int16_t *in,
+      size_t frames, unsigned channels, uint32_t layout)
+{
+   const float32x2_t zero = vdup_n_f32(0.0f);
+   size_t f;
+   if (!upmix_canonical_layout(channels, layout))
+      return false;
+   for (f = 0; f < frames; f++, in += channels, out += AUDIO_PIPE_CANON_CHANNELS)
+   {
+      float32x4_t front = vcvtq_n_f32_s32(vmovl_s16(vld1_s16(in)), 15);
+      float32x2_t back = zero, side = zero;
+      if (channels == 4)
+      {
+         back = vget_high_f32(front);
+         front = vcombine_f32(vget_low_f32(front), zero);
+      }
+      else
+      {
+         /* Load the last four samples within the frame. In 5.1 the
+          * final pair is in the high lanes, following centre and LFE. */
+         int16x4_t tail = vld1_s16(in + channels - 4);
+         int32x4_t rear = vmovl_s16(tail);
+         if (channels == 8)
+         {
+            float32x4_t pairs = vcvtq_n_f32_s32(rear, 15);
+            back = vget_low_f32(pairs);
+            side = vget_high_f32(pairs);
+         }
+         else if (layout == AUDIO_LAYOUT_5POINT1)
+            back = vcvt_n_f32_s32(vget_high_s32(rear), 15);
+         else
+            side = vcvt_n_f32_s32(vget_high_s32(rear), 15);
+      }
+      vst1q_f32(out, front);
+      vst1q_f32(out + 4, vcombine_f32(back, zero));
+      /* Slot seven is silent in every supported surround layout. */
+      vst1q_f32(out + 7, vcombine_f32(zero, side));
+   }
+   return true;
+}
+
 static INLINE int16x4_t upmix_front_neon(int16x4_t pairs)
 {
    return vreinterpret_s16_s32(vset_lane_s32(0, vreinterpret_s32_s16(pairs), 1));

@@ -173,14 +173,13 @@ bool audio_upmix_init(audio_upmix_t *up, uint32_t layout, unsigned rate);
  * Unsupported layouts leave the destination untouched. */
 bool audio_upmix_narrow_canonical(int16_t *out, const float *in,
       size_t frames, unsigned channels, uint32_t layout);
-#endif
-
-#ifdef __SSE2__
 /* Write packed surround input directly to canonical ring frames.
  * Unsupported layouts return false without touching the destination. */
 bool audio_upmix_widen_canonical(float *out, const int16_t *in,
       size_t frames, unsigned channels, uint32_t layout);
+#endif
 
+#ifdef __SSE2__
 /* Packed or strided quad, 5.1 or 7.1 with integer fronts and float extras. */
 void audio_upmix_narrow_surround(audio_upmix_t *up, int16_t *out,
       const int16_t *in, const float *extras, unsigned stride, unsigned last_pair, size_t frames);
