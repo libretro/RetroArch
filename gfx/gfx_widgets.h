@@ -186,8 +186,14 @@ typedef struct disp_widget_msg
    uint32_t task_ident;
    uint32_t seq;   /* arrival order, across plain and task messages */
    size_t   msg_len;
+   /* Plain messages use a measured height. Task messages may
+    * instead have a second title sliding into view. */
+   union
+   {
+      unsigned text_height;
+      size_t msg_new_len;
+   } layout;
    unsigned duration;
-   unsigned text_height;
    unsigned width;
 
    float msg_transition_animation;

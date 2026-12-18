@@ -150,6 +150,7 @@ static void msg_widget_msg_transition_animation_done(void *userdata)
    if (msg->msg_new)
    {
       msg->msg     = msg->msg_new;
+      msg->msg_len = msg->layout.msg_new_len;
       msg->msg_new = NULL;
    }
 
@@ -366,7 +367,7 @@ static void gfx_widgets_msg_measure(dispgfx_widget_t *p_dispwidget,
          msg_widget->msg,
          len,
          1.0f);
-   msg_widget->text_height             = p_dispwidget->gfx_widget_fonts.msg_queue.line_height;
+   msg_widget->layout.text_height             = p_dispwidget->gfx_widget_fonts.msg_queue.line_height;
    if (text_width > rect_width)
    {
       char *space;
@@ -401,7 +402,7 @@ static void gfx_widgets_msg_measure(dispgfx_widget_t *p_dispwidget,
 
       if (space)
          *space = '\n';
-      msg_widget->text_height *= 2;
+      msg_widget->layout.text_height *= 2;
    }
    else
    {
@@ -409,7 +410,7 @@ static void gfx_widgets_msg_measure(dispgfx_widget_t *p_dispwidget,
       if (strchr(msg_widget->msg, '\n'))
       {
          msg_widget->flags &= ~DISPWIDG_FLAG_SMALL;
-         msg_widget->text_height *= 2;
+         msg_widget->layout.text_height *= 2;
       }
    }
 
@@ -557,11 +558,7 @@ static void gfx_widgets_task_cmd_apply(dispgfx_widget_t *p_dispwidget,
 
       /* Use big size only when needed */
       if (strchr(msg_widget->msg, '\n'))
-      {
          msg_widget->flags &= ~DISPWIDG_FLAG_SMALL;
-         if (msg_widget->text_height == p_dispwidget->gfx_widget_fonts.msg_queue.line_height)
-            msg_widget->text_height *= 2;
-      }
 
       p_dispwidget->task_pending[p_dispwidget->task_pending_size++] = msg_widget;
       return;
@@ -605,7 +602,7 @@ static void gfx_widgets_task_cmd_apply(dispgfx_widget_t *p_dispwidget,
             _len,
             1.0f);
 
-      msg_widget->msg_len                    = _len;
+      msg_widget->layout.msg_new_len         = _len;
       msg_widget->msg_transition_animation   = 0;
 
       /* The old title slides out and the new one in - for a widget
@@ -1864,7 +1861,7 @@ static void gfx_widgets_draw_task_msg(
             rect_x, rect_y, VIDEO_SCALE_PACK(rect_width, rect_height));
 
       gfx_widgets_draw_text_len(&p_dispwidget->gfx_widget_fonts.msg_queue,
-            msg->msg_new, msg->msg_len,
+            msg->msg_new, msg->layout.msg_new_len,
             p_dispwidget->msg_queue_task_text_start_x,
             text_y_base - msg_queue_height / 2.0f + msg->msg_transition_animation,
             video_dims,
@@ -1873,9 +1870,8 @@ static void gfx_widgets_draw_task_msg(
             true);
    }
 
-   /* During a slide msg_len already belongs to the incoming title. */
    gfx_widgets_draw_text_len(&p_dispwidget->gfx_widget_fonts.msg_queue,
-         msg->msg, draw_msg_new ? strlen(msg->msg) : msg->msg_len,
+         msg->msg, msg->msg_len,
          p_dispwidget->msg_queue_task_text_start_x,
          text_y_base + msg->msg_transition_animation,
          video_dims,
@@ -1971,7 +1967,7 @@ static void gfx_widgets_draw_regular_msg(
    else
       text_y_base = video_height
          - msg->offset_y
-         + (rect_height - msg->text_height) / 2.0f
+         + (rect_height - msg->layout.text_height) / 2.0f
          + p_dispwidget->gfx_widget_fonts.msg_queue.line_ascender;
 
    gfx_widgets_draw_text_len(&p_dispwidget->gfx_widget_fonts.msg_queue,

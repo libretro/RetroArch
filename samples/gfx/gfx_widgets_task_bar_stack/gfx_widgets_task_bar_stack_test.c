@@ -223,6 +223,18 @@ static void test_title_churn(bool alternative)
       task.progress = (int8_t)(i % 101);
       task_push(&task);
       pump(2);
+      {
+         disp_widget_msg_t *w = task_widget(&task);
+         CHECK(w && (alternative || !i || w->msg_new),
+               "title churn: missing widget or transition");
+         if (w)
+         {
+            CHECK(w->msg && w->msg_len == strlen(w->msg),
+                  "title churn: current title length");
+            CHECK(!w->msg_new || w->layout.msg_new_len == strlen(w->msg_new),
+                  "title churn: incoming title length");
+         }
+      }
    }
 
    /* Multi-byte title, and one with nothing to wrap on. */
