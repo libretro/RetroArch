@@ -2782,8 +2782,10 @@ static ssize_t wasapi_write_shared_once(wasapi_t *w, const uint8_t *src, size_t 
    space = w->engine_buffer_size - (size_t)padding * w->frame_size;
    queued = retro_spsc_read_avail(&w->ring);
    prefix = MIN(queued, space);
-   /* Preserve the write limit after draining whole queued frames. */
-   accepted = wasapi_ring_room(w) + prefix - prefix % w->frame_size;
+   /* This writer also drains the ring, so the same queue fill gives
+    * both the packet prefix and the space available for staging. */
+   accepted = queued < w->fifo_size ? w->fifo_size - queued : 0;
+   accepted += prefix - prefix % w->frame_size;
    if (accepted > len)
       accepted = len;
    packet = prefix + MIN(accepted, space - prefix);
