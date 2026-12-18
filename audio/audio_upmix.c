@@ -2417,6 +2417,53 @@ static INLINE void upmix_store_stereo_pair(int16_t *out, __m128i pairs)
    memset(out + 2, 0, (AUDIO_PIPE_CANON_CHANNELS - 2) * sizeof(*out));
 }
 
+/* The two stores overlap only at silent slot seven. */
+static INLINE void upmix_store_surround_sse2(int16_t *out, __m128i frame,
+      unsigned layout)
+{
+   const __m128i zero = _mm_setzero_si128();
+   __m128i sides = zero;
+   if (layout == AUDIO_LAYOUT_5POINT1_SURROUND)
+   {
+      sides = _mm_slli_si128(_mm_srli_si128(frame, 8), 4);
+      frame = _mm_unpacklo_epi64(frame, zero);
+   }
+   else
+   {
+      if (layout == AUDIO_LAYOUT_7POINT1)
+         sides = _mm_slli_si128(_mm_srli_si128(frame, 12), 4);
+      frame = _mm_and_si128(frame, _mm_set_epi32(0, -1, -1, -1));
+   }
+   _mm_storeu_si128((__m128i*)out, frame);
+   _mm_storel_epi64((__m128i*)(out + 7), sides);
+}
+
+#if defined(__GNUC__)
+__attribute__((always_inline))
+#endif
+static INLINE void upmix_narrow_six_sse2(int16_t *out, const float *in,
+      size_t frames, unsigned layout)
+{
+   size_t f;
+   /* The middle vector spans two frames. Keep its low pair for
+    * the first frame and its high pair for the second. */
+   for (f = 0; f + 2 <= frames; f += 2, in += 12, out += 2 * AUDIO_PIPE_CANON_CHANNELS)
+   {
+      __m128i a = upmix_narrow_four(_mm_loadu_ps(in));
+      __m128i b = upmix_narrow_four(_mm_loadu_ps(in + 4));
+      __m128i c = upmix_narrow_four(_mm_loadu_ps(in + 8));
+      upmix_store_surround_sse2(out, _mm_packs_epi32(a, b), layout);
+      upmix_store_surround_sse2(out + AUDIO_PIPE_CANON_CHANNELS,
+            _mm_srli_si128(_mm_packs_epi32(b, c), 4), layout);
+   }
+   if (f < frames)
+   {
+      __m128 tail = _mm_castsi128_ps(_mm_loadl_epi64((const __m128i*)(in + 4)));
+      __m128i a = upmix_narrow_four(_mm_loadu_ps(in));
+      upmix_store_surround_sse2(out, _mm_packs_epi32(a, upmix_narrow_four(tail)), layout);
+   }
+}
+
 /* Each canonical frame holds eight low slots, an unused back-centre
  * slot, then the side pair. The input is packed in speaker order. */
 bool audio_upmix_narrow_canonical(int16_t *out, const float *in,
@@ -2443,33 +2490,38 @@ bool audio_upmix_narrow_canonical(int16_t *out, const float *in,
    }
    if (!upmix_canonical_layout(channels, layout))
       return false;
-   for (f = 0; f < frames; f++, in += channels, out += AUDIO_PIPE_CANON_CHANNELS)
+   if (channels == 4)
    {
-      __m128i first = upmix_narrow_four(_mm_loadu_ps(in));
-      __m128i low;
-      int32_t sides = 0;
-      if (channels == 4)
-         low = _mm_unpacklo_epi32(_mm_packs_epi32(first, zero), zero);
-      else
+      for (f = 0; f + 2 <= frames; f += 2, in += 8, out += 2 * AUDIO_PIPE_CANON_CHANNELS)
       {
-         __m128 tail = channels == 8 ? _mm_loadu_ps(in + 4)
-               : _mm_castsi128_ps(_mm_loadl_epi64((const __m128i*)(in + 4)));
-         low = _mm_packs_epi32(first, upmix_narrow_four(tail));
-         if (layout == AUDIO_LAYOUT_5POINT1_SURROUND)
-         {
-            sides = _mm_cvtsi128_si32(_mm_srli_si128(low, 8));
-            low = _mm_unpacklo_epi64(low, zero);
-         }
-         else if (channels == 8)
-         {
-            sides = _mm_cvtsi128_si32(_mm_srli_si128(low, 12));
-            low = _mm_srli_si128(_mm_slli_si128(low, 4), 4);
-         }
+         __m128i first = upmix_narrow_four(_mm_loadu_ps(in));
+         __m128i last = upmix_narrow_four(_mm_loadu_ps(in + 4));
+         __m128i pairs = _mm_packs_epi32(first, last);
+         _mm_storeu_si128((__m128i*)out, _mm_unpacklo_epi32(pairs, zero));
+         _mm_storel_epi64((__m128i*)(out + 7), zero);
+         _mm_storeu_si128((__m128i*)(out + AUDIO_PIPE_CANON_CHANNELS),
+               _mm_unpackhi_epi32(pairs, zero));
+         _mm_storel_epi64((__m128i*)(out + AUDIO_PIPE_CANON_CHANNELS + 7), zero);
       }
-      _mm_storeu_si128((__m128i*)out, low);
-      out[8] = 0;
-      memcpy(out + 9, &sides, sizeof(sides));
+      if (f < frames)
+      {
+         __m128i first = upmix_narrow_four(_mm_loadu_ps(in));
+         __m128i low = _mm_unpacklo_epi32(_mm_packs_epi32(first, zero), zero);
+         _mm_storeu_si128((__m128i*)out, low);
+         _mm_storel_epi64((__m128i*)(out + 7), zero);
+      }
    }
+   else if (channels == 8)
+      for (f = 0; f < frames; f++, in += 8, out += AUDIO_PIPE_CANON_CHANNELS)
+      {
+         __m128i first = upmix_narrow_four(_mm_loadu_ps(in));
+         __m128i last = upmix_narrow_four(_mm_loadu_ps(in + 4));
+         upmix_store_surround_sse2(out, _mm_packs_epi32(first, last), AUDIO_LAYOUT_7POINT1);
+      }
+   else if (layout == AUDIO_LAYOUT_5POINT1_SURROUND)
+      upmix_narrow_six_sse2(out, in, frames, AUDIO_LAYOUT_5POINT1_SURROUND);
+   else
+      upmix_narrow_six_sse2(out, in, frames, AUDIO_LAYOUT_5POINT1);
    return true;
 }
 
