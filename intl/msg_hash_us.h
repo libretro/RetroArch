@@ -23004,7 +23004,7 @@ MSG_HASH(
    )
 MSG_HASH(
    MENU_ENUM_SUBLABEL_THUMBNAILS_SERVER_URL,
-   "URL of the server playlist thumbnails are downloaded from."
+   "URL of the server playlist thumbnails are downloaded from, including http:// or https://."
    )
 /* GENERATED REGION: updater auto-extract setting (see settings_def_updater_extract.h). */
 #define SETTINGS_DEF_STRINGS_PASS
