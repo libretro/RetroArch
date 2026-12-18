@@ -14,7 +14,7 @@ typedef struct menu_tile
 
 typedef struct menu_tile_sort
 {
-   unsigned key, focus, density;
+   unsigned key, focus, density, actions;
    float opening, density_position;
    bool available, open, descending;
 } menu_tile_sort_t;
@@ -344,6 +344,7 @@ static void menu_tiles_release_page(void)
    memset(tiles.feedback, 0, sizeof(tiles.feedback));
    tiles_feedback_time = 0;
    tiles.sort.open = false;
+   tiles.sort.actions = 0;
    tiles.header_focus = 0;
    tiles_press = -1;
    if (tiles_last_open.kind != TILE_SWITCH_VIEW)
@@ -400,11 +401,17 @@ static menu_sort_box_t menu_tiles_sort_box(const menu_tile_page_t *page)
    int u = page->header, pad = u/6;
    int bottom = page->grid ? h : h-2*u;
    int top = page->grid ? u : 0;
-   box.rows = MENU_TILES_SORT_ROWS + (page->grid ? 2 : 0);
+   box.rows = page->sort.actions ? (int)page->sort.actions :
+         MENU_TILES_SORT_ROWS + (page->grid ? 2 : 0);
    box.row = MIN(u,(bottom-top-2*pad)/(box.rows+1));
    box.width = MIN((page->grid ? 8 : 7)*u,w-2*pad);
    box.x = MAX(pad,w-box.width-(page->grid ? pad : u));
    box.y = page->grid ? top+pad : bottom-pad-box.row*(box.rows+1);
+   if (page->sort.actions)
+   {
+      box.x = (w-box.width)/2;
+      box.y = top + (bottom-top-box.row*(box.rows+1))/2;
+   }
    return box;
 }
 
@@ -721,6 +728,45 @@ static bool menu_tiles_can_sort(const file_list_t *list, const char *path)
             menu_displaylist_filebrowser_pending()));
 }
 
+/* The item menu shares the sort panel's modal input and drawing.
+ * Keep the original press identity until the menu is dismissed. */
+static bool menu_tiles_item_valid(file_list_t *list, const char *path)
+{
+   size_t index = menu_state_get_ptr()->selection_ptr;
+   return tiles.grid && tiles_path == (uintptr_t)path && index < list->size &&
+         list->list[index].type == tiles_press_type &&
+         string_is_equal(list->list[index].path, tiles_press_name);
+}
+
+static int menu_tiles_item_action(enum menu_action action)
+{
+   menu_tile_sort_t *panel = &tiles.sort;
+   file_list_t *list;
+   const char *path;
+   menu_entry_t entry;
+   size_t index = menu_state_get_ptr()->selection_ptr;
+   unsigned count = panel->actions;
+   tiles_press = -1;
+   if (action == MENU_ACTION_UP)
+      panel->focus = (panel->focus + count-1) % count;
+   else if (action == MENU_ACTION_DOWN)
+      panel->focus = (panel->focus+1) % count;
+   else if (action == MENU_ACTION_CANCEL || action == MENU_ACTION_OK ||
+         action == MENU_ACTION_SELECT)
+   {
+      panel->open = false;
+      panel->actions = 0;
+      if (action == MENU_ACTION_CANCEL || panel->focus == count-1 ||
+            !menu_tiles_context(&list, &path) || !menu_tiles_item_valid(list, path))
+         return 0;
+      MENU_ENTRY_INITIALIZE(entry);
+      entry.flags |= MENU_ENTRY_FLAG_PATH_ENABLED | MENU_ENTRY_FLAG_LABEL_ENABLED;
+      menu_entry_get(&entry, 0, index, NULL, true);
+      return menu_entry_action(&entry, index, panel->focus ? MENU_ACTION_INFO : MENU_ACTION_OK);
+   }
+   return 0;
+}
+
 bool menu_tiles_sort_action(enum menu_action action)
 {
    menu_tile_sort_t *sort = &tiles.sort;
@@ -730,6 +776,11 @@ bool menu_tiles_sort_action(enum menu_action action)
    struct menu_state *st;
    if (action != MENU_ACTION_NOOP)
       tiles_flick.rows = 0;
+   if (sort->open && sort->actions)
+   {
+      menu_tiles_item_action(action);
+      return true;
+   }
    /* New navigation during a deferred sort takes priority. */
    if (tiles_sort_name && action != MENU_ACTION_NOOP)
       menu_tiles_forget_sort_name();
@@ -1148,7 +1199,7 @@ bool menu_tiles_pointer(int x, int y, unsigned dims, bool down,
          menu_tiles_start_flick(y, release_step, st->input_state.pointer.press_duration);
       return true;
    }
-   /* Long presses select entries only. Releasing a hold over a
+   /* Long presses show actions for entries only. A hold over a
     * header or sort control must not navigate or change settings. */
    if (tiles.grid && !down && pressed < 0 && gesture == MENU_INPUT_GESTURE_LONG_PRESS)
    {
@@ -1184,6 +1235,16 @@ bool menu_tiles_pointer(int x, int y, unsigned dims, bool down,
          return true;
       if (!tiles.sort.open)
          return menu_tiles_sort_action(MENU_ACTION_CYCLE_THUMBNAIL_PRIMARY);
+      if (tiles.sort.actions)
+      {
+         if (hit <= MENU_TILES_SORT_FIRST)
+            tiles.sort.focus = MENU_TILES_SORT_FIRST-hit;
+         menu_tiles_remember_open(path, x, y, tiles.sort.focus == 0 &&
+               hit <= MENU_TILES_SORT_FIRST ? TILE_OPEN_FOLDER : TILE_CLOSE_SORT);
+         *result = menu_tiles_item_action(hit <= MENU_TILES_SORT_FIRST
+               ? MENU_ACTION_OK : MENU_ACTION_CANCEL);
+         return true;
+      }
       if (hit == MENU_TILES_DENSITY_LABEL)
          return true;
       if (tiles.grid && hit <= MENU_TILES_DENSITY_FIRST &&
@@ -1250,7 +1311,13 @@ bool menu_tiles_pointer(int x, int y, unsigned dims, bool down,
          return true;
       menu_tiles_select(index);
       if (gesture == MENU_INPUT_GESTURE_LONG_PRESS)
+      {
+         tiles.sort.open = true;
+         tiles.sort.actions = config_get_ptr()->bools.menu_disable_info_button ? 2 : 3;
+         tiles.sort.focus = 0;
+         tiles_sort_start = menu_driver_get_current_time();
          return true;
+      }
       if (tiles_press_type == FILE_TYPE_DIRECTORY ||
             tiles_press_type == FILE_TYPE_PARENT_DIRECTORY)
       {
@@ -1343,7 +1410,16 @@ bool menu_tiles_update(struct menu_media_controls *media, unsigned dims, bool bl
    search_button = grid && tiles.sort.available && !settings->bools.menu_disable_search_button;
    if (search_depth && w < 6*header)
       search_button = false;
-   if (!tiles.sort.available || tiles_path != (uintptr_t)path || grid != tiles.grid)
+   if (tiles.sort.actions)
+   {
+      if (!grid || dims != tiles.dims || !menu_tiles_item_valid(list, path))
+      {
+         tiles.sort.actions = 0;
+         tiles.sort.open = false;
+         tiles_press = -1;
+      }
+   }
+   else if (!tiles.sort.available || tiles_path != (uintptr_t)path || grid != tiles.grid)
       tiles.sort.open = false;
    /* Only the scrim and focus inset change. Rows stay at their final
     * positions so pointer and controller input work throughout opening. */
@@ -2314,9 +2390,10 @@ static void menu_tiles_draw_sort(video_frame_info_t *info)
    menu_tile_quad(info,0,0,VIDEO_SCALE_W(info->dims),VIDEO_SCALE_H(info->dims),
          0,0.22f*(1.0f-opening),NULL);
    menu_tiles_surface(info,box.x,box.y,box.width,height,r/2,panel);
-   menu_tile_quad(info,box.x+p,box.y+MENU_TILES_SORT_ROWS*r,box.width-2*p,1,
-         t->text >> 8,0.18f,NULL);
-   for (i = 0; i <= MENU_TILES_SORT_ROWS + tiles_view.grid; i++)
+   if (!tiles_view.sort.actions)
+      menu_tile_quad(info,box.x+p,box.y+MENU_TILES_SORT_ROWS*r,box.width-2*p,1,
+            t->text >> 8,0.18f,NULL);
+   for (i = 0; i <= (tiles_view.sort.actions ? box.rows : MENU_TILES_SORT_ROWS + tiles_view.grid); i++)
    {
       int y = box.y+i*r;
       int label_width = box.width-r-p*2;
@@ -2328,8 +2405,8 @@ static void menu_tiles_draw_sort(video_frame_info_t *info)
          unsigned index = i-1;
          bool focus = index == tiles_view.sort.focus;
          bool hover = tiles_view.hover == MENU_TILES_SORT_FIRST-(i-1);
-         bool checked = index == MENU_BROWSER_SORT_LAST
-               ? tiles_view.sort.descending : index == tiles_view.sort.key;
+         bool checked = !tiles_view.sort.actions && (index == MENU_BROWSER_SORT_LAST
+               ? tiles_view.sort.descending : index == tiles_view.sort.key);
          if (focus || hover)
          {
             int inset = p/2 + (int)(opening*p);
@@ -2362,12 +2439,24 @@ static void menu_tiles_draw_sort(video_frame_info_t *info)
                menu_tile_rect(info,x+j*d,y+r/2+(2-abs(j-2))*d,d,2*d,ink >> 8);
          }
       }
-      strlcpy(label,msg_hash_to_str(labels[i]),sizeof(label));
+      if (tiles_view.sort.actions)
+      {
+         if (!i)
+         {
+            unsigned slot = menu_tile_slot(&tiles_view, tiles_view.selected-tiles_view.start);
+            strlcpy(label,tiles_view.items[slot].name,sizeof(label));
+         }
+         else
+            strlcpy(label,msg_hash_to_str(i == box.rows ? MENU_ENUM_LABEL_VALUE_BASIC_MENU_CONTROLS_CANCEL
+                  : i == 1 ? MSG_OZONE_CONFIRM_OPEN : MENU_ENUM_LABEL_VALUE_INFORMATION),sizeof(label));
+      }
+      else
+         strlcpy(label,msg_hash_to_str(labels[i]),sizeof(label));
       menu_tile_clip(tiles_font,label,sizeof(label),label_width,label_scale);
       gfx_display_draw_text(tiles_font,label,box.x+p*2,y+r*2/3,info->dims,
             ink,TEXT_ALIGN_LEFT,label_scale,false,0.0f,false);
    }
-   if (tiles_view.grid)
+   if (tiles_view.grid && !tiles_view.sort.actions)
       menu_tiles_draw_density(info,&box,panel,scale);
 }
 

@@ -1141,6 +1141,28 @@ static void lane_tiles(const char *driver, const char *fixture)
    lift_touch();
    CHECK(st->selection_ptr == 1 && stack_depth() == depth,
          "holding a folder did not select it in place");
+   /* The item panel accepts D-pad focus and a pointer release.
+    * Up wraps from Open to Cancel without leaving the folder. */
+   {
+      unsigned ok = settings->bools.input_menu_swap_ok_cancel_buttons
+            ? RETRO_DEVICE_ID_JOYPAD_B : RETRO_DEVICE_ID_JOYPAD_A;
+      unsigned cancel = ok == RETRO_DEVICE_ID_JOYPAD_A
+            ? RETRO_DEVICE_ID_JOYPAD_B : RETRO_DEVICE_ID_JOYPAD_A;
+      tiles_pad(RETRO_DEVICE_ID_JOYPAD_UP);
+      tiles_pad(ok);
+      CHECK(stack_depth() == depth && st->selection_ptr == 1,
+            "item menu Cancel did not keep the selected folder");
+      touch_at(15000, -12000);
+      frames(MENU_INPUT_PRESS_TIME_LONG / FRAME_US + 5);
+      lift_touch();
+      touch_at(0, 5200);
+      lift_touch();
+      CHECK(stack_depth() == depth + 1, "item menu Information did not open");
+      tiles_pad(cancel);
+      frames(3);
+      CHECK(stack_depth() == depth && menu_tiles_grid_active(),
+            "Information did not return to Tiles");
+   }
    touch_at(-11000, 19000);
    frames(MENU_INPUT_PRESS_TIME_LONG / FRAME_US + 5);
    touch_at(-11000, -8000);

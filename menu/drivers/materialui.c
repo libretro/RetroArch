@@ -13761,7 +13761,8 @@ static enum menu_action materialui_parse_menu_entry_action(
                   materialui_switch_list_view(mui, menu_st, settings);
                new_action = MENU_ACTION_NOOP;
             }
-            else if (!materialui_entry_onscreen(mui, selection))
+            else if (!menu_tiles_activation_visible(selection,
+                     materialui_entry_onscreen(mui, selection)))
                new_action = MENU_ACTION_NOOP;
          }
          break;
