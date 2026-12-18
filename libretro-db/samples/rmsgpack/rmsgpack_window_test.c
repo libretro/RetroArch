@@ -296,6 +296,83 @@ static void split_reads(const char *path)
    filestream_vfs_init(&info);
 }
 
+static unsigned write_calls, fault;
+
+static int64_t RETRO_CALLCONV write_piece(struct retro_vfs_file_handle *f,
+      const void *src, uint64_t len)
+{
+   if (++write_calls == 2 && fault)
+      return fault == 1 ? 0 : fault == 2 ? -1 : (int64_t)len + 1;
+   if (len > 2)
+      len = 2;
+   if (len > sizeof(packet) - cursor)
+      return 0;
+   memcpy(packet + cursor, src, (size_t)len);
+   cursor += (unsigned)len;
+   return (int64_t)len;
+}
+
+static void split_writes(const char *path)
+{
+   struct retro_vfs_interface iface = {0};
+   struct retro_vfs_interface_info info = {FILESTREAM_REQUIRED_VFS_VERSION, &iface};
+   intfstream_t *fd;
+   unsigned n;
+   iface.write = write_piece;
+   filestream_vfs_init(&info);
+   fd = intfstream_open_file(path, RETRO_VFS_FILE_ACCESS_WRITE, 0);
+   if (!fd)
+      failures++;
+   else
+   {
+      /* Both sides of the single-write cutoff. */
+      for (n = 62; n <= 63; n++)
+      {
+         cursor = 0;
+         if (rmsgpack_write_bin(fd, big, n) != (int)n + 2 || cursor != n + 2
+               || packet[0] != 0xc4 || packet[1] != n || memcmp(packet + 2, big, n))
+            failures++;
+         cursor = 0;
+         if (rmsgpack_write_string(fd, (const char*)big, n) != (int)n + 2
+               || cursor != n + 2 || packet[0] != 0xd9 || packet[1] != n
+               || memcmp(packet + 2, big, n))
+            failures++;
+      }
+      cursor = 0;
+      if (rmsgpack_write_array_header(fd, 256) != 3 ||
+          rmsgpack_write_map_header(fd, 65536) != 5 ||
+          rmsgpack_write_int(fd, -65537) != 5 ||
+          rmsgpack_write_uint(fd, UINT64_MAX) != 9 || cursor != 22)
+         failures++;
+      for (fault = 1; fault <= 3; fault++)
+      {
+         cursor = write_calls = 0;
+         if (rmsgpack_write_bin(fd, big, 100) != -1 || write_calls != 2)
+            failures++;
+         cursor = write_calls = 0;
+         if (rmsgpack_write_string(fd, "test", 4) != -1 || write_calls != 2)
+            failures++;
+      }
+      write_calls = 0;
+      if (rmsgpack_write_bin(fd, big, UINT32_MAX) != -1 || write_calls)
+         failures++;
+      intfstream_close(fd);
+      free(fd);
+   }
+   info.iface = NULL;
+   filestream_vfs_init(&info);
+
+   fd = intfstream_open_memory(packet, RETRO_VFS_FILE_ACCESS_WRITE, 0, 1);
+   if (!fd || rmsgpack_write_int(fd, 256) != -1 ||
+         rmsgpack_write_nil(fd) != -1 || rmsgpack_write_bool(fd, 1) != -1)
+      failures++;
+   if (fd)
+   {
+      intfstream_close(fd);
+      free(fd);
+   }
+}
+
 int main(void)
 {
    static int64_t ends[N_VALUES];
@@ -345,6 +422,7 @@ int main(void)
       free(mem);
    }
    split_reads(path);
+   split_writes(path);
    remove(path);
 
    if (failures)

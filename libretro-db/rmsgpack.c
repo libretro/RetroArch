@@ -27,6 +27,7 @@
 #include <unistd.h>
 #endif
 #include <stdint.h>
+#include <limits.h>
 #include <string.h>
 
 #include <retro_endianness.h>
@@ -98,6 +99,32 @@ static const uint8_t MPF_NIL      = _MPF_NIL;
  * case recursion bounded. */
 #define RMSGPACK_MAX_DEPTH 32
 
+/* Keep retries out of the usual single-write path. */
+#if defined(__GNUC__)
+__attribute__((noinline))
+#endif
+static int rmsgpack_write_more(intfstream_t *fd, const uint8_t *src,
+      size_t len, int64_t n)
+{
+   size_t left = len;
+   while (n > 0 && (uint64_t)n < left)
+   {
+      src += n;
+      left -= (size_t)n;
+      n = intfstream_write(fd, src, left);
+   }
+   return n > 0 && (uint64_t)n == left ? (int)len : -1;
+}
+
+static INLINE int rmsgpack_write_exact(intfstream_t *fd,
+      const uint8_t *src, size_t len)
+{
+   int64_t n = intfstream_write(fd, src, len);
+   if (n == (int64_t)len)
+      return (int)len;
+   return rmsgpack_write_more(fd, src, len, n);
+}
+
 int rmsgpack_write_array_header(intfstream_t *fd, uint32_t size)
 {
    uint8_t buf[5];
@@ -123,9 +150,7 @@ int rmsgpack_write_array_header(intfstream_t *fd, uint32_t size)
       len    = 1 + sizeof(uint32_t);
    }
 
-   if (intfstream_write(fd, buf, len) == -1)
-      return -1;
-   return (int)len;
+   return rmsgpack_write_exact(fd, buf, len);
 }
 
 int rmsgpack_write_map_header(intfstream_t *fd, uint32_t size)
@@ -153,14 +178,34 @@ int rmsgpack_write_map_header(intfstream_t *fd, uint32_t size)
       len    = 1 + sizeof(uint32_t);
    }
 
-   if (intfstream_write(fd, buf, len) == -1)
+   return rmsgpack_write_exact(fd, buf, len);
+}
+
+#define RMSGPACK_SMALL_FIELD 64
+
+static INLINE int rmsgpack_write_field(intfstream_t *fd, uint8_t *hdr,
+      size_t hdr_len, const void *src, uint32_t len)
+{
+   uint64_t total = (uint64_t)hdr_len + len;
+   /* Most keys and hashes fit beside the header in one write. */
+   if (total <= RMSGPACK_SMALL_FIELD)
+   {
+      if (len)
+         memcpy(hdr + hdr_len, src, len);
+      return rmsgpack_write_exact(fd, hdr, (size_t)total);
+   }
+
+   /* The public byte count must fit in an int. */
+   if (total > INT_MAX ||
+         rmsgpack_write_exact(fd, hdr, hdr_len) < 0 ||
+         rmsgpack_write_exact(fd, (const uint8_t*)src, len) < 0)
       return -1;
-   return (int)len;
+   return (int)total;
 }
 
 int rmsgpack_write_string(intfstream_t *fd, const char *s, uint32_t len)
 {
-   uint8_t hdr[5];
+   uint8_t hdr[RMSGPACK_SMALL_FIELD];
    size_t  hdr_len;
 
    if (len < 32)
@@ -189,30 +234,12 @@ int rmsgpack_write_string(intfstream_t *fd, const char *s, uint32_t len)
       hdr_len = 1 + sizeof(uint32_t);
    }
 
-   /* Short strings (most map keys): single write for header + payload */
-   if (hdr_len + len <= 64)
-   {
-      uint8_t tmp[64];
-      memcpy(tmp, hdr, hdr_len);
-      memcpy(tmp + hdr_len, s, len);
-      if (intfstream_write(fd, tmp, hdr_len + len) == -1)
-         return -1;
-   }
-   else
-   {
-      /* Longer strings: coalesced header + separate payload */
-      if (intfstream_write(fd, hdr, hdr_len) == -1)
-         return -1;
-      if (intfstream_write(fd, s, len) == -1)
-         return -1;
-   }
-
-   return (int)(hdr_len + len);
+   return rmsgpack_write_field(fd, hdr, hdr_len, s, len);
 }
 
 int rmsgpack_write_bin(intfstream_t *fd, const void *s, uint32_t len)
 {
-   uint8_t hdr[5];
+   uint8_t hdr[RMSGPACK_SMALL_FIELD];
    size_t  hdr_len;
 
    if (len == (uint8_t)len)
@@ -236,40 +263,19 @@ int rmsgpack_write_bin(intfstream_t *fd, const void *s, uint32_t len)
       hdr_len = 1 + sizeof(uint32_t);
    }
 
-   /* Short binary (CRC=4, MD5=16, SHA1=20): single write */
-   if (hdr_len + len <= 64)
-   {
-      uint8_t tmp[64];
-      memcpy(tmp, hdr, hdr_len);
-      memcpy(tmp + hdr_len, s, len);
-      if (intfstream_write(fd, tmp, hdr_len + len) == -1)
-         return -1;
-   }
-   else
-   {
-      if (intfstream_write(fd, hdr, hdr_len) == -1)
-         return -1;
-      if (intfstream_write(fd, s, len) == -1)
-         return -1;
-   }
-
-   return (int)(hdr_len + len);
+   return rmsgpack_write_field(fd, hdr, hdr_len, s, len);
 }
 
 int rmsgpack_write_nil(intfstream_t *fd)
 {
    static const uint8_t val = _MPF_NIL;
-   if (intfstream_write(fd, &val, 1) == -1)
-      return -1;
-   return 1;
+   return intfstream_write(fd, &val, 1) == 1 ? 1 : -1;
 }
 
 int rmsgpack_write_bool(intfstream_t *fd, int value)
 {
    uint8_t val = value ? _MPF_TRUE : _MPF_FALSE;
-   if (intfstream_write(fd, &val, 1) == -1)
-      return -1;
-   return 1;
+   return intfstream_write(fd, &val, 1) == 1 ? 1 : -1;
 }
 
 int rmsgpack_write_int(intfstream_t *fd, int64_t value)
@@ -316,9 +322,7 @@ int rmsgpack_write_int(intfstream_t *fd, int64_t value)
       len    = 1 + sizeof(int64_t);
    }
 
-   if (intfstream_write(fd, buf, len) == -1)
-      return -1;
-   return (int)len;
+   return rmsgpack_write_exact(fd, buf, len);
 }
 
 int rmsgpack_write_uint(intfstream_t *fd, uint64_t value)
@@ -354,9 +358,7 @@ int rmsgpack_write_uint(intfstream_t *fd, uint64_t value)
       len    = 1 + sizeof(uint64_t);
    }
 
-   if (intfstream_write(fd, buf, len) == -1)
-      return -1;
-   return (int)len;
+   return rmsgpack_write_exact(fd, buf, len);
 }
 
 /* Keep the retry loop out of the common single-read path. */
