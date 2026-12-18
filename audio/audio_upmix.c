@@ -1411,6 +1411,14 @@ bool audio_upmix_widen_canonical(float *out, const int16_t *in,
    return true;
 }
 
+/* Each 32-bit lane contains a complete stereo frame. */
+static INLINE void upmix_store_stereo_pair(int16_t *out, __m128i pairs)
+{
+   int32_t pair = _mm_cvtsi128_si32(pairs);
+   memcpy(out, &pair, sizeof(pair));
+   memset(out + 2, 0, (AUDIO_PIPE_CANON_CHANNELS - 2) * sizeof(*out));
+}
+
 /* Each canonical frame holds eight low slots, an unused back-centre
  * slot, then the side pair. The input is packed in speaker order. */
 bool audio_upmix_narrow_canonical(int16_t *out, const float *in,
@@ -1418,6 +1426,21 @@ bool audio_upmix_narrow_canonical(int16_t *out, const float *in,
 {
    const __m128i zero = _mm_setzero_si128();
    size_t f;
+   if (channels == 2 && layout == AUDIO_LAYOUT_STEREO)
+   {
+      for (f = 0; f + 1 < frames; f += 2, in += 4, out += 2 * AUDIO_PIPE_CANON_CHANNELS)
+      {
+         __m128i pairs = _mm_packs_epi32(upmix_narrow_four(_mm_loadu_ps(in)), zero);
+         upmix_store_stereo_pair(out, pairs);
+         upmix_store_stereo_pair(out + AUDIO_PIPE_CANON_CHANNELS, _mm_srli_si128(pairs, 4));
+      }
+      if (f < frames)
+      {
+         __m128 tail = _mm_castsi128_ps(_mm_loadl_epi64((const __m128i*)in));
+         upmix_store_stereo_pair(out, _mm_packs_epi32(upmix_narrow_four(tail), zero));
+      }
+      return true;
+   }
    if (!upmix_canonical_layout(channels, layout))
       return false;
    for (f = 0; f < frames; f++, in += channels, out += AUDIO_PIPE_CANON_CHANNELS)

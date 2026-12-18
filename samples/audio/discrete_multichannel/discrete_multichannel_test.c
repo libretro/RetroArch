@@ -2005,10 +2005,46 @@ static void canonical_widen_case(void)
    retro_spsc_free(&st.pipe_ring);
 }
 
+static void stereo_narrow_wrap_case(void)
+{
+   static audio_driver_state_t st;
+   const unsigned slots[] = {0, 1};
+   float input[12];
+   int16_t expected[12], output[5 * AUDIO_PIPE_CANON_CHANNELS];
+   unsigned round, i;
+   st.pipe_channels = AUDIO_PIPE_CANON_CHANNELS;
+   st.pipe_frame_bytes = AUDIO_PIPE_CANON_CHANNELS * sizeof(int16_t);
+   if (!retro_spsc_init(&st.pipe_ring, 128))
+   {
+      CHECK(false, "stereo PCM ring allocation");
+      return;
+   }
+   for (round = 0; round < 64; round++)
+   {
+      for (i = 0; i < 12; i++)
+         input[i] = ((int)((i * 7919 + round * 233) % 90000) - 45000 + 0.5f) / 32768.0f;
+      convert_float_to_s16(expected, input, 12);
+      CHECK(audio_driver_pipe_write_mapped(&st, input, 6, 2, AUDIO_LAYOUT_STEREO,
+               slots, true) == sizeof(output), "stereo PCM reservation length");
+      CHECK(retro_spsc_read_avail(&st.pipe_ring) == sizeof(output),
+            "stereo PCM published a partial frame");
+      CHECK(retro_spsc_read(&st.pipe_ring, output, sizeof(output)) == sizeof(output),
+            "stereo PCM ring drain");
+      for (i = 0; i < 5 * AUDIO_PIPE_CANON_CHANNELS; i++)
+      {
+         unsigned slot = i % AUDIO_PIPE_CANON_CHANNELS;
+         int16_t sample = slot < 2 ? expected[2 * (i / AUDIO_PIPE_CANON_CHANNELS) + slot] : 0;
+         CHECK(output[i] == sample, "stereo PCM sample or padding changed across wrap");
+      }
+   }
+   retro_spsc_free(&st.pipe_ring);
+}
+
 static void canonical_narrow_case(void)
 {
    static const unsigned layouts[] = { AUDIO_LAYOUT_QUAD, AUDIO_LAYOUT_5POINT1,
-      AUDIO_LAYOUT_5POINT1_SURROUND, AUDIO_LAYOUT_7POINT1, AUDIO_LAYOUT_STEREO };
+      AUDIO_LAYOUT_5POINT1_SURROUND, AUDIO_LAYOUT_7POINT1, AUDIO_LAYOUT_STEREO,
+      AUDIO_LAYOUT_STEREO | AUDIO_SPEAKER_FRONT_CENTER };
    static const uint32_t bits[] = { 0x7fc01234u, 0x7f800000u, 0xff800000u,
       0x37800000u, 0xb7800000u, 0x3f800000u, 0xbf800000u, 0x3e800000u,
       0xbe800000u, 0x7fa12345u, 0x80000000u };
@@ -3506,6 +3542,7 @@ int main(void)
    RUN("suspended", suspended_multichannel_case(true, false));
    RUN("suspended", suspended_multichannel_case(false, false));
    RUN("prefix", canonical_widen_case());
+   RUN("prefix", stereo_narrow_wrap_case());
    RUN("prefix", canonical_narrow_case());
    RUN("prefix", canonical_prefix_case());
    RUN("pending", pending_lifecycle_case(false));

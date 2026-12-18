@@ -168,6 +168,7 @@ bool audio_upmix_init(audio_upmix_t *up, uint32_t layout, unsigned rate);
  * Unsupported layouts return false without touching the destination. */
 bool audio_upmix_widen_canonical(float *out, const int16_t *in,
       size_t frames, unsigned channels, uint32_t layout);
+/* Narrowing also accepts stereo and silences all non-front slots. */
 bool audio_upmix_narrow_canonical(int16_t *out, const float *in,
       size_t frames, unsigned channels, uint32_t layout);
 
