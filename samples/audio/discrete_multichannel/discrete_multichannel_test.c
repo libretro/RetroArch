@@ -961,10 +961,18 @@ static void virtual_surround_case(void)
 
    audio_driver_sample_batch_multi_float(inf, 735, 6, AUDIO_LAYOUT_5POINT1);
 
-   /* virt_buf holds the 5.1 the binaural stage was handed for the
-    * last write. */
-   front_energy = tone_energy(st->virt_buf, 700, 6, 0, tone_hz[4]);
-   rear_energy  = tone_energy(st->virt_buf, 700, 6, 4, tone_hz[4]);
+   /* Read the virtual speakers in time order from the renderer's ring. */
+   {
+      float pair[2 * AUDIO_BINAURAL_MAX_DELAY];
+      for (f = 0; f < AUDIO_BINAURAL_MAX_DELAY; f++)
+      {
+         unsigned at = (st->binaural.at + f) % AUDIO_BINAURAL_MAX_DELAY;
+         pair[2 * f] = st->binaural.delay[0][at];
+         pair[2 * f + 1] = st->binaural.delay[4][at];
+      }
+      front_energy = tone_energy(pair, AUDIO_BINAURAL_MAX_DELAY, 2, 0, tone_hz[4]);
+      rear_energy  = tone_energy(pair, AUDIO_BINAURAL_MAX_DELAY, 2, 1, tone_hz[4]);
+   }
    printf("      the virtual 5.1: front left %.4f, back left %.4f, at the rear's frequency\n",
          front_energy, rear_energy);
    CHECK(rear_energy > 0.01,

@@ -1128,33 +1128,35 @@ static bool audio_binaural_init(audio_binaural_t *b, uint32_t layout, unsigned r
    return true;
 }
 
+static INLINE void audio_binaural_render_frame(audio_binaural_t *b, float *out)
+{
+   unsigned k, at = b->at;
+   float l = 0.0f, r = 0.0f;
+   for (k = 0; k < b->nspeakers; k++)
+   {
+      audio_binaural_speaker_t *s = &b->speakers[k];
+      const float *line = b->delay[s->slot];
+      float xl = line[(at + AUDIO_BINAURAL_MAX_DELAY - s->delay_l) & (AUDIO_BINAURAL_MAX_DELAY - 1)];
+      float xr = line[(at + AUDIO_BINAURAL_MAX_DELAY - s->delay_r) & (AUDIO_BINAURAL_MAX_DELAY - 1)];
+      s->lp_state_l += s->lp_l * (xl - s->lp_state_l);
+      s->lp_state_r += s->lp_r * (xr - s->lp_state_r);
+      l += s->gain_l * s->lp_state_l;
+      r += s->gain_r * s->lp_state_r;
+   }
+   out[0]     = l * b->gain;
+   out[1] = r * b->gain;
+   b->at = (at + 1) & (AUDIO_BINAURAL_MAX_DELAY - 1);
+}
+
 static void audio_binaural_process(audio_binaural_t *b, float *out, const float *in, size_t frames)
 {
    size_t i;
-   unsigned ch = b->channels;
    for (i = 0; i < frames; i++)
    {
       unsigned k;
-      float l = 0.0f, r = 0.0f;
-      unsigned at = b->at;
-      /* This frame into every channel's delay line, then each speaker
-       * read at its own two delays. */
-      for (k = 0; k < ch; k++)
-         b->delay[k][at] = in[i * ch + k];
-      for (k = 0; k < b->nspeakers; k++)
-      {
-         audio_binaural_speaker_t *s = &b->speakers[k];
-         const float *line = b->delay[s->slot];
-         float xl = line[(at + AUDIO_BINAURAL_MAX_DELAY - s->delay_l) & (AUDIO_BINAURAL_MAX_DELAY - 1)];
-         float xr = line[(at + AUDIO_BINAURAL_MAX_DELAY - s->delay_r) & (AUDIO_BINAURAL_MAX_DELAY - 1)];
-         s->lp_state_l += s->lp_l * (xl - s->lp_state_l);
-         s->lp_state_r += s->lp_r * (xr - s->lp_state_r);
-         l += s->gain_l * s->lp_state_l;
-         r += s->gain_r * s->lp_state_r;
-      }
-      out[2 * i]     = l * b->gain;
-      out[2 * i + 1] = r * b->gain;
-      b->at = (at + 1) & (AUDIO_BINAURAL_MAX_DELAY - 1);
+      for (k = 0; k < b->channels; k++)
+         b->delay[k][b->at] = in[i * b->channels + k];
+      audio_binaural_render_frame(b, out + 2 * i);
    }
 }
 
@@ -4696,12 +4698,42 @@ static const float *audio_stage_upmix_f32_s16(audio_driver_state_t *audio_st,
    return wide;
 }
 
-/* @src the virtual 5.1 */
+/* Complete 5.1 can feed the delay lines directly from the two input
+ * streams. Other layouts have already been mapped into virt_buf. */
+static void audio_driver_render_ears(audio_driver_state_t *st, float *out,
+      size_t first, size_t n, const audio_stage_upmix_src_t *u)
+{
+   audio_binaural_t *b = &st->binaural;
+   size_t f;
+   float bass = st->upmix.lfe_state;
+   if (!u->merge)
+   {
+      audio_binaural_process(b, out, st->virt_buf + first * 6, n);
+      return;
+   }
+   for (f = 0; f < n; f++)
+   {
+      unsigned k, at = b->at;
+      size_t front = (first + f) * 2;
+      size_t extra = (first + f) * 4;
+      for (k = 0; k < 2; k++)
+         b->delay[k][at] = u->floating ? ((const float*)u->in)[front + k]
+               : ((const int16_t*)u->in)[front + k] * (1.0f / 32768.0f);
+      for (k = 0; k < 4; k++)
+         b->delay[k + 2][at] = st->extra.res_int16
+               ? st->extra.read_i[extra + k] * (1.0f / 32768.0f)
+               : st->extra.read_f[extra + k];
+      /* Keep the synthesized LFE ready for a return to stereo input. */
+      bass += st->upmix.lfe_coeff * ((b->delay[0][at] + b->delay[1][at]) * 0.5f - bass);
+      audio_binaural_render_frame(b, out + 2 * f);
+   }
+   st->upmix.lfe_state = bass;
+}
+
 static const float *audio_stage_binaural_f32(audio_driver_state_t *audio_st,
       void *dst, size_t first, size_t n, const void *src)
 {
-   audio_binaural_process(&audio_st->binaural, (float*)dst,
-         (const float*)src + first * 6, n);
+   audio_driver_render_ears(audio_st, (float*)dst, first, n, (const audio_stage_upmix_src_t*)src);
    return NULL;
 }
 
@@ -4709,8 +4741,7 @@ static const float *audio_stage_binaural_s16(audio_driver_state_t *audio_st,
       void *dst, size_t first, size_t n, const void *src)
 {
    float *ears = audio_st->upmix_buf + first * 2;
-   audio_binaural_process(&audio_st->binaural, ears,
-         (const float*)src + first * 6, n);
+   audio_driver_render_ears(audio_st, ears, first, n, (const audio_stage_upmix_src_t*)src);
    convert_float_to_s16((int16_t*)dst, ears, n * 2);
    return ears;
 }
@@ -4731,18 +4762,22 @@ static ssize_t audio_driver_write_frames(audio_driver_state_t *audio_st,
       u.in = stereo;
       u.floating = stereo_is_float;
       u.merge = audio_st->extra.out_frames >= frames && audio_st->extra.channels;
-      audio_driver_render_surround_f32(audio_st, audio_st->virt_buf, 0, frames,
-            &u, AUDIO_LAYOUT_5POINT1, 6);
       if (u.merge)
          audio_st->extra.out_frames = 0;
+      if (!u.merge || !audio_driver_has_full_layout(audio_st, AUDIO_LAYOUT_5POINT1, 6))
+      {
+         audio_driver_render_surround_f32(audio_st, audio_st->virt_buf, 0, frames,
+               &u, AUDIO_LAYOUT_5POINT1, 6);
+         u.merge = false;
+      }
       /* the ears rendered where the driver lends, as many spans as it
        * takes */
       if (dev_float)
          return audio_driver_stage_write(audio_st, audio,
-               audio_stage_binaural_f32, audio_st->virt_buf, frames,
+               audio_stage_binaural_f32, &u, frames,
                2 * sizeof(float), (uint8_t*)audio_st->upmix_buf, wait_room);
       return audio_driver_stage_write(audio_st, audio,
-            audio_stage_binaural_s16, audio_st->virt_buf, frames,
+            audio_stage_binaural_s16, &u, frames,
             2 * sizeof(int16_t), (uint8_t*)audio_st->upmix_i16, wait_room);
    }
 
