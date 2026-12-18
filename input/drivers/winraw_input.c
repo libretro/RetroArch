@@ -249,7 +249,9 @@ typedef struct
     * state above. */
    HANDLE   kbs[WINRAW_KB_RAW_MAX];
    unsigned kb_cnt;
-   /* each one's own keys, beside the one key state they all feed */
+   /* kb_row maps the current handle order to stable key state rows.
+    * Unassigned rows are empty, ready for a new keyboard. */
+   uint8_t  kb_row[WINRAW_KB_RAW_MAX];
    uint8_t  kb_down[WINRAW_KB_RAW_MAX][WINRAW_KB_BYTES];
    /* The keyboards as they are listed and numbered for the menu: the
     * raw input keyboards that are one device on the desk are one
@@ -1070,12 +1072,13 @@ static void winraw_keyboards_list(winraw_input_t *wr,
       const RAWINPUTDEVICELIST *devs, UINT dev_cnt)
 {
    UINT i;
-   unsigned k, o, g, bit;
+   unsigned k, o, g, bit, next_row = 0;
    unsigned n               = 0, total = 0;
    /* the list as it was, for what carries over and what does not */
    unsigned old_cnt         = wr->kb_cnt;
    HANDLE   old_kbs[WINRAW_KB_RAW_MAX];
-   uint8_t  old_down[WINRAW_KB_RAW_MAX][WINRAW_KB_BYTES];
+   uint8_t  rows[WINRAW_KB_RAW_MAX];
+   bool     used[WINRAW_KB_RAW_MAX] = {false};
    winraw_dev_ident_t ident[WINRAW_KB_RAW_MAX];
    input_kbdev_t devices[WINRAW_KB_RAW_MAX * 2];
    char     pins[WINRAW_KEYBOARDS_MAX][64];
@@ -1084,9 +1087,8 @@ static void winraw_keyboards_list(winraw_input_t *wr,
 
    memset(pins, 0, sizeof(pins));
 
-   memcpy(old_kbs,  wr->kbs,     sizeof(old_kbs));
-   memcpy(old_down, wr->kb_down, sizeof(old_down));
-   memset(wr->kb_down, 0, sizeof(wr->kb_down));
+   memcpy(old_kbs, wr->kbs, old_cnt * sizeof(*old_kbs));
+   memset(rows, WINRAW_KB_NONE, sizeof(rows));
    memset(wr->kg_down, 0, sizeof(wr->kg_down));
    memset(wr->kb_grp, WINRAW_KB_NONE, sizeof(wr->kb_grp));
    memset(req, 0, sizeof(req));
@@ -1193,42 +1195,34 @@ done:
    /* the ports' keyboards are looked up in the new list */
    input_keyboard_pins_set_devices((const char (*)[64])pins, wr->kg_cnt);
 
-   /* A raw input keyboard that is still there keeps its keys, and the
-    * listed keyboards' keys are made again from their parts'. One
-    * that has gone sent no key-up for what was held on it: each such
-    * key that no keyboard still here holds is let go, in the one key
-    * state and for whoever follows key events - or it would stay
-    * down. */
-   for (o = 0; o < old_cnt; o++)
-   {
-      for (k = 0; k < wr->kb_cnt; k++)
-         if (wr->kbs[k] == old_kbs[o])
-            break;
-      if (k < wr->kb_cnt)
-         memcpy(wr->kb_down[k], old_down[o], WINRAW_KB_BYTES);
-   }
+   /* Keep each surviving handle's keys in place, even if the device
+    * changed position or was assigned to a different group. */
    for (k = 0; k < wr->kb_cnt; k++)
    {
-      unsigned b;
-      if (wr->kb_grp[k] == WINRAW_KB_NONE)
-         continue;
-      for (b = 0; b < WINRAW_KB_BYTES; b++)
-         wr->kg_down[wr->kb_grp[k]][b] |= wr->kb_down[k][b];
+      for (o = 0; o < old_cnt; o++)
+         if (wr->kbs[k] == old_kbs[o] && !used[wr->kb_row[o]])
+         {
+            rows[k]       = wr->kb_row[o];
+            used[rows[k]] = true;
+            break;
+         }
    }
+
+   /* A keyboard that went away sent no key-up. Release only keys no
+    * remaining keyboard holds, before reusing the departed rows. */
    for (o = 0; o < old_cnt; o++)
    {
-      for (k = 0; k < wr->kb_cnt; k++)
-         if (wr->kbs[k] == old_kbs[o])
-            break;
-      if (k < wr->kb_cnt)
+      unsigned row = wr->kb_row[o];
+      if (used[row])
          continue;
       for (bit = 0; bit < WINRAW_KB_BITS; bit++)
       {
          unsigned mcode;
-         if (!(old_down[o][bit >> 3] & (1 << (bit & 7))))
+         if (!(wr->kb_down[row][bit >> 3] & (1 << (bit & 7))))
             continue;
          for (k = 0; k < wr->kb_cnt; k++)
-            if (wr->kb_down[k][bit >> 3] & (1 << (bit & 7)))
+            if (     rows[k] != WINRAW_KB_NONE
+                  && (wr->kb_down[rows[k]][bit >> 3] & (1 << (bit & 7))))
                break;
          if (k < wr->kb_cnt)
             continue;
@@ -1240,6 +1234,24 @@ done:
             wr->kev[wr->kev_n++] =
                WINRAW_KEV_PACK(mcode, 0, winraw_held_mods(wr));
       }
+      memset(wr->kb_down[row], 0, WINRAW_KB_BYTES);
+   }
+
+   for (k = 0; k < wr->kb_cnt; k++)
+   {
+      unsigned b;
+      if (rows[k] == WINRAW_KB_NONE)
+      {
+         /* At most WINRAW_KB_RAW_MAX handles, each claiming one row. */
+         while (used[next_row])
+            next_row++;
+         rows[k] = (uint8_t)next_row++;
+      }
+      wr->kb_row[k] = rows[k];
+      if (wr->kb_grp[k] == WINRAW_KB_NONE)
+         continue;
+      for (b = 0; b < WINRAW_KB_BYTES; b++)
+         wr->kg_down[wr->kb_grp[k]][b] |= wr->kb_down[rows[k]][b];
    }
 
    winraw_push_names_task(NULL, NULL, NULL, req, wr->kg_cnt);
@@ -1619,27 +1631,29 @@ static bool winraw_take(winraw_input_t *wr, DWORD type, HANDLE device,
                   unsigned bit = winraw_kb_bit(mcode);
                   if (bit < WINRAW_KB_BITS)
                   {
-                     unsigned g = wr->kb_grp[i];
+                     unsigned g   = wr->kb_grp[i];
+                     uint8_t *own = wr->kb_down[wr->kb_row[i]];
+                     uint8_t mask = (uint8_t)(1 << (bit & 7));
                      if (down)
                      {
-                        wr->kb_down[i][bit >> 3] |=  (uint8_t)(1 << (bit & 7));
+                        own[bit >> 3] |= mask;
                         if (g != WINRAW_KB_NONE)
-                           wr->kg_down[g][bit >> 3] |= (uint8_t)(1 << (bit & 7));
+                           wr->kg_down[g][bit >> 3] |= mask;
                      }
                      else
                      {
                         unsigned k;
-                        wr->kb_down[i][bit >> 3] &= (uint8_t)~(1 << (bit & 7));
+                        own[bit >> 3] &= (uint8_t)~mask;
                         /* the listed keyboard this is part of lets go
                          * when no part of it holds the key */
                         if (g != WINRAW_KB_NONE)
                         {
                            for (k = 0; k < wr->kb_cnt; k++)
                               if (     wr->kb_grp[k] == g
-                                    && (wr->kb_down[k][bit >> 3] & (1 << (bit & 7))))
+                                    && (wr->kb_down[wr->kb_row[k]][bit >> 3] & mask))
                                  break;
                            if (k == wr->kb_cnt)
-                              wr->kg_down[g][bit >> 3] &= (uint8_t)~(1 << (bit & 7));
+                              wr->kg_down[g][bit >> 3] &= (uint8_t)~mask;
                         }
                         /* Let go on this keyboard and still held on
                          * another: for the one state every keyboard
@@ -1647,7 +1661,7 @@ static bool winraw_take(winraw_input_t *wr, DWORD type, HANDLE device,
                          * no key-up to tell of. (It used to go up
                          * with the first keyboard to let go.) */
                         for (k = 0; k < wr->kb_cnt; k++)
-                           if (wr->kb_down[k][bit >> 3] & (1 << (bit & 7)))
+                           if (wr->kb_down[wr->kb_row[k]][bit >> 3] & mask)
                               return true;
                      }
                   }

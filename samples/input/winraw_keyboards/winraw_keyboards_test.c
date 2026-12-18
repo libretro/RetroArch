@@ -365,6 +365,7 @@ static void key(HANDLE kb, unsigned scancode, bool down)
 
 /* scancodes of the two keys the tests bind */
 #define SC_KEY_A 0x1E
+#define SC_KEY_B 0x30
 #define SC_KEY_F 0x21
 
 static rarch_joypad_info_t joy_info;
@@ -438,7 +439,7 @@ static unsigned names(void)
 
 int main(void)
 {
-   unsigned calls, clears;
+   unsigned calls, clears, held_row;
 
    /* ---- two keyboards and a mouse when the driver starts --------- */
    devices(3, K(2), M(1), K(1));
@@ -559,6 +560,7 @@ int main(void)
    {
       unsigned p;
       rarch_keysym_lut[RETROK_a] = SC_KEY_A;
+      rarch_keysym_lut[RETROK_b] = SC_KEY_B;
       rarch_keysym_lut[RETROK_f] = SC_KEY_F;
       for (p = 0; p < MAX_USERS; p++)
       {
@@ -669,15 +671,22 @@ int main(void)
    printf("   ok   a port reads the keyboard it is pinned to, whatever its number; with that one away it reads none while another port has its own, and every keyboard otherwise\n");
 
    /* ---- unplugged with a key held -------------------------------- */
+   key(K(6), SC_KEY_B, true);   /* the third will become the second */
    key(K(5), SC_KEY_A, true);   /* held on the second keyboard only */
    key(K(5), SC_KEY_F, true);   /* held on the second ...           */
    key(K(1), SC_KEY_F, true);   /* ... and on the first             */
    winraw_poll(wr);
+   for (held_row = 0; held_row < WINRAW_KB_RAW_MAX; held_row++)
+      if (winraw_kb_own_pressed(wr->kb_down[held_row], SC_KEY_B))
+         break;
    memset(key_ups, 0, sizeof(key_ups));
    devices(3, K(6), M(1), K(1));
    winraw_handle_message(WM_TIMER, WIN32_HOTPLUG_TIMER_ID, 0);
    winraw_poll(wr);
    CHECK(wr->kb_cnt == 2, "the keyboard was not taken off the list");
+   CHECK(held_row < WINRAW_KB_RAW_MAX
+         && winraw_kb_own_pressed(wr->kb_down[held_row], SC_KEY_B)
+         && port_key(1, RETROK_b), "the surviving keyboard kept its key row");
    CHECK(!wr->kb_keys[SC_KEY_A] && key_ups[SC_KEY_A] == 1,
          "the key held on the unplugged keyboard: down %d, key-up events %u, want 0 and 1",
          wr->kb_keys[SC_KEY_A], key_ups[SC_KEY_A]);
@@ -687,7 +696,10 @@ int main(void)
    /* the second port's keyboard is now K(6); the first port's is as it was */
    CHECK(!pad_b(1) && !pad_b(2), "a port still reads the key that went with the keyboard");
    key(K(1), SC_KEY_F, false);
+   key(K(6), SC_KEY_B, false);
    winraw_poll(wr);
+   CHECK(!wr->kb_keys[SC_KEY_B] && !port_key(1, RETROK_b),
+         "the renumbered keyboard released its key");
    printf("   ok   a key held on a keyboard when it is unplugged is let go, with a key-up, unless another keyboard holds it\n");
 
    /* ---- what Windows says of a device ---------------------------- */
@@ -925,6 +937,28 @@ int main(void)
       retro_atomic_store_release_int(&winraw_focus_flag, 1);
       winraw_poll(wr);
       printf("   ok   with Background Keyboard Input on, content reads keys while another window is active; hotkeys and the menu do not; off, nothing does\n");
+   }
+
+   /* At capacity the only row available to the newcomer is the one
+    * just vacated. Its held key must not follow the row. */
+   {
+      RAWINPUTDEVICELIST raw[WINRAW_KB_RAW_MAX];
+      unsigned i, row;
+      for (i = 0; i < ARRAY_SIZE(raw); i++)
+      {
+         raw[i].dwType  = RIM_TYPEKEYBOARD;
+         raw[i].hDevice = K(100 + i);
+      }
+      winraw_keyboards_list(wr, raw, ARRAY_SIZE(raw));
+      row = wr->kb_row[0];
+      key(wr->kbs[0], SC_KEY_A, true);
+      CHECK(winraw_kb_own_pressed(wr->kb_down[row], SC_KEY_A),
+            "oldest keyboard did not hold A at capacity");
+      raw[ARRAY_SIZE(raw) - 1].hDevice = K(200);
+      winraw_keyboards_list(wr, raw, ARRAY_SIZE(raw));
+      CHECK(wr->kb_cnt == ARRAY_SIZE(raw) && wr->kb_row[0] == row
+            && !winraw_kb_own_pressed(wr->kb_down[row], SC_KEY_A)
+            && !wr->kb_keys[SC_KEY_A], "replacement inherited a held key");
    }
 
    winraw_free(wr);
