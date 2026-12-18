@@ -127,6 +127,7 @@ struct discord_state
 
    char self_party_id[128];
    char peer_party_id[128];
+   char join_secret[128];
    char user_name[344];
    char user_avatar[344];
 

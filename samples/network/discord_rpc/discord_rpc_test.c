@@ -1,4 +1,5 @@
-/* network/discord.c against its own icon catalog. */
+/* network/discord.c: its icon catalog, and its RPC against a local
+ * stand-in for the Discord client. */
 #include <stdio.h>
 #include <string.h>
 
@@ -122,11 +123,205 @@ static void test_urls(void)
    CHECK(!strcmp(image_for(NULL, NULL, ".lpl", ""), "core"));
 }
 
+#ifndef _WIN32
+/* A Discord client stand-in on a local socket, driven in lockstep. */
+static int ipc_server = -1;
+static int ipc_peer   = -1;
+static char ipc_dir[64];
+
+static unsigned ready_calls;
+static char     ready_name[64];
+static unsigned join_requests;
+static char     join_request_id[32];
+static char     join_request_name[64];
+static char     join_secret[64];
+static int      error_code;
+static char     error_text[64];
+
+static void on_ready(const DiscordUser *u)
+{
+   ready_calls++;
+   strlcpy(ready_name, u->username, sizeof(ready_name));
+}
+static void on_join_request(const DiscordUser *u)
+{
+   join_requests++;
+   strlcpy(join_request_id, u->userId, sizeof(join_request_id));
+   strlcpy(join_request_name, u->username, sizeof(join_request_name));
+}
+static void on_join(const char *secret)
+{
+   strlcpy(join_secret, secret, sizeof(join_secret));
+}
+static void on_error(int code, const char *msg)
+{
+   error_code = code;
+   strlcpy(error_text, msg, sizeof(error_text));
+}
+
+static bool ipc_send(uint32_t opcode, const char *json)
+{
+   struct discord_frame_header hdr;
+   hdr.opcode = opcode;
+   hdr.length = (uint32_t)strlen(json);
+   return write(ipc_peer, &hdr, sizeof(hdr)) == (ssize_t)sizeof(hdr)
+       && write(ipc_peer, json, hdr.length) == (ssize_t)hdr.length;
+}
+
+/* Reads one frame the client sent, or returns false if none is there. */
+static bool ipc_recv(uint32_t *opcode, char *buf, size_t len)
+{
+   struct discord_frame_header hdr;
+   if (recv(ipc_peer, &hdr, sizeof(hdr), MSG_DONTWAIT)
+         != (ssize_t)sizeof(hdr) || hdr.length >= len)
+      return false;
+   if (recv(ipc_peer, buf, hdr.length, MSG_WAITALL) != (ssize_t)hdr.length)
+      return false;
+   buf[hdr.length] = '\0';
+   *opcode         = hdr.opcode;
+   return true;
+}
+
+static void ipc_pump(void)
+{
+   discord_next_connect_ms = 0;
+   Discord_UpdateConnection();
+   Discord_RunCallbacks();
+}
+
+static bool ipc_setup(void)
+{
+   struct sockaddr_un addr;
+
+   strlcpy(ipc_dir, "/tmp/discord_rpc_XXXXXX", sizeof(ipc_dir));
+   if (!mkdtemp(ipc_dir))
+      return false;
+   setenv("XDG_RUNTIME_DIR", ipc_dir, 1);
+
+   memset(&addr, 0, sizeof(addr));
+   addr.sun_family = AF_UNIX;
+   snprintf(addr.sun_path, sizeof(addr.sun_path),
+         "%s/discord-ipc-0", ipc_dir);
+   ipc_server = socket(AF_UNIX, SOCK_STREAM, 0);
+   return ipc_server >= 0
+       && bind(ipc_server, (struct sockaddr*)&addr, sizeof(addr)) == 0
+       && listen(ipc_server, 1) == 0;
+}
+
+static void ipc_teardown(void)
+{
+   char path[128];
+   Discord_Shutdown();
+   if (ipc_peer >= 0)
+      close(ipc_peer);
+   if (ipc_server >= 0)
+      close(ipc_server);
+   snprintf(path, sizeof(path), "%s/discord-ipc-0", ipc_dir);
+   unlink(path);
+   rmdir(ipc_dir);
+}
+
+static void test_ipc(void)
+{
+   static char buf[DISCORD_MAX_RPC_FRAMESIZE];
+   DiscordEventHandlers handlers;
+   DiscordRichPresence  presence;
+   uint32_t             op;
+   unsigned             subscribes = 0;
+
+   if (!ipc_setup())
+   {
+      CHECK(!"ipc setup");
+      return;
+   }
+
+   memset(&handlers, 0, sizeof(handlers));
+   handlers.ready       = on_ready;
+   handlers.joinGame    = on_join;
+   handlers.errored     = on_error;
+   handlers.joinRequest = on_join_request;
+   Discord_Initialize("1234", &handlers, 0, NULL);
+
+   /* Handshake */
+   ipc_pump();
+   ipc_peer = accept(ipc_server, NULL, NULL);
+   CHECK(ipc_peer >= 0);
+   CHECK(ipc_recv(&op, buf, sizeof(buf)));
+   CHECK(op == DISCORD_OP_HANDSHAKE);
+   CHECK(strstr(buf, "\"client_id\":\"1234\"") != NULL);
+
+   /* READY, with an escaped name decoded into place */
+   CHECK(ipc_send(DISCORD_OP_FRAME, "{\"cmd\":\"DISPATCH\",\"data\":"
+            "{\"v\":1,\"user\":{\"id\":\"42\",\"username\":\"al\\\"ice\","
+            "\"discriminator\":\"0\",\"avatar\":\"a1\"}},"
+            "\"evt\":\"READY\",\"nonce\":null}"));
+   ipc_pump();
+   CHECK(ready_calls == 1);
+   CHECK(!strcmp(ready_name, "al\"ice"));
+
+   /* The subscriptions are sent once connected */
+   ipc_pump();
+   while (ipc_recv(&op, buf, sizeof(buf)))
+   {
+      CHECK(op == DISCORD_OP_FRAME);
+      CHECK(strstr(buf, "\"cmd\":\"SUBSCRIBE\"") != NULL);
+      subscribes++;
+   }
+   CHECK(subscribes == 2);
+
+   /* Presence goes out as built */
+   memset(&presence, 0, sizeof(presence));
+   presence.state         = "Playing";
+   presence.largeImageKey = DISCORD_XMB_URL "/monochrome/png/Sega%20-%2032X.png";
+   Discord_UpdatePresence(&presence);
+   ipc_pump();
+   CHECK(ipc_recv(&op, buf, sizeof(buf)));
+   CHECK(op == DISCORD_OP_FRAME);
+   CHECK(strstr(buf, "\"cmd\":\"SET_ACTIVITY\"") != NULL);
+   CHECK(strstr(buf, "\"large_image\":\"" DISCORD_XMB_URL
+            "/monochrome/png/Sega%20-%2032X.png\"") != NULL);
+   CHECK(!ipc_recv(&op, buf, sizeof(buf)));
+   CHECK(discord_queued_presence->hdr.length == 0);
+
+   /* A join request without a name is dropped, without taking a slot
+    * from the next one. */
+   CHECK(ipc_send(DISCORD_OP_FRAME, "{\"cmd\":\"DISPATCH\",\"data\":"
+            "{\"user\":{\"id\":\"111\"}},\"evt\":\"ACTIVITY_JOIN_REQUEST\"}"));
+   CHECK(ipc_send(DISCORD_OP_FRAME, "{\"cmd\":\"DISPATCH\",\"data\":"
+            "{\"user\":{\"id\":\"222\",\"username\":\"bob\"}},"
+            "\"evt\":\"ACTIVITY_JOIN_REQUEST\"}"));
+   CHECK(ipc_send(DISCORD_OP_FRAME, "{\"cmd\":\"DISPATCH\",\"data\":"
+            "{\"secret\":\"s3cret\"},\"evt\":\"ACTIVITY_JOIN\"}"));
+   CHECK(ipc_send(DISCORD_OP_FRAME, "{\"cmd\":\"SET_ACTIVITY\",\"data\":"
+            "{\"code\":4000,\"message\":\"bad\"},\"evt\":\"ERROR\","
+            "\"nonce\":\"3\"}"));
+   ipc_pump();
+   CHECK(join_requests == 1);
+   CHECK(!strcmp(join_request_id, "222"));
+   CHECK(!strcmp(join_request_name, "bob"));
+   CHECK(!strcmp(join_secret, "s3cret"));
+   CHECK(error_code == 4000);
+   CHECK(!strcmp(error_text, "bad"));
+
+   /* A ping is answered with its own payload */
+   CHECK(ipc_send(DISCORD_OP_PING, "{\"p\":7}"));
+   ipc_pump();
+   CHECK(ipc_recv(&op, buf, sizeof(buf)));
+   CHECK(op == DISCORD_OP_PONG);
+   CHECK(!strcmp(buf, "{\"p\":7}"));
+
+   ipc_teardown();
+}
+#endif
+
 int main(void)
 {
    test_catalog();
    test_native_assets();
    test_urls();
+#ifndef _WIN32
+   test_ipc();
+#endif
    if (failures)
    {
       fprintf(stderr, "%u failure(s)\n", failures);
