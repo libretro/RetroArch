@@ -259,6 +259,8 @@ static void multi_touch(void)
    /* second finger, slot 1 */
    SLOT(1); TRACK(11); MT_AT(200, 100); SYN();
    CHECK(PRESSED() == 1, "two fingers down: pointer not pressed");
+   SYN();
+   CHECK(panel.touch.staging_active == 2, "empty report replayed a contact down");
 
    /* first finger lifts; the emulation follows the second */
    SLOT(0); TRACK(-1); ST_AT(200, 100); SYN();
@@ -280,6 +282,8 @@ static void multi_touch(void)
    CHECK(PRESSED() == 0, "all fingers lifted: pointer still pressed");
    CHECK(panel.touch.staging_active == 0, "%d contacts after all lifted, want 0",
          (int)panel.touch.staging_active);
+   SYN();
+   CHECK(panel.touch.staging_active == 0, "empty report changed the contact count");
    CHECK(errors == 0, "%d errors logged (a contact lifted twice?)", errors);
 
    /* a plain tap */

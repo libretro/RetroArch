@@ -2276,8 +2276,7 @@ static void udev_report_touch(udev_input_t *udev, udev_input_device_t *dev)
       switch (slot_curr->change)
       {
          case UDEV_TOUCH_CHANGE_NONE:
-            /* No operation */
-            break;
+            continue;
          case UDEV_TOUCH_CHANGE_DOWN:
             /* Tracking started -> touchdown */
             touch->staging_active++;
@@ -2563,11 +2562,8 @@ static void udev_report_touch(udev_input_t *udev, udev_input_device_t *dev)
             break;
       }
 
+      slot_curr->change = UDEV_TOUCH_CHANGE_NONE;
    }
-
-   /* Reset the change flag to prepare for next round */
-   for (iii = 0; iii < touch->info_slots.range; ++iii)
-      touch->staging[iii].change = UDEV_TOUCH_CHANGE_NONE;
 }
 
 /**
