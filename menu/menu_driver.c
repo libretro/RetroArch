@@ -2731,11 +2731,9 @@ static struct
 {
    const file_list_t *list;
    const menu_ctx_driver_t *driver;
-   const rarch_setting_t *setting;
    menu_file_list_cbs_t bound;
    size_t idx;
    unsigned type;
-   enum msg_hash_enums enum_idx;
    char menu_lbl[64];
    bool valid;
 } menu_cbs_last;
@@ -2750,8 +2748,8 @@ static bool menu_cbs_reuse(const menu_ctx_driver_t *menu_driver_ctx,
          || menu_cbs_last.idx + 1  != idx
          || menu_cbs_last.driver   != menu_driver_ctx
          || menu_cbs_last.type     != type
-         || menu_cbs_last.enum_idx != cbs->enum_idx
-         || menu_cbs_last.setting  != cbs->setting
+         || b->enum_idx            != cbs->enum_idx
+         || b->setting             != cbs->setting
          || (   cbs->enum_idx != MENU_ENUM_LABEL_PLAYLIST_ENTRY
              && (   !list->list[idx - 1].label
                  || strcmp(list->list[idx - 1].label, label)))
@@ -2791,11 +2789,9 @@ static void menu_cbs_remember(const menu_ctx_driver_t *menu_driver_ctx,
    memcpy(menu_cbs_last.menu_lbl, menu_lbl, menu_lbl_len + 1);
    menu_cbs_last.list     = list;
    menu_cbs_last.driver   = menu_driver_ctx;
-   menu_cbs_last.setting  = cbs->setting;
    menu_cbs_last.bound    = *cbs;
    menu_cbs_last.idx      = idx;
    menu_cbs_last.type     = type;
-   menu_cbs_last.enum_idx = cbs->enum_idx;
 }
 
 static void menu_cbs_init(
@@ -2820,6 +2816,29 @@ static void menu_cbs_init(
    if (menu_list && menu_list->size)
       menu_lbl = menu_list->list[menu_list->size - 1].label;
 
+   if (label && menu_lbl && menu_cbs_reuse(menu_driver_ctx, list, cbs,
+            label, type, idx, menu_lbl))
+      return;
+
+   /* A cache hit already filled every action. Clear recycled pool
+    * entries only on a miss, including rows without a menu label. */
+   cbs->action_iterate             = NULL;
+   cbs->action_deferred_push       = NULL;
+   cbs->action_select              = NULL;
+   cbs->action_get_title           = NULL;
+   cbs->action_ok                  = NULL;
+   cbs->action_cancel              = NULL;
+   cbs->action_scan                = NULL;
+   cbs->action_start               = NULL;
+   cbs->action_drag                = NULL;
+   cbs->action_drop                = NULL;
+   cbs->action_info                = NULL;
+   cbs->action_left                = NULL;
+   cbs->action_right               = NULL;
+   cbs->action_label               = NULL;
+   cbs->action_sublabel            = NULL;
+   cbs->action_get_value           = NULL;
+
    if (!label || !menu_lbl)
       return;
 
@@ -2829,10 +2848,6 @@ static void menu_cbs_init(
     * every row of a playlist binds alike. */
    if (cbs->enum_idx == MENU_ENUM_LABEL_PLAYLIST_ENTRY)
       label = "";
-
-   if (menu_cbs_reuse(menu_driver_ctx, list, cbs, label, type, idx,
-            menu_lbl))
-      return;
 
    /* Only a fresh binding needs lengths. Playlist paths and empty
     * labels never need a scan. */
@@ -5249,26 +5264,7 @@ static bool menu_entries_append_internal(
    cbs->enum_idx                   = enum_idx;
    cbs->checked                    = false;
    cbs->setting                    = setting;
-   cbs->action_iterate             = NULL;
-   cbs->action_deferred_push       = NULL;
-   cbs->action_select              = NULL;
-   cbs->action_get_title           = NULL;
-   cbs->action_ok                  = NULL;
-   cbs->action_cancel              = NULL;
-   cbs->action_scan                = NULL;
-   cbs->action_start               = NULL;
-   cbs->action_drag                = NULL;
-   cbs->action_drop                = NULL;
-   cbs->action_info                = NULL;
-   cbs->action_left                = NULL;
-   cbs->action_right               = NULL;
-   cbs->action_label               = NULL;
-   cbs->action_sublabel            = NULL;
-   cbs->action_get_value           = NULL;
-
    cbs->search                     = NULL;
-
-   list->list[idx].actiondata      = cbs;
 
    if (!cbs->setting && enum_idx != MSG_UNKNOWN)
    {
@@ -5280,6 +5276,7 @@ static bool menu_entries_append_internal(
          cbs->setting                 = menu_setting_find_enum(enum_idx);
    }
 
+   list->list[idx].actiondata      = cbs;
    menu_cbs_init(menu_st,
          menu_st->driver_ctx,
          list, cbs, path, label, type, idx);
@@ -5337,23 +5334,6 @@ void menu_entries_prepend(file_list_t *list,
    cbs->enum_idx                   = enum_idx;
    cbs->checked                    = false;
    cbs->setting                    = menu_setting_find_enum(cbs->enum_idx);
-   cbs->action_iterate             = NULL;
-   cbs->action_deferred_push       = NULL;
-   cbs->action_select              = NULL;
-   cbs->action_get_title           = NULL;
-   cbs->action_ok                  = NULL;
-   cbs->action_cancel              = NULL;
-   cbs->action_scan                = NULL;
-   cbs->action_start               = NULL;
-   cbs->action_drag                = NULL;
-   cbs->action_drop                = NULL;
-   cbs->action_info                = NULL;
-   cbs->action_left                = NULL;
-   cbs->action_right               = NULL;
-   cbs->action_label               = NULL;
-   cbs->action_sublabel            = NULL;
-   cbs->action_get_value           = NULL;
-
    cbs->search                     = NULL;
 
    list->list[idx].actiondata      = cbs;
