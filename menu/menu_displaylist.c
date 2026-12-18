@@ -3323,6 +3323,20 @@ static void menu_displaylist_lend_begin(
    cursor->used = 0;
 }
 
+/* A dropdown option may be followed by the rest of the list.
+ * Copy just its span, even when the destination truncates it. */
+static INLINE size_t menu_displaylist_copy_option(char *dst, size_t capacity,
+      const char *src, size_t len)
+{
+   if (!capacity)
+      return 0;
+   if (len >= capacity)
+      len = capacity - 1;
+   memcpy(dst, src, len);
+   dst[len] = '\0';
+   return len;
+}
+
 /* Where a row of up to @want bytes is written: the region if it fits,
  * else @fallback */
 static char *menu_displaylist_lend_room(
@@ -20822,9 +20836,17 @@ static bool menu_displaylist_ctl_internal(
                                     val_d + sizeof(val_d), setting->enum_idx);
 
                               if (has_repr)
-                                 strlcpy(orig_val, setting->value.target.string, sizeof(orig_val));
-                              cur     = has_repr ? orig_val : setting->value.target.string;
-                              cur_len = cur ? strlen(cur) : 0;
+                              {
+                                 cur_len = strlcpy(orig_val, setting->value.target.string, sizeof(orig_val));
+                                 if (cur_len >= sizeof(orig_val))
+                                    cur_len = sizeof(orig_val) - 1;
+                                 cur = orig_val;
+                              }
+                              else
+                              {
+                                 cur     = setting->value.target.string;
+                                 cur_len = cur ? strlen(cur) : 0;
+                              }
 
                               while (p && *p)
                               {
@@ -20836,23 +20858,13 @@ static bool menu_displaylist_ctl_internal(
 
                                  if (has_repr)
                                  {
-                                    if (len < setting->size)
-                                    {
-                                       memcpy(setting->value.target.string, p, len);
-                                       setting->value.target.string[len] = '\0';
-                                    }
-                                    else
-                                       strlcpy(setting->value.target.string, p, setting->size);
-
+                                    menu_displaylist_copy_option(setting->value.target.string,
+                                          setting->size, p, len);
                                     setting->actions->repr(setting, row, capacity);
                                     row_len = strlen(row);
                                  }
                                  else
-                                 {
-                                    row_len = len < capacity ? len : capacity - 1;
-                                    memcpy(row, p, row_len);
-                                    row[row_len] = '\0';
-                                 }
+                                    row_len = menu_displaylist_copy_option(row, capacity, p, len);
 
                                  menu_displaylist_lend_commit(&menu_displaylist_setting_lend, row, row_len);
                                  if (menu_entries_append(info->list, row, val_d_row,
@@ -20870,7 +20882,8 @@ static bool menu_displaylist_ctl_internal(
                               }
 
                               if (has_repr)
-                                 strlcpy(setting->value.target.string, orig_val, setting->size);
+                                 menu_displaylist_copy_option(setting->value.target.string,
+                                       setting->size, orig_val, cur_len);
                            }
                            break;
                         case ST_INT:
