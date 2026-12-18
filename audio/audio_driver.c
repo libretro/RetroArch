@@ -4066,6 +4066,32 @@ static unsigned audio_driver_extra_prefix(unsigned ch, unsigned och,
    return 2;
 }
 
+/* A 7.1 frame has distinct back and side pairs. Keep the upmixed pair
+ * absent from the source, and replace centre, LFE and the supplied pair. */
+static INLINE bool audio_driver_copy_51_to_71(void *dev, const void *src,
+      size_t first, size_t frames, size_t sample, unsigned ch, unsigned och,
+      uint32_t positions, uint32_t layout)
+{
+   size_t f;
+   bool sides = positions == (AUDIO_LAYOUT_5POINT1_SURROUND & ~AUDIO_LAYOUT_STEREO);
+   if (layout != AUDIO_LAYOUT_7POINT1 || och != 8 || ch != 4 ||
+         (!sides && positions != (AUDIO_LAYOUT_5POINT1 & ~AUDIO_LAYOUT_STEREO)))
+      return false;
+   for (f = 0; f < frames; f++)
+   {
+      const uint8_t *in = (const uint8_t*)src + (first + f) * 4 * sample;
+      uint8_t *out = (uint8_t*)dev + f * 8 * sample;
+      if (sides)
+      {
+         memcpy(out + 2 * sample, in, 2 * sample);
+         memcpy(out + 6 * sample, in + 2 * sample, 2 * sample);
+      }
+      else
+         memcpy(out + 2 * sample, in, 4 * sample);
+   }
+   return true;
+}
+
 static INLINE bool audio_driver_copy_matching_extra(void *dev, const void *input,
       size_t first, size_t frames, size_t sample, unsigned ch, unsigned och,
       uint32_t positions, uint32_t layout)
@@ -4077,11 +4103,14 @@ static INLINE bool audio_driver_copy_matching_extra(void *dev, const void *input
    if (!frames)
       return true;
    src = (const uint8_t*)input + first * ch * sample;
-   switch (ch)
+   /* Keep memcpy widths constant even when this helper is not inlined. */
+   switch (ch * sample)
    {
-      case 2: audio_driver_copy_extra((uint8_t*)dev, src, frames, prefix * sample, 2 * sample); break;
-      case 4: audio_driver_copy_extra((uint8_t*)dev, src, frames, 2 * sample, 4 * sample); break;
-      case 6: audio_driver_copy_extra((uint8_t*)dev, src, frames, 2 * sample, 6 * sample); break;
+      case 4:  audio_driver_copy_extra((uint8_t*)dev, src, frames, prefix * sample, 4); break;
+      case 8:  audio_driver_copy_extra((uint8_t*)dev, src, frames, prefix * sample, 8); break;
+      case 12: audio_driver_copy_extra((uint8_t*)dev, src, frames, prefix * sample, 12); break;
+      case 16: audio_driver_copy_extra((uint8_t*)dev, src, frames, prefix * sample, 16); break;
+      case 24: audio_driver_copy_extra((uint8_t*)dev, src, frames, prefix * sample, 24); break;
       default: return false;
    }
    return true;
@@ -4099,8 +4128,10 @@ static void audio_driver_extra_merge_layout_f32(audio_driver_state_t *audio_st,
    int dst[11], srcslot[11];
    unsigned n = 0, bit, k;
    size_t f;
-   if (!audio_st->extra.res_int16 && audio_driver_copy_matching_extra(dev,
-            audio_st->extra.read_f, first, frames, sizeof(float), ch, och, pos, dev_layout))
+   if (!audio_st->extra.res_int16 && (audio_driver_copy_matching_extra(dev,
+            audio_st->extra.read_f, first, frames, sizeof(float), ch, och, pos, dev_layout)
+         || audio_driver_copy_51_to_71(dev, audio_st->extra.read_f,
+            first, frames, sizeof(float), ch, och, pos, dev_layout)))
       return;
    /* each extra: its slot in the extras frame, and where it goes */
    for (bit = 2; bit < 11; bit++)
@@ -4165,6 +4196,8 @@ static void audio_driver_extra_merge_s16(audio_driver_state_t *audio_st,
    unsigned n = 0, bit, k;
    size_t f;
    if (audio_driver_copy_matching_extra(dev, audio_st->extra.read_i,
+            first, frames, sizeof(int16_t), ch, och, pos, dev_layout)
+         || audio_driver_copy_51_to_71(dev, audio_st->extra.read_i,
             first, frames, sizeof(int16_t), ch, och, pos, dev_layout))
       return;
    for (bit = 2; bit < 11; bit++)

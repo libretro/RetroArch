@@ -985,8 +985,52 @@ static void check_matching_surround_merge(void)
    }
 }
 
+static void check_51_to_71_merge(void)
+{
+   static audio_driver_state_t st;
+   int16_t input[12], output[16];
+   float input_f[12], output_f[16];
+   unsigned i, sides, frame, slot;
+   for (i = 0; i < 12; i++)
+   {
+      input[i] = (int16_t)(41 * i - 250);
+      input_f[i] = input[i] / 512.0f;
+   }
+   st.out_layout = AUDIO_LAYOUT_7POINT1;
+   st.out_channels = 8;
+   st.extra.channels = 4;
+   st.extra.read_i = input;
+   st.extra.read_f = input_f;
+   for (sides = 0; sides < 2; sides++)
+   {
+      unsigned pair = sides ? 6 : 4;
+      st.extra.positions = (sides ? AUDIO_LAYOUT_5POINT1_SURROUND : AUDIO_LAYOUT_5POINT1)
+            & ~AUDIO_LAYOUT_STEREO;
+      for (i = 0; i < 16; i++)
+      {
+         output[i] = (int16_t)(100 + i);
+         output_f[i] = output[i] / 512.0f;
+      }
+      audio_driver_extra_merge_s16(&st, output, 1, 2);
+      audio_driver_extra_merge_f32(&st, output_f, 1, 2);
+      for (frame = 0; frame < 2; frame++)
+         for (slot = 0; slot < 8; slot++)
+         {
+            unsigned index = 8 * frame + slot;
+            int16_t expected = (int16_t)(100 + index);
+            if (slot == 2 || slot == 3)
+               expected = input[(frame + 1) * 4 + slot - 2];
+            if (slot == pair || slot == pair + 1)
+               expected = input[(frame + 1) * 4 + 2 + slot - pair];
+            CHECK(output[index] == expected);
+            CHECK(output_f[index] == expected / 512.0f);
+         }
+   }
+}
+
 int main(void)
 {
+   check_51_to_71_merge();
    check_matching_surround_merge();
    check_integer_surround_merge();
    check_record_chunks();
