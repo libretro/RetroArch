@@ -6,7 +6,43 @@
  * and 1 are XInput pads, 2 and 3 DirectInput ones: each pad's state is
  * filled here by hand and made its view as the driver's poll makes it.
  * Neither API is called, so it runs under Wine with no controller. */
+#include <windows.h>
+#include <string.h>
+
+static unsigned path_queries;
+
+static UINT WINAPI read_test_device(HANDLE device, UINT command,
+      LPVOID data, PUINT capacity)
+{
+   const char *path = (const char*)device;
+   UINT needed;
+
+   path_queries++;
+   if (!path || command != RIDI_DEVICENAME)
+   {
+      SetLastError(ERROR_INVALID_HANDLE);
+      return (UINT)-1;
+   }
+   if (!*path)
+      return 0;
+   needed = (UINT)strlen(path) + 1;
+   if (!data)
+   {
+      *capacity = needed;
+      return 0;
+   }
+   if (*capacity < needed)
+   {
+      SetLastError(ERROR_INSUFFICIENT_BUFFER);
+      return (UINT)-1;
+   }
+   memcpy(data, path, needed);
+   return needed;
+}
+
+#define GetRawInputDeviceInfoA read_test_device
 #include "../../../input/drivers_joypad/xinput_hybrid_joypad.c"
+#undef GetRawInputDeviceInfoA
 
 #include "bridge_view.h"
 
@@ -14,12 +50,43 @@
 bool input_device_ignored(uint16_t vid, uint16_t pid)
 { return input_ignore_devices_check(NULL, vid, pid); }
 
+static unsigned check_hid_paths(void)
+{
+   char path[MAX_PATH + 8];
+   dinput_hid_dev_cache_entry_t entry = { NULL, 0, -1 };
+   unsigned errors = 0;
+
+   entry.hDevice = (HANDLE)"HID#VID_1234&ig_00";
+   if (!dinput_hid_dev_cache_is_ig(&entry)
+         || !dinput_hid_dev_cache_is_ig(&entry) || path_queries != 1)
+      errors++;
+
+   /* The marker past the local buffer must still be found. */
+   memset(path, 'x', MAX_PATH);
+   memcpy(path + MAX_PATH, "IG_01", 6);
+   entry.hDevice = (HANDLE)path;
+   entry.is_ig   = -1;
+   if (!dinput_hid_dev_cache_is_ig(&entry))
+      errors++;
+
+   entry.hDevice = (HANDLE)"";
+   entry.is_ig   = -1;
+   if (dinput_hid_dev_cache_is_ig(&entry))
+      errors++;
+
+   entry.hDevice = NULL;
+   entry.is_ig   = -1;
+   if (dinput_hid_dev_cache_is_ig(&entry) || entry.is_ig != 0)
+      errors++;
+   return errors;
+}
+
 int main(void)
 {
    static const DWORD povs[] = {
       0xFFFFFFFF, 0, 4500, 9000, 13500, 18000, 22500, 27000, 31500,
       100, 36000 };
-   unsigned n, i, bad = 0;
+   unsigned n, i, bad = check_hid_paths();
 
    g_xinput_num_buttons   = 11;
    g_xinput_pad_indexes[0] = 0;

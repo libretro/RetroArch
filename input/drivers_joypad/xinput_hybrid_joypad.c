@@ -530,22 +530,39 @@ static void dinput_hid_dev_cache_free(struct dinput_enum_job *job)
  * information can not be found from DirectInput). */
 static bool dinput_hid_dev_cache_is_ig(dinput_hid_dev_cache_entry_t *e)
 {
-   UINT name_size = 0;
-   char *dev_name = NULL;
+   char path[MAX_PATH];
+   char *dev_name = path;
+   UINT capacity  = sizeof(path);
+   UINT name_size = capacity;
+   UINT result;
 
    if (e->is_ig >= 0)
       return (e->is_ig == 1);
 
    e->is_ig = 0;
-   if (   (GetRawInputDeviceInfoA(e->hDevice,
-           RIDI_DEVICENAME, NULL, &name_size) != ((UINT)-1))
-       && ((dev_name = (char*)malloc(name_size)) != NULL)
-       && (GetRawInputDeviceInfoA(e->hDevice,
-           RIDI_DEVICENAME, dev_name, &name_size) != ((UINT)-1))
-       && win_pad_path_is_xinput(dev_name))
-      e->is_ig = 1;
+   result = GetRawInputDeviceInfoA(e->hDevice, RIDI_DEVICENAME,
+         dev_name, &name_size);
+   if (result == (UINT)-1)
+   {
+      /* Device paths can exceed MAX_PATH. Ask for the full size
+       * independently of the size left by a failed read. */
+      name_size = 0;
+      if (GetRawInputDeviceInfoA(e->hDevice, RIDI_DEVICENAME,
+               NULL, &name_size) == (UINT)-1 || name_size <= capacity)
+         return false;
+      capacity = name_size;
+      if (!(dev_name = (char*)malloc(capacity)))
+         return false;
+      result = GetRawInputDeviceInfoA(e->hDevice, RIDI_DEVICENAME,
+            dev_name, &name_size);
+   }
 
-   if (dev_name)
+   if (result && result != (UINT)-1)
+   {
+      dev_name[capacity - 1] = '\0';
+      e->is_ig = win_pad_path_is_xinput(dev_name);
+   }
+   if (dev_name != path)
       free(dev_name);
    return (e->is_ig == 1);
 }
