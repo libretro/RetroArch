@@ -14435,6 +14435,39 @@ static void lane_session_link(void)
             " console back");
    else
       printf("[skip] session link: the held rewind needs the test pad\n");
+#ifdef HAVE_REWIND
+   /* inits from inside the frontend refuse quietly once linked; only
+    * the user's toggle says why */
+   {
+      settings_t *settings = config_get_ptr();
+      msg_queue_t *queue   = &runloop_state_get_ptr()->msg_queue;
+      bool saved_rewind    = settings->bools.rewind_enable;
+      bool queue_started   = !queue->size && msg_queue_initialize(queue, 8);
+      const char *linked   = msg_hash_to_str(MSG_SESSION_LINKED);
+      unsigned toasts      = 0;
+      msg_queue_entry_t entry;
+
+      settings->bools.rewind_enable = true;
+      msg_queue_clear(queue);
+      CHECK(!command_event(CMD_EVENT_REWIND_INIT, NULL),
+            "session link: rewind initialised while linked");
+      while (msg_queue_extract(queue, &entry))
+         if (!strcmp(entry.msg, linked))
+            toasts++;
+      CHECK(toasts == 0,
+            "session link: an internal rewind init raised the linked toast");
+      CHECK(!command_event(CMD_EVENT_REWIND_TOGGLE, NULL),
+            "session link: rewind toggled on while linked");
+      while (msg_queue_extract(queue, &entry))
+         if (!strcmp(entry.msg, linked))
+            toasts++;
+      CHECK(toasts == 1,
+            "session link: the rewind toggle lost the linked toast");
+      settings->bools.rewind_enable = saved_rewind;
+      if (queue_started)
+         msg_queue_deinitialize(queue);
+   }
+#endif
    CHECK(*l[0].recv_count == 1 && *l[0].recv_from == 2,
          "session link: the queued reply was not delivered before console 0"
          " ran");

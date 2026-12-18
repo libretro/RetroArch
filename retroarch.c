@@ -5063,7 +5063,8 @@ bool command_event(enum event_command cmd, void *data)
             if (rcheevos_hardcore_active())
                return false;
 #endif
-            if (core_session_states_refused())
+            /* no buffer once linked; the toggle tells the user why */
+            if (core_session_linked())
                return false;
             /* a session's buffer waits for every console */
             if (core_session_pending() && !core_session_up())

@@ -508,9 +508,10 @@ struct runloop
     * presents the last frame and runs nothing else until it is through.
     * Main-thread only. */
    bool quit_pending;
-   /* The core running behind the menu was not due a frame this
-    * iteration (see menu_core_due_ns), so nothing that counts the
-    * core's frames - achievements - steps either. Main thread only. */
+   /* The core running behind the menu did not advance this iteration:
+    * not due a frame (see menu_core_due_ns) or core_run() ran nothing,
+    * so nothing that counts the core's frames - achievements - steps
+    * either. Main thread only. */
    bool menu_core_skipped;
    /* The core uses a tracking headset: a tracked map was accepted or it
     * asked for a pose. It is sampled before each run until it unloads. */

@@ -1054,9 +1054,7 @@ static void rcheevos_toggle_hardcore_active(rcheevos_locals_t* locals)
             retro_atomic_store_release_int(&rcheevos_locals.queued_command,
                   CMD_EVENT_REWIND_INIT);
          }
-         else if (!core_session_linked())
-#else
-         if (!core_session_linked())
+         else
 #endif
             command_event(CMD_EVENT_REWIND_INIT, NULL);
       }
@@ -1251,7 +1249,7 @@ void rcheevos_test(void)
    {
       if (cmd == CMD_CHEEVOS_FINALIZE_LOAD)
          rcheevos_finalize_game_load_on_ui_thread();
-      else if (cmd != CMD_EVENT_REWIND_INIT || !core_session_linked())
+      else
          command_event((enum event_command)cmd, NULL);
 
       retro_atomic_store_release_int(&rcheevos_locals.queued_command,
