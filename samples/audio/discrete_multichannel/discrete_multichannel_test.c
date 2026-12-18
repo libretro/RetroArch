@@ -1957,17 +1957,17 @@ static void pending_lifecycle_case(bool floating)
 
 static void canonical_widen_case(void)
 {
-   static const unsigned layouts[] = { AUDIO_LAYOUT_QUAD, AUDIO_LAYOUT_5POINT1,
+   static const unsigned layouts[] = { AUDIO_LAYOUT_STEREO, AUDIO_LAYOUT_QUAD, AUDIO_LAYOUT_5POINT1,
       AUDIO_LAYOUT_5POINT1_SURROUND, AUDIO_LAYOUT_7POINT1 };
    static const int16_t values[] = { INT16_MIN, INT16_MAX, -1, 0, 1, -32767, 12345 };
    static audio_driver_state_t st;
-   int16_t input[3 * 8 + 1];
-   float output[2 * AUDIO_PIPE_CANON_CHANNELS];
+   int16_t input[6 * 8 + 1];
+   float output[5 * AUDIO_PIPE_CANON_CHANNELS];
    unsigned l, round, i;
    st.pipe_channels = AUDIO_PIPE_CANON_CHANNELS;
    st.pipe_float = true;
    st.pipe_frame_bytes = AUDIO_PIPE_CANON_CHANNELS * sizeof(float);
-   if (!retro_spsc_init(&st.pipe_ring, 128))
+   if (!retro_spsc_init(&st.pipe_ring, 256))
    {
       CHECK(false, "canonical float ring allocation");
       return;
@@ -1981,15 +1981,15 @@ static void canonical_widen_case(void)
       for (round = 0; round < 32; round++)
       {
          unsigned f;
-         for (i = 0; i < 3 * channels; i++)
+         for (i = 0; i < 6 * channels; i++)
             input[1 + i] = values[(i + round) % (sizeof(values) / sizeof(values[0]))];
-         CHECK(audio_driver_pipe_write_mapped(&st, input + 1, 3, channels,
+         CHECK(audio_driver_pipe_write_mapped(&st, input + 1, 6, channels,
                   layouts[l], slots, false) == sizeof(output), "canonical float write length");
          CHECK(retro_spsc_read_avail(&st.pipe_ring) == sizeof(output),
                "canonical float partial frame");
          CHECK(retro_spsc_read(&st.pipe_ring, output, sizeof(output)) == sizeof(output),
                "canonical float ring drain");
-         for (f = 0; f < 2; f++)
+         for (f = 0; f < 5; f++)
          {
             unsigned c = 0;
             for (i = 0; i < AUDIO_PIPE_CANON_CHANNELS; i++)

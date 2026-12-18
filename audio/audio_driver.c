@@ -9786,6 +9786,25 @@ static INLINE void audio_driver_pipe_widen_stereo(void *output, const void *inpu
    {
       float *dst = (float*)output;
       const int16_t *src = (const int16_t*)input;
+#ifdef __SSE2__
+      if (channels == AUDIO_PIPE_CANON_CHANNELS)
+      {
+         const __m128 scale = _mm_set1_ps(1.0f / 2147483648.0f);
+         /* Shift signed PCM into the high half of each lane. */
+         for (; frames >= 4; frames -= 4, src += 8, dst += 4 * AUDIO_PIPE_CANON_CHANNELS)
+         {
+            __m128i pcm = _mm_loadu_si128((const __m128i*)src);
+            __m128 lo = _mm_mul_ps(scale, _mm_cvtepi32_ps(
+                     _mm_unpacklo_epi16(_mm_setzero_si128(), pcm)));
+            __m128 hi = _mm_mul_ps(scale, _mm_cvtepi32_ps(
+                     _mm_unpackhi_epi16(_mm_setzero_si128(), pcm)));
+            _mm_storel_epi64((__m128i*)dst, _mm_castps_si128(lo));
+            _mm_storeh_pi((__m64*)(dst + AUDIO_PIPE_CANON_CHANNELS), lo);
+            _mm_storel_epi64((__m128i*)(dst + 2 * AUDIO_PIPE_CANON_CHANNELS), _mm_castps_si128(hi));
+            _mm_storeh_pi((__m64*)(dst + 3 * AUDIO_PIPE_CANON_CHANNELS), hi);
+         }
+      }
+#endif
       for (f = 0; f < frames; f++)
       {
          dst[f * channels]     = src[2 * f] * (1.0f / 32768.0f);
