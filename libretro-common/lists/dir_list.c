@@ -230,7 +230,6 @@ typedef struct dir_list_sort_key_head
 
 struct dir_list_sort_keys
 {
-   char *mem;
    char *rec;                /* where the next key goes */
    size_t filled;            /* entries keyed, from the first */
    unsigned char fold[256];
@@ -262,14 +261,11 @@ dir_list_sort_keys_t *dir_list_sort_keys_new(struct string_list *list)
          return NULL;
       total += rlen;
    }
-   if (!(keys = (dir_list_sort_keys_t*)malloc(sizeof(*keys))))
+   if (total > (size_t)-1 - sizeof(*keys))
       return NULL;
-   if (!(keys->mem = (char*)malloc(total)))
-   {
-      free(keys);
+   if (!(keys = (dir_list_sort_keys_t*)malloc(sizeof(*keys) + total)))
       return NULL;
-   }
-   keys->rec    = keys->mem;
+   keys->rec    = (char*)(keys + 1);
    keys->filled = 0;
    /* Folded as dir_list_casecmp() folds a differing byte */
    for (i = 0; i < 256; i++)
@@ -321,7 +317,6 @@ void dir_list_sort_keys_free(struct string_list *list,
       for (i = 0; i < keys->filled && i < list->size; i++)
          list->elems[i].data = DIR_LIST_SORT_KEY_HEAD(
                list->elems[i].data)->data;
-   free(keys->mem);
    free(keys);
 }
 
@@ -650,14 +645,20 @@ static dir_list_iter_t *dir_list_iter_init(const char *dir, const char *ext,
    if (!dir || (!list && !emit))
       return NULL;
 
-   if (!(iter = (dir_list_iter_t*)calloc(1, sizeof(*iter))))
+   /* A flat walk needs exactly one frame. Recursive walks retain a
+    * growable stack. Only full-path listings need the prefix buffer. */
+   if (!(iter = (dir_list_iter_t*)malloc(sizeof(*iter)
+               + (recursive ? 0 : sizeof(*iter->stack))
+               + (emit ? 0 : PATH_MAX_LENGTH))))
       return NULL;
-
-   if (!emit && !(iter->path = (char*)malloc(PATH_MAX_LENGTH)))
+   memset(iter, 0, sizeof(*iter));
+   if (!recursive)
    {
-      free(iter);
-      return NULL;
+      iter->stack = (struct dir_list_iter_frame*)(iter + 1);
+      iter->cap   = 1;
    }
+   if (!emit)
+      iter->path = recursive ? (char*)(iter + 1) : (char*)(iter->stack + 1);
 
    /* A core normally has a single short extension. Own it across
     * yields without building a token list or prefixing each candidate. */
@@ -922,8 +923,8 @@ void dir_list_iter_free(dir_list_iter_t *iter)
       return;
    for (i = 0; i < iter->depth; i++)
       retro_closedir(iter->stack[i].entry);
-   free(iter->stack);
-   free(iter->path);
+   if (iter->recursive)
+      free(iter->stack);
    string_list_deinitialize(&iter->ext_list);
    free(iter);
 }
