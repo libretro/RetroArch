@@ -12,7 +12,7 @@ extern uint32_t test_requested_layout;
 static const struct hint { const char *name, *io; } devices[] = {
    { "default", NULL }, { "hdmi:CARD=test,DEV=0", "Output" },
    { "iec958:CARD=test", NULL }, { "hdmi:CARD=input", "Input" },
-   { "hdmi:CARD=test,AES0=0x04", "Output" }
+   { "hdmi:CARD=test,AES0=0x04", "Output" }, { "spdif:CARD=test", "Output" }
 };
 
 int __wrap_snd_device_name_hint(int card, const char *iface, void ***result)
@@ -51,6 +51,7 @@ snd_pcm_sframes_t __wrap_snd_pcm_avail_update(snd_pcm_t *pcm)
    return carrier_room;
 }
 
+static const char *expected_carrier;
 int __real_snd_pcm_open(snd_pcm_t **, const char *, snd_pcm_stream_t, int);
 int __wrap_snd_pcm_open(snd_pcm_t **pcm, const char *name, snd_pcm_stream_t stream, int mode)
 {
@@ -59,7 +60,7 @@ int __wrap_snd_pcm_open(snd_pcm_t **pcm, const char *name, snd_pcm_stream_t stre
       assert(!strcmp(name, "null"));
       return __real_snd_pcm_open(pcm, name, stream, mode);
    }
-   assert(!strcmp(name, "hdmi:CARD=test,DEV=0,AES0=0x06,AES3=0x02"));
+   assert(expected_carrier && !strcmp(name, expected_carrier));
    return __real_snd_pcm_open(pcm, "null", stream, mode);
 }
 
@@ -132,13 +133,20 @@ int main(void)
    assert(!d->init("ac3:default", 44100, 64, &rate));
    {
       struct string_list *list = (struct string_list*)d->device_list_new(NULL);
-      assert(list && list->size == 6);
+      assert(list && list->size == 8);
       assert(!strcmp(list->elems[0].data, "default"));
       assert(!strcmp(list->elems[1].data, devices[1].name));
       assert(!strcmp(list->elems[2].data, "ac3:hdmi:CARD=test,DEV=0"));
       assert(!strcmp(list->elems[3].data, devices[2].name));
       assert(!strcmp(list->elems[4].data, "ac3:iec958:CARD=test"));
       assert(!strcmp(list->elems[5].data, devices[4].name));
+      assert(!strcmp(list->elems[6].data, devices[5].name));
+      assert(!strcmp(list->elems[7].data, "ac3:spdif:CARD=test"));
+      expected_carrier = "spdif:CARD=test,AES0=0x06,AES3=0x02";
+      h = d->init(list->elems[7].data, 48000, 64, &rate);
+      assert(h && rate == 48000);
+      d->free(h);
+      expected_carrier = "hdmi:CARD=test,DEV=0,AES0=0x06,AES3=0x02";
       h = d->init(list->elems[2].data, 44100, 64, &rate);
       d->device_list_free(NULL, list);
       list = alsa_device_list_type_new("Input");

@@ -586,6 +586,7 @@ bool alsa_ac3_device(const char *device, char *out, size_t cap)
       device = "iec958";
    base = strcspn(device, ":");
    if (!((base == 6 && !strncmp(device, "iec958", 6))
+         || (base == 5 && !strncmp(device, "spdif", 5))
          || (base == 4 && !strncmp(device, "hdmi", 4))))
       return false;
    args = device + base;

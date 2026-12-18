@@ -531,7 +531,7 @@ static bool alsa_ac3_init(alsa_t *alsa, const char *device, unsigned latency,
    alsa_ac3_t *a;
    if (!alsa_ac3_device(device, name, sizeof(name)))
    {
-      RARCH_ERR("[ALSA AC-3] Select an iec958 or hdmi playback device.\n");
+      RARCH_ERR("[ALSA AC-3] Select an iec958, spdif or hdmi playback device.\n");
       return false;
    }
    if (!(a = (alsa_ac3_t*)calloc(1, sizeof(*a))))
