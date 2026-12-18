@@ -171,7 +171,7 @@ int main(void)
       ca_digital_render(0,NULL,NULL,NULL,&list,NULL,&dev);
       assert(!memcmp(out, pause + prefix, sizeof(pause) - prefix));
       assert(!memcmp(out + sizeof(pause) - prefix, dev.digital.bursts, 4));
-      assert(retro_atomic_load_acquire_size(&dev.underruns) == 1);
+      assert(retro_atomic_load_acquire_size(&dev.underruns) == 0);
       assert(retro_atomic_load_acquire_size(&dev.filled) == 1536 * 6);
    }
    /* A malformed pull between valid pulls must not advance the carrier. */
@@ -260,6 +260,12 @@ int main(void)
       ca_digital_render(0,NULL,NULL,NULL,&list,NULL,&dev);
       assert(coreaudio_write(&dev, pcm, sizeof(pcm)) == (ssize_t)sizeof(pcm));
    }
+   /* Drain both remaining blocks, then request a full pull of pause bursts. */
+   ca_digital_render(0,NULL,NULL,NULL,&list,NULL,&dev);
+   ca_digital_render(0,NULL,NULL,NULL,&list,NULL,&dev);
+   assert(retro_atomic_load_acquire_size(&dev.underruns) == 0);
+   ca_digital_render(0,NULL,NULL,NULL,&list,NULL,&dev);
+   assert(retro_atomic_load_acquire_size(&dev.underruns) == 1);
    ca_digital_close(&dev);
    free(dev.buffer);
    puts("CoreAudio AC-3 negotiation, rollback, burst accounting and invalidation passed");

@@ -321,6 +321,7 @@ typedef struct
    size_t capacity, partial, offset;
    uint8_t pause[IEC61937_PAUSE_BURST_BYTES];
    unsigned pause_offset;
+   bool rendered_audio; /* Callback-owned. Initial carrier priming is expected. */
 } coreaudio_digital_t;
 #endif
 
@@ -763,7 +764,7 @@ static OSStatus ca_digital_render(AudioDeviceID id, const AudioTimeStamp *now,
          at += take;
          if (filled < block)
          {
-            underrun = true;
+            underrun = dev->digital.rendered_audio;
             continue;
          }
          if (at == room)
@@ -781,6 +782,7 @@ static OSStatus ca_digital_render(AudioDeviceID id, const AudioTimeStamp *now,
          take = room - at;
       memcpy(dst + at, dev->digital.bursts + dev->read_ptr + dev->digital.offset, take);
       at += take;
+      dev->digital.rendered_audio = true;
       dev->digital.offset += take;
       completed = dev->digital.offset / IEC61937_AC3_BURST_BYTES;
       if (completed)
