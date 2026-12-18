@@ -11,6 +11,7 @@
  * wider device, whose frames the upmix produces in the lent span, and
  * for Headphone Virtual Surround, whose binaural render does. */
 
+#include <float.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -551,7 +552,7 @@ static void compare_case(const char *what, bool dev_float, unsigned in_rate,
             what, write_calls);
 }
 
-/* Each resampler's fit() is exact: for a stream at any state, after any
+/* Where available, fit() is exact: for a stream at any state, after any
  * run, the input it names produces no more than the frames asked for,
  * and one input frame more produces more - so a span is filled to
  * within one frame's output, and the copy left at a wrap is that or
@@ -559,7 +560,7 @@ static void compare_case(const char *what, bool dev_float, unsigned in_rate,
  * nearest and cc made at one ratio and run at others, which takes cc
  * from its downsampler to its upsampler mid-stream. Ratios above and
  * below one, caps from one frame up. */
-static unsigned fit_bad, fit_checked;
+static unsigned fit_bad, fit_checked, bound_checked;
 
 static void fit_backend(const char *ident, unsigned q, bool hq,
       double made_at, const double *ratios, unsigned n_ratios)
@@ -567,6 +568,15 @@ static void fit_backend(const char *ident, unsigned q, bool hq,
    static float in[4096 * 2], out[8192 * 2];
    static const unsigned caps[] = { 1, 2, 7, 25, 100, 999, 1200 };
    unsigned r, k, c, warm;
+   /* On builds where the float clock can round differently, nearest
+    * declines the prediction and CC omits it. Exercise the driver's
+    * conservative bound instead of requiring a maximal prefix. */
+   bool bounded = false;
+#if defined(__FAST_MATH__) || (defined(FLT_EVAL_METHOD) && FLT_EVAL_METHOD != 0)
+   bounded = !strcmp(ident, "nearest") || !strcmp(ident, "cc");
+#elif defined(_MIPS_ARCH_ALLEGREX)
+   bounded = !strcmp(ident, "cc");
+#endif
    for (k = 0; k < 4096 * 2; k++)
       in[k] = (float)((int)(k % 777) - 388) / 400.0f;
    for (r = 0; r < n_ratios; r++)
@@ -585,7 +595,7 @@ static void fit_backend(const char *ident, unsigned q, bool hq,
          backend->free(re);
          return;
       }
-      if (!backend->fit)
+      if (!backend->fit && !(bounded && !strcmp(ident, "cc")))
       {
          printf("FAIL: the %s resampler has no fit()\n", ident);
          failures++;
@@ -604,7 +614,21 @@ static void fit_backend(const char *ident, unsigned q, bool hq,
             d.input_frames = c || warm ? 131 + warm * 37 + c : 0;
             if (d.input_frames)
                backend->process(re, &d);
-            fits = backend->fit(re, d.ratio, caps[c], 800);
+            fits = backend->fit ? backend->fit(re, d.ratio, caps[c], 800) : 0;
+            if (bounded)
+            {
+               if (fits)
+               {
+                  printf("FAIL: unexpected %s fit prediction\n", ident);
+                  failures++;
+                  backend->free(re);
+                  return;
+               }
+               fits = audio_driver_input_bound(d.ratio, caps[c]);
+               if (fits > 800)
+                  fits = 800;
+               bound_checked++;
+            }
             d.input_frames = fits;
             d.output_frames = 0;
             if (fits)
@@ -614,7 +638,7 @@ static void fit_backend(const char *ident, unsigned q, bool hq,
             backend->process(re, &d);
             b = a + d.output_frames;
             fit_checked++;
-            if (a > caps[c] || (fits < 800 && b <= caps[c]))
+            if (a > caps[c] || (!bounded && fits < 800 && b <= caps[c]))
             {
                if (fit_bad++ < 5)
                   printf("FAIL fit: %s quality %u ratio %.4f cap %u: fit %u made %u, one more %u\n",
@@ -646,12 +670,12 @@ static void fit_case(void)
    }
    if (fit_bad)
    {
-      printf("FAIL: %u of %u fits were not exact\n", fit_bad, fit_checked);
+      printf("FAIL: %u of %u span checks failed\n", fit_bad, fit_checked);
       failures++;
    }
    else
-      printf("resampler fit: %u fits exact (sinc, nearest, cc), the span filled to within one frame's output\n",
-            fit_checked);
+      printf("resampler fit: %u exact fits, %u conservative bounds\n",
+            fit_checked - bound_checked, bound_checked);
 }
 
 #ifdef HAVE_PYROWAVE
