@@ -3108,7 +3108,10 @@ static size_t wasapi_write_begin(void *wh, size_t len, void **region)
       void  *ptr  = NULL;
       size_t room, span;
 #ifndef HAVE_THREADS
-      if (!(w->flags & WASAPI_FLG_EXCLUSIVE) && retro_spsc_read_avail(&w->ring) &&
+      /* The endpoint only takes whole frames. Leave a sub-frame prefix
+       * queued for the caller to complete in the borrowed span. */
+      if (!(w->flags & WASAPI_FLG_EXCLUSIVE) &&
+            retro_spsc_read_avail(&w->ring) >= w->frame_size &&
             !wasapi_push_sh(w, NULL))
          return 0;
 #endif

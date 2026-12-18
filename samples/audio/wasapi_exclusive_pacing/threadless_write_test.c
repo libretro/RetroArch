@@ -136,6 +136,11 @@ static int shared_lend(IAudioRenderClient *renderer)
     * the odd byte waits for the rest of its frame. */
    passed = passed && wasapi_write(&w, "mnopq", 5) == 5 &&
          !memcmp(period, "mnop", 4) && retro_spsc_read_avail(&w.ring) == 1;
+   /* A partial queued frame cannot be submitted by itself. */
+   padding_queries = 0;
+   passed = passed && audio_wasapi.write_begin(&w, 1, &region) == 1 &&
+         region && !padding_queries && audio_wasapi.write_end(&w, 0) == 0 &&
+         retro_spsc_read_avail(&w.ring) == 1;
    reject_release = true;
    passed = passed && wasapi_write(&w, "rst", 3) < 0 &&
          retro_spsc_read_avail(&w.ring) == 1;
