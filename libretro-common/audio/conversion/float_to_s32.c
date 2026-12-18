@@ -177,30 +177,37 @@ static size_t float_to_s32_avx2(int32_t *out, const float *in, size_t len,
 
 #ifdef FLOAT_TO_S32_HAVE_AVX512
 FLOAT_TO_S32_TARGET_AVX512
+static __m512i float_to_s32_vector(__m512i bits, int32_t mask)
+{
+   __m512 scale = _mm512_set1_ps(FLOAT_TO_S32_SCALE);
+   __m512i magnitude = _mm512_and_si512(bits, _mm512_set1_epi32(INT32_MAX));
+   __mmask16 ordered = _mm512_cmple_epi32_mask(magnitude,
+         _mm512_set1_epi32(0x7f800000));
+   __m512 x = _mm512_maskz_mul_ps(ordered, _mm512_castsi512_ps(bits), scale);
+   __mmask16 top = _mm512_cmp_ps_mask(x, scale, _CMP_GE_OQ);
+   __m512i result;
+   x = _mm512_max_ps(_mm512_min_ps(x, _mm512_set1_ps(FLOAT_TO_S32_MAX)),
+         _mm512_set1_ps(-FLOAT_TO_S32_SCALE));
+   result = _mm512_mask_mov_epi32(_mm512_cvttps_epi32(x), top,
+         _mm512_set1_epi32(INT32_MAX));
+   return _mm512_and_si512(result, _mm512_set1_epi32(mask));
+}
+
+FLOAT_TO_S32_TARGET_AVX512
 static void float_to_s32_avx512(int32_t *out, const float *in, size_t len,
       int32_t mask)
 {
-   __m512 scale = _mm512_set1_ps(FLOAT_TO_S32_SCALE);
-   while (len)
+   size_t i;
+   for (i = 0; len - i >= 16; i += 16)
    {
-      size_t count = len < 16 ? len : 16;
-      __mmask16 lanes = (__mmask16)((1u << count) - 1);
-      __m512i bits = _mm512_maskz_loadu_epi32(lanes, in);
-      __m512i magnitude = _mm512_and_si512(bits, _mm512_set1_epi32(INT32_MAX));
-      __mmask16 ordered = _mm512_cmple_epi32_mask(magnitude,
-            _mm512_set1_epi32(0x7f800000));
-      __m512 x = _mm512_maskz_mul_ps(ordered, _mm512_castsi512_ps(bits), scale);
-      __mmask16 top = _mm512_cmp_ps_mask(x, scale, _CMP_GE_OQ);
-      __m512i result;
-      x = _mm512_max_ps(_mm512_min_ps(x, _mm512_set1_ps(FLOAT_TO_S32_MAX)),
-            _mm512_set1_ps(-FLOAT_TO_S32_SCALE));
-      result = _mm512_mask_mov_epi32(_mm512_cvttps_epi32(x), top,
-            _mm512_set1_epi32(INT32_MAX));
-      _mm512_mask_storeu_epi32(out, lanes,
-            _mm512_and_si512(result, _mm512_set1_epi32(mask)));
-      in  += count;
-      out += count;
-      len -= count;
+      __m512i bits = _mm512_loadu_si512(in + i);
+      _mm512_storeu_si512(out + i, float_to_s32_vector(bits, mask));
+   }
+   if (i < len)
+   {
+      __mmask16 lanes = (__mmask16)((1u << (len - i)) - 1u);
+      __m512i bits = _mm512_maskz_loadu_epi32(lanes, in + i);
+      _mm512_mask_storeu_epi32(out + i, lanes, float_to_s32_vector(bits, mask));
    }
    FLOAT_TO_S32_ZEROUPPER();
 }

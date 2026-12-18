@@ -233,36 +233,45 @@ static size_t float_to_s16_avx2(int16_t *s, const float *in, size_t len)
  * scalar tail, so it converts the whole buffer. */
 #ifdef FLOAT_TO_S16_HAVE_AVX512
 FLOAT_TO_S16_TARGET_AVX512
-static void float_to_s16_avx512(int16_t *s, const float *in, size_t len)
+static __m512i float_to_s16_vector(__m512 input)
 {
-   size_t i;
    const __m512  factor   = _mm512_set1_ps((float)0x8000);
    const __m512i half     = _mm512_castps_si512(_mm512_set1_ps(0.5f));
    const __m512i signmask = _mm512_set1_epi32((int)0x80000000);
    const __m512  vmax     = _mm512_set1_ps( 32767.0f);
    const __m512  vmin     = _mm512_set1_ps(-32768.0f);
 
-   for (i = 0; i < len; i += 16)
-   {
-      size_t    left = len - i;
-      __mmask16 m    = (left >= 16) ? (__mmask16)0xffff
-         : (__mmask16)((1u << left) - 1u);
-      __m512    x    = _mm512_mul_ps(_mm512_maskz_loadu_ps(m, in + i),
-            factor);
-      __m512    bias;
+   __m512 x = _mm512_mul_ps(input, factor);
+   __m512    bias;
 #if defined(__FINITE_MATH_ONLY__) && __FINITE_MATH_ONLY__
-      __m512i magnitude = _mm512_andnot_si512(signmask, _mm512_castps_si512(x));
-      __mmask16 ordered = _mm512_cmple_epi32_mask(magnitude,
-            _mm512_set1_epi32(0x7f800000));
+   __m512i magnitude = _mm512_andnot_si512(signmask, _mm512_castps_si512(x));
+   __mmask16 ordered = _mm512_cmple_epi32_mask(magnitude,
+         _mm512_set1_epi32(0x7f800000));
 #else
-      __mmask16 ordered = _mm512_cmp_ps_mask(x, x, _CMP_ORD_Q);
+   __mmask16 ordered = _mm512_cmp_ps_mask(x, x, _CMP_ORD_Q);
 #endif
-      bias = _mm512_castsi512_ps(_mm512_or_si512(
-               _mm512_and_si512(_mm512_castps_si512(x), signmask), half));
-      /* Compute the bias independently and silence NaNs during rounding. */
-      x = _mm512_maskz_add_ps(ordered, x, bias);
-      x = _mm512_max_ps(_mm512_min_ps(x, vmax), vmin);
-      _mm512_mask_cvtsepi32_storeu_epi16(s + i, m, _mm512_cvttps_epi32(x));
+   bias = _mm512_castsi512_ps(_mm512_or_si512(
+            _mm512_and_si512(_mm512_castps_si512(x), signmask), half));
+   /* Compute the bias independently and silence NaNs during rounding. */
+   x = _mm512_maskz_add_ps(ordered, x, bias);
+   x = _mm512_max_ps(_mm512_min_ps(x, vmax), vmin);
+   return _mm512_cvttps_epi32(x);
+}
+
+FLOAT_TO_S16_TARGET_AVX512
+static void float_to_s16_avx512(int16_t *s, const float *in, size_t len)
+{
+   size_t i;
+   for (i = 0; len - i >= 16; i += 16)
+   {
+      __m512i pcm = float_to_s16_vector(_mm512_loadu_ps(in + i));
+      _mm512_mask_cvtsepi32_storeu_epi16(s + i, 0xffff, pcm);
+   }
+   if (i < len)
+   {
+      __mmask16 m = (__mmask16)((1u << (len - i)) - 1u);
+      __m512i pcm = float_to_s16_vector(_mm512_maskz_loadu_ps(m, in + i));
+      _mm512_mask_cvtsepi32_storeu_epi16(s + i, m, pcm);
    }
    FLOAT_TO_S16_ZEROUPPER();
 }
