@@ -319,6 +319,8 @@ typedef struct
    size_t frame_capacity;
    uint8_t *bursts;
    size_t capacity, partial, offset;
+   uint8_t pause[IEC61937_PAUSE_BURST_BYTES];
+   unsigned pause_offset;
 } coreaudio_digital_t;
 #endif
 
@@ -718,6 +720,7 @@ static OSStatus ca_digital_render(AudioDeviceID id, const AudioTimeStamp *now,
    coreaudio_t *dev = (coreaudio_t*)data;
    size_t block = 1536 * dev->channels;
    size_t room, at = 0;
+   bool underrun = false;
    uint8_t *dst;
    (void)id; (void)now; (void)in; (void)input_time; (void)output_time;
    if (!out || dev->digital.index >= out->mNumberBuffers)
@@ -748,8 +751,20 @@ static OSStatus ca_digital_render(AudioDeviceID id, const AudioTimeStamp *now,
       size_t blocks = retro_atomic_load_acquire_size(&dev->filled) / block;
       size_t contiguous = dev->digital.capacity - dev->read_ptr;
       size_t take, completed;
-      if (!blocks)
-         break;
+      if (!blocks || dev->digital.pause_offset)
+      {
+         /* Complete a split pause burst before starting queued audio. */
+         take = IEC61937_PAUSE_BURST_BYTES - dev->digital.pause_offset;
+         if (take > room - at)
+            take = room - at;
+         memcpy(dst + at, dev->digital.pause + dev->digital.pause_offset, take);
+         dev->digital.pause_offset = (unsigned)((dev->digital.pause_offset + take)
+               % IEC61937_PAUSE_BURST_BYTES);
+         at += take;
+         if (!blocks)
+            underrun = true;
+         continue;
+      }
       /* Adjacent published bursts share one span up to the ring wrap.
        * Keep the partially consumed slot reserved until its last byte. */
       take = blocks * IEC61937_AC3_BURST_BYTES;
@@ -771,11 +786,8 @@ static OSStatus ca_digital_render(AudioDeviceID id, const AudioTimeStamp *now,
          coreaudio_signal(dev);
       }
    }
-   if (at < room)
-   {
-      memset(dst + at, 0, room - at);
+   if (underrun)
       retro_atomic_fetch_add_size(&dev->underruns, 1);
-   }
    retro_atomic_fetch_add_size(&dev->consumed, room / 4);
    return noErr;
 }
@@ -894,6 +906,8 @@ static bool ca_digital_open(coreaudio_t *dev, unsigned rate, unsigned latency)
                kAudioObjectPropertyScopeGlobal, &client, sizeof(client))
          || !ca_digital_carrier(&client, rate))
       goto error;
+   iec61937_pause_burst(IEC61937_PAUSE_BURST_BYTES / 4, dev->digital.pause,
+         sizeof(dev->digital.pause));
    dev->digital.capacity = (size_t)slots * IEC61937_AC3_BURST_BYTES;
    dev->digital.encoder = rac3_encoder_new(rate, enc_layout, channels >= 5 ? 640 : 448);
    if (!dev->digital.encoder)

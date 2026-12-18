@@ -161,6 +161,17 @@ int main(void)
    assert(retro_atomic_load_acquire_size(&dev.filled) == 6);
    assert(coreaudio_write(&dev, pcm + 6, sizeof(pcm) - 6 * sizeof(float)) ==
          (ssize_t)(sizeof(pcm) - 6 * sizeof(float)));
+   {
+      uint8_t pause[IEC61937_PAUSE_BURST_BYTES];
+      size_t prefix = 100 % sizeof(pause);
+      assert(iec61937_pause_burst(sizeof(pause) / 4, pause, sizeof(pause)) == sizeof(pause));
+      assert(!memcmp(out, pause, sizeof(pause)) && !memcmp(out + sizeof(pause), pause, prefix));
+      list.mBuffers[0].mDataByteSize = (UInt32)(sizeof(pause) - prefix);
+      ca_digital_render(0,NULL,NULL,NULL,&list,NULL,&dev);
+      assert(!memcmp(out, pause + prefix, sizeof(pause) - prefix));
+      assert(retro_atomic_load_acquire_size(&dev.underruns) == 1);
+      assert(retro_atomic_load_acquire_size(&dev.filled) == 1536 * 6);
+   }
    /* A malformed pull between valid pulls must not advance the carrier. */
    memset(out, 0x7f, 4);
    list.mBuffers[0].mDataByteSize = 3;
