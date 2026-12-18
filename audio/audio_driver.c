@@ -12220,15 +12220,14 @@ static void audio_driver_record_push(audio_driver_state_t *audio_st,
       return;
    if (audio_st->record_source)
    {
-      struct audio_record_source *source = audio_st->record_source;
+      const struct audio_record_source *source = audio_st->record_source;
       if (frames > source->frames) return;
       data = source->data;
       channels = source->channels;
       layout = source->layout;
       is_float = source->floating;
-      source->data = (const uint8_t*)data + frames * channels
-         * (is_float ? sizeof(float) : sizeof(int16_t));
-      source->frames -= frames;
+      /* record_multi already slices to one flush. The surround stage
+       * reads this same span after the recorder returns. */
    }
    if (!is_float && rlayout == layout)
    {

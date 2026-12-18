@@ -1569,6 +1569,26 @@ static void record_folded_playback_case(bool floating, uint32_t source_layout,
       st->float_gate = NULL;
    }
    rs->driver = NULL; rs->data = NULL;
+   /* Recording must leave the entire source available for playback. */
+   if (device_layout == AUDIO_LAYOUT_5POINT1 && channels == 6)
+   {
+      size_t recorded_frames = cap_frames;
+      size_t bytes = recorded_frames * dev_channels * sizeof(*cap);
+      float *recorded = (float*)malloc(bytes);
+      CHECK(recorded && recorded_frames, "no playback while recording");
+      if (recorded && recorded_frames)
+      {
+         memcpy(recorded, cap, bytes);
+         CHECK(up(floating, device_layout, false), "playback reference stand-up");
+         if (floating)
+            audio_driver_sample_batch_multi_float(input_f, frames, channels, source_layout);
+         else
+            audio_driver_sample_batch_multi_int16(input, frames, channels, source_layout);
+         CHECK(cap_frames == recorded_frames && !memcmp(recorded, cap, bytes),
+               "recording changed surround playback (float %d, layout %x)", floating, source_layout);
+      }
+      free(recorded);
+   }
 end:
    free(input_f); free(input);
 }
