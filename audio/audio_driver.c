@@ -6114,7 +6114,12 @@ static void audio_driver_flush(audio_driver_state_t *audio_st,
                audio_mixer_mix(out_f,
                      out_frames, mixer_gain, override);
             }
+            else
 #endif
+            if (audio_volume_gain > 1.0f || audio_volume_gain < -1.0f)
+               /* The integer resampler saturates before master gain.
+                * An active mixer already clips after adding voices. */
+               audio_driver_copy_clamp(out_f, out_f, out_frames * 2);
             output = out_f;
          }
          else

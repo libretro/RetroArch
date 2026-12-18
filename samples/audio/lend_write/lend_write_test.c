@@ -722,6 +722,24 @@ int main(void)
    compare_case("native s16, unity rate with gain and short lend", false, 48000, 508, true);
    if (!end_calls || !write_calls)
       failures++;
+   {
+      size_t last = sizeof(source_i) / sizeof(source_i[0]) - 2;
+      int16_t left = source_i[last], right = source_i[last + 1];
+      float pair[2];
+      source_i[last] = INT16_MAX;
+      source_i[last + 1] = INT16_MIN;
+      game_gain = 2.0f;
+      compare_case("native s16 amplified to float", true, 48000, 0, false);
+      memcpy(pair, got + last * sizeof(float), sizeof(pair));
+      if (captured_bytes != sizeof(source_i) * 2
+            || pair[0] != 1.0f || pair[1] != -1.0f)
+      {
+         printf("FAIL: amplified S16 output reached %g, %g\n", pair[0], pair[1]);
+         failures++;
+      }
+      source_i[last] = left;
+      source_i[last + 1] = right;
+   }
    game_gain = 1.0f;
    compare_case("native s16 to float, full lend", true, 32000, 0, false);
    if (!end_calls || !captured_bytes)
