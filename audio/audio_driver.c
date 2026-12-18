@@ -1989,6 +1989,13 @@ static INLINE struct audio_record_source *audio_driver_extra_source(
    return st->extra.render_source ? st->extra.render_source : st->record_source;
 }
 
+/* Canonical quad leaves the centre and LFE slots empty. */
+static INLINE unsigned audio_driver_first_extra(const struct audio_record_source *source)
+{
+   return source->channels == AUDIO_PIPE_CANON_CHANNELS &&
+         source->layout == AUDIO_LAYOUT_QUAD ? 4 : 2;
+}
+
 /* Canonical side speakers occupy slots 9 and 10 regardless of whether
  * the back pair is present. The extra view begins at slot 2. */
 static INLINE unsigned audio_driver_last_pair(const struct audio_record_source *source,
@@ -2029,6 +2036,7 @@ static void audio_driver_extra_resample(audio_driver_state_t *audio_st,
    if (source && (source == audio_st->extra.render_source || source->channels == ch + 2) &&
          source->floating == audio_st->extra.is_float)
    {
+      unsigned first_extra = audio_driver_first_extra(source);
       if (input_frames > source->frames)
          input_frames = source->frames;
       source->borrow_extras = bypass && audio_driver_can_borrow_extras(
@@ -2051,15 +2059,15 @@ static void audio_driver_extra_resample(audio_driver_state_t *audio_st,
          else
             for (f = 0; f < input_frames; f++)
                memcpy(dst + f * ch * sample, (const uint8_t*)source->data +
-                     (f * source->channels + 2) * sample, ch * sample);
+                     (f * source->channels + first_extra) * sample, ch * sample);
       }
       else
       {
          stride = source->channels;
          if (source->floating)
-            input_f = (const float*)source->data + 2;
+            input_f = (const float*)source->data + first_extra;
          else
-            input_i = (const int16_t*)source->data + 2;
+            input_i = (const int16_t*)source->data + first_extra;
       }
    }
    /* Keep the extra histories fresh while the front pair bypasses SRC.
@@ -2125,6 +2133,9 @@ static void audio_driver_extra_resample(audio_driver_state_t *audio_st,
             for (; f < input_frames; f++)
                memcpy(audio_st->extra.in_i + 2 * f, input_i + 4 * f, 2 * sizeof(int16_t));
          }
+         else if (stride == AUDIO_PIPE_CANON_CHANNELS)
+            audio_copy_strided_pair(audio_st->extra.in_i, 2 * sizeof(int16_t),
+                  input_i, stride * sizeof(int16_t), 2 * sizeof(int16_t), input_frames);
          d.data_in       = audio_st->extra.in_i;
          d.data_out      = audio_st->extra.out_i;
          d.input_frames  = (unsigned)input_frames;
@@ -2161,7 +2172,9 @@ static void audio_driver_extra_resample(audio_driver_state_t *audio_st,
                audio_st->extra.in_f[2 * f + 1] = input_i[4 * f + 1] * scale;
             }
          }
-         else if (stride == 4)
+         else if (stride == AUDIO_PIPE_CANON_CHANNELS && !audio_st->extra.is_float)
+            audio_gather_pcm_f32(audio_st->extra.in_f, input_i, stride, 1, input_frames);
+         else if (stride != ch)
             audio_gather_pair_f32(audio_st->extra.in_f, input_f, stride, input_frames);
          else if (!audio_st->extra.is_float)
             convert_s16_to_float(audio_st->extra.in_f, audio_st->extra.in_i,
@@ -4886,7 +4899,8 @@ static const float *audio_stage_narrow_surround(audio_driver_state_t *audio_st, 
    const struct audio_record_source *core = audio_driver_extra_source(audio_st);
    bool borrowed = core && core->borrow_extras;
    unsigned stride = borrowed ? core->channels : audio_st->extra.channels;
-   const float *extras = borrowed ? (const float*)core->data + 2 : audio_st->extra.read_f;
+   const float *extras = borrowed
+         ? (const float*)core->data + audio_driver_first_extra(core) : audio_st->extra.read_f;
    audio_upmix_narrow_surround(&audio_st->upmix, (int16_t*)dst,
          (const int16_t*)u->in + first * 2, extras + first * stride, stride,
             audio_driver_last_pair(core, audio_st->extra.channels, stride), n);
@@ -4904,8 +4918,9 @@ static const float *audio_stage_upmix_s16(audio_driver_state_t *audio_st, void *
       int16_t *out = (int16_t*)dst;
       const struct audio_record_source *core = audio_driver_extra_source(audio_st);
       bool borrowed = core && core->borrow_extras;
-      const int16_t *rear = borrowed ? (const int16_t*)core->data + 2 : audio_st->extra.read_i;
-      size_t stride = borrowed ? 4 : 2;
+      const int16_t *rear = borrowed
+            ? (const int16_t*)core->data + audio_driver_first_extra(core) : audio_st->extra.read_i;
+      size_t stride = borrowed ? core->channels : 2;
       size_t f;
       for (f = 0; f < n; f++, out += 4)
       {
@@ -4977,10 +4992,10 @@ static const float *audio_stage_upmix_f32(audio_driver_state_t *audio_st, void *
       const struct audio_record_source *core = audio_driver_extra_source(audio_st);
       bool borrowed = core && core->borrow_extras;
       const int16_t *rear_i = borrowed && !core->floating
-            ? (const int16_t*)core->data + 2 : audio_st->extra.read_i;
+            ? (const int16_t*)core->data + audio_driver_first_extra(core) : audio_st->extra.read_i;
       const float *rear_f = borrowed && core->floating
-            ? (const float*)core->data + 2 : audio_st->extra.read_f;
-      size_t stride = borrowed ? 4 : 2;
+            ? (const float*)core->data + audio_driver_first_extra(core) : audio_st->extra.read_f;
+      size_t stride = borrowed ? core->channels : 2;
       size_t f;
       for (f = 0; f < n; f++, out += 4)
       {
@@ -10538,7 +10553,8 @@ static INLINE void audio_driver_pipeline_render(audio_driver_state_t *audio_st,
          }
       borrow = (layout == AUDIO_LAYOUT_5POINT1 && ex == 4) ||
             (pc == AUDIO_PIPE_CANON_CHANNELS &&
-             (layout == AUDIO_LAYOUT_7POINT1 || layout == AUDIO_LAYOUT_5POINT1_SURROUND));
+             (layout == AUDIO_LAYOUT_QUAD || layout == AUDIO_LAYOUT_7POINT1 ||
+              layout == AUDIO_LAYOUT_5POINT1_SURROUND));
       if (ex && audio_driver_extra_prepare_input(audio_st, ex, pos, have,
                audio_st->pipe_float, audio_driver_mixer_use_s16(audio_st->pipe_float), borrow))
       {

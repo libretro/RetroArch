@@ -475,8 +475,9 @@ static void check_multichannel_alignment(bool hq)
                size_t frames = counts[pass] > 127 ? 127 : counts[pass];
                size_t produced = 0, bytes, tail;
                unsigned before = heap_calls;
-               bool canonical = (ch == 4 || ch == 6) && (pass == 3 || pass == 7);
-               core.layout = ch == 4 ? AUDIO_LAYOUT_5POINT1_SURROUND : AUDIO_LAYOUT_7POINT1;
+               bool canonical = (ch == 2 || ch == 4 || ch == 6) && (pass == 3 || pass == 7);
+               core.layout = ch == 2 ? AUDIO_LAYOUT_QUAD :
+                     ch == 4 ? AUDIO_LAYOUT_5POINT1_SURROUND : AUDIO_LAYOUT_7POINT1;
                core.channels = canonical ? AUDIO_PIPE_CANON_CHANNELS : ch + 2;
                st.extra.render_source = canonical ? &core : NULL;
                core.frames = frames;
@@ -493,7 +494,9 @@ static void check_multichannel_alignment(bool hq)
                      source_f[c][i] = value / 24576.0f;
                      if (st.record_source || canonical)
                      {
-                        unsigned slot = canonical && c >= ch - 2 ? 9 + c - (ch - 2) : c + 2;
+                        unsigned slot = c + 2;
+                        if (canonical && c >= ch - 2)
+                           slot = ch == 2 ? 4 + c : 9 + c - (ch - 2);
                         core_f[i * core.channels + slot] = source_f[c][i];
                         core_i[i * core.channels + slot] = source_i[c][i];
                      }
@@ -1611,7 +1614,7 @@ static void check_narrow_quad(void)
    float extras[] = { NAN, INFINITY, -INFINITY, 0, .5f / 32768, -.5f / 32768,
       1, -1, .125f, -.75f, 2, -2, .3f, -.4f, .5f, -.6f };
    struct audio_record_source core = {0};
-   float interleaved[32], scratch[16] = {0};
+   float interleaved[32], canonical[8 * AUDIO_PIPE_CANON_CHANNELS] = {0}, scratch[16] = {0};
    unsigned i, split, borrowed;
    for (i = 0; i < 16; i++)
       front[i] = (int16_t)(100 + i);
@@ -1626,15 +1629,18 @@ static void check_narrow_quad(void)
    {
       interleaved[4 * (i / 2) + i % 2] = .25f;
       interleaved[4 * (i / 2) + i % 2 + 2] = extras[i];
+      canonical[AUDIO_PIPE_CANON_CHANNELS * (i / 2) + i % 2 + 4] = extras[i];
    }
-   for (borrowed = 0; borrowed < 2; borrowed++)
+   for (borrowed = 0; borrowed < 3; borrowed++)
    {
       if (borrowed)
       {
-         core.data = interleaved;
-         st.record_source = &core;
+         core.data = borrowed == 2 ? canonical : interleaved;
+         st.record_source = borrowed == 1 ? &core : NULL;
+         st.extra.render_source = borrowed == 2 ? &core : NULL;
          st.out_layout = core.layout = AUDIO_LAYOUT_QUAD;
-         st.out_channels = core.channels = 4;
+         st.out_channels = 4;
+         core.channels = borrowed == 2 ? AUDIO_PIPE_CANON_CHANNELS : 4;
          st.extra.positions = AUDIO_LAYOUT_QUAD & ~AUDIO_LAYOUT_STEREO;
          st.extra.in_frames = st.extra.cap_out = core.frames = 8;
          st.extra.pending = st.extra.is_float = core.floating = true;
@@ -1658,6 +1664,7 @@ static void check_narrow_quad(void)
       }
    }
    st.record_source = NULL;
+   st.extra.render_source = NULL;
 }
 
 static void check_narrow_surround(void)
