@@ -2567,9 +2567,11 @@ static ssize_t wdmks_rt_write(wdmks_t *w, const unsigned char *src,
             while (take)
             {
                void *dst;
-               size_t n = retro_spsc_write_begin(&w->rt_ring, &dst);
-               if (n > take)
-                  n = take;
+               size_t n = take;
+               /* The logical room check covers take. Only a physical
+                * wrap can require a shorter contiguous reservation. */
+               if (!retro_spsc_write_reserve(&w->rt_ring, &dst, take))
+                  n = retro_spsc_write_begin(&w->rt_ring, &dst);
                wdmks_store_pcm(w, (unsigned char*)dst, src + done, n);
                retro_spsc_write_end(&w->rt_ring, n);
                done += n;
