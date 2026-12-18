@@ -721,11 +721,23 @@ static OSStatus ca_digital_render(AudioDeviceID id, const AudioTimeStamp *now,
    uint8_t *dst;
    (void)id; (void)now; (void)in; (void)input_time; (void)output_time;
    if (!out || dev->digital.index >= out->mNumberBuffers)
+   {
+      retro_atomic_fetch_add_size(&dev->format_errors, 1);
       return noErr;
+   }
    dst = (uint8_t*)out->mBuffers[dev->digital.index].mData;
    room = out->mBuffers[dev->digital.index].mDataByteSize;
-   if (!dst || room % 4)
+   if (!room)
       return noErr;
+   if (!dst || room % 4)
+   {
+      /* A carrier frame is four bytes. Silence the supplied storage and
+       * leave the queued burst at its current frame boundary. */
+      if (dst)
+         memset(dst, 0, room);
+      retro_atomic_fetch_add_size(&dev->format_errors, 1);
+      return noErr;
+   }
    if (retro_atomic_load_acquire_int(&dev->digital.invalid))
    {
       memset(dst, 0, room);
@@ -1462,6 +1474,7 @@ static void *coreaudio_init(const char *device,
          retro_atomic_size_init(&dev->filled, 0);
          retro_atomic_size_init(&dev->consumed, 0);
          retro_atomic_size_init(&dev->underruns, 0);
+         retro_atomic_size_init(&dev->format_errors, 0);
          retro_atomic_int_init(&dev->ct_ppm, AUDIO_CLOCK_PPM_NONE);
          retro_atomic_int_init(&dev->ct_scalar_ppm, AUDIO_CLOCK_PPM_NONE);
          if (AudioDeviceStart(dev->device_id, dev->digital.proc) == noErr)

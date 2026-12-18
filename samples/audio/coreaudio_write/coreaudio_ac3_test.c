@@ -44,7 +44,7 @@ typedef struct {
    float *buffer;
    unsigned channels, layout;
    bool is_paused, nonblock;
-   retro_atomic_size_t filled, consumed, underruns;
+   retro_atomic_size_t filled, consumed, underruns, format_errors;
    retro_atomic_int_t *reinit_request;
 } coreaudio_t;
 
@@ -161,6 +161,15 @@ int main(void)
    assert(retro_atomic_load_acquire_size(&dev.filled) == 6);
    assert(coreaudio_write(&dev, pcm + 6, sizeof(pcm) - 6 * sizeof(float)) ==
          (ssize_t)(sizeof(pcm) - 6 * sizeof(float)));
+   /* A malformed pull between valid pulls must not advance the carrier. */
+   memset(out, 0x7f, 4);
+   list.mBuffers[0].mDataByteSize = 3;
+   ca_digital_render(0,NULL,NULL,NULL,&list,NULL,&dev);
+   assert(!out[0] && !out[1] && !out[2] && out[3] == 0x7f);
+   assert(retro_atomic_load_acquire_size(&dev.format_errors) == 1);
+   assert(dev.read_ptr == 0 && dev.digital.offset == 0);
+   assert(retro_atomic_load_acquire_size(&dev.filled) == 1536 * 6);
+   list.mBuffers[0].mDataByteSize = 100;
    memcpy(expected, dev.digital.bursts, sizeof(expected));
    assert(iec61937_probe(expected, sizeof(expected), &type, &bytes));
    assert(type == IEC61937_AC3 && bytes > 0);
