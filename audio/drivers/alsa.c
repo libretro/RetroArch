@@ -617,26 +617,33 @@ static int alsa_ac3_flush(alsa_t *alsa)
       {
          alsa->frames_written += (uint64_t)n;
          a->pending -= (unsigned)n;
-         retries = 0;
          continue;
       }
-      if (retries++ >= 3)
-         return 0;
       if (!n || n == -EAGAIN)
       {
-         if (alsa->nonblock)
+         if (alsa->nonblock || retries++ >= 3)
             return 0;
          n = snd_pcm_wait(alsa->pcm, 100);
          if (!n)
             return 0;
-         if (n > 0)
+         if (n > 0 || n == -EINTR)
             continue;
       }
-      if (n == -EINTR)
+      else if (n == -EINTR)
+      {
+         if (retries++ >= 3)
+            return 0;
          continue;
-      if ((n != -EPIPE && n != -ESTRPIPE) || snd_pcm_prepare(alsa->pcm) < 0)
+      }
+      if (n != -EPIPE && n != -ESTRPIPE)
+         return -1;
+      if (n == -EPIPE)
+         retro_atomic_fetch_add_size(&alsa->underruns, 1);
+      if (snd_pcm_prepare(alsa->pcm) < 0)
          return -1;
       a->pending = ALSA_AC3_FRAMES;
+      if (retries++ >= 3)
+         return 0;
    }
    return 1;
 }

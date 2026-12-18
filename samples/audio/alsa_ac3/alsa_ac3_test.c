@@ -9,7 +9,7 @@
 extern uint32_t test_requested_layout;
 static uint8_t carrier[IEC61937_AC3_BURST_BYTES * 2];
 static size_t received;
-static int block_once, underrun_once, plain_pcm;
+static int block_once, underruns_left, plain_pcm;
 static snd_pcm_sframes_t carrier_room;
 snd_pcm_sframes_t __wrap_snd_pcm_avail_update(snd_pcm_t *pcm)
 {
@@ -42,9 +42,9 @@ snd_pcm_sframes_t __wrap_snd_pcm_writei(snd_pcm_t *pcm, const void *buf, snd_pcm
    assert(snd_pcm_hw_params_get_channels(hw, &channels) == 0 && channels == 2);
    assert(snd_pcm_hw_params_get_rate(hw, &rate, NULL) == 0 && rate == 48000);
    assert(snd_pcm_hw_params_get_format(hw, &format) == 0 && format == SND_PCM_FORMAT_S16_LE);
-   if (underrun_once && received == 91 * 4)
+   if (underruns_left && received == 91 * 4)
    {
-      underrun_once = 0;
+      underruns_left--;
       received = 0; /* The old carrier fragment is lost on prepare. */
       return -EPIPE;
    }
@@ -130,8 +130,20 @@ int main(void)
    check_burst(decoder, carrier);
    check_burst(decoder, carrier + IEC61937_AC3_BURST_BYTES);
    received = 0;
-   underrun_once = 1;
+   underruns_left = 1;
    assert(d->write(h, input, sizeof(input)) == sizeof(input));
+   assert(received == IEC61937_AC3_BURST_BYTES);
+   check_burst(decoder, carrier);
+   assert(d->underruns(h) == 1);
+
+   /* Each prepare accepts the same short prefix before another xrun.
+    * The flush must give the writer control back with the burst retained. */
+   received = 0;
+   underruns_left = 10;
+   assert(d->write(h, input, sizeof(input)) == sizeof(input));
+   assert(underruns_left == 6 && d->underruns(h) == 5);
+   underruns_left = 0;
+   d->wait_writable(h, 24);
    assert(received == IEC61937_AC3_BURST_BYTES);
    check_burst(decoder, carrier);
    rac3_decoder_free(decoder);
