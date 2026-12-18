@@ -18827,16 +18827,26 @@ void input_driver_capture_pad(unsigned pad, bool poll,
    if (!joypad)
       return;
    {
+      const input_pad_view_t *view = NULL;
+
       if (poll && joypad->poll)
          joypad->poll();
+
+      /* Borrow only after polling. The menu keeps its readings across
+       * polls, so write them straight into the caller's storage. */
+      if (joypad->view && pad < MAX_USERS && input_snapshot_driver_checked(joypad))
+         view = joypad->view(pad);
 
       if (buttons)
       {
          /* a driver checked to answer the same either way writes them
           * all at once, where they are kept */
-         if (joypad->get_buttons && input_snapshot_driver_checked(joypad))
+         if (view || (joypad->get_buttons && input_snapshot_driver_checked(joypad)))
          {
-            joypad->get_buttons(pad, buttons);
+            if (view)
+               memcpy(buttons->data, view->buttons.data, sizeof(buttons->data));
+            else
+               joypad->get_buttons(pad, buttons);
             /* only the first @num_buttons are asked for */
             for (i = num_buttons >> 5; i < ARRAY_SIZE(buttons->data); i++)
                buttons->data[i] &= (i == (num_buttons >> 5))
@@ -18849,15 +18859,35 @@ void input_driver_capture_pad(unsigned pad, bool poll,
       }
 
       if (axes)
-         for (i = 0; i < num_axes; i++)
+      {
+         i = 0;
+         if (view)
+         {
+            i = num_axes < INPUT_PAD_VIEW_AXES ? num_axes : INPUT_PAD_VIEW_AXES;
+            memcpy(axes, view->axes, i * sizeof(*axes));
+         }
+         for (; i < num_axes; i++)
          {
             axes[i]  = joypad->axis(pad, AXIS_POS(i));
             axes[i] += joypad->axis(pad, AXIS_NEG(i));
          }
-
+      }
       if (hats)
          for (i = 0; i < num_hats; i++)
          {
+            if (view && i < INPUT_PAD_VIEW_HATS)
+            {
+               unsigned dirs = view->hats >> (4 * i);
+               if (dirs & 1)
+                  hats[i] |= HAT_UP_MASK;
+               if (dirs & 2)
+                  hats[i] |= HAT_DOWN_MASK;
+               if (dirs & 4)
+                  hats[i] |= HAT_LEFT_MASK;
+               if (dirs & 8)
+                  hats[i] |= HAT_RIGHT_MASK;
+               continue;
+            }
             if (joypad->button(pad, HAT_MAP(i, HAT_UP_MASK)))
                hats[i] |= HAT_UP_MASK;
             if (joypad->button(pad, HAT_MAP(i, HAT_DOWN_MASK)))

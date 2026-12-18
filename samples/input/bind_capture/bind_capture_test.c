@@ -487,6 +487,56 @@ static void test_last_button(void)
    CHECK(binds[0][RETRO_DEVICE_ID_JOYPAD_B].joykey == MENU_MAX_BUTTONS - 1);
 }
 
+static input_pad_view_t capture_view;
+static unsigned capture_reads;
+
+static void capture_poll(void)
+{
+   capture_view.axes[3] = -12345;
+}
+
+static const input_pad_view_t *capture_pad_view(unsigned pad)
+{
+   return pad ? NULL : &capture_view;
+}
+
+static int16_t capture_axis(unsigned pad, uint32_t axis)
+{
+   capture_reads++;
+   return axis == AXIS_POS(INPUT_PAD_VIEW_AXES) ? 765 : pad_axis(pad, axis);
+}
+
+static void test_pad_view(void)
+{
+   static input_device_driver_t checked;
+   int16_t axes[INPUT_PAD_VIEW_AXES + 1];
+   uint16_t hats[4] = { 1, 0, 0, 0 };
+   input_bits_t buttons = {0};
+
+   reset();
+   checked                        = joypad;
+   checked.ident                  = "udev";
+   checked.poll                   = capture_poll;
+   checked.view                   = capture_pad_view;
+   checked.axis                   = capture_axis;
+   input_driver_st.primary_joypad = &checked;
+   BIT256_SET(capture_view.buttons, 5);
+   BIT256_SET(capture_view.buttons, 6);
+   capture_view.hats = 0x8421;
+   input_driver_capture_pad(0, true, &buttons, 6, axes, ARRAY_SIZE(axes),
+         hats, ARRAY_SIZE(hats));
+   CHECK(buttons.data[0] == (1u << 5));
+   CHECK(axes[3] == -12345 && axes[INPUT_PAD_VIEW_AXES] == 765);
+   CHECK(capture_reads == 2);
+   CHECK(hats[0] == (1 | HAT_UP_MASK) && hats[1] == HAT_DOWN_MASK);
+   CHECK(hats[2] == HAT_LEFT_MASK && hats[3] == HAT_RIGHT_MASK);
+
+   /* The same driver can decline to lend another pad. */
+   pad_rest[1] = -789;
+   input_driver_capture_pad(1, false, NULL, 0, axes, 4, NULL, 0);
+   CHECK(axes[3] == -789 && capture_reads == 10);
+}
+
 /* A driver checked to answer get_buttons() as button() is read at
  * once, and only as far as the buttons bound go; any other is read a
  * button at a time, whatever get_buttons() it has. */
@@ -536,6 +586,7 @@ int main(void)
    test_bind_all();
    test_last_button();
    test_get_buttons();
+   test_pad_view();
    if (failures)
       return 1;
    puts("PASS bind_capture_test");
