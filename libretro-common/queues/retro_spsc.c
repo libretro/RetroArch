@@ -574,7 +574,7 @@ size_t retro_spsc_write_frames(retro_spsc_t *q, const void *data,
 static INLINE size_t spsc_copy_out(retro_spsc_t *q, void *data,
       size_t bytes, bool consume)
 {
-   size_t tail_idx, first;
+   size_t tail_idx, first, remaining;
    uint8_t *dst = (uint8_t*)data;
    /* acquire on head pairs with producer's release-store; this is
     * what makes the subsequent memcpys safe to read. */
@@ -594,16 +594,18 @@ static INLINE size_t spsc_copy_out(retro_spsc_t *q, void *data,
    if (bytes == 0)
       return 0;
 
+   remaining = bytes;
    tail_idx = tail & q->mask;
 
    first = spsc_contig(q, tail_idx);
-   if (bytes <= first)
-      memcpy(dst, q->buffer + tail_idx, bytes);
-   else
+   if (bytes > first)
    {
       spsc_copy_fragment(dst, q->buffer + tail_idx, first);
-      spsc_copy_fragment(dst + first, q->buffer, bytes - first);
+      dst += first;
+      tail_idx = 0;
+      remaining -= first;
    }
+   spsc_copy_fragment(dst, q->buffer + tail_idx, remaining);
 
    /* A peek refreshes the cached head but keeps the bytes reserved. */
    if (consume)
