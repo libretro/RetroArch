@@ -28,42 +28,51 @@
 
 #include <playlists/label_sanitization.h>
 
-#define DISC_STRINGS_LENGTH   5
-#define REGION_STRINGS_LENGTH 20
+/* Keep the literal and its comparison length together without a
+ * pointer relocation per entry. Disc markers are prefix matches. */
+struct label_exclusion
+{
+   unsigned char len;
+   char text[sizeof("(Japan, Europe)")];
+};
 
-const char *disc_strings[DISC_STRINGS_LENGTH] = {
-   "(CD",
-   "(Disc",
-   "(Disk",
-   "(Side",
-   "(Tape"
+#define LABEL_EXCLUSION(s) { sizeof(s) - 1, s }
+
+static const struct label_exclusion disc_strings[] = {
+   LABEL_EXCLUSION("(CD"),
+   LABEL_EXCLUSION("(Disc"),
+   LABEL_EXCLUSION("(Disk"),
+   LABEL_EXCLUSION("(Side"),
+   LABEL_EXCLUSION("(Tape")
 };
 
 /*
  * We'll use the standard No-Intro regions for now.
  */
-const char *region_strings[REGION_STRINGS_LENGTH] = {
-   "(Australia)", /* Don’t use with Europe */
-   "(Brazil)",
-   "(Canada)",    /* Don’t use with USA */
-   "(China)",
-   "(France)",
-   "(Germany)",
-   "(Hong Kong)",
-   "(Italy)",
-   "(Japan)",
-   "(Korea)",
-   "(Netherlands)",
-   "(Spain)",
-   "(Sweden)",
-   "(USA)",       /* Includes Canada */
-   "(World)",
-   "(Europe)",    /* Includes Australia */
-   "(Asia)",
-   "(Japan, USA)",
-   "(Japan, Europe)",
-   "(USA, Europe)"
+static const struct label_exclusion region_strings[] = {
+   LABEL_EXCLUSION("(Australia)"), /* Don’t use with Europe */
+   LABEL_EXCLUSION("(Brazil)"),
+   LABEL_EXCLUSION("(Canada)"),    /* Don’t use with USA */
+   LABEL_EXCLUSION("(China)"),
+   LABEL_EXCLUSION("(France)"),
+   LABEL_EXCLUSION("(Germany)"),
+   LABEL_EXCLUSION("(Hong Kong)"),
+   LABEL_EXCLUSION("(Italy)"),
+   LABEL_EXCLUSION("(Japan)"),
+   LABEL_EXCLUSION("(Korea)"),
+   LABEL_EXCLUSION("(Netherlands)"),
+   LABEL_EXCLUSION("(Spain)"),
+   LABEL_EXCLUSION("(Sweden)"),
+   LABEL_EXCLUSION("(USA)"),       /* Includes Canada */
+   LABEL_EXCLUSION("(World)"),
+   LABEL_EXCLUSION("(Europe)"),    /* Includes Australia */
+   LABEL_EXCLUSION("(Asia)"),
+   LABEL_EXCLUSION("(Japan, USA)"),
+   LABEL_EXCLUSION("(Japan, Europe)"),
+   LABEL_EXCLUSION("(USA, Europe)")
 };
+
+#undef LABEL_EXCLUSION
 
 /**
  * label_sanitize:
@@ -133,36 +142,36 @@ static bool right_parens_or_brackets(char *right)
    return right[0] == ')' || right[0] == ']';
 }
 
-static bool left_exclusion(char *left,
-      const char **strings, const size_t strings_count)
+static bool left_exclusion(const char *left,
+      const struct label_exclusion *strings, size_t count)
 {
-   unsigned i;
-   for (i = 0; i < (unsigned)strings_count; i++)
-   {
-      if (left && strings[i]
-            && !strncasecmp(left, strings[i], strlen(strings[i])))
+   size_t i;
+   /* All retained markers start with a parenthesis. */
+   if (*left != '(')
+      return false;
+   for (i = 0; i < count; i++)
+      if (!strncasecmp(left, strings[i].text, strings[i].len))
          return true;
-   }
    return false;
 }
 
 static bool left_parens_or_brackets_excluding_region(char *left)
 {
    return left_parens_or_brackets(left)
-      && !left_exclusion(left, region_strings, REGION_STRINGS_LENGTH);
+      && !left_exclusion(left, region_strings, ARRAY_SIZE(region_strings));
 }
 
 static bool left_parens_or_brackets_excluding_disc(char *left)
 {
    return left_parens_or_brackets(left)
-      && !left_exclusion(left, disc_strings, DISC_STRINGS_LENGTH);
+      && !left_exclusion(left, disc_strings, ARRAY_SIZE(disc_strings));
 }
 
 static bool left_parens_or_brackets_excluding_region_or_disc(char *left)
 {
    return left_parens_or_brackets(left)
-      && !left_exclusion(left, region_strings, REGION_STRINGS_LENGTH)
-      && !left_exclusion(left, disc_strings, DISC_STRINGS_LENGTH);
+      && !left_exclusion(left, region_strings, ARRAY_SIZE(region_strings))
+      && !left_exclusion(left, disc_strings, ARRAY_SIZE(disc_strings));
 }
 
 size_t label_remove_parens(char *label)
