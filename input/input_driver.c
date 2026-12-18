@@ -22198,6 +22198,12 @@ static void input_keyboard_event_now_act(bool down, unsigned code,
       if ((mod & (RETROKMOD_META | RETROKMOD_CTRL | RETROKMOD_ALT)) == RETROKMOD_CTRL)
 #endif
       {
+         if (code == RETROK_a && !input_osk_native_active())
+         {
+            line->select_all = line->size != 0;
+            input_st->osk_textbox_focus = true;
+            return;
+         }
          if ((code == RETROK_c || code == RETROK_v) && !input_osk_native_active())
          {
             input_keyboard_line_clipboard(input_st, code == RETROK_v);
