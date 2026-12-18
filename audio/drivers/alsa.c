@@ -524,15 +524,40 @@ static size_t alsa_ac3_input_frames(size_t carrier_room)
    return carrier_room - carrier_room % ALSA_AC3_FRAMES + ALSA_AC3_FRAMES;
 }
 
-static bool alsa_ac3_init(alsa_t *alsa, const char *device, unsigned latency,
+static bool alsa_ac3_open_carrier(alsa_t *alsa, const char *name, unsigned rate,
+      unsigned latency, snd_pcm_uframes_t *period)
+{
+   alsa_ac3_t *a = alsa->ac3;
+   if (snd_pcm_open(&alsa->pcm, name, SND_PCM_STREAM_PLAYBACK, SND_PCM_NONBLOCK
+          | SND_PCM_NO_AUTO_RESAMPLE | SND_PCM_NO_AUTO_CHANNELS | SND_PCM_NO_AUTO_FORMAT) < 0 ||
+       snd_pcm_set_params(alsa->pcm, SND_PCM_FORMAT_S16_LE, SND_PCM_ACCESS_RW_INTERLEAVED,
+          2, rate, 0, (latency < 64 ? 64 : latency) * 1000) < 0 ||
+       snd_pcm_get_params(alsa->pcm, &a->capacity, period) < 0 || a->capacity < ALSA_AC3_FRAMES)
+      return false;
+   {
+      snd_pcm_sw_params_t *sw;
+      snd_pcm_sw_params_alloca(&sw);
+      if (snd_pcm_sw_params_current(alsa->pcm, sw) < 0 ||
+          snd_pcm_sw_params_set_start_threshold(alsa->pcm, sw, ALSA_AC3_FRAMES) < 0 ||
+          snd_pcm_sw_params(alsa->pcm, sw) < 0)
+      {
+         return false;
+      }
+   }
+   return true;
+}
+
+static bool alsa_ac3_init(alsa_t *alsa, const char *device, unsigned rate, unsigned latency,
       unsigned *new_rate)
 {
    char name[256];
    uint32_t layout = alsa->requested_layout;
-   unsigned channels;
+   unsigned channels, kbps;
    snd_pcm_uframes_t period;
    alsa_ac3_t *a;
-   if (!alsa_ac3_device(device, name, sizeof(name)))
+   if (rate != 32000 && rate != 44100)
+      rate = 48000;
+   if (!alsa_ac3_device(device, rate, name, sizeof(name)))
    {
       RARCH_ERR("[ALSA AC-3] Select an iec958, spdif or hdmi playback device.\n");
       return false;
@@ -547,43 +572,44 @@ static bool alsa_ac3_init(alsa_t *alsa, const char *device, unsigned latency,
       return false;
    alsa->ac3 = a;
    a->stride = channels * sizeof(float);
-   /* Quad's rear pair occupies the same two input slots as AC-3 Ls/Rs. */
-   a->encoder = rac3_encoder_new(48000, layout == AUDIO_LAYOUT_QUAD
-         ? AUDIO_LAYOUT_STEREO | AUDIO_SPEAKER_SIDE_LEFT | AUDIO_SPEAKER_SIDE_RIGHT
-         : layout, channels >= 5 ? 640 : channels >= 3 ? 448 : 256);
-   if (!a->encoder || rac3_encoder_frame_bytes(a->encoder) > ALSA_AC3_SCRATCH_BYTES ||
-       latency > UINT_MAX / 1000 ||
-       snd_pcm_open(&alsa->pcm, name, SND_PCM_STREAM_PLAYBACK, SND_PCM_NONBLOCK
-          | SND_PCM_NO_AUTO_RESAMPLE | SND_PCM_NO_AUTO_CHANNELS | SND_PCM_NO_AUTO_FORMAT) < 0 ||
-       snd_pcm_set_params(alsa->pcm, SND_PCM_FORMAT_S16_LE, SND_PCM_ACCESS_RW_INTERLEAVED,
-          2, 48000, 0, (latency < 64 ? 64 : latency) * 1000) < 0 ||
-       snd_pcm_get_params(alsa->pcm, &a->capacity, &period) < 0 || a->capacity < ALSA_AC3_FRAMES)
-   {
-      RARCH_ERR("[ALSA AC-3] Could not configure %s for the 48 kHz digital carrier.\n", name);
+   if (latency > UINT_MAX / 1000)
       return false;
-   }
+   if (!alsa_ac3_open_carrier(alsa, name, rate, latency, &period))
    {
-      snd_pcm_sw_params_t *sw;
-      snd_pcm_sw_params_alloca(&sw);
-      if (snd_pcm_sw_params_current(alsa->pcm, sw) < 0 ||
-          snd_pcm_sw_params_set_start_threshold(alsa->pcm, sw, ALSA_AC3_FRAMES) < 0 ||
-          snd_pcm_sw_params(alsa->pcm, sw) < 0)
-      {
-         return false;
-      }
+      if (rate == 48000)
+         goto carrier_error;
+      RARCH_LOG("[ALSA AC-3] %s refused %u Hz; trying 48000 Hz.\n", name, rate);
+      if (alsa->pcm)
+         snd_pcm_close(alsa->pcm);
+      alsa->pcm = NULL;
+      rate = 48000;
+      if (!alsa_ac3_device(device, rate, name, sizeof(name)) ||
+          !alsa_ac3_open_carrier(alsa, name, rate, latency, &period))
+         goto carrier_error;
    }
+   /* At 32 kHz a 640 kbit/s frame exceeds the burst-tail scratch. */
+   kbps = channels >= 5 && rate != 32000 ? 640 : channels >= 3 ? 448 : 256;
+   a->encoder = rac3_encoder_new(rate, layout == AUDIO_LAYOUT_QUAD
+         ? AUDIO_LAYOUT_STEREO | AUDIO_SPEAKER_SIDE_LEFT | AUDIO_SPEAKER_SIDE_RIGHT
+         : layout, kbps);
+   if (!a->encoder || rac3_encoder_frame_bytes(a->encoder) > ALSA_AC3_SCRATCH_BYTES)
+      return false;
    retro_atomic_int_init(&a->buffered, 0);
    if (new_rate)
-      *new_rate = 48000;
+      *new_rate = rate;
    alsa->stream_info.channels = channels;
    alsa->stream_info.layout = layout;
    alsa->stream_info.has_float = true;
-   alsa->stream_info.rate = 48000;
+   alsa->stream_info.rate = rate;
    alsa->stream_info.frame_bits = a->stride * 8;
    alsa->stream_info.period_frames = period;
    alsa->stream_info.buffer_frames = a->capacity;
    alsa->stream_info.buffer_size = alsa_ac3_input_frames(a->capacity) * a->stride;
    return true;
+
+carrier_error:
+   RARCH_ERR("[ALSA AC-3] Could not configure %s for the %u Hz carrier.\n", name, rate);
+   return false;
 }
 
 /* Return positive once the whole burst is queued, zero under backpressure.
@@ -774,7 +800,7 @@ static void *alsa_init(const char *device, unsigned rate, unsigned latency,
    if (device && !strncmp(device, "ac3:", 4))
    {
 #ifdef HAVE_RAC3
-      if (alsa_ac3_init(alsa, device + 4, latency, new_rate))
+      if (alsa_ac3_init(alsa, device + 4, rate, latency, new_rate))
          return alsa;
 #else
       RARCH_ERR("[ALSA] AC-3 encoding is unavailable in this build.\n");

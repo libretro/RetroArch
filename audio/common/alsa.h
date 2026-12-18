@@ -69,7 +69,7 @@ int alsa_init_pcm(snd_pcm_t **pcm,
 void alsa_free_pcm(snd_pcm_t *pcm);
 void *alsa_device_list_new(void *data);
 #ifdef HAVE_RAC3
-bool alsa_ac3_device(const char *device, char *out, size_t cap);
+bool alsa_ac3_device(const char *device, unsigned rate, char *out, size_t cap);
 #endif
 struct string_list *alsa_device_list_type_new(const char* type);
 void alsa_device_list_free(void *data, void *array_list_data);

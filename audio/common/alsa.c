@@ -577,7 +577,7 @@ error:
 #ifdef HAVE_RAC3
 /* Only digital aliases accept the IEC958 channel status arguments.
  * The selector may supply a card and device, never another PCM chain. */
-bool alsa_ac3_device(const char *device, char *out, size_t cap)
+bool alsa_ac3_device(const char *device, unsigned rate, char *out, size_t cap)
 {
    const char *args;
    size_t base;
@@ -594,8 +594,10 @@ bool alsa_ac3_device(const char *device, char *out, size_t cap)
             "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_-,=")
             != strlen(args + 1) || strstr(args, "AES")))
       return false;
-   n = snprintf(out, cap, "%s%sAES0=0x06,AES3=0x02", device,
-         *args ? (args[1] ? "," : "") : ":");
+   n = snprintf(out, cap, "%s%sAES0=0x06,AES3=0x%02x", device,
+         *args ? (args[1] ? "," : "") : ":",
+         (unsigned)(rate == 44100 ? IEC958_AES3_CON_FS_44100 :
+                    rate == 32000 ? IEC958_AES3_CON_FS_32000 : IEC958_AES3_CON_FS_48000));
    return n >= 0 && (size_t)n < cap;
 }
 
@@ -635,7 +637,7 @@ struct string_list *alsa_device_list_type_new(const char* type)
             if (*name && string_is_equal(type, "Output"))
             {
                char device[256];
-               if (alsa_ac3_device(name, device, sizeof(device)))
+               if (alsa_ac3_device(name, 48000, device, sizeof(device)))
                {
                   /* The validated carrier name includes longer AES arguments. */
                   snprintf(device, sizeof(device), "ac3:%s", name);

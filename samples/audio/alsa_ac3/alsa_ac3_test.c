@@ -65,6 +65,8 @@ snd_pcm_sframes_t __wrap_snd_pcm_avail_update(snd_pcm_t *pcm)
 }
 
 static const char *expected_carrier;
+static unsigned expected_rate = 48000;
+static int refuse_44100;
 int __real_snd_pcm_open(snd_pcm_t **, const char *, snd_pcm_stream_t, int);
 int __wrap_snd_pcm_open(snd_pcm_t **pcm, const char *name, snd_pcm_stream_t stream, int mode)
 {
@@ -72,6 +74,11 @@ int __wrap_snd_pcm_open(snd_pcm_t **pcm, const char *name, snd_pcm_stream_t stre
    {
       assert(!strcmp(name, "null"));
       return __real_snd_pcm_open(pcm, name, stream, mode);
+   }
+   if (refuse_44100 && strstr(name, "AES3=0x00"))
+   {
+      refuse_44100 = 0;
+      return -EINVAL;
    }
    assert(expected_carrier && !strcmp(name, expected_carrier));
    return __real_snd_pcm_open(pcm, "null", stream, mode);
@@ -88,7 +95,7 @@ snd_pcm_sframes_t __wrap_snd_pcm_writei(snd_pcm_t *pcm, const void *buf, snd_pcm
    snd_pcm_hw_params_alloca(&hw);
    assert(snd_pcm_hw_params_current(pcm, hw) == 0);
    assert(snd_pcm_hw_params_get_channels(hw, &channels) == 0 && channels == 2);
-   assert(snd_pcm_hw_params_get_rate(hw, &rate, NULL) == 0 && rate == 48000);
+   assert(snd_pcm_hw_params_get_rate(hw, &rate, NULL) == 0 && rate == expected_rate);
    assert(snd_pcm_hw_params_get_format(hw, &format) == 0 && format == SND_PCM_FORMAT_S16_LE);
    if (underruns_left && received == 91 * 4)
    {
@@ -122,8 +129,8 @@ static void check_burst(rac3_decoder_t *decoder, const uint8_t *burst, unsigned 
    for (i = 8 + n; i < IEC61937_AC3_BURST_BYTES; i++)
       assert(burst[i] == 0);
    assert(rac3_parse_frame_info(frame, n, &info) == RAC3_OK);
-   assert(info.sample_rate == 48000 && info.channels == channels && info.lfe == (channels == 6));
-   assert(info.bitrate == (channels == 6 ? 640000u : channels == 4 ? 448000u : 256000u) && rac3_frame_crc_ok(frame, n));
+   assert(info.sample_rate == expected_rate && info.channels == channels && info.lfe == (channels == 6));
+   assert(info.bitrate == (channels == 6 && expected_rate != 32000 ? 640000u : channels >= 4 ? 448000u : 256000u) && rac3_frame_crc_ok(frame, n));
    assert(rac3_decode_frame(decoder, frame, n, NULL, &info) == 1536);
 }
 
@@ -162,6 +169,7 @@ int main(void)
       assert(h && rate == 48000);
       d->free(h);
       expected_carrier = "hdmi:CARD=test,DEV=0,AES0=0x06,AES3=0x02";
+      refuse_44100 = 1;
       h = d->init(list->elems[2].data, 44100, 64, &rate);
       d->device_list_free(NULL, list);
       list = alsa_device_list_type_new("Input");
@@ -250,6 +258,23 @@ int main(void)
       assert(received == IEC61937_AC3_BURST_BYTES);
       rac3_decoder_reset(decoder);
       check_burst(decoder, carrier, i);
+      d->free(h);
+   }
+   for (i = 0; i < 2; i++)
+   {
+      expected_rate = i ? 44100 : 32000;
+      expected_carrier = i ? "hdmi:CARD=test,DEV=0,AES0=0x06,AES3=0x00"
+                           : "hdmi:CARD=test,DEV=0,AES0=0x06,AES3=0x03";
+      test_requested_layout = AUDIO_LAYOUT_5POINT1;
+      h = d->init("ac3:hdmi:CARD=test,DEV=0", expected_rate, 64, &rate);
+      assert(h && rate == expected_rate);
+      received = 0;
+      assert(d->write(h, input, sizeof(input)) == sizeof(input));
+      assert(d->write(h, input, sizeof(input)) == sizeof(input));
+      assert(received == sizeof(carrier));
+      rac3_decoder_reset(decoder);
+      check_burst(decoder, carrier, 6);
+      check_burst(decoder, carrier + IEC61937_AC3_BURST_BYTES, 6);
       d->free(h);
    }
    rac3_decoder_free(decoder);
