@@ -264,7 +264,7 @@ jobs:
 
       - name: Fullscreen window transitions retain movie pixels and seeking
         run: |
-          for driver in rgui materialui xmb ozone; do
+          for driver in rgui materialui xmb ozone pix16; do
             for threaded in '' --threaded; do
               xvfb-run -a python3 samples/menu/rgui_media/run.py --c89 --window-toggle --video-driver gl --driver "$driver" $threaded samples/menu/rgui_media/window-toggle.webm
             done

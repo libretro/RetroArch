@@ -47,6 +47,15 @@ static void render(struct menu_state *menu_st)
       menu_media_controls_frame(&((pix16_t*)menu_st->userdata)->media);
    if (config_get_ptr()->bools.audio_enable) audio_driver_menu_sample(false);
 }
+
+static bool media_current_target(struct menu_state *menu_st,
+      gfx_media_target_t *target)
+{
+   pix16_t *pix = (pix16_t*)menu_st->userdata;
+   *target = pix->media.controls.target;
+   return target->user && target->state;
+}
+
 #include "framebuffer_test.h"
 #include "pointer_test.h"
 #include "keyboard_hotkeys_test.h"
@@ -225,6 +234,13 @@ int main(int argc, char **argv)
    CHECK("real media reaches pix16", ready(menu_st));
    if (failures) goto done;
    CHECK("shared controls own the session", image || pix->media.controls.target.user == &pix->media_image);
+   if (getenv("MEDIA_TEST_WINDOW_TOGGLE"))
+   {
+      CHECK("window fullscreen toggles retain seeking and updating pixels",
+            native_gpu && media_native_window_toggle(menu_st, render,
+               media_current_target));
+      goto done;
+   }
    if (getenv("MEDIA_TEST_HW_DECODE"))
    {
       gfx_surface_t *surface = (gfx_surface_t*)pix->media_image.anim_surface;
