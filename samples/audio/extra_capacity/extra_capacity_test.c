@@ -1224,22 +1224,26 @@ static void check_71_to_quad(void)
    CHECK(native[6] == src[14] && native[7] == src[15]);
 }
 
-static void check_quad_borrow(void)
+static void check_extra_borrow(uint32_t layout, unsigned ch)
 {
    static audio_driver_state_t st;
    struct audio_record_source core = {0};
    audio_stage_upmix_src_t u;
-   int16_t pcm[] = { 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12 };
+   int16_t pcm[24];
    int16_t fronts[] = { -1, -2, -3, -4, -5, -6 };
-   int16_t packed[6] = {0}, out[8];
-   float src[12], packed_f[6] = {0}, out_f[8];
+   int16_t packed[18] = {0}, out[16], ref[16];
+   float src[24], packed_f[18] = {0}, out_f[16], ref_f[16];
    unsigned i, mode;
-   for (i = 0; i < 12; i++)
-      src[i] = pcm[i] / 16.0f;
-   st.out_channels = core.channels = 4;
-   st.out_layout = core.layout = AUDIO_LAYOUT_QUAD;
-   st.extra.positions = AUDIO_LAYOUT_QUAD & ~AUDIO_LAYOUT_STEREO;
-   st.extra.channels = 2;
+   for (i = 0; i < 24; i++)
+   {
+      pcm[i] = i + 1;
+      src[i] = pcm[i] / 32.0f;
+   }
+   memset(&st, 0, sizeof(st));
+   st.out_channels = core.channels = ch;
+   st.out_layout = core.layout = layout;
+   st.extra.positions = layout & ~AUDIO_LAYOUT_STEREO;
+   st.extra.channels = ch - 2;
    st.extra.in_frames = st.extra.cap_out = core.frames = 3;
    st.extra.in_i = packed;
    st.extra.in_f = packed_f;
@@ -1249,24 +1253,36 @@ static void check_quad_borrow(void)
    u.merge = true;
    for (mode = 0; mode < 3; mode++)
    {
+      audio_upmix_t reference;
+      audio_upmix_init(&st.upmix, layout, 48000);
+      reference = st.upmix;
       if (mode) AUDIO_FLAGS_SET(&st, AUDIO_FLAG_USE_FLOAT);
       core.floating = st.extra.is_float = mode == 2;
       core.data = core.floating ? (const void*)src : (const void*)pcm;
       st.extra.pending = true;
       audio_driver_extra_resample(&st, 1, 3, true);
-      CHECK(core.borrow_quad_rears);
-      for (i = 0; i < 6; i++)
+      CHECK(core.borrow_extras);
+      for (i = 0; i < 18; i++)
          CHECK(!packed[i] && !packed_f[i]);
       if (mode)
          audio_stage_upmix_f32(&st, out_f, 1, 2, &u);
       else
          audio_stage_upmix_s16(&st, out, 1, 2, &u);
-      for (i = 0; i < 8; i++)
+      if (ch > 4)
       {
-         unsigned front = 2 + (i / 4) * 2 + i % 2;
-         int16_t sample = i % 4 < 2 ? fronts[front] : pcm[4 + i];
          if (mode)
-            CHECK(out_f[i] == (mode == 2 && i % 4 >= 2 ? src[4 + i] : sample / 32768.0f));
+            audio_upmix_process_s16_to_float(&reference, ref_f, fronts + 2, 2);
+         else
+            audio_upmix_process_s16(&reference, ref, fronts + 2, 2);
+         CHECK(st.upmix.lfe_state == reference.lfe_state);
+         CHECK(st.upmix.lfe_state_q30 == reference.lfe_state_q30);
+      }
+      for (i = 0; i < 2 * ch; i++)
+      {
+         unsigned front = 2 + (i / ch) * 2 + i % 2;
+         int16_t sample = i % ch < 2 ? fronts[front] : pcm[ch + i];
+         if (mode)
+            CHECK(out_f[i] == (mode == 2 && i % ch >= 2 ? src[ch + i] : sample / 32768.0f));
          else
             CHECK(out[i] == sample);
       }
@@ -1532,7 +1548,7 @@ static void check_narrow_surround(void)
       convert_float_to_s16(converted, extras, 3 * (ch - 2));
       CHECK(audio_upmix_init(&st.upmix, layouts[i], 48000));
       reference = st.upmix;
-      audio_upmix_discrete_s16(&reference, expected, front, converted, 3);
+      audio_upmix_discrete_s16(&reference, expected, front, converted, ch - 2, 3);
       audio_stage_narrow_surround(&st, actual, 0, 2, &u);
       audio_stage_narrow_surround(&st, actual + 2 * ch, 2, 1, &u);
       CHECK(!memcmp(actual, expected, 3 * ch * sizeof(*actual)));
@@ -1550,7 +1566,10 @@ int main(void)
    check_mapped_headphone_spans();
    check_virtual_surround_input();
    check_discrete_stages();
-   check_quad_borrow();
+   check_extra_borrow(AUDIO_LAYOUT_QUAD, 4);
+   check_extra_borrow(AUDIO_LAYOUT_5POINT1, 6);
+   check_extra_borrow(AUDIO_LAYOUT_5POINT1_SURROUND, 6);
+   check_extra_borrow(AUDIO_LAYOUT_7POINT1, 8);
    check_quad_stages();
    check_71_to_quad();
    check_51_to_quad();

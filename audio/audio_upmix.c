@@ -1266,7 +1266,7 @@ static INLINE int64_t upmix_advance_bass(int32_t center, int64_t state, int64_t 
 }
 
 static INLINE void audio_upmix_integer_output(audio_upmix_t *up, int16_t *out,
-      const int16_t *in, const int16_t *extras, const float *float51, size_t frames)
+      const int16_t *in, const int16_t *extras, const float *float51, unsigned stride, size_t frames)
 {
    size_t i;
    int64_t lfe = up->lfe_state_q30;   /* the state: an int16 in Q30 */
@@ -1312,10 +1312,9 @@ static INLINE void audio_upmix_integer_output(audio_upmix_t *up, int16_t *out,
       if (extras)
       {
          if (ch == 6)
-            memcpy(out + 2, extras, 4 * sizeof(*out));
+            memcpy(out + 2, extras + i * stride, 4 * sizeof(*out));
          else
-            memcpy(out + 2, extras, 6 * sizeof(*out));
-         extras += ch - 2;
+            memcpy(out + 2, extras + i * stride, 6 * sizeof(*out));
          out += ch;
          continue;
       }
@@ -1330,13 +1329,13 @@ static INLINE void audio_upmix_integer_output(audio_upmix_t *up, int16_t *out,
 
 void audio_upmix_process_s16(audio_upmix_t *up, int16_t *out, const int16_t *in, size_t frames)
 {
-   audio_upmix_integer_output(up, out, in, NULL, NULL, frames);
+   audio_upmix_integer_output(up, out, in, NULL, NULL, 0, frames);
 }
 
 void audio_upmix_discrete_s16(audio_upmix_t *up, int16_t *out,
-      const int16_t *in, const int16_t *extras, size_t frames)
+      const int16_t *in, const int16_t *extras, unsigned stride, size_t frames)
 {
-   audio_upmix_integer_output(up, out, in, extras, NULL, frames);
+   audio_upmix_integer_output(up, out, in, extras, NULL, stride, frames);
 }
 
 #ifdef __SSE2__
@@ -1404,13 +1403,13 @@ void audio_upmix_narrow_surround(audio_upmix_t *up, int16_t *out,
    else if (up->channels == 8)
       audio_upmix_narrow_71(up, out, in, extras, frames);
    else
-      audio_upmix_integer_output(up, out, in, NULL, extras, frames);
+      audio_upmix_integer_output(up, out, in, NULL, extras, 0, frames);
 }
 #endif
 
 static INLINE void audio_upmix_float_output(audio_upmix_t *up, float *out,
       const float *in, const int16_t *pcm, const float *extras,
-      const int16_t *extra_pcm, size_t frames)
+      const int16_t *extra_pcm, unsigned stride, size_t frames)
 {
    size_t i;
    float  lfe   = up->lfe_state;
@@ -1444,17 +1443,16 @@ static INLINE void audio_upmix_float_output(audio_upmix_t *up, float *out,
       {
          unsigned k;
          for (k = 2; k < ch; k++)
-            out[k] = *extra_pcm++ * (1.0f / 32768.0f);
+            out[k] = extra_pcm[i * stride + k - 2] * (1.0f / 32768.0f);
          out += ch;
          continue;
       }
       if (extras)
       {
          if (ch == 6)
-            memcpy(out + 2, extras, 4 * sizeof(*out));
+            memcpy(out + 2, extras + i * stride, 4 * sizeof(*out));
          else
-            memcpy(out + 2, extras, 6 * sizeof(*out));
-         extras += ch - 2;
+            memcpy(out + 2, extras + i * stride, 6 * sizeof(*out));
          out += ch;
          continue;
       }
@@ -1469,18 +1467,18 @@ static INLINE void audio_upmix_float_output(audio_upmix_t *up, float *out,
 
 void audio_upmix_process(audio_upmix_t *up, float *out, const float *in, size_t frames)
 {
-   audio_upmix_float_output(up, out, in, NULL, NULL, NULL, frames);
+   audio_upmix_float_output(up, out, in, NULL, NULL, NULL, 0, frames);
 }
 
 void audio_upmix_discrete_f32(audio_upmix_t *up, float *out,
       const float *in, const int16_t *pcm, const float *extras,
-      const int16_t *extra_pcm, size_t frames)
+      const int16_t *extra_pcm, unsigned stride, size_t frames)
 {
-   audio_upmix_float_output(up, out, in, pcm, extras, extra_pcm, frames);
+   audio_upmix_float_output(up, out, in, pcm, extras, extra_pcm, stride, frames);
 }
 
 void audio_upmix_process_s16_to_float(audio_upmix_t *up, float *out,
       const int16_t *in, size_t frames)
 {
-   audio_upmix_float_output(up, out, NULL, in, NULL, NULL, frames);
+   audio_upmix_float_output(up, out, NULL, in, NULL, NULL, 0, frames);
 }

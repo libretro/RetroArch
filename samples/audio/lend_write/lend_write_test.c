@@ -364,7 +364,7 @@ static void borrowed_quad_commit_case(void)
    audio_driver_retain_output(&st, front, 3, written);
    st.record_source = NULL;
    memset(input, 0, sizeof(input));
-   if (!core.borrow_quad_rears || written != 9 || memcmp(captured, expected, 9) ||
+   if (!core.borrow_extras || written != 9 || memcmp(captured, expected, 9) ||
        st.pipe_pending != (const uint8_t*)owned + 9 ||
        st.pipe_pending_bytes != sizeof(expected) - 9 ||
        memcmp(st.pipe_pending, (const uint8_t*)expected + 9, sizeof(expected) - 9))

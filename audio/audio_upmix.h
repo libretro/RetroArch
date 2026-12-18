@@ -158,19 +158,19 @@ typedef struct audio_upmix
 /* Refuses a layout audio_layout_supported() does not, leaving stereo. */
 bool audio_upmix_init(audio_upmix_t *up, uint32_t layout, unsigned rate);
 
-/* For complete 5.1 or 7.1 input, extras supplies every channel after
- * FL/FR in device order. Keep the low-pass current for stereo fallback. */
 #ifdef __SSE2__
 /* Complete quad, 5.1 or 7.1 with integer fronts and float extras. */
 void audio_upmix_narrow_surround(audio_upmix_t *up, int16_t *out,
       const int16_t *in, const float *extras, size_t frames);
 #endif
+/* Complete 5.1 or 7.1 extras start after FL/FR in device order.
+ * Stride counts samples between successive extra frames. */
 void audio_upmix_discrete_s16(audio_upmix_t *up, int16_t *out,
-      const int16_t *in, const int16_t *extras, size_t frames);
+      const int16_t *in, const int16_t *extras, unsigned stride, size_t frames);
 /* Supply one of in/pcm for the fronts and one of extras/extra_pcm. */
 void audio_upmix_discrete_f32(audio_upmix_t *up, float *out,
       const float *in, const int16_t *pcm, const float *extras,
-      const int16_t *extra_pcm, size_t frames);
+      const int16_t *extra_pcm, unsigned stride, size_t frames);
 
 /* frames of interleaved stereo in, frames * channels floats out.
  * out must not overlap in. With stereo this is a copy. */
