@@ -697,36 +697,45 @@ static int check_gain_kernel(size_t (*kernel)(int16_t *, const int16_t *,
 }
 #endif
 
-#ifdef AUDIO_MIX_HAVE_AVX_TARGET
-static int check_pcm_avx(void)
+/* Use exactly representable inputs and gains so fused and separate
+ * multiply-adds have the same reference. Leave guards on both sides. */
+static int check_float_mix(const char *name,
+      void (*volume)(float *, const float *, float, size_t),
+      void (*widen)(float *, const int16_t *, float, size_t))
 {
+   static const float gains[] = { 1.0f, 0.0f, -0.75f, 1.5f };
    int16_t pcm[132];
-   float out[132];
-   unsigned i, n;
-   if (!(cpu_features_get() & RETRO_SIMD_AVX))
-      return 0;
+   float in[132], out[132];
+   unsigned i, n, g;
    for (i = 0; i < 132; i++)
-      pcm[i] = (int16_t)((int)(i * 991 % 65536) - 32768);
-   for (n = 0; n <= 130; n++)
    {
-      for (i = 0; i < 132; i++)
-         out[i] = 0.25f;
-      audio_mix_s16_to_float_AVX(out + 1, pcm + 1, -0.75f / 32768.0f, n);
-      for (i = 0; i < 132; i++)
+      pcm[i] = (int16_t)((int)(i * 991 % 65536) - 32768);
+      in[i] = pcm[i] / 32768.0f;
+   }
+   for (g = 0; g < sizeof(gains) / sizeof(gains[0]); g++)
+      for (n = 0; n <= 130; n++)
       {
-         float expected = 0.25f;
-         if (i && i <= n)
-            expected += pcm[i] * (-0.75f / 32768.0f);
-         if (out[i] != expected)
+         for (i = 0; i < 132; i++)
+            out[i] = 0.25f;
+         if (volume)
+            volume(out + 1, in + 1, gains[g], n);
+         else
+            widen(out + 1, pcm + 1, gains[g] / 32768.0f, n);
+         for (i = 0; i < 132; i++)
          {
-            printf("FAIL AVX PCM mix at length %u sample %u\n", n, i);
-            return 1;
+            float expected = 0.25f;
+            if (i && i <= n)
+               expected += in[i] * gains[g];
+            if (out[i] != expected)
+            {
+               printf("FAIL %s gain %g length %u sample %u\n",
+                     name, gains[g], n, i);
+               return 1;
+            }
          }
       }
-   }
    return 0;
 }
-#endif
 
 static int check_pcm_source(void)
 {
@@ -844,8 +853,24 @@ int main(void)
 #endif
 #endif
 #endif
+   fails += check_float_mix("baseline volume", audio_mix_volume, NULL);
 #ifdef AUDIO_MIX_HAVE_AVX_TARGET
-   fails += check_pcm_avx();
+   if (cpu_features_get() & RETRO_SIMD_AVX)
+   {
+      fails += check_float_mix("AVX volume", audio_mix_volume_AVX, NULL);
+      fails += check_float_mix("AVX PCM", NULL, audio_mix_s16_to_float_AVX);
+   }
+#ifdef AUDIO_MIX_HAVE_AVX2_TARGET
+   if (cpu_features_get() & RETRO_SIMD_AVX2)
+      fails += check_float_mix("AVX2 PCM", NULL, audio_mix_s16_to_float_AVX2);
+#ifdef AUDIO_MIX_HAVE_AVX512_GAIN
+   if (cpu_features_get() & RETRO_SIMD_AVX512)
+   {
+      fails += check_float_mix("AVX512 volume", audio_mix_volume_AVX512, NULL);
+      fails += check_float_mix("AVX512 PCM", NULL, audio_mix_s16_to_float_AVX512);
+   }
+#endif
+#endif
 #endif
 
    current_case = "mix over audio";
