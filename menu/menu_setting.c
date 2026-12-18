@@ -245,7 +245,7 @@ void win32_menubar_rebuild(void);
    config_string(a, b, c, d, e, f, g, h, i, j, k, l)
 
 #define CONFIG_STRING_ALT(a, b, c, d, e, f, g, h, i, j, k, l) \
-   config_string_alt(a, b, c, d, e, f, g, h, i, j, k, l)
+   config_string_alt(a, b, c, d, e, f, g, h, i, j, k, l, true)
 
 #define CONFIG_FLOAT(a, b, c, d, e, f, g, h, i, j, k, l) \
    config_float(a, b, c, d, e, f, g, h, i, j, k, l)
@@ -836,7 +836,22 @@ static int setting_string_action_start_generic(rarch_setting_t *setting)
  * typed is read as an entry or a macro, and the row then shows it as
  * it is kept - or what it was, if what was typed did not read. An
  * empty line takes that number out. */
-#define MENU_ENTRY_ROWS 16
+/* Keep the labels inline to avoid pointer relocations. Only the
+ * associated text buffers are editable. */
+#define ENTRY_LABELS(n) \
+   { { "input_combo_" #n, "input_macro_" #n }, { "Combination " #n, "Macro " #n } }
+static const struct
+{
+   char name[2][sizeof("input_combo_16")];
+   char description[2][sizeof("Combination 16")];
+} menu_entry_labels[] = {
+   ENTRY_LABELS(1),  ENTRY_LABELS(2),  ENTRY_LABELS(3),  ENTRY_LABELS(4),
+   ENTRY_LABELS(5),  ENTRY_LABELS(6),  ENTRY_LABELS(7),  ENTRY_LABELS(8),
+   ENTRY_LABELS(9),  ENTRY_LABELS(10), ENTRY_LABELS(11), ENTRY_LABELS(12),
+   ENTRY_LABELS(13), ENTRY_LABELS(14), ENTRY_LABELS(15), ENTRY_LABELS(16)
+};
+#undef ENTRY_LABELS
+#define MENU_ENTRY_ROWS ARRAY_SIZE(menu_entry_labels)
 static char menu_entry_text[MENU_ENTRY_ROWS][256];
 static char menu_macro_text[MENU_ENTRY_ROWS][512];
 
@@ -3019,21 +3034,23 @@ static void config_string_alt(
       rarch_setting_t **list,
       rarch_setting_info_t *list_info,
       char *s, size_t len,
-      char *label,
+      const char *label,
       const char* shortname,
       const char *default_value,
       rarch_setting_group_info_t *group_info,
       rarch_setting_group_info_t *subgroup_info,
       const char *parent_group,
-      change_handler_t change_handler, change_handler_t read_handler)
+      change_handler_t change_handler, change_handler_t read_handler,
+      bool copy_labels)
 {
-   struct setting_labels labels;
+   struct setting_labels labels = { label, shortname, 0 };
    /* Capacity check lives here now instead of inlined at every
     * call site - the wrappers below are plain calls. */
    if (!SETTINGS_LIST_APPEND(list, list_info))
       return;
 
-   labels = setting_copy_labels(label, shortname);
+   if (copy_labels)
+      labels = setting_copy_labels(label, shortname);
    (*list)[list_info->index++] = setting_string_setting(ST_STRING,
          labels.name, labels.description,
          s, (unsigned)len,
@@ -19820,21 +19837,18 @@ static void settings_build_input_hotkey(
          /* entries and macros, a row a number: see menu_entry_text */
          for (i = 0; i < MENU_ENTRY_ROWS; i++)
          {
-            char name[32];
-            char shortname[48];
             unsigned k;
             for (k = 0; k < 2; k++)
             {
-               snprintf(name, sizeof(name), k ? "input_macro_%u" : "input_combo_%u", i + 1);
-               snprintf(shortname, sizeof(shortname), k ? "Macro %u" : "Combination %u", i + 1);
-               CONFIG_STRING_ALT(
+               config_string_alt(
                      list, list_info,
                      k ? menu_macro_text[i] : menu_entry_text[i],
                      k ? sizeof(menu_macro_text[i]) : sizeof(menu_entry_text[i]),
-                     name, shortname, "",
+                     menu_entry_labels[i].name[k],
+                     menu_entry_labels[i].description[k], "",
                      &group_info, &subgroup_info, parent_group,
                      k ? setting_macro_text_change : setting_entry_text_change,
-                     NULL);
+                     NULL, false);
                (*list)[list_info->index - 1].index_offset = i + 1;
                (*list)[list_info->index - 1].ui_type      = ST_UI_TYPE_STRING_LINE_EDIT;
                SETTINGS_DATA_LIST_CURRENT_ADD_FLAGS(list, list_info, SD_FLAG_ALLOW_INPUT);
