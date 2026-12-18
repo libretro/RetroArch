@@ -9862,6 +9862,12 @@ static void audio_driver_pipe_map(void *dst, const void *src, size_t frames,
       audio_driver_pipe_widen_stereo(dst, src, frames, pc, input_float, output_float);
       return;
    }
+#ifdef __SSE2__
+   if (pc == AUDIO_PIPE_CANON_CHANNELS && !input_float && output_float &&
+         audio_upmix_widen_canonical((float*)dst, (const int16_t*)src,
+               frames, channels, layout))
+      return;
+#endif
    if (pc == AUDIO_PIPE_CANON_CHANNELS && input_float == output_float &&
          audio_driver_pipe_widen_prefix(dst,
             src, frames, channels, layout, input_float))

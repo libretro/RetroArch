@@ -1352,6 +1352,65 @@ void audio_upmix_discrete_s16(audio_upmix_t *up, int16_t *out,
 }
 
 #ifdef __SSE2__
+static INLINE bool upmix_canonical_layout(unsigned channels, uint32_t layout)
+{
+   return (channels == 4 && layout == AUDIO_LAYOUT_QUAD) ||
+         (channels == 6 && (layout == AUDIO_LAYOUT_5POINT1 ||
+                            layout == AUDIO_LAYOUT_5POINT1_SURROUND)) ||
+         (channels == 8 && layout == AUDIO_LAYOUT_7POINT1);
+}
+
+bool audio_upmix_widen_canonical(float *out, const int16_t *in,
+      size_t frames, unsigned channels, uint32_t layout)
+{
+   const __m128 zero = _mm_setzero_ps();
+   const __m128 scale = _mm_set1_ps(1.0f / 2147483648.0f);
+   size_t f;
+   if (!upmix_canonical_layout(channels, layout))
+      return false;
+   for (f = 0; f < frames; f++, in += channels, out += AUDIO_PIPE_CANON_CHANNELS)
+   {
+      /* Shift signed PCM into the high half of each lane before scaling. */
+      __m128i pcm = _mm_loadl_epi64((const __m128i*)in);
+      __m128 first = _mm_mul_ps(scale, _mm_cvtepi32_ps(
+               _mm_unpacklo_epi16(_mm_setzero_si128(), pcm)));
+      __m128 back, side = zero;
+      if (channels == 4)
+      {
+         back = _mm_movehl_ps(zero, first);
+         first = _mm_movelh_ps(first, zero);
+      }
+      else
+      {
+         if (channels == 8)
+            pcm = _mm_loadl_epi64((const __m128i*)(in + 4));
+         else
+         {
+            int32_t pair;
+            memcpy(&pair, in + 4, sizeof(pair));
+            pcm = _mm_cvtsi32_si128(pair);
+         }
+         back = _mm_mul_ps(scale, _mm_cvtepi32_ps(
+                  _mm_unpacklo_epi16(_mm_setzero_si128(), pcm)));
+         if (channels == 8)
+         {
+            side = _mm_movehl_ps(zero, back);
+            back = _mm_movelh_ps(back, zero);
+         }
+         else if (layout == AUDIO_LAYOUT_5POINT1_SURROUND)
+         {
+            side = back;
+            back = zero;
+         }
+      }
+      _mm_storeu_ps(out, first);
+      _mm_storeu_ps(out + 4, back);
+      out[8] = 0.0f;
+      _mm_storel_epi64((__m128i*)(out + 9), _mm_castps_si128(side));
+   }
+   return true;
+}
+
 /* Each canonical frame holds eight low slots, an unused back-centre
  * slot, then the side pair. The input is packed in speaker order. */
 bool audio_upmix_narrow_canonical(int16_t *out, const float *in,
@@ -1359,10 +1418,7 @@ bool audio_upmix_narrow_canonical(int16_t *out, const float *in,
 {
    const __m128i zero = _mm_setzero_si128();
    size_t f;
-   if (!((channels == 4 && layout == AUDIO_LAYOUT_QUAD) ||
-         (channels == 6 && (layout == AUDIO_LAYOUT_5POINT1 ||
-                            layout == AUDIO_LAYOUT_5POINT1_SURROUND)) ||
-         (channels == 8 && layout == AUDIO_LAYOUT_7POINT1)))
+   if (!upmix_canonical_layout(channels, layout))
       return false;
    for (f = 0; f < frames; f++, in += channels, out += AUDIO_PIPE_CANON_CHANNELS)
    {

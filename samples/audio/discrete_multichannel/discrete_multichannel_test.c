@@ -1955,6 +1955,56 @@ static void pending_lifecycle_case(bool floating)
    config_get_ptr()->bools.audio_sync = sync;
 }
 
+static void canonical_widen_case(void)
+{
+   static const unsigned layouts[] = { AUDIO_LAYOUT_QUAD, AUDIO_LAYOUT_5POINT1,
+      AUDIO_LAYOUT_5POINT1_SURROUND, AUDIO_LAYOUT_7POINT1 };
+   static const int16_t values[] = { INT16_MIN, INT16_MAX, -1, 0, 1, -32767, 12345 };
+   static audio_driver_state_t st;
+   int16_t input[3 * 8 + 1];
+   float output[2 * AUDIO_PIPE_CANON_CHANNELS];
+   unsigned l, round, i;
+   st.pipe_channels = AUDIO_PIPE_CANON_CHANNELS;
+   st.pipe_float = true;
+   st.pipe_frame_bytes = AUDIO_PIPE_CANON_CHANNELS * sizeof(float);
+   if (!retro_spsc_init(&st.pipe_ring, 128))
+   {
+      CHECK(false, "canonical float ring allocation");
+      return;
+   }
+   for (l = 0; l < sizeof(layouts) / sizeof(layouts[0]); l++)
+   {
+      unsigned slots[8], channels = 0;
+      for (i = 0; i < AUDIO_PIPE_CANON_CHANNELS; i++)
+         if (layouts[l] & (1u << i))
+            slots[channels++] = i;
+      for (round = 0; round < 32; round++)
+      {
+         unsigned f;
+         for (i = 0; i < 3 * channels; i++)
+            input[1 + i] = values[(i + round) % (sizeof(values) / sizeof(values[0]))];
+         CHECK(audio_driver_pipe_write_mapped(&st, input + 1, 3, channels,
+                  layouts[l], slots, false) == sizeof(output), "canonical float write length");
+         CHECK(retro_spsc_read_avail(&st.pipe_ring) == sizeof(output),
+               "canonical float partial frame");
+         CHECK(retro_spsc_read(&st.pipe_ring, output, sizeof(output)) == sizeof(output),
+               "canonical float ring drain");
+         for (f = 0; f < 2; f++)
+         {
+            unsigned c = 0;
+            for (i = 0; i < AUDIO_PIPE_CANON_CHANNELS; i++)
+            {
+               float expected = layouts[l] & (1u << i)
+                     ? input[1 + f * channels + c++] / 32768.0f : 0.0f;
+               CHECK(output[f * AUDIO_PIPE_CANON_CHANNELS + i] == expected,
+                     "canonical float sample or padding changed");
+            }
+         }
+      }
+   }
+   retro_spsc_free(&st.pipe_ring);
+}
+
 static void canonical_narrow_case(void)
 {
    static const unsigned layouts[] = { AUDIO_LAYOUT_QUAD, AUDIO_LAYOUT_5POINT1,
@@ -3455,6 +3505,7 @@ int main(void)
    RUN("suspended", suspended_multichannel_case(false, true));
    RUN("suspended", suspended_multichannel_case(true, false));
    RUN("suspended", suspended_multichannel_case(false, false));
+   RUN("prefix", canonical_widen_case());
    RUN("prefix", canonical_narrow_case());
    RUN("prefix", canonical_prefix_case());
    RUN("pending", pending_lifecycle_case(false));

@@ -164,8 +164,10 @@ typedef struct audio_upmix
 bool audio_upmix_init(audio_upmix_t *up, uint32_t layout, unsigned rate);
 
 #ifdef __SSE2__
-/* Write packed surround input directly to canonical PCM ring frames.
+/* Write packed surround input directly to canonical ring frames.
  * Unsupported layouts return false without touching the destination. */
+bool audio_upmix_widen_canonical(float *out, const int16_t *in,
+      size_t frames, unsigned channels, uint32_t layout);
 bool audio_upmix_narrow_canonical(int16_t *out, const float *in,
       size_t frames, unsigned channels, uint32_t layout);
 
