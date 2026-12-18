@@ -38,7 +38,6 @@
 #include "libretrodb.h"
 #include "rmsgpack_dom.h"
 #include "rmsgpack.h"
-#include "bintree.h"
 #include "query.h"
 #include "libretrodb.h"
 
@@ -54,12 +53,6 @@
 #ifndef LIBRETRODB_WINDOW_SIZE
 #define LIBRETRODB_WINDOW_SIZE (64 * 1024)
 #endif
-
-struct node_iter_ctx
-{
-   libretrodb_t *db;
-   libretrodb_index_t *idx;
-};
 
 struct libretrodb
 {
@@ -346,6 +339,7 @@ error:
    return -1;
 }
 
+/* A missing index (-1) may be appended. A failed walk (-2) may not. */
 static int libretrodb_find_index(libretrodb_t *db, const char *index_name,
       libretrodb_index_t *idx)
 {
@@ -354,9 +348,10 @@ static int libretrodb_find_index(libretrodb_t *db, const char *index_name,
    if (db->first_index_offset == 0)
       return -1;
 
-   intfstream_seek(db->fd,
-                   (ssize_t)db->first_index_offset,
-                   RETRO_VFS_SEEK_POSITION_START);
+   if (db->first_index_offset > INT64_MAX ||
+         intfstream_seek(db->fd, (int64_t)db->first_index_offset,
+               RETRO_VFS_SEEK_POSITION_START) < 0)
+      return -2;
 
    while (!intfstream_eof(db->fd))
    {
@@ -369,11 +364,10 @@ static int libretrodb_find_index(libretrodb_t *db, const char *index_name,
             "count",    RDF_UINT,   &idx->count,
                                     NULL) < 0)
       {
-        printf("Invalid index header\n");
-        break;
+         return -2;
       }
 
-      if (strncmp(index_name, idx->name, strlen(idx->name)) == 0)
+      if (strcmp(index_name, idx->name) == 0)
          return 0;
 
       /* idx->next is a file-supplied relative seek.  Zero re-reads
@@ -381,11 +375,11 @@ static int libretrodb_find_index(libretrodb_t *db, const char *index_name,
        * seeks backwards, so intfstream_eof() is never reached and
        * the lookup hangs.  Require forward progress. */
       if (idx->next == 0 || idx->next > (uint64_t)INT64_MAX)
-         break;
+         return -2;
 
-      if (intfstream_seek(db->fd, (ssize_t)idx->next,
+      if (intfstream_seek(db->fd, (int64_t)idx->next,
             RETRO_VFS_SEEK_POSITION_CURRENT) < 0)
-         break;
+         return -2;
    }
 
    return -1;
@@ -1095,153 +1089,125 @@ int libretrodb_cursor_open(libretrodb_t *db,
    return 0;
 }
 
-/* bintree stores values by pointer and does not own them, so the
- * key buffers handed to bintree_insert() have to be released here.
- * They were not, leaking (key_size + 8) bytes per indexed record -
- * 240 KB for a 20000-record index. */
-static int node_free_iter(void *value, void *ctx)
+/* Each temporary entry carries key_size - 1 so qsort needs no global
+ * comparator state. Strip that byte before writing the index. */
+static int index_compare(const void *a, const void *b)
 {
-   (void)ctx;
-   free(value);
-   return 0;
-}
-
-static int node_iter(void *value, void *ctx)
-{
-   struct node_iter_ctx *nictx = (struct node_iter_ctx*)ctx;
-
-   if (intfstream_write(nictx->db->fd, value,
-                        (ssize_t)(nictx->idx->key_size + sizeof(uint64_t))) > 0)
-      return 0;
-
-   return -1;
-}
-
-static int node_compare(const void *a, const void *b, void *ctx)
-{
-   return memcmp(a, b, *(uint8_t *)ctx);
+   const uint8_t *key = (const uint8_t*)a;
+   return memcmp(key + 1, (const uint8_t*)b + 1, key[0] + 1);
 }
 
 int libretrodb_create_index(libretrodb_t *db,
       const char *name, const char *field_name)
 {
-   struct node_iter_ctx nictx;
-   struct rmsgpack_dom_value key;
+   struct rmsgpack_dom_value key, item;
+   libretrodb_cursor_t cur = {0};
+   uint8_t *entries = NULL;
+   size_t count = 0, capacity = 0, width = 0, stride = 0, i;
+   int64_t start;
+   int rval = -1;
+   bool sorted = true;
    libretrodb_index_t idx;
-   struct rmsgpack_dom_value item;
-   libretrodb_cursor_t cur          = {0};
-   struct rmsgpack_dom_value *field = NULL;
-   void *buff                       = NULL;
-   uint64_t *buff_u64               = NULL;
-   uint8_t field_size               = 0;
-   uint64_t item_loc                = intfstream_tell(db->fd);
-   bintree_t *tree;
-   uint64_t item_count              = 0;
-   int rval                         = -1;
 
-   if (libretrodb_find_index(db, name, &idx) >= 0)
-     return 1;
-   if (!db->can_write)
-     return -1;
-
-   tree = bintree_new(node_compare, &field_size);
-
-   item.type                        = RDT_NULL;
-
-   if (!tree || (libretrodb_cursor_open(db, &cur, NULL) != 0))
-      goto clean;
-
-   key.type                         = RDT_STRING;
-   key.val.string.len               = (uint32_t)strlen(field_name);
-   key.val.string.buff              = (char *)field_name;   /* We know we aren't going to change it */
-
-   while (libretrodb_cursor_read_item(&cur, &item) == 0)
+   if (!name || !*name || strlen(name) >= sizeof(idx.name) || !field_name)
+      return -1;
+   switch (libretrodb_find_index(db, name, &idx))
    {
-      /* Only map keys are supported */
+      case 0:
+         return 1;
+      case -1:
+         break;
+      default:
+         return -1;
+   }
+   if (!db->can_write || !db->first_index_offset ||
+         libretrodb_cursor_open(db, &cur, NULL) != 0)
+      return -1;
+
+   key.type            = RDT_STRING;
+   key.val.string.len  = (uint32_t)strlen(field_name);
+   key.val.string.buff = (char*)field_name;
+   item.type           = RDT_NULL;
+
+   for (;;)
+   {
+      struct rmsgpack_dom_value *field;
+      uint8_t *entry;
+      int64_t pos = intfstream_tell(cur.fd);
+      if (pos < 0)
+         goto clean;
+      if (libretrodb_cursor_read_item(&cur, &item) != 0)
+         break;
       if (item.type != RDT_MAP)
          goto clean;
-
-      /* Field not found in item?  The free at the end of the loop is
-       * skipped by this continue, so do it here. */
-      if (!(field = rmsgpack_dom_value_map_value(&item, &key)))
+      field = rmsgpack_dom_value_map_value(&item, &key);
+      if (field)
       {
-         rmsgpack_dom_value_free(&item);
-         item.type = RDT_NULL;
-         item_loc  = intfstream_tell(cur.fd);
-         continue;
+         if (field->type != RDT_BINARY || !field->val.binary.len ||
+               field->val.binary.len > LIBRETRODB_MAX_KEY_SIZE ||
+               (width && width != field->val.binary.len))
+            goto clean;
+         width  = field->val.binary.len;
+         stride = 1 + width + sizeof(uint64_t);
+         if (count == capacity)
+         {
+            size_t next = capacity ? capacity * 2 : 32;
+            uint8_t *grown;
+            if (next <= capacity || next > SIZE_MAX / stride ||
+                  !(grown = (uint8_t*)realloc(entries, next * stride)))
+               goto clean;
+            entries = grown;
+            capacity = next;
+         }
+         entry = entries + count * stride;
+         entry[0] = (uint8_t)(width - 1);
+         memcpy(entry + 1, field->val.binary.buff, width);
+         memcpy(entry + 1 + width, &pos, sizeof(pos));
+         if (sorted && count && index_compare(entry - stride, entry) >= 0)
+            sorted = false;
+         count++;
       }
-
-      /* Field is not binary? */
-      if (field->type != RDT_BINARY)
-         goto clean;
-
-      /* Field is empty? */
-      if (field->val.binary.len == 0)
-         goto clean;
-
-      if (field_size == 0)
-         field_size = field->val.binary.len;
-      /* Field is not of correct size */
-      else if (field->val.binary.len != field_size)
-         goto clean;
-
-      if (!(buff = malloc(field_size + sizeof(uint64_t))))
-         goto clean;
-
-      memcpy(buff, field->val.binary.buff, field_size);
-
-      buff_u64 = (uint64_t *)((uint8_t *)buff + field_size);
-
-      memcpy(buff_u64, &item_loc, sizeof(uint64_t));
-
-      /* Value is not unique? */
-      if (bintree_insert(tree, tree->root, buff) != 0)
-      {
-         rmsgpack_dom_value_print(field);
-         goto clean;
-      }
-      item_count++;
-      buff     = NULL;
       rmsgpack_dom_value_free(&item);
-      item_loc = intfstream_tell(cur.fd);
+   }
+   if (!cur.eof || !count)
+      goto clean;
+
+   if (!sorted)
+      qsort(entries, count, stride, index_compare);
+   for (i = 0; i < count; i++)
+   {
+      uint8_t *entry = entries + i * stride;
+      uint8_t *dst   = entries + i * (stride - 1);
+      if (!sorted && i && !memcmp(dst - (stride - 1), entry + 1, width))
+         goto clean;
+      memmove(dst, entry + 1, stride - 1);
+   }
+
+   if (intfstream_seek(db->fd, 0, RETRO_VFS_SEEK_POSITION_END) < 0 ||
+         (start = intfstream_tell(db->fd)) < 0)
+      goto clean;
+   idx.next = count * (stride - 1);
+   if (rmsgpack_write_map_header(db->fd, 4) < 0 ||
+         rmsgpack_write_string(db->fd, "name", 4) < 0 ||
+         rmsgpack_write_string(db->fd, name, (uint32_t)strlen(name)) < 0 ||
+         rmsgpack_write_string(db->fd, "key_size", 8) < 0 ||
+         rmsgpack_write_uint(db->fd, width) < 0 ||
+         rmsgpack_write_string(db->fd, "next", 4) < 0 ||
+         rmsgpack_write_uint(db->fd, idx.next) < 0 ||
+         rmsgpack_write_string(db->fd, "count", 5) < 0 ||
+         rmsgpack_write_uint(db->fd, count) < 0 ||
+         !libretrodb_write_all(db->fd, entries, (size_t)idx.next) ||
+         intfstream_flush(db->fd) != 0)
+   {
+      /* Best effort on filesystems that support truncation. */
+      intfstream_truncate(db->fd, (uint64_t)start);
+      goto clean;
    }
    rval = 0;
-
-   intfstream_seek(db->fd, 0, RETRO_VFS_SEEK_POSITION_END);
-
-   strlcpy(idx.name, name, sizeof(idx.name));
-
-   idx.key_size = field_size;
-   idx.next     = item_count * (field_size + sizeof(uint64_t));
-   idx.count    = item_count;
-   /* Write index header */
-   rmsgpack_write_map_header(db->fd, 4);
-   rmsgpack_write_string(db->fd, "name", STRLEN_CONST("name"));
-   rmsgpack_write_string(db->fd, idx.name, (uint32_t)strlen(idx.name));
-   rmsgpack_write_string(db->fd, "key_size", (uint32_t)STRLEN_CONST("key_size"));
-   rmsgpack_write_uint  (db->fd, idx.key_size);
-   rmsgpack_write_string(db->fd, "next", STRLEN_CONST("next"));
-   rmsgpack_write_uint  (db->fd, idx.next);
-   rmsgpack_write_string(db->fd, "count", STRLEN_CONST("count"));
-   rmsgpack_write_uint  (db->fd, idx.count);
-
-   nictx.db     = db;
-   nictx.idx    = &idx;
-   bintree_iterate(tree->root, node_iter, &nictx);
-
-   intfstream_flush(db->fd);
 clean:
    rmsgpack_dom_value_free(&item);
-   if (buff)
-      free(buff);
-   if (cur.is_valid)
-      libretrodb_cursor_close(&cur);
-   if (tree && tree->root)
-   {
-      bintree_iterate(tree->root, node_free_iter, NULL);
-      bintree_free(tree->root);
-   }
-   free(tree);
+   free(entries);
+   libretrodb_cursor_close(&cur);
    return rval;
 }
 

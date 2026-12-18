@@ -73,6 +73,7 @@
 #include <stdint.h>
 
 #include <streams/file_stream.h>
+#include <vfs/vfs_implementation.h>
 #include "../../libretrodb.h"
 #include "../../rmsgpack_dom.h"
 #include "../../query.h"
@@ -751,31 +752,42 @@ static void case_query_slices(const char *dir)
    libretrodb_free(db);
 }
 
-/* Build an index over a database with unique keys, then look an
- * entry up through it.  This is the only path that reaches
- * bintree_insert() and binsearch(), and until now nothing exercised
- * the two together. */
+static unsigned index_writes;
+static int64_t RETRO_CALLCONV index_piece(struct retro_vfs_file_handle *f,
+      const void *data, uint64_t len)
+{
+   if (++index_writes == 11)
+      return 0;
+   return retro_vfs_file_write_impl((libretro_vfs_implementation_file*)f,
+         data, len > 31 ? 31 : len);
+}
+
+/* Build from descending keys. Fail after a partial payload, retry
+ * with short writes and verify both a middle and the first record. */
 static void case_index_round_trip(const char *dir)
 {
    char   path[512];
    buf_t  body, meta;
    int    i;
    const int records = 600;
+   struct retro_vfs_interface v = {0};
+   struct retro_vfs_interface_info info = {FILESTREAM_REQUIRED_VFS_VERSION, &v};
    libretrodb_t *db;
 
    memset(&body, 0, sizeof(body));
    memset(&meta, 0, sizeof(meta));
 
-   for (i = 0; i < records; i++)
+   for (i = records - 1; i >= 0; i--)
    {
       char name[32];
       uint8_t crc[4];
       sprintf(name, "G%05d", i);
       crc[0] = (uint8_t)(i >> 24); crc[1] = (uint8_t)(i >> 16);
       crc[2] = (uint8_t)(i >> 8);  crc[3] = (uint8_t)i;
-      bfixmap(&body, 2);
+      bfixmap(&body, 3);
       bfixstr(&body, "name"); bfixstr(&body, name);
       bfixstr(&body, "crc");  bbin(&body, crc, 4);
+      bfixstr(&body, "dup");  bbin(&body, crc, 1);
    }
    bnil(&body);
    meta_count(&meta, 1);
@@ -792,8 +804,16 @@ static void case_index_round_trip(const char *dir)
       libretrodb_free(db);
       return;
     }
+   v.write = index_piece;
+   filestream_vfs_init(&info);
+   check(libretrodb_create_index(db, "dup", "dup") < 0 && !index_writes,
+         "duplicate keys", "rejected before appending");
+   check(libretrodb_create_index(db, "crc", "crc") < 0 && index_writes == 11,
+         "index write failure", "stalled after partial payload");
    check(libretrodb_create_index(db, "crc", "crc") == 0,
          "index creation", "built over unique keys");
+   info.iface = NULL;
+   filestream_vfs_init(&info);
    libretrodb_close(db);
    libretrodb_free(db);
 
@@ -831,6 +851,13 @@ static void case_index_round_trip(const char *dir)
       }
       check(ok, "index lookup", ok ? "resolved to the right record"
                                    : "wrong or missing record");
+      key[2] = (uint8_t)(599 >> 8);
+      key[3] = (uint8_t)599;
+      ok = libretrodb_find_entry(db, "crc", key, &out) == 0;
+      check(ok && out.type == RDT_MAP && out.val.map.len == 3,
+            "first indexed record", "cursor starts after database header");
+      if (ok)
+         rmsgpack_dom_value_free(&out);
       libretrodb_close(db);
    }
    else
