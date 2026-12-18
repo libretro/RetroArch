@@ -1932,13 +1932,24 @@ static INLINE unsigned audio_driver_51_to_71_pair(unsigned ch, unsigned och,
    return 0;
 }
 
+static bool audio_driver_direct_headphone_extras(const audio_driver_state_t *st)
+{
+   unsigned ch = st->extra.channels;
+   uint32_t pos = st->extra.positions;
+   return audio_driver_extra_prefix(ch, 6, pos, AUDIO_LAYOUT_5POINT1) != 0 ||
+         audio_driver_is_71_to_51(ch, 6, pos, AUDIO_LAYOUT_5POINT1);
+}
+
 static INLINE bool audio_driver_can_borrow_extras(const audio_driver_state_t *st,
       bool floating, bool int16_path)
 {
+   if (floating && int16_path)
+      return false;
+   /* Headphones mix in float before the final device conversion. */
+   if (st->virtualize && st->out_channels <= 2)
+      return audio_driver_direct_headphone_extras(st);
    if (floating)
    {
-      if (int16_path)
-         return false;
       if (!(AUDIO_FLAGS_GET(st) & AUDIO_FLAG_USE_FLOAT))
       {
 #ifdef __SSE2__
@@ -5437,18 +5448,10 @@ static const float *audio_stage_upmix_f32_s16(audio_driver_state_t *audio_st,
    return wide;
 }
 
-static bool audio_driver_direct_headphone_extras(const audio_driver_state_t *st)
+static INLINE float audio_driver_headphone_extra(const struct audio_surround_view *v,
+      size_t i)
 {
-   unsigned ch = st->extra.channels;
-   uint32_t pos = st->extra.positions;
-   return audio_driver_extra_prefix(ch, 6, pos, AUDIO_LAYOUT_5POINT1) != 0 ||
-         audio_driver_is_71_to_51(ch, 6, pos, AUDIO_LAYOUT_5POINT1);
-}
-
-static INLINE float audio_driver_headphone_extra(const audio_driver_state_t *st, size_t i)
-{
-   return st->extra.read_int16 ? st->extra.read_i[i] * (1.0f / 32768.0f)
-         : st->extra.read_f[i];
+   return v->pcm ? v->pcm[i] * (1.0f / 32768.0f) : v->samples[i];
 }
 
 /* Only layouts requiring remapping need temporary virtual speakers.
@@ -5475,12 +5478,19 @@ static void audio_driver_render_ears(audio_driver_state_t *st, float *out,
 {
    audio_binaural_t *b = &st->binaural;
    unsigned extras = u->merge ? st->extra.channels : 0;
+   struct audio_surround_view vsrc = {0};
    size_t f;
    float bass = st->upmix.lfe_state;
    if (u->merge && !audio_driver_direct_headphone_extras(st))
    {
       audio_driver_render_mapped_ears(st, out, first, n, u);
       return;
+   }
+   if (extras)
+   {
+      vsrc = audio_driver_surround_view(st);
+      if (!st->extra.read_int16)
+         vsrc.pcm = NULL;
    }
    for (f = 0; f < n; f++)
    {
@@ -5499,14 +5509,18 @@ static void audio_driver_render_ears(audio_driver_state_t *st, float *out,
       }
       if (extras)
       {
-         size_t base = (first + f) * extras;
-         unsigned start = extras == 2 ? 4 : 2;
-         for (k = start; k < 6; k++)
-            b->delay[k][at] = audio_driver_headphone_extra(st, base + k - start);
+         size_t base = (first + f) * vsrc.stride;
+         unsigned rear = extras == 6 ? 2 : vsrc.last;
+         for (k = 0; k < 2; k++)
+         {
+            if (extras >= 4)
+               b->delay[2 + k][at] = audio_driver_headphone_extra(&vsrc, base + k);
+            b->delay[4 + k][at] = audio_driver_headphone_extra(&vsrc, base + rear + k);
+         }
          /* Fold sides after advancing the filter from the original fronts. */
          if (extras == 6)
             for (k = 0; k < 2; k++)
-               b->delay[k][at] += audio_driver_headphone_extra(st, base + 4 + k) * 0.70710678f;
+               b->delay[k][at] += audio_driver_headphone_extra(&vsrc, base + vsrc.last + k) * 0.70710678f;
       }
       else
       {

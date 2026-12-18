@@ -1561,11 +1561,13 @@ static void check_borrowed_surround_remap(void)
    static const unsigned from[] = { AUDIO_LAYOUT_7POINT1, AUDIO_LAYOUT_7POINT1,
       AUDIO_LAYOUT_7POINT1, AUDIO_LAYOUT_5POINT1, AUDIO_LAYOUT_5POINT1_SURROUND,
       AUDIO_LAYOUT_5POINT1, AUDIO_LAYOUT_5POINT1_SURROUND,
-      AUDIO_LAYOUT_QUAD, AUDIO_LAYOUT_QUAD, AUDIO_LAYOUT_QUAD };
+      AUDIO_LAYOUT_QUAD, AUDIO_LAYOUT_QUAD, AUDIO_LAYOUT_QUAD,
+      AUDIO_LAYOUT_QUAD, AUDIO_LAYOUT_5POINT1, AUDIO_LAYOUT_5POINT1_SURROUND, AUDIO_LAYOUT_7POINT1 };
    static const unsigned to[] = { AUDIO_LAYOUT_5POINT1, AUDIO_LAYOUT_5POINT1_SURROUND,
       AUDIO_LAYOUT_QUAD, AUDIO_LAYOUT_QUAD, AUDIO_LAYOUT_QUAD,
       AUDIO_LAYOUT_7POINT1, AUDIO_LAYOUT_7POINT1,
-      AUDIO_LAYOUT_5POINT1, AUDIO_LAYOUT_5POINT1_SURROUND, AUDIO_LAYOUT_7POINT1 };
+      AUDIO_LAYOUT_5POINT1, AUDIO_LAYOUT_5POINT1_SURROUND, AUDIO_LAYOUT_7POINT1,
+      AUDIO_LAYOUT_STEREO, AUDIO_LAYOUT_STEREO, AUDIO_LAYOUT_STEREO, AUDIO_LAYOUT_STEREO };
    unsigned mode, i;
    for (i = 0; i < ARRAY_SIZE(pcm); i++)
    {
@@ -1593,6 +1595,7 @@ static void check_borrowed_surround_remap(void)
       st.resampler = &sinc_resampler;
       st.resampler_quality = RESAMPLER_QUALITY_NORMAL;
       st.src_ratio_orig = 2;
+      st.virtualize = och == 2;
       st.out_channels = ref.out_channels = och;
       st.out_layout = ref.out_layout = to[route];
       if (float_device)
@@ -1600,7 +1603,7 @@ static void check_borrowed_surround_remap(void)
       CHECK(audio_driver_render_extras(&st, &span, input, 7, 7, width,
             from[route], floating, packed));
       audio_driver_extra_resample(&st, 1, 7, true);
-      CHECK(span.borrow_extras == (!floating || float_device));
+      CHECK(span.borrow_extras == (!floating || float_device || st.virtualize));
       ref.extra.channels = ch;
       ref.extra.positions = from[route] & ~AUDIO_LAYOUT_STEREO;
       ref.extra.read_i = compact_i;
@@ -1616,7 +1619,24 @@ static void check_borrowed_surround_remap(void)
          compact_i[i] = pcm[pos];
          compact_f[i] = samples[pos];
       }
-      if (!floating && !float_device)
+      if (st.virtualize)
+      {
+         audio_stage_upmix_src_t u;
+         u.in = input;
+         u.merge = true;
+         u.floating = floating;
+         CHECK(audio_upmix_init(&st.upmix, AUDIO_LAYOUT_5POINT1, 48000));
+         CHECK(audio_upmix_init(&ref.upmix, AUDIO_LAYOUT_5POINT1, 48000));
+         CHECK(audio_binaural_init(&st.binaural, AUDIO_LAYOUT_5POINT1, 48000));
+         CHECK(audio_binaural_init(&ref.binaural, AUDIO_LAYOUT_5POINT1, 48000));
+         audio_driver_render_ears(&ref, expected_f, 1, 6, &u);
+         audio_driver_render_ears(&st, actual_f, 1, 2, &u);
+         audio_driver_render_ears(&st, actual_f + 4, 3, 4, &u);
+         CHECK(!memcmp(actual_f, expected_f, sizeof(actual_f)));
+         CHECK(!memcmp(st.binaural.delay, ref.binaural.delay, sizeof(st.binaural.delay)));
+         CHECK(st.upmix.lfe_state == ref.upmix.lfe_state);
+      }
+      else if (!floating && !float_device)
       {
          audio_driver_extra_merge_s16(&ref, expected_i, 1, 6);
          audio_driver_extra_merge_s16(&st, actual_i, 1, 2);
