@@ -2734,6 +2734,37 @@ static const char *action_ok_video_screen_shader_row_list(void)
    return NULL;
 }
 
+int menu_load_core_path(const char *action_path)
+{
+   int ret = 0;
+   content_ctx_info_t content_info;
+
+   if (task_content_session_load_pending())
+      return 0;
+
+   content_info.argc        = 0;
+   content_info.argv        = NULL;
+   content_info.args        = NULL;
+   content_info.environ_get = NULL;
+
+   if (!task_push_load_new_core(
+            action_path, NULL,
+            &content_info,
+            CORE_TYPE_PLAIN,
+            NULL, NULL))
+   {
+#ifdef HAVE_CORE_LOAD_CHECK
+      /* Held back for its check: loads after it, or asks */
+      task_content_park_core_load(action_path);
+#endif
+#ifndef HAVE_DYNAMIC
+      ret = -1;
+#endif
+   }
+   menu_entries_flush_stack(NULL, MENU_SETTINGS);
+   return ret;
+}
+
 static int generic_action_ok(const char *path,
       const char *label, unsigned type, size_t idx, size_t entry_idx,
       unsigned id, enum msg_hash_enums flush_id)
@@ -2804,35 +2835,7 @@ static int generic_action_ok(const char *path,
          }
          break;
       case ACTION_OK_LOAD_CORE:
-         {
-            content_ctx_info_t content_info;
-
-            if (task_content_session_load_pending())
-               return 0;
-
-            content_info.argc        = 0;
-            content_info.argv        = NULL;
-            content_info.args        = NULL;
-            content_info.environ_get = NULL;
-
-            flush_type = MENU_SETTINGS;
-
-            if (!task_push_load_new_core(
-                     action_path, NULL,
-                     &content_info,
-                     CORE_TYPE_PLAIN,
-                     NULL, NULL))
-            {
-#ifdef HAVE_CORE_LOAD_CHECK
-               /* Held back for its check: loads after it, or asks */
-               task_content_park_core_load(action_path);
-#endif
-#ifndef HAVE_DYNAMIC
-               ret = -1;
-#endif
-            }
-         }
-         break;
+         return menu_load_core_path(action_path);
       case ACTION_OK_LOAD_CONFIG_FILE:
 #ifdef HAVE_CONFIGFILE
          {

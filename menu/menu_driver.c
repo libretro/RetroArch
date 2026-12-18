@@ -10512,6 +10512,34 @@ static VIDEO_NOINLINE void menu_driver_frame_work(struct menu_state *menu_st,
       menu_driver_mark_pressed_pads(menu_st, p_disp, current_time);
 }
 
+static void menu_dispatch_entry_drop(struct menu_state *menu, const struct menu_file_drop *drop)
+{
+   file_list_t *list;
+   struct menu_drop_row row;
+   if (drop->x < 0 || drop->y < 0 || !menu->driver_ctx || !menu->driver_ctx->environ_cb)
+   {
+      menu_entry_drop(menu->selection_ptr, &drop->files);
+      return;
+   }
+   if (!menu->entries.list || menu_input_dialog_get_display_kb())
+      return;
+   list = MENU_LIST_GET_SELECTION(menu->entries.list, 0);
+   row.x = drop->x;
+   row.y = drop->y;
+   for (row.index = 0; list && row.index < list->size; row.index++)
+   {
+      menu_file_list_cbs_t *cbs = (menu_file_list_cbs_t*)list->list[row.index].actiondata;
+      if (!cbs || !cbs->action_drop)
+         continue;
+      row.node = list->list[row.index].userdata;
+      if (menu->driver_ctx->environ_cb(MENU_ENVIRON_DROP_HIT_ENTRY, &row, menu->userdata) == 0)
+      {
+         menu_entry_drop(row.index, &drop->files);
+         return;
+      }
+   }
+}
+
 bool menu_driver_iterate(
       struct menu_state *menu_st,
       gfx_display_t *p_disp,
@@ -10543,7 +10571,7 @@ bool menu_driver_iterate(
                || !menu_st->driver_ctx->environ_cb
                || menu_st->driver_ctx->environ_cb(MENU_ENVIRON_DROP_THUMBNAIL,
                      drop, menu_st->userdata) != 0)
-            menu_entry_drop(menu_st->selection_ptr, &drop->files);
+            menu_dispatch_entry_drop(menu_st, drop);
          string_list_free(&drop->files);
       }
    }

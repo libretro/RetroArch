@@ -4624,6 +4624,20 @@ static int xmb_environ(enum menu_environ_cb type, void *data, void *userdata)
 
    switch (type)
    {
+      case MENU_ENVIRON_DROP_HIT_ENTRY:
+         {
+            const struct menu_drop_row *row = (const struct menu_drop_row*)data;
+            size_t selection = menu_state_get_ptr()->selection_ptr;
+            float y = xmb_item_y(xmb, (int)row->index, selection) + xmb->margins_screen_top;
+            float half = xmb->icon_spacing_vertical * 0.5f
+                  * (row->index == selection ? xmb->active_item_factor : 1.0f);
+            xmb_action_bar_t bar;
+            xmb_action_bar_layout(xmb, xmb->last_dims, &bar);
+            return !xmb->context_active && !xmb->show_fullscreen_thumbnails && !xmb->show_screensaver
+                  && row->x > xmb->margins_screen_left
+                  && row->x < VIDEO_SCALE_W(xmb->last_dims) - xmb->margins_screen_left
+                  && row->y < bar.y && row->y > y - half && row->y < y + half ? 0 : -1;
+         }
       case MENU_ENVIRON_DROP_THUMBNAIL:
          if (xmb_drop_side_image(xmb, (const struct menu_file_drop*)data, false) == 0)
             return 0;

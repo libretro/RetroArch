@@ -13087,6 +13087,21 @@ static int materialui_environ(enum menu_environ_cb type, void *data,
 
    switch (type)
    {
+      case MENU_ENVIRON_DROP_HIT_ENTRY:
+         {
+            const struct menu_drop_row *row = (const struct menu_drop_row*)data;
+            materialui_node_t *node = (materialui_node_t*)row->node;
+            unsigned header = disp_get_ptr()->header_height;
+            float y;
+            if (!node || mui->transition_x_offset
+                  || mui->flags & (MUI_FLAG_SHOW_SCREENSAVER | MUI_FLAG_SHOW_FULLSCREEN_THUMBNAILS))
+               return -1;
+            y = header - mui->scroll_y + node->y;
+            return row->x >= node->x && row->x < node->x + node->entry_width
+                  && row->y >= (int)header && row->y < (int)VIDEO_SCALE_H(mui->last_dims)
+                     - (int)VIDEO_SCALE_H(mui->nav_bar_layout_dims) - (int)mui->status_bar.height
+                  && row->y >= y && row->y < y + node->entry_height ? 0 : -1;
+         }
       case MENU_ENVIRON_DROP_THUMBNAIL:
          return materialui_drop_playlist_image(mui, (const struct menu_file_drop*)data);
       case MENU_ENVIRON_QUERY_FULLSCREEN_THUMBNAILS:

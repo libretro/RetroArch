@@ -15,13 +15,31 @@
 
 #include <compat/strl.h>
 #include <file/file_path.h>
+#include <string/stdstring.h>
 
 #include "../menu_driver.h"
 #include "../menu_cbs.h"
+#include "../../frontend/frontend_driver.h"
 
 #ifndef BIND_ACTION_DROP
 #define BIND_ACTION_DROP(cbs, name) (cbs)->action_drop = (name)
 #endif
+
+static int action_drop_load_core(const char *path,
+      const char *label, unsigned type, size_t idx, size_t entry_idx,
+      const struct string_list *payload)
+{
+   char extensions[32], ext[16];
+   const char *file = payload->elems[0].data;
+   size_t ext_len = strlcpy(ext, path_get_extension(file), sizeof(ext));
+   size_t len = frontend_driver_get_core_extension(extensions, sizeof(extensions));
+   if (payload->size != 1 || !len || len >= sizeof(extensions)
+         || !ext_len || ext_len >= sizeof(ext)
+         || !string_ext_list_find(extensions, len, string_to_lower(ext), ext_len)
+         || !path_is_valid(file) || path_is_directory(file))
+      return -1;
+   return menu_load_core_path(file);
+}
 
 static int action_drop_load_content(const char *path,
       const char *label, unsigned type, size_t idx, size_t entry_idx,
@@ -49,6 +67,12 @@ int menu_cbs_init_bind_drop(menu_file_list_cbs_t *cbs,
 {
    if (!cbs)
       return -1;
+
+   if (cbs->enum_idx == MENU_ENUM_LABEL_CORE_LIST)
+   {
+      BIND_ACTION_DROP(cbs, action_drop_load_core);
+      return 0;
+   }
 
    if (cbs->enum_idx == MENU_ENUM_LABEL_LOAD_CONTENT_LIST)
    {

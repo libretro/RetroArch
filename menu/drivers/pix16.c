@@ -12780,6 +12780,17 @@ static int pix16_environ(enum menu_environ_cb type, void *data,
    pix16_t *pix = (pix16_t*)userdata;
    if (!pix)
       return -1;
+   if (type == MENU_ENVIRON_DROP_HIT_ENTRY)
+   {
+      const struct menu_drop_row *row = (const struct menu_drop_row*)data;
+      struct video_viewport vp;
+      const pix16_hit_t *hit;
+      if (!video_driver_get_viewport_info(&vp) || !VIDEO_SCALE_W(vp.dims) || !VIDEO_SCALE_H(vp.dims))
+         return -1;
+      hit = pix16_hit_at(pix, pix->view_x + (row->x - VIDEO_POS_X(vp.pos)) * (int)pix->view_w / (int)VIDEO_SCALE_W(vp.dims),
+            pix->view_y + (row->y - VIDEO_POS_Y(vp.pos)) * (int)pix->view_h / (int)VIDEO_SCALE_H(vp.dims));
+      return hit && hit->kind == PIX16_HIT_ENTRY && hit->value == (int)row->index ? 0 : -1;
+   }
    if (type == MENU_ENVIRON_ENABLE_MOUSE_CURSOR)
    {
       pix->mouse_cursor = true;

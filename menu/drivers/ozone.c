@@ -17189,6 +17189,24 @@ static int ozone_environ_cb(enum menu_environ_cb type, void *data, void *userdat
 
    switch (type)
    {
+      case MENU_ENVIRON_DROP_HIT_ENTRY:
+         {
+            const struct menu_drop_row *row = (const struct menu_drop_row*)data;
+            ozone_node_t *node = (ozone_node_t*)row->node;
+            float pad = ozone->depth == 1 ? ozone->dimensions.entry_padding_horizontal_half
+                  : ozone->dimensions.entry_padding_horizontal_full;
+            float x = ozone->dimensions_sidebar_width + ozone->sidebar_offset + pad;
+            float y;
+            if (!node || ozone->flags & OZONE_FLAG_SHOW_SCREENSAVER
+                  || ozone->flags2 & OZONE_FLAG2_SHOW_FULLSCREEN_THUMBNAILS)
+               return -1;
+            y = ozone->dimensions.header_height + ozone->dimensions.spacer_1px
+                  + ozone->dimensions.entry_padding_vertical + ozone->animations.scroll_y + node->position_y;
+            return row->x > x && row->x < VIDEO_SCALE_W(ozone->last_dims) - pad - ozone->animations.thumbnail_bar_position
+                  && row->y > ozone->dimensions.header_height
+                  && row->y < VIDEO_SCALE_H(ozone->last_dims) - ozone->dimensions.footer_height
+                  && row->y > y && row->y < y + OZONE_NODE_HEIGHT(node) ? 0 : -1;
+         }
       case MENU_ENVIRON_DROP_THUMBNAIL:
          return ozone_drop_sidebar_image(ozone, (const struct menu_file_drop*)data);
       case MENU_ENVIRON_OPEN_DVD:

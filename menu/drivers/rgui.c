@@ -10247,6 +10247,23 @@ static int rgui_environ(
 
    switch (type)
    {
+      case MENU_ENVIRON_DROP_HIT_ENTRY:
+         {
+            const struct menu_drop_row *row = (const struct menu_drop_row*)data;
+            struct video_viewport vp;
+            int x, y;
+            if (rgui->flags & (RGUI_FLAG_SHOW_SCREENSAVER | RGUI_FLAG_SHOW_FULLSCREEN_THUMBNAIL)
+                  || !video_driver_get_viewport_info(&vp) || !VIDEO_SCALE_W(vp.dims)
+                  || !VIDEO_SCALE_H(vp.dims) || !rgui->font_height_stride)
+               return -1;
+            x = (row->x - VIDEO_POS_X(vp.pos)) * (int)rgui->frame_buf.width / (int)VIDEO_SCALE_W(vp.dims);
+            y = (row->y - VIDEO_POS_Y(vp.pos)) * (int)rgui->frame_buf.height / (int)VIDEO_SCALE_H(vp.dims);
+            x -= rgui->term_layout.start_x;
+            y -= rgui->term_layout.start_y;
+            return x >= 0 && y >= 0 && (unsigned)x < rgui->term_layout.width * rgui->font_width_stride
+                  && (unsigned)y < rgui->term_layout.height * rgui->font_height_stride
+                  && menu_state_get_ptr()->entries.begin + y / rgui->font_height_stride == row->index ? 0 : -1;
+         }
       case MENU_ENVIRON_DROP_THUMBNAIL:
          {
             struct menu_file_drop *drop = (struct menu_file_drop*)data;

@@ -890,6 +890,13 @@ struct menu_state *menu_state_get_ptr(void);
 
 /* The file list is first so its normal ownership/free API also owns
  * the event. Coordinates travel with the paths across the video thread. */
+struct menu_drop_row
+{
+   int x, y;
+   size_t index;
+   void *node;
+};
+
 struct menu_file_drop
 {
    struct string_list files;
