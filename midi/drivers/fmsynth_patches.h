@@ -34,7 +34,8 @@
 #define FMSYNTH_PATCHES_H
 
 #define FMSYNTH_OPS       8   /* operators per voice (libfmsynth parity)     */
-#define FMSYNTH_MAX_CONN  12  /* non-zero modulation-matrix cells per patch  */
+/* Largest routing in the built-in bank (brass and brass section). */
+#define FMSYNTH_MAX_CONN  4
 
 /* One FM operator - the full libfmsynth per-operator parameter set.
  * The amplitude envelope is three linear ramps to successive targets
