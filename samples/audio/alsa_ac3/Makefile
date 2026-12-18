@@ -28,6 +28,8 @@ SOURCES_C := alsa_ac3_test.c ../alsa_chmap/stubs_retroarch.c \
 CFLAGS += -Wall $(INCDIRS) -DHAVE_ALSA -DHAVE_RAC3 -D_GNU_SOURCE
 LDFLAGS += -lasound -lm -Wl,--wrap=snd_pcm_avail_update -Wl,--wrap=snd_pcm_open -Wl,--wrap=snd_pcm_writei
 
+LDFLAGS += -Wl,--wrap=snd_device_name_hint -Wl,--wrap=snd_device_name_get_hint -Wl,--wrap=snd_device_name_free_hint
+
 ifneq ($(SAN),)
    SANITIZER := $(SAN)
 endif

@@ -1,5 +1,7 @@
 #include <alsa/asoundlib.h>
 #include <assert.h>
+#include <lists/string_list.h>
+#include "../../../audio/common/alsa.h"
 #include <errno.h>
 #include <string.h>
 #include <formats/iec61937.h>
@@ -7,6 +9,38 @@
 #include "../../../audio/audio_driver.h"
 
 extern uint32_t test_requested_layout;
+static const struct hint { const char *name, *io; } devices[] = {
+   { "default", NULL }, { "hdmi:CARD=test,DEV=0", "Output" },
+   { "iec958:CARD=test", NULL }, { "hdmi:CARD=input", "Input" },
+   { "hdmi:CARD=test,AES0=0x04", "Output" }
+};
+
+int __wrap_snd_device_name_hint(int card, const char *iface, void ***result)
+{
+   static void *hints[sizeof(devices) / sizeof(devices[0]) + 1];
+   unsigned i;
+   assert(card == -1 && !strcmp(iface, "pcm"));
+   for (i = 0; i < sizeof(devices) / sizeof(devices[0]); i++)
+      hints[i] = (void*)&devices[i];
+   *result = hints;
+   return 0;
+}
+
+char *__wrap_snd_device_name_get_hint(const void *hint, const char *key)
+{
+   const struct hint *dev = (const struct hint*)hint;
+   if (!strcmp(key, "NAME"))
+      return strdup(dev->name);
+   assert(!strcmp(key, "IOID"));
+   return dev->io ? strdup(dev->io) : NULL;
+}
+
+int __wrap_snd_device_name_free_hint(void **hints)
+{
+   (void)hints;
+   return 0;
+}
+
 static uint8_t carrier[IEC61937_AC3_BURST_BYTES * 2];
 static size_t received;
 static int block_once, underruns_left, plain_pcm;
@@ -96,7 +130,21 @@ int main(void)
    plain_pcm = 0;
    test_requested_layout = AUDIO_LAYOUT_7POINT1;
    assert(!d->init("ac3:default", 44100, 64, &rate));
-   h = d->init("ac3:hdmi:CARD=test,DEV=0", 44100, 64, &rate);
+   {
+      struct string_list *list = (struct string_list*)d->device_list_new(NULL);
+      assert(list && list->size == 6);
+      assert(!strcmp(list->elems[0].data, "default"));
+      assert(!strcmp(list->elems[1].data, devices[1].name));
+      assert(!strcmp(list->elems[2].data, "ac3:hdmi:CARD=test,DEV=0"));
+      assert(!strcmp(list->elems[3].data, devices[2].name));
+      assert(!strcmp(list->elems[4].data, "ac3:iec958:CARD=test"));
+      assert(!strcmp(list->elems[5].data, devices[4].name));
+      h = d->init(list->elems[2].data, 44100, 64, &rate);
+      d->device_list_free(NULL, list);
+      list = alsa_device_list_type_new("Input");
+      assert(list && list->size == 3 && !strcmp(list->elems[2].data, devices[3].name));
+      string_list_free(list);
+   }
    assert(h && rate == 48000 && d->use_float(h));
    assert(d->layout(h) == AUDIO_LAYOUT_5POINT1_SURROUND);
    d->set_nonblock_state(h, true);

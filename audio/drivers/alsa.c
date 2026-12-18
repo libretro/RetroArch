@@ -522,29 +522,6 @@ static size_t alsa_ac3_input_frames(size_t carrier_room)
    return carrier_room - carrier_room % ALSA_AC3_FRAMES + ALSA_AC3_FRAMES;
 }
 
-/* Only digital aliases accept the IEC958 channel status arguments.
- * The selector may supply a card and device, never another PCM chain. */
-static bool alsa_ac3_device(const char *device, char *out, size_t cap)
-{
-   const char *args;
-   size_t base;
-   int n;
-   if (!device || !*device)
-      device = "iec958";
-   base = strcspn(device, ":");
-   if (!((base == 6 && !strncmp(device, "iec958", 6))
-         || (base == 4 && !strncmp(device, "hdmi", 4))))
-      return false;
-   args = device + base;
-   if (*args && (strspn(args + 1,
-            "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_-,=")
-            != strlen(args + 1) || strstr(args, "AES")))
-      return false;
-   n = snprintf(out, cap, "%s%sAES0=0x06,AES3=0x02", device,
-         *args ? (args[1] ? "," : "") : ":");
-   return n >= 0 && (size_t)n < cap;
-}
-
 static bool alsa_ac3_init(alsa_t *alsa, const char *device, unsigned latency,
       unsigned *new_rate)
 {
