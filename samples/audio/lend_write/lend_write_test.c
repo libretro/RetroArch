@@ -123,7 +123,7 @@ static ssize_t test_end(void *data, size_t len)
    (void)data;
    if (!lending || len > lent_len)
       abort();
-   if (core_float && !len)
+   if (core_float && !len && !keep_rejected_bytes)
    {
       puts("FAIL: abandoned a writable float-to-s16 span");
       failures++;
@@ -546,6 +546,8 @@ static void run_stream(bool dev_float, bool with_lend, unsigned in_rate,
 #endif
    if (check_scratch)
       st->input_data[0] = 1234.0f;
+   if (with_lend && audio_null.lend_tail_readable && !cap)
+      st->output_samples_buf[0] = 1234.0f;
    captured_bytes = 0;
    begin_calls = end_calls = write_calls = 0;
    memset(captured, 0, sizeof(captured));
@@ -590,6 +592,12 @@ static void run_stream(bool dev_float, bool with_lend, unsigned in_rate,
             || st->output_samples_buf[0] != 1234.0f))
    {
       puts("FAIL: gain and resume fade should finish in owned float input");
+      failures++;
+   }
+   if (with_lend && audio_null.lend_tail_readable && !cap &&
+         st->output_samples_buf[0] != 1234.0f)
+   {
+      puts("FAIL: staged the accepted float prefix");
       failures++;
    }
    if (lending)
@@ -1062,6 +1070,15 @@ int main(void)
             true, 32000, 508, true);
       if (!write_calls || !end_calls)
          failures++;
+      audio_null.lend_tail_readable = keep_rejected_bytes = true;
+      compare_case("float direct lend with rejected suffix", true, 32000, 0, true);
+      if (!write_calls || !end_calls)
+         failures++;
+      commit_limit = 0;
+      compare_case("float direct lend with readable tail", true, 32000, 0, false);
+      compare_case("float readable tail across short spans", true, 32000, 508, true);
+      audio_null.lend_tail_readable = keep_rejected_bytes = false;
+      commit_limit = 37;
    }
    commit_limit = 0;
    core_float = false;

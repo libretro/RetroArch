@@ -7018,6 +7018,8 @@ static void audio_driver_flush(audio_driver_state_t *audio_st,
             && !audio_st->virtualize;
       const void  *in_all    = src_data.data_in;
       const bool direct_float = dev_float && lendable && audio->lend_complete;
+      const bool retry_float = dev_float && lendable && !audio->lend_complete
+            && audio->lend_tail_readable;
       const bool staged_float = !direct_float
 #ifdef HAVE_PYROWAVE
             && !audio_driver_pyrowave_output
@@ -7060,13 +7062,15 @@ static void audio_driver_flush(audio_driver_state_t *audio_st,
          /* For s16, produce the float mix once and let the narrowing
           * stage commit each lend. It can rebuild a rejected suffix
           * from the mix after the driver releases the span. */
-         if (direct_float && parts < 8)
+         if ((direct_float && parts < 8) || retry_float)
          {
             size_t got = audio->write_begin(audio_st->context_audio_data,
                   (carry + needed) * fb,
                   &lend);
             span = lend ? got / fb : 0;
-            if (!span && lend)
+            /* A short commit may need persistent storage for its tail.
+             * Only render directly if this lend covers the entire block. */
+            if (lend && (!span || (retry_float && span < needed)))
             {
                audio->write_end(audio_st->context_audio_data, 0);
                lend = NULL;
@@ -7173,7 +7177,9 @@ static void audio_driver_flush(audio_driver_state_t *audio_st,
           * can say what its clock makes of each frame, so the span is
           * filled to within one frame's output; the bound otherwise */
          fits = 0;
-         if (bypass)
+         if (retry_float)
+            fits = rest;
+         else if (bypass)
             fits = cap < rest ? cap : rest;
          else if (rest)
          {
@@ -7222,6 +7228,19 @@ static void audio_driver_flush(audio_driver_state_t *audio_st,
          {
             ssize_t w = audio->write_end(audio_st->context_audio_data,
                   filled * fb);
+            if (retry_float && w < (ssize_t)(filled * fb))
+            {
+               size_t accepted = w > 0 ? (size_t)w : 0;
+               size_t remaining = filled * fb - accepted;
+               uint8_t *tail = (uint8_t*)own + accepted;
+               memcpy(tail, (const uint8_t*)lend + accepted, remaining);
+               w = audio_driver_dev_write(audio_st, audio, tail, remaining, true);
+               if (w >= 0)
+                  w += (ssize_t)accepted;
+               else if (accepted)
+                  w = (ssize_t)accepted;
+               audio_driver_retain_output(audio_st, own, filled, w);
+            }
             if (filled)
                audio_driver_flush_offered(audio_st, filled, w, fb);
          }
