@@ -1618,6 +1618,33 @@ static void check_narrow_surround(void)
 }
 #endif
 
+static void check_pcm_float_pairs(void)
+{
+   static const int16_t values[] = { INT16_MIN, INT16_MAX, -1, 0, 1, -32767, 12345 };
+   int16_t src[8 * 9];
+   float dst[2 * 9 + 1];
+   unsigned i, stride, right, n;
+   for (i = 0; i < 8 * 9; i++)
+      src[i] = values[i % (sizeof(values) / sizeof(values[0]))];
+   for (stride = 3; stride <= 8; stride++)
+      for (right = 0; right <= 1; right++)
+         for (n = 0; n <= 9; n++)
+         {
+            /* The last pair (or single channel) ends at the array boundary. */
+            const int16_t *p = src + 8 * 9;
+            if (n)
+               p -= (n - 1) * stride + right + 1;
+            dst[2 * n] = 2.0f;
+            audio_gather_pcm_f32(dst, p, stride, right, n);
+            CHECK(dst[2 * n] == 2.0f);
+            for (i = 0; i < n; i++)
+            {
+               CHECK(dst[2 * i] == p[i * stride] / 32768.0f);
+               CHECK(dst[2 * i + 1] == p[i * stride + right] / 32768.0f);
+            }
+         }
+}
+
 static void check_pcm_fronts(void)
 {
    int16_t src[8 * 17 + 1], dst[2 * 17 + 2];
@@ -1656,6 +1683,7 @@ static void check_float_gather(void)
 
 int main(void)
 {
+   check_pcm_float_pairs();
    check_pcm_fronts();
    check_float_gather();
 #ifdef __SSE2__

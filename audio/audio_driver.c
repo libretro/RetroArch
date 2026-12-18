@@ -1883,6 +1883,37 @@ static INLINE void audio_gather_pair_f32(float *dst, const float *src,
    }
 }
 
+/* Gather PCM directly into the float resampler's stereo input.
+ * A zero right offset duplicates an unpaired final channel. */
+static INLINE void audio_gather_pcm_f32(float *dst, const int16_t *src,
+      unsigned stride, unsigned right, size_t frames)
+{
+   size_t f = 0;
+#ifdef __SSE2__
+   if (right)
+   {
+      const __m128 scale = _mm_set1_ps(1.0f / 2147483648.0f);
+      for (; f + 1 < frames; f += 2)
+      {
+         const int16_t *p = src + f * stride;
+         int32_t a, b;
+         __m128i pairs;
+         memcpy(&a, p, sizeof(a));
+         memcpy(&b, p + stride, sizeof(b));
+         pairs = _mm_unpacklo_epi32(_mm_cvtsi32_si128(a), _mm_cvtsi32_si128(b));
+         /* Place each sample in the high half of a signed 32-bit lane. */
+         pairs = _mm_unpacklo_epi16(_mm_setzero_si128(), pairs);
+         _mm_storeu_ps(dst + 2 * f, _mm_mul_ps(_mm_cvtepi32_ps(pairs), scale));
+      }
+   }
+#endif
+   for (; f < frames; f++)
+   {
+      dst[2 * f]     = src[f * stride] * (1.0f / 32768.0f);
+      dst[2 * f + 1] = src[f * stride + right] * (1.0f / 32768.0f);
+   }
+}
+
 /* Gather or scatter complete stereo pairs. Strides and pair size are in bytes. */
 static INLINE void audio_copy_strided_pair(void *dst, size_t dst_stride,
       const void *src, size_t src_stride, size_t pair_size, size_t frames)
@@ -2127,14 +2158,8 @@ static void audio_driver_extra_resample(audio_driver_state_t *audio_st,
                }
          }
          else
-         {
-            const float scale = 1.0f / 32768.0f;
-            for (f = 0; f < input_frames; f++)
-            {
-               audio_st->extra.pair_in[2 * f]     = input_i[f * stride + c0] * scale;
-               audio_st->extra.pair_in[2 * f + 1] = input_i[f * stride + c1] * scale;
-            }
-         }
+            audio_gather_pcm_f32(audio_st->extra.pair_in, input_i + c0,
+                  stride, c1 - c0, input_frames);
          d.data_in       = audio_st->extra.pair_in;
          d.data_out      = audio_st->extra.pair_out;
          d.input_frames  = input_frames;
