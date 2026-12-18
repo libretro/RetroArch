@@ -194,6 +194,8 @@ START_TEST(test_msort_refuses)
    ck_assert_ptr_null(retro_msort_new(&x, 1, 4, NULL, 0, 0));
    ck_assert_ptr_null(retro_msort_new(NULL, 1, 4, cmp8, 0, 0));
    ck_assert_ptr_null(retro_msort_new(&x, (size_t)-1, 16, cmp8, 0, 0));
+   /* The scratch alone fits, but adding the sort state would wrap. */
+   ck_assert_ptr_null(retro_msort_new(&x, (size_t)-1, 1, cmp8, 0, 0));
    ck_assert_int_eq(retro_msort_step(NULL, NULL, NULL), 1);
    retro_msort_free(NULL);
 }

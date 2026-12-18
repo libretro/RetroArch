@@ -20,6 +20,7 @@
  * OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
  */
 
+#include <stddef.h>
 #include <stdlib.h>
 #include <string.h>
 #include <stdint.h>
@@ -61,26 +62,38 @@ retro_msort_t *retro_msort_new(void *base, size_t count, size_t size,
       int (*cmp)(const void *a, const void *b),
       size_t run_len, size_t batch)
 {
+   struct msort_alignment { char pad; retro_msort_t state; };
+   const size_t align = offsetof(struct msort_alignment, state);
+   size_t offset = 0;
+   unsigned char *storage;
    retro_msort_t *s;
 
    if (!size || !cmp || (count && !base)
          || (count && size > (size_t)-1 / count))
       return NULL;
-   if (!(s = (retro_msort_t*)calloc(1, sizeof(*s))))
-      return NULL;
-   s->msort_base  = (unsigned char*)base;
-   s->msort_cmp   = cmp;
-   s->msort_count = count;
-   s->msort_size  = size;
-   s->msort_run   = run_len ? run_len : RETRO_MSORT_RUN;
-   s->msort_batch = batch   ? batch   : RETRO_MSORT_BATCH;
-   /* One run is sorted by its qsort: no merge, no scratch */
-   if (     count > s->msort_run
-         && !(s->msort_scratch = (unsigned char*)malloc(count * size)))
+
+   /* Keep scratch at the malloc address for arbitrary element alignment.
+    * The state follows it, or stands alone for a single qsort run. */
+   if (!run_len)
+      run_len = RETRO_MSORT_RUN;
+   if (count > run_len)
    {
-      free(s);
-      return NULL;
+      size_t bytes = count * size;
+      if (bytes > (size_t)-1 - sizeof(*s) - (align - 1))
+         return NULL;
+      offset = (bytes + align - 1) / align * align;
    }
+   if (!(storage = (unsigned char*)malloc(offset + sizeof(*s))))
+      return NULL;
+   s = (retro_msort_t*)(storage + offset);
+   memset(s, 0, sizeof(*s));
+   s->msort_scratch = storage;
+   s->msort_base    = (unsigned char*)base;
+   s->msort_cmp     = cmp;
+   s->msort_count   = count;
+   s->msort_size    = size;
+   s->msort_run     = run_len;
+   s->msort_batch   = batch ? batch : RETRO_MSORT_BATCH;
    return s;
 }
 
@@ -219,5 +232,4 @@ void retro_msort_free(retro_msort_t *s)
       memcpy(s->msort_base, s->msort_scratch,
             s->msort_count * s->msort_size);
    free(s->msort_scratch);
-   free(s);
 }
