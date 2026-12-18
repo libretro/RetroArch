@@ -1374,12 +1374,12 @@ static INLINE int64_t upmix_advance_bass(int32_t center, int64_t state, int64_t 
    return state + ((coeff * (((int64_t)center * 32768 - state) >> 15)) >> 15);
 }
 
-void audio_upmix_track_bass_s16(audio_upmix_t *up, const int16_t *in, size_t frames)
+void audio_upmix_track_bass_s16(audio_upmix_t *up, const int16_t *in, unsigned stride, size_t frames)
 {
    int64_t state = up->lfe_state_q30;
    size_t i;
    for (i = 0; i < frames; i++)
-      state = upmix_advance_bass(upmix_center_q15(in + 2 * i), state, up->lfe_coeff_q30);
+      state = upmix_advance_bass(upmix_center_q15(in + stride * i), state, up->lfe_coeff_q30);
    up->lfe_state_q30 = state;
 }
 

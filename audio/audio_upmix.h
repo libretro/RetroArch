@@ -190,8 +190,8 @@ bool audio_upmix_widen_canonical(float *out, const int16_t *in,
 void audio_upmix_narrow_surround(audio_upmix_t *up, int16_t *out,
       const int16_t *in, const float *extras, unsigned stride, unsigned last_pair, size_t frames);
 #endif
-/* Advance the filter from stereo fronts when packed output bypasses upmix. */
-void audio_upmix_track_bass_s16(audio_upmix_t *up, const int16_t *in, size_t frames);
+/* Advance the filter from strided fronts when packed output bypasses upmix. */
+void audio_upmix_track_bass_s16(audio_upmix_t *up, const int16_t *in, unsigned stride, size_t frames);
 /* Complete 5.1 or 7.1 extras start after FL/FR in device order.
  * Stride and last_pair are sample offsets from FC to the next frame's
  * FC and to this frame's final surround pair respectively. */

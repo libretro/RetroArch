@@ -1569,24 +1569,48 @@ static void check_packed_pcm_identity(void)
    size_t i, pass;
    for (i = 0; i < ARRAY_SIZE(input); i++)
       input[i] = (int16_t)((int)(i * 997 % 65536) - 32768);
-   for (pass = 0; pass < ARRAY_SIZE(layouts); pass++)
+   for (pass = 0; pass < 2 * ARRAY_SIZE(layouts); pass++)
    {
-      unsigned ch = audio_layout_channels(layouts[pass]);
+      unsigned ch = audio_layout_channels(layouts[pass / 2]);
       audio_upmix_t reference;
-      CHECK(up(false, layouts[pass], false), "packed PCM stand-up");
+      CHECK(up(false, layouts[pass / 2], false), "packed PCM stand-up");
       driver = scripted;
       driver.write = packed_write;
       st->current_audio = &driver;
       st->input = 48000;
       st->src_ratio_orig = st->src_ratio_curr = 1.0;
+      if (pass & 1)
+      {
+         config_get_ptr()->bools.audio_fastpath_s16 = true;
+         st->resampler_data_int16 = audio_driver_int16_resampler_new(st);
+         st->resampler_int16_process = sinc_resampler_int16_process;
+         st->resampler_int16_free = sinc_resampler_int16_free;
+         st->resampler_int16_reset = sinc_resampler_int16_reset;
+         snap_pause(false);
+         CHECK(audio_driver_mixer_use_s16(false), "packed integer path unavailable");
+      }
       reference = st->upmix;
       for (i = 0; i < 257; i++)
          memcpy(fronts + 2 * i, input + ch * i, 2 * sizeof(int16_t));
       if (ch > 4)
          audio_upmix_process_s16(&reference, scratch, fronts, 257);
+      st->pause_hist_pos = AUDIO_PAUSE_HIST_FRAMES - 17;
+      memset(st->multi_fold, 0xa5, sizeof(fronts));
       expected_packed = input;
-      audio_driver_sample_batch_multi_int16(input, 257, ch, layouts[pass]);
+      audio_driver_sample_batch_multi_int16(input, 257, ch, layouts[pass / 2]);
       CHECK(cap_frames == 257, "packed PCM frame count");
+      CHECK(st->pause_hist_pos == 240 && st->pause_hist_fill == 257, "packed history cursor");
+      for (i = 0; i < sizeof(fronts); i++)
+         if (((uint8_t*)st->multi_fold)[i] != 0xa5)
+         {
+            CHECK(0, "packed PCM staged fronts");
+            break;
+         }
+      for (i = 0; i < ARRAY_SIZE(fronts); i++)
+      {
+         size_t pos = (2 * (AUDIO_PAUSE_HIST_FRAMES - 17) + i) % (2 * AUDIO_PAUSE_HIST_FRAMES);
+         CHECK(st->pause_hist[pos] == fronts[i] / 32768.0f, "packed PCM history");
+      }
       CHECK(reference.lfe_state_q30 == st->upmix.lfe_state_q30, "packed PCM bass history");
       for (i = 0; i < cap_frames * ch; i++)
          if (cap[i] != input[i] / 32768.0f)
@@ -1600,7 +1624,7 @@ static void check_packed_pcm_identity(void)
       driver.write = packed_retry;
       driver.lend_complete = false;
       packed_retried = 0;
-      audio_driver_sample_batch_multi_int16(input, 257, ch, layouts[pass]);
+      audio_driver_sample_batch_multi_int16(input, 257, ch, layouts[pass / 2]);
       CHECK(packed_retried == 257 * ch * sizeof(int16_t) - 3, "packed retry length");
       st->current_audio = &scripted;
    }

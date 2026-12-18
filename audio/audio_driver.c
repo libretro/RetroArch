@@ -6053,6 +6053,9 @@ static void audio_driver_pause_write(void *buf, bool is_float, size_t i,
 static bool audio_pause_history_wide;
 #endif
 
+static void audio_driver_pause_history(audio_driver_state_t *audio_st,
+      const void *buf, size_t num_frames, bool is_float, unsigned stride);
+
 /**
  * audio_driver_pause_track_from:
  * @src        : source samples, either @buf or a separate input block.
@@ -6126,6 +6129,12 @@ static void audio_driver_pause_track_from(audio_driver_state_t *audio_st,
                audio_st->out_rate);
    }
 #endif
+   audio_driver_pause_history(audio_st, buf, num_frames, is_float, 2);
+}
+
+static void audio_driver_pause_history(audio_driver_state_t *audio_st,
+      const void *buf, size_t num_frames, bool is_float, unsigned stride)
+{
    /* Keep the tail of what is about to be played, for the pause
     * concealment to continue from. */
    {
@@ -6146,6 +6155,9 @@ static void audio_driver_pause_track_from(audio_driver_state_t *audio_st,
             span = left;
          if (is_float)
             memcpy(dst, (const float*)buf + first * 2, span * 2 * sizeof(float));
+         else if (stride > 2)
+            audio_gather_pcm_f32(dst, (const int16_t*)buf + first * stride,
+                  stride, 1, span);
          else
          {
             const int16_t *src = (const int16_t*)buf + first * 2;
@@ -6265,6 +6277,9 @@ struct audio_front_view
    unsigned stride;
 };
 
+static INLINE int16_t *audio_driver_front_make(audio_driver_state_t *st,
+      const void *data, size_t frames, const struct audio_front_view *view);
+
 /* The unity passthrough's identity write: s16 stereo already at the
  * output rate goes to the driver as it is.  Callers have excluded the
  * resume ramp and the pause mute, so pause_track() only reads the
@@ -6274,8 +6289,6 @@ static void audio_driver_write_identity_s16(audio_driver_state_t *audio_st,
       const audio_driver_t *audio, const int16_t *data, size_t frames,
       const struct audio_front_view *fronts)
 {
-   audio_driver_pause_track(audio_st, (void*)data, frames, false);
-   AUDIO_FLAGS_SET(audio_st, AUDIO_FLAG_WROTE);
    {
       const struct audio_record_source *core = fronts ? audio_driver_extra_source(audio_st) : NULL;
       ssize_t w;
@@ -6293,14 +6306,30 @@ static void audio_driver_write_identity_s16(audio_driver_state_t *audio_st,
             (audio_driver_has_quad_pairs(audio_st) ||
              audio_driver_has_full_layout(audio_st, audio_st->out_layout, audio_st->out_channels)))
       {
+#if defined(HAVE_RECORD_MEDIACODEC) || defined(HAVE_PYROWAVE) || defined(RECORD_AUDIO_TAP_TEST)
+         if (AUDIO_DRIVER_PTR_GET(&audio_st->record_tap))
+         {
+            audio_driver_front_make(audio_st, data, frames, fronts);
+            audio_driver_pause_track(audio_st, (void*)data, frames, false);
+         }
+         else
+#endif
+            audio_driver_pause_history(audio_st, core->data, frames, false, core->channels);
          if (core->channels > 4)
-            audio_upmix_track_bass_s16(&audio_st->upmix, data, frames);
+            audio_upmix_track_bass_s16(&audio_st->upmix, (const int16_t*)core->data,
+                  core->channels, frames);
+         AUDIO_FLAGS_SET(audio_st, AUDIO_FLAG_WROTE);
          audio_st->extra.out_frames = 0;
          w = audio_driver_stage_write(audio_st, audio, NULL, NULL, frames,
                core->channels * sizeof(int16_t), (uint8_t*)core->data, true);
       }
       else
+      {
+         audio_driver_front_make(audio_st, data, frames, fronts);
+         audio_driver_pause_track(audio_st, (void*)data, frames, false);
+         AUDIO_FLAGS_SET(audio_st, AUDIO_FLAG_WROTE);
          w = audio_driver_write_frames(audio_st, audio, data, frames, false, true);
+      }
       /* A borrowed stereo span expires on return. Fronts split from a
        * wide ring already occupy consumer scratch. The integer DSP's
        * input scratch also stays owned until the pending write drains. */
@@ -6875,7 +6904,13 @@ static void audio_driver_flush_view(audio_driver_state_t *audio_st,
                && audio_st->synth_buf && audio_st->input_data_int16;
          /* The gathered fronts and sample accumulator are discarded after
           * this flush. Synth and DSP can modify either in place. */
-         int16_t *work = audio_driver_front_make(audio_st, data, rs_frames, view);
+         const struct audio_front_view *deferred = synth_on
+#ifdef HAVE_DSP_FILTER
+               || dsp
+#endif
+               ? NULL : view;
+         int16_t *work = deferred ? NULL :
+               audio_driver_front_make(audio_st, data, rs_frames, view);
          audio_st->stat_frontend_is_float = false;
 
          /* If an in-process synth is sounding, render its PCM at the input
@@ -6986,13 +7021,11 @@ static void audio_driver_flush_view(audio_driver_state_t *audio_st,
                audio_driver_extra_resample(audio_st, i16_ratio, rs_frames,
                      true);
                audio_driver_write_identity_s16(audio_st, audio, rs_in,
-                     rs_frames, synth_on
-#ifdef HAVE_DSP_FILTER
-                     || dsp
-#endif
-                     ? NULL : view);
+                     rs_frames, deferred);
                return;
             }
+            if (deferred)
+               audio_driver_front_make(audio_st, data, rs_frames, deferred);
             borrowed = rs_in;
             if (!(aflags & AUDIO_FLAG_USE_FLOAT))
             {
@@ -7025,6 +7058,8 @@ static void audio_driver_flush_view(audio_driver_state_t *audio_st,
                if (lend)
                   out_s16 = (int16_t*)lend;
             }
+            if (deferred)
+               audio_driver_front_make(audio_st, data, rs_frames, deferred);
             s16.data_in       = rs_in;
             s16.data_out      = out_s16;
             s16.input_frames  = rs_frames;
@@ -7445,7 +7480,6 @@ static void audio_driver_flush_view(audio_driver_state_t *audio_st,
          audio_st->resampler_bypassed     = true;
          audio_driver_extra_resample(audio_st, src_data.ratio,
                src_data.input_frames, true);
-         audio_driver_front_make(audio_st, s16_in, src_data.input_frames, view);
          audio_driver_write_identity_s16(audio_st, audio, s16_in,
                src_data.input_frames, view);
          return;
