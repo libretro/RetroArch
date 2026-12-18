@@ -5464,11 +5464,11 @@ static unsigned menu_displaylist_parse_system_info(file_list_t *list)
 
 typedef struct menu_playlist_row_ctx
 {
-   const char *label_spacer;
    const char *path_playlist;
    const menu_search_terms_t *search_terms;
    size_t (*sanitization)(char*);
    bool show_inline_core_name;
+   bool compact_spacer;
 } menu_playlist_row_ctx_t;
 
 /* One playlist entry as a menu row: 1 appended, 0 filtered out by the
@@ -5476,7 +5476,7 @@ typedef struct menu_playlist_row_ctx
 static int menu_displaylist_playlist_row(file_list_t *info_list,
       playlist_t *playlist, size_t i, const menu_playlist_row_ctx_t *ctx)
 {
-  char menu_entry_lbl[NAME_MAX_LENGTH];
+   char menu_entry_lbl[NAME_MAX_LENGTH];
    const struct playlist_entry *entry = NULL;
    const char *entry_path             = NULL;
    const char *lbl                    = "";
@@ -5519,10 +5519,10 @@ static int menu_displaylist_playlist_row(file_list_t *info_list,
 
          if (add_core && _len < sizeof(menu_entry_lbl))
          {
-            _len += strlcpy(
-                  menu_entry_lbl           + _len,
-                  ctx->label_spacer,
-                  sizeof(menu_entry_lbl)   - _len);
+            size_t room = sizeof(menu_entry_lbl) - _len;
+            _len += ctx->compact_spacer
+                  ? strlcpy_lit(menu_entry_lbl + _len, PL_LABEL_SPACER_RGUI, room)
+                  : strlcpy_lit(menu_entry_lbl + _len, PL_LABEL_SPACER_DEFAULT, room);
             if (_len < sizeof(menu_entry_lbl))
                strlcpy(menu_entry_lbl      + _len,
                      entry->core_name,
@@ -5953,7 +5953,7 @@ static int menu_displaylist_parse_playlist(
       bool is_collection)
 {
    unsigned i;
-   const char *label_spacer          = NULL;
+   bool compact_spacer               = false;
    size_t           list_size        = playlist_size(playlist);
    bool show_inline_core_name        = false;
    struct menu_state *menu_st        = menu_state_get_ptr();
@@ -5977,13 +5977,8 @@ static int menu_displaylist_parse_playlist(
       show_inline_core_name = true;
 
 #ifdef HAVE_RGUI
-      /* Get spacer for menu entry labels (<content><spacer><core>)
-       * > Note: Only required when showing inline core names */
-      if (!strcmp(menu_driver, "rgui"))
-         label_spacer = PL_LABEL_SPACER_RGUI;
-      else
+      compact_spacer = !strcmp(menu_driver, "rgui");
 #endif
-         label_spacer = PL_LABEL_SPACER_DEFAULT;
    }
 
    {
@@ -6051,7 +6046,7 @@ static int menu_displaylist_parse_playlist(
        * tracking a row through the title sort. */
       bool title_order = info_list == live && is_collection
             && menu_displaylist_playlist_view_title_order();
-      ctx.label_spacer          = label_spacer;
+      ctx.compact_spacer        = compact_spacer;
       ctx.path_playlist         = path_playlist;
       ctx.search_terms          = search_terms;
       ctx.sanitization          = sanitization;
