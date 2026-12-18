@@ -127,7 +127,27 @@ static void fake_device_strings(HANDLE hnd, char *path,
 }
 #define WINRAW_DEVICE_STRINGS fake_device_strings
 
+static unsigned allocations, fail_at, releases;
+
+static void *count_calloc(size_t count, size_t size)
+{
+   if (++allocations == fail_at)
+      return NULL;
+   return calloc(count, size);
+}
+
+static void count_free(void *ptr)
+{
+   if (ptr)
+      releases++;
+   free(ptr);
+}
+
+#define free count_free
+#define calloc count_calloc
 #include "input/drivers/winraw_input.c"
+#undef calloc
+#undef free
 
 /* The frontend, as far as the driver links against it. */
 uint8_t g_win32_flags;
@@ -859,9 +879,12 @@ int main(void)
       devices(12, M(50), K(50), M(20), K(21), K(20), M(41), K(40), M(40), M(31), K(31), K(30), M(60));
       memset(&m, 0, sizeof(m));
       m.lLastX = 1;
+      allocations = 0;
       winraw_take(wr, RIM_TYPEMOUSE, M(41), &m);
       winraw_poll(wr);
    }
+   CHECK(allocations == 2, "mouse table and names task need two allocations, got %u",
+         allocations);
    CHECK(wr->mouse_cnt == 6, "%u mice in the driver's list, want 6", wr->mouse_cnt);
    CHECK(g_mice[0].hnd == M(40) && g_mice[1].hnd == M(41) && g_mice[2].hnd == M(50),
          "the mice on the desk are not the first three, in the order they had");
@@ -994,7 +1017,7 @@ int main(void)
    /* Keep all the mouse handles, but format only the pins the
     * frontend can use. The oldest mouse still comes first. */
    {
-      RAWINPUTDEVICELIST raw[MAX_INPUT_DEVICES + 1];
+      RAWINPUTDEVICELIST raw[MAX_INPUT_DEVICES * 2 + 1];
       winraw_mouse_t *mice = NULL;
       unsigned i, count = 0;
       for (i = 0; i < ARRAY_SIZE(raw); i++)
@@ -1002,9 +1025,18 @@ int main(void)
          raw[i].dwType  = RIM_TYPEMOUSE;
          raw[i].hDevice = M(100 + i);
       }
+      /* Fail each scratch allocation and then the persistent table. */
+      for (fail_at = 1; fail_at <= 3; fail_at++)
+      {
+         allocations = releases = 0;
+         CHECK(!winraw_init_devices(&mice, &count, raw, ARRAY_SIZE(raw))
+               && !mice && !count && releases == fail_at - 1,
+               "allocation %u failed, released %u buffers", fail_at, releases);
+      }
+      fail_at = 0;
       CHECK(winraw_init_devices(&mice, &count, raw, ARRAY_SIZE(raw))
             && count == ARRAY_SIZE(raw) && mouse_pin_count == MAX_INPUT_DEVICES
-            && mice[0].hnd == raw[MAX_INPUT_DEVICES].hDevice,
+            && mice[0].hnd == raw[ARRAY_SIZE(raw) - 1].hDevice,
             "mouse handles %u, pin inputs %u", count, mouse_pin_count);
       free(mice);
    }
