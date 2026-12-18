@@ -7174,7 +7174,8 @@ static void audio_driver_inline_pack(struct audio_inline_transport *t,
 {
    unsigned bit, count = 0, c, slots[AUDIO_PIPE_CANON_CHANNELS];
    size_t f, sample = t->floating ? sizeof(float) : sizeof(int16_t);
-   if (audio_driver_pipe_widen_prefix(t->source, data, frames, channels, layout, t->floating))
+   if (t->channels == AUDIO_PIPE_CANON_CHANNELS &&
+         audio_driver_pipe_widen_prefix(t->source, data, frames, channels, layout, t->floating))
       return;
    for (bit = 0; bit < t->channels; bit++)
       if (layout & (1u << bit)) slots[count++] = bit;
@@ -9852,7 +9853,8 @@ static void audio_driver_pipe_map(void *dst, const void *src, size_t frames,
       audio_driver_pipe_widen_stereo(dst, src, frames, pc, input_float, output_float);
       return;
    }
-   if (input_float == output_float && audio_driver_pipe_widen_prefix(dst,
+   if (pc == AUDIO_PIPE_CANON_CHANNELS && input_float == output_float &&
+         audio_driver_pipe_widen_prefix(dst,
             src, frames, channels, layout, input_float))
       return;
    memset(dst, 0, frames * pc * sample);
@@ -12343,12 +12345,61 @@ static bool audio_driver_multi_discrete(audio_driver_state_t *audio_st, unsigned
        && (layout & AUDIO_LAYOUT_STEREO) == AUDIO_LAYOUT_STEREO;
 }
 
-/* On the threaded pipeline the ring carries the canonical wide frame
- * for a core that negotiated before the driver came up: the batch is
- * built into it - a slot per speaker bit, FL and FR first, the rest
- * zero - and published, with its layout beside it for the consumer.
- * Returns true when the batch was taken; false to fold it instead. */
-/* Common layouts share the first six canonical positions. */
+static INLINE bool audio_driver_pipe_widen_sparse(void *output, const void *input,
+      size_t frames, unsigned channels, unsigned layout, bool floating)
+{
+   size_t f;
+   uint8_t *dst = (uint8_t*)output;
+   const uint8_t *src = (const uint8_t*)input;
+   if (channels == 4 && layout == AUDIO_LAYOUT_QUAD)
+   {
+      if (floating)
+         for (f = 0; f < frames; f++)
+         {
+            uint8_t *out = dst + f * AUDIO_PIPE_CANON_CHANNELS * sizeof(float);
+            const uint8_t *in = src + f * 4 * sizeof(float);
+            memcpy(out, in, 2 * sizeof(float));
+            memset(out + 2 * sizeof(float), 0, 2 * sizeof(float));
+            memcpy(out + 4 * sizeof(float), in + 2 * sizeof(float), 2 * sizeof(float));
+            memset(out + 6 * sizeof(float), 0, 5 * sizeof(float));
+         }
+      else
+         for (f = 0; f < frames; f++)
+         {
+            uint8_t *out = dst + f * AUDIO_PIPE_CANON_CHANNELS * sizeof(int16_t);
+            const uint8_t *in = src + f * 4 * sizeof(int16_t);
+            memcpy(out, in, 2 * sizeof(int16_t));
+            memset(out + 2 * sizeof(int16_t), 0, 2 * sizeof(int16_t));
+            memcpy(out + 4 * sizeof(int16_t), in + 2 * sizeof(int16_t), 2 * sizeof(int16_t));
+            memset(out + 6 * sizeof(int16_t), 0, 5 * sizeof(int16_t));
+         }
+      return true;
+   }
+   if (channels == 6 && layout == AUDIO_LAYOUT_5POINT1_SURROUND)
+   {
+      if (floating)
+         for (f = 0; f < frames; f++)
+         {
+            uint8_t *out = dst + f * AUDIO_PIPE_CANON_CHANNELS * sizeof(float);
+            const uint8_t *in = src + f * 6 * sizeof(float);
+            memcpy(out, in, 4 * sizeof(float));
+            memset(out + 4 * sizeof(float), 0, 5 * sizeof(float));
+            memcpy(out + 9 * sizeof(float), in + 4 * sizeof(float), 2 * sizeof(float));
+         }
+      else
+         for (f = 0; f < frames; f++)
+         {
+            uint8_t *out = dst + f * AUDIO_PIPE_CANON_CHANNELS * sizeof(int16_t);
+            const uint8_t *in = src + f * 6 * sizeof(int16_t);
+            memcpy(out, in, 4 * sizeof(int16_t));
+            memset(out + 4 * sizeof(int16_t), 0, 5 * sizeof(int16_t));
+            memcpy(out + 9 * sizeof(int16_t), in + 4 * sizeof(int16_t), 2 * sizeof(int16_t));
+         }
+      return true;
+   }
+   return false;
+}
+
 static INLINE bool audio_driver_pipe_widen_prefix(void *output, const void *input,
       size_t frames, unsigned channels, unsigned layout, bool floating)
 {
@@ -12356,7 +12407,8 @@ static INLINE bool audio_driver_pipe_widen_prefix(void *output, const void *inpu
    uint8_t *dst = (uint8_t*)output;
    const uint8_t *src = (const uint8_t*)input;
    if (!((channels == 6 && layout == AUDIO_LAYOUT_5POINT1)
-            || (channels == 8 && layout == AUDIO_LAYOUT_7POINT1))) return false;
+            || (channels == 8 && layout == AUDIO_LAYOUT_7POINT1)))
+      return audio_driver_pipe_widen_sparse(output, input, frames, channels, layout, floating);
    if (floating)
    {
       if (channels == 6)
@@ -12392,6 +12444,11 @@ static INLINE bool audio_driver_pipe_widen_prefix(void *output, const void *inpu
    return true;
 }
 
+/* On the threaded pipeline the ring carries the canonical wide frame
+ * for a core that negotiated before the driver came up: the batch is
+ * built into it - a slot per speaker bit, FL and FR first, the rest
+ * zero - and published, with its layout beside it for the consumer.
+ * Returns true when the batch was taken; false to fold it instead. */
 static bool audio_driver_multi_pipe(audio_driver_state_t *audio_st,
       const void *data, size_t frames, unsigned channels, unsigned layout, bool is_float)
 {

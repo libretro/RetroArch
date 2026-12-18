@@ -1963,12 +1963,15 @@ static void canonical_prefix_case(void)
    static const size_t counts[] = { 0, 1, 32, 512, 1024 };
    static const uint32_t bits[] = { 0, 0x80000000u, 0x7fc01234u, 0x7fa12345u,
       0x7f800000u, 0xff800000u, 1, 0xffffffffu };
-   unsigned floating, channels, count;
+   static const unsigned layouts[] = { AUDIO_LAYOUT_QUAD, AUDIO_LAYOUT_5POINT1,
+      AUDIO_LAYOUT_5POINT1_SURROUND, AUDIO_LAYOUT_7POINT1 };
+   unsigned floating, l, count;
    size_t i, f, sample, frames, bytes;
    for (floating = 0; floating < 2; floating++)
-      for (channels = 6; channels <= 8; channels += 2)
+      for (l = 0; l < sizeof(layouts) / sizeof(layouts[0]); l++)
          for (count = 0; count < sizeof(counts) / sizeof(counts[0]); count++)
          {
+            unsigned channels = audio_layout_channels(layouts[l]);
             sample = floating ? sizeof(float) : sizeof(int16_t);
             frames = counts[count];
             bytes = frames * AUDIO_PIPE_CANON_CHANNELS * sample;
@@ -1979,19 +1982,26 @@ static void canonical_prefix_case(void)
             memcpy(saved, input, sizeof(input));
             memset(output, 0xa5, sizeof(output));
             CHECK(audio_driver_pipe_widen_prefix(output + 1, input + 1, frames, channels,
-                     channels == 6 ? AUDIO_LAYOUT_5POINT1 : AUDIO_LAYOUT_7POINT1, floating),
+                     layouts[l], floating),
                   "canonical prefix refused native layout");
             for (f = 0; f < frames; f++)
             {
                size_t offset = 1 + f * AUDIO_PIPE_CANON_CHANNELS * sample;
-               CHECK(!memcmp(output + offset, input + 1 + f * channels * sample, 6 * sample),
-                     "canonical prefix changed source bits");
-               if (channels == 8)
-                  CHECK(!memcmp(output + offset + 9 * sample,
-                           input + 1 + (f * channels + 6) * sample, 2 * sample),
-                        "canonical side channels changed source bits");
-               for (i = 6 * sample; i < (channels == 8 ? 9 : AUDIO_PIPE_CANON_CHANNELS) * sample; i++)
-                  CHECK(output[offset + i] == 0, "canonical absent position is not silent");
+               unsigned slot, c = 0;
+               for (slot = 0; slot < AUDIO_PIPE_CANON_CHANNELS; slot++)
+               {
+                  if (layouts[l] & (1u << slot))
+                  {
+                     CHECK(!memcmp(output + offset + slot * sample,
+                              input + 1 + (f * channels + c) * sample, sample),
+                           "canonical slot changed source bits");
+                     c++;
+                  }
+                  else
+                     for (i = 0; i < sample; i++)
+                        CHECK(output[offset + slot * sample + i] == 0,
+                              "canonical absent position is not silent");
+               }
             }
             CHECK(output[0] == 0xa5, "canonical prefix underflow");
             for (i = bytes + 1; i < sizeof(output); i++)
@@ -1999,8 +2009,8 @@ static void canonical_prefix_case(void)
             CHECK(!memcmp(saved, input, sizeof(input)), "canonical prefix modified source");
          }
    memset(output, 0xa5, sizeof(output));
-   CHECK(!audio_driver_pipe_widen_prefix(output, input, 32, 6, AUDIO_LAYOUT_5POINT1_SURROUND, true),
-         "non-prefix layout skipped general remapping");
+   CHECK(!audio_driver_pipe_widen_prefix(output, input, 32, 4, AUDIO_LAYOUT_5POINT1_SURROUND, true),
+         "mismatched channel count accepted");
    for (i = 0; i < sizeof(output); i++) CHECK(output[i] == 0xa5, "rejected prefix changed output");
 }
 
