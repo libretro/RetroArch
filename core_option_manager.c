@@ -1027,12 +1027,9 @@ static bool core_option_manager_parse_option(
       uint32_t *val_hashes, const char **matched_category)
 {
    size_t i;
-   struct
-   {
-      const char *display;
-      size_t value_size;
-      size_t label_size;
-   } spans[RETRO_NUM_CORE_OPTION_VALUES_MAX];
+   const char *displays[RETRO_NUM_CORE_OPTION_VALUES_MAX];
+   uint16_t value_sizes[RETRO_NUM_CORE_OPTION_VALUES_MAX];
+   uint16_t label_sizes[RETRO_NUM_CORE_OPTION_VALUES_MAX];
    size_t bytes = 0;
    char *data;
    struct config_entry_list
@@ -1093,8 +1090,9 @@ static bool core_option_manager_parse_option(
    if ((num_vals = core_option_manager_def_num_values(values)) < 1)
       return false;
 
-   /* Size the block while hashing. Keep the resolved labels so the
-    * copy pass needs no string scans or translation lookups. */
+   /* Size the block while hashing. Cache common lengths separately
+    * from pointers to avoid padding. UINT16_MAX means remeasure on
+    * copy, so the cache imposes no limit on core strings. */
    option->val_hashes = val_hashes;
 
    /* Initialise default value */
@@ -1122,9 +1120,9 @@ static bool core_option_manager_parse_option(
       if (value_size > SIZE_MAX - bytes || label_size > SIZE_MAX - bytes - value_size)
          return false;
       bytes += value_size + label_size;
-      spans[i].value_size = value_size;
-      spans[i].label_size = label_size;
-      spans[i].display    = display;
+      value_sizes[i] = value_size < UINT16_MAX ? (uint16_t)value_size : UINT16_MAX;
+      label_sizes[i] = label_size < UINT16_MAX ? (uint16_t)label_size : UINT16_MAX;
+      displays[i]    = display;
 
       /* Check whether this value is the default setting */
       if (option_def->default_value && *option_def->default_value)
@@ -1142,18 +1140,24 @@ static bool core_option_manager_parse_option(
    for (i = 0; i < num_vals; i++)
    {
       struct string_list_elem *elem = &option->vals->elems[i];
+      size_t value_size = value_sizes[i];
+      size_t label_size = label_sizes[i];
+      if (value_size == UINT16_MAX)
+         value_size = strlen(values[i].value) + 1;
       elem->data     = data;
       elem->userdata = NULL;
-      memcpy(data, values[i].value, spans[i].value_size);
-      data += spans[i].value_size;
-      if (spans[i].label_size)
+      memcpy(data, values[i].value, value_size);
+      data += value_size;
+      if (label_size)
       {
+         if (label_size == UINT16_MAX)
+            label_size = strlen(displays[i]) + 1;
          elem->attr.str = data;
-         memcpy(data, spans[i].display, spans[i].label_size);
-         data += spans[i].label_size;
+         memcpy(data, displays[i], label_size);
+         data += label_size;
       }
       else
-         elem->attr.str = spans[i].display ? spans[i].display : elem->data;
+         elem->attr.str = displays[i] ? displays[i] : elem->data;
    }
 
    if (config_src)

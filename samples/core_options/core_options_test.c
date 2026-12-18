@@ -208,6 +208,35 @@ static void t_v2(void)
    core_option_manager_free(opt);
 }
 
+static void t_v2_long_strings(void)
+{
+   static char value[UINT16_MAX + 2], label[UINT16_MAX + 2];
+   size_t n;
+
+   build_v2();
+   write_conf("");
+   v2_defs[0].values[1].value = value;
+   v2_defs[0].values[1].label = label;
+   v2_defs[0].default_value   = value;
+   for (n = UINT16_MAX - 2; n <= (size_t)UINT16_MAX + 1; n++)
+   {
+      core_option_manager_t *opt;
+      memset(value, 'v', n);
+      memset(label, 'l', n);
+      value[n] = label[n] = '\0';
+      opt = core_option_manager_new(CONF_PATH, NULL, &v2_opts, false);
+      CHECK(opt != NULL, "long value and label accepted");
+      if (!opt)
+         continue;
+      CHECK(!strcmp(core_option_manager_get_val(opt, 0), value)
+            && !strcmp(core_option_manager_get_val_label(opt, 0), label),
+            "length cache preserves long strings");
+      CHECK(!strcmp(core_option_value_label(&opt->opts[0], 2), "1280x960"),
+            "following value survives long strings");
+      core_option_manager_free(opt);
+   }
+}
+
 /* Fail each v2 packed list allocation and check partial cleanup. */
 static void t_v2_allocation_failures(void)
 {
@@ -364,6 +393,7 @@ int main(void)
 {
    printf("core_options\n");
    t_v2();
+   t_v2_long_strings();
    t_v2_allocation_failures();
    t_legacy();
    t_lookup(30);
