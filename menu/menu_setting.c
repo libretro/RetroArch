@@ -2329,6 +2329,13 @@ static rarch_setting_t setting_bind_setting(const char* name,
       const char *parent_group,
       bool dont_use_enum_idx)
 {
+   static const setting_actions_t actions = {
+      setting_bind_action_ok,
+      setting_bind_action_start,
+      setting_bind_action_ok,
+      NULL, NULL, NULL, NULL,
+      setting_get_string_representation_st_bind
+   };
    rarch_setting_t result = {0};
 
    result.type                      = ST_BIND;
@@ -2342,19 +2349,7 @@ static rarch_setting_t setting_bind_setting(const char* name,
    if (dont_use_enum_idx)
       result.flags |= SD_FLAG_DONT_USE_ENUM_IDX_REPRESENTATION;
 
-   {
-      setting_actions_t _t;
-      memset(&_t, 0, sizeof(_t));
-      _t.ok = setting_bind_action_ok;
-      _t.start = setting_bind_action_start;
-      _t.sel = setting_bind_action_ok;
-      _t.left = NULL;
-      _t.right = NULL;
-      _t.change = NULL;
-      _t.read = NULL;
-      _t.repr = &setting_get_string_representation_st_bind;
-      result.actions = settings_actions_intern(&_t);
-   }
+   result.actions = &actions;
    return result;
 }
 
