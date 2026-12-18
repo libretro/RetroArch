@@ -12563,13 +12563,10 @@ menu_device_write:
       while (have)
       {
          const void *span_data = NULL;
-         size_t n = retro_spsc_read_begin(&audio_st->pipe_ring, &span_data) / fb;
-         if (n > have)
-            n = have;
-         if (!n || (uintptr_t)span_data % sample)
+         size_t span = retro_spsc_peek_span(&audio_st->pipe_ring, &span_data);
+         if (span < fb || ((uintptr_t)span_data & (sample - 1)))
          {
             union { float f[AUDIO_PIPE_CANON_CHANNELS]; int16_t i[AUDIO_PIPE_CANON_CHANNELS]; } frame;
-            retro_spsc_read_end(&audio_st->pipe_ring, 0);
             if (retro_spsc_read(&audio_st->pipe_ring, &frame, fb) != fb)
                break;
             audio_driver_pipeline_render(audio_st, &frame, 1,
@@ -12578,6 +12575,9 @@ menu_device_write:
          }
          else
          {
+            size_t n = span / fb;
+            if (n > have)
+               n = have;
             audio_driver_pipeline_render(audio_st, span_data, n,
                   audio_st->pipe_layouts.current_layout, snap);
             retro_spsc_read_end(&audio_st->pipe_ring, n * fb);

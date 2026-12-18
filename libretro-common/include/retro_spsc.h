@@ -482,13 +482,15 @@ size_t retro_spsc_read_begin(retro_spsc_t *q, const void **ptr);
 /**
  * retro_spsc_read_end:
  * @q     : The queue.
- * @bytes : Bytes consumed from read_begin or both read_begin_pair spans.
+ * @bytes : Bytes consumed from read_begin, peek_span or both read_begin_pair spans.
  *
  * Frees @bytes back to the producer with a release-store on tail.
  * Passing 0 abandons the read.
  *
  * SAFETY: consumer thread only; @bytes must not exceed the span
- * returned by the matching read_begin or read_begin_pair.
+ * returned by the matching read_begin or read_begin_pair. A fresh
+ * peek_span may also be consumed here if the consumer has not moved
+ * the tail or invalidated the view since that peek.
  */
 void retro_spsc_read_end(retro_spsc_t *q, size_t bytes);
 
