@@ -279,6 +279,31 @@ static const struct retro_variable legacy_vars[] = {
    { NULL, NULL },
 };
 
+static void t_config_paths(void)
+{
+   core_option_manager_t *opt;
+   build_v2();
+   write_conf("t_flag = \"enabled\"\nt_mode = \"slow\"\n");
+
+   opt = core_option_manager_new("", NULL, &v2_opts, false);
+   CHECK(opt && opt->conf && !*opt->conf_path && opt->opts[0].index == 1,
+         "v2 defaults without a config path");
+   core_option_manager_free(opt);
+   opt = core_option_manager_new(NULL, CONF_PATH, &v2_opts, false);
+   CHECK(opt && opt->conf && !*opt->conf_path && opt->opts[1].index == 1,
+         "v2 source config without an output path");
+   core_option_manager_free(opt);
+
+   opt = core_option_manager_new_vars(NULL, NULL, legacy_vars);
+   CHECK(opt && opt->conf && !*opt->conf_path && opt->opts[0].index == 0,
+         "legacy defaults without a config path");
+   core_option_manager_free(opt);
+   opt = core_option_manager_new_vars("", CONF_PATH, legacy_vars);
+   CHECK(opt && opt->conf && !*opt->conf_path && opt->opts[0].index == 2,
+         "legacy source config without an output path");
+   core_option_manager_free(opt);
+}
+
 static void t_legacy(void)
 {
    core_option_manager_t *opt;
@@ -400,6 +425,7 @@ int main(void)
    t_v2();
    t_v2_long_strings();
    t_v2_allocation_failures();
+   t_config_paths();
    t_legacy();
    t_lookup(30);
    t_lookup(64);

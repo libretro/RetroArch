@@ -853,8 +853,10 @@ static void core_option_manager_apply_config(core_option_manager_t *opt,
       size_t idx, config_file_t *config_src)
 {
    struct core_option *option = &opt->opts[idx];
-   struct config_entry_list *entry = config_get_entry(
-         config_src ? config_src : opt->conf, option->key);
+   struct config_entry_list *entry;
+   if (!option->key)
+      return;
+   entry = config_get_entry(config_src ? config_src : opt->conf, option->key);
    if (entry)
       core_option_manager_get_val_idx(opt, idx, entry->value, &option->index);
 }
@@ -906,6 +908,50 @@ static bool core_option_manager_parse_variable(
    return true;
 }
 
+static core_option_manager_t *core_option_manager_init(
+      const char *conf_path, const char *src_conf_path, config_file_t **config_src)
+{
+   core_option_manager_t *opt;
+
+   if (!(opt = (core_option_manager_t*)malloc(sizeof(*opt))))
+      return NULL;
+
+   opt->conf                         = NULL;
+   opt->conf_path[0]                 = '\0';
+   opt->cats                         = NULL;
+   opt->cats_size                    = 0;
+   opt->opts                         = NULL;
+   opt->size                         = 0;
+   opt->key_slots                    = NULL;
+   opt->key_mask                     = 0;
+   opt->option_map                   = nested_list_init();
+   opt->serial                       = core_option_manager_new_serial();
+   opt->updated                      = false;
+   opt->log                          = true;
+
+   if (!opt->option_map)
+      goto error;
+
+   /* Lookups and later flushes need a config even without a path. */
+   if (conf_path && *conf_path)
+   {
+      opt->conf = config_file_new_from_path_to_string(conf_path);
+      strlcpy(opt->conf_path, conf_path, sizeof(opt->conf_path));
+   }
+   if (!opt->conf && !(opt->conf = config_file_new_alloc()))
+      goto error;
+
+   /* Load source config file, if required */
+   if (src_conf_path && *src_conf_path)
+      *config_src = config_file_new_from_path_to_string(src_conf_path);
+
+   return opt;
+
+error:
+   core_option_manager_free(opt);
+   return NULL;
+}
+
 /**
  * core_option_manager_new_vars:
  *
@@ -936,39 +982,8 @@ core_option_manager_t *core_option_manager_new_vars(
    if (!vars)
       return NULL;
 
-   if (!(opt = (core_option_manager_t*)malloc(sizeof(*opt))))
+   if (!(opt = core_option_manager_init(conf_path, src_conf_path, &config_src)))
       return NULL;
-
-   opt->conf                        = NULL;
-   opt->conf_path[0]                = '\0';
-   /* Legacy core option interface has no concept
-    * of categories, so leave opt->cats as NULL
-    * and opt->cats_size as zero */
-   opt->cats                        = NULL;
-   opt->cats_size                   = 0;
-   opt->opts                        = NULL;
-   opt->size                        = 0;
-   opt->key_slots                   = NULL;
-   opt->key_mask                    = 0;
-   opt->option_map                  = nested_list_init();
-   opt->serial                      = core_option_manager_new_serial();
-   opt->updated                     = false;
-   opt->log                         = true;
-
-   if (!opt->option_map)
-      goto error;
-
-   /* Open 'output' config file */
-   if (conf_path && *conf_path)
-      if (!(opt->conf = config_file_new_from_path_to_string(conf_path)))
-         if (!(opt->conf = config_file_new_alloc()))
-            goto error;
-
-   strlcpy(opt->conf_path, conf_path, sizeof(opt->conf_path));
-
-   /* Load source config file, if required */
-   if (src_conf_path && *src_conf_path)
-      config_src = config_file_new_from_path_to_string(src_conf_path);
 
    /* Get number of variables and values */
    for (var = vars; var->key && var->value; var++)
@@ -1239,36 +1254,8 @@ core_option_manager_t *core_option_manager_new(
    option_cats = options_v2->categories;
    option_defs = options_v2->definitions;
 
-   if (!(opt = (core_option_manager_t*)malloc(sizeof(*opt))))
+   if (!(opt = core_option_manager_init(conf_path, src_conf_path, &config_src)))
       return NULL;
-
-   opt->conf                         = NULL;
-   opt->conf_path[0]                 = '\0';
-   opt->cats                         = NULL;
-   opt->cats_size                    = 0;
-   opt->opts                         = NULL;
-   opt->size                         = 0;
-   opt->key_slots                    = NULL;
-   opt->key_mask                     = 0;
-   opt->option_map                   = nested_list_init();
-   opt->serial                       = core_option_manager_new_serial();
-   opt->updated                      = false;
-   opt->log                          = true;
-
-   if (!opt->option_map)
-      goto error;
-
-   /* Open 'output' config file */
-   if (conf_path && *conf_path)
-      if (!(opt->conf = config_file_new_from_path_to_string(conf_path)))
-         if (!(opt->conf = config_file_new_alloc()))
-            goto error;
-
-   strlcpy(opt->conf_path, conf_path, sizeof(opt->conf_path));
-
-   /* Load source config file, if required */
-   if (src_conf_path && *src_conf_path)
-      config_src = config_file_new_from_path_to_string(src_conf_path);
 
    /* Get number of categories, if required
     * > Note: 'option_cat->info == NULL' is valid */
@@ -1406,36 +1393,21 @@ void core_option_manager_free(core_option_manager_t *opt)
          free(opt->cats[i].desc);
       if (opt->cats[i].info)
          free(opt->cats[i].info);
-
-      opt->cats[i].key  = NULL;
-      opt->cats[i].desc = NULL;
-      opt->cats[i].info = NULL;
    }
 
    for (i = 0; i < opt->size; i++)
    {
-      struct core_option *option = (struct core_option*)&opt->opts[i];
-      if (option)
-      {
-         /* With an empty key the description owns the allocation. */
-         free(option->key ? option->key : option->desc);
-         if (option->desc_categorized)
-            free(option->desc_categorized);
-         if (option->info)
-            free(option->info);
-         if (option->info_categorized)
-            free(option->info_categorized);
-
-         if (option->vals)
-            string_list_free(option->vals);
-
-         option->desc             = NULL;
-         option->desc_categorized = NULL;
-         option->info             = NULL;
-         option->info_categorized = NULL;
-         option->key              = NULL;
-         option->vals             = NULL;
-      }
+      struct core_option *option = &opt->opts[i];
+      /* With an empty key the description owns the allocation. */
+      free(option->key ? option->key : option->desc);
+      if (option->desc_categorized)
+         free(option->desc_categorized);
+      if (option->info)
+         free(option->info);
+      if (option->info_categorized)
+         free(option->info_categorized);
+      if (option->vals)
+         string_list_free(option->vals);
    }
 
    if (opt->option_map)
