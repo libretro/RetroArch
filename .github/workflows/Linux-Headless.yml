@@ -10,6 +10,7 @@ on:
       - '!samples/**'
       - '!libretro-common/samples/**'
       - '!.github/workflows/*.yml'
+      - 'samples/tasks/content_load/**'
       - '.github/workflows/Linux-Headless.yml'
     # ci_paths: end
   pull_request:
@@ -21,6 +22,7 @@ on:
       - '!samples/**'
       - '!libretro-common/samples/**'
       - '!.github/workflows/*.yml'
+      - 'samples/tasks/content_load/**'
       - '.github/workflows/Linux-Headless.yml'
     # ci_paths: end
 
@@ -87,9 +89,11 @@ jobs:
           ccache -z
 
       - name: Configure
-        run: ./configure --disable-menu
+        run: ./configure --disable-menu --disable-qt
       - name: Build
         run: make
+      - name: Check early staged unload without a menu
+        run: make -C samples/tasks/content_load SAN=none check-no-menu
 
       - name: ccache statistics
         if: ${{ !cancelled() }}

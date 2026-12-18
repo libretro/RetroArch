@@ -3,6 +3,7 @@
  * retro_init calls behind an export, so the harness can tell exactly
  * which frame the frontend brought it up on. */
 #include <stdlib.h>
+#include <stdio.h>
 #include <string.h>
 #include <stdint.h>
 #include <libretro.h>
@@ -162,7 +163,18 @@ void retro_set_input_state(retro_input_state_t cb) { (void)cb; }
  * rest of the API but not retro_init: not a core, found out only once
  * the load has committed. */
 #ifndef HARNESS_CORE_NO_INIT
-void retro_init(void) { inits++; harness_init_tid = harness_self_tid(); }
+void retro_init(void)
+{
+   const char *marker = getenv("HARNESS_CORE_INIT_MARKER");
+   if (marker && *marker)
+   {
+      FILE *file = fopen(marker, "wb");
+      if (file)
+         fclose(file);
+   }
+   inits++;
+   harness_init_tid = harness_self_tid();
+}
 #endif
 void retro_deinit(void)
 {
@@ -291,7 +303,7 @@ bool retro_load_game(const struct retro_game_info *game)
    }
    game_size  = (game && game->data) ? (unsigned)game->size : 0;
    game_first = game_size ? ((const unsigned char*)game->data)[0] : 0;
-   return true;
+   return game_first != '!';
 }
 bool retro_load_game_special(unsigned type, const struct retro_game_info *info, size_t num) { (void)type; (void)info; (void)num; return false; }
 void retro_unload_game(void) { }

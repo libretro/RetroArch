@@ -409,8 +409,7 @@ static void ui_browser_window_win32_thread(void *userdata)
 
    data->result = ret;
 
-   /* Notify the main window.  LPARAM carries the heap pointer;
-    * the main-thread handler is responsible for freeing it.     */
+   /* Notify the main window. Its handler takes the heap pointer. */
    PostMessage(data->owner, ret
          ? WM_BROWSER_OPEN_RESULT
          : WM_BROWSER_CANCELLED,
@@ -464,8 +463,7 @@ static bool ui_browser_window_win32_core(
       return false;
    }
 
-   /* Detach — the thread frees nothing; the main-thread WM_USER
-    * handler owns *td and will free it after processing.          */
+   /* Detach: the result message hands off ownership of *td. */
    sthread_detach(thread);
 
    /* Return false here: the caller must NOT act on state->path yet.
@@ -595,6 +593,11 @@ static INT_PTR_COMPAT CALLBACK pick_core_proc(
                         (LPARAM)core_info[i].display_name);
                /* Select the first item in the list */
                SendMessage(hwndList, LB_SETCURSEL, 0, 0);
+               if (task_content_session_load_pending())
+               {
+                  EndDialog(hDlg, IDCANCEL);
+                  return TRUE;
+               }
                path_set(RARCH_PATH_CORE, core_info[0].path);
                SetFocus(hwndList);
             }
@@ -605,8 +608,11 @@ static INT_PTR_COMPAT CALLBACK pick_core_proc(
          switch (LOWORD(wParam))
          {
             case IDOK:
+               EndDialog(hDlg, task_content_session_load_pending()
+                     ? IDCANCEL : IDOK);
+               break;
             case IDCANCEL:
-               EndDialog(hDlg, LOWORD(wParam));
+               EndDialog(hDlg, IDCANCEL);
                break;
             case ID_CORELISTBOX:
                switch (HIWORD(wParam))
@@ -625,6 +631,11 @@ static INT_PTR_COMPAT CALLBACK pick_core_proc(
                               &list_size);
                         if (lbItem < 0 || (size_t)lbItem >= list_size)
                            break;
+                        if (task_content_session_load_pending())
+                        {
+                           EndDialog(hDlg, IDCANCEL);
+                           return TRUE;
+                        }
                         path_set(RARCH_PATH_CORE, core_info[lbItem].path);
                      }
                      break;
@@ -635,7 +646,7 @@ static INT_PTR_COMPAT CALLBACK pick_core_proc(
    return FALSE;
 }
 
-bool win32_load_content_from_gui(const char *szFilename)
+static bool win32_load_content_with_slot(const char *szFilename)
 {
    /* poll list of current cores */
    core_info_list_t *core_info_list = NULL;
@@ -644,6 +655,9 @@ bool win32_load_content_from_gui(const char *szFilename)
    if (task_content_warning_waits(szFilename))
       return false;
 #endif
+   if (task_content_session_load_pending())
+      return false;
+
    core_info_get_list(&core_info_list);
 
    if (core_info_list)
@@ -708,9 +722,9 @@ bool win32_load_content_from_gui(const char *szFilename)
             if (needs_cursor)
                video_st->poke->show_mouse(video_st->data, true);
 
-            /* Pick one core that could be compatible. */
-            if (win32_resources_pick_core_dialog(
-                     main_window.hwnd, pick_core_proc) == IDOK)
+            if (     win32_resources_pick_core_dialog(
+                        main_window.hwnd, pick_core_proc) == IDOK
+                  && !task_content_session_load_pending())
             {
                task_push_load_content_with_current_core_from_companion_ui(
                      NULL, &content_info, CORE_TYPE_PLAIN, NULL, NULL);
@@ -725,6 +739,53 @@ bool win32_load_content_from_gui(const char *szFilename)
       }
    }
    return false;
+}
+
+bool win32_load_content_from_gui(const char *szFilename)
+{
+#ifdef HAVE_THREADS
+   bool loaded;
+
+   if (!task_content_win32_load_begin())
+      return false;
+   /* Pick Core reads and updates the staged paths inside its modal loop. */
+   loaded = win32_load_content_with_slot(szFilename);
+   task_content_win32_load_end();
+   return loaded;
+#else
+   return win32_load_content_with_slot(szFilename);
+#endif
+}
+
+void win32_load_core_from_gui(const char *core_path)
+{
+   content_ctx_info_t content_info = {0};
+#ifdef HAVE_THREADS
+   if (!task_content_win32_load_begin())
+      return;
+#endif
+#ifdef HAVE_CORE_LOAD_CHECK
+   if (!task_content_warning_waits(core_path))
+#endif
+   {
+      if (task_push_load_new_core(core_path, NULL, &content_info,
+               CORE_TYPE_PLAIN, NULL, NULL))
+      {
+#ifdef HAVE_MENU
+         /* Core-dependent entries must reflect the new selection. */
+         struct menu_state *menu_st = menu_state_get_ptr();
+         menu_st->flags            |= MENU_ST_FLAG_ENTRIES_NEED_REFRESH
+                                   | MENU_ST_FLAG_PREVENT_POPULATE;
+#endif
+      }
+#ifdef HAVE_CORE_LOAD_CHECK
+      else
+         task_content_park_core_load(core_path);
+#endif
+   }
+#ifdef HAVE_THREADS
+   task_content_win32_load_end();
+#endif
 }
 
 /* Windows 9x hands over ANSI paths, and DragQueryFileA has been in
@@ -974,9 +1035,6 @@ LRESULT win32_menu_loop(HWND owner, WPARAM wparam)
    {
       case ID_M_LOAD_CORE:
          {
-#ifndef HAVE_THREADS
-            content_ctx_info_t content_info;
-#endif
             char win32_file[PATH_MAX_LENGTH] = {0};
             settings_t *settings    = config_get_ptr();
             char    *title_cp       = NULL;
@@ -1021,35 +1079,7 @@ LRESULT win32_menu_loop(HWND owner, WPARAM wparam)
                free(title_wide);
             if (title_cp)
                free(title_cp);
-#ifdef HAVE_CORE_LOAD_CHECK
-            if (task_content_warning_waits(win32_file))
-               break;
-#endif
-            content_info.argc        = 0;
-            content_info.argv        = NULL;
-            content_info.args        = NULL;
-            content_info.environ_get = NULL;
-            if (task_push_load_new_core(
-                     win32_file, NULL,
-                     &content_info,
-                     CORE_TYPE_PLAIN,
-                     NULL, NULL))
-            {
-#ifdef HAVE_MENU
-               /* Force the main menu to rebuild so that entries which
-                * depend on a loaded core (Start Core for contentless
-                * cores, Unload Core, etc.) appear on the fly instead
-                * of only after the next user-driven menu interaction. */
-               struct menu_state *menu_st = menu_state_get_ptr();
-               menu_st->flags            |=
-                     MENU_ST_FLAG_ENTRIES_NEED_REFRESH
-                   | MENU_ST_FLAG_PREVENT_POPULATE;
-#endif
-            }
-#ifdef HAVE_CORE_LOAD_CHECK
-            else
-               task_content_park_core_load(win32_file);
-#endif
+            win32_load_core_from_gui(win32_file);
 #endif
          }
          break;

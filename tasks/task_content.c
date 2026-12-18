@@ -84,6 +84,9 @@ void gfx_ctx_wl_release_kept(void);
  * defines it in every build - and asking that it not be defined
  * compiled this out on the desktop too. */
 #include <retro_environment.h>
+#if defined(_WIN32) && defined(HAVE_THREADS)
+#include <retro_atomic.h>
+#endif
 #if defined(_WIN32) && !defined(_XBOX) && !defined(__WINRT__)
 /* gfx/common/win32_common.c */
 void win32_window_release_kept(void);
@@ -136,7 +139,14 @@ void win32_window_release_kept(void);
 #include "../network/presence.h"
 #endif
 
+#if defined(HAVE_MENU) || (defined(CORE_INSTANCE_HAVE_CONSOLES) && defined(HAVE_DYNAMIC))
+#define CONTENT_LOAD_HAS_SNAPSHOT
+#endif
+
 #define MAX_ARGS 32
+
+typedef char task_content_session_max_checked[
+      RARCH_MAIN_WRAP_SESSION_MAX == CORE_SESSION_MAX ? 1 : -1];
 
 typedef struct content_stream content_stream_t;
 typedef struct content_information_ctx content_information_ctx_t;
@@ -2135,10 +2145,18 @@ static void content_load_init_wrap(
       const struct rarch_main_wrap *args,
       int *argc, char **argv)
 {
+   bool has_session = args->session_count >= 2
+      && args->session_count <= RARCH_MAIN_WRAP_SESSION_MAX;
+
    *argc = 0;
    argv[(*argc)++] = strldup("retroarch", sizeof("retroarch"));
 
-   if (args->content_path)
+   if (has_session)
+   {
+      if (*argc < MAX_ARGS)
+         argv[(*argc)++] = strldup("--session", sizeof("--session"));
+   }
+   else if (args->content_path)
    {
       RARCH_LOG("[Core] Using content: \"%s\".\n", args->content_path);
       argv[(*argc)++] = strdup(args->content_path);
@@ -2152,34 +2170,51 @@ static void content_load_init_wrap(
    }
 #endif
 
-   if (args->sram_path)
+   if (args->sram_path && *argc + 1 < MAX_ARGS)
    {
       argv[(*argc)++] = strldup("-s", sizeof("-s"));
       argv[(*argc)++] = strdup(args->sram_path);
    }
 
-   if (args->state_path)
+   if (args->state_path && *argc + 1 < MAX_ARGS)
    {
       argv[(*argc)++] = strldup("-S", sizeof("-S"));
       argv[(*argc)++] = strdup(args->state_path);
    }
 
-   if (args->config_path)
+   if (args->config_path && *argc + 1 < MAX_ARGS)
    {
       argv[(*argc)++] = strldup("-c", sizeof("-c"));
       argv[(*argc)++] = strdup(args->config_path);
    }
 
 #ifdef HAVE_DYNAMIC
-   if (args->libretro_path)
+   if (args->libretro_path && *argc + 1 < MAX_ARGS)
    {
       argv[(*argc)++] = strldup("-L", sizeof("-L"));
       argv[(*argc)++] = strdup(args->libretro_path);
    }
 #endif
 
-   if (args->flags & RARCH_MAIN_WRAP_FLAG_VERBOSE)
+   if ((args->flags & RARCH_MAIN_WRAP_FLAG_VERBOSE) && *argc < MAX_ARGS)
       argv[(*argc)++] = strldup("-v", sizeof("-v"));
+
+   if (has_session)
+   {
+      unsigned i;
+      if (*argc < MAX_ARGS)
+         argv[(*argc)++] = strldup("--", sizeof("--"));
+      /* Lent by the job, which owns them past the parse */
+      for (i = 0; i < args->session_count && *argc < MAX_ARGS; i++)
+      {
+         if (args->session_roms[i])
+         {
+            RARCH_LOG("[Core] Using session content %u: \"%s\".\n",
+                  i, args->session_roms[i]);
+            argv[(*argc)++] = (char*)args->session_roms[i];
+         }
+      }
+   }
 }
 
 /* ---- the content load: a job the frame loop advances in stages ---- */
@@ -2202,7 +2237,8 @@ enum content_load_stage
    /* One driver reinit against the new core, then the session tail
     * and whatever the entry point asked for after the load. */
    CONTENT_LOAD_STAGE_DRIVERS,
-   CONTENT_LOAD_STAGE_FIRMWARE
+   CONTENT_LOAD_STAGE_FIRMWARE,
+   CONTENT_LOAD_STAGE_SESSION
 };
 
 /* What an entry point wants done once the load is through. */
@@ -2218,7 +2254,9 @@ enum content_load_after
    CONTENT_LOAD_AFTER_DUMMY_IS_FAIL    = 1 << 7, /* the dummy core counts as failure */
    CONTENT_LOAD_AFTER_QUIT_ON_FAIL     = 1 << 8, /* retroarch_main_quit_failure */
    /* Not after-work: a re-run whose box was up skips the firmware stage */
-   CONTENT_LOAD_AFTER_FIRMWARE_ASKED   = 1 << 9
+   CONTENT_LOAD_AFTER_FIRMWARE_ASKED   = 1 << 9,
+   CONTENT_LOAD_AFTER_SESSION_UNLOAD   = 1 << 10,
+   CONTENT_LOAD_AFTER_UNLOAD           = 1 << 11
 };
 
 #ifdef HAVE_CORE_LOAD_CHECK
@@ -2328,14 +2366,20 @@ struct content_load_job
    int   *argc_ptr;
    char *rarch_argv[MAX_ARGS];
    char *argv_copy [MAX_ARGS];
+   char *session_roms[CORE_SESSION_MAX];
    content_ctx_info_t info;
+   retro_task_callback_t cb;
+   void *user_data;
    int rarch_argc;
    unsigned after;
+   unsigned session_count;
    enum content_load_stage stage;
    bool staged;     /* advanced from the frame loop; else run in one go */
    bool verbosity;
    bool ok;
    bool fell_back;  /* the core failed; the dummy core took its place */
+   bool session_cancelled;
+   bool session_reserved; /* also held through dummy fallback */
 #ifdef HAVE_MENU
    bool firmware_tell; /* not asked: say what firmware is missing */
 #endif
@@ -2345,14 +2389,80 @@ struct content_load_job
 #endif
 };
 
+struct content_session_validation
+{
+   char *core_path;
+   char *roms[CORE_SESSION_MAX];
+   content_ctx_info_t info;
+   retro_task_callback_t cb;
+   void *user_data;
+   unsigned count;
+   unsigned checked;
+   bool core_missing;
+};
+
 /* One load at a time: an entry point called while a job is in flight
  * is refused, as the prefetch deferral refuses a second deferral. */
 static struct content_load_job content_load_job;
+/* The main thread borrows the task until completion or cancellation. */
+static retro_task_t *content_load_validation;
 /* How the last job ended, for the unstaged caller's return value. */
 static bool content_load_job_result;
 
 #ifdef HAVE_CORE_LOAD_CHECK
+/* Borrowed from the core check until it retires or re-runs the park. */
+static struct content_load_parked *content_load_session_park;
 static void content_load_parked_free(void *ud);
+#ifdef HAVE_MENU
+static void content_load_prev_park_end(enum core_load_park_end end);
+#endif
+#endif
+
+#if defined(_WIN32) && defined(HAVE_THREADS)
+enum content_load_win32_slot
+{
+   CONTENT_LOAD_WIN32_IDLE,
+   CONTENT_LOAD_WIN32_NATIVE,
+   CONTENT_LOAD_WIN32_SESSION
+};
+
+static retro_atomic_int_t content_load_win32_slot =
+   RETRO_ATOMIC_INT_INITIALIZER(CONTENT_LOAD_WIN32_IDLE);
+
+bool task_content_win32_load_begin(void)
+{
+   return retro_atomic_cas_int(&content_load_win32_slot,
+         CONTENT_LOAD_WIN32_IDLE, CONTENT_LOAD_WIN32_NATIVE);
+}
+
+void task_content_win32_load_end(void)
+{
+   retro_atomic_store_release_int(&content_load_win32_slot,
+         CONTENT_LOAD_WIN32_IDLE);
+}
+
+static bool content_load_try_session(void)
+{
+   return retro_atomic_cas_int(&content_load_win32_slot,
+         CONTENT_LOAD_WIN32_IDLE, CONTENT_LOAD_WIN32_SESSION);
+}
+
+/* A refused staged job can still be falling back while its warning
+ * is parked. Either owner keeps native writes out. */
+static void content_load_release_session(void)
+{
+   if (     !content_load_validation
+         && !content_load_job.session_reserved
+#ifdef HAVE_CORE_LOAD_CHECK
+         && !content_load_session_park
+#endif
+      )
+      retro_atomic_store_release_int(&content_load_win32_slot,
+            CONTENT_LOAD_WIN32_IDLE);
+}
+#else
+#define content_load_try_session() true
+#define content_load_release_session() ((void)0)
 #endif
 
 #ifdef HAVE_MENU
@@ -2413,6 +2523,39 @@ static void content_firmware_system_dir(char *s, size_t len,
       strlcpy(s, settings->paths.directory_system, len);
 }
 
+static core_info_t *content_firmware_find_core(const char *path, bool session)
+{
+   core_info_t *core = NULL;
+   if (!session)
+   {
+      if (core_info_find(path, &core) && core->firmware_count)
+         return core;
+      return NULL;
+   }
+   /* A session's explicit core may share an installed core's file ID. */
+   if (path && *path)
+   {
+      core_info_list_t *list = NULL;
+      if (core_info_get_list(&list) && list)
+      {
+         size_t i;
+         for (i = 0; i < list->count; i++)
+         {
+            core = core_info_get(list, i);
+            if (     core && core->path
+#ifdef _WIN32
+                  && string_is_equal_noncase(path, core->path)
+#else
+                  && string_is_equal(path, core->path)
+#endif
+               )
+               return core->firmware_count ? core : NULL;
+         }
+      }
+   }
+   return NULL;
+}
+
 static bool content_load_firmware(struct content_load_job *job)
 {
    struct menu_state *menu_st = menu_state_get_ptr();
@@ -2430,6 +2573,10 @@ static bool content_load_firmware(struct content_load_job *job)
 
    if (firmware && firmware->downloading)
       return false;
+   if (job->after & CONTENT_LOAD_AFTER_SESSION_UNLOAD)
+      return true;
+   if (job->session_cancelled)
+      return true;
 
    waits = menu_st->dialog_st.confirm_cmd || menu_st->dialog_st.pending_cmd;
 
@@ -2440,8 +2587,8 @@ static bool content_load_firmware(struct content_load_job *job)
          && (   !settings->bools.core_firmware_notification_enable
              || !menu_st->driver_data
              || !menu_core_warning_can_open()
-             || !core_info_find(path_get(RARCH_PATH_CORE), &core)
-             || !core || !core->firmware_count
+             || !(core = content_firmware_find_core(path_get(RARCH_PATH_CORE),
+                     job->session_count != 0))
              || (string_is_empty(content)
                 && !runloop_state_get_ptr()->system.load_no_content
                 && !(core->flags & CORE_INFO_FLAG_SUPPORTS_NO_GAME))))
@@ -2609,7 +2756,7 @@ static char content_firmware_tell_msg[PATH_MAX_LENGTH];
 
 /* The box's notice for a load nothing asked on: logs each required file
  * the loaded core is missing, and puts the first on screen */
-static void content_firmware_tell(void)
+static void content_firmware_tell(bool session)
 {
    char system_dir[DIR_MAX_LENGTH];
    char target[PATH_MAX_LENGTH];
@@ -2619,8 +2766,8 @@ static void content_firmware_tell(void)
    size_t i;
 
    if (     !config_get_ptr()->bools.core_firmware_notification_enable
-         || !core_info_find(path_get(RARCH_PATH_CORE), &core)
-         || !core || !core->firmware_count)
+         || !(core = content_firmware_find_core(path_get(RARCH_PATH_CORE),
+                 session)))
       return;
 
    content_firmware_system_dir(system_dir, sizeof(system_dir),
@@ -2663,6 +2810,17 @@ static void content_firmware_tell(void)
 }
 #endif
 
+static void content_load_job_clear_session(struct content_load_job *job)
+{
+   unsigned i;
+   for (i = 0; i < CORE_SESSION_MAX; i++)
+   {
+      free(job->session_roms[i]);
+      job->session_roms[i] = NULL;
+   }
+   job->session_count = 0;
+}
+
 static void content_load_job_free(struct content_load_job *job)
 {
    size_t i;
@@ -2671,6 +2829,7 @@ static void content_load_job_free(struct content_load_job *job)
       free(job->argv_copy[i]);
       job->argv_copy[i] = NULL;
    }
+   content_load_job_clear_session(job);
 #ifdef HAVE_MENU
    if (job->firmware)
    {
@@ -2688,6 +2847,8 @@ static void content_load_job_free(struct content_load_job *job)
    content_load_parked_free(job->parked);
    job->parked    = NULL;
 #endif
+   job->cb        = NULL;
+   job->user_data = NULL;
    job->stage     = CONTENT_LOAD_STAGE_NONE;
 }
 
@@ -2704,10 +2865,30 @@ static void content_load_job_args(struct content_load_job *job)
       job->info.environ_get(job->argc_ptr,
             job->argv_ptr, job->info.args, wrap_args);
 #endif
+   if (job->session_count >= 2 && job->session_count <= CORE_SESSION_MAX)
+   {
+      unsigned i;
+      for (i = 0; i < job->session_count; i++)
+         wrap_args->session_roms[i] = job->session_roms[i];
+      wrap_args->session_count = job->session_count;
+      wrap_args->flags        |= RARCH_MAIN_WRAP_FLAG_TOUCHED;
+   }
    if (wrap_args->flags & RARCH_MAIN_WRAP_FLAG_TOUCHED)
    {
       content_load_init_wrap(wrap_args, &job->rarch_argc, job->rarch_argv);
       memcpy(job->argv_copy, job->rarch_argv, sizeof(job->rarch_argv));
+      /* The lent session ROMs are freed with the job, not the argv */
+      if (wrap_args->session_count)
+      {
+         int a;
+         for (a = 0; a < job->rarch_argc; a++)
+         {
+            unsigned r;
+            for (r = 0; r < job->session_count; r++)
+               if (job->argv_copy[a] == job->session_roms[r])
+                  job->argv_copy[a] = NULL;
+         }
+      }
       job->argv_ptr = job->rarch_argv;
       job->argc_ptr = &job->rarch_argc;
    }
@@ -2735,12 +2916,15 @@ static void content_load_job_fall_back(struct content_load_job *job)
    }
    memset(job->rarch_argv, 0, sizeof(job->rarch_argv));
    job->rarch_argc          = 0;
+   content_load_job_clear_session(job);
    wrap_args->argv          = NULL;
    wrap_args->content_path  = NULL;
    wrap_args->sram_path     = NULL;
    wrap_args->state_path    = NULL;
    wrap_args->config_path   = NULL;
    wrap_args->libretro_path = NULL;
+   memset(wrap_args->session_roms, 0, sizeof(wrap_args->session_roms));
+   wrap_args->session_count = 0;
    wrap_args->flags         = 0;
    wrap_args->argc          = 0;
 
@@ -2853,7 +3037,7 @@ static void task_push_to_history_list(content_state_t *p_content,
       bool launched_from_menu, bool launched_from_cli,
       bool launched_from_companion_ui);
 
-void task_content_load_notify_finish(const char *error)
+static void task_content_load_notify_finish(const char *error)
 {
    const char *path = path_get(RARCH_PATH_CONTENT);
    task_notify_fire(&content_state_get_ptr()->load_notify,
@@ -2862,7 +3046,94 @@ void task_content_load_notify_finish(const char *error)
 
 bool task_content_load_pending(void)
 {
-   return content_load_job.stage != CONTENT_LOAD_STAGE_NONE;
+   return content_load_validation
+      || content_load_job.stage != CONTENT_LOAD_STAGE_NONE;
+}
+
+bool task_content_session_load_pending(void)
+{
+#if defined(_WIN32) && defined(HAVE_THREADS)
+   if (!task_is_on_main_thread())
+      return retro_atomic_load_acquire_int(&content_load_win32_slot)
+            == CONTENT_LOAD_WIN32_SESSION;
+#endif
+   if (content_load_validation || content_load_job.session_reserved)
+      return true;
+#ifdef HAVE_CORE_LOAD_CHECK
+   if (content_load_session_park)
+      return true;
+#endif
+   return false;
+}
+
+bool task_content_session_waiting(void)
+{
+   return content_load_job.stage == CONTENT_LOAD_STAGE_SESSION;
+}
+
+bool task_content_cancel_session_load(enum content_session_cancel reason)
+{
+   retro_task_t *task = content_load_validation;
+   struct content_load_job *job = &content_load_job;
+   content_load_validation = NULL;
+   /* Validation never parks, so it does not need a queue wake. */
+   if (task)
+   {
+      task_set_flags(task, RETRO_TASK_FLG_CANCELLED, true);
+      content_load_release_session();
+   }
+#ifdef HAVE_CORE_LOAD_CHECK
+   if (content_load_session_park && reason != CONTENT_SESSION_CANCEL_QUIT)
+   {
+      core_load_check_park_cancel(content_load_session_park);
+#ifdef HAVE_MENU
+      /* Unload clears the selection; park retirement must not restore it. */
+      if (reason == CONTENT_SESSION_CANCEL_UNLOAD)
+         content_load_prev_park_end(CORE_LOAD_PARK_END_DROPPED);
+#endif
+   }
+#endif
+   if (reason == CONTENT_SESSION_CANCEL_QUIT)
+      job->after &= ~CONTENT_LOAD_AFTER_SESSION_UNLOAD;
+   if (job->session_count)
+   {
+      job->session_cancelled = true;
+      if (job->stage == CONTENT_LOAD_STAGE_SESSION)
+         task_content_session_finished(false);
+      else if (reason == CONTENT_SESSION_CANCEL_UNLOAD)
+      {
+         /* The normal unload cannot queue its dummy core until this
+          * job has released the load slot. */
+         job->after |= CONTENT_LOAD_AFTER_SESSION_UNLOAD;
+         return true;
+      }
+      else if (     reason == CONTENT_SESSION_CANCEL_CLOSE
+                 && job->stage >= CONTENT_LOAD_STAGE_CLOSE_WAIT
+                 && job->stage <= CONTENT_LOAD_STAGE_CORE)
+         /* Teardown already started. The menu needs the dummy core. */
+         job->after |= CONTENT_LOAD_AFTER_SESSION_UNLOAD;
+   }
+   return false;
+}
+
+static enum msg_hash_enums content_load_session_refusal(const char *core_path,
+      const char *const *roms, unsigned count)
+{
+   enum msg_hash_enums refusal = MSG_UNKNOWN;
+   if (string_is_empty(core_path))
+      return MSG_SESSION_NO_CORE;
+   if (strlen(core_path) >= PATH_MAX_LENGTH)
+      return MSG_FAILED_TO_LOAD_CONTENT;
+   core_session_can_start(roms, count, false, &refusal);
+   return refusal;
+}
+
+static const char *content_load_session_error(enum msg_hash_enums refusal)
+{
+   const char *msg = msg_hash_to_str(refusal);
+   runloop_msg_queue_push(msg, strlen(msg), 1, 180, true, NULL,
+         MESSAGE_QUEUE_ICON_DEFAULT, MESSAGE_QUEUE_CATEGORY_ERROR);
+   return msg;
 }
 
 /* Asked before a request writes anything: the load in flight still
@@ -2875,7 +3146,19 @@ static bool content_load_in_flight(void)
    return true;
 }
 
-#ifdef HAVE_MENU
+/* A user's load: also turned away while a session launch owns the
+ * next load, its Security Warning included. */
+static bool content_load_refused(void)
+{
+   if (content_load_in_flight())
+      return true;
+   if (!task_content_session_load_pending())
+      return false;
+   RARCH_LOG("[Content] A session launch owns the next load.\n");
+   return true;
+}
+
+#ifdef CONTENT_LOAD_HAS_SNAPSHOT
 /* The session an entry point is about to write the next load's
  * identity over: what a firmware or Security Warning Cancel puts back */
 static struct content_load_prev
@@ -3011,7 +3294,7 @@ static void content_load_prev_restore(void)
    runloop_state_t *runloop_st = runloop_state_get_ptr();
    content_state_t *p_content  = content_state_get_ptr();
    bool reprobe                = false;
-#ifdef HAVE_DYNAMIC
+#if defined(HAVE_MENU) && defined(HAVE_DYNAMIC)
    bool reload                 = false;
 #endif
    if (!content_load_prev.valid)
@@ -3022,7 +3305,7 @@ static void content_load_prev_restore(void)
       runloop_st->flags &= ~RUNLOOP_FLAG_CORE_RUNNING;
       if (content_load_prev_ran())
       {
-#ifdef HAVE_DYNAMIC
+#if defined(HAVE_MENU) && defined(HAVE_DYNAMIC)
          reload = *content_load_prev.core_last != '\0';
 #endif
          content_load_prev_forget();
@@ -3097,7 +3380,7 @@ static void content_load_prev_restore(void)
    /* The probe loads the core's info itself */
    if (!reprobe || !command_event(CMD_EVENT_LOAD_CORE, NULL))
       core_info_load(content_load_prev.core_info_path);
-#ifdef HAVE_DYNAMIC
+#if defined(HAVE_MENU) && defined(HAVE_DYNAMIC)
    /* A closed game's core comes back as Close Content leaves it */
    if (reload)
       menu_state_get_ptr()->flags |= MENU_ST_FLAG_PENDING_RELOAD_CORE;
@@ -3110,18 +3393,31 @@ static void content_load_prev_restore(void)
 
 /* The entry point's after-load work, and the job's end. */
 static void content_load_finish(struct content_load_job *job,
-      content_state_t *p_content)
+      content_state_t *p_content, const char *error)
 {
    runloop_state_t *runloop_st = runloop_state_get_ptr();
+   retro_task_callback_t cb    = job->cb;
+   void *user_data             = job->user_data;
    unsigned after              = job->after;
+   bool unload                 = (after & CONTENT_LOAD_AFTER_SESSION_UNLOAD) != 0;
    bool ok                     = job->ok;
+   bool unload_ok              = ok && (unload || !job->fell_back)
+      && runloop_st->current_core_type == CORE_TYPE_DUMMY;
+   bool close_failed_session   = !ok && job->stage == CONTENT_LOAD_STAGE_SESSION
+                                    && (unload || !job->session_cancelled);
+   bool release_session        = job->session_reserved;
+
+   if (unload || job->session_cancelled)
+      after &= ~(CONTENT_LOAD_AFTER_MENU_ON_FAIL | CONTENT_LOAD_AFTER_QUIT_ON_FAIL);
 
    runloop_st->content_switching = false;
    /* A library opened for a core stage that never took it */
    runloop_core_preload_cancel();
-#ifdef HAVE_MENU
+#ifdef CONTENT_LOAD_HAS_SNAPSHOT
    if (!content_load_prev.parked)
       content_load_prev.valid = false;
+#endif
+#ifdef HAVE_MENU
    /* A Load State slot asked for with this load, left over when the
     * load failed before the content came up */
    {
@@ -3133,6 +3429,8 @@ static void content_load_finish(struct content_load_job *job,
 
    if (ok)
       content_load_tail(job, p_content);
+   if (unload)
+      ok = false;
 
    /* The core asked for failed and the dummy core took its place: the
     * load failed, said now that there are drivers to say it on. */
@@ -3169,7 +3467,8 @@ static void content_load_finish(struct content_load_job *job,
        * dummy core (its re-run asks), media may run on a built-in one */
       if (     job->firmware_tell
             && runloop_st->current_core_type == CORE_TYPE_PLAIN)
-         content_firmware_tell();
+         content_firmware_tell(job->session_count
+               || (!job->staged && core_session_pending()));
       if (after & CONTENT_LOAD_AFTER_QUICK_MENU)
       {
          bool flush_menu = !(after & CONTENT_LOAD_AFTER_QUICK_MENU_KEEP);
@@ -3188,19 +3487,57 @@ static void content_load_finish(struct content_load_job *job,
 #endif
    content_load_job_result = ok;
    content_load_job_free(job);
-   task_content_load_notify_finish(ok ? NULL
-         : msg_hash_to_str(MSG_FAILED_TO_LOAD_CONTENT));
+   if (close_failed_session)
+   {
+      if (!command_event(CMD_EVENT_UNLOAD_CORE, NULL))
+         retroarch_main_quit_failure();
+      /* The replacement dummy job can still change the paths. */
+      if (release_session && job->stage != CONTENT_LOAD_STAGE_NONE)
+      {
+         job->session_reserved = true;
+         release_session       = false;
+      }
+   }
+   else if (unload || (after & CONTENT_LOAD_AFTER_UNLOAD))
+      task_notify_fire(&p_content->unload_notify, NULL,
+            unload_ok ? NULL : msg_hash_to_str(MSG_FAILED_TO_LOAD_CONTENT));
+   if (!(after & CONTENT_LOAD_AFTER_UNLOAD))
+      task_content_load_notify_finish(ok ? NULL : (error ? error
+            : msg_hash_to_str(MSG_FAILED_TO_LOAD_CONTENT)));
+   if (release_session)
+   {
+      job->session_reserved = false;
+      content_load_release_session();
+   }
+   if (cb)
+      cb(NULL, NULL, user_data, ok ? NULL : (error ? error : "failed"));
+}
+
+bool task_content_session_finished(bool ok)
+{
+   struct content_load_job *job = &content_load_job;
+   if (job->stage != CONTENT_LOAD_STAGE_SESSION)
+      return false;
+   job->ok = ok;
+   content_load_finish(job, content_state_get_ptr(), NULL);
+   return true;
 }
 
 #ifdef HAVE_CORE_LOAD_CHECK
 static bool content_load(content_ctx_info_t *info,
       content_state_t *p_content, unsigned after, bool staged);
+static bool content_load_session(content_ctx_info_t *info,
+      content_state_t *p_content, unsigned after, bool staged,
+      const char *session_core, char **session_roms, unsigned session_count,
+      retro_task_callback_t cb, void *user_data);
 
 /* A staged load the check refused, kept to run again as it was asked.
  * One allocation: the strings live behind the struct. */
 struct content_load_parked
 {
    content_ctx_info_t info;
+   retro_task_callback_t cb;
+   void *user_data;
    const char *core_path;
    const char *content_path; /* NULL: none */
    const char *label;
@@ -3208,7 +3545,9 @@ struct content_load_parked
    const char *crc32;
    const char *subsystem_ident;
    char *subsystem_roms[RARCH_MAX_SUBSYSTEM_ROMS];
+   char *session_roms[CORE_SESSION_MAX];
    unsigned after;
+   unsigned session_count;
    unsigned subsystem_rom_id;
    int subsystem_id;
    int subsystem_rom_num;
@@ -3221,8 +3560,17 @@ static void content_load_parked_free(void *ud)
    int i;
    if (!d)
       return;
+   if (content_load_session_park == d)
+   {
+      content_load_session_park = NULL;
+      content_load_release_session();
+   }
+   if (d->cb)
+      d->cb(NULL, NULL, d->user_data, "failed");
    for (i = 0; i < RARCH_MAX_SUBSYSTEM_ROMS; i++)
       free(d->subsystem_roms[i]);
+   for (i = 0; i < CORE_SESSION_MAX; i++)
+      free(d->session_roms[i]);
    free(d);
 }
 
@@ -3232,6 +3580,39 @@ static void content_load_parked_run(void *ud)
    runloop_state_t *runloop_st   = runloop_state_get_ptr();
    content_state_t *p_content    = content_state_get_ptr();
    int i;
+   if (d->session_count >= 2)
+   {
+      retro_task_callback_t cb = d->cb;
+      void *user_data          = d->user_data;
+      enum msg_hash_enums refusal = content_load_session_refusal(d->core_path,
+            (const char *const*)d->session_roms, d->session_count);
+      content_load_session_park = NULL;
+      d->cb        = NULL;
+      d->user_data = NULL;
+      if (     refusal == MSG_UNKNOWN
+            && content_load_session(&d->info, p_content, d->after, true,
+                  d->core_path, d->session_roms, d->session_count, cb, user_data))
+         return;
+      if (refusal == MSG_UNKNOWN)
+         refusal = MSG_FAILED_TO_LOAD_CONTENT;
+      core_load_check_forget(d->core_path);
+#ifdef HAVE_MENU
+      content_load_prev_park_end(CORE_LOAD_PARK_END_CANCELLED);
+#endif
+      content_load_release_session();
+      if (d->after & CONTENT_LOAD_AFTER_QUIT_ON_FAIL)
+         retroarch_main_quit_failure();
+#ifdef HAVE_MENU
+      else
+         retroarch_menu_running();
+#endif
+      {
+         const char *error = content_load_session_error(refusal);
+         if (cb)
+            cb(NULL, NULL, user_data, error);
+      }
+      return;
+   }
 #ifdef HAVE_MENU
    content_load_prev_save();
 #endif
@@ -3329,7 +3710,8 @@ static struct content_load_parked *content_load_parked_new(
    content_state_t *p_content    = content_state_get_ptr();
    int i;
    if (!(d = content_load_parked_alloc(path_get(RARCH_PATH_CORE),
-               path_get(RARCH_PATH_CONTENT), runloop_st->name.label,
+               job->session_count ? NULL : path_get(RARCH_PATH_CONTENT),
+               runloop_st->name.label,
                p_content->companion_ui_db_name,
                p_content->companion_ui_crc32,
                p_content->pending_subsystem_ident)))
@@ -3364,13 +3746,15 @@ static void content_load_prev_park_end(enum core_load_park_end end)
       default:
          break;
    }
-   /* Adopted by a later load, which owns it now */
-   if (!content_load_prev.parked)
+   /* A re-run can fail before it queues a load and adopts the snapshot. */
+   if (     !content_load_prev.parked
+         && !(end == CORE_LOAD_PARK_END_CANCELLED && content_load_prev.held))
       return;
    content_load_prev.parked = false;
    switch (end)
    {
       case CORE_LOAD_PARK_END_CANCELLED:
+         content_load_prev.held = false;
          content_load_prev_restore();
          menu_state_get_ptr()->flags |= MENU_ST_FLAG_ENTRIES_NEED_REFRESH
                                      |  MENU_ST_FLAG_PREVENT_POPULATE;
@@ -3407,17 +3791,37 @@ static void content_load_prev_park(void)
  * core was refused, else drops it */
 static void content_load_park(struct content_load_job *job)
 {
+   unsigned s;
    struct content_load_parked *d = job->parked;
    job->parked                   = NULL;
    if (!d)
       return;
-   if (     !core_load_check_refused(d->core_path)
-         || !core_load_check_park(d->core_path, content_load_parked_run,
-            content_load_parked_free, d))
+   if (!core_load_check_refused(d->core_path))
+   {
       content_load_parked_free(d);
+      return;
+   }
+   if (!core_load_check_park(d->core_path, content_load_parked_run,
+             content_load_parked_free, d))
+   {
+      content_load_parked_free(d);
+      return;
+   }
+   for (s = 0; s < job->session_count; s++)
+   {
+      d->session_roms[s]   = job->session_roms[s];
+      job->session_roms[s] = NULL;
+   }
+   d->session_count   = job->session_count;
+   if (d->session_count)
+      content_load_session_park = d;
+   job->session_count = 0;
+   d->cb              = job->cb;
+   d->user_data       = job->user_data;
+   job->cb            = NULL;
+   job->user_data     = NULL;
 #ifdef HAVE_MENU
-   else
-      content_load_prev_park();
+   content_load_prev_park();
 #endif
 }
 
@@ -3479,6 +3883,7 @@ static bool content_load_park_core(const char *core_path,
 {
    char *d = NULL;
    if (     !core_path
+         || task_content_session_load_pending()
          || !core_load_check_refused(core_path)
          || !(d = strdup(core_path)))
       return false;
@@ -3509,6 +3914,10 @@ void task_content_load_core_start(const char *core_path)
    bool no_content             = runloop_st->system.load_no_content;
 #ifdef HAVE_MENU
    bool saved                  = !task_content_load_pending();
+#endif
+   if (task_content_session_load_pending())
+      return;
+#ifdef HAVE_MENU
    if (saved)
       content_load_prev_save();
 #endif
@@ -3612,14 +4021,35 @@ bool task_content_park_startup(const char *core_path,
 {
    struct content_load_parked *d = NULL;
    core_load_rerun_t rerun       = content_load_parked_run;
-   if (     !core_path || !*core_path
-         || !core_load_check_refused(core_path)
-         || !(d = content_load_parked_alloc(core_path, content_path,
-               NULL, NULL, NULL, NULL)))
+   unsigned count                = core_session_pending();
+   unsigned i;
+
+   if (count && !content_load_try_session())
       return false;
+   if (     !core_path || !*core_path
+          || !core_load_check_refused(core_path)
+          || !(d = content_load_parked_alloc(core_path, count ? NULL : content_path,
+                NULL, NULL, NULL, NULL)))
+      goto release;
+   /* Dummy fallback unloads the request; the park owns what Load Once
+    * will give back to the staged session launcher. */
+   for (i = 0; i < count; i++)
+      if (!(d->session_roms[i] = strdup(core_session_rom(i))))
+         goto error;
+   d->session_count = count;
 #ifdef HAVE_MENU
    if (menu_core_warning_can_open())
-      rerun = content_load_startup_rerun;
+   {
+      if (count)
+      {
+         d->info.environ_get = menu_content_environment_get;
+         d->after            = CONTENT_LOAD_AFTER_QUICK_MENU
+                             | CONTENT_LOAD_AFTER_MENU_ON_FAIL
+                             | CONTENT_LOAD_AFTER_DUMMY_IS_FAIL;
+      }
+      else
+         rerun = content_load_startup_rerun;
+   }
    else
 #endif
    {
@@ -3635,6 +4065,8 @@ bool task_content_park_startup(const char *core_path,
    if (core_load_check_park(d->core_path, rerun,
             content_load_parked_free, d))
    {
+      if (count)
+         content_load_session_park = d;
 #ifdef HAVE_MENU
       /* No session before the startup load: Cancel ends on No Core */
       if (!content_load_prev.valid)
@@ -3647,42 +4079,80 @@ bool task_content_park_startup(const char *core_path,
 #endif
       return true;
    }
+error:
    content_load_parked_free(d);
+release:
+   if (count)
+      content_load_release_session();
    return false;
 }
 #endif
+
+static void content_load_cancel_before_core(struct content_load_job *job,
+      content_state_t *p_content, const char *error)
+{
+#ifdef HAVE_CORE_LOAD_CHECK
+   /* The launch did not consume its check or Load Once. */
+   core_load_check_forget(path_get(RARCH_PATH_CORE));
+#endif
+#ifdef CONTENT_LOAD_HAS_SNAPSHOT
+   content_load_prev_restore();
+#endif
+   content_load_finish(job, p_content, error);
+}
 
 /* Runs the job's current stage and moves it on. */
 static void content_load_step(struct content_load_job *job,
       content_state_t *p_content)
 {
+   bool cancelled = job->session_cancelled
+      && !(job->after & CONTENT_LOAD_AFTER_SESSION_UNLOAD);
+
    switch (job->stage)
    {
       case CONTENT_LOAD_STAGE_FIRMWARE:
 #ifdef HAVE_MENU
          if (!content_load_firmware(job))
             break;
-         if (job->firmware && job->firmware->cancelled)
+         if (cancelled || (job->firmware && job->firmware->cancelled))
          {
-#ifdef HAVE_CORE_LOAD_CHECK
-            /* A Load Once ends with the launch it was for */
-            core_load_check_forget(path_get(RARCH_PATH_CORE));
-#endif
-            content_load_prev_restore();
             job->after |= CONTENT_LOAD_AFTER_MENU_ON_FAIL;
-            content_load_finish(job, p_content);
+            content_load_cancel_before_core(job, p_content, NULL);
             break;
          }
 #endif
          job->stage = CONTENT_LOAD_STAGE_DEINIT;
          break;
       case CONTENT_LOAD_STAGE_DEINIT:
-#ifdef HAVE_MENU
+         if (cancelled)
+         {
+            content_load_cancel_before_core(job, p_content, NULL);
+            break;
+         }
+#ifdef HAVE_NETWORKING
+         /* Netplay can be enabled while the validated launch is staged. */
+         if (job->session_count && !(job->after & CONTENT_LOAD_AFTER_SESSION_UNLOAD))
+         {
+            enum msg_hash_enums refusal = MSG_UNKNOWN;
+            if (!core_session_can_start((const char *const*)job->session_roms,
+                     job->session_count, false, &refusal))
+            {
+               const char *error = content_load_session_error(refusal);
+               content_load_cancel_before_core(job, p_content, error);
+               break;
+            }
+         }
+#endif
+#ifdef CONTENT_LOAD_HAS_SNAPSHOT
          content_load_prev.closed = true;
 #endif
+         if (job->session_count)
+            content_clear_subsystem();
          if (!content_load_stage_deinit(job))
          {
-            job->stage = (job->staged && runloop_core_preload_begin())
+            job->stage = (job->staged
+                  && !(job->after & CONTENT_LOAD_AFTER_SESSION_UNLOAD)
+                  && runloop_core_preload_begin())
                ? CONTENT_LOAD_STAGE_CORE_PRELOAD
                : CONTENT_LOAD_STAGE_CORE;
             break;
@@ -3694,29 +4164,51 @@ static void content_load_step(struct content_load_job *job,
             break;
          retroarch_main_deinit_finish();
          /* The old core is closed now: its library open may start */
-         job->stage = (job->staged && runloop_core_preload_begin())
+         job->stage = (job->staged
+               && !cancelled
+               && !(job->after & CONTENT_LOAD_AFTER_SESSION_UNLOAD)
+               && runloop_core_preload_begin())
             ? CONTENT_LOAD_STAGE_CORE_PRELOAD
             : CONTENT_LOAD_STAGE_CORE;
          break;
       case CONTENT_LOAD_STAGE_CORE_PRELOAD:
-         if (!runloop_core_preload_ready())
-            break;
+         if (!job->session_cancelled)
+         {
+            if (!runloop_core_preload_ready())
+               break;
 #ifdef HAVE_CORE_LOAD_CHECK
-         /* Kept for a re-run if the core stage's open is refused, even
-          * after a pass here: the core may move before that open */
-         if (!job->refused)
-            job->parked = content_load_parked_new(job);
+            /* The core may move after its preload check. */
+            if (!job->refused)
+               job->parked = content_load_parked_new(job);
 #endif
+         }
          job->stage = CONTENT_LOAD_STAGE_CORE;
          break;
       case CONTENT_LOAD_STAGE_CORE:
+         if (cancelled)
+         {
+            content_load_cancel_before_core(job, p_content, NULL);
+            break;
+         }
+         if (     (job->after & CONTENT_LOAD_AFTER_SESSION_UNLOAD)
+               && !job->fell_back)
+         {
+#ifdef HAVE_CORE_LOAD_CHECK
+            core_load_check_forget(path_get(RARCH_PATH_CORE));
+#endif
+            path_clear(RARCH_PATH_CORE);
+            /* The cancelled core's type has not been consumed yet. */
+            runloop_state_get_ptr()->flags &= ~RUNLOOP_FLAG_HAS_SET_CORE;
+            content_load_job_fall_back(job);
+         }
          job->ok = content_load_stage_core(job);
 #ifdef HAVE_CORE_LOAD_CHECK
          /* Refused: this load ends as a failed one does, and runs again
           * once the user answers the Security Warning. Whatever job->ok
           * says: a menu load's init falls back to the dummy core itself
           * and succeeds. */
-         content_load_park(job);
+         if (!job->session_cancelled)
+            content_load_park(job);
 #endif
          if (!job->ok)
          {
@@ -3745,15 +4237,25 @@ static void content_load_step(struct content_load_job *job,
 #endif
             /* nor for screen windows */
             video_driver_release_kept_windows();
-            content_load_finish(job, p_content);
+            content_load_finish(job, p_content, NULL);
             break;
          }
          job->stage = CONTENT_LOAD_STAGE_DRIVERS;
          break;
       case CONTENT_LOAD_STAGE_DRIVERS:
          job->ok = content_load_stage_drivers(job);
-         content_load_finish(job, p_content);
+         if (job->ok && job->session_count && core_session_pending())
+         {
+            /* The runloop advances the remaining consoles with the
+             * drivers up, even while the menu is open. */
+            job->stage = CONTENT_LOAD_STAGE_SESSION;
+            if (job->session_cancelled)
+               task_content_session_finished(false);
+            break;
+         }
+         content_load_finish(job, p_content, NULL);
          break;
+      case CONTENT_LOAD_STAGE_SESSION:
       case CONTENT_LOAD_STAGE_NONE:
          break;
    }
@@ -3769,8 +4271,8 @@ static void content_load_step(struct content_load_job *job,
  * and the frame loop presents between them.  The task's state is the
  * stage it carries; the job is the file-scope one.
  *
- * Cancellation is not honoured: past the close there is no session
- * to fall back to, so the stages run to their end regardless. */
+ * Ordinary loads run to their end. A cancelled session must still
+ * finish any close it already began before dropping its replacement. */
 
 static bool content_load_push_stage(struct content_load_job *job);
 
@@ -3791,14 +4293,21 @@ static void content_load_task_callback(retro_task_t *task,
       void *task_data, void *user_data, const char *err)
 {
    struct content_load_job *job = (struct content_load_job*)user_data;
-   (void)task; (void)task_data; (void)err;
+   (void)task_data; (void)err;
 
-   if (job->stage != CONTENT_LOAD_STAGE_NONE)
+   /* The final task can retire after the runloop completes the launch
+    * and its callback starts another job. */
+   if ((enum content_load_stage)(uintptr_t)task->state == CONTENT_LOAD_STAGE_DRIVERS)
+      return;
+
+   if (     job->stage != CONTENT_LOAD_STAGE_NONE
+         && job->stage != CONTENT_LOAD_STAGE_SESSION)
       if (!content_load_push_stage(job))
       {
          /* No memory for the next stage: the session cannot be left
           * half switched, so finish the stages here, in one go. */
-         while (job->stage != CONTENT_LOAD_STAGE_NONE)
+         while (     job->stage != CONTENT_LOAD_STAGE_NONE
+                  && job->stage != CONTENT_LOAD_STAGE_SESSION)
             content_load_step(job, content_state_get_ptr());
       }
 }
@@ -3828,7 +4337,11 @@ static bool content_load_push_stage(struct content_load_job *job)
    task->user_data = job;
    task->state     = (void*)(uintptr_t)job->stage;
    task->flags    |= RETRO_TASK_FLG_MAIN_THREAD | RETRO_TASK_FLG_MUTE;
-   return task_queue_push(task);
+   if (task_queue_push(task))
+      return true;
+   free(task->title);
+   free(task);
+   return false;
 }
 
 #ifdef HAVE_MENU
@@ -3836,11 +4349,13 @@ static bool content_load_push_stage(struct content_load_job *job)
  * instead of RARCH_PATH_CORE: retroarch_main_init()'s tests.  Its
  * LIBRETRO override comes only from the -L the deinit stage passes,
  * and that stage passes one only while the override is unset. */
-static bool content_firmware_builtin_core(void)
+static bool content_firmware_builtin_core(const char *session_core)
 {
    runloop_state_t *runloop_st = runloop_state_get_ptr();
    const char *fullpath        = path_get(RARCH_PATH_CONTENT);
 
+   if (session_core)
+      return false;
    if (runloop_st->flags & RUNLOOP_FLAG_HAS_SET_CORE)
       return runloop_st->explicit_current_core_type != CORE_TYPE_PLAIN;
    if (string_is_empty(fullpath))
@@ -3869,8 +4384,10 @@ static bool content_firmware_builtin_core(void)
  * in flight, or no memory - otherwise true (1).  Unstaged, false
  * also reports a failed retroarch_main_init.
  **/
-static bool content_load(content_ctx_info_t *info,
-      content_state_t *p_content, unsigned after, bool staged)
+static bool content_load_session(content_ctx_info_t *info,
+      content_state_t *p_content, unsigned after, bool staged,
+      const char *session_core, char **session_roms, unsigned session_count,
+      retro_task_callback_t cb, void *user_data)
 {
    struct content_load_job *job      = &content_load_job;
    struct rarch_main_wrap *wrap_args = NULL;
@@ -3887,12 +4404,16 @@ static bool content_load(content_ctx_info_t *info,
    wrap_args->state_path     = NULL;
    wrap_args->config_path    = NULL;
    wrap_args->libretro_path  = NULL;
+   memset(wrap_args->session_roms, 0, sizeof(wrap_args->session_roms));
+   wrap_args->session_count  = 0;
    wrap_args->flags          = 0;
    wrap_args->argc           = 0;
 
    memset(job, 0, sizeof(*job));
    job->wrap_args = wrap_args;
    job->info      = *info;
+   job->cb        = cb;
+   job->user_data = user_data;
    job->argv_ptr  = (char**)info->argv;
    job->argc_ptr  = (int*)&job->info.argc;
    job->after     = after;
@@ -3906,10 +4427,9 @@ static bool content_load(content_ctx_info_t *info,
    else if (     config_get_ptr()->bools.core_firmware_notification_enable
             && !(after & CONTENT_LOAD_AFTER_FIRMWARE_ASKED))
    {
-      core_info_t *core = NULL;
-      if (     !content_firmware_builtin_core()
-            && core_info_find(path_get(RARCH_PATH_CORE), &core)
-            && core && core->firmware_count)
+      if (     !content_firmware_builtin_core(session_core)
+            && content_firmware_find_core(session_core ? session_core
+                  : path_get(RARCH_PATH_CORE), session_core != NULL))
       {
          if (menu_core_warning_can_open())
             job->stage = CONTENT_LOAD_STAGE_FIRMWARE;
@@ -3925,6 +4445,26 @@ static bool content_load(content_ctx_info_t *info,
       {
          content_load_job_free(job);
          return false;
+      }
+      if (session_core)
+      {
+         unsigned s;
+         /* The first main-thread stage is queued; it cannot run here. */
+         job->session_reserved = true;
+#ifdef CONTENT_LOAD_HAS_SNAPSHOT
+         content_load_prev_save();
+#endif
+         runloop_state_get_ptr()->name.label[0] = '\0';
+         path_set(RARCH_PATH_CORE, session_core);
+         path_set(RARCH_PATH_CONTENT, session_roms[0]);
+         runloop_state_get_ptr()->flags &= ~RUNLOOP_FLAG_HAS_SET_CORE;
+         runloop_set_current_core_type(CORE_TYPE_PLAIN, true);
+         for (s = 0; s < session_count; s++)
+         {
+            job->session_roms[s] = session_roms[s];
+            session_roms[s]      = NULL;
+         }
+         job->session_count = session_count;
       }
 #ifdef HAVE_MENU
       /* The core title the menu holds while the load runs: the one
@@ -3947,6 +4487,13 @@ static bool content_load(content_ctx_info_t *info,
    core_load_check_set_startup(false);
 #endif
    return content_load_job_result;
+}
+
+static bool content_load(content_ctx_info_t *info,
+      content_state_t *p_content, unsigned after, bool staged)
+{
+   return content_load_session(info, p_content, after, staged,
+         NULL, NULL, 0, NULL, NULL);
 }
 
 void menu_content_environment_get(int *argc, char *argv[],
@@ -4033,7 +4580,7 @@ static void task_push_to_history_list(
          menu_driver_ctl(RARCH_MENU_CTL_SET_PENDING_QUICK_MENU, NULL);
 #endif
 
-      if (sysinfo && *tmp)
+      if (sysinfo && *tmp && core_session_pending() < 2)
       {
          const char *core_path      = NULL;
          const char *core_name      = NULL;
@@ -4332,7 +4879,7 @@ static bool command_event_cmd_exec(
 }
 #endif
 
-bool task_push_start_dummy_core(content_ctx_info_t *content_info)
+static bool task_push_dummy_core(content_ctx_info_t *content_info, unsigned after)
 {
    content_information_ctx_t content_ctx;
    content_state_t              *p_content = content_state_get_ptr();
@@ -4359,11 +4906,21 @@ bool task_push_start_dummy_core(content_ctx_info_t *content_info)
 
    /* Loads content into currently selected core. */
    ret = content_load(content_info, p_content,
-         CONTENT_LOAD_AFTER_HISTORY, true);
+         CONTENT_LOAD_AFTER_HISTORY | after, true);
 
    content_information_ctx_free(&content_ctx);
 
    return ret;
+}
+
+bool task_push_start_dummy_core(content_ctx_info_t *content_info)
+{
+   return task_push_dummy_core(content_info, 0);
+}
+
+bool task_push_unload_dummy_core(content_ctx_info_t *content_info)
+{
+   return task_push_dummy_core(content_info, CONTENT_LOAD_AFTER_UNLOAD);
 }
 
 #ifdef HAVE_MENU
@@ -4385,7 +4942,7 @@ bool task_push_load_content_from_playlist_from_menu(
    bool force_core_reload                     = settings->bools.always_reload_core_on_run_content;
 #endif
 
-   if (content_load_in_flight())
+   if (content_load_refused())
       return false;
    content_load_prev_save();
    content_information_ctx_init(&content_ctx, settings, runloop_st, false);
@@ -4477,7 +5034,7 @@ bool task_push_start_current_core(content_ctx_info_t *content_info)
    settings_t *settings               = config_get_ptr();
    runloop_state_t *runloop_st        = runloop_state_get_ptr();
 
-   if (!content_info || content_load_in_flight())
+   if (!content_info || content_load_refused())
       return false;
 
 #ifdef HAVE_MENU
@@ -4525,7 +5082,14 @@ bool task_push_load_new_core(
 {
    bool ret;
 #if defined(HAVE_MENU) && defined(HAVE_CORE_LOAD_CHECK)
-   bool saved = !task_content_load_pending();
+   bool saved;
+#endif
+
+   if (task_content_session_load_pending())
+      return false;
+
+#if defined(HAVE_MENU) && defined(HAVE_CORE_LOAD_CHECK)
+   saved = !task_content_load_pending();
    if (saved)
       content_load_prev_save();
 #endif
@@ -4574,7 +5138,7 @@ bool task_push_load_contentless_core_from_menu(
    bool flush_menu                       = true;
    const char *menu_label                = NULL;
 
-   if (!core_path || !*core_path || content_load_in_flight())
+   if (!core_path || !*core_path || content_load_refused())
       return false;
 
    content_load_prev_save();
@@ -4895,7 +5459,7 @@ bool task_push_load_content_with_new_core_from_menu(
             type, cb, user_data);
 #endif
 
-   if (content_load_in_flight())
+   if (content_load_refused())
       return false;
    content_load_prev_save();
    content_information_ctx_init(&content_ctx, settings, runloop_st, false);
@@ -4956,12 +5520,17 @@ end:
 }
 #endif
 
-static bool task_load_content_internal(
+static bool task_load_content_internal_session(
       content_ctx_info_t *content_info,
       bool loading_from_menu,
       bool loading_from_cli,
       bool loading_from_companion_ui,
-      unsigned after)
+      unsigned after,
+      const char *session_core,
+      char **session_roms,
+      unsigned session_count,
+      retro_task_callback_t cb,
+      void *user_data)
 {
    content_information_ctx_t content_ctx;
    content_state_t *p_content              = content_state_get_ptr();
@@ -4987,17 +5556,33 @@ static bool task_load_content_internal(
    /* Loads content into currently selected core.  From the command
     * line this is startup itself: no frame loop runs yet to advance
     * a staged load, so it runs in one go. */
-   ret = content_load(content_info, p_content,
+   if (session_core)
+      /* The reservation passes to the staged job on this thread. */
+      content_load_validation = NULL;
+   ret = content_load_session(content_info, p_content,
            CONTENT_LOAD_AFTER_HISTORY
          | CONTENT_LOAD_AFTER_HISTORY_MENU
          | (loading_from_cli          ? CONTENT_LOAD_AFTER_HISTORY_CLI : 0)
          | (loading_from_companion_ui ? CONTENT_LOAD_AFTER_HISTORY_UI  : 0)
          | after,
-         !loading_from_cli);
+          !loading_from_cli, session_core, session_roms, session_count,
+          cb, user_data);
 
    content_information_ctx_free(&content_ctx);
 
    return ret;
+}
+
+static bool task_load_content_internal(
+      content_ctx_info_t *content_info,
+      bool loading_from_menu,
+      bool loading_from_cli,
+      bool loading_from_companion_ui,
+      unsigned after)
+{
+   return task_load_content_internal_session(content_info,
+         loading_from_menu, loading_from_cli, loading_from_companion_ui,
+          after, NULL, NULL, 0, NULL, NULL);
 }
 
 static bool task_load_content_internal_wrap(
@@ -5005,11 +5590,12 @@ static bool task_load_content_internal_wrap(
       enum rarch_core_type type,
       bool load_from_companion_ui)
 {
+   unsigned after = (type != CORE_TYPE_DUMMY ? CONTENT_LOAD_AFTER_QUICK_MENU : 0)
+                  | CONTENT_LOAD_AFTER_MENU_ON_FAIL;
+
    /* Load content; the Quick Menu once it is through. */
    if (task_load_content_internal(content_info, true, false,
-            load_from_companion_ui,
-              (type != CORE_TYPE_DUMMY ? CONTENT_LOAD_AFTER_QUICK_MENU : 0)
-            | CONTENT_LOAD_AFTER_MENU_ON_FAIL))
+             load_from_companion_ui, after))
       return true;
 
 #ifdef HAVE_MENU
@@ -5052,7 +5638,7 @@ bool task_push_load_content_with_new_core_from_companion_ui(
    if (task_content_warning_waits(core_path))
       return false;
 #endif
-   if (content_load_in_flight())
+   if (content_load_refused())
       return false;
 #ifdef HAVE_MENU
    content_load_prev_save();
@@ -5102,7 +5688,7 @@ bool task_push_start_builtin_core(
       retro_task_callback_t cb,
       void *user_data)
 {
-   if (content_load_in_flight())
+   if (content_load_refused())
       return false;
 
    /* Over the type a Load Core latched, whatever became of that core */
@@ -5126,7 +5712,7 @@ bool task_push_load_content_with_core(
       retro_task_callback_t cb,
       void *user_data)
 {
-   if (content_load_in_flight())
+   if (content_load_refused())
       return false;
 #ifdef HAVE_MENU
    content_load_prev_save();
@@ -5149,7 +5735,7 @@ bool task_push_load_content_with_current_core_from_companion_ui(
             fullpath ? fullpath : path_get(RARCH_PATH_CORE)))
       return false;
 #endif
-   if (content_load_in_flight())
+   if (content_load_refused())
       return false;
 #ifdef HAVE_MENU
    content_load_prev_save();
@@ -5179,7 +5765,7 @@ bool task_push_load_subsystem_with_core(
    content_state_t  *p_content = content_state_get_ptr();
    runloop_state_t *runloop_st = runloop_state_get_ptr();
 
-   if (content_load_in_flight())
+   if (content_load_refused())
       return false;
 #ifdef HAVE_MENU
    content_load_prev_save();
@@ -5199,6 +5785,204 @@ bool task_push_load_subsystem_with_core(
 
    p_content->flags |= CONTENT_ST_FLAG_PENDING_SUBSYSTEM_INIT;
    return task_load_content_internal_wrap(content_info, type, false);
+}
+
+static void content_session_validation_cleanup(retro_task_t *task)
+{
+   struct content_session_validation *load =
+      (struct content_session_validation*)task->state;
+   unsigned i;
+   for (i = 0; i < load->count; i++)
+      free(load->roms[i]);
+   free(load->core_path);
+   free(load);
+}
+
+bool task_content_explicit_core_exists(const char *path)
+{
+   int flags;
+#if TARGET_OS_IPHONE || TARGET_OS_OSX
+   if (string_ends_with(path, ".framework"))
+   {
+      char binary[PATH_MAX_LENGTH];
+      size_t len = fill_pathname_join(binary, path, path_basename(path), sizeof(binary));
+      if (len >= sizeof(binary))
+         return false;
+      /* Match the executable name the dylib loader uses inside the bundle. */
+      binary[len - STRLEN_CONST(".framework")] = '\0';
+      flags = path_stat(binary);
+   }
+   else
+#endif
+      flags = path_stat(path);
+   return (flags & (RETRO_VFS_STAT_IS_VALID | RETRO_VFS_STAT_IS_DIRECTORY
+                  | RETRO_VFS_STAT_IS_CHARACTER_SPECIAL)) == RETRO_VFS_STAT_IS_VALID;
+}
+
+static void content_session_validation_handler(retro_task_t *task)
+{
+   struct content_session_validation *load =
+      (struct content_session_validation*)task->state;
+   nbio_budget_t budget;
+   bool invalid = false;
+   if (!(task_get_flags(task) & RETRO_TASK_FLG_CANCELLED))
+   {
+      task_nbio_slice_open(&budget);
+      while (  load->checked <= load->count
+            && !(task_get_flags(task) & RETRO_TASK_FLG_CANCELLED)
+            && task_nbio_slice_within_budget(&budget, 0, 0))
+      {
+         if (load->checked == load->count)
+         {
+            const char *path = load->core_path;
+            /* Unqualified library names may be resolved by the platform loader. */
+            load->core_missing = (find_last_slash(path)
+#ifdef _WIN32
+                  || path[1] == ':'
+#endif
+#if TARGET_OS_IPHONE || TARGET_OS_OSX
+                  || string_ends_with(path, ".framework")
+#endif
+                  ) && !task_content_explicit_core_exists(path);
+            if (!load->core_missing)
+               load->checked++;
+            break;
+         }
+         else
+         {
+            const char *rom = load->roms[load->checked];
+            if (path_contains_compressed_file(rom))
+               invalid = !playlist_content_path_is_valid(rom);
+            else
+            {
+               int stat_flags = path_stat(rom);
+               invalid = !(stat_flags & RETRO_VFS_STAT_IS_VALID)
+                      || (stat_flags & RETRO_VFS_STAT_IS_DIRECTORY);
+            }
+         }
+         if (invalid)
+            break;
+         load->checked++;
+      }
+      task_nbio_slice_close(&budget);
+   }
+   if (     invalid
+         || load->core_missing
+         || load->checked > load->count
+         || (task_get_flags(task) & RETRO_TASK_FLG_CANCELLED))
+      task_set_flags(task, RETRO_TASK_FLG_FINISHED, true);
+}
+
+static void content_session_validation_done(retro_task_t *task,
+      void *task_data, void *user_data, const char *err)
+{
+   struct content_session_validation *load =
+      (struct content_session_validation*)task->state;
+   enum msg_hash_enums refusal = MSG_UNKNOWN;
+   bool reserved = content_load_validation == task;
+   (void)task_data;
+   (void)user_data;
+
+   if (     reserved && !err
+         && !(task_get_flags(task) & RETRO_TASK_FLG_CANCELLED)
+#ifdef HAVE_MENU
+         /* The queue can retire this task ahead of the pending close. */
+         && !(menu_state_get_ptr()->flags & MENU_ST_FLAG_PENDING_CLOSE_CONTENT)
+#endif
+      )
+   {
+      refusal = load->core_missing ? MSG_FAILED_TO_OPEN_LIBRETRO_CORE
+                                  : MSG_SESSION_INVALID_CONTENT;
+      if (load->checked > load->count)
+         refusal = content_load_session_refusal(load->core_path,
+               (const char *const*)load->roms, load->count);
+      if (refusal == MSG_UNKNOWN)
+      {
+         if (task_load_content_internal_session(&load->info,
+                  true, false, false, CONTENT_LOAD_AFTER_QUICK_MENU
+                  | CONTENT_LOAD_AFTER_MENU_ON_FAIL
+                  | CONTENT_LOAD_AFTER_DUMMY_IS_FAIL,
+                  load->core_path, load->roms, load->count,
+                  load->cb, load->user_data))
+            return;
+         refusal = MSG_FAILED_TO_LOAD_CONTENT;
+      }
+   }
+   if (reserved)
+   {
+      content_load_validation = NULL;
+      content_load_release_session();
+   }
+   if (refusal != MSG_UNKNOWN)
+      err = content_load_session_error(refusal);
+   if (load->cb)
+      load->cb(NULL, NULL, load->user_data, err ? err : "cancelled");
+}
+
+bool task_push_load_session_with_core(
+      const char *core_path,
+      const char *const *roms,
+      unsigned count,
+      content_ctx_info_t *content_info,
+      retro_task_callback_t cb,
+      void *user_data)
+{
+   struct content_session_validation *load;
+   retro_task_t *task;
+   enum msg_hash_enums refusal;
+   unsigned i;
+
+   if (!content_load_try_session())
+      return false;
+   if (     content_load_in_flight()
+#ifdef HAVE_CORE_LOAD_CHECK
+          || content_load_session_park
+#endif
+          || (content_state_get_ptr()->flags
+                & CONTENT_ST_FLAG_DEFERRED_LOAD_PENDING))
+      goto release;
+
+   refusal = content_load_session_refusal(core_path, roms, count);
+   if (refusal != MSG_UNKNOWN)
+   {
+      content_load_session_error(refusal);
+      goto release;
+   }
+
+   if (!(task = task_init()))
+      goto release;
+   if (!(load = (struct content_session_validation*)calloc(1, sizeof(*load))))
+   {
+      free(task);
+      goto release;
+   }
+   task->state = load;
+   load->count = count;
+   load->cb = cb;
+   load->user_data = user_data;
+   if (content_info)
+      load->info.environ_get = content_info->environ_get;
+   if (!(load->core_path = strdup(core_path)))
+      goto error;
+   for (i = 0; i < count; i++)
+      if (!(load->roms[i] = strdup(roms[i])))
+         goto error;
+
+   task->handler  = content_session_validation_handler;
+   task->callback = content_session_validation_done;
+   task->cleanup  = content_session_validation_cleanup;
+   task->flags   |= RETRO_TASK_FLG_MUTE;
+   content_load_validation = task;
+   if (task_queue_push(task))
+      return true;
+   content_load_validation = NULL;
+
+error:
+   content_session_validation_cleanup(task);
+   free(task);
+release:
+   content_load_release_session();
+   return false;
 }
 
 uint8_t content_get_flags(void)

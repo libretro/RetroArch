@@ -27,6 +27,7 @@
 
 #include "../menu_driver.h"
 #include "../menu_cbs.h"
+#include "../menu_displaylist.h"
 #include "../../input/input_remapping.h"
 
 #include "../../retroarch.h"
@@ -38,6 +39,7 @@
 #endif
 #include "../../audio/audio_driver.h"
 #include "../../core_info.h"
+#include "../../core_session.h"
 #ifdef HAVE_CORE_SIGNATURES
 #include "../../core_signature.h"
 #endif
@@ -1022,6 +1024,76 @@ static int action_bind_sublabel_subsystem_load(
    }
    if (*buf)
       strlcpy(s, buf, len);
+   return 0;
+}
+
+static int action_bind_sublabel_session_add_rom(
+      file_list_t *list,
+      unsigned type, unsigned i,
+      const char *label, const char *path,
+      char *s, size_t len)
+{
+   unsigned slot   = (type >= MENU_SETTINGS_SESSION_SLOT_BASE
+         && type <= MENU_SETTINGS_SESSION_SLOT_LAST)
+      ? (type - MENU_SETTINGS_SESSION_SLOT_BASE) : 0;
+   const char *rom = menu_session_setup_get_rom(slot);
+
+   if (rom && *rom)
+      strlcpy(s, rom, len);
+   else
+      strlcpy(s, msg_hash_to_str(slot < 2
+               ? MENU_ENUM_SUBLABEL_SESSION_SLOT_REQUIRED
+               : MENU_ENUM_SUBLABEL_SESSION_ADD_ROM), len);
+
+   return 0;
+}
+
+static int action_bind_sublabel_session_start(
+      file_list_t *list,
+      unsigned type, unsigned i,
+      const char *label, const char *path,
+      char *s, size_t len)
+{
+   const char *core_path = menu_session_setup_get_core_path();
+   const char *packed_roms[CORE_SESSION_MAX];
+   unsigned count, j;
+   size_t _len = 0;
+
+   if (!core_path || !*core_path)
+   {
+      strlcpy(s, msg_hash_to_str(MENU_ENUM_SUBLABEL_SESSION_START_NO_CORE), len);
+      return 0;
+   }
+
+   count = menu_session_setup_pack_roms(packed_roms, CORE_SESSION_MAX);
+   if (!count)
+   {
+      strlcpy(s, msg_hash_to_str(MENU_ENUM_SUBLABEL_SESSION_START), len);
+      return 0;
+   }
+
+   if (len)
+      s[0] = '\0';
+   for (j = 0; j < count; j++)
+   {
+      const char *name = menu_session_setup_rom_basename(packed_roms[j]);
+      size_t nlen      = strlen(name);
+
+      if (_len + nlen >= len)
+      {
+         strlcpy(s + _len, name, len - _len);
+         break;
+      }
+
+      _len += strlcpy(s + _len, name, len - _len);
+
+      if (j != count - 1)
+      {
+         if (_len + 1 >= len)
+            break;
+         _len += strlcpy_lit(s + _len, "\n", len - _len);
+      }
+   }
    return 0;
 }
 
@@ -2849,6 +2921,7 @@ int menu_cbs_init_bind_sublabel(menu_file_list_cbs_t *cbs,
       { MENU_ENUM_LABEL_CAMERA_SETTINGS, MENU_ENUM_SUBLABEL_CAMERA_SETTINGS },
       { MENU_ENUM_LABEL_CAMERA_PREVIEW, MENU_ENUM_SUBLABEL_CAMERA_PREVIEW },
       { MENU_ENUM_LABEL_SUBSYSTEM_SETTINGS, MENU_ENUM_SUBLABEL_SUBSYSTEM_SETTINGS },
+      { MENU_ENUM_LABEL_SESSION_SETUP, MENU_ENUM_SUBLABEL_SESSION_SETUP },
       { MENU_ENUM_LABEL_NETWORK_SETTINGS, MENU_ENUM_SUBLABEL_NETWORK_SETTINGS },
       { MENU_ENUM_LABEL_PLAYLIST_SETTINGS, MENU_ENUM_SUBLABEL_PLAYLIST_SETTINGS },
       { MENU_ENUM_LABEL_USER_SETTINGS, MENU_ENUM_SUBLABEL_USER_SETTINGS },
@@ -3140,6 +3213,9 @@ int menu_cbs_init_bind_sublabel(menu_file_list_cbs_t *cbs,
       { MENU_ENUM_LABEL_CLOSE_CONTENT, MENU_ENUM_SUBLABEL_CLOSE_CONTENT },
       { MENU_ENUM_LABEL_RESTART_RETROARCH, MENU_ENUM_SUBLABEL_RESTART_RETROARCH },
       { MENU_ENUM_LABEL_DISK_IMAGE_APPEND, MENU_ENUM_SUBLABEL_DISK_IMAGE_APPEND },
+      { MENU_ENUM_LABEL_SESSION_CORE, MENU_ENUM_SUBLABEL_SESSION_CORE },
+      { MENU_ENUM_LABEL_SESSION_CLEAR, MENU_ENUM_SUBLABEL_SESSION_CLEAR },
+      { MENU_ENUM_LABEL_SESSION_START_WITH_CONTENT, MENU_ENUM_SUBLABEL_SESSION_START_WITH_CONTENT },
       { MENU_ENUM_LABEL_CORE_LIST, MENU_ENUM_SUBLABEL_CORE_LIST },
       { MENU_ENUM_LABEL_CORE_LIST_UNLOAD, MENU_ENUM_SUBLABEL_CORE_LIST_UNLOAD },
       { MENU_ENUM_LABEL_SIDELOAD_CORE_LIST, MENU_ENUM_SUBLABEL_SIDELOAD_CORE_LIST },
@@ -3431,6 +3507,8 @@ int menu_cbs_init_bind_sublabel(menu_file_list_cbs_t *cbs,
       { MENU_ENUM_LABEL_MENU_WIDGET_SCALE_FACTOR, action_bind_sublabel_menu_widget_scale_factor },
       { MENU_ENUM_LABEL_SUBSYSTEM_ADD, action_bind_sublabel_subsystem_add },
       { MENU_ENUM_LABEL_SUBSYSTEM_LOAD, action_bind_sublabel_subsystem_load },
+      { MENU_ENUM_LABEL_SESSION_ADD_ROM, action_bind_sublabel_session_add_rom },
+      { MENU_ENUM_LABEL_SESSION_START, action_bind_sublabel_session_start },
       { MENU_ENUM_LABEL_CORE_OPTIONS, action_bind_sublabel_core_options },
       { MENU_ENUM_LABEL_RUNAHEAD_MODE, action_bind_sublabel_runahead_mode },
       { MENU_ENUM_LABEL_QUIT_RETROARCH, action_bind_sublabel_quit_retroarch },

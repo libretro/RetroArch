@@ -267,6 +267,7 @@ const char *core_session_rom(unsigned console)
    return console < session_pending ? session_roms[console] : NULL;
 }
 /* no console comes up here */
+bool core_session_up(void) { return false; }
 bool core_session_poll(void) { return false; }
 void core_session_run(void) {}
 /* a build without HAVE_LINK: the marks no lane reads, no link */

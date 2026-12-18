@@ -255,6 +255,7 @@ void stubs_init(void)
 }
 
 bool win32_load_content_from_gui(const char *szFilename)   { return false; }
+void win32_load_core_from_gui(const char *core_path)       { }
 bool win32_drag_query_file(HWND hwnd, WPARAM wparam)       { trace("  drag_query_file\n"); return false; }
 LRESULT win32_menu_loop(HWND owner, WPARAM wparam)
 {
@@ -269,10 +270,6 @@ HMENU win32_resources_create_menu(void)
    return menu;
 }
 unsigned short win32_get_langid_from_retro_lang(enum retro_language lang) { return 0x0409; }
-
-bool task_push_load_new_core(const char *core_path, const char *fullpath,
-      content_ctx_info_t *content_info, enum rarch_core_type type,
-      retro_task_callback_t cb, void *cb_data) { return false; }
 
 dylib_t dylib_load(const char *path)                    { return NULL; }
 function_t dylib_proc(dylib_t lib, const char *proc)    { return NULL; }

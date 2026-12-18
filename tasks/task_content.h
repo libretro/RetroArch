@@ -72,6 +72,7 @@ bool task_push_start_builtin_core(content_ctx_info_t *content_info,
 bool task_push_start_current_core(content_ctx_info_t *content_info);
 
 bool task_push_start_dummy_core(content_ctx_info_t *content_info);
+bool task_push_unload_dummy_core(content_ctx_info_t *content_info);
 
 /* True for the task of a content load stage that runs the core's own
  * load or unload, or the driver rebuild - work no slicing can shorten
@@ -79,12 +80,37 @@ bool task_push_start_dummy_core(content_ctx_info_t *content_info);
  * for a state task is not one: it only polls. */
 bool task_content_is_load_stage(const retro_task_t *task);
 
-/* Tells the caller waiting on content_state_t's load_notify, once the
- * content load in progress, or else the next one, is through: task_data
- * is the content's path, NULL if there is none. */
-void task_content_load_notify_finish(const char *error);
 /* Whether a content load is in progress. */
 bool task_content_load_pending(void);
+
+/* A staged session owns the next core selection. */
+bool task_content_session_load_pending(void);
+
+#if defined(_WIN32) && defined(HAVE_THREADS)
+/* Native pickers reserve the paths until their load request returns. */
+bool task_content_win32_load_begin(void);
+void task_content_win32_load_end(void);
+#endif
+
+/* Filesystem check for an explicit core path; run from a task handler. */
+bool task_content_explicit_core_exists(const char *path);
+
+enum content_session_cancel
+{
+   CONTENT_SESSION_CANCEL_CLOSE,
+   CONTENT_SESSION_CANCEL_UNLOAD,
+   CONTENT_SESSION_CANCEL_QUIT
+};
+
+/* Revoke a session launch. True if the job took over the unload request. */
+bool task_content_cancel_session_load(enum content_session_cancel reason);
+
+/* The staged launch's drivers are ready for session bring-up. */
+bool task_content_session_waiting(void);
+
+/* Finish a staged launch, including closing a failed session.
+ * Returns false if no staged launch is waiting for bring-up. */
+bool task_content_session_finished(bool ok);
 #ifdef HAVE_CORE_LOAD_CHECK
 /* After a refused probe of core_path from a user's action with no load
  * after it: parks a core load for when its check passes or the user
@@ -171,6 +197,19 @@ bool task_push_load_subsystem_with_core(
       const char *label,
       content_ctx_info_t *content_info,
       enum rarch_core_type type,
+      retro_task_callback_t cb,
+      void *user_data);
+
+/* Main-thread request. True reserves a load and queues ROM validation;
+ * false invokes no callback. Validation failure completes
+ * via cb before any switch. The request copies the paths and takes only
+ * the optional environ_get from content_info (no startup arguments).
+ * On completion cb receives user_data as its user_data. */
+bool task_push_load_session_with_core(
+      const char *core_path,
+      const char *const *roms,
+      unsigned count,
+      content_ctx_info_t *content_info,
       retro_task_callback_t cb,
       void *user_data);
 

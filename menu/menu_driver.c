@@ -1195,6 +1195,13 @@ static void menu_list_pop_stack(const menu_ctx_driver_t *menu_driver_ctx,
 
    if (menu_list)
    {
+      bool leaving_session_picker =
+            filebrowser_get_type() == FILEBROWSER_SELECT_FILE_SESSION
+         && menu_list->size > 1
+         && string_is_equal(menu_list->list[menu_list->size - 1].label,
+               MENU_ENUM_LABEL_SESSION_ADD_ROM_STR)
+         && string_is_equal(menu_list->list[menu_list->size - 2].label,
+               MENU_ENUM_LABEL_DEFERRED_SESSION_SETUP_STR);
       if (menu_list->size != 0)
       {
          menu_ctx_list_t list_info;
@@ -1207,6 +1214,8 @@ static void menu_list_pop_stack(const menu_ctx_driver_t *menu_driver_ctx,
       }
 
       file_list_pop(menu_list, directory_ptr);
+      if (leaving_session_picker)
+         filebrowser_clear_type();
       if (  menu_driver_ctx &&
             menu_driver_ctx->list_set_selection)
          menu_driver_ctx->list_set_selection(menu_userdata,
@@ -2750,6 +2759,7 @@ static bool menu_cbs_reuse(const menu_ctx_driver_t *menu_driver_ctx,
    cbs->action_select        = b->action_select;
    cbs->action_get_title     = b->action_get_title;
    cbs->action_ok            = b->action_ok;
+   cbs->action_ok_full_path  = b->action_ok_full_path;
    cbs->action_cancel        = b->action_cancel;
    cbs->action_scan          = b->action_scan;
    cbs->action_start         = b->action_start;
@@ -8222,6 +8232,7 @@ bool menu_driver_ctl(enum rarch_menu_ctl_state state, void *data)
          if (menu_st->flags & MENU_ST_FLAG_DATA_OWN)
             return true;
 
+         menu_session_setup_deinit();
          gfx_thumbnail_parked_free();
 
          /* Abandon a pending deferred playlist parse before the
@@ -9412,8 +9423,9 @@ int generic_menu_entry_action(
    file_list_t *menu_stack        = menu_list ? MENU_LIST_GET(menu_list, (unsigned)0) : NULL;
    size_t selection_buf_size      = selection_buf ? selection_buf->size : 0;
    bool empty_browser             = selection_buf && selection_buf->browser_status;
-   menu_file_list_cbs_t *cbs      = i < selection_buf_size ?
-      (menu_file_list_cbs_t*)selection_buf->list[i].actiondata : NULL;
+   const struct item_file *row    = i < selection_buf_size
+      ? &selection_buf->list[i] : NULL;
+   menu_file_list_cbs_t *cbs      = row ? (menu_file_list_cbs_t*)row->actiondata : NULL;
 #ifdef HAVE_ACCESSIBILITY
    bool accessibility_enable      = settings->bools.accessibility_enable;
    unsigned accessibility_narrator_speech_speed = settings->uints.accessibility_narrator_speech_speed;
@@ -9666,7 +9678,7 @@ int generic_menu_entry_action(
          break;
       case MENU_ACTION_OK:
          if (cbs && cbs->action_ok)
-            ret = cbs->action_ok(entry->path,
+            ret = cbs->action_ok(cbs->action_ok_full_path ? row->path : entry->path,
                   entry->label, entry->type, i, entry->entry_idx);
          break;
       case MENU_ACTION_START:

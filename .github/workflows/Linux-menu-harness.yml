@@ -565,10 +565,14 @@ jobs:
           # a save state from the frame loop.
           samples/tasks/content_load/build.sh
           ./samples/tasks/content_load/content_load_test
-          for lane in suspend suspend-aggregate playlist close-core close-main; do
+          for lane in suspend suspend-aggregate playlist close-core close-main \
+            session-budget session-close-invalid session-close-valid \
+            session-config session-core-file; do
             HARNESS_STATE_REVIEW=$lane ./samples/tasks/content_load/content_load_test
           done
-          for lane in close-core close-main; do
+          for lane in close-core close-main session-load session-quit \
+            session-close-invalid session-close-valid session-config session-menu \
+            session-core-file content-reply; do
             HARNESS_STATE_REVIEW=$lane HARNESS_REVIEW_THREADED=1 ./samples/tasks/content_load/content_load_test
           done
           make -C samples/tasks/content_load clean

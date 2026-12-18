@@ -186,6 +186,7 @@ typedef struct menu_file_list_cbs
    enum msg_hash_enums title_enum;
    uint8_t title_variant;
    bool checked;
+   bool action_ok_full_path;
    uint8_t file_extension_state; /* enum menu_file_browser_extension_state */
 } menu_file_list_cbs_t;
 

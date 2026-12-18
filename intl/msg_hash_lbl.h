@@ -1016,6 +1016,14 @@ MSG_HASH(
    "deferred_subsystem_settings_list"
    )
 MSG_HASH(
+   MENU_ENUM_LABEL_DEFERRED_SESSION_SETUP,
+   "deferred_session_setup"
+   )
+MSG_HASH(
+   MENU_ENUM_LABEL_DEFERRED_SESSION_CORE_LIST,
+   "deferred_session_core_list"
+   )
+MSG_HASH(
    MENU_ENUM_LABEL_DEFERRED_NETWORK_HOSTING_SETTINGS_LIST,
    "deferred_network_hosting_settings_list"
    )
@@ -1346,6 +1354,26 @@ MSG_HASH(
 MSG_HASH(
    MENU_ENUM_LABEL_SUBSYSTEM_LOAD,
    "subsystem_load"
+   )
+MSG_HASH(
+   MENU_ENUM_LABEL_SESSION_CORE,
+   "session_core"
+   )
+MSG_HASH(
+   MENU_ENUM_LABEL_SESSION_ADD_ROM,
+   "session_add_rom"
+   )
+MSG_HASH(
+   MENU_ENUM_LABEL_SESSION_CLEAR,
+   "session_clear"
+   )
+MSG_HASH(
+   MENU_ENUM_LABEL_SESSION_START,
+   "session_start"
+   )
+MSG_HASH(
+   MENU_ENUM_LABEL_SESSION_START_WITH_CONTENT,
+   "session_start_with_content"
    )
 MSG_HASH(
    MENU_ENUM_LABEL_DISK_OPTIONS,

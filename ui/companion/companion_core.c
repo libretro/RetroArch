@@ -2844,6 +2844,9 @@ bool companion_core_request_load_content(companion_core_t *core,
    if (task_content_warning_waits(core_path))
       return false;
 #endif
+   /* Asked before the unload below, which would cancel the launch */
+   if (task_content_session_load_pending())
+      return false;
 
    /* Search for the specified core - ensures the path is sanitised. */
    if (core_info_find(core_path, &info) && !string_is_empty(info->path))

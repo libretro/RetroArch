@@ -103,6 +103,7 @@ typedef char win32_dwm_timing_info_size_check[
 #include <wchar.h>
 
 #include <retro_miscellaneous.h>
+#include <compat/strl.h>
 #include <string/stdstring.h>
 #include <retro_atomic.h>
 #include <retro_timers.h>
@@ -142,7 +143,6 @@ typedef char win32_dwm_timing_info_size_check[
 #endif
 #include "../../runloop.h"
 #include "../../audio/audio_driver.h"
-#include "../../tasks/task_content.h"
 #include "../../tasks/tasks_internal.h"
 #include "../../core_info.h"
 #include "../../ui/drivers/ui_win32.h"
@@ -1340,43 +1340,13 @@ static LRESULT CALLBACK wnd_proc_common(
                (win32_browser_thread_data_t *)lparam;
             if (td)
             {
-               content_ctx_info_t content_info;
                settings_t      *settings = config_get_ptr();
                video_driver_state_t *video_st = video_state_get_ptr();
 
                switch (td->mode)
                {
                   case WIN32_BROWSER_MODE_LOAD_CORE:
-#ifdef HAVE_CORE_LOAD_CHECK
-                     if (task_content_warning_waits(td->path))
-                        break;
-#endif
-                     content_info.argc        = 0;
-                     content_info.argv        = NULL;
-                     content_info.args        = NULL;
-                     content_info.environ_get = NULL;
-                     if (task_push_load_new_core(
-                              td->path, NULL,
-                              &content_info,
-                              CORE_TYPE_PLAIN,
-                              NULL, NULL))
-                     {
-#ifdef HAVE_MENU
-                        /* Force the main menu to rebuild so that entries
-                         * which depend on a loaded core (Start Core for
-                         * contentless cores, Unload Core, etc.) appear
-                         * on the fly instead of only after the next
-                         * user-driven menu interaction. */
-                        struct menu_state *menu_st = menu_state_get_ptr();
-                        menu_st->flags            |=
-                              MENU_ST_FLAG_ENTRIES_NEED_REFRESH
-                            | MENU_ST_FLAG_PREVENT_POPULATE;
-#endif
-                     }
-#ifdef HAVE_CORE_LOAD_CHECK
-                     else
-                        task_content_park_core_load(td->path);
-#endif
+                     win32_load_core_from_gui(td->path);
                      break;
                   case WIN32_BROWSER_MODE_LOAD_CONTENT:
                      win32_load_content_from_gui(td->path);

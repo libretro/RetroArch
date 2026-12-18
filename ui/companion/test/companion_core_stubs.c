@@ -720,6 +720,9 @@ bool task_push_load_content_with_current_core_from_companion_ui(
 
 bool task_push_start_current_core(content_ctx_info_t *ci) { (void)ci; stub_calls_start_core++; return true; }
 
+bool stub_session_load_pending;
+bool task_content_session_load_pending(void) { return stub_session_load_pending; }
+
 bool task_push_dbscan(const char *path, retro_task_callback_t cb,
       void *user_data)
 {

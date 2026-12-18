@@ -2462,6 +2462,9 @@ bool cocoa_launch_game_by_filename(NSString *filename)
    if (task_content_warning_waits(full_path))
       return NO;
 #endif
+   if (task_content_session_load_pending())
+      return NO;
+
    path_set(RARCH_PATH_CONTENT, full_path);
 
    /* Strategy 2a: Check if current core supports this content */

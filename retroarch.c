@@ -4763,6 +4763,9 @@ bool command_event(enum event_command cmd, void *data)
             rarch_system_info_t *sys_info   = &runloop_st->system;
             uint8_t flags                   = content_get_flags();
 
+            if (task_content_cancel_session_load(load_dummy_core
+                     ? CONTENT_SESSION_CANCEL_UNLOAD : CONTENT_SESSION_CANCEL_CLOSE))
+               return true;
             runloop_st->flags              &= ~RUNLOOP_FLAG_CORE_RUNNING;
 
             /* Persist core options before anything below calls
@@ -4836,8 +4839,12 @@ bool command_event(enum event_command cmd, void *data)
             if (    (flags & CONTENT_ST_FLAG_IS_INITED)
                   && load_dummy_core)
             {
-               if (!task_push_start_dummy_core(&content_info))
+               if (!task_push_unload_dummy_core(&content_info))
+               {
+                  task_notify_fire(&content_state_get_ptr()->unload_notify, NULL,
+                        msg_hash_to_str(MSG_FAILED_TO_LOAD_CONTENT));
                   return false;
+               }
             }
 #ifdef HAVE_PRESENCE
             {
@@ -4886,6 +4893,8 @@ bool command_event(enum event_command cmd, void *data)
                   task_push_cloud_sync(NULL, NULL);
             }
 #endif
+            if (load_dummy_core && !task_content_load_pending())
+               task_notify_fire(&content_state_get_ptr()->unload_notify, NULL, NULL);
          }
 
 #ifdef HAVE_MENU
@@ -4896,9 +4905,6 @@ bool command_event(enum event_command cmd, void *data)
             menu_driver_ctl(MENU_NAVIGATION_CTL_CLEAR, &pending_push);
          }
 #endif
-         /* through already, unless it started the dummy core's load */
-         if (!task_content_load_pending())
-            task_content_load_notify_finish(NULL);
          break;
       case CMD_EVENT_CLOSE_CONTENT:
 #ifdef HAVE_MENU
@@ -4910,6 +4916,7 @@ bool command_event(enum event_command cmd, void *data)
             break;
          }
 
+         task_content_cancel_session_load(CONTENT_SESSION_CANCEL_CLOSE);
          /* Closing content via hotkey requires toggling menu
           * and resetting the position later on to prevent
           * going to empty Quick Menu */
@@ -7320,6 +7327,7 @@ void retroarch_save_for_suspend(void)
  * 'when') do not hold the wait and are dropped as designed. */
 void retroarch_drain_tasks_for_exit(void)
 {
+   task_content_cancel_session_load(CONTENT_SESSION_CANCEL_QUIT);
 #ifdef HAVE_AUDIOMIXER
    /* Streaming feeders own the decoder windows until their sounds are
     * released. Stop playback before waiting for those tasks to finish. */
@@ -9149,7 +9157,7 @@ static bool retroarch_parse_input_and_config(
 #endif
 
 #ifndef HAVE_MENU
-   if (argc == 1)
+   if (argc == 1 && !runloop_st->content_switching)
    {
       printf("%s\n", msg_hash_to_str(MSG_NO_ARGUMENTS_SUPPLIED_AND_NO_MENU_BUILTIN));
       retroarch_print_help(argv[0]);
@@ -9906,7 +9914,11 @@ static bool retroarch_parse_input_and_config(
                (unsigned)(argc - optind),
                !path_is_empty(RARCH_PATH_SUBSYSTEM), &why))
       {
-         RARCH_ERR("%s\n", msg_hash_to_str(why));
+         const char *_msg = msg_hash_to_str(why);
+         RARCH_ERR("%s\n", _msg);
+         if (runloop_is_inited() || runloop_st->content_switching)
+            runloop_msg_queue_push(_msg, strlen(_msg), 1, 180, true, NULL,
+                  MESSAGE_QUEUE_ICON_DEFAULT, MESSAGE_QUEUE_CATEGORY_ERROR);
          retroarch_fail(1, "retroarch_parse_input()");
       }
    }
@@ -10210,7 +10222,7 @@ static void retroarch_detect_cli_core(const char *content_path)
    }
 
 #ifdef HAVE_MENU
-   if (menu_driver_detect_core_open(content_path))
+   if (!core_session_pending() && menu_driver_detect_core_open(content_path))
    {
       path_clear(RARCH_PATH_CONTENT);
       path_clear(RARCH_PATH_BASENAME);
@@ -10495,8 +10507,10 @@ bool retroarch_main_init_core(int argc, char *argv[],
 #endif
       if (fullpath && *fullpath)
       {
+         bool session = core_session_pending() != 0;
 #ifdef HAVE_MENU
-         if (!(runloop_st->flags & RUNLOOP_FLAG_HAS_SET_CORE)
+         if (     !session
+               && !(runloop_st->flags & RUNLOOP_FLAG_HAS_SET_CORE)
                && !retroarch_override_setting_is_set(
                   RARCH_OVERRIDE_SETTING_LIBRETRO, NULL)
                && menu_driver_media_open(fullpath))
@@ -10509,7 +10523,7 @@ bool retroarch_main_init_core(int argc, char *argv[],
 #endif
          {
             enum rarch_core_type builtin_type =
-               retroarch_builtin_core_type(fullpath);
+               session ? CORE_TYPE_PLAIN : retroarch_builtin_core_type(fullpath);
             if (builtin_type != CORE_TYPE_PLAIN)
             {
                retroarch_override_setting_set(RARCH_OVERRIDE_SETTING_LIBRETRO, NULL);
@@ -11533,6 +11547,7 @@ static bool retroarch_main_quit_begin(void)
    bool config_save_on_exit      = settings->bools.config_save_on_exit;
 #endif
 
+   task_content_cancel_session_load(CONTENT_SESSION_CANCEL_QUIT);
    /* Let the desktop companion snapshot its window/dock layout into
     * settings_t before the config is written below; its own
     * deinit runs only after the run loop has left, too late. */

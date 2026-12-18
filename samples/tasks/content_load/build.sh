@@ -22,9 +22,13 @@
 set -eu
 
 here=$(cd "$(dirname "$0")" && pwd)
-root=$(cd "$here/../../.." && pwd)
+root=$(cd "$here" && cd ../../.. && pwd)
 out=samples/tasks/content_load
 MAKE_ARGS=${MAKE_ARGS:-}
+main_source=content_load_test
+if [ "${1:-}" = no-menu ]; then
+   main_source=no_menu_unload_test
+fi
 
 cd "$root"
 
@@ -34,8 +38,7 @@ trap 'rm -f "$cc_line" "$ld_line"' EXIT
 
 # The project's own compile line for retroarch.o, which also tells us
 # which object directory this configuration builds into.
-touch retroarch.c
-make -n $MAKE_ARGS 2>/dev/null | grep -E '\-o obj-unix/[^/ ]+/retroarch\.o' | head -1 > "$cc_line"
+make -n -W retroarch.c $MAKE_ARGS 2>/dev/null | grep -E '\-o obj-unix/[^/ ]+/retroarch\.o' | head -1 > "$cc_line"
 if [ ! -s "$cc_line" ]; then
    echo "could not determine the compile command for retroarch.o" >&2
    exit 1
@@ -50,18 +53,17 @@ sed "s#-o $objdir/retroarch\.o#-Dmain=rarch_harness_unused_main -o $out/retroarc
    "$cc_line" | sh
 
 sed -e "s#-o $objdir/retroarch\.o#-o $out/harness_main.o#" \
-    -e "s# retroarch\.c# $out/content_load_test.c#" \
+    -e "s# retroarch\.c# $out/$main_source.c#" \
    "$cc_line" | sh
 
-rm -f retroarch retroarch_debug
-make -n $MAKE_ARGS 2>/dev/null | grep -E ' -o retroarch(_debug)? ' | tail -1 > "$ld_line"
+make -n -W retroarch.c $MAKE_ARGS 2>/dev/null | grep -E ' -o retroarch(_debug)? ' | tail -1 > "$ld_line"
 if [ ! -s "$ld_line" ]; then
    echo "could not determine the link command" >&2
    exit 1
 fi
 
 sed -e "s#$objdir/retroarch\.o#$out/retroarch_nomain.o $out/harness_main.o#" \
-    -e "s#-o retroarch\(_debug\)\? #-o $out/content_load_test #" \
+    -e "s#-o retroarch\(_debug\)\? #-o $out/$main_source #" \
    "$ld_line" | sh
 
 # The harness core: a plain shared library, no sanitizer, so that what
@@ -71,11 +73,14 @@ sed -e "s#$objdir/retroarch\.o#$out/retroarch_nomain.o $out/harness_main.o#" \
 core_cc=$(awk '{print $1}' "$cc_line")
 core_ext=so
 case "$($core_cc -dumpmachine)" in *mingw*) core_ext=dll ;; esac
+$core_cc -O1 -g -shared -fPIC -Ilibretro-common/include -DHARNESS_CORE_NO_HW \
+   -o $out/harness_core_nohw.so $out/harness_core.c
+if [ "$main_source" = no_menu_unload_test ]; then
+   exit 0
+fi
 $core_cc -O1 -g -shared -fPIC -Ilibretro-common/include -o $out/harness_core.$core_ext $out/harness_core.c
 $core_cc -O1 -g -shared -fPIC -Ilibretro-common/include -DHARNESS_CORE_NO_INIT \
    -o $out/harness_core_noinit.so $out/harness_core.c
-$core_cc -O1 -g -shared -fPIC -Ilibretro-common/include -DHARNESS_CORE_NO_HW \
-   -o $out/harness_core_nohw.so $out/harness_core.c
 $core_cc -O1 -g -shared -fPIC -Ilibretro-common/include -DHARNESS_CORE_NO_HW \
    -DHARNESS_CORE_BLOCK_EXTRACT -o $out/harness_core_bx.so $out/harness_core.c
 

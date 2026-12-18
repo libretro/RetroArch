@@ -17,6 +17,7 @@
  */
 
 #include <memory/mem_stats.h>
+#include <limits.h>
 #include <stddef.h>
 #include <math.h>
 
@@ -26,6 +27,7 @@
 #include <array/rbuf.h>
 #include <lists/file_list.h>
 #include <lists/dir_list.h>
+#include <retro_atomic.h>
 #include <retro_dirent.h>
 #include <file/file_path.h>
 #include <file/archive_file.h>
@@ -131,6 +133,7 @@
 #include "../retroarch.h"
 #include "../runloop.h"
 #include "../core.h"
+#include "../core_session.h"
 #include "../frontend/frontend_driver.h"
 #include <file/file_watch.h>
 #include "../ui/ui_companion_driver.h"
@@ -210,6 +213,30 @@ struct menu_displaylist_state
 static struct menu_displaylist_state menu_displist_st = {
    FILEBROWSER_NONE /* filebrowser_types */
 };
+
+typedef char menu_session_slot_span_checked[
+      (MENU_SETTINGS_SESSION_SLOT_LAST - MENU_SETTINGS_SESSION_SLOT_BASE + 1)
+            == CORE_SESSION_MAX ? 1 : -1];
+
+#if defined(CORE_INSTANCE_HAVE_CONSOLES) && defined(HAVE_DYNAMIC)
+typedef struct menu_session_setup
+{
+   unsigned active_slot;
+   unsigned last_slot;
+   bool has_last_slot;
+   bool core_cleared;
+   bool core_check_pending;
+   char core_path[PATH_MAX_LENGTH];
+   char core_name[NAME_MAX_LENGTH];
+   char roms[CORE_SESSION_MAX][PATH_MAX_LENGTH];
+} menu_session_setup_t;
+
+static menu_session_setup_t menu_session_setup;
+static uintptr_t menu_session_setup_revision;
+/* The worker borrows no menu state; each check carries this generation. */
+static retro_atomic_int_t menu_session_setup_core_check_generation =
+   RETRO_ATOMIC_INT_INITIALIZER(0);
+#endif
 
 /* Main-thread owner of an unfinished SMB menu. Publication moves the list;
  * driver nodes and callbacks are never built or released on a worker. */
@@ -847,7 +874,8 @@ static int filebrowser_append_row(file_list_t *info_list,
                ? FILE_TYPE_VIDEO_FONT
                : (enum msg_file_type)type_default;
 
-         if (   type == DISPLAYLIST_CORES_DETECTED
+         if (   (type == DISPLAYLIST_CORES_DETECTED
+                 || filebrowser_type == FILEBROWSER_SELECT_FILE_SESSION)
              && path_extension_is_compressed(ext))
             file_type = FILE_TYPE_CARCHIVE;
          break;
@@ -860,7 +888,8 @@ static int filebrowser_append_row(file_list_t *info_list,
 
    /* Content Location picks media files as scan content */
    if (     (builtin_mediaplayer_enable || builtin_imageviewer_enable)
-         && filebrowser_type != FILEBROWSER_MANUAL_SCAN_DIR)
+         && filebrowser_type != FILEBROWSER_MANUAL_SCAN_DIR
+         && filebrowser_type != FILEBROWSER_SELECT_FILE_SESSION)
    {
       switch (path_type)
       {
@@ -999,6 +1028,491 @@ void menu_displaylist_filebrowser_deinit(void)
       menu_filebrowser_rows_reap();
 }
 
+#if defined(CORE_INSTANCE_HAVE_CONSOLES) && defined(HAVE_DYNAMIC)
+static void menu_session_setup_cancel_core_check(void)
+{
+   int generation = retro_atomic_load_relaxed_int(
+         &menu_session_setup_core_check_generation);
+   menu_session_setup.core_check_pending = false;
+   retro_atomic_store_release_int(&menu_session_setup_core_check_generation,
+         generation == INT_MAX ? 0 : generation + 1);
+}
+#endif
+
+void menu_session_setup_deinit(void)
+{
+#if defined(CORE_INSTANCE_HAVE_CONSOLES) && defined(HAVE_DYNAMIC)
+   menu_session_setup_cancel_core_check();
+   menu_session_setup_revision++;
+   memset(&menu_session_setup, 0, sizeof(menu_session_setup));
+#endif
+}
+
+uintptr_t menu_session_setup_get_revision(void)
+{
+#if defined(CORE_INSTANCE_HAVE_CONSOLES) && defined(HAVE_DYNAMIC)
+   return menu_session_setup_revision;
+#else
+   return 0;
+#endif
+}
+
+#if defined(CORE_INSTANCE_HAVE_CONSOLES) && defined(HAVE_DYNAMIC)
+static core_info_t *menu_session_setup_core_info(const char *path)
+{
+   core_info_list_t *list = NULL;
+   if (path && *path && core_info_get_list(&list) && list)
+   {
+      size_t i;
+      for (i = 0; i < list->count; i++)
+      {
+         core_info_t *core_info = core_info_get(list, i);
+         if (     core_info && core_info->path
+#ifdef _WIN32
+               && string_is_equal_noncase(path, core_info->path)
+#else
+               && string_is_equal(path, core_info->path)
+#endif
+            )
+            return core_info;
+      }
+   }
+   return NULL;
+}
+
+static void menu_session_setup_resolve_core_name(void)
+{
+   core_info_t *core_info = menu_session_setup_core_info(menu_session_setup.core_path);
+   if (core_info && !string_is_empty(core_info->display_name))
+      strlcpy(menu_session_setup.core_name, core_info->display_name,
+            sizeof(menu_session_setup.core_name));
+   else
+      strlcpy(menu_session_setup.core_name,
+            path_basename_nocompression(menu_session_setup.core_path),
+            sizeof(menu_session_setup.core_name));
+}
+#endif
+
+void menu_session_setup_clear_roms(void)
+{
+#if defined(CORE_INSTANCE_HAVE_CONSOLES) && defined(HAVE_DYNAMIC)
+   menu_session_setup_revision++;
+   memset(menu_session_setup.roms, 0, sizeof(menu_session_setup.roms));
+   menu_session_setup.last_slot     = 0;
+   menu_session_setup.has_last_slot = false;
+#endif
+}
+
+void menu_session_setup_set_core(const char *core_path, const char *core_name)
+{
+#if defined(CORE_INSTANCE_HAVE_CONSOLES) && defined(HAVE_DYNAMIC)
+   menu_session_setup_cancel_core_check();
+   menu_session_setup_revision++;
+   menu_session_setup.core_cleared = false;
+   if (core_path && *core_path)
+   {
+      if (strlcpy(menu_session_setup.core_path, core_path,
+               sizeof(menu_session_setup.core_path))
+            >= sizeof(menu_session_setup.core_path))
+      {
+         menu_session_setup.core_path[0] = '\0';
+         menu_session_setup.core_name[0] = '\0';
+         return;
+      }
+      if (core_name && *core_name)
+         strlcpy(menu_session_setup.core_name, core_name,
+               sizeof(menu_session_setup.core_name));
+      else
+         menu_session_setup_resolve_core_name();
+   }
+   else
+   {
+      menu_session_setup.core_path[0] = '\0';
+      menu_session_setup.core_name[0] = '\0';
+   }
+#else
+   (void)core_path;
+   (void)core_name;
+#endif
+}
+
+void menu_session_setup_clear_core(void)
+{
+#if defined(CORE_INSTANCE_HAVE_CONSOLES) && defined(HAVE_DYNAMIC)
+   menu_session_setup_cancel_core_check();
+   menu_session_setup_revision++;
+   menu_session_setup.core_path[0] = '\0';
+   menu_session_setup.core_name[0] = '\0';
+   menu_session_setup.core_cleared = true;
+#endif
+}
+
+const char *menu_session_setup_get_core_path(void)
+{
+#if defined(CORE_INSTANCE_HAVE_CONSOLES) && defined(HAVE_DYNAMIC)
+   return menu_session_setup.core_path;
+#else
+   return "";
+#endif
+}
+
+const char *menu_session_setup_get_core_name(void)
+{
+#if defined(CORE_INSTANCE_HAVE_CONSOLES) && defined(HAVE_DYNAMIC)
+   return menu_session_setup.core_name;
+#else
+   return "";
+#endif
+}
+
+void menu_session_setup_set_active_slot(unsigned slot)
+{
+#if defined(CORE_INSTANCE_HAVE_CONSOLES) && defined(HAVE_DYNAMIC)
+   if (slot < CORE_SESSION_MAX)
+      menu_session_setup.active_slot = slot;
+#else
+   (void)slot;
+#endif
+}
+
+unsigned menu_session_setup_get_active_slot(void)
+{
+#if defined(CORE_INSTANCE_HAVE_CONSOLES) && defined(HAVE_DYNAMIC)
+   return menu_session_setup.active_slot;
+#else
+   return 0;
+#endif
+}
+
+bool menu_session_setup_set_rom(unsigned slot, const char *path)
+{
+#if defined(CORE_INSTANCE_HAVE_CONSOLES) && defined(HAVE_DYNAMIC)
+   if (slot >= CORE_SESSION_MAX || !path || !*path)
+      return false;
+   menu_session_setup_revision++;
+   if (strlcpy(menu_session_setup.roms[slot], path,
+            sizeof(menu_session_setup.roms[slot]))
+         >= sizeof(menu_session_setup.roms[slot]))
+   {
+      menu_session_setup.roms[slot][0] = '\0';
+      return false;
+   }
+   menu_session_setup.last_slot     = slot;
+   menu_session_setup.has_last_slot = true;
+   return true;
+#else
+   (void)slot;
+   (void)path;
+   return false;
+#endif
+}
+
+const char *menu_session_setup_get_rom(unsigned slot)
+{
+#if defined(CORE_INSTANCE_HAVE_CONSOLES) && defined(HAVE_DYNAMIC)
+   if (slot < CORE_SESSION_MAX)
+      return menu_session_setup.roms[slot];
+#else
+   (void)slot;
+#endif
+   return "";
+}
+
+void menu_session_setup_clear_rom(unsigned slot)
+{
+#if defined(CORE_INSTANCE_HAVE_CONSOLES) && defined(HAVE_DYNAMIC)
+   if (slot < CORE_SESSION_MAX)
+   {
+      menu_session_setup_revision++;
+      menu_session_setup.roms[slot][0] = '\0';
+      if (     menu_session_setup.has_last_slot
+            && menu_session_setup.last_slot == slot)
+         menu_session_setup.has_last_slot = false;
+   }
+#else
+   (void)slot;
+#endif
+}
+
+unsigned menu_session_setup_count(void)
+{
+#if defined(CORE_INSTANCE_HAVE_CONSOLES) && defined(HAVE_DYNAMIC)
+   unsigned i;
+   unsigned count = 0;
+   for (i = 0; i < CORE_SESSION_MAX; i++)
+   {
+      if (menu_session_setup.roms[i][0] != '\0')
+         count++;
+   }
+   return count;
+#else
+   return 0;
+#endif
+}
+
+unsigned menu_session_setup_pack_roms(const char **out_roms, unsigned max_roms)
+{
+#if defined(CORE_INSTANCE_HAVE_CONSOLES) && defined(HAVE_DYNAMIC)
+   unsigned i;
+   unsigned count = 0;
+   if (!out_roms || !max_roms)
+      return 0;
+   for (i = 0; i < CORE_SESSION_MAX && count < max_roms; i++)
+   {
+      if (menu_session_setup.roms[i][0] != '\0')
+         out_roms[count++] = menu_session_setup.roms[i];
+   }
+   return count;
+#else
+   (void)out_roms;
+   (void)max_roms;
+   return 0;
+#endif
+}
+
+const char *menu_session_setup_browse_dir(unsigned slot,
+      char *dir_buf, size_t len)
+{
+#if defined(CORE_INSTANCE_HAVE_CONSOLES) && defined(HAVE_DYNAMIC)
+   const char *source_rom = NULL;
+   settings_t *settings;
+   if (!dir_buf || !len)
+      return "";
+   dir_buf[0] = '\0';
+   if (slot < CORE_SESSION_MAX && menu_session_setup.roms[slot][0] != '\0')
+      source_rom = menu_session_setup.roms[slot];
+   else if (  menu_session_setup.has_last_slot
+           && menu_session_setup.last_slot < CORE_SESSION_MAX
+           && menu_session_setup.roms[menu_session_setup.last_slot][0] != '\0')
+      source_rom = menu_session_setup.roms[menu_session_setup.last_slot];
+   else
+   {
+      unsigned k = CORE_SESSION_MAX;
+      while (k > 0)
+      {
+         k--;
+         if (menu_session_setup.roms[k][0] != '\0')
+         {
+            source_rom = menu_session_setup.roms[k];
+            break;
+         }
+      }
+   }
+   if (source_rom)
+   {
+      const char *delim;
+      strlcpy(dir_buf, source_rom, len);
+      delim = path_get_archive_delim(dir_buf);
+      if (delim)
+         dir_buf[delim - dir_buf] = '\0';
+      if (find_last_slash(dir_buf))
+      {
+         path_basedir(dir_buf);
+         return dir_buf;
+      }
+      dir_buf[0] = '\0';
+   }
+   settings = config_get_ptr();
+   if (settings && settings->paths.directory_menu_content[0] != '\0')
+      strlcpy(dir_buf, settings->paths.directory_menu_content, len);
+   return dir_buf;
+#else
+   if (dir_buf && len)
+      dir_buf[0] = '\0';
+   (void)slot;
+   return "";
+#endif
+}
+
+void menu_session_setup_seed_from_running_core(void)
+{
+#if defined(CORE_INSTANCE_HAVE_CONSOLES) && defined(HAVE_DYNAMIC)
+   runloop_state_t *runloop_st;
+   if (menu_session_setup.core_cleared)
+      return;
+   if (menu_session_setup.core_path[0] != '\0')
+      return;
+   if (path_is_empty(RARCH_PATH_CORE))
+      return;
+   runloop_st = runloop_state_get_ptr();
+   if (!runloop_st || runloop_st->current_core_type != CORE_TYPE_PLAIN)
+      return;
+   menu_session_setup_set_core(path_get(RARCH_PATH_CORE), NULL);
+#endif
+}
+
+#if defined(CORE_INSTANCE_HAVE_CONSOLES) && defined(HAVE_DYNAMIC)
+static void menu_session_setup_check_core_task(retro_task_t *task)
+{
+   /* The task owns its path until the callback and cleanup have run. */
+   if (     !(task_get_flags(task) & RETRO_TASK_FLG_CANCELLED)
+         && (int)(intptr_t)task->user_data == retro_atomic_load_acquire_int(
+               &menu_session_setup_core_check_generation)
+         && task_content_explicit_core_exists((const char*)task->state))
+      task->task_data = task->state;
+   task_set_flags(task, RETRO_TASK_FLG_FINISHED, true);
+}
+
+static void menu_session_setup_check_core_cleanup(retro_task_t *task)
+{
+   free(task->state);
+}
+
+static void menu_session_setup_check_core_done(retro_task_t *task,
+      void *task_data, void *user_data, const char *error)
+{
+   const char *label = NULL;
+   bool failed      = !task_data || error;
+
+   /* An obsolete check still owns its path. Only the current check
+    * may publish to the menu after a new selection or teardown. */
+   if (     !menu_session_setup.core_check_pending
+         || (int)(intptr_t)user_data != retro_atomic_load_relaxed_int(
+               &menu_session_setup_core_check_generation))
+      return;
+   menu_session_setup.core_check_pending = false;
+   if (failed)
+      menu_session_setup_clear_core();
+   menu_entries_get_last_stack(NULL, &label, NULL, NULL, NULL);
+   if (     string_is_equal(label, MENU_ENUM_LABEL_DEFERRED_SESSION_SETUP_STR)
+         || (failed && filebrowser_get_type() == FILEBROWSER_SELECT_FILE_SESSION))
+      menu_state_get_ptr()->flags |= MENU_ST_FLAG_ENTRIES_NEED_REFRESH;
+}
+
+static bool menu_session_setup_queue_core_check(const char *path)
+{
+   retro_task_t *task;
+   if (     string_is_empty(path)
+         || strstr(path, "://")
+#ifdef _WIN32
+         || (PATH_CHAR_IS_SLASH(path[0]) && PATH_CHAR_IS_SLASH(path[1]))
+#endif
+      )
+      return false;
+   if (!(task = task_init()))
+      return false;
+   if ((task->state = strdup(path)))
+   {
+      task->handler   = menu_session_setup_check_core_task;
+      task->callback  = menu_session_setup_check_core_done;
+      task->cleanup   = menu_session_setup_check_core_cleanup;
+      task->user_data = (void*)(intptr_t)retro_atomic_load_relaxed_int(
+            &menu_session_setup_core_check_generation);
+      task->flags    |= RETRO_TASK_FLG_MUTE;
+      if (task_queue_push(task))
+      {
+         menu_session_setup.core_check_pending = true;
+         return true;
+      }
+      free(task->state);
+   }
+   free(task);
+   return false;
+}
+#endif
+
+bool menu_session_setup_seed_from_playlist(const char *content_path,
+      const char *core_path)
+{
+#if defined(CORE_INSTANCE_HAVE_CONSOLES) && defined(HAVE_DYNAMIC)
+   if (!content_path || !*content_path)
+      return false;
+   if (strlen(content_path) >= sizeof(menu_session_setup.roms[0]))
+      return false;
+   menu_session_setup_clear_roms();
+   strlcpy(menu_session_setup.roms[0], content_path,
+         sizeof(menu_session_setup.roms[0]));
+   playlist_resolve_path(PLAYLIST_LOAD, false,
+         menu_session_setup.roms[0],
+         sizeof(menu_session_setup.roms[0]));
+   if (menu_session_setup.roms[0][0] == '\0')
+      return false;
+   menu_session_setup.last_slot     = 0;
+   menu_session_setup.has_last_slot = true;
+   if (     core_path && *core_path
+         && !string_is_equal(core_path, FILE_PATH_DETECT)
+         && !string_is_equal(core_path, "builtin"))
+   {
+      size_t len;
+      menu_session_setup_cancel_core_check();
+      len = strlcpy(menu_session_setup.core_path, core_path,
+            sizeof(menu_session_setup.core_path));
+      if (len < sizeof(menu_session_setup.core_path))
+      {
+         core_info_t *core_info;
+         const char *resolved   = menu_session_setup.core_path;
+         playlist_resolve_path(PLAYLIST_LOAD, true,
+               menu_session_setup.core_path,
+               sizeof(menu_session_setup.core_path));
+         core_info = menu_session_setup_core_info(resolved);
+         if (     (core_info && (core_info->flags & CORE_INFO_FLAG_IS_INSTALLED))
+               || menu_session_setup_queue_core_check(resolved))
+         {
+            menu_session_setup.core_cleared = false;
+            menu_session_setup_resolve_core_name();
+            return true;
+         }
+      }
+      menu_session_setup_clear_core();
+   }
+   else
+   {
+      menu_session_setup_set_core(NULL, NULL);
+      menu_session_setup_seed_from_running_core();
+   }
+   return true;
+#else
+   (void)content_path;
+   (void)core_path;
+   return false;
+#endif
+}
+
+const char *menu_session_setup_rom_basename(const char *rom_path)
+{
+#if defined(CORE_INSTANCE_HAVE_CONSOLES) && defined(HAVE_DYNAMIC)
+   const char *delim;
+   if (!rom_path || !*rom_path)
+      return "";
+   delim = path_get_archive_delim(rom_path);
+   if (delim)
+      return path_basename_nocompression(delim + 1);
+   return path_basename_nocompression(rom_path);
+#else
+   (void)rom_path;
+   return "";
+#endif
+}
+
+bool menu_session_setup_core_check_pending(void)
+{
+#if defined(CORE_INSTANCE_HAVE_CONSOLES) && defined(HAVE_DYNAMIC)
+   return menu_session_setup.core_check_pending;
+#else
+   return false;
+#endif
+}
+
+const char *menu_session_setup_supported_exts(void)
+{
+   const char *core_path            = menu_session_setup_get_core_path();
+   core_info_t *core_info           = NULL;
+   core_info_list_t *core_info_list = NULL;
+
+   if (!string_is_empty(core_path))
+   {
+#if defined(CORE_INSTANCE_HAVE_CONSOLES) && defined(HAVE_DYNAMIC)
+      core_info = menu_session_setup_core_info(core_path);
+#endif
+      return core_info ? core_info->supported_extensions : NULL;
+   }
+
+   if (core_info_get_list(&core_info_list) && core_info_list)
+      return core_info_list->all_ext;
+
+   return NULL;
+}
+
 static bool menu_filebrowser_search_matches(const menu_search_terms_t *a,
       const menu_search_terms_t *b)
 {
@@ -1126,9 +1640,11 @@ void menu_displaylist_filebrowser_capture(file_list_t *list)
    if (!view || view->target != list)
       return;
    menu_filebrowser_view = NULL;
-   /* A subsystem's extension filter belongs to its current ROM slot. */
+   /* A subsystem's or session's extension filter belongs to its
+    * current ROM slot. */
    if (!string_starts_with(view->path, "smb://")
-      || view->browser_type == FILEBROWSER_SELECT_FILE_SUBSYSTEM)
+      || view->browser_type == FILEBROWSER_SELECT_FILE_SUBSYSTEM
+      || view->browser_type == FILEBROWSER_SELECT_FILE_SESSION)
    {
       menu_filebrowser_rows_free(view);
       return;
@@ -1467,6 +1983,8 @@ static int filebrowser_parse(
                archive_exts = filter_ext ? subsystem->roms[
                   content_get_subsystem_rom_id()].valid_extensions : NULL;
          }
+         else if (filebrowser_type == FILEBROWSER_SELECT_FILE_SESSION)
+            archive_exts = filter_ext ? menu_session_setup_supported_exts() : NULL;
          if (listed)
          {
             menu_dirwalk_set_refresh_cb(menu_displaylist_dirwalk_refresh);
@@ -1538,6 +2056,12 @@ static int filebrowser_parse(
                   sort_mode,
                   walk_tag, &walk_list);
       }
+      else if (filebrowser_type == FILEBROWSER_SELECT_FILE_SESSION)
+         walk_status = menu_dirwalk_request(full_path,
+               filter_ext ? menu_session_setup_supported_exts() : NULL,
+               true, show_hidden_files, true,
+               MENU_DIRWALK_SORT_DIR_FIRST,
+               walk_tag, &walk_list);
       else if (   type_default == FILE_TYPE_MANUAL_SCAN_DAT
                || type_default == FILE_TYPE_SIDELOAD_CORE)
          walk_status = menu_dirwalk_request(full_path,
@@ -6878,8 +7402,6 @@ static int menu_displaylist_parse_horizontal_content_actions(
    }
    else
    {
-      const char *playlist_path = NULL;
-      const char *playlist_file = NULL;
 #ifdef HAVE_AUDIOMIXER
       const char *ext           = NULL;
 
@@ -6902,15 +7424,27 @@ static int menu_displaylist_parse_horizontal_content_actions(
                FILE_TYPE_PLAYLIST_ENTRY, 0, idx, NULL);
       }
 #endif
-      playlist_path = playlist_get_conf_path(playlist);
-      if (playlist_path && *playlist_path)
-         playlist_file = path_basename_nocompression(playlist_path);
-
       menu_entries_append(list,
             msg_hash_to_str(MENU_ENUM_LABEL_VALUE_RUN),
             MENU_ENUM_LABEL_RUN_STR,
             MENU_ENUM_LABEL_RUN,
             FILE_TYPE_PLAYLIST_ENTRY, 0, idx, NULL);
+   }
+
+#if defined(CORE_INSTANCE_HAVE_CONSOLES) && defined(HAVE_DYNAMIC)
+   if (entry && !string_is_empty(entry->path))
+      menu_entries_append(list,
+            msg_hash_to_str(MENU_ENUM_LABEL_VALUE_SESSION_START_WITH_CONTENT),
+            MENU_ENUM_LABEL_SESSION_START_WITH_CONTENT_STR,
+            MENU_ENUM_LABEL_SESSION_START_WITH_CONTENT,
+            FILE_TYPE_PLAYLIST_ENTRY, 0, idx, NULL);
+#endif
+
+   if (!content_loaded)
+   {
+      const char *playlist_path = playlist_get_conf_path(playlist);
+      const char *playlist_file = string_is_empty(playlist_path)
+            ? NULL : path_basename_nocompression(playlist_path);
 
       if (settings->bools.quick_menu_show_save_load_state)
       {
@@ -10328,6 +10862,131 @@ static unsigned menu_displaylist_populate_subsystem(
    return count;
 }
 
+static unsigned menu_displaylist_parse_session_setup(file_list_t *list)
+{
+   unsigned count = 0;
+
+   filebrowser_clear_type();
+   menu_session_setup_seed_from_running_core();
+
+#if defined(CORE_INSTANCE_HAVE_CONSOLES) && defined(HAVE_DYNAMIC)
+   {
+      unsigned k, staged;
+
+      if (menu_entries_append(list,
+               msg_hash_to_str(MENU_ENUM_LABEL_VALUE_SESSION_CORE),
+               MENU_ENUM_LABEL_SESSION_CORE_STR,
+               MENU_ENUM_LABEL_SESSION_CORE,
+               MENU_SETTINGS_SESSION_CORE, 0, 0, NULL))
+         count++;
+
+      for (k = 0; k < CORE_SESSION_MAX; k++)
+      {
+         char buf[NAME_MAX_LENGTH];
+         snprintf(buf, sizeof(buf), "%s %u",
+               msg_hash_to_str(MENU_ENUM_LABEL_VALUE_SESSION_ADD_ROM), k + 1);
+         if (menu_entries_append(list,
+                  buf,
+                  MENU_ENUM_LABEL_SESSION_ADD_ROM_STR,
+                  MENU_ENUM_LABEL_SESSION_ADD_ROM,
+                  MENU_SETTINGS_SESSION_SLOT_BASE + k, 0, 0, NULL))
+            count++;
+      }
+
+      staged = menu_session_setup_count();
+      if (staged >= 1)
+      {
+         if (menu_entries_append(list,
+                  msg_hash_to_str(MENU_ENUM_LABEL_VALUE_SESSION_CLEAR),
+                  MENU_ENUM_LABEL_SESSION_CLEAR_STR,
+                  MENU_ENUM_LABEL_SESSION_CLEAR,
+                  MENU_SETTINGS_SESSION_CLEAR, 0, 0, NULL))
+            count++;
+      }
+
+      if (staged >= 2 && !menu_session_setup.core_check_pending)
+      {
+         if (menu_entries_append(list,
+                  msg_hash_to_str(MENU_ENUM_LABEL_VALUE_SESSION_START),
+                  MENU_ENUM_LABEL_SESSION_START_STR,
+                  MENU_ENUM_LABEL_SESSION_START,
+                  MENU_SETTINGS_SESSION_START, 0, 0, NULL))
+            count++;
+      }
+   }
+#else
+   (void)list;
+#endif
+
+   return count;
+}
+
+static unsigned menu_displaylist_parse_session_core_list(file_list_t *list)
+{
+   unsigned count = 0;
+#if defined(CORE_INSTANCE_HAVE_CONSOLES) && defined(HAVE_DYNAMIC)
+   core_info_list_t *core_info_list = NULL;
+
+   core_info_get_list(&core_info_list);
+
+   if (core_info_list)
+   {
+      size_t i;
+      size_t menu_index                 = 0;
+      menu_search_terms_t *search_terms = menu_entries_search_get_terms();
+
+      core_info_qsort(core_info_list, CORE_INFO_LIST_SORT_DISPLAY_NAME);
+
+      for (i = 0; i < core_info_list->count; i++)
+      {
+         core_info_t *core_info = core_info_get(core_info_list, i);
+
+         if (core_info && core_info->path && *core_info->path)
+         {
+            const char *display_name =
+               (core_info->display_name && *core_info->display_name)
+               ? core_info->display_name
+               : path_basename_nocompression(core_info->path);
+
+            if (search_terms)
+            {
+               bool entry_valid = true;
+               size_t j;
+
+               for (j = 0; j < search_terms->size; j++)
+               {
+                  const char *search_term = search_terms->terms[j];
+                  if (   (search_term && *search_term)
+                      && !compat_strcasestr(display_name, search_term))
+                  {
+                     entry_valid = false;
+                     break;
+                  }
+               }
+
+               if (!entry_valid)
+                  continue;
+            }
+
+            if (menu_entries_append(list,
+                     core_info->path,
+                     MENU_ENUM_LABEL_DEFERRED_SESSION_CORE_LIST_STR,
+                     MENU_ENUM_LABEL_DEFERRED_SESSION_CORE_LIST,
+                     FILE_TYPE_CORE, 0, 0, NULL))
+            {
+               file_list_set_alt_at_offset(list, menu_index, display_name);
+               menu_index++;
+               count++;
+            }
+         }
+      }
+   }
+#else
+   (void)list;
+#endif
+   return count;
+}
+
 #ifdef HAVE_NETWORKING
 static unsigned menu_displaylist_netplay_refresh_rooms(file_list_t *list)
 {
@@ -11364,6 +12023,19 @@ unsigned menu_displaylist_build_list(
             count = menu_displaylist_populate_subsystem(subsystem, list, false);
 #endif
          }
+         break;
+      case DISPLAYLIST_SESSION_SETUP:
+         count = menu_displaylist_parse_session_setup(list);
+         break;
+      case DISPLAYLIST_SESSION_CORE_LIST:
+         count = menu_displaylist_parse_session_core_list(list);
+         if (count == 0)
+            if (menu_entries_append(list,
+                     msg_hash_to_str(MENU_ENUM_LABEL_VALUE_NO_CORES_AVAILABLE),
+                     MENU_ENUM_LABEL_NO_CORES_AVAILABLE_STR,
+                     MENU_ENUM_LABEL_NO_CORES_AVAILABLE,
+                     MENU_SETTINGS_NONE, 0, 0, NULL))
+               count++;
          break;
       case DISPLAYLIST_PLAYLIST_SETTINGS_LIST:
          if (menu_entries_append(list,
@@ -19690,6 +20362,20 @@ static bool menu_displaylist_ctl_internal(
                info->flags    |=  MD_FLAG_NEED_PUSH;
             }
             break;
+         case DISPLAYLIST_SESSION_CORE_LIST:
+            menu_entries_clear(info->list);
+            count = menu_displaylist_parse_session_core_list(info->list);
+            if (count == 0)
+               menu_entries_append(info->list,
+                     msg_hash_to_str(MENU_ENUM_LABEL_VALUE_NO_CORES_AVAILABLE),
+                     MENU_ENUM_LABEL_NO_CORES_AVAILABLE_STR,
+                     MENU_ENUM_LABEL_NO_CORES_AVAILABLE,
+                     MENU_SETTINGS_NONE, 0, 0, NULL);
+            info->flags &= ~MD_FLAG_NEED_SORT;
+            info->flags |=  MD_FLAG_NEED_REFRESH
+                         |  MD_FLAG_NEED_PUSH
+                         |  MD_FLAG_NEED_NAVIGATION_CLEAR;
+            break;
 #ifdef HAVE_MIST
          case DISPLAYLIST_CORE_MANAGER_STEAM_LIST:
             menu_entries_clear(info->list);
@@ -20484,6 +21170,7 @@ static bool menu_displaylist_ctl_internal(
          case DISPLAYLIST_NETWORK_REMOTE_USERS_LIST:
          case DISPLAYLIST_PLAYLIST_SETTINGS_LIST:
          case DISPLAYLIST_SUBSYSTEM_SETTINGS_LIST:
+         case DISPLAYLIST_SESSION_SETUP:
 #ifdef HAVE_MIST
          case DISPLAYLIST_STEAM_SETTINGS_LIST:
 #endif
@@ -20538,6 +21225,7 @@ static bool menu_displaylist_ctl_internal(
                   case DISPLAYLIST_SCAN_DIRECTORY_LIST:
                   case DISPLAYLIST_INPUT_INFO:
                   case DISPLAYLIST_INPUT_CONTROLLERS_LIST:
+                  case DISPLAYLIST_SESSION_SETUP:
                      menu_entries_append(info->list,
                            msg_hash_to_str(MENU_ENUM_LABEL_VALUE_NO_ENTRIES_TO_DISPLAY),
                            MENU_ENUM_LABEL_NO_ENTRIES_TO_DISPLAY_STR,
@@ -20745,6 +21433,13 @@ static bool menu_displaylist_ctl_internal(
                               PARSE_ACTION, false) == 0)
                         count++;
                   }
+
+#if defined(CORE_INSTANCE_HAVE_CONSOLES) && defined(HAVE_DYNAMIC)
+                  if (MENU_DISPLAYLIST_PARSE_SETTINGS_ENUM(info->list,
+                           MENU_ENUM_LABEL_SESSION_SETUP,
+                           PARSE_ACTION, false) == 0)
+                     count++;
+#endif
                }
 
                /* Show History and Favorites in menus without sidebar/tabs */

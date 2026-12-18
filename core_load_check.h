@@ -90,6 +90,9 @@ typedef void (*core_load_rerun_t)(void *userdata);
  * load error beyond its failed probe's. */
 bool core_load_check_park(const char *path, core_load_rerun_t rerun,
       core_load_rerun_t free_cb, void *userdata);
+/* Revoke only the park holding this userdata. Retire it as Cancel
+ * once the current load has finished, before it could re-run. */
+void core_load_check_park_cancel(const void *userdata);
 
 enum core_load_park_end
 {

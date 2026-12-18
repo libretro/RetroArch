@@ -71,11 +71,15 @@
 #include <dynamic/dylib.h>
 #include <file/config_file.h>
 #include <file/file_path.h>
+#include <vfs/vfs_implementation.h>
 #include <lists/string_list.h>
 #include <streams/file_stream.h>
 #include <time/rtime.h>
 #include <retro_timers.h>
 #include <rthreads/rthreads.h>
+#ifdef HAVE_THREADS
+#include <rthreads/retro_eventcount.h>
+#endif
 #include <queues/task_queue.h>
 #include <retro_atomic.h>
 
@@ -94,7 +98,9 @@
 #include "../../../tasks/task_content.h"
 #include "../../../tasks/tasks_internal.h"
 #include "../../../menu/menu_entries.h"
+#include "../../../menu/menu_cbs.h"
 #include "../../../menu/menu_displaylist.h"
+#include "../../../menu/menu_dirwalk.h"
 #include "../../../msg_hash_lbl_str.h"
 #include "../../../playlist.h"
 #include "../../../paths.h"
@@ -104,6 +110,8 @@
 #include "../../../defaults.h"
 #include "../../../input/input_driver.h"
 #include "../../../runahead.h"
+#include "../../../core_session.h"
+#include "../../../file_path_special.h"
 #include "../../../state_manager.h"
 #ifdef HAVE_NETWORKING
 #include "../../../network/netplay/netplay.h"
@@ -140,6 +148,16 @@ static char harness_dir[400];
 static video_driver_t hooked_video;
 static const video_driver_t *hooked_from;
 static unsigned presented;
+
+#if defined(HAVE_DYNAMIC) && defined(CORE_INSTANCE_HAVE_CONSOLES) && defined(HAVE_MENU)
+static struct
+{
+   const char *first;
+   const char *second;
+   unsigned first_checks;
+   unsigned second_checks;
+} session_budget_probe;
+#endif
 
 static bool hooked_frame(void *data, const void *frame,
       unsigned dims, uint64_t frame_count,
@@ -1093,7 +1111,16 @@ static void lane_prefetch_follows_new_core(void)
             &info, CORE_TYPE_PLAIN, NULL, NULL),
          "the second load of .fpath content was not started");
    CHECK(content_state_get_ptr()->flags & CONTENT_ST_FLAG_DEFERRED_LOAD_PENDING,
-         "content the new core reads into memory was not read ahead");
+          "content the new core reads into memory was not read ahead");
+#ifdef CORE_INSTANCE_HAVE_CONSOLES
+   {
+      const char *roms[2];
+      roms[0] = game;
+      roms[1] = game;
+      CHECK(!task_push_load_session_with_core(nohw, roms, 2, NULL, NULL, NULL),
+             "session validation was accepted during a deferred content load");
+   }
+#endif
    pump(LOAD_FRAMES * 4);
    CHECK(core_is_up(), "the second load of .fpath content did not go through");
 
@@ -1168,6 +1195,81 @@ static long zip_write_stored(const char *path, const char *name,
    return total;
 }
 
+static long zip_write_stored_two(const char *path,
+      const char *name1, const char *data1,
+      const char *name2, const char *data2)
+{
+   unsigned char lh1[30], lh2[30], cd1[46], cd2[46], eocd[22];
+   size_t   nlen1   = strlen(name1);
+   size_t   dlen1   = strlen(data1);
+   size_t   nlen2   = strlen(name2);
+   size_t   dlen2   = strlen(data2);
+   uint32_t crc1    = encoding_crc32(0, (const uint8_t*)data1, dlen1);
+   uint32_t crc2    = encoding_crc32(0, (const uint8_t*)data2, dlen2);
+   long     lh2_off = (long)(sizeof(lh1) + nlen1 + dlen1);
+   long     cd_off  = lh2_off + (long)(sizeof(lh2) + nlen2 + dlen2);
+   long     cd_size = (long)(sizeof(cd1) + nlen1 + sizeof(cd2) + nlen2);
+   FILE    *f;
+
+   memset(lh1, 0, sizeof(lh1));
+   zip_put32(lh1,      0x04034b50);
+   zip_put16(lh1 + 4,  10);
+   zip_put32(lh1 + 14, crc1);
+   zip_put32(lh1 + 18, (uint32_t)dlen1);
+   zip_put32(lh1 + 22, (uint32_t)dlen1);
+   zip_put16(lh1 + 26, (unsigned)nlen1);
+
+   memset(lh2, 0, sizeof(lh2));
+   zip_put32(lh2,      0x04034b50);
+   zip_put16(lh2 + 4,  10);
+   zip_put32(lh2 + 14, crc2);
+   zip_put32(lh2 + 18, (uint32_t)dlen2);
+   zip_put32(lh2 + 22, (uint32_t)dlen2);
+   zip_put16(lh2 + 26, (unsigned)nlen2);
+
+   memset(cd1, 0, sizeof(cd1));
+   zip_put32(cd1,      0x02014b50);
+   zip_put16(cd1 + 4,  10);
+   zip_put16(cd1 + 6,  10);
+   zip_put32(cd1 + 16, crc1);
+   zip_put32(cd1 + 20, (uint32_t)dlen1);
+   zip_put32(cd1 + 24, (uint32_t)dlen1);
+   zip_put16(cd1 + 28, (unsigned)nlen1);
+
+   memset(cd2, 0, sizeof(cd2));
+   zip_put32(cd2,      0x02014b50);
+   zip_put16(cd2 + 4,  10);
+   zip_put16(cd2 + 6,  10);
+   zip_put32(cd2 + 16, crc2);
+   zip_put32(cd2 + 20, (uint32_t)dlen2);
+   zip_put32(cd2 + 24, (uint32_t)dlen2);
+   zip_put16(cd2 + 28, (unsigned)nlen2);
+   zip_put32(cd2 + 42, (uint32_t)lh2_off);
+
+   memset(eocd, 0, sizeof(eocd));
+   zip_put32(eocd,      0x06054b50);
+   zip_put16(eocd + 8,  2);
+   zip_put16(eocd + 10, 2);
+   zip_put32(eocd + 12, (uint32_t)cd_size);
+   zip_put32(eocd + 16, (uint32_t)cd_off);
+
+   if (!(f = fopen(path, "wb")))
+      return 0;
+   fwrite(lh1,   1, sizeof(lh1),  f);
+   fwrite(name1, 1, nlen1,        f);
+   fwrite(data1, 1, dlen1,        f);
+   fwrite(lh2,   1, sizeof(lh2),  f);
+   fwrite(name2, 1, nlen2,        f);
+   fwrite(data2, 1, dlen2,        f);
+   fwrite(cd1,   1, sizeof(cd1),  f);
+   fwrite(name1, 1, nlen1,        f);
+   fwrite(cd2,   1, sizeof(cd2),  f);
+   fwrite(name2, 1, nlen2,        f);
+   fwrite(eocd,  1, sizeof(eocd), f);
+   fclose(f);
+   return cd_off + cd_size + (long)sizeof(eocd);
+}
+
 /* A bare archive is handed whole to a core that blocks extraction,
  * and its first entry is extracted for one that does not. */
 static void lane_block_extract_archive(void)
@@ -1215,6 +1317,3252 @@ static void lane_block_extract_archive(void)
    remove(game);
    if (failures == had)
       fprintf(stderr, "[pass] block-extract-archive lane\n");
+}
+#endif
+
+#ifdef HAVE_DYNAMIC
+struct session_load_result
+{
+   const char *error;
+   unsigned calls;
+   bool up;
+};
+
+static void session_load_reply(retro_task_t *task, void *task_data,
+      void *user_data, const char *error)
+{
+   struct session_load_result *result =
+      (struct session_load_result*)user_data;
+   (void)task;
+   (void)task_data;
+   result->calls++;
+   result->error = error;
+   result->up = core_session_up();
+}
+
+#ifdef CORE_INSTANCE_HAVE_CONSOLES
+static bool session_wait_up(unsigned frames)
+{
+   unsigned i;
+   for (i = 0; i < frames; i++)
+   {
+      if (!task_content_load_pending() && core_session_up())
+         return true;
+      pump(1);
+   }
+   return !task_content_load_pending() && core_session_up();
+}
+
+#ifdef HAVE_MENU
+static bool session_menu_copy_file(const char *dst_path, const char *src_path);
+
+static void session_firmware_dup_id(const char *core,
+      const char *const *roms)
+{
+   struct menu_state *menu_st = menu_state_get_ptr();
+   core_info_list_t *list = NULL;
+   char dup_dir[432];
+   char dup_info[432];
+   char dup_cores[2][464];
+   FILE *file;
+   bool cache_supported = false;
+   unsigned k, i;
+
+   snprintf(dup_dir, sizeof(dup_dir), "%s/dup_fw_cores", harness_dir);
+   snprintf(dup_info, sizeof(dup_info), "%s/dup_core.info", harness_dir);
+   snprintf(dup_cores[0], sizeof(dup_cores[0]), "%s/dup_core_a.so", dup_dir);
+   snprintf(dup_cores[1], sizeof(dup_cores[1]), "%s/dup_core_b.so", dup_dir);
+
+   CHECK(path_mkdir(dup_dir), "session firmware dup id: could not create dir");
+   file = fopen(dup_info, "wb");
+   CHECK(file, "session firmware dup id: could not create core info");
+   if (!file)
+   {
+      rmdir(dup_dir);
+      return;
+   }
+   fputs("display_name = \"Dup Firmware Core\"\nsupported_extensions = \"bin\"\n"
+         "firmware_count = \"1\"\nfirmware0_path = \"missing-dup-firmware.bin\"\n"
+         "firmware0_desc = \"Missing dup firmware\"\nfirmware0_opt = \"false\"\n",
+         file);
+   fclose(file);
+
+   if (     session_menu_copy_file(dup_cores[0], core)
+         && session_menu_copy_file(dup_cores[1], core))
+   {
+      for (k = 0; k < 2; k++)
+      {
+         struct session_load_result result = {0};
+         core_info_deinit_list();
+         core_info_init_list(harness_dir, dup_dir,
+               "so|dll", false, false, &cache_supported);
+         CHECK(core_info_get_list(&list) && list && list->count == 2
+               && list->list[0].firmware_count == 1
+               && list->list[1].firmware_count == 1,
+               "session firmware dup id (%u): expected 2 indexed sibling cores",
+               k);
+         CHECK(task_push_load_session_with_core(dup_cores[k], roms, 2, NULL,
+                   session_load_reply, &result),
+               "session firmware dup id (%u): launch was not queued", k);
+         for (i = 0; i < 600 && !result.calls
+               && menu_st->dialog_st.confirm_msg != MSG_CORE_FIRMWARE_MISSING;
+               i++)
+            pump(1);
+         CHECK(i < 600
+               && menu_st->dialog_st.confirm_msg == MSG_CORE_FIRMWARE_MISSING
+               && !result.calls,
+               "session firmware dup id (%u): sibling %s skipped firmware prompt",
+               k, dup_cores[k]);
+         if (menu_st->dialog_st.confirm_msg == MSG_CORE_FIRMWARE_MISSING)
+            menu_dialog_confirm_clear(menu_st);
+         else
+            command_event(CMD_EVENT_UNLOAD_CORE, NULL);
+         pump(LOAD_FRAMES);
+         CHECK(!task_content_load_pending() && !core_session_pending(),
+               "session firmware dup id (%u): launch did not retire", k);
+      }
+   }
+   else
+      CHECK(false, "session firmware dup id: could not copy sibling cores");
+
+   remove(dup_cores[0]);
+   remove(dup_cores[1]);
+   remove(dup_info);
+   rmdir(dup_dir);
+}
+
+static void lane_session_firmware_close(const char *core,
+      const char *const *roms)
+{
+   settings_t *settings = config_get_ptr();
+   struct menu_state *menu_st = menu_state_get_ptr();
+   struct session_load_result result = {0};
+   core_info_t *info = NULL;
+   char core_dir[600];
+   char info_path[600];
+   char external_core[600];
+   FILE *file;
+   bool cache_supported = false;
+   bool enabled = settings->bools.core_firmware_notification_enable;
+   unsigned i;
+
+   snprintf(info_path, sizeof(info_path), "%s/harness_core.info", harness_dir);
+   file = fopen(info_path, "wb");
+   CHECK(file, "session firmware Close: could not create core info");
+   if (!file)
+      return;
+   fputs("display_name = \"Harness NoHW\"\nsupported_extensions = \"bin\"\n"
+         "firmware_count = \"1\"\nfirmware0_path = \"missing-session-firmware.bin\"\n"
+         "firmware0_desc = \"Missing session firmware\"\nfirmware0_opt = \"false\"\n", file);
+   fclose(file);
+   fill_pathname_basedir(core_dir, core, sizeof(core_dir));
+   core_info_deinit_list();
+   core_info_init_list(harness_dir, core_dir,
+         "so|dll", false, false, &cache_supported);
+   if (!core_info_find(core, &info) || !info || info->firmware_count != 1)
+   {
+      CHECK(false, "session firmware Close: no baseline entry for %s", core);
+      remove(info_path);
+      return;
+   }
+   configuration_set_bool(settings, settings->bools.core_firmware_notification_enable, true);
+
+   content_add_subsystem(roms[0]);
+   CHECK(task_push_load_session_with_core(core, roms, 2, NULL,
+             session_load_reply, &result),
+         "session firmware Cancel: launch was not queued");
+   for (i = 0; i < 600 && menu_st->dialog_st.confirm_msg != MSG_CORE_FIRMWARE_MISSING; i++)
+      pump(1);
+   CHECK(i < 600 && content_get_subsystem_rom_id() == 1
+         && string_is_equal(content_get_subsystem_rom(0), roms[0]),
+         "session firmware Cancel: prompt dropped the staged subsystem ROM");
+   menu_dialog_confirm_clear(menu_st);
+   pump(LOAD_FRAMES);
+   CHECK(result.calls == 1 && result.error && !task_content_load_pending()
+         && content_get_subsystem_rom_id() == 1
+         && string_is_equal(content_get_subsystem_rom(0), roms[0]),
+         "session firmware Cancel: staged subsystem ROM did not survive cancellation");
+   content_clear_subsystem();
+   result.calls = 0;
+
+   /* Stale RUNLOOP_FLAG_HAS_SET_CORE with a non-plain type must not suppress
+    * the firmware prompt for a session's explicit core. */
+   runloop_set_current_core_type(CORE_TYPE_DUMMY, true);
+   CHECK(task_push_load_session_with_core(core, roms, 2, NULL,
+             session_load_reply, &result),
+         "session firmware stale core type: launch was not queued");
+   for (i = 0; i < 600 && !result.calls
+         && menu_st->dialog_st.confirm_msg != MSG_CORE_FIRMWARE_MISSING; i++)
+      pump(1);
+   CHECK(i < 600 && menu_st->dialog_st.confirm_msg == MSG_CORE_FIRMWARE_MISSING
+         && !result.calls,
+         "session firmware stale core type: stale CORE_TYPE_DUMMY skipped firmware prompt");
+   if (menu_st->dialog_st.confirm_msg == MSG_CORE_FIRMWARE_MISSING)
+      menu_dialog_confirm_clear(menu_st);
+   else
+      command_event(CMD_EVENT_UNLOAD_CORE, NULL);
+   pump(LOAD_FRAMES);
+   runloop_state_get_ptr()->flags &= ~RUNLOOP_FLAG_HAS_SET_CORE;
+   CHECK(!task_content_load_pending() && !core_session_pending(),
+         "session firmware stale core type: launch did not retire");
+   result.calls = 0;
+
+   CHECK(task_push_load_session_with_core(core, roms, 2, NULL,
+             session_load_reply, &result),
+         "session firmware Close: launch was not queued");
+   for (i = 0; i < 600 && menu_st->dialog_st.confirm_msg != MSG_CORE_FIRMWARE_MISSING; i++)
+      pump(1);
+   CHECK(i < 600 && runloop_is_content_switching() && !result.calls,
+         "session firmware Close: firmware prompt did not hold the launch");
+   CHECK(command_event(CMD_EVENT_CLOSE_CONTENT, NULL)
+         && command_event(CMD_EVENT_CLOSE_CONTENT, NULL),
+         "session firmware Close: close was refused");
+   pump(LOAD_FRAMES);
+   CHECK(menu_st->dialog_st.confirm_msg != MSG_CORE_FIRMWARE_MISSING
+         && !runloop_is_content_switching() && !task_content_load_pending()
+         && !core_session_pending() && result.calls == 1 && result.error && !result.up,
+         "session firmware Close: dialog=%u switching=%d pending=%d replies=%u",
+         menu_st->dialog_st.confirm_msg, (int)runloop_is_content_switching(),
+         (int)task_content_load_pending(), result.calls);
+   /* Retire a failed regression before returning its callback storage. */
+   if (menu_st->dialog_st.confirm_msg == MSG_CORE_FIRMWARE_MISSING)
+   {
+      menu_dialog_confirm_clear(menu_st);
+      pump(LOAD_FRAMES);
+   }
+   result.calls = 0;
+   menu_dialog_confirm_set(menu_st, MSG_UNKNOWN, CMD_EVENT_QUIT);
+   CHECK(task_push_load_session_with_core(core, roms, 2, NULL,
+             session_load_reply, &result),
+         "session firmware Close: launch behind another prompt was not queued");
+   for (i = 0; i < 600 && !runloop_is_content_switching(); i++)
+      pump(1);
+   pump(LOAD_FRAMES);
+   CHECK(i < 600 && runloop_is_content_switching()
+         && menu_st->dialog_st.confirm_cmd == CMD_EVENT_QUIT
+         && menu_st->dialog_st.confirm_msg != MSG_CORE_FIRMWARE_MISSING
+         && !result.calls,
+         "session firmware Close: unrelated prompt did not hold the launch");
+   command_event(CMD_EVENT_CLOSE_CONTENT, NULL);
+   pump(LOAD_FRAMES);
+   CHECK(menu_st->dialog_st.confirm_cmd == CMD_EVENT_QUIT
+         && !task_content_load_pending() && result.calls == 1 && result.error,
+         "session firmware Close: unrelated prompt was lost or blocked cancellation");
+   menu_dialog_confirm_clear(menu_st);
+   if (task_content_load_pending())
+   {
+      pump(LOAD_FRAMES);
+      if (menu_st->dialog_st.confirm_msg == MSG_CORE_FIRMWARE_MISSING)
+      {
+         menu_dialog_confirm_clear(menu_st);
+         pump(LOAD_FRAMES);
+      }
+   }
+
+   snprintf(external_core, sizeof(external_core), "%s/%s",
+         harness_dir, path_basename(core));
+   if (session_menu_copy_file(external_core, core))
+   {
+      result.calls = 0;
+      CHECK(task_push_load_session_with_core(external_core, roms, 2, NULL,
+                session_load_reply, &result),
+            "session firmware identity: external launch was not queued");
+      for (i = 0; i < 600 && !result.calls
+            && menu_st->dialog_st.confirm_msg != MSG_CORE_FIRMWARE_MISSING; i++)
+         pump(1);
+      CHECK(menu_st->dialog_st.confirm_msg != MSG_CORE_FIRMWARE_MISSING,
+            "session firmware identity: external core got the installed core's prompt");
+      CHECK(result.calls == 1 && !result.error && result.up
+            && string_is_equal(path_get(RARCH_PATH_CORE), external_core),
+            "session firmware identity: external core did not start");
+      if (menu_st->dialog_st.confirm_msg == MSG_CORE_FIRMWARE_MISSING)
+      {
+         menu_dialog_confirm_clear(menu_st);
+         pump(LOAD_FRAMES);
+      }
+      command_event(CMD_EVENT_UNLOAD_CORE, NULL);
+      pump(LOAD_FRAMES);
+      remove(external_core);
+   }
+   else
+      CHECK(false, "session firmware identity: could not copy external core");
+
+   session_firmware_dup_id(core, roms);
+
+   core_info_deinit_list();
+   command_event(CMD_EVENT_CORE_INFO_INIT, NULL);
+   configuration_set_bool(settings, settings->bools.core_firmware_notification_enable, enabled);
+   remove(info_path);
+}
+
+#ifdef HAVE_THREADS
+static struct
+{
+   retro_eventcount_t event;
+   retro_atomic_int_t phase;
+   const char *last_rom;
+} session_quit_probe;
+
+static void session_quit_notify(int phase)
+{
+   retro_atomic_store_release_int(&session_quit_probe.phase, phase);
+   retro_eventcount_notify(&session_quit_probe.event);
+}
+
+static bool session_quit_wait(int phase)
+{
+   const retro_time_t deadline = cpu_features_get_time_usec() + 2000000;
+   for (;;)
+   {
+      int key = retro_eventcount_prepare_wait(&session_quit_probe.event);
+      if (retro_atomic_load_acquire_int(&session_quit_probe.phase) >= phase)
+      {
+         retro_eventcount_cancel_wait(&session_quit_probe.event);
+         return true;
+      }
+      if (!retro_eventcount_commit_wait_timeout(&session_quit_probe.event,
+               key, deadline - cpu_features_get_time_usec()))
+         return false;
+   }
+}
+
+static void session_quit_fence(retro_task_t *task)
+{
+   task_set_flags(task, RETRO_TASK_FLG_FINISHED, true);
+   if (!(task_get_flags(task) & RETRO_TASK_FLG_CANCELLED))
+      session_quit_notify(2);
+}
+
+static int32_t session_quit_stat(const char *path, int64_t *size)
+{
+   int32_t flags = retro_vfs_stat_64_impl(path, size);
+   if (string_is_equal(path, session_quit_probe.last_rom))
+      session_quit_notify(1);
+   return flags;
+}
+
+static void session_quit_before_core(const char *core, const char *const *roms)
+{
+   static char marker_env[600];
+   char marker[560];
+   unsigned phase, i;
+   snprintf(marker, sizeof(marker), "%s/session-quit-init", harness_dir);
+   snprintf(marker_env, sizeof(marker_env), "HARNESS_CORE_INIT_MARKER=%s", marker);
+   CHECK(putenv(marker_env) == 0 && !path_is_valid(marker),
+         "session quit before core: could not arm init marker");
+   for (phase = 0; phase < 2; phase++)
+   {
+      struct session_load_result result = {0};
+      CHECK(task_push_load_session_with_core(core, roms, 2, NULL,
+                session_load_reply, &result),
+            "session quit before core: launch was not queued");
+      for (i = 0; i < 600 && !result.calls; i++)
+      {
+         if (runloop_is_content_switching() && !core_session_pending()
+               && (phase == 0 || !runloop_is_inited()))
+            break;
+         pump(1);
+      }
+      CHECK(i < 600 && !result.calls && task_content_load_pending()
+            && !path_is_valid(marker),
+            "session quit before core (%u): did not reach cancellation window", phase);
+      retroarch_drain_tasks_for_exit();
+      CHECK(result.calls == 1 && result.error && !result.up
+            && !task_content_load_pending() && !runloop_is_content_switching()
+            && !core_session_pending() && !path_is_valid(marker)
+            && (!runloop_is_inited() ||
+                (phase == 0 && runloop_state_get_ptr()->current_core_type != CORE_TYPE_DUMMY)),
+            "session quit before core (%u): drain restarted a core or did not retire once (init=%d)",
+            phase, (int)path_is_valid(marker));
+      if (path_is_valid(marker))
+      {
+         remove(marker);
+         break;
+      }
+   }
+   putenv((char*)"HARNESS_CORE_INIT_MARKER=");
+}
+
+static void lane_session_validation_quit(const char *core,
+      const char *const *roms)
+{
+   struct session_load_result result = {0};
+   struct retro_vfs_interface iface = {0};
+   struct retro_vfs_interface_info vfs = {0};
+   retro_task_t *fence;
+   unsigned i;
+
+   CHECK(task_queue_is_threaded(), "session quit: worker unavailable");
+   if (!task_queue_is_threaded())
+      return;
+   if (!retro_eventcount_init(&session_quit_probe.event))
+   {
+      CHECK(false, "session quit: could not initialize publication event");
+      return;
+   }
+   fence = task_init();
+   CHECK(fence, "session quit: could not allocate worker fence");
+   if (!fence)
+   {
+      retro_eventcount_free(&session_quit_probe.event);
+      return;
+   }
+   session_quit_probe.last_rom     = roms[1];
+   fence->handler                  = session_quit_fence;
+   fence->flags                    = RETRO_TASK_FLG_MUTE;
+   iface.stat_64                   = session_quit_stat;
+   iface.stat                      = retro_vfs_stat_impl;
+   iface.mkdir                     = retro_vfs_mkdir_impl;
+   vfs.required_interface_version  = 4;
+   vfs.iface                       = &iface;
+   path_vfs_init(&vfs);
+   CHECK(task_push_load_session_with_core(core, roms, 2, NULL,
+             session_load_reply, &result),
+         "session quit: validation was not queued");
+   if (session_quit_wait(1) && task_queue_push(fence))
+   {
+      /* This task runs on the same worker after validation returns,
+       * proving publication without retiring the validation callback. */
+      CHECK(session_quit_wait(2) && result.calls == 0 && task_content_load_pending(),
+            "session quit: worker did not publish an unretired result");
+      fence = NULL;
+   }
+   else
+      CHECK(false, "session quit: could not fence validation's final ROM check");
+   retroarch_drain_tasks_for_exit();
+   vfs.iface = NULL;
+   path_vfs_init(&vfs);
+   free(fence);
+   retro_eventcount_free(&session_quit_probe.event);
+   CHECK(result.calls == 1 && result.error,
+         "session quit: drain launched the already validated request");
+   CHECK(!task_content_load_pending() && !runloop_is_content_switching()
+         && core_session_pending() == 0,
+         "session quit: drain switched content");
+
+   session_quit_before_core(core, roms);
+
+   result.calls = 0;
+   CHECK(task_push_load_session_with_core(core, roms, 2, NULL,
+             session_load_reply, &result),
+         "session quit: staged launch was not queued");
+   for (i = 0; i < 600 && !result.calls; i++)
+   {
+      if (core_session_pending() && core_is_up() && !runloop_is_inited())
+         break;
+      pump(1);
+   }
+   CHECK(i < 600 && !result.calls && task_content_load_pending(),
+         "session quit: did not reach the window before drivers");
+   CHECK(command_event(CMD_EVENT_UNLOAD_CORE, NULL),
+         "session quit: could not defer unload before drivers");
+   retroarch_drain_tasks_for_exit();
+   CHECK(result.calls == 1 && result.error && !result.up
+         && !task_content_load_pending() && !runloop_is_content_switching()
+         && core_session_pending() == 2 && !core_session_up(),
+         "session quit: drain retried the deferred unload or ran the cancelled session");
+}
+#endif
+
+static int32_t session_budget_stat(const char *path, int64_t *size)
+{
+   if (string_is_equal(path, session_budget_probe.first))
+   {
+      session_budget_probe.first_checks++;
+      retro_sleep(10);
+   }
+   if (string_is_equal(path, session_budget_probe.second))
+      session_budget_probe.second_checks++;
+   return retro_vfs_stat_64_impl(path, size);
+}
+
+static void session_budget_probe_vfs(const char *const *roms)
+{
+   struct retro_vfs_interface iface = {0};
+   struct retro_vfs_interface_info vfs = {0};
+   if (roms)
+   {
+      iface.stat_64 = session_budget_stat;
+      iface.stat = retro_vfs_stat_impl;
+      iface.mkdir = retro_vfs_mkdir_impl;
+      vfs.required_interface_version = 4;
+      vfs.iface = &iface;
+      session_budget_probe.first = roms[0];
+      session_budget_probe.second = roms[1];
+      session_budget_probe.first_checks = 0;
+      session_budget_probe.second_checks = 0;
+   }
+   path_vfs_init(&vfs);
+}
+
+static void lane_session_validation_close(const char *core,
+      const char *const *roms, bool valid)
+{
+   struct session_load_result result = {0};
+   struct menu_state *menu_st = menu_state_get_ptr();
+   bool check_io = !valid && !task_queue_is_threaded();
+   unsigned i;
+
+   open_menu();
+   if (check_io)
+      session_budget_probe_vfs(roms);
+   CHECK(task_push_load_session_with_core(core, roms, 2, NULL,
+             session_load_reply, &result),
+          "session close: validation was not queued");
+   if (valid)
+   {
+      /* A close can be requested before the next menu iteration. */
+      menu_st->flags |= MENU_ST_FLAG_PENDING_CLOSE_CONTENT;
+      task_queue_check();
+   }
+   else
+      command_event(CMD_EVENT_CLOSE_CONTENT, NULL);
+   if (check_io)
+   {
+      task_queue_check();
+      session_budget_probe_vfs(NULL);
+      CHECK(!session_budget_probe.first_checks && !session_budget_probe.second_checks,
+            "session close: revoked validation started ROM I/O (%u, %u checks)",
+            session_budget_probe.first_checks, session_budget_probe.second_checks);
+   }
+   for (i = 0; i < LOAD_FRAMES && (task_content_load_pending()
+            || (menu_st->flags & MENU_ST_FLAG_PENDING_CLOSE_CONTENT)); i++)
+      pump(1);
+   CHECK(result.calls == 1 && result.error,
+         "session close: close let a valid replacement launch");
+   CHECK(!task_content_load_pending()
+         && !(menu_st->flags & MENU_ST_FLAG_PENDING_CLOSE_CONTENT)
+         && runloop_state_get_ptr()->current_core_type == CORE_TYPE_DUMMY,
+         "session close: close was lost during validation");
+   if (valid)
+   {
+      bool load_dummy_core = false;
+      result.calls = 0;
+      CHECK(task_push_load_session_with_core(core, roms, 2, NULL,
+                session_load_reply, &result),
+             "session close: second validation was not queued");
+      /* A direct unload does not queue a dummy stage. The cancelled
+       * validation can retire with the replacement already reserved. */
+      CHECK(command_event(CMD_EVENT_UNLOAD_CORE, &load_dummy_core)
+            && result.calls == 0,
+            "session close: direct unload retired validation inline");
+      CHECK(task_push_load_session_with_core(core, roms, 2, NULL, NULL, NULL),
+            "session close: replacement could not be requested after close");
+      CHECK(session_wait_up(600), "session close: stale close killed replacement");
+      CHECK(result.calls == 1 && result.error,
+            "session close: revoked validation launched over its replacement");
+      pump(3);
+      CHECK(core_session_up() && core_session_pending() == 2,
+            "session close: replacement did not stay up");
+   }
+}
+
+static void lane_session_validation_budget(const char *core,
+      const char *const *roms)
+{
+   if (task_queue_is_threaded())
+   {
+      CHECK(false, "session budget: expected regular queue");
+      return;
+   }
+   session_budget_probe_vfs(roms);
+   CHECK(task_push_load_session_with_core(core, roms, 2, NULL, NULL, NULL),
+         "session budget: validation was not queued");
+   task_queue_check();
+   CHECK(session_budget_probe.first_checks == 1
+         && session_budget_probe.second_checks == 0
+         && task_content_load_pending() && !runloop_is_content_switching(),
+         "session budget: second ROM ran in the exhausted slice");
+   session_budget_probe_vfs(NULL);
+   CHECK(session_wait_up(600), "session budget: yielded validation did not finish");
+}
+
+static void lane_session_validation_review(const char *which)
+{
+   char nohw[600];
+   char first[600];
+   char second[600];
+   const char *roms[2];
+   FILE *file;
+
+   harness_sibling(nohw, sizeof(nohw), "harness_core_nohw.so");
+   snprintf(first, sizeof(first), "%s/validation-a.bin", harness_dir);
+   snprintf(second, sizeof(second), "%s/validation-b.bin", harness_dir);
+   if ((file = fopen(first, "wb")))
+   {
+      fputs("first ROM", file);
+      fclose(file);
+   }
+   if (!string_is_equal(which, "session-close-invalid")
+         && (file = fopen(second, "wb")))
+   {
+      fputs("second ROM", file);
+      fclose(file);
+   }
+   roms[0] = first;
+   roms[1] = second;
+   if (string_is_equal(which, "session-quit"))
+#ifdef HAVE_THREADS
+      lane_session_validation_quit(nohw, roms);
+#else
+      CHECK(false, "session quit: worker unavailable");
+#endif
+   else if (string_is_equal(which, "session-budget"))
+      lane_session_validation_budget(nohw, roms);
+   else
+      lane_session_validation_close(nohw, roms,
+            string_is_equal(which, "session-close-valid"));
+}
+#endif
+#endif
+
+/* Refusal isolation, 2/3/4-ROM session launches, session-to-session
+ * reload, in-flight refusal, and history skip via
+ * task_push_load_session_with_core(). */
+static void lane_session_load(void)
+{
+   content_ctx_info_t ci;
+   char nohw[600];
+   char rom_a[600];
+   char rom_b[600];
+   char missing_rom[600];
+   char dash_rom[64];
+   const char *roms2[2];
+   const char *roms3[3];
+   const char *roms4[4];
+   const char *roms5[5];
+   const char *missing_roms[2];
+   char *running_core;
+   char *running_content;
+   struct session_load_result result = {0};
+   FILE *f;
+   unsigned had = failures;
+   unsigned runs_before, runs_after;
+#ifdef HAVE_MENU
+   settings_t *settings   = config_get_ptr();
+   bool hist_enabled      = settings->bools.history_list_enable;
+   size_t hist_before     = 0;
+#endif
+
+   harness_sibling(nohw, sizeof(nohw), "harness_core_nohw.so");
+   snprintf(rom_a, sizeof(rom_a), "%s/session_a.bin", harness_dir);
+   snprintf(rom_b, sizeof(rom_b), "%s/session_b.bin", harness_dir);
+   snprintf(missing_rom, sizeof(missing_rom), "%s/session_missing.bin", harness_dir);
+   snprintf(dash_rom, sizeof(dash_rom), "-session-%ld.bin", (long)getpid());
+   if ((f = fopen(rom_a, "wb")))
+   {
+      fputs("rom a", f);
+      fclose(f);
+   }
+   if ((f = fopen(rom_b, "wb")))
+   {
+      fputs("rom b", f);
+      fclose(f);
+   }
+   f = fopen(dash_rom, "wb");
+   CHECK(f, "session lane: could not write dash-prefixed ROM");
+   if (f)
+   {
+      fputs("dash rom", f);
+      fclose(f);
+   }
+   remove(missing_rom);
+
+   roms2[0] = rom_a;
+   roms2[1] = dash_rom;
+   roms3[0] = rom_a;
+   roms3[1] = rom_b;
+   roms3[2] = dash_rom;
+   roms4[0] = rom_a;
+   roms4[1] = rom_b;
+   roms4[2] = rom_a;
+   roms4[3] = dash_rom;
+   roms5[0] = rom_a;
+   roms5[1] = rom_b;
+   roms5[2] = rom_a;
+   roms5[3] = rom_b;
+   roms5[4] = rom_a;
+   missing_roms[0] = rom_a;
+   missing_roms[1] = missing_rom;
+
+   memset(&ci, 0, sizeof(ci));
+
+   /* Ensure single-console harness_core is running cleanly first. */
+   open_menu();
+   CHECK(task_push_load_content_with_new_core_from_menu(core_path, rom_a,
+             &ci, CORE_TYPE_PLAIN, NULL, NULL),
+          "session lane: baseline core load was not started");
+   pump(LOAD_FRAMES);
+   CHECK(core_is_up() && core_session_pending() == 0,
+          "session lane: baseline single core did not start");
+   running_core = strdup(path_get(RARCH_PATH_CORE));
+   running_content = strdup(path_get(RARCH_PATH_CONTENT));
+   CHECK(running_core && *running_core && running_content && *running_content,
+          "session lane: baseline did not set live paths");
+
+   /* 1. Refusal isolation: invalid requests fail without disturbing
+    * the running core. */
+   CHECK(!task_push_load_session_with_core("", roms2, 2, &ci,
+             session_load_reply, &result),
+          "session lane: empty core was accepted");
+   CHECK(!task_push_load_session_with_core(nohw, NULL, 2, &ci,
+             session_load_reply, &result),
+          "session lane: NULL ROM list was accepted");
+   CHECK(!task_push_load_session_with_core(nohw, roms2, 1, &ci, NULL, NULL),
+         "session lane: count 1 was accepted");
+   CHECK(!task_push_load_session_with_core(nohw, roms5, 5, &ci, NULL, NULL),
+         "session lane: count 5 was accepted");
+#ifdef CORE_INSTANCE_HAVE_CONSOLES
+   missing_roms[1] = "";
+   CHECK(!task_push_load_session_with_core(nohw, missing_roms, 2, &ci,
+             session_load_reply, &result),
+          "session lane: empty ROM path was accepted");
+   missing_roms[1] = missing_rom;
+   CHECK(!task_content_load_pending() && result.calls == 0,
+          "session lane: malformed request queued work or called back");
+   CHECK(task_push_load_session_with_core(nohw, missing_roms, 2, &ci,
+             session_load_reply, &result),
+          "session lane: missing ROM was not queued for validation");
+   CHECK(task_content_load_pending() && result.calls == 0,
+          "session lane: validation did not reserve a pending load");
+   CHECK(!task_push_load_session_with_core(nohw, roms2, 2, &ci, NULL, NULL),
+          "session lane: duplicate was accepted during validation");
+   pump(LOAD_FRAMES);
+   CHECK(result.calls == 1 && string_is_equal(result.error,
+             msg_hash_to_str(MSG_SESSION_INVALID_CONTENT)),
+          "session lane: invalid file did not complete with one error");
+   missing_roms[1] = harness_dir;
+   result.calls = 0;
+   CHECK(task_push_load_session_with_core(nohw, missing_roms, 2, &ci,
+             session_load_reply, &result),
+          "session lane: directory was not queued for validation");
+   pump(LOAD_FRAMES);
+   CHECK(result.calls == 1 && string_is_equal(result.error,
+             msg_hash_to_str(MSG_SESSION_INVALID_CONTENT))
+         && !task_content_load_pending()
+         && string_is_equal(path_get(RARCH_PATH_CORE), running_core)
+         && string_is_equal(path_get(RARCH_PATH_CONTENT), running_content),
+          "session lane: directory was not rejected before switching");
+#if defined(HAVE_MENU) && defined(HAVE_COMPRESSION)
+   {
+      struct session_zip_paths
+      {
+         char zip[600];
+         char missing_member[640];
+      };
+      struct session_zip_paths *paths =
+         (struct session_zip_paths*)malloc(sizeof(*paths));
+      CHECK(paths, "session lane: could not allocate ZIP fixture paths");
+      if (paths)
+      {
+         snprintf(paths->zip, sizeof(paths->zip), "%s/session.zip", harness_dir);
+         snprintf(paths->missing_member, sizeof(paths->missing_member),
+               "%s#missing.bin", paths->zip);
+         CHECK(zip_write_stored(paths->zip, "exists.bin", "ROM") > 0,
+                "session lane: could not write ZIP fixture");
+         missing_roms[1] = paths->missing_member;
+         result.calls = 0;
+         CHECK(task_push_load_session_with_core(nohw, missing_roms, 2, NULL,
+                   session_load_reply, &result),
+                "session lane: missing ZIP member was not queued");
+         pump(LOAD_FRAMES);
+         CHECK(result.calls == 1 && string_is_equal(result.error,
+                   msg_hash_to_str(MSG_SESSION_INVALID_CONTENT)),
+                "session lane: absent ZIP member did not complete with one error");
+         remove(paths->zip);
+         free(paths);
+      }
+   }
+#endif
+   if (!task_queue_is_threaded())
+   {
+      result.calls = 0;
+      CHECK(task_push_load_session_with_core(nohw, roms2, 2, &ci,
+                session_load_reply, &result),
+             "session lane: could not queue request for cancellation");
+      task_queue_reset();
+      pump(LOAD_FRAMES);
+      CHECK(result.calls == 1 && result.error,
+             "session lane: cancelled validation did not complete once");
+   }
+#ifdef HAVE_NETWORKING
+   result.calls = 0;
+   CHECK(task_push_load_session_with_core(nohw, roms2, 2, &ci,
+             session_load_reply, &result),
+          "session lane: could not queue request before enabling netplay");
+   CHECK(netplay_driver_ctl(RARCH_NETPLAY_CTL_ENABLE_SERVER, NULL),
+          "session lane: could not enable netplay during validation");
+   pump(LOAD_FRAMES);
+   CHECK(result.calls == 1 && string_is_equal(result.error,
+             msg_hash_to_str(MSG_SESSION_NETPLAY)),
+          "session lane: validation did not recheck launch eligibility");
+   netplay_driver_ctl(RARCH_NETPLAY_CTL_DISABLE, NULL);
+   {
+      const char *replacement[2];
+      unsigned i;
+      replacement[0] = rom_b;
+      replacement[1] = rom_a;
+      result.calls = 0;
+      content_add_subsystem(rom_a);
+      CHECK(task_push_load_session_with_core(nohw, replacement, 2, &ci,
+                session_load_reply, &result),
+            "session netplay: could not queue the replacement");
+      for (i = 0; i < LOAD_FRAMES && !runloop_is_content_switching() && !result.calls; i++)
+      {
+         task_queue_check();
+         if (task_queue_is_threaded())
+            retro_sleep(1);
+      }
+      CHECK(runloop_is_content_switching() && runloop_is_inited()
+            && !core_session_pending() && !result.calls
+            && string_is_equal(path_get(RARCH_PATH_CONTENT), rom_b),
+            "session netplay: did not reach the stage between validation and teardown");
+      CHECK(netplay_driver_ctl(RARCH_NETPLAY_CTL_ENABLE_SERVER, NULL),
+            "session netplay: could not enable netplay after validation");
+      pump(LOAD_FRAMES);
+      CHECK(result.calls == 1 && string_is_equal(result.error,
+                msg_hash_to_str(MSG_SESSION_NETPLAY)) && !result.up,
+            "session netplay: got %u callbacks, last error %s", result.calls,
+            result.error ? result.error : "(none)");
+      CHECK(core_is_up() && runloop_is_inited()
+            && runloop_state_get_ptr()->current_core_type == CORE_TYPE_PLAIN
+            && string_is_equal(path_get(RARCH_PATH_CORE), running_core)
+            && string_is_equal(path_get(RARCH_PATH_CONTENT), running_content),
+            "session netplay: running game did not survive (%s)",
+            path_get(RARCH_PATH_CONTENT));
+      netplay_driver_ctl(RARCH_NETPLAY_CTL_DISABLE, NULL);
+      pump(10);
+      CHECK(result.calls == 1 && !core_session_pending()
+            && !task_content_load_pending() && !runloop_is_content_switching(),
+            "session netplay: refused launch remained pending");
+      CHECK(content_get_subsystem_rom_id() == 1
+            && string_is_equal(content_get_subsystem_rom(0), rom_a),
+            "session netplay: refused launch dropped the staged subsystem ROM");
+      content_clear_subsystem();
+   }
+#endif
+#else
+   CHECK(!task_push_load_session_with_core(nohw, missing_roms, 2, &ci,
+             session_load_reply, &result),
+          "session lane: unsupported launch was accepted");
+#endif
+   CHECK(!task_content_load_pending(),
+         "session lane: refused launch left a load pending");
+   CHECK(core_session_pending() == 0,
+         "session lane: refused launch set core_session_pending()");
+   CHECK(core_is_up(),
+          "session lane: refused launch stopped running core");
+   CHECK(string_is_equal(path_get(RARCH_PATH_CORE), running_core)
+         && string_is_equal(path_get(RARCH_PATH_CONTENT), running_content),
+          "session lane: validation changed the running core or game");
+   if (menu_is_up())
+      command_event(CMD_EVENT_MENU_TOGGLE, NULL);
+   runs_before = core_export("harness_core_runs");
+   pump(3);
+   runs_after  = core_export("harness_core_runs");
+   CHECK(runs_after > runs_before,
+         "session lane: original core stopped ticking after refused launches");
+
+#ifdef CORE_INSTANCE_HAVE_CONSOLES
+   /* 2. 2-ROM, 3-ROM, 4-ROM launches + history skip + in-flight refusal */
+#ifdef HAVE_MENU
+   configuration_set_bool(settings, settings->bools.history_list_enable, true);
+   hist_before = g_defaults.content_history
+      ? playlist_size(g_defaults.content_history) : 0;
+#endif
+
+   {
+      char *selected_core = strdup(nohw);
+      char *selected_a    = strdup(rom_a);
+      char *selected_b    = strdup(roms2[1]);
+      const char *selected[2];
+      content_ctx_info_t selected_info = ci;
+      selected[0] = selected_a;
+      selected[1] = selected_b;
+      open_menu();
+      content_add_subsystem(rom_b);
+      result.calls = 0;
+      CHECK(task_push_load_session_with_core(selected_core, selected, 2,
+                &selected_info, session_load_reply, &result),
+             "session lane: 2-ROM session launch failed");
+      free(selected_core);
+      free(selected_a);
+      free(selected_b);
+   }
+   CHECK(task_content_load_pending(),
+          "session lane: 2-ROM launch did not stage a load");
+   CHECK(string_is_equal(path_get(RARCH_PATH_CORE), running_core)
+         && string_is_equal(path_get(RARCH_PATH_CONTENT), running_content),
+          "session lane: accepting validation already changed live paths");
+   CHECK(!task_push_load_session_with_core(nohw, roms2, 2, &ci, NULL, NULL),
+         "session lane: in-flight launch was not refused");
+   CHECK(menu_is_up(), "session lane: menu was not open during launch");
+   CHECK(session_wait_up(600),
+          "session lane: 2-ROM session did not come up");
+   CHECK(result.calls == 1 && !result.error && result.up,
+          "session lane: success callback ran before the whole session was up");
+   CHECK(!content_get_subsystem_rom_id() && !content_get_subsystem_rom(0),
+         "session lane: successful session retained the old subsystem ROM");
+   CHECK(string_is_equal(path_basename(path_get(RARCH_PATH_CORE)), path_basename(nohw)),
+         "session lane: the explicitly selected staged core did not run");
+   CHECK(core_session_pending() == 2,
+         "session lane: expected 2 pending consoles, got %u",
+         core_session_pending());
+   CHECK(core_session_rom(0) && strcmp(core_session_rom(0), roms2[0]) == 0
+         && core_session_rom(1) && strcmp(core_session_rom(1), roms2[1]) == 0,
+         "session lane: 2-ROM session ROM paths did not match");
+#ifdef HAVE_MENU
+   CHECK((g_defaults.content_history
+            ? playlist_size(g_defaults.content_history) : 0) == hist_before,
+         "session lane: 2-ROM session grew content history");
+#endif
+
+   CHECK(task_push_load_session_with_core(nohw, roms3, 3, &ci, NULL, NULL),
+         "session lane: 3-ROM session launch failed");
+   CHECK(session_wait_up(600),
+         "session lane: 3-ROM session did not come up");
+   CHECK(core_session_pending() == 3,
+         "session lane: expected 3 pending consoles, got %u",
+         core_session_pending());
+   CHECK(core_session_rom(0) && strcmp(core_session_rom(0), roms3[0]) == 0
+         && core_session_rom(1) && strcmp(core_session_rom(1), roms3[1]) == 0
+         && core_session_rom(2) && strcmp(core_session_rom(2), roms3[2]) == 0,
+         "session lane: 3-ROM session ROM paths did not match");
+#ifdef HAVE_MENU
+   CHECK((g_defaults.content_history
+            ? playlist_size(g_defaults.content_history) : 0) == hist_before,
+         "session lane: 3-ROM session grew content history");
+#endif
+
+   CHECK(task_push_load_session_with_core(nohw, roms4, 4, &ci, NULL, NULL),
+         "session lane: 4-ROM session launch failed");
+   CHECK(session_wait_up(600),
+         "session lane: 4-ROM session did not come up");
+   CHECK(core_session_pending() == 4,
+         "session lane: expected 4 pending consoles, got %u",
+         core_session_pending());
+   CHECK(core_session_rom(0) && strcmp(core_session_rom(0), roms4[0]) == 0
+         && core_session_rom(1) && strcmp(core_session_rom(1), roms4[1]) == 0
+         && core_session_rom(2) && strcmp(core_session_rom(2), roms4[2]) == 0
+         && core_session_rom(3) && strcmp(core_session_rom(3), roms4[3]) == 0,
+         "session lane: 4-ROM session ROM paths did not match");
+#ifdef HAVE_MENU
+   CHECK((g_defaults.content_history
+            ? playlist_size(g_defaults.content_history) : 0) == hist_before,
+         "session lane: 4-ROM session grew content history");
+   configuration_set_bool(settings, settings->bools.history_list_enable,
+         hist_enabled);
+#endif
+
+   f = fopen(rom_b, "wb");
+   CHECK(f, "session lane: could not write rejected ROM");
+   if (f)
+   {
+      fputs("!rejected", f);
+      fclose(f);
+   }
+   roms2[1] = rom_b;
+   result.calls = 0;
+   open_menu();
+   CHECK(task_push_load_session_with_core(nohw, roms2, 2, &ci,
+             session_load_reply, &result),
+          "session lane: late failure was not queued");
+   {
+      unsigned i;
+      bool saw_replacement = false;
+      for (i = 0; i < 600 && (task_content_load_pending()
+               || core_session_pending()); i++)
+      {
+         if (result.calls && task_content_load_pending())
+         {
+            saw_replacement = true;
+            CHECK(task_content_session_load_pending(),
+                  "session lane: replacement dummy lost the session reservation");
+         }
+         pump(1);
+      }
+      CHECK(saw_replacement, "session lane: replacement dummy was not observed");
+   }
+   CHECK(result.calls == 1 && result.error && !result.up
+         && !task_content_load_pending() && !task_content_session_load_pending()
+         && !core_session_pending(),
+          "session lane: console 2 rejection did not complete once with failure");
+
+   {
+      unsigned phase;
+      unsigned frame;
+      const char *phases[] = { "before core load", "before drivers", "after drivers" };
+      CHECK(task_push_load_content_with_new_core_from_menu(core_path, rom_a,
+                &ci, CORE_TYPE_PLAIN, NULL, NULL),
+            "session unload: single-console baseline was not queued");
+      for (frame = 0; frame < 600 && (task_content_load_pending()
+               || (content_get_flags() & CONTENT_ST_FLAG_DEFERRED_LOAD_PENDING)); frame++)
+         pump(1);
+      CHECK(frame < 600 && core_is_up()
+            && runloop_state_get_ptr()->current_core_type == CORE_TYPE_PLAIN,
+            "session unload: single-console baseline did not start");
+      for (phase = 0; phase < ARRAY_SIZE(phases); phase++)
+      {
+         unsigned i;
+         bool reached = false;
+         bool came_up = false;
+         bool orphaned = false;
+         result.calls = 0;
+         CHECK(task_push_load_session_with_core(nohw, roms3, 3, &ci,
+                   session_load_reply, &result),
+               "session unload (%s): launch was not queued", phases[phase]);
+         for (i = 0; i < 600 && !result.calls; i++)
+         {
+            if (runloop_is_content_switching())
+               reached = phase == 0 ? !core_session_pending()
+                  : phase == 1 ? core_session_pending() && core_is_up()
+                        && !runloop_is_inited()
+                  : task_content_session_waiting();
+            if (reached)
+               break;
+            pump(1);
+         }
+         CHECK(reached && task_content_load_pending() && !result.calls,
+               "session unload (%s): did not reach the requested phase", phases[phase]);
+         CHECK(command_event(CMD_EVENT_UNLOAD_CORE, NULL),
+               "session unload (%s): unload was refused", phases[phase]);
+         if (phase == 1)
+            CHECK(command_event(CMD_EVENT_UNLOAD_CORE, NULL),
+                  "session unload (%s): duplicate request was refused", phases[phase]);
+         for (i = 0; i < 600; i++)
+         {
+            pump(1);
+            came_up |= core_session_up();
+            orphaned |= core_session_pending() && !task_content_load_pending();
+            if (i >= LOAD_FRAMES && !task_content_load_pending()
+                  && !core_session_pending())
+               break;
+         }
+         CHECK(!orphaned && !came_up
+               && result.calls == 1 && result.error && !result.up
+               && !task_content_load_pending() && !core_session_pending()
+               && !runloop_is_content_switching()
+               && runloop_state_get_ptr()->current_core_type == CORE_TYPE_DUMMY,
+               "session unload (%s): expected one failure and a closed session "
+               "(calls=%u, error=%s, orphaned=%d, up=%d, consoles=%u, core type=%d)",
+               phases[phase], result.calls, result.error ? result.error : "none",
+               (int)orphaned, (int)came_up, core_session_pending(),
+               (int)runloop_state_get_ptr()->current_core_type);
+      }
+   }
+
+#ifdef HAVE_MENU
+   roms2[1] = dash_rom;
+   lane_session_firmware_close(nohw, roms2);
+#endif
+
+   /* Return to single-console core_path for subsequent lanes. */
+   open_menu();
+   CHECK(task_push_load_contentless_core_from_menu(core_path),
+         "session lane: could not restore single-console core");
+   pump(LOAD_FRAMES);
+   CHECK(core_is_up() && core_session_pending() == 0,
+         "session lane: single-console restore failed");
+#endif
+
+   free(running_core);
+   free(running_content);
+   remove(rom_a);
+   remove(rom_b);
+   remove(dash_rom);
+   if (failures == had)
+      fprintf(stderr, "[pass] session-load lane\n");
+}
+#endif
+
+#if defined(CORE_INSTANCE_HAVE_CONSOLES) && defined(HAVE_DYNAMIC) && defined(HAVE_MENU)
+static void session_setup_dup_id(const char *src_core)
+{
+   core_info_list_t *list = NULL;
+   char dup_dir[432];
+   char dup_info[432];
+   char dup_cores[2][464];
+   char ext_core[432];
+   FILE *file;
+   bool cache_supported = false;
+   unsigned k;
+
+   snprintf(dup_dir, sizeof(dup_dir), "%s/dup_menu_cores", harness_dir);
+   snprintf(dup_info, sizeof(dup_info), "%s/sessdup.info", harness_dir);
+   snprintf(dup_cores[0], sizeof(dup_cores[0]), "%s/sessdup_a.so", dup_dir);
+   snprintf(dup_cores[1], sizeof(dup_cores[1]), "%s/sessdup_b.so", dup_dir);
+   snprintf(ext_core, sizeof(ext_core), "%s/sessdup_a.so", harness_dir);
+
+   CHECK(path_mkdir(dup_dir), "session setup dup id: could not create dir");
+   file = fopen(dup_info, "wb");
+   CHECK(file, "session setup dup id: could not create core info");
+   if (!file)
+   {
+      rmdir(dup_dir);
+      return;
+   }
+   fputs("display_name = \"Session Dup\"\nsupported_extensions = \"bin\"\n",
+         file);
+   fclose(file);
+
+   if (     session_menu_copy_file(dup_cores[0], src_core)
+         && session_menu_copy_file(dup_cores[1], src_core)
+         && session_menu_copy_file(ext_core, src_core))
+   {
+      core_info_deinit_list();
+      core_info_init_list(harness_dir, dup_dir,
+            "so|dll", false, false, &cache_supported);
+      CHECK(core_info_get_list(&list) && list && list->count == 2,
+            "session setup dup id: expected 2 indexed sibling cores");
+
+      for (k = 0; k < 2; k++)
+      {
+         menu_session_setup_set_core(dup_cores[k], NULL);
+         CHECK(string_is_equal(menu_session_setup_get_core_name(), "Session Dup"),
+               "session setup dup id (%u): core name got \"%s\"",
+               k, menu_session_setup_get_core_name());
+         CHECK(string_is_equal(menu_session_setup_supported_exts(), "bin"),
+               "session setup dup id (%u): supported exts got \"%s\"",
+               k, menu_session_setup_supported_exts()
+                     ? menu_session_setup_supported_exts() : "(null)");
+
+         menu_session_setup_set_core(NULL, NULL);
+         CHECK(menu_session_setup_seed_from_playlist("/tmp/pl/dup.bin",
+                   dup_cores[k]),
+               "session setup dup id (%u): playlist seed failed", k);
+         CHECK(!menu_session_setup_core_check_pending(),
+               "session setup dup id (%u): installed sibling missed fast path",
+               k);
+         CHECK(string_is_equal(menu_session_setup_get_core_path(), dup_cores[k])
+               && string_is_equal(menu_session_setup_get_core_name(),
+                     "Session Dup")
+               && string_is_equal(menu_session_setup_supported_exts(), "bin"),
+               "session setup dup id (%u): playlist seed metadata mismatch (%s)",
+               k, menu_session_setup_get_core_name());
+         if (menu_session_setup_core_check_pending())
+            pump(LOAD_FRAMES);
+      }
+
+      menu_session_setup_set_core(ext_core, NULL);
+      CHECK(string_is_equal(menu_session_setup_get_core_name(), "sessdup_a.so")
+            && !menu_session_setup_supported_exts(),
+            "session setup dup id: external namesake matched installed metadata");
+      menu_session_setup_set_core(NULL, NULL);
+      CHECK(menu_session_setup_seed_from_playlist("/tmp/pl/dup.bin", ext_core),
+            "session setup dup id: external namesake playlist seed failed");
+      CHECK(menu_session_setup_core_check_pending(),
+            "session setup dup id: external namesake took installed fast path");
+      pump(LOAD_FRAMES);
+      CHECK(string_is_equal(menu_session_setup_get_core_name(), "sessdup_a.so")
+            && !menu_session_setup_supported_exts(),
+            "session setup dup id: external namesake kept installed metadata");
+   }
+   else
+      CHECK(false, "session setup dup id: could not copy sibling cores");
+
+   menu_session_setup_clear_roms();
+   menu_session_setup_set_core(NULL, NULL);
+   remove(dup_cores[0]);
+   remove(dup_cores[1]);
+   remove(ext_core);
+   remove(dup_info);
+   rmdir(dup_dir);
+   core_info_deinit_list();
+   command_event(CMD_EVENT_CORE_INFO_INIT, NULL);
+}
+
+static void lane_session_setup_staging(void)
+{
+   settings_t *settings = config_get_ptr();
+   char nohw[600];
+   char dir_buf[512];
+   char active_rom[512];
+   char *saved_dir = NULL;
+   const char *packed[CORE_SESSION_MAX];
+   menu_displaylist_info_t info;
+   file_list_t list = {0};
+   file_list_t core_list = {0};
+   content_ctx_info_t ci = {0};
+   FILE *file;
+   unsigned had = failures;
+   unsigned k;
+   enum rarch_core_type saved_core_type;
+   const char *running_core = NULL;
+   const char *rom0 = "/tmp/sess_dir0/game_a.gb";
+   const char *rom1 = "/tmp/sess_dir1/game_b.gb";
+   const char *rom2 = "/tmp/sess_dir2/game_c.gb";
+   const char *rom3 = "/tmp/sess_dir3/game_d.gb";
+   const char *arch = "/tmp/sess_arch/game.zip#inner/red.gb";
+
+   snprintf(active_rom, sizeof(active_rom), "%s/active.bin", harness_dir);
+   file = fopen(active_rom, "wb");
+   CHECK(file, "session setup: could not write the running ROM");
+   if (!file)
+      return;
+   fputs("running ROM", file);
+   fclose(file);
+   open_menu();
+   CHECK(task_push_load_content_with_new_core_from_menu(core_path, active_rom,
+            &ci, CORE_TYPE_PLAIN, NULL, NULL),
+         "session setup: baseline core load failed");
+   pump(LOAD_FRAMES);
+   CHECK(core_is_up() && runloop_state_get_ptr()->current_core_type != CORE_TYPE_DUMMY,
+         "session setup: running core is dummy");
+   running_core = path_get(RARCH_PATH_CORE);
+   CHECK(running_core && *running_core,
+         "session setup: running core path is empty");
+
+   harness_sibling(nohw, sizeof(nohw), "harness_core_nohw.so");
+   saved_dir = strdup(settings->paths.directory_menu_content);
+
+   /* 1. Auto-seeding from running core when empty, without clobbering. */
+   menu_session_setup_set_core(NULL, NULL);
+   menu_session_setup_clear_roms();
+   CHECK(menu_session_setup_get_core_path()[0] == '\0',
+         "session setup: core path not cleared");
+   /* A built-in core leaves the last plain core in RARCH_PATH_CORE. */
+   saved_core_type = runloop_state_get_ptr()->current_core_type;
+   runloop_state_get_ptr()->current_core_type = CORE_TYPE_IMAGEVIEWER;
+   menu_session_setup_seed_from_running_core();
+   runloop_state_get_ptr()->current_core_type = saved_core_type;
+   CHECK(menu_session_setup_get_core_path()[0] == '\0',
+         "session setup: seeded from a built-in core (%s)",
+         menu_session_setup_get_core_path());
+   menu_session_setup_seed_from_running_core();
+   CHECK(string_is_equal(menu_session_setup_get_core_path(), running_core),
+         "session setup: did not auto-seed running core (%s vs %s)",
+         menu_session_setup_get_core_path(), running_core ? running_core : "(null)");
+   CHECK(menu_session_setup_get_core_name()[0] != '\0',
+         "session setup: auto-seeded core name is empty");
+
+   menu_session_setup_set_core(nohw, "Custom NoHW Core");
+   menu_session_setup_seed_from_running_core();
+   CHECK(string_is_equal(menu_session_setup_get_core_path(), nohw)
+         && string_is_equal(menu_session_setup_get_core_name(), "Custom NoHW Core"),
+         "session setup: seed_from_running_core clobbered existing core");
+
+   /* 2. Sparse packing + active slot + core swap preserves staged ROMs. */
+   menu_session_setup_set_active_slot(2);
+   CHECK(menu_session_setup_get_active_slot() == 2,
+         "session setup: active slot not set to 2");
+   menu_session_setup_set_active_slot(CORE_SESSION_MAX);
+   CHECK(menu_session_setup_get_active_slot() == 2,
+         "session setup: out-of-range active slot was accepted");
+
+   CHECK(!menu_session_setup_set_rom(CORE_SESSION_MAX, rom0),
+         "session setup: out-of-range ROM slot was accepted");
+   CHECK(!menu_session_setup_set_rom(0, ""),
+         "session setup: empty ROM path was accepted");
+   CHECK(menu_session_setup_set_rom(0, rom0)
+         && menu_session_setup_set_rom(2, rom2),
+         "session setup: failed to set sparse slots 0 and 2");
+   CHECK(menu_session_setup_count() == 2,
+         "session setup: expected count 2, got %u",
+         menu_session_setup_count());
+   CHECK(menu_session_setup_pack_roms(packed, CORE_SESSION_MAX) == 2
+         && strcmp(packed[0], rom0) == 0
+         && strcmp(packed[1], rom2) == 0,
+         "session setup: sparse pack [0, 2] did not preserve ascending order");
+
+   /* Core swap must preserve staged ROMs. */
+   menu_session_setup_set_core(core_path, NULL);
+   CHECK(string_is_equal(menu_session_setup_get_core_path(), core_path)
+         && menu_session_setup_count() == 2
+         && strcmp(menu_session_setup_get_rom(0), rom0) == 0
+         && strcmp(menu_session_setup_get_rom(2), rom2) == 0,
+         "session setup: core swap clobbered staged ROMs");
+
+   menu_session_setup_clear_rom(0);
+   CHECK(menu_session_setup_count() == 1,
+         "session setup: clearing slot 0 did not yield count 1");
+   CHECK(menu_session_setup_pack_roms(packed, CORE_SESSION_MAX) == 1
+         && strcmp(packed[0], rom2) == 0,
+         "session setup: pack after clearing slot 0 did not shift to slot 2");
+
+   /* 3. Archive basename handling. */
+   CHECK(strcmp(menu_session_setup_rom_basename("dir/game.zip#inner/red.gb"), "red.gb") == 0,
+         "session setup: archive member basename failed (%s)",
+         menu_session_setup_rom_basename("dir/game.zip#inner/red.gb"));
+   CHECK(strcmp(menu_session_setup_rom_basename("dir/blue.gb"), "blue.gb") == 0,
+         "session setup: plain basename failed (%s)",
+         menu_session_setup_rom_basename("dir/blue.gb"));
+   CHECK(strcmp(menu_session_setup_rom_basename(""), "") == 0
+         && strcmp(menu_session_setup_rom_basename(NULL), "") == 0,
+         "session setup: empty/NULL rom_basename failed");
+
+   /* 4. Browse directory resolution (#member stripping & fallback). */
+   menu_session_setup_clear_roms();
+   CHECK(menu_session_setup_set_rom(0, arch)
+         && menu_session_setup_set_rom(2, rom2),
+         "session setup: failed to stage archive + rom2");
+   CHECK(strcmp(menu_session_setup_browse_dir(0, dir_buf, sizeof(dir_buf)),
+            "/tmp/sess_arch/") == 0,
+         "session setup: archive browse_dir got \"%s\"", dir_buf);
+   CHECK(strcmp(menu_session_setup_browse_dir(1, dir_buf, sizeof(dir_buf)),
+            "/tmp/sess_dir2/") == 0,
+         "session setup: fallback browse_dir to recent slot got \"%s\"", dir_buf);
+   menu_session_setup_clear_roms();
+   strlcpy(settings->paths.directory_menu_content, "/tmp/fallback_menu_content",
+         sizeof(settings->paths.directory_menu_content));
+   CHECK(strcmp(menu_session_setup_browse_dir(1, dir_buf, sizeof(dir_buf)),
+            "/tmp/fallback_menu_content") == 0,
+         "session setup: browse_dir fallback to directory_menu_content failed (%s)",
+         dir_buf);
+   CHECK(menu_session_setup_set_rom(0, "game_rel.gb"),
+         "session setup: failed to stage slash-less ROM");
+   CHECK(strcmp(menu_session_setup_browse_dir(0, dir_buf, sizeof(dir_buf)),
+            "/tmp/fallback_menu_content") == 0,
+         "session setup: slash-less ROM browse_dir got \"%s\"", dir_buf);
+   menu_session_setup_clear_roms();
+
+   /* 5. Playlist seeding. */
+   CHECK(menu_session_setup_set_rom(0, rom0)
+         && menu_session_setup_set_rom(1, rom1)
+         && menu_session_setup_set_rom(2, rom2),
+         "session setup: failed to stage 3 ROMs before playlist seed");
+   menu_session_setup_set_core(nohw, NULL);
+   CHECK(menu_session_setup_seed_from_playlist("/tmp/pl/game1.gb", FILE_PATH_DETECT),
+         "session setup: seed_from_playlist with DETECT failed");
+   CHECK(menu_session_setup_count() == 1
+         && strcmp(menu_session_setup_get_rom(0), "/tmp/pl/game1.gb") == 0
+         && menu_session_setup_get_rom(1)[0] == '\0'
+         && menu_session_setup_get_rom(2)[0] == '\0'
+         && string_is_equal(menu_session_setup_get_core_path(), running_core),
+         "session setup: playlist DETECT did not clear old slots or stale core");
+
+   menu_session_setup_set_core(nohw, NULL);
+   CHECK(menu_session_setup_seed_from_playlist("/tmp/pl/game2.gb", "builtin"),
+         "session setup: seed_from_playlist with builtin failed");
+   CHECK(menu_session_setup_count() == 1
+         && strcmp(menu_session_setup_get_rom(0), "/tmp/pl/game2.gb") == 0
+         && string_is_equal(menu_session_setup_get_core_path(), running_core),
+         "session setup: playlist builtin did not clear stale core");
+
+   menu_session_setup_set_core(NULL, NULL);
+   CHECK(menu_session_setup_seed_from_playlist("/tmp/pl/game3.gb", FILE_PATH_DETECT),
+         "session setup: seed_from_playlist with empty core + DETECT failed");
+   CHECK(string_is_equal(menu_session_setup_get_core_path(), running_core),
+         "session setup: playlist DETECT did not auto-seed running core");
+
+   CHECK(menu_session_setup_seed_from_playlist("/tmp/pl/game4.gb",
+            "/missing/deleted_libretro.so"),
+         "session setup: seed_from_playlist with deleted core failed");
+   pump(LOAD_FRAMES);
+   menu_session_setup_seed_from_running_core();
+   CHECK(!*menu_session_setup_get_core_path()
+         && strcmp(menu_session_setup_get_rom(0), "/tmp/pl/game4.gb") == 0,
+         "session setup: deleted playlist core prevented a fresh core choice");
+
+   {
+      playlist_config_t *cfg = (playlist_config_t*)calloc(1, sizeof(*cfg));
+      menu_handle_t *menu = menu_state_get_ptr()->driver_data;
+      struct playlist_entry entry = {0};
+      bool found = false;
+      CHECK(cfg && menu, "session setup: missing playlist or menu state");
+      if (cfg && menu)
+      {
+         snprintf(dir_buf, sizeof(dir_buf), "%s/active.lpl", harness_dir);
+         playlist_config_set_path(cfg, dir_buf);
+         cfg->capacity = 1;
+         CHECK(playlist_init_cached(cfg), "session setup: could not open playlist");
+         entry.path      = active_rom;
+         entry.core_path = (char*)FILE_PATH_DETECT;
+         entry.core_name = (char*)FILE_PATH_DETECT;
+         CHECK(playlist_push(playlist_get_cached(), &entry),
+               "session setup: could not add the running ROM to its playlist");
+         menu->rpl_entry_selection_ptr = 0;
+         strlcpy(menu->deferred_path, active_rom, sizeof(menu->deferred_path));
+         menu_displaylist_info_init(&info);
+         info.list = &list;
+         CHECK(menu_displaylist_ctl(DISPLAYLIST_HORIZONTAL_CONTENT_ACTIONS, &info, settings),
+               "session setup: could not open the running entry's actions");
+         for (k = 0; k < list.size; k++)
+            if (string_is_equal(list.list[k].label,
+                     MENU_ENUM_LABEL_SESSION_START_WITH_CONTENT_STR))
+               found = true;
+         CHECK(found, "session setup: already-playing entry has no Start Session action");
+         menu_displaylist_info_free(&info);
+         menu_entries_clear(&list);
+         playlist_free_cached();
+         menu->deferred_path[0] = '\0';
+      }
+      free(cfg);
+   }
+
+   /* 6. DISPLAYLIST_SESSION_SETUP generation & filebrowser_clear_type(). */
+   menu_session_setup_clear_roms();
+   menu_session_setup_set_core(NULL, NULL);
+   filebrowser_set_type(FILEBROWSER_SELECT_FILE_SESSION);
+   menu_displaylist_info_init(&info);
+   info.list = &list;
+   CHECK(menu_displaylist_ctl(DISPLAYLIST_SESSION_SETUP, &info, settings),
+         "session setup: DISPLAYLIST_SESSION_SETUP failed (0 ROMs)");
+   CHECK(filebrowser_get_type() == FILEBROWSER_NONE,
+         "session setup: DISPLAYLIST_SESSION_SETUP did not clear filebrowser_type");
+   CHECK(string_is_equal(menu_session_setup_get_core_path(), running_core),
+         "session setup: DISPLAYLIST_SESSION_SETUP did not auto-seed core");
+   CHECK(list.size == 5,
+         "session setup: expected 5 rows with 0 ROMs, got %u",
+         (unsigned)list.size);
+   if (list.size == 5)
+   {
+      menu_file_list_cbs_t *cbs0 = (menu_file_list_cbs_t*)list.list[0].actiondata;
+      CHECK(list.list[0].type == MENU_SETTINGS_SESSION_CORE
+            && cbs0 && cbs0->enum_idx == MENU_ENUM_LABEL_SESSION_CORE,
+            "session setup: row 0 is not SESSION_CORE");
+      for (k = 0; k < CORE_SESSION_MAX; k++)
+      {
+         char expected[32];
+         menu_file_list_cbs_t *cbs = (menu_file_list_cbs_t*)list.list[1 + k].actiondata;
+         snprintf(expected, sizeof(expected), "Console %u", k + 1);
+         CHECK(list.list[1 + k].type == MENU_SETTINGS_SESSION_SLOT_BASE + k
+               && cbs && cbs->enum_idx == MENU_ENUM_LABEL_SESSION_ADD_ROM
+               && list.list[1 + k].path
+               && strcmp(list.list[1 + k].path, expected) == 0,
+               "session setup: slot row %u mismatch (%s, type %u)",
+               k, list.list[1 + k].path ? list.list[1 + k].path : "(null)",
+               list.list[1 + k].type);
+      }
+   }
+   menu_displaylist_info_free(&info);
+
+   /* 1 staged ROM -> adds Clear All (6 rows). */
+   CHECK(menu_session_setup_set_rom(0, rom0), "session setup: stage rom0 failed");
+   menu_displaylist_info_init(&info);
+   info.list = &list;
+   CHECK(menu_displaylist_ctl(DISPLAYLIST_SESSION_SETUP, &info, settings),
+         "session setup: DISPLAYLIST_SESSION_SETUP failed (1 ROM)");
+   CHECK(list.size == 6,
+         "session setup: expected 6 rows with 1 ROM, got %u",
+         (unsigned)list.size);
+   if (list.size == 6)
+   {
+      menu_file_list_cbs_t *cbs5 = (menu_file_list_cbs_t*)list.list[5].actiondata;
+      CHECK(list.list[5].type == MENU_SETTINGS_SESSION_CLEAR
+            && cbs5 && cbs5->enum_idx == MENU_ENUM_LABEL_SESSION_CLEAR,
+            "session setup: row 5 with 1 ROM is not Clear All");
+   }
+   menu_displaylist_info_free(&info);
+
+   /* 2 staged ROMs (sparse 0 and 3) -> Clear All + Start Session (7 rows). */
+   CHECK(menu_session_setup_set_rom(3, rom3), "session setup: stage rom3 failed");
+   menu_displaylist_info_init(&info);
+   info.list = &list;
+   CHECK(menu_displaylist_ctl(DISPLAYLIST_SESSION_SETUP, &info, settings),
+         "session setup: DISPLAYLIST_SESSION_SETUP failed (2 ROMs)");
+   CHECK(list.size == 7,
+         "session setup: expected 7 rows with 2 ROMs, got %u",
+         (unsigned)list.size);
+   if (list.size == 7)
+   {
+      menu_file_list_cbs_t *cbs5 = (menu_file_list_cbs_t*)list.list[5].actiondata;
+      menu_file_list_cbs_t *cbs6 = (menu_file_list_cbs_t*)list.list[6].actiondata;
+      CHECK(list.list[5].type == MENU_SETTINGS_SESSION_CLEAR
+            && cbs5 && cbs5->enum_idx == MENU_ENUM_LABEL_SESSION_CLEAR,
+            "session setup: row 5 with 2 ROMs is not Clear All");
+      CHECK(list.list[6].type == MENU_SETTINGS_SESSION_START
+            && cbs6 && cbs6->enum_idx == MENU_ENUM_LABEL_SESSION_START,
+            "session setup: row 6 with 2 ROMs is not Start Session");
+   }
+   menu_displaylist_info_free(&info);
+
+   /* 7. DISPLAYLIST_SESSION_CORE_LIST builds without error. */
+   menu_displaylist_info_init(&info);
+   info.list = &core_list;
+   CHECK(menu_displaylist_ctl(DISPLAYLIST_SESSION_CORE_LIST, &info, settings),
+         "session setup: DISPLAYLIST_SESSION_CORE_LIST failed");
+   CHECK(core_list.size >= 1,
+         "session setup: DISPLAYLIST_SESSION_CORE_LIST returned 0 rows");
+   menu_displaylist_info_free(&info);
+
+   /* 8. Duplicate core_file_id exact-path metadata resolution. */
+   session_setup_dup_id(core_path);
+
+   file_list_deinitialize(&list);
+   file_list_deinitialize(&core_list);
+   if (saved_dir)
+   {
+      strlcpy(settings->paths.directory_menu_content, saved_dir,
+            sizeof(settings->paths.directory_menu_content));
+      free(saved_dir);
+   }
+   menu_session_setup_clear_roms();
+   menu_session_setup_set_core(NULL, NULL);
+   filebrowser_clear_type();
+   remove(active_rom);
+
+   if (failures == had)
+      fprintf(stderr, "[pass] session-setup-staging lane\n");
+}
+
+static file_list_t *session_menu_selection_buf(void)
+{
+   struct menu_state *menu_st = menu_state_get_ptr();
+   menu_list_t *menu_list     = menu_st->entries.list;
+   return menu_list ? MENU_LIST_GET_SELECTION(menu_list, 0) : NULL;
+}
+
+static const char *session_menu_top_label(void)
+{
+   const char *label = NULL;
+   menu_entries_get_last_stack(NULL, &label, NULL, NULL, NULL);
+   return label ? label : "";
+}
+
+static void session_menu_press(size_t i, enum menu_action action, bool wait_idle);
+
+static void session_menu_press_path(size_t row, const char *path)
+{
+   struct item_file *item = &session_menu_selection_buf()->list[row];
+   char *replacement = strdup(path);
+   CHECK(replacement, "session picker limit: could not replace fixture row path");
+   if (!replacement)
+      return;
+   free(item->path);
+   item->path = replacement;
+   session_menu_press(row, MENU_ACTION_OK, false);
+}
+
+static void session_menu_check_file_path_limits(size_t row, bool archive)
+{
+   menu_handle_t *menu = menu_state_get_ptr()->driver_data;
+   char *top = strdup(session_menu_top_label());
+   char *long_path = malloc(PATH_MAX_LENGTH + 1);
+   unsigned slot = menu_session_setup_get_active_slot();
+   unsigned i;
+   CHECK(top && long_path, "session picker limit: missing fixture");
+   if (!top || !long_path)
+      goto end;
+   memset(long_path, 'a', PATH_MAX_LENGTH);
+   long_path[PATH_MAX_LENGTH] = '\0';
+   for (i = 0; i < (archive ? 1u : 2u); i++)
+   {
+      if (archive)
+      {
+         strlcpy(menu->scratch2_buf, long_path, sizeof(menu->scratch2_buf));
+         strlcpy(menu->scratch_buf, "game.zip", sizeof(menu->scratch_buf));
+      }
+      else if (i == 1)
+      {
+#ifdef _WIN32
+         memcpy(long_path, "C:\\", 3);
+#else
+         long_path[0] = '/';
+#endif
+      }
+      menu_session_setup_set_rom(slot, "kept.bin");
+      if (archive)
+         session_menu_press(row, MENU_ACTION_OK, false);
+      else
+         session_menu_press_path(row, long_path);
+      CHECK(string_is_equal(menu_session_setup_get_rom(slot), "kept.bin")
+            && filebrowser_get_type() == FILEBROWSER_SELECT_FILE_SESSION
+            && string_is_equal(session_menu_top_label(), top),
+            "session picker limit: %s overflow %u changed the slot or picker",
+            archive ? "archive" : "plain", i);
+      if (filebrowser_get_type() != FILEBROWSER_SELECT_FILE_SESSION)
+         goto end;
+   }
+   if (archive)
+   {
+      menu->scratch2_buf[PATH_MAX_LENGTH - sizeof("/game.zip")] = '\0';
+      session_menu_press(row, MENU_ACTION_OK, false);
+   }
+   else
+   {
+      long_path[PATH_MAX_LENGTH - 1] = '\0';
+      session_menu_press_path(row, long_path);
+   }
+   CHECK(strlen(menu_session_setup_get_rom(slot)) == PATH_MAX_LENGTH - 1
+         && (archive
+            ? string_is_equal(path_basename(menu_session_setup_get_rom(slot)), "game.zip")
+            : string_is_equal(menu_session_setup_get_rom(slot), long_path))
+         && filebrowser_get_type() == FILEBROWSER_NONE
+         && string_is_equal(session_menu_top_label(), MENU_ENUM_LABEL_DEFERRED_SESSION_SETUP_STR),
+         "session picker limit: exact-fit %s did not stage",
+         archive ? "archive" : "plain");
+end:
+   free(long_path);
+   free(top);
+}
+
+static void session_menu_wait_idle(void)
+{
+   unsigned i;
+   for (i = 0; i < 60 && (menu_dirwalk_pending()
+            || menu_displaylist_filebrowser_busy()); i++)
+      pump(1);
+   pump(1);
+}
+
+static size_t session_menu_open(enum menu_displaylist_ctl_state type,
+      const char *label, enum msg_hash_enums label_enum, const char *path)
+{
+   menu_displaylist_info_t info;
+   struct menu_state *menu_st = menu_state_get_ptr();
+   file_list_t *buf           = session_menu_selection_buf();
+   file_list_t *menu_stack    = MENU_LIST_GET(menu_st->entries.list, 0);
+
+   if (!buf || !menu_stack)
+      return 0;
+   menu_entries_clear(buf);
+   menu_entries_append(menu_stack, path, label, label_enum,
+         MENU_SETTING_ACTION, 0, 0, NULL);
+   menu_displaylist_info_init(&info);
+   info.list          = buf;
+   info.path          = strdup(path);
+   info.label         = strdup(label);
+   info.enum_idx      = label_enum;
+   info.type          = MENU_SETTING_ACTION;
+   info.directory_ptr = 0;
+   menu_displaylist_ctl(type, &info, config_get_ptr());
+   menu_displaylist_process(&info);
+   menu_displaylist_info_free(&info);
+   session_menu_wait_idle();
+   return buf->size;
+}
+
+static size_t session_menu_find_enum(enum msg_hash_enums enum_idx,
+      unsigned want_type)
+{
+   file_list_t *buf = session_menu_selection_buf();
+   size_t i;
+   if (!buf)
+      return (size_t)-1;
+   for (i = 0; i < buf->size; i++)
+   {
+      menu_file_list_cbs_t *cbs =
+         (menu_file_list_cbs_t*)buf->list[i].actiondata;
+      if (cbs && cbs->enum_idx == enum_idx
+            && (!want_type || buf->list[i].type == want_type))
+         return i;
+   }
+   return (size_t)-1;
+}
+
+static size_t session_menu_find_path(const char *needle, unsigned want_type)
+{
+   file_list_t *buf = session_menu_selection_buf();
+   size_t i;
+   if (!buf)
+      return (size_t)-1;
+   for (i = 0; i < buf->size; i++)
+   {
+      const char *p = buf->list[i].path;
+      if (p && strstr(p, needle)
+            && (!want_type || buf->list[i].type == want_type))
+         return i;
+   }
+   return (size_t)-1;
+}
+
+static void session_menu_read_row(size_t i,
+      char *value_out, size_t value_len,
+      char *sublabel_out, size_t sublabel_len)
+{
+   file_list_t *buf = session_menu_selection_buf();
+   menu_entry_t *entry;
+   if (!buf || i >= buf->size)
+   {
+      if (value_out && value_len)
+         value_out[0] = '\0';
+      if (sublabel_out && sublabel_len)
+         sublabel_out[0] = '\0';
+      return;
+   }
+   entry = (menu_entry_t*)calloc(1, sizeof(*entry));
+   if (!entry)
+      return;
+   entry->enum_idx  = MSG_UNKNOWN;
+   entry->flags    |= MENU_ENTRY_FLAG_PATH_ENABLED
+                    | MENU_ENTRY_FLAG_LABEL_ENABLED
+                    | MENU_ENTRY_FLAG_VALUE_ENABLED
+                    | MENU_ENTRY_FLAG_SUBLABEL_ENABLED;
+   menu_entry_get(entry, 0, i, NULL, true);
+   if (value_out && value_len)
+      strlcpy(value_out, entry->value, value_len);
+   if (sublabel_out && sublabel_len)
+      strlcpy(sublabel_out, entry->sublabel, sublabel_len);
+   free(entry);
+}
+
+static void session_menu_press(size_t i, enum menu_action action, bool wait_idle)
+{
+   file_list_t *buf           = session_menu_selection_buf();
+   menu_entry_t *entry;
+   struct menu_state *menu_st = menu_state_get_ptr();
+   if (!buf || i >= buf->size)
+      return;
+   entry = (menu_entry_t*)calloc(1, sizeof(*entry));
+   if (!entry)
+      return;
+   menu_st->selection_ptr     = i;
+   entry->enum_idx            = MSG_UNKNOWN;
+   entry->flags              |= MENU_ENTRY_FLAG_PATH_ENABLED
+                              | MENU_ENTRY_FLAG_LABEL_ENABLED;
+   menu_entry_get(entry, 0, i, NULL, false);
+   menu_entry_action(entry, i, action);
+   free(entry);
+   if (wait_idle)
+      session_menu_wait_idle();
+}
+
+static bool session_menu_copy_file(const char *dst_path, const char *src_path)
+{
+   char buf[1024];
+   FILE *src = fopen(src_path, "rb");
+   FILE *dst = src ? fopen(dst_path, "wb") : NULL;
+   bool ok   = true;
+   size_t n;
+
+   if (!src || !dst)
+   {
+      if (src)
+         fclose(src);
+      if (dst)
+         fclose(dst);
+      return false;
+   }
+   while ((n = fread(buf, 1, sizeof(buf), src)) > 0)
+   {
+      if (fwrite(buf, 1, n, dst) != n)
+      {
+         ok = false;
+         break;
+      }
+   }
+   if (ferror(src))
+      ok = false;
+   fclose(src);
+   if (fclose(dst) != 0)
+      ok = false;
+   return ok;
+}
+
+#ifdef HAVE_COMPRESSION
+static bool session_menu_ends_with(const char *s, const char *suffix)
+{
+   size_t slen = s ? strlen(s) : 0;
+   size_t xlen = suffix ? strlen(suffix) : 0;
+   if (!s || !suffix || slen < xlen)
+      return false;
+   return strcmp(s + (slen - xlen), suffix) == 0;
+}
+
+static void session_menu_check_archive_path_limits(size_t row)
+{
+   static const char member[] = "rom1.bin";
+   menu_handle_t *menu = menu_state_get_ptr()->driver_data;
+   char *top = strdup(session_menu_top_label());
+   char *archive = malloc(sizeof(menu->scratch_buf));
+   size_t n = sizeof(menu->scratch_buf) - 1;
+   unsigned i;
+
+   CHECK(archive && top, "session archive: fixture allocation failed");
+   if (!archive || !top)
+      goto end;
+   memset(archive, 'a', n);
+#ifdef _WIN32
+   memcpy(archive, "C:\\", 3);
+#else
+   archive[0] = '/';
+#endif
+   archive[n] = '\0';
+   for (i = 0; i < 3; i++)
+   {
+      if (i == 2)
+      {
+         /* The directory plus archive name overflow before joining the member. */
+         archive[n - STRLEN_CONST(member)] = 'a';
+         strlcpy(menu->scratch2_buf, archive, sizeof(menu->scratch2_buf));
+         strlcpy(menu->scratch_buf, "game.zip", sizeof(menu->scratch_buf));
+      }
+      else
+      {
+         /* The archive fits. Either '#' or the last member byte does not. */
+         if (i == 1)
+            archive[n - STRLEN_CONST(member)] = '\0';
+         strlcpy(menu->scratch_buf, archive, sizeof(menu->scratch_buf));
+      }
+      menu_session_setup_set_rom(0, "saved.bin");
+      session_menu_press(row, MENU_ACTION_OK, false);
+      CHECK(string_is_equal(menu_session_setup_get_rom(0), "saved.bin")
+            && filebrowser_get_type() == FILEBROWSER_SELECT_FILE_SESSION
+            && string_is_equal(session_menu_top_label(), top),
+            "session archive: overflowing join %u replaced the slot or closed the picker", i);
+      /* A broken pick flushes the stack and can invalidate the row. */
+      if (filebrowser_get_type() != FILEBROWSER_SELECT_FILE_SESSION)
+         goto end;
+   }
+   archive[n - STRLEN_CONST(member) - 1] = '\0';
+   strlcpy(menu->scratch_buf, archive, sizeof(menu->scratch_buf));
+   session_menu_press(row, MENU_ACTION_OK, false);
+   CHECK(strlen(menu_session_setup_get_rom(0)) == n
+         && session_menu_ends_with(menu_session_setup_get_rom(0), "#rom1.bin")
+         && filebrowser_get_type() == FILEBROWSER_NONE,
+         "session archive: exact-fit member did not stage and close the picker");
+end:
+   free(top);
+   free(archive);
+}
+
+static void session_menu_check_archive_entry_limit(size_t row)
+{
+   char *top = strdup(session_menu_top_label());
+   char *path = malloc(PATH_MAX_LENGTH + 1);
+   CHECK(top && path, "session archive entry limit: missing fixture");
+   if (top && path)
+   {
+      struct item_file *item = &session_menu_selection_buf()->list[row];
+      char *saved = item->path;
+      memset(path, 'a', PATH_MAX_LENGTH);
+      path[0] = '/';
+      memcpy(path + PATH_MAX_LENGTH - sizeof(".zip") + 1, ".zip", sizeof(".zip"));
+      item->path = path;
+      session_menu_press(row, MENU_ACTION_OK, false);
+      CHECK(string_is_equal(session_menu_top_label(), top),
+            "session archive entry limit: opened an archive with a truncated path");
+      if (string_is_equal(session_menu_top_label(), top))
+         item->path = saved;
+      else
+      {
+         free(saved);
+         path = NULL;
+         session_menu_press(0, MENU_ACTION_CANCEL, true);
+      }
+   }
+   free(path);
+   free(top);
+}
+
+static int (*session_menu_detect_carchive_ok(void))(const char *, const char *,
+      unsigned, size_t, size_t)
+{
+   menu_file_list_cbs_t cbs;
+   memset(&cbs, 0, sizeof(cbs));
+   cbs.enum_idx = MENU_ENUM_LABEL_DEFERRED_ARCHIVE_OPEN;
+   menu_cbs_init_bind_ok(&cbs, "rom1.bin",
+         MENU_ENUM_LABEL_DEFERRED_ARCHIVE_OPEN_STR,
+         STRLEN_CONST(MENU_ENUM_LABEL_DEFERRED_ARCHIVE_OPEN_STR),
+         FILE_TYPE_IN_CARCHIVE, 0,
+         MENU_ENUM_LABEL_DEFERRED_ARCHIVE_OPEN_STR,
+         STRLEN_CONST(MENU_ENUM_LABEL_DEFERRED_ARCHIVE_OPEN_STR));
+   return cbs.action_ok;
+}
+#endif
+
+static void session_menu_media_probe(settings_t *settings, bool saved_media_play,
+      const char *sub_img
+#ifdef HAVE_COMPRESSION
+      , const char *media_zip
+      , int (*detect_ok)(const char *, const char *, unsigned, size_t, size_t)
+#endif
+      )
+{
+   size_t row, r_sub;
+#ifdef HAVE_COMPRESSION
+   size_t r_zip, r_open;
+#endif
+   int (*wall_ok)(const char *, const char *, unsigned, size_t, size_t)  = NULL;
+   int (*plain_ok)(const char *, const char *, unsigned, size_t, size_t) = NULL;
+   int (*carch_ok)(const char *, const char *, unsigned, size_t, size_t) = NULL;
+   menu_file_list_cbs_t probe_cbs;
+
+   filebrowser_clear_type();
+   memset(&probe_cbs, 0, sizeof(probe_cbs));
+   probe_cbs.enum_idx = MENU_ENUM_LABEL_FILE_BROWSER_IMAGE;
+   menu_cbs_init_bind_ok(&probe_cbs, "cover.png", "", 0, FILE_TYPE_IMAGE, 0, "", 0);
+   wall_ok = probe_cbs.action_ok;
+   CHECK(wall_ok != NULL, "session menu: missing wallpaper reference handler");
+
+   configuration_set_bool(settings,
+         settings->bools.menu_navigation_browser_filter_supported_extensions_enable,
+         false);
+   configuration_set_bool(settings,
+         settings->bools.multimedia_builtin_mediaplayer_enable,
+         true);
+   configuration_set_bool(settings,
+         settings->bools.multimedia_builtin_imageviewer_enable,
+         false);
+#ifdef HAVE_COMPRESSION
+   CHECK(zip_write_stored_two(media_zip, "art.png", "PNG", "bgm.ogg", "OGG") > 0,
+         "session menu: could not write media zip");
+#endif
+
+   row = session_menu_find_enum(MENU_ENUM_LABEL_SESSION_ADD_ROM,
+         MENU_SETTINGS_SESSION_SLOT_BASE);
+   if (row != (size_t)-1)
+      session_menu_press(row, MENU_ACTION_OK, true);
+   CHECK(filebrowser_get_type() == FILEBROWSER_SELECT_FILE_SESSION,
+         "session menu: media probe did not enter session browser");
+
+   memset(&probe_cbs, 0, sizeof(probe_cbs));
+   probe_cbs.enum_idx = MSG_UNKNOWN;
+   menu_cbs_init_bind_ok(&probe_cbs, "rom1.bin",
+         "rom1.bin", STRLEN_CONST("rom1.bin"),
+         FILE_TYPE_PLAIN, 0,
+         MENU_ENUM_LABEL_SESSION_ADD_ROM_STR,
+         STRLEN_CONST(MENU_ENUM_LABEL_SESSION_ADD_ROM_STR));
+   plain_ok = probe_cbs.action_ok;
+   CHECK(plain_ok != NULL, "session menu: missing plain add-rom handler");
+
+   memset(&probe_cbs, 0, sizeof(probe_cbs));
+   probe_cbs.enum_idx = MENU_ENUM_LABEL_FILE_BROWSER_IMAGE;
+   menu_cbs_init_bind_ok(&probe_cbs, "art.png",
+         MENU_ENUM_LABEL_FILE_BROWSER_IMAGE_STR,
+         STRLEN_CONST(MENU_ENUM_LABEL_FILE_BROWSER_IMAGE_STR),
+         FILE_TYPE_IMAGE, 0,
+         MENU_ENUM_LABEL_SESSION_ADD_ROM_STR,
+         STRLEN_CONST(MENU_ENUM_LABEL_SESSION_ADD_ROM_STR));
+   CHECK(probe_cbs.action_ok == plain_ok && probe_cbs.action_ok != wall_ok,
+         "session menu: FILE_TYPE_IMAGE bound wallpaper handler in session browser");
+
+   memset(&probe_cbs, 0, sizeof(probe_cbs));
+   probe_cbs.enum_idx = MSG_UNKNOWN;
+   menu_cbs_init_bind_ok(&probe_cbs, "art.png",
+         MENU_ENUM_LABEL_FILE_BROWSER_IMAGE_STR,
+         STRLEN_CONST(MENU_ENUM_LABEL_FILE_BROWSER_IMAGE_STR),
+         FILE_TYPE_IN_CARCHIVE, 0,
+         MENU_ENUM_LABEL_DEFERRED_ARCHIVE_OPEN_STR,
+         STRLEN_CONST(MENU_ENUM_LABEL_DEFERRED_ARCHIVE_OPEN_STR));
+   carch_ok = probe_cbs.action_ok;
+   CHECK(carch_ok != NULL && carch_ok != plain_ok && carch_ok != wall_ok,
+         "session menu: FILE_TYPE_IN_CARCHIVE media callback mismatch");
+
+   r_sub = session_menu_find_path("sub", FILE_TYPE_DIRECTORY);
+   CHECK(r_sub != (size_t)-1, "session menu: sub directory missing in media probe");
+   if (r_sub != (size_t)-1)
+   {
+      size_t r_img;
+      session_menu_press(r_sub, MENU_ACTION_OK, true);
+      r_img = session_menu_find_path("ignored.png", 0);
+      CHECK(r_img != (size_t)-1,
+            "session menu: ignored.png missing when filter_ext is false");
+      if (r_img != (size_t)-1)
+      {
+         file_list_t *buf = session_menu_selection_buf();
+         menu_file_list_cbs_t *cbs = buf
+            ? (menu_file_list_cbs_t*)buf->list[r_img].actiondata : NULL;
+         CHECK(buf && buf->list[r_img].type == FILE_TYPE_PLAIN,
+               "session menu: plain image in session browser got type %u",
+               buf ? buf->list[r_img].type : 0);
+         CHECK(cbs && cbs->action_ok == plain_ok && cbs->action_ok != wall_ok,
+               "session menu: plain image in session browser bound wrong action_ok");
+         session_menu_press(r_img, MENU_ACTION_OK, true);
+         CHECK(string_is_equal(menu_session_setup_get_rom(0), sub_img)
+               && filebrowser_get_type() == FILEBROWSER_NONE,
+               "session menu: clicking ignored.png failed to stage \"%s\"",
+               menu_session_setup_get_rom(0));
+      }
+      else
+         session_menu_press(0, MENU_ACTION_CANCEL, true);
+   }
+   if (filebrowser_get_type() == FILEBROWSER_SELECT_FILE_SESSION)
+      session_menu_press(0, MENU_ACTION_CANCEL, true);
+
+#ifdef HAVE_COMPRESSION
+   menu_session_setup_clear_roms();
+   row = session_menu_find_enum(MENU_ENUM_LABEL_SESSION_ADD_ROM,
+         MENU_SETTINGS_SESSION_SLOT_BASE + 1);
+   if (row != (size_t)-1)
+      session_menu_press(row, MENU_ACTION_OK, true);
+   r_zip = session_menu_find_path("media.zip", FILE_TYPE_CARCHIVE);
+   CHECK(r_zip != (size_t)-1, "session menu: media.zip not listed");
+   if (r_zip != (size_t)-1)
+   {
+      session_menu_check_archive_entry_limit(r_zip);
+      r_zip = session_menu_find_path("media.zip", FILE_TYPE_CARCHIVE);
+      session_menu_press(r_zip, MENU_ACTION_OK, true);
+      r_open = session_menu_find_enum(MENU_ENUM_LABEL_OPEN_ARCHIVE, 0);
+      CHECK(r_open != (size_t)-1, "session menu: Open Archive missing on media.zip");
+      if (r_open != (size_t)-1)
+      {
+         size_t r_art, r_bgm;
+         session_menu_press(r_open, MENU_ACTION_OK, true);
+         r_art = session_menu_find_path("art.png", 0);
+         r_bgm = session_menu_find_path("bgm.ogg", 0);
+         CHECK(r_art != (size_t)-1 && r_bgm != (size_t)-1,
+               "session menu: media.zip members missing (%lu, %lu)",
+               (unsigned long)r_art, (unsigned long)r_bgm);
+         if (r_art != (size_t)-1 && r_bgm != (size_t)-1)
+         {
+            file_list_t *buf = session_menu_selection_buf();
+            menu_file_list_cbs_t *art_cbs = buf
+               ? (menu_file_list_cbs_t*)buf->list[r_art].actiondata : NULL;
+            menu_file_list_cbs_t *bgm_cbs = buf
+               ? (menu_file_list_cbs_t*)buf->list[r_bgm].actiondata : NULL;
+            CHECK(buf && buf->list[r_art].type == FILE_TYPE_IN_CARCHIVE
+                  && buf->list[r_bgm].type == FILE_TYPE_IN_CARCHIVE,
+                  "session menu: archive media member lost FILE_TYPE_IN_CARCHIVE (%u, %u)",
+                  buf ? buf->list[r_art].type : 0,
+                  buf ? buf->list[r_bgm].type : 0);
+            CHECK(art_cbs && art_cbs->action_ok == carch_ok
+                  && art_cbs->action_ok != plain_ok
+                  && art_cbs->action_ok != wall_ok
+                  && art_cbs->action_ok != detect_ok,
+                  "session menu: art.png in archive bound wrong action_ok");
+            CHECK(bgm_cbs && bgm_cbs->action_ok == carch_ok
+                  && bgm_cbs->action_ok != plain_ok
+                  && bgm_cbs->action_ok != detect_ok,
+                  "session menu: bgm.ogg in archive bound wrong action_ok");
+            session_menu_press(r_art, MENU_ACTION_OK, true);
+            CHECK(session_menu_ends_with(menu_session_setup_get_rom(1), "media.zip#art.png")
+                  && filebrowser_get_type() == FILEBROWSER_NONE
+                  && string_is_equal(session_menu_top_label(), MENU_ENUM_LABEL_DEFERRED_SESSION_SETUP_STR),
+                  "session menu: art.png archive pick got \"%s\" (type=%d)",
+                  menu_session_setup_get_rom(1), (int)filebrowser_get_type());
+         }
+      }
+   }
+   if (filebrowser_get_type() == FILEBROWSER_SELECT_FILE_SESSION)
+   {
+      session_menu_press(0, MENU_ACTION_CANCEL, true);
+      if (filebrowser_get_type() == FILEBROWSER_SELECT_FILE_SESSION)
+         session_menu_press(0, MENU_ACTION_CANCEL, true);
+      if (filebrowser_get_type() == FILEBROWSER_SELECT_FILE_SESSION)
+         session_menu_press(0, MENU_ACTION_CANCEL, true);
+   }
+   remove(media_zip);
+#endif
+   menu_session_setup_clear_roms();
+   configuration_set_bool(settings,
+         settings->bools.menu_navigation_browser_filter_supported_extensions_enable,
+         true);
+   configuration_set_bool(settings,
+         settings->bools.multimedia_builtin_mediaplayer_enable,
+         saved_media_play);
+   configuration_set_bool(settings,
+         settings->bools.multimedia_builtin_imageviewer_enable,
+         true);
+}
+
+static int32_t session_menu_unexpected_core_stat(const char *path, int64_t *size)
+{
+   (void)size;
+   CHECK(false, "session menu: tried to stat a remote playlist core: %s", path);
+   return 0;
+}
+
+static const char *session_menu_probed_core;
+static unsigned session_menu_core_stats;
+
+static int32_t session_menu_local_core_stat(const char *path, int64_t *size)
+{
+   if (string_is_equal(path, session_menu_probed_core))
+      session_menu_core_stats++;
+   return retro_vfs_stat_64_impl(path, size);
+}
+
+static void session_menu_probe_core_stat(const char *core)
+{
+   struct retro_vfs_interface iface = {0};
+   struct retro_vfs_interface_info vfs = {0};
+   if (core)
+   {
+      iface.stat_64 = session_menu_local_core_stat;
+      iface.stat = retro_vfs_stat_impl;
+      iface.mkdir = retro_vfs_mkdir_impl;
+      vfs.required_interface_version = 4;
+      vfs.iface = &iface;
+      session_menu_probed_core = core;
+      session_menu_core_stats = 0;
+   }
+   path_vfs_init(&vfs);
+}
+
+static void session_menu_check_external_core(const char *core, bool probe)
+{
+   size_t row = session_menu_find_enum(MENU_ENUM_LABEL_SESSION_START_WITH_CONTENT, 0);
+   if (probe)
+      session_menu_probe_core_stat(core);
+   session_menu_press(row, MENU_ACTION_OK, false);
+   if (probe)
+      CHECK(!session_menu_core_stats,
+            "session menu: playlist action synchronously stat'd the external core");
+   session_menu_wait_idle();
+   pump(LOAD_FRAMES);
+   if (probe)
+      session_menu_probe_core_stat(NULL);
+   CHECK(string_is_equal(session_menu_top_label(), MENU_ENUM_LABEL_DEFERRED_SESSION_SETUP_STR)
+         && string_is_equal(menu_session_setup_get_core_path(), core)
+         && string_is_equal(menu_session_setup_get_core_name(), path_basename(core)),
+         "session menu: external playlist core was not seeded exactly (core=\"%s\", name=\"%s\")",
+         menu_session_setup_get_core_path(), menu_session_setup_get_core_name());
+   row = session_menu_find_enum(MENU_ENUM_LABEL_SESSION_ADD_ROM,
+         MENU_SETTINGS_SESSION_SLOT_BASE + 1);
+   session_menu_press(row, MENU_ACTION_OK, true);
+   CHECK(filebrowser_get_type() == FILEBROWSER_SELECT_FILE_SESSION
+         && session_menu_find_path("ignored.png", FILE_TYPE_PLAIN) != (size_t)-1,
+         "session menu: Console 2 filtered an external core's ROMs");
+   session_menu_press(0, MENU_ACTION_CANCEL, true);
+}
+
+static void session_menu_pending_core_rows(const char *rom, const char *core,
+      bool valid)
+{
+   struct menu_state *menu_st = menu_state_get_ptr();
+   unsigned i;
+
+   session_menu_open(DISPLAYLIST_SESSION_SETUP, MENU_ENUM_LABEL_DEFERRED_SESSION_SETUP_STR,
+         MENU_ENUM_LABEL_DEFERRED_SESSION_SETUP, "Start Session");
+   CHECK(menu_session_setup_seed_from_playlist(rom, core)
+         && menu_session_setup_core_check_pending()
+         && menu_session_setup_set_rom(1, rom),
+         "session menu: could not stage both ROMs during core check (valid=%d)", valid);
+   menu_st->flags &= ~MENU_ST_FLAG_PREVENT_POPULATE;
+   menu_st->flags |= MENU_ST_FLAG_ENTRIES_NEED_REFRESH;
+   /* Paint the pending state before the main thread can retire the check. */
+   runloop_iterate();
+   CHECK(session_menu_find_enum(MENU_ENUM_LABEL_SESSION_START, 0) == (size_t)-1,
+         "session menu: Start was visible while the core check was pending (valid=%d)", valid);
+
+   for (i = 0; i < LOAD_FRAMES && menu_session_setup_core_check_pending(); i++)
+      pump(1);
+   pump(1);
+   CHECK(!menu_session_setup_core_check_pending()
+         && string_is_equal(menu_session_setup_get_core_path(), valid ? core : "")
+         && session_menu_find_enum(MENU_ENUM_LABEL_SESSION_START, 0) != (size_t)-1,
+         "session menu: Start did not refresh after the core check (valid=%d)", valid);
+}
+
+static void session_menu_playlist_probe(const char *lpl_path,
+      char *sub_rom, char *nohw_core, char *outside_core,
+      char *sub_buf, size_t sub_buf_len)
+{
+   size_t row;
+   playlist_config_t *cfg = (playlist_config_t*)calloc(1, sizeof(*cfg));
+   core_info_t *core_info = NULL;
+   struct playlist_entry pl_entry;
+   struct playlist_entry upd;
+   char same_name[600];
+
+   CHECK(cfg != NULL, "session menu: out of memory");
+   if (!cfg)
+      return;
+   playlist_config_set_path(cfg, lpl_path);
+   cfg->capacity = 8;
+   CHECK(playlist_init_cached(cfg), "session menu: playlist_init_cached failed");
+   free(cfg);
+   memset(&pl_entry, 0, sizeof(pl_entry));
+   pl_entry.path      = sub_rom;
+   pl_entry.label     = (char*)"Sub Game";
+   pl_entry.core_path = (char*)FILE_PATH_DETECT;
+   pl_entry.core_name = (char*)FILE_PATH_DETECT;
+   CHECK(playlist_get_cached() && playlist_push(playlist_get_cached(), &pl_entry),
+         "session menu: playlist_push failed");
+
+   menu_session_setup_set_core(NULL, NULL);
+   menu_session_setup_clear_roms();
+   menu_state_get_ptr()->driver_data->rpl_entry_selection_ptr = 0;
+   CHECK(session_menu_open(DISPLAYLIST_HORIZONTAL_CONTENT_ACTIONS,
+            MENU_ENUM_LABEL_DEFERRED_RPL_ENTRY_ACTIONS_STR,
+            MENU_ENUM_LABEL_DEFERRED_RPL_ENTRY_ACTIONS, "Sub Game") > 0,
+         "session menu: horizontal content actions failed");
+   row = session_menu_find_enum(MENU_ENUM_LABEL_SESSION_START_WITH_CONTENT, 0);
+   CHECK(row != (size_t)-1,
+         "session menu: Start Session with Content missing in playlist actions");
+   if (row != (size_t)-1)
+   {
+      session_menu_read_row(row, NULL, 0, sub_buf, sub_buf_len);
+      CHECK(string_is_equal(sub_buf,
+               msg_hash_to_str(MENU_ENUM_SUBLABEL_SESSION_START_WITH_CONTENT)),
+            "session menu: Start Session with Content sublabel \"%s\"", sub_buf);
+      session_menu_press(row, MENU_ACTION_OK, true);
+   }
+   CHECK(string_is_equal(session_menu_top_label(), MENU_ENUM_LABEL_DEFERRED_SESSION_SETUP_STR)
+         && string_is_equal(menu_session_setup_get_rom(0), sub_rom)
+         && menu_session_setup_count() == 1
+         && menu_session_setup_get_core_path()[0] == '\0',
+         "session menu: playlist DETECT seed failed (top=\"%s\", rom=\"%s\", core=\"%s\")",
+         session_menu_top_label(), menu_session_setup_get_rom(0),
+         menu_session_setup_get_core_path());
+
+   memset(&upd, 0, sizeof(upd));
+   upd.core_path = nohw_core;
+   upd.core_name = (char*)"Harness NoHW";
+   playlist_update(playlist_get_cached(), 0, &upd);
+   menu_session_setup_set_core(NULL, NULL);
+   menu_session_setup_clear_roms();
+   menu_state_get_ptr()->driver_data->rpl_entry_selection_ptr = 0;
+   session_menu_open(DISPLAYLIST_HORIZONTAL_CONTENT_ACTIONS,
+         MENU_ENUM_LABEL_DEFERRED_RPL_ENTRY_ACTIONS_STR,
+         MENU_ENUM_LABEL_DEFERRED_RPL_ENTRY_ACTIONS, "Sub Game");
+   row = session_menu_find_enum(MENU_ENUM_LABEL_SESSION_START_WITH_CONTENT, 0);
+   if (row != (size_t)-1)
+      session_menu_press(row, MENU_ACTION_OK, true);
+   CHECK(string_is_equal(session_menu_top_label(), MENU_ENUM_LABEL_DEFERRED_SESSION_SETUP_STR)
+         && string_is_equal(menu_session_setup_get_rom(0), sub_rom)
+         && string_is_equal(menu_session_setup_get_core_path(), nohw_core),
+         "session menu: playlist explicit core seed failed (core=\"%s\")",
+         menu_session_setup_get_core_path());
+
+   /* With Core A staged and no core loaded, a DETECT entry must clear
+    * the stale core rather than keeping Core A. */
+   CHECK(path_is_empty(RARCH_PATH_CORE),
+         "session menu: expected no loaded core for stale-core playlist probe");
+   memset(&upd, 0, sizeof(upd));
+   upd.core_path = (char*)FILE_PATH_DETECT;
+   upd.core_name = (char*)FILE_PATH_DETECT;
+   playlist_update(playlist_get_cached(), 0, &upd);
+   menu_session_setup_set_core(nohw_core, NULL);
+   CHECK(string_is_equal(menu_session_setup_get_core_path(), nohw_core),
+         "session menu: pre-staging Core A failed");
+   menu_state_get_ptr()->driver_data->rpl_entry_selection_ptr = 0;
+   session_menu_open(DISPLAYLIST_HORIZONTAL_CONTENT_ACTIONS,
+         MENU_ENUM_LABEL_DEFERRED_RPL_ENTRY_ACTIONS_STR,
+         MENU_ENUM_LABEL_DEFERRED_RPL_ENTRY_ACTIONS, "Sub Game");
+   row = session_menu_find_enum(MENU_ENUM_LABEL_SESSION_START_WITH_CONTENT, 0);
+   if (row != (size_t)-1)
+      session_menu_press(row, MENU_ACTION_OK, true);
+   CHECK(menu_session_setup_get_core_path()[0] == '\0'
+         && menu_session_setup_get_core_name()[0] == '\0',
+         "session menu: DETECT playlist entry left stale core \"%s\"",
+         menu_session_setup_get_core_path());
+
+   CHECK(path_is_valid(outside_core) && !core_info_find(outside_core, &core_info),
+         "session menu: explicit out-of-directory fixture is missing or indexed");
+   memset(&upd, 0, sizeof(upd));
+   upd.core_path = outside_core;
+   upd.core_name = (char*)"External Harness Core";
+   playlist_update(playlist_get_cached(), 0, &upd);
+   session_menu_open(DISPLAYLIST_HORIZONTAL_CONTENT_ACTIONS,
+         MENU_ENUM_LABEL_DEFERRED_RPL_ENTRY_ACTIONS_STR,
+         MENU_ENUM_LABEL_DEFERRED_RPL_ENTRY_ACTIONS, "Sub Game");
+   session_menu_check_external_core(outside_core, !task_queue_is_threaded());
+   CHECK(string_is_equal(menu_session_setup_get_rom(0), sub_rom),
+         "session menu: external playlist did not seed the first ROM");
+
+   /* The same explicit entry works on the ordinary playlist Run path. */
+   session_menu_open(DISPLAYLIST_HORIZONTAL_CONTENT_ACTIONS,
+         MENU_ENUM_LABEL_DEFERRED_RPL_ENTRY_ACTIONS_STR,
+         MENU_ENUM_LABEL_DEFERRED_RPL_ENTRY_ACTIONS, "Sub Game");
+   row = session_menu_find_enum(MENU_ENUM_LABEL_RUN, 0);
+   session_menu_press(row, MENU_ACTION_OK, false);
+   pump(LOAD_FRAMES);
+   CHECK(row != (size_t)-1 && core_is_up() && runloop_is_inited()
+         && runloop_state_get_ptr()->current_core_type == CORE_TYPE_PLAIN
+         && string_is_equal(path_basename(path_get(RARCH_PATH_CORE)), path_basename(outside_core))
+         && string_is_equal(path_get(RARCH_PATH_CONTENT), sub_rom),
+         "session menu: ordinary Run could not start the external playlist core");
+   command_event(CMD_EVENT_UNLOAD_CORE, NULL);
+   pump(LOAD_FRAMES);
+
+   snprintf(same_name, sizeof(same_name), "%s/%s", harness_dir, path_basename(nohw_core));
+   CHECK(session_menu_copy_file(same_name, outside_core),
+         "session menu: same-name external core fixture failed");
+   upd.core_path = same_name;
+   playlist_update(playlist_get_cached(), 0, &upd);
+   open_menu();
+   session_menu_open(DISPLAYLIST_HORIZONTAL_CONTENT_ACTIONS,
+         MENU_ENUM_LABEL_DEFERRED_RPL_ENTRY_ACTIONS_STR,
+         MENU_ENUM_LABEL_DEFERRED_RPL_ENTRY_ACTIONS, "Sub Game");
+   session_menu_check_external_core(same_name, !task_queue_is_threaded());
+
+   snprintf(sub_buf, sub_buf_len, "%s/missing/%s",
+         harness_dir, path_basename(nohw_core));
+   CHECK(menu_session_setup_seed_from_playlist(sub_rom, sub_buf),
+         "session menu: could not seed the missing explicit core fixture");
+   pump(LOAD_FRAMES);
+   CHECK(!*menu_session_setup_get_core_path(),
+         "session menu: missing explicit core was replaced by an installed namesake");
+   session_menu_pending_core_rows(sub_rom, outside_core, true);
+   session_menu_pending_core_rows(sub_rom, sub_buf, false);
+   menu_session_setup_set_rom(0, sub_rom);
+   menu_session_setup_set_rom(1, sub_rom);
+   session_menu_open(DISPLAYLIST_SESSION_SETUP, MENU_ENUM_LABEL_DEFERRED_SESSION_SETUP_STR,
+         MENU_ENUM_LABEL_DEFERRED_SESSION_SETUP, "Start Session");
+   row = session_menu_find_enum(MENU_ENUM_LABEL_SESSION_START, 0);
+   CHECK(menu_session_setup_seed_from_playlist(sub_rom, sub_buf),
+         "session menu: could not seed the stale completion fixture");
+   CHECK(row != (size_t)-1 && menu_session_setup_set_rom(1, sub_rom),
+         "session menu: could not stage the Start-before-check fixture");
+   session_menu_press(row, MENU_ACTION_OK, false);
+   CHECK(!task_content_load_pending(),
+         "session menu: Start queued a launch with an unverified playlist core");
+   if (task_content_load_pending())
+      task_content_cancel_session_load(CONTENT_SESSION_CANCEL_CLOSE);
+   menu_session_setup_set_core(nohw_core, NULL);
+   pump(LOAD_FRAMES);
+   CHECK(!menu_session_setup_core_check_pending()
+         && string_is_equal(menu_session_setup_get_core_path(), nohw_core),
+         "session menu: checking a missing core overwrote a newer selection");
+
+   {
+      bool probe = !task_queue_is_threaded();
+      unsigned reset;
+      for (reset = 0; reset < 2; reset++)
+      {
+         if (probe)
+            session_menu_probe_core_stat(sub_buf);
+         CHECK(menu_session_setup_seed_from_playlist(sub_rom, sub_buf)
+               && menu_session_setup_core_check_pending(),
+               "session menu: superseded core check was not queued");
+         if (reset)
+            menu_session_setup_deinit();
+         CHECK(menu_session_setup_seed_from_playlist(sub_rom, outside_core)
+               && menu_session_setup_core_check_pending(),
+               "session menu: replacement core check was not queued");
+         pump(LOAD_FRAMES);
+         CHECK(!menu_session_setup_core_check_pending()
+               && string_is_equal(menu_session_setup_get_core_path(), outside_core),
+               "session menu: obsolete core check disturbed its replacement (reset=%u)", reset);
+         if (probe)
+         {
+            session_menu_probe_core_stat(NULL);
+            CHECK(!session_menu_core_stats,
+                  "session menu: obsolete core check ran its stat (reset=%u)", reset);
+         }
+      }
+   }
+
+   {
+      struct retro_vfs_interface iface = {0};
+      struct retro_vfs_interface_info vfs = {0};
+      iface.stat_64 = session_menu_unexpected_core_stat;
+      vfs.required_interface_version = 4;
+      vfs.iface = &iface;
+      path_vfs_init(&vfs);
+      CHECK(menu_session_setup_seed_from_playlist(sub_rom, "smb://server/cores/remote.so")
+            && !*menu_session_setup_get_core_path(),
+            "session menu: seeded an unverified SMB core");
+      vfs.iface = NULL;
+      path_vfs_init(&vfs);
+   }
+
+   playlist_free_cached();
+}
+
+static void session_menu_load_core_overlap(const char *cores_dir,
+      const char *session_core, const char *other_core,
+      const char *first_rom, const char *second_rom)
+{
+   const char *roms[2];
+   unsigned phase;
+
+   roms[0] = first_rom;
+   roms[1] = second_rom;
+   for (phase = 0; phase < 2; phase++)
+   {
+      struct session_load_result result = {0};
+      char old_path[768], old_last[768];
+      enum rarch_core_type old_type;
+      size_t row;
+      unsigned i;
+
+      open_menu();
+      session_menu_open(DISPLAYLIST_CORES, MENU_ENUM_LABEL_CORE_LIST_STR,
+            MENU_ENUM_LABEL_CORE_LIST, cores_dir);
+      row = session_menu_find_path(path_basename(other_core), FILE_TYPE_CORE);
+      CHECK(row != (size_t)-1, "session Load Core: alternate core row missing");
+      if (row == (size_t)-1)
+         return;
+      CHECK(task_push_load_session_with_core(session_core, roms, 2, NULL,
+                session_load_reply, &result),
+            "session Load Core: validation was not queued");
+      if (phase)
+         for (i = 0; i < LOAD_FRAMES && !runloop_is_content_switching()
+               && !result.calls; i++)
+         {
+            task_queue_check();
+            if (task_queue_is_threaded())
+               retro_sleep(1);
+         }
+      CHECK(task_content_load_pending() && !result.calls
+            && runloop_is_content_switching() == (phase != 0)
+            && (!phase || string_is_equal(path_get(RARCH_PATH_CORE), session_core)),
+            "session Load Core: did not reach phase %u", phase);
+      strlcpy(old_path, path_get(RARCH_PATH_CORE), sizeof(old_path));
+      strlcpy(old_last, path_get(RARCH_PATH_CORE_LAST), sizeof(old_last));
+      old_type = runloop_state_get_ptr()->current_core_type;
+      session_menu_press(row, MENU_ACTION_OK, false);
+      CHECK(string_is_equal(session_menu_top_label(), MENU_ENUM_LABEL_CORE_LIST_STR)
+            && string_is_equal(old_path, path_get(RARCH_PATH_CORE))
+            && string_is_equal(old_last, path_get(RARCH_PATH_CORE_LAST))
+            && runloop_state_get_ptr()->current_core_type == old_type,
+            "session Load Core: alternate selection changed the picker or core in phase %u",
+            phase);
+      CHECK(session_wait_up(600) && result.calls == 1 && !result.error
+            && string_is_equal(path_get(RARCH_PATH_CORE), session_core),
+            "session Load Core: selected session core did not start in phase %u", phase);
+      command_event(CMD_EVENT_UNLOAD_CORE, NULL);
+      pump(LOAD_FRAMES);
+   }
+
+   open_menu();
+   session_menu_open(DISPLAYLIST_CORES, MENU_ENUM_LABEL_CORE_LIST_STR,
+         MENU_ENUM_LABEL_CORE_LIST, cores_dir);
+   session_menu_press(session_menu_find_path(path_basename(other_core),
+            FILE_TYPE_CORE), MENU_ACTION_OK, false);
+   CHECK(string_is_equal(path_get(RARCH_PATH_CORE), other_core)
+         && string_is_equal(path_get(RARCH_PATH_CORE_LAST), other_core)
+         && !string_is_equal(session_menu_top_label(), MENU_ENUM_LABEL_CORE_LIST_STR),
+         "session Load Core: alternate core was not selected after retirement");
+   command_event(CMD_EVENT_UNLOAD_CORE, NULL);
+   pump(LOAD_FRAMES);
+}
+
+static void lane_session_menu_flow(void)
+{
+   settings_t *settings = config_get_ptr();
+   struct session_menu_paths
+   {
+      char nohw[512];
+      char cores_dir[512];
+      char nohw_core[640];
+      char other_core[640];
+      char bad_core[640];
+      char info_file[768];
+      char other_info[768];
+      char sess_dir[512];
+      char sub_dir[640];
+#ifdef HAVE_COMPRESSION
+      char zip_path[768];
+      char media_zip[768];
+      char long_member[NAME_MAX_LENGTH + 32];
+#else
+      char rom1_path[768];
+      char rom2_path[768];
+#endif
+      char sub_rom[768];
+      char fail_rom[768];
+      char replaced_rom[800];
+      char moved_rom[800];
+      char sub_img[768];
+      char lpl_path[768];
+      char title_buf[128];
+      char val_buf[256];
+      char sub_buf[512];
+   } *p = (struct session_menu_paths*)calloc(1, sizeof(*p));
+   char *saved_content_dir = NULL;
+   char *saved_lib_dir     = NULL;
+   bool saved_filter_ext   = settings->bools.menu_navigation_browser_filter_supported_extensions_enable;
+   bool saved_img_view     = settings->bools.multimedia_builtin_imageviewer_enable;
+   bool saved_media_play   = settings->bools.multimedia_builtin_mediaplayer_enable;
+   bool saved_info_cache   = settings->bools.core_info_cache_enable;
+   bool cache_supported    = false;
+   bool rom1_sub_ok        = false;
+   bool sess_rom0_ok       = false;
+   unsigned had            = failures;
+   unsigned wait_i;
+   size_t row, r_core, r_sub, r_sub_rom, r_start, r_clear;
+#ifdef HAVE_COMPRESSION
+   size_t r_zip, r_open, r_load, r_rom1;
+   int (*detect_ok)(const char *, const char *, unsigned, size_t, size_t) = NULL;
+#else
+   size_t r_rom1, r_rom2;
+#endif
+   FILE *f;
+
+   CHECK(p != NULL, "session menu: out of memory");
+   if (!p)
+      return;
+
+   harness_sibling(p->nohw, sizeof(p->nohw), "harness_core_nohw.so");
+   saved_content_dir = strdup(settings->paths.directory_menu_content);
+   saved_lib_dir     = strdup(settings->paths.directory_libretro);
+
+   snprintf(p->cores_dir, sizeof(p->cores_dir), "%s/sess_cores", harness_dir);
+   snprintf(p->nohw_core, sizeof(p->nohw_core), "%s/sessnohw_libretro.so", p->cores_dir);
+   snprintf(p->other_core, sizeof(p->other_core), "%s/sessother_libretro.so", p->cores_dir);
+   snprintf(p->bad_core, sizeof(p->bad_core), "%s/sessbad_libretro.so", p->cores_dir);
+   snprintf(p->info_file, sizeof(p->info_file), "%s/sessnohw_libretro.info", harness_dir);
+   snprintf(p->other_info, sizeof(p->other_info), "%s/sessother_libretro.info", harness_dir);
+   snprintf(p->sess_dir, sizeof(p->sess_dir), "%s/sess_menu_flow", harness_dir);
+   snprintf(p->sub_dir, sizeof(p->sub_dir), "%s/sub", p->sess_dir);
+#ifdef HAVE_COMPRESSION
+   snprintf(p->zip_path, sizeof(p->zip_path), "%s/session_roms.zip", p->sess_dir);
+   snprintf(p->media_zip, sizeof(p->media_zip), "%s/media.zip", p->sess_dir);
+#else
+   snprintf(p->rom1_path, sizeof(p->rom1_path), "%s/rom1.bin", p->sess_dir);
+   snprintf(p->rom2_path, sizeof(p->rom2_path), "%s/rom2.bin", p->sess_dir);
+#endif
+   snprintf(p->sub_rom, sizeof(p->sub_rom), "%s/sub_game.bin", p->sub_dir);
+   snprintf(p->fail_rom, sizeof(p->fail_rom), "%s/fail_rom.bin", p->sess_dir);
+   snprintf(p->sub_img, sizeof(p->sub_img), "%s/ignored.png", p->sub_dir);
+   snprintf(p->lpl_path, sizeof(p->lpl_path), "%s/playlists/session_menu.lpl", harness_dir);
+
+   CHECK(path_mkdir(p->cores_dir) && path_mkdir(p->sess_dir) && path_mkdir(p->sub_dir),
+         "session menu: could not create temp dirs");
+   CHECK(session_menu_copy_file(p->nohw_core, p->nohw)
+         && session_menu_copy_file(p->other_core, core_path),
+         "session menu: could not stage temp core copies");
+   if ((f = fopen(p->sub_rom, "wb")))
+   {
+      fputs("SUBROM", f);
+      fclose(f);
+   }
+   if ((f = fopen(p->fail_rom, "wb")))
+   {
+      fputs("FAILROM", f);
+      fclose(f);
+   }
+   if ((f = fopen(p->bad_core, "wb")))
+   {
+      fputs("not a shared library", f);
+      fclose(f);
+   }
+   if ((f = fopen(p->sub_img, "wb")))
+   {
+      fputs("NOTAROM", f);
+      fclose(f);
+   }
+#ifdef HAVE_COMPRESSION
+   memset(p->long_member, 'n', NAME_MAX_LENGTH - 5);
+   memcpy(p->long_member + NAME_MAX_LENGTH - 5,
+         ".bin/nested.bin", sizeof(".bin/nested.bin"));
+   {
+      char prefix[NAME_MAX_LENGTH];
+      memcpy(prefix, p->long_member, sizeof(prefix) - 1);
+      prefix[sizeof(prefix) - 1] = '\0';
+      CHECK(zip_write_stored_two(p->zip_path, "rom1.bin", "ROM1", "rom2.bin", "ROM2") > 0
+            && zip_write_stored_two(p->media_zip, prefix, "PREFIX",
+               p->long_member, "NESTED") > 0,
+         "session menu: could not write 2-entry zip");
+   }
+#else
+   if ((f = fopen(p->rom1_path, "wb")))
+   {
+      fputs("ROM1", f);
+      fclose(f);
+   }
+   if ((f = fopen(p->rom2_path, "wb")))
+   {
+      fputs("ROM2", f);
+      fclose(f);
+   }
+#endif
+
+   if ((f = fopen(p->info_file, "wb")))
+   {
+      fputs("display_name = \"Harness NoHW\"\ncorename = \"Harness NoHW\"\nsupported_extensions = \"bin\"\n", f);
+      fclose(f);
+   }
+   if ((f = fopen(p->other_info, "wb")))
+   {
+      fputs("display_name = \"Harness Other\"\ncorename = \"Harness Other\"\nsupported_extensions = \"smc\"\n", f);
+      fclose(f);
+   }
+   configuration_set_string(settings, settings->paths.directory_libretro, p->cores_dir);
+   configuration_set_bool(settings, settings->bools.core_info_cache_enable, false);
+   core_info_deinit_list();
+   CHECK(core_info_init_list(harness_dir, p->cores_dir, "so|dll", false, false, &cache_supported),
+         "session menu: core_info_init_list failed");
+
+   configuration_set_string(settings, settings->paths.directory_menu_content, p->sess_dir);
+   configuration_set_bool(settings,
+         settings->bools.menu_navigation_browser_filter_supported_extensions_enable, true);
+   configuration_set_bool(settings,
+         settings->bools.multimedia_builtin_imageviewer_enable, true);
+
+   /* 1. Empty RARCH_PATH_CORE + .zip archive picking. */
+   command_event(CMD_EVENT_UNLOAD_CORE, NULL);
+   pump(LOAD_FRAMES);
+   path_clear(RARCH_PATH_CORE);
+   open_menu();
+   CHECK(path_is_empty(RARCH_PATH_CORE),
+         "session menu: RARCH_PATH_CORE not empty after unload");
+   menu_session_setup_clear_roms();
+   menu_session_setup_set_core(NULL, NULL);
+   filebrowser_clear_type();
+
+#ifdef HAVE_COMPRESSION
+   /* Reference handler bound by normal Browse Archive when RARCH_PATH_CORE is empty. */
+   detect_ok = session_menu_detect_carchive_ok();
+   CHECK(detect_ok != NULL,
+         "session menu: missing detect-core carchive reference handler");
+#endif
+
+   CHECK(session_menu_open(DISPLAYLIST_MAIN_MENU, MENU_ENUM_LABEL_MAIN_MENU_STR,
+            MENU_ENUM_LABEL_MAIN_MENU, "Main Menu") > 0,
+         "session menu: Main Menu failed to open");
+   row = session_menu_find_enum(MENU_ENUM_LABEL_SESSION_SETUP, 0);
+   CHECK(row != (size_t)-1, "session menu: Start Session missing from Main Menu");
+   if (row != (size_t)-1)
+      session_menu_press(row, MENU_ACTION_OK, true);
+   CHECK(string_is_equal(session_menu_top_label(), MENU_ENUM_LABEL_DEFERRED_SESSION_SETUP_STR),
+         "session menu: stack top is \"%s\", expected deferred_session_setup",
+         session_menu_top_label());
+   menu_entries_get_title(p->title_buf, sizeof(p->title_buf));
+   CHECK(string_is_equal(p->title_buf, msg_hash_to_str(MENU_ENUM_LABEL_VALUE_SESSION_SETUP)),
+         "session menu: setup title \"%s\" mismatch", p->title_buf);
+
+   row = session_menu_find_enum(MENU_ENUM_LABEL_SESSION_CORE, MENU_SETTINGS_SESSION_CORE);
+   CHECK(row != (size_t)-1, "session menu: Core row missing");
+   if (row != (size_t)-1)
+   {
+      session_menu_read_row(row, p->val_buf, sizeof(p->val_buf), p->sub_buf, sizeof(p->sub_buf));
+      CHECK(string_is_equal(p->val_buf, msg_hash_to_str(MENU_ENUM_LABEL_VALUE_SESSION_NOT_SELECTED)),
+            "session menu: unselected Core value \"%s\"", p->val_buf);
+   }
+
+#ifdef HAVE_COMPRESSION
+   /* Console 1 -> Browse Archive -> rom1.bin (FILE_TYPE_IN_CARCHIVE). */
+   row = session_menu_find_enum(MENU_ENUM_LABEL_SESSION_ADD_ROM,
+         MENU_SETTINGS_SESSION_SLOT_BASE);
+   CHECK(row != (size_t)-1, "session menu: Console 1 row missing");
+   session_menu_press(row, MENU_ACTION_OK, true);
+   CHECK(filebrowser_get_type() == FILEBROWSER_SELECT_FILE_SESSION
+         && menu_session_setup_get_active_slot() == 0,
+         "session menu: Console 1 did not enter FILEBROWSER_SELECT_FILE_SESSION");
+
+   r_zip = session_menu_find_path("session_roms.zip", FILE_TYPE_CARCHIVE);
+   CHECK(r_zip != (size_t)-1, "session menu: session_roms.zip not listed");
+   if (r_zip != (size_t)-1)
+   {
+      session_menu_press(r_zip, MENU_ACTION_OK, true);
+      r_open = session_menu_find_enum(MENU_ENUM_LABEL_OPEN_ARCHIVE, 0);
+      CHECK(r_open != (size_t)-1, "session menu: Open Archive entry missing");
+      if (r_open != (size_t)-1)
+      {
+         session_menu_press(r_open, MENU_ACTION_OK, true);
+         r_rom1 = session_menu_find_path("rom1.bin", FILE_TYPE_IN_CARCHIVE);
+         CHECK(r_rom1 != (size_t)-1, "session menu: rom1.bin not listed in archive");
+         if (r_rom1 != (size_t)-1)
+         {
+            file_list_t *buf = session_menu_selection_buf();
+            menu_file_list_cbs_t *cbs = buf
+               ? (menu_file_list_cbs_t*)buf->list[r_rom1].actiondata : NULL;
+            CHECK(cbs && cbs->action_ok && cbs->action_ok != detect_ok,
+                  "session menu: FILE_TYPE_IN_CARCHIVE bound detect-core handler!");
+            session_menu_press(r_rom1, MENU_ACTION_OK, true);
+         }
+      }
+   }
+   CHECK(session_menu_ends_with(menu_session_setup_get_rom(0), "session_roms.zip#rom1.bin"),
+         "session menu: Console 1 got \"%s\", expected #rom1.bin",
+         menu_session_setup_get_rom(0));
+   CHECK(filebrowser_get_type() == FILEBROWSER_NONE,
+         "session menu: filebrowser_type leaked after archive member pick (%d)",
+         (int)filebrowser_get_type());
+   CHECK(path_is_empty(RARCH_PATH_CORE),
+         "session menu: archive member pick touched RARCH_PATH_CORE");
+   CHECK(string_is_equal(session_menu_top_label(), MENU_ENUM_LABEL_DEFERRED_SESSION_SETUP_STR),
+         "session menu: did not flush back to setup after archive member pick");
+
+   row = session_menu_find_enum(MENU_ENUM_LABEL_SESSION_ADD_ROM,
+         MENU_SETTINGS_SESSION_SLOT_BASE);
+   if (row != (size_t)-1)
+      session_menu_press(row, MENU_ACTION_OK, true);
+   r_zip = session_menu_find_path("session_roms.zip", FILE_TYPE_CARCHIVE);
+   if (r_zip != (size_t)-1)
+      session_menu_press(r_zip, MENU_ACTION_OK, true);
+   r_open = session_menu_find_enum(MENU_ENUM_LABEL_OPEN_ARCHIVE, 0);
+   if (r_open != (size_t)-1)
+      session_menu_press(r_open, MENU_ACTION_OK, true);
+   r_rom1 = session_menu_find_path("rom1.bin", FILE_TYPE_IN_CARCHIVE);
+   CHECK(r_rom1 != (size_t)-1, "session archive: could not reopen the member picker");
+   if (r_rom1 != (size_t)-1)
+   {
+      session_menu_check_archive_path_limits(r_rom1);
+      {
+         char staged[800];
+         snprintf(staged, sizeof(staged), "%s#rom1.bin", p->zip_path);
+         menu_session_setup_set_rom(0, staged);
+      }
+      session_menu_wait_idle();
+      pump(2);
+   }
+
+   /* Console 2 -> Load Archive (action_ok_load_archive) with empty RARCH_PATH_CORE. */
+   row = session_menu_find_enum(MENU_ENUM_LABEL_SESSION_ADD_ROM,
+         MENU_SETTINGS_SESSION_SLOT_BASE + 1);
+   CHECK(row != (size_t)-1, "session menu: Console 2 row missing");
+   session_menu_press(row, MENU_ACTION_OK, true);
+   CHECK(filebrowser_get_type() == FILEBROWSER_SELECT_FILE_SESSION
+         && menu_session_setup_get_active_slot() == 1,
+         "session menu: Console 2 did not enter session filebrowser");
+   r_zip = session_menu_find_path("session_roms.zip", FILE_TYPE_CARCHIVE);
+   CHECK(r_zip != (size_t)-1, "session menu: session_roms.zip missing for Console 2");
+   if (r_zip != (size_t)-1)
+   {
+      session_menu_press(r_zip, MENU_ACTION_OK, true);
+      r_load = session_menu_find_enum(MENU_ENUM_LABEL_LOAD_ARCHIVE, 0);
+      CHECK(r_load != (size_t)-1, "session menu: Load Archive entry missing");
+      if (r_load != (size_t)-1)
+         session_menu_press(r_load, MENU_ACTION_OK, true);
+   }
+   CHECK(string_is_equal(menu_session_setup_get_rom(1), p->zip_path),
+         "session menu: Console 2 Load Archive got \"%s\", expected \"%s\"",
+         menu_session_setup_get_rom(1), p->zip_path);
+   CHECK(filebrowser_get_type() == FILEBROWSER_NONE,
+         "session menu: filebrowser_type leaked after Load Archive");
+   CHECK(path_is_empty(RARCH_PATH_CORE),
+         "session menu: Load Archive touched RARCH_PATH_CORE");
+   CHECK(string_is_equal(session_menu_top_label(), MENU_ENUM_LABEL_DEFERRED_SESSION_SETUP_STR),
+         "session menu: did not flush back to setup after Load Archive");
+
+   row = session_menu_find_enum(MENU_ENUM_LABEL_SESSION_ADD_ROM,
+         MENU_SETTINGS_SESSION_SLOT_BASE + 1);
+   session_menu_press(row, MENU_ACTION_OK, true);
+   r_zip = session_menu_find_path("session_roms.zip", FILE_TYPE_CARCHIVE);
+   if (r_zip != (size_t)-1)
+      session_menu_press(r_zip, MENU_ACTION_OK, true);
+   r_load = session_menu_find_enum(MENU_ENUM_LABEL_LOAD_ARCHIVE, 0);
+   CHECK(r_load != (size_t)-1, "session picker limit: could not reopen Load Archive");
+   if (r_load != (size_t)-1)
+      session_menu_check_file_path_limits(r_load, true);
+   menu_session_setup_set_rom(1, p->zip_path);
+   session_menu_wait_idle();
+   pump(2);
+
+   row = session_menu_find_enum(MENU_ENUM_LABEL_SESSION_ADD_ROM,
+         MENU_SETTINGS_SESSION_SLOT_BASE + 1);
+   session_menu_press(row, MENU_ACTION_OK, true);
+   r_zip = session_menu_find_path("media.zip", FILE_TYPE_CARCHIVE);
+   session_menu_press(r_zip, MENU_ACTION_OK, true);
+   r_open = session_menu_find_enum(MENU_ENUM_LABEL_OPEN_ARCHIVE, 0);
+   session_menu_press(r_open, MENU_ACTION_OK, true);
+   r_rom1 = session_menu_find_path(p->long_member, FILE_TYPE_IN_CARCHIVE);
+   CHECK(r_rom1 != (size_t)-1, "session archive: full nested member missing from picker");
+   if (r_rom1 != (size_t)-1)
+   {
+      session_menu_press(r_rom1, MENU_ACTION_OK, true);
+      CHECK(session_menu_ends_with(menu_session_setup_get_rom(1), p->long_member),
+            "session archive: dispatch selected the wrong member: %s",
+            menu_session_setup_get_rom(1));
+   }
+   menu_session_setup_set_rom(1, p->zip_path);
+#else
+   /* Without compression, pick plain rom1.bin and rom2.bin interactively. */
+   row = session_menu_find_enum(MENU_ENUM_LABEL_SESSION_ADD_ROM,
+         MENU_SETTINGS_SESSION_SLOT_BASE);
+   CHECK(row != (size_t)-1, "session menu: Console 1 row missing");
+   session_menu_press(row, MENU_ACTION_OK, true);
+   CHECK(filebrowser_get_type() == FILEBROWSER_SELECT_FILE_SESSION
+         && menu_session_setup_get_active_slot() == 0,
+         "session menu: Console 1 did not enter FILEBROWSER_SELECT_FILE_SESSION");
+   r_rom1 = session_menu_find_path("rom1.bin", FILE_TYPE_PLAIN);
+   CHECK(r_rom1 != (size_t)-1, "session menu: rom1.bin not listed");
+   if (r_rom1 != (size_t)-1)
+      session_menu_press(r_rom1, MENU_ACTION_OK, true);
+   CHECK(string_is_equal(menu_session_setup_get_rom(0), p->rom1_path),
+         "session menu: Console 1 got \"%s\", expected \"%s\"",
+         menu_session_setup_get_rom(0), p->rom1_path);
+   CHECK(filebrowser_get_type() == FILEBROWSER_NONE,
+         "session menu: filebrowser_type leaked after plain pick (%d)",
+         (int)filebrowser_get_type());
+   CHECK(path_is_empty(RARCH_PATH_CORE),
+         "session menu: plain pick touched RARCH_PATH_CORE");
+   CHECK(string_is_equal(session_menu_top_label(), MENU_ENUM_LABEL_DEFERRED_SESSION_SETUP_STR),
+         "session menu: did not flush back to setup after plain pick");
+
+   row = session_menu_find_enum(MENU_ENUM_LABEL_SESSION_ADD_ROM,
+         MENU_SETTINGS_SESSION_SLOT_BASE + 1);
+   CHECK(row != (size_t)-1, "session menu: Console 2 row missing");
+   session_menu_press(row, MENU_ACTION_OK, true);
+   CHECK(filebrowser_get_type() == FILEBROWSER_SELECT_FILE_SESSION
+         && menu_session_setup_get_active_slot() == 1,
+         "session menu: Console 2 did not enter session filebrowser");
+   r_rom2 = session_menu_find_path("rom2.bin", FILE_TYPE_PLAIN);
+   CHECK(r_rom2 != (size_t)-1, "session menu: rom2.bin not listed");
+   if (r_rom2 != (size_t)-1)
+      session_menu_press(r_rom2, MENU_ACTION_OK, true);
+   CHECK(string_is_equal(menu_session_setup_get_rom(1), p->rom2_path),
+         "session menu: Console 2 got \"%s\", expected \"%s\"",
+         menu_session_setup_get_rom(1), p->rom2_path);
+   CHECK(filebrowser_get_type() == FILEBROWSER_NONE,
+         "session menu: filebrowser_type leaked after Console 2 pick");
+   CHECK(path_is_empty(RARCH_PATH_CORE),
+         "session menu: Console 2 pick touched RARCH_PATH_CORE");
+   CHECK(string_is_equal(session_menu_top_label(), MENU_ENUM_LABEL_DEFERRED_SESSION_SETUP_STR),
+         "session menu: did not flush back to setup after Console 2 pick");
+#endif
+
+   /* Start Session sublabel + refusal when core is empty (2 ROMs staged). */
+   r_start = session_menu_find_enum(MENU_ENUM_LABEL_SESSION_START,
+         MENU_SETTINGS_SESSION_START);
+   CHECK(r_start != (size_t)-1, "session menu: Start Session missing with 2 ROMs");
+   if (r_start != (size_t)-1)
+   {
+      session_menu_read_row(r_start, NULL, 0, p->sub_buf, sizeof(p->sub_buf));
+      CHECK(string_is_equal(p->sub_buf,
+               msg_hash_to_str(MENU_ENUM_SUBLABEL_SESSION_START_NO_CORE)),
+            "session menu: Start Session no-core sublabel \"%s\"", p->sub_buf);
+      session_menu_press(r_start, MENU_ACTION_OK, true);
+      CHECK(!runloop_is_content_switching() && core_session_pending() == 0
+            && menu_session_setup_count() == 2,
+            "session menu: Start Session with empty core started or cleared ROMs");
+   }
+
+   /* 2. Cancel leak check: 1-level & 2-level cancel. */
+   row = session_menu_find_enum(MENU_ENUM_LABEL_SESSION_ADD_ROM,
+         MENU_SETTINGS_SESSION_SLOT_BASE + 2);
+   CHECK(row != (size_t)-1, "session menu: Console 3 row missing");
+   session_menu_press(row, MENU_ACTION_OK, true);
+   CHECK(filebrowser_get_type() == FILEBROWSER_SELECT_FILE_SESSION,
+         "session menu: Console 3 did not set FILEBROWSER_SELECT_FILE_SESSION");
+   session_menu_press(0, MENU_ACTION_CANCEL, true);
+   CHECK(string_is_equal(session_menu_top_label(), MENU_ENUM_LABEL_DEFERRED_SESSION_SETUP_STR)
+         && filebrowser_get_type() == FILEBROWSER_NONE,
+         "session menu: cancel from filebrowser leaked type %d (top \"%s\")",
+         (int)filebrowser_get_type(), session_menu_top_label());
+
+#ifdef HAVE_COMPRESSION
+   session_menu_press(row, MENU_ACTION_OK, true);
+   r_zip = session_menu_find_path("session_roms.zip", FILE_TYPE_CARCHIVE);
+   if (r_zip != (size_t)-1)
+   {
+      session_menu_press(r_zip, MENU_ACTION_OK, true);
+      session_menu_press(0, MENU_ACTION_CANCEL, true);
+      CHECK(filebrowser_get_type() == FILEBROWSER_SELECT_FILE_SESSION,
+            "session menu: cancel from archive action cleared session browser early");
+   }
+   session_menu_press(0, MENU_ACTION_CANCEL, true);
+   CHECK(filebrowser_get_type() == FILEBROWSER_NONE
+         && string_is_equal(session_menu_top_label(), MENU_ENUM_LABEL_DEFERRED_SESSION_SETUP_STR),
+         "session menu: 2-level cancel leaked type %d",
+         (int)filebrowser_get_type());
+#endif
+
+   /* 3. Core picker, extension filtering, Start-to-clear, value/sublabel, launch. */
+   row = session_menu_find_enum(MENU_ENUM_LABEL_SESSION_CORE, MENU_SETTINGS_SESSION_CORE);
+   session_menu_press(row, MENU_ACTION_OK, true);
+   CHECK(string_is_equal(session_menu_top_label(), MENU_ENUM_LABEL_DEFERRED_SESSION_CORE_LIST_STR),
+         "session menu: core picker top is \"%s\"", session_menu_top_label());
+   menu_entries_get_title(p->title_buf, sizeof(p->title_buf));
+   CHECK(string_is_equal(p->title_buf, msg_hash_to_str(MENU_ENUM_LABEL_VALUE_SESSION_CORE)),
+         "session menu: core picker title \"%s\"", p->title_buf);
+   r_core = session_menu_find_path("sessnohw_libretro", FILE_TYPE_CORE);
+   if (r_core != (size_t)-1)
+   {
+      char long_core[NAME_MAX_LENGTH + 64];
+      memset(long_core, 'c', NAME_MAX_LENGTH);
+#ifdef _WIN32
+      memcpy(long_core, "C:\\", 3);
+#else
+      long_core[0] = '/';
+#endif
+      memcpy(long_core + NAME_MAX_LENGTH, "/sessnohw_libretro.so",
+            sizeof("/sessnohw_libretro.so"));
+      session_menu_press_path(r_core, long_core);
+      CHECK(string_is_equal(menu_session_setup_get_core_path(), long_core),
+            "session menu: long core selection shortened to \"%s\"",
+            menu_session_setup_get_core_path());
+      session_menu_wait_idle();
+      row = session_menu_find_enum(MENU_ENUM_LABEL_SESSION_CORE, MENU_SETTINGS_SESSION_CORE);
+      session_menu_press(row, MENU_ACTION_OK, true);
+   }
+   r_core = session_menu_find_path("sessnohw_libretro", FILE_TYPE_CORE);
+   CHECK(r_core != (size_t)-1, "session menu: sessnohw_libretro missing from core picker");
+   if (r_core != (size_t)-1)
+      session_menu_press(r_core, MENU_ACTION_OK, true);
+   CHECK(string_is_equal(session_menu_top_label(), MENU_ENUM_LABEL_DEFERRED_SESSION_SETUP_STR)
+         && string_is_equal(menu_session_setup_get_core_path(), p->nohw_core)
+         && string_is_equal(menu_session_setup_get_core_name(), "Harness NoHW"),
+         "session menu: core select failed (core=\"%s\", name=\"%s\")",
+         menu_session_setup_get_core_path(), menu_session_setup_get_core_name());
+   CHECK(menu_session_setup_count() == 2,
+         "session menu: core select clobbered staged ROMs");
+
+   /* Start-to-clear on Core row, then re-pick Harness NoHW. */
+   row = session_menu_find_enum(MENU_ENUM_LABEL_SESSION_CORE, MENU_SETTINGS_SESSION_CORE);
+   session_menu_press(row, MENU_ACTION_START, true);
+   CHECK(menu_session_setup_get_core_path()[0] == '\0',
+         "session menu: Start on Core did not clear core");
+   session_menu_read_row(row, p->val_buf, sizeof(p->val_buf), p->sub_buf, sizeof(p->sub_buf));
+   CHECK(string_is_equal(p->val_buf, msg_hash_to_str(MENU_ENUM_LABEL_VALUE_SESSION_NOT_SELECTED)),
+         "session menu: Core value after Start-clear was \"%s\"", p->val_buf);
+   session_menu_press(row, MENU_ACTION_OK, true);
+   r_core = session_menu_find_path("sessnohw_libretro", FILE_TYPE_CORE);
+   if (r_core != (size_t)-1)
+      session_menu_press(r_core, MENU_ACTION_OK, true);
+   session_menu_read_row(row, p->val_buf, sizeof(p->val_buf), NULL, 0);
+   CHECK(string_is_equal(p->val_buf, "Harness NoHW"),
+         "session menu: Core value after pick was \"%s\"", p->val_buf);
+
+   /* Console 3 -> enter subdir -> pick plain .bin (checks DIR whitelist + ext filter). */
+   row = session_menu_find_enum(MENU_ENUM_LABEL_SESSION_ADD_ROM,
+         MENU_SETTINGS_SESSION_SLOT_BASE + 2);
+   session_menu_press(row, MENU_ACTION_OK, true);
+   r_sub = session_menu_find_path("sub", FILE_TYPE_DIRECTORY);
+   CHECK(r_sub != (size_t)-1, "session menu: sub directory missing");
+   if (r_sub != (size_t)-1)
+   {
+      session_menu_press(r_sub, MENU_ACTION_OK, true);
+      CHECK(session_menu_find_path("ignored.png", 0) == (size_t)-1,
+            "session menu: ignored.png leaked past core extension / imageviewer skip");
+      r_sub_rom = session_menu_find_path("sub_game.bin", FILE_TYPE_PLAIN);
+      CHECK(r_sub_rom != (size_t)-1, "session menu: sub_game.bin missing in subdir");
+      if (r_sub_rom != (size_t)-1)
+         session_menu_press(r_sub_rom, MENU_ACTION_OK, true);
+   }
+   CHECK(string_is_equal(menu_session_setup_get_rom(2), p->sub_rom)
+         && filebrowser_get_type() == FILEBROWSER_NONE,
+         "session menu: Console 3 plain ROM failed (\"%s\")",
+         menu_session_setup_get_rom(2));
+
+   row = session_menu_find_enum(MENU_ENUM_LABEL_SESSION_ADD_ROM,
+         MENU_SETTINGS_SESSION_SLOT_BASE + 2);
+   session_menu_press(row, MENU_ACTION_OK, true);
+   r_sub_rom = session_menu_find_path("sub_game.bin", FILE_TYPE_PLAIN);
+   CHECK(r_sub_rom != (size_t)-1, "session picker limit: could not reopen plain picker");
+   if (r_sub_rom != (size_t)-1)
+      session_menu_check_file_path_limits(r_sub_rom, false);
+   menu_session_setup_set_rom(2, p->sub_rom);
+   session_menu_wait_idle();
+   pump(2);
+
+   /* Start-to-clear Console 2 -> sparse [0, 2] + value/sublabel assertions. */
+   row = session_menu_find_enum(MENU_ENUM_LABEL_SESSION_ADD_ROM,
+         MENU_SETTINGS_SESSION_SLOT_BASE + 1);
+   session_menu_press(row, MENU_ACTION_START, true);
+   CHECK(menu_session_setup_get_rom(1)[0] == '\0'
+         && menu_session_setup_count() == 2,
+         "session menu: Start on Console 2 did not clear slot 1");
+
+   row = session_menu_find_enum(MENU_ENUM_LABEL_SESSION_ADD_ROM,
+         MENU_SETTINGS_SESSION_SLOT_BASE);
+   session_menu_read_row(row, p->val_buf, sizeof(p->val_buf), p->sub_buf, sizeof(p->sub_buf));
+#ifdef HAVE_COMPRESSION
+   rom1_sub_ok = session_menu_ends_with(p->sub_buf, "session_roms.zip#rom1.bin");
+#else
+   rom1_sub_ok = string_is_equal(p->sub_buf, p->rom1_path);
+#endif
+   CHECK(string_is_equal(p->val_buf, "rom1.bin") && rom1_sub_ok,
+         "session menu: Console 1 rendered val=\"%s\" sub=\"%s\"", p->val_buf, p->sub_buf);
+
+   row = session_menu_find_enum(MENU_ENUM_LABEL_SESSION_ADD_ROM,
+         MENU_SETTINGS_SESSION_SLOT_BASE + 1);
+   session_menu_read_row(row, p->val_buf, sizeof(p->val_buf), p->sub_buf, sizeof(p->sub_buf));
+   CHECK(string_is_equal(p->val_buf, msg_hash_to_str(MENU_ENUM_LABEL_VALUE_SESSION_EMPTY))
+         && string_is_equal(p->sub_buf, msg_hash_to_str(MENU_ENUM_SUBLABEL_SESSION_SLOT_REQUIRED)),
+         "session menu: Console 2 empty rendered val=\"%s\" sub=\"%s\"", p->val_buf, p->sub_buf);
+
+   row = session_menu_find_enum(MENU_ENUM_LABEL_SESSION_ADD_ROM,
+         MENU_SETTINGS_SESSION_SLOT_BASE + 2);
+   session_menu_read_row(row, p->val_buf, sizeof(p->val_buf), p->sub_buf, sizeof(p->sub_buf));
+   CHECK(string_is_equal(p->val_buf, "sub_game.bin")
+         && string_is_equal(p->sub_buf, p->sub_rom),
+         "session menu: Console 3 rendered val=\"%s\" sub=\"%s\"", p->val_buf, p->sub_buf);
+
+   row = session_menu_find_enum(MENU_ENUM_LABEL_SESSION_ADD_ROM,
+         MENU_SETTINGS_SESSION_SLOT_BASE + 3);
+   session_menu_read_row(row, p->val_buf, sizeof(p->val_buf), p->sub_buf, sizeof(p->sub_buf));
+   CHECK(string_is_equal(p->val_buf, msg_hash_to_str(MENU_ENUM_LABEL_VALUE_SESSION_EMPTY))
+          && string_is_equal(p->sub_buf, msg_hash_to_str(MENU_ENUM_SUBLABEL_SESSION_ADD_ROM)),
+         "session menu: Console 4 empty rendered val=\"%s\" sub=\"%s\"", p->val_buf, p->sub_buf);
+
+   r_start = session_menu_find_enum(MENU_ENUM_LABEL_SESSION_START,
+         MENU_SETTINGS_SESSION_START);
+   CHECK(r_start != (size_t)-1, "session menu: Start Session missing with sparse [0, 2]");
+   if (r_start != (size_t)-1)
+   {
+      session_menu_read_row(r_start, NULL, 0, p->sub_buf, sizeof(p->sub_buf));
+      CHECK(string_is_equal(p->sub_buf, "rom1.bin\nsub_game.bin"),
+            "session menu: Start Session sublabel \"%s\"", p->sub_buf);
+      session_menu_press(r_start, MENU_ACTION_OK, false);
+   }
+   row = session_menu_find_enum(MENU_ENUM_LABEL_SESSION_ADD_ROM,
+         MENU_SETTINGS_SESSION_SLOT_BASE + 3);
+   session_menu_press(row, MENU_ACTION_OK, false);
+   CHECK(task_content_load_pending()
+         && filebrowser_get_type() == FILEBROWSER_SELECT_FILE_SESSION,
+         "session menu: could not open another Console picker during validation");
+   CHECK(session_wait_up(600), "session menu: launched 2-console session did not come up");
+   CHECK(core_session_pending() == 2,
+         "session menu: expected 2 pending consoles, got %u", core_session_pending());
+#ifdef HAVE_COMPRESSION
+   sess_rom0_ok = core_session_rom(0)
+      && session_menu_ends_with(core_session_rom(0), "session_roms.zip#rom1.bin");
+#else
+   sess_rom0_ok = core_session_rom(0)
+      && string_is_equal(core_session_rom(0), p->rom1_path);
+#endif
+   CHECK(sess_rom0_ok
+         && core_session_rom(1) && string_is_equal(core_session_rom(1), p->sub_rom),
+         "session menu: launched ROMs mismatch (\"%s\", \"%s\")",
+         core_session_rom(0) ? core_session_rom(0) : "(null)",
+         core_session_rom(1) ? core_session_rom(1) : "(null)");
+   CHECK(menu_session_setup_count() == 0,
+          "session menu: staged ROMs not cleared after successful launch");
+   CHECK(filebrowser_get_type() == FILEBROWSER_NONE,
+         "session menu: Quick Menu flush leaked the Console picker");
+   open_menu();
+   session_menu_open(DISPLAYLIST_LOAD_CONTENT_LIST,
+         MENU_ENUM_LABEL_LOAD_CONTENT_LIST_STR, MENU_ENUM_LABEL_LOAD_CONTENT_LIST,
+         "Load Content");
+   row = session_menu_find_enum(MENU_ENUM_LABEL_FAVORITES, 0);
+   CHECK(row != (size_t)-1, "session menu: Load Content has no Start Directory");
+   if (row != (size_t)-1)
+      session_menu_press(row, MENU_ACTION_OK, true);
+   row = session_menu_find_path("fail_rom.bin", FILE_TYPE_PLAIN);
+   CHECK(row != (size_t)-1,
+         "session menu: no plain ROM in normal Start Directory");
+   if (row != (size_t)-1)
+   {
+      session_menu_press(row, MENU_ACTION_OK, false);
+      CHECK(menu_session_setup_count() == 0,
+            "session menu: normal Start Directory bound the Console picker");
+      for (wait_i = 0; wait_i < 600 && task_content_load_pending(); wait_i++)
+         pump(1);
+   }
+
+   open_menu();
+   menu_session_setup_set_core(p->nohw_core, "Harness NoHW");
+   menu_session_setup_set_rom(0, p->fail_rom);
+   menu_session_setup_set_rom(1, p->sub_rom);
+   session_menu_open(DISPLAYLIST_SESSION_SETUP,
+         MENU_ENUM_LABEL_DEFERRED_SESSION_SETUP_STR,
+         MENU_ENUM_LABEL_DEFERRED_SESSION_SETUP, "Start Session");
+   r_start = session_menu_find_enum(MENU_ENUM_LABEL_SESSION_START,
+         MENU_SETTINGS_SESSION_START);
+   session_menu_press(r_start, MENU_ACTION_OK, false);
+   CHECK(task_content_load_pending(),
+         "session menu: edited-selection launch was not queued");
+   menu_session_setup_clear_rom(0);
+   menu_session_setup_set_rom(2, p->sub_rom);
+   session_menu_press(r_start, MENU_ACTION_OK, false);
+   CHECK(session_wait_up(600) && core_session_pending() == 2
+         && string_is_equal(core_session_rom(0), p->fail_rom)
+         && string_is_equal(core_session_rom(1), p->sub_rom),
+         "session menu: launch did not use the accepted ROM snapshot");
+   CHECK(menu_session_setup_count() == 2
+         && !*menu_session_setup_get_rom(0)
+         && string_is_equal(menu_session_setup_get_rom(2), p->sub_rom),
+         "session menu: success erased staging edited during validation");
+   menu_session_setup_clear_roms();
+
+   /* Clear All test on a freshly staged slot. */
+   open_menu();
+   command_event(CMD_EVENT_UNLOAD_CORE, NULL);
+   pump(LOAD_FRAMES);
+   path_clear(RARCH_PATH_CORE);
+   open_menu();
+   menu_session_setup_set_core(NULL, NULL);
+   menu_session_setup_set_rom(0, p->sub_rom);
+   CHECK(session_menu_open(DISPLAYLIST_SESSION_SETUP,
+            MENU_ENUM_LABEL_DEFERRED_SESSION_SETUP_STR,
+            MENU_ENUM_LABEL_DEFERRED_SESSION_SETUP, "Start Session") == 6,
+         "session menu: expected 6 rows before Clear All");
+   r_clear = session_menu_find_enum(MENU_ENUM_LABEL_SESSION_CLEAR,
+         MENU_SETTINGS_SESSION_CLEAR);
+   CHECK(r_clear != (size_t)-1, "session menu: Clear All row missing");
+   if (r_clear != (size_t)-1)
+      session_menu_press(r_clear, MENU_ACTION_OK, true);
+   CHECK(menu_session_setup_count() == 0
+         && session_menu_selection_buf()
+         && session_menu_selection_buf()->size == 5,
+         "session menu: Clear All did not clear/shrink setup list");
+
+   /* 3b. Media/image files and FILE_TYPE_IMAGE stay ROM picks in session browser. */
+   session_menu_media_probe(settings, saved_media_play, p->sub_img
+#ifdef HAVE_COMPRESSION
+         , p->media_zip, detect_ok
+#endif
+         );
+
+   /* 4. Playlist -> Start Session with Content (DETECT + explicit core + stale core). */
+   session_menu_playlist_probe(p->lpl_path, p->sub_rom, p->nohw_core,
+         p->nohw, p->sub_buf, sizeof(p->sub_buf));
+
+   session_menu_load_core_overlap(p->cores_dir, p->nohw_core, p->other_core,
+         p->sub_rom, p->fail_rom);
+
+   /* 5. Failed session launch preserves staged ROMs and stays on Start Session;
+    *    successful launch clears staged ROMs via completion callback. */
+   open_menu();
+   menu_session_setup_clear_roms();
+   menu_session_setup_set_core(p->bad_core, "Bad Core");
+   menu_session_setup_set_rom(0, p->fail_rom);
+   menu_session_setup_set_rom(1, p->sub_rom);
+   CHECK(session_menu_open(DISPLAYLIST_SESSION_SETUP,
+            MENU_ENUM_LABEL_DEFERRED_SESSION_SETUP_STR,
+            MENU_ENUM_LABEL_DEFERRED_SESSION_SETUP, "Start Session") == 7,
+         "session menu: expected 7 rows for failed launch test");
+   r_start = session_menu_find_enum(MENU_ENUM_LABEL_SESSION_START,
+         MENU_SETTINGS_SESSION_START);
+   CHECK(r_start != (size_t)-1, "session menu: Start Session missing before failed launch");
+   if (r_start != (size_t)-1)
+      session_menu_press(r_start, MENU_ACTION_OK, false);
+   for (wait_i = 0; wait_i < 600
+         && (task_content_load_pending() || runloop_is_content_switching()); wait_i++)
+      pump(1);
+   CHECK(!task_content_load_pending() && !runloop_is_content_switching(),
+         "session menu: failed launch remained pending");
+   CHECK(runloop_state_get_ptr()->current_core_type == CORE_TYPE_DUMMY
+         && core_session_pending() == 0,
+         "session menu: failed launch did not fall back to dummy without session");
+   CHECK(menu_session_setup_count() == 2
+         && string_is_equal(menu_session_setup_get_rom(0), p->fail_rom)
+         && string_is_equal(menu_session_setup_get_rom(1), p->sub_rom),
+         "session menu: failed launch cleared staged ROMs (count=%u)",
+         menu_session_setup_count());
+   CHECK(string_is_equal(session_menu_top_label(),
+            MENU_ENUM_LABEL_DEFERRED_SESSION_SETUP_STR)
+         && !(menu_state_get_ptr()->flags & MENU_ST_FLAG_PENDING_QUICK_MENU),
+         "session menu: failed launch flushed to Quick Menu (top=\"%s\")",
+         session_menu_top_label());
+
+   menu_session_setup_set_core(p->nohw_core, "Harness NoHW");
+   CHECK(session_menu_open(DISPLAYLIST_SESSION_SETUP,
+            MENU_ENUM_LABEL_DEFERRED_SESSION_SETUP_STR,
+            MENU_ENUM_LABEL_DEFERRED_SESSION_SETUP, "Start Session") == 7,
+         "session menu: expected 7 rows for retry launch test");
+   r_start = session_menu_find_enum(MENU_ENUM_LABEL_SESSION_START,
+         MENU_SETTINGS_SESSION_START);
+   if (r_start != (size_t)-1)
+      session_menu_press(r_start, MENU_ACTION_OK, false);
+   CHECK(session_wait_up(600), "session menu: retry launch after failure did not come up");
+   CHECK(core_session_pending() == 2 && menu_session_setup_count() == 0,
+         "session menu: retry launch did not clear staged ROMs via cb (count=%u)",
+         menu_session_setup_count());
+   CHECK(!string_is_equal(session_menu_top_label(),
+            MENU_ENUM_LABEL_DEFERRED_SESSION_SETUP_STR),
+         "session menu: successful launch did not leave Start Session");
+
+   /* A staged ROM replaced by a directory must leave the session running. */
+   open_menu();
+   menu_session_setup_set_core(p->nohw_core, "Harness NoHW");
+   snprintf(p->replaced_rom, sizeof(p->replaced_rom), "%s/replaced.bin", p->sess_dir);
+   snprintf(p->moved_rom, sizeof(p->moved_rom), "%s/moved.bin", p->sess_dir);
+   if ((f = fopen(p->replaced_rom, "wb")))
+   {
+      fputs("ROM before replacement", f);
+      fclose(f);
+   }
+   CHECK(f, "session menu: could not write the ROM to replace");
+   menu_session_setup_set_rom(0, p->sub_rom);
+   menu_session_setup_set_rom(2, p->replaced_rom);
+   CHECK(session_menu_open(DISPLAYLIST_SESSION_SETUP,
+            MENU_ENUM_LABEL_DEFERRED_SESSION_SETUP_STR,
+            MENU_ENUM_LABEL_DEFERRED_SESSION_SETUP, "Start Session") == 7,
+         "session menu: expected Start Session before replacing the ROM");
+   CHECK(rename(p->replaced_rom, p->moved_rom) == 0 && path_mkdir(p->replaced_rom),
+         "session menu: could not replace the staged ROM with a directory");
+   r_start = session_menu_find_enum(MENU_ENUM_LABEL_SESSION_START,
+         MENU_SETTINGS_SESSION_START);
+   session_menu_press(r_start, MENU_ACTION_OK, false);
+   CHECK(task_content_load_pending() && !runloop_is_content_switching(),
+         "session menu: validation was not queued before switching");
+   CHECK(session_wait_up(600) && core_session_pending() == 2
+         && string_is_equal(core_session_rom(0), p->fail_rom)
+         && string_is_equal(core_session_rom(1), p->sub_rom),
+         "session menu: rejected selection changed the live session");
+   CHECK(menu_session_setup_count() == 2
+         && string_is_equal(menu_session_setup_get_rom(0), p->sub_rom)
+         && string_is_equal(menu_session_setup_get_rom(2), p->replaced_rom)
+         && string_is_equal(session_menu_top_label(),
+               MENU_ENUM_LABEL_DEFERRED_SESSION_SETUP_STR)
+         && !(menu_state_get_ptr()->flags & MENU_ST_FLAG_PENDING_QUICK_MENU),
+         "session menu: validation error lost the staged selection or menu");
+   menu_session_setup_clear_roms();
+
+   command_event(CMD_EVENT_UNLOAD_CORE, NULL);
+   pump(LOAD_FRAMES);
+
+   remove(p->lpl_path);
+   remove(p->info_file);
+   remove(p->other_info);
+   remove(p->nohw_core);
+   remove(p->other_core);
+   remove(p->bad_core);
+   remove(p->sub_rom);
+   remove(p->fail_rom);
+   remove(p->moved_rom);
+   remove(p->sub_img);
+#ifdef HAVE_COMPRESSION
+   remove(p->zip_path);
+#else
+   remove(p->rom1_path);
+   remove(p->rom2_path);
+#endif
+   rmdir(p->cores_dir);
+   rmdir(p->sub_dir);
+   CHECK(rmdir(p->replaced_rom) == 0, "session menu: replacement directory was not removed");
+   rmdir(p->sess_dir);
+   free(p);
+
+   if (saved_content_dir)
+   {
+      configuration_set_string(settings, settings->paths.directory_menu_content,
+            saved_content_dir);
+      free(saved_content_dir);
+   }
+   if (saved_lib_dir)
+   {
+      configuration_set_string(settings, settings->paths.directory_libretro,
+            saved_lib_dir);
+      free(saved_lib_dir);
+   }
+   configuration_set_bool(settings,
+         settings->bools.menu_navigation_browser_filter_supported_extensions_enable,
+         saved_filter_ext);
+   configuration_set_bool(settings,
+         settings->bools.multimedia_builtin_imageviewer_enable, saved_img_view);
+   configuration_set_bool(settings,
+         settings->bools.multimedia_builtin_mediaplayer_enable, saved_media_play);
+   configuration_set_bool(settings,
+         settings->bools.core_info_cache_enable, saved_info_cache);
+   core_info_deinit_list();
+   core_info_free_current_core();
+   core_info_init_list(harness_dir, settings->paths.directory_libretro,
+         "so|dll", false, saved_info_cache, &cache_supported);
+
+   menu_session_setup_clear_roms();
+   menu_session_setup_set_core(NULL, NULL);
+   filebrowser_clear_type();
+
+   /* Restore single-console harness_core for subsequent lanes. */
+   open_menu();
+   CHECK(task_push_load_contentless_core_from_menu(core_path),
+         "session menu: could not restore single-console core");
+   pump(LOAD_FRAMES);
+   CHECK(core_is_up() && core_session_pending() == 0,
+         "session menu: single-console restore failed");
+
+   /* 6. Start-to-clear Core while a core is actively loaded must stay empty
+    *    when DISPLAYLIST_SESSION_SETUP rebuilds, until re-entering from Main Menu. */
+   {
+      char active_core[512];
+      strlcpy(active_core, path_get(RARCH_PATH_CORE), sizeof(active_core));
+      CHECK(active_core[0] != '\0'
+            && runloop_state_get_ptr()->current_core_type != CORE_TYPE_DUMMY,
+            "session menu: expected active non-dummy core before Start-clear test");
+      open_menu();
+      menu_session_setup_clear_roms();
+      menu_session_setup_set_core(NULL, NULL);
+      CHECK(session_menu_open(DISPLAYLIST_MAIN_MENU, MENU_ENUM_LABEL_MAIN_MENU_STR,
+               MENU_ENUM_LABEL_MAIN_MENU, "Main Menu") > 0,
+            "session menu: Main Menu open failed before Start-clear test");
+      row = session_menu_find_enum(MENU_ENUM_LABEL_SESSION_SETUP, 0);
+      CHECK(row != (size_t)-1, "session menu: Start Session missing in active-core test");
+      if (row != (size_t)-1)
+         session_menu_press(row, MENU_ACTION_OK, true);
+      CHECK(string_is_equal(menu_session_setup_get_core_path(), active_core),
+            "session menu: active running core did not seed Core row (\"%s\")",
+            menu_session_setup_get_core_path());
+      row = session_menu_find_enum(MENU_ENUM_LABEL_SESSION_CORE,
+            MENU_SETTINGS_SESSION_CORE);
+      CHECK(row != (size_t)-1, "session menu: Core row missing in active-core test");
+      if (row != (size_t)-1)
+         session_menu_press(row, MENU_ACTION_START, true);
+      CHECK(menu_session_setup_get_core_path()[0] == '\0',
+            "session menu: Start on Core did not clear while core running (\"%s\")",
+            menu_session_setup_get_core_path());
+      CHECK(session_menu_open(DISPLAYLIST_SESSION_SETUP,
+               MENU_ENUM_LABEL_DEFERRED_SESSION_SETUP_STR,
+               MENU_ENUM_LABEL_DEFERRED_SESSION_SETUP, "Start Session") == 5,
+            "session menu: rebuild after Start-clear failed");
+      CHECK(menu_session_setup_get_core_path()[0] == '\0',
+            "session menu: Core snapped back to running core after rebuild (\"%s\")",
+            menu_session_setup_get_core_path());
+      /* Re-entering Start Session from Main Menu re-seeds when Core is empty. */
+      CHECK(session_menu_open(DISPLAYLIST_MAIN_MENU, MENU_ENUM_LABEL_MAIN_MENU_STR,
+               MENU_ENUM_LABEL_MAIN_MENU, "Main Menu") > 0,
+            "session menu: Main Menu reopen failed");
+      row = session_menu_find_enum(MENU_ENUM_LABEL_SESSION_SETUP, 0);
+      if (row != (size_t)-1)
+         session_menu_press(row, MENU_ACTION_OK, true);
+      CHECK(string_is_equal(menu_session_setup_get_core_path(), active_core),
+            "session menu: fresh Main Menu entry did not re-seed Core (\"%s\")",
+            menu_session_setup_get_core_path());
+      menu_session_setup_clear_roms();
+      menu_session_setup_set_core(NULL, NULL);
+      filebrowser_clear_type();
+   }
+
+   if (failures == had)
+      fprintf(stderr, "[pass] session-menu-flow lane\n");
 }
 #endif
 
@@ -2503,6 +5851,13 @@ static bool     rr_in_command;        /* inside the command handler */
 static unsigned rr_in_command_replies;
 static unsigned rr_state_calls;       /* core state calls by the handler */
 static unsigned rr_polled_switching;  /* polls during a content load */
+#if defined(CORE_INSTANCE_HAVE_CONSOLES) && defined(HAVE_DYNAMIC) && defined(HAVE_MENU)
+static bool rr_replied_on_dummy;
+#ifdef HAVE_COMMAND
+static const char *rr_pending_request;
+static bool rr_dispatched_during_validation;
+#endif
+#endif
 
 static void rr_record(int to, const char *s, size_t len)
 {
@@ -2510,6 +5865,11 @@ static void rr_record(int to, const char *s, size_t len)
    if (rr_in_command)
       rr_in_command_replies++;
    rr_reply_to = to;
+#if defined(CORE_INSTANCE_HAVE_CONSOLES) && defined(HAVE_DYNAMIC) && defined(HAVE_MENU)
+   rr_replied_on_dummy = core_is_up() && runloop_is_inited()
+      && runloop_state_get_ptr()->current_core_type == CORE_TYPE_DUMMY
+      && !runloop_is_content_switching();
+#endif
    if (len >= sizeof(rr_reply))
       len = sizeof(rr_reply) - 1;
    memcpy(rr_reply, s, len);
@@ -2542,6 +5902,15 @@ static void rr_poll(command_t *cmd)
    (void)cmd;
    if (runloop_is_content_switching())
       rr_polled_switching++;
+#if defined(CORE_INSTANCE_HAVE_CONSOLES) && defined(HAVE_DYNAMIC) && defined(HAVE_MENU) && defined(HAVE_COMMAND)
+   if (rr_pending_request)
+   {
+      const char *name = rr_pending_request;
+      rr_pending_request = NULL;
+      rr_dispatched_during_validation = task_content_load_pending()
+         && !runloop_is_content_switching() && command_run(cmd, name, "");
+   }
+#endif
 }
 
 static bool rr_run(command_t *cmd,
@@ -3448,6 +6817,84 @@ static void lane_core_title_held(void)
 }
 #endif
 
+#if defined(CORE_INSTANCE_HAVE_CONSOLES) && defined(HAVE_DYNAMIC) && defined(HAVE_MENU)
+static void session_close_command_reply(command_t *cmd, const char *arg,
+      const char *content, bool close)
+{
+   struct session_load_result result = {0};
+   const char *roms[2];
+   const char *name = close ? "CLOSE_CONTENT" : "UNLOAD_CORE";
+   unsigned i;
+
+   roms[0] = content;
+   roms[1] = content;
+   CHECK(rr_ask(cmd, command_load_content, arg) && core_is_up()
+         && runloop_state_get_ptr()->current_core_type == CORE_TYPE_PLAIN,
+         "%s: single-game control did not start (%s)", name, rr_reply);
+   CHECK(task_push_load_session_with_core(core_path, roms, 2, NULL,
+             session_load_reply, &result),
+         "%s: could not queue a staged session", name);
+   for (i = 0; i < LOAD_FRAMES && !runloop_is_content_switching() && !result.calls; i++)
+   {
+      task_queue_check();
+      if (task_queue_is_threaded())
+         retro_sleep(1);
+   }
+   CHECK(runloop_is_content_switching() && runloop_is_inited()
+         && !core_session_pending() && !result.calls,
+         "%s: did not reach the stage between validation and teardown", name);
+
+   rr_replied_on_dummy = false;
+   CHECK(rr_ask(cmd, close ? command_close_content : command_unload_core, ""),
+         "%s: command was refused", name);
+   pump(RR_REPLY_GRACE_FRAMES);
+   CHECK(rr_replies == 1 && !rr_in_command_replies && rr_replied_on_dummy
+         && string_is_equal(rr_reply, name),
+         "%s: got %u replies, last \"%s\" (dummy ready at reply=%d)",
+         name, rr_replies, rr_reply, (int)rr_replied_on_dummy);
+   CHECK(result.calls == 1 && result.error && !result.up
+         && !core_session_pending() && !task_content_load_pending()
+         && !content_state_get_ptr()->load_notify.cb
+         && !content_state_get_ptr()->unload_notify.cb
+         && runloop_state_get_ptr()->current_core_type == CORE_TYPE_DUMMY
+         && core_is_up() && runloop_is_inited(),
+         "%s: launch or unload did not retire once on the dummy core", name);
+}
+
+#ifdef HAVE_COMMAND
+static void session_close_during_validation(command_t *cmd, const char *arg,
+      const char *content, const char *name)
+{
+   struct session_load_result result = {0};
+   const char *roms[2];
+   unsigned i;
+   roms[0] = content;
+   roms[1] = content;
+   CHECK(rr_ask(cmd, command_load_content, arg) && runloop_content_loaded(),
+         "%s poll: could not start the live game", name);
+   CHECK(task_push_load_session_with_core(core_path, roms, 2, NULL,
+             session_load_reply, &result),
+         "%s poll: validation was not queued", name);
+   rr_replies = 0;
+   rr_replied_on_dummy = rr_dispatched_during_validation = false;
+   rr_pending_request = name;
+   input_driver_poll();
+   CHECK(rr_dispatched_during_validation && !rr_replies && !result.calls,
+         "%s poll: request did not defer from the live command poll", name);
+   rr_pending_request = NULL;
+   for (i = 0; i < 600 && (task_content_load_pending() || !rr_replies || !result.calls); i++)
+      pump(1);
+   pump(RR_REPLY_GRACE_FRAMES);
+   CHECK(rr_replies == 1 && rr_replied_on_dummy && string_is_equal(rr_reply, name)
+         && result.calls == 1 && result.error && !result.up
+         && !task_content_load_pending() && !core_session_pending()
+         && !content_state_get_ptr()->unload_notify.cb,
+         "%s poll: validation or unload completed incorrectly (reply=%s, count=%u, launch=%u)",
+         name, rr_reply, rr_replies, result.calls);
+}
+#endif
+#endif
+
 /* LOAD_CONTENT and CLOSE_CONTENT, asked by a structured interface,
  * answer once the load is through. The command interfaces outlive the
  * load, and are not polled while it runs: what reaches them waits. */
@@ -3506,6 +6953,16 @@ static void lane_content_reply(const char *dir)
    rr_ask(&cmd, command_close_content, "");
    CHECK(string_is_equal(rr_reply, "CLOSE_CONTENT"),
          "CLOSE_CONTENT answered \"%s\"", rr_reply);
+
+#if defined(CORE_INSTANCE_HAVE_CONSOLES) && defined(HAVE_DYNAMIC) && defined(HAVE_MENU)
+   snprintf(arg, sizeof(arg), "%s|%s", core_path, content);
+   session_close_command_reply(&cmd, arg, content, true);
+   session_close_command_reply(&cmd, arg, content, false);
+#ifdef HAVE_COMMAND
+   session_close_during_validation(&cmd, arg, content, "CLOSE_CONTENT");
+   session_close_during_validation(&cmd, arg, content, "UNLOAD_CORE");
+#endif
+#endif
 
    *slot = NULL;
    remove(content);
@@ -4096,6 +7553,111 @@ static void lane_close_content(void)
       fprintf(stderr, "[pass] close-content lane\n");
 }
 
+/* Staged loads started over @frames frames, the close's included. */
+static unsigned count_loads(unsigned frames)
+{
+   unsigned i, loads = 0;
+   bool was = runloop_is_content_switching();
+   for (i = 0; i < frames; i++)
+   {
+      bool now;
+      runloop_iterate();
+      task_queue_check();
+      now = runloop_is_content_switching();
+      if (now && !was)
+         loads++;
+      was = now;
+   }
+   return loads;
+}
+
+static void start_current_core(const char *why)
+{
+   struct load_frame log[LOAD_FRAMES];
+   content_ctx_info_t content_info = {0};
+   unsigned n;
+   CHECK(task_push_start_current_core(&content_info),
+         "%s: Start Core was not started", why);
+   n = run_load(log, LOAD_FRAMES);
+   CHECK(n < LOAD_FRAMES && core_is_up()
+         && runloop_state_get_ptr()->current_core_type != CORE_TYPE_DUMMY,
+         "%s: Start Core did not go through", why);
+   runloop_iterate();
+}
+
+/* A Close Content beside a core's own shutdown loads the dummy core
+ * once; beside only a stale flush marker it still unloads. */
+static void lane_close_after_core_shutdown(void)
+{
+   unsigned had = failures, loads;
+   struct menu_state *menu_st  = menu_state_get_ptr();
+   runloop_state_t *runloop_st = runloop_state_get_ptr();
+   settings_t *settings        = config_get_ptr();
+   bool dummy_on_shutdown      = settings->bools.load_dummy_on_core_shutdown;
+
+   if (runloop_st->current_core_type == CORE_TYPE_DUMMY)
+      start_current_core("core shutdown close");
+   open_menu();
+
+   settings->bools.load_dummy_on_core_shutdown = true;
+   runloop_st->flags |= RUNLOOP_FLAG_CORE_SHUTDOWN_INITIATED
+                      | RUNLOOP_FLAG_SHUTDOWN_INITIATED;
+   menu_st->flags    |= MENU_ST_FLAG_PENDING_ENV_SHUTDOWN_FLUSH
+                      | MENU_ST_FLAG_PENDING_CLOSE_CONTENT;
+   loads = count_loads(LOAD_FRAMES);
+   settings->bools.load_dummy_on_core_shutdown = dummy_on_shutdown;
+   CHECK(loads == 1, "core shutdown with a close pending loaded the "
+         "dummy core %u times", loads);
+   CHECK(runloop_st->current_core_type == CORE_TYPE_DUMMY
+         && !runloop_is_content_switching(),
+         "the dummy core is not up after the core's shutdown");
+   pump(4);
+
+   start_current_core("stale flush close");
+   open_menu();
+   menu_st->flags |= MENU_ST_FLAG_PENDING_ENV_SHUTDOWN_FLUSH
+                   | MENU_ST_FLAG_PENDING_CLOSE_CONTENT;
+   loads = count_loads(LOAD_FRAMES);
+   CHECK(loads == 1 && runloop_st->current_core_type == CORE_TYPE_DUMMY,
+         "a close beside a stale flush marker did not unload "
+         "(%u loads)", loads);
+   pump(4);
+   start_current_core("after core shutdown close");
+
+   if (failures == had)
+      fprintf(stderr, "[pass] close beside a core shutdown\n");
+}
+
+#ifdef HAVE_CONFIGFILE
+/* With the menu up a config replace runs after that frame's input
+ * poll and baseline, so a held button is not reported again. */
+static void lane_config_replace_menu_input(void)
+{
+   unsigned had = failures;
+   char config[600];
+   struct menu_state *menu_st = menu_state_get_ptr();
+
+   open_menu();
+   strlcpy(config, path_get(RARCH_PATH_CONFIG), sizeof(config));
+   CHECK(*config, "config replace: no configuration loaded");
+   strlcpy(menu_st->pending_config_path, config,
+         sizeof(menu_st->pending_config_path));
+   menu_st->input_time_us = 0;
+   menu_st->flags        |= MENU_ST_FLAG_PENDING_CONFIG_REPLACE;
+   runloop_iterate();
+   task_queue_check();
+   CHECK(!(menu_st->flags & MENU_ST_FLAG_PENDING_CONFIG_REPLACE),
+         "config replace: the request did not run with the menu up");
+   CHECK(menu_st->input_time_us != 0,
+         "config replace: ran before the menu's input poll of its frame");
+   pump(4);
+   CHECK(menu_is_up(), "config replace: menu not up after the replace");
+
+   if (failures == had)
+      fprintf(stderr, "[pass] config replace after the menu input poll\n");
+}
+#endif
+
 /* Close Content walks the menu stack back to a known parent; an
  * entry without a label is stepped over, not walked forever.  The
  * alarm turns a walk that never ends into a failure. */
@@ -4335,6 +7897,99 @@ static bool review_start_content(char *game, size_t size)
    return task_push_load_content_with_new_core_from_menu(core_path, game,
          &info, CORE_TYPE_PLAIN, NULL, NULL) && settle() && runloop_content_loaded();
 }
+
+#ifdef CORE_INSTANCE_HAVE_CONSOLES
+static void lane_session_core_file(void)
+{
+   char game[600], selected[600], moved[600], core[600];
+   const char *roms[2];
+   unsigned phase;
+
+   roms[0] = game;
+   roms[1] = game;
+   snprintf(selected, sizeof(selected), "%s/gone_libretro.so", harness_dir);
+   snprintf(moved, sizeof(moved), "%s/moved_libretro.so", harness_dir);
+   CHECK(session_menu_copy_file(selected, core_path)
+         && rename(selected, moved) == 0,
+         "session core file: could not remove the selected fixture");
+   for (phase = 0; phase < 2; phase++)
+   {
+      struct session_load_result result = {0};
+      bool switched = false;
+      unsigned i;
+      if (phase)
+         CHECK(path_mkdir(selected), "session core file: directory fixture failed");
+      CHECK(review_start_content(game, sizeof(game)),
+            "session core file: could not start the live game");
+      strlcpy(core, path_get(RARCH_PATH_CORE), sizeof(core));
+      CHECK(task_push_load_session_with_core(selected, roms, 2, NULL,
+                session_load_reply, &result),
+            "session core file: validation was not queued");
+      for (i = 0; i < 600 && task_content_load_pending(); i++)
+      {
+         pump(1);
+         switched |= runloop_is_content_switching();
+      }
+      CHECK(result.calls == 1 && string_is_equal(result.error,
+               msg_hash_to_str(MSG_FAILED_TO_OPEN_LIBRETRO_CORE)) && !result.up && !switched
+            && !task_content_load_pending() && !core_session_pending()
+            && runloop_content_loaded()
+            && string_is_equal(path_get(RARCH_PATH_CONTENT), game)
+            && string_is_equal(path_get(RARCH_PATH_CORE), core),
+            "session core file: %s core disturbed the game (switch=%d, replies=%u, error=%s)",
+            phase ? "directory" : "removed", (int)switched, result.calls,
+            result.error ? result.error : "(none)");
+   }
+}
+
+#ifdef HAVE_CONFIGFILE
+static void lane_session_config(void)
+{
+   struct menu_state *menu_st = menu_state_get_ptr();
+   char selected[600], config[600], game[600], nohw[600];
+   unsigned phase;
+
+   harness_sibling(nohw, sizeof(nohw), "harness_core_nohw.so");
+   for (phase = 0; phase < 2; phase++)
+   {
+      struct session_load_result result = {0};
+      const char *roms[2];
+      unsigned i;
+      roms[0] = game;
+      roms[1] = phase ? game : "missing-config-session.bin";
+      CHECK(review_start_content(game, sizeof(game)),
+            "session config: could not start the live game");
+      open_menu();
+      strlcpy(config, path_get(RARCH_PATH_CONFIG), sizeof(config));
+      snprintf(selected, sizeof(selected), "%s/session-config-%u.cfg",
+            harness_dir, phase);
+      CHECK(session_menu_copy_file(selected, config),
+            "session config: could not copy the replacement configuration");
+      CHECK(task_push_load_session_with_core(nohw, roms, 2, NULL,
+                session_load_reply, &result),
+            "session config: validation was not queued");
+      strlcpy(menu_st->pending_config_path, selected, sizeof(menu_st->pending_config_path));
+      menu_st->flags |= MENU_ST_FLAG_PENDING_CONFIG_REPLACE;
+      runloop_iterate();
+      CHECK(!result.calls && (menu_st->flags & MENU_ST_FLAG_PENDING_CONFIG_REPLACE)
+            && string_is_equal(path_get(RARCH_PATH_CONFIG), config)
+            && !path_is_empty(RARCH_PATH_CORE),
+            "session config: changed live paths or consumed the request during validation");
+      for (i = 0; i < 600 && (task_content_load_pending()
+            || (menu_st->flags & MENU_ST_FLAG_PENDING_CONFIG_REPLACE)); i++)
+         pump(1);
+      CHECK(i < 600 && result.calls == 1 && (phase ? result.up : !!result.error)
+            && string_is_equal(path_get(RARCH_PATH_CONFIG), selected)
+            && runloop_state_get_ptr()->current_core_type == CORE_TYPE_DUMMY,
+            "session config: replacement did not finish after validation %s "
+            "(frames=%u, replies=%u, up=%d, menu=%d, queued=%d, config=%s)",
+            phase ? "succeeded" : "failed", i, result.calls, (int)result.up,
+            (int)menu_is_up(), !!(menu_st->flags & MENU_ST_FLAG_PENDING_CONFIG_REPLACE),
+            path_get(RARCH_PATH_CONFIG));
+   }
+}
+#endif
+#endif
 
 static runtime_log_t *review_log_mode(const char *game, bool per_core)
 {
@@ -4739,8 +8394,30 @@ int main(int argc, char *argv[])
          lane_suspend_slot(!strcmp(which, "suspend-aggregate"));
       else if (!strcmp(which, "playlist"))
          lane_playlist_preselection();
-      else if (!strcmp(which, "close-core") || !strcmp(which, "close-main"))
-         lane_blocking_state_close(!strcmp(which, "close-main"));
+       else if (!strcmp(which, "close-core") || !strcmp(which, "close-main"))
+          lane_blocking_state_close(!strcmp(which, "close-main"));
+       else if (!strcmp(which, "session-load"))
+          lane_session_load();
+       else if (!strcmp(which, "content-reply"))
+          lane_content_reply(dir);
+#ifdef CORE_INSTANCE_HAVE_CONSOLES
+      else if (!strcmp(which, "session-core-file"))
+         lane_session_core_file();
+#ifdef HAVE_CONFIGFILE
+      else if (!strcmp(which, "session-config"))
+         lane_session_config();
+#endif
+      else if (!strcmp(which, "session-menu"))
+      {
+         lane_session_setup_staging();
+         lane_session_menu_flow();
+      }
+      else if (!strcmp(which, "session-quit")
+            || !strcmp(which, "session-budget")
+            || !strcmp(which, "session-close-valid")
+            || !strcmp(which, "session-close-invalid"))
+         lane_session_validation_review(which);
+#endif
       else
          CHECK(false, "unknown state review case %s", which);
       main_exit(NULL);
@@ -4760,6 +8437,11 @@ int main(int argc, char *argv[])
    lane_midi_requested();
 #if defined(HAVE_DYNAMIC)
    lane_probe_cached();
+   lane_session_load();
+#if defined(CORE_INSTANCE_HAVE_CONSOLES) && defined(HAVE_MENU)
+   lane_session_setup_staging();
+   lane_session_menu_flow();
+#endif
 #endif
    lane_one_at_a_time();
 #if defined(HAVE_DYNAMIC) && defined(HAVE_THREADS)
@@ -4779,6 +8461,10 @@ int main(int argc, char *argv[])
    lane_hw_request();
    lane_queue_survives();
    lane_close_content();
+   lane_close_after_core_shutdown();
+#ifdef HAVE_CONFIGFILE
+   lane_config_replace_menu_input();
+#endif
    lane_close_unlabelled_stack();
    lane_dummy_selected_core();
    lane_focus_follows_frames();
@@ -4872,6 +8558,17 @@ int main(int argc, char *argv[])
          rmdir(leftover);
       }
       /* the per-core save folder a content load makes */
+      {
+         unsigned k;
+         for (k = 2; k <= 4; k++)
+         {
+            snprintf(leftover, sizeof(leftover),
+                  "%s/content_load_harness/player%u", dir, k);
+            rmdir(leftover);
+            snprintf(leftover, sizeof(leftover), "%s/player%u", dir, k);
+            rmdir(leftover);
+         }
+      }
       snprintf(leftover, sizeof(leftover), "%s/content_load_harness", dir);
       rmdir(leftover);
    }

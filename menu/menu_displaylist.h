@@ -185,6 +185,8 @@ enum menu_displaylist_ctl_state
    DISPLAYLIST_INPUT_PORT_CONTROLLERS_LIST,
    DISPLAYLIST_ACCOUNTS_LIST,
    DISPLAYLIST_SUBSYSTEM_SETTINGS_LIST,
+   DISPLAYLIST_SESSION_SETUP,
+   DISPLAYLIST_SESSION_CORE_LIST,
    DISPLAYLIST_MIXER_STREAM_SETTINGS_LIST,
    DISPLAYLIST_DRIVER_SETTINGS_LIST,
    DISPLAYLIST_VIDEO_FULLSCREEN_MODE_SETTINGS_LIST,
@@ -351,6 +353,7 @@ enum filebrowser_enums
    FILEBROWSER_MANUAL_SCAN_DIR,
    FILEBROWSER_SELECT_FILE,
    FILEBROWSER_SELECT_FILE_SUBSYSTEM,
+   FILEBROWSER_SELECT_FILE_SESSION,
    FILEBROWSER_SELECT_OVERLAY,
    FILEBROWSER_SELECT_IMAGE,
    FILEBROWSER_SELECT_VIDEO_FONT,
@@ -487,6 +490,27 @@ bool menu_displaylist_is_network_root(const char *path);
 void filebrowser_clear_type(void);
 
 void filebrowser_set_type(enum filebrowser_enums type);
+
+void menu_session_setup_clear_roms(void);
+void menu_session_setup_set_core(const char *core_path, const char *core_name);
+void menu_session_setup_clear_core(void);
+void menu_session_setup_deinit(void);
+uintptr_t menu_session_setup_get_revision(void);
+const char *menu_session_setup_get_core_path(void);
+const char *menu_session_setup_get_core_name(void);
+bool menu_session_setup_core_check_pending(void);
+const char *menu_session_setup_supported_exts(void);
+void menu_session_setup_set_active_slot(unsigned slot);
+unsigned menu_session_setup_get_active_slot(void);
+bool menu_session_setup_set_rom(unsigned slot, const char *path);
+const char *menu_session_setup_get_rom(unsigned slot);
+void menu_session_setup_clear_rom(unsigned slot);
+unsigned menu_session_setup_count(void);
+unsigned menu_session_setup_pack_roms(const char **out_roms, unsigned max_roms);
+const char *menu_session_setup_browse_dir(unsigned slot, char *dir_buf, size_t len);
+void menu_session_setup_seed_from_running_core(void);
+bool menu_session_setup_seed_from_playlist(const char *content_path, const char *core_path);
+const char *menu_session_setup_rom_basename(const char *rom_path);
 
 int menu_displaylist_parse_settings_enum(
       file_list_t *info_list,

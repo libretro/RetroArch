@@ -145,6 +145,7 @@ jobs:
             # G.711 mu-law; a step below compares it with FFmpeg's.
             float_to_ulaw_test
             compat_fnmatch_test
+            compat_getopt_test
             snprintf
             unbase64_test
             crc32_test

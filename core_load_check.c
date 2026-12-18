@@ -1725,6 +1725,18 @@ bool core_load_check_park(const char *path, core_load_rerun_t rerun,
    return true;
 }
 
+void core_load_check_park_cancel(const void *userdata)
+{
+   struct core_load_park *p = &core_load_rt.park;
+   bool warning = p->state == CORE_LOAD_PARK_USER;
+   if (!userdata || p->userdata != userdata)
+      return;
+   /* Revoke a queued Load Once as well as a warning still on screen. */
+   p->state = CORE_LOAD_PARK_CANCELLED;
+   if (warning)
+      core_warning_choose(CORE_WARNING_CANCEL);
+}
+
 void core_load_check_park_on_end(core_load_park_end_t end)
 {
    if (core_load_rt.park.state != CORE_LOAD_PARK_NONE)
@@ -1748,10 +1760,15 @@ void core_load_check_iterate(void)
          if (!task_content_load_pending())
          {
             core_load_park_end_t end = core_load_rt.park.end;
+            core_load_rerun_t free_cb = core_load_rt.park.free_cb;
+            void *userdata          = core_load_rt.park.userdata;
             core_load_rt.park.end    = NULL;
+            core_load_rt.park.free_cb = NULL;
             core_load_park_drop();
             if (end)
                end(CORE_LOAD_PARK_END_CANCELLED);
+            if (free_cb)
+               free_cb(userdata);
          }
          break;
       default:

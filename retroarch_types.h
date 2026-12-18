@@ -241,6 +241,8 @@ typedef struct retro_callbacks
    retro_input_poll_t poll_cb;
 } retro_callbacks_t;
 
+#define RARCH_MAIN_WRAP_SESSION_MAX 4
+
 struct rarch_main_wrap
 {
    char **argv;
@@ -249,7 +251,9 @@ struct rarch_main_wrap
    const char *state_path;
    const char *config_path;
    const char *libretro_path;
+   const char *session_roms[RARCH_MAIN_WRAP_SESSION_MAX];
    int argc;
+   unsigned session_count;
    uint8_t flags;
 };
 
@@ -311,8 +315,9 @@ typedef struct content_state
    } prefetch[8];
    size_t prefetch_count;
 
-   /* told once the content load in progress, or the next, is through */
+   /* A cancelled launch and the unload it yields to finish separately. */
    task_notify_t load_notify;
+   task_notify_t unload_notify;
 
    char companion_ui_crc32[32];
    char pending_subsystem_ident[NAME_MAX_LENGTH];
