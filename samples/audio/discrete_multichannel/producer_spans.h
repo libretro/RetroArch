@@ -57,6 +57,36 @@ static void producer_span_cases(void)
    printf("producer spans: 120 cases, %u failures\n", failures - before);
 }
 
+static void master_gain_cases(void)
+{
+   static const float gains[] = {0.0f, 0.5f, 0.75f, 1.5f, 3.9810717f};
+   int16_t input[67], output[67], expected[67];
+   unsigned i, n, g;
+   for (i = 0; i < ARRAY_SIZE(input); i++)
+      input[i] = (int16_t)(i * 997 - 32768);
+   for (g = 0; g < ARRAY_SIZE(gains); g++)
+   {
+      int32_t gain = GAIN_TO_Q16(gains[g]);
+      for (n = 0; n <= 65; n++)
+      {
+         memcpy(expected, input, sizeof(input));
+         for (i = 1; i <= n; i++)
+         {
+            int64_t product = (int64_t)input[i] * gain;
+            int64_t value = (product + (product < 0 ? -32768 : 32768)) / 65536;
+            expected[i] = value > INT16_MAX ? INT16_MAX :
+                  (value < INT16_MIN ? INT16_MIN : (int16_t)value);
+         }
+         memcpy(output, input, sizeof(input));
+         audio_driver_gain_s16(output + 1, input + 1, n, gains[g]);
+         CHECK(!memcmp(output, expected, sizeof(output)), "master gain copy");
+         memcpy(output, input, sizeof(input));
+         audio_driver_gain_s16(output + 1, output + 1, n, gains[g]);
+         CHECK(!memcmp(output, expected, sizeof(output)), "master gain in place");
+      }
+   }
+}
+
 static void unity_clamp_cases(void)
 {
    static const uint32_t bits[] = {0, 0x80000000u, 0x7f800000u, 0xff800000u,
@@ -64,6 +94,7 @@ static void unity_clamp_cases(void)
    float input[65], saved[65], expected[65], actual[67];
    unsigned n, i, before = failures;
    CHECK(up(true, AUDIO_LAYOUT_STEREO, true), "unity clamp frontend setup");
+   master_gain_cases();
    for (i = 0; i < 65; i++)
    {
       uint32_t b = bits[i % ARRAY_SIZE(bits)];

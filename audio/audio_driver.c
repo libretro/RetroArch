@@ -5583,6 +5583,11 @@ static INLINE void audio_driver_flush_offered(audio_driver_state_t *audio_st,
 #endif
 }
 
+#if defined(HAVE_AUDIOMIXER) && defined(AUDIO_MIX_HAVE_AVX2_TARGET)
+static size_t (*audio_driver_gain_kernel)(int16_t *, const int16_t *,
+      const int16_t *, size_t, int32_t);
+#endif
+
 /* The s16 path's master gain, a deterministic Q16 multiply: round half
  * away from zero on the shift, saturate (see audio_driver_flush()). @src
  * may be @dst. */
@@ -5590,8 +5595,12 @@ static void audio_driver_gain_s16(int16_t *dst, const int16_t *src,
       unsigned total, float gain)
 {
    int32_t  gain_q16 = (int32_t)(gain * 65536.0f + 0.5f);
-   unsigned k;
-   for (k = 0; k < total; k++)
+   unsigned k = 0;
+#if defined(HAVE_AUDIOMIXER) && defined(AUDIO_MIX_HAVE_AVX2_TARGET)
+   if (total >= 16 && audio_driver_gain_kernel)
+      k = (unsigned)audio_driver_gain_kernel(dst, NULL, src, total, gain_q16);
+#endif
+   for (; k < total; k++)
    {
       int64_t p = (int64_t)src[k] * gain_q16;
       int64_t v = (p >= 0)
@@ -7127,6 +7136,14 @@ bool audio_driver_init_internal(void *settings_data, bool audio_cb_inited)
       uint64_t features = cpu_features_get();
       audio_pause_history_wide = (features & RETRO_SIMD_AVX2) != 0;
 #ifdef AUDIO_MIX_HAVE_AVX2_TARGET
+#ifdef HAVE_AUDIOMIXER
+      audio_driver_gain_kernel = audio_pause_history_wide
+            ? audio_mix_gain_s16_AVX2 : NULL;
+#ifdef AUDIO_MIX_HAVE_AVX512_GAIN
+      if (features & RETRO_SIMD_AVX512)
+         audio_driver_gain_kernel = audio_mix_gain_s16_AVX512;
+#endif
+#endif
       audio_driver_wide_clamp = audio_pause_history_wide
             ? audio_driver_clamp_avx2 : NULL;
 #ifdef AUDIO_MIX_HAVE_AVX512_GAIN

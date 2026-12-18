@@ -66,7 +66,8 @@ void audio_mix_volume_AVX(float *dst, const float *src, float vol, size_t sample
 void audio_mix_s16_to_float_AVX2(float *dst, const int16_t *src,
       float scale, size_t samples);
 
-/* Mix complete vectors and return the number of samples consumed. */
+/* Return the samples consumed. A NULL base applies gain alone, including
+ * in place when dst == pcm. AVX2 leaves a partial vector to the caller. */
 size_t audio_mix_gain_s16_AVX2(int16_t *dst, const int16_t *base,
       const int16_t *pcm, size_t samples, int32_t gain_q16);
 

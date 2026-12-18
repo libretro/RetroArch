@@ -179,8 +179,8 @@ size_t audio_mix_gain_s16_AVX2(int16_t *dst, const int16_t *base,
    {
       __m256i x = _mm256_cvtepi16_epi32(
             _mm_loadu_si128((const __m128i *)(pcm + i)));
-      __m256i game = _mm256_cvtepi16_epi32(
-            _mm_loadu_si128((const __m128i *)(base + i)));
+      __m256i game = base ? _mm256_cvtepi16_epi32(
+            _mm_loadu_si128((const __m128i *)(base + i))) : _mm256_setzero_si256();
       /* Negative products need a bias of 0x7fff for halfway cases. */
       __m256i sign = _mm256_srai_epi32(_mm256_xor_si256(x, whole), 31);
       __m256i frac = _mm256_add_epi32(_mm256_mullo_epi32(x, fraction),
@@ -222,7 +222,8 @@ size_t audio_mix_gain_s16_AVX512(int16_t *dst, const int16_t *base,
    {
       __m512i sum = audio_mix_gain_vector(
             _mm256_loadu_si256((const __m256i*)(pcm + i)),
-            _mm256_loadu_si256((const __m256i*)(base + i)), whole, fraction);
+            base ? _mm256_loadu_si256((const __m256i*)(base + i))
+                 : _mm256_setzero_si256(), whole, fraction);
       _mm512_mask_cvtsepi32_storeu_epi16(dst + i, 0xffff, sum);
    }
    if (i < samples)
@@ -230,7 +231,8 @@ size_t audio_mix_gain_s16_AVX512(int16_t *dst, const int16_t *base,
       __mmask16 mask = (__mmask16)((1u << (samples - i)) - 1);
       __m512i sum = audio_mix_gain_vector(
             _mm256_maskz_loadu_epi16(mask, pcm + i),
-            _mm256_maskz_loadu_epi16(mask, base + i), whole, fraction);
+            base ? _mm256_maskz_loadu_epi16(mask, base + i)
+                 : _mm256_setzero_si256(), whole, fraction);
       _mm512_mask_cvtsepi32_storeu_epi16(dst + i, mask, sum);
    }
    return samples;
