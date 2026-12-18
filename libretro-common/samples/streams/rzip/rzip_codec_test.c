@@ -17,6 +17,7 @@
 #include <boolean.h>
 #include <streams/rzip_stream.h>
 #include <streams/file_stream.h>
+#include <vfs/vfs_implementation.h>
 #include <file/file_path.h>
 
 static unsigned failures = 0;
@@ -254,6 +255,81 @@ static uint8_t header_version(const char *path)
    return h[6];
 }
 
+static unsigned write_calls, write_fault, seek_calls;
+
+static int64_t RETRO_CALLCONV write_piece(struct retro_vfs_file_handle *f,
+      const void *src, uint64_t len)
+{
+   write_calls++;
+   if (!write_fault)
+   {
+      if (write_calls == 1 && len > 3)
+         len = 3;
+      else if (len > 997)
+         len = 997;
+   }
+   else if (write_calls == 2 && len > 2)
+      len = 2;
+   else if (write_calls == 3)
+      return write_fault == 1 ? 0 : write_fault == 2 ? -1 : (int64_t)len + 1;
+   return retro_vfs_file_write_impl((libretro_vfs_implementation_file*)f,
+         src, len);
+}
+
+static int64_t RETRO_CALLCONV fail_rewind(struct retro_vfs_file_handle *f,
+      int64_t off, int whence)
+{
+   if (++seek_calls == 2)
+      return -1;
+   return retro_vfs_file_seek_impl((libretro_vfs_implementation_file*)f,
+         off, whence);
+}
+
+static void check_writes(const char *path, const uint8_t *data)
+{
+   struct retro_vfs_interface v = {0};
+   struct retro_vfs_interface_info info = {7, &v};
+   size_t chunk = RZIP_DEFAULT_CHUNK_SIZE;
+   size_t len = 4 * chunk + 17;
+   unsigned cached;
+   double ms;
+   v.write = write_piece;
+   filestream_vfs_init(&info);
+   write_fault = 0;
+   for (cached = 0; cached < 2; cached++)
+   {
+      write_calls = 0;
+      CHECK(write_in(path, data, len, cached ? chunk - 1 : len)
+            && read_back(path, data, len, &ms), "short chunk writes");
+
+      for (write_fault = 1; write_fault <= 3; write_fault++)
+      {
+         rzipstream_t *st;
+         write_calls = 0;
+         st = rzipstream_open(path, RETRO_VFS_FILE_ACCESS_WRITE);
+         CHECK(st, "open for failed write");
+         if (!st)
+            continue;
+         if (cached)
+            CHECK(rzipstream_write(st, data, 1) == 1, "cache one byte");
+         CHECK(rzipstream_write(st, data, cached ? chunk : len) == -1,
+               "chunk failure");
+         CHECK(rzipstream_write(st, data, 1) == -1, "write after failure");
+         CHECK(rzipstream_close(st) == -1 && write_calls == 3,
+               "failed chunk retried on close");
+      }
+      write_fault = 0;
+   }
+   seek_calls = 0;
+   v.seek = fail_rewind;
+   filestream_vfs_init(&info);
+   CHECK(!rzipstream_write_file(path, data, 17) && seek_calls == 2,
+         "failed final header seek");
+   info.iface = NULL;
+   filestream_vfs_init(&info);
+   filestream_delete(path);
+}
+
 int main(void)
 {
    const char *p1 = "rzip_codec_v1.bin", *p2 = "rzip_codec_v2.bin", *pr = "rzip_codec_raw.bin";
@@ -316,6 +392,11 @@ int main(void)
             "100 KiB and two-chunk writes made different files");
       filestream_delete(pr);
    }
+
+   check_writes(pr, data);
+   rzipstream_set_write_codec(RZIP_CODEC_ZSTD);
+   check_writes(pr, data);
+   rzipstream_set_write_codec(RZIP_CODEC_DEFLATE);
 
    printf("   the stream reports compression, the raw file does not\n");
    st = rzipstream_open(p2, RETRO_VFS_FILE_ACCESS_READ);
