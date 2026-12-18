@@ -707,20 +707,18 @@ static size_t xa_wait_writable(void *data, size_t len)
    xa_t *xa          = (xa_t*)data;
    xaudio2_t *handle = xa->xa;
    size_t total      = handle->bufsize * (size_t)MAX_BUFFERS;
+   size_t avail      = xaudio2_write_available(handle);
    size_t last_avail = 0;
    int64_t deadline  = 0;
 
    if (len > total / 2)
       len = total / 2;
 
-   for (;;)
+   while (avail < len)
    {
-      int key;
+      bool woke;
       int64_t now;
-      size_t avail = xaudio2_write_available(handle);
-      if (avail >= len)
-         return avail;
-      key = retro_eventcount_prepare_wait(&handle->park);
+      int key = retro_eventcount_prepare_wait(&handle->park);
       avail = xaudio2_write_available(handle);
       if (avail >= len)
       {
@@ -738,10 +736,13 @@ static size_t xa_wait_writable(void *data, size_t len)
          retro_eventcount_cancel_wait(&handle->park);
          return 0;
       }
-      if (!retro_eventcount_commit_wait_timeout(&handle->park, key,
-               deadline - now) && xaudio2_write_available(handle) == avail)
+      woke = retro_eventcount_commit_wait_timeout(&handle->park, key,
+            deadline - now);
+      avail = xaudio2_write_available(handle);
+      if (!woke && avail == last_avail)
          return 0;
    }
+   return avail;
 }
 
 static ssize_t xa_write(void *data, const void *s, size_t len)
