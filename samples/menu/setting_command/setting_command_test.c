@@ -2436,6 +2436,9 @@ static void lane_settings_search(void)
                stack->list[stack->size - 1].actiondata;
          terms.settings_scope = true;
          frame->search = &terms;
+         menu_entries_get_title(entry.label, sizeof(entry.label));
+         CHECK(strstr(entry.label, "Settings > video_smooth"),
+               "results title shows the active global query");
          entry.flags = MENU_ENTRY_FLAG_SUBLABEL_ENABLED;
          menu_entry_get(&entry, 0, i, &list, true);
          CHECK(strstr(entry.sublabel, "Video / Scaling") &&

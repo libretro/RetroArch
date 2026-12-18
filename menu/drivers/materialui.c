@@ -874,6 +874,8 @@ typedef struct materialui_handle
    bool suppress_viewer_return_hover;
    bool pointer_outside_list;
    bool ignore_launch_press;
+   bool settings_page;
+   bool settings_results;
    bool pointer_press_active;
    bool viewer_back_pressed;
    bool viewer_toolbar_pressed;
@@ -8844,8 +8846,9 @@ static void materialui_draw_header_action(materialui_handle_t *mui,
 static bool materialui_header_has_search(const materialui_handle_t *mui)
 {
    return !(mui->flags & MUI_FLAG_SHOW_FULLSCREEN_THUMBNAILS)
-      && (mui->flags & (MUI_FLAG_IS_PLAYLIST | MUI_FLAG_IS_FILE_LIST
-                     | MUI_FLAG_IS_CORE_UPDATER_LIST));
+      && ((mui->flags & (MUI_FLAG_IS_PLAYLIST | MUI_FLAG_IS_FILE_LIST
+                     | MUI_FLAG_IS_CORE_UPDATER_LIST))
+            || (mui->settings_page && !config_get_ptr()->bools.menu_disable_search_button));
 }
 
 /* Return the length to measure, or zero when the width is still valid. */
@@ -8898,7 +8901,8 @@ MUI_NOINLINE static void materialui_render_header(
    size_t sys_bar_clock_width            = 0;
    int sys_bar_text_y                    = (int)(((float)mui->sys_bar_height / 2.0f) + (float)mui->font_data.hint.line_centre_offset);
    int title_x                           = 0;
-   bool show_back_icon                   = (mui->flags & MUI_FLAG_SHOW_FULLSCREEN_THUMBNAILS)
+   bool show_back_icon                   = mui->settings_results
+      || (mui->flags & MUI_FLAG_SHOW_FULLSCREEN_THUMBNAILS)
       || (menu_list && MENU_LIST_GET_STACK_SIZE(menu_st->entries.list, 0) > 1);
    bool show_search_icon                 = materialui_header_has_search(mui);
    bool show_switch_view_icon            =
@@ -12733,6 +12737,8 @@ static void materialui_populate_entries(void *data, const char *path,
 
    /* Set menu title */
    menu_entries_get_title(mui->menu_title, sizeof(mui->menu_title));
+   mui->settings_results = menu_settings_search_active();
+   mui->settings_page = mui->settings_results || menu_settings_search_enabled(label);
 
    /* Check whether this is the playlists tab
     * (this requires special handling when
@@ -13978,16 +13984,16 @@ static enum materialui_header_action materialui_header_action_at(
       }
 
       /* Keep a gap beside the touch Back target. */
-      if (mui->pointer.type != MENU_POINTER_MOUSE)
+      if (!mui->settings_page && mui->pointer.type != MENU_POINTER_MOUSE)
          return (int)x <= right - size ? MUI_HEADER_BACK : MUI_HEADER_NONE;
    }
 
-   /* Mouse clicks follow the visible Back button and its hover area. */
-   if (mui->pointer.type == MENU_POINTER_MOUSE && (int)x >= size)
+   /* Settings uses the same visible Back target for mouse and touch. */
+   if ((mui->settings_page || mui->pointer.type == MENU_POINTER_MOUSE) && (int)x >= size)
       return MUI_HEADER_NONE;
    {
       menu_list_t *list = menu_state_get_ptr()->entries.list;
-      return list && MENU_LIST_GET_STACK_SIZE(list, 0) > 1
+      return (mui->settings_results || (list && MENU_LIST_GET_STACK_SIZE(list, 0) > 1))
             ? MUI_HEADER_BACK : MUI_HEADER_NONE;
    }
 }

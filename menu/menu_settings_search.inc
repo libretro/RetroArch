@@ -81,7 +81,7 @@ static const struct
 };
 #undef SETTINGS_PAGE
 
-static bool menu_settings_search_enabled(const char *label)
+bool menu_settings_search_enabled(const char *label)
 {
    size_t i;
    const menu_ctx_driver_t *driver = menu_driver_state.driver_ctx;

@@ -725,8 +725,6 @@ void menu_entry_get(menu_entry_t *entry, size_t stack_idx,
    }
 }
 
-static bool menu_settings_search_enabled(const char *label);
-
 static menu_search_terms_t *menu_entries_search_get_terms_internal(void)
 {
    struct menu_state *menu_st   = &menu_driver_state;
@@ -1007,6 +1005,14 @@ size_t menu_entries_get_title(char *s, size_t len)
    menu_file_list_cbs_t *cbs  = (list && list->size)
       ? (menu_file_list_cbs_t*)list->list[list->size - 1].actiondata
       : NULL;
+   if (cbs && cbs->search && menu_settings_search_active())
+   {
+      if (!s || !len)
+         return 0;
+      strlcpy(s, msg_hash_to_str(MENU_ENUM_LABEL_VALUE_SETTINGS_TAB), len);
+      menu_entries_search_append_terms_string(s, len);
+      return strlen(s);
+   }
    if (cbs && cbs->action_get_title)
    {
       const char *label       = list->list[list->size - 1].label;

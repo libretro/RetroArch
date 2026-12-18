@@ -889,6 +889,7 @@ void menu_setting_meter_draw(gfx_display_t *disp, void *userdata,
       unsigned dims, const menu_entry_t *entry, int x, int y,
       unsigned width, uint32_t color, enum menu_meter_style style);
 
+bool menu_settings_search_enabled(const char *label);
 bool menu_settings_search_active(void);
 unsigned menu_settings_search_build(file_list_t *out, settings_t *settings,
       const menu_search_terms_t *terms);
