@@ -17,6 +17,10 @@
  *  If not, see <http://www.gnu.org/licenses/>.
  */
 
+#ifdef HAVE_CONFIG_H
+#include "config.h"
+#endif
+
 #include <ctype.h>
 #include <float.h>
 #include <math.h>
@@ -31,10 +35,6 @@
 #include <string/stdstring.h>
 #include <streams/file_stream.h>
 #include <streams/rzip_stream.h>
-
-#ifdef HAVE_CONFIG_H
-#include "config.h"
-#endif
 
 #ifdef HAVE_SSL
 #include <net/net_socket_ssl.h>

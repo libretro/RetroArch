@@ -25,6 +25,7 @@
 
 #include <stddef.h>
 #include <stdint.h>
+#include <boolean.h>
 
 #include <retro_common_api.h>
 
@@ -59,6 +60,8 @@ typedef struct rzip_entry
    uint32_t    crc;
    uint32_t    method;    /* RZIP_METHOD_* or another the format allows */
    uint32_t    is_dir;
+   uint32_t    flags;     /* general purpose bit flags */
+   uint64_t    local_off; /* start of the local header */
 } rzip_entry_t;
 
 typedef struct rzip_archive rzip_archive_t;
@@ -89,6 +92,15 @@ int rzip_archive_open(rzip_archive_t **out, const uint8_t *data,
 void rzip_archive_close(rzip_archive_t *a);
 
 uint32_t rzip_archive_num_entries(const rzip_archive_t *a);
+
+/* Offset of a completely parsed central directory, UINT64_MAX if
+ * the parser recovered only a prefix of its declared entries. */
+uint64_t rzip_archive_directory_offset(const rzip_archive_t *a);
+
+/* True for a self-contained local record matching its directory entry,
+ * without encryption, descriptors or Zip64 sizes. */
+bool rzip_archive_record_matches(const rzip_archive_t *a, uint32_t index,
+      uint64_t end);
 
 const rzip_entry_t *rzip_archive_entry(const rzip_archive_t *a,
       uint32_t index);

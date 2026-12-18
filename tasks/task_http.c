@@ -13,6 +13,10 @@
  *  If not, see <http://www.gnu.org/licenses/>.
  */
 
+#ifdef HAVE_CONFIG_H
+#include "../config.h"
+#endif
+
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -21,6 +25,7 @@
 #include <string/stdstring.h>
 #include <compat/strl.h>
 #include <file/file_path.h>
+#include <file/archive_mount.h>
 #include <net/net_compat.h>
 #include <streams/file_stream.h>
 #include <retro_miscellaneous.h>
@@ -1108,6 +1113,145 @@ void* task_push_http_transfer_file(const char* url, bool mute,
    /* Some callers rely on type being ignored. */
    return task_push_http_conditional_file(url, mute, NULL, cb, transfer_data);
 }
+
+#ifdef HAVE_ASSET_MOUNTS
+/* One task per request. The completion callback transfers the plan to
+ * the next request or returns one complete body to the updater. */
+typedef struct
+{
+   char *url;
+   char etag[128];
+   unsigned slot;
+   unsigned index;
+   size_t suffix;
+   bool mute;
+   retro_task_callback_t complete;
+   file_archive_plan_t plan;
+} zip_http_t;
+
+static bool task_zip_accept_range(zip_http_t *z, http_transfer_data_t *data)
+{
+   uint64_t start, last, total;
+   const char *p = net_http_header_value(data->headers, "Content-Range");
+   const char *tag = net_http_header_value(data->headers, "ETag");
+   if (!data->data || !p || strncmp(p, "bytes ", 6)
+         || !file_archive_valid_tag(tag) || strlen(tag) >= sizeof(z->etag))
+      return false;
+   p += 6;
+   if (!task_http_parse_u64(&p, &start) || *p++ != '-'
+         || !task_http_parse_u64(&p, &last) || *p++ != '/'
+         || !task_http_parse_u64(&p, &total) || *p || start > last
+         || last >= total || total > SIZE_MAX || last - start + 1 != data->len)
+      return false;
+   if (!z->plan.bytes)
+   {
+      if (last + 1 != total || data->len != z->suffix)
+         return false;
+      strlcpy(z->etag, tag, sizeof(z->etag));
+      return file_archive_plan(z->slot, (const uint8_t*)data->data,
+            data->len, (size_t)total, &z->plan);
+   }
+   else
+   {
+      const file_archive_range_t *r = z->plan.ranges + z->index;
+      if (strcmp(z->etag, tag) || z->plan.length != total
+            || start != r->start || last + 1 != r->end)
+         return false;
+      memcpy(z->plan.bytes + r->start, data->data, data->len);
+      z->index++;
+      return true;
+   }
+}
+
+static void task_zip_response(retro_task_t *task, void *raw,
+      void *userdata, const char *err)
+{
+   file_transfer_t *transfer = (file_transfer_t*)userdata;
+   zip_http_t *z = (zip_http_t*)transfer->user_data;
+   http_transfer_data_t *data = (http_transfer_data_t*)raw;
+   retro_task_callback_t complete = z->complete;
+   bool retry = false;
+
+   if (data && !err && data->status == 206)
+   {
+      if (!task_zip_accept_range(z, data))
+         retry = true;
+      else if (z->index < z->plan.count)
+      {
+         char headers[256];
+         const file_archive_range_t *r = z->plan.ranges + z->index;
+         snprintf(headers, sizeof(headers),
+               "Range: bytes=%u-%u\r\nIf-Range: %s\r\n",
+               (unsigned)r->start, (unsigned)(r->end - 1), z->etag);
+         if (task_push_http_conditional_file(z->url, z->mute, headers,
+                  task_zip_response, transfer))
+            return;
+         err = "Could not queue ZIP range.";
+      }
+      else
+      {
+         free(data->data);
+         data->data = (char*)z->plan.bytes;
+         data->len = z->plan.length;
+         data->status = 200;
+         z->plan.bytes = NULL;
+      }
+   }
+   else if (data && (data->status == 416 ||
+            (data->status == 304 && z->plan.bytes)))
+      retry = true;
+
+   /* A 200 in response to If-Range already contains the replacement.
+    * Never combine partial bodies after an inconsistent validator. */
+   transfer->user_data = NULL;
+   free(z->plan.bytes);
+   if (retry && !(task_get_flags(task) & RETRO_TASK_FLG_CANCELLED))
+   {
+      if (task_push_http_transfer_file(z->url, z->mute, NULL, complete, transfer))
+         complete = NULL;
+      else
+         err = "Could not queue full ZIP download.";
+   }
+   free(z->url);
+   free(z);
+   if (complete)
+      complete(task, raw, transfer, err);
+}
+
+void *task_push_http_zip_update(const char *url, bool mute, unsigned slot,
+      const char *tag, retro_task_callback_t cb, file_transfer_t *transfer)
+{
+   char headers[256];
+   zip_http_t *z;
+   size_t suffix = file_archive_tail_size(slot);
+   if (!file_archive_valid_tag(tag) || strlen(tag) >= 128)
+      return task_push_http_transfer_file(url, mute, NULL, cb, transfer);
+   if (suffix && !transfer->user_data && (z = (zip_http_t*)calloc(1, sizeof(*z))))
+   {
+      if ((z->url = strdup(url)))
+      {
+         void *t;
+         z->slot = slot;
+         z->suffix = suffix;
+         z->mute = mute;
+         z->complete = cb;
+         transfer->user_data = z;
+         snprintf(headers, sizeof(headers),
+               "If-None-Match: %s\r\nRange: bytes=-%u\r\n", tag, (unsigned)suffix);
+         t = task_push_http_conditional_file(url, mute, headers,
+               task_zip_response, transfer);
+         if (t)
+            return t;
+         transfer->user_data = NULL;
+         free(z->url);
+      }
+      free(z);
+   }
+   snprintf(headers, sizeof(headers), "If-None-Match: %s\r\n", tag);
+   return task_push_http_conditional_file(url, mute, headers, cb, transfer);
+}
+#endif
+
 
 void* task_push_http_transfer_with_user_agent(const char *url, bool mute,
    const char *type, const char *user_agent,

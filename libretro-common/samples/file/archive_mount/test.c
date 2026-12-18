@@ -17,6 +17,32 @@ static bool install(const char *path)
    return ok;
 }
 
+static void install_ranges(void)
+{
+   file_archive_plan_t plan;
+   size_t tail = file_archive_tail_size(0);
+   int64_t len;
+   void *data;
+   uint8_t *bytes;
+   unsigned i;
+   assert(filestream_read_file("new.zip", &data, &len));
+   bytes = (uint8_t*)data;
+   assert(tail && tail < (size_t)len);
+   assert(!file_archive_plan(0, bytes + len - 22, 22, len, &plan));
+   assert(file_archive_plan(0, bytes + len - tail, tail, len, &plan));
+   assert(plan.count == 1 && plan.length == (size_t)len);
+   for (i = 0; i < plan.count; i++)
+   {
+      file_archive_range_t r = plan.ranges[i];
+      assert(r.start < r.end && r.end - r.start < 256);
+      memcpy(plan.bytes + r.start, bytes + r.start, r.end - r.start);
+   }
+   assert(!memcmp(plan.bytes, bytes, len));
+   free(data);
+   assert(file_archive_install_take(0, "assets", "bundle.zip", plan.bytes,
+            plan.length, 1, "\"tag\""));
+}
+
 int main(void)
 {
    const char *path = "assets/menu/profile";
@@ -31,7 +57,8 @@ int main(void)
    assert(install("old.zip"));
    assert(path_is_directory("assets/menu"));
    old = filestream_open(path, RETRO_VFS_FILE_ACCESS_READ, 0);
-   assert(old && install("new.zip"));
+   assert(old);
+   install_ranges();
    assert(!install("bad.zip"));
    assert(filestream_read(old, bytes, 3) == 3 && !memcmp(bytes, "old", 3));
    filestream_close(old);
@@ -55,7 +82,7 @@ int main(void)
       if (!retro_dirent_is_dir(dir, NULL))
          count++;
    retro_closedir(dir);
-   assert(count == 3);
+   assert(count == 4);
    file_archive_mount(0, NULL, NULL);
    assert(!path_is_valid("assets/menu/icon"));
    assert(path_get_size(path) == 5);

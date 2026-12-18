@@ -15,6 +15,10 @@
  *  If not, see <http://www.gnu.org/licenses/>.
  */
 
+#ifdef HAVE_CONFIG_H
+#include "../../config.h"
+#endif
+
 #include <math.h>
 #include <compat/strl.h>
 #include <array/rbuf.h>
@@ -28,10 +32,6 @@
 
 #ifdef HAVE_NETWORKING
 #include <net/net_http.h>
-#endif
-
-#ifdef HAVE_CONFIG_H
-#include "../../config.h"
 #endif
 
 #include <vfs/vfs_implementation.h>
@@ -6827,14 +6827,13 @@ static int action_ok_download_generic(const char *path,
 #ifndef __EMSCRIPTEN__
    if (transf->keep_zip)
    {
-      char tag[128], headers[160];
+      char tag[128];
       unsigned slot = enum_idx == MENU_ENUM_LABEL_CB_UPDATE_ASSETS ? 0 : 1;
       transf->zip_source = encoding_crc32(0, (const uint8_t*)s3, strlen(s3));
       if (file_archive_validator(slot, slot ? settings->paths.directory_autoconfig :
                settings->paths.directory_assets, path, transf->zip_source, tag, sizeof(tag)))
       {
-         snprintf(headers, sizeof(headers), "If-None-Match: %s\r\n", tag);
-         if (!task_push_http_conditional_file(s3, suppress_msg, headers, cb, transf))
+         if (!task_push_http_zip_update(s3, suppress_msg, slot, tag, cb, transf))
             free(transf);
          return 0;
       }

@@ -4,6 +4,25 @@
 #if defined(HAVE_ZIP_ASSETS) && defined(VFS_HAVE_FILE_MAPPING)
 #define HAVE_ASSET_MOUNTS
 #include <lists/string_list.h>
+
+#define FILE_ARCHIVE_MAX_RANGES 16
+typedef struct
+{
+   size_t start, end; /* half-open */
+} file_archive_range_t;
+
+typedef struct
+{
+   uint8_t *bytes;
+   size_t length;
+   unsigned count;
+   file_archive_range_t ranges[FILE_ARCHIVE_MAX_RANGES];
+} file_archive_plan_t;
+
+size_t file_archive_tail_size(unsigned slot);
+bool file_archive_plan(unsigned slot, const uint8_t *tail, size_t len,
+      size_t total, file_archive_plan_t *plan);
+bool file_archive_valid_tag(const char *s);
 void file_archive_mount(unsigned slot, const char *root, const char *name);
 /* Consumes the malloc'd body on both success and failure. */
 bool file_archive_install_take(unsigned slot, const char *root, const char *name,

@@ -157,6 +157,10 @@ void* task_push_http_transfer_file(const char* url, bool mute, const char* type,
       retro_task_callback_t cb, file_transfer_t* transfer_data);
 
 #ifndef __EMSCRIPTEN__
+#ifdef HAVE_ZIP_ASSETS
+void *task_push_http_zip_update(const char *url, bool mute, unsigned slot,
+      const char *tag, retro_task_callback_t cb, file_transfer_t *transfer);
+#endif
 void *task_push_http_conditional_file(const char *url, bool mute,
       const char *headers, retro_task_callback_t cb, file_transfer_t *transfer_data);
 #endif

@@ -76,6 +76,7 @@ struct rzip_archive
    char          *names;
    uint64_t       len;
    uint32_t       num_entries;
+   uint64_t       directory_offset;
 };
 
 static uint32_t rzip_rd16(const uint8_t *p)
@@ -349,6 +350,8 @@ int rzip_archive_open(rzip_archive_t **out, const uint8_t *data,
       e->csize  = csize;
       e->crc    = rzip_rd32(p + 16);
       e->method = rzip_rd16(p + 10);
+      e->flags  = rzip_rd16(p + 8);
+      e->local_off = local;
       e->is_dir = name_len > 0
          && (e->name[name_len - 1] == '/' || e->name[name_len - 1] == '\\');
       if (e->is_dir || local >= RZIP_UNLOCATED)
@@ -361,6 +364,8 @@ int rzip_archive_open(rzip_archive_t **out, const uint8_t *data,
       p += CENTRAL_LEN + name_len + extra_len + rzip_rd16(p + 32);
    }
 
+   a->directory_offset = n == cd_count && (uint64_t)(p - cd) == cd_size
+         ? cd_off : UINT64_MAX;
    free(cd_buf);
    *out = a;
    return RZIP_OK;
@@ -378,6 +383,32 @@ void rzip_archive_close(rzip_archive_t *a)
    free(a->entries);
    free(a->names);
    free(a);
+}
+
+uint64_t rzip_archive_directory_offset(const rzip_archive_t *a)
+{
+   return a ? a->directory_offset : UINT64_MAX;
+}
+
+bool rzip_archive_record_matches(const rzip_archive_t *a, uint32_t index,
+      uint64_t end)
+{
+   const rzip_entry_t *e;
+   const uint8_t *p;
+   size_t n;
+   if (!a || !a->data || index >= a->num_entries || end > a->len)
+      return false;
+   e = a->entries + index;
+   if (e->local_off >= end || end - e->local_off < LOCAL_LEN
+         || (e->flags & ~0x806u) || e->csize > end - e->local_off - LOCAL_LEN)
+      return false;
+   p = a->data + (size_t)e->local_off;
+   n = rzip_rd16(p + 26);
+   return rzip_rd32(p) == SIG_LOCAL && rzip_rd16(p + 6) == e->flags
+         && rzip_rd16(p + 8) == e->method && rzip_rd32(p + 14) == e->crc
+         && rzip_rd32(p + 18) == e->csize && rzip_rd32(p + 22) == e->size
+         && end - e->local_off == LOCAL_LEN + n + rzip_rd16(p + 28) + e->csize
+         && strlen(e->name) == n && !memcmp(p + LOCAL_LEN, e->name, n);
 }
 
 uint32_t rzip_archive_num_entries(const rzip_archive_t *a)

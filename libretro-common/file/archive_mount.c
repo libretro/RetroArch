@@ -92,18 +92,23 @@ static int member_cmp(const void *a, const void *b)
                  ((const member_t*)b)->entry->name);
 }
 
-static unsigned lower_member(layer_t *l, const char *key)
+static unsigned lower_index(const member_t *members, unsigned hi, const char *key)
 {
-   unsigned lo = 0, hi = l->count;
+   unsigned lo = 0;
    while (lo < hi)
    {
       unsigned mid = lo + (hi - lo) / 2;
-      if (strcmp(l->members[mid].entry->name, key) < 0)
+      if (strcmp(members[mid].entry->name, key) < 0)
          lo = mid + 1;
       else
          hi = mid;
    }
    return lo;
+}
+
+static unsigned lower_member(layer_t *l, const char *key)
+{
+   return lower_index(l->members, l->count, key);
 }
 
 static bool valid_member(const char *s)
@@ -541,7 +546,7 @@ typedef struct
    char tag[128];
 } archive_validator_t;
 
-static bool valid_tag(const char *s)
+bool file_archive_valid_tag(const char *s)
 {
    if (!s || *s++ != '"')
       return false;
@@ -554,6 +559,155 @@ static bool valid_tag(const char *s)
    return *s == '"' && !s[1];
 }
 
+static layer_t *retain_slot(unsigned slot)
+{
+   layer_t *l;
+   if (slot >= 2)
+      return NULL;
+   enter_layers();
+   l = layers[slot];
+   if (l)
+      retro_atomic_fetch_add_int(&l->refs, 1);
+   leave_layers();
+   return l;
+}
+
+/* Leave room for directory growth. Small bundles are cheaper as one
+ * conditional GET. A larger-than-expected directory falls back to one. */
+size_t file_archive_tail_size(unsigned slot)
+{
+   layer_t *l = retain_slot(slot);
+   size_t n = 0;
+   if (l)
+   {
+      uint64_t off = rzip_archive_directory_offset(l->zip);
+      if (off < l->length)
+      {
+         n = l->length - (size_t)off;
+         n += n / 8 + 16384;
+         if (n > l->length / 2)
+            n = 0;
+      }
+      drop_layer(l);
+   }
+   return n;
+}
+
+/* The buildbot writes the central directory in local record order.
+ * Each reused record must fill the same space in the new layout. Local
+ * timestamps and extra fields may remain those of the previous build.
+ * Installation checks every decoded member against the new CRC. */
+static bool reuse_record(layer_t *l, const member_t *lookup,
+      const rzip_entry_t *e, size_t span, uint8_t *dst)
+{
+   const rzip_entry_t *old;
+   unsigned count = rzip_archive_num_entries(l->zip);
+   unsigned i = lower_index(lookup, count, e->name);
+   if (i == count)
+      return false;
+   old = lookup[i].entry;
+   if (strcmp(old->name, e->name) || old->crc != e->crc
+         || old->size != e->size || old->csize != e->csize
+         || old->method != e->method || old->flags != e->flags
+         || old->local_off > l->length || span > l->length - old->local_off
+         || !rzip_archive_record_matches(l->zip, lookup[i].index,
+               old->local_off + span))
+      return false;
+   memcpy(dst, l->bytes + (size_t)old->local_off, span);
+   return true;
+}
+
+bool file_archive_plan(unsigned slot, const uint8_t *tail, size_t len,
+      size_t total, file_archive_plan_t *plan)
+{
+   layer_t *l;
+   rzip_archive_t *zip = NULL;
+   uint64_t cd;
+   unsigned i, n, files = 0;
+   size_t needed;
+   bool ok = false;
+   memset(plan, 0, sizeof(*plan));
+   if (!tail || !len || len >= total || total > ZIP_LIMIT
+         || !(l = retain_slot(slot)))
+      return false;
+
+   /* Include directories in the temporary name index. Otherwise each
+    * directory would cause a separate request for its local header. */
+   {
+      unsigned count = rzip_archive_num_entries(l->zip);
+      member_t *lookup = (member_t*)calloc(count, sizeof(member_t));
+      if (!lookup)
+         goto done;
+      for (i = 0; i < count; i++)
+      {
+         lookup[i].entry = rzip_archive_entry(l->zip, i);
+         lookup[i].index = i;
+      }
+      qsort(lookup, count, sizeof(member_t), member_cmp);
+
+      /* Only the directory and end record are authoritative here. The
+       * local headers are unavailable until the ranges have arrived. */
+      if (!(plan->bytes = (uint8_t*)calloc(total, 1)))
+         goto cleanup;
+      plan->length = total;
+      memcpy(plan->bytes + total - len, tail, len);
+      if (rzip_archive_open(&zip, plan->bytes, total, NULL, NULL))
+         goto cleanup;
+      cd = rzip_archive_directory_offset(zip);
+      n = rzip_archive_num_entries(zip);
+      if (cd < total - len || cd >= total || !n)
+         goto cleanup;
+      for (i = 0; i < n; i++)
+      {
+         const rzip_entry_t *e = rzip_archive_entry(zip, i);
+         uint64_t end = i + 1 == n ? cd :
+               rzip_archive_entry(zip, i + 1)->local_off;
+         file_archive_range_t *r;
+         if (!valid_member(e->name) || (!i && e->local_off)
+               || end > cd || e->local_off >= end || (e->flags & ~0x806u)
+               || end - e->local_off < 30 || e->csize > end - e->local_off - 30)
+            goto cleanup;
+         /* Whole records inside the suffix have already arrived. */
+         if (e->local_off >= total - len)
+            continue;
+         if (reuse_record(l, lookup, e, (size_t)(end - e->local_off),
+                  plan->bytes + (size_t)e->local_off))
+         {
+            if (!e->is_dir)
+               files++;
+            continue;
+         }
+         /* Fetch whole records, coalescing short intervening gaps. */
+         if (plan->count && e->local_off - plan->ranges[plan->count - 1].end < 32768)
+            r = &plan->ranges[plan->count - 1];
+         else
+         {
+            if (plan->count == FILE_ARCHIVE_MAX_RANGES)
+               goto cleanup;
+            r = &plan->ranges[plan->count++];
+            r->start = (size_t)e->local_off;
+         }
+         r->end = end > total - len ? total - len : (size_t)end;
+      }
+      needed = len;
+      for (i = 0; i < plan->count; i++)
+         needed += plan->ranges[i].end - plan->ranges[i].start;
+      ok = files && needed < total - total / 4;
+cleanup:
+      free(lookup);
+   }
+done:
+   rzip_archive_close(zip);
+   drop_layer(l);
+   if (!ok)
+   {
+      free(plan->bytes);
+      plan->bytes = NULL;
+   }
+   return ok;
+}
+
+
 bool file_archive_validator(unsigned slot, const char *root, const char *name,
       uint32_t source, char *tag, size_t capacity)
 {
@@ -565,11 +719,7 @@ bool file_archive_validator(unsigned slot, const char *root, const char *name,
    if (slot >= 2 || !bundle_paths(root, name, path, delta)
          || !path_is_valid(path))
       return false;
-   enter_layers();
-   l = layers[slot];
-   if (l)
-      retro_atomic_fetch_add_int(&l->refs, 1);
-   leave_layers();
+   l = retain_slot(slot);
    if (!l)
       return false;
    if (l->from_delta && !path_is_valid(delta))
@@ -586,7 +736,7 @@ bool file_archive_validator(unsigned slot, const char *root, const char *name,
       ok = filestream_get_size(f) == sizeof(v)
          && filestream_read(f, &v, sizeof(v)) == sizeof(v)
          && v.source == source && !v.tag[sizeof(v.tag) - 1]
-         && valid_tag(v.tag) && v.crc == encoding_crc32(0, l->bytes, l->length)
+         && file_archive_valid_tag(v.tag) && v.crc == encoding_crc32(0, l->bytes, l->length)
          && strlcpy(tag, v.tag, capacity) < capacity;
       filestream_close(f);
    }
@@ -681,7 +831,7 @@ done:
    free(buf);
    if (ok)
    {
-      if (valid_tag(etag) && strlcat(path, ".etag", sizeof(path)) < sizeof(path))
+      if (file_archive_valid_tag(etag) && strlcat(path, ".etag", sizeof(path)) < sizeof(path))
       {
          archive_validator_t v = {0};
          if (strlcpy(v.tag, etag, sizeof(v.tag)) < sizeof(v.tag))

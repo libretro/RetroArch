@@ -21,9 +21,10 @@ with tempfile.TemporaryDirectory() as work:
     os.chdir(work)
     for version in ("old", "new"):
         with zipfile.ZipFile(version + ".zip", "w") as archive:
-            archive.writestr("menu/icon", bytes(range(256)) * 100)
+            archive.writestr(zipfile.ZipInfo("menu/icon"), bytes(range(256)) * 300)
             archive.writestr("menu/profile", version, zipfile.ZIP_DEFLATED)
             archive.writestr("menu/" + version, version)
+            archive.writestr(zipfile.ZipInfo("menu/font"), bytes(range(256)) * 300)
     with zipfile.ZipFile("bad.zip", "w") as archive:
         archive.writestr("../outside", "bad")
     exe = Path(work) / ("test.exe" if windows else "test")

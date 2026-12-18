@@ -16,6 +16,10 @@
  *  If not, see <http://www.gnu.org/licenses/>.
  */
 
+#ifdef HAVE_CONFIG_H
+#include "../config.h"
+#endif
+
 #include <memory/mem_stats.h>
 #include <limits.h>
 #include <stddef.h>
@@ -36,10 +40,6 @@
 #include <string/stdstring.h>
 #include <streams/file_stream.h>
 #include <features/features_cpu.h>
-
-#ifdef HAVE_CONFIG_H
-#include "../config.h"
-#endif
 
 #ifdef __APPLE__
 #include <CoreFoundation/CoreFoundation.h>
