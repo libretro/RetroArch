@@ -38,7 +38,8 @@ static const struct
    { "request_past_earliest",  offsetof(struct link_bus_counts, request_past_earliest) },
    { "skipped_publish",        offsetof(struct link_bus_counts, skipped_publish) },
    { "left_out",               offsetof(struct link_bus_counts, left_out) },
-   { "misplaced_call",         offsetof(struct link_bus_counts, misplaced_call) }
+   { "misplaced_call",         offsetof(struct link_bus_counts, misplaced_call) },
+   { "refused_reply",          offsetof(struct link_bus_counts, refused_reply) }
 };
 
 static bool link_scenario_fail(const struct link_scenario_parse *p, const char *what, const char *arg)

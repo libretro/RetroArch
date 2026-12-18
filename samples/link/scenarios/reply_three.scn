@@ -1,0 +1,19 @@
+# twin: answer_three
+# answer_three with console 1's port reply-only, owing answers to two
+# peers at once.
+console 0 core=test
+console 1 core=test
+console 2 core=test
+option 0 link_test_max_ports_0 3
+option 0 link_test_send_0 broadcast
+option 0 link_test_seed 5
+option 1 link_test_max_ports_0 3
+option 1 link_test_send_0 answer
+option 1 link_test_reply_only_0 on
+option 2 link_test_max_ports_0 3
+option 2 link_test_send_0 broadcast
+option 2 link_test_seed 13
+0 cable 0:0 1:0
+0 cable 1:0 2:0
+60 save mid
+120 end

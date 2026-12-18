@@ -64,8 +64,10 @@ port. The GameCube's port counts its CPU's ticks, and the Game Boy
 Advance's port its CPU's cycles, 16777216 Hz.
 
 Every message is 12 bytes, sent to every peer (`RETRO_LINK_BROADCAST`). The
-GameCube sends CMD, and the Game Boy Advance answers each with one REPLY. A
-message of another length or kind is ignored.
+GameCube sends CMD, and the Game Boy Advance answers each with one REPLY.
+The Game Boy Advance's port sets `RETRO_LINK_PORT_REPLY_ONLY`: it sends only
+REPLYs, each to the GameCube and stamped at or after the landing tick of the
+CMD it answers. A message of another length or kind is ignored.
 
 | Byte | CMD | REPLY |
 | --- | --- | --- |

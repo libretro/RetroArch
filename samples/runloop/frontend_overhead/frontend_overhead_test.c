@@ -17981,6 +17981,32 @@ static void lane_link_thread(void)
             " the link freed\n", lane_link_thread_text);
 }
 
+/* The reply case's two ports only answer, so nothing is sent and the
+ * bus's save holds still: the ceiling has room for what each owes */
+static void lane_link_reply(void)
+{
+   link_bus_t *bus;
+   unsigned had = failures;
+
+   run_session_iterations(10);
+   bus = core_session_bus_get();
+   if (!bus || !core_session_up())
+   {
+      CHECK(0, "link reply: the consoles not up");
+      return;
+   }
+   core_session_bus_up();
+   CHECK(core_session_bus_ceiling() == link_bus_save_size(bus)
+         + 2 * CORE_SESSION_BUS_ALLOWANCE
+         * (CORE_SESSION_BUS_QUEUED + RETRO_LINK_MAX_PAYLOAD)
+         + 2 * LINK_BUS_ASKED_ROOM,
+         "link reply: the ceiling does not count the reply-only ports");
+   if (failures == had)
+      printf("[pass] link reply: two ports that only answer, the ceiling"
+            " the bus's save, the allowance and room for what each"
+            " owes\n");
+}
+
 /* HARNESS_SESSION=link runs the case HARNESS_LINK names: its consoles'
  * ROMs, a letter each, the test core's options as key and value
  * without "link_test_", and its lanes */
@@ -18037,7 +18063,10 @@ static const struct lane_link_case lane_link_cases[] = {
    { "thread", "ab",
       { "thread", "broken", "bad_frame", "20", "send_0", "broadcast",
         "lookahead_0", "64", NULL },
-      lane_link_thread }
+      lane_link_thread },
+   /* no console sends unprompted */
+   { "reply", "ab", { "send_0", "answer", "reply_only_0", "on", NULL },
+      lane_link_reply }
 };
 #endif
 

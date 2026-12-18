@@ -1,0 +1,11 @@
+# A port that sends only to answer: console 1 answers each message of
+# console 0's it applies, once, to its sender, and makes no send of its
+# own. reply_two is this scenario with console 1's port reply-only.
+console 0 core=test
+console 1 core=test
+option 0 link_test_lookahead_0 16
+option 1 link_test_send_0 answer
+0 cable 0:0 1:0
+100 save mid
+100 checkpoint in_flight
+200 end

@@ -42,19 +42,24 @@ RETRO_BEGIN_DECLS
 
 #define LINK_BUS_MAX_BUS_PORTS 255
 #define LINK_BUS_IDLE_SPANS    30
+#define LINK_BUS_ASKED_RESERVE 16 /* unanswered messages a reply-only port holds before the bus allocates */
+#define LINK_BUS_OWED_RECORD   21 /* an owed entry's bytes: sender, at, rate, handed */
+/* Bytes a reply-only port's set adds to a save, up to the reserve */
+#define LINK_BUS_ASKED_ROOM    (4 + LINK_BUS_ASKED_RESERVE * LINK_BUS_OWED_RECORD)
 
 typedef struct link_bus link_bus_t;
 
 struct link_bus_counts            /* per call; blocks is never saved or compared */
 {
    uint64_t lowered_promise;        /* repair: a lower promise ignored */
-   uint64_t low_stamp;              /* repair: a stamp raised to the promise */
+   uint64_t low_stamp;              /* repair: a stamp raised to the promise or answered message */
    uint64_t request_past_promise;   /* repair: request granted as the promise */
    uint64_t request_past_frame_end; /* repair: request granted as the frame-end tick */
    uint64_t request_past_earliest;  /* repair: request granted as an advance_multi's earliest promise */
    uint64_t skipped_publish;        /* breach: a frame ended with no frame-end publish */
    uint64_t left_out;               /* breach: an attached port missing from an advance */
    uint64_t misplaced_call;         /* breach: a call made where the header allows none, or on another console's handle */
+   uint64_t refused_reply;          /* breach: a reply-only port's send that answers no owed handed message */
    uint64_t blocks;                 /* mallocs since link_bus_new */
 };
 

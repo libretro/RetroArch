@@ -1,0 +1,18 @@
+# Three consoles on one bus, cabled 0-1 and 1-2: consoles 0 and 2
+# broadcast, and console 1 answers each message it applies, once, to its
+# sender. reply_three is this scenario with console 1's port reply-only.
+console 0 core=test
+console 1 core=test
+console 2 core=test
+option 0 link_test_max_ports_0 3
+option 0 link_test_send_0 broadcast
+option 0 link_test_seed 5
+option 1 link_test_max_ports_0 3
+option 1 link_test_send_0 answer
+option 2 link_test_max_ports_0 3
+option 2 link_test_send_0 broadcast
+option 2 link_test_seed 13
+0 cable 0:0 1:0
+0 cable 1:0 2:0
+60 save mid
+120 end

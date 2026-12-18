@@ -1472,6 +1472,44 @@ static void flags_from_environment(void)
    fx_free();
 }
 
+/* Each console sends once it sees the other; console 1's port list sets
+ * RETRO_LINK_PORT_REPLY_ONLY, and its core is handed nothing first */
+static bool reply_tried[2], reply_sent[2];
+
+static void reply_run(void *user)
+{
+   struct fx_console *k = (struct fx_console*)user;
+   uint64_t t           = k->tick;
+   unsigned count       = 0;
+   k->runs++;
+   fx_adv(k, t, t + 64, t, NULL);
+   if (!reply_tried[k->index] && k->link.peers(k->h, &count) >= 0 && count == 2)
+   {
+      reply_tried[k->index] = true;
+      reply_sent[k->index]  = k->link.send_msg(k->h, t + 64, RETRO_LINK_BROADCAST, "m", 1);
+   }
+   fx_end(k, 64);
+   k->finished++;
+}
+
+static void reply_only_from_port_list(void)
+{
+   struct link_bus_counts counts;
+   memset(reply_tried, 0, sizeof(reply_tried));
+   memset(reply_sent, 0, sizeof(reply_sent));
+   fx_new(2, reply_run);
+   fx_join_port(0, "test-cable", FX_RATE, 2, 0, true);
+   fx_join_port(1, "test-cable", FX_RATE, 2, RETRO_LINK_PORT_REPLY_ONLY, true);
+   CHECK(link_bus_cable(fx_bus, 0, 0, 1, 0));
+   CHECK(link_sched_run_frame(fx_sched) == LINK_SCHED_FRAME_DONE);
+   CHECK(link_sched_run_frame(fx_sched) == LINK_SCHED_FRAME_DONE);
+   CHECK(reply_tried[0] && reply_tried[1]);
+   CHECK(reply_sent[0] && !reply_sent[1]);
+   link_bus_get_counts(fx_bus, &counts);
+   CHECK(counts.refused_reply == 1);
+   fx_free();
+}
+
 /* sv_run: a core whose state a frontend can save inside an advance. Its
  * frame of span ticks makes a frame-start advance promising promise ticks
  * ahead, an advance requesting request, which asks for reports unless the
@@ -2172,6 +2210,7 @@ static const struct
    { "late_join_waits_for_first_span",    late_join_waits_for_first_span },
    { "late_sender_from_names_it",         late_sender_from_names_it },
    { "flags_from_environment",            flags_from_environment },
+   { "reply_only_from_port_list",         reply_only_from_port_list },
    { "stalled_save_and_load",             stalled_save_and_load },
    { "entry_point_while_parked_misplaced", entry_point_while_parked_misplaced },
    { "abandon_finishes_frames",           abandon_finishes_frames },

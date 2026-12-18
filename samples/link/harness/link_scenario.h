@@ -9,7 +9,7 @@
 #include <boolean.h>
 #include <link/link_bus.h>
 
-#define LINK_SCENARIO_COUNTERS 8 /* link_bus_counts members other than blocks */
+#define LINK_SCENARIO_COUNTERS 9 /* link_bus_counts members other than blocks */
 
 enum link_scenario_kind
 {
