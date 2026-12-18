@@ -266,6 +266,9 @@ static unsigned astretch_search(audio_stretch_t *s)
          search = s->ring;
          begin = wrap;
       }
+      /* The seed was scored above, but can still be the wrap point. */
+      if (!d)
+         continue;
       if (s->is_float)
       {
          double score = s->correlation.f32((const float*)reference,

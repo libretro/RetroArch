@@ -145,12 +145,42 @@ static void correlation_oracle(void)
    printf("native correlation: %u score cases, %u failures\n", checked, failures - before);
 }
 
+static unsigned score_calls;
+
+static int64_t count_score(const int16_t *a, const int16_t *b, unsigned n)
+{
+   (void)a;
+   (void)n;
+   score_calls++;
+   return b[0];
+}
+
+static void check_seed_at_wrap(void)
+{
+   audio_stretch_t *s = audio_stretch_new(48000, 1, false, 1);
+   if (!s)
+   {
+      failures++;
+      return;
+   }
+   s->next = s->radius;
+   s->head = s->capacity - s->next;
+   s->correlation.s16 = count_score;
+   ((int16_t*)s->overlap)[0] = 1;
+   ((int16_t*)s->ring)[s->hop] = 2;
+   score_calls = 0;
+   if (astretch_search(s) != s->next + s->hop || score_calls != 2 * s->radius + 1)
+      failures++;
+   audio_stretch_free(s);
+}
+
 int main(void)
 {
    static const unsigned rates[] = {8000, 11025, 32000, 44100, 48000, 96000, 192000};
    static const unsigned channels[] = {1, 2, 6, 8, 11};
    unsigned r, ch, lane, head, next, pattern, f, c;
    correlation_oracle();
+   check_seed_at_wrap();
    for (r = 0; r < sizeof(rates) / sizeof(rates[0]); r++)
       for (ch = 0; ch < sizeof(channels) / sizeof(channels[0]); ch++)
          for (lane = 0; lane < 2; lane++)
