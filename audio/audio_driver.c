@@ -1877,18 +1877,20 @@ static void audio_driver_extra_resample(audio_driver_state_t *audio_st,
    {
       if (input_frames > source->frames)
          input_frames = source->frames;
-      /* Wide SSE2 stages can narrow strided float extras directly.
-       * The integer resampler still needs contiguous input. */
       source->borrow_extras = bypass &&
             (audio_driver_has_quad_pairs(audio_st) ||
              audio_driver_has_full_layout(audio_st, audio_st->out_layout, audio_st->out_channels));
-      if (source->floating && (int16_path ||
-            (!(AUDIO_FLAGS_GET(audio_st) & AUDIO_FLAG_USE_FLOAT)
+      if (source->floating && source->borrow_extras)
+      {
+         /* Only the SSE2 surround stage can narrow strided extras. */
+         bool can_narrow = false;
 #ifdef __SSE2__
-             && ch == 2
+         can_narrow = audio_st->upmix.layout == audio_st->out_layout &&
+               audio_st->upmix.channels == audio_st->out_channels;
 #endif
-            )))
-         source->borrow_extras = false;
+         source->borrow_extras = !int16_path &&
+               (can_narrow || (AUDIO_FLAGS_GET(audio_st) & AUDIO_FLAG_USE_FLOAT));
+      }
       if ((bypass && !source->borrow_extras) || (int16_path && source->floating))
       {
          size_t sample = source->floating ? sizeof(float) : sizeof(int16_t);

@@ -1501,7 +1501,9 @@ static void check_narrow_quad(void)
    int16_t front[16], rear[16], actual[32];
    float extras[] = { NAN, INFINITY, -INFINITY, 0, .5f / 32768, -.5f / 32768,
       1, -1, .125f, -.75f, 2, -2, .3f, -.4f, .5f, -.6f };
-   unsigned i, split;
+   struct audio_record_source core = {0};
+   float interleaved[32], scratch[16] = {0};
+   unsigned i, split, borrowed;
    for (i = 0; i < 16; i++)
       front[i] = (int16_t)(100 + i);
    convert_float_to_s16(rear, extras, 16);
@@ -1511,17 +1513,42 @@ static void check_narrow_quad(void)
    u.in = front;
    u.merge = true;
    u.floating = false;
-   for (split = 1; split <= 4; split++)
+   for (i = 0; i < 16; i++)
    {
-      memset(actual, 0, sizeof(actual));
-      audio_stage_narrow_surround(&st, actual, 0, split, &u);
-      audio_stage_narrow_surround(&st, actual + 4 * split, split, 8 - split, &u);
-      for (i = 0; i < 8; i++)
+      interleaved[4 * (i / 2) + i % 2] = .25f;
+      interleaved[4 * (i / 2) + i % 2 + 2] = extras[i];
+   }
+   for (borrowed = 0; borrowed < 2; borrowed++)
+   {
+      if (borrowed)
       {
-         CHECK(!memcmp(actual + 4 * i, front + 2 * i, 2 * sizeof(*actual)));
-         CHECK(!memcmp(actual + 4 * i + 2, rear + 2 * i, 2 * sizeof(*actual)));
+         core.data = interleaved;
+         st.record_source = &core;
+         st.out_layout = core.layout = AUDIO_LAYOUT_QUAD;
+         st.out_channels = core.channels = 4;
+         st.extra.positions = AUDIO_LAYOUT_QUAD & ~AUDIO_LAYOUT_STEREO;
+         st.extra.in_frames = st.extra.cap_out = core.frames = 8;
+         st.extra.pending = st.extra.is_float = core.floating = true;
+         st.extra.in_f = scratch;
+         audio_driver_extra_resample(&st, 1, 8, true);
+         CHECK(core.borrow_extras);
+         for (i = 0; i < 16; i++)
+            CHECK(scratch[i] == 0);
+      }
+      for (split = 1; split <= 8; split++)
+      {
+         memset(actual, 0, sizeof(actual));
+         audio_stage_narrow_surround(&st, actual, 0, split, &u);
+         if (split < 8)
+            audio_stage_narrow_surround(&st, actual + 4 * split, split, 8 - split, &u);
+         for (i = 0; i < 8; i++)
+         {
+            CHECK(!memcmp(actual + 4 * i, front + 2 * i, 2 * sizeof(*actual)));
+            CHECK(!memcmp(actual + 4 * i + 2, rear + 2 * i, 2 * sizeof(*actual)));
+         }
       }
    }
+   st.record_source = NULL;
 }
 
 static void check_narrow_surround(void)

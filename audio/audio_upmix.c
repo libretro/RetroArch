@@ -1338,24 +1338,36 @@ void audio_upmix_discrete_s16(audio_upmix_t *up, int16_t *out,
 }
 
 #ifdef __SSE2__
-static void audio_upmix_narrow_quad(int16_t *out, const int16_t *in,
-      const float *extras, size_t frames)
+/* A borrowed frame can put a front pair between the two rear pairs. */
+static INLINE __m128 upmix_load_pairs(const float *p, unsigned distance)
 {
+   if (distance == 2)
+      return _mm_loadu_ps(p);
+   return _mm_loadh_pi(_mm_loadl_pi(_mm_setzero_ps(), (const __m64*)p),
+         (const __m64*)(p + distance));
+}
+
+static void audio_upmix_narrow_quad(int16_t *out, const int16_t *in,
+      const float *extras, unsigned stride, size_t frames)
+{
+   size_t i;
    /* Each 32-bit lane holds a left/right pair. Alternate front and
     * rear pairs to form four complete quad frames. */
-   for (; frames >= 4; frames -= 4, in += 8, extras += 8, out += 16)
+   for (i = 0; i + 3 < frames; i += 4, in += 8, out += 16)
    {
+      const float *p = extras + i * stride;
       __m128i fronts = _mm_loadu_si128((const __m128i*)in);
-      __m128i rears = _mm_packs_epi32(upmix_narrow_four(_mm_loadu_ps(extras)),
-            upmix_narrow_four(_mm_loadu_ps(extras + 4)));
+      __m128i rears = _mm_packs_epi32(upmix_narrow_four(upmix_load_pairs(p, stride)),
+            upmix_narrow_four(upmix_load_pairs(p + 2 * stride, stride)));
       _mm_storeu_si128((__m128i*)out, _mm_unpacklo_epi32(fronts, rears));
       _mm_storeu_si128((__m128i*)(out + 8), _mm_unpackhi_epi32(fronts, rears));
    }
-   for (; frames; frames--, in += 2, extras += 2, out += 4)
+   for (; i < frames; i++, in += 2, out += 4)
    {
+      const float *p = extras + i * stride;
       memcpy(out, in, 2 * sizeof(*out));
-      out[2] = (int16_t)audio_float_to_s16_sat(extras[0]);
-      out[3] = (int16_t)audio_float_to_s16_sat(extras[1]);
+      out[2] = (int16_t)audio_float_to_s16_sat(p[0]);
+      out[3] = (int16_t)audio_float_to_s16_sat(p[1]);
    }
 }
 
@@ -1370,10 +1382,7 @@ static void audio_upmix_narrow_71(audio_upmix_t *up, int16_t *out,
    for (i = 0; i + 1 < frames; i += 2, in += 4, out += 16)
    {
       const float *p = extras + i * stride;
-      /* Borrowed frames have a front pair between the two halves. */
-      __m128 mid = stride == 6 ? _mm_loadu_ps(p + 4) :
-            _mm_loadh_pi(_mm_loadl_pi(_mm_setzero_ps(), (const __m64*)(p + 4)),
-                  (const __m64*)(p + stride));
+      __m128 mid = upmix_load_pairs(p + 4, stride - 4);
       __m128i first = upmix_narrow_four(_mm_loadu_ps(p));
       __m128i middle = upmix_narrow_four(mid);
       __m128i last = upmix_narrow_four(_mm_loadu_ps(p + stride + 2));
@@ -1405,7 +1414,7 @@ void audio_upmix_narrow_surround(audio_upmix_t *up, int16_t *out,
       const int16_t *in, const float *extras, unsigned stride, size_t frames)
 {
    if (up->channels == 4)
-      audio_upmix_narrow_quad(out, in, extras, frames);
+      audio_upmix_narrow_quad(out, in, extras, stride, frames);
    else if (up->channels == 8)
       audio_upmix_narrow_71(up, out, in, extras, stride, frames);
    else
