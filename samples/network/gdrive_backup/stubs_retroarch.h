@@ -15,12 +15,21 @@ typedef struct
    size_t body_len;
    char body[1024];
    bool overlapped;
+   bool completed;
    retro_task_callback_t cb;
    void *user_data;
 } stub_request_t;
 
 extern stub_request_t stub_pending;
 extern bool           stub_has_pending;
+
+#define STUB_MULTI_MAX 64
+extern stub_request_t stub_multi_requests[STUB_MULTI_MAX];
+extern unsigned       stub_multi_count;
+extern bool           stub_multi_mode;
+extern bool           stub_fail_next_push;
+void stub_multi_reset(void);
+void stub_multi_complete(unsigned index, int status, const char *body);
 
 /* The polling task's parks and wakes. */
 extern unsigned     stub_parks;
