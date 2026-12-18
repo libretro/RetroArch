@@ -12072,6 +12072,10 @@ unsigned menu_displaylist_build_list(
                      MENU_ENUM_LABEL_VIDEO_HDR_SETTINGS,
                      PARSE_ACTION, false) == 0)
                count++;
+            if (MENU_DISPLAYLIST_PARSE_SETTINGS_ENUM(list,
+                     MENU_ENUM_LABEL_VIDEO_GAME_SCREENS_SETTINGS,
+                     PARSE_ACTION, false) == 0)
+               count++;
 #ifdef HAVE_OPENXR
             if (     video_driver_has_headset_path(settings->arrays.video_driver)
                   && MENU_DISPLAYLIST_PARSE_SETTINGS_ENUM(list,
@@ -16498,7 +16502,7 @@ unsigned menu_displaylist_build_list(
                {MENU_ENUM_LABEL_QUICK_MENU_SHOW_OPTIONS,                PARSE_ONLY_BOOL},
                {MENU_ENUM_LABEL_QUICK_MENU_SHOW_CORE_OPTIONS_FLUSH,     PARSE_ONLY_BOOL},
                {MENU_ENUM_LABEL_QUICK_MENU_SHOW_CONTROLS,               PARSE_ONLY_BOOL},
-               {MENU_ENUM_LABEL_QUICK_MENU_SHOW_GAME_SCREENS,          PARSE_ONLY_BOOL},
+               {MENU_ENUM_LABEL_QUICK_MENU_SHOW_GAME_SCREENS,           PARSE_ONLY_BOOL},
 #ifdef HAVE_SCREENSHOTS
                {MENU_ENUM_LABEL_QUICK_MENU_SHOW_TAKE_SCREENSHOT,        PARSE_ONLY_BOOL},
 #endif

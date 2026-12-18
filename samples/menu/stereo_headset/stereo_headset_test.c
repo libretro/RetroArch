@@ -205,7 +205,7 @@ static void open_stereo_list(void)
          "fixture: Stereo 3D did not open");
 }
 
-/* Open the deferred page directly for the no-content row tests. */
+/* What OK on "Game Screens" in Video settings does. */
 static void open_game_screens_list(void)
 {
    generic_action_ok_displaylist_push("", NULL, "", 0, 0, 0,
@@ -420,8 +420,8 @@ static void lane_on_other_driver(void)
          " with the setting on");
 }
 
-/* The headset's rows, and Video's Headset row before Stereo 3D,
- * follow the driver's headset path: all of them, in order,
+/* The headset's rows, and Video's Headset row between Game Screens and
+ * Stereo 3D, follow the driver's headset path: all of them, in order,
  * under one that has it; none under one that has not. */
 static void lane_headset_rows(void)
 {
@@ -468,13 +468,15 @@ static void lane_headset_rows(void)
             "%s: Laser Pointer is listed with the headset's video rows",
             headset_drivers[d]);
       open_video_list();
-      CHECK(row(MENU_ENUM_LABEL_VIDEO_GAME_SCREENS_SETTINGS_STR) < 0,
-            "%s: Video lists Game Screens", headset_drivers[d]);
-      CHECK(row(MENU_ENUM_LABEL_VIDEO_HEADSET_SETTINGS_STR) >= 0
+      CHECK(row(MENU_ENUM_LABEL_VIDEO_GAME_SCREENS_SETTINGS_STR) >= 0
+            && row(MENU_ENUM_LABEL_VIDEO_HEADSET_SETTINGS_STR)
+            == row(MENU_ENUM_LABEL_VIDEO_GAME_SCREENS_SETTINGS_STR) + 1
             && row(MENU_ENUM_LABEL_VIDEO_STEREO_SETTINGS_STR)
             == row(MENU_ENUM_LABEL_VIDEO_HEADSET_SETTINGS_STR) + 1,
-            "%s: Video lists Headset at row %d, Stereo 3D at %d",
+            "%s: Video lists Game Screens at row %d, Headset at %d, "
+            "Stereo 3D at %d",
             headset_drivers[d],
+            row(MENU_ENUM_LABEL_VIDEO_GAME_SCREENS_SETTINGS_STR),
             row(MENU_ENUM_LABEL_VIDEO_HEADSET_SETTINGS_STR),
             row(MENU_ENUM_LABEL_VIDEO_STEREO_SETTINGS_STR));
    }
@@ -485,12 +487,16 @@ static void lane_headset_rows(void)
       CHECK(row(rows[i]) < 0, "%s is listed under " NO_PATH_DRIVER,
             rows[i]);
    open_video_list();
-   CHECK(row(MENU_ENUM_LABEL_VIDEO_GAME_SCREENS_SETTINGS_STR) < 0,
-         "Video lists Game Screens under " NO_PATH_DRIVER);
+   CHECK(row(MENU_ENUM_LABEL_VIDEO_GAME_SCREENS_SETTINGS_STR) >= 0,
+         "fixture: Video does not list Game Screens under " NO_PATH_DRIVER);
    CHECK(row(MENU_ENUM_LABEL_VIDEO_HEADSET_SETTINGS_STR) < 0,
          "Video lists Headset under " NO_PATH_DRIVER);
-   CHECK(row(MENU_ENUM_LABEL_VIDEO_STEREO_SETTINGS_STR) >= 0,
-         "Video does not list Stereo 3D under " NO_PATH_DRIVER);
+   CHECK(row(MENU_ENUM_LABEL_VIDEO_STEREO_SETTINGS_STR)
+         == row(MENU_ENUM_LABEL_VIDEO_GAME_SCREENS_SETTINGS_STR) + 1,
+         "Video lists Stereo 3D at row %d, Game Screens at %d under "
+         NO_PATH_DRIVER,
+         row(MENU_ENUM_LABEL_VIDEO_STEREO_SETTINGS_STR),
+         row(MENU_ENUM_LABEL_VIDEO_GAME_SCREENS_SETTINGS_STR));
    set_driver(HEADSET_DRIVER);
 }
 

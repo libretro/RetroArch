@@ -11250,7 +11250,7 @@ static void test_window_menu_list(void)
 {
    settings_t *settings = config_get_ptr();
    file_list_t list;
-   size_t hs;
+   size_t gs, hs;
    char s[256];
    load_fixture("");
    memset(&list, 0, sizeof(list));
@@ -11294,8 +11294,8 @@ static void test_window_menu_list(void)
             2));
 #endif
    file_list_deinitialize(&list);
-   /* Stereo 3D keeps only the eyes' rows; when listed, Headset comes
-    * before Stereo 3D in Video. */
+   /* Stereo 3D keeps only the eyes' rows; Video lists Game Screens,
+    * Headset when it is listed, then Stereo 3D */
    memset(&list, 0, sizeof(list));
    menu_displaylist_build_list(&list, settings,
          DISPLAYLIST_VIDEO_STEREO_SETTINGS_LIST, false);
@@ -11307,11 +11307,12 @@ static void test_window_menu_list(void)
    memset(&list, 0, sizeof(list));
    menu_displaylist_build_list(&list, settings,
          DISPLAYLIST_VIDEO_SETTINGS_LIST, false);
+   gs = window_menu_index(&list, "video_game_screens_settings");
    hs = window_menu_index(&list, "video_headset_settings");
-   CHECK(!window_menu_has(&list, "video_game_screens_settings"));
-   CHECK(window_menu_has(&list, "video_stereo_settings"));
-   CHECK(hs == list.size
-         || window_menu_index(&list, "video_stereo_settings") == hs + 1);
+   CHECK(gs < list.size);
+   CHECK(hs == list.size || hs == gs + 1);
+   CHECK(window_menu_index(&list, "video_stereo_settings")
+         == (hs < list.size ? hs : gs) + 1);
    file_list_deinitialize(&list);
    /* With the screens' windows a Display row says where its screen
     * goes */
@@ -11901,6 +11902,10 @@ static void test_window_menu_game_screens_route(void)
    runloop_st->flags &= ~RUNLOOP_FLAG_CORE_RUNNING;
    window_menu_open(MENU_ENUM_LABEL_CONTENT_SETTINGS);
    CHECK(!window_menu_has(shown, game_screens));
+   /* Without content Video still opens the page */
+   window_menu_open(MENU_ENUM_LABEL_DEFERRED_VIDEO_SETTINGS_LIST);
+   window_menu_check_game_screens(MENU_ENUM_LABEL_DEFERRED_VIDEO_SETTINGS_LIST);
+   window_menu_open(MENU_ENUM_LABEL_CONTENT_SETTINGS);
 
    runloop_st->current_core_type = CORE_TYPE_PLAIN;
    runloop_st->flags |= RUNLOOP_FLAG_CORE_RUNNING;
@@ -15486,7 +15491,6 @@ static void test_window_menu_one_place(void)
 #ifndef ANDROID
    static const enum menu_displaylist_ctl_state lists[] = {
       DISPLAYLIST_VIDEO_SETTINGS_LIST,
-      DISPLAYLIST_CONTENT_SETTINGS,
       DISPLAYLIST_VIDEO_STEREO_SETTINGS_LIST,
       DISPLAYLIST_VIDEO_GAME_SCREENS_SETTINGS_LIST,
       DISPLAYLIST_VIDEO_HEADSET_SETTINGS_LIST
