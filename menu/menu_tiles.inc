@@ -62,7 +62,7 @@ static bool tiles_initialized, tiles_in_archive;
 #define MENU_TILES_DENSITY_FIRST (-14)
 #define MENU_TILES_DENSITY_LABEL (-17)
 #define MENU_TILES_SCROLLBAR (-18)
-static int tiles_thumb_grab;
+static int64_t tiles_thumb_origin;
 static int tiles_press = -1, tiles_y;
 static bool tiles_scrolled;
 static char tiles_press_name[PATH_MAX_LENGTH];
@@ -587,18 +587,24 @@ static void menu_tiles_drag_thumb(int y, bool down)
 {
    int height, travel;
    int top = menu_tiles_thumb(&tiles, &height, &travel);
-   int offset;
+   int64_t last = (int64_t)menu_tiles_last_start(&tiles);
+   int64_t position;
    size_t target;
+   if (travel <= 0)
+      return;
    if (down)
    {
-      /* Grab the thumb where pressed. A track press centers it instead. */
-      tiles_thumb_grab = y >= top && y < top + height ? y - top : height / 2;
+      /* Several rows can share a pixel. Anchor a thumb drag to the
+       * actual starting row, and center a track press on the pointer. */
+      tiles_y = y;
+      if (y >= top && y < top + height)
+         tiles_thumb_origin = (int64_t)tiles_first_row * travel;
+      else
+         tiles_thumb_origin = (y - (int)tiles.header - height / 2) * last;
    }
-   if (travel <= 0 || y - tiles_thumb_grab == top)
-      return;
-   offset = y - tiles_thumb_grab - (int)tiles.header;
-   offset = MAX(0, MIN(offset, travel));
-   target = ((uint64_t)offset * menu_tiles_last_start(&tiles) + travel/2) / travel;
+   position = tiles_thumb_origin + (y - tiles_y) * last;
+   position = MAX(0, MIN(position, last * travel));
+   target = (size_t)((position + travel/2) / travel);
    if (target != tiles_first_row)
       menu_tiles_scroll((int)target - (int)tiles_first_row);
 }
@@ -1258,7 +1264,13 @@ bool menu_tiles_update(struct menu_media_controls *media, unsigned dims, bool bl
             (unsigned)VIDEO_POS_Y(pos) >= VIDEO_SCALE_H(pd))
          tiles_press = -1;
       else if (!changed && tiles_press == MENU_TILES_SCROLLBAR)
-         menu_tiles_drag_thumb(VIDEO_POS_Y(pos) * (int)h / (int)VIDEO_SCALE_H(pd), false);
+      {
+         /* A pixel can span many rows. Ignore finger jitter until the
+          * gesture becomes a drag, but retain precise mouse movement. */
+         if (st->input_state.pointer.type != MENU_POINTER_TOUCHSCREEN ||
+               (st->input_state.pointer.flags & MENU_INP_PTR_FLG_DRAGGED))
+            menu_tiles_drag_thumb(VIDEO_POS_Y(pos) * (int)h / (int)VIDEO_SCALE_H(pd), false);
+      }
       else if (!changed && (tiles_press >= 0 || tiles_press == MENU_TILES_EMPTY_PRESS))
       {
          int y = VIDEO_POS_Y(pos) * (int)h / (int)VIDEO_SCALE_H(pd);
