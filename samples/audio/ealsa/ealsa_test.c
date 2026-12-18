@@ -94,6 +94,22 @@ int main(void)
 
    printf("embedded alsa:\n");
 
+   {
+      static const struct { unsigned rate, latency; int timeout; } cases[] = {
+         { 192000, 1, 2 }, { 48000, 64, 32 }, { 48000, 256, 100 }
+      };
+      for (i = 0; i < sizeof(cases) / sizeof(cases[0]); i++)
+      {
+         caps_default(&c);
+         ealsa_mock_reset(&c);
+         h = drv->init("0,0", cases[i].rate, cases[i].latency, &new_rate);
+         CHECK(h && ((ealsa_t*)h)->ready_timeout_ms == cases[i].timeout,
+               "expected %d ms readiness timeout at %u Hz", cases[i].timeout, cases[i].rate);
+         if (h)
+            drv->free(h);
+      }
+   }
+
    printf("   a cooperative card: the asked-for rate, float, stereo\n");
    caps_default(&c);
    ealsa_mock_reset(&c);

@@ -1774,6 +1774,7 @@ typedef struct ealsa
    unsigned channels;
    uint32_t layout;
    unsigned frame_bits;
+   int      ready_timeout_ms;
    size_t   buffer_size;      /* bytes */
    size_t   period_frames;
    size_t   buffer_frames;
@@ -1968,6 +1969,13 @@ static bool ealsa_set_params(ealsa_t *ea, int format, unsigned channels,
       ea->period_frames = period_frames;
    if (!ea->buffer_frames)
       ea->buffer_frames = ea->period_frames * periods;
+   /* Bound readiness polls using the period the device accepted. */
+   ea->ready_timeout_ms = (int)((uint64_t)ea->period_frames * 2000
+         / (rate ? rate : 48000));
+   if (ea->ready_timeout_ms < 2)
+      ea->ready_timeout_ms = 2;
+   else if (ea->ready_timeout_ms > 100)
+      ea->ready_timeout_ms = 100;
    ea->can_pause     = (hw.info & EALSA_INFO_PAUSE) != 0;
    ea->rate          = rate;
    ea->channels      = channels;
@@ -2400,11 +2408,6 @@ static size_t tinyalsa_wait_writable(void *data, size_t len)
    ealsa_t *ea    = (ealsa_t*)data;
    size_t   want  = len * 8 / ea->frame_bits;
    unsigned laps  = 8;
-   int      ms    = (int)(ea->period_frames * 2000 / (ea->rate ? ea->rate : 48000));
-   if (ms < 2)
-      ms = 2;
-   else if (ms > 100)
-      ms = 100;
    if (want > ea->buffer_frames)
       want = ea->buffer_frames;
    while (laps--)
@@ -2419,7 +2422,7 @@ static size_t tinyalsa_wait_writable(void *data, size_t len)
       pfd.events  = POLLOUT;
       pfd.revents = 0;
       {
-         int pr = ealsa_poll(&pfd, 1, ms);
+         int pr = ealsa_poll(&pfd, 1, ea->ready_timeout_ms);
          if (pr < 0 && errno == EINTR)
             continue;      /* a signal, not a device short of room */
          if (pr < 0 || (pfd.revents & (POLLHUP | POLLNVAL)))
