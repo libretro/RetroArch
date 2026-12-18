@@ -675,6 +675,69 @@ done:
    return ok;
 }
 
+/* Horizontal tabs must not consume or supersede the main menu's walk. */
+static bool check_playlist_rows(const char *root)
+{
+   char dir[512], path[768];
+   struct menu_dirwalk_names tabs = {0}, menu = {0};
+   file_list_t horizontal = {0}, regular = {0};
+   struct string_list *ref;
+   unsigned fired = refresh_fired;
+   size_t i, n = 0;
+   bool ok = false;
+
+   snprintf(dir, sizeof(dir), "%s/d00", root);
+   for (i = 0; i < 128; i++)
+   {
+      snprintf(path, sizeof(path), "%s/set%03u.%s", dir,
+            (unsigned)(127 - i), i % 3 == 0 ? "lvw" : i % 3 == 1 ? "LPL" : "txt");
+      if (!write_stub_file(path))
+         return false;
+   }
+   ref = reference_list(dir, NULL, true, false, true, MENU_DIRWALK_SORT_IGNORE_EXT);
+   if (!ref)
+      return false;
+   if (menu_dirwalk_request_names(dir, NULL, true, false,
+            MENU_DIRWALK_TAG_PLAYLISTS, &regular.strings, &menu) != MENU_DIRWALK_PENDING)
+      goto done;
+   if (!menu_dirwalk_horizontal_playlists(dir, false, &horizontal.strings, &tabs)
+         || !pump_until_refresh(fired, NULL)
+         || menu_dirwalk_request_names(dir, NULL, true, false,
+               MENU_DIRWALK_TAG_PLAYLISTS, &regular.strings, &menu) != MENU_DIRWALK_DONE)
+      goto done;
+   for (i = 0; i < ref->size; i++)
+   {
+      const char *full = ref->elems[i].data;
+      const char *file = path_basename_nocompression(full);
+      const char *ext = path_get_extension(file);
+      bool view = !strcmp(ext, "lvw");
+      if (!view && strcmp(ext, "LPL"))
+         continue;
+      if (n >= menu.size || n >= tabs.size
+            || strcmp(menu.rows[n].data, file) || strcmp(tabs.rows[n].data, file)
+            || !menu.rows[n].userdata || strcmp((const char*)menu.rows[n].userdata, full)
+            || !file_list_strings_has(regular.strings, menu.rows[n].data)
+            || !file_list_strings_has(horizontal.strings, tabs.rows[n].data))
+         goto done;
+      if (view)
+      {
+         if (!tabs.rows[n].userdata || strcmp((const char*)tabs.rows[n].userdata, full))
+            goto done;
+      }
+      else if (tabs.rows[n].userdata)
+         goto done;
+      n++;
+   }
+   ok = n == 86 && n == tabs.size && n == menu.size;
+done:
+   free(menu.rows);
+   free(tabs.rows);
+   file_list_deinitialize(&regular);
+   file_list_deinitialize(&horizontal);
+   string_list_free(ref);
+   return ok;
+}
+
 int main(int argc, char *argv[])
 {
    char small_dir[320];
@@ -840,6 +903,11 @@ int main(int argc, char *argv[])
     * refresh hand-off and full parity of a deferred result are
     * pinned. */
    clock_step = VIRTUAL_CLOCK_STEP;
+   if (!check_playlist_rows(small_dir))
+   {
+      fprintf(stderr, "FAIL playlist rows\n");
+      goto out_queue;
+   }
    if (!check_core_rows(small_dir))
    {
       fprintf(stderr, "FAIL core rows\n");
@@ -1111,6 +1179,11 @@ int main(int argc, char *argv[])
    clock_step = VIRTUAL_CLOCK_STEP;
    task_queue_init(true, msgq_push);
    menu_dirwalk_set_refresh_cb(on_refresh);
+   if (!check_playlist_rows(small_dir))
+   {
+      fprintf(stderr, "FAIL playlist rows\n");
+      goto out_queue;
+   }
    if (!check_core_rows(small_dir))
    {
       fprintf(stderr, "FAIL core rows\n");

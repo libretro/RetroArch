@@ -107,14 +107,21 @@ struct menu_dirwalk_names
    size_t size;
    size_t capacity;
    struct file_list_strings *strings;
-   /* Add-to-playlist and manager rows sort by basename (data) but
-    * also need the whole path (userdata). Both point into one string. */
+   /* Rows sort by basename (data). When an action needs the whole
+    * path, userdata points to the start of the same string. */
    const char *prefix;
    size_t prefix_len;
+   bool playlists;
+   bool horizontal;
 };
 
 enum menu_dirwalk_status menu_dirwalk_request_names(const char *dir,
       const char *ext, bool include_dirs, bool include_hidden, unsigned tag,
+      struct file_list_strings **strings, struct menu_dirwalk_names *out);
+
+/* Horizontal tabs are built synchronously, independently of any
+ * pending menu request. The caller supplies a cleared list's store. */
+bool menu_dirwalk_horizontal_playlists(const char *dir, bool include_hidden,
       struct file_list_strings **strings, struct menu_dirwalk_names *out);
 
 /**

@@ -7645,9 +7645,8 @@ static unsigned menu_displaylist_parse_playlists(
       settings_t *settings,
       bool horizontal)
 {
-   size_t i, list_size;
-   struct string_list str_list  = {0};
-   struct string_list *walk_list = NULL;
+   size_t i;
+   struct menu_dirwalk_names names = {0};
    enum menu_dirwalk_status walk_status = MENU_DIRWALK_FAILED;
    unsigned count               = 0;
    unsigned content_count       = 0;
@@ -7674,6 +7673,12 @@ static unsigned menu_displaylist_parse_playlists(
       bool show_netplay      = (settings->uints.menu_content_show_netplay ==
             MENU_ADD_CONTENT_ENTRY_DISPLAY_PLAYLISTS_TAB);
       bool show_history      = !menu_history_in_main_menu(menu_ident, settings);
+
+      /* Give the walk the cleared store before adding the fixed rows. */
+      menu_dirwalk_set_refresh_cb(menu_displaylist_dirwalk_refresh);
+      walk_status = menu_dirwalk_request_names(path, NULL, true,
+            show_hidden_files, MENU_DIRWALK_TAG_PLAYLISTS,
+            &info_list->strings, &names);
 
       if (show_history)
       {
@@ -7780,19 +7785,12 @@ static unsigned menu_displaylist_parse_playlists(
    if (horizontal)
    {
       if (     (retroarch_get_flags() & RARCH_FLAGS_USER_DIRS_HELD)
-            || !dir_list_initialize(&str_list, path, NULL, true,
-               show_hidden_files, true, false))
+            || !menu_dirwalk_horizontal_playlists(path, show_hidden_files,
+                  &info_list->strings, &names))
          return count;
-
-      dir_list_sort_ignore_ext(&str_list, true);
    }
    else
    {
-      menu_dirwalk_set_refresh_cb(menu_displaylist_dirwalk_refresh);
-      walk_status = menu_dirwalk_request(path, NULL, true,
-            show_hidden_files, true, MENU_DIRWALK_SORT_IGNORE_EXT,
-            MENU_DIRWALK_TAG_PLAYLISTS, &walk_list);
-
       if (walk_status == MENU_DIRWALK_PENDING)
       {
          /* The playlist-directory walk continues in the background;
@@ -7803,18 +7801,11 @@ static unsigned menu_displaylist_parse_playlists(
             count++;
          return count;
       }
-      if (walk_status != MENU_DIRWALK_DONE || !walk_list)
-         return count;   /* same early-out as a failed walk before */
-
-      /* Move the completed listing (sorted by the module) into the
-       * local list the loop below reads. */
-      str_list = *walk_list;
-      free(walk_list);
+      if (walk_status != MENU_DIRWALK_DONE)
+         return count;
    }
 
    content_count = count;
-
-   list_size = str_list.size;
 
 #if defined(HAVE_LIBRETRODB)
    if (settings->bools.menu_content_show_explore)
@@ -7825,19 +7816,43 @@ static unsigned menu_displaylist_parse_playlists(
       strlcpy_append(lbl, sizeof(lbl), &_len, ": ");
 
       /* List any custom explore views above playlists */
-      for (i = 0; i < list_size; i++)
+      for (i = 0; i < names.size; i++)
       {
-         const char *path  = str_list.elems[i].data;
-         const char *fname = path_basename(path);
-         const char *dot   = strrchr(fname, '.');
+         const char *path = (const char*)names.rows[i].userdata;
+         const char *fname;
+         const char *dot;
+         char *title;
+         size_t len;
+         bool added;
+         if (!path)
+            continue;
+         dot = strrchr(names.rows[i].data, '.');
          if (!dot || !string_is_equal_noncase(dot + 1, "lvw"))
             continue;
 
-         menu_displaylist_copy_option(lbl + _len, sizeof(lbl) - _len,
-               fname, (size_t)(dot - fname));
-         if (menu_entries_append(info_list, lbl, path,
-               MENU_ENUM_LABEL_GOTO_EXPLORE,
-               MENU_EXPLORE_TAB, 0, (count - content_count), NULL))
+         fname = path_basename(path);
+         len = (size_t)(dot - fname);
+         if (len >= sizeof(lbl) - _len)
+            len = sizeof(lbl) - _len - 1;
+         title = file_list_strings_alloc(info_list->strings, _len + len + 1);
+         if (title)
+         {
+            memcpy(title, lbl, _len);
+            memcpy(title + _len, fname, len);
+            title[_len + len] = '\0';
+            added = menu_entries_append_owned(info_list, title, path,
+                  MENU_ENUM_LABEL_GOTO_EXPLORE, MENU_EXPLORE_TAB,
+                  0, count - content_count, NULL);
+         }
+         else
+         {
+            menu_displaylist_copy_option(lbl + _len, sizeof(lbl) - _len,
+                  fname, len);
+            added = menu_entries_append(info_list, lbl, path,
+                  MENU_ENUM_LABEL_GOTO_EXPLORE, MENU_EXPLORE_TAB,
+                  0, count - content_count, NULL);
+         }
+         if (added)
          {
             menu_file_list_cbs_t *cbs = ((menu_file_list_cbs_t*)info_list->list[info_list->size-1].actiondata);
             cbs->action_sublabel = NULL;
@@ -7847,50 +7862,21 @@ static unsigned menu_displaylist_parse_playlists(
    }
 #endif
 
-   for (i = 0; i < list_size; i++)
+   for (i = 0; i < names.size; i++)
    {
-      const char *path             = str_list.elems[i].data;
-      const char *playlist_file    = NULL;
-      enum msg_file_type file_type = FILE_TYPE_NONE;
-
-      switch (str_list.elems[i].attr.i)
-      {
-         case RARCH_DIRECTORY:
-            file_type = FILE_TYPE_DIRECTORY;
-            break;
-         case RARCH_PLAIN_FILE:
-         default:
-            file_type = (enum msg_file_type)type_default;
-            break;
-      }
-
-      if (file_type == FILE_TYPE_DIRECTORY)
+      char *row = horizontal ? names.rows[i].data
+            : (char*)names.rows[i].userdata;
+      if (type_default == FILE_TYPE_DIRECTORY
+            || !menu_playlist_file(names.rows[i].data, NULL, false))
          continue;
 
-      playlist_file = menu_playlist_file(path, NULL, false);
-      if (!playlist_file)
-         continue;
-
-      /* A basename can point inside the directory entry. Only hand
-       * over the allocation when the row uses the whole path. */
-      if (horizontal)
-      {
-         if (menu_entries_append(info_list, playlist_file, "",
-               MENU_ENUM_LABEL_PLAYLIST_COLLECTION_ENTRY,
-               FILE_TYPE_PLAYLIST_COLLECTION, 0, count - content_count, NULL))
-            count++;
-      }
-      else if (menu_entries_append_owned(info_list, str_list.elems[i].data, "",
+      if (menu_entries_append_owned(info_list, row, "",
             MENU_ENUM_LABEL_PLAYLIST_COLLECTION_ENTRY,
             FILE_TYPE_PLAYLIST_COLLECTION, 0, count - content_count, NULL))
-      {
-         str_list.elems[i].data = NULL;
          count++;
-      }
    }
 
-   dir_list_deinitialize(&str_list);
-
+   free(names.rows);
    return count;
 }
 

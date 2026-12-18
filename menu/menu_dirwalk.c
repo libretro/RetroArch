@@ -294,6 +294,23 @@ static bool menu_dirwalk_name_emit(void *ctx, const char *path, int type)
 {
    struct menu_dirwalk_names *names = (struct menu_dirwalk_names*)ctx;
    struct string_list_elem *row;
+   bool full_path = names->prefix != NULL;
+   if (names->playlists)
+   {
+      /* Ignore unrelated files before allocating any row storage.
+       * Explore views need the full action path even on horizontal tabs. */
+      const char *dot = strrchr(path, '.');
+      if (!dot)
+         return true;
+      if (string_is_equal_noncase(dot + 1, "lpl"))
+      {
+         if (type == RARCH_DIRECTORY)
+            return true;
+         full_path = !names->horizontal;
+      }
+      else if (!string_is_equal_noncase(dot + 1, "lvw"))
+         return true;
+   }
    if (names->size == names->capacity)
    {
       size_t cap = names->capacity ? names->capacity * 2 : 32;
@@ -308,7 +325,7 @@ static bool menu_dirwalk_name_emit(void *ctx, const char *path, int type)
    row = &names->rows[names->size];
    row->attr.i   = type;
    row->userdata = NULL;
-   if (names->prefix)
+   if (full_path)
    {
       size_t len = strlen(path);
       size_t off = names->prefix_len;
@@ -337,7 +354,7 @@ static void menu_dirwalk_sort_result(struct string_list *list,
       menu_dirwalk_sort(list, mode);
    else if (names->size > 1)
       qsort(names->rows, names->size, sizeof(*names->rows),
-            dir_list_sort_cmp(true, false));
+            dir_list_sort_cmp(true, mode == MENU_DIRWALK_SORT_IGNORE_EXT));
 }
 
 static dir_list_iter_t *menu_dirwalk_open(const char *dir, const char *ext,
@@ -898,7 +915,8 @@ static enum menu_dirwalk_status menu_dirwalk_request_internal(
          return MENU_DIRWALK_FAILED;
       }
       *strings = NULL;
-      if ((tag == MENU_DIRWALK_TAG_ADD_TO_PLAYLIST ||
+      names->playlists = tag == MENU_DIRWALK_TAG_PLAYLISTS;
+      if ((names->playlists || tag == MENU_DIRWALK_TAG_ADD_TO_PLAYLIST ||
            tag == MENU_DIRWALK_TAG_PLAYLIST_MANAGER) &&
           !menu_dirwalk_prefix(names, dir))
       {
@@ -1013,8 +1031,9 @@ enum menu_dirwalk_status menu_dirwalk_request_names(const char *dir,
    if (!strings || !out)
       return MENU_DIRWALK_FAILED;
    status = menu_dirwalk_request_internal(dir, ext, include_dirs, include_hidden,
-         false, MENU_DIRWALK_SORT_DIR_FIRST, tag,
-         NULL, &names, strings);
+         false, tag == MENU_DIRWALK_TAG_PLAYLISTS
+               ? MENU_DIRWALK_SORT_IGNORE_EXT : MENU_DIRWALK_SORT_DIR_FIRST,
+         tag, NULL, &names, strings);
    if (status == MENU_DIRWALK_DONE)
    {
       file_list_strings_release(*strings);
@@ -1023,6 +1042,36 @@ enum menu_dirwalk_status menu_dirwalk_request_names(const char *dir,
       free(names);
    }
    return status;
+}
+
+bool menu_dirwalk_horizontal_playlists(const char *dir, bool include_hidden,
+      struct file_list_strings **strings, struct menu_dirwalk_names *out)
+{
+   dir_list_iter_t *iter;
+   int result;
+   if (!dir || !*dir || !strings || !out)
+      return false;
+   if (!*strings && !(*strings = file_list_strings_new(4096)))
+      return false;
+   memset(out, 0, sizeof(*out));
+   out->strings    = *strings;
+   out->playlists  = true;
+   out->horizontal = true;
+   if (!menu_dirwalk_prefix(out, dir))
+      return false;
+   if (!(iter = menu_dirwalk_open(dir, NULL, true, include_hidden,
+               true, NULL, out)))
+      return false;
+   result = dir_list_iter_step(iter, NULL, NULL);
+   dir_list_iter_free(iter);
+   if (result <= 0)
+   {
+      free(out->rows);
+      memset(out, 0, sizeof(*out));
+      return false;
+   }
+   menu_dirwalk_sort_result(NULL, out, MENU_DIRWALK_SORT_IGNORE_EXT);
+   return true;
 }
 
 enum menu_dirwalk_status menu_dirwalk_request_listing(
