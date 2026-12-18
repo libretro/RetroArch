@@ -265,6 +265,9 @@ void retro_vfs_file_prefetch_impl(
 int retro_vfs_stat_impl(const char *path, int32_t *size);
 
 int retro_vfs_stat_64_impl(const char *path, int64_t *size);
+#ifdef HAVE_ZIP_ASSETS
+bool retro_vfs_is_native_directory(const char *path);
+#endif
 
 int retro_vfs_mkdir_impl(const char *dir);
 

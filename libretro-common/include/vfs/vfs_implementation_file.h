@@ -76,6 +76,9 @@ struct libretro_vfs_implementation_file
 #endif
    char *buf;
    char* orig_path;
+#ifdef HAVE_ZIP_ASSETS
+   void *archive_lease;
+#endif
    uint8_t *mapped;
    int fd;
    unsigned hints;

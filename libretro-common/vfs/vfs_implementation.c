@@ -206,6 +206,7 @@
 
 #include <vfs/vfs_implementation.h>
 #include <vfs/vfs_implementation_file.h>
+#include <file/archive_mount.h>
 #ifdef VFS_HAVE_WRITEV
 #include <sys/uio.h>
 #endif
@@ -2026,7 +2027,35 @@ error:
 libretro_vfs_implementation_file *retro_vfs_file_open_impl(
       const char *path, unsigned mode, unsigned hints)
 {
-   return vfs_file_open(path, mode, hints, NULL);
+   libretro_vfs_implementation_file *s = vfs_file_open(path, mode, hints, NULL);
+#ifdef HAVE_ASSET_MOUNTS
+   if (!s && mode == RETRO_VFS_FILE_ACCESS_READ)
+   {
+      uint8_t *bytes;
+      uint64_t size;
+      void *lease = file_archive_acquire(path, &bytes, &size);
+      if (lease)
+      {
+         s = (libretro_vfs_implementation_file*)calloc(1, sizeof(*s) + strlen(path) + 1);
+         if (!s)
+         {
+            file_archive_release(lease);
+            return NULL;
+         }
+         s->archive_lease = lease;
+         s->orig_path = (char*)(s + 1);
+         strcpy(s->orig_path, path);
+         s->fd = -1;
+         s->mapped = bytes;
+         s->mapsize = s->size = size;
+         s->hints = RFILE_HINT_UNBUFFERED | RETRO_VFS_FILE_ACCESS_HINT_FREQUENT_ACCESS;
+#ifdef VFS_SIZE_LAZY
+         retro_atomic_int_init(&s->size_grown, 0);
+#endif
+      }
+   }
+#endif
+   return s;
 }
 
 libretro_vfs_implementation_file *retro_vfs_file_open_stable_impl(
@@ -2050,6 +2079,14 @@ libretro_vfs_implementation_file *retro_vfs_file_open_stable_impl(
 
 int retro_vfs_file_close_impl(libretro_vfs_implementation_file *stream)
 {
+#ifdef HAVE_ASSET_MOUNTS
+   if (stream && stream->archive_lease)
+   {
+      file_archive_release(stream->archive_lease);
+      free(stream);
+      return 0;
+   }
+#endif
    int result = 0;
    if (!stream)
       return -1;
@@ -2178,6 +2215,10 @@ netend:
 
 int retro_vfs_file_error_impl(libretro_vfs_implementation_file *stream)
 {
+#ifdef HAVE_ASSET_MOUNTS
+   if (stream && stream->archive_lease)
+      return 0;
+#endif
    if (!stream)
       return -1;
 #ifdef HAVE_CDROM
@@ -4795,6 +4836,10 @@ void retro_vfs_file_prefetch_impl(
       libretro_vfs_implementation_file *stream, uint64_t offset,
       uint64_t len)
 {
+#ifdef HAVE_ASSET_MOUNTS
+   if (stream && stream->archive_lease)
+      return;
+#endif
    if (!stream || !len)
       return;
    if (stream->scheme != VFS_SCHEME_NONE)
@@ -5829,9 +5874,21 @@ static int retro_vfs_stat_full(const char *path, int64_t *size, int64_t *mtime)
    return ret;
 }
 
+#ifdef HAVE_ZIP_ASSETS
+bool retro_vfs_is_native_directory(const char *path)
+{
+   return (retro_vfs_stat_full(path, NULL, NULL) & RETRO_VFS_STAT_IS_DIRECTORY) != 0;
+}
+#endif
+
 int retro_vfs_stat_64_impl(const char *path, int64_t *size)
 {
-   return retro_vfs_stat_full(path, size, NULL);
+   int flags = retro_vfs_stat_full(path, size, NULL);
+#ifdef HAVE_ASSET_MOUNTS
+   if (!flags)
+      flags = file_archive_stat(path, size);
+#endif
+   return flags;
 }
 
 int retro_vfs_get_mtime_impl(const char *path, int64_t *mtime)
@@ -6054,6 +6111,11 @@ struct libretro_vfs_implementation_dir
 #endif
 {
    char *orig_path; /* Owned tail storage following the handle. */
+#ifdef HAVE_ASSET_MOUNTS
+   struct string_list *children;
+   size_t child;
+   bool virtual_only;
+#endif
 #if defined(_WIN32)
 #if defined(LEGACY_WIN32_RUNTIME)
    /* Unlike every other site, the difference here is a type, not a
@@ -6850,7 +6912,7 @@ static HANDLE vfs_find_first_wide(libretro_vfs_implementation_dir *rdir,
 }
 #endif
 
-libretro_vfs_implementation_dir *retro_vfs_opendir_impl(
+static libretro_vfs_implementation_dir *vfs_native_opendir(
       const char *name, bool include_hidden)
 {
 #if defined(_WIN32)
@@ -7011,7 +7073,29 @@ libretro_vfs_implementation_dir *retro_vfs_opendir_impl(
    return NULL;
 }
 
-bool retro_vfs_readdir_impl(libretro_vfs_implementation_dir *rdir)
+libretro_vfs_implementation_dir *retro_vfs_opendir_impl(
+      const char *name, bool include_hidden)
+{
+   libretro_vfs_implementation_dir *d = vfs_native_opendir(name, include_hidden);
+#ifdef HAVE_ASSET_MOUNTS
+   struct string_list *children = file_archive_children(name, include_hidden);
+   if (children && !d)
+   {
+      d = (libretro_vfs_implementation_dir*)calloc(1, sizeof(*d));
+      if (!d)
+      {
+         string_list_free(children);
+         return NULL;
+      }
+      d->virtual_only = true;
+   }
+   if (d)
+      d->children = children;
+#endif
+   return d;
+}
+
+static bool vfs_native_readdir(libretro_vfs_implementation_dir *rdir)
 {
 #ifdef HAVE_SMBCLIENT
    if (rdir->smb_handle)
@@ -7123,8 +7207,35 @@ static const char *vfs_win32_name_utf16(
 #endif
 #endif
 
+bool retro_vfs_readdir_impl(libretro_vfs_implementation_dir *rdir)
+{
+#ifdef HAVE_ASSET_MOUNTS
+   if (rdir->children)
+   {
+      if (!rdir->virtual_only && !rdir->child && vfs_native_readdir(rdir))
+         return true;
+      while (rdir->child < rdir->children->size)
+      {
+         char path[PATH_MAX_LENGTH];
+         const char *name = rdir->children->elems[rdir->child++].data;
+         if (rdir->virtual_only)
+            return true;
+         fill_pathname_join_special(path, rdir->orig_path, name, sizeof(path));
+         if (!retro_vfs_stat_full(path, NULL, NULL))
+            return true;
+      }
+      return false;
+   }
+#endif
+   return vfs_native_readdir(rdir);
+}
+
 const char *retro_vfs_dirent_get_name_impl(libretro_vfs_implementation_dir *rdir)
 {
+#ifdef HAVE_ASSET_MOUNTS
+   if (rdir && rdir->child)
+      return rdir->children->elems[rdir->child - 1].data;
+#endif
 #ifdef HAVE_SMBCLIENT
    if (rdir->smb_handle)
       /* Borrowed from the directory handle until its next readdir/close. */
@@ -7185,6 +7296,10 @@ static VFS_NOINLINE bool retro_vfs_dirent_is_dir_stat(
 
 bool retro_vfs_dirent_is_dir_impl(libretro_vfs_implementation_dir *rdir)
 {
+#ifdef HAVE_ASSET_MOUNTS
+   if (rdir && rdir->child)
+      return rdir->children->elems[rdir->child - 1].attr.i != 0;
+#endif
 #ifdef HAVE_SMBCLIENT
    if (rdir->smb_handle)
       return rdir->smb_is_dir;
@@ -7420,6 +7535,10 @@ static VFS_NOINLINE int retro_vfs_dirent_stat_slow(
 int retro_vfs_dirent_stat_impl(libretro_vfs_implementation_dir *rdir,
       int64_t *size, int64_t *mtime)
 {
+#ifdef HAVE_ASSET_MOUNTS
+   if (rdir && rdir->child)
+      return 0;
+#endif
    if (!rdir)
       return 0;
 #ifdef HAVE_SMBCLIENT
@@ -7493,6 +7612,17 @@ int retro_vfs_dirent_stat_impl(libretro_vfs_implementation_dir *rdir,
 
 int retro_vfs_closedir_impl(libretro_vfs_implementation_dir *rdir)
 {
+#ifdef HAVE_ASSET_MOUNTS
+   if (rdir && rdir->children)
+   {
+      string_list_free(rdir->children);
+      if (rdir->virtual_only)
+      {
+         free(rdir);
+         return 0;
+      }
+   }
+#endif
    int ret = 0;
 
    if (!rdir)

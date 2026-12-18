@@ -22,6 +22,7 @@
 #include <math.h>
 
 #include <libretro.h>
+#include <file/archive_mount.h>
 #include <file/config_file.h>
 #include <file/file_path.h>
 #include <retro_atomic.h>
@@ -6931,6 +6932,12 @@ void config_load(void)
 #ifdef HAVE_CONFIGFILE
    config_parse_file();
 #endif
+#ifdef HAVE_ASSET_MOUNTS
+   file_archive_mount(0, config_st->bools.keep_assets_in_zip ?
+         config_st->paths.directory_assets : NULL, FILE_PATH_ASSETS_ZIP);
+   file_archive_mount(1, config_st->bools.keep_assets_in_zip ?
+         config_st->paths.directory_autoconfig : NULL, FILE_PATH_AUTOCONFIG_ZIP);
+#endif
 }
 
 #ifdef HAVE_CONFIGFILE
@@ -13718,6 +13725,10 @@ void retroarch_config_deinit(void)
 #endif
    if (config_st)
       free(config_st);
+#ifdef HAVE_ASSET_MOUNTS
+   file_archive_mount(0, NULL, NULL);
+   file_archive_mount(1, NULL, NULL);
+#endif
    config_st = NULL;
 #if defined(HAVE_CONFIGFILE) && defined(HAVE_KEYCHAIN)
    keychain_deinit();

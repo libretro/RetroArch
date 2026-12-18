@@ -30,6 +30,7 @@
 #include <retro_atomic.h>
 #include <retro_dirent.h>
 #include <file/file_path.h>
+#include <file/archive_mount.h>
 #include <file/archive_file.h>
 #include <playlists/label_sanitization.h>
 #include <string/stdstring.h>
@@ -15936,6 +15937,9 @@ unsigned menu_displaylist_build_list(
                {MENU_ENUM_LABEL_CORE_UPDATER_BUILDBOT_URL,             PARSE_ONLY_STRING},
                {MENU_ENUM_LABEL_BUILDBOT_ASSETS_URL,                   PARSE_ONLY_STRING},
                {MENU_ENUM_LABEL_CORE_UPDATER_AUTO_EXTRACT_ARCHIVE,     PARSE_ONLY_BOOL},
+#ifdef HAVE_ASSET_MOUNTS
+               {MENU_ENUM_LABEL_KEEP_ASSETS_IN_ZIP,                   PARSE_ONLY_BOOL},
+#endif
                {MENU_ENUM_LABEL_CORE_UPDATER_SHOW_EXPERIMENTAL_CORES,  PARSE_ONLY_BOOL},
                {MENU_ENUM_LABEL_CORE_UPDATER_AUTO_BACKUP,              PARSE_ONLY_BOOL},
                {MENU_ENUM_LABEL_CORE_UPDATER_AUTO_BACKUP_HISTORY_SIZE, PARSE_ONLY_UINT},

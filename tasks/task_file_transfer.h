@@ -116,6 +116,7 @@ typedef struct
     * resolved the destination up front; empty when the body is handed
     * to the callback in memory instead. */
    char sink_path[PATH_MAX_LENGTH];
+   bool keep_zip;
 } file_transfer_t;
 
 /**

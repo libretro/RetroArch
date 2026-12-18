@@ -19,6 +19,7 @@
 #include <compat/strl.h>
 #include <array/rbuf.h>
 #include <file/file_path.h>
+#include <file/archive_mount.h>
 #include <string/stdstring.h>
 #include <string/rstrtod.h>
 #include <streams/file_stream.h>
@@ -5960,6 +5961,27 @@ static int action_ok_undo_save_state(const char *path,
 
 #ifdef HAVE_NETWORKING
 
+#if defined(HAVE_COMPRESSION) || defined(HAVE_ASSET_MOUNTS)
+static void refresh_downloaded_bundle(unsigned enum_idx)
+{
+   if (enum_idx == MENU_ENUM_LABEL_CB_UPDATE_ASSETS)
+   {
+      /* Icons and fonts are loaded when the menu context is built. */
+      menu_driver_context_rebuild();
+#ifdef HAVE_GFX_WIDGETS
+      gfx_widgets_reload_assets();
+#endif
+   }
+   else
+   {
+      /* Apply updated profiles to devices already connected. */
+      unsigned i;
+      for (i = 0; i < MAX_INPUT_DEVICES; i++)
+         input_autoconfigure_reconnect(i);
+   }
+}
+#endif
+
 #ifdef HAVE_COMPRESSION
 static void cb_decompressed(retro_task_t *task,
       void *task_data, void *user_data, const char *err)
@@ -5973,25 +5995,8 @@ static void cb_decompressed(retro_task_t *task,
       switch (enum_idx)
       {
          case MENU_ENUM_LABEL_CB_UPDATE_ASSETS:
-            /* The menu reads its icons and fonts from the assets
-             * directory when its context is built, so the new ones
-             * only need that context rebuilt against the running
-             * video driver. */
-            menu_driver_context_rebuild();
-#ifdef HAVE_GFX_WIDGETS
-            gfx_widgets_reload_assets();
-#endif
-            break;
          case MENU_ENUM_LABEL_CB_UPDATE_AUTOCONFIG_PROFILES:
-            {
-               /* Controller profiles are read when a device connects,
-                * so the freshly extracted ones only have to be applied
-                * to the devices that are already connected. Ports with
-                * no device retained are skipped by the reconnect. */
-               unsigned i;
-               for (i = 0; i < MAX_INPUT_DEVICES; i++)
-                  input_autoconfigure_reconnect(i);
-            }
+            refresh_downloaded_bundle(enum_idx);
             break;
          case MENU_ENUM_LABEL_CB_UPDATE_CORE_INFO_FILES:
             {
@@ -6474,6 +6479,20 @@ void cb_generic_download(retro_task_t *task,
     * design; anything else has to have a body here. */
    if (!streamed && !data->data)
       goto finish;
+#ifdef HAVE_ASSET_MOUNTS
+   if (transf->keep_zip)
+   {
+      unsigned slot = transf->enum_idx == MENU_ENUM_LABEL_CB_UPDATE_ASSETS ? 0 : 1;
+      if (err || data->status != 200 ||
+            !file_archive_install(slot, slot ? settings->paths.directory_autoconfig :
+               settings->paths.directory_assets, slot ? FILE_PATH_AUTOCONFIG_ZIP :
+               FILE_PATH_ASSETS_ZIP, (const uint8_t*)data->data, data->len))
+         err = "Could not install ZIP archive.";
+      else
+         refresh_downloaded_bundle(transf->enum_idx);
+      goto finish;
+   }
+#endif
 
    output_path[0] = '\0';
 
@@ -6791,7 +6810,12 @@ static int action_ok_download_generic(const char *path,
    /* Bundles go straight to disk as they arrive.  The destination is
     * resolved now rather than at completion; the extraction settings
     * still are (see cb_generic_download). */
-   if (download_streams_to_disk(enum_idx))
+#ifdef HAVE_ASSET_MOUNTS
+   transf->keep_zip = settings->bools.keep_assets_in_zip &&
+         (enum_idx == MENU_ENUM_LABEL_CB_UPDATE_ASSETS ||
+          enum_idx == MENU_ENUM_LABEL_CB_UPDATE_AUTOCONFIG_PROFILES);
+#endif
+   if (download_streams_to_disk(enum_idx) && !transf->keep_zip)
    {
       const char *dir_path = download_dir_for_transfer(enum_idx,
             settings, s, sizeof(s));

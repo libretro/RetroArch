@@ -1,0 +1,575 @@
+/* Read-only ZIP layers below loose files. A published generation is
+ * immutable. Open streams pin it across updater replacements. */
+#include <file/archive_mount.h>
+#include <retro_miscellaneous.h>
+#ifdef HAVE_ASSET_MOUNTS
+#include <stdlib.h>
+#include <string.h>
+#include <file/file_path.h>
+#include <streams/file_stream.h>
+#include <zip/rzip_archive.h>
+#include <encodings/crc32.h>
+#include <retro_atomic.h>
+#include <compat/strl.h>
+
+typedef struct
+{
+   const rzip_entry_t *entry;
+   unsigned index;
+   uint8_t *decoded;
+} member_t;
+
+typedef struct
+{
+   char root[PATH_MAX_LENGTH];
+   size_t prefix;
+   size_t cached;
+   uint8_t *bytes;
+   rzip_archive_t *zip;
+   member_t *members;
+   unsigned count;
+   retro_atomic_int_t refs;
+} layer_t;
+
+typedef struct
+{
+   layer_t *layer;
+   uint8_t *owned;
+} lease_t;
+
+static layer_t *layers[2];
+static retro_atomic_int_t busy, active;
+
+/* Only pointer exchange and reference acquisition under the lock.
+ * No disk access, allocation or decompression in the critical section. */
+static void enter_layers(void)
+{
+   while (retro_atomic_exchange_int(&busy, 1)) {}
+}
+
+static void leave_layers(void)
+{
+   retro_atomic_store_release_int(&busy, 0);
+}
+
+static void drop_layer(layer_t *l)
+{
+   if (l && retro_atomic_fetch_sub_int(&l->refs, 1) == 1)
+   {
+      unsigned i;
+      for (i = 0; i < l->count; i++)
+         free(l->members[i].decoded);
+      free(l->members);
+      rzip_archive_close(l->zip);
+      free(l->bytes);
+      free(l);
+   }
+}
+
+static void publish_layer(unsigned slot, layer_t *l)
+{
+   layer_t *old;
+   enter_layers();
+   old = layers[slot];
+   layers[slot] = l;
+   retro_atomic_store_release_int(&active, layers[0] || layers[1]);
+   leave_layers();
+   drop_layer(old);
+}
+
+static int member_cmp(const void *a, const void *b)
+{
+   return strcmp(((const member_t*)a)->entry->name,
+                 ((const member_t*)b)->entry->name);
+}
+
+static unsigned lower_member(layer_t *l, const char *key)
+{
+   unsigned lo = 0, hi = l->count;
+   while (lo < hi)
+   {
+      unsigned mid = lo + (hi - lo) / 2;
+      if (strcmp(l->members[mid].entry->name, key) < 0)
+         lo = mid + 1;
+      else
+         hi = mid;
+   }
+   return lo;
+}
+
+static bool valid_member(const char *s)
+{
+   if (!*s || strpbrk(s, ":\\") || strlen(s) >= PATH_MAX_LENGTH - 2)
+      return false;
+   while (*s)
+   {
+      size_t n = strcspn(s, "/");
+      if (!n || (n == 1 && *s == '.') || (n == 2 && !memcmp(s, "..", 2)))
+         return false;
+      s += n;
+      if (*s)
+         s++;
+   }
+   return true;
+}
+
+static void normalize_path(char *s)
+{
+   for (; *s; s++)
+      if (*s == '\\')
+         *s = '/';
+}
+
+static layer_t *index_zip(const char *root, uint8_t *bytes, size_t len)
+{
+   unsigned i, n;
+   layer_t *l = (layer_t*)calloc(1, sizeof(*l));
+   if (!l)
+   {
+      free(bytes);
+      return NULL;
+   }
+   retro_atomic_int_init(&l->refs, 1);
+   l->bytes = bytes;
+   l->prefix = strlcpy(l->root, root, sizeof(l->root));
+   if (!l->prefix || l->prefix >= sizeof(l->root)
+         || rzip_archive_open(&l->zip, bytes, len, NULL, NULL))
+      goto fail;
+   normalize_path(l->root);
+   while (l->prefix && l->root[l->prefix - 1] == '/')
+      l->root[--l->prefix] = 0;
+   n = rzip_archive_num_entries(l->zip);
+   if (!l->prefix || !n || !(l->members = (member_t*)calloc(n, sizeof(member_t))))
+      goto fail;
+   for (i = 0; i < n; i++)
+   {
+      const rzip_entry_t *e = rzip_archive_entry(l->zip, i);
+      if (!valid_member(e->name) || e->size > 128 * 1024 * 1024
+            || e->data_off > len || e->csize > len - e->data_off
+            || (e->method == RZIP_METHOD_STORED && e->size != e->csize)
+            || (e->method != RZIP_METHOD_STORED && e->method != RZIP_METHOD_DEFLATE))
+         goto fail;
+      if (e->is_dir)
+         continue;
+      l->members[l->count].entry = e;
+      l->members[l->count++].index = i;
+   }
+   if (!l->count)
+      goto fail;
+   qsort(l->members, l->count, sizeof(member_t), member_cmp);
+   for (i = 1; i < l->count; i++)
+      if (!member_cmp(l->members + i - 1, l->members + i))
+         goto fail;
+   return l;
+fail:
+   drop_layer(l);
+   return NULL;
+}
+
+static layer_t *lookup_root(const char *path, char *key)
+{
+   unsigned i;
+   layer_t *l = NULL;
+   size_t n;
+   if (!retro_atomic_load_acquire_int(&active) || !path ||
+         (n = strlcpy(key, path, PATH_MAX_LENGTH)) >= PATH_MAX_LENGTH - 2)
+      return NULL;
+   normalize_path(key);
+   while (n && key[n - 1] == '/')
+      key[--n] = 0;
+   enter_layers();
+   for (i = 0; i < 2; i++)
+   {
+      layer_t *p = layers[i];
+      if (p && n >= p->prefix && (!key[p->prefix] || key[p->prefix] == '/')
+            && !memcmp(key, p->root, p->prefix) && (!l || p->prefix > l->prefix))
+         l = p;
+   }
+   if (l)
+      retro_atomic_fetch_add_int(&l->refs, 1);
+   leave_layers();
+   if (l)
+   {
+      size_t skip = l->prefix + (n > l->prefix);
+      memmove(key, key + skip, n - skip + 1);
+   }
+   return l;
+}
+
+int file_archive_stat(const char *path, int64_t *size)
+{
+   char key[PATH_MAX_LENGTH];
+   layer_t *l = lookup_root(path, key);
+   int flags = 0;
+   if (l)
+   {
+      unsigned i = lower_member(l, key);
+      if (i < l->count && !strcmp(l->members[i].entry->name, key))
+      {
+         flags = RETRO_VFS_STAT_IS_VALID;
+         if (size)
+            *size = l->members[i].entry->size;
+      }
+      else
+      {
+         if (*key)
+            strcat(key, "/");
+         i = lower_member(l, key);
+         if (i < l->count && !strncmp(l->members[i].entry->name, key, strlen(key)))
+         {
+            flags = RETRO_VFS_STAT_IS_VALID | RETRO_VFS_STAT_IS_DIRECTORY;
+            if (size)
+               *size = 0;
+         }
+      }
+      drop_layer(l);
+   }
+   return flags;
+}
+
+struct string_list *file_archive_children(const char *path, bool hidden)
+{
+   char key[PATH_MAX_LENGTH];
+   layer_t *l = lookup_root(path, key);
+   struct string_list *list = NULL;
+   if (l)
+   {
+      size_t n;
+      unsigned i;
+      if (*key)
+         strcat(key, "/");
+      n = strlen(key);
+      for (i = lower_member(l, key); i < l->count; i++)
+      {
+         union string_list_elem_attr attr;
+         const char *s = l->members[i].entry->name;
+         size_t len;
+         if (strncmp(s, key, n))
+            break;
+         s += n;
+         if (!hidden && *s == '.')
+            continue;
+         len = strcspn(s, "/");
+         attr.i = s[len] == '/';
+         if (!list && !(list = string_list_new()))
+            break;
+         if (list->size && !strncmp(list->elems[list->size-1].data, s, len)
+               && !list->elems[list->size-1].data[len])
+            continue;
+         if (!string_list_append_n(list, s, len, attr))
+            break;
+      }
+      drop_layer(l);
+   }
+   return list;
+}
+
+void file_archive_release(void *handle)
+{
+   lease_t *h = (lease_t*)handle;
+   free(h->owned);
+   drop_layer(h->layer);
+   free(h);
+}
+
+void *file_archive_acquire(const char *path, uint8_t **data, uint64_t *size)
+{
+   char key[PATH_MAX_LENGTH];
+   layer_t *l = lookup_root(path, key);
+   lease_t *h;
+   unsigned i;
+   member_t *m;
+   size_t len;
+   if (!l)
+      return NULL;
+   i = lower_member(l, key);
+   if (i == l->count || strcmp(l->members[i].entry->name, key)
+         || !(h = (lease_t*)calloc(1, sizeof(*h))))
+   {
+      drop_layer(l);
+      return NULL;
+   }
+   h->layer = l;
+   m = l->members + i;
+   *size = m->entry->size;
+   *data = (uint8_t*)rzip_archive_entry_view(l->zip, m->index, &len);
+   if (*data)
+   {
+      if (encoding_crc32(0, *data, len) == m->entry->crc)
+         return h;
+   }
+   else
+   {
+      enter_layers();
+      *data = m->decoded;
+      leave_layers();
+      if (*data)
+         return h;
+      if (!rzip_archive_extract(l->zip, m->index, &h->owned, &len))
+      {
+         *data = h->owned;
+         if (len <= 65536)
+         {
+            enter_layers();
+            if (!m->decoded && l->cached + len <= 16 * 1024 * 1024)
+            {
+               m->decoded = h->owned;
+               l->cached += len;
+               h->owned = NULL;
+            }
+            leave_layers();
+         }
+         return h;
+      }
+   }
+   file_archive_release(h);
+   return NULL;
+}
+/* A delta is a recipe for the exact new ZIP, including its central
+ * directory. Each record supplies literal bytes then a span copied from
+ * the original ZIP. No chains: replace the recipe atomically, compact
+ * when more than half the ZIP would have to be written. Both checksums
+ * make a stale recipe harmless after a crash during compaction. */
+typedef struct
+{
+   uint32_t magic, base_crc, crc, length;
+} delta_header_t;
+
+typedef struct
+{
+   uint32_t literal, offset, length;
+} delta_record_t;
+
+#define ZIP_DELTA_MAGIC 0x315A4152u
+#define ZIP_LIMIT (512u * 1024 * 1024)
+
+static uint8_t *apply_delta(const uint8_t *base, size_t size,
+      const uint8_t *p, size_t left, size_t *length)
+{
+   delta_header_t header;
+   uint8_t *out;
+   size_t pos = 0;
+   if (left < sizeof(header))
+      return NULL;
+   memcpy(&header, p, sizeof(header));
+   p += sizeof(header);
+   left -= sizeof(header);
+   if (header.magic != ZIP_DELTA_MAGIC || header.length > ZIP_LIMIT
+         || header.base_crc != encoding_crc32(0, base, size)
+         || !(out = (uint8_t*)malloc(header.length)))
+      return NULL;
+   while (left >= sizeof(delta_record_t))
+   {
+      delta_record_t r;
+      memcpy(&r, p, sizeof(r));
+      p += sizeof(r);
+      left -= sizeof(r);
+      if (r.literal > left || r.literal > header.length - pos
+            || r.offset > size || r.length > size - r.offset
+            || r.length > header.length - pos - r.literal)
+         goto fail;
+      memcpy(out + pos, p, r.literal);
+      p += r.literal;
+      left -= r.literal;
+      pos += r.literal;
+      memcpy(out + pos, base + r.offset, r.length);
+      pos += r.length;
+   }
+   if (!left && pos == header.length && encoding_crc32(0, out, pos) == header.crc)
+   {
+      *length = pos;
+      return out;
+   }
+fail:
+   free(out);
+   return NULL;
+}
+
+static int offset_cmp(const void *a, const void *b)
+{
+   uint64_t x = (*(const member_t *const*)a)->entry->data_off;
+   uint64_t y = (*(const member_t *const*)b)->entry->data_off;
+   return (x > y) - (x < y);
+}
+
+static size_t make_delta(layer_t *base, size_t size, layer_t *next,
+      size_t len, uint8_t *out)
+{
+   delta_header_t h;
+   member_t **order;
+   size_t pos = 0, used = sizeof(h);
+   unsigned i;
+   if (!(order = (member_t**)calloc(next->count, sizeof(*order))))
+      return 0;
+   for (i = 0; i < next->count; i++)
+      order[i] = next->members + i;
+   qsort(order, next->count, sizeof(*order), offset_cmp);
+   h.magic = ZIP_DELTA_MAGIC;
+   h.base_crc = encoding_crc32(0, base->bytes, size);
+   h.crc = encoding_crc32(0, next->bytes, len);
+   h.length = (uint32_t)len;
+   memcpy(out, &h, sizeof(h));
+   for (i = 0; i <= next->count; i++)
+   {
+      delta_record_t r = {0};
+      size_t end = len;
+      if (i < next->count)
+      {
+         const rzip_entry_t *e = order[i]->entry;
+         unsigned j = lower_member(base, e->name);
+         const rzip_entry_t *b;
+         if (j == base->count || e->data_off < pos || e->data_off > len
+               || e->csize > len - e->data_off || e->csize <= sizeof(r))
+            continue;
+         b = base->members[j].entry;
+         if (strcmp(b->name, e->name) || b->csize != e->csize
+               || b->data_off > size || b->csize > size - b->data_off
+               || memcmp(base->bytes + b->data_off, next->bytes + e->data_off, e->csize))
+            continue;
+         end = (size_t)e->data_off;
+         r.offset = (uint32_t)b->data_off;
+         r.length = (uint32_t)e->csize;
+         /* Keep contiguous runs together, including identical local
+          * headers, descriptors and central directory records. */
+         while (end > pos && r.offset &&
+               base->bytes[r.offset - 1] == next->bytes[end - 1])
+         {
+            end--;
+            r.offset--;
+            r.length++;
+         }
+         while (r.offset + r.length < size && end + r.length < len &&
+               base->bytes[r.offset + r.length] == next->bytes[end + r.length])
+            r.length++;
+      }
+      r.literal = (uint32_t)(end - pos);
+      if (used + sizeof(r) + r.literal > len / 2)
+      {
+         used = 0;
+         break;
+      }
+      memcpy(out + used, &r, sizeof(r));
+      used += sizeof(r);
+      memcpy(out + used, next->bytes + pos, r.literal);
+      used += r.literal;
+      pos = end + r.length;
+   }
+   free(order);
+   return used;
+}
+
+static bool bundle_paths(const char *root, const char *name,
+      char *path, char *delta)
+{
+   if (!root || !*root || strlen(root) + strlen(name) + 10 >= PATH_MAX_LENGTH)
+      return false;
+   fill_pathname_join_special(path, root, name, PATH_MAX_LENGTH);
+   return *path && strlcpy(delta, path, PATH_MAX_LENGTH) < PATH_MAX_LENGTH
+         && strlcat(delta, ".delta", PATH_MAX_LENGTH) < PATH_MAX_LENGTH;
+}
+
+void file_archive_mount(unsigned slot, const char *root, const char *name)
+{
+   char path[PATH_MAX_LENGTH], delta[PATH_MAX_LENGTH];
+   void *base = NULL, *patch = NULL;
+   int64_t size, count;
+   layer_t *l = NULL;
+   if (slot >= 2)
+      return;
+   if (bundle_paths(root, name, path, delta)
+         && filestream_read_file(path, &base, &size) && size <= ZIP_LIMIT)
+   {
+      if (filestream_read_file(delta, &patch, &count))
+      {
+         size_t len;
+         uint8_t *bytes = apply_delta((uint8_t*)base, size, (uint8_t*)patch, count, &len);
+         if (bytes)
+            l = index_zip(root, bytes, len);
+         free(patch);
+      }
+      if (!l)
+      {
+         l = index_zip(root, (uint8_t*)base, size);
+         base = NULL;
+      }
+   }
+   free(base);
+   publish_layer(slot, l);
+}
+
+bool file_archive_install(unsigned slot, const char *root, const char *name,
+      const uint8_t *data, size_t len)
+{
+   char path[PATH_MAX_LENGTH], delta[PATH_MAX_LENGTH];
+   void *old = NULL, *patch = NULL;
+   int64_t size, count;
+   uint8_t *copy, *buf = NULL;
+   layer_t *next;
+   bool ok = false;
+   unsigned i;
+   if (slot >= 2 || !data || len < 32 || len > ZIP_LIMIT
+         || !bundle_paths(root, name, path, delta)
+         || !(copy = (uint8_t*)malloc(len)))
+      return false;
+   memcpy(copy, data, len);
+   if (!(next = index_zip(root, copy, len)))
+      return false;
+   /* Check payload CRCs before replacing a usable installation. */
+   for (i = 0; i < next->count; i++)
+   {
+      uint8_t *decoded;
+      size_t n;
+      member_t *m = next->members + i;
+      const uint8_t *stored = rzip_archive_entry_view(next->zip, m->index, &n);
+      if (stored)
+      {
+         if (encoding_crc32(0, stored, n) != m->entry->crc)
+            goto done;
+         continue;
+      }
+      if (rzip_archive_extract(next->zip, m->index, &decoded, &n))
+         goto done;
+      free(decoded);
+   }
+   if (!path_mkdir(root))
+      goto done;
+   if (filestream_read_file(path, &old, &size))
+   {
+      if ((size_t)size == len && !memcmp(old, data, len))
+      {
+         ok = !path_is_valid(delta) || filestream_delete(delta) == 0;
+         goto done;
+      }
+      if (size <= ZIP_LIMIT && (buf = (uint8_t*)malloc(len / 2)))
+      {
+         layer_t *base = index_zip(root, (uint8_t*)old, size);
+         old = NULL;
+         if (base)
+         {
+            size_t n = make_delta(base, size, next, len, buf);
+            drop_layer(base);
+            if (n)
+            {
+               ok = filestream_read_file(delta, &patch, &count)
+                     && (size_t)count == n && !memcmp(patch, buf, n);
+               if (!ok)
+                  ok = filestream_write_file_atomic(delta, buf, n);
+               goto done;
+            }
+         }
+      }
+   }
+   ok = filestream_write_file_atomic(path, data, len);
+   if (ok && path_is_valid(delta))
+      filestream_delete(delta);
+done:
+   free(buf);
+   free(old);
+   free(patch);
+   if (ok)
+      publish_layer(slot, next);
+   else
+      drop_layer(next);
+   return ok;
+}
+#endif

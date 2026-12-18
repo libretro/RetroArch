@@ -460,6 +460,16 @@ static bool path_parent_is_device_root(const char *p)
    return *s == '\0';
 }
 
+/* A virtual directory still needs a physical parent for loose overrides. */
+static bool path_mkdir_exists(const char *dir)
+{
+#ifdef HAVE_ZIP_ASSETS
+   if (path_stat64_cb == retro_vfs_stat_64_impl)
+      return retro_vfs_is_native_directory(dir);
+#endif
+   return path_is_directory(dir);
+}
+
 bool path_mkdir(const char *dir)
 {
    bool norecurse     = false;
@@ -487,7 +497,7 @@ bool path_mkdir(const char *dir)
     * where path_parent_dir empties the string and the !*basedir guard
     * below returns false today; such a directory does exist, so
     * reporting true for it is the correction, not a regression. */
-   if (path_is_directory(dir))
+   if (path_mkdir_exists(dir))
       return true;
 
    if (path_parent_is_device_root(dir))
@@ -507,7 +517,7 @@ bool path_mkdir(const char *dir)
          return false;
       }
 
-      if (     path_is_directory(basedir)
+      if (     path_mkdir_exists(basedir)
             || path_mkdir(basedir))
          norecurse = true;
 

@@ -1,0 +1,38 @@
+"""Run with python test.py and a native GCC-compatible CC on PATH."""
+import os
+import sys
+from pathlib import Path
+import subprocess
+import tempfile
+import zipfile
+
+windows = os.name == "nt" or sys.platform in ("msys", "cygwin")
+here = Path(__file__).resolve().parent
+root = here.parents[2]
+sources = """
+file/archive_mount file/file_path file/file_path_io file/retro_dirent
+streams/file_stream vfs/vfs_implementation lists/string_list
+formats/zip/rzip_archive encodings/encoding_crc32 encodings/encoding_deflate
+encodings/encoding_utf compat/compat_strl compat/compat_posix_string
+compat/fopen_utf8 string/stdstring string/rstrtod features/features_cpu time/rtime
+""".split()
+
+with tempfile.TemporaryDirectory() as work:
+    os.chdir(work)
+    for version in ("old", "new"):
+        with zipfile.ZipFile(version + ".zip", "w") as archive:
+            archive.writestr("menu/icon", bytes(range(256)) * 100)
+            archive.writestr("menu/profile", version, zipfile.ZIP_DEFLATED)
+            archive.writestr("menu/" + version, version)
+    with zipfile.ZipFile("bad.zip", "w") as archive:
+        archive.writestr("../outside", "bad")
+    exe = Path(work) / ("test.exe" if windows else "test")
+    flags = ["-lwinmm"] if windows else ["-DHAVE_MMAP", "-lm"]
+    subprocess.run([os.environ.get("CC", "gcc"), "-O2", "-std=gnu99",
+                    "-DHAVE_ZIP_ASSETS", "-I", root / "include",
+                    here / "test.c", *(root / (s + ".c") for s in sources),
+                    "-o", exe, *flags], check=True)
+    subprocess.run([exe], check=True)
+    assert Path("assets/bundle.zip").read_bytes() == Path("old.zip").read_bytes()
+    assert Path("assets/bundle.zip.delta").stat().st_size < 1024
+    assert not Path("assets/menu/icon").exists()

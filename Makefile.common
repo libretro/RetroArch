@@ -652,6 +652,11 @@ endif
 
 # LibretroDB
 
+ifeq ($(HAVE_LIBRETRODB)$(HAVE_NETWORKING),11)
+   DEFINES += -DHAVE_ZIP_ASSETS
+   OBJ += $(LIBRETRO_COMM_DIR)/file/archive_mount.o
+endif
+
 ifeq ($(HAVE_LIBRETRODB), 1)
    OBJ += libretro-db/bintree.o \
           libretro-db/libretrodb.o \
