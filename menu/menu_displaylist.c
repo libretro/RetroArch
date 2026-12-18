@@ -6896,9 +6896,9 @@ static int menu_displaylist_parse_horizontal_list(
 
       if ((playlist = playlist_get_cached()))
       {
-         const char *_msg = MENU_ENUM_LABEL_COLLECTION_STR;
          if (menu_displaylist_parse_playlist(info->list, info->path,
-               playlist, settings, _msg, strlen(_msg), true) == 0)
+               playlist, settings, MENU_ENUM_LABEL_COLLECTION_STR,
+               STRLEN_CONST(MENU_ENUM_LABEL_COLLECTION_STR), true) == 0)
             info->flags |= MD_FLAG_NEED_PUSH_NO_PLAYLIST_ENTRIES;
       }
    }
@@ -18454,7 +18454,6 @@ static bool menu_displaylist_ctl_internal(
             }
 
             {
-               size_t _len;
                char path_playlist[PATH_MAX_LENGTH];
                playlist_t *playlist            = NULL;
                const char *dir_playlist        = settings->paths.directory_playlist;
@@ -18464,16 +18463,13 @@ static bool menu_displaylist_ctl_internal(
                menu_displaylist_set_new_playlist(menu, settings, path_playlist,
                      true);
 
-               _len     = strlcpy(path_playlist,
-                     MENU_ENUM_LABEL_COLLECTION_STR,
-                     sizeof(path_playlist));
-
                playlist = playlist_get_cached();
 
                if (playlist)
                {
                   if (menu_displaylist_parse_playlist(info->list, info->path,
-                        playlist, settings, path_playlist, _len, true) == 0)
+                        playlist, settings, MENU_ENUM_LABEL_COLLECTION_STR,
+                        STRLEN_CONST(MENU_ENUM_LABEL_COLLECTION_STR), true) == 0)
                      info->flags |= MD_FLAG_NEED_PUSH_NO_PLAYLIST_ENTRIES;
                   ret = 0;
                }
