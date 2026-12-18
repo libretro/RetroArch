@@ -7896,7 +7896,6 @@ static unsigned menu_displaylist_parse_cores(menu_handle_t *menu,
       bool show_hidden_files, menu_displaylist_info_t *info)
 {
    size_t i, list_size;
-   /* The parent directory test, then each core's '<dir>/<file>' */
    char buf[PATH_MAX_LENGTH];
    struct string_list *str_list = NULL;
    unsigned count               = 0;
@@ -7996,6 +7995,8 @@ static unsigned menu_displaylist_parse_cores(menu_handle_t *menu,
       return 0;
    }
 
+   /* Keep compact basenames and display names in list-owned blocks. */
+   file_list_set_strings(info->list, list_size * 64);
    for (i = 0; i < list_size; i++)
    {
 #ifndef HAVE_DYNAMIC
@@ -8058,45 +8059,22 @@ static unsigned menu_displaylist_parse_cores(menu_handle_t *menu,
 #endif
 
       count++;
-      menu_entries_append(info->list, path, "",
-            enum_idx,
-            file_type, 0, 0, NULL);
+      if (menu_entries_append(info->list, path, "",
+               enum_idx, file_type, 0, 0, NULL) && file_type == FILE_TYPE_CORE)
+      {
+         core_info_t *core_info = NULL;
+         /* Core IDs depend only on the filename. */
+         if (     core_info_find(path, &core_info)
+               && core_info->display_name
+               && *core_info->display_name)
+            file_list_set_alt_at_offset(info->list, info->list->size - 1,
+                  core_info->display_name);
+      }
    }
 
    string_list_free(str_list);
-
-   if (count == 0)
-      return 0;
-
-   {
-      /* '<dir>/' is written once and each core's file name after it,
-       * in place; the display name is handed to the list from the core
-       * info entry itself */
-      const char *dir                = NULL;
-      size_t _len;
-
-      menu_entries_get_last_stack(&dir, NULL, NULL, NULL, NULL);
-
-      _len = fill_pathname_join_special(buf, dir, "", sizeof(buf));
-      list_size                      = info->list->size;
-
-      for (i = 0; i < list_size; i++)
-      {
-         core_info_t *core_info      = NULL;
-
-         if (info->list->list[i].type != FILE_TYPE_CORE)
-            continue;
-
-         strlcpy(buf + _len, info->list->list[i].path, sizeof(buf) - _len);
-         if (     core_info_find(buf, &core_info)
-               && core_info->display_name
-               && *core_info->display_name)
-            file_list_set_alt_at_offset(info->list, i,
-                  core_info->display_name);
-      }
+   if (count)
       info->flags |= MD_FLAG_NEED_SORT;
-   }
-
    return count;
 }
 
