@@ -103,6 +103,7 @@ typedef char win32_dwm_timing_info_size_check[
 #include <wchar.h>
 
 #include <retro_miscellaneous.h>
+#include <compat/strl.h>
 #include <string/stdstring.h>
 #include <retro_atomic.h>
 #include <retro_timers.h>
