@@ -21,8 +21,13 @@ static ULONG WINAPI release_ignored_pad(LPDIRECTINPUTDEVICE8 dev)
 static HRESULT WINAPI create_ignored_pad(LPDIRECTINPUT8 ctx, REFGUID guid,
       LPDIRECTINPUTDEVICE8 *out_dev, LPUNKNOWN outer)
 {
+#ifdef UNICODE
+   static IDirectInputDevice8WVtbl methods;
+   static IDirectInputDevice8W dev;
+#else
    static IDirectInputDevice8AVtbl methods;
    static IDirectInputDevice8A dev;
+#endif
    methods.Release = release_ignored_pad;
    dev.lpVtbl      = &methods;
    *out_dev        = &dev;
@@ -31,14 +36,19 @@ static HRESULT WINAPI create_ignored_pad(LPDIRECTINPUT8 ctx, REFGUID guid,
 
 static unsigned check_ignored_pad(LPDIENUMDEVICESCALLBACK enumerate)
 {
+#ifdef UNICODE
+   static IDirectInput8WVtbl methods;
+   static IDirectInput8W ctx;
+#else
    static IDirectInput8AVtbl methods;
    static IDirectInput8A ctx;
+#endif
    DIDEVICEINSTANCE inst;
 
    memset(&inst, 0, sizeof(inst));
    inst.guidProduct.Data1 = MAKELONG(0x1234, 0x5678);
-   memcpy(inst.tszProductName, "pad", 4);
-   memcpy(inst.tszInstanceName, "instance", 9);
+   memcpy(inst.tszProductName, TEXT("pad"), sizeof(TEXT("pad")));
+   memcpy(inst.tszInstanceName, TEXT("instance"), sizeof(TEXT("instance")));
    methods.CreateDevice = create_ignored_pad;
    ctx.lpVtbl           = &methods;
    ignored_job.ctx      = &ctx;

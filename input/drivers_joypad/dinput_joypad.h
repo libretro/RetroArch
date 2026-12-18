@@ -67,6 +67,7 @@ struct dinput_joypad_data
    /* joy_state as the poll left it, lent to the readers
     * (input_pad_view.h): 128 buttons, eight axes, four hats */
    input_pad_view_t     view;
+   /* joy_name owns both strings. joy_friendly_name points inside it. */
    char                *joy_name;
    char                *joy_friendly_name;
    int32_t              vid;
@@ -164,6 +165,10 @@ void dinput_enum_job_abandon(void);
 /* Rumble parameters point into the pad that owns them; re-aim them
  * after the pad is copied. */
 void dinput_pad_rebind_rumble(struct dinput_joypad_data *pad);
+
+/* Retain the names before the enumeration callback returns. */
+void dinput_pad_copy_names(struct dinput_joypad_data *pad,
+      const DIDEVICEINSTANCE *inst);
 
 /* Stops and releases the pad's effects and device, frees its names,
  * and zeroes it. */

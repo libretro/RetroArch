@@ -675,10 +675,7 @@ static BOOL CALLBACK enum_joypad_cb_hybrid(
 
 enum_iteration_done:
    /* Only accepted pads outlive the enumeration callback. */
-   pad->joy_name          =
-      strdup((const char*)inst->tszProductName);
-   pad->joy_friendly_name =
-      strdup((const char*)inst->tszInstanceName);
+   dinput_pad_copy_names(pad, inst);
    pad->joypad = dev;
    job->cnt++;
    return DIENUM_CONTINUE;

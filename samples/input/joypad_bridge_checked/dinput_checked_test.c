@@ -25,6 +25,29 @@ static int pov_holds(DWORD pov, uint16_t dir)
    return 0;
 }
 
+/* The callback's strings expire before the job hands the pad over. */
+static unsigned check_pad_names(void)
+{
+   static struct dinput_joypad_data pad;
+   DIDEVICEINSTANCE inst;
+   unsigned bad;
+
+   memset(&inst, 0, sizeof(inst));
+#ifdef UNICODE
+   memcpy(inst.tszProductName, L"Pad\x00e9", sizeof(L"Pad\x00e9"));
+#else
+   memcpy(inst.tszProductName, "Pad\xc3\xa9", sizeof("Pad\xc3\xa9"));
+#endif
+   memcpy(inst.tszInstanceName, TEXT("player"), sizeof(TEXT("player")));
+   dinput_pad_copy_names(&pad, &inst);
+   memset(&inst, 0, sizeof(inst));
+   bad = !pad.joy_name || strcmp(pad.joy_name, "Pad\xc3\xa9")
+      || pad.joy_friendly_name != pad.joy_name + sizeof("Pad\xc3\xa9")
+      || strcmp(pad.joy_friendly_name, "player");
+   dinput_pad_release(&pad);
+   return bad || pad.joy_name || pad.joy_friendly_name;
+}
+
 int main(void)
 {
    static const DWORD povs[] = {
@@ -32,6 +55,7 @@ int main(void)
       100, 36000 };
    unsigned n, i, bad = 0;
 
+   bad += check_pad_names();
    bad += check_ignored_pad(enum_joypad_cb);
    for (n = 0; n < 4000; n++)
    {
