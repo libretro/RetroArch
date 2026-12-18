@@ -241,6 +241,29 @@ const char *path_get_archive_delim(const char *path)
 }
 
 /**
+ * path_get_extension_mutable:
+ * @path               : path
+ *
+ * Returns the last dot in the basename, including a trailing dot,
+ * or NULL if there is none. Only write through the returned pointer
+ * when the original path is writable.
+ **/
+char *path_get_extension_mutable(const char *path)
+{
+   char *dot;
+   const char *p;
+   if (!path || !(dot = (char*)strrchr(path, '.')))
+      return NULL;
+
+   /* The last dot belongs to the basename unless a separator follows
+    * it. Leave archive delimiters and literal hashes to path_basename. */
+   for (p = dot + 1; *p; p++)
+      if (PATH_CHAR_IS_SLASH(*p) || *p == '#')
+         return dot < path_basename(path) ? NULL : dot;
+   return dot;
+}
+
+/**
  * path_get_extension:
  * @path               : path
  *
@@ -251,38 +274,8 @@ const char *path_get_archive_delim(const char *path)
  **/
 const char *path_get_extension(const char *path)
 {
-   const char *dot;
-   const char *p;
-   if (!path || !(dot = strrchr(path, '.')) || !dot[1])
-      return "";
-
-   /* The last dot belongs to the basename unless a separator follows
-    * it. Leave archive delimiters and literal hashes to path_basename. */
-   for (p = dot + 1; *p; p++)
-      if (PATH_CHAR_IS_SLASH(*p) || *p == '#')
-         return dot < path_basename(path) ? "" : dot + 1;
-   return dot + 1;
-}
-
-/**
- * path_get_extension_mutable:
- * @path               : path
- *
- * Specialized version of path_get_extension(). Return
- * value is mutable.
- *
- * Gets extension of file. Only '.'s
- * after the last slash are considered.
- *
- * @return extension part from the path.
- **/
-char *path_get_extension_mutable(const char *path)
-{
-   char *ext = NULL;
-   if (    path && *path != '\0'
-       && ((ext = (char*)strrchr(path_basename(path), '.'))))
-      return ext;
-   return NULL;
+   const char *dot = path_get_extension_mutable(path);
+   return dot && dot[1] ? dot + 1 : "";
 }
 
 /**
@@ -304,8 +297,7 @@ char *path_remove_extension(char *s)
    char *last = path_get_extension_mutable(s);
    if (!last)
       return NULL;
-   if (*last)
-      *last = '\0';
+   *last = '\0';
    return s;
 }
 
@@ -387,7 +379,7 @@ size_t fill_pathname(char *s, const char *in_path,
    size_t _len = strlcpy(s, in_path, len);
    if (_len >= len)
       _len = (len > 0) ? len - 1 : 0;
-   if ((tok = (char*)strrchr(path_basename(s), '.')))
+   if (len && (tok = path_get_extension_mutable(s)))
    {
       *tok = '\0'; _len = tok - s;
    }
