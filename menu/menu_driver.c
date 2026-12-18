@@ -2735,16 +2735,17 @@ static struct
    size_t idx;
    unsigned type;
    char menu_lbl[64];
+   uint8_t menu_lbl_len;
+   uint8_t parent;
    bool valid;
 } menu_cbs_last;
 
 static bool menu_cbs_reuse(const menu_ctx_driver_t *menu_driver_ctx,
       const file_list_t *list, menu_file_list_cbs_t *cbs,
-      const char *label, unsigned type, size_t idx, const char *menu_lbl)
+      const char *label, unsigned type, size_t idx)
 {
    const menu_file_list_cbs_t *b = &menu_cbs_last.bound;
-   if (     !menu_cbs_last.valid
-         || menu_cbs_last.list     != list
+   if (     menu_cbs_last.list     != list
          || menu_cbs_last.idx + 1  != idx
          || menu_cbs_last.driver   != menu_driver_ctx
          || menu_cbs_last.type     != type
@@ -2752,8 +2753,7 @@ static bool menu_cbs_reuse(const menu_ctx_driver_t *menu_driver_ctx,
          || b->setting             != cbs->setting
          || (   cbs->enum_idx != MENU_ENUM_LABEL_PLAYLIST_ENTRY
              && (   !list->list[idx - 1].label
-                 || strcmp(list->list[idx - 1].label, label)))
-         || strcmp(menu_cbs_last.menu_lbl, menu_lbl))
+                 || strcmp(list->list[idx - 1].label, label))))
       return false;
    cbs->action_iterate       = b->action_iterate;
    cbs->action_deferred_push = b->action_deferred_push;
@@ -2781,12 +2781,15 @@ static bool menu_cbs_reuse(const menu_ctx_driver_t *menu_driver_ctx,
 
 static void menu_cbs_remember(const menu_ctx_driver_t *menu_driver_ctx,
       const file_list_t *list, const menu_file_list_cbs_t *cbs,
-      unsigned type, size_t idx, const char *menu_lbl, size_t menu_lbl_len)
+      unsigned type, size_t idx, const char *menu_lbl, size_t menu_lbl_len,
+      enum menu_cbs_parent parent)
 {
    menu_cbs_last.valid = menu_lbl_len < sizeof(menu_cbs_last.menu_lbl);
    if (!menu_cbs_last.valid)
       return;
    memcpy(menu_cbs_last.menu_lbl, menu_lbl, menu_lbl_len + 1);
+   menu_cbs_last.menu_lbl_len = (uint8_t)menu_lbl_len;
+   menu_cbs_last.parent       = (uint8_t)parent;
    menu_cbs_last.list     = list;
    menu_cbs_last.driver   = menu_driver_ctx;
    menu_cbs_last.bound    = *cbs;
@@ -2825,6 +2828,7 @@ static void menu_cbs_init(
    size_t menu_lbl_len;
    enum menu_cbs_parent parent;
    enum menu_cbs_navigation nav;
+   bool same_parent;
    const char *menu_lbl           = NULL;
    file_list_t *menu_list         = MENU_LIST_GET(menu_st->entries.list, 0);
 #ifdef DEBUG_LOG
@@ -2837,8 +2841,11 @@ static void menu_cbs_init(
    if (menu_list && menu_list->size)
       menu_lbl = menu_list->list[menu_list->size - 1].label;
 
-   if (label && menu_lbl && menu_cbs_reuse(menu_driver_ctx, list, cbs,
-            label, type, idx, menu_lbl))
+   /* Different settings can still share the same parent. Compare the
+    * saved text, since a menu may reuse its label buffer. */
+   same_parent = label && menu_lbl && menu_cbs_last.valid
+         && !strcmp(menu_cbs_last.menu_lbl, menu_lbl);
+   if (same_parent && menu_cbs_reuse(menu_driver_ctx, list, cbs, label, type, idx))
       return;
 
    /* A cache hit already filled every action. Clear recycled pool
@@ -2863,15 +2870,23 @@ static void menu_cbs_init(
    if (!label || !menu_lbl)
       return;
 
+   if (same_parent)
+   {
+      menu_lbl_len = menu_cbs_last.menu_lbl_len;
+      parent       = (enum menu_cbs_parent)menu_cbs_last.parent;
+   }
+   else
+   {
+      menu_lbl_len = strlen(menu_lbl);
+      parent       = menu_cbs_parent_type(menu_lbl, menu_lbl_len);
+   }
+
    /* A playlist row's label is its content path, never a menu label:
     * the binders are given none, so a path that happens to spell a
     * menu label ("history", say) binds no handler of that label, and
     * every row of a playlist binds alike. */
    if (cbs->enum_idx == MENU_ENUM_LABEL_PLAYLIST_ENTRY)
       label = "";
-
-   menu_lbl_len = strlen(menu_lbl);
-   parent = menu_cbs_parent_type(menu_lbl, menu_lbl_len);
 
 #ifdef DEBUG_LOG
    if (cbs && cbs->enum_idx != MSG_UNKNOWN)
@@ -2954,7 +2969,7 @@ static void menu_cbs_init(
       menu_driver_ctx->bind_init(cbs, path, label, type, idx);
 
    menu_cbs_remember(menu_driver_ctx, list, cbs, type, idx, menu_lbl,
-         menu_lbl_len);
+         menu_lbl_len, parent);
 }
 
 #if defined(HAVE_CG) || defined(HAVE_GLSL) || defined(HAVE_SLANG) || defined(HAVE_HLSL)
