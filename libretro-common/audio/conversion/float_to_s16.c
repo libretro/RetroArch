@@ -309,31 +309,27 @@ static void float_to_s16_avx512(int16_t *s, const float *in, size_t len)
 
 /* The scalar rule every vector body matches: x * 32768, NaN -> 0,
  * round half away from zero, saturate. */
+static int16_t float_to_s16_sample(float value)
+{
+   float scaled = value * 0x8000;
+   uint32_t bits;
+   /* Test the representation since fast-math can discard a NaN comparison. */
+   memcpy(&bits, &scaled, sizeof(bits));
+   if ((bits & 0x7fffffffu) > 0x7f800000u)
+      return 0;
+   scaled += scaled >= 0.0f ? 0.5f : -0.5f;
+   if (scaled > 32767.0f)
+      return INT16_MAX;
+   if (scaled < -32768.0f)
+      return INT16_MIN;
+   return (int16_t)(int32_t)scaled;
+}
+
 static void float_to_s16_scalar(int16_t *s, const float *in, size_t len)
 {
    size_t i;
    for (i = 0; i < len; i++)
-   {
-      float    scaled = in[i] * 0x8000;
-      uint32_t bits;
-      /* Casting a non-finite or out-of-int32-range float is undefined,
-       * and on x86 it yields the "integer indefinite" INT32_MIN. The
-       * NaN test is on the bit pattern rather than (scaled != scaled)
-       * because -ffast-math is entitled to fold the latter to false. */
-      memcpy(&bits, &scaled, sizeof(bits));
-      if ((bits & 0x7FFFFFFFu) > 0x7F800000u)
-         s[i]         = 0;
-      else
-      {
-         scaled      += (scaled >= 0.0f ? 0.5f : -0.5f);
-         if (scaled >  32767.0f)
-            s[i]      =  0x7FFF;
-         else if (scaled < -32768.0f)
-            s[i]      = -0x8000;
-         else
-            s[i]      = (int16_t)(int32_t)scaled;
-      }
-   }
+      s[i] = float_to_s16_sample(in[i]);
 }
 
 #if defined(_MIPS_ARCH_ALLEGREX)
@@ -365,13 +361,10 @@ static void float_to_s16_scalar(int16_t *s, const float *in, size_t len)
    "sv.q     c100,  0(%1)            \n"
 #endif
 
-/* The SSE2 / AltiVec / Allegrex loop and the scalar tail. */
-static void convert_float_to_s16_base(int16_t *s, const float *in, size_t len)
-{
-   size_t i          = 0;
 #if defined(__SSE2__)
+static __m128i float_to_s16_sse2_pair(const float *in)
+{
    __m128 factor     = _mm_set1_ps((float)0x8000);
-   /* Initialize a 4D vector with 32768.0 for its elements */
    __m128 half       = _mm_set1_ps(0.5f);
    __m128 signmask   = _mm_castsi128_ps(_mm_set1_epi32((int)0x80000000));
    __m128 vmax       = _mm_set1_ps( 32767.0f);
@@ -388,39 +381,39 @@ static void convert_float_to_s16_base(int16_t *s, const float *in, size_t len)
     * full-scale negative. NEON and AltiVec already give NaN -> 0 with
     * correct saturation. */
 
-   for (i = 0; i + 8 <= len; i += 8, in += 8, s += 8)
-   { /* Skip forward 8 samples at a time... */
-      __m128 res_a   = _mm_mul_ps(_mm_loadu_ps(in + 0), factor); /* next four samples * 32768 */
-      __m128 res_b   = _mm_mul_ps(_mm_loadu_ps(in + 4), factor); /* the *next* next four   */
-      __m128 bias_a, bias_b;
-      __m128i ints_a, ints_b, packed;
+   __m128 res_a   = _mm_mul_ps(_mm_loadu_ps(in + 0), factor); /* next four samples * 32768 */
+   __m128 res_b   = _mm_mul_ps(_mm_loadu_ps(in + 4), factor); /* the *next* next four   */
+   __m128 bias_a, bias_b;
+   __m128i ints_a, ints_b;
 #if defined(__FINITE_MATH_ONLY__) && __FINITE_MATH_ONLY__
-      /* Clang can fold ordered comparisons to true under fast-math. */
-      __m128i limit = _mm_set1_epi32(0x7f800000);
-      __m128i mask  = _mm_set1_epi32(INT32_MAX);
-      res_a = _mm_andnot_ps(_mm_castsi128_ps(_mm_cmpgt_epi32(
-               _mm_and_si128(_mm_castps_si128(res_a), mask), limit)), res_a);
-      res_b = _mm_andnot_ps(_mm_castsi128_ps(_mm_cmpgt_epi32(
-               _mm_and_si128(_mm_castps_si128(res_b), mask), limit)), res_b);
+   /* Clang can fold ordered comparisons to true under fast-math. */
+   __m128i limit = _mm_set1_epi32(0x7f800000);
+   __m128i mask  = _mm_set1_epi32(INT32_MAX);
+   res_a = _mm_andnot_ps(_mm_castsi128_ps(_mm_cmpgt_epi32(
+            _mm_and_si128(_mm_castps_si128(res_a), mask), limit)), res_a);
+   res_b = _mm_andnot_ps(_mm_castsi128_ps(_mm_cmpgt_epi32(
+            _mm_and_si128(_mm_castps_si128(res_b), mask), limit)), res_b);
 #else
-      res_a          = _mm_and_ps(res_a, _mm_cmpord_ps(res_a, res_a));
-      res_b          = _mm_and_ps(res_b, _mm_cmpord_ps(res_b, res_b));
+   res_a          = _mm_and_ps(res_a, _mm_cmpord_ps(res_a, res_a));
+   res_b          = _mm_and_ps(res_b, _mm_cmpord_ps(res_b, res_b));
 #endif
-      bias_a         = _mm_or_ps(_mm_and_ps(res_a, signmask), half); /* copysign(0.5, res) */
-      bias_b         = _mm_or_ps(_mm_and_ps(res_b, signmask), half);
-      res_a          = _mm_max_ps(_mm_min_ps(_mm_add_ps(res_a, bias_a), vmax), vmin);
-      res_b          = _mm_max_ps(_mm_min_ps(_mm_add_ps(res_b, bias_b), vmax), vmin);
-      ints_a         = _mm_cvttps_epi32(res_a); /* rounded, truncating cvt */
-      ints_b         = _mm_cvttps_epi32(res_b);
-      packed         = _mm_packs_epi32(ints_a, ints_b); /* Then to 16-bit, clamping to [-32768, 32767] */
+   bias_a         = _mm_or_ps(_mm_and_ps(res_a, signmask), half); /* copysign(0.5, res) */
+   bias_b         = _mm_or_ps(_mm_and_ps(res_b, signmask), half);
+   res_a          = _mm_max_ps(_mm_min_ps(_mm_add_ps(res_a, bias_a), vmax), vmin);
+   res_b          = _mm_max_ps(_mm_min_ps(_mm_add_ps(res_b, bias_b), vmax), vmin);
+   ints_a         = _mm_cvttps_epi32(res_a); /* rounded, truncating cvt */
+   ints_b         = _mm_cvttps_epi32(res_b);
+   return _mm_packs_epi32(ints_a, ints_b);
+}
+#endif
 
-      _mm_storeu_si128((__m128i *)s, packed); /* Then put the result in the output array */
-   }
-
-   len               = len - i;
-   i                 = 0;
-   /* If there are any stray samples at the end, we need to convert them
-    * (maybe the original array didn't contain a multiple of 8 samples) */
+/* The SSE2 / AltiVec / Allegrex loop and the scalar tail. */
+static void convert_float_to_s16_base(int16_t *s, const float *in, size_t len)
+{
+   size_t i          = 0;
+#if defined(__SSE2__)
+   for (; len - i >= 8; i += 8)
+      _mm_storeu_si128((__m128i*)(s + i), float_to_s16_sse2_pair(in + i));
 #elif defined(__ALTIVEC__)
    int samples_in    = len;
 
@@ -577,20 +570,30 @@ void convert_float_to_s16_add(int16_t *dst, const float *in, size_t len)
       len -= count;
    }
 #endif
+#ifdef __SSE2__
+   while (len >= 8)
+   {
+      __m128i base = _mm_loadu_si128((const __m128i*)dst);
+      __m128i pcm  = float_to_s16_sse2_pair(in);
+      _mm_storeu_si128((__m128i*)dst, _mm_adds_epi16(base, pcm));
+      dst += 8;
+      in  += 8;
+      len -= 8;
+   }
    while (len)
    {
-      int16_t pcm[128];
+      int32_t sum = (int32_t)*dst + float_to_s16_sample(*in++);
+      *dst++ = sum > INT16_MAX ? INT16_MAX :
+            (sum < INT16_MIN ? INT16_MIN : (int16_t)sum);
+      len--;
+   }
+#else
+   while (len)
+   {
       size_t i = 0;
+      int16_t pcm[128];
       size_t n = len < 128 ? len : 128;
       convert_float_to_s16(pcm, in, n);
-#ifdef __SSE2__
-      for (; n - i >= 8; i += 8)
-      {
-         __m128i a = _mm_loadu_si128((const __m128i*)(dst + i));
-         __m128i b = _mm_loadu_si128((const __m128i*)(pcm + i));
-         _mm_storeu_si128((__m128i*)(dst + i), _mm_adds_epi16(a, b));
-      }
-#endif
       for (; i < n; i++)
       {
          int32_t sum = (int32_t)dst[i] + pcm[i];
@@ -601,4 +604,5 @@ void convert_float_to_s16_add(int16_t *dst, const float *in, size_t len)
       dst += n;
       len -= n;
    }
+#endif
 }
