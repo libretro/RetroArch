@@ -6623,7 +6623,7 @@ error:
 }
 #endif
 
-int menu_displaylist_parse_settings_enum(
+VIDEO_NOINLINE int menu_displaylist_parse_settings_enum(
       file_list_t *info_list,
       enum menu_displaylist_parse_type parse_type,
       bool add_empty_entry,

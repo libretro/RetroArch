@@ -393,13 +393,32 @@ static video_screen_xr_t setting_video_screen_xr_value;
 /* The screens they offer, as the main thread last found them */
 static unsigned setting_video_screen_xr_mask;
 
-static const setting_actions_t *settings_actions_intern(
+/* Keep one copy of the lookup in speed builds. The pool only grows,
+ * so a slot can hold the pool index plus one, with zero for empty. */
+static VIDEO_NOINLINE const setting_actions_t *settings_actions_intern(
       const setting_actions_t *t)
 {
-   unsigned i;
-   for (i = 0; i < settings_actions_pool_n; i++)
+   static uint16_t slots[2 * ARRAY_SIZE(settings_actions_pool)];
+   const unsigned mask = ARRAY_SIZE(slots) - 1;
+   uint32_t hash = 2166136261u;
+   unsigned i, slot;
+
+   /* Hash the callback representations without aliasing pointer types.
+    * A full comparison below resolves collisions. */
+   for (i = 0; i + sizeof(uint32_t) <= sizeof(*t); i += sizeof(uint32_t))
+   {
+      uint32_t word;
+      memcpy(&word, (const uint8_t*)t + i, sizeof(word));
+      hash = (hash ^ word) * 16777619u;
+   }
+   slot = (hash ^ (hash >> 16)) & mask;
+   while (slots[slot])
+   {
+      i = slots[slot] - 1;
       if (!memcmp(&settings_actions_pool[i], t, sizeof(*t)))
          return &settings_actions_pool[i];
+      slot = (slot + 1) & mask;
+   }
    /* A configuration outgrowing the pool is a build-time defect;
     * fail loud rather than deref past the array. */
    if (settings_actions_pool_n >= ARRAY_SIZE(settings_actions_pool))
@@ -408,12 +427,13 @@ static const setting_actions_t *settings_actions_intern(
       return &settings_actions_pool[0];
    }
    settings_actions_pool[settings_actions_pool_n] = *t;
+   slots[slot] = (uint16_t)(settings_actions_pool_n + 1);
    return &settings_actions_pool[settings_actions_pool_n++];
 }
 
 /* One out-of-line setter per field keeps each call site to a call. */
 #define SETTINGS_ACTION_SETTER(field, type) \
-static void settings_action_set_##field(rarch_setting_t *s, type fn) \
+static VIDEO_NOINLINE void settings_action_set_##field(rarch_setting_t *s, type fn) \
 { \
    setting_actions_t _t = *s->actions; \
    _t.field             = fn; \
