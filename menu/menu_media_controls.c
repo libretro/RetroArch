@@ -352,6 +352,10 @@ bool menu_media_controls_update(menu_media_controls_t *media,
             pointer ? VIDEO_POS_X(pointer->pos) : 0,
             pointer ? VIDEO_POS_Y(pointer->pos) : 0,
             pointer && (pointer->flags & MENU_INP_PTR_FLG_PRESSED), valid, now);
+      /* A drag cancels a button even if the pointer returns before
+       * release. Keep the held gesture for timeline scrubs and pans. */
+      if (valid && (pointer->flags & MENU_INP_PTR_FLG_DRAGGED))
+         media->controls.press_target = -1;
    }
    {
       bool changed = false;

@@ -2847,6 +2847,24 @@ static void statusbars(void)
       menu_media_controls_action(m, MENU_ACTION_RIGHT, 103000001);
       menu_media_controls_update(m, &target, 640, 480, NULL, 103000001);
       CHECK(!m->controls.statusbars_hidden);
+      /* Drag away from Play and return before lifting. */
+      pointer.type = kind ? MENU_POINTER_TOUCHSCREEN : MENU_POINTER_MOUSE;
+      pointer.flags = 0;
+      menu_media_controls_update(m, &target, 640, 480, &pointer, 103000001);
+      pointer.pos = VIDEO_POS_PACK(m->controls.layout.buttons[0].x + 1,
+            m->controls.layout.buttons[0].y + 1);
+      pointer.flags = MENU_INP_PTR_FLG_PRESSED;
+      menu_media_controls_update(m, &target, 640, 480, &pointer, 103000002);
+      CHECK(m->controls.press_target == 0);
+      pointer.flags |= MENU_INP_PTR_FLG_DRAGGED;
+      pointer.pos = VIDEO_POS_PACK(1, 1);
+      menu_media_controls_update(m, &target, 640, 480, &pointer, 103000003);
+      pointer.pos = VIDEO_POS_PACK(m->controls.layout.buttons[0].x + 1,
+            m->controls.layout.buttons[0].y + 1);
+      menu_media_controls_update(m, &target, 640, 480, &pointer, 103000004);
+      menu_media_controls_release(m, VIDEO_POS_X(pointer.pos),
+            VIDEO_POS_Y(pointer.pos), 103000005);
+      CHECK(!player.pauses && player.state.paused);
       menu_media_controls_cancel(m);
    }
    free(m);
