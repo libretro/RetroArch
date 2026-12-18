@@ -1084,7 +1084,11 @@ bool menu_tiles_update(struct menu_media_controls *media, unsigned dims, bool bl
    /* Grid mode skips the normal viewer teardown. Drop the old
     * controls and file queue while the tile keeps its decoder. */
    if (media->fullscreen)
+   {
+      gfx_thumbnail_leave_spread(primary);
+      gfx_thumbnail_leave_spread(secondary);
       menu_media_controls_cancel(media);
+   }
    /* Grid mode bypasses the driver's normal preview update. Keep the
     * open stream ticking even while its poster is still queued. */
    tiles.live = NULL;

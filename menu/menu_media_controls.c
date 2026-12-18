@@ -454,6 +454,11 @@ void menu_media_controls_thumbnail(menu_media_controls_t *media,
       menu_media_controls_resume(media, &target, now);
    }
    if (media->settings_open) return;
+   if (!shown && media->fullscreen)
+   {
+      gfx_thumbnail_leave_spread(primary);
+      gfx_thumbnail_leave_spread(secondary);
+   }
    media->fullscreen = shown;
    once = menu_media_controls_continuous(media, shown);
    completed = gfx_thumbnail_take_completed(primary);

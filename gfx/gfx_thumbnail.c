@@ -2507,8 +2507,30 @@ void gfx_thumbnail_request_poster(const char *path, gfx_thumbnail_t *thumbnail,
 #include <lists/dir_list.h>
 #include <streams/image_texture_file.h>
 
+/* Capture frontend state before dispatching any file I/O. */
+struct gfx_spread_load
+{
+   unsigned cap;
+   bool hidden;
+   retro_atomic_int_t cancelled;
+};
+
+static void gfx_spread_load_init(struct gfx_spread_load *load)
+{
+   load->cap = gfx_thumbnail_downscale_cap();
+   if (!load->cap) load->cap = 4096;
+   load->hidden = config_get_ptr()->bools.show_hidden_files;
+   retro_atomic_int_init(&load->cancelled, 0);
+}
+
+static bool gfx_spread_cancelled(void *data)
+{
+   struct gfx_spread_load *load = (struct gfx_spread_load*)data;
+   return retro_atomic_load_acquire_int(&load->cancelled) != 0;
+}
+
 static bool gfx_thumbnail_read_page(struct texture_image *image,struct rpdf *pdf,
-      unsigned page,const char *path)
+      unsigned page,const char *path,struct gfx_spread_load *load)
 {
    if (pdf)
    {
@@ -2525,10 +2547,10 @@ static bool gfx_thumbnail_read_page(struct texture_image *image,struct rpdf *pdf
       image_texture_request_t request={0};
       /* Stream oversized stills into a bounded buffer before pairing
        * pages or returning to single-page view. */
-      unsigned cap = gfx_thumbnail_downscale_cap();
-      if (!cap) cap = 4096;
+      unsigned cap = load->cap;
       request.rgba=image->supports_rgba;
-      if (!image_texture_load_request_sink(image,path,&request,cap,
+      if (!image_texture_load_request_sink_ex(image,path,&request,
+               gfx_spread_cancelled,load,cap,
                &image_texture_downscale_sink) || !image->pixels)
          return false;
       image_texture_scale(image,0,cap);
@@ -2544,8 +2566,10 @@ static uint32_t gfx_spread_pixel(uint32_t color,bool swap_rb)
 }
 
 static bool gfx_spread_read_image(struct texture_image *image,struct rpdf *pdf,
-      unsigned page,const char *path,gfx_anim_preview_t **animation)
+      unsigned page,const char *path,gfx_anim_preview_t **animation,
+      struct gfx_spread_load *load)
 {
+   if (gfx_spread_cancelled(load)) return false;
    if (animation && path && gfx_anim_preview_probe(path)==1)
    {
       gfx_anim_preview_t *session=gfx_anim_preview_open(path,1);
@@ -2570,11 +2594,12 @@ static bool gfx_spread_read_image(struct texture_image *image,struct rpdf *pdf,
       }
       gfx_anim_preview_close(session);
    }
-   return gfx_thumbnail_read_page(image,pdf,page,path);
+   return gfx_thumbnail_read_page(image,pdf,page,path,load);
 }
 
 static bool gfx_thumbnail_compose_view(struct texture_image *image,struct rpdf *pdf,
-      unsigned page,const char *path,const char *next_path,bool spread,unsigned *split,gfx_anim_preview_t **animations)
+      unsigned page,const char *path,const char *next_path,bool spread,unsigned *split,gfx_anim_preview_t **animations,
+      struct gfx_spread_load *load)
 {
    struct texture_image other={0};
    uint32_t *pixels;
@@ -2582,10 +2607,10 @@ static bool gfx_thumbnail_compose_view(struct texture_image *image,struct rpdf *
    double scale;
    if (split) *split=0;
    other.supports_rgba=image->supports_rgba;
-   if (!gfx_spread_read_image(image,pdf,page,path,animations))
+   if (!gfx_spread_read_image(image,pdf,page,path,animations,load))
       return false;
    if (!spread || (pdf && page+1>=rpdf_pages(pdf)) || (!pdf && !next_path)) return true;
-   if (!gfx_spread_read_image(&other,pdf,page+1,next_path,animations ? animations+1 : NULL))
+   if (!gfx_spread_read_image(&other,pdf,page+1,next_path,animations ? animations+1 : NULL,load))
    {
       image_texture_free(&other);
       return true;
@@ -2622,7 +2647,9 @@ static bool gfx_thumbnail_compose_view(struct texture_image *image,struct rpdf *
 bool gfx_thumbnail_read_view(struct texture_image *image,struct rpdf *pdf,
       unsigned page,const char *path,const char *next_path,bool spread)
 {
-   return gfx_thumbnail_compose_view(image,pdf,page,path,next_path,spread,NULL,NULL);
+   struct gfx_spread_load load;
+   gfx_spread_load_init(&load);
+   return gfx_thumbnail_compose_view(image,pdf,page,path,next_path,spread,NULL,NULL,&load);
 }
 
 struct gfx_spread_animation
@@ -2639,6 +2666,7 @@ struct gfx_spread_reader
    unsigned count,start,width,height,first[2];
    double position;
    bool rgba;
+   struct gfx_spread_load *load;
    struct gfx_spread_animation animations[2][2];
    struct texture_image rows[2];
    struct texture_image view;
@@ -2716,7 +2744,8 @@ void gfx_spread_close(struct gfx_spread_reader *r)
    free(r);
 }
 
-struct gfx_spread_reader *gfx_spread_open(struct rpdf *pdf,unsigned page,const char *path,bool rgba)
+static struct gfx_spread_reader *gfx_spread_open_internal(struct rpdf *pdf,
+      unsigned page,const char *path,bool rgba,bool hidden)
 {
    struct gfx_spread_reader *r=(struct gfx_spread_reader*)calloc(1,sizeof(*r));
    if (!r) return NULL;
@@ -2728,7 +2757,7 @@ struct gfx_spread_reader *gfx_spread_open(struct rpdf *pdf,unsigned page,const c
       char dir[PATH_MAX_LENGTH];
       fill_pathname_basedir(dir,path,sizeof(dir));
       r->files=dir_list_new(dir,"png|jpg|jpeg|bmp|tga|webp|dds|gif",false,
-            config_get_ptr()->bools.show_hidden_files,false,false);
+            hidden,false,false);
       if (r->files)
       {
          dir_list_sort(r->files,false);
@@ -2743,15 +2772,22 @@ struct gfx_spread_reader *gfx_spread_open(struct rpdf *pdf,unsigned page,const c
    return r;
 }
 
+struct gfx_spread_reader *gfx_spread_open(struct rpdf *pdf,unsigned page,const char *path,bool rgba)
+{
+   return gfx_spread_open_internal(pdf,page,path,rgba,config_get_ptr()->bools.show_hidden_files);
+}
+
 static struct texture_image *gfx_spread_row(struct gfx_spread_reader *r,unsigned row)
 {
    gfx_anim_preview_t *sessions[2]={NULL,NULL};
    unsigned first=r->start+row*2,slot=row%2,split,side;
    struct texture_image image={0};
+   struct gfx_spread_load local;
    image.supports_rgba=r->rgba;
    if (r->first[slot]==first) return &r->rows[slot];
+   if (!r->load) gfx_spread_load_init(&local);
    if (!gfx_thumbnail_compose_view(&image,r->pdf,first,r->files ? r->files->elems[first].data : NULL,
-         r->files && first+1<r->count ? r->files->elems[first+1].data : NULL,true,&split,r->files ? sessions : NULL))
+         r->files && first+1<r->count ? r->files->elems[first+1].data : NULL,true,&split,r->files ? sessions : NULL,r->load ? r->load : &local))
    { image_texture_free(&image); return NULL; }
    if (!split) gfx_anim_preview_close(sessions[1]);
    gfx_spread_clear_animations(r,slot);
@@ -2817,12 +2853,173 @@ bool gfx_spread_move(struct gfx_spread_reader *r,float rows,struct texture_image
    return true;
 }
 
+/* A file reader is exclusively owned by the worker until the main-thread
+ * callback returns it. The displayed texture stays with the viewer. */
+struct gfx_spread_job
+{
+   struct gfx_spread_load load;
+   struct gfx_spread_job **slot;
+   struct gfx_spread_reader **current;
+   struct gfx_spread_reader *reader;
+   gfx_spread_present_t present;
+   void *owner;
+   struct texture_image image;
+   unsigned page;
+   float rows;
+   bool moving, spread, ready;
+   char path[PATH_MAX_LENGTH];
+};
+
+void gfx_spread_cancel(struct gfx_spread_job **slot)
+{
+   struct gfx_spread_job *job = *slot;
+   if (!job) return;
+   /* Only the main thread touches slot or dereferences owner. */
+   *slot = NULL;
+   job->slot = NULL;
+   retro_atomic_store_release_int(&job->load.cancelled, 1);
+}
+
+void gfx_thumbnail_leave_spread(gfx_thumbnail_t *t)
+{
+   /* A scroll has borrowed the reader. Let it return the cache, but
+    * discard the pending frame when the viewer is no longer visible. */
+   if (t && t->spread_job)
+      retro_atomic_store_release_int(&t->spread_job->load.cancelled, 1);
+}
+
+static void gfx_spread_load_task(retro_task_t *task)
+{
+   struct gfx_spread_job *job = (struct gfx_spread_job*)task->user_data;
+   if (!gfx_spread_cancelled(&job->load) &&
+         !(task_get_flags(task) & RETRO_TASK_FLG_CANCELLED))
+   {
+      if (!job->spread)
+         job->ready = gfx_thumbnail_read_page(&job->image,NULL,0,job->path,&job->load);
+      else
+      {
+         if (!job->moving)
+            job->reader = gfx_spread_open_internal(NULL,0,job->path,
+                  job->image.supports_rgba,job->load.hidden);
+         if (job->reader)
+         {
+            job->reader->load = &job->load;
+            job->ready = gfx_spread_move(job->reader,job->rows,&job->image,&job->page);
+            job->reader->load = NULL;
+         }
+      }
+   }
+   task_set_flags(task, RETRO_TASK_FLG_FINISHED, true);
+}
+
+static void gfx_spread_loaded(retro_task_t *task, void *data,
+      void *userdata, const char *err)
+{
+   struct gfx_spread_job *job = (struct gfx_spread_job*)userdata;
+   if (job->slot)
+   {
+      bool shown;
+      *job->slot = NULL;
+      shown = job->ready && !err && !gfx_spread_cancelled(&job->load)
+         && !(task_get_flags(task) & RETRO_TASK_FLG_CANCELLED)
+         && job->present(job->owner,&job->image,job->page,job->spread);
+      /* A failed scroll still owns the previously displayed rows. */
+      if (shown || job->moving)
+      {
+         gfx_spread_close(*job->current);
+         *job->current = job->reader;
+         job->reader = NULL;
+      }
+   }
+   if (!job->spread) image_texture_free(&job->image);
+   gfx_spread_close(job->reader);
+   free(job);
+}
+
+/* A path toggles the layout. A scroll passes NULL and lends the current
+ * reader to the task. Cached animation refreshes stay synchronous. */
+bool gfx_spread_request(struct gfx_spread_job **slot,struct gfx_spread_reader **current,
+      void *owner,gfx_spread_present_t present,const char *path,bool spread,
+      bool rgba,float rows)
+{
+   struct gfx_spread_job *job;
+   retro_task_t *task;
+   if (*slot)
+   {
+      if (path && !(*slot)->moving) gfx_spread_cancel(slot);
+      return true;
+   }
+   if (!path)
+   {
+      struct gfx_spread_reader *r = *current;
+      double pos;
+      unsigned row, last;
+      if (!r || !rows) return false;
+      /* A cache hit needs no file I/O. Keep wheel repeats immediate. */
+      last = (r->count - 1 - r->start) / 2;
+      pos = r->position + rows;
+      if (pos < 0) pos = 0;
+      if (pos > last) pos = last;
+      row = (unsigned)pos;
+      if (r->first[row%2] == r->start + 2*row &&
+            (pos == row || r->first[(row+1)%2] == r->start + 2*(row+1)))
+         return false;
+   }
+   if (!(job = (struct gfx_spread_job*)calloc(1,sizeof(*job)))) return false;
+   if ((path && strlcpy(job->path,path,sizeof(job->path)) >= sizeof(job->path))
+         || !(task = task_init()))
+   {
+      free(job);
+      return false;
+   }
+   gfx_spread_load_init(&job->load);
+   job->slot = slot;
+   job->current = current;
+   job->owner = owner;
+   job->present = present;
+   job->image.supports_rgba = rgba;
+   job->rows = rows;
+   job->moving = !path;
+   job->spread = spread;
+   if (job->moving)
+   {
+      job->reader = *current;
+      *current = NULL;
+   }
+   *slot = job;
+   task->handler = gfx_spread_load_task;
+   task->callback = gfx_spread_loaded;
+   task->user_data = job;
+   if (task_queue_push(task)) return true;
+   *slot = NULL;
+   if (job->moving) *current = job->reader;
+   free(task);
+   free(job);
+   return false;
+}
+
+static bool gfx_thumbnail_present_spread(void *user,struct texture_image *image,
+      unsigned page,bool spread)
+{
+   gfx_thumbnail_t *t = (gfx_thumbnail_t*)user;
+   gfx_surface_t *surface = gfx_thumbnail_anim_surface(t,0,0,0);
+   if (!gfx_surface_submit_image_now_borrowed(surface,image)) return false;
+   t->document_page = page;
+   t->spread = spread;
+   gfx_thumbnail_surface_shown(t,surface,0,false);
+   return true;
+}
+
 bool gfx_thumbnail_scroll_spread(void *user,float rows)
 {
    gfx_thumbnail_t *t=(gfx_thumbnail_t*)user;
    struct texture_image view={0};
    gfx_surface_t *surface;
    unsigned page;
+   if (!t->document && rows && task_queue_is_threaded() &&
+         gfx_spread_request(&t->spread_job,&t->reader,t,gfx_thumbnail_present_spread,
+            NULL,true,false,rows))
+      return true;
    if (!gfx_spread_move(t->reader,rows,&view,&page)) return false;
    surface=gfx_thumbnail_anim_surface(t,0,0,0);
    if (!gfx_surface_submit_image_now_borrowed(surface,&view)) return false;
@@ -2871,6 +3068,9 @@ static bool gfx_thumbnail_document_page(gfx_thumbnail_t *t,unsigned page)
 bool gfx_thumbnail_toggle_spread(void *user,const char *path)
 {
    gfx_thumbnail_t *t=(gfx_thumbnail_t*)user;
+   if (!t->document && path && task_queue_is_threaded())
+      return gfx_spread_request(&t->spread_job,&t->reader,t,gfx_thumbnail_present_spread,
+            path,!t->spread,gfx_thumbnail_use_rgba(),0);
    return gfx_thumbnail_show_view(t,t->document_page,path,!t->spread);
 }
 
@@ -3053,6 +3253,7 @@ void gfx_thumbnail_reset(gfx_thumbnail_t *thumbnail)
 #endif
 
 #ifdef HAVE_MENU
+   gfx_spread_cancel(&thumbnail->spread_job);
    rpdf_close(thumbnail->document);
    thumbnail->document = NULL;
    thumbnail->document_page = 0;

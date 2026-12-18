@@ -332,6 +332,7 @@ typedef struct
    unsigned document_page;
    bool spread;
    struct gfx_spread_reader *reader;
+   struct gfx_spread_job *spread_job;
    gfx_media_cpu_t *media_player;
    gfx_thumbnail_t media_gpu;
    /* Settings > Camera > Preview: each frame point-sampled into a
@@ -3333,6 +3334,7 @@ static void rgui_media_close(rgui_t *rgui, bool context_reset)
    menu_media_controls_context_reset(&rgui->media, context_reset);
    memset(&draw, 0, sizeof(draw));
    rgui_media_gpu_publish(rgui, &draw);
+   gfx_spread_cancel(&rgui->spread_job);
    rpdf_close(rgui->document);
    rgui->document = NULL;
    gfx_spread_close(rgui->reader); rgui->reader=NULL;
@@ -3383,12 +3385,32 @@ static bool rgui_media_present(void *user, const video_player_frame_t *frame)
       && (menu_media_music_supported(rgui->media_path) || rgui->mini_thumbnail.is_valid);
 }
 
+static bool rgui_present_spread(void *user,struct texture_image *image,
+      unsigned page,bool spread)
+{
+   rgui_t *r = (rgui_t*)user;
+   video_player_frame_t frame = {0};
+   frame.native = true;
+   frame.pixels = image->pixels;
+   frame.width = image->width;
+   frame.height = image->height;
+   if (!rgui_media_present(r,&frame)) return false;
+   r->document_page = page;
+   r->spread = spread;
+   r->flags |= RGUI_FLAG_FORCE_REDRAW;
+   return true;
+}
+
 static bool rgui_scroll_spread(void *user,float rows)
 {
    rgui_t *r=(rgui_t*)user;
    struct texture_image view={0};
    video_player_frame_t frame={0};
    unsigned page;
+   if (!r->document && rows && task_queue_is_threaded() &&
+         gfx_spread_request(&r->spread_job,&r->reader,r,rgui_present_spread,
+            NULL,true,false,rows))
+      return true;
    if (!gfx_spread_move(r->reader,rows,&view,&page)) return false;
    frame.native=true; frame.pixels=view.pixels; frame.width=view.width; frame.height=view.height;
    if (!rgui_media_present(r,&frame)) return false;
@@ -3435,6 +3457,9 @@ static bool rgui_document_page(rgui_t *rgui,unsigned page)
 static bool rgui_toggle_spread(void *user,const char *path)
 {
    rgui_t *r=(rgui_t*)user;
+   if (!r->document && path && task_queue_is_threaded())
+      return gfx_spread_request(&r->spread_job,&r->reader,r,rgui_present_spread,
+            path,!r->spread,false,0);
    return rgui_show_view(r,r->document_page,path,!r->spread);
 }
 
