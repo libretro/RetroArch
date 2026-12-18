@@ -7,9 +7,7 @@
  * Wine with none. */
 #include "../../../input/drivers_joypad/dinput_joypad.c"
 
-/* the frontend's; the user's list is the settings', here none */
-bool input_device_ignored(uint16_t vid, uint16_t pid)
-{ return input_ignore_devices_check(NULL, vid, pid); }
+#include "dinput_enum_check.h"
 
 #include "bridge_view.h"
 
@@ -34,6 +32,7 @@ int main(void)
       100, 36000 };
    unsigned n, i, bad = 0;
 
+   bad += check_ignored_pad(enum_joypad_cb);
    for (n = 0; n < 4000; n++)
    {
       struct dinput_joypad_data *pad = &g_pads[n % 3];

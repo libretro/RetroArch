@@ -252,7 +252,7 @@ winmm_checked_test.exe: winmm_checked_test.c bridge_view.h stubs.c $(REPO_ROOT)/
 	   -o $@ winmm_checked_test.c stubs.c \
 	   $(REPO_ROOT)/libretro-common/compat/compat_strl.c -lwinmm
 
-dinput_checked_test.exe: dinput_checked_test.c bridge_view.h stubs.c $(REPO_ROOT)/input/drivers_joypad/dinput_joypad.c
+dinput_checked_test.exe: dinput_checked_test.c dinput_enum_check.h bridge_view.h stubs.c $(REPO_ROOT)/input/drivers_joypad/dinput_joypad.c
 	$(MINGW_CC) -std=gnu99 -O1 -Wall -Wno-unused -DRARCH_INTERNAL -DHAVE_DINPUT \
 	   -DHAVE_MENU -DHAVE_THREADS -D_WIN32_WINNT=0x0601 $(INCS) \
 	   -o $@ dinput_checked_test.c stubs.c \
@@ -260,7 +260,7 @@ dinput_checked_test.exe: dinput_checked_test.c bridge_view.h stubs.c $(REPO_ROOT
 
 # The Windows driver with XInput and DirectInput pads side by side:
 # DirectInput's pad table from dinput_joypad.c, linked beside it
-xinput_hybrid_checked_test.exe: xinput_hybrid_checked_test.c bridge_view.h stubs.c \
+xinput_hybrid_checked_test.exe: xinput_hybrid_checked_test.c dinput_enum_check.h bridge_view.h stubs.c \
       $(REPO_ROOT)/input/drivers_joypad/xinput_hybrid_joypad.c \
       $(REPO_ROOT)/input/drivers_joypad/dinput_joypad.c \
       $(REPO_ROOT)/input/drivers_joypad/dinput_joypad.h

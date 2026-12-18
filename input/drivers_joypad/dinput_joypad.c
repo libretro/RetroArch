@@ -584,13 +584,6 @@ static BOOL CALLBACK enum_joypad_cb(const DIDEVICEINSTANCE *inst, void *p)
 #endif
       return DIENUM_CONTINUE;
 
-   /* Bug fixed: use the safe TCHAR helper instead of a raw cast that
-    * would produce garbage under Unicode builds. */
-   pad->joy_name          =
-      dinput_joypad_tchar_to_str(inst->tszProductName);
-   pad->joy_friendly_name =
-      dinput_joypad_tchar_to_str(inst->tszInstanceName);
-
    /* VID is in the low 16 bits of guidProduct.Data1,
     * PID is in the high 16 bits. */
    pad->vid = (int32_t)(inst->guidProduct.Data1 & 0xFFFFu);
@@ -620,14 +613,17 @@ static BOOL CALLBACK enum_joypad_cb(const DIDEVICEINSTANCE *inst, void *p)
 
    dinput_create_rumble_effects(pad, dev);
 
+   /* Only accepted pads outlive the enumeration callback. */
+   pad->joy_name          =
+      dinput_joypad_tchar_to_str(inst->tszProductName);
+   pad->joy_friendly_name =
+      dinput_joypad_tchar_to_str(inst->tszInstanceName);
    pad->joypad = dev;
    job->cnt++;
    return DIENUM_CONTINUE;
 
 cfg_failed:
    IDirectInputDevice8_Release(dev);
-   free(pad->joy_name);
-   free(pad->joy_friendly_name);
    memset(pad, 0, sizeof(*pad));
    return DIENUM_CONTINUE;
 }

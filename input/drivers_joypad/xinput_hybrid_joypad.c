@@ -639,11 +639,6 @@ static BOOL CALLBACK enum_joypad_cb_hybrid(
 #endif
       return DIENUM_CONTINUE;
 
-   pad->joy_name          =
-      strdup((const char*)inst->tszProductName);
-   pad->joy_friendly_name =
-      strdup((const char*)inst->tszInstanceName);
-
    pad->vid = inst->guidProduct.Data1 & 0xFFFF;
    pad->pid = inst->guidProduct.Data1 >> 16;
 
@@ -664,8 +659,6 @@ static BOOL CALLBACK enum_joypad_cb_hybrid(
          || dinput_pad_is_link(job->pads, job->cnt, pad->link_addr))
    {
       IDirectInputDevice8_Release(dev);
-      free(pad->joy_name);
-      free(pad->joy_friendly_name);
       memset(pad, 0, sizeof(*pad));
       return DIENUM_CONTINUE;
    }
@@ -681,6 +674,11 @@ static BOOL CALLBACK enum_joypad_cb_hybrid(
    dinput_create_rumble_effects(pad, dev);
 
 enum_iteration_done:
+   /* Only accepted pads outlive the enumeration callback. */
+   pad->joy_name          =
+      strdup((const char*)inst->tszProductName);
+   pad->joy_friendly_name =
+      strdup((const char*)inst->tszInstanceName);
    pad->joypad = dev;
    job->cnt++;
    return DIENUM_CONTINUE;

@@ -46,9 +46,7 @@ static UINT WINAPI read_test_device(HANDLE device, UINT command,
 
 #include "bridge_view.h"
 
-/* the frontend's; the user's list is the settings', here none */
-bool input_device_ignored(uint16_t vid, uint16_t pid)
-{ return input_ignore_devices_check(NULL, vid, pid); }
+#include "dinput_enum_check.h"
 
 static unsigned check_hid_paths(void)
 {
@@ -94,6 +92,7 @@ int main(void)
    for (i = 2; i < MAX_USERS; i++)
       g_xinput_pad_indexes[i] = -1;
 
+   bad += check_ignored_pad(enum_joypad_cb_hybrid);
    for (n = 0; n < 4000; n++)
    {
       unsigned port = n % 4;
