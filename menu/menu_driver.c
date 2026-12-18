@@ -646,16 +646,12 @@ void menu_entry_get(menu_entry_t *entry, size_t stack_idx,
                newpath,
                path_enabled ? sizeof(newpath) : 0);
 
-         if (*entry->value)
+         if (entry->enum_idx == MENU_ENUM_LABEL_CHEEVOS_PASSWORD)
          {
-            if (entry->enum_idx == MENU_ENUM_LABEL_CHEEVOS_PASSWORD)
-            {
-               size_t j;
-               size_t _len = strlcpy(entry->password_value, entry->value,
-                     sizeof(entry->password_value));
-               for (j = 0; j < _len; j++)
-                  entry->password_value[j] = '*';
-            }
+            size_t j;
+            for (j = 0; j < sizeof(entry->password_value) - 1 && entry->value[j]; j++)
+               entry->password_value[j] = '*';
+            entry->password_value[j] = '\0';
          }
       }
 
@@ -7249,19 +7245,14 @@ unsigned menu_event(
 
          if (setting_type == ST_BOOL)
          {
-            char value[8];
+            const char *value = entry.enum_idx == MENU_ENUM_LABEL_CHEEVOS_PASSWORD
+                  ? entry.password_value : entry.value;
 
-            if (entry.enum_idx == MENU_ENUM_LABEL_CHEEVOS_PASSWORD)
-               strlcpy(value, entry.password_value, sizeof(value));
-            else
-               strlcpy(value, entry.value, sizeof(value));
-
-            /* Ignore direction if switch is already in that position */
-            if (     (  string_is_equal(value, msg_hash_to_str(MENU_ENUM_LABEL_VALUE_ON))
-                     && BIT256_GET_PTR(p_input, RETRO_DEVICE_ID_JOYPAD_RIGHT))
-                  || (  string_is_equal(value, msg_hash_to_str(MENU_ENUM_LABEL_VALUE_OFF))
-                     && BIT256_GET_PTR(p_input, RETRO_DEVICE_ID_JOYPAD_LEFT))
-               )
+            /* Compare the full translated label for the pressed direction. */
+            if (   (BIT256_GET_PTR(p_input, RETRO_DEVICE_ID_JOYPAD_RIGHT)
+                    && string_is_equal(value, msg_hash_to_str(MENU_ENUM_LABEL_VALUE_ON)))
+                || (BIT256_GET_PTR(p_input, RETRO_DEVICE_ID_JOYPAD_LEFT)
+                    && string_is_equal(value, msg_hash_to_str(MENU_ENUM_LABEL_VALUE_OFF))))
                switch_trigger   = 0;
          }
          else
