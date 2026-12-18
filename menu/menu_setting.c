@@ -2870,6 +2870,19 @@ struct player_setting_labels
    size_t description_size;
 };
 
+static size_t player_setting_number(struct player_setting_labels *player,
+      unsigned number)
+{
+   char *out = player->number;
+   if (number >= 100)
+      return snprintf(out, sizeof(player->number), "%u", number);
+   if (number >= 10)
+      *out++ = '0' + number / 10;
+   *out++ = '0' + number % 10;
+   *out = '\0';
+   return out - player->number;
+}
+
 /* Borrow static translations and pack generated keys and any truncated
  * descriptions into the same blocks as the player's bindings. */
 static VIDEO_NOINLINE struct setting_labels player_setting_label(
@@ -15137,6 +15150,7 @@ static bool setting_append_list_input_player_options(
       unsigned user)
 {
    unsigned i, j;
+   size_t number_len;
    struct player_setting_labels player = { { NULL, 0 }, { 0 }, 0 };
    rarch_setting_group_info_t group_info;
    rarch_setting_group_info_t subgroup_info;
@@ -15165,7 +15179,7 @@ static bool setting_append_list_input_player_options(
       char split_joycon[64];
       char label_split_joycon[64];
 #endif
-      snprintf(player.number, sizeof(player.number), "%u", user + 1);
+      number_len = player_setting_number(&player, user + 1);
 
       config_uint_alt(
             list, list_info,
@@ -15431,7 +15445,11 @@ static bool setting_append_list_input_player_options(
             && core_has_set_input_descriptor();
       bool input_descriptor_hide_unbound = settings->bools.input_descriptor_hide_unbound;
       char name[NAME_MAX_LENGTH];
-      size_t prefix_len = snprintf(name, sizeof(name), "p%u_", user + 1);
+      size_t prefix_len = number_len + 2;
+
+      name[0] = 'p';
+      memcpy(name + 1, player.number, number_len);
+      name[prefix_len - 1] = '_';
 
       for (j = 0; j < RARCH_BIND_LIST_END; j++)
       {
@@ -15549,7 +15567,7 @@ static void setting_append_list_input_port_options(
    for (user = 0; user < MAX_USERS; user++)
    {
       rarch_setting_t *setting;
-      snprintf(player.number, sizeof(player.number), "%u", user + 1);
+      player_setting_number(&player, user + 1);
       config_uint_alt(list, list_info,
             remap ? &settings->uints.input_remap_ports[user]
                   : input_config_get_device_ptr(user),
