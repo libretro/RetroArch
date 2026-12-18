@@ -39,6 +39,7 @@
 #include <string.h>
 #include <stdint.h>
 
+#include <encodings/crc32.h>
 #include <streams/file_stream.h>
 #include <streams/interface_stream.h>
 #include <rthreads/rthreads.h>
@@ -250,6 +251,77 @@ static void memory_view_resize(void)
    }
 }
 
+static void crc_steps(intfstream_t *s)
+{
+   uint32_t sum = 0;
+   uint32_t expected = encoding_crc32(0, data, FILE_BYTES);
+   int64_t n;
+   intfstream_rewind(s);
+   CHECK(intfstream_crc_step(s, &sum, 0) == 0 && !sum);
+   while ((n = intfstream_crc_step(s, &sum, 997)) > 0)
+      CHECK(n <= 997);
+   CHECK(!n && sum == expected && intfstream_tell(s) == FILE_BYTES);
+   CHECK(intfstream_get_crc(s, &sum) && sum == expected);
+   CHECK(intfstream_tell(s) == 0);
+}
+
+/* Force positive short refills, then invalidate the previous bytes
+ * before reporting a failed refill. */
+static int64_t RETRO_CALLCONV short_at(struct retro_vfs_file_handle *f,
+      void *dst, uint64_t len, int64_t offset)
+{
+   (void)f;
+   if (offset == WINDOW)
+   {
+      memset(dst, 0xff, (size_t)len);
+      return 0;
+   }
+   if (offset < 0 || offset >= FILE_BYTES)
+      return 0;
+   if (len > 17)
+      len = 17;
+   if (len > (uint64_t)(FILE_BYTES - offset))
+      len = FILE_BYTES - offset;
+   memcpy(dst, data + offset, (size_t)len);
+   return (int64_t)len;
+}
+
+static int64_t RETRO_CALLCONV no_read(struct retro_vfs_file_handle *f,
+      void *dst, uint64_t len)
+{
+   (void)f;
+   (void)dst;
+   (void)len;
+   return -1;
+}
+
+static void short_window(void)
+{
+   struct retro_vfs_interface iface = {0};
+   struct retro_vfs_interface_info info;
+   const uint8_t *ptr = NULL;
+   intfstream_t *s;
+   iface.read = no_read;
+   iface.read_at = short_at;
+   info.iface = &iface;
+   info.required_interface_version = 6;
+   filestream_vfs_init(&info);
+   s = intfstream_open_buffered(path, WINDOW);
+   CHECK(s != NULL);
+   if (s)
+   {
+      CHECK(intfstream_view(s, WINDOW, &ptr) == 17 && same(ptr, 0, 17));
+      CHECK(intfstream_seek(s, WINDOW, SEEK_SET) == WINDOW);
+      CHECK(intfstream_view(s, 1, &ptr) == -1);
+      CHECK(intfstream_seek(s, 0, SEEK_SET) == 0);
+      CHECK(intfstream_getc(s) == data[0]);
+      intfstream_close(s);
+      free(s);
+   }
+   info.iface = NULL;
+   filestream_vfs_init(&info);
+}
+
 int main(void)
 {
    intfstream_t *s;
@@ -265,6 +337,8 @@ int main(void)
    CHECK(f && filestream_write(f, data, FILE_BYTES) == FILE_BYTES);
    filestream_close(f);
 
+   short_window();
+
    /* threads only where the file reads at offsets */
    f          = filestream_open(path, RETRO_VFS_FILE_ACCESS_READ,
          RETRO_VFS_FILE_ACCESS_HINT_NONE);
@@ -274,6 +348,7 @@ int main(void)
    if ((s = intfstream_open_file(path, RETRO_VFS_FILE_ACCESS_READ,
                RETRO_VFS_FILE_ACCESS_HINT_NONE)))
    {
+      crc_steps(s);
       contract(s, "file");
       direct_contract(s, positional);
 #ifdef HAVE_THREADS
@@ -288,6 +363,7 @@ int main(void)
 
    if ((s = intfstream_open_buffered(path, WINDOW)))
    {
+      crc_steps(s);
       contract(s, "buffered");
       direct_contract(s, positional);
       buffered_window(s);
@@ -304,6 +380,7 @@ int main(void)
    if ((s = intfstream_open_memory(data, RETRO_VFS_FILE_ACCESS_READ,
                RETRO_VFS_FILE_ACCESS_HINT_NONE, FILE_BYTES)))
    {
+      crc_steps(s);
       contract(s, "memory");
       direct_contract(s, 1);
 #ifdef HAVE_THREADS
@@ -319,6 +396,7 @@ int main(void)
    if ((s = intfstream_open_file(path, RETRO_VFS_FILE_ACCESS_READ,
                RETRO_VFS_FILE_ACCESS_HINT_SEQUENTIAL_BULK)))
    {
+      crc_steps(s);
       contract(s, "descriptor");
       direct_contract(s, positional);
       intfstream_close(s);
@@ -328,6 +406,28 @@ int main(void)
       failures++;
 
    memory_view_resize();
+
+   /* An oversized window is bounded by the file, including at EOF. */
+   s = intfstream_open_buffered(path, UINT64_MAX);
+   CHECK(s != NULL);
+   if (s)
+   {
+      crc_steps(s);
+      intfstream_close(s);
+      free(s);
+   }
+   CHECK(filestream_write_file(path, data, 0));
+   s = intfstream_open_buffered(path, UINT64_MAX);
+   CHECK(s != NULL);
+   if (s)
+   {
+      uint32_t sum = 1;
+      CHECK(intfstream_get_crc(s, &sum) && !sum);
+      intfstream_close(s);
+      free(s);
+   }
+
+
 
    remove(path);
    printf("intfstream read_at: %s\n", failures ? "FAIL" : "ok");

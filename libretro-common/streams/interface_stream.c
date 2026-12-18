@@ -83,6 +83,8 @@ static bool intfstream_buffered_fill(intfstream_internal_t *intf,
 
    if (len > intf->buffered.cap || pos + len > intf->buffered.size)
       return false;
+   /* A failed backend may already have overwritten the old bytes. */
+   intf->buffered.hi = intf->buffered.lo;
    if ((got = filestream_read_at(intf->buffered.fp, intf->buffered.buf,
                (int64_t)intf->buffered.cap, (int64_t)pos)) < 0)
    {
@@ -92,7 +94,7 @@ static bool intfstream_buffered_fill(intfstream_internal_t *intf,
       got = filestream_read(intf->buffered.fp, intf->buffered.buf,
             (int64_t)intf->buffered.cap);
    }
-   if (got <= 0)
+   if (got <= 0 || (uint64_t)got > intf->buffered.cap)
       return false;
 
    intf->buffered.lo = pos;
@@ -129,7 +131,11 @@ intfstream_t *intfstream_open_buffered(const char *path, uint64_t window)
       return NULL;
    }
 
-   if (!(fd->buffered.buf = (uint8_t*)malloc((size_t)window)))
+   /* No refill can use more than the file's opening length. */
+   if (window > (uint64_t)sz)
+      window = (uint64_t)sz;
+   if (window > SIZE_MAX || (window
+         && !(fd->buffered.buf = (uint8_t*)malloc((size_t)window))))
    {
       filestream_close(fp);
       free(fd);
@@ -453,7 +459,7 @@ int64_t intfstream_read(intfstream_internal_t *intf, void *s, uint64_t len)
             uint64_t n = len;
             if (p >= intf->buffered.size)
                return 0;
-            if (p + n > intf->buffered.size)
+            if (n > intf->buffered.size - p)
                n = intf->buffered.size - p;
             if (n == 0)
                return 0;
@@ -473,7 +479,7 @@ int64_t intfstream_read(intfstream_internal_t *intf, void *s, uint64_t len)
                      return -1;
                   got = filestream_read(intf->buffered.fp, s, (int64_t)n);
                }
-               if (got <= 0)
+               if (got <= 0 || (uint64_t)got > n)
                   return -1;
                /* The window still holds what it held: only the logical
                 * position moves */
@@ -588,7 +594,7 @@ int64_t intfstream_view(intfstream_internal_t *intf, uint64_t len,
             if (n > intf->buffered.cap)
                n = intf->buffered.cap;
             if (   !(p >= intf->buffered.lo && p < intf->buffered.hi)
-                && !intfstream_buffered_fill(intf, p, n))
+                && !intfstream_buffered_fill(intf, p, 1))
                return -1;
             if (n > intf->buffered.hi - p)
                n = intf->buffered.hi - p;
@@ -1026,18 +1032,23 @@ int64_t intfstream_crc_step(intfstream_internal_t *intf,
    if (!step_len)
       return 0;
 
-   /* Hashed where it lies when the stream can lend it: a file the VFS
-    * has mapped (RETRO_VFS_FILE_ACCESS_HINT_FREQUENT_ACCESS), or a
-    * network stream's read-ahead window. */
-   if (intf->type == INTFSTREAM_FILE && intf->file.fp)
+   /* A buffered read wider than the window already goes straight
+    * into scratch. Splitting it into window-sized lends can turn
+    * one bulk read into dozens of positional reads. */
+   if (intf->type != INTFSTREAM_BUFFERED
+         || step_len <= intf->buffered.cap
+         || intf->buffered.size - intf->buffered.pos <= intf->buffered.cap)
    {
       const uint8_t *ptr = NULL;
-      if ((data_read = filestream_view(intf->file.fp,
-                  (int64_t)step_len, &ptr)) >= 0)
+      if ((data_read = intfstream_view(intf, step_len, &ptr)) >= 0)
       {
          if (data_read > 0)
+         {
+            if (!ptr || (uint64_t)data_read > step_len)
+               return -1;
             *accumulator = encoding_crc32(*accumulator, ptr,
                   (size_t)data_read);
+         }
          return data_read;
       }
    }
@@ -1053,6 +1064,8 @@ int64_t intfstream_crc_step(intfstream_internal_t *intf,
 
    data_read = intfstream_read(intf, intf->crc_scratch, step_len);
 
+   if (data_read > (int64_t)step_len)
+      return -1;
    if (data_read > 0)
       *accumulator = encoding_crc32(*accumulator, intf->crc_scratch,
             (size_t)data_read);
