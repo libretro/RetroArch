@@ -4997,14 +4997,14 @@ static int rh264_restore_pair_context(rh264_frame *f, int x, int pair_y,
 }
 
 static int rh264_decode_islice(rh264_bits *b,const rh264_sps *sps,
-      const rh264_pps *pps,rh264_slice_hdr *sh,rh264_frame *f,int *end_mb, int *pair_modes){
+      const rh264_pps *pps,rh264_slice_hdr *sh,rh264_frame *f,int *end_mb, int *pair_modes,
+      rh264_frame *field_view){
    int mbaddr=sh->first_mb_in_slice, total=f->mbw*f->mbh;
    int field_pair = 0, saw_field_pair = 0, saw_frame_pair = 0;
    rh264_intra_counts top_counts = {{0, 0, 0}};
    int top_uniform = 0, pcm_only = 0;
    int run_start = mbaddr;
 
-   rh264_frame field_view;
    f->qp=sh->slice_qp;
    f->chroma_qp_offset=pps->chroma_qp_index_offset;
    f->chroma_qp_offset2=pps->chroma_qp_index_offset2;
@@ -5053,8 +5053,8 @@ static int rh264_decode_islice(rh264_bits *b,const rh264_sps *sps,
          }
          if (field_pair && !saw_field_pair)
          {
-            field_view = *f;
-            field_view.mbaff = 0;
+            *field_view = *f;
+            field_view->mbaff = 0;
          }
          saw_field_pair |= field_pair;
          saw_frame_pair |= !field_pair;
@@ -5070,19 +5070,19 @@ static int rh264_decode_islice(rh264_bits *b,const rh264_sps *sps,
          int parity = mbaddr & 1;
          size_t offset = (size_t)parity * (total / 2);
          int chroma_blocks = f->c444 ? 16 : 2 * (f->cmbh / 4);
-         rh264_frame_set_field(&field_view, 1 + parity);
-         field_view.i4mode = f->i4mode + offset * 16;
-         field_view.nzL = f->nzL + offset * 16;
-         field_view.nzC[0] = f->nzC[0] + offset * chroma_blocks;
-         field_view.nzC[1] = f->nzC[1] + offset * chroma_blocks;
-         field_view.mbt8 = f->mbt8 + offset;
-         field_view.qp = f->qp;
-         if (rh264_decode_intra_mb_cavlc(b, &field_view, mbx, mby / 2,
+         rh264_frame_set_field(field_view, 1 + parity);
+         field_view->i4mode = f->i4mode + offset * 16;
+         field_view->nzL = f->nzL + offset * 16;
+         field_view->nzC[0] = f->nzC[0] + offset * chroma_blocks;
+         field_view->nzC[1] = f->nzC[1] + offset * chroma_blocks;
+         field_view->mbt8 = f->mbt8 + offset;
+         field_view->qp = f->qp;
+         if (rh264_decode_intra_mb_cavlc(b, field_view, mbx, mby / 2,
                   mb_type, pps->transform_8x8_mode, sh->first_mb_in_slice / 2) < 0)
             return -1;
-         f->qp = field_view.qp;
-         field_view.mbqp = f->mbqp + offset;
-         field_view.mbqp[(mby / 2) * f->mbw + mbx] =
+         f->qp = field_view->qp;
+         field_view->mbqp = f->mbqp + offset;
+         field_view->mbqp[(mby / 2) * f->mbw + mbx] =
                (uint8_t)(mb_type == 25 ? f->qpbd : RH264_QPP(f));
       }
       else
@@ -5095,7 +5095,7 @@ static int rh264_decode_islice(rh264_bits *b,const rh264_sps *sps,
       }
       if (f->mbaff && sh->disable_deblocking_filter_idc == 1)
       {
-         const rh264_frame *view = field_pair ? &field_view : f;
+         const rh264_frame *view = field_pair ? field_view : f;
          rh264_intra_counts counts;
          int uniform = 1;
          if (mb_type == 25)
@@ -5136,10 +5136,10 @@ static int rh264_decode_islice(rh264_bits *b,const rh264_sps *sps,
          for (parity = 0; parity < 2; parity++)
          {
             size_t offset = (size_t)parity * (total / 2);
-            rh264_frame_set_field(&field_view, parity + 1);
-            field_view.mbqp = f->mbqp + offset;
-            field_view.mbt8 = f->mbt8 + offset;
-            rh264_deblock(&field_view, &idc, &alpha, &beta,
+            rh264_frame_set_field(field_view, parity + 1);
+            field_view->mbqp = f->mbqp + offset;
+            field_view->mbt8 = f->mbt8 + offset;
+            rh264_deblock(field_view, &idc, &alpha, &beta,
                   sh->first_mb_in_slice / 2, mbaddr / 2, 1);
          }
       }
@@ -5281,6 +5281,7 @@ typedef struct rh264_pic_ctx
       signed char picid[34];
       const rh264_frame *l0[34];   /* a P slice's list, once built */
       rh264_cabac cb;
+      rh264_frame field_view; /* CAVLC MBAFF view owned by this picture. */
    } sscr;
    /* The queued slices of this picture, in order, and how the run of
     * them ended: 0 while they are still fine, the decoder's -1 once one
@@ -10565,7 +10566,7 @@ static void rh264_ctx_run_slices(rh264_video *v, rh264_pic_ctx *c,
                rc = j->cabac
                   ? rh264_cabac_decode_islice(&b, &c->sps, &c->pps, &j->sh, &c->f, &end, &c->sscr.cb)
                   : rh264_decode_islice(&b, &c->sps, &c->pps, &j->sh, &c->f, &end,
-                        &c->pair_modes);
+                        &c->pair_modes, &c->sscr.field_view);
                if (rc == 0 && !j->cabac && c->f.mbaff &&
                      j->sh.disable_deblocking_filter_idc == 2)
                   c->pic_idc[j->slice_index] = 1; /* filtered during slice decode */
