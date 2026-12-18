@@ -37,7 +37,6 @@ struct core_option
    char *info;
    char *info_categorized;
    char *key;
-   char *category_key;
    struct string_list *vals;
    struct string_list *val_labels; /* May alias vals when all labels match. */
    /* val_hashes[i]: hash of vals->elems[i].data; points

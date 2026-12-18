@@ -137,19 +137,31 @@ static void build_v2(void)
 
 static void t_v2(void)
 {
+   static struct retro_core_option_v2_category cats[] = {
+      { "video", "Video", NULL }, { NULL, NULL, NULL }
+   };
    core_option_manager_t *opt;
    size_t i, idx;
 
    printf("   v2: values, defaults, config value and lookup\n");
    build_v2();
+   v2_opts.categories = cats;
+   v2_defs[0].category_key = "video";
+   v2_defs[1].category_key = "unknown";
+   v2_defs[2].category_key = "video";
    write_conf("t_flag = \"enabled\"\n");
    fail_append(0);
 
-   opt = core_option_manager_new(CONF_PATH, NULL, &v2_opts, false);
+   opt = core_option_manager_new(CONF_PATH, NULL, &v2_opts, true);
    CHECK(opt != NULL, "manager not created");
    if (!opt)
       return;
    CHECK(opt->size == 3, "option count");
+   CHECK(nested_list_get_item(opt->option_map, "video:#t_res", ":")
+         && nested_list_get_item(opt->option_map, "video:#t_full", ":"),
+         "shared category contains both options");
+   CHECK(nested_list_get_item(opt->option_map, "#t_flag", ":"),
+         "unknown category leaves the option at the root");
 
    i = find_option(opt, "t_res");
    CHECK(i != (size_t)-1, "t_res missing");

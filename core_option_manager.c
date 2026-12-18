@@ -875,7 +875,6 @@ static bool core_option_manager_parse_variable(
     * of categories */
    option->desc_categorized = NULL;
    option->info_categorized = NULL;
-   option->category_key     = NULL;
 
    return true;
 }
@@ -1034,7 +1033,7 @@ static bool core_option_manager_parse_option(
       core_option_manager_t *opt, size_t idx,
       const struct retro_core_option_v2_definition *option_def,
       config_file_t *config_src,
-      uint32_t *val_hashes)
+      uint32_t *val_hashes, const char **matched_category)
 {
    size_t i;
    union string_list_elem_attr attr;
@@ -1060,6 +1059,8 @@ static bool core_option_manager_parse_option(
    if (option_def->info && *option_def->info)
       option->info            = strdup(option_def->info);
 
+   *matched_category = NULL;
+
    /* Set category-related parameters
     * > Ignore if specified category key does not
     *   match an entry in the categories array
@@ -1078,7 +1079,7 @@ static bool core_option_manager_parse_option(
 
          if (string_is_equal(search_key, category_key))
          {
-            option->category_key        = strdup(category_key);
+            *matched_category = search_key;
 
             if (option_def->desc_categorized && *option_def->desc_categorized)
                option->desc_categorized = strdup(option_def->desc_categorized);
@@ -1097,8 +1098,7 @@ static bool core_option_manager_parse_option(
    {
       /* If option has a category, option key
        * cannot contain a map delimiter character */
-      if (     (option->category_key && *option->category_key)
-            && strchr(key, ':'))
+      if (*matched_category && strchr(key, ':'))
          return false;
 
       option->key      = strdup(key);
@@ -1313,12 +1313,13 @@ core_option_manager_t *core_option_manager_new(
          option_def->key && option_def->desc && option_def->values[0].value;
          _len++, option_def++)
    {
+      /* Borrow the matched key only while constructing the map address. */
+      const char *category_key;
       if (core_option_manager_parse_option(opt, _len, option_def, config_src,
-               opt->val_hashes + num_vals))
+               opt->val_hashes + num_vals, &category_key))
       {
          /* If option is read correctly, add it to
           * the map */
-         const char *category_key = opt->opts[_len].category_key;
          char address[256];
          size_t __len = 0;
 
@@ -1327,7 +1328,7 @@ core_option_manager_t *core_option_manager_new(
           * ...where <tag> is prepended to the option
           * key in order to avoid category/option key
           * collisions */
-         if (!category_key || !*category_key)
+         if (!category_key)
             address[  __len] = '#';
          else
          {
@@ -1406,8 +1407,6 @@ void core_option_manager_free(core_option_manager_t *opt)
             free(option->info_categorized);
          if (option->key)
             free(option->key);
-         if (option->category_key)
-            free(option->category_key);
 
          if (option->val_labels && option->val_labels != option->vals)
             string_list_free(option->val_labels);
@@ -1419,7 +1418,6 @@ void core_option_manager_free(core_option_manager_t *opt)
          option->info             = NULL;
          option->info_categorized = NULL;
          option->key              = NULL;
-         option->category_key     = NULL;
          option->vals             = NULL;
       }
    }
