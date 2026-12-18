@@ -13490,6 +13490,67 @@ static INLINE bool audio_driver_pipe_widen_sparse(void *output, const void *inpu
          }
       return true;
    }
+   if (channels == 7 && layout == (AUDIO_LAYOUT_7POINT1 & ~AUDIO_SPEAKER_LOW_FREQUENCY))
+   {
+      /* 7.0 has no LFE. Keep the back and side pairs in their own slots. */
+#if defined(__SSE2__) && AUDIO_PIPE_CANON_CHANNELS == 11
+      if (audio_upmix_simd_enabled)
+      {
+         /* Load one extra back sample with the front triplet and mask
+          * it out. Overlap the last two stores only in silent slots. */
+         if (floating)
+            for (f = 0; f < frames; f++)
+            {
+               uint8_t *out = dst + f * 44;
+               const uint8_t *in = src + f * 28;
+               __m128i front = _mm_loadu_si128((const __m128i*)in);
+               __m128i back = _mm_loadl_epi64((const __m128i*)(in + 12));
+               __m128i sides = _mm_loadl_epi64((const __m128i*)(in + 20));
+               _mm_storeu_si128((__m128i*)out,
+                     _mm_and_si128(front, _mm_set_epi32(0, -1, -1, -1)));
+               _mm_storeu_si128((__m128i*)(out + 16), back);
+               _mm_storeu_si128((__m128i*)(out + 28), _mm_slli_si128(sides, 8));
+            }
+         else
+            for (f = 0; f < frames; f++)
+            {
+               uint8_t *out = dst + f * 22;
+               const uint8_t *in = src + f * 14;
+               __m128i front = _mm_loadl_epi64((const __m128i*)in);
+               __m128i back = _mm_loadl_epi64((const __m128i*)(in + 6));
+               uint32_t sides;
+               uint64_t tail;
+               memcpy(&sides, in + 10, sizeof(sides));
+               tail = (uint64_t)sides << 32;
+               _mm_storeu_si128((__m128i*)out, _mm_and_si128(
+                        _mm_unpacklo_epi64(front, back), _mm_set_epi32(0, -1, 65535, -1)));
+               memcpy(out + 14, &tail, sizeof(tail));
+            }
+         return true;
+      }
+#endif
+      if (floating)
+         for (f = 0; f < frames; f++)
+         {
+            uint8_t *out = dst + f * AUDIO_PIPE_CANON_CHANNELS * sizeof(float);
+            const uint8_t *in = src + f * 7 * sizeof(float);
+            memcpy(out, in, 3 * sizeof(float));
+            memset(out + 3 * sizeof(float), 0, 6 * sizeof(float));
+            memcpy(out + 4 * sizeof(float), in + 3 * sizeof(float), 2 * sizeof(float));
+            memcpy(out + 9 * sizeof(float), in + 5 * sizeof(float), 2 * sizeof(float));
+         }
+      else
+         for (f = 0; f < frames; f++)
+         {
+            uint8_t *out = dst + f * AUDIO_PIPE_CANON_CHANNELS * sizeof(int16_t);
+            const uint8_t *in = src + f * 7 * sizeof(int16_t);
+            memcpy(out, in, 3 * sizeof(int16_t));
+            memset(out + 3 * sizeof(int16_t), 0, 6 * sizeof(int16_t));
+            memcpy(out + 4 * sizeof(int16_t), in + 3 * sizeof(int16_t), 2 * sizeof(int16_t));
+            memcpy(out + 9 * sizeof(int16_t), in + 5 * sizeof(int16_t), 2 * sizeof(int16_t));
+         }
+      return true;
+   }
    if (channels == 4 && layout == AUDIO_LAYOUT_QUAD)
    {
 #if defined(__SSE2__) && AUDIO_PIPE_CANON_CHANNELS == 11
