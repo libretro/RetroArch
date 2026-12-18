@@ -85,31 +85,35 @@ static const struct label_exclusion region_strings[] = {
  **/
 size_t label_sanitize(char *label, bool (*left)(char*), bool (*right)(char*))
 {
-   bool copy     = true;
-   size_t rindex = 0;
-   size_t lindex = 0;
+   char *out = label;
+   char *in;
+   bool space = true;
 
-   for (; label[lindex] != '\0'; lindex++)
+   for (in = label; *in; in++)
    {
-      if (copy)
+      if (left(in))
       {
-         /* check for the start of the range */
-         if ((*left)(&label[lindex]))
-            copy = false;
-         /* Simplify consecutive whitespaces */
-         else if (!(label[lindex] == ' '
-               && (rindex == 0 || label[rindex - 1] == ' ')))
-            label[rindex++] = label[lindex];
+         /* An unmatched opener drops the rest of the label. */
+         do
+         {
+            if (!*++in)
+               goto done;
+         } while (!right(in));
       }
-      else if ((*right)(&label[lindex]))
-         copy = true;
+      else
+      {
+         if (*in == ' ' && space)
+            continue;
+         space = *in == ' ';
+         *out++ = *in;
+      }
    }
 
-   /* Trim trailing whitespace */
-   if (rindex > 0 && label[rindex - 1] == ' ')
-      rindex--;
-   label[rindex] = '\0';
-   return rindex;
+done:
+   if (space && out != label)
+      out--;
+   *out = '\0';
+   return out - label;
 }
 
 static bool left_parens(char *left)
