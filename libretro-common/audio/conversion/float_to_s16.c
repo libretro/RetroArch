@@ -130,7 +130,7 @@ void convert_float_to_s16_init_simd(void)
       float_to_s16_neon_enabled = true;
 }
 #else
-/* AVX2 and AVX-512 forms of the SSE2 loop below, built per function and
+/* AVX, AVX2 and AVX-512 forms of the SSE2 loop below, built per function and
  * chosen by convert_float_to_s16_init_simd(), so older CPUs keep SSE2
  * and compilers without per-function targets leave them out. They run
  * the SSE2 arithmetic step for step, so every target still yields the
@@ -141,6 +141,7 @@ void convert_float_to_s16_init_simd(void)
 #if _MSC_VER >= 1911
 #define FLOAT_TO_S16_HAVE_WIDE 1
 #define FLOAT_TO_S16_HAVE_AVX512 1
+#define FLOAT_TO_S16_TARGET_AVX
 #define FLOAT_TO_S16_TARGET_AVX2
 #define FLOAT_TO_S16_TARGET_AVX512
 #endif
@@ -151,6 +152,7 @@ void convert_float_to_s16_init_simd(void)
  * it (PS5's Zen 2 keeps AVX2, PS4's Jaguar has neither). */
 #ifdef __AVX2__
 #define FLOAT_TO_S16_HAVE_WIDE 1
+#define FLOAT_TO_S16_TARGET_AVX
 #define FLOAT_TO_S16_TARGET_AVX2
 #ifdef __AVX512F__
 #define FLOAT_TO_S16_HAVE_AVX512 1
@@ -161,6 +163,7 @@ void convert_float_to_s16_init_simd(void)
    || (defined(__GNUC__) && !defined(__clang__) && __GNUC__ >= 5)
 #define FLOAT_TO_S16_HAVE_WIDE 1
 #define FLOAT_TO_S16_HAVE_AVX512 1
+#define FLOAT_TO_S16_TARGET_AVX    __attribute__((target("avx")))
 #define FLOAT_TO_S16_TARGET_AVX2   __attribute__((target("avx2")))
 #define FLOAT_TO_S16_TARGET_AVX512 __attribute__((target("avx512f")))
 #endif
@@ -168,8 +171,9 @@ void convert_float_to_s16_init_simd(void)
 
 #ifdef FLOAT_TO_S16_HAVE_WIDE
 #include <immintrin.h>
+#include <boolean.h>
 
-/* 0 = SSE2, 1 = AVX2, 2 = AVX-512F; set once by init, before audio runs. */
+/* 0 = SSE2, 1 = AVX, 2 = AVX2, 3 = AVX-512F; set once by init, before audio runs. */
 static int float_to_s16_tier = 0;
 
 #ifdef FLOAT_TO_S16_TEST_HOOKS
@@ -181,6 +185,37 @@ int float_to_s16_tier_cap = -1;
 #define FLOAT_TO_S16_ZEROUPPER() _mm256_zeroupper()
 #else
 #define FLOAT_TO_S16_ZEROUPPER()
+#endif
+
+/* AVX can round eight samples at once. Pack and optionally add
+ * in 128-bit lanes. Keep SSE2's integer NaN test on fast-math builds
+ * where the compiler may discard the ordered comparison. */
+#if !defined(_M_FP_FAST) && (!defined(__FINITE_MATH_ONLY__) || !__FINITE_MATH_ONLY__)
+#define FLOAT_TO_S16_HAVE_AVX 1
+FLOAT_TO_S16_TARGET_AVX
+static void float_to_s16_avx(int16_t *dst, const float *in, size_t count,
+      bool add)
+{
+   size_t i;
+   const __m256 sign = _mm256_castsi256_ps(_mm256_set1_epi32(INT32_MIN));
+   for (i = 0; i < count; i += 8)
+   {
+      __m256i rounded;
+      __m128i pcm;
+      __m256 x = _mm256_mul_ps(_mm256_loadu_ps(in + i), _mm256_set1_ps(32768.0f));
+      x = _mm256_and_ps(x, _mm256_cmp_ps(x, x, _CMP_ORD_Q));
+      x = _mm256_add_ps(x, _mm256_or_ps(_mm256_and_ps(x, sign),
+               _mm256_set1_ps(0.5f)));
+      x = _mm256_min_ps(x, _mm256_set1_ps(32767.0f));
+      rounded = _mm256_cvttps_epi32(_mm256_max_ps(x, _mm256_set1_ps(-32768.0f)));
+      pcm = _mm_packs_epi32(_mm256_castsi256_si128(rounded),
+            _mm256_extractf128_si256(rounded, 1));
+      if (add)
+         pcm = _mm_adds_epi16(_mm_loadu_si128((const __m128i*)(dst + i)), pcm);
+      _mm_storeu_si128((__m128i*)(dst + i), pcm);
+   }
+   FLOAT_TO_S16_ZEROUPPER();
+}
 #endif
 
 /* Convert two vectors and pack them in sample order. */
@@ -520,13 +555,23 @@ void convert_float_to_s16(int16_t *s, const float *in, size_t len)
 #ifdef FLOAT_TO_S16_HAVE_WIDE
    int tier = float_to_s16_active_tier();
 #ifdef FLOAT_TO_S16_HAVE_AVX512
-   if (tier == 2)
+   if (tier == 3)
    {
       float_to_s16_avx512(s, in, len);
       return;
    }
 #endif
-   if (tier == 1)
+#ifdef FLOAT_TO_S16_HAVE_AVX
+   if (tier == 1 && len >= 32)
+   {
+      size_t done = len & ~(size_t)7;
+      float_to_s16_avx(s, in, done, false);
+      s   += done;
+      in  += done;
+      len -= done;
+   }
+#endif
+   if (tier == 2)
    {
       size_t done = float_to_s16_avx2(s, in, len);
       s          += done;
@@ -542,11 +587,15 @@ void convert_float_to_s16_init_simd(void)
 #ifdef FLOAT_TO_S16_HAVE_WIDE
    uint64_t cpu      = cpu_features_get();
    float_to_s16_tier = 0;
-   if (cpu & RETRO_SIMD_AVX2)
+#ifdef FLOAT_TO_S16_HAVE_AVX
+   if (cpu & RETRO_SIMD_AVX)
       float_to_s16_tier = 1;
+#endif
+   if (cpu & RETRO_SIMD_AVX2)
+      float_to_s16_tier = 2;
 #ifdef FLOAT_TO_S16_HAVE_AVX512
    if (cpu & RETRO_SIMD_AVX512)
-      float_to_s16_tier = 2;
+      float_to_s16_tier = 3;
 #endif
 #endif
 }
@@ -557,10 +606,10 @@ void convert_float_to_s16_add(int16_t *dst, const float *in, size_t len)
 #ifdef FLOAT_TO_S16_HAVE_WIDE
    int tier = float_to_s16_active_tier();
    size_t count = len & ~(size_t)15;
-   if (tier && count)
+   if (tier >= 2 && count)
    {
 #ifdef FLOAT_TO_S16_HAVE_AVX512
-      if (tier == 2)
+      if (tier == 3)
          float_to_s16_add_avx512(dst, in, count);
       else
 #endif
@@ -569,6 +618,16 @@ void convert_float_to_s16_add(int16_t *dst, const float *in, size_t len)
       in  += count;
       len -= count;
    }
+#ifdef FLOAT_TO_S16_HAVE_AVX
+   else if (tier == 1 && len >= 32)
+   {
+      count = len & ~(size_t)7;
+      float_to_s16_avx(dst, in, count, true);
+      dst += count;
+      in  += count;
+      len -= count;
+   }
+#endif
 #endif
 #ifdef __SSE2__
    while (len >= 8)

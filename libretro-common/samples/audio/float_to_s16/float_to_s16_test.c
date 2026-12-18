@@ -1,6 +1,6 @@
 /* convert_float_to_s16 against the scalar rule it documents: x * 32768,
  * NaN -> 0, round half away from zero, saturate to the s16 range. Every
- * tier this CPU has (SSE2, AVX2, AVX-512) runs pinned in turn, on the
+ * tier this CPU has (SSE2, AVX, AVX2, AVX-512) runs pinned in turn, on the
  * edges above all - exact .5 points after scaling, full scale and past
  * it, infinities, NaNs of either sign, denormals - and at every length
  * up to 100, so each vector body, the AVX-512 masked tail and the scalar
@@ -123,7 +123,7 @@ int main(void)
          : (float)((int32_t)seed) / 2147483648.0f * 1.25f;    /* audio */
    }
 
-   for (tier = 0; tier <= 2; tier++)
+   for (tier = 0; tier <= 3; tier++)
    {
 #ifdef FLOAT_TO_S16_TEST_HOOKS
       float_to_s16_tier_cap = tier;
