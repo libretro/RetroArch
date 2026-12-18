@@ -3090,7 +3090,8 @@ static ssize_t wdmks_write(void *data, const void *buf, size_t size)
       while (at < frames)
       {
          const float *pcm = w->ac3_in;
-         size_t take = 1536 - w->ac3_in_frames;
+         size_t needed = 1536 - w->ac3_in_frames;
+         size_t take = needed;
          if (take > frames - at)
             take = frames - at;
 
@@ -3101,10 +3102,13 @@ static ssize_t wdmks_write(void *data, const void *buf, size_t size)
             memcpy((uint8_t*)w->ac3_in
                      + (size_t)w->ac3_in_frames * w->ac3_frame_size,
                   src + at * w->ac3_frame_size, take * w->ac3_frame_size);
-         w->ac3_in_frames += (unsigned)take;
-         at               += take;
+         at += take;
+         if (take < needed)
+         {
+            w->ac3_in_frames += (unsigned)take;
+            break;
+         }
 
-         if (w->ac3_in_frames == 1536)
          {
             uint8_t *frame = burst + 1536 * w->ac3_frame_size;
             size_t  n = rac3_encode_frame(w->ac3, pcm,
