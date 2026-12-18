@@ -42,6 +42,7 @@
 #include <compat/strl.h>
 #include <string/stdstring.h>
 
+#include <retro_inline.h>
 #include <retro_miscellaneous.h>
 #include <file/file_path.h>
 #include <streams/file_stream.h>
@@ -1700,7 +1701,7 @@ int filestream_rename(const char *old_path, const char *new_path)
    return retro_vfs_file_rename_impl(old_path, new_path);
 }
 
-static bool filestream_copy_write(RFILE *dst, const uint8_t *p, int64_t n)
+static INLINE bool filestream_write_all(RFILE *dst, const uint8_t *p, int64_t n)
 {
    for (;;)
    {
@@ -1757,7 +1758,7 @@ static int filestream_copy_loop(const char *src, const char *dst)
    while ((n = filestream_view(fp_src, buf_len, &span)) > 0)
    {
       if (!span || n > (int64_t)buf_len
-            || !filestream_copy_write(fp_dst, span, n))
+            || !filestream_write_all(fp_dst, span, n))
          goto end;
       span = NULL;
    }
@@ -1771,7 +1772,7 @@ static int filestream_copy_loop(const char *src, const char *dst)
          scratch = buf;
       while ((n = filestream_read(fp_src, scratch, buf_len)) > 0)
          if (n > (int64_t)buf_len
-               || !filestream_copy_write(fp_dst, (const uint8_t*)scratch, n))
+               || !filestream_write_all(fp_dst, (const uint8_t*)scratch, n))
             goto end;
    }
    ret = (n < 0) ? -1 : 0;
@@ -2648,25 +2649,33 @@ error:
 
 bool filestream_write_file(const char *path, const void *data, int64_t size)
 {
-   int64_t ret   = 0;
+   bool ok;
+   RFILE *file;
+   if (size < 0 || (uint64_t)size > SIZE_MAX || (!data && size))
+      return false;
    /* Everything this stream will ever write is in 'data' already, so
     * ask for the descriptor path where one exists: one write for the
     * whole buffer instead of a copy through a stdio buffer and a
     * flush at close. */
-   RFILE *file   = filestream_open(path,
+   file = filestream_open(path,
          RETRO_VFS_FILE_ACCESS_WRITE,
          RETRO_VFS_FILE_ACCESS_HINT_SEQUENTIAL_BULK);
    if (!file)
       return false;
-   ret = filestream_write(file, data, size);
-   return filestream_close(file) == 0 && ret == size;
+   ok = filestream_write_all(file, (const uint8_t*)data, size);
+   return filestream_close(file) == 0 && ok;
 }
 
-/* <path>.tmp, the sibling an atomic write goes through; NULL on OOM */
-static char *filestream_atomic_temp_path(const char *path)
+/* Only long sibling paths need a heap allocation. */
+#define FILESTREAM_TEMP_CAP 512
+static char *filestream_atomic_temp_path(const char *path, char *local)
 {
    size_t path_len = strlen(path);
-   char *temp_path = (char*)malloc(path_len + sizeof(".tmp"));
+   char *temp_path = local;
+   if (path_len > SIZE_MAX - sizeof(".tmp"))
+      return NULL;
+   if (path_len > FILESTREAM_TEMP_CAP - sizeof(".tmp"))
+      temp_path = (char*)malloc(path_len + sizeof(".tmp"));
    if (!temp_path)
       return NULL;
    memcpy(temp_path, path, path_len);
@@ -2677,17 +2686,19 @@ static char *filestream_atomic_temp_path(const char *path)
 RFILE *filestream_open_atomic(const char *path)
 {
    RFILE *file;
+   char  local[FILESTREAM_TEMP_CAP];
    char *temp_path;
 
    if (!path || !*path)
       return NULL;
-   if (!(temp_path = filestream_atomic_temp_path(path)))
+   if (!(temp_path = filestream_atomic_temp_path(path, local)))
       return NULL;
 
    file = filestream_open(temp_path,
          RETRO_VFS_FILE_ACCESS_WRITE,
          RETRO_VFS_FILE_ACCESS_HINT_SEQUENTIAL_BULK);
-   free(temp_path);
+   if (temp_path != local)
+      free(temp_path);
    return file;
 }
 
@@ -2697,7 +2708,7 @@ bool filestream_atomic_temp_name(char *s, size_t len, const char *path)
    if (!s || !path || !*path)
       return false;
    path_len = strlen(path);
-   if (path_len + sizeof(".tmp") > len)
+   if (len < sizeof(".tmp") || path_len > len - sizeof(".tmp"))
       return false;
    memcpy(s, path, path_len);
    memcpy(s + path_len, ".tmp", sizeof(".tmp"));
@@ -2720,12 +2731,15 @@ int filestream_commit_atomic(RFILE *file, const char *path, bool ok)
 int filestream_finish_atomic(const char *path, bool ok)
 {
    int   ret;
+   char  local[FILESTREAM_TEMP_CAP];
    char *temp_path;
 
-   if (!path || !*path || !(temp_path = filestream_atomic_temp_path(path)))
+   if (!path || !*path
+         || !(temp_path = filestream_atomic_temp_path(path, local)))
       return -1;
    ret = filestream_finish_atomic_temp(path, temp_path, ok);
-   free(temp_path);
+   if (temp_path != local)
+      free(temp_path);
    return ret;
 }
 
@@ -2765,28 +2779,30 @@ bool filestream_write_file_atomic(const char *path,
    int    ret;
    bool   ok;
    RFILE *file;
-   char  *temp_path;
+   char  local[FILESTREAM_TEMP_CAP];
+   char *temp_path;
 
-   if (!path || !*path || !(temp_path = filestream_atomic_temp_path(path)))
+   if (size < 0 || (uint64_t)size > SIZE_MAX || (!data && size))
       return false;
-   if (!(file = filestream_open(temp_path,
-               RETRO_VFS_FILE_ACCESS_WRITE,
-               RETRO_VFS_FILE_ACCESS_HINT_SEQUENTIAL_BULK)))
+
+   if (!path || !*path
+         || !(temp_path = filestream_atomic_temp_path(path, local)))
+      return false;
+   file = filestream_open(temp_path, RETRO_VFS_FILE_ACCESS_WRITE,
+         RETRO_VFS_FILE_ACCESS_HINT_SEQUENTIAL_BULK);
+   ret = -1;
+   if (file)
    {
-      free(temp_path);
-      return false;
+      ok = filestream_write_all(file, (const uint8_t*)data, size);
+      /* A buffered write can report a full disk at close. */
+      if (filestream_close(file) != 0)
+         ok = false;
+      ret = filestream_finish_atomic_temp(path, temp_path, ok);
+      if (ret == 1)
+         filestream_delete(temp_path);
    }
-
-   ok = filestream_write(file, data, size) == size;
-   /* A buffered write reports a full disk at close, not at write */
-   if (filestream_close(file) != 0)
-      ok = false;
-   ret = filestream_finish_atomic_temp(path, temp_path, ok);
-
-   /* Written but not renamed into place */
-   if (ret == 1)
-      filestream_delete(temp_path);
-   free(temp_path);
+   if (temp_path != local)
+      free(temp_path);
    return ret == 0;
 }
 

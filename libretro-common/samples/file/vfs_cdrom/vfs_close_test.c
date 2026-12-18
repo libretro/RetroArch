@@ -50,6 +50,18 @@ static int RETRO_CALLCONV callback_close(struct retro_vfs_file_handle *file)
    return -1; /* VFS contract consumes the handle on failure too. */
 }
 
+static int write_fault;
+static unsigned write_calls;
+
+static int64_t RETRO_CALLCONV short_write(struct retro_vfs_file_handle *file,
+      const void *data, uint64_t len)
+{
+   if (++write_calls == 2 && write_fault)
+      return write_fault == 1 ? 0 : write_fault == 2 ? -1 : (int64_t)len + 1;
+   return retro_vfs_file_write_impl((libretro_vfs_implementation_file*)file,
+         data, len > 2 ? 2 : len);
+}
+
 int main(void)
 {
    unsigned before;
@@ -139,6 +151,28 @@ int main(void)
    free(contents);
    CHECK(filestream_write_file_atomic("close_result.bin", "replacement", 11));
    CHECK(filestream_matches_buf("close_result.bin", "replacement", 11));
+   iface.close = NULL;
+   iface.write = short_write;
+   info.iface = &iface;
+   filestream_vfs_init(&info);
+   CHECK(filestream_write_file("close_write.bin", "short", 5));
+   CHECK(write_calls == 3 && filestream_matches_buf("close_write.bin", "short", 5));
+   write_calls = 0;
+   CHECK(filestream_write_file_atomic("close_result.bin", "short", 5));
+   CHECK(write_calls == 3);
+   for (write_fault = 1; write_fault <= 3; write_fault++)
+   {
+      write_calls = 0;
+      CHECK(!filestream_write_file_atomic("close_result.bin", "replacement", 11));
+      CHECK(write_calls == 2 && !filestream_exists("close_result.bin.tmp"));
+      CHECK(filestream_matches_buf("close_result.bin", "short", 5));
+      write_calls = 0;
+      CHECK(!filestream_write_file("close_write.bin", "replacement", 11));
+      CHECK(write_calls == 2);
+   }
+   CHECK(!filestream_write_file("close_result.bin", "bad", -1));
+   CHECK(!filestream_write_file_atomic("close_result.bin", NULL, 3));
+   CHECK(filestream_matches_buf("close_result.bin", "short", 5));
    remove("close_empty.bin");
    remove("close_write.bin");
    remove("close_result.bin");
