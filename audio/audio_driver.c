@@ -2205,6 +2205,42 @@ static INLINE unsigned audio_driver_last_pair(const struct audio_record_source *
    return ch - 2;
 }
 
+/* Canonical side speakers start seven slots after the first extra.
+ * Pass constant channel counts and sample sizes for surround layouts. */
+static INLINE void audio_pack_surround(uint8_t *dst, const uint8_t *src,
+      size_t frames, size_t stride, size_t sample, unsigned ch, bool sides)
+{
+   size_t f;
+   size_t width = ch * sample;
+   if (sides)
+   {
+      size_t prefix = (ch - 2) * sample;
+      for (f = 0; f < frames; f++)
+      {
+         memcpy(dst + f * width, src + f * stride, prefix);
+         memcpy(dst + f * width + prefix, src + f * stride + 7 * sample, 2 * sample);
+      }
+   }
+   else
+      for (f = 0; f < frames; f++)
+         memcpy(dst + f * width, src + f * stride, width);
+}
+
+static INLINE void audio_pack_wide_extras(uint8_t *dst, const uint8_t *src,
+      size_t frames, size_t stride, size_t sample, unsigned ch, bool sides)
+{
+   if (ch == 4 && sample == sizeof(int16_t))
+      audio_pack_surround(dst, src, frames, stride, sizeof(int16_t), 4, sides);
+   else if (ch == 4)
+      audio_pack_surround(dst, src, frames, stride, sizeof(float), 4, sides);
+   else if (ch == 6 && sample == sizeof(int16_t))
+      audio_pack_surround(dst, src, frames, stride, sizeof(int16_t), 6, sides);
+   else if (ch == 6)
+      audio_pack_surround(dst, src, frames, stride, sizeof(float), 6, sides);
+   else
+      audio_pack_surround(dst, src, frames, stride, sample, ch, sides);
+}
+
 /* The extras through their resamplers, in pairs, at the front pair's
  * ratio on the front pair's input count, just after the fronts went
  * through: the same kind of resampler on the same count at the same
@@ -2304,20 +2340,10 @@ static void audio_driver_extra_resample(audio_driver_state_t *audio_st,
                }
             slots = NULL;
          }
-         else if (audio_driver_last_pair(source, ch, source->channels) == 7)
-         {
-            const uint8_t *src = (const uint8_t*)source->data;
-            for (f = 0; f < input_frames; f++)
-            {
-               const uint8_t *p = src + f * source->channels * sample;
-               memcpy(dst + f * ch * sample, p + 2 * sample, (ch - 2) * sample);
-               memcpy(dst + (f * ch + ch - 2) * sample, p + 9 * sample, 2 * sample);
-            }
-         }
-         else
-            for (f = 0; f < input_frames; f++)
-               memcpy(dst + f * ch * sample, (const uint8_t*)source->data +
-                     (f * source->channels + first_extra) * sample, ch * sample);
+         else if (input_frames)
+            audio_pack_wide_extras(dst, (const uint8_t*)source->data + first_extra * sample,
+                  input_frames, source->channels * sample, sample, ch,
+                  audio_driver_last_pair(source, ch, source->channels) == 7);
       }
       else
       {

@@ -474,6 +474,51 @@ static void check_sparse_bypass(void)
    audio_driver_extra_free(&st);
 }
 
+static void check_wide_bypass(void)
+{
+   static const unsigned layouts[] = { AUDIO_LAYOUT_5POINT1,
+      AUDIO_LAYOUT_5POINT1_SURROUND, AUDIO_LAYOUT_7POINT1 };
+   static audio_driver_state_t st;
+   int16_t pcm[33 * AUDIO_PIPE_CANON_CHANNELS];
+   float samples[33 * AUDIO_PIPE_CANON_CHANNELS];
+   unsigned i, layout, mode;
+   for (i = 0; i < ARRAY_SIZE(pcm); i++)
+   {
+      pcm[i] = (int16_t)(i * 331);
+      samples[i] = pcm[i] / 32768.0f;
+   }
+   for (layout = 0; layout < ARRAY_SIZE(layouts); layout++)
+      for (mode = 0; mode < 4; mode++)
+      {
+         struct audio_record_source span;
+         bool packed = (mode & 1) != 0;
+         bool floating = mode >= 2;
+         unsigned ch = audio_layout_channels(layouts[layout]) - 2;
+         unsigned width = packed ? ch + 2 : AUDIO_PIPE_CANON_CHANNELS;
+         const void *input = floating ? (const void*)samples : (const void*)pcm;
+         memset(&st, 0, sizeof(st));
+         st.resampler = &sinc_resampler;
+         st.resampler_quality = RESAMPLER_QUALITY_NORMAL;
+         st.src_ratio_orig = 2;
+         CHECK(audio_driver_render_extras(&st, &span, input, 33, 33,
+               width, layouts[layout], floating, packed));
+         audio_driver_extra_resample(&st, 1, 33, true);
+         CHECK(!span.borrow_extras && st.extra.out_frames == 33);
+         CHECK(st.extra.read_int16 == !floating);
+         for (i = 0; i < 33 * ch; i++)
+         {
+            unsigned c = i % ch;
+            unsigned pos = i / ch * width + 2 + c;
+            if (!packed && layout && c >= ch - 2)
+               pos = i / ch * width + 9 + c - (ch - 2);
+            if (floating) CHECK(st.extra.read_f[i] == samples[pos]);
+            else CHECK(st.extra.read_i[i] == pcm[pos]);
+         }
+         audio_driver_render_extras_done(&st);
+         audio_driver_extra_free(&st);
+      }
+}
+
 static void check_small_bypass(void)
 {
    static audio_driver_state_t st;
@@ -2331,6 +2376,7 @@ int main(void)
    check_pcm_bypass_storage();
    check_sparse_pcm_storage();
    check_small_bypass();
+   check_wide_bypass();
    check_multichannel_alignment(false);
    check_multichannel_alignment(true);
    check_scratch_lifecycle();
