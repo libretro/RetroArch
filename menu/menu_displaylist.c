@@ -1093,8 +1093,11 @@ static void menu_session_setup_resolve_core_name(void)
 void menu_session_setup_clear_roms(void)
 {
 #if defined(CORE_INSTANCE_HAVE_CONSOLES) && defined(HAVE_DYNAMIC)
+   unsigned i;
    menu_session_setup_revision++;
-   memset(menu_session_setup.roms, 0, sizeof(menu_session_setup.roms));
+   /* Match single-slot removal. Each path is a NUL-terminated string. */
+   for (i = 0; i < CORE_SESSION_MAX; i++)
+      menu_session_setup.roms[i][0] = '\0';
    menu_session_setup.last_slot     = 0;
    menu_session_setup.has_last_slot = false;
 #endif
@@ -1412,13 +1415,14 @@ bool menu_session_setup_seed_from_playlist(const char *content_path,
       const char *core_path)
 {
 #if defined(CORE_INSTANCE_HAVE_CONSOLES) && defined(HAVE_DYNAMIC)
+   size_t content_len;
    if (!content_path || !*content_path)
       return false;
-   if (strlen(content_path) >= sizeof(menu_session_setup.roms[0]))
+   content_len = strlen(content_path);
+   if (content_len >= sizeof(menu_session_setup.roms[0]))
       return false;
    menu_session_setup_clear_roms();
-   strlcpy(menu_session_setup.roms[0], content_path,
-         sizeof(menu_session_setup.roms[0]));
+   memcpy(menu_session_setup.roms[0], content_path, content_len + 1);
    playlist_resolve_path(PLAYLIST_LOAD, false,
          menu_session_setup.roms[0],
          sizeof(menu_session_setup.roms[0]));
