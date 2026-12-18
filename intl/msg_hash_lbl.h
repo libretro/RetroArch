@@ -2524,6 +2524,10 @@ MSG_HASH(
    "save_as_config"
    )
 MSG_HASH(
+   MENU_ENUM_LABEL_APPEND_CONFIG,
+   "append_config"
+   )
+MSG_HASH(
    MENU_ENUM_LABEL_SAVE_MAIN_CONFIG,
    "save_main_config"
    )

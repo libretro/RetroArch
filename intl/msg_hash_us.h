@@ -2046,6 +2046,14 @@ MSG_HASH(
 /* Main Menu > Configuration File */
 
 MSG_HASH(
+   MENU_ENUM_LABEL_VALUE_APPEND_CONFIG,
+   "Append Configuration"
+   )
+MSG_HASH(
+   MENU_ENUM_SUBLABEL_APPEND_CONFIG,
+   "Append a configuration file and reload. Closes current content."
+   )
+MSG_HASH(
    MENU_ENUM_LABEL_VALUE_SAVE_AS_CONFIG,
    "Save Configuration As"
    )

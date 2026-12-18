@@ -15112,6 +15112,7 @@ static void materialui_list_insert(void *userdata,
             else if (   string_is_equal(label, MENU_ENUM_LABEL_LOAD_STATE_STR)
                      || (string_is_equal(label, MENU_ENUM_LABEL_STATE_SLOT_RUN_STR) && type != MENU_SETTING_ACTION_STATE_SLOT_RUN)
                      || string_is_equal(label, MENU_ENUM_LABEL_OVERRIDE_FILE_LOAD_STR)
+                     || string_is_equal(label, MENU_ENUM_LABEL_APPEND_CONFIG_STR)
                      || string_is_equal(label, MENU_ENUM_LABEL_CHEAT_FILE_LOAD_STR)
                      || string_is_equal(label, MENU_ENUM_LABEL_CHEAT_FILE_LOAD_APPEND_STR)
                      || string_is_equal(label, MENU_ENUM_LABEL_VIDEO_SHADER_PRESET_STR)

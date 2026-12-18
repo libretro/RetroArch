@@ -153,6 +153,7 @@ enum
    ACTION_OK_LOAD_CHEAT_FILE,
    ACTION_OK_SUBSYSTEM_ADD,
    ACTION_OK_LOAD_CONFIG_FILE,
+   ACTION_OK_APPEND_CONFIG_FILE,
    ACTION_OK_LOAD_CORE,
    ACTION_OK_LOAD_WALLPAPER,
    ACTION_OK_SET_PATH,
@@ -2256,6 +2257,7 @@ static const ok_dl_map_t ok_dl_map[] = {
    { MENU_ENUM_LABEL_SIDELOAD_CORE_LIST, ACTION_OK_DL_SIDELOAD_CORE_LIST },
    { MENU_ENUM_LABEL_SUBSYSTEM_LOAD, ACTION_OK_DL_SUBSYSTEM_LOAD },
    { MENU_ENUM_LABEL_CONFIGURATIONS, ACTION_OK_DL_CONFIGURATIONS_LIST },
+   { MENU_ENUM_LABEL_APPEND_CONFIG, ACTION_OK_DL_CONFIGURATIONS_LIST },
    { MENU_ENUM_LABEL_SAVING_SETTINGS, ACTION_OK_DL_SAVING_SETTINGS_LIST },
    { MENU_ENUM_LABEL_CLOUD_SYNC_SETTINGS, ACTION_OK_DL_CLOUD_SYNC_SETTINGS_LIST },
    { MENU_ENUM_LABEL_LOGGING_SETTINGS, ACTION_OK_DL_LOGGING_SETTINGS_LIST },
@@ -2750,6 +2752,7 @@ static int generic_action_ok(const char *path,
          }
          break;
       case ACTION_OK_LOAD_CONFIG_FILE:
+      case ACTION_OK_APPEND_CONFIG_FILE:
 #ifdef HAVE_CONFIGFILE
          {
             struct menu_state *menu_st      = menu_state_get_ptr();
@@ -2767,6 +2770,7 @@ static int generic_action_ok(const char *path,
              * the load on the next frame, before the menu is iterated. */
             strlcpy(menu_st->pending_config_path, action_path,
                   sizeof(menu_st->pending_config_path));
+            menu_st->pending_config_append = id == ACTION_OK_APPEND_CONFIG_FILE;
             menu_st->flags                 |= MENU_ST_FLAG_PENDING_CONFIG_REPLACE;
          }
 #endif
@@ -3089,6 +3093,7 @@ DEFAULT_ACTION_OK_SET(action_ok_set_path_video_font,  ACTION_OK_SET_PATH_VIDEO_F
 DEFAULT_ACTION_OK_SET(action_ok_set_path,             ACTION_OK_SET_PATH,              MSG_UNKNOWN)
 DEFAULT_ACTION_OK_SET(action_ok_load_core,            ACTION_OK_LOAD_CORE,             MSG_UNKNOWN)
 DEFAULT_ACTION_OK_SET(action_ok_config_load,          ACTION_OK_LOAD_CONFIG_FILE,      MSG_UNKNOWN)
+DEFAULT_ACTION_OK_SET(action_ok_config_append,        ACTION_OK_APPEND_CONFIG_FILE,    MSG_UNKNOWN)
 DEFAULT_ACTION_OK_SET(action_ok_subsystem_add,        ACTION_OK_SUBSYSTEM_ADD,         MSG_UNKNOWN)
 DEFAULT_ACTION_OK_SET(action_ok_cheat_file_load,      ACTION_OK_LOAD_CHEAT_FILE,       MENU_ENUM_LABEL_CORE_CHEAT_OPTIONS)
 DEFAULT_ACTION_OK_SET(action_ok_cheat_file_load_append,      ACTION_OK_LOAD_CHEAT_FILE_APPEND,       MENU_ENUM_LABEL_CORE_CHEAT_OPTIONS)
@@ -11279,6 +11284,11 @@ static int menu_cbs_init_bind_ok_compare_type(menu_file_list_cbs_t *cbs,
             BIND_ACTION_OK(cbs, action_ok_set_manual_content_scan_dat_file);
             break;
          case FILE_TYPE_CONFIG:
+            if (string_is_equal(menu_label, MENU_ENUM_LABEL_APPEND_CONFIG_STR))
+            {
+               BIND_ACTION_OK(cbs, action_ok_config_append);
+               break;
+            }
             if (string_is_equal(menu_label, MENU_ENUM_LABEL_OVERRIDE_FILE_LOAD_STR))
             {
                BIND_ACTION_OK(cbs, action_ok_override_file_load);
