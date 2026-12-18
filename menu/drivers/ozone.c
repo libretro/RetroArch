@@ -11322,7 +11322,7 @@ static enum menu_action ozone_parse_menu_entry_action(
       case MENU_ACTION_LEFT:
          ozone->flags &= ~OZONE_FLAG_CURSOR_MODE;
 
-         if (!ozone->show_sidebar)
+         if (!ozone->show_sidebar || menu_settings_search_active())
             break;
 
          if (ozone->flags & OZONE_FLAG_CURSOR_IN_SIDEBAR)
@@ -11361,6 +11361,9 @@ static enum menu_action ozone_parse_menu_entry_action(
          break;
       case MENU_ACTION_RIGHT:
          ozone->flags &= ~OZONE_FLAG_CURSOR_MODE;
+
+         if (menu_settings_search_active())
+            break;
 
          /* Without a sidebar, Right keeps its fast-scroll binding until
           * the final root entry, where another Right can reach More. */
@@ -11493,6 +11496,9 @@ static enum menu_action ozone_parse_menu_entry_action(
 
          if (ozone->flags & OZONE_FLAG_IS_STATE_SLOT)
             ozone->flags |= OZONE_FLAG_SKIP_THUMBNAIL_RESET;
+
+         if (menu_settings_search_active())
+            break;
 
          /* If this is a playlist, handle 'backing out'
           * of a search, if required */

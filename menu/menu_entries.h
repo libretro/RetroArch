@@ -109,6 +109,7 @@ typedef struct menu_search_terms
    /* The selection each term was entered at, restored when
     * that term is removed */
    size_t selection[MENU_SEARCH_FILTER_MAX_TERMS];
+   bool settings_scope;
    char terms[MENU_SEARCH_FILTER_MAX_TERMS][MENU_SEARCH_FILTER_MAX_LENGTH];
 } menu_search_terms_t;
 

@@ -877,6 +877,9 @@ void menu_contentless_cores_flush_runtime(void);
 
 /* Returns true if search filter is enabled
  * for the specified menu list */
+bool menu_settings_search_active(void);
+unsigned menu_settings_search_build(file_list_t *out, settings_t *settings,
+      const menu_search_terms_t *terms);
 bool menu_driver_search_filter_enabled(const char *label, unsigned type);
 
 /* Returns true if the menu may change the selected disc.

@@ -7570,6 +7570,9 @@ static enum menu_action xmb_parse_menu_entry_action(
          if (xmb->show_fullscreen_thumbnails && (xmb->is_quick_menu && !menu_is_running_quick_menu()))
             return MENU_ACTION_NOOP;
 
+         if (menu_settings_search_active())
+            break;
+
          /* Check whether left/right action will
           * trigger a tab switch event */
          if (xmb->depth == 1)

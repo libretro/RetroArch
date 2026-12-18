@@ -2315,6 +2315,59 @@ static void lane_media_statusbar_settings(void)
    settings->uints.media_player_statusbars = saved;
 }
 
+static void lane_settings_search(void)
+{
+   settings_t *settings = config_get_ptr();
+   menu_search_terms_t terms = {0};
+   file_list_t list = {0};
+   bool show_video = settings->bools.settings_show_video;
+   bool show_audio = settings->bools.settings_show_audio;
+   size_t i;
+   terms.size = 1;
+   settings->bools.settings_show_video = true;
+   settings->bools.settings_show_audio = true;
+   strcpy(terms.terms[0], "audio latency");
+   menu_settings_search_build(&list, settings, &terms);
+   {
+      size_t hits = 0;
+      for (i = 0; i < list.size; i++)
+      {
+         const menu_file_list_cbs_t *cbs = (const menu_file_list_cbs_t*)
+               list.list[i].actiondata;
+         if (cbs && cbs->enum_idx == MENU_ENUM_LABEL_AUDIO_LATENCY)
+            hits++;
+      }
+      CHECK(hits == 1,
+            "audio latency appears once across Output and Latency");
+   }
+   file_list_deinitialize(&list);
+   strcpy(terms.terms[0], "video_smooth");
+   menu_settings_search_build(&list, settings, &terms);
+   i = hdr_list_find(&list, MENU_ENUM_LABEL_VIDEO_SMOOTH);
+   CHECK(i < list.size, "find nested setting by config key");
+   if (i < list.size)
+   {
+      menu_file_list_cbs_t *cbs = (menu_file_list_cbs_t*)list.list[i].actiondata;
+      rarch_setting_t *s = menu_setting_find_enum(MENU_ENUM_LABEL_VIDEO_SMOOTH);
+      CHECK(cbs->setting == s && cbs->action_select, "search keeps setting callbacks");
+      if (s && s == cbs->setting)
+      {
+         bool before = *s->value.target.boolean;
+         menu_action_handle_setting(cbs->setting, 0, MENU_ACTION_OK, false);
+         CHECK(*s->value.target.boolean != before, "edit from search");
+         menu_action_handle_setting(cbs->setting, 0, MENU_ACTION_OK, false);
+      }
+   }
+   file_list_deinitialize(&list);
+   settings->bools.settings_show_video = false;
+   menu_settings_search_build(&list, settings, &terms);
+   CHECK(hdr_list_find(&list, MENU_ENUM_LABEL_NO_SETTINGS_FOUND) == 0,
+         "hidden Video category excluded");
+   file_list_deinitialize(&list);
+   settings->bools.settings_show_video = show_video;
+   settings->bools.settings_show_audio = show_audio;
+}
+
 int main(int argc, char *argv[])
 {
    char dir[512];
@@ -2380,6 +2433,9 @@ int main(int argc, char *argv[])
    retroarch_menu_running();
    CHECK(inits > 0, "fixture: the counting init never ran");
 
+   lane_settings_search();
+   if (argc > 1 && !strcmp(argv[1], "--settings-search"))
+      return failures ? 1 : 0;
    lane(MENU_ENUM_LABEL_VIDEO_SMOOTH, "video_smooth", false);
    lane(MENU_ENUM_LABEL_MENU_TEXTURE_MIPMAPPING,
          "menu_texture_mipmapping", true);

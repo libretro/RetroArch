@@ -13529,6 +13529,8 @@ static enum menu_action materialui_parse_menu_entry_action(
          break;
       case MENU_ACTION_LEFT:
       case MENU_ACTION_RIGHT:
+         if (menu_settings_search_active())
+            break;
          /* Navigate left/right
           * > If this is a top level menu *and* the navigation
           *   bar is shown, left/right is used to switch tabs */
@@ -13809,6 +13811,8 @@ static enum menu_action materialui_parse_menu_entry_action(
             break;
          }
 
+         if (menu_settings_search_active())
+            break;
          /* If user hides navigation bar via the settings
           * tab, pressing cancel (several times) will return
           * them to the top level settings menu - but since

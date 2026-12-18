@@ -19678,8 +19678,13 @@ static bool menu_displaylist_ctl_internal(
 #endif
          case DISPLAYLIST_OPTIONS_OVERRIDES:
             menu_entries_clear(info->list);
-            count = menu_displaylist_build_list(info->list,
-                  settings, type, false);
+            {
+               const menu_search_terms_t *terms = menu_entries_search_get_terms();
+               if (terms && terms->settings_scope)
+                  count = menu_settings_search_build(info->list, settings, terms);
+               else
+                  count = menu_displaylist_build_list(info->list, settings, type, false);
+            }
 
             if (count == 0)
             {

@@ -709,6 +709,8 @@ void menu_entry_get(menu_entry_t *entry, size_t stack_idx,
    }
 }
 
+static bool menu_settings_search_enabled(const char *label);
+
 static menu_search_terms_t *menu_entries_search_get_terms_internal(void)
 {
    struct menu_state *menu_st   = &menu_driver_state;
@@ -717,7 +719,15 @@ static menu_search_terms_t *menu_entries_search_get_terms_internal(void)
    {
       menu_file_list_cbs_t *cbs = NULL;
       if ((cbs = (menu_file_list_cbs_t*)list->list[list->size - 1].actiondata))
+      {
+         /* Root tabs reuse one stack entry. A Settings query must never
+          * become a playlist filter, or vice versa. */
+         if (list->size == 1 && cbs->search && cbs->search->size &&
+               cbs->search->settings_scope !=
+               menu_settings_search_enabled(list->list[0].label))
+            cbs->search->size = 0;
          return cbs->search;
+      }
    }
    return NULL;
 }
@@ -3915,12 +3925,15 @@ bool menu_driver_disk_index_selectable(void)
    return false;
 }
 
+#include "menu_settings_search.inc"
+
 bool menu_driver_search_filter_enabled(const char *label, unsigned type)
 {
    bool filter_enabled = false;
 
    /* > Check for playlists */
-   filter_enabled =    (type == MENU_SETTING_HORIZONTAL_MENU)
+   filter_enabled =    menu_settings_search_enabled(label)
+                    || (type == MENU_SETTING_HORIZONTAL_MENU)
                     || (type == MENU_HISTORY_TAB)
                     || (type == MENU_FAVORITES_TAB)
                     || (type == MENU_IMAGES_TAB)
@@ -4494,7 +4507,7 @@ void menu_display_common_image_upload(void *data, void *user_data, unsigned type
 }
 
 static bool menu_entries_search_push(const char *search_term,
-      size_t selection)
+      size_t selection, bool settings_scope)
 {
    size_t i;
    char *slot;
@@ -4522,6 +4535,7 @@ static bool menu_entries_search_push(const char *search_term,
       }
    }
 
+   search->settings_scope = settings_scope;
    search->selection[search->size] = selection;
    search->size++;
 
@@ -4731,11 +4745,12 @@ static void menu_input_search_cb(void *userdata, const char *str)
    /* Do not apply search filter if string
     * consists of a single Latin alphabet
     * character */
-   if ( ((str[1] != '\0') || (!ISALPHA(str[0])))
+   if ( ((str[1] != '\0') || (!ISALPHA(str[0])) || menu_settings_search_enabled(label))
        && menu_driver_search_filter_enabled(label, type))
    {
       /* Add search term */
-      if (menu_entries_search_push(str, menu_st->selection_ptr))
+      if (menu_entries_search_push(str, menu_st->selection_ptr,
+               menu_settings_search_enabled(label)))
       {
          /* Reset navigation pointer */
          menu_st->selection_ptr     = 0;
@@ -5284,6 +5299,10 @@ static bool menu_entries_append_internal(
 
    if (!list || !label)
       return false;
+
+   if (list == &settings_scan)
+      return enum_idx != MSG_UNKNOWN &&
+            file_list_append(list, path, label, type, 0, (size_t)enum_idx);
 
    if (!(cbs = menu_cbs_alloc()))
       return false;
