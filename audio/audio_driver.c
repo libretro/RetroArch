@@ -4698,15 +4698,15 @@ static const float *audio_stage_upmix_f32_s16(audio_driver_state_t *audio_st,
    return wide;
 }
 
-/* Complete 5.1 can feed the delay lines directly from the two input
- * streams. Other layouts have already been mapped into virt_buf. */
+/* Stereo and complete 5.1 feed the delay lines directly. A NULL input
+ * selects the virtual frames already mapped into virt_buf. */
 static void audio_driver_render_ears(audio_driver_state_t *st, float *out,
       size_t first, size_t n, const audio_stage_upmix_src_t *u)
 {
    audio_binaural_t *b = &st->binaural;
    size_t f;
    float bass = st->upmix.lfe_state;
-   if (!u->merge)
+   if (!u->in)
    {
       audio_binaural_process(b, out, st->virt_buf + first * 6, n);
       return;
@@ -4715,16 +4715,27 @@ static void audio_driver_render_ears(audio_driver_state_t *st, float *out,
    {
       unsigned k, at = b->at;
       size_t front = (first + f) * 2;
-      size_t extra = (first + f) * 4;
+      float center;
       for (k = 0; k < 2; k++)
          b->delay[k][at] = u->floating ? ((const float*)u->in)[front + k]
                : ((const int16_t*)u->in)[front + k] * (1.0f / 32768.0f);
-      for (k = 0; k < 4; k++)
-         b->delay[k + 2][at] = st->extra.res_int16
-               ? st->extra.read_i[extra + k] * (1.0f / 32768.0f)
-               : st->extra.read_f[extra + k];
-      /* Keep the synthesized LFE ready for a return to stereo input. */
-      bass += st->upmix.lfe_coeff * ((b->delay[0][at] + b->delay[1][at]) * 0.5f - bass);
+      center = (b->delay[0][at] + b->delay[1][at]) * UPMIX_CENTRE_GAIN;
+      bass += st->upmix.lfe_coeff * (center - bass);
+      if (u->merge)
+      {
+         size_t extra = (first + f) * 4;
+         for (k = 0; k < 4; k++)
+            b->delay[k + 2][at] = st->extra.res_int16
+                  ? st->extra.read_i[extra + k] * (1.0f / 32768.0f)
+                  : st->extra.read_f[extra + k];
+      }
+      else
+      {
+         b->delay[2][at] = center;
+         b->delay[3][at] = bass;
+         b->delay[4][at] = b->delay[0][at] * UPMIX_REAR_GAIN;
+         b->delay[5][at] = b->delay[1][at] * UPMIX_REAR_GAIN;
+      }
       audio_binaural_render_frame(b, out + 2 * f);
    }
    st->upmix.lfe_state = bass;
@@ -4764,11 +4775,11 @@ static ssize_t audio_driver_write_frames(audio_driver_state_t *audio_st,
       u.merge = audio_st->extra.out_frames >= frames && audio_st->extra.channels;
       if (u.merge)
          audio_st->extra.out_frames = 0;
-      if (!u.merge || !audio_driver_has_full_layout(audio_st, AUDIO_LAYOUT_5POINT1, 6))
+      if (u.merge && !audio_driver_has_full_layout(audio_st, AUDIO_LAYOUT_5POINT1, 6))
       {
          audio_driver_render_surround_f32(audio_st, audio_st->virt_buf, 0, frames,
                &u, AUDIO_LAYOUT_5POINT1, 6);
-         u.merge = false;
+         u.in = NULL;
       }
       /* the ears rendered where the driver lends, as many spans as it
        * takes */

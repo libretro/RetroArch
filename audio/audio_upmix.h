@@ -137,6 +137,9 @@ void audio_layout_permute(void *out, const void *in, size_t frames,
  * what leaves this stage is never read as the other. This is the
  * plain matrix, not a decoder of a surround-encoded mix; it makes
  * every stereo core fill the room and is deliberately mild. */
+#define UPMIX_CENTRE_GAIN 0.5f        /* -6 dB on the sum */
+#define UPMIX_REAR_GAIN   0.70710678f /* -3 dB */
+
 typedef struct audio_upmix
 {
    uint32_t layout;     /* the mask; AUDIO_LAYOUT_STEREO passes through */

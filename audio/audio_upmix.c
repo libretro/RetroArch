@@ -32,8 +32,6 @@
 #include "audio_sample_convert.h"
 
 #define UPMIX_LFE_HZ      120.0
-#define UPMIX_CENTRE_GAIN 0.5f        /* -6 dB on the sum */
-#define UPMIX_REAR_GAIN   0.70710678f /* -3 dB */
 
 unsigned audio_layout_channels(uint32_t layout)
 {

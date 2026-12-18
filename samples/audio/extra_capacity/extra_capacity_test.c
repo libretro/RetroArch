@@ -1224,12 +1224,16 @@ static void check_virtual_surround_input(void)
    CHECK(audio_binaural_init(&st.binaural, AUDIO_LAYOUT_5POINT1, 48000));
    direct.extra.read_i = pcm;
    direct.extra.read_f = src;
-   direct.virt_buf = actual;
    reference = st.upmix;
-   for (mode = 0; mode < 41; mode++)
+   for (mode = 0; mode < 88; mode++)
    {
       float ears[4], split[4];
-      u.merge = mode < 40;
+      u.merge = mode < 40 || mode >= 80;
+      if (mode == 84)
+      {
+         st.extra.channels = 2;
+         st.extra.positions = AUDIO_LAYOUT_QUAD & ~AUDIO_LAYOUT_STEREO;
+      }
       u.floating = (mode & 1) != 0;
       u.in = u.floating ? (const void*)src : (const void*)pcm;
       st.extra.res_int16 = (mode & 2) != 0;
@@ -1243,8 +1247,15 @@ static void check_virtual_surround_input(void)
       CHECK(!memcmp(actual, expected, sizeof(actual)));
       CHECK(st.upmix.lfe_state == reference.lfe_state);
       direct.extra.res_int16 = st.extra.res_int16;
-      if (!u.merge)
+      if (mode >= 84)
+      {
+         /* Quad needs the virtual center and LFE before rendering. */
+         direct.extra.channels = st.extra.channels;
+         direct.extra.positions = st.extra.positions;
+         direct.virt_buf = actual;
          audio_driver_render_surround_f32(&direct, actual, 0, 2, &u, AUDIO_LAYOUT_5POINT1, 6);
+         u.in = NULL;
+      }
       audio_binaural_process(&st.binaural, ears, expected, 2);
       audio_stage_binaural_f32(&direct, split, 0, 1, &u);
       audio_stage_binaural_f32(&direct, split + 2, 1, 1, &u);
