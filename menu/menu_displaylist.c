@@ -21422,81 +21422,139 @@ static bool menu_displaylist_ctl_internal(
                            }
                            break;
                         case ST_INT:
+                        case ST_UINT:
                            {
-                              int32_t i;
-                              int32_t i_min;
-                              int32_t i_max;
-                              int32_t i_step;
+                              bool is_uint       = setting->type == ST_UINT;
+                              bool has_repr      = setting->actions->repr != NULL;
+                              bool keyboard      = is_uint && menu_displaylist_keyboard_index(setting);
+                              unsigned orig_uint = 0;
+                              int32_t orig_value;
+                              unsigned setting_type;
                               char val_d[16];
                               const char *val_d_row;
-                              int32_t orig_value     = setting_int_get(setting);
-                              unsigned setting_type  = special
-                                    ? MENU_SETTING_DROPDOWN_SETTING_INT_ITEM_SPECIAL
-                                    : MENU_SETTING_DROPDOWN_SETTING_INT_ITEM;
-                              float step             = setting->step;
-                              float  min             = (setting->flags & SD_FLAG_ENFORCE_MINRANGE) ? setting->min : 0.00f;
-                              float  max             = (setting->flags & SD_FLAG_ENFORCE_MAXRANGE) ? setting->max : (special ? 9999.00f : 99999.00f);
+                              int64_t i;
+                              int32_t i_min  = (setting->flags & SD_FLAG_ENFORCE_MINRANGE)
+                                    ? (int32_t)setting->min : 0;
+                              int32_t i_max  = (setting->flags & SD_FLAG_ENFORCE_MAXRANGE)
+                                    ? (int32_t)setting->max : (special || is_uint ? 9999 : 99999);
+                              int32_t i_step = (int32_t)setting->step;
+
+                              if (i_step < 1)
+                                 i_step = 1;
+
+                              if (is_uint)
+                              {
+                                 orig_uint    = setting_uint_get(setting);
+                                 orig_value   = (int32_t)orig_uint;
+                                 setting_type = special
+                                       ? MENU_SETTING_DROPDOWN_SETTING_UINT_ITEM_SPECIAL
+                                       : MENU_SETTING_DROPDOWN_SETTING_UINT_ITEM;
+                              }
+                              else
+                              {
+                                 orig_value   = setting_int_get(setting);
+                                 setting_type = special
+                                       ? MENU_SETTING_DROPDOWN_SETTING_INT_ITEM_SPECIAL
+                                       : MENU_SETTING_DROPDOWN_SETTING_INT_ITEM;
+                                 menu_displaylist_state_slot_dates_prime(setting, i_max);
+                              }
 
                               val_d_row = menu_displaylist_lend_int(
                                     val_d + sizeof(val_d), setting->enum_idx);
 
-                              /* Integer settings iterate with an integer counter: a float
-                               * accumulator is exact only while the range and step are
-                               * representable, and would silently drop the final entry or
-                               * emit duplicates once they are not. */
-                              i_min                  = (int32_t)min;
-                              i_max                  = (int32_t)max;
-                              i_step                 = (int32_t)step;
-                              if (i_step < 1)
-                                 i_step              = 1;
-
-                              menu_displaylist_state_slot_dates_prime(
-                                    setting, i_max);
-
-                              if (setting->actions->repr)
+                              /* Integer steps stay exact beyond float precision. The wider
+                               * counter also accommodates the final step past INT32_MAX. */
+                              for (i = i_min; i <= i_max; i += i_step)
                               {
-                                 for (i = i_min; i <= i_max; i += i_step)
+                                 int val = (int)i;
+                                 char val_s[NAME_MAX_LENGTH];
+                                 const char *label;
+
+                                 if (!has_repr)
+                                    label = menu_displaylist_lend_int(val_s + sizeof(val_s), val);
+                                 else
                                  {
-                                    char val_s[NAME_MAX_LENGTH];
-                                    int val = i;
-                                    char *row = menu_displaylist_lend_room(&menu_displaylist_setting_lend, val_s, sizeof(val_s));
-                                    setting_int_set(setting, val);
-                                    setting->actions->repr(setting,
-                                          row, sizeof(val_s));
-                                    menu_displaylist_lend_commit(&menu_displaylist_setting_lend, row, strlen(row));
-                                    if (menu_entries_append(info->list,
-                                             row,
-                                             val_d_row,
-                                             MENU_ENUM_LABEL_NO_ITEMS,
-                                             setting_type, val, 0, NULL))
+                                    char *row = menu_displaylist_lend_room(
+                                          &menu_displaylist_setting_lend, val_s, sizeof(val_s));
+                                    if (is_uint)
                                     {
-                                       if (val == orig_value)
-                                          checked = count;
-                                       count++;
+                                       if (setting->enum_idx == MENU_ENUM_LABEL_VIDEO_HW_DECODE
+                                             && !video_driver_hw_decode_offered((unsigned)val))
+                                          continue;
+                                       if (     !special
+                                             && setting->enum_idx == MENU_ENUM_LABEL_STREAMING_MODE
+                                             && !recording_driver_streaming_mode_supported(
+                                                settings->arrays.record_driver, (unsigned)val))
+                                          continue;
+                                       /* Size and Opacity: Default, then 10 %
+                                        * and up */
+                                       if (     setting->enum_idx >= MENU_ENUM_LABEL_VIDEO_SCREEN_SIZE
+                                             && setting->enum_idx <= MENU_ENUM_LABEL_VIDEO_SCREEN_OPACITY_LAST
+                                             && val > 0 && val < 10)
+                                          continue;
+                                       /* Mouse Index: the mice there are,
+                                        * and the one chosen now whatever
+                                        * it is */
+                                       if (     setting->enum_idx >= MENU_ENUM_LABEL_INPUT_MOUSE_INDEX
+                                             && setting->enum_idx <= MENU_ENUM_LABEL_INPUT_MOUSE_INDEX_LAST
+                                             && val != orig_value
+                                             && !input_config_mouse_offered((unsigned)val))
+                                          continue;
+#ifdef HAVE_VIDEO_WINDOWS
+                                       /* Menu Follows: the screens listed,
+                                        * Separate, and the one chosen now */
+                                       if (     !special
+                                             && setting->enum_idx == MENU_ENUM_LABEL_VIDEO_MENU_FOLLOWS
+                                             && val != orig_value
+                                             && !menu_setting_video_menu_follows_offered((unsigned)val))
+                                          continue;
+#endif
+#ifdef HAVE_OPENXR
+                                       /* Touch Button: the buttons the
+                                        * controllers have, and the one
+                                        * chosen now whatever it is */
+                                       if (     !special
+                                             && setting->enum_idx == MENU_ENUM_LABEL_VIDEO_OPENXR_TOUCH_BUTTON
+                                             && val != orig_value
+                                             && !input_openxr_touch_offered((unsigned)val))
+                                          continue;
+#endif
+                                       /* Keyboard Index: "All" and the
+                                        * keyboards there are */
+                                       if (keyboard && val != orig_value)
+                                       {
+                                          if (val > 0 && !input_config_get_keyboard_display_name(val - 1))
+                                             continue;
+                                          menu_setting_keyboard_index_name(val, row, sizeof(val_s));
+                                       }
+                                       setting_uint_set(setting, val);
                                     }
+                                    else
+                                       setting_int_set(setting, val);
+
+                                    if (!keyboard || val == orig_value)
+                                       setting->actions->repr(setting, row, sizeof(val_s));
+                                    menu_displaylist_lend_commit(&menu_displaylist_setting_lend,
+                                          row, strlen(row));
+                                    label = row;
                                  }
 
-                                 setting_int_set(setting, orig_value);
+                                 if (menu_entries_append(info->list, label, val_d_row,
+                                          MENU_ENUM_LABEL_NO_ITEMS, setting_type, val,
+                                          is_uint && !special ? val : 0, NULL))
+                                 {
+                                    if (val == orig_value)
+                                       checked = count;
+                                    count++;
+                                 }
                               }
-                              else
+
+                              if (has_repr)
                               {
-                                 for (i = i_min; i <= i_max; i += i_step)
-                                 {
-                                    char val_s[16];
-                                    int val = i;
-                                    const char *row = menu_displaylist_lend_int(
-                                          val_s + sizeof(val_s), val);
-                                    if (menu_entries_append(info->list,
-                                             row,
-                                             val_d_row,
-                                             MENU_ENUM_LABEL_NO_ITEMS,
-                                             setting_type, val, 0, NULL))
-                                    {
-                                       if (val == orig_value)
-                                          checked = count;
-                                       count++;
-                                    }
-                                 }
+                                 if (is_uint)
+                                    setting_uint_set(setting, orig_uint);
+                                 else
+                                    setting_int_set(setting, orig_value);
                               }
                            }
                            break;
@@ -21553,136 +21611,6 @@ static bool menu_displaylist_ctl_internal(
 
                               if (has_repr)
                                  *setting->value.target.fraction = orig_value;
-                           }
-                           break;
-                        case ST_UINT:
-                           {
-                              int32_t i;
-                              int32_t i_min;
-                              int32_t i_max;
-                              int32_t i_step;
-                              char val_d[16];
-                              const char *val_d_row;
-                              unsigned orig_value    = setting_uint_get(setting);
-                              unsigned setting_type  = special
-                                    ? MENU_SETTING_DROPDOWN_SETTING_UINT_ITEM_SPECIAL
-                                    : MENU_SETTING_DROPDOWN_SETTING_UINT_ITEM;
-                              float step             = setting->step;
-                              float min              = (setting->flags & SD_FLAG_ENFORCE_MINRANGE) ? setting->min : 0.00f;
-                              float max              = (setting->flags & SD_FLAG_ENFORCE_MAXRANGE) ? setting->max : 9999.00f;
-
-                              val_d_row = menu_displaylist_lend_int(
-                                    val_d + sizeof(val_d), setting->enum_idx);
-
-                              /* Integer settings iterate with an integer counter: a float
-                               * accumulator is exact only while the range and step are
-                               * representable, and would silently drop the final entry or
-                               * emit duplicates once they are not. */
-                              i_min                  = (int32_t)min;
-                              i_max                  = (int32_t)max;
-                              i_step                 = (int32_t)step;
-                              if (i_step < 1)
-                                 i_step              = 1;
-
-                              if (setting->actions->repr)
-                              {
-                                 for (i = i_min; i <= i_max; i += i_step)
-                                 {
-                                    char val_s[NAME_MAX_LENGTH];
-                                    int val = i;
-                                    char *row = menu_displaylist_lend_room(&menu_displaylist_setting_lend, val_s, sizeof(val_s));
-                                    if (setting->enum_idx == MENU_ENUM_LABEL_VIDEO_HW_DECODE
-                                          && !video_driver_hw_decode_offered((unsigned)val))
-                                       continue;
-                                    if (     !special
-                                          && setting->enum_idx == MENU_ENUM_LABEL_STREAMING_MODE
-                                          && !recording_driver_streaming_mode_supported(
-                                             settings->arrays.record_driver, (unsigned)val))
-                                       continue;
-                                    /* Size and Opacity: Default, then 10 %
-                                     * and up */
-                                    if (     setting->enum_idx >= MENU_ENUM_LABEL_VIDEO_SCREEN_SIZE
-                                          && setting->enum_idx <= MENU_ENUM_LABEL_VIDEO_SCREEN_OPACITY_LAST
-                                          && val > 0 && val < 10)
-                                       continue;
-                                    /* Mouse Index: the mice there are,
-                                     * and the one chosen now whatever
-                                     * it is */
-                                    if (     setting->enum_idx >= MENU_ENUM_LABEL_INPUT_MOUSE_INDEX
-                                          && setting->enum_idx <= MENU_ENUM_LABEL_INPUT_MOUSE_INDEX_LAST
-                                          && val != (int)orig_value
-                                          && !input_config_mouse_offered((unsigned)val))
-                                       continue;
-#ifdef HAVE_VIDEO_WINDOWS
-                                    /* Menu Follows: the screens listed,
-                                     * Separate, and the one chosen now */
-                                    if (     !special
-                                          && setting->enum_idx == MENU_ENUM_LABEL_VIDEO_MENU_FOLLOWS
-                                          && val != (int)orig_value
-                                          && !menu_setting_video_menu_follows_offered((unsigned)val))
-                                       continue;
-#endif
-#ifdef HAVE_OPENXR
-                                    /* Touch Button: the buttons the
-                                     * controllers have, and the one
-                                     * chosen now whatever it is */
-                                    if (     !special
-                                          && setting->enum_idx == MENU_ENUM_LABEL_VIDEO_OPENXR_TOUCH_BUTTON
-                                          && val != (int)orig_value
-                                          && !input_openxr_touch_offered((unsigned)val))
-                                       continue;
-#endif
-                                    /* Keyboard Index: "All" and the
-                                     * keyboards there are */
-                                    if (menu_displaylist_keyboard_index(setting))
-                                    {
-                                       if (     val > 0 && val != (int)orig_value
-                                             && !input_config_get_keyboard_display_name(val - 1))
-                                          continue;
-                                       if (val != (int)orig_value)
-                                          menu_setting_keyboard_index_name(val,
-                                                row, sizeof(val_s));
-                                    }
-                                    setting_uint_set(setting, val);
-                                    if (     val == (int)orig_value
-                                          || !menu_displaylist_keyboard_index(setting))
-                                       setting->actions->repr(setting,
-                                             row, sizeof(val_s));
-                                    menu_displaylist_lend_commit(&menu_displaylist_setting_lend, row, strlen(row));
-                                    if (menu_entries_append(info->list,
-                                             row,
-                                             val_d_row,
-                                             MENU_ENUM_LABEL_NO_ITEMS,
-                                             setting_type, val, special ? 0 : val, NULL))
-                                    {
-                                       if (val == (int)orig_value)
-                                          checked = count;
-                                       count++;
-                                    }
-                                 }
-
-                                 setting_uint_set(setting, orig_value);
-                              }
-                              else
-                              {
-                                 for (i = i_min; i <= i_max; i += i_step)
-                                 {
-                                    char val_s[16];
-                                    int val = i;
-                                    const char *row = menu_displaylist_lend_int(
-                                          val_s + sizeof(val_s), val);
-                                    if (menu_entries_append(info->list,
-                                             row,
-                                             val_d_row,
-                                             MENU_ENUM_LABEL_NO_ITEMS,
-                                             setting_type, val, special ? 0 : val, NULL))
-                                    {
-                                       if (val == (int)orig_value)
-                                          checked = count;
-                                       count++;
-                                    }
-                                 }
-                              }
                            }
                            break;
                         default:
