@@ -4142,10 +4142,25 @@ static void audio_driver_extra_merge_layout_f32(audio_driver_state_t *audio_st,
          || audio_driver_copy_51_to_71(dev, audio_st->extra.read_f,
             first, frames, sizeof(float), ch, och, pos, dev_layout)))
       return;
-   if (!audio_st->extra.res_int16 && audio_driver_is_71_to_51(ch, och, pos, dev_layout))
+   if (audio_driver_is_71_to_51(ch, och, pos, dev_layout))
    {
       unsigned keep = dev_layout == AUDIO_LAYOUT_5POINT1 ? 2 : 4;
       unsigned fold = 6 - keep;
+      if (audio_st->extra.res_int16)
+      {
+         const float scale = 1.0f / 32768.0f;
+         for (f = 0; f < frames; f++, dev += 6)
+         {
+            const int16_t *e = audio_st->extra.read_i + (first + f) * 6;
+            dev[0] += (e[fold] * scale) * 0.70710678f;
+            dev[1] += (e[fold + 1] * scale) * 0.70710678f;
+            dev[2] = e[0] * scale;
+            dev[3] = e[1] * scale;
+            dev[4] = e[keep] * scale;
+            dev[5] = e[keep + 1] * scale;
+         }
+         return;
+      }
       for (f = 0; f < frames; f++, dev += 6)
       {
          const float *e = audio_st->extra.read_f + (first + f) * 6;

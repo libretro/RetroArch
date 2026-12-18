@@ -1058,6 +1058,15 @@ static void check_71_to_51_merge(void)
       CHECK(out_f[2] == input_f[0] && out_f[3] == input_f[1]);
       CHECK(out[4] == input[keep] && out[5] == input[keep + 1]);
       CHECK(out_f[4] == input_f[keep] && out_f[5] == input_f[keep + 1]);
+      st.extra.res_int16 = true;
+      out_f[0] = .125f;
+      out_f[1] = -.125f;
+      audio_driver_extra_merge_f32(&st, out_f, 0, 1);
+      CHECK(out_f[0] == .125f + (input[fold] / 32768.0f) * .70710678f);
+      CHECK(out_f[1] == -out_f[0]);
+      CHECK(out_f[2] == input[0] / 32768.0f && out_f[3] == input[1] / 32768.0f);
+      CHECK(out_f[4] == input[keep] / 32768.0f && out_f[5] == input[keep + 1] / 32768.0f);
+      st.extra.res_int16 = false;
    }
 }
 
