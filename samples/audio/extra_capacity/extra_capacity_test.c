@@ -1618,6 +1618,23 @@ static void check_narrow_surround(void)
 }
 #endif
 
+static void check_pcm_fronts(void)
+{
+   int16_t src[8 * 17 + 1], dst[2 * 17 + 2];
+   unsigned i, ch, n;
+   for (i = 0; i < 8 * 17 + 1; i++)
+      src[i] = (int16_t)(i * 997 - 32768);
+   for (ch = 3; ch <= 8; ch++)
+      for (n = 0; n <= 17; n++)
+      {
+         dst[0] = dst[2 * n + 1] = -1;
+         audio_gather_fronts_s16(dst + 1, src + 1, ch, n);
+         CHECK(dst[0] == -1 && dst[2 * n + 1] == -1);
+         for (i = 0; i < n; i++)
+            CHECK(!memcmp(dst + 1 + 2 * i, src + 1 + ch * i, 2 * sizeof(*src)));
+      }
+}
+
 static void check_float_gather(void)
 {
    float source[8 * 259], output[2 * 259 + 1];
@@ -1639,6 +1656,7 @@ static void check_float_gather(void)
 
 int main(void)
 {
+   check_pcm_fronts();
    check_float_gather();
 #ifdef __SSE2__
    check_narrow_quad();

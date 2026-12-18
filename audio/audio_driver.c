@@ -1849,12 +1849,14 @@ static INLINE bool audio_driver_has_full_layout(const audio_driver_state_t *st,
 
 #ifdef __SSE2__
 /* Each 32-bit lane is a stereo pair. Load four complete core frames
- * and keep their rear pairs in frame order. */
-static INLINE __m128i audio_quad_rear_pairs(const int16_t *frames)
+ * and keep their front or rear pairs in frame order. */
+static INLINE __m128i audio_quad_pairs(const int16_t *frames, bool rear)
 {
    __m128 a = _mm_castsi128_ps(_mm_loadu_si128((const __m128i*)frames));
    __m128 b = _mm_castsi128_ps(_mm_loadu_si128((const __m128i*)(frames + 8)));
-   return _mm_castps_si128(_mm_shuffle_ps(a, b, _MM_SHUFFLE(3, 1, 3, 1)));
+   if (rear)
+      return _mm_castps_si128(_mm_shuffle_ps(a, b, _MM_SHUFFLE(3, 1, 3, 1)));
+   return _mm_castps_si128(_mm_shuffle_ps(a, b, _MM_SHUFFLE(2, 0, 2, 0)));
 }
 #endif
 
@@ -2001,7 +2003,7 @@ static void audio_driver_extra_resample(audio_driver_state_t *audio_st,
 #ifdef __SSE2__
             for (; f + 3 < input_frames; f += 4)
                _mm_storeu_si128((__m128i*)(audio_st->extra.in_i + 2 * f),
-                     audio_quad_rear_pairs(input_i - 2 + 4 * f));
+                     audio_quad_pairs(input_i - 2 + 4 * f, true));
 #endif
             for (; f < input_frames; f++)
                memcpy(audio_st->extra.in_i + 2 * f, input_i + 4 * f, 2 * sizeof(int16_t));
@@ -2026,7 +2028,7 @@ static void audio_driver_extra_resample(audio_driver_state_t *audio_st,
              * shifts it by 16 bits, so normalize by 2^31. */
             for (; f + 3 < input_frames; f += 4)
             {
-               __m128i rear = audio_quad_rear_pairs(input_i - 2 + 4 * f);
+               __m128i rear = audio_quad_pairs(input_i - 2 + 4 * f, true);
                __m128i lo = _mm_unpacklo_epi16(_mm_setzero_si128(), rear);
                __m128i hi = _mm_unpackhi_epi16(_mm_setzero_si128(), rear);
                __m128 gain = _mm_set1_ps(1.0f / 2147483648.0f);
@@ -12219,11 +12221,32 @@ static bool audio_driver_multi_split_f32(audio_driver_state_t *audio_st,
    return true;
 }
 
+static INLINE void audio_gather_fronts_s16(int16_t *fronts,
+      const int16_t *data, unsigned channels, size_t frames)
+{
+   size_t f;
+#ifdef __SSE2__
+   if (channels == 4)
+   {
+      for (f = 0; f + 3 < frames; f += 4)
+         _mm_storeu_si128((__m128i*)(fronts + 2 * f),
+               audio_quad_pairs(data + 4 * f, false));
+      for (; f < frames; f++)
+         memcpy(fronts + 2 * f, data + 4 * f, 2 * sizeof(*fronts));
+      return;
+   }
+#endif
+   for (f = 0; f < frames; f++)
+   {
+      fronts[2 * f]     = data[f * channels];
+      fronts[2 * f + 1] = data[f * channels + 1];
+   }
+}
+
 static bool audio_driver_multi_split_s16(audio_driver_state_t *audio_st,
       const int16_t *data, size_t frames, unsigned channels, unsigned layout)
 {
    unsigned ch = channels - 2;
-   size_t f;
    bool int16_path = audio_driver_mixer_use_s16(false);
    int16_t *fronts;
    if (!audio_driver_multi_fold_room(audio_st, frames, sizeof(int16_t)))
@@ -12231,11 +12254,7 @@ static bool audio_driver_multi_split_s16(audio_driver_state_t *audio_st,
    if (!audio_driver_extra_prepare(audio_st, ch, layout & ~AUDIO_LAYOUT_STEREO, frames, false, int16_path))
       return false;
    fronts = (int16_t*)audio_st->multi_fold;
-   for (f = 0; f < frames; f++)
-   {
-      fronts[2 * f]     = data[f * channels];
-      fronts[2 * f + 1] = data[f * channels + 1];
-   }
+   audio_gather_fronts_s16(fronts, data, channels, frames);
    audio_st->extra.pending = true;
    return true;
 }
