@@ -78,6 +78,7 @@ struct mouse
    bool    left, right, wheel_up, wheel_down;
    int16_t touch_x, touch_y;
    bool    touch, second;
+   uint16_t buttons;
 };
 
 static struct mouse held;     /* what the "user" is doing */
@@ -105,6 +106,13 @@ static int16_t scripted_input_state(
 
    if (port != 0)
       return 0;
+
+   if (device == RETRO_DEVICE_JOYPAD)
+   {
+      if (id == RETRO_DEVICE_ID_JOYPAD_MASK)
+         return (int16_t)latched.buttons;
+      return id < 16 && (latched.buttons & (1u << id));
+   }
 
    if ((device == RETRO_DEVICE_POINTER || device == RARCH_DEVICE_POINTER_SCREEN)
          && idx == 0)
@@ -937,6 +945,14 @@ static void lift_touch(void)
    frames(2);
 }
 
+static void tiles_pad(unsigned button)
+{
+   held.buttons = 1u << button;
+   frames(2);
+   held.buttons = 0;
+   frames(2);
+}
+
 static void tiles_resize(unsigned dims)
 {
    tiles_dims = dims;
@@ -979,9 +995,45 @@ static void lane_tiles(const char *driver, const char *fixture)
    CHECK(menu_tiles_grid_active() && entries()->size == 65,
          "%s did not open the fixture in Tiles", driver);
 
-   /* A slow drag can be shorter than half a tall portrait cell. */
    tiles_resize(VIDEO_SCALE_PACK(720, 960));
    frames(3);
+   /* From Back, wrap left through View to Sort. Up from the first
+    * sort option reaches density. Cancel returns to the same tile. */
+   {
+      unsigned ok = settings->bools.input_menu_swap_ok_cancel_buttons
+            ? RETRO_DEVICE_ID_JOYPAD_B : RETRO_DEVICE_ID_JOYPAD_A;
+      unsigned cancel = ok == RETRO_DEVICE_ID_JOYPAD_A
+            ? RETRO_DEVICE_ID_JOYPAD_B : RETRO_DEVICE_ID_JOYPAD_A;
+      unsigned density = settings->uints.menu_file_browser_tile_density;
+      tiles_pad(RETRO_DEVICE_ID_JOYPAD_UP);
+      tiles_pad(cancel);
+      CHECK(stack_depth() == depth, "Cancel on the header left the folder");
+      tiles_pad(RETRO_DEVICE_ID_JOYPAD_UP);
+      tiles_pad(RETRO_DEVICE_ID_JOYPAD_LEFT);
+      tiles_pad(RETRO_DEVICE_ID_JOYPAD_LEFT);
+      tiles_pad(ok);
+      tiles_pad(RETRO_DEVICE_ID_JOYPAD_UP);
+      tiles_pad(RETRO_DEVICE_ID_JOYPAD_RIGHT);
+      CHECK(settings->uints.menu_file_browser_tile_density != density,
+            "gamepad could not reach tile density");
+      tiles_pad(RETRO_DEVICE_ID_JOYPAD_LEFT);
+      tiles_pad(cancel);
+      CHECK(settings->uints.menu_file_browser_tile_density == density &&
+            stack_depth() == depth && !st->selection_ptr, "Sort lost the selected tile");
+   }
+
+   /* A second tap on the active sort option must not enter the
+    * folder revealed by the first tap. */
+   touch_at(22700, -30400);
+   lift_touch();
+   for (i = 0; i < 2; i++)
+   {
+      touch_at(13650, -19800);
+      lift_touch();
+   }
+   CHECK(stack_depth() == depth && !st->selection_ptr, "repeat on Sort opened a folder");
+
+   /* A slow drag can be shorter than half a tall portrait cell. */
    touch_at(-11000, 19000);
    for (i = 1; i <= 18; i++)
       touch_at(-11000, 19000 - (int)i * 520);
