@@ -298,9 +298,6 @@ void win32_menubar_rebuild(void);
    if (SETTINGS_LIST_APPEND(a, b)) \
       config_hex(a, b, c, d, e, f, g, h, i, j, k, l)
 
-#define CONFIG_BIND_ALT(a, b, d, e, f, g, h, i, j) \
-   config_bind_alt(a, b, d, e, f, g, h, i, j)
-
 #define CONFIG_BIND(a, b, c, d, e, f, g, h, i, j, k, l) \
    if (SETTINGS_LIST_APPEND(a, b)) \
       config_bind(a, b, c, d, e, f, g, h, i, j, k, l)
@@ -3017,7 +3014,7 @@ static void config_string_options(
       SETTINGS_DATA_LIST_CURRENT_ADD_FREE_FLAGS(list, list_info, SD_FREE_FLAG_VALUES);
 }
 
-static void config_bind_alt(
+static VIDEO_NOINLINE void config_bind_alt(
       rarch_setting_t **list,
       rarch_setting_info_t *list_info,
       uint32_t player_offset,
@@ -3025,15 +3022,14 @@ static void config_bind_alt(
       const struct retro_keybind_def *default_value,
       rarch_setting_group_info_t *group_info,
       rarch_setting_group_info_t *subgroup_info,
-      const char *parent_group)
+      const char *parent_group, bool copy_labels)
 {
-   struct setting_labels labels;
-   /* Capacity check lives here now instead of inlined at every
-    * call site - the wrappers below are plain calls. */
+   struct setting_labels labels = { name, SHORT, 0 };
    if (!SETTINGS_LIST_APPEND(list, list_info))
       return;
 
-   labels = setting_copy_labels(name, SHORT);
+   if (copy_labels)
+      labels = setting_copy_labels(name, SHORT);
    (*list)[list_info->index++] = setting_bind_setting(
          labels.name, labels.description,
          player_offset,
@@ -15367,7 +15363,7 @@ static bool setting_append_list_input_player_options(
                input_config_bind_map_get_base(i),
                sizeof(name) - _len);
 
-         CONFIG_BIND_ALT(
+         config_bind_alt(
                list, list_info,
                user,
                name,
@@ -15375,7 +15371,7 @@ static bool setting_append_list_input_player_options(
                input_config_bind_def(user, i),
                &group_info,
                &subgroup_info,
-               parent_group);
+               parent_group, true);
          (*list)[list_info->index - 1].bind_type = i + MENU_SETTINGS_BIND_BEGIN;
       }
    }
@@ -19800,13 +19796,15 @@ static void settings_build_input_hotkey(
             if (i == RARCH_UI_COMPANION_TOGGLE)
                continue;
 #endif
-            CONFIG_BIND_ALT(
+            /* Hotkey names and translations live in static tables.
+             * Player bindings above build both strings on the stack. */
+            config_bind_alt(
                   list, list_info,
                   0,
                   input_config_bind_map_get_base(i),
                   input_config_bind_map_get_desc(i),
                   input_config_bind_def(0, i),
-                  &group_info, &subgroup_info, parent_group);
+                  &group_info, &subgroup_info, parent_group, false);
             (*list)[list_info->index - 1].ui_type        = ST_UI_TYPE_BIND_BUTTON;
             (*list)[list_info->index - 1].bind_type      = i + MENU_SETTINGS_BIND_BEGIN;
             MENU_SETTINGS_LIST_CURRENT_ADD_ENUM_IDX_PTR(list, list_info,
