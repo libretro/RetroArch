@@ -38,18 +38,22 @@ static void check_order(const char *what, audio_driver_t *drv,
       ealsa_mock_caps_t *c, uint32_t asked,
       unsigned expect_ch, uint32_t expect_layout, const float *expect)
 {
-   float    in[16], out[16];
+   /* Cross the 64-frame period boundary with one-frame transfers. */
+   enum { frames = 65 };
+   float    in[frames * 8], out[frames * 8];
+   size_t   bytes = frames * expect_ch * sizeof(float);
    unsigned new_rate = 0, k;
    void    *h;
    printf("   %s\n", what);
    c->max_write_frames = 1;
    ealsa_mock_reset(c);
    want_layout = asked;
-   h = drv->init("0,0", 48000, 64, &new_rate);
+   h = drv->init("0,0", 48000, 4, &new_rate);
    want_layout = AUDIO_LAYOUT_STEREO;
    CHECK(h != NULL, "init failed");
    if (!h)
       return;
+   CHECK(ealsa_mock_period() == 64, "expected a 64-frame period");
    CHECK(ealsa_mock_channels() == expect_ch, "%u channels opened, %u expected",
          ealsa_mock_channels(), expect_ch);
    CHECK(drv->layout(h) == expect_layout, "the driver reports 0x%x, 0x%x expected",
@@ -57,15 +61,15 @@ static void check_order(const char *what, audio_driver_t *drv,
    CHECK(drv->buffer_size(h) == (size_t)ealsa_mock_buffer() * expect_ch * sizeof(float),
          "buffer_size %u is not %u channels of %u frames",
          (unsigned)drv->buffer_size(h), expect_ch, ealsa_mock_buffer());
-   for (k = 0; k < 2 * expect_ch; k++)
+   for (k = 0; k < frames * expect_ch; k++)
       in[k] = (float)(k + 1);
-   CHECK(drv->write(h, in, 2 * expect_ch * sizeof(float)) == (ssize_t)(2 * expect_ch * sizeof(float)),
-         "the two one-frame transfers did not complete");
-   CHECK(ealsa_mock_first_bytes(out, 2 * expect_ch * sizeof(float)) == 2 * expect_ch * sizeof(float),
-         "the device did not receive both frames");
-   for (k = 0; k < 2 * expect_ch; k++)
+   CHECK(drv->write(h, in, bytes) == (ssize_t)(bytes),
+         "one-frame transfers stopped early");
+   CHECK(ealsa_mock_first_bytes(out, bytes) == bytes,
+         "the device did not receive all frames");
+   for (k = 0; k < frames * expect_ch; k++)
    {
-      float wanted = expect[k % expect_ch] + (k >= expect_ch ? expect_ch : 0);
+      float wanted = expect[k % expect_ch] + (k / expect_ch) * expect_ch;
       CHECK(out[k] == wanted, "device sample %u is %g, expected %g", k, out[k], wanted);
    }
    CHECK(ealsa_mock_open_fds() == 1, "%d descriptor(s) open; the control was not closed",

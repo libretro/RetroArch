@@ -86,7 +86,7 @@ static unsigned took_rate, took_channels, took_period, took_buffer;
 static int      took_format = -1, committed;
 static size_t   queued, written;
 static struct m_sw_params sw_taken;
-static unsigned char first_bytes[256];
+static unsigned char first_bytes[65 * 8 * sizeof(float)];
 static size_t   first_len;
 static unsigned chmap_reads;
 

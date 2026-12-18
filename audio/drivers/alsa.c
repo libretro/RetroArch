@@ -1789,7 +1789,6 @@ typedef struct ealsa
    /* Device channel k takes the frontend's slot order[k]; a write
     * goes through stage in that order when permute says it differs. */
    uint8_t *stage;
-   size_t   stage_frames;
    uint8_t  order[8];
    bool     permute;
    bool     is_paused;
@@ -2247,8 +2246,8 @@ static void *tinyalsa_init(const char *devicestr, unsigned rate,
                identity ? "" : ", permuted from the frontend's order");
          if (ea->permute)
          {
-            ea->stage_frames = ea->buffer_frames;
-            if (!(ea->stage = (uint8_t*)malloc(ea->stage_frames
+            /* Refill one period at a time as short writes drain it. */
+            if (!(ea->stage = (uint8_t*)malloc(ea->period_frames
                         * (ea->frame_bits / 8))))
                goto error;
          }
@@ -2294,7 +2293,7 @@ static ssize_t tinyalsa_write(void *data, const void *buf, size_t len)
           * transfers and retries within this write. */
          if (!staged)
          {
-            staged = frames > ea->stage_frames ? ea->stage_frames : frames;
+            staged = frames > ea->period_frames ? ea->period_frames : frames;
             audio_layout_permute(ea->stage, p, staged, ea->channels,
                   ea->order, ea->has_float ? sizeof(float) : sizeof(int16_t));
             next_staged = ea->stage;
