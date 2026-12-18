@@ -3144,7 +3144,9 @@ static ssize_t wdmks_write(void *data, const void *buf, size_t size)
       return (ssize_t)(at * w->ac3_frame_size);
    }
 
-   return wdmks_write_packets(w, src, size);
+   /* Drop any incomplete PCM frame. IEC 61937 bursts and their packet
+    * offsets are already aligned to the carrier frame size. */
+   return wdmks_write_packets(w, src, size - size % w->frame_bytes);
 }
 
 /* The packet path proper, split out so the bit-stream path above can
@@ -3157,8 +3159,6 @@ static ssize_t wdmks_write_packets(wdmks_t *w, const unsigned char *src,
 
    if (retro_atomic_load_acquire_int(&w->dead))
       return -1;
-   /* Packet capacity is frame-aligned, so trim only the input tail. */
-   size -= size % w->frame_bytes;
    while (done < size)
    {
       wdmks_packet_t *p     = &w->packets[w->next];
