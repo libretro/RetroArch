@@ -168,6 +168,23 @@ void gfx_dvd_player_target(gfx_thumbnail_t *t, struct gfx_media_target *target)
 #endif
 
 static int pdf_page;
+void gfx_thumbnail_document_boundary(void *user, bool last) {}
+bool gfx_thumbnail_toggle_spread(void *user, const char *path) { return false; }
+bool gfx_thumbnail_scroll_spread(void *user, float rows) { return false; }
+void gfx_thumbnail_get_draw_dimensions(gfx_thumbnail_t *thumbnail,
+      unsigned dims, float scale, float *w, float *h)
+{
+   *w = VIDEO_SCALE_W(dims) * scale;
+   *h = VIDEO_SCALE_H(dims) * scale;
+}
+void gfx_thumbnail_draw_shader(void *user, unsigned video_dims,
+      gfx_thumbnail_t *thumbnail, float x, float y, unsigned dims,
+      enum gfx_thumbnail_alignment alignment, float alpha, float scale,
+      gfx_thumbnail_shadow_t *shadow) {}
+void gfx_thumbnail_draw_shader_opaque(void *user, unsigned video_dims,
+      gfx_thumbnail_t *thumbnail, float x, float y, unsigned dims,
+      enum gfx_thumbnail_alignment alignment, float scale) {}
+unsigned rpdf_pages(const struct rpdf *pdf) { (void)pdf; return 3; }
 unsigned rpdf_chapters(const struct rpdf *pdf) { (void)pdf; return 0; }
 bool gfx_thumbnail_document_chapter(void *user, bool next)
 { (void)user; pdf_page += next ? 2 : -2; return true; }
@@ -2351,6 +2368,13 @@ static void image_navigation(void)
    CHECK(menu_media_controls_action(media, MENU_ACTION_OK, 3));
    CHECK(opened == 1);
    target.document_page = gfx_thumbnail_document_step;
+   CHECK(gfx_media_page_directions(0, 1, false) == 0);
+   CHECK(gfx_media_page_directions(0, 2, true) == 0);
+   CHECK(gfx_media_page_directions(0, 3, true) == 2);
+   CHECK(gfx_media_page_directions(2, 4, true) == 1);
+   CHECK(gfx_media_page_directions(2, 3, false) == 1);
+   target.directions = gfx_media_page_directions(1, 3, false);
+   CHECK(target.directions == 3);
    target.shaders = NULL;
    media->fullscreen = true;
    CHECK(gfx_media_controls_update(&media->controls, &target, 640, 480, 4));
@@ -2365,6 +2389,13 @@ static void image_navigation(void)
    CHECK(menu_media_controls_action(media,MENU_ACTION_OK,10) && media->controls.image_zoom == 0);
    CHECK(menu_media_controls_action(media,MENU_ACTION_UP,11));
    CHECK(menu_media_controls_action(media,MENU_ACTION_LEFT,12) && pdf_page == 0);
+   target.directions = gfx_media_page_directions(0, 3, false);
+   CHECK(gfx_media_controls_update(&media->controls, &target, 640, 480, 12));
+   media->controls.row_focus = true;
+   media->controls.focus = 1;
+   CHECK(menu_media_controls_action(media,MENU_ACTION_RIGHT,12));
+   CHECK(media->controls.focus == 3);
+   target.directions = 3;
    target.chapter = gfx_thumbnail_document_chapter;
    CHECK(gfx_media_controls_update(&media->controls, &target, 640, 480, 13));
    CHECK(media->controls.layout.button_count == 6);
@@ -2632,13 +2663,13 @@ static void picture_shaders(void)
             640, 480, NULL, 1000000);
       CHECK(media->controls.target.user == picture);
       CHECK(media->controls.target.image);
-      CHECK(media->controls.layout.button_count == 3);
+      CHECK(media->controls.layout.button_count == 4);
       CHECK(media->controls.visible);
       for (i = 0; i < sizeof(viewer_keys) / sizeof(viewer_keys[0]); i++)
          CHECK(!menu_media_controls_action(media, viewer_keys[i], 1000001));
       CHECK(settings_opened == opened);
       /* A click off the toolbar is the viewer's, one on Shaders is not */
-      button = media->controls.layout.buttons[2];
+      button = media->controls.layout.buttons[3];
       CHECK(!menu_media_controls_release(media, 320, 100, 1000002));
       gfx_media_controls_pointer(&media->controls, 0, 0, false, true, 1000003);
       gfx_media_controls_pointer(&media->controls, button.x + 1, button.y + 1,
@@ -2657,6 +2688,7 @@ static void picture_shaders(void)
             640, 480, NULL, 6000000);
       CHECK(!media->controls.visible);
       picture->texture = 2;
+      picture->file_hash = 2;
       menu_media_controls_action(media, MENU_ACTION_DOWN, 6000001);
       menu_media_controls_thumbnail(media, primary, secondary, true,
             640, 480, NULL, 6000002);
@@ -2685,7 +2717,7 @@ static void picture_shaders(void)
       menu_media_controls_thumbnail(media, primary, secondary, true,
             640, 480, NULL, 6000003);
       CHECK(!menu_media_controls_settings_active(media));
-      CHECK(media->controls.target.image && media->controls.layout.button_count == 2);
+      CHECK(media->controls.target.image && media->controls.layout.button_count == 3);
       CHECK(!menu_media_controls_toggle_shaders(media));
       context.media_shader_draw = thumbnail_shader_draw;
       menu_media_controls_thumbnail(media, primary, secondary, false,

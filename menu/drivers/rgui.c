@@ -3755,6 +3755,8 @@ RGUI_NOINLINE static void rgui_media_update(rgui_t *rgui, unsigned dims)
       if (rpdf_chapters(rgui->document)) target.chapter = rgui_document_chapter;
       target.document_page = rgui_document_step;
       target.document_boundary = rgui_document_boundary;
+      target.directions = gfx_media_page_directions(rgui->document_page,
+            rpdf_pages(rgui->document), rgui->spread);
    }
    if (!target.user && (rgui->flags & RGUI_FLAG_SHOW_FULLSCREEN_THUMBNAIL)
          && rgui->fs_thumbnail.is_valid && !*rgui->media_requested_path
@@ -6970,7 +6972,9 @@ RGUI_NOINLINE static void rgui_media_draw(rgui_t *rgui, unsigned dims)
    {
       const gfx_media_rect_t *button = &view->layout.buttons[i];
       bool focused = (view->row_focus && view->focus == i) || view->hover == (int)i;
-      bool enabled = (view->spread && i+1+view->shaders==view->layout.button_count) || (view->image && i < 2) || (view->pages && i < 4) || (view->chapters && i < 6) || (view->audio_tracks
+      bool enabled = view->pages && (i == 2 || i == 3)
+            ? (view->directions & (i == 2 ? 1u : 2u)) != 0
+            : (view->spread && i+1+view->shaders==view->layout.button_count) || (view->image && i < 2) || (view->chapters && i < 6) || (view->audio_tracks
             && i + (view->subtitle_tracks ? 2 : 1) + (view->shaders ? 1 : 0)
                == view->layout.button_count)
             || (view->subtitle_tracks

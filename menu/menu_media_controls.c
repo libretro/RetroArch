@@ -326,7 +326,7 @@ bool menu_media_controls_update(menu_media_controls_t *media,
       active.shaders = active.user && disp_get_ptr()->dispctx
          && disp_get_ptr()->dispctx->media_shader_draw
          ? menu_media_controls_shaders : NULL;
-      if (media->queue && active.user && !active.dvd_command)
+      if (media->queue && active.user && !active.dvd_command && !active.document_page)
       {
          active.navigation_user = media;
          active.step = menu_media_controls_step;
@@ -510,6 +510,8 @@ void menu_media_controls_thumbnail(menu_media_controls_t *media,
             if (rpdf_chapters(picture->document)) target.chapter = gfx_thumbnail_document_chapter;
             target.document_page = gfx_thumbnail_document_step;
             target.document_boundary = gfx_thumbnail_document_boundary;
+            target.directions = gfx_media_page_directions(picture->document_page,
+                  rpdf_pages(picture->document), picture->spread);
          }
       }
    }
@@ -1263,7 +1265,9 @@ void menu_media_controls_draw_custom(menu_media_controls_t *media,
    for (i = 0; i < view->layout.button_count; i++)
    {
       const gfx_media_rect_t *button = &view->layout.buttons[i];
-      bool enabled = (view->spread && i+1+view->shaders==view->layout.button_count) || (view->image && i < 2) || (view->pages && i < 4) || (view->chapters && i < 6) || (view->audio_tracks
+      bool enabled = view->pages && (i == 2 || i == 3)
+            ? (view->directions & (i == 2 ? 1u : 2u)) != 0
+            : (view->spread && i+1+view->shaders==view->layout.button_count) || (view->image && i < 2) || (view->chapters && i < 6) || (view->audio_tracks
             && i + (view->subtitle_tracks ? 2 : 1) + (view->shaders ? 1 : 0) == view->layout.button_count)
             || (view->subtitle_tracks && i + 1 + (view->shaders ? 1 : 0) == view->layout.button_count)
             || (view->shaders && i + 1 == view->layout.button_count)

@@ -113,6 +113,8 @@ typedef struct gfx_media_mailbox
 } gfx_media_mailbox_t;
 RETRO_BEGIN_DECLS
 
+unsigned gfx_media_page_directions(unsigned page, unsigned count, bool spread);
+
 void gfx_media_controls_publish(const gfx_media_controls_t *c, gfx_media_mailbox_t *m);
 bool gfx_media_controls_consume(gfx_media_mailbox_t *m, gfx_media_view_t *out);
 void gfx_media_controls_audio_target(gfx_media_target_t *target,

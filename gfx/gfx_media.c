@@ -628,7 +628,8 @@ static bool gfx_media_button(gfx_media_controls_t *c, unsigned button, int64_t n
       return true;
    }
    if (c->target.document_page && (button == 2 || button == 3))
-      return c->target.document_page(c->target.user, button == 3);
+      return (c->target.directions & (button == 2 ? 1u : 2u)) &&
+            c->target.document_page(c->target.user, button == 3);
    if (c->target.chapter && (button == 4 || button == 5))
       return c->target.chapter(c->target.user, button == 5);
    if (c->target.spread && button + 1 + (c->target.shaders ? 1u : 0u) == c->layout.button_count)
@@ -698,10 +699,18 @@ static bool gfx_media_button(gfx_media_controls_t *c, unsigned button, int64_t n
    return gfx_media_button_seek(c, position, now);
 }
 
-/* Only transport slots can be disabled. Appended controls such as CC
+unsigned gfx_media_page_directions(unsigned page, unsigned count, bool spread)
+{
+   if (page >= count) return 0;
+   return (page ? 1u : 0u) | (count - page > (spread ? 2u : 1u) ? 2u : 0u);
+}
+
+/* Appended controls such as CC
  * can occupy the same indices as file navigation in smaller layouts. */
 static bool gfx_media_can_focus(const gfx_media_controls_t *c, unsigned index)
 {
+   if (c->target.document_page && (index == 2 || index == 3))
+      return (c->target.directions & (index == 2 ? 1u : 2u)) != 0;
    if (!index || index >= gfx_media_base_buttons(&c->target))
       return true;
    if (index <= 3)
