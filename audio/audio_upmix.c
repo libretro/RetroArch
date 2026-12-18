@@ -281,10 +281,56 @@ static size_t downmix_f32_simd(float *out, int16_t *pcm, const float *in, size_t
    size_t second = reverse ? 0 : n;
    __m128 g[11];
    unsigned c;
-   size_t f;
+   size_t f = 0;
+   /* Mono feeds both fronts at unity. Convert four samples once before
+    * duplicating them, retaining the zero accumulator for signed zero. */
+   if (n == 1)
+   {
+      for (f = 0; f + 4 <= frames; f += 4)
+      {
+         size_t o = (reverse ? frames - f - 4 : f) * stride;
+         __m128 v = _mm_add_ps(_mm_setzero_ps(), _mm_loadu_ps(in + f));
+         if (reverse)
+            v = _mm_shuffle_ps(v, v, _MM_SHUFFLE(0, 1, 2, 3));
+         if (pcm)
+         {
+            __m128i samples = upmix_narrow_four(v);
+            __m128i packed = _mm_packs_epi32(samples, samples);
+            __m128i pairs = _mm_unpacklo_epi16(packed, packed);
+            if (stride == 2)
+               _mm_storeu_si128((__m128i*)(pcm + o), pairs);
+            else
+            {
+               __m128i last = _mm_srli_si128(pairs, 8);
+               downmix_store_two(pcm + o, &pairs, stride, sizeof(int16_t));
+               downmix_store_two(pcm + o + 2 * stride, &last, stride, sizeof(int16_t));
+            }
+         }
+         else
+         {
+            __m128 lo = _mm_unpacklo_ps(v, v);
+            __m128 hi = _mm_unpackhi_ps(v, v);
+            if (stride == 2)
+            {
+               _mm_storeu_ps(out + o, lo);
+               _mm_storeu_ps(out + o + 4, hi);
+            }
+            else
+            {
+               downmix_store_two(out + o, &lo, stride, sizeof(float));
+               downmix_store_two(out + o + 2 * stride, &hi, stride, sizeof(float));
+            }
+         }
+      }
+      /* Keep the same two-frame and scalar tails as the general fold. */
+      if (frames - f < 2)
+         return f;
+      first += f;
+      second += f;
+   }
    for (c = 0; c < n; c++)
       g[c] = _mm_setr_ps(gl[c], gr[c], gl[c], gr[c]);
-   for (f = 0; f + 2 <= frames; f += 2)
+   for (; f + 2 <= frames; f += 2)
    {
       const float *a = in + first;
       const float *b = in + second;
@@ -557,6 +603,27 @@ static AUDIO_SIMD_BASE void downmix_f32_to(float *out, int16_t *pcm, const float
    downmix_gains(layout, gl, gr, &n);
    if (n != channels)
       return;
+   if (n == 1 && !audio_upmix_simd_enabled)
+   {
+      size_t f;
+      /* Keep the scalar accumulator's signed-zero and NaN behaviour
+       * even when fast-math would remove an explicit addition of zero. */
+#ifdef __FAST_MATH__
+      volatile float zero = 0.0f;
+#else
+      const float zero = 0.0f;
+#endif
+      for (f = 0; f < frames; f++)
+      {
+         size_t o = (reverse ? frames - 1 - f : f) * stride;
+         float v = zero + in[f];
+         if (pcm)
+            pcm[o] = pcm[o + 1] = (int16_t)audio_float_to_s16_sat(v);
+         else
+            out[o] = out[o + 1] = v;
+      }
+      return;
+   }
    done = audio_upmix_simd_enabled
          ? downmix_f32_simd(out, pcm, in, frames, n, gl, gr, reverse, stride) : 0;
    tail = reverse ? 0 : done * stride;

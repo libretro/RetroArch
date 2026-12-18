@@ -4295,6 +4295,45 @@ static void inline_core_thread_case(void)
 #include "inline_wide.h"
 #include "producer_spans.h"
 
+static void mono_float_dispatch_case(uint64_t features)
+{
+   static const uint32_t bits[] = {
+#ifdef __FAST_MATH__
+      0, /* Scalar and vector folds may disagree on the sign of zero. */
+#else
+      0x80000000u,
+#endif
+      0x7fc01234u, 0x7f800000u, 0xff800000u,
+      0x37800000u, 0xb7800000u, 0x3f800000u, 0xbf800000u,
+      0x3e800000u, 0xbe800000u, 0x3fc00000u, 0xbfc00000u
+   };
+   enum { count = 19, stride = AUDIO_PIPE_CANON_CHANNELS };
+   union { float f[count * stride + 2]; int16_t i[count * stride + 2]; } result[2];
+   float input[count + 1];
+   unsigned n, mode, pass;
+   for (n = 0; n < count; n++)
+      memcpy(input + 1 + n, bits + n % ARRAY_SIZE(bits), sizeof(float));
+   for (mode = 0; mode < 6; mode++)
+      for (n = 0; n <= count; n++)
+      {
+         memset(result, 0xa5, sizeof(result));
+         for (pass = 0; pass < 2; pass++)
+         {
+            void *dst = mode & 1 ? (void*)(result[pass].f + 1)
+                                 : (void*)(result[pass].i + 1);
+            audio_upmix_init_simd(pass ? features : 0);
+            if (mode >= 4)
+               audio_downmix_rewind(dst, mode & 1, input + 1, true,
+                     n, AUDIO_SPEAKER_FRONT_CENTER, 1);
+            else
+               audio_downmix_wide(dst, mode & 1, input + 1, true,
+                     n, AUDIO_SPEAKER_FRONT_CENTER, 1, mode < 2 ? 2 : stride);
+         }
+         CHECK(!memcmp(result, result + 1, sizeof(result[0])),
+               "mono float dispatch changed mode %u at %u frames", mode, n);
+      }
+}
+
 static void runtime_simd_case(void)
 {
    uint64_t features = cpu_features_get();
@@ -4326,6 +4365,7 @@ static void runtime_simd_case(void)
    audio_upmix_init_simd(features);
    audio_downmix_f32_to_s16(selected, input, 5, AUDIO_LAYOUT_5POINT1, 6);
    CHECK(!memcmp(scalar, selected, sizeof(scalar)), "float dispatch changed fold");
+   mono_float_dispatch_case(features);
 }
 
 int main(void)
