@@ -1567,6 +1567,26 @@ int setting_uint_action_left_with_refresh(
    return retval;
 }
 
+/* Intern only the completed set. Numeric rows keep their own OK action. */
+static VIDEO_NOINLINE void setting_bool_refresh_actions(rarch_setting_t *setting)
+{
+   setting_actions_t actions = *setting->actions;
+   actions.ok    = setting_bool_action_left_with_refresh;
+   actions.left  = setting_bool_action_left_with_refresh;
+   actions.right = setting_bool_action_right_with_refresh;
+   setting->actions = settings_actions_intern(&actions);
+}
+
+#if defined(HAVE_CHEATS) || defined(HAVE_LANGEXTRA) || (defined(HAVE_CHEEVOS) && defined(HAVE_GFX_WIDGETS))
+static VIDEO_NOINLINE void setting_uint_refresh_actions(rarch_setting_t *setting)
+{
+   setting_actions_t actions = *setting->actions;
+   actions.left  = setting_uint_action_left_with_refresh;
+   actions.right = setting_uint_action_right_with_refresh;
+   setting->actions = settings_actions_intern(&actions);
+}
+#endif
+
 static int setting_size_action_left_default(
       rarch_setting_t *setting, size_t idx, bool wraparound)
 {
@@ -14777,11 +14797,7 @@ static void settings_list_add_desc(
                   general_read_handler,
                   d->flags);
             if (d->desc_flags & SDESC_FLG_REFRESH)
-            {
-               SETTINGS_ACTION_SET(ok, &(*list)[list_info->index - 1], setting_bool_action_left_with_refresh)
-               SETTINGS_ACTION_SET(left, &(*list)[list_info->index - 1], setting_bool_action_left_with_refresh)
-               SETTINGS_ACTION_SET(right, &(*list)[list_info->index - 1], setting_bool_action_right_with_refresh)
-            }
+               setting_bool_refresh_actions(&(*list)[list_info->index - 1]);
             break;
          case SDESC_INT:
             CONFIG_INT(
@@ -17704,9 +17720,7 @@ static void settings_build_logging(
                write_handler_logging_verbosity,
                general_read_handler,
                SD_FLAG_NONE);
-         SETTINGS_ACTION_SET(ok, &(*list)[list_info->index - 1], &setting_bool_action_left_with_refresh)
-         SETTINGS_ACTION_SET(left, &(*list)[list_info->index - 1], &setting_bool_action_left_with_refresh)
-         SETTINGS_ACTION_SET(right, &(*list)[list_info->index - 1], &setting_bool_action_right_with_refresh)
+         setting_bool_refresh_actions(&(*list)[list_info->index - 1]);
 
          /* Descriptor holdout: change_handler poke; descriptor slot deferred to the single-source phase. */
          ADD_DESC(frontend_log_desc);
@@ -18350,8 +18364,7 @@ static void settings_build_cheat_search(
             general_write_handler,
             general_read_handler);
       menu_settings_list_current_add_range(list, list_info, 0, cheat_manager_state.num_matches-1, 1, true, true);
-      SETTINGS_ACTION_SET(left, &(*list)[list_info->index - 1], &setting_uint_action_left_with_refresh)
-      SETTINGS_ACTION_SET(right, &(*list)[list_info->index - 1], &setting_uint_action_right_with_refresh)
+      setting_uint_refresh_actions(&(*list)[list_info->index - 1]);
       SETTINGS_ACTION_SET(ok, &(*list)[list_info->index - 1], &cheat_manager_delete_match)
 
       CONFIG_UINT(
@@ -18366,8 +18379,7 @@ static void settings_build_cheat_search(
             general_write_handler,
             general_read_handler);
       menu_settings_list_current_add_range(list, list_info, 0, cheat_manager_state.num_matches-1, 1, true, true);
-      SETTINGS_ACTION_SET(left, &(*list)[list_info->index - 1], &setting_uint_action_left_with_refresh)
-      SETTINGS_ACTION_SET(right, &(*list)[list_info->index - 1], &setting_uint_action_right_with_refresh)
+      setting_uint_refresh_actions(&(*list)[list_info->index - 1]);
       SETTINGS_ACTION_SET(ok, &(*list)[list_info->index - 1], &cheat_manager_copy_match)
 
       CONFIG_UINT(
@@ -18388,8 +18400,7 @@ static void settings_build_cheat_search(
             1,
             true,
             true);
-      SETTINGS_ACTION_SET(left, &(*list)[list_info->index - 1], &setting_uint_action_left_with_refresh)
-      SETTINGS_ACTION_SET(right, &(*list)[list_info->index - 1], &setting_uint_action_right_with_refresh)
+      setting_uint_refresh_actions(&(*list)[list_info->index - 1]);
       SETTINGS_ACTION_SET(repr, &(*list)[list_info->index - 1], &setting_get_string_representation_uint_cheat_browse_address)
 
       GROUP_END();
@@ -19155,9 +19166,7 @@ static void settings_build_video(
                general_read_handler,
                SD_FLAG_CMD_APPLY_AUTO
                );
-         SETTINGS_ACTION_SET(ok, &(*list)[list_info->index - 1], setting_bool_action_left_with_refresh)
-         SETTINGS_ACTION_SET(left, &(*list)[list_info->index - 1], setting_bool_action_left_with_refresh)
-         SETTINGS_ACTION_SET(right, &(*list)[list_info->index - 1], setting_bool_action_right_with_refresh)
+         setting_bool_refresh_actions(&(*list)[list_info->index - 1]);
          MENU_SETTINGS_LIST_CURRENT_ADD_CMD(list, list_info, CMD_EVENT_REINIT);
 #endif
 
@@ -20092,9 +20101,7 @@ static void settings_build_overlay(
             general_read_handler,
             SD_FLAG_NONE
             );
-      SETTINGS_ACTION_SET(ok, &(*list)[list_info->index - 1], &setting_bool_action_left_with_refresh)
-      SETTINGS_ACTION_SET(left, &(*list)[list_info->index - 1], &setting_bool_action_left_with_refresh)
-      SETTINGS_ACTION_SET(right, &(*list)[list_info->index - 1], &setting_bool_action_right_with_refresh)
+      setting_bool_refresh_actions(&(*list)[list_info->index - 1]);
       SETTINGS_ACTION_SET(change, &(*list)[list_info->index - 1], overlay_enable_toggle_change_handler)
 
       ADD_DESC(ovl_autoload_desc);
@@ -20254,9 +20261,7 @@ static void settings_build_menu(
          SETTINGS_ACTION_SET(right, &(*list)[list_info->index - 1], NULL)
          SETTINGS_ACTION_SET(start, &(*list)[list_info->index - 1], NULL)
 #else
-         SETTINGS_ACTION_SET(ok, &(*list)[list_info->index - 1], setting_bool_action_left_with_refresh)
-         SETTINGS_ACTION_SET(left, &(*list)[list_info->index - 1], setting_bool_action_left_with_refresh)
-         SETTINGS_ACTION_SET(right, &(*list)[list_info->index - 1], setting_bool_action_right_with_refresh)
+         setting_bool_refresh_actions(&(*list)[list_info->index - 1]);
 #endif
       }
 
@@ -20836,9 +20841,7 @@ static void settings_build_cheevos(
             general_read_handler,
             SD_FLAG_NONE
             );
-      SETTINGS_ACTION_SET(ok, &(*list)[list_info->index - 1], setting_bool_action_left_with_refresh)
-      SETTINGS_ACTION_SET(left, &(*list)[list_info->index - 1], setting_bool_action_left_with_refresh)
-      SETTINGS_ACTION_SET(right, &(*list)[list_info->index - 1], setting_bool_action_right_with_refresh)
+      setting_bool_refresh_actions(&(*list)[list_info->index - 1]);
 
             ADD_DESC(cheevos_desc_0);
 
@@ -20891,8 +20894,7 @@ static void settings_build_cheevos_appearance(
          cheevos_appearance_write_handler,
          general_read_handler);
       SETTINGS_ACTION_SET(ok, &(*list)[list_info->index - 1], &setting_action_ok_uint)
-      SETTINGS_ACTION_SET(left, &(*list)[list_info->index - 1], &setting_uint_action_left_with_refresh)
-      SETTINGS_ACTION_SET(right, &(*list)[list_info->index - 1], &setting_uint_action_right_with_refresh)
+      setting_uint_refresh_actions(&(*list)[list_info->index - 1]);
       SETTINGS_ACTION_SET(repr, &(*list)[list_info->index - 1], &setting_get_string_representation_uint_cheevos_appearance_anchor)
       menu_settings_list_current_add_range(list, list_info, 0, CHEEVOS_APPEARANCE_ANCHOR_LAST - 1, 1, true, true);
       (*list)[list_info->index - 1].ui_type = ST_UI_TYPE_UINT_COMBOBOX;
@@ -20912,9 +20914,7 @@ static void settings_build_cheevos_appearance(
          general_read_handler,
          SD_FLAG_NONE
       );
-      SETTINGS_ACTION_SET(ok, &(*list)[list_info->index - 1], setting_bool_action_left_with_refresh)
-      SETTINGS_ACTION_SET(left, &(*list)[list_info->index - 1], setting_bool_action_left_with_refresh)
-      SETTINGS_ACTION_SET(right, &(*list)[list_info->index - 1], setting_bool_action_right_with_refresh)
+      setting_bool_refresh_actions(&(*list)[list_info->index - 1]);
 
       CONFIG_FLOAT(
          list, list_info,
@@ -21557,8 +21557,7 @@ static void settings_build_user(
             true,
             true);
       SETTINGS_ACTION_SET(ok, &(*list)[list_info->index - 1], &setting_action_ok_uint)
-      SETTINGS_ACTION_SET(left, &(*list)[list_info->index - 1], &setting_uint_action_left_with_refresh)
-      SETTINGS_ACTION_SET(right, &(*list)[list_info->index - 1], &setting_uint_action_right_with_refresh)
+      setting_uint_refresh_actions(&(*list)[list_info->index - 1]);
       SETTINGS_ACTION_SET(repr, &(*list)[list_info->index - 1], &setting_get_string_representation_uint_user_language)
       (*list)[list_info->index - 1].ui_type       = ST_UI_TYPE_UINT_COMBOBOX;
 #endif
@@ -21967,9 +21966,7 @@ static void settings_build_manual_content_scan(
             general_write_handler,
             general_read_handler,
             SD_FLAG_NONE);
-      SETTINGS_ACTION_SET(ok, &(*list)[list_info->index - 1], setting_bool_action_left_with_refresh)
-      SETTINGS_ACTION_SET(left, &(*list)[list_info->index - 1], setting_bool_action_left_with_refresh)
-      SETTINGS_ACTION_SET(right, &(*list)[list_info->index - 1], setting_bool_action_right_with_refresh)
+      setting_bool_refresh_actions(&(*list)[list_info->index - 1]);
 
       CONFIG_BOOL(
             list, list_info,
@@ -22029,9 +22026,7 @@ static void settings_build_manual_content_scan(
             general_write_handler,
             general_read_handler,
             SD_FLAG_NONE);
-      SETTINGS_ACTION_SET(ok, &(*list)[list_info->index - 1], setting_bool_action_left_with_refresh)
-      SETTINGS_ACTION_SET(left, &(*list)[list_info->index - 1], setting_bool_action_left_with_refresh)
-      SETTINGS_ACTION_SET(right, &(*list)[list_info->index - 1], setting_bool_action_right_with_refresh)
+      setting_bool_refresh_actions(&(*list)[list_info->index - 1]);
 
       CONFIG_BOOL(
             list, list_info,
