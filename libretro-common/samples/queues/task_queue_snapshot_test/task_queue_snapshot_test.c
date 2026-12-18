@@ -468,6 +468,7 @@ int main(void)
    /* The worker replaced and freed both source strings while the
     * frontend retained its snapshot; it must still see the old values. */
    assert(strcmp(snapshot.title, "original title") == 0);
+   assert(snapshot.title_len == sizeof("original title") - 1);
    assert(strcmp(snapshot.error, "original error") == 0);
    assert(snapshot.progress == 25);
    assert(!(snapshot.flags & RETRO_TASK_FLG_FINISHED));
@@ -478,7 +479,7 @@ int main(void)
    {
       fail_allocation = i;
       assert(!task_get_progress_snapshot(&task, &snapshot));
-      assert(!snapshot.title && !snapshot.error);
+      assert(!snapshot.title && !snapshot.error && !snapshot.title_len);
       assert(snapshot.flags & RETRO_TASK_FLG_FINISHED);
       assert(snapshot.progress == 100);
    }
@@ -486,7 +487,7 @@ int main(void)
    task_free_title(&task);
    task_free_error(&task);
    assert(task_get_progress_snapshot(&task, &snapshot));
-   assert(!snapshot.title && !snapshot.error);
+   assert(!snapshot.title && !snapshot.error && !snapshot.title_len);
    free_snapshot(&snapshot);
 
    thread = sthread_create(churn_properties, NULL);
@@ -515,6 +516,21 @@ int main(void)
    task_free_title(&task);
    assert(strcmp(snapshot.title, "unthreaded") == 0);
    free_snapshot(&snapshot);
+   /* The cached byte count saturates without truncating the title. */
+   for (i = 0; i < 3; i++)
+   {
+      size_t len = (size_t)UINT16_MAX - 1 + i;
+      char *title = (char*)malloc(len + 1);
+      assert(title);
+      memset(title, 'x', len);
+      title[len] = '\0';
+      task_set_title(&task, title);
+      assert(task_get_progress_snapshot(&task, &snapshot));
+      assert(snapshot.title_len == (len < UINT16_MAX ? len : UINT16_MAX));
+      assert(strlen(snapshot.title) == len);
+      task_free_title(&task);
+      free_snapshot(&snapshot);
+   }
    task_queue_deinit();
    test_regular_progress();
    test_suppressed_completion(false);

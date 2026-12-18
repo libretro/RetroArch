@@ -225,7 +225,13 @@ typedef struct gfx_widgets_task_cmd
    uint8_t   style;
    int8_t    progress;
    bool      rebind;      /* a transfer: the new owner and nothing else */
+   uint16_t  title_len;
 } gfx_widgets_task_cmd_t;
+
+static INLINE size_t gfx_widgets_task_title_len(const gfx_widgets_task_cmd_t *cmd)
+{
+   return cmd->title_len == UINT16_MAX ? strlen(cmd->title) : cmd->title_len;
+}
 
 /* Progress is sent every frame and may be dropped past this many
  * updates in flight; a finished task's last update never is. */
@@ -532,9 +538,10 @@ static void gfx_widgets_task_cmd_apply(dispgfx_widget_t *p_dispwidget,
 
       /* Take the snapshot text. Leave msg_new empty until a title
        * transition needs a second string. */
+      msg_widget->msg_len          = text == &cmd->title
+            ? gfx_widgets_task_title_len(cmd) : strlen(*text);
       msg_widget->msg              = *text;
       *text                        = NULL;
-      msg_widget->msg_len          = strlen(msg_widget->msg);
       msg_widget->duration         = cmd->duration;
       msg_widget->alpha            = 1.0f;
       msg_widget->alternative_look =
@@ -591,7 +598,7 @@ static void gfx_widgets_task_cmd_apply(dispgfx_widget_t *p_dispwidget,
             ? msg_widget->msg_new : msg_widget->msg))
    {
       uintptr_t title_tag = (uintptr_t)&msg_widget->msg_transition_animation;
-      size_t _len;
+      size_t _len = gfx_widgets_task_title_len(cmd);
       unsigned new_width;
       const char *new_title;
       bool animate = !msg_widget->alternative_look && !waiting;
@@ -609,7 +616,6 @@ static void gfx_widgets_task_cmd_apply(dispgfx_widget_t *p_dispwidget,
       new_title   = msg_widget->msg_new      = cmd->title;
       cmd->title                             = NULL;
 
-      _len        = strlen(new_title);
       new_width   = font_driver_get_message_width(
             p_dispwidget->gfx_widget_fonts.msg_queue.font,
             new_title,
@@ -799,6 +805,7 @@ void gfx_widgets_msg_queue_push(retro_task_t *task, const char *msg,
       }
       cmd->rebind     = false;
       cmd->title      = snapshot.title;
+      cmd->title_len  = snapshot.title ? snapshot.title_len : 0;
       cmd->error      = snapshot.error;
       cmd->key        = key;
       cmd->ident      = task->ident;

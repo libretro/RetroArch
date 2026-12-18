@@ -4391,8 +4391,9 @@ bool task_get_progress_snapshot(const retro_task_t *task,
 
    retro_task_t *t = (retro_task_t*)task;
 
-   snapshot->title    = NULL;
-   snapshot->error    = NULL;
+   snapshot->title     = NULL;
+   snapshot->error     = NULL;
+   snapshot->title_len = 0;
    /* before the strings: see the header */
    snapshot->flags    = (uint8_t)retro_atomic_load_acquire_int(&t->flags);
    snapshot->progress = (int8_t)retro_atomic_load_acquire_int(&t->progress);
@@ -4411,7 +4412,10 @@ bool task_get_progress_snapshot(const retro_task_t *task,
    {
       len = strlen(title) + 1;
       if ((snapshot->title = (char*)malloc(len)))
+      {
          memcpy(snapshot->title, title, len);
+         snapshot->title_len = len > UINT16_MAX ? UINT16_MAX : (uint16_t)(len - 1);
+      }
       else
          success = false;
    }
@@ -4432,8 +4436,9 @@ bool task_get_progress_snapshot(const retro_task_t *task,
    {
       free(snapshot->title);
       free(snapshot->error);
-      snapshot->title = NULL;
-      snapshot->error = NULL;
+      snapshot->title     = NULL;
+      snapshot->error     = NULL;
+      snapshot->title_len = 0;
    }
    return success;
 }

@@ -623,6 +623,8 @@ typedef struct task_progress_snapshot
    char *error;
    uint8_t flags;
    int8_t progress;
+   /* Byte count, or UINT16_MAX when the title needs measuring. */
+   uint16_t title_len;
 } task_progress_snapshot_t;
 
 /* Copies display properties, the strings under their lock. The flags
