@@ -223,7 +223,18 @@ typedef struct rjsonwriter rjsonwriter_t;
 rjsonwriter_t *rjsonwriter_open_memory(void);
 rjsonwriter_t *rjsonwriter_open_user(rjsonwriter_io_t io, void *user_data);
 
-/* When opened with rjsonwriter_open_memory, will return the generated JSON.
+/* Writes straight into @buf, lent to the writer until it is freed or
+ * lent another: nothing is staged or allocated for the output. Output
+ * past @len - 1 bytes is an error and stops the writer. Read the
+ * result with rjsonwriter_get_memory_buffer or _count_memory_buffer;
+ * it is null-terminated. */
+rjsonwriter_t *rjsonwriter_open_lent(void *buf, int len);
+
+/* Points a writer from rjsonwriter_open_lent at a new buffer and
+ * clears its output and error, so one writer serves many documents. */
+bool rjsonwriter_lend(rjsonwriter_t *writer, void *buf, int len);
+
+/* When opened with rjsonwriter_open_memory or _open_lent, will return the generated JSON.
  * Result is always null-terminated. Passed len can be NULL if not needed,
  * otherwise returned len will be string length without null-terminator.
  * Returns NULL if writing ran out of memory or not opened from memory.
@@ -237,7 +248,7 @@ char* rjsonwriter_get_memory_buffer(rjsonwriter_t *writer, int* len);
  * rjsonwriter_free. NULL where get_memory_buffer would give NULL. */
 char* rjsonwriter_take_memory_buffer(rjsonwriter_t *writer, int* len);
 
-/* When opened with rjsonwriter_open_memory, will return current length */
+/* When opened with rjsonwriter_open_memory or _open_lent, will return current length */
 int rjsonwriter_count_memory_buffer(rjsonwriter_t *writer);
 
 /* When opened with rjsonwriter_open_memory, will clear the buffer.

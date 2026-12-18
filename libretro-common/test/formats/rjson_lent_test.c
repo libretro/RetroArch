@@ -1,6 +1,7 @@
 /* rjson_open_lent parses a caller's buffer in place: same tokens as
  * rjson_open_buffer, nothing read past the end, error context taken
- * from the buffer itself. */
+ * from the buffer itself. rjsonwriter_open_lent writes into one: the
+ * same text as a memory writer, nothing written past its end. */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -176,6 +177,108 @@ static void scan_case(size_t run, size_t at, const char *special,
    }
 }
 
+/* A document touching every write path: raw, rawf, escaped strings,
+ * long spans and numbers. */
+static void write_doc(rjsonwriter_t *w)
+{
+   int i;
+   rjsonwriter_raw(w, "{", 1);
+   rjsonwriter_add_string(w, "name");
+   rjsonwriter_raw(w, ":", 1);
+   rjsonwriter_add_string(w, "a\"b\\c</d\n\x01");
+   rjsonwriter_raw(w, ",", 1);
+   rjsonwriter_add_string(w, "list");
+   rjsonwriter_raw(w, ":[", 2);
+   for (i = 0; i < 40; i++)
+   {
+      if (i)
+         rjsonwriter_raw(w, ",", 1);
+      rjsonwriter_rawf(w, "%d", i * 7919);
+   }
+   rjsonwriter_raw(w, "],", 2);
+   rjsonwriter_add_string(w, "pi");
+   rjsonwriter_raw(w, ":", 1);
+   rjsonwriter_add_double(w, 3.25);
+   rjsonwriter_raw(w, ",\"long\":\"", 9);
+   for (i = 0; i < 3; i++)
+      rjsonwriter_raw(w, "0123456789abcdefghijklmnopqrstuvwxyz"
+            "0123456789abcdefghijklmnopqrstuvwxyz", 72);
+   rjsonwriter_raw(w, "\"}", 2);
+}
+
+static void writer_cases(void)
+{
+   rjsonwriter_t *mem = rjsonwriter_open_memory();
+   char          *want;
+   int            want_len = 0;
+   int            len;
+
+   write_doc(mem);
+   want = rjsonwriter_get_memory_buffer(mem, &want_len);
+   CHECK(want && want_len > 0, "memory writer output");
+   if (!want)
+   {
+      rjsonwriter_free(mem);
+      return;
+   }
+
+   /* Fits only with room for the terminator; never written past. */
+   for (len = 1; len <= want_len + 2; len++)
+   {
+      char          *buf = (char *)malloc((size_t)len);
+      rjsonwriter_t *w   = rjsonwriter_open_lent(buf, len);
+      char          *out;
+      int            out_len = -1;
+      CHECK(w != NULL, "open_lent");
+      if (!w)
+      {
+         free(buf);
+         continue;
+      }
+      write_doc(w);
+      out = rjsonwriter_get_memory_buffer(w, &out_len);
+      if (len > want_len)
+      {
+         CHECK(out == buf, "lent output is the caller's buffer");
+         CHECK(out_len == want_len
+               && !memcmp(buf, want, (size_t)want_len)
+               && buf[want_len] == '\0', "lent output matches memory");
+         CHECK(rjsonwriter_count_memory_buffer(w) == want_len,
+               "lent count");
+      }
+      else
+      {
+         CHECK(!out, "overflow reported");
+         CHECK(*rjsonwriter_get_error(w), "overflow error text");
+      }
+      CHECK(!rjsonwriter_free(w) == (len <= want_len), "free result");
+      free(buf);
+   }
+
+   /* One writer, lent buffer after buffer, recovers from an error. */
+   {
+      char           tiny[8];
+      char          *big = (char *)malloc((size_t)want_len + 1);
+      rjsonwriter_t *w   = rjsonwriter_open_lent(tiny, sizeof(tiny));
+      char          *out;
+      int            out_len = 0;
+      write_doc(w);
+      CHECK(!rjsonwriter_get_memory_buffer(w, NULL), "tiny overflows");
+      CHECK(rjsonwriter_lend(w, big, want_len + 1), "lend");
+      write_doc(w);
+      out = rjsonwriter_get_memory_buffer(w, &out_len);
+      CHECK(out == big && out_len == want_len
+            && !memcmp(big, want, (size_t)want_len), "relent output");
+      CHECK(!rjsonwriter_take_memory_buffer(w, NULL), "lent is not taken");
+      rjsonwriter_free(w);
+      free(big);
+   }
+
+   CHECK(!rjsonwriter_lend(mem, want, want_len), "lend needs a lent writer");
+   CHECK(!rjsonwriter_open_lent(NULL, 8), "open_lent without a buffer");
+   rjsonwriter_free(mem);
+}
+
 int main(void)
 {
    static const char *docs[] = {
@@ -280,6 +383,8 @@ int main(void)
             scan_case(run, at, "\xff", NULL, 0);
          }
    }
+
+   writer_cases();
 
    if (failures)
       return 1;

@@ -283,6 +283,22 @@ static void test_ipc(void)
    CHECK(!ipc_recv(&op, buf, sizeof(buf)));
    CHECK(discord_queued_presence->hdr.length == 0);
 
+   /* One that does not fit is not sent cut short; the next one is. */
+   {
+      static char details[20000];
+      memset(details, 'x', sizeof(details) - 1);
+      presence.details = details;
+      Discord_UpdatePresence(&presence);
+      ipc_pump();
+      CHECK(!ipc_recv(&op, buf, sizeof(buf)));
+      presence.details = "fits";
+      Discord_UpdatePresence(&presence);
+      ipc_pump();
+      CHECK(ipc_recv(&op, buf, sizeof(buf)));
+      CHECK(strstr(buf, "\"details\":\"fits\"") != NULL);
+      CHECK(buf[strlen(buf) - 1] == '}');
+   }
+
    /* A join request without a name is dropped, without taking a slot
     * from the next one. */
    CHECK(ipc_send(DISCORD_OP_FRAME, "{\"cmd\":\"DISPATCH\",\"data\":"

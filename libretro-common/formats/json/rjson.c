@@ -803,6 +803,8 @@ struct rjsonwriter
    const char* error_text;
    char option_flags, decimal_sep;
    bool buf_is_output, final_flush;
+   /* buf is the caller's, of fixed size */
+   bool buf_is_lent;
 
    char inline_buf[1024];
 };
@@ -820,10 +822,46 @@ rjsonwriter_t *rjsonwriter_open_user(rjsonwriter_io_t io, void *user_data)
    writer->error_text    = NULL;
    writer->option_flags  = writer->decimal_sep = 0;
    writer->buf_is_output = writer->final_flush = false;
+   writer->buf_is_lent   = false;
 
    writer->io            = io;
    writer->user_data     = user_data;
 
+   return writer;
+}
+
+/* The output is already in place; only an append from elsewhere,
+ * which raw() turns away first, would need room. */
+static int _rjsonwriter_lent_io(const void* buf, int len, void *user)
+{
+   return (buf == ((rjsonwriter_t *)user)->buf) ? len : 0;
+}
+
+bool rjsonwriter_lend(rjsonwriter_t *writer, void *buf, int len)
+{
+   if (!writer->buf_is_lent || !buf || len < 1)
+      return false;
+   writer->buf          = (char*)buf;
+   writer->buf_num      = 0;
+   /* one byte kept for the terminator */
+   writer->buf_cap      = len - 1;
+   writer->buf[0]       = '\0';
+   writer->error_text   = NULL;
+   writer->final_flush  = false;
+   return true;
+}
+
+rjsonwriter_t *rjsonwriter_open_lent(void *buf, int len)
+{
+   rjsonwriter_t *writer;
+   if (!buf || len < 1)
+      return NULL;
+   if (!(writer = rjsonwriter_open_user(_rjsonwriter_lent_io, NULL)))
+      return NULL;
+   writer->user_data     = writer;
+   writer->buf_is_output = true;
+   writer->buf_is_lent   = true;
+   rjsonwriter_lend(writer, buf, len);
    return writer;
 }
 
@@ -895,7 +933,7 @@ rjsonwriter_t *rjsonwriter_open_memory(void)
 
 char* rjsonwriter_get_memory_buffer(rjsonwriter_t *writer, int* len)
 {
-   if (writer->io != _rjsonwriter_memory_io || writer->error_text)
+   if (!writer->buf_is_output || writer->error_text)
       return NULL;
    if (writer->buf_num == writer->buf_cap)
       rjsonwriter_flush(writer);
@@ -908,8 +946,10 @@ char* rjsonwriter_get_memory_buffer(rjsonwriter_t *writer, int* len)
 char* rjsonwriter_take_memory_buffer(rjsonwriter_t *writer, int* len)
 {
    int   num;
-   char *out = rjsonwriter_get_memory_buffer(writer, &num);
-   if (!out)
+   char *out;
+   if (writer->buf_is_lent)
+      return NULL;
+   if (!(out = rjsonwriter_get_memory_buffer(writer, &num)))
       return NULL;
    /* only the inline buffer is copied: it is the writer's own */
    if (out == writer->inline_buf)
@@ -942,7 +982,7 @@ bool rjsonwriter_free(rjsonwriter_t *writer)
    bool res;
    writer->final_flush = true;
    res = rjsonwriter_flush(writer);
-   if (writer->buf != writer->inline_buf)
+   if (writer->buf != writer->inline_buf && !writer->buf_is_lent)
       free(writer->buf);
    free(writer);
    return res;
@@ -976,6 +1016,11 @@ void rjsonwriter_raw(rjsonwriter_t *writer, const char *buf, int len)
     * past the existing buffer below. */
    if (len <= 0 || writer->error_text)
       return;
+   if (writer->buf_is_lent && len > writer->buf_cap - writer->buf_num)
+   {
+      writer->error_text = "output buffer too large";
+      return;
+   }
    if (writer->buf_is_output)
    {
       if ((size_t)len > _RJSON_MAX_SIZE - (size_t)writer->buf_num)
@@ -1053,6 +1098,12 @@ void rjsonwriter_rawf(rjsonwriter_t *writer, const char *fmt, ...)
    if (need < available)
    {
       writer->buf_num += need;
+      return;
+   }
+   if (writer->buf_is_lent)
+   {
+      writer->buf[writer->buf_num] = '\0';
+      writer->error_text = "output buffer too large";
       return;
    }
    /* A memory flush would grow without knowing the formatted size,

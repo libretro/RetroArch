@@ -474,54 +474,33 @@ static bool discord_pipe_read(struct discord_rpc *rpc,
 
 struct discord_json_writer
 {
-   char         *buf;
-   size_t        buf_len;
-   size_t        buf_cap;
    rjsonwriter_t *writer;
-   bool          need_comma;
+   bool           need_comma;
 };
 
-static int discord_json_writer_io(const void *in_buf, int in_len,
-      void *user_data)
-{
-   struct discord_json_writer *self = (struct discord_json_writer *)user_data;
-   size_t remain                    = self->buf_cap - self->buf_len;
+/* Lent each frame's payload in turn, so a message is serialised where
+ * it is sent from and allocates nothing. */
+static rjsonwriter_t *discord_json_lent;
 
-   if ((size_t)in_len > remain)
-      in_len = (int)remain;
-   if (in_len <= 0)
-      return 0;
-
-   memcpy(self->buf + self->buf_len, in_buf, (size_t)in_len);
-   self->buf_len += (size_t)in_len;
-   /* Keep the buffer NUL-terminated for safety; the upstream parser that
-    * consumes these buffers also relies on the length. */
-   if (self->buf_len == self->buf_cap)
-      self->buf[self->buf_len - 1] = '\0';
-   else
-      self->buf[self->buf_len]     = '\0';
-   return in_len;
-}
-
-static void discord_json_writer_init(struct discord_json_writer *w,
+static bool discord_json_writer_init(struct discord_json_writer *w,
       char *dest, size_t max_len)
 {
-   w->buf        = dest;
-   w->buf_len    = 0;
-   w->buf_cap    = max_len;
+   if (discord_json_lent)
+      rjsonwriter_lend(discord_json_lent, dest, (int)max_len);
+   else
+      discord_json_lent = rjsonwriter_open_lent(dest, (int)max_len);
+   w->writer     = discord_json_lent;
    w->need_comma = false;
-   w->writer     = rjsonwriter_open_user(discord_json_writer_io, w);
+   return w->writer != NULL;
 }
 
+/* 0, so nothing is sent, if the message did not fit. */
 static size_t discord_json_writer_size(struct discord_json_writer *w)
 {
-   rjsonwriter_flush(w->writer);
-   return w->buf_len;
-}
-
-static void discord_json_writer_free(struct discord_json_writer *w)
-{
-   rjsonwriter_free(w->writer);
+   int len = 0;
+   if (!rjsonwriter_get_memory_buffer(w->writer, &len))
+      return 0;
+   return (size_t)len;
 }
 
 static void discord_json_writer_comma(struct discord_json_writer *w)
@@ -639,28 +618,26 @@ static void discord_json_write_nonce(struct discord_json_writer *w, int nonce)
 static size_t discord_json_write_handshake(char *dest, size_t max_len,
       int version, const char *application_id)
 {
-   size_t                       ret;
    struct discord_json_writer   w;
 
-   discord_json_writer_init(&w, dest, max_len);
+   if (!discord_json_writer_init(&w, dest, max_len))
+      return 0;
    discord_json_start_object(&w);
    discord_json_key(&w, "v");
    discord_json_int(&w, version);
    discord_json_key(&w, "client_id");
    discord_json_string(&w, application_id);
    discord_json_end_object(&w);
-   ret = discord_json_writer_size(&w);
-   discord_json_writer_free(&w);
-   return ret;
+   return discord_json_writer_size(&w);
 }
 
 static size_t discord_json_write_rich_presence(char *dest, size_t max_len,
       int nonce, int pid, const DiscordRichPresence *p)
 {
-   size_t                     ret;
    struct discord_json_writer w;
 
-   discord_json_writer_init(&w, dest, max_len);
+   if (!discord_json_writer_init(&w, dest, max_len))
+      return 0;
    discord_json_start_object(&w);
 
    discord_json_write_nonce(&w, nonce);
@@ -752,18 +729,16 @@ static size_t discord_json_write_rich_presence(char *dest, size_t max_len,
    discord_json_end_object(&w); /* args   */
    discord_json_end_object(&w); /* top    */
 
-   ret = discord_json_writer_size(&w);
-   discord_json_writer_free(&w);
-   return ret;
+   return discord_json_writer_size(&w);
 }
 
 static size_t discord_json_write_subscribe(char *dest, size_t max_len,
       int nonce, const char *evt_name)
 {
-   size_t                     ret;
    struct discord_json_writer w;
 
-   discord_json_writer_init(&w, dest, max_len);
+   if (!discord_json_writer_init(&w, dest, max_len))
+      return 0;
    discord_json_start_object(&w);
    discord_json_write_nonce(&w, nonce);
    discord_json_key(&w, "cmd");
@@ -771,18 +746,16 @@ static size_t discord_json_write_subscribe(char *dest, size_t max_len,
    discord_json_key(&w, "evt");
    discord_json_string(&w, evt_name);
    discord_json_end_object(&w);
-   ret = discord_json_writer_size(&w);
-   discord_json_writer_free(&w);
-   return ret;
+   return discord_json_writer_size(&w);
 }
 
 static size_t discord_json_write_unsubscribe(char *dest, size_t max_len,
       int nonce, const char *evt_name)
 {
-   size_t                     ret;
    struct discord_json_writer w;
 
-   discord_json_writer_init(&w, dest, max_len);
+   if (!discord_json_writer_init(&w, dest, max_len))
+      return 0;
    discord_json_start_object(&w);
    discord_json_write_nonce(&w, nonce);
    discord_json_key(&w, "cmd");
@@ -790,18 +763,16 @@ static size_t discord_json_write_unsubscribe(char *dest, size_t max_len,
    discord_json_key(&w, "evt");
    discord_json_string(&w, evt_name);
    discord_json_end_object(&w);
-   ret = discord_json_writer_size(&w);
-   discord_json_writer_free(&w);
-   return ret;
+   return discord_json_writer_size(&w);
 }
 
 static size_t discord_json_write_join_reply(char *dest, size_t max_len,
       const char *user_id, int reply, int nonce)
 {
-   size_t                     ret;
    struct discord_json_writer w;
 
-   discord_json_writer_init(&w, dest, max_len);
+   if (!discord_json_writer_init(&w, dest, max_len))
+      return 0;
    discord_json_start_object(&w);
 
    discord_json_key(&w, "cmd");
@@ -819,9 +790,7 @@ static size_t discord_json_write_join_reply(char *dest, size_t max_len,
    discord_json_write_nonce(&w, nonce);
    discord_json_end_object(&w);
 
-   ret = discord_json_writer_size(&w);
-   discord_json_writer_free(&w);
-   return ret;
+   return discord_json_writer_size(&w);
 }
 
 /* ------------------------------------------------------------------------ */
@@ -1461,6 +1430,9 @@ void Discord_Shutdown(void)
    discord_rpc_inst        = NULL;
    discord_queued_presence = NULL;
    discord_send_queue      = NULL;
+   if (discord_json_lent)
+      rjsonwriter_free(discord_json_lent);
+   discord_json_lent       = NULL;
 }
 
 void Discord_UpdateConnection(void)
