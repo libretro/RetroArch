@@ -56,7 +56,7 @@ def main():
         capture = (HERE / "coreaudio_capture_test.c").read_text()
         test = pathlib.Path(tmp) / "capture.c"
         exe = pathlib.Path(tmp) / "capture.exe"
-        capture_names = ("coreaudio_mic_whole_bytes", "coreaudio_mic_input_cb", "coreaudio_mic_read_size",
+        capture_names = ("coreaudio_mic_set_format", "coreaudio_mic_whole_bytes", "coreaudio_mic_input_cb", "coreaudio_mic_read_size",
                          "coreaudio_mic_wait_readable", "coreaudio_mic_read")
         test.write_text(capture.replace("/* DRIVER_FUNCTIONS */", "\n\n".join(
             function(source, name) for name in capture_names)))

@@ -17,12 +17,24 @@ typedef struct
    struct { unsigned mNumberChannels, mDataByteSize; void *mData; } mBuffers[1];
 } AudioBufferList;
 
+typedef struct {
+   double mSampleRate;
+   unsigned mFormatID, mFormatFlags, mFramesPerPacket, mChannelsPerFrame;
+   unsigned mBitsPerChannel, mBytesPerFrame, mBytesPerPacket, mReserved;
+} AudioStreamBasicDescription;
+enum { kAudioFormatLinearPCM = 1, kAudioFormatFlagIsFloat = 1,
+   kAudioFormatFlagIsPacked = 2, kLinearPCMFormatFlagIsSignedInteger = 4,
+   kAudioFormatFlagIsBigEndian = 8 };
+static bool little_endian;
+#define is_little_endian() (little_endian)
 typedef struct
 {
    retro_atomic_int_t running;
    int park, unit;
    bool ring_init;
-   struct { unsigned mBytesPerFrame, mChannelsPerFrame; } format;
+   AudioStreamBasicDescription format;
+   unsigned sample_rate;
+   bool use_float;
    void *cb_buf;
    UInt32 max_frames_per_slice;
    size_t ring_size, cached_room;
@@ -287,6 +299,17 @@ int main(void)
    static const unsigned limits[] = {12, 16, 24};
    unsigned mirror, wrap, i_limit, queued, result, frame_bytes;
    unsigned render_cases = 0;
+   unsigned endian, floating;
+   for (endian = 0; endian < 2; endian++)
+      for (floating = 0; floating < 2; floating++)
+      {
+         coreaudio_mic_t mic = {0};
+         little_endian = endian != 0;
+         mic.sample_rate = 44100;
+         coreaudio_mic_set_format(&mic, floating != 0);
+         assert(!!(mic.format.mFormatFlags & kAudioFormatFlagIsBigEndian) == !little_endian);
+         assert(mic.format.mBytesPerFrame == (floating ? 4u : 2u));
+      }
    for (mirror = 0; mirror <= 1; mirror++)
       for (wrap = 0; wrap <= 1; wrap++)
          for (i_limit = 0; i_limit < sizeof(limits) / sizeof(limits[0]); i_limit++)

@@ -2608,6 +2608,8 @@ static void coreaudio_mic_set_format(coreaudio_mic_t *mic, bool use_float)
    f->mFormatFlags      = use_float
       ? (kAudioFormatFlagIsFloat | kAudioFormatFlagIsPacked)
       : (kLinearPCMFormatFlagIsSignedInteger | kAudioFormatFlagIsPacked);
+   if (!is_little_endian())
+      f->mFormatFlags |= kAudioFormatFlagIsBigEndian;
    f->mFramesPerPacket  = 1;
    f->mChannelsPerFrame = 1; /* mono */
    f->mBitsPerChannel   = use_float ? 32 : 16;
