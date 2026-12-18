@@ -16,6 +16,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <audio/wsola_search.h>
+#include <features/features_cpu.h>
 #include "audio_stretch.h"
 
 struct audio_stretch
@@ -26,7 +27,11 @@ struct audio_stretch
    bool is_float, started, draining, source_gap, gap_reported;
    size_t bytes, frame_bytes;
    void *ring, *overlap, *output, *reference, *search, *window;
-   wsola_corr_func_t correlation;
+   union
+   {
+      wsola_corr_func_t f32;
+      int64_t (*s16)(const int32_t *, const int32_t *, unsigned);
+   } correlation;
 };
 
 static unsigned astretch_index(const audio_stretch_t *s, unsigned offset)
@@ -47,12 +52,12 @@ static void astretch_copy(const audio_stretch_t *s, void *dst,
             (frames - first) * s->frame_bytes);
 }
 
+#if WSOLA_HAVE_SSE2 && !defined(AUDIO_STRETCH_SCALAR)
 /* These gathered values are native int16, unlike the shared helper's
  * wider stereo sums. Keep all accumulation and normalization exact. */
-static INLINE int64_t astretch_corr_i(const int32_t *a, const int32_t *b,
+static int64_t astretch_corr_i_sse2(const int32_t *a, const int32_t *b,
       unsigned n)
 {
-#if WSOLA_HAVE_SSE2 && !defined(AUDIO_STRETCH_SCALAR)
    unsigned i = 0;
    int64_t dots[2], dot;
    uint64_t energies[2], energy, root;
@@ -89,9 +94,30 @@ static INLINE int64_t astretch_corr_i(const int32_t *a, const int32_t *b,
    }
    root = wsola_isqrt64(energy);
    return (dot * 65536) / (int64_t)(root ? root : 1);
-#else
-   return wsola_corr_i(a, b, n);
+}
 #endif
+
+static void astretch_select_correlation(audio_stretch_t *s, uint64_t features)
+{
+   enum wsola_simd simd = WSOLA_SIMD_SCALAR;
+   (void)features;
+#if !defined(AUDIO_STRETCH_SCALAR)
+#if WSOLA_HAVE_SSE2
+   if (features & RETRO_SIMD_SSE2)
+      simd = WSOLA_SIMD_SSE2;
+#elif WSOLA_HAVE_NEON
+   if (features & RETRO_SIMD_NEON)
+      simd = WSOLA_SIMD_NEON;
+#endif
+#endif
+   if (s->is_float)
+      s->correlation.f32 = wsola_corr_get(simd);
+#if WSOLA_HAVE_SSE2 && !defined(AUDIO_STRETCH_SCALAR)
+   else if (simd == WSOLA_SIMD_SSE2)
+      s->correlation.s16 = astretch_corr_i_sse2;
+#endif
+   else
+      s->correlation.s16 = wsola_corr_i;
 }
 
 static unsigned astretch_search(audio_stretch_t *s)
@@ -151,10 +177,10 @@ static unsigned astretch_search(audio_stretch_t *s)
    }
    /* Seed at the nominal position so silence/equal scores cannot drift. */
    if (s->is_float)
-      score_f = s->correlation((const float*)s->reference,
+      score_f = s->correlation.f32((const float*)s->reference,
             (const float*)s->search + best - begin, s->hop, energy_f);
    else
-      score_i = astretch_corr_i((const int32_t*)s->reference,
+      score_i = s->correlation.s16((const int32_t*)s->reference,
             (const int32_t*)s->search + best - begin, s->hop);
    for (candidate = begin; candidate <= end; candidate++)
    {
@@ -162,14 +188,14 @@ static unsigned astretch_search(audio_stretch_t *s)
       bool better;
       if (s->is_float)
       {
-         double score = s->correlation((const float*)s->reference,
+         double score = s->correlation.f32((const float*)s->reference,
                (const float*)s->search + candidate - begin, s->hop, energy_f);
          better = score > score_f || (score == score_f && d < distance);
          if (better) score_f = score;
       }
       else
       {
-         int64_t score = astretch_corr_i((const int32_t*)s->reference,
+         int64_t score = s->correlation.s16((const int32_t*)s->reference,
                (const int32_t*)s->search + candidate - begin, s->hop);
          better = score > score_i || (score == score_i && d < distance);
          if (better) score_i = score;
@@ -249,14 +275,7 @@ audio_stretch_t *audio_stretch_new(unsigned rate, unsigned channels,
    s->reference = p + native_bytes;
    s->search = (char*)s->reference + hop * sizeof(int32_t);
    s->window = (char*)s->search + (hop + 2 * radius) * sizeof(int32_t);
-   s->correlation = wsola_corr_get(WSOLA_SIMD_SCALAR);
-#if !defined(AUDIO_STRETCH_SCALAR)
-#if WSOLA_HAVE_SSE2
-   s->correlation = wsola_corr_get(WSOLA_SIMD_SSE2);
-#elif WSOLA_HAVE_NEON
-   s->correlation = wsola_corr_get(WSOLA_SIMD_NEON);
-#endif
-#endif
+   astretch_select_correlation(s, cpu_features_get());
    for (f = 0; f < hop; f++)
    {
       if (is_float) ((float*)s->window)[f] = (float)f / hop;

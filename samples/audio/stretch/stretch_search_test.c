@@ -72,7 +72,7 @@ static unsigned search_oracle(const audio_stretch_t *s)
       }
       if (s->is_float)
       {
-         double score = s->correlation(reference_f, candidate_f, s->hop, energy_f);
+         double score = s->correlation.f32(reference_f, candidate_f, s->hop, energy_f);
          better = candidate == begin || score > best_f || (score == best_f && d < distance);
          if (better) best_f = score;
       }
@@ -89,8 +89,30 @@ static unsigned search_oracle(const audio_stretch_t *s)
 
 static void correlation_oracle(void)
 {
+   audio_stretch_t state;
    int32_t a[513], b[513];
    unsigned pa, pb, i, n, offset, checked = 0, before = failures;
+   state.is_float = true;
+   astretch_select_correlation(&state, 0);
+   if (state.correlation.f32 != wsola_corr_scalar)
+      failures++;
+   astretch_select_correlation(&state, cpu_features_get());
+#if WSOLA_HAVE_NEON && !defined(AUDIO_STRETCH_SCALAR)
+   if ((cpu_features_get() & RETRO_SIMD_NEON) && state.correlation.f32 != wsola_corr_neon)
+      failures++;
+#elif WSOLA_HAVE_SSE2 && !defined(AUDIO_STRETCH_SCALAR)
+   if ((cpu_features_get() & RETRO_SIMD_SSE2) && state.correlation.f32 != wsola_corr_sse2)
+      failures++;
+#endif
+   state.is_float = false;
+   astretch_select_correlation(&state, 0);
+   if (state.correlation.s16 != wsola_corr_i)
+      failures++;
+   astretch_select_correlation(&state, cpu_features_get());
+#if WSOLA_HAVE_SSE2 && !defined(AUDIO_STRETCH_SCALAR)
+   if ((cpu_features_get() & RETRO_SIMD_SSE2) && state.correlation.s16 != astretch_corr_i_sse2)
+      failures++;
+#endif
    for (pa = 0; pa < 5; pa++)
       for (pb = 0; pb < 5; pb++)
       {
@@ -103,7 +125,7 @@ static void correlation_oracle(void)
             for (n = 0; n <= 512; n++)
             {
                int64_t expected = wsola_corr_i(a + offset, b + offset, n);
-               int64_t actual = astretch_corr_i(a + offset, b + offset, n);
+               int64_t actual = state.correlation.s16(a + offset, b + offset, n);
                checked++;
                if (expected != actual)
                {

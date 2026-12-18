@@ -11,6 +11,7 @@ ifneq ($(SANITIZER),)
 CFLAGS += -fsanitize=$(SANITIZER) -fno-omit-frame-pointer -g1
 LDFLAGS += -fsanitize=$(SANITIZER)
 endif
+CPU_SOURCES = $(ROOT)/libretro-common/features/features_cpu.c $(ROOT)/libretro-common/compat/compat_strl.c
 SOURCES = stretch_test.c $(ROOT)/audio/audio_stretch.c
 # The stretch stage is static in audio/audio_driver.c, which these two
 # tests include; the rest of RetroArch it reaches is stubbed as
@@ -56,22 +57,22 @@ DRIVER_CFLAGS = -I$(ROOT) -I$(ROOT)/deps -I$(ROOT)/deps/stb -DRARCH_INTERNAL \
 	-DHAVE_THREADS -DHAVE_AUDIOMIXER -DHAVE_MENU -DHAVE_CONFIGFILE -D_GNU_SOURCE
 
 all: stretch_filter_test stretch_test stretch_src_test stretch_search_test stretch_canonical_test stretch_epoch_test stretch_pipeline_test resampler_reset_test
-stretch_test: $(SOURCES) $(ROOT)/audio/audio_stretch.h $(ROOT)/libretro-common/include/audio/wsola_search.h
-	$(CC) $(CPPFLAGS) $(CFLAGS) $(SOURCES) $(LDFLAGS) $(WRAP_LDFLAGS) $(LDLIBS) -o $@
-stretch_src_test: stretch_src_test.c $(SOURCES) $(ROOT)/libretro-common/audio/resampler/drivers/sinc_resampler.c $(ROOT)/libretro-common/audio/resampler/drivers/sinc_resampler_int16.c $(ROOT)/libretro-common/memmap/memalign.c
-	$(CC) $(CPPFLAGS) $(CFLAGS) stretch_src_test.c $(ROOT)/audio/audio_stretch.c $(ROOT)/libretro-common/audio/resampler/drivers/sinc_resampler.c $(ROOT)/libretro-common/audio/resampler/drivers/sinc_resampler_int16.c $(ROOT)/libretro-common/memmap/memalign.c $(LDFLAGS) $(WRAP_LDFLAGS) $(LDLIBS) -o $@
-stretch_search_test: stretch_search_test.c $(ROOT)/audio/audio_stretch.c $(ROOT)/audio/audio_stretch.h $(ROOT)/libretro-common/include/audio/wsola_search.h
-	$(CC) $(CPPFLAGS) $(CFLAGS) stretch_search_test.c $(LDFLAGS) $(LDLIBS) -o $@
-stretch_canonical_test: stretch_canonical_test.c $(SOURCES) $(ROOT)/audio/audio_stretch.h
-	$(CC) $(CPPFLAGS) $(CFLAGS) stretch_canonical_test.c $(ROOT)/audio/audio_stretch.c $(LDFLAGS) $(WRAP_LDFLAGS) $(LDLIBS) -o $@
-stretch_epoch_test: stretch_epoch_test.c stretch_src_test.c $(SOURCES) $(ROOT)/audio/audio_stretch.h $(ROOT)/audio/audio_pipeline_layout.h $(ROOT)/libretro-common/queues/retro_spsc.c $(ROOT)/libretro-common/audio/resampler/drivers/sinc_resampler.c $(ROOT)/libretro-common/audio/resampler/drivers/sinc_resampler_int16.c $(ROOT)/libretro-common/memmap/memalign.c
-	$(CC) $(CPPFLAGS) $(CFLAGS) stretch_epoch_test.c $(ROOT)/audio/audio_stretch.c $(ROOT)/libretro-common/queues/retro_spsc.c $(ROOT)/libretro-common/audio/resampler/drivers/sinc_resampler.c $(ROOT)/libretro-common/audio/resampler/drivers/sinc_resampler_int16.c $(ROOT)/libretro-common/memmap/memalign.c $(LDFLAGS) $(WRAP_LDFLAGS) $(LDLIBS) -o $@
+stretch_test: $(SOURCES) $(ROOT)/audio/audio_stretch.h $(ROOT)/libretro-common/include/audio/wsola_search.h $(CPU_SOURCES)
+	$(CC) $(CPPFLAGS) $(CFLAGS) $(SOURCES) $(CPU_SOURCES) $(LDFLAGS) $(WRAP_LDFLAGS) $(LDLIBS) -o $@
+stretch_src_test: stretch_src_test.c $(SOURCES) $(ROOT)/libretro-common/audio/resampler/drivers/sinc_resampler.c $(ROOT)/libretro-common/audio/resampler/drivers/sinc_resampler_int16.c $(ROOT)/libretro-common/memmap/memalign.c $(CPU_SOURCES)
+	$(CC) $(CPPFLAGS) $(CFLAGS) stretch_src_test.c $(ROOT)/audio/audio_stretch.c $(ROOT)/libretro-common/audio/resampler/drivers/sinc_resampler.c $(ROOT)/libretro-common/audio/resampler/drivers/sinc_resampler_int16.c $(ROOT)/libretro-common/memmap/memalign.c $(CPU_SOURCES) $(LDFLAGS) $(WRAP_LDFLAGS) $(LDLIBS) -o $@
+stretch_search_test: stretch_search_test.c $(ROOT)/audio/audio_stretch.c $(ROOT)/audio/audio_stretch.h $(ROOT)/libretro-common/include/audio/wsola_search.h $(CPU_SOURCES)
+	$(CC) $(CPPFLAGS) $(CFLAGS) stretch_search_test.c $(CPU_SOURCES) $(LDFLAGS) $(LDLIBS) -o $@
+stretch_canonical_test: stretch_canonical_test.c $(SOURCES) $(ROOT)/audio/audio_stretch.h $(CPU_SOURCES)
+	$(CC) $(CPPFLAGS) $(CFLAGS) stretch_canonical_test.c $(ROOT)/audio/audio_stretch.c $(CPU_SOURCES) $(LDFLAGS) $(WRAP_LDFLAGS) $(LDLIBS) -o $@
+stretch_epoch_test: stretch_epoch_test.c stretch_src_test.c $(SOURCES) $(ROOT)/audio/audio_stretch.h $(ROOT)/audio/audio_pipeline_layout.h $(ROOT)/libretro-common/queues/retro_spsc.c $(ROOT)/libretro-common/audio/resampler/drivers/sinc_resampler.c $(ROOT)/libretro-common/audio/resampler/drivers/sinc_resampler_int16.c $(ROOT)/libretro-common/memmap/memalign.c $(CPU_SOURCES)
+	$(CC) $(CPPFLAGS) $(CFLAGS) stretch_epoch_test.c $(ROOT)/audio/audio_stretch.c $(ROOT)/libretro-common/queues/retro_spsc.c $(ROOT)/libretro-common/audio/resampler/drivers/sinc_resampler.c $(ROOT)/libretro-common/audio/resampler/drivers/sinc_resampler_int16.c $(ROOT)/libretro-common/memmap/memalign.c $(CPU_SOURCES) $(LDFLAGS) $(WRAP_LDFLAGS) $(LDLIBS) -o $@
 stretch_pipeline_test: stretch_pipeline_test.c stretch_epoch_test.c stretch_src_test.c $(ROOT)/audio/audio_driver.c $(ROOT)/audio/audio_driver.h
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(DRIVER_CFLAGS) stretch_pipeline_test.c $(DRIVER_SOURCES) $(LDFLAGS) -lpthread $(WRAP_LDFLAGS) $(LDLIBS) -o $@
 resampler_reset_test: resampler_reset_test.c $(ROOT)/libretro-common/audio/resampler/drivers/sinc_resampler.c $(ROOT)/libretro-common/audio/resampler/drivers/sinc_resampler_int16.c $(ROOT)/libretro-common/audio/resampler/drivers/nearest_resampler.c $(ROOT)/libretro-common/audio/resampler/drivers/nearest_resampler_int16.c $(ROOT)/audio/drivers_resampler/cc_resampler.c $(ROOT)/audio/drivers_resampler/cc_resampler_int16.c $(ROOT)/libretro-common/memmap/memalign.c
 	$(CC) $(CPPFLAGS) $(CFLAGS) -DHAVE_CC_RESAMPLER resampler_reset_test.c $(ROOT)/libretro-common/audio/resampler/drivers/sinc_resampler.c $(ROOT)/libretro-common/audio/resampler/drivers/sinc_resampler_int16.c $(ROOT)/libretro-common/audio/resampler/drivers/nearest_resampler.c $(ROOT)/libretro-common/audio/resampler/drivers/nearest_resampler_int16.c $(ROOT)/audio/drivers_resampler/cc_resampler.c $(ROOT)/audio/drivers_resampler/cc_resampler_int16.c $(ROOT)/libretro-common/memmap/memalign.c $(LDFLAGS) $(WRAP_LDFLAGS) $(LDLIBS) -o $@
-stretch_bench: stretch_bench.c $(ROOT)/audio/audio_stretch.c $(ROOT)/audio/audio_stretch.h $(ROOT)/libretro-common/include/audio/wsola_search.h
-	$(CC) $(CPPFLAGS) $(CFLAGS) stretch_bench.c $(ROOT)/audio/audio_stretch.c $(LDFLAGS) $(LDLIBS) -o $@
+stretch_bench: stretch_bench.c $(ROOT)/audio/audio_stretch.c $(ROOT)/audio/audio_stretch.h $(ROOT)/libretro-common/include/audio/wsola_search.h $(CPU_SOURCES)
+	$(CC) $(CPPFLAGS) $(CFLAGS) stretch_bench.c $(ROOT)/audio/audio_stretch.c $(CPU_SOURCES) $(LDFLAGS) $(LDLIBS) -o $@
 bench: stretch_bench
 	./stretch_bench
 TESTS = stretch_filter_test stretch_test stretch_src_test stretch_search_test stretch_canonical_test stretch_epoch_test stretch_pipeline_test resampler_reset_test

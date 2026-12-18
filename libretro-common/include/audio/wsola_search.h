@@ -26,6 +26,7 @@
 #include <math.h>
 #include <stdint.h>
 #include <retro_inline.h>
+#include <audio/conversion/simd.h>
 
 #if defined(__SSE2__) || defined(_M_X64) || (defined(_M_IX86_FP) && _M_IX86_FP >= 2)
 #include <emmintrin.h>
@@ -34,7 +35,7 @@
 #define WSOLA_HAVE_SSE2 0
 #endif
 
-#if defined(__ARM_NEON) || defined(__ARM_NEON__)
+#ifdef AUDIO_HAVE_NEON
 #include <arm_neon.h>
 #define WSOLA_HAVE_NEON 1
 #else
@@ -72,7 +73,7 @@ static INLINE uint64_t wsola_isqrt64(uint64_t v)
    return r;
 }
 
-static double wsola_corr_scalar(const float *a, const float *b,
+static AUDIO_SIMD_BASE double wsola_corr_scalar(const float *a, const float *b,
       unsigned n, double ae)
 {
    unsigned i;
@@ -117,7 +118,7 @@ static double wsola_corr_sse2(const float *a, const float *b,
 #endif
 
 #if WSOLA_HAVE_NEON
-static double wsola_corr_neon(const float *a, const float *b,
+static AUDIO_NEON_TARGET double wsola_corr_neon(const float *a, const float *b,
       unsigned n, double ae)
 {
    float td[4], te[4];
@@ -149,7 +150,7 @@ static double wsola_corr_neon(const float *a, const float *b,
 /* Inputs are stereo int16 sums (absolute value <= 65536), n <= 4096.
  * The reference energy is common to every candidate, so candidates
  * rank by dot / sqrt(candidate energy), in Q16. */
-static INLINE int64_t wsola_corr_i(const int32_t *a, const int32_t *b, unsigned n)
+static AUDIO_SIMD_BASE INLINE int64_t wsola_corr_i(const int32_t *a, const int32_t *b, unsigned n)
 {
    unsigned i;
    int64_t dot  = 0;
