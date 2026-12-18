@@ -2348,8 +2348,18 @@ static void run_ac3_packets(void)
             "resumed packet contains its exact slice of the reference burst");
    }
    w.packets[(w.next + 1) % WDMKS_PACKETS].pending = true;
-   check(wdmks_wait_writable(&w, packet_bytes * 2) == packet_bytes * 2,
-         "one reachable carrier packet reports stereo float input bytes");
+   check(wdmks_wait_writable(&w, sizeof(pcm)) == sizeof(pcm),
+         "one reachable packet permits one nonblocking gather block");
+   w.nonblock = false;
+   check(wdmks_write(&w, pcm, sizeof(pcm) / 2) == sizeof(pcm) / 2
+         && wdmks_wait_writable(&w, 0) == sizeof(pcm) / 2 - w.ac3_frame_size,
+         "blocking room excludes gathered PCM and the frame that would wait");
+   w.packets[1].pending = false;
+   w.packet_bytes = 1024;
+   check(wdmks_wait_writable(&w, 0) == sizeof(pcm) / 2,
+         "a fully free undersized queue allows the first burst to start");
+   w.ac3_in_frames = 0;
+   w.nonblock = true;
    {
       unsigned calls = ioctl_calls;
       w.next = 0;

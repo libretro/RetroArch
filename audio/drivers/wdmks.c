@@ -3606,7 +3606,7 @@ static size_t wdmks_wait_writable(void *data, size_t len)
       }
 #endif
       avail = w->stream.looped ? wdmks_rt_free(w) : wdmks_free_bytes(w, &p);
-      if (avail && (w->ac3_burst_len || w->ac3_pending_frame_bytes))
+      if (w->ac3 && (avail || p))
       {
          size_t remaining = w->ac3_pending_frame_bytes
                ? IEC61937_AC3_BURST_BYTES : w->ac3_burst_len - w->ac3_burst_at;
@@ -3619,7 +3619,12 @@ static size_t wdmks_wait_writable(void *data, size_t len)
             size_t blocks = slots / per_burst;
             /* One further block can be gathered. Its final frame can
              * trigger a packet wait unless the write is nonblocking. */
-            avail = ((blocks + 1) * 1536 - (w->nonblock ? 0 : 1)) * w->ac3_frame_size;
+            size_t frames = (blocks + 1) * 1536 - w->ac3_in_frames;
+            /* If a burst spans more than the entire queue, the writer
+             * must start it before any more packets can come back. */
+            if (!w->nonblock && (p || per_burst <= WDMKS_PACKETS))
+               frames--;
+            avail = frames * w->ac3_frame_size;
             if (!p)
                return avail;
          }
@@ -3629,9 +3634,6 @@ static size_t wdmks_wait_writable(void *data, size_t len)
          else
             avail = 0;
       }
-      else if (!avail && p && w->ac3 && !w->ac3_pending_frame_bytes
-            && !w->ac3_burst_len)
-         avail = (1536 - w->ac3_in_frames - (w->nonblock ? 0 : 1)) * w->ac3_frame_size;
       else
          avail = wdmks_caller_bytes(w, avail);
 
