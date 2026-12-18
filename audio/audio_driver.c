@@ -1829,6 +1829,7 @@ static void audio_driver_extra_resample(audio_driver_state_t *audio_st,
    size_t f, out_frames = 0;
    if (!audio_st->extra.pending)
       return;
+   audio_st->extra.read_int16 = int16_path;
    audio_st->extra.read_f = audio_st->extra.out_f;
    audio_st->extra.read_i = audio_st->extra.out_i;
    if (input_frames > audio_st->extra.in_frames)
@@ -1860,21 +1861,17 @@ static void audio_driver_extra_resample(audio_driver_state_t *audio_st,
    {
       size_t n = input_frames < audio_st->extra.cap_out
          ? input_frames : audio_st->extra.cap_out;
-      size_t samples = n * ch;
-      if (int16_path)
+      /* Output stages can consume PCM directly, even with a float
+       * resampler configured. Borrow the input until this flush ends. */
+      if (!audio_st->extra.is_float)
       {
-         if (audio_st->extra.is_float)
-            convert_float_to_s16(audio_st->extra.out_i, audio_st->extra.in_f, samples);
-         else
-            audio_st->extra.read_i = audio_st->extra.in_i;
+         audio_st->extra.read_int16 = true;
+         audio_st->extra.read_i = audio_st->extra.in_i;
       }
+      else if (int16_path)
+         convert_float_to_s16(audio_st->extra.out_i, audio_st->extra.in_f, n * ch);
       else
-      {
-         if (!audio_st->extra.is_float)
-            convert_s16_to_float(audio_st->extra.out_f, audio_st->extra.in_i, samples, 1.0f);
-         else
-            audio_st->extra.read_f = audio_st->extra.in_f;
-      }
+         audio_st->extra.read_f = audio_st->extra.in_f;
       audio_st->extra.out_frames = n;
       audio_st->extra.pending    = false;
       return;
@@ -4192,7 +4189,7 @@ static void audio_driver_extra_merge_layout_f32(audio_driver_state_t *audio_st,
    int dst[11], srcslot[11];
    unsigned n = 0, bit, k;
    size_t f;
-   if (audio_st->extra.res_int16)
+   if (audio_st->extra.read_int16)
    {
       unsigned pair;
       unsigned prefix = audio_driver_extra_prefix(ch, och, pos, dev_layout);
@@ -4222,7 +4219,7 @@ static void audio_driver_extra_merge_layout_f32(audio_driver_state_t *audio_st,
          return;
       }
    }
-   if (!audio_st->extra.res_int16 && (audio_driver_copy_matching_extra(dev,
+   if (!audio_st->extra.read_int16 && (audio_driver_copy_matching_extra(dev,
             audio_st->extra.read_f, first, frames, sizeof(float), ch, och, pos, dev_layout)
          || audio_driver_copy_51_to_71(dev, audio_st->extra.read_f,
             first, frames, sizeof(float), ch, och, pos, dev_layout)))
@@ -4233,7 +4230,7 @@ static void audio_driver_extra_merge_layout_f32(audio_driver_state_t *audio_st,
       {
          size_t base = (first + f) * 4;
          float center;
-         if (audio_st->extra.res_int16)
+         if (audio_st->extra.read_int16)
          {
             const int16_t *src = audio_st->extra.read_i + base;
             const float scale = 1.0f / 32768.0f;
@@ -4259,7 +4256,7 @@ static void audio_driver_extra_merge_layout_f32(audio_driver_state_t *audio_st,
       {
          size_t base = (first + f) * 6;
          float center, left, right;
-         if (audio_st->extra.res_int16)
+         if (audio_st->extra.read_int16)
          {
             const int16_t *src = audio_st->extra.read_i + base;
             const float scale = 1.0f / 32768.0f;
@@ -4287,7 +4284,7 @@ static void audio_driver_extra_merge_layout_f32(audio_driver_state_t *audio_st,
    {
       unsigned keep = dev_layout == AUDIO_LAYOUT_5POINT1 ? 2 : 4;
       unsigned fold = 6 - keep;
-      if (audio_st->extra.res_int16)
+      if (audio_st->extra.read_int16)
       {
          const float scale = 1.0f / 32768.0f;
          for (f = 0; f < frames; f++, dev += 6)
@@ -4340,7 +4337,7 @@ static void audio_driver_extra_merge_layout_f32(audio_driver_state_t *audio_st,
       for (k = 0; k < n; k++)
       {
          size_t index = base + srcslot[k];
-         float sample = audio_st->extra.res_int16
+         float sample = audio_st->extra.read_int16
                ? audio_st->extra.read_i[index] * (1.0f / 32768.0f)
                : audio_st->extra.read_f[index];
          if (dst[k] >= 0)
@@ -4688,8 +4685,8 @@ static void audio_driver_render_surround_f32(audio_driver_state_t *audio_st,
       audio_upmix_discrete_f32(&audio_st->upmix, dst,
             u->floating ? (const float*)u->in + first * 2 : NULL,
             u->floating ? NULL : (const int16_t*)u->in + first * 2,
-            audio_st->extra.res_int16 ? NULL : audio_st->extra.read_f + offset,
-            audio_st->extra.res_int16 ? audio_st->extra.read_i + offset : NULL, n);
+            audio_st->extra.read_int16 ? NULL : audio_st->extra.read_f + offset,
+            audio_st->extra.read_int16 ? audio_st->extra.read_i + offset : NULL, n);
       return;
    }
    if (u->floating)
@@ -4718,7 +4715,7 @@ static const float *audio_stage_upmix_f32(audio_driver_state_t *audio_st, void *
          {
             out[k] = u->floating ? ((const float*)u->in)[i + k]
                   : ((const int16_t*)u->in)[i + k] * (1.0f / 32768.0f);
-            out[2 + k] = audio_st->extra.res_int16
+            out[2 + k] = audio_st->extra.read_int16
                   ? audio_st->extra.read_i[i + k] * (1.0f / 32768.0f)
                   : audio_st->extra.read_f[i + k];
          }
@@ -4750,7 +4747,7 @@ static bool audio_driver_direct_headphone_extras(const audio_driver_state_t *st)
 
 static INLINE float audio_driver_headphone_extra(const audio_driver_state_t *st, size_t i)
 {
-   return st->extra.res_int16 ? st->extra.read_i[i] * (1.0f / 32768.0f)
+   return st->extra.read_int16 ? st->extra.read_i[i] * (1.0f / 32768.0f)
          : st->extra.read_f[i];
 }
 
@@ -4895,7 +4892,7 @@ static ssize_t audio_driver_write_frames(audio_driver_state_t *audio_st,
       ssize_t w;
       audio_stage_t stage = audio_stage_upmix_s16;
       /* extras resampled as float behind an int16 front: narrow */
-      if (u.merge && !audio_st->extra.res_int16)
+      if (u.merge && !audio_st->extra.read_int16)
       {
 #ifdef __SSE2__
          if (audio_driver_has_full_layout(audio_st, audio_st->out_layout, audio_st->out_channels) ||

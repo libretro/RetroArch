@@ -239,7 +239,14 @@ static void check_bypass(void)
       CHECK(st.extra.read_f == st.extra.in_f);
       CHECK(reset_calls == 2);
    }
-   memset(st.extra.in_f, 0, 256 * 4 * sizeof(float));
+   CHECK(heap_calls == before);
+   CHECK(audio_driver_extra_prepare(&st, 4, 0, 256, false, false));
+   memset(st.extra.in_i, 0, 256 * 4 * sizeof(int16_t));
+   before = heap_calls;
+   st.extra.pending = true;
+   audio_driver_extra_resample(&st, 1.0, 256, true);
+   CHECK(st.extra.read_int16 && st.extra.read_i == st.extra.in_i);
+   CHECK(!st.extra.res_int16 && reset_calls == 2);
    memset(front_input, 0, sizeof(front_input));
    for (pass = 0; pass < 2; pass++)
    {
@@ -249,6 +256,7 @@ static void check_bypass(void)
       sinc_resampler.process(front, &d);
       st.extra.pending = true;
       audio_driver_extra_resample(&st, 1.5, 256, false);
+      CHECK(!st.extra.read_int16 && st.extra.read_f == st.extra.out_f);
       CHECK(st.extra.out_frames == d.output_frames);
       for (i = 0; i < d.output_frames * 4; i++)
          CHECK(st.extra.out_f[i] == front_output[(i / 4) * 2 + (i % 2)]);
@@ -318,12 +326,16 @@ static void check_direct_bypass(void)
                audio_driver_extra_resample(&st, 1, counts[pass], true);
                CHECK(!st.extra.pending && st.extra.out_frames == n);
                CHECK(heap_calls == before);
-               if (integer) CHECK(memcmp(st.extra.read_i, expected_i, n * ch * sizeof(int16_t)) == 0);
-               else CHECK(memcmp(st.extra.read_f, expected_f, n * ch * sizeof(float)) == 0);
-               /* The same format reads the input where it lies */
-               if (integer != source_float)
-                  CHECK(integer ? st.extra.read_i == st.extra.in_i
-                        : st.extra.read_f == st.extra.in_f);
+               CHECK(st.extra.res_int16 == (integer != 0));
+               CHECK(st.extra.read_int16 == (integer || !source_float));
+               if (integer || !source_float)
+                  CHECK(!memcmp(st.extra.read_i, expected_i, n * ch * sizeof(int16_t)));
+               else
+                  CHECK(!memcmp(st.extra.read_f, expected_f, n * ch * sizeof(float)));
+               if (!source_float)
+                  CHECK(st.extra.read_i == st.extra.in_i);
+               else if (!integer)
+                  CHECK(st.extra.read_f == st.extra.in_f);
                if (ch != 2)
                {
                   for (i = 0; !integer && i < 32 * 2 * sizeof(float); i++)
@@ -342,7 +354,7 @@ static void check_direct_bypass(void)
                   CHECK(!st.extra.pair_in && !st.extra.pair_out);
                   CHECK(!st.extra.pair_in_i && !st.extra.pair_out_i);
                }
-               for (i = source_float ? 0 : (unsigned)(n * ch * sizeof(float)); !integer && i < 32 * ch * sizeof(float); i++)
+               for (i = 0; !integer && i < 32 * ch * sizeof(float); i++)
                   CHECK(((unsigned char*)st.extra.out_f)[i] == 0x5a);
                for (i = (integer != source_float || !integer) ? 0 : (unsigned)(n * ch * sizeof(int16_t)); i < 32 * ch * sizeof(int16_t); i++)
                   CHECK(((unsigned char*)st.extra.out_i)[i] == 0x5a);
@@ -960,7 +972,7 @@ static void check_integer_surround_merge(void)
    audio_driver_extra_merge_layout_f32(&st, reference, 0, 3, AUDIO_LAYOUT_QUAD, 4);
    st.extra.read_f = NULL;
    st.extra.read_i = pcm;
-   st.extra.res_int16 = true;
+   st.extra.read_int16 = true;
    audio_driver_extra_merge_layout_f32(&st, actual, 0, 1, AUDIO_LAYOUT_QUAD, 4);
    audio_driver_extra_merge_layout_f32(&st, actual + 4, 1, 2, AUDIO_LAYOUT_QUAD, 4);
    CHECK(!memcmp(reference, actual, sizeof(actual)));
@@ -1020,9 +1032,9 @@ static void check_matching_surround_merge(void)
          CHECK(!memcmp(output_f + f * channels + prefix, input_f + (1 + f) * extras,
                   extras * sizeof(*input_f)));
       }
-      st.extra.res_int16 = true;
+      st.extra.read_int16 = true;
       audio_driver_extra_merge_f32(&st, output_f, 1, 2);
-      st.extra.res_int16 = false;
+      st.extra.read_int16 = false;
       for (f = 0; f < 2; f++)
          for (i = 0; i < channels; i++)
          {
@@ -1063,9 +1075,9 @@ static void check_surround_to_71_merge(void)
       }
       audio_driver_extra_merge_s16(&st, output, 1, 2);
       audio_driver_extra_merge_f32(&st, output_f, 1, 2);
-      st.extra.res_int16 = true;
+      st.extra.read_int16 = true;
       audio_driver_extra_merge_f32(&st, converted, 1, 2);
-      st.extra.res_int16 = false;
+      st.extra.read_int16 = false;
       for (frame = 0; frame < 2; frame++)
          for (slot = 0; slot < 8; slot++)
          {
@@ -1112,7 +1124,7 @@ static void check_71_to_51_merge(void)
       CHECK(out_f[2] == input_f[0] && out_f[3] == input_f[1]);
       CHECK(out[4] == input[keep] && out[5] == input[keep + 1]);
       CHECK(out_f[4] == input_f[keep] && out_f[5] == input_f[keep + 1]);
-      st.extra.res_int16 = true;
+      st.extra.read_int16 = true;
       out_f[0] = .125f;
       out_f[1] = -.125f;
       audio_driver_extra_merge_f32(&st, out_f, 0, 1);
@@ -1120,7 +1132,7 @@ static void check_71_to_51_merge(void)
       CHECK(out_f[1] == -out_f[0]);
       CHECK(out_f[2] == input[0] / 32768.0f && out_f[3] == input[1] / 32768.0f);
       CHECK(out_f[4] == input[keep] / 32768.0f && out_f[5] == input[keep + 1] / 32768.0f);
-      st.extra.res_int16 = false;
+      st.extra.read_int16 = false;
    }
 }
 
@@ -1148,9 +1160,9 @@ static void check_51_to_quad(void)
             & ~AUDIO_LAYOUT_STEREO;
       audio_driver_extra_merge_s16(&st, out, 1, 2);
       CHECK(!memcmp(out, expected, sizeof(expected)));
-      st.extra.res_int16 = false;
+      st.extra.read_int16 = false;
       audio_driver_extra_merge_f32(&st, native, 1, 2);
-      st.extra.res_int16 = true;
+      st.extra.read_int16 = true;
       audio_driver_extra_merge_f32(&st, converted, 1, 2);
       CHECK(!memcmp(native, converted, sizeof(native)));
       CHECK(native[0] == .25f + delta && native[1] == -.25f + delta);
@@ -1181,7 +1193,7 @@ static void check_71_to_quad(void)
    audio_driver_extra_merge_s16(&st, out, 1, 2);
    CHECK(!memcmp(out, expected, sizeof(expected)));
    audio_driver_extra_merge_f32(&st, native, 1, 2);
-   st.extra.res_int16 = true;
+   st.extra.read_int16 = true;
    audio_driver_extra_merge_f32(&st, converted, 1, 2);
    CHECK(!memcmp(native, converted, sizeof(native)));
    CHECK(native[0] == 0 && native[1] == 2 * delta);
@@ -1210,20 +1222,20 @@ static void check_quad_stages(void)
    u.in = front;
    u.merge = true;
    u.floating = false;
-   st.extra.res_int16 = true;
+   st.extra.read_int16 = true;
    audio_stage_upmix_s16(&st, pcm, 1, 2, &u);
    for (mode = 0; mode < 4; mode++)
    {
       u.floating = (mode & 1) != 0;
       u.in = u.floating ? (const void*)front_f : (const void*)front;
-      st.extra.res_int16 = (mode & 2) != 0;
+      st.extra.read_int16 = (mode & 2) != 0;
       audio_stage_upmix_f32(&st, out, 1, 2, &u);
       for (i = 0; i < 4; i++)
       {
          unsigned d = (i / 2) * 4 + i % 2;
          CHECK(pcm[d] == front[i + 2] && pcm[d + 2] == rear[i + 2]);
          CHECK(out[d] == (u.floating ? front_f[i + 2] : front[i + 2] / 32768.0f));
-         CHECK(out[d + 2] == (st.extra.res_int16 ? rear[i + 2] / 32768.0f : rear_f[i + 2]));
+         CHECK(out[d + 2] == (st.extra.read_int16 ? rear[i + 2] / 32768.0f : rear_f[i + 2]));
       }
    }
 }
@@ -1309,7 +1321,7 @@ static void check_virtual_surround_input(void)
       }
       u.floating = (mode & 1) != 0;
       u.in = u.floating ? (const void*)src : (const void*)pcm;
-      st.extra.res_int16 = (mode & 2) != 0;
+      st.extra.read_int16 = (mode & 2) != 0;
       if (u.floating)
          audio_upmix_process(&reference, expected, src, 2);
       else
@@ -1319,7 +1331,7 @@ static void check_virtual_surround_input(void)
       audio_driver_render_surround_f32(&st, actual, 0, 2, &u, AUDIO_LAYOUT_5POINT1, 6);
       CHECK(!memcmp(actual, expected, sizeof(actual)));
       CHECK(st.upmix.lfe_state == reference.lfe_state);
-      direct.extra.res_int16 = st.extra.res_int16;
+      direct.extra.read_int16 = st.extra.read_int16;
       direct.extra.channels = st.extra.channels;
       direct.extra.positions = st.extra.positions;
       CHECK(audio_driver_direct_headphone_extras(&direct) == (mode < 160));
@@ -1360,7 +1372,7 @@ static void check_discrete_stages(void)
       u.merge = true;
       u.in = pcm;
       u.floating = false;
-      st.extra.res_int16 = true;
+      st.extra.read_int16 = true;
       audio_upmix_process_s16(&reference, expected, pcm + 2, 2);
       audio_driver_extra_merge_s16(&st, expected, 1, 2);
       audio_stage_upmix_s16(&st, actual, 1, 2, &u);
@@ -1369,7 +1381,7 @@ static void check_discrete_stages(void)
       {
          u.floating = (mode & 1) != 0;
          u.in = u.floating ? (const void*)src : (const void*)pcm;
-         st.extra.res_int16 = (mode & 2) != 0;
+         st.extra.read_int16 = (mode & 2) != 0;
          if (u.floating)
             audio_upmix_process(&reference, expected_f, src + 2, 2);
          else
