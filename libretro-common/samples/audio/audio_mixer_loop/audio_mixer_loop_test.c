@@ -657,40 +657,42 @@ static void pcm_fixture_release(void *user)
 { ((pcm_fixture_t*)user)->releases++; }
 
 #ifdef AUDIO_MIX_HAVE_SSE2
-static int check_gain_sse2(void)
+static int check_gain_kernel(size_t (*kernel)(int16_t *, const int16_t *,
+         const int16_t *, size_t, int32_t), bool masked)
 {
    static const int32_t gains[] = { INT32_MIN, -98304, -1, 0, 32768,
       65535, 65537, 260904, INT32_MAX };
    int16_t pcm[34], base[34], out[34];
-   unsigned g, i, mode;
-   for (g = 0; g < sizeof(gains) / sizeof(gains[0]); g++)
-      for (mode = 0; mode < 2; mode++)
-      {
-         for (i = 0; i < 34; i++)
+   unsigned g, i, mode, n;
+   for (n = 0; n <= 34; n++)
+      for (g = 0; g < sizeof(gains) / sizeof(gains[0]); g++)
+         for (mode = 0; mode < 2; mode++)
          {
-            pcm[i] = (int16_t)((int)(i * 1985) - 32768);
-            base[i] = (int16_t)(16000 - (int)i * 997);
-            out[i] = mode ? base[i] : pcm[i];
-         }
-         if (audio_mix_gain_s16_SSE2(out, mode ? out : NULL,
-                  mode ? pcm : out, 34, gains[g]) != 32)
-            return 1;
-         for (i = 0; i < 34; i++)
-         {
-            int64_t product = (int64_t)pcm[i] * gains[g];
-            int64_t v = product < 0 ? -((-product + 32768) >> 16)
-                                    : ((product + 32768) >> 16);
-            if (mode)
-               v += base[i];
-            if (i >= 32)
-               v = mode ? base[i] : pcm[i];
-            if (out[i] != (v > 32767 ? 32767 : v < -32768 ? -32768 : v))
+            for (i = 0; i < 34; i++)
             {
-               printf("FAIL SSE2 gain %d mode %u sample %u\n", gains[g], mode, i);
+               pcm[i] = (int16_t)((int)(i * 1985) - 32768);
+               base[i] = (int16_t)(16000 - (int)i * 997);
+               out[i] = mode ? base[i] : pcm[i];
+            }
+            if (kernel(out, mode ? out : NULL, mode ? pcm : out, n, gains[g])
+                  != (masked ? n : n & ~7u))
                return 1;
+            for (i = 0; i < 34; i++)
+            {
+               int64_t product = (int64_t)pcm[i] * gains[g];
+               int64_t v = product < 0 ? -((-product + 32768) >> 16)
+                                       : ((product + 32768) >> 16);
+               if (mode)
+                  v += base[i];
+               if (i >= (masked ? n : n & ~7u))
+                  v = mode ? base[i] : pcm[i];
+               if (out[i] != (v > 32767 ? 32767 : v < -32768 ? -32768 : v))
+               {
+                  printf("FAIL SIMD gain %d mode %u sample %u\n", gains[g], mode, i);
+                  return 1;
+               }
             }
          }
-      }
    return 0;
 }
 #endif
@@ -832,7 +834,15 @@ int main(void)
    fails += check_float_clip();
    fails += check_pcm_source();
 #ifdef AUDIO_MIX_HAVE_SSE2
-   fails += check_gain_sse2();
+   fails += check_gain_kernel(audio_mix_gain_s16_SSE2, false);
+#ifdef AUDIO_MIX_HAVE_AVX2_TARGET
+   if (cpu_features_get() & RETRO_SIMD_AVX2)
+      fails += check_gain_kernel(audio_mix_gain_s16_AVX2, false);
+#ifdef AUDIO_MIX_HAVE_AVX512_GAIN
+   if (cpu_features_get() & RETRO_SIMD_AVX512)
+      fails += check_gain_kernel(audio_mix_gain_s16_AVX512, true);
+#endif
+#endif
 #endif
 #ifdef AUDIO_MIX_HAVE_AVX_TARGET
    fails += check_pcm_avx();
