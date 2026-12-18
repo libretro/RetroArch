@@ -1938,6 +1938,45 @@ static INLINE void audio_gather_pair_f32(float *dst, const float *src,
    }
 }
 
+/* Duplicate mono samples or gather two selected PCM speakers. */
+static INLINE void audio_gather_sparse_s16(int16_t *dst, const int16_t *src,
+      unsigned stride, unsigned right, size_t frames)
+{
+   size_t f = 0;
+#ifdef __SSE2__
+   if (audio_upmix_simd_enabled && !right)
+   {
+      if (stride == 1)
+         for (; f + 7 < frames; f += 8)
+         {
+            __m128i v = _mm_loadu_si128((const __m128i*)(src + f));
+            _mm_storeu_si128((__m128i*)(dst + 2 * f), _mm_unpacklo_epi16(v, v));
+            _mm_storeu_si128((__m128i*)(dst + 2 * f + 8), _mm_unpackhi_epi16(v, v));
+         }
+      else
+         for (; f + 3 < frames; f += 4)
+         {
+            const int16_t *p = src + f * stride;
+            __m128i v = _mm_setr_epi16(p[0], p[stride], p[2 * stride], p[3 * stride], 0, 0, 0, 0);
+            _mm_storeu_si128((__m128i*)(dst + 2 * f), _mm_unpacklo_epi16(v, v));
+         }
+   }
+   else if (audio_upmix_simd_enabled && frames >= 16)
+      for (; f + 3 < frames; f += 4)
+      {
+         const int16_t *p = src + f * stride;
+         __m128i v = _mm_setr_epi16(p[0], p[right], p[stride], p[stride + right],
+               p[2 * stride], p[2 * stride + right], p[3 * stride], p[3 * stride + right]);
+         _mm_storeu_si128((__m128i*)(dst + 2 * f), v);
+      }
+#endif
+   for (; f < frames; f++)
+   {
+      dst[2 * f]     = src[f * stride];
+      dst[2 * f + 1] = src[f * stride + right];
+   }
+}
+
 /* A zero offset duplicates the final mono channel for stereo SRC. */
 static INLINE void audio_gather_sparse_f32(float *dst, const float *src,
       unsigned stride, unsigned right, size_t frames)
@@ -2158,8 +2197,7 @@ static void audio_driver_extra_resample(audio_driver_state_t *audio_st,
       }
       source->borrow_extras = bypass && !slots && audio_driver_can_borrow_extras(
             audio_st, source->floating, int16_path);
-      if ((bypass && !source->borrow_extras) || (int16_path && source->floating)
-            || (slots && ch == 2 && int16_path))
+      if ((bypass && !source->borrow_extras) || (int16_path && source->floating))
       {
          size_t sample = source->floating ? sizeof(float) : sizeof(int16_t);
          uint8_t *dst = source->floating ? (uint8_t*)packed_f
@@ -2254,7 +2292,10 @@ static void audio_driver_extra_resample(audio_driver_state_t *audio_st,
       if (int16_path)
       {
          struct resampler_data_int16 d;
-         if (stride == 4)
+         if (slots)
+            audio_gather_sparse_s16(audio_st->extra.in_i, input_i + slots[0],
+                  stride, slots[1] - slots[0], input_frames);
+         else if (stride == 4)
          {
             f = 0;
 #ifdef __SSE2__
@@ -2345,12 +2386,8 @@ static void audio_driver_extra_resample(audio_driver_state_t *audio_st,
             audio_copy_strided_pair(audio_st->extra.pair_in_i, 2 * sizeof(int16_t),
                   input_i + offset, stride * sizeof(int16_t), 2 * sizeof(int16_t), input_frames);
          else
-            for (f = 0; f < input_frames; f++)
-            {
-               const int16_t *p = input_i + f * stride + offset;
-               audio_st->extra.pair_in_i[2 * f]     = p[0];
-               audio_st->extra.pair_in_i[2 * f + 1] = p[right];
-            }
+            audio_gather_sparse_s16(audio_st->extra.pair_in_i,
+                  input_i + offset, stride, right, input_frames);
          d.data_in       = audio_st->extra.pair_in_i;
          d.data_out      = ch == 1 ? audio_st->extra.out_i : audio_st->extra.pair_out_i;
          d.input_frames  = (unsigned)input_frames;

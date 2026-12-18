@@ -2036,6 +2036,30 @@ static void check_float_scatter(void)
          }
 }
 
+static void check_sparse_pcm_gather(void)
+{
+   int16_t src[11 * 35], dst[2 * 35 + 2];
+   unsigned i, stride, right, n;
+   for (i = 0; i < ARRAY_SIZE(src); i++)
+      src[i] = (int16_t)(i * 997 - 32768);
+   for (stride = 1; stride <= 11; stride++)
+      for (right = 0; right < stride; right++)
+         for (n = 0; n <= 35; n++)
+         {
+            const int16_t *p = src + ARRAY_SIZE(src);
+            if (n)
+               p -= (n - 1) * stride + right + 1;
+            dst[0] = dst[2 * n + 1] = -1;
+            audio_gather_sparse_s16(dst + 1, p, stride, right, n);
+            CHECK(dst[0] == -1 && dst[2 * n + 1] == -1);
+            for (i = 0; i < n; i++)
+            {
+               CHECK(dst[2 * i + 1] == p[i * stride]);
+               CHECK(dst[2 * i + 2] == p[i * stride + right]);
+            }
+         }
+}
+
 static void check_sparse_float_gather(void)
 {
    static const uint32_t bits[] = {
@@ -2158,6 +2182,7 @@ int main(void)
    check_pcm_float_pairs();
    check_float_gather();
    check_sparse_float_gather();
+   check_sparse_pcm_gather();
    check_float_scatter();
    check_pcm_pair_gather();
 #endif
@@ -2172,6 +2197,7 @@ int main(void)
    check_pcm_fronts();
    check_float_gather();
    check_sparse_float_gather();
+   check_sparse_pcm_gather();
    check_float_scatter();
    check_pcm_pair_gather();
 #ifdef __SSE2__
