@@ -5226,11 +5226,15 @@ static const float *audio_stage_upmix_f32_s16(audio_driver_state_t *audio_st,
 static const float *audio_stage_canonical_s16(audio_driver_state_t *st,
       void *dst, size_t first, size_t n, const void *src);
 
+static const float *audio_stage_binaural_f32(audio_driver_state_t *audio_st,
+      void *dst, size_t first, size_t n, const void *src);
+
 enum audio_stage_retry
 {
    AUDIO_STAGE_PRESERVE,
    AUDIO_STAGE_REPLAY,
-   AUDIO_STAGE_REPLAY_BASS
+   AUDIO_STAGE_REPLAY_BASS,
+   AUDIO_STAGE_REPLAY_EARS
 };
 
 static INLINE enum audio_stage_retry audio_driver_stage_retry(const audio_driver_state_t *st,
@@ -5249,7 +5253,7 @@ static size_t audio_driver_stage_spans(audio_driver_state_t *audio_st,
       size_t frames, size_t fb, uint8_t *own, size_t *staged, size_t span_limit)
 {
    size_t done = 0;
-   enum audio_stage_retry retry = AUDIO_STAGE_PRESERVE;
+   enum audio_stage_retry mode = AUDIO_STAGE_PRESERVE;
    if (!audio->write_begin || !audio->write_end || !frames || !fb)
       return 0;
 #ifdef HAVE_PYROWAVE
@@ -5262,7 +5266,18 @@ static size_t audio_driver_stage_spans(audio_driver_state_t *audio_st,
          && audio->wait_writable)
       audio->wait_writable(audio_st->context_audio_data, frames * fb);
    if (!audio->lend_complete && !audio->lend_tail_readable)
-      retry = audio_driver_stage_retry(audio_st, stage);
+   {
+      mode = audio_driver_stage_retry(audio_st, stage);
+      if (stage == audio_stage_binaural_f32)
+      {
+         const audio_stage_upmix_src_t *u = (const audio_stage_upmix_src_t*)src;
+         uintptr_t input = (uintptr_t)u->in, output = (uintptr_t)own;
+         /* The idle stereo arena can hold the renderer state only when
+          * it is disjoint from the input needed for a retry. */
+         if ((input < output ? output - input : input - output) >= frames * fb)
+            mode = AUDIO_STAGE_REPLAY_EARS;
+      }
+   }
    while (done < frames)
    {
       void  *region = NULL;
@@ -5270,6 +5285,7 @@ static size_t audio_driver_stage_spans(audio_driver_state_t *audio_st,
       size_t got    = audio->write_begin(audio_st->context_audio_data,
             (request < span_limit ? request : span_limit) * fb, &region);
       size_t n      = got / fb;
+      enum audio_stage_retry retry = mode;
       float bass = 0.0f;
       int64_t bass_q30 = 0;
       const float *narrow_src;
@@ -5280,7 +5296,14 @@ static size_t audio_driver_stage_spans(audio_driver_state_t *audio_st,
             audio->write_end(audio_st->context_audio_data, 0);
          break;
       }
-      if (retry == AUDIO_STAGE_REPLAY_BASS)
+      if (retry == AUDIO_STAGE_REPLAY_EARS)
+      {
+         if (n * fb > sizeof(audio_st->binaural))
+            memcpy(own + done * fb, &audio_st->binaural, sizeof(audio_st->binaural));
+         else
+            retry = AUDIO_STAGE_PRESERVE;
+      }
+      if (retry == AUDIO_STAGE_REPLAY_BASS || retry == AUDIO_STAGE_REPLAY_EARS)
       {
          bass = audio_st->upmix.lfe_state;
          bass_q30 = audio_st->upmix.lfe_state_q30;
@@ -5310,10 +5333,12 @@ static size_t audio_driver_stage_spans(audio_driver_state_t *audio_st,
             convert_float_to_s16((int16_t*)(own + done * fb) + skip,
                   narrow_src + skip, n * fb / sizeof(int16_t) - skip);
          }
-         else if (retry == AUDIO_STAGE_REPLAY_BASS)
+         else if (retry == AUDIO_STAGE_REPLAY_BASS || retry == AUDIO_STAGE_REPLAY_EARS)
          {
             /* Recreate this span with its original filter history. The
              * next span must see exactly one advance through these frames. */
+            if (retry == AUDIO_STAGE_REPLAY_EARS)
+               memcpy(&audio_st->binaural, own + done * fb, sizeof(audio_st->binaural));
             audio_st->upmix.lfe_state = bass;
             audio_st->upmix.lfe_state_q30 = bass_q30;
             stage(audio_st, own + done * fb, done, n, src);

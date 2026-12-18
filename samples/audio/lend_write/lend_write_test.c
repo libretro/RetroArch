@@ -287,6 +287,12 @@ static void resume_silence_case(void)
    commit_limit = span_cap = 0;
 }
 
+static ssize_t short_second_end(void *data, size_t len)
+{
+   commit_limit = captured_bytes ? len / 2 + 1 : 0;
+   return test_end(data, len);
+}
+
 static void bounded_render_case(bool headphones)
 {
    enum { frames = 2 * AUDIO_UPMIX_SCRATCH_FRAMES + 3 };
@@ -362,6 +368,39 @@ static void bounded_render_case(bool headphones)
       }
       commit_limit = write_limit = 0;
    }
+   /* A complete large float lend needs at most a renderer checkpoint.
+    * The second lend rejects a partial sample and revokes its bytes. */
+   for (pass = 0; headphones && pass < 2; pass++)
+   {
+      size_t span = 768 * 2 * sizeof(float), i;
+      audio_upmix_init(&st.upmix, AUDIO_LAYOUT_5POINT1, 48000);
+      audio_binaural_init(&st.binaural, AUDIO_LAYOUT_5POINT1, 48000);
+      if (pass)
+         memcpy(arena, input, sizeof(input));
+      else
+         memset(arena, 0xa5, sizeof(arena));
+      driver.write_end = short_second_end;
+      driver.lend_tail_readable = keep_rejected_bytes = false;
+      captured_bytes = 0;
+      span_cap = span;
+      if (audio_driver_write_frames(&st, &driver, pass ? arena : input,
+               frames, true, false) != (ssize_t)sizeof(ears) ||
+            captured_bytes != sizeof(ears) || memcmp(captured, ears, sizeof(ears)) ||
+            st.upmix.lfe_state != up.lfe_state ||
+            memcmp(&st.binaural, &binaural, sizeof(binaural)))
+      {
+         puts("FAIL: headphone retry changed output or filter history");
+         failures++;
+      }
+      for (i = sizeof(binaural); !pass && i < span; i++)
+         if (((uint8_t*)arena)[i] != 0xa5)
+         {
+            puts("FAIL: backed up a complete large headphone lend");
+            failures++;
+            break;
+         }
+      span_cap = commit_limit = 0;
+   }
    free(st.upmix_buf);
    free(st.upmix_i16);
 }
@@ -431,12 +470,6 @@ static void borrowed_quad_commit_case(bool readable, bool floating)
    }
    span_cap = commit_limit = write_limit = 0;
    memset(&st, 0, sizeof(st));
-}
-
-static ssize_t short_second_end(void *data, size_t len)
-{
-   commit_limit = captured_bytes ? len / 2 + 1 : 0;
-   return test_end(data, len);
 }
 
 static void surround_history_commit_case(bool floating, unsigned layout)
