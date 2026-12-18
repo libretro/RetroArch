@@ -123,23 +123,20 @@ static int64_t astretch_corr_i_sse2(const int16_t *a, const int16_t *b,
 {
    unsigned i = 0;
    int64_t dots[2], dot;
-   __m128i zero = _mm_setzero_si128();
-   __m128i overflow = _mm_set1_epi32(INT32_MIN);
-   __m128i sum = zero;
+   __m128i sum = _mm_setzero_si128();
    for (; i + 8 <= n; i += 8)
    {
       __m128i x = _mm_loadu_si128((const __m128i*)(a + i));
       __m128i y = _mm_loadu_si128((const __m128i*)(b + i));
-      __m128i d = _mm_madd_epi16(x, y);
-      /* Two (-32768 * -32768) products yield +2^31. This is the only
-       * overflowing pair; its INT32_MIN encoding must zero-extend. */
-      __m128i sign = _mm_andnot_si128(_mm_cmpeq_epi32(d, overflow),
-            _mm_srai_epi32(d, 31));
+      /* Bias the pair range [-2147418112, 2147483648] by -1 so
+       * even two INT16_MIN squares sign-extend correctly. */
+      __m128i d = _mm_sub_epi32(_mm_madd_epi16(x, y), _mm_set1_epi32(1));
+      __m128i sign = _mm_srai_epi32(d, 31);
       sum = _mm_add_epi64(sum, _mm_unpacklo_epi32(d, sign));
       sum = _mm_add_epi64(sum, _mm_unpackhi_epi32(d, sign));
    }
    _mm_storeu_si128((__m128i*)dots, sum);
-   dot = dots[0] + dots[1];
+   dot = dots[0] + dots[1] + i / 2;
    return astretch_corr_finish(a, b, i, n, dot, energy);
 }
 #elif WSOLA_HAVE_NEON && !defined(AUDIO_STRETCH_SCALAR)
