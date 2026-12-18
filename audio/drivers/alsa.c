@@ -59,7 +59,10 @@
 typedef struct alsa_microphone_handle
 {
    snd_pcm_t *pcm;
-   alsa_stream_info_t stream_info;
+   snd_pcm_uframes_t period_frames;
+   unsigned frame_bits;
+   int timeout_ms;
+   bool has_float;
    /* Nonzero while the frontend has the microphone on. Set on the
     * main thread, read by the capture worker. */
    retro_atomic_int_t on;
@@ -116,10 +119,10 @@ static int alsa_microphone_recover(alsa_microphone_handle_t *mic, int err)
 /* How long one capture wait may block: two periods, the time the device
  * takes to deliver what a read asks for, clamped so an unset or absurd
  * rate still leaves a usable bound. */
-static int alsa_microphone_wait_ms(const alsa_microphone_handle_t *mic)
+static int alsa_microphone_wait_ms(const alsa_stream_info_t *info)
 {
-   int timeout_ms = (int)(((unsigned long)mic->stream_info.period_frames * 2000ul)
-         / (mic->stream_info.rate ? mic->stream_info.rate : 48000u));
+   int timeout_ms = (int)(((unsigned long)info->period_frames * 2000ul)
+         / (info->rate ? info->rate : 48000u));
    if (timeout_ms < 20)
       return 20;
    if (timeout_ms > 200)
@@ -136,12 +139,11 @@ static int alsa_microphone_read(void *driver_context, void *mic_context, void *s
    snd_pcm_sframes_t read        = 0;
    int errnum                    = 0;
    int  laps                     = ALSA_WAIT_READABLE_LAPS;
-   int  timeout_ms;
 
    if (!driver_context || !mic || !buf)
       return -1;
 
-   size = BYTES_TO_FRAMES(len, mic->stream_info.frame_bits);
+   size = BYTES_TO_FRAMES(len, mic->frame_bits);
    if (!size || !retro_atomic_load_acquire_int(&mic->on))
       return 0;
 
@@ -169,8 +171,6 @@ static int alsa_microphone_read(void *driver_context, void *mic_context, void *s
          return -1;
    }
 
-   timeout_ms = alsa_microphone_wait_ms(mic);
-
    while (size && retro_atomic_load_acquire_int(&mic->on))
    {
       /* Capture is opened nonblocking. Drain ready frames directly,
@@ -180,7 +180,7 @@ static int alsa_microphone_read(void *driver_context, void *mic_context, void *s
       if (frames > 0)
       {
          read += frames;
-         buf  += FRAMES_TO_BYTES(frames, mic->stream_info.frame_bits);
+         buf  += FRAMES_TO_BYTES(frames, mic->frame_bits);
          size -= frames;
          continue;
       }
@@ -196,7 +196,7 @@ static int alsa_microphone_read(void *driver_context, void *mic_context, void *s
       if (laps-- <= 0 || !retro_atomic_load_acquire_int(&mic->on))
          break;
 
-      rc = snd_pcm_wait(mic->pcm, timeout_ms);
+      rc = snd_pcm_wait(mic->pcm, mic->timeout_ms);
       if (rc == -EPIPE || rc == -ESTRPIPE || rc == -EINTR)
       {
          if (alsa_microphone_recover(mic, rc) < 0)
@@ -206,11 +206,11 @@ static int alsa_microphone_read(void *driver_context, void *mic_context, void *s
          goto error;
    }
 
-   return (int)FRAMES_TO_BYTES(read, mic->stream_info.frame_bits);
+   return (int)FRAMES_TO_BYTES(read, mic->frame_bits);
 
 error:
    /* The caller owns every complete frame read before the failure. */
-   return read ? (int)FRAMES_TO_BYTES(read, mic->stream_info.frame_bits) : -1;
+   return read ? (int)FRAMES_TO_BYTES(read, mic->frame_bits) : -1;
 }
 
 static bool alsa_microphone_mic_alive(const void *driver_context, const void *mic_context)
@@ -241,6 +241,7 @@ static void *alsa_microphone_open_mic(void *driver_context,
    unsigned latency,
    unsigned *new_rate)
 {
+   alsa_stream_info_t info = {0};
    alsa_microphone_handle_t *mic = NULL;
 
    if (!driver_context) /* If we weren't given a valid ALSA context... */
@@ -253,9 +254,13 @@ static void *alsa_microphone_open_mic(void *driver_context,
 
    /* channels hardcoded to 1, because we only support mono mic input */
    if (alsa_init_pcm(&mic->pcm, device, SND_PCM_STREAM_CAPTURE, rate, latency, 1,
-            &mic->stream_info, new_rate, SND_PCM_NONBLOCK) < 0)
+            &info, new_rate, SND_PCM_NONBLOCK) < 0)
       goto error;
 
+   mic->period_frames = info.period_frames;
+   mic->frame_bits    = info.frame_bits;
+   mic->has_float     = info.has_float;
+   mic->timeout_ms    = alsa_microphone_wait_ms(&info);
    return mic;
 
 error:
@@ -313,16 +318,13 @@ static size_t alsa_microphone_wait_readable(void *driver_context,
    alsa_microphone_handle_t *mic = (alsa_microphone_handle_t*)mic_context;
    snd_pcm_sframes_t want;
    int laps       = ALSA_WAIT_READABLE_LAPS;
-   int timeout_ms;
 
    if (!mic || !mic->pcm)
       return 0;
 
-   want       = BYTES_TO_FRAMES(len, mic->stream_info.frame_bits);
-   timeout_ms = alsa_microphone_wait_ms(mic);
-
-   if (want > (snd_pcm_sframes_t)mic->stream_info.period_frames)
-      want = (snd_pcm_sframes_t)mic->stream_info.period_frames;
+   want = BYTES_TO_FRAMES(len, mic->frame_bits);
+   if (want > (snd_pcm_sframes_t)mic->period_frames)
+      want = (snd_pcm_sframes_t)mic->period_frames;
 
    for (;;)
    {
@@ -340,9 +342,9 @@ static size_t alsa_microphone_wait_readable(void *driver_context,
       if (avail < 0)
          return 0;
       if (avail >= want)
-         return FRAMES_TO_BYTES(avail, mic->stream_info.frame_bits);
+         return FRAMES_TO_BYTES(avail, mic->frame_bits);
 
-      rc = snd_pcm_wait(mic->pcm, timeout_ms);
+      rc = snd_pcm_wait(mic->pcm, mic->timeout_ms);
       if (rc == 0)
          return 0;
       if (rc == -EPIPE || rc == -ESTRPIPE || rc == -EINTR)
@@ -361,7 +363,7 @@ static size_t alsa_microphone_wait_readable(void *driver_context,
 static bool alsa_microphone_mic_use_float(const void *driver_context, const void *mic_context)
 {
    alsa_microphone_handle_t *mic = (alsa_microphone_handle_t*)mic_context;
-   return mic->stream_info.has_float;
+   return mic->has_float;
 }
 
 microphone_driver_t microphone_alsa = {
