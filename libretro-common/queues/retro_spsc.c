@@ -458,11 +458,13 @@ static INLINE void spsc_copy_span(retro_spsc_t *q, size_t head,
 {
    size_t index = head & q->mask;
    size_t first = spsc_contig(q, index);
-   if (first > bytes)
-      first = bytes;
-   memcpy(q->buffer + index, data, first);
-   if (bytes > first)
+   if (bytes <= first)
+      memcpy(q->buffer + index, data, bytes);
+   else
+   {
+      memcpy(q->buffer + index, data, first);
       memcpy(q->buffer, (const uint8_t *)data + first, bytes - first);
+   }
 }
 
 size_t retro_spsc_write_pair(retro_spsc_t *q, const void *first,
@@ -496,25 +498,27 @@ size_t retro_spsc_write_pair(retro_spsc_t *q, const void *first,
 size_t retro_spsc_write_frames(retro_spsc_t *q, const void *data,
       size_t frames, size_t frame_bytes)
 {
-   size_t head, avail, bytes, index, first;
-   const uint8_t *src = (const uint8_t*)data;
+   size_t head, avail, bytes;
    if (!frames || !frame_bytes) return 0;
    head = retro_atomic_load_relaxed_size(&q->head);
-   avail = (q->capacity - (head - q->cached_tail)) / frame_bytes;
-   if (avail < frames)
+   /* Compare in bytes so a complete write needs no frame division.
+    * An overflowing request can never fit, but its prefix still can. */
+   bytes = frame_bytes;
+   if (frames != 1)
+      bytes = frames > SIZE_MAX / frame_bytes ? SIZE_MAX : frames * frame_bytes;
+   avail = q->capacity - (head - q->cached_tail);
+   if (avail < bytes)
    {
       q->cached_tail = retro_atomic_load_acquire_size(&q->tail);
-      avail = (q->capacity - (head - q->cached_tail)) / frame_bytes;
+      avail = q->capacity - (head - q->cached_tail);
+      if (avail < bytes)
+      {
+         if (avail < frame_bytes) return 0;
+         frames = avail / frame_bytes;
+         bytes = frames * frame_bytes;
+      }
    }
-   if (frames > avail) frames = avail;
-   if (!frames) return 0;
-   /* Multiplication is bounded by capacity, even for an oversized request. */
-   bytes = frames * frame_bytes;
-   index = head & q->mask;
-   first = spsc_contig(q, index);
-   if (first > bytes) first = bytes;
-   memcpy(q->buffer + index, src, first);
-   memcpy(q->buffer, src + first, bytes - first);
+   spsc_copy_span(q, head, data, bytes);
    retro_atomic_store_release_size(&q->head, head + bytes);
    return frames;
 }

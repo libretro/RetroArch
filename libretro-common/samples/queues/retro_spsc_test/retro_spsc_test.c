@@ -351,6 +351,9 @@ static int run_frame_checks(void)
          for (cycle = 0; cycle < 128; cycle++)
          {
             size_t i, n, take, expected, requested = cycle % 3 ? 8 : SIZE_MAX;
+            /* The first overflowing product wraps to less than one frame. */
+            if (cycle == 0 && width > 1)
+               requested = SIZE_MAX / width + 1;
             for (i = 0; i < sizeof(input); i++) input[i] = (uint8_t)(cycle * 13 + i);
             expected = (q.capacity - held) / width;
             if (expected > requested) expected = requested;
