@@ -912,6 +912,20 @@ void menu_grid_gpu(gfx_display_t *disp, void *userdata, unsigned dims, enum menu
 /* Opaque ARGB for the selected color or an adjacent palette swatch. */
 uint32_t menu_picker_neighbor(int delta);
 uint32_t menu_setting_color_preview(const menu_entry_t *entry);
+static INLINE bool menu_picker_channel(const menu_entry_t *entry)
+{
+   return entry->enum_idx >= MENU_ENUM_LABEL_VALUE_PICKER_RED
+       && entry->enum_idx <= MENU_ENUM_LABEL_VALUE_PICKER_BLUE;
+}
+
+/* Vary just this channel while preserving the other two draft bytes. */
+static INLINE uint32_t menu_picker_sample(const menu_entry_t *entry,
+      uint32_t rgb, unsigned value)
+{
+   unsigned shift = 8 * (MENU_ENUM_LABEL_VALUE_PICKER_BLUE - entry->enum_idx);
+   return (rgb & ~(255u << shift)) | (value << shift);
+}
+
 bool menu_setting_has_scale(const menu_entry_t *entry);
 bool menu_entry_is_settings_link(const menu_entry_t *entry);
 unsigned menu_setting_choice_count(const menu_entry_t *entry, unsigned *index);

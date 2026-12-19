@@ -6634,7 +6634,7 @@ static void rgui_setting_scale(rgui_t *rgui, unsigned dims,
    uint32_t preview = menu_setting_color_preview(entry);
    unsigned i;
    unsigned cell   = rgui->font_width_stride;
-   unsigned step   = ((preview ? 3 : 5) * cell) / count;
+   unsigned step   = (5 * cell) / count;
    unsigned height = rgui->font_height_stride / 2;
    unsigned left   = value_x - cell - step * count;
 
@@ -6655,9 +6655,20 @@ static void rgui_setting_scale(rgui_t *rgui, unsigned dims,
       return;
    }
    if (preview)
+   {
+      unsigned width = 5 * cell;
+      unsigned pos = (mark * (width - 2) + 127) / 255;
+      left = value_x - 6 * cell;
+      for (i = 0; i < width; i++)
+         rgui_color_rect(rgui->frame_buf.data, rgui->frame_buf.stride, dims,
+               left + i, y + (rgui->font_height_stride - height) / 2,
+               1, height, argb32_to_pixel_platform_format(
+                     menu_picker_sample(entry, preview, i * 255 / (width - 1))));
       rgui_color_rect(rgui->frame_buf.data, rgui->frame_buf.stride, dims,
-            left - 2 * cell, y + (rgui->font_height_stride - height) / 2,
-            2 * cell - 2, height, argb32_to_pixel_platform_format(preview));
+            left + pos, y + (rgui->font_height_stride - height) / 2 - 1,
+            2, height + 2, color);
+      return;
+   }
    for (i = 0; i < count; i++)
    {
       bool lit = choice ? i == mark : i < mark;
@@ -7998,7 +8009,8 @@ static void rgui_render(void *data, unsigned dims,
 
                /* Reserve a scale only when the label keeps at least
                 * fourteen columns and the value fits without scrolling. */
-               if (entry_selected && entry_title_max_len >= entry_value_len + 22
+               if ((entry_selected || menu_picker_channel(entry))
+                     && entry_title_max_len >= entry_value_len + 22
                      && menu_setting_has_scale(entry)
                      && entry_value_len && (rgui_full_width_layout
                         ? value_chars : utf8len(entry_value)) <= entry_value_len)
@@ -8009,7 +8021,10 @@ static void rgui_render(void *data, unsigned dims,
                      if (fraction >= 0.0f && fraction <= 1.0f)
                      {
                         scale_count = 8;
-                        scale_mark  = (unsigned)(fraction * 8 + 0.5f);
+                        scale_mark  = (unsigned)(fraction *
+                              (menu_picker_channel(entry) ? 255 : 8) + 0.5f);
+                        if (menu_picker_channel(entry) && entry_value_len < 3)
+                           entry_value_len = 3;
                      }
                   }
                   else

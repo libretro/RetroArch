@@ -7901,19 +7901,21 @@ border_iterate:
          gfx_animation_ticker(&ticker);
       }
 
-      if (entry_selected && !old_list && menu_setting_has_scale(entry)
+      if ((entry_selected || menu_picker_channel(entry))
+            && !old_list && menu_setting_has_scale(entry)
             && !(ozone->flags & OZONE_FLAG_CURSOR_IN_SIDEBAR))
       {
-         bool palette = entry->enum_idx == MENU_ENUM_LABEL_VALUE_PICKER_PALETTE
+         bool channel = menu_picker_channel(entry);
+         bool centered = (entry->enum_idx == MENU_ENUM_LABEL_VALUE_PICKER_PALETTE || channel)
                && entry_width >= ozone->fonts.entries_label.glyph_width * 36;
-         unsigned w = MIN(entry_width / 4, ozone->fonts.entries_label.glyph_width * 7);
+         unsigned w = MIN(entry_width / 4, ozone->fonts.entries_label.glyph_width * (channel && centered ? 13 : 7));
          menu_setting_meter_draw(p_disp, userdata, video_dims, entry,
                (int)ozone->dimensions_sidebar_width + (int)entry_padding
-               + (int)x_offset + (palette ? (int)(entry_width - w) / 2 :
+               + (int)x_offset + (centered ? (int)(entry_width - w) / 2 :
                   (int)entry_width - (int)w - (int)ozone->dimensions.entry_icon_padding),
-               (int)((float)y + scroll_y + button_height * (palette ? 0.5f : 0.87f)),
+               (int)((float)y + scroll_y + button_height * (centered ? 0.5f : 0.87f)),
                w, COLOR_TEXT_ALPHA(ozone->theme->text_selected_rgba, alpha_uint32),
-               palette ? MENU_METER_PALETTE : MENU_METER_LINE);
+               centered ? MENU_METER_PALETTE : MENU_METER_LINE);
       }
       ozone_draw_entry_value(ozone,
             p_disp,

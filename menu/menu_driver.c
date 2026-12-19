@@ -4400,14 +4400,41 @@ void menu_setting_meter_draw(gfx_display_t *disp, void *userdata,
       return;
 
    h = MAX(1u, width / 48);
+   if (menu_picker_channel(entry))
+   {
+      uint32_t rgb = menu_setting_color_preview(entry);
+      bool centered = style == MENU_METER_PALETTE || style == MENU_METER_SEGMENTS;
+      unsigned radius = centered ? 3 * h : h;
+      int marker = x + (int)(fraction * (width - 2 * h) + 0.5f);
+      /* The strip alternates left/right vertices. Interpolate the
+       * endpoints in one quad, without a gradient texture. */
+      for (i = 0; i < 16; i += 4)
+      {
+         uint32_t sample = menu_picker_sample(entry, rgb, (i & 4) ? 255 : 0);
+         rgba[i]     = ((sample >> 16) & 255) / 255.0f;
+         rgba[i + 1] = ((sample >> 8) & 255) / 255.0f;
+         rgba[i + 2] = (sample & 255) / 255.0f;
+         rgba[i + 3] = alpha;
+      }
+      gfx_display_draw_quad(disp, userdata, dims, x, y - (int)radius,
+            VIDEO_SCALE_PACK(width, 2 * radius), dims, rgba, NULL);
+      for (i = 0; i < 16; i += 4)
+         rgba[i] = rgba[i + 1] = rgba[i + 2] = 0;
+      gfx_display_draw_quad(disp, userdata, dims, marker - (int)h, y - (int)(radius + h),
+            VIDEO_SCALE_PACK(4 * h, 2 * (radius + h)), dims, rgba, NULL);
+      for (i = 0; i < 16; i += 4)
+         rgba[i] = rgba[i + 1] = rgba[i + 2] = 1;
+      gfx_display_draw_quad(disp, userdata, dims, marker, y - (int)(radius + h),
+            VIDEO_SCALE_PACK(2 * h, 2 * (radius + h)), dims, rgba, NULL);
+      return;
+   }
    if (!choices)
    {
       uint32_t preview = menu_setting_color_preview(entry);
       if (preview)
       {
          bool palette = entry->enum_idx == MENU_ENUM_LABEL_VALUE_PICKER_PALETTE;
-         unsigned w = palette ? width / 5 :
-               entry->enum_idx < MENU_ENUM_LABEL_VALUE_PICKER_RED ? width : width / 4;
+         unsigned w = palette ? width / 5 : width;
          int j;
          for (j = palette ? -2 : 0; j <= (palette ? 2 : 0); j++)
          {
@@ -4426,10 +4453,7 @@ void menu_setting_meter_draw(gfx_display_t *disp, void *userdata,
                   large ? y - (int)height / 2 : (j ? y : y - (int)h),
                   VIDEO_SCALE_PACK(palette ? w - h : w, height), dims, rgba, NULL);
          }
-         if (palette || w == width)
-            return;
-         x += w + 2 * h;
-         width -= w + 2 * h;
+         return;
       }
    }
    fill = (unsigned)(fraction * width + 0.5f);

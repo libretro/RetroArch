@@ -2823,7 +2823,7 @@ static size_t pix16_setting_indicator(pix16_t *pix, int left, int right,
       pix16_fill(pix, x - (on ? 9 : 15), y + 1, 5, 5, color);
       return 2;
    }
-   if (!selected)
+   if (!selected && !menu_picker_channel(entry))
       return 0;
    count = menu_setting_choice_count(entry, &index);
    if (count)
@@ -2856,12 +2856,15 @@ static size_t pix16_setting_indicator(pix16_t *pix, int left, int right,
                pix16_fill(pix, x - 23, y + 1, 5, 5, pix->conv(preview));
                return entry->enum_idx == MENU_ENUM_LABEL_VALUE_PICKER_PALETTE ? 6 : 4;
             }
-            pix16_fill(pix, x - 36, y, 7, 7, color);
-            pix16_fill(pix, x - 35, y + 1, 5, 5, pix->conv(preview));
+            for (i = 0; i < 16; i++)
+               pix16_fill(pix, x - 36 + (int)i * 2, y + 1, 2, 5,
+                     pix->conv(menu_picker_sample(entry, preview, i * 17)));
+            pix16_fill(pix, x - 36 + (int)(fraction * 30 + 0.5f), y, 2, 7, color);
          }
-         for (i = 0; i < 8; i++)
-            pix16_fill(pix, x - 4 - (8 - (int)i) * (preview ? 3 : 4),
-                  y + (i < lit ? 1 : 5), preview ? 2 : 3, i < lit ? 5 : 1, color);
+         else
+            for (i = 0; i < 8; i++)
+               pix16_fill(pix, x - 36 + (int)i * 4,
+                     y + (i < lit ? 1 : 5), 3, i < lit ? 5 : 1, color);
          return 5;
       }
    }
@@ -2886,6 +2889,8 @@ static size_t pix16_draw_row_value(pix16_t *pix, const char *value,
    pix16_text_fit(pix, right - width, y, value, color, cols);
    if (units > 24)
       return cols;
+   if (menu_picker_channel(&pix->entry))
+      cols = MAX(cols, 3);
    return cols + pix16_setting_indicator(pix, left, right, y, cols, color, selected);
 }
 
