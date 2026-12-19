@@ -665,6 +665,31 @@ static RMP4_NOINLINE void rmp4_parse_stsd(rmp4_itrack *t, const uint8_t *p, uint
              && e.size >= 10 && rmp4_be16(e.body + 8) == 1)
             child_off = 44;
       }
+      if (e.type == RMP4_FOURCC('Q','D','M','2'))
+      {
+         rmp4_box wave, cfg;
+         if (e.size > 44 && rmp4_be16(e.body + 8) == 1
+               && t->pub.channels == 1 && t->pub.sample_rate == 22050
+               && rmp4_be32(e.body + 28) == 2048
+               && rmp4_find_child(e.body + 44, e.size - 44,
+                  RMP4_FOURCC('w','a','v','e'), &wave)
+               && rmp4_find_child(wave.body, wave.size,
+                  RMP4_FOURCC('Q','D','C','A'), &cfg)
+               && cfg.size >= 28 && rmp4_be32(cfg.body + 4) == 1
+               && rmp4_be32(cfg.body + 8) == t->pub.sample_rate
+               && rmp4_be32(cfg.body + 12) >= 16000
+               && rmp4_be32(cfg.body + 16) == 2048
+               && rmp4_be32(cfg.body + 20) == 128
+               && rmp4_be32(cfg.body + 24) == rmp4_be32(e.body + 36)
+               && rmp4_be32(cfg.body + 24) >= 6
+               && rmp4_be32(cfg.body + 24) <= 65535)
+         {
+            t->pub.codec = RMP4_CODEC_QDM2;
+            t->pub.codec_private = cfg.body;
+            t->pub.codec_private_size = 28;
+         }
+         return;
+      }
       if (e.type == RMP4_FOURCC('W','M','A','2') && e.size > 44
             && rmp4_be16(e.body + 8) == 1)
       {
@@ -835,6 +860,15 @@ static int rmp4_build_samples(rmp4_itrack *t, const rmp4_stbl *s,
    if (uniform == 1 && t->pub.codec == RMP4_CODEC_PCM)
       uniform = t->pub.channels * (t->pub.pcm_bits / 8);
    count   = rmp4_be32(s->stsz + 8);
+   /* QuickTime counts decoded samples in all three tables. Index
+    * whole compressed packets and keep timestamps in media ticks. */
+   if (t->pub.codec == RMP4_CODEC_QDM2)
+   {
+      if (uniform != 1 || count % 2048)
+         return 0;
+      count /= 2048;
+      uniform = rmp4_be32(t->pub.codec_private + 24);
+   }
    if (!count)
       return 1;
    if (count > RMP4_MAX_SAMPLES)
@@ -881,6 +915,11 @@ static int rmp4_build_samples(rmp4_itrack *t, const rmp4_stbl *s,
                ? rmp4_be32(s->stsc + 8 + (run + 1) * 12) - 1
                : nchunks;
          uint32_t c;
+         if (t->pub.codec == RMP4_CODEC_QDM2)
+         {
+            if (per % 2048) return 0;
+            per /= 2048;
+         }
          if (first < 1 || last > nchunks || first > last || !per)
             return 0;
          for (c = first; c <= last && sample < count; c++)
@@ -921,6 +960,12 @@ static int rmp4_build_samples(rmp4_itrack *t, const rmp4_stbl *s,
       {
          uint32_t sc = rmp4_be32(s->stts + 8 + e * 8);
          uint32_t sd = rmp4_be32(s->stts + 8 + e * 8 + 4);
+         if (t->pub.codec == RMP4_CODEC_QDM2)
+         {
+            if (sc % 2048 || sd > UINT32_MAX / 2048) return 0;
+            sc /= 2048;
+            sd *= 2048;
+         }
          while (sc-- && filled < count)
          {
             if (t->duration)
@@ -1311,9 +1356,7 @@ static RMP4_NOINLINE void rmp4_parse_trak(rmp4_t *m, const uint8_t *body, uint64
          RMP4_FOURCC('s','t','s','d'), &b))
       rmp4_parse_stsd(t, b.body, b.size);
 
-   /* QDesign Music 2 counts decoded samples in stsz. Until packet
-    * grouping is supported, avoid indexing each as a byte of audio. */
-   if (!memcmp(t->pub.codec_id, "QDM2", 4))
+   if (!memcmp(t->pub.codec_id, "QDM2", 4) && t->pub.codec != RMP4_CODEC_QDM2)
       return;
 
 #ifdef HAVE_RMPEG1

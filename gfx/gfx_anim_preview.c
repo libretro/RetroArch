@@ -383,7 +383,8 @@ static void gfx_anim_preview_audio_catalog(gfx_anim_preview_t *p)
       if (info.codec == VIDEO_AUDIO_AC3) track->supported = true;
 #endif
 #if defined(HAVE_AUDIOMIXER) && defined(HAVE_RLPCM)
-      if (info.codec == VIDEO_AUDIO_PCM) track->supported = true;
+      if (info.codec == VIDEO_AUDIO_PCM || info.codec == VIDEO_AUDIO_QDM2)
+         track->supported = true;
 #endif
 #if defined(HAVE_AUDIOMIXER) && defined(HAVE_RWMA)
       if (info.codec == VIDEO_AUDIO_WMA) track->supported = true;

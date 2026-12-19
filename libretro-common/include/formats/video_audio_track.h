@@ -15,7 +15,8 @@ enum video_audio_codec
    VIDEO_AUDIO_AC3,
    VIDEO_AUDIO_MPEG,
    VIDEO_AUDIO_PCM,
-   VIDEO_AUDIO_WMA
+   VIDEO_AUDIO_WMA,
+   VIDEO_AUDIO_QDM2
 };
 
 enum video_audio_language

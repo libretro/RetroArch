@@ -46,6 +46,7 @@ static void *rmp4_test_realloc(void *ptr, size_t size)
 #endif
 
 #include "../../../formats/mp4/rsvq1.h"
+#include "../../../formats/mp4/rqdm2.h"
 
 static int failures;
 
@@ -217,6 +218,30 @@ static void test_2vuy(void)
    track = rmp4_get_track(m, 0);
    CHECK(track && track->codec == RMP4_CODEC_UYVY, "2vuy: packed 4:2:2");
    rmp4_close(m);
+}
+
+static void test_qdm2(void)
+{
+   /* Type 18, frequency 1, level 17, phase 0, then two eight-hop
+    * skips. The adjacent bins cancel at t=0 and add at t=128. */
+   static const uint8_t tone[] = {3, 4, 18, 2, 34, 0};
+   static const uint8_t bad[] = {3, 4, 18, 3, 34, 0};
+   static const uint8_t checksum[] = {2, 6, 0, 0, 18, 2, 34, 0};
+   size_t n;
+   rqdm2 *q = qd_open();
+   CHECK(q, "QDM2 allocation");
+   if (!q) return;
+   for (n = 0; n < sizeof(tone); n++)
+      CHECK(!qd_decode(q, tone, n), "QDM2 truncated packet");
+   CHECK(!qd_decode(q, bad, sizeof(bad)), "QDM2 subpacket length");
+   CHECK(!qd_decode(q, checksum, sizeof(checksum)), "QDM2 checksum");
+   CHECK(qd_decode(q, tone, sizeof(tone)), "QDM2 tone");
+   CHECK(q->pcm[256] == 0 && q->pcm[320] == 107 && q->pcm[384] == -215,
+         "QDM2 inverse transform and overlap");
+   qd_reset(q, 9);
+   CHECK(q->next == 7 && qd_decode(q, tone, sizeof(tone))
+         && q->pcm[384] == -215, "QDM2 seek preroll");
+   free(q);
 }
 
 static void test_svq1(void)
@@ -992,6 +1017,7 @@ int main(void)
    test_countless();
    test_2vuy();
    test_svq1();
+   test_qdm2();
    test_raw_depth();
    test_asf_sample();
 #ifdef HAVE_RMPEG1

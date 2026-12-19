@@ -1348,6 +1348,7 @@ bool rmp4_video_stream_audio_track(const rmp4_video_stream_t *s,
       switch (track->codec)
       {
          case RMP4_CODEC_WMA2: out->codec = VIDEO_AUDIO_WMA; break;
+         case RMP4_CODEC_QDM2: out->codec = VIDEO_AUDIO_QDM2; break;
          case RMP4_CODEC_PCM: out->codec = VIDEO_AUDIO_PCM; break;
          case RMP4_CODEC_MPEG_AUDIO: out->codec = VIDEO_AUDIO_MPEG; break;
          case RMP4_CODEC_AAC: out->codec = VIDEO_AUDIO_AAC; break;

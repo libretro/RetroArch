@@ -873,12 +873,16 @@ struct audio_transfer_mod
 
 #ifdef HAVE_RLPCM
 /* Raw PCM advances by bytes; DVD packing also retains a partial block. */
+#ifdef HAVE_RMP4
+#include "mp4/rqdm2.h"
+#endif
 struct audio_transfer_lpcm
 {
 #ifdef HAVE_RMP4
    rmp4_t         *demux;
    unsigned        track_plus_one;
    uint32_t        sample;
+   rqdm2          *qd;
 #endif
    const uint8_t  *buf;
    size_t          buf_size;
@@ -903,6 +907,17 @@ static bool audio_transfer_pcm_position(struct audio_transfer_lpcm *l,
       uint32_t sample)
 {
    size_t begin, end;
+   if (l->qd)
+   {
+      qd_reset(l->qd, sample / 2048);
+      l->sample = sample;
+      if (sample == l->total_frames)
+         l->pos = l->buf_size;
+      else if (!rmp4_track_sample_span(l->demux, (int)l->track_plus_one - 1,
+               l->qd->next, &l->pos, &end))
+         return false;
+      return true;
+   }
    if (sample == l->total_frames)
       begin = l->buf_size;
    else if (!rmp4_track_sample_span(l->demux, (int)l->track_plus_one - 1,
@@ -913,6 +928,43 @@ static bool audio_transfer_pcm_position(struct audio_transfer_lpcm *l,
    return true;
 }
 
+/* The MOV PCM transfer owns the sample cursor and resident prefix.
+ * QDM2 expands a packet to mono PCM and retains it across short reads. */
+static int audio_transfer_qdm2_read(struct audio_transfer_lpcm *l,
+      float *f, int16_t *i, size_t frames, size_t *written)
+{
+   rqdm2 *q = l->qd;
+   size_t done = 0, avail = audio_transfer_lpcm_end(l);
+   while (done < frames && l->sample < l->total_frames)
+   {
+      size_t offset = l->sample % 2048;
+      size_t n = 2048 - offset, j;
+      while (q->next <= l->sample / 2048)
+      {
+         size_t end;
+         if (!rmp4_track_sample_span(l->demux, (int)l->track_plus_one - 1,
+                  q->next, &l->pos, &end))
+            return AUDIO_PROCESS_ERROR;
+         if (end > avail)
+            goto complete;
+         if (!qd_decode(q, l->buf + l->pos, end - l->pos))
+            return AUDIO_PROCESS_ERROR;
+         l->pos = end;
+      }
+      if (n > frames - done) n = frames - done;
+      if (f)
+         for (j = 0; j < n; j++)
+            f[done + j] = q->pcm[offset + j] / 32768.0f;
+      else
+         memcpy(i + done, q->pcm + offset, n * sizeof(*i));
+      done += n;
+      l->sample += (uint32_t)n;
+   }
+complete:
+   if (written) *written = done;
+   return done || l->sample < l->total_frames ? AUDIO_PROCESS_NEXT : AUDIO_PROCESS_END;
+}
+
 /* Coalesce consecutive PCM frames without crossing a chunk gap or
  * reading past the resident prefix. */
 static int audio_transfer_pcm_read(struct audio_transfer_lpcm *l,
@@ -921,6 +973,8 @@ static int audio_transfer_pcm_read(struct audio_transfer_lpcm *l,
    size_t done = 0, avail = audio_transfer_lpcm_end(l);
    unsigned channels = l->fmt.channels;
    size_t bytes = rlpcm_frame_bits(&l->fmt) / 8;
+   if (l->qd)
+      return audio_transfer_qdm2_read(l, f, i, frames, written);
    while (done < frames && l->sample < l->total_frames)
    {
       size_t count = 1, n;
@@ -3426,7 +3480,7 @@ void audio_transfer_set_avail(void *data, enum audio_type_enum type,
  * silently dropped here.  The demuxer then believed the whole file
  * readable and handed the decoder packets on pages the window never
  * committed. */
-#if defined(HAVE_RWEBM) || defined(HAVE_RVORBIS) || defined(HAVE_ROPUS) \
+#if defined(HAVE_RLPCM) || defined(HAVE_RWEBM) || defined(HAVE_RVORBIS) || defined(HAVE_ROPUS) \
  || defined(HAVE_RAAC) || defined(HAVE_RFLAC) || defined(HAVE_RAC3) || defined(HAVE_RWMA) || defined(HAVE_RMP3) || defined(HAVE_RWAV) || defined(HAVE_RDTS_DECODER)
    switch (type)
    {
@@ -6001,9 +6055,20 @@ bool audio_transfer_start(void *data, enum audio_type_enum type)
                l->demux = rmp4_open_memory_avail(l->buf, l->buf_size,
                      audio_transfer_lpcm_end(l), NULL, NULL, NULL);
             if (!l->demux || !(t = rmp4_get_track(l->demux, track))
-                  || t->codec != RMP4_CODEC_PCM
+                  || (t->codec != RMP4_CODEC_PCM && t->codec != RMP4_CODEC_QDM2)
                   || !rmp4_track_pts(l->demux, track, &samples) || !samples)
                return false;
+            if (t->codec == RMP4_CODEC_QDM2)
+            {
+               if (samples > UINT32_MAX / 2048 || (!l->qd && !(l->qd = qd_open())))
+                  return false;
+               l->fmt.bits = 16;
+               l->fmt.channels = 1;
+               l->fmt.sample_rate = t->sample_rate;
+               l->total_frames = samples * 2048;
+               l->ready = audio_transfer_pcm_position(l, 0);
+               return l->ready;
+            }
             l->fmt.bits = t->pcm_bits;
             l->fmt.channels = t->channels;
             l->fmt.sample_rate = t->sample_rate;
@@ -9866,6 +9931,7 @@ void audio_transfer_free(void *data, enum audio_type_enum type)
 #ifdef HAVE_RLPCM
       case AUDIO_TYPE_LPCM:
 #ifdef HAVE_RMP4
+         free(((struct audio_transfer_lpcm*)data)->qd);
          if (((struct audio_transfer_lpcm*)data)->demux)
             rmp4_close(((struct audio_transfer_lpcm*)data)->demux);
 #endif
@@ -9927,7 +9993,8 @@ enum audio_type_enum audio_transfer_mp4_resolve_track(const void *buf,
       if (t->codec == RMP4_CODEC_AC3) type = AUDIO_TYPE_AC3;
 #endif
 #ifdef HAVE_RLPCM
-      if (t->codec == RMP4_CODEC_PCM) type = AUDIO_TYPE_LPCM;
+      if (t->codec == RMP4_CODEC_PCM || t->codec == RMP4_CODEC_QDM2)
+         type = AUDIO_TYPE_LPCM;
 #endif
 #ifdef HAVE_RWMA
       if (t->codec == RMP4_CODEC_WMA2) type = AUDIO_TYPE_WMA;
