@@ -30,15 +30,14 @@
 #define BIND_ACTION_DROP(cbs, name) (cbs)->action_drop = (name)
 #endif
 
-static int action_drop_directory(const char *path, const char *label,
+static int action_drop_setting_path(const char *path, const char *label,
       unsigned type, size_t idx, size_t entry_idx,
       const struct string_list *payload)
 {
-   const char *dir = payload->elems[0].data;
    rarch_setting_t *setting = menu_setting_find(label);
-   if (payload->size != 1 || !menu_directory_store(setting, dir))
+   if (payload->size != 1 || !menu_path_setting_store(setting, payload->elems[0].data))
       return -1;
-   return menu_setting_generic(setting, 0, false);
+   return menu_path_setting_apply(setting);
 }
 
 static int action_drop_content_location(const char *path, const char *label,
@@ -152,9 +151,9 @@ int menu_cbs_init_bind_drop(menu_file_list_cbs_t *cbs,
       return 0;
    }
 
-   if (menu_setting_get_browser_selection_type(cbs->setting) == ST_DIR)
+   if (menu_path_setting_supported(cbs->setting))
    {
-      BIND_ACTION_DROP(cbs, action_drop_directory);
+      BIND_ACTION_DROP(cbs, action_drop_setting_path);
       return 0;
    }
 

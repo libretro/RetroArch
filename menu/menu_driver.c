@@ -5582,71 +5582,126 @@ bool menu_directory_settings_active(void)
        || string_is_equal(label, MENU_ENUM_LABEL_DEFERRED_DIRECTORY_SETTINGS_LIST_STR);
 }
 
-static rarch_setting_t *menu_selected_directory(void)
+/* Match the file filters of the corresponding Settings browsers. */
+static const char *menu_setting_file_extension(const rarch_setting_t *setting)
+{
+   if (!setting || setting->type != ST_PATH)
+      return NULL;
+   switch (setting->enum_idx)
+   {
+      case MENU_ENUM_LABEL_MENU_WALLPAPER:
+         return "png";
+      case MENU_ENUM_LABEL_VIDEO_FONT_PATH:
+      case MENU_ENUM_LABEL_XMB_FONT:
+      case MENU_ENUM_LABEL_OZONE_FONT:
+         return "ttf";
+      default:
+         return NULL;
+   }
+}
+
+bool menu_path_setting_supported(const rarch_setting_t *setting)
+{
+   return setting && (setting->browser_selection_type == ST_DIR
+         || menu_setting_file_extension(setting));
+}
+
+int menu_path_setting_apply(rarch_setting_t *setting)
+{
+   settings_redraw = true;
+   if (setting->enum_idx == MENU_ENUM_LABEL_MENU_WALLPAPER)
+   {
+      menu_apply_wallpaper_path(setting->value.target.string);
+      return 0;
+   }
+   return menu_setting_generic(setting, 0, false);
+}
+
+static rarch_setting_t *menu_selected_path_setting(void)
 {
    struct menu_state *menu = &menu_driver_state;
    file_list_t *list;
    menu_file_list_cbs_t *cbs;
-   if (!(menu->flags & MENU_ST_FLAG_ALIVE) || !menu_directory_settings_active()
+   if (!(menu->flags & MENU_ST_FLAG_ALIVE) || !menu->entries.list
          || menu_input_dialog_get_display_kb())
       return NULL;
    list = MENU_LIST_GET_SELECTION(menu->entries.list, 0);
    if (!list || menu->selection_ptr >= list->size)
       return NULL;
    cbs = (menu_file_list_cbs_t*)list->list[menu->selection_ptr].actiondata;
-   return cbs && cbs->action_drop && cbs->setting && cbs->setting->type == ST_DIR
-         && cbs->setting->value.target.string ? cbs->setting : NULL;
+   if (!cbs || !cbs->action_drop || !menu_path_setting_supported(cbs->setting)
+         || !cbs->setting->value.target.string)
+      return NULL;
+   if (cbs->setting->type == ST_DIR)
+      return menu_directory_settings_active() ? cbs->setting : NULL;
+   return cbs->setting->type == ST_PATH ? cbs->setting : NULL;
 }
 
 /* Validate before writing the permanent setting storage. The change
  * handler runs only after the clipboard has released its native view. */
-bool menu_directory_store(rarch_setting_t *setting, const char *path)
+bool menu_path_setting_store(rarch_setting_t *setting, const char *path)
 {
-   if (menu_setting_get_browser_selection_type(setting) != ST_DIR || !setting->value.target.string ||
-         string_is_empty(path) || strlen(path) >= setting->size || !path_is_directory(path))
+   size_t len;
+   if (!setting || !setting->value.target.string || string_is_empty(path))
       return false;
-   strlcpy(setting->value.target.string, path, setting->size);
+   len = strlen(path);
+   if (len >= setting->size)
+      return false;
+   if (setting->browser_selection_type == ST_DIR)
+   {
+      if (!path_is_directory(path))
+         return false;
+   }
+   else
+   {
+      const char *ext = menu_setting_file_extension(setting);
+      if (!ext || !string_is_equal_noncase(path_get_extension(path), ext)
+            || !path_is_valid(path) || path_is_directory(path))
+         return false;
+   }
+   memcpy(setting->value.target.string, path, len + 1);
    return true;
 }
 
-static bool menu_directory_text(const char *text, size_t len, void *userdata)
+static bool menu_path_setting_text(const char *text, size_t len, void *userdata)
 {
    rarch_setting_t *setting = (rarch_setting_t*)userdata;
-   if (menu_selected_directory() != setting || !len || len >= PATH_MAX_LENGTH ||
+   if (menu_selected_path_setting() != setting || !len || len >= PATH_MAX_LENGTH ||
          memchr(text, 0, len))
       return false;
    if (text[0] == '"' || memchr(text, '\n', len) || memchr(text, '\r', len))
    {
       char path[PATH_MAX_LENGTH];
-      return menu_clipboard_path(text, len, path) && menu_directory_store(setting, path);
+      return menu_clipboard_path(text, len, path) && menu_path_setting_store(setting, path);
    }
-   return menu_directory_store(setting, text);
+   return menu_path_setting_store(setting, text);
 }
 
-bool menu_directory_clipboard_shortcut(bool paste)
+bool menu_path_clipboard_shortcut(bool paste)
 {
-   rarch_setting_t *setting = menu_selected_directory();
+   rarch_setting_t *setting = menu_selected_path_setting();
    const char *message;
    if (!setting)
       return false;
    if (paste)
    {
-      char *folder = frontend_clipboard_get_file();
-      bool ok = folder ? menu_selected_directory() == setting && menu_directory_store(setting, folder)
-            : frontend_clipboard_read_text(menu_directory_text, setting);
-      free(folder);
-      if (ok && menu_selected_directory() == setting)
+      bool directory = setting->type == ST_DIR;
+      char *file = frontend_clipboard_get_file();
+      bool ok = file ? menu_selected_path_setting() == setting && menu_path_setting_store(setting, file)
+            : frontend_clipboard_read_text(menu_path_setting_text, setting);
+      free(file);
+      if (ok && menu_selected_path_setting() == setting)
       {
-         menu_setting_generic(setting, 0, false);
-         settings_redraw = true;
+         menu_path_setting_apply(setting);
          return true;
       }
-      message = msg_hash_to_str(MENU_ENUM_LABEL_VALUE_DIRECTORY_NOT_FOUND);
+      message = msg_hash_to_str(directory ? MENU_ENUM_LABEL_VALUE_DIRECTORY_NOT_FOUND
+            : MSG_FAILED_TO_LOAD);
    }
    else
    {
-      const char *dir = setting->value.target.string;
-      message = msg_hash_to_str(*dir && frontend_clipboard_set_text(dir)
+      const char *path = setting->value.target.string;
+      message = msg_hash_to_str(*path && frontend_clipboard_set_text(path)
             ? MSG_TILES_PATH_COPIED : MSG_TILES_COPY_FAILED);
    }
    runloop_msg_queue_push(message, strlen(message), 1, 100, true, NULL,

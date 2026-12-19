@@ -417,6 +417,7 @@ int menu_cbs_init_bind_start(menu_file_list_cbs_t *cbs,
 int menu_cbs_init_bind_drag(menu_file_list_cbs_t *cbs,
       const char *path, const char *label, unsigned type, size_t idx);
 
+void menu_apply_wallpaper_path(const char *path);
 int menu_cbs_init_bind_drop(menu_file_list_cbs_t *cbs,
       const char *path, const char *label, unsigned type, size_t idx);
 

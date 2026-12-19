@@ -2001,6 +2001,10 @@ static size_t setting_get_string_representation_st_path(rarch_setting_t *setting
    if (setting)
    {
       const char *path = setting->value.target.string;
+      if (setting->enum_idx == MENU_ENUM_LABEL_MENU_WALLPAPER)
+         return strlcpy(s, string_is_empty(path)
+               ? msg_hash_to_str(MENU_ENUM_LABEL_VALUE_DIRECTORY_NONE)
+               : path_basename(path), len);
       if ((setting->type == ST_DIR) && (config_get_ptr()->bools.menu_show_full_paths))
          return strlcpy(s, path, len);
 #if TARGET_OS_IPHONE
@@ -3618,8 +3622,7 @@ static size_t setting_get_string_representation_video_font_path(
       return 0;
    if (!setting->value.target.string || !*setting->value.target.string)
       return strlcpy(s, msg_hash_to_str(MENU_ENUM_LABEL_VALUE_DONT_CARE), len);
-   return fill_pathname(s, path_basename(setting->value.target.string),
-         "", len);
+   return strlcpy(s, path_basename(setting->value.target.string), len);
 }
 
 #ifdef HAVE_VULKAN_CUSTOM_DRIVER

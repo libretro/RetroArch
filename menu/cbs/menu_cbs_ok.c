@@ -2691,6 +2691,18 @@ static int action_ok_file_load_with_detect_core_collection(const char *path,
          path, label, type, false);
 }
 
+void menu_apply_wallpaper_path(const char *path)
+{
+   settings_t *settings = config_get_ptr();
+   settings->uints.menu_xmb_shader_pipeline = XMB_SHADER_PIPELINE_WALLPAPER;
+   if (path != settings->paths.path_menu_wallpaper)
+      configuration_set_string(settings, settings->paths.path_menu_wallpaper, path);
+   settings->flags |= SETTINGS_FLG_MODIFIED;
+   task_push_image_load(settings->paths.path_menu_wallpaper,
+         gfx_surface_wants_rgba(), 0, menu_display_wallpaper_cap(),
+         menu_display_handle_wallpaper_upload, NULL);
+}
+
 static int set_path_generic(const char *label, const char *action_path)
 {
    rarch_setting_t *setting = menu_setting_find(label);
@@ -2826,14 +2838,7 @@ static int generic_action_ok(const char *path,
          flush_char = MENU_ENUM_LABEL_DEFERRED_MENU_SETTINGS_LIST_STR;
          if (filestream_exists(action_path))
          {
-            configuration_set_string(settings,
-                  settings->paths.path_menu_wallpaper,
-                  action_path);
-
-            task_push_image_load(action_path,
-                  gfx_surface_wants_rgba(), 0,
-                  menu_display_wallpaper_cap(),
-                  menu_display_handle_wallpaper_upload, NULL);
+            menu_apply_wallpaper_path(action_path);
          }
          break;
       case ACTION_OK_LOAD_CORE:
@@ -3909,11 +3914,7 @@ static int action_ok_menu_wallpaper(const char *path,
 static int action_ok_menu_wallpaper_load(const char *path,
       const char *label, unsigned type, size_t idx, size_t entry_idx)
 {
-   settings_t *settings            = config_get_ptr();
-
    filebrowser_clear_type();
-
-   settings->uints.menu_xmb_shader_pipeline = XMB_SHADER_PIPELINE_WALLPAPER;
    return generic_action_ok(path, label, type, idx, entry_idx,
          ACTION_OK_LOAD_WALLPAPER, MSG_UNKNOWN);
 }
