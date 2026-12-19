@@ -5995,11 +5995,21 @@ static struct config_int_setting *populate_settings_int(
    return tmp;
 }
 
-/* Moves built-in playlists from legacy location to 'playlists/builtin' */
-static void config_migrate_playlist(char *playlist_path, size_t size,
+/* Custom directories bypass migration from the legacy config directory. */
+static void config_set_builtin_playlist(char playlist_path[PATH_MAX_LENGTH],
+      char directory[DIR_MAX_LENGTH], bool reset_directory,
       const char *path_config, const char *new_path, const char *playlist_tag,
-      char *legacy_path)
+      char legacy_path[PATH_MAX_LENGTH])
 {
+   const size_t size = PATH_MAX_LENGTH;
+   if (reset_directory)
+      strlcpy_lit(directory, "default", DIR_MAX_LENGTH);
+   else if (*directory && !string_is_equal(directory, "default"))
+   {
+      fill_pathname_join_special(playlist_path, directory, playlist_tag, size);
+      return;
+   }
+
    fill_pathname_resolve_relative(legacy_path, path_config, playlist_tag, size);
    fill_pathname_join_special(playlist_path, new_path, playlist_tag, size);
 
@@ -9052,95 +9062,27 @@ static bool config_load_conf(config_file_t *conf, const char *path,
             && !path_is_directory(new_path))
          path_mkdir(new_path);
 
-      if (!*settings->paths.path_content_favorites)
-         strlcpy_lit(settings->paths.directory_content_favorites, "default",
-               sizeof(settings->paths.directory_content_favorites));
-
-      if (     !*settings->paths.directory_content_favorites
-            || string_is_equal(settings->paths.directory_content_favorites, "default"))
-      {
-         config_migrate_playlist(settings->paths.path_content_favorites,
-               sizeof(settings->paths.path_content_favorites), path_config,
-               new_path, FILE_PATH_CONTENT_FAVORITES, tmp_str);
-      }
-      else
-         fill_pathname_join_special(
-               settings->paths.path_content_favorites,
-               settings->paths.directory_content_favorites,
-               FILE_PATH_CONTENT_FAVORITES,
-               sizeof(settings->paths.path_content_favorites));
-
-      if (!*settings->paths.path_content_history)
-         strlcpy_lit(settings->paths.directory_content_history, "default",
-               sizeof(settings->paths.directory_content_history));
-
-      if (     !*settings->paths.directory_content_history
-            || string_is_equal(settings->paths.directory_content_history, "default"))
-      {
-         config_migrate_playlist(settings->paths.path_content_history,
-               sizeof(settings->paths.path_content_history), path_config,
-               new_path, FILE_PATH_CONTENT_HISTORY, tmp_str);
-      }
-      else
-         fill_pathname_join_special(
-               settings->paths.path_content_history,
-               settings->paths.directory_content_history,
-               FILE_PATH_CONTENT_HISTORY,
-               sizeof(settings->paths.path_content_history));
-
-      if (!*settings->paths.path_content_image_history)
-         strlcpy_lit(settings->paths.directory_content_image_history, "default",
-               sizeof(settings->paths.directory_content_image_history));
-
-      if (     !*settings->paths.directory_content_image_history
-            || string_is_equal(settings->paths.directory_content_image_history, "default"))
-      {
-         config_migrate_playlist(settings->paths.path_content_image_history,
-               sizeof(settings->paths.path_content_image_history), path_config,
-               new_path, FILE_PATH_CONTENT_IMAGE_HISTORY, tmp_str);
-      }
-      else
-         fill_pathname_join_special(
-               settings->paths.path_content_image_history,
-               settings->paths.directory_content_image_history,
-               FILE_PATH_CONTENT_IMAGE_HISTORY,
-               sizeof(settings->paths.path_content_image_history));
-
-      if (*settings->paths.path_content_music_history)
-         strlcpy_lit(settings->paths.directory_content_music_history, "default",
-               sizeof(settings->paths.directory_content_music_history));
-
-      if (     !*settings->paths.directory_content_music_history
-            || string_is_equal(settings->paths.directory_content_music_history, "default"))
-      {
-         config_migrate_playlist(settings->paths.path_content_music_history,
-               sizeof(settings->paths.path_content_music_history), path_config,
-               new_path, FILE_PATH_CONTENT_MUSIC_HISTORY, tmp_str);
-      }
-      else
-         fill_pathname_join_special(
-               settings->paths.path_content_music_history,
-               settings->paths.directory_content_music_history,
-               FILE_PATH_CONTENT_MUSIC_HISTORY,
-               sizeof(settings->paths.path_content_music_history));
-
-      if (!*settings->paths.path_content_video_history)
-         strlcpy_lit(settings->paths.directory_content_video_history, "default",
-               sizeof(settings->paths.directory_content_video_history));
-
-      if (     !*settings->paths.directory_content_video_history
-            || string_is_equal(settings->paths.directory_content_video_history, "default"))
-      {
-         config_migrate_playlist(settings->paths.path_content_video_history,
-               sizeof(settings->paths.path_content_video_history), path_config,
-               new_path, FILE_PATH_CONTENT_VIDEO_HISTORY, tmp_str);
-      }
-      else
-         fill_pathname_join_special(
-               settings->paths.path_content_video_history,
-               settings->paths.directory_content_video_history,
-               FILE_PATH_CONTENT_VIDEO_HISTORY,
-               sizeof(settings->paths.path_content_video_history));
+      config_set_builtin_playlist(settings->paths.path_content_favorites,
+            settings->paths.directory_content_favorites,
+            !*settings->paths.path_content_favorites, path_config,
+            new_path, FILE_PATH_CONTENT_FAVORITES, tmp_str);
+      config_set_builtin_playlist(settings->paths.path_content_history,
+            settings->paths.directory_content_history,
+            !*settings->paths.path_content_history, path_config,
+            new_path, FILE_PATH_CONTENT_HISTORY, tmp_str);
+      config_set_builtin_playlist(settings->paths.path_content_image_history,
+            settings->paths.directory_content_image_history,
+            !*settings->paths.path_content_image_history, path_config,
+            new_path, FILE_PATH_CONTENT_IMAGE_HISTORY, tmp_str);
+      /* Music history has the opposite legacy reset condition. */
+      config_set_builtin_playlist(settings->paths.path_content_music_history,
+            settings->paths.directory_content_music_history,
+            *settings->paths.path_content_music_history != 0, path_config,
+            new_path, FILE_PATH_CONTENT_MUSIC_HISTORY, tmp_str);
+      config_set_builtin_playlist(settings->paths.path_content_video_history,
+            settings->paths.directory_content_video_history,
+            !*settings->paths.path_content_video_history, path_config,
+            new_path, FILE_PATH_CONTENT_VIDEO_HISTORY, tmp_str);
    }
 
    if (*settings->paths.directory_screenshot)
