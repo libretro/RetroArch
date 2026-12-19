@@ -94,11 +94,17 @@ static retro_atomic_int_t busy, active;
  * No disk access, allocation or decompression in the critical section. */
 static void enter_layers(void)
 {
-   /* Poll with shared reads while another worker owns the lock.
-    * Only the successful exchange grants access to the layer. */
+   /* Give the owner a short head start before polling the shared
+    * cache line. Only a successful exchange grants access. */
    while (retro_atomic_exchange_int(&busy, 1))
-      while (retro_atomic_load_relaxed_int(&busy))
-         retro_cpu_relax();
+   {
+      do
+      {
+         unsigned i;
+         for (i = 0; i < 4; i++)
+            retro_cpu_relax();
+      } while (retro_atomic_load_relaxed_int(&busy));
+   }
 }
 
 static void leave_layers(void)
