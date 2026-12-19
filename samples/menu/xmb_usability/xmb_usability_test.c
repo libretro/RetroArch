@@ -37,6 +37,7 @@ static const char *expected_caption;
 static bool caption_borrowed;
 static float caption_x, caption_y;
 static unsigned caption_field, caption_characters;
+static uint64_t caption_ticker_index;
 static unsigned label_pixels;
 static unsigned value_pixels;
 static const char *test_value = "setting-value";
@@ -96,7 +97,10 @@ bool xmb_test_ticker(gfx_animation_ctx_ticker_smooth_t *ticker)
 bool xmb_test_basic_ticker(gfx_animation_ctx_ticker_t *ticker)
 {
    if (expected_caption && ticker->str == expected_caption)
+   {
       caption_characters = ticker->len;
+      caption_ticker_index = ticker->idx;
+   }
    if (string_is_equal(ticker->str, "selected-title"))
       label_characters = ticker->len;
    if (string_is_equal(ticker->str, test_value))
@@ -111,7 +115,10 @@ bool xmb_test_ticker_view(gfx_animation_ctx_ticker_smooth_t *ticker, const char 
 {
    bool active = xmb_test_ticker(ticker);
    if (expected_caption && ticker->src_str == expected_caption)
+   {
       caption_field = ticker->field_width;
+      caption_ticker_index = ticker->idx;
+   }
    *text = ticker->dst_str;
    if (strlen(ticker->src_str) * 12 * ticker->font_scale <= ticker->field_width)
    {
@@ -766,16 +773,16 @@ static void xmb_test_context(xmb_handle_t *xmb)
    expected_caption = "A very long localized category with UTF-8 \xe6\x97\xa5\xe6\x9c\xac";
    caption_field = 0;
    video.menu.flags |= VIDEO_MENU_FLAG_TICKER_SMOOTH;
-   xmb_draw_fitted_label(xmb, &video, false, expected_caption, 8, 120, 80, 1, 1, true, true);
+   xmb_draw_fitted_label(xmb, &video, false, expected_caption, 8, 120, 80, 1, 1, true, true, NULL);
    CHECK(caption_field == 80, "long category names use pixel-bounded text fitting");
    video.menu.flags &= ~VIDEO_MENU_FLAG_TICKER_SMOOTH;
    xmb->font_glyph_width = 10;
    caption_field = caption_characters = 0;
-   xmb_draw_fitted_label(xmb, &video, false, expected_caption, 8, 120, 80, 1, 1, true, true);
+   xmb_draw_fitted_label(xmb, &video, false, expected_caption, 8, 120, 80, 1, 1, true, true, NULL);
    CHECK(caption_field == 0 && caption_characters == 8,
          "fitted labels honor character scrolling when smooth ticker is disabled");
    caption_characters = 0;
-   xmb_draw_fitted_label(xmb, &video, false, expected_caption, 8, 120, 80, 2, 1, true, true);
+   xmb_draw_fitted_label(xmb, &video, false, expected_caption, 8, 120, 80, 2, 1, true, true, NULL);
    CHECK(caption_characters == 4,
          "character fitting accounts for the drawn font scale");
    {
@@ -1503,6 +1510,51 @@ static void xmb_test_context_footer(xmb_handle_t *xmb)
    xmb_context_clear(xmb);
 }
 
+static void xmb_test_context_ticker(xmb_handle_t *xmb)
+{
+   gfx_animation_t *animation = anim_get_ptr();
+   uint64_t saved_step = animation->ticker_idx;
+   uint64_t saved_pixel = animation->ticker_pixel_idx;
+   video_frame_info_t video = {0};
+   xmb_context_clear(xmb);
+   video.dims = VIDEO_SCALE_PACK(640,480);
+   xmb->font_size = 20;
+   xmb->font_glyph_width = 10;
+   animation->ticker_idx = 100;
+   animation->ticker_pixel_idx = 10000;
+   xmb_context_focus_update(xmb, video.dims, 0, false);
+   expected_caption = "A very long options label that must start at its beginning";
+   video.menu.flags = VIDEO_MENU_FLAG_TICKER_SMOOTH;
+   caption_ticker_index = UINT64_MAX;
+   xmb_draw_fitted_label(xmb, &video, false, expected_caption, 8, 120,
+         80, 1, 1, false, true, &xmb->context_ticker);
+   CHECK(caption_ticker_index == 0, "new option focus starts its smooth ticker at the beginning");
+   animation->ticker_idx += 4;
+   animation->ticker_pixel_idx += 50;
+   xmb_context_focus_update(xmb, video.dims, 0, false);
+   xmb_draw_fitted_label(xmb, &video, false, expected_caption, 8, 120,
+         80, 1, 1, false, true, &xmb->context_ticker);
+   CHECK(caption_ticker_index == 50, "unchanged option focus keeps scrolling without restarting");
+   video.menu.flags = 0;
+   xmb_draw_fitted_label(xmb, &video, false, expected_caption, 8, 120,
+         80, 1, 1, false, true, &xmb->context_ticker);
+   CHECK(caption_ticker_index == 4, "character ticker uses the same local focus lifetime");
+   xmb_context_focus_update(xmb, video.dims, 1, false);
+   xmb_draw_fitted_label(xmb, &video, false, expected_caption, 8, 120,
+         80, 1, 1, false, true, &xmb->context_ticker);
+   CHECK(caption_ticker_index == 0, "moving to another option restarts its label");
+   animation->ticker_idx = animation->ticker_pixel_idx = 0;
+   xmb_context_focus_update(xmb, video.dims, 1, false);
+   animation->ticker_idx = 2;
+   xmb_draw_fitted_label(xmb, &video, false, expected_caption, 8, 120,
+         80, 1, 1, false, true, &xmb->context_ticker);
+   CHECK(caption_ticker_index == 2, "animation counter reset does not freeze focused text");
+   expected_caption = NULL;
+   animation->ticker_idx = saved_step;
+   animation->ticker_pixel_idx = saved_pixel;
+   xmb_context_clear(xmb);
+}
+
 static void xmb_test_status(xmb_handle_t *xmb)
 {
    static const unsigned sizes[][2] = {{320,240},{1280,720},{1920,1080},{3840,2160}};
@@ -1683,6 +1735,7 @@ int main(int argc, char **argv)
    xmb_test_context_artwork(xmb);
    xmb_test_options_hint(xmb, &list);
    xmb_test_context_footer(xmb);
+   xmb_test_context_ticker(xmb);
    xmb_test_controls_setting(argc > 1 ? argv[1] : NULL);
    xmb_test_memory(xmb, &list);
    xmb_test_sparkle_mesh();

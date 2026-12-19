@@ -408,6 +408,11 @@ typedef struct
    float date_right, date_width, clock_x, battery_right, battery_icon_x;
 } xmb_status_layout_t;
 
+typedef struct
+{
+   uint64_t step, pixel;
+} xmb_ticker_origin_t;
+
 typedef struct xmb_handle
 {
    /* The ribbon's grid, drawn by the ribbon programs */
@@ -421,6 +426,7 @@ typedef struct xmb_handle
    retro_time_t last_tab_switch_time; /* uint64_t alignment */
    retro_time_t draw_entry_hold_until;
    retro_time_t action_bar_last_activity;
+   xmb_ticker_origin_t context_ticker;
    unsigned changed_setting_color;
    struct menu_value_tint_cache changed_tint;
    /* Deadline (us) until which xmb_render() retries
@@ -7035,7 +7041,8 @@ static void xmb_draw_items(
 static void xmb_draw_fitted_label(xmb_handle_t *xmb,
       const video_frame_info_t *video_info, bool shadows,
       const char *text, float left, float y, float width,
-      float scale, float alpha, bool centered, bool selected)
+      float scale, float alpha, bool centered, bool selected,
+      const xmb_ticker_origin_t *origin)
 {
    const char *view = text;
    unsigned offset = 0;
@@ -7051,6 +7058,8 @@ static void xmb_draw_fitted_label(xmb_handle_t *xmb,
          gfx_animation_ctx_ticker_smooth_t ticker;
          memset(&ticker, 0, sizeof(ticker));
          ticker.idx = anim_get_ptr()->ticker_pixel_idx;
+         if (origin)
+            ticker.idx = ticker.idx >= origin->pixel ? ticker.idx - origin->pixel : 0;
          ticker.font = xmb->font;
          ticker.font_scale = scale;
          ticker.type_enum = (enum gfx_animation_ticker_type)video_info->menu.ticker_type;
@@ -7067,6 +7076,8 @@ static void xmb_draw_fitted_label(xmb_handle_t *xmb,
          gfx_animation_ctx_ticker_t ticker;
          memset(&ticker, 0, sizeof(ticker));
          ticker.idx = anim_get_ptr()->ticker_idx;
+         if (origin)
+            ticker.idx = ticker.idx >= origin->step ? ticker.idx - origin->step : 0;
          ticker.type_enum = (enum gfx_animation_ticker_type)video_info->menu.ticker_type;
          ticker.selected = selected;
          ticker.len = (unsigned)(width / MAX(1.0f, xmb->font_glyph_width * scale));
@@ -7215,7 +7226,7 @@ XMB_NOINLINE static size_t xmb_draw_status_strip(xmb_handle_t *xmb,
       else
          xmb_draw_fitted_label(xmb, video_info, shadows, data->timedate,
                layout.date_right - layout.date_width, layout.baseline,
-               layout.date_width, layout.scale, 1, false, false);
+               layout.date_width, layout.scale, 1, false, false, NULL);
       xmb_status_icon(xmb, video_info, shadows, p_disp, userdata, &layout,
             data->clock_icon, layout.clock_x, matrix);
    }
@@ -7293,7 +7304,7 @@ static void xmb_draw_category_caption(xmb_handle_t *xmb,
    xmb_draw_fitted_label(xmb, video_info, shadows, xmb_category_label(xmb),
          left, y + xmb->font_size * 0.8f,
          field, MAX(0.7f, MIN(1.0f, 9.0f / MAX(1.0f, xmb->font_size))),
-         alpha, true, true);
+         alpha, true, true, NULL);
 }
 
 static void xmb_context_layout(const xmb_handle_t *xmb, unsigned dims,
@@ -7322,10 +7333,18 @@ static void xmb_context_focus_update(xmb_handle_t *xmb, unsigned dims,
       size_t selection, bool animate)
 {
    xmb_context_layout_t layout;
+   gfx_animation_t *animation = anim_get_ptr();
    uintptr_t tag = (uintptr_t)&xmb->context_focus;
    bool adjacent;
    float target;
    xmb_context_layout(xmb, dims, selection, &layout);
+   if (xmb->context_option != selection || xmb->context_first != layout.first
+         || animation->ticker_idx < xmb->context_ticker.step
+         || animation->ticker_pixel_idx < xmb->context_ticker.pixel)
+   {
+      xmb->context_ticker.step = animation->ticker_idx;
+      xmb->context_ticker.pixel = animation->ticker_pixel_idx;
+   }
    if (xmb->context_option == selection && xmb->context_first == layout.first)
       return;
    adjacent = xmb->context_option != SIZE_MAX
@@ -7598,7 +7617,7 @@ static void xmb_draw_context_parent(xmb_handle_t *xmb,
                color, xmb->shadow_offset, matrix);
       xmb_draw_fitted_label(xmb, video_info, shadows, row->label,
             label_x, y + (show_sublabel ? -xmb->margins_label_top : xmb->margins_label_top),
-            width, 1.0f, alpha, false, false);
+            width, 1.0f, alpha, false, false, NULL);
       if (show_sublabel && width > 0)
          xmb_draw_context_sublabel(xmb, video_info, shadows, row->sublabel,
                y, width, alpha, show_icons);
@@ -7660,7 +7679,7 @@ static void xmb_draw_context_panel(xmb_handle_t *xmb,
             *entry->rich_label ? entry->rich_label : entry->path,
             layout.x + padding, y + (layout.row_height + xmb->font_size * layout.font_scale) * 0.5f,
             layout.width - padding * 2, layout.font_scale,
-            xmb->alpha * xmb->context_progress * (i == selection ? 1.0f : 0.72f), false, i == selection);
+            xmb->alpha * xmb->context_progress * (i == selection ? 1.0f : 0.72f), false, i == selection, &xmb->context_ticker);
    }
    if (cues)
    {
