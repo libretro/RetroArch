@@ -2094,37 +2094,6 @@ static rarch_setting_t setting_action_setting(const char* name,
    return result;
 }
 
-/**
- * setting_group_setting:
- * @type               : type of setting.
- * @name               : name of setting.
- *
- * Initializes a setting of type ST_GROUP.
- *
- * Returns: setting of type ST_GROUP.
- **/
-static rarch_setting_t setting_group_setting(
-      enum setting_type type, const char* name,
-      const char *parent_group)
-{
-   static const setting_actions_t actions = {
-      NULL, NULL, NULL,
-      NULL, NULL, NULL, NULL,
-      setting_get_string_representation_default
-   };
-   rarch_setting_t result = {0};
-
-   result.type                      = type;
-   result.name                      = name;
-   result.short_description         = name;
-   if (     type == ST_GROUP
-         && string_is_equal(parent_group, MENU_ENUM_LABEL_MAIN_MENU_STR))
-      result.free_flags |= SD_FREE_FLAG_MAIN_MENU_GROUP;
-
-   result.actions = &actions;
-   return result;
-}
-
 static void general_write_handler(rarch_setting_t *setting);
 static void general_read_handler(rarch_setting_t *setting);
 
@@ -3128,25 +3097,45 @@ static void config_action(
    MENU_SETTINGS_LIST_CURRENT_ADD_ENUM_VALUE_IDX(list, list_info, SHORT_enum_idx);
 }
 
+/* Group markers share the same callbacks and have no value target. */
+static VIDEO_NOINLINE bool append_group_marker(rarch_setting_t **list,
+      rarch_setting_info_t *list_info, enum setting_type type,
+      const char *name, const char *parent_group)
+{
+   static const setting_actions_t actions = {
+      NULL, NULL, NULL,
+      NULL, NULL, NULL, NULL,
+      setting_get_string_representation_default
+   };
+   rarch_setting_t *row;
+   if (!SETTINGS_LIST_APPEND(list, list_info))
+      return false;
+
+   row = &(*list)[list_info->index++];
+   memset(row, 0, sizeof(*row));
+   row->type              = type;
+   row->name              = name;
+   row->short_description = name;
+   row->actions           = &actions;
+   if (     type == ST_GROUP
+         && string_is_equal(parent_group, MENU_ENUM_LABEL_MAIN_MENU_STR))
+      row->free_flags = SD_FREE_FLAG_MAIN_MENU_GROUP;
+   return true;
+}
+
 static void START_GROUP(rarch_setting_t **list, rarch_setting_info_t *list_info,
       rarch_setting_group_info_t *group_info,
       const char *name, const char *parent_group)
 {
    group_info->name = name;
-   if (SETTINGS_LIST_APPEND(list, list_info))
-      (*list)[list_info->index++] = setting_group_setting(ST_GROUP, name, parent_group);
+   append_group_marker(list, list_info, ST_GROUP, name, parent_group);
 }
 
 static void end_group(rarch_setting_t **list,
       rarch_setting_info_t *list_info,
       const char *parent_group)
 {
-   /* Capacity check lives here now instead of inlined at every
-    * call site - the wrappers below are plain calls. */
-   if (!SETTINGS_LIST_APPEND(list, list_info))
-      return;
-
-   (*list)[list_info->index++] = setting_group_setting(ST_END_GROUP, 0, parent_group);
+   append_group_marker(list, list_info, ST_END_GROUP, NULL, parent_group);
 }
 
 static bool start_sub_group(rarch_setting_t **list,
@@ -3154,14 +3143,9 @@ static bool start_sub_group(rarch_setting_t **list,
       rarch_setting_group_info_t *subgroup_info,
       const char *parent_group)
 {
-   /* Capacity check lives here now instead of inlined at every
-    * call site - the wrappers below are plain calls. */
-   if (!SETTINGS_LIST_APPEND(list, list_info))
+   if (!append_group_marker(list, list_info, ST_SUB_GROUP, name, parent_group))
       return false;
-
    subgroup_info->name = name;
-   (*list)[list_info->index++] = setting_group_setting(ST_SUB_GROUP,
-         name, parent_group);
    return true;
 }
 
@@ -3170,12 +3154,7 @@ static void end_sub_group(
       rarch_setting_info_t *list_info,
       const char *parent_group)
 {
-   /* Capacity check lives here now instead of inlined at every
-    * call site - the wrappers below are plain calls. */
-   if (!SETTINGS_LIST_APPEND(list, list_info))
-      return;
-
-   (*list)[list_info->index++] = setting_group_setting(ST_END_SUB_GROUP, 0, parent_group);
+   append_group_marker(list, list_info, ST_END_SUB_GROUP, NULL, parent_group);
 }
 
 /* MENU SETTINGS */
