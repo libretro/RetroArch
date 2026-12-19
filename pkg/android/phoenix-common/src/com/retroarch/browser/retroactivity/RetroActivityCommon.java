@@ -1349,15 +1349,16 @@ public class RetroActivityCommon extends NativeActivity
   {
     if (Build.VERSION.SDK_INT >= 19)
     {
-      List<android.content.UriPermission> uriPermissions = getContentResolver().getPersistedUriPermissions();
-      List<String> trees = new ArrayList<>();
-      for (android.content.UriPermission uriPermission : uriPermissions)
+      List<android.content.UriPermission> permissions =
+          getContentResolver().getPersistedUriPermissions();
+      String[] trees = new String[permissions.size()];
+      for (int i = 0; i < trees.length; i++)
       {
-        Uri uri = uriPermission.getUri();
+        Uri uri = permissions.get(i).getUri();
         if (uri != null)
-          trees.add(uri.toString());
+          trees[i] = uri.toString();
       }
-      return trees.toArray(new String[0]);
+      return trees;
     }
     else
       return new String[0];

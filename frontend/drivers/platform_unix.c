@@ -1941,121 +1941,88 @@ static void android_vfs_authorized_locations_free(void)
    android_vfs_authorized_locations_count = 0;
 }
 
+static jobjectArray android_saf_persisted_trees(JNIEnv *env)
+{
+   jobjectArray trees;
+
+   if (!g_android->activity || !g_android->getPersistedSafTrees)
+      return NULL;
+   trees = (jobjectArray)(*env)->CallObjectMethod(env,
+         g_android->activity->clazz, g_android->getPersistedSafTrees);
+   return android_env_exception(env, "getPersistedSafTrees") ? NULL : trees;
+}
+
+/* The serialized path owns its bytes. Release the URI before calling
+ * into the menu or handing the path to the VFS. */
+static char *android_saf_serialize_tree(JNIEnv *env, jstring tree)
+{
+   const char *uri;
+   char *path;
+
+   if (!tree)
+      return NULL;
+   uri = (*env)->GetStringUTFChars(env, tree, NULL);
+   if (!uri)
+   {
+      android_env_exception(env, "SAF tree URI");
+      return NULL;
+   }
+   path = retro_vfs_path_join_saf(uri, "");
+   (*env)->ReleaseStringUTFChars(env, tree, uri);
+   return path;
+}
+
+static char *android_saf_tree_path(JNIEnv *env, jobjectArray trees, jsize i)
+{
+   jstring tree = (jstring)(*env)->GetObjectArrayElement(env, trees, i);
+   char *path;
+
+   if (android_env_exception(env, "SAF tree") || !tree)
+      return NULL;
+   path = android_saf_serialize_tree(env, tree);
+   (*env)->DeleteLocalRef(env, tree);
+   return path;
+}
+
 static bool android_vfs_authorized_locations_refresh(void)
 {
    JNIEnv *env;
-   jarray trees;
-   jsize trees_length;
+   jobjectArray trees;
+   jsize count;
    jsize i;
 
    android_vfs_authorized_locations_free();
 
-   if (!g_android || !g_android->have_saf)
+   if (!g_android || !g_android->have_saf || !(env = jni_thread_getenv()))
+      return false;
+   if (!(trees = android_saf_persisted_trees(env)))
       return false;
 
-   env = jni_thread_getenv();
-   if (!env)
-      return false;
-
-   trees = (*env)->CallObjectMethod(
-         env,
-         g_android->activity->clazz,
-         g_android->getPersistedSafTrees);
-
-   if ((*env)->ExceptionOccurred(env))
+   count = (*env)->GetArrayLength(env, trees);
+   if (count > 0)
    {
-      (*env)->ExceptionDescribe(env);
-      (*env)->ExceptionClear(env);
-      return false;
-   }
-
-   if (!trees)
-      return false;
-
-   trees_length = (*env)->GetArrayLength(env, trees);
-   if ((*env)->ExceptionOccurred(env))
-   {
-      (*env)->ExceptionDescribe(env);
-      (*env)->ExceptionClear(env);
-      (*env)->DeleteLocalRef(env, trees);
-      return false;
-   }
-
-   if (trees_length <= 0)
-   {
-      (*env)->DeleteLocalRef(env, trees);
-      return true;
-   }
-
-   android_vfs_authorized_locations =
-      (struct retro_vfs_authorized_location*)calloc(
-            (size_t)trees_length,
-            sizeof(*android_vfs_authorized_locations));
-
-   if (!android_vfs_authorized_locations)
-   {
-      (*env)->DeleteLocalRef(env, trees);
-      return false;
-   }
-
-   for (i = 0; i < trees_length; ++i)
-   {
-      jstring tree;
-      const char *tree_chars;
-      char *serialized_path;
-
-      tree = (jstring)(*env)->GetObjectArrayElement(env, trees, i);
-      if ((*env)->ExceptionOccurred(env))
+      const char *label = msg_hash_to_str(MSG_REMOVABLE_STORAGE);
+      android_vfs_authorized_locations =
+         (struct retro_vfs_authorized_location*)calloc(
+               (size_t)count, sizeof(*android_vfs_authorized_locations));
+      if (!android_vfs_authorized_locations)
       {
-         (*env)->ExceptionDescribe(env);
-         (*env)->ExceptionClear(env);
-         continue;
+         (*env)->DeleteLocalRef(env, trees);
+         return false;
       }
 
-      tree_chars = (*env)->GetStringUTFChars(env, tree, NULL);
-      if ((*env)->ExceptionOccurred(env))
+      for (i = 0; i < count; ++i)
       {
-         (*env)->ExceptionDescribe(env);
-         (*env)->ExceptionClear(env);
-         (*env)->DeleteLocalRef(env, tree);
-         continue;
-      }
-
-      serialized_path = retro_vfs_path_join_saf(tree_chars, "");
-
-      if (serialized_path)
-      {
-         const char *label = msg_hash_to_str(MSG_REMOVABLE_STORAGE);
-
-         android_vfs_authorized_locations[android_vfs_authorized_locations_count].path  = serialized_path;
-         android_vfs_authorized_locations[android_vfs_authorized_locations_count].label = strdup(label ? label : "Storage");
-         android_vfs_authorized_locations[android_vfs_authorized_locations_count].flags = 0;
-
-         android_vfs_authorized_locations_count++;
-      }
-
-      (*env)->ReleaseStringUTFChars(env, tree, tree_chars);
-      if ((*env)->ExceptionOccurred(env))
-      {
-         (*env)->ExceptionDescribe(env);
-         (*env)->ExceptionClear(env);
-      }
-
-      (*env)->DeleteLocalRef(env, tree);
-      if ((*env)->ExceptionOccurred(env))
-      {
-         (*env)->ExceptionDescribe(env);
-         (*env)->ExceptionClear(env);
+         struct retro_vfs_authorized_location *location;
+         char *path = android_saf_tree_path(env, trees, i);
+         if (!path)
+            continue;
+         location = &android_vfs_authorized_locations[android_vfs_authorized_locations_count++];
+         location->path  = path;
+         location->label = strdup(label ? label : "Storage");
       }
    }
-
    (*env)->DeleteLocalRef(env, trees);
-   if ((*env)->ExceptionOccurred(env))
-   {
-      (*env)->ExceptionDescribe(env);
-      (*env)->ExceptionClear(env);
-   }
-
    return true;
 }
 
@@ -2131,18 +2098,9 @@ JNIEXPORT void JNICALL Java_com_retroarch_browser_retroactivity_RetroActivityCom
       (JNIEnv *env, jobject this_obj, jstring tree_obj)
 {
 #ifdef HAVE_SAF
-   const char *tree;
-   char *serialized_path;
-
-   tree = (*env)->GetStringUTFChars(env, tree_obj, NULL);
-   if ((*env)->ExceptionOccurred(env))
-   {
-      (*env)->ExceptionDescribe(env);
-      (*env)->ExceptionClear(env);
-      return;
-   }
-
-   if ((serialized_path = retro_vfs_path_join_saf(tree, "")) != NULL)
+#ifdef HAVE_MENU
+   char *serialized_path = android_saf_serialize_tree(env, tree_obj);
+   if (serialized_path)
    {
       generic_action_ok_displaylist_push(
             msg_hash_to_str(MENU_ENUM_LABEL_VALUE_FILE_BROWSER_OPEN_PICKER),
@@ -2154,14 +2112,7 @@ JNIEXPORT void JNICALL Java_com_retroarch_browser_retroactivity_RetroActivityCom
             ACTION_OK_DL_CONTENT_LIST);
       free(serialized_path);
    }
-
-   (*env)->ReleaseStringUTFChars(env, tree_obj, tree);
-   if ((*env)->ExceptionOccurred(env))
-   {
-      (*env)->ExceptionDescribe(env);
-      (*env)->ExceptionClear(env);
-   }
-
+#endif
    android_vfs_authorized_locations_refresh();
 #endif
 }
@@ -4152,81 +4103,20 @@ static int frontend_unix_parse_drive_list(void *data, bool load_content)
 #if defined(ANDROID) && defined(HAVE_SAF)
    if (g_android->have_saf)
    {
-      JNIEnv *env = jni_thread_getenv();
-
-      if (env != NULL)
+      jobjectArray trees = android_saf_persisted_trees(env);
+      if (trees)
       {
-         jarray trees = (*env)->CallObjectMethod(env, g_android->activity->clazz, g_android->getPersistedSafTrees);
-         if ((*env)->ExceptionOccurred(env))
+         jsize i;
+         jsize count = (*env)->GetArrayLength(env, trees);
+         for (i = 0; i < count; ++i)
          {
-            (*env)->ExceptionDescribe(env);
-            (*env)->ExceptionClear(env);
+            char *path = android_saf_tree_path(env, trees, i);
+            if (path && !menu_entries_append_owned(list, path,
+                     msg_hash_to_str(MSG_REMOVABLE_STORAGE), enum_idx,
+                     FILE_TYPE_DIRECTORY, 0, 0, NULL))
+               free(path);
          }
-         else
-         {
-            jsize trees_length = (*env)->GetArrayLength(env, trees);
-            if ((*env)->ExceptionOccurred(env))
-            {
-               (*env)->ExceptionDescribe(env);
-               (*env)->ExceptionClear(env);
-            }
-            else
-            {
-               jsize i;
-               for (i = 0; i < trees_length; ++i)
-               {
-                  const char *tree_chars;
-                  char *serialized_path;
-                  jstring tree = (*env)->GetObjectArrayElement(env, trees, i);
-                  if ((*env)->ExceptionOccurred(env))
-                  {
-                     (*env)->ExceptionDescribe(env);
-                     (*env)->ExceptionClear(env);
-                     continue;
-                  }
-                  tree_chars = (*env)->GetStringUTFChars(env, tree, NULL);
-                  if ((*env)->ExceptionOccurred(env))
-                  {
-                     (*env)->ExceptionDescribe(env);
-                     (*env)->ExceptionClear(env);
-                     (*env)->DeleteLocalRef(env, tree);
-                     if ((*env)->ExceptionOccurred(env))
-                     {
-                        (*env)->ExceptionDescribe(env);
-                        (*env)->ExceptionClear(env);
-                     }
-                     continue;
-                  }
-                  if ((serialized_path = retro_vfs_path_join_saf(tree_chars, "")) != NULL)
-                  {
-                     menu_entries_append(list,
-                           serialized_path,
-                           msg_hash_to_str(MSG_REMOVABLE_STORAGE),
-                           enum_idx,
-                           FILE_TYPE_DIRECTORY, 0, 0, NULL);
-                     free(serialized_path);
-                  }
-                  (*env)->ReleaseStringUTFChars(env, tree, tree_chars);
-                  if ((*env)->ExceptionOccurred(env))
-                  {
-                     (*env)->ExceptionDescribe(env);
-                     (*env)->ExceptionClear(env);
-                  }
-                  (*env)->DeleteLocalRef(env, tree);
-                  if ((*env)->ExceptionOccurred(env))
-                  {
-                     (*env)->ExceptionDescribe(env);
-                     (*env)->ExceptionClear(env);
-                  }
-               }
-            }
-            (*env)->DeleteLocalRef(env, trees);
-            if ((*env)->ExceptionOccurred(env))
-            {
-               (*env)->ExceptionDescribe(env);
-               (*env)->ExceptionClear(env);
-            }
-         }
+         (*env)->DeleteLocalRef(env, trees);
       }
 
       menu_entries_append(list,
