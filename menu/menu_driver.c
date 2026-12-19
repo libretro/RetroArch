@@ -5147,6 +5147,31 @@ void menu_fixed_diagram_draw(const menu_entry_t *entry, void *ctx, unsigned dims
       }
       return;
    }
+   if (entry->enum_idx == MENU_ENUM_LABEL_VIDEO_SHADER_SUBFRAMES)
+   {
+      unsigned passes = settings->uints.video_shader_subframes;
+      int left = x - 15 * u;
+      int width = (passes == 16 ? 31 : 30) * u;
+      if (!passes || passes > 16)
+         return;
+
+      /* One source frame above its equal time slices. Distribute
+       * rounding across the row so the last slice ends at the edge. */
+      rect(ctx, dims, left, y - 3 * u, width, u, idle);
+      if (passes == 1)
+         menu_diagram_frame(ctx, dims, left, y - u, width, 5 * u, u, color, rect);
+      else
+      {
+         int step = width + u;
+         for (i = 0; i < passes; i++)
+         {
+            int start = (int)i * step / (int)passes;
+            int end = (int)(i + 1) * step / (int)passes;
+            rect(ctx, dims, left + start, y - u, end - start - u, 5 * u, color);
+         }
+      }
+      return;
+   }
    if (entry->enum_idx == MENU_ENUM_LABEL_VIDEO_SWAP_INTERVAL
          || entry->enum_idx == MENU_ENUM_LABEL_VIDEO_BLACK_FRAME_INSERTION
          || entry->enum_idx == MENU_ENUM_LABEL_VIDEO_BFI_DARK_FRAMES)

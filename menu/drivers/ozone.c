@@ -7583,7 +7583,7 @@ border_iterate:
                ? "100%" : entry_value;
          unsigned digits = font_driver_get_message_width(ozone->fonts.entries_label.font,
                measure, strlen(measure), 1.0f);
-         if (w >= 40 && w + digits + 2 * gap < label_width / 2)
+         if (w >= 40 && w + digits + 2 * gap < label_width - label_width / 3)
          {
             diagram_width = w;
             measured_value_width = digits;

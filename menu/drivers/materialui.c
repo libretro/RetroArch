@@ -6923,7 +6923,8 @@ static void materialui_render_menu_entry_default(
                unsigned w = MIN((unsigned)usable_width / 5, mui->font_data.list.glyph_width * 6);
                if (entry->enum_idx == MENU_ENUM_LABEL_INPUT_RUMBLE_GAIN)
                   entry_value_width = MAX(entry_value_width, 5 * mui->font_data.list.glyph_width);
-               if (w >= 40 && entry_value_width + mui->margin + w < (unsigned)usable_width / 2)
+               if (w >= 40 && entry_value_width + mui->margin + w
+                     < (unsigned)(usable_width - usable_width / 3))
                {
                   entry_value_width += mui->margin + w;
                   menu_setting_meter_draw(p_disp, userdata, video_dims, entry,
