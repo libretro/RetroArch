@@ -4040,8 +4040,9 @@ static const char *materialui_sublabel_view(const materialui_handle_t *mui,
  *   the sublabel of entry 'entry_idx' */
 static uint8_t materialui_count_sublabel_lines(
       materialui_handle_t* mui, int usable_width,
-      size_t entry_idx, bool has_icon, bool entry_selected)
+      file_list_t *list, size_t entry_idx, bool has_icon, bool entry_selected)
 {
+   const menu_file_list_cbs_t *cbs;
    menu_entry_t entry;
    settings_t *settings     = config_get_ptr();
    bool show_sublabels      = settings->bools.menu_show_sublabels;
@@ -4051,11 +4052,16 @@ static uint8_t materialui_count_sublabel_lines(
    if (!show_sublabels || (current_sel_only && !entry_selected))
       return 0;
 
+   /* Search results may supply a section even without a callback. */
+   cbs = (const menu_file_list_cbs_t*)list->list[entry_idx].actiondata;
+   if (!cbs || (!cbs->action_sublabel && !cbs->setting))
+      return 0;
+
    /* Get entry sublabel */
    MENU_ENTRY_INITIALIZE(entry);
    entry.flags |= MENU_ENTRY_FLAG_SUBLABEL_ENABLED;
 
-   menu_entry_get(&entry, 0, entry_idx, NULL, true);
+   menu_entry_get(&entry, 0, entry_idx, list, true);
 
    /* If sublabel is empty, return immediately */
    if (!*entry.sublabel)
@@ -4129,7 +4135,7 @@ static void materialui_compute_entries_box_default(
       node->reserve_file_icon = has_icon && (mui->flags & MUI_FLAG_IS_FILE_LIST);
 
       num_sublabel_lines = materialui_count_sublabel_lines(
-            mui, usable_width, i, has_icon, i == menu_st->selection_ptr);
+            mui, usable_width, list, i, has_icon, i == menu_st->selection_ptr);
 
       node->text_height  = mui->font_data.list.line_height +
             (num_sublabel_lines * mui->font_data.hint.line_height);
@@ -4203,7 +4209,7 @@ static void materialui_compute_entries_box_playlist_list(
          continue;
 
       num_sublabel_lines = materialui_count_sublabel_lines(
-            mui, usable_width, i, false, i == menu_st->selection_ptr);
+            mui, usable_width, list, i, false, i == menu_st->selection_ptr);
 
       node->text_height  = mui->font_data.list.line_height +
             (num_sublabel_lines * mui->font_data.hint.line_height);
@@ -4389,7 +4395,7 @@ static void materialui_compute_entries_box_savestate_list(
          continue;
 
       num_sublabel_lines  = materialui_count_sublabel_lines(
-            mui, usable_width, i, true, i == menu_st->selection_ptr);
+            mui, usable_width, list, i, true, i == menu_st->selection_ptr);
 
       node->text_height   = mui->font_data.list.line_height +
             (num_sublabel_lines * mui->font_data.hint.line_height);

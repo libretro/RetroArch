@@ -1864,15 +1864,6 @@ static int action_bind_sublabel_video_vulkan_driver_path_safe_mode(
 }
 #endif
 
-static int action_bind_sublabel_generic(
-      file_list_t *list,
-      unsigned type, unsigned i,
-      const char *label, const char *path,
-      char *s, size_t len)
-{
-   return 0;
-}
-
 static int action_bind_sublabel_from_enum(
       file_list_t *list,
       unsigned type, unsigned i,
@@ -2145,7 +2136,8 @@ int menu_cbs_init_bind_sublabel(menu_file_list_cbs_t *cbs,
          && menu_cbs_init_bind_sublabel_pad_find(cbs, type))
       return 0;
 
-   BIND_ACTION_SUBLABEL(cbs, action_bind_sublabel_generic);
+   /* Leave unbound rows distinguishable from dynamic sublabels. */
+   cbs->action_sublabel = NULL;
 
    /* Skip the range table for ordinary file and setting types. */
    if (type >= MENU_SETTINGS_AUDIO_MIXER_STREAM_BEGIN)

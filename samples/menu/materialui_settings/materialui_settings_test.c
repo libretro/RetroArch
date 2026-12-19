@@ -40,6 +40,13 @@ static int reset_result(const char *path, const char *label, unsigned type,
    return 0;
 }
 
+static int browser_details(file_list_t *list, unsigned type, unsigned i,
+      const char *label, const char *path, char *s, size_t len)
+{
+   strlcpy(s, "Details", len);
+   return 0;
+}
+
 int main(void)
 {
    static materialui_handle_t mui;
@@ -116,6 +123,33 @@ int main(void)
       nodes[i].entry_width  = 1280;
       nodes[i].entry_height = 100;
       nodes[i].y = i * 100;
+   }
+
+   /* Missing callbacks skip layout work, but both dynamic details
+    * and the section prefix of a settings result need line height. */
+   {
+      rarch_setting_t setting = {0};
+      settings_t *settings = config_get_ptr();
+      bool show = settings->bools.menu_show_sublabels;
+      settings->bools.menu_show_sublabels = true;
+      mui.font_data.hint.glyph_width = 8;
+      cbs.enum_idx = MSG_UNKNOWN;
+      cbs.action_sublabel = browser_details;
+      menu_cbs_init_bind_sublabel(&cbs, "test", "", FILE_TYPE_PLAIN, 0);
+      if (cbs.action_sublabel ||
+          materialui_count_sublabel_lines(&mui, 640, &results, 0, false, true))
+         return 1;
+      cbs.action_sublabel = browser_details;
+      if (materialui_count_sublabel_lines(&mui, 640, &results, 0, false, true) != 1)
+         return 1;
+      cbs.action_sublabel = NULL;
+      cbs.setting = &setting;
+      row[0].alt = "Video";
+      if (materialui_count_sublabel_lines(&mui, 640, &results, 0, false, true) != 1)
+         return 1;
+      row[0].alt = NULL;
+      cbs.setting = NULL;
+      settings->bools.menu_show_sublabels = show;
    }
 
    /* Check the actual badge callbacks against the default renderer.
