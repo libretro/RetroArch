@@ -257,6 +257,11 @@ static void test_copy(const char *dir)
       CHECK(copy_sync_budget(src, dst, RETRO_VFS_COPY_OVERWRITE, 100000, &steps) == 0,
             "copy with a 100000-byte step budget completes");
       CHECK(files_equal(src, dst), "small-step copy is byte-identical");
+      /* An odd step can finish partway through a read-ahead span.
+       * The next step must resume exactly there. */
+      CHECK(copy_sync_budget(src, dst, RETRO_VFS_COPY_OVERWRITE, 4093, NULL) == 0,
+            "copy with steps smaller than read-ahead completes");
+      CHECK(files_equal(src, dst), "unaligned steps preserve every byte");
       if (overshot_once)
       {
          /* Once the kernel has been caught ignoring len the VFS does

@@ -6554,20 +6554,30 @@ static int vfs_copy_open_portable(struct retro_vfs_copy_handle *h, bool resume)
    return 0;
 }
 
-/* One portable step: up to @budget bytes through the buffer.
+/* One portable step: up to @budget bytes, borrowed when available.
  * Returns the new status. */
 static int vfs_copy_step_portable(struct retro_vfs_copy_handle *h, int64_t budget)
 {
+   /* A read may populate native read-ahead for the next step.
+    * Within a step, stop probing once the source declines. */
+   const uint8_t *span = NULL;
    while (budget > 0)
    {
       size_t  want = h->buf_len;
-      int64_t n;
+      int64_t n, written;
+      const uint8_t *cursor;
       if ((int64_t)want > budget)
          want = (size_t)budget;
-      n = retro_vfs_file_read_impl(h->in, h->buf, want);
+      n = span == (const uint8_t*)h->buf ? -1
+         : retro_vfs_file_view_impl(h->in, want, &span);
+      if (n < 0)
+      {
+         n = retro_vfs_file_read_impl(h->in, h->buf, want);
+         span = (const uint8_t*)h->buf;
+      }
       VFS_COPY_DBG("portable: want %lu -> read %lld (done %lld budget %lld)\n",
             (unsigned long)want, (long long)n, (long long)h->done, (long long)budget);
-      if (n < 0)
+      if (n < 0 || (uint64_t)n > want || (n && !span))
          return RETRO_VFS_COPY_FAILED;
       if (n == 0)
       {
@@ -6578,8 +6588,18 @@ static int vfs_copy_step_portable(struct retro_vfs_copy_handle *h, int64_t budge
             return RETRO_VFS_COPY_FAILED;
          return RETRO_VFS_COPY_DONE;
       }
-      if (retro_vfs_file_write_impl(h->out, h->buf, (uint64_t)n) != n)
-         return RETRO_VFS_COPY_FAILED;
+      /* Finish the loan before touching the source again. */
+      cursor = span;
+      while ((written = retro_vfs_file_write_impl(h->out,
+                  cursor, (uint64_t)n)) != n)
+      {
+         if (written <= 0 || written > n)
+            return RETRO_VFS_COPY_FAILED;
+         h->done += written;
+         budget  -= written;
+         cursor  += (size_t)written;
+         n       -= written;
+      }
       h->done += n;
       budget  -= n;
    }
