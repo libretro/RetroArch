@@ -7350,12 +7350,13 @@ static bool config_baseline_build(config_baseline_t *baseline,
    struct config_float_setting *floats = NULL;
    struct config_array_setting *arrays = NULL;
    struct config_path_setting *paths   = NULL;
-   /* The loader's working copy; only the tables outlive the build.
-    * Over the defaults it starts from nothing: they write every field
-    * the build reads, and the row lists only take addresses. */
+   /* Only the numeric fields preceding arrays need a writable copy.
+    * During default capture, borrow live strings until they are copied
+    * into the pool. Later builds read missing strings from that pool. */
    settings_t *scratch          = defaults
          ? (settings_t*)calloc(1, sizeof(*scratch))
          : (settings_t*)malloc(sizeof(*scratch));
+   settings_t *strings          = defaults ? scratch : config_st;
 
    baseline->num_count  = 0;
    baseline->size_count = 0;
@@ -7366,14 +7367,14 @@ static bool config_baseline_build(config_baseline_t *baseline,
    if (!scratch)
       return false;
    if (!defaults)
-      memcpy(scratch, config_st, sizeof(*scratch));
+      memcpy(scratch, config_st, offsetof(settings_t, arrays));
    bools  = populate_settings_bool(scratch, &bool_count);
    ints   = populate_settings_int(scratch, &int_count);
    uints  = populate_settings_uint(scratch, &uint_count);
    sizes  = populate_settings_size(scratch, &size_count);
    floats = populate_settings_float(scratch, &float_count);
-   arrays = populate_settings_array(scratch, &array_count);
-   paths  = populate_settings_path(scratch, &path_count);
+   arrays = populate_settings_array(strings, &array_count);
+   paths  = populate_settings_path(strings, &path_count);
    if (!bools || !ints || !uints || !sizes || !floats || !arrays || !paths)
       goto end;
    if (defaults)
@@ -7539,13 +7540,10 @@ static bool config_baseline_build(config_baseline_t *baseline,
    }
 #ifdef HAVE_CHEEVOS
    {
-      char value[PATH_MAX_LENGTH];
-      strlcpy(value, scratch->arrays.cheevos_leaderboards_enable,
-            sizeof(value));
-      if (conf)
-         config_get_array(conf, "cheevos_leaderboards_enable", value,
-               sizeof(value));
-      config_migrate_leaderboards(scratch, value);
+      const struct config_entry_list *entry = conf
+            ? config_get_entry(conf, "cheevos_leaderboards_enable") : NULL;
+      config_migrate_leaderboards(scratch, entry
+            ? entry->value : strings->arrays.cheevos_leaderboards_enable);
    }
 #endif
 
@@ -7594,7 +7592,7 @@ static bool config_baseline_build(config_baseline_t *baseline,
 
    for (i = 0; i < (unsigned)array_count; i++)
       if (arrays[i].flags & CFG_BOOL_FLG_HANDLE)
-         config_baseline_add_string(baseline, defaults, scratch, arrays[i].ptr,
+         config_baseline_add_string(baseline, defaults, strings, arrays[i].ptr,
                arrays[i].ident, conf, false);
    for (i = 0; i < (unsigned)path_count; i++)
       if (   (paths[i].flags & CFG_BOOL_FLG_HANDLE)
@@ -7602,7 +7600,7 @@ static bool config_baseline_build(config_baseline_t *baseline,
           || string_is_equal(paths[i].ident, "libretro_directory")
 #endif
          )
-         config_baseline_add_string(baseline, defaults, scratch, paths[i].ptr,
+         config_baseline_add_string(baseline, defaults, strings, paths[i].ptr,
                paths[i].ident, conf, true);
    qsort(baseline->strs, baseline->str_count, sizeof(baseline->strs[0]),
          config_baseline_string_cmp);
