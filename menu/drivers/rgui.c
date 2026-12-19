@@ -8112,7 +8112,9 @@ static void rgui_render(void *data, unsigned dims,
                if (rgui_full_width_layout)
                   value_chars = fixed_width ? fixed_width : (unsigned)utf8len(entry_value);
                entry_value_len = rgui_full_width_layout ? value_chars : entry->spacing;
-               if (entry_selected && menu_setting_is_runahead_count(entry->enum_idx))
+               if (entry_selected && menu_setting_is_rewind_count(entry->enum_idx))
+                  entry_value_len = MAX(entry_value_len, 5u);
+               else if (entry_selected && menu_setting_is_runahead_count(entry->enum_idx))
                   entry_value_len = MAX(entry_value_len, 2u);
                else if (entry_selected && menu_setting_is_overlay_position(entry->enum_idx))
                   entry_value_len = MAX(entry_value_len, 6u);

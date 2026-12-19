@@ -4864,6 +4864,30 @@ static INLINE bool menu_overlay_frame(enum msg_hash_enums id)
 #endif
 }
 
+#ifdef HAVE_REWIND
+/* Preserve single-frame control at low speeds, then double up to the
+ * maximum. Keyboard and controller adjustment retain the full range. */
+static const uint16_t menu_rewind_steps[] = {
+   1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16,
+   32, 64, 128, 256, 512, 1024, 2048, 4096, 8192, 16384, 32768
+};
+#endif
+
+#if defined(HAVE_REWIND) || defined(HAVE_RUNAHEAD)
+static void menu_frame_track(const menu_entry_t *entry, void *ctx, unsigned dims,
+      int x, int y, int view_x, int view_y, int u, uint32_t color, uint32_t idle,
+      menu_grid_rect_t rect, float frame_fraction)
+{
+   int span = 28 * u;
+   int handle = (int)(span * frame_fraction + 0.5f);
+   int left = x - 15 * u;
+   menu_input_meter_track(entry, left - view_x, y - view_y,
+         span + 2 * u, 7 * u, handle, 2 * u);
+   rect(ctx, dims, left, y + 5 * u, span + 2 * u, u, idle);
+   rect(ctx, dims, left + handle, y + 5 * u, 2 * u, 2 * u, color);
+}
+#endif
+
 /* Only a live settings row supplies an entry for pointer tracking.
  * Both paths pass the value to draw without writing to the target. */
 static void menu_diagram_draw(const menu_entry_t *entry,
@@ -5089,7 +5113,7 @@ static void menu_diagram_draw(const menu_entry_t *entry,
    }
 #endif
 #ifdef HAVE_REWIND
-   if (id == MENU_ENUM_LABEL_REWIND_GRANULARITY)
+   if (menu_setting_is_rewind_count(id))
    {
       /* Read from the current frame at right into the past. Tall
        * ticks are snapshots, short ticks are intervening frames. */
@@ -5099,6 +5123,16 @@ static void menu_diagram_draw(const menu_entry_t *entry,
          bool saved = i % interval == 0;
          rect(ctx, dims, x + (14 - 2 * (int)i) * u, saved ? y - 3 * u : y + u,
                u, saved ? 6 * u : 2 * u, saved ? color : idle);
+      }
+      if (entry)
+      {
+         unsigned stop = 0;
+         while (stop + 1 < ARRAY_SIZE(menu_rewind_steps)
+               && interval > (unsigned)(menu_rewind_steps[stop]
+                     + menu_rewind_steps[stop + 1]) / 2)
+            stop++;
+         menu_frame_track(entry, ctx, dims, x, y, view_x, view_y, u, color, idle, rect,
+               (float)stop / (ARRAY_SIZE(menu_rewind_steps) - 1));
       }
       return;
    }
@@ -5122,18 +5156,9 @@ static void menu_diagram_draw(const menu_entry_t *entry,
       for (i = 0; i < count; i++, left += step)
          rect(ctx, dims, left, y - 2 * u, step - u, 5 * u, color);
 
-      /* The history changes spacing after six frames. Keep a fixed
-       * linear scale below it for both directions of emulation. */
       if (entry && s->max > s->min)
-      {
-         int span = 28 * u;
-         int handle = (int)(span * (count - s->min) / (s->max - s->min) + 0.5f);
-         left = x - 15 * u;
-         menu_input_meter_track(entry, left - view_x, y - view_y,
-               span + 2 * u, 7 * u, handle, 2 * u);
-         rect(ctx, dims, left, y + 5 * u, span + 2 * u, u, idle);
-         rect(ctx, dims, left + handle, y + 5 * u, 2 * u, 2 * u, color);
-      }
+         menu_frame_track(entry, ctx, dims, x, y, view_x, view_y, u, color, idle, rect,
+               (count - s->min) / (s->max - s->min));
       return;
    }
 #endif
@@ -12560,6 +12585,10 @@ static void menu_slider_apply(rarch_setting_t *s, float fraction)
          || s->enum_idx == MENU_ENUM_LABEL_INPUT_ANALOG_TRIGGER_DEADZONE
          || s->enum_idx == MENU_ENUM_LABEL_INPUT_BUTTON_AXIS_THRESHOLD)
       value = fraction;
+#ifdef HAVE_REWIND
+   else if (menu_setting_is_rewind_count(s->enum_idx))
+      value = menu_rewind_steps[(unsigned)(fraction * (ARRAY_SIZE(menu_rewind_steps) - 1) + 0.5f)];
+#endif
    /* The timer starts at zero even though timeout starts at one. */
    else if (s->enum_idx == MENU_ENUM_LABEL_INPUT_BIND_TIMEOUT)
       value = fraction * s->max;

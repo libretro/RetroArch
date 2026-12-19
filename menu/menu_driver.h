@@ -1033,6 +1033,16 @@ static INLINE bool menu_setting_is_response(const menu_entry_t *entry)
           || entry->enum_idx == MENU_ENUM_LABEL_INPUT_ANALOG_ANTI_DEADZONE);
 }
 
+static INLINE bool menu_setting_is_rewind_count(enum msg_hash_enums id)
+{
+#ifdef HAVE_REWIND
+   return id == MENU_ENUM_LABEL_REWIND_GRANULARITY;
+#else
+   (void)id;
+   return false;
+#endif
+}
+
 static INLINE bool menu_setting_is_runahead_count(enum msg_hash_enums id)
 {
 #ifdef HAVE_RUNAHEAD
