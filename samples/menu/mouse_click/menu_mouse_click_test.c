@@ -1073,6 +1073,16 @@ static void tiles_paste_into_folder(unsigned ok, size_t depth)
    CHECK(stack_depth() == depth, "folder transfer changed directories");
 }
 
+/* Count backwards from Open so the optional Cut Selected row does not
+ * affect the clipboard and selection actions. */
+static void tiles_group_action(unsigned ok, unsigned steps)
+{
+   tiles_item_panel();
+   while (steps--)
+      tiles_pad(RETRO_DEVICE_ID_JOYPAD_UP);
+   tiles_pad(ok);
+}
+
 static void tiles_batch(const char *fixture, unsigned ok, unsigned cancel)
 {
    char root[640], path[700], dest[700];
@@ -1117,20 +1127,24 @@ static void tiles_batch(const char *fixture, unsigned ok, unsigned cancel)
    held.left = false;
    frames(3);
    /* Export filenames without the directory, then reuse the marks for paths. */
-   tiles_item_panel();
-   for (i = 0; i < 6; i++)
-      tiles_pad(RETRO_DEVICE_ID_JOYPAD_UP);
-   tiles_pad(ok);
+   tiles_group_action(ok, 6);
    CHECK(string_is_equal(clipboard_path, "0.png\n2.png"), "incorrect selected filenames");
-   tiles_item_panel();
-   for (i = 0; i < 5; i++)
-      tiles_pad(RETRO_DEVICE_ID_JOYPAD_UP);
-   tiles_pad(ok);
+   tiles_group_action(ok, 5);
    {
       char expected[1400];
       snprintf(expected, sizeof(expected), "%s/0.png\n%s/2.png", root, root);
       CHECK(string_is_equal(clipboard_path, expected), "incorrect selected paths");
    }
+   /* Replace marks from mixed lines, then preserve them on a failed match. */
+   snprintf(clipboard_path, sizeof(clipboard_path),
+         "1.png\r\n%s/3.png\n1.png\n%s/folder/0.png\nfolder\n", root, root);
+   tiles_group_action(ok, 7);
+   strlcpy(clipboard_path, "../0.png", sizeof(clipboard_path));
+   tiles_group_action(ok, 7);
+   tiles_group_action(ok, 6);
+   CHECK(string_is_equal(clipboard_path, "1.png\n3.png"), "clipboard selection mismatch");
+   snprintf(clipboard_path, sizeof(clipboard_path), "%s/0.png\n%s/2.png", root, root);
+   tiles_group_action(ok, 7);
    tiles_item_panel();
    tiles_pad(ok);
    CHECK(stack_depth() == depth, "selecting files opened content");
@@ -1167,10 +1181,7 @@ static void tiles_batch(const char *fixture, unsigned ok, unsigned cancel)
       for (pass = 0; pass < 2; pass++)
       {
          tiles_select_files(ok);
-         tiles_item_panel();
-         for (i = 0; i < 3 + pass; i++)
-            tiles_pad(RETRO_DEVICE_ID_JOYPAD_UP);
-         tiles_pad(ok);
+         tiles_group_action(ok, 3 + pass);
          tiles_item_panel();
          tiles_pad(ok);
          tiles_paste_into_folder(ok, depth);

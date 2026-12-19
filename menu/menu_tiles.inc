@@ -895,18 +895,66 @@ static bool menu_tiles_file_type(unsigned type)
          type != FILE_TYPE_USE_DIRECTORY && type != FILE_TYPE_NONE;
 }
 
+static bool menu_tiles_read_selection(const char *text, size_t length, void *userdata)
+{
+   char **copy = (char**)userdata;
+   if (!text || !length || memchr(text, 0, length))
+      return false;
+   *copy = strdup(text);
+   return *copy != NULL;
+}
+
 /* Replace the marks only after the complete filtered listing has been
  * captured. A directory walk preview may still be missing rows. */
 static void menu_tiles_bulk_select(const file_list_t *list, const char *path,
-      bool invert)
+      enum msg_hash_enums action)
 {
+   bool invert = action == MSG_TILES_INVERT_SELECTION;
+   bool paste = action == MSG_TILES_SELECT_CLIPBOARD;
+   char *lines = NULL;
+   size_t count = 0;
    struct menu_tile_set picked = {0};
    struct menu_tile_pick **tail = &picked.first;
    const char **names = NULL;
    size_t i;
    if (!list->browser_sortable || !menu_tiles_can_transfer(path))
       goto fail;
-   if (invert && tiles_marks.count)
+   if (paste)
+   {
+      char *line, *next;
+      size_t capacity = 1;
+      if (!frontend_clipboard_read_text(menu_tiles_read_selection, &lines))
+         goto fail;
+      for (line = lines; *line; line++)
+         if (*line == '\n')
+            capacity++;
+      names = (const char**)calloc(capacity, sizeof(*names));
+      if (!names)
+         goto fail;
+      /* Only compare names against browser rows. Never open a clipboard path. */
+      for (line = lines; line; line = next)
+      {
+         const char *name;
+         next = strchr(line, '\n');
+         if (next)
+         {
+            if (next > line && next[-1] == '\r')
+               next[-1] = 0;
+            *next++ = 0;
+         }
+         if (!*line || strchr(line, '\r'))
+            continue;
+         name = path_basename_nocompression(line);
+         if (name != line && (!path_is_absolute(line) ||
+               !menu_tiles_in_directory(line, path)))
+            continue;
+         if (*name)
+            names[count++] = name;
+      }
+      if (!count)
+         goto fail;
+   }
+   else if (invert && tiles_marks.count)
    {
       /* Avoid scanning every mark for each file in large listings. */
       const struct menu_tile_pick *item;
@@ -915,16 +963,22 @@ static void menu_tiles_bulk_select(const file_list_t *list, const char *path,
          goto fail;
       for (item = tiles_marks.first, i = 0; item; item = item->next)
          names[i++] = item->name;
-      qsort(names, tiles_marks.count, sizeof(*names), menu_media_name_compare);
+      count = tiles_marks.count;
    }
+   if (count)
+      qsort(names, count, sizeof(*names), menu_media_name_compare);
    for (i = 0; i < list->size; i++)
    {
       const char *name = list->list[i].path;
       if (!name || !*name || !menu_tiles_file_type(list->list[i].type))
          continue;
-      if (names && bsearch(&name, names, tiles_marks.count, sizeof(*names),
-               menu_media_name_compare))
-         continue;
+      if (count)
+      {
+         bool found = bsearch(&name, names, count, sizeof(*names),
+               menu_media_name_compare) != NULL;
+         if (found != paste)
+            continue;
+      }
       if (!(*tail = menu_tiles_pick(path, name)))
          goto fail;
       tail = &(*tail)->next;
@@ -932,6 +986,7 @@ static void menu_tiles_bulk_select(const file_list_t *list, const char *path,
    }
    if (!picked.count && !invert)
       goto fail;
+   free(lines);
    free(names);
    menu_tiles_clear_marks();
    tiles_marks = picked;
@@ -939,9 +994,10 @@ static void menu_tiles_bulk_select(const file_list_t *list, const char *path,
    return;
 
 fail:
+   free(lines);
    free(names);
    menu_tiles_clear_set(&picked);
-   menu_tiles_path_message(MSG_TILES_TRANSFER_FAILED);
+   menu_tiles_path_message(paste ? MSG_TILES_PASTE_FAILED : MSG_TILES_TRANSFER_FAILED);
 }
 
 static void menu_tiles_open_actions(const char *path)
@@ -951,15 +1007,18 @@ static void menu_tiles_open_actions(const char *path)
    panel->actions = 0;
    if (tiles_marks.count)
    {
+      bool can_select = menu_tiles_can_transfer(path) && !menu_dirwalk_pending() &&
+            !menu_displaylist_filebrowser_pending();
       panel->item[panel->actions++] = MSG_TILES_COPY_SELECTED;
 #ifdef MENU_TILES_NATIVE_MOVE
       if (menu_tiles_can_move(&tiles_marks))
          panel->item[panel->actions++] = MSG_TILES_CUT_SELECTED;
 #endif
+      if (can_select)
+         panel->item[panel->actions++] = MSG_TILES_SELECT_CLIPBOARD;
       panel->item[panel->actions++] = MSG_TILES_COPY_SELECTED_FILENAMES;
       panel->item[panel->actions++] = MSG_TILES_COPY_SELECTED_PATHS;
-      if (menu_tiles_can_transfer(path) && !menu_dirwalk_pending() &&
-            !menu_displaylist_filebrowser_pending())
+      if (can_select)
       {
          panel->item[panel->actions++] = MSG_TILES_INVERT_SELECTION;
          panel->item[panel->actions++] = MSG_TILES_SELECT_ALL_FILES;
@@ -1241,11 +1300,11 @@ static int menu_tiles_item_action(enum menu_action action)
       if (action == MENU_ACTION_CANCEL || panel->focus == count-1 ||
             !menu_tiles_context(&list, &path) || !menu_tiles_panel_valid(list, path))
          return 0;
-      if (panel->item[panel->focus] == MSG_TILES_SELECT_ALL_FILES ||
+      if (panel->item[panel->focus] == MSG_TILES_SELECT_CLIPBOARD ||
+            panel->item[panel->focus] == MSG_TILES_SELECT_ALL_FILES ||
             panel->item[panel->focus] == MSG_TILES_INVERT_SELECTION)
       {
-         menu_tiles_bulk_select(list, path,
-               panel->item[panel->focus] == MSG_TILES_INVERT_SELECTION);
+         menu_tiles_bulk_select(list, path, panel->item[panel->focus]);
          return 0;
       }
       if (menu_tiles_transfer_action(panel->item[panel->focus], path))

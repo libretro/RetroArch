@@ -34858,6 +34858,10 @@ MSG_HASH(
    "%u selected"
    )
 MSG_HASH(
+   MSG_TILES_SELECT_CLIPBOARD,
+   "Select from Clipboard"
+   )
+MSG_HASH(
    MSG_TILES_COPY_SELECTED_FILENAMES,
    "Copy Selected Filenames"
    )
