@@ -149,12 +149,18 @@ void IOHIDDeviceRegisterInputReportCallback(IOHIDDeviceRef d, uint8_t *b,
 {
    if (b && l >= 10 && c && x)
    {
+      uint8_t test_report[10] = { 1, 192 };
       /* A DS4 USB report with the left stick moved right. */
       test_report_callbacks++;
       memset(b, 0, 10);
+      c(x, kIOReturnSuccess, d, kIOHIDReportTypeInput, 1, test_report, 10);
+      /* A truncated follow-up must not use the previous last byte. */
+      test_report[1] = 64;
+      c(x, kIOReturnSuccess, d, kIOHIDReportTypeInput, 1, test_report, 9);
       b[0] = 1;
-      b[1] = 192;
-      c(x, kIOReturnSuccess, d, kIOHIDReportTypeInput, 1, b, 10);
+      b[1] = 64;
+      c(x, (IOReturn)-1, d, kIOHIDReportTypeInput, 1, b, 10);
+      c(x, kIOReturnSuccess, d, kIOHIDReportTypeInput, 1, b, l + 1);
    }
 }
 IOReturn IOHIDDeviceSetReport(IOHIDDeviceRef d, IOHIDReportType t, CFIndex i,

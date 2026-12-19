@@ -321,9 +321,15 @@ static void iohidmanager_hid_device_report(void *data,
       (struct iohidmanager_hid_adapter*)data;
    iohidmanager_hid_t *hid = (iohidmanager_hid_t*)hid_driver_get_data();
 
-   if (hid && adapter)
-      pad_connection_packet(&hid->slots[adapter->slot], adapter->slot,
-            adapter->input.report, (uint32_t)(reportLength + 1));
+   if (!hid || !adapter || result != kIOReturnSuccess || !report
+         || reportLength <= 0
+         || reportLength > (CFIndex)sizeof(adapter->input.report))
+      return;
+
+   /* Borrow only the bytes delivered for this callback. The report ID
+    * does not add another byte to the available buffer. */
+   pad_connection_packet(&hid->slots[adapter->slot], adapter->slot,
+         report, (uint32_t)reportLength);
 }
 
 /* NOTE: I pieced this together through trial and error,
