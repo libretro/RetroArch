@@ -78,8 +78,7 @@ typedef struct
    /* Place of this connect or disconnect in its port's sequence (see
     * autoconfig_port_seq), and a hash of the name the driver
     * reported.  Both are fixed before the task is queued, so a finder
-    * can read them while the handler is running: the handler
-    * rewrites device_info.name during the fallback-name scan. */
+    * can read them while the handler is running. */
    unsigned       seq;
    uint32_t       name_hash;
    input_device_info_t device_info; /* unsigned alignment */
@@ -257,7 +256,7 @@ static void input_autoconfigure_index_collect(
 
 static unsigned input_autoconfigure_get_config_file_affinity(
       autoconfig_handle_t *autoconfig_handle,
-      config_file_t *config, bool collect)
+      config_file_t *config, const char *match_name, bool collect)
 {
    int i;
    char config_key[30];
@@ -319,8 +318,8 @@ static unsigned input_autoconfigure_get_config_file_affinity(
 
       affinity = input_autoconfigure_tuple_affinity(
             autoconfig_handle, config_vid, config_pid,
-            *config_device && string_is_equal(config_device,
-               autoconfig_handle->device_info.name), config_phys, i);
+            *config_device && string_is_equal(config_device, match_name),
+            config_phys, i);
 
       if (max_affinity < affinity)
          max_affinity = affinity;
@@ -859,7 +858,8 @@ static config_file_t *input_autoconfigure_index_try(
          return NULL;
 
       real_affinity = input_autoconfigure_get_config_file_affinity(
-            autoconfig_handle, winner, false);
+            autoconfig_handle, winner,
+            autoconfig_handle->device_info.name, false);
       if (real_affinity < best_affinity)
       {
          /* The index lied (in-place edit): scan in full instead */
@@ -1019,7 +1019,8 @@ static bool input_autoconfigure_scan_config_files_external(
          collect = input_autoconfigure_index_begin(autoconfig_handle,
                entry_name, buf_len);
          affinity = input_autoconfigure_get_config_file_affinity(
-               autoconfig_handle, config, collect);
+               autoconfig_handle, config, autoconfig_handle->device_info.name,
+               collect);
       }
 
       if (affinity > autoconfig_handle->scan_max_affinity)
@@ -1091,12 +1092,12 @@ static bool input_autoconfigure_scan_config_files_external(
  * input_autoconfigure_tuple_affinity like the parsed profile would.
  * Any other leading line ranks as a candidate, left to the parse. */
 static unsigned input_autoconfigure_builtin_affinity(
-      autoconfig_handle_t *autoconfig_handle, const char *conf)
+      autoconfig_handle_t *autoconfig_handle, const char *conf,
+      const char *name)
 {
    static const char dev_key[] = "input_device = \"";
    static const char pid_key[] = "input_product_id = ";
    static const char vid_key[] = "\ninput_vendor_id = ";
-   const char *name = autoconfig_handle->device_info.name;
    char *end        = NULL;
    long pid, vid;
 
@@ -1127,7 +1128,7 @@ static unsigned input_autoconfigure_builtin_affinity(
 }
 
 static bool input_autoconfigure_scan_config_files_internal(
-      autoconfig_handle_t *autoconfig_handle)
+      autoconfig_handle_t *autoconfig_handle, const char *match_name)
 {
    size_t i;
 
@@ -1146,7 +1147,7 @@ static bool input_autoconfigure_scan_config_files_internal(
       /* Only a candidate is copied and parsed */
       if (     autoconfig_handle
             && !input_autoconfigure_builtin_affinity(
-               autoconfig_handle, input_builtin_autoconfs[i]))
+               autoconfig_handle, input_builtin_autoconfs[i], match_name))
          continue;
 
       /* The builtin is const and the parse mutates, so the copy is
@@ -1159,7 +1160,7 @@ static bool input_autoconfigure_scan_config_files_internal(
       /* Check for a match */
       if (autoconfig_handle && config)
          affinity = input_autoconfigure_get_config_file_affinity(
-               autoconfig_handle, config, false);
+               autoconfig_handle, config, match_name, false);
 
       /* > In the case of internal autoconfigs, any kind
        *   of match is considered to be a success */
@@ -1638,7 +1639,7 @@ static void input_autoconfigure_connect_handler(retro_task_t *task)
 
    if (!(match_found = (autoconfig_handle->autoconfig_file != NULL)))
       match_found = input_autoconfigure_scan_config_files_internal(
-         autoconfig_handle);
+            autoconfig_handle, autoconfig_handle->device_info.name);
 
    /* If no match was found, attempt to use
     * fallback mapping
@@ -1677,30 +1678,8 @@ static void input_autoconfigure_connect_handler(retro_task_t *task)
           && !string_is_equal(autoconfig_handle->device_info.name,
                fallback_device_name))
       {
-         /* Save/restore device_info.name around the fallback-name
-          * autoconfig scan.  device_info.name is a fixed-size
-          * char[128] ivar, not a heap pointer, so the previous
-          * strdup + free was unnecessary heap traffic, and carried
-          * a NULL-deref-on-OOM failure mode (strdup returning NULL
-          * was not checked before strlcpy(name, name_backup, ...)
-          * below).  A stack buffer of matching size sidesteps both
-          * issues. */
-         char name_backup[sizeof(autoconfig_handle->device_info.name)];
-         bool fallback_matched;
-
-         strlcpy(name_backup, autoconfig_handle->device_info.name,
-               sizeof(name_backup));
-
-         strlcpy(autoconfig_handle->device_info.name,
-               fallback_device_name,
-               sizeof(autoconfig_handle->device_info.name));
-
-         /* Apply the fallback built-in profile. */
-         fallback_matched = input_autoconfigure_scan_config_files_internal(autoconfig_handle);
-
-         strlcpy(autoconfig_handle->device_info.name,
-               name_backup,
-               sizeof(autoconfig_handle->device_info.name));
+         bool fallback_matched = input_autoconfigure_scan_config_files_internal(
+               autoconfig_handle, fallback_device_name);
 
          if (fallback_matched && (autoconfig_handle->flags & AUTOCONF_FLAG_HAS_STANDARD_MAPPING))
             match_found = true;
