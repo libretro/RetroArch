@@ -7498,13 +7498,19 @@ static void input_overlay_track_touch_inputs(
    /* Compute (squared) distances and match new indexes to old */
    for (i = 0; i < state->touch_count; i++)
    {
-      float best = 3e8f;
-      int best_idx = -1;
+      int x = VIDEO_POS_X(state->touch[i]);
+      int y = VIDEO_POS_Y(state->touch[i]);
+      float best;
+      int best_idx = 0;
 
-      for (j = 0; j < old_state->touch_count; j++)
+      /* There is always a first candidate. */
+      x_dist = x - VIDEO_POS_X(old_state->touch[0]);
+      y_dist = y - VIDEO_POS_Y(old_state->touch[0]);
+      best   = x_dist * x_dist + y_dist * y_dist;
+      for (j = 1; j < old_state->touch_count; j++)
       {
-         x_dist  = VIDEO_POS_X(state->touch[i]) - VIDEO_POS_X(old_state->touch[j]);
-         y_dist  = VIDEO_POS_Y(state->touch[i]) - VIDEO_POS_Y(old_state->touch[j]);
+         x_dist = x - VIDEO_POS_X(old_state->touch[j]);
+         y_dist = y - VIDEO_POS_Y(old_state->touch[j]);
 
          sq_dist = x_dist * x_dist + y_dist * y_dist;
 
@@ -7514,8 +7520,9 @@ static void input_overlay_track_touch_inputs(
             best_idx = j;
          }
       }
-      min_sq_dist[i]   = best;
-      old_index_lut[i] = (int8_t)best_idx;
+      if (state->touch_count > old_state->touch_count)
+         min_sq_dist[i] = best < 3e8f ? best : 3e8f;
+      old_index_lut[i] = best < 3e8f ? (int8_t)best_idx : -1;
    }
 
    /* If touch_count increased, find the outliers and assign -1 */
