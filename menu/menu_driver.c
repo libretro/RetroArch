@@ -4688,6 +4688,29 @@ void menu_fixed_diagram_draw(const menu_entry_t *entry, void *ctx, unsigned dims
       return;
    }
 #endif
+   if (entry->enum_idx == MENU_ENUM_LABEL_MENU_FRAME_RATE)
+   {
+      /* Identify the selected timing source even without a loaded core. */
+      if (settings->uints.menu_frame_rate == MENU_FRAME_RATE_CONTENT)
+      {
+         int dy;
+         menu_diagram_frame(ctx, dims, x - 5 * u, y - 3 * u, 11 * u, 7 * u, u, color, rect);
+         for (dy = -2; dy <= 2; dy += 2)
+         {
+            rect(ctx, dims, x - 7 * u, y + dy * u, u, u, color);
+            rect(ctx, dims, x + 7 * u, y + dy * u, u, u, color);
+         }
+         rect(ctx, dims, x - u, y - u, 2 * u, 3 * u, color);
+         rect(ctx, dims, x + u, y, u, u, color);
+      }
+      else
+      {
+         menu_diagram_frame(ctx, dims, x - 5 * u, y - 3 * u, 11 * u, 5 * u, u, color, rect);
+         rect(ctx, dims, x - u, y + 2 * u, 3 * u, u, color);
+         rect(ctx, dims, x - 3 * u, y + 3 * u, 7 * u, u, color);
+      }
+      return;
+   }
    if (entry->enum_idx == MENU_ENUM_LABEL_VIDEO_HARD_SYNC_FRAMES)
    {
       unsigned lead = MIN(settings->uints.video_hard_sync_frames, 3u);
