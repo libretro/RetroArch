@@ -129,6 +129,8 @@ static void *stub_record(const char *method, const char *url,
    strlcpy(stub_pending.headers, headers ? headers : "",
          sizeof(stub_pending.headers));
    stub_pending.body_len  = body_len;
+   stub_pending.streamed  = false;
+   stub_pending.rewound   = false;
    stub_pending.cb        = cb;
    stub_pending.user_data = user_data;
    stub_has_pending       = true;
@@ -160,6 +162,35 @@ void *task_push_http_transfer_with_content(const char *url,
 {
    (void)content; (void)content_type; (void)mute; (void)headers_accept_err;
    return stub_record(method, url, headers, content_len, cb, user_data);
+}
+
+/* Plays the socket: takes the body from the source a few bytes at a
+ * time, then restarts it as a replayed request would. */
+void *task_push_http_transfer_with_source(const char *url,
+      const char *method, net_http_source_t source,
+      net_http_source_rewind_t rewind, void *source_data, size_t len,
+      const char *content_type, bool mute, bool headers_accept_err,
+      const char *headers, retro_task_callback_t cb, void *user_data)
+{
+   stub_request_t *req;
+   size_t got = 0;
+   (void)content_type; (void)mute; (void)headers_accept_err;
+   req = (stub_request_t*)stub_record(method, url, headers, len,
+         cb, user_data);
+   if (!req)
+      return NULL;
+   while (got + 1 < sizeof(req->body))
+   {
+      size_t  ask = sizeof(req->body) - 1 - got;
+      int64_t n   = source(source_data, req->body + got, ask < 3 ? ask : 3);
+      if (n <= 0)
+         break;
+      got += (size_t)n;
+   }
+   req->body[got] = '\0';
+   req->streamed  = true;
+   req->rewound   = rewind && rewind(source_data);
+   return req;
 }
 
 void *task_push_http_post_transfer_with_headers(const char *url,

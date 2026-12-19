@@ -360,9 +360,6 @@ static size_t gdrive_json_escape_n(char *dest, size_t dest_size,
    return pos;
 }
 
-#define gdrive_json_escape(dest, dest_size, str) \
-   gdrive_json_escape_n(dest, dest_size, str, strlen(str))
-
 /* ========== JSON Parsing ========== */
 
 /*
@@ -583,14 +580,13 @@ static void gdrive_refresh_cb(retro_task_t *task, void *task_data,
 {
    gdrive_refresh_ctx_t *ctx  = (gdrive_refresh_ctx_t *)user_data;
    http_transfer_data_t *data = (http_transfer_data_t *)task_data;
-   char access_token[2048];
 
+   /* The token is written where it lives, and only when one is found */
    if (   data && data->status >= 200 && data->status < 300
        && gdrive_json_string(data->data, data->len,
-          "access_token", access_token, sizeof(access_token)))
+          "access_token", gdrive_st.access_token,
+          sizeof(gdrive_st.access_token)))
    {
-      strlcpy(gdrive_st.access_token, access_token,
-            sizeof(gdrive_st.access_token));
       RARCH_LOG(GDPFX "Token refreshed successfully\n");
       ctx->retry_fn(ctx->cb_st);
    }
@@ -604,12 +600,29 @@ static void gdrive_refresh_cb(retro_task_t *task, void *task_data,
    free(ctx);
 }
 
+/* The refresh-token grant, built once and kept out of its callers'
+ * frames. */
+static GDRIVE_NOINLINE bool gdrive_push_token_refresh(
+      retro_task_callback_t cb, void *user_data)
+{
+   char post_data[2304];
+   settings_t *settings = config_get_ptr();
+
+   snprintf(post_data, sizeof(post_data),
+         "client_id=%s&client_secret=%s"
+         "&refresh_token=%s&grant_type=refresh_token",
+         gdrive_client_id(), gdrive_client_secret(),
+         settings->arrays.google_drive_refresh_token);
+
+   return task_push_http_post_transfer_with_headers(
+         GDRIVE_TOKEN_URL, post_data, true, NULL, NULL,
+         cb, user_data) != NULL;
+}
+
 static void gdrive_refresh_then_retry(gdrive_op_fn_t retry_fn,
       gdrive_cb_state_t *cb_st)
 {
-   char post_data[4096];
    gdrive_refresh_ctx_t *ctx;
-   settings_t *settings = config_get_ptr();
 
    if (!(ctx = (gdrive_refresh_ctx_t *)calloc(1, sizeof(*ctx))))
    {
@@ -620,15 +633,7 @@ static void gdrive_refresh_then_retry(gdrive_op_fn_t retry_fn,
    ctx->retry_fn = retry_fn;
    ctx->cb_st    = cb_st;
 
-   snprintf(post_data, sizeof(post_data),
-         "client_id=%s&client_secret=%s"
-         "&refresh_token=%s&grant_type=refresh_token",
-         gdrive_client_id(), gdrive_client_secret(),
-         settings->arrays.google_drive_refresh_token);
-
-   if (!task_push_http_post_transfer_with_headers(
-         GDRIVE_TOKEN_URL, post_data, true, NULL, NULL,
-         gdrive_refresh_cb, ctx))
+   if (!gdrive_push_token_refresh(gdrive_refresh_cb, ctx))
    {
       RARCH_WARN(GDPFX "Could not request token refresh\n");
       gdrive_cb_state_finish(cb_st, false);
@@ -1190,7 +1195,6 @@ static void gdrive_poll_cb(retro_task_t *task, void *task_data,
    gdrive_oauth_ctx_t   *ctx  = (gdrive_oauth_ctx_t *)user_data;
    http_transfer_data_t *data = (http_transfer_data_t *)task_data;
    char error_str[256];
-   char access_token[2048];
    char refresh_token[2048];
    bool done                  = true;
 
@@ -1213,15 +1217,15 @@ static void gdrive_poll_cb(retro_task_t *task, void *task_data,
       else
          RARCH_WARN(GDPFX "OAuth error: %s\n", error_str);
    }
-   /* Success - extract tokens */
+   /* Success - extract tokens. The access token is written where it
+    * lives, and only once both are known to be there. */
    else if (gdrive_json_string(data->data, data->len,
-            "access_token", access_token, sizeof(access_token))
+            "refresh_token", refresh_token, sizeof(refresh_token))
        && gdrive_json_string(data->data, data->len,
-            "refresh_token", refresh_token, sizeof(refresh_token)))
+            "access_token", gdrive_st.access_token,
+            sizeof(gdrive_st.access_token)))
    {
       settings_t *settings = config_get_ptr();
-      strlcpy(gdrive_st.access_token, access_token,
-            sizeof(gdrive_st.access_token));
       strlcpy(settings->arrays.google_drive_refresh_token,
             refresh_token,
             sizeof(settings->arrays.google_drive_refresh_token));
@@ -1401,14 +1405,13 @@ static void gdrive_begin_refresh_cb(retro_task_t *task, void *task_data,
 {
    gdrive_begin_ctx_t   *ctx  = (gdrive_begin_ctx_t *)user_data;
    http_transfer_data_t *data = (http_transfer_data_t *)task_data;
-   char access_token[2048];
 
+   /* The token is written where it lives, and only when one is found */
    if (   data && data->status >= 200 && data->status < 300
        && gdrive_json_string(data->data, data->len,
-          "access_token", access_token, sizeof(access_token)))
+          "access_token", gdrive_st.access_token,
+          sizeof(gdrive_st.access_token)))
    {
-      strlcpy(gdrive_st.access_token, access_token,
-            sizeof(gdrive_st.access_token));
       RARCH_LOG(GDPFX "Access token obtained via refresh\n");
       gdrive_find_folder(ctx);
       return;
@@ -1429,7 +1432,6 @@ static bool gdrive_sync_begin(cloud_sync_complete_handler_t cb,
    if (*settings->arrays.google_drive_refresh_token)
    {
       /* Have a refresh token - use it to get an access token */
-      char post_data[4096];
       gdrive_begin_ctx_t *ctx =
          (gdrive_begin_ctx_t *)calloc(1, sizeof(*ctx));
       if (!ctx)
@@ -1437,15 +1439,7 @@ static bool gdrive_sync_begin(cloud_sync_complete_handler_t cb,
       ctx->cb        = cb;
       ctx->user_data = user_data;
 
-      snprintf(post_data, sizeof(post_data),
-            "client_id=%s&client_secret=%s"
-            "&refresh_token=%s&grant_type=refresh_token",
-            gdrive_client_id(), gdrive_client_secret(),
-            settings->arrays.google_drive_refresh_token);
-
-      if (!task_push_http_post_transfer_with_headers(
-            GDRIVE_TOKEN_URL, post_data, true, NULL, NULL,
-            gdrive_begin_refresh_cb, ctx))
+      if (!gdrive_push_token_refresh(gdrive_begin_refresh_cb, ctx))
       {
          RARCH_WARN(GDPFX "Could not request access token\n");
          free(ctx);
@@ -1629,7 +1623,7 @@ static bool gdrive_read(const char *path, const char *file,
 /* ========== Update ========== */
 
 static void gdrive_do_update(gdrive_cb_state_t *cb_st);
-static void gdrive_do_patch(gdrive_cb_state_t *cb_st);
+static GDRIVE_NOINLINE void gdrive_do_patch(gdrive_cb_state_t *cb_st);
 
 static void gdrive_upload_cb(retro_task_t *task, void *task_data,
       void *user_data, const char *err)
@@ -1662,11 +1656,23 @@ static void gdrive_upload_cb(retro_task_t *task, void *task_data,
    free(cb_st);
 }
 
-static void gdrive_do_patch(gdrive_cb_state_t *cb_st)
+/* The upload body, pulled from the open file by net_http as the socket
+ * takes it. */
+static int64_t gdrive_upload_source(void *userdata, void *buf, size_t len)
+{
+   return filestream_read((RFILE*)userdata, buf, (int64_t)len);
+}
+
+static bool gdrive_upload_rewind(void *userdata)
+{
+   return filestream_seek((RFILE*)userdata, 0, SEEK_SET) == 0;
+}
+
+static GDRIVE_NOINLINE void gdrive_do_patch(gdrive_cb_state_t *cb_st)
 {
    char url[2048];
    char *headers;
-   void *buf = NULL;
+   bool pushed;
    int64_t len;
 
    filestream_seek(cb_st->rfile, 0, SEEK_SET);
@@ -1683,17 +1689,6 @@ static void gdrive_do_patch(gdrive_cb_state_t *cb_st)
       return;
    }
 
-   if (len > 0)
-   {
-      if (!(buf = malloc((size_t)(len + 1))))
-      {
-         RARCH_WARN(GDPFX "Out of memory uploading %s\n", cb_st->path);
-         gdrive_cb_state_finish(cb_st, false);
-         return;
-      }
-      filestream_read(cb_st->rfile, buf, len);
-   }
-
    snprintf(url, sizeof(url),
          GDRIVE_UPLOAD_BASE "/files/%s?uploadType=media", cb_st->file_id);
 
@@ -1705,14 +1700,22 @@ static void gdrive_do_patch(gdrive_cb_state_t *cb_st)
 
    RARCH_DBG(GDPFX "PATCH upload %s (%lld bytes)\n",
          cb_st->path, (long long)len);
-   if (!task_push_http_transfer_with_content(url, "PATCH",
-         buf, (size_t)len, "application/octet-stream",
-         true, false, headers, gdrive_upload_cb, cb_st))
+   /* The file goes onto the wire from rfile, one send buffer at a
+    * time; it is never held whole in memory. */
+   if (len > 0)
+      pushed = task_push_http_transfer_with_source(url, "PATCH",
+            gdrive_upload_source, gdrive_upload_rewind, cb_st->rfile,
+            (size_t)len, "application/octet-stream",
+            true, false, headers, gdrive_upload_cb, cb_st) != NULL;
+   else
+      pushed = task_push_http_transfer_with_content(url, "PATCH",
+            NULL, 0, "application/octet-stream",
+            true, false, headers, gdrive_upload_cb, cb_st) != NULL;
+   if (!pushed)
    {
       RARCH_WARN(GDPFX "Could not upload %s\n", cb_st->path);
       gdrive_cb_state_finish(cb_st, false);
    }
-   free(buf);
    free(headers);
 }
 
@@ -1793,23 +1796,25 @@ static void gdrive_backup_copy_cb(retro_task_t *task, void *task_data,
    gdrive_do_patch(cb_st);
 }
 
-static void gdrive_backup_then_patch(gdrive_cb_state_t *cb_st)
+static GDRIVE_NOINLINE void gdrive_backup_then_patch(
+      gdrive_cb_state_t *cb_st)
 {
-   char url[2048];
+   char url[512];
    char json[PATH_MAX_LENGTH + 512];
-   char escaped_name[PATH_MAX_LENGTH];
-   char timestamp[32];
+   size_t pos;
    char *headers;
    struct tm tm_;
-   time_t cur_time = time(NULL);
+   time_t cur_time  = time(NULL);
+   const char *name = path_basename(cb_st->path);
 
    rtime_localtime(&cur_time, &tm_);
-   strftime(timestamp, sizeof(timestamp), "-%y%m%d-%H%M%S", &tm_);
-   gdrive_json_escape(escaped_name, sizeof(escaped_name),
-         path_basename(cb_st->path));
-   snprintf(json, sizeof(json),
-         "{\"name\":\"%s%s\",\"parents\":[\"%s\"]}",
-         escaped_name, timestamp, cb_st->parent_id);
+   pos  = strlcpy(json, "{\"name\":\"", sizeof(json));
+   pos += gdrive_json_escape_n(json + pos, PATH_MAX_LENGTH,
+         name, strlen(name));
+   pos += strftime(json + pos, sizeof(json) - pos,
+         "-%y%m%d-%H%M%S", &tm_);
+   snprintf(json + pos, sizeof(json) - pos,
+         "\",\"parents\":[\"%s\"]}", cb_st->parent_id);
    snprintf(url, sizeof(url),
          GDRIVE_API_BASE "/files/%s/copy", cb_st->file_id);
 
@@ -1820,6 +1825,33 @@ static void gdrive_backup_then_patch(gdrive_cb_state_t *cb_st)
          headers, gdrive_backup_copy_cb, cb_st))
    {
       RARCH_WARN(GDPFX "Could not back up %s\n", cb_st->path);
+      gdrive_cb_state_finish(cb_st, false);
+   }
+   free(headers);
+}
+
+/* The file doesn't exist: create its metadata first, then upload */
+static GDRIVE_NOINLINE void gdrive_create_file(gdrive_cb_state_t *cb_st)
+{
+   char json[PATH_MAX_LENGTH + 512];
+   size_t pos;
+   char *headers;
+   const char *name = path_basename(cb_st->path);
+
+   pos  = strlcpy(json, "{\"name\":\"", sizeof(json));
+   pos += gdrive_json_escape_n(json + pos, PATH_MAX_LENGTH,
+         name, strlen(name));
+   snprintf(json + pos, sizeof(json) - pos,
+         "\",\"parents\":[\"%s\"]}", cb_st->parent_id);
+
+   headers = gdrive_get_headers("Content-Type: application/json\r\n");
+
+   RARCH_DBG(GDPFX "Creating file %s\n", cb_st->path);
+   if (!task_push_http_post_transfer_with_headers(
+         GDRIVE_API_BASE "/files", json, true, NULL,
+         headers, gdrive_create_cb, cb_st))
+   {
+      RARCH_WARN(GDPFX "Could not create %s\n", cb_st->path);
       gdrive_cb_state_finish(cb_st, false);
    }
    free(headers);
@@ -1847,37 +1879,12 @@ static void gdrive_update_search_cb(retro_task_t *task, void *task_data,
    gdrive_extract_first_id(data->data, data->len,
          cb_st->file_id, sizeof(cb_st->file_id));
 
-   if (cb_st->file_id[0])
-   {
-      if (gdrive_wants_backup(cb_st->path))
-         gdrive_backup_then_patch(cb_st);
-      else
-         gdrive_do_patch(cb_st);
-   }
+   if (!cb_st->file_id[0])
+      gdrive_create_file(cb_st);
+   else if (gdrive_wants_backup(cb_st->path))
+      gdrive_backup_then_patch(cb_st);
    else
-   {
-      /* File doesn't exist - create metadata first, then upload */
-      char json[PATH_MAX_LENGTH + 512];
-      char escaped_name[PATH_MAX_LENGTH];
-      char *headers;
-      gdrive_json_escape(escaped_name, sizeof(escaped_name),
-            path_basename(cb_st->path));
-      snprintf(json, sizeof(json),
-            "{\"name\":\"%s\",\"parents\":[\"%s\"]}",
-            escaped_name, cb_st->parent_id);
-
-      headers = gdrive_get_headers("Content-Type: application/json\r\n");
-
-      RARCH_DBG(GDPFX "Creating file %s\n", cb_st->path);
-      if (!task_push_http_post_transfer_with_headers(
-            GDRIVE_API_BASE "/files", json, true, NULL,
-            headers, gdrive_create_cb, cb_st))
-      {
-         RARCH_WARN(GDPFX "Could not create %s\n", cb_st->path);
-         gdrive_cb_state_finish(cb_st, false);
-      }
-      free(headers);
-   }
+      gdrive_do_patch(cb_st);
 }
 
 static void gdrive_do_update_impl(gdrive_cb_state_t *cb_st)
@@ -1946,7 +1953,7 @@ static void gdrive_delete_search_cb(retro_task_t *task, void *task_data,
 {
    gdrive_cb_state_t    *cb_st = (gdrive_cb_state_t *)user_data;
    http_transfer_data_t *data  = (http_transfer_data_t *)task_data;
-   char url[2048];
+   char url[512];
    char *headers;
    settings_t *settings;
 
@@ -1973,12 +1980,12 @@ static void gdrive_delete_search_cb(retro_task_t *task, void *task_data,
    }
 
    settings = config_get_ptr();
-   headers  = gdrive_get_headers(NULL);
+   snprintf(url, sizeof(url),
+         GDRIVE_API_BASE "/files/%s", cb_st->file_id);
 
    if (settings->bools.cloud_sync_destructive)
    {
-      snprintf(url, sizeof(url),
-            GDRIVE_API_BASE "/files/%s", cb_st->file_id);
+      headers = gdrive_get_headers(NULL);
       RARCH_DBG(GDPFX "DELETE %s\n", cb_st->path);
       if (!task_push_http_transfer_with_headers(url, true, "DELETE",
             headers, gdrive_delete_action_cb, cb_st))
@@ -1990,27 +1997,21 @@ static void gdrive_delete_search_cb(retro_task_t *task, void *task_data,
    else
    {
       char json[1024];
-      char hdr_extra[512];
+      char hdr_extra[128];
       struct tm tm_;
-      time_t cur_time = time(NULL);
-      char timestamp[32];
+      time_t cur_time  = time(NULL);
+      const char *name = path_basename(cb_st->path);
       size_t json_len;
 
       rtime_localtime(&cur_time, &tm_);
-      strftime(timestamp, sizeof(timestamp), "-%y%m%d-%H%M%S", &tm_);
+      json_len  = strlcpy(json, "{\"name\":\"", sizeof(json));
+      json_len += gdrive_json_escape_n(json + json_len,
+            sizeof(json) - json_len - 32, name, strlen(name));
+      json_len += strftime(json + json_len, sizeof(json) - json_len,
+            "-%y%m%d-%H%M%S", &tm_);
+      json_len += strlcpy(json + json_len, "\"}",
+            sizeof(json) - json_len);
 
-      {
-         char escaped_name[PATH_MAX_LENGTH];
-         gdrive_json_escape(escaped_name, sizeof(escaped_name),
-               path_basename(cb_st->path));
-         json_len = snprintf(json, sizeof(json),
-               "{\"name\":\"%s%s\"}", escaped_name, timestamp);
-      }
-
-      snprintf(url, sizeof(url),
-            GDRIVE_API_BASE "/files/%s", cb_st->file_id);
-
-      free(headers);
       snprintf(hdr_extra, sizeof(hdr_extra),
             "Content-Type: application/json\r\n"
             "Content-Length: %u\r\n", (unsigned)json_len);

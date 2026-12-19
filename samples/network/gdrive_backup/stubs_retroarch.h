@@ -16,6 +16,8 @@ typedef struct
    char body[1024];
    bool overlapped;
    bool completed;
+   bool streamed;   /* body pulled from a source rather than handed over */
+   bool rewound;    /* the source restarted after being read to its end */
    retro_task_callback_t cb;
    void *user_data;
 } stub_request_t;

@@ -203,6 +203,15 @@ static void test_copy_then_patch(const char *tmp)
             "the copy must be named a.srm-<yymmdd-hhmmss> in the same folder, got %s",
             run.req[copy].body);
    }
+   if (patch >= 0)
+   {
+      CHECK(run.req[patch].streamed && run.req[patch].rewound,
+            "the upload body must be pulled from the open file and restart");
+      CHECK(run.req[patch].body_len == 8
+            && !strcmp(run.req[patch].body, "SAVEDATA"),
+            "the upload must carry the whole file, got %u bytes \"%s\"",
+            (unsigned)run.req[patch].body_len, run.req[patch].body);
+   }
    CHECK(run.calls == 1 && run.success, "non-destructive upload must succeed once");
 }
 
@@ -228,6 +237,23 @@ static void test_token_refresh(const char *tmp)
    CHECK(count(&run, REQ_COPY) == 2 && count(&run, REQ_PATCH) == 2,
          "copy and PATCH must each be retried once after the refresh");
    CHECK(run.calls == 1 && run.success, "one 401 each must still succeed, once");
+   {
+      int first = find(&run, REQ_PATCH, 0);
+      int again = first >= 0 ? find(&run, REQ_PATCH, (unsigned)first + 1) : -1;
+      CHECK(again >= 0, "the PATCH must be sent a second time");
+      if (again >= 0)
+      {
+         CHECK(!strcmp(run.req[again].body, "SAVEDATA"),
+               "the retried PATCH must carry the whole file again, got \"%s\"",
+               run.req[again].body);
+         CHECK(strstr(run.req[again].headers, "Bearer token-2\r\n") != NULL,
+               "the retried PATCH must carry the refreshed token, got %s",
+               run.req[again].headers);
+      }
+   }
+   CHECK(!strcmp(gdrive_st.access_token, "token-2"),
+         "the refreshed token must be the one held, got %s",
+         gdrive_st.access_token);
 }
 
 static void test_no_backup_wanted(const char *tmp)
