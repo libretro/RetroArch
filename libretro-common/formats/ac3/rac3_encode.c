@@ -449,18 +449,25 @@ static void rac3_prepare_mask(rac3_encoder_t *e, unsigned ch, unsigned end)
    int sgain = rac3_slowgain[ENC_SGAINCOD], dbknee = rac3_dbpbtab[ENC_DBPBCOD];
    int fgain = rac3_fastgain[ENC_FGAINCOD];
    int fastleak = 0, slowleak = 0, lowcomp = 0;
-   unsigned bin, j = 0, kk = 0, bndend, begin, lastbin;
+   unsigned bin, j = 0, bndend, begin, lastbin;
 
-   do
+   /* The first 28 bands have one bin each, including all LFE bins. */
+   if (end == ENC_LFE_BINS)
+      for (; j < ENC_LFE_BINS; j++)
+         bndpsd[j] = rac3_bin_psd(exps[j]);
+   else
+      for (; j < 28; j++)
+         bndpsd[j] = rac3_bin_psd(exps[j]);
+   for (bndend = j; j < end; bndend++)
    {
-      lastbin = rac3_bndtab[kk] + rac3_bndsz[kk];
+      int psd;
+      lastbin = j + rac3_bndsz[bndend];
       if (lastbin > end) lastbin = end;
-      bndpsd[kk] = rac3_bin_psd(exps[j++]);
+      psd = rac3_bin_psd(exps[j++]);
       while (j < lastbin)
-         bndpsd[kk] = enc_logadd(bndpsd[kk], rac3_bin_psd(exps[j++]));
-      kk++;
-   } while (end > lastbin);
-   bndend  = rac3_masktab[end - 1] + 1;
+         psd = enc_logadd(psd, rac3_bin_psd(exps[j++]));
+      bndpsd[bndend] = psd;
+   }
    {
       lowcomp = enc_calc_lowcomp(lowcomp, bndpsd[0], bndpsd[1], 0);
       excite[0] = bndpsd[0] - fgain - lowcomp;
