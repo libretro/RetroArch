@@ -288,56 +288,73 @@ struct string_list *play_feature_delivery_available_cores(void)
    struct android_app *app       = (struct android_app*)g_android;
    struct string_list *core_list = string_list_new();
    union string_list_elem_attr attr;
-   jobjectArray available_cores;
+   jobjectArray available_cores  = NULL;
    jsize num_cores;
-   size_t i;
+   jsize i;
 
    attr.i = 0;
 
-   if (!env ||
-       !app ||
-       !app->getAvailableCores ||
-       !core_list)
+   if (!env || !app || !app->getAvailableCores || !core_list)
       goto error;
 
-   /* Get list of available cores */
    CALL_OBJ_METHOD(env, available_cores, app->activity->clazz,
          app->getAvailableCores);
+   if (!available_cores)
+      goto error;
+
    num_cores = (*env)->GetArrayLength(env, available_cores);
+   if ((size_t)num_cores > core_list->cap &&
+       !string_list_capacity(core_list, num_cores))
+      goto error;
 
    for (i = 0; i < num_cores; i++)
    {
-      /* Extract element of available cores array */
-      jstring core_name_jni = (jstring)
-            ((*env)->GetObjectArrayElement(env, available_cores, i));
-      const char *core_name = NULL;
+      static const char suffix[] = "_libretro_android.so";
+      jstring name = (jstring)(*env)->GetObjectArrayElement(
+            env, available_cores, i);
+      const char *core_name;
+      size_t len;
+      char *core_file;
 
-      /* Convert Java-style string to a proper char array */
-      core_name = (*env)->GetStringUTFChars(env, core_name_jni, NULL);
-
-      if (core_name && *core_name)
+      if (!name)
       {
-         char core_file[256];
-         /* Generate core file name */
-         size_t _len = strlcpy(core_file, core_name, sizeof(core_file));
-         strlcpy_lit(core_file       + _len,
-               "_libretro_android.so",
-               sizeof(core_file) - _len);
-         /* Add entry to list */
-         if (*core_file)
-            string_list_append(core_list, core_file, attr);
+         JNI_EXCEPTION(env);
+         goto error;
       }
 
-      /* Must always 'release' the converted string */
-      (*env)->ReleaseStringUTFChars(env, core_name_jni, core_name);
+      core_name = (*env)->GetStringUTFChars(env, name, NULL);
+      if (!core_name)
+      {
+         (*env)->DeleteLocalRef(env, name);
+         JNI_EXCEPTION(env);
+         goto error;
+      }
+
+      /* Only the list owns bytes beyond ReleaseStringUTFChars. */
+      len       = strlen(core_name);
+      core_file = len && len <= SIZE_MAX - sizeof(suffix)
+            ? string_list_append_alloc(core_list, len + sizeof(suffix) - 1, attr)
+            : NULL;
+      if (core_file)
+      {
+         memcpy(core_file, core_name, len);
+         memcpy(core_file + len, suffix, sizeof(suffix));
+      }
+      (*env)->ReleaseStringUTFChars(env, name, core_name);
+      (*env)->DeleteLocalRef(env, name);
+      if (len && !core_file)
+         goto error;
    }
 
-   if (core_list->size < 1)
+   if (!core_list->size)
       goto error;
 
+   (*env)->DeleteLocalRef(env, available_cores);
    return core_list;
 
 error:
+   if (available_cores)
+      (*env)->DeleteLocalRef(env, available_cores);
    if (core_list)
       string_list_free(core_list);
 
