@@ -2092,26 +2092,9 @@ static VIDEO_NOINLINE const setting_actions_t *setting_default_actions(
    return settings_actions_intern(&actions);
 }
 
-/**
- * setting_float_setting:
- * @name               : name of setting.
- * @short_description  : Short description of setting.
- * @target             : Target of float setting.
- * @default_value      : Default value (in float).
- * @rounding           : Rounding (for float-to-string representation).
- * @group              : Group that the setting belongs to.
- * @subgroup           : Subgroup that the setting belongs to.
- * @change_handler     : Function callback for change handler function pointer.
- * @read_handler       : Function callback for read handler function pointer.
- *
- * Initializes a setting of type ST_FLOAT.
- *
- * Returns: setting of type ST_FLOAT.
- **/
-static rarch_setting_t setting_float_setting(const char* name,
-      const char* short_description, float* target, float default_value,
-      const char *rounding, const char *group, const char *subgroup,
-      const char *parent_group,
+static void setting_init_float(rarch_setting_t *row, const char *name,
+      const char *short_description, float *target, float default_value,
+      const char *rounding,
       change_handler_t change_handler, change_handler_t read_handler,
       bool dont_use_enum_idx)
 {
@@ -2124,45 +2107,29 @@ static rarch_setting_t setting_float_setting(const char* name,
       general_write_handler, general_read_handler,
       setting_get_string_representation_st_float
    };
-   rarch_setting_t result = {0};
 
-   result.type                      = ST_FLOAT;
-   result.size                      = sizeof(float);
+   memset(row, 0, sizeof(*row));
 
-   result.name                      = name;
-   result.short_description         = short_description;
+   row->type                            = ST_FLOAT;
+   row->size                            = sizeof(float);
 
-   result.aux.rounding_fraction         = rounding;
+   row->name                            = name;
+   row->short_description               = short_description;
 
-   result.value.target.fraction     = target;
-   result.default_value.fraction    = default_value;
+   row->aux.rounding_fraction           = rounding;
+
+   row->value.target.fraction           = target;
+   row->default_value.fraction          = default_value;
 
    if (dont_use_enum_idx)
-      result.flags |= SD_FLAG_DONT_USE_ENUM_IDX_REPRESENTATION;
+      row->flags = SD_FLAG_DONT_USE_ENUM_IDX_REPRESENTATION;
 
-   result.actions = setting_default_actions(&defaults, change_handler, read_handler);
-   return result;
+   row->actions = setting_default_actions(&defaults, change_handler, read_handler);
 }
 
-/**
- * setting_uint_setting:
- * @name               : name of setting.
- * @short_description  : Short description of setting.
- * @target             : Target of unsigned integer setting.
- * @default_value      : Default value (in unsigned integer format).
- * @group              : Group that the setting belongs to.
- * @subgroup           : Subgroup that the setting belongs to.
- * @change_handler     : Function callback for change handler function pointer.
- * @read_handler       : Function callback for read handler function pointer.
- *
- * Initializes a setting of type ST_UINT.
- *
- * Returns: setting of type ST_UINT.
- **/
-static rarch_setting_t setting_uint_setting(const char* name,
-      const char* short_description, unsigned int* target,
+static void setting_init_uint(rarch_setting_t *row, const char *name,
+      const char *short_description, unsigned int *target,
       unsigned int default_value,
-      const char *group, const char *subgroup, const char *parent_group,
       change_handler_t change_handler, change_handler_t read_handler,
       bool dont_use_enum_idx)
 {
@@ -2175,22 +2142,22 @@ static rarch_setting_t setting_uint_setting(const char* name,
       general_write_handler, general_read_handler,
       setting_get_string_representation_uint
    };
-   rarch_setting_t result = {0};
 
-   result.type                      = ST_UINT;
-   result.size                      = sizeof(unsigned int);
+   memset(row, 0, sizeof(*row));
 
-   result.name                      = name;
-   result.short_description         = short_description;
+   row->type                            = ST_UINT;
+   row->size                            = sizeof(unsigned int);
 
-   result.value.target.unsigned_integer   = target;
-   result.default_value.unsigned_integer  = default_value;
+   row->name                            = name;
+   row->short_description               = short_description;
+
+   row->value.target.unsigned_integer   = target;
+   row->default_value.unsigned_integer  = default_value;
 
    if (dont_use_enum_idx)
-      result.flags |= SD_FLAG_DONT_USE_ENUM_IDX_REPRESENTATION;
+      row->flags = SD_FLAG_DONT_USE_ENUM_IDX_REPRESENTATION;
 
-   result.actions = setting_default_actions(&defaults, change_handler, read_handler);
-   return result;
+   row->actions = setting_default_actions(&defaults, change_handler, read_handler);
 }
 
 static int setting_int_action_left_default(
@@ -2344,27 +2311,8 @@ static rarch_setting_t setting_string_setting_options(enum setting_type type,
   return result;
 }
 
-/**
- * setting_bool_setting:
- * @name               : name of setting.
- * @short_description  : Short description of setting.
- * @target             : Target of bool setting.
- * @default_value      : Default value (in bool format).
- * @off                : String value for "Off" label.
- * @on                 : String value for "On"  label.
- * @group              : Group that the setting belongs to.
- * @subgroup           : Subgroup that the setting belongs to.
- * @change_handler     : Function callback for change handler function pointer.
- * @read_handler       : Function callback for read handler function pointer.
- *
- * Initializes a setting of type ST_BOOL.
- *
- * Returns: setting of type ST_BOOL.
- **/
-static rarch_setting_t setting_bool_setting(const char* name,
-      const char* short_description, bool* target, bool default_value,
-      const char *off, const char *on,
-      const char *group, const char *subgroup, const char *parent_group,
+static void setting_init_bool(rarch_setting_t *row, const char *name,
+      const char *short_description, bool *target, bool default_value,
       change_handler_t change_handler, change_handler_t read_handler,
       bool dont_use_enum_idx)
 {
@@ -2377,43 +2325,27 @@ static rarch_setting_t setting_bool_setting(const char* name,
       general_write_handler, general_read_handler,
       setting_get_string_representation_st_bool
    };
-   rarch_setting_t result = {0};
 
-   result.type                      = ST_BOOL;
-   result.size                      = sizeof(bool);
+   memset(row, 0, sizeof(*row));
 
-   result.name                      = name;
-   result.short_description         = short_description;
+   row->type                            = ST_BOOL;
+   row->size                            = sizeof(bool);
 
-   result.value.target.boolean      = target;
-   result.default_value.boolean     = default_value;
+   row->name                            = name;
+   row->short_description               = short_description;
+
+   row->value.target.boolean            = target;
+   row->default_value.boolean           = default_value;
 
    if (dont_use_enum_idx)
-      result.flags |= SD_FLAG_DONT_USE_ENUM_IDX_REPRESENTATION;
+      row->flags = SD_FLAG_DONT_USE_ENUM_IDX_REPRESENTATION;
 
-   result.actions = setting_default_actions(&defaults, change_handler, read_handler);
-   return result;
+   row->actions = setting_default_actions(&defaults, change_handler, read_handler);
 }
 
-/**
- * setting_int_setting:
- * @name               : name of setting.
- * @short_description  : Short description of setting.
- * @target             : Target of signed integer setting.
- * @default_value      : Default value (in signed integer format).
- * @group              : Group that the setting belongs to.
- * @subgroup           : Subgroup that the setting belongs to.
- * @change_handler     : Function callback for change handler function pointer.
- * @read_handler       : Function callback for read handler function pointer.
- *
- * Initializes a setting of type ST_INT.
- *
- * Returns: setting of type ST_INT.
- **/
-static rarch_setting_t setting_int_setting(const char* name,
-      const char* short_description, int* target,
+static void setting_init_int(rarch_setting_t *row, const char *name,
+      const char *short_description, int *target,
       int default_value,
-      const char *group, const char *subgroup, const char *parent_group,
       change_handler_t change_handler, change_handler_t read_handler,
       bool dont_use_enum_idx)
 {
@@ -2426,22 +2358,22 @@ static rarch_setting_t setting_int_setting(const char* name,
       general_write_handler, general_read_handler,
       setting_get_string_representation_int
    };
-   rarch_setting_t result = {0};
 
-   result.type                      = ST_INT;
-   result.size                      = sizeof(int);
+   memset(row, 0, sizeof(*row));
 
-   result.name                      = name;
-   result.short_description         = short_description;
+   row->type                            = ST_INT;
+   row->size                            = sizeof(int);
 
-   result.value.target.integer      = target;
-   result.default_value.integer     = default_value;
+   row->name                            = name;
+   row->short_description               = short_description;
+
+   row->value.target.integer            = target;
+   row->default_value.integer           = default_value;
 
    if (dont_use_enum_idx)
-      result.flags |= SD_FLAG_DONT_USE_ENUM_IDX_REPRESENTATION;
+      row->flags = SD_FLAG_DONT_USE_ENUM_IDX_REPRESENTATION;
 
-   result.actions = setting_default_actions(&defaults, change_handler, read_handler);
-   return result;
+   row->actions = setting_default_actions(&defaults, change_handler, read_handler);
 }
 
 struct setting_labels
@@ -2545,12 +2477,9 @@ static void config_bool_alt(
       return;
 
    labels = setting_copy_labels(name, SHORT);
-   (*list)[list_info->index++] = setting_bool_setting(
+   setting_init_bool(&(*list)[list_info->index++],
          labels.name, labels.description,
          target, default_value,
-         msg_hash_to_str(off_enum_idx),
-         msg_hash_to_str(on_enum_idx),
-         group_info->name, subgroup_info->name, parent_group,
          change_handler, read_handler, true);
    if (flags != SD_FLAG_NONE)
       SETTINGS_DATA_LIST_CURRENT_ADD_FLAGS(list, list_info, flags);
@@ -2579,13 +2508,10 @@ static void config_bool(
    if (!SETTINGS_LIST_APPEND(list, list_info))
       return;
 
-   (*list)[list_info->index++] = setting_bool_setting(
+   setting_init_bool(&(*list)[list_info->index++],
          msg_hash_to_str(name_enum_idx),
          msg_hash_to_str(SHORT_enum_idx),
          target, default_value,
-         msg_hash_to_str(off_enum_idx),
-         msg_hash_to_str(on_enum_idx),
-         group_info->name, subgroup_info->name, parent_group,
          change_handler, read_handler, false);
    (*list)[list_info->index - 1].ui_type   = ST_UI_TYPE_CHECKBOX;
    if (flags != SD_FLAG_NONE)
@@ -2612,11 +2538,10 @@ static void config_int(
    if (!SETTINGS_LIST_APPEND(list, list_info))
       return;
 
-   (*list)[list_info->index++] = setting_int_setting(
+   setting_init_int(&(*list)[list_info->index++],
          msg_hash_to_str(name_enum_idx),
          msg_hash_to_str(SHORT_enum_idx),
          target, default_value,
-         group_info->name, subgroup_info->name, parent_group,
          change_handler, read_handler,
          false);
 
@@ -2641,10 +2566,9 @@ static void config_int_alt(
       return;
 
    labels = setting_copy_labels(name, SHORT);
-   (*list)[list_info->index++] = setting_int_setting(
+   setting_init_int(&(*list)[list_info->index++],
          labels.name, labels.description,
          target, default_value,
-         group_info->name, subgroup_info->name, parent_group,
          change_handler, read_handler,
          true);
    SETTINGS_DATA_LIST_CURRENT_ADD_FREE_FLAGS(list, list_info, labels.flags);
@@ -2724,10 +2648,9 @@ static void config_uint_alt(
 
    labels = player ? player_setting_label(player, name, SHORT)
             : setting_copy_labels(name, SHORT);
-   (*list)[list_info->index++] = setting_uint_setting(
+   setting_init_uint(&(*list)[list_info->index++],
          labels.name, labels.description,
          target, default_value,
-         group_info->name, subgroup_info->name, parent_group,
          change_handler, read_handler,
          true);
    (*list)[list_info->index - 1].ui_type   = ST_UI_TYPE_UINT_SPINBOX;
@@ -2751,11 +2674,10 @@ static void config_uint(
    if (!SETTINGS_LIST_APPEND(list, list_info))
       return;
 
-   (*list)[list_info->index++] = setting_uint_setting(
+   setting_init_uint(&(*list)[list_info->index++],
          msg_hash_to_str(name_enum_idx),
          msg_hash_to_str(SHORT_enum_idx),
          target, default_value,
-         group_info->name, subgroup_info->name, parent_group,
          change_handler, read_handler,
          false);
    (*list)[list_info->index - 1].ui_type   = ST_UI_TYPE_UINT_SPINBOX;
@@ -2781,11 +2703,10 @@ static void config_float(
    if (!SETTINGS_LIST_APPEND(list, list_info))
       return;
 
-   (*list)[list_info->index++] = setting_float_setting(
+   setting_init_float(&(*list)[list_info->index++],
          msg_hash_to_str(name_enum_idx),
          msg_hash_to_str(SHORT_enum_idx),
          target, default_value, rounding,
-         group_info->name, subgroup_info->name, parent_group,
          change_handler, read_handler, false);
    (*list)[list_info->index - 1].ui_type   = ST_UI_TYPE_FLOAT_SPINBOX;
 
