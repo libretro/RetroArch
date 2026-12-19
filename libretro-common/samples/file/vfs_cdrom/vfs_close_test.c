@@ -173,6 +173,17 @@ int main(void)
       write_calls = 0;
       CHECK(!filestream_write_file("close_write.bin", "replacement", 11));
       CHECK(write_calls == 2);
+      write_calls = 0;
+      file = filestream_open("close_write.bin", RETRO_VFS_FILE_ACCESS_WRITE, 0);
+      CHECK(file != NULL);
+      if (file)
+      {
+         CHECK(filestream_printf(file, "%s", "replacement") == -1);
+         CHECK(write_calls == 2);
+         if (write_fault == 2)
+            CHECK(filestream_error(file));
+         CHECK(filestream_close(file) == 0);
+      }
    }
    CHECK(!filestream_write_file("close_result.bin", "bad", -1));
    CHECK(!filestream_write_file_atomic("close_result.bin", NULL, 3));

@@ -1833,19 +1833,38 @@ int filestream_rename(const char *old_path, const char *new_path)
    return retro_vfs_file_rename_impl(old_path, new_path);
 }
 
-static INLINE bool filestream_write_all(RFILE *dst, const uint8_t *p, int64_t n)
+static INLINE int64_t filestream_backend_write(
+      struct retro_vfs_file_handle *handle, const void *data, int64_t len)
+{
+   if (filestream_write_cb)
+      return filestream_write_cb(handle, data, len);
+   return retro_vfs_file_write_impl(
+         (libretro_vfs_implementation_file*)handle, data, len);
+}
+
+/* For fresh write-only handles or the remainder of an existing write.
+ * Only a caller retaining the stream needs its error flag updated. */
+static INLINE bool filestream_write_all(struct retro_vfs_file_handle *dst,
+      const uint8_t *p, int64_t n, bool *err_flag)
 {
    for (;;)
    {
-      int64_t written = filestream_write(dst, p, n);
+      int64_t written = filestream_backend_write(dst, p, n);
       if (written == n)
          return true;
       if (written <= 0 || written > n)
+      {
+         if (err_flag && written == VFS_ERROR_RETURN_VALUE)
+            *err_flag = true;
          return false;
+      }
       p += written;
       n -= written;
    }
 }
+
+static INLINE int64_t filestream_forward_view(
+      struct retro_vfs_file_handle *handle, int64_t want, const uint8_t **ptr);
 
 /* When the VFS copy operation is unavailable, lend source spans to
  * the destination until a regular read is needed. */
@@ -1857,8 +1876,8 @@ static int filestream_copy_loop(const char *src, const char *dst)
    size_t  buf_len = 256 * 1024;
    int64_t n;
    int     ret     = -1;
-   RFILE  *fp_src  = NULL;
-   RFILE  *fp_dst  = NULL;
+   struct retro_vfs_file_handle *fp_src = NULL;
+   struct retro_vfs_file_handle *fp_dst = NULL;
    const uint8_t *span = NULL;
 
    /* Reuse the bulk buffer for long paths. Most destinations fit
@@ -1877,20 +1896,20 @@ static int filestream_copy_loop(const char *src, const char *dst)
    if (!path_is_directory(scratch))
       path_mkdir(scratch);
 
-   fp_src = filestream_open(src, RETRO_VFS_FILE_ACCESS_READ,
+   fp_src = filestream_backend_open(src, RETRO_VFS_FILE_ACCESS_READ,
          RETRO_VFS_FILE_ACCESS_HINT_SEQUENTIAL_BULK);
    if (!fp_src)
       goto end;
-   fp_dst = filestream_open(dst, RETRO_VFS_FILE_ACCESS_WRITE,
+   fp_dst = filestream_backend_open(dst, RETRO_VFS_FILE_ACCESS_WRITE,
          RETRO_VFS_FILE_ACCESS_HINT_SEQUENTIAL_BULK);
    if (!fp_dst)
       goto end;
 
    /* Only touch fp_dst until it has consumed the entire span. */
-   while ((n = filestream_view(fp_src, buf_len, &span)) > 0)
+   while ((n = filestream_forward_view(fp_src, buf_len, &span)) > 0)
    {
       if (!span || n > (int64_t)buf_len
-            || !filestream_write_all(fp_dst, span, n))
+            || !filestream_write_all(fp_dst, span, n, NULL))
          goto end;
       span = NULL;
    }
@@ -1902,24 +1921,25 @@ static int filestream_copy_loop(const char *src, const char *dst)
          buf_len = sizeof(stack_buf);
       else
          scratch = buf;
-      while ((n = filestream_read(fp_src, scratch, buf_len)) > 0)
+      while ((n = filestream_backend_read(fp_src, scratch, buf_len)) > 0)
          if (n > (int64_t)buf_len
-               || !filestream_write_all(fp_dst, (const uint8_t*)scratch, n))
+               || !filestream_write_all(fp_dst, (const uint8_t*)scratch, n, NULL))
             goto end;
    }
    ret = (n < 0) ? -1 : 0;
 
 end:
-   if (fp_src)
-      filestream_close(fp_src);
+   if (fp_src && filestream_backend_close(fp_src) != 0)
+      ret = -1;
    if (fp_dst)
    {
-      if (filestream_close(fp_dst) != 0)
+      if (filestream_backend_close(fp_dst) != 0)
          ret = -1;
       if (ret != 0)
          filestream_delete(dst);
    }
-   free(buf);
+   if (buf)
+      free(buf);
    return ret;
 }
 
@@ -1998,12 +2018,12 @@ static INLINE int64_t filestream_backend_view(
 static int64_t filestream_mapped_view(RFILE *stream, int64_t len,
       const uint8_t **ptr);
 
-/* Comparison handles only move forward and never buffer lookahead.
+/* Copy and comparison inputs move forward without lookahead.
  * Adapt a frontend mapping to the regular cursor logic on demand. */
 #if defined(__GNUC__)
 __attribute__((noinline))
 #endif
-static int64_t filestream_compare_mapped(struct retro_vfs_file_handle *handle,
+static int64_t filestream_forward_mapped(struct retro_vfs_file_handle *handle,
       int64_t want, const uint8_t **ptr)
 {
    RFILE cursor;
@@ -2012,14 +2032,14 @@ static int64_t filestream_compare_mapped(struct retro_vfs_file_handle *handle,
    return filestream_mapped_view(&cursor, want, ptr);
 }
 
-static INLINE int64_t filestream_compare_view(
+static INLINE int64_t filestream_forward_view(
       struct retro_vfs_file_handle *handle,
       int64_t want, const uint8_t **ptr)
 {
    bool frontend = filestream_read_cb != NULL;
    int64_t got = filestream_backend_view(handle, want, ptr);
    if (got < 0 && frontend && filestream_mapped_ptr_cb)
-      return filestream_compare_mapped(handle, want, ptr);
+      return filestream_forward_mapped(handle, want, ptr);
    return got;
 }
 
@@ -2032,7 +2052,7 @@ static INLINE int64_t filestream_compare_span(
       want = (int64_t)SIZE_MAX;
    /* The previous span points at this side's scratch once lending
     * stops. Keep reading that handle without probing again. */
-   got = *ptr == buf ? -1 : filestream_compare_view(file, want, ptr);
+   got = *ptr == buf ? -1 : filestream_forward_view(file, want, ptr);
    if (got < 0)
    {
       if (want > FILESTREAM_MATCHES_BUF_WINDOW)
@@ -2120,7 +2140,7 @@ static int64_t filestream_compare_loan(
    if ((uint64_t)want > SIZE_MAX)
       want = (int64_t)SIZE_MAX;
    *ptr = NULL;
-   got = filestream_compare_view(file, want, ptr);
+   got = filestream_forward_view(file, want, ptr);
    return got > want || (got > 0 && !*ptr) ? 0 : got;
 }
 
@@ -2445,11 +2465,7 @@ int64_t filestream_write(RFILE *stream, const void *s, int64_t len)
    if (!stream || !filestream_prepare_write(stream))
       return -1;
 
-   if (filestream_write_cb)
-      output = filestream_write_cb(stream->hfile, s, len);
-   else
-      output = retro_vfs_file_write_impl(
-            (libretro_vfs_implementation_file*)stream->hfile, s, len);
+   output = filestream_backend_write(stream->hfile, s, len);
 
    if (output == VFS_ERROR_RETURN_VALUE)
       stream->err_flag = true;
@@ -2659,8 +2675,9 @@ static int filestream_printf_retry(RFILE *stream, int len, int64_t written)
 {
    if (written <= 0 || written > len)
       return -1;
-   return filestream_write_all(stream,
-         (const uint8_t*)stream->pbuf + written, len - written) ? len : -1;
+   return filestream_write_all(stream->hfile,
+         (const uint8_t*)stream->pbuf + written, len - written,
+         &stream->err_flag) ? len : -1;
 }
 
 int filestream_vprintf(RFILE *stream, const char* format, va_list args)
@@ -2998,7 +3015,8 @@ discard:
 static INLINE bool filestream_write_and_close(RFILE *file,
       const void *data, int64_t size)
 {
-   bool ok = !size || filestream_write_all(file, (const uint8_t*)data, size);
+   bool ok = !size || filestream_write_all(file->hfile,
+         (const uint8_t*)data, size, NULL);
    return filestream_deinit(file) == 0 && ok;
 }
 

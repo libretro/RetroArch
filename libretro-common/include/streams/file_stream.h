@@ -513,7 +513,7 @@ int filestream_rename(const char *old_path, const char *new_path);
  *
  * It runs the copy of \c filestream_copy_begin to the end, so it uses
  * the platform's copy primitive where there is one, and falls back to
- * \c filestream_open/read/write where that copy cannot start. Code
+ * VFS reads, loans and writes where that copy cannot start. Code
  * that must not block should use \c filestream_copy_begin itself.
  *
  * @param src_path Path to the file to copy.

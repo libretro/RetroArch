@@ -532,9 +532,15 @@ static void test_compare_cleanup(void)
          && cmp_opens == 2 && cmp_closes == 1, "missing destination closes source");
    for (cmp_fail_close = 1; cmp_fail_close <= 2; cmp_fail_close++)
    {
+      const char *copy = "vfs_view_close_copy.bin";
       cmp_opens = cmp_closes = 0;
       CHECK(filestream_cmp(FIXTURE, FIXTURE) == -1
             && cmp_opens == 2 && cmp_closes == 2, "either close failure prevents equality");
+      cmp_opens = cmp_closes = 0;
+      CHECK(filestream_copy(FIXTURE, copy) == -1
+            && cmp_opens == 2 && cmp_closes == 2,
+            "fallback copy closes both handles and reports either failure");
+      CHECK(!filestream_exists(copy), "failed copy removes its output");
    }
    install_shim_vfs(false);
 }
