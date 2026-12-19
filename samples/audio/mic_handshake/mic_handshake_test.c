@@ -1102,20 +1102,26 @@ static void sinc_mono_case(void)
    for (q = RESAMPLER_QUALITY_LOWEST; q <= RESAMPLER_QUALITY_NORMAL; q++)
    {
       enum resampler_quality quality = (enum resampler_quality)q;
+      bad += sinc_float_compare(0.125, quality, mask);
       bad += sinc_float_compare(0.5, quality, mask);
       bad += sinc_float_compare(48000.0 / 44100, quality, mask);
       bad += sinc_float_compare(3.75, quality, mask);
    }
-   /* Exercise both wide kernels on AVX-512 hosts, including the
-    * eight-tap tail of the 72-tap filter at a ratio of 0.9. */
-   for (q = 0; q < 2; q++)
+   /* Exercise each available tier, including the eight-tap tails of
+    * the 72- and 296-tap filters and planar history across short reads. */
+   for (q = 0; q < 3; q++)
    {
-      unsigned feature = q ? RESAMPLER_SIMD_AVX512 : RESAMPLER_SIMD_AVX;
+      static const unsigned features[] = {
+         RESAMPLER_SIMD_SSE, RESAMPLER_SIMD_AVX, RESAMPLER_SIMD_AVX512
+      };
+      unsigned feature = features[q];
       if (mask & feature)
       {
          bad += sinc_float_compare(0.5, RESAMPLER_QUALITY_HIGHER, feature);
          bad += sinc_float_compare(0.9, RESAMPLER_QUALITY_HIGHER, feature);
          bad += sinc_float_compare(3.75, RESAMPLER_QUALITY_HIGHER, feature);
+         bad += sinc_float_compare(0.875, RESAMPLER_QUALITY_HIGHEST, feature);
+         bad += sinc_float_compare(3.75, RESAMPLER_QUALITY_HIGHEST, feature);
       }
    }
    for (q = 0; q <= SINC_INT16_QUALITY_HIGHEST; q++)

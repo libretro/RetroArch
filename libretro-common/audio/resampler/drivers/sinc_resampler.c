@@ -1790,6 +1790,21 @@ static bool sinc_il_layout(float *table, unsigned rows, unsigned taps,
    float *rev;
    if (!width)
       return true;
+   /* Mono capture and four-wide stereo need only the reversal. */
+   if (width == 4)
+   {
+      for (r = 0; r < rows; r++)
+      {
+         float *row = table + (size_t)r * taps;
+         for (m = 0; m < taps / 2; m++)
+         {
+            float tmp = row[m];
+            row[m] = row[taps - 1 - m];
+            row[taps - 1 - m] = tmp;
+         }
+      }
+      return true;
+   }
    if (!(rev = (float*)malloc(taps * sizeof(float))))
       return false;
    for (r = 0; r < rows; r++)
@@ -1798,8 +1813,6 @@ static bool sinc_il_layout(float *table, unsigned rows, unsigned taps,
       for (m = 0; m < taps; m++)
          rev[m] = row[taps - 1 - m];
       memcpy(row, rev, taps * sizeof(float));
-      if (width == 4)
-         continue;
       for (b = 0; b + width <= taps; b += width)
       {
          unsigned half = width / 2;
@@ -1820,16 +1833,20 @@ static bool sinc_can_capture_mono(const rarch_sinc_resampler_t *re)
 {
 #ifdef SINC_MONO_SSE
 #ifdef SINC_HAVE_AVX
-   if (re->process == resampler_sinc_process_avx_il_kaiser)
+   if (re->process == resampler_sinc_process_avx_il_kaiser
+         || re->process == resampler_sinc_process_avx_kaiser)
       return true;
 #endif
 #ifdef SINC_HAVE_AVX512
-   if (re->process == resampler_sinc_process_avx512_il_kaiser)
+   if (re->process == resampler_sinc_process_avx512_il_kaiser
+         || re->process == resampler_sinc_process_avx512_kaiser)
       return true;
 #endif
-   return ((re->taps == 8 && re->process == resampler_sinc_process_sse_il)
+   return re->process == resampler_sinc_process_sse_kaiser
+         || re->process == resampler_sinc_process_sse
+         || (re->taps == 8 && re->process == resampler_sinc_process_sse_il)
          || (re->taps == 16 && (re->process == resampler_sinc_process_sse_il
-               || re->process == resampler_sinc_process_sse_il_kaiser)));
+               || re->process == resampler_sinc_process_sse_il_kaiser));
 #else
    (void)re;
    return false;
@@ -2169,10 +2186,13 @@ static INLINE int16_t sinc_mono_narrow(__m128 sum)
    return (int16_t)_mm_cvttss_si32(sum);
 }
 
+/* Capture windows and rows are chronological. For planar kernels
+ * visit blocks newest first, reversing the lane numbering but keeping
+ * each accumulation and its pairwise reduction in stereo order. */
 #ifdef SINC_HAVE_AVX
 SINC_TARGET_AVX
 static INLINE int16_t sinc_mono_avx(const float *w, const float *row,
-      unsigned taps, float fraction)
+      unsigned taps, float fraction, bool planar)
 {
    __m256 sum = _mm256_setzero_ps();
    __m256 d   = _mm256_set1_ps(fraction);
@@ -2180,9 +2200,17 @@ static INLINE int16_t sinc_mono_avx(const float *w, const float *row,
    __m128 x;
    for (i = 0; i < taps; i += 8)
    {
-      __m256 c = _mm256_add_ps(_mm256_load_ps(row + i),
-            _mm256_mul_ps(_mm256_load_ps(row + taps + i), d));
-      sum = _mm256_add_ps(sum, _mm256_mul_ps(_mm256_loadu_ps(w + i), c));
+      unsigned pos = planar ? taps - i - 8 : i;
+      __m256 c = _mm256_add_ps(_mm256_load_ps(row + pos),
+            _mm256_mul_ps(_mm256_load_ps(row + taps + pos), d));
+      sum = _mm256_add_ps(sum, _mm256_mul_ps(_mm256_loadu_ps(w + pos), c));
+   }
+   if (planar)
+   {
+      sum = _mm256_hadd_ps(sum, sum);
+      sum = _mm256_hadd_ps(sum, sum);
+      return sinc_mono_narrow(_mm_add_ss(_mm256_castps256_ps128(sum),
+               _mm256_extractf128_ps(sum, 1)));
    }
    x = _mm_add_ps(_mm256_castps256_ps128(sum), _mm256_extractf128_ps(sum, 1));
    x = _mm_add_ps(x, _mm_movehl_ps(x, x));
@@ -2193,7 +2221,7 @@ static INLINE int16_t sinc_mono_avx(const float *w, const float *row,
 #ifdef SINC_HAVE_AVX512
 SINC_TARGET_AVX512
 static INLINE int16_t sinc_mono_avx512(const float *w, const float *row,
-      unsigned taps, float fraction)
+      unsigned taps, float fraction, bool planar)
 {
    __m512 sum = _mm512_setzero_ps();
    __m512 d   = _mm512_set1_ps(fraction);
@@ -2202,22 +2230,31 @@ static INLINE int16_t sinc_mono_avx512(const float *w, const float *row,
    __m128 x;
    for (i = 0; i + 16 <= taps; i += 16)
    {
-      __m512 c = _mm512_fmadd_ps(_mm512_loadu_ps(row + taps + i), d,
-            _mm512_loadu_ps(row + i));
-      sum = _mm512_fmadd_ps(_mm512_loadu_ps(w + i), c, sum);
+      unsigned pos = planar ? taps - i - 16 : i;
+      __m512 c = _mm512_fmadd_ps(_mm512_loadu_ps(row + taps + pos), d,
+            _mm512_loadu_ps(row + pos));
+      sum = _mm512_fmadd_ps(_mm512_loadu_ps(w + pos), c, sum);
    }
-   /* The stereo kernel adds a trailing eight taps to accumulator 1. */
+   /* The interleaved kernel adds its tail to accumulator 1. For
+    * planar input the oldest eight samples fall in the upper lanes
+    * because we traverse the blocks in reverse order. */
    if (i < taps)
    {
-      __m512 c = _mm512_fmadd_ps(_mm512_maskz_loadu_ps(255, row + taps + i),
-            d, _mm512_maskz_loadu_ps(255, row + i));
-      __m512 v = _mm512_maskz_loadu_ps(255, w + i);
+      unsigned pos = planar ? 0 : i;
+      __m512 c = _mm512_fmadd_ps(_mm512_maskz_loadu_ps(255, row + taps + pos),
+            d, _mm512_maskz_loadu_ps(255, row + pos));
+      __m512 v = _mm512_maskz_loadu_ps(255, w + pos);
       sum = _mm512_mask3_fmadd_ps(_mm512_shuffle_f32x4(v, v, 0x44),
             _mm512_shuffle_f32x4(c, c, 0x44), sum, 0xff00);
    }
    y = _mm256_add_ps(_mm512_castps512_ps256(sum),
          _mm256_castpd_ps(_mm512_extractf64x4_pd(_mm512_castps_pd(sum), 1)));
    x = _mm_add_ps(_mm256_castps256_ps128(y), _mm256_extractf128_ps(y, 1));
+   if (planar)
+   {
+      x = _mm_hadd_ps(x, x);
+      return sinc_mono_narrow(_mm_hadd_ps(x, x));
+   }
    x = _mm_add_ps(x, _mm_movehl_ps(x, x));
    return sinc_mono_narrow(_mm_add_ss(x, _mm_shuffle_ps(x, x, 1)));
 }
@@ -2230,17 +2267,18 @@ static INLINE int16_t sinc_mono_avx512(const float *w, const float *row,
 __attribute__((always_inline))
 #endif
 static INLINE int16_t sinc_mono_dot(const float *w, const float *row,
-      unsigned taps, float fraction, bool interpolate)
+      unsigned taps, float fraction, bool interpolate, bool planar)
 {
    __m128 sum = _mm_setzero_ps();
    __m128 d   = _mm_set1_ps(fraction);
    unsigned i;
    for (i = 0; i < taps; i += 4)
    {
-      __m128 c = _mm_load_ps(row + i);
+      unsigned pos = planar ? taps - i - 4 : i;
+      __m128 c = _mm_load_ps(row + pos);
       if (interpolate)
-         c = _mm_add_ps(c, _mm_mul_ps(_mm_load_ps(row + taps + i), d));
-      sum = _mm_add_ps(sum, _mm_mul_ps(_mm_loadu_ps(w + i), c));
+         c = _mm_add_ps(c, _mm_mul_ps(_mm_load_ps(row + taps + pos), d));
+      sum = _mm_add_ps(sum, _mm_mul_ps(_mm_loadu_ps(w + pos), c));
    }
    sum = _mm_add_ps(sum, _mm_movehl_ps(sum, sum));
    sum = _mm_add_ss(sum, _mm_shuffle_ps(sum, sum, 1));
@@ -2250,18 +2288,20 @@ static INLINE int16_t sinc_mono_dot(const float *w, const float *row,
 #endif
 
 #ifdef SINC_MONO_SSE
-typedef int16_t (*sinc_wide_dot_t)(const float*, const float*, unsigned, float);
+typedef int16_t (*sinc_wide_dot_t)(const float*, const float*, unsigned, float, bool);
 
 /* Specialize the whole span so target switches stay outside the tap loop. */
 #if defined(__GNUC__)
 __attribute__((always_inline))
 #endif
 static INLINE size_t sinc_mono_run(rarch_sinc_resampler_t *re, const float **input,
-      size_t *frames, double ratio, int16_t *dst, size_t capacity, sinc_wide_dot_t wide)
+      size_t *frames, double ratio, int16_t *dst, size_t capacity,
+      sinc_wide_dot_t wide, bool planar)
 {
    unsigned taps = re->taps;
    unsigned phases = 1u << (re->phase_bits + re->subphase_bits);
-   bool kaiser = re->process == resampler_sinc_process_sse_il_kaiser;
+   bool kaiser = re->process == resampler_sinc_process_sse_il_kaiser
+         || re->process == resampler_sinc_process_sse_kaiser;
    uint32_t step, time = re->time;
    const float *in = *input;
    float *history = re->buffer_l;
@@ -2295,14 +2335,19 @@ static INLINE size_t sinc_mono_run(rarch_sinc_resampler_t *re, const float **inp
             break;
          if (wide)
             sample = wide(w, row + phase * taps, taps,
-                  (time & re->subphase_mask) * re->subphase_mod);
+                  (time & re->subphase_mask) * re->subphase_mod, planar);
+         else if (planar && !kaiser)
+            sample = sinc_mono_dot(w, row, taps, 0, false, true);
+         else if (planar)
+            sample = sinc_mono_dot(w, row + phase * taps, taps,
+                  (time & re->subphase_mask) * re->subphase_mod, true, true);
          else if (kaiser)
             sample = sinc_mono_dot(w, row + phase * taps, 16,
-                  (time & re->subphase_mask) * re->subphase_mod, true);
+                  (time & re->subphase_mask) * re->subphase_mod, true, false);
          else if (taps == 8)
-            sample = sinc_mono_dot(w, row, 8, 0, false);
+            sample = sinc_mono_dot(w, row, 8, 0, false, false);
          else
-            sample = sinc_mono_dot(w, row, 16, 0, false);
+            sample = sinc_mono_dot(w, row, 16, 0, false, false);
          dst[out++] = sample;
       }
       time += step;
@@ -2324,7 +2369,9 @@ SINC_TARGET_AVX512
 static size_t sinc_mono_run_avx512(rarch_sinc_resampler_t *re, const float **input,
       size_t *frames, double ratio, int16_t *dst, size_t capacity)
 {
-   return sinc_mono_run(re, input, frames, ratio, dst, capacity, sinc_mono_avx512);
+   if (re->process == resampler_sinc_process_avx512_kaiser)
+      return sinc_mono_run(re, input, frames, ratio, dst, capacity, sinc_mono_avx512, true);
+   return sinc_mono_run(re, input, frames, ratio, dst, capacity, sinc_mono_avx512, false);
 }
 #endif
 
@@ -2333,7 +2380,9 @@ SINC_TARGET_AVX
 static size_t sinc_mono_run_avx(rarch_sinc_resampler_t *re, const float **input,
       size_t *frames, double ratio, int16_t *dst, size_t capacity)
 {
-   return sinc_mono_run(re, input, frames, ratio, dst, capacity, sinc_mono_avx);
+   if (re->process == resampler_sinc_process_avx_kaiser)
+      return sinc_mono_run(re, input, frames, ratio, dst, capacity, sinc_mono_avx, true);
+   return sinc_mono_run(re, input, frames, ratio, dst, capacity, sinc_mono_avx, false);
 }
 #endif
 #endif
@@ -2344,14 +2393,19 @@ size_t sinc_resampler_float_mono_s16(void *state, const float **input,
 #ifdef SINC_MONO_SSE
    rarch_sinc_resampler_t *re = (rarch_sinc_resampler_t*)state;
 #ifdef SINC_HAVE_AVX512
-   if (re->process == resampler_sinc_process_avx512_il_kaiser)
+   if (re->process == resampler_sinc_process_avx512_il_kaiser
+         || re->process == resampler_sinc_process_avx512_kaiser)
       return sinc_mono_run_avx512(re, input, frames, ratio, dst, capacity);
 #endif
 #ifdef SINC_HAVE_AVX
-   if (re->process == resampler_sinc_process_avx_il_kaiser)
+   if (re->process == resampler_sinc_process_avx_il_kaiser
+         || re->process == resampler_sinc_process_avx_kaiser)
       return sinc_mono_run_avx(re, input, frames, ratio, dst, capacity);
 #endif
-   return sinc_mono_run(re, input, frames, ratio, dst, capacity, NULL);
+   if (re->process == resampler_sinc_process_sse_kaiser
+         || re->process == resampler_sinc_process_sse)
+      return sinc_mono_run(re, input, frames, ratio, dst, capacity, NULL, true);
+   return sinc_mono_run(re, input, frames, ratio, dst, capacity, NULL, false);
 #else
    (void)state; (void)ratio; (void)dst; (void)capacity;
    *input = NULL;
