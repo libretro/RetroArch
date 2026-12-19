@@ -8077,6 +8077,8 @@ static void rgui_render(void *data, unsigned dims,
                if (entry_selected && (entry->enum_idx == MENU_ENUM_LABEL_INPUT_ANALOG_SENSITIVITY
                      || entry->enum_idx == MENU_ENUM_LABEL_INPUT_RUMBLE_GAIN))
                   entry_value_len = MAX(entry_value_len, 4u);
+               else if (entry_selected && entry->enum_idx == MENU_ENUM_LABEL_MENU_TICKER_SPEED)
+                  entry_value_len = MAX(entry_value_len, 5u);
 
                entry_value_len = (entry_value_len > rgui->term_layout.value_maxlen)
                      ? rgui->term_layout.value_maxlen

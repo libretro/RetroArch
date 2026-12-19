@@ -3038,6 +3038,8 @@ static size_t pix16_draw_row_value(pix16_t *pix, const char *value,
    else if (selected && (pix->entry.enum_idx == MENU_ENUM_LABEL_INPUT_ANALOG_SENSITIVITY
          || pix->entry.enum_idx == MENU_ENUM_LABEL_INPUT_RUMBLE_GAIN))
       cols = MAX(cols, 4);
+   else if (selected && pix->entry.enum_idx == MENU_ENUM_LABEL_MENU_TICKER_SPEED)
+      cols = MAX(cols, 5);
    return cols + pix16_setting_indicator(pix, left, right, y, cols, color, selected);
 }
 
