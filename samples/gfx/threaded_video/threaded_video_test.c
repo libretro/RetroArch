@@ -15007,11 +15007,24 @@ static bool ovl_load(void *data, const void *images, unsigned num_images)
    return true;
 }
 
+/* Closed by a lane, the driver's load_textures holds the video thread
+ * until the main thread opens it again - or two seconds, noted: a
+ * caller that waits for the page would otherwise never come back. */
+static retro_atomic_int_t ovl_gate;
+static retro_atomic_int_t ovl_gate_timed_out;
+
 static bool ovl_load_textures(void *data, const uintptr_t *textures,
       unsigned num_textures)
 {
    unsigned i;
    (void)data;
+   if (retro_atomic_load_acquire_int(&ovl_gate))
+   {
+      for (i = 0; i < 2000 && retro_atomic_load_acquire_int(&ovl_gate); i++)
+         retro_sleep(1);
+      if (retro_atomic_load_acquire_int(&ovl_gate))
+         retro_atomic_store_release_int(&ovl_gate_timed_out, 1);
+   }
    if (num_textures > OVLFAKE_MAX)
       return false;
    ovl_pages++;
@@ -15219,6 +15232,73 @@ static void lane_overlay_textures_pass(bool threaded)
             "page two arrived as (%lx, %lx), not (%lx, %lx)",
             (unsigned long)ovl_page[0], (unsigned long)ovl_page[1],
             (unsigned long)tex[1], (unsigned long)tex[2]);
+   }
+
+   /* A page of handles is queued, not waited for: no command crosses
+    * the mailbox for it, the caller's array is not read again once the
+    * call returns, and what the driver made of it is the answer. A
+    * page that needs more alphas than the last one gets a bigger block
+    * with it; one the driver refuses is answered so. */
+   if (ovl_installed && threaded)
+   {
+      uintptr_t page[OVLFAKE_MAX + 1];
+#ifdef HAVE_GFX_INSTRUMENT
+      int cmds;
+#endif
+      page[0] = tex[2];
+      page[1] = tex[0];
+      page[2] = tex[1];
+      video_thread_wait_idle();
+#ifdef HAVE_GFX_INSTRUMENT
+      cmds = gfx_instrument_get(GFX_INSTR_WRAPPER_CMD);
+#endif
+      /* The driver will hold the video thread on this page: the call
+       * must come back without it. */
+      retro_atomic_store_release_int(&ovl_gate_timed_out, 0);
+      retro_atomic_store_release_int(&ovl_gate, 1);
+      CHECK(iface->load_textures(video_st->data, page, 3),
+            "a page of three handles was refused at the call");
+      retro_atomic_store_release_int(&ovl_gate, 0);
+      CHECK(!retro_atomic_load_acquire_int(&ovl_gate_timed_out),
+            "the caller waited for the driver to take the page");
+#ifdef HAVE_GFX_INSTRUMENT
+      CHECK(gfx_instrument_get(GFX_INSTR_WRAPPER_CMD) == cmds,
+            "a page of handles was sent and waited for (%d commands)",
+            gfx_instrument_get(GFX_INSTR_WRAPPER_CMD) - cmds);
+#endif
+      page[0] = page[1] = page[2] = 0;
+      iface->set_alpha(video_st->data, 2, 0.5f);
+      run_frames(3);
+      video_thread_wait_idle();
+      CHECK(video_thread_overlay_answer() == 1,
+            "the queued page was answered %d", video_thread_overlay_answer());
+      CHECK(ovl_page_num == 3 && ovl_page[0] == tex[2]
+            && ovl_page[1] == tex[0] && ovl_page[2] == tex[1],
+            "the queued page arrived as %u handles (%lx, %lx, %lx), not "
+            "the caller's at the call", ovl_page_num,
+            (unsigned long)ovl_page[0], (unsigned long)ovl_page[1],
+            (unsigned long)ovl_page[2]);
+      CHECK(ovl_alpha[2] == 0.5f,
+            "the third image's alpha, set right after its page was "
+            "queued, reached the driver as %.3f", (double)ovl_alpha[2]);
+
+      for (i = 0; i <= OVLFAKE_MAX; i++)
+         page[i] = tex[i % 3];
+      CHECK(iface->load_textures(video_st->data, page, OVLFAKE_MAX + 1),
+            "a page was refused at the call");
+      run_frames(3);
+      video_thread_wait_idle();
+      CHECK(video_thread_overlay_answer() == 0,
+            "a page the driver refused was answered %d",
+            video_thread_overlay_answer());
+
+      CHECK(iface->load_textures(video_st->data, tex + 1, 2),
+            "load_textures refused page two again");
+      run_frames(3);
+      video_thread_wait_idle();
+      CHECK(video_thread_overlay_answer() == 1,
+            "a page taken after a refusal was answered %d",
+            video_thread_overlay_answer());
    }
 
    /* The alpha path. Threaded, a set is fire-and-forget: the value goes

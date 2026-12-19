@@ -135,7 +135,10 @@ enum INPUT_OVERLAY_FLAGS
    INPUT_OVERLAY_HAS_LOOPS = (1 << 9),
    INPUT_OVERLAY_HAS_PAIRS = (1 << 10),
    /* Every cached image on the active page has alpha_sent[0]. */
-   INPUT_OVERLAY_ALPHA_UNIFORM = (1 << 11)
+   INPUT_OVERLAY_ALPHA_UNIFORM = (1 << 11),
+   /* The page's textures are queued for the driver (threaded video):
+    * its pixels stay until the driver is known to have taken them. */
+   INPUT_OVERLAY_PAGE_QUEUED = (1 << 12)
 };
 
 enum OVERLAY_FLAGS

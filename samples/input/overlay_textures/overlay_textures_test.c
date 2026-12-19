@@ -544,6 +544,82 @@ static void lane_threaded_late(void)
          failures == before ? "pass" : "fail");
 }
 
+/* The wrapper queues a page of handles and does not wait. The pack
+ * keeps its pixels until it hears the page was taken, then they go;
+ * refused, the poll that hears it puts the page through load() with
+ * those pixels, and the pack stays on load() from then on. */
+extern int stub_overlay_answer;
+static void lane_threaded_queued(bool refused, bool released)
+{
+   const char *lane = released ? "threaded, queued and released"
+                    : refused  ? "threaded, queued and refused"
+                               : "threaded, queued";
+   unsigned i, before = failures;
+   input_overlay_t *ol;
+   drv_reset();
+   stub_thread_active    = true;
+   stub_thread_wins_race = true;
+   ol = pack_new(&iface_textures, NUM_IMAGES);
+
+   stub_overlay_answer = -1;
+   pack_show(ol, 0);
+   CHECK(input_overlay_load_page(ol) == INPUT_OVERLAY_PAGE_TEXTURES,
+         "%s: the page did not go as textures", lane);
+   CHECK(ol->flags & INPUT_OVERLAY_PAGE_QUEUED, "%s: not marked queued",
+         lane);
+   for (i = 0; i < NUM_IMAGES; i++)
+      CHECK(ol->images[i]->pixels != NULL,
+            "%s: image %u lost its pixels before the answer", lane, i);
+   CHECK(!input_overlay_promote_textures(ol),
+         "%s: a poll with no answer did something", lane);
+   CHECK(ol->flags & INPUT_OVERLAY_PAGE_QUEUED,
+         "%s: settled with no answer", lane);
+
+   stub_overlay_answer = refused ? 0 : 1;
+   drv_shown           = 0;
+   if (released)
+   {
+      /* The video driver goes with the page still queued: nothing is
+       * left to settle, and the pixels stay for the next upload. */
+      input_overlay_release_textures(ol);
+      CHECK(!input_overlay_promote_textures(ol),
+            "%s: a released pack settled a page", lane);
+      for (i = 0; i < NUM_IMAGES; i++)
+         CHECK(ol->images[i]->pixels != NULL,
+               "%s: image %u lost its pixels with its textures", lane, i);
+   }
+   else if (refused)
+   {
+      CHECK(input_overlay_promote_textures(ol),
+            "%s: the poll did not put the page through load()", lane);
+      CHECK(drv_loads == 1 && drv_null_pixels == 0,
+            "%s: load() was reached %u times, %u entries without pixels",
+            lane, drv_loads, drv_null_pixels);
+      check_page(lane, 0);
+      CHECK(ol->flags & INPUT_OVERLAY_TEXTURES_DECLINED,
+            "%s: the pack would offer textures again", lane);
+   }
+   else
+   {
+      CHECK(!input_overlay_promote_textures(ol),
+            "%s: a taken page was loaded again", lane);
+      CHECK(drv_loads == 0, "%s: load() was reached", lane);
+      for (i = 0; i < NUM_IMAGES; i++)
+         CHECK(!ol->images[i]->pixels,
+               "%s: image %u kept its pixels after the page was taken",
+               lane, i);
+   }
+   CHECK(!(ol->flags & INPUT_OVERLAY_PAGE_QUEUED),
+         "%s: still marked queued", lane);
+
+   stub_overlay_answer = 1;
+   pack_free(ol);
+   CHECK(stub_tex_live == 0, "%s: %u textures outlived the pack", lane,
+         stub_tex_live);
+   stub_thread_active = stub_thread_wins_race = false;
+   printf("[%s] %s lane\n", failures == before ? "pass" : "fail", lane);
+}
+
 /* The handles come in late and then the driver beneath the wrapper
  * declines them, or the thread could not make them: the pack stays
  * on load() with its pixels and holds no texture for nothing. */
@@ -1028,6 +1104,9 @@ int main(void)
    lane_two_frame_atlas(true);
    lane_two_frame_pair(true);
    lane_threaded_prompt();
+   lane_threaded_queued(false, false);
+   lane_threaded_queued(true,  false);
+   lane_threaded_queued(false, true);
    lane_threaded_late();
    lane_threaded_late_refused("threaded, late and declined", true,  false);
    lane_threaded_late_refused("threaded, late and failed",   false, true);

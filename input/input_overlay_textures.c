@@ -141,6 +141,9 @@ void input_overlay_release_textures(input_overlay_t *ol)
    size_t i;
    if (!ol)
       return;
+   /* A page still queued is of textures that go here: nothing is
+    * left to hear about, and the pixels stay for the next upload. */
+   ol->flags &= ~INPUT_OVERLAY_PAGE_QUEUED;
    /* a playback finds its surface in the array freed below */
    input_overlay_anim_stop(ol);
    if (ol->surfaces)
@@ -639,6 +642,33 @@ void input_overlay_atlas_frames(input_overlay_t *ol, size_t image)
    }
 }
 
+/* The driver was handed the active page's textures. Directly, it has
+ * them: the pixels go. Under threaded video the page is queued, and
+ * the pixels stay until input_overlay_promote_textures() hears it was
+ * taken - a refusal then still has them for load(). False when the
+ * driver refused it already. */
+static bool input_overlay_textures_given(input_overlay_t *ol)
+{
+#ifdef HAVE_THREADS
+   if (video_driver_thread_wrapper_active())
+   {
+      int answer = video_thread_overlay_answer();
+      if (!answer)
+         return false;
+      if (answer < 0)
+      {
+         ol->flags |= INPUT_OVERLAY_PAGE_QUEUED;
+         input_overlay_atlas_frames(ol, (size_t)-1);
+         return true;
+      }
+   }
+#endif
+   ol->flags &= ~INPUT_OVERLAY_PAGE_QUEUED;
+   input_overlay_drop_pixels(ol);
+   input_overlay_atlas_frames(ol, (size_t)-1);
+   return true;
+}
+
 enum input_overlay_page input_overlay_load_page(input_overlay_t *ol)
 {
    /* Whatever the driver ends up with, it is not what it held. */
@@ -647,12 +677,11 @@ enum input_overlay_page input_overlay_load_page(input_overlay_t *ol)
          && !(ol->flags & INPUT_OVERLAY_TEXTURES_DECLINED)
          && input_overlay_upload_textures(ol))
    {
-      if (ol->iface->load_textures(ol->iface_data,
-               ol->active->textures, ol->active->load_images_size))
+      if (     ol->iface->load_textures(ol->iface_data,
+                  ol->active->textures, ol->active->load_images_size)
+            && input_overlay_textures_given(ol))
       {
          GFX_INSTR_INC(GFX_INSTR_OVERLAY_PAGE);
-         input_overlay_drop_pixels(ol);
-         input_overlay_atlas_frames(ol, (size_t)-1);
          return INPUT_OVERLAY_PAGE_TEXTURES;
       }
       /* The wrapper's table answers for any driver; the one beneath
@@ -677,6 +706,26 @@ enum input_overlay_page input_overlay_load_page(input_overlay_t *ol)
 
 bool input_overlay_promote_textures(input_overlay_t *ol)
 {
+   /* A queued page, answered: taken, its pixels go; refused, it goes
+    * through load(), and the caller sets that page's state again. */
+   if (ol && (ol->flags & INPUT_OVERLAY_PAGE_QUEUED))
+   {
+#ifdef HAVE_THREADS
+      int answer = video_thread_overlay_answer();
+      if (answer < 0)
+         return false;
+      ol->flags &= ~INPUT_OVERLAY_PAGE_QUEUED;
+      if (answer)
+      {
+         input_overlay_drop_pixels(ol);
+         return false;
+      }
+      input_overlay_decline_textures(ol);
+      return input_overlay_load_page(ol) != INPUT_OVERLAY_PAGE_NONE;
+#else
+      ol->flags &= ~INPUT_OVERLAY_PAGE_QUEUED;
+#endif
+   }
    /* Nearly every poll: nothing is pending. */
    if (     !ol
          || !ol->surfaces
@@ -688,13 +737,10 @@ bool input_overlay_promote_textures(input_overlay_t *ol)
    if (!input_overlay_upload_textures(ol))
       return false;
    input_overlay_alpha_forget(ol);
-   if (ol->iface->load_textures(ol->iface_data,
-            ol->active->textures, ol->active->load_images_size))
-   {
-      input_overlay_drop_pixels(ol);
-      input_overlay_atlas_frames(ol, (size_t)-1);
+   if (     ol->iface->load_textures(ol->iface_data,
+               ol->active->textures, ol->active->load_images_size)
+         && input_overlay_textures_given(ol))
       return true;
-   }
    input_overlay_decline_textures(ol);
    return false;
 }

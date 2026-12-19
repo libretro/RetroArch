@@ -1324,23 +1324,23 @@ static void thread_update_driver_state(thread_video_t *thr)
 #endif
 
 #ifdef HAVE_OVERLAY
-   /* Clear first, then read: see alpha_mod in the header. */
-   if (retro_atomic_fetch_and_int(&thr->alpha_update, 0))
+   /* Clear first, then read: see alpha in the header. Not while a
+    * page is queued: the flag waits for it. */
+   if (     !retro_atomic_load_acquire_int(&thr->overlay_pending)
+         && retro_atomic_fetch_and_int(&thr->alpha_update, 0))
    {
-      if (thr->driver_data && thr->overlay && thr->overlay->set_alpha)
+      if (     thr->driver_data && thr->overlay && thr->overlay->set_alpha
+            && thr->alpha)
       {
          int i;
          /* Only an image whose alpha changed is set: a driver may pay
           * per set (D3D10/11/12 map the sprite buffer for each). */
          for (i = 0; i < (int)thr->alpha_mods; i++)
          {
-            int bits = retro_atomic_load_relaxed_int(&thr->alpha_mod[i]);
-            if (thr->alpha_applied)
-            {
-               if (!thr->alpha_reset && thr->alpha_applied[i] == bits)
-                  continue;
-               thr->alpha_applied[i] = bits;
-            }
+            int bits = retro_atomic_load_relaxed_int(&thr->alpha->mod[i]);
+            if (!thr->alpha_reset && thr->alpha->applied[i] == bits)
+               continue;
+            thr->alpha->applied[i] = bits;
             thr->overlay->set_alpha(thr->driver_data, i,
                   video_thread_bits_float(bits));
          }
@@ -1701,48 +1701,42 @@ static bool video_thread_handle_packet(
       case CMD_OVERLAY_LOAD:
       case CMD_OVERLAY_LOAD_TEXTURES:
          {
-            unsigned tmp_alpha_mods = pkt->data.image.num;
+            unsigned num = pkt->data.image.num;
+            bool queued  = pkt->data.image.queued;
+            bool ok;
 
             if (!thr->driver_data || !thr->overlay)
-               pkt->data.b = false;
+               ok = false;
             else if (pkt->type == CMD_OVERLAY_LOAD_TEXTURES)
-               pkt->data.b = thr->overlay->load_textures
+               ok = thr->overlay->load_textures
                   && thr->overlay->load_textures(thr->driver_data,
-                        pkt->data.image.textures, pkt->data.image.num);
+                        pkt->data.image.textures, num);
             else
-               pkt->data.b = thr->overlay->load
+               ok = thr->overlay->load
                   && thr->overlay->load(thr->driver_data,
-                        pkt->data.image.data, pkt->data.image.num);
+                        pkt->data.image.data, num);
 
-            if (tmp_alpha_mods > 0)
+            /* The block the page needs, from here on the apply's */
+            if (pkt->data.image.alpha)
             {
-               retro_atomic_int_t *tmp_alpha_mod = (retro_atomic_int_t*)
-                  realloc((void*)thr->alpha_mod,
-                     tmp_alpha_mods * sizeof(retro_atomic_int_t));
-               if (tmp_alpha_mod)
-               {
-                  /* Avoid temporary garbage data. */
-                  int i;
-                  for (i = 0; i < (int)tmp_alpha_mods; i++)
-                     retro_atomic_store_relaxed_int(&tmp_alpha_mod[i],
-                           video_thread_float_bits(1.0f));
-                  thr->alpha_mods = tmp_alpha_mods;
-                  thr->alpha_mod  = tmp_alpha_mod;
-               }
-               free(thr->alpha_applied);
-               thr->alpha_applied = (int*)malloc(
-                     thr->alpha_mods * sizeof(int));
+               free(thr->alpha);
+               thr->alpha = pkt->data.image.alpha;
             }
-            else
-            {
-               free((void*)thr->alpha_mod);
-               free(thr->alpha_applied);
-               thr->alpha_mods    = 0;
-               thr->alpha_mod     = NULL;
-               thr->alpha_applied = NULL;
-            }
+            thr->alpha_mods = thr->alpha
+               ? (num < thr->alpha->cap ? num : thr->alpha->cap) : 0;
             /* Whatever the driver holds now, it is not alpha_applied. */
             thr->alpha_reset = true;
+
+            retro_atomic_store_release_int(&thr->overlay_answer, ok);
+            if (queued)
+            {
+               /* After the answer: a reader that sees none pending
+                * sees it. Nothing of the copy is read past here. */
+               retro_atomic_fetch_add_int(&thr->overlay_pending, -1);
+               break;
+            }
+            pkt->data.b = ok;
+
          }
          video_thread_reply(thr, pkt);
          break;
@@ -5480,6 +5474,8 @@ static bool video_thread_init(thread_video_t *thr,
       thr->frame.rep.mem     = -1;
       retro_atomic_int_init(&thr->frame.state, VIDEO_THREAD_RING_MAKE(0, 0, false));
    }
+   retro_atomic_int_init(&thr->overlay_pending, 0);
+   retro_atomic_int_init(&thr->overlay_answer, 1);
 
    thr->info                 = info;
    /* PRESENTABLE is the default the video thread applies when the
@@ -5863,8 +5859,12 @@ static void video_thread_free(void *data)
             if (!thr->frame.mem[i].id)
                video_thread_host_free(thr->frame.mem[i].ptr);
       }
-      free((void*)thr->alpha_mod);
-      free(thr->alpha_applied);
+      /* A grown block no page took is the main thread's still */
+      if (thr->alpha_main != thr->alpha)
+         free(thr->alpha_main);
+      free(thr->alpha);
+      free(thr->overlay_page[0]);
+      free(thr->overlay_page[1]);
 
 #ifndef RETRO_ATOMIC_HAS_PTR
       slock_free(thr->lock);
@@ -5918,6 +5918,30 @@ static void thread_overlay_enable(void *data, bool state)
    }
 }
 
+/* An alpha block for @num images, every one opaque until it is set,
+ * when the main thread's is smaller: the page's load hands it to the
+ * video thread. NULL when the block is big enough, or none could be
+ * had - an image past the block is then never set. */
+static video_thread_alpha_t *thread_overlay_alpha_grow(
+      thread_video_t *thr, unsigned num)
+{
+   video_thread_alpha_t *a;
+   unsigned i;
+   if (!num || (thr->alpha_main && thr->alpha_main->cap >= num))
+      return NULL;
+   if (!(a = (video_thread_alpha_t*)malloc(sizeof(*a)
+               + num * (sizeof(retro_atomic_int_t) + sizeof(int)))))
+      return NULL;
+   a->mod     = (retro_atomic_int_t*)(a + 1);
+   a->applied = (int*)(a->mod + num);
+   a->cap     = num;
+   for (i = 0; i < num; i++)
+      retro_atomic_store_relaxed_int(&a->mod[i],
+            video_thread_float_bits(1.0f));
+   thr->alpha_main = a;
+   return a;
+}
+
 static bool thread_overlay_load(void *data,
       const void *image_data, unsigned num_images)
 {
@@ -5927,32 +5951,94 @@ static bool thread_overlay_load(void *data,
    if (!thr)
       return false;
 
-   pkt.type            = CMD_OVERLAY_LOAD;
-   pkt.data.image.data = (const struct texture_image*)image_data;
-   pkt.data.image.num  = num_images;
+   /* Waited for: the driver reads the pack's pixels, and the pack
+    * may be gone the moment this returns. */
+   pkt.type             = CMD_OVERLAY_LOAD;
+   pkt.data.image.data  = (const struct texture_image*)image_data;
+   pkt.data.image.alpha = thread_overlay_alpha_grow(thr, num_images);
+   pkt.data.image.num   = num_images;
+   pkt.data.image.queued = false;
 
    video_thread_send_and_wait_user_to_thread(thr, &pkt);
 
    return pkt.data.b;
 }
 
+/* A page of handles needs nothing of the caller's once they are
+ * copied: it is queued, and taken before the next frame. Whether the
+ * driver took it is video_thread_overlay_answer()'s. */
 static bool thread_overlay_load_textures(void *data,
       const uintptr_t *textures, unsigned num_textures)
 {
    thread_packet_t pkt;
+   thread_packet_t *q;
+   int head, tail;
+   unsigned k;
    thread_video_t *thr = (thread_video_t*)data;
 
    if (!thr)
       return false;
+   /* Taken at init, on the video thread, before the reply: a driver
+    * without the path has no page to queue. */
+   if (!thr->overlay || !thr->overlay->load_textures)
+      return false;
+
+   pkt.data.image.alpha = thread_overlay_alpha_grow(thr, num_textures);
+   k = thr->overlay_sent & 1;
+   if (     retro_atomic_load_acquire_int(&thr->overlay_pending) < 2
+         && (q = video_thread_defer_begin(thr, &head, &tail)))
+   {
+      /* Slot k's last page was handed on: at most one is queued, the
+       * one in the other slot. */
+      if (num_textures > thr->overlay_page_cap[k])
+      {
+         uintptr_t *page = (uintptr_t*)realloc(thr->overlay_page[k],
+               num_textures * sizeof(*page));
+         if (page)
+         {
+            thr->overlay_page[k]     = page;
+            thr->overlay_page_cap[k] = num_textures;
+         }
+      }
+      if (num_textures <= thr->overlay_page_cap[k])
+      {
+         if (num_textures)
+            memcpy(thr->overlay_page[k], textures,
+                  num_textures * sizeof(*textures));
+         q->type                = CMD_OVERLAY_LOAD_TEXTURES;
+         q->data.image.data     = NULL;
+         q->data.image.textures = thr->overlay_page[k];
+         q->data.image.alpha    = pkt.data.image.alpha;
+         q->data.image.num      = num_textures;
+         q->data.image.queued   = true;
+         thr->overlay_sent++;
+         retro_atomic_fetch_add_int(&thr->overlay_pending, 1);
+         video_thread_defer_commit(thr, head, tail);
+         return true;
+      }
+   }
 
    pkt.type                = CMD_OVERLAY_LOAD_TEXTURES;
    pkt.data.image.data     = NULL;
    pkt.data.image.textures = textures;
    pkt.data.image.num      = num_textures;
+   pkt.data.image.queued   = false;
 
    video_thread_send_and_wait_user_to_thread(thr, &pkt);
 
    return pkt.data.b;
+}
+
+int video_thread_overlay_answer(void)
+{
+   video_driver_state_t *video_st = video_state_get_ptr();
+   thread_video_t *thr;
+   if (     !video_st->thread_wrapper_active
+         || !(thr = (thread_video_t*)video_st->data))
+      return 1;
+   if (retro_atomic_load_acquire_int(&thr->overlay_pending))
+      return -1;
+   return retro_atomic_load_acquire_int(&thr->overlay_answer);
 }
 
 static void thread_overlay_tex_geom(void *data,
@@ -6040,15 +6126,16 @@ static void thread_overlay_full_screen(void *data, bool enable)
    }
 }
 
-/* We cannot wait for this to complete. Totally blocks the main thread. */
+/* Never waited for: the value goes to the main thread's block, which
+ * is the apply's from the page's load on. */
 static void thread_overlay_set_alpha(void *data, unsigned idx, float mod)
 {
    thread_video_t *thr = (thread_video_t*)data;
 
    if (thr)
    {
-      if (idx < thr->alpha_mods)
-         retro_atomic_store_relaxed_int(&thr->alpha_mod[idx],
+      if (thr->alpha_main && idx < thr->alpha_main->cap)
+         retro_atomic_store_relaxed_int(&thr->alpha_main->mod[idx],
                video_thread_float_bits(mod));
       /* Release: the value store above is visible to the apply's
        * acquire exchange. */

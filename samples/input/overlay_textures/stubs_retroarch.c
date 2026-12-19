@@ -182,6 +182,14 @@ static video_thread_async_load_t *stub_out_head, *stub_out_tail;
 
 bool video_driver_thread_wrapper_active(void) { return stub_thread_active; }
 
+/* What the wrapper says of the pages its load_textures queued: taken
+ * (1) unless a lane holds the page queued (-1) or refuses it (0). */
+int stub_overlay_answer = 1;
+int video_thread_overlay_answer(void)
+{
+   return stub_thread_active ? stub_overlay_answer : 1;
+}
+
 unsigned stub_video_thread_run(void)
 {
    unsigned ran                 = 0;

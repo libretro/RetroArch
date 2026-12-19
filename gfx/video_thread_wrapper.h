@@ -155,7 +155,14 @@ typedef struct thread_packet
       {
          const struct texture_image *data;
          const uintptr_t *textures;
+         /* The alpha block the main thread grew for this page, which
+          * the video thread takes over when it hands the page on;
+          * NULL when the current one is big enough. */
+         struct video_thread_alpha *alpha;
          unsigned num;
+         /* Queued: nobody waits for the answer, which goes to
+          * overlay_answer (video_thread_overlay_answer()). */
+         bool queued;
       } image;
 
       struct
@@ -447,6 +454,16 @@ struct video_thread_menu_texture
    bool rgb32;
 };
 
+/* Overlay alpha modulation for up to cap images, one block: the values
+ * as float bits in atomic ints, then the video thread's record of what
+ * it last handed the driver for each. */
+typedef struct video_thread_alpha
+{
+   retro_atomic_int_t *mod;
+   int *applied;
+   unsigned cap;
+} video_thread_alpha_t;
+
 typedef struct thread_video
 {
    /* Asynchronous texture uploads, see video_thread_async_post(). */
@@ -730,24 +747,29 @@ typedef struct thread_video
 
    void *driver_data;
 
-   /* Overlay alpha modulation, lock-free. The values are float bits
-    * in atomic ints: the main thread's set_alpha (fire-and-forget by
-    * design) stores a value relaxed and then store-releases
-    * alpha_update; the video thread's per-frame apply clears the
-    * flag with an acquire exchange BEFORE reading the values, so a
-    * set that lands mid-apply re-raises the flag and is applied
-    * whole next frame - the exchange-first order is what makes an
-    * update impossible to lose. The array pointer and alpha_mods
-    * are written only inside the CMD_OVERLAY_LOAD handler, with the
-    * main thread blocked in that command's reply wait and the video
-    * thread out of its frame call, so plain reads of both are safe
-    * everywhere. */
-   retro_atomic_int_t *alpha_mod;
-   /* Video thread only: the float bits last handed to the driver for
-    * each image, alpha_mods of them, so an apply passes on only what
-    * changed. NULL when it could not be had, and every image is set
-    * at every apply. */
-   int *alpha_applied;
+   /* Overlay alpha modulation, lock-free. The main thread's set_alpha
+    * (fire-and-forget by design) stores a value relaxed into
+    * alpha_main and then store-releases alpha_update; the video
+    * thread's per-frame apply clears the flag with an acquire exchange
+    * BEFORE reading the values from alpha, so a set that lands
+    * mid-apply re-raises the flag and is applied whole next frame.
+    * The two are one block but for a page that needs more images than
+    * it has: the main thread grows alpha_main then, and the page's
+    * load hands the new block over, the video thread freeing the old.
+    * No apply runs while a page is queued (overlay_pending), so a
+    * value set for the next page never reaches the current one. */
+   video_thread_alpha_t *alpha;        /* video thread */
+   video_thread_alpha_t *alpha_main;   /* main thread */
+   /* Pages queued for the driver and not yet handed on, and whether
+    * the last one handed on was taken. A queued page's handles are
+    * copied to overlay_page, two of them used in turn: a third page
+    * while two are queued is sent and waited for. Main thread, but
+    * for the reads of the copy the video thread makes. */
+   retro_atomic_int_t overlay_pending;
+   retro_atomic_int_t overlay_answer;
+   uintptr_t *overlay_page[2];
+   unsigned overlay_page_cap[2];
+   unsigned overlay_sent;
 
    /* The menu texture: the main thread fills the next frame in the
     * triple buffer's back slot and publishes it, the video thread takes
@@ -1232,6 +1254,12 @@ void video_thread_stock_offer(const void *data, unsigned dims, size_t pitch,
       unsigned replay);
 const void *video_thread_stock_take(unsigned dims, size_t pitch, unsigned replay);
 void video_thread_stock_release(bool consumed);
+
+/* What became of the overlay pages handed to the wrapper's
+ * load_textures, which queues a page and does not wait: -1 while one
+ * is still queued, else whether the last one was taken (1) or not
+ * (0). 1 while no wrapper is up. Never waits. Main thread. */
+int video_thread_overlay_answer(void);
 
 /* Deliver completed asynchronous uploads to their done() callbacks.
  * Main thread; video_thread_frame() calls it, callers that upload
