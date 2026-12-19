@@ -341,7 +341,7 @@ static void lane_pointer_moves(void)
       fprintf(stderr, "[pass] moving the mouse points at entries\n");
 }
 
-static void check_settings_wheel(void)
+static void check_list_wheel(void)
 {
    size_t top;
 
@@ -349,7 +349,7 @@ static void check_settings_wheel(void)
    held.wheel_down = true;
    frames(5);
    CHECK(menu_state_get_ptr()->entries.begin > top,
-         "the wheel did not scroll the Settings list down"
+         "the wheel did not scroll the list down"
          " (%u entries, still starting at %u)",
          (unsigned)(entries() ? entries()->size : 0),
          (unsigned)menu_state_get_ptr()->entries.begin);
@@ -358,7 +358,7 @@ static void check_settings_wheel(void)
    held.wheel_up = true;
    frames(5);
    CHECK(menu_state_get_ptr()->entries.begin < top,
-         "the wheel did not scroll the Settings list back up"
+         "the wheel did not scroll the list back up"
          " (still starting at %u)",
          (unsigned)menu_state_get_ptr()->entries.begin);
 }
@@ -392,7 +392,7 @@ static void lane_click_wheel_and_back(void)
    {
       unsigned had_wheel = failures;
 
-      check_settings_wheel();
+      check_list_wheel();
 
       if (failures == had_wheel)
          fprintf(stderr, "[pass] the wheel scrolls the list\n");
@@ -909,7 +909,7 @@ static void lane_resume_mouse_buttons(void)
       settings->bools.menu_mouse_enable = false;
       frames(3);
       settings->bools.menu_mouse_enable = true;
-      check_settings_wheel();
+      check_list_wheel();
    }
    held.right = false;
    frames(3);
@@ -1328,6 +1328,27 @@ static void lane_tiles(const char *driver, const char *fixture)
       CHECK(stack_depth() == depth + 1, "fresh landscape list click missed");
       if (stack_depth() > depth)
          tiles_pad(cancel);
+      /* A swipe must scroll instead of opening the folder under the
+       * finger, even when the display reports no DPI. */
+      for (i = 0; i < 2; i++)
+      {
+         size_t before;
+         tiles_resize(i ? VIDEO_SCALE_PACK(1080, 2400) : VIDEO_SCALE_PACK(2400, 1080));
+         held.x = i ? 700 : 1450;
+         held.y = i ? 1400 : 510;
+         frames(10);
+         check_list_wheel();
+         before = st->entries.begin;
+         touch_at(11000, 11000);
+         touch_at(11000, 9000);
+         touch_at(11000, 2000);
+         lift_touch();
+         CHECK(stack_depth() == depth, "Pix16 list swipe opened a folder");
+         CHECK(st->entries.begin > before, "Pix16 list swipe did not scroll");
+         held.x += 8;
+         frames(2);
+         check_list_wheel();
+      }
       settings->uints.menu_file_browser_view = MENU_FILE_BROWSER_VIEW_TILES;
       st->selection_ptr = 0;
       frames(4);
