@@ -2113,7 +2113,7 @@ XMB_NOINLINE static void xmb_render_messagebox_internal(
       };
       static const uint16_t textures[] = MENU_BUTTON_TEXTURES(
             XMB_TEXTURE_INPUT_, XMB_TEXTURE_LAST);
-      float *col         = xmb->item_color_base;
+      float *col         = frame_color;
       float scale_factor = xmb->last_scale_factor;
       float icon_size    = 50 * scale_factor;
       float icon_padding = 10 * scale_factor;
@@ -2132,8 +2132,6 @@ XMB_NOINLINE static void xmb_render_messagebox_internal(
          menu_dialog_buttons_layout(button_w, buttons.count,
                (int)(icon_padding * 4), x - longest_width / 2,
                longest_width, button_x);
-
-      gfx_display_set_alpha(col, 0.5f);
 
       for (b = 0; b < buttons.count; b++)
       {
@@ -2162,6 +2160,12 @@ XMB_NOINLINE static void xmb_render_messagebox_internal(
                && VIDEO_POS_Y(xmb->pointer.pos) <= row_y + dy + cursor_h)
             hover = (int)b;
 
+         /* Reuse the hover colors for the guide after the highlight draw. */
+         for (i = 0; i < 16; i += 4)
+         {
+            col[i] = col[i + 1] = col[i + 2] = 0.75f;
+            col[i + 3] = 0.5f;
+         }
          /* The highlighted button, and the one under the pointer */
          if (lit || (int)b == hover)
             gfx_display_draw_quad(
@@ -2183,16 +2187,19 @@ XMB_NOINLINE static void xmb_render_messagebox_internal(
                      row_y + dy + icon_padding, icon_x, label_y + dy, legend_width, video_dims,
                      0x444444ff, textures)) != XMB_TEXTURE_LAST)
          {
-            /* Dimmed to half */
-            if (buttons.icon[b] == MENU_DIALOG_ICON_OK_DIM)
-               gfx_display_set_alpha(col, 0.25f);
+            /* Match the dialog's dark text, independently of menu icons. */
+            for (i = 0; i < 16; i += 4)
+            {
+               col[i] = col[i + 1] = col[i + 2] = 68.0f / 255.0f;
+               col[i + 3] = buttons.icon[b] == MENU_DIALOG_ICON_OK_DIM ? 0.75f : 1.0f;
+            }
             xmb_draw_icon(
                   userdata,
                   p_disp,
                   dispctx,
                   video_dims,
-                  true,
-                  (video_info->menu.flags & VIDEO_MENU_FLAG_XMB_PLASTIC_EFFECT_ENABLE) != 0,
+                  false,
+                  false,
                   icon_size,
                   icon_size,
                   GFX_SURFACE_HANDLE(xmb->textures.list[icon]),
@@ -2204,7 +2211,6 @@ XMB_NOINLINE static void xmb_render_messagebox_internal(
                   col,
                   xmb->shadow_offset,
                   mymat);
-            gfx_display_set_alpha(col, 0.5f);
          }
          if (text_only)
             label_x = button_x[b] + (button_w[b] - label_w[b]) * 0.5f;

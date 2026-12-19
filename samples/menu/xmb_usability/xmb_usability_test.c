@@ -1574,6 +1574,114 @@ static void xmb_test_icon_draw(gfx_display_ctx_draw_t *draw,
          audit->mismatches++;
 }
 
+static void xmb_test_dialog_icon_draw(gfx_display_ctx_draw_t *draw,
+      void *userdata, unsigned dims)
+{
+   xmb_test_icon_audit_t *audit = (xmb_test_icon_audit_t*)userdata;
+   unsigned i;
+   bool visible = true;
+   (void)dims;
+   audit->calls++;
+   for (i = 0; i < 16; i++)
+      if (fabsf(draw->coords->color[i] - (i % 4 == 3 && audit->calls == 1
+                  ? 1.0f : audit->expected[i % 4])) > 0.00001f)
+         visible = false;
+   CHECK(visible, "dialog fallback guides use dark high-contrast ink independently of theme");
+   CHECK(draw->pipeline_id == 0, "dialog fallback guides bypass plastic shaders");
+}
+
+static void xmb_test_dialog_contrast(void)
+{
+   struct menu_state *menu = menu_state_get_ptr();
+   menu_dialog_t *saved = (menu_dialog_t*)malloc(sizeof(*saved));
+   xmb_handle_t *xmb = (xmb_handle_t*)calloc(1, sizeof(*xmb));
+   gfx_display_t *display = disp_get_ptr();
+   gfx_display_ctx_driver_t *saved_backend = display->dispctx;
+   gfx_display_ctx_driver_t backend = {0};
+   gfx_surface_t surface = {0};
+   font_data_t font = {0};
+   video_frame_info_t video = {0};
+   math_matrix_4x4 matrix;
+   xmb_test_icon_audit_t audit = {0};
+   bool saved_pointer = menu->legend_pointer;
+   bool saved_keyboard = menu->legend_keyboard;
+   unsigned saved_profile = menu->legend_profile;
+   unsigned saved_pad = menu->legend_pad;
+   unsigned saved_port = menu->legend_port;
+   struct retro_keybind *accept = input_config_bind_edit(0, RETRO_DEVICE_ID_JOYPAD_A);
+   struct retro_keybind *cancel = input_config_bind_edit(0, RETRO_DEVICE_ID_JOYPAD_B);
+   uint64_t saved_accept = accept->joykey;
+   uint64_t saved_cancel = cancel->joykey;
+   unsigned theme, inverted, plastic, named, i;
+   CHECK(saved && xmb, "allocate isolated dialog contrast fixture");
+   if (!saved || !xmb)
+   {
+      free(saved);
+      free(xmb);
+      return;
+   }
+   memcpy(saved, &menu->dialog_st, sizeof(*saved));
+   memset(&menu->dialog_st, 0, sizeof(menu->dialog_st));
+   menu->dialog_st.confirm_cmd = CMD_EVENT_QUIT;
+   menu->dialog_st.button_label[0] = MENU_ENUM_LABEL_VALUE_BASIC_MENU_CONTROLS_CANCEL;
+   menu->dialog_st.button_label[1] = MENU_ENUM_LABEL_VALUE_BASIC_MENU_CONTROLS_OK;
+   menu->legend_pointer = menu->legend_keyboard = false;
+   menu->legend_profile = true;
+   menu->legend_pad = menu->legend_port = 0;
+   /* Hat bindings use native direction textures instead of letter glyphs. */
+   accept->joykey = HAT_UP_MASK;
+   cancel->joykey = HAT_DOWN_MASK;
+   backend.draw = xmb_test_dialog_icon_draw;
+   backend.handles_transform = true;
+   display->dispctx = &backend;
+   font.size = xmb->font_size = 20;
+   xmb->font = xmb->font2 = &font;
+   xmb->last_scale_factor = 0.5f;
+   xmb->margins_dialog = 40;
+   xmb->margins_slice = 16;
+   xmb->alpha = 1;
+   xmb->assets_missing = true;
+   xmb->word_wrap = word_wrap;
+   surface.handle = 101;
+   for (i = 0; i < XMB_TEXTURE_LAST; i++)
+      xmb->textures.list[i] = &surface;
+   video.dims = VIDEO_SCALE_PACK(960,540);
+   for (i = 0; i < 3; i++)
+      audit.expected[i] = 68.0f / 255.0f;
+   audit.expected[3] = 1;
+   for (theme = 0; theme < XMB_THEME_LAST; theme++)
+   for (inverted = 0; inverted < 2; inverted++)
+   for (plastic = 0; plastic < 2; plastic++)
+   for (named = 0; named < 2; named++)
+   {
+      menu->dialog_st.button_count = named ? 2 : 0;
+      menu->dialog_st.button_highlight = named ? 0 : 1;
+      audit.expected[3] = named ? 0.75f : 1;
+      video.xmb_color_theme = theme;
+      video.menu.flags = plastic ? VIDEO_MENU_FLAG_XMB_PLASTIC_EFFECT_ENABLE : 0;
+      for (i = 0; i < 16; i++)
+         xmb->item_color_base[i] = i % 4 == 3 ? 1 : inverted ? 0 : 1;
+      audit.calls = 0;
+      xmb_render_messagebox_internal(&audit, &video, display, &backend,
+            video.dims, xmb, "Press again to quit...", false, &matrix);
+      CHECK(audit.calls == 2, "Quit renders both guides without extra material passes");
+      for (i = 0; i < 16; i++)
+         CHECK(xmb->item_color_base[i] == (i % 4 == 3 ? 1 : inverted ? 0 : 1),
+               "dialog rendering leaves menu icon colors untouched");
+   }
+   display->dispctx = saved_backend;
+   memcpy(&menu->dialog_st, saved, sizeof(*saved));
+   menu->legend_pointer = saved_pointer;
+   menu->legend_keyboard = saved_keyboard;
+   menu->legend_profile = saved_profile;
+   menu->legend_pad = saved_pad;
+   menu->legend_port = saved_port;
+   accept->joykey = saved_accept;
+   cancel->joykey = saved_cancel;
+   free(saved);
+   free(xmb);
+}
+
 static void xmb_test_context_theme(xmb_handle_t *xmb)
 {
    static const float themes[][3] = {{1,1,1}, {0,0,0}, {0.2f,0.4f,0.6f}};
@@ -2644,6 +2752,7 @@ int main(int argc, char **argv)
    xmb_test_context_hover(xmb);
    xmb_test_context_touch(xmb);
    xmb_test_context_dismissal(xmb);
+   xmb_test_dialog_contrast();
    xmb_test_context_theme(xmb);
    xmb_test_context_cross();
    xmb_test_context_artwork(xmb);
