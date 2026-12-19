@@ -264,10 +264,10 @@ struct http_t
    net_http_sink_t sink;
    net_http_sink_spans_t sink_spans;
    void *sink_data;
-   /* A chunked body held for a spans sink: the decoded runs, as
-    * offsets into response.data, in order */
-   size_t span_off[NET_HTTP_SINK_SPANS_MAX];
-   size_t span_len[NET_HTTP_SINK_SPANS_MAX];
+   /* Borrowed runs in response.data. The chunk decoder flushes them
+    * synchronously before sliding the raw tail or growing the buffer
+    * (net_http_sink_due uses the receive window growth threshold). */
+   struct net_http_span spans[NET_HTTP_SINK_SPANS_MAX];
    unsigned span_count;
    /* The transport stage that failed (a literal such as
     * "ssl_connect_failed") and the library code that went with it,
@@ -2634,17 +2634,17 @@ static bool net_http_spans_kept(const struct http_t *state)
           &&  state->response.bodytype == T_CHUNK;
 }
 
-/* Records @len decoded bytes at offset @off of the receive buffer.
+/* Records @len decoded bytes at @data in the receive buffer.
  * They extend the last run when they follow it; a new run needs a
  * free slot, which net_http_span_room() checked. */
-static bool net_http_span_add(struct http_t *state, size_t off, size_t len)
+static bool net_http_span_add(struct http_t *state, const char *data, size_t len)
 {
    unsigned n = state->span_count;
    if (!len)
       return true;
-   if (n && state->span_off[n - 1] + state->span_len[n - 1] == off)
+   if (n && (const char*)state->spans[n - 1].data + state->spans[n - 1].len == data)
    {
-      state->span_len[n - 1] += len;
+      state->spans[n - 1].len += len;
       return true;
    }
    if (n >= NET_HTTP_SINK_SPANS_MAX)
@@ -2652,19 +2652,19 @@ static bool net_http_span_add(struct http_t *state, size_t off, size_t len)
       state->err = true;
       return false;
    }
-   state->span_off[n] = off;
-   state->span_len[n] = len;
-   state->span_count  = n + 1;
+   state->spans[n].data = data;
+   state->spans[n].len  = len;
+   state->span_count    = n + 1;
    return true;
 }
 
-/* Whether a chunk at offset @off may stay where it lies: a free slot
+/* Whether a chunk at @data may stay where it lies: a free slot
  * for a new run, or a run it would extend */
-static bool net_http_span_room(const struct http_t *state, size_t off)
+static bool net_http_span_room(const struct http_t *state, const char *data)
 {
    unsigned n = state->span_count;
    return n < NET_HTTP_SINK_SPANS_MAX
-       || state->span_off[n - 1] + state->span_len[n - 1] == off;
+       || (const char*)state->spans[n - 1].data + state->spans[n - 1].len == data;
 }
 
 static bool net_http_sink_flush(struct http_t *state, size_t n)
@@ -2673,18 +2673,14 @@ static bool net_http_sink_flush(struct http_t *state, size_t n)
 
    if (state->sink_spans && !response->discard)
    {
-      struct net_http_span spans[NET_HTTP_SINK_SPANS_MAX];
+      struct net_http_span *spans = state->spans;
       size_t   total = 0;
       unsigned count = 0;
       if (net_http_spans_kept(state))
       {
-         /* The runs end where the decoded bytes end: @n */
+         /* @n includes gaps left by chunk framing. */
          for (; count < state->span_count; count++)
-         {
-            spans[count].data = response->data + state->span_off[count];
-            spans[count].len  = state->span_len[count];
-            total            += state->span_len[count];
-         }
+            total += spans[count].len;
          state->span_count = 0;
       }
       else if (n)
@@ -2838,7 +2834,7 @@ static bool net_http_receive_body(struct http_t *state, ssize_t newlen)
          /* Finish the chunk carried over from the previous call.  It
           * was received behind the last run, which it extends. */
          if (     net_http_spans_kept(state)
-               && !net_http_span_add(state, response->pos,
+               && !net_http_span_add(state, response->data + response->pos,
                   (size_t)newlen < response->len
                   ? (size_t)newlen : response->len))
             return false;
@@ -2957,11 +2953,9 @@ static bool net_http_receive_body(struct http_t *state, ssize_t newlen)
              * it is received right behind. */
             if (     net_http_spans_kept(state)
                   && chunklen >= NET_HTTP_SPAN_MIN
-                  && net_http_span_room(state,
-                     (size_t)(end - response->data)))
+                  && net_http_span_room(state, end))
             {
-               if (!net_http_span_add(state,
-                        (size_t)(end - response->data), avail))
+               if (!net_http_span_add(state, end, avail))
                   return false;
                out = end;
             }
@@ -2970,8 +2964,7 @@ static bool net_http_receive_body(struct http_t *state, ssize_t newlen)
                if (avail && out != end)
                   memmove(out, end, avail);
                if (     net_http_spans_kept(state)
-                     && !net_http_span_add(state,
-                        (size_t)(out - response->data), avail))
+                     && !net_http_span_add(state, out, avail))
                   return false;
             }
             out           += avail;
@@ -2993,11 +2986,10 @@ static bool net_http_receive_body(struct http_t *state, ssize_t newlen)
 
          if (     net_http_spans_kept(state)
                && chunklen >= NET_HTTP_SPAN_MIN
-               && net_http_span_room(state, (size_t)(end - response->data)))
+               && net_http_span_room(state, end))
          {
             /* Left where it lies, for the spans sink */
-            if (!net_http_span_add(state,
-                     (size_t)(end - response->data), chunklen))
+            if (!net_http_span_add(state, end, chunklen))
                return false;
             out = end;
          }
@@ -3006,8 +2998,7 @@ static bool net_http_receive_body(struct http_t *state, ssize_t newlen)
             if (out != end)
                memmove(out, end, chunklen);
             if (     net_http_spans_kept(state)
-                  && !net_http_span_add(state,
-                     (size_t)(out - response->data), chunklen))
+                  && !net_http_span_add(state, out, chunklen))
                return false;
          }
          out += chunklen;

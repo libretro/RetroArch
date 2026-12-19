@@ -75,7 +75,7 @@ enum step_kind
    S_PARTIAL_DROP,      /* 206 from the requested offset, cut at .cut */
    S_PARTIAL_WRONG,     /* 206 claiming to start 7 bytes later */
    S_FULL_NEW,          /* 200, the whole resource, changed (seed 2) */
-   S_CHUNKED,           /* 200, 16 KiB runs separated by chunk framing */
+   S_CHUNKED,           /* 200, fixed .cut bytes per chunk, or mixed if zero */
    S_NOT_FOUND,         /* 404 */
    S_HOLD               /* 200, body up to .cut, then waits for g_release */
 };
@@ -214,13 +214,22 @@ static void serve_one(int cs)
       {
          static const char header[] = "HTTP/1.1 200 OK\r\n"
             "Transfer-Encoding: chunked\r\nConnection: close\r\n\r\n";
-         size_t off;
+         static const size_t sizes[] = { 1, 16383, 16384, 32769, 131073 };
+         size_t off = 0;
+         unsigned i = 0;
          send_all(cs, header, sizeof(header) - 1);
-         for (off = 0; off < BODY_LEN; off += 16384)
+         while (off < BODY_LEN)
          {
-            send_all(cs, "4000\r\n", 6);
-            send_body(cs, off, off + 16384, 2);
+            char line[32];
+            size_t n = st->cut ? st->cut
+               : sizes[i++ % (sizeof(sizes) / sizeof(sizes[0]))];
+            if (n > BODY_LEN - off)
+               n = BODY_LEN - off;
+            snprintf(line, sizeof(line), "%lx\r\n", (unsigned long)n);
+            send_all(cs, line, strlen(line));
+            send_body(cs, off, off + n, 2);
             send_all(cs, "\r\n", 2);
+            off += n;
          }
          send_all(cs, "0\r\n\r\n", 5);
          break;
@@ -535,7 +544,8 @@ int main(void)
       { S_FULL_DROP, 100000 }, { S_PARTIAL_DROP, 200000 },
       { S_PARTIAL_DROP, 300000 }, { S_PARTIAL_DROP, 400000 },
       { S_PARTIAL, 0 } };
-   static const struct step s_chunked[]   = { { S_CHUNKED, 0 } };
+   static const struct step s_mixed[]     = { { S_CHUNKED, 0 } };
+   static const struct step s_chunked[]   = { { S_CHUNKED, 16384 } };
    static const struct step s_full[]      = { { S_FULL_NEW, 0 } };
    static const struct step s_not_found[] = { { S_NOT_FOUND, 0 } };
    static const struct step s_hold[]      = { { S_HOLD, 200000 } };
@@ -562,6 +572,11 @@ int main(void)
    len = file_matches(2, &ok);
    CHECK(!g_obs.had_error && len == (long)BODY_LEN && ok,
          "chunked: err=%d len=%ld ok=%d", g_obs.had_error, len, ok);
+
+   run("mixed chunk sizes across receive windows", s_mixed, 1);
+   len = file_matches(2, &ok);
+   CHECK(!g_obs.had_error && len == (long)BODY_LEN && ok,
+         "mixed: err=%d len=%ld ok=%d", g_obs.had_error, len, ok);
    remove(g_path);
 
    run("dropped at 300000, resumed with a 206", s_resume, 2);
