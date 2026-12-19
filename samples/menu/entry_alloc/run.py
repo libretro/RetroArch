@@ -31,6 +31,7 @@ typedef struct { unsigned size; } file_list_t;
 enum msg_hash_enums { MSG_UNKNOWN };
 struct menu_state { struct { void *list; } entries; };
 static struct menu_state menu_driver_state;
+static file_list_t settings_scan;
 #define MENU_LIST_GET(a,b) NULL
 static int menu_cbs_pool, value;
 static unsigned live, fail_cbs, fail_list, continued, owned_calls;
