@@ -1389,21 +1389,26 @@ static bool winraw_joypad_handle_alive(HANDLE hDevice)
 /* Resolve slots once in descriptor order. A report that omits an
  * earlier usage must never shift the remaining sliders or hats. */
 static void winraw_joypad_init_values(winraw_joypad_joypad_data_t *pad,
-      USHORT count, HIDP_VALUE_CAPS *local_caps, HIDP_VALUE_CAPS *caps)
+      USHORT count, HIDP_VALUE_CAPS *local_caps, HIDP_VALUE_CAPS *buffer)
 {
    winraw_joypad_value_t *values = pad->inline_values;
+   HIDP_VALUE_CAPS *caps = local_caps;
    unsigned i, sliders = 0, hats = 0;
 
-   if (!caps)
-      caps = count <= WINRAW_LOCAL_CAPS ? local_caps
-            : (HIDP_VALUE_CAPS*)calloc(count, sizeof(*caps));
-   if (!caps)
-      return;
+   /* Own the optional button buffer. Small queries leave it available
+    * for the final table, large queries use it for the descriptors. */
+   if (count > WINRAW_LOCAL_CAPS)
+   {
+      if (!buffer)
+         buffer = (HIDP_VALUE_CAPS*)calloc(count, sizeof(*buffer));
+      if (!buffer)
+         return;
+      caps = buffer;
+   }
    if (HidP_GetValueCaps(HidP_Input, caps, &count, pad->preparsed)
          != HIDP_STATUS_SUCCESS)
    {
-      if (caps != local_caps)
-         free(caps);
+      free(buffer);
       return;
    }
 
@@ -1422,9 +1427,16 @@ static void winraw_joypad_init_values(winraw_joypad_joypad_data_t *pad,
       }
       if (usable > WINRAW_INLINE_VALUES)
       {
-         values = caps != local_caps
-               ? (winraw_joypad_value_t*)caps
-               : (winraw_joypad_value_t*)calloc(usable, sizeof(*values));
+         values = (winraw_joypad_value_t*)buffer;
+         if (caps == local_caps && buffer)
+         {
+            values = (winraw_joypad_value_t*)_expand(buffer,
+                  usable * sizeof(*values));
+            if (!values)
+               free(buffer);
+         }
+         if (!values)
+            values = (winraw_joypad_value_t*)calloc(usable, sizeof(*values));
          if (!values)
             return;
       }
@@ -1477,8 +1489,8 @@ static void winraw_joypad_init_values(winraw_joypad_joypad_data_t *pad,
       }
       pad->heap_values = values;
    }
-   else if (caps != local_caps)
-      free(caps);
+   else if (buffer)
+      free(buffer);
 }
 
 static bool winraw_joypad_add_device(HANDLE hDevice)
@@ -1750,11 +1762,14 @@ static bool winraw_joypad_add_device(HANDLE hDevice)
          }
          if (btn_caps != local_caps.buttons && !value_buffer)
          {
-            /* The button list is no longer needed. Reuse an oversized
-             * buffer only if it can shrink in place for the value query. */
+            /* Shrink for a large query now. For a local query, wait
+             * until the size of the mapped table is known. */
             if (caps.NumberInputValueCaps > WINRAW_LOCAL_CAPS
                   && button_bytes > value_bytes)
                value_buffer = (HIDP_VALUE_CAPS*)_expand(btn_caps, value_bytes);
+            else if (caps.NumberInputValueCaps > WINRAW_INLINE_VALUES
+                  && caps.NumberInputValueCaps <= WINRAW_LOCAL_CAPS)
+               value_buffer = (HIDP_VALUE_CAPS*)btn_caps;
             if (!value_buffer)
                free(btn_caps);
          }

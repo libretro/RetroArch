@@ -77,6 +77,7 @@ static unsigned vendor_values;
 static size_t value_bytes;
 static unsigned wrong_pages;
 static int fail_button_alloc;
+static int fail_value_query;
 
 static NTSTATUS NTAPI fake_HidP_GetCaps(PHIDP_PREPARSED_DATA pp,
       PHIDP_CAPS caps)
@@ -115,6 +116,8 @@ static NTSTATUS NTAPI fake_HidP_GetValueCaps(HIDP_REPORT_TYPE type,
    static const USAGE usages[] = { 0x30, 0x31, 0x32, 0x39, 0x33, 0x34, 0x35 };
    unsigned i;
    (void)type; (void)pp;
+   if (fail_value_query)
+      return HIDP_STATUS_INVALID_PREPARSED_DATA;
    memset(caps, 0, *len * sizeof(*caps));
    for (i = 0; i < *len && i < sizeof(usages) / sizeof(usages[0]); i++)
    {
@@ -915,13 +918,58 @@ int main(void)
    }
    winraw_joypad_remove_device(HELD);
 
+   /* The descriptors fit on the stack, but the seven mapped values
+    * need a table. Reuse the button allocation for that table. */
    button_caps_count = 14;
+   value_bytes = 0;
+   trim_bytes = 0;
    if (!winraw_joypad_add_device(HELD)
-         || winraw_joypad_pads[0].num_buttons != 21)
+         || winraw_joypad_pads[0].num_buttons != 21
+         || value_bytes || trim_bytes != 7 * sizeof(winraw_joypad_value_t)
+         || !large_caps || winraw_joypad_pads[0].heap_values != large_caps
+         || winraw_joypad_pads[0].heap_values[6].slot != 5)
    {
-      printf("FAIL: oversized button capability list\n");
+      printf("FAIL: local descriptors needed %u extra bytes\n", (unsigned)value_bytes);
       failures++;
    }
+   winraw_joypad_remove_device(HELD);
+
+   fail_trim = 1;
+   value_bytes = 0;
+   if (!winraw_joypad_add_device(HELD)
+         || large_caps || value_bytes != 7 * sizeof(winraw_joypad_value_t)
+         || !winraw_joypad_pads[0].heap_values
+         || winraw_joypad_pads[0].heap_values[6].slot != 5)
+   {
+      printf("FAIL: local descriptor fallback after failed trim\n");
+      failures++;
+   }
+   fail_trim = 0;
+   winraw_joypad_remove_device(HELD);
+
+   vendor_values = 2;
+   trim_bytes = 0;
+   if (!winraw_joypad_add_device(HELD)
+         || large_caps || trim_bytes || winraw_joypad_pads[0].heap_values
+         || winraw_joypad_pads[0].num_values != 5)
+   {
+      printf("FAIL: inline values retained the button buffer\n");
+      failures++;
+   }
+   vendor_values = 0;
+   winraw_joypad_remove_device(HELD);
+
+   fail_value_query = 1;
+   large_releases = 0;
+   if (!winraw_joypad_add_device(HELD)
+         || large_caps || large_releases != 1
+         || winraw_joypad_pads[0].num_values
+         || winraw_joypad_pads[0].num_buttons != 21)
+   {
+      printf("FAIL: button buffer cleanup after failed value query\n");
+      failures++;
+   }
+   fail_value_query = 0;
    winraw_joypad_remove_device(HELD);
 
    /* Both lists exceed the stack buffer. The larger value array
