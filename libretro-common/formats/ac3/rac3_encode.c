@@ -533,8 +533,27 @@ static void put_exponents(rac3_bw_t *w, const uint8_t *exps, unsigned nmant, boo
 
 /* ---- the frame ------------------------------------------------------- */
 
-/* Packs the frame into w with the given SNR offset; the mantissas are
- * quantised on the way. Returns the bits used. */
+/* All six blocks reuse the same bit allocation. Grouped mantissas
+ * span channels (including LFE) but restart at each block boundary. */
+static unsigned rac3_block_mantissa_bits(const rac3_encoder_t *e)
+{
+   unsigned count[16] = {0};
+   unsigned ch, i, bits;
+   for (ch = 0; ch < e->nfchans; ch++)
+      for (i = 0; i < e->endmant[ch]; i++)
+         count[e->bap[ch][i]]++;
+   if (e->lfeon)
+      for (i = 0; i < 7; i++)
+         count[e->bap[ENC_NCH_MAX][i]]++;
+
+   bits = 5 * ((count[1] + 2) / 3) + 7 * ((count[2] + 2) / 3)
+        + 3 * count[3] + 7 * ((count[4] + 1) / 2) + 4 * count[5];
+   for (i = 6; i < 16; i++)
+      bits += count[i] * rac3_bap_bits[i];
+   return bits;
+}
+
+/* A count-only writer measures the fixed fields without mantissas. */
 static size_t pack_frame(rac3_encoder_t *e, rac3_bw_t *w, unsigned csnroffst, unsigned fsnroffst, unsigned frmsizecod)
 {
    unsigned blk, ch, i;
@@ -615,6 +634,7 @@ static size_t pack_frame(rac3_encoder_t *e, rac3_bw_t *w, unsigned csnroffst, un
       bw_put(w, 0, 1);            /* deltbaie */
       bw_put(w, 0, 1);            /* skiple */
       /* mantissas */
+      if (!w->p) continue;
       e->mq_n = 0;
       for (ch = 0; ch < e->nfchans; ch++)
          for (i = 0; i < e->endmant[ch]; i++)
@@ -690,7 +710,7 @@ static size_t rac3_pack_coefficients(rac3_encoder_t *e, uint8_t *out,
 {
    size_t frame_bytes = words * 2;
    size_t frame_bits = frame_bytes * 8;
-   size_t used;
+   size_t used, fixed_bits;
    unsigned ch, lo, hi, best_snr = 0;
    rac3_bw_t w;
 
@@ -700,6 +720,11 @@ static size_t rac3_pack_coefficients(rac3_encoder_t *e, uint8_t *out,
 
    /* the SNR offset: the largest that fits, by bisection on the
     * combined (csnroffst, fsnroffst) in 0..1023 */
+   /* The SNR fields have fixed widths. Include auxdatae, crcrsv and CRC2. */
+   w.p = NULL;
+   w.cap = 0;
+   fixed_bits = pack_frame(e, &w, 0, 0, frmsizecod) + 18;
+   if (fixed_bits > frame_bits) return 0;
    lo = 0; hi = 1023;
    while (lo <= hi)
    {
@@ -707,8 +732,7 @@ static size_t rac3_pack_coefficients(rac3_encoder_t *e, uint8_t *out,
       unsigned cs = mid >> 4, fs = mid & 15;
       for (ch = 0; ch < e->nfchans; ch++) allocate(e, e->exps[ch], 0, e->endmant[ch], cs, fs, e->bap[ch]);
       if (e->lfeon) allocate(e, e->exps[ENC_NCH_MAX], 0, 7, cs, fs, e->bap[ENC_NCH_MAX]);
-      w.p = NULL; w.cap = 0;
-      used = pack_frame(e, &w, cs, fs, frmsizecod) + 1 + 1 + 16;   /* + auxdatae + crcrsv + crc2 */
+      used = fixed_bits + 6 * rac3_block_mantissa_bits(e);
       if (used <= frame_bits) { best_snr = mid; lo = mid + 1; }
       else { if (mid == 0) break; hi = mid - 1; }
    }
