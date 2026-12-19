@@ -80,13 +80,10 @@ static int deferred_push_database_manager_list_deferred(
       menu_displaylist_info_t *info)
 {
    settings_t *settings = config_get_ptr();
-   if (info->path_b)
-      free(info->path_b);
-   if (info->path_c)
-      free(info->path_c);
-
-   info->path_b    = strdup(info->path);
-   info->path_c    = NULL;
+   free(info->path_b);
+   free(info->path_c);
+   info->path_b = NULL;
+   info->path_c = NULL;
 
    return deferred_push_dlist(info, DISPLAYLIST_DATABASE_QUERY, settings);
 }

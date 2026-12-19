@@ -18409,10 +18409,6 @@ static bool menu_displaylist_ctl_internal(
                }
             }
 #endif
-            if (info->path && *info->path)
-               free(info->path);
-            info->path         = strdup(info->path_b);
-
             menu_displaylist_no_entries_fallback(info->list, count, FILE_TYPE_NONE);
 
             info->flags       |= MD_FLAG_NEED_REFRESH
