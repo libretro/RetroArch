@@ -18072,8 +18072,8 @@ static void settings_build_cheat_search(
             cheat_manager_search_exact_input, setting_get_string_representation_uint_cheat_exact);
 
       {
-#define CHEAT_SEARCH_ROW(id, op) \
-         { MENU_ENUM_LABEL_CHEAT_SEARCH_##id, MENU_ENUM_LABEL_VALUE_CHEAT_SEARCH_##id, \
+#define CHEAT_SEARCH_ROW(label, value, op) \
+         { label, value, \
            cheat_manager_search_##op, setting_get_string_representation_uint_cheat_##op }
          static const struct
          {
@@ -18082,12 +18082,18 @@ static void settings_build_cheat_search(
             action_ok_handler_t ok;
             get_string_representation_t repr;
          } comparisons[] = {
-            CHEAT_SEARCH_ROW(LT, lt),
-            CHEAT_SEARCH_ROW(LTE, lte),
-            CHEAT_SEARCH_ROW(GT, gt),
-            CHEAT_SEARCH_ROW(GTE, gte),
-            CHEAT_SEARCH_ROW(EQ, eq),
-            CHEAT_SEARCH_ROW(NEQ, neq)
+            CHEAT_SEARCH_ROW(MENU_ENUM_LABEL_CHEAT_SEARCH_LT,
+                  MENU_ENUM_LABEL_VALUE_CHEAT_SEARCH_LT, lt),
+            CHEAT_SEARCH_ROW(MENU_ENUM_LABEL_CHEAT_SEARCH_LTE,
+                  MENU_ENUM_LABEL_VALUE_CHEAT_SEARCH_LTE, lte),
+            CHEAT_SEARCH_ROW(MENU_ENUM_LABEL_CHEAT_SEARCH_GT,
+                  MENU_ENUM_LABEL_VALUE_CHEAT_SEARCH_GT, gt),
+            CHEAT_SEARCH_ROW(MENU_ENUM_LABEL_CHEAT_SEARCH_GTE,
+                  MENU_ENUM_LABEL_VALUE_CHEAT_SEARCH_GTE, gte),
+            CHEAT_SEARCH_ROW(MENU_ENUM_LABEL_CHEAT_SEARCH_EQ,
+                  MENU_ENUM_LABEL_VALUE_CHEAT_SEARCH_EQ, eq),
+            CHEAT_SEARCH_ROW(MENU_ENUM_LABEL_CHEAT_SEARCH_NEQ,
+                  MENU_ENUM_LABEL_VALUE_CHEAT_SEARCH_NEQ, neq)
          };
 #undef CHEAT_SEARCH_ROW
          unsigned i;
