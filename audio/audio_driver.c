@@ -17608,23 +17608,27 @@ static void mic_driver_microphone_handle_free(retro_microphone_t *microphone, bo
  * and float paths. Device input expires after dual-mono expansion,
  * so the resampler can reuse its storage for output. */
 static bool mic_driver_allocate_frames(microphone_driver_state_t *mic_st,
-      size_t resampler_sample_size)
+      bool resample, size_t sample_size)
 {
-   /* A zero sample size means no resampler. Size the two stereo
-    * regions in bytes for the selected backend, including float
-    * fallback for an integer device. Keep larger arenas on reopen. */
+   /* Use the device width for direct capture and the selected backend
+    * width for resampling, including float fallback for integer input.
+    * Either stereo output region can stage a full float slice on reopen. */
    size_t input_frames = AUDIO_CHUNK_SIZE_NONBLOCKING;
    size_t max_frames   = input_frames * AUDIO_MAX_RATIO;
-   size_t dual_mono    = AUDIO_ARENA_NEXT(0, max_frames * 2 * resampler_sample_size, 64);
-   size_t bytes        = resampler_sample_size
-         ? dual_mono + input_frames * 2 * resampler_sample_size
-         : input_frames * sizeof(float);
+   size_t dual_mono    = AUDIO_ARENA_NEXT(0, max_frames * 2 * sample_size, 64);
+   size_t input_bytes  = input_frames * (resample ? sizeof(float) : sample_size);
+   size_t bytes        = resample ? dual_mono + input_frames * 2 * sample_size
+                                  : input_bytes;
    float *arena;
 
-   if (mic_st->arena_float && (!resampler_sample_size
-         || mic_st->dual_mono_frames
-         || (resampler_sample_size == sizeof(int16_t) && mic_st->dual_mono_frames_int16)))
-      return true;
+   if (mic_st->arena_float)
+   {
+      if (!resample && mic_st->input_frames_length >= input_bytes)
+         return true;
+      if (mic_st->dual_mono_frames
+            || (sample_size == sizeof(int16_t) && mic_st->dual_mono_frames_int16))
+         return true;
+   }
 
    arena = (float*)memalign_alloc(64, bytes);
    if (!arena)
@@ -17634,11 +17638,11 @@ static bool mic_driver_allocate_frames(microphone_driver_state_t *mic_st,
       memalign_free(mic_st->arena_float);
    mic_st->arena_float                   = arena;
    mic_st->input_frames                  = arena;
-   mic_st->input_frames_length           = input_frames * sizeof(float);
-   if (!resampler_sample_size)
+   mic_st->input_frames_length           = input_bytes;
+   if (!resample)
       return true;
 
-   if (resampler_sample_size == sizeof(float))
+   if (sample_size == sizeof(float))
    {
       mic_st->dual_mono_frames        = (float*)((uint8_t*)arena + dual_mono);
       mic_st->dual_mono_frames_length = input_frames * sizeof(float) * 2;
@@ -17808,7 +17812,8 @@ static bool mic_driver_open_mic_internal(retro_microphone_t* microphone)
                   ? "integer s16 (no float round-trip)" : "float");
    }
 
-   if (!mic_driver_allocate_frames(mic_st, rates_match ? 0 :
+   if (!mic_driver_allocate_frames(mic_st, !rates_match,
+            rates_match ? mic_driver_get_sample_size(microphone) :
             (microphone->resampler_data_int16 && microphone->resampler_int16_process
                ? sizeof(int16_t) : sizeof(float))))
       goto error;
