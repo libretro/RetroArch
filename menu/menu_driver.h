@@ -1049,6 +1049,10 @@ static INLINE bool menu_setting_has_fixed_diagram(const menu_entry_t *entry)
           || entry->enum_idx == MENU_ENUM_LABEL_MENU_FRAME_RATE
           || entry->enum_idx == MENU_ENUM_LABEL_VIDEO_FRAME_DELAY
 #ifdef HAVE_OVERLAY
+          || entry->enum_idx == MENU_ENUM_LABEL_INPUT_OVERLAY_LIGHTGUN_TRIGGER_DELAY
+          || entry->enum_idx == MENU_ENUM_LABEL_INPUT_OVERLAY_LIGHTGUN_TWO_TOUCH_INPUT
+          || entry->enum_idx == MENU_ENUM_LABEL_INPUT_OVERLAY_LIGHTGUN_THREE_TOUCH_INPUT
+          || entry->enum_idx == MENU_ENUM_LABEL_INPUT_OVERLAY_LIGHTGUN_FOUR_TOUCH_INPUT
           || entry->enum_idx == MENU_ENUM_LABEL_INPUT_OVERLAY_DPAD_DIAGONAL_SENSITIVITY
           || entry->enum_idx == MENU_ENUM_LABEL_INPUT_OVERLAY_ABXY_DIAGONAL_SENSITIVITY
           || entry->enum_idx == MENU_ENUM_LABEL_INPUT_OVERLAY_ANALOG_RECENTER_ZONE

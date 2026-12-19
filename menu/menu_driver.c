@@ -4715,6 +4715,56 @@ void menu_fixed_diagram_draw(const menu_entry_t *entry, void *ctx, unsigned dims
    unsigned pad, i;
    int u = (int)unit;
 #ifdef HAVE_OVERLAY
+   if (entry->enum_idx == MENU_ENUM_LABEL_INPUT_OVERLAY_LIGHTGUN_TRIGGER_DELAY)
+   {
+      unsigned delay = settings->uints.input_overlay_lightgun_trigger_delay;
+      int left = x - 14 * u;
+      int span = 28 * u;
+      int mark;
+      if (delay > OVERLAY_LIGHTGUN_TRIG_MAX_DELAY)
+         return;
+
+      /* Mark five-frame intervals and keep frame zero visible. */
+      mark = left + (int)delay * span / OVERLAY_LIGHTGUN_TRIG_MAX_DELAY;
+      rect(ctx, dims, left, y, span + u, u, idle);
+      for (i = 0; i <= OVERLAY_LIGHTGUN_TRIG_MAX_DELAY; i += 5)
+         rect(ctx, dims, left + (int)i * span / OVERLAY_LIGHTGUN_TRIG_MAX_DELAY,
+               y - 2 * u, u, 2 * u, idle);
+      rect(ctx, dims, left, y, mark - left + u, 2 * u, color);
+      rect(ctx, dims, mark, y - 3 * u, u, 7 * u, color);
+      return;
+   }
+   if (entry->enum_idx == MENU_ENUM_LABEL_INPUT_OVERLAY_LIGHTGUN_TWO_TOUCH_INPUT
+         || entry->enum_idx == MENU_ENUM_LABEL_INPUT_OVERLAY_LIGHTGUN_THREE_TOUCH_INPUT
+         || entry->enum_idx == MENU_ENUM_LABEL_INPUT_OVERLAY_LIGHTGUN_FOUR_TOUCH_INPUT)
+   {
+      unsigned touches, action;
+      if (entry->enum_idx == MENU_ENUM_LABEL_INPUT_OVERLAY_LIGHTGUN_TWO_TOUCH_INPUT)
+      {
+         touches = 2;
+         action  = settings->uints.input_overlay_lightgun_two_touch_input;
+      }
+      else if (entry->enum_idx == MENU_ENUM_LABEL_INPUT_OVERLAY_LIGHTGUN_THREE_TOUCH_INPUT)
+      {
+         touches = 3;
+         action  = settings->uints.input_overlay_lightgun_three_touch_input;
+      }
+      else
+      {
+         touches = 4;
+         action  = settings->uints.input_overlay_lightgun_four_touch_input;
+      }
+      x -= ((int)touches - 1) * 3 * u + 2 * u;
+      for (i = 0; i < touches; i++, x += 6 * u)
+      {
+         if (action == OVERLAY_LIGHTGUN_ACTION_NONE)
+            menu_diagram_frame(ctx, dims, x, y - 2 * u, 5 * u, 5 * u, u, idle, rect);
+         else
+            rect(ctx, dims, x, y - 2 * u, 5 * u, 5 * u, color);
+      }
+      return;
+   }
+
    if (entry->enum_idx == MENU_ENUM_LABEL_OVERLAY_SCALE_LANDSCAPE
          || entry->enum_idx == MENU_ENUM_LABEL_OVERLAY_SCALE_PORTRAIT
          || entry->enum_idx == MENU_ENUM_LABEL_OVERLAY_ASPECT_ADJUST_LANDSCAPE
