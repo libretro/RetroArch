@@ -39,6 +39,7 @@ bool menu_media_copy_image(menu_media_controls_t *media, struct rpdf *pdf,
 {
    const gfx_media_target_t *target = &media->controls.target;
    struct texture_image image = {0};
+   const char *path = target->source_path;
    bool ok = false;
    if (!media->fullscreen || !target->image)
       return false;
@@ -46,8 +47,23 @@ bool menu_media_copy_image(menu_media_controls_t *media, struct rpdf *pdf,
       return frontend_clipboard_set_image(external);
    if (reader && target->spread_active)
       return frontend_clipboard_set_image(gfx_spread_view(reader));
+   /* Opening a sidebar preview gives the controls an artwork slot with
+    * no source path. Match the displayed file before decoding it. */
+   if (!path && media->artwork)
+   {
+      const gfx_thumbnail_path_data_t *paths = menu_state_get_ptr()->thumbnail_path_data;
+      if (paths)
+      {
+         if (gfx_thumbnail_has_file(media->artwork, paths->left_path))
+            path = paths->left_path;
+         else if (gfx_thumbnail_has_file(media->artwork, paths->right_path))
+            path = paths->right_path;
+         else if (gfx_thumbnail_has_file(media->artwork, paths->content_path))
+            path = paths->content_path;
+      }
+   }
    if (pdf ? gfx_thumbnail_read_view(&image, pdf, page, NULL, NULL, false)
-           : target->source_path && image_texture_load(&image, target->source_path))
+           : path && image_texture_load(&image, path))
       ok = frontend_clipboard_set_image(&image);
    image_texture_free(&image);
    return ok;

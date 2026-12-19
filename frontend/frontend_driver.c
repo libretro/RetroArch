@@ -734,11 +734,24 @@ char *frontend_clipboard_get_file(void)
    return result;
 }
 
+static HWND win32_clipboard_owner(void)
+{
+   HWND owner = GetActiveWindow();
+   if (!owner)
+   {
+      DWORD pid = 0;
+      owner = GetForegroundWindow();
+      if (!owner || !GetWindowThreadProcessId(owner, &pid) || pid != GetCurrentProcessId())
+         return NULL;
+   }
+   return owner;
+}
+
 #ifdef HAVE_CLIPBOARD_IMAGE_WRITE
 #include <formats/image.h>
 bool frontend_clipboard_set_image(const struct texture_image *image)
 {
-   HWND owner = GetActiveWindow();
+   HWND owner = win32_clipboard_owner();
    size_t pixels, i;
    HGLOBAL block;
    BITMAPINFOHEADER *header;
@@ -875,7 +888,7 @@ char *frontend_clipboard_get_text(void)
 
 bool frontend_clipboard_set_text(const char *text)
 {
-   HWND owner = GetActiveWindow();
+   HWND owner = win32_clipboard_owner();
    UINT format = (GetVersion() & 0x80000000UL) ? CF_TEXT : CF_UNICODETEXT;
    wchar_t *wide;
    size_t units, bytes;
@@ -883,14 +896,7 @@ bool frontend_clipboard_set_text(const char *text)
    wchar_t *temporary = NULL;
    bool ok = false;
 
-   if (!owner)
-   {
-      DWORD pid = 0;
-      owner = GetForegroundWindow();
-      if (!owner || !GetWindowThreadProcessId(owner, &pid) || pid != GetCurrentProcessId())
-         return false;
-   }
-   if (!text || (bytes = strlen(text)) >= SIZE_MAX / sizeof(*wide))
+   if (!owner || !text || (bytes = strlen(text)) >= SIZE_MAX / sizeof(*wide))
       return false;
    if (format == CF_UNICODETEXT)
    {
