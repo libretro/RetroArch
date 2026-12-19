@@ -1433,15 +1433,6 @@ static size_t menu_action_file_badge(file_list_t *list,
          text ? text : "", width);
 }
 
-const char *menu_cbs_get_file_badge(const struct item_file *item, unsigned *width)
-{
-   const menu_file_list_cbs_t *cbs = (const menu_file_list_cbs_t*)item->actiondata;
-   if (!cbs || cbs->action_get_value != menu_action_file_badge
-         || cbs->file_unit || cbs->setting)
-      return NULL;
-   return menu_file_badge(item->type, width);
-}
-
 static size_t menu_action_setting_disp_set_label_generic(
       file_list_t* list,
       unsigned *w, unsigned type, unsigned i,
@@ -1454,6 +1445,24 @@ static size_t menu_action_setting_disp_set_label_generic(
    *w = 0;
    menu_value_copy_path(s2, len2, path);
    return 0;
+}
+
+const char *menu_cbs_get_file_badge(const struct item_file *item, unsigned *width)
+{
+   const menu_file_list_cbs_t *cbs = (const menu_file_list_cbs_t*)item->actiondata;
+   if (!cbs || cbs->file_unit || cbs->setting)
+      return NULL;
+   if (cbs->action_get_value == menu_action_file_badge)
+      return menu_file_badge(item->type, width);
+   /* The browser already lends the parent path. Its standard value
+    * callback only supplies an empty string and zero columns. */
+   if (item->type == FILE_TYPE_PARENT_DIRECTORY
+         && cbs->action_get_value == menu_action_setting_disp_set_label_generic)
+   {
+      *width = 0;
+      return "";
+   }
+   return NULL;
 }
 
 static size_t menu_action_setting_disp_set_label_menu_file_shader(

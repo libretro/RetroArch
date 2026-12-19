@@ -1489,7 +1489,8 @@ static void check_browser_badges(void)
       {FILE_TYPE_PLAIN, "(FILE)"}, {FILE_TYPE_DIRECTORY, "(DIR)"},
       {FILE_TYPE_MOVIE, "(MOVIE)"}, {FILE_TYPE_MUSIC, "(MUSIC)"},
       {FILE_TYPE_IMAGE, "(IMAGE)"}, {FILE_TYPE_IMAGEVIEWER, "(IMAGE)"},
-      {FILE_TYPE_CARCHIVE, "(COMP)"}, {FILE_TYPE_IN_CARCHIVE, "(CFILE)"}
+      {FILE_TYPE_CARCHIVE, "(COMP)"}, {FILE_TYPE_IN_CARCHIVE, "(CFILE)"},
+      {FILE_TYPE_PARENT_DIRECTORY, ""}
    };
    size_t i;
    file_list_t list = {0};
@@ -1502,7 +1503,7 @@ static void check_browser_badges(void)
    {
       menu_file_list_cbs_t cbs = {0};
       menu_entry_t entry;
-      unsigned width = 0;
+      unsigned width = 99;
       const char *badge;
       item.type = cases[i].type;
       item.actiondata = &cbs;
@@ -1516,6 +1517,17 @@ static void check_browser_badges(void)
             && string_is_equal(entry.value, badge)
             && width == strlen(badge) && width == entry.spacing,
             "borrowed browser badge matches the owned value and spacing");
+      if (item.type == FILE_TYPE_PARENT_DIRECTORY)
+      {
+         MENU_ENTRY_INITIALIZE(entry);
+         entry.flags = MENU_ENTRY_FLAG_PATH_ENABLED;
+         CHECK(menu_entry_get_draw(&entry, 0, &list) == item.path
+               && !*entry.value, "parent row borrows its title without a value");
+         MENU_ENTRY_INITIALIZE(entry);
+         entry.flags = MENU_ENTRY_FLAG_PATH_ENABLED;
+         menu_entry_get(&entry, 0, 0, &list, true);
+         CHECK(string_is_equal(entry.path, item.path), "parent action retains its path");
+      }
       cbs.file_unit = 1;
       CHECK(!menu_cbs_get_file_badge(&item, &width), "metadata overrides the file badge");
       cbs.file_unit = 0;
