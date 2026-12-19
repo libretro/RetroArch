@@ -31,22 +31,66 @@
 #include <streams/file_stream.h>
 #include <streams/data_transfer_file.h>
 
-/* @bytes at @offset: one read at the offset, or a seek and a read
- * where the file has none */
+/* A transfer reader treats a short result as terminal. Keep positive
+ * short file reads in the destination and request just the remainder. */
+static int64_t data_transfer_file_read(RFILE *f, uint8_t *dst, int64_t len)
+{
+   int64_t done = 0;
+   do
+   {
+      int64_t got = filestream_read(f, dst + done, len - done);
+      if (got > len - done)
+         return -1;
+      if (got <= 0)
+         return done ? done : got;
+      done += got;
+   } while (done < len);
+   return done;
+}
+
+/* Keep the retry loop's extra live registers off full reads. */
+#if defined(__GNUC__) && (__GNUC__ >= 4)
+__attribute__((noinline))
+#endif
+static int64_t data_transfer_file_read_slow(RFILE *f, int64_t offset,
+      uint8_t *dst, int64_t len, int64_t got)
+{
+   if (got < 0)
+   {
+      if (filestream_seek(f, offset,
+               RETRO_VFS_SEEK_POSITION_START) < 0)
+         return -1;
+      return data_transfer_file_read(f, dst, len);
+   }
+   if (got > len)
+      return -1;
+   /* The request is bounded by the signed file length at open.
+    * Stay positional after progress so the stream cursor is untouched. */
+   if (!got)
+      return 0;
+   while (got < len)
+   {
+      int64_t n = filestream_read_at(f, dst + got, len - got,
+            offset + got);
+      if (n <= 0 || n > len - got)
+         break;
+      got += n;
+   }
+   return got;
+}
+
 static int64_t data_transfer_file_read_at(void *ud, uint64_t offset,
       uint8_t *dst, size_t bytes)
 {
    RFILE  *f = (RFILE*)ud;
+   int64_t len = (int64_t)bytes;
    int64_t got;
    if (offset > (uint64_t)INT64_MAX)
       return -1;
-   if ((got = filestream_read_at(f, dst, (int64_t)bytes,
-               (int64_t)offset)) >= 0)
-      return got;
-   if (filestream_seek(f, (int64_t)offset,
-            RETRO_VFS_SEEK_POSITION_START) < 0)
-      return -1;
-   return filestream_read(f, dst, (int64_t)bytes);
+   got = filestream_read_at(f, dst, len, (int64_t)offset);
+   if (got != len)
+      return data_transfer_file_read_slow(f, (int64_t)offset, dst, len, got);
+   return got;
 }
 
 static void data_transfer_file_release(void *ud)
@@ -130,13 +174,13 @@ data_transfer_t *data_transfer_open_window_ex(const char *path, size_t keep,
 #endif
    /* A single read would commit the whole reservation. Avoid the
     * reserve/commit/release cycle and let the view own the bytes.
-    * A short read falls back to the normal offset reader. */
+    * An incomplete file falls back to the normal offset reader. */
    if (len <= first_read)
    {
       uint8_t *buf = (uint8_t*)malloc(len);
       if (buf)
       {
-         if (filestream_read(f, buf, (int64_t)len) == (int64_t)len
+         if (data_transfer_file_read(f, buf, (int64_t)len) == (int64_t)len
                && (dt = data_transfer_window_from_view(buf, len, buf, free)))
          {
             filestream_close(f);
