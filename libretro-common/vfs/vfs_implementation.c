@@ -2118,6 +2118,7 @@ libretro_vfs_implementation_file *retro_vfs_file_open_stable_impl(
 
 int retro_vfs_file_close_impl(libretro_vfs_implementation_file *stream)
 {
+   int result = 0;
 #ifdef HAVE_ASSET_MOUNTS
    if (stream && stream->archive_lease)
    {
@@ -2126,7 +2127,6 @@ int retro_vfs_file_close_impl(libretro_vfs_implementation_file *stream)
       return 0;
    }
 #endif
-   int result = 0;
    if (!stream)
       return -1;
 
@@ -7857,6 +7857,7 @@ int retro_vfs_dirent_stat_impl(libretro_vfs_implementation_dir *rdir,
 
 int retro_vfs_closedir_impl(libretro_vfs_implementation_dir *rdir)
 {
+   int ret = 0;
 #ifdef HAVE_ASSET_MOUNTS
    if (rdir && rdir->children)
    {
@@ -7868,7 +7869,6 @@ int retro_vfs_closedir_impl(libretro_vfs_implementation_dir *rdir)
       }
    }
 #endif
-   int ret = 0;
 
    if (!rdir)
       return -1;
