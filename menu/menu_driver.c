@@ -4699,6 +4699,48 @@ void menu_fixed_diagram_draw(const menu_entry_t *entry, void *ctx, unsigned dims
    unsigned pad, i;
    int u = (int)unit;
 #ifdef HAVE_OVERLAY
+   if (entry->enum_idx == MENU_ENUM_LABEL_OVERLAY_SCALE_LANDSCAPE
+         || entry->enum_idx == MENU_ENUM_LABEL_OVERLAY_SCALE_PORTRAIT
+         || entry->enum_idx == MENU_ENUM_LABEL_OVERLAY_ASPECT_ADJUST_LANDSCAPE
+         || entry->enum_idx == MENU_ENUM_LABEL_OVERLAY_ASPECT_ADJUST_PORTRAIT)
+   {
+      bool portrait = entry->enum_idx == MENU_ENUM_LABEL_OVERLAY_SCALE_PORTRAIT
+                   || entry->enum_idx == MENU_ENUM_LABEL_OVERLAY_ASPECT_ADJUST_PORTRAIT;
+      bool aspect = entry->enum_idx == MENU_ENUM_LABEL_OVERLAY_ASPECT_ADJUST_LANDSCAPE
+                 || entry->enum_idx == MENU_ENUM_LABEL_OVERLAY_ASPECT_ADJUST_PORTRAIT;
+      int w = portrait ? 3 * u : 6 * u;
+      int h = portrait ? 5 * u : 3 * u;
+      float factor;
+
+      /* Compare each setting independently with its neutral shape.
+       * Compress enlargement to fit the seven-pixel bitmap row. */
+      if (aspect)
+         factor = portrait ? settings->floats.input_overlay_aspect_adjust_portrait
+                           : settings->floats.input_overlay_aspect_adjust_landscape;
+      else
+         factor = portrait ? settings->floats.input_overlay_scale_portrait
+                           : settings->floats.input_overlay_scale_landscape;
+      if (!(factor >= (aspect ? -2.0f : 0.0f) && factor <= 2.0f))
+         return;
+
+      menu_diagram_frame(ctx, dims, x - 7 * u - w / 2, y - h / 2,
+            w, h, u, idle, rect);
+      x += 6 * u;
+      if (aspect)
+         factor = factor < 0 ? 1.0f / (1.0f - factor) : 1.0f + factor * 0.5f;
+      if (portrait && factor > 1.0f)
+         factor = 1.0f + (factor - 1.0f) * 0.4f;
+      if (!aspect || !portrait)
+         w = (int)(w * factor + 0.5f);
+      if (!aspect || portrait)
+         h = (int)(h * factor + 0.5f);
+      if (w > 2 * u && h > 2 * u)
+         menu_diagram_frame(ctx, dims, x - w / 2, y - h / 2, w, h, u, color, rect);
+      else if (w && h)
+         rect(ctx, dims, x - w / 2, y - h / 2, w, h, color);
+      return;
+   }
+
    if (entry->enum_idx == MENU_ENUM_LABEL_OVERLAY_X_SEPARATION_LANDSCAPE
          || entry->enum_idx == MENU_ENUM_LABEL_OVERLAY_Y_SEPARATION_LANDSCAPE
          || entry->enum_idx == MENU_ENUM_LABEL_OVERLAY_X_SEPARATION_PORTRAIT
