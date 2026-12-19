@@ -129,23 +129,29 @@ static int member_cmp(const void *a, const void *b)
                  ((const member_t*)b)->entry->name);
 }
 
-static unsigned lower_index(const member_t *members, unsigned hi, const char *key)
+/* Exact lookups stop at equality. Directory searches need the first
+ * possible child even when there is no entry for the directory. */
+static unsigned member_index(const member_t *members, unsigned count,
+      const char *key, bool exact)
 {
-   unsigned lo = 0;
+   unsigned lo = 0, hi = count;
    while (lo < hi)
    {
       unsigned mid = lo + (hi - lo) / 2;
-      if (strcmp(members[mid].entry->name, key) < 0)
+      int cmp = strcmp(members[mid].entry->name, key);
+      if (!cmp && exact)
+         return mid;
+      if (cmp < 0)
          lo = mid + 1;
       else
          hi = mid;
    }
-   return lo;
+   return exact ? count : lo;
 }
 
 static unsigned lower_member(layer_t *l, const char *key)
 {
-   return lower_index(l->members, l->count, key);
+   return member_index(l->members, l->count, key, false);
 }
 
 static bool valid_member(const char *s)
@@ -326,8 +332,8 @@ int file_archive_stat(const char *path, int64_t *size)
    int flags = 0;
    if (l)
    {
-      unsigned i = lower_member(l, key);
-      if (i < l->count && !strcmp(l->members[i].entry->name, key))
+      unsigned i = member_index(l->members, l->count, key, true);
+      if (i < l->count)
       {
          flags = RETRO_VFS_STAT_IS_VALID;
          if (size)
@@ -514,9 +520,8 @@ static lease_t *acquire_lease(const char *path, uint8_t **data, uint64_t *size,
    size_t len;
    if (!l)
       return NULL;
-   i = lower_member(l, key);
-   if (i == l->count || strcmp(l->members[i].entry->name, key)
-         || (!h && !(h = (lease_t*)malloc(sizeof(*h)))))
+   i = member_index(l->members, l->count, key, true);
+   if (i == l->count || (!h && !(h = (lease_t*)malloc(sizeof(*h)))))
    {
       drop_layer(l);
       return NULL;
@@ -759,13 +764,13 @@ static size_t make_delta(layer_t *base, size_t size, layer_t *next,
       if (i < next->count)
       {
          const rzip_entry_t *e = order[i]->entry;
-         unsigned j = lower_member(base, e->name);
+         unsigned j = member_index(base->members, base->count, e->name, true);
          const rzip_entry_t *b;
          if (j == base->count || e->data_off < pos || e->data_off > len
                || e->csize > len - e->data_off || e->csize <= sizeof(r))
             continue;
          b = rzip_archive_entry(base->zip, base->members[j].index);
-         if (strcmp(b->name, e->name) || b->csize != e->csize
+         if (b->csize != e->csize
                || b->data_off > size || b->csize > size - b->data_off
                || memcmp(base->bytes + b->data_off, next->bytes + e->data_off, e->csize))
             continue;
@@ -941,16 +946,23 @@ size_t file_archive_tail_size(unsigned slot)
  * Each reused record must fill the same space in the new layout. Local
  * timestamps and extra fields may remain those of the previous build.
  * Installation checks every decoded member against the new CRC. */
-static bool reuse_record(layer_t *l, const member_t *lookup,
+static bool reuse_record(layer_t *l, const member_t *lookup, unsigned *next,
       const rzip_entry_t *e, size_t span, uint8_t *dst)
 {
    const rzip_entry_t *old;
    unsigned count = rzip_archive_num_entries(l->zip);
-   unsigned i = lower_index(lookup, count, e->name);
-   if (i == count)
-      return false;
+   unsigned i = *next;
+   /* Adjacent records usually stay adjacent across updates. Re-sync
+    * by name after insertions, deletions or changes in build order. */
+   if (i >= count || strcmp(lookup[i].entry->name, e->name))
+   {
+      i = member_index(lookup, count, e->name, true);
+      if (i == count)
+         return false;
+   }
+   *next = i + 1;
    old = lookup[i].entry;
-   if (strcmp(old->name, e->name) || old->crc != e->crc
+   if (old->crc != e->crc
          || old->size != e->size || old->csize != e->csize
          || old->method != e->method || old->flags != e->flags
          || old->local_off > l->length || span > l->length - old->local_off
@@ -981,6 +993,8 @@ bool file_archive_plan(unsigned slot, const uint8_t *tail, size_t len,
     * directory would cause a separate request for its local header. */
    {
       unsigned count = rzip_archive_num_entries(l->zip);
+      unsigned next = 0;
+      bool sorted = true;
       member_t *lookup = (member_t*)calloc(count, sizeof(member_t));
       if (!lookup)
          goto done;
@@ -988,8 +1002,11 @@ bool file_archive_plan(unsigned slot, const uint8_t *tail, size_t len,
       {
          lookup[i].entry = rzip_archive_metadata(l->zip, i);
          lookup[i].index = i;
+         if (sorted && i && member_cmp(lookup + i - 1, lookup + i) > 0)
+            sorted = false;
       }
-      qsort(lookup, count, sizeof(member_t), member_cmp);
+      if (!sorted)
+         qsort(lookup, count, sizeof(member_t), member_cmp);
 
       /* Only the directory and end record are authoritative here. The
        * local headers are unavailable until the ranges have arrived. */
@@ -1016,7 +1033,7 @@ bool file_archive_plan(unsigned slot, const uint8_t *tail, size_t len,
          /* Whole records inside the suffix have already arrived. */
          if (e->local_off >= total - len)
             continue;
-         if (reuse_record(l, lookup, e, (size_t)(end - e->local_off),
+         if (reuse_record(l, lookup, &next, e, (size_t)(end - e->local_off),
                   plan->bytes + (size_t)e->local_off))
          {
             if (!e->is_dir)

@@ -19,6 +19,28 @@ static bool install(const char *path)
    return ok;
 }
 
+static void check_reordered(void)
+{
+   file_archive_plan_t plan;
+   size_t tail;
+   int64_t len;
+   void *data;
+   file_archive_range_t r;
+   file_archive_mount(0, "assets", "ordered.zip");
+   tail = file_archive_tail_size(0);
+   assert(filestream_read_file("reordered.zip", &data, &len));
+   assert(tail && tail < (size_t)len);
+   assert(file_archive_plan(0, (uint8_t*)data + len - tail, tail, len, &plan));
+   assert(plan.count == 1 && plan.length == (size_t)len);
+   r = plan.ranges[0];
+   assert(r.start < r.end && r.end - r.start < 64);
+   memcpy(plan.bytes + r.start, (uint8_t*)data + r.start, r.end - r.start);
+   assert(!memcmp(plan.bytes, data, len));
+   free(plan.bytes);
+   free(data);
+   file_archive_mount(0, NULL, NULL);
+}
+
 static void install_ranges(void)
 {
    file_archive_plan_t plan;
@@ -253,6 +275,7 @@ int main(void)
    int64_t size;
    unsigned count = 0;
 
+   check_reordered();
    check_split_delta();
    assert(install("old.zip"));
    file_archive_mount(0, "assets", "bundle.zip");

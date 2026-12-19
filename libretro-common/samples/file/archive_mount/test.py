@@ -29,6 +29,14 @@ with tempfile.TemporaryDirectory() as work:
             archive.writestr("menu/profile", version, zipfile.ZIP_DEFLATED)
             archive.writestr("menu/" + version, version)
             archive.writestr(zipfile.ZipInfo("menu/font"), bytes(range(256)) * 300)
+    # Exercise an ordered update with a deletion, an insertion, and a
+    # pair of files that swap positions in the new central directory.
+    for name, entries in (("assets/ordered.zip", "abcdef"),
+                          ("reordered.zip", "acd2fe")):
+        with zipfile.ZipFile(name, "w") as archive:
+            for entry in entries:
+                archive.writestr(zipfile.ZipInfo("menu/" + entry),
+                                 entry.encode() * (3 if entry == "2" else 40000))
     # Cut a real ZIP across its local headers, names, stored and deflated
     # payloads and central directory. The base has no "menu/new" entry.
     base = Path("old.zip").read_bytes()
