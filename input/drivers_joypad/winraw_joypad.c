@@ -1691,15 +1691,22 @@ static bool winraw_joypad_add_device(HANDLE hDevice)
 
       if (num_btn_caps > WINRAW_LOCAL_CAPS)
       {
-         /* Borrow the value buffer until the button metadata is read.
-          * Value setup then owns it, even if the button query failed. */
+         size_t button_bytes = num_btn_caps * sizeof(*btn_caps);
+         size_t value_bytes  = caps.NumberInputValueCaps * sizeof(*value_buffer);
+
+         /* Value setup takes ownership even if the button query fails.
+          * It may retain the buffer until disconnect, so allow at most
+          * 12.5% extra space when the button list is larger. */
          if (caps.NumberInputValueCaps > WINRAW_LOCAL_CAPS
-               && num_btn_caps * sizeof(*btn_caps)
-                  <= caps.NumberInputValueCaps * sizeof(*value_buffer))
+               && button_bytes <= value_bytes)
             value_buffer = (HIDP_VALUE_CAPS*)calloc(caps.NumberInputValueCaps,
                   sizeof(*value_buffer));
          btn_caps = value_buffer ? (HIDP_BUTTON_CAPS*)value_buffer
                : (HIDP_BUTTON_CAPS*)calloc(num_btn_caps, sizeof(*btn_caps));
+         if (caps.NumberInputValueCaps > WINRAW_LOCAL_CAPS
+               && button_bytes > value_bytes
+               && button_bytes - value_bytes <= value_bytes / 8)
+            value_buffer = (HIDP_VALUE_CAPS*)btn_caps;
       }
 
       /* Polling only needs the first usage page and base, plus the

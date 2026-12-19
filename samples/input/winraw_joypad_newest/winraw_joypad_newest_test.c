@@ -206,7 +206,10 @@ static void *count_alloc(size_t count, size_t size)
    if (count > 12 && (size == sizeof(HIDP_VALUE_CAPS)
          || size == sizeof(HIDP_BUTTON_CAPS)))
       large_allocations++;
-   if (count == 13 && size == sizeof(HIDP_VALUE_CAPS))
+   if (fail_button_alloc && count == 14 && size == sizeof(HIDP_BUTTON_CAPS))
+      return NULL;
+   if ((count == 13 && size == sizeof(HIDP_VALUE_CAPS))
+         || (count == 14 && size == sizeof(HIDP_BUTTON_CAPS)))
    {
       large_caps = calloc(count, size);
       return large_caps;
@@ -217,8 +220,6 @@ static void *count_alloc(size_t count, size_t size)
       value_allocations++;
    if (count <= 12 && size == sizeof(HIDP_BUTTON_CAPS))
       button_allocations++;
-   if (fail_button_alloc && count == 14 && size == sizeof(HIDP_BUTTON_CAPS))
-      return NULL;
    return calloc(count, size);
 }
 
@@ -882,15 +883,53 @@ int main(void)
    }
    winraw_joypad_remove_device(HELD);
 
+   /* A slightly larger button buffer can serve both queries. */
+   value_caps_count  = 13;
+   large_allocations = 0;
+   if (!winraw_joypad_add_device(HELD)
+         || large_allocations != 1
+         || winraw_joypad_pads[0].num_buttons != 21
+         || winraw_joypad_pads[0].num_values != 7
+         || !large_caps || winraw_joypad_pads[0].heap_values != large_caps
+         || winraw_joypad_pads[0].heap_values[6].slot != 5)
+   {
+      printf("FAIL: larger button list used %u allocations\n", large_allocations);
+      failures++;
+   }
+   winraw_joypad_remove_device(HELD);
+   if (large_caps)
+   {
+      printf("FAIL: shared capability buffer survived disconnect\n");
+      failures++;
+   }
+
+   /* Avoid retaining a much larger button buffer until disconnect. */
+   button_caps_count = 64;
+   large_allocations = 0;
+   if (!winraw_joypad_add_device(HELD)
+         || large_allocations != 2 || !large_caps
+         || winraw_joypad_pads[0].heap_values != large_caps)
+   {
+      printf("FAIL: oversized button buffer retained\n");
+      failures++;
+   }
+   winraw_joypad_remove_device(HELD);
+   button_caps_count = 14;
+
    /* A feature report can supply buttons even when the HID button
     * capabilities could not be read. Do not query an unknown page. */
-   value_caps_count  = 13; /* too short to hold the buttons */
    fail_button_alloc = 1;
    if (!winraw_joypad_add_device(HELD))
       failures++;
    else
    {
       unsigned long before = parses;
+      if (!large_caps || winraw_joypad_pads[0].heap_values != large_caps
+            || winraw_joypad_pads[0].num_values != 7)
+      {
+         printf("FAIL: missing values after button allocation failure\n");
+         failures++;
+      }
       winraw_joypad_pads[0].num_buttons = 19;
       winraw_joypad_take_hid(HELD, rec, 4, 1, NULL);
       winraw_joypad_parse_held();
