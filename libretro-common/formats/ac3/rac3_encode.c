@@ -714,117 +714,107 @@ static size_t pack_frame(rac3_encoder_t *e, rac3_bw_t *w, unsigned csnroffst,
       unsigned fsnroffst, unsigned frmsizecod, bool silent)
 {
    unsigned blk, ch, i;
-   unsigned ends[ENC_NCH_MAX + 1];
+   unsigned ends[ENC_NCH_MAX];
+   /* Reuse headers are all zero. Per channel: blksw, dithflag,
+    * two exponent bits. Fixed flags: dynrnge, cplstre, baie,
+    * snroffste, deltbaie and skiple. */
+   unsigned reuse_bits = 4 * e->nfchans + 6 + (e->acmod == 0)
+         + (e->acmod == 2) + e->lfeon;
+   /* The first six bytes are aligned. CRC1 stays clear until the
+    * packet is complete. A null writer only measures field widths. */
+   if (w->p && w->cap >= 6)
+   {
+      w->p[0] = 0x0b;
+      w->p[1] = 0x77;
+      w->p[4] = (uint8_t)((e->fscod << 6) | frmsizecod);
+      w->p[5] = 8 << 3; /* bsid 8, bsmod complete main */
+   }
+   w->bit = 48;
+   bw_put(w, e->acmod, 3);
+   if ((e->acmod & 1) && e->acmod != 1) w->bit += 2;   /* cmixlev -3 dB */
+   if (e->acmod & 4) w->bit += 2;                        /* surmixlev -3 dB */
+   if (e->acmod == 2) w->bit += 2;                       /* dsurmod */
+   /* dialnorm -31 dB, no compression, language or production info. */
+   bw_put(w, (e->lfeon << 5) | 31, 6);
+   w->bit += 3;
+   if (e->acmod == 0)
+      bw_put(w, 31 << 3, 8);
+   /* copyrightb, origbs, timecod1e, timecod2e, addbsie */
+   bw_put(w, 8, 5);
+
+   /* Block zero sets the parameters reused by the other five.
+    * The packet starts cleared, including blksw, dithflag and dynrnge. */
+   w->bit += 2 * e->nfchans + 1 + (e->acmod == 0);
+   bw_put(w, 2, 2);                         /* coupling strategy off */
+   if (e->acmod == 2)
+      bw_put(w, 16, 5);                     /* rematrixing off */
+   for (ch = 0; ch < e->nfchans; ch++) bw_put(w, 1, 2); /* D15 */
+   if (e->lfeon) bw_put(w, 1, 1);
+   for (ch = 0; ch < e->nfchans; ch++) bw_put(w, 60, 6);   /* chbwcod */
+   for (ch = 0; ch < e->nfchans; ch++)
+   {
+      put_exponents(w, e->scratch.alloc.exps[silent ? 0 : ch], ENC_FULL_BINS);
+      bw_put(w, 0, 2);                                     /* gainrng */
+   }
+   if (e->lfeon)
+      put_exponents(w, e->scratch.alloc.exps[ENC_NCH_MAX], ENC_LFE_BINS);
+   /* Bit allocation parameters bracketed by baie and snroffste. */
+   bw_put(w, (1u << 12) | (ENC_SDCYCOD << 10) | (ENC_FDCYCOD << 8)
+         | (ENC_SGAINCOD << 6) | (ENC_DBPBCOD << 4)
+         | (ENC_FLOORCOD << 1) | 1u, 13);
+   bw_put(w, csnroffst, 6);
+   for (ch = 0; ch < e->nfchans + e->lfeon; ch++)
+      bw_put(w, (fsnroffst << 3) | ENC_FGAINCOD, 7);
+   w->bit += 2;                             /* deltbaie, skiple */
+
+   if (!w->p)
+      return w->bit + 5 * reuse_bits;
+
    /* The allocation applies to all six blocks. Skip the trailing
     * bins with no mantissa once per channel. */
-   if (w->p)
+   for (ch = 0; ch < (silent ? 1u : e->nfchans); ch++)
    {
-      unsigned channels = silent ? 1 : e->nfchans;
-      for (ch = 0; ch < channels; ch++)
+      unsigned end = ENC_FULL_BINS;
+      const uint8_t *bap = e->scratch.alloc.work.bap[ch];
+      while (end && !bap[end - 1])
       {
-         unsigned end = ENC_FULL_BINS;
-         while (end && !e->scratch.alloc.work.bap[ch][end - 1])
-            end--;
-         ends[ch] = end;
+         if (end >= 8)
+         {
+            uint64_t tail;
+            memcpy(&tail, bap + end - 8, sizeof(tail));
+            if (!tail)
+            {
+               end -= 8;
+               continue;
+            }
+         }
+         end--;
       }
+      ends[ch] = end;
    }
-   w->bit = 0;
-   /* syncinfo: crc1 filled in later */
-   bw_put(w, 0x0B77, 16);
-   bw_put(w, 0, 16);
-   bw_put(w, e->fscod, 2);
-   bw_put(w, frmsizecod, 6);
-   /* bsi */
-   bw_put(w, 8, 5);              /* bsid */
-   bw_put(w, 0, 3);              /* bsmod: complete main */
-   bw_put(w, e->acmod, 3);
-   if ((e->acmod & 1) && e->acmod != 1) bw_put(w, 0, 2);   /* cmixlev -3 dB */
-   if (e->acmod & 4) bw_put(w, 0, 2);                        /* surmixlev -3 dB */
-   if (e->acmod == 2) bw_put(w, 0, 2);                       /* dsurmod */
-   bw_put(w, e->lfeon, 1);
-   bw_put(w, 31, 5);             /* dialnorm: -31 dB, no attenuation in decoders that apply it */
-   bw_put(w, 0, 1);              /* compre */
-   bw_put(w, 0, 1);              /* langcode */
-   bw_put(w, 0, 1);              /* audprodie */
-   if (e->acmod == 0)
-   {
-      bw_put(w, 31, 5);
-      bw_put(w, 0, 3);
-   }
-   bw_put(w, 0, 1);              /* copyrightb */
-   bw_put(w, 1, 1);              /* origbs */
-   bw_put(w, 0, 1);              /* timecod1e */
-   bw_put(w, 0, 1);              /* timecod2e */
-   bw_put(w, 0, 1);              /* addbsie */
 
    for (blk = 0; blk < 6; blk++)
    {
-      /* The packet starts cleared. Skip zero blksw, dithflag and
-       * dynrnge fields, including the second dual-mono flag. */
-      w->bit += 2 * e->nfchans + 1 + (e->acmod == 0);
-      /* coupling: block 0 says off, later blocks reuse */
-      if (blk == 0) { bw_put(w, 1, 1); bw_put(w, 0, 1); }
-      else bw_put(w, 0, 1);
-      if (e->acmod == 2)
+      unsigned source = silent ? 0 : blk;
+      rac3_group_t groups[3] = {{0}};
+      if (blk) w->bit += reuse_bits;
+      for (ch = 0; ch < e->nfchans; ch++)
       {
-         if (blk == 0) { bw_put(w, 1, 1); for (i = 0; i < 4; i++) bw_put(w, 0, 1); }
-         else bw_put(w, 0, 1);
+         unsigned channel = silent ? 0 : ch;
+         rac3_write_channel(e, w, groups, source, channel, ends[channel]);
       }
-      /* exponent strategy: D15 in block 0, reuse after */
-      for (ch = 0; ch < e->nfchans; ch++) bw_put(w, blk == 0 ? 1 : 0, 2);
-      if (e->lfeon) bw_put(w, blk == 0 ? 1 : 0, 1);
-      if (blk == 0)
+      if (e->lfeon)
+         rac3_write_channel(e, w, groups, source, ENC_NCH_MAX, ENC_LFE_BINS);
+      for (i = 0; i < 3; i++)
       {
-         for (ch = 0; ch < e->nfchans; ch++) bw_put(w, 60, 6);   /* chbwcod */
-         for (ch = 0; ch < e->nfchans; ch++)
+         rac3_group_t *g = &groups[i];
+         if (!g->left) continue;
+         while (g->left)
          {
-            put_exponents(w, e->scratch.alloc.exps[silent ? 0 : ch], ENC_FULL_BINS);
-            bw_put(w, 0, 2);                                     /* gainrng */
+            g->code *= i == 0 ? 3 : i == 1 ? 5 : 11;
+            g->left--;
          }
-         if (e->lfeon)
-            put_exponents(w, e->scratch.alloc.exps[ENC_NCH_MAX], ENC_LFE_BINS);
-      }
-      /* bit allocation parameters and SNR offsets: block 0 only */
-      if (blk == 0)
-      {
-         bw_put(w, 1, 1);
-         bw_put(w, ENC_SDCYCOD, 2); bw_put(w, ENC_FDCYCOD, 2); bw_put(w, ENC_SGAINCOD, 2);
-         bw_put(w, ENC_DBPBCOD, 2); bw_put(w, ENC_FLOORCOD, 3);
-         bw_put(w, 1, 1);
-         bw_put(w, csnroffst, 6);
-         for (ch = 0; ch < e->nfchans; ch++) { bw_put(w, fsnroffst, 4); bw_put(w, ENC_FGAINCOD, 3); }
-         if (e->lfeon) { bw_put(w, fsnroffst, 4); bw_put(w, ENC_FGAINCOD, 3); }
-      }
-      else
-      {
-         bw_put(w, 0, 1);
-         bw_put(w, 0, 1);
-      }
-      bw_put(w, 0, 1);            /* deltbaie */
-      bw_put(w, 0, 1);            /* skiple */
-      /* mantissas */
-      if (!w->p) continue;
-      {
-         unsigned source = silent ? 0 : blk;
-         rac3_group_t groups[3] = {{0}};
-         for (ch = 0; ch < e->nfchans; ch++)
-         {
-            unsigned channel = silent ? 0 : ch;
-            rac3_write_channel(e, w, groups, source, channel, ends[channel]);
-         }
-         if (e->lfeon)
-            rac3_write_channel(e, w, groups, source, ENC_NCH_MAX, ENC_LFE_BINS);
-         for (i = 0; i < 3; i++)
-         {
-            rac3_group_t *g = &groups[i];
-            if (!g->left) continue;
-            while (g->left)
-            {
-               g->code *= i == 0 ? 3 : i == 1 ? 5 : 11;
-               g->left--;
-            }
-            rac3_store_bits(w, g->bit, g->code, i == 0 ? 5 : 7);
-         }
+         rac3_store_bits(w, g->bit, g->code, i == 0 ? 5 : 7);
       }
    }
    /* auxdata: auxdatae = 0 is the last bit before errorcheck; the
