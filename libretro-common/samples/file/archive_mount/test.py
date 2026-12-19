@@ -59,6 +59,11 @@ with tempfile.TemporaryDirectory() as work:
     invalid = delta.copy()
     struct.pack_into("=I", invalid, 20, 0xffffffff)
     Path("offset.delta").write_bytes(invalid)
+    # A shared prefix must still leave the base checksum enforced.
+    prefix = struct.pack("=10I", 0x315A4152, zlib.crc32(base) ^ 1,
+                         zlib.crc32(target), len(target),
+                         0, 0, 2, len(target) - 2, 0, 0)
+    Path("base-crc.delta").write_bytes(prefix + target[2:])
     delta[8] ^= 1
     Path("broken.delta").write_bytes(delta)
     with zipfile.ZipFile("assets/tree.zip", "w") as archive:

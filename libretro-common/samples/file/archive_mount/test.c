@@ -137,7 +137,9 @@ static void check_cache(void)
 static void check_split_delta(void)
 {
    file_archive_plan_t plan;
-   static const char *invalid[] = {"short.delta", "offset.delta", "broken.delta"};
+   static const char *invalid[] = {
+      "short.delta", "offset.delta", "base-crc.delta", "broken.delta"
+   };
    size_t tail, i;
    int64_t len;
    void *data;

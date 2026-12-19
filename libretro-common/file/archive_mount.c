@@ -592,12 +592,12 @@ static layer_t *mount_delta(layer_t *base, uint8_t *patch, size_t left)
       goto fail;
    if (base->mapping)
       filestream_prefetch(base->mapping, 0, base->length);
-   if (header.base_crc != encoding_crc32(0, base->bytes, base->length)
-         || !(d = (delta_t*)calloc(1, sizeof(*d))))
+   if (!(d = (delta_t*)calloc(1, sizeof(*d))))
       goto fail;
    while (left >= sizeof(delta_record_t))
    {
       delta_record_t r;
+      bool first = !pos;
       memcpy(&r, p, sizeof(r));
       p += sizeof(r);
       left -= sizeof(r);
@@ -630,6 +630,16 @@ static layer_t *mount_delta(layer_t *base, uint8_t *patch, size_t left)
          d->spans[d->count].data = src;
          pos += r.length;
          d->spans[d->count++].end = pos;
+      }
+      /* An initial copy from offset zero often covers most of the
+       * ZIP. Continue the base checksum from that shared prefix. */
+      if (first && pos)
+      {
+         bool shared = !r.literal && !r.offset;
+         size_t start = shared ? pos : 0;
+         if (header.base_crc != encoding_crc32(shared ? d->crc : 0,
+                  base->bytes + start, base->length - start))
+            goto fail;
       }
    }
    if (left || !pos || pos != header.length || d->crc != header.crc
