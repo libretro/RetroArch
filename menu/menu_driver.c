@@ -4644,6 +4644,27 @@ static int menu_delay_offset(float fraction, int width)
    return MAX(1, (int)(fraction * width + 0.5f));
 }
 
+static void menu_diagram_infinity(void *ctx, unsigned dims, int x, int y,
+      int u, uint32_t color, menu_grid_rect_t rect)
+{
+   unsigned i;
+   /* Uncapped. Draw the loops without relying on a font glyph. */
+   for (i = 0; i < 2; i++)
+   {
+      int side = i ? u : -u;
+      int edge = x + 7 * side;
+      int start = x + (i ? 3 : -6) * u;
+      rect(ctx, dims, start, y - 3 * u, 4 * u, u, color);
+      rect(ctx, dims, start, y + 3 * u, 4 * u, u, color);
+      rect(ctx, dims, edge, y - 2 * u, u, 5 * u, color);
+      rect(ctx, dims, x + 2 * side, y - 2 * u, u, u, color);
+      rect(ctx, dims, x + 2 * side, y + 2 * u, u, u, color);
+      rect(ctx, dims, x + side, y - u, u, u, color);
+      rect(ctx, dims, x + side, y + u, u, u, color);
+   }
+   rect(ctx, dims, x, y, u, u, color);
+}
+
 void menu_fixed_diagram_draw(const menu_entry_t *entry, void *ctx, unsigned dims, int x, int y,
       unsigned unit, uint32_t color, uint32_t idle, menu_grid_rect_t rect)
 {
@@ -4688,6 +4709,29 @@ void menu_fixed_diagram_draw(const menu_entry_t *entry, void *ctx, unsigned dims
       return;
    }
 #endif
+   if (entry->enum_idx == MENU_ENUM_LABEL_SAVESTATE_SLOT_SIZE
+         || entry->enum_idx == MENU_ENUM_LABEL_SAVESTATE_MAX_KEEP
+         || entry->enum_idx == MENU_ENUM_LABEL_REPLAY_MAX_KEEP)
+   {
+      unsigned count = entry->enum_idx == MENU_ENUM_LABEL_SAVESTATE_SLOT_SIZE
+            ? (unsigned)SETTINGS_SAVESTATE_SLOT_SIZE(settings)
+            : (entry->enum_idx == MENU_ENUM_LABEL_REPLAY_MAX_KEEP
+               ? settings->uints.replay_max_keep : settings->uints.savestate_max_keep);
+      if (!count)
+         menu_diagram_infinity(ctx, dims, x, y, u, color, rect);
+      else
+      {
+         /* Leave room for an ellipsis when the whole set cannot fit. */
+         unsigned visible = count > 10 ? 8 : count;
+         int left = x - (count > 10 ? 15 : (int)visible * 3 / 2) * u;
+         for (i = 0; i < visible; i++, left += 3 * u)
+            rect(ctx, dims, left, y - 2 * u, 2 * u, 5 * u, color);
+         if (count > visible)
+            for (i = 0; i < 3; i++, left += 2 * u)
+               rect(ctx, dims, left, y + 2 * u, u, u, color);
+      }
+      return;
+   }
    if (entry->enum_idx == MENU_ENUM_LABEL_MENU_FRAME_RATE)
    {
       /* Identify the selected timing source even without a loaded core. */
@@ -4781,21 +4825,7 @@ void menu_fixed_diagram_draw(const menu_entry_t *entry, void *ctx, unsigned dims
          return;
       if (!slow && ratio < 0.1f)
       {
-         /* Uncapped. Draw the loops without relying on a font glyph. */
-         for (i = 0; i < 2; i++)
-         {
-            int side = i ? u : -u;
-            int edge = x + 7 * side;
-            int start = x + (i ? 3 : -6) * u;
-            rect(ctx, dims, start, y - 3 * u, 4 * u, u, color);
-            rect(ctx, dims, start, y + 3 * u, 4 * u, u, color);
-            rect(ctx, dims, edge, y - 2 * u, u, 5 * u, color);
-            rect(ctx, dims, x + 2 * side, y - 2 * u, u, u, color);
-            rect(ctx, dims, x + 2 * side, y + 2 * u, u, u, color);
-            rect(ctx, dims, x + side, y - u, u, u, color);
-            rect(ctx, dims, x + side, y + u, u, u, color);
-         }
-         rect(ctx, dims, x, y, u, u, color);
+         menu_diagram_infinity(ctx, dims, x, y, u, color, rect);
          return;
       }
       /* Normal speed above, configured speed below. Scale both by
