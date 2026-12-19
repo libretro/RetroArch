@@ -1117,6 +1117,7 @@ struct menu_file_drop
    struct string_list files;
    int x, y;
    bool text;
+   bool url;
    size_t image_size; /* Encoded image in the first list element. */
 };
 

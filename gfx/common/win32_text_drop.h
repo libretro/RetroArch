@@ -34,6 +34,9 @@ static FORMATETC win32_png_format = {
 static FORMATETC win32_dib_format = {
    CF_DIB, NULL, DVASPECT_CONTENT, -1, TYMED_HGLOBAL
 };
+static FORMATETC win32_url_format = {
+   0, NULL, DVASPECT_CONTENT, -1, TYMED_HGLOBAL
+};
 static FORMATETC win32_contents_format = {
    0, NULL, DVASPECT_CONTENT, 0, TYMED_ISTREAM | TYMED_HGLOBAL
 };
@@ -41,7 +44,7 @@ static FORMATETC win32_contents_format = {
 static FORMATETC *win32_drop_format(IDataObject *data)
 {
    FORMATETC *formats[] = { &win32_png_format, &win32_file_format,
-      &win32_contents_format, &win32_dib_format };
+      &win32_contents_format, &win32_dib_format, &win32_url_format, &win32_text_format };
    unsigned i;
    if (!data)
       return NULL;
@@ -136,6 +139,14 @@ static bool win32_drop_image(STGMEDIUM *medium, POINT point, bool dib)
       string_list_free(files);
       return false;
    }
+   if (!dib && size >= 18 && !memcmp(dst, "[InternetShortcut]", 18))
+   {
+      char *line = strstr(dst, "\nURL=");
+      bool queued = line && menu_driver_drop_text(line + 5,
+            strcspn(line + 5, "\r\n"), point.x, point.y);
+      string_list_free(files);
+      return queued;
+   }
    ((struct menu_file_drop*)files)->image_size = size + prefix;
    return menu_driver_drop(files);
 }
@@ -198,7 +209,7 @@ static HRESULT STDMETHODCALLTYPE win32_drop_receive(IDropTarget *self,
                (WPARAM)medium.hGlobal, &client))
          *effect = DROPEFFECT_COPY;
    }
-   else if (format != &win32_text_format)
+   else if (format != &win32_text_format && format != &win32_url_format)
    {
       if (win32_drop_image(&medium, client, format == &win32_dib_format))
          *effect = DROPEFFECT_COPY;
@@ -239,6 +250,7 @@ static void win32_text_drop_sync(HWND hwnd, bool enable)
 {
    if (enable && !win32_text_drop_window && SUCCEEDED(OleInitialize(NULL)))
    {
+      win32_url_format.cfFormat = RegisterClipboardFormatA("UniformResourceLocatorW");
       win32_png_format.cfFormat = RegisterClipboardFormatA("PNG");
       win32_contents_format.cfFormat = RegisterClipboardFormatA("FileContents");
       if (SUCCEEDED(RegisterDragDrop(hwnd, &win32_text_drop_target)))

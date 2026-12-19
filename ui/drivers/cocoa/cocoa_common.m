@@ -430,7 +430,8 @@ retro_time_t cocoa_last_vblank_time(void)
 
 #if TARGET_OS_OSX
    [self setAutoresizingMask:NSViewWidthSizable | NSViewHeightSizable];
-   NSArray *array = [cocoa_drop_image_types() arrayByAddingObject:RARCH_PBOARD_TYPE_FILENAMES];
+   NSArray *array = [cocoa_drop_image_types() arrayByAddingObjectsFromArray:
+         [NSArray arrayWithObjects:RARCH_PBOARD_TYPE_FILENAMES, @"public.url", NSStringPboardType, nil]];
    [self registerForDraggedTypes:array];
 
    video_driver_display_type_set(RARCH_DISPLAY_OSX);
@@ -802,6 +803,12 @@ retro_time_t cocoa_last_vblank_time(void)
         }
         if (bytes)
             return menu_driver_drop_image([bytes bytes], [bytes length], (int)p.x, (int)p.y);
+        NSString *text = [board stringForType:@"public.url"];
+        if (!text)
+            text = [board stringForType:NSStringPboardType];
+        if (text)
+            return menu_driver_drop_text([text UTF8String],
+                  [text lengthOfBytesUsingEncoding:NSUTF8StringEncoding], (int)p.x, (int)p.y);
     }
 #endif
     return NO;

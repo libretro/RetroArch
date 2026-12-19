@@ -1681,6 +1681,11 @@ static void wl_data_device_handle_enter(void *data,
       offer_data->accepted_mime = offer_data->image_mime;
       preferred = WL_DATA_DEVICE_MANAGER_DND_ACTION_COPY;
    }
+   else if (!offer_data->accepted_mime && offer_data->text_mime)
+   {
+      offer_data->accepted_mime = offer_data->text_mime;
+      preferred = WL_DATA_DEVICE_MANAGER_DND_ACTION_COPY;
+   }
 #endif
    wl_data_offer_accept(offer, serial, offer_data->accepted_mime);
 
