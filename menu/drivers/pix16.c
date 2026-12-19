@@ -2952,12 +2952,12 @@ static void pix16_diagram_rect(void *ctx, unsigned dims, int x, int y,
    pix16_fill((pix16_t*)ctx, x, y, w, h, (uint16_t)color);
 }
 
-/* Two glyph columns by one text row, in pix16_background order.
- * Emit horizontal runs directly into the clipped framebuffer. */
-static void pix16_background_icon(pix16_t *pix, unsigned index,
-      int x, int y, uint16_t color)
+/* Two glyph columns by one text row, in background and launch effect
+ * enum order. Emit horizontal runs directly into the clipped framebuffer. */
+static void pix16_effect_icon(pix16_t *pix, enum msg_hash_enums id,
+      unsigned index, int x, int y, uint16_t color)
 {
-   static const uint16_t patterns[][7] = {
+   static const uint16_t backgrounds[][7] = {
       {0x1010,0x2828,0x4444,0x8282,0x4444,0x2828,0x1010}, /* Diamonds */
       {0x0000,0xaaaa,0x3333,0xe38e,0xe38e,0x0ff0,0x0ff0}, /* Mode 7 */
       {0x1000,0x3821,0x1000,0x0080,0x41c0,0x0084,0x0800}, /* Stars */
@@ -2969,12 +2969,37 @@ static void pix16_background_icon(pix16_t *pix, unsigned index,
       {0x2004,0x0180,0x8180,0x0021,0x0c00,0x0c0c,0x400c}, /* Snow */
       {0xffff,0x0000,0xffff,0xffff,0x0000,0xffff,0x0000}  /* Copper */
    };
+   static const uint16_t transitions[][7] = {
+      {0x0ff0,0x1008,0x27c4,0x2824,0x21c4,0x1008,0x0ff0}, /* Swirl */
+      {0xeeee,0xeeee,0xeeee,0x0000,0xeeee,0xeeee,0xeeee}, /* Mosaic */
+      {0x0000,0x0000,0x0180,0x7ffe,0x0180,0x0000,0x0000}, /* CRT */
+      {0x781e,0x4812,0x0990,0x0000,0x0990,0x4812,0x781e}, /* Zoom */
+      {0x03c0,0x0c30,0x1008,0x1188,0x1008,0x0c30,0x03c0}, /* Iris */
+      {0x0180,0x0180,0x0db0,0x07e0,0x03c0,0x0180,0xffff}, /* Wipe */
+      {0xffa4,0xfc90,0xff42,0xf928,0xfe81,0xf644,0xfd10}, /* Dissolve */
+      {0x0180,0x1188,0x2184,0x7dbe,0x2184,0x1188,0x0180}, /* Split */
+      {0x2184,0x1248,0x07e0,0xffff,0x07e0,0x1248,0x2184}, /* Blast */
+      {0x0180,0x03c0,0x07e0,0x0180,0x0180,0x0000,0xffff}, /* Roll */
+      {0x2d98,0xb346,0x4ab9,0x9572,0x6a85,0xd1ac,0x3965}, /* Static */
+      {0x07e0,0x0810,0x0030,0x01c0,0x0180,0x0000,0x0180}  /* Random */
+   };
+   const uint16_t *pattern;
    unsigned row;
-   if (index >= ARRAY_SIZE(patterns))
-      return;
+   if (id == MENU_ENUM_LABEL_MENU_PIX16_TRANSITION)
+   {
+      if (index >= ARRAY_SIZE(transitions))
+         return;
+      pattern = transitions[index];
+   }
+   else
+   {
+      if (index >= ARRAY_SIZE(backgrounds))
+         return;
+      pattern = backgrounds[index];
+   }
    for (row = 0; row < 7; row++)
    {
-      unsigned bits = patterns[index][row];
+      unsigned bits = pattern[row];
       int col;
       for (col = 0; col < 16; col++)
       {
@@ -3109,8 +3134,10 @@ static size_t pix16_setting_indicator(pix16_t *pix, int left, int right,
 static void pix16_dropdown(pix16_t *pix, int right, int y, uint16_t color)
 {
    bool current = pix->entry.enum_idx == MENU_ENUM_LABEL_MENU_PIX16_PALETTE;
-   if (pix->entry.dropdown_id == MENU_ENUM_LABEL_MENU_PIX16_BACKGROUND)
-      pix16_background_icon(pix, pix->entry.dropdown_value, right - 48, y, color);
+   if (pix->entry.dropdown_id == MENU_ENUM_LABEL_MENU_PIX16_BACKGROUND
+         || pix->entry.dropdown_id == MENU_ENUM_LABEL_MENU_PIX16_TRANSITION)
+      pix16_effect_icon(pix, pix->entry.dropdown_id,
+            pix->entry.dropdown_value, right - 48, y, color);
    else if (current || pix->entry.dropdown_id == MENU_ENUM_LABEL_MENU_PIX16_PALETTE)
    {
       unsigned index = current ? config_get_ptr()->uints.menu_pix16_palette
@@ -3146,10 +3173,13 @@ static size_t pix16_draw_row_value(pix16_t *pix, const char *value,
       return 1;
    }
    pix16_text_fit(pix, right - width, y, value, color, cols);
-   if (pix->entry.enum_idx == MENU_ENUM_LABEL_MENU_PIX16_BACKGROUND
+   if ((pix->entry.enum_idx == MENU_ENUM_LABEL_MENU_PIX16_BACKGROUND
+            || pix->entry.enum_idx == MENU_ENUM_LABEL_MENU_PIX16_TRANSITION)
          && right - width - left >= 14 * PIX16_GLYPH_W)
    {
-      pix16_background_icon(pix, pix->background, right - width - 24, y, color);
+      pix16_effect_icon(pix, pix->entry.enum_idx,
+            pix->entry.enum_idx == MENU_ENUM_LABEL_MENU_PIX16_TRANSITION
+               ? pix->transition : pix->background, right - width - 24, y, color);
       return cols + 3;
    }
    if (pix->entry.enum_idx == MENU_ENUM_LABEL_MENU_PIX16_PALETTE
