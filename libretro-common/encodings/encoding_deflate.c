@@ -595,7 +595,6 @@ struct rinflate
 
    /* dynamic-table construction scratch, persisted across suspends */
    int            hlit, hdist, hclen;
-   struct rinf_huff clcode;
    uint8_t        cl_lengths[19];   /* code-length-code lengths            */
    uint8_t        lengths[288 + 32];
    int            lengths_have;
@@ -1018,14 +1017,8 @@ static void rinf_window_commit(struct rinflate *s)
 
 void *rinflate_new(int window_bits)
 {
-   struct rinflate *s = (struct rinflate*)calloc(1, sizeof(*s));
-   if (!s)
-      return NULL;
-   s->wrap    = rinf_wrap_from_bits(window_bits);
-   s->wrapped = (s->wrap != RINF_WRAP_RAW);
-   s->crc     = encoding_crc32(0, NULL, 0);
-   s->phase   = rinf_start_phase(s->wrap);
-   s->adler   = 1;
+   struct rinflate *s = (struct rinflate*)malloc(sizeof(*s));
+   rinflate_reset(s, window_bits);
    return s;
 }
 
@@ -1037,8 +1030,8 @@ void rinflate_reset(void *data, int window_bits)
    if (!s)
       return;
 
-   /* Restore the state rinflate_new hands back, without re-zeroing the
-    * 32 KiB back-reference window or the ~9 KiB of huffman tables.
+   /* Initialize new and reused streams alike, without clearing the
+    * 32 KiB back-reference window or the Huffman tables.
     *
     * The window is safe to leave dirty because wprior is cleared here:
     * a back-reference is only resolved out of the ring after a bounds
@@ -1079,6 +1072,8 @@ void rinflate_reset(void *data, int window_bits)
 
    s->bfinal           = 0;
    s->btype            = 0;
+   s->stop_at_block    = 0;
+   s->first_block_reported = 0;
    s->block_ready      = 0;
    s->skip_bits        = 0;
    s->stored_len       = 0;
@@ -1461,7 +1456,9 @@ int rinflate_process(void *data, size_t *read, size_t *wrote)
                }
                if (!s->clcode_built)
                {
-                  if (!rinf_build(&s->clcode, s->cl_lengths, 19,
+                  /* Borrow lencode until the literal/length alphabet is
+                   * ready, including across input buffer boundaries. */
+                  if (!rinf_build(&s->lencode, s->cl_lengths, 19,
                            RINF_TABLE_CL))
                      { s->error = 1; goto error; }
                   s->clcode_built = 1;
@@ -1473,7 +1470,7 @@ int rinflate_process(void *data, size_t *read, size_t *wrote)
                int sym = s->cl_pending_sym;
                if (sym < 0)
                {
-                  sym = rinf_decode(s, &s->clcode);
+                  sym = rinf_decode(s, &s->lencode);
                   if (sym == -1) goto suspend;
                   if (sym < 0) { goto error; }
                }

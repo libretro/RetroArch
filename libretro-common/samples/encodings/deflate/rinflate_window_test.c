@@ -381,6 +381,8 @@ int main(void)
          lane("window", comp, comp_len, orig, DATA_SIZE, dst,
                windows[i], slices[j], false);
 
+   /* Suspend within dynamic headers while the two alphabets share storage. */
+   lane("byte", comp, comp_len, orig, DATA_SIZE, dst, DATA_SIZE, 1, false);
    lane("slice", comp, comp_len, orig, DATA_SIZE, dst, 1000, 4096, true);
 
    /* dict: a primed ring ahead of the stream must not shift where the
@@ -397,6 +399,34 @@ int main(void)
             "decoded bytes differ after a dictionary");
    }
 
+   /* A reset must both disable boundary reports and forget whether the
+    * first boundary of the previous stream was already reported. */
+   {
+      void *z = rinflate_new(-15);
+      size_t rd, wr;
+      CHECK(z != NULL, "create inflater for reset");
+      if (z)
+      {
+         for (i = 0; i < 3; i++)
+         {
+            int st;
+            if (i)
+               rinflate_reset(z, -15);
+            if (i != 1)
+               rinflate_set_stop_at_block(z, 1);
+            rinflate_set_in(z, comp, comp_len);
+            rinflate_set_out(z, dst, DATA_SIZE);
+            st = rinflate_process(z, &rd, &wr);
+            if (i == 1)
+               CHECK(st == RDEFLATE_PROCESS_END && wr == DATA_SIZE
+                     && !memcmp(dst, orig, DATA_SIZE), "reset clears stop mode");
+            else
+               CHECK(st == RDEFLATE_PROCESS_BLOCK && !wr,
+                     "first boundary reported after reset");
+         }
+         rinflate_free(z);
+      }
+   }
    small_out_lanes(orig, dst);
 
    free(comp);

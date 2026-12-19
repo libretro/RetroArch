@@ -80,8 +80,8 @@ void  rinflate_free(void *stream);
  * Returns @stream to its freshly-created state so it can decode an
  * unrelated stream, without freeing and reallocating. Equivalent to a
  * rinflate_free()/rinflate_new() pair, and cheaper: callers decoding
- * many independent streams (CHD hunks, for instance) would otherwise
- * pay a ~42 KiB clear per stream.
+ * many independent streams (CHD hunks, for instance) avoid repeated
+ * allocation of the window and decode tables.
  **/
 void  rinflate_reset(void *stream, int window_bits);
 void  rinflate_set_in(void *stream, const uint8_t *in, size_t in_size);
