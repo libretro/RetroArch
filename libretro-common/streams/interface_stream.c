@@ -1127,12 +1127,24 @@ bool intfstream_get_crc(intfstream_internal_t *intf, uint32_t *crc)
    if (!intf || !crc)
       return false;
 
+   /* The entire memory binding is already addressable. Match a
+    * complete read followed by rewind, including SEEK_END on writable
+    * streams, without stepping through the buffer in 256 KiB loans. */
+   if (intf->type == INTFSTREAM_MEMORY)
+   {
+      memstream_t *mem = &intf->u.memory;
+      if (mem->size > SIZE_MAX || (!mem->buf && mem->size))
+         return false;
+      mem->ptr     = 0;
+      mem->max_ptr = mem->size;
+      *crc = mem->size ? encoding_crc32(0, mem->buf, (size_t)mem->size) : 0;
+      return true;
+   }
+
    /* Ensure we start at the beginning of the file */
    intfstream_rewind(intf);
 
-   /* Whole-stream convenience wrapper over intfstream_crc_step().
-    * Unchanged in behaviour and still the right call for anything
-    * not running on a frame deadline. */
+   /* Other backends use the same bounded reads as incremental callers. */
    while ((data_read = intfstream_crc_step(intf, &accumulator,
                (size_t)-1)) > 0)
       ;

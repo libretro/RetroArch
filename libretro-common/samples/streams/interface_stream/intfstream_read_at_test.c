@@ -246,6 +246,7 @@ static void memory_view_resize(void)
          RETRO_VFS_FILE_ACCESS_READ, RETRO_VFS_FILE_ACCESS_HINT_NONE, 100);
    int64_t          n;
    uint8_t          b;
+   uint32_t         sum = 0;
    CHECK(s);
    if (!s)
       return;
@@ -267,6 +268,11 @@ static void memory_view_resize(void)
    CHECK(intfstream_eof(s) == 0);
    CHECK(intfstream_tell(s) == 0 && intfstream_get_size(s) == 32);
    CHECK(intfstream_write(s, "ab", 2) == 2 && other[0] == 'a' && other[1] == 'b');
+   /* Hash the whole binding from a nonzero cursor. A complete read
+    * also moves the writable stream's end beyond the two bytes written. */
+   CHECK(intfstream_get_crc(s, &sum) && sum == encoding_crc32(0, other, 32));
+   CHECK(intfstream_tell(s) == 0);
+   CHECK(intfstream_seek(s, 0, SEEK_END) == 0 && intfstream_tell(s) == 32);
    CHECK(intfstream_seek(s, 0, SEEK_SET) == 0);
    n = intfstream_view(s, 64, &p);
    CHECK(n == 32 && p == other);
@@ -279,6 +285,7 @@ static void memory_view_resize(void)
    info.memory.buf.data = NULL;
    info.memory.buf.size = 0;
    CHECK(intfstream_resize(s, &info) && intfstream_eof(s) == 1);
+   CHECK(intfstream_get_crc(s, &sum) && !sum && intfstream_tell(s) == 0);
    intfstream_close(s);
    free(s);
 
