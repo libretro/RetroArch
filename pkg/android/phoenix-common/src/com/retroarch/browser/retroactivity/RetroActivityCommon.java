@@ -104,6 +104,45 @@ public class RetroActivityCommon extends NativeActivity
          return clip != null && clip.getItemCount() == 1 ? clip.getItemAt(0).getUri() : null;
       }
 
+      /* Only Android's external storage provider uses this mapping.
+       * Build a candidate for comparison with existing Tiles rows without
+       * querying the provider, resolving symlinks or opening the document. */
+      @SuppressWarnings("deprecation")
+      private static String localPath(Uri uri)
+      {
+         String host = uri.getAuthority();
+         if ("file".equals(uri.getScheme()))
+            return host == null || host.isEmpty() || "localhost".equalsIgnoreCase(host)
+                  ? uri.getPath() : null;
+         if (!"content".equals(uri.getScheme()) ||
+               !"com.android.externalstorage.documents".equals(host))
+            return null;
+
+         List<String> parts = uri.getPathSegments();
+         String id;
+         if (parts.size() == 2 && "document".equals(parts.get(0)))
+            id = parts.get(1);
+         else if (parts.size() == 4 && "tree".equals(parts.get(0)) &&
+               "document".equals(parts.get(2)))
+         {
+            String tree = parts.get(1);
+            id = parts.get(3);
+            if (!tree.startsWith("primary:") ||
+                  !id.startsWith(tree.equals("primary:") ? tree : tree + "/"))
+               return null;
+         }
+         else
+            return null;
+         if (!id.startsWith("primary:"))
+            return null;
+         String relative = id.substring("primary:".length());
+         for (String part : relative.split("/", -1))
+            if (part.isEmpty() || ".".equals(part) || "..".equals(part))
+               return null;
+         File root = Environment.getExternalStorageDirectory();
+         return root == null ? null : new File(root, relative).getAbsolutePath();
+      }
+
       static byte[] files(RetroActivityCommon activity) throws java.io.IOException
       {
          android.content.ClipData clip = primary(activity);
@@ -115,13 +154,10 @@ public class RetroActivityCommon extends NativeActivity
             Uri uri = clip.getItemAt(i).getUri();
             if (uri == null)
                continue;
-            String host = uri.getAuthority();
-            String path = uri.getPath();
+            String path = localPath(uri);
             /* An empty native result suppresses text coercion for provider
              * URIs. Only a text-only clipboard should use the text reader. */
-            if (!"file".equals(uri.getScheme()) ||
-                  (host != null && !host.isEmpty() && !"localhost".equalsIgnoreCase(host)) ||
-                  path == null || !path.startsWith("/") || path.indexOf('\0') >= 0 ||
+            if (path == null || !path.startsWith("/") || path.indexOf('\0') >= 0 ||
                   path.indexOf('\r') >= 0 || path.indexOf('\n') >= 0)
                return new byte[0];
             if (paths.length() != 0)
