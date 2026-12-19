@@ -2788,7 +2788,8 @@ static const char *pix16_display_label(pix16_t *pix, size_t idx)
    return pix16_entry_label(&pix->entry);
 }
 
-static const char *pix16_list_title(pix16_t *pix, file_list_t *list, size_t i)
+static const char *pix16_list_title(pix16_t *pix, file_list_t *list,
+      size_t i, bool split)
 {
    const char *path;
    MENU_ENTRY_INITIALIZE(pix->entry);
@@ -2796,6 +2797,16 @@ static const char *pix16_list_title(pix16_t *pix, file_list_t *list, size_t i)
                     | MENU_ENTRY_FLAG_LABEL_ENABLED
                     | MENU_ENTRY_FLAG_RICH_LABEL_ENABLED
                     | MENU_ENTRY_FLAG_VALUE_ENABLED;
+   /* The preview panel hides file badges. Skip their value callbacks
+    * when the draw can borrow the path, but keep size and date values. */
+   if (split && (list->browser_sortable || list->browser_preview)
+         && menu_entry_is_filename(list->list[i].type))
+   {
+      const menu_file_list_cbs_t *cbs =
+            (const menu_file_list_cbs_t*)list->list[i].actiondata;
+      if (cbs && !cbs->setting && !cbs->file_unit)
+         pix->entry.flags &= ~MENU_ENTRY_FLAG_VALUE_ENABLED;
+   }
    path = menu_entry_get_draw(&pix->entry, i, list);
    return *pix->entry.rich_label ? pix->entry.rich_label : path;
 }
@@ -3188,7 +3199,7 @@ static void pix16_draw_list(pix16_t *pix, int x, int y, int w, int h,
       uint16_t fg, val_fg;
 
       pix16_hit_add(pix, inner_x, row_y, inner_w, PIX16_ROW_H, PIX16_HIT_ENTRY, i);
-      label = pix16_list_title(pix, list, i);
+      label = pix16_list_title(pix, list, i, split);
       value = pix16_entry_value(&pix->entry, split, list->list[i].type);
 
       if (selected)
@@ -7052,7 +7063,7 @@ static void pix16_j_list(pix16_t *pix, int x, int y, int w, int h, bool split)
       int right        = x + w - 12;
 
       pix16_hit_add(pix, x + 6, row_y, w - 12, PIX16_J_ROW_H, PIX16_HIT_ENTRY, i);
-      label = pix16_list_title(pix, list, i);
+      label = pix16_list_title(pix, list, i, split);
       value = pix16_entry_value(&pix->entry, split, list->list[i].type);
       if (list->list[i].label && string_is_equal(list->list[i].label, PIX16_FAV_LABEL))
          value = NULL;   /* the toggle has no "..." */
