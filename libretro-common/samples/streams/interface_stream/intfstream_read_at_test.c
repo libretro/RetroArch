@@ -202,13 +202,20 @@ static void threads(intfstream_t *s, const char *what)
 }
 #endif
 
-static void memory_lines(void)
+static void stream_lines(size_t window)
 {
    uint8_t data[] = "ab\r\n\nx\0y\nlast";
    char line[16];
    const uint8_t *span = NULL;
-   intfstream_t *s = intfstream_open_memory(data, RETRO_VFS_FILE_ACCESS_READ,
-         RETRO_VFS_FILE_ACCESS_HINT_NONE, sizeof(data) - 1);
+   intfstream_t *s;
+   if (window)
+   {
+      CHECK(filestream_write_file(path, data, sizeof(data) - 1));
+      s = intfstream_open_buffered(path, window);
+   }
+   else
+      s = intfstream_open_memory(data, RETRO_VFS_FILE_ACCESS_READ,
+            RETRO_VFS_FILE_ACCESS_HINT_NONE, sizeof(data) - 1);
    CHECK(s != NULL);
    if (!s)
       return;
@@ -219,11 +226,14 @@ static void memory_lines(void)
    CHECK(intfstream_tell(s) == 0);
    CHECK(intfstream_gets(s, line, 3) == line && !strcmp(line, "ab"));
    CHECK(intfstream_gets(s, line, 3) == line && !strcmp(line, "\r\n"));
-   CHECK(intfstream_view(s, 1, &span) == 1 && span == data + 4);
+   CHECK(intfstream_view(s, 1, &span) == 1 && span && *span == '\n');
+   if (!window)
+      CHECK(span == data + 4);
    CHECK(intfstream_gets(s, line, sizeof(line)) == line
          && !memcmp(line, "x\0y\n", 5));
    CHECK(intfstream_gets(s, line, sizeof(line)) == line && !strcmp(line, "last"));
-   CHECK(!intfstream_gets(s, line, sizeof(line)));
+   CHECK(!intfstream_gets(s, line, sizeof(line)) && !line[0]);
+   CHECK(intfstream_gets(s, line, 1) == line && !line[0]);
    CHECK(intfstream_tell(s) == (int64_t)sizeof(data) - 1);
    CHECK(intfstream_seek(s, 0, SEEK_SET) >= 0);
    CHECK(intfstream_gets(s, line, 2) == line && !strcmp(line, "a"));
@@ -534,7 +544,7 @@ int main(void)
    else
       failures++;
 
-   memory_lines();
+   stream_lines(0);
    memory_view_resize();
 
    /* An oversized window is bounded by the file, including at EOF. */
@@ -546,6 +556,9 @@ int main(void)
       intfstream_close(s);
       free(s);
    }
+   /* Split CRLF, embedded NULs and the final line at each boundary. */
+   for (i = 1; i <= 16; i++)
+      stream_lines((size_t)i);
    CHECK(filestream_write_file(path, data, 0));
    s = intfstream_open_buffered(path, UINT64_MAX);
    CHECK(s != NULL);

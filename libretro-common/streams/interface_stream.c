@@ -730,45 +730,54 @@ char *intfstream_gets(intfstream_internal_t *intf,
 #endif
       case INTFSTREAM_BUFFERED:
          {
-            /* Serve the line from the resident window in spans - one
-             * memchr for the newline and one memcpy per window visit -
-             * rather than pulling it through intfstream_read() a byte
-             * at a time.  The underlying reads were already one fill
-             * per window; this removes the per-byte dispatch on top. */
-            uint64_t i = 0;
-            if (len == 0)
+            uint64_t p = intf->u.buffered.pos;
+            uint64_t done = 0;
+            if (!s || !len)
                return NULL;
-            while (i + 1 < (uint64_t)len)
+            if (len == 1 || p >= intf->u.buffered.size)
             {
-               uint64_t want;
-               const uint8_t *nl;
-               uint64_t p = intf->u.buffered.pos;
-               if (p >= intf->u.buffered.size)
+               s[0] = '\0';
+               return len == 1 ? s : NULL;
+            }
+
+            /* Stay within the opening length even if the file grows. */
+            len--;
+            if (len > intf->u.buffered.size - p)
+               len = intf->u.buffered.size - p;
+            do
+            {
+               const uint8_t *src, *nl;
+               uint64_t take;
+               if ((p < intf->u.buffered.lo || p >= intf->u.buffered.hi)
+                     && !intfstream_buffered_fill(intf, p))
                   break;
-               if (   !(p >= intf->u.buffered.lo && p < intf->u.buffered.hi)
-                   && !intfstream_buffered_fill(intf, p))
-                  break;
+
+               src = intf->u.buffered.buf + (p - intf->u.buffered.lo);
+               take = intf->u.buffered.hi - p;
+               if (take > len - done)
+                  take = len - done;
+               /* A blank line or a single available byte needs
+                * neither a search nor a variable-size copy. */
+               if (*src == '\n' || take == 1)
                {
-                  const uint8_t *src = intf->u.buffered.buf
-                        + (p - intf->u.buffered.lo);
-                  uint64_t avail     = intf->u.buffered.hi - p;
-                  want               = (uint64_t)len - 1 - i;
-                  if (want > avail)
-                     want = avail;
-                  nl = (const uint8_t*)memchr(src, '\n', (size_t)want);
-                  if (nl)
-                     want = (uint64_t)(nl - src) + 1;
-                  memcpy(s + i, src, (size_t)want);
+                  s[done++] = (char)*src;
+                  p++;
+                  if (*src == '\n')
+                     break;
+                  continue;
                }
-               i                  += want;
-               intf->u.buffered.pos  = p + want;
+               nl = (const uint8_t*)memchr(src, '\n', (size_t)take);
+               if (nl)
+                  take = (size_t)(nl - src) + 1;
+               memcpy(s + done, src, (size_t)take);
+               done += take;
+               p += take;
                if (nl)
                   break;
-            }
-            if (i == 0)
-               return NULL;
-            s[i] = '\0';
-            return s;
+            } while (done < len);
+            intf->u.buffered.pos = p;
+            s[done] = '\0';
+            return done ? s : NULL;
          }
       case INTFSTREAM_RZIP:
 #if defined(HAVE_COMPRESSION)
