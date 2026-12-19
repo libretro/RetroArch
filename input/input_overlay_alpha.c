@@ -32,6 +32,7 @@
  * or buttons. */
 
 #include <boolean.h>
+#include <string.h>
 
 #ifdef HAVE_CONFIG_H
 #include "../config.h"
@@ -157,7 +158,7 @@ void input_overlay_alpha_pass(input_overlay_t *ol, float mod,
                   | INPUT_OVERLAY_STYLUS_HIDDEN))
       mod  = 0.0f;
    n       = ol->active->load_images_size;
-   want    = (ol->alpha_want && n <= ol->alpha_cap) ? ol->alpha_want : NULL;
+   want    = (ol->alpha_sent && n <= ol->alpha_cap) ? ol->alpha_want : NULL;
 
    if (want)
    {
@@ -168,7 +169,7 @@ void input_overlay_alpha_pass(input_overlay_t *ol, float mod,
             return;
          for (i = 0; i < n; i++)
             input_overlay_set_image_alpha(ol, (unsigned)i, mod);
-         if (n && ol->alpha_sent)
+         if (n)
             ol->flags |= INPUT_OVERLAY_ALPHA_UNIFORM;
          return;
       }
@@ -213,8 +214,17 @@ void input_overlay_alpha_pass(input_overlay_t *ol, float mod,
    {
       if (led_map)
          input_overlay_apply_leds(ol, lit, led_map, want);
+      /* Both arrays cover the page. Skip individual comparisons when
+       * all LEDs and highlights stayed the same. */
+      if (!memcmp(ol->alpha_sent, want, n * sizeof(*want)))
+         return;
       for (i = 0; i < n; i++)
-         input_overlay_set_image_alpha(ol, (unsigned)i, want[i]);
+      {
+         if (ol->alpha_sent[i] == want[i])
+            continue;
+         ol->alpha_sent[i] = want[i];
+         ol->iface->set_alpha(ol->iface_data, (unsigned)i, want[i]);
+      }
    }
 }
 
