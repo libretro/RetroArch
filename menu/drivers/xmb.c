@@ -7514,6 +7514,13 @@ static float xmb_context_offset(const xmb_handle_t *xmb, unsigned dims)
    return MIN(available, VIDEO_SCALE_W(dims) * 0.05f) * xmb->context_progress;
 }
 
+static float xmb_category_x(const xmb_handle_t *xmb, unsigned dims, unsigned index)
+{
+   float shift = xmb->context_active ? xmb_context_offset(xmb, dims) : 0;
+   return xmb->x + xmb->categories_x_pos + xmb->margins_screen_left
+         + xmb->icon_spacing_horizontal * (index + 1) - xmb->icon_size * 0.5f - shift;
+}
+
 static float xmb_context_artwork_alpha(const xmb_handle_t *xmb, bool left)
 {
    float progress;
@@ -11450,10 +11457,7 @@ static void xmb_frame(void *data, video_frame_info_t *video_info)
             if (!texture)
                texture = tex_list[XMB_TEXTURE_CURSOR];
 
-            x                        = xmb->x + xmb->categories_x_pos
-                  + xmb->margins_screen_left
-                  + xmb->icon_spacing_horizontal * (i + 1)
-                  - xmb->icon_size / 2.0;
+            x                        = xmb_category_x(xmb, video_info->dims, i);
             y                        = xmb->margins_screen_top
                   + xmb->icon_size / 2.0;
             scale_factor             = node->zoom;

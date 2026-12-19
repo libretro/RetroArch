@@ -30,6 +30,7 @@
 typedef struct
 {
    float expected[4];
+   float center_x;
    unsigned calls;
    unsigned mismatches;
 } xmb_test_icon_audit_t;
@@ -1451,6 +1452,7 @@ static void xmb_test_icon_draw(gfx_display_ctx_draw_t *draw,
    unsigned i;
    (void)dims;
    audit->calls++;
+   audit->center_x = VIDEO_POS_X(draw->pos) + VIDEO_SCALE_W(draw->dims) * 0.5f;
    for (i = 0; i < 16; i++)
       if (fabsf(draw->coords->color[i] - audit->expected[i % 4]) > 0.00001f)
          audit->mismatches++;
@@ -1516,6 +1518,95 @@ static void xmb_test_context_theme(xmb_handle_t *xmb)
    xmb->textures.list[XMB_TEXTURE_FILE] = saved_file;
    display->dispctx = saved_backend;
    xmb->alpha = 1;
+}
+
+static void xmb_test_context_cross(void)
+{
+   static const unsigned sizes[][2] = {
+      {320,240}, {640,480}, {1280,720}, {1920,1080}, {3840,2160}, {1080,1920}
+   };
+   xmb_handle_t *xmb = (xmb_handle_t*)calloc(1, sizeof(*xmb));
+   gfx_display_ctx_driver_t backend = {0};
+   gfx_display_t *display = disp_get_ptr();
+   gfx_display_ctx_driver_t *saved = display->dispctx;
+   gfx_surface_t surface = {0};
+   xmb_context_row_t row = {0};
+   video_frame_info_t video = {0};
+   math_matrix_4x4 matrix;
+   xmb_test_icon_audit_t audit = {0};
+   float color[16];
+   unsigned i, j, depth, closing, step;
+   CHECK(xmb != NULL, "allocate the isolated cross geometry fixture");
+   if (!xmb)
+      return;
+   backend.draw = xmb_test_icon_draw;
+   backend.handles_transform = true;
+   display->dispctx = &backend;
+   surface.handle = 101;
+   xmb->textures.list[XMB_TEXTURE_FILE] = &surface;
+   row.label = "Cross item";
+   row.sublabel = row.db_name = "";
+   row.enum_idx = MSG_UNKNOWN;
+   row.type = FILE_TYPE_PLAIN;
+   xmb->context_rows = &row;
+   xmb->context_count = 1;
+   xmb->context_depth = 1;
+   xmb->show_horizontal_list = true;
+   xmb->active_item_factor = 1;
+   xmb->alpha = 1;
+   video.menu.flags = VIDEO_MENU_FLAG_XMB_ENTRY_ICONS;
+   for (j = 0; j < 16; j++)
+      color[j] = xmb->item_color_base[j] = 1;
+   for (j = 0; j < 4; j++)
+      audit.expected[j] = 1;
+   for (i = 0; i < ARRAY_SIZE(sizes); i++)
+   {
+      video.dims = VIDEO_SCALE_PACK(sizes[i][0],sizes[i][1]);
+      xmb->margins_screen_left = sizes[i][0] * 0.1f;
+      xmb->margins_screen_top = sizes[i][1] * 0.25f;
+      xmb->icon_spacing_horizontal = sizes[i][0] * 0.1f;
+      xmb->icon_spacing_vertical = sizes[i][1] * 0.07f;
+      xmb->icon_size = sizes[i][0] * 0.05f;
+      xmb->font_size = MAX(12.0f, sizes[i][0] * 0.02f);
+      xmb->font_glyph_width = 8;
+      xmb->categories_x_pos = -2 * xmb->icon_spacing_horizontal;
+      for (depth = 0; depth < 2; depth++)
+      {
+         float closed;
+         xmb->x = depth ? -xmb->icon_size * 2.2f : 0;
+         xmb->context_active = false;
+         xmb->context_progress = 1;
+         closed = xmb_category_x(xmb, video.dims, 2);
+         for (closing = 0; closing < 2; closing++)
+         for (step = 0; step <= 4; step++)
+         {
+            float category;
+            xmb->context_active = true;
+            xmb->context_closing = closing != 0;
+            xmb->context_progress = closing ? 1 - step * 0.25f : step * 0.25f;
+            category = xmb_category_x(xmb, video.dims, 2);
+            if (xmb->context_progress == 0)
+               CHECK(fabsf(category - closed) < 0.001f,
+                     "inactive and nested views keep the normal category origin");
+            CHECK(fabsf(category - xmb_category_x(xmb, video.dims, 1)
+                  - xmb->icon_spacing_horizontal) < 0.001f,
+                  "the category row keeps its spacing through options motion");
+            audit.calls = 0;
+            xmb_draw_icon(&audit, display, &backend, video.dims, false, false,
+                  xmb->icon_size, xmb->icon_size, surface.handle,
+                  category, xmb->margins_screen_top + xmb->icon_size * 0.5f,
+                  1, 0, 1, color, 0, &matrix);
+            category = audit.center_x;
+            CHECK(audit.calls == 1, "draw the selected category for the cross audit");
+            audit.calls = 0;
+            xmb_draw_context_parent(xmb, &video, false, &audit, display, &matrix);
+            CHECK(audit.calls == 1 && fabsf(category - audit.center_x) <= 1,
+                  "category and item icons share one column throughout options transitions");
+         }
+      }
+   }
+   display->dispctx = saved;
+   free(xmb);
 }
 
 static void xmb_test_context_artwork(xmb_handle_t *xmb)
@@ -2385,6 +2476,7 @@ int main(int argc, char **argv)
    xmb_test_context_touch(xmb);
    xmb_test_context_dismissal(xmb);
    xmb_test_context_theme(xmb);
+   xmb_test_context_cross();
    xmb_test_context_artwork(xmb);
    xmb_test_options_hint(xmb, &list);
    xmb_test_context_footer(xmb);
