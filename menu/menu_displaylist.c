@@ -3459,7 +3459,7 @@ static struct menu_displaylist_lend
     * option's values and the one label every row shares */
    char setting_rows[64 * 1024];
    /* Shared across lists and never overwritten once formatted. */
-   char port_ids[MAX_USERS][MAX_USERS <= 100 ? 3 : 11];
+   char index_labels[MAX_USERS][MAX_USERS <= 100 ? 3 : 11];
 } menu_displaylist_lend;
 static bool menu_displaylist_lend_registered;
 
@@ -3584,15 +3584,15 @@ static char *menu_displaylist_prepend_uint(char *p, uint32_t value)
    return p;
 }
 
-/* Port links and remapping rows carry the same zero-based decimal ID.
+/* Ports and netplay clients can share stable decimal labels.
  * Keep the digits right-aligned in each zero-initialized slot. */
-static VIDEO_NOINLINE const char *menu_displaylist_port_id(unsigned port)
+static VIDEO_NOINLINE const char *menu_displaylist_index_label(unsigned index)
 {
-   char *slot = menu_displaylist_lend.port_ids[port];
-   char *end  = slot + sizeof(menu_displaylist_lend.port_ids[0]) - 1;
+   char *slot = menu_displaylist_lend.index_labels[index];
+   char *end  = slot + sizeof(menu_displaylist_lend.index_labels[0]) - 1;
    menu_displaylist_register_strings();
    if (!end[-1])
-      menu_displaylist_prepend_uint(end, port);
+      menu_displaylist_prepend_uint(end, index);
    while (!*slot)
       slot++;
    return slot;
@@ -11446,7 +11446,7 @@ static unsigned menu_displaylist_parse_input_port_links(
             name, u + 1);
       if (remaps)
       {
-         added = menu_entries_append(list, text, menu_displaylist_port_id(u), MSG_UNKNOWN,
+         added = menu_entries_append(list, text, menu_displaylist_index_label(u), MSG_UNKNOWN,
                MENU_SETTINGS_REMAPPING_PORT_BEGIN + u, u, 0, NULL);
       }
       else
@@ -11531,7 +11531,7 @@ static unsigned menu_displaylist_parse_input_plays_as_add_list(
 
    if (p_user >= MAX_USERS)
       return 0;
-   entry_lbl = menu_displaylist_port_id(p_user);
+   entry_lbl = menu_displaylist_index_label(p_user);
    n = menu_displaylist_controller_slots(settings, slots);
    for (i = 0; i < n; i++)
    {
@@ -12639,7 +12639,7 @@ unsigned menu_displaylist_build_list(
             {
                char val_s[NAME_MAX_LENGTH];
                snprintf(val_s, sizeof(val_s), format, p + 1);
-               if (menu_entries_append(list, val_s, menu_displaylist_port_id(p),
+               if (menu_entries_append(list, val_s, menu_displaylist_index_label(p),
                         MSG_UNKNOWN,
                         MENU_SETTINGS_REMAPPING_PORT_BEGIN + p, p, 0, NULL))
                   count++;
@@ -17270,49 +17270,30 @@ static size_t print_buf_lines(file_list_t *list, const char *label,
    return count;
 }
 
-static unsigned menu_displaylist_netplay_kick(file_list_t *list)
+static VIDEO_NOINLINE unsigned menu_displaylist_netplay_clients(
+      file_list_t *list, bool ban)
 {
    unsigned count = 0;
 
    if (netplay_driver_ctl(RARCH_NETPLAY_CTL_REFRESH_CLIENT_INFO, NULL))
    {
       size_t i;
-      char client_id[4];
+      enum msg_hash_enums action = ban ? MENU_ENUM_LABEL_NETPLAY_BAN_CLIENT
+            : MENU_ENUM_LABEL_NETPLAY_KICK_CLIENT;
+      unsigned item_type = ban ? MENU_NETPLAY_BAN : MENU_NETPLAY_KICK;
       net_driver_state_t *net_st = networking_state_get_ptr();
 
       for (i = 0; i < net_st->client_info_count; i++)
       {
          netplay_client_info_t *client = &net_st->client_info[i];
-         snprintf(client_id, sizeof(client_id), "%d", client->id);
-         if (menu_entries_append(list, client->name, client_id,
-               MENU_ENUM_LABEL_NETPLAY_KICK_CLIENT,
-               MENU_NETPLAY_KICK,
-               0, i, NULL))
-            count++;
-      }
-   }
-
-   return count;
-}
-
-static unsigned menu_displaylist_netplay_ban(file_list_t *list)
-{
-   unsigned count = 0;
-
-   if (netplay_driver_ctl(RARCH_NETPLAY_CTL_REFRESH_CLIENT_INFO, NULL))
-   {
-      size_t i;
-      char client_id[4];
-      net_driver_state_t *net_st = networking_state_get_ptr();
-
-      for (i = 0; i < net_st->client_info_count; i++)
-      {
-         netplay_client_info_t *client = &net_st->client_info[i];
-         snprintf(client_id, sizeof(client_id), "%d", client->id);
-         if (menu_entries_append(list, client->name, client_id,
-               MENU_ENUM_LABEL_NETPLAY_BAN_CLIENT,
-               MENU_NETPLAY_BAN,
-               0, i, NULL))
+         char buf[12];
+         const char *label = buf;
+         if ((unsigned)client->id < MAX_USERS)
+            label = menu_displaylist_index_label((unsigned)client->id);
+         else
+            snprintf(buf, sizeof(buf), "%d", client->id);
+         if (menu_entries_append(list, client->name, label,
+                  action, item_type, 0, i, NULL))
             count++;
       }
    }
@@ -17660,24 +17641,11 @@ static bool menu_displaylist_ctl_internal(
                | MD_FLAG_NEED_PUSH;
             break;
          case DISPLAYLIST_NETPLAY_KICK_LIST:
-#ifdef HAVE_NETWORKING
-            menu_entries_clear(info->list);
-            count = menu_displaylist_netplay_kick(info->list);
-            if (count == 0)
-               if (menu_entries_append(info->list,
-                        msg_hash_to_str(MENU_ENUM_LABEL_VALUE_NO_NETPLAY_CLIENTS_FOUND),
-                        MENU_ENUM_LABEL_NO_NETPLAY_CLIENTS_FOUND_STR,
-                        MENU_ENUM_LABEL_NO_NETPLAY_CLIENTS_FOUND,
-                        0, 0, 0, NULL))
-                  count++;
-#endif
-            info->flags       |= MD_FLAG_NEED_REFRESH
-               | MD_FLAG_NEED_PUSH;
-            break;
          case DISPLAYLIST_NETPLAY_BAN_LIST:
 #ifdef HAVE_NETWORKING
             menu_entries_clear(info->list);
-            count = menu_displaylist_netplay_ban(info->list);
+            count = menu_displaylist_netplay_clients(info->list,
+                  type == DISPLAYLIST_NETPLAY_BAN_LIST);
             if (count == 0)
                if (menu_entries_append(info->list,
                         msg_hash_to_str(MENU_ENUM_LABEL_VALUE_NO_NETPLAY_CLIENTS_FOUND),
