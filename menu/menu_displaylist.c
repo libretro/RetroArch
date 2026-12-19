@@ -277,7 +277,7 @@ typedef struct menu_filebrowser_rows
    struct menu_filebrowser_rows *next;
    struct string_list source;
    file_list_t list;
-   struct menu_file_browser_stem *stems;
+   uint32_t *stems;
    file_list_t *target;
    size_t stem_cap;
    size_t index;
@@ -293,6 +293,7 @@ typedef struct menu_filebrowser_rows
    enum menu_dirwalk_sort sort_mode;
    unsigned count;
    unsigned smb_generation;
+   uint32_t stem_row_mask;
    enum filebrowser_enums browser_type;
    uint16_t cached_count;
    uint16_t cached_capacity;
@@ -578,13 +579,16 @@ static void menu_displaylist_dirwalk_refresh(unsigned tag)
                               |  MENU_ST_FLAG_PREVENT_POPULATE;
 }
 
-/* Staged rows are only appended while the table is live. A one-based
- * index survives list growth and leaves zero for an empty bucket. */
-typedef struct menu_file_browser_stem
+/* Store the one-based row in the low bits and a hash fingerprint
+ * in the remaining bits. Size the mask for the last possible row,
+ * including directories and other entries not in the stem table. */
+static uint32_t menu_file_browser_stem_mask(uint32_t max_row)
 {
-   uint32_t row;
-   uint32_t hash;
-} menu_file_browser_stem_t;
+   uint32_t mask = UINT16_MAX;
+   while (mask < max_row)
+      mask = (mask << 1) | 1;
+   return mask;
+}
 
 static bool menu_file_browser_stems_equal(const char *a, const struct item_file *other,
       size_t len)
@@ -599,10 +603,10 @@ static bool menu_file_browser_stems_equal(const char *a, const struct item_file 
    return true;
 }
 
-/* Borrow the other path only on a full hash match. This keeps the
- * bucket at eight bytes without storing a length for every stem. */
-static void menu_file_browser_stem_insert(menu_file_browser_stem_t *stems,
-      size_t cap, const file_list_t *list, size_t idx)
+/* A fingerprint match is only a filter. Always compare the actual
+ * stems, even when a very large list needs all 32 bits for the row. */
+static void menu_file_browser_stem_insert(uint32_t *stems,
+      size_t cap, uint32_t row_mask, const file_list_t *list, size_t idx)
 {
    const char *path = list->list[idx].path;
    menu_file_list_cbs_t *cbs = (menu_file_list_cbs_t*)list->list[idx].actiondata;
@@ -613,14 +617,16 @@ static void menu_file_browser_stem_insert(menu_file_browser_stem_t *stems,
    for (k = 0; k < len; k++)
       hash = (hash ^ (uint8_t)TOLOWER(path[k])) * 16777619u;
    bucket = hash & (cap - 1);
-   while (stems[bucket].row)
+   hash &= ~row_mask;
+   while (stems[bucket])
    {
-      const menu_file_browser_stem_t *st = &stems[bucket];
-      if (st->hash == hash
-            && menu_file_browser_stems_equal(path, &list->list[st->row - 1], len))
+      uint32_t slot = stems[bucket];
+      uint32_t row = slot & row_mask;
+      if ((slot & ~row_mask) == hash
+            && menu_file_browser_stems_equal(path, &list->list[row - 1], len))
       {
          menu_file_list_cbs_t *other =
-               (menu_file_list_cbs_t*)list->list[st->row - 1].actiondata;
+               (menu_file_list_cbs_t*)list->list[row - 1].actiondata;
          cbs->file_extension_state   = MENU_FILE_BROWSER_EXTENSION_STATE_HINT;
          other->file_extension_state = MENU_FILE_BROWSER_EXTENSION_STATE_HINT;
          return;
@@ -628,8 +634,7 @@ static void menu_file_browser_stem_insert(menu_file_browser_stem_t *stems,
       bucket = (bucket + 1) & (cap - 1);
    }
    cbs->file_extension_state = MENU_FILE_BROWSER_EXTENSION_STATE_HIDDEN;
-   stems[bucket].row  = (uint32_t)(idx + 1);
-   stems[bucket].hash = hash;
+   stems[bucket] = hash | (uint32_t)(idx + 1);
 }
 
 /* Smallest power of two holding @count at half load;
@@ -639,7 +644,7 @@ static size_t menu_file_browser_stem_cap(size_t count)
    size_t cap = 4;
    while (cap / 2 < count && cap <= (size_t)-1 / 2)
       cap *= 2;
-   if (cap / 2 < count || cap > (size_t)-1 / sizeof(menu_file_browser_stem_t))
+   if (cap / 2 < count || cap > (size_t)-1 / sizeof(uint32_t))
       return 0;
    return cap;
 }
@@ -682,9 +687,10 @@ static void menu_filebrowser_release_source_row(struct string_list_elem *elem)
 static void menu_file_browser_prepare_extensions(
       file_list_t *list, unsigned mode, struct string_list *source)
 {
-   menu_file_browser_stem_t local[MENU_FILE_BROWSER_SMALL_ROWS * 2];
-   menu_file_browser_stem_t *stems, *allocated = NULL;
+   uint32_t local[MENU_FILE_BROWSER_SMALL_ROWS * 2];
+   uint32_t *stems, *allocated = NULL;
    size_t i, cap, count = 0, last = 0;
+   uint32_t row_mask;
    uint8_t initial;
 
    if (mode == MENU_FILE_BROWSER_EXTENSION_DISPLAY_ALWAYS)
@@ -722,16 +728,17 @@ static void menu_file_browser_prepare_extensions(
     * stems finds the duplicates without sorting anything. */
    if (last >= UINT32_MAX || !(cap = menu_file_browser_stem_cap(count)))
       return;
+   row_mask = menu_file_browser_stem_mask((uint32_t)(last + 1));
    if (cap <= ARRAY_SIZE(local))
       stems = local;
    else if (source && !source->size && source->elems && source->cap
          && cap * sizeof(*stems) <= source->cap * sizeof(*source->elems))
-      stems = (menu_file_browser_stem_t*)source->elems;
+      stems = (uint32_t*)source->elems;
    else
    {
       if (source)
          dir_list_deinitialize(source);
-      allocated = (menu_file_browser_stem_t*)calloc(cap, sizeof(*stems));
+      allocated = (uint32_t*)calloc(cap, sizeof(*stems));
       if (!allocated)
          return;
       stems = allocated;
@@ -742,7 +749,7 @@ static void menu_file_browser_prepare_extensions(
    for (i = 0; i <= last; i++)
    {
       if (menu_file_browser_entry_is_file(list, i))
-         menu_file_browser_stem_insert(stems, cap, list, i);
+         menu_file_browser_stem_insert(stems, cap, row_mask, list, i);
    }
    free(allocated);
 }
@@ -1940,7 +1947,11 @@ static void menu_filebrowser_row_extension(menu_filebrowser_rows_t *rows, size_t
             return;
          }
          if (idx < UINT32_MAX && remaining < UINT32_MAX - idx)
+         {
+            rows->stem_row_mask = menu_file_browser_stem_mask(
+                  (uint32_t)(idx + remaining + 1));
             cap = menu_file_browser_stem_cap(remaining + 1);
+         }
          /* Do not retry failed reservations on every subsequent row. */
          rows->stem_cap = cap ? cap : 1;
          /* Reads and cancellation cleanup both start at index. Never
@@ -1948,14 +1959,15 @@ static void menu_filebrowser_row_extension(menu_filebrowser_rows_t *rows, size_t
          if (cap && cap * sizeof(*rows->stems)
                <= rows->index * sizeof(*rows->source.elems))
          {
-            rows->stems = (menu_file_browser_stem_t*)rows->source.elems;
+            rows->stems = (uint32_t*)rows->source.elems;
             memset(rows->stems, 0, cap * sizeof(*rows->stems));
          }
          else if (cap)
-            rows->stems = (menu_file_browser_stem_t*)calloc(cap, sizeof(*rows->stems));
+            rows->stems = (uint32_t*)calloc(cap, sizeof(*rows->stems));
       }
       if (rows->stems)
-         menu_file_browser_stem_insert(rows->stems, rows->stem_cap, &rows->list, idx);
+         menu_file_browser_stem_insert(rows->stems, rows->stem_cap,
+               rows->stem_row_mask, &rows->list, idx);
    }
 }
 
