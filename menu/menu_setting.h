@@ -102,6 +102,9 @@ int menu_action_handle_setting(rarch_setting_t *setting,
  * hotkey's controllers' own included. */
 int menu_setting_bind_clear(rarch_setting_t *setting);
 
+/* Format a refresh-rate choice without writing to the live setting. */
+size_t menu_setting_format_headset_rate(unsigned rate, char *s, size_t len);
+
 /* @port's device type set to @device, and handed to the core. */
 void menu_setting_libretro_device_set(unsigned port, unsigned device);
 

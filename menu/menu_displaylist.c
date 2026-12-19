@@ -1,7 +1,7 @@
 /*  RetroArch - A frontend for libretro.
  *  Copyright (C) 2011-2017 - Daniel De Matteis
- *  Copyright (C) 2014-2017 - Jean-AndrÃ© Santoni
- *  Copyright (C) 2016-2019 - AndrÃ©s SuÃ¡rez
+ *  Copyright (C) 2014-2017 - Jean-AndrÃƒÂ© Santoni
+ *  Copyright (C) 2016-2019 - AndrÃƒÂ©s SuÃƒÂ¡rez
  *  Copyright (C) 2016-2019 - Brad Parker
  *
  *  RetroArch is free software: you can redistribute it and/or modify it under the terms
@@ -3588,6 +3588,18 @@ static char *menu_displaylist_format_int(char *end, int32_t value)
       *--p = '-';
 
    return p;
+}
+
+/* Small fixed lists can reserve all ten unsigned digits and the
+ * terminator, then lend the suffix without copying it. */
+static VIDEO_NOINLINE const char *menu_displaylist_lend_uint(
+      char fallback[11], uint32_t value)
+{
+   menu_displaylist_lend_cursor_t *cursor = &menu_displaylist_setting_lend;
+   char *slot = menu_displaylist_lend_room(cursor, fallback, 11);
+   slot[10] = '\0';
+   menu_displaylist_lend_commit(cursor, slot, 10);
+   return menu_displaylist_prepend_uint(slot + 10, value);
 }
 
 static VIDEO_NOINLINE const char *menu_displaylist_lend_int(
@@ -13171,15 +13183,16 @@ unsigned menu_displaylist_build_list(
             settings_t *settings           = config_get_ptr();
             unsigned current               = settings->uints.crt_switch_resolution_super;
             static const unsigned values[] = { 0, 1, 1920, 2560, 3840 };
-            static const char * const names[] =
-               { "NATIVE", "DYNAMIC", "1920", "2560", "3840" };
-
-            for (i = 0; i < sizeof(values) / sizeof(values[0]); i++)
+            menu_displaylist_lend_begin(&menu_displaylist_setting_lend,
+                  menu_displaylist_lend.setting_rows,
+                  sizeof(menu_displaylist_lend.setting_rows));
+            for (i = 0; i < ARRAY_SIZE(values); i++)
             {
-               char val_d[16];
-               snprintf(val_d, sizeof(val_d), "%u", values[i]);
+               char id[11];
+               const char *label = menu_displaylist_lend_uint(id, values[i]);
+               const char *name = i == 0 ? "NATIVE" : i == 1 ? "DYNAMIC" : label;
                count += menu_entries_append_dropdown(list,
-                     names[i], val_d,
+                     name, label,
                      MENU_ENUM_LABEL_NO_ITEMS, MENU_SETTING_DROPDOWN_ITEM_CRT_SUPER_RESOLUTION,
                      i, 0,
                      values[i] == current);
@@ -13199,21 +13212,24 @@ unsigned menu_displaylist_build_list(
             current = setting_uint_get(setting);
             n       = video_driver_headset_rate_choices(values,
                   sizeof(values) / sizeof(values[0]));
-            /* Each row carries its value; its name is the setting's own. */
+            /* Format each choice without changing the live rate. */
+            menu_displaylist_lend_begin(&menu_displaylist_setting_lend,
+                  menu_displaylist_lend.setting_rows,
+                  sizeof(menu_displaylist_lend.setting_rows));
             for (i = 0; i < n; i++)
             {
-               char val_d[16];
-               char val_s[NAME_MAX_LENGTH];
-               setting_uint_set(setting, values[i]);
-               setting->actions->repr(setting, val_s, sizeof(val_s));
-               snprintf(val_d, sizeof(val_d), "%u", values[i]);
+               char id[11];
+               char fallback[NAME_MAX_LENGTH];
+               char *row = menu_displaylist_lend_room(&menu_displaylist_setting_lend,
+                     fallback, sizeof(fallback));
+               size_t len = menu_setting_format_headset_rate(values[i], row, sizeof(fallback));
+               menu_displaylist_lend_commit(&menu_displaylist_setting_lend, row, len);
                count += menu_entries_append_dropdown(list,
-                     val_s, val_d,
+                     row, menu_displaylist_lend_uint(id, values[i]),
                      MENU_ENUM_LABEL_NO_ITEMS, MENU_SETTING_DROPDOWN_ITEM_HEADSET_REFRESH_RATE,
                      values[i], 0,
                      values[i] == current);
             }
-            setting_uint_set(setting, current);
          }
          break;
       case DISPLAYLIST_DROPDOWN_LIST_RESOLUTION:

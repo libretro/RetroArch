@@ -5668,12 +5668,9 @@ static size_t setting_get_string_representation_video_openxr_placement(
    return 0;
 }
 
-static size_t setting_get_string_representation_video_openxr_refresh_rate(
-      rarch_setting_t *setting, char *s, size_t len)
+VIDEO_NOINLINE size_t menu_setting_format_headset_rate(unsigned rate, char *s, size_t len)
 {
-   if (!setting)
-      return 0;
-   switch (*setting->value.target.unsigned_integer)
+   switch (rate)
    {
       case VIDEO_OPENXR_REFRESH_AUTO:
          return strlcpy(s, msg_hash_to_str(
@@ -5682,7 +5679,16 @@ static size_t setting_get_string_representation_video_openxr_refresh_rate(
          return strlcpy(s, msg_hash_to_str(
                   MENU_ENUM_LABEL_VALUE_VIDEO_OPENXR_REFRESH_HEADSET), len);
    }
-   return snprintf(s, len, "%u Hz", *setting->value.target.unsigned_integer);
+   return snprintf(s, len, "%u Hz", rate);
+}
+
+static size_t setting_get_string_representation_video_openxr_refresh_rate(
+      rarch_setting_t *setting, char *s, size_t len)
+{
+   if (!setting)
+      return 0;
+   return menu_setting_format_headset_rate(*setting->value.target.unsigned_integer,
+         s, len);
 }
 
 static int setting_action_ok_video_openxr_refresh_rate(
