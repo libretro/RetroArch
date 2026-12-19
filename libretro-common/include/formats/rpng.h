@@ -279,6 +279,8 @@ bool rpng_save_image_rgba(const char *path, const uint8_t *data,
 /* Pure encode: returns a heap buffer holding the complete PNG file and
  * stores its size in *bytes.  Caller frees.  Pair with e.g.
  * filestream_write_file() to save to disk with a single bulk write. */
+uint8_t* rpng_save_image_xrgb_string(const uint32_t *pixels, unsigned width,
+      unsigned height, bool xbgr, uint64_t *bytes);
 uint8_t* rpng_save_image_bgr24_string(const uint8_t *data,
       unsigned width, unsigned height, signed pitch, uint64_t *bytes);
 

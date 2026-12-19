@@ -1111,6 +1111,21 @@ char *frontend_clipboard_get_file(void)
 #if TARGET_OS_OSX
 #import <AppKit/NSBitmapImageRep.h>
 #endif
+#ifdef HAVE_CLIPBOARD_PNG_WRITE
+bool frontend_clipboard_set_image(const struct texture_image *image)
+{
+   size_t size;
+   uint8_t *png = frontend_clipboard_encode_image(image, &size);
+   if (!png)
+      return false;
+   NSData *data = [NSData dataWithBytesNoCopy:png length:size freeWhenDone:YES];
+   NSPasteboard *board = [NSPasteboard generalPasteboard];
+   if (!data)
+      return false;
+   [board declareTypes:[NSArray arrayWithObject:@"public.png"] owner:nil];
+   return [board setData:data forType:@"public.png"];
+}
+#endif
 bool frontend_clipboard_get_image(struct clipboard_image *image)
 {
 #if TARGET_OS_OSX || (TARGET_OS_IPHONE && !TARGET_OS_TV)

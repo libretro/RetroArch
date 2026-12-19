@@ -1,10 +1,18 @@
 #ifndef RETROARCH_CLIPBOARD_H
 #define RETROARCH_CLIPBOARD_H
 
+#ifdef HAVE_CONFIG_H
+#include "../config.h"
+#endif
+
 #include <stddef.h>
 #include <stdint.h>
 #include <boolean.h>
 #include <retro_common_api.h>
+
+#if defined(__APPLE__) && defined(__MACH__)
+#include <TargetConditionals.h>
+#endif
 
 RETRO_BEGIN_DECLS
 
@@ -46,10 +54,19 @@ struct clipboard_image
    unsigned height;
 };
 
-#if defined(HAVE_IMAGEVIEWER) && defined(_WIN32) && !defined(_XBOX) && !defined(__WINRT__)
+#if defined(HAVE_IMAGEVIEWER) && defined(HAVE_RPNG) && !defined(ANDROID) && !defined(_WIN32) && \
+      (defined(HAVE_X11) || (defined(HAVE_WAYLAND) && defined(HAVE_THREADS)) || (defined(__APPLE__) && TARGET_OS_OSX))
+#define HAVE_CLIPBOARD_PNG_WRITE
+#endif
+
+#if defined(HAVE_CLIPBOARD_PNG_WRITE) || \
+      (defined(HAVE_IMAGEVIEWER) && defined(_WIN32) && !defined(_XBOX) && !defined(__WINRT__))
 #define HAVE_CLIPBOARD_IMAGE_WRITE
 struct texture_image;
 bool frontend_clipboard_set_image(const struct texture_image *image);
+#ifdef HAVE_CLIPBOARD_PNG_WRITE
+uint8_t *frontend_clipboard_encode_image(const struct texture_image *image, size_t *size);
+#endif
 #endif
 
 #ifdef HAVE_IMAGEVIEWER

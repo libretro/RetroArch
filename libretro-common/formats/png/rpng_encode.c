@@ -1361,6 +1361,13 @@ uint8_t* rpng_save_image_bgr24_hdr_string(const uint8_t *data,
          RPNG_PIXFMT_BGR24, hdr, bytes);
 }
 
+uint8_t* rpng_save_image_xrgb_string(const uint32_t *pixels, unsigned width,
+      unsigned height, bool xbgr, uint64_t *bytes)
+{
+   return rpng_encode_memory((const uint8_t*)pixels, width, height, width * 4,
+         xbgr ? RPNG_PIXFMT_XBGR8888 : RPNG_PIXFMT_XRGB8888, NULL, bytes);
+}
+
 uint8_t* rpng_save_image_bgr24_string(const uint8_t *data,
       unsigned width, unsigned height, signed pitch, uint64_t* bytes)
 {

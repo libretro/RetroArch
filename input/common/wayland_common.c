@@ -36,6 +36,12 @@
 
 #include "wayland_common.h"
 
+#if defined(HAVE_CLIPBOARD_PNG_WRITE) && defined(HAVE_THREADS)
+#include <retro_atomic.h>
+#include <rthreads/rthreads.h>
+#include <pthread.h>
+#endif
+
 #include "../input_keymaps.h"
 #include "wayland_cursor.h"
 #include "../../frontend/frontend_driver.h"
@@ -1073,6 +1079,57 @@ void wayland_clipboard_destroy(gfx_ctx_wayland_data_t *wl)
 static void clipboard_target(void *data, struct wl_data_source *source,
       const char *mime) { }
 
+#if defined(HAVE_CLIPBOARD_PNG_WRITE) && defined(HAVE_THREADS)
+struct clipboard_png
+{
+   retro_atomic_int_t refs;
+   uint8_t *data;
+   size_t size;
+};
+
+struct clipboard_png_send
+{
+   struct clipboard_png *png;
+   int fd;
+};
+
+static void clipboard_png_release(void *owner)
+{
+   struct clipboard_png *png = (struct clipboard_png*)owner;
+   if (retro_atomic_fetch_sub_int(&png->refs, 1) == 1)
+   {
+      free(png->data);
+      free(png);
+   }
+}
+
+/* A recipient may read slowly or disappear. Keep the selection alive
+ * for this send and leave the display thread free to dispatch events. */
+static void clipboard_png_write(void *userdata)
+{
+   struct clipboard_png_send *send = (struct clipboard_png_send*)userdata;
+   struct pollfd out = {send->fd, POLLOUT, 0};
+   size_t pos = 0;
+   sigset_t mask;
+   sigemptyset(&mask);
+   sigaddset(&mask, SIGPIPE);
+   if (pthread_sigmask(SIG_BLOCK, &mask, NULL) == 0)
+      while (pos < send->png->size)
+      {
+         ssize_t n = write(out.fd, send->png->data + pos, send->png->size - pos);
+         if (n > 0)
+            pos += n;
+         else if (n < 0 && errno == EINTR)
+            continue;
+         else if (!(n < 0 && errno == EAGAIN && poll(&out, 1, 5000) > 0))
+            break;
+      }
+   close(out.fd);
+   clipboard_png_release(send->png);
+   free(send);
+}
+#endif
+
 static void clipboard_send(void *data, struct wl_data_source *source,
       const char *mime, int32_t fd)
 {
@@ -1080,6 +1137,35 @@ static void clipboard_send(void *data, struct wl_data_source *source,
    sigset_t mask, oldmask, pending;
    struct timespec zero = {0, 0};
    int flags = fcntl(fd, F_GETFL);
+#if defined(HAVE_CLIPBOARD_PNG_WRITE) && defined(HAVE_THREADS)
+   if (!wl->clipboard_text)
+   {
+      struct clipboard_png *png = (struct clipboard_png*)wl->clipboard_owner;
+      if (png && retro_atomic_load_relaxed_int(&png->refs) <= 8
+            && !strcmp(mime, "image/png") && flags >= 0
+            && fcntl(fd, F_SETFL, flags | O_NONBLOCK) == 0)
+      {
+         struct clipboard_png_send *send = (struct clipboard_png_send*)malloc(sizeof(*send));
+         if (send)
+         {
+            sthread_t *thread;
+            send->fd = fd;
+            send->png = png;
+            retro_atomic_inc_int(&png->refs);
+            thread = sthread_create(clipboard_png_write, send);
+            if (thread)
+            {
+               sthread_detach(thread);
+               return;
+            }
+            clipboard_png_release(png);
+            free(send);
+         }
+      }
+      close(fd);
+      return;
+   }
+#endif
    /* Menu text fits in a single atomic pipe write. Never stall the display
     * thread or terminate the process if the receiver closes early. */
    sigemptyset(&mask);
@@ -1103,18 +1189,23 @@ static const struct wl_data_source_listener clipboard_listener = {
    clipboard_target, clipboard_send, clipboard_cancel
 };
 
-bool wayland_clipboard_offer(const char *text, void *owner, frontend_clipboard_release_t release)
+static bool wayland_clipboard_offer_data(const char *text, void *owner, frontend_clipboard_release_t release)
 {
    gfx_ctx_wayland_data_t *wl = clipboard_wl;
    struct wl_data_source *source;
-   if (!wl || !wl->clipboard_serial || !text || strlen(text) > PIPE_BUF)
+   if (!wl || !wl->clipboard_serial)
       return false;
    source = wl_data_device_manager_create_data_source(wl->data_device_manager);
    if (!source)
       return false;
    wl_data_source_add_listener(source, &clipboard_listener, wl);
-   wl_data_source_offer(source, TEXT_MIME);
-   wl_data_source_offer(source, "text/plain");
+   if (text)
+   {
+      wl_data_source_offer(source, TEXT_MIME);
+      wl_data_source_offer(source, "text/plain");
+   }
+   else
+      wl_data_source_offer(source, "image/png");
    wl_data_device_set_selection(wl->data_device, source, wl->clipboard_serial);
    if (wl->clipboard_source)
       clipboard_cancel(wl, wl->clipboard_source);
@@ -1124,6 +1215,27 @@ bool wayland_clipboard_offer(const char *text, void *owner, frontend_clipboard_r
    wl->clipboard_text = text;
    return true;
 }
+
+bool wayland_clipboard_offer(const char *text, void *owner, frontend_clipboard_release_t release)
+{
+   return text && strlen(text) <= PIPE_BUF && wayland_clipboard_offer_data(text, owner, release);
+}
+
+#if defined(HAVE_CLIPBOARD_PNG_WRITE) && defined(HAVE_THREADS)
+bool wayland_clipboard_offer_png(uint8_t *data, size_t size)
+{
+   struct clipboard_png *png = (struct clipboard_png*)malloc(sizeof(*png));
+   if (!png)
+      return false;
+   png->data = data;
+   png->size = size;
+   retro_atomic_int_init(&png->refs, 1);
+   if (wayland_clipboard_offer_data(NULL, png, clipboard_png_release))
+      return true;
+   free(png);
+   return false;
+}
+#endif
 
 static bool wl_setup_data_device(gfx_ctx_wayland_data_t *wl)
 {
@@ -1674,7 +1786,7 @@ char *wayland_clipboard_get(void)
    if (!wl)
       return NULL;
    if (wl->clipboard_source)
-      return strdup(wl->clipboard_text);
+      return wl->clipboard_text ? strdup(wl->clipboard_text) : NULL;
    if (!wl->clipboard_offer || !wl->clipboard_offer->text_mime)
       return NULL;
    return (char*)wayland_data_offer_receive(wl->input.dpy, wl->clipboard_offer->offer,
@@ -1686,7 +1798,7 @@ bool wayland_clipboard_read(frontend_clipboard_reader_t reader, void *userdata)
    char *text;
    bool ok;
    if (clipboard_wl && clipboard_wl->clipboard_source)
-      return reader(clipboard_wl->clipboard_text, strlen(clipboard_wl->clipboard_text), userdata);
+      return clipboard_wl->clipboard_text && reader(clipboard_wl->clipboard_text, strlen(clipboard_wl->clipboard_text), userdata);
    if (!(text = wayland_clipboard_get()))
       return false;
    ok = reader(text, strlen(text), userdata);
@@ -1701,6 +1813,13 @@ bool wayland_clipboard_read_format(const char *mime, frontend_clipboard_reader_t
    size_t len;
    char *data;
    bool ok;
+#if defined(HAVE_CLIPBOARD_PNG_WRITE) && defined(HAVE_THREADS)
+   if (wl && wl->clipboard_source && !wl->clipboard_text && !strcmp(mime, "image/png"))
+   {
+      struct clipboard_png *png = (struct clipboard_png*)wl->clipboard_owner;
+      return reader((const char*)png->data, png->size, userdata);
+   }
+#endif
    if (!offer || wl->clipboard_source ||
          !(string_is_equal(mime, FILE_MIME) ? offer->is_file_mime_type :
            string_is_equal(mime, "image/png") ? string_is_equal(mime, offer->image_mime) :

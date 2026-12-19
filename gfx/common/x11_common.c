@@ -126,6 +126,9 @@ Display *g_x11_dpy                          = NULL;
 unsigned g_x11_screen                       = 0;
 Window   g_x11_win                          = None;
 static const char *x11_clipboard_text;
+#ifdef HAVE_CLIPBOARD_PNG_WRITE
+static size_t x11_clipboard_png_size;
+#endif
 static void *x11_clipboard_owner;
 static frontend_clipboard_release_t x11_clipboard_release;
 
@@ -135,6 +138,9 @@ static void x11_clipboard_clear(void)
       x11_clipboard_release(x11_clipboard_owner);
    x11_clipboard_release = NULL;
    x11_clipboard_owner = NULL;
+#ifdef HAVE_CLIPBOARD_PNG_WRITE
+   x11_clipboard_png_size = 0;
+#endif
    x11_clipboard_text = NULL;
 }
 
@@ -158,6 +164,21 @@ bool x11_clipboard_offer(const char *text, void *owner, frontend_clipboard_relea
    x11_clipboard_text = text;
    return true;
 }
+
+#ifdef HAVE_CLIPBOARD_PNG_WRITE
+bool x11_clipboard_offer_png(uint8_t *png, size_t size)
+{
+   Atom selection = XInternAtom(g_x11_dpy, "CLIPBOARD", False);
+   XSetSelectionOwner(g_x11_dpy, selection, g_x11_win, CurrentTime);
+   if (XGetSelectionOwner(g_x11_dpy, selection) != g_x11_win)
+      return false;
+   x11_clipboard_clear();
+   x11_clipboard_owner = png;
+   x11_clipboard_release = free;
+   x11_clipboard_png_size = size;
+   return true;
+}
+#endif
 
 /* ICCCM STRING is ISO-8859-1. Advertise it when every character fits. */
 static char *x11_clipboard_latin1(const char *text)
@@ -197,6 +218,34 @@ static void x11_clipboard_request(XSelectionRequestEvent *request)
    reply.xselection.requestor = request->requestor;
    reply.xselection.time = request->time;
    reply.xselection.target = request->target;
+#ifdef HAVE_CLIPBOARD_PNG_WRITE
+   if (x11_clipboard_png_size && request->selection == XInternAtom(g_x11_dpy, "CLIPBOARD", False))
+   {
+      Atom png = XInternAtom(g_x11_dpy, "image/png", False);
+      if (request->target == targets)
+      {
+         Atom types[2] = {targets, png};
+         XChangeProperty(g_x11_dpy, request->requestor, prop, XA_ATOM, 32,
+               PropModeReplace, (unsigned char*)types, 2);
+         reply.xselection.property = prop;
+      }
+      else if (request->target == png)
+      {
+         size_t pos = 0;
+         size_t limit = (size_t)(XMaxRequestSize(g_x11_dpy) - 8) * 4;
+         while (pos < x11_clipboard_png_size)
+         {
+            size_t chunk = MIN(limit, x11_clipboard_png_size - pos);
+            XChangeProperty(g_x11_dpy, request->requestor, prop, png, 8,
+                  pos ? PropModeAppend : PropModeReplace,
+                  (unsigned char*)x11_clipboard_owner + pos, chunk);
+            pos += chunk;
+         }
+         reply.xselection.property = prop;
+      }
+   }
+   else
+#endif
    if (x11_clipboard_text && request->selection == XInternAtom(g_x11_dpy, "CLIPBOARD", False))
    {
       if (request->target == targets)
@@ -333,7 +382,14 @@ bool x11_clipboard_read_format(const char *mime, frontend_clipboard_reader_t rea
    if (!owner)
       return false;
    if (owner == g_x11_win)
+   {
+#ifdef HAVE_CLIPBOARD_PNG_WRITE
+      if (x11_clipboard_png_size)
+         return mime && !strcmp(mime, "image/png") && reader(
+               (const char*)x11_clipboard_owner, x11_clipboard_png_size, userdata);
+#endif
       return !mime && x11_clipboard_text && reader(x11_clipboard_text, strlen(x11_clipboard_text), userdata);
+   }
    window = XCreateSimpleWindow(g_x11_dpy, DefaultRootWindow(g_x11_dpy),
          0, 0, 1, 1, 0, 0, 0);
    if (mime)

@@ -614,6 +614,24 @@ bool frontend_driver_set_power_plan(bool on, bool idle_disable)
 
 #include "clipboard.h"
 
+#ifdef HAVE_CLIPBOARD_PNG_WRITE
+#include <formats/image.h>
+#include <formats/rpng.h>
+uint8_t *frontend_clipboard_encode_image(const struct texture_image *image, size_t *size)
+{
+   uint64_t bytes = 0;
+   uint8_t *png;
+   if (!image || !image->pixels || !image->width || !image->height
+         || image->width > CLIPBOARD_MAX_PIXELS / image->height
+         || image->pix10 || image->fp16)
+      return NULL;
+   png = rpng_save_image_xrgb_string(image->pixels, image->width, image->height,
+         image->supports_rgba, &bytes);
+   *size = (size_t)bytes;
+   return png;
+}
+#endif
+
 #if defined(HAVE_IMAGEVIEWER) && defined(HAVE_RPNG) && !defined(ANDROID) && !defined(__APPLE__) && !defined(__WINRT__)
 #include <formats/image.h>
 static bool clipboard_decode_png(const char *data, size_t len, void *userdata)
@@ -1068,6 +1086,32 @@ bool frontend_clipboard_get_image(struct clipboard_image *image)
    (void)image;
    return false;
 #endif
+}
+#endif
+
+#ifdef HAVE_CLIPBOARD_PNG_WRITE
+#ifdef HAVE_X11
+bool x11_clipboard_offer_png(uint8_t *png, size_t size);
+#endif
+#if defined(HAVE_WAYLAND) && defined(HAVE_THREADS)
+bool wayland_clipboard_offer_png(uint8_t *png, size_t size);
+#endif
+bool frontend_clipboard_set_image(const struct texture_image *image)
+{
+   size_t size;
+   uint8_t *png = frontend_clipboard_encode_image(image, &size);
+   if (!png)
+      return false;
+#if defined(HAVE_WAYLAND) && defined(HAVE_THREADS)
+   if (wayland_clipboard_active() && wayland_clipboard_offer_png(png, size))
+      return true;
+#endif
+#ifdef HAVE_X11
+   if (x11_clipboard_active() && x11_clipboard_offer_png(png, size))
+      return true;
+#endif
+   free(png);
+   return false;
 }
 #endif
 
