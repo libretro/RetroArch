@@ -6925,6 +6925,32 @@ static struct item_file *menu_selected_load_content(void)
          ? &list->list[i] : NULL;
 }
 
+#if defined(HAVE_NETWORKING)
+static retro_task_t *menu_content_download;
+static size_t menu_content_download_row;
+static bool menu_content_download_viewer;
+
+static bool menu_content_url(const char *text, size_t len)
+{
+   return (len > 7 && string_starts_with_case_insensitive(text, "http://"))
+       || (len > 8 && string_starts_with_case_insensitive(text, "https://"));
+}
+
+static void menu_request_content_url(const char *url, bool viewer, size_t row);
+#endif
+
+#if defined(HAVE_IMAGEVIEWER) || defined(HAVE_NETWORKING)
+static bool menu_paste_viewer_active(void)
+{
+#ifdef HAVE_IMAGEVIEWER
+   return (menu_driver_state.flags & MENU_ST_FLAG_ALIVE)
+         && !menu_input_dialog_get_display_kb() && menu_driver_fullscreen_viewer();
+#else
+   return false;
+#endif
+}
+
+#endif
 #ifdef HAVE_IMAGEVIEWER
 #ifdef HAVE_CLIPBOARD_IMAGE_WRITE
 /* Keep the owned decode only for an image with no backing file. */
@@ -6936,24 +6962,10 @@ void menu_driver_release_viewer_image(void)
 }
 #endif
 
-#if defined(HAVE_NETWORKING)
-static retro_task_t *menu_image_download;
-static size_t menu_image_download_row;
-static bool menu_image_download_viewer;
-
-static bool menu_image_url(const char *text, size_t len)
-{
-   return (len > 7 && string_starts_with_case_insensitive(text, "http://"))
-       || (len > 8 && string_starts_with_case_insensitive(text, "https://"));
-}
-
-static void menu_request_image_url(const char *url, bool viewer, size_t row);
-#endif
-
 static void menu_open_image_texture(struct menu_state *menu, struct texture_image *texture)
 {
 #ifdef HAVE_NETWORKING
-   menu_image_download = NULL;
+   menu_content_download = NULL;
 #endif
    if (!texture->pixels || !menu->driver_ctx || !menu->driver_ctx->environ_cb
          || menu->driver_ctx->environ_cb(MENU_ENVIRON_OPEN_CLIPBOARD_IMAGE,
@@ -6972,12 +6984,6 @@ static void menu_open_image_texture(struct menu_state *menu, struct texture_imag
       memset(texture, 0, sizeof(*texture));
 #endif
    }
-}
-
-static bool menu_paste_viewer_active(void)
-{
-   return (menu_driver_state.flags & MENU_ST_FLAG_ALIVE)
-         && !menu_input_dialog_get_display_kb() && menu_driver_fullscreen_viewer();
 }
 
 static void menu_open_image_file(struct menu_state *menu, const char *path)
@@ -7011,7 +7017,7 @@ bool menu_driver_paste_load_content(void)
    struct item_file *item;
    size_t idx;
    bool file_reference = false;
-#ifdef HAVE_IMAGEVIEWER
+#if defined(HAVE_IMAGEVIEWER) || defined(HAVE_NETWORKING)
    bool viewer = menu_paste_viewer_active();
    if (!viewer)
 #endif
@@ -7054,15 +7060,15 @@ bool menu_driver_paste_load_content(void)
       }
    }
    /* Some native clipboard readers pump events while awaiting a reply. */
-#ifdef HAVE_IMAGEVIEWER
 #ifdef HAVE_NETWORKING
-   if (menu_image_url(path, strlen(path)))
+   if (menu_content_url(path, strlen(path)))
    {
       if (viewer ? menu_paste_viewer_active() : menu_selected_load_content() != NULL)
-         menu_request_image_url(path, viewer, menu_driver_state.selection_ptr);
+         menu_request_content_url(path, viewer, menu_driver_state.selection_ptr);
       return true;
    }
 #endif
+#ifdef HAVE_IMAGEVIEWER
    if (viewer)
    {
       if (menu_paste_viewer_active())
@@ -7338,8 +7344,8 @@ bool menu_driver_drop_text(const char *text, size_t len, int x, int y)
    bool osk = retro_atomic_load_acquire_int(&menu_osk_open) != 0;
    if (!len)
       return false;
-#if defined(HAVE_IMAGEVIEWER) && defined(HAVE_NETWORKING)
-   if (!osk && menu_image_url(text, len))
+#ifdef HAVE_NETWORKING
+   if (!osk && menu_content_url(text, len))
    {
       while (len && (text[len - 1] == '\n' || text[len - 1] == '\r'))
          len--;
@@ -7401,8 +7407,8 @@ bool menu_driver_drop_uri_list(char *list, int x, int y)
             return false;
          }
       }
-#if defined(HAVE_IMAGEVIEWER) && defined(HAVE_NETWORKING)
-      else if (!files->size && menu_image_url(line, strlen(line)))
+#ifdef HAVE_NETWORKING
+      else if (!files->size && menu_content_url(line, strlen(line)))
       {
          bool queued = menu_driver_drop_text(line, strlen(line), x, y);
          string_list_free(files);
@@ -7420,8 +7426,8 @@ static void menu_driver_drop_accept(bool accept)
    {
       retro_atomic_store_release_int(&picker_drop, 0);
       menu_driver_state.external_image_row = 0;
-#if defined(HAVE_IMAGEVIEWER) && defined(HAVE_NETWORKING)
-      menu_image_download = NULL;
+#ifdef HAVE_NETWORKING
+      menu_content_download = NULL;
 #endif
 #ifdef HAVE_CLIPBOARD_IMAGE_WRITE
       image_texture_free(&viewer_image);
@@ -13425,21 +13431,146 @@ static VIDEO_NOINLINE void menu_driver_frame_work(struct menu_state *menu_st,
       menu_driver_mark_pressed_pads(menu_st, p_disp, current_time);
 }
 
-#ifdef HAVE_IMAGEVIEWER
 #ifdef HAVE_NETWORKING
-static void menu_image_url_loaded(retro_task_t *task, void *task_data,
+/* Only directory stack frames allocate this snapshot. The normal stack
+ * destructor frees the search state and the trailing markup together. */
+struct menu_http_directory
+{
+   menu_search_terms_t search;
+   char html[1];
+};
+
+static struct item_file *menu_http_directory_page(void)
+{
+   file_list_t *stack = menu_driver_state.entries.list
+      ? MENU_LIST_GET(menu_driver_state.entries.list, 0) : NULL;
+   struct item_file *page = stack && stack->size ? &stack->list[stack->size - 1] : NULL;
+   return page && page->type == FILE_TYPE_HTTP_DIRECTORY_PAGE ? page : NULL;
+}
+
+static int menu_http_entry_open(const char *path, const char *label,
+      unsigned type, size_t idx, size_t entry_idx)
+{
+   struct item_file *page = menu_http_directory_page();
+   char url[PATH_MAX_LENGTH];
+   if (!page || net_http_url_join(url, sizeof(url), page->path, label) < 0)
+      return -1;
+   if (type == FILE_TYPE_DIRECTORY || type == FILE_TYPE_IMAGEVIEWER)
+      menu_request_content_url(url, false, idx);
+   else
+   {
+      enum rarch_core_type core = retroarch_builtin_core_type(path);
+      if (core == CORE_TYPE_PLAIN)
+         return -1;
+      return menu_load_content_path(url, core);
+   }
+   return 0;
+}
+
+unsigned menu_http_directory_rows(file_list_t *list)
+{
+   struct item_file *page = menu_http_directory_page();
+   menu_file_list_cbs_t *cbs = page ? (menu_file_list_cbs_t*)page->actiondata : NULL;
+   struct menu_http_directory *index = cbs ? (struct menu_http_directory*)cbs->data.search : NULL;
+   const char *p = index ? index->html : NULL;
+   unsigned count = 0;
+   while (p && (p = compat_strcasestr(p, "<a href=")) != NULL)
+   {
+      char href[PATH_MAX_LENGTH], name[PATH_MAX_LENGTH];
+      const char *end, *slash;
+      size_t len;
+      unsigned type;
+      char quote = p[8];
+      p += 8;
+      if (quote != '"' && quote != '\'')
+         continue;
+      end = strchr(++p, quote);
+      if (!end)
+         break;
+      len = end - p;
+      if (!len || len >= sizeof(href))
+      {
+         p = end + 1;
+         continue;
+      }
+      memcpy(href, p, len);
+      href[len] = 0;
+      p = end + 1;
+      /* Apache's sorting controls, parent link and page decorations
+       * are not children. Back already returns to the previous page. */
+      slash = strchr(href, '/');
+      if (href[0] == '/' || strpbrk(href, "?#:\\") || (slash && slash != href + len - 1)
+            || string_is_equal(href, "../") || string_is_equal(href, "./"))
+         continue;
+      type = slash ? FILE_TYPE_DIRECTORY : FILE_TYPE_PLAIN;
+      if (!slash)
+      {
+         switch (path_is_media_type(href))
+         {
+            case RARCH_CONTENT_MOVIE: type = FILE_TYPE_MOVIE; break;
+            case RARCH_CONTENT_MUSIC: type = FILE_TYPE_MUSIC; break;
+            case RARCH_CONTENT_IMAGE: type = FILE_TYPE_IMAGEVIEWER; break;
+            default: break;
+         }
+      }
+      if (net_http_urldecode(name, sizeof(name), href) <= 0)
+         continue;
+      if (!menu_entries_append(list, name, href, MSG_UNKNOWN, type, 0, 0, NULL))
+         break;
+      cbs = (menu_file_list_cbs_t*)list->list[list->size - 1].actiondata;
+      cbs->action_ok = menu_http_entry_open;
+      cbs->action_ok_full_path = true;
+      count++;
+   }
+   return count;
+}
+
+static bool menu_open_http_directory(const char *url, const char *data, size_t len)
+{
+   struct menu_http_directory *index;
+   struct item_file *page;
+   char base[PATH_MAX_LENGTH];
+   size_t n = strcspn(url, "?#");
+   if (len > 8 * 1024 * 1024 || n + 2 > sizeof(base) || !n
+         || memchr(data, 0, len))
+      return false;
+   index = (struct menu_http_directory*)calloc(1, sizeof(*index) + len);
+   if (!index)
+      return false;
+   memcpy(index->html, data, len);
+   if (!compat_strcasestr(index->html, "<title>Index of ")
+         && !compat_strcasestr(index->html, "<h1>Index of "))
+      goto failure;
+   memcpy(base, url, n);
+   if (base[n-1] != '/')
+      base[n++] = '/';
+   base[n] = 0;
+   if (generic_action_ok_displaylist_push(base, NULL, NULL, FILE_TYPE_HTTP_DIRECTORY_PAGE,
+            menu_driver_state.selection_ptr, 0, ACTION_OK_DL_BROWSE_URL_START) != 0
+         || !(page = menu_http_directory_page()))
+      goto failure;
+   ((menu_file_list_cbs_t*)page->actiondata)->data.search = &index->search;
+   return true;
+failure:
+   free(index);
+   return false;
+}
+
+static void menu_url_result(retro_task_t *task, void *task_data,
       void *userdata, const char *error)
 {
    struct menu_state *menu = &menu_driver_state;
    http_transfer_data_t *response = (http_transfer_data_t*)task_data;
+#ifdef HAVE_IMAGEVIEWER
    struct texture_image image = {0};
    image_texture_request_t request = {0};
-   if (menu_image_download != task)
+#endif
+   if (menu_content_download != task)
       return;
-   menu_image_download = NULL;
+   menu_content_download = NULL;
    if (!(menu->flags & MENU_ST_FLAG_ALIVE) || menu_input_dialog_get_display_kb())
       return;
-   if (menu_image_download_viewer)
+   if (menu_content_download_viewer)
    {
       if (!menu_paste_viewer_active())
          return;
@@ -13447,9 +13578,20 @@ static void menu_image_url_loaded(retro_task_t *task, void *task_data,
    else
    {
       file_list_t *list = menu->entries.list ? MENU_LIST_GET_SELECTION(menu->entries.list, 0) : NULL;
-      menu_file_list_cbs_t *cbs = list && menu_image_download_row < list->size
-         ? (menu_file_list_cbs_t*)list->list[menu_image_download_row].actiondata : NULL;
-      if (!cbs || cbs->enum_idx != MENU_ENUM_LABEL_LOAD_CONTENT_LIST || menu_paste_viewer_active())
+      menu_file_list_cbs_t *cbs = list && menu_content_download_row < list->size
+         ? (menu_file_list_cbs_t*)list->list[menu_content_download_row].actiondata : NULL;
+      if (!cbs || menu_paste_viewer_active())
+         return;
+      if (cbs->action_ok == menu_http_entry_open)
+      {
+         struct item_file *page = menu_http_directory_page();
+         char expected[PATH_MAX_LENGTH];
+         if (!page || net_http_url_join(expected, sizeof(expected), page->path,
+                  list->list[menu_content_download_row].label) < 0
+               || !string_is_equal(expected, (const char*)userdata))
+            return;
+      }
+      else if (cbs->enum_idx != MENU_ENUM_LABEL_LOAD_CONTENT_LIST)
          return;
    }
    if (error || !response || response->status < 200 || response->status >= 300)
@@ -13466,36 +13608,59 @@ static void menu_image_url_loaded(retro_task_t *task, void *task_data,
             MESSAGE_QUEUE_ICON_DEFAULT, MESSAGE_QUEUE_CATEGORY_ERROR);
       return;
    }
+#ifdef HAVE_IMAGEVIEWER
    if (response->data)
    {
       enum image_type_enum type = menu_drop_image_type(response->data, response->len);
+      if (type == IMAGE_TYPE_NONE && !menu_content_download_viewer
+            && menu_open_http_directory((const char*)userdata, response->data, response->len))
+         return;
       if (type != IMAGE_TYPE_NONE)
          image_texture_load_buffer_request(&image, type, response->data,
                response->len, &request, NULL, NULL);
    }
    menu_open_image_texture(menu, &image);
    image_texture_free(&image);
+#else
+   if (!response->data || !menu_open_http_directory((const char*)userdata,
+            response->data, response->len))
+   {
+      const char *msg = msg_hash_to_str(MSG_FAILED_TO_LOAD_CONTENT);
+      runloop_msg_queue_push(msg, strlen(msg), 1, 180, true, NULL,
+            MESSAGE_QUEUE_ICON_DEFAULT, MESSAGE_QUEUE_CATEGORY_ERROR);
+   }
+#endif
 }
 
-static void menu_request_image_url(const char *url, bool viewer, size_t row)
+static void menu_content_url_loaded(retro_task_t *task, void *data, void *userdata,
+      const char *error)
 {
-   retro_task_t *task = (retro_task_t*)task_push_http_transfer(url, true, NULL,
-         menu_image_url_loaded, NULL);
+   menu_url_result(task, data, userdata, error);
+   free(userdata);
+}
+
+static void menu_request_content_url(const char *url, bool viewer, size_t row)
+{
+   char *copy = strdup(url);
+   retro_task_t *task = copy ? (retro_task_t*)task_push_http_transfer(url, true, NULL,
+         menu_content_url_loaded, copy) : NULL;
    if (task)
    {
-      menu_image_download = task;
-      menu_image_download_viewer = viewer;
-      menu_image_download_row = row;
+      menu_content_download = task;
+      menu_content_download_viewer = viewer;
+      menu_content_download_row = row;
    }
    else
    {
       const char *msg = msg_hash_to_str(MSG_FAILED_TO_LOAD_CONTENT);
+      free(copy);
       runloop_msg_queue_push(msg, strlen(msg), 1, 180, true, NULL,
             MESSAGE_QUEUE_ICON_DEFAULT, MESSAGE_QUEUE_CATEGORY_ERROR);
    }
 }
 #endif
 
+#ifdef HAVE_IMAGEVIEWER
 static void menu_open_dropped_image(struct menu_state *menu, const struct menu_file_drop *drop)
 {
    struct texture_image image = {0};
@@ -13504,7 +13669,7 @@ static void menu_open_dropped_image(struct menu_state *menu, const struct menu_f
 #ifdef HAVE_NETWORKING
    if (drop->url)
    {
-      menu_request_image_url(src, true, 0);
+      menu_request_content_url(src, true, 0);
       return;
    }
 #endif
@@ -13532,11 +13697,11 @@ static void menu_dispatch_entry_drop(struct menu_state *menu, const struct menu_
    struct menu_drop_row row;
    if (drop->x < 0 || drop->y < 0 || !menu->driver_ctx || !menu->driver_ctx->environ_cb)
    {
-#if defined(HAVE_IMAGEVIEWER) && defined(HAVE_NETWORKING)
+#ifdef HAVE_NETWORKING
       if (drop->url)
       {
          if (menu_selected_load_content())
-            menu_request_image_url(drop->files.elems[0].data, false, menu->selection_ptr);
+            menu_request_content_url(drop->files.elems[0].data, false, menu->selection_ptr);
          return;
       }
 #endif
@@ -13557,11 +13722,11 @@ static void menu_dispatch_entry_drop(struct menu_state *menu, const struct menu_
       row.node = list->list[row.index].userdata;
       if (menu->driver_ctx->environ_cb(MENU_ENVIRON_DROP_HIT_ENTRY, &row, menu->userdata) == 0)
       {
-#if defined(HAVE_IMAGEVIEWER) && defined(HAVE_NETWORKING)
+#ifdef HAVE_NETWORKING
          if (drop->url)
          {
             if (cbs->enum_idx == MENU_ENUM_LABEL_LOAD_CONTENT_LIST)
-               menu_request_image_url(drop->files.elems[0].data, false, row.index);
+               menu_request_content_url(drop->files.elems[0].data, false, row.index);
             return;
          }
 #endif

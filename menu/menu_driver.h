@@ -1226,6 +1226,7 @@ bool menu_path_setting_supported(const rarch_setting_t *setting);
 int menu_path_setting_apply(rarch_setting_t *setting);
 bool menu_path_setting_store(rarch_setting_t *setting, const char *path);
 bool menu_driver_paste_load_content(void);
+unsigned menu_http_directory_rows(file_list_t *list);
 bool menu_driver_copy_viewer_image(void);
 void menu_driver_release_viewer_image(void);
 bool menu_driver_drop_image(const void *data, size_t size, int x, int y);

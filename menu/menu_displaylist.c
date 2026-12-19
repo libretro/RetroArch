@@ -12170,22 +12170,10 @@ unsigned menu_displaylist_build_list(
          break;
       case DISPLAYLIST_BROWSE_URL_START:
 #ifdef HAVE_NETWORKING
-         {
-            char link[1024];
-            char name[1024];
-            const char *line  = "<a href=\"http://www.test.com/somefile.zip\">Test</a>\n";
-
-            link[0] = name[0] = '\0';
-
-            string_parse_html_anchor(line, link, name, sizeof(link), sizeof(name));
-
-            if (menu_entries_append(list,
-                  link,
-                  name,
-                  MSG_UNKNOWN,
-                  0, 0, 0, NULL))
-               count++;
-         }
+         count = menu_http_directory_rows(list);
+         if (!count)
+            menu_entries_append_info(list, msg_hash_to_str(MENU_ENUM_LABEL_VALUE_NO_ENTRIES_TO_DISPLAY),
+                  MENU_ENUM_LABEL_NO_ENTRIES_TO_DISPLAY, 0);
 #endif
          break;
       case DISPLAYLIST_AUDIO_MIXER_SETTINGS_LIST:

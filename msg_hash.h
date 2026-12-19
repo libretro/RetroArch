@@ -290,6 +290,7 @@ enum msg_file_type
 
    FILE_TYPE_DTS,
 
+   FILE_TYPE_HTTP_DIRECTORY_PAGE,
    FILE_TYPE_LAST
 };
 
