@@ -13430,17 +13430,14 @@ static void ozone_update_covers(ozone_handle_t *ozone,
    size_t i;
    size_t selection;
    unsigned thumbnail_type;
-   unsigned downscale_cap = UINT_MAX;
+   gfx_thumbnail_cover_batch_t batch;
    bool refresh;
-   bool load_now = false;
    bool initial_range = ozone->cover_load_visible
          || ozone->cover_first == ozone->cover_end;
    bool requests_cancelled = false;
    size_t first = 0, end = 0;
    playlist_t *playlist = playlist_get_cached();
    const char *active_content, *active_core, *default_core, *default_name;
-   gfx_animation_t *anim;
-   retro_time_t frame_time;
    int top = ozone->dimensions.header_height
          + ozone->dimensions.entry_padding_vertical
          + ozone->dimensions.spacer_1px;
@@ -13479,29 +13476,19 @@ static void ozone_update_covers(ozone_handle_t *ozone,
             break;
          }
       }
-   /* A core running behind the menu needs this frame too. Let the
-    * normal cover stream queue the first visible rows on its worker.
-    * Keep the stream delay for on-demand downloads. */
-   if (initial_range || refresh)
-   {
-      uint32_t flags = runloop_state_get_ptr()->flags;
-      load_now = settings->bools.menu_pause_libretro
-            || !(flags & RUNLOOP_FLAG_CORE_RUNNING)
-            || (flags & RUNLOOP_FLAG_PAUSED)
-            || !task_queue_is_threaded();
-   }
    ozone->cover_thumbnail_type = thumbnail_type;
    active_content = runloop_content_loaded() ? path_get(RARCH_PATH_CONTENT) : NULL;
    active_core    = active_content ? path_get(RARCH_PATH_CORE) : NULL;
    default_core   = playlist_get_default_core_path(playlist);
    default_name   = playlist_get_default_core_name(playlist);
-   anim           = anim_get_ptr();
-   frame_time     = menu_driver_get_current_time();
+   gfx_thumbnail_cover_batch_init(&batch, ozone->cover_path, playlist,
+         menu_driver_get_current_time(), initial_range || refresh);
    selection      = ozone_cover_selection(ozone, list);
    for (i = first; i < end; i++)
    {
       ozone_node_t *node = (ozone_node_t*)list->list[i].userdata;
       const struct playlist_entry *entry = NULL;
+      bool visible = false;
       bool show_sublabel = ozone->cover_sublabels
             && (!settings->bools.menu_show_sublabels_current_selection_only
                   || (!(ozone->flags & OZONE_FLAG_CURSOR_IN_SIDEBAR) && i == selection));
@@ -13516,17 +13503,11 @@ static void ozone_update_covers(ozone_handle_t *ozone,
             continue;
          gfx_thumbnail_init_blank(&node->cover->image);
       }
-      /* Local-only streams can start immediately. */
-      if ((initial_range || refresh) && node->cover->image.status == GFX_THUMBNAIL_STATUS_UNKNOWN)
+      if (initial_range || refresh)
       {
          float y = top + node->position_y + ozone->animations.scroll_y;
-         if (!settings->bools.network_on_demand_thumbnails)
-            node->cover->image.delay_timer = ozone->thumbnails.stream_delay;
-         if (load_now && y < bottom
-               && y + OZONE_NODE_HEIGHT(node) - ozone->dimensions.entry_spacing > top)
-            gfx_thumbnail_load_initial_cover(ozone->cover_path, playlist,
-                  list->list[i].entry_idx, &node->cover->image,
-                  settings->uints.gfx_thumbnail_upscale_threshold, &downscale_cap);
+         visible = y < bottom
+               && y + OZONE_NODE_HEIGHT(node) - ozone->dimensions.entry_spacing > top;
       }
       if (show_sublabel || active_content)
          playlist_get_index(playlist, list->list[i].entry_idx, &entry);
@@ -13534,11 +13515,8 @@ static void ozone_update_covers(ozone_handle_t *ozone,
             default_core, default_name);
       node->cover->current_content = ozone_cover_is_current(entry,
             active_content, active_core, default_core);
-      gfx_thumbnail_process_stream(ozone->cover_path, anim,
-            GFX_THUMBNAIL_RIGHT, playlist, list->list[i].entry_idx,
-            &node->cover->image, true, settings->uints.gfx_thumbnail_upscale_threshold,
-            settings->bools.network_on_demand_thumbnails);
-      gfx_thumbnail_animate(&node->cover->image, frame_time);
+      gfx_thumbnail_process_cover(&batch, list->list[i].entry_idx,
+            &node->cover->image, visible);
    }
 }
 

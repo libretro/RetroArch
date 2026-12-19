@@ -490,10 +490,26 @@ bool gfx_thumbnail_reset_if_orphaned(gfx_thumbnail_t *thumbnail);
 unsigned gfx_thumbnail_downscale_cap(void);
 
 #ifdef HAVE_OZONE
-/* Share downscale_cap across the opening batch, starting at UINT_MAX. */
-void gfx_thumbnail_load_initial_cover(gfx_thumbnail_path_data_t *path_data,
-      playlist_t *playlist, size_t idx, gfx_thumbnail_t *thumbnail,
-      unsigned upscale_threshold, unsigned *downscale_cap);
+/* One update of a playlist cover range. Paths and playlist are borrowed
+ * for this update only. Include prefetched rows with visible = false. */
+typedef struct gfx_thumbnail_cover_batch
+{
+   gfx_thumbnail_path_data_t *paths;
+   playlist_t *playlist;
+   gfx_animation_t *anim;
+   retro_time_t frame_time;
+   unsigned upscale_threshold;
+   unsigned downscale_cap;
+   bool network_on_demand;
+   bool initial;
+   bool load_now;
+} gfx_thumbnail_cover_batch_t;
+
+void gfx_thumbnail_cover_batch_init(gfx_thumbnail_cover_batch_t *batch,
+      gfx_thumbnail_path_data_t *paths, playlist_t *playlist,
+      retro_time_t frame_time, bool initial);
+void gfx_thumbnail_process_cover(gfx_thumbnail_cover_batch_t *batch,
+      size_t idx, gfx_thumbnail_t *thumbnail, bool visible);
 #endif
 
 void gfx_thumbnail_request(

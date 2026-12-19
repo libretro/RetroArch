@@ -2005,7 +2005,7 @@ static const char *gfx_thumbnail_update_path_values(
       enum gfx_thumbnail_lookup *lookup);
 
 #ifdef HAVE_OZONE
-void gfx_thumbnail_load_initial_cover(gfx_thumbnail_path_data_t *path_data,
+static void gfx_thumbnail_load_initial_cover(gfx_thumbnail_path_data_t *path_data,
       playlist_t *playlist, size_t idx, gfx_thumbnail_t *thumbnail,
       unsigned upscale_threshold, unsigned *downscale_cap)
 {
@@ -2061,6 +2061,51 @@ void gfx_thumbnail_load_initial_cover(gfx_thumbnail_path_data_t *path_data,
    GFX_THUMB_STATUS_STORE(&thumbnail->status, GFX_THUMBNAIL_STATUS_PENDING);
    gfx_thumbnail_still_landed(NULL, &img, &tag, png_probe, true);
    image_texture_free(&img);
+}
+
+void gfx_thumbnail_cover_batch_init(gfx_thumbnail_cover_batch_t *batch,
+      gfx_thumbnail_path_data_t *paths, playlist_t *playlist,
+      retro_time_t frame_time, bool initial)
+{
+   const settings_t *settings = config_get_ptr();
+   batch->paths = paths;
+   batch->playlist = playlist;
+   batch->anim = anim_get_ptr();
+   batch->frame_time = frame_time;
+   batch->upscale_threshold = settings->uints.gfx_thumbnail_upscale_threshold;
+   batch->downscale_cap = UINT_MAX;
+   batch->network_on_demand = settings->bools.network_on_demand_thumbnails;
+   batch->initial = initial;
+   batch->load_now = false;
+
+   /* Keep decoding off a running core's frame when a worker can do it. */
+   if (initial)
+   {
+      uint32_t flags = runloop_state_get_ptr()->flags;
+      batch->load_now = settings->bools.menu_pause_libretro
+            || !(flags & RUNLOOP_FLAG_CORE_RUNNING)
+            || (flags & RUNLOOP_FLAG_PAUSED)
+            || !task_queue_is_threaded();
+   }
+}
+
+void gfx_thumbnail_process_cover(gfx_thumbnail_cover_batch_t *batch,
+      size_t idx, gfx_thumbnail_t *thumbnail, bool visible)
+{
+   if (batch->initial && GFX_THUMB_STATUS_LOAD(&thumbnail->status)
+         == GFX_THUMBNAIL_STATUS_UNKNOWN)
+   {
+      /* Start local streams immediately without advancing downloads. */
+      if (!batch->network_on_demand)
+         thumbnail->delay_timer = gfx_thumb_st.stream_delay;
+      if (visible && batch->load_now)
+         gfx_thumbnail_load_initial_cover(batch->paths, batch->playlist,
+               idx, thumbnail, batch->upscale_threshold, &batch->downscale_cap);
+   }
+   gfx_thumbnail_process_stream(batch->paths, batch->anim, GFX_THUMBNAIL_RIGHT,
+         batch->playlist, idx, thumbnail, true, batch->upscale_threshold,
+         batch->network_on_demand);
+   gfx_thumbnail_animate(thumbnail, batch->frame_time);
 }
 #endif
 
