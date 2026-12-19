@@ -66,7 +66,6 @@ struct overlay_loader
    struct overlay *overlays;
    struct overlay *active;
    struct string_list *image_list;
-   struct string_list *anim_list; /* APNG file bytes, parallel */
    /* One result per relative path, indexed in the same order. */
    struct string_list *predecoded;
    overlay_predecoded_t *results;
@@ -551,29 +550,27 @@ static bool task_overlay_load_image_texture(
       }
 
       attr.p = (void*)image;
-      string_list_append(loader->image_list, rel_path, attr);
+      if (!string_list_append(loader->image_list, rel_path, attr))
+      {
+         image_texture_free(image);
+         free(anim.data);
+         return false;
+      }
       if (pack_idx)
          *pack_idx = (unsigned)(loader->image_list->size - 1);
 
 #ifdef HAVE_RPNG
-      /* An animated PNG keeps the file bytes its decode read: the pack
-       * composes the frames from them one at a time. The decode is the
-       * animation's first frame, so every file is read once and
-       * nothing decodes twice. */
+      /* Only animated images need to retain their source bytes. */
+      if (anim.data)
       {
-         union string_list_elem_attr aattr;
-         overlay_anim_src_t *src = NULL;
-
-         aattr.i = 0;
-         if (     anim.data
-               && (src = (overlay_anim_src_t*)malloc(sizeof(*src))))
+         overlay_anim_src_t *src = (overlay_anim_src_t*)malloc(sizeof(*src));
+         if (src)
          {
-            *src      = anim;
-            anim.data = NULL;
+            *src = anim;
+            loader->image_list->elems[loader->image_list->size - 1].userdata = src;
          }
-         free(anim.data);
-         aattr.p = (void*)src;
-         string_list_append(loader->anim_list, rel_path, aattr);
+         else
+            free(anim.data);
       }
 #else
       (void)png_probe;
@@ -1451,27 +1448,15 @@ static void task_overlay_free(retro_task_t *task)
     * payload used to leak the lot. */
    if (loader->image_list)
    {
-      /* The list is a dedup index - its elements point at
-       * texture_images owned by the overlays, and string_list_free()
-       * does not follow .attr.p, so the textures go first. */
       for (i = 0; i < loader->image_list->size; i++)
-         image_texture_free((struct texture_image*)loader->image_list->elems[i].attr.p);
-
-      string_list_free(loader->image_list);
-   }
-
-   if (loader->anim_list)
-   {
-      /* Same shape: the elements are file buffers nobody took. */
-      for (i = 0; i < loader->anim_list->size; i++)
       {
-         overlay_anim_src_t *src =
-            (overlay_anim_src_t*)loader->anim_list->elems[i].attr.p;
+         struct string_list_elem *elem = &loader->image_list->elems[i];
+         overlay_anim_src_t *src = (overlay_anim_src_t*)elem->userdata;
+         image_texture_free((struct texture_image*)elem->attr.p);
          if (src)
             free(src->data);
-         free(src);
       }
-      string_list_free(loader->anim_list);
+      string_list_free(loader->image_list);
    }
 
    if (loader->overlays)
@@ -1549,7 +1534,6 @@ static void task_overlay_handler(retro_task_t *task)
       data->overlay_types               = loader->overlay_types;
       data->overlay_path                = loader->overlay_path;
       data->image_list                  = loader->image_list;
-      data->anim_list                   = loader->anim_list;
 
       /* Ownership moves with the pointers, so drop the loader's
        * references to them.  task_overlay_free() below releases
@@ -1564,7 +1548,6 @@ static void task_overlay_handler(retro_task_t *task)
       loader->active                    = NULL;
       loader->overlay_path              = NULL;
       loader->image_list                = NULL;
-      loader->anim_list                 = NULL;
 
       task_set_data(task, data);
    }
@@ -1617,15 +1600,6 @@ bool task_push_overlay_load_default(
 
    if (!image_list)
    {
-      free(loader);
-      return false;
-   }
-
-   loader->anim_list        = string_list_new();
-
-   if (!loader->anim_list)
-   {
-      string_list_free(image_list);
       free(loader);
       return false;
    }

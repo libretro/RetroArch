@@ -93,14 +93,13 @@ static input_overlay_t *load(const char *path)
 {
    union string_list_elem_attr attr;
    struct string_list *images = string_list_new();
-   struct string_list *anim   = string_list_new();
    struct texture_image *img  = (struct texture_image*)calloc(1, sizeof(*img));
    overlay_anim_src_t *src    = (overlay_anim_src_t*)calloc(1, sizeof(*src));
    input_overlay_t *ol        = (input_overlay_t*)calloc(1, sizeof(*ol));
    int64_t len                = 0;
    void *buf                  = NULL;
 
-   if (!images || !anim || !img || !src || !ol
+   if (!images || !img || !src || !ol
          || !filestream_read_file(path, &buf, &len))
    {
       printf("[FAIL] %s: fixture\n", path);
@@ -115,14 +114,12 @@ static input_overlay_t *load(const char *path)
    src->len           = (size_t)len;
    attr.p = img;
    string_list_append(images, path, attr);
-   attr.p = src;
-   string_list_append(anim, path, attr);
+   images->elems[0].userdata = src;
 
    ol->num_images = 1;
    frame_copies   = 0;
-   input_overlay_loaded_move_images(ol, images, anim);
+   input_overlay_loaded_move_images(ol, images);
    string_list_free(images);
-   string_list_free(anim);
    return ol;
 }
 

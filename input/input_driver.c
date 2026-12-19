@@ -14405,9 +14405,12 @@ void input_overlay_check_mouse_cursor(void)
 }
 
 static void input_overlay_loaded_move_images(input_overlay_t *ol,
-      struct string_list *image_list, struct string_list *anim_list)
+      struct string_list *image_list)
 {
    size_t i;
+#ifdef HAVE_RPNG
+   bool animated = false;
+#endif
 
    ol->images = (struct texture_image**)malloc(ol->num_images * sizeof(struct texture_image *));
 
@@ -14420,19 +14423,22 @@ static void input_overlay_loaded_move_images(input_overlay_t *ol,
    }
 
    for (i = 0; i < ol->num_images; i++)
+   {
       ol->images[i] = (struct texture_image*)image_list->elems[i].attr.p;
+#ifdef HAVE_RPNG
+      if (image_list->elems[i].userdata)
+         animated = true;
+#endif
+   }
 
 #ifdef HAVE_RPNG
    /* The animated images' file bytes, and a stream over each: the
     * pack owns both from here, and frees them with the images. A
     * pack with no animation allocates nothing. */
-   if (anim_list && anim_list->size >= ol->num_images)
    {
-      size_t animated = 0;
-      for (i = 0; i < ol->num_images; i++)
-         if (anim_list->elems[i].attr.p)
-            animated++;
-      if (     animated
+      if (ol->images && !animated)
+         return;
+      if (     ol->images
             && (ol->anim_data    = (void**)calloc(ol->num_images, sizeof(void*)))
             && (ol->anim_len     = (size_t*)calloc(ol->num_images, sizeof(size_t)))
             && (ol->anim_stream  = (void**)calloc(ol->num_images, sizeof(void*)))
@@ -14446,7 +14452,7 @@ static void input_overlay_loaded_move_images(input_overlay_t *ol,
          for (i = 0; i < ol->num_images; i++)
          {
             overlay_anim_src_t *src =
-               (overlay_anim_src_t*)anim_list->elems[i].attr.p;
+               (overlay_anim_src_t*)image_list->elems[i].userdata;
             if (!src)
                continue;
             ol->anim_data[i]   = src->data;
@@ -14523,17 +14529,17 @@ static void input_overlay_loaded_move_images(input_overlay_t *ol,
                }
             }
          }
+         return;
       }
    }
-   if (anim_list)
-      for (i = 0; i < anim_list->size; i++)
-      {
-         overlay_anim_src_t *src =
-            (overlay_anim_src_t*)anim_list->elems[i].attr.p;
-         if (src)
-            free(src->data);
-         free(src);
-      }
+
+   /* Allocation failed before the file bytes could transfer. */
+   for (i = 0; i < image_list->size; i++)
+   {
+      overlay_anim_src_t *src = (overlay_anim_src_t*)image_list->elems[i].userdata;
+      if (src)
+         free(src->data);
+   }
 #endif
 }
 
@@ -14577,21 +14583,14 @@ static void input_overlay_loaded(retro_task_t *task,
       {
          size_t i;
          for (i = 0; i < data->image_list->size; i++)
-            image_texture_free((struct texture_image*)data->image_list->elems[i].attr.p);
-         string_list_free(data->image_list);
-      }
-      if (data->anim_list)
-      {
-         size_t i;
-         for (i = 0; i < data->anim_list->size; i++)
          {
-            overlay_anim_src_t *src =
-               (overlay_anim_src_t*)data->anim_list->elems[i].attr.p;
+            struct string_list_elem *elem = &data->image_list->elems[i];
+            overlay_anim_src_t *src = (overlay_anim_src_t*)elem->userdata;
+            image_texture_free((struct texture_image*)elem->attr.p);
             if (src)
                free(src->data);
-            free(src);
          }
-         string_list_free(data->anim_list);
+         string_list_free(data->image_list);
       }
       free(data);
       return;
@@ -14630,10 +14629,8 @@ static void input_overlay_loaded(retro_task_t *task,
 #endif
 
    if (ol->num_images > 0)
-      input_overlay_loaded_move_images(ol, data->image_list, data->anim_list);
+      input_overlay_loaded_move_images(ol, data->image_list);
    string_list_free(data->image_list);
-   if (data->anim_list)
-      string_list_free(data->anim_list);
 
    free(data);
 

@@ -477,22 +477,13 @@ static void overlay_cb(retro_task_t *task, void *task_data,
     * path above.  The stub used to leave it alone, which is why
     * this oracle could not see a second release of the same list
     * in the loader's cleanup. */
-   string_list_free(data->image_list);
-   /* And the animated images' list with it (dac760d996): the loader
-    * hands that over too and forgets it, so whoever takes the payload
-    * frees the file bytes nobody moved into a pack, then the list. */
-   if (data->anim_list)
+   for (i = 0; i < data->image_list->size; i++)
    {
-      for (i = 0; i < data->anim_list->size; i++)
-      {
-         overlay_anim_src_t *src =
-            (overlay_anim_src_t*)data->anim_list->elems[i].attr.p;
-         if (src)
-            free(src->data);
-         free(src);
-      }
-      string_list_free(data->anim_list);
+      overlay_anim_src_t *src = (overlay_anim_src_t*)data->image_list->elems[i].userdata;
+      if (src)
+         free(src->data);
    }
+   string_list_free(data->image_list);
    free(data);
 }
 
@@ -557,11 +548,11 @@ static void anim_cb(retro_task_t *task, void *task_data,
 {
    overlay_task_data_t *data = (overlay_task_data_t*)task_data;
    unsigned i;
-   if (data && data->anim_list && data->image_list)
-      for (i = 0; i < data->anim_list->size; i++)
+   if (data && data->image_list)
+      for (i = 0; i < data->image_list->size; i++)
       {
          overlay_anim_src_t *src =
-            (overlay_anim_src_t*)data->anim_list->elems[i].attr.p;
+            (overlay_anim_src_t*)data->image_list->elems[i].userdata;
          bool anim = strstr(data->image_list->elems[i].data, "anim") != NULL;
          if (anim && src && src->len == 8)
             anim_kept++;

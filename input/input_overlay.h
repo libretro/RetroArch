@@ -514,12 +514,10 @@ typedef struct
    char *overlay_path;
    struct overlay *overlays;
    struct overlay *active;
+   /* Each unique path has its page texture in attr.p and, for APNGs,
+    * an overlay_anim_src_t in userdata. The list frees the wrapper;
+    * the consumer takes or releases the file bytes. */
    struct string_list *image_list;
-   /* Parallel to image_list: for an image that turned out to be an
-    * APNG, the file bytes its frames are composed from, as an
-    * overlay_anim_src_t in attr.p; NULL entries for the stills. The
-    * pack takes them over with the images. */
-   struct string_list *anim_list;
    size_t size;
    uint16_t overlay_types;
    uint8_t flags;
