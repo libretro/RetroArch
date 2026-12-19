@@ -1931,10 +1931,7 @@ static void android_vfs_authorized_locations_free(void)
       return;
 
    for (i = 0; i < android_vfs_authorized_locations_count; i++)
-   {
       free((void*)android_vfs_authorized_locations[i].path);
-      free((void*)android_vfs_authorized_locations[i].label);
-   }
 
    free(android_vfs_authorized_locations);
    android_vfs_authorized_locations       = NULL;
@@ -2019,7 +2016,8 @@ static bool android_vfs_authorized_locations_refresh(void)
             continue;
          location = &android_vfs_authorized_locations[android_vfs_authorized_locations_count++];
          location->path  = path;
-         location->label = strdup(label ? label : "Storage");
+         /* All entries borrow the same static translation or literal. */
+         location->label = label ? label : "Storage";
       }
    }
    (*env)->DeleteLocalRef(env, trees);
