@@ -875,8 +875,6 @@ void menu_contentless_cores_get_info(const char *core_id,
       const contentless_core_info_entry_t **info);
 void menu_contentless_cores_flush_runtime(void);
 
-/* Returns true if search filter is enabled
- * for the specified menu list */
 enum menu_meter_style
 {
    MENU_METER_THUMB,
@@ -884,6 +882,7 @@ enum menu_meter_style
    MENU_METER_SEGMENTS
 };
 
+bool menu_setting_has_scale(const menu_entry_t *entry);
 bool menu_entry_is_settings_link(const menu_entry_t *entry);
 unsigned menu_setting_choice_count(const menu_entry_t *entry, unsigned *index);
 float menu_setting_meter_fraction(const menu_entry_t *entry);
@@ -895,6 +894,7 @@ bool menu_settings_search_enabled(const char *label);
 bool menu_settings_search_active(void);
 unsigned menu_settings_search_build(file_list_t *out, settings_t *settings,
       const menu_search_terms_t *terms);
+/* Returns true if search filter is enabled for the specified menu list. */
 bool menu_driver_search_filter_enabled(const char *label, unsigned type);
 
 /* Returns true if the menu may change the selected disc.

@@ -4015,37 +4015,69 @@ unsigned menu_setting_choice_count(const menu_entry_t *entry, unsigned *index)
    return count;
 }
 
-/* A numeric range alone does not imply a continuous control: many settings
- * are indices, ratios with special values, or device-specific identifiers. */
-float menu_setting_meter_fraction(const menu_entry_t *entry)
+/* Only continuous settings belong here. Numeric device identifiers and
+ * modes can have bounds too, but do not describe a scale. */
+static bool menu_setting_is_range(const menu_entry_t *entry)
 {
-   const rarch_setting_t *s;
-   float value;
-   if (entry->setting_type != ST_FLOAT)
-      return -1.0f;
+   if (entry->setting_type != ST_FLOAT && entry->setting_type != ST_UINT)
+      return false;
    switch (entry->enum_idx)
    {
+      case MENU_ENUM_LABEL_AUDIO_LATENCY:
+      case MENU_ENUM_LABEL_AUDIO_LATENCY_FLOOR:
+#ifdef HAVE_MICROPHONE
+      case MENU_ENUM_LABEL_MICROPHONE_LATENCY:
+#endif
+         return entry->setting_type == ST_UINT;
       case MENU_ENUM_LABEL_AUDIO_VOLUME:
       case MENU_ENUM_LABEL_AUDIO_MIXER_VOLUME:
+      case MENU_ENUM_LABEL_AUDIO_RATE_CONTROL_DELTA:
+      case MENU_ENUM_LABEL_AUDIO_MAX_TIMING_SKEW:
       case MENU_ENUM_LABEL_INPUT_BUTTON_AXIS_THRESHOLD:
       case MENU_ENUM_LABEL_INPUT_ANALOG_DEADZONE:
       case MENU_ENUM_LABEL_INPUT_ANALOG_TRIGGER_DEADZONE:
       case MENU_ENUM_LABEL_INPUT_ANALOG_SENSITIVITY:
       case MENU_ENUM_LABEL_MENU_SCALE_FACTOR:
       case MENU_ENUM_LABEL_MENU_WALLPAPER_OPACITY:
+      case MENU_ENUM_LABEL_MENU_FRAMEBUFFER_OPACITY:
+      case MENU_ENUM_LABEL_VIDEO_MESSAGE_BGCOLOR_OPACITY:
 #ifdef HAVE_OVERLAY
       case MENU_ENUM_LABEL_OVERLAY_OPACITY:
       case MENU_ENUM_LABEL_OSK_OVERLAY_OPACITY:
 #endif
-         break;
+         return entry->setting_type == ST_FLOAT;
       default:
-         return -1.0f;
+         return false;
    }
-   s = menu_setting_find_enum(entry->enum_idx);
-   if (!s || s->type != ST_FLOAT || !(s->flags & SD_FLAG_HAS_RANGE)
-         || !(s->max > s->min) || !s->value.target.fraction)
+}
+
+bool menu_setting_has_scale(const menu_entry_t *entry)
+{
+   return entry->setting_type == ST_STRING_OPTIONS || menu_setting_is_range(entry);
+}
+
+float menu_setting_meter_fraction(const menu_entry_t *entry)
+{
+   const rarch_setting_t *s;
+   float value;
+   if (!menu_setting_is_range(entry))
       return -1.0f;
-   value = *s->value.target.fraction;
+   s = menu_setting_find_enum(entry->enum_idx);
+   if (!s || s->type != entry->setting_type || !(s->flags & SD_FLAG_HAS_RANGE)
+         || !(s->max > s->min))
+      return -1.0f;
+   if (s->type == ST_UINT)
+   {
+      if (!s->value.target.unsigned_integer)
+         return -1.0f;
+      value = (float)setting_uint_get(s);
+   }
+   else
+   {
+      if (!s->value.target.fraction)
+         return -1.0f;
+      value = *s->value.target.fraction;
+   }
    if (!(value >= s->min && value <= s->max))
       return -1.0f;
    return (value - s->min) / (s->max - s->min);

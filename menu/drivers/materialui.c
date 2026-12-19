@@ -6918,8 +6918,7 @@ static void materialui_render_menu_entry_default(
                      & 0xffffff00) | (entry_value_color & 0xff);
             }
 
-            if (entry_selected && (entry->setting_type == ST_FLOAT
-               || entry->setting_type == ST_STRING_OPTIONS) && usable_width > 0)
+            if (entry_selected && menu_setting_has_scale(entry) && usable_width > 0)
             {
                unsigned w = MIN((unsigned)usable_width / 4,
                      (unsigned)mui->font_data.list.glyph_width * 7);

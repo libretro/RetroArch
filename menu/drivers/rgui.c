@@ -6625,6 +6625,30 @@ static void rgui_render_toggle_switch(
          color, shadow_color);
 }
 
+/* Fit a discrete scale into five terminal columns immediately before
+ * the value. Leave another column blank between the two. */
+static void rgui_setting_scale(rgui_t *rgui, unsigned dims,
+      unsigned value_x, unsigned y, unsigned count, unsigned mark,
+      bool choice, uint16_t color)
+{
+   unsigned i;
+   unsigned cell   = rgui->font_width_stride;
+   unsigned step   = (5 * cell) / count;
+   unsigned height = rgui->font_height_stride / 2;
+   unsigned left   = value_x - cell - step * count;
+
+   if (step < 2 || !height)
+      return;
+   for (i = 0; i < count; i++)
+   {
+      bool lit = choice ? i == mark : i < mark;
+      unsigned h = lit ? height : 1;
+      rgui_color_rect(rgui->frame_buf.data, rgui->frame_buf.stride, dims,
+            left + step * i, y + (rgui->font_height_stride - h) / 2,
+            step - 1, h, color);
+   }
+}
+
 static enum rgui_entry_value_type rgui_get_entry_value_type(
       const char *entry_value,
       uint8_t entry_setting_type,
@@ -7839,8 +7863,8 @@ static void rgui_render(void *data, unsigned dims,
 
       for (i = new_start; i < end && show_entries; i++, y += rgui->font_height_stride)
       {
-         char entry_title_buf[NAME_MAX_LENGTH];
-         char type_str_buf[NAME_MAX_LENGTH];
+         const char *draw_text;
+         unsigned scale_count = 0, scale_mark = 0, value_chars = 0;
          menu_entry_t *entry = &rgui->render_entry;
          const char *entry_value                     = NULL;
          unsigned value_end_x                        = term_end_x;
@@ -7854,9 +7878,6 @@ static void rgui_render(void *data, unsigned dims,
 
          if (i > (selection + 100))
             continue;
-
-         entry_title_buf[0]  = '\0';
-         type_str_buf[0]     = '\0';
 
          /* Get current entry */
          MENU_ENTRY_INITIALIZE((*entry));
@@ -7922,19 +7943,41 @@ static void rgui_render(void *data, unsigned dims,
          switch (entry_value_type)
          {
             case RGUI_ENTRY_VALUE_TEXT:
+               if (menu_entry_is_settings_link(entry))
+                  entry_value = ">";
                /* If using full width layout, resize fields
                 * according to actual length of value string.
                 * Otherwise, use classic fixed widths 'rounded
                 * down' to current value_maxlen */
-               entry_value_len = rgui_full_width_layout
-                     ? (unsigned)utf8len(entry_value)
-                     : entry->spacing;
+               if (rgui_full_width_layout)
+                  value_chars = (unsigned)utf8len(entry_value);
+               entry_value_len = rgui_full_width_layout ? value_chars : entry->spacing;
 
                entry_value_len = (entry_value_len > rgui->term_layout.value_maxlen)
                      ? rgui->term_layout.value_maxlen
                      : entry_value_len;
 
-               /* Update width of entry title field */
+               /* Reserve a scale only when the label keeps at least
+                * fourteen columns and the value fits without scrolling. */
+               if (entry_selected && entry_title_max_len >= entry_value_len + 22
+                     && menu_setting_has_scale(entry)
+                     && entry_value_len && (rgui_full_width_layout
+                        ? value_chars : utf8len(entry_value)) <= entry_value_len)
+               {
+                  if (entry->setting_type != ST_STRING_OPTIONS)
+                  {
+                     float fraction = menu_setting_meter_fraction(entry);
+                     if (fraction >= 0.0f && fraction <= 1.0f)
+                     {
+                        scale_count = 8;
+                        scale_mark  = (unsigned)(fraction * 8 + 0.5f);
+                     }
+                  }
+                  else
+                     scale_count = menu_setting_choice_count(entry, &scale_mark);
+                  if (scale_count)
+                     entry_title_max_len -= 6;
+               }
                entry_title_max_len -= entry_value_len + 2;
                break;
             case RGUI_ENTRY_VALUE_SWITCH_ON:
@@ -7957,7 +8000,9 @@ static void rgui_render(void *data, unsigned dims,
                break;
          }
 
-         /* Format entry title string */
+         /* The header and each preceding field have already been blitted.
+          * Reuse the header ticker destination for clipped text only. */
+         title_buf[0] = '\0';
          if (use_smooth_ticker)
          {
             ticker_smooth.selected    = entry_selected;
@@ -7966,16 +8011,11 @@ static void rgui_render(void *data, unsigned dims,
                ticker_smooth.src_str  = entry->rich_label;
             else
                ticker_smooth.src_str  = entry->path;
-            ticker_smooth.dst_str     = entry_title_buf;
-            ticker_smooth.dst_str_len = sizeof(entry_title_buf);
-            ticker_smooth.x_offset    = &ticker_x_offset;
 
-            gfx_animation_ticker_smooth(&ticker_smooth);
+            gfx_animation_ticker_smooth_view(&ticker_smooth, &draw_text);
          }
          else
          {
-            ticker.s                  = entry_title_buf;
-            ticker.s_len              = sizeof(entry_title_buf);
             ticker.len                = entry_title_max_len;
             if (*entry->rich_label)
                ticker.str             = entry->rich_label;
@@ -7983,14 +8023,14 @@ static void rgui_render(void *data, unsigned dims,
                ticker.str             = entry->path;
             ticker.selected           = entry_selected;
 
-            gfx_animation_ticker(&ticker);
+            gfx_animation_ticker_view(&ticker, &draw_text);
          }
 
          /* Print entry title */
          rgui_blit_line(rgui,
                ticker_x_offset + x + (2 * rgui->font_width_stride),
                y,
-               entry_title_buf,
+               draw_text,
                entry_color,
                rgui->colors.shadow_color);
 
@@ -7998,28 +8038,24 @@ static void rgui_render(void *data, unsigned dims,
          switch (entry_value_type)
          {
             case RGUI_ENTRY_VALUE_TEXT:
-               /* Format entry value string */
+               title_buf[0] = '\0';
                if (use_smooth_ticker)
                {
                   ticker_smooth.field_width = entry_value_len * rgui->font_width_stride;
                   ticker_smooth.src_str     = entry_value;
-                  ticker_smooth.dst_str     = type_str_buf;
-                  ticker_smooth.dst_str_len = sizeof(type_str_buf);
-                  ticker_smooth.x_offset    = &ticker_x_offset;
 
-                  gfx_animation_ticker_smooth(&ticker_smooth);
+                  gfx_animation_ticker_smooth_view(&ticker_smooth, &draw_text);
                }
                else
                {
-                  ticker.s                  = type_str_buf;
-                  ticker.s_len              = sizeof(type_str_buf);
                   ticker.len                = entry_value_len;
                   ticker.str                = entry_value;
 
-                  gfx_animation_ticker(&ticker);
+                  gfx_animation_ticker_view(&ticker, &draw_text);
                }
 
                {
+                  unsigned value_x = value_end_x - (entry_value_len + 1) * rgui->font_width_stride;
                   uint16_t entry_value_color = entry_color;
 
                   if (!entry_selected &&
@@ -8035,11 +8071,15 @@ static void rgui_render(void *data, unsigned dims,
                            ? rgui->colors.changed_disabled_color
                            : rgui->colors.changed_color;
 
+                  if (scale_count)
+                     rgui_setting_scale(rgui, p_disp->framebuf_dims, value_x, y,
+                           scale_count, scale_mark, entry->setting_type == ST_STRING_OPTIONS,
+                           entry_value_color);
                   /* Print entry value */
                   rgui_blit_line(rgui,
-                        ticker_x_offset + value_end_x - ((entry_value_len + 1) * rgui->font_width_stride),
+                        ticker_x_offset + value_x,
                         y,
-                        type_str_buf,
+                        draw_text,
                         entry_value_color, rgui->colors.shadow_color);
                }
                break;

@@ -6434,8 +6434,7 @@ XMB_NOINLINE static int xmb_draw_item(
       /* Keep the scale on the value baseline, clear of the full-width
        * description below. A scrolling value needs the entire field. */
       if (i == current && draw_text == entry->value && *draw_text
-            && (entry->setting_type == ST_FLOAT
-               || entry->setting_type == ST_STRING_OPTIONS))
+            && menu_setting_has_scale(entry))
       {
          float opacity = MIN(label_alpha * xmb->alpha_list, xmb->alpha);
          float offset = (use_smooth_ticker ? (float)value_pixels :

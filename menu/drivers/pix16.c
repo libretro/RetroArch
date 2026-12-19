@@ -2800,7 +2800,7 @@ static size_t pix16_setting_indicator(pix16_t *pix, int left, int right,
                y + (i == index ? 1 : 3), 3, i == index ? 5 : 1, color);
       return (count * 5 + 4 + PIX16_GLYPH_W - 1) / PIX16_GLYPH_W;
    }
-   if (entry->setting_type == ST_FLOAT)
+   if (entry->setting_type != ST_STRING_OPTIONS)
    {
       float fraction = menu_setting_meter_fraction(entry);
       if (fraction >= 0.0f && fraction <= 1.0f)
