@@ -14581,29 +14581,15 @@ static void menu_http_movie_finish(retro_task_t *task, void *data, void *userdat
 
 static int menu_http_movie_open(const char *url, const char *name, size_t row, bool direct)
 {
-   struct menu_state *menu = &menu_driver_state;
    const char *parent = config_get_ptr()->paths.directory_cache;
    char fallback[DIR_MAX_LENGTH], leaf[96];
    struct menu_http_movie *movie;
    retro_task_t *task;
    int n;
 
-   /* Opening a QuickTime URL here would synchronously fetch separate
-    * video and audio windows on the menu thread. Short uncompressed
-    * clips can trigger repeated range requests as they loop. Use the
-    * background file transfer for both pasted and directory URLs. */
-   if (!string_is_equal_noncase(path_get_extension(name), "mov")
-         && menu->driver_ctx && menu->driver_ctx->environ_cb
-         && menu->driver_ctx->environ_cb(MENU_ENVIRON_OPEN_HTTP_MOVIE,
-               (void*)url, menu->userdata) == 0)
-   {
-      if (direct)
-         menu_content_download = NULL;
-      return 0;
-   }
-
-   /* The menu decoder seeks a local file. Stream the transfer to a private
-    * directory so a large MP4 never needs a movie-sized memory buffer. */
+   /* Opening a remote movie inline can block the menu on network reads
+    * for both video and audio. Queue one transfer to disk and let both
+    * decoders seek the local file after completion. */
    if (menu_cached_movie && string_is_equal(url, menu_cached_movie->url)
          && menu_driver_media_open(menu_cached_movie->file))
    {

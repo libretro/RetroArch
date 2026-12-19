@@ -5,6 +5,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
+#include <formats/image.h>
 
 #define PATH_MAX_LENGTH 1024
 #define DIR_MAX_LENGTH 512
@@ -13,8 +14,6 @@
 #define path_basename(s) (strrchr(s, '/') + 1)
 #define string_is_equal_noncase(a,b) (!strcasecmp(a,b))
 #define string_is_equal(a,b) (!strcmp(a,b))
-#define image_texture_get_type(s) (s)
-#define image_type_is_movie(s) true
 #define menu_driver_media_can_open(s) true
 #define menu_paste_viewer_active() false
 #define menu_load_content_row(i) ((i) == 7)
@@ -45,6 +44,7 @@ static struct { struct { const char *directory_cache; } paths; } settings = {{"c
 static retro_task_t task_id, *menu_content_download;
 static size_t menu_content_download_row;
 static bool menu_content_download_viewer;
+static const char *expected = "mov";
 static unsigned synchronous, queued, opened;
 static void *pending;
 static void (*finish)(retro_task_t *, void *, void *, const char *);
@@ -60,7 +60,7 @@ static struct menu_state menu_driver_state = {&driver, NULL};
 static bool menu_driver_media_open(const char *file)
 {
    assert(!strncmp(file, "cache/", 6));
-   assert(!strcasecmp(path_get_extension(file), "mov"));
+   assert(!strcasecmp(path_get_extension(file), expected));
    opened++;
    return true;
 }
@@ -69,7 +69,7 @@ static void *task_push_http_download_file(const char *url, const char *file,
       bool mute, const char *name,
       void (*cb)(retro_task_t *, void *, void *, const char *), void *user)
 {
-   assert(!strcasecmp(name, "2vuy.mov"));
+   assert(!strcasecmp(path_get_extension(name), expected));
    queued++;
    finish = cb;
    pending = user;
@@ -103,9 +103,28 @@ int main(void)
    assert(!menu_content_download && opened == 2);
    menu_request_content_url(url, false, 7);
    assert(opened == 3 && queued == 3);
-   menu_request_content_url("https://example.org/movie.mp4", false, 7);
-   assert(synchronous == 1 && queued == 3);
+   {
+      static const char *movies[] = {
+         "https://samples.ffmpeg.org/mov/Sample_V_mpeg2_A_mpeg1Layer2.mp4",
+         "https://samples.ffmpeg.org/mov/resolution.mp4",
+         "https://samples.ffmpeg.org/MPEG-4/encoded.m4v",
+         "https://samples.ffmpeg.org/Matroska/H264+EAC3.mkv",
+         "https://samples.ffmpeg.org/ffmpeg-bugs/trac/ticket1555/res_silence_then_sound.webm",
+         "https://samples.ffmpeg.org/ffmpeg-bugs/trac/ticket1430/Sam%20and%20Cocoa%20shaky%20original.webm",
+         "https://samples.ffmpeg.org/avi/2-audio-streams.avi",
+      };
+      unsigned i;
+      for (i = 0; i < sizeof(movies) / sizeof(movies[0]); i++)
+      {
+         expected = path_get_extension(movies[i]);
+         menu_request_content_url(movies[i], false, 7);
+         assert(!synchronous && queued == 4 + i && opened == 3 + i);
+         assert(menu_content_download == &task_id);
+         finish(&task_id, &response, pending, NULL);
+         assert(opened == 4 + i && !menu_content_download);
+      }
+   }
    menu_http_movie_free(menu_cached_movie);
-   puts("PASS: MOV paste defers opening, reuses cache and ignores stale completion");
+   puts("PASS: movie paste defers opening, reuses cache and ignores stale completion");
    return 0;
 }
