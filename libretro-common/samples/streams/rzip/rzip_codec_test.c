@@ -535,24 +535,28 @@ static void check_printf(const char *path)
       CHECK(expected && read_back(path, expected, len, &ms),
             "formatted output round trip");
    }
-   /* A binary prefix leaves three bytes in the small input buffer.
-    * Exercise an exact fit and a retry using a fresh argument list. */
+   /* Leave 63 or 64 bytes in the small input buffer. Check growth
+    * before formatting, an exact fit and a retry with a fresh va_list. */
    if (expected)
    {
-      int width;
-      for (width = 2; width <= 3; width++)
+      int i;
+      for (i = 0; i < 3; i++)
       {
+         int prefix = i == 0 ? 8129 : 8128;
+         int width  = i == 0 ? 65536 : i == 1 ? 63 : 64;
          st = rzipstream_open(path, RETRO_VFS_FILE_ACCESS_WRITE);
          CHECK(st, "open mixed writer");
          if (!st)
             continue;
-         memset(expected, 'x', 8189);
-         CHECK(rzipstream_write(st, expected, 8189) == 8189, "small prefix");
+         memset(expected, 'x', prefix);
+         CHECK(rzipstream_write(st, expected, prefix) == prefix, "small prefix");
          CHECK(rzipstream_printf(st, "%0*d%c", width, 7, 0) == width + 1,
                "formatted suffix with embedded NUL");
-         memcpy(expected + 8189, width == 2 ? "07" : "007", width + 1);
+         memset(expected + prefix, '0', width - 1);
+         expected[prefix + width - 1] = '7';
+         expected[prefix + width] = 0;
          CHECK(rzipstream_close(st) == 0
-               && read_back(path, expected, 8190 + width, &ms),
+               && read_back(path, expected, prefix + width + 1, &ms),
                "mixed write preserves prefix and formatted suffix");
       }
    }

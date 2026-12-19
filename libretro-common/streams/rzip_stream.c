@@ -1562,6 +1562,21 @@ static bool rzipstream_printf_spill(rzipstream_t *stream, const char *format,
    return ok;
 }
 
+/* A truncated vsnprintf still processes the entire line. Try
+ * growing a nearly full small buffer before formatting. If growth
+ * fails, the line may still fit in the remaining space. */
+#if defined(__GNUC__)
+__attribute__((noinline))
+#endif
+static bool rzipstream_printf_prepare(rzipstream_t *stream)
+{
+   if (stream->in_buf_size < stream->chunk_size)
+      return rzipstream_grow_input(stream, stream->chunk_size)
+            || stream->in_buf_ptr < stream->in_buf_size;
+   return stream->in_buf_ptr < stream->chunk_size
+         || rzipstream_write_chunk(stream);
+}
+
 /* Format directly into uncommitted space in the current chunk. */
 int rzipstream_vprintf(rzipstream_t *stream, const char* format, va_list args)
 {
@@ -1570,16 +1585,9 @@ int rzipstream_vprintf(rzipstream_t *stream, const char* format, va_list args)
    int len;
    if (!stream || !stream->is_writing || stream->write_failed || !format)
       return -1;
-   if (stream->in_buf_ptr == stream->in_buf_size)
-   {
-      if (stream->in_buf_size == stream->chunk_size)
-      {
-         if (!rzipstream_write_chunk(stream))
-            goto error;
-      }
-      else if (!rzipstream_grow_input(stream, stream->chunk_size))
-         goto error;
-   }
+   if (stream->in_buf_size - stream->in_buf_ptr < 64
+         && !rzipstream_printf_prepare(stream))
+      goto error;
 
    avail = stream->in_buf_size - stream->in_buf_ptr;
 #ifdef __va_copy
