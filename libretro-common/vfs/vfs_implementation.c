@@ -391,8 +391,6 @@ static void vfs_unix_to_filetime(int64_t unix_s, FILETIME *ft)
 #define INVALID_FILE_SIZE ((DWORD)0xFFFFFFFF)
 #endif
 #define VFS_NATIVE_BUF          0x10000
-static bool    vfs_native_open(libretro_vfs_implementation_file *stream,
-      const char *path, unsigned mode);
 static int     vfs_native_flush(libretro_vfs_implementation_file *stream);
 static int64_t vfs_native_write(libretro_vfs_implementation_file *stream,
       const void *s, uint64_t len);
@@ -915,12 +913,20 @@ static void vfs_wide_free(wchar_t *wide, const wchar_t *buf)
 #endif
 
 #ifdef VFS_NATIVE
+enum vfs_native_result
+{
+   VFS_NATIVE_RETRY,
+   VFS_NATIVE_OPENED,
+   VFS_NATIVE_MISSING
+};
+
 /* Write streams as the C runtime opens them - "wb" and "w+b" create or
  * truncate, "r+b" opens what is there - shared for reading and writing
  * as it shares them; a read-only one also lets the file be renamed or
  * deleted under it. Opened to read as well as write, so reads at offsets
  * go through the handle itself. */
-static bool vfs_native_open(libretro_vfs_implementation_file *stream,
+static enum vfs_native_result vfs_native_open(
+      libretro_vfs_implementation_file *stream,
       const char *path, unsigned mode)
 {
    wchar_t  wide_buf[VFS_WIDE_STACK];
@@ -937,18 +943,32 @@ static bool vfs_native_open(libretro_vfs_implementation_file *stream,
    /* NT only: 9x's ReadFile takes no offset on a file */
    if (     (GetVersion() & 0x80000000u)
          || !(wide = vfs_wide(path, wide_buf, VFS_WIDE_STACK)))
-      return false;
+      return VFS_NATIVE_RETRY;
    h = CreateFileW(wide, access, share, NULL, create, FILE_ATTRIBUTE_NORMAL,
          NULL);
-   vfs_wide_free(wide, wide_buf);
    if (h == INVALID_HANDLE_VALUE)
-      return false;
+   {
+      /* The wide CRT would repeat the same lookup on a missing read,
+       * including the loose override probe for every mounted asset. */
+#if !defined(LEGACY_WIN32) && !defined(LEGACY_WIN32_RUNTIME)
+      DWORD error = GetLastError();
+      if (!write && (error == ERROR_FILE_NOT_FOUND
+                  || error == ERROR_PATH_NOT_FOUND))
+      {
+         vfs_wide_free(wide, wide_buf);
+         return VFS_NATIVE_MISSING;
+      }
+#endif
+      vfs_wide_free(wide, wide_buf);
+      return VFS_NATIVE_RETRY;
+   }
+   vfs_wide_free(wide, wide_buf);
    lo = GetFileSize(h, &hi);
    if (     (lo == INVALID_FILE_SIZE && GetLastError() != NO_ERROR)
          || !(buf = (char*)malloc(VFS_NATIVE_BUF)))
    {
       CloseHandle(h);
-      return false;
+      return VFS_NATIVE_RETRY;
    }
    stream->fh        = h;
    stream->buf       = buf;
@@ -964,7 +984,7 @@ static bool vfs_native_open(libretro_vfs_implementation_file *stream,
       stream->hints |= RFILE_HINT_NATIVE_READ;
    if (write)
       stream->hints |= RFILE_HINT_NATIVE_WRITE;
-   return true;
+   return VFS_NATIVE_OPENED;
 }
 
 /* The run of writes the buffer holds, into the file in one call. The
@@ -1661,10 +1681,17 @@ static libretro_vfs_implementation_file *vfs_file_open(
 
          default:
 #ifdef VFS_NATIVE
-            if (     !(stream->hints
-                     & RETRO_VFS_FILE_ACCESS_HINT_FREQUENT_ACCESS)
-                  && vfs_native_open(stream, path, mode))
-               break;
+            if (!(stream->hints & RETRO_VFS_FILE_ACCESS_HINT_FREQUENT_ACCESS))
+            {
+               enum vfs_native_result result = vfs_native_open(stream, path, mode);
+               if (result == VFS_NATIVE_OPENED)
+                  break;
+               if (result == VFS_NATIVE_MISSING)
+               {
+                  errno = ENOENT;
+                  goto error;
+               }
+            }
 #endif
             if (!(fp = (FILE*)fopen_utf8(path, mode_str)))
             {

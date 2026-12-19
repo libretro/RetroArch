@@ -222,6 +222,16 @@ int main(void)
 
    assert(path_mkdir("assets/menu"));
    assert(filestream_write_file(path, "loose", 5));
+   /* A missing parent, a loose override and a missing leaf must all
+    * resolve on the next open without remounting the archive. */
+   assert(filestream_read_file(path, &data, &size));
+   assert(size == 5 && !memcmp(data, "loose", 5));
+   free(data);
+   assert(filestream_delete(path) == 0);
+   assert(filestream_read_file(path, &data, &size));
+   assert(size == 3 && !memcmp(data, "new", 3));
+   free(data);
+   assert(filestream_write_file(path, "loose", 5));
    assert(path_get_size(path) == 5);
    dir = retro_opendir("assets/menu");
    assert(dir);
