@@ -357,18 +357,6 @@ static void wiiu_hid_polling_thread_cleanup(OSThread *thread, void *stack)
    }
 }
 
-static OSThread *wiiu_hid_new_thread(void)
-{
-   OSThread *t = wiiu_hid_alloc_zeroed(8, sizeof(OSThread));
-
-   if (!t)
-      return NULL;
-
-   t->tag      = OS_THREAD_TAG;
-
-   return t;
-}
-
 /* Polling thread */
 static void wiiu_hid_detach(wiiu_hid_t *hid, wiiu_attach_event *event)
 {
@@ -495,46 +483,26 @@ static int wiiu_hid_polling_thread(int argc, const char **argv)
    return 0;
 }
 
-static void wiiu_hid_start_polling_thread(wiiu_hid_t *hid)
+static bool wiiu_hid_start_polling_thread(wiiu_hid_t *hid, size_t stack_size)
 {
-   OSThreadAttributes attributes = OS_THREAD_ATTRIB_AFFINITY_CPU2;
-   int32_t stack_size            = 0x8000;
-   int32_t priority              = 10;
-   OSThread *thread              = wiiu_hid_new_thread();
-   void *stack                   = wiiu_hid_alloc_zeroed(16, stack_size);
+   OSThread *thread = hid->polling_thread;
+   uint8_t *stack   = (uint8_t *)hid->polling_thread_stack;
 
    RARCH_LOG("[HID] Starting polling thread.\n");
-
-   if (!thread || !stack)
-      goto error;
-
+   thread->tag = OS_THREAD_TAG;
    retro_atomic_int_init(&hid->polling_thread_quit, 0);
 
-   if (!OSCreateThread(thread,
-            wiiu_hid_polling_thread,
-            1, (char *)hid,
-            stack+stack_size, stack_size,
-            priority,
-            attributes))
+   if (!OSCreateThread(thread, wiiu_hid_polling_thread,
+            1, (char *)hid, stack + stack_size, stack_size,
+            10, OS_THREAD_ATTRIB_AFFINITY_CPU2))
    {
       RARCH_LOG("[HID] OSCreateThread failed.\n");
-      goto error;
+      return false;
    }
 
    OSSetThreadCleanupCallback(thread, wiiu_hid_polling_thread_cleanup);
-
-   hid->polling_thread       = thread;
-   hid->polling_thread_stack = stack;
    OSResumeThread(thread);
-   return;
-
-error:
-   if (thread)
-      free(thread);
-   if (stack)
-      free(stack);
-
-   return;
+   return true;
 }
 
 static void wiiu_hid_stop_polling_thread(wiiu_hid_t *hid)
@@ -556,8 +524,6 @@ static void wiiu_hid_stop_polling_thread(wiiu_hid_t *hid)
    OSSignalEvent(&hid_wake);
    /* This returns once the thread runs and the cleanup method completes. */
    OSJoinThread(hid->polling_thread, &thread_result);
-   free(hid->polling_thread);
-   free(hid->polling_thread_stack);
    hid->polling_thread = NULL;
    hid->polling_thread_stack = NULL;
 }
@@ -645,31 +611,37 @@ static int32_t wiiu_attach_callback(HIDClient *client,
    return DEVICE_USED;
 }
 
+static size_t wiiu_hid_aligned_size(size_t len)
+{
+   return (len + 63) & ~(size_t)63;
+}
+
 static void *wiiu_hid_init(void)
 {
-   wiiu_hid_t *hid   = wiiu_hid_alloc_zeroed(4, sizeof(wiiu_hid_t));
-   HIDClient *client = wiiu_hid_alloc_zeroed(32, sizeof(HIDClient));
+   /* The client, thread and stack all live until OSJoinThread returns.
+    * Keep each on its own cache lines within the driver allocation. */
+   const size_t stack_size    = 0x8000;
+   size_t client_offset       = wiiu_hid_aligned_size(sizeof(wiiu_hid_t));
+   size_t thread_offset       = client_offset + wiiu_hid_aligned_size(sizeof(HIDClient));
+   size_t stack_offset        = thread_offset + wiiu_hid_aligned_size(sizeof(OSThread));
+   uint8_t *storage           = wiiu_hid_alloc_zeroed(64, stack_offset + stack_size);
+   wiiu_hid_t *hid            = (wiiu_hid_t *)storage;
 
-   if (!hid || !client)
-      goto error;
+   if (!hid)
+      return NULL;
 
+   hid->polling_thread       = (OSThread *)(storage + thread_offset);
+   hid->polling_thread_stack = storage + stack_offset;
    wiiu_hid_init_lists();
-   wiiu_hid_start_polling_thread(hid);
-   if (!hid->polling_thread)
-      goto error;
-
-   HIDAddClient(client, wiiu_attach_callback);
-   hid->client = client;
-
-   return hid;
-
-error:
-   wiiu_hid_stop_polling_thread(hid);
-   if (hid)
+   if (!wiiu_hid_start_polling_thread(hid, stack_size))
+   {
       free(hid);
-   if (client)
-      free(client);
-   return NULL;
+      return NULL;
+   }
+
+   hid->client = (HIDClient *)(storage + client_offset);
+   HIDAddClient(hid->client, wiiu_attach_callback);
+   return hid;
 }
 
 static void wiiu_hid_free(const void *data)
@@ -680,8 +652,6 @@ static void wiiu_hid_free(const void *data)
       return;
 
    wiiu_hid_stop_polling_thread(hid);
-   if (hid->client)
-      free(hid->client);
    free(hid);
 
    {
@@ -930,11 +900,6 @@ static int32_t wiiu_hid_read(void *data, void *buffer, size_t len)
    if ((result = HIDRead(adapter->handle, buffer, len, NULL, NULL)) < 0)
       wiiu_hid_report_hid_error("read failed", adapter, result);
    return result;
-}
-
-static size_t wiiu_hid_aligned_size(size_t len)
-{
-   return (len + 63) & ~(size_t)63;
 }
 
 static wiiu_adapter_t *wiiu_hid_new_adapter(wiiu_attach_event *event)

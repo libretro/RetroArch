@@ -178,11 +178,14 @@ static char                     *thread_argv;
 static void                     *thread_stack;
 static OSThread                 *thread_os;
 
+static int test_thread_failure;
 BOOL OSCreateThread(OSThread *thread, OSThreadEntryPointFn entry,
       int32_t argc, char *argv, void *stack, uint32_t stack_size,
       int32_t priority, OSThreadAttributes attributes)
 {
    (void)stack_size; (void)priority; (void)attributes;
+   if (test_thread_failure)
+      return FALSE;
    thread_os    = thread;
    thread_entry = entry;
    thread_argc  = argc;
@@ -706,10 +709,27 @@ int main(void)
    test_device_events();
    test_bound_state();
 
+   test_thread_failure = 1;
+   CHECK(wiiu_hid_init() == NULL && !the_client);
+   test_thread_failure = 0;
    frontend_thread = pthread_self();
    CHECK(pthread_create(&ios_thread, NULL, ios_main, NULL) == 0);
 
+   test_allocations = 0;
+   test_count_allocations = 1;
    hid = (wiiu_hid_t *)wiiu_hid_init();
+   test_count_allocations = 0;
+   CHECK(test_allocations == 1 && test_alignment == 64);
+   if (hid && test_allocations == 1)
+   {
+      CHECK(hid->client == the_client);
+      CHECK((uint8_t *)hid->client >= (uint8_t *)(hid + 1));
+      CHECK((uint8_t *)thread_os >= (uint8_t *)(hid->client + 1));
+      CHECK((uint8_t *)hid->polling_thread_stack >= (uint8_t *)(thread_os + 1));
+      CHECK((uint8_t *)thread_stack == (uint8_t *)hid + test_bytes);
+      CHECK((uint8_t *)thread_stack ==
+            (uint8_t *)hid->polling_thread_stack + 0x8000);
+   }
    CHECK(hid != NULL);
    if (!hid)
       return 1;
