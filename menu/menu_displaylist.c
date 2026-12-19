@@ -3566,18 +3566,24 @@ static VIDEO_NOINLINE char *menu_displaylist_lend_float(char fallback[16],
    return row;
 }
 
+/* Prepend unsigned digits to an existing suffix. */
+static char *menu_displaylist_prepend_uint(char *p, uint32_t value)
+{
+   do
+   {
+      *--p = '0' + value % 10;
+      value /= 10;
+   } while (value);
+   return p;
+}
+
 /* Return the first digit or sign, with the terminator at end[-1]. */
 static char *menu_displaylist_format_int(char *end, int32_t value)
 {
    uint32_t magnitude = value < 0 ? 0u - (uint32_t)value : (uint32_t)value;
-   char *p            = end;
-
-   *--p = '\0';
-   do
-   {
-      *--p = '0' + magnitude % 10;
-      magnitude /= 10;
-   } while (magnitude);
+   char *p;
+   *--end = '\0';
+   p = menu_displaylist_prepend_uint(end, magnitude);
    if (value < 0)
       *--p = '-';
 
@@ -5011,19 +5017,22 @@ static unsigned menu_displaylist_parse_input_info(file_list_t *list)
    for (port = 0; port < MAX_INPUT_DEVICES; port++)
    {
       const input_mouse_info_t *mouse = &mouse_info[port];
-      char numbers[64];
+      /* Two digits and a separator per index, or room for a full
+       * unsigned value if the device limit ever exceeds two digits. */
+      char numbers[MAX_INPUT_DEVICES * (MAX_INPUT_DEVICES < 100 ? 4 : 12)];
+      char *first = numbers + sizeof(numbers);
       unsigned other;
-      size_t _len;
 
       if (skip_mouse[port] || !*mouse->display_name || mouse->hidden)
          continue;
 
-      _len = snprintf(numbers, sizeof(numbers), "%u", port + 1);
+      *--first = '\0';
       /* The first visible index owns the row. Mark its other indices
        * here so later rows never need to scan backwards. */
       if (*mouse->device)
       {
-         for (other = port + 1; other < MAX_INPUT_DEVICES; other++)
+         /* Prepend matches from the end to keep the indices ascending. */
+         for (other = MAX_INPUT_DEVICES; other-- > port + 1;)
          {
             if (skip_mouse[other])
                continue;
@@ -5035,16 +5044,16 @@ static unsigned menu_displaylist_parse_input_info(file_list_t *list)
             if (string_is_equal(mouse->device, mouse_info[other].device))
             {
                skip_mouse[other] = true;
-               if (_len < sizeof(numbers))
-                  _len += snprintf(numbers + _len, sizeof(numbers) - _len,
-                        ", %u", other + 1);
+               first = menu_displaylist_prepend_uint(first, other + 1);
+               *--first = ' ';
+               *--first = ',';
             }
          }
       }
 
       snprintf(entry, sizeof(entry),
             msg_hash_to_str(MENU_ENUM_LABEL_VALUE_MOUSE_DEVICE_NAME),
-            numbers, mouse->display_name);
+            menu_displaylist_prepend_uint(first, port + 1), mouse->display_name);
       if (menu_entries_append_info(list, entry,
             MENU_ENUM_LABEL_SYSTEM_INFO_MOUSE_ENTRY, port))
       {
