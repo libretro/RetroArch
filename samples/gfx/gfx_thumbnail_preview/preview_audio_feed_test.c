@@ -489,7 +489,7 @@ static int prepared_session(const char *path, bool s16, bool webm,
    reference = audio_transfer_new(type);
    if (!reference) goto done;
    audio_transfer_set_buffer_ptr(reference, type, data, size);
-   if (type == AUDIO_TYPE_MP3)
+   if (type == AUDIO_TYPE_MP3 || type == AUDIO_TYPE_LPCM)
       audio_transfer_set_avail(reference, type, size);
    else
       reference_track = track;
@@ -1227,6 +1227,9 @@ int main(int argc, char **argv)
       return prepared_session(argv[3], false, selected_webm, 50000, 2)
          | prepared_session(argv[3], true, selected_webm, 50000, 2);
    }
+   if (argc == 3 && !strcmp(argv[1], "--pcm-seek"))
+      return prepared_session(argv[2], false, false, 250000, -1)
+         | prepared_session(argv[2], true, false, 520000, -1);
    if (argc == 3 && !strcmp(argv[1], "--mpeg-seek"))
       return prepared_session(argv[2], false, false, 15000000, -1)
          | prepared_session(argv[2], true, false, 5000000, -1);

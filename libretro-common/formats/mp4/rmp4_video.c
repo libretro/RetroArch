@@ -101,6 +101,7 @@ struct rmp4_video_stream
    rmpeg1_video_frame_t mpeg_frame;
    bool mpeg_flushed;
 #endif
+   uint8_t     *uyvy;
    rvp8_video  *vp8;
 #ifdef HAVE_RVP9
    rvp9_dec    *vp9;
@@ -159,7 +160,7 @@ struct rmp4_video_stream
     * rmp4_video_stream_render and never happens at all for frames a
     * caller passes over with rmp4_video_stream_skip (this replaces
     * the old seek-only 'catchup' blit suppression). */
-   int          rndr_kind;     /* 0 none, 1 vp8, 2 vp9, 3 h264, 4 h265, 5 GPU, 6 MPEG-1/2 */
+   int          rndr_kind;     /* 0 none, 1 vp8, 2 vp9, 3 h264, 4 h265, 5 GPU, 6 MPEG-1/2, 7 UYVY */
    int          rndr_vp9_show; /* fbs index of the vp9 picture       */
    int completed;
    int          wait_key;   /* a reference failed; hold out for a key */
@@ -861,6 +862,8 @@ static bool rmp4_video_stream_open_decoder(rmp4_video_stream_t *s)
          return true;
       }
 #endif
+      case RMP4_CODEC_UYVY:
+         return !(s->width & 1);
       case RMP4_CODEC_VP8:
          if (!(s->vp8 = rvp8_video_open()))
             return false;
@@ -988,6 +991,8 @@ static void rmp4_video_stream_close_decoder(rmp4_video_stream_t *s)
       s->mpeg = NULL;
    }
 #endif
+   free(s->uyvy);
+   s->uyvy = NULL;
    if (s->vp8)
    {
       rvp8_video_close(s->vp8);
@@ -1085,6 +1090,7 @@ static rmp4_video_stream_t *rmp4_video_stream_open_begin(
 #ifdef HAVE_RMPEG1
           && t->codec != RMP4_CODEC_MPEG_VIDEO
 #endif
+          && t->codec != RMP4_CODEC_UYVY
           && t->codec != RMP4_CODEC_H264
           && t->codec != RMP4_CODEC_H265
 #ifdef HAVE_RAV1
@@ -1267,6 +1273,7 @@ bool rmp4_video_stream_audio_track(const rmp4_video_stream_t *s,
          out->language_kind = VIDEO_AUDIO_LANGUAGE_TEXT;
       switch (track->codec)
       {
+         case RMP4_CODEC_PCM: out->codec = VIDEO_AUDIO_PCM; break;
          case RMP4_CODEC_MPEG_AUDIO: out->codec = VIDEO_AUDIO_MPEG; break;
          case RMP4_CODEC_AAC: out->codec = VIDEO_AUDIO_AAC; break;
          case RMP4_CODEC_AC3: out->codec = VIDEO_AUDIO_AC3; break;
@@ -1703,6 +1710,20 @@ static int rmp4_video_decode_packet(rmp4_video_stream_t *s,
       return 1;
    }
 #endif
+   if (s->codec == RMP4_CODEC_UYVY)
+   {
+      size_t bytes = (size_t)s->width * s->height * 2;
+      if (pkt->size != bytes)
+         return -1;
+      if (discard)
+         return 1;
+      /* The input window can advance before the renderer runs. */
+      if (!s->uyvy && !(s->uyvy = (uint8_t*)malloc(bytes)))
+         return -1;
+      memcpy(s->uyvy, pkt->data, bytes);
+      s->rndr_kind = 7;
+      return 1;
+   }
    /* A decoder can be absent if the re-open in rewind hit OOM. */
    if (!s->vp8
 #ifdef HAVE_RVP9
@@ -2740,6 +2761,23 @@ const uint32_t *rmp4_video_stream_render(rmp4_video_stream_t *s)
    }
    switch (s->rndr_kind)
    {
+      case 7:  /* QuickTime 2vuy: Cb Y0 Cr Y1 */
+      {
+         const int16_t *k = rmp4_video_coefs(s->matrix, s->height, s->range);
+         const uint8_t *p = s->uyvy;
+         size_t stride = s->out && s->out_stride ? s->out_stride : s->width;
+         unsigned x, y;
+         for (y = 0; y < s->height; y++)
+         {
+            uint32_t *row = dst + y * stride;
+            for (x = 0; x < s->width; x += 2, p += 4)
+            {
+               row[x] = rmp4_video_yuv_px(p[1], p[0], p[2], k, s->range, s->emit_argb);
+               row[x + 1] = rmp4_video_yuv_px(p[3], p[0], p[2], k, s->range, s->emit_argb);
+            }
+         }
+         return dst;
+      }
       case 5:  /* on the GPU: nothing to convert here, the frame is
                 * taken with rmp4_video_stream_hw_frame */
          return dst ? dst : &s->hw_marker;

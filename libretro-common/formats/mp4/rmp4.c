@@ -477,6 +477,9 @@ static RMP4_NOINLINE void rmp4_parse_stsd(rmp4_itrack *t, const uint8_t *p, uint
             }
             break;
          }
+         case RMP4_FOURCC('2','v','u','y'):
+            t->pub.codec = RMP4_CODEC_UYVY;
+            break;
          case RMP4_FOURCC('m','p','4','v'):
          {
             /* MPEG-4 Visual or another MPEG video, or JPEG: the esds
@@ -543,6 +546,25 @@ static RMP4_NOINLINE void rmp4_parse_stsd(rmp4_itrack *t, const uint8_t *p, uint
          if (!rmp4_box_at(e.body, e.size, child_off, &probe, &pnext)
              && e.size >= 10 && rmp4_be16(e.body + 8) == 1)
             child_off = 44;
+      }
+      /* QuickTime v1 in24 keeps 16 in the legacy sample size field.
+       * The wave/enda atom overrides the default big-endian order. */
+      if (e.type == RMP4_FOURCC('i','n','2','4') && e.size >= 44
+            && rmp4_be16(e.body + 8) == 1 && t->pub.channels
+            && t->pub.channels <= 2 && t->pub.sample_rate
+            && rmp4_be32(e.body + 28) == 1
+            && rmp4_be32(e.body + 36) == 3 * t->pub.channels)
+      {
+         rmp4_box wave, enda;
+         t->pub.codec = RMP4_CODEC_PCM;
+         t->pub.pcm_bits = 24;
+         t->pub.pcm_big_endian = 1;
+         if (rmp4_find_child(e.body + 44, e.size - 44,
+                  RMP4_FOURCC('w','a','v','e'), &wave)
+               && rmp4_find_child(wave.body, wave.size,
+                  RMP4_FOURCC('e','n','d','a'), &enda) && enda.size >= 2)
+            t->pub.pcm_big_endian = !rmp4_be16(enda.body);
+         return;
       }
       if (e.type == RMP4_FOURCC('a','c','-','3'))
       {
@@ -676,6 +698,9 @@ static int rmp4_build_samples(rmp4_itrack *t, const rmp4_stbl *s,
    if (!s->stsz || s->stsz_size < 12)
       return 1;                      /* no samples (e.g. fragmented)   */
    uniform = rmp4_be32(s->stsz + 4);
+   /* QuickTime PCM stsz can count sample frames instead of bytes. */
+   if (uniform == 1 && t->pub.codec == RMP4_CODEC_PCM)
+      uniform = t->pub.channels * (t->pub.pcm_bits / 8);
    count   = rmp4_be32(s->stsz + 8);
    if (!count)
       return 1;

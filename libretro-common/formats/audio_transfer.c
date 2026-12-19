@@ -875,6 +875,11 @@ struct audio_transfer_mod
 /* Raw PCM advances by bytes; DVD packing also retains a partial block. */
 struct audio_transfer_lpcm
 {
+#ifdef HAVE_RMP4
+   rmp4_t         *demux;
+   unsigned        track_plus_one;
+   uint32_t        sample;
+#endif
    const uint8_t  *buf;
    size_t          buf_size;
    size_t          avail;        /* resident prefix, 0 = all */
@@ -892,6 +897,57 @@ static size_t audio_transfer_lpcm_end(const struct audio_transfer_lpcm *l)
 {
    return (l->avail && l->avail < l->buf_size) ? l->avail : l->buf_size;
 }
+
+#ifdef HAVE_RMP4
+static bool audio_transfer_pcm_position(struct audio_transfer_lpcm *l,
+      uint32_t sample)
+{
+   size_t begin, end;
+   if (sample == l->total_frames)
+      begin = l->buf_size;
+   else if (!rmp4_track_sample_span(l->demux, (int)l->track_plus_one - 1,
+            sample, &begin, &end) || end - begin != rlpcm_frame_bits(&l->fmt) / 8)
+      return false;
+   l->sample = sample;
+   l->pos = begin;
+   return true;
+}
+
+/* Coalesce consecutive PCM frames without crossing a chunk gap or
+ * reading past the resident prefix. */
+static int audio_transfer_pcm_read(struct audio_transfer_lpcm *l,
+      float *f, int16_t *i, size_t frames, size_t *written)
+{
+   size_t done = 0, avail = audio_transfer_lpcm_end(l);
+   unsigned channels = l->fmt.channels;
+   size_t bytes = rlpcm_frame_bits(&l->fmt) / 8;
+   while (done < frames && l->sample < l->total_frames)
+   {
+      size_t count = 1, n;
+      if (l->pos >= avail || avail - l->pos < bytes)
+         break;
+      while (count < frames - done && count < l->total_frames - l->sample
+            && count < (avail - l->pos) / bytes)
+      {
+         size_t begin, end;
+         if (!rmp4_track_sample_span(l->demux, (int)l->track_plus_one - 1,
+                  l->sample + (uint32_t)count, &begin, &end)
+               || begin != l->pos + count * bytes || end - begin != bytes)
+            break;
+         count++;
+      }
+      n = f ? rlpcm_decode_f32(&l->fmt, l->buf + l->pos,
+                  count * bytes, f + done * channels, count)
+            : rlpcm_decode_s16(&l->fmt, l->buf + l->pos,
+                  count * bytes, i + done * channels, count);
+      if (n != count || !audio_transfer_pcm_position(l, l->sample + (uint32_t)n))
+         return AUDIO_PROCESS_ERROR;
+      done += n;
+   }
+   if (written) *written = done;
+   return done || l->sample < l->total_frames ? AUDIO_PROCESS_NEXT : AUDIO_PROCESS_END;
+}
+#endif
 
 /* Frames between a byte offset and the end of what is resident. At 20
  * bits the pair of samples is the unit, so this counts through the
@@ -3686,6 +3742,15 @@ bool audio_transfer_set_container_track(void *data, enum audio_type_enum type,
       return false;
    switch (type)
    {
+#if defined(HAVE_RLPCM) && defined(HAVE_RMP4)
+      case AUDIO_TYPE_LPCM:
+      {
+         struct audio_transfer_lpcm *l = (struct audio_transfer_lpcm*)data;
+         if (l->ready || l->demux) return false;
+         l->track_plus_one = (unsigned)track + 1;
+         return true;
+      }
+#endif
 #if defined(HAVE_RMP3) && defined(HAVE_RMP4)
       case AUDIO_TYPE_MP3:
       {
@@ -3773,6 +3838,13 @@ bool audio_transfer_set_container_track(void *data, enum audio_type_enum type,
 
 int audio_transfer_container_track(const void *data, enum audio_type_enum type)
 {
+#if defined(HAVE_RLPCM) && defined(HAVE_RMP4)
+   if (data && type == AUDIO_TYPE_LPCM)
+   {
+      const struct audio_transfer_lpcm *l = (const struct audio_transfer_lpcm*)data;
+      return l->demux ? (int)l->track_plus_one - 1 : -1;
+   }
+#endif
 #if defined(HAVE_RMP3) && defined(HAVE_RMP4)
    if (data && type == AUDIO_TYPE_MP3)
    {
@@ -5894,6 +5966,29 @@ bool audio_transfer_start(void *data, enum audio_type_enum type)
             return false;
          l->ready = false;
          l->pending_n = l->pending_off = l->skip = 0;
+#ifdef HAVE_RMP4
+         if (l->track_plus_one)
+         {
+            int track = (int)l->track_plus_one - 1;
+            const rmp4_track *t;
+            uint32_t samples = 0;
+            if (!l->demux)
+               l->demux = rmp4_open_memory_avail(l->buf, l->buf_size,
+                     audio_transfer_lpcm_end(l), NULL, NULL, NULL);
+            if (!l->demux || !(t = rmp4_get_track(l->demux, track))
+                  || t->codec != RMP4_CODEC_PCM
+                  || !rmp4_track_pts(l->demux, track, &samples) || !samples)
+               return false;
+            l->fmt.bits = t->pcm_bits;
+            l->fmt.channels = t->channels;
+            l->fmt.sample_rate = t->sample_rate;
+            l->fmt.big_endian = t->pcm_big_endian != 0;
+            l->total_frames = samples;
+            l->ready = rlpcm_parse_format(RLPCM_KIND_RAW, NULL, 0, &l->fmt) == RLPCM_OK
+                  && audio_transfer_pcm_position(l, 0);
+            return l->ready;
+         }
+#endif
          /* A caller that filled in a shape before starting keeps it -
           * that is the raw case, where nothing in the bytes says what
           * they are. Otherwise the disc headers are tried, Blu-ray's
@@ -7727,6 +7822,10 @@ static void audio_transfer_aac_seek_cluster(struct audio_transfer_aac *ac)
 bool audio_transfer_seek_begin_format(void *data, enum audio_type_enum type,
       uint64_t frame, bool s16)
 {
+#if defined(HAVE_RLPCM) && defined(HAVE_RMP4)
+   if (type == AUDIO_TYPE_LPCM)
+      return audio_transfer_seek(data, type, frame);
+#endif
 #if defined(HAVE_RMP3) && defined(HAVE_RMP4)
    if (type == AUDIO_TYPE_MP3)
    {
@@ -7913,6 +8012,10 @@ bool audio_transfer_seek_begin(void *data, enum audio_type_enum type,
 
 int audio_transfer_seek_step(void *data, enum audio_type_enum type)
 {
+#if defined(HAVE_RLPCM) && defined(HAVE_RMP4)
+   if (type == AUDIO_TYPE_LPCM)
+      return audio_transfer_is_valid(data, type) ? 1 : -1;
+#endif
 #if defined(HAVE_RMP3) && defined(HAVE_RMP4)
    if (type == AUDIO_TYPE_MP3)
    {
@@ -8512,6 +8615,10 @@ int audio_transfer_read_s16(void *data, enum audio_type_enum type,
          size_t take;
          if (!l || !l->ready)
             return AUDIO_PROCESS_ERROR;
+#ifdef HAVE_RMP4
+         if (l->demux)
+            return audio_transfer_pcm_read(l, NULL, out, frames, frames_out);
+#endif
          if (l->fmt.kind == RLPCM_KIND_DVD)
             return audio_transfer_dvd_lpcm_read(l, NULL, out, frames, frames_out);
          take = audio_transfer_lpcm_frames_left(l, l->pos);
@@ -8845,6 +8952,10 @@ int audio_transfer_read_f32(void *data, enum audio_type_enum type,
          size_t take;
          if (!l || !l->ready)
             return AUDIO_PROCESS_ERROR;
+#ifdef HAVE_RMP4
+         if (l->demux)
+            return audio_transfer_pcm_read(l, out, NULL, frames, frames_out);
+#endif
          if (l->fmt.kind == RLPCM_KIND_DVD)
             return audio_transfer_dvd_lpcm_read(l, out, NULL, frames, frames_out);
          take = audio_transfer_lpcm_frames_left(l, l->pos);
@@ -9503,6 +9614,10 @@ bool audio_transfer_seek(void *data, enum audio_type_enum type,
             return false;
          if (frame > l->total_frames)
             return false;
+#ifdef HAVE_RMP4
+         if (l->demux)
+            return audio_transfer_pcm_position(l, (uint32_t)frame);
+#endif
          if (l->fmt.kind == RLPCM_KIND_DVD)
          {
             size_t block;
@@ -9696,8 +9811,10 @@ void audio_transfer_free(void *data, enum audio_type_enum type)
 #endif
 #ifdef HAVE_RLPCM
       case AUDIO_TYPE_LPCM:
-         /* Nothing of its own: the samples are the caller's buffer and
-          * the reader is a position in it. */
+#ifdef HAVE_RMP4
+         if (((struct audio_transfer_lpcm*)data)->demux)
+            rmp4_close(((struct audio_transfer_lpcm*)data)->demux);
+#endif
          break;
 #endif
 #ifdef HAVE_RAAC
@@ -9754,6 +9871,9 @@ enum audio_type_enum audio_transfer_mp4_resolve_track(const void *buf,
 #endif
 #ifdef HAVE_RAC3
       if (t->codec == RMP4_CODEC_AC3) type = AUDIO_TYPE_AC3;
+#endif
+#ifdef HAVE_RLPCM
+      if (t->codec == RMP4_CODEC_PCM) type = AUDIO_TYPE_LPCM;
 #endif
 #ifdef HAVE_RMP3
       if (t->codec == RMP4_CODEC_MPEG_AUDIO) type = AUDIO_TYPE_MP3;

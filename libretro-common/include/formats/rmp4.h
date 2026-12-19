@@ -66,7 +66,9 @@ enum rmp4_codec
    RMP4_CODEC_AV1,
    RMP4_CODEC_AC3,
    RMP4_CODEC_MPEG_VIDEO,
-   RMP4_CODEC_MPEG_AUDIO
+   RMP4_CODEC_MPEG_AUDIO,
+   RMP4_CODEC_UYVY,
+   RMP4_CODEC_PCM
 };
 
 typedef struct
@@ -87,6 +89,7 @@ typedef struct
    unsigned               color_description_present, range_present;
    /* Audio */
    unsigned               sample_rate;
+   unsigned               pcm_bits, pcm_big_endian;
    unsigned               channels;
    /* Media-timescale units the track's edit list trims from the
     * start (the usual encoder-delay edit; sample count for audio).

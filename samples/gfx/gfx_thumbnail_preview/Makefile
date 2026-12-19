@@ -340,8 +340,8 @@ FEED_IO_FLAGS := -DPREVIEW_COUNT_READS
 FEED_IO_LIBS := -Wl,--wrap=filestream_read -Wl,--wrap=filestream_read_at
 endif
 
-$(AUDIO_FEED_TARGET): $(AUDIO_FEED_SOURCES) $(LIBRETRO_COMM_DIR)/formats/mp3/rmp3.c
-	$(CC) -o $@ $(filter %.c,$^) $(DECODE_CFLAGS_COMMON) -DHAVE_RMP3 -DHAVE_RWEBM -DHAVE_ROPUS -DHAVE_RVORBIS -DHAVE_RFLAC \
+$(AUDIO_FEED_TARGET): $(AUDIO_FEED_SOURCES) $(LIBRETRO_COMM_DIR)/formats/mp3/rmp3.c $(LIBRETRO_COMM_DIR)/formats/lpcm/rlpcm.c
+	$(CC) -o $@ $(filter %.c,$^) $(DECODE_CFLAGS_COMMON) -DHAVE_RMP3 -DHAVE_RLPCM -DHAVE_RWEBM -DHAVE_ROPUS -DHAVE_RVORBIS -DHAVE_RFLAC \
 	      -I$(REPO_ROOT) -I$(REPO_ROOT)/deps $(FEED_IO_FLAGS) $(LDFLAGS) $(FEED_IO_LIBS)
 
 $(AUDIO_FEED_THREADED_TARGET): $(AUDIO_FEED_SOURCES) $(THREADED_EXTRA)
@@ -474,6 +474,8 @@ endif
 	./$(AUDIO_FEED_TARGET) fixtures/audio_large_packet.m4a
 	./$(AUDIO_FEED_TARGET) --prepared-only fixtures/audio_seek_gap.m4a
 	ffmpeg -v error -y -f lavfi -i sine=frequency=440:sample_rate=44100:duration=16 -ac 2 -c:a mp2 -b:a 96k -f mp4 fixtures/audio_seek_mp2.m4a
+	ffmpeg -v error -y -f lavfi -i sine=sample_rate=44100:duration=1 -ac 2 -c:a pcm_s24le fixtures/audio_in24.mov
+	./$(AUDIO_FEED_TARGET) --pcm-seek fixtures/audio_in24.mov
 	./$(AUDIO_FEED_TARGET) --mpeg-seek fixtures/audio_seek_mp2.m4a
 	./$(AUDIO_FEED_TARGET) --prepared-webm fixtures/audio_seek_opus_window.webm fixtures/audio_seek_vorbis_window.webm fixtures/audio_seek_flac_window.webm
 	./$(AUDIO_FEED_TARGET) --continuous-webm fixtures/audio_group_flac.webm
