@@ -201,7 +201,11 @@ static void probe_case(void)
    CHECK(m == silent_bytes && !memcmp(silence, actual, m), "probe: silence mismatch after reset");
    rac3_encoder_free(enc);
    enc = rac3_encoder_new(48000, 0x60f, 32);
+   memset(actual, 0xa5, sizeof(actual));
+   memset(expected, 0xa5, sizeof(expected));
    CHECK(enc && !rac3_encoder_probe(enc, actual, sizeof(actual)), "probe: impossible bit budget accepted");
+   CHECK(enc && !rac3_encode_frame(enc, pcm, actual, sizeof(actual)), "live: impossible bit budget accepted");
+   CHECK(!memcmp(actual, expected, sizeof(actual)), "impossible bit budget changed output");
 done:
    rac3_encoder_free(enc);
    rac3_encoder_free(ref);

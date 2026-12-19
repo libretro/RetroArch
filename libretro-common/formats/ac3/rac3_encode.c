@@ -84,7 +84,8 @@ static void bw_put(rac3_bw_t *w, unsigned v, unsigned n)
 
 struct rac3_encoder
 {
-   unsigned fscod, fixed_bits, kbps, frmsizecod_even;
+   unsigned fscod, kbps, frmsizecod_even;
+   int16_t block_budget[2]; /* per-block mantissa bits, or -1 if impossible */
    unsigned acmod, lfeon, nfchans, nchans;
    bool coef_dirty;
    unsigned slot[ENC_NCH_MAX];     /* stream channel -> input slot */
@@ -202,7 +203,14 @@ rac3_encoder_t *rac3_encoder_new(unsigned rate, uint32_t layout, unsigned kbps)
     * alternates frame sizes. Include auxdatae, crcrsv and CRC2. */
    {
       rac3_bw_t w = {0};
-      e->fixed_bits = (unsigned)pack_frame(e, &w, 0, 0, e->frmsizecod_even, true) + 18;
+      unsigned fixed = (unsigned)pack_frame(e, &w, 0, 0, e->frmsizecod_even, true) + 18;
+      /* All six blocks share an allocation. Even the largest frame
+       * (3840 bytes) has at most 5120 bits per block. */
+      for (i = 0; i < 2; i++)
+      {
+         unsigned bits = (i ? e->words_odd : e->words_even) * 16u;
+         e->block_budget[i] = bits < fixed ? -1 : (int16_t)((bits - fixed) / 6);
+      }
    }
    return e;
 }
@@ -855,11 +863,14 @@ static size_t rac3_pack_coefficients(rac3_encoder_t *e, uint8_t *out,
 {
    size_t frame_bytes = words * 2;
    size_t frame_bits = frame_bytes * 8;
-   size_t used, fixed_bits = e->fixed_bits;
+   size_t used;
+   int block_budget = e->block_budget[frmsizecod & 1];
    unsigned ch, lo, hi, best_snr = 0;
    /* Pack every silent full-band channel from channel zero. */
    unsigned channels = silent ? 1 : e->nfchans;
    rac3_bw_t w;
+
+   if (block_budget < 0) return 0;
 
    /* exponents for the frame */
    for (ch = 0; ch < channels; ch++) frame_exponents(e, ch, ENC_FULL_BINS, silent);
@@ -867,7 +878,6 @@ static size_t rac3_pack_coefficients(rac3_encoder_t *e, uint8_t *out,
 
    /* the SNR offset: the largest that fits, by bisection on the
     * combined (csnroffst, fsnroffst) in 0..1023 */
-   if (fixed_bits > frame_bits) return 0;
    for (ch = 0; ch < channels; ch++)
       rac3_prepare_mask(e, ch, ENC_FULL_BINS);
    if (e->lfeon) rac3_prepare_mask(e, ENC_NCH_MAX, ENC_LFE_BINS);
@@ -880,8 +890,8 @@ static size_t rac3_pack_coefficients(rac3_encoder_t *e, uint8_t *out,
    while (lo <= hi)
    {
       unsigned mid = (lo + hi) / 2;
-      used = fixed_bits + 6 * rac3_block_mantissa_bits(e, mid, silent);
-      if (used <= frame_bits) { best_snr = mid; lo = mid + 1; }
+      used = rac3_block_mantissa_bits(e, mid, silent);
+      if (used <= (unsigned)block_budget) { best_snr = mid; lo = mid + 1; }
       else { if (mid == 0) break; hi = mid - 1; }
    }
    /* the final pack, for real */
@@ -911,6 +921,8 @@ static size_t rac3_pack_coefficients(rac3_encoder_t *e, uint8_t *out,
 size_t rac3_encoder_probe(rac3_encoder_t *e, uint8_t *out, size_t cap)
 {
    if (!e || !out || cap < e->words_even * 2u)
+      return 0;
+   if (e->block_budget[0] < 0)
       return 0;
    /* Silence with zero history has zero coefficients. Warm the table
     * before live input, leaving overlap and frame-size phase untouched. */
@@ -945,7 +957,10 @@ size_t rac3_encode_frame(rac3_encoder_t *e, const float *in, uint8_t *out, size_
       words = e->words_even;
       frmsizecod = e->frmsizecod_even;
    }
-   if (cap < words * 2u)
+   /* Skip the transforms only when even the largest frame cannot
+    * fit the fixed fields. A short 44.1 kHz frame may still need
+    * to supply overlap for a longer frame that follows. */
+   if (cap < words * 2u || e->block_budget[1] < 0)
       return 0;
 
    /* the transforms: block b covers prev's last 256 and the new 256 */
