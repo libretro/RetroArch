@@ -1039,6 +1039,7 @@ static INLINE bool menu_setting_has_fixed_diagram(const menu_entry_t *entry)
           || entry->enum_idx == MENU_ENUM_LABEL_OVERLAY_X_OFFSET_PORTRAIT
           || entry->enum_idx == MENU_ENUM_LABEL_OVERLAY_Y_OFFSET_PORTRAIT
 #endif
+          || entry->enum_idx == MENU_ENUM_LABEL_VIDEO_ASPECT_RATIO
           || entry->enum_idx == MENU_ENUM_LABEL_VIDEO_VIEWPORT_BIAS_X
 #ifdef RARCH_MOBILE
           || entry->enum_idx == MENU_ENUM_LABEL_VIDEO_VIEWPORT_BIAS_PORTRAIT_X
@@ -1075,6 +1076,8 @@ static INLINE bool menu_setting_has_fixed_diagram(const menu_entry_t *entry)
           || entry->enum_idx == MENU_ENUM_LABEL_VIDEO_BFI_DARK_FRAMES
           || entry->enum_idx == MENU_ENUM_LABEL_VIDEO_SCALE
           || entry->enum_idx == MENU_ENUM_LABEL_VIDEO_WINDOW_FIT_ASPECT_RATIO_INDEX
+          || entry->enum_idx == MENU_ENUM_LABEL_VIDEO_VIEWPORT_CUSTOM_WIDTH
+          || entry->enum_idx == MENU_ENUM_LABEL_VIDEO_VIEWPORT_CUSTOM_HEIGHT
           || entry->enum_idx == MENU_ENUM_LABEL_VIDEO_WINDOW_WIDTH
           || entry->enum_idx == MENU_ENUM_LABEL_VIDEO_WINDOW_HEIGHT
           || entry->enum_idx == MENU_ENUM_LABEL_VIDEO_WINDOW_AUTO_WIDTH_MAX

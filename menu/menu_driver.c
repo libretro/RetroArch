@@ -5148,6 +5148,15 @@ void menu_fixed_diagram_draw(const menu_entry_t *entry, void *ctx, unsigned dims
       rect(ctx, dims, x - 15 * u, y + u, speed, 3 * u, color);
       return;
    }
+   if (entry->enum_idx == MENU_ENUM_LABEL_VIDEO_ASPECT_RATIO)
+   {
+      float ratio = settings->floats.video_aspect_ratio;
+      /* Negative values use the aspect calculated from core geometry. */
+      if (ratio < 0.0f)
+         ratio = aspectratio_lut[ASPECT_RATIO_CONFIG].value;
+      menu_aspect_frame(ctx, dims, x, y, u, ratio, 30, color, rect);
+      return;
+   }
    if (entry->setting_type == ST_FLOAT)
    {
       bool vertical = entry->enum_idx == MENU_ENUM_LABEL_VIDEO_VIEWPORT_BIAS_Y;
@@ -5252,6 +5261,8 @@ void menu_fixed_diagram_draw(const menu_entry_t *entry, void *ctx, unsigned dims
    }
    switch (entry->enum_idx)
    {
+      case MENU_ENUM_LABEL_VIDEO_VIEWPORT_CUSTOM_WIDTH:
+      case MENU_ENUM_LABEL_VIDEO_VIEWPORT_CUSTOM_HEIGHT:
       case MENU_ENUM_LABEL_VIDEO_WINDOW_WIDTH:
       case MENU_ENUM_LABEL_VIDEO_WINDOW_HEIGHT:
       case MENU_ENUM_LABEL_VIDEO_WINDOW_AUTO_WIDTH_MAX:
@@ -5261,9 +5272,13 @@ void menu_fixed_diagram_draw(const menu_entry_t *entry, void *ctx, unsigned dims
       {
          unsigned size = settings->uints.window_position_dims;
          bool horizontal = entry->enum_idx == MENU_ENUM_LABEL_VIDEO_WINDOW_WIDTH
+               || entry->enum_idx == MENU_ENUM_LABEL_VIDEO_VIEWPORT_CUSTOM_WIDTH
                || entry->enum_idx == MENU_ENUM_LABEL_VIDEO_WINDOW_AUTO_WIDTH_MAX
                || entry->enum_idx == MENU_ENUM_LABEL_VIDEO_FULLSCREEN_X;
-         if (entry->enum_idx == MENU_ENUM_LABEL_VIDEO_WINDOW_AUTO_WIDTH_MAX
+         if (entry->enum_idx == MENU_ENUM_LABEL_VIDEO_VIEWPORT_CUSTOM_WIDTH
+               || entry->enum_idx == MENU_ENUM_LABEL_VIDEO_VIEWPORT_CUSTOM_HEIGHT)
+            size = settings->video_vp_custom.dims;
+         else if (entry->enum_idx == MENU_ENUM_LABEL_VIDEO_WINDOW_AUTO_WIDTH_MAX
                || entry->enum_idx == MENU_ENUM_LABEL_VIDEO_WINDOW_AUTO_HEIGHT_MAX)
             size = settings->uints.window_auto_dims_max;
          else if (entry->enum_idx == MENU_ENUM_LABEL_VIDEO_FULLSCREEN_X
