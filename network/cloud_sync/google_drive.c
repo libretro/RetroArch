@@ -114,6 +114,7 @@ typedef struct
     * the static array did. */
    gdrive_folder_entry_t *folders;
    int folder_count;
+   int folder_evict;            /* next entry replaced once full */
    gdrive_pending_folder_entry_t *pending_folders;
 } gdrive_state_t;
 
@@ -779,9 +780,16 @@ static void gdrive_folder_cache_add(const char *path, size_t len,
             calloc(GDRIVE_MAX_FOLDERS, sizeof(*gdrive_st.folders));
    if (!gdrive_st.folders)
       return;
-   if (gdrive_st.folder_count >= GDRIVE_MAX_FOLDERS)
-      return;
-   entry = &gdrive_st.folders[gdrive_st.folder_count++];
+   /* A full cache gives up its oldest entry in turn: a folder just
+    * created has to be found by a search answered after it. */
+   if (gdrive_st.folder_count < GDRIVE_MAX_FOLDERS)
+      entry = &gdrive_st.folders[gdrive_st.folder_count++];
+   else
+   {
+      entry = &gdrive_st.folders[gdrive_st.folder_evict];
+      gdrive_st.folder_evict =
+         (gdrive_st.folder_evict + 1) % GDRIVE_MAX_FOLDERS;
+   }
    memcpy(entry->path, path, len);
    entry->path[len] = '\0';
    strlcpy(entry->id, id, sizeof(entry->id));
@@ -1482,6 +1490,7 @@ static bool gdrive_sync_end(cloud_sync_complete_handler_t cb,
    gdrive_st.access_token[0] = '\0';
    gdrive_st.folder_id[0]    = '\0';
    gdrive_st.folder_count    = 0;
+   gdrive_st.folder_evict    = 0;
    cb(user_data, NULL, true, NULL);
    return true;
 }

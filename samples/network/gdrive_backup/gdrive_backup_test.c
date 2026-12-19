@@ -821,6 +821,52 @@ static void test_folder_name_json_escaping(void)
    stub_multi_mode = false;
 }
 
+static void test_full_cache_keeps_new_folder(void)
+{
+   static const char no_folders[] = "{\"files\":[]}";
+   static const char created[]    = "{\"id\":\"F_FULL\"}";
+   resolve_result_t a, b;
+   gdrive_cb_state_t *a_st, *b_st;
+   char path[32];
+   unsigned i;
+
+   printf("[full cache keeps a new folder]\n");
+   for (i = 0; gdrive_st.folder_count < GDRIVE_MAX_FOLDERS; i++)
+   {
+      snprintf(path, sizeof(path), "filler/%u", i);
+      gdrive_folder_cache_add(path, strlen(path), "F_FILLER");
+   }
+
+   memset(&a, 0, sizeof(a));
+   memset(&b, 0, sizeof(b));
+   stub_multi_reset();
+   stub_multi_mode = true;
+   a_st = new_resolve_state(&a, "full/a.srm");
+   b_st = new_resolve_state(&b, "full/b.srm");
+   CHECK(a_st && b_st, "allocate full-cache contexts");
+   if (!a_st || !b_st)
+   {
+      free(a_st);
+      free(b_st);
+      stub_multi_mode = false;
+      return;
+   }
+
+   gdrive_resolve_parent(a_st->path, parent_resolved, a_st);
+   gdrive_resolve_parent(b_st->path, parent_resolved, b_st);
+   stub_multi_complete(0, 200, no_folders);
+   stub_multi_complete(2, 200, created);
+   stub_multi_complete(1, 200, no_folders);
+   CHECK(stub_multi_count == 3,
+         "a search answered after the create must not create again");
+   CHECK(a.calls == 1 && a.success && b.calls == 1 && b.success
+         && !strcmp(a.parent_id, "F_FULL") && !strcmp(b.parent_id, "F_FULL"),
+         "both operations must resolve to the one created folder");
+   CHECK(gdrive_st.folder_count == GDRIVE_MAX_FOLDERS,
+         "a full cache must stay at its capacity");
+   stub_multi_mode = false;
+}
+
 static void test_folder_search_url_encoding(void)
 {
    static const char expected[] =
@@ -1035,6 +1081,7 @@ int main(void)
    test_folder_name_json_escaping();
    test_folder_search_url_encoding();
    test_cached_prefix_resolution();
+   test_full_cache_keeps_new_folder();
    test_oauth_poll();
 
    free(gdrive_st.folders);
