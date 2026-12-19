@@ -4698,6 +4698,43 @@ void menu_fixed_diagram_draw(const menu_entry_t *entry, void *ctx, unsigned dims
    unsigned first = 0, held, result;
    unsigned pad, i;
    int u = (int)unit;
+#ifdef HAVE_OVERLAY
+   if (entry->enum_idx == MENU_ENUM_LABEL_INPUT_OVERLAY_DPAD_DIAGONAL_SENSITIVITY
+         || entry->enum_idx == MENU_ENUM_LABEL_INPUT_OVERLAY_ABXY_DIAGONAL_SENSITIVITY
+         || entry->enum_idx == MENU_ENUM_LABEL_INPUT_OVERLAY_ANALOG_RECENTER_ZONE)
+   {
+      bool analog = entry->enum_idx == MENU_ENUM_LABEL_INPUT_OVERLAY_ANALOG_RECENTER_ZONE;
+      unsigned percent, divisor;
+      int span = 15 * u;
+      int radius;
+      if (analog)
+         percent = settings->uints.input_overlay_analog_recenter_zone;
+      else if (entry->enum_idx == MENU_ENUM_LABEL_INPUT_OVERLAY_DPAD_DIAGONAL_SENSITIVITY)
+         percent = settings->uints.input_overlay_dpad_diagonal_sensitivity;
+      else
+         percent = settings->uints.input_overlay_abxy_diagonal_sensitivity;
+      if (percent > 100)
+         return;
+
+      /* A diameter through the stick, or a 90-degree sweep between
+       * cardinals. The diagonal occupies p / (100 + p) of the sweep,
+       * matching input_overlay_get_eightway_slope_limits(). */
+      divisor = analog ? 100 : 100 + percent;
+      radius = (span * percent + divisor / 2) / divisor;
+      if (percent && !radius)
+         radius = 1;
+      if (analog && percent < 100 && radius == span)
+         radius--;
+      if (radius < span)
+      {
+         rect(ctx, dims, x - span, y - u, span - radius, 2 * u, idle);
+         rect(ctx, dims, x + radius, y - u, span - radius, 2 * u, idle);
+      }
+      if (radius)
+         rect(ctx, dims, x - radius, y - 2 * u, 2 * radius, 5 * u, color);
+      return;
+   }
+#endif
 #ifdef HAVE_REWIND
    if (entry->enum_idx == MENU_ENUM_LABEL_REWIND_GRANULARITY)
    {
