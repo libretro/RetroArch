@@ -2357,6 +2357,7 @@ struct bind_label_block
 {
    char *next;
    size_t remaining;
+   size_t block_size;
 };
 
 /* Reserve writable name storage and copy the description if needed.
@@ -2366,7 +2367,6 @@ static VIDEO_NOINLINE char *setting_reserve_labels(
       struct setting_labels *labels, const char *description,
       size_t name_size, size_t desc_size, struct bind_label_block *pool)
 {
-   enum { BIND_BLOCK_SIZE = 512 };
    char *block = NULL;
    labels->flags = SD_FREE_FLAG_NAME;
    if (name_size <= SIZE_MAX - desc_size)
@@ -2377,11 +2377,11 @@ static VIDEO_NOINLINE char *setting_reserve_labels(
          block            = pool->next;
          labels->flags     = 0;
       }
-      else if (pool && bytes <= BIND_BLOCK_SIZE / 2)
+      else if (pool && bytes <= pool->block_size / 2)
       {
-         block = (char*)malloc(BIND_BLOCK_SIZE);
+         block = (char*)malloc(pool->block_size);
          if (block)
-            pool->remaining = BIND_BLOCK_SIZE;
+            pool->remaining = pool->block_size;
       }
 
       if (block)
@@ -17265,7 +17265,7 @@ static void settings_build_main_menu(
       /* These groups share the lifetime of the main menu settings list.
        * Use the spare space in each label block across group boundaries. */
       {
-         struct bind_label_block block = { NULL, 0 };
+         struct bind_label_block block = { NULL, 0, 512 };
          struct player_bind_labels labels = { 0 };
          labels.start = list_info->index;
          for (user = 0; user < MAX_USERS; user++)
@@ -18205,21 +18205,11 @@ static VIDEO_NOINLINE const setting_actions_t *setting_screen_actions(
    return settings_actions_intern(&actions);
 }
 
-/* Keep the existing 64-byte limits for both strings. A partially filled
- * block may still fit the actual pair even when it cannot fit the maximum. */
-static VIDEO_NOINLINE void setting_format_screen_labels(
-      struct screen_setting_labels *pair, const char *format,
-      enum msg_hash_enums title, const char *number, unsigned screen)
+static VIDEO_NOINLINE void setting_format_numbered_label(
+      struct screen_setting_labels *pair, const char *format, unsigned number)
 {
-   int len;
    size_t limit = sizeof(pair->scratch) / 2;
-   pair->name = pair->block.remaining >= limit
-         ? pair->block.next : pair->scratch;
-   pair->name_size = setting_numbered_key(pair->name, limit, format, number) + 1;
-   /* The key may fit in the block even when the label needs scratch space. */
-   pair->label = pair->block.remaining >= pair->name_size + limit
-         ? pair->name + pair->name_size : pair->scratch + limit;
-   len = snprintf(pair->label, limit, msg_hash_to_str(title), screen + 1);
+   int len = snprintf(pair->label, limit, format, number);
    if (len < 0)
    {
       pair->label[limit - 1] = '\0';
@@ -18227,6 +18217,22 @@ static VIDEO_NOINLINE void setting_format_screen_labels(
    }
    else
       pair->label_size = (size_t)len < limit ? (size_t)len + 1 : limit;
+}
+
+/* Keep the existing 64-byte limits for both strings. A partially filled
+ * block may still fit the actual pair even when it cannot fit the maximum. */
+static VIDEO_NOINLINE void setting_format_screen_labels(
+      struct screen_setting_labels *pair, const char *format,
+      enum msg_hash_enums title, const char *number, unsigned screen)
+{
+   size_t limit = sizeof(pair->scratch) / 2;
+   pair->name = pair->block.remaining >= limit
+         ? pair->block.next : pair->scratch;
+   pair->name_size = setting_numbered_key(pair->name, limit, format, number) + 1;
+   /* The key may fit in the block even when the label needs scratch space. */
+   pair->label = pair->block.remaining >= pair->name_size + limit
+         ? pair->name + pair->name_size : pair->scratch + limit;
+   setting_format_numbered_label(pair, msg_hash_to_str(title), screen + 1);
 }
 
 /* Each screen's Display, then its Corner, Size and Opacity, then its
@@ -18849,6 +18855,7 @@ static void settings_build_video(
          /* Generated HDR and screen rows share the lifetime of the video list. */
          screen_labels.block.next = NULL;
          screen_labels.block.remaining = 0;
+         screen_labels.block.block_size = 512;
          screen_labels.name = NULL;
          screen_labels.label = NULL;
          list_info->screen_labels = &screen_labels;
@@ -20883,6 +20890,21 @@ static void settings_build_core_updater(
    }
 }
 
+#ifdef HAVE_NETWORKING
+/* The key prefix stays in scratch across users. Both groups share the
+ * same row-owned blocks, including the tail of the last device block. */
+static void setting_network_labels(struct screen_setting_labels *pair,
+      size_t prefix, const char *format, unsigned number)
+{
+   size_t limit = sizeof(pair->scratch) / 2;
+   pair->name = pair->scratch;
+   pair->label = pair->scratch + limit;
+   pair->name_size = prefix + setting_number_digits(pair->name + prefix,
+         limit - prefix, number) + 1;
+   setting_format_numbered_label(pair, format, number);
+}
+#endif
+
 static void settings_build_netplay(
       settings_t *settings,
       rarch_setting_t **list, rarch_setting_info_t *list_info,
@@ -20917,8 +20939,7 @@ static void settings_build_netplay(
          /* The internal key ends in %u. Only the display text is translated. */
          enum { dev_prefix_len = sizeof(MENU_ENUM_LABEL_NETPLAY_REQUEST_DEVICE_I_STR)
                - sizeof("%u") };
-         char dev_req_label[dev_prefix_len + 16];
-         char dev_req_value[64];
+         struct screen_setting_labels pair;
 
             ADD_DESC(np_desc_1);
 
@@ -20981,20 +21002,23 @@ static void settings_build_netplay(
 
             ADD_DESC(np_desc_4);
 
-         memcpy(dev_req_label, MENU_ENUM_LABEL_NETPLAY_REQUEST_DEVICE_I_STR,
+         pair.block.next = NULL;
+         pair.block.remaining = 0;
+         /* Smaller batches than player bindings, with only two short
+          * strings per user. Limit slack in the final block. */
+         pair.block.block_size = 384;
+         list_info->screen_labels = &pair;
+         memcpy(pair.scratch, MENU_ENUM_LABEL_NETPLAY_REQUEST_DEVICE_I_STR,
                dev_prefix_len);
          for (user = 0; user < MAX_USERS; user++)
          {
-            setting_number_digits(dev_req_label + dev_prefix_len,
-                  sizeof(dev_req_label) - dev_prefix_len, user + 1);
-            snprintf(dev_req_value, sizeof(dev_req_value),
-                  dev_req_format, user + 1);
+            setting_network_labels(&pair, dev_prefix_len, dev_req_format, user + 1);
             /* Descriptor holdout: dynamic runtime label through the ALT macro. */
             CONFIG_BOOL_ALT(
                   list, list_info,
                   &settings->bools.netplay_request_devices[user],
-                  dev_req_label,
-                  dev_req_value,
+                  pair.name,
+                  pair.label,
                   false,
                   MENU_ENUM_LABEL_VALUE_NO,
                   MENU_ENUM_LABEL_VALUE_YES,
@@ -21006,6 +21030,7 @@ static void settings_build_netplay(
                   SD_FLAG_ADVANCED);
             MENU_SETTINGS_LIST_CURRENT_ADD_ENUM_IDX_PTR(list, list_info, (enum msg_hash_enums)(MENU_ENUM_LABEL_NETPLAY_REQUEST_DEVICE_1 + user));
          }
+         list_info->screen_labels = NULL;
 
          END_SUB_GROUP(list, list_info, parent_group);
 
@@ -21062,27 +21087,25 @@ static void settings_build_netplay(
             unsigned max_users                    = settings->uints.input_max_users;
             enum { base_len = sizeof(MENU_ENUM_LABEL_NETWORK_REMOTE_ENABLE_STR) - 1,
                    prefix_len = base_len + sizeof("_user_p") - 1 };
-            char s1[prefix_len + 16];
             const char *val_network_remote_enable =
                msg_hash_to_str(MENU_ENUM_LABEL_VALUE_NETWORK_USER_REMOTE_ENABLE);
             if (max_users > MAX_USERS)
                max_users = MAX_USERS;
-            memcpy(s1, MENU_ENUM_LABEL_NETWORK_REMOTE_ENABLE_STR, base_len);
-            memcpy(s1 + base_len, "_user_p", sizeof("_user_p") - 1);
+            list_info->screen_labels = &pair;
+            memcpy(pair.scratch, MENU_ENUM_LABEL_NETWORK_REMOTE_ENABLE_STR, base_len);
+            memcpy(pair.scratch + base_len, "_user_p", sizeof("_user_p") - 1);
             for (user = 0; user < max_users; user++)
             {
-               char s2[64];
-               setting_number_digits(s1 + prefix_len, sizeof(s1) - prefix_len,
+               setting_network_labels(&pair, prefix_len, val_network_remote_enable,
                      user + 1);
-               snprintf(s2, sizeof(s2), val_network_remote_enable, user + 1);
 
                /* Descriptor holdout: dynamic runtime label through the ALT macro. */
                CONFIG_BOOL_ALT(
                      list, list_info,
                      &settings->bools.network_remote_enable_user[user],
                      /* todo: figure out this value, it's working fine but I don't think this is correct */
-                     s1,
-                     s2,
+                     pair.name,
+                     pair.label,
                      false,
                      MENU_ENUM_LABEL_VALUE_OFF,
                      MENU_ENUM_LABEL_VALUE_ON,
@@ -21094,6 +21117,7 @@ static void settings_build_netplay(
                      SD_FLAG_ADVANCED);
                MENU_SETTINGS_LIST_CURRENT_ADD_ENUM_IDX_PTR(list, list_info, (enum msg_hash_enums)(MENU_ENUM_LABEL_NETWORK_REMOTE_USER_1_ENABLE + user));
             }
+            list_info->screen_labels = NULL;
          }
 
             ADD_DESC(np_desc_7);
