@@ -114,6 +114,7 @@
 - MENU: Default core downloader URL on ARM64 Linux platforms
 - MENU: New "Display Time" on-screen panel
 - MENU: New hotkey for Toggle Video Filter
+- MENU: 'Confirmation Window' sets how long Confirm Quit, Confirm Close Content and Confirm Reset Content wait for the second press (it was a fixed 3 seconds). 'Quit Only at Top Menu Level' lets the Quit hotkey count only at the menu's top level, and 'Confirm Quit in a Dialog' makes the second press ask before quitting, so a remote's Back can be both menu back and Quit
 - MENU/EXPLORE: Improve merging metadata of similar items (mostly for NES db)
 - MENU/GLUI: Add Dracula color theme
 - MENU/OZONE: Add dynamic header icon option
