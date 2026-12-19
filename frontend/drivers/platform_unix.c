@@ -1494,29 +1494,39 @@ static bool android_env_jstring_copy(JNIEnv *env, jstring jstr,
    return (*buf != '\0');
 }
 
+/* Always read core locations from ApplicationInfo, never launch extras. */
+static bool android_env_appinfo_string(JNIEnv *env, jobject appinfo,
+      jclass appinfo_class, const char *name, char *buf, size_t len)
+{
+   jfieldID fid = (*env)->GetFieldID(env, appinfo_class, name, "Ljava/lang/String;");
+   *buf = '\0';
+   if (!fid || !android_env_jstring_copy(env,
+            (jstring)(*env)->GetObjectField(env, appinfo, fid), buf, len))
+   {
+      android_env_exception(env, name);
+      return false;
+   }
+   return true;
+}
+
 /* sourceDir is <install dir>/[~~X/]<package>-Y/base.apk. */
 static bool android_env_derive_install_dir(JNIEnv *env,
       jobject appinfo, jclass appinfo_class)
 {
    char *s;
    size_t _len;
-   jfieldID fid = (*env)->GetFieldID(env, appinfo_class,
-         "packageName", "Ljava/lang/String;");
-   if (     android_env_exception(env, "ApplicationInfo.packageName")
-         || !android_env_jstring_copy(env,
-               (jstring)(*env)->GetObjectField(env, appinfo, fid),
-               android_code_prefix, sizeof(android_code_prefix)))
+   if (!android_env_appinfo_string(env, appinfo, appinfo_class,
+            "sourceDir", android_install_dir, sizeof(android_install_dir)))
+      return false;
+   if (!*apk_dir)
+      strlcpy(apk_dir, android_install_dir, sizeof(apk_dir));
+   if (!android_env_appinfo_string(env, appinfo, appinfo_class,
+            "packageName", android_code_prefix, sizeof(android_code_prefix)))
       return false;
    _len = strlcat(android_code_prefix, "-", sizeof(android_code_prefix));
    if (_len >= sizeof(android_code_prefix))
       return false;
-   fid = (*env)->GetFieldID(env, appinfo_class,
-         "sourceDir", "Ljava/lang/String;");
-   if (     android_env_exception(env, "ApplicationInfo.sourceDir")
-         || !android_env_jstring_copy(env,
-               (jstring)(*env)->GetObjectField(env, appinfo, fid),
-               android_install_dir, sizeof(android_install_dir))
-         || !path_resolve_realpath(android_install_dir,
+   if (     !path_resolve_realpath(android_install_dir,
                sizeof(android_install_dir), true)
          || !(s = strrchr(android_install_dir, '/')))
       return false;
@@ -1552,32 +1562,14 @@ static void android_env_derive_application_info(JNIEnv *env, jobject activity)
       return;
    appinfo_class = (*env)->GetObjectClass(env, appinfo);
 
-   if (!*app_dir)
-   {
-      jfieldID fid = (*env)->GetFieldID(env, appinfo_class,
-            "dataDir", "Ljava/lang/String;");
-      if (!android_env_exception(env, "ApplicationInfo.dataDir"))
-         android_env_jstring_copy(env,
-               (jstring)(*env)->GetObjectField(env, appinfo, fid),
-               app_dir, sizeof(app_dir));
-   }
-   if (!*apk_dir)
-   {
-      jfieldID fid = (*env)->GetFieldID(env, appinfo_class,
-            "sourceDir", "Ljava/lang/String;");
-      if (!android_env_exception(env, "ApplicationInfo.sourceDir"))
-         android_env_jstring_copy(env,
-               (jstring)(*env)->GetObjectField(env, appinfo, fid),
-               apk_dir, sizeof(apk_dir));
-   }
    for (i = 0; i < ARRAY_SIZE(android_core_dirs); i++)
    {
-      jfieldID fid = (*env)->GetFieldID(env, appinfo_class,
-            core_dir_fields[i], "Ljava/lang/String;");
-      if (     android_env_exception(env, core_dir_fields[i])
-            || !android_env_jstring_copy(env,
-                  (jstring)(*env)->GetObjectField(env, appinfo, fid),
-                  android_core_dirs[i], sizeof(android_core_dirs[i]))
+      bool found = android_env_appinfo_string(env, appinfo, appinfo_class,
+            core_dir_fields[i], android_core_dirs[i], sizeof(android_core_dirs[i]));
+      /* Keep the original dataDir before resolving the core location. */
+      if (!i && found && !*app_dir)
+         strlcpy(app_dir, android_core_dirs[i], sizeof(app_dir));
+      if (     !found
             || !path_resolve_realpath(android_core_dirs[i],
                   sizeof(android_core_dirs[i]), true)
             || (!i && stat(android_core_dirs[i], &android_data_dir_stat)))
