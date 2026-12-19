@@ -2478,6 +2478,9 @@ static int menu_cbs_init_bind_get_string_representation_compare_label(
 #ifdef HAVE_SMBCLIENT
          case MENU_ENUM_LABEL_SMB_CLIENT_SETTINGS:
 #endif
+#ifdef HAVE_MTP
+         case MENU_ENUM_LABEL_MTP_SETTINGS:
+#endif
             BIND_ACTION_GET_VALUE(cbs,
                   menu_action_setting_disp_set_label_menu_more);
             break;

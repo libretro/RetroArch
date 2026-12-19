@@ -3337,6 +3337,9 @@ static struct config_bool_setting *populate_settings_bool_into(
    SETTING_BOOL("new3ds_speedup_enable",         &settings->bools.new3ds_speedup_enable, true, DEFAULT_NEW_3DS_SPEEDUP_ENABLE,      false);
 #endif
 
+#ifdef HAVE_MTP
+   SETTING_BOOL("mtp_enable",                    &settings->bools.mtp_enable, true, DEFAULT_MTP_ENABLE, false);
+#endif
 
 #if defined(HAVE_COCOATOUCH) && defined(TARGET_OS_TV)
    SETTING_BOOL("gcdwebserver_alert",            &settings->bools.gcdwebserver_alert, true, true, false);

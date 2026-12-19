@@ -59,6 +59,9 @@
 #ifdef HAVE_CDROM
 #include <vfs/vfs_implementation_cdrom.h>
 #endif
+#ifdef HAVE_MTP
+#include "../deps/mtp/mtp_service.h"
+#endif
 
 #ifdef HAVE_WASAPI
 #include "../audio/common/wasapi.h"
@@ -21656,6 +21659,15 @@ static void settings_build_netplay(
             ADD_DESC(np_desc_0);
       }
 #endif
+#ifdef HAVE_MTP
+      CONFIG_ACTION(
+            list, list_info,
+            MENU_ENUM_LABEL_MTP_SETTINGS,
+            MENU_ENUM_LABEL_VALUE_MTP_SETTINGS,
+            &group_info,
+            &subgroup_info,
+            parent_group);
+#endif
 
       START_SUB_GROUP(list, list_info, "Netplay", &group_info, &subgroup_info, parent_group);
 
@@ -22767,6 +22779,46 @@ static void settings_build_nfsclient(
 }
 #undef NFS_STRING
 #undef NFS_UINT
+
+#ifdef HAVE_MTP
+static void mtp_enable_toggle_change_handler(rarch_setting_t *setting)
+{
+   if (*setting->value.target.boolean)
+      mtp_service_init();
+   else
+      mtp_service_deinit();
+}
+
+static void settings_build_mtp(
+      settings_t *settings,
+      rarch_setting_t **list, rarch_setting_info_t *list_info,
+      const char *parent_group)
+{
+   rarch_setting_group_info_t group_info;
+   rarch_setting_group_info_t subgroup_info;
+   group_info.name    = NULL;
+   subgroup_info.name = NULL;
+   {
+      GROUP_STATE(MENU_ENUM_LABEL_VALUE_MTP_SETTINGS, MENU_ENUM_LABEL_MTP_SETTINGS);
+      CONFIG_BOOL(
+            list, list_info,
+            &settings->bools.mtp_enable,
+            MENU_ENUM_LABEL_MTP_ENABLE,
+            MENU_ENUM_LABEL_VALUE_MTP_ENABLE,
+            DEFAULT_MTP_ENABLE,
+            MENU_ENUM_LABEL_VALUE_OFF,
+            MENU_ENUM_LABEL_VALUE_ON,
+            &group_info,
+            &subgroup_info,
+            parent_group,
+            general_write_handler,
+            general_read_handler,
+            SD_FLAG_NONE);
+      SETTINGS_ACTION_SET(change, &(*list)[list_info->index - 1], mtp_enable_toggle_change_handler)
+      GROUP_END();
+   }
+}
+#endif
 #endif
 
 typedef struct settings_build_entry
@@ -22998,6 +23050,9 @@ static const settings_build_entry_t settings_build_registry[] = {
 #endif
 #ifdef HAVE_NFSCLIENT
    SETTINGS_BUILDER(settings_build_nfsclient),
+#endif
+#ifdef HAVE_MTP
+   SETTINGS_BUILDER(settings_build_mtp),
 #endif
    SETTINGS_BUILDER(settings_build_manual_content_scan),
 };

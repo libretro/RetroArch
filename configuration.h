@@ -1285,6 +1285,9 @@ typedef struct settings
       bool savestate_file_compression;
       bool network_cmd_enable;
       bool mcp_server_enable;
+#ifdef HAVE_MTP
+      bool mtp_enable;
+#endif
       bool stdin_cmd_enable;
       bool keymapper_enable;
       bool network_remote_enable;

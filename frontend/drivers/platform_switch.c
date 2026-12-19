@@ -27,6 +27,9 @@
 
 #include <switch.h>
 #include "../../os/libnx/switch_performance_profiles.h"
+#if defined(HAVE_MTP) && !defined(IS_SALAMANDER)
+#include "../../deps/mtp/mtp_service.h"
+#endif
 #include "../../configuration.h"
 #include <unistd.h>
 #include <malloc.h>
@@ -616,6 +619,10 @@ static void frontend_switch_deinit(void *data)
 
 #if defined(SWITCH) && defined(NXLINK)
    socketExit();
+#endif
+
+#if defined(HAVE_MTP) && !defined(IS_SALAMANDER)
+   mtp_service_deinit();
 #endif
 
    if (psmInitialized)

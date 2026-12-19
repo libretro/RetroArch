@@ -40048,6 +40048,14 @@ MSG_HASH(
    "Seconds to wait for the server on each request."
    )
 MSG_HASH(
+   MENU_ENUM_LABEL_VALUE_MTP_ENABLE,
+   "Enable MTP"
+   )
+MSG_HASH(
+   MENU_ENUM_SUBLABEL_MTP_ENABLE,
+   "Expose the SD card over USB using MTP so a computer can transfer files while RetroArch is running."
+   )
+MSG_HASH(
    MENU_ENUM_LABEL_VALUE_NFS_CLIENT_NUM_CONTEXTS,
    "NFS Maximum connections"
    )

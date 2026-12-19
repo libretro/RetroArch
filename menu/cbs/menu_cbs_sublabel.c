@@ -737,6 +737,9 @@ DEFAULT_SUBLABEL_MACRO(action_bind_sublabel_smb_client_browse,                  
 #endif
 #ifdef HAVE_NFSCLIENT
 DEFAULT_SUBLABEL_MACRO(action_bind_sublabel_nfs_client_settings,                         MENU_ENUM_SUBLABEL_NFS_CLIENT_SETTINGS)
+#ifdef HAVE_MTP
+DEFAULT_SUBLABEL_MACRO(action_bind_sublabel_mtp_settings,                                MENU_ENUM_SUBLABEL_MTP_SETTINGS)
+#endif
 DEFAULT_SUBLABEL_MACRO(action_bind_sublabel_nfs_client_browse,                           MENU_ENUM_SUBLABEL_NFS_CLIENT_BROWSE)
 #endif
 
@@ -3521,6 +3524,9 @@ int menu_cbs_init_bind_sublabel(menu_file_list_cbs_t *cbs,
       { MENU_ENUM_LABEL_NFS_CLIENT_VERSION, MENU_ENUM_SUBLABEL_NFS_CLIENT_VERSION },
       { MENU_ENUM_LABEL_NFS_CLIENT_READAHEAD, MENU_ENUM_SUBLABEL_NFS_CLIENT_READAHEAD },
 #endif
+#ifdef HAVE_MTP
+      { MENU_ENUM_LABEL_MTP_ENABLE, MENU_ENUM_SUBLABEL_MTP_ENABLE },
+#endif
    };
 
    static const sublabel_func_map_t sublabel_func_map[] = {
@@ -4805,6 +4811,11 @@ int menu_cbs_init_bind_sublabel(menu_file_list_cbs_t *cbs,
             break;
          case MENU_ENUM_LABEL_NFS_CLIENT_BROWSE:
             BIND_ACTION_SUBLABEL(cbs, action_bind_sublabel_nfs_client_browse);
+            break;
+#endif
+#ifdef HAVE_MTP
+         case MENU_ENUM_LABEL_MTP_SETTINGS:
+            BIND_ACTION_SUBLABEL(cbs, action_bind_sublabel_mtp_settings);
             break;
 #endif
          default:

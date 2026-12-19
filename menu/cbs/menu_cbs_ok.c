@@ -488,6 +488,10 @@ static enum msg_hash_enums action_ok_dl_to_enum(unsigned lbl)
       case ACTION_OK_DL_NFS_CLIENT_SETTINGS_LIST:
          return MENU_ENUM_LABEL_DEFERRED_NFS_CLIENT_SETTINGS_LIST;
 #endif
+#ifdef HAVE_MTP
+      case ACTION_OK_DL_MTP_SETTINGS_LIST:
+         return MENU_ENUM_LABEL_DEFERRED_MTP_SETTINGS_LIST;
+#endif
       case ACTION_OK_DL_ACCESSIBILITY_SETTINGS_LIST:
          return MENU_ENUM_LABEL_DEFERRED_ACCESSIBILITY_SETTINGS_LIST;
       case ACTION_OK_DL_POWER_MANAGEMENT_SETTINGS_LIST:
@@ -2151,6 +2155,9 @@ int generic_action_ok_displaylist_push(
 #endif
 #ifdef HAVE_NFSCLIENT
       case ACTION_OK_DL_NFS_CLIENT_SETTINGS_LIST:
+#endif
+#ifdef HAVE_MTP
+      case ACTION_OK_DL_MTP_SETTINGS_LIST:
 #endif
       case ACTION_OK_DL_ACCESSIBILITY_SETTINGS_LIST:
       case ACTION_OK_DL_POWER_MANAGEMENT_SETTINGS_LIST:
@@ -7769,6 +7776,9 @@ STATIC_DEFAULT_ACTION_OK_FUNC(action_ok_push_smb_client_settings_list, ACTION_OK
 #ifdef HAVE_NFSCLIENT
 STATIC_DEFAULT_ACTION_OK_FUNC(action_ok_push_nfs_client_settings_list, ACTION_OK_DL_NFS_CLIENT_SETTINGS_LIST)
 #endif
+#ifdef HAVE_MTP
+STATIC_DEFAULT_ACTION_OK_FUNC(action_ok_push_mtp_settings_list, ACTION_OK_DL_MTP_SETTINGS_LIST)
+#endif
 STATIC_DEFAULT_ACTION_OK_FUNC(action_ok_push_user_binds_list, ACTION_OK_DL_USER_BINDS_LIST)
 #if defined(HAVE_VIDEO_WINDOWS) && !defined(VIDEO_WINDOWS_PLACED)
 STATIC_DEFAULT_ACTION_OK_FUNC(action_ok_push_video_screen_settings_list, ACTION_OK_DL_VIDEO_SCREEN_SETTINGS_LIST)
@@ -10796,6 +10806,9 @@ static int menu_cbs_init_bind_ok_compare_label(menu_file_list_cbs_t *cbs,
 #ifdef HAVE_NFSCLIENT
          {MENU_ENUM_LABEL_NFS_CLIENT_SETTINGS,                 action_ok_push_nfs_client_settings_list},
          {MENU_ENUM_LABEL_NFS_CLIENT_BROWSE,                   action_ok_nfs_browse},
+#endif
+#ifdef HAVE_MTP
+         {MENU_ENUM_LABEL_MTP_SETTINGS,                        action_ok_push_mtp_settings_list},
 #endif
          {MENU_ENUM_LABEL_CORE_DELETE,                         action_ok_core_delete},
          {MENU_ENUM_LABEL_CORE_CREATE_BACKUP,                  action_ok_core_create_backup},
