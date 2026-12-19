@@ -4532,16 +4532,61 @@ const float *menu_setting_response_samples(void)
    return samples;
 }
 
+/* Show one turbo cycle. Keep the two phases visible even when the
+ * period is too long to draw a separate block for every frame. */
+static void menu_turbo_draw(const settings_t *settings, void *ctx,
+      unsigned dims, int x, int y,
+      unsigned unit, uint32_t color, menu_grid_rect_t rect)
+{
+   unsigned period = settings->uints.input_turbo_period;
+   unsigned held   = settings->uints.input_turbo_duty_cycle;
+   unsigned width  = 30 * unit;
+   int left        = x - (int)width / 2;
+   int bottom      = y + (int)(3 * unit);
+   if (period < 2 || period > 100)
+      return;
+   if (!held)
+      held = period / 2;
+   if (period <= 10)
+   {
+      unsigned i;
+      for (i = 0; i < period; i++)
+      {
+         unsigned start = i * width / period;
+         unsigned end   = (i + 1) * width / period;
+         unsigned h     = i < held ? 6 * unit : unit;
+         rect(ctx, dims, left + (int)start, bottom - (int)h,
+               end - start - unit, h, color);
+      }
+   }
+   else
+   {
+      unsigned fill = width;
+      if (held < period)
+         fill = MAX(1u, MIN(width - 1, (held * width + period / 2) / period));
+      rect(ctx, dims, left, y - (int)(3 * unit), fill, 6 * unit, color);
+      if (fill < width)
+         rect(ctx, dims, left + (int)fill, bottom - (int)unit,
+               width - fill, unit, color);
+   }
+}
+
 /* Each mask uses clockwise bits starting at Up. Priority modes show
  * one direction held before the other arrives. A simultaneous press
  * would instead give neutral for both (see input_socd_axis). */
-void menu_dpad_draw(const menu_entry_t *entry, void *ctx, unsigned dims, int x, int y,
+void menu_input_diagram_draw(const menu_entry_t *entry, void *ctx, unsigned dims, int x, int y,
       unsigned unit, uint32_t color, uint32_t idle, menu_grid_rect_t rect)
 {
    const settings_t *settings = config_get_ptr();
    unsigned first = 0, held, result;
    unsigned pad, i;
    int u = (int)unit;
+   if (entry->enum_idx == MENU_ENUM_LABEL_INPUT_TURBO_PERIOD
+         || entry->enum_idx == MENU_ENUM_LABEL_INPUT_TURBO_DUTY_CYCLE)
+   {
+      menu_turbo_draw(settings, ctx, dims, x, y, unit, color, rect);
+      return;
+   }
    if (entry->enum_idx == MENU_ENUM_LABEL_INPUT_ROTATION)
    {
       unsigned turns = settings->uints.input_rotation;
@@ -4727,13 +4772,13 @@ void menu_setting_meter_draw(gfx_display_t *disp, void *userdata,
    bool input_travel;
    if (width < 40 || alpha <= 0)
       return;
-   if (menu_setting_has_dpad(entry))
+   if (menu_setting_has_input_diagram(entry))
    {
       struct grid_gpu_ctx ctx;
       ctx.disp = disp;
       ctx.userdata = userdata;
       ctx.font = NULL;
-      menu_dpad_draw(entry, &ctx, dims, x + (int)width / 2, y,
+      menu_input_diagram_draw(entry, &ctx, dims, x + (int)width / 2, y,
             MAX(1u, width / (entry->enum_idx == MENU_ENUM_LABEL_INPUT_ROTATION ? 24 : 30)),
             (color >> 8) | (color << 24),
             (color >> 8) | ((uint32_t)(alpha * 85) << 24), grid_gpu_rect);

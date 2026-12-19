@@ -2813,7 +2813,7 @@ static const char *pix16_entry_value(const menu_entry_t *entry,
    return entry->value;
 }
 
-static void pix16_dpad_rect(void *ctx, unsigned dims, int x, int y,
+static void pix16_diagram_rect(void *ctx, unsigned dims, int x, int y,
       unsigned w, unsigned h, uint32_t color)
 {
    (void)dims;
@@ -2830,7 +2830,7 @@ static size_t pix16_setting_indicator(pix16_t *pix, int left, int right,
    int x = right - (int)cols * PIX16_GLYPH_W;
 
    if ((entry->flags & MENU_ENTRY_FLAG_CHECKED)
-         || x - left < (menu_setting_has_dpad(entry) ? 14 : 16) * PIX16_GLYPH_W)
+         || x - left < (menu_setting_has_input_diagram(entry) ? 14 : 16) * PIX16_GLYPH_W)
       return 0;
    if (entry->setting_type == ST_BOOL)
    {
@@ -2845,9 +2845,9 @@ static size_t pix16_setting_indicator(pix16_t *pix, int left, int right,
    }
    if (!selected && !menu_picker_channel(entry))
       return 0;
-   if (menu_setting_has_dpad(entry))
+   if (menu_setting_has_input_diagram(entry))
    {
-      menu_dpad_draw(entry, pix, 0, x - 20, y + 3, 1, color, color, pix16_dpad_rect);
+      menu_input_diagram_draw(entry, pix, 0, x - 20, y + 3, 1, color, color, pix16_diagram_rect);
       return 5;
    }
    if (menu_setting_is_response(entry))
@@ -2950,7 +2950,7 @@ static size_t pix16_draw_row_value(pix16_t *pix, const char *value,
       pix16_fill(pix, x, y + 3, 9, 4, color);
       return cols + 2;
    }
-   if (units > 24 && !menu_setting_has_dpad(&pix->entry))
+   if (units > 24 && !menu_setting_has_input_diagram(&pix->entry))
       return cols;
    if (menu_picker_channel(&pix->entry))
       cols = MAX(cols, 3);
