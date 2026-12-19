@@ -354,6 +354,8 @@ int32_t HIDGetDescriptor(uint32_t handle, uint8_t type, uint8_t index,
    {
       unsigned i;
       test_descriptor_calls++;
+      if (test_descriptor_calls == 2)
+         return -1;
       CHECK(!cb && len == 46 && ((uintptr_t)buf & 3) == 0);
       for (i = 2; i < len; i += 2)
          buf[i] = 'A' + (i - 2) / 2;
@@ -387,23 +389,44 @@ static void test_device_events(void)
    wiiu_hid_event_t *detach_event;
    memset(&dev, 0, sizeof(dev));
    dev.handle = 17;
-   mpsc_stack_init(&hid_events);
-   OSInitEvent(&hid_wake, FALSE, OS_EVENT_MODE_AUTO);
+   wiiu_hid_init_lists();
    test_allocations = 0;
    test_count_allocations = 1;
    wiiu_attach_callback(NULL, &dev, HID_DEVICE_ATTACH);
    event = (wiiu_attach_event *)mpsc_stack_drain(&hid_events);
-   CHECK(test_allocations == 1 && test_descriptor_calls == 1);
+   CHECK(test_allocations == 0 && test_descriptor_calls == 1);
    CHECK(event && !strcmp((const char *)event->device_name,
             "ABCDEFGHIJKLMNOPQRSTUV"));
-   free(event);
+   if (event)
+      wiiu_hid_release_event(&event->header);
    wiiu_attach_callback(NULL, &dev, HID_DEVICE_DETACH);
    detach_event = (wiiu_hid_event_t *)mpsc_stack_drain(&hid_events);
    CHECK(detach_event && detach_event->handle == dev.handle
          && detach_event->type == HID_DEVICE_DETACH);
-   CHECK(test_allocations == 2 && test_descriptor_calls == 1);
-   CHECK(test_bytes == sizeof(mpsc_stack_node_t) + 2 * sizeof(uint32_t));
-   free(detach_event);
+   CHECK(test_allocations == 0 && test_descriptor_calls == 1);
+   wiiu_hid_release_event(detach_event);
+
+   /* A second outstanding disconnect must keep its own handle. */
+   wiiu_attach_callback(NULL, &dev, HID_DEVICE_DETACH);
+   dev.handle++;
+   wiiu_attach_callback(NULL, &dev, HID_DEVICE_DETACH);
+   CHECK(test_allocations == 1 && test_bytes == sizeof(wiiu_hid_event_t));
+   detach_event = (wiiu_hid_event_t *)mpsc_stack_drain(&hid_events);
+   CHECK(detach_event && detach_event->handle == 18 && detach_event->node.next);
+   while (detach_event)
+   {
+      wiiu_hid_event_t *next_event = (wiiu_hid_event_t *)detach_event->node.next;
+      if (next_event)
+         CHECK(next_event->handle == 17);
+      wiiu_hid_release_event(detach_event);
+      detach_event = next_event;
+   }
+   /* A failed lookup must not inherit the previous device name. */
+   wiiu_attach_callback(NULL, &dev, HID_DEVICE_ATTACH);
+   event = (wiiu_attach_event *)mpsc_stack_drain(&hid_events);
+   CHECK(event && !event->device_name[0] && test_allocations == 1);
+   if (event)
+      wiiu_hid_release_event(&event->header);
    test_count_allocations = 0;
 }
 

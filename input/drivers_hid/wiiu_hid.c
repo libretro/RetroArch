@@ -32,6 +32,10 @@
  * ADAPTER_STATE_* - so no two threads ever write it from the same
  * state. */
 static mpsc_stack_t hid_events;
+/* One outstanding notification can use this slot. Overlapping callbacks
+ * allocate their own events instead of waiting for the consumer. */
+static wiiu_attach_event wiiu_hid_event_slot;
+static retro_atomic_int_t wiiu_hid_event_busy;
 static mpsc_stack_t hid_new;
 static mpsc_stack_t hid_retired;
 /* The polling thread's adapters, linked by next */
@@ -273,6 +277,7 @@ static void *wiiu_hid_alloc_zeroed(size_t alignment, size_t len)
 
 static void wiiu_hid_init_lists(void)
 {
+   retro_atomic_int_init(&wiiu_hid_event_busy, 0);
    mpsc_stack_init(&hid_events);
    mpsc_stack_init(&hid_new);
    mpsc_stack_init(&hid_retired);
@@ -374,6 +379,14 @@ static void wiiu_hid_detach(uint32_t handle)
    }
 }
 
+static void wiiu_hid_release_event(wiiu_hid_event_t *event)
+{
+   if (event == &wiiu_hid_event_slot.header)
+      retro_atomic_store_release_int(&wiiu_hid_event_busy, 0);
+   else
+      free(event);
+}
+
 /* Polling thread: the events since the last call, in the order they
  * came */
 static void wiiu_handle_attach_events(wiiu_hid_t *hid)
@@ -389,7 +402,7 @@ static void wiiu_handle_attach_events(wiiu_hid_t *hid)
          wiiu_hid_attach(hid, (wiiu_attach_event *)event);
       else
          wiiu_hid_detach(event->handle);
-      free(event);
+      wiiu_hid_release_event(event);
    }
 }
 
@@ -579,22 +592,28 @@ static int32_t wiiu_attach_callback(HIDClient *client,
    if (device->protocol > 0)
       return DEVICE_UNUSED;
 
+   if (!retro_atomic_exchange_int(&wiiu_hid_event_busy, 1))
+      event = &wiiu_hid_event_slot.header;
+   else
+   {
+      size_t bytes = attach == HID_DEVICE_ATTACH
+            ? sizeof(wiiu_attach_event) : sizeof(*event);
+      if (!(event = memalign(4, bytes)))
+         return DEVICE_UNUSED;
+   }
+
    if (attach == HID_DEVICE_ATTACH)
    {
-      wiiu_attach_event *info = wiiu_hid_alloc_zeroed(4, sizeof(*info));
-      if (!info)
-         return DEVICE_UNUSED;
+      wiiu_attach_event *info = (wiiu_attach_event *)event;
 
       info->vendor_id          = device->vid;
       info->product_id         = device->pid;
       info->interface_index    = device->interface_index;
       info->max_packet_size_rx = device->max_packet_size_rx;
       info->max_packet_size_tx = device->max_packet_size_tx;
+      memset(info->device_name, 0, sizeof(info->device_name));
       wiiu_hid_get_device_name(device, info);
-      event = &info->header;
    }
-   else if (!(event = wiiu_hid_alloc_zeroed(4, sizeof(*event))))
-      return DEVICE_UNUSED;
 
    event->type   = attach;
    event->handle = device->handle;
@@ -653,7 +672,7 @@ static void wiiu_hid_free(const void *data)
       while (node)
       {
          mpsc_stack_node_t *next = node->next;
-         free(node);
+         wiiu_hid_release_event((wiiu_hid_event_t *)node);
          node = next;
       }
    }
