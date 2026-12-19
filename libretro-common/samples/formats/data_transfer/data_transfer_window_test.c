@@ -73,7 +73,7 @@
 static unsigned io_seeks, io_reads, io_ats;
 static uint64_t io_bytes;
 static int64_t io_limit;
-static int io_force_seek, io_stop;
+static int io_force_seek, io_stop, io_pause_once;
 int64_t __real_filestream_seek(RFILE *stream, int64_t offset, int origin);
 int64_t __real_filestream_read(RFILE *stream, void *data, int64_t length);
 int64_t __real_filestream_read_at(RFILE *stream, void *data, int64_t length,
@@ -85,6 +85,11 @@ int64_t __wrap_filestream_seek(RFILE *stream, int64_t offset, int origin)
 }
 int64_t __wrap_filestream_read(RFILE *stream, void *data, int64_t length)
 {
+   if (io_pause_once && io_reads)
+   {
+      io_pause_once = 0;
+      return 0;
+   }
    if (io_stop && io_reads)
       return 0;
    if (io_limit && length > io_limit)
@@ -1175,6 +1180,17 @@ static void test_split_file_reads(const char *path, const uint8_t *ref)
          ok(cases[mode]);
       data_transfer_free(dt);
    }
+   /* Interrupt the eager fill after one piece. The retained cursor
+    * must still serve a complete window from offset zero. */
+   io_reads = 0;
+   io_pause_once = 1;
+   dt = data_transfer_open_window_ex(path, KEEP, KEEP);
+   if (!dt || io_pause_once || !data_transfer_window_base(dt, NULL)
+         || memcmp(data_transfer_window_base(dt, NULL), ref, KEEP))
+      fail("retry interrupted resident read");
+   else
+      ok("retry interrupted resident read");
+   data_transfer_free(dt);
    io_reads = 0;
    io_stop  = 1;
    dt = data_transfer_open_window(path, KEEP);

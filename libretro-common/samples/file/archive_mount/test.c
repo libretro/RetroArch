@@ -153,7 +153,9 @@ static void check_view(const char *path)
    void *lease = file_archive_acquire(path, &bytes, &size);
    data_transfer_t *prefix = data_transfer_open_prefix(path, 0);
    data_transfer_t *window = data_transfer_open_window(path, 0);
-   assert(lease && prefix && window && size);
+   data_transfer_t *eager = data_transfer_open_window_ex(path, 0, SIZE_MAX);
+   assert(lease && prefix && window && eager && size);
+   assert(data_transfer_window_base(eager, &n) == bytes && n == size);
    assert(data_transfer_complete(prefix));
    assert(data_transfer_ptr(prefix, &n) == bytes && n == size);
    assert(data_transfer_window_base(window, &n) == bytes && n == size);
@@ -168,6 +170,8 @@ static void check_view(const char *path)
    assert(data_transfer_window_peek(window, n - 1, &last, 1));
    assert(last == data_transfer_window_base(window, NULL)[n - 1]);
    data_transfer_free(window);
+   assert(data_transfer_window_base(eager, NULL)[n - 1] == last);
+   data_transfer_free(eager);
 }
 
 static void check_replace(void)

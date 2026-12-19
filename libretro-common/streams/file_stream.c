@@ -571,6 +571,24 @@ RFILE* filestream_open(const char *path, unsigned mode, unsigned hints)
    return output;
 }
 
+RFILE *filestream_open_read_or_consume(const char *path,
+      bool (*consume)(RFILE *file, void *ud), void *ud)
+{
+   RFILE file;
+   RFILE *owner;
+   if (!path || !consume || !filestream_init(&file, path,
+            RETRO_VFS_FILE_ACCESS_READ, RETRO_VFS_FILE_ACCESS_HINT_NONE))
+      return NULL;
+   if (!consume(&file, ud) && (owner = (RFILE*)malloc(sizeof(*owner))))
+   {
+      /* Move the entire cursor, including any pending lookahead. */
+      *owner = file;
+      return owner;
+   }
+   filestream_deinit(&file);
+   return NULL;
+}
+
 /* Only seek with empty lookahead here. A failed tell disables
  * lookahead until positioning succeeds again. */
 static INLINE int64_t filestream_seek_empty(RFILE *stream,

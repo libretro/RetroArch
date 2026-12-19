@@ -122,16 +122,11 @@ static RFILE *data_transfer_file_open(const char *path, size_t *len)
 /* Ask only for an existing view. Opening an ordinary loose file must
  * not force a mapping. The transfer keeps the stream (and therefore
  * the archive generation and decoded entry) alive until teardown. */
-static data_transfer_t *data_transfer_file_view(RFILE *f, size_t len,
-      bool window)
+static const uint8_t *data_transfer_file_view(RFILE *f, size_t len)
 {
    int64_t size;
    const uint8_t *data = filestream_get_mapped_ptr(f, &size);
-   if (!data || size != (int64_t)len)
-      return NULL;
-   return window
-      ? data_transfer_window_from_view(data, len, f, data_transfer_file_release)
-      : data_transfer_from_view(data, len, f, data_transfer_file_release);
+   return data && size == (int64_t)len ? data : NULL;
 }
 #endif
 
@@ -144,8 +139,13 @@ data_transfer_t *data_transfer_open_prefix(const char *path,
    if (!f)
       return NULL;
 #ifdef HAVE_ZIP_ASSETS
-   if (!commit_cap && (dt = data_transfer_file_view(f, len, false)))
-      return dt;
+   if (!commit_cap)
+   {
+      const uint8_t *view = data_transfer_file_view(f, len);
+      if (view && (dt = data_transfer_from_view(view, len, f,
+                  data_transfer_file_release)))
+         return dt;
+   }
 #endif
    if (!(dt = data_transfer_open_prefix_reader(len, commit_cap,
                data_transfer_file_read_at, f)))
@@ -162,28 +162,62 @@ data_transfer_t *data_transfer_open_window(const char *path, size_t keep)
    return data_transfer_open_window_ex(path, keep, 0);
 }
 
+struct data_transfer_first_read
+{
+   size_t limit;
+   size_t len;
+   data_transfer_t *dt;
+#ifdef HAVE_ZIP_ASSETS
+   const uint8_t *view;
+#endif
+};
+
+/* A resident read ends the file's lifetime here. Keep the same open
+ * handle for larger files, mapped views and positional retries. */
+static bool data_transfer_try_resident(RFILE *f, void *ud)
+{
+   struct data_transfer_first_read *first = (struct data_transfer_first_read*)ud;
+   int64_t len = filestream_get_size(f);
+   if (len <= 0 || (uint64_t)len > SIZE_MAX)
+      return true;
+   first->len = (size_t)len;
+#ifdef HAVE_ZIP_ASSETS
+   if ((first->view = data_transfer_file_view(f, first->len)))
+      return false;
+#endif
+   if (first->len > first->limit)
+      return false;
+   first->dt = data_transfer_read_window(first->len, data_transfer_file_read, f);
+   return first->dt != NULL;
+}
+
 data_transfer_t *data_transfer_open_window_ex(const char *path, size_t keep,
       size_t first_read)
 {
    data_transfer_t *dt;
-   size_t           len = 0;
-   RFILE           *f   = data_transfer_file_open(path, &len);
-   if (!f)
-      return NULL;
+   struct data_transfer_first_read first = {0};
+   RFILE *f;
+   if (first_read)
+   {
+      first.limit = first_read;
+      f = filestream_open_read_or_consume(path, data_transfer_try_resident, &first);
+      if (!f)
+         return first.dt;
+   }
+   else
+   {
+      if (!(f = data_transfer_file_open(path, &first.len)))
+         return NULL;
 #ifdef HAVE_ZIP_ASSETS
-   if ((dt = data_transfer_file_view(f, len, true)))
+      first.view = data_transfer_file_view(f, first.len);
+#endif
+   }
+#ifdef HAVE_ZIP_ASSETS
+   if (first.view && (dt = data_transfer_window_from_view(first.view,
+               first.len, f, data_transfer_file_release)))
       return dt;
 #endif
-   /* A single read would commit the whole reservation. Avoid the
-    * reserve/commit/release cycle and let the view own the bytes.
-    * An incomplete file falls back to the normal offset reader. */
-   if (len <= first_read
-         && (dt = data_transfer_read_window(len, data_transfer_file_read, f)))
-   {
-      filestream_close(f);
-      return dt;
-   }
-   if (!(dt = data_transfer_open_window_reader(len, keep,
+   if (!(dt = data_transfer_open_window_reader(first.len, keep,
                data_transfer_file_read_at, f)))
    {
       filestream_close(f);

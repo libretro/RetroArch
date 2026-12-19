@@ -120,6 +120,14 @@ int64_t filestream_truncate(RFILE *stream, int64_t length);
  */
 RFILE* filestream_open(const char *path, unsigned mode, unsigned hints);
 
+/* Offer a borrowed read-only stream to consume. The callback must not
+ * close or retain the wrapper. Returning true closes the stream and
+ * returns NULL, as does an open error. Returning false requests an
+ * owned stream at the current position. Close it with filestream_close.
+ * Use ud to distinguish successful consumption from an error. */
+RFILE *filestream_open_read_or_consume(const char *path,
+      bool (*consume)(RFILE *file, void *ud), void *ud);
+
 /**
  * Sets the current position of the file stream.
  * Use this to read specific sections of a file.
