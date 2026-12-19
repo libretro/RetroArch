@@ -333,6 +333,37 @@ static void test_stat_identity(void)
    CHECK(symlink("a.bin", DIR_NAME "/link") == 0);
    CHECK(retro_vfs_stat_identity_impl(DIR_NAME "/link", &b) == 1);
    CHECK(!memcmp(b.id, a.id, sizeof(a.id)) && b.dev == a.dev);
+#if defined(__linux__)
+   {
+      libretro_vfs_implementation_dir *dir;
+      unsigned seen = 0;
+      CHECK(symlink(".", DIR_NAME "/folder-link") == 0);
+      dir = retro_vfs_opendir_impl(DIR_NAME, true);
+      CHECK(dir != NULL);
+      if (dir && rename(DIR_NAME, DIR_NAME "-moved") == 0)
+      {
+         while (retro_vfs_readdir_impl(dir))
+         {
+            const char *name = retro_vfs_dirent_get_name_impl(dir);
+            if (!strcmp(name, "folder-link"))
+            {
+               CHECK(retro_vfs_dirent_is_dir_impl(dir));
+               seen |= 1;
+            }
+            else if (!strcmp(name, "link"))
+            {
+               CHECK(!retro_vfs_dirent_is_dir_impl(dir));
+               seen |= 2;
+            }
+         }
+         CHECK(rename(DIR_NAME "-moved", DIR_NAME) == 0);
+      }
+      if (dir)
+         retro_vfs_closedir_impl(dir);
+      CHECK(seen == 3);
+      unlink(DIR_NAME "/folder-link");
+   }
+#endif
    unlink(DIR_NAME "/link");
    /* A FIFO is there, and is neither */
    CHECK(mkfifo(DIR_NAME "/fifo2", 0600) == 0);

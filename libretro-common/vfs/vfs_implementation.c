@@ -7570,12 +7570,17 @@ const char *retro_vfs_dirent_get_name_impl(libretro_vfs_implementation_dir *rdir
 /* Split out of retro_vfs_dirent_is_dir_impl() so that the d_type test
  * there does not carry this one's frame. Filesystems that populate
  * d_type - ext4, APFS, NTFS - answer from the dirent alone and never
- * reach this. The joined path is on the heap: next to the stat it is
- * cheap, and it keeps the frame within the 2 KiB thread-stack budget. */
+ * reach this. Follow links relative to the open directory when possible,
+ * even if its original path has since been renamed. */
 static VFS_NOINLINE bool retro_vfs_dirent_is_dir_stat(
       libretro_vfs_implementation_dir *rdir)
 {
    struct stat buf;
+#ifdef VFS_HAVE_FSTATAT
+   const struct dirent *entry = (const struct dirent*)rdir->entry;
+   return entry && fstatat(dirfd(rdir->directory), entry->d_name, &buf, 0) == 0
+         && S_ISDIR(buf.st_mode);
+#else
    bool        is_dir;
    char       *path = (char*)malloc(PATH_MAX_LENGTH);
 
@@ -7586,6 +7591,7 @@ static VFS_NOINLINE bool retro_vfs_dirent_is_dir_stat(
    is_dir = stat(path, &buf) == 0 && S_ISDIR(buf.st_mode);
    free(path);
    return is_dir;
+#endif
 }
 #endif
 
