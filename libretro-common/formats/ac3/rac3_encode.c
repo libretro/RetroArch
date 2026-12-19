@@ -55,32 +55,25 @@ typedef struct
    size_t   bit;
 } rac3_bw_t;
 
+/* Fields are at most 16 bits, so an unaligned field touches at most
+ * three bytes. The packet starts cleared, including reserved groups. */
+static void rac3_store_bits(rac3_bw_t *w, size_t bit, unsigned v, unsigned n)
+{
+   size_t byte = bit >> 3;
+   unsigned end = (unsigned)(bit & 7) + n;
+   uint32_t value = (uint32_t)(v & ((1u << n) - 1)) << (24 - end);
+   /* The final 18 bits are reserved for flags and CRC2. Even the
+    * last valid field therefore has a three-byte window. */
+   if (byte + 2 >= w->cap) return;
+   w->p[byte]     |= (uint8_t)(value >> 16);
+   if (end > 8) w->p[byte + 1] |= (uint8_t)(value >> 8);
+   if (end > 16) w->p[byte + 2] |= (uint8_t)value;
+}
+
 static void bw_put(rac3_bw_t *w, unsigned v, unsigned n)
 {
-   /* n bits of v, MSB first, into the byte stream; past cap the bits
-    * are counted and not stored. Bytes are cleared as they are
-    * entered, so a buffer need not be zeroed first. */
-   /* Trial packs only need the bit count for the rate search. */
-   if (!w->p)
-   {
-      w->bit += n;
-      return;
-   }
-   while (n)
-   {
-      size_t   byte = w->bit >> 3;
-      unsigned off  = (unsigned)(w->bit & 7);
-      unsigned room = 8 - off;
-      unsigned take = n < room ? n : room;
-      unsigned bits = (v >> (n - take)) & ((1u << take) - 1u);
-      if (byte < w->cap)
-      {
-         if (off == 0) w->p[byte] = 0;
-         w->p[byte] |= (uint8_t)(bits << (room - take));
-      }
-      w->bit += take;
-      n      -= take;
-   }
+   if (w->p) rac3_store_bits(w, w->bit, v, n);
+   w->bit += n;
 }
 
 /* ---- the encoder --------------------------------------------------- */
@@ -115,11 +108,6 @@ struct rac3_encoder
       } alloc;
    } scratch;
    unsigned endmant[ENC_NCH_MAX];
-   /* the block's mantissas, queued then written (see write_mantissas) */
-   uint8_t  mq_bap[ENC_NCH_MAX * 256 + 7];
-   uint16_t mq_code[ENC_NCH_MAX * 256 + 7];
-   unsigned mq_n;
-   rac3_bw_t *w;
 };
 
 static const uint8_t enc_nfchans[8] = { 2, 1, 2, 3, 3, 4, 4, 5 };
@@ -497,18 +485,13 @@ static unsigned sym_code(float m, unsigned levels)
 {
    /* inverse of (2c + 1 - L) / L: c = (m L + L - 1) / 2, rounded */
    float c = (m * (float)levels + (float)levels - 1.0f) * 0.5f;
-   int q = (int)floor((double)c + 0.5);
-   if (q < 0) q = 0;
-   if (q >= (int)levels) q = (int)levels - 1;
-   return (unsigned)q;
+   double rounded = (double)c + 0.5;
+   /* Truncation equals floor after clamping to nonnegative codes. */
+   if (!(rounded > 0)) return 0;
+   if (rounded >= levels) return levels - 1;
+   return (unsigned)(int)rounded;
 }
 
-/* A block's mantissas are collected first, then written: a grouped
- * codeword (bap 1, 2 and 4, 7.3.5) sits in the stream where the
- * FIRST mantissa of its group is, so the later members must be
- * known before it can be written. The groups run across channels
- * within the block and the block's last, partial ones are padded
- * with zero codes. */
 static unsigned mantissa_code(unsigned bap, float m)
 {
    switch (bap)
@@ -522,58 +505,63 @@ static unsigned mantissa_code(unsigned bap, float m)
       {
          unsigned bits = rac3_bap_bits[bap];
          int lim = 1 << (bits - 1);
-         int q = (int)floor((double)m * (double)lim + 0.5);
-         if (q >= lim) q = lim - 1;
-         if (q < -lim) q = -lim;
+         double scaled = (double)m * (double)lim + 0.5;
+         int q;
+         if (scaled >= lim) q = lim - 1;
+         else if (!(scaled > -lim)) q = -lim;
+         else
+         {
+            q = (int)scaled;
+            if (q > scaled) q--;
+         }
          return (unsigned)q & ((1u << bits) - 1);
       }
    }
 }
 
-static void queue_mantissa(rac3_encoder_t *e, unsigned blk, unsigned ch, unsigned i)
+/* Grouped codes occupy the position of their first mantissa. Reserve
+ * zero bits there, then fill only that field when the group completes.
+ * Groups span channels and are zero-padded at the end of each block. */
+typedef struct rac3_group
 {
-   unsigned bap = e->allocation.bap[ch][i];
-   float m;
-   if (!bap) return;
-   /* frame_exponents bounds the shift to 0..24. Every power of two
-    * in that range is exactly representable in float. */
-   m = e->coef[blk][ch][i] * (float)(1u << e->exps[ch][i]);
-   e->mq_bap[e->mq_n]  = (uint8_t)bap;
-   e->mq_code[e->mq_n] = (uint16_t)mantissa_code(bap, m);
-   e->mq_n++;
-}
+   size_t bit;
+   unsigned code, left;
+} rac3_group_t;
 
-static void write_mantissas(rac3_encoder_t *e)
+static void rac3_write_channel(const rac3_encoder_t *e, rac3_bw_t *w,
+      rac3_group_t *groups, unsigned blk, unsigned ch, unsigned end)
 {
-   rac3_bw_t *w = e->w;
-   unsigned i, left1 = 0, left2 = 0, left4 = 0;
-   for (i = 0; i < e->mq_n; i++)
+   unsigned i;
+   for (i = 0; i < end; i++)
    {
-      unsigned bap = e->mq_bap[i];
-      switch (bap)
+      unsigned bap = e->allocation.bap[ch][i];
+      unsigned code;
+      float m;
+      if (!bap) continue;
+      /* frame_exponents bounds the shift to 0..24. */
+      m = e->coef[blk][ch][i] * (float)(1u << e->exps[ch][i]);
+      code = mantissa_code(bap, m);
+      if (bap == 1 || bap == 2 || bap == 4)
       {
-         case 1: case 2: case 4:
+         rac3_group_t *g = &groups[bap == 4 ? 2 : bap - 1];
+         unsigned bits = bap == 1 ? 5 : 7;
+         if (!g->left)
          {
-            unsigned *left = bap == 1 ? &left1 : bap == 2 ? &left2 : &left4;
-            if (*left) { (*left)--; break; }
-            {
-               unsigned n = bap == 4 ? 2 : 3, radix = bap == 1 ? 3 : bap == 2 ? 5 : 11;
-               unsigned bits = bap == 1 ? 5 : 7;
-               unsigned got = 0, v = 0, j;
-               for (j = i; j < e->mq_n && got < n; j++)
-                  if (e->mq_bap[j] == bap) { v = v * radix + e->mq_code[j]; got++; }
-               while (got < n) { v = v * radix; got++; }
-               bw_put(w, v, bits);
-               *left = n - 1;
-            }
-            break;
+            g->bit = w->bit;
+            g->code = code;
+            g->left = bap == 4 ? 1 : 2;
+            w->bit += bits;
          }
-         default:
-            bw_put(w, e->mq_code[i], bap == 3 ? 3 : bap == 5 ? 4 : rac3_bap_bits[bap]);
-            break;
+         else
+         {
+            g->code = g->code * (bap == 1 ? 3 : bap == 2 ? 5 : 11) + code;
+            if (!--g->left)
+               rac3_store_bits(w, g->bit, g->code, bits);
+         }
       }
+      else
+         bw_put(w, code, bap == 3 ? 3 : bap == 5 ? 4 : rac3_bap_bits[bap]);
    }
-   e->mq_n = 0;
 }
 
 /* D15 exponents: exps[0] absolute (4 bits), then groups of three
@@ -623,7 +611,6 @@ static unsigned rac3_block_mantissa_bits(rac3_encoder_t *e, unsigned snr)
 static size_t pack_frame(rac3_encoder_t *e, rac3_bw_t *w, unsigned csnroffst, unsigned fsnroffst, unsigned frmsizecod)
 {
    unsigned blk, ch, i;
-   e->w = w;
    w->bit = 0;
    /* syncinfo: crc1 filled in later */
    bw_put(w, 0x0B77, 16);
@@ -701,14 +688,24 @@ static size_t pack_frame(rac3_encoder_t *e, rac3_bw_t *w, unsigned csnroffst, un
       bw_put(w, 0, 1);            /* skiple */
       /* mantissas */
       if (!w->p) continue;
-      e->mq_n = 0;
-      for (ch = 0; ch < e->nfchans; ch++)
-         for (i = 0; i < e->endmant[ch]; i++)
-            queue_mantissa(e, blk, ch, i);
-      if (e->lfeon)
-         for (i = 0; i < 7; i++)
-            queue_mantissa(e, blk, ENC_NCH_MAX, i);
-      write_mantissas(e);
+      {
+         rac3_group_t groups[3] = {{0}};
+         for (ch = 0; ch < e->nfchans; ch++)
+            rac3_write_channel(e, w, groups, blk, ch, e->endmant[ch]);
+         if (e->lfeon)
+            rac3_write_channel(e, w, groups, blk, ENC_NCH_MAX, 7);
+         for (i = 0; i < 3; i++)
+         {
+            rac3_group_t *g = &groups[i];
+            if (!g->left) continue;
+            while (g->left)
+            {
+               g->code *= i == 0 ? 3 : i == 1 ? 5 : 11;
+               g->left--;
+            }
+            rac3_store_bits(w, g->bit, g->code, i == 0 ? 5 : 7);
+         }
+      }
    }
    /* auxdata: auxdatae = 0 is the last bit before errorcheck; the
     * caller pads the auxbits to put it and crc2 at the end */
@@ -812,12 +809,10 @@ static size_t rac3_pack_coefficients(rac3_encoder_t *e, uint8_t *out,
       unsigned cs = best_snr >> 4, fs = best_snr & 15;
       for (ch = 0; ch < e->nfchans; ch++) rac3_apply_snr(e, ch, e->endmant[ch], best_snr, false);
       if (e->lfeon) rac3_apply_snr(e, ENC_NCH_MAX, 7, best_snr, false);
+      memset(out, 0, frame_bytes);
       w.p = out; w.cap = frame_bytes;
       used = pack_frame(e, &w, cs, fs, frmsizecod);
-      /* bw_put clears each byte it enters, including the unused bits
-       * of the last byte. Clear the remaining padding and flags together. */
       if (used > frame_bits - 18) return 0;
-      memset(out + (used + 7) / 8, 0, frame_bytes - 2 - (used + 7) / 8);
    }
    /* crc1 over the first five eighths (7.10.1), crc2 over the rest */
    {
