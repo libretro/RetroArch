@@ -6516,9 +6516,9 @@ static void vfs_copy_handle_free(struct retro_vfs_copy_handle *h)
 }
 
 #if defined(VFS_HAVE_COPY_FILE_RANGE)
-/* A declined first copy_file_range used explicit offsets. Both native
- * descriptors are still at zero. Transfer ownership as a pair so a
- * failed allocation leaves both descriptors with the copy handle. */
+/* copy_file_range uses explicit offsets, leaving both native file
+ * positions at zero. Transfer ownership together before positioning
+ * the streams so cleanup always has exactly one owner per descriptor. */
 static int vfs_copy_adopt_files(struct retro_vfs_copy_handle *h)
 {
    libretro_vfs_implementation_file *in =
@@ -6574,19 +6574,23 @@ static int vfs_copy_open_portable(struct retro_vfs_copy_handle *h, bool resume)
       }
       else
 #endif
-         return vfs_copy_adopt_files(h);
+      if (vfs_copy_adopt_files(h) != 0)
+         return -1;
    }
 #endif
-   h->in = retro_vfs_file_open_impl(h->src, RETRO_VFS_FILE_ACCESS_READ,
-         RETRO_VFS_FILE_ACCESS_HINT_SEQUENTIAL_BULK);
    if (!h->in)
-      return -1;
-   h->out = retro_vfs_file_open_impl(h->dst,
-         resume ? (RETRO_VFS_FILE_ACCESS_READ_WRITE | RETRO_VFS_FILE_ACCESS_UPDATE_EXISTING)
-                : RETRO_VFS_FILE_ACCESS_WRITE,
-         RETRO_VFS_FILE_ACCESS_HINT_SEQUENTIAL_BULK);
-   if (!h->out)
-      return -1;
+   {
+      h->in = retro_vfs_file_open_impl(h->src, RETRO_VFS_FILE_ACCESS_READ,
+            RETRO_VFS_FILE_ACCESS_HINT_SEQUENTIAL_BULK);
+      if (!h->in)
+         return -1;
+      h->out = retro_vfs_file_open_impl(h->dst,
+            resume ? (RETRO_VFS_FILE_ACCESS_READ_WRITE | RETRO_VFS_FILE_ACCESS_UPDATE_EXISTING)
+                   : RETRO_VFS_FILE_ACCESS_WRITE,
+            RETRO_VFS_FILE_ACCESS_HINT_SEQUENTIAL_BULK);
+      if (!h->out)
+         return -1;
+   }
    if (resume && h->done > 0)
    {
       if (     retro_vfs_file_seek_impl(h->in,  h->done, RETRO_VFS_SEEK_POSITION_START) < 0
@@ -6818,10 +6822,7 @@ static int vfs_copy_step_linux(struct retro_vfs_copy_handle *h, int64_t budget)
    {
       /* Continue this copy on the portable path from where the
        * kernel left it. */
-      int out_fd = h->out_fd;
-      close(h->in_fd);
-      h->in_fd = h->out_fd = -1;
-      if (close(out_fd) != 0 || vfs_copy_open_portable(h, true) != 0)
+      if (vfs_copy_open_portable(h, true) != 0)
          return RETRO_VFS_COPY_FAILED;
       h->resumed = true;
       return RETRO_VFS_COPY_RUNNING;
