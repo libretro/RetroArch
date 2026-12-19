@@ -305,6 +305,51 @@ static void crc_steps(intfstream_t *s)
    CHECK(intfstream_tell(s) == 0);
 }
 
+/* A frontend with no mapping or view forces scratch reads. Alternate
+ * small and large budgets, including a short final transfer. */
+static size_t crc_pos;
+static int64_t RETRO_CALLCONV crc_read(struct retro_vfs_file_handle *f,
+      void *dst, uint64_t len)
+{
+   (void)f;
+   if (len > FILE_BYTES - crc_pos)
+      len = FILE_BYTES - crc_pos;
+   memcpy(dst, data + crc_pos, (size_t)len);
+   crc_pos += (size_t)len;
+   return (int64_t)len;
+}
+
+static void crc_budgets(void)
+{
+   static const size_t budgets[] = {1, 997, 998, 17, 150000, 65536, SIZE_MAX};
+   struct retro_vfs_interface iface = {0};
+   struct retro_vfs_interface_info info = {6, &iface};
+   intfstream_t *s;
+   iface.read = crc_read;
+   filestream_vfs_init(&info);
+   s = intfstream_open_file(path, RETRO_VFS_FILE_ACCESS_READ, 0);
+   CHECK(s != NULL);
+   if (s)
+   {
+      size_t i;
+      uint32_t sum = 0;
+      crc_pos = 0;
+      for (i = 0; i < sizeof(budgets) / sizeof(budgets[0]); i++)
+      {
+         size_t want = FILE_BYTES - crc_pos;
+         if (want > budgets[i])
+            want = budgets[i];
+         CHECK(intfstream_crc_step(s, &sum, budgets[i]) == (int64_t)want);
+         CHECK(sum == encoding_crc32(0, data, crc_pos));
+      }
+      CHECK(crc_pos == FILE_BYTES && !intfstream_crc_step(s, &sum, 1));
+      intfstream_close(s);
+      free(s);
+   }
+   info.iface = NULL;
+   filestream_vfs_init(&info);
+}
+
 /* Force positive short refills, then invalidate the previous bytes
  * before reporting a failed refill. */
 static unsigned short_calls;
@@ -414,6 +459,7 @@ int main(void)
    filestream_close(f);
 
    short_window();
+   crc_budgets();
 
    /* threads only where the file reads at offsets */
    f          = filestream_open(path, RETRO_VFS_FILE_ACCESS_READ,

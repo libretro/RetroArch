@@ -68,6 +68,7 @@ struct intfstream_internal
     * freed with the stream.  It used to malloc 256 KB per step. */
    uint8_t *crc_scratch;
    enum intfstream_type type;
+   uint32_t crc_capacity;
 };
 
 /* Refill starting at a known position before EOF. A short read
@@ -254,6 +255,7 @@ int intfstream_close(intfstream_internal_t *intf)
    {
       free(intf->crc_scratch);
       intf->crc_scratch = NULL;
+      intf->crc_capacity = 0;
    }
 
    switch (intf->type)
@@ -300,6 +302,7 @@ void *intfstream_init(intfstream_info_t *info)
 
    intf->type        = info->type;
    intf->crc_scratch = NULL;
+   intf->crc_capacity = 0;
 
    switch (intf->type)
    {
@@ -1005,6 +1008,31 @@ bool intfstream_is_compressed(intfstream_internal_t *intf)
    return false;
 }
 
+#define INTFSTREAM_CRC_MAX (256 * 1024)
+
+/* Only streams without a loan need scratch. Start at the requested
+ * quantum and grow geometrically. Old bytes have already been hashed,
+ * so there is no need to copy them. Keep the smaller buffer usable
+ * if a larger allocation fails. */
+#if defined(__GNUC__)
+__attribute__((noinline))
+#endif
+static size_t intfstream_crc_grow(intfstream_internal_t *intf, size_t want)
+{
+   size_t cap = intf->crc_capacity * 2;
+   uint8_t *scratch;
+   if (cap < want)
+      cap = want;
+   if (cap > INTFSTREAM_CRC_MAX)
+      cap = INTFSTREAM_CRC_MAX;
+   if (!(scratch = (uint8_t*)malloc(cap)))
+      return intf->crc_capacity;
+   free(intf->crc_scratch);
+   intf->crc_scratch = scratch;
+   intf->crc_capacity = (uint32_t)cap;
+   return want;
+}
+
 /**
  * intfstream_crc_step:
  *
@@ -1038,7 +1066,7 @@ int64_t intfstream_crc_step(intfstream_internal_t *intf,
     * multi-gigabyte disc image at 4 KB a call is a quarter of a
     * million reads per gigabyte, and the call overhead dominates
     * the checksum. */
-   size_t step_len = 256 * 1024;
+   size_t step_len = INTFSTREAM_CRC_MAX;
 
    if (!intf || !accumulator)
       return -1;
@@ -1069,14 +1097,17 @@ int64_t intfstream_crc_step(intfstream_internal_t *intf,
       }
    }
 
-   /* Everything else: read into a scratch buffer kept for the life
-    * of the stream.  Allocating 256 KB per step, as this did, was a
-    * malloc above glibc's mmap threshold - a fresh mmap() and 64
-    * zero-filled page faults, then a munmap() - for every quarter
-    * megabyte hashed. */
-   if (!intf->crc_scratch
-         && !(intf->crc_scratch = (uint8_t*)malloc(256 * 1024)))
-      return -1;
+   if (step_len > intf->crc_capacity)
+   {
+      if (!intf->crc_scratch)
+      {
+         if (!(intf->crc_scratch = (uint8_t*)malloc(step_len)))
+            return -1;
+         intf->crc_capacity = (uint32_t)step_len;
+      }
+      else
+         step_len = intfstream_crc_grow(intf, step_len);
+   }
 
    data_read = intfstream_read(intf, intf->crc_scratch, step_len);
 
