@@ -7729,11 +7729,15 @@ static int config_baseline_search(const uint32_t *keys, size_t stride,
  * those is a change. */
 static bool config_baseline_path_differs(const char *a, const char *b)
 {
-   size_t a_len = strlen(a);
-   size_t b_len = strlen(b);
-   if (     (!a_len || string_is_equal(a, "default"))
-         && (!b_len || string_is_equal(b, "default")))
-      return false;
+   size_t a_len, b_len;
+   /* Only an empty path can match a different first character. */
+   if (!*a || !*b)
+      return *a != *b && !string_is_equal(*a ? a : b, "default");
+   if (*a != *b)
+      return true;
+
+   a_len = strlen(a);
+   b_len = strlen(b);
    if (a_len > 1 && PATH_CHAR_IS_SLASH(a[a_len - 1]) && a[a_len - 2] != ':')
       a_len--;
    if (b_len > 1 && PATH_CHAR_IS_SLASH(b[b_len - 1]) && b[b_len - 2] != ':')
