@@ -138,6 +138,11 @@ int retro_vfs_file_remove_saf(const char *tree, const char *path);
  */
 int retro_vfs_file_rename_saf(const char *old_tree, const char *old_path, const char *new_tree, const char *new_path);
 
+/* When dst is supplied, set dst_flags only for a valid file source.
+ * A JNI failure on either query fails the whole operation. */
+int retro_vfs_copy_stat_saf(const char *tree, const char *path, int64_t *size,
+      const char *dst, int *dst_flags);
+
 int retro_vfs_stat_saf(const char *tree, const char *path, int64_t *size);
 
 int retro_vfs_mkdir_saf(const char *tree, const char *dir);

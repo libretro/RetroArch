@@ -6991,7 +6991,7 @@ struct retro_vfs_copy_handle *retro_vfs_copy_begin_impl(
    struct retro_vfs_copy_handle *h = NULL;
    size_t src_len, dst_len;
    int64_t src_size = 0;
-   int     sflags, dflags;
+   int     sflags, dflags = -1; /* Destination not queried yet. */
    bool    native   = true; /* both ends are plain paths */
    bool    kernel   = true; /* both ends have descriptors */
 
@@ -7005,13 +7005,26 @@ struct retro_vfs_copy_handle *retro_vfs_copy_begin_impl(
       return NULL;
 #endif
 
-   sflags = retro_vfs_stat_full(src, &src_size, NULL);
+#if defined(ANDROID) && defined(HAVE_SAF)
+   if (path_is_saf(src) && path_is_saf(dst))
+   {
+      struct retro_vfs_saf_path_buffer split;
+      if (!retro_vfs_path_buffer_saf(&split, src))
+         return NULL;
+      sflags = retro_vfs_copy_stat_saf(split.view.tree, split.view.path, &src_size,
+            vfs_saf_shared_suffix(src, split.view.path, dst), &dflags);
+      retro_vfs_path_buffer_free_saf(&split);
+   }
+   else
+#endif
+      sflags = retro_vfs_stat_full(src, &src_size, NULL);
    if (     !(sflags & RETRO_VFS_STAT_IS_VALID)
          ||  (sflags & RETRO_VFS_STAT_IS_DIRECTORY)
          ||  (sflags & RETRO_VFS_STAT_IS_CHARACTER_SPECIAL))
       return NULL;
 
-   dflags = retro_vfs_stat_full(dst, NULL, NULL);
+   if (dflags == -1)
+      dflags = retro_vfs_stat_full(dst, NULL, NULL);
    if (dflags & RETRO_VFS_STAT_IS_VALID)
    {
       if (dflags & RETRO_VFS_STAT_IS_DIRECTORY)

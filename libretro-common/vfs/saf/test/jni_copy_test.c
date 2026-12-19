@@ -162,8 +162,8 @@ int main(void)
    env_lookups = 0;
    check(copy(saf_src, saf_dst2) && same_as(data, BACKING "primary_Tree_empty_copy2.bin"),
          "copy between SAF documents");
-   /* Two stats, one parent check and one paired open. */
-   check(env_lookups == 4, "existing SAF parent is checked once");
+   /* Paired stats, one parent check and one paired open. */
+   check(env_lookups == 3, "existing SAF parent is checked once");
 
    {
       char *renamed = retro_vfs_path_join_saf(TREE, "renamed.bin");
@@ -185,13 +185,18 @@ int main(void)
       char *nested = retro_vfs_path_join_saf(TREE, "new/copy.bin");
       char *blocked = retro_vfs_path_join_saf(TREE, "src.bin/child.bin");
       env_lookups = 0;
-      check(nested && copy(saf_src, nested) && env_lookups == 5
+      check(nested && copy(saf_src, nested) && env_lookups == 4
             && same_as(data, BACKING "primary_Tree_new_copy.bin"),
             "new SAF parent is verified after creation");
       check(blocked && !copy(saf_src, blocked), "a file cannot serve as a SAF parent");
       free(blocked);
       free(nested);
    }
+
+   env_lookups = 0;
+   check(!copy(saf_src, saf_dst2) && env_lookups == 1
+         && same_as(data, BACKING "primary_Tree_empty_copy2.bin"),
+         "paired stats protect an existing destination before opening");
 
    free(saf_src);
    free(saf_dst);

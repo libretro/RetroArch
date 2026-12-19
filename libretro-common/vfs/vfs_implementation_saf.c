@@ -707,12 +707,21 @@ error:
    return -1;
 }
 
-int retro_vfs_stat_saf(const char *tree, const char *path, int64_t *size)
+static int vfs_saf_stat_flags(jlong packed)
+{
+   if (packed == (jlong)INT64_MIN)
+      return 0;
+   return RETRO_VFS_STAT_IS_VALID | ((packed & 1) ? RETRO_VFS_STAT_IS_DIRECTORY : 0);
+}
+
+int retro_vfs_copy_stat_saf(const char *tree, const char *path, int64_t *size,
+      const char *dst, int *dst_flags)
 {
    JNIEnv *env;
    jstring tree_object;
    jstring path_object;
    jlong packed;
+   int flags;
 
    if (vfs_saf_get_jni_env == NULL)
       return 0;
@@ -720,7 +729,7 @@ int retro_vfs_stat_saf(const char *tree, const char *path, int64_t *size)
    if (env == NULL)
       return 0;
 
-   if ((*env)->PushLocalFrame(env, 2) < 0)
+   if ((*env)->PushLocalFrame(env, dst ? 3 : 2) < 0)
    {
       (*env)->ExceptionDescribe(env);
       (*env)->ExceptionClear(env);
@@ -736,23 +745,42 @@ int retro_vfs_stat_saf(const char *tree, const char *path, int64_t *size)
       goto error;
 
    /* Size << 1 | is-directory, or INT64_MIN if it could not be queried */
-   packed = (*env)->CallStaticLongMethod(env, vfs_saf_vfs_implementation_saf_class, vfs_saf_stat_saf_method, vfs_saf_content_resolver_object, tree_object, path_object, size != NULL);
+   packed = (*env)->CallStaticLongMethod(env, vfs_saf_vfs_implementation_saf_class,
+         vfs_saf_stat_saf_method, vfs_saf_content_resolver_object,
+         tree_object, path_object, size != NULL);
    if ((*env)->ExceptionCheck(env))
       goto error;
 
-   (*env)->PopLocalFrame(env, NULL);
+   flags = vfs_saf_stat_flags(packed);
+   if (dst && flags == RETRO_VFS_STAT_IS_VALID)
+   {
+      jlong dst_packed;
+      path_object = (*env)->NewStringUTF(env, dst);
+      if (!path_object)
+         goto error;
+      dst_packed = (*env)->CallStaticLongMethod(env, vfs_saf_vfs_implementation_saf_class,
+            vfs_saf_stat_saf_method, vfs_saf_content_resolver_object,
+            tree_object, path_object, JNI_FALSE);
+      if ((*env)->ExceptionCheck(env))
+         goto error;
+      *dst_flags = vfs_saf_stat_flags(dst_packed);
+   }
 
-   if (packed == (jlong)INT64_MIN)
-      return 0;
-   if (size != NULL)
+   (*env)->PopLocalFrame(env, NULL);
+   if (flags && size)
       *size = (int64_t)((uint64_t)packed >> 1);
-   return (packed & 1) ? RETRO_VFS_STAT_IS_VALID | RETRO_VFS_STAT_IS_DIRECTORY : RETRO_VFS_STAT_IS_VALID;
+   return flags;
 
 error:
    (*env)->ExceptionDescribe(env);
    (*env)->ExceptionClear(env);
    (*env)->PopLocalFrame(env, NULL);
    return 0;
+}
+
+int retro_vfs_stat_saf(const char *tree, const char *path, int64_t *size)
+{
+   return retro_vfs_copy_stat_saf(tree, path, size, NULL, NULL);
 }
 
 int retro_vfs_mkdir_saf(const char *tree, const char *dir)

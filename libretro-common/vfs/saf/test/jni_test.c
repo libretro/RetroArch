@@ -102,6 +102,7 @@ static void test_tree_buffer(void)
 static void test_stat(void)
 {
    int64_t size = -1;
+   int     dst  = -1;
    int     r    = retro_vfs_stat_saf(TREE, "/big.bin", &size);
    check(r == RETRO_VFS_STAT_IS_VALID && size == 5000000000LL, "stat of a file gives its size");
    r = retro_vfs_stat_saf(TREE, "/roms", NULL);
@@ -109,6 +110,14 @@ static void test_stat(void)
    size = 7;
    r = retro_vfs_stat_saf(TREE, "/missing", &size);
    check(r == 0 && size == 7, "stat of a missing path is 0 and leaves the size alone");
+   r = retro_vfs_copy_stat_saf(TREE, "/missing", &size, "/roms", &dst);
+   check(!r && size == 7 && dst == -1, "missing copy source skips destination");
+   r = retro_vfs_copy_stat_saf(TREE, "/roms", &size, "/big.bin", &dst);
+   check((r & RETRO_VFS_STAT_IS_DIRECTORY) && dst == -1, "directory source skips destination");
+   r = retro_vfs_copy_stat_saf(TREE, "/big.bin", &size, "/roms", &dst);
+   check(r == RETRO_VFS_STAT_IS_VALID && size == 5000000000LL
+         && dst == (RETRO_VFS_STAT_IS_VALID | RETRO_VFS_STAT_IS_DIRECTORY),
+         "paired stats keep source size and destination type");
 }
 
 static void test_readdir(void)
