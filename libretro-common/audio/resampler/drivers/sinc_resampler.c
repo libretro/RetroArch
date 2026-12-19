@@ -23,6 +23,14 @@
 /* Bog-standard windowed SINC implementation. */
 
 /* Check build flags before the local GCC fast-math pragma. */
+/* The reversed scalar loop can use a different reduction tree when
+ * reassociated, fused or evaluated with excess precision. GCC enables
+ * fast-math locally below even for otherwise strict optimized builds. */
+#if (defined(__clang__) || !defined(__GNUC__) || !defined(__OPTIMIZE__)) \
+      && !defined(__FAST_MATH__) && !defined(__FP_FAST_FMAF) && !defined(__FMA__) && !defined(__FMA4__) \
+      && (!defined(__FLT_EVAL_METHOD__) || __FLT_EVAL_METHOD__ == 0)
+#define SINC_MONO_SCALAR
+#endif
 #if defined(__SSE__) && !defined(__FAST_MATH__) && !defined(__FMA__) && !defined(__FMA4__)
 #define SINC_MONO_SSE
 #elif !defined(__FAST_MATH__) && (defined(__arm__) || defined(__aarch64__))
@@ -50,6 +58,7 @@
 #include <memalign.h>
 
 #include <audio/audio_resampler.h>
+#include <audio/float_to_s16_sat.h>
 #include "sinc_resampler_internal.h"
 
 #include <audio/sinc_resampler.h>
@@ -1254,6 +1263,85 @@ static void resampler_sinc_process_c(void *re_, struct resampler_data *data)
    data->output_frames = out_frames;
 }
 
+#ifdef SINC_MONO_SCALAR
+/* Keep this with the scalar stereo kernels so both use the same local
+ * compiler options. Rows and input are chronological. Walk both back
+ * in four-tap groups to reproduce the newest-first stereo sum. */
+static size_t sinc_mono_scalar(rarch_sinc_resampler_t *re,
+      const float **input, size_t *frames, double ratio,
+      int16_t *dst, size_t capacity, bool kaiser)
+{
+   const float *in = *input;
+   unsigned phases = 1u << (re->phase_bits + re->subphase_bits);
+   unsigned taps = re->taps;
+   unsigned stride = kaiser ? taps * 2 : taps;
+   uint32_t time = re->time, step;
+   size_t n = *frames, out = 0;
+   size_t used = 0;
+   float *history = re->buffer_l;
+
+   if (!sinc_resampler_ratio_valid(ratio, re->phase_bits, re->subphase_bits))
+   {
+      *input = NULL;
+      *frames = 0;
+      return 0;
+   }
+   step = phases / ratio;
+   memcpy(history + taps, in, (n < taps ? n : taps) * sizeof(float));
+   while (n || time < phases)
+   {
+      while (n && time >= phases)
+      {
+         used++;
+         n--;
+         time -= phases;
+      }
+      while (time < phases)
+      {
+         if (dst)
+         {
+            const float *w = used < taps ? history + used : in + (used - taps);
+            const float *row = re->phase_table + (time >> re->subphase_bits) * stride;
+            const float *dt = row + taps;
+            float fraction = (time & re->subphase_mask) * re->subphase_mod;
+            float sum = 0.0f;
+            int i;
+            int aligned = (int)taps & ~3;
+            if (out == capacity)
+               goto done;
+            if (kaiser)
+            {
+               for (i = aligned - 4; i >= 0; i -= 4)
+               {
+                  float c0 = row[i]     + dt[i]     * fraction;
+                  float c1 = row[i + 1] + dt[i + 1] * fraction;
+                  float c2 = row[i + 2] + dt[i + 2] * fraction;
+                  float c3 = row[i + 3] + dt[i + 3] * fraction;
+                  sum += w[i + 3] * c3 + w[i + 2] * c2
+                       + w[i + 1] * c1 + w[i]     * c0;
+               }
+            }
+            else
+               for (i = aligned - 4; i >= 0; i -= 4)
+                  sum += w[i + 3] * row[i + 3] + w[i + 2] * row[i + 2]
+                       + w[i + 1] * row[i + 1] + w[i]     * row[i];
+            dst[out++] = (int16_t)audio_float_to_s16_sat(sum);
+         }
+         time += step;
+      }
+   }
+done:
+   if (used >= taps)
+      memcpy(history, in + (used - taps), taps * sizeof(float));
+   else if (used)
+      memmove(history, history + used, taps * sizeof(float));
+   re->time = time;
+   *input = time < phases ? in + used : NULL;
+   *frames = n;
+   return out;
+}
+#endif
+
 static void resampler_sinc_free(void *data)
 {
    rarch_sinc_resampler_t *resamp = (rarch_sinc_resampler_t*)data;
@@ -1836,6 +1924,11 @@ static bool sinc_il_layout(float *table, unsigned rows, unsigned taps,
 
 static bool sinc_can_capture_mono(const rarch_sinc_resampler_t *re)
 {
+#ifdef SINC_MONO_SCALAR
+   if (re->process == resampler_sinc_process_c_kaiser
+         || re->process == resampler_sinc_process_c)
+      return true;
+#endif
 #ifdef SINC_MONO_SSE
 #ifdef SINC_HAVE_AVX
    if (re->process == resampler_sinc_process_avx_il_kaiser
@@ -2476,8 +2569,16 @@ static size_t sinc_mono_run_avx(rarch_sinc_resampler_t *re, const float **input,
 size_t sinc_resampler_float_mono_s16(void *state, const float **input,
       size_t *frames, double ratio, int16_t *dst, size_t capacity)
 {
-#ifdef SINC_MONO_SSE
+#if defined(SINC_MONO_SCALAR) || defined(SINC_MONO_SSE)
    rarch_sinc_resampler_t *re = (rarch_sinc_resampler_t*)state;
+#endif
+#ifdef SINC_MONO_SCALAR
+   if (re->process == resampler_sinc_process_c_kaiser)
+      return sinc_mono_scalar(re, input, frames, ratio, dst, capacity, true);
+   if (re->process == resampler_sinc_process_c)
+      return sinc_mono_scalar(re, input, frames, ratio, dst, capacity, false);
+#endif
+#ifdef SINC_MONO_SSE
 #ifdef SINC_HAVE_AVX512
    if (re->process == resampler_sinc_process_avx512_il_kaiser
          || re->process == resampler_sinc_process_avx512_kaiser)

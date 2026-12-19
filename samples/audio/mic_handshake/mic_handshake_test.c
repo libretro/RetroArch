@@ -1111,6 +1111,14 @@ static void sinc_mono_case(void)
       bad += sinc_float_compare(48000.0 / 44100, quality, mask);
       bad += sinc_float_compare(3.75, quality, mask);
    }
+   /* A zero feature mask selects the C kernels even on SIMD hosts. */
+   for (q = RESAMPLER_QUALITY_LOWEST; q <= RESAMPLER_QUALITY_HIGHEST; q++)
+   {
+      enum resampler_quality quality = (enum resampler_quality)q;
+      bad += sinc_float_compare(0.5, quality, 0);
+      bad += sinc_float_compare(48000.0 / 44100, quality, 0);
+      bad += sinc_float_compare(3.75, quality, 0);
+   }
    /* Exercise each available tier, including the eight-tap tails of
     * the 72- and 296-tap filters and planar history across short reads. */
    for (q = 0; q < sizeof(features) / sizeof(features[0]); q++)
