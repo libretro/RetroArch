@@ -39,6 +39,68 @@ static void pix16_test_edge_step(struct menu_state *menu_st, int x, int directio
    render(menu_st);
 }
 
+static void pix16_test_keyboard_guide(pix16_t *pix, struct menu_state *menu)
+{
+   static const unsigned ids[] = {
+      RETRO_DEVICE_ID_JOYPAD_L, RETRO_DEVICE_ID_JOYPAD_R,
+      RETRO_DEVICE_ID_JOYPAD_START, RETRO_DEVICE_ID_JOYPAD_SELECT
+   };
+   unsigned keys[ARRAY_SIZE(ids)];
+   unsigned pad = menu->legend_pad;
+   unsigned profile = menu->legend_profile;
+   unsigned port = menu->legend_port;
+   bool keyboard = menu->legend_keyboard;
+   bool unified = config_get_ptr()->bools.menu_unified_controls;
+   pix16_guide_item_t item;
+   pix16_button_t right;
+   unsigned i;
+   menu->legend_keyboard = false;
+   menu->legend_port = menu->legend_pad = 0;
+   menu->legend_profile = 1;
+   pix16_load_settings(pix);
+   pix->flags &= ~PIX16_FLAG_FORCE_REDRAW;
+   menu->legend_pad = MAX_USERS;
+   pix16_load_settings(pix);
+   CHECK("last pad unplug refreshes the idle keyboard guide",
+         pix->keys && (pix->flags & PIX16_FLAG_FORCE_REDRAW));
+   pix->flags &= ~PIX16_FLAG_FORCE_REDRAW;
+   pix16_load_settings(pix);
+   CHECK("unchanged keyboard guide stays idle",
+         !(pix->flags & PIX16_FLAG_FORCE_REDRAW));
+
+   config_get_ptr()->bools.menu_unified_controls = true;
+   for (i = 0; i < ARRAY_SIZE(ids); i++)
+   {
+      struct retro_keybind *bind = input_config_bind_edit(0, ids[i]);
+      keys[i] = RETRO_KEYBIND_KEY(bind);
+      RETRO_KEYBIND_SET_KEY(bind, RETROK_UNKNOWN);
+   }
+   item.label = "Page";
+   item.key = 'L';
+   pix16_guide_item_width(pix, &item, &right);
+   CHECK("unbound page keys do not advertise shoulders",
+         string_is_equal(item.button.text, "-") && string_is_equal(right.text, "-"));
+   item.key = 'S';
+   pix16_guide_item_width(pix, &item, &right);
+   CHECK("unbound keys do not advertise Start or Select",
+         string_is_equal(item.button.text, "-") && string_is_equal(pix16_select_name(pix), "-"));
+   for (i = 0; i < ARRAY_SIZE(ids); i++)
+   {
+      struct retro_keybind *bind = input_config_bind_edit(0, ids[i]);
+      RETRO_KEYBIND_SET_KEY(bind, keys[i]);
+   }
+   config_get_ptr()->bools.menu_unified_controls = unified;
+   menu->legend_pad = 0;
+   pix16_load_settings(pix);
+   CHECK("reconnecting the pad refreshes the idle controller guide",
+         !pix->keys && (pix->flags & PIX16_FLAG_FORCE_REDRAW));
+   menu->legend_keyboard = keyboard;
+   menu->legend_port = port;
+   menu->legend_pad = pad;
+   menu->legend_profile = profile;
+   pix16_load_settings(pix);
+}
+
 static void pix16_pointer_test(struct menu_state *menu_st, const char *fixture)
 {
    pix16_t *pix = (pix16_t*)menu_st->userdata;
@@ -62,6 +124,7 @@ static void pix16_pointer_test(struct menu_state *menu_st, const char *fixture)
    pix->screen_prompt = false;
    pix->flags &= ~PIX16_FLAG_BOOT_PENDING;
    for (i = 0; i < 300; i++) render(menu_st);
+   pix16_test_keyboard_guide(pix, menu_st);
    menu_dialog_confirm_set(menu_st, MSG_PRESS_AGAIN_TO_QUIT, CMD_EVENT_QUIT);
    {
       const char *msg = "Press again to quit the application";

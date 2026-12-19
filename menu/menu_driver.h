@@ -1518,6 +1518,12 @@ void menu_dialog_confirm_set(struct menu_state *menu_st,
       unsigned msg, unsigned cmd);
 void menu_dialog_confirm_clear(struct menu_state *menu_st);
 
+static INLINE bool menu_button_uses_keyboard(const struct menu_state *menu)
+{
+   return menu->legend_keyboard || menu->legend_pad >= MAX_USERS
+         || !menu->legend_profile;
+}
+
 /* Labels are borrowed until the next input configuration change. */
 const char *menu_button_label(enum menu_action action);
 /* When a standard family icon matches the label, also return its

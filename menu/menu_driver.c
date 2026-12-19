@@ -15671,7 +15671,7 @@ static const char *menu_button_resolve(enum menu_action action,
       *icon = RARCH_FIRST_CUSTOM_BIND;
    if (id >= RARCH_FIRST_CUSTOM_BIND)
       return NULL;
-   if (menu->legend_keyboard || pad >= MAX_USERS || !menu->legend_profile)
+   if (menu_button_uses_keyboard(menu))
    {
       if (settings->bools.menu_unified_controls)
       {

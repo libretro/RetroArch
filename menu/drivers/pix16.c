@@ -583,6 +583,8 @@ typedef struct
    uint32_t scr_key;
    unsigned flags;
    unsigned buttons;          /* MENU_BUTTONS_* */
+   unsigned guide_pad;
+   unsigned guide_generation;
    unsigned game_menu_sel;    /* 0 = RUN, 1 = LOAD SAVE */
    unsigned theme;            /* PIX16_THEME_* */
    unsigned launch_state;     /* PIX16_LAUNCH_* */
@@ -680,7 +682,7 @@ typedef struct
    bool boot_active;
    bool boot_counted;
    bool cnt_done;
-   bool keys;                 /* no pad connected: show keyboard keys */
+   bool keys;                 /* keyboard active or no controller */
 #ifdef HAVE_LANGEXTRA
    bitmapfont_lut_t *sheet[7];  /* PIX16_SHEET_*, loaded on first use */
    uint8_t sheet_tried;
@@ -2069,14 +2071,24 @@ typedef struct
    enum pix16_face face;
 } pix16_button_t;
 
+/* Keep the pill (also a pointer target) when the action has no key. */
+static const char *pix16_button_label(const pix16_t *pix,
+      enum menu_action action, unsigned *face)
+{
+   const char *name = menu_button_style_label(action, pix->buttons, face);
+   if (string_is_empty(name))
+      return pix->keys ? "-" : "?";
+   return name;
+}
+
 static const char *pix16_select_name(const pix16_t *pix)
 {
    const char *name;
    bool narrow = pix16_fb_w < PIX16_WIDE_W;
    if (pix->keys && !config_get_ptr()->bools.menu_unified_controls)
       return narrow ? "RSFT" : "RSHIFT";
-   name = menu_button_style_label(MENU_ACTION_INFO, pix->buttons, NULL);
-   if (!name || (narrow && string_is_equal_noncase(name, "SELECT")))
+   name = pix16_button_label(pix, MENU_ACTION_INFO, NULL);
+   if (narrow && string_is_equal_noncase(name, "SELECT"))
       return "SEL";
    return name;
 }
@@ -2112,9 +2124,9 @@ static const char *pix16_face_text(const pix16_t *pix, bool ok,
    const char *label;
    if (pix->keys && !config_get_ptr()->bools.menu_unified_controls)
       return pix16_okback_key(ok);
-   label = menu_button_style_label(action, pix->buttons, &pos);
+   label = pix16_button_label(pix, action, &pos);
    if (pos != RETRO_DEVICE_ID_JOYPAD_A && pos != RETRO_DEVICE_ID_JOYPAD_B)
-      return string_is_empty(label) ? "?" : label;
+      return label;
    *face = pos == RETRO_DEVICE_ID_JOYPAD_B
          ? PIX16_FACE_BOTTOM : PIX16_FACE_RIGHT;
    return NULL;
@@ -2502,6 +2514,7 @@ static void pix16_load_settings(pix16_t *pix)
 {
    settings_t *settings = config_get_ptr();
    struct menu_state *menu = menu_state_get_ptr();
+   bool keys = menu_button_uses_keyboard(menu);
    pix->wide_cfg = settings && settings->bools.menu_pix16_widescreen;
    pix->reduced_motion = settings && settings->bools.menu_pix16_reduced_motion;
    pix->start_enabled = settings && settings->bools.menu_pix16_start_screen;
@@ -2526,8 +2539,17 @@ static void pix16_load_settings(pix16_t *pix)
       pix->background = settings ? settings->uints.menu_pix16_background
             : PIX16_BACKGROUND_DIAMONDS;
    }
-   pix->keys = menu->legend_keyboard || menu->legend_pad >= MAX_USERS
-         || !menu->legend_profile;
+   /* A controller can disappear or be replaced while the framebuffer
+    * is idle. Reuse the source already selected by the input poll. */
+   if (pix->keys != keys
+         || pix->guide_pad != menu->legend_pad
+         || pix->guide_generation != menu->legend_generation)
+   {
+      pix->keys = keys;
+      pix->guide_pad = menu->legend_pad;
+      pix->guide_generation = menu->legend_generation;
+      pix->flags |= PIX16_FLAG_FORCE_REDRAW;
+   }
 }
 
 static void pix16_checkerboard(pix16_t *pix)
@@ -7608,23 +7630,15 @@ static int pix16_guide_item_width(pix16_t *pix, pix16_guide_item_t *it,
    if (it->key == 'L')
    {
       it->button.text = keys ? (narrow ? "PGU" : "PGUP")
-            : menu_button_style_label(MENU_ACTION_SCROLL_UP, pix->buttons, NULL);
+            : pix16_button_label(pix, MENU_ACTION_SCROLL_UP, NULL);
       right->text = keys ? (narrow ? "PGD" : "PGDN")
-            : menu_button_style_label(MENU_ACTION_SCROLL_DOWN, pix->buttons, NULL);
-      if (!it->button.text)
-         it->button.text = "L";
-      if (!right->text)
-         right->text = "R";
+            : pix16_button_label(pix, MENU_ACTION_SCROLL_DOWN, NULL);
       right->width = pix16_text_w(right->text) + pad;
       w += right->width + PIX16_PAIR_GAP(pix);
    }
    else
-   {
       it->button.text = keys ? (narrow ? "SPC" : "SPACE")
-            : menu_button_style_label(MENU_ACTION_START, pix->buttons, NULL);
-      if (!it->button.text)
-         it->button.text = "START";
-   }
+            : pix16_button_label(pix, MENU_ACTION_START, NULL);
    it->button.width = pix16_text_w(it->button.text) + pad;
    return w + it->button.width + PIX16_PILL_GAP(pix);
 }

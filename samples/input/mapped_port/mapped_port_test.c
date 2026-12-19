@@ -5275,6 +5275,17 @@ static void test_menu_legend_sources(void)
    input_driver_poll();
    t_collect(&bits);
    CHECK(t_menu_st.legend_pad == 0, "the guide kept a disconnected pad");
+   t_buttons[0] = 0;
+   t_disconnect(0);
+   input_driver_poll();
+   t_collect(&bits);
+   CHECK(t_menu_st.legend_pad == MAX_USERS && !t_menu_st.legend_port,
+         "unplugging the last pad did not restore keyboard port zero");
+   t_pad(1, t_auto, "DualSense");
+   input_driver_poll();
+   t_collect(&bits);
+   CHECK(t_menu_st.legend_pad == 1 && t_menu_st.legend_port == 1,
+         "the only reconnected pad did not reclaim the guide");
    settings.bools.menu_unified_controls = false;
    st->current_driver = NULL;
    t_reset();
