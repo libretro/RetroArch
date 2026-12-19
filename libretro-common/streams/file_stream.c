@@ -1879,22 +1879,26 @@ static int filestream_copy_loop(const char *src, const char *dst)
    struct retro_vfs_file_handle *fp_src = NULL;
    struct retro_vfs_file_handle *fp_dst = NULL;
    const uint8_t *span = NULL;
+   const char *slash;
 
-   /* Reuse the bulk buffer for long paths. Most destinations fit
-    * on the stack, so a fully lent copy needs no scratch allocation. */
-   if (strlcpy(scratch, dst, sizeof(stack_buf)) >= sizeof(stack_buf))
+   /* Only the parent needs a writable copy. A bare filename already
+    * targets the current directory, even when it is a single byte. */
+   if (strlen(dst) >= PATH_MAX_LENGTH)
+      return -1;
+   if ((slash = find_last_slash(dst)) != NULL)
    {
-      if (buf_len < PATH_MAX_LENGTH)
-         buf_len = PATH_MAX_LENGTH;
-      if (!(buf = (char*)malloc(buf_len)))
-         return -1;
-      scratch = buf;
-      if (strlcpy(scratch, dst, PATH_MAX_LENGTH) >= PATH_MAX_LENGTH)
-         goto end;
+      size_t dir_len = (size_t)(slash - dst) + 1;
+      if (dir_len >= sizeof(stack_buf))
+      {
+         if (!(buf = (char*)malloc(dir_len + 1)))
+            return -1;
+         scratch = buf;
+      }
+      memcpy(scratch, dst, dir_len);
+      scratch[dir_len] = '\0';
+      if (!path_is_directory(scratch))
+         path_mkdir(scratch);
    }
-   path_basedir(scratch);
-   if (!path_is_directory(scratch))
-      path_mkdir(scratch);
 
    fp_src = filestream_backend_open(src, RETRO_VFS_FILE_ACCESS_READ,
          RETRO_VFS_FILE_ACCESS_HINT_SEQUENTIAL_BULK);
@@ -1917,10 +1921,15 @@ static int filestream_copy_loop(const char *src, const char *dst)
    {
       /* Bulk reads normally bypass read-ahead. Stop probing once
        * lending ends and continue at the first unread byte. */
-      if (!buf && !(buf = (char*)malloc(buf_len)))
-         buf_len = sizeof(stack_buf);
+      char *bulk = buf ? (char*)realloc(buf, buf_len) : (char*)malloc(buf_len);
+      if (bulk)
+         scratch = buf = bulk;
       else
-         scratch = buf;
+      {
+         /* A failed realloc leaves the long parent buffer intact. */
+         scratch = stack_buf;
+         buf_len = sizeof(stack_buf);
+      }
       while ((n = filestream_backend_read(fp_src, scratch, buf_len)) > 0)
          if (n > (int64_t)buf_len
                || !filestream_write_all(fp_dst, (const uint8_t*)scratch, n, NULL))

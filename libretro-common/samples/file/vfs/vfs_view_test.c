@@ -38,7 +38,9 @@
 #include <string.h>
 
 #include <boolean.h>
+#include <file/file_path.h>
 #include <lrc_hash.h>
+#include <retro_miscellaneous.h>
 #include <streams/file_stream.h>
 #include <vfs/vfs_implementation.h>
 
@@ -545,6 +547,61 @@ static void test_compare_cleanup(void)
    install_shim_vfs(false);
 }
 
+static unsigned parent_probes;
+static unsigned target_probes;
+static size_t parent_len;
+static const char *copy_target;
+
+static int RETRO_CALLCONV copy_stat(const char *path, int32_t *size)
+{
+   (void)size;
+   if (!strcmp(path, "missing"))
+      return RETRO_VFS_STAT_IS_VALID;
+   if (!strcmp(path, copy_target))
+   {
+      target_probes++;
+      return 0;
+   }
+   parent_probes++;
+   CHECK(strlen(path) == parent_len && !strncmp(path, copy_target, parent_len),
+         "copy probes only the destination parent including the separator");
+   return RETRO_VFS_STAT_IS_VALID | RETRO_VFS_STAT_IS_DIRECTORY;
+}
+
+static void test_copy_parent(void)
+{
+   static const size_t lengths[] = { 0, 1, 511, 512, 513 };
+   char path[516];
+   unsigned i;
+   struct retro_vfs_interface_info info;
+   install_shim_vfs(true);
+   shim_iface.stat = copy_stat;
+   info.required_interface_version = PATH_REQUIRED_VFS_VERSION;
+   info.iface = &shim_iface;
+   path_vfs_init(&info);
+   /* Reject the source open after path setup so no target is created. */
+   shim_iface.open = cmp_open;
+   filestream_vfs_init(&info);
+   for (i = 0; i < sizeof(lengths) / sizeof(lengths[0]); i++)
+   {
+      parent_len = lengths[i];
+      if (parent_len + 1 >= PATH_MAX_LENGTH)
+         continue;
+      memset(path, 'd', parent_len);
+      if (parent_len)
+         path[parent_len - 1] = '/';
+      strcpy(path + parent_len, "x");
+      copy_target = path;
+      parent_probes = target_probes = 0;
+      CHECK(filestream_copy("missing", path) == -1, "copy source refused");
+      CHECK(target_probes == 1, "filename is never probed as its own parent");
+      CHECK(parent_probes == (parent_len ? 1u : 0u), "copy parent probe count");
+   }
+   info.iface = NULL;
+   path_vfs_init(&info);
+   install_shim_vfs(false);
+}
+
 static void test_short_io(void)
 {
    const char *copy = "vfs_view_copy.bin";
@@ -706,6 +763,7 @@ int main(void)
    test_frontend_mapping();
    test_frontend_v7_mapping();
    test_compare_cleanup();
+   test_copy_parent();
    test_short_io();
    test_sha1();
 
