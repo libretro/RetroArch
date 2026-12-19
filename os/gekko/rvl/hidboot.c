@@ -55,11 +55,22 @@ static struct
 static void shutdown_hook(void);
 static struct gk_exit_hook exit_hook = { shutdown_hook, NULL };
 
-static void push(const gk_kbd_event_t *ev)
+/* Borrow the reader's report only until the queue owns its copy. */
+static void push(uint32_t id, uint8_t type, const uint8_t *report)
 {
    gk_mutex_lock(&kb.lock);
    if (kb.head - kb.tail < QUEUE)
-      kb.ev[kb.head++ & (QUEUE - 1)] = *ev;
+   {
+      gk_kbd_event_t *ev = &kb.ev[kb.head & (QUEUE - 1)];
+      ev->id        = id;
+      ev->type      = type;
+      ev->modifiers = report ? report[0] : 0;
+      if (report)
+         memcpy(ev->keys, report + 2, sizeof(ev->keys));
+      else
+         memset(ev->keys, 0, sizeof(ev->keys));
+      kb.head++;
+   }
    gk_mutex_unlock(&kb.lock);
 }
 
@@ -92,32 +103,25 @@ static void *mouse_reader(struct boot_dev *d)
 static void *reader(void *arg)
 {
    struct boot_dev *d = (struct boot_dev*)arg;
-   gk_kbd_event_t ev;
-   uint8_t report[8], last[8];
+   uint8_t reports[2][8];
+   unsigned slot = 0;
    if (d->protocol == PROTOCOL_MOUSE)
       return mouse_reader(d);
-   memset(&ev, 0, sizeof(ev));
-   memset(last, 0, sizeof(last));
-   ev.id = d->id;
+   memset(reports[1], 0, sizeof(reports[1]));
    while (!kb.shut)
    {
-      int n = gk_usb_intr(d->id, d->ep, report, sizeof(report));
+      uint8_t *report = reports[slot];
+      int n = gk_usb_intr(d->id, d->ep, report, sizeof(reports[0]));
       if (n < 0)
          break;
-      /* Too many keys at once reads as usage 1 everywhere; a keyboard
-       * that repeats itself says nothing new. */
-      if (n < 8 || report[2] == 0x01 || !memcmp(report, last, 8))
+      /* Keep the last accepted report in the other slot. Short,
+       * rollover and duplicate reads reuse the current slot. */
+      if (n < 8 || report[2] == 0x01 || !memcmp(report, reports[slot ^ 1], 8))
          continue;
-      memcpy(last, report, 8);
-      ev.type      = GK_KBD_KEYS;
-      ev.modifiers = report[0];
-      memcpy(ev.keys, report + 2, 6);
-      push(&ev);
+      push(d->id, GK_KBD_KEYS, report);
+      slot ^= 1;
    }
-   memset(&ev, 0, sizeof(ev));
-   ev.id   = d->id;
-   ev.type = GK_KBD_DISCONNECT;
-   push(&ev);
+   push(d->id, GK_KBD_DISCONNECT, NULL);
    gk_usb_close(d->id);
    d->used = 0;
    return NULL;
@@ -148,13 +152,7 @@ static void attach(const gk_usb_info_t *info, uint32_t id)
    gk_usb_ctrl(id, CLASS_INTERFACE, HID_SET_IDLE, 0, info->if_number,
          NULL, 0);
    if (d->protocol == PROTOCOL_KEYBOARD)
-   {
-      gk_kbd_event_t ev;
-      memset(&ev, 0, sizeof(ev));
-      ev.id   = id;
-      ev.type = GK_KBD_CONNECT;
-      push(&ev);
-   }
+      push(id, GK_KBD_CONNECT, NULL);
    d->used = 1;
    if (!(d->reader = gk_thread_create(reader, d, NULL, 8192,
                GK_PRIO_DEFAULT + 4)))
