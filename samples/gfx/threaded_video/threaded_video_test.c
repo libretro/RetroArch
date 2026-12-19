@@ -9408,6 +9408,11 @@ static void lane_size_pair_round_trip(void)
 #define HARNESS_COUNT_HEAP 1
 #endif
 
+/* A block a lane watches for: set when it is freed, where the heap
+ * is counted. */
+static void *heap_watch;
+static bool  heap_watch_freed;
+
 #ifdef HARNESS_COUNT_HEAP
 extern void *__libc_malloc(size_t);
 extern void  __libc_free(void*);
@@ -9436,6 +9441,8 @@ void *malloc(size_t n)
 
 void free(void *p)
 {
+   if (p && p == heap_watch)
+      heap_watch_freed = true;
    __libc_free(p);
 }
 
@@ -15355,6 +15362,7 @@ static void lane_overlay_textures_pass(bool threaded)
                "the queued pixel page was answered %d",
                video_thread_overlay_answer());
       }
+
    }
 
    /* The alpha path. Threaded, a set is fire-and-forget: the value goes
@@ -15428,6 +15436,80 @@ static void lane_overlay_textures_pass(bool threaded)
       video_thread_wait_idle();
       CHECK(ovl_disables == 1, "enable(false) reached the driver %u times",
             ovl_disables);
+   }
+
+   if (ovl_installed && threaded)
+   {
+      /* A pack freed while a page of its pixels is still queued for the
+       * driver keeps them until the page is handed on: it is parked,
+       * and the next reap after that frees it. */
+      {
+         static struct texture_image park_img;
+         input_driver_state_t *input_st = input_state_get_ptr();
+         settings_t *settings           = config_get_ptr();
+         input_overlay_t *saved_ptr     = input_st->overlay_ptr;
+         input_overlay_t *saved_cache   = input_st->overlay_cache_ptr;
+         bool saved_enable              = settings->bools.input_overlay_enable;
+         input_overlay_t *ol = (input_overlay_t*)calloc(1, sizeof(*ol));
+         uint32_t *pixels    = (uint32_t*)malloc(16 * 16 * sizeof(uint32_t));
+         unsigned loads      = ovl_loads;
+
+         CHECK(ol && pixels, "parked pack: no memory");
+         if (ol && pixels)
+         {
+            for (i = 0; i < 16 * 16; i++)
+               pixels[i] = 0xff00ff00u | i;
+            memset(&park_img, 0, sizeof(park_img));
+            park_img.width  = park_img.height = 16;
+            park_img.pixels = pixels;
+            ol->images      = (struct texture_image**)malloc(sizeof(*ol->images));
+            ol->images[0]   = &park_img;
+            ol->num_images  = 1;
+            ol->iface       = iface;
+            ol->iface_data  = video_st->data;
+            ol->flags       = INPUT_OVERLAY_ALIVE;
+
+            /* The driver holds the video thread in load(): the page
+             * stays queued while the pack goes. */
+            retro_atomic_store_release_int(&ovl_gate_timed_out, 0);
+            retro_atomic_store_release_int(&ovl_gate, 1);
+            CHECK(iface->load(video_st->data, &park_img, 1),
+                  "parked pack: its page was refused at the call");
+            input_st->overlay_ptr       = ol;
+            input_st->overlay_cache_ptr = NULL;
+            settings->bools.input_overlay_enable = false;
+            heap_watch       = pixels;
+            heap_watch_freed = false;
+            input_overlay_unload();
+            CHECK(!input_st->overlay_ptr, "parked pack: not unloaded");
+            CHECK(!heap_watch_freed,
+                  "parked pack: its pixels were freed with a page queued");
+            input_overlay_reap();
+            CHECK(!heap_watch_freed,
+                  "parked pack: reaped with a page still queued");
+            retro_atomic_store_release_int(&ovl_gate, 0);
+            CHECK(!retro_atomic_load_acquire_int(&ovl_gate_timed_out),
+                  "parked pack: the unload waited for the video thread");
+            run_frames(2);
+            video_thread_wait_idle();
+            CHECK(ovl_loads == loads + 1 && ovl_load_pixels == pixels,
+                  "parked pack: the driver did not read the page's pixels");
+            input_overlay_reap();
+#ifdef HARNESS_COUNT_HEAP
+            CHECK(heap_watch_freed,
+                  "parked pack: not freed once no page was queued");
+#endif
+            heap_watch = NULL;
+            settings->bools.input_overlay_enable = saved_enable;
+            input_st->overlay_ptr       = saved_ptr;
+            input_st->overlay_cache_ptr = saved_cache;
+         }
+         else
+         {
+            free(ol);
+            free(pixels);
+         }
+      }
    }
 
    /* Unloading the pack. Threaded, the wrapper does NOT hand the driver
