@@ -1,5 +1,12 @@
 /* PDF path coordinates are kept in device pixels, in bottom-up order. */
+/* float on the PS2, whose FPU has no doubles: its GCC (R5900, soft doubles)
+ * crashes in the register allocator on the functions that take or return
+ * points by value */
+#ifdef PS2
+struct rpdf_point { float x, y; };
+#else
 struct rpdf_point { double x, y; };
+#endif
 struct rpdf_edge { struct rpdf_point a, b; int implicit; };
 struct rpdf_clip_mask {
    struct rpdf_clip_mask *parent;
