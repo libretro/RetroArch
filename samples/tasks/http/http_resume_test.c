@@ -75,6 +75,7 @@ enum step_kind
    S_PARTIAL_DROP,      /* 206 from the requested offset, cut at .cut */
    S_PARTIAL_WRONG,     /* 206 claiming to start 7 bytes later */
    S_FULL_NEW,          /* 200, the whole resource, changed (seed 2) */
+   S_CHUNKED,           /* 200, 16 KiB runs separated by chunk framing */
    S_NOT_FOUND,         /* 404 */
    S_HOLD               /* 200, body up to .cut, then waits for g_release */
 };
@@ -207,6 +208,21 @@ static void serve_one(int cs)
                BODY_LEN - 1, BODY_LEN);
          send_all(cs, head, strlen(head));
          send_body(cs, claim, st->kind == S_PARTIAL_DROP ? st->cut : BODY_LEN, 1);
+         break;
+      }
+      case S_CHUNKED:
+      {
+         static const char header[] = "HTTP/1.1 200 OK\r\n"
+            "Transfer-Encoding: chunked\r\nConnection: close\r\n\r\n";
+         size_t off;
+         send_all(cs, header, sizeof(header) - 1);
+         for (off = 0; off < BODY_LEN; off += 16384)
+         {
+            send_all(cs, "4000\r\n", 6);
+            send_body(cs, off, off + 16384, 2);
+            send_all(cs, "\r\n", 2);
+         }
+         send_all(cs, "0\r\n\r\n", 5);
          break;
       }
       case S_FULL_NEW:
@@ -519,6 +535,7 @@ int main(void)
       { S_FULL_DROP, 100000 }, { S_PARTIAL_DROP, 200000 },
       { S_PARTIAL_DROP, 300000 }, { S_PARTIAL_DROP, 400000 },
       { S_PARTIAL, 0 } };
+   static const struct step s_chunked[]   = { { S_CHUNKED, 0 } };
    static const struct step s_full[]      = { { S_FULL_NEW, 0 } };
    static const struct step s_not_found[] = { { S_NOT_FOUND, 0 } };
    static const struct step s_hold[]      = { { S_HOLD, 200000 } };
@@ -540,6 +557,12 @@ int main(void)
       return 1;
    }
    task_queue_init(true, NULL);
+
+   run("chunked body across multiple span batches", s_chunked, 1);
+   len = file_matches(2, &ok);
+   CHECK(!g_obs.had_error && len == (long)BODY_LEN && ok,
+         "chunked: err=%d len=%ld ok=%d", g_obs.had_error, len, ok);
+   remove(g_path);
 
    run("dropped at 300000, resumed with a 206", s_resume, 2);
    len = file_matches(1, &ok);

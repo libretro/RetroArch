@@ -24,6 +24,7 @@
 #define __LIBRETRO_SDK_VFS_H
 
 #include <stdio.h>
+#include <vfs/vfs_span.h>
 #include <retro_common_api.h>
 #include <boolean.h>
 #include <stdint.h>
@@ -165,13 +166,6 @@ typedef struct
 #define VFS_HAVE_WRITEV 1
 #endif
 #endif
-
-/* One piece of memory for a gathered write */
-struct retro_vfs_span
-{
-   const void *data;
-   size_t      len;
-};
 
 enum vfs_scheme
 {

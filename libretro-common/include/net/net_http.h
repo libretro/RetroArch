@@ -28,6 +28,7 @@
 #include <string.h>
 
 #include <retro_common_api.h>
+#include <vfs/vfs_span.h>
 
 RETRO_BEGIN_DECLS
 
@@ -129,12 +130,9 @@ void net_http_connection_set_sink(struct http_connection_t *conn,
 /* The most runs a spans sink is handed in one call */
 #define NET_HTTP_SINK_SPANS_MAX 16
 
-/* One run of decoded body bytes, in the receive buffer */
-struct net_http_span
-{
-   const void *data;
-   size_t      len;
-};
+/* Keep the original struct tag spelling for callers. HTTP runs and
+ * VFS write vectors must share a type to pass the array without a copy. */
+#define net_http_span retro_vfs_span
 
 /**
  * net_http_sink_spans_t:

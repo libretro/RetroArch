@@ -259,23 +259,14 @@ static bool task_http_attempt_begin(http_handle_t *http)
    return false;
 }
 
-/* Keep the vector scratch off the contiguous download path. */
-#if defined(__GNUC__)
-__attribute__((noinline))
-#endif
 static bool task_http_write_spans(http_handle_t *http,
       const struct net_http_span *spans, size_t count)
 {
-   struct retro_vfs_span v[NET_HTTP_SINK_SPANS_MAX];
    size_t total = 0;
    size_t i;
    for (i = 0; i < count; i++)
-   {
-      v[i].data = spans[i].data;
-      v[i].len  = spans[i].len;
-      total    += spans[i].len;
-   }
-   if (filestream_writev(http->sink_file, v, count) != (int64_t)total)
+      total += spans[i].len;
+   if (filestream_writev(http->sink_file, spans, count) != (int64_t)total)
    {
       http->sink_failed = true;
       return false;
