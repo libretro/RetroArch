@@ -45,20 +45,14 @@ static const uint16_t rac3_dbpbtab[4]  = { 0x000, 0x700, 0x900, 0xb00 };
 static const uint16_t rac3_floortab[8] = { 0x2f0, 0x2b0, 0x270, 0x230, 0x1f0, 0x170, 0x0f0, 0xf800 };
 static const uint16_t rac3_fastgain[8] = { 0x080, 0x100, 0x180, 0x200, 0x280, 0x300, 0x380, 0x400 };
 
-/* Table 7.12: the fifty bands of the bit allocation, start bin and width. */
-RAC3_SHARED_TABLE const uint8_t rac3_bndtab[50] = {
+/* Table 7.12: the fifty bands of the bit allocation, including the exclusive end. */
+RAC3_SHARED_TABLE const uint8_t rac3_bndtab[51] = {
      0,   1,   2,   3,   4,   5,   6,   7,   8,   9,
     10,  11,  12,  13,  14,  15,  16,  17,  18,  19,
     20,  21,  22,  23,  24,  25,  26,  27,  28,  31,
     34,  37,  40,  43,  46,  49,  55,  61,  67,  73,
     79,  85,  97, 109, 121, 133, 157, 181, 205, 229,
-};
-RAC3_SHARED_TABLE const uint8_t rac3_bndsz[50] = {
-     1,   1,   1,   1,   1,   1,   1,   1,   1,   1,
-     1,   1,   1,   1,   1,   1,   1,   1,   1,   1,
-     1,   1,   1,   1,   1,   1,   1,   1,   3,   3,
-     3,   3,   3,   3,   3,   6,   6,   6,   6,   6,
-     6,  12,  12,  12,  12,  24,  24,  24,  24,  24,
+   253,
 };
 
 /* Table 7.13: bin to band. */

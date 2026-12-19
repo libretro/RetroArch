@@ -451,7 +451,8 @@ static void rac3_prepare_mask(rac3_encoder_t *e, unsigned ch, unsigned end)
    int fastleak = 0, slowleak = 0, lowcomp = 0;
    unsigned bin, j = 0, bndend, begin, lastbin;
 
-   /* The first 28 bands have one bin each, including all LFE bins. */
+   /* Both bandwidths end at band boundaries (7 and 253 bins).
+    * The first 28 bands have one bin each, including all LFE bins. */
    if (end == ENC_LFE_BINS)
       for (; j < ENC_LFE_BINS; j++)
          bndpsd[j] = rac3_bin_psd(exps[j]);
@@ -461,8 +462,7 @@ static void rac3_prepare_mask(rac3_encoder_t *e, unsigned ch, unsigned end)
    for (bndend = j; j < end; bndend++)
    {
       int psd;
-      lastbin = j + rac3_bndsz[bndend];
-      if (lastbin > end) lastbin = end;
+      lastbin = rac3_bndtab[bndend + 1];
       psd = rac3_bin_psd(exps[j++]);
       while (j < lastbin)
          psd = enc_logadd(psd, rac3_bin_psd(exps[j++]));
@@ -556,11 +556,12 @@ static uint64_t rac3_apply_snr(rac3_encoder_t *e, unsigned ch, unsigned end,
       if (i == end) return cost;
       j = i;
    }
+   /* The next band boundary is the exclusive end of this band.
+    * Both LFE and full-band input end on complete bands. */
    do
    {
-      unsigned lastbin = rac3_bndtab[j] + rac3_bndsz[j];
+      unsigned lastbin = rac3_bndtab[j + 1];
       int m = rac3_band_base(mask[j], offset);
-      if (lastbin > end) lastbin = end;
       /* Each exponent step subtracts 128 from the PSD, exactly four
        * allocation table entries after the five-bit shift. */
       if (trial)

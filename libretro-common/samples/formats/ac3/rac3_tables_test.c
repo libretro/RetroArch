@@ -203,14 +203,23 @@ static void ecpl_strategy_test(void)
 }
 
 
+/* Independent widths from Table 7.12. */
+static const uint8_t rac3_bndsz[50] = {
+     1,   1,   1,   1,   1,   1,   1,   1,   1,   1,
+     1,   1,   1,   1,   1,   1,   1,   1,   1,   1,
+     1,   1,   1,   1,   1,   1,   1,   1,   3,   3,
+     3,   3,   3,   3,   3,   6,   6,   6,   6,   6,
+     6,  12,  12,  12,  12,  24,  24,  24,  24,  24,
+};
+
 int main(void)
 {
    unsigned b, i;
    printf("rac3 tables:\n");
    printf("   bands tile the bins and masktab agrees\n");
-   for (b = 0; b + 1 < 50; b++)
+   for (b = 0; b < 50; b++)
       CHECK(rac3_bndtab[b] + rac3_bndsz[b] == rac3_bndtab[b + 1], "band %u ends at %u, band %u starts at %u", b, rac3_bndtab[b] + rac3_bndsz[b], b + 1, rac3_bndtab[b + 1]);
-   CHECK(rac3_bndtab[49] + rac3_bndsz[49] == 253, "the last band ends at %u, not 253", rac3_bndtab[49] + rac3_bndsz[49]);
+   CHECK(rac3_bndtab[50] == 253, "the last band ends at %u, not 253", rac3_bndtab[50]);
    for (i = 0; i < 253; i++)
    {
       unsigned band = 0;

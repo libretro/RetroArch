@@ -345,7 +345,7 @@ static void bit_allocation(rac3_decoder_t *d, const rac3_block_t *k,
    do
    {
       unsigned i;
-      lastbin = rac3_bndtab[kk] + rac3_bndsz[kk];
+      lastbin = rac3_bndtab[kk + 1];
       if (lastbin > end) lastbin = end;
       bndpsd[kk] = psd[j];
       j++;
@@ -445,7 +445,7 @@ static void bit_allocation(rac3_decoder_t *d, const rac3_block_t *k,
       do
       {
          unsigned c;
-         lastbin = rac3_bndtab[j] + rac3_bndsz[j];
+         lastbin = rac3_bndtab[j + 1];
          if (lastbin > end) lastbin = end;
          mask[j] -= snroffset;
          mask[j] -= floor_;
