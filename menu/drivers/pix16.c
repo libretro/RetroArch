@@ -3098,6 +3098,7 @@ static size_t pix16_setting_indicator(pix16_t *pix, int left, int right,
    {
       menu_input_travel_t travel;
       float fraction;
+      uint32_t preview;
       if (menu_setting_input_travel(entry, 32, 2, &travel))
       {
          menu_input_meter_track(entry, x - 36 - pix->view_x, y + 3 - pix->view_y,
@@ -3112,11 +3113,9 @@ static size_t pix16_setting_indicator(pix16_t *pix, int left, int right,
          pix16_fill(pix, x - 36 + (int)MIN(travel.marker, 30u), y, 2, 7, color);
          return 5;
       }
-      fraction = menu_setting_meter_fraction(entry);
+      fraction = menu_setting_meter_preview(entry, &preview);
       if (fraction >= 0.0f && fraction <= 1.0f)
       {
-         unsigned lit = menu_setting_meter_steps(entry, fraction, 8);
-         uint32_t preview = menu_setting_color_preview(entry);
          if (preview)
          {
             if (entry->enum_idx <= MENU_ENUM_LABEL_VALUE_PICKER_PALETTE)
@@ -3143,6 +3142,7 @@ static size_t pix16_setting_indicator(pix16_t *pix, int left, int right,
          else
          {
             bool gain = menu_setting_is_gain(entry);
+            unsigned lit = menu_setting_meter_steps(entry, fraction, 8);
             menu_slider_track(entry, x - 36 - pix->view_x, y + 3 - pix->view_y,
                   32, 5, fraction);
             if (gain)

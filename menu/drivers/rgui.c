@@ -6389,9 +6389,8 @@ static void rgui_diagram_rect(void *ctx, unsigned dims, int x, int y,
  * the value. Leave another column blank between the two. */
 static void rgui_setting_scale(rgui_t *rgui, unsigned dims,
       unsigned value_x, unsigned y, unsigned count, unsigned mark,
-      bool choice, uint16_t color, const menu_entry_t *entry)
+      bool choice, uint16_t color, const menu_entry_t *entry, uint32_t preview)
 {
-   uint32_t preview = menu_setting_color_preview(entry);
    unsigned i;
    unsigned cell   = rgui->font_width_stride;
    unsigned step   = (5 * cell) / count;
@@ -7727,6 +7726,7 @@ static void rgui_render(void *data, unsigned dims,
          const char *draw_text;
          const char *title;
          unsigned scale_count = 0, scale_mark = 0, value_chars = 0;
+         uint32_t preview = 0;
          menu_input_travel_t travel;
          bool input_travel = false;
          bool folder = false;
@@ -7877,7 +7877,7 @@ static void rgui_render(void *data, unsigned dims,
                      scale_count = MENU_RESPONSE_SAMPLES;
                   else if (!input_travel && !menu_setting_is_choice(entry))
                   {
-                     float fraction = menu_setting_meter_fraction(entry);
+                     float fraction = menu_setting_meter_preview(entry, &preview);
                      if (fraction >= 0.0f && fraction <= 1.0f)
                      {
                         scale_count = 8;
@@ -8062,7 +8062,7 @@ static void rgui_render(void *data, unsigned dims,
                   else if (scale_count)
                      rgui_setting_scale(rgui, p_disp->framebuf_dims, value_x, y,
                            scale_count, scale_mark, menu_setting_is_choice(entry),
-                           entry_value_color, entry);
+                           entry_value_color, entry, preview);
                   /* Print entry value */
                   rgui_blit_line(rgui,
                         ticker_x_offset + value_x,

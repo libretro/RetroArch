@@ -6581,10 +6581,13 @@ void menu_dropdown_gpu(gfx_display_t *disp, void *userdata, unsigned dims,
          (color >> 8) | ((color & 255) / 3 << 24), grid_gpu_rect);
 }
 
-float menu_setting_meter_fraction(const menu_entry_t *entry)
+/* A colour meter uses the same draft for its gradient and marker. */
+float menu_setting_meter_preview(const menu_entry_t *entry, uint32_t *preview)
 {
    const rarch_setting_t *s;
    float value;
+   if (preview)
+      *preview = 0;
 #ifdef HAVE_AUDIOMIXER
    if (menu_setting_is_stream_gain(entry))
    {
@@ -6599,10 +6602,16 @@ float menu_setting_meter_fraction(const menu_entry_t *entry)
          && entry->enum_idx <= MENU_ENUM_LABEL_VALUE_PICKER_BLUE)
    {
       unsigned shift;
+      uint32_t rgb;
+      if (!preview && entry->enum_idx < MENU_ENUM_LABEL_VALUE_PICKER_RED)
+         return 0.0f;
+      rgb = menu_setting_color_preview(entry);
+      if (preview)
+         *preview = rgb;
       if (entry->enum_idx < MENU_ENUM_LABEL_VALUE_PICKER_RED)
          return 0.0f;
       shift = 8 * (MENU_ENUM_LABEL_VALUE_PICKER_BLUE - entry->enum_idx);
-      return ((menu_setting_color_preview(entry) >> shift) & 255) / 255.0f;
+      return ((rgb >> shift) & 255) / 255.0f;
    }
    if (!menu_setting_is_range(entry))
       return -1.0f;
@@ -6646,6 +6655,11 @@ float menu_setting_meter_fraction(const menu_entry_t *entry)
    return (value - s->min) / (s->max - s->min);
 }
 
+float menu_setting_meter_fraction(const menu_entry_t *entry)
+{
+   return menu_setting_meter_preview(entry, NULL);
+}
+
 void menu_setting_meter_draw(gfx_display_t *disp, void *userdata,
       unsigned dims, const menu_entry_t *entry, int x, int y,
       unsigned width, uint32_t color, enum menu_meter_style style)
@@ -6653,6 +6667,7 @@ void menu_setting_meter_draw(gfx_display_t *disp, void *userdata,
    float rgba[16];
    float fraction;
    float alpha = FONT_COLOR_GET_ALPHA(color) / 255.0f;
+   uint32_t preview = 0;
    unsigned i, fill, h, index, thumb;
    unsigned choices;
    menu_input_travel_t travel;
@@ -6719,13 +6734,12 @@ void menu_setting_meter_draw(gfx_display_t *disp, void *userdata,
    h = MAX(1u, width / 48);
    thumb = style == MENU_METER_THUMB ? 2 * h : h;
    input_travel = menu_setting_input_travel(entry, width, thumb, &travel);
-   fraction = choices || input_travel ? 0.0f : menu_setting_meter_fraction(entry);
+   fraction = choices || input_travel ? 0.0f : menu_setting_meter_preview(entry, &preview);
    if (!(fraction >= 0.0f && fraction <= 1.0f))
       return;
 
    if (menu_picker_channel(entry))
    {
-      uint32_t rgb = menu_setting_color_preview(entry);
       bool centered = style == MENU_METER_PALETTE || style == MENU_METER_SEGMENTS;
       unsigned radius = centered ? 3 * h : h;
       int marker = x + (int)(fraction * (width - 2 * h) + 0.5f);
@@ -6735,7 +6749,7 @@ void menu_setting_meter_draw(gfx_display_t *disp, void *userdata,
        * endpoints in one quad, without a gradient texture. */
       for (i = 0; i < 16; i += 4)
       {
-         uint32_t sample = menu_picker_sample(entry, rgb, (i & 4) ? 255 : 0);
+         uint32_t sample = menu_picker_sample(entry, preview, (i & 4) ? 255 : 0);
          rgba[i]     = ((sample >> 16) & 255) / 255.0f;
          rgba[i + 1] = ((sample >> 8) & 255) / 255.0f;
          rgba[i + 2] = (sample & 255) / 255.0f;
@@ -6755,7 +6769,6 @@ void menu_setting_meter_draw(gfx_display_t *disp, void *userdata,
    }
    if (!choices && !input_travel)
    {
-      uint32_t preview = menu_setting_color_preview(entry);
       if (preview)
       {
          bool palette = entry->enum_idx == MENU_ENUM_LABEL_VALUE_PICKER_PALETTE;

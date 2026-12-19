@@ -1290,6 +1290,7 @@ void menu_input_meter_track(const menu_entry_t *entry, int x, int y,
 bool menu_setting_input_travel(const menu_entry_t *entry, unsigned width,
       unsigned marker_width, menu_input_travel_t *travel);
 float menu_setting_meter_fraction(const menu_entry_t *entry);
+float menu_setting_meter_preview(const menu_entry_t *entry, uint32_t *preview);
 void menu_setting_meter_draw(gfx_display_t *disp, void *userdata,
       unsigned dims, const menu_entry_t *entry, int x, int y,
       unsigned width, uint32_t color, enum menu_meter_style style);
