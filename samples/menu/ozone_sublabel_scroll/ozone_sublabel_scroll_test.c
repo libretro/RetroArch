@@ -711,6 +711,56 @@ int main(int argc, char *argv[])
             ozone->flags &= ~(OZONE_FLAG_CURSOR_IN_SIDEBAR | OZONE_FLAG_EMPTY_PLAYLIST);
             menu_st->selection_ptr = saved_selection;
          }
+         {
+            unsigned saved_flags = ozone->flags;
+            unsigned saved_flags2 = ozone->flags2;
+            bool collapse = config_get_ptr()->bools.ozone_collapse_sidebar;
+            ozone_node_t *node;
+            ozone_cover_t *art;
+            ozone_update_covers(ozone, entries(), menu_st, config_get_ptr());
+            node = (ozone_node_t*)entries()->list[ozone->cover_first].userdata;
+            art = node->cover;
+            ozone->flags2 &= ~OZONE_FLAG2_BLOCK_ANIMATION;
+            ozone_list_cache(ozone, MENU_LIST_PLAIN, 0);
+            CHECK(!(ozone->flags2 & OZONE_FLAG2_BLOCK_ANIMATION),
+                  "cover list blocks game actions transition", 0, 0);
+            CHECK(art && !node->cover && ozone->entries_old_size
+                  && ozone->entries_old[0].node.cover == art,
+                  "outgoing rows did not take ownership of visible covers", 0, 0);
+            ozone->depth = 2;
+            ozone->sidebar_offset = 0;
+            ozone_list_open(ozone, collapse, true);
+            anim_clock += 50000;
+            gfx_animation_update(anim_clock, false, 1.0f, harness_dims);
+            CHECK((ozone->flags & OZONE_FLAG_DRAW_OLD_LIST)
+                  && ozone->animations.list_alpha > 0.0f
+                  && ozone->animations.list_alpha < 1.0f,
+                  "cover list cuts directly to game actions", 0, 0);
+            advance_animations();
+            CHECK(!(ozone->flags & OZONE_FLAG_DRAW_OLD_LIST)
+                  && !ozone->entries_old[0].node.cover,
+                  "completed transition retains cover art", 0, 0);
+            ozone->depth = 1;
+            ozone->flags |= OZONE_FLAG_IS_PLAYLIST;
+            ozone_list_open(ozone, collapse, true);
+            anim_clock += 50000;
+            gfx_animation_update(anim_clock, false, 1.0f, harness_dims);
+            CHECK(ozone->animations.list_alpha > 0.0f
+                  && ozone->animations.list_alpha < 1.0f,
+                  "game actions cut directly back to covers", 0, 0);
+            advance_animations();
+            ozone->reduce_motion = true;
+            ozone->depth = 2;
+            ozone_list_open(ozone, collapse, true);
+            CHECK(!(ozone->flags & OZONE_FLAG_DRAW_OLD_LIST)
+                  && ozone->animations.list_alpha == 1.0f,
+                  "reduced motion still animates game actions", 0, 0);
+            ozone->depth = 1;
+            ozone_list_open(ozone, collapse, true);
+            ozone->reduce_motion = false;
+            ozone->flags = saved_flags;
+            ozone->flags2 = saved_flags2;
+         }
          ozone->cover_list = false;
          ozone_update_covers(ozone, entries(), menu_st, config_get_ptr());
          for (idx = 0; idx < entries()->size; idx++)

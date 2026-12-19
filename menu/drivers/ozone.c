@@ -920,6 +920,7 @@ struct ozone_handle
    bool cover_list_enabled;
    bool cover_load_visible;
    bool cover_list;
+   bool old_cover_list;
    bool cover_details_open;
    unsigned cover_row_height;
    unsigned cover_thumbnail_type;
@@ -5506,6 +5507,18 @@ static void ozone_free_list_nodes(file_list_t *list, bool actiondata)
    }
 }
 
+static void ozone_release_old_covers(ozone_handle_t *ozone)
+{
+   size_t i;
+   /* Requests were cancelled when the visible rows changed owners. */
+   bool cancelled = true;
+   if (!ozone->old_cover_list)
+      return;
+   for (i = 0; i < ozone->entries_old_size; i++)
+      ozone_free_cover(&ozone->entries_old[i].node, &cancelled);
+   ozone->old_cover_list = false;
+}
+
 /* Capture the visible range of the outgoing list.
  *
  * This used to be ozone_list_deep_copy(): a second file_list_t with
@@ -5532,8 +5545,8 @@ static void ozone_snapshot_visible(ozone_handle_t *ozone,
    size_t i, j     = 0;
    size_t count    = (last + 1) - first;
 
-   if (ozone->entries_old)
-      free(ozone->entries_old);
+   ozone_release_old_covers(ozone);
+   free(ozone->entries_old);
    ozone->entries_old      = NULL;
    ozone->entries_old_size = 0;
 
@@ -5554,11 +5567,8 @@ static void ozone_snapshot_visible(ozone_handle_t *ozone,
       if ((e->has_node = (node != NULL)))
       {
          e->node               = *node;
-         /* Owned strings and artwork belong to the live source node and
-          * dangle the moment the real list is freed.  The draw path
-          * only ever reads height, icon, content_icon, wrap and
-          * sublabel_lines from a node, so drop them rather than
-          * strdup() a pair of strings nothing will look at. */
+         /* Never borrow owned pointers. Cover List transfers artwork
+          * separately after the snapshot is complete. */
          e->node.cover         = NULL;
          e->node.fullpath      = NULL;
          e->node.console_name  = NULL;
@@ -5583,6 +5593,20 @@ static void ozone_snapshot_visible(ozone_handle_t *ozone,
    ozone->entries_old_size = j;
 }
 
+/* Sorting temporarily expands the cleanup range to the whole playlist.
+ * Both loading and transition snapshots should stay viewport-sized. */
+static void ozone_cover_range(const ozone_handle_t *ozone, size_t count,
+      int height, size_t *first, size_t *end)
+{
+   float scroll = ozone->animations.scroll_y;
+   *first = *end = 0;
+   if (!ozone->cover_list || !ozone->cover_row_height || height <= 0)
+      return;
+   if (scroll < 0)
+      *first = MIN(count, (size_t)(-scroll / ozone->cover_row_height));
+   *end = MIN(count, *first + height / ozone->cover_row_height + 2);
+}
+
 static void ozone_list_cache(void *data,
       enum menu_list_type type, unsigned action)
 {
@@ -5602,7 +5626,7 @@ static void ozone_list_cache(void *data,
    if (!ozone)
       return;
 
-   if (ozone->cover_list)
+   if (ozone->cover_list && type != MENU_LIST_PLAIN)
       ozone->flags2 |= OZONE_FLAG2_BLOCK_ANIMATION;
 
    scale_factor               = ozone->last_scale_factor;
@@ -5621,6 +5645,33 @@ static void ozone_list_cache(void *data,
    entries_end                = MENU_LIST_GET_SELECTION(menu_list, 0)->size;
    selection_buf              = MENU_LIST_GET_SELECTION(menu_list, 0);
    bottom_boundary            = video_info_height - ozone->dimensions.header_height - ozone->dimensions.footer_height;
+
+   if (ozone->cover_list && type == MENU_LIST_PLAIN)
+   {
+      size_t start, end, j;
+      bool cancelled = false;
+      ozone_cover_range(ozone, selection_buf->size,
+            (int)video_info_height - (int)y - ozone->dimensions.footer_height
+            - ozone->dimensions.spacer_1px, &start, &end);
+      ozone_snapshot_visible(ozone, end > start ? selection_buf : NULL,
+            start, end > start ? end - 1 : start);
+      ozone->old_cover_list = true;
+      ozone->selection_old_list = ozone->selection >= start
+            ? ozone->selection - start : OZONE_ENTRY_NONE;
+      /* Transfer visible artwork before the playlist nodes are freed.
+       * Keep the thumbnail addresses stable until the fade completes. */
+      for (j = 0; j < ozone->entries_old_size; j++)
+      {
+         ozone_node_t *node = (ozone_node_t*)selection_buf->list[start + j].userdata;
+         if (node && node->cover)
+         {
+            ozone_cancel_cover_requests(&cancelled);
+            ozone->entries_old[j].node.cover = node->cover;
+            node->cover = NULL;
+         }
+      }
+      return;
+   }
 
    if (!selection_buf->size)
       return;
@@ -6994,19 +7045,22 @@ static OZONE_NOINLINE void ozone_draw_cover_list(ozone_handle_t *ozone,
       const uintptr_t *icons_tex, gfx_display_t *p_disp,
       gfx_animation_t *p_anim, const video_frame_info_t *video_info,
       void *userdata, unsigned video_dims, file_list_t *list,
-      float alpha, float scroll_y, math_matrix_4x4 *mymat)
+      float alpha, float scroll_y, bool old_list, int x_offset,
+      int entry_padding, math_matrix_4x4 *mymat)
 {
    size_t i;
    int padding = ozone->dimensions.entry_icon_padding;
-   int entry_padding = ozone_get_entries_padding(ozone);
-   int x = ozone->dimensions_sidebar_width + ozone->sidebar_offset + entry_padding;
-   int width = (int)VIDEO_SCALE_W(video_dims) - x - entry_padding
+   int x = ozone->dimensions_sidebar_width + x_offset + entry_padding;
+   int width = (int)VIDEO_SCALE_W(video_dims) - (int)ozone->dimensions_sidebar_width
+         - ozone->sidebar_offset - 2 * entry_padding
          - ozone->animations.thumbnail_bar_position;
    int top = ozone->dimensions.header_height
          + ozone->dimensions.entry_padding_vertical + ozone->dimensions.spacer_1px;
    int bottom = VIDEO_SCALE_H(video_dims) - ozone->dimensions.footer_height;
    int box_width = VIDEO_PX(120 * ozone->last_scale_factor);
-   size_t selection = ozone_cover_selection(ozone, list);
+   size_t selection = old_list ? ozone->selection_old_list : ozone_cover_selection(ozone, list);
+   size_t first = old_list ? 0 : ozone->cover_first;
+   size_t end = old_list ? ozone->entries_old_size : MIN(ozone->cover_end, list->size);
    bool in_sidebar = (ozone->flags & OZONE_FLAG_CURSOR_IN_SIDEBAR) != 0;
    bool list_focused = !in_sidebar && !ozone->more_open
          && !menu_input_dialog_get_display_kb() && !video_info->menu.msgbox
@@ -7017,12 +7071,12 @@ static OZONE_NOINLINE void ozone_draw_cover_list(ozone_handle_t *ozone,
       return;
    if (box_width > width / 3)
       box_width = width / 3;
-   alpha *= ozone->animations.alpha;
    color = COLOR_TEXT_ALPHA(ozone->theme->text_rgba, (unsigned)(alpha * 255));
 
-   for (i = ozone->cover_first; i < ozone->cover_end && i < list->size; i++)
+   for (i = first; i < end; i++)
    {
-      ozone_node_t *node = (ozone_node_t*)list->list[i].userdata;
+      ozone_node_t *node = old_list ? &ozone->entries_old[i].node
+            : (ozone_node_t*)list->list[i].userdata;
       menu_entry_t *entry = &ozone->draw_entry.entry;
       gfx_animation_ctx_ticker_smooth_t ticker;
       char label[NAME_MAX_LENGTH];
@@ -7038,7 +7092,7 @@ static OZONE_NOINLINE void ozone_draw_cover_list(ozone_handle_t *ozone,
       bool title_visible;
       bool title_selected = list_focused && i == selection;
       char *sublabel = ozone->draw_entry.wrapped_sublabel_str;
-      if (!node)
+      if (!node || (old_list && !ozone->entries_old[i].has_node))
          continue;
       if (show_current)
       {
@@ -7068,10 +7122,14 @@ static OZONE_NOINLINE void ozone_draw_cover_list(ozone_handle_t *ozone,
          gfx_display_ctx_driver_t *dispctx = p_disp->dispctx;
          int icon_size = box_width < height - padding * 2
                ? box_width : height - padding * 2;
+         float background[16];
+         memcpy(background, ozone->sidebar_background, sizeof(background));
+         gfx_display_set_alpha(background, background[3] * alpha);
+         gfx_display_set_alpha(ozone->theme_dynamic.entries_icon, alpha);
          gfx_display_draw_quad(p_disp, userdata, video_dims,
                x + padding, y + padding,
                VIDEO_SCALE_PACK(box_width, height - padding * 2),
-               video_dims, ozone->sidebar_background, NULL);
+               video_dims, background, NULL);
          if (dispctx && dispctx->draw)
          {
             gfx_display_blend_begin(dispctx, userdata);
@@ -7113,7 +7171,9 @@ static OZONE_NOINLINE void ozone_draw_cover_list(ozone_handle_t *ozone,
        * the viewport without hiding other lines that still fit. */
       show_current = show_current && y + (height - marker_size) / 2 >= top
             && y + (height + marker_size) / 2 <= bottom;
-      if (title_visible)
+      if (old_list)
+         entry = &ozone->entries_old[i].entry;
+      else if (title_visible)
       {
          MENU_ENTRY_INITIALIZE((*entry));
          entry->flags |= MENU_ENTRY_FLAG_RICH_LABEL_ENABLED;
@@ -7277,13 +7337,6 @@ static void ozone_draw_entries(
    float invert                      = (ozone->flags & OZONE_FLAG_FADE_DIRECTION) ? -1 : 1;
    float alpha_anim                  = old_list ? alpha : 1.0f - alpha;
 
-   if (!old_list && ozone->cover_list)
-   {
-      ozone_draw_cover_list(ozone, icons_tex, p_disp, p_anim, video_info,
-            userdata, video_dims, selection_buf, alpha, scroll_y, mymat);
-      return;
-   }
-
    bottom_boundary                   = video_info_height
          - ozone->dimensions.header_height
          - ozone->dimensions.footer_height;
@@ -7318,6 +7371,14 @@ static void ozone_draw_entries(
    x_offset       += (int)sidebar_offset;
    alpha          *= ozone->animations.alpha;
    alpha_uint32    = (uint32_t)(alpha * 255.0f);
+
+   if (old_list ? ozone->old_cover_list : ozone->cover_list)
+   {
+      ozone_draw_cover_list(ozone, icons_tex, p_disp, p_anim, video_info,
+            userdata, video_dims, selection_buf, alpha, scroll_y, old_list,
+            x_offset, entry_padding, mymat);
+      return;
+   }
 
    if (!old_list && selection_buf && selection_buf->browser_status)
    {
@@ -12257,8 +12318,8 @@ error:
       RHMAP_FREE(ozone->playlist_db_node_map);
       ozone_free_list_nodes(&ozone->horizontal_list, false);
       file_list_deinitialize(&ozone->horizontal_list);
-      if (ozone->entries_old)
-         free(ozone->entries_old);
+      ozone_release_old_covers(ozone);
+      free(ozone->entries_old);
       ozone->entries_old      = NULL;
       ozone->entries_old_size = 0;
    }
@@ -12294,8 +12355,8 @@ static void ozone_free(void *data)
       RHMAP_FREE(ozone->playlist_db_node_map);
       ozone_free_list_nodes(&ozone->horizontal_list, false);
       file_list_deinitialize(&ozone->horizontal_list);
-      if (ozone->entries_old)
-         free(ozone->entries_old);
+      ozone_release_old_covers(ozone);
+      free(ozone->entries_old);
       ozone->entries_old      = NULL;
       ozone->entries_old_size = 0;
 
@@ -13098,6 +13159,7 @@ static void ozone_context_destroy(void *data)
    menu_media_controls_context_reset(&ozone->media, true);
    gfx_thumbnail_reset(&ozone->thumbnails.previous_picture);
    ozone->context_generation++;
+   ozone_release_old_covers(ozone);
    (void)retro_atomic_exchange_ptr(&ozone->pending_theme, NULL);
 
    ozone_unload_theme_textures(ozone);
@@ -13344,17 +13406,8 @@ static void ozone_update_covers(ozone_handle_t *ozone,
          + ozone->dimensions.spacer_1px;
    int bottom = VIDEO_SCALE_H(ozone->last_dims) - ozone->dimensions.footer_height;
 
-   if (ozone->cover_list && ozone->cover_row_height && playlist && bottom > top)
-   {
-      float scroll = ozone->animations.scroll_y;
-      if (scroll < 0)
-         first = (size_t)(-scroll / ozone->cover_row_height);
-      end = first + (size_t)((bottom - top) / (int)ozone->cover_row_height) + 2;
-      if (first > list->size)
-         first = list->size;
-      if (end > list->size)
-         end = list->size;
-   }
+   if (playlist)
+      ozone_cover_range(ozone, list->size, bottom - top, &first, &end);
    if (first != ozone->cover_first || end != ozone->cover_end)
       for (i = ozone->cover_first; i < ozone->cover_end && i < list->size; i++)
          if (i < first || i >= end)
@@ -13566,6 +13619,7 @@ static void ozone_render(void *data,
          for (i = 0; i < ARRAY_SIZE(tags); i++)
             gfx_animation_kill_by_tag(&tags[i]);
          ozone->flags2 &= ~OZONE_FLAG2_CURSOR_WIGGLING;
+         ozone_release_old_covers(ozone);
          ozone->flags &= ~OZONE_FLAG_DRAW_OLD_LIST;
          ozone->animations.list_alpha = 1.0f;
          ozone_refresh_sidebars(ozone, ozone_collapse_sidebar,
@@ -16800,6 +16854,7 @@ static void ozone_set_header_icon(ozone_handle_t *ozone, uint8_t header_icon)
 static void ozone_animation_end(void *userdata)
 {
    ozone_handle_t *ozone            = (ozone_handle_t*)userdata;
+   ozone_release_old_covers(ozone);
    ozone->flags                    &= ~OZONE_FLAG_DRAW_OLD_LIST;
    ozone->animations.cursor_alpha   = 1.0f;
 }
@@ -16834,6 +16889,9 @@ static void ozone_list_open(
    struct gfx_animation_ctx_entry entry;
    uintptr_t sidebar_tag           = (uintptr_t)&ozone->sidebar_offset;
 
+   bool covers = ozone->old_cover_list || (ozone->depth == 1
+         && ozone->cover_list_enabled && (ozone->flags & OZONE_FLAG_IS_PLAYLIST));
+
    animate = animate && !ozone->reduce_motion;
 
    ozone->flags                   |= OZONE_FLAG_DRAW_OLD_LIST;
@@ -16867,7 +16925,7 @@ static void ozone_list_open(
          gfx_animation_push(&entry);
 
          /* Skip "left/right" animation if animating already */
-         if (ozone->sidebar_offset != entry.target_value)
+         if (!covers && ozone->sidebar_offset != entry.target_value)
             animate = false;
       }
       else
@@ -16888,19 +16946,27 @@ static void ozone_list_open(
          gfx_animation_push(&entry);
 
          /* Skip "left/right" animation if animating already */
-         if (ozone->sidebar_offset != entry.target_value)
+         if (!covers && ozone->sidebar_offset != entry.target_value)
             animate = false;
       }
       else
          ozone->sidebar_offset = -ozone->dimensions_sidebar_width;
    }
 
+   if (covers)
+   {
+      uintptr_t tag = (uintptr_t)&ozone->animations.list_alpha;
+      gfx_animation_kill_by_tag(&tag);
+      if (!ozone->draw_entry_hold_until)
+         ozone->animations.list_alpha = 1.0f;
+   }
    if (animate && ozone->animations.list_alpha != 0.0f)
    {
       ozone->animations.list_alpha = 0.0f;
 
       entry.cb                     = ozone_animation_end;
-      entry.duration               = ANIMATION_PUSH_ENTRY_DURATION / 2;
+      entry.duration               = covers ? ANIMATION_PUSH_ENTRY_DURATION
+                                            : ANIMATION_PUSH_ENTRY_DURATION / 2;
       entry.easing_enum            = OZONE_EASING_ALPHA_IN;
       entry.subject                = &ozone->animations.list_alpha;
       entry.tag                    = (uintptr_t)&ozone->animations.list_alpha;
