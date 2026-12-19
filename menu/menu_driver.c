@@ -5464,6 +5464,37 @@ static void menu_diagram_draw(const menu_entry_t *entry,
       return;
    }
 #ifdef HAVE_XMB
+   if (id == MENU_ENUM_LABEL_XMB_LAYOUT)
+   {
+      /* Auto adapts to the display, so show both silhouettes. */
+      if (value == 0 || value == 1)
+      {
+         int cx = value ? x : x - 7 * u;
+         menu_diagram_frame(ctx, dims, cx - 5 * u, y - 3 * u,
+               11 * u, 6 * u, u, color, rect);
+         rect(ctx, dims, cx - 2 * u, y + 3 * u, 5 * u, u, color);
+      }
+      if (value == 0 || value == 2)
+      {
+         int cx = value ? x : x + 7 * u;
+         menu_diagram_frame(ctx, dims, cx - 6 * u, y - 2 * u,
+               13 * u, 5 * u, u, color, rect);
+         rect(ctx, dims, cx - 4 * u, y, u, u, color);
+         rect(ctx, dims, cx + 4 * u, y, u, u, color);
+      }
+      return;
+   }
+   if (id == MENU_ENUM_LABEL_XMB_CURRENT_MENU_ICON)
+   {
+      int title = value == XMB_CURRENT_MENU_ICON_TITLE ? 4 : 8;
+      rect(ctx, dims, x - title * u, y - 2 * u, 7 * u, u, idle);
+      rect(ctx, dims, x, y + 2 * u, 9 * u, u, idle);
+      if (value == XMB_CURRENT_MENU_ICON_TITLE)
+         rect(ctx, dims, x - 8 * u, y - 3 * u, 3 * u, 3 * u, color);
+      else if (value == XMB_CURRENT_MENU_ICON_NORMAL)
+         rect(ctx, dims, x - 5 * u, y + u, 3 * u, 3 * u, color);
+      return;
+   }
    if (id == MENU_ENUM_LABEL_XMB_RIBBON_ENABLE)
    {
       switch (value)
