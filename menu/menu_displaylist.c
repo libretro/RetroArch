@@ -10094,28 +10094,17 @@ static unsigned menu_displaylist_populate_subsystem(
       file_list_t *list, bool menu_show_sublabels)
 {
    unsigned count           = 0;
-   /* Note: Create this string here explicitly (rather than
-    * using a #define elsewhere) since we need to be aware of
-    * its length... */
-#if defined(__APPLE__)
-   /* UTF-8 support is currently broken on Apple devices... */
-   static const char utf8_star_char[] = "*";
-#else
-   /* <BLACK STAR>
-    * UCN equivalent: "★" */
-   static const char utf8_star_char[] = "\xE2\x98\x85";
+   int i;
+#ifdef HAVE_RGUI
+   bool is_rgui = !strcmp(menu_driver_ident(), "rgui");
 #endif
-   const char *star_char    = utf8_star_char;
-   int  i       = 0;
-#if defined(HAVE_RGUI)
-   const char *menu_driver  = menu_driver_ident();
-   bool is_rgui             = !strcmp(menu_driver, "rgui");
-
-   /* Select appropriate 'star' marker for subsystem menu entries
-    * (i.e. RGUI does not support unicode, so use a 'standard'
-    * character fallback) */
-   if (is_rgui)
-      star_char = "*";
+   /* Apple and RGUI use an ASCII star. Include its leading space. */
+#if defined(__APPLE__)
+   const char *marker = " *";
+#elif defined(HAVE_RGUI)
+   const char *marker = is_rgui ? " *" : " \xE2\x98\x85";
+#else
+   const char *marker = " \xE2\x98\x85";
 #endif
 
    if (menu_displaylist_has_subsystems())
@@ -10131,107 +10120,72 @@ static unsigned menu_displaylist_populate_subsystem(
           * at sizeof(s) - 1; the menu entry is just shorter. */
          char s[PATH_MAX_LENGTH];
          size_t pos = 0;
-         s[0]       = '\0';
+         bool active = content_get_subsystem() == i;
+         unsigned rom_id = active ? content_get_subsystem_rom_id() : 0;
+         s[0] = '\0';
 
-         if (content_get_subsystem() == i)
+         if (active && rom_id >= subsystem->num_roms)
          {
-            if (content_get_subsystem_rom_id() < subsystem->num_roms)
-            {
-               menu_subsystem_appendf(s, sizeof(s), &pos,
-                     msg_hash_to_str(MENU_ENUM_LABEL_VALUE_SUBSYSTEM_LOAD_ENTRY),
-                     subsystem->desc);
-               strlcpy_append(s, sizeof(s), &pos, " ");
-               strlcpy_append(s, sizeof(s), &pos, star_char);
+            menu_subsystem_appendf(s, sizeof(s), &pos,
+                  msg_hash_to_str(MENU_ENUM_LABEL_VALUE_SUBSYSTEM_START_ENTRY),
+                  subsystem->desc);
+            strlcpy_append(s, sizeof(s), &pos, marker);
 
 #ifdef HAVE_RGUI
-               /* If using RGUI with sublabels disabled, add the
-                * appropriate text to the menu entry itself... */
-               if (is_rgui && !menu_show_sublabels)
+            /* If using RGUI with sublabels disabled, add the
+             * appropriate text to the menu entry itself: the ROMs
+             * added so far, written in place and withdrawn again
+             * if none of them has a name */
+            if (is_rgui && !menu_show_sublabels)
+            {
+               unsigned j;
+               size_t   open = pos;
+               size_t   names;
+
+               strlcpy_append(s, sizeof(s), &pos, " [");
+               names = pos;
+               for (j = 0; j < rom_id; j++)
                {
-                  strlcpy_append(s, sizeof(s), &pos, " [");
-                  menu_subsystem_appendf(s, sizeof(s), &pos,
-                        msg_hash_to_str(MENU_ENUM_LABEL_VALUE_SUBSYSTEM_CONTENT_INFO),
-                        subsystem->roms[content_get_subsystem_rom_id()].desc);
+                  strlcpy_append(s, sizeof(s), &pos,
+                        path_basename(content_get_subsystem_rom(j)));
+                  if (j != rom_id - 1)
+                     strlcpy_append(s, sizeof(s), &pos, "|");
+               }
+
+               if (pos == names)
+               {
+                  pos     = open;
+                  s[open] = '\0';
+               }
+               else
                   strlcpy_append(s, sizeof(s), &pos, "]");
-               }
+            }
 #endif
 
-               if (menu_entries_append(list,
-                  s,
-                  MENU_ENUM_LABEL_SUBSYSTEM_ADD_STR,
-                  MENU_ENUM_LABEL_SUBSYSTEM_ADD,
-                  MENU_SETTINGS_SUBSYSTEM_ADD + i, 0, 0, NULL))
-                  count++;
-            }
-            else
-            {
-               menu_subsystem_appendf(s, sizeof(s), &pos,
-                     msg_hash_to_str(MENU_ENUM_LABEL_VALUE_SUBSYSTEM_START_ENTRY),
-                     subsystem->desc);
-               strlcpy_append(s, sizeof(s), &pos, " ");
-               strlcpy_append(s, sizeof(s), &pos, star_char);
-
-#ifdef HAVE_RGUI
-               /* If using RGUI with sublabels disabled, add the
-                * appropriate text to the menu entry itself: the ROMs
-                * added so far, written in place and withdrawn again
-                * if none of them has a name */
-               if (is_rgui && !menu_show_sublabels)
-               {
-                  unsigned j;
-                  size_t   open = pos;
-                  size_t   names;
-
-                  strlcpy_append(s, sizeof(s), &pos, " [");
-                  names = pos;
-                  for (j = 0; j < content_get_subsystem_rom_id(); j++)
-                  {
-                     strlcpy_append(s, sizeof(s), &pos,
-                           path_basename(content_get_subsystem_rom(j)));
-                     if (j != content_get_subsystem_rom_id() - 1)
-                        strlcpy_append(s, sizeof(s), &pos, "|");
-                  }
-
-                  if (pos == names)
-                  {
-                     pos     = open;
-                     s[open] = '\0';
-                  }
-                  else
-                     strlcpy_append(s, sizeof(s), &pos, "]");
-               }
-#endif
-
-               if (menu_entries_append(list,
-                  s,
-                  MENU_ENUM_LABEL_SUBSYSTEM_LOAD_STR,
-                  MENU_ENUM_LABEL_SUBSYSTEM_LOAD,
-                  MENU_SETTINGS_SUBSYSTEM_LOAD, 0, 0, NULL))
-                  count++;
-            }
+            if (menu_entries_append(list,
+               s,
+               MENU_ENUM_LABEL_SUBSYSTEM_LOAD_STR,
+               MENU_ENUM_LABEL_SUBSYSTEM_LOAD,
+               MENU_SETTINGS_SUBSYSTEM_LOAD, 0, 0, NULL))
+               count++;
          }
          else
          {
             menu_subsystem_appendf(s, sizeof(s), &pos,
                   msg_hash_to_str(MENU_ENUM_LABEL_VALUE_SUBSYSTEM_LOAD_ENTRY),
                   subsystem->desc);
+            if (active)
+               strlcpy_append(s, sizeof(s), &pos, marker);
 
 #ifdef HAVE_RGUI
-            /* If using RGUI with sublabels disabled, add the
-             * appropriate text to the menu entry itself... */
-            if (is_rgui && !menu_show_sublabels)
+            /* Show the next ROM inline when sublabels are hidden. */
+            if (is_rgui && !menu_show_sublabels && rom_id < subsystem->num_roms)
             {
-               /* This check is probably not required (it's not done
-                * in menu_cbs_sublabel.c action_bind_sublabel_subsystem_add(),
-                * anyway), but no harm in being safe... */
-               if (subsystem->num_roms > 0)
-               {
-                  strlcpy_append(s, sizeof(s), &pos, " [");
-                  menu_subsystem_appendf(s, sizeof(s), &pos,
-                        msg_hash_to_str(MENU_ENUM_LABEL_VALUE_SUBSYSTEM_CONTENT_INFO),
-                        subsystem->roms[0].desc);
-                  strlcpy_append(s, sizeof(s), &pos, "]");
-               }
+               strlcpy_append(s, sizeof(s), &pos, " [");
+               menu_subsystem_appendf(s, sizeof(s), &pos,
+                     msg_hash_to_str(MENU_ENUM_LABEL_VALUE_SUBSYSTEM_CONTENT_INFO),
+                     subsystem->roms[rom_id].desc);
+               strlcpy_append(s, sizeof(s), &pos, "]");
             }
 #endif
 
