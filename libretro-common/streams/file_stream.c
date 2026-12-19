@@ -643,7 +643,16 @@ static char *filestream_gets_refill(RFILE *stream, char *s, size_t want,
          break;
       if (filled < 0)
       {
-         /* No lookahead available. */
+         if (stream->rbuf_no_tell)
+         {
+            /* Without a position we cannot read past the newline. */
+            while (done < want
+                  && filestream_raw_read(stream, s + done, 1) == 1)
+               if (s[done++] == '\n')
+                  break;
+            break;
+         }
+         /* Allocation failed. Let getc retry lookahead. */
          while (done < want)
          {
             int c = filestream_getc(stream);
