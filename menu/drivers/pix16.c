@@ -2315,26 +2315,46 @@ static void pix16_window(pix16_t *pix, int x, int y, int w, int h)
          pix->win_top, pix->win_bot);
 }
 
-/* White glove pointer, 13x9 */
-static const char *pix16_glove[9] = {
-   "....XXXX.....",
-   "...XWWWWXXXX.",
-   "XXXWWWWWWWWWX",
-   "XWWWWWWXXXXX.",
-   "XWWWWWWWWX...",
-   "XWWWWWWXX....",
-   "XSWWWWWWX....",
-   ".XSSWWWX.....",
-   "..XXXXX......"
+/* White glove, 13x9. The mouse uses the same rectangles turned
+ * counterclockwise, with the fingertip at the pointer position. */
+typedef struct
+{
+   uint8_t x, y, w, h, color;
+} pix16_glove_rect_t;
+
+static const pix16_glove_rect_t pix16_glove_rects[] = {
+   {  4, 0, 4, 1, PIX16_C_J_EDGE },
+   {  3, 1, 1, 1, PIX16_C_J_EDGE },
+   {  4, 1, 4, 1, PIX16_C_J_TEXT },
+   {  8, 1, 4, 1, PIX16_C_J_EDGE },
+   {  0, 2, 3, 1, PIX16_C_J_EDGE },
+   {  3, 2, 9, 1, PIX16_C_J_TEXT },
+   { 12, 2, 1, 1, PIX16_C_J_EDGE },
+   {  0, 3, 1, 4, PIX16_C_J_EDGE },
+   {  1, 3, 6, 1, PIX16_C_J_TEXT },
+   {  7, 3, 5, 1, PIX16_C_J_EDGE },
+   {  1, 4, 8, 1, PIX16_C_J_TEXT },
+   {  9, 4, 1, 1, PIX16_C_J_EDGE },
+   {  1, 5, 6, 1, PIX16_C_J_TEXT },
+   {  7, 5, 2, 1, PIX16_C_J_EDGE },
+   {  1, 6, 1, 1, PIX16_C_J_GLOVE_SHADE },
+   {  2, 6, 6, 1, PIX16_C_J_TEXT },
+   {  8, 6, 1, 1, PIX16_C_J_EDGE },
+   {  1, 7, 1, 1, PIX16_C_J_EDGE },
+   {  2, 7, 2, 1, PIX16_C_J_GLOVE_SHADE },
+   {  4, 7, 3, 1, PIX16_C_J_TEXT },
+   {  7, 7, 1, 1, PIX16_C_J_EDGE },
+   {  2, 8, 5, 1, PIX16_C_J_EDGE }
 };
 
 /* Idle bounce: the glove nudges back and forth like an FF cursor */
 static int pix16_glove_bounce(const pix16_t *pix)
 {
    static const int8_t seq[8] = { 0, 1, 2, 2, 1, 0, 0, 0 };
-   retro_time_t ms = menu_driver_get_current_time() / 1000;
+   retro_time_t ms;
    if (pix->reduced_motion)
       return 0;
+   ms = menu_driver_get_current_time() / 1000;
    return seq[(ms / 90) % 8];
 }
 
@@ -2394,39 +2414,30 @@ static void pix16_cancel_press(pix16_t *pix)
 
 static void pix16_glove_cursor(pix16_t *pix, int x, int y)
 {
-   int gx, gy;
-   if (pix->mouse_cursor) return;
+   unsigned i;
+   if (pix->mouse_cursor)
+      return;
    x -= pix16_glove_bounce(pix);
-   for (gy = 0; gy < 9; gy++)
-      for (gx = 0; gx < 13; gx++)
-      {
-         char c = pix16_glove[gy][gx];
-         if (c == 'X')
-            pix16_fill(pix, x + gx, y + gy, 1, 1, pix->colors[PIX16_C_J_EDGE]);
-         else if (c == 'W')
-            pix16_fill(pix, x + gx, y + gy, 1, 1, pix->colors[PIX16_C_J_TEXT]);
-         else if (c == 'S')
-            pix16_fill(pix, x + gx, y + gy, 1, 1, pix->colors[PIX16_C_J_GLOVE_SHADE]);
-      }
+   for (i = 0; i < ARRAY_SIZE(pix16_glove_rects); i++)
+   {
+      const pix16_glove_rect_t *r = &pix16_glove_rects[i];
+      pix16_fill(pix, x + r->x, y + r->y, r->w, r->h, pix->colors[r->color]);
+   }
 }
 
 static void pix16_mouse_draw(pix16_t *pix)
 {
-   int gx, gy;
-   if (!pix->mouse_cursor) return;
+   unsigned i;
+   if (!pix->mouse_cursor)
+      return;
    pix16_clip_reset(pix);
-   for (gy = 0; gy < 9; gy++)
-      for (gx = 0; gx < 13; gx++)
-      {
-         char c = pix16_glove[gy][gx];
-         uint16_t color;
-         if (c == 'X') color = pix->colors[PIX16_C_J_EDGE];
-         else if (c == 'W') color = pix->colors[PIX16_C_J_TEXT];
-         else if (c == 'S') color = pix->colors[PIX16_C_J_GLOVE_SHADE];
-         else continue;
-         pix16_fill(pix, pix->pointer_x + gy - 2,
-               pix->pointer_y + 12 - gx, 1, 1, color);
-      }
+   for (i = 0; i < ARRAY_SIZE(pix16_glove_rects); i++)
+   {
+      const pix16_glove_rect_t *r = &pix16_glove_rects[i];
+      pix16_fill(pix, pix->pointer_x + r->y - 2,
+            pix->pointer_y + 13 - r->x - r->w,
+            r->h, r->w, pix->colors[r->color]);
+   }
 }
 
 static size_t pix16_stack_depth(void);
@@ -5790,10 +5801,10 @@ typedef struct
 } pix16_icon_rect_t;
 
 static void pix16_icon_rects(pix16_t *pix, int x, int y, uint16_t color,
-      const pix16_icon_rect_t *rects, unsigned count)
+      const pix16_icon_rect_t *rects, unsigned count, bool shadow)
 {
    unsigned i;
-   if (pix->text_shadow)
+   if (shadow)
       for (i = 0; i < count; i++)
          pix16_fill(pix, x + rects[i].x + 1, y + rects[i].y + 1,
                rects[i].w, rects[i].h, pix->colors[PIX16_C_J_SHADOW]);
@@ -5812,7 +5823,7 @@ static void pix16_gear_icon(pix16_t *pix, int x, int y, uint16_t color)
       {  3,  9,  8, 1 }, {  2, 10, 10, 1 }, {  2, 11,  2, 1 },
       {  5, 11,  4, 1 }, { 10, 11,  2, 1 }, {  6, 12,  2, 2 }
    };
-   pix16_icon_rects(pix, x, y, color, rects, ARRAY_SIZE(rects));
+   pix16_icon_rects(pix, x, y, color, rects, ARRAY_SIZE(rects), pix->text_shadow);
 }
 
 static void pix16_power_icon(pix16_t *pix, int x, int y, uint16_t color)
@@ -5824,7 +5835,7 @@ static void pix16_power_icon(pix16_t *pix, int x, int y, uint16_t color)
       {  1,  9,  2, 1 }, { 11,  9,  2, 1 }, {  1, 10,  3, 1 },
       { 10, 10,  3, 1 }, {  2, 11, 10, 1 }, {  4, 12,  6, 1 }
    };
-   pix16_icon_rects(pix, x, y, color, rects, ARRAY_SIZE(rects));
+   pix16_icon_rects(pix, x, y, color, rects, ARRAY_SIZE(rects), pix->text_shadow);
 }
 
 /* "+" for the Add System button, 11x11 */
@@ -7281,33 +7292,15 @@ static void pix16_fav_toggle(pix16_t *pix)
    pix->flags |= PIX16_FLAG_FORCE_REDRAW;
 }
 
-/* 7x6 pixel heart */
+/* 7x6 pixel heart, always shadowed */
 static void pix16_heart(pix16_t *pix, int x, int y)
 {
-   static const char *hp[6] = {
-      ".##.##.",
-      "#WR####",
-      "#######",
-      ".#####.",
-      "..###..",
-      "...#..."
+   static const pix16_icon_rect_t rects[] = {
+      { 1, 0, 2, 1 }, { 4, 0, 2, 1 }, { 0, 1, 7, 2 },
+      { 1, 3, 5, 1 }, { 2, 4, 3, 1 }, { 3, 5, 1, 1 }
    };
-   uint16_t red = pix->conv(0xFFF04868);
-   uint16_t hi  = pix->conv(0xFFFFD0E0);
-   uint16_t sh  = pix->colors[PIX16_C_J_SHADOW];
-   int gx, gy;
-   for (gy = 0; gy < 6; gy++)
-      for (gx = 0; gx < 7; gx++)
-         if (hp[gy][gx] != '.')
-            pix16_fill(pix, x + gx + 1, y + gy + 1, 1, 1, sh);
-   for (gy = 0; gy < 6; gy++)
-      for (gx = 0; gx < 7; gx++)
-      {
-         char c = hp[gy][gx];
-         if (c == '.')
-            continue;
-         pix16_fill(pix, x + gx, y + gy, 1, 1, c == 'W' ? hi : red);
-      }
+   pix16_icon_rects(pix, x, y, pix->conv(0xFFF04868), rects, ARRAY_SIZE(rects), true);
+   pix16_fill(pix, x + 1, y + 1, 1, 1, pix->conv(0xFFFFD0E0));
 }
 
 static void pix16_j_list(pix16_t *pix, int x, int y, int w, int h, bool split)
