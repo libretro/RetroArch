@@ -4634,6 +4634,32 @@ void menu_fixed_diagram_draw(const menu_entry_t *entry, void *ctx, unsigned dims
    unsigned first = 0, held, result;
    unsigned pad, i;
    int u = (int)unit;
+   if (entry->enum_idx == MENU_ENUM_LABEL_VIDEO_SWAP_INTERVAL
+         || entry->enum_idx == MENU_ENUM_LABEL_VIDEO_BLACK_FRAME_INSERTION
+         || entry->enum_idx == MENU_ENUM_LABEL_VIDEO_BFI_DARK_FRAMES)
+   {
+      bool swap = entry->enum_idx == MENU_ENUM_LABEL_VIDEO_SWAP_INTERVAL;
+      unsigned period = swap ? settings->uints.video_swap_interval
+                             : settings->uints.video_black_frame_insertion + 1;
+      unsigned count;
+      int step;
+      /* Auto has no fixed cadence. BFI starts with the original frame,
+       * then any lit duplicates, then the clamped number of dark frames. */
+      if (!period || period > 16)
+         return;
+      held = swap ? 1 : period - MIN(period - 1, settings->uints.video_bfi_dark_frames);
+      /* Show whole cycles. Use wider marks for common short periods. */
+      count = (period <= 8 ? 8 : 16) / period * period;
+      step  = period <= 8 ? 4 * u : 2 * u;
+      x -= ((int)count * step - u) / 2;
+      for (i = 0; i < count; i++, x += step)
+      {
+         bool lit = i % period < held;
+         rect(ctx, dims, x, lit ? y - 3 * u : y + u, step - u,
+               lit ? 6 * u : 2 * u, color);
+      }
+      return;
+   }
    if (entry->setting_type == ST_FLOAT)
    {
       bool vertical = entry->enum_idx == MENU_ENUM_LABEL_VIDEO_VIEWPORT_BIAS_Y;
