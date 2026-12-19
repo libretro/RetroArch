@@ -1989,7 +1989,10 @@ static retro_atomic_int_t task_ep_epoch      = RETRO_ATOMIC_INT_INITIALIZER(0);
 static retro_atomic_int_t task_ep_readers[2] = {
    RETRO_ATOMIC_INT_INITIALIZER(0), RETRO_ATOMIC_INT_INITIALIZER(0) };
 /* Unlinked while a reader may still hold them; the checking thread's. */
-static retro_task_t *task_ep_limbo[2]        = { NULL, NULL };
+static task_queue_t task_ep_limbo[2];
+/* Eligible batches in grace-period order, separate from both epochs so
+ * spreading expensive cleanup across frames never holds back readers. */
+static task_queue_t task_ep_ready;
 
 static int task_ep_enter(void)
 {
@@ -2074,19 +2077,22 @@ static void task_ep_retire(retro_task_t *task)
       return;
    }
    {
-      int e                = retro_atomic_load_relaxed_int(&task_ep_epoch);
-      task->next           = task_ep_limbo[e & 1];
-      task_ep_limbo[e & 1] = task;
+      int e = retro_atomic_load_relaxed_int(&task_ep_epoch);
+      task_queue_t *batch = &task_ep_limbo[e & 1];
+      if (!batch->front)
+         batch->back = task;
+      task->next   = batch->front;
+      batch->front = task;
    }
 }
 
-/* Frees what the readers of the last epoch have let go of, and opens
- * the next one.  Checking thread only. */
-static void task_ep_reclaim(void)
+/* Checking thread only. Move the entire eligible batch in constant
+ * time, retaining the existing order within each epoch. */
+static void task_ep_advance(void)
 {
    int e   = retro_atomic_load_relaxed_int(&task_ep_epoch);
    int old = (e + 1) & 1;
-   retro_task_t *task;
+   task_queue_t *batch = &task_ep_limbo[old];
    if (retro_atomic_load_acquire_ptr(&task_str_retired))
    {
       struct task_str_node *node = (struct task_str_node*)
@@ -2099,22 +2105,41 @@ static void task_ep_reclaim(void)
          node                = next;
       }
    }
-   if (     !task_ep_limbo[0]    && !task_ep_limbo[1]
+   if (     !task_ep_limbo[0].front && !task_ep_limbo[1].front
          && !task_str_limbo[0]   && !task_str_limbo[1])
       return;
    if (retro_atomic_load_seq_cst_int(&task_ep_readers[old]))
       return;
-   task               = task_ep_limbo[old];
-   task_ep_limbo[old] = NULL;
-   while (task)
+   if (batch->front)
    {
-      retro_task_t *next = task->next;
-      task_retired_free(task);
-      task = next;
+      if (task_ep_ready.front)
+         task_ep_ready.back->next = batch->front;
+      else
+         task_ep_ready.front = batch->front;
+      task_ep_ready.back = batch->back;
+      batch->front = batch->back = NULL;
    }
    task_str_free_list(task_str_limbo[old]);
    task_str_limbo[old] = NULL;
    retro_atomic_fetch_add_seq_cst_int(&task_ep_epoch, 1);
+}
+
+/* A frame gets a separate retirement allowance for deferred cleanup.
+ * Blocking waits and shutdown drain eligible tasks in full. */
+static void task_ep_drain(bool bounded)
+{
+   unsigned done = 0;
+   retro_time_t started = bounded && task_retire_budget_usec
+         ? cpu_features_get_time_usec() : 0;
+   while (task_ep_ready.front
+         && (!bounded || task_retire_budget_allows(done, started)))
+   {
+      retro_task_t *task = task_queue_get(&task_ep_ready);
+      if (!task_ep_ready.front)
+         task_ep_ready.back = NULL;
+      task_retired_free(task);
+      done++;
+   }
 }
 
 /* --- the live list --- */
@@ -2808,7 +2833,9 @@ static void retro_task_threaded_gather(void)
    task_queue_cancel_deferred();
    if (retro_atomic_load_acquire_ptr(&task_orphans))
       task_orphans_reclaim();
-   task_ep_reclaim();
+   task_ep_advance();
+   if (task_ep_ready.front)
+      task_ep_drain(true);
 
    /* Nothing running and nothing finished, as on nearly every frame. */
    if (   !retro_atomic_load_acquire_int(&tasks_running_count)
@@ -2857,7 +2884,10 @@ static void retro_task_threaded_gather(void)
 
       while (task_retire.front)
       {
-         if (!task_retire_budget_allows(done, started))
+         /* While catching up, admit at most one more retirement per
+          * check. Cleanup always releases at least one, too. */
+         if ((done && task_ep_ready.front)
+               || !task_retire_budget_allows(done, started))
             break;
          task = task_queue_get(&task_retire);
          if (!task_retire.front)
@@ -2896,6 +2926,8 @@ static void retro_task_threaded_wait(retro_task_condition_fn_t cond, void* data)
    do
    {
       retro_task_threaded_gather();
+      if (task_ep_ready.front)
+         task_ep_drain(false);
 
       if ((wait = task_threaded_busy()))
       {
@@ -3422,8 +3454,9 @@ static void retro_task_threaded_deinit(void)
    retro_task_threaded_give_lists();
    task_orphans_reclaim();
    /* Both epochs' worth, with no finder left inside. */
-   task_ep_reclaim();
-   task_ep_reclaim();
+   task_ep_advance();
+   task_ep_advance();
+   task_ep_drain(false);
    task_lf_structures_free();
    if (retro_atomic_fetch_sub_int(&gen->refs, 1) == 1)
       free(gen);
@@ -3761,8 +3794,9 @@ static void retro_task_threaded_deinit(void)
    retro_task_threaded_give_lists();
    task_orphans_reclaim();
    /* Both epochs' worth, with no finder left inside. */
-   task_ep_reclaim();
-   task_ep_reclaim();
+   task_ep_advance();
+   task_ep_advance();
+   task_ep_drain(false);
    task_lf_structures_free();
    task_gcd = NULL;
    task_gcd_unref(g);

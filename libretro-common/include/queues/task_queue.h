@@ -1030,7 +1030,10 @@ void task_queue_init(bool threaded, retro_task_queue_msg_t msg_push);
  * however long the callbacks took. With a budget, a check retires at
  * least one task, then stops once @retire_max tasks or @retire_usec
  * microseconds have gone by; the rest stay queued, still findable,
- * for the next check.
+ * for the next check. On the lock-free runner a reader can delay
+ * cleanup past retirement. Once safe, those cleanups get a separate
+ * allowance with the same limits. While a backlog remains, each check
+ * retires at most one new task. Waits drain eligible cleanups in full.
  *
  * Handlers (unthreaded queue only): task handlers run on the checking
  * thread, one call per running task per check. With a budget, a check

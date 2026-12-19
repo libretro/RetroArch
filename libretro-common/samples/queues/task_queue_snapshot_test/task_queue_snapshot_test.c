@@ -440,6 +440,63 @@ static void test_scalar_publication(void)
 }
 
 #ifdef TASK_QUEUE_LF
+static unsigned cleaned;
+
+static void delayed_cleanup(retro_task_t *t)
+{
+   (void)t;
+   cleaned++;
+}
+
+static void hold_batch(unsigned count)
+{
+   int e = task_ep_enter();
+   unsigned before = cleaned;
+   while (count--)
+   {
+      retro_task_t *t = task_init();
+      assert(t);
+      t->cleanup = delayed_cleanup;
+      task_ep_retire(t);
+   }
+   task_queue_check();
+   task_queue_check();
+   assert(cleaned == before);
+   task_ep_leave(e);
+}
+
+static void test_delayed_cleanup(void)
+{
+   task_queue_init(true, NULL);
+   task_queue_set_budget(0, 2, 0);
+   hold_batch(7);
+   task_queue_check();
+   assert(cleaned == 2);
+   task_queue_check();
+   assert(cleaned == 4);
+   task_queue_wait(NULL, NULL);
+   assert(cleaned == 7);
+
+   hold_batch(8);
+   task_queue_check();
+   assert(cleaned == 9);
+   /* Let a second epoch become eligible before the first drains. */
+   {
+      int e = task_ep_enter();
+      retro_task_t *t = task_init();
+      assert(t);
+      t->cleanup = delayed_cleanup;
+      task_ep_retire(t);
+      task_queue_check();
+      task_ep_leave(e);
+   }
+   task_queue_check();
+   assert(cleaned == 13);
+   task_queue_deinit();
+   assert(cleaned == 16);
+   task_queue_set_budget(0, 0, 0);
+}
+
 /* Exercise both the cached and unknown predecessor paths, including
  * a prepend between removals and a task returned by a runner switch. */
 static void test_live_unlink(void)
@@ -609,6 +666,7 @@ int main(void)
    test_regular_progress();
 #ifdef TASK_QUEUE_LF
    test_live_unlink();
+   test_delayed_cleanup();
 #endif
    test_progress_format();
    test_suppressed_completion(false);
