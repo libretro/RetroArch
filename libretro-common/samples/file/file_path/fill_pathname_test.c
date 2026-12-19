@@ -269,6 +269,14 @@ static void set_home(const char *home)
 #endif
 }
 
+static int path_same(const char *a, const char *b);
+
+#ifdef _WIN32
+#define TEST_DRIVE "C:"
+#else
+#define TEST_DRIVE ""
+#endif
+
 /* fill_pathname_abbreviated_or_relative() resolves a relative @in_path
  * against @in_refpath's directory before choosing between the
  * relative and abbreviated forms.  That join still carries its '..'
@@ -285,13 +293,13 @@ static void test_abbreviated_or_relative_long_join(void)
 
    set_home("/nonexistent-home");
 
-   _len = strlcpy(refpath, "/r/s/t/u/v/w/", sizeof(refpath));
+   _len = strlcpy(refpath, TEST_DRIVE "/r/s/t/u/v/w/", sizeof(refpath));
    for (i = 0; i < 230; i++)
       refpath[_len++] = 'a';
    strlcpy(refpath + _len, "/b/c/d/preset_a.slangp", sizeof(refpath) - _len);
 
    _len = fill_pathname_abbreviated_or_relative(out, refpath, rel, sizeof(out));
-   if (_len != strlen(rel) || strcmp(out, rel))
+   if (_len != strlen(rel) || !path_same(out, rel))
    {
       printf("[FAILED] long-join reference gave \"%s\" (%zu)\n", out, _len);
       failures++;
@@ -302,7 +310,7 @@ static void test_abbreviated_or_relative_long_join(void)
    /* A same-directory reference wins even when the destination
     * cannot hold the full filename. */
    _len = fill_pathname_abbreviated_or_relative(out,
-         "/r/a/preset_a.slangp", "/r/a/preset_b.slangp", 8);
+         TEST_DRIVE "/r/a/preset_a.slangp", TEST_DRIVE "/r/a/preset_b.slangp", 8);
    if (_len != strlen("preset_b.slangp") || strcmp(out, "preset_"))
    {
       printf("[FAILED] clipped sibling reference gave \"%s\" (%zu)\n", out, _len);
@@ -310,19 +318,30 @@ static void test_abbreviated_or_relative_long_join(void)
    }
 
    _len = fill_pathname_abbreviated_or_relative(out,
-         "/r/a/preset_a.slangp", "preset_b.slangp", sizeof(out));
+         TEST_DRIVE "/r/a/preset_a.slangp", "preset_b.slangp", sizeof(out));
    if (_len != strlen("preset_b.slangp") || strcmp(out, "preset_b.slangp"))
    {
       printf("[FAILED] sibling reference gave \"%s\" (%zu)\n", out, _len);
       failures++;
    }
 
+   /* The filename can overlap the output when shortening in place. */
+   strlcpy(out, TEST_DRIVE "/r/long-sibling-name.slangp", sizeof(out));
+   _len = fill_pathname_abbreviated_or_relative(out,
+         TEST_DRIVE "/r/base.slangp", out, sizeof(out));
+   if (_len != strlen("long-sibling-name.slangp")
+         || strcmp(out, "long-sibling-name.slangp"))
+   {
+      printf("[FAILED] in-place sibling gave \"%s\" (%zu)\n", out, _len);
+      failures++;
+   }
+
    /* Same reference from a shallow preset: the absolute form is
     * shallower than the relative one, so it is chosen. */
    _len = fill_pathname_abbreviated_or_relative(out,
-         "/r/a/b/c/d/preset_a.slangp", rel, sizeof(out));
-   if (     _len != strlen("/r/x/preset_b.slangp")
-         || strcmp(out, "/r/x/preset_b.slangp"))
+         TEST_DRIVE "/r/a/b/c/d/preset_a.slangp", rel, sizeof(out));
+   if (     _len != strlen(TEST_DRIVE "/r/x/preset_b.slangp")
+         || !path_same(out, TEST_DRIVE "/r/x/preset_b.slangp"))
    {
       printf("[FAILED] short reference gave \"%s\" (%zu)\n", out, _len);
       failures++;
@@ -333,8 +352,8 @@ static void test_abbreviated_or_relative_long_join(void)
    /* An absolute path sharing no directory with the preset stays
     * absolute when the relative form would be deeper. */
    _len = fill_pathname_abbreviated_or_relative(out,
-         "/r/a/b/c/d/preset_a.slangp", "/z/p.slangp", sizeof(out));
-   if (strcmp(out, "/z/p.slangp"))
+         TEST_DRIVE "/r/a/b/c/d/preset_a.slangp", TEST_DRIVE "/z/p.slangp", sizeof(out));
+   if (!path_same(out, TEST_DRIVE "/z/p.slangp"))
    {
       printf("[FAILED] absolute reference gave \"%s\"\n", out);
       failures++;
@@ -342,6 +361,8 @@ static void test_abbreviated_or_relative_long_join(void)
    else
       printf("[SUCCESS] absolute reference preferred over deeper relative\n");
 }
+
+#undef TEST_DRIVE
 
 /* Equal but for which slash separates. */
 static int path_same(const char *a, const char *b)

@@ -1525,12 +1525,40 @@ size_t fill_pathname_abbreviated_or_relative(char *s,
    size_t _len;
    int rel_slashes;
    const char *trimmed_path, *trimmed_base;
+   char *paths, *abs_path, *ref_path;
+
+   /* Absolute siblings need no expansion or working buffers. Check
+    * both separators since the slow path normalizes them below. */
+#ifdef _WIN32
+   bool absolute = ((in_path[0] >= 'A' && in_path[0] <= 'Z')
+                 || (in_path[0] >= 'a' && in_path[0] <= 'z'))
+                && in_path[1] == ':' && PATH_CHAR_IS_SLASH(in_path[2]);
+#else
+   bool absolute = in_path[0] == '/';
+#endif
+   if (absolute
+         && path_relative_split(in_path, in_refpath, &trimmed_path, &trimmed_base)
+         && !strpbrk(trimmed_base, "/\\"))
+   {
+      size_t name_len = strcspn(trimmed_path, "/\\");
+      if (!trimmed_path[name_len]
+            && (size_t)(trimmed_path - in_path) + name_len < PATH_MAX_LENGTH)
+      {
+         /* The destination can overlap either input. */
+         if (len)
+         {
+            size_t n = name_len < len ? name_len : len - 1;
+            memmove(s, trimmed_path, n);
+            s[n] = '\0';
+         }
+         return name_len;
+      }
+   }
+
    /* Both working paths on the heap, to keep the frame within the
     * 2 KiB thread-stack budget. */
-   char *paths    = (char*)malloc(2 * PATH_MAX_LENGTH);
-   char *abs_path = paths;
-   char *ref_path;
-
+   paths    = (char*)malloc(2 * PATH_MAX_LENGTH);
+   abs_path = paths;
    if (!abs_path)
    {
       if (len)
