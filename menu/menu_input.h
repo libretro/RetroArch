@@ -154,9 +154,14 @@ struct menu_bind_state_port
 {
    int16_t axes[MENU_MAX_AXES];
    uint16_t hats[MENU_MAX_HATS];
-   /* bits */
-   uint32_t mouse_buttons;
    input_bits_t buttons;
+};
+
+struct menu_bind_state_frame
+{
+   struct menu_bind_state_port ports[MAX_USERS];
+   /* Only the selected port captures the keyboard and mouse. */
+   uint32_t mouse_buttons;
    uint32_t keys[(RETROK_LAST + 31) / 32];
 };
 
@@ -187,7 +192,7 @@ struct menu_bind_state
    struct retro_keybind buffer;
 
    /* this frame's and the last, in turn: [now] is this frame's */
-   struct menu_bind_state_port state[2][MAX_USERS];
+   struct menu_bind_state_frame state[2];
    struct menu_bind_axis_state axis_state[MAX_USERS];
 
    unsigned begin;

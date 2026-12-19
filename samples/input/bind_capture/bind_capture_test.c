@@ -382,6 +382,9 @@ static void test_hotkey_sharer(void)
    settings.uints.input_remap_ports[1]  = 0;
 
    CHECK(bind_start(0, id));
+   /* The lower-numbered sharer wins a simultaneous press. The
+    * keyboard is checked only when the user's own slot is reached. */
+   driver_key = RETROK_x;
    pad_buttons[0] = 1 << 5;
    CHECK(bind_step());
    input_config_plays_as_hotkey(0, id, &key, &axis);
@@ -390,11 +393,21 @@ static void test_hotkey_sharer(void)
    CHECK(key == NO_BTN);
    CHECK(binds[0][id].joykey == NO_BTN);
 
+   CHECK(RETRO_KEYBIND_KEY(&binds[0][id]) != RETROK_x);
+   driver_key = 0;
    pad_buttons[0] = 0;
    CHECK(bind_start(0, id));
    pad_buttons[1] = 1 << 6;
    CHECK(bind_step());
    CHECK(binds[0][id].joykey == 6);
+   input_config_plays_as_hotkey(0, id, &key, &axis);
+   CHECK(key == 5);
+
+   pad_buttons[1] = 0;
+   CHECK(bind_start(0, id));
+   driver_key = RETROK_y;
+   CHECK(bind_step());
+   CHECK(RETRO_KEYBIND_KEY(&binds[0][id]) == RETROK_y);
    input_config_plays_as_hotkey(0, id, &key, &axis);
    CHECK(key == 5);
 }

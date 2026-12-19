@@ -26,6 +26,7 @@ for path, names in (
     ('menu/menu_driver.c', (
         'menu_bind_is_trigger',
         'menu_bind_first_bit',
+        'menu_bind_find_key_or_mouse',
         'menu_input_key_bind_poll_find_hold_pad',
         'menu_input_key_bind_poll_find_hold',
         'menu_input_key_bind_poll_find_trigger_pad',

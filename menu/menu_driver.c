@@ -1650,26 +1650,23 @@ static unsigned menu_bind_first_bit(const uint32_t *now,
    return words * 32;
 }
 
-static bool menu_input_key_bind_poll_find_hold_pad(
-      struct menu_bind_state *new_state,
-      struct retro_keybind *output,
-      unsigned p)
+static bool menu_bind_find_key_or_mouse(
+      const struct menu_bind_state_frame *n,
+      const struct menu_bind_state_frame *o,
+      struct retro_keybind *output)
 {
-   unsigned a, b, h;
-   const struct menu_bind_state_port *n =
-      &new_state->state[new_state->now][p];
-
-   b = menu_bind_first_bit(n->keys, NULL, ARRAY_SIZE(n->keys));
+   unsigned b;
+   b = menu_bind_first_bit(n->keys, o ? o->keys : NULL, ARRAY_SIZE(n->keys));
    if (b < RETROK_LAST)
    {
       RETRO_KEYBIND_SET_KEY(output, (enum retro_key)b);
-      new_state->from_keys = true;
       return true;
    }
 
    for (b = 0; b < MENU_MAX_MBUTTONS; b++)
    {
-      bool found = BIT32_GET(n->mouse_buttons, b);
+      bool found = BIT32_GET(n->mouse_buttons, b)
+            && (!o || !BIT32_GET(o->mouse_buttons, b));
 
       if (!found)
          continue;
@@ -1686,9 +1683,27 @@ static bool menu_input_key_bind_poll_find_hold_pad(
          case RETRO_DEVICE_ID_MOUSE_HORIZ_WHEELUP:
          case RETRO_DEVICE_ID_MOUSE_HORIZ_WHEELDOWN:
             RETRO_KEYBIND_SET_MBUTTON(output, b);
-            new_state->from_keys = true;
             return true;
       }
+   }
+
+   return false;
+}
+
+static bool menu_input_key_bind_poll_find_hold_pad(
+      struct menu_bind_state *new_state,
+      struct retro_keybind *output,
+      unsigned p)
+{
+   unsigned a, b, h;
+   const struct menu_bind_state_port *n =
+      &new_state->state[new_state->now].ports[p];
+
+   if (p == new_state->port && menu_bind_find_key_or_mouse(
+            &new_state->state[new_state->now], NULL, output))
+   {
+      new_state->from_keys = true;
+      return true;
    }
 
    b = menu_bind_first_bit(n->buttons.data, NULL,
@@ -1783,40 +1798,16 @@ static bool menu_input_key_bind_poll_find_trigger_pad(
 {
    unsigned a, b, h;
    const struct menu_bind_state_port *n =
-      &new_state->state[new_state->now][p];
+      &new_state->state[new_state->now].ports[p];
    const struct menu_bind_state_port *o =
-      &new_state->state[!new_state->now][p];
+      &new_state->state[!new_state->now].ports[p];
 
-   b = menu_bind_first_bit(n->keys, o->keys, ARRAY_SIZE(n->keys));
-   if (b < RETROK_LAST)
+   if (p == new_state->port && menu_bind_find_key_or_mouse(
+            &new_state->state[new_state->now],
+            &new_state->state[!new_state->now], output))
    {
-      RETRO_KEYBIND_SET_KEY(output, (enum retro_key)b);
       new_state->from_keys = true;
       return true;
-   }
-
-   for (b = 0; b < MENU_MAX_MBUTTONS; b++)
-   {
-      bool found = BIT32_GET(n->mouse_buttons, b) && !BIT32_GET(o->mouse_buttons, b);
-
-      if (!found)
-         continue;
-
-      switch (b)
-      {
-         case RETRO_DEVICE_ID_MOUSE_LEFT:
-         case RETRO_DEVICE_ID_MOUSE_RIGHT:
-         case RETRO_DEVICE_ID_MOUSE_MIDDLE:
-         case RETRO_DEVICE_ID_MOUSE_BUTTON_4:
-         case RETRO_DEVICE_ID_MOUSE_BUTTON_5:
-         case RETRO_DEVICE_ID_MOUSE_WHEELUP:
-         case RETRO_DEVICE_ID_MOUSE_WHEELDOWN:
-         case RETRO_DEVICE_ID_MOUSE_HORIZ_WHEELUP:
-         case RETRO_DEVICE_ID_MOUSE_HORIZ_WHEELDOWN:
-            RETRO_KEYBIND_SET_MBUTTON(output, b);
-            new_state->from_keys = true;
-            return true;
-      }
    }
 
    b = menu_bind_first_bit(n->buttons.data, o->buttons.data,
@@ -5889,14 +5880,16 @@ static void menu_input_key_bind_poll_bind_state(
    unsigned b;
    bool state_inited                       = input_driver_has_device_state();
    unsigned port                           = state->port;
-   struct menu_bind_state_port *ports;
+   struct menu_bind_state_frame *frame;
 
    /* last frame's stays as it is, to be compared with */
    state->now                              = !state->now;
-   ports                                   = state->state[state->now];
+   frame                                   = &state->state[state->now];
+   frame->mouse_buttons                    = 0;
+   memset(frame->keys, 0, sizeof(frame->keys));
    for (b = 0; b < MAX_USERS; b++)
       if (b == port || ((state->listen >> b) & 1))
-         memset(&ports[b], 0, sizeof(ports[b]));
+         memset(&frame->ports[b], 0, sizeof(frame->ports[b]));
 
    if (state_inited)
    {
@@ -5914,26 +5907,26 @@ static void menu_input_key_bind_poll_bind_state(
                   joy_idx,
                   state->user,
                   RETRO_DEVICE_MOUSE, 0, b))
-            BIT32_SET(ports[port].mouse_buttons, b);
+            BIT32_SET(frame->mouse_buttons, b);
       }
 
-      input_driver_bind_capture_keys(joy_idx, ports[port].keys);
+      input_driver_bind_capture_keys(joy_idx, frame->keys);
    }
 
    state->skip                = timed_out;
 
    /* the controller itself: polled, then read as it has it */
    input_driver_capture_pad(port, true,
-         &ports[port].buttons, MENU_MAX_BUTTONS,
-         ports[port].axes,    MENU_MAX_AXES,
-         ports[port].hats,    MENU_MAX_HATS);
+         &frame->ports[port].buttons, MENU_MAX_BUTTONS,
+         frame->ports[port].axes,    MENU_MAX_AXES,
+         frame->ports[port].hats,    MENU_MAX_HATS);
    /* and for a hotkey, the controllers sharing its core port */
    for (b = 0; b < MAX_USERS; b++)
       if (b != port && ((state->listen >> b) & 1))
          input_driver_capture_pad(b, false,
-               &ports[b].buttons, MENU_MAX_BUTTONS,
-               ports[b].axes,    MENU_MAX_AXES,
-               ports[b].hats,    MENU_MAX_HATS);
+               &frame->ports[b].buttons, MENU_MAX_BUTTONS,
+               frame->ports[b].axes,    MENU_MAX_AXES,
+               frame->ports[b].hats,    MENU_MAX_HATS);
 }
 
 MENU_NOINLINE static int menu_dialog_iterate(
