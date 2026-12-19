@@ -9772,32 +9772,44 @@ static void pix16_logo_shine(pix16_t *pix, const struct pix16_art *art,
 {
    int ph = ms % PIX16_SHINE_EVERY_MS;
    int w  = (int)art->w, h = (int)art->h;
-   int span, pos, x, y;
-   uint16_t core = pix->conv(0xFFFFFFFF);
-   uint16_t edge = pix->conv(0xFFC8DCFF);
+   int span, pos, x, y, left, right, bottom;
+   uint16_t core, edge;
+
    if (ms < 400 || ph >= PIX16_SHINE_MS)
       return;
    span = w + h + 24;                      /* the band travels x + y */
    pos  = -12 + span * ph / PIX16_SHINE_MS;
-   for (y = 0; y < h; y++)
+
+   /* Intersect the visible logo with the diagonal band before
+    * touching the mask. All bounds are in logo coordinates. */
+   left   = MAX(0, pix->clip_x0 - lx);
+   right  = MIN(w, pix->clip_x1 - lx);
+   y      = MAX(0, pix->clip_y0 - ly);
+   bottom = MIN(h, pix->clip_y1 - ly);
+   y      = MAX(y, pos - 6 - (right - 1));
+   bottom = MIN(bottom, pos + 7 - left);
+   if (left >= right || y >= bottom)
+      return;
+
+   core = pix->conv(0xFFFFFFFF);
+   edge = pix->conv(0xFFC8DCFF);
+   for (; y < bottom; y++)
    {
-      int py = ly + y;
-      if (py < pix->clip_y0 || py >= pix->clip_y1)
-         continue;
-      for (x = 0; x < w; x++)
+      int centre = pos - y;
+      int end = MIN(right, centre + 7);
+      uint16_t *row = pix->fb + (size_t)(ly + y - pix->fb_y) * pix->fb_stride;
+      for (x = MAX(left, centre - 6); x < end; x++)
       {
-         int d = x + y - pos, px = lx + x;
-         if (d < -6 || d > 6 || art->mask[(size_t)y * art->w + x] != 2)
-            continue;
-         if (px < pix->clip_x0 || px >= pix->clip_x1)
+         int d = x - centre, px = lx + x - pix->fb_x;
+         if (art->mask[(size_t)y * art->w + x] != 2)
             continue;
          /* white core, pale band, dithered fringe */
          if (d >= -1 && d <= 1)
-            pix->fb[py * PIX16_FB_WIDTH + px] = core;
+            row[px] = core;
          else if (d >= -3 && d <= 3)
-            pix->fb[py * PIX16_FB_WIDTH + px] = edge;
+            row[px] = edge;
          else if (((x ^ y) & 1) == 0)
-            pix->fb[py * PIX16_FB_WIDTH + px] = edge;
+            row[px] = edge;
       }
    }
 }
