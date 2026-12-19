@@ -1201,6 +1201,7 @@ static INLINE bool menu_setting_has_fixed_diagram_for(enum msg_hash_enums id, un
           || id == MENU_ENUM_LABEL_INPUT_BIND_HOLD
           || id == MENU_ENUM_LABEL_INPUT_BIND_TIMEOUT
           || id == MENU_ENUM_LABEL_INPUT_RUMBLE_GAIN
+          || id == MENU_ENUM_LABEL_INPUT_TURBO_MODE
           || id == MENU_ENUM_LABEL_INPUT_TURBO_PERIOD
           || id == MENU_ENUM_LABEL_INPUT_TURBO_DUTY_CYCLE);
 }
