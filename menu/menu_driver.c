@@ -5150,6 +5150,18 @@ void menu_fixed_diagram_draw(const menu_entry_t *entry, void *ctx, unsigned dims
       }
       return;
    }
+   if (entry->enum_idx == MENU_ENUM_LABEL_VIDEO_MAX_SWAPCHAIN_IMAGES)
+   {
+      unsigned images = settings->uints.video_max_swapchain_images;
+      if (!images || images > 4)
+         return;
+      /* Show the requested image count, independent of the number
+       * the presentation backend can actually provide. */
+      x -= ((int)images * 7 - 2) * u / 2;
+      for (i = 0; i < images; i++, x += 7 * u)
+         menu_diagram_frame(ctx, dims, x, y - 2 * u, 6 * u, 5 * u, u, color, rect);
+      return;
+   }
    if (entry->enum_idx == MENU_ENUM_LABEL_VIDEO_SHADER_SUBFRAMES)
    {
       unsigned passes = settings->uints.video_shader_subframes;

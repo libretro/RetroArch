@@ -1077,6 +1077,7 @@ static INLINE bool menu_setting_has_fixed_diagram(const menu_entry_t *entry)
 #endif
           || entry->enum_idx == MENU_ENUM_LABEL_VIDEO_HARD_SYNC_FRAMES
           || entry->enum_idx == MENU_ENUM_LABEL_VIDEO_SWAP_INTERVAL
+          || entry->enum_idx == MENU_ENUM_LABEL_VIDEO_MAX_SWAPCHAIN_IMAGES
           || entry->enum_idx == MENU_ENUM_LABEL_VIDEO_SHADER_SUBFRAMES
           || entry->enum_idx == MENU_ENUM_LABEL_VIDEO_BLACK_FRAME_INSERTION
           || entry->enum_idx == MENU_ENUM_LABEL_VIDEO_BFI_DARK_FRAMES
@@ -1126,6 +1127,7 @@ static INLINE bool menu_setting_is_choice(const menu_entry_t *entry)
       || (entry->setting_type == ST_UINT
          && (entry->enum_idx == MENU_ENUM_LABEL_AUDIO_FORMAT_NEGOTIATION
           || entry->enum_idx == MENU_ENUM_LABEL_AUDIO_RESAMPLER_QUALITY
+          || entry->enum_idx == MENU_ENUM_LABEL_VIDEO_DRIVER_PACING
 #ifdef HAVE_OVERLAY
           || entry->enum_idx == MENU_ENUM_LABEL_INPUT_OVERLAY_SHOW_INPUTS
           || entry->enum_idx == MENU_ENUM_LABEL_INPUT_OVERLAY_MOUSE_ALT_TWO_TOUCH_INPUT
