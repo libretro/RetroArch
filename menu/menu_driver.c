@@ -12255,6 +12255,31 @@ static VIDEO_NOINLINE void menu_driver_frame_work(struct menu_state *menu_st,
       menu_driver_mark_pressed_pads(menu_st, p_disp, current_time);
 }
 
+#ifdef HAVE_IMAGEVIEWER
+static void menu_open_dropped_image(struct menu_state *menu, const struct menu_file_drop *drop)
+{
+   struct texture_image image = {0};
+   const char *src = drop->files.elems[0].data;
+
+   if (drop->image_size)
+   {
+      image_texture_request_t request = {0};
+      enum image_type_enum type = menu_drop_image_type(src, drop->image_size);
+      if (type != IMAGE_TYPE_NONE)
+         image_texture_load_buffer_request(&image, type, src,
+               drop->image_size, &request, NULL, NULL);
+   }
+   else
+   {
+      if (path_is_media_type(src) != RARCH_CONTENT_IMAGE)
+         return;
+      image_texture_load(&image, src);
+   }
+   menu_open_image_texture(menu, &image);
+   image_texture_free(&image);
+}
+#endif
+
 static void menu_dispatch_entry_drop(struct menu_state *menu, const struct menu_file_drop *drop)
 {
    file_list_t *list;
@@ -12282,17 +12307,7 @@ static void menu_dispatch_entry_drop(struct menu_state *menu, const struct menu_
             menu_entry_drop(row.index, &drop->files);
 #ifdef HAVE_IMAGEVIEWER
          else if (cbs->enum_idx == MENU_ENUM_LABEL_LOAD_CONTENT_LIST)
-         {
-            struct texture_image image = {0};
-            image_texture_request_t request = {0};
-            const char *src = drop->files.elems[0].data;
-            enum image_type_enum type = menu_drop_image_type(src, drop->image_size);
-            if (type != IMAGE_TYPE_NONE)
-               image_texture_load_buffer_request(&image, type, src,
-                     drop->image_size, &request, NULL, NULL);
-            menu_open_image_texture(menu, &image);
-            image_texture_free(&image);
-         }
+            menu_open_dropped_image(menu, drop);
 #endif
          return;
       }
@@ -12340,6 +12355,10 @@ bool menu_driver_iterate(
                input_driver_set_keyboard_textbox_focus(true);
             }
          }
+#ifdef HAVE_IMAGEVIEWER
+         else if (!menu_input_dialog_get_display_kb() && menu_driver_fullscreen_viewer())
+            menu_open_dropped_image(menu_st, drop);
+#endif
          else if (drop->x < 0 || drop->y < 0 || !menu_st->driver_ctx
                || !menu_st->driver_ctx->environ_cb
                || menu_st->driver_ctx->environ_cb(MENU_ENVIRON_DROP_THUMBNAIL,
