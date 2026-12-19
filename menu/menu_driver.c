@@ -15970,25 +15970,27 @@ bool menu_button_state_update(menu_button_state_t *state,
 {
    bool keys = menu_button_uses_keyboard(menu);
    bool unified = keys && settings && settings->bools.menu_unified_controls;
-   bool swap = (!keys || unified) && settings
-         && settings->bools.input_menu_swap_ok_cancel_buttons;
-   unsigned edits = (!keys || unified) ? input_config_bind_edits(
-         menu->legend_port, keys ? MAX_USERS : menu->legend_pad) : 0;
+   bool mapped = !keys || unified;
+   bool swap = mapped && settings && settings->bools.input_menu_swap_ok_cancel_buttons;
+   /* The device generation tells menu_button_update when to classify
+    * the pad again. Only the resulting family and active binding rows
+    * affect these legends. Fixed keyboard shortcuts use neither row. */
+   unsigned port = mapped ? menu->legend_port : 0;
+   unsigned pad = keys ? MAX_USERS : menu->legend_pad;
+   unsigned family = keys ? MENU_BUTTONS_AUTO : menu->legend_family;
+   unsigned edits = mapped ? input_config_bind_edits(port, pad) : 0;
 
    if (state->keys == keys && state->unified == unified
-         && state->swap == swap
-         && state->port == menu->legend_port && state->pad == menu->legend_pad
-         && state->family == menu->legend_family
-         && state->generation == menu->legend_generation && state->edits == edits)
+         && state->swap == swap && state->port == port
+         && state->pad == pad && state->family == family && state->edits == edits)
       return false;
-   state->keys       = keys;
-   state->unified    = unified;
-   state->swap       = swap;
-   state->port       = menu->legend_port;
-   state->pad        = menu->legend_pad;
-   state->family     = menu->legend_family;
-   state->generation = menu->legend_generation;
-   state->edits      = edits;
+   state->keys    = keys;
+   state->unified = unified;
+   state->swap    = swap;
+   state->port    = port;
+   state->pad     = pad;
+   state->family  = family;
+   state->edits   = edits;
    return true;
 }
 

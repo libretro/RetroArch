@@ -1555,7 +1555,6 @@ static INLINE bool menu_button_uses_keyboard(const struct menu_state *menu)
  * Profile strings are borrowed during drawing and can go away later. */
 typedef struct menu_button_state
 {
-   unsigned generation;
    unsigned edits;
    uint8_t port;
    uint8_t pad;

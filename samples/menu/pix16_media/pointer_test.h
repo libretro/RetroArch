@@ -67,6 +67,15 @@ static void pix16_test_keyboard_guide(pix16_t *pix, struct menu_state *menu)
          pix->guide.keys && (pix->flags & PIX16_FLAG_FORCE_REDRAW));
    pix->flags &= ~PIX16_FLAG_FORCE_REDRAW;
    pix16_load_settings(pix);
+   menu->legend_keyboard = true;
+   menu->legend_pad = 0;
+   pix16_load_settings(pix);
+   CHECK("pad connection leaves the active keyboard guide idle",
+         !(pix->flags & PIX16_FLAG_FORCE_REDRAW));
+   pix->flags &= ~PIX16_FLAG_FORCE_REDRAW;
+   menu->legend_keyboard = false;
+   menu->legend_pad = MAX_USERS;
+   pix16_load_settings(pix);
    CHECK("unchanged keyboard guide stays idle",
          !(pix->flags & PIX16_FLAG_FORCE_REDRAW));
 
@@ -128,6 +137,12 @@ static void pix16_test_keyboard_guide(pix16_t *pix, struct menu_state *menu)
    pix16_load_settings(pix);
    CHECK("reconnecting the pad refreshes the idle controller guide",
          !pix->guide.keys && (pix->flags & PIX16_FLAG_FORCE_REDRAW));
+   pix->flags &= ~PIX16_FLAG_FORCE_REDRAW;
+   menu->legend_generation++;
+   pix16_load_settings(pix);
+   CHECK("another device changing leaves the same pad guide idle",
+         !(pix->flags & PIX16_FLAG_FORCE_REDRAW));
+   menu->legend_generation--;
    pix->flags &= ~PIX16_FLAG_FORCE_REDRAW;
    settings->bools.input_menu_swap_ok_cancel_buttons ^= true;
    pix16_load_settings(pix);

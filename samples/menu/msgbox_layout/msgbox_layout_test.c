@@ -1721,6 +1721,26 @@ static void rgui_redraw_lane(void)
       input_autoconf_bind_edit(1, id)->joykey = active;
       n = rgui_uploads(10, true);
       CHECK(!n, "a pad profile edit uploaded %u keyboard frames", n);
+      menu_st->legend_pad = MAX_USERS;
+      menu_st->legend_profile = MAX_USERS + 1;
+      menu_st->legend_family = MENU_BUTTONS_AUTO;
+      menu_st->legend_generation++;
+      n = rgui_uploads(10, true);
+      CHECK(!n, "unplugging a pad uploaded %u keyboard frames", n);
+      menu_st->legend_pad = 1;
+      menu_st->legend_profile = 2;
+      menu_st->legend_family = MENU_BUTTONS_XBOX;
+      menu_st->legend_generation++;
+      n = rgui_uploads(10, true);
+      CHECK(!n, "reconnecting a pad uploaded %u keyboard frames", n);
+      menu_st->legend_port = 1;
+      n = rgui_uploads(10, true);
+      CHECK(n == 1, "changing unified keyboard user uploaded %u frames", n);
+      config_get_ptr()->bools.menu_unified_controls = false;
+      rgui_uploads(1, true);
+      menu_st->legend_port = 0;
+      n = rgui_uploads(10, true);
+      CHECK(!n, "changing user uploaded %u fixed shortcut frames", n);
       menu_st->legend_keyboard = false;
       config_get_ptr()->bools.menu_unified_controls = unified;
    }
