@@ -12,7 +12,6 @@ import com.google.android.gms.tasks.OnFailureListener;
 import com.retroarch.browser.retroactivity.RetroActivityCommon;
 
 import java.util.Collections;
-import java.util.List;
 
 public class PlayCoreManager {
 
@@ -29,29 +28,22 @@ public class PlayCoreManager {
     private final SplitInstallStateUpdatedListener listener = new SplitInstallStateUpdatedListener() {
         @Override
         public void onStateUpdate(SplitInstallSessionState state) {
-            List<String> moduleNames = state.moduleNames();
-            String[] coreNames = new String[moduleNames.size()];
-
-            for(int i = 0; i < moduleNames.size(); i++) {
-                coreNames[i] = activity.unsanitizeCoreName(moduleNames.get(i));
-            }
-
             switch(state.status()) {
                 case SplitInstallSessionStatus.DOWNLOADING:
-                    activity.coreInstallStatusChanged(coreNames, INSTALL_STATUS_DOWNLOADING, state.bytesDownloaded(), state.totalBytesToDownload());
+                    activity.coreInstallStatusChanged(INSTALL_STATUS_DOWNLOADING, state.bytesDownloaded(), state.totalBytesToDownload());
                     break;
                 case SplitInstallSessionStatus.INSTALLING:
-                    activity.coreInstallStatusChanged(coreNames, INSTALL_STATUS_INSTALLING, state.bytesDownloaded(), state.totalBytesToDownload());
+                    activity.coreInstallStatusChanged(INSTALL_STATUS_INSTALLING, state.bytesDownloaded(), state.totalBytesToDownload());
                     break;
                 case SplitInstallSessionStatus.INSTALLED:
                     SplitInstallHelper.updateAppInfo(activity);
 
                     activity.updateSymlinks();
 
-                    activity.coreInstallStatusChanged(coreNames, INSTALL_STATUS_INSTALLED, state.bytesDownloaded(), state.totalBytesToDownload());
+                    activity.coreInstallStatusChanged(INSTALL_STATUS_INSTALLED, state.bytesDownloaded(), state.totalBytesToDownload());
                     break;
                 case SplitInstallSessionStatus.FAILED:
-                    activity.coreInstallStatusChanged(coreNames, INSTALL_STATUS_FAILED, state.bytesDownloaded(), state.totalBytesToDownload());
+                    activity.coreInstallStatusChanged(INSTALL_STATUS_FAILED, state.bytesDownloaded(), state.totalBytesToDownload());
                     break;
             }
         }

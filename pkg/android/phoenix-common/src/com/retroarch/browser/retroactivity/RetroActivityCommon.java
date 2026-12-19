@@ -2105,13 +2105,12 @@ public class RetroActivityCommon extends NativeActivity
   /**
    * Called when the status of a core install has changed.
    *
-   * @param coreNames Names of all cores that are currently being downloaded.
    * @param status One of INSTALL_STATUS_DOWNLOADING, INSTALL_STATUS_INSTALLING,
    *               INSTALL_STATUS_INSTALLED, or INSTALL_STATUS_FAILED
    * @param bytesDownloaded Number of bytes downloaded.
    * @param totalBytesToDownload Total number of bytes to download.
    */
-  public native void coreInstallStatusChanged(String[] coreNames, int status, long bytesDownloaded, long totalBytesToDownload);
+  public native void coreInstallStatusChanged(int status, long bytesDownloaded, long totalBytesToDownload);
 
   /**
    * Called when the user grants access to a Storage Access Framework tree.

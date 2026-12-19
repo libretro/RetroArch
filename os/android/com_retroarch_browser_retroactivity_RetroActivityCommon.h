@@ -78,10 +78,10 @@ JNIEXPORT void JNICALL Java_com_retroarch_browser_retroactivity_RetroActivityCom
 /*
  * Class:     com_retroarch_browser_retroactivity_RetroActivityCommon
  * Method:    coreInstallStatusChanged
- * Signature: ([Ljava/lang/String;IJJ)V
+ * Signature: (IJJ)V
  */
 JNIEXPORT void JNICALL Java_com_retroarch_browser_retroactivity_RetroActivityCommon_coreInstallStatusChanged
-  (JNIEnv *, jobject, jobjectArray, jint, jlong, jlong);
+  (JNIEnv *, jobject, jint, jlong, jlong);
 
 #ifdef __cplusplus
 }

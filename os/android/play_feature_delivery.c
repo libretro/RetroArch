@@ -141,28 +141,15 @@ JNIEXPORT void JNICALL Java_com_retroarch_browser_retroactivity_RetroActivityCom
 /*
  * Class:     com_retroarch_browser_retroactivity_RetroActivityCommon
  * Method:    coreInstallStatusChanged
- * Signature: ([Ljava/lang/String;IJJ)V
+ * Signature: (IJJ)V
  */
 JNIEXPORT void JNICALL Java_com_retroarch_browser_retroactivity_RetroActivityCommon_coreInstallStatusChanged
-      (JNIEnv *env, jobject thisObj, jobjectArray core_names, jint status, jlong bytes_downloaded, jlong total_bytes_to_download)
+      (JNIEnv *env, jobject thisObj, jint status, jlong bytes_downloaded, jlong total_bytes_to_download)
 {
    play_feature_delivery_state_t* state = play_feature_delivery_get_state();
    unsigned progress                    = 100;
    enum play_feature_delivery_install_status last_status;
    bool active                          = true;
-
-   /* Note: core_names is a list of cores that
-    * are currently installing. We should check
-    * that the active core is in this list
-    * before updating the status, but if multiple
-    * installs are queued then it seems dubious
-    * to filter like this - i.e. is it possible
-    * for an entry to drop off the queue before
-    * the entire transaction is complete? If so,
-    * then we may risk 'missing' the final status
-    * update...
-    * We therefore just monitor the transaction
-    * as a whole, and disregard core names... */
 
    /* Determine download progress */
    if (total_bytes_to_download > 0)

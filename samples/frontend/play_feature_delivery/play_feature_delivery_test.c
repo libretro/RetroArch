@@ -130,7 +130,7 @@ static retro_atomic_int_t torn;
 static void status_changed(int status, long done, long total)
 {
    Java_com_retroarch_browser_retroactivity_RetroActivityCommon_coreInstallStatusChanged(
-         &test_env, NULL, NULL, status, done, total);
+         &test_env, NULL, status, done, total);
 }
 
 /* Java's thread: progress for whatever transaction is active. */
@@ -216,7 +216,7 @@ int main(void)
 
    /* A progress update wakes it too. */
    Java_com_retroarch_browser_retroactivity_RetroActivityCommon_coreInstallStatusChanged(
-         &test_env, NULL, NULL, 0, 50, 100);
+         &test_env, NULL, 0, 50, 100);
    CHECK(wakes == 2 && woken == 77, "a progress update did not wake the task");
    CHECK(play_feature_delivery_download_status(&status, &progress)
          && progress == 50, "the progress was %u, want 50", progress);
