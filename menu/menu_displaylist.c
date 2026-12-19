@@ -3458,6 +3458,8 @@ static struct menu_displaylist_lend
    /* DISPLAYLIST_DROPDOWN_LIST(_SPECIAL): a setting's or a core
     * option's values and the one label every row shares */
    char setting_rows[64 * 1024];
+   /* Shared across lists and never overwritten once formatted. */
+   char port_ids[MAX_USERS][MAX_USERS <= 100 ? 3 : 11];
 } menu_displaylist_lend;
 static bool menu_displaylist_lend_registered;
 
@@ -3471,14 +3473,19 @@ typedef struct menu_displaylist_lend_cursor
 static menu_displaylist_lend_cursor_t menu_displaylist_slot_lend;
 static menu_displaylist_lend_cursor_t menu_displaylist_setting_lend;
 
-/* Starts a list's rows at the start of its region */
-static VIDEO_NOINLINE void menu_displaylist_lend_begin(
-      menu_displaylist_lend_cursor_t *cursor, char *base, size_t size)
+static void menu_displaylist_register_strings(void)
 {
    if (!menu_displaylist_lend_registered)
       menu_displaylist_lend_registered = file_list_add_static_strings(
             (const char*)&menu_displaylist_lend,
             sizeof(menu_displaylist_lend));
+}
+
+/* Starts a list's rows at the start of its region */
+static VIDEO_NOINLINE void menu_displaylist_lend_begin(
+      menu_displaylist_lend_cursor_t *cursor, char *base, size_t size)
+{
+   menu_displaylist_register_strings();
    cursor->base = base;
    cursor->size = menu_displaylist_lend_registered ? size : 0;
    cursor->used = 0;
@@ -3575,6 +3582,20 @@ static char *menu_displaylist_prepend_uint(char *p, uint32_t value)
       value /= 10;
    } while (value);
    return p;
+}
+
+/* Port links and remapping rows carry the same zero-based decimal ID.
+ * Keep the digits right-aligned in each zero-initialized slot. */
+static VIDEO_NOINLINE const char *menu_displaylist_port_id(unsigned port)
+{
+   char *slot = menu_displaylist_lend.port_ids[port];
+   char *end  = slot + sizeof(menu_displaylist_lend.port_ids[0]) - 1;
+   menu_displaylist_register_strings();
+   if (!end[-1])
+      menu_displaylist_prepend_uint(end, port);
+   while (!*slot)
+      slot++;
+   return slot;
 }
 
 /* Return the first digit or sign, with the terminator at end[-1]. */
@@ -11425,9 +11446,7 @@ static unsigned menu_displaylist_parse_input_port_links(
             name, u + 1);
       if (remaps)
       {
-         char lbl[16];
-         snprintf(lbl, sizeof(lbl), "%u", u);
-         added = menu_entries_append(list, text, lbl, MSG_UNKNOWN,
+         added = menu_entries_append(list, text, menu_displaylist_port_id(u), MSG_UNKNOWN,
                MENU_SETTINGS_REMAPPING_PORT_BEGIN + u, u, 0, NULL);
       }
       else
@@ -11502,7 +11521,7 @@ static void menu_displaylist_parse_input_port_controllers(
 static unsigned menu_displaylist_parse_input_plays_as_add_list(
       menu_displaylist_info_t *info, settings_t *settings)
 {
-   char entry_lbl[12];
+   const char *entry_lbl;
    char text[NAME_MAX_LENGTH];
    char name_buf[NAME_MAX_LENGTH];
    unsigned slots[MAX_INPUT_DEVICES];
@@ -11512,7 +11531,7 @@ static unsigned menu_displaylist_parse_input_plays_as_add_list(
 
    if (p_user >= MAX_USERS)
       return 0;
-   snprintf(entry_lbl, sizeof(entry_lbl), "%u", p_user);
+   entry_lbl = menu_displaylist_port_id(p_user);
    n = menu_displaylist_controller_slots(settings, slots);
    for (i = 0; i < n; i++)
    {
@@ -12599,6 +12618,7 @@ unsigned menu_displaylist_build_list(
          break;
       case DISPLAYLIST_OPTIONS_REMAPPINGS:
          {
+            const char *format = msg_hash_to_str(MENU_ENUM_LABEL_VALUE_INPUT_USER_BINDS);
             unsigned p;
             unsigned max_users = settings->uints.input_max_users;
 
@@ -12615,14 +12635,11 @@ unsigned menu_displaylist_build_list(
                   MENU_ENUM_LABEL_INPUT_TURBO_FIRE_SETTINGS_STR,
                   MENU_ENUM_LABEL_INPUT_TURBO_FIRE_SETTINGS);
 
-            for (p = 0; p < max_users; p++)
+            for (p = 0; p < max_users && p < MAX_USERS; p++)
             {
-               char val_s[NAME_MAX_LENGTH], val_d[16];
-               snprintf(val_s, sizeof(val_s),
-                     msg_hash_to_str(MENU_ENUM_LABEL_VALUE_INPUT_USER_BINDS),
-                     p+1);
-               snprintf(val_d, sizeof(val_d), "%d", p);
-               if (menu_entries_append(list, val_s, val_d,
+               char val_s[NAME_MAX_LENGTH];
+               snprintf(val_s, sizeof(val_s), format, p + 1);
+               if (menu_entries_append(list, val_s, menu_displaylist_port_id(p),
                         MSG_UNKNOWN,
                         MENU_SETTINGS_REMAPPING_PORT_BEGIN + p, p, 0, NULL))
                   count++;
