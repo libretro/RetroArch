@@ -1275,9 +1275,35 @@ static const char *android_audio_device_type(jint type)
    return NULL;
 }
 
-static void android_audio_outputs_list(struct string_list *list)
+/* The product name is borrowed until ReleaseStringUTFChars. */
+static void android_audio_append_output(struct string_list *list,
+      jint id, jint type, const char *name)
 {
    union string_list_elem_attr attr;
+   const char *kind = android_audio_device_type(type);
+   const char *label = name && *name ? name : "Unknown";
+   size_t len = strlen(label) + 4; /* first digit, space and parentheses */
+   jint remaining;
+   char *entry;
+
+   for (remaining = id / 10; remaining; remaining /= 10)
+      len++;
+   if (kind)
+      len += 2 + strlen(kind);
+   if (len > 255)
+      len = 255;
+
+   attr.i = 0;
+   if (!(entry = string_list_append_alloc(list, len, attr)))
+      return;
+   if (kind)
+      snprintf(entry, len + 1, "%d (%s, %s)", (int)id, label, kind);
+   else
+      snprintf(entry, len + 1, "%d (%s)", (int)id, label);
+}
+
+static void android_audio_outputs_list(struct string_list *list)
+{
    jmethodID get_id = NULL, get_type = NULL, get_name = NULL, to_string = NULL;
    jobjectArray devices;
    jsize i, count;
@@ -1291,7 +1317,6 @@ static void android_audio_outputs_list(struct string_list *list)
    if (!devices)
       return;
 
-   attr.i = 0;
    count = (*env)->GetArrayLength(env, devices);
    for (i = 0; i < count; i++)
    {
@@ -1329,30 +1354,27 @@ static void android_audio_outputs_list(struct string_list *list)
          continue;
       }
       CALL_INT_METHOD(env, id, dev, get_id);
-      CALL_INT_METHOD(env, type, dev, get_type);
+      if (id > 0)
+         CALL_INT_METHOD(env, type, dev, get_type);
 
       /* Telephony and remote submix are not places to play to. */
       if (get_name && to_string && id > 0 && type != 18 && type != 25)
       {
-         char entry[256];
          const char *name = NULL;
-         const char *kind = android_audio_device_type(type);
          jobject cs  = NULL;
          jstring str = NULL;
          CALL_OBJ_METHOD(env, cs, dev, get_name);
          if (cs)
             CALL_OBJ_METHOD(env, str, cs, to_string);
          if (str)
+         {
             name = (*env)->GetStringUTFChars(env, str, NULL);
-         if (kind)
-            snprintf(entry, sizeof(entry), "%d (%s, %s)", (int)id,
-                  (name && *name) ? name : "Unknown", kind);
-         else
-            snprintf(entry, sizeof(entry), "%d (%s)", (int)id,
-                  (name && *name) ? name : "Unknown");
+            if (!name)
+               JNI_EXCEPTION(env);
+         }
+         android_audio_append_output(list, id, type, name);
          if (name)
             (*env)->ReleaseStringUTFChars(env, str, name);
-         string_list_append(list, entry, attr);
       }
       (*env)->PopLocalFrame(env, NULL);
    }
