@@ -2870,8 +2870,33 @@ static void statusbars(void)
    free(m);
 }
 
+static void short_movie_time(void)
+{
+   static gfx_media_view_t view;
+   char text[24];
+   int center;
+   view.visible = true;
+   view.playback.duration_us = 583333;
+   menu_media_controls_time(text, sizeof(text), 583333, 583333);
+   CHECK(!strcmp(text, "0:00:00.583"));
+   view.dragging = true;
+   view.drag_us = 291666;
+   CHECK(menu_media_tip(&view, text, sizeof(text), &center) == text);
+   CHECK(!strcmp(text, "0:00:00.291"));
+   view.dragging = false;
+   view.mouse_tip = true;
+   view.hover_us = 42000;
+   CHECK(menu_media_tip(&view, text, sizeof(text), &center) == text);
+   CHECK(!strcmp(text, "0:00:00.042"));
+   menu_media_controls_time(text, sizeof(text), 583333, 1000000);
+   CHECK(!strcmp(text, "0:00:00"));
+   menu_media_controls_time(text, sizeof(text), 0, 0);
+   CHECK(!strcmp(text, "0:00:00"));
+}
+
 int main(void)
 {
+   short_movie_time();
    statusbars();
    still_thumbnail_navigation();
    test_settings.uints.media_player_seek_seconds = 5;

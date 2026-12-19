@@ -3141,7 +3141,7 @@ static void menu_tile_measure(menu_tile_lines_t *lines, const menu_tile_t *tile,
    {
       char duration[24] = {0};
       if (tile->duration_us > 0)
-         menu_media_controls_time(duration,sizeof(duration),tile->duration_us);
+         menu_media_controls_time(duration,sizeof(duration),tile->duration_us,tile->duration_us);
       snprintf(lines->detail,sizeof(lines->detail),"%s%s%.1f %s",duration,*duration ? "   " : "",
             tile->bytes >= 1048576 ? tile->bytes/1048576.0 : tile->bytes/1024.0,
             tile->bytes >= 1048576 ? "MB" : "KB");

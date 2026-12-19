@@ -701,7 +701,7 @@ typedef struct materialui_handle
       retro_time_t ready;
       enum msg_hash_enums label;
       int width, unit, index, drag_center;
-      int64_t second;
+      int64_t time_key;
       char timestamp[24];
    } media_tip;
    gfx_thumbnail_t browser_slots[2];
@@ -10459,15 +10459,17 @@ static void materialui_draw_media_tip(materialui_handle_t *mui,
    if (view->dragging || view->timeline_hover_x >= 0)
    {
       int64_t position = view->dragging ? view->drag_us : view->hover_us;
-      int64_t second = position / 1000000;
-      if (mui->media_tip.index != -1 || mui->media_tip.second != second ||
+      /* Negative keys keep millisecond tips distinct from whole seconds. */
+      int64_t key = view->playback.duration_us > 0 && view->playback.duration_us < 1000000
+            ? -1 - position : position / 1000000;
+      if (mui->media_tip.index != -1 || mui->media_tip.time_key != key ||
             mui->media_tip.unit != unit || !mui->media_tip.timestamp[0])
       {
          mui->media_tip.index = -1;
-         mui->media_tip.second = second;
+         mui->media_tip.time_key = key;
          mui->media_tip.unit = unit;
          menu_media_controls_time(mui->media_tip.timestamp,
-               sizeof(mui->media_tip.timestamp),position);
+               sizeof(mui->media_tip.timestamp),position,view->playback.duration_us);
          mui->media_tip.width = font_driver_get_message_width((void*)font,
                mui->media_tip.timestamp,strlen(mui->media_tip.timestamp),scale);
       }

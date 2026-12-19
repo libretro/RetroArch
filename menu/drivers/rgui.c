@@ -7075,8 +7075,9 @@ RGUI_NOINLINE static void rgui_media_draw(rgui_t *rgui, unsigned dims)
          rgui_color_rect(rgui->frame_buf.data, rgui->frame_buf.stride, dims,
                thumb.x, thumb.y, thumb.w, thumb.h, rgui->colors.normal_color);
    }
-   menu_media_controls_time(elapsed, sizeof(elapsed), position);
-   menu_media_controls_time(duration, sizeof(duration), view->playback.duration_us);
+   menu_media_controls_time(elapsed, sizeof(elapsed), position, view->playback.duration_us);
+   menu_media_controls_time(duration, sizeof(duration), view->playback.duration_us,
+         view->playback.duration_us);
    snprintf(caption, sizeof(caption), "%s / %s", elapsed, duration);
    if (view->audio_track_number)
       snprintf(caption, sizeof(caption), "%s / %s | A%u %s", elapsed, duration,

@@ -900,9 +900,23 @@ bool menu_media_timeline_thumb(const gfx_media_view_t *view, int progress,
    return true;
 }
 
-void menu_media_controls_time(char *out, size_t size, int64_t us)
+void menu_media_controls_time(char *out, size_t size, int64_t us,
+      int64_t duration_us)
 {
    uint64_t seconds = us > 0 ? (uint64_t)us / 1000000 : 0;
+   /* Keep the counter and seek tips at the same precision throughout
+    * a short clip, including when the playhead is at zero. */
+   if (duration_us > 0 && duration_us < 1000000)
+   {
+      unsigned ms;
+      if (us > duration_us)
+         us = duration_us;
+      ms = us > 0 ? (unsigned)(us / 1000) : 0;
+      if (us > 0 && !ms)
+         ms = 1;
+      snprintf(out, size, "0:00:00.%03u", ms);
+      return;
+   }
    snprintf(out, size, "%u:%02u:%02u", (unsigned)(seconds / 3600),
          (unsigned)((seconds / 60) % 60), (unsigned)(seconds % 60));
 }
@@ -1227,7 +1241,7 @@ const char *menu_media_tip(const gfx_media_view_t *view, char *time_text,
    if (view->dragging && view->playback.duration_us > 0)
    {
       *center = track->x + (int)(track->w * ((double)view->drag_us / view->playback.duration_us));
-      menu_media_controls_time(time_text,capacity,view->drag_us);
+      menu_media_controls_time(time_text,capacity,view->drag_us,view->playback.duration_us);
       return time_text;
    }
    if (!view->mouse_tip)
@@ -1235,7 +1249,7 @@ const char *menu_media_tip(const gfx_media_view_t *view, char *time_text,
    if (view->timeline_hover_x >= 0)
    {
       *center = view->timeline_hover_x;
-      menu_media_controls_time(time_text,capacity,view->hover_us);
+      menu_media_controls_time(time_text,capacity,view->hover_us,view->playback.duration_us);
       return time_text;
    }
    if ((unsigned)view->hover < view->layout.button_count)
@@ -1311,8 +1325,9 @@ void menu_media_controls_draw_custom(menu_media_controls_t *media,
    }
    if (!font || font->size <= 0.0f) return;
    scale = view->layout.unit * 0.75f / font->size;
-   menu_media_controls_time(elapsed, sizeof(elapsed), position);
-   menu_media_controls_time(duration, sizeof(duration), view->playback.duration_us);
+   menu_media_controls_time(elapsed, sizeof(elapsed), position, view->playback.duration_us);
+   menu_media_controls_time(duration, sizeof(duration), view->playback.duration_us,
+         view->playback.duration_us);
    snprintf(caption, sizeof(caption), "%s / %s", elapsed, duration);
    if (view->audio_track_number)
       snprintf(caption, sizeof(caption), "%s / %s | A%u %s", elapsed, duration,
