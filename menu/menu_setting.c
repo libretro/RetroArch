@@ -14811,7 +14811,8 @@ static bool setting_append_list_input_player_options(
 
    {
 #ifdef HAVE_LIBNX
-      char split_joycon[64];
+      enum { joycon_len = sizeof(MENU_ENUM_LABEL_INPUT_SPLIT_JOYCON_STR) - 1 };
+      char split_joycon[joycon_len + 1 + sizeof(player.number)];
       char label_split_joycon[64];
 #endif
       number_len = setting_number_digits(player.number, sizeof(player.number), user + 1);
@@ -14839,8 +14840,9 @@ static bool setting_append_list_input_player_options(
             (enum msg_hash_enums)(MENU_ENUM_LABEL_INPUT_DEVICE_INDEX + user));
 
 #ifdef HAVE_LIBNX
-      snprintf(split_joycon, sizeof(split_joycon),
-            "%s_%u", MENU_ENUM_LABEL_INPUT_SPLIT_JOYCON_STR, user + 1);
+      memcpy(split_joycon, MENU_ENUM_LABEL_INPUT_SPLIT_JOYCON_STR, joycon_len);
+      split_joycon[joycon_len] = '_';
+      memcpy(split_joycon + joycon_len + 1, player.number, number_len + 1);
       snprintf(label_split_joycon, sizeof(label_split_joycon),
             "%s %u", msg_hash_to_str(MENU_ENUM_LABEL_VALUE_INPUT_SPLIT_JOYCON), user + 1);
 

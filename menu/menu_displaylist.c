@@ -12873,18 +12873,17 @@ unsigned menu_displaylist_build_list(
 #ifdef HAVE_LIBNX
          {
             unsigned user;
-            char key_split_joycon[PATH_MAX_LENGTH];
-            const char *split_joycon_str =
-               MENU_ENUM_LABEL_INPUT_SPLIT_JOYCON_STR;
-            size_t _len                  = strlcpy(key_split_joycon, split_joycon_str,
-                  sizeof(key_split_joycon));
+            enum { prefix_len = sizeof(MENU_ENUM_LABEL_INPUT_SPLIT_JOYCON_STR) - 1 };
+            char key_split_joycon[prefix_len + 3];
 
+            memcpy(key_split_joycon, MENU_ENUM_LABEL_INPUT_SPLIT_JOYCON_STR, prefix_len);
+            key_split_joycon[prefix_len]     = '_';
+            key_split_joycon[prefix_len + 2] = '\0';
+
+            /* The eight Joy-Con slots only need a single digit. */
             for (user = 0; user < 8; user++)
             {
-               unsigned val = user + 1;
-               snprintf(key_split_joycon         + _len,
-                        sizeof(key_split_joycon) - _len,
-                        "_%u", val);
+               key_split_joycon[prefix_len + 1] = '1' + user;
                if (MENU_DISPLAYLIST_PARSE_SETTINGS(list,
                         key_split_joycon, PARSE_ONLY_UINT, true, 0) != -1)
                   count++;
