@@ -488,6 +488,44 @@ static retro_task_t *task_queue_get(task_queue_t *queue)
    return task;
 }
 
+#ifdef HAVE_THREADS
+/* Both lists are sorted by when. Preserve the earlier batch first on
+ * ties, just as repeated task_queue_put() would. Usually all times are
+ * zero and the whole batch can be linked without a walk. */
+static void task_queue_merge_finished(task_queue_t *dst, task_queue_t *src)
+{
+   if (!src->front)
+      return;
+   if (!dst->front)
+      *dst = *src;
+   else if (dst->back->when <= src->front->when)
+   {
+      dst->back->next = src->front;
+      dst->back       = src->back;
+   }
+   else
+   {
+      retro_task_t **link = &dst->front;
+      while (*link && src->front)
+      {
+         if ((*link)->when > src->front->when)
+         {
+            retro_task_t *task = task_queue_get(src);
+            task->next = *link;
+            *link = task;
+         }
+         link = &(*link)->next;
+      }
+      if (src->front)
+      {
+         *link     = src->front;
+         dst->back = src->back;
+      }
+   }
+   src->front = src->back = NULL;
+}
+#endif
+
 /* Split in two so the threaded gather can run the callback while the
  * task is still findable (callers rely on find() staying truthful
  * until a task is fully retired) but defer the teardown until after
@@ -1173,8 +1211,7 @@ static void retro_task_threaded_gather(void)
        * thread for the whole span between 'finished' and 'fully
        * retired' */
       slock_lock(finished_lock);
-      while ((task = task_queue_get(&tasks_finished)))
-         task_queue_put(&tasks_retiring, task);
+      task_queue_merge_finished(&tasks_retiring, &tasks_finished);
       retro_atomic_store_release_int(&tasks_finished_count, 0);
       slock_unlock(finished_lock);
 
@@ -2199,14 +2236,18 @@ static void task_stack_push(retro_atomic_ptr_t *stack, retro_task_t *task)
    } while (!retro_atomic_cas_ptr(stack, head, task));
 }
 
+static retro_task_t *task_stack_detach(retro_atomic_ptr_t *stack)
+{
+   if (!retro_atomic_load_acquire_ptr(stack))
+      return NULL;
+   return (retro_task_t*)retro_atomic_exchange_ptr(stack, NULL);
+}
+
 /* The whole stack, oldest first. */
 static retro_task_t *task_stack_take(retro_atomic_ptr_t *stack)
 {
-   retro_task_t *task;
+   retro_task_t *task = task_stack_detach(stack);
    retro_task_t *fifo = NULL;
-   if (!retro_atomic_load_acquire_ptr(stack))
-      return NULL;
-   task = (retro_task_t*)retro_atomic_exchange_ptr(stack, NULL);
    while (task)
    {
       retro_task_t *next = task->next;
@@ -2826,6 +2867,43 @@ static void retro_task_threaded_run_main(void)
    in_run_main = false;
 }
 
+/* Reverse and count in one pass. A worker can already have counted a
+ * finish it has not pushed yet, so subtract only the detached batch. */
+static void task_collect_finished(void)
+{
+   retro_task_t *task = task_stack_detach(&task_finished_stack);
+   int count = 1;
+   if (!task)
+      return;
+   if (!task->next)
+      task_queue_put(&task_retire, task);
+   else
+   {
+      task_queue_t batch;
+      bool sorted = true;
+      batch.back  = task;
+      batch.front = task;
+      task        = task->next;
+      batch.back->next = NULL;
+      do
+      {
+         retro_task_t *next = task->next;
+         if (task->when > batch.front->when)
+            sorted = false;
+         task->next  = batch.front;
+         batch.front = task;
+         task        = next;
+         count++;
+      } while (task);
+      if (sorted)
+         task_queue_merge_finished(&task_retire, &batch);
+      else
+         while ((task = task_queue_get(&batch)))
+            task_queue_put(&task_retire, task);
+   }
+   retro_atomic_fetch_sub_int(&tasks_finished_count, count);
+}
+
 /* --- the gather --- */
 static void retro_task_threaded_gather(void)
 {
@@ -2873,14 +2951,7 @@ static void retro_task_threaded_gather(void)
          return;
       in_gather = true;
 
-      task = task_stack_take(&task_finished_stack);
-      while (task)
-      {
-         retro_task_t *next = task->next;
-         task_queue_put(&task_retire, task);
-         retro_atomic_fetch_sub_int(&tasks_finished_count, 1);
-         task = next;
-      }
+      task_collect_finished();
 
       while (task_retire.front)
       {

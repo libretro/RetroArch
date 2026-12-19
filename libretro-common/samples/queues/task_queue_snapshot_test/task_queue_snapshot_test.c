@@ -540,6 +540,59 @@ static void test_live_unlink(void)
 }
 #endif
 
+/* Compare every split of five tasks with three possible timestamps
+ * against stable insertion, including an earlier retirement backlog. */
+static void test_finished_batches(void)
+{
+   static retro_task_t items[5];
+   unsigned split, pattern, i, j;
+   for (split = 0; split <= 5; split++)
+      for (pattern = 0; pattern < 243; pattern++)
+      {
+         unsigned value = pattern;
+         task_queue_t dst = {NULL, NULL};
+         task_queue_t src = {NULL, NULL};
+         retro_task_t *last = NULL;
+         for (i = 0; i < 5; i++)
+         {
+            items[i].when = value % 3;
+            value /= 3;
+            task_queue_put(i < split ? &dst : &src, &items[i]);
+         }
+         task_queue_merge_finished(&dst, &src);
+         assert(!src.front && !src.back);
+         for (j = 0; j < 3; j++)
+            for (i = 0; i < 5; i++)
+               if (items[i].when == j)
+               {
+                  last = task_queue_get(&dst);
+                  assert(last == &items[i]);
+               }
+         assert(!dst.front && dst.back == last);
+#ifdef TASK_QUEUE_LF
+         /* One worker has counted a finish but has not published it. */
+         retro_atomic_store_release_int(&tasks_finished_count, 6 - split);
+         for (i = 0; i < split; i++)
+            task_queue_put(&task_retire, &items[i]);
+         for (; i < 5; i++)
+            task_stack_push(&task_finished_stack, &items[i]);
+         task_collect_finished();
+         assert(retro_atomic_load_acquire_int(&tasks_finished_count) == 1);
+         retro_atomic_store_release_int(&tasks_finished_count, 0);
+         assert(task_retire.back == last);
+         for (j = 0; j < 3; j++)
+            for (i = 0; i < 5; i++)
+               if (items[i].when == j)
+               {
+                  last = task_queue_get(&task_retire);
+                  assert(last == &items[i]);
+               }
+         assert(!task_retire.front);
+         task_retire.back = NULL;
+#endif
+      }
+}
+
 static void test_progress_format(void)
 {
    static char title[1100];
@@ -668,6 +721,7 @@ int main(void)
    test_live_unlink();
    test_delayed_cleanup();
 #endif
+   test_finished_batches();
    test_progress_format();
    test_suppressed_completion(false);
    test_suppressed_completion(true);
