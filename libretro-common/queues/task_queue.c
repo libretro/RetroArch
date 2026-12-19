@@ -2416,6 +2416,8 @@ static struct task_timer_wakes task_main_wakes =
  * waiting, and finished tasks to retire, each in order. */
 static task_queue_t       task_main_ready = {NULL, NULL};
 static retro_task_t      *task_main_timed = NULL;
+/* Checking thread only, valid within one handler pass. */
+static retro_task_t      *task_main_inserted = NULL;
 static task_queue_t       task_retire     = {NULL, NULL};
 
 /* Tasks waiting on a 'when' their pusher set rather than a park:
@@ -2586,6 +2588,10 @@ static void task_main_timers_run(void)
    task_queue_t batch;
    bool immediate = !task_main_timed;
    unsigned released = 0;
+
+   /* A handler may gather recursively. A wake or expiry below can
+    * take the outer pass's last insertion off the timed list. */
+   task_main_inserted = NULL;
 
    /* Check eligibility while restoring FIFO order. Both push and
     * runner handoff clear parked before publishing to this inbox. */
@@ -2827,6 +2833,16 @@ static void retro_task_threaded_settle(retro_task_t *task)
 }
 
 /* --- the checking thread's main-thread tasks --- */
+/* Equal or increasing deadlines can resume at the previous insertion.
+ * A nested timer pass invalidates that position before removing tasks. */
+static void task_main_reschedule(retro_task_t *task)
+{
+   retro_task_t *prev = task_main_inserted;
+   task_timed_insert(prev && prev->when <= task->when
+         ? &prev->next : &task_main_timed, task);
+   task_main_inserted = task;
+}
+
 /* Runs each main-thread task due at the start of the pass once,
  * within the handler budget; unfinished ones go back behind it. */
 static void retro_task_threaded_run_main(void)
@@ -2894,13 +2910,13 @@ static void retro_task_threaded_run_main(void)
             task->when   = cpu_features_get_time_usec() + task->park;
             task->parked = true;
             task->park   = 0;
-            task_timed_insert(&task_main_timed, task);
+            task_main_reschedule(task);
          }
          else if (task->when)
          {
             task->park = 0;
             retro_atomic_fetch_add_int(&tasks_scheduled_count, 1);
-            task_timed_insert(&task_main_timed, task);
+            task_main_reschedule(task);
          }
          else
          {
@@ -2910,6 +2926,7 @@ static void retro_task_threaded_run_main(void)
       }
    }
 
+   task_main_inserted = NULL;
    in_run_main = false;
 }
 
@@ -3330,6 +3347,7 @@ static void retro_task_threaded_give_lists(void)
       TASK_GIVE(task);
    }
    task_main_timed = NULL;
+   task_main_inserted = NULL;
    for (task = task_stack_take(&task_main_inbox); task; task = list)
    {
       list = task->next;

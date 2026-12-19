@@ -553,6 +553,60 @@ static void test_main_inbox(void)
    task_main_ready.back = NULL;
 }
 
+static retro_task_t *rescheduled[5];
+static retro_time_t reschedule_base;
+static unsigned reschedule_calls;
+
+static void reschedule_handler(retro_task_t *t)
+{
+   static const unsigned offsets[] = {2, 2, 1, 3, 3};
+   unsigned i = reschedule_calls++;
+   if (i >= 5)
+   {
+      task_set_flags(t, RETRO_TASK_FLG_FINISHED, true);
+      return;
+   }
+   assert(t == rescheduled[i]);
+   if (i == 3)
+   {
+      task_queue_wake(rescheduled[2]->ident);
+      task_queue_check();
+   }
+   t->when = reschedule_base + offsets[i];
+}
+
+static void test_nested_reschedule(void)
+{
+   static const unsigned order[] = {0, 1, 3, 4};
+   retro_task_t *t;
+   unsigned i;
+   task_queue_init(true, NULL);
+   reschedule_base = cpu_features_get_time_usec() + 60000000;
+   for (i = 0; i < 5; i++)
+   {
+      t = rescheduled[i] = task_init();
+      assert(t);
+      t->handler = reschedule_handler;
+      task_set_flags(t, RETRO_TASK_FLG_MAIN_THREAD, true);
+      task_queue_push(t);
+   }
+   task_queue_check();
+   assert(reschedule_calls == 5);
+   assert(task_main_ready.front == rescheduled[2]);
+   assert(!task_main_ready.front->next);
+   t = task_main_timed;
+   for (i = 0; i < 4; i++)
+   {
+      assert(t == rescheduled[order[i]]);
+      t = t->next;
+   }
+   assert(!t);
+   task_queue_reset();
+   task_queue_check();
+   assert(reschedule_calls == 10);
+   task_queue_deinit();
+}
+
 static unsigned cleaned;
 
 static void delayed_cleanup(retro_task_t *t)
@@ -834,6 +888,7 @@ int main(void)
 #ifdef TASK_QUEUE_LF
    test_timer_inbox();
    test_main_inbox();
+   test_nested_reschedule();
    test_live_unlink();
    test_delayed_cleanup();
 #endif
