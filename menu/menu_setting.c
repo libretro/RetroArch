@@ -2396,7 +2396,7 @@ static VIDEO_NOINLINE struct setting_labels setting_copy_labels(const char *name
 }
 
 #if defined(HAVE_NETWORKING) || (defined(HAVE_VIDEO_WINDOWS) && !defined(VIDEO_WINDOWS_PLACED))
-static void config_bool_alt(
+static VIDEO_NOINLINE void config_bool_alt(
       rarch_setting_t **list,
       rarch_setting_info_t *list_info,
       bool *target,
@@ -2428,7 +2428,7 @@ static void config_bool_alt(
 }
 #endif
 
-static void config_bool(
+static VIDEO_NOINLINE void config_bool(
       rarch_setting_t **list,
       rarch_setting_info_t *list_info,
       bool *target,
@@ -2462,7 +2462,7 @@ static void config_bool(
    MENU_SETTINGS_LIST_CURRENT_ADD_ENUM_VALUE_IDX(list, list_info, SHORT_enum_idx);
 }
 
-static void config_int(
+static VIDEO_NOINLINE void config_int(
       rarch_setting_t **list,
       rarch_setting_info_t *list_info,
       int *target,
@@ -2491,7 +2491,7 @@ static void config_int(
 }
 
 #if defined(HAVE_VIDEO_WINDOWS) && !defined(VIDEO_WINDOWS_PLACED)
-static void config_int_alt(
+static VIDEO_NOINLINE void config_int_alt(
       rarch_setting_t **list,
       rarch_setting_info_t *list_info,
       int *target,
@@ -2569,7 +2569,7 @@ static VIDEO_NOINLINE struct setting_labels player_setting_label(
          player->description_size, &player->block);
 }
 
-static void config_uint_alt(
+static VIDEO_NOINLINE void config_uint_alt(
       rarch_setting_t **list,
       rarch_setting_info_t *list_info,
       unsigned int *target,
@@ -2598,7 +2598,7 @@ static void config_uint_alt(
    SETTINGS_DATA_LIST_CURRENT_ADD_FREE_FLAGS(list, list_info, labels.flags);
 }
 
-static void config_uint(
+static VIDEO_NOINLINE void config_uint(
       rarch_setting_t **list,
       rarch_setting_info_t *list_info,
       unsigned int *target,
@@ -2627,7 +2627,7 @@ static void config_uint(
    MENU_SETTINGS_LIST_CURRENT_ADD_ENUM_VALUE_IDX(list, list_info, SHORT_enum_idx);
 }
 
-static void config_float(
+static VIDEO_NOINLINE void config_float(
       rarch_setting_t **list,
       rarch_setting_info_t *list_info,
       float *target,
@@ -2655,7 +2655,7 @@ static void config_float(
    MENU_SETTINGS_LIST_CURRENT_ADD_ENUM_VALUE_IDX(list, list_info, SHORT_enum_idx);
 }
 
-static void config_path(
+static VIDEO_NOINLINE void config_path(
       rarch_setting_t **list,
       rarch_setting_info_t *list_info,
       char *s, size_t len,
@@ -2685,7 +2685,7 @@ static void config_path(
    MENU_SETTINGS_LIST_CURRENT_ADD_ENUM_VALUE_IDX(list, list_info, SHORT_enum_idx);
 }
 
-static void config_dir(
+static VIDEO_NOINLINE void config_dir(
       rarch_setting_t **list,
       rarch_setting_info_t *list_info,
       char *s, size_t len,
@@ -2719,7 +2719,7 @@ static void config_dir(
    MENU_SETTINGS_LIST_CURRENT_ADD_ENUM_VALUE_IDX(list, list_info, SHORT_enum_idx);
 }
 
-static void config_string(
+static VIDEO_NOINLINE void config_string(
       rarch_setting_t **list,
       rarch_setting_info_t *list_info,
       char *s, size_t len,
@@ -2746,7 +2746,7 @@ static void config_string(
    MENU_SETTINGS_LIST_CURRENT_ADD_ENUM_VALUE_IDX(list, list_info, SHORT_enum_idx);
 }
 
-static void config_string_alt(
+static VIDEO_NOINLINE void config_string_alt(
       rarch_setting_t **list,
       rarch_setting_info_t *list_info,
       char *s, size_t len,
@@ -2777,7 +2777,7 @@ static void config_string_alt(
    SETTINGS_DATA_LIST_CURRENT_ADD_FREE_FLAGS(list, list_info, labels.flags);
 }
 
-static void config_string_options(
+static VIDEO_NOINLINE void config_string_options(
       rarch_setting_t **list,
       rarch_setting_info_t *list_info,
       char *s, size_t len,
@@ -2849,7 +2849,7 @@ static VIDEO_NOINLINE void config_bind_alt(
    row->actions               = &actions;
 }
 
-static void config_action_alt(
+static VIDEO_NOINLINE void config_action_alt(
       rarch_setting_t **list,
       rarch_setting_info_t *list_info,
       const char *name, const char *SHORT,
@@ -2873,7 +2873,7 @@ static void config_action_alt(
    row->free_flags = labels.flags;
 }
 
-static void config_action(
+static VIDEO_NOINLINE void config_action(
       rarch_setting_t **list,
       rarch_setting_info_t *list_info,
       enum msg_hash_enums name_enum_idx,
