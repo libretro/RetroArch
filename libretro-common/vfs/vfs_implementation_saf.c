@@ -524,8 +524,7 @@ int retro_vfs_file_open_saf(const char *tree, const char *path, unsigned mode)
    if (env == NULL)
       return -1;
 
-   (*env)->PushLocalFrame(env, 2);
-   if ((*env)->ExceptionOccurred(env))
+   if ((*env)->PushLocalFrame(env, 2) < 0)
    {
       (*env)->ExceptionDescribe(env);
       (*env)->ExceptionClear(env);
@@ -533,13 +532,16 @@ int retro_vfs_file_open_saf(const char *tree, const char *path, unsigned mode)
    }
 
    tree_object = (*env)->NewStringUTF(env, tree);
-   if ((*env)->ExceptionOccurred(env)) goto error;
+   if (!tree_object)
+      goto error;
 
    path_object = (*env)->NewStringUTF(env, path);
-   if ((*env)->ExceptionOccurred(env)) goto error;
+   if (!path_object)
+      goto error;
 
    fd = (*env)->CallStaticIntMethod(env, vfs_saf_vfs_implementation_saf_class, vfs_saf_open_saf_file_method, vfs_saf_content_resolver_object, tree_object, path_object, !!(mode & RETRO_VFS_FILE_ACCESS_READ), !!(mode & RETRO_VFS_FILE_ACCESS_WRITE), !(mode & RETRO_VFS_FILE_ACCESS_UPDATE_EXISTING));
-   if ((*env)->ExceptionOccurred(env)) goto error;
+   if ((*env)->ExceptionCheck(env))
+      goto error;
 
    (*env)->PopLocalFrame(env, NULL);
    return fd;
@@ -564,8 +566,7 @@ int retro_vfs_file_remove_saf(const char *tree, const char *path)
    if (env == NULL)
       return -1;
 
-   (*env)->PushLocalFrame(env, 2);
-   if ((*env)->ExceptionOccurred(env))
+   if ((*env)->PushLocalFrame(env, 2) < 0)
    {
       (*env)->ExceptionDescribe(env);
       (*env)->ExceptionClear(env);
@@ -573,13 +574,16 @@ int retro_vfs_file_remove_saf(const char *tree, const char *path)
    }
 
    tree_object = (*env)->NewStringUTF(env, tree);
-   if ((*env)->ExceptionOccurred(env)) goto error;
+   if (!tree_object)
+      goto error;
 
    path_object = (*env)->NewStringUTF(env, path);
-   if ((*env)->ExceptionOccurred(env)) goto error;
+   if (!path_object)
+      goto error;
 
    ret = (*env)->CallStaticBooleanMethod(env, vfs_saf_vfs_implementation_saf_class, vfs_saf_remove_saf_file_method, vfs_saf_content_resolver_object, tree_object, path_object);
-   if ((*env)->ExceptionOccurred(env)) goto error;
+   if ((*env)->ExceptionCheck(env))
+      goto error;
 
    (*env)->PopLocalFrame(env, NULL);
    return ret ? 0 : -1;
@@ -609,8 +613,7 @@ int retro_vfs_file_rename_saf(const char *old_tree, const char *old_path, const 
    if (env == NULL)
       return -1;
 
-   (*env)->PushLocalFrame(env, 3);
-   if ((*env)->ExceptionOccurred(env))
+   if ((*env)->PushLocalFrame(env, 3) < 0)
    {
       (*env)->ExceptionDescribe(env);
       (*env)->ExceptionClear(env);
@@ -618,16 +621,20 @@ int retro_vfs_file_rename_saf(const char *old_tree, const char *old_path, const 
    }
 
    tree_object = (*env)->NewStringUTF(env, old_tree);
-   if ((*env)->ExceptionOccurred(env)) goto error;
+   if (!tree_object)
+      goto error;
 
    old_path_object = (*env)->NewStringUTF(env, old_path);
-   if ((*env)->ExceptionOccurred(env)) goto error;
+   if (!old_path_object)
+      goto error;
 
    new_path_object = (*env)->NewStringUTF(env, new_path);
-   if ((*env)->ExceptionOccurred(env)) goto error;
+   if (!new_path_object)
+      goto error;
 
    ret = (*env)->CallStaticBooleanMethod(env, vfs_saf_vfs_implementation_saf_class, vfs_saf_rename_saf_file_method, vfs_saf_content_resolver_object, tree_object, old_path_object, new_path_object);
-   if ((*env)->ExceptionOccurred(env)) goto error;
+   if ((*env)->ExceptionCheck(env))
+      goto error;
 
    (*env)->PopLocalFrame(env, NULL);
    return ret ? 0 : -1;
@@ -652,8 +659,7 @@ int retro_vfs_stat_saf(const char *tree, const char *path, int64_t *size)
    if (env == NULL)
       return 0;
 
-   (*env)->PushLocalFrame(env, 2);
-   if ((*env)->ExceptionOccurred(env))
+   if ((*env)->PushLocalFrame(env, 2) < 0)
    {
       (*env)->ExceptionDescribe(env);
       (*env)->ExceptionClear(env);
@@ -661,14 +667,17 @@ int retro_vfs_stat_saf(const char *tree, const char *path, int64_t *size)
    }
 
    tree_object = (*env)->NewStringUTF(env, tree);
-   if ((*env)->ExceptionOccurred(env)) goto error;
+   if (!tree_object)
+      goto error;
 
    path_object = (*env)->NewStringUTF(env, path);
-   if ((*env)->ExceptionOccurred(env)) goto error;
+   if (!path_object)
+      goto error;
 
    /* Size << 1 | is-directory, or INT64_MIN if it could not be queried */
    packed = (*env)->CallStaticLongMethod(env, vfs_saf_vfs_implementation_saf_class, vfs_saf_stat_saf_method, vfs_saf_content_resolver_object, tree_object, path_object, size != NULL);
-   if ((*env)->ExceptionOccurred(env)) goto error;
+   if ((*env)->ExceptionCheck(env))
+      goto error;
 
    (*env)->PopLocalFrame(env, NULL);
 
@@ -698,8 +707,7 @@ int retro_vfs_mkdir_saf(const char *tree, const char *dir)
    if (env == NULL)
       return -1;
 
-   (*env)->PushLocalFrame(env, 2);
-   if ((*env)->ExceptionOccurred(env))
+   if ((*env)->PushLocalFrame(env, 2) < 0)
    {
       (*env)->ExceptionDescribe(env);
       (*env)->ExceptionClear(env);
@@ -707,13 +715,16 @@ int retro_vfs_mkdir_saf(const char *tree, const char *dir)
    }
 
    tree_object = (*env)->NewStringUTF(env, tree);
-   if ((*env)->ExceptionOccurred(env)) goto error;
+   if (!tree_object)
+      goto error;
 
    path_object = (*env)->NewStringUTF(env, dir);
-   if ((*env)->ExceptionOccurred(env)) goto error;
+   if (!path_object)
+      goto error;
 
    ret = (*env)->CallStaticIntMethod(env, vfs_saf_vfs_implementation_saf_class, vfs_saf_mkdir_saf_method, vfs_saf_content_resolver_object, tree_object, path_object);
-   if ((*env)->ExceptionOccurred(env)) goto error;
+   if ((*env)->ExceptionCheck(env))
+      goto error;
 
    (*env)->PopLocalFrame(env, NULL);
    return ret;
@@ -744,8 +755,7 @@ libretro_vfs_implementation_saf_dir *retro_vfs_opendir_saf(const char *tree, con
    if (dirstream == NULL)
       return NULL;
 
-   (*env)->PushLocalFrame(env, 2);
-   if ((*env)->ExceptionOccurred(env))
+   if ((*env)->PushLocalFrame(env, 3) < 0)
    {
       free(dirstream);
       (*env)->ExceptionDescribe(env);
@@ -754,16 +764,20 @@ libretro_vfs_implementation_saf_dir *retro_vfs_opendir_saf(const char *tree, con
    }
 
    tree_object = (*env)->NewStringUTF(env, tree);
-   if ((*env)->ExceptionOccurred(env)) goto error;
+   if (!tree_object)
+      goto error;
 
    path_object = (*env)->NewStringUTF(env, dir);
-   if ((*env)->ExceptionOccurred(env)) goto error;
+   if (!path_object)
+      goto error;
 
    dirstream->directory_object = (*env)->NewObject(env, vfs_saf_saf_directory_class, vfs_saf_saf_directory_init_method, vfs_saf_content_resolver_object, tree_object, path_object);
-   if ((*env)->ExceptionOccurred(env)) goto error;
+   if ((*env)->ExceptionCheck(env) || !dirstream->directory_object)
+      goto error;
 
    dirstream->directory_object = (*env)->NewGlobalRef(env, dirstream->directory_object);
-   if ((*env)->ExceptionOccurred(env)) goto error;
+   if (!dirstream->directory_object)
+      goto error;
 
    dirstream->batch_count   = 0;
    dirstream->batch_pos     = 0;
