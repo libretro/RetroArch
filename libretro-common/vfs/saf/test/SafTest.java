@@ -93,6 +93,10 @@ public final class SafTest
       check(VfsImplementationSaf.statSaf(c, TREE, "sdcard", false) == 1, "a path is not resolved against the device's own filesystem (sdcard)");
       check(VfsImplementationSaf.statSaf(c, TREE, "/a/./b/../c//d.srm", true) == (3 << 1), "'.', '..' and empty components resolve as strings");
       check(VfsImplementationSaf.statSaf(c, TREE, "/../../a/c/", false) == 1, "'..' never climbs above the root of the tree");
+      p.file("primary:Tree/a/c/..save", 5);
+      check(VfsImplementationSaf.statSaf(c, TREE, "a/c/../../a//c/..save", true) == (5 << 1),
+            "relative paths can return to root and retain dot-prefixed names");
+      check(VfsImplementationSaf.statSaf(c, TREE, "/a/c/..", false) == 1, "final parent component resolves");
    }
 
    static void statInOneQuery()

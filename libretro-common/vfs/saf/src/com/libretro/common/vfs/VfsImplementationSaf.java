@@ -96,19 +96,21 @@ public final class VfsImplementationSaf
          return true;
       if (path.charAt(length - 1) == '/')
          return false;
-      for (int i = 0; i < length; ++i)
+      for (int start = 1; start < length;)
       {
-         if (path.charAt(i) != '/')
-            continue;
-         // A component that is empty, "." or ".."
-         final int end = path.indexOf('/', i + 1);
-         final int componentLength = (end < 0 ? length : end) - i - 1;
-         if (componentLength == 0
-               || (componentLength == 1 && path.charAt(i + 1) == '.')
-               || (componentLength == 2 && path.charAt(i + 1) == '.' && path.charAt(i + 2) == '.'))
+         int end = path.indexOf('/', start);
+         if (end < 0)
+            end = length;
+         if (start == end || isDotComponent(path, start, end))
             return false;
+         start = end + 1;
       }
       return true;
+   }
+
+   private static boolean isDotComponent(String path, int start, int end) {
+      return path.charAt(start) == '.' && (end - start == 1
+            || (end - start == 2 && path.charAt(start + 1) == '.'));
    }
 
    /**
@@ -118,26 +120,23 @@ public final class VfsImplementationSaf
    private static String normalizePath(String path) {
       if (isCanonical(path))
          return path;
-      final String[] components = path.split("/");
-      int count = 0;
-      for (String component : components)
-      {
-         if (component.isEmpty() || component.equals("."))
-            continue;
-         if (component.equals(".."))
-         {
-            if (count > 0)
-               --count;
-            continue;
-         }
-         components[count++] = component;
-      }
-      if (count == 0)
-         return "/";
+      // Append ranges directly. Each slash also marks where to undo a component.
       final StringBuilder builder = new StringBuilder(path.length() + 1);
-      for (int i = 0; i < count; ++i)
-         builder.append('/').append(components[i]);
-      return builder.toString();
+      for (int start = 0; start < path.length();)
+      {
+         int end = path.indexOf('/', start);
+         if (end < 0)
+            end = path.length();
+         if (start < end)
+         {
+            if (!isDotComponent(path, start, end))
+               builder.append('/').append(path, start, end);
+            else if (end - start == 2 && builder.length() > 0)
+               builder.setLength(builder.lastIndexOf("/"));
+         }
+         start = end + 1;
+      }
+      return builder.length() == 0 ? "/" : builder.toString();
    }
 
    /**
