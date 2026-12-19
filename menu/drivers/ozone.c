@@ -13755,10 +13755,9 @@ static void ozone_render(void *data,
          && !ozone_picture_transition_pending(&ozone->thumbnails.left)
          && !ozone_picture_transition_pending(&ozone->thumbnails.right))
       gfx_thumbnail_reset(&ozone->thumbnails.previous_picture);
-   gfx_thumbnail_animate(&ozone->thumbnails.right,
-            menu_driver_get_current_time());
-   gfx_thumbnail_animate(&ozone->thumbnails.left,
-            menu_driver_get_current_time());
+   gfx_thumbnail_animate_group(&ozone->thumbnails.right,
+         &ozone->thumbnails.left, NULL,
+         menu_driver_get_current_time());
 
    /* Check whether screen dimensions or menu scale
     * factor have changed */

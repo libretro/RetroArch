@@ -12307,8 +12307,8 @@ static void pix16_media_update(pix16_t *pix, unsigned dims)
    menu_media_controls_thumbnail(&pix->media, &pix->media_image,
          &pix->media_secondary, pix->media_active,
          VIDEO_SCALE_W(dims), VIDEO_SCALE_H(dims), &pointer, now);
-   gfx_thumbnail_animate(&pix->media_image, now);
-   gfx_thumbnail_animate(&pix->media_secondary, now);
+   gfx_thumbnail_animate_group(&pix->media_image, &pix->media_secondary,
+         NULL, now);
    gfx_thumbnail_flush_requests();
    pix16_media_publish(pix);
 }

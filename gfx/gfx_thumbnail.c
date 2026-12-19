@@ -1504,6 +1504,17 @@ void gfx_thumbnail_animate(gfx_thumbnail_t *thumbnail,
    gfx_thumbnail_advance(thumbnail, current_time);
 }
 
+void gfx_thumbnail_animate_group(gfx_thumbnail_t *first,
+      gfx_thumbnail_t *second, gfx_thumbnail_t *third,
+      retro_time_t current_time)
+{
+   gfx_thumbnail_animate(first, current_time);
+   if (second)
+      gfx_thumbnail_advance(second, current_time);
+   if (third)
+      gfx_thumbnail_advance(third, current_time);
+}
+
 /* A still's decode has come back, the image (NULL: nothing) the
  * thumbnail's to upload or free, the tag to free. Immediate uploads
  * borrow both from the caller until this function returns. @task is the image

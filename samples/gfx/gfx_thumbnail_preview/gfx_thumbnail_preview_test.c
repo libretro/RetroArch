@@ -318,6 +318,7 @@ static void run(const char *path, const char *label, int expect_video)
    }
    if (getenv("TRANSPORT_SEEK") && th.anim_sess)
    {
+      gfx_thumbnail_t still = {0};
       retro_time_t seek_now = cpu_features_get_time_usec();
       int uploads = hp.texture_uploads;
       int tick;
@@ -340,7 +341,9 @@ static void run(const char *path, const char *label, int expect_video)
       for (tick = 0; tick < 2000 && th.anim_sess
             && ((gfx_anim_preview_t*)th.anim_sess)->seeking; tick++)
       {
-         gfx_thumbnail_animate(&th, seek_now + 1000 + tick * 1000);
+         /* A still first slot and absent second must not stall the icon. */
+         gfx_thumbnail_animate_group(&still, NULL, &th,
+               seek_now + 1000 + tick * 1000);
          retro_sleep(1);
       }
       check(label, "latest seek presents and commits", th.anim_sess

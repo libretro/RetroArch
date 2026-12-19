@@ -630,6 +630,12 @@ unsigned gfx_thumbnail_anim_threads_wanted(void);
 /* Main-thread identity check for an installed preview session. */
 bool gfx_thumbnail_has_file(const gfx_thumbnail_t *thumbnail, const char *path);
 
+/* Advance related slots in order with one retirement pass. The second
+ * and third slots are optional. */
+void gfx_thumbnail_animate_group(gfx_thumbnail_t *first,
+      gfx_thumbnail_t *second, gfx_thumbnail_t *third,
+      retro_time_t current_time);
+
 void gfx_thumbnail_animate(gfx_thumbnail_t *thumbnail,
       retro_time_t current_time);
 
