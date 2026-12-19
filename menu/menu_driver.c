@@ -5511,6 +5511,22 @@ static void menu_diagram_draw(const menu_entry_t *entry,
    }
 #endif
 #ifdef HAVE_OZONE
+   if (id == MENU_ENUM_LABEL_OZONE_FONT_SCALE)
+   {
+      /* Compare three text sizes on a common baseline. */
+      for (i = 0; i < 3; i++)
+      {
+         int height = value == OZONE_FONT_SCALE_SEPARATE ? 7 - 2 * (int)i
+               : value == OZONE_FONT_SCALE_GLOBAL ? 7 : 5;
+         int cx = x + ((int)i - 1) * 7 * u;
+         int top = y + (4 - height) * u;
+         int half = height == 3 ? 1 : 2;
+         uint32_t tint = value == OZONE_FONT_SCALE_NONE ? idle : color;
+         rect(ctx, dims, cx - half * u, top, (2 * half + 1) * u, u, tint);
+         rect(ctx, dims, cx, top + u, u, (height - 1) * u, tint);
+      }
+      return;
+   }
    if (id == MENU_ENUM_LABEL_OZONE_HEADER_SEPARATOR)
    {
       int half = value == OZONE_HEADER_SEPARATOR_NORMAL ? 6 : 9;
@@ -5595,6 +5611,17 @@ static void menu_diagram_draw(const menu_entry_t *entry,
       return;
    }
 #ifdef HAVE_MATERIALUI
+   if (id == MENU_ENUM_LABEL_MATERIALUI_LANDSCAPE_LAYOUT_OPTIMIZATION)
+   {
+      /* Top row is a plain list, bottom row includes artwork. */
+      int list = value == MATERIALUI_LANDSCAPE_LAYOUT_OPTIMIZATION_DISABLED ? 9 : 5;
+      int art = value == MATERIALUI_LANDSCAPE_LAYOUT_OPTIMIZATION_ALWAYS ? 5 : 9;
+      rect(ctx, dims, x - list * u, y - 3 * u, (2 * list + 1) * u, u, color);
+      rect(ctx, dims, x - list * u, y - u, (2 * list - 2) * u, u, color);
+      rect(ctx, dims, x - art * u, y + u, 3 * u, 3 * u, color);
+      rect(ctx, dims, x - (art - 4) * u, y + 2 * u, (2 * art - 3) * u, u, color);
+      return;
+   }
    if (id == MENU_ENUM_LABEL_MATERIALUI_MENU_TRANSITION_ANIMATION)
    {
       switch (value)
