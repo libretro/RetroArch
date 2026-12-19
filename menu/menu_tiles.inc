@@ -620,6 +620,17 @@ bool menu_tiles_grid_active(void)
    return tiles.available && tiles.grid;
 }
 
+bool menu_tiles_take_preview(gfx_thumbnail_t *dest, const char *path)
+{
+   unsigned i;
+   if (tiles_initialized && menu_tiles_grid_active())
+      for (i = 0; i < tiles.count; i++)
+         if (gfx_thumbnail_take_preview(dest,
+                  &tiles_art[menu_tile_slot(&tiles, i)], path))
+            return true;
+   return false;
+}
+
 static bool menu_tiles_scroll_rows(int rows)
 {
    file_list_t *list;

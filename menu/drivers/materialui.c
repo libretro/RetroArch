@@ -5445,6 +5445,9 @@ static void materialui_browser_update(materialui_handle_t *mui,
       }
    }
 
+   if (opening && image_type_is_movie(type))
+      menu_tiles_take_preview(mui->browser_thumbnail, mui->browser_path);
+
    /* The selected picture may have been repaired since a failed preview. */
    if (opening && mui->browser_thumbnail->status == GFX_THUMBNAIL_STATUS_MISSING
          && menu_media_selected_is_image(menu_st))

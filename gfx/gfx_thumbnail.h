@@ -534,6 +534,10 @@ bool gfx_thumbnail_request_music_file(const char *path, gfx_thumbnail_t *thumbna
  * that is not there - reset, status missing - without asking the disk */
 void gfx_thumbnail_set_missing(gfx_thumbnail_t *thumbnail);
 
+/* Transfer a matching live poster to the viewer without seeking. */
+bool gfx_thumbnail_take_preview(gfx_thumbnail_t *dest, gfx_thumbnail_t *source,
+      const char *path);
+
 /* Start playback over a ready browser still. Unsupported formats and
  * failed opens keep the poster. Reset the thumbnail to retire the player. */
 void gfx_thumbnail_play_poster(gfx_thumbnail_t *thumbnail, const char *path,

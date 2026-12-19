@@ -343,6 +343,7 @@ static int test_canvas_close(const char *path)
    gfx_surface_player_cbs_t cb;
    gfx_surface_t *surface;
    unsigned i;
+   gfx_thumbnail_t viewer;
    int bad = 0, freed;
    reset_thumb(&th);
    gt_async_mode = 0;
@@ -363,6 +364,18 @@ static int test_canvas_close(const char *path)
       printf("[FAIL] canvas close: no borrowed decoder upload\n");
       bad = 1;
    }
+   gfx_thumbnail_init_blank(&viewer);
+   player = (gfx_surface_player_t*)th.anim_player;
+   if (gfx_thumbnail_take_preview(&viewer, &th, "other.gif")
+         || !gfx_thumbnail_take_preview(&viewer, &th, path)
+         || th.anim_player || th.anim_surface || viewer.anim_player != player
+         || player->cb.user != &viewer || player->surface != &viewer.anim_surface
+         || !surface || surface->user != &viewer)
+   {
+      printf("[FAIL] live preview handoff during upload\n");
+      bad = 1;
+   }
+   gfx_thumbnail_reset(&viewer);
    gfx_thumbnail_reset(&th);
    if (surface && surface->dying)
    {

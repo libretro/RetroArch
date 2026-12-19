@@ -619,6 +619,7 @@ typedef struct gfx_surface_player
     * as its planes into downscale_yuv[] and made the drawn size - into
     * pixels through downscale_out_planes, or into planes for a driver
     * that takes them (downscale_src_dims the frame's size, 0 otherwise). */
+   bool resize_pending;
    unsigned downscale_cap;
    unsigned downscale_src_dims;
    uint8_t *downscale_yuv[2];

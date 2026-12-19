@@ -460,6 +460,10 @@ bool menu_media_open_selected_file(struct menu_state *menu_st,
       goto opened;
    }
 #endif
+#ifndef GFX_MEDIA_ONLY
+   if (image_type_is_movie(type))
+      menu_tiles_take_preview(primary, paths->content_path);
+#endif
    if ((!music || primary->music_player)
          && gfx_thumbnail_has_file(primary, paths->content_path))
       gfx_thumbnail_reset(secondary);

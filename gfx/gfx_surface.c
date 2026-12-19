@@ -1926,6 +1926,21 @@ bool gfx_surface_free_adopt(gfx_surface_t *s, void *pixels)
 #endif
 
 #if !defined(GFX_SURFACE_ONLY) || defined(GFX_SURFACE_WITH_PLAYER)
+static void gfx_surface_scaled_size(unsigned w, unsigned h, unsigned cap,
+      unsigned *dw, unsigned *dh)
+{
+   *dw = w;
+   *dh = h;
+   if (cap && (w > cap || h > cap))
+   {
+      unsigned longest = w > h ? w : h;
+      *dw = (unsigned)(((uint64_t)w * cap + longest / 2) / longest);
+      *dh = (unsigned)(((uint64_t)h * cap + longest / 2) / longest);
+      if (!*dw) *dw = 1;
+      if (!*dh) *dh = 1;
+   }
+}
+
 /* An animation's frames are linear scRGB half floats where the source
  * is HDR and the driver offers such a texture (only while the output
  * is HDR); the decoded planes, packed I420, where the source is 8-bit
@@ -1964,14 +1979,7 @@ static int gfx_surface_player_start(void *user, unsigned width,
       unsigned dw = gsp->downscale_cap, dh = gsp->downscale_cap, i;
       size_t   sz = IMAGE_PIXFMT_FRAME_SIZE(IMAGE_PIXFMT_I420, width,
             height);
-      if (width >= height)
-         dh = (unsigned)(((uint64_t)height * gsp->downscale_cap + width / 2) / width);
-      else
-         dw = (unsigned)(((uint64_t)width * gsp->downscale_cap + height / 2) / height);
-      if (!dw)
-         dw = 1;
-      if (!dh)
-         dh = 1;
+      gfx_surface_scaled_size(width, height, gsp->downscale_cap, &dw, &dh);
       for (i = 0; i < num_slots; i++)
       {
          free(gsp->downscale_yuv[i]);
@@ -2237,6 +2245,32 @@ static enum video_player_present gfx_surface_player_present(void *user,
       return gfx_surface_player_present_hw(gsp, s, fr);
    if (gsp->downscale_src_dims)
    {
+      /* A preview can become the viewer during decode. Resize only
+       * the output after outstanding uploads release their slots.
+       * The worker continues writing the same source planes. */
+      if (gsp->resize_pending && !s->inflight)
+      {
+         unsigned dw, dh;
+         uint8_t *scratch = NULL;
+         gfx_surface_scaled_size(VIDEO_SCALE_W(gsp->downscale_src_dims),
+               VIDEO_SCALE_H(gsp->downscale_src_dims), gsp->downscale_cap, &dw, &dh);
+         gsp->resize_pending = false;
+         if (s->dims != VIDEO_SCALE_PACK(dw, dh)
+               && (GFX_SURFACE_IS_PLANAR(s) ||
+                  (scratch = (uint8_t*)malloc(IMAGE_YUV_SCALE_SCRATCH(dw, dh)))))
+         {
+            s = gsp->cb.surface(gsp->cb.user, VIDEO_SCALE_PACK(dw, dh),
+                  s->num_slots, s->pixfmt);
+            if (!s)
+            {
+               free(scratch);
+               return VIDEO_PLAYER_PRESENT_FAILED;
+            }
+            s->padded = 1;
+            free(gsp->downscale_out_planes);
+            gsp->downscale_out_planes = scratch;
+         }
+      }
       if (!gfx_surface_player_scale(gsp, s, fr))
          return VIDEO_PLAYER_PRESENT_BUSY;
       res = gfx_surface_submit(s, fr->slot, gsp->rgba);
@@ -2375,8 +2409,11 @@ void gfx_surface_player_free(gfx_surface_player_t *gsp)
 
 void gfx_surface_player_set_cap(gfx_surface_player_t *gsp, unsigned cap)
 {
-   if (gsp)
+   if (gsp && gsp->downscale_cap != cap)
+   {
       gsp->downscale_cap = cap;
+      gsp->resize_pending = gsp->downscale_src_dims != 0;
+   }
 }
 
 bool gfx_surface_player_release(gfx_surface_player_t *gsp,

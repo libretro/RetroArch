@@ -40,6 +40,7 @@ void menu_tiles_draw_transition(video_frame_info_t *info, unsigned background);
 bool menu_tiles_action(enum menu_action action);
 bool menu_tiles_sort_action(enum menu_action action);
 bool menu_tiles_activation_visible(size_t index, bool list_visible);
+bool menu_tiles_take_preview(gfx_thumbnail_t *dest, const char *path);
 bool menu_tiles_grid_active(void);
 bool menu_tiles_hold_select(bool down);
 bool menu_tiles_in_browser(void);

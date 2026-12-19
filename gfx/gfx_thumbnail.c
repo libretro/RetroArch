@@ -2493,6 +2493,58 @@ static void gfx_thumbnail_folder_done(retro_task_t *task,
    free(tag);
 }
 
+/* Move an active poster on the menu thread. The decoder worker keeps
+ * its player and session. Redirect presentation and pending releases
+ * before the grid recycles the source slot. */
+bool gfx_thumbnail_take_preview(gfx_thumbnail_t *dest, gfx_thumbnail_t *source,
+      const char *path)
+{
+   gfx_surface_player_t *player;
+   if (!dest || !source || dest == source
+         || GFX_THUMB_STATUS_LOAD(&source->status) != GFX_THUMBNAIL_STATUS_AVAILABLE
+         || !(source->flags & GFX_THUMB_FLAG_ANIM_ACTIVE)
+         || (source->flags & GFX_THUMB_FLAG_MEDIA_ENDED)
+         || !source->anim_player || !gfx_thumbnail_has_file(source, path))
+      return false;
+
+   gfx_thumbnail_reset(dest);
+   if (source->flags & GFX_THUMB_FLAG_FADE_ACTIVE)
+   {
+      uintptr_t tag = (uintptr_t)&source->alpha;
+      gfx_animation_kill_by_tag(&tag);
+   }
+   dest->texture = source->texture;
+   dest->dims = source->dims;
+   dest->alpha = 1.0f;
+   dest->flags = source->flags & ~GFX_THUMB_FLAG_FADE_ACTIVE;
+   dest->file_hash = source->file_hash;
+   dest->anim = source->anim;
+   dest->anim_type = source->anim_type;
+   dest->anim_sess = source->anim_sess;
+   dest->anim_buf = source->anim_buf;
+   dest->anim_buf_len = source->anim_buf_len;
+   dest->anim_dt = source->anim_dt;
+   dest->anim_read_pending = source->anim_read_pending;
+   dest->anim_windowed = source->anim_windowed;
+   dest->anim_lifetime = source->anim_lifetime;
+   dest->anim_player = source->anim_player;
+   dest->anim_surface = source->anim_surface;
+   retro_atomic_store_release_int(&dest->display_aspect,
+         retro_atomic_load_acquire_int(&source->display_aspect));
+
+   player = (gfx_surface_player_t*)dest->anim_player;
+   player->surface = &dest->anim_surface;
+   player->cb.user = dest;
+   if (dest->anim_surface)
+      ((gfx_surface_t*)dest->anim_surface)->user = dest;
+   if (dest->anim_sess)
+      ((gfx_anim_preview_t*)dest->anim_sess)->silent = false;
+   gfx_surface_player_set_cap(player, gfx_thumbnail_downscale_cap());
+   gfx_thumbnail_init_blank(source);
+   GFX_THUMB_STATUS_STORE(&dest->status, GFX_THUMBNAIL_STATUS_AVAILABLE);
+   return true;
+}
+
 void gfx_thumbnail_play_poster(gfx_thumbnail_t *thumbnail, const char *path,
       bool silent)
 {
