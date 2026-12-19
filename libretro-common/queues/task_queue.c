@@ -4486,14 +4486,14 @@ static bool task_queue_cancel_ident_now(uint32_t ident)
 
 #ifdef TASK_PUSH_DEFER
 #ifdef TASK_QUEUE_LF
-/* Consecutive identifiers use distinct primary slots. If occupied,
- * fold in higher bits to spread regularly spaced identifiers. Only
+/* Fold four nibbles to spread strided IDs across the primary slots.
+ * On collision, use the larger overflow pool directly. Only
  * attempt one reservation; contention falls back to malloc.
  * A producer owns its slot until publication, then the consumer owns
  * it through its last read. A switch must not reset these flags. */
 #define TASK_CANCEL_SLOTS 16
 #define TASK_CANCEL_OVERFLOW 64
-#define TASK_CANCEL_PROBES 4
+#define TASK_CANCEL_PROBES 5
 static struct task_cancel_node task_cancel_inline[TASK_CANCEL_SLOTS + TASK_CANCEL_OVERFLOW];
 #if defined(__LP64__) || defined(_WIN64)
 #define TASK_CANCEL_BUSY(i) (&task_cancel_inline[i].busy)
@@ -4501,11 +4501,6 @@ static struct task_cancel_node task_cancel_inline[TASK_CANCEL_SLOTS + TASK_CANCE
 static retro_atomic_int_t task_cancel_busy[TASK_CANCEL_SLOTS + TASK_CANCEL_OVERFLOW];
 #define TASK_CANCEL_BUSY(i) (&task_cancel_busy[i])
 #endif
-
-static unsigned task_cancel_alternate(uint32_t ident)
-{
-   return (ident ^ (ident >> 4) ^ (ident >> 8)) % TASK_CANCEL_SLOTS;
-}
 
 static void task_cancel_free(struct task_cancel_node *node)
 {
@@ -4533,28 +4528,26 @@ static bool task_queue_defer_cancel(uint32_t ident)
    void *head;
    struct task_cancel_node *node;
 #ifdef TASK_QUEUE_LF
-   unsigned i = ident % TASK_CANCEL_SLOTS;
+   /* Keep IDs 1 through 16 in distinct slots. Zero wraps unsigned. */
+   uint32_t key = ident - 1u;
+   uint32_t folded = key ^ (key >> 8);
+   unsigned i = (folded ^ (folded >> 4)) % TASK_CANCEL_SLOTS;
    bool available = !retro_atomic_load_relaxed_int(TASK_CANCEL_BUSY(i));
    if (!available)
    {
-      i = task_cancel_alternate(ident);
-      available = !retro_atomic_load_relaxed_int(TASK_CANCEL_BUSY(i));
-      if (!available)
+      /* An odd step visits distinct slots in the power-of-two
+       * pool. IDs sharing a first probe need not compete for
+       * the same four fallback slots. */
+      uint32_t base = ident ^ (ident >> 6) ^ (ident >> 12);
+      uint32_t step = ident | 1u;
+      unsigned probe;
+      for (probe = 0; probe < TASK_CANCEL_PROBES; probe++)
       {
-         /* An odd step visits distinct slots in the power-of-two
-          * pool. IDs sharing a first probe need not compete for
-          * the same three fallback slots. */
-         uint32_t base = ident ^ (ident >> 6) ^ (ident >> 12);
-         uint32_t step = ident | 1u;
-         unsigned probe;
-         for (probe = 0; probe < TASK_CANCEL_PROBES; probe++)
-         {
-            i = TASK_CANCEL_SLOTS + (base % TASK_CANCEL_OVERFLOW);
-            available = !retro_atomic_load_relaxed_int(TASK_CANCEL_BUSY(i));
-            if (available)
-               break;
-            base += step;
-         }
+         i = TASK_CANCEL_SLOTS + (base % TASK_CANCEL_OVERFLOW);
+         available = !retro_atomic_load_relaxed_int(TASK_CANCEL_BUSY(i));
+         if (available)
+            break;
+         base += step;
       }
    }
    if (available && retro_atomic_cas_int(TASK_CANCEL_BUSY(i), 0, 1))

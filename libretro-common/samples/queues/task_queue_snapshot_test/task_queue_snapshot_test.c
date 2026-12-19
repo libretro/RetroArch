@@ -741,7 +741,15 @@ static void test_cancel_slot(void)
    check_cancel_slots_free();
 
    task_queue_init(false, NULL);
-   /* Fill four adjacent overflow slots. A repeat can still find
+   /* The low twelve bits alone cannot distinguish these requests. */
+   fail_allocation = 1;
+   for (i = 0; i < TASK_CANCEL_SLOTS + TASK_CANCEL_OVERFLOW; i++)
+      assert(task_queue_defer_cancel(1 + i * 4096u));
+   assert(fail_allocation == 1);
+   task_queue_cancel_deferred();
+   check_cancel_slots_free();
+
+   /* Fill adjacent overflow slots. A repeat can still find
     * a free slot outside that group without allocating. */
    fail_allocation = 1;
    for (i = 1; i <= TASK_CANCEL_SLOTS; i++)
@@ -753,8 +761,7 @@ static void test_cancel_slot(void)
    task_queue_cancel_deferred();
    check_cancel_slots_free();
 
-   /* Every request has the same primary slot. The next four bits
-    * distinguish the other fifteen without any heap allocation. */
+   /* IDs spaced sixteen apart fill the primary slots. */
    fail_allocation = 1;
    for (i = 0; i < TASK_CANCEL_SLOTS; i++)
       assert(task_queue_defer_cancel(3 + i * TASK_CANCEL_SLOTS));
@@ -768,8 +775,8 @@ static void test_cancel_slot(void)
    task_queue_cancel_deferred();
    check_cancel_slots_free();
 
-   /* Occupy the primary and alternate slots, then all overflow
-    * probes. One more duplicate must take the heap fallback. */
+   /* Occupy the primary slot and all overflow probes for one ID.
+    * One more duplicate must take the heap fallback. */
    assert(task_queue_defer_cancel(3));
    assert(task_queue_defer_cancel(3 + TASK_CANCEL_SLOTS));
    for (i = 0; i <= TASK_CANCEL_PROBES; i++)
