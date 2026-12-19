@@ -175,6 +175,25 @@ static bool gfx_anim_image_ensure(void *user, size_t lo, size_t hi)
 }
 #endif
 
+enum image_type_enum gfx_anim_preview_path_type(const char *path)
+{
+   if (string_starts_with_case_insensitive(path, "https://")
+         || string_starts_with_case_insensitive(path, "http://"))
+   {
+      size_t n = strcspn(path, "?#");
+      /* The image type lookup only needs the last five characters,
+       * terminated before an optional query or fragment. */
+      if (path[n] && n >= 5)
+      {
+         char suffix[6];
+         memcpy(suffix, path + n - 5, 5);
+         suffix[5] = 0;
+         return image_texture_get_type_len(suffix, 5);
+      }
+   }
+   return image_texture_get_type(path);
+}
+
 int gfx_anim_preview_probe(const char *path)
 {
    enum image_type_enum type;
@@ -185,7 +204,7 @@ int gfx_anim_preview_probe(const char *path)
 
    if (string_is_empty(path))
       return -1;
-   type = image_texture_get_type(path);
+   type = gfx_anim_preview_path_type(path);
    if (image_type_is_movie(type) || type == IMAGE_TYPE_GIF)
       return 1;
    if (type != IMAGE_TYPE_PNG && type != IMAGE_TYPE_WEBP)
@@ -238,6 +257,10 @@ static size_t gfx_anim_gif_probe_read(void *user, size_t at, size_t need)
 static gfx_anim_preview_t *gfx_anim_preview_open_internal(const char *path,
       int png_probe, bool hardware);
 
+#if defined(HAVE_NETWORKING) && !defined(__EMSCRIPTEN__)
+#include "gfx_http_movie.inc"
+#endif
+
 #if defined(HAVE_FFMPEG) && defined(HAVE_NETWORKING)
 static int64_t gfx_http_movie_read(void *opaque, uint64_t offset,
       uint8_t *dst, size_t size)
@@ -261,41 +284,52 @@ static void gfx_http_movie_close(void *opaque)
    AVIOContext *io = (AVIOContext*)opaque;
    avio_closep(&io);
 }
+
+static data_transfer_t *gfx_avio_movie_window(const char *path, size_t keep)
+{
+   bool tls = string_starts_with_case_insensitive(path, "https://");
+   char url[PATH_MAX_LENGTH + sizeof("async:")];
+   AVIOContext *io = NULL;
+   AVDictionary *options = NULL;
+   data_transfer_t *dt = NULL;
+   int64_t length;
+   /* async: reads ahead on its own thread. The window reader requests
+    * absolute offsets for tail metadata and for seeks outside the buffer. */
+   if (!data_transfer_reserve_supported()
+         || snprintf(url, sizeof(url), "async:%s", path) >= (int)sizeof(url))
+      return NULL;
+   av_dict_set(&options, "protocol_whitelist", tls
+         ? "async,https,tls,tcp" : "async,http,https,tls,tcp", 0);
+   av_dict_set(&options, "tls_verify", "1", 0);
+   av_dict_set(&options, "rw_timeout", "10000000", 0);
+   if (avio_open2(&io, url, AVIO_FLAG_READ, NULL, &options) >= 0)
+   {
+      length = avio_size(io);
+      if (length > 0 && (uint64_t)length <= SIZE_MAX
+            && (io->seekable & AVIO_SEEKABLE_NORMAL))
+         dt = data_transfer_open_window_reader((size_t)length, keep,
+               gfx_http_movie_read, io);
+      if (dt)
+         data_transfer_set_release(dt, gfx_http_movie_close);
+      else
+         avio_closep(&io);
+   }
+   av_dict_free(&options);
+   return dt;
+}
 #endif
 
 static data_transfer_t *gfx_movie_window(const char *path, size_t keep)
 {
-#if defined(HAVE_FFMPEG) && defined(HAVE_NETWORKING)
-   bool tls = string_starts_with_case_insensitive(path, "https://");
-   if (tls || string_starts_with_case_insensitive(path, "http://"))
+#if defined(HAVE_NETWORKING) && !defined(__EMSCRIPTEN__)
+   if (string_starts_with_case_insensitive(path, "https://")
+         || string_starts_with_case_insensitive(path, "http://"))
    {
-      char url[PATH_MAX_LENGTH + sizeof("async:")];
-      AVIOContext *io = NULL;
-      AVDictionary *options = NULL;
-      data_transfer_t *dt = NULL;
-      int64_t length;
-      /* async: reads ahead on its own thread. The window reader requests
-       * absolute offsets for tail metadata and for seeks outside the buffer. */
-      if (!data_transfer_reserve_supported()
-            || snprintf(url, sizeof(url), "async:%s", path) >= (int)sizeof(url))
-         return NULL;
-      av_dict_set(&options, "protocol_whitelist", tls
-            ? "async,https,tls,tcp" : "async,http,https,tls,tcp", 0);
-      av_dict_set(&options, "tls_verify", "1", 0);
-      av_dict_set(&options, "rw_timeout", "10000000", 0);
-      if (avio_open2(&io, url, AVIO_FLAG_READ, NULL, &options) >= 0)
-      {
-         length = avio_size(io);
-         if (length > 0 && (uint64_t)length <= SIZE_MAX
-               && (io->seekable & AVIO_SEEKABLE_NORMAL))
-            dt = data_transfer_open_window_reader((size_t)length, keep,
-                  gfx_http_movie_read, io);
-         if (dt)
-            data_transfer_set_release(dt, gfx_http_movie_close);
-         else
-            avio_closep(&io);
-      }
-      av_dict_free(&options);
+      data_transfer_t *dt = movie_http_open(path, keep);
+#ifdef HAVE_FFMPEG
+      if (!dt)
+         dt = gfx_avio_movie_window(path, keep);
+#endif
       return dt;
    }
 #endif
@@ -388,7 +422,7 @@ static gfx_anim_preview_t *gfx_anim_preview_open_internal(const char *path,
 
    /* Cheap gate: only container types with an animation decoder.
     * PNG is included for APNG. */
-   type = image_texture_get_type(path);
+   type = gfx_anim_preview_path_type(path);
    if (   (type != IMAGE_TYPE_PNG)
        && (type != IMAGE_TYPE_WEBP)
        && !image_type_is_movie(type)

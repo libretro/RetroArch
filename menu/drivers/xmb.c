@@ -4682,7 +4682,7 @@ static int xmb_environ(enum menu_environ_cb type, void *data, void *userdata)
             return 0;
          return xmb_drop_side_image(xmb, (const struct menu_file_drop*)data, true);
       case MENU_ENVIRON_OPEN_CLIPBOARD_IMAGE:
-#if defined(HAVE_FFMPEG) && defined(HAVE_NETWORKING)
+#if defined(HAVE_NETWORKING) && !defined(__EMSCRIPTEN__)
       case MENU_ENVIRON_OPEN_HTTP_MOVIE:
          if (type == MENU_ENVIRON_OPEN_HTTP_MOVIE)
          {
@@ -7643,7 +7643,6 @@ static enum menu_action xmb_parse_menu_entry_action(
    }
 
    if ((xmb->is_file_list
-            || (action == MENU_ACTION_OK && menu_media_selected_http_movie(menu_st))
             || (xmb->is_playlist && action == MENU_ACTION_OK
                && menu_media_selected_in_history(menu_st)))
          && !xmb->show_fullscreen_thumbnails

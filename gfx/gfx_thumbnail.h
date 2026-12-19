@@ -549,7 +549,7 @@ bool gfx_thumbnail_document_chapter(void *thumbnail, bool next);
 void gfx_thumbnail_document_boundary(void *thumbnail, bool last);
 bool gfx_thumbnail_document_step(void *thumbnail, bool next);
 
-#if defined(HAVE_FFMPEG) && defined(HAVE_NETWORKING)
+#if defined(HAVE_NETWORKING) && !defined(__EMSCRIPTEN__)
 bool gfx_thumbnail_request_http_movie(const char *url, gfx_thumbnail_t *thumbnail);
 #endif
 

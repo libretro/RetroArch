@@ -3642,7 +3642,16 @@ RGUI_NOINLINE static void rgui_media_update(rgui_t *rgui, unsigned dims)
          else
 #endif
          {
-            if (gpu) gfx_thumbnail_request_file(rgui->media_path, &rgui->media_gpu, 0);
+            if (gpu)
+            {
+#if defined(HAVE_NETWORKING) && !defined(__EMSCRIPTEN__)
+               if (string_starts_with_case_insensitive(rgui->media_path, "http://")
+                     || string_starts_with_case_insensitive(rgui->media_path, "https://"))
+                  gfx_thumbnail_request_http_movie(rgui->media_path, &rgui->media_gpu);
+               else
+#endif
+                  gfx_thumbnail_request_file(rgui->media_path, &rgui->media_gpu, 0);
+            }
             session = rgui->media_gpu.anim_sess ? NULL
                : gfx_anim_preview_open(rgui->media_path, -1);
          }
@@ -9927,6 +9936,10 @@ static void rgui_toggle_fs_thumbnail(rgui_t *rgui,
       rgui->flags |=  RGUI_FLAG_SHOW_FULLSCREEN_THUMBNAIL;
    }
 
+   if (!(rgui->flags & RGUI_FLAG_SHOW_FULLSCREEN_THUMBNAIL)
+         && (string_starts_with_case_insensitive(rgui->media_requested_path, "http://")
+            || string_starts_with_case_insensitive(rgui->media_requested_path, "https://")))
+      rgui->media_requested_path[0] = 0;
    rgui->opening_file_image = (rgui->flags & RGUI_FLAG_SHOW_FULLSCREEN_THUMBNAIL)
          && !*rgui->media_requested_path
          && menu_media_selected_is_image(menu_state_get_ptr());
@@ -10549,6 +10562,22 @@ static int rgui_environ(
             }
             return -1;
          }
+#if defined(HAVE_NETWORKING) && !defined(__EMSCRIPTEN__)
+      case MENU_ENVIRON_OPEN_HTTP_MOVIE:
+         if (strlcpy(rgui->media_requested_path, (const char*)data,
+                  sizeof(rgui->media_requested_path)) >= sizeof(rgui->media_requested_path))
+         {
+            rgui->media_requested_path[0] = 0;
+            return -1;
+         }
+         rgui_media_settings_show(rgui);
+         rgui_media_update(rgui, disp_get_ptr()->framebuf_dims);
+         if (rgui->media_gpu.anim_sess || rgui->media_player)
+            return 0;
+         rgui->media_requested_path[0] = 0;
+         rgui_media_settings_hide(rgui);
+         return -1;
+#endif
       case MENU_ENVIRON_OPEN_CLIPBOARD_IMAGE:
          {
             settings_t *settings = config_get_ptr();

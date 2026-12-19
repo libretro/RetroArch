@@ -11006,7 +11006,6 @@ static enum menu_action ozone_parse_menu_entry_action(
    unsigned horizontal_list_size  = 0;
 
    if (((ozone->flags & OZONE_FLAG_IS_FILE_LIST)
-            || (action == MENU_ACTION_OK && menu_media_selected_http_movie(menu_st))
             || ((ozone->flags & OZONE_FLAG_IS_PLAYLIST)
                && action == MENU_ACTION_OK
                && menu_media_selected_in_history(menu_st)))
@@ -17425,7 +17424,7 @@ static int ozone_environ_cb(enum menu_environ_cb type, void *data, void *userdat
       case MENU_ENVIRON_DROP_THUMBNAIL:
          return ozone_sidebar_image(ozone, (const struct menu_file_drop*)data, false);
       case MENU_ENVIRON_OPEN_CLIPBOARD_IMAGE:
-#if defined(HAVE_FFMPEG) && defined(HAVE_NETWORKING)
+#if defined(HAVE_NETWORKING) && !defined(__EMSCRIPTEN__)
       case MENU_ENVIRON_OPEN_HTTP_MOVIE:
          if (type == MENU_ENVIRON_OPEN_HTTP_MOVIE)
          {

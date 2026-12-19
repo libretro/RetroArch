@@ -153,7 +153,7 @@ static void test_pool_limits(void)
    for (i = 0; i < 20; i++)
    {
       now++;
-      c = net_http_conn_pool_add("example.invalid", 2000 + i, 100 + i, false);
+      c = net_http_conn_alloc("example.invalid", 2000 + i, 100 + i, false, false);
       assert(c);
       net_http_conn_pool_release(c);
    }

@@ -21,6 +21,8 @@
  */
 
 #include <stdio.h>
+#include <retro_atomic.h>
+#include <retro_timers.h>
 
 #include <net/net_socket_ssl.h>
 #include <net/net_socket.h>
@@ -197,21 +199,26 @@ static void append_certs_pem_x509(char *certs_pem)
    }
 }
 
-/* TODO: not thread safe, rthreads doesn't provide any
- * statically allocatable mutex/etc */
+/* Publish the finished trust store to all HTTP readers. */
 static void initialize(void)
 {
-   static bool tried = false;
+   static retro_atomic_int_t initialized;
    void   *certs_pem = NULL;
-   if (tried)
+   if (retro_atomic_load_acquire_int(&initialized) == 2)
       return;
+   if (!retro_atomic_cas_int(&initialized, 0, 1))
+   {
+      while (retro_atomic_load_acquire_int(&initialized) != 2)
+         retro_sleep(1);
+      return;
+   }
    /* filestream_read_file appends a NUL; a missing bundle is not read
     * again at every connection */
    if (filestream_read_file("/etc/ssl/certs/ca-certificates.crt",
             &certs_pem, NULL))
       append_certs_pem_x509((char*)certs_pem);
    free(certs_pem);
-   tried = true;
+   retro_atomic_store_release_int(&initialized, 2);
 }
 
 /* BearSSL's br_ssl_client_init_full (below) always performs full

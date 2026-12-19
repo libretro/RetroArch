@@ -61,7 +61,7 @@ static void run_case(bool tls, bool success, bool initialize)
    state.request.port = 80;
    state.ssl = tls;
    assert(net_http_dns_cache_add(state.request.domain, 80, &address));
-   state.conn = net_http_conn_pool_add(state.request.domain, 80, 7, tls);
+   state.conn = net_http_conn_alloc(state.request.domain, 80, 7, tls, false);
    assert(state.conn);
    assert(net_http_connect(&state) == success);
    if (!tls || initialize)
@@ -91,8 +91,26 @@ static void test_missing_connection(void)
 }
 #endif
 
+/* A decoder may seek while the task thread has idle connections. Its
+ * connection and resolved address never enter or retire the task caches. */
+static void test_isolated_connection(void)
+{
+   struct http_t state = {0};
+   struct conn_pool_entry *pooled = net_http_conn_alloc("task.example", 80, 8, false, false);
+   assert(pooled);
+   state.isolated = true;
+   state.private_addr = &address;
+   state.conn = net_http_conn_alloc("movie.example", 80, 7, false, true);
+   connect_success = true;
+   assert(state.conn && net_http_connect(&state));
+   net_http_conn_pool_release(state.conn);
+   assert(!dns_cache && conn_pool == pooled && !pooled->next);
+   net_http_conn_pool_remove(pooled);
+}
+
 int main(void)
 {
+   test_isolated_connection();
    run_case(false, true, true);
    run_case(false, false, true);
 #ifdef HAVE_SSL

@@ -13655,7 +13655,14 @@ static int menu_http_entry_open(const char *path, const char *label,
    if (!page || net_http_url_join(url, sizeof(url), page->path, label) < 0)
       return -1;
    if (type == FILE_TYPE_MOVIE && menu_driver_media_can_open(path))
+   {
+      struct menu_state *menu = &menu_driver_state;
+      if (menu->driver_ctx && menu->driver_ctx->environ_cb
+            && menu->driver_ctx->environ_cb(MENU_ENVIRON_OPEN_HTTP_MOVIE,
+                  url, menu->userdata) == 0)
+         return 0;
       return menu_http_movie_open(url, path, idx, false);
+   }
    if (type == FILE_TYPE_DIRECTORY || type == FILE_TYPE_IMAGEVIEWER)
       menu_request_content_url(url, false, idx);
    else

@@ -5242,7 +5242,10 @@ static void materialui_browser_update(materialui_handle_t *mui,
    bool music_placeholder = false;
    mui->browser_preview = false;
    if (mui->clipboard_image_open)
+   {
+      gfx_thumbnail_animate(mui->browser_thumbnail, menu_driver_get_current_time());
       return;
+   }
    /* A missing browser file will never publish a playback target.
     * Release the selection so navigation can load another file. */
    if (mui->media.settings_returning && *mui->browser_path
@@ -13189,14 +13192,26 @@ static int materialui_environ(enum menu_environ_cb type, void *data,
       case MENU_ENVIRON_DROP_THUMBNAIL:
          return materialui_drop_playlist_image(mui, (const struct menu_file_drop*)data);
       case MENU_ENVIRON_OPEN_CLIPBOARD_IMAGE:
+#if defined(HAVE_NETWORKING) && !defined(__EMSCRIPTEN__)
+      case MENU_ENVIRON_OPEN_HTTP_MOVIE:
+#endif
          materialui_hide_fullscreen_thumbnails(mui, false);
+#if defined(HAVE_NETWORKING) && !defined(__EMSCRIPTEN__)
+         if (type == MENU_ENVIRON_OPEN_HTTP_MOVIE)
+         {
+            if (!gfx_thumbnail_request_http_movie((const char*)data, mui->browser_thumbnail))
+               return -1;
+         }
+         else
+#endif
          if (!gfx_thumbnail_show_image(mui->browser_thumbnail, (struct texture_image*)data))
             return -1;
          mui->clipboard_image_open = true;
          mui->fullscreen_thumbnail_selection = menu_state_get_ptr()->selection_ptr;
          mui->fullscreen_thumbnail_alpha = 1.0f;
          mui->flags |= MUI_FLAG_SHOW_FULLSCREEN_THUMBNAILS;
-         strlcpy(mui->fullscreen_thumbnail_label, msg_hash_to_str(MENU_ENUM_LABEL_VALUE_IMAGE),
+         strlcpy(mui->fullscreen_thumbnail_label, type == MENU_ENVIRON_OPEN_HTTP_MOVIE
+               ? path_basename((const char*)data) : msg_hash_to_str(MENU_ENUM_LABEL_VALUE_IMAGE),
                sizeof(mui->fullscreen_thumbnail_label));
          return 0;
 #ifdef HAVE_CLIPBOARD_IMAGE_WRITE

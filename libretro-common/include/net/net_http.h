@@ -209,6 +209,10 @@ const char* net_http_connection_method(struct http_connection_t* conn);
 
 /* Takes @conn's headers and body; free @conn afterwards, it cannot
  * start a second transfer. */
+/* For a synchronous consumer on its own thread. Resolves inline and
+ * owns its sockets independently of the task thread's DNS and socket pools. */
+struct http_t *net_http_new_isolated(struct http_connection_t *conn);
+
 struct http_t *net_http_new(struct http_connection_t *conn);
 
 /**

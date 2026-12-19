@@ -156,6 +156,7 @@ struct conn_pool_entry
    void *ssl_ctx;
    bool ssl;
    bool connected;
+   bool isolated;
    bool in_use;
    struct conn_pool_entry *next;
 };
@@ -298,6 +299,8 @@ struct http_t
    int fail_code;
    bool err;
 
+   bool isolated;
+   struct addrinfo *private_addr;
    struct conn_pool_entry *conn;
    /* The request in flight, sent a slice per net_http_update() as the
     * socket takes it (see net_http_send_request()).  out points at the
@@ -1296,6 +1299,11 @@ static void net_http_conn_pool_remove(struct conn_pool_entry *entry)
    if (!entry)
       return;
 
+   if (entry->isolated)
+   {
+      net_http_conn_pool_free(entry);
+      return;
+   }
    current = conn_pool;
    while (current)
    {
@@ -1447,6 +1455,11 @@ static void net_http_conn_pool_release(struct conn_pool_entry *conn)
    struct conn_pool_entry *e, *p, *oldest = NULL, *oldest_prev = NULL;
    unsigned idle = 0;
 
+   if (conn->isolated)
+   {
+      net_http_conn_pool_free(conn);
+      return;
+   }
    conn->in_use     = false;
    conn->idle_since = cpu_features_get_time_usec();
    for (p = NULL, e = conn_pool; e; p = e, e = e->next)
@@ -1470,7 +1483,7 @@ static void net_http_conn_pool_release(struct conn_pool_entry *conn)
    }
 }
 
-static struct conn_pool_entry *net_http_conn_pool_add(const char *domain, int port, int fd, bool ssl)
+static struct conn_pool_entry *net_http_conn_alloc(const char *domain, int port, int fd, bool ssl, bool isolated)
 {
    struct conn_pool_entry *entry = (struct conn_pool_entry*)
       calloc(1, sizeof(*entry));
@@ -1487,7 +1500,9 @@ static struct conn_pool_entry *net_http_conn_pool_add(const char *domain, int po
    entry->in_use = true;
    entry->ssl = ssl;
    entry->connected = false;
-   net_http_conn_pool_move_to_end(entry);
+   entry->isolated = isolated;
+   if (!isolated)
+      net_http_conn_pool_move_to_end(entry);
    return entry;
 }
 
@@ -1590,10 +1605,17 @@ struct http_t *net_http_new(struct http_connection_t *conn)
    return state;
 }
 
-static void net_http_resolve(void *data)
+struct http_t *net_http_new_isolated(struct http_connection_t *conn)
+{
+   struct http_t *state = net_http_new(conn);
+   if (state)
+      state->isolated = true;
+   return state;
+}
+
+static struct addrinfo *net_http_resolve_addr(const char *domain, int port)
 {
    char port_buf[6];
-   struct dns_cache_entry *entry = (struct dns_cache_entry*)data;
    struct addrinfo hints         = {0};
    struct addrinfo *addr         = NULL;
 #if defined(HAVE_SOCKET_LEGACY) || defined(WIIU)
@@ -1614,7 +1636,7 @@ static void net_http_resolve(void *data)
    {
       /* The domain keeps the brackets of an IPv6 literal, since the
        * Host header needs them; the resolver must not see them. */
-      const char *node = entry->domain;
+      const char *node = domain;
       char        literal[64];
       size_t      n    = strlen(node);
       if (node[0] == '[' && n > 2 && node[n - 1] == ']' && n - 2 < sizeof(literal))
@@ -1623,11 +1645,17 @@ static void net_http_resolve(void *data)
          literal[n - 2] = '\0';
          node           = literal;
       }
-      snprintf(port_buf, sizeof(port_buf), "%hu", (unsigned short)entry->port);
+      snprintf(port_buf, sizeof(port_buf), "%hu", (unsigned short)port);
       getaddrinfo_retro(node, port_buf, &hints, &addr);
    }
 
-   entry->addr = addr;
+   return addr;
+}
+
+static void net_http_resolve(void *data)
+{
+   struct dns_cache_entry *entry = (struct dns_cache_entry*)data;
+   entry->addr = net_http_resolve_addr(entry->domain, entry->port);
    /* The entry is the owner's from here on: not one more access. */
    retro_atomic_store_release_int(&entry->valid, 1);
 #ifdef HAVE_THREADS
@@ -1666,50 +1694,48 @@ static int net_http_socket_next(struct addrinfo **addr)
    return net_http_socket_for(addr);
 }
 
-static bool net_http_new_socket(struct http_t *state)
+static bool net_http_socket_from_addr(struct http_t *state, struct addrinfo *addr)
 {
-   struct addrinfo *addr = NULL;
-   struct dns_cache_entry *entry;
-
-   entry = net_http_dns_cache_find(state->request.domain, state->request.port);
-   if (entry)
+   int fd;
+   if (!addr)
    {
-      if (net_http_dns_entry_valid(entry))
-      {
-         int fd;
-         if (!entry->addr)
-         {
-            net_http_log_transport_state(state, "dns_lookup_failed", -1);
-            return false;
-         }
-         addr = entry->addr;
-         fd   = net_http_socket_for(&addr);
-         if (fd >= 0)
-         {
-            state->conn = net_http_conn_pool_add(state->request.domain, state->request.port, fd, state->ssl);
-            if (state->conn)
-               state->conn->family = addr->ai_family;
-            else
-            {
-               socket_close(fd);
-               fd = -1;
-               net_http_log_transport_state(state, "conn_pool_alloc_failed", -1);
-            }
-         }
-         else
-         {
-            net_http_note_socket_error(state);
-            net_http_log_transport_state(state, "socket_create_failed", -1);
-         }
-         /* still waiting on thread */
-         return (fd >= 0);
-      }
+      net_http_log_transport_state(state, "dns_lookup_failed", -1);
+      return false;
+   }
+   fd   = net_http_socket_for(&addr);
+   if (fd >= 0)
+   {
+      state->conn = net_http_conn_alloc(state->request.domain, state->request.port, fd, state->ssl, state->isolated);
+      if (state->conn)
+         state->conn->family = addr->ai_family;
       else
       {
-         /* still waiting on thread */
-         return true;
+         socket_close(fd);
+         fd = -1;
+         net_http_log_transport_state(state, "conn_pool_alloc_failed", -1);
       }
    }
+   else
+   {
+      net_http_note_socket_error(state);
+      net_http_log_transport_state(state, "socket_create_failed", -1);
+   }
+   return fd >= 0;
+}
+
+static bool net_http_new_socket(struct http_t *state)
+{
+   struct dns_cache_entry *entry;
+   if (state->isolated)
+   {
+      if (state->private_addr)
+         freeaddrinfo_retro(state->private_addr);
+      state->private_addr = net_http_resolve_addr(state->request.domain, state->request.port);
+      return net_http_socket_from_addr(state, state->private_addr);
+   }
+   entry = net_http_dns_cache_find(state->request.domain, state->request.port);
+   if (entry)
+      return !net_http_dns_entry_valid(entry) || net_http_socket_from_addr(state, entry->addr);
    else
    {
       entry = net_http_dns_cache_add(state->request.domain, state->request.port, NULL);
@@ -1752,19 +1778,19 @@ static bool net_http_connect(struct http_t *state)
     * the whole connect: nothing else can expire the entry meanwhile.
     * (It used to be pinned with a user count, because another transfer
     * on another thread could run the expiry sweep mid-connect.) */
-   dns_entry = net_http_dns_cache_find(state->request.domain,
-         state->request.port);
+   dns_entry = state->isolated ? NULL : net_http_dns_cache_find(
+         state->request.domain, state->request.port);
+   addr = state->isolated ? state->private_addr : (dns_entry ? dns_entry->addr : NULL);
    /* Normally populated by net_http_new_socket() just above, but the
     * entry can expire between the two calls, so this is not the
     * "big bug" the old comment claimed -- it is reachable, and
     * dereferencing NULL here crashed. */
-   if (!dns_entry)
+   if (!addr)
    {
       net_http_log_transport_state(state, "connect_missing_dns_entry", -1);
       state->err = true;
       return false;
    }
-   addr = dns_entry->addr;
 
    /* Start at the address the socket was created for: earlier ones are
     * of a family socket() refused.  An entry that expired and was
@@ -3525,7 +3551,7 @@ bool net_http_wait(struct http_t *state, int timeout_ms)
    if (!state->conn)
    {
 #ifdef HAVE_THREADS
-      return net_http_wait_dns(state, timeout_ms);
+      return state->isolated || net_http_wait_dns(state, timeout_ms);
 #else
       /* Resolution runs inline, so the result is already published. */
       return true;
@@ -3621,7 +3647,7 @@ bool net_http_update_budget(struct http_t *state,
       /* A replayed request goes out on a connection of its own;
        * the pool is what it is recovering from. One with TLS settings
        * of its own never shares one. */
-      if (!state->retried && !state->tls)
+      if (!state->isolated && !state->retried && !state->tls)
          state->conn = net_http_conn_pool_find(state->request.domain, state->request.port);
       state->conn_reused = (state->conn != NULL);
       if (!state->conn)
@@ -4127,6 +4153,8 @@ void net_http_delete(struct http_t *state)
 
    if (state->conn)
       net_http_conn_pool_remove(state->conn);
+   if (state->private_addr)
+      freeaddrinfo_retro(state->private_addr);
    net_http_send_reset(state);
    free(state->out_stage);
    /* Free whatever the caller never took ownership of.  Without this

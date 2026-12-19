@@ -20,9 +20,6 @@
 #include <file/file_path.h>
 #include <formats/image.h>
 #include "menu_media_browser.h"
-#if defined(HAVE_FFMPEG) && defined(HAVE_NETWORKING)
-#include <net/net_http.h>
-#endif
 #include "menu_cbs.h"
 #include "menu_dirwalk.h"
 #include "menu_displaylist.h"
@@ -407,21 +404,6 @@ bool menu_media_selected_in_history(struct menu_state *menu_st)
 #endif
 }
 
-#if defined(HAVE_FFMPEG) && defined(HAVE_NETWORKING)
-bool menu_media_selected_http_movie(struct menu_state *menu_st)
-{
-   file_list_t *stack, *list;
-   if (!menu_st || !menu_st->entries.list)
-      return false;
-   stack = MENU_LIST_GET(menu_st->entries.list, 0);
-   if (!stack || !stack->size || stack->list[stack->size - 1].type != FILE_TYPE_HTTP_DIRECTORY_PAGE)
-      return false;
-   list = MENU_LIST_GET_SELECTION(menu_st->entries.list, 0);
-   return list && menu_st->selection_ptr < list->size
-      && list->list[menu_st->selection_ptr].type == FILE_TYPE_MOVIE
-      && config_get_ptr()->bools.multimedia_builtin_mediaplayer_enable;
-}
-#endif
 
 bool menu_media_open_selected_file(struct menu_state *menu_st,
       gfx_thumbnail_t *primary, gfx_thumbnail_t *secondary,
@@ -465,20 +447,6 @@ bool menu_media_open_selected_file(struct menu_state *menu_st,
       && gfx_dvd_player_candidate(name)
       && !string_is_equal_noncase(path_get_extension(name), "iso");
 #endif
-#if defined(HAVE_FFMPEG) && defined(HAVE_NETWORKING)
-   if (menu_media_selected_http_movie(menu_st))
-   {
-      char url[PATH_MAX_LENGTH];
-      list = MENU_LIST_GET_SELECTION(menu_st->entries.list, 0);
-      stack = MENU_LIST_GET(menu_st->entries.list, 0);
-      if (net_http_url_join(url, sizeof(url), stack->list[stack->size-1].path,
-               list->list[menu_st->selection_ptr].label) < 0
-            || !gfx_thumbnail_request_http_movie(url, primary))
-         return false;
-      gfx_thumbnail_reset(secondary);
-      goto opened;
-   }
-#endif
    if (!music && !dvd && (type == IMAGE_TYPE_NONE || type == IMAGE_TYPE_DDS)) return false;
    if (!gfx_thumbnail_set_content_image(paths, directory, name)) return false;
 #ifdef HAVE_MENU_DVD
@@ -512,7 +480,7 @@ bool menu_media_open_selected_file(struct menu_state *menu_st,
          gfx_thumbnail_request_file(paths->content_path, primary,
                config_get_ptr()->uints.gfx_thumbnail_upscale_threshold);
    }
-#if defined(HAVE_MENU_DVD) || (defined(HAVE_FFMPEG) && defined(HAVE_NETWORKING))
+#ifdef HAVE_MENU_DVD
 opened:
 #endif
    /* The title goes with the file shown.  Left to the menu drivers, it

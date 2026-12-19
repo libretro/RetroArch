@@ -168,6 +168,7 @@ gfx_anim_preview_t *gfx_anim_preview_open_hw(const char *path, int png_probe);
  * anim-first route - the animation's first frame IS the still - for
  * an animated file, instead of a whole-file still decode that the
  * animation then re-reads windowed. */
+enum image_type_enum gfx_anim_preview_path_type(const char *path);
 int gfx_anim_preview_probe(const char *path);
 
 /* Per tick, before decoding: keep the window straddling the decoder's
