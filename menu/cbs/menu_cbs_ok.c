@@ -3685,7 +3685,7 @@ static int action_ok_load_cdrom(const char *path,
 {
 #ifdef HAVE_CDROM
    struct retro_system_info *sysinfo;
-   char cdrom_path[256];
+   char cdrom_path[64];
    enum rarch_core_type disc_core = CORE_TYPE_PLAIN;
 
    if (!cdrom_drive_has_media(label[0]))

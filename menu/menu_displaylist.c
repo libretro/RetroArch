@@ -17834,7 +17834,7 @@ static bool menu_displaylist_ctl_internal(
             {
                RFILE *file;
                media_detect_cd_info_t cd_info  = {{0}};
-               char file_path[PATH_MAX_LENGTH] = {0};
+               char file_path[64];
                char drive                      = info->path[0];
                bool atip                       = false;
 
@@ -17866,7 +17866,6 @@ static bool menu_displaylist_ctl_internal(
                      }
 
                      /* open first data track */
-                     memset(file_path, 0, sizeof(file_path));
                      cdrom_device_fillpath(file_path, sizeof(file_path), drive, first_data_track, false);
 
                      if (media_detect_cd_info(file_path, 0, &cd_info))

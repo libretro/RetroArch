@@ -94,7 +94,6 @@ typedef struct
    /* Tracks 1..n written to temporary files, published at the end. */
    unsigned char tracks_pending;
    char drive_letter[2];
-   char cdrom_path[64];
    char output_path[PATH_MAX_LENGTH];
    char output_temp_path[PATH_MAX_LENGTH];
    char cue_path[PATH_MAX_LENGTH];
@@ -251,7 +250,7 @@ static void task_cdrom_dump_handler(retro_task_t *task)
       case DUMP_STATE_TOC_PENDING:
          {
             /* open cuesheet file from drive */
-            char cue_path[64] = {0};
+            char cue_path[64];
             uint16_t profile = 0;
             RFILE *probe;
 
@@ -381,11 +380,8 @@ static void task_cdrom_dump_handler(retro_task_t *task)
                for (point = 1; point <= state->toc.num_tracks; point++)
                {
                   const char *track_type = "MODE1/2352";
-                  char track_filename[PATH_MAX_LENGTH];
 
                   state->disc_total_bytes += state->toc.track[point - 1].track_bytes;
-
-                  track_filename[0] = '\0';
 
                   if (state->toc.track[point - 1].audio)
                      track_type = "AUDIO";
@@ -394,9 +390,8 @@ static void task_cdrom_dump_handler(retro_task_t *task)
                   else if (state->toc.track[point - 1].mode == 2)
                      track_type = "MODE2/2352";
 
-                  snprintf(track_filename, sizeof(track_filename), "%s (Track %02d).bin", state->title, point);
-
-                  cue_ok &= task_cdrom_dump_printf(state, file, "FILE \"%s\" BINARY\n", track_filename);
+                  cue_ok &= task_cdrom_dump_printf(state, file,
+                        "FILE \"%s (Track %02d).bin\" BINARY\n", state->title, point);
                   cue_ok &= task_cdrom_dump_printf(state, file, "  TRACK %02d %s\n", point, track_type);
 
                   {
@@ -438,6 +433,8 @@ static void task_cdrom_dump_handler(retro_task_t *task)
          break;
       case DUMP_STATE_NEXT_TRACK:
          {
+            char cdrom_path[64];
+
             /* no file is open as we either just started or just finished a track, need to start dumping the next track */
             state->cur_track++;
 
@@ -450,12 +447,10 @@ static void task_cdrom_dump_handler(retro_task_t *task)
 
             RARCH_LOG("[CDROM] Dumping track %d...\n", state->cur_track);
 
-            memset(state->cdrom_path, 0, sizeof(state->cdrom_path));
-
-            cdrom_device_fillpath(state->cdrom_path, sizeof(state->cdrom_path), state->drive_letter[0], state->cur_track, false);
+            cdrom_device_fillpath(cdrom_path, sizeof(cdrom_path), state->drive_letter[0], state->cur_track, false);
 
             state->track_written_bytes = 0;
-            state->file = filestream_open(state->cdrom_path, RETRO_VFS_FILE_ACCESS_READ, 0);
+            state->file = filestream_open(cdrom_path, RETRO_VFS_FILE_ACCESS_READ, 0);
 
             /* open a new file for writing for this next track */
             if (state->file)
@@ -494,7 +489,7 @@ static void task_cdrom_dump_handler(retro_task_t *task)
             }
             else
             {
-               RARCH_ERR("[CDROM] Error opening file for writing: %s.\n", state->cdrom_path);
+               RARCH_ERR("[CDROM] Error opening file for writing: %s.\n", cdrom_path);
                task_cdrom_dump_fail(task, MENU_ENUM_LABEL_VALUE_QT_FILE_WRITE_OPEN_FAILED);
                return;
             }
