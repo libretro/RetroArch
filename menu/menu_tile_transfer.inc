@@ -319,6 +319,18 @@ static void menu_tiles_transfer_free(retro_task_t *task)
    free(job);
 }
 
+/* The parent row contains a translated label. Resolve it from the
+ * listing path for both clipboard actions and pointer drops. */
+static bool menu_tiles_folder_target(char *out, size_t size, const char *dir,
+      unsigned type, const char *name)
+{
+   if (type == FILE_TYPE_PARENT_DIRECTORY)
+      return strlen(dir) < size && fill_pathname_parent_dir(out, dir, size) &&
+            path_is_absolute(out) && !string_is_equal(out, dir);
+   return type == FILE_TYPE_DIRECTORY && name && *name &&
+         fill_pathname_join(out, dir, name, size) < size;
+}
+
 static bool menu_tiles_transfer_action(enum msg_hash_enums action, const char *dir)
 {
    struct menu_tile_transfer *job;
@@ -405,9 +417,8 @@ static bool menu_tiles_transfer_action(enum msg_hash_enums action, const char *d
       goto fail;
    if (into)
    {
-      if (tiles_press_type != FILE_TYPE_DIRECTORY || !*tiles_press_name ||
-            fill_pathname_join(job->directory, dir, tiles_press_name,
-               sizeof(job->directory)) >= sizeof(job->directory))
+      if (!menu_tiles_folder_target(job->directory, sizeof(job->directory),
+               dir, tiles_press_type, tiles_press_name))
       {
          free(job);
          goto fail;

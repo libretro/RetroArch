@@ -931,7 +931,8 @@ static void menu_tiles_open_actions(const char *path)
          }
          if (tiles_clipboard.count)
          {
-            if (tiles_press_type == FILE_TYPE_DIRECTORY)
+            if (tiles_press_type == FILE_TYPE_DIRECTORY ||
+                  tiles_press_type == FILE_TYPE_PARENT_DIRECTORY)
                panel->item[panel->actions++] = tiles_file_cut
                      ? MSG_TILES_MOVE_INTO : MSG_TILES_PASTE_INTO;
             panel->item[panel->actions++] = tiles_file_cut
@@ -993,17 +994,8 @@ static void menu_tiles_drop(file_list_t *list, const char *path, int hit)
    if (!folder || !*folder)
       return;
    tiles_drop_parent = list->list[tiles_drop_index].type == FILE_TYPE_PARENT_DIRECTORY;
-   if (tiles_drop_parent)
-   {
-      /* The parent row contains a translated label, not a path component. */
-      if (strlen(path) >= sizeof(tiles_drop_dir) ||
-            !fill_pathname_parent_dir(tiles_drop_dir, path, sizeof(tiles_drop_dir)) ||
-            !path_is_absolute(tiles_drop_dir) || string_is_equal(tiles_drop_dir, path))
-         return;
-   }
-   else if (list->list[tiles_drop_index].type != FILE_TYPE_DIRECTORY ||
-         fill_pathname_join(tiles_drop_dir, path, folder,
-            sizeof(tiles_drop_dir)) >= sizeof(tiles_drop_dir))
+   if (!menu_tiles_folder_target(tiles_drop_dir, sizeof(tiles_drop_dir),
+            path, list->list[tiles_drop_index].type, folder))
       return;
    if (!tiles_marks.count)
    {

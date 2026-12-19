@@ -1571,6 +1571,23 @@ static void lane_tiles(const char *driver, const char *fixture)
          tiles_item_panel();
          touch_at(0, -1300);
          lift_touch();
+         {
+            char parent_file[720];
+            unsigned step;
+            snprintf(parent_file, sizeof(parent_file), "%s/test file.png", root);
+            tiles_pad(RETRO_DEVICE_ID_JOYPAD_UP);
+            CHECK(st->selection_ptr == 0, "gamepad missed the parent tile");
+            tiles_item_panel();
+            for (step = 0; step < 5; step++)
+               tiles_pad(RETRO_DEVICE_ID_JOYPAD_UP);
+            tiles_pad(ok);
+            CHECK(task_queue_wait_timeout(NULL, NULL, 5000000), "parent paste timed out");
+            frames(5);
+            CHECK(path_get_size(parent_file) == 300001 && path_get_size(path) == 300001 &&
+                  stack_depth() == depth + 1, "gamepad paste missed the parent folder");
+            unlink(parent_file);
+            tiles_pad(RETRO_DEVICE_ID_JOYPAD_DOWN);
+         }
          snprintf(clipboard_path, sizeof(clipboard_path), "%s/00/child", root);
          tiles_clipboard_action(ok, false);
          CHECK(stack_depth() == depth + 2, "could not enter paste folder");
