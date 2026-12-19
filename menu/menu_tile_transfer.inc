@@ -325,12 +325,13 @@ static bool menu_tiles_transfer_action(enum msg_hash_enums action, const char *d
    retro_task_t *task;
    bool drop = action == MSG_TILES_COPY_TO || action == MSG_TILES_MOVE_TO;
    struct menu_tile_set *set = &tiles_clipboard;
+   bool into = action == MSG_TILES_PASTE_INTO || action == MSG_TILES_MOVE_INTO;
    if (action == MSG_TILES_CLEAR_SELECTION)
    {
       menu_tiles_clear_marks();
       return true;
    }
-   if (!drop && action != MSG_TILES_COPY_FILE && action != MSG_TILES_CUT_FILE &&
+   if (!drop && !into && action != MSG_TILES_COPY_FILE && action != MSG_TILES_CUT_FILE &&
          action != MSG_TILES_COPY_SELECTED && action != MSG_TILES_CUT_SELECTED &&
          action != MSG_TILES_SELECT_FILES &&
          action != MSG_TILES_PASTE_FILE && action != MSG_TILES_MOVE_FILE)
@@ -395,19 +396,30 @@ static bool menu_tiles_transfer_action(enum msg_hash_enums action, const char *d
       dir = tiles_drop_dir;
       set = tiles_marks.count ? &tiles_marks : &tiles_single_drop;
    }
-   else if (tiles_file_cut != (action == MSG_TILES_MOVE_FILE))
+   else if (tiles_file_cut != (action == MSG_TILES_MOVE_FILE || action == MSG_TILES_MOVE_INTO))
       goto fail;
    if (!set->first || strlen(dir) >= PATH_MAX_LENGTH)
       goto fail;
    job = (struct menu_tile_transfer*)calloc(1, sizeof(*job));
    if (!job)
       goto fail;
+   if (into)
+   {
+      if (tiles_press_type != FILE_TYPE_DIRECTORY || !*tiles_press_name ||
+            fill_pathname_join(job->directory, dir, tiles_press_name,
+               sizeof(job->directory)) >= sizeof(job->directory))
+      {
+         free(job);
+         goto fail;
+      }
+   }
+   else
+      strlcpy(job->directory, dir, sizeof(job->directory));
    if (!(task = task_init()))
    {
       free(job);
       goto fail;
    }
-   strlcpy(job->directory, dir, sizeof(job->directory));
    job->files = *set;
    memset(set, 0, sizeof(*set));
    tiles_dirty = true;

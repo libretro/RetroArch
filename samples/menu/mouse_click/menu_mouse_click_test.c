@@ -1052,6 +1052,27 @@ static void tiles_select_files(unsigned ok)
    lift_touch();
 }
 
+static void tiles_paste_into_folder(unsigned ok, size_t depth)
+{
+   unsigned i;
+   /* A move can scroll the refreshed listing to the surviving source. */
+   menu_tiles_action(MENU_ACTION_SCROLL_UP);
+   frames(3);
+   CHECK(menu_tiles_activation_visible(1, false) &&
+         string_is_equal(entries()->list[1].path, "folder"), "folder is offscreen");
+   touch_at(16000, -17000);
+   frames(MENU_INPUT_PRESS_TIME_LONG / FRAME_US + 5);
+   lift_touch();
+   CHECK(menu_state_get_ptr()->selection_ptr == 1, "long press missed the folder");
+   /* The folder action immediately precedes Paste File Here / Move Here. */
+   for (i = 0; i < 5; i++)
+      tiles_pad(RETRO_DEVICE_ID_JOYPAD_UP);
+   tiles_pad(ok);
+   CHECK(task_queue_wait_timeout(NULL, NULL, 5000000), "folder transfer timed out");
+   frames(5);
+   CHECK(stack_depth() == depth, "folder transfer changed directories");
+}
+
 static void tiles_batch(const char *fixture, unsigned ok, unsigned cancel)
 {
    char root[640], path[700], dest[700];
@@ -1105,9 +1126,7 @@ static void tiles_batch(const char *fixture, unsigned ok, unsigned cancel)
    CHECK(fp != NULL, "cannot create batch conflict");
    if (fp)
       fclose(fp);
-   strlcpy(clipboard_path, dest, sizeof(clipboard_path));
-   tiles_clipboard_action(ok, false);
-   tiles_paste_file(ok);
+   tiles_paste_into_folder(ok, depth);
    CHECK(path_get_size(path) == 0, "batch replaced a conflict");
    snprintf(path, sizeof(path), "%s/folder/1.png", root);
    CHECK(!path_is_valid(path), "batch copied an unmarked file");
@@ -1116,6 +1135,8 @@ static void tiles_batch(const char *fixture, unsigned ok, unsigned cancel)
    unlink(path);
    snprintf(path, sizeof(path), "%s/folder/0.png", root);
    unlink(path);
+   strlcpy(clipboard_path, dest, sizeof(clipboard_path));
+   tiles_clipboard_action(ok, false);
    tiles_paste_file(ok);
    CHECK(path_get_size(path) == 1, "failed copy was not available for retry");
    unlink(path);
@@ -1157,8 +1178,7 @@ static void tiles_batch(const char *fixture, unsigned ok, unsigned cancel)
    tiles_item_panel();
    tiles_pad(RETRO_DEVICE_ID_JOYPAD_DOWN);
    tiles_pad(ok);
-   tiles_clipboard_action(ok, false);
-   tiles_paste_file(ok);
+   tiles_paste_into_folder(ok, depth);
    CHECK(!path_is_valid(path), "could not retry the remaining move");
    snprintf(path, sizeof(path), "%s/folder/2.png", root);
    CHECK(path_get_size(path) == 1, "group move missed the final file");

@@ -34898,6 +34898,14 @@ MSG_HASH(
    "Cut File"
    )
 MSG_HASH(
+   MSG_TILES_PASTE_INTO,
+   "Paste Into Folder"
+   )
+MSG_HASH(
+   MSG_TILES_MOVE_INTO,
+   "Move Into Folder"
+   )
+MSG_HASH(
    MSG_TILES_PASTE_FILE,
    "Paste File Here"
    )

@@ -931,6 +931,9 @@ static void menu_tiles_open_actions(const char *path)
          }
          if (tiles_clipboard.count)
          {
+            if (tiles_press_type == FILE_TYPE_DIRECTORY)
+               panel->item[panel->actions++] = tiles_file_cut
+                     ? MSG_TILES_MOVE_INTO : MSG_TILES_PASTE_INTO;
             panel->item[panel->actions++] = tiles_file_cut
                   ? MSG_TILES_MOVE_FILE : MSG_TILES_PASTE_FILE;
             if (tiles_clipboard.count > 1)
@@ -2917,6 +2920,7 @@ static void menu_tiles_draw_sort(video_frame_info_t *info)
             enum msg_hash_enums id = tiles_view.sort.item[i-1];
             strlcpy(label,msg_hash_to_str(id),sizeof(label));
             if (id == MSG_TILES_MOVE_FILE || id == MSG_TILES_PASTE_FILE ||
+                  id == MSG_TILES_MOVE_INTO || id == MSG_TILES_PASTE_INTO ||
                   id == MSG_TILES_COPY_TO || id == MSG_TILES_MOVE_TO)
             {
                strlcat(label,"  ",sizeof(label));
