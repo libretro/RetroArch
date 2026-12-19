@@ -186,6 +186,7 @@ struct rmpeg4_video
 
    m4_bits_t  gb;
 
+   bool       full_range;
    /* VOL */
    bool       has_vol;
    bool       vol_unsupported;
@@ -3186,6 +3187,18 @@ int rmpeg4_video_decode(rmpeg4_video_t *v, const uint8_t *data, size_t len,
 
       if (sh)
          got = decode_vop(v, true, out);
+      else if (code == SC_VO_OBJ)
+      {
+         /* visual_object_identifier precedes visual_object_type.
+          * Video signal information is optional for video objects. */
+         if (get1(&v->gb))
+            get(&v->gb, 7);
+         if (get(&v->gb, 4) == 1 && get1(&v->gb))
+         {
+            get(&v->gb, 3); /* video_format */
+            v->full_range = get1(&v->gb) != 0;
+         }
+      }
       else if (code >= SC_VOL_LO && code <= SC_VOL_HI)
          parse_vol(v);
       else if (code == SC_VOP && v->has_vol && !v->short_header)
@@ -3200,6 +3213,7 @@ int rmpeg4_video_decode(rmpeg4_video_t *v, const uint8_t *data, size_t len,
    return 0;
 }
 
+bool rmpeg4_video_full_range(const rmpeg4_video_t *v) { return v && v->full_range; }
 bool rmpeg4_video_has_vol(const rmpeg4_video_t *v)   { return v && v->has_vol; }
 unsigned rmpeg4_video_width(const rmpeg4_video_t *v)  { return v ? v->width : 0; }
 unsigned rmpeg4_video_height(const rmpeg4_video_t *v) { return v ? v->height : 0; }

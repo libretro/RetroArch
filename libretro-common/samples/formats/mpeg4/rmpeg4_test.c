@@ -341,12 +341,37 @@ done:
    rmpeg4_video_free(v);
 }
 
+/* DecoderSpecificInfo from P6040064a.MP4. The sample entry lists
+ * 320x240, but the VOL describes full-size camera video. */
+static void test_camera_header(void)
+{
+   static const uint8_t header[] = {
+      0x00, 0x00, 0x01, 0xb0, 0xf3, 0x00, 0x00, 0x01,
+      0xb5, 0x0e, 0xe0, 0xc0, 0xc0, 0xcf, 0x00, 0x00,
+      0x01, 0x00, 0x00, 0x00, 0x01, 0x20, 0x00, 0x84,
+      0x5d, 0x4c, 0x30, 0x7d, 0x31, 0x40, 0x43, 0xc1,
+      0x44, 0x3f
+   };
+   rmpeg4_video_t *v = rmpeg4_video_init();
+   rmpeg4_video_frame_t frame;
+   size_t used;
+   CHECK(v != NULL);
+   if (!v)
+      return;
+   CHECK(!rmpeg4_video_decode(v, header, sizeof(header), &used, &frame));
+   CHECK(used == sizeof(header) && rmpeg4_video_has_vol(v));
+   CHECK(rmpeg4_video_width(v) == 640 && rmpeg4_video_height(v) == 480);
+   CHECK(rmpeg4_video_full_range(v));
+   rmpeg4_video_free(v);
+}
+
 int main(int argc, char **argv)
 {
    if (argc >= 3)
       test_reference(argv[1], argv[2]);
    else
    {
+      test_camera_header();
       test_fixture("asp",    m4_asp,   sizeof(m4_asp),   0x5dcfa72bUL);
       test_fixture("ilace",  m4_ilace, sizeof(m4_ilace), 0x8467c975UL);
       test_fixture("gmc",    m4_gmc,   sizeof(m4_gmc),   0xf99e38ddUL);

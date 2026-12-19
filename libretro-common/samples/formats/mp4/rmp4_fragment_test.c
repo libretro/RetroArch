@@ -100,7 +100,8 @@ static void test_mpeg_entries(void)
       box_end(&w, entry);
       rmp4_parse_stsd(&t, w.b, w.n);
       CHECK(t.pub.object_type == types[i] && t.pub.codec ==
-            (i % 3 == 2 ? RMP4_CODEC_UNKNOWN :
+            (types[i] == 0x20 ? RMP4_CODEC_MPEG4_VIDEO :
+             types[i] == 0x40 ? RMP4_CODEC_UNKNOWN :
              video ? RMP4_CODEC_MPEG_VIDEO : RMP4_CODEC_MPEG_AUDIO),
             "MPEG object type %x", types[i]);
    }

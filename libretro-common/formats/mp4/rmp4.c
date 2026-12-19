@@ -497,6 +497,8 @@ static RMP4_NOINLINE void rmp4_parse_stsd(rmp4_itrack *t, const uint8_t *p, uint
                if (t->pub.object_type == 0x6a
                      || (t->pub.object_type >= 0x60 && t->pub.object_type <= 0x65))
                   t->pub.codec = RMP4_CODEC_MPEG_VIDEO;
+               else if (t->pub.object_type == 0x20)
+                  t->pub.codec = RMP4_CODEC_MPEG4_VIDEO;
                if (dsi)
                {
                   t->pub.codec_private      = dsi;

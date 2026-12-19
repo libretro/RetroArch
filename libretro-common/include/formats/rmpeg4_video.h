@@ -113,6 +113,9 @@ void rmpeg4_video_set_tag(rmpeg4_video_t *v, uint64_t tag);
 /* The held frame at end of stream: 1 with *out filled, or 0 */
 int  rmpeg4_video_flush(rmpeg4_video_t *v, rmpeg4_video_frame_t *out);
 
+/* Full-range YUV signalled by the visual object header. */
+bool     rmpeg4_video_full_range(const rmpeg4_video_t *v);
+
 /* True once a VOL header (or a short header picture) gave the size */
 bool     rmpeg4_video_has_vol(const rmpeg4_video_t *v);
 unsigned rmpeg4_video_width(const rmpeg4_video_t *v);

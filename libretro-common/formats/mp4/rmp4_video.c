@@ -48,6 +48,9 @@
 
 #include <formats/image.h>
 #include <formats/rmp4.h>
+#ifdef HAVE_RMPEG4
+#include <formats/rmpeg4_video.h>
+#endif
 #ifdef HAVE_RMPEG1
 #include <formats/rmpeg1_video.h>
 #endif
@@ -96,6 +99,10 @@ struct rmp4_video_stream
    const uint8_t *input;
    size_t input_len, input_avail;
    int pending, waiting;
+#ifdef HAVE_RMPEG4
+   rmpeg4_video_t *mp4v;
+   rmpeg4_video_frame_t mp4v_frame;
+#endif
 #ifdef HAVE_RMPEG1
    rmpeg1_video_t *mpeg;
    rmpeg1_video_frame_t mpeg_frame;
@@ -160,7 +167,7 @@ struct rmp4_video_stream
     * rmp4_video_stream_render and never happens at all for frames a
     * caller passes over with rmp4_video_stream_skip (this replaces
     * the old seek-only 'catchup' blit suppression). */
-   int          rndr_kind;     /* 0 none, 1 vp8, 2 vp9, 3 h264, 4 h265, 5 GPU, 6 MPEG-1/2, 7 UYVY */
+   int          rndr_kind;     /* 0 none, 1 vp8, 2 vp9, 3 h264, 4 h265, 5 GPU, 6 MPEG-1/2, 7 UYVY, 8 MPEG-4 Visual */
    int          rndr_vp9_show; /* fbs index of the vp9 picture       */
    int completed;
    int          wait_key;   /* a reference failed; hold out for a key */
@@ -844,6 +851,28 @@ static bool rmp4_video_stream_open_decoder(rmp4_video_stream_t *s)
       case RMP4_CODEC_AV1:
          return !s->want_hw || rmp4_video_av1_open(s);
 #endif
+#ifdef HAVE_RMPEG4
+      case RMP4_CODEC_MPEG4_VIDEO:
+      {
+         const rmp4_track *t = rmp4_get_track(s->demux, s->track);
+         if (!(s->mp4v = rmpeg4_video_init()))
+            return false;
+         if (t->codec_private_size)
+         {
+            size_t used;
+            /* Camera files may report preview dimensions in stsd.
+             * Read the VOL before the caller allocates output slots. */
+            rmpeg4_video_decode(s->mp4v, t->codec_private,
+                  t->codec_private_size, &used, &s->mp4v_frame);
+            if (rmpeg4_video_has_vol(s->mp4v))
+            {
+               s->width  = rmpeg4_video_width(s->mp4v);
+               s->height = rmpeg4_video_height(s->mp4v);
+            }
+         }
+         return true;
+      }
+#endif
 #ifdef HAVE_RMPEG1
       case RMP4_CODEC_MPEG_VIDEO:
       {
@@ -984,6 +1013,13 @@ static void rmp4_video_stream_close_decoder(rmp4_video_stream_t *s)
       s->av1 = NULL;
    }
 #endif
+#ifdef HAVE_RMPEG4
+   if (s->mp4v)
+   {
+      rmpeg4_video_free(s->mp4v);
+      s->mp4v = NULL;
+   }
+#endif
 #ifdef HAVE_RMPEG1
    if (s->mpeg)
    {
@@ -1086,6 +1122,9 @@ static rmp4_video_stream_t *rmp4_video_stream_open_begin(
       if (t->codec != RMP4_CODEC_VP8
 #ifdef HAVE_RVP9
           && t->codec != RMP4_CODEC_VP9
+#endif
+#ifdef HAVE_RMPEG4
+          && t->codec != RMP4_CODEC_MPEG4_VIDEO
 #endif
 #ifdef HAVE_RMPEG1
           && t->codec != RMP4_CODEC_MPEG_VIDEO
@@ -1699,6 +1738,17 @@ static int rmp4_video_decode_packet(rmp4_video_stream_t *s,
    if (s->vp9_hw)
       return rmp4_video_vp9_hw_packet(s, pkt, discard);
 #endif
+#ifdef HAVE_RMPEG4
+   if (s->mp4v)
+   {
+      size_t used;
+      if (!rmpeg4_video_decode(s->mp4v, pkt->data, pkt->size,
+               &used, &s->mp4v_frame))
+         return 0;
+      s->rndr_kind = 8;
+      return 1;
+   }
+#endif
 #ifdef HAVE_RMPEG1
    if (s->mpeg)
    {
@@ -2020,6 +2070,16 @@ static int rmp4_video_stream_step(rmp4_video_stream_t *s,
    /* Out of packets. Display reordering can leave the last few pictures
     * queued inside the decoder; hand them out before ending the
     * pass, one per call, on the same presentation clock. */
+#ifdef HAVE_RMPEG4
+   if (s->mp4v && rmpeg4_video_flush(s->mp4v, &s->mp4v_frame))
+   {
+      s->rndr_kind = 8;
+      if (duration_ms)
+         *duration_ms = rmp4_video_duration_ms(s, s->disp_idx);
+      s->disp_idx++;
+      return 1;
+   }
+#endif
 #ifdef HAVE_RMPEG1
    if (s->mpeg)
    {
@@ -2781,6 +2841,21 @@ const uint32_t *rmp4_video_stream_render(rmp4_video_stream_t *s)
       case 5:  /* on the GPU: nothing to convert here, the frame is
                 * taken with rmp4_video_stream_hw_frame */
          return dst ? dst : &s->hw_marker;
+#ifdef HAVE_RMPEG4
+      case 8:
+      {
+         const rmpeg4_video_frame_t *f = &s->mp4v_frame;
+         rmp4_blit_ctx_t c;
+         if (rmpeg4_video_full_range(s->mp4v))
+            s->range = 1;
+         if (f->width < s->width || f->height < s->height)
+            return NULL;
+         RMP4_BLIT_CTX(c, s, dst, s->width, f->y, f->cb, f->cr,
+               f->y_stride, f->c_stride, 0, s->emit_argb);
+         rmp4_video_blit_frame(s, &c, s->height);
+         return dst;
+      }
+#endif
 #ifdef HAVE_RMPEG1
       case 6:
       {
