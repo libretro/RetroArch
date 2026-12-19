@@ -747,19 +747,21 @@ static void test_cancel_slot(void)
    for (i = 0; i < TASK_CANCEL_SLOTS; i++)
       assert(task_queue_defer_cancel(3 + i * TASK_CANCEL_SLOTS));
    assert(fail_allocation == 1);
-   assert(task_queue_defer_cancel(3 + TASK_CANCEL_SLOTS));
+   /* The same overflow hash can reuse every slot in its group. */
+   for (i = 0; i < TASK_CANCEL_PROBES; i++)
+      assert(task_queue_defer_cancel(3 + TASK_CANCEL_SLOTS));
    assert(fail_allocation == 1);
    assert(!task_queue_defer_cancel(3 + TASK_CANCEL_SLOTS));
    assert(!fail_allocation);
    task_queue_cancel_deferred();
    check_cancel_slots_free();
 
-   /* A duplicate with all three choices occupied must use the heap and
-    * must not release any inline node when consumed. */
+   /* Occupy the primary and alternate slots, then the overflow
+    * group. One more duplicate must take the heap fallback. */
    assert(task_queue_defer_cancel(3));
    assert(task_queue_defer_cancel(3 + TASK_CANCEL_SLOTS));
-   assert(task_queue_defer_cancel(3 + TASK_CANCEL_SLOTS));
-   assert(task_queue_defer_cancel(3 + TASK_CANCEL_SLOTS));
+   for (i = 0; i <= TASK_CANCEL_PROBES; i++)
+      assert(task_queue_defer_cancel(3 + TASK_CANCEL_SLOTS));
    task_queue_cancel_deferred();
    check_cancel_slots_free();
    assert(task_queue_defer_cancel(3));

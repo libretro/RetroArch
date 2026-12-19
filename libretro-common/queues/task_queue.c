@@ -4493,6 +4493,7 @@ static bool task_queue_cancel_ident_now(uint32_t ident)
  * it through its last read. A switch must not reset these flags. */
 #define TASK_CANCEL_SLOTS 16
 #define TASK_CANCEL_OVERFLOW 64
+#define TASK_CANCEL_PROBES 4
 static struct task_cancel_node task_cancel_inline[TASK_CANCEL_SLOTS + TASK_CANCEL_OVERFLOW];
 #if defined(__LP64__) || defined(_WIN64)
 #define TASK_CANCEL_BUSY(i) (&task_cancel_inline[i].busy)
@@ -4546,8 +4547,18 @@ static bool task_queue_defer_cancel(uint32_t ident)
       available = !retro_atomic_load_relaxed_int(TASK_CANCEL_BUSY(i));
       if (!available)
       {
-         i = task_cancel_overflow(ident);
-         available = !retro_atomic_load_relaxed_int(TASK_CANCEL_BUSY(i));
+         unsigned base = task_cancel_overflow(ident);
+         unsigned probe;
+         /* Try the hashed slot first, then its three neighbours.
+          * XOR only the low two bits to stay in the same group.
+          * Still attempt just one reservation across all probes. */
+         for (probe = 0; probe < TASK_CANCEL_PROBES; probe++)
+         {
+            i = base ^ probe;
+            available = !retro_atomic_load_relaxed_int(TASK_CANCEL_BUSY(i));
+            if (available)
+               break;
+         }
       }
    }
    if (available && retro_atomic_cas_int(TASK_CANCEL_BUSY(i), 0, 1))
