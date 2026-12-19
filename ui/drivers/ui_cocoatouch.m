@@ -1847,44 +1847,27 @@ ui_companion_driver_t ui_companion_cocoatouch = {
 };
 
 /* C interface for iOS/tvOS native keyboard support */
-bool ios_keyboard_start(char **buffer_ptr, size_t *size_ptr, size_t *ptr_ptr,
-                       const char *label,
-                       input_keyboard_line_complete_t callback, void *userdata)
+bool ios_keyboard_start(struct input_keyboard_line *line,
+      const char *label, const char *initial_text)
 {
+   input_keyboard_line_complete_t callback;
+   void *userdata;
    size_t len;
    RetroArch_iOS *app = [RetroArch_iOS get];
-   if (!app || !app.keyboardTextField || !buffer_ptr || !size_ptr)
+   if (!app || !app.keyboardTextField || !line
+         || !input_keyboard_line_init_native(line, initial_text))
       return false;
 
-   /* Allocate a fixed-size buffer for keyboard input */
-   char *allocated_buffer = (char *)malloc(INPUT_NATIVE_KEYBOARD_BUFFER_SIZE);
-   if (!allocated_buffer)
-      return false;
+   callback = line->cb;
+   userdata = line->userdata;
+   len      = line->size;
+   app.keyboardBufferPtr = &line->buffer;
+   app.keyboardSizePtr = &line->size;
+   app.keyboardPtrPtr = &line->ptr;
+   app.keyboardAllocatedBuffer = line->buffer;
 
-   /* Initialize buffer with existing content if any */
-   if (*buffer_ptr && **buffer_ptr)
-      strlcpy(allocated_buffer, *buffer_ptr, INPUT_NATIVE_KEYBOARD_BUFFER_SIZE);
-   else
-      allocated_buffer[0] = '\0';
-
-   free(*buffer_ptr);
-
-   /* Update the keyboard_line buffer pointer to point to our allocated buffer */
-   *buffer_ptr = allocated_buffer;
-   len = strlen(allocated_buffer);
-   *size_ptr = len;
-   if (ptr_ptr)
-      *ptr_ptr = len;
-
-   /* Store pointers so we can update them as user types */
-   app.keyboardBufferPtr = buffer_ptr;
-   app.keyboardSizePtr = size_ptr;
-   app.keyboardPtrPtr = ptr_ptr;
-   app.keyboardAllocatedBuffer = allocated_buffer;
-
-   /* Set up the text field with initial text from the buffer */
-   app.keyboardTextField.text = (allocated_buffer[0] != '\0') ?
-      [NSString stringWithUTF8String:allocated_buffer] : @"";
+   app.keyboardTextField.text = len ?
+      [NSString stringWithUTF8String:line->buffer] : @"";
 
    /* Optionally set placeholder from label */
    if (label)

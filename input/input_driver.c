@@ -17948,6 +17948,29 @@ void input_driver_keyboard_line_append(const char *utf8, size_t len)
 static char input_text_entry_label_buf[256];
 static enum input_text_type input_text_entry_type_val;
 
+#if defined(HAVE_COCOATOUCH) || defined(ANDROID)
+/* Seed a newly opened line directly in the storage the platform borrows.
+ * Set fixed before presenting the keyboard, which may call back into us. */
+bool input_keyboard_line_init_native(struct input_keyboard_line *line,
+      const char *initial_text)
+{
+   size_t len;
+   char *buffer = (char*)malloc(INPUT_NATIVE_KEYBOARD_BUFFER_SIZE);
+   if (!buffer)
+      return false;
+
+   len = strlcpy(buffer, initial_text ? initial_text : "",
+         INPUT_NATIVE_KEYBOARD_BUFFER_SIZE);
+   line->buffer   = buffer;
+   line->capacity = INPUT_NATIVE_KEYBOARD_BUFFER_SIZE - 1;
+   line->size     = len > line->capacity ? line->capacity : len;
+   line->ptr      = line->size;
+   line->rtl      = len && input_keyboard_text_rtl(initial_text, len);
+   line->fixed    = true;
+   return true;
+}
+#endif
+
 /* A line of text is opened for @cb, after any line that was open is let
  * go. Returns where the line's buffer pointer is kept, which the menu
  * reads its text through. The keys go to the line, not to the binds,
@@ -17975,38 +17998,22 @@ const char **input_driver_text_entry_open(void *userdata,
    buffer = input_keyboard_start_line(userdata,
          &input_driver_st.keyboard_line, cb);
    input_keyboard_capture_hold(INPUT_KEYBOARD_CAPTURE_TEXT);
+#if defined(HAVE_COCOATOUCH)
+   if (ios_keyboard_start(&input_driver_st.keyboard_line, label, initial_text))
+      return buffer;
+#elif defined(ANDROID)
+   if (     config_get_ptr()->bools.input_android_system_keyboard
+         && android_keyboard_start(&input_driver_st.keyboard_line,
+               label, initial_text))
+      return buffer;
+#endif
+
    if (!string_is_empty(initial_text))
    {
       input_driver_keyboard_line_append(initial_text, strlen(initial_text));
       input_driver_st.keyboard_line.select_all =
             input_driver_st.keyboard_line.size > 0;
    }
-
-#if defined(HAVE_COCOATOUCH)
-   if (ios_keyboard_start((char**)buffer,
-         &input_driver_st.keyboard_line.size,
-         &input_driver_st.keyboard_line.ptr,
-         label, cb, userdata))
-   {
-      input_driver_st.keyboard_line.select_all = false;
-      input_driver_st.keyboard_line.capacity   =
-            INPUT_NATIVE_KEYBOARD_BUFFER_SIZE - 1;
-      input_driver_st.keyboard_line.fixed      = true;
-   }
-#elif defined(ANDROID)
-   if (     config_get_ptr()->bools.input_android_system_keyboard
-         && android_keyboard_start((char**)buffer,
-            &input_driver_st.keyboard_line.size,
-            &input_driver_st.keyboard_line.ptr,
-            label, cb, userdata))
-   {
-      input_driver_st.keyboard_line.select_all = false;
-      input_driver_st.keyboard_line.capacity   =
-            INPUT_NATIVE_KEYBOARD_BUFFER_SIZE - 1;
-      input_driver_st.keyboard_line.fixed      = true;
-   }
-#endif
-
    return buffer;
 }
 

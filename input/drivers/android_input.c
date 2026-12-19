@@ -405,45 +405,24 @@ JNIEXPORT void JNICALL Java_com_retroarch_browser_retroactivity_RetroActivityCom
    android_removed_post(&android_removed_box, (int)device_id);
 }
 
-bool android_keyboard_start(char **buffer_ptr, size_t *size_ptr,
-      size_t *ptr_ptr, const char *label,
-      input_keyboard_line_complete_t cb, void *userdata)
+bool android_keyboard_start(struct input_keyboard_line *line,
+      const char *label, const char *initial_text)
 {
    JNIEnv             *env;
-   char               *allocated;
-   size_t              len;
    struct android_app *android_app = (struct android_app*)g_android;
 
-   if (!android_app || !android_app->showKeyboard || !buffer_ptr || !size_ptr)
+   if (!android_app || !android_app->showKeyboard || !line
+         || !input_keyboard_line_init_native(line, initial_text))
       return false;
-
-   if (!(allocated = (char*)malloc(ANDROID_KBD_BUFFER_SIZE)))
-      return false;
-
-   /* Seed with any existing content (e.g. when editing a value). */
-   if (*buffer_ptr && **buffer_ptr)
-      strlcpy(allocated, *buffer_ptr, ANDROID_KBD_BUFFER_SIZE);
-   else
-      allocated[0] = '\0';
-
-   free(*buffer_ptr);
-
-   /* Repoint the keyboard line at our buffer; it is freed later by
-    * input_keyboard_line_free(), mirroring the iOS path. */
-   *buffer_ptr = allocated;
-   len         = strlen(allocated);
-   *size_ptr   = len;
-   if (ptr_ptr)
-      *ptr_ptr = len;
 
    /* A snapshot from a previous session that was never taken. */
    android_kbd_drain_pending();
 
-   android_kbd_buffer     = allocated;
-   android_kbd_size_ptr   = size_ptr;
-   android_kbd_ptr_ptr    = ptr_ptr;
-   android_kbd_cb         = cb;
-   android_kbd_userdata   = userdata;
+   android_kbd_buffer     = line->buffer;
+   android_kbd_size_ptr   = &line->size;
+   android_kbd_ptr_ptr    = &line->ptr;
+   android_kbd_cb         = line->cb;
+   android_kbd_userdata   = line->userdata;
    retro_atomic_store_release_int(&android_kbd_open, 1);
 
    /* Suppress the built-in OSK for as long as the IME owns the line;
@@ -453,7 +432,7 @@ bool android_keyboard_start(char **buffer_ptr, size_t *size_ptr,
    if ((env = jni_thread_getenv()))
    {
       jstring jlabel = label ? (*env)->NewStringUTF(env, label) : NULL;
-      jstring jinit  = (*env)->NewStringUTF(env, allocated);
+      jstring jinit  = (*env)->NewStringUTF(env, line->buffer);
       CALL_VOID_METHOD_PARAM(env, android_app->activity->clazz,
             android_app->showKeyboard, jlabel, jinit);
       if (jlabel)
