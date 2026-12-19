@@ -220,9 +220,6 @@ void win32_menubar_rebuild(void);
 #define _18_SECONDS 18000000
 #define _21_SECONDS 21000000
 
-#define CONFIG_SIZE(a, b, c, d, e, f, g, h, i, j, k, l) \
-   config_size(a, b, c, d, e, f, g, h, i, j, k, l)
-
 #define CONFIG_BOOL_ALT(a, b, c, d, e, f, g, h, i, j, k, l, m, n) \
    config_bool_alt(a, b, c, d, e, f, g, h, i, j, k, l, m, n)
 
@@ -2248,60 +2245,6 @@ static rarch_setting_t setting_uint_setting(const char* name,
 }
 
 /**
- * setting_size_setting:
- * @name                          : name of setting.
- * @short_description             : Short description of setting.
- * @target                        : Target of size_t setting.
- * @default_value                 : Default value (in size_t format).
- * @group                         : Group that the setting belongs to.
- * @subgroup                      : Subgroup that the setting belongs to.
- * @change_handler                : Function callback for change handler function pointer.
- * @read_handler                  : Function callback for read handler function pointer.
- * @dont_use_enum_idx             : Boolean indicating whether or not to use the enum idx
- * @string_representation_handler : Function callback for converting the setting to a string
- *
- * Initializes a setting of type ST_SIZE.
- *
- * Returns: setting of type ST_SIZE.
- **/
-static rarch_setting_t setting_size_setting(const char* name,
-      const char* short_description, size_t* target,
-      size_t default_value,
-      const char *group, const char *subgroup, const char *parent_group,
-      change_handler_t change_handler, change_handler_t read_handler,
-      bool dont_use_enum_idx, get_string_representation_t string_representation_handler)
-{
-   rarch_setting_t result = {0};
-
-   result.type                      = ST_SIZE;
-   result.size                      = sizeof(size_t);
-
-   result.name                      = name;
-   result.short_description         = short_description;
-
-   result.value.target.sizet        = target;
-   result.default_value.sizet       = default_value;
-
-   if (dont_use_enum_idx)
-      result.flags |= SD_FLAG_DONT_USE_ENUM_IDX_REPRESENTATION;
-
-   {
-      setting_actions_t _t;
-      memset(&_t, 0, sizeof(_t));
-      _t.ok = setting_generic_action_ok_default;
-      _t.start = setting_generic_action_start_default;
-      _t.sel = setting_generic_action_ok_default;
-      _t.left = setting_size_action_left_default;
-      _t.right = setting_size_action_right_default;
-      _t.change = change_handler;
-      _t.read = read_handler;
-      _t.repr = string_representation_handler;
-      result.actions = settings_actions_intern(&_t);
-   }
-   return result;
-}
-
-/**
  * setting_bind_setting:
  * @name               : name of setting.
  * @short_description  : Short description of setting.
@@ -2917,37 +2860,6 @@ static void config_uint(
          change_handler, read_handler,
          false);
    (*list)[list_info->index - 1].ui_type   = ST_UI_TYPE_UINT_SPINBOX;
-
-   MENU_SETTINGS_LIST_CURRENT_ADD_ENUM_IDX_PTR(list, list_info, name_enum_idx);
-   MENU_SETTINGS_LIST_CURRENT_ADD_ENUM_VALUE_IDX(list, list_info, SHORT_enum_idx);
-}
-
-static void config_size(
-      rarch_setting_t **list,
-      rarch_setting_info_t *list_info,
-      size_t *target,
-      enum msg_hash_enums name_enum_idx,
-      enum msg_hash_enums SHORT_enum_idx,
-      size_t default_value,
-      rarch_setting_group_info_t *group_info,
-      rarch_setting_group_info_t *subgroup_info,
-      const char *parent_group,
-      change_handler_t change_handler, change_handler_t read_handler,
-      get_string_representation_t string_representation_handler)
-{
-   /* Capacity check lives here now instead of inlined at every
-    * call site - the wrappers below are plain calls. */
-   if (!SETTINGS_LIST_APPEND(list, list_info))
-      return;
-
-   (*list)[list_info->index++] = setting_size_setting(
-         msg_hash_to_str(name_enum_idx),
-         msg_hash_to_str(SHORT_enum_idx),
-         target, default_value,
-         group_info->name, subgroup_info->name, parent_group,
-         change_handler, read_handler,
-         false, string_representation_handler);
-   (*list)[list_info->index - 1].ui_type   = ST_UI_TYPE_SIZE_SPINBOX;
 
    MENU_SETTINGS_LIST_CURRENT_ADD_ENUM_IDX_PTR(list, list_info, name_enum_idx);
    MENU_SETTINGS_LIST_CURRENT_ADD_ENUM_VALUE_IDX(list, list_info, SHORT_enum_idx);
@@ -17910,21 +17822,36 @@ static void settings_build_rewind(
 
             ADD_DESC(rewind_desc_0);
 
-         /* Descriptor holdout: setting class not modelled by descriptor rows. */
-         CONFIG_SIZE(
-               list, list_info,
-               &settings->sizes.rewind_buffer_size,
-               MENU_ENUM_LABEL_REWIND_BUFFER_SIZE,
-               MENU_ENUM_LABEL_VALUE_REWIND_BUFFER_SIZE,
-               DEFAULT_REWIND_BUFFER_SIZE,
-               &group_info,
-               &subgroup_info,
-               parent_group,
-               general_write_handler,
-               general_read_handler,
-               &setting_get_string_representation_size_in_mb);
-         menu_settings_list_current_add_range(list, list_info,
-               1024 * 1024, 1024 * 1024 * 1024, settings->uints.rewind_buffer_size_step * 1024 * 1024, true, true);
+         /* Rewind is the only size_t setting. Its value is stored in
+          * bytes and displayed in megabytes. */
+         if (SETTINGS_LIST_APPEND(list, list_info))
+         {
+            static const setting_actions_t actions = {
+               setting_generic_action_ok_default,
+               setting_generic_action_start_default,
+               setting_generic_action_ok_default,
+               setting_size_action_left_default,
+               setting_size_action_right_default,
+               general_write_handler, general_read_handler,
+               setting_get_string_representation_size_in_mb
+            };
+            rarch_setting_t *row = &(*list)[list_info->index++];
+            memset(row, 0, sizeof(*row));
+            row->type                = ST_SIZE;
+            row->size                = sizeof(size_t);
+            row->ui_type             = ST_UI_TYPE_SIZE_SPINBOX;
+            row->enum_idx            = MENU_ENUM_LABEL_REWIND_BUFFER_SIZE;
+            row->enum_value_idx      = MENU_ENUM_LABEL_VALUE_REWIND_BUFFER_SIZE;
+            row->name                = msg_hash_to_str(row->enum_idx);
+            row->short_description   = msg_hash_to_str(row->enum_value_idx);
+            row->value.target.sizet  = &settings->sizes.rewind_buffer_size;
+            row->default_value.sizet = DEFAULT_REWIND_BUFFER_SIZE;
+            row->actions             = &actions;
+            menu_settings_list_current_add_range(list, list_info,
+                  1024 * 1024, 1024 * 1024 * 1024,
+                  settings->uints.rewind_buffer_size_step * 1024 * 1024,
+                  true, true);
+         }
 
             ADD_DESC(rewind_desc_1);
 
