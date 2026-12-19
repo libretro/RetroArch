@@ -5996,34 +5996,26 @@ static struct config_int_setting *populate_settings_int(
 }
 
 /* Moves built-in playlists from legacy location to 'playlists/builtin' */
-#define CONFIG_PLAYLIST_MIGRATION(playlist_path, playlist_tag) \
-{ \
-   char new_file[PATH_MAX_LENGTH]; \
-   fill_pathname_resolve_relative( \
-         playlist_path, \
-         path_config, \
-         playlist_tag, \
-         sizeof(playlist_path)); \
-   fill_pathname_join_special( \
-         new_file, \
-         new_path, \
-         playlist_tag, \
-         sizeof(tmp_str)); \
-   if (path_is_valid(playlist_path) && !path_is_valid(new_file)) \
-   { \
-      if (!filestream_copy(playlist_path, new_file)) \
-         RARCH_LOG("[Config] Copied file \"%s\" to \"%s\".\n", playlist_path, new_file); \
-      if (path_is_valid(new_file) && !filestream_cmp(playlist_path, new_file)) \
-      { \
-         if (!filestream_delete(playlist_path)) \
-            RARCH_LOG("[Config] Deleted file \"%s\".\n", playlist_path); \
-      } \
-      else \
-         new_file[0] = '\0'; \
-   } \
-   if (*new_file) \
-      strlcpy(playlist_path, new_file, sizeof(playlist_path)); \
-} \
+static void config_migrate_playlist(char *playlist_path, size_t size,
+      const char *path_config, const char *new_path, const char *playlist_tag,
+      char *legacy_path)
+{
+   fill_pathname_resolve_relative(legacy_path, path_config, playlist_tag, size);
+   fill_pathname_join_special(playlist_path, new_path, playlist_tag, size);
+
+   if (path_is_valid(legacy_path) && !path_is_valid(playlist_path))
+   {
+      if (!filestream_copy(legacy_path, playlist_path))
+         RARCH_LOG("[Config] Copied file \"%s\" to \"%s\".\n", legacy_path, playlist_path);
+      if (path_is_valid(playlist_path) && !filestream_cmp(legacy_path, playlist_path))
+      {
+         if (!filestream_delete(legacy_path))
+            RARCH_LOG("[Config] Deleted file \"%s\".\n", legacy_path);
+      }
+      else
+         strlcpy(playlist_path, legacy_path, size);
+   }
+}
 
 void config_reset_video_screen_xr(settings_t *settings,
       unsigned first, unsigned count)
@@ -9067,8 +9059,9 @@ static bool config_load_conf(config_file_t *conf, const char *path,
       if (     !*settings->paths.directory_content_favorites
             || string_is_equal(settings->paths.directory_content_favorites, "default"))
       {
-         CONFIG_PLAYLIST_MIGRATION(settings->paths.path_content_favorites,
-               FILE_PATH_CONTENT_FAVORITES);
+         config_migrate_playlist(settings->paths.path_content_favorites,
+               sizeof(settings->paths.path_content_favorites), path_config,
+               new_path, FILE_PATH_CONTENT_FAVORITES, tmp_str);
       }
       else
          fill_pathname_join_special(
@@ -9084,8 +9077,9 @@ static bool config_load_conf(config_file_t *conf, const char *path,
       if (     !*settings->paths.directory_content_history
             || string_is_equal(settings->paths.directory_content_history, "default"))
       {
-         CONFIG_PLAYLIST_MIGRATION(settings->paths.path_content_history,
-               FILE_PATH_CONTENT_HISTORY);
+         config_migrate_playlist(settings->paths.path_content_history,
+               sizeof(settings->paths.path_content_history), path_config,
+               new_path, FILE_PATH_CONTENT_HISTORY, tmp_str);
       }
       else
          fill_pathname_join_special(
@@ -9101,8 +9095,9 @@ static bool config_load_conf(config_file_t *conf, const char *path,
       if (     !*settings->paths.directory_content_image_history
             || string_is_equal(settings->paths.directory_content_image_history, "default"))
       {
-         CONFIG_PLAYLIST_MIGRATION(settings->paths.path_content_image_history,
-               FILE_PATH_CONTENT_IMAGE_HISTORY);
+         config_migrate_playlist(settings->paths.path_content_image_history,
+               sizeof(settings->paths.path_content_image_history), path_config,
+               new_path, FILE_PATH_CONTENT_IMAGE_HISTORY, tmp_str);
       }
       else
          fill_pathname_join_special(
@@ -9118,8 +9113,9 @@ static bool config_load_conf(config_file_t *conf, const char *path,
       if (     !*settings->paths.directory_content_music_history
             || string_is_equal(settings->paths.directory_content_music_history, "default"))
       {
-         CONFIG_PLAYLIST_MIGRATION(settings->paths.path_content_music_history,
-               FILE_PATH_CONTENT_MUSIC_HISTORY);
+         config_migrate_playlist(settings->paths.path_content_music_history,
+               sizeof(settings->paths.path_content_music_history), path_config,
+               new_path, FILE_PATH_CONTENT_MUSIC_HISTORY, tmp_str);
       }
       else
          fill_pathname_join_special(
@@ -9135,8 +9131,9 @@ static bool config_load_conf(config_file_t *conf, const char *path,
       if (     !*settings->paths.directory_content_video_history
             || string_is_equal(settings->paths.directory_content_video_history, "default"))
       {
-         CONFIG_PLAYLIST_MIGRATION(settings->paths.path_content_video_history,
-               FILE_PATH_CONTENT_VIDEO_HISTORY);
+         config_migrate_playlist(settings->paths.path_content_video_history,
+               sizeof(settings->paths.path_content_video_history), path_config,
+               new_path, FILE_PATH_CONTENT_VIDEO_HISTORY, tmp_str);
       }
       else
          fill_pathname_join_special(
