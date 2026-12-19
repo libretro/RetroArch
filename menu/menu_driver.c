@@ -583,6 +583,16 @@ size_t menu_entries_restorable_selection(const file_list_t *list,
    return list->size ? list->size - 1 : 0;
 }
 
+static INLINE void menu_file_browser_write_pair(char *dst, unsigned pair)
+{
+   static const char digits[] =
+         "00010203040506070809101112131415161718192021222324"
+         "25262728293031323334353637383940414243444546474849"
+         "50515253545556575859606162636465666768697071727374"
+         "75767778798081828384858687888990919293949596979899";
+   memcpy(dst, digits + pair * 2, 2);
+}
+
 /* The directory walk supplies YYYYMMDD or tenths of a binary unit.
  * Both formats fit in ten characters plus NUL. Write directly to the
  * entry buffer and return the exact number of display columns. */
@@ -593,19 +603,15 @@ static unsigned menu_file_browser_write_value(char *dst,
    unsigned n = 0;
    if (cbs->file_unit == 1)
    {
-      unsigned i = 10;
-      dst[i] = '\0';
-      while (i)
-      {
-         --i;
-         if (i == 4 || i == 7)
-            dst[i] = '-';
-         else
-         {
-            dst[i] = (char)('0' + v % 10);
-            v /= 10;
-         }
-      }
+      /* The sort key already holds YYYYMMDD. Write each pair
+       * directly into its final position in the row value. */
+      menu_file_browser_write_pair(dst,     v / 1000000 % 100);
+      menu_file_browser_write_pair(dst + 2, v / 10000 % 100);
+      dst[4] = '-';
+      menu_file_browser_write_pair(dst + 5, v / 100 % 100);
+      dst[7] = '-';
+      menu_file_browser_write_pair(dst + 8, v % 100);
+      dst[10] = '\0';
       return 10;
    }
    else
