@@ -1372,6 +1372,21 @@ int main(void)
       p_disp->dispctx              = NULL;
    }
 
+   /* The first quad can have a different reference size from the
+    * one that turns it into a strip. */
+   p_disp->dispctx = &rec_ctx;
+   reset();
+   gfx_display_draw_quad(p_disp, NULL, vd, -8, 20,
+         VIDEO_SCALE_PACK(40, 60), VIDEO_SCALE_PACK(320, 240), white, NULL);
+   gfx_display_draw_quad(p_disp, NULL, vd, 64, 24,
+         VIDEO_SCALE_PACK(32, 24), vd, white, NULL);
+   gfx_display_flush_batch(p_disp);
+   CHECK(rec_draws == 1 && rec_vertices == 10
+         && TEST_NEAR(rec_xy[0], -8.0f / 320) && TEST_NEAR(rec_xy[1], 160.0f / 240)
+         && TEST_NEAR(rec_xy[8], 32.0f / 320) && TEST_NEAR(rec_xy[9], 220.0f / 240)
+         && TEST_NEAR(rec_xy[10], 64.0f / 640) && TEST_NEAR(rec_xy[11], 432.0f / 480),
+         "each side of the strip seam retains its own reference dimensions");
+
    /* A complete strip followed by a single quad. Reuse and overwrite
     * the caller's colours to exercise the lifetime of queued data. */
    {

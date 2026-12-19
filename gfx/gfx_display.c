@@ -654,6 +654,16 @@ static const float gfx_display_batch_uv[] = {
 #define GFX_DISPLAY_BATCH_QUADS (sizeof(gfx_display_batch_uv) / (12 * sizeof(float)))
 #define GFX_DISPLAY_BATCH_VERTS (GFX_DISPLAY_BATCH_QUADS * 6 - 2)
 
+/* Bottom left, bottom right, top left, top right. */
+static INLINE void gfx_display_slice_rect(float *dst,
+      float left, float right, float bottom, float top)
+{
+   dst[0] = dst[4] = left;
+   dst[2] = dst[6] = right;
+   dst[1] = dst[3] = bottom;
+   dst[5] = dst[7] = top;
+}
+
 /* Adds one quad to the batch, in the strip order the drivers draw in -
  * bottom left, bottom right, top left, top right - joined to the quad
  * before it by a vertex repeated at each end of the seam, which the
@@ -662,7 +672,7 @@ static const float gfx_display_batch_uv[] = {
 static bool gfx_display_batch_add(gfx_display_t *p_disp,
       uintptr_t texture, const float *color, void *userdata,
       unsigned video_dims,
-      float x0, float x1, float y0, float y1,
+      float x0, float x1, float y0, float y1, float width, float height,
       int px, int py, unsigned dims)
 {
    unsigned v;
@@ -692,16 +702,33 @@ static bool gfx_display_batch_add(gfx_display_t *p_disp,
    col  = p_disp->batch_color + 4 * v;
    if (v)
    {
+      if (v == 6)
+      {
+         float *first = p_disp->batch_vertex;
+         gfx_display_slice_rect(first, first[0] / first[4], first[1] / first[4],
+               first[2] / first[5], first[3] / first[5]);
+      }
+      gfx_display_slice_rect(vert, x0 / width, x1 / width,
+            y0 / height, y1 / height);
       /* Join the previous top right to this bottom left. */
       vert[-4] = vert[-6];
       vert[-3] = vert[-5];
-      vert[-2] = x0;
-      vert[-1] = y0;
+      vert[-2] = vert[0];
+      vert[-1] = vert[1];
       memmove(col - 8, col - 12, 4 * sizeof(float));
       memmove(col - 4, color, 4 * sizeof(float));
    }
    else
    {
+      /* A single quad uses pixel bounds. Keep its unscaled edges
+       * and reference size in the unused first vertex slots until
+       * a second quad actually needs a strip. */
+      vert[0] = x0;
+      vert[1] = x1;
+      vert[2] = y0;
+      vert[3] = y1;
+      vert[4] = width;
+      vert[5] = height;
       p_disp->batch_first_x    = px;
       p_disp->batch_first_y    = py;
       p_disp->batch_first_dims = dims;
@@ -710,10 +737,6 @@ static bool gfx_display_batch_add(gfx_display_t *p_disp,
       p_disp->batch_video_dims = video_dims;
    }
 
-   vert[0] = vert[4] = x0;
-   vert[2] = vert[6] = x1;
-   vert[1] = vert[3] = y0;
-   vert[5] = vert[7] = y1;
    memmove(col, color, 16 * sizeof(float));
    p_disp->batch_quads++;
    p_disp->stats.v[GFX_DISPLAY_STAT_QUADS]++;
@@ -1663,21 +1686,8 @@ void gfx_display_draw_quad(
    if (!dispctx || !color)
       return;
 
-   coords.vertices      = 4;
-   coords.vertex        = NULL;
-   coords.tex_coord     = NULL;
-   coords.lut_tex_coord = NULL;
-   coords.color         = color;
-
-   draw.pos             = VIDEO_POS_PACK(x, (int)height - y - (int)h);
-   draw.dims            = dims;
-   draw.coords          = &coords;
-   draw.matrix_data     = NULL;
-   draw.texture         = texture ? *texture : 0;
-   draw.pipeline_id     = 0;
-   draw.effect          = NULL;
-   draw.scale_factor    = 1.0f;
-   draw.rotation        = 0.0f;
+   draw.texture = texture ? *texture : 0;
+   draw.pos     = VIDEO_POS_PACK(x, (int)height - y - (int)h);
 
    /* Gathered rather than drawn, where the driver can be handed a
     * strip of quads instead of one at a time. What is gathered goes
@@ -1685,13 +1695,26 @@ void gfx_display_draw_quad(
    if (     dispctx->handles_vertex_strip
          && gfx_display_batch_add(p_disp, draw.texture, color, data,
             video_dims,
-            (float)x / (float)width,
-            (float)(x + (int)w) / (float)width,
-            (float)VIDEO_POS_Y(draw.pos) / (float)height,
-            (float)(VIDEO_POS_Y(draw.pos) + (int)h) / (float)height,
+            (float)x, (float)(x + (int)w),
+            (float)VIDEO_POS_Y(draw.pos), (float)(VIDEO_POS_Y(draw.pos) + (int)h),
+            (float)width, (float)height,
             VIDEO_POS_X(draw.pos), VIDEO_POS_Y(draw.pos),
-            draw.dims))
+            dims))
       return;
+
+   coords.vertices      = 4;
+   coords.vertex        = NULL;
+   coords.tex_coord     = NULL;
+   coords.lut_tex_coord = NULL;
+   coords.color         = color;
+
+   draw.dims            = dims;
+   draw.coords          = &coords;
+   draw.matrix_data     = NULL;
+   draw.pipeline_id     = 0;
+   draw.effect          = NULL;
+   draw.scale_factor    = 1.0f;
+   draw.rotation        = 0.0f;
 
    gfx_display_flush_as(p_disp, GFX_DISPLAY_FLUSH_DRAW);
    if (dispctx->blend_begin)
@@ -1700,16 +1723,6 @@ void gfx_display_draw_quad(
       dispctx->draw(&draw, data, video_dims);
    if (dispctx->blend_end)
       dispctx->blend_end(data);
-}
-
-/* Bottom left, bottom right, top left, top right. */
-static INLINE void gfx_display_slice_rect(float *dst,
-      float left, float right, float bottom, float top)
-{
-   dst[0] = dst[4] = left;
-   dst[2] = dst[6] = right;
-   dst[1] = dst[3] = bottom;
-   dst[5] = dst[7] = top;
 }
 
 /* Draw the texture split into 9 sections, without scaling the corners.
