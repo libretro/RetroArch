@@ -1123,34 +1123,48 @@ char *frontend_clipboard_get_file(void)
    return utf8 ? strdup(utf8) : NULL;
 }
 
-#if TARGET_OS_OSX
-/* Finder can offer a filename array or one file URL per pasteboard item.
- * Keep the list separate from single-file consumers such as Paste Path. */
+#if TARGET_OS_OSX || (TARGET_OS_IPHONE && !TARGET_OS_TV)
+/* Keep native file lists separate from single-file consumers such as Paste Path. */
 char *frontend_clipboard_get_files(void)
 {
+   NSArray *files = nil;
+#if TARGET_OS_OSX
    NSPasteboard *board = [NSPasteboard generalPasteboard];
-   NSArray *files = [board propertyListForType:NSFilenamesPboardType];
+#endif
 #if __has_feature(objc_arc)
    __attribute__((objc_precise_lifetime))
 #endif
    NSString *joined;
    const char *utf8;
+#if TARGET_OS_OSX
    if (!board)
       return NULL;
+   files = [board propertyListForType:NSFilenamesPboardType];
    if (![files isKindOfClass:[NSArray class]] || ![files count])
+#endif
    {
       NSArray *items = nil;
       NSMutableArray *paths = [NSMutableArray array];
+#if TARGET_OS_OSX
 #if MAC_OS_X_VERSION_MAX_ALLOWED >= 1060
       if ([board respondsToSelector:@selector(pasteboardItems)])
          items = [board pasteboardItems];
 #endif
       if (![items count])
          items = [NSArray arrayWithObject:board];
+#else
+      items = [[UIPasteboard generalPasteboard] URLs];
+      if (![items count])
+         return NULL;
+#endif
       for (id item in items)
       {
+#if TARGET_OS_OSX
          NSString *value = [item stringForType:@"public.file-url"];
          NSURL *url = value ? [NSURL URLWithString:value] : nil;
+#else
+         NSURL *url = item;
+#endif
          NSString *host = [url host];
          if (![url isFileURL] || ![url path] ||
                ([host length] && [host caseInsensitiveCompare:@"localhost"] != NSOrderedSame))
