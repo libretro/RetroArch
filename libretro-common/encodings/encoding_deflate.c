@@ -511,18 +511,15 @@ static int rinf_start_phase(int wrap)
  * small linear/step search via the canonical first-code arrays. */
 /* 11 bits: the dynamic litlen tables photographic PNG streams build
  * put most of their code mass at 8-11 bits, which a 9-bit table sent
- * to the canonical slow path. Each stream has two 8 KiB tables. */
+ * to the canonical slow path. Distance codes have a smaller alphabet
+ * and rarely need the full literal lookup width. */
 #define RINF_FAST_BITS 11
+#define RINF_DIST_BITS  9
 #define RINF_CL_BITS    7
 #define RINF_MAX_BITS  15
 
 struct rinf_huff
 {
-   /* Both decoders use the same lookup. Bits 0-3 hold the code
-    * length (zero selects canonical decoding), 4-8 the total bits,
-    * 9 and 10 the literal and end flags, 11-15 the length or distance
-    * index, and 16-31 the literal or base value. */
-   uint32_t pfast[1 << RINF_FAST_BITS];
    /* Canonical decode for the slow path. */
    uint16_t firstcode[RINF_MAX_BITS + 1];  /* first canonical code of len  */
    int      firstsym[RINF_MAX_BITS + 1];   /* symbol index of that code    */
@@ -573,6 +570,12 @@ struct rinflate
    uint32_t       stored_len;
 
    /* huffman tables for the current dynamic/fixed block */
+   /* Both decoders use the same lookup. Bits 0-3 hold the code
+    * length (zero selects canonical decoding), 4-8 the total bits,
+    * 9 and 10 the literal and end flags, 11-15 the length or distance
+    * index, and 16-31 the literal or base value. */
+   uint32_t len_fast[1 << RINF_FAST_BITS];
+   uint32_t dist_fast[1 << RINF_DIST_BITS];
    struct rinf_huff lencode;
    struct rinf_huff distcode;
    /* lencode/distcode currently hold the RFC 1951 fixed tables. */
@@ -690,7 +693,7 @@ static const uint8_t rinf_rev8[256] = {
  * degenerate distance tables zlib accepts) leaves indexes a hostile
  * stream could reach, so those are cleared. */
 /* The packed fast entry for symbol i, coded in len <= RINF_FAST_BITS
- * bits; see rinf_huff.pfast. */
+ * bits; see rinflate.len_fast. */
 static INLINE uint32_t rinf_pfast_entry(int table, int i, int len)
 {
    if (table == RINF_TABLE_LEN)
@@ -723,9 +726,15 @@ static INLINE uint32_t rinf_pfast_entry(int table, int i, int len)
    return 0;
 }
 
-static int rinf_build(struct rinf_huff *h, const uint8_t *lengths, int num,
+static int rinf_build(struct rinflate *s, const uint8_t *lengths, int num,
       int table)
 {
+   struct rinf_huff *h = table == RINF_TABLE_DIST
+         ? &s->distcode : &s->lencode;
+   uint32_t *pfast = table == RINF_TABLE_DIST
+         ? s->dist_fast : s->len_fast;
+   const int fast_bits = table == RINF_TABLE_DIST
+         ? RINF_DIST_BITS : RINF_FAST_BITS;
    int i, k, left;
    int code, next_sym[RINF_MAX_BITS + 1];
    int sizes[RINF_MAX_BITS + 1];
@@ -752,9 +761,9 @@ static int rinf_build(struct rinf_huff *h, const uint8_t *lengths, int num,
    /* left > 0 means incomplete; permitted only in degenerate cases,
     * zlib accepts them for the distance table, so we allow it. */
    if (left > 0 && table == RINF_TABLE_CL)
-      memset(h->pfast, 0, (1 << RINF_CL_BITS) * sizeof(h->pfast[0]));
+      memset(pfast, 0, (1 << RINF_CL_BITS) * sizeof(pfast[0]));
    else if (left > 0)
-      memset(h->pfast, 0, sizeof(h->pfast));
+      memset(pfast, 0, (1 << fast_bits) * sizeof(pfast[0]));
 
    code = 0;
    k    = 0;
@@ -794,7 +803,7 @@ static int rinf_build(struct rinf_huff *h, const uint8_t *lengths, int num,
          uint32_t sym = h->value[i];
          uint32_t entry = (sym << 16) | ((len + extra[sym]) << 4) | len;
          for (; rev < (1 << RINF_CL_BITS); rev += 1 << len)
-            h->pfast[rev] = entry;
+            pfast[rev] = entry;
       }
       return 1;
    }
@@ -806,7 +815,7 @@ static int rinf_build(struct rinf_huff *h, const uint8_t *lengths, int num,
     * a table exactly 2^len entries long, and the table is doubled by
     * copying its lower half up before moving to the next length: the
     * copy lays down every repeat of every shorter code at once.  This
-    * used to be a strided store loop over the whole 2^RINF_FAST_BITS
+    * used to be a strided store loop over the whole 2^fast_bits
     * table for every code, which on smooth image data - many short
     * blocks, three tables each - was a tenth of a PNG decode.
     *
@@ -820,12 +829,12 @@ static int rinf_build(struct rinf_huff *h, const uint8_t *lengths, int num,
    {
       int cur = 1;   /* entries the table currently spans */
       int len;
-      for (len = 1; len <= RINF_FAST_BITS; len++)
+      for (len = 1; len <= fast_bits; len++)
       {
          int k, end;
          /* Only shorter codes need to be replicated. */
          if (h->firstsym[len])
-            memcpy(h->pfast + cur, h->pfast, (size_t)cur * sizeof(h->pfast[0]));
+            memcpy(pfast + cur, pfast, (size_t)cur * sizeof(pfast[0]));
          cur <<= 1;
          end = h->firstsym[len] + sizes[len];
          for (k = h->firstsym[len]; k < end; k++)
@@ -835,20 +844,23 @@ static int rinf_build(struct rinf_huff *h, const uint8_t *lengths, int num,
             /* the 'len' bits of c in reading order */
             int rev = ((rinf_rev8[c & 0xff] << 8) | rinf_rev8[(c >> 8) & 0xff])
                     >> (16 - len);
-            h->pfast[rev] = rinf_pfast_entry(table, sym, len);
+            pfast[rev] = rinf_pfast_entry(table, sym, len);
          }
       }
+      /* All k symbols fit if none remain after the last fast level. */
+      if (h->firstsym[fast_bits + 1] == k)
+         return 1;
       /* Codes longer than the table: their prefix entry says "slow
        * path". */
-      for (len = RINF_FAST_BITS + 1; len <= RINF_MAX_BITS; len++)
+      for (len = fast_bits + 1; len <= RINF_MAX_BITS; len++)
       {
          int k, end = h->firstsym[len] + sizes[len];
          for (k = h->firstsym[len]; k < end; k++)
          {
             int c   = h->firstcode[len] + (k - h->firstsym[len]);
             int rev = (((rinf_rev8[c & 0xff] << 8) | rinf_rev8[(c >> 8) & 0xff])
-                    >> (16 - len)) & ((1 << RINF_FAST_BITS) - 1);
-            h->pfast[rev] = 0;
+                    >> (16 - len)) & ((1 << fast_bits) - 1);
+            pfast[rev] = 0;
          }
       }
    }
@@ -874,7 +886,9 @@ static int rinf_decode(struct rinflate *s, struct rinf_huff *h)
    uint32_t rev, cur, f;
 
    rinf_refill(s);
-   f = h->pfast[s->bitbuf & ((1u << RINF_FAST_BITS) - 1)];
+   f = h == &s->distcode
+         ? s->dist_fast[s->bitbuf & ((1u << RINF_DIST_BITS) - 1)]
+         : s->len_fast[s->bitbuf & ((1u << RINF_FAST_BITS) - 1)];
    if (f)
    {
       len = f & 15;
@@ -892,7 +906,7 @@ static int rinf_decode(struct rinflate *s, struct rinf_huff *h)
       return -1; /* short code but not enough bits buffered yet */
    }
 
-   /* slow path: codes longer than RINF_FAST_BITS */
+   /* slow path: codes longer than the lookup width */
    rev = 0;
    for (len = 1; len <= RINF_MAX_BITS; len++)
    {
@@ -948,8 +962,8 @@ static void rinf_fixed_tables(struct rinflate *s)
       ll[i] = 8;
    for (i = 0;   i < 30;  i++)
       dd[i] = 5;
-   rinf_build(&s->lencode, ll, 288, RINF_TABLE_LEN);
-   rinf_build(&s->distcode, dd, 30, RINF_TABLE_DIST);
+   rinf_build(s, ll, 288, RINF_TABLE_LEN);
+   rinf_build(s, dd, 30, RINF_TABLE_DIST);
    s->have_tables  = 1;
    s->fixed_loaded = 1;
 }
@@ -1460,7 +1474,7 @@ int rinflate_process(void *data, size_t *read, size_t *wrote)
                {
                   /* Borrow lencode until the literal/length alphabet is
                    * ready, including across input buffer boundaries. */
-                  if (!rinf_build(&s->lencode, s->cl_lengths, 19,
+                  if (!rinf_build(s, s->cl_lengths, 19,
                            RINF_TABLE_CL))
                      { s->error = 1; goto error; }
                   s->clcode_built = 1;
@@ -1475,7 +1489,7 @@ int rinflate_process(void *data, size_t *read, size_t *wrote)
                int total, sym;
                if (s->bitcnt < RINF_CL_BITS + 7)
                   rinf_refill(s);
-               entry = s->lencode.pfast[s->bitbuf & ((1u << RINF_CL_BITS) - 1)];
+               entry = s->len_fast[s->bitbuf & ((1u << RINF_CL_BITS) - 1)];
                total = (entry >> 4) & 31;
                if (total > s->bitcnt)
                   goto suspend;
@@ -1509,10 +1523,10 @@ int rinflate_process(void *data, size_t *read, size_t *wrote)
             }
             /* build lit/len and dist tables */
             s->fixed_loaded = 0;
-            if (!rinf_build(&s->lencode, s->lengths, s->hlit,
+            if (!rinf_build(s, s->lengths, s->hlit,
                      RINF_TABLE_LEN))
                { s->error = 1; goto error; }
-            if (!rinf_build(&s->distcode, s->lengths + s->hlit, s->hdist,
+            if (!rinf_build(s, s->lengths + s->hlit, s->hdist,
                      RINF_TABLE_DIST))
                { s->error = 1; goto error; }
             s->have_tables = 1;
@@ -1551,8 +1565,8 @@ fast_again:
                size_t   out_pos      = s->out_pos;
                const uint8_t *in     = s->in;
                uint8_t       *out    = s->out;
-               const uint32_t *plen  = s->lencode.pfast;
-               const uint32_t *pdist = s->distcode.pfast;
+               const uint32_t *plen  = s->len_fast;
+               const uint32_t *pdist = s->dist_fast;
                int      done_fast    = 0;
                /* The guards' limits and the window's reach, read once:
                 * through s-> they would be reloaded after every store
@@ -1738,7 +1752,7 @@ fast_again:
                      }
                      {
                         uint32_t d = pdist[bitbuf
-                           & ((1 << RINF_FAST_BITS) - 1)];
+                           & ((1 << RINF_DIST_BITS) - 1)];
                         if (d)
                         {
                            /* Length consumed at most 20 bits of the 48
