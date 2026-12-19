@@ -501,9 +501,9 @@ size_t retro_spsc_read_begin(retro_spsc_t *q, const void **ptr);
  * Passing 0 abandons the read.
  *
  * SAFETY: consumer thread only; @bytes must not exceed the span
- * returned by the matching read_begin or read_begin_pair. A fresh
- * peek_span may also be consumed here if the consumer has not moved
- * the tail or invalidated the view since that peek.
+ * returned by the matching read_begin or read_begin_pair. The contiguous span
+ * from peek_span or peek_available may also be consumed in prefixes,
+ * provided no other operation advances the tail or invalidates the view.
  */
 void retro_spsc_read_end(retro_spsc_t *q, size_t bytes);
 

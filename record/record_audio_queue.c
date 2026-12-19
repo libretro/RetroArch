@@ -14,7 +14,7 @@ struct record_audio_queue
    const int16_t *samples;
    size_t max_frames,frame_bytes,slack,borrowed;
    uint64_t last_end,timestamp;
-   bool submitted,lent;
+   bool submitted;
 };
 static record_audio_queue_t *record_audio_queue_create(unsigned channels,
       size_t max_frames,size_t capacity_bytes,bool mirror)
@@ -161,7 +161,6 @@ static int record_audio_queue_view(record_audio_queue_t *q,const int16_t **sampl
             || header.timestamp>((uint64_t)1<<63)-1-header.frames) return RECORD_AUDIO_ERROR;
       bytes=(size_t)header.frames*q->frame_bytes;
       if (available<sizeof(header)+bytes) return closed?RECORD_AUDIO_ERROR:RECORD_AUDIO_BUSY;
-      q->lent=false;
       if (contiguous>=sizeof(header)+bytes)
       {
          const uint8_t *payload=(const uint8_t*)span+sizeof(header);
@@ -170,14 +169,13 @@ static int record_audio_queue_view(record_audio_queue_t *q,const int16_t **sampl
          if (lend)
          {
             q->samples=(const int16_t*)payload;
-            q->lent=true;
-            retro_spsc_skip(&q->data,sizeof(header));
+            retro_spsc_read_end(&q->data,sizeof(header));
          }
          else
          {
             memcpy(q->staging,payload,bytes);
             q->samples=q->staging;
-            retro_spsc_skip(&q->data,sizeof(header)+bytes);
+            retro_spsc_read_end(&q->data,sizeof(header)+bytes);
          }
       }
       else
@@ -187,7 +185,6 @@ static int record_audio_queue_view(record_audio_queue_t *q,const int16_t **sampl
                && retro_spsc_peek_span(&q->data,&span)>=bytes)
          {
             q->samples=(const int16_t*)span;
-            q->lent=true;
          }
          else
          {
@@ -213,12 +210,10 @@ int record_audio_queue_peek_lend(record_audio_queue_t *q,const int16_t **samples
 bool record_audio_queue_ack(record_audio_queue_t *q)
 {
    if (!q || !q->borrowed) return false;
-   if (q->lent)
-   {
-      size_t bytes=q->borrowed*q->frame_bytes;
-      if (retro_spsc_skip(&q->data,bytes)!=bytes) return false;
-   }
-   q->samples=NULL; q->lent=false;
+   /* Only the consumer moves the tail. The validated payload remains
+    * there across retries, even when the producer appends more packets. */
+   if (q->samples!=q->staging)
+      retro_spsc_read_end(&q->data,q->borrowed*q->frame_bytes);
    q->borrowed=0; return true;
 }
 bool record_audio_queue_free(record_audio_queue_t *q)
