@@ -4571,9 +4571,6 @@ static void menu_turbo_draw(const settings_t *settings, void *ctx,
    }
 }
 
-/* Each mask uses clockwise bits starting at Up. Priority modes show
- * one direction held before the other arrives. A simultaneous press
- * would instead give neutral for both (see input_socd_axis). */
 void menu_input_diagram_draw(const menu_entry_t *entry, void *ctx, unsigned dims, int x, int y,
       unsigned unit, uint32_t color, uint32_t idle, menu_grid_rect_t rect)
 {
@@ -4581,12 +4578,28 @@ void menu_input_diagram_draw(const menu_entry_t *entry, void *ctx, unsigned dims
    unsigned first = 0, held, result;
    unsigned pad, i;
    int u = (int)unit;
+   if (entry->enum_idx == MENU_ENUM_LABEL_INPUT_RUMBLE_GAIN)
+   {
+      /* Ten centered bars. A half-height bar represents the 5% step
+       * between whole bars. Keep empty positions visible in one color. */
+      unsigned gain = settings->uints.input_rumble_gain;
+      for (i = 0; i < 10; i++)
+      {
+         int radius = gain >= (i + 1) * 10 ? 3 : gain > i * 10 ? 1 : 0;
+         rect(ctx, dims, x + ((int)i * 3 - 15) * u, y - radius * u,
+               2 * u, (2 * radius + 1) * u, radius ? color : idle);
+      }
+      return;
+   }
    if (entry->enum_idx == MENU_ENUM_LABEL_INPUT_TURBO_PERIOD
          || entry->enum_idx == MENU_ENUM_LABEL_INPUT_TURBO_DUTY_CYCLE)
    {
       menu_turbo_draw(settings, ctx, dims, x, y, unit, color, rect);
       return;
    }
+   /* Each mask uses clockwise bits starting at Up. Priority modes show
+    * one direction held before the other arrives. A simultaneous press
+    * would instead give neutral for both (see input_socd_axis). */
    if (entry->enum_idx == MENU_ENUM_LABEL_INPUT_ROTATION)
    {
       unsigned turns = settings->uints.input_rotation;

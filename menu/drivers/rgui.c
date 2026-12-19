@@ -8044,7 +8044,8 @@ static void rgui_render(void *data, unsigned dims,
                if (rgui_full_width_layout)
                   value_chars = (unsigned)utf8len(entry_value);
                entry_value_len = rgui_full_width_layout ? value_chars : entry->spacing;
-               if (entry_selected && entry->enum_idx == MENU_ENUM_LABEL_INPUT_ANALOG_SENSITIVITY)
+               if (entry_selected && (entry->enum_idx == MENU_ENUM_LABEL_INPUT_ANALOG_SENSITIVITY
+                     || entry->enum_idx == MENU_ENUM_LABEL_INPUT_RUMBLE_GAIN))
                   entry_value_len = MAX(entry_value_len, 4u);
 
                entry_value_len = (entry_value_len > rgui->term_layout.value_maxlen)

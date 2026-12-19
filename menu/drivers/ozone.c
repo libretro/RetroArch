@@ -7571,8 +7571,10 @@ border_iterate:
       {
          unsigned gap = ozone->dimensions.entry_icon_padding;
          unsigned w = MIN(entry_width / 5, ozone->fonts.entries_label.glyph_width * 6);
+         const char *measure = e->enum_idx == MENU_ENUM_LABEL_INPUT_RUMBLE_GAIN
+               ? "100%" : entry_value;
          unsigned digits = font_driver_get_message_width(ozone->fonts.entries_label.font,
-               entry_value, strlen(entry_value), 1.0f);
+               measure, strlen(measure), 1.0f);
          if (w >= 40 && w + digits + 2 * gap < label_width / 2)
          {
             diagram_width = w;

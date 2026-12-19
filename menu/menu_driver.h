@@ -966,6 +966,7 @@ static INLINE bool menu_setting_has_input_diagram(const menu_entry_t *entry)
          && (entry->enum_idx == MENU_ENUM_LABEL_INPUT_ROTATION
           || entry->enum_idx == MENU_ENUM_LABEL_INPUT_SOCD_HORIZONTAL
           || entry->enum_idx == MENU_ENUM_LABEL_INPUT_SOCD_VERTICAL
+          || entry->enum_idx == MENU_ENUM_LABEL_INPUT_RUMBLE_GAIN
           || entry->enum_idx == MENU_ENUM_LABEL_INPUT_TURBO_PERIOD
           || entry->enum_idx == MENU_ENUM_LABEL_INPUT_TURBO_DUTY_CYCLE);
 }

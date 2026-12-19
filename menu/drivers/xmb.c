@@ -6452,8 +6452,9 @@ XMB_NOINLINE static int xmb_draw_item(
                      strlen(draw_text), 1.0f)) + xmb->font_size * 0.75f;
          unsigned w;
          uint32_t meter_color;
-         /* Keep the zero tick fixed when the minus sign comes and goes. */
-         if (entry->enum_idx == MENU_ENUM_LABEL_INPUT_ANALOG_SENSITIVITY)
+         /* Keep the meter fixed across changes in sign or digit count. */
+         if (entry->enum_idx == MENU_ENUM_LABEL_INPUT_ANALOG_SENSITIVITY
+               || entry->enum_idx == MENU_ENUM_LABEL_INPUT_RUMBLE_GAIN)
             offset = MAX(offset, xmb->font_size * 3.25f);
          w = (unsigned)MAX(0.0f, MIN(value_width - offset, xmb->font_size * 4.0f));
          meter_color = FONT_COLOR_RGBA(video_info->menu.font_color_red,
