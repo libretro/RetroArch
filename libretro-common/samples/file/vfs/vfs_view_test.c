@@ -224,6 +224,13 @@ static const uint8_t *shim_mapped_ptr(void *hfile, int64_t *len)
 }
 
 static unsigned shim_opens;
+static unsigned shim_closes;
+
+static int shim_close(libretro_vfs_implementation_file *file)
+{
+   shim_closes++;
+   return retro_vfs_file_close_impl(file);
+}
 
 static libretro_vfs_implementation_file *shim_open(const char *path,
       unsigned mode, unsigned hints)
@@ -239,7 +246,7 @@ static void install_shim_vfs(bool on)
    memset(&shim_iface, 0, sizeof(shim_iface));
    shim_iface.get_path = retro_vfs_file_get_path_impl;
    shim_iface.open     = shim_open;
-   shim_iface.close    = retro_vfs_file_close_impl;
+   shim_iface.close    = shim_close;
    shim_iface.size     = retro_vfs_file_size_impl;
    shim_iface.tell     = retro_vfs_file_tell_impl;
    shim_iface.seek     = retro_vfs_file_seek_impl;
@@ -268,7 +275,7 @@ static void test_whole_file_mapping(void)
       int64_t len = 0;
       shim_map     = lengths[i] ? body : NULL;
       shim_map_len = lengths[i];
-      shim_opens   = 0;
+      shim_opens = shim_closes = 0;
       CHECK(filestream_read_file_or_map(FIXTURE, &buf, &len,
                RETRO_VFS_FILE_ACCESS_HINT_SEQUENTIAL_BULK, &mapped)
             && len == FILE_LEN && buf && !memcmp(buf, body, FILE_LEN),
@@ -280,9 +287,14 @@ static void test_whole_file_mapping(void)
          CHECK(!mapped && buf && buf != body && !((char*)buf)[FILE_LEN],
                "whole file: fallback owns a terminated copy");
       if (mapped)
-         filestream_close(mapped);
+      {
+         CHECK(!shim_closes && filestream_get_size(mapped) == FILE_LEN,
+               "whole file: borrowed mapping keeps the handle open");
+         CHECK(filestream_close(mapped) == 0, "whole file: owner closes cleanly");
+      }
       else if (buf != body)
          free(buf);
+      CHECK(shim_closes == 1, "whole file: exactly one close");
    }
    install_shim_vfs(false);
 }

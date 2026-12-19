@@ -489,6 +489,26 @@ static int filestream_rbuf_fill(RFILE *stream)
 
 #undef FILESTREAM_RBUF_MALLOC
 
+static INLINE void filestream_attach(RFILE *output,
+      struct retro_vfs_file_handle *fp, unsigned mode, unsigned hints)
+{
+   output->err_flag      = false;
+   output->map_hint      = (hints & RETRO_VFS_FILE_ACCESS_HINT_FREQUENT_ACCESS)
+      && mode == RETRO_VFS_FILE_ACCESS_READ;
+   output->rbuf_no_tell  = false;
+   output->rbuf_at_end   = false;
+   output->scan_growth_failed = false;
+   output->hfile         = fp;
+   output->rbuf          = NULL;
+   output->rbuf_cap      = 0;
+   output->rbuf_len      = 0;
+   output->rbuf_pos      = 0;
+   output->rbuf_file_off = 0;
+   output->pbuf          = NULL;
+   output->pbuf_cap      = 0;
+   output->last_io       = FILESTREAM_LAST_IO_NONE;
+}
+
 static INLINE bool filestream_init(RFILE *output, const char *path,
       unsigned mode, unsigned hints)
 {
@@ -504,20 +524,7 @@ static INLINE bool filestream_init(RFILE *output, const char *path,
    if (!fp)
       return false;
 
-   output->err_flag      = false;
-   output->map_hint      = (hints & RETRO_VFS_FILE_ACCESS_HINT_FREQUENT_ACCESS)
-      && mode == RETRO_VFS_FILE_ACCESS_READ;
-   output->rbuf_no_tell  = false;
-   output->scan_growth_failed = false;
-   output->hfile         = fp;
-   output->rbuf          = NULL;
-   output->rbuf_cap      = 0;
-   output->rbuf_len      = 0;
-   output->rbuf_pos      = 0;
-   output->rbuf_file_off = 0;
-   output->pbuf          = NULL;
-   output->pbuf_cap      = 0;
-   output->last_io       = FILESTREAM_LAST_IO_NONE;
+   filestream_attach(output, fp, mode, hints);
    return true;
 }
 
@@ -1721,6 +1728,15 @@ static INLINE bool filestream_prepare_read(RFILE *stream)
    return true;
 }
 
+static INLINE int64_t filestream_backend_read(
+      struct retro_vfs_file_handle *handle, void *s, int64_t len)
+{
+   if (filestream_read_cb)
+      return filestream_read_cb(handle, s, len);
+   return retro_vfs_file_read_impl(
+         (libretro_vfs_implementation_file*)handle, s, len);
+}
+
 static int64_t filestream_raw_read(RFILE *stream, void *s, int64_t len)
 {
    int64_t output;
@@ -1728,12 +1744,7 @@ static int64_t filestream_raw_read(RFILE *stream, void *s, int64_t len)
    if (!filestream_prepare_read(stream))
       return -1;
 
-   if (filestream_read_cb)
-      output = filestream_read_cb(stream->hfile, s, len);
-   else
-      output = retro_vfs_file_read_impl(
-            (libretro_vfs_implementation_file*)stream->hfile, s, len);
-
+   output = filestream_backend_read(stream->hfile, s, len);
    if (output == VFS_ERROR_RETURN_VALUE)
       stream->err_flag = true;
 
@@ -2702,7 +2713,7 @@ static int64_t filestream_read_file_to_eof(RFILE *file, void **buf)
       int64_t got;
       if (want > FILESTREAM_BULK_READ_MAX)
          want = FILESTREAM_BULK_READ_MAX;
-      got = filestream_read(file, data + used, (int64_t)want);
+      got = filestream_backend_read(file->hfile, data + used, (int64_t)want);
       if (got < 0 || (uint64_t)got > want)
       {
          free(data);
@@ -2726,8 +2737,7 @@ static int64_t filestream_read_file_to_eof(RFILE *file, void **buf)
       }
    }
 
-   data[used] = '\0';
-   *buf       = data;
+   *buf = data;
    return (int64_t)used;
 }
 
@@ -2741,24 +2751,25 @@ int64_t filestream_read_file(const char *path, void **buf, int64_t *len)
 int64_t filestream_read_file_or_map(const char *path, void **buf, int64_t *len,
       unsigned hints, RFILE **mapped)
 {
-   int close_result;
+   /* This private read-only stream never fills lookahead or changes
+    * direction. Both size paths can read directly from the backend. */
+   RFILE file;
    int64_t ret              = 0;
    int64_t content_buf_size = 0;
    void *content_buf        = NULL;
 #if defined(VFS_DESCRIPTOR_READ_ALIGN)
    size_t content_buf_cap   = 0;
 #endif
-   RFILE *file = filestream_open(path, RETRO_VFS_FILE_ACCESS_READ, hints);
 
    if (mapped)
       *mapped = NULL;
-   if (!file)
+   if (!filestream_init(&file, path, RETRO_VFS_FILE_ACCESS_READ, hints))
    {
       *buf = NULL;
       return 0;
    }
 
-   if ((content_buf_size = filestream_get_size(file)) < 0)
+   if ((content_buf_size = filestream_get_size(&file)) < 0)
       goto error;
 
    /* Only lend a complete, nonempty view. Otherwise read the same
@@ -2766,10 +2777,16 @@ int64_t filestream_read_file_or_map(const char *path, void **buf, int64_t *len,
    if (mapped && content_buf_size > 0 && (uint64_t)content_buf_size <= SIZE_MAX)
    {
       int64_t size = 0;
-      const uint8_t *view = filestream_get_mapped_ptr(file, &size);
+      const uint8_t *view = filestream_get_mapped_ptr(&file, &size);
       if (view && size == content_buf_size)
       {
-         *mapped = file;
+         /* The VFS handle owns the mapping. Transfer it to a persistent
+          * wrapper only when the loan outlives this call. */
+         RFILE *owner = (RFILE*)malloc(sizeof(*owner));
+         if (!owner)
+            goto error;
+         filestream_attach(owner, file.hfile, RETRO_VFS_FILE_ACCESS_READ, hints);
+         *mapped = owner;
          *buf    = (void*)view;
          if (len)
             *len = size;
@@ -2793,18 +2810,10 @@ int64_t filestream_read_file_or_map(const char *path, void **buf, int64_t *len,
       if (path_is_directory(path))
          goto error;
 
-      if ((ret = filestream_read_file_to_eof(file, &content_buf)) < 0)
+      if ((ret = filestream_read_file_to_eof(&file, &content_buf)) < 0)
          goto error;
 
-      close_result = filestream_close(file);
-      file = NULL;
-      if (close_result != 0)
-         goto error;
-
-      *buf = content_buf;
-      if (len)
-         *len = ret;
-      return 1;
+      goto finish;
    }
 
    /* Reject sizes that would not survive the cast to size_t for
@@ -2881,7 +2890,8 @@ int64_t filestream_read_file_or_map(const char *path, void **buf, int64_t *len,
                - (size_t)ret);
 #endif
 
-      if ((got = filestream_read(file, (uint8_t*)content_buf + ret, want)) < 0
+      if ((got = filestream_backend_read(file.hfile,
+                  (uint8_t*)content_buf + ret, want)) < 0
             || got > want)
          goto error;
       if (got == 0)
@@ -2903,10 +2913,9 @@ int64_t filestream_read_file_or_map(const char *path, void **buf, int64_t *len,
    if (ret == 0)
       goto error;
 
-   close_result = filestream_close(file);
-   file = NULL;
-   if (close_result != 0)
-      goto error;
+finish:
+   if (filestream_deinit(&file) != 0)
+      goto discard;
 
    *buf    = content_buf;
 
@@ -2920,8 +2929,8 @@ int64_t filestream_read_file_or_map(const char *path, void **buf, int64_t *len,
    return 1;
 
 error:
-   if (file)
-      filestream_close(file);
+   filestream_deinit(&file);
+discard:
    if (content_buf)
       free(content_buf);
    if (len)
