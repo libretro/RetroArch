@@ -4725,6 +4725,46 @@ void menu_fixed_diagram_draw(const menu_entry_t *entry, void *ctx, unsigned dims
       }
       return;
    }
+   if (entry->enum_idx == MENU_ENUM_LABEL_FASTFORWARD_RATIO
+         || entry->enum_idx == MENU_ENUM_LABEL_SLOWMOTION_RATIO)
+   {
+      bool slow = entry->enum_idx == MENU_ENUM_LABEL_SLOWMOTION_RATIO;
+      float ratio = slow ? settings->floats.slowmotion_ratio
+                         : settings->floats.fastforward_ratio;
+      int normal = 30 * u, speed = normal;
+      if (!(ratio >= 0.0f))
+         return;
+      if (!slow && ratio < 0.1f)
+      {
+         /* Uncapped. Draw the loops without relying on a font glyph. */
+         for (i = 0; i < 2; i++)
+         {
+            int side = i ? u : -u;
+            int edge = x + 7 * side;
+            int start = x + (i ? 3 : -6) * u;
+            rect(ctx, dims, start, y - 3 * u, 4 * u, u, color);
+            rect(ctx, dims, start, y + 3 * u, 4 * u, u, color);
+            rect(ctx, dims, edge, y - 2 * u, u, 5 * u, color);
+            rect(ctx, dims, x + 2 * side, y - 2 * u, u, u, color);
+            rect(ctx, dims, x + 2 * side, y + 2 * u, u, u, color);
+            rect(ctx, dims, x + side, y - u, u, u, color);
+            rect(ctx, dims, x + side, y + u, u, u, color);
+         }
+         rect(ctx, dims, x, y, u, u, color);
+         return;
+      }
+      /* Normal speed above, configured speed below. Scale both by
+       * the faster rate so sub-unity fast-forward caps work too. */
+      if (slow && ratio > 1.0f)
+         speed = MAX(1, (int)(normal / ratio + 0.5f));
+      else if (!slow && ratio > 1.0f)
+         normal = MAX(1, (int)(speed / ratio + 0.5f));
+      else if (!slow)
+         speed = MAX(1, (int)(normal * ratio + 0.5f));
+      rect(ctx, dims, x - 15 * u, y - 3 * u, normal, 2 * u, idle);
+      rect(ctx, dims, x - 15 * u, y + u, speed, 3 * u, color);
+      return;
+   }
    if (entry->setting_type == ST_FLOAT)
    {
       bool vertical = entry->enum_idx == MENU_ENUM_LABEL_VIDEO_VIEWPORT_BIAS_Y;
