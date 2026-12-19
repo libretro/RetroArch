@@ -922,6 +922,54 @@ static void xmb_test_context(xmb_handle_t *xmb)
 }
 
 
+static void xmb_test_context_navigation(xmb_handle_t *xmb)
+{
+   unsigned dims = VIDEO_SCALE_PACK(640, 480);
+   retro_time_t now = MAX((retro_time_t)1000000, anim_get_ptr()->cur_time);
+   xmb_context_layout_t layout;
+   float previous;
+   xmb_context_clear(xmb);
+   xmb->context_progress = 1;
+   xmb->font_size = 20;
+   gfx_animation_update(now, false, 1, dims);
+   xmb_context_focus_update(xmb, dims, 0, true);
+   CHECK(xmb->context_focus == 0, "opening options snaps focus to the selected row");
+   xmb_context_focus_update(xmb, dims, 1, true);
+   gfx_animation_update(now + 50000, false, 1, dims);
+   CHECK(xmb->context_focus > 0 && xmb->context_focus < 1,
+         "adjacent options animate focus between their real row positions");
+   previous = xmb->context_focus;
+   xmb_context_focus_update(xmb, dims, 2, true);
+   CHECK(xmb->context_focus == previous, "rapid option changes retarget without a focus jump");
+   gfx_animation_update(now + 100000, false, 1, dims);
+   CHECK(xmb->context_focus > previous && xmb->context_focus < 2,
+         "retargeted focus continues from its interpolated position");
+   xmb_context_focus_update(xmb, dims, 3, false);
+   CHECK(xmb->context_focus == 3, "disabled option animation places focus immediately");
+   xmb_context_focus_update(xmb, dims, 8, true);
+   CHECK(xmb->context_focus == 8, "page jumps do not sweep focus through intervening options");
+   xmb_context_layout(xmb, dims, 0, &layout);
+   CHECK(xmb_context_scroll_cues(&layout, layout.rows) == 0,
+         "a fully visible options list has no overflow arrows");
+   CHECK(xmb_context_scroll_cues(&layout, layout.rows + 3) == 2,
+         "top of a clipped list indicates more options below");
+   xmb_context_focus_update(xmb, dims, layout.rows + 1, true);
+   xmb_context_layout(xmb, dims, layout.rows + 1, &layout);
+   CHECK(xmb->context_focus == layout.rows - 1,
+         "scrolling keeps the selected focus inside the visible rows");
+   CHECK(xmb_context_scroll_cues(&layout, layout.rows + 3) == 3,
+         "middle of a clipped list indicates options in both directions");
+   xmb_context_layout(xmb, dims, layout.rows + 2, &layout);
+   CHECK(xmb_context_scroll_cues(&layout, layout.rows + 3) == 1,
+         "bottom of a clipped list indicates more options above");
+   CHECK(xmb_context_scroll_cues(&layout, 0) == 0,
+         "empty options do not show misleading overflow arrows");
+   xmb_context_clear(xmb);
+   gfx_animation_update(now + 1000000, false, 1, dims);
+   CHECK(xmb->context_focus == 0 && xmb->context_option == SIZE_MAX,
+         "retiring options cancels the focus animation writer");
+}
+
 static void xmb_test_status(xmb_handle_t *xmb)
 {
    static const unsigned sizes[][2] = {{320,240},{1280,720},{1920,1080},{3840,2160}};
@@ -1094,6 +1142,7 @@ int main(int argc, char **argv)
    xmb_test_status(xmb);
    xmb_test_context_icons(xmb);
    xmb_test_context(xmb);
+   xmb_test_context_navigation(xmb);
    xmb_test_controls_setting(argc > 1 ? argv[1] : NULL);
    xmb_test_memory(xmb, &list);
    xmb_test_sparkle_mesh();
