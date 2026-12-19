@@ -388,6 +388,33 @@ static void test_idle_playlist_stream(materialui_handle_t *mui)
          gfx_thumbnail_init_blank(&nodes[i].thumbnails.secondary);
       }
       {
+         gfx_thumbnail_t *right = &nodes[0].thumbnails.primary;
+         gfx_thumbnail_t *left  = &nodes[0].thumbnails.secondary;
+         gfx_animation_t *anim  = anim_get_ptr();
+         float delta = anim->delta_time;
+         float delay = gfx_thumb_get_ptr()->stream_delay;
+         anim->delta_time = 1.0f;
+         gfx_thumbnail_set_stream_delay(2.0f);
+         right->list_id = gfx_thumb_get_ptr()->list_id;
+         left->list_id  = right->list_id + 1;
+         retro_atomic_store_release_int(&right->status, GFX_THUMBNAIL_STATUS_PENDING);
+         retro_atomic_store_release_int(&left->status, GFX_THUMBNAIL_STATUS_PENDING);
+         gfx_thumbnail_process_streams(NULL, anim, NULL, 0, right, left, true, 0, false);
+         CHECK("only orphaned artwork restarts its timer",
+               right->status == GFX_THUMBNAIL_STATUS_PENDING && !right->delay_timer
+               && left->status == GFX_THUMBNAIL_STATUS_UNKNOWN && left->delay_timer == 1);
+         gfx_thumbnail_request_streams(NULL, anim, NULL, 0, right, left, 0, false);
+         CHECK("stream waits through the exact delay", left->delay_timer == 2);
+         gfx_thumbnail_request_stream(NULL, anim, GFX_THUMBNAIL_LEFT, NULL, 0, left, 0, false);
+         CHECK("expired stream records a missing path", left->status == GFX_THUMBNAIL_STATUS_MISSING);
+         gfx_thumbnail_process_stream(NULL, anim, GFX_THUMBNAIL_LEFT, NULL, 0, left, true, 0, false);
+         CHECK("missing artwork stays settled", !left->delay_timer);
+         gfx_thumbnail_reset(right);
+         gfx_thumbnail_reset(left);
+         gfx_thumbnail_set_stream_delay(delay);
+         anim->delta_time = delta;
+      }
+      {
          unsigned saved_flags = mui->flags;
          char saved_offset = mui->entry_index_offset;
          mui->flags = MUI_FLAG_IS_PLAYLIST;

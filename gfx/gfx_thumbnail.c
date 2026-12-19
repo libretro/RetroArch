@@ -3344,16 +3344,9 @@ void gfx_thumbnail_request_file(
    }
 }
 
-bool gfx_thumbnail_reset_if_orphaned(gfx_thumbnail_t *thumbnail)
+static INLINE bool gfx_thumbnail_reset_pending_if_orphaned(gfx_thumbnail_t *thumbnail)
 {
-   gfx_thumbnail_state_t *p_gfx_thumb = &gfx_thumb_st;
-
-   if (!thumbnail)
-      return false;
-   if (GFX_THUMB_STATUS_LOAD(&thumbnail->status)
-         != GFX_THUMBNAIL_STATUS_PENDING)
-      return false;
-   if (thumbnail->list_id == p_gfx_thumb->list_id)
+   if (thumbnail->list_id == gfx_thumb_st.list_id)
       return false;
 
    /* PENDING with nothing behind it: the load was superseded, and
@@ -3363,6 +3356,13 @@ bool gfx_thumbnail_reset_if_orphaned(gfx_thumbnail_t *thumbnail)
     * blank for as long as it remains on screen. */
    gfx_thumbnail_reset(thumbnail);
    return true;
+}
+
+bool gfx_thumbnail_reset_if_orphaned(gfx_thumbnail_t *thumbnail)
+{
+   return thumbnail && GFX_THUMB_STATUS_LOAD(&thumbnail->status)
+         == GFX_THUMBNAIL_STATUS_PENDING
+         && gfx_thumbnail_reset_pending_if_orphaned(thumbnail);
 }
 
 void gfx_thumbnail_take_still(gfx_thumbnail_t *dest, gfx_thumbnail_t *source)
@@ -3465,6 +3465,20 @@ void gfx_thumbnail_reset(gfx_thumbnail_t *thumbnail)
 
 /* Stream processing */
 
+/* One acquire load for settled artwork and blank slots. A pending
+ * request may be reset here or have its image parked during upload,
+ * so only that case needs a fresh status before advancing the timer. */
+static INLINE bool gfx_thumbnail_stream_unknown(gfx_thumbnail_t *thumbnail)
+{
+   enum gfx_thumbnail_status status = GFX_THUMB_STATUS_LOAD(&thumbnail->status);
+   if (status == GFX_THUMBNAIL_STATUS_PENDING)
+   {
+      gfx_thumbnail_reset_pending_if_orphaned(thumbnail);
+      status = GFX_THUMB_STATUS_LOAD(&thumbnail->status);
+   }
+   return status == GFX_THUMBNAIL_STATUS_UNKNOWN;
+}
+
 /* Requests loading of the specified thumbnail via
  * the stream interface
  * - Must be called on each frame for the duration
@@ -3500,14 +3514,7 @@ void gfx_thumbnail_request_stream(
    if (!thumbnail)
       return;
 
-   /* A request superseded while in flight leaves the slot PENDING with
-    * nothing behind it; recover it before the status test below, or the
-    * entry stays blank for as long as it is on screen. */
-   gfx_thumbnail_reset_if_orphaned(thumbnail);
-
-   /* Only process request if current status
-    * is GFX_THUMBNAIL_STATUS_UNKNOWN */
-   if (GFX_THUMB_STATUS_LOAD(&thumbnail->status) != GFX_THUMBNAIL_STATUS_UNKNOWN)
+   if (!gfx_thumbnail_stream_unknown(thumbnail))
       return;
 
    /* Check if stream delay timer has elapsed */
@@ -3571,15 +3578,8 @@ void gfx_thumbnail_request_streams(
    if (!right_thumbnail || !left_thumbnail)
       return;
 
-   /* See gfx_thumbnail_request_stream: recover slots whose in-flight
-    * request was superseded, else they never leave PENDING. */
-   gfx_thumbnail_reset_if_orphaned(right_thumbnail);
-   gfx_thumbnail_reset_if_orphaned(left_thumbnail);
-
-   /* Only process request if current status
-    * is GFX_THUMBNAIL_STATUS_UNKNOWN */
-   process_r = (GFX_THUMB_STATUS_LOAD(&right_thumbnail->status) == GFX_THUMBNAIL_STATUS_UNKNOWN);
-   process_l = (GFX_THUMB_STATUS_LOAD(&left_thumbnail->status)  == GFX_THUMBNAIL_STATUS_UNKNOWN);
+   process_r = gfx_thumbnail_stream_unknown(right_thumbnail);
+   process_l = gfx_thumbnail_stream_unknown(left_thumbnail);
 
    if (process_r || process_l)
    {
@@ -3672,12 +3672,7 @@ void gfx_thumbnail_process_stream(
 
    if (on_screen)
    {
-      /* Entry is on-screen
-       * > Only process if current status is
-       *   GFX_THUMBNAIL_STATUS_UNKNOWN */
-      gfx_thumbnail_reset_if_orphaned(thumbnail);
-
-      if (GFX_THUMB_STATUS_LOAD(&thumbnail->status) == GFX_THUMBNAIL_STATUS_UNKNOWN)
+      if (gfx_thumbnail_stream_unknown(thumbnail))
       {
          gfx_thumbnail_state_t *p_gfx_thumb = &gfx_thumb_st;
 
@@ -3748,17 +3743,8 @@ void gfx_thumbnail_process_streams(
 
    if (on_screen)
    {
-      /* Entry is on-screen
-       * > Only process if current status is
-       *   GFX_THUMBNAIL_STATUS_UNKNOWN */
-      bool process_r;
-      bool process_l;
-
-      gfx_thumbnail_reset_if_orphaned(right_thumbnail);
-      gfx_thumbnail_reset_if_orphaned(left_thumbnail);
-
-      process_r = (GFX_THUMB_STATUS_LOAD(&right_thumbnail->status) == GFX_THUMBNAIL_STATUS_UNKNOWN);
-      process_l = (GFX_THUMB_STATUS_LOAD(&left_thumbnail->status)  == GFX_THUMBNAIL_STATUS_UNKNOWN);
+      bool process_r = gfx_thumbnail_stream_unknown(right_thumbnail);
+      bool process_l = gfx_thumbnail_stream_unknown(left_thumbnail);
 
       if (process_r || process_l)
       {
