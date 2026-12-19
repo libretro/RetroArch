@@ -511,30 +511,17 @@ static int rinf_start_phase(int wrap)
  * small linear/step search via the canonical first-code arrays. */
 /* 11 bits: the dynamic litlen tables photographic PNG streams build
  * put most of their code mass at 8-11 bits, which a 9-bit table sent
- * to the canonical slow path.  The tables are per-stream heap state,
- * so the growth (4 KB -> 16 KB of packed entries per table) costs
- * nothing per decode; the splat loop in rinf_build touches each
- * table entry once per dynamic block, which is noise. */
+ * to the canonical slow path. Each stream has two 8 KiB tables. */
 #define RINF_FAST_BITS 11
 #define RINF_CL_BITS    7
 #define RINF_MAX_BITS  15
 
 struct rinf_huff
 {
-   /* fast[b] packs: (symbol<<4)|len for codes whose first FAST_BITS bits
-    * (bit-reversed reading order) equal b and len<=FAST_BITS; len==0 means
-    * "not a complete code, use the slow path". */
-   uint16_t fast[1 << RINF_FAST_BITS];
-   /* Packed fast entries for the litlen/dist tables, consumed only by
-    * the fast inner loop.  One lookup yields everything a symbol needs:
-    * bits 0-3 code length (0 = long code, take the fast[]/slow path),
-    * bits 4-8 extra-bit count, bit 9 literal, bit 10 end-of-block, bit
-    * 11 invalid symbol (litlen 286/287, dist 30/31 - real codes a
-    * hostile dynamic header can define, which must fail exactly as the
-    * scalar lane fails them), bits 16-31 base value (the literal byte,
-    * the length base or the distance base).  Code length and extra
-    * bits are consumed with one fused shift.  Left all-zero for the
-    * code-length table, which the fast loop never touches. */
+   /* Both decoders use the same lookup. Bits 0-3 hold the code
+    * length (zero selects canonical decoding), 4-8 the total bits,
+    * 9 and 10 the literal and end flags, 11-15 the length or distance
+    * index, and 16-31 the literal or base value. */
    uint32_t pfast[1 << RINF_FAST_BITS];
    /* Canonical decode for the slow path. */
    uint16_t firstcode[RINF_MAX_BITS + 1];  /* first canonical code of len  */
@@ -652,8 +639,7 @@ static uint32_t rinf_getbits(struct rinflate *s, int n)
    return v;
 }
 
-/* What a table decodes, for the packed entries: RINF_TABLE_CL fills
- * none (the code-length table is never read by the fast loop). */
+/* The code-length alphabet uses only literal entries. */
 enum
 {
    RINF_TABLE_CL = 0,
@@ -664,7 +650,6 @@ enum
 /* Packed fast entries: layout in the struct note. */
 #define RINF_PF_LIT  (1u << 9)
 #define RINF_PF_EOB  (1u << 10)
-#define RINF_PF_BAD  (1u << 11)
 
 /* length/distance base + extra-bit tables */
 static const uint16_t rinf_len_base[29] = {
@@ -699,8 +684,7 @@ static const uint8_t rinf_rev8[256] = {
 };
 
 /* Builds a table from its code lengths: the canonical arrays for the
- * slow path, and fast[] with the packed entries filled together, one
- * splat per symbol. No entry is cleared first: a short code writes
+ * slow path and a shared packed lookup. A short code writes
  * every index it covers, and a long code writes the one index its
  * first FAST_BITS bits name (0, the slow-path mark), so between them
  * every index a complete code set can reach is written; what a stale
@@ -725,18 +709,20 @@ static INLINE uint32_t rinf_pfast_entry(int table, int i, int len)
           * the extra count for the value mask falls off the
           * path as total - len. */
          return (uint32_t)len
+              | ((uint32_t)(i - 257) << 11)
               | ((uint32_t)(len + rinf_len_extra[i - 257]) << 4)
               | ((uint32_t)rinf_len_base[i - 257] << 16);
-      return (uint32_t)len | RINF_PF_BAD;
    }
    if (table == RINF_TABLE_DIST)
    {
       if (i < 30)
          return (uint32_t)len
+              | ((uint32_t)i << 11)
               | ((uint32_t)(len + rinf_dist_extra[i]) << 4)
               | ((uint32_t)rinf_dist_base[i] << 16);
-      return (uint32_t)len | RINF_PF_BAD;
    }
+   /* Reserved symbols take the canonical path. Both callers reject
+    * lengths 286-287 and distances 30-31 before indexing the bases. */
    return 0;
 }
 
@@ -769,12 +755,9 @@ static int rinf_build(struct rinf_huff *h, const uint8_t *lengths, int num,
    /* left > 0 means incomplete; permitted only in degenerate cases,
     * zlib accepts them for the distance table, so we allow it. */
    if (left > 0 && table == RINF_TABLE_CL)
-      memset(h->fast, 0, (1 << RINF_CL_BITS) * sizeof(h->fast[0]));
+      memset(h->pfast, 0, (1 << RINF_CL_BITS) * sizeof(h->pfast[0]));
    else if (left > 0)
-   {
-      memset(h->fast, 0, sizeof(h->fast));
       memset(h->pfast, 0, sizeof(h->pfast));
-   }
 
    code = 0;
    k    = 0;
@@ -805,8 +788,8 @@ static int rinf_build(struct rinf_huff *h, const uint8_t *lengths, int num,
       h->value[sym] = (uint16_t)i;
    }
 
-   /* Code-length codes use at most seven bits and never need packed
-    * entries. Fill their 128 slots directly in canonical order. */
+   /* Code-length codes use at most seven bits. Fill their 128 slots
+    * directly as literals in canonical order. */
    if (table == RINF_TABLE_CL)
    {
       for (i = 0; i < k; i++)
@@ -815,7 +798,7 @@ static int rinf_build(struct rinf_huff *h, const uint8_t *lengths, int num,
          int c   = h->firstcode[len] + (i - h->firstsym[len]);
          int rev = rinf_rev8[c] >> (8 - len);
          for (; rev < (1 << RINF_CL_BITS); rev += 1 << len)
-            h->fast[rev] = (uint16_t)((h->value[i] << 4) | len);
+            h->pfast[rev] = ((uint32_t)h->value[i] << 16) | RINF_PF_LIT | len;
       }
       return 1;
    }
@@ -844,7 +827,6 @@ static int rinf_build(struct rinf_huff *h, const uint8_t *lengths, int num,
       for (len = 1; len <= RINF_FAST_BITS; len++)
       {
          int k, end;
-         memcpy(h->fast  + cur, h->fast,  (size_t)cur * sizeof(h->fast[0]));
          memcpy(h->pfast + cur, h->pfast, (size_t)cur * sizeof(h->pfast[0]));
          cur <<= 1;
          end = h->firstsym[len] + sizes[len];
@@ -855,7 +837,6 @@ static int rinf_build(struct rinf_huff *h, const uint8_t *lengths, int num,
             /* the 'len' bits of c in reading order */
             int rev = ((rinf_rev8[c & 0xff] << 8) | rinf_rev8[(c >> 8) & 0xff])
                     >> (16 - len);
-            h->fast[rev]  = (uint16_t)((sym << 4) | len);
             h->pfast[rev] = rinf_pfast_entry(table, sym, len);
          }
       }
@@ -869,7 +850,6 @@ static int rinf_build(struct rinf_huff *h, const uint8_t *lengths, int num,
             int c   = h->firstcode[len] + (k - h->firstsym[len]);
             int rev = (((rinf_rev8[c & 0xff] << 8) | rinf_rev8[(c >> 8) & 0xff])
                     >> (16 - len)) & ((1 << RINF_FAST_BITS) - 1);
-            h->fast[rev]  = 0;
             h->pfast[rev] = 0;
          }
       }
@@ -883,8 +863,7 @@ static int rinf_decode_mask(struct rinflate *s, struct rinf_huff *h,
       unsigned mask)
 {
    int len, sym;
-   uint32_t rev, cur;
-   uint16_t f;
+   uint32_t rev, cur, f;
 
    /* Refill the bit buffer as full as it will go in a single pass, so
     * the common case needs no further input reads. */
@@ -894,7 +873,7 @@ static int rinf_decode_mask(struct rinflate *s, struct rinf_huff *h,
       s->bitcnt += 8;
    }
 
-   f = h->fast[s->bitbuf & mask];
+   f = h->pfast[s->bitbuf & mask];
    if (f)
    {
       len = f & 15;
@@ -902,7 +881,12 @@ static int rinf_decode_mask(struct rinflate *s, struct rinf_huff *h,
       {
          s->bitbuf >>= len;
          s->bitcnt  -= len;
-         return f >> 4;
+         if (f & RINF_PF_LIT)
+            return f >> 16;
+         if (f & RINF_PF_EOB)
+            return 256;
+         sym = (f >> 11) & 31;
+         return h == &s->distcode ? sym : 257 + sym;
       }
       return -1; /* short code but not enough bits buffered yet */
    }
@@ -1752,12 +1736,6 @@ fast_again:
                      done_fast = 1;
                      break;
                   }
-                  if (e & RINF_PF_BAD)
-                  {
-                     s->error   = 1;
-                     s->out_pos = out_pos;
-                     goto error;
-                  }
                   {
                      int dsym, ei;
                      uint32_t length, dist;
@@ -1773,12 +1751,6 @@ fast_again:
                      {
                         uint32_t d = pdist[bitbuf
                            & ((1 << RINF_FAST_BITS) - 1)];
-                        if (d & RINF_PF_BAD)
-                        {
-                           s->error   = 1;
-                           s->out_pos = out_pos;
-                           goto error;
-                        }
                         if (d)
                         {
                            /* Length consumed at most 20 bits of the 48

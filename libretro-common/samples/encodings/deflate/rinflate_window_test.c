@@ -346,6 +346,47 @@ static void small_out_lanes(const uint8_t *orig, uint8_t *dst)
    free(part);
 }
 
+/* Exercise the scalar tail and the packed loop with the same codes.
+ * The dynamic blocks encode 'A', length 3, then one of two distances.
+ * The low distance repeats 'A'. The high one is reserved. */
+static void reserved_codes(void)
+{
+   static const uint8_t blocks[][32] = {
+      { 0x1b, 0x03 }, /* fixed 286 */
+      { 0x1b, 0x07 }, /* fixed 287 */
+      { 0x0d, 0xde, 0x81, 0, 0, 0, 0, 0x80, 0x20, 0xb6, 0xfc, 0xa5,
+        0x3e, 0x92, 0x3c }, /* dynamic distance 30 */
+      { 0x0d, 0xdf, 0x81, 0, 0, 0, 0, 0x80, 0x20, 0xb6, 0xfc, 0xa5,
+        0x3e, 0x93, 0x3c }  /* dynamic distance 31 */
+   };
+   uint8_t dst[512], src[32];
+   unsigned i, lane;
+   void *z = rinflate_new(-15);
+   CHECK(z != NULL, "create inflater for reserved codes");
+   if (!z)
+      return;
+   for (lane = 0; lane < 2; lane++)
+      for (i = 0; i < sizeof(blocks) / sizeof(blocks[0]); i++)
+      {
+         size_t rd, wr, cap = lane ? sizeof(dst) : 8;
+         memcpy(src, blocks[i], sizeof(src));
+         rinflate_reset(z, -15);
+         rinflate_set_in(z, src, sizeof(src));
+         rinflate_set_out(z, dst, cap);
+         CHECK(rinflate_process(z, &rd, &wr) == RDEFLATE_PROCESS_ERROR,
+               "reserved code accepted");
+         if (i < 2)
+            continue;
+         src[14] &= 0xef; /* select distance 1 instead */
+         rinflate_reset(z, -15);
+         rinflate_set_in(z, src, sizeof(src));
+         rinflate_set_out(z, dst, cap);
+         CHECK(rinflate_process(z, &rd, &wr) == RDEFLATE_PROCESS_END
+               && wr == 4 && !memcmp(dst, "AAAA", 4), "valid distance");
+      }
+   rinflate_free(z);
+}
+
 int main(void)
 {
    static const size_t windows[] = { 32768, 65536, 100003, 262144 };
@@ -428,6 +469,7 @@ int main(void)
       }
    }
    small_out_lanes(orig, dst);
+   reserved_codes();
 
    free(comp);
    free(orig);
