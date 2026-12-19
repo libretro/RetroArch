@@ -581,6 +581,34 @@ START_TEST (test_rpng_set_output_refused)
 }
 END_TEST
 
+START_TEST (test_rpng_palette_blocks)
+{
+   /* A solid block, a block differing only at the last pixel, and a tail. */
+   uint8_t png[256], zbuf[64];
+   uint8_t ihdr[13] = { 0,0,0,19, 0,0,0,1, 8,3,0,0,0 };
+   uint8_t plte[] = { 255,0,0, 0,0,255 };
+   uint8_t trns[] = { 0,128 };
+   uint8_t raw[] = { 0, 1,1,1,1,1,1,1,1, 0,0,0,0,0,0,0,1, 0,1,0 };
+   uLongf zlen = sizeof(zbuf);
+   size_t len = 8;
+   unsigned i, w, h;
+   uint32_t *pixels;
+
+   ck_assert(compress2(zbuf, &zlen, raw, sizeof(raw), 6) == Z_OK);
+   memcpy(png, png_magic, 8);
+   len += rpng_sweep_emit_chunk(png + len, "IHDR", ihdr, sizeof(ihdr));
+   len += rpng_sweep_emit_chunk(png + len, "PLTE", plte, sizeof(plte));
+   len += rpng_sweep_emit_chunk(png + len, "tRNS", trns, sizeof(trns));
+   len += rpng_sweep_emit_chunk(png + len, "IDAT", zbuf, (size_t)zlen);
+   len += rpng_sweep_emit_chunk(png + len, "IEND", NULL, 0);
+   pixels = rpng_out_decode(png, len, false, NULL, 0, &w, &h);
+   ck_assert(pixels && w == 19 && h == 1);
+   for (i = 0; i < w; i++)
+      ck_assert_uint_eq(pixels[i], raw[i + 1] ? 0x800000ffu : 0x00ff0000u);
+   free(pixels);
+}
+END_TEST
+
 START_TEST (test_rpng_get_info)
 {
    /* A 3x2 2-bit palette image with tRNS, interlaced */
@@ -643,6 +671,7 @@ Suite *create_suite(void)
    tcase_add_test(tc_core, test_rpng_set_output_stride);
    tcase_add_test(tc_core, test_rpng_set_output_refused);
    tcase_add_test(tc_core, test_rpng_get_info);
+   tcase_add_test(tc_core, test_rpng_palette_blocks);
    suite_add_tcase(s, tc_core);
 
    return s;

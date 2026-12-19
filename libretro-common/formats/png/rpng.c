@@ -2333,9 +2333,28 @@ static void rpng_reverse_filter_copy_line_plt(uint32_t *data,
 
       case 8:
          {
-            int i;
-            for (i = 0; i < (int)width; i++, decoded++, data++)
-               *data = palette[*decoded];
+            /* A block unchanged by rotating one byte is a single
+             * colour. Expand it with one lookup, in either byte order. */
+            while (width >= 8)
+            {
+               uint64_t indices;
+               unsigned i;
+               memcpy(&indices, decoded, sizeof(indices));
+               if (((indices << 8) | (indices >> 56)) == indices)
+               {
+                  uint32_t color = palette[decoded[0]];
+                  for (i = 0; i < 8; i++)
+                     data[i] = color;
+               }
+               else
+                  for (i = 0; i < 8; i++)
+                     data[i] = palette[decoded[i]];
+               decoded += 8;
+               data    += 8;
+               width   -= 8;
+            }
+            for (; width; width--)
+               *data++ = palette[*decoded++];
          }
          break;
    }
