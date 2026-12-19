@@ -1934,6 +1934,7 @@ static int filestream_copy_loop(const char *src, const char *dst)
    char   *buf     = NULL;
    char   *scratch = stack_buf;
    size_t  buf_len = 256 * 1024;
+   uint64_t lent = 0;
    int64_t n;
    int     ret     = -1;
    struct retro_vfs_file_handle *fp_src = NULL;
@@ -1975,6 +1976,7 @@ static int filestream_copy_loop(const char *src, const char *dst)
       if (!span || n > (int64_t)buf_len
             || !filestream_write_all(fp_dst, span, n, NULL))
          goto end;
+      lent += (uint64_t)n;
       span = NULL;
    }
    if (n < 0)
@@ -1983,6 +1985,11 @@ static int filestream_copy_loop(const char *src, const char *dst)
        * only to choose scratch space, never to bound the copy. */
       int64_t size = filestream_open_cb && !filestream_size_cb
          ? -1 : filestream_backend_size(fp_src);
+      /* After lending, probe with the stack buffer if the size is
+       * unknown or already exhausted. The stream may still have data. */
+      if (lent)
+         size = size > 0 && (uint64_t)size > lent
+              ? size - (int64_t)lent : (int64_t)sizeof(stack_buf);
       if ((uint64_t)size >= buf_len)
          size = -1;
       for (;;)

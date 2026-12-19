@@ -695,6 +695,18 @@ static int64_t RETRO_CALLCONV copy_read(struct retro_vfs_file_handle *f,
 static void test_copy_size_hints(void)
 {
    const char *copy = "vfs_view_hint_copy.bin";
+   static const struct
+   {
+      int tail;
+      int hint;
+      unsigned request;
+   } tails[] = {
+      {    0, FILE_LEN,  512 },
+      {  511, FILE_LEN,  512 },
+      { 4096, FILE_LEN, 4096 },
+      { 4096,        1,  512 },
+      { 4096,       -1,  512 }
+   };
    static const int hints[] = { -2, -1, 0, 1, 512, 513, 4096 };
    struct retro_vfs_interface_info info;
    unsigned i;
@@ -720,6 +732,25 @@ static void test_copy_size_hints(void)
       filestream_vfs_init(&info);
       CHECK(filestream_matches_buf(copy, body, FILE_LEN),
             "short reads and writes preserve bytes across buffer growth");
+   }
+   /* The size hint includes bytes already written from the mapping. */
+   shim_map = body;
+   for (i = 0; i < sizeof(tails) / sizeof(tails[0]); i++)
+   {
+      copy_size_hint = tails[i].hint;
+      shim_iface.size = copy_size_hint < 0 ? NULL : copy_size;
+      filestream_vfs_init(&info);
+      filestream_set_mapped_ptr_cb(shim_mapped_ptr);
+      shim_map_len = FILE_LEN - tails[i].tail;
+      first_request = largest_request = 0;
+      CHECK(!filestream_copy(FIXTURE, copy), "copy resumes after mapped prefix");
+      filestream_set_mapped_ptr_cb(NULL);
+      CHECK(first_request == tails[i].request,
+            "only the remaining bytes determine the scratch window");
+      shim_iface.size = retro_vfs_file_size_impl;
+      filestream_vfs_init(&info);
+      CHECK(filestream_matches_buf(copy, body, FILE_LEN),
+            "mapped prefix and copied tail preserve the file");
    }
    install_shim_vfs(false);
    filestream_delete(copy);
