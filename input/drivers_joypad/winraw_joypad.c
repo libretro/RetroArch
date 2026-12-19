@@ -2091,26 +2091,33 @@ static INLINE void winraw_joypad_hold_report(int slot, const BYTE *report,
    }
 }
 
-/* Each matching ID at the start of the next record replaces a
- * borrowed report before it can be parsed. Stop at the first miss:
- * a new ID could flush everything still held. */
+/* Charge each unmatched ID against the original free slots. A
+ * replacement still occupies its slot in the next record, so it
+ * cannot make room for a new ID before a fifth-ID flush. */
 static void winraw_joypad_drop_replaced(winraw_joypad_held_t *held,
       const winraw_joypad_pending_t *pending, const RAWHID *following)
 {
    const BYTE *data = following->bRawData;
-   DWORD count      = following->dwCount;
+   unsigned spare   = WINRAW_JOYPAD_HELD_IDS - held->count;
+   DWORD count;
 
-   while (count && held->count > pending->owned)
+   for (count = following->dwCount; count && held->count > pending->owned;
+         count--, data += following->dwSizeHid)
    {
       unsigned i = held->count;
       unsigned k;
       for (;;)
       {
          k = held->order[--i];
-         if (pending->data[k][0] == data[0])
+         if (pending->data[k][0] == data[0] || i == pending->owned)
             break;
-         if (i == pending->owned)
+      }
+      if (pending->data[k][0] != data[0])
+      {
+         if (!spare)
             return;
+         spare--;
+         continue;
       }
 
       /* Return the slot to the free end without moving report bytes. */
@@ -2118,8 +2125,6 @@ static void winraw_joypad_drop_replaced(winraw_joypad_held_t *held,
       for (; i < held->count; i++)
          held->order[i] = held->order[i + 1];
       held->order[held->count] = (uint8_t)k;
-      data += following->dwSizeHid;
-      count--;
    }
 }
 
