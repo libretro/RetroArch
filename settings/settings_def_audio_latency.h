@@ -9,7 +9,7 @@
 S_UINT_DF(audio_latency, AUDIO_LATENCY,
       "audio_latency",
       settings_def_audio_latency,
-      SD_FLAG_LAKKA_ADVANCED, SDESC_RANGE_MINMAX, 0, 0, 512, 1, 0, setting_action_ok_uint, NULL, 0,
+      SD_FLAG_LAKKA_ADVANCED, SDESC_RANGE_MINMAX, 0, 0, 512, 1, 0, setting_action_ok_uint, setting_get_string_representation_audio_latency, 0,
       "Audio Latency (ms)",
       "Desired audio latency in milliseconds. Might not be honored if the audio driver can't provide it.")
 S_UINT(audio_latency_floor, AUDIO_LATENCY_FLOOR,

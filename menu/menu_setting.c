@@ -1320,6 +1320,23 @@ static size_t setting_get_string_representation_hex_and_uint(
    return 0;
 }
 
+/* Show the request passed to the driver when it exceeds the configured
+ * value. The device may negotiate a different latency. */
+static size_t setting_get_string_representation_audio_latency(
+      rarch_setting_t *setting, char *s, size_t len)
+{
+   unsigned value, minimum, request;
+   if (!setting)
+      return 0;
+   value   = setting_uint_get(setting);
+   minimum = config_get_ptr()->uints.audio_latency_floor;
+   request = runloop_state_get_ptr()->audio_latency;
+   request = MAX(request, MAX(1u, minimum));
+   if (request > value)
+      return snprintf(s, len, "%u -> %u", value, request);
+   return snprintf(s, len, "%u", value);
+}
+
 static size_t setting_get_string_representation_uint(rarch_setting_t *setting,
       char *s, size_t len)
 {
