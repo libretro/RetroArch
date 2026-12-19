@@ -5868,43 +5868,42 @@ static bool input_overlay_add_inputs_inner(overlay_desc_t *desc,
    {
       case OVERLAY_TYPE_BUTTONS:
          {
-            int i;
-
-            /* Check custom binds in the mask */
-            for (i = 0; i < CUSTOM_BINDS_U32_COUNT; ++i)
+            unsigned i;
+            for (i = 0; i < CUSTOM_BINDS_U32_COUNT; i++)
             {
-               /* Get bank */
-               uint32_t bank_mask = BITS_GET_ELEM(desc->button_mask,i);
-               unsigned        id = i * 32;
+               uint32_t mask = BITS_GET_ELEM(desc->button_mask, i);
+               /* Command binds share the last word with custom binds. */
+               if (i == CUSTOM_BINDS_U32_COUNT - 1)
+                  mask &= UINT32_MAX >> (CUSTOM_BINDS_U32_COUNT * 32
+                        - RARCH_CUSTOM_BIND_LIST_END);
+               if (!mask)
+                  continue;
 
-               /* Worth pursuing? Have we got any bits left in here? */
-               while (bank_mask)
+               if (ol_state)
                {
-                  /* If this bit is set then we need to query the pad
-                   * The button must be pressed.*/
-                  if (bank_mask & 1)
+                  /* A chord lights only when every required bit is held. */
+                  if ((BITS_GET_ELEM(ol_state->buttons, i) & mask) != mask)
                   {
-                     if (id >= RARCH_CUSTOM_BIND_LIST_END)
-                        break;
-
-                     /* Light up the button if pressed */
-                     if (     ol_state
-                           ? !BIT256_GET(ol_state->buttons, id)
-                           : !input_state_internal(input_st,
-                              settings, port, RETRO_DEVICE_JOYPAD, 0, id))
+                     desc->touch_mask = 0;
+                     return false;
+                  }
+               }
+               else
+               {
+                  /* Query physical inputs in ascending bind order. */
+                  do
+                  {
+                     unsigned id = i * 32 + (unsigned)compat_ctz(mask);
+                     if (!input_state_internal(input_st, settings, port,
+                              RETRO_DEVICE_JOYPAD, 0, id))
                      {
-                        /* We need ALL of the inputs to be active,
-                         * abort. */
                         desc->touch_mask = 0;
                         return false;
                      }
-
-                     desc->touch_mask   |= (1 << OVERLAY_MAX_TOUCH);
-                  }
-
-                  bank_mask >>= 1;
-                  ++id;
+                     mask &= mask - 1;
+                  } while (mask);
                }
+               desc->touch_mask |= 1u << OVERLAY_MAX_TOUCH;
             }
 
             return (desc->touch_mask != 0);
