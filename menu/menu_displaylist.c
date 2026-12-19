@@ -3443,6 +3443,28 @@ error:
 }
 #endif
 
+#ifdef HAVE_AUDIOMIXER
+static const struct
+{
+   enum msg_hash_enums title;
+   unsigned type;
+   char suffix[sizeof("play_sequential")];
+} menu_mixer_actions[] = {
+   { MENU_ENUM_LABEL_VALUE_MIXER_ACTION_PLAY,
+     MENU_SETTINGS_AUDIO_MIXER_STREAM_ACTIONS_PLAY_BEGIN, "play" },
+   { MENU_ENUM_LABEL_VALUE_MIXER_ACTION_PLAY_LOOPED,
+     MENU_SETTINGS_AUDIO_MIXER_STREAM_ACTIONS_PLAY_LOOPED_BEGIN, "play_looped" },
+   { MENU_ENUM_LABEL_VALUE_MIXER_ACTION_PLAY_SEQUENTIAL,
+     MENU_SETTINGS_AUDIO_MIXER_STREAM_ACTIONS_PLAY_SEQUENTIAL_BEGIN, "play_sequential" },
+   { MENU_ENUM_LABEL_VALUE_MIXER_ACTION_STOP,
+     MENU_SETTINGS_AUDIO_MIXER_STREAM_ACTIONS_STOP_BEGIN, "stop" },
+   { MENU_ENUM_LABEL_VALUE_MIXER_ACTION_REMOVE,
+     MENU_SETTINGS_AUDIO_MIXER_STREAM_ACTIONS_REMOVE_BEGIN, "remove" },
+   { MENU_ENUM_LABEL_VALUE_MIXER_ACTION_VOLUME,
+     MENU_SETTINGS_AUDIO_MIXER_STREAM_ACTIONS_VOLUME_BEGIN, "volume" },
+};
+#endif
+
 /* Static text the menu's long generated lists lend to their rows: a
  * row written here is borrowed by its file_list entry instead of
  * strdup()ed, and nothing is freed when the list is cleared. One
@@ -3458,6 +3480,11 @@ static struct menu_displaylist_lend
    /* DISPLAYLIST_DROPDOWN_LIST(_SPECIAL): a setting's or a core
     * option's values and the one label every row shares */
    char setting_rows[64 * 1024];
+#ifdef HAVE_AUDIOMIXER
+   /* Only rewritten after clearing the mixer action list. */
+   char mixer_actions[ARRAY_SIZE(menu_mixer_actions)]
+         [STRLEN_CONST("mixer_stream_4294967295_action_") + sizeof(menu_mixer_actions[0].suffix)];
+#endif
    /* Shared across lists and never overwritten once formatted. */
    char index_labels[MAX_USERS][MAX_USERS <= 100 ? 3 : 11];
 } menu_displaylist_lend;
@@ -18209,59 +18236,24 @@ static bool menu_displaylist_ctl_internal(
 
 #ifdef HAVE_AUDIOMIXER
             {
-               char lbl[128];
-               unsigned id                 = info->type - MENU_SETTINGS_AUDIO_MIXER_STREAM_ACTIONS_BEGIN;
-               size_t _len                 = strlcpy_lit(lbl, "mixer_stream_", sizeof(lbl));
-               _len += snprintf(lbl + _len, sizeof(lbl) - _len, "%d", id);
+               unsigned id = info->type - MENU_SETTINGS_AUDIO_MIXER_STREAM_ACTIONS_BEGIN;
+               char prefix[sizeof("mixer_stream_4294967295_action_")];
+               size_t len = snprintf(prefix, sizeof(prefix), "mixer_stream_%u_action_", id);
+               size_t i;
 
-               strlcpy_lit(lbl + _len, "_action_play", sizeof(lbl) - _len);
-               if (menu_entries_append(info->list,
-                        msg_hash_to_str(MENU_ENUM_LABEL_VALUE_MIXER_ACTION_PLAY),
-                        lbl,
-                        MSG_UNKNOWN,
-                        (MENU_SETTINGS_AUDIO_MIXER_STREAM_ACTIONS_PLAY_BEGIN  +  id),
-                        0, 0, NULL))
-                  count++;
-               strlcpy_lit(lbl + _len, "_action_play_looped", sizeof(lbl) - _len);
-               if (menu_entries_append(info->list,
-                        msg_hash_to_str(MENU_ENUM_LABEL_VALUE_MIXER_ACTION_PLAY_LOOPED),
-                        lbl,
-                        MSG_UNKNOWN,
-                        (MENU_SETTINGS_AUDIO_MIXER_STREAM_ACTIONS_PLAY_LOOPED_BEGIN  +  id),
-                        0, 0, NULL))
-                  count++;
-               strlcpy_lit(lbl + _len, "_action_play_sequential",sizeof(lbl) - _len);
-               if (menu_entries_append(info->list,
-                        msg_hash_to_str(MENU_ENUM_LABEL_VALUE_MIXER_ACTION_PLAY_SEQUENTIAL),
-                        lbl,
-                        MSG_UNKNOWN,
-                        (MENU_SETTINGS_AUDIO_MIXER_STREAM_ACTIONS_PLAY_SEQUENTIAL_BEGIN  +  id),
-                        0, 0, NULL))
-                  count++;
-               strlcpy_lit(lbl + _len, "_action_stop", sizeof(lbl) - _len);
-               if (menu_entries_append(info->list,
-                        msg_hash_to_str(MENU_ENUM_LABEL_VALUE_MIXER_ACTION_STOP),
-                        lbl,
-                        MSG_UNKNOWN,
-                        (MENU_SETTINGS_AUDIO_MIXER_STREAM_ACTIONS_STOP_BEGIN  +  id),
-                        0, 0, NULL))
-                  count++;
-               strlcpy_lit(lbl + _len, "_action_remove", sizeof(lbl) - _len);
-               if (menu_entries_append(info->list,
-                        msg_hash_to_str(MENU_ENUM_LABEL_VALUE_MIXER_ACTION_REMOVE),
-                        lbl,
-                        MSG_UNKNOWN,
-                        (MENU_SETTINGS_AUDIO_MIXER_STREAM_ACTIONS_REMOVE_BEGIN  +  id),
-                        0, 0, NULL))
-                  count++;
-               strlcpy_lit(lbl + _len, "_action_volume", sizeof(lbl) - _len);
-               if (menu_entries_append(info->list,
-                        msg_hash_to_str(MENU_ENUM_LABEL_VALUE_MIXER_ACTION_VOLUME),
-                        lbl,
-                        MSG_UNKNOWN,
-                        (MENU_SETTINGS_AUDIO_MIXER_STREAM_ACTIONS_VOLUME_BEGIN  +  id),
-                        0, 0, NULL))
-                  count++;
+               if (len >= sizeof(prefix))
+                  len = sizeof(prefix) - 1;
+               menu_displaylist_register_strings();
+               for (i = 0; i < ARRAY_SIZE(menu_mixer_actions); i++)
+               {
+                  char *label = menu_displaylist_lend.mixer_actions[i];
+                  memcpy(label, prefix, len);
+                  memcpy(label + len, menu_mixer_actions[i].suffix, sizeof(menu_mixer_actions[i].suffix));
+                  if (menu_entries_append(info->list,
+                           msg_hash_to_str(menu_mixer_actions[i].title), label,
+                           MSG_UNKNOWN, menu_mixer_actions[i].type + id, 0, 0, NULL))
+                     count++;
+               }
             }
 #endif
 
