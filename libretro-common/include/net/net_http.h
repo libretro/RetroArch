@@ -127,6 +127,11 @@ typedef bool (*net_http_sink_t)(void *userdata, const void *data, size_t len);
 void net_http_connection_set_sink(struct http_connection_t *conn,
       net_http_sink_t cb, void *userdata);
 
+/* As set_sink, but stream only a 206 response. A server ignoring
+ * Range returns a normal buffered body through net_http_data(). */
+void net_http_connection_set_range_sink(struct http_connection_t *conn,
+      net_http_sink_t cb, void *userdata);
+
 /* The most runs a spans sink is handed in one call */
 #define NET_HTTP_SINK_SPANS_MAX 16
 

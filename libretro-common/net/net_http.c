@@ -266,6 +266,7 @@ enum net_http_sink_kind
 {
    NET_HTTP_SINK_NONE,
    NET_HTTP_SINK_BYTES,
+   NET_HTTP_SINK_RANGE,
    NET_HTTP_SINK_SPANS,
    NET_HTTP_SINK_SPANS_SIZED
 };
@@ -1052,6 +1053,14 @@ void net_http_connection_set_sink(struct http_connection_t *conn,
    conn->sink.cb.bytes = cb;
    conn->sink.kind = cb ? NET_HTTP_SINK_BYTES : NET_HTTP_SINK_NONE;
    conn->sink.data = userdata;
+}
+
+void net_http_connection_set_range_sink(struct http_connection_t *conn,
+      net_http_sink_t cb, void *userdata)
+{
+   net_http_connection_set_sink(conn, cb, userdata);
+   if (conn && cb)
+      conn->sink.kind = NET_HTTP_SINK_RANGE;
 }
 
 void net_http_connection_set_sink_spans(struct http_connection_t *conn,
@@ -2427,6 +2436,10 @@ static ssize_t net_http_receive_header(struct http_t *state, ssize_t len)
                 && !state->no_redirect
                 && state->redirects < NET_HTTP_MAX_REDIRECTS)
                response->discard = true;
+            /* Preserve the sink across redirects and interim headers. */
+            if (state->sink.kind == NET_HTTP_SINK_RANGE
+                  && !response->discard && status >= 200 && status != 206)
+               state->sink.kind = NET_HTTP_SINK_NONE;
             if (status >= 100 && status < 200 && status != 101)
             {
                /* Interim response (100 Continue, 102 Processing, 103

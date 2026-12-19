@@ -1053,7 +1053,8 @@ void *task_push_webdav_copy(const char *url,
          headers, cb, userdata);
 }
 
-void *task_push_http_conditional_file(const char *url, bool mute,
+static void *task_push_http_conditional_sink(const char *url, bool mute,
+      net_http_sink_t sink, void *sink_data,
       const char *headers, retro_task_callback_t cb, file_transfer_t *transfer_data)
 {
    struct http_connection_t *conn;
@@ -1087,8 +1088,17 @@ void *task_push_http_conditional_file(const char *url, bool mute,
       return NULL;
    if (headers)
       net_http_connection_set_headers(conn, headers);
+   if (sink)
+      net_http_connection_set_range_sink(conn, sink, sink_data);
    return task_push_http_transfer_generic_titled(conn,
          url, mute, false, tmp, NULL, false, headers != NULL, cb, transfer_data);
+}
+
+void *task_push_http_conditional_file(const char *url, bool mute,
+      const char *headers, retro_task_callback_t cb, file_transfer_t *transfer_data)
+{
+   return task_push_http_conditional_sink(url, mute, NULL, NULL,
+         headers, cb, transfer_data);
 }
 
 void* task_push_http_transfer_file(const char* url, bool mute,
@@ -1112,21 +1122,44 @@ typedef struct
    bool mute;
    retro_task_callback_t complete;
    file_archive_plan_t plan;
+   size_t received;
+   bool overflow;
 } zip_http_t;
+
+/* The plan is private until every range has passed validation. Only
+ * one request owns it at a time. Never hand an interior pointer to
+ * HTTP cleanup, which frees an ordinary buffered body. */
+static bool task_zip_range_sink(void *userdata, const void *bytes, size_t len)
+{
+   zip_http_t *z = (zip_http_t*)userdata;
+   const file_archive_range_t *r = z->plan.ranges + z->index;
+   if (z->overflow || len > r->end - r->start - z->received)
+   {
+      /* Reject the response at completion and retry the whole file. */
+      z->overflow = true;
+      return true;
+   }
+   if (len)
+      memcpy(z->plan.bytes + r->start + z->received, bytes, len);
+   z->received += len;
+   return true;
+}
 
 static bool task_zip_accept_range(zip_http_t *z, http_transfer_data_t *data)
 {
    uint64_t start, last, total;
    const char *p = net_http_header_value(data->headers, "Content-Range");
    const char *tag = net_http_header_value(data->headers, "ETag");
-   if (!data->data || !p || strncmp(p, "bytes ", 6)
+   size_t len = z->plan.bytes ? z->received : data->len;
+   if (z->overflow || (!z->plan.bytes && !data->data)
+         || !p || strncmp(p, "bytes ", 6)
          || !file_archive_valid_tag(tag) || strlen(tag) >= sizeof(z->etag))
       return false;
    p += 6;
    if (!task_http_parse_u64(&p, &start) || *p++ != '-'
          || !task_http_parse_u64(&p, &last) || *p++ != '/'
          || !task_http_parse_u64(&p, &total) || *p || start > last
-         || last >= total || total > SIZE_MAX || last - start + 1 != data->len)
+         || last >= total || total > SIZE_MAX || last - start + 1 != len)
       return false;
    if (!z->plan.bytes)
    {
@@ -1142,7 +1175,7 @@ static bool task_zip_accept_range(zip_http_t *z, http_transfer_data_t *data)
       if (strcmp(z->etag, tag) || z->plan.length != total
             || start != r->start || last + 1 != r->end)
          return false;
-      memcpy(z->plan.bytes + r->start, data->data, data->len);
+      z->received = 0;
       z->index++;
       return true;
    }
@@ -1168,7 +1201,9 @@ static void task_zip_response(retro_task_t *task, void *raw,
          snprintf(headers, sizeof(headers),
                "Range: bytes=%u-%u\r\nIf-Range: %s\r\n",
                (unsigned)r->start, (unsigned)(r->end - 1), z->etag);
-         if (task_push_http_conditional_file(z->url, z->mute, headers,
+         if (r->start < r->end && r->end <= z->plan.length
+               && task_push_http_conditional_sink(z->url, z->mute,
+                  task_zip_range_sink, z, headers,
                   task_zip_response, transfer))
             return;
          err = "Could not queue ZIP range.";

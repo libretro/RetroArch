@@ -565,7 +565,10 @@ static void xfer_run_url(struct xfer *x, const char *url)
    if (x->use_sink)
    {
       sink_len = 0;
-      net_http_connection_set_sink(conn, test_sink, NULL);
+      if (x->use_sink == 2)
+         net_http_connection_set_range_sink(conn, test_sink, NULL);
+      else
+         net_http_connection_set_sink(conn, test_sink, NULL);
    }
    h = net_http_new(conn);
    net_http_connection_free(conn);
@@ -904,6 +907,10 @@ static void run_section_a3(void)
       { "HTTP/1.1 307 Temporary Redirect\r\nLocation: /put2\r\nContent-Length: 0\r\n\r\n", 0, B_NONE, 0 },
       { "HTTP/1.1 201 Created\r\nContent-Length: 2\r\n\r\nok", 0, B_NONE, 0 },
    };
+   static const struct step s_partial[] = {
+      { "HTTP/1.1 302 Found\r\nLocation: /final\r\nContent-Length: 0\r\n\r\n", 0, B_NONE, 0 },
+      { "HTTP/1.1 206 Partial Content\r\nTransfer-Encoding: chunked\r\n\r\n1\r\no\r\n1\r\nk\r\n0\r\n\r\n", 0, B_NONE, 0 },
+   };
    static const struct step s_sink[] = {
       { "HTTP/1.1 302 Found\r\nLocation: /final\r\nContent-Length: 13\r\n\r\nredirect-body", 0, B_NONE, 0 },
       { OK_2, 0, B_NONE, 0 },
@@ -981,6 +988,20 @@ static void run_section_a3(void)
    xfer_run(&a, "/start");
    check(a.done && !a.err && sink_len == 2 && !memcmp(sink_buf, "ok", 2),
          "302 with a body and a sink: only the final body reaches the sink");
+   xfer_free(&a);
+
+   case_begin(s_partial, 2, 0);
+   a.use_sink = 2;
+   xfer_run(&a, "/start");
+   check(a.done && !a.err && !a.data && sink_len == 2
+         && !memcmp(sink_buf, "ok", 2), "range sink streams redirected 206");
+   xfer_free(&a);
+
+   case_begin(s_sink, 2, 0);
+   a.use_sink = 2;
+   xfer_run(&a, "/start");
+   check(a.done && !a.err && !sink_len && a.data && a.len == 2
+         && !memcmp(a.data, "ok", 2), "range sink retains buffered 200");
    xfer_free(&a);
 }
 
