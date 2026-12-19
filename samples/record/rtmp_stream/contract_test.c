@@ -443,6 +443,7 @@ int main(void)
    struct net_rtmp_client client;
    record_gpu_worker_d3d12_t worker;
    record_stream_d3d12_t *stream;
+   static record_gpu_output_config_t config;
    record_stream_wait_t wait;
    unsigned i;
    int result;
@@ -480,8 +481,14 @@ int main(void)
    assert(submitted == 2048 && returned == 2 && !submit_busy);
    assert(record_stream_d3d12_free(stream) && !aac_owner);
    assert(net_rtmp_session_free(client.session));
-   stream = make_stream(&client, &worker);
-   assert(stream && record_stream_d3d12_audio(stream, pcm, 1025) == RECORD_GPU_OUTPUT_PROGRESS);
+   make_config(&client, &worker, &config);
+   config.audio_fifo_frames = 1025;
+   stream = record_stream_d3d12_new(&worker, &config, &client);
+   assert(stream && record_stream_d3d12_audio(stream, pcm, 1026) == RECORD_GPU_OUTPUT_ERROR);
+   assert(record_stream_d3d12_audio(stream, pcm, 1024) == RECORD_GPU_OUTPUT_PROGRESS);
+   assert(record_stream_d3d12_audio(stream, pcm, 2) == RECORD_GPU_OUTPUT_BUSY);
+   assert(record_stream_d3d12_audio(stream, pcm, 1) == RECORD_GPU_OUTPUT_PROGRESS);
+   assert(record_stream_d3d12_audio(stream, pcm, 1) == RECORD_GPU_OUTPUT_BUSY);
    assert(record_stream_d3d12_audio_finish(stream));
    result = RECORD_GPU_OUTPUT_BUSY;
    for (i = 0; i < 10000 && result != RECORD_GPU_OUTPUT_END; i++)

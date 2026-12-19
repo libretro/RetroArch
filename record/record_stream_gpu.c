@@ -22,7 +22,7 @@ struct record_stream_gpu
    record_aac_audio_t *aac;
    rflv_mux_t *mux;
    int16_t *input;
-   size_t input_frames, staged, frame_bytes, fifo_bytes;
+   size_t input_frames, staged, frame_bytes, fifo_frames;
    retro_atomic_int_t audio_closed, failed;
    unsigned audio_rate, video_timescale;
    enum stream_producer producer;
@@ -88,9 +88,10 @@ record_stream_gpu_t *record_stream_gpu_new(void *worker,
          goto failed;
       mux.audio_timescale = 10000000;
       p->frame_bytes = channels * sizeof(int16_t);
-      p->fifo_bytes = config->audio_fifo_frames * p->frame_bytes;
-      if (!retro_spsc_init(&p->audio, p->fifo_bytes))
+      p->fifo_frames = config->audio_fifo_frames;
+      if (!retro_spsc_init(&p->audio, p->fifo_frames * p->frame_bytes))
          goto failed;
+      p->audio.capacity = p->fifo_frames * p->frame_bytes;
    }
    else
    {
@@ -119,18 +120,16 @@ failed:
 
 int record_stream_gpu_audio(record_stream_gpu_t *p, const int16_t *samples, size_t frames)
 {
-   size_t bytes, used;
+   size_t bytes;
    if (!p || !p->aac || !samples || !frames
-         || frames > p->fifo_bytes / p->frame_bytes
+         || frames > p->fifo_frames
          || retro_atomic_load_acquire_int(&p->audio_closed)
          || retro_atomic_load_acquire_int(&p->failed))
       return RECORD_GPU_OUTPUT_ERROR;
    bytes = frames * p->frame_bytes;
-   used = p->audio.capacity - retro_spsc_write_avail(&p->audio);
-   if (used > p->fifo_bytes || bytes > p->fifo_bytes - used)
-      return RECORD_GPU_OUTPUT_BUSY;
-   return retro_spsc_write(&p->audio, samples, bytes) == bytes
-      ? RECORD_GPU_OUTPUT_PROGRESS : RECORD_GPU_OUTPUT_ERROR;
+   /* Treat the whole batch as one indivisible unit for retry. */
+   return retro_spsc_write_frames(&p->audio, samples, 1, bytes)
+      ? RECORD_GPU_OUTPUT_PROGRESS : RECORD_GPU_OUTPUT_BUSY;
 }
 
 bool record_stream_gpu_audio_finish(record_stream_gpu_t *p)
@@ -172,7 +171,12 @@ static int stream_audio(record_stream_gpu_t *p)
    closed = retro_atomic_load_acquire_int(&p->audio_closed);
    if (!p->prepared)
    {
-      frames = retro_spsc_read_avail(&p->audio) / p->frame_bytes;
+      /* Only mono and stereo S16 are admitted. Keep the byte snapshot
+       * for draining excess PCM after the final coded picture. */
+      bytes = retro_spsc_read_avail(&p->audio);
+      frames = bytes / sizeof(int16_t);
+      if (p->frame_bytes == 2 * sizeof(int16_t))
+         frames >>= 1;
       if (p->audio_follow_video)
       {
          uint64_t consumed, available;
@@ -187,15 +191,11 @@ static int stream_audio(record_stream_gpu_t *p)
          closed = closed && p->video_end;
          /* Once both producers end, discard only PCM beyond the last coded
           * picture. A partially staged native input remains owned for submit. */
-         if (closed && !available)
+         if (closed && !available && bytes)
          {
-            size_t trailing = retro_spsc_read_avail(&p->audio);
-            if (trailing)
-            {
-               if (retro_spsc_skip(&p->audio, trailing) != trailing)
-                  return stream_fail(p, RECORD_GPU_OUTPUT_ERROR_AUDIO);
-               return RECORD_GPU_OUTPUT_PROGRESS;
-            }
+            if (retro_spsc_skip(&p->audio, bytes) != bytes)
+               return stream_fail(p, RECORD_GPU_OUTPUT_ERROR_AUDIO);
+            return RECORD_GPU_OUTPUT_PROGRESS;
          }
       }
       if (!p->input && !frames)
