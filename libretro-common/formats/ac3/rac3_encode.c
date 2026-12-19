@@ -800,7 +800,7 @@ static size_t pack_frame(rac3_encoder_t *e, rac3_bw_t *w, unsigned csnroffst,
    for (ch = 0; ch < e->nfchans; ch++)
    {
       put_exponents(w, e->scratch.alloc.exps[silent ? 0 : ch], ENC_FULL_BINS);
-      bw_put(w, 0, 2);                                     /* gainrng */
+      w->bit += 2;                     /* gainrng is already zero */
    }
    if (e->lfeon)
       put_exponents(w, e->scratch.alloc.exps[ENC_NCH_MAX], ENC_LFE_BINS);
