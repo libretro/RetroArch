@@ -13326,7 +13326,7 @@ static void pix16_frame(void *data, video_frame_info_t *video_info)
       return;
    font = retro_atomic_load_acquire_int(&pix->media_resources_tried)
       ? pix->media_font : NULL;
-   if (menu_tiles_frame(video_info, font, 0, 0, NULL))
+   if (menu_tiles_begin_frame() && menu_tiles_draw_frame(video_info, font, 0, 0, NULL))
       return;
    fullscreen = pix16_menu_fullscreen(pix->wide_cfg);
    if (pix16_media_frame(pix, video_info, fullscreen, font))

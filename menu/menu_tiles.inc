@@ -503,7 +503,7 @@ static int menu_tiles_hit(int x, int y)
    /* Give the narrow scrollbar a wider target inside the right edge. */
    if (tiles.total > tiles.count && x >= w - MAX(6, h/4))
       return MENU_TILES_SCROLLBAR;
-   /* Match the integer cell width used by menu_tiles_frame. Ignore
+   /* Match the integer cell width used by menu_tiles_draw_frame. Ignore
     * leftover pixels instead of wrapping them onto the next row. */
    column = x / (w / tiles.columns);
    if (column >= tiles.columns)
@@ -3266,11 +3266,26 @@ static void menu_tiles_highlight(video_frame_info_t *info, int x, int y,
       menu_tile_rect(info,x+3,y+3+radius,3,rh-6-2*radius,theme->accent);
 }
 
-bool menu_tiles_frame(video_frame_info_t *info, const font_data_t *font,
+static retro_time_t tiles_reveal_at;
+
+bool menu_tiles_begin_frame(void)
+{
+   tiles_list_search_x = -1;
+   if (!retro_atomic_load_acquire_int(&tiles_active))
+   {
+      tiles_reveal_at = 0;
+      tiles_view.available = false;
+      tiles_sort_progress = -1.0f;
+      tiles_view.grid = false;
+      return false;
+   }
+   return true;
+}
+
+bool menu_tiles_draw_frame(video_frame_info_t *info, const font_data_t *font,
       uintptr_t cursor, float cursor_size, const menu_tiles_theme_t *theme)
 {
    static menu_tile_lines_t lines[MENU_TILES_MAX];
-   static retro_time_t reveal_at;
    static size_t reveal_index;
    static int last_hover = -1;
    static bool use_hover;
@@ -3287,15 +3302,6 @@ bool menu_tiles_frame(video_frame_info_t *info, const font_data_t *font,
    static char status[256];
    static size_t last_selected, last_total;
    static int last_unit;
-   tiles_list_search_x = -1;
-   if (!retro_atomic_load_acquire_int(&tiles_active))
-   {
-      reveal_at = 0;
-      tiles_view.available = false;
-      tiles_sort_progress = -1.0f;
-      tiles_view.grid = false;
-      return false;
-   }
    if (retro_atomic_cas_int(&tiles_lock, 0, 1))
    {
       if (tiles_pending.grid)
@@ -3341,7 +3347,7 @@ bool menu_tiles_frame(video_frame_info_t *info, const font_data_t *font,
    if (!tiles_view.grid || tiles_view.dims != info->dims || !font || font->size <= 0
          || !disp_get_ptr()->dispctx)
    {
-      reveal_at = 0;
+      tiles_reveal_at = 0;
       return false;
    }
    u = tiles_view.header;
@@ -3362,7 +3368,7 @@ bool menu_tiles_frame(video_frame_info_t *info, const font_data_t *font,
             ? tiles_view.start + tiles_view.hover : tiles_view.selected))
    {
       reveal_index = use_hover ? tiles_view.start + tiles_view.hover : tiles_view.selected;
-      reveal_at = 0;
+      tiles_reveal_at = 0;
    }
    menu_tiles_viewport(info, true);
    menu_tile_rect(info,0,0,w,h,theme->background);
@@ -3642,7 +3648,7 @@ bool menu_tiles_frame(video_frame_info_t *info, const font_data_t *font,
                   hovered_file = (int)i;
                name = hovered_file != (int)i && tiles_view.start+i == reveal_index && line->keep
                      ? menu_tile_reveal(font,name,line->keep,tw,scale,
-                           info->frame_time,&reveal_at) : text;
+                           info->frame_time,&tiles_reveal_at) : text;
             }
          }
          if (tw > 0)

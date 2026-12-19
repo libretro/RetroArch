@@ -10768,23 +10768,26 @@ static void materialui_frame(void *data, video_frame_info_t *video_info)
       materialui_prepare_colors(mui, (enum materialui_color_theme)materialui_color_theme);
       mui->color_theme = (enum materialui_color_theme)materialui_color_theme;
    }
-   mui->tile_theme.search_icon = GFX_SURFACE_HANDLE(mui->textures.list[MUI_TEXTURE_SEARCH]);
-   mui->tile_theme.clear_icon = GFX_SURFACE_HANDLE(mui->textures.list[MUI_TEXTURE_CLOSE]);
-   mui->tile_theme.icon_backplate = GFX_SURFACE_HANDLE(mui->textures.selection_medium);
-   mui->tile_theme.play_icon = GFX_SURFACE_HANDLE(mui->textures.list[MUI_TEXTURE_RESUME]);
-   mui->tile_theme.back_icon = GFX_SURFACE_HANDLE(mui->textures.list[MUI_TEXTURE_BACK]);
-   mui->tile_theme.sort_icon[0] = GFX_SURFACE_HANDLE(mui->textures.browser_icons[MUI_BROWSER_ASCENDING]);
-   mui->tile_theme.sort_icon[1] = GFX_SURFACE_HANDLE(mui->textures.browser_icons[MUI_BROWSER_DESCENDING]);
-   mui->tile_theme.view_icon[0] = GFX_SURFACE_HANDLE(mui->textures.browser_icons[MUI_BROWSER_GRID]);
-   mui->tile_theme.view_icon[1] = GFX_SURFACE_HANDLE(mui->textures.browser_icons[MUI_BROWSER_LIST]);
-   mui->tile_theme.chevron_icon = GFX_SURFACE_HANDLE(mui->textures.browser_icons[MUI_BROWSER_CHEVRON]);
-   mui->tile_theme.check_icon = GFX_SURFACE_HANDLE(mui->textures.list[MUI_TEXTURE_CHECKMARK]);
-   mui->tile_theme.draw_switch = config_get_ptr()->bools.menu_materialui_switch_icons &&
-         GFX_SURFACE_HANDLE(mui->textures.selection) ? materialui_sort_switch : NULL;
-   if (menu_tiles_frame(video_info, mui->font_data.hint.font,
-            GFX_SURFACE_HANDLE(mui->textures.list[MUI_TEXTURE_POINTER]), mui->cursor_size,
-            &mui->tile_theme))
-      return;
+   if (menu_tiles_begin_frame())
+   {
+      mui->tile_theme.search_icon = GFX_SURFACE_HANDLE(mui->textures.list[MUI_TEXTURE_SEARCH]);
+      mui->tile_theme.clear_icon = GFX_SURFACE_HANDLE(mui->textures.list[MUI_TEXTURE_CLOSE]);
+      mui->tile_theme.icon_backplate = GFX_SURFACE_HANDLE(mui->textures.selection_medium);
+      mui->tile_theme.play_icon = GFX_SURFACE_HANDLE(mui->textures.list[MUI_TEXTURE_RESUME]);
+      mui->tile_theme.back_icon = GFX_SURFACE_HANDLE(mui->textures.list[MUI_TEXTURE_BACK]);
+      mui->tile_theme.sort_icon[0] = GFX_SURFACE_HANDLE(mui->textures.browser_icons[MUI_BROWSER_ASCENDING]);
+      mui->tile_theme.sort_icon[1] = GFX_SURFACE_HANDLE(mui->textures.browser_icons[MUI_BROWSER_DESCENDING]);
+      mui->tile_theme.view_icon[0] = GFX_SURFACE_HANDLE(mui->textures.browser_icons[MUI_BROWSER_GRID]);
+      mui->tile_theme.view_icon[1] = GFX_SURFACE_HANDLE(mui->textures.browser_icons[MUI_BROWSER_LIST]);
+      mui->tile_theme.chevron_icon = GFX_SURFACE_HANDLE(mui->textures.browser_icons[MUI_BROWSER_CHEVRON]);
+      mui->tile_theme.check_icon = GFX_SURFACE_HANDLE(mui->textures.list[MUI_TEXTURE_CHECKMARK]);
+      mui->tile_theme.draw_switch = config_get_ptr()->bools.menu_materialui_switch_icons &&
+            GFX_SURFACE_HANDLE(mui->textures.selection) ? materialui_sort_switch : NULL;
+      if (menu_tiles_draw_frame(video_info, mui->font_data.hint.font,
+               GFX_SURFACE_HANDLE(mui->textures.list[MUI_TEXTURE_POINTER]), mui->cursor_size,
+               &mui->tile_theme))
+         return;
+   }
    mui->changed_setting_color = video_info->menu.changed_setting_color;
    /* Keep automatic highlights within the Virtual Boy palette.
     * An explicitly chosen RGB tint still takes precedence. */

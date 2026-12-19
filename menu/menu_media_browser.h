@@ -33,7 +33,10 @@ bool menu_tiles_draw_path(const font_data_t *font, video_frame_info_t *info,
 struct menu_media_controls;
 bool menu_tiles_update(struct menu_media_controls *media, unsigned dims, bool blocked,
       gfx_thumbnail_t *primary, gfx_thumbnail_t *secondary);
-bool menu_tiles_frame(video_frame_info_t *info, const font_data_t *font,
+/* Call once per frame, even when inactive, to reset transient state.
+ * Only prepare driver textures and draw when this returns true. */
+bool menu_tiles_begin_frame(void);
+bool menu_tiles_draw_frame(video_frame_info_t *info, const font_data_t *font,
       uintptr_t cursor, float cursor_size, const menu_tiles_theme_t *theme);
 void menu_tiles_button(video_frame_info_t *info);
 void menu_tiles_draw_transition(video_frame_info_t *info, unsigned background);
