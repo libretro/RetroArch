@@ -196,12 +196,13 @@ static void exercise(unsigned video_delay, unsigned audio_delay,
    fault = failure;
    if (channels)
    {
-      q = record_audio_queue_new(channels, 8, 256);
+      q = record_audio_queue_new(channels, 8, late_close ? 16 + 16 * channels : 256);
       assert(q);
       for (i = 0; i < 8 * channels; i++)
          pcm[i] = (int16_t)i;
       assert(record_audio_queue_push(q, pcm, 8, 100) == RECORD_AUDIO_OK);
-      assert(record_audio_queue_finish(q));
+      if (!late_close)
+         assert(record_audio_queue_finish(q));
    }
    w = record_mediacodec_worker_new(&video, channels ? &audio : NULL,
          q, &mux, channels, 48000);
@@ -219,6 +220,14 @@ static void exercise(unsigned video_delay, unsigned audio_delay,
       if (late_close && i == 16)
          assert(record_mediacodec_worker_finish(w, 33333, 960));
       result = record_mediacodec_worker_step(w);
+      if (late_close && channels && audio.inputs && audio.frames < 8)
+      {
+         /* A busy codec or partial submit must keep the original PCM
+          * pinned. Only the header fits until the full packet is acked. */
+         assert(record_audio_queue_push(q, pcm, 1, 108) == RECORD_AUDIO_BUSY);
+      }
+      if (late_close && channels && audio.frames == 8)
+         assert(record_audio_queue_finish(q));
       if (result == RECORD_MC_WORKER_END || result == RECORD_MC_WORKER_ERROR)
          break;
       assert(!record_mediacodec_worker_free(w));

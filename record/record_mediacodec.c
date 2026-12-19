@@ -1017,7 +1017,9 @@ static int record_mcw_input(record_mediacodec_worker_t *w)
    }
    if (!w->pcm_end)
    {
-      result = record_audio_queue_peek(w->pcm, &samples, &frames, &timestamp);
+      /* The codec may accept only part of this packet. Repeated peeks
+       * keep the same PCM pinned until the final frame is accepted. */
+      result = record_audio_queue_peek_lend(w->pcm, &samples, &frames, &timestamp);
       if (result == RECORD_AUDIO_BUSY)
          return 0;
       if (result == RECORD_AUDIO_END)

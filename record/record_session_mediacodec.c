@@ -239,7 +239,7 @@ int record_session_mediacodec_step(record_session_mediacodec_t *s)
       return RECORD_MC_WORKER_BUSY;
    if (s->pcm)
    {
-      result = record_audio_queue_peek(s->pcm, &samples, &frames, &timestamp);
+      result = record_audio_queue_peek_lend(s->pcm, &samples, &frames, &timestamp);
       if (result == RECORD_AUDIO_OK)
       {
          if (!record_audio_queue_ack(s->pcm))
