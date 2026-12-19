@@ -598,6 +598,7 @@ typedef struct
    GLuint tex;
    unsigned tex_dims;            /* VIDEO_SCALE_PACK, the atlas texture */
    bool respecify;               /* The atlas grew: remake the texture */
+   bool coverage_only;           /* A8 atlas sampled as white + coverage */
 
    const font_renderer_driver_t *font_driver;
    void *font_data;
@@ -1474,14 +1475,14 @@ static bool gl2_raster_font_scratch(gl2_raster_t *font, size_t size)
    return true;
 }
 
-/* Converts atlas texels to LUMINANCE_ALPHA, opaque white with the
- * coverage as alpha inside the atlas and clear past it, and uploads
- * them: the whole texture, its storage made anew, when @respecify is
- * set, otherwise the atlas region @xy0..@xy1 in place. The region is
- * widened to whole groups of four texels, so each row is a multiple of
- * eight bytes and reads the same under any GL_UNPACK_ALIGNMENT, and is
- * packed tightly, which OpenGL ES 2 needs for want of
- * GL_UNPACK_ROW_LENGTH. */
+#if !defined(HAVE_OPENGLES) && !defined(HAVE_PSGL) && defined(GL_R8) && defined(GL_TEXTURE_SWIZZLE_A)
+#define GL2_FONT_COVERAGE_TEXTURE
+#endif
+
+/* Desktop GL 3.3+ samples the A8 atlas as white with coverage in alpha.
+ * The compatibility path converts to LUMINANCE_ALPHA and widens dirty
+ * regions to four texels so tightly packed rows satisfy every unpack
+ * alignment. A full upload also clears the power-of-two padding. */
 static bool gl2_raster_font_upload_atlas(gl2_raster_t *font,
       unsigned xy0, unsigned xy1, bool respecify)
 {
@@ -1509,8 +1510,11 @@ static bool gl2_raster_font_upload_atlas(gl2_raster_t *font,
       y1 = VIDEO_SCALE_H(xy1);
       if (x1 <= x0 || y1 <= y0 || x1 > aw || y1 > ah)
          return true;
-      x0 &= ~3u;
-      x1  = (x1 + 3) & ~3u;
+      if (!font->coverage_only)
+      {
+         x0 &= ~3u;
+         x1  = (x1 + 3) & ~3u;
+      }
       /* Within the texture: an atlas it has not yet followed is larger
        * than it */
       if (x1 > tex_w)
@@ -1520,6 +1524,41 @@ static bool gl2_raster_font_upload_atlas(gl2_raster_t *font,
       if (x1 <= x0 || y1 <= y0)
          return true;
    }
+
+#ifdef GL2_FONT_COVERAGE_TEXTURE
+   if (font->coverage_only)
+   {
+      /* Keep the same power-of-two coordinates and clear padding as
+       * the two-channel path. Later uploads read the atlas directly. */
+      if (respecify)
+      {
+         if (aw > tex_w || ah > tex_h
+               || !gl2_raster_font_scratch(font, (size_t)tex_w * tex_h))
+            return false;
+         for (y = 0; y < ah; y++)
+         {
+            dst = font->scratch + (size_t)y * tex_w;
+            memcpy(dst, font->atlas->buffer + (size_t)y * aw, aw);
+            memset(dst + aw, 0, tex_w - aw);
+         }
+         memset(font->scratch + (size_t)ah * tex_w, 0, (size_t)(tex_h - ah) * tex_w);
+         glPixelStorei(GL_UNPACK_ROW_LENGTH, 0);
+         glTexImage2D(GL_TEXTURE_2D, 0, GL_R8, tex_w, tex_h, 0,
+               GL_RED, GL_UNSIGNED_BYTE, font->scratch);
+      }
+      else
+      {
+         /* The atlas is a multiple of 16 cells wide, so its byte
+          * pitch satisfies every unpack alignment. */
+         glPixelStorei(GL_UNPACK_ROW_LENGTH, aw);
+         glTexSubImage2D(GL_TEXTURE_2D, 0, x0, y0, x1 - x0, y1 - y0,
+               GL_RED, GL_UNSIGNED_BYTE,
+               font->atlas->buffer + (size_t)y0 * aw + x0);
+         glPixelStorei(GL_UNPACK_ROW_LENGTH, 0);
+      }
+      return true;
+   }
+#endif
 
    if (!gl2_raster_font_scratch(font, (size_t)(x1 - x0) * (y1 - y0) * 2))
       return false;
@@ -1589,6 +1628,17 @@ static void *gl2_raster_font_init(void *data,
    GL2_BIND_TEXTURE(font->tex, GL_CLAMP_TO_EDGE, GL_LINEAR, GL_LINEAR);
 
    font->atlas      = font->font_driver->get_atlas(font->font_data);
+#ifdef GL2_FONT_COVERAGE_TEXTURE
+   if (font->gl && (font->gl->version_major > 3
+            || (font->gl->version_major == 3 && font->gl->version_minor >= 3)))
+   {
+      glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_SWIZZLE_R, GL_ONE);
+      glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_SWIZZLE_G, GL_ONE);
+      glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_SWIZZLE_B, GL_ONE);
+      glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_SWIZZLE_A, GL_RED);
+      font->coverage_only = true;
+   }
+#endif
    font->tex_dims   = VIDEO_SCALE_PACK(next_pow2(font->atlas->width),
          next_pow2(font->atlas->height));
    /* The atlas may grow, up to the largest texture there is */
@@ -1600,9 +1650,8 @@ static void *gl2_raster_font_init(void *data,
                (unsigned)max_tex, (unsigned)max_tex);
    }
 
-   gl2_raster_font_upload_atlas(font, 0, 0, true);
-
-   font->atlas->dirty = false;
+   font->respecify = !gl2_raster_font_upload_atlas(font, 0, 0, true);
+   font->atlas->dirty = font->respecify;
 
    if (font->gl)
       glBindTexture(GL_TEXTURE_2D, font->gl->texture[font->gl->tex_index]);
@@ -1626,7 +1675,8 @@ static void gl2_raster_font_draw_vertices(gl2_t *gl,
 {
    if (font->respecify)
    {
-      gl2_raster_font_upload_atlas(font, 0, 0, true);
+      if (!gl2_raster_font_upload_atlas(font, 0, 0, true))
+         return;
       font->respecify      = false;
       font->atlas->dirty   = false;
    }
@@ -1792,7 +1842,7 @@ static void gl2_raster_font_follow_atlas(gl2_raster_t *font)
          next_pow2(font->atlas->height));
    if (     tex_dims != font->tex_dims
          && gl2_raster_font_scratch(font, (size_t)VIDEO_SCALE_W(tex_dims)
-            * VIDEO_SCALE_H(tex_dims) * 2))
+            * VIDEO_SCALE_H(tex_dims) * (font->coverage_only ? 1 : 2)))
    {
       font->tex_dims  = tex_dims;
       font->respecify = true;
