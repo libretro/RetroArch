@@ -1393,7 +1393,7 @@ static void winraw_joypad_init_values(winraw_joypad_joypad_data_t *pad,
 {
    winraw_joypad_value_t *values = pad->inline_values;
    HIDP_VALUE_CAPS *caps = local_caps;
-   unsigned i, start = 0, sliders = 0, hats = 0;
+   unsigned i, start = 0, resolved = 0, sliders = 0, hats = 0;
 
    /* Own the optional button buffer. Small queries leave it available
     * for the final table, large queries use it for the descriptors. */
@@ -1417,14 +1417,17 @@ static void winraw_joypad_init_values(winraw_joypad_joypad_data_t *pad,
    if (count > WINRAW_INLINE_VALUES)
    {
       unsigned usable = 0;
-      unsigned end = 0;
       for (i = 0; i < count; i++)
       {
-         if (winraw_joypad_value_slot(&caps[i], &sliders, &hats) < 0)
+         /* HidP is done with this private array. Only logical limits
+          * are used below, so keep the slot (or -1) in PhysicalMin. */
+         int slot = winraw_joypad_value_slot(&caps[i], &sliders, &hats);
+         caps[i].PhysicalMin = slot;
+         if (slot < 0)
             continue;
          if (!usable)
             start = i;
-         end = i + 1;
+         resolved = i + 1;
          usable++;
          if (caps != local_caps && usable > WINRAW_INLINE_VALUES)
             break;
@@ -1432,7 +1435,7 @@ static void winraw_joypad_init_values(winraw_joypad_joypad_data_t *pad,
       /* Skip unmapped ends on the second pass. An early exit leaves
        * the remaining descriptors unchecked, so keep the full tail. */
       if (i == count)
-         count = (USHORT)end;
+         count = (USHORT)resolved;
       if (usable > WINRAW_INLINE_VALUES)
       {
          values = (winraw_joypad_value_t*)buffer;
@@ -1448,8 +1451,6 @@ static void winraw_joypad_init_values(winraw_joypad_joypad_data_t *pad,
          if (!values)
             return;
       }
-      sliders = 0;
-      hats    = 0;
    }
 
    for (i = start; i < count; i++)
@@ -1457,7 +1458,8 @@ static void winraw_joypad_init_values(winraw_joypad_joypad_data_t *pad,
       const HIDP_VALUE_CAPS *cap = &caps[i];
       winraw_joypad_value_t first;
       winraw_joypad_value_t *entry;
-      int slot = winraw_joypad_value_slot(cap, &sliders, &hats);
+      int slot = i < resolved ? cap->PhysicalMin
+            : winraw_joypad_value_slot(cap, &sliders, &hats);
       if (slot < 0)
          continue;
       /* When compacting in place, only descriptor zero can overlap

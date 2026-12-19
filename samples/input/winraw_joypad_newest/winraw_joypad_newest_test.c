@@ -79,6 +79,7 @@ static size_t value_bytes;
 static unsigned wrong_pages;
 static int fail_button_alloc;
 static int fail_value_query;
+static int split_slots;
 
 static NTSTATUS NTAPI fake_HidP_GetCaps(PHIDP_PREPARSED_DATA pp,
       PHIDP_CAPS caps)
@@ -134,6 +135,13 @@ static NTSTATUS NTAPI fake_HidP_GetValueCaps(HIDP_REPORT_TYPE type,
          caps[i].LogicalMin = -128;
          caps[i].LogicalMax = 127;
       }
+   }
+   if (split_slots && *len >= 9)
+   {
+      caps[0].NotRange.Usage = 0x36;
+      caps[6].NotRange.Usage = 0x37;
+      caps[7] = caps[3];
+      caps[8] = caps[0];
    }
    return HIDP_STATUS_SUCCESS;
 }
@@ -894,6 +902,23 @@ int main(void)
             report_copies, (unsigned)trim_bytes);
       failures++;
    }
+   winraw_joypad_remove_device(HELD);
+
+   /* Sizing stops at the sixth mapping. The dial and second hat
+    * must continue the slot counts, and the third slider is ignored. */
+   split_slots = 1;
+   if (!winraw_joypad_add_device(HELD)
+         || winraw_joypad_pads[0].num_values != 8
+         || winraw_joypad_pads[0].num_hats != 2
+         || !winraw_joypad_pads[0].heap_values
+         || winraw_joypad_pads[0].heap_values[0].slot != 6
+         || winraw_joypad_pads[0].heap_values[6].slot != 7
+         || winraw_joypad_pads[0].heap_values[7].slot != 1)
+   {
+      printf("FAIL: slider or hat numbering across sizing pass\n");
+      failures++;
+   }
+   split_slots = 0;
    winraw_joypad_remove_device(HELD);
 
    /* Skip the first descriptor. Every destination now lies entirely
