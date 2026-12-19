@@ -5338,6 +5338,32 @@ static void menu_diagram_draw(const menu_entry_t *entry,
       return;
    }
 #endif
+   if (id == MENU_ENUM_LABEL_VIDEO_MESSAGE_POS_X
+         || id == MENU_ENUM_LABEL_VIDEO_MESSAGE_POS_Y)
+   {
+      bool vertical = id == MENU_ENUM_LABEL_VIDEO_MESSAGE_POS_Y;
+      float px = vertical ? settings->floats.video_msg_pos_x : scalar;
+      float py = vertical ? scalar : settings->floats.video_msg_pos_y;
+      int dx, dy;
+      if (!(px >= 0 && px <= 1 && py >= 0 && py <= 1))
+         return;
+      /* The OSD origin is bottom left. Keep the entire marker inside
+       * the screen even at the extremes of either axis. */
+      dx = (int)(20 * u * px + 0.5f);
+      dy = (int)(10 * u * (1.0f - py) + 0.5f);
+      rect(ctx, dims, x - 13 * u, y - 7 * u, 26 * u, u, idle);
+      rect(ctx, dims, x - 13 * u, y + 6 * u, 26 * u, u, idle);
+      rect(ctx, dims, x - 13 * u, y - 6 * u, u, 12 * u, idle);
+      rect(ctx, dims, x + 12 * u, y - 6 * u, u, 12 * u, idle);
+      rect(ctx, dims, x - 12 * u + dx, y - 6 * u + dy, 4 * u, 2 * u, color);
+      if (entry && vertical)
+         menu_input_meter_track(entry, y - 6 * u - view_y, x - view_x,
+               12 * u, 13 * u, dy, 2 * u);
+      else if (entry)
+         menu_input_meter_track(entry, x - 12 * u - view_x, y - view_y,
+               24 * u, 7 * u, dx, 4 * u);
+      return;
+   }
    if (id == MENU_ENUM_LABEL_VIDEO_FONT_SIZE)
    {
       /* Draw type samples without loading fonts at each candidate size.
@@ -13266,20 +13292,22 @@ static bool menu_track_input(struct menu_state *menu_st, bool picker)
             ? picker_tracks.drag_id : picker_tracks.slider_id);
       if (!setting && !picker_tracks.sliding)
          return false;
-#ifdef HAVE_OVERLAY
       /* Project both the initial hit and the captured drag onto the
        * drawn axis. Keep the perpendicular coordinate for hit testing. */
-      vertical = setting && (setting->enum_idx == MENU_ENUM_LABEL_OVERLAY_Y_OFFSET_LANDSCAPE
+      vertical = setting && (setting->enum_idx == MENU_ENUM_LABEL_VIDEO_MESSAGE_POS_Y
+#ifdef HAVE_OVERLAY
+            || setting->enum_idx == MENU_ENUM_LABEL_OVERLAY_Y_OFFSET_LANDSCAPE
             || setting->enum_idx == MENU_ENUM_LABEL_OVERLAY_ASPECT_ADJUST_PORTRAIT
             || setting->enum_idx == MENU_ENUM_LABEL_OVERLAY_Y_OFFSET_PORTRAIT
             || setting->enum_idx == MENU_ENUM_LABEL_OVERLAY_Y_SEPARATION_LANDSCAPE
-            || setting->enum_idx == MENU_ENUM_LABEL_OVERLAY_Y_SEPARATION_PORTRAIT);
+            || setting->enum_idx == MENU_ENUM_LABEL_OVERLAY_Y_SEPARATION_PORTRAIT
+#endif
+            );
       if (vertical)
       {
          x = VIDEO_POS_Y(hw->pos);
          y = VIDEO_POS_X(hw->pos);
       }
-#endif
    }
    if (!picker_tracks.row && !picker_tracks.sliding)
    {
