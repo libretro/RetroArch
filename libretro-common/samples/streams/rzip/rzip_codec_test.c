@@ -550,6 +550,18 @@ static void check_writes(const char *path, const uint8_t *data)
    v.write = write_piece;
    filestream_vfs_init(&info);
    write_fault = 0;
+   {
+      rzipstream_t *st = rzipstream_open(path, RETRO_VFS_FILE_ACCESS_WRITE);
+      CHECK(st, "open incremental writer");
+      if (st)
+      {
+         CHECK(rzipstream_write(st, data, 8192) == 8192
+               && rzipstream_putc(st, data[8192]) == data[8192]
+               && rzipstream_tell(st) == 8193, "grow cached input by one byte");
+         CHECK(!rzipstream_close(st) && read_back(path, data, 8193, &ms),
+               "growth preserves the cached prefix");
+      }
+   }
    for (cached = 0; cached < 2; cached++)
    {
       write_calls = 0;
