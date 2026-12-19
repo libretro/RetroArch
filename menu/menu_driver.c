@@ -9231,6 +9231,65 @@ static bool menu_event_opens;
 #define MENU_REPEAT_PER_SECOND  20
 #define MENU_REPEAT_INTERVAL_US (1000000 / MENU_REPEAT_PER_SECOND)
 
+static INLINE unsigned menu_button_id(enum menu_action action,
+      const settings_t *settings)
+{
+   switch (action)
+   {
+      case MENU_ACTION_OK:
+      case MENU_ACTION_CANCEL:
+         return ((action == MENU_ACTION_OK) !=
+               settings->bools.input_menu_swap_ok_cancel_buttons)
+               ? RETRO_DEVICE_ID_JOYPAD_A : RETRO_DEVICE_ID_JOYPAD_B;
+      case MENU_ACTION_SEARCH:
+         return RETRO_DEVICE_ID_JOYPAD_X;
+      case MENU_ACTION_SCAN:
+         return RETRO_DEVICE_ID_JOYPAD_Y;
+      case MENU_ACTION_SCROLL_UP:
+         return RETRO_DEVICE_ID_JOYPAD_L;
+      case MENU_ACTION_SCROLL_DOWN:
+         return RETRO_DEVICE_ID_JOYPAD_R;
+      case MENU_ACTION_INFO:
+         return RETRO_DEVICE_ID_JOYPAD_SELECT;
+      case MENU_ACTION_START:
+         return RETRO_DEVICE_ID_JOYPAD_START;
+      default:
+         return RARCH_FIRST_CUSTOM_BIND;
+   }
+}
+
+/* The name changes with Plays As, while the bind generation advances
+ * every menu frame. Don't scan names on a bind edit. */
+static void menu_button_update(struct menu_state *menu)
+{
+   unsigned pad = menu->legend_pad;
+   unsigned generation = input_config_plays_as_generation();
+   const char *name;
+   uint16_t vid;
+
+   if (menu->legend_profile == pad + 1
+         && menu->legend_generation == generation)
+      return;
+   menu->legend_profile    = pad + 1;
+   menu->legend_generation = generation;
+   menu->legend_family     = MENU_BUTTONS_AUTO;
+   if (pad >= MAX_USERS)
+      return;
+   vid  = input_config_get_device_vid(pad);
+   name = input_config_get_device_name(pad);
+   if (!name)
+      return;
+   if (vid == 0x054c || compat_strcasestr(name, "PlayStation")
+         || compat_strcasestr(name, "DualShock") || compat_strcasestr(name, "DualSense"))
+      menu->legend_family = MENU_BUTTONS_PLAYSTATION;
+   else if (vid == 0x057e || compat_strcasestr(name, "Nintendo")
+         || compat_strcasestr(name, "Switch Pro") || compat_strcasestr(name, "Joy-Con"))
+      menu->legend_family = MENU_BUTTONS_NINTENDO;
+   else if (vid == 0x045e || compat_strcasestr(name, "Xbox")
+         || compat_strcasestr(name, "XInput"))
+      menu->legend_family = MENU_BUTTONS_XBOX;
+}
+
 unsigned menu_event(
       settings_t *settings,
       input_bits_t *p_input,
@@ -9290,7 +9349,6 @@ unsigned menu_event(
              && !menu_input_headset_drives
 #endif
             );
-   bool swap_ok_cancel_btns                        = settings->bools.input_menu_swap_ok_cancel_buttons;
    bool swap_scroll_btns                           = settings->bools.input_menu_swap_scroll_buttons;
    bool menu_scroll_fast                           = settings->bools.menu_scroll_fast;
    bool pointer_enabled                            = settings->bools.menu_pointer_enable;
@@ -9310,10 +9368,8 @@ unsigned menu_event(
    bool input_overlay_enable                       = false;
    bool overlay_active                             = false;
 #endif
-   unsigned menu_ok_btn                            = swap_ok_cancel_btns ?
-         RETRO_DEVICE_ID_JOYPAD_B : RETRO_DEVICE_ID_JOYPAD_A;
-   unsigned menu_cancel_btn                        = swap_ok_cancel_btns ?
-         RETRO_DEVICE_ID_JOYPAD_A : RETRO_DEVICE_ID_JOYPAD_B;
+   unsigned menu_ok_btn     = menu_button_id(MENU_ACTION_OK, settings);
+   unsigned menu_cancel_btn = menu_button_id(MENU_ACTION_CANCEL, settings);
    unsigned ok_current                             =
             BIT256_GET_PTR(p_input, menu_ok_btn)
          || (   !active_pointer_disabled
@@ -9377,6 +9433,7 @@ unsigned menu_event(
     * drag state before it can suppress keyboard or controller OK. */
    if (active_pointer_disabled)
    {
+      menu_st->legend_pointer = false;
       /* Post-iterate may not run until another device clicks.
        * Forget the old press without inhibiting that fresh click. */
       menu_press_device                   = MENU_POINTER_DISABLED;
@@ -9392,6 +9449,7 @@ unsigned menu_event(
       ok_current = ok_trigger = ok_trigger_release = 0;
 
    ok_old = ok_current;
+   menu_button_update(menu_st);
 
    /* Poll pointer devices even when the screensaver is active. */
    if (!pointer_disabled)
@@ -9576,6 +9634,7 @@ unsigned menu_event(
 
       if (pointer_hw_state->flags & MENU_INP_PTR_FLG_ACTIVE)
       {
+         menu_st->legend_pointer = true;
          menu_st->input_last_time_us = menu_st->current_time_us;
          /* Prevent double trigger when OK/Cancel has mouse binds: the
           * pointer acts through the pointer path this frame, not as a
@@ -10075,8 +10134,8 @@ unsigned menu_event(
       else if (BIT256_GET_PTR(p_trigger_input, RETRO_DEVICE_ID_JOYPAD_R2))
          menu_st->scroll.mode = (swap_scroll_btns) ? MENU_SCROLL_PAGE : MENU_SCROLL_START_LETTER;
 
-      MENU_ACTION_RET(RETRO_DEVICE_ID_JOYPAD_L, MENU_ACTION_SCROLL_UP);
-      MENU_ACTION_RET(RETRO_DEVICE_ID_JOYPAD_R, MENU_ACTION_SCROLL_DOWN);
+      MENU_ACTION_RET(menu_button_id(MENU_ACTION_SCROLL_UP, settings), MENU_ACTION_SCROLL_UP);
+      MENU_ACTION_RET(menu_button_id(MENU_ACTION_SCROLL_DOWN, settings), MENU_ACTION_SCROLL_DOWN);
 
       MENU_ACTION_RET(RETRO_DEVICE_ID_JOYPAD_L2, MENU_ACTION_SCROLL_UP);
       MENU_ACTION_RET(RETRO_DEVICE_ID_JOYPAD_R2, MENU_ACTION_SCROLL_DOWN);
@@ -10086,7 +10145,7 @@ unsigned menu_event(
 
       if (ret == MENU_ACTION_NOOP && !ok_trigger && !ok_trigger_release)
       {
-         MENU_ACTION_RET(RETRO_DEVICE_ID_JOYPAD_START, MENU_ACTION_START);
+         MENU_ACTION_RET(menu_button_id(MENU_ACTION_START, settings), MENU_ACTION_START);
          /* Navigation clears keydown. Only a fresh Select edge (not
           * a generated repeat) can start another hold in Tiles. */
          if (!tiles_grid || (ret == MENU_ACTION_NOOP &&
@@ -10094,10 +10153,10 @@ unsigned menu_event(
          {
             if (tiles_grid && select_trigger)
                menu_tiles_hold_select(true);
-            MENU_ACTION_RET(RETRO_DEVICE_ID_JOYPAD_SELECT, MENU_ACTION_INFO);
+            MENU_ACTION_RET(menu_button_id(MENU_ACTION_INFO, settings), MENU_ACTION_INFO);
          }
-         MENU_ACTION_RET(RETRO_DEVICE_ID_JOYPAD_X, MENU_ACTION_SEARCH);
-         MENU_ACTION_RET(RETRO_DEVICE_ID_JOYPAD_Y, MENU_ACTION_SCAN);
+         MENU_ACTION_RET(menu_button_id(MENU_ACTION_SEARCH, settings), MENU_ACTION_SEARCH);
+         MENU_ACTION_RET(menu_button_id(MENU_ACTION_SCAN, settings), MENU_ACTION_SCAN);
       }
       else
       {
@@ -15068,6 +15127,158 @@ void menu_dialog_confirm(struct menu_state *menu_st)
 {
    menu_st->dialog_st.pending_cmd = menu_st->dialog_st.confirm_cmd;
    menu_dialog_confirm_reset(menu_st);
+}
+
+/* A manual bind names a physical button. Find its position in the
+ * connected controller's profile, independently of core remaps. */
+unsigned menu_button_position(enum menu_action action)
+{
+   struct menu_state *menu = menu_state_get_ptr();
+   unsigned id = menu_button_id(action, config_get_ptr());
+   unsigned pad = menu->legend_pad;
+   unsigned j;
+   const struct retro_keybind *bind;
+
+   if (id >= RARCH_FIRST_CUSTOM_BIND || pad >= MAX_USERS)
+      return id;
+   bind = input_config_bind(menu->legend_port, id);
+   if (bind->joykey == NO_BTN && bind->joyaxis == AXIS_NONE)
+      return id;
+   for (j = 0; j < RARCH_FIRST_CUSTOM_BIND; j++)
+   {
+      const struct retro_keybind *profile = input_autoconf_bind(pad, j);
+      if (bind->joykey != NO_BTN ? bind->joykey == profile->joykey
+            : bind->joyaxis == profile->joyaxis)
+         return j;
+   }
+   return RARCH_FIRST_CUSTOM_BIND;
+}
+
+const char *menu_button_label(enum menu_action action)
+{
+   return menu_button_style_label(action, MENU_BUTTONS_AUTO);
+}
+
+const char *menu_button_style_label(enum menu_action action, unsigned style)
+{
+   struct menu_state *menu = menu_state_get_ptr();
+   unsigned pad = menu->legend_pad;
+   unsigned family = style < MENU_BUTTONS_AUTO ? style : menu->legend_family;
+   unsigned pos;
+   const char *label;
+
+   if (menu->legend_keyboard || pad >= MAX_USERS || !menu->legend_profile)
+   {
+      if (config_get_ptr()->bools.menu_unified_controls)
+      {
+         unsigned id = menu_button_id(action, config_get_ptr());
+         unsigned k;
+         unsigned key = id < RARCH_FIRST_CUSTOM_BIND
+               ? RETRO_KEYBIND_KEY(input_config_bind(menu->legend_port, id)) : 0;
+         if (key)
+            for (k = 0; k < RARCH_MAX_KEYS; k++)
+               if (key_descriptors[k].key == key)
+                  return key_descriptors[k].desc;
+         return NULL;
+      }
+      switch (action)
+      {
+         case MENU_ACTION_OK:     return "Enter";
+         case MENU_ACTION_CANCEL: return "Bksp";
+         case MENU_ACTION_SEARCH: return "/";
+         case MENU_ACTION_SCAN:   return "Del";
+         case MENU_ACTION_INFO:   return "RShift";
+         case MENU_ACTION_START:  return "Space";
+         case MENU_ACTION_SCROLL_UP: return "PgUp";
+         case MENU_ACTION_SCROLL_DOWN: return "PgDn";
+         default:                 return NULL;
+      }
+   }
+
+   pos = menu_button_position(action);
+   if (pos >= RARCH_FIRST_CUSTOM_BIND)
+   {
+      unsigned id = menu_button_id(action, config_get_ptr());
+      static const char *const numbers[] = {
+         "#0", "#1", "#2", "#3", "#4", "#5", "#6", "#7",
+         "#8", "#9", "#10", "#11", "#12", "#13", "#14", "#15"
+      };
+      const struct input_bind_label *names;
+      unsigned key;
+      if (id >= RARCH_FIRST_CUSTOM_BIND)
+         return NULL;
+      names = input_config_bind_names(menu->legend_port, id);
+      key   = input_config_bind(menu->legend_port, id)->joykey;
+      if (key == NO_BTN)
+         return names->joyaxis;
+      if (!string_is_empty(names->joykey))
+         return names->joykey;
+      return key < ARRAY_SIZE(numbers) ? numbers[key] : NULL;
+   }
+   if (style >= MENU_BUTTONS_AUTO)
+   {
+      const struct input_bind_label *names = input_autoconf_bind_names(pad, pos);
+      label = input_autoconf_bind(pad, pos)->joykey == NO_BTN
+            ? names->joyaxis : names->joykey;
+      if (!string_is_empty(label))
+         return label;
+   }
+   switch (pos)
+   {
+      case RETRO_DEVICE_ID_JOYPAD_A:
+         return family == MENU_BUTTONS_PLAYSTATION ? "Circle"
+              : family == MENU_BUTTONS_XBOX ? "B" : "A";
+      case RETRO_DEVICE_ID_JOYPAD_B:
+         return family == MENU_BUTTONS_PLAYSTATION ? "Cross"
+              : family == MENU_BUTTONS_XBOX ? "A" : "B";
+      case RETRO_DEVICE_ID_JOYPAD_X:
+         return family == MENU_BUTTONS_PLAYSTATION ? "Triangle"
+              : family == MENU_BUTTONS_XBOX ? "Y" : "X";
+      case RETRO_DEVICE_ID_JOYPAD_Y:
+         return family == MENU_BUTTONS_PLAYSTATION ? "Square"
+              : family == MENU_BUTTONS_XBOX ? "X" : "Y";
+      case RETRO_DEVICE_ID_JOYPAD_L:
+         return family == MENU_BUTTONS_PLAYSTATION ? "L1"
+              : family == MENU_BUTTONS_XBOX ? "LB" : "L";
+      case RETRO_DEVICE_ID_JOYPAD_R:
+         return family == MENU_BUTTONS_PLAYSTATION ? "R1"
+              : family == MENU_BUTTONS_XBOX ? "RB" : "R";
+      case RETRO_DEVICE_ID_JOYPAD_L2:
+         return family == MENU_BUTTONS_XBOX ? "LT" : "L2";
+      case RETRO_DEVICE_ID_JOYPAD_R2:
+         return family == MENU_BUTTONS_XBOX ? "RT" : "R2";
+      case RETRO_DEVICE_ID_JOYPAD_L3: return "L3";
+      case RETRO_DEVICE_ID_JOYPAD_R3: return "R3";
+      case RETRO_DEVICE_ID_JOYPAD_START:
+         return family == MENU_BUTTONS_XBOX ? "MENU"
+              : family == MENU_BUTTONS_NINTENDO ? "+" : "START";
+      case RETRO_DEVICE_ID_JOYPAD_SELECT:
+         return family == MENU_BUTTONS_XBOX ? "VIEW"
+              : family == MENU_BUTTONS_NINTENDO ? "-" : "SELECT";
+      default: return NULL;
+   }
+}
+
+bool menu_button_draw(font_data_t *font, const char *key,
+      float x, float y, float size, unsigned dims, uint32_t color)
+{
+   int width;
+   if (string_is_empty(key))
+      return false;
+   width = font_driver_get_message_width(font, key, strlen(key), 1.0f);
+   if (width <= 0 || width > size * 2.5f)
+      return false;
+   gfx_display_draw_text(font, key, x + size * 0.5f, y, dims, color,
+         TEXT_ALIGN_CENTER, MIN(1.0f, size / width), false, 1.0f, false);
+   return true;
+}
+
+const char *menu_dialog_legend(unsigned icon)
+{
+   if (!icon || menu_state_get_ptr()->legend_pointer)
+      return NULL;
+   return menu_button_label(icon == MENU_DIALOG_ICON_CANCEL
+         ? MENU_ACTION_CANCEL : MENU_ACTION_OK);
 }
 
 void menu_dialog_get_buttons(struct menu_state *menu_st,

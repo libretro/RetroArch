@@ -2162,7 +2162,11 @@ XMB_NOINLINE static void xmb_render_messagebox_internal(
 
          gfx_display_blend_begin(dispctx, userdata);
 
-         if (buttons.icon[b] && !text_only)
+         if (buttons.icon[b] && !text_only
+               && !menu_button_draw(xmb->font2,
+                     menu_dialog_legend(buttons.icon[b]), icon_x,
+                     label_y + dy, icon_size, video_dims,
+                     0x444444ff))
          {
             bool ok = (buttons.icon[b] != MENU_DIALOG_ICON_CANCEL);
             /* Dimmed to half */
@@ -9463,6 +9467,7 @@ typedef struct
    float x, y, size, width, height;
    float left, top, right, bottom;
    uint8_t rgba[4];
+   bool symbol;
 } xmb_options_hint_mesh_t;
 
 static unsigned xmb_options_hint_mesh_write(void *data,
@@ -9492,6 +9497,8 @@ static unsigned xmb_options_hint_mesh_write(void *data,
       v->rgba[0] = v->rgba[1] = v->rgba[2] = backdrop;
       v->rgba[3] = triangle->rgba[3] * 0.45f;
    }
+   if (!triangle->symbol)
+      return out;
    /* The display consumes this stream synchronously. Write straight into
     * its lend; there is no intermediate vertex or image buffer. */
    for (edge = 0; edge < 3; edge++)
@@ -9520,7 +9527,8 @@ XMB_NOINLINE static void xmb_draw_options_hint(xmb_handle_t *xmb,
          menu_driver_get_current_time());
    const char *label = msg_hash_to_str(MSG_OZONE_CONFIRM_OPTIONS);
    float scale = 0.75f;
-   float width, right, baseline, padding;
+   const char *button;
+   float width, right, baseline, padding, span;
    xmb_options_hint_mesh_t triangle;
    gfx_display_mesh_stream_t stream;
    gfx_display_mesh_draw_t draw = {0};
@@ -9528,16 +9536,26 @@ XMB_NOINLINE static void xmb_draw_options_hint(xmb_handle_t *xmb,
          || !VIDEO_SCALE_H(video->dims) || video->menu.msgbox
          || *MENU_STATE_TEXT(menu_state_get_ptr()->driver_data))
       return;
+   button = menu_button_label(MENU_ACTION_SEARCH);
+   triangle.symbol = button && string_is_equal_noncase(button, "Triangle");
+   triangle.size = MAX(8.0f, xmb->font_size * scale);
+   span = triangle.symbol ? triangle.size : string_is_empty(button) ? 0
+         : font_driver_get_message_width(xmb->font, button, strlen(button), scale);
    width = font_driver_get_message_width(xmb->font, label, strlen(label), scale);
    right = VIDEO_SCALE_W(video->dims) - MAX(12.0f, xmb->margins_title_left);
-   if (width <= 0 || width + xmb->font_size * 1.5f > VIDEO_SCALE_W(video->dims) * 0.4f)
+   if (span <= 0 || width + span + triangle.size * 0.5f > VIDEO_SCALE_W(video->dims) * 0.4f)
+   {
+      span = 0;
+      button = NULL;
+      triangle.symbol = false;
+   }
+   if (width <= 0 || width > VIDEO_SCALE_W(video->dims) * 0.4f)
       return;
    baseline = VIDEO_SCALE_H(video->dims)
          - MAX(xmb->font_size * 2.2f, xmb->margins_title_bottom + xmb->font_size);
    triangle.width = VIDEO_SCALE_W(video->dims);
    triangle.height = VIDEO_SCALE_H(video->dims);
-   triangle.size = MAX(8.0f, xmb->font_size * scale);
-   triangle.x = right - width - triangle.size * 1.5f;
+   triangle.x = right - width - (span ? span + triangle.size * 0.5f : 0);
    triangle.y = baseline - triangle.size;
    padding = MAX(2.0f, xmb->font_size * 0.18f);
    triangle.left = MAX(0.0f, triangle.x - padding);
@@ -9550,11 +9568,14 @@ XMB_NOINLINE static void xmb_draw_options_hint(xmb_handle_t *xmb,
    triangle.rgba[3] = 255 * MIN(xmb->alpha, alpha);
    stream.write = xmb_options_hint_mesh_write;
    stream.user = &triangle;
-   stream.vertex_count = 24;
+   stream.vertex_count = triangle.symbol ? 24 : 6;
    draw.program = GFX_MESH_PROGRAM_COLORED;
    gfx_display_blend_begin(display->dispctx, userdata);
    gfx_display_mesh_stream_draw(display, userdata, video->dims, &stream, &draw);
    gfx_display_blend_end(display->dispctx, userdata);
+   if (button && !triangle.symbol)
+      xmb_draw_text(video->xmb_shadows_enable, xmb, video, button,
+            triangle.x, baseline, scale, alpha, TEXT_ALIGN_LEFT, video->dims, xmb->font);
    xmb_draw_text(video->xmb_shadows_enable, xmb, video, label,
          right, baseline, scale, alpha, TEXT_ALIGN_RIGHT, video->dims, xmb->font);
 }

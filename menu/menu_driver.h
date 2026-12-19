@@ -610,6 +610,18 @@ struct menu_state
     * time the button was held. */
    retro_time_t input_time_us;
    retro_time_t input_last_time_us;
+   /* The user sends input through a physical pad slot. Profile zero
+    * means no poll yet, otherwise the last classified slot plus one. */
+   unsigned legend_port;
+   unsigned legend_pad;
+   unsigned legend_profile;
+   unsigned legend_family;
+   unsigned legend_generation;
+   uint16_t legend_held[MAX_USERS];
+   uint16_t legend_keys;
+   uint16_t legend_sticks[MAX_USERS];
+   bool legend_keyboard;
+   bool legend_pointer;
    menu_input_t input_state;               /* retro_time_t alignment */
 
    /* How long a held direction has been repeating, in real time: held
@@ -1429,6 +1441,14 @@ unsigned menu_dialog_rule_line(const char *text, const char *wrapped,
 void menu_dialog_confirm_set(struct menu_state *menu_st,
       unsigned msg, unsigned cmd);
 void menu_dialog_confirm_clear(struct menu_state *menu_st);
+
+/* Labels are borrowed until the next input configuration change. */
+unsigned menu_button_position(enum menu_action action);
+const char *menu_button_label(enum menu_action action);
+const char *menu_button_style_label(enum menu_action action, unsigned style);
+const char *menu_dialog_legend(unsigned icon);
+bool menu_button_draw(font_data_t *font, const char *key,
+      float x, float y, float size, unsigned dims, uint32_t color);
 
 enum menu_dialog_icon
 {

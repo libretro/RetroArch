@@ -582,7 +582,7 @@ typedef struct
    uint32_t glove_ctx;
    uint32_t scr_key;
    unsigned flags;
-   unsigned buttons;          /* PIX16_BUTTONS_* */
+   unsigned buttons;          /* MENU_BUTTONS_* */
    unsigned game_menu_sel;    /* 0 = RUN, 1 = LOAD SAVE */
    unsigned theme;            /* PIX16_THEME_* */
    unsigned launch_state;     /* PIX16_LAUNCH_* */
@@ -2031,16 +2031,17 @@ static void pix16_face_icon(pix16_t *pix, int x, int y, enum pix16_face f)
       { 0x1C, 0x12, 0x1C, 0x12, 0x12, 0x1C }    /* B      */
    };
    /* [style][face]: symbol, colour */
-   static const uint8_t face_sym[PIX16_BUTTONS_LAST][2] = {
+   static const uint8_t face_sym[MENU_BUTTONS_LAST][2] = {
       { 0, 1 }, { 2, 3 }, { 3, 2 }
    };
-   static const uint32_t face_col[PIX16_BUTTONS_LAST][2] = {
+   static const uint32_t face_col[MENU_BUTTONS_LAST][2] = {
       { 0xFFF07070, 0xFF8AB4F8 },   /* red circle, blue cross */
       { 0xFFF07070, 0xFFF0D050 },   /* red A, yellow B */
       { 0xFFF07070, 0xFF6CD86C }    /* red B, green A */
    };
-   unsigned st   = pix->buttons < PIX16_BUTTONS_LAST
-         ? pix->buttons : PIX16_BUTTONS_PLAYSTATION;
+   unsigned family = menu_state_get_ptr()->legend_family;
+   unsigned st = pix->buttons < MENU_BUTTONS_AUTO ? pix->buttons
+         : family < MENU_BUTTONS_AUTO ? family : MENU_BUTTONS_NINTENDO;
    const uint8_t *g = sym[face_sym[st][f]];
    uint16_t edge = pix->conv(0xFF0A0A14);
    uint16_t body = pix->conv(0xFF3A3A48);
@@ -2059,69 +2060,39 @@ static void pix16_face_icon(pix16_t *pix, int x, int y, enum pix16_face f)
             pix16_fill(pix, x + 2 + k, y + 2 + r, 1, 1, c);
 }
 
-/* RetroArch's menu OK is RetroPad A and cancel is B, unless
- * "Swap OK/Cancel Buttons" is on */
-static enum pix16_face pix16_face_ok(void)
-{
-   settings_t *settings = config_get_ptr();
-   return (settings && settings->bools.input_menu_swap_ok_cancel_buttons)
-         ? PIX16_FACE_BOTTOM : PIX16_FACE_RIGHT;
-}
-
-static enum pix16_face pix16_face_back(void)
-{
-   return pix16_face_ok() == PIX16_FACE_BOTTOM
-         ? PIX16_FACE_RIGHT : PIX16_FACE_BOTTOM;
-}
-
 /* Shoulder buttons and Start, named for the chosen style */
 static void pix16_button_names(const pix16_t *pix, const char **l,
       const char **r, const char **start)
 {
-   switch (pix->buttons)
-   {
-      case PIX16_BUTTONS_NINTENDO:
-         *l = "L";
-         *r = "R";
-         *start = "START";
-         break;
-      case PIX16_BUTTONS_XBOX:
-         *l = "LB";
-         *r = "RB";
-         *start = "MENU";
-         break;
-      default:
-         *l = "L1";
-         *r = "R1";
-         *start = "START";
-         break;
-   }
-   if (pix->keys)
+   if (pix->keys && !config_get_ptr()->bools.menu_unified_controls)
    {
       bool narrow = pix16_fb_w < PIX16_WIDE_W;
       *l     = narrow ? "PGU" : "PGUP";
       *r     = narrow ? "PGD" : "PGDN";
       *start = narrow ? "SPC" : "SPACE";
+      return;
    }
+   *l = menu_button_style_label(MENU_ACTION_SCROLL_UP, pix->buttons);
+   *r = menu_button_style_label(MENU_ACTION_SCROLL_DOWN, pix->buttons);
+   *start = menu_button_style_label(MENU_ACTION_START, pix->buttons);
+   if (!*l) *l = "L";
+   if (!*r) *r = "R";
+   if (!*start) *start = "START";
 }
 
 static int pix16_pill(pix16_t *pix, int x, int y, const char *text,
       uint16_t bg, uint16_t fg);
-/* The actions button: Select on a pad, Right Shift on a keyboard */
+
 static const char *pix16_select_name(const pix16_t *pix)
 {
+   const char *name;
    bool narrow = pix16_fb_w < PIX16_WIDE_W;
-   if (pix->keys)
+   if (pix->keys && !config_get_ptr()->bools.menu_unified_controls)
       return narrow ? "RSFT" : "RSHIFT";
-   switch (pix->buttons)
-   {
-      case PIX16_BUTTONS_NINTENDO:
-         return "-";
-      case PIX16_BUTTONS_XBOX:
-         return "VIEW";
-      default:
-         return narrow ? "SEL" : "SELECT";
-   }
+   name = menu_button_style_label(MENU_ACTION_INFO, pix->buttons);
+   if (!name || (narrow && string_is_equal_noncase(name, "SELECT")))
+      return "SEL";
+   return name;
 }
 
 /* Key names in the 4:3 layout sit in slimmer pills with less space
@@ -2147,10 +2118,26 @@ static const char *pix16_okback_key(bool ok)
    return ok ? "ENTER" : "BKSP";
 }
 
+static const char *pix16_face_text(const pix16_t *pix, bool ok)
+{
+   enum menu_action action = ok ? MENU_ACTION_OK : MENU_ACTION_CANCEL;
+   unsigned pos;
+   if (pix->keys && !config_get_ptr()->bools.menu_unified_controls)
+      return pix16_okback_key(ok);
+   pos = menu_button_position(action);
+   if (pix->keys || (pix->buttons == MENU_BUTTONS_AUTO
+         && menu_state_get_ptr()->legend_family == MENU_BUTTONS_AUTO)
+         || (pos != RETRO_DEVICE_ID_JOYPAD_A
+         && pos != RETRO_DEVICE_ID_JOYPAD_B))
+      return menu_button_style_label(action, pix->buttons);
+   return NULL;
+}
+
 static int pix16_okback_width(const pix16_t *pix, bool ok)
 {
-   if (pix->keys)
-      return pix16_text_w(pix16_okback_key(ok))
+   const char *key = pix16_face_text(pix, ok);
+   if (key)
+      return pix16_text_w(key)
             + PIX16_PILL_PAD(pix) + PIX16_PILL_GAP(pix);
    return 13;
 }
@@ -2161,14 +2148,19 @@ static void pix16_hit_add(pix16_t *pix, int x, int y, int w, int h,
 
 static int pix16_okback(pix16_t *pix, int x, int y, bool ok, bool jrpg)
 {
-   pix16_hit_add(pix, x, y - 1, pix16_okback_width(pix, ok), 13,
+   const char *key = pix16_face_text(pix, ok);
+   int width = key ? pix16_text_w(key) + PIX16_PILL_PAD(pix)
+         + PIX16_PILL_GAP(pix) : 13;
+   pix16_hit_add(pix, x, y - 1, width, 13,
          PIX16_HIT_ACTION, ok ? MENU_ACTION_OK : MENU_ACTION_CANCEL);
-   if (pix->keys)
-      return pix16_pill(pix, x, y, pix16_okback_key(ok),
+   if (key)
+      return pix16_pill(pix, x, y, key,
             jrpg ? pix->colors[PIX16_C_J_BORDER] : pix->colors[PIX16_C_LAVENDER],
             jrpg ? pix->colors[PIX16_C_J_EDGE]   : pix->colors[PIX16_C_DARK_TEXT])
             + PIX16_PILL_GAP(pix);
-   pix16_face_icon(pix, x, y, ok ? pix16_face_ok() : pix16_face_back());
+   pix16_face_icon(pix, x, y, menu_button_position(ok ? MENU_ACTION_OK
+         : MENU_ACTION_CANCEL) == RETRO_DEVICE_ID_JOYPAD_B
+         ? PIX16_FACE_BOTTOM : PIX16_FACE_RIGHT);
    return 13;
 }
 
@@ -2518,7 +2510,7 @@ static void pix16_glove_at(pix16_t *pix, int x, int y, uint32_t ctx)
 static void pix16_load_settings(pix16_t *pix)
 {
    settings_t *settings = config_get_ptr();
-   unsigned i;
+   struct menu_state *menu = menu_state_get_ptr();
    pix->wide_cfg = settings && settings->bools.menu_pix16_widescreen;
    pix->reduced_motion = settings && settings->bools.menu_pix16_reduced_motion;
    pix->start_enabled = settings && settings->bools.menu_pix16_start_screen;
@@ -2528,7 +2520,7 @@ static void pix16_load_settings(pix16_t *pix)
    pix->screen_asked  = settings && settings->bools.menu_pix16_screen_asked;
 #endif
    pix->buttons  = settings ? settings->uints.menu_pix16_button_style
-         : PIX16_BUTTONS_PLAYSTATION;
+         : MENU_BUTTONS_PLAYSTATION;
    {
       unsigned pal = settings ? settings->uints.menu_pix16_palette
             : PIX16_PALETTE_SIXTEEN;
@@ -2543,15 +2535,8 @@ static void pix16_load_settings(pix16_t *pix)
       pix->background = settings ? settings->uints.menu_pix16_background
             : PIX16_BACKGROUND_DIAMONDS;
    }
-   pix->keys     = true;
-   for (i = 0; i < MAX_USERS; i++)
-   {
-      if (input_config_get_device_name(i))
-      {
-         pix->keys = false;
-         break;
-      }
-   }
+   pix->keys = menu->legend_keyboard || menu->legend_pad >= MAX_USERS
+         || !menu->legend_profile;
 }
 
 static void pix16_checkerboard(pix16_t *pix)

@@ -45,7 +45,7 @@ S_BOOL(menu_pix16_screen_asked, MENU_PIX16_SCREEN_ASKED,
 #if !defined(SETTINGS_DEF_CONFIG_PASS) || (defined(HAVE_MENU) && defined(HAVE_PIX16))
 S_UINT_EX(menu_pix16_button_style, MENU_PIX16_BUTTON_STYLE,
       "menu_pix16_button_style",
-      DEFAULT_PIX16_BUTTON_STYLE, SD_FLAG_NONE, SDESC_RANGE_MINMAX, 0, 0, PIX16_BUTTONS_LAST-1, 1, 0, setting_action_ok_uint, setting_get_string_representation_uint_pix16_button_style, NULL, NULL, NULL, NULL, ST_UI_TYPE_UINT_COMBOBOX,
+      DEFAULT_PIX16_BUTTON_STYLE, SD_FLAG_NONE, SDESC_RANGE_MINMAX, 0, 0, MENU_BUTTONS_LAST-1, 1, 0, setting_action_ok_uint, setting_get_string_representation_uint_pix16_button_style, NULL, NULL, NULL, NULL, ST_UI_TYPE_UINT_COMBOBOX,
       "Button Icons",
       "Controller style for the button icons in the on-screen guides.")
 #endif

@@ -531,12 +531,13 @@ enum rgui_aspect_ratio_lock
    RGUI_ASPECT_RATIO_LOCK_LAST
 };
 
-enum pix16_button_style
+enum menu_button_style
 {
-   PIX16_BUTTONS_PLAYSTATION = 0,
-   PIX16_BUTTONS_NINTENDO,
-   PIX16_BUTTONS_XBOX,
-   PIX16_BUTTONS_LAST
+   MENU_BUTTONS_PLAYSTATION = 0,
+   MENU_BUTTONS_NINTENDO,
+   MENU_BUTTONS_XBOX,
+   MENU_BUTTONS_AUTO,
+   MENU_BUTTONS_LAST
 };
 
 enum pix16_transition

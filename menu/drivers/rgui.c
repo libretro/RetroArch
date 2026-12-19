@@ -5937,8 +5937,14 @@ static void rgui_render_messagebox(
       int need;
       unsigned b;
       for (b = 0; b < buttons.count; b++)
+      {
+         const char *key = menu_dialog_legend(buttons.icon[b]);
+         int extra = string_is_empty(key) ? 0 : (int)utf8len(key) + 1;
          button_w[b] = ((int)utf8len(msg_hash_to_str(
                (enum msg_hash_enums)buttons.label[b])) + 2) * stride;
+         if (button_w[b] + extra * stride <= fit * stride)
+            button_w[b] += extra * stride;
+      }
       need        = menu_dialog_buttons_layout(button_w, buttons.count,
             stride * 2, 0, 0, NULL);
       row_step    = (int)rgui->font_height_stride + 2;
@@ -6104,6 +6110,9 @@ static void rgui_render_messagebox(
          {
             const char *str = msg_hash_to_str(
                   (enum msg_hash_enums)buttons.label[b]);
+            const char *key = menu_dialog_legend(buttons.icon[b]);
+            int stride = (int)rgui->font_width_stride;
+            int label_x = button_x[b] + stride;
             int label_y     = rows_y
                   + ((button_rows == 1) ? 0 : row_step * (int)b);
             int cursor_y    = label_y - 2;
@@ -6125,7 +6134,15 @@ static void rgui_render_messagebox(
                      rgui->colors.bg_dark_color, rgui->colors.bg_light_color,
                      (rgui->flags & RGUI_FLAG_BG_THICKNESS) ? true : false);
 
-            rgui_blit_line(rgui, button_x[b] + (int)rgui->font_width_stride, label_y, str,
+            if (!string_is_empty(key)
+                  && ((int)(utf8len(key) + utf8len(str)) + 3) * stride <= button_w[b])
+            {
+               rgui_blit_line(rgui, label_x, label_y, key,
+                     lit ? rgui->colors.hover_color : rgui->colors.normal_color,
+                     rgui->colors.shadow_color);
+               label_x += ((int)utf8len(key) + 1) * stride;
+            }
+            rgui_blit_line(rgui, label_x, label_y, str,
                   lit ? rgui->colors.hover_color : rgui->colors.normal_color,
                   rgui->colors.shadow_color);
          }

@@ -17047,6 +17047,27 @@ static INPUT_FORCEINLINE void input_keys_pressed(
             port, RETRO_DEVICE_JOYPAD, 0,
             RETRO_DEVICE_ID_JOYPAD_MASK);
 
+#ifdef HAVE_MENU
+   /* Track new presses before ports are merged. A held direction on
+    * one pad must not reclaim the guide from the next pad or key. */
+   if (is_menu && port < MAX_USERS)
+   {
+      struct menu_state *menu = menu_state_get_ptr();
+      uint16_t down = (uint16_t)ret;
+      uint16_t pressed = down & ~menu->legend_held[port];
+      menu->legend_held[port] = down;
+      if (pressed)
+      {
+         menu->legend_port = port;
+         menu->legend_keyboard = !kb_blocked && input_st->current_driver
+               && input_st->current_driver->keys_down
+               && (input_port_keys_get(input_st->current_driver,
+                     input_st->current_data, port)->pad_keys & pressed);
+         menu->legend_pointer = false;
+      }
+   }
+#endif
+
    /* what a controller or a key holds is not the overlay's alone */
    input_st->system_buttons_not_overlay |= (uint16_t)ret;
 
@@ -21395,6 +21416,7 @@ void input_driver_collect_system_input(input_driver_state_t *input_st,
    uint32_t hotkey_share;
 #ifdef HAVE_MENU
    uint32_t menu_users                 = 0;
+   uint32_t guide_ports                = 0;
    bool all_users_control_menu         = settings->bools.input_all_users_control_menu;
    bool display_kb                     = menu_input_dialog_get_display_kb();
    bool menu_is_alive                  = (menu_state_get_ptr()->flags &
@@ -21496,6 +21518,12 @@ void input_driver_collect_system_input(input_driver_state_t *input_st,
          int stick_below;
          int stick_above;
          int16_t stick_xy[2];
+         uint16_t directions = 0;
+         struct menu_state *guide = menu_state_get_ptr();
+
+         if (settings->uints.input_joypad_index[port] < MAX_USERS
+               && input_st->input_device_info[joypad_info.joy_idx].name[0])
+            guide_ports |= 1U << port;
 
          input_stick_limits(joypad_info.axis_threshold, false,
                &stick_below, &stick_above);
@@ -21558,6 +21586,7 @@ void input_driver_collect_system_input(input_driver_state_t *input_st,
                   if (ret <= stick_below || ret >= stick_above)
                   {
                      unsigned neg = (ret <= stick_below) ? 1 : 0;
+                     directions |= 1U << (s * 4 + a * 2 + neg);
                      BIT256_SET_PTR(current_bits, playlist
                            ? (unsigned)INPUT_ANALOG_AXIS_BIND(
                                  RETRO_DEVICE_INDEX_ANALOG_RIGHT, a) + neg
@@ -21566,6 +21595,13 @@ void input_driver_collect_system_input(input_driver_state_t *input_st,
                }
             }
          }
+         if (directions & ~guide->legend_sticks[port])
+         {
+            guide->legend_port = port;
+            guide->legend_keyboard = false;
+            guide->legend_pointer = false;
+         }
+         guide->legend_sticks[port] = directions;
       }
 #endif /* HAVE_MENU */
 
@@ -21588,6 +21624,21 @@ void input_driver_collect_system_input(input_driver_state_t *input_st,
    }
 
 #ifdef HAVE_MENU
+   if (menu_is_alive)
+   {
+      struct menu_state *guide = menu_state_get_ptr();
+      if (guide_ports && !(guide_ports & (1U << guide->legend_port)))
+      {
+         unsigned first = 0;
+         while (!(guide_ports & (1U << first)))
+            first++;
+         guide->legend_port = first;
+      }
+      if (!guide_ports)
+         guide->legend_port = 0;
+      guide->legend_pad = guide_ports
+            ? settings->uints.input_joypad_index[guide->legend_port] : MAX_USERS;
+   }
    if (menu_input_active)
    {
       /* Gather keyboard input, if enabled
@@ -21627,6 +21678,7 @@ void input_driver_collect_system_input(input_driver_state_t *input_st,
                && *MENU_STATE_TEXT(menu_st->driver_data);
          /* Escape is read once, however many of these it is */
          int menu_escape_down        = -1;
+         uint16_t keys               = 0;
          unsigned i;
 
          for (i = 0; i < ARRAY_SIZE(menu_keys); i++)
@@ -21647,8 +21699,15 @@ void input_driver_collect_system_input(input_driver_state_t *input_st,
                else if (id == RETRO_DEVICE_ID_JOYPAD_B)
                   id = RETRO_DEVICE_ID_JOYPAD_A;
             }
+            keys |= 1U << id;
             BIT256_SET_PTR(current_bits, id);
          }
+         if (keys & ~menu_st->legend_keys)
+         {
+            menu_st->legend_keyboard = true;
+            menu_st->legend_pointer = false;
+         }
+         menu_st->legend_keys = keys;
 
          for (i = 0; i < ARRAY_SIZE(menu_hotkey_ids); i++)
          {

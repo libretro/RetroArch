@@ -1456,6 +1456,7 @@ static void xmb_test_options_hint(xmb_handle_t *xmb, file_list_t *list)
    xmb->use_ps3_layout = false;
    CHECK(xmb_options_hint_alpha(xmb, list, 0, 1000000) == 0,
          "PSP layout is independent of the PS3 hint");
+   triangle.symbol = true;
    triangle.x = 100; triangle.y = 100; triangle.size = 12;
    triangle.width = 1280; triangle.height = 720;
    triangle.rgba[0] = 15; triangle.rgba[1] = 30;
@@ -1476,6 +1477,12 @@ static void xmb_test_options_hint(xmb_handle_t *xmb, file_list_t *list)
    xmb_options_hint_mesh_write(&triangle, vertices);
    CHECK(vertices[0].rgba[0] == 0 && vertices[6].rgba[0] == 240,
          "light text receives a dark backing without losing its tint");
+   triangle.symbol = false;
+   vertices[6].rgba[3] = 37;
+   CHECK(xmb_options_hint_mesh_write(&triangle, vertices) == 6
+         && vertices[6].rgba[3] == 37,
+         "text legends write only the backing into the vertex lend");
+   triangle.symbol = true;
    triangle.rgba[3] = 0;
    xmb_options_hint_mesh_write(&triangle, vertices);
    CHECK(vertices[0].rgba[3] == 0 && vertices[6].rgba[3] == 0,
@@ -1763,6 +1770,64 @@ static void xmb_test_settings_pointer(xmb_handle_t *xmb, file_list_t *list,
    menu->driver_ctx = saved;
 }
 
+static void xmb_test_button_labels(void)
+{
+   struct menu_state *menu = menu_state_get_ptr();
+   settings_t *settings = config_get_ptr();
+   input_bits_t held = {{0}};
+   input_bits_t pressed = {{0}};
+   unsigned search = RETRO_DEVICE_ID_JOYPAD_X;
+   unsigned left = RETRO_DEVICE_ID_JOYPAD_Y;
+
+   settings->bools.menu_unified_controls = false;
+   settings->bools.input_menu_swap_ok_cancel_buttons = false;
+   menu->legend_port = 0;
+   menu->legend_pad = 0;
+   menu->legend_keyboard = false;
+   input_config_set_device_name(0, "DualSense");
+   menu_event(settings, &held, &pressed, false);
+   CHECK(string_is_equal(menu_button_label(MENU_ACTION_SEARCH), "Triangle"),
+         "PlayStation Options uses Triangle");
+   input_config_set_device_name(0, "Xbox Controller");
+   menu_event(settings, &held, &pressed, false);
+   CHECK(string_is_equal(menu_button_label(MENU_ACTION_SEARCH), "Y"),
+         "replacement Xbox pad uses Y in the same slot");
+   CHECK(string_is_equal(menu_button_label(MENU_ACTION_OK), "B"),
+         "Xbox right button confirms");
+   settings->bools.input_menu_swap_ok_cancel_buttons = true;
+   CHECK(string_is_equal(menu_button_label(MENU_ACTION_OK), "A")
+         && string_is_equal(menu_button_label(MENU_ACTION_CANCEL), "B"),
+         "swapping confirm and cancel swaps their labels");
+   input_config_set_device_name(0, "Nintendo Switch Pro Controller");
+   menu_event(settings, &held, &pressed, false);
+   CHECK(string_is_equal(menu_button_label(MENU_ACTION_SEARCH), "X"),
+         "Nintendo Options uses X");
+   input_autoconf_bind_edit(0, left)->joykey = 42;
+   input_config_bind_edit(0, search)->joykey = 42;
+   CHECK(string_is_equal(menu_button_label(MENU_ACTION_SEARCH), "Y"),
+         "rebinding Options follows the physical button");
+   input_config_bind_edit(0, search)->joykey = 13;
+   CHECK(string_is_equal(menu_button_label(MENU_ACTION_SEARCH), "#13"),
+         "an unprofiled physical bind uses its button number");
+   input_config_bind_edit(0, search)->joykey = NO_BTN;
+   input_config_set_device_name(0, "Generic Controller");
+   menu_event(settings, &held, &pressed, false);
+   CHECK(string_is_equal(menu_button_label(MENU_ACTION_SEARCH), "X"),
+         "unknown pad uses RetroPad lettering");
+   menu->legend_keyboard = true;
+   CHECK(string_is_equal(menu_button_label(MENU_ACTION_SEARCH), "/")
+         && string_is_equal(menu_button_label(MENU_ACTION_OK), "Enter"),
+         "menu keyboard shortcuts are independent of pad swaps");
+   menu->legend_keyboard = false;
+   menu->legend_pointer = true;
+   CHECK(!menu_dialog_legend(MENU_DIALOG_ICON_OK),
+         "pointer dialogs retain their native controls");
+   menu->legend_pointer = false;
+   menu->legend_pad = MAX_USERS;
+   CHECK(string_is_equal(menu_button_label(MENU_ACTION_SEARCH), "/"),
+         "unplugging the last pad restores keyboard hints");
+}
+
 int main(int argc, char **argv)
 {
    static menu_handle_t driver;
@@ -1813,6 +1878,7 @@ int main(int argc, char **argv)
    xmb_test_render(xmb, &list);
    xmb_test_actions(xmb, &list);
    xmb_test_settings_pointer(xmb, &list, &stack);
+   xmb_test_button_labels();
    xmb_free(xmb);
    free(xmb);
    file_list_deinitialize(&list);
