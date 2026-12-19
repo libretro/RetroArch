@@ -1090,6 +1090,11 @@ static INLINE bool menu_setting_is_choice(const menu_entry_t *entry)
       || (entry->setting_type == ST_UINT
          && (entry->enum_idx == MENU_ENUM_LABEL_AUDIO_FORMAT_NEGOTIATION
           || entry->enum_idx == MENU_ENUM_LABEL_AUDIO_RESAMPLER_QUALITY
+#ifdef HAVE_OVERLAY
+          || entry->enum_idx == MENU_ENUM_LABEL_INPUT_OVERLAY_SHOW_INPUTS
+          || entry->enum_idx == MENU_ENUM_LABEL_INPUT_OVERLAY_DPAD_METHOD
+          || entry->enum_idx == MENU_ENUM_LABEL_INPUT_OVERLAY_ABXY_METHOD
+#endif
 #ifdef HAVE_MICROPHONE
           || entry->enum_idx == MENU_ENUM_LABEL_MICROPHONE_RESAMPLER_QUALITY
 #endif
