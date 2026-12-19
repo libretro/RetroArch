@@ -41,6 +41,8 @@ typedef struct menu_tile_page
    size_t start, total, selected;
    int hover, header_focus;
    unsigned pressed_entry;
+   unsigned drag_source; /* Visible cell + 1 while carrying a file. */
+   int drag_x, drag_y;
    uint8_t feedback[TILE_BUTTONS];
    int mouse_x, mouse_y;
    float switch_alpha;
@@ -71,7 +73,7 @@ static retro_time_t tiles_select_start;
 static bool tiles_header_mouse;
 static float tiles_pinch_span;
 static int tiles_press = -1, tiles_y;
-static bool tiles_scrolled, tiles_drag_active;
+static bool tiles_scrolled, tiles_drag_active, tiles_file_armed;
 static struct
 {
    int origin, last_y, rows, moved;
@@ -287,6 +289,9 @@ static void menu_tiles_copy_input(menu_tile_page_t *dst, const menu_tile_page_t 
    dst->hover = src->hover;
    dst->header_focus = src->header_focus;
    dst->pressed_entry = src->pressed_entry;
+   dst->drag_source = src->drag_source;
+   dst->drag_x = src->drag_x;
+   dst->drag_y = src->drag_y;
    memcpy(dst->feedback, src->feedback, sizeof(dst->feedback));
    dst->mouse_x = src->mouse_x;
    dst->mouse_y = src->mouse_y;
@@ -356,6 +361,7 @@ static void menu_tiles_release_page(void)
    tiles.sort.actions = 0;
    tiles.header_focus = 0;
    tiles_press = -1;
+   tiles.drag_source = 0;
    if (tiles_last_open.kind != TILE_SWITCH_VIEW)
       tiles_last_open.until = 0;
    tiles_path = 0;
@@ -527,6 +533,13 @@ static void menu_tiles_update_buttons(struct menu_state *st, unsigned dims,
    }
    tiles.hover = mouse && (!tiles.header_focus || tiles_header_mouse)
          ? hit : (tiles.header_focus ? tiles.header_focus : -1);
+   if (tiles.drag_source)
+   {
+      int target = menu_tiles_hit(tiles.drag_x, tiles.drag_y);
+      const menu_tile_t *item = target >= 0
+            ? &tiles.items[menu_tile_slot(&tiles, target)] : NULL;
+      tiles.hover = item && item->folder && !item->parent ? target : -1;
+   }
    /* Blend from the current level so a quick reversal never jumps.
     * 100 is the theme hover colour, 200 is a held press. */
    for (i = 0; i < TILE_CRUMB + (unsigned)MAX(0,tile_bar.count-1); i++)
@@ -804,12 +817,16 @@ static bool menu_tiles_can_sort(const file_list_t *list, const char *path)
 
 /* The item menu shares the sort panel's modal input and drawing.
  * Keep the original press identity until the menu is dismissed. */
-static bool menu_tiles_item_valid(file_list_t *list, const char *path)
+static bool menu_tiles_press_valid(file_list_t *list, const char *path, size_t index)
 {
-   size_t index = menu_state_get_ptr()->selection_ptr;
    return tiles.grid && tiles_path == (uintptr_t)path && index < list->size &&
          list->list[index].type == tiles_press_type &&
          string_is_equal(list->list[index].path, tiles_press_name);
+}
+
+static bool menu_tiles_item_valid(file_list_t *list, const char *path)
+{
+   return menu_tiles_press_valid(list, path, menu_state_get_ptr()->selection_ptr);
 }
 
 static bool menu_tiles_record_item(const file_list_t *list, const char *path, size_t index)
@@ -825,6 +842,19 @@ static bool menu_tiles_record_item(const file_list_t *list, const char *path, si
 
 #include "menu_tile_transfer.inc"
 
+static bool menu_tiles_can_transfer(const char *path)
+{
+   return tiles.sort.available && !tiles_in_archive && !tiles_transfer_busy &&
+         path_is_absolute(path) && !strstr(path, "://");
+}
+
+static bool menu_tiles_file_pressed(void)
+{
+   return tiles_press_type != FILE_TYPE_DIRECTORY &&
+         tiles_press_type != FILE_TYPE_PARENT_DIRECTORY &&
+         tiles_press_type != FILE_TYPE_USE_DIRECTORY;
+}
+
 static void menu_tiles_open_actions(const char *path)
 {
    menu_tile_sort_t *panel = &tiles.sort;
@@ -835,11 +865,9 @@ static void menu_tiles_open_actions(const char *path)
       panel->item[panel->actions++] = MENU_ENUM_LABEL_VALUE_INFORMATION;
    if (panel->available && !tiles_in_archive)
    {
-      if (!tiles_transfer_busy && path_is_absolute(path) && !strstr(path, "://"))
+      if (menu_tiles_can_transfer(path))
       {
-         if (tiles_press_type != FILE_TYPE_DIRECTORY &&
-               tiles_press_type != FILE_TYPE_PARENT_DIRECTORY &&
-               tiles_press_type != FILE_TYPE_USE_DIRECTORY)
+         if (menu_tiles_file_pressed())
          {
             panel->item[panel->actions++] = MSG_TILES_COPY_FILE;
 #ifdef MENU_TILES_NATIVE_MOVE
@@ -859,6 +887,49 @@ static void menu_tiles_open_actions(const char *path)
       panel->item[panel->actions++] = MSG_TILES_PASTE_PATH;
    }
    panel->item[panel->actions++] = MENU_ENUM_LABEL_VALUE_BASIC_MENU_CONTROLS_CANCEL;
+   panel->focus = 0;
+   tiles_sort_start = menu_driver_get_current_time();
+}
+
+/* The drop panel is bound to both rows. A refreshed listing can
+ * replace either row without changing its size or stack path. */
+static bool menu_tiles_drop_valid(const file_list_t *list)
+{
+   return tiles_drop_index < list->size &&
+         list->list[tiles_drop_index].type == FILE_TYPE_DIRECTORY &&
+         string_is_equal(list->list[tiles_drop_index].path,
+            path_basename_nocompression(tiles_drop_dir));
+}
+
+static void menu_tiles_drop(file_list_t *list, const char *path, int pressed, int hit)
+{
+   menu_tile_sort_t *panel = &tiles.sort;
+   size_t index = tiles.start + pressed;
+   const char *folder;
+   if (hit < 0 || hit == pressed || !menu_tiles_can_transfer(path) ||
+         !menu_tiles_press_valid(list, path, index) ||
+         tiles.start + hit >= list->size ||
+         list->list[tiles.start + hit].type != FILE_TYPE_DIRECTORY)
+      return;
+   tiles_drop_index = tiles.start + hit;
+   folder = list->list[tiles_drop_index].path;
+   if (!folder || !*folder ||
+         fill_pathname_join(tiles_drop_dir, path, folder,
+            sizeof(tiles_drop_dir)) >= sizeof(tiles_drop_dir) ||
+         fill_pathname_join(tiles_drop_source, path, tiles_press_name,
+            sizeof(tiles_drop_source)) >= sizeof(tiles_drop_source))
+      return;
+   strlcpy(tiles.paste_name, folder, sizeof(tiles.paste_name));
+   tiles_dirty = true;
+   menu_tiles_select(index);
+   panel->actions = 0;
+   panel->item[panel->actions++] = MSG_TILES_COPY_TO;
+#ifdef MENU_TILES_NATIVE_MOVE
+   if (filestream_stat_identity(tiles_drop_source, &tiles_drop_identity) == 1)
+      panel->item[panel->actions++] = MSG_TILES_MOVE_TO;
+#endif
+   panel->item[panel->actions++] = MENU_ENUM_LABEL_VALUE_BASIC_MENU_CONTROLS_CANCEL;
+   panel->open = true;
    panel->focus = 0;
    tiles_sort_start = menu_driver_get_current_time();
 }
@@ -990,6 +1061,8 @@ static int menu_tiles_item_action(enum menu_action action)
       panel->actions = 0;
       if (action == MENU_ACTION_CANCEL || panel->focus == count-1 ||
             !menu_tiles_context(&list, &path) || !menu_tiles_item_valid(list, path))
+         return 0;
+      if (panel->item[0] == MSG_TILES_COPY_TO && !menu_tiles_drop_valid(list))
          return 0;
       if (menu_tiles_transfer_action(panel->item[panel->focus], path))
          return 0;
@@ -1411,6 +1484,14 @@ bool menu_tiles_pointer(int x, int y, unsigned dims, bool down,
       tiles.header_focus = 0;
    if (down && tiles_sort_name)
       menu_tiles_forget_sort_name();
+   if (!down && pressed >= 0 && tiles.drag_source == (unsigned)pressed + 1)
+   {
+      tiles_press = -1;
+      tiles.drag_source = 0;
+      menu_tiles_drop(list, path, pressed, hit);
+      *result = 0;
+      return true;
+   }
    tiles_press = down ? hit : -1;
    if ((down ? hit : pressed) == MENU_TILES_CONTROL_REPEAT)
    {
@@ -1420,6 +1501,8 @@ bool menu_tiles_pointer(int x, int y, unsigned dims, bool down,
    if (down)
    {
       tiles_press_x = x;
+      tiles.drag_source = 0;
+      tiles_file_armed = false;
       tiles_scrolled = false;
       tiles_drag_active = st->input_state.pointer.type != MENU_POINTER_TOUCHSCREEN;
    }
@@ -1544,9 +1627,7 @@ bool menu_tiles_pointer(int x, int y, unsigned dims, bool down,
    }
    {
       size_t index = tiles.start + hit;
-      if (index >= list->size || (uintptr_t)path != tiles_path ||
-            list->list[index].type != tiles_press_type ||
-            !string_is_equal(list->list[index].path, tiles_press_name))
+      if (!menu_tiles_press_valid(list, path, index))
          return true;
       menu_tiles_select(index);
       if (gesture == MENU_INPUT_GESTURE_LONG_PRESS)
@@ -1650,7 +1731,8 @@ bool menu_tiles_update(struct menu_media_controls *media, unsigned dims, bool bl
       search_button = false;
    if (tiles.sort.actions)
    {
-      if (!grid || dims != tiles.dims || !menu_tiles_item_valid(list, path))
+      if (!grid || dims != tiles.dims || !menu_tiles_item_valid(list, path) ||
+            (tiles.sort.item[0] == MSG_TILES_COPY_TO && !menu_tiles_drop_valid(list)))
       {
          tiles.sort.actions = 0;
          tiles.sort.open = false;
@@ -1813,17 +1895,32 @@ bool menu_tiles_update(struct menu_media_controls *media, unsigned dims, bool bl
                tiles_press == MENU_TILES_SCROLLBAR))
       {
          int y = VIDEO_POS_Y(pos) * (int)h / (int)VIDEO_SCALE_H(pd);
+         int x = VIDEO_POS_X(pos) * (int)w / (int)VIDEO_SCALE_W(pd);
+         bool dragged = (st->input_state.pointer.flags & MENU_INP_PTR_FLG_DRAGGED) != 0;
+         /* A touch must be stationary through the hold threshold.
+          * Crossing it midway through a scroll must never pick up a file. */
+         if (tiles_press >= 0 && !tiles_scrolled && menu_tiles_file_pressed() &&
+               menu_tiles_can_transfer(path))
+         {
+            if (!dragged && st->input_state.pointer.press_duration >= MENU_INPUT_PRESS_TIME_LONG)
+               tiles_file_armed = true;
+            if (dragged && (tiles_file_armed || st->input_state.pointer.type == MENU_POINTER_MOUSE))
+            {
+               tiles.drag_source = tiles_press + 1;
+               tiles.drag_x = x;
+               tiles.drag_y = y;
+            }
+         }
          /* Choose the touch axis once, before the first row moves.
           * A vertical drag can then drift sideways without losing it. */
-         if (!tiles_drag_active && (st->input_state.pointer.flags & MENU_INP_PTR_FLG_DRAGGED))
+         if (!tiles.drag_source && !tiles_drag_active && dragged)
          {
-            int x = VIDEO_POS_X(pos) * (int)w / (int)VIDEO_SCALE_W(pd);
             if (abs(x - tiles_press_x) > abs(y - tiles_y))
                tiles_press = -1;
             else
                tiles_drag_active = true;
          }
-         if (tiles_drag_active)
+         if (!tiles.drag_source && tiles_drag_active)
          {
             if (tiles_press == MENU_TILES_SCROLLBAR)
             {
@@ -1963,6 +2060,8 @@ bool menu_tiles_update(struct menu_media_controls *media, unsigned dims, bool bl
             tiles.items[i].index = SIZE_MAX;
          }
    }
+   if (tiles_press < 0)
+      tiles.drag_source = 0;
    menu_tiles_update_buttons(st, dims, settings);
    /* Keep outstanding decodes bounded, including video tasks whose
     * transfer remains resident until the first frame is ready. */
@@ -2699,7 +2798,8 @@ static void menu_tiles_draw_sort(video_frame_info_t *info)
          {
             enum msg_hash_enums id = tiles_view.sort.item[i-1];
             strlcpy(label,msg_hash_to_str(id),sizeof(label));
-            if (id == MSG_TILES_MOVE_FILE || id == MSG_TILES_PASTE_FILE)
+            if (id == MSG_TILES_MOVE_FILE || id == MSG_TILES_PASTE_FILE ||
+                  id == MSG_TILES_COPY_TO || id == MSG_TILES_MOVE_TO)
             {
                strlcat(label,"  ",sizeof(label));
                strlcat(label,tiles_view.paste_name,sizeof(label));
@@ -3243,7 +3343,23 @@ bool menu_tiles_frame(video_frame_info_t *info, const font_data_t *font,
    }
    menu_tiles_draw_transition(info,theme->background);
    menu_tiles_draw_tip(info,font,header_scale,theme->header_text,&tile_tip);
-   menu_tiles_draw_tip(info,font,header_scale,theme->header_text,&file_tip);
+   if (tiles_view.drag_source && tiles_view.drag_source <= tiles_view.count)
+   {
+      unsigned slot = menu_tile_slot(&tiles_view, tiles_view.drag_source - 1);
+      int inset = u/6;
+      int width, left, top;
+      char name[256];
+      strlcpy(name, tiles_view.items[slot].name, sizeof(name));
+      menu_tile_clip(font, name, sizeof(name), w-4*inset, header_scale);
+      width = font_driver_get_message_width((void*)font, name, strlen(name), header_scale) + 2*inset;
+      left = MAX(inset, MIN(w-width-inset, tiles_view.drag_x-width/2));
+      top = MAX(inset, tiles_view.drag_y-u-inset);
+      menu_tiles_surface(info, left, top, width, u, inset, theme->header_text >> 8);
+      gfx_display_draw_text(font, name, left+inset, top+u*7/10, info->dims,
+            (theme->header << 8) | 255, TEXT_ALIGN_LEFT, header_scale, false, 0.0f, false);
+   }
+   else
+      menu_tiles_draw_tip(info,font,header_scale,theme->header_text,&file_tip);
    menu_tiles_draw_button(info);
    if (tiles_view.header_focus)
    {

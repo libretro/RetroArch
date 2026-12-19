@@ -1,9 +1,13 @@
 /* File operations use an internal clipboard. The worker borrows the
  * source until its main-thread callback releases the busy flag. */
 static char tiles_file_source[PATH_MAX_LENGTH];
+/* A drop must not replace a file previously picked for Paste. */
+static char tiles_drop_source[PATH_MAX_LENGTH];
+static char tiles_drop_dir[PATH_MAX_LENGTH];
+static size_t tiles_drop_index;
 static bool tiles_file_cut, tiles_transfer_busy;
 #ifdef MENU_TILES_NATIVE_MOVE
-static struct retro_vfs_file_identity tiles_cut_identity;
+static struct retro_vfs_file_identity tiles_cut_identity, tiles_drop_identity;
 #endif
 
 static void menu_tiles_path_message(enum msg_hash_enums id);
@@ -16,6 +20,7 @@ struct menu_tile_transfer
    bool move;
    char destination[PATH_MAX_LENGTH];
 #ifdef MENU_TILES_NATIVE_MOVE
+   const struct retro_vfs_file_identity *identity;
    size_t staging_dir_len;
    char staging[PATH_MAX_LENGTH];
 #endif
@@ -64,8 +69,8 @@ static void menu_tiles_transfer_step(retro_task_t *task)
          struct retro_vfs_file_identity current;
          /* A cut may outlive the listing. Do not move a replacement. */
          if (filestream_stat_identity(job->source, &current) == 1 &&
-               current.dev == tiles_cut_identity.dev &&
-               !memcmp(current.id, tiles_cut_identity.id, sizeof(current.id)) &&
+               current.dev == job->identity->dev &&
+               !memcmp(current.id, job->identity->id, sizeof(current.id)) &&
                menu_tiles_rename_new(job->source, output))
             job->result = MSG_TILES_FILE_MOVED;
          goto finish;
@@ -143,7 +148,7 @@ static void menu_tiles_transfer_done(retro_task_t *task, void *data,
           (job->move && menu_tiles_in_directory(job->source, path))))
       menu_state_get_ptr()->flags |= MENU_ST_FLAG_ENTRIES_NEED_REFRESH |
             MENU_ST_FLAG_PREVENT_POPULATE;
-   if (job->result == MSG_TILES_FILE_MOVED)
+   if (job->result == MSG_TILES_FILE_MOVED && string_is_equal(job->source, tiles_file_source))
       tiles_file_source[0] = 0;
    if (!(task_get_flags(task) & RETRO_TASK_FLG_CANCELLED))
       menu_tiles_path_message(job->result);
@@ -158,7 +163,9 @@ static bool menu_tiles_transfer_action(enum msg_hash_enums action, const char *d
 {
    struct menu_tile_transfer *job;
    retro_task_t *task;
-   if (action != MSG_TILES_COPY_FILE && action != MSG_TILES_CUT_FILE &&
+   bool drop = action == MSG_TILES_COPY_TO || action == MSG_TILES_MOVE_TO;
+   const char *source = drop ? tiles_drop_source : tiles_file_source;
+   if (!drop && action != MSG_TILES_COPY_FILE && action != MSG_TILES_CUT_FILE &&
          action != MSG_TILES_PASTE_FILE && action != MSG_TILES_MOVE_FILE)
       return false;
    if (tiles_transfer_busy || !path_is_absolute(dir) || strstr(dir, "://"))
@@ -183,19 +190,24 @@ static bool menu_tiles_transfer_action(enum msg_hash_enums action, const char *d
       menu_tiles_path_message(tiles_file_cut ? MSG_TILES_READY_MOVE : MSG_TILES_READY_COPY);
       return true;
    }
-   if (!*tiles_file_source || tiles_file_cut != (action == MSG_TILES_MOVE_FILE))
+   if (drop)
+      dir = tiles_drop_dir;
+   else if (!*source || tiles_file_cut != (action == MSG_TILES_MOVE_FILE))
       goto fail;
    job = (struct menu_tile_transfer*)calloc(1, sizeof(*job));
    if (!job)
       goto fail;
-   if (fill_pathname_join(job->destination, dir, path_basename_nocompression(tiles_file_source),
+   if (fill_pathname_join(job->destination, dir, path_basename_nocompression(source),
             sizeof(job->destination)) >= sizeof(job->destination) || !(task = task_init()))
    {
       free(job);
       goto fail;
    }
-   job->source = tiles_file_source;
-   job->move = tiles_file_cut;
+   job->source = source;
+   job->move = drop ? action == MSG_TILES_MOVE_TO : tiles_file_cut;
+#ifdef MENU_TILES_NATIVE_MOVE
+   job->identity = drop ? &tiles_drop_identity : &tiles_cut_identity;
+#endif
    job->result = MSG_TILES_TRANSFER_FAILED;
    task->state = job;
    task->handler = menu_tiles_transfer_step;

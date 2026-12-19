@@ -1210,6 +1210,42 @@ static void lane_tiles(const char *driver, const char *fixture)
          CHECK(stack_depth() == depth + 1 && st->selection_ptr < entries()->size &&
                string_is_equal(entries()->list[st->selection_ptr].path, "test file.png"),
                "Paste Path missed exact file");
+         /* The second row starts with the file. The top right cell is
+          * its sibling folder. A swipe must not become a drop. */
+         {
+            char dest[720];
+            snprintf(dest, sizeof(dest), "%s/00/child/test file.png", root);
+            touch_at(-16000, 2000);
+            touch_at(16000, -17000);
+            lift_touch();
+            CHECK(!menu_tiles_sort_action(MENU_ACTION_CANCEL),
+                  "ordinary swipe picked up a file");
+            touch_at(-16000, 2000);
+            frames(MENU_INPUT_PRESS_TIME_LONG / FRAME_US + 5);
+            touch_at(16000, -17000);
+            lift_touch();
+            CHECK(menu_tiles_sort_action(MENU_ACTION_CANCEL),
+                  "hold and drag did not offer a drop");
+            CHECK(stack_depth() == depth + 1 && !path_is_valid(dest),
+                  "cancelled drop changed the directory");
+            held.x = 180;
+            held.y = 510;
+            frames(3);
+            held.left = true;
+            frames(3);
+            held.x = 540;
+            held.y = 220;
+            frames(3);
+            held.left = false;
+            frames(3);
+            CHECK(!path_is_valid(dest), "mouse drop copied before confirmation");
+            tiles_pad(ok);
+            task_queue_wait_timeout(NULL, NULL, 5000000);
+            frames(4);
+            CHECK(path_get_size(dest) == 300001 && path_get_size(path) == 300001 &&
+                  stack_depth() == depth + 1, "mouse drop did not copy to the folder");
+            unlink(dest);
+         }
          /* Tap Copy File, then use the independent text clipboard to
           * navigate without replacing the internal file selection. */
          tiles_item_panel();
@@ -1262,6 +1298,38 @@ static void lane_tiles(const char *driver, const char *fixture)
          }
          tiles_pad(cancel);
          tiles_pad(cancel);
+#ifdef RENAME_NOREPLACE
+         /* Confirm a second held drag by tapping Move to. The source
+          * row must disappear without navigating into the folder. */
+         {
+            char dest[720];
+            snprintf(dest, sizeof(dest), "%s/00/child/test file.png", root);
+            fp = fopen(path, "wb");
+            CHECK(fp != NULL, "cannot recreate drag fixture");
+            if (fp)
+            {
+               fputc(42, fp);
+               fclose(fp);
+            }
+            strlcpy(clipboard_path, path, sizeof(clipboard_path));
+            tiles_clipboard_action(ok, false);
+            touch_at(-16000, 2000);
+            frames(MENU_INPUT_PRESS_TIME_LONG / FRAME_US + 5);
+            touch_at(16000, -17000);
+            lift_touch();
+            CHECK(path_is_valid(path) && !path_is_valid(dest),
+                  "held drag moved before confirmation");
+            touch_at(0, 5000);
+            lift_touch();
+            task_queue_wait_timeout(NULL, NULL, 5000000);
+            frames(5);
+            CHECK(stack_depth() == depth + 1 && entries()->size == 2 &&
+                  !path_is_valid(path) && path_get_size(dest) == 1,
+                  "touch move did not refresh the source folder");
+            unlink(dest);
+            tiles_pad(cancel);
+         }
+#endif
          unlink(path);
          snprintf(clipboard_path, sizeof(clipboard_path), "%s\n%s", root, root);
          tiles_clipboard_action(ok, false);

@@ -34818,6 +34818,14 @@ MSG_HASH(
    "More"
    )
 MSG_HASH(
+   MSG_TILES_COPY_TO,
+   "Copy to"
+   )
+MSG_HASH(
+   MSG_TILES_MOVE_TO,
+   "Move to"
+   )
+MSG_HASH(
    MSG_TILES_COPY_FILE,
    "Copy File"
    )
