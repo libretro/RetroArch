@@ -694,7 +694,8 @@ public final class VfsImplementationSaf
 
       private int prefixLength;
       private Cursor cursor = null;
-      private byte[] scratch = new byte[0];
+      private static final byte[] EMPTY_BATCH = new byte[0];
+      private byte[] scratch = EMPTY_BATCH;
 
       /**
        * Open a Storage Access Framework directory to list its contents.
@@ -740,7 +741,7 @@ public final class VfsImplementationSaf
       {
          // Older native libraries expect an independent, exact-sized array.
          final int length = fillBatch(max);
-         return Arrays.copyOf(scratch, length);
+         return length == 0 ? EMPTY_BATCH : Arrays.copyOf(scratch, length);
       }
 
       // JNI reads this many bytes from scratch before the next fill.
@@ -768,7 +769,17 @@ public final class VfsImplementationSaf
             // Each UTF-16 unit takes at most three bytes, plus the flag and the terminator
             final int need = length + 3 * (end - start) + 2;
             if (need > scratch.length)
-               scratch = Arrays.copyOf(scratch, Math.max(need, 2 * scratch.length));
+            {
+               // Keep single entries small. Once more arrive, avoid growing
+               // every few names and copy only bytes from this batch.
+               int capacity = Math.max(need, 2 * scratch.length);
+               if (length > 0)
+                  capacity = Math.max(capacity, 512);
+               final byte[] grown = new byte[capacity];
+               if (length > 0)
+                  System.arraycopy(scratch, 0, grown, 0, length);
+               scratch = grown;
+            }
 
             scratch[length++] = (byte)(Document.MIME_TYPE_DIR.equals(cursor.getString(1)) ? 1 : 0);
             for (int i = start; i < end; ++i)

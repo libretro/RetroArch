@@ -159,6 +159,25 @@ public final class SafTest
       return n;
    }
 
+   static void readdirGrowth()
+   {
+      final FakeProvider p = provider();
+      final String longName = new String(new char[200]).replace('\0', '\u754c');
+      p.file("primary:Tree/a", 1);
+      p.file("primary:Tree/" + longName, 2);
+      p.file("primary:Tree/" + longName + "b", 3);
+      final VfsImplementationSaf.SafDirectory d = new VfsImplementationSaf.SafDirectory(
+            new ContentResolver(p), TREE, "/");
+      final byte[] first = d.readdirBatch(1);
+      final byte[] next = d.readdirBatch(3);
+      final java.util.List<String> names = new java.util.ArrayList<String>();
+      final java.util.List<Boolean> dirs = new java.util.ArrayList<Boolean>();
+      decodeBatch(first, names, dirs);
+      decodeBatch(next, names, dirs);
+      check(names.equals(java.util.Arrays.asList("a", longName, longName + "b")),
+            "growth at and within a batch preserves names and earlier results");
+   }
+
    static void readdirBatches()
    {
       final FakeProvider p = provider();
@@ -211,6 +230,7 @@ public final class SafTest
       pathsStayInsideTheTree();
       statInOneQuery();
       openExistingIsOneCall();
+      readdirGrowth();
       readdirBatches();
 
       if (failures != 0)
