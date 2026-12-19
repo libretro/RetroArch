@@ -3218,6 +3218,8 @@ static size_t pix16_draw_row_value(pix16_t *pix, const char *value,
       return cols;
    if (menu_picker_channel(&pix->entry))
       cols = MAX(cols, 3);
+   else if (selected && menu_setting_is_overlay_offset(pix->entry.enum_idx))
+      cols = MAX(cols, 6);
    else if (selected && (pix->entry.enum_idx == MENU_ENUM_LABEL_INPUT_ANALOG_SENSITIVITY
          || pix->entry.enum_idx == MENU_ENUM_LABEL_INPUT_RUMBLE_GAIN))
       cols = MAX(cols, 4);

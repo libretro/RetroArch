@@ -6551,7 +6551,9 @@ XMB_NOINLINE static int xmb_draw_item(
          unsigned w;
          uint32_t meter_color;
          /* Keep the meter fixed across changes in sign or digit count. */
-         if (menu_setting_has_zero_center(entry->enum_idx)
+         if (menu_setting_is_overlay_offset(entry->enum_idx))
+            offset = MAX(offset, xmb->font_size * 4.5f);
+         else if (menu_setting_has_zero_center(entry->enum_idx)
                || entry->enum_idx == MENU_ENUM_LABEL_INPUT_RUMBLE_GAIN)
             offset = MAX(offset, xmb->font_size * 3.25f);
          else if (entry->enum_idx == MENU_ENUM_LABEL_XMB_ALPHA_FACTOR

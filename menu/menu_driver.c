@@ -4795,7 +4795,7 @@ static void menu_diagram_infinity(void *ctx, unsigned dims, int x, int y,
    rect(ctx, dims, x, y, u, u, color);
 }
 
-static void menu_offset_axis(void *ctx, unsigned dims, int x, int y, int u,
+static int menu_offset_axis(void *ctx, unsigned dims, int x, int y, int u,
       bool vertical, float offset, uint32_t color, uint32_t idle, menu_grid_rect_t rect)
 {
    int span = (vertical ? 3 : 12) * u;
@@ -4817,6 +4817,7 @@ static void menu_offset_axis(void *ctx, unsigned dims, int x, int y, int u,
       rect(ctx, dims, x, y - u, u, 3 * u, idle);
       rect(ctx, dims, x + delta, y - 3 * u, u, 7 * u, color);
    }
+   return delta;
 }
 
 #if defined(HAVE_OVERLAY) || defined(HAVE_VIDEO_FILTER)
@@ -4990,19 +4991,25 @@ static void menu_diagram_draw(const menu_entry_t *entry,
       return;
    }
 
-   if (id == MENU_ENUM_LABEL_OVERLAY_X_OFFSET_LANDSCAPE
-         || id == MENU_ENUM_LABEL_OVERLAY_Y_OFFSET_LANDSCAPE
-         || id == MENU_ENUM_LABEL_OVERLAY_X_OFFSET_PORTRAIT
-         || id == MENU_ENUM_LABEL_OVERLAY_Y_OFFSET_PORTRAIT)
+   if (menu_setting_is_overlay_offset(id))
    {
       bool vertical = id == MENU_ENUM_LABEL_OVERLAY_Y_OFFSET_LANDSCAPE
                    || id == MENU_ENUM_LABEL_OVERLAY_Y_OFFSET_PORTRAIT;
       /* Overlay Y increases upwards, opposite to screen coordinates. */
       float offset = vertical ? -scalar : scalar;
+      int delta;
       if (!(offset >= -1.0f && offset <= 1.0f))
          return;
 
-      menu_offset_axis(ctx, dims, x, y, u, vertical, offset, color, idle, rect);
+      delta = menu_offset_axis(ctx, dims, x, y, u, vertical, offset, color, idle, rect);
+      if (entry)
+      {
+         int span = (vertical ? 3 : 12) * u;
+         int axis = vertical ? y - view_y : x - view_x;
+         int cross = vertical ? x - view_x : y - view_y;
+         menu_input_meter_track(entry, axis - span, cross + u / 2,
+               2 * span + u, MAX(6, 5 * u), span + delta, u);
+      }
       return;
    }
 
@@ -12558,6 +12565,7 @@ static bool menu_track_input(struct menu_state *menu_st, bool picker)
    int x = VIDEO_POS_X(hw->pos);
    int y = VIDEO_POS_Y(hw->pos);
    int dx, span;
+   bool vertical = false;
    rarch_setting_t *setting = NULL;
 
    if (!picker)
@@ -12568,6 +12576,17 @@ static bool menu_track_input(struct menu_state *menu_st, bool picker)
             ? picker_tracks.drag_id : picker_tracks.slider_id);
       if (!setting && !picker_tracks.sliding)
          return false;
+#ifdef HAVE_OVERLAY
+      /* Project both the initial hit and the captured drag onto the
+       * drawn axis. Keep the perpendicular coordinate for hit testing. */
+      vertical = setting && (setting->enum_idx == MENU_ENUM_LABEL_OVERLAY_Y_OFFSET_LANDSCAPE
+            || setting->enum_idx == MENU_ENUM_LABEL_OVERLAY_Y_OFFSET_PORTRAIT);
+      if (vertical)
+      {
+         x = VIDEO_POS_Y(hw->pos);
+         y = VIDEO_POS_X(hw->pos);
+      }
+#endif
    }
    if (!picker_tracks.row && !picker_tracks.sliding)
    {
@@ -12646,7 +12665,10 @@ static bool menu_track_input(struct menu_state *menu_st, bool picker)
             && abs(dx - inset - span / 2) <= MAX(1, inset))
          menu_slider_apply(setting, 0.5f);
       else if (span > 0)
-         menu_slider_apply(setting, (float)MAX(0, MIN(span, dx - inset)) / span);
+      {
+         int pos = MAX(0, MIN(span, dx - inset));
+         menu_slider_apply(setting, (float)(vertical ? span - pos : pos) / span);
+      }
    }
    else if (menu_picker_set_channel(picker_tracks.row, (dx * 255 + span / 2) / span))
       settings_redraw = true;

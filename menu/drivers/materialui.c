@@ -6956,7 +6956,9 @@ static void materialui_render_menu_entry_default(
             if (entry_selected && menu_setting_has_diagram(entry) && usable_width > 0)
             {
                unsigned w = MIN((unsigned)usable_width / 5, mui->font_data.list.glyph_width * 6);
-               if (entry->enum_idx == MENU_ENUM_LABEL_INPUT_RUMBLE_GAIN)
+               if (menu_setting_is_overlay_offset(entry->enum_idx))
+                  entry_value_width = MAX(entry_value_width, 7 * mui->font_data.list.glyph_width);
+               else if (entry->enum_idx == MENU_ENUM_LABEL_INPUT_RUMBLE_GAIN)
                   entry_value_width = MAX(entry_value_width, 5 * mui->font_data.list.glyph_width);
                if (w >= 40 && entry_value_width + mui->margin + w
                      < (unsigned)(usable_width - usable_width / 3))

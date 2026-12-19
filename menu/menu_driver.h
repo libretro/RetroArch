@@ -1033,6 +1033,19 @@ static INLINE bool menu_setting_is_response(const menu_entry_t *entry)
           || entry->enum_idx == MENU_ENUM_LABEL_INPUT_ANALOG_ANTI_DEADZONE);
 }
 
+static INLINE bool menu_setting_is_overlay_offset(enum msg_hash_enums id)
+{
+#ifdef HAVE_OVERLAY
+   return id == MENU_ENUM_LABEL_OVERLAY_X_OFFSET_LANDSCAPE
+       || id == MENU_ENUM_LABEL_OVERLAY_Y_OFFSET_LANDSCAPE
+       || id == MENU_ENUM_LABEL_OVERLAY_X_OFFSET_PORTRAIT
+       || id == MENU_ENUM_LABEL_OVERLAY_Y_OFFSET_PORTRAIT;
+#else
+   (void)id;
+   return false;
+#endif
+}
+
 static INLINE bool menu_setting_has_fixed_diagram_for(enum msg_hash_enums id, unsigned type)
 {
    if (type == ST_INT)
@@ -1053,10 +1066,7 @@ static INLINE bool menu_setting_has_fixed_diagram_for(enum msg_hash_enums id, un
           || id == MENU_ENUM_LABEL_OVERLAY_Y_SEPARATION_LANDSCAPE
           || id == MENU_ENUM_LABEL_OVERLAY_X_SEPARATION_PORTRAIT
           || id == MENU_ENUM_LABEL_OVERLAY_Y_SEPARATION_PORTRAIT
-          || id == MENU_ENUM_LABEL_OVERLAY_X_OFFSET_LANDSCAPE
-          || id == MENU_ENUM_LABEL_OVERLAY_Y_OFFSET_LANDSCAPE
-          || id == MENU_ENUM_LABEL_OVERLAY_X_OFFSET_PORTRAIT
-          || id == MENU_ENUM_LABEL_OVERLAY_Y_OFFSET_PORTRAIT
+          || menu_setting_is_overlay_offset(id)
 #endif
           || id == MENU_ENUM_LABEL_VIDEO_ASPECT_RATIO
           || id == MENU_ENUM_LABEL_VIDEO_VIEWPORT_BIAS_X
