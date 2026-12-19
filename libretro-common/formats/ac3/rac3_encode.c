@@ -650,27 +650,28 @@ static void rac3_write_channel(const rac3_encoder_t *e, rac3_bw_t *w,
    }
 }
 
-/* D15 exponents: exps[0] absolute (4 bits), then groups of three
- * differentials mapped +2 into a 7-bit value 25 a + 5 b + c. */
-static void put_exponents(rac3_bw_t *w, const uint8_t *exps, unsigned nmant, bool absexp_4bit)
+static void put_exponents(rac3_bw_t *w, const uint8_t *exps, unsigned nmant)
 {
-   unsigned ngrps = (nmant - 1) / 3, g, prev;
-   if (absexp_4bit) bw_put(w, exps[0], 4);
-   prev = exps[0];
-   for (g = 0; g < ngrps; g++)
+   unsigned i;
+   unsigned prev = exps[0];
+   size_t bit = w->bit;
+   w->bit += 4 + 7 * ((nmant - 1) / 3);
+   if (!w->p) return;
+   rac3_store_bits(w, bit, prev, 4);
+   bit += 4;
+   /* frame_exponents limits D15 steps to [-2, 2]. For three steps
+    * biased by two, expand 25*a + 5*b + c to use each exponent once.
+    * Both channel types have an even number of seven-bit groups. */
+   for (i = 6; i < nmant; i += 6, bit += 14)
    {
-      unsigned v = 0, i;
-      for (i = 0; i < 3; i++)
-      {
-         unsigned idx = 1 + g * 3 + i;
-         unsigned cur = idx < nmant ? exps[idx] : prev;
-         int d = (int)cur - (int)prev + 2;
-         if (d < 0) d = 0;
-         if (d > 4) d = 4;
-         v = v * 5 + (unsigned)d;
-         prev = cur;
-      }
-      bw_put(w, v, 7);
+      unsigned mid = exps[i - 3];
+      unsigned last = exps[i];
+      unsigned hi = 62u + 20u * exps[i - 5] + 4u * exps[i - 4]
+            + mid - 25u * prev;
+      unsigned lo = 62u + 20u * exps[i - 2] + 4u * exps[i - 1]
+            + last - 25u * mid;
+      rac3_store_bits(w, bit, (hi << 7) | lo, 14);
+      prev = last;
    }
 }
 
@@ -753,11 +754,11 @@ static size_t pack_frame(rac3_encoder_t *e, rac3_bw_t *w, unsigned csnroffst,
          for (ch = 0; ch < e->nfchans; ch++) bw_put(w, 60, 6);   /* chbwcod */
          for (ch = 0; ch < e->nfchans; ch++)
          {
-            put_exponents(w, e->scratch.alloc.exps[silent ? 0 : ch], ENC_FULL_BINS, true);
+            put_exponents(w, e->scratch.alloc.exps[silent ? 0 : ch], ENC_FULL_BINS);
             bw_put(w, 0, 2);                                     /* gainrng */
          }
          if (e->lfeon)
-            put_exponents(w, e->scratch.alloc.exps[ENC_NCH_MAX], ENC_LFE_BINS, true);
+            put_exponents(w, e->scratch.alloc.exps[ENC_NCH_MAX], ENC_LFE_BINS);
       }
       /* bit allocation parameters and SNR offsets: block 0 only */
       if (blk == 0)
