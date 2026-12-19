@@ -7565,9 +7565,10 @@ border_iterate:
          entry_rich_label  = entry_path;
 
       if (!old_list && (e->dropdown_id != MSG_UNKNOWN
-               || e->enum_idx == MENU_ENUM_LABEL_OZONE_MENU_COLOR_THEME))
+               || e->enum_idx == MENU_ENUM_LABEL_OZONE_MENU_COLOR_THEME
+               || e->enum_idx == MENU_ENUM_LABEL_OZONE_HEADER_ICON))
       {
-         bool current = e->enum_idx == MENU_ENUM_LABEL_OZONE_MENU_COLOR_THEME;
+         bool current = e->dropdown_id == MSG_UNKNOWN;
          unsigned w = MIN(entry_width / 5, ozone->fonts.entries_label.glyph_width * 7);
          unsigned gap = ozone->dimensions.entry_icon_size + 2 * ozone->dimensions.entry_icon_padding;
          if (current)
@@ -7580,7 +7581,27 @@ border_iterate:
                   + (int)x_offset - (int)(w + gap);
             int mid = (int)((float)y + scroll_y + button_height * 0.5f);
             label_width -= w + gap;
-            if (current || (e->dropdown_id == MENU_ENUM_LABEL_OZONE_MENU_COLOR_THEME
+            if (e->enum_idx == MENU_ENUM_LABEL_OZONE_HEADER_ICON
+                  || e->dropdown_id == MENU_ENUM_LABEL_OZONE_HEADER_ICON)
+            {
+               unsigned mode = current ? config_get_ptr()->uints.menu_ozone_header_icon
+                     : e->dropdown_value;
+               unsigned size = MIN(w, (unsigned)ozone->dimensions.entry_icon_size);
+               uintptr_t texture = mode == OZONE_HEADER_ICON_FIXED
+                     ? GFX_SURFACE_HANDLE(ozone->textures[OZONE_TEXTURE_RETROARCH])
+                     : GFX_SURFACE_HANDLE(ozone->icons_textures[OZONE_ENTRIES_ICONS_TEXTURE_UI]);
+               if (mode != OZONE_HEADER_ICON_NONE && texture && dispctx && dispctx->draw)
+               {
+                  float *tint = ozone->theme_dynamic.entries_icon;
+                  gfx_display_set_alpha(tint, alpha);
+                  gfx_display_blend_begin(dispctx, userdata);
+                  ozone_draw_icon(p_disp, userdata, video_dims, size, size, texture,
+                        left + (int)(w - size) / 2, mid - (int)size / 2,
+                        0.0f, 1.0f, tint, mymat);
+                  gfx_display_blend_end(dispctx, userdata);
+               }
+            }
+            else if (current || (e->dropdown_id == MENU_ENUM_LABEL_OZONE_MENU_COLOR_THEME
                   && e->idx < ARRAY_SIZE(ozone_color_themes)))
             {
                const ozone_theme_t *t = current ? ozone->theme : ozone_color_themes[e->idx].theme;

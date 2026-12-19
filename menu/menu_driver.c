@@ -5492,6 +5492,20 @@ static void menu_diagram_draw(const menu_entry_t *entry,
       }
    }
 #endif
+#ifdef HAVE_OZONE
+   if (id == MENU_ENUM_LABEL_OZONE_HEADER_SEPARATOR)
+   {
+      int half = value == OZONE_HEADER_SEPARATOR_NORMAL ? 6 : 9;
+      rect(ctx, dims, x - 9 * u, y, 5 * u, u, idle);
+      rect(ctx, dims, x + 7 * u, y, 3 * u, u, idle);
+      if (value != OZONE_HEADER_SEPARATOR_NONE)
+      {
+         rect(ctx, dims, x - half * u, y - 2 * u, (2 * half + 1) * u, u, color);
+         rect(ctx, dims, x - half * u, y + 2 * u, (2 * half + 1) * u, u, color);
+      }
+      return;
+   }
+#endif
    if (id == MENU_ENUM_LABEL_MENU_RGUI_PARTICLE_EFFECT)
    {
       if (value == RGUI_PARTICLE_EFFECT_RAIN)
@@ -5978,6 +5992,7 @@ static enum msg_hash_enums menu_dropdown_id(unsigned type, const char *label, si
    id = (enum msg_hash_enums)strtoul(label, NULL, 10);
    if (id == MENU_ENUM_LABEL_MATERIALUI_MENU_COLOR_THEME
          || id == MENU_ENUM_LABEL_OZONE_MENU_COLOR_THEME
+         || id == MENU_ENUM_LABEL_OZONE_HEADER_ICON
          || id == MENU_ENUM_LABEL_RGUI_MENU_COLOR_THEME
          || id == MENU_ENUM_LABEL_XMB_MENU_COLOR_THEME
          || id == MENU_ENUM_LABEL_MENU_PIX16_PALETTE
