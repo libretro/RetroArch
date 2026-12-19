@@ -1012,6 +1012,30 @@ static void lane_tiles(const char *driver, const char *fixture)
 
    tiles_resize(VIDEO_SCALE_PACK(720, 960));
    frames(3);
+   /* A fresh D-pad direction takes over a held touch or click.
+    * The old release must not open the folder under the pointer. */
+   for (i = 0; i < 2; i++)
+   {
+      if (i)
+      {
+         held.x = 520;
+         held.y = 220;
+         frames(2);
+         held.left = true;
+         frames(3);
+      }
+      else
+         touch_at(15000, -18000);
+      tiles_pad(RETRO_DEVICE_ID_JOYPAD_DOWN);
+      CHECK(st->selection_ptr == 2, "held pointer blocked D-pad Down");
+      held.left = false;
+      lift_touch();
+      CHECK(stack_depth() == depth && st->selection_ptr == 2,
+            "old pointer release overrode gamepad navigation");
+      tiles_pad(RETRO_DEVICE_ID_JOYPAD_UP);
+      CHECK(!st->selection_ptr, "D-pad did not return to first row");
+   }
+
    /* Translation and minor jitter must not count as zoom. Each pair
     * can change density once, even when it reverses before release. */
    tiles_pair(-12000, 0, 0, 0);

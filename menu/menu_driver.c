@@ -6684,6 +6684,7 @@ unsigned menu_event(
    int i;
    /* the mouse or the touchscreen is in use this frame */
    bool pointer_active                             = false;
+   bool tiles_direction                            = false;
    /* Used for key repeat */
    /* The auto-repeat of a held direction, on a clock of real time: the
     * first repeat comes the scroll delay after the press, the next ones
@@ -6970,6 +6971,19 @@ unsigned menu_event(
       else
          menu_tiles_pinch(0, 0, 0);
 
+      /* A fresh direction takes over an existing Tiles press. Keep
+       * suppressing pointer-bound OK and Cancel through release. */
+      if (was_pressed && !reset_pointer && !multiple_touches && !cancel_press &&
+            menu_tiles_grid_active() &&
+            (BIT256_GET_PTR(p_trigger_input, RETRO_DEVICE_ID_JOYPAD_UP) ||
+             BIT256_GET_PTR(p_trigger_input, RETRO_DEVICE_ID_JOYPAD_DOWN) ||
+             BIT256_GET_PTR(p_trigger_input, RETRO_DEVICE_ID_JOYPAD_LEFT) ||
+             BIT256_GET_PTR(p_trigger_input, RETRO_DEVICE_ID_JOYPAD_RIGHT)))
+      {
+         tiles_direction = true;
+         cancel_press = true;
+      }
+
       /* Tiles dispatches the release before the wheel. Cancel the click
        * even when a notch arrives on release or cannot move past an edge. */
       if ((pointer_hw_state->flags & (MENU_INP_PTR_FLG_PRESS_UP | MENU_INP_PTR_FLG_PRESS_DOWN))
@@ -7019,7 +7033,11 @@ unsigned menu_event(
 #endif
          {
             pointer_active           = true;
-            input_driver_hold_held_input();
+            /* The press edge already held back its button bindings.
+             * Rearming every frame would swallow fresh D-pad input. */
+            if (!was_pressed || !menu_tiles_grid_active() ||
+                  !(pointer_hw_state->flags & MENU_INP_PTR_FLG_PRESS_SELECT))
+               input_driver_hold_held_input();
          }
       }
    }
@@ -7559,7 +7577,9 @@ unsigned menu_event(
     * nothing, and the mouse's press, wheel and long press are built on
     * that. */
    if (     !(menu_st->flags & MENU_ST_FLAG_ALIVE)
-         || pointer_active)
+         || (pointer_active && !(tiles_direction &&
+               (ret == MENU_ACTION_UP || ret == MENU_ACTION_DOWN ||
+                ret == MENU_ACTION_LEFT || ret == MENU_ACTION_RIGHT))))
       ret = MENU_ACTION_NOOP;
 
    return ret;
