@@ -54,13 +54,13 @@ struct clipboard_image
    unsigned height;
 };
 
-#if defined(HAVE_IMAGEVIEWER) && defined(HAVE_RPNG) && !defined(ANDROID) && !defined(_WIN32) && \
+#if defined(HAVE_RPNG) && !defined(ANDROID) && !defined(_WIN32) && \
       (defined(HAVE_X11) || (defined(HAVE_WAYLAND) && defined(HAVE_THREADS)) || (defined(__APPLE__) && TARGET_OS_OSX))
 #define HAVE_CLIPBOARD_PNG_WRITE
 #endif
 
 #if defined(HAVE_CLIPBOARD_PNG_WRITE) || \
-      (defined(HAVE_IMAGEVIEWER) && defined(_WIN32) && !defined(_XBOX) && !defined(__WINRT__))
+      (defined(_WIN32) && !defined(_XBOX) && !defined(__WINRT__))
 #define HAVE_CLIPBOARD_IMAGE_WRITE
 struct texture_image;
 bool frontend_clipboard_set_image(const struct texture_image *image);
@@ -69,12 +69,10 @@ uint8_t *frontend_clipboard_encode_image(const struct texture_image *image, size
 #endif
 #endif
 
-#ifdef HAVE_IMAGEVIEWER
 #ifdef HAVE_RPNG
 bool frontend_clipboard_decode_png(const char *data, size_t len, void *userdata);
 #endif
 bool frontend_clipboard_get_image(struct clipboard_image *image);
-#endif
 
 RETRO_END_DECLS
 

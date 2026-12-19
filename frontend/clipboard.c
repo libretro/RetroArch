@@ -36,7 +36,7 @@ uint8_t *frontend_clipboard_encode_image(const struct texture_image *image, size
 }
 #endif
 
-#if defined(HAVE_IMAGEVIEWER) && defined(HAVE_RPNG) && !defined(ANDROID) && !defined(__APPLE__) && !defined(__WINRT__)
+#if defined(HAVE_RPNG) && !defined(ANDROID) && !defined(__APPLE__) && !defined(__WINRT__)
 #include <formats/image.h>
 bool frontend_clipboard_decode_png(const char *data, size_t len, void *userdata)
 {

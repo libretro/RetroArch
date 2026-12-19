@@ -167,7 +167,6 @@ char *frontend_clipboard_get_file(void)
    return result;
 }
 
-#ifdef HAVE_IMAGEVIEWER
 bool frontend_clipboard_get_image(struct clipboard_image *image)
 {
 #ifdef HAVE_RPNG
@@ -177,7 +176,6 @@ bool frontend_clipboard_get_image(struct clipboard_image *image)
    return false;
 #endif
 }
-#endif
 
 #ifdef HAVE_CLIPBOARD_PNG_WRITE
 #ifdef HAVE_X11

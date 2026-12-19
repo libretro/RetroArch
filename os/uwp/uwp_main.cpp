@@ -1333,7 +1333,6 @@ char *frontend_clipboard_get_file(void)
    return nullptr;
 }
 
-#ifdef HAVE_IMAGEVIEWER
 bool frontend_clipboard_get_image(struct clipboard_image *image)
 {
    using namespace winrt::Windows::ApplicationModel::DataTransfer;
@@ -1368,4 +1367,3 @@ bool frontend_clipboard_get_image(struct clipboard_image *image)
    }
    catch (...) { return false; }
 }
-#endif

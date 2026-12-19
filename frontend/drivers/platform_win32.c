@@ -59,7 +59,7 @@
 
 #include "../frontend_driver.h"
 #include "../clipboard.h"
-#ifdef HAVE_IMAGEVIEWER
+#ifdef HAVE_CLIPBOARD_IMAGE_WRITE
 #include <formats/image.h>
 #endif
 #include "../../configuration.h"
@@ -239,7 +239,6 @@ bool frontend_clipboard_set_image(const struct texture_image *image)
 }
 #endif
 
-#ifdef HAVE_IMAGEVIEWER
 bool frontend_clipboard_get_image(struct clipboard_image *image)
 {
    BITMAP bitmap;
@@ -295,7 +294,6 @@ bool frontend_clipboard_get_image(struct clipboard_image *image)
    CloseClipboard();
    return ok;
 }
-#endif
 
 char *frontend_clipboard_get_text(void)
 {

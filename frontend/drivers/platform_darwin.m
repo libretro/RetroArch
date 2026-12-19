@@ -1123,7 +1123,6 @@ char *frontend_clipboard_get_file(void)
    return utf8 ? strdup(utf8) : NULL;
 }
 
-#ifdef HAVE_IMAGEVIEWER
 #if TARGET_OS_OSX
 #import <AppKit/NSBitmapImageRep.h>
 #endif
@@ -1200,4 +1199,3 @@ bool frontend_clipboard_get_image(struct clipboard_image *image)
    return false;
 #endif
 }
-#endif

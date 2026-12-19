@@ -3975,10 +3975,8 @@ static void frontend_unix_init(void *data)
          "readClipboardFile", "()[B");
    GET_METHOD_ID(env, android_app->writeClipboardText, class,
          "writeClipboardText", "([B)V");
-#ifdef HAVE_IMAGEVIEWER
    GET_METHOD_ID(env, android_app->readClipboardImage, class,
          "readClipboardImage", "()[I");
-#endif
    GET_METHOD_ID(env, android_app->getControllerIme, class,
          "getControllerIme", "(Landroid/content/Intent;)Ljava/lang/String;");
    GET_METHOD_ID(env, android_app->getAudioDefaults, class,
@@ -5239,7 +5237,6 @@ char *frontend_clipboard_get_file(void)
    return app ? android_clipboard_string(app, app->readClipboardFile, NULL, 0) : NULL;
 }
 
-#ifdef HAVE_IMAGEVIEWER
 bool frontend_clipboard_get_image(struct clipboard_image *image)
 {
    struct android_app *app = g_android;
@@ -5292,7 +5289,6 @@ fail:
    (*env)->ExceptionClear(env);
    return false;
 }
-#endif
 
 bool frontend_clipboard_set_text(const char *text)
 {

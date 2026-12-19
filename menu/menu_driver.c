@@ -7591,19 +7591,12 @@ static bool menu_content_url(const char *text, size_t len)
 static void menu_request_content_url(const char *url, bool viewer, size_t row);
 #endif
 
-#if defined(HAVE_IMAGEVIEWER) || defined(HAVE_NETWORKING)
 static bool menu_paste_viewer_active(void)
 {
-#ifdef HAVE_IMAGEVIEWER
    return (menu_driver_state.flags & MENU_ST_FLAG_ALIVE)
          && !menu_input_dialog_get_display_kb() && menu_driver_fullscreen_viewer();
-#else
-   return false;
-#endif
 }
 
-#endif
-#ifdef HAVE_IMAGEVIEWER
 #ifdef HAVE_CLIPBOARD_IMAGE_WRITE
 /* Keep the owned decode only for an image with no backing file. */
 static struct texture_image viewer_image;
@@ -7647,7 +7640,6 @@ static void menu_open_image_file(struct menu_state *menu, const char *path)
    menu_open_image_texture(menu, &image);
    image_texture_free(&image);
 }
-#endif
 
 bool menu_driver_copy_viewer_image(void)
 {
@@ -7669,11 +7661,9 @@ bool menu_driver_paste_load_content(void)
    struct item_file *item;
    size_t idx;
    bool file_reference = false;
-#if defined(HAVE_IMAGEVIEWER) || defined(HAVE_NETWORKING)
    bool viewer = menu_paste_viewer_active();
-   if (!viewer)
-#endif
-   if (!menu_selected_load_content())
+
+   if (!viewer && !menu_selected_load_content())
       return false;
    {
       char *file = frontend_clipboard_get_file();
@@ -7687,7 +7677,6 @@ bool menu_driver_paste_load_content(void)
       }
       else
       {
-#ifdef HAVE_IMAGEVIEWER
          struct clipboard_image image = {0};
          if (frontend_clipboard_get_image(&image))
          {
@@ -7706,7 +7695,6 @@ bool menu_driver_paste_load_content(void)
             image_texture_free(&texture);
             return true;
          }
-#endif
          if (!menu_driver_read_clipboard_path(path))
             return true;
       }
@@ -7720,14 +7708,12 @@ bool menu_driver_paste_load_content(void)
       return true;
    }
 #endif
-#ifdef HAVE_IMAGEVIEWER
    if (viewer)
    {
       if (menu_paste_viewer_active())
          menu_open_image_file(&menu_driver_state, path);
       return true;
    }
-#endif
    if (!(item = menu_selected_load_content()))
       return true;
    idx = menu_driver_state.selection_ptr;
@@ -7837,7 +7823,7 @@ bool menu_drop_hits_thumbnail(const struct menu_file_drop *drop,
    return drop->x >= x && drop->x < x + dw && drop->y >= y && drop->y < y + dh;
 }
 
-#if defined(HAVE_RPNG) || defined(HAVE_IMAGEVIEWER)
+#if defined(HAVE_RPNG) || defined(HAVE_IMAGEVIEWER) || defined(HAVE_NETWORKING)
 static enum image_type_enum menu_drop_image_type(const char *src, size_t len)
 {
    if (len >= 8 && !memcmp(src, "\x89PNG\r\n\x1a\n", 8))
@@ -7977,7 +7963,6 @@ static bool menu_wallpaper_paste(rarch_setting_t *setting)
    }
    else
    {
-#if defined(HAVE_IMAGEVIEWER)
       struct clipboard_image image = {0};
       if (frontend_clipboard_get_image(&image))
       {
@@ -8001,7 +7986,6 @@ static bool menu_wallpaper_paste(rarch_setting_t *setting)
          free(image.pixels);
       }
       else
-#endif
       if (menu_driver_read_clipboard_path(path) && menu_selected_path_setting() == setting)
          ok = menu_wallpaper_source(setting, path);
    }
@@ -14652,10 +14636,8 @@ static void menu_url_result(retro_task_t *task, void *task_data,
 {
    struct menu_state *menu = &menu_driver_state;
    http_transfer_data_t *response = (http_transfer_data_t*)task_data;
-#ifdef HAVE_IMAGEVIEWER
    struct texture_image image = {0};
    image_texture_request_t request = {0};
-#endif
    if (menu_content_download != task)
       return;
    menu_content_download = NULL;
@@ -14699,7 +14681,6 @@ static void menu_url_result(retro_task_t *task, void *task_data,
             MESSAGE_QUEUE_ICON_DEFAULT, MESSAGE_QUEUE_CATEGORY_ERROR);
       return;
    }
-#ifdef HAVE_IMAGEVIEWER
    if (response->data)
    {
       enum image_type_enum type = menu_drop_image_type(response->data, response->len);
@@ -14712,15 +14693,6 @@ static void menu_url_result(retro_task_t *task, void *task_data,
    }
    menu_open_image_texture(menu, &image);
    image_texture_free(&image);
-#else
-   if (!response->data || !menu_open_http_directory((const char*)userdata,
-            response->data, response->len))
-   {
-      const char *msg = msg_hash_to_str(MSG_FAILED_TO_LOAD_CONTENT);
-      runloop_msg_queue_push(msg, strlen(msg), 1, 180, true, NULL,
-            MESSAGE_QUEUE_ICON_DEFAULT, MESSAGE_QUEUE_CATEGORY_ERROR);
-   }
-#endif
 }
 
 static void menu_content_url_loaded(retro_task_t *task, void *data, void *userdata,
