@@ -3957,6 +3957,12 @@ static void frontend_unix_init(void *data)
          "getVersionCodeExtra", "(Landroid/content/Intent;)Ljava/lang/String;");
    GET_METHOD_ID(env, android_app->getInstalledVersionCode, class,
          "getInstalledVersionCode", "()I");
+   GET_METHOD_ID(env, android_app->lookupInputDevice, class,
+         "lookupInputDevice", "(I)Landroid/view/InputDevice;");
+   GET_METHOD_ID(env, android_app->getInputDeviceName, class,
+         "getInputDeviceName", "(Landroid/view/InputDevice;)Ljava/lang/String;");
+   GET_METHOD_ID(env, android_app->getInputDeviceHardwareIds, class,
+         "getInputDeviceHardwareIds", "(Landroid/view/InputDevice;)J");
    GET_METHOD_ID(env, android_app->getControllerIme, class,
          "getControllerIme", "(Landroid/content/Intent;)Ljava/lang/String;");
    GET_METHOD_ID(env, android_app->getAudioDefaults, class,

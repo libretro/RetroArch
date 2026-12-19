@@ -567,75 +567,66 @@ static void android_keyboard_free(void)
 static bool android_input_lookup_name(char *s,
       int *vendorId, int *productId, size_t len, int id)
 {
-   JNIEnv *env      = (JNIEnv*)jni_thread_getenv();
-   jclass class     = NULL;
-   jobject device   = NULL;
-   jstring name     = NULL;
-   jmethodID method = NULL;
+   JNIEnv *env             = jni_thread_getenv();
+   struct android_app *app = g_android;
+   jobject device;
+   jstring name;
    const char *str;
-   bool found       = false;
 
-   if (!env)
+   if (!env || !app || !app->activity || !app->lookupInputDevice)
       return false;
 
-   FIND_CLASS(env, class, "android/view/InputDevice");
-   if (!class)
-      return false;
-
-   GET_STATIC_METHOD_ID(env, method, class, "getDevice",
-         "(I)Landroid/view/InputDevice;");
-   if (!method)
-      goto done;
-
-   CALL_OBJ_STATIC_METHOD_PARAM(env, device, class, method, (jint)id);
+   device = (*env)->CallObjectMethod(env, app->activity->clazz,
+         app->lookupInputDevice, (jint)id);
+   if ((*env)->ExceptionCheck(env))
+      goto fail;
    if (!device)
-      goto done;
+      return false;
 
    /* A stale port probe only needs to know whether the id resolves. */
    if (!s)
    {
-      found = true;
-      goto done;
+      (*env)->DeleteLocalRef(env, device);
+      return true;
    }
 
-   GET_METHOD_ID(env, method, class, "getName", "()Ljava/lang/String;");
-   if (!method)
-      goto done;
-
-   CALL_OBJ_METHOD(env, name, device, method);
-   if (!name)
-      goto done;
+   if (!app->getInputDeviceName)
+      goto fail_device;
+   name = (jstring)(*env)->CallObjectMethod(env, app->activity->clazz,
+         app->getInputDeviceName, device);
+   if ((*env)->ExceptionCheck(env) || !name)
+      goto fail_device;
 
    str = (*env)->GetStringUTFChars(env, name, NULL);
    if (!str)
    {
-      JNI_EXCEPTION(env);
-      goto done;
+      (*env)->DeleteLocalRef(env, name);
+      goto fail_device;
    }
    strlcpy(s, str, len);
    (*env)->ReleaseStringUTFChars(env, name, str);
+   (*env)->DeleteLocalRef(env, name);
 
    if (vendorId && productId)
    {
-      GET_METHOD_ID(env, method, class, "getVendorId", "()I");
-      if (!method)
-         goto done;
-      CALL_INT_METHOD(env, *vendorId, device, method);
-
-      GET_METHOD_ID(env, method, class, "getProductId", "()I");
-      if (!method)
-         goto done;
-      CALL_INT_METHOD(env, *productId, device, method);
+      jlong ids;
+      if (!app->getInputDeviceHardwareIds)
+         goto fail_device;
+      ids = (*env)->CallLongMethod(env, app->activity->clazz,
+            app->getInputDeviceHardwareIds, device);
+      if ((*env)->ExceptionCheck(env))
+         goto fail_device;
+      *vendorId  = (jint)(ids >> 32);
+      *productId = (jint)ids;
    }
-   found = true;
+   (*env)->DeleteLocalRef(env, device);
+   return true;
 
-done:
-   if (name)
-      (*env)->DeleteLocalRef(env, name);
-   if (device)
-      (*env)->DeleteLocalRef(env, device);
-   (*env)->DeleteLocalRef(env, class);
-   return found;
+fail_device:
+   (*env)->DeleteLocalRef(env, device);
+fail:
+   JNI_EXCEPTION(env);
+   return false;
 }
 
 static bool android_input_lookup_name_prekitkat(char *s,

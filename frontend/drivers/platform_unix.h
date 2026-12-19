@@ -327,6 +327,9 @@ struct android_app
    jmethodID setDisplayModeId;
    jmethodID getVersionCodeExtra;
    jmethodID getInstalledVersionCode;
+   jmethodID lookupInputDevice;
+   jmethodID getInputDeviceName;
+   jmethodID getInputDeviceHardwareIds;
    jmethodID getControllerIme;
    jmethodID getAudioDefaults;
    jmethodID getAudioOutputs;

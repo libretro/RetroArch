@@ -1834,6 +1834,23 @@ public class RetroActivityCommon extends NativeActivity
     }
   }
 
+  public InputDevice lookupInputDevice(int id)
+  {
+    return InputDevice.getDevice(id);
+  }
+
+  public String getInputDeviceName(InputDevice device)
+  {
+    return device.getName();
+  }
+
+  /** Called on KitKat and later. Keep both IDs from the same device as the name. */
+  @TargetApi(19)
+  public long getInputDeviceHardwareIds(InputDevice device)
+  {
+    return ((long)device.getVendorId() << 32) | (device.getProductId() & 0xffffffffL);
+  }
+
   /** Only controller IMEs override the pad name during hotplug. */
   public String getControllerIme(Intent intent)
   {
