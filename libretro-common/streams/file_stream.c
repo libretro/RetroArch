@@ -2557,9 +2557,9 @@ int filestream_close(RFILE *stream)
  */
 static int64_t filestream_read_file_to_eof(RFILE *file, void **buf)
 {
-   /* One page holds essentially every procfs entry this is used for,
-    * so the doubling below rarely runs at all. */
-   size_t   cap  = 4096;
+   /* Leave a cache line of slack after a full page of input.
+    * Larger streams grow to 16 KiB and then double. */
+   size_t   cap  = 4096 + 64;
    size_t   used = 0;
    char    *data = (char*)malloc(cap);
 
@@ -2568,41 +2568,34 @@ static int64_t filestream_read_file_to_eof(RFILE *file, void **buf)
 
    for (;;)
    {
+      /* Read through the terminator slot. Only grow if a real byte
+       * occupies it, so a page ending at EOF needs no reallocation. */
+      size_t want = cap - used;
       int64_t got;
-
-      /* Keep a spare byte for the NUL, and grow before reading so a
-       * read is never issued with zero space. */
-      if (used + 1 >= cap)
+      if (want > FILESTREAM_BULK_READ_MAX)
+         want = FILESTREAM_BULK_READ_MAX;
+      got = filestream_read(file, data + used, (int64_t)want);
+      if (got < 0 || (uint64_t)got > want)
       {
-         char  *tmp;
-         size_t want = cap * 2;
-
-         /* Refuse a doubling that would wrap, rather than allocating
-          * a smaller buffer than the offsets below assume. */
-         if (want < cap)
-         {
-            free(data);
-            return -1;
-         }
-         if (!(tmp = (char*)realloc(data, want)))
+         free(data);
+         return -1;
+      }
+      if (!got)
+         break;
+      used += (size_t)got;
+      if (used == cap)
+      {
+         char *tmp;
+         size_t next = cap < 16384 ? 16384 : cap * 2;
+         if (next <= cap || next > INT64_MAX
+               || !(tmp = (char*)realloc(data, next)))
          {
             free(data);
             return -1;
          }
          data = tmp;
-         cap  = want;
+         cap  = next;
       }
-
-      if ((got = filestream_read(file, data + used,
-                  (int64_t)(cap - used - 1))) < 0)
-      {
-         free(data);
-         return -1;
-      }
-      if (got == 0)
-         break;
-
-      used += (size_t)got;
    }
 
    data[used] = '\0';
@@ -2740,7 +2733,8 @@ int64_t filestream_read_file(const char *path, void **buf, int64_t *len)
                - (size_t)ret);
 #endif
 
-      if ((got = filestream_read(file, (uint8_t*)content_buf + ret, want)) < 0)
+      if ((got = filestream_read(file, (uint8_t*)content_buf + ret, want)) < 0
+            || got > want)
          goto error;
       if (got == 0)
          break;

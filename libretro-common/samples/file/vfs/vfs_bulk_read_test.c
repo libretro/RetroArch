@@ -140,7 +140,7 @@ static int fixture_matches(const uint8_t *buf, int64_t size)
 static int64_t wrap_size       = -1; /* override the reported size     */
 static int64_t wrap_chunk      = 0;  /* cap per read call; 0 = no cap  */
 static int64_t wrap_stop_after = -1; /* deliver N bytes, then EOF      */
-static int     wrap_fail_at    = -1; /* return -1 on the Nth call      */
+static int     wrap_fail_at    = -1; /* -2 overreports, N >= 0 fails call N */
 static int64_t wrap_delivered  = 0;
 static int     wrap_calls      = 0;
 
@@ -159,6 +159,8 @@ static int64_t wrap_read(struct retro_vfs_file_handle *stream,
 {
    int64_t got;
 
+   if (wrap_fail_at == -2)
+      return (int64_t)len + 1;
    if (wrap_fail_at >= 0 && wrap_calls == wrap_fail_at)
    {
       wrap_calls++;
@@ -431,6 +433,49 @@ static void test_short_reads(void)
       }
    }
 
+   wrap_uninstall();
+   wrap_reset();
+   remove(path);
+}
+
+static void test_unknown_size(void)
+{
+   static const int sizes[] = { 0, 4095, 4096, 4097, 4159, 4160, 4161,
+      8191, 8192, 8193,
+      16383, 16384, 16385, 32767, 32768, 32769 };
+   const char *path = "bulk_unknown.bin";
+   size_t i;
+   int pass;
+
+   if (!fixture_write(path, 32769))
+      return;
+   wrap_install();
+   for (pass = 0; pass < 2; pass++)
+      for (i = 0; i < sizeof(sizes) / sizeof(sizes[0]); i++)
+      {
+         void *buf = NULL;
+         int64_t len = -1;
+         wrap_reset();
+         wrap_size = 0;
+         wrap_chunk = pass ? 7 : 0;
+         wrap_stop_after = sizes[i];
+         CHECK(filestream_read_file(path, &buf, &len) == 1
+               && len == sizes[i] && buf && !((char*)buf)[len]
+               && fixture_matches((const uint8_t*)buf, len),
+               "unknown size, %d bytes, pass %d", sizes[i], pass);
+         free(buf);
+      }
+   for (pass = 0; pass < 2; pass++)
+   {
+      void *buf = NULL;
+      int64_t len = 0;
+      wrap_reset();
+      wrap_size = pass ? 8193 : 0;
+      wrap_fail_at = -2;
+      CHECK(!filestream_read_file(path, &buf, &len) && !buf && len == -1,
+            "reject oversized read count, pass %d", pass);
+      free(buf);
+   }
    wrap_uninstall();
    wrap_reset();
    remove(path);
@@ -773,6 +818,7 @@ int main(void)
    test_path_selection();
    test_roundtrip();
    test_short_reads();
+   test_unknown_size();
    test_file_shrank();
    test_read_error();
    test_binary_transparency();
