@@ -34,7 +34,7 @@
 struct deflate_trans_stream
 {
    void    *stream;       /* rdeflate/rinflate handle                     */
-   void    *idle;         /* finalized inflater, only while stream is NULL */
+   void    *idle;         /* finalized codec, only while stream is NULL */
    int      window_bits;
    int      level;
    int      is_inflate;
@@ -70,15 +70,10 @@ static void deflate_trans_stream_free(void *data)
    struct deflate_trans_stream *st = (struct deflate_trans_stream*)data;
    if (!st)
       return;
-   if (st->stream)
-   {
-      if (st->is_inflate)
-         rinflate_free(st->stream);
-      else
-         rdeflate_free(st->stream);
-   }
-   if (st->idle)
-      rinflate_free(st->idle);
+   if (st->is_inflate)
+      rinflate_free(st->stream ? st->stream : st->idle);
+   else
+      rdeflate_free(st->stream ? st->stream : st->idle);
    free(st);
 }
 
@@ -113,31 +108,36 @@ static bool inflate_define(void *data, const char *prop, uint32_t val)
    return false;
 }
 
+/* Start the next independent stream on whichever buffer arrives
+ * first. A caller may change window_bits between frames. */
+static void deflate_prepare(struct deflate_trans_stream *st)
+{
+   if (st->idle)
+   {
+      st->stream = st->idle;
+      st->idle = NULL;
+      if (st->is_inflate)
+         rinflate_reset(st->stream, st->window_bits);
+      else
+         rdeflate_reset(st->stream, st->level, st->window_bits);
+   }
+   else if (st->is_inflate)
+      st->stream = rinflate_new(st->window_bits);
+   else
+      st->stream = rdeflate_new(st->level, st->window_bits);
+}
+
 static void deflate_set_in(void *data, const uint8_t *in, uint32_t in_size)
 {
    struct deflate_trans_stream *st = (struct deflate_trans_stream*)data;
    if (!st)
       return;
    if (!st->stream)
-      st->stream = rdeflate_new(st->level, st->window_bits);
+      deflate_prepare(st);
    st->in_size = in_size;
    st->in_done = 0;
    if (st->stream)
       rdeflate_set_in(st->stream, in, (size_t)in_size);
-}
-
-/* Start the next independent stream on whichever buffer arrives
- * first. A caller may change window_bits between frames. */
-static void inflate_prepare(struct deflate_trans_stream *st)
-{
-   if (st->idle)
-   {
-      st->stream = st->idle;
-      st->idle = NULL;
-      rinflate_reset(st->stream, st->window_bits);
-   }
-   else
-      st->stream = rinflate_new(st->window_bits);
 }
 
 static void inflate_set_in(void *data, const uint8_t *in, uint32_t in_size)
@@ -146,7 +146,7 @@ static void inflate_set_in(void *data, const uint8_t *in, uint32_t in_size)
    if (!st)
       return;
    if (!st->stream)
-      inflate_prepare(st);
+      deflate_prepare(st);
    st->in_size = in_size;
    st->in_done = 0;
    if (st->stream)
@@ -162,12 +162,7 @@ static void deflate_set_out(void *data, uint8_t *out, uint32_t out_size)
     * before the first set_in (the zlib backend tolerates this because its
     * z_stream always exists). */
    if (!st->stream)
-   {
-      if (st->is_inflate)
-         inflate_prepare(st);
-      else
-         st->stream = rdeflate_new(st->level, st->window_bits);
-   }
+      deflate_prepare(st);
    if (!st->stream)
       return;
    if (st->is_inflate)
@@ -228,10 +223,7 @@ static bool deflate_trans(
    {
       if (flush)
       {
-         if (st->is_inflate)
-            st->idle = st->stream;
-         else
-            rdeflate_free(st->stream);
+         st->idle = st->stream;
          st->stream = NULL;
       }
       if (err)

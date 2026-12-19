@@ -106,6 +106,47 @@ static int pump(void *z, uint8_t *out, size_t cap, size_t *len, size_t step,
    }
 }
 
+/* Rebinding must produce the same bytes as a fresh encoder, even
+ * after a suspended block or a change of wrapper and window size. */
+static void check_reset(const uint8_t *src, uint8_t *out, uint8_t *ref)
+{
+   static const int bits[] = {15, -12, 31, -15};
+   static const size_t sizes[] = {0, 9, 32767, 65544, 131072, 33};
+   void *reuse = rdeflate_new(6, 15);
+   unsigned i;
+   CHECK(reuse);
+   if (!reuse)
+      return;
+   rdeflate_set_in(reuse, src, TOTAL);
+   rdeflate_set_out(reuse, out, 1);
+   rdeflate_finish(reuse);
+   {
+      size_t rd, wr;
+      CHECK(rdeflate_process(reuse, &rd, &wr) == RDEFLATE_PROCESS_NEXT);
+   }
+   for (i = 0; i < 60; i++)
+   {
+      int level = i % 10, window = bits[i % 4];
+      size_t n = sizes[(i / 10 + i) % 6];
+      size_t a = 0, b = 0;
+      int end_a = 0, end_b = 0;
+      void *fresh = rdeflate_new(level, window);
+      CHECK(fresh);
+      if (!fresh)
+         break;
+      rdeflate_reset(reuse, level, window);
+      rdeflate_set_in(reuse, src + i, n);
+      rdeflate_set_in(fresh, src + i, n);
+      rdeflate_finish(reuse);
+      rdeflate_finish(fresh);
+      CHECK(pump(reuse, out, TOTAL, &a, 997, &end_a));
+      CHECK(pump(fresh, ref, TOTAL, &b, TOTAL, &end_b));
+      CHECK(end_a && end_b && a == b && !memcmp(out, ref, a));
+      rdeflate_free(fresh);
+   }
+   rdeflate_free(reuse);
+}
+
 int main(void)
 {
    static const int    levels[] = { 0, 1, 3, 6, 9 };
@@ -118,6 +159,7 @@ int main(void)
    if (!src || !out || !back)
       return 1;
    gen(src, TOTAL);
+   check_reset(src, out, back);
 
    for (li = 0; li < sizeof(levels) / sizeof(levels[0]); li++)
    {

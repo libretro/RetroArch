@@ -178,6 +178,9 @@ int   rinflate64_process(void *stream, const uint8_t *in, size_t in_len,
 
 /* level: 0 (store) .. 9 (maximum). */
 void *rdeflate_new(int level, int window_bits);
+/* Start an independent stream, discarding previous buffers and history
+ * while retaining the workspace. Set input and output again before use. */
+void  rdeflate_reset(void *stream, int level, int window_bits);
 void  rdeflate_free(void *stream);
 void  rdeflate_set_in(void *stream, const uint8_t *in, size_t in_size);
 void  rdeflate_set_out(void *stream, uint8_t *out, size_t out_size);

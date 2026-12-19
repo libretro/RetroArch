@@ -3659,11 +3659,8 @@ static int rd_emit_block_dynamic(struct rdeflate *s)
 }
 
 /* placeholder: implemented incrementally */
-void *rdeflate_new(int level, int window_bits)
+static void rd_configure(struct rdeflate *s, int level, int window_bits)
 {
-   struct rdeflate *s = (struct rdeflate*)calloc(1, sizeof(*s));
-   if (!s)
-      return NULL;
    s->level   = level;
    /* Same window_bits convention as the decoder: >= 16 selects gzip.
     * Auto-detect has no meaning when writing, so it is treated as gzip -
@@ -3696,6 +3693,14 @@ void *rdeflate_new(int level, int window_bits)
    s->total_in = 0;
    s->adler   = 1;
    rd_set_level(s);
+}
+
+void *rdeflate_new(int level, int window_bits)
+{
+   struct rdeflate *s = (struct rdeflate*)calloc(1, sizeof(*s));
+   if (!s)
+      return NULL;
+   rd_configure(s, level, window_bits);
 #if defined(RD_CRC32_HASH_RUNTIME)
    s->use_crc_hash = (cpu_features_get() & RETRO_SIMD_SSE42) ? 1 : 0;
 #endif
@@ -3703,6 +3708,35 @@ void *rdeflate_new(int level, int window_bits)
     * mean "empty chain" (see rd_insert). */
    s->hoff = 1;
    return s;
+}
+
+void rdeflate_reset(void *data, int level, int window_bits)
+{
+   struct rdeflate *s = (struct rdeflate*)data;
+   if (!s)
+      return;
+
+   /* Every stored link is at most hoff plus a position in win.
+    * Advance beyond all of them so old chains terminate immediately.
+    * Clear both tables only when the offset needs rebasing. */
+   if (s->hoff + (int32_t)sizeof(s->win) > RD_HOFF_REBASE)
+   {
+      memset(s->head, 0, sizeof(s->head));
+      memset(s->prev, 0, sizeof(s->prev));
+      s->hoff = 1;
+   }
+   else
+      s->hoff += (int32_t)sizeof(s->win);
+
+   s->win_len = s->pos = s->block_start = s->strstart = 0;
+   s->hash = 0;
+   /* Clear the per-stream counters, frequencies, bit writer and
+    * buffer bindings. Keep the immutable fixed codes and CPU choice.
+    * Symbols and dynamic tables are rebuilt before use. */
+   memset((uint8_t*)s + offsetof(struct rdeflate, nsyms), 0,
+         offsetof(struct rdeflate, fix_lit_code) - offsetof(struct rdeflate, nsyms));
+   s->use_stored = s->use_dynamic = s->emitting = s->header_done = 0;
+   rd_configure(s, level, window_bits);
 }
 
 void rdeflate_free(void *p)
