@@ -1839,6 +1839,22 @@ public class RetroActivityCommon extends NativeActivity
     return InputDevice.getDevice(id);
   }
 
+  @TargetApi(19)
+  private static boolean keyboardIdDiffers(int id, int vendor, int product)
+  {
+    InputDevice device = InputDevice.getDevice(id);
+    return device != null && (device.getVendorId() != vendor || device.getProductId() != product);
+  }
+
+  /** Missing devices block registration until their removal is processed. */
+  public boolean keyboardIdsDiffer(int first, int second, int vendor, int product)
+  {
+    // Before KitKat all keyboards have the same implicit zero IDs.
+    return Build.VERSION.SDK_INT >= Build.VERSION_CODES.KITKAT
+        && keyboardIdDiffers(first, vendor, product)
+        && (second == first || keyboardIdDiffers(second, vendor, product));
+  }
+
   public String lookupInputDeviceName(int id)
   {
     InputDevice device = InputDevice.getDevice(id);

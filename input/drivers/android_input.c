@@ -2120,22 +2120,36 @@ static bool is_configured_as_physical_keyboard(int vendor_id, int product_id,
    if (!compare_by_id && strncmp(device_name, str, ANDROID_INPUT_DEVICE_NAME_SIZE - 1))
       return false;
 
-   /* Reject a second keyboard matching the configured IDs or name. */
-   for (i = 0; i < kbd_num; i++)
+   if (compare_by_id && kbd_num)
    {
-      if (compare_by_id)
-      {
-         int kbd_vendor_id  = 0;
-         int kbd_product_id = 0;
+      JNIEnv *env             = jni_thread_getenv();
+      struct android_app *app = g_android;
 
-         if (!engine_lookup_name(NULL, &kbd_vendor_id, &kbd_product_id,
-                  0, kbd_id[i])
-               || (vendor_id == kbd_vendor_id && product_id == kbd_product_id))
+      if (!env || !app || !app->activity || !app->keyboardIdsDiffer)
+         return false;
+
+      /* At most two keyboards precede a new one with the current limit.
+       * Repeat the last ID for an unpaired entry, avoiding a sentinel. */
+      for (i = 0; i < kbd_num; i += 2)
+      {
+         int second = i + 1 < kbd_num ? kbd_id[i + 1] : kbd_id[i];
+         jboolean differs = (*env)->CallBooleanMethod(env, app->activity->clazz,
+               app->keyboardIdsDiffer, (jint)kbd_id[i], (jint)second,
+               (jint)vendor_id, (jint)product_id);
+         if ((*env)->ExceptionCheck(env))
+         {
+            JNI_EXCEPTION(env);
+            return false;
+         }
+         if (!differs)
             return false;
       }
-      else if (!android_keyboard_name_differs(kbd_id[i], device_name))
-         return false;
+      return true;
    }
+
+   for (i = 0; i < kbd_num; i++)
+      if (!android_keyboard_name_differs(kbd_id[i], device_name))
+         return false;
    return true;
 }
 

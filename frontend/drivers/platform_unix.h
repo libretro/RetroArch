@@ -330,6 +330,7 @@ struct android_app
    jmethodID lookupInputDevice;
    jmethodID getInputDeviceName;
    jmethodID lookupInputDeviceName;
+   jmethodID keyboardIdsDiffer;
    jmethodID getInputDeviceHardwareIds;
    jmethodID getControllerIme;
    jmethodID getAudioDefaults;
