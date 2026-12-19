@@ -10512,7 +10512,9 @@ static bool ozone_scan_available(const menu_entry_t *last_entry)
 static OZONE_NOINLINE bool ozone_manage_available(ozone_handle_t *ozone,
       size_t current_selection, bool kiosk_mode_enable)
 {
-   menu_entry_t last_entry;
+   const struct menu_state *menu_st = menu_state_get_ptr();
+   const file_list_t *list;
+   const menu_file_list_cbs_t *cbs;
 
    if (kiosk_mode_enable)
       return false;
@@ -10522,10 +10524,13 @@ static OZONE_NOINLINE bool ozone_manage_available(ozone_handle_t *ozone,
          && ozone->categories_selection_ptr > ozone->system_tab_end)
       return true;
 
-   MENU_ENTRY_INITIALIZE(last_entry);
-   menu_entry_get(&last_entry, 0, current_selection, NULL, true);
+   /* Manage only needs the row type and action identifier. */
+   list = menu_st->entries.list
+         ? MENU_LIST_GET_SELECTION(menu_st->entries.list, 0) : NULL;
+   if (!list || current_selection >= list->size)
+      return false;
 
-   switch (last_entry.type)
+   switch (list->list[current_selection].type)
    {
       case FILE_TYPE_PLAYLIST_COLLECTION:
          return true;
@@ -10536,7 +10541,11 @@ static OZONE_NOINLINE bool ozone_manage_available(ozone_handle_t *ozone,
       default:
          break;
    }
-   switch (last_entry.enum_idx)
+   cbs = (const menu_file_list_cbs_t*)list->list[current_selection].actiondata;
+   if (!cbs)
+      return false;
+
+   switch (cbs->enum_idx)
    {
       case MENU_ENUM_LABEL_LOAD_CONTENT_HISTORY:
       case MENU_ENUM_LABEL_GOTO_FAVORITES:
