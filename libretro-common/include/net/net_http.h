@@ -157,6 +157,14 @@ typedef bool (*net_http_sink_spans_t)(void *userdata,
 void net_http_connection_set_sink_spans(struct http_connection_t *conn,
       net_http_sink_spans_t cb, void *userdata);
 
+/* Like the spans sink, with the sum of the run lengths already
+ * computed by the decoder. All spans are borrowed for this call only.
+ * Setting any sink replaces the previous one. */
+typedef bool (*net_http_sink_spans_sized_t)(void *userdata,
+      const struct net_http_span *spans, size_t count, size_t total);
+void net_http_connection_set_sink_spans_sized(struct http_connection_t *conn,
+      net_http_sink_spans_sized_t cb, void *userdata);
+
 void net_http_connection_set_content(struct http_connection_t *conn, const char *content_type,
       size_t content_length, const void *content);
 

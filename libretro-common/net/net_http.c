@@ -259,11 +259,31 @@ typedef struct request
    int port;
 } request_t;
 
+/* Only one sink can be installed. Keep the span modes together so
+ * the chunk decoder can test for either with one comparison. */
+enum net_http_sink_kind
+{
+   NET_HTTP_SINK_NONE,
+   NET_HTTP_SINK_BYTES,
+   NET_HTTP_SINK_SPANS,
+   NET_HTTP_SINK_SPANS_SIZED
+};
+
+struct net_http_sink
+{
+   union
+   {
+      net_http_sink_t bytes;
+      net_http_sink_spans_t spans;
+      net_http_sink_spans_sized_t sized;
+   } cb;
+   void *data;
+   enum net_http_sink_kind kind;
+};
+
 struct http_t
 {
-   net_http_sink_t sink;
-   net_http_sink_spans_t sink_spans;
-   void *sink_data;
+   struct net_http_sink sink;
    /* Borrowed runs in response.data. The chunk decoder flushes them
     * synchronously before sliding the raw tail or growing the buffer
     * (net_http_sink_due uses the receive window growth threshold). */
@@ -337,9 +357,7 @@ struct http_connection_t
    char *headers;
    char *auth;
    size_t contentlength; /* ptr alignment */
-   net_http_sink_t sink;
-   net_http_sink_spans_t sink_spans;
-   void *sink_data;
+   struct net_http_sink sink;
    net_http_source_t source;
    net_http_source_rewind_t source_rewind;
    void *source_data;
@@ -1028,9 +1046,9 @@ void net_http_connection_set_sink(struct http_connection_t *conn,
 {
    if (!conn)
       return;
-   conn->sink       = cb;
-   conn->sink_spans = NULL;
-   conn->sink_data  = userdata;
+   conn->sink.cb.bytes = cb;
+   conn->sink.kind = cb ? NET_HTTP_SINK_BYTES : NET_HTTP_SINK_NONE;
+   conn->sink.data = userdata;
 }
 
 void net_http_connection_set_sink_spans(struct http_connection_t *conn,
@@ -1038,9 +1056,19 @@ void net_http_connection_set_sink_spans(struct http_connection_t *conn,
 {
    if (!conn)
       return;
-   conn->sink       = NULL;
-   conn->sink_spans = cb;
-   conn->sink_data  = userdata;
+   conn->sink.cb.spans = cb;
+   conn->sink.kind = cb ? NET_HTTP_SINK_SPANS : NET_HTTP_SINK_NONE;
+   conn->sink.data = userdata;
+}
+
+void net_http_connection_set_sink_spans_sized(struct http_connection_t *conn,
+      net_http_sink_spans_sized_t cb, void *userdata)
+{
+   if (!conn)
+      return;
+   conn->sink.cb.sized = cb;
+   conn->sink.kind = cb ? NET_HTTP_SINK_SPANS_SIZED : NET_HTTP_SINK_NONE;
+   conn->sink.data = userdata;
 }
 
 void net_http_connection_set_content(
@@ -1521,8 +1549,6 @@ struct http_t *net_http_new(struct http_connection_t *conn)
 
    state->response.status  = -1;
    state->sink                  = conn->sink;
-   state->sink_spans            = conn->sink_spans;
-   state->sink_data             = conn->sink_data;
    state->response.owns_data    = true;
    state->response.owns_headers = true;
    state->response.flushed      = 0;
@@ -2278,7 +2304,7 @@ static bool net_http_list_has(const char *v, const char *tok, size_t toklen)
  * receive buffer is drained after every read. */
 static bool net_http_body_streams(const struct http_t *state)
 {
-   return state->sink || state->sink_spans || state->response.discard;
+   return state->sink.kind != NET_HTTP_SINK_NONE || state->response.discard;
 }
 
 /* A streamed body stays in the receive buffer, where it was read (or
@@ -2631,7 +2657,7 @@ static ssize_t net_http_receive_header(struct http_t *state, ssize_t len)
 /* Spans are kept for a chunked body going to a spans sink */
 static bool net_http_spans_kept(const struct http_t *state)
 {
-   return      state->sink_spans
+   return      state->sink.kind >= NET_HTTP_SINK_SPANS
           && !state->response.discard
           &&  state->response.bodytype == T_CHUNK;
 }
@@ -2683,7 +2709,7 @@ static bool net_http_sink_flush(struct http_t *state, size_t n)
 {
    struct response *response = (struct response*)&state->response;
 
-   if (state->sink_spans && !response->discard)
+   if (state->sink.kind >= NET_HTTP_SINK_SPANS && !response->discard)
    {
       struct net_http_span *spans = state->spans;
       size_t   total = 0;
@@ -2703,7 +2729,9 @@ static bool net_http_sink_flush(struct http_t *state, size_t n)
       }
       if (!count)
          return true;
-      if (!state->sink_spans(state->sink_data, spans, count))
+      if (!(state->sink.kind == NET_HTTP_SINK_SPANS_SIZED
+               ? state->sink.cb.sized(state->sink.data, spans, count, total)
+               : state->sink.cb.spans(state->sink.data, spans, count)))
       {
          net_http_log_transport_state(state, "sink_write_failed", -1);
          state->err     = true;
@@ -2717,7 +2745,7 @@ static bool net_http_sink_flush(struct http_t *state, size_t n)
    if (!n || response->discard)
       return true;
 
-   if (!state->sink(state->sink_data, response->data, n))
+   if (!state->sink.cb.bytes(state->sink.data, response->data, n))
    {
       net_http_log_transport_state(state, "sink_write_failed", -1);
       state->err     = true;
@@ -4069,7 +4097,7 @@ uint8_t* net_http_data(struct http_t *state, size_t* len, bool accept_err)
    }
 
    /* Nothing was retained: the body went to the sink as it arrived. */
-   if (state->sink || state->sink_spans)
+   if (state->sink.kind != NET_HTTP_SINK_NONE)
    {
       if (len)
          *len = 0;

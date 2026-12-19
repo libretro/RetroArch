@@ -259,22 +259,6 @@ static bool task_http_attempt_begin(http_handle_t *http)
    return false;
 }
 
-static bool task_http_write_spans(http_handle_t *http,
-      const struct net_http_span *spans, size_t count)
-{
-   size_t total = 0;
-   size_t i;
-   for (i = 0; i < count; i++)
-      total += spans[i].len;
-   if (filestream_writev(http->sink_file, spans, count) != (int64_t)total)
-   {
-      http->sink_failed = true;
-      return false;
-   }
-   http->sink_written += total;
-   return true;
-}
-
 /* Sink callback: append the runs of decoded body bytes to the output
  * file, as net_http received them, with one gathered write: a chunked
  * body's chunks go to the kernel from where they were received,
@@ -282,10 +266,10 @@ static bool task_http_write_spans(http_handle_t *http,
  * transfer, which is how a full disk surfaces as a failed download
  * rather than a truncated core. */
 static bool task_http_file_sink_spans(void *userdata,
-      const struct net_http_span *spans, size_t count)
+      const struct net_http_span *spans, size_t count, size_t total)
 {
    http_handle_t *http = (http_handle_t*)userdata;
-   int64_t total;
+   int64_t written;
    if (!http->sink_file || count > NET_HTTP_SINK_SPANS_MAX)
       return false;
    if (!http->attempt_started && !task_http_attempt_begin(http))
@@ -298,11 +282,16 @@ static bool task_http_file_sink_spans(void *userdata,
       task_http_error_body_append(http, spans, count);
       return true;
    }
+   /* The decoder supplies the exact total before releasing its spans. */
+#if defined(__GNUC__) && (__GNUC__ >= 4)
+   if (__builtin_expect(count != 1, 0))
+#else
    if (count != 1)
-      return task_http_write_spans(http, spans, count);
-
-   total = (int64_t)spans[0].len;
-   if (total && filestream_write(http->sink_file, spans[0].data, total) != total)
+#endif
+      written = filestream_writev(http->sink_file, spans, count);
+   else
+      written = filestream_write(http->sink_file, spans[0].data, (int64_t)total);
+   if (written != (int64_t)total)
    {
       http->sink_failed = true;
       return false;
@@ -341,7 +330,7 @@ static bool task_http_resume(http_handle_t *http, uint8_t flg)
    snprintf(headers, sizeof(headers), "Range: bytes=%s-\r\nIf-Range: %s\r\n",
          offset, http->validator);
    net_http_connection_set_headers(conn, headers);
-   net_http_connection_set_sink_spans(conn, task_http_file_sink_spans, http);
+   net_http_connection_set_sink_spans_sized(conn, task_http_file_sink_spans, http);
 
    net_http_delete(http->handle);
    http->handle            = NULL;
@@ -793,7 +782,7 @@ static void *task_push_http_transfer_generic_titled(
                   RETRO_VFS_FILE_ACCESS_WRITE,
                   RETRO_VFS_FILE_ACCESS_HINT_SEQUENTIAL_BULK)))
          goto error;
-      net_http_connection_set_sink_spans(conn,
+      net_http_connection_set_sink_spans_sized(conn,
             task_http_file_sink_spans, http);
    }
    else if (sink_path)
@@ -831,7 +820,7 @@ static void *task_push_http_transfer_generic_titled(
          }
       }
       if (http->sink_file)
-         net_http_connection_set_sink_spans(conn,
+         net_http_connection_set_sink_spans_sized(conn,
                task_http_file_sink_spans, http);
    }
 
