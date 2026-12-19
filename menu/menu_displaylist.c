@@ -557,11 +557,12 @@ typedef struct menu_file_browser_stem
    uint32_t hash;
 } menu_file_browser_stem_t;
 
-static bool menu_file_browser_stems_equal(const char *a, const char *b,
+static bool menu_file_browser_stems_equal(const char *a, const struct item_file *other,
       size_t len)
 {
+   const char *b = other->path;
    size_t k;
-   if (menu_file_browser_stem_length(b) != len)
+   if (menu_file_browser_stem_length(b, (menu_file_list_cbs_t*)other->actiondata) != len)
       return false;
    for (k = 0; k < len; k++)
       if (a[k] != b[k] && TOLOWER(a[k]) != TOLOWER(b[k]))
@@ -576,7 +577,7 @@ static void menu_file_browser_stem_insert(menu_file_browser_stem_t *stems,
 {
    const char *path = list->list[idx].path;
    menu_file_list_cbs_t *cbs = (menu_file_list_cbs_t*)list->list[idx].actiondata;
-   size_t len = menu_file_browser_stem_length(path);
+   size_t len = menu_file_browser_stem_length(path, cbs);
    uint32_t hash = 2166136261u;
    size_t k, bucket;
 
@@ -587,7 +588,7 @@ static void menu_file_browser_stem_insert(menu_file_browser_stem_t *stems,
    {
       const menu_file_browser_stem_t *st = &stems[bucket];
       if (st->hash == hash
-            && menu_file_browser_stems_equal(path, list->list[st->row - 1].path, len))
+            && menu_file_browser_stems_equal(path, &list->list[st->row - 1], len))
       {
          menu_file_list_cbs_t *other =
                (menu_file_list_cbs_t*)list->list[st->row - 1].actiondata;

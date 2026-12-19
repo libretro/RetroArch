@@ -197,7 +197,8 @@ typedef struct menu_file_list_cbs
    unsigned checked : 1;
    unsigned action_ok_full_path : 1;
    unsigned file_unit : 4; /* 0 = stack/ordinary, 1 = date, 2..8 = B..EiB */
-   unsigned file_extension_state : 8; /* enum menu_file_browser_extension_state */
+   unsigned file_extension_state : 2; /* enum menu_file_browser_extension_state */
+   unsigned file_stem_len : 16; /* bytes in the immutable row path, 0 if uncached */
 } menu_file_list_cbs_t;
 
 size_t menu_entries_get_title(char *s, size_t len);
@@ -289,7 +290,7 @@ void menu_entry_get(menu_entry_t *entry, size_t stack_idx,
  * entry or list mutation. Actions and snapshots must use menu_entry_get. */
 const char *menu_entry_get_draw(menu_entry_t *entry, size_t i, file_list_t *list);
 
-size_t menu_file_browser_stem_length(const char *path);
+size_t menu_file_browser_stem_length(const char *path, menu_file_list_cbs_t *cbs);
 
 int menu_entry_action(
       menu_entry_t *entry, size_t i, enum menu_action action);

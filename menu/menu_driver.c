@@ -443,6 +443,7 @@ static menu_file_list_cbs_t *menu_cbs_alloc(void)
       if (cbs)
       {
          cbs->file_unit = 0;
+         cbs->file_stem_len = 0;
          cbs->file_extension_state = MENU_FILE_BROWSER_EXTENSION_STATE_FULL;
       }
       return cbs;
@@ -491,33 +492,33 @@ static bool menu_should_pop_stack(const char *label)
  * extension, or strlen(@path) when there is no extension.  A sole
  * leading dot in the basename (".gitignore") is part of the name.
  **/
-size_t menu_file_browser_stem_length(const char *path)
+size_t menu_file_browser_stem_length(const char *path, menu_file_list_cbs_t *cbs)
 {
-   /* path_get_extension(), on the basename found once */
-   const char *name = path_basename(path);
-   const char *dot  = strrchr(name, '.');
+   const char *name, *dot;
+   size_t len;
+   if (cbs->file_stem_len)
+      return cbs->file_stem_len;
 
-   return (dot && dot[1] && dot > name)
+   name = path_basename(path);
+   dot  = strrchr(name, '.');
+   len  = (dot && dot[1] && dot > name)
          ? (size_t)(dot - path) : strlen(path);
+   if (len <= UINT16_MAX)
+      cbs->file_stem_len = (unsigned)len;
+   return len;
 }
 
 /* Rewrites the drawn label only; the entry path is left alone. */
 static void menu_file_browser_format_display_name(const char *path,
-      uint8_t state, char *s, size_t len)
+      menu_file_list_cbs_t *cbs, char *s, size_t len)
 {
    size_t _len;
-   size_t stem_len;
-
-   if (   !path || !*path || !len
-       || state == MENU_FILE_BROWSER_EXTENSION_STATE_FULL)
-      return;
-
-   stem_len = menu_file_browser_stem_length(path);
+   size_t stem_len = menu_file_browser_stem_length(path, cbs);
    _len     = (stem_len < len) ? stem_len : len - 1;
    memcpy(s, path, _len);
    s[_len] = '\0';
 
-   if (state != MENU_FILE_BROWSER_EXTENSION_STATE_HINT)
+   if (cbs->file_extension_state != MENU_FILE_BROWSER_EXTENSION_STATE_HINT)
       return;
 
    _len += strlcpy_lit(s + _len, " (", len - _len);
@@ -681,15 +682,13 @@ static const char *menu_entry_resolve(menu_entry_t *entry, size_t stack_idx,
       if (    (entry_flags & MENU_ENTRY_FLAG_RICH_LABEL_ENABLED)
             && cbs->action_label)
       {
-         cbs->action_label(list,
-               entry->type, (unsigned)i,
-               label, path,
-               entry->rich_label,
-               sizeof(entry->rich_label));
-
-         menu_file_browser_format_display_name(path,
-               cbs->file_extension_state, entry->rich_label,
-               sizeof(entry->rich_label));
+         if (cbs->file_extension_state != MENU_FILE_BROWSER_EXTENSION_STATE_FULL
+               && path && *path)
+            menu_file_browser_format_display_name(path, cbs,
+                  entry->rich_label, sizeof(entry->rich_label));
+         else
+            cbs->action_label(list, entry->type, (unsigned)i,
+                  label, path, entry->rich_label, sizeof(entry->rich_label));
 
          if (!path_enabled && display_path == entry->path && !*entry->rich_label)
             path_enabled = true;

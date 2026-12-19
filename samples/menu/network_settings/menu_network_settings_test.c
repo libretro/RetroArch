@@ -572,6 +572,33 @@ static void smb_progressive_browser(enum menu_action completion_action,
             expected = MENU_FILE_BROWSER_EXTENSION_STATE_HINT;
          if (cbs->file_extension_state != expected)
             correct = false;
+         if (name && (string_is_equal(name, "z_0017.rom")
+                  || !strncmp(name, "a_001same.", 10)))
+         {
+            unsigned draw;
+            const char *stem = name[0] == 'z' ? "z_0017" : "a_001same";
+            const char *shown = expected == MENU_FILE_BROWSER_EXTENSION_STATE_HINT
+                  ? (string_is_equal(name, "a_001same.bin")
+                     ? "a_001same (bin)" : "a_001same (rom)") : stem;
+            for (draw = 0; draw < 2; draw++)
+            {
+               menu_entry_t entry;
+               const char *view;
+               MENU_ENTRY_INITIALIZE(entry);
+               entry.flags = MENU_ENTRY_FLAG_PATH_ENABLED | MENU_ENTRY_FLAG_RICH_LABEL_ENABLED;
+               view = menu_entry_get_draw(&entry, index, buf);
+               if (view != name)
+                  correct = false;
+               if (expected == MENU_FILE_BROWSER_EXTENSION_STATE_FULL)
+               {
+                  if (entry.rich_label[0] || cbs->file_stem_len)
+                     correct = false;
+               }
+               else if (!string_is_equal(entry.rich_label, shown)
+                     || cbs->file_stem_len != strlen(stem))
+                  correct = false;
+            }
+         }
       }
       CHECK(correct, "staged SMB rows preserve extension display and duplicate hints");
    }
