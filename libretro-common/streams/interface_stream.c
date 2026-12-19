@@ -98,7 +98,6 @@ static bool intfstream_buffered_fill(intfstream_internal_t *intf, uint64_t pos)
 
 intfstream_t *intfstream_open_buffered(const char *path, uint64_t window)
 {
-   intfstream_info_t      info;
    intfstream_internal_t *fd = NULL;
    RFILE                 *fp = NULL;
    int64_t                sz;
@@ -116,27 +115,20 @@ intfstream_t *intfstream_open_buffered(const char *path, uint64_t window)
       return NULL;
    }
 
-   memset(&info, 0, sizeof(info));
-   info.type = INTFSTREAM_BUFFERED;
-
-   if (!(fd = (intfstream_internal_t*)intfstream_init(&info)))
-   {
-      filestream_close(fp);
-      return NULL;
-   }
-
    /* No refill can use more than the file's opening length. */
    if (window > (uint64_t)sz)
       window = (uint64_t)sz;
-   if (window > SIZE_MAX || (window
-         && !(fd->u.buffered.buf = (uint8_t*)malloc((size_t)window))))
+   if (window > SIZE_MAX - sizeof(*fd)
+         || !(fd = (intfstream_internal_t*)malloc(sizeof(*fd) + (size_t)window)))
    {
       filestream_close(fp);
-      free(fd);
       return NULL;
    }
 
+   memset(fd, 0, sizeof(*fd));
+   fd->type            = INTFSTREAM_BUFFERED;
    fd->u.buffered.fp   = fp;
+   fd->u.buffered.buf  = (uint8_t*)(fd + 1);
    fd->u.buffered.cap  = window;
    fd->u.buffered.size = (uint64_t)sz;
    return fd;
@@ -275,8 +267,7 @@ int intfstream_close(intfstream_internal_t *intf)
       case INTFSTREAM_BUFFERED:
          if (intf->u.buffered.fp)
             filestream_close(intf->u.buffered.fp);
-         if (intf->u.buffered.buf)
-            free(intf->u.buffered.buf);
+         /* The window is part of the stream allocation. */
          intf->u.buffered.fp  = NULL;
          intf->u.buffered.buf = NULL;
          return 0;
