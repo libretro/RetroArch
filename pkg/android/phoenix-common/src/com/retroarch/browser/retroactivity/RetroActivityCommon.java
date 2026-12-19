@@ -2202,7 +2202,8 @@ public class RetroActivityCommon extends NativeActivity
     static String name(Object device)
     {
       CharSequence name = ((AudioDeviceInfo)device).getProductName();
-      return name == null ? null : name.toString();
+      // Native uses the same fallback for null and empty product names.
+      return name == null || name.length() == 0 ? null : name.toString();
     }
 
     static long caps(Context context, int id)
