@@ -58,6 +58,25 @@ bool input_device_ignored(uint16_t vid, uint16_t pid)
 
 extern hid_driver_t hidraw_hid;
 
+static unsigned test_view_reads, test_button_copies;
+static bool test_no_view;
+
+const input_pad_view_t *__real_pad_connection_view(joypad_connection_t *slot);
+const input_pad_view_t *__wrap_pad_connection_view(joypad_connection_t *slot)
+{
+   test_view_reads++;
+   return test_no_view ? NULL : __real_pad_connection_view(slot);
+}
+
+void __real_pad_connection_get_buttons(joypad_connection_t *slot,
+      unsigned pad, input_bits_t *buttons);
+void __wrap_pad_connection_get_buttons(joypad_connection_t *slot,
+      unsigned pad, input_bits_t *buttons)
+{
+   test_button_copies++;
+   __real_pad_connection_get_buttons(slot, pad, buttons);
+}
+
 #include "../joypad_bridge_checked/bridge_view.h"
 
 /* hidraw as the HID joypad driver (hid_joypad.c) has it */
@@ -713,6 +732,34 @@ int main(void)
          && hidraw_hid.button(hid, 0, HAT_MAP(0, HAT_LEFT_MASK))
          && !hidraw_hid.button(hid, 0, HAT_MAP(0, HAT_RIGHT_MASK)),
          "a pad with no handler: its buttons or hat are not read");
+   {
+      rarch_joypad_info_t info;
+      uint16_t keys[RARCH_FIRST_CUSTOM_BIND];
+      uint32_t axes[RARCH_FIRST_CUSTOM_BIND];
+      unsigned i;
+      int16_t state;
+      memset(&info, 0, sizeof(info));
+      for (i = 0; i < RARCH_FIRST_CUSTOM_BIND; i++)
+      {
+         keys[i] = 0;
+         axes[i] = AXIS_NONE;
+      }
+      keys[0] = 1;
+      keys[1] = HAT_MAP(0, HAT_LEFT_MASK);
+      axes[2] = AXIS_POS(0);
+      test_view_reads = test_button_copies = 0;
+      state = hidraw_hid.state(hid, &info, keys, axes, 0);
+      CHECK(state == 7 && test_view_reads == 1 && !test_button_copies,
+            "bound buttons, hat and axis should share one borrowed view");
+      CHECK(hidraw_hid.button(hid, 0, 1) && !test_button_copies,
+            "a single button should read the borrowed view");
+      test_no_view = true;
+      test_view_reads = test_button_copies = 0;
+      state = hidraw_hid.state(hid, &info, keys, axes, 0);
+      CHECK(state == 5 && test_view_reads == 1 && test_button_copies == 1,
+            "without a view the binds should share one button snapshot");
+      test_no_view = false;
+   }
    {
       const input_pad_view_t *v = hidraw_hid.view(hid, 0);
       CHECK(v && v->hats == 4 && v->axes[0] == 32767

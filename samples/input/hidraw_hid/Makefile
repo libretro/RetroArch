@@ -28,7 +28,7 @@ CFLAGS  += -Wall -std=gnu99 -g1 -O1 -U_FORTIFY_SOURCE -D_GNU_SOURCE \
            -DHAVE_HID -DHAVE_HIDRAW -DHAVE_THREADS \
            -I$(RARCH_DIR) -I$(RARCH_DIR)/input -I$(LRC)/include
 WRAP    := open read write ioctl close opendir readdir closedir \
-           epoll_create epoll_ctl epoll_wait
+           epoll_create epoll_ctl epoll_wait pad_connection_view pad_connection_get_buttons
 LDFLAGS += $(foreach f,$(WRAP),-Wl,--wrap=$(f)) -lpthread -lm
 
 ifneq ($(SANITIZER),)

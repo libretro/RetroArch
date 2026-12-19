@@ -48,6 +48,8 @@
 #include "../input_defines.h"
 #include "../../tasks/tasks_internal.h"
 #include "../input_driver.h"
+#include "../include/input_pad_view.h"
+#include "usb_hid_state.h"
 #include "../../verbosity.h"
 
 #define HIDRAW_REPORT_MAX 256
@@ -566,32 +568,15 @@ static void hidraw_hid_joypad_get_buttons(void *data, unsigned port,
 static int16_t hidraw_hid_joypad_button(void *data,
       unsigned port, uint16_t joykey)
 {
+   const input_pad_view_t *view;
    input_bits_t buttons;
-   unsigned hat_dir;
 
-   if (port >= MAX_USERS)
+   if (port >= MAX_USERS || (joykey >= 256 && !GET_HAT_DIR(joykey)))
       return 0;
-   /* the hat of a pad read from its descriptor; handlers give theirs
-    * as the RetroPad's D-pad */
-   if ((hat_dir = GET_HAT_DIR(joykey)))
-   {
-      hidraw_hid_t *hid = (hidraw_hid_t*)data;
-      const input_pad_view_t *view;
-      if (     !hid || GET_HAT(joykey) != 0
-            || !(view = pad_connection_view(&hid->slots[port])))
-         return 0;
-      switch (hat_dir)
-      {
-         case HAT_UP_MASK:    return (view->hats & 1) != 0;
-         case HAT_DOWN_MASK:  return (view->hats & 2) != 0;
-         case HAT_LEFT_MASK:  return (view->hats & 4) != 0;
-         case HAT_RIGHT_MASK: return (view->hats & 8) != 0;
-      }
-      return 0;
-   }
-   /* every one get_buttons() says: a home button's menu toggle is
-    * past the first 32 */
-   if (joykey >= 256)
+   view = hidraw_hid_joypad_view(data, port);
+   if (view)
+      return input_pad_view_button(view, joykey);
+   if (GET_HAT_DIR(joykey))
       return 0;
    hidraw_hid_joypad_get_buttons(data, port, &buttons);
    return BIT256_GET(buttons, joykey) != 0;
@@ -604,23 +589,7 @@ static int16_t hidraw_hid_joypad_axis(void *data,
 
    if (!hid || port >= MAX_USERS)
       return 0;
-   /* the sticks, then what a handler has past them: a DualShock 3's
-    * pressures */
-   if (AXIS_NEG_GET(joyaxis) < 16)
-   {
-      int16_t val = pad_connection_get_axis(&hid->slots[port],
-            port, AXIS_NEG_GET(joyaxis));
-      if (val < 0)
-         return val;
-   }
-   else if (AXIS_POS_GET(joyaxis) < 16)
-   {
-      int16_t val = pad_connection_get_axis(&hid->slots[port],
-            port, AXIS_POS_GET(joyaxis));
-      if (val > 0)
-         return val;
-   }
-   return 0;
+   return usb_hid_bound_axis(&hid->slots[port], port, joyaxis);
 }
 
 static int16_t hidraw_hid_joypad_state(
@@ -630,21 +599,16 @@ static int16_t hidraw_hid_joypad_state(
       const uint32_t *joyaxes,
       unsigned port)
 {
-   unsigned i;
-   int16_t ret       = 0;
-   uint16_t port_idx = joypad_info->joy_idx;
+   hidraw_hid_t *hid = (hidraw_hid_t*)data;
+   unsigned idx = joypad_info->joy_idx;
+   const input_pad_view_t *view;
 
-   for (i = 0; i < RARCH_FIRST_CUSTOM_BIND; i++)
-   {
-      if (     joykeys[i] != NO_BTN
-            && hidraw_hid_joypad_button(data, port_idx, joykeys[i]))
-         ret |= (1 << i);
-      else if (joyaxes[i] != AXIS_NONE
-            && ((float)abs(hidraw_hid_joypad_axis(data, port_idx, joyaxes[i]))
-               / 0x8000) > joypad_info->axis_threshold)
-         ret |= (1 << i);
-   }
-   return ret;
+   if (!hid || idx >= MAX_USERS)
+      return 0;
+   view = pad_connection_view(&hid->slots[idx]);
+   if (view)
+      return input_pad_view_state(view, joypad_info, joykeys, joyaxes);
+   return usb_hid_bound_state(&hid->slots[idx], joypad_info, joykeys, joyaxes);
 }
 
 static bool hidraw_hid_joypad_rumble(void *data, unsigned pad,
