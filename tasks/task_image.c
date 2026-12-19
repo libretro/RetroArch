@@ -468,7 +468,6 @@ typedef struct
    unsigned upscale_threshold;
    unsigned downscale_cap;
    uint8_t flags;
-   bool borrow_paths;
 } task_image_set_t;
 
 /* The zeroed items immediately follow the header in the same allocation. */
@@ -610,8 +609,6 @@ static void task_image_set_free(task_image_set_t *set)
          image_texture_free(item->img);
          free(item->img);
       }
-      if (!set->borrow_paths)
-         free((void*)item->path);
    }
    free(set);
 }
@@ -631,26 +628,40 @@ bool task_push_image_load_set(const char *const *paths,
    retro_task_t *t;
    unsigned i;
    size_t count = n;
+   size_t bytes;
+   char *dst = NULL;
+   bool borrow = (load_flags & TASK_IMAGE_LOAD_BORROW_PATHS) != 0;
 
-   /* The items share the set's lifetime, including partial setup. */
+   /* Owned strings follow the items and share their lifetime. Borrowed
+    * strings need neither a sizing pass nor storage in the set. */
    if (!paths || !n || !cb
          || count > ((size_t)-1 - sizeof(*set)) / sizeof(task_image_set_item_t))
       return false;
-   if (!(set = (task_image_set_t*)calloc(1,
-               sizeof(*set) + count * sizeof(task_image_set_item_t))))
+   bytes = sizeof(*set) + count * sizeof(task_image_set_item_t);
+   if (!borrow)
+      for (i = 0; i < n; i++)
+      {
+         size_t len = paths[i] ? strlen(paths[i]) : 0;
+         if (len >= (size_t)-1 - bytes)
+            return false;
+         bytes += len + 1;
+      }
+   if (!(set = (task_image_set_t*)calloc(1, bytes)))
       return false;
    set->n = n;
-   set->borrow_paths = (load_flags & TASK_IMAGE_LOAD_BORROW_PATHS) != 0;
+   if (!borrow)
+      dst = (char*)(task_image_set_items(set) + count);
    for (i = 0; i < n; i++)
    {
       task_image_set_item_t *item = task_image_set_items(set) + i;
       const char *path = paths[i] ? paths[i] : "";
-      if (set->borrow_paths)
-         item->path = path;
-      else if (!(item->path = strdup(path)))
+      item->path = path;
+      if (dst)
       {
-         task_image_set_free(set);
-         return false;
+         size_t len = strlen(path) + 1;
+         memcpy(dst, path, len);
+         item->path = dst;
+         dst += len;
       }
       item->ud = item_uds ? item_uds[i] : NULL;
    }

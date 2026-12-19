@@ -871,7 +871,8 @@ int main(void)
 
    /* ---- a set: every file to its callback, in order ---- */
    {
-      const char *paths[4] = { "slice_fixture.png", "slice_fixture.png",
+      char first[] = "slice_fixture.png";
+      const char *paths[4] = { first, "slice_fixture.png",
          "no_such_file.png", "slice_fixture.png" };
       void *uds[4] = { (void*)0, (void*)1, (void*)2, (void*)3 };
       uint64_t tag = 0;
@@ -879,6 +880,8 @@ int main(void)
       set_seen = set_good = set_null = set_probe_still = 0;
       CHECK(task_push_image_load_set(paths, uds, 4, 0, 0, 0,
             set_item_cb, 42), "image set queued");
+      first[0] = 0; /* The queued set owns its copy. */
+      paths[0] = "slice_fixture.png";
       set_pump();
       CHECK(set_seen == 4 && set_order[0] == 0 && set_order[1] == 1
             && set_order[2] == 2 && set_order[3] == 3,
