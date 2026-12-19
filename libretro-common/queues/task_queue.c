@@ -2518,6 +2518,7 @@ static retro_time_t task_timers_run(retro_atomic_ptr_t *inbox,
       retro_task_t **list, int *wakes_seen, unsigned *released)
 {
    retro_time_t  now  = 0;
+   retro_task_t *prev = NULL;
    retro_task_t *task = task_stack_take(inbox);
    int wakes          = retro_atomic_load_acquire_int(&task_timer_wakes);
 
@@ -2530,7 +2531,16 @@ static retro_time_t task_timers_run(retro_atomic_ptr_t *inbox,
          (*released)++;
       }
       else
-         task_timed_insert(list, task);
+      {
+         /* Only this consumer changes the timed list. For increasing
+          * or equal deadlines continue the search past the previous
+          * insertion, keeping older tasks first on ties. A woken task
+          * goes straight to the ready queue and is never retained. */
+         retro_task_t **start = prev && prev->when <= task->when
+               ? &prev->next : list;
+         task_timed_insert(start, task);
+         prev = task;
+      }
       task = next;
    }
 

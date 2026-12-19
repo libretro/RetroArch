@@ -440,6 +440,49 @@ static void test_scalar_publication(void)
 }
 
 #ifdef TASK_QUEUE_LF
+/* A sorted run, a wake bypassing insertion, then an earlier deadline.
+ * Equal times must follow both existing and newly inserted peers. */
+static void test_timer_inbox(void)
+{
+   static const unsigned offset[] = {2, 5, 1, 2, 3, 5, 5, 0, 2};
+   static const unsigned order[] = {7, 2, 0, 3, 8, 1, 5, 6};
+   retro_time_t base = cpu_features_get_time_usec() + 60000000;
+   retro_atomic_ptr_t inbox;
+   retro_task_t *items[9];
+   retro_task_t *list = NULL;
+   unsigned i, released = 0;
+   int seen = retro_atomic_load_acquire_int(&task_timer_wakes);
+   retro_atomic_ptr_init(&inbox, NULL);
+   for (i = 0; i < 9; i++)
+   {
+      retro_task_t *t = items[i] = task_init();
+      assert(t);
+      t->when = base + offset[i];
+      t->parked = true;
+      if (i == 4)
+      {
+         task_set_flags(t, RETRO_TASK_FLG_MAIN_THREAD, true);
+         retro_atomic_store_release_int(&t->wake, 1);
+      }
+      if (i < 2)
+         task_timed_insert(&list, t);
+      else
+         task_stack_push(&inbox, t);
+   }
+   assert(task_timers_run(&inbox, &list, &seen, &released) == base);
+   assert(released == 1 && task_main_ready.front == items[4]);
+   assert(task_main_ready.back == items[4] && !items[4]->when);
+   task_main_ready.front = task_main_ready.back = NULL;
+   for (i = 0; i < 8; i++)
+   {
+      assert(list == items[order[i]]);
+      list = list->next;
+   }
+   assert(!list);
+   for (i = 0; i < 9; i++)
+      free(items[i]);
+}
+
 static unsigned cleaned;
 
 static void delayed_cleanup(retro_task_t *t)
@@ -718,6 +761,7 @@ int main(void)
    task_queue_deinit();
    test_regular_progress();
 #ifdef TASK_QUEUE_LF
+   test_timer_inbox();
    test_live_unlink();
    test_delayed_cleanup();
 #endif
