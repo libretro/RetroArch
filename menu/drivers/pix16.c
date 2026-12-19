@@ -2061,28 +2061,13 @@ static void pix16_face_icon(pix16_t *pix, int x, int y,
             pix16_fill(pix, x + 2 + k, y + 2 + r, 1, 1, c);
 }
 
-/* Shoulder buttons and Start, named for the chosen style */
-static void pix16_button_names(const pix16_t *pix, const char **l,
-      const char **r, const char **start)
+/* Borrowed for the layout and draw of one guide or header. */
+typedef struct
 {
-   if (pix->keys && !config_get_ptr()->bools.menu_unified_controls)
-   {
-      bool narrow = pix16_fb_w < PIX16_WIDE_W;
-      *l     = narrow ? "PGU" : "PGUP";
-      *r     = narrow ? "PGD" : "PGDN";
-      *start = narrow ? "SPC" : "SPACE";
-      return;
-   }
-   *l = menu_button_style_label(MENU_ACTION_SCROLL_UP, pix->buttons, NULL);
-   *r = menu_button_style_label(MENU_ACTION_SCROLL_DOWN, pix->buttons, NULL);
-   *start = menu_button_style_label(MENU_ACTION_START, pix->buttons, NULL);
-   if (!*l) *l = "L";
-   if (!*r) *r = "R";
-   if (!*start) *start = "START";
-}
-
-static int pix16_pill(pix16_t *pix, int x, int y, const char *text,
-      uint16_t bg, uint16_t fg);
+   const char *text;
+   int width;
+   enum pix16_face face;
+} pix16_button_t;
 
 static const char *pix16_select_name(const pix16_t *pix)
 {
@@ -2130,41 +2115,37 @@ static const char *pix16_face_text(const pix16_t *pix, bool ok,
    label = menu_button_style_label(action, pix->buttons, &pos);
    if (pos != RETRO_DEVICE_ID_JOYPAD_A && pos != RETRO_DEVICE_ID_JOYPAD_B)
       return string_is_empty(label) ? "?" : label;
-   if (face)
-      *face = pos == RETRO_DEVICE_ID_JOYPAD_B
-            ? PIX16_FACE_BOTTOM : PIX16_FACE_RIGHT;
+   *face = pos == RETRO_DEVICE_ID_JOYPAD_B
+         ? PIX16_FACE_BOTTOM : PIX16_FACE_RIGHT;
    return NULL;
 }
 
-static int pix16_face_width(const pix16_t *pix, const char *key)
+static void pix16_measure_face(const pix16_t *pix, bool ok, pix16_button_t *button)
 {
-   return key ? pix16_text_w(key) + PIX16_PILL_PAD(pix)
-         + PIX16_PILL_GAP(pix) : 13;
+   button->text = pix16_face_text(pix, ok, &button->face);
+   button->width = button->text ? pix16_text_w(button->text)
+         + PIX16_PILL_PAD(pix) + PIX16_PILL_GAP(pix) : 13;
 }
 
-static int pix16_okback_width(const pix16_t *pix, bool ok)
-{
-   return pix16_face_width(pix, pix16_face_text(pix, ok, NULL));
-}
+static int pix16_pill(pix16_t *pix, int x, int y, const char *text,
+      int w, uint16_t bg, uint16_t fg);
 
 /* OK or back: the pad's face button, or its key without a pad */
 static void pix16_hit_add(pix16_t *pix, int x, int y, int w, int h,
       enum pix16_hit_kind kind, size_t value);
 
-static int pix16_okback(pix16_t *pix, int x, int y, bool ok, bool jrpg)
+static int pix16_okback(pix16_t *pix, int x, int y, bool ok, bool jrpg,
+      const pix16_button_t *button)
 {
-   enum pix16_face face = PIX16_FACE_RIGHT;
-   const char *key = pix16_face_text(pix, ok, &face);
-   int width = pix16_face_width(pix, key);
-   pix16_hit_add(pix, x, y - 1, width, 13,
+   pix16_hit_add(pix, x, y - 1, button->width, 13,
          PIX16_HIT_ACTION, ok ? MENU_ACTION_OK : MENU_ACTION_CANCEL);
-   if (key)
-      return pix16_pill(pix, x, y, key,
+   if (button->text)
+      pix16_pill(pix, x, y, button->text, button->width - PIX16_PILL_GAP(pix),
             jrpg ? pix->colors[PIX16_C_J_BORDER] : pix->colors[PIX16_C_LAVENDER],
-            jrpg ? pix->colors[PIX16_C_J_EDGE]   : pix->colors[PIX16_C_DARK_TEXT])
-            + PIX16_PILL_GAP(pix);
-   pix16_face_icon(pix, x, y, face, pix->buttons);
-   return 13;
+            jrpg ? pix->colors[PIX16_C_J_EDGE]   : pix->colors[PIX16_C_DARK_TEXT]);
+   else
+      pix16_face_icon(pix, x, y, button->face, pix->buttons);
+   return button->width;
 }
 
 /* Pixel-art cursor: a 4x7 right-pointing triangle */
@@ -6402,10 +6383,13 @@ static void pix16_order_header(pix16_t *pix, int x, int y, int w,
    const char *back = pix16_msg(MSG_PIX16_GUIDE_BACK);
    int label_w = pix16_text_w_max(back, 8);
    int label_x = x + w - 8 - label_w;
-   int button_x = label_x - pix16_okback_width(pix, false);
+   pix16_button_t button;
+   int button_x;
+   pix16_measure_face(pix, false, &button);
+   button_x = label_x - button.width;
    pix16_text_fit(pix, x + 8, y + 6, title, color,
          (size_t)((button_x - x - 16) / PIX16_GLYPH_W));
-   pix16_okback(pix, button_x, y + 4, false, jrpg);
+   pix16_okback(pix, button_x, y + 4, false, jrpg, &button);
    pix16_text_fit(pix, label_x, y + 6, back, color, 8);
    pix16_hit_add(pix, label_x, y + 3, label_w, 13,
          PIX16_HIT_ACTION, MENU_ACTION_CANCEL);
@@ -6534,6 +6518,9 @@ static void pix16_draw_order(pix16_t *pix, bool jrpg)
       uint16_t pill_bg = pix->tab_color[PIX16_TAB_SETUP];
       uint16_t pill_fg = pix->tab_fg[PIX16_TAB_SETUP];
       const char *save = pix16_msg(MSG_PIX16_ORDER_SAVE);
+      const char *select_name = pix16_select_name(pix);
+      int save_w = pix16_text_w(save);
+      pix16_button_t button;
       /* The controller moves rows with Left/Right. Show the resulting
        * direction for pointer users and keep both buttons stationary. */
       int move_x = x + w - 8 - 46;
@@ -6556,13 +6543,15 @@ static void pix16_draw_order(pix16_t *pix, bool jrpg)
       }
       hx  = x + 8;
       hy += 13;
-      hx += pix16_okback(pix, hx, hy, true, jrpg) + 4;
+      pix16_measure_face(pix, true, &button);
+      hx += pix16_okback(pix, hx, hy, true, jrpg, &button) + 4;
       pix16_text(pix, hx, hy + 2, save, fg, 1, 0);
-      pix16_hit_add(pix, hx, hy - 1, pix16_text_w(save), 13,
+      pix16_hit_add(pix, hx, hy - 1, save_w, 13,
             PIX16_HIT_ACTION, MENU_ACTION_OK);
-      hx += pix16_text_w(save) + 10;
+      hx += save_w + 10;
       actions_x = hx;
-      hx += pix16_pill(pix, hx, hy, pix16_select_name(pix), pill_bg, pill_fg) + 4;
+      hx += pix16_pill(pix, hx, hy, select_name,
+            pix16_text_w(select_name) + PIX16_PILL_PAD(pix), pill_bg, pill_fg) + 4;
       if (x + w - 8 > hx)
       {
          const char *actions = pix16_msg(MSG_PIX16_ORDER_ACTIONS);
@@ -7451,8 +7440,18 @@ static void pix16_j_grid_tile(pix16_t *pix, size_t list_idx, int tx,
 typedef struct
 {
    const char *label;
+   pix16_button_t button;
+   int label_w;
    char key;          /* 'A' ok, 'B' back, 'L' shoulders, 'S' start */
 } pix16_guide_item_t;
+
+/* At most OK, Back, Start and one pair of shoulders. */
+#define PIX16_GUIDE_MAX 4
+typedef struct
+{
+   pix16_guide_item_t items[PIX16_GUIDE_MAX];
+   pix16_button_t shoulder_r;
+} pix16_guide_t;
 
 static bool pix16_is_grid_view(void);
 
@@ -7464,7 +7463,9 @@ static size_t pix16_guide_build(pix16_t *pix, pix16_guide_item_t *g)
    size_t sel                 = menu_st->selection_ptr;
    size_t n                   = 0;
 
-#define PIX16_G(k, l) do { g[n].key = (k); g[n].label = (l); n++; } while (0)
+#define PIX16_G(k, l) do { \
+   if (n < PIX16_GUIDE_MAX) { g[n].key = (k); g[n].label = (l); n++; } \
+} while (0)
    /* System Order draws its own controls. A second OK target here
     * would save the order or run the highlighted management action. */
    if (pix->order_open)
@@ -7532,64 +7533,76 @@ static size_t pix16_guide_build(pix16_t *pix, pix16_guide_item_t *g)
    return n;
 }
 
-/* START as a small rounded pill */
 static int pix16_pill(pix16_t *pix, int x, int y, const char *text,
-      uint16_t bg, uint16_t fg)
+      int w, uint16_t bg, uint16_t fg)
 {
-   int pad = PIX16_PILL_PAD(pix);
-   int w   = pix16_text_w(text) + pad;
    bool sh = pix->text_shadow;
    pix16_round_fill(pix, x, y, w, 10, 1, bg);
    pix->text_shadow = false;
-   pix16_text(pix, x + pad / 2, y + 1, text, fg, 1, 0);
+   pix16_text(pix, x + PIX16_PILL_PAD(pix) / 2, y + 1, text, fg, 1, 0);
    pix->text_shadow = sh;
    return w;
 }
 
-static size_t pix16_guide_build(pix16_t *pix, pix16_guide_item_t *g);
-
-/* Width of one guide item, its gap to the next included */
-static int pix16_guide_item_width(pix16_t *pix, const pix16_guide_item_t *it)
+/* Resolve only this item's controls. Keep the same names, face and
+ * pixel advances for the draw pass, even when the guide has pages. */
+static int pix16_guide_item_width(pix16_t *pix, pix16_guide_item_t *it,
+      pix16_button_t *right)
 {
-   const char *l, *r, *start;
+   bool keys;
+   bool narrow = pix16_fb_w < PIX16_WIDE_W;
    int pad = PIX16_PILL_PAD(pix);
-   int w   = pix16_text_w(it->label) + PIX16_GUIDE_GAP(pix);
-   pix16_button_names(pix, &l, &r, &start);
-   switch (it->key)
+   int w;
+   it->label_w = pix16_text_w(it->label);
+   w = it->label_w + PIX16_GUIDE_GAP(pix);
+   if (it->key == 'A' || it->key == 'B')
    {
-      case 'A':
-      case 'B':
-         w += pix16_okback_width(pix, it->key == 'A');
-         break;
-      case 'L':
-         w += pix16_text_w(l) + pix16_text_w(r) + 2 * pad
-               + PIX16_PAIR_GAP(pix) + PIX16_PILL_GAP(pix);
-         break;
-      case 'S':
-         w += pix16_text_w(start) + pad + PIX16_PILL_GAP(pix);
-         break;
+      pix16_measure_face(pix, it->key == 'A', &it->button);
+      return w + it->button.width;
    }
-   return w;
+   keys = pix->keys && !config_get_ptr()->bools.menu_unified_controls;
+   if (it->key == 'L')
+   {
+      it->button.text = keys ? (narrow ? "PGU" : "PGUP")
+            : menu_button_style_label(MENU_ACTION_SCROLL_UP, pix->buttons, NULL);
+      right->text = keys ? (narrow ? "PGD" : "PGDN")
+            : menu_button_style_label(MENU_ACTION_SCROLL_DOWN, pix->buttons, NULL);
+      if (!it->button.text)
+         it->button.text = "L";
+      if (!right->text)
+         right->text = "R";
+      right->width = pix16_text_w(right->text) + pad;
+      w += right->width + PIX16_PAIR_GAP(pix);
+   }
+   else
+   {
+      it->button.text = keys ? (narrow ? "SPC" : "SPACE")
+            : menu_button_style_label(MENU_ACTION_START, pix->buttons, NULL);
+      if (!it->button.text)
+         it->button.text = "START";
+   }
+   it->button.width = pix16_text_w(it->button.text) + pad;
+   return w + it->button.width + PIX16_PILL_GAP(pix);
 }
 
-/* The guide's items that fit in max_w: *first gets the index in g of
+/* The guide's items that fit in max_w: *first gets the index of
  * the first one shown, and they are returned in place rather than
  * moved. When they don't all fit they take turns a page at a time. *w
  * gets their width */
 #define PIX16_GUIDE_PAGE_MS 3000
-static size_t pix16_guide_fit(pix16_t *pix, pix16_guide_item_t *g,
+static size_t pix16_guide_fit(pix16_t *pix, pix16_guide_t *guide,
       int max_w, int *w, size_t *first)
 {
-   size_t n = pix16_guide_build(pix, g), k, count = 0;
-   size_t starts[6];
-   int widths[6];
+   size_t n = pix16_guide_build(pix, guide->items), k, count = 0;
+   size_t starts[PIX16_GUIDE_MAX];
+   int widths[PIX16_GUIDE_MAX];
    size_t pages = 0, page = 0;
    int gap   = PIX16_GUIDE_GAP(pix);
    int total = 0;
 
    for (k = 0; k < n; k++)
    {
-      int iw = pix16_guide_item_width(pix, &g[k]);
+      int iw = pix16_guide_item_width(pix, &guide->items[k], &guide->shoulder_r);
       if (k == 0 || total + iw - gap > max_w)
       {
          if (pages > 0)
@@ -7602,7 +7615,7 @@ static size_t pix16_guide_fit(pix16_t *pix, pix16_guide_item_t *g,
    if (pages > 0)
       widths[pages - 1] = total;
    if (pages > 1)
-      page = (size_t)(pix16_tick_ms(pix, g[0].label, max_w, (int)n)
+      page = (size_t)(pix16_tick_ms(pix, guide->items[0].label, max_w, (int)n)
             / PIX16_GUIDE_PAGE_MS % pages);
    *first = 0;
    if (pages > 0)
@@ -7616,16 +7629,15 @@ static size_t pix16_guide_fit(pix16_t *pix, pix16_guide_item_t *g,
 }
 
 static int pix16_draw_guide_items(pix16_t *pix, int x, int y, bool jrpg,
-      const pix16_guide_item_t *g, size_t n)
+      const pix16_guide_t *guide, size_t first, size_t n)
 {
+   const pix16_guide_item_t *g = guide->items + first;
    uint16_t text  = jrpg ? pix->colors[PIX16_C_J_TEXT] : pix->colors[PIX16_C_TEXT];
    uint16_t lr_bg = jrpg ? pix->colors[PIX16_C_J_BORDER] : pix->colors[PIX16_C_LAVENDER];
    uint16_t lr_fg = jrpg ? pix->colors[PIX16_C_J_EDGE]   : pix->colors[PIX16_C_DARK_TEXT];
-   const char *l, *r, *start;
    size_t k;
    int w;
 
-   pix16_button_names(pix, &l, &r, &start);
    for (k = 0; k < n; k++)
    {
       int left = x;
@@ -7633,24 +7645,27 @@ static int pix16_draw_guide_items(pix16_t *pix, int x, int y, bool jrpg,
       {
          case 'A':
          case 'B':
-            x += pix16_okback(pix, x, y, g[k].key == 'A', jrpg);
+            x += pix16_okback(pix, x, y, g[k].key == 'A', jrpg, &g[k].button);
             break;
          case 'L':
-            w = pix16_pill(pix, x, y, l, lr_bg, lr_fg);
+            w = pix16_pill(pix, x, y, g[k].button.text, g[k].button.width,
+                  lr_bg, lr_fg);
             pix16_hit_add(pix, x, y - 1, w, 13, PIX16_HIT_ACTION, MENU_ACTION_SCROLL_UP);
             x += w + PIX16_PAIR_GAP(pix);
-            w = pix16_pill(pix, x, y, r, lr_bg, lr_fg);
+            w = pix16_pill(pix, x, y, guide->shoulder_r.text,
+                  guide->shoulder_r.width, lr_bg, lr_fg);
             pix16_hit_add(pix, x, y - 1, w, 13, PIX16_HIT_ACTION, MENU_ACTION_SCROLL_DOWN);
             x += w + PIX16_PILL_GAP(pix);
             break;
          case 'S':
-            x += pix16_pill(pix, x, y, start, lr_bg, lr_fg) + PIX16_PILL_GAP(pix);
+            x += pix16_pill(pix, x, y, g[k].button.text, g[k].button.width,
+                  lr_bg, lr_fg) + PIX16_PILL_GAP(pix);
             break;
       }
       pix->text_shadow = jrpg;
       pix16_text(pix, x, y + 1, g[k].label, text, 1, 0);
       pix->text_shadow = false;
-      x += pix16_text_w(g[k].label);
+      x += g[k].label_w;
       if (g[k].key != 'L')
          pix16_hit_add(pix, left, y - 1, x - left, 13, PIX16_HIT_ACTION,
                g[k].key == 'A' ? MENU_ACTION_OK :
@@ -7662,22 +7677,22 @@ static int pix16_draw_guide_items(pix16_t *pix, int x, int y, bool jrpg,
 
 static int pix16_draw_guide(pix16_t *pix, int x, int right, int y, bool jrpg)
 {
-   pix16_guide_item_t g[6];   /* pix16_guide_build fills those it uses */
+   pix16_guide_t guide;
    size_t n, first;
    int w;
-   n = pix16_guide_fit(pix, g, right - x, &w, &first);
-   return pix16_draw_guide_items(pix, x, y, jrpg, g + first, n);
+   n = pix16_guide_fit(pix, &guide, right - x, &w, &first);
+   return pix16_draw_guide_items(pix, x, y, jrpg, &guide, first, n);
 }
 
 /* Guide centred between left and right */
 static int pix16_draw_guide_c(pix16_t *pix, int left, int right, int y, bool jrpg)
 {
-   pix16_guide_item_t g[6];
+   pix16_guide_t guide;
    size_t n, first;
    int w;
-   n = pix16_guide_fit(pix, g, right - left, &w, &first);
+   n = pix16_guide_fit(pix, &guide, right - left, &w, &first);
    return pix16_draw_guide_items(pix, left + (right - left - w) / 2, y,
-         jrpg, g + first, n);
+         jrpg, &guide, first, n);
 }
 
 static const signed char pix16_sin64[64] = {
