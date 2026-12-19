@@ -37,7 +37,7 @@ static void contiguous(void)
       pushed++;
       assert(pushed < 8);
    }
-   assert(result == RECORD_AUDIO_BUSY && pushed > 1 && !record_audio_queue_free(queue));
+   assert(result == RECORD_AUDIO_BUSY && pushed == 3 && !record_audio_queue_free(queue));
    assert(record_audio_queue_peek(queue, &again, &frames, &timestamp) == RECORD_AUDIO_OK);
    assert(again == loan && !copies);
    for (i = 0; i < 8; i++) assert(loan[i] == (int16_t)(i + 1));
@@ -62,7 +62,7 @@ static void wrapped(void)
    size_t frames;
    uint64_t timestamp;
    unsigned packet, sample, wrapped = 0;
-   assert(queue && queue->data.capacity == 64);
+   assert(queue && queue->data.capacity == 48 && queue->data.mask == 63);
    for (packet = 0; packet < 32; packet++)
    {
       size_t start = ((size_t)packet * 28 + 16) & 63;
@@ -133,7 +133,7 @@ static void narrow(int16_t *dst, const float *src, size_t count)
    size_t i;
    uintptr_t offset = (uintptr_t)dst - (uintptr_t)converting->data.buffer;
    size_t extent = converting->data.mirror ? 2 * converting->data.mirror :
-         converting->data.capacity;
+         converting->data.mask + 1;
    assert(count && offset < extent);
    assert(count * sizeof(*dst) <= extent - offset);
    assert(!retro_spsc_read_avail(&converting->data));
@@ -152,9 +152,9 @@ static void float_packets(bool mirror)
    size_t packets;
    /* Visit every even offset, including wraps through the header and
     * three-channel frames. The mapping may exceed the logical budget. */
-   converting = mirror ? record_audio_queue_new_mirrored(3, 3, 64)
-                       : record_audio_queue_new(3, 3, 64);
-   assert(converting && converting->data.capacity == 64);
+   converting = mirror ? record_audio_queue_new_mirrored(3, 3, 63)
+                       : record_audio_queue_new(3, 3, 63);
+   assert(converting && converting->data.capacity == 63);
    assert((converting->staging == NULL) == (converting->data.mirror != 0));
    packets = (converting->data.mask + 1) / 2;
    converted = copies = 0;

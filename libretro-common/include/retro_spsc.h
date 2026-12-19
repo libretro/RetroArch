@@ -150,9 +150,12 @@ RETRO_BEGIN_DECLS
 typedef struct retro_spsc
 {
    uint8_t            *buffer;
-   size_t              capacity;   /* power of 2: the most the ring holds */
-   /* The buffer's size less one, also a power of 2: positions wrap
-    * here. Equal to capacity - 1 unless the buffer is mirrored. */
+   /* Logical byte limit. Immediately after init, before sharing the
+    * queue, callers may reduce this to any positive byte count.
+    * Growing the queue replaces this limit with the new capacity. */
+   size_t              capacity;
+   /* Physical buffer size (a power of two) minus one. Positions wrap
+    * here even when the logical limit is smaller than the buffer. */
    size_t              mask;
    /* The buffer's size when its pages are mapped a second time right
     * behind it, else 0: a span then runs past the end into the

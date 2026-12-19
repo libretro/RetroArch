@@ -12,9 +12,8 @@ struct record_audio_queue
    retro_atomic_int_t closed;
    int16_t *staging;
    const int16_t *samples;
-   size_t max_frames,frame_bytes,slack,borrowed;
+   size_t max_frames,frame_bytes,borrowed;
    uint64_t last_end,timestamp;
-   bool submitted;
 };
 static record_audio_queue_t *record_audio_queue_create(unsigned channels,
       size_t max_frames,size_t capacity_bytes,bool mirror)
@@ -49,7 +48,9 @@ static record_audio_queue_t *record_audio_queue_create(unsigned channels,
       { free(q); return NULL; }
    }
    q->max_frames=max_frames; q->frame_bytes=frame_bytes;
-   q->slack=q->data.capacity-capacity_bytes;
+   /* Enforce the packet budget in the reservation itself. The mask
+    * still wraps at the physical allocation boundary. */
+   q->data.capacity=capacity_bytes;
    retro_atomic_int_init(&q->closed,0); return q;
 }
 record_audio_queue_t *record_audio_queue_new(unsigned channels,
@@ -102,13 +103,9 @@ static INLINE int record_audio_push(record_audio_queue_t *q,const void *samples,
    size_t bytes;
    if (!q || !samples || !frames || frames>q->max_frames
          || timestamp>((uint64_t)1<<63)-1-frames
-         || (q->submitted && timestamp<q->last_end)
+         || timestamp<q->last_end
          || retro_atomic_load_acquire_int(&q->closed)) return RECORD_AUDIO_ERROR;
    bytes=frames*q->frame_bytes;
-   /* The ring checks its own capacity. Only a rounded-up ring needs
-    * a separate check against the requested byte budget. */
-   if (q->slack && retro_spsc_write_avail(&q->data)<q->slack+sizeof(header)+bytes)
-      return RECORD_AUDIO_BUSY;
    header.timestamp=timestamp; header.frames=frames;
    if (convert)
    {
@@ -117,7 +114,7 @@ static INLINE int record_audio_push(record_audio_queue_t *q,const void *samples,
    }
    else if (!retro_spsc_write_pair(&q->data,&header,sizeof(header),samples,bytes))
       return RECORD_AUDIO_BUSY;
-   q->last_end=timestamp+frames; q->submitted=true; return RECORD_AUDIO_OK;
+   q->last_end=timestamp+frames; return RECORD_AUDIO_OK;
 }
 int record_audio_queue_push(record_audio_queue_t *q,const int16_t *samples,
       size_t frames,uint64_t timestamp)
