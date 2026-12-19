@@ -14807,8 +14807,11 @@ static void settings_list_add_desc(
 
 struct player_bind_labels
 {
-   const char *fallback[RARCH_FIRST_META_KEY];
-   const char *first_player[RARCH_LIGHTGUN_BIND_LIST_END];
+   /* One-based offsets from the start of the player groups survive
+    * settings list growth. Zero means uncached. */
+   unsigned start;
+   uint16_t fallback[RARCH_FIRST_META_KEY];
+   uint16_t first_player[RARCH_LIGHTGUN_BIND_LIST_END];
 };
 
 static bool setting_append_list_input_player_options(
@@ -15127,6 +15130,7 @@ static bool setting_append_list_input_player_options(
          const char *description = label;
          size_t label_size = 0;
          const char *desc = NULL;
+         unsigned cached;
          const struct input_bind_map *map;
          i = (j < RARCH_ANALOG_BIND_LIST_END)
                ? input_config_bind_order[j]
@@ -15142,9 +15146,13 @@ static bool setting_append_list_input_player_options(
 
          /* Compare core pointers only during this build. Borrow the
           * list-owned copy for the same bind, including its axis sign. */
-         if (desc && desc == sys_info->input_desc_btn[0][i]
-               && labels->first_player[i])
-            description = labels->first_player[i];
+         if (!desc)
+            cached = labels->fallback[i];
+         else
+            cached = desc == sys_info->input_desc_btn[0][i]
+                  ? labels->first_player[i] : 0;
+         if (cached)
+            description = (*list)[labels->start + cached - 1].short_description;
          else if (desc)
          {
             size_t label_len = strlcpy(label, desc, sizeof(label));
@@ -15158,8 +15166,6 @@ static bool setting_append_list_input_player_options(
             }
             label_size = label_len < sizeof(label) ? label_len + 1 : sizeof(label);
          }
-         else if (labels->fallback[i])
-            description = labels->fallback[i];
          else if (input_descriptor_label_show && i < RARCH_LIGHTGUN_BIND_LIST_END)
          {
             size_t label_len;
@@ -15186,10 +15192,17 @@ static bool setting_append_list_input_player_options(
          config_bind_alt(list, list_info, user, map->base, description,
                input_config_bind_def(user, i), prefix, prefix_len,
                block, map->base_size, label_size);
-         if (!desc)
-            labels->fallback[i] = (*list)[list_info->index - 1].short_description;
-         else if (!user)
-            labels->first_player[i] = (*list)[list_info->index - 1].short_description;
+         if (!cached && (*list)[list_info->index - 1].short_description)
+         {
+            unsigned offset = list_info->index - labels->start;
+            if (offset <= UINT16_MAX)
+            {
+               if (!desc)
+                  labels->fallback[i] = (uint16_t)offset;
+               else if (!user)
+                  labels->first_player[i] = (uint16_t)offset;
+            }
+         }
          (*list)[list_info->index - 1].bind_type = i + MENU_SETTINGS_BIND_BEGIN;
       }
    }
@@ -17179,7 +17192,8 @@ static void settings_build_main_menu(
        * Use the spare space in each label block across group boundaries. */
       {
          struct bind_label_block block = { NULL, 0 };
-         struct player_bind_labels labels = { { NULL }, { NULL } };
+         struct player_bind_labels labels = { 0 };
+         labels.start = list_info->index;
          for (user = 0; user < MAX_USERS; user++)
             setting_append_list_input_player_options(list, list_info,
                   parent_group, user, &block, &labels);
