@@ -388,10 +388,6 @@ int menu_cbs_init_bind_left(menu_file_list_cbs_t *cbs,
 int menu_cbs_init_bind_right(menu_file_list_cbs_t *cbs,
       unsigned type, enum menu_cbs_parent parent, enum menu_cbs_navigation nav);
 
-/* Borrow a standard file badge and its column count, or NULL for
- * rows that need their own value callback. */
-const char *menu_cbs_get_file_badge(const struct item_file *item, unsigned *width);
-
 int menu_cbs_init_bind_get_string_representation(menu_file_list_cbs_t *cbs,
       const char *path, const char *label,
       unsigned type, size_t idx);

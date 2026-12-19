@@ -77,6 +77,11 @@ static INLINE bool menu_entry_has_browser_badge(const file_list_t *list, size_t 
    if (!list->browser_sortable && !list->browser_preview)
       return false;
    item = &list->list[i];
+   if (item->type == FILE_TYPE_PARENT_DIRECTORY)
+   {
+      unsigned width;
+      return menu_cbs_get_file_badge(item, &width) != NULL;
+   }
    cbs  = (const menu_file_list_cbs_t*)item->actiondata;
    return cbs && !cbs->setting && !cbs->file_unit
          && (menu_entry_is_filename(item->type) || item->type == FILE_TYPE_DIRECTORY);

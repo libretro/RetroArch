@@ -304,6 +304,10 @@ size_t menu_entries_restorable_selection(const file_list_t *list,
 void menu_entry_get(menu_entry_t *entry, size_t stack_idx,
       size_t i, void *userdata, bool use_representation);
 
+/* Borrow a standard file badge and its column count. The standard
+ * parent row returns an empty badge. NULL requires the value callback. */
+const char *menu_cbs_get_file_badge(const struct item_file *item, unsigned *width);
+
 /* Resolve a live row and return its display path. This may borrow the
  * list's string instead of filling entry->path. Consume before the next
  * entry or list mutation. Actions and snapshots must use menu_entry_get. */

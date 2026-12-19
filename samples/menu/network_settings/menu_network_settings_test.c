@@ -1521,6 +1521,8 @@ static void check_browser_badges(void)
       {
          MENU_ENTRY_INITIALIZE(entry);
          entry.flags = MENU_ENTRY_FLAG_PATH_ENABLED;
+         CHECK(menu_entry_has_browser_badge(&list, 0),
+               "parent row skips the standard empty value");
          CHECK(menu_entry_get_draw(&entry, 0, &list) == item.path
                && !*entry.value, "parent row borrows its title without a value");
          MENU_ENTRY_INITIALIZE(entry);
@@ -1533,6 +1535,12 @@ static void check_browser_badges(void)
       cbs.file_unit = 0;
       cbs.action_get_value = NULL;
       CHECK(!menu_cbs_get_file_badge(&item, &width), "file type alone cannot supply a badge");
+      if (item.type == FILE_TYPE_PARENT_DIRECTORY)
+      {
+         menu_cbs_init_bind_get_string_representation(&cbs, item.path, "", FILE_TYPE_CORE, 0);
+         CHECK(cbs.action_get_value && !menu_entry_has_browser_badge(&list, 0),
+               "parent type alone cannot suppress a custom value callback");
+      }
    }
 }
 
