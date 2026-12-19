@@ -516,6 +516,21 @@ int main(void)
             failures++;
          }
          winraw_joypad_parse_held();
+
+         /* With ID 3 already held, the single ID 1 is still
+          * replaced before a fifth distinct ID can arrive. */
+         winraw_joypad_take_hid(HELD, packet + 8, 4, 1, NULL);
+         report_copies = 0;
+         winraw_joypad_take_hid(HELD, packet, 4, 1, &next_record.hid);
+         winraw_joypad_take_hid(HELD, next_record.hid.bRawData, 4, 4, NULL);
+         if (report_copies != 3 || held->count != 4
+               || held->data[held->order[0]][1] != 7
+               || held->data[held->order[3]][1] != 9)
+         {
+            printf("FAIL: single ID before repeat needed %u copies\n", report_copies);
+            failures++;
+         }
+         winraw_joypad_parse_held();
          next_record.hid.dwCount = 2;
          memcpy(next_record.bytes + offsetof(RAWHID, bRawData),
                updates, sizeof(updates));

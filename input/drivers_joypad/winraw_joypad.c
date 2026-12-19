@@ -2091,6 +2091,23 @@ static INLINE void winraw_joypad_hold_report(int slot, const BYTE *report,
    }
 }
 
+/* A held ID or an earlier occurrence in this packet already has
+ * a slot. Callers inspect at most WINRAW_JOYPAD_HELD_IDS reports. */
+static INLINE bool winraw_joypad_known_id(const winraw_joypad_held_t *held,
+      unsigned owned, const RAWHID *following, const BYTE *data)
+{
+   const BYTE *prior;
+   unsigned i;
+   for (i = 0; i < owned; i++)
+      if (held->data[held->order[i]][0] == data[0])
+         return true;
+   for (prior = following->bRawData; prior != data;
+         prior += following->dwSizeHid)
+      if (prior[0] == data[0])
+         return true;
+   return false;
+}
+
 /* Charge each distinct new ID against the original free slots. A
  * replacement still occupies its slot in the next record, so it
  * cannot make room for a new ID before a fifth-ID flush. */
@@ -2118,21 +2135,8 @@ static void winraw_joypad_drop_replaced(winraw_joypad_held_t *held,
       {
          if (count == 1)
             return;
-         /* Updating an owned ID cannot consume a free slot. */
-         for (i = 0; i < pending->owned; i++)
-            if (held->data[held->order[i]][0] == data[0])
-               break;
-         if (i == pending->owned)
+         if (!winraw_joypad_known_id(held, pending->owned, following, data))
          {
-            /* A repeated ID already has a slot, even if its
-             * borrowed report was dropped earlier in this scan. */
-            const BYTE *prior;
-            for (prior = following->bRawData; prior != data;
-                  prior += following->dwSizeHid)
-               if (prior[0] == data[0])
-                  break;
-            if (prior != data)
-               continue;
             if (!spare)
                return;
             spare--;
@@ -2184,14 +2188,24 @@ void winraw_joypad_take_hid(HANDLE device, const BYTE *data,
    {
       if (following)
       {
-         /* Each intervening ID could consume one free slot. Keep
-          * room for this report even if its ID is already held. */
-         unsigned room = WINRAW_JOYPAD_HELD_IDS - winraw_joypad_held[slot].count;
-         if (following->bRawData[0] == data[0])
+         const BYTE *next = following->bRawData;
+         unsigned room;
+         if (next[0] == data[0])
             return;
-         for (i = 1; i < room && i < following->dwCount; i++)
-            if (following->bRawData[i * following->dwSizeHid] == data[0])
+         held = &winraw_joypad_held[slot];
+         room = WINRAW_JOYPAD_HELD_IDS - held->count;
+         /* Reserve one slot for this report. Repeated IDs in a
+          * longer packet need no additional slots. */
+         for (i = 1; room && i < WINRAW_JOYPAD_HELD_IDS
+               && i < following->dwCount; i++, next += following->dwSizeHid)
+         {
+            if (following->dwCount > room
+                  && !winraw_joypad_known_id(held, held->count, following, next)
+                  && --room == 0)
+               break;
+            if (next[following->dwSizeHid] == data[0])
                return;
+         }
       }
       winraw_joypad_hold_report(slot, data, report_size, NULL, false);
       return;
