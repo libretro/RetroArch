@@ -1746,38 +1746,30 @@ static void android_env_audio_defaults(JNIEnv *env,
    g_defaults.settings_out_block_frames = (int32_t)(uint32_t)audio;
 }
 
-/* getExternalFilesDir(null) for an absent EXTERNAL extra: the
- * app-external files directory the Java launcher used to pass,
- * /storage/emulated/0/Android/data/<package>/files.  The framework
- * creates the directory on this call if it does not exist yet. */
-static void android_env_derive_app_storage(JNIEnv *env, jobject activity)
+/* Android creates the app-external files directory on demand. */
+static bool android_env_app_files_dir(JNIEnv *env, jobject activity,
+      char *path, size_t len)
 {
-   jclass activity_class;
-   jmethodID get_external_files_dir;
+   jclass activity_class = (*env)->GetObjectClass(env, activity);
+   jmethodID method;
    jobject dir;
 
-   activity_class         = (*env)->GetObjectClass(env, activity);
-   get_external_files_dir = (*env)->GetMethodID(env, activity_class,
+   if (android_env_exception(env, "app files activity") || !activity_class)
+      return false;
+   method = (*env)->GetMethodID(env, activity_class,
          "getExternalFilesDir", "(Ljava/lang/String;)Ljava/io/File;");
    (*env)->DeleteLocalRef(env, activity_class);
-   if (android_env_exception(env, "getExternalFilesDir lookup"))
-      return;
-   dir = (*env)->CallObjectMethod(env, activity,
-         get_external_files_dir, (jobject)NULL);
+   if (android_env_exception(env, "getExternalFilesDir lookup") || !method)
+      return false;
+   dir = (*env)->CallObjectMethod(env, activity, method, (jobject)NULL);
    if (android_env_exception(env, "getExternalFilesDir") || !dir)
-      return;
-   /* android_env_file_path releases dir. */
-   android_env_file_path(env, dir,
-         internal_storage_app_path, sizeof(internal_storage_app_path));
+      return false;
+   return android_env_file_path(env, dir, path, len);
 }
 
-/* External storage locations for absent SDCARD / EXTERNAL extras,
- * following the Java launcher: scoped-storage devices without all-files
- * access use the app's external media dir (created on demand) for the
- * shared location; everything else uses the shared storage root.  The
- * app-external location comes from getExternalFilesDir, with the
- * shared location as a last resort. */
-static void android_env_derive_storage(JNIEnv *env, jobject activity)
+/* Scoped storage without all-files access prefers the app's external
+ * media directory. Otherwise use the shared storage root. */
+static void android_env_derive_shared_storage(JNIEnv *env, jobject activity)
 {
    int32_t sdk           = 0;
    bool all_files_access = true;
@@ -1804,7 +1796,7 @@ static void android_env_derive_storage(JNIEnv *env, jobject activity)
       }
    }
 
-   if (sdk >= 30 && !all_files_access && !*internal_storage_path)
+   if (sdk >= 30 && !all_files_access)
    {
       /* Scoped storage: app external media dir, created on demand. */
       jclass activity_class      = (*env)->GetObjectClass(env, activity);
@@ -1855,81 +1847,75 @@ static void android_env_derive_storage(JNIEnv *env, jobject activity)
       }
    }
    (*env)->DeleteLocalRef(env, env_class);
-
-   if (!*internal_storage_app_path)
-      android_env_derive_app_storage(env, activity);
-   if (*internal_storage_path && !*internal_storage_app_path)
-      strlcpy(internal_storage_app_path, internal_storage_path,
-            sizeof(internal_storage_app_path));
 }
 
-/* Main config location for an absent CONFIGFILE extra, following the
- * Java launcher's global-config probe order: an existing retroarch.cfg
- * in the app-external files dir, then in the internal files dir; if
- * neither exists yet, the preferred writable location is used and the
- * file is created on the first save. */
-static void android_env_derive_config_path(JNIEnv *env, jobject activity)
+/* Only lend the framework's files directory to config discovery. Neither
+ * an EXTERNAL override nor the shared fallback identifies that directory. */
+static const char *android_env_derive_storage(JNIEnv *env, jobject activity)
 {
-   /* Static scratch: this runs once, from the environment pass on the
-    * main thread, and these would otherwise dominate the (inlined)
-    * caller's stack frame. */
-   static char external[DIR_MAX_LENGTH];
+   if (!*internal_storage_path)
+      android_env_derive_shared_storage(env, activity);
+   if (*internal_storage_app_path)
+      return NULL;
+   if (android_env_app_files_dir(env, activity, internal_storage_app_path,
+            sizeof(internal_storage_app_path)))
+      return internal_storage_app_path;
+   if (*internal_storage_path)
+      strlcpy(internal_storage_app_path, internal_storage_path,
+            sizeof(internal_storage_app_path));
+   return NULL;
+}
+
+/* Prefer an existing external config, then an existing internal config.
+ * For a new config prefer the app-external directory when available. */
+static void android_env_derive_config_path(JNIEnv *env, jobject activity,
+      const char *external)
+{
+   static char external_buf[DIR_MAX_LENGTH];
    static char internal[DIR_MAX_LENGTH];
-   static char candidate[PATH_MAX_LENGTH];
    jclass activity_class;
-   jmethodID get_ext_files_dir;
    jmethodID get_files_dir;
    jobject dir;
 
-   *external      = '\0';
-   *internal      = '\0';
-   activity_class = (*env)->GetObjectClass(env, activity);
-
-   get_ext_files_dir = (*env)->GetMethodID(env, activity_class,
-         "getExternalFilesDir", "(Ljava/lang/String;)Ljava/io/File;");
-   if (!android_env_exception(env, "getExternalFilesDir lookup"))
+   if (!external)
    {
-      dir = (*env)->CallObjectMethod(env, activity, get_ext_files_dir,
-            (jobject)NULL);
-      if (!android_env_exception(env, "getExternalFilesDir"))
-         android_env_file_path(env, dir, external, sizeof(external));
+      *external_buf = '\0';
+      if (android_env_app_files_dir(env, activity, external_buf, sizeof(external_buf)))
+         external = external_buf;
+   }
+   else if (strlen(external) >= sizeof(external_buf))
+   {
+      /* Keep the same directory limit as an independent lookup. */
+      strlcpy(external_buf, external, sizeof(external_buf));
+      external = external_buf;
    }
 
-   get_files_dir = (*env)->GetMethodID(env, activity_class,
-         "getFilesDir", "()Ljava/io/File;");
-   if (!android_env_exception(env, "getFilesDir lookup"))
+   if (external)
    {
-      dir = (*env)->CallObjectMethod(env, activity, get_files_dir);
-      if (!android_env_exception(env, "getFilesDir"))
-         android_env_file_path(env, dir, internal, sizeof(internal));
-   }
-   (*env)->DeleteLocalRef(env, activity_class);
-
-   if (*external)
-   {
-      fill_pathname_join(candidate, external, "retroarch.cfg",
-            sizeof(candidate));
-      if (path_is_valid(candidate))
-      {
-         strlcpy(android_config_path, candidate, sizeof(android_config_path));
-         return;
-      }
-   }
-   if (*internal)
-   {
-      fill_pathname_join(candidate, internal, "retroarch.cfg",
-            sizeof(candidate));
-      if (path_is_valid(candidate))
-      {
-         strlcpy(android_config_path, candidate, sizeof(android_config_path));
-         return;
-      }
-   }
-   if (*external)
       fill_pathname_join(android_config_path, external, "retroarch.cfg",
             sizeof(android_config_path));
-   else if (*internal)
-      fill_pathname_join(android_config_path, internal, "retroarch.cfg",
+      if (path_is_valid(android_config_path))
+         return;
+   }
+
+   activity_class = (*env)->GetObjectClass(env, activity);
+   if (android_env_exception(env, "config activity") || !activity_class)
+      return;
+   get_files_dir = (*env)->GetMethodID(env, activity_class,
+         "getFilesDir", "()Ljava/io/File;");
+   (*env)->DeleteLocalRef(env, activity_class);
+   if (android_env_exception(env, "getFilesDir lookup") || !get_files_dir)
+      return;
+   dir = (*env)->CallObjectMethod(env, activity, get_files_dir);
+   *internal = '\0';
+   if (android_env_exception(env, "getFilesDir")
+         || !android_env_file_path(env, dir, internal, sizeof(internal)))
+      return;
+
+   fill_pathname_join(android_config_path, internal, "retroarch.cfg",
+         sizeof(android_config_path));
+   if (external && !path_is_valid(android_config_path))
+      fill_pathname_join(android_config_path, external, "retroarch.cfg",
             sizeof(android_config_path));
 }
 
@@ -3032,6 +3018,7 @@ static void frontend_unix_get_env(int *argc,
    jobject                       obj  = NULL;
    jstring                      jstr  = NULL;
    struct android_app   *android_app  = (struct android_app*)data;
+   const char *app_files_dir;
    char parent_path[PATH_MAX_LENGTH];
 
    if (!android_app)
@@ -3247,11 +3234,11 @@ static void frontend_unix_get_env(int *argc,
     * behaves like one through the Java launcher.  Extras always win:
     * a value an extra can set is derived only while it is still unset. */
    android_env_derive_application_info(env, android_app->activity->clazz);
-   if (!*internal_storage_path || !*internal_storage_app_path)
-      android_env_derive_storage(env, android_app->activity->clazz);
+   app_files_dir = android_env_derive_storage(env, android_app->activity->clazz);
    if (args && !args->config_path)
    {
-      android_env_derive_config_path(env, android_app->activity->clazz);
+      android_env_derive_config_path(env, android_app->activity->clazz,
+            app_files_dir);
       if (*android_config_path)
       {
          __android_log_print(ANDROID_LOG_INFO,
