@@ -12,21 +12,16 @@
 #include <ctype.h>
 #include <math.h>
 
-#if defined(_MSC_VER) && _MSC_VER < 1800
-#include <float.h>
+/* Avoid C99 libm dependencies. If one operand is NaN, keep the other. */
 static double rpdf_fmin(double a, double b)
 {
-   return a < b || _isnan(b) ? a : b;
+   return a < b || b != b ? a : b;
 }
 
 static double rpdf_fmax(double a, double b)
 {
-   return a > b || _isnan(b) ? a : b;
+   return a > b || b != b ? a : b;
 }
-#else
-#define rpdf_fmin fmin
-#define rpdf_fmax fmax
-#endif
 
 #define PDF_OBJECTS 65536
 struct rpdf_page
