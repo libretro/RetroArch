@@ -65,6 +65,7 @@ static bool tiles_initialized, tiles_in_archive;
 #define MENU_TILES_CONTROL_REPEAT (-19)
 static int64_t tiles_thumb_origin;
 static int tiles_press_x;
+static bool tiles_header_mouse;
 static float tiles_pinch_span;
 static int tiles_press = -1, tiles_y;
 static bool tiles_scrolled, tiles_drag_active;
@@ -499,7 +500,8 @@ static void menu_tiles_update_buttons(struct menu_state *st, unsigned dims,
    int hit = -1, step = 0;
    retro_time_t now = 0;
    unsigned i;
-   tiles.mouse_x = tiles.mouse_y = -1;
+   if (!mouse)
+      tiles.mouse_x = tiles.mouse_y = -1;
    if ((mouse || down) && VIDEO_SCALE_W(pd) && VIDEO_SCALE_H(pd))
    {
       int x = VIDEO_POS_X(pos)*VIDEO_SCALE_W(dims)/VIDEO_SCALE_W(pd);
@@ -509,11 +511,16 @@ static void menu_tiles_update_buttons(struct menu_state *st, unsigned dims,
          down = false;
       if (mouse)
       {
+         /* Mouse movement changes hover, not the underlined OK target.
+          * A parked cursor must not hide a new D-pad selection. */
+         if (x != tiles.mouse_x || y != tiles.mouse_y)
+            tiles_header_mouse = true;
          tiles.mouse_x = x;
          tiles.mouse_y = y;
       }
    }
-   tiles.hover = tiles.header_focus ? tiles.header_focus : (mouse ? hit : -1);
+   tiles.hover = mouse && (!tiles.header_focus || tiles_header_mouse)
+         ? hit : (tiles.header_focus ? tiles.header_focus : -1);
    /* Blend from the current level so a quick reversal never jumps.
     * 100 is the theme hover colour, 200 is a held press. */
    for (i = 0; i < TILE_CRUMB + (unsigned)MAX(0,tile_bar.count-1); i++)
@@ -930,6 +937,7 @@ bool menu_tiles_action(enum menu_action action)
          || !menu_tiles_context(&list, &path) || i >= list->size)
       return false;
    tiles_flick.rows = 0;
+   tiles_header_mouse = false;
    /* Up from the first row transfers focus without moving selection.
     * Traverse only controls present in this layout, in screen order. */
    if (tiles.grid && tiles.header_focus)
