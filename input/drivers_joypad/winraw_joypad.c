@@ -140,18 +140,22 @@ static INLINE int winraw_joypad_value_slot(const HIDP_VALUE_CAPS *cap,
 /* Per-pad state                                                       */
 /* ------------------------------------------------------------------ */
 
-#define WINRAW_INLINE_VALUES 4
+#define WINRAW_INLINE_VALUES 5
 #define WINRAW_LOCAL_CAPS (RAWINPUT_MAX_AXES + RAWINPUT_MAX_HATS)
 
 typedef struct winraw_joypad_value
 {
    LONG minimum;
    LONG maximum;
-   USAGE page;
-   USAGE usage;
-   USHORT bits;
+   /* Axes always use the Generic Desktop page. Hats need their
+    * original page but never use the axis sign-extension width. */
+   union
+   {
+      USAGE hat_page;
+      USHORT axis_bits;
+   } detail;
+   uint8_t usage; /* Only X..Dial and Hat Switch pass value_slot. */
    uint8_t slot;
-   bool hat;
 } winraw_joypad_value_t;
 
 typedef char winraw_value_fits_cap[
@@ -1402,7 +1406,7 @@ static void winraw_joypad_init_values(winraw_joypad_joypad_data_t *pad,
       return;
    }
 
-   /* A fifth usable slot is enough to keep the HidP allocation.
+   /* A sixth usable slot is enough to keep the HidP allocation.
     * Only local descriptors need an exact count for a new array. */
    if (count > WINRAW_INLINE_VALUES)
    {
@@ -1434,15 +1438,19 @@ static void winraw_joypad_init_values(winraw_joypad_joypad_data_t *pad,
       int slot = winraw_joypad_value_slot(cap, &sliders, &hats);
       if (slot < 0)
          continue;
-      entry.usage   = cap->IsRange ? cap->Range.UsageMin : cap->NotRange.Usage;
-      entry.hat     = entry.usage == HID_USAGE_GENERIC_HATSWITCH;
+      entry.usage   = (uint8_t)(cap->IsRange
+            ? cap->Range.UsageMin : cap->NotRange.Usage);
       entry.slot    = (uint8_t)slot;
-      if (!entry.hat && slot >= pad->num_axes)
-         pad->num_axes = (uint16_t)(slot + 1);
-      entry.page    = cap->UsagePage;
       entry.minimum = cap->LogicalMin;
       entry.maximum = cap->LogicalMax;
-      entry.bits    = cap->BitSize;
+      if (entry.usage == HID_USAGE_GENERIC_HATSWITCH)
+         entry.detail.hat_page = cap->UsagePage;
+      else
+      {
+         entry.detail.axis_bits = cap->BitSize;
+         if (slot >= pad->num_axes)
+            pad->num_axes = (uint16_t)(slot + 1);
+      }
 
       /* On larger layouts reuse the allocation from HidP. Each entry
        * is smaller than a cap and written only after reading that cap,
@@ -1965,14 +1973,16 @@ static void winraw_joypad_parse_hid_report(winraw_joypad_joypad_data_t *pad,
       for (i = 0; i < pad->num_values; i++)
       {
          const winraw_joypad_value_t *entry = &values[i];
+         bool hat = entry->usage == HID_USAGE_GENERIC_HATSWITCH;
+         USAGE page = hat ? entry->detail.hat_page : HID_USAGE_PAGE_GENERIC;
          ULONG value = 0;
          /* Split reports routinely omit usages belonging to other IDs. */
-         if (HidP_GetUsageValue(HidP_Input, entry->page, 0, entry->usage,
+         if (HidP_GetUsageValue(HidP_Input, page, 0, entry->usage,
                   &value, pad->preparsed, (PCHAR)raw_data, raw_data_size)
                != HIDP_STATUS_SUCCESS)
             continue;
 
-         if (entry->hat)
+         if (hat)
          {
             if (entry->slot < pad->num_hats)
                WINRAW_SET_HAT(pad, entry->slot,
@@ -1982,7 +1992,7 @@ static void winraw_joypad_parse_hid_report(winraw_joypad_joypad_data_t *pad,
          else if (entry->slot < pad->num_axes)
          {
             LONG signed_value = entry->minimum < 0
-                  ? winraw_joypad_sign_extend(value, entry->bits)
+                  ? winraw_joypad_sign_extend(value, entry->detail.axis_bits)
                   : (LONG)value;
             pad->view.axes[entry->slot] = winraw_joypad_scale_axis(
                   signed_value, entry->minimum, entry->maximum);

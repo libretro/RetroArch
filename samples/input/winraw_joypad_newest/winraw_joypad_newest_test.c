@@ -118,11 +118,17 @@ static NTSTATUS NTAPI fake_HidP_GetValueCaps(HIDP_REPORT_TYPE type,
    for (i = 0; i < *len && i < sizeof(usages) / sizeof(usages[0]); i++)
    {
       caps[i].UsagePage      = i < vendor_values ? 0xff00 : 0x01;
+      if (vendor_values == 2 && usages[i] == 0x39)
+         caps[i].UsagePage = 0xff01;
       caps[i].IsRange        = FALSE;
       caps[i].NotRange.Usage = usages[i];
       caps[i].BitSize        = 8;
-      caps[i].LogicalMin     = 0;
       caps[i].LogicalMax     = (usages[i] == 0x39) ? 7 : 255;
+      if (vendor_values == 2 && usages[i] == 0x32)
+      {
+         caps[i].LogicalMin = -128;
+         caps[i].LogicalMax = 127;
+      }
    }
    return HIDP_STATUS_SUCCESS;
 }
@@ -155,7 +161,9 @@ static NTSTATUS NTAPI fake_HidP_GetUsageValue(HIDP_REPORT_TYPE type,
       PHIDP_PREPARSED_DATA pp, PCHAR report, ULONG report_len)
 {
    const BYTE *r = (const BYTE*)report;
-   (void)type; (void)page; (void)link; (void)pp; (void)report_len;
+   (void)type; (void)link; (void)pp; (void)report_len;
+   if (page != ((vendor_values == 2 && usage == 0x39) ? 0xff01 : 0x01))
+      wrong_pages++;
    switch (r[0])
    {
       case 1:
@@ -792,7 +800,7 @@ int main(void)
    if (!winraw_joypad_add_device(HELD)
          || winraw_joypad_pads[0].num_values != 4
          || winraw_joypad_pads[0].heap_values
-         || !winraw_joypad_pads[0].inline_values[0].hat
+         || winraw_joypad_pads[0].inline_values[0].usage != 0x39
          || winraw_joypad_pads[0].inline_values[3].slot != 5
          || value_bytes)
    {
@@ -805,9 +813,34 @@ int main(void)
    value_bytes   = 0;
    if (!winraw_joypad_add_device(HELD)
          || winraw_joypad_pads[0].num_values != 5
-         || value_bytes != 5 * sizeof(winraw_joypad_value_t))
+         || winraw_joypad_pads[0].heap_values || value_bytes)
    {
       printf("FAIL: five usable values allocated %u bytes\n", (unsigned)value_bytes);
+      failures++;
+   }
+   else
+   {
+      BYTE report[] = { 2, 0x80, 0, 0 };
+      winraw_joypad_take_hid(HELD, report, sizeof(report), 1, NULL);
+      winraw_joypad_parse_held();
+      if (wrong_pages || winraw_joypad_pads[0].view.axes[2] != -0x7fff
+            || WINRAW_HAT(&winraw_joypad_pads[0], 0) != 1)
+      {
+         printf("FAIL: signed axis or vendor-page hat\n");
+         failures++;
+      }
+   }
+   winraw_joypad_remove_device(HELD);
+
+   vendor_values = 1;
+   value_bytes   = 0;
+   if (!winraw_joypad_add_device(HELD)
+         || winraw_joypad_pads[0].num_values != 6
+         || !winraw_joypad_pads[0].heap_values
+         || winraw_joypad_pads[0].heap_values[5].slot != 5
+         || value_bytes != 6 * sizeof(winraw_joypad_value_t))
+   {
+      printf("FAIL: six usable values allocated %u bytes\n", (unsigned)value_bytes);
       failures++;
    }
    winraw_joypad_remove_device(HELD);
@@ -833,7 +866,7 @@ int main(void)
    if (!winraw_joypad_add_device(HELD)
          || large_caps || winraw_joypad_pads[0].heap_values
          || winraw_joypad_pads[0].num_values != 4
-         || !winraw_joypad_pads[0].inline_values[0].hat
+         || winraw_joypad_pads[0].inline_values[0].usage != 0x39
          || winraw_joypad_pads[0].inline_values[3].slot != 5)
    {
       printf("FAIL: sparse oversized layout did not release its buffer\n");
