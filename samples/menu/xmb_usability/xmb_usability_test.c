@@ -1187,6 +1187,93 @@ static void xmb_test_context(xmb_handle_t *xmb)
 }
 
 
+static void xmb_test_selection_motion(void)
+{
+   static xmb_node_t nodes[2];
+   xmb_handle_t *xmb = (xmb_handle_t*)calloc(1, sizeof(*xmb));
+   struct menu_state *menu = menu_state_get_ptr();
+   file_list_t *saved = menu->entries.list->selection_buf[0];
+   file_list_t list = {0};
+   size_t saved_selection = menu->selection_ptr;
+   unsigned saved_mode = config_get_ptr()->uints.menu_xmb_animation_move_up_down;
+   unsigned dims = VIDEO_SCALE_PACK(1280,720);
+   retro_time_t now = MAX((retro_time_t)1000000, anim_get_ptr()->cur_time);
+   gfx_animation_ctx_entry_t entry = {0};
+   uintptr_t tag = (uintptr_t)&list;
+   float origin, previous;
+   CHECK(xmb != NULL, "allocate isolated selection motion fixture");
+   if (!xmb)
+      return;
+   memset(nodes, 0, sizeof(nodes));
+   file_list_append(&list, "first", "", FILE_TYPE_PLAIN, 0, 0);
+   file_list_append(&list, "second", "", FILE_TYPE_PLAIN, 0, 1);
+   list.list[0].userdata = &nodes[0];
+   list.list[1].userdata = &nodes[1];
+   menu->entries.list->selection_buf[0] = &list;
+   xmb->last_dims = dims;
+   xmb->depth = 1;
+   xmb->icon_size = 64;
+   xmb->margins_screen_top = 100;
+   xmb->icon_spacing_vertical = 40;
+   xmb->active_item_factor = 1;
+   xmb->under_item_offset = 3;
+   xmb->above_subitem_offset = -1;
+   xmb->items_active_zoom = xmb->items_active_alpha = 1;
+   xmb->items_passive_zoom = xmb->items_passive_alpha = 0.5f;
+   xmb->skip_thumbnail_reset = true;
+   config_get_ptr()->uints.menu_xmb_animation_move_up_down = 0;
+   gfx_animation_update(now, false, 1, dims);
+   menu->selection_ptr = 0;
+   xmb_selection_pointer_changed(xmb, false);
+   origin = nodes[0].y;
+   menu->selection_ptr = 1;
+   xmb_selection_pointer_changed(xmb, true);
+   menu->selection_ptr = 0;
+   xmb_selection_pointer_changed(xmb, true);
+   gfx_animation_update(now += 50000, false, 1, dims);
+   CHECK(nodes[0].y == origin && nodes[0].zoom == 1 && nodes[0].alpha == 1,
+         "an immediate selection reversal cannot drift toward the abandoned row");
+   menu->selection_ptr = 1;
+   xmb_selection_pointer_changed(xmb, true);
+   gfx_animation_update(now += 50000, false, 1, dims);
+   previous = nodes[0].y;
+   CHECK(previous < origin, "selection motion advances before retargeting");
+   menu->selection_ptr = 0;
+   xmb_selection_pointer_changed(xmb, true);
+   CHECK(nodes[0].y == previous, "retargeting preserves the interpolated position");
+   gfx_animation_update(now += 30000, false, 1, dims);
+   CHECK(nodes[0].y > previous && nodes[0].y < origin,
+         "a rapid reversal glides back toward the selected anchor");
+   config_get_ptr()->uints.menu_xmb_animation_move_up_down = 2;
+   xmb_selection_pointer_changed(xmb, true);
+   gfx_animation_update(now += 50000, false, 1, dims);
+   CHECK(nodes[0].y == origin && nodes[0].zoom == 1 && nodes[0].alpha == 1,
+         "disabled selection motion cannot be overwritten by an older tween");
+   config_get_ptr()->uints.menu_xmb_animation_move_up_down = 0;
+   nodes[0].x = 64;
+   entry.duration = XMB_DELAY;
+   entry.subject = &nodes[0].x;
+   entry.tag = tag;
+   entry.easing_enum = EASING_OUT_QUAD;
+   gfx_animation_push(&entry);
+   menu->selection_ptr = 1;
+   xmb_selection_pointer_changed(xmb, true);
+   CHECK(nodes[0].x == 64, "selection retargeting preserves an incoming slide position");
+   gfx_animation_update(now += 50000, false, 1, dims);
+   CHECK(nodes[0].x > 0 && nodes[0].x < 64,
+         "an incoming list slide continues after selection retargeting");
+   gfx_animation_update(now += 1000000, false, 1, dims);
+   CHECK(nodes[0].x == 0 && nodes[1].y == xmb_item_y(xmb, 1, 1),
+         "retargeted list and selection settle at their final anchors");
+   gfx_animation_kill_by_tag(&tag);
+   list.list[0].userdata = list.list[1].userdata = NULL;
+   file_list_deinitialize(&list);
+   menu->entries.list->selection_buf[0] = saved;
+   menu->selection_ptr = saved_selection;
+   config_get_ptr()->uints.menu_xmb_animation_move_up_down = saved_mode;
+   free(xmb);
+}
+
 static void xmb_test_context_navigation(xmb_handle_t *xmb)
 {
    unsigned dims = VIDEO_SCALE_PACK(640, 480);
@@ -2488,6 +2575,7 @@ int main(int argc, char **argv)
    xmb_test_status(xmb);
    xmb_test_context_icons(xmb);
    xmb_test_context(xmb);
+   xmb_test_selection_motion();
    xmb_test_context_navigation(xmb);
    xmb_test_context_hover(xmb);
    xmb_test_context_touch(xmb);

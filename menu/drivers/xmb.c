@@ -3022,6 +3022,9 @@ static void xmb_selection_pointer_changed(
       }
    }
 
+   /* Retarget from the current values, including immediate reversals
+    * whose replacement tween would otherwise be born at its target. */
+   gfx_animation_kill_by_tag(&tag);
    for (i = 0; i < end; i++)
    {
       float iy, real_iy;
@@ -3053,11 +3056,12 @@ static void xmb_selection_pointer_changed(
          node->alpha = node->label_alpha = ia;
          node->y     = iy;
          node->zoom  = iz;
+         node->x     = 0;
       }
       else
       {
          /* Move up/down animation */
-         gfx_animation_ctx_entry_t anim_entry;
+         gfx_animation_ctx_entry_t anim_entry = {0};
 
          anim_entry.target_value = ia;
          anim_entry.subject      = &node->alpha;
@@ -3091,6 +3095,14 @@ static void xmb_selection_pointer_changed(
          anim_entry.subject      = &node->y;
 
          gfx_animation_push(&anim_entry);
+
+         /* A selection change may interrupt an incoming list slide. */
+         if (node->x != 0)
+         {
+            anim_entry.target_value = 0;
+            anim_entry.subject      = &node->x;
+            gfx_animation_push(&anim_entry);
+         }
       }
    }
 }
