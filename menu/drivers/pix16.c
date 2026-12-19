@@ -3254,7 +3254,7 @@ static size_t pix16_draw_row_value(pix16_t *pix, const char *value,
       return cols;
    if (menu_picker_channel(&pix->entry))
       cols = MAX(cols, 3);
-   else if (selected && menu_setting_is_rewind_count(pix->entry.enum_idx))
+   else if (selected && menu_setting_needs_five_chars(pix->entry.enum_idx))
       cols = MAX(cols, 5);
    else if (selected && menu_setting_is_runahead_count(pix->entry.enum_idx))
       cols = MAX(cols, 2);

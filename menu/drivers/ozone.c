@@ -7687,7 +7687,7 @@ border_iterate:
          const char *measure = e->enum_idx == MENU_ENUM_LABEL_INPUT_RUMBLE_GAIN
                ? "100%" : menu_setting_is_overlay_position(e->enum_idx)
                ? "-0.000" : menu_setting_is_runahead_count(e->enum_idx)
-               ? "12" : menu_setting_is_rewind_count(e->enum_idx)
+               ? "12" : menu_setting_needs_five_chars(e->enum_idx)
                ? "32768" : entry_value;
          unsigned digits = font_driver_get_message_width(ozone->fonts.entries_label.font,
                measure, strlen(measure), 1.0f);

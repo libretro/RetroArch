@@ -4873,7 +4873,6 @@ static const uint16_t menu_rewind_steps[] = {
 };
 #endif
 
-#if defined(HAVE_REWIND) || defined(HAVE_RUNAHEAD)
 static void menu_frame_track(const menu_entry_t *entry, void *ctx, unsigned dims,
       int x, int y, int view_x, int view_y, int u, uint32_t color, uint32_t idle,
       menu_grid_rect_t rect, float frame_fraction)
@@ -4886,7 +4885,6 @@ static void menu_frame_track(const menu_entry_t *entry, void *ctx, unsigned dims
    rect(ctx, dims, left, y + 5 * u, span + 2 * u, u, idle);
    rect(ctx, dims, left + handle, y + 5 * u, 2 * u, 2 * u, color);
 }
-#endif
 
 /* Only a live settings row supplies an entry for pointer tracking.
  * Both paths pass the value to draw without writing to the target. */
@@ -5113,7 +5111,7 @@ static void menu_diagram_draw(const menu_entry_t *entry,
    }
 #endif
 #ifdef HAVE_REWIND
-   if (menu_setting_is_rewind_count(id))
+   if (id == MENU_ENUM_LABEL_REWIND_GRANULARITY)
    {
       /* Read from the current frame at right into the past. Tall
        * ticks are snapshots, short ticks are intervening frames. */
@@ -5352,6 +5350,16 @@ static void menu_diagram_draw(const menu_entry_t *entry,
       int normal = 30 * u, speed = normal;
       if (!(ratio >= 0.0f))
          return;
+      if (entry && ratio >= s->min && ratio <= s->max)
+      {
+         /* Reserve 20 of 28 units for 0-10x, leaving eight for
+          * higher caps. Zero retains the unlimited setting. */
+         float fraction = slow ? (ratio - s->min) / (s->max - s->min)
+               : ratio <= 10.0f ? ratio * 2.0f / 28.0f
+               : (20.0f + 8.0f * (ratio - 10.0f) / (s->max - 10.0f)) / 28.0f;
+         menu_frame_track(entry, ctx, dims, x, y, view_x, view_y, u, color, idle, rect,
+               fraction);
+      }
       if (!slow && ratio < 0.1f)
       {
          menu_diagram_infinity(ctx, dims, x, y, u, color, rect);
@@ -12590,9 +12598,15 @@ static void menu_slider_apply(rarch_setting_t *s, float fraction)
          || s->enum_idx == MENU_ENUM_LABEL_INPUT_BUTTON_AXIS_THRESHOLD)
       value = fraction;
 #ifdef HAVE_REWIND
-   else if (menu_setting_is_rewind_count(s->enum_idx))
+   else if (s->enum_idx == MENU_ENUM_LABEL_REWIND_GRANULARITY)
       value = menu_rewind_steps[(unsigned)(fraction * (ARRAY_SIZE(menu_rewind_steps) - 1) + 0.5f)];
 #endif
+   else if (s->enum_idx == MENU_ENUM_LABEL_FASTFORWARD_RATIO)
+   {
+      float pos = fraction * 28.0f;
+      value = pos <= 20.0f ? pos * 0.5f
+            : 10.0f + (pos - 20.0f) * (s->max - 10.0f) / 8.0f;
+   }
    /* The timer starts at zero even though timeout starts at one. */
    else if (s->enum_idx == MENU_ENUM_LABEL_INPUT_BIND_TIMEOUT)
       value = fraction * s->max;

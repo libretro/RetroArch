@@ -1033,8 +1033,12 @@ static INLINE bool menu_setting_is_response(const menu_entry_t *entry)
           || entry->enum_idx == MENU_ENUM_LABEL_INPUT_ANALOG_ANTI_DEADZONE);
 }
 
-static INLINE bool menu_setting_is_rewind_count(enum msg_hash_enums id)
+/* Reserve five characters for 32768 frames or a rate up to 50.0x. */
+static INLINE bool menu_setting_needs_five_chars(enum msg_hash_enums id)
 {
+   if (id == MENU_ENUM_LABEL_FASTFORWARD_RATIO
+         || id == MENU_ENUM_LABEL_SLOWMOTION_RATIO)
+      return true;
 #ifdef HAVE_REWIND
    return id == MENU_ENUM_LABEL_REWIND_GRANULARITY;
 #else
