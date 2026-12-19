@@ -7738,11 +7738,17 @@ static void xmb_draw_context_panel(xmb_handle_t *xmb,
    for (i = layout.first; i < end; i++)
    {
       int y = layout.y + (i - layout.first) * layout.row_height;
+      /* Borrow content action captions for this draw; settings and
+       * generated labels still need resolver scratch. */
+      const char *caption = list->list[i].path;
+      const menu_file_list_cbs_t *cbs = (const menu_file_list_cbs_t*)list->list[i].actiondata;
       MENU_ENTRY_INITIALIZE((*entry));
-      entry->flags |= MENU_ENTRY_FLAG_RICH_LABEL_ENABLED | MENU_ENTRY_FLAG_PATH_ENABLED;
-      menu_entry_get(entry, 0, i, list, true);
+      entry->flags |= MENU_ENTRY_FLAG_RICH_LABEL_ENABLED;
+      if (string_is_empty(caption) || (cbs && cbs->setting))
+         entry->flags |= MENU_ENTRY_FLAG_PATH_ENABLED;
+      caption = menu_entry_get_caption(entry, i, list);
       xmb_draw_fitted_label(xmb, video_info, shadows,
-            *entry->rich_label ? entry->rich_label : entry->path,
+            *entry->rich_label ? entry->rich_label : caption,
             layout.x + padding, y + (layout.row_height + xmb->font_size * layout.font_scale) * 0.5f,
             layout.width - padding * 2, layout.font_scale,
             xmb->alpha * xmb->context_progress * (i == selection ? 1.0f : 0.72f), false, i == selection, &xmb->context_ticker);

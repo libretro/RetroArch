@@ -1660,6 +1660,91 @@ static void xmb_test_context_ticker(xmb_handle_t *xmb)
    xmb_context_clear(xmb);
 }
 
+static int xmb_test_context_caption_label(file_list_t *list,
+      unsigned type, unsigned i, const char *label, const char *path,
+      char *text, size_t length)
+{
+   (void)list;
+   (void)type;
+   (void)i;
+   (void)label;
+   (void)path;
+   strlcpy(text, "Generated options caption", length);
+   return 0;
+}
+
+static void xmb_test_context_captions(xmb_handle_t *xmb)
+{
+   video_frame_info_t video = {0};
+   file_list_t list = {0};
+   struct item_file row = {0};
+   menu_file_list_cbs_t cbs = {0};
+   xmb_context_clear(xmb);
+   video.dims = VIDEO_SCALE_PACK(1280,720);
+   list.list = &row;
+   list.size = 1;
+   row.path = "Run";
+   row.label = "internal-action-name";
+   row.type = FILE_TYPE_PLAYLIST_ENTRY;
+   row.actiondata = &cbs;
+   cbs.enum_idx = MSG_UNKNOWN;
+   menu_cbs_init_bind_label(&cbs, row.path, row.label, row.type, 0);
+   cbs.action_get_value = xmb_test_value;
+   xmb->context_active = true;
+   xmb->context_progress = 1;
+   xmb->alpha = 1;
+   xmb->font_size = 24;
+   xmb->font_glyph_width = 12;
+   expected_caption = row.path;
+   caption_draws = value_requests = 0;
+   caption_borrowed = false;
+   xmb_draw_context_panel(xmb, &video, false, NULL, disp_get_ptr(), &list, 0, NULL);
+   CHECK(caption_draws == 1 && caption_borrowed && !*xmb->draw_entry.path,
+         "options borrow the live list caption without copying it to entry scratch");
+   CHECK(value_requests == 0, "caption-only options do not request unused values");
+   MENU_ENTRY_INITIALIZE(xmb->draw_entry);
+   xmb->draw_entry.flags = MENU_ENTRY_FLAG_RICH_LABEL_ENABLED;
+   CHECK(menu_entry_get_draw(&xmb->draw_entry, 0, &list) == xmb->draw_entry.path
+         && string_is_equal(xmb->draw_entry.path, row.path) && value_requests == 1,
+         "ordinary row draws retain their representation callback fallback");
+   cbs.action_label = xmb_test_context_caption_label;
+   expected_caption = xmb->draw_entry.rich_label;
+   caption_draws = 0;
+   caption_borrowed = false;
+   xmb_draw_context_panel(xmb, &video, false, NULL, disp_get_ptr(), &list, 0, NULL);
+   CHECK(caption_draws == 1 && caption_borrowed
+         && string_is_equal(expected_caption, "Generated options caption"),
+         "generated options captions still draw from resolver-owned scratch");
+   cbs.action_label = NULL;
+   row.path = "";
+   row.type = MENU_SETTING_ACTION_CORE_OPTIONS;
+   cbs.enum_idx = MENU_ENUM_LABEL_CORE_OPTIONS;
+   menu_cbs_init_bind_get_string_representation(&cbs, row.path, row.label, row.type, 0);
+   expected_caption = xmb->draw_entry.path;
+   caption_draws = 0;
+   caption_borrowed = false;
+   xmb_draw_context_panel(xmb, &video, false, NULL, disp_get_ptr(), &list, 0, NULL);
+   CHECK(caption_draws == 1 && caption_borrowed
+         && string_is_equal(expected_caption, msg_hash_to_str(MENU_ENUM_LABEL_VALUE_CORE_OPTIONS)),
+         "empty-path core options retain their generated localized caption");
+   row.type = FILE_TYPE_PLAYLIST_ENTRY;
+   cbs.enum_idx = MSG_UNKNOWN;
+   cbs.action_get_value = xmb_test_value;
+   row.path = "A very long options caption that must still scroll when selected";
+   expected_caption = row.path;
+   video.menu.flags = VIDEO_MENU_FLAG_TICKER_SMOOTH;
+   caption_field = 0;
+   xmb_draw_context_panel(xmb, &video, false, NULL, disp_get_ptr(), &list, 0, NULL);
+   CHECK(caption_field > 0, "long live captions reach the fitted-label ticker by borrow");
+   row.path = NULL;
+   cbs.action_get_value = NULL;
+   caption_draws = 0;
+   xmb_draw_context_panel(xmb, &video, false, NULL, disp_get_ptr(), &list, 0, NULL);
+   CHECK(caption_draws == 0, "an absent option caption is not drawn");
+   expected_caption = NULL;
+   xmb_context_clear(xmb);
+}
+
 static void xmb_test_context_surface(xmb_handle_t *xmb)
 {
    video_frame_info_t video = {0};
@@ -2155,6 +2240,7 @@ int main(int argc, char **argv)
    xmb_test_options_hint(xmb, &list);
    xmb_test_context_footer(xmb);
    xmb_test_context_ticker(xmb);
+   xmb_test_context_captions(xmb);
    xmb_test_context_surface(xmb);
    xmb_test_context_blur(xmb);
    xmb_test_controls_setting(argc > 1 ? argv[1] : NULL);

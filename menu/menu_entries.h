@@ -309,6 +309,11 @@ void menu_entry_get(menu_entry_t *entry, size_t stack_idx,
  * entry or list mutation. Actions and snapshots must use menu_entry_get. */
 const char *menu_entry_get_draw(menu_entry_t *entry, size_t i, file_list_t *list);
 
+/* Caption-only draw of a list whose paths are already display text.
+ * Borrows the live path unless PATH_ENABLED requests generated text.
+ * Consume before the next entry or list mutation, as with get_draw. */
+const char *menu_entry_get_caption(menu_entry_t *entry, size_t i, file_list_t *list);
+
 size_t menu_file_browser_stem_length(const char *path, menu_file_list_cbs_t *cbs);
 
 int menu_entry_action(

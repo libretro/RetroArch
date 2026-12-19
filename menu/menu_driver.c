@@ -132,6 +132,13 @@
 #include <compat/strl.h>
 #endif
 
+enum menu_entry_resolve_mode
+{
+   MENU_ENTRY_RESOLVE_COPY = 0,
+   MENU_ENTRY_RESOLVE_DRAW,
+   MENU_ENTRY_RESOLVE_CAPTION
+};
+
 typedef struct menu_input_ctx_bind
 {
    char *s;
@@ -618,9 +625,11 @@ static unsigned menu_file_browser_write_value(char *dst,
 }
 
 static const char *menu_entry_resolve(menu_entry_t *entry, size_t stack_idx,
-      size_t i, void *userdata, bool use_representation, bool draw)
+      size_t i, void *userdata, bool use_representation,
+      enum menu_entry_resolve_mode mode)
 {
    bool path_enabled;
+   bool draw                  = mode != MENU_ENTRY_RESOLVE_COPY;
    const char *display_path    = entry->path;
    const char *path            = NULL;
    const char *entry_label     = NULL;
@@ -638,6 +647,9 @@ static const char *menu_entry_resolve(menu_entry_t *entry, size_t stack_idx,
    path_enabled               = (entry_flags & MENU_ENTRY_FLAG_PATH_ENABLED) ? true : false;
 
    path                       = list->list[i].path;
+   /* Caption-only draws consume the list's path in place. */
+   if (mode == MENU_ENTRY_RESOLVE_CAPTION && !path_enabled && path)
+      display_path = path;
    entry_label                = list->list[i].label;
    entry->type                = list->list[i].type;
    entry->entry_idx           = list->list[i].entry_idx;
@@ -831,14 +843,15 @@ static const char *menu_entry_resolve(menu_entry_t *entry, size_t stack_idx,
 void menu_entry_get(menu_entry_t *entry, size_t stack_idx,
       size_t i, void *userdata, bool use_representation)
 {
-   menu_entry_resolve(entry, stack_idx, i, userdata, use_representation, false);
+   menu_entry_resolve(entry, stack_idx, i, userdata, use_representation,
+         MENU_ENTRY_RESOLVE_COPY);
 }
 
 static enum msg_hash_enums menu_dropdown_id(unsigned type, const char *label, size_t count);
 
 const char *menu_entry_get_draw(menu_entry_t *entry, size_t i, file_list_t *list)
 {
-   const char *path = menu_entry_resolve(entry, 0, i, list, true, true);
+   const char *path = menu_entry_resolve(entry, 0, i, list, true, MENU_ENTRY_RESOLVE_DRAW);
    entry->dropdown_id = MSG_UNKNOWN;
    if (list && i < list->size
          && entry->type >= MENU_SETTING_DROPDOWN_SETTING_STRING_OPTIONS_ITEM
@@ -849,6 +862,11 @@ const char *menu_entry_get_draw(menu_entry_t *entry, size_t i, file_list_t *list
       entry->dropdown_value = (unsigned)list->list[i].directory_ptr;
    }
    return path;
+}
+
+const char *menu_entry_get_caption(menu_entry_t *entry, size_t i, file_list_t *list)
+{
+   return menu_entry_resolve(entry, 0, i, list, true, MENU_ENTRY_RESOLVE_CAPTION);
 }
 
 static menu_search_terms_t *menu_entries_search_get_terms_internal(void)
