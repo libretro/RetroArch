@@ -461,7 +461,34 @@ void gfx_ctx_wl_get_video_size_common(void *data, unsigned *dims)
       if (!oi)
          return;
 
-      *dims = oi->dims;
+      /* The mode is in pixels and untransformed; callers take this as
+       * the surface's size, so it goes through xdg_output's logical
+       * size, else mode / scale with the output's rotation */
+      if (oi->logical_dims)
+         *dims = oi->logical_dims;
+      else
+      {
+         unsigned w = VIDEO_SCALE_W(oi->dims);
+         unsigned h = VIDEO_SCALE_H(oi->dims);
+         if (oi->rotated)
+         {
+            unsigned t = w;
+            w          = h;
+            h          = t;
+         }
+         if (wl->fractional_scale && wl->pending_fractional_scale_num)
+         {
+            unsigned num = wl->pending_fractional_scale_num;
+            w = (w * FRACTIONAL_SCALE_V1_DEN + num / 2) / num;
+            h = (h * FRACTIONAL_SCALE_V1_DEN + num / 2) / num;
+         }
+         else if (oi->scale > 1)
+         {
+            w /= oi->scale;
+            h /= oi->scale;
+         }
+         *dims = VIDEO_SCALE_PACK(w, h);
+      }
    }
    else
       *dims = wl_scaled_dims(wl->dims, wl->fractional_scale != NULL,
@@ -594,6 +621,8 @@ void gfx_ctx_wl_destroy_resources_common(gfx_ctx_wayland_data_t *wl)
    {
       display_output_t *od = wl_container_of(wl->all_outputs.next, od, link);
       output_info_t    *oi = od->output;
+      if (oi->xdg_output)
+         zxdg_output_v1_destroy(oi->xdg_output);
       wayland_output_release(oi->output);
       wl_list_remove(&od->link);
       free(oi->make);
@@ -610,6 +639,8 @@ void gfx_ctx_wl_destroy_resources_common(gfx_ctx_wayland_data_t *wl)
       wp_viewporter_destroy(wl->viewporter);
    if (wl->fractional_scale_manager)
       wp_fractional_scale_manager_v1_destroy(wl->fractional_scale_manager);
+   if (wl->xdg_output_manager)
+      zxdg_output_manager_v1_destroy(wl->xdg_output_manager);
    wl_present_destroy(&wl->present);
    wl_frame_destroy(&wl->frame);
    if (wl->compositor)
