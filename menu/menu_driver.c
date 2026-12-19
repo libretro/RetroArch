@@ -16511,20 +16511,27 @@ void menu_button_glyph_quads(const menu_button_glyph_t *glyph,
    for (row = 0; row < 6; )
    {
       unsigned next = row + 1;
-      unsigned col = 0;
+      /* Each six-bit mask indexes its leftmost lit span. The high
+       * nibble is the first column and the low one the exclusive end. */
+      static const uint8_t span[64] = {
+         0x00, 0x56, 0x45, 0x46, 0x34, 0x34, 0x35, 0x36,
+         0x23, 0x23, 0x23, 0x23, 0x24, 0x24, 0x25, 0x26,
+         0x12, 0x12, 0x12, 0x12, 0x12, 0x12, 0x12, 0x12,
+         0x13, 0x13, 0x13, 0x13, 0x14, 0x14, 0x15, 0x16,
+         0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01,
+         0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01,
+         0x02, 0x02, 0x02, 0x02, 0x02, 0x02, 0x02, 0x02,
+         0x03, 0x03, 0x03, 0x03, 0x04, 0x04, 0x05, 0x06
+      };
+      unsigned bits = rows[row] & 0x3f;
       while (next < 6 && rows[next] == rows[row])
          next++;
-      while (col < 6)
+      while (bits)
       {
-         unsigned start;
-         if (!(rows[row] & (0x20 >> col)))
-         {
-            col++;
-            continue;
-         }
-         start = col++;
-         while (col < 6 && (rows[row] & (0x20 >> col)))
-            col++;
+         unsigned run = span[bits];
+         unsigned start = run >> 4;
+         unsigned col = run & 15;
+         bits &= 0x3fu >> col;
          draw.pos = VIDEO_POS_PACK(x + edge[start], bottom - edge[next]);
          draw.dims = VIDEO_SCALE_PACK(edge[col] - edge[start], edge[next] - edge[row]);
          gfx_display_draw(display->dispctx, &draw, userdata, dims);
