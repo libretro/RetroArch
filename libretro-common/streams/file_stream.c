@@ -2882,7 +2882,7 @@ static int64_t filestream_read_file_to_eof(RFILE *file, void **buf)
       {
          char *tmp;
          size_t next = cap < 16384 ? 16384 + slack : cap + (cap - slack);
-         if (next <= cap || next > INT64_MAX
+         if (next <= cap || (uint64_t)next > INT64_MAX
                || !(tmp = (char*)realloc(data, next)))
          {
             free(data);

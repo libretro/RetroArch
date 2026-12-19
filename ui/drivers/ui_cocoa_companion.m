@@ -5049,6 +5049,7 @@ static NSString *const cc_cht_row_type = @"org.libretro.retroarch.cheat-row";
 - (void)chtCreate
 {
    NSView *content;
+   NSScrollView *listScroll, *matchScroll;
    NSMenu *menu;
    NSUInteger i;
    NSTableColumn *on;
@@ -5098,7 +5099,8 @@ static NSString *const cc_cht_row_type = @"org.libretro.retroarch.cheat-row";
       ids:[NSArray arrayWithObjects:@"on", @"desc", @"addr", nil]
       widths:[NSArray arrayWithObjects:[NSNumber numberWithDouble:28.0],
          [NSNumber numberWithDouble:440.0], [NSNumber numberWithDouble:200.0], nil]
-      scroll:&chtListScroll];
+      scroll:&listScroll];
+   chtListScroll = listScroll;
    chtTable = RETAIN_COMPAT(chtTable);
    /* the first column is a switch */
    on   = [chtTable tableColumnWithIdentifier:@"on"];
@@ -5122,7 +5124,8 @@ static NSString *const cc_cht_row_type = @"org.libretro.retroarch.cheat-row";
       ids:[NSArray arrayWithObjects:@"maddr", @"mcurr", @"mprev", nil]
       widths:[NSArray arrayWithObjects:[NSNumber numberWithDouble:90.0],
          [NSNumber numberWithDouble:90.0], [NSNumber numberWithDouble:90.0], nil]
-      scroll:&chtMatchScroll];
+      scroll:&matchScroll];
+   chtMatchScroll = matchScroll;
    chtMatches = RETAIN_COMPAT(chtMatches);
    [chtMatches setAllowsMultipleSelection:YES];
    menu = [[[NSMenu alloc] initWithTitle:@""] autorelease_compat];

@@ -87,7 +87,7 @@
 #define RPNG_SSSE3_RUNTIME 1
 #define RPNG_SSSE3_TARGET __attribute__((target("ssse3")))
 #endif
-#if defined(__has_attribute) && defined(__has_include)
+#if !defined(__ORBIS__) && defined(__has_attribute) && defined(__has_include)
 #if __has_attribute(target) && __has_include(<immintrin.h>)
 #include <immintrin.h>
 #define RPNG_AVX2 1
