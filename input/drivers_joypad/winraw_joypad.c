@@ -2099,9 +2099,11 @@ static void winraw_joypad_drop_replaced(winraw_joypad_held_t *held,
 {
    const BYTE *data = following->bRawData;
    unsigned spare   = WINRAW_JOYPAD_HELD_IDS - held->count;
-   DWORD count;
+   DWORD count      = following->dwCount;
 
-   for (count = following->dwCount; count && held->count > pending->owned;
+   if (count > WINRAW_JOYPAD_HELD_IDS)
+      count = WINRAW_JOYPAD_HELD_IDS;
+   for (; count && held->count > pending->owned;
          count--, data += following->dwSizeHid)
    {
       unsigned i = held->count;
@@ -2114,9 +2116,18 @@ static void winraw_joypad_drop_replaced(winraw_joypad_held_t *held,
       }
       if (pending->data[k][0] != data[0])
       {
-         if (!spare)
+         if (count == 1)
             return;
-         spare--;
+         /* Updating an owned ID cannot consume a free slot. */
+         for (i = 0; i < pending->owned; i++)
+            if (held->data[held->order[i]][0] == data[0])
+               break;
+         if (i == pending->owned)
+         {
+            if (!spare)
+               return;
+            spare--;
+         }
          continue;
       }
 

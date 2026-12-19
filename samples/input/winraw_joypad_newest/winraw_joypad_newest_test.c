@@ -495,6 +495,28 @@ int main(void)
       }
       winraw_joypad_parse_held();
 
+      /* IDs 2 and 4 are already held. Updating 2 cannot flush
+       * the full set before the replacement of ID 1 arrives. */
+      {
+         BYTE prior[] = { 2, 0, 0, 0,  4, 6, 0, 0 };
+         BYTE pair[]  = { 1, 0, 0, 0,  3, 7, 0, 0 };
+         winraw_joypad_take_hid(HELD, prior, 4, 2, NULL);
+         report_copies = 0;
+         winraw_joypad_take_hid(HELD, pair, 4, 2, &next_record.hid);
+         memset(pair, 0, sizeof(pair));
+         winraw_joypad_take_hid(HELD, next_record.hid.bRawData, 4, 2, NULL);
+         if (report_copies != 3 || held->count != 4
+               || held->data[held->order[0]][1] != 6
+               || held->data[held->order[1]][1] != 7
+               || held->data[held->order[2]][1] != 8
+               || held->data[held->order[3]][1] != 9)
+         {
+            printf("FAIL: replacement after owned ID needed %u copies\n", report_copies);
+            failures++;
+         }
+         winraw_joypad_parse_held();
+      }
+
       report_copies = 0;
       /* One free slot lets ID 4 precede the replacement of ID 1. */
       next_record.hid.bRawData[0] = 4;
