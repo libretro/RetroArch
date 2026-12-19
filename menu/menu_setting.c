@@ -18327,149 +18327,102 @@ static void setting_append_list_video_screen_windows(
       const char *parent_group)
 {
 #ifndef VIDEO_WINDOWS_PLACED
+   static const struct
+   {
+      const char *name;
+      enum msg_hash_enums row;
+      enum msg_hash_enums label;
+   } rows[] = {
+      { MENU_ENUM_LABEL_VIDEO_SCREEN_SETTINGS_STR,
+        MENU_ENUM_LABEL_VIDEO_SCREEN_SETTINGS,
+        MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_SETTINGS },
+      { MENU_ENUM_LABEL_VIDEO_SCREEN_WINDOW_FULLSCREEN_STR,
+        MENU_ENUM_LABEL_VIDEO_SCREEN_WINDOW_FULLSCREEN,
+        MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_WINDOW_FULLSCREEN },
+      { MENU_ENUM_LABEL_VIDEO_SCREEN_WINDOW_WIDTH_STR,
+        MENU_ENUM_LABEL_VIDEO_SCREEN_WINDOW_WIDTH,
+        MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_WINDOW_WIDTH },
+      { MENU_ENUM_LABEL_VIDEO_SCREEN_WINDOW_HEIGHT_STR,
+        MENU_ENUM_LABEL_VIDEO_SCREEN_WINDOW_HEIGHT,
+        MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_WINDOW_HEIGHT },
+      { MENU_ENUM_LABEL_VIDEO_SCREEN_WINDOW_X_STR,
+        MENU_ENUM_LABEL_VIDEO_SCREEN_WINDOW_X,
+        MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_WINDOW_X },
+      { MENU_ENUM_LABEL_VIDEO_SCREEN_WINDOW_Y_STR,
+        MENU_ENUM_LABEL_VIDEO_SCREEN_WINDOW_Y,
+        MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_WINDOW_Y }
+   };
    const setting_actions_t *fullscreen = NULL;
    const setting_actions_t *size       = NULL;
    const setting_actions_t *position   = NULL;
    unsigned screen;
    for (screen = 0; screen < RETRO_VIDEO_VIEWS_MAX; screen++)
    {
+      unsigned r;
       char number[16];
       char name[64];
       char label[64];
 
       setting_number_digits(number, sizeof(number), screen + 1);
-      setting_numbered_key(name, sizeof(name),
-            MENU_ENUM_LABEL_VIDEO_SCREEN_SETTINGS_STR, number);
-      snprintf(label, sizeof(label), msg_hash_to_str(
-               MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_SETTINGS), screen + 1);
-      CONFIG_ACTION_ALT(list, list_info, name, label,
-            group_info, subgroup_info, parent_group);
-      (*list)[list_info->index - 1].index_offset = screen;
-      MENU_SETTINGS_LIST_CURRENT_ADD_ENUM_IDX_PTR(list, list_info,
-            (enum msg_hash_enums)
-            (MENU_ENUM_LABEL_VIDEO_SCREEN_SETTINGS + screen));
+      for (r = 0; r < ARRAY_SIZE(rows); r++)
+      {
+         enum msg_hash_enums row = rows[r].row;
+         rarch_setting_t *setting;
+         setting_numbered_key(name, sizeof(name), rows[r].name, number);
+         snprintf(label, sizeof(label), msg_hash_to_str(rows[r].label),
+               screen + 1);
 
-      setting_numbered_key(name, sizeof(name),
-            MENU_ENUM_LABEL_VIDEO_SCREEN_WINDOW_FULLSCREEN_STR, number);
-      snprintf(label, sizeof(label), msg_hash_to_str(
-               MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_WINDOW_FULLSCREEN),
-            screen + 1);
-      CONFIG_BOOL_ALT(
-            list, list_info,
-            &setting_video_screen_fullscreen_value[screen],
-            name,
-            label,
-            false,
-            MENU_ENUM_LABEL_VALUE_OFF,
-            MENU_ENUM_LABEL_VALUE_ON,
-            group_info,
-            subgroup_info,
-            parent_group,
-            setting_video_screen_window_fullscreen_change,
-            setting_video_screen_window_read,
-            SD_FLAG_NONE);
-      (*list)[list_info->index - 1].index_offset = screen;
-      setting_window_actions(&(*list)[list_info->index - 1], &fullscreen,
-            setting_get_string_representation_video_screen_window_fullscreen);
-      MENU_SETTINGS_LIST_CURRENT_ADD_ENUM_IDX_PTR(list, list_info,
-            (enum msg_hash_enums)
-            (MENU_ENUM_LABEL_VIDEO_SCREEN_WINDOW_FULLSCREEN + screen));
-
-      setting_numbered_key(name, sizeof(name),
-            MENU_ENUM_LABEL_VIDEO_SCREEN_WINDOW_WIDTH_STR, number);
-      snprintf(label, sizeof(label), msg_hash_to_str(
-               MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_WINDOW_WIDTH), screen + 1);
-      CONFIG_UINT_ALT(
-            list, list_info,
-            &setting_video_screen_window_wh[screen][0],
-            name,
-            label,
-            0,
-            group_info,
-            subgroup_info,
-            parent_group,
-            setting_video_screen_window_wh_change,
-            setting_video_screen_window_read);
-      (*list)[list_info->index - 1].index_offset = screen;
-      menu_settings_list_current_add_range(list, list_info,
-            0, VIDEO_SCALE_DIM_MAX, 10, true, true);
-      setting_window_actions(&(*list)[list_info->index - 1], &size,
-            setting_get_string_representation_video_screen_window_size);
-      MENU_SETTINGS_LIST_CURRENT_ADD_ENUM_IDX_PTR(list, list_info,
-            (enum msg_hash_enums)
-            (MENU_ENUM_LABEL_VIDEO_SCREEN_WINDOW_WIDTH + screen));
-
-      setting_numbered_key(name, sizeof(name),
-            MENU_ENUM_LABEL_VIDEO_SCREEN_WINDOW_HEIGHT_STR, number);
-      snprintf(label, sizeof(label), msg_hash_to_str(
-               MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_WINDOW_HEIGHT), screen + 1);
-      CONFIG_UINT_ALT(
-            list, list_info,
-            &setting_video_screen_window_wh[screen][1],
-            name,
-            label,
-            0,
-            group_info,
-            subgroup_info,
-            parent_group,
-            setting_video_screen_window_wh_change,
-            setting_video_screen_window_read);
-      (*list)[list_info->index - 1].index_offset = screen;
-      menu_settings_list_current_add_range(list, list_info,
-            0, VIDEO_SCALE_DIM_MAX, 10, true, true);
-      setting_window_actions(&(*list)[list_info->index - 1], &size,
-            setting_get_string_representation_video_screen_window_size);
-      MENU_SETTINGS_LIST_CURRENT_ADD_ENUM_IDX_PTR(list, list_info,
-            (enum msg_hash_enums)
-            (MENU_ENUM_LABEL_VIDEO_SCREEN_WINDOW_HEIGHT + screen));
-
-      setting_numbered_key(name, sizeof(name),
-            MENU_ENUM_LABEL_VIDEO_SCREEN_WINDOW_X_STR, number);
-      snprintf(label, sizeof(label), msg_hash_to_str(
-               MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_WINDOW_X), screen + 1);
-      CONFIG_INT_ALT(
-            list, list_info,
-            &setting_video_screen_window_xy[screen][0],
-            name,
-            label,
-            0,
-            group_info,
-            subgroup_info,
-            parent_group,
-            setting_video_screen_window_xy_change,
-            setting_video_screen_window_read);
-      (*list)[list_info->index - 1].index_offset = screen;
-      menu_settings_list_current_add_range(list, list_info,
-            VIDEO_POS_MIN, VIDEO_POS_MAX, 10, true, true);
-      setting_window_actions(&(*list)[list_info->index - 1], &position,
-            setting_get_string_representation_video_screen_window_pos);
-      MENU_SETTINGS_LIST_CURRENT_ADD_ENUM_IDX_PTR(list, list_info,
-            (enum msg_hash_enums)
-            (MENU_ENUM_LABEL_VIDEO_SCREEN_WINDOW_X + screen));
-
-      setting_numbered_key(name, sizeof(name),
-            MENU_ENUM_LABEL_VIDEO_SCREEN_WINDOW_Y_STR, number);
-      snprintf(label, sizeof(label), msg_hash_to_str(
-               MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_WINDOW_Y), screen + 1);
-      CONFIG_INT_ALT(
-            list, list_info,
-            &setting_video_screen_window_xy[screen][1],
-            name,
-            label,
-            0,
-            group_info,
-            subgroup_info,
-            parent_group,
-            setting_video_screen_window_xy_change,
-            setting_video_screen_window_read);
-      (*list)[list_info->index - 1].index_offset = screen;
-      menu_settings_list_current_add_range(list, list_info,
-            VIDEO_POS_MIN, VIDEO_POS_MAX, 10, true, true);
-      setting_window_actions(&(*list)[list_info->index - 1], &position,
-            setting_get_string_representation_video_screen_window_pos);
-      MENU_SETTINGS_LIST_CURRENT_ADD_ENUM_IDX_PTR(list, list_info,
-            (enum msg_hash_enums)
-            (MENU_ENUM_LABEL_VIDEO_SCREEN_WINDOW_Y + screen));
+         if (row == MENU_ENUM_LABEL_VIDEO_SCREEN_SETTINGS)
+         {
+            CONFIG_ACTION_ALT(list, list_info, name, label,
+                  group_info, subgroup_info, parent_group);
+            setting = &(*list)[list_info->index - 1];
+         }
+         else if (row == MENU_ENUM_LABEL_VIDEO_SCREEN_WINDOW_FULLSCREEN)
+         {
+            CONFIG_BOOL_ALT(list, list_info,
+                  &setting_video_screen_fullscreen_value[screen],
+                  name, label, false, MENU_ENUM_LABEL_VALUE_OFF,
+                  MENU_ENUM_LABEL_VALUE_ON, group_info, subgroup_info,
+                  parent_group, setting_video_screen_window_fullscreen_change,
+                  setting_video_screen_window_read, SD_FLAG_NONE);
+            setting = &(*list)[list_info->index - 1];
+            setting_window_actions(setting, &fullscreen,
+                  setting_get_string_representation_video_screen_window_fullscreen);
+         }
+         else if (row == MENU_ENUM_LABEL_VIDEO_SCREEN_WINDOW_WIDTH
+               || row == MENU_ENUM_LABEL_VIDEO_SCREEN_WINDOW_HEIGHT)
+         {
+            unsigned axis = row == MENU_ENUM_LABEL_VIDEO_SCREEN_WINDOW_HEIGHT;
+            CONFIG_UINT_ALT(list, list_info,
+                  &setting_video_screen_window_wh[screen][axis], name, label, 0,
+                  group_info, subgroup_info, parent_group,
+                  setting_video_screen_window_wh_change,
+                  setting_video_screen_window_read);
+            menu_settings_list_current_add_range(list, list_info,
+                  0, VIDEO_SCALE_DIM_MAX, 10, true, true);
+            setting = &(*list)[list_info->index - 1];
+            setting_window_actions(setting, &size,
+                  setting_get_string_representation_video_screen_window_size);
+         }
+         else
+         {
+            unsigned axis = row == MENU_ENUM_LABEL_VIDEO_SCREEN_WINDOW_Y;
+            CONFIG_INT_ALT(list, list_info,
+                  &setting_video_screen_window_xy[screen][axis], name, label, 0,
+                  group_info, subgroup_info, parent_group,
+                  setting_video_screen_window_xy_change,
+                  setting_video_screen_window_read);
+            menu_settings_list_current_add_range(list, list_info,
+                  VIDEO_POS_MIN, VIDEO_POS_MAX, 10, true, true);
+            setting = &(*list)[list_info->index - 1];
+            setting_window_actions(setting, &position,
+                  setting_get_string_representation_video_screen_window_pos);
+         }
+         setting->index_offset = screen;
+         MENU_SETTINGS_LIST_CURRENT_ADD_ENUM_IDX_PTR(list, list_info,
+               (enum msg_hash_enums)(row + screen));
+      }
    }
 #endif
 
