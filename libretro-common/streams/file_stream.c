@@ -2673,9 +2673,10 @@ int filestream_close(RFILE *stream)
  */
 static int64_t filestream_read_file_to_eof(RFILE *file, void **buf)
 {
-   /* Leave a cache line of slack after a full page of input.
-    * Larger streams grow to 16 KiB and then double. */
-   size_t   cap  = 4096 + 64;
+   /* Keep a cache line of slack at each growth step so a page-aligned
+    * payload can reach EOF without doubling just for the terminator. */
+   const size_t slack = 64;
+   size_t   cap  = 4096 + slack;
    size_t   used = 0;
    char    *data = (char*)malloc(cap);
 
@@ -2702,7 +2703,7 @@ static int64_t filestream_read_file_to_eof(RFILE *file, void **buf)
       if (used == cap)
       {
          char *tmp;
-         size_t next = cap < 16384 ? 16384 : cap * 2;
+         size_t next = cap < 16384 ? 16384 + slack : cap + (cap - slack);
          if (next <= cap || next > INT64_MAX
                || !(tmp = (char*)realloc(data, next)))
          {

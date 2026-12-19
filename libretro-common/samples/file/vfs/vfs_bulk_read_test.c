@@ -442,12 +442,14 @@ static void test_unknown_size(void)
 {
    static const int sizes[] = { 0, 4095, 4096, 4097, 4159, 4160, 4161,
       8191, 8192, 8193,
-      16383, 16384, 16385, 32767, 32768, 32769 };
+      16383, 16384, 16385, 16447, 16448, 16449,
+      32767, 32768, 32769, 32831, 32832, 32833,
+      65535, 65536, 65537, 65599, 65600, 65601 };
    const char *path = "bulk_unknown.bin";
    size_t i;
    int pass;
 
-   if (!fixture_write(path, 32769))
+   if (!fixture_write(path, sizes[sizeof(sizes) / sizeof(sizes[0]) - 1]))
       return;
    wrap_install();
    for (pass = 0; pass < 2; pass++)
