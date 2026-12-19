@@ -1203,6 +1203,30 @@ static void pix16_panel(pix16_t *pix, int x, int y, int w, int h,
    pix16_fill(pix, x, y, w, h, color);
 }
 
+/* A shadow falls one row below its source. Walking top to bottom
+ * lets the next foreground row cover it just as in two passes. */
+static INLINE void pix16_glyph_native(pix16_t *pix, int x, int y,
+      const uint8_t *bits, uint16_t color, bool shadow)
+{
+   size_t stride = pix->fb_stride;
+   uint16_t *dst = pix->fb + (size_t)(y - pix->fb_y) * stride + (x - pix->fb_x);
+   int gy, gx;
+   for (gy = 0; gy < PIX16_GLYPH_H; gy++)
+   {
+      uint8_t line = bits[gy];
+      if (!line)
+         continue;
+      for (gx = 0; gx < PIX16_GLYPH_W; gx++)
+         if (line & (1 << gx))
+         {
+            uint16_t *pixel = dst + (size_t)gy * stride + gx;
+            *pixel = color;
+            if (shadow)
+               pixel[stride + 1] = pix->colors[PIX16_C_J_SHADOW];
+         }
+   }
+}
+
 static void pix16_glyph(pix16_t *pix, int x, int y, unsigned char c,
       uint16_t color, int scale)
 {
@@ -1218,17 +1242,7 @@ static void pix16_glyph(pix16_t *pix, int x, int y, unsigned char c,
          && x + PIX16_GLYPH_W <= pix->clip_x1
          && y + PIX16_GLYPH_H <= pix->clip_y1)
    {
-      uint16_t *dst = pix->fb + (size_t)(y - pix->fb_y) * pix->fb_stride
-            + (x - pix->fb_x);
-      for (gy = 0; gy < PIX16_GLYPH_H; gy++)
-      {
-         uint8_t line = bits[gy];
-         if (!line)
-            continue;
-         for (gx = 0; gx < PIX16_GLYPH_W; gx++)
-            if (line & (1 << gx))
-               dst[(size_t)gy * pix->fb_stride + gx] = color;
-      }
+      pix16_glyph_native(pix, x, y, bits, color, false);
       return;
    }
 
@@ -1690,10 +1704,21 @@ static int pix16_text(pix16_t *pix, int x, int y, const char *s,
       /* a capital is as wide as its letter: widths need no change */
       if (pix->text_upper && cp >= 'a')
          cp = pix16_cp_upper(cp);
-      if (pix->text_shadow)
-         pix16_cp_glyph(pix, x + scale, y + scale, cp, units,
-               pix->colors[PIX16_C_J_SHADOW], scale);
-      pix16_cp_glyph(pix, x, y, cp, units, color, scale);
+      if (cp != ' ')
+      {
+         if (pix->text_shadow && scale == 1 && cp >= 0x21 && cp <= 0x7e
+               && x >= pix->clip_x0 && y >= pix->clip_y0
+               && x + PIX16_GLYPH_W < pix->clip_x1
+               && y + PIX16_GLYPH_H < pix->clip_y1)
+            pix16_glyph_native(pix, x, y, pix16_font8x8[cp - 0x20], color, true);
+         else
+         {
+            if (pix->text_shadow)
+               pix16_cp_glyph(pix, x + scale, y + scale, cp, units,
+                     pix->colors[PIX16_C_J_SHADOW], scale);
+            pix16_cp_glyph(pix, x, y, cp, units, color, scale);
+         }
+      }
       x += PIX16_UNIT_W * scale * units;
       n += (size_t)units;
    }
