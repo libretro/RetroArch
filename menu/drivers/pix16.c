@@ -5780,74 +5780,51 @@ static int pix16_page_dots(pix16_t *pix, int right_x, int y,
 static void pix16_j_tile(pix16_t *pix, int x, int y, int w, int h,
       bool selected);
 
-/* 14x14 gear */
+/* Solid rectangles in icon-local pixels. Clip each run as a unit,
+ * keeping the entire shadow behind the foreground. */
 #define PIX16_GEAR_N 14
-static const char *pix16_gear[PIX16_GEAR_N] = {
-   "......##......",
-   "......##......",
-   "..##.####.##..",
-   "..##########..",
-   "...########...",
-   "..####..####..",
-   "#####....#####",
-   "#####....#####",
-   "..####..####..",
-   "...########...",
-   "..##########..",
-   "..##.####.##..",
-   "......##......",
-   "......##......"
-};
+
+typedef struct
+{
+   uint8_t x, y, w, h;
+} pix16_icon_rect_t;
+
+static void pix16_icon_rects(pix16_t *pix, int x, int y, uint16_t color,
+      const pix16_icon_rect_t *rects, unsigned count)
+{
+   unsigned i;
+   if (pix->text_shadow)
+      for (i = 0; i < count; i++)
+         pix16_fill(pix, x + rects[i].x + 1, y + rects[i].y + 1,
+               rects[i].w, rects[i].h, pix->colors[PIX16_C_J_SHADOW]);
+   for (i = 0; i < count; i++)
+      pix16_fill(pix, x + rects[i].x, y + rects[i].y,
+            rects[i].w, rects[i].h, color);
+}
 
 static void pix16_gear_icon(pix16_t *pix, int x, int y, uint16_t color)
 {
-   int gx, gy;
-   for (gy = 0; gy < PIX16_GEAR_N; gy++)
-      for (gx = 0; gx < PIX16_GEAR_N; gx++)
-         if (pix16_gear[gy][gx] == '#')
-         {
-            if (pix->text_shadow)
-               pix16_fill(pix, x + gx + 1, y + gy + 1, 1, 1,
-                     pix->colors[PIX16_C_J_SHADOW]);
-         }
-   for (gy = 0; gy < PIX16_GEAR_N; gy++)
-      for (gx = 0; gx < PIX16_GEAR_N; gx++)
-         if (pix16_gear[gy][gx] == '#')
-            pix16_fill(pix, x + gx, y + gy, 1, 1, color);
+   static const pix16_icon_rect_t rects[] = {
+      {  6,  0,  2, 2 }, {  2,  2,  2, 1 }, {  5,  2,  4, 1 },
+      { 10,  2,  2, 1 }, {  2,  3, 10, 1 }, {  3,  4,  8, 1 },
+      {  2,  5,  4, 1 }, {  8,  5,  4, 1 }, {  0,  6,  5, 2 },
+      {  9,  6,  5, 2 }, {  2,  8,  4, 1 }, {  8,  8,  4, 1 },
+      {  3,  9,  8, 1 }, {  2, 10, 10, 1 }, {  2, 11,  2, 1 },
+      {  5, 11,  4, 1 }, { 10, 11,  2, 1 }, {  6, 12,  2, 2 }
+   };
+   pix16_icon_rects(pix, x, y, color, rects, ARRAY_SIZE(rects));
 }
-
-/* Power symbol, 14x13 */
-static const char *pix16_power_px[13] = {
-   "......##......",
-   "...#..##..#...",
-   "..##..##..##..",
-   ".##...##...##.",
-   "##....##....##",
-   "##....##....##",
-   "##..........##",
-   "##..........##",
-   "##..........##",
-   ".##........##.",
-   ".###......###.",
-   "..##########..",
-   "....######...."
-};
 
 static void pix16_power_icon(pix16_t *pix, int x, int y, uint16_t color)
 {
-   int gx, gy;
-   for (gy = 0; gy < 13; gy++)
-      for (gx = 0; gx < 14; gx++)
-         if (pix16_power_px[gy][gx] == '#')
-         {
-            if (pix->text_shadow)
-               pix16_fill(pix, x + gx + 1, y + gy + 1, 1, 1,
-                     pix->colors[PIX16_C_J_SHADOW]);
-         }
-   for (gy = 0; gy < 13; gy++)
-      for (gx = 0; gx < 14; gx++)
-         if (pix16_power_px[gy][gx] == '#')
-            pix16_fill(pix, x + gx, y + gy, 1, 1, color);
+   static const pix16_icon_rect_t rects[] = {
+      {  6,  0,  2, 6 }, {  3,  1,  1, 1 }, { 10,  1,  1, 1 },
+      {  2,  2,  2, 1 }, { 10,  2,  2, 1 }, {  1,  3,  2, 1 },
+      { 11,  3,  2, 1 }, {  0,  4,  2, 5 }, { 12,  4,  2, 5 },
+      {  1,  9,  2, 1 }, { 11,  9,  2, 1 }, {  1, 10,  3, 1 },
+      { 10, 10,  3, 1 }, {  2, 11, 10, 1 }, {  4, 12,  6, 1 }
+   };
+   pix16_icon_rects(pix, x, y, color, rects, ARRAY_SIZE(rects));
 }
 
 /* "+" for the Add System button, 11x11 */
