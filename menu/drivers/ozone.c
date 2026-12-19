@@ -7874,7 +7874,8 @@ border_iterate:
          gfx_animation_ticker(&ticker);
       }
 
-      if (entry_selected && !old_list && entry->setting_type == ST_FLOAT
+      if (entry_selected && !old_list && (entry->setting_type == ST_FLOAT
+               || entry->setting_type == ST_STRING_OPTIONS)
             && !(ozone->flags & OZONE_FLAG_CURSOR_IN_SIDEBAR))
       {
          unsigned w = MIN(entry_width / 4, ozone->fonts.entries_label.glyph_width * 7);

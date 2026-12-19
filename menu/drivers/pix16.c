@@ -2768,6 +2768,67 @@ static const char *pix16_entry_value(const menu_entry_t *entry,
    return entry->value;
 }
 
+/* Reserve whole bitmap columns before the value. Keep short rows and
+ * checked entries on the text path so the label and star retain space. */
+static size_t pix16_setting_indicator(pix16_t *pix, int left, int right,
+      int y, size_t cols, uint16_t color, bool selected)
+{
+   const menu_entry_t *entry = &pix->entry;
+   unsigned i, index, count;
+   int x = right - (int)cols * PIX16_GLYPH_W;
+
+   if ((entry->flags & MENU_ENTRY_FLAG_CHECKED) || x - left < 16 * PIX16_GLYPH_W)
+      return 0;
+   if (entry->setting_type == ST_BOOL)
+   {
+      bool on = string_is_equal(entry->value, msg_hash_to_str(MENU_ENUM_LABEL_VALUE_ON))
+             || string_is_equal(entry->value, msg_hash_to_str(MENU_ENUM_LABEL_ENABLED));
+      if (!on && !string_is_equal(entry->value, msg_hash_to_str(MENU_ENUM_LABEL_VALUE_OFF))
+              && !string_is_equal(entry->value, msg_hash_to_str(MENU_ENUM_LABEL_DISABLED)))
+         return 0;
+      pix16_fill(pix, x - 15, y + 3, 11, 1, color);
+      pix16_fill(pix, x - (on ? 9 : 15), y + 1, 5, 5, color);
+      return 2;
+   }
+   if (!selected)
+      return 0;
+   count = menu_setting_choice_count(entry, &index);
+   if (count)
+   {
+      for (i = 0; i < count; i++)
+         pix16_fill(pix, x - 4 - (int)(count - i) * 5,
+               y + (i == index ? 1 : 3), 3, i == index ? 5 : 1, color);
+      return (count * 5 + 4 + PIX16_GLYPH_W - 1) / PIX16_GLYPH_W;
+   }
+   if (entry->setting_type == ST_FLOAT)
+   {
+      float fraction = menu_setting_meter_fraction(entry);
+      if (fraction >= 0.0f && fraction <= 1.0f)
+      {
+         unsigned lit = (unsigned)(fraction * 8 + 0.5f);
+         for (i = 0; i < 8; i++)
+            pix16_fill(pix, x - 36 + (int)i * 4,
+                  y + (i < lit ? 1 : 5), 3, i < lit ? 5 : 1, color);
+         return 5;
+      }
+   }
+   return 0;
+}
+
+/* Measure only the visible twelve columns, once for both alignment and
+ * label reservation. The value is borrowed from the current entry. */
+static size_t pix16_draw_row_value(pix16_t *pix, const char *value,
+      int left, int right, int y, uint16_t color, bool selected)
+{
+   size_t units = pix16_measure_units(value, 24);
+   size_t cols  = units > 24 ? 12 : (units + 1) / 2;
+   int width    = (int)(units > 24 ? 24 : units) * PIX16_UNIT_W;
+   pix16_text_fit(pix, right - width, y, value, color, cols);
+   if (units > 24)
+      return cols;
+   return cols + pix16_setting_indicator(pix, left, right, y, cols, color, selected);
+}
+
 /* Keep the selection on screen */
 static size_t pix16_scroll_begin(size_t selection, size_t count, size_t rows,
       size_t begin)
@@ -3010,14 +3071,8 @@ static void pix16_draw_list(pix16_t *pix, int x, int y, int w, int h,
       }
 
       if (!string_is_empty(value))
-      {
-         value_len = pix16_strlen_glyphs(value);
-         if (value_len > 12)
-            value_len = 12;
-         pix16_text_fit(pix,
-               inner_x + inner_w - 4 - pix16_text_w_max(value, value_len),
-               row_y + 4, value, val_fg, value_len);
-      }
+         value_len = pix16_draw_row_value(pix, value, inner_x + 12,
+               inner_x + inner_w - 4, row_y + 4, val_fg, selected);
 
       if (pix->entry.flags & MENU_ENTRY_FLAG_CHECKED)
          pix16_glyph(pix,
@@ -6870,13 +6925,8 @@ static void pix16_j_list(pix16_t *pix, int x, int y, int w, int h, bool split)
          value = NULL;   /* the toggle has no "..." */
 
       if (!string_is_empty(value))
-      {
-         value_len = pix16_strlen_glyphs(value);
-         if (value_len > 12)
-            value_len = 12;
-         pix16_text_fit(pix, right - pix16_text_w_max(value, value_len), ty,
-               value, pix->colors[PIX16_C_J_VALUE], value_len);
-      }
+         value_len = pix16_draw_row_value(pix, value, x + 24 + (hearts ? 10 : 0),
+               right, ty, pix->colors[PIX16_C_J_VALUE], selected);
       if (pix->entry.flags & MENU_ENTRY_FLAG_CHECKED)
          pix16_glyph(pix, right - (int)(value_len + 2) * PIX16_GLYPH_W, ty,
                '*', pix->colors[PIX16_C_J_GOLD], 1);

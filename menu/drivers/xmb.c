@@ -6423,7 +6423,8 @@ XMB_NOINLINE static int xmb_draw_item(
          if (*entry->value)
             gfx_animation_ticker_view(&ticker, &draw_text);
       }
-      if (i == current && entry->setting_type == ST_FLOAT)
+      if (i == current && (entry->setting_type == ST_FLOAT
+               || entry->setting_type == ST_STRING_OPTIONS))
       {
          float opacity = MIN(label_alpha * xmb->alpha_list, xmb->alpha);
          unsigned w = (unsigned)MIN(value_width, xmb->font_size * 4.0f);

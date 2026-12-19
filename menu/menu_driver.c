@@ -3958,6 +3958,39 @@ bool menu_driver_disk_index_selectable(void)
    return false;
 }
 
+/* Match the displayed value, since some option rows have custom storage.
+ * Borrow both strings only for the duration of this call. */
+unsigned menu_setting_choice_count(const menu_entry_t *entry, unsigned *index)
+{
+   const rarch_setting_t *s;
+   const char *p;
+   unsigned count = 0, match = 0;
+   if (entry->setting_type != ST_STRING_OPTIONS || !*entry->value)
+      return 0;
+   s = menu_setting_find_enum(entry->enum_idx);
+   if (!s || s->type != ST_STRING_OPTIONS || !(p = s->aux.values))
+      return 0;
+   for (;;)
+   {
+      size_t len = strcspn(p, "|");
+      if (!len || ++count > 6)
+         return 0;
+      if (!strncmp(p, entry->value, len) && !entry->value[len])
+      {
+         if (match)
+            return 0;
+         match = count;
+      }
+      if (!p[len])
+         break;
+      p += len + 1;
+   }
+   if (!match || count < 2)
+      return 0;
+   *index = match - 1;
+   return count;
+}
+
 /* A numeric range alone does not imply a continuous control: many settings
  * are indices, ratios with special values, or device-specific identifiers. */
 float menu_setting_meter_fraction(const menu_entry_t *entry)
@@ -3999,10 +4032,15 @@ void menu_setting_meter_draw(gfx_display_t *disp, void *userdata,
       unsigned width, uint32_t color, enum menu_meter_style style)
 {
    float rgba[16];
-   float fraction = menu_setting_meter_fraction(entry);
+   float fraction;
    float alpha = FONT_COLOR_GET_ALPHA(color) / 255.0f;
-   unsigned i, fill, h;
-   if (!(fraction >= 0.0f && fraction <= 1.0f) || width < 40 || alpha <= 0)
+   unsigned i, fill, h, index;
+   unsigned choices;
+   if (width < 40 || alpha <= 0)
+      return;
+   choices = menu_setting_choice_count(entry, &index);
+   fraction = choices ? 0.0f : menu_setting_meter_fraction(entry);
+   if (!(fraction >= 0.0f && fraction <= 1.0f))
       return;
 
    h = MAX(1u, width / 48);
@@ -4013,6 +4051,21 @@ void menu_setting_meter_draw(gfx_display_t *disp, void *userdata,
       rgba[i + 1] = FONT_COLOR_GET_GREEN(color) / 255.0f;
       rgba[i + 2] = FONT_COLOR_GET_BLUE(color)  / 255.0f;
       rgba[i + 3] = alpha * 0.25f;
+   }
+   if (choices)
+   {
+      unsigned step = width / choices;
+      for (i = 0; i < choices; i++)
+      {
+         unsigned w = style == MENU_METER_THUMB ? step - 2 * h :
+               style == MENU_METER_LINE ? (i == index ? step - h : 2 * h) : 3 * h;
+         unsigned height = style == MENU_METER_LINE ? h : 2 * h;
+         gfx_display_set_alpha(rgba, i == index ? alpha : alpha * 0.3f);
+         gfx_display_draw_quad(disp, userdata, dims,
+               x + (int)(i * step + (step - w) / 2), y,
+               VIDEO_SCALE_PACK(w, height), dims, rgba, NULL);
+      }
+      return;
    }
    if (style == MENU_METER_SEGMENTS)
    {
