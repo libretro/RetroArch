@@ -21,7 +21,9 @@ OBJS := $(call sample_objs,$(SOURCES:.c=.o))
 
 all: $(TARGET) $(TARGET_TEST) $(VORBIS_TEST) $(AAC_TEST) $(WMV_TEST)
 
-$(OBJS): $(LIBRETRO_COMM_DIR)/formats/mp4/rmp4.c \
+$(OBJS): $(LIBRETRO_COMM_DIR)/formats/mp4/rsvq1.h \
+         $(LIBRETRO_COMM_DIR)/formats/mp4/rsvq1_tables.h \
+         $(LIBRETRO_COMM_DIR)/formats/mp4/rmp4.c \
          $(LIBRETRO_COMM_DIR)/include/formats/rmp4.h
 
 %.o: %.c

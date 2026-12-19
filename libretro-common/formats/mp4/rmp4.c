@@ -570,6 +570,9 @@ static RMP4_NOINLINE void rmp4_parse_stsd(rmp4_itrack *t, const uint8_t *p, uint
             }
             break;
          }
+         case RMP4_FOURCC('S','V','Q','1'):
+            t->pub.codec = RMP4_CODEC_SVQ1;
+            break;
          case RMP4_FOURCC('r','a','w',' '):
             /* QuickTime raw video uses the ImageDescription depth
              * to distinguish packed RGB from indexed pixels. */
@@ -1307,6 +1310,11 @@ static RMP4_NOINLINE void rmp4_parse_trak(rmp4_t *m, const uint8_t *body, uint64
    if (rmp4_find_child(stbl.body, stbl.size,
          RMP4_FOURCC('s','t','s','d'), &b))
       rmp4_parse_stsd(t, b.body, b.size);
+
+   /* QDesign Music 2 counts decoded samples in stsz. Until packet
+    * grouping is supported, avoid indexing each as a byte of audio. */
+   if (!memcmp(t->pub.codec_id, "QDM2", 4))
+      return;
 
 #ifdef HAVE_RMPEG1
    if (hdlr.size >= 12 && !memcmp(hdlr.body + 8, "MPEG", 4)

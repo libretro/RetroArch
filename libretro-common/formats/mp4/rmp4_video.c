@@ -51,6 +51,7 @@
 #include "rmp4_wmv.h"
 #endif
 #include <formats/rmp4.h>
+#include "rsvq1.h"
 #ifdef HAVE_RMPEG4
 #include <formats/rmpeg4_video.h>
 #endif
@@ -115,6 +116,7 @@ struct rmp4_video_stream
    rmp4_wmv *wmv;
    const uint8_t *wmv_frame;
 #endif
+   svq1_t      *svq1;
    uint8_t     *packed16;
    rvp8_video  *vp8;
 #ifdef HAVE_RVP9
@@ -174,7 +176,7 @@ struct rmp4_video_stream
     * rmp4_video_stream_render and never happens at all for frames a
     * caller passes over with rmp4_video_stream_skip (this replaces
     * the old seek-only 'catchup' blit suppression). */
-   int          rndr_kind;     /* 0 none, 1 vp8, 2 vp9, 3 h264, 4 h265, 5 GPU, 6 MPEG-1/2, 7 packed 16-bit, 8 MPEG-4 Visual, 9 WMV3 */
+   int          rndr_kind;     /* 0 none, 1 vp8, 2 vp9, 3 h264, 4 h265, 5 GPU, 6 MPEG-1/2, 7 packed 16-bit, 8 MPEG-4 Visual, 9 WMV3, 10 SVQ1 */
    int          rndr_vp9_show; /* fbs index of the vp9 picture       */
    int completed;
    int          wait_key;   /* a reference failed; hold out for a key */
@@ -907,6 +909,9 @@ static bool rmp4_video_stream_open_decoder(rmp4_video_stream_t *s)
          return s->wmv != NULL;
       }
 #endif
+      case RMP4_CODEC_SVQ1:
+         s->svq1 = svq1_open(s->width, s->height);
+         return s->svq1 != NULL;
       case RMP4_CODEC_RGB555BE:
          return true;
       case RMP4_CODEC_UYVY:
@@ -1049,6 +1054,8 @@ static void rmp4_video_stream_close_decoder(rmp4_video_stream_t *s)
    rmp4_wmv_free(s->wmv);
    s->wmv = NULL;
 #endif
+   svq1_free(s->svq1);
+   s->svq1 = NULL;
    free(s->packed16);
    s->packed16 = NULL;
    if (s->vp8)
@@ -1154,6 +1161,7 @@ static rmp4_video_stream_t *rmp4_video_stream_open_begin(
 #ifdef HAVE_RWMV3
           && t->codec != RMP4_CODEC_WMV3
 #endif
+          && t->codec != RMP4_CODEC_SVQ1
           && t->codec != RMP4_CODEC_RGB555BE
           && t->codec != RMP4_CODEC_UYVY
           && t->codec != RMP4_CODEC_H264
@@ -1797,6 +1805,13 @@ static int rmp4_video_decode_packet(rmp4_video_stream_t *s,
       return result;
    }
 #endif
+   if (s->svq1)
+   {
+      if (!svq1_decode(s->svq1, pkt->data, pkt->size))
+         return -1;
+      s->rndr_kind = 10;
+      return 1;
+   }
    if (s->codec == RMP4_CODEC_UYVY || s->codec == RMP4_CODEC_RGB555BE)
    {
       size_t bytes = (size_t)s->width * s->height * 2;
@@ -2870,6 +2885,23 @@ const uint32_t *rmp4_video_stream_render(rmp4_video_stream_t *s)
          return dst;
       }
 #endif
+      case 10: /* SVQ1 planar 4:1:0 */
+      {
+         const svq1_t *v = s->svq1;
+         const int16_t *k = rmp4_video_coefs(s->matrix, s->height, s->range);
+         size_t stride = s->out && s->out_stride ? s->out_stride : s->width;
+         unsigned x, y;
+         for (y = 0; y < s->height; y++)
+         {
+            const uint8_t *luma = v->frame + y * v->stride[0];
+            const uint8_t *uv = v->frame + (y >> 2) * v->stride[1];
+            for (x = 0; x < s->width; x++)
+               dst[y * stride + x] = rmp4_video_yuv_px(luma[x],
+                     uv[v->offset[1] + (x >> 2)], uv[v->offset[2] + (x >> 2)],
+                     k, s->range, s->emit_argb);
+         }
+         return dst;
+      }
       case 7:  /* QuickTime packed 16-bit video */
       {
          const int16_t *k = rmp4_video_coefs(s->matrix, s->height, s->range);

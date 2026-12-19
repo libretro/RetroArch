@@ -45,6 +45,8 @@ static void *rmp4_test_realloc(void *ptr, size_t size)
 #undef realloc
 #endif
 
+#include "../../../formats/mp4/rsvq1.h"
+
 static int failures;
 
 #define CHECK(cond, ...) do { if (!(cond)) { \
@@ -215,6 +217,38 @@ static void test_2vuy(void)
    track = rmp4_get_track(m, 0);
    CHECK(track && track->codec == RMP4_CODEC_UYVY, "2vuy: packed 4:2:2");
    rmp4_close(m);
+}
+
+static void test_svq1(void)
+{
+   /* Custom 16x16 size, three unsplit mean-only blocks at 128,
+    * followed by a P picture with all three blocks skipped. */
+   static const uint8_t intra[] = {
+      0,0,0x80,0,7,1,0,0x10,0x14,0x95,0x25,0x49
+   };
+   static const uint8_t skip[] = {0,0,0x80,5,0x38};
+   buf_t w = {{0},0};
+   size_t config_pos, i;
+   rmp4_t *m;
+   svq1_t *v;
+   head_private(&w, 0, 10, "SVQ1", "free", &config_pos);
+   m = rmp4_open_memory(w.b, w.n);
+   CHECK(m && rmp4_get_track(m, 0)
+         && rmp4_get_track(m, 0)->codec == RMP4_CODEC_SVQ1, "SVQ1 entry");
+   if (m) rmp4_close(m);
+
+   v = svq1_open(16, 16);
+   CHECK(v, "SVQ1 allocation");
+   if (!v) return;
+   CHECK(!svq1_decode(v, skip, sizeof(skip)), "SVQ1 missing reference");
+   CHECK(svq1_decode(v, intra, sizeof(intra)), "SVQ1 intra");
+   for (i = 0; i < sizeof(intra); i++)
+      CHECK(!svq1_decode(v, intra, i), "SVQ1 truncated frame");
+   CHECK(svq1_decode(v, skip, sizeof(skip)), "SVQ1 skipped blocks");
+   if (v->frame)
+      for (i = 0; i < v->size; i++)
+         CHECK(v->frame[i] == 128, "SVQ1 reference preserved");
+   svq1_free(v);
 }
 
 #ifdef HAVE_RMPEG1
@@ -957,6 +991,7 @@ int main(void)
    test_wrap();
    test_countless();
    test_2vuy();
+   test_svq1();
    test_raw_depth();
    test_asf_sample();
 #ifdef HAVE_RMPEG1

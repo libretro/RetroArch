@@ -72,7 +72,8 @@ enum rmp4_codec
    RMP4_CODEC_MPEG4_VIDEO,
    RMP4_CODEC_RGB555BE,
    RMP4_CODEC_WMV3,
-   RMP4_CODEC_WMA2
+   RMP4_CODEC_WMA2,
+   RMP4_CODEC_SVQ1
 };
 
 typedef struct
