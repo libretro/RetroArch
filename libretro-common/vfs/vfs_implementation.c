@@ -3752,18 +3752,20 @@ static VFS_NOINLINE int64_t vfs_writev_descriptor(
        * Leave a piece beyond the byte limit for the next batch. */
       while (spans != end && used < VFS_WRITEV_MAX)
       {
-         const struct retro_vfs_span *piece = spans;
-         size_t len = piece->len;
+         const struct retro_vfs_span *piece;
+         size_t len;
+         while (!(len = spans->len))
+            if (++spans == end)
+               goto batch_ready;
          if (len > VFS_STDIO_IO_CHUNK_MAX - want)
             break;
-         spans++;
-         if (!len)
-            continue;
+         piece = spans++;
          iov[used].iov_base = (void*)piece->data;
          iov[used].iov_len  = len;
          used++;
          want += len;
       }
+batch_ready:
       if (!want)
       {
          int64_t one;
