@@ -14439,6 +14439,13 @@ static void pix16_pointer_update(pix16_t *pix)
       pix->mouse_cursor = true;
    else if (pointer.type == MENU_POINTER_TOUCHSCREEN)
       pix->mouse_cursor = false;
+   if (menu_grid_captures_pointer())
+   {
+      pix16_cancel_press(pix);
+      if (moved)
+         pix->flags |= PIX16_FLAG_FORCE_REDRAW;
+      return;
+   }
    /* Overlays replace the list hit map later in this frame. Stop any
     * underlying drag before applying this frame's pointer position. */
    if (keyboard || message || pointer.type == MENU_POINTER_DISABLED

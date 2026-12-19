@@ -5730,13 +5730,16 @@ static void materialui_render(void *data,
    {
       uint32_t previous_pos = mui->pointer.pos;
       menu_input_get_pointer_state(&mui->pointer);
-      if (mui->pointer.pos != previous_pos || mui->pointer.type != MENU_POINTER_MOUSE
+      if (menu_grid_captures_pointer())
+         mui->suppress_viewer_return_hover = true;
+      else if (mui->pointer.pos != previous_pos || mui->pointer.type != MENU_POINTER_MOUSE
             || (mui->pointer.flags & MENU_INP_PTR_FLG_PRESSED))
          mui->suppress_viewer_return_hover = false;
    }
    /* Match menu_driver's release routing. Drop list inertia but
     * leave the live gesture available to the dialog. */
-   mui->pointer_blocked = (menu_st->flags & MENU_ST_FLAG_INP_DLG_KB_DISPLAY)
+   mui->pointer_blocked = menu_grid_captures_pointer()
+         || (menu_st->flags & MENU_ST_FLAG_INP_DLG_KB_DISPLAY)
          || (menu_st->driver_data
              && BIT64_GET(menu_st->driver_data->state, MENU_STATE_RENDER_MESSAGEBOX)
              && *MENU_STATE_TEXT(menu_st->driver_data));

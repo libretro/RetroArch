@@ -7546,7 +7546,7 @@ static void rgui_render(void *data, unsigned dims,
     * Note: This is ignored when showing a fullscreen thumbnail */
    if (   (rgui->pointer.type != MENU_POINTER_DISABLED)
        && (rgui->pointer.flags & MENU_INP_PTR_FLG_ACTIVE)
-       && !show_fs_thumbnail)
+       && !show_fs_thumbnail && !menu_grid_captures_pointer())
    {
       /* Update currently 'highlighted' item */
       if (VIDEO_POS_Y(rgui->pointer.pos) > (int)rgui->term_layout.start_y)

@@ -4135,7 +4135,15 @@ static struct
    char hex[2][8];
    unsigned cell;
    bool pressed;
+   bool closing;
 } color_grid;
+
+/* Drivers hit-test rows separately from action dispatch. Keep the
+ * release that dismisses the grid out of that frame of list input. */
+bool menu_grid_captures_pointer(void)
+{
+   return color_grid.draft || color_grid.closing;
+}
 
 static bool settings_redraw;
 
@@ -4300,6 +4308,7 @@ static void grid_input(struct menu_state *menu_st, enum menu_action action,
          *color_grid.draft = grid_color(cell) & 0xffffff;
          /* fall through */
       case MENU_ACTION_CANCEL:
+         color_grid.closing = true;
          color_grid.draft = NULL;
          break;
       default:
@@ -6679,6 +6688,7 @@ void menu_driver_destroy(
       struct menu_state *menu_st)
 {
    color_grid.draft = NULL;
+   color_grid.closing = false;
    picker_tracks.row = 0;
    menu_picker_tracks_clear();
    menu_pointer_outside_press = false;
@@ -10457,6 +10467,7 @@ static int generic_menu_iterate(
          label                     = list->list[list->size - 1].label;
    }
 
+   color_grid.closing = false;
    if (color_grid.draft || picker_tracks.visible || picker_tracks.row)
    {
       bool picker = label && string_is_equal(label, "color_picker");

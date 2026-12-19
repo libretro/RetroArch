@@ -13697,8 +13697,14 @@ static void ozone_render(void *data,
       return;
    }
 
-   /* Check whether pointer is enabled */
-   if (ozone->pointer.type != MENU_POINTER_DISABLED)
+   /* Keep drawing the cursor, but restart list hover from the position
+    * where the grid was dismissed, without replaying its motion. */
+   if (menu_grid_captures_pointer())
+   {
+      ozone->flags &= ~OZONE_FLAG_CURSOR_MODE;
+      ozone->cursor_pos_old = ozone->pointer.pos;
+   }
+   else if (ozone->pointer.type != MENU_POINTER_DISABLED)
    {
       /* When using a mouse, entry under pointer is
        * automatically selected

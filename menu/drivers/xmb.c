@@ -9178,7 +9178,7 @@ static void xmb_render(void *data,
 
    /* Direction locking for horizontal category dragging */
    if (xmb->pointer.type != MENU_POINTER_DISABLED && !xmb->context_active
-         && !xmb->media.controls.target.user)
+         && !menu_grid_captures_pointer() && !xmb->media.controls.target.user)
    {
       if (     xmb->pointer.flags & MENU_INP_PTR_FLG_PRESSED
             && !*menu_st->driver_data->menu_state_msg)
@@ -9310,7 +9310,7 @@ static void xmb_render(void *data,
    }
 
    if (xmb->pointer.type != MENU_POINTER_DISABLED && !xmb->context_active
-         && !xmb->media.controls.target.user)
+         && !menu_grid_captures_pointer() && !xmb->media.controls.target.user)
    {
       xmb_action_bar_t bar;
       size_t selection     = menu_st->selection_ptr;
