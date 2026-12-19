@@ -8894,7 +8894,7 @@ static unsigned menu_displaylist_parse_content_information(
    if ( ((settings->uints.playlist_sublabel_runtime_type == PLAYLIST_RUNTIME_PER_CORE)
        && settings->bools.content_runtime_log)
        || ((settings->uints.playlist_sublabel_runtime_type == PLAYLIST_RUNTIME_AGGREGATE)
-       &&  !settings->bools.content_runtime_log_aggregate))
+       &&  settings->bools.content_runtime_log_aggregate))
    {
       runtime_log_t *runtime_log = runtime_log_init(
             content_path,

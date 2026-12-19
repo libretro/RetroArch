@@ -39,6 +39,7 @@
 #include <sys/stat.h>
 
 #include <boolean.h>
+#include <compat/strl.h>
 #include <lists/file_list.h>
 #include <streams/file_stream.h>
 #include <string/stdstring.h>
@@ -52,6 +53,8 @@
 #include "../../../menu/menu_displaylist.h"
 #include "../../../input/input_driver.h"
 #include "../../../playlist.h"
+#include "../../../runtime_file_defines.h"
+#include "../../../command.h"
 #include "../../../configuration.h"
 #include "../../../retroarch.h"
 #include "../../../frontend/frontend_driver.h"
@@ -1148,6 +1151,133 @@ static void lane_info_entry_without_path(void)
       fprintf(stderr, "[pass] info-entry-without-path lane\n");
 }
 
+/* Content information shows the play time from the runtime log of
+ * the type chosen: per core, or aggregate (per content). */
+static void lane_info_runtime(void)
+{
+   static const char *log_dirs[] = { "logs/Runtime Core", "logs" };
+   unsigned had               = failures;
+   struct menu_state *menu_st = menu_state_get_ptr();
+   settings_t *settings       = config_get_ptr();
+   bool log_per_core          = settings->bools.content_runtime_log;
+   bool log_aggregate         = settings->bools.content_runtime_log_aggregate;
+   unsigned runtime_type      = settings->uints.playlist_sublabel_runtime_type;
+   bool force                 = true;
+   file_list_t *buf;
+   playlist_config_t cfg;
+   char saved_libretro[sizeof(settings->paths.directory_libretro)];
+   char saved_info[sizeof(settings->paths.path_libretro_info)];
+   char saved_logs[sizeof(settings->paths.directory_runtime_log)];
+   char core[700];
+   char path[700];
+   char want[256];
+   size_t i, rows;
+   unsigned type;
+   FILE *f;
+
+   strlcpy(saved_libretro, settings->paths.directory_libretro,
+         sizeof(saved_libretro));
+   strlcpy(saved_info, settings->paths.path_libretro_info,
+         sizeof(saved_info));
+   strlcpy(saved_logs, settings->paths.directory_runtime_log,
+         sizeof(saved_logs));
+
+   /* The log is found through the core's info file */
+   snprintf(core, sizeof(core), "%s/rt_core_libretro.so", fixture_dir);
+   if ((f = fopen(core, "wb")))
+      fclose(f);
+   snprintf(path, sizeof(path), "%s/rt_core_libretro.info", fixture_dir);
+   if ((f = fopen(path, "wb")))
+   {
+      fprintf(f, "display_name = \"Runtime Core\"\n"
+                 "corename = \"Runtime Core\"\n"
+                 "supported_extensions = \"bin\"\n");
+      fclose(f);
+   }
+   snprintf(path, sizeof(path), "%s/logs", fixture_dir);
+   mkdir(path, 0755);
+   for (type = 0; type < 2; type++)
+   {
+      snprintf(path, sizeof(path), "%s/%s", fixture_dir, log_dirs[type]);
+      mkdir(path, 0755);
+      snprintf(path, sizeof(path), "%s/%s/rt.lrtl", fixture_dir,
+            log_dirs[type]);
+      if ((f = fopen(path, "wb")))
+      {
+         fprintf(f, "{\n  \"version\": \"1.0\",\n  \"runtime\": \"%u:02:03\",\n"
+                    "  \"last_played\": \"2026-01-02 03:04:05\",\n"
+                    "  \"play_count\": \"7\"\n}\n", type + 1);
+         fclose(f);
+      }
+   }
+   snprintf(path, sizeof(path), "%s/rt.lpl", fixture_dir);
+   if ((f = fopen(path, "wb")))
+   {
+      fprintf(f, "{\n  \"version\": \"1.5\",\n  \"items\": [\n"
+                 "    { \"path\": \"/games/rt/rt.bin\", \"label\": \"RT\","
+                 " \"core_path\": \"%s\","
+                 " \"core_name\": \"Runtime Core\","
+                 " \"crc32\": \"00000000|crc\", \"db_name\": \"rt.lpl\" }\n"
+                 "  ]\n}\n", core);
+      fclose(f);
+   }
+
+   strlcpy(settings->paths.directory_libretro, fixture_dir,
+         sizeof(settings->paths.directory_libretro));
+   strlcpy(settings->paths.path_libretro_info, fixture_dir,
+         sizeof(settings->paths.path_libretro_info));
+   snprintf(settings->paths.directory_runtime_log,
+         sizeof(settings->paths.directory_runtime_log), "%s/logs",
+         fixture_dir);
+   settings->bools.content_runtime_log             = true;
+   settings->bools.content_runtime_log_aggregate   = true;
+   command_event(CMD_EVENT_CORE_INFO_INIT, &force);
+
+   memset(&cfg, 0, sizeof(cfg));
+   cfg.capacity = 16;
+   playlist_config_set_path(&cfg, path);
+   CHECK(playlist_init_cached(&cfg), "the runtime playlist did not load");
+   CHECK(menu_st->driver_data != NULL, "no menu handle");
+   if (failures == had)
+   {
+      menu_st->driver_data->rpl_entry_selection_ptr = 0;
+      for (type = 0; type < 2; type++)
+      {
+         bool found = false;
+         settings->uints.playlist_sublabel_runtime_type = type
+               ? PLAYLIST_RUNTIME_AGGREGATE : PLAYLIST_RUNTIME_PER_CORE;
+         rows = open_screen(DISPLAYLIST_INFORMATION,
+               msg_hash_to_str(MENU_ENUM_LABEL_INFORMATION),
+               MENU_ENUM_LABEL_INFORMATION, "RT");
+         buf  = selection_buf();
+         snprintf(want, sizeof(want), "%s 0%u:02:03",
+               msg_hash_to_str(MENU_ENUM_LABEL_VALUE_PLAYLIST_SUBLABEL_RUNTIME),
+               type + 1);
+         for (i = 0; buf && i < buf->size; i++)
+            if (buf->list[i].path && string_is_equal(buf->list[i].path, want))
+               found = true;
+         CHECK(found, "no '%s' row among the %u rows of the entry's "
+               "information (%s log)", want, (unsigned)rows,
+               type ? "aggregate" : "per-core");
+         press_back();
+      }
+      playlist_free_cached();
+   }
+
+   strlcpy(settings->paths.directory_libretro, saved_libretro,
+         sizeof(settings->paths.directory_libretro));
+   strlcpy(settings->paths.path_libretro_info, saved_info,
+         sizeof(settings->paths.path_libretro_info));
+   strlcpy(settings->paths.directory_runtime_log, saved_logs,
+         sizeof(settings->paths.directory_runtime_log));
+   settings->bools.content_runtime_log             = log_per_core;
+   settings->bools.content_runtime_log_aggregate   = log_aggregate;
+   settings->uints.playlist_sublabel_runtime_type = runtime_type;
+   command_event(CMD_EVENT_CORE_INFO_INIT, &force);
+   if (failures == had)
+      fprintf(stderr, "[pass] info-runtime lane\n");
+}
+
 int main(int argc, char *argv[])
 {
    char cmd[700];
@@ -1248,6 +1378,7 @@ int main(int argc, char *argv[])
    lane_temporary_playlist_sort();
    lane_staged_title_order();
    lane_info_entry_without_path();
+   lane_info_runtime();
 
    CHECK(saf_read_calls > 0,
          "the short-read VFS was never used - this run did not "
