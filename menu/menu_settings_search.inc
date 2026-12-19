@@ -110,67 +110,97 @@ bool menu_settings_search_active(void)
  * entry_idx holds the enum for the duration of a screen scan only. */
 static file_list_t settings_scan;
 
+/* Split once for the entire settings scan. Each word needs at least
+ * one byte and a separator or terminator in the original terms. */
+typedef struct settings_search_query
+{
+   char text[MENU_SEARCH_FILTER_MAX_TERMS * MENU_SEARCH_FILTER_MAX_LENGTH];
+   struct
+   {
+      uint8_t len;
+      bool number;
+   } words[MENU_SEARCH_FILTER_MAX_TERMS * (MENU_SEARCH_FILTER_MAX_LENGTH / 2)];
+   size_t count;
+} settings_search_query_t;
+
+static void settings_search_prepare(settings_search_query_t *query,
+      const menu_search_terms_t *terms)
+{
+   size_t i;
+   char *dst = query->text;
+   query->count = 0;
+   for (i = 0; i < terms->size; i++)
+   {
+      const char *src = terms->terms[i];
+      while (*src)
+      {
+         size_t len;
+         if (*src == ' ')
+         {
+            src++;
+            continue;
+         }
+         len = strcspn(src, " ");
+         query->words[query->count].len = (uint8_t)len;
+         query->words[query->count].number = strspn(src, "0123456789") == len;
+         query->count++;
+         memcpy(dst, src, len);
+         dst[len] = '\0';
+         dst += len + 1;
+         src += len;
+      }
+   }
+}
+
 /* A bare port number must not match the 2 in L2, p2 or Port 12.
  * Explicit keys such as p2_l2 still use ordinary substring matching. */
 static bool settings_search_contains(const char *text, const char *word,
-      bool number)
+      size_t number_len)
 {
    const char *match = text;
-   size_t len = strlen(word);
    while ((match = compat_strcasestr(match, word)) != NULL)
    {
-      if (!number || ((match == text || !ISALNUM(match[-1])) &&
-               !ISALNUM(match[len])))
+      if (!number_len || ((match == text || !ISALNUM(match[-1])) &&
+               !ISALNUM(match[number_len])))
          return true;
       match++;
    }
    return false;
 }
 
-static bool settings_search_match(const menu_search_terms_t *terms,
+static bool settings_search_match(const settings_search_query_t *query,
       const rarch_setting_t *setting, const char *section,
       enum msg_hash_enums id, unsigned type)
 {
    size_t i;
    const char *help = NULL;
-   for (i = 0; i < terms->size; i++)
+   const char *word = query->text;
+   for (i = 0; i < query->count; i++)
    {
-      char query[sizeof(terms->terms[0])];
-      char *word;
-      strlcpy(query, terms->terms[i], sizeof(query));
-      word = query;
-      while (*word)
+      size_t len = query->words[i].len;
+      size_t number_len = query->words[i].number ? len : 0;
+      if (!settings_search_contains(setting->short_description, word, number_len)
+            && !settings_search_contains(setting->name, word, number_len)
+            && !settings_search_contains(section, word, number_len))
       {
-         bool number;
-         char *next = strchr(word, ' ');
-         if (next)
-            *next++ = '\0';
-         number = *word && strspn(word, "0123456789") == strlen(word);
-         if (*word && !settings_search_contains(setting->short_description, word, number)
-               && !settings_search_contains(setting->name, word, number)
-               && !settings_search_contains(section, word, number))
+         /* Only use static descriptions. Dynamic handlers may need
+          * a real menu stack or read the current setting value. */
+         if (!help)
          {
-            /* Only use static descriptions. Dynamic handlers may need
-             * a real menu stack or read the current setting value. */
-            if (!help)
-            {
-               menu_file_list_cbs_t cbs = {0};
-               if (id == MSG_UNKNOWN)
-                  return false;
-               cbs.enum_idx = id;
-               cbs.sublabel_enum = MSG_UNKNOWN;
-               menu_cbs_init_bind_sublabel(&cbs, NULL, NULL, type, 0);
-               if (cbs.sublabel_enum == MSG_UNKNOWN)
-                  return false;
-               help = msg_hash_to_str(cbs.sublabel_enum);
-            }
-            if (!settings_search_contains(help, word, number))
+            menu_file_list_cbs_t cbs = {0};
+            if (id == MSG_UNKNOWN)
                return false;
+            cbs.enum_idx = id;
+            cbs.sublabel_enum = MSG_UNKNOWN;
+            menu_cbs_init_bind_sublabel(&cbs, NULL, NULL, type, 0);
+            if (cbs.sublabel_enum == MSG_UNKNOWN)
+               return false;
+            help = msg_hash_to_str(cbs.sublabel_enum);
          }
-         if (!next)
-            break;
-         word = next;
+         if (!settings_search_contains(help, word, number_len))
+            return false;
       }
+      word += len + 1;
    }
    return true;
 }
@@ -188,6 +218,8 @@ unsigned menu_settings_search_build(file_list_t *out, settings_t *settings,
    } queue[ARRAY_SIZE(settings_pages) + MAX_USERS + 1];
    bool seen[ARRAY_SIZE(settings_pages)] = {false};
    size_t head = 0, tail = 1;
+   settings_search_query_t query;
+   settings_search_prepare(&query, terms);
    queue[0].screen = DISPLAYLIST_SETTINGS_ALL;
    queue[0].link   = MENU_ENUM_LABEL_SETTINGS;
    while (head < tail && !settings->bools.kiosk_mode_enable)
@@ -253,7 +285,7 @@ unsigned menu_settings_search_build(file_list_t *out, settings_t *settings,
          }
          if (setting->type < ST_BOOL || setting->type > ST_BIND
                || !setting->short_description || !setting->name
-               || !settings_search_match(terms, setting, section,
+               || !settings_search_match(&query, setting, section,
                      id, settings_scan.list[i].type))
             continue;
          for (j = 0; j < out->size; j++)

@@ -2387,7 +2387,9 @@ static void lane_settings_search(void)
    }
    CHECK(i < list.size, "hotkey bindings retain the select callback");
    file_list_deinitialize(&list);
-   menu_search_set_term(&terms, 0, "port 1 controls");
+   terms.size = 2;
+   menu_search_set_term(&terms, 0, "  port   1 ");
+   menu_search_set_term(&terms, 1, " controls  ");
    menu_settings_search_build(&list, settings, &terms);
    for (i = 0; i < list.size; i++)
    {
@@ -2399,6 +2401,7 @@ static void lane_settings_search(void)
    }
    CHECK(i < list.size, "player one bindings resolve to the correct port");
    file_list_deinitialize(&list);
+   terms.size = 1;
    menu_search_set_term(&terms, 0, "port 2 controls");
    menu_settings_search_build(&list, settings, &terms);
    {
