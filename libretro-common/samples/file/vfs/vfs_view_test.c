@@ -406,7 +406,10 @@ static int64_t RETRO_CALLCONV compare_view_cb(struct retro_vfs_file_handle *f,
       uint64_t len, const uint8_t **ptr)
 {
    if (strcmp(retro_vfs_file_get_path_impl(f), FIXTURE))
+   {
+      declined++;
       return -1;
+   }
    return copy_view_cb(f, len, ptr);
 }
 
@@ -438,11 +441,17 @@ static void test_short_io(void)
    info.required_interface_version = 7;
    shim_iface.view = compare_view_cb;
    filestream_vfs_init(&info);
-   CHECK(filestream_cmp(copy, FIXTURE) == 0 && copy_views == 1,
+   declined = 0;
+   CHECK(filestream_cmp(copy, FIXTURE) == 0 && copy_views == 1 && declined == 1,
          "one destination loan spans all short source reads");
-   copy_views = 0;
-   CHECK(filestream_cmp(FIXTURE, copy) == 0 && copy_views == 1,
+   copy_views = declined = 0;
+   CHECK(filestream_cmp(FIXTURE, copy) == 0 && copy_views == 1 && declined == 1,
          "one source loan spans all short destination reads");
+   copy_views = declined = 0;
+   lend_once = true;
+   CHECK(filestream_cmp(FIXTURE, copy) == 0 && copy_views == 1 && declined == 2,
+         "each handle stops probing independently after a partial loan");
+   lend_once = false;
    copy_views = 0;
    body[FILE_LEN - 2] ^= 1;
    if (body[FILE_LEN - 2] & 1)

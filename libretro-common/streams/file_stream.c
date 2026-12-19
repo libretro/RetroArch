@@ -1954,7 +1954,9 @@ static INLINE int64_t filestream_compare_span(RFILE *file, int64_t want,
    int64_t got;
    if ((uint64_t)want > SIZE_MAX)
       want = (int64_t)SIZE_MAX;
-   got = filestream_view(file, want, ptr);
+   /* The previous span points at this side's scratch once lending
+    * stops. Keep reading that handle without probing again. */
+   got = *ptr == buf ? -1 : filestream_view(file, want, ptr);
    if (got < 0)
    {
       if (want > FILESTREAM_MATCHES_BUF_WINDOW)
@@ -1974,15 +1976,16 @@ static int filestream_compare_pairs(RFILE *src, RFILE *dst, int64_t left,
 {
    for (;;)
    {
+      const uint8_t *cursor = a;
       left -= n;
       for (;;)
       {
-         int ret = memcmp(a, b, (size_t)m);
+         int ret = memcmp(cursor, b, (size_t)m);
          if (ret)
             return reverse ? (ret < 0 ? 1 : -1) : ret;
          if (n == m)
             break;
-         a += m;
+         cursor += m;
          n -= m;
          if ((m = filestream_compare_span(dst, n, buf_dst, &b)) <= 0)
             return -1;
@@ -2017,7 +2020,9 @@ int filestream_cmp(const char *src, const char *dst)
       else if ((n = filestream_compare_span(fp_src, left, buf_src, &a)) > 0 &&
                (m = filestream_compare_span(fp_dst, left, buf_dst, &b)) > 0)
       {
-         if (n >= m)
+         if (n == left && m == left)
+            ret = memcmp(a, b, (size_t)left);
+         else if (n >= m)
             ret = filestream_compare_pairs(fp_src, fp_dst, left,
                   buf_src, buf_dst, a, n, b, m, false);
          else
