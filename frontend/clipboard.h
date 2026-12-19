@@ -70,6 +70,9 @@ uint8_t *frontend_clipboard_encode_image(const struct texture_image *image, size
 #endif
 
 #ifdef HAVE_IMAGEVIEWER
+#ifdef HAVE_RPNG
+bool frontend_clipboard_decode_png(const char *data, size_t len, void *userdata);
+#endif
 bool frontend_clipboard_get_image(struct clipboard_image *image);
 #endif
 
