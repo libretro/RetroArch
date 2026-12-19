@@ -91,13 +91,50 @@ public class RetroActivityCommon extends NativeActivity
    /* Keep ClipData references out of the legacy Activity's verifier path. */
    private static class ClipboardUris
    {
-      static Uri first(RetroActivityCommon activity)
+      private static android.content.ClipData primary(RetroActivityCommon activity)
       {
          android.content.ClipboardManager manager =
                (android.content.ClipboardManager)activity.clipboard;
-         android.content.ClipData clip = manager.getPrimaryClip();
+         return manager != null ? manager.getPrimaryClip() : null;
+      }
+
+      static Uri first(RetroActivityCommon activity)
+      {
+         android.content.ClipData clip = primary(activity);
          return clip != null && clip.getItemCount() == 1 ? clip.getItemAt(0).getUri() : null;
       }
+
+      static byte[] files(RetroActivityCommon activity) throws java.io.IOException
+      {
+         android.content.ClipData clip = primary(activity);
+         if (clip == null)
+            return null;
+         StringBuilder paths = new StringBuilder();
+         for (int i = 0; i < clip.getItemCount(); i++)
+         {
+            Uri uri = clip.getItemAt(i).getUri();
+            if (uri == null)
+               continue;
+            String host = uri.getAuthority();
+            String path = uri.getPath();
+            /* An empty native result suppresses text coercion for provider
+             * URIs. Only a text-only clipboard should use the text reader. */
+            if (!"file".equals(uri.getScheme()) ||
+                  (host != null && !host.isEmpty() && !"localhost".equalsIgnoreCase(host)) ||
+                  path == null || !path.startsWith("/") || path.indexOf('\0') >= 0 ||
+                  path.indexOf('\r') >= 0 || path.indexOf('\n') >= 0)
+               return new byte[0];
+            if (paths.length() != 0)
+               paths.append('\n');
+            paths.append(path);
+         }
+         return paths.length() == 0 ? null : paths.toString().getBytes("UTF-8");
+      }
+   }
+
+   public byte[] readClipboardFiles() throws java.io.IOException
+   {
+      return Build.VERSION.SDK_INT >= 11 ? ClipboardUris.files(this) : null;
    }
 
    public byte[] readClipboardFile() throws java.io.IOException

@@ -336,6 +336,7 @@ struct android_app
    jmethodID getInputDeviceHardwareIds;
    jmethodID readClipboardText;
    jmethodID readClipboardFile;
+   jmethodID readClipboardFiles;
    jmethodID writeClipboardText;
    jmethodID readClipboardImage;
    jmethodID getControllerIme;

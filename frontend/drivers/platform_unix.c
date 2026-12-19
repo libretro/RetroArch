@@ -3740,6 +3740,8 @@ static void frontend_unix_init(void *data)
          "readClipboardText", "()[B");
    GET_METHOD_ID(env, android_app->readClipboardFile, class,
          "readClipboardFile", "()[B");
+   GET_METHOD_ID(env, android_app->readClipboardFiles, class,
+         "readClipboardFiles", "()[B");
    GET_METHOD_ID(env, android_app->writeClipboardText, class,
          "writeClipboardText", "([B)V");
    GET_METHOD_ID(env, android_app->readClipboardImage, class,
@@ -4922,6 +4924,12 @@ bool frontend_clipboard_read_text(frontend_clipboard_reader_t reader, void *user
    if (text != buf)
       free(text);
    return ok;
+}
+
+char *frontend_clipboard_get_files(void)
+{
+   struct android_app *app = g_android;
+   return app ? android_clipboard_string(app, app->readClipboardFiles, NULL, 0) : NULL;
 }
 
 char *frontend_clipboard_get_file(void)
