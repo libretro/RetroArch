@@ -5455,6 +5455,46 @@ static void menu_diagram_draw(const menu_entry_t *entry,
       }
       return;
    }
+   if (id == MENU_ENUM_LABEL_THUMBNAILS
+         || id == MENU_ENUM_LABEL_LEFT_THUMBNAILS
+         || id == MENU_ENUM_LABEL_ICON_THUMBNAILS)
+   {
+      /* Global thumbnail choices omit the per-playlist Default entry. */
+      switch (value + PLAYLIST_THUMBNAIL_MODE_OFF)
+      {
+         case PLAYLIST_THUMBNAIL_MODE_OFF:
+            rect(ctx, dims, x - 3 * u, y, 7 * u, u, idle);
+            break;
+         case PLAYLIST_THUMBNAIL_MODE_SCREENSHOTS:
+            menu_diagram_frame(ctx, dims, x - 6 * u, y - 3 * u,
+                  13 * u, 7 * u, u, color, rect);
+            rect(ctx, dims, x - 4 * u, y - u, u, u, color);
+            rect(ctx, dims, x - u, y + u, 5 * u, u, color);
+            rect(ctx, dims, x, y, 3 * u, u, color);
+            rect(ctx, dims, x + u, y - u, u, u, color);
+            break;
+         case PLAYLIST_THUMBNAIL_MODE_TITLE_SCREENS:
+            menu_diagram_frame(ctx, dims, x - 6 * u, y - 3 * u,
+                  13 * u, 7 * u, u, color, rect);
+            rect(ctx, dims, x - 3 * u, y - u, 7 * u, u, color);
+            rect(ctx, dims, x - u, y + u, 3 * u, u, color);
+            break;
+         case PLAYLIST_THUMBNAIL_MODE_BOXARTS:
+            menu_diagram_frame(ctx, dims, x - 2 * u, y - 3 * u,
+                  5 * u, 7 * u, u, color, rect);
+            rect(ctx, dims, x - u, y - u, 3 * u, u, color);
+            break;
+         case PLAYLIST_THUMBNAIL_MODE_LOGOS:
+            /* Pixel star */
+            rect(ctx, dims, x - 4 * u, y - u, 9 * u, u, color);
+            rect(ctx, dims, x, y - 3 * u, u, 2 * u, color);
+            rect(ctx, dims, x - 2 * u, y, 5 * u, 2 * u, color);
+            rect(ctx, dims, x - 2 * u, y + 2 * u, u, u, color);
+            rect(ctx, dims, x + 2 * u, y + 2 * u, u, u, color);
+            break;
+      }
+      return;
+   }
    if (id == MENU_ENUM_LABEL_MENU_TICKER_TYPE)
    {
       /* Text always travels left. Bounce also travels back to the right. */

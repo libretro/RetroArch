@@ -1111,6 +1111,9 @@ static INLINE bool menu_setting_has_fixed_diagram_for(enum msg_hash_enums id, un
           || id == MENU_ENUM_LABEL_INPUT_SOCD_HORIZONTAL
           || id == MENU_ENUM_LABEL_INPUT_SOCD_VERTICAL
           || id == MENU_ENUM_LABEL_MENU_SCREENSAVER_ANIMATION
+          || id == MENU_ENUM_LABEL_THUMBNAILS
+          || id == MENU_ENUM_LABEL_LEFT_THUMBNAILS
+          || id == MENU_ENUM_LABEL_ICON_THUMBNAILS
           || id == MENU_ENUM_LABEL_MENU_TICKER_TYPE
           || id == MENU_ENUM_LABEL_MENU_THUMBNAIL_PREVIEW_THREADS
           || id == MENU_ENUM_LABEL_MENU_SCROLL_DELAY
