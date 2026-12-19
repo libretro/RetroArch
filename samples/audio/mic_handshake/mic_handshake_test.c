@@ -72,6 +72,7 @@
 #include <boolean.h>
 #include <retro_atomic.h>
 
+#include <audio/conversion/simd.h>
 #include "../../../audio/audio_driver.c"
 
 #define DEV_RATE      48000
@@ -1065,9 +1066,12 @@ static unsigned float_mono_compare(const retro_resampler_t *driver,
    if (driver == &CC_resampler)
    {
       bool expected = ratio < 0.75;
-#if defined(__SSE__) && defined(__SSE2__) && !(defined(__FAST_MATH__) && defined(__FMA__))
 #if !defined(CC_RESAMPLER_PRECISION) || CC_RESAMPLER_PRECISION <= 4
+#if defined(__SSE__) && defined(__SSE2__) && !(defined(__FAST_MATH__) && defined(__FMA__))
       if ((mask & RESAMPLER_SIMD_SSE) && (mask & RESAMPLER_SIMD_SSE2))
+         expected = true;
+#elif (defined(AUDIO_HAVE_NEON) || defined(HAVE_NEON)) && !(defined(__clang__) && defined(__FAST_MATH__) && defined(__ARM_FEATURE_FMA))
+      if (mask & RESAMPLER_SIMD_NEON)
          expected = true;
 #endif
 #endif
@@ -1148,7 +1152,7 @@ static void cc_mono_case(void)
             (unsigned)cpu_features_get());
    }
    bad += float_mono_compare(&CC_resampler, 1.5, RESAMPLER_QUALITY_NORMAL,
-         (unsigned)cpu_features_get() & ~RESAMPLER_SIMD_SSE2);
+         (unsigned)cpu_features_get() & ~(RESAMPLER_SIMD_SSE2 | RESAMPLER_SIMD_NEON));
    mdev_float = true;
    mdev_rate = 96000;
    if (!mic_up(32))

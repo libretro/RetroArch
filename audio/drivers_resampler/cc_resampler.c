@@ -77,6 +77,8 @@
 #if defined(__SSE2__) && defined(__SSE__) && CC_VECTOR_ARMS && !(defined(__FAST_MATH__) && defined(__FMA__))
 #include <emmintrin.h>
 #define CC_MONO_SSE2
+#elif CC_HAVE_NEON && CC_VECTOR_ARMS && !(defined(__clang__) && defined(__FAST_MATH__) && defined(__ARM_FEATURE_FMA))
+#define CC_MONO_NEON
 #endif
 
 typedef struct rarch_CC_resampler
@@ -91,8 +93,10 @@ typedef struct rarch_CC_resampler
    void (*process)(void *re, struct resampler_data *data);
    void (*upsample)(void *re, struct resampler_data *data);
    void (*downsample)(void *re, struct resampler_data *data);
-#ifdef CC_MONO_SSE2
+#if defined(CC_MONO_SSE2) || defined(CC_MONO_NEON)
    size_t mono_remaining;
+#endif
+#ifdef CC_MONO_SSE2
    bool mono_sse2;
 #endif
 } rarch_CC_resampler_t;
@@ -770,7 +774,39 @@ static INLINE void cc_store_s16x4(int16_t *dst, __m128 pack)
    _mm_storel_epi64((__m128i*)dst, _mm_packs_epi32(ints, ints));
 }
 
-static size_t cc_up_span_sse2(rarch_CC_resampler_t *re,
+#elif defined(CC_MONO_NEON)
+static AUDIO_NEON_TARGET INLINE float32x4_t cc_push_sample(float32x4_t h,
+      const float *in)
+{
+   return vextq_f32(h, vld1q_dup_f32(in), 1);
+}
+
+static AUDIO_NEON_TARGET INLINE float32x4_t cc_push_output(float32x4_t pack,
+      float32x4_t taps, float d, float b)
+{
+   const float32x4_t offsets = { 1, 0, -1, -2 };
+   float32x4_t w = cc_neon_window(vaddq_f32(vdupq_n_f32(d), offsets),
+         vdupq_n_f32(b));
+   /* Multiply the halves separately to mirror stereo FMA rounding. */
+   float32x2_t pair = vadd_f32(vmul_f32(vget_low_f32(taps), vget_low_f32(w)),
+         vmul_f32(vget_high_f32(taps), vget_high_f32(w)));
+   float32x2_t sum = vpadd_f32(pair, pair);
+   return vextq_f32(pack, vcombine_f32(sum, sum), 1);
+}
+
+static AUDIO_NEON_TARGET INLINE void cc_store_s16x4(int16_t *dst,
+      float32x4_t pack)
+{
+   uint32x4_t sign = vandq_u32(vreinterpretq_u32_f32(pack), vdupq_n_u32(0x80000000u));
+   float32x4_t bias = vreinterpretq_f32_u32(vorrq_u32(sign, vdupq_n_u32(0x3f000000u)));
+   float32x4_t scaled = vaddq_f32(vmulq_n_f32(pack, 32768.0f), bias);
+   /* NEON conversion saturates infinities and converts NaN to zero. */
+   vst1_s16(dst, vqmovn_s32(vcvtq_s32_f32(scaled)));
+}
+#endif
+
+#if defined(CC_MONO_SSE2) || defined(CC_MONO_NEON)
+static AUDIO_NEON_TARGET size_t cc_up_span(rarch_CC_resampler_t *re,
       const float **input, size_t *frames, double rate, int16_t *dst,
       size_t capacity)
 {
@@ -781,32 +817,54 @@ static size_t cc_up_span_sse2(rarch_CC_resampler_t *re,
    float b = float_min(rate, 1.0);
    size_t n = 0;
    size_t left = re->mono_remaining;
+#ifdef CC_MONO_SSE2
    __m128 h = _mm_load_ps((const float*)re->buffer);
    __m128 pack = _mm_setzero_ps();
+#else
+   float32x4_t h = vld1q_f32((const float*)re->buffer);
+   float32x4_t pack = vdupq_n_f32(0);
+#endif
 
    /* The stereo output limit applies to the whole batch across spans. */
    if (!left)
       left = (size_t)((double)*frames * rate) + 2;
    while (in != end)
    {
+#ifdef CC_MONO_NEON
+      h = cc_push_sample(h, in);
+#else
       __m128 v = _mm_move_ss(h, _mm_load_ss(in));
       __m128 taps = _mm_shuffle_ps(v, v, _MM_SHUFFLE(0, 3, 2, 1));
+#endif
       while (d < 1.0 && left)
       {
          if (dst)
          {
             /* Resume with the same input and pre-shift history. */
             if (n == capacity)
+            {
+#ifdef CC_MONO_NEON
+               /* Undo the shift here to avoid spilling history per input.
+                * The oldest lane gets replaced on resume. */
+               h = vextq_f32(h, h, 3);
+#endif
                goto paused;
+            }
+#ifdef CC_MONO_NEON
+            pack = cc_push_output(pack, h, d, b);
+#else
             pack = _mm_move_ss(pack, cc_up_sse(taps, d, b));
             pack = _mm_shuffle_ps(pack, pack, _MM_SHUFFLE(0, 3, 2, 1));
+#endif
             if (!(++n & 3))
                cc_store_s16x4(dst + n - 4, pack);
          }
          d += step;
          left--;
       }
+#ifdef CC_MONO_SSE2
       h = taps;
+#endif
       d -= 1.0;
       in++;
    }
@@ -816,12 +874,16 @@ paused:
    {
       size_t i;
       float tail[4];
-      _mm_storeu_ps(tail, pack);
+      memcpy(tail, &pack, sizeof(pack));
       for (i = n & ~(size_t)3; i < n; i++)
          dst[i] = (int16_t)audio_float_to_s16_sat(tail[4 + i - n]);
    }
    re->mono_remaining = left;
+#ifdef CC_MONO_SSE2
    _mm_store_ps((float*)re->buffer, h);
+#else
+   vst1q_f32((float*)re->buffer, h);
+#endif
    re->distance = d;
    *frames = end - in;
    *input = in == end ? NULL : in;
@@ -834,6 +896,9 @@ bool cc_resampler_has_mono(const void *state)
    const rarch_CC_resampler_t *re = (const rarch_CC_resampler_t*)state;
 #ifdef CC_MONO_SSE2
    if (re && re->mono_sse2 && re->process == resampler_CC_upsample_sse)
+      return true;
+#elif defined(CC_MONO_NEON)
+   if (re && re->process == resampler_CC_upsample_neon)
       return true;
 #endif
    return re && re->process == re->downsample;
@@ -852,13 +917,17 @@ size_t cc_resampler_float_mono_s16(void *state, const float **input,
 #if defined(__SSE__) && CC_VECTOR_ARMS
 #ifdef CC_MONO_SSE2
    if (re->mono_sse2 && re->process == resampler_CC_upsample_sse)
-      return cc_up_span_sse2(re, input, frames, rate, dst, capacity);
+      return cc_up_span(re, input, frames, rate, dst, capacity);
 #endif
    if (re->upsample == resampler_CC_upsample_sse)
       return cc_mono_span(re, input, frames, rate, dst, capacity,
             cc_shift_sse, cc_mono_down_sse);
 #endif
 #if CC_HAVE_NEON && CC_VECTOR_ARMS
+#ifdef CC_MONO_NEON
+   if (re->process == resampler_CC_upsample_neon)
+      return cc_up_span(re, input, frames, rate, dst, capacity);
+#endif
    if (re->upsample == resampler_CC_upsample_neon)
       return cc_mono_span_neon(re, input, frames, rate, dst, capacity);
 #endif
@@ -902,8 +971,10 @@ static void *resampler_CC_init(const struct resampler_config *config,
             memalign_alloc(32, sizeof(rarch_CC_resampler_t))))
       return NULL;
 
-#ifdef CC_MONO_SSE2
+#if defined(CC_MONO_SSE2) || defined(CC_MONO_NEON)
    re->mono_remaining = 0;
+#endif
+#ifdef CC_MONO_SSE2
    re->mono_sse2 = (mask & RESAMPLER_SIMD_SSE2) != 0;
 #endif
    re->upsample   = resampler_CC_upsample_c;
@@ -974,7 +1045,7 @@ static void resampler_CC_reset(void *re_)
       re->buffer[i].l = 0.0;
       re->buffer[i].r = 0.0;
    }
-#ifdef CC_MONO_SSE2
+#if defined(CC_MONO_SSE2) || defined(CC_MONO_NEON)
    re->mono_remaining = 0;
 #endif
    /* The starting distance init chose for the direction. */
