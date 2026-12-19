@@ -1400,7 +1400,7 @@ static void winraw_joypad_init_values(winraw_joypad_joypad_data_t *pad,
    if (count > WINRAW_LOCAL_CAPS)
    {
       if (!buffer)
-         buffer = (HIDP_VALUE_CAPS*)calloc(count, sizeof(*buffer));
+         buffer = (HIDP_VALUE_CAPS*)malloc(count * sizeof(*buffer));
       if (!buffer)
          return;
       caps = buffer;
@@ -1436,7 +1436,7 @@ static void winraw_joypad_init_values(winraw_joypad_joypad_data_t *pad,
                free(buffer);
          }
          if (!values)
-            values = (winraw_joypad_value_t*)calloc(usable, sizeof(*values));
+            values = (winraw_joypad_value_t*)malloc(usable * sizeof(*values));
          if (!values)
             return;
       }
@@ -1695,7 +1695,7 @@ static bool winraw_joypad_add_device(HANDLE hDevice)
       return false;
    }
 
-   pad->preparsed = (PHIDP_PREPARSED_DATA)calloc(1, preparsed_size);
+   pad->preparsed = (PHIDP_PREPARSED_DATA)malloc(preparsed_size);
    if (!pad->preparsed)
       return false;
 
@@ -1730,10 +1730,9 @@ static bool winraw_joypad_add_device(HANDLE hDevice)
           * 12.5% extra space when the button list is larger. */
          if (caps.NumberInputValueCaps > WINRAW_LOCAL_CAPS
                && button_bytes <= value_bytes)
-            value_buffer = (HIDP_VALUE_CAPS*)calloc(caps.NumberInputValueCaps,
-                  sizeof(*value_buffer));
+            value_buffer = (HIDP_VALUE_CAPS*)malloc(value_bytes);
          btn_caps = value_buffer ? (HIDP_BUTTON_CAPS*)value_buffer
-               : (HIDP_BUTTON_CAPS*)calloc(num_btn_caps, sizeof(*btn_caps));
+               : (HIDP_BUTTON_CAPS*)malloc(button_bytes);
          if (caps.NumberInputValueCaps > WINRAW_LOCAL_CAPS
                && button_bytes > value_bytes
                && button_bytes - value_bytes <= value_bytes / 8)

@@ -64,14 +64,15 @@ static UINT WINAPI fake_GetRawInputDeviceInfoA(HANDLE dev, UINT cmd,
       case RIDI_PREPARSEDDATA:
          if (!data)
             *size = 16;
+         else
+            memset(data, 0x5a, 16);
          return 16;
    }
    return (UINT)-1;
 }
 
 static USHORT button_caps_count = 1;
-static unsigned button_allocations;
-static unsigned value_allocations;
+static size_t zeroed_bytes;
 static USHORT value_caps_count = 4;
 static unsigned vendor_values;
 static size_t value_bytes;
@@ -228,28 +229,38 @@ static void count_free(void *ptr)
    free(ptr);
 }
 
-static void *count_alloc(size_t count, size_t size)
+static void *count_malloc(size_t bytes)
 {
-   if (count > 12 && (size == sizeof(HIDP_VALUE_CAPS)
-         || size == sizeof(HIDP_BUTTON_CAPS)))
-      large_allocations++;
-   if (fail_button_alloc && count == 14 && size == sizeof(HIDP_BUTTON_CAPS))
+   void *ptr;
+   if (fail_button_alloc && bytes == 14 * sizeof(HIDP_BUTTON_CAPS))
       return NULL;
-   if ((count == 13 && size == sizeof(HIDP_VALUE_CAPS))
-         || ((count == 14 || count == 64) && size == sizeof(HIDP_BUTTON_CAPS)))
+   ptr = malloc(bytes);
+   if (ptr)
+      memset(ptr, 0xa5, bytes);
+   /* The fake preparsed data occupies 16 bytes. All other allocations
+    * here are descriptor arrays or the final table of mapped values. */
+   if (bytes >= 13 * sizeof(HIDP_VALUE_CAPS))
    {
-      large_caps = calloc(count, size);
-      return large_caps;
+      large_allocations++;
+      large_caps = ptr;
    }
-   if (count >= 5 && count <= 12)
-      value_bytes += count * size;
-   if (count == 4 && size == sizeof(HIDP_VALUE_CAPS))
-      value_allocations++;
-   if (count <= 12 && size == sizeof(HIDP_BUTTON_CAPS))
-      button_allocations++;
-   return calloc(count, size);
+   else if (bytes != 16)
+      value_bytes += bytes;
+   return ptr;
 }
 
+static void *count_alloc(size_t count, size_t size)
+{
+   void *ptr = count_malloc(count * size);
+   if (ptr)
+   {
+      zeroed_bytes += count * size;
+      memset(ptr, 0, count * size);
+   }
+   return ptr;
+}
+
+#define malloc count_malloc
 #define _expand count_trim
 #define free count_free
 #define calloc count_alloc
@@ -257,6 +268,7 @@ static void *count_alloc(size_t count, size_t size)
 #include "input/drivers_joypad/winraw_joypad.c"
 #undef memcpy
 #undef calloc
+#undef malloc
 #undef free
 #undef _expand
 
@@ -791,15 +803,9 @@ int main(void)
    winraw_joypad_take_hid(HELD, rec, 4, 1, NULL);
    winraw_joypad_parse_held();
 
-   if (value_allocations)
+   if (value_bytes || large_allocations || wrong_pages)
    {
-      printf("FAIL: %u allocations for four value caps\n", value_allocations);
-      failures++;
-   }
-   if (button_allocations || wrong_pages)
-   {
-      printf("FAIL: %u single button cap allocations, %u wrong pages\n",
-            button_allocations, wrong_pages);
+      printf("FAIL: unexpected capability allocation or usage page\n");
       failures++;
    }
    value_caps_count = 7;
@@ -904,16 +910,16 @@ int main(void)
    vendor_values = 0;
 
    /* Button setup finishes before value setup can reuse the storage. */
+   value_bytes = 0;
    button_caps_count = 12;
    value_caps_count  = 7;
    if (!winraw_joypad_add_device(HELD)
-         || button_allocations
+         || value_bytes != 7 * sizeof(winraw_joypad_value_t)
          || winraw_joypad_pads[0].num_buttons != 19
          || winraw_joypad_pads[0].btn_usage_page != 0x09
          || winraw_joypad_pads[0].num_values != 7)
    {
-      printf("FAIL: mixed capabilities needed %u button allocations\n",
-            button_allocations);
+      printf("FAIL: mixed capabilities allocated %u bytes\n", (unsigned)value_bytes);
       failures++;
    }
    winraw_joypad_remove_device(HELD);
@@ -1075,6 +1081,11 @@ int main(void)
       winraw_joypad_remove_device(HELD);
    }
 
+   if (zeroed_bytes)
+   {
+      printf("FAIL: setup zeroed %u bytes before filling them\n", (unsigned)zeroed_bytes);
+      failures++;
+   }
    if (failures)
    {
       printf("FAIL winraw_joypad_newest_test: %u\n", failures);
