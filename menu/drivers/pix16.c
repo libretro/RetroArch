@@ -2926,6 +2926,10 @@ static size_t pix16_setting_indicator(pix16_t *pix, int left, int right,
       float fraction;
       if (menu_setting_input_travel(entry, 32, 2, &travel))
       {
+         menu_input_meter_track(entry, x - 36 - pix->view_x, y + 3 - pix->view_y,
+               32, 5, travel.marker, 2);
+         if (entry->enum_idx == MENU_ENUM_LABEL_INPUT_ANALOG_SENSITIVITY)
+            pix16_fill(pix, x - 21, y + 1, 1, 5, color);
          for (i = 0; i < 32; i += 4)
             pix16_fill(pix, x - 36 + (int)i, y + 3, 2, 1, color);
          if (travel.end > travel.start)

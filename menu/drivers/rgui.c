@@ -8222,6 +8222,12 @@ static void rgui_render(void *data, unsigned dims,
                      unsigned left = value_x - 6 * cell;
                      unsigned mid = y + rgui->font_height_stride / 2;
                      unsigned k;
+                     menu_input_meter_track(entry, left, mid, 5 * cell,
+                           rgui->font_height_stride / 2, travel.marker, 1);
+                     if (entry->enum_idx == MENU_ENUM_LABEL_INPUT_ANALOG_SENSITIVITY)
+                        rgui_color_rect(rgui->frame_buf.data, rgui->frame_buf.stride,
+                              p_disp->framebuf_dims, left + (5 * cell - 1) / 2,
+                              mid - 2, 1, 5, entry_value_color);
                      for (k = 0; k < 5 * cell; k += 2)
                         rgui_color_rect(rgui->frame_buf.data, rgui->frame_buf.stride,
                               p_disp->framebuf_dims, left + k, mid, 1, 1, entry_value_color);

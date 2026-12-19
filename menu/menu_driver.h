@@ -1149,6 +1149,8 @@ typedef struct menu_input_travel
    unsigned start, end, marker;
 } menu_input_travel_t;
 
+void menu_input_meter_track(const menu_entry_t *entry, int x, int y,
+      int width, int radius, int marker, int thumb);
 bool menu_setting_input_travel(const menu_entry_t *entry, unsigned width,
       unsigned marker_width, menu_input_travel_t *travel);
 float menu_setting_meter_fraction(const menu_entry_t *entry);

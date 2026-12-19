@@ -5553,9 +5553,10 @@ bool menu_setting_input_travel(const menu_entry_t *entry, unsigned width,
             length = (unsigned)(distance * 2 * half + 0.5f);
             if (!length && distance >= 0.005f && half)
                length = 1;
-            travel->marker = half;
-            travel->start  = fraction < 0.5f ? half - length : half + marker_width;
-            travel->end    = travel->start + length;
+            travel->marker = fraction == 1.0f ? width - marker_width
+                  : (fraction < 0.5f ? half - length : half + length);
+            travel->start  = MIN(half, travel->marker);
+            travel->end    = MAX(half, travel->marker) + marker_width;
             return true;
          }
       case MENU_ENUM_LABEL_INPUT_ANALOG_DEADZONE:
@@ -5577,8 +5578,9 @@ bool menu_setting_input_travel(const menu_entry_t *entry, unsigned width,
       return false;
    travel->start = (unsigned)(start * width + 0.5f);
    travel->end   = (unsigned)(end * width + 0.5f);
-   travel->marker = entry->enum_idx == MENU_ENUM_LABEL_INPUT_ANALOG_OUTER_DEADZONE
-         ? travel->end : travel->start;
+   travel->marker = (unsigned)((width - marker_width) *
+         (entry->enum_idx == MENU_ENUM_LABEL_INPUT_ANALOG_OUTER_DEADZONE
+          ? end : start) + 0.5f);
    return true;
 }
 
@@ -5782,10 +5784,14 @@ void menu_setting_meter_draw(gfx_display_t *disp, void *userdata,
    }
    if (input_travel)
    {
-      unsigned pos = MIN(travel.marker, width - thumb);
+      unsigned pos = travel.marker;
+      menu_input_meter_track(entry, x, y, width, MAX(6u, 5 * h), pos, thumb);
       gfx_display_draw_quad(disp, userdata, dims, x, y,
             VIDEO_SCALE_PACK(width, h), dims, rgba, NULL);
       gfx_display_set_alpha(rgba, alpha);
+      if (entry->enum_idx == MENU_ENUM_LABEL_INPUT_ANALOG_SENSITIVITY)
+         gfx_display_draw_quad(disp, userdata, dims, x + (int)((width - thumb) / 2),
+               y - (int)h, VIDEO_SCALE_PACK(h, 2 * h), dims, rgba, NULL);
       if (travel.end > travel.start)
       {
          if (style == MENU_METER_SEGMENTS)
@@ -11510,12 +11516,26 @@ static void menu_dialog_buttons_action(struct menu_state *menu_st,
    }
 }
 
+/* Use the exact drawn thumb bounds, including one-pixel bitmap handles. */
+void menu_input_meter_track(const menu_entry_t *entry, int x, int y,
+      int width, int radius, int marker, int thumb)
+{
+   struct picker_track *track = &picker_tracks.slider;
+   picker_tracks.slider_id = entry->enum_idx;
+   picker_tracks.slider_visible = true;
+   track->x = x;
+   track->y = y;
+   track->width = width;
+   track->radius = radius;
+   track->thumb = thumb;
+   track->marker = marker;
+}
+
 /* Only live, continuously adjustable settings belong here. In particular
  * do not restart audio or resize the menu on every pointer sample. */
 void menu_slider_track(const menu_entry_t *entry, int x, int y,
       int width, int radius, float fraction)
 {
-   struct picker_track *track = &picker_tracks.slider;
    int half = MAX(1, width / 30);
    switch (entry->enum_idx)
    {
@@ -11541,14 +11561,8 @@ void menu_slider_track(const menu_entry_t *entry, int x, int y,
    }
    if (width < 2 || !(fraction >= 0.0f && fraction <= 1.0f))
       return;
-   picker_tracks.slider_id = entry->enum_idx;
-   picker_tracks.slider_visible = true;
-   track->x = x;
-   track->y = y;
-   track->width = width;
-   track->radius = radius;
-   track->thumb = 2 * half;
-   track->marker = (int)(fraction * (width - track->thumb) + 0.5f);
+   menu_input_meter_track(entry, x, y, width, radius,
+         (int)(fraction * (width - 2 * half) + 0.5f), 2 * half);
 }
 
 /* Resolve the selected row each time. A list refresh must never leave
@@ -11585,6 +11599,14 @@ static void menu_slider_apply(rarch_setting_t *s, float fraction)
       else
          value = MIN(ms, 19.0f);
    }
+   /* Deadzone markers represent physical travel, not the fraction
+    * of the allowed setting range. Outer travel runs right to left. */
+   else if (s->enum_idx == MENU_ENUM_LABEL_INPUT_ANALOG_OUTER_DEADZONE)
+      value = 1.0f - fraction;
+   else if (s->enum_idx == MENU_ENUM_LABEL_INPUT_ANALOG_DEADZONE
+         || s->enum_idx == MENU_ENUM_LABEL_INPUT_ANALOG_TRIGGER_DEADZONE
+         || s->enum_idx == MENU_ENUM_LABEL_INPUT_BUTTON_AXIS_THRESHOLD)
+      value = fraction;
    else if (s->enum_idx == MENU_ENUM_LABEL_VIDEO_WINDOW_OPACITY)
       value = fraction * 100.0f;
    else if (s->enum_idx == MENU_ENUM_LABEL_AUDIO_VOLUME
@@ -11703,7 +11725,11 @@ static bool menu_track_input(struct menu_state *menu_st, bool picker)
       int inset = picker_tracks.drag.thumb / 2;
       /* Map the thumb centre to the pointer, including both ends. */
       span = picker_tracks.drag.width - picker_tracks.drag.thumb;
-      if (span > 0)
+      /* Give zero a small detent even on odd-width bitmap tracks. */
+      if (picker_tracks.drag_id == MENU_ENUM_LABEL_INPUT_ANALOG_SENSITIVITY
+            && abs(dx - inset - span / 2) <= MAX(1, inset))
+         menu_slider_apply(setting, 0.5f);
+      else if (span > 0)
          menu_slider_apply(setting, (float)MAX(0, MIN(span, dx - inset)) / span);
    }
    else if (menu_picker_set_channel(picker_tracks.row, (dx * 255 + span / 2) / span))
