@@ -17608,20 +17608,25 @@ static void mic_driver_microphone_handle_free(retro_microphone_t *microphone, bo
  * and float paths. Device input expires after dual-mono expansion,
  * so the resampler can reuse its storage for output. */
 static bool mic_driver_allocate_frames(microphone_driver_state_t *mic_st,
-      bool resample)
+      size_t resampler_sample_size)
 {
-   /* Capture expands one slice to dual mono without changing its
-    * frame count. Only the resampler output needs the ratio headroom. */
+   /* A zero sample size means no resampler. Size the two stereo
+    * regions in bytes for the selected backend, including float
+    * fallback for an integer device. Keep larger arenas on reopen. */
    size_t input_frames = AUDIO_CHUNK_SIZE_NONBLOCKING;
    size_t max_frames   = input_frames * AUDIO_MAX_RATIO;
-   size_t dual_mono    = AUDIO_ARENA_NEXT(0, max_frames * 2, AUDIO_ARENA_ALIGN_FLOAT);
+   size_t dual_mono    = AUDIO_ARENA_NEXT(0, max_frames * 2 * resampler_sample_size, 64);
+   size_t bytes        = resampler_sample_size
+         ? dual_mono + input_frames * 2 * resampler_sample_size
+         : input_frames * sizeof(float);
    float *arena;
 
-   if (mic_st->arena_float && (!resample || mic_st->dual_mono_frames))
+   if (mic_st->arena_float && (!resampler_sample_size
+         || mic_st->dual_mono_frames
+         || (resampler_sample_size == sizeof(int16_t) && mic_st->dual_mono_frames_int16)))
       return true;
 
-   arena = (float*)memalign_alloc(64, sizeof(float) *
-         (resample ? dual_mono + input_frames * 2 : input_frames));
+   arena = (float*)memalign_alloc(64, bytes);
    if (!arena)
       return false;
 
@@ -17630,16 +17635,19 @@ static bool mic_driver_allocate_frames(microphone_driver_state_t *mic_st,
    mic_st->arena_float                   = arena;
    mic_st->input_frames                  = arena;
    mic_st->input_frames_length           = input_frames * sizeof(float);
-   if (!resample)
+   if (!resampler_sample_size)
       return true;
 
-   mic_st->dual_mono_frames              = arena + dual_mono;
-   mic_st->dual_mono_frames_length       = input_frames * sizeof(float) * 2;
-   mic_st->resampled_frames              = arena;
-   mic_st->resampled_frames_length       = max_frames * sizeof(float) * 2;
+   if (resampler_sample_size == sizeof(float))
+   {
+      mic_st->dual_mono_frames        = (float*)((uint8_t*)arena + dual_mono);
+      mic_st->dual_mono_frames_length = input_frames * sizeof(float) * 2;
+      mic_st->resampled_frames        = arena;
+      mic_st->resampled_frames_length = max_frames * sizeof(float) * 2;
+   }
 
-   /* Interleaved stereo, for the integer flush path. */
-   mic_st->dual_mono_frames_int16        = (int16_t*)(arena + dual_mono);
+   /* A float arena also accommodates integer resampling on reopen. */
+   mic_st->dual_mono_frames_int16        = (int16_t*)((uint8_t*)arena + dual_mono);
    mic_st->dual_mono_frames_int16_length = input_frames * sizeof(int16_t) * 2;
    mic_st->resampled_frames_int16        = (int16_t*)arena;
    mic_st->resampled_frames_int16_length = max_frames * sizeof(int16_t) * 2;
@@ -17763,8 +17771,6 @@ static bool mic_driver_open_mic_internal(retro_microphone_t* microphone)
    microphone->resampler_int16_process = NULL;
    microphone->resampler_int16_free    = NULL;
    rates_match = fabs(microphone->orig_ratio - 1.0f) < 1e-8;
-   if (!mic_driver_allocate_frames(mic_st, !rates_match))
-      goto error;
    if (rates_match)
       RARCH_LOG("[Microphone] Resampler path: none (rates match).\n");
    else
@@ -17801,6 +17807,11 @@ static bool mic_driver_open_mic_internal(retro_microphone_t* microphone)
             microphone->resampler_data_int16
                   ? "integer s16 (no float round-trip)" : "float");
    }
+
+   if (!mic_driver_allocate_frames(mic_st, rates_match ? 0 :
+            (microphone->resampler_data_int16 && microphone->resampler_int16_process
+               ? sizeof(int16_t) : sizeof(float))))
+      goto error;
 
    microphone->flags &= ~MICROPHONE_FLAG_PENDING;
    RARCH_LOG("[Microphone] Initialized microphone.\n");

@@ -639,7 +639,8 @@ static void resampler_choice_case(void)
                the_mic->resampler_data ? " float" : "");
          failures++;
       }
-      if (!cases[c].rate && mic_driver_st.dual_mono_frames)
+      if (!!mic_driver_st.dual_mono_frames != cases[c].f32
+            || !!mic_driver_st.dual_mono_frames_int16 != (cases[c].i16 || cases[c].f32))
          failures++;
       if (cases[c].i16 || cases[c].fl)
       {
@@ -811,10 +812,13 @@ static void capture_slice_case(void)
    unsigned pass;
 
    /* Reopen at a different rate, then reuse the larger allocation. */
-   if (!mic_driver_allocate_frames(&st, false) || !st.input_frames
+   if (!mic_driver_allocate_frames(&st, 0) || !st.input_frames
          || st.dual_mono_frames || st.resampled_frames
-         || !mic_driver_allocate_frames(&st, true)
-         || !mic_driver_allocate_frames(&st, false)
+         || !mic_driver_allocate_frames(&st, sizeof(int16_t))
+         || st.dual_mono_frames || !st.dual_mono_frames_int16
+         || !mic_driver_allocate_frames(&st, sizeof(float))
+         || !mic_driver_allocate_frames(&st, sizeof(int16_t))
+         || !mic_driver_allocate_frames(&st, 0)
          || !st.dual_mono_frames || !st.resampled_frames
          || !retro_spsc_init(&mic.outgoing_samples, 64))
       abort();
