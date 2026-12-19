@@ -690,16 +690,14 @@ final class SecondDisplayController implements DisplayManager.DisplayListener
         if (d.isHdr())
           f |= FLAG_HDR;
       }
-      list.models[i] = "";
       if (Build.VERSION.SDK_INT >= 31)
       {
-        int connection = ProductInfo.connection(d);
+        int connection = ProductInfo.read(d, list.models, i);
         if (connection >= 0)
         {
           f |= FLAG_PHYSICAL | typeFlags(d);
           list.connections[i] = connection;
         }
-        list.models[i] = ProductInfo.model(d);
       }
       list.flags[i] = f;
       /* From API 31 getRealSize() can report the Activity's window,
@@ -1205,19 +1203,18 @@ final class SecondDisplayController implements DisplayManager.DisplayListener
   @TargetApi(31)
   private static final class ProductInfo
   {
-    /* The connection type, -1 without product info */
-    static int connection(Display display)
+    /* Leave absent models null in the fresh array. The native reader
+     * treats null as empty without acquiring a UTF string. */
+    static int read(Display display, String[] models, int index)
     {
       DeviceProductInfo info = display.getDeviceProductInfo();
-      return info != null ? info.getConnectionToSinkType() : -1;
-    }
+      if (info == null)
+        return -1;
 
-    /* The product's name, "" without product info */
-    static String model(Display display)
-    {
-      DeviceProductInfo info = display.getDeviceProductInfo();
-      String name            = info != null ? info.getName() : null;
-      return name != null ? name : "";
+      String name = info.getName();
+      if (name != null && name.length() != 0)
+        models[index] = name;
+      return info.getConnectionToSinkType();
     }
   }
 
