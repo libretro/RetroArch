@@ -91,16 +91,19 @@ static NTSTATUS NTAPI fake_HidP_GetButtonCaps(HIDP_REPORT_TYPE type,
       PHIDP_BUTTON_CAPS caps, PUSHORT len, PHIDP_PREPARSED_DATA pp)
 {
    (void)type; (void)pp;
-   memset(caps, 0, sizeof(*caps));
+   memset(caps, 0, *len * sizeof(*caps));
    caps->UsagePage      = 0x09;
    caps->IsRange        = TRUE;
    caps->Range.UsageMin = 1;
    caps->Range.UsageMax = 8;
-   if (*len == 2)
+   if (*len > 1)
    {
-      memset(&caps[1], 0, sizeof(caps[1]));
-      caps[1].UsagePage      = 0x09;
-      caps[1].NotRange.Usage = 9;
+      unsigned i;
+      for (i = 1; i < *len; i++)
+      {
+         caps[i].UsagePage      = 0x09;
+         caps[i].NotRange.Usage = (USAGE)(8 + i);
+      }
    }
    return HIDP_STATUS_SUCCESS;
 }
@@ -208,9 +211,9 @@ static void *count_alloc(size_t count, size_t size)
       value_bytes += count * size;
    if (count == 4 && size == sizeof(HIDP_VALUE_CAPS))
       value_allocations++;
-   if (count == 1 && size == sizeof(HIDP_BUTTON_CAPS))
+   if (count <= 12 && size == sizeof(HIDP_BUTTON_CAPS))
       button_allocations++;
-   if (fail_button_alloc && count == 2 && size == sizeof(HIDP_BUTTON_CAPS))
+   if (fail_button_alloc && count == 14 && size == sizeof(HIDP_BUTTON_CAPS))
       return NULL;
    return calloc(count, size);
 }
@@ -524,6 +527,30 @@ int main(void)
    }
    winraw_joypad_remove_device(HELD);
    vendor_values = 0;
+
+   /* Button setup finishes before value setup can reuse the storage. */
+   button_caps_count = 12;
+   value_caps_count  = 7;
+   if (!winraw_joypad_add_device(HELD)
+         || button_allocations
+         || winraw_joypad_pads[0].num_buttons != 19
+         || winraw_joypad_pads[0].btn_usage_page != 0x09
+         || winraw_joypad_pads[0].num_values != 7)
+   {
+      printf("FAIL: mixed capabilities needed %u button allocations\n",
+            button_allocations);
+      failures++;
+   }
+   winraw_joypad_remove_device(HELD);
+
+   button_caps_count = 14;
+   if (!winraw_joypad_add_device(HELD)
+         || winraw_joypad_pads[0].num_buttons != 21)
+   {
+      printf("FAIL: oversized button capability list\n");
+      failures++;
+   }
+   winraw_joypad_remove_device(HELD);
 
    /* A feature report can supply buttons even when the HID button
     * capabilities could not be read. Do not query an unknown page. */

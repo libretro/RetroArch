@@ -141,6 +141,7 @@ static INLINE int winraw_joypad_value_slot(const HIDP_VALUE_CAPS *cap,
 /* ------------------------------------------------------------------ */
 
 #define WINRAW_INLINE_VALUES 4
+#define WINRAW_LOCAL_CAPS (RAWINPUT_MAX_AXES + RAWINPUT_MAX_HATS)
 
 typedef struct winraw_joypad_value
 {
@@ -1373,10 +1374,9 @@ static bool winraw_joypad_handle_alive(HANDLE hDevice)
 /* Resolve slots once in descriptor order. A report that omits an
  * earlier usage must never shift the remaining sliders or hats. */
 static void winraw_joypad_init_values(winraw_joypad_joypad_data_t *pad,
-      USHORT count)
+      USHORT count, HIDP_VALUE_CAPS *local_caps)
 {
-   HIDP_VALUE_CAPS local_caps[RAWINPUT_MAX_AXES + RAWINPUT_MAX_HATS];
-   HIDP_VALUE_CAPS *caps = count <= ARRAY_SIZE(local_caps) ? local_caps
+   HIDP_VALUE_CAPS *caps = count <= WINRAW_LOCAL_CAPS ? local_caps
          : (HIDP_VALUE_CAPS*)calloc(count, sizeof(*caps));
    winraw_joypad_value_t *values = pad->inline_values;
    unsigned i, sliders = 0, hats = 0;
@@ -1456,6 +1456,13 @@ static bool winraw_joypad_add_device(HANDLE hDevice)
    unsigned t;
    uint64_t link_addr;
    char device_path[512];
+   /* Only button metadata survives the first query. Value setup can
+    * reuse the same storage before this call returns. */
+   union
+   {
+      HIDP_BUTTON_CAPS buttons[WINRAW_LOCAL_CAPS];
+      HIDP_VALUE_CAPS values[WINRAW_LOCAL_CAPS];
+   } local_caps;
    HIDP_CAPS caps;
    RID_DEVICE_INFO dev_info;
    UINT name_size                   = 0;
@@ -1668,8 +1675,8 @@ static bool winraw_joypad_add_device(HANDLE hDevice)
    if (caps.NumberInputButtonCaps > 0)
    {
       USHORT num_btn_caps = caps.NumberInputButtonCaps;
-      HIDP_BUTTON_CAPS one_cap;
-      HIDP_BUTTON_CAPS *btn_caps = num_btn_caps == 1 ? &one_cap
+      HIDP_BUTTON_CAPS *btn_caps = num_btn_caps <= WINRAW_LOCAL_CAPS
+            ? local_caps.buttons
             : (HIDP_BUTTON_CAPS*)calloc(num_btn_caps, sizeof(*btn_caps));
 
       /* Polling only needs the first usage page and base, plus the
@@ -1692,14 +1699,15 @@ static bool winraw_joypad_add_device(HANDLE hDevice)
             pad->num_buttons = (uint16_t)MIN(total_buttons,
                   RAWINPUT_MAX_BUTTONS);
          }
-         if (btn_caps != &one_cap)
+         if (btn_caps != local_caps.buttons)
             free(btn_caps);
       }
    }
 
    /* --- Value (axis/hat) capabilities --- */
    if (caps.NumberInputValueCaps > 0)
-      winraw_joypad_init_values(pad, caps.NumberInputValueCaps);
+      winraw_joypad_init_values(pad, caps.NumberInputValueCaps,
+            local_caps.values);
 
    pad->connected = true;
    if ((unsigned)(slot + 1) > winraw_joypad_pad_count)
