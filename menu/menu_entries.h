@@ -272,6 +272,10 @@ void menu_entries_cbs_free(void *actiondata);
  * search terms to specified string */
 void menu_entries_search_append_terms_string(char *s, size_t len);
 
+/* Accept the byte count from strlcpy or utf8cpy. A truncated
+ * strlcpy result leaves no room for search terms. */
+void menu_entries_search_append_terms_len(char *s, size_t len, size_t used);
+
 /* Searches current menu list for specified 'needle'
  * string. If string is found, returns true and sets
  * 'idx' to the matching list entry index. */

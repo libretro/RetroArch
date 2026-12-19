@@ -108,11 +108,8 @@ static void sanitize_to_string(char *s, const char *lbl, size_t len)
 static void action_get_title_fill_search_filter_default(
       enum msg_hash_enums lbl, char *s, size_t len)
 {
-   /* Copy label value */
-   strlcpy(s, msg_hash_to_str(lbl), len);
-
-   /* Add current search terms */
-   menu_entries_search_append_terms_string(s, len);
+   size_t used = strlcpy(s, msg_hash_to_str(lbl), len);
+   menu_entries_search_append_terms_len(s, len, used);
 }
 
 #define DEFAULT_TITLE_SEARCH_FILTER_MACRO(func_name, lbl) \
@@ -735,29 +732,30 @@ static int action_get_title_deferred_playlist_list(const char *path, const char 
 
       if (playlist_file && *playlist_file)
       {
+         size_t used;
          if (string_is_equal_noncase(path_get_extension(playlist_file),
                   "lpl"))
          {
             if (string_is_equal(playlist_file, FILE_PATH_CONTENT_HISTORY))
-               strlcpy(s, msg_hash_to_str(MENU_ENUM_LABEL_VALUE_HISTORY_TAB), len);
+               used = strlcpy(s, msg_hash_to_str(MENU_ENUM_LABEL_VALUE_HISTORY_TAB), len);
             else if (string_is_equal(playlist_file, FILE_PATH_CONTENT_FAVORITES))
-               strlcpy(s, msg_hash_to_str(MENU_ENUM_LABEL_VALUE_FAVORITES_TAB), len);
+               used = strlcpy(s, msg_hash_to_str(MENU_ENUM_LABEL_VALUE_FAVORITES_TAB), len);
             else if (string_is_equal(playlist_file, FILE_PATH_CONTENT_IMAGE_HISTORY))
-               strlcpy(s, msg_hash_to_str(MENU_ENUM_LABEL_VALUE_IMAGES_TAB), len);
+               used = strlcpy(s, msg_hash_to_str(MENU_ENUM_LABEL_VALUE_IMAGES_TAB), len);
             else if (string_is_equal(playlist_file, FILE_PATH_CONTENT_MUSIC_HISTORY))
-               strlcpy(s, msg_hash_to_str(MENU_ENUM_LABEL_VALUE_MUSIC_TAB), len);
+               used = strlcpy(s, msg_hash_to_str(MENU_ENUM_LABEL_VALUE_MUSIC_TAB), len);
             else if (string_is_equal(playlist_file, FILE_PATH_CONTENT_VIDEO_HISTORY))
-               strlcpy(s, msg_hash_to_str(MENU_ENUM_LABEL_VALUE_VIDEO_TAB), len);
+               used = strlcpy(s, msg_hash_to_str(MENU_ENUM_LABEL_VALUE_VIDEO_TAB), len);
             else
-               fill_pathname(s, playlist_file, "", len);
+               used = fill_pathname(s, playlist_file, "", len);
          }
          /* This should never happen, but if it does just set
           * the label to the file name (it's better than nothing...) */
          else
-            strlcpy(s, playlist_file, len);
+            used = strlcpy(s, playlist_file, len);
 
          /* Add current search terms */
-         menu_entries_search_append_terms_string(s, len);
+         menu_entries_search_append_terms_len(s, len, used);
       }
    }
 

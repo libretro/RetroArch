@@ -16650,11 +16650,10 @@ static void ozone_set_header(ozone_handle_t *ozone)
 
       if (node && node->console_name)
       {
-         utf8cpy(ozone->title, sizeof(ozone->title), node->console_name,
-               sizeof(ozone->title));
-
-         /* Add current search terms */
-         menu_entries_search_append_terms_string(ozone->title, sizeof(ozone->title));
+         size_t used = utf8cpy(ozone->title, sizeof(ozone->title),
+               node->console_name, sizeof(ozone->title));
+         menu_entries_search_append_terms_len(ozone->title,
+               sizeof(ozone->title), used);
       }
    }
 

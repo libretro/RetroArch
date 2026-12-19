@@ -7030,6 +7030,13 @@ menu_search_terms_t *menu_entries_search_get_terms(void)
    return search;
 }
 
+void menu_entries_search_append_terms_len(char *s, size_t len, size_t used)
+{
+   menu_search_terms_t *search = menu_entries_search_get_terms_internal();
+   if (search && search->size && s && used < len)
+      menu_search_append_terms(s, len, used, search);
+}
+
 void menu_entries_search_append_terms_string(char *s, size_t len)
 {
    menu_search_terms_t *search = menu_entries_search_get_terms_internal();

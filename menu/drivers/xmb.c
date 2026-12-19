@@ -3391,13 +3391,10 @@ static void xmb_set_title(xmb_handle_t *xmb)
       /* Set alternative title for visible header */
       if (node && node->console_name)
       {
-         strlcpy(xmb->title_name_alt,
-               node->console_name,
-               sizeof(xmb->title_name_alt));
-
-         /* Add current search terms to alternative title */
-         menu_entries_search_append_terms_string(
-               xmb->title_name_alt, sizeof(xmb->title_name_alt));
+         size_t used = strlcpy(xmb->title_name_alt,
+               node->console_name, sizeof(xmb->title_name_alt));
+         menu_entries_search_append_terms_len(xmb->title_name_alt,
+               sizeof(xmb->title_name_alt), used);
       }
    }
 
