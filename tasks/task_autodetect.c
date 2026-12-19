@@ -258,15 +258,32 @@ static unsigned input_autoconfigure_get_config_file_affinity(
       autoconfig_handle_t *autoconfig_handle,
       config_file_t *config, const char *match_name, bool collect)
 {
-   int i;
-   char config_key[30];
-   unsigned max_affinity           = 0;
-
-   /* One main entry and up to 9 alternatives */
-   for (i = 0; i < 10; i++)
+#define AUTOCONFIG_PROFILE_KEYS(suffix) { "input_vendor_id" suffix, \
+      "input_product_id" suffix, "input_device" suffix, "input_phys" suffix }
+   static const struct
    {
-      size_t _len;
-      char config_key_postfix[7];
+      char vid[sizeof("input_vendor_id_alt9")];
+      char pid[sizeof("input_product_id_alt9")];
+      char device[sizeof("input_device_alt9")];
+      char phys[sizeof("input_phys_alt9")];
+   } keys[] = {
+      AUTOCONFIG_PROFILE_KEYS(""),
+      AUTOCONFIG_PROFILE_KEYS("_alt1"),
+      AUTOCONFIG_PROFILE_KEYS("_alt2"),
+      AUTOCONFIG_PROFILE_KEYS("_alt3"),
+      AUTOCONFIG_PROFILE_KEYS("_alt4"),
+      AUTOCONFIG_PROFILE_KEYS("_alt5"),
+      AUTOCONFIG_PROFILE_KEYS("_alt6"),
+      AUTOCONFIG_PROFILE_KEYS("_alt7"),
+      AUTOCONFIG_PROFILE_KEYS("_alt8"),
+      AUTOCONFIG_PROFILE_KEYS("_alt9")
+   };
+#undef AUTOCONFIG_PROFILE_KEYS
+   unsigned i;
+   unsigned max_affinity = 0;
+
+   for (i = 0; i < sizeof(keys) / sizeof(keys[0]); i++)
+   {
       struct config_entry_list *entry = NULL;
       uint16_t config_vid = 0;
       uint16_t config_pid = 0;
@@ -275,41 +292,13 @@ static unsigned input_autoconfigure_get_config_file_affinity(
       const char *config_device = "";
       const char *config_phys   = "";
 
-      if (i == 0)
-         config_key_postfix[0] = '\0';
-      else
-         snprintf(config_key_postfix, sizeof(config_key_postfix),
-                  "_alt%d",i);
-
-      /* Parse config file */
-      _len  = strlcpy_lit(config_key, "input_vendor_id",
-               sizeof(config_key));
-      strlcpy(config_key  + _len, config_key_postfix,
-            sizeof(config_key) - _len);
-      if (config_get_int(config, config_key, &tmp_int))
+      if (config_get_int(config, keys[i].vid, &tmp_int))
          config_vid = (uint16_t)tmp_int;
-
-      _len  = strlcpy_lit(config_key, "input_product_id",
-               sizeof(config_key));
-      strlcpy(config_key  + _len, config_key_postfix,
-               sizeof(config_key) - _len);
-      if (config_get_int(config, config_key, &tmp_int))
+      if (config_get_int(config, keys[i].pid, &tmp_int))
          config_pid = (uint16_t)tmp_int;
-
-      _len  = strlcpy_lit(config_key, "input_device",
-               sizeof(config_key));
-      strlcpy(config_key  + _len, config_key_postfix,
-            sizeof(config_key) - _len);
-      if (     (entry  = config_get_entry(config, config_key))
-            && (entry->value))
+      if ((entry = config_get_entry(config, keys[i].device)) && entry->value)
          config_device = entry->value;
-
-      _len  = strlcpy_lit(config_key, "input_phys",
-               sizeof(config_key));
-      _len += strlcpy(config_key + _len, config_key_postfix,
-               sizeof(config_key) - _len);
-      if (     (entry = config_get_entry(config, config_key))
-            && (entry->value))
+      if ((entry = config_get_entry(config, keys[i].phys)) && entry->value)
          config_phys = entry->value;
 
       if (collect && autoconfig_handle->index_build)
