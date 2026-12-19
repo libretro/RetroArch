@@ -1086,10 +1086,12 @@ int dir_list_iter_step(dir_list_iter_t *iter,
 
       if (iter->collect_stat && (iter->collect_mtime || attr.i != RARCH_DIRECTORY))
       {
-         int64_t size, mtime;
-         if (retro_dirent_stat(entry, &size, &mtime))
+         /* SMB share listings can succeed without supplying a timestamp.
+          * Request only the sort key to skip unused backend conversions. */
+         int64_t key = 0;
+         if (retro_dirent_stat(entry, iter->collect_mtime ? NULL : &key,
+                  iter->collect_mtime ? &key : NULL))
          {
-            int64_t key = iter->collect_mtime ? mtime : size;
             /* Three low bits hold the file type. Fall back to the
              * ordinary owned key if the offset or type cannot fit. */
             if (iter->name_stat && _len < (INT_MAX >> 3) && (unsigned)attr.i < 8)
