@@ -132,6 +132,8 @@
  *   smooth motion */
 #define XMB_TAB_SWITCH_REPEAT_DELAY (99000)
 #define XMB_ACTION_BAR_TIMEOUT 4000000
+#define XMB_ACTION_BAR_HEIGHT(font, height) \
+   MIN((int)MAX(28.0f, (font) * 1.6f), (int)(height) / 4)
 
 /* XMB does not have a clean colour theme
  * implementation. Until this is available,
@@ -741,6 +743,7 @@ extern int action_switch_thumbnail(const char *path,
       const char *label, unsigned type, size_t idx);
 extern int action_delete_savestate(const char *path,
       const char *label, unsigned type, size_t idx);
+static bool xmb_controls_bar(const xmb_handle_t *xmb);
 static void xmb_action_bar_layout(xmb_handle_t *xmb, unsigned dims,
       xmb_action_bar_t *bar);
 static int xmb_menu_entry_action(void *userdata,
@@ -7298,12 +7301,18 @@ static void xmb_context_layout(const xmb_handle_t *xmb, unsigned dims,
 {
    int width = VIDEO_SCALE_W(dims);
    int height = VIDEO_SCALE_H(dims);
+   int footer = height / 8;
+   /* Keep rows and the lower paging target above touch controls even
+    * while the bar is hidden, so inactivity does not reflow options. */
+   if (xmb_controls_bar(xmb))
+      footer = MAX(footer, XMB_ACTION_BAR_HEIGHT(xmb->font_size, height)
+            + (int)MAX(24.0f, xmb->font_size * 1.5f));
    layout->width = MIN(width, MAX(1, (int)(width * 0.36f)));
    layout->x = width - (int)(layout->width * xmb->context_progress);
    layout->y = height / 4;
    layout->font_scale = MAX(0.9f, 12.0f / MAX(1.0f, xmb->font_size));
    layout->row_height = MAX(1, (int)(MAX(12.0f, xmb->font_size) * 1.65f));
-   layout->rows = MAX(1, (height - layout->y - height / 8) / layout->row_height);
+   layout->rows = MAX(1, (height - layout->y - footer) / layout->row_height);
    layout->first = MIN(xmb->context_first, selection);
    if (selection - layout->first >= (size_t)layout->rows)
       layout->first = selection - layout->rows + 1;
@@ -9253,8 +9262,7 @@ static void xmb_action_bar_layout(xmb_handle_t *xmb, unsigned dims,
    }
    if (bar->count)
    {
-      bar->height = (int)MAX(28.0f, xmb->font_size * 1.6f);
-      bar->height = MIN(bar->height, (int)VIDEO_SCALE_H(dims) / 4);
+      bar->height = XMB_ACTION_BAR_HEIGHT(xmb->font_size, VIDEO_SCALE_H(dims));
       bar->y = VIDEO_SCALE_H(dims) - bar->height;
    }
 }

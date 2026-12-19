@@ -1448,6 +1448,50 @@ static void xmb_test_options_hint(xmb_handle_t *xmb, file_list_t *list)
    xmb->use_ps3_layout = true;
 }
 
+static void xmb_test_context_footer(xmb_handle_t *xmb)
+{
+   static const unsigned sizes[][3] = {{320,240,8},{640,480,32},{1280,720,90}};
+   settings_t *settings = config_get_ptr();
+   bool saved_auto = settings->bools.menu_xmb_controls_auto;
+   unsigned saved_mode = settings->uints.menu_xmb_controls;
+   float saved_size = xmb->font_size;
+   unsigned i;
+   xmb_context_layout_t visible, hidden, contextual;
+   xmb_context_clear(xmb);
+   xmb->context_progress = 1;
+   settings->bools.menu_xmb_controls_auto = false;
+   for (i = 0; i < ARRAY_SIZE(sizes); i++)
+   {
+      unsigned dims = VIDEO_SCALE_PACK(sizes[i][0], sizes[i][1]);
+      int bar_y, band, bottom;
+      xmb->font_size = sizes[i][2];
+      settings->uints.menu_xmb_controls = 1;
+      xmb->action_bar_active = true;
+      xmb_context_layout(xmb, dims, 0, &visible);
+      bar_y = sizes[i][1] - XMB_ACTION_BAR_HEIGHT(xmb->font_size, sizes[i][1]);
+      band = (int)MAX(24.0f, xmb->font_size * 1.5f);
+      bottom = visible.y + visible.rows * visible.row_height;
+      CHECK(bottom + band <= bar_y,
+            "touch options and their lower paging target stay above the control bar");
+      CHECK(xmb_context_scroll_direction(xmb, dims, 0, 100,
+               visible.x + 1, bottom + 1, visible.x + 1, bottom + 1,
+               MENU_INPUT_GESTURE_TAP) == 1,
+            "lower paging remains tappable outside the footer");
+      xmb->action_bar_active = false;
+      xmb_context_layout(xmb, dims, 0, &hidden);
+      CHECK(hidden.rows == visible.rows && hidden.y == visible.y,
+            "control-bar inactivity must not reflow the options viewport");
+      settings->uints.menu_xmb_controls = 0;
+      xmb_context_layout(xmb, dims, 0, &contextual);
+      CHECK(contextual.rows >= hidden.rows,
+            "controller mode retains its available options space");
+   }
+   settings->bools.menu_xmb_controls_auto = saved_auto;
+   settings->uints.menu_xmb_controls = saved_mode;
+   xmb->font_size = saved_size;
+   xmb_context_clear(xmb);
+}
+
 static void xmb_test_status(xmb_handle_t *xmb)
 {
    static const unsigned sizes[][2] = {{320,240},{1280,720},{1920,1080},{3840,2160}};
@@ -1627,6 +1671,7 @@ int main(int argc, char **argv)
    xmb_test_context_theme(xmb);
    xmb_test_context_artwork(xmb);
    xmb_test_options_hint(xmb, &list);
+   xmb_test_context_footer(xmb);
    xmb_test_controls_setting(argc > 1 ? argv[1] : NULL);
    xmb_test_memory(xmb, &list);
    xmb_test_sparkle_mesh();
