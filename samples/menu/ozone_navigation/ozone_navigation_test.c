@@ -1475,7 +1475,15 @@ static void check_sidebar_artwork(ozone_handle_t *ozone)
       cover.image.status = GFX_THUMBNAIL_STATUS_AVAILABLE;
       cover.image.alpha = 1.0f;
       cover.image.dims = VIDEO_SCALE_PACK(100, 150);
-      CHECK(!ozone_hits_row_cover(ozone, &list, 1, 250, 270),
+      cover.image.status = GFX_THUMBNAIL_STATUS_MISSING;
+      CHECK(ozone_hits_row_cover(ozone, &list, 1, 60, 270, true)
+            && !ozone_hits_row_cover(ozone, &list, 1, 60, 270, false),
+            "empty cover accepts drops and ignores taps");
+      cover.image.status = GFX_THUMBNAIL_STATUS_AVAILABLE;
+      CHECK(ozone_hits_row_cover(ozone, &list, 1, 60, 270, true)
+            && !ozone_hits_row_cover(ozone, &list, 1, 250, 270, true),
+            "replacement drop is confined to the cover slot");
+      CHECK(!ozone_hits_row_cover(ozone, &list, 1, 250, 270, false),
             "title area keeps the playlist action");
       ozone_pointer_up(ozone, 60, 270, 1, MENU_INPUT_GESTURE_TAP, NULL, NULL, 0);
       CHECK(ozone->media.artwork == &ozone->thumbnails.right
