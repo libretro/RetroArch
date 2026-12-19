@@ -188,8 +188,22 @@ static void *count_copy(void *dst, const void *src, size_t size)
    return memcpy(dst, src, size);
 }
 
+static void *large_caps;
+
+static void count_free(void *ptr)
+{
+   if (ptr == large_caps)
+      large_caps = NULL;
+   free(ptr);
+}
+
 static void *count_alloc(size_t count, size_t size)
 {
+   if (count == 13 && size == sizeof(HIDP_VALUE_CAPS))
+   {
+      large_caps = calloc(count, size);
+      return large_caps;
+   }
    if (count >= 5 && count <= 12)
       value_bytes += count * size;
    if (count == 4 && size == sizeof(HIDP_VALUE_CAPS))
@@ -201,11 +215,13 @@ static void *count_alloc(size_t count, size_t size)
    return calloc(count, size);
 }
 
+#define free count_free
 #define calloc count_alloc
 #define memcpy count_copy
 #include "input/drivers_joypad/winraw_joypad.c"
 #undef memcpy
 #undef calloc
+#undef free
 
 /* the frontend's; the user's list is the settings', here none */
 bool input_device_ignored(uint16_t vid, uint16_t pid)
@@ -493,6 +509,21 @@ int main(void)
       failures++;
    }
    winraw_joypad_remove_device(HELD);
+
+   /* The same large descriptor buffer is temporary when only four
+    * entries map to controls. No pointer into it may survive setup. */
+   vendor_values = 3;
+   if (!winraw_joypad_add_device(HELD)
+         || large_caps || winraw_joypad_pads[0].heap_values
+         || winraw_joypad_pads[0].num_values != 4
+         || !winraw_joypad_pads[0].inline_values[0].hat
+         || winraw_joypad_pads[0].inline_values[3].slot != 5)
+   {
+      printf("FAIL: sparse oversized layout did not release its buffer\n");
+      failures++;
+   }
+   winraw_joypad_remove_device(HELD);
+   vendor_values = 0;
 
    /* A feature report can supply buttons even when the HID button
     * capabilities could not be read. Do not query an unknown page. */

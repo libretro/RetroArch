@@ -1391,17 +1391,24 @@ static void winraw_joypad_init_values(winraw_joypad_joypad_data_t *pad,
       return;
    }
 
-   /* Count only usable slots before choosing storage. This extra walk
-    * is bounded by the local buffer and never runs while polling. */
-   if (caps == local_caps && count > WINRAW_INLINE_VALUES)
+   /* A fifth usable slot is enough to keep the HidP allocation.
+    * Only local descriptors need an exact count for a new array. */
+   if (count > WINRAW_INLINE_VALUES)
    {
       unsigned usable = 0;
       for (i = 0; i < count; i++)
-         if (winraw_joypad_value_slot(&caps[i], &sliders, &hats) >= 0)
-            usable++;
+      {
+         if (winraw_joypad_value_slot(&caps[i], &sliders, &hats) < 0)
+            continue;
+         usable++;
+         if (caps != local_caps && usable > WINRAW_INLINE_VALUES)
+            break;
+      }
       if (usable > WINRAW_INLINE_VALUES)
       {
-         values = (winraw_joypad_value_t*)calloc(usable, sizeof(*values));
+         values = caps != local_caps
+               ? (winraw_joypad_value_t*)caps
+               : (winraw_joypad_value_t*)calloc(usable, sizeof(*values));
          if (!values)
             return;
       }
@@ -1429,7 +1436,7 @@ static void winraw_joypad_init_values(winraw_joypad_joypad_data_t *pad,
       /* On larger layouts reuse the allocation from HidP. Each entry
        * is smaller than a cap and written only after reading that cap,
        * so the next unread descriptor is never overwritten. */
-      if (caps == local_caps)
+      if (caps == local_caps || values == pad->inline_values)
          values[pad->num_values] = entry;
       else
          memcpy((BYTE*)caps + pad->num_values * sizeof(entry),
@@ -1437,15 +1444,10 @@ static void winraw_joypad_init_values(winraw_joypad_joypad_data_t *pad,
       pad->num_values++;
    }
    pad->num_hats = (uint16_t)hats;
-   if (caps != local_caps)
-      values = (winraw_joypad_value_t*)caps;
    if (values != pad->inline_values)
-   {
-      if (pad->num_values)
-         pad->heap_values = values;
-      else
-         free(values);
-   }
+      pad->heap_values = values;
+   else if (caps != local_caps)
+      free(caps);
 }
 
 static bool winraw_joypad_add_device(HANDLE hDevice)
