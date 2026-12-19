@@ -2099,6 +2099,15 @@ static void check_browser_values(void)
    item.path = "Example";
    item.actiondata = &cbs;
    cbs.enum_idx = MSG_UNKNOWN;
+   item.type = FILE_TYPE_RPL_ENTRY;
+   cbs.action_get_value = preview_copy_path;
+   CHECK(ozone_cover_title(&entry, &list, 0) == item.path && !*entry.path,
+         "live playlist title was copied");
+   cbs.action_label = browser_sublabel;
+   CHECK(string_is_equal(ozone_cover_title(&entry, &list, 0), "Details"),
+         "playlist title lost the rich label");
+   cbs.action_label = NULL;
+   cbs.action_get_value = NULL;
    for (i = 0; i < ARRAY_SIZE(types); i++)
    {
       item.type = types[i];

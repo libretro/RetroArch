@@ -7036,6 +7036,27 @@ static size_t ozone_cover_selection(const ozone_handle_t *ozone, const file_list
    return ozone->selection;
 }
 
+/* Consume the live playlist caption in the ticker before the next row.
+ * Transition snapshots keep their own strings. */
+static const char *ozone_cover_title(menu_entry_t *entry,
+      file_list_t *list, size_t i)
+{
+   const menu_file_list_cbs_t *cbs =
+         (const menu_file_list_cbs_t*)list->list[i].actiondata;
+   const char *caption;
+   MENU_ENTRY_INITIALIZE((*entry));
+   entry->flags |= MENU_ENTRY_FLAG_RICH_LABEL_ENABLED;
+   if (list->list[i].type == FILE_TYPE_RPL_ENTRY
+         && !string_is_empty(list->list[i].path) && !(cbs && cbs->setting))
+      caption = menu_entry_get_caption(entry, i, list);
+   else
+   {
+      menu_entry_get(entry, 0, (unsigned)i, list, true);
+      caption = entry->path;
+   }
+   return *entry->rich_label ? entry->rich_label : caption;
+}
+
 static OZONE_NOINLINE void ozone_draw_cover_list(ozone_handle_t *ozone,
       const uintptr_t *icons_tex, gfx_display_t *p_disp,
       gfx_animation_t *p_anim, const video_frame_info_t *video_info,
@@ -7166,14 +7187,6 @@ static OZONE_NOINLINE void ozone_draw_cover_list(ozone_handle_t *ozone,
        * the viewport without hiding other lines that still fit. */
       show_current = show_current && y + (height - marker_size) / 2 >= top
             && y + (height + marker_size) / 2 <= bottom;
-      if (old_list)
-         entry = &ozone->entries_old[i].entry;
-      else if (title_visible)
-      {
-         MENU_ENTRY_INITIALIZE((*entry));
-         entry->flags |= MENU_ENTRY_FLAG_RICH_LABEL_ENABLED;
-         menu_entry_get(entry, 0, (unsigned)i, list, true);
-      }
       if (show_current)
       {
          gfx_display_set_alpha(ozone->theme_dynamic.entries_checkmark, alpha);
@@ -7203,7 +7216,13 @@ static OZONE_NOINLINE void ozone_draw_cover_list(ozone_handle_t *ozone,
          ticker.dst_str_width = NULL;
          ticker.selected = title_selected;
          ticker.field_width = text_width;
-         ticker.src_str = *entry->rich_label ? entry->rich_label : entry->path;
+         if (old_list)
+         {
+            entry = &ozone->entries_old[i].entry;
+            ticker.src_str = *entry->rich_label ? entry->rich_label : entry->path;
+         }
+         else
+            ticker.src_str = ozone_cover_title(entry, list, i);
          ticker.dst_str = label;
          ticker.dst_str_len = sizeof(label);
          gfx_animation_ticker_smooth(&ticker);
