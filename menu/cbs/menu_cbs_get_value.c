@@ -1393,7 +1393,8 @@ static VIDEO_NOINLINE size_t menu_file_type_label(unsigned *w,
       memcpy(s, text, written);
       s[written] = '\0';
    }
-   menu_value_copy_path(s2, len2, path);
+   if (len2)
+      menu_value_copy_path(s2, len2, path);
    return written;
 }
 

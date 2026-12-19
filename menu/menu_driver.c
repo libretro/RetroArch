@@ -670,10 +670,14 @@ static const char *menu_entry_resolve(menu_entry_t *entry, size_t stack_idx,
       if (menu_stack && menu_stack->size)
          label = menu_stack->list[menu_stack->size - 1].label;
 
-      /* Content browser file values echo their input path. Keep the
-       * value callback for type badges, but request no path output. */
+      /* Borrow unchanged browser paths for this draw only. The value
+       * callback still supplies the badge. iOS abbreviates directories. */
       if (draw && list->browser_sortable && path && !cbs->setting
-            && menu_entry_is_filename(entry->type))
+            && (menu_entry_is_filename(entry->type)
+#if !TARGET_OS_IPHONE
+               || entry->type == FILE_TYPE_DIRECTORY
+#endif
+               || entry->type == FILE_TYPE_PARENT_DIRECTORY))
       {
          display_path = path;
          path_enabled = false;

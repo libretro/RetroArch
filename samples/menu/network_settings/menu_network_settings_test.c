@@ -257,6 +257,32 @@ static void smb_cached_back(unsigned kind)
    CHECK(selected > MENU_FILEBROWSER_CACHE_WINDOW,
          "cached Back fixture selects a folder beyond the first window");
    if (!selected) goto finish;
+   {
+      menu_entry_t snapshot, draw;
+      const char *view;
+      MENU_ENTRY_INITIALIZE(snapshot);
+      MENU_ENTRY_INITIALIZE(draw);
+      snapshot.flags = draw.flags = MENU_ENTRY_FLAG_PATH_ENABLED
+            | MENU_ENTRY_FLAG_VALUE_ENABLED | MENU_ENTRY_FLAG_RICH_LABEL_ENABLED;
+      menu_entry_get(&snapshot, 0, selected, list, true);
+      view = menu_entry_get_draw(&draw, selected, list);
+      CHECK(list->list[selected].type == FILE_TYPE_DIRECTORY
+            && string_is_equal(view, snapshot.path)
+            && string_is_equal(draw.value, "(DIR)")
+            && string_is_equal(snapshot.value, draw.value)
+            && snapshot.spacing == draw.spacing,
+            "folder redraw preserves the snapshot name, badge and width");
+#if !TARGET_OS_IPHONE
+      CHECK(view == list->list[selected].path && !draw.path[0],
+            "folder redraw borrows the path before entering the child");
+#endif
+      MENU_ENTRY_INITIALIZE(draw);
+      draw.flags = snapshot.flags;
+      view = menu_entry_get_draw(&draw, 0, list);
+      CHECK(list->list[0].type == FILE_TYPE_PARENT_DIRECTORY
+            && view == list->list[0].path && !draw.path[0] && !draw.value[0],
+            "parent redraw borrows its label without a folder badge");
+   }
    menu_st->selection_ptr = selected;
    /* Invoke the actual directory callback: headless GLUI has no drawn
     * onscreen range and deliberately suppresses OK on offscreen rows. */
