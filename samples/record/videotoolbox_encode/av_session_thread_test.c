@@ -140,7 +140,7 @@ static void concurrent_test(bool external)
    pthread_t video_thread,audio_thread,worker_thread;
    memset(&f,0,sizeof(f)); memset(&ops,0,sizeof(ops));
    memset(&output_ops,0,sizeof(output_ops));
-   f.queue=record_gpu_queue_new(2); pcm=record_audio_queue_new(2,4,256); assert(f.queue && pcm);
+   f.queue=record_gpu_queue_new(2); pcm=record_audio_queue_new_mirrored(2,4,256); assert(f.queue && pcm);
    v.ready=ready; v.buffer=buffer; v.release=release; v.submit=submit; v.peek=peek; v.ack=ack; v.finish=video_finish;
    worker=record_gpu_worker_vt_new(f.queue,&f,&f,&v); assert(worker);
    ops.open=open_mux; ops.mux.video=video; ops.mux.audio=audio; ops.mux.finish=finish;

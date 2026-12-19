@@ -240,7 +240,7 @@ static int record_metal_stream_bootstrap(record_gpu_dispatch_metal_t *j)
    {
       startup = RECORD_METAL_STARTUP_AUDIO;
       j->aac = record_at_audio_new(j->stream.audio_rate,j->stream.channels,j->stream.audio_bitrate);
-      j->source = record_audio_queue_new(j->stream.channels,j->stream.max_audio_frames,
+      j->source = record_audio_queue_new_mirrored(j->stream.channels,j->stream.max_audio_frames,
             j->stream.audio_capacity_bytes);
       if (!j->aac || !j->source
             || !record_at_audio_timing(j->aac,&leading,&trailing,&input) || input)

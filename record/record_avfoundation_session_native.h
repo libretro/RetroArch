@@ -135,7 +135,7 @@ static INLINE VT_ENCODE_AVAILABLE record_avfoundation_session_t *record_avfounda
    memcpy(c->path,path,length+1); c->output=*output; c->capture=capture; c->encoder=encoder;
    if (output->channels)
    {
-      audio=record_audio_queue_new(output->channels,output->max_audio_frames,audio_capacity_bytes);
+      audio=record_audio_queue_new_mirrored(output->channels,output->max_audio_frames,audio_capacity_bytes);
       if (!audio) goto failed;
    }
    video=record_gpu_worker_vt_new_native_visible(queue,capture,encoder,width,height);
