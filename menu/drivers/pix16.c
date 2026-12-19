@@ -3861,7 +3861,9 @@ static const char *pix16_icon_of(const char *playlist);
 static const struct pix16_art *pix16_art_load(pix16_t *pix,
       const char *playlist_base)
 {
-   char *path;
+   settings_t *settings;
+   char local_path[256];
+   char *path = local_path;
    struct texture_image ti;
    struct pix16_art *art;
    size_t i, n, bucket;
@@ -3887,33 +3889,36 @@ static const struct pix16_art *pix16_art_load(pix16_t *pix,
 
    /* "@boot_logo": assets/pix16/boot_logo.png; a system: its icon in
     * the XMB Dot-Art theme, assets/xmb/dot-art/png/<system>.png */
-   if (!(path = (char*)malloc(PATH_MAX_LENGTH)))
+   settings = config_get_ptr();
+   if (!settings || string_is_empty(settings->paths.directory_assets))
+      goto cache;
    {
-      free(art);
-      return NULL;
-   }
-   path[0] = '\0';
-   {
-      settings_t *settings = config_get_ptr();
-      if (settings && !string_is_empty(settings->paths.directory_assets))
+      bool logo = playlist_base[0] == '@';
+      const char *dir = settings->paths.directory_assets;
+      const char *subdir = logo ? "pix16"
+            : "xmb" PATH_DEFAULT_SLASH() "dot-art" PATH_DEFAULT_SLASH() "png";
+      size_t capacity = MIN(sizeof(local_path), PATH_MAX_LENGTH);
+
+      /* Allow both separators, the extension and the terminator.
+       * Keep long custom asset paths off the render thread's stack. */
+      if (n >= capacity || strlen(dir) + sizeof("/xmb/dot-art/png/.png") > capacity - n)
       {
-         bool art_in_pix16_dir = (playlist_base[0] == '@');
-         fill_pathname_join_special(path, settings->paths.directory_assets,
-               art_in_pix16_dir
-               ? "pix16"
-               : "xmb" PATH_DEFAULT_SLASH() "dot-art" PATH_DEFAULT_SLASH() "png",
-               PATH_MAX_LENGTH);
-         fill_pathname_slash(path, PATH_MAX_LENGTH);
-         strlcat(path, playlist_base + (art_in_pix16_dir ? 1 : 0), PATH_MAX_LENGTH);
-         strlcat(path, ".png", PATH_MAX_LENGTH);
+         capacity = PATH_MAX_LENGTH;
+         if (!(path = (char*)malloc(capacity)))
+         {
+            free(art);
+            return NULL;
+         }
       }
+      fill_pathname_join_special_ext(path, dir, subdir,
+            playlist_base + (logo ? 1 : 0), ".png", capacity);
    }
 
    memset(&ti, 0, sizeof(ti));
    ti.supports_rgba = false; /* ask for ARGB8888 */
-   ok = !string_is_empty(path) && path_is_valid(path)
-      && image_texture_load(&ti, path);
-   free(path);
+   ok = path_is_valid(path) && image_texture_load(&ti, path);
+   if (path != local_path)
+      free(path);
    if (!ok || !ti.pixels || ti.pix10 || ti.fp16)
    {
       image_texture_free(&ti);
