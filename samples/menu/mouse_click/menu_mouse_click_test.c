@@ -53,6 +53,30 @@
 #include "../../../runloop.h"
 #include "../../../frontend/frontend_driver.h"
 
+#ifdef __linux__
+#include "../../../frontend/clipboard.h"
+
+static char clipboard_path[PATH_MAX_LENGTH];
+
+bool __wrap_frontend_clipboard_take_text(char *text)
+{
+   strlcpy(clipboard_path, text, sizeof(clipboard_path));
+   free(text);
+   return true;
+}
+
+char *__wrap_frontend_clipboard_get_file(void)
+{
+   return NULL;
+}
+
+bool __wrap_frontend_clipboard_read_text(frontend_clipboard_reader_t read_path,
+      void *userdata)
+{
+   return read_path(clipboard_path, strlen(clipboard_path), userdata);
+}
+#endif
+
 static unsigned failures = 0;
 static unsigned tiles_dims;
 static bool no_metrics;
@@ -976,6 +1000,22 @@ static void tiles_resize(unsigned dims)
       disp_get_ptr()->framebuf_dims = dims;
 }
 
+#ifdef __linux__
+static void tiles_clipboard_action(unsigned ok, bool copy)
+{
+   held.buttons = 1u << RETRO_DEVICE_ID_JOYPAD_SELECT;
+   frames(MENU_INPUT_PRESS_TIME_LONG / FRAME_US + 5);
+   held.buttons = 0;
+   frames(3);
+   tiles_pad(RETRO_DEVICE_ID_JOYPAD_UP);
+   tiles_pad(RETRO_DEVICE_ID_JOYPAD_UP);
+   if (copy)
+      tiles_pad(RETRO_DEVICE_ID_JOYPAD_UP);
+   tiles_pad(ok);
+   frames(4);
+}
+#endif
+
 /* Run each driver in a fresh process. The null video driver needs a
  * window size, but Pix16 still maps that window to its own framebuffer. */
 static void lane_tiles(const char *driver, const char *fixture)
@@ -1126,6 +1166,36 @@ static void lane_tiles(const char *driver, const char *fixture)
       CHECK(stack_depth() == depth && st->selection_ptr == 1,
             "gamepad item actions lost selection");
 
+#ifdef __linux__
+      /* Copy and revisit a folder, then reveal a quoted file without launching it. */
+      {
+         FILE *fp;
+         settings->bools.menu_disable_info_button = true;
+         tiles_clipboard_action(ok, true);
+         settings->bools.menu_disable_info_button = false;
+         snprintf(path, sizeof(path), "%s/00", root);
+         CHECK(string_is_equal(clipboard_path, path), "Copy Path got %s", clipboard_path);
+         tiles_clipboard_action(ok, false);
+         CHECK(stack_depth() == depth + 1, "Paste Path missed directory");
+         tiles_pad(cancel);
+         snprintf(path, sizeof(path), "%s/00/test file.png", root);
+         fp = fopen(path, "wb");
+         CHECK(fp != NULL, "cannot create path fixture");
+         if (fp)
+            fclose(fp);
+         snprintf(clipboard_path, sizeof(clipboard_path), "\"%s\"\r\n", path);
+         tiles_clipboard_action(ok, false);
+         CHECK(stack_depth() == depth + 1 && st->selection_ptr < entries()->size &&
+               string_is_equal(entries()->list[st->selection_ptr].path, "test file.png"),
+               "Paste Path missed exact file");
+         tiles_pad(cancel);
+         unlink(path);
+         snprintf(clipboard_path, sizeof(clipboard_path), "%s\n%s", root, root);
+         tiles_clipboard_action(ok, false);
+         CHECK(stack_depth() == depth && st->selection_ptr == 1,
+               "multi-line paste changed the browser");
+      }
+#endif
       /* Even a filter that leaves only the parent entry must restore
        * the second tile when cleared. */
       tiles_pad(RETRO_DEVICE_ID_JOYPAD_UP);
@@ -1271,7 +1341,7 @@ static void lane_tiles(const char *driver, const char *fixture)
       touch_at(15000, -12000);
       frames(MENU_INPUT_PRESS_TIME_LONG / FRAME_US + 5);
       lift_touch();
-      touch_at(0, 5200);
+      touch_at(0, 0);
       lift_touch();
       CHECK(stack_depth() == depth + 1, "item menu Information did not open");
       tiles_pad(cancel);

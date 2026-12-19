@@ -34818,6 +34818,26 @@ MSG_HASH(
    "More"
    )
 MSG_HASH(
+   MSG_TILES_COPY_PATH,
+   "Copy Path"
+   )
+MSG_HASH(
+   MSG_TILES_PASTE_PATH,
+   "Paste Path"
+   )
+MSG_HASH(
+   MSG_TILES_PATH_COPIED,
+   "Path copied"
+   )
+MSG_HASH(
+   MSG_TILES_COPY_FAILED,
+   "Could not copy path"
+   )
+MSG_HASH(
+   MSG_TILES_PASTE_FAILED,
+   "Could not find a matching file or folder for the clipboard path"
+   )
+MSG_HASH(
    MSG_OZONE_CONFIRM_OPEN,
    "Open"
    )

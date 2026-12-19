@@ -24,6 +24,8 @@
 #include "menu_dirwalk.h"
 #include "menu_displaylist.h"
 #include "../frontend/frontend_driver.h"
+#include "../frontend/clipboard.h"
+#include "../runloop.h"
 #include "menu_media_controls.h"
 #include "../gfx/video_driver.h"
 #include "../gfx/gfx_display.h"

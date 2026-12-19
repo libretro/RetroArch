@@ -35,6 +35,12 @@ cc_line=$(mktemp)
 ld_line=$(mktemp)
 trap 'rm -f "$cc_line" "$ld_line"' EXIT
 
+# Keep automated path tests off the desktop clipboard.
+wrap=""
+if [ "$(uname -s)" = Linux ]; then
+   wrap="-Wl,--wrap=frontend_clipboard_take_text,--wrap=frontend_clipboard_get_file,--wrap=frontend_clipboard_read_text"
+fi
+
 # The project's own compile line for retroarch.o ...
 touch retroarch.c
 make -n 2>/dev/null | grep -E '\-o obj-unix/release/retroarch\.o' | head -1 > "$cc_line"
@@ -63,7 +69,7 @@ if [ ! -s "$ld_line" ]; then
 fi
 
 sed -e 's#obj-unix/release/retroarch\.o#samples/menu/mouse_click/retroarch_nomain.o samples/menu/mouse_click/harness_main.o#' \
-    -e 's#-o retroarch #-o samples/menu/mouse_click/menu_mouse_click_test #' \
+    -e "s#-o retroarch #$wrap -o samples/menu/mouse_click/menu_mouse_click_test #" \
    "$ld_line" | sh
 
 echo "built samples/menu/mouse_click/menu_mouse_click_test"

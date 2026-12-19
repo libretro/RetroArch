@@ -15,6 +15,7 @@ typedef struct menu_tile
 typedef struct menu_tile_sort
 {
    unsigned key, focus, density, actions;
+   enum msg_hash_enums item[5];
    float opening, density_position;
    bool available, open, descending;
 } menu_tile_sort_t;
@@ -251,11 +252,13 @@ static void menu_tiles_path_layout(const char *path, bool enabled)
  * replace them with a partial preview before the final order arrives. */
 static char *tiles_sort_name;
 static unsigned tiles_sort_type;
+static uintptr_t tiles_paste_dir;
 
 static void menu_tiles_forget_sort_name(void)
 {
    free(tiles_sort_name);
    tiles_sort_name = NULL;
+   tiles_paste_dir = 0;
 }
 
 /* Bound the history independently of directory size and nesting depth. */
@@ -821,9 +824,19 @@ static bool menu_tiles_record_item(const file_list_t *list, const char *path, si
 
 static void menu_tiles_open_actions(void)
 {
-   tiles.sort.open = true;
-   tiles.sort.actions = config_get_ptr()->bools.menu_disable_info_button ? 2 : 3;
-   tiles.sort.focus = 0;
+   menu_tile_sort_t *panel = &tiles.sort;
+   panel->open = true;
+   panel->actions = 0;
+   panel->item[panel->actions++] = MSG_OZONE_CONFIRM_OPEN;
+   if (!config_get_ptr()->bools.menu_disable_info_button)
+      panel->item[panel->actions++] = MENU_ENUM_LABEL_VALUE_INFORMATION;
+   if (panel->available && !tiles_in_archive)
+   {
+      panel->item[panel->actions++] = MSG_TILES_COPY_PATH;
+      panel->item[panel->actions++] = MSG_TILES_PASTE_PATH;
+   }
+   panel->item[panel->actions++] = MENU_ENUM_LABEL_VALUE_BASIC_MENU_CONTROLS_CANCEL;
+   panel->focus = 0;
    tiles_sort_start = menu_driver_get_current_time();
 }
 
@@ -853,6 +866,85 @@ bool menu_tiles_hold_select(bool down)
    return true;
 }
 
+static void menu_tiles_path_message(enum msg_hash_enums id)
+{
+   const char *msg = msg_hash_to_str(id);
+   runloop_msg_queue_push(msg, strlen(msg), 1, 120, true, NULL,
+         MESSAGE_QUEUE_ICON_DEFAULT, id == MSG_TILES_PATH_COPIED
+         ? MESSAGE_QUEUE_CATEGORY_INFO : MESSAGE_QUEUE_CATEGORY_ERROR);
+}
+
+static bool menu_tiles_copy_path(const char *dir)
+{
+   char *target = (char*)malloc(PATH_MAX_LENGTH);
+   if (!target)
+      return false;
+   if (strlen(dir) >= PATH_MAX_LENGTH)
+      *target = 0;
+   else if (tiles_press_type == FILE_TYPE_PARENT_DIRECTORY)
+      fill_pathname_parent_dir(target, dir, PATH_MAX_LENGTH);
+   else if (fill_pathname_join(target, dir, tiles_press_name,
+            PATH_MAX_LENGTH) >= PATH_MAX_LENGTH)
+      *target = 0;
+   if (path_is_absolute(target) && frontend_clipboard_take_text(target))
+      return true;
+   free(target);
+   return false;
+}
+
+/* A pasted file is a selection request, never a request to run content.
+ * Bind the name to the destination stack entry across directory previews. */
+static bool menu_tiles_paste_path(void)
+{
+   struct menu_state *st = menu_state_get_ptr();
+   uintptr_t origin = tiles_path;
+   file_list_t *list, *stack;
+   const char *path, *label;
+   char *name = NULL;
+   char *target = frontend_clipboard_get_file();
+   int flags;
+   if (!target)
+   {
+      target = (char*)malloc(PATH_MAX_LENGTH);
+      if (!target || !menu_driver_read_clipboard_path(target))
+         goto fail;
+   }
+   /* Clipboard backends can pump events. Reacquire the browser. */
+   if (!menu_tiles_context(&list, &path) || origin != (uintptr_t)path ||
+         !menu_tiles_item_valid(list, path) || !path_is_absolute(target) ||
+         strlen(target) >= PATH_MAX_LENGTH)
+      goto fail;
+   flags = path_stat(target);
+   if (!(flags & RETRO_VFS_STAT_IS_VALID))
+      goto fail;
+   if (!(flags & RETRO_VFS_STAT_IS_DIRECTORY))
+   {
+      name = strdup(path_basename_nocompression(target));
+      if (!name || !*name)
+         goto fail;
+      path_basedir(target);
+   }
+   stack = MENU_LIST_GET(st->entries.list, 0);
+   label = stack->list[stack->size-1].label;
+   if (generic_action_ok_displaylist_push(NULL, target, label, FILE_TYPE_DIRECTORY,
+            st->selection_ptr, 0, ACTION_OK_DL_CONTENT_LIST) != 0)
+      goto fail;
+   if (name)
+   {
+      stack = MENU_LIST_GET(st->entries.list, 0);
+      menu_tiles_forget_sort_name();
+      tiles_sort_name = name;
+      tiles_paste_dir = (uintptr_t)stack->list[stack->size-1].path;
+   }
+   free(target);
+   return true;
+
+fail:
+   free(target);
+   free(name);
+   return false;
+}
+
 static int menu_tiles_item_action(enum menu_action action)
 {
    menu_tile_sort_t *panel = &tiles.sort;
@@ -874,6 +966,18 @@ static int menu_tiles_item_action(enum menu_action action)
       if (action == MENU_ACTION_CANCEL || panel->focus == count-1 ||
             !menu_tiles_context(&list, &path) || !menu_tiles_item_valid(list, path))
          return 0;
+      if (panel->item[panel->focus] == MSG_TILES_COPY_PATH)
+      {
+         menu_tiles_path_message(menu_tiles_copy_path(path)
+               ? MSG_TILES_PATH_COPIED : MSG_TILES_COPY_FAILED);
+         return 0;
+      }
+      if (panel->item[panel->focus] == MSG_TILES_PASTE_PATH)
+      {
+         if (!menu_tiles_paste_path())
+            menu_tiles_path_message(MSG_TILES_PASTE_FAILED);
+         return 0;
+      }
       MENU_ENTRY_INITIALIZE(entry);
       entry.flags |= MENU_ENTRY_FLAG_PATH_ENABLED | MENU_ENTRY_FLAG_LABEL_ENABLED;
       menu_entry_get(&entry, 0, index, NULL, true);
@@ -1476,15 +1580,17 @@ bool menu_tiles_update(struct menu_media_controls *media, unsigned dims, bool bl
    }
    if (tiles_sort_name)
    {
-      if (tiles_path != (uintptr_t)path)
+      if ((tiles_paste_dir ? tiles_paste_dir : tiles_path) != (uintptr_t)path)
          menu_tiles_forget_sort_name();
       else if (list->browser_sortable && !(st->flags & MENU_ST_FLAG_ENTRIES_NEED_REFRESH))
       {
          size_t index;
          for (index = 0; index < list->size; index++)
-            if (list->list[index].type == tiles_sort_type &&
+            if ((tiles_paste_dir || list->list[index].type == tiles_sort_type) &&
                   string_is_equal(list->list[index].path, tiles_sort_name))
                break;
+         if (tiles_paste_dir && index == list->size)
+            menu_tiles_path_message(MSG_TILES_PASTE_FAILED);
          menu_tiles_forget_sort_name();
          menu_tiles_select(index < list->size ? index : MIN(st->selection_ptr,list->size-1));
       }
@@ -2563,8 +2669,7 @@ static void menu_tiles_draw_sort(video_frame_info_t *info)
             strlcpy(label,tiles_view.items[slot].name,sizeof(label));
          }
          else
-            strlcpy(label,msg_hash_to_str(i == box.rows ? MENU_ENUM_LABEL_VALUE_BASIC_MENU_CONTROLS_CANCEL
-                  : i == 1 ? MSG_OZONE_CONFIRM_OPEN : MENU_ENUM_LABEL_VALUE_INFORMATION),sizeof(label));
+            strlcpy(label,msg_hash_to_str(tiles_view.sort.item[i-1]),sizeof(label));
       }
       else
          strlcpy(label,msg_hash_to_str(labels[i]),sizeof(label));

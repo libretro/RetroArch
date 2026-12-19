@@ -5414,6 +5414,11 @@ static bool menu_clipboard_path(const char *text, size_t len, void *userdata)
    return true;
 }
 
+bool menu_driver_read_clipboard_path(char *path)
+{
+   return frontend_clipboard_read_text(menu_clipboard_path, path);
+}
+
 static struct item_file *menu_selected_load_content(void)
 {
    struct menu_state *menu = &menu_driver_state;
@@ -5487,7 +5492,7 @@ bool menu_driver_paste_load_content(void)
             return true;
          }
 #endif
-         if (!frontend_clipboard_read_text(menu_clipboard_path, path))
+         if (!menu_driver_read_clipboard_path(path))
             return true;
       }
    }
