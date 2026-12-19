@@ -692,7 +692,10 @@ static void run_stream(bool dev_float, bool with_lend, unsigned in_rate,
    {
       st->fade_in_frames = resume_prefix;
       st->pause_hist_pos = AUDIO_PAUSE_HIST_FRAMES - 9;
-      st->output_samples_buf[2 * MAX(pause_prefix, resume_prefix)] = 1234.0f;
+      if (pause_prefix)
+         st->output_samples_buf[0] = 1234.0f;
+      if (MAX(pause_prefix, resume_prefix) < FRAMES)
+         st->output_samples_buf[2 * MAX(pause_prefix, resume_prefix)] = 1234.0f;
    }
    /* the stage under test is the one running */
    if (     st->out_channels != audio_layout_channels(dev_layout)
@@ -799,8 +802,12 @@ static void run_stream(bool dev_float, bool with_lend, unsigned in_rate,
       }
       if (captured_bytes != sizeof(source_i) || k != 2 * FRAMES ||
           st->pause_hist_fill != FRAMES ||
-          st->output_samples_buf[2 * MAX(pause_prefix, resume_prefix)] != 1234.0f ||
-          st->fade_in_frames || st->pause_mute_frames || st->last_out[0] != source_f[FRAMES * 2 - 2])
+          (pause_prefix && st->output_samples_buf[0] != 1234.0f) ||
+          (MAX(pause_prefix, resume_prefix) < FRAMES &&
+           st->output_samples_buf[2 * MAX(pause_prefix, resume_prefix)] != 1234.0f) ||
+          st->fade_in_frames ||
+          st->pause_mute_frames != (pause_prefix > FRAMES ? pause_prefix - FRAMES : 0) ||
+          st->last_out[0] != (pause_prefix >= FRAMES ? 0.0f : source_f[FRAMES * 2 - 2]))
       {
          puts("FAIL: float resume bypass scratch, history or PCM mismatch");
          failures++;
@@ -1257,7 +1264,9 @@ int main(void)
    compare_case("fade, split first borrowed sample", false, 48000, 508, true);
    commit_limit = 0;
    compare_case("fade across multiple lends", false, 48000, 64, false);
-   resume_prefix = 0;
+   pause_prefix = FRAMES + 11;
+   compare_case("full mute consumes fade without float staging", false, 48000, 64, false);
+   pause_prefix = resume_prefix = 0;
    compare_case("inline, float input to short s16 spans", false, 48000, 508, false);
    if (captured_bytes != sizeof(source_i) || end_calls < 2)
    {

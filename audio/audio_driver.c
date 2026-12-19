@@ -6354,7 +6354,10 @@ static void audio_driver_pause_history(audio_driver_state_t *audio_st,
          float *dst = audio_st->pause_hist + audio_st->pause_hist_pos * 2;
          if (span > left)
             span = left;
-         if (is_float)
+         /* A muted float prefix has no source samples to stage. */
+         if (!buf)
+            memset(dst, 0, span * 2 * sizeof(float));
+         else if (is_float)
             memcpy(dst, (const float*)buf + first * 2, span * 2 * sizeof(float));
          else if (stride > 2)
             audio_gather_pcm_f32(dst, (const int16_t*)buf + first * stride,
@@ -7963,19 +7966,30 @@ static void audio_driver_flush_view(audio_driver_state_t *audio_st,
                      (audio_st->fade_in_frames || audio_st->pause_mute_frames))
                {
                   /* A tap needs the whole block together. Otherwise only
-                   * the mute and fade need scratch. Keep the original input
-                   * base for absolute frame offsets during short retries. */
+                   * the audible fade needs scratch. Keep offsets relative
+                   * to the original input for short-commit replay. */
                   size_t changed = MAX(muted, audio_st->fade_in_frames);
-                  if (changed < out
+                  if ((muted || changed < out)
 #if defined(HAVE_RECORD_MEDIACODEC) || defined(HAVE_PYROWAVE) || defined(RECORD_AUDIO_TAP_TEST)
                         && !AUDIO_DRIVER_PTR_GET(&audio_st->record_tap)
 #endif
                      )
                   {
-                     audio_driver_pause_track_from(audio_st, made, own, changed, true);
-                     audio_driver_pause_history(audio_st, made + changed * 2,
-                           out - changed, true, 2);
-                     fade_end = changed;
+                     size_t silent = MIN(muted, out);
+                     fade_end = MIN(changed, out);
+                     if (silent)
+                     {
+                        audio_driver_pause_history(audio_st, NULL, silent, true, 2);
+                        audio_st->pause_mute_frames -= (unsigned)silent;
+                        audio_st->fade_in_frames -= (unsigned)MIN(silent,
+                              audio_st->fade_in_frames);
+                     }
+                     if (fade_end > silent)
+                        audio_driver_pause_track_from(audio_st, made + silent * 2,
+                              own + silent * 2, fade_end - silent, true);
+                     if (out > fade_end)
+                        audio_driver_pause_history(audio_st, made + fade_end * 2,
+                              out - fade_end, true, 2);
                      mix = made;
                   }
                   else
