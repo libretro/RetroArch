@@ -972,9 +972,24 @@ static INLINE unsigned menu_setting_meter_steps(const menu_entry_t *entry,
       float fraction, unsigned count)
 {
    unsigned steps = (unsigned)(fraction * count + 0.5f);
+#ifdef HAVE_OVERLAY
+   /* A single millisecond must remain distinguishable from zero. */
+   if (entry->enum_idx == MENU_ENUM_LABEL_INPUT_OVERLAY_MOUSE_HOLD_MSEC
+         || entry->enum_idx == MENU_ENUM_LABEL_INPUT_OVERLAY_MOUSE_DTAP_MSEC)
+   {
+      if (!steps && fraction > 0.0f)
+         return 1;
+      if (steps == count && fraction < 1.0f)
+         return count - 1;
+   }
+#endif
    /* Keep the first and last percentage steps distinct from
     * the endpoints on coarse meters. Allow for float step rounding. */
    if (entry->enum_idx == MENU_ENUM_LABEL_MIDI_VOLUME
+#ifdef HAVE_OVERLAY
+         || entry->enum_idx == MENU_ENUM_LABEL_INPUT_OVERLAY_MOUSE_SPEED
+         || entry->enum_idx == MENU_ENUM_LABEL_INPUT_OVERLAY_MOUSE_SWIPE_THRESHOLD
+#endif
          || entry->enum_idx == MENU_ENUM_LABEL_VIDEO_WINDOW_OPACITY
          || entry->enum_idx == MENU_ENUM_LABEL_AUDIO_RATE_CONTROL_DELTA
          || entry->enum_idx == MENU_ENUM_LABEL_AUDIO_MAX_TIMING_SKEW)
@@ -1092,6 +1107,7 @@ static INLINE bool menu_setting_is_choice(const menu_entry_t *entry)
           || entry->enum_idx == MENU_ENUM_LABEL_AUDIO_RESAMPLER_QUALITY
 #ifdef HAVE_OVERLAY
           || entry->enum_idx == MENU_ENUM_LABEL_INPUT_OVERLAY_SHOW_INPUTS
+          || entry->enum_idx == MENU_ENUM_LABEL_INPUT_OVERLAY_MOUSE_ALT_TWO_TOUCH_INPUT
           || entry->enum_idx == MENU_ENUM_LABEL_INPUT_OVERLAY_DPAD_METHOD
           || entry->enum_idx == MENU_ENUM_LABEL_INPUT_OVERLAY_ABXY_METHOD
 #endif
