@@ -383,6 +383,58 @@ public class RetroActivityCommon extends NativeActivity
     super.onDestroy();
   }
 
+  @TargetApi(30)
+  @SuppressWarnings("deprecation")
+  private String getScopedStoragePath()
+  {
+    try
+    {
+      if (Environment.isExternalStorageManager())
+        return null;
+    }
+    catch (RuntimeException e)
+    {
+      Log.w("RetroActivityCommon", "Cannot check all-files access", e);
+    }
+
+    File[] dirs = getExternalMediaDirs();
+    if (dirs == null || dirs.length == 0 || dirs[0] == null)
+      return null;
+    File dir = dirs[0];
+    try
+    {
+      dir.mkdirs();
+    }
+    catch (RuntimeException e)
+    {
+      // Keep the path. Native code checks writability separately.
+      Log.w("RetroActivityCommon", "Cannot create media directory", e);
+    }
+    return dir.getAbsolutePath();
+  }
+
+  /** Shared storage for launches without an SDCARD override. */
+  @SuppressWarnings("deprecation")
+  public String getSharedStoragePath()
+  {
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R)
+    {
+      try
+      {
+        String path = getScopedStoragePath();
+        if (path != null && !path.isEmpty())
+          return path;
+      }
+      catch (RuntimeException e)
+      {
+        Log.w("RetroActivityCommon", "External media directory unavailable", e);
+      }
+    }
+
+    File root = Environment.getExternalStorageDirectory();
+    return root == null ? null : root.getAbsolutePath();
+  }
+
   /** Current storage permission state for this SDK level. */
   private boolean hasStoragePermission()
   {

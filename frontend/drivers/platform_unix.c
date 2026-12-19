@@ -1767,86 +1767,27 @@ static bool android_env_app_files_dir(JNIEnv *env, jobject activity,
    return android_env_file_path(env, dir, path, len);
 }
 
-/* Scoped storage without all-files access prefers the app's external
- * media directory. Otherwise use the shared storage root. */
+/* Resolve this only when the launcher did not supply SDCARD. */
 static void android_env_derive_shared_storage(JNIEnv *env, jobject activity)
 {
-   int32_t sdk           = 0;
-   bool all_files_access = true;
-   jclass env_class;
-   jmethodID get_ext_storage_dir;
-   jobject dir;
+   jclass activity_class = (*env)->GetObjectClass(env, activity);
+   jmethodID method;
+   jstring path;
 
-   frontend_android_get_version_sdk(&sdk);
-
-   env_class = (*env)->FindClass(env, "android/os/Environment");
-   if (android_env_exception(env, "Environment") || !env_class)
+   if (android_env_exception(env, "shared storage activity") || !activity_class)
+      return;
+   method = (*env)->GetMethodID(env, activity_class,
+         "getSharedStoragePath", "()Ljava/lang/String;");
+   (*env)->DeleteLocalRef(env, activity_class);
+   if (android_env_exception(env, "getSharedStoragePath lookup") || !method)
       return;
 
-   if (sdk >= 30)
-   {
-      jmethodID is_manager = (*env)->GetStaticMethodID(env, env_class,
-            "isExternalStorageManager", "()Z");
-      if (!android_env_exception(env, "isExternalStorageManager lookup"))
-      {
-         all_files_access = (*env)->CallStaticBooleanMethod(env,
-               env_class, is_manager);
-         if (android_env_exception(env, "isExternalStorageManager"))
-            all_files_access = false;
-      }
-   }
-
-   if (sdk >= 30 && !all_files_access)
-   {
-      /* Scoped storage: app external media dir, created on demand. */
-      jclass activity_class      = (*env)->GetObjectClass(env, activity);
-      jmethodID get_media_dirs   = (*env)->GetMethodID(env, activity_class,
-            "getExternalMediaDirs", "()[Ljava/io/File;");
-      (*env)->DeleteLocalRef(env, activity_class);
-      if (!android_env_exception(env, "getExternalMediaDirs lookup"))
-      {
-         jobjectArray dirs = (jobjectArray)(*env)->CallObjectMethod(env,
-               activity, get_media_dirs);
-         if (   !android_env_exception(env, "getExternalMediaDirs")
-             && dirs
-             && (*env)->GetArrayLength(env, dirs) > 0)
-         {
-            dir = (*env)->GetObjectArrayElement(env, dirs, 0);
-            if (dir)
-            {
-               jclass file_class = (*env)->GetObjectClass(env, dir);
-               jmethodID mkdirs  = (*env)->GetMethodID(env, file_class,
-                     "mkdirs", "()Z");
-               (*env)->DeleteLocalRef(env, file_class);
-               if (!android_env_exception(env, "File.mkdirs lookup"))
-               {
-                  (*env)->CallBooleanMethod(env, dir, mkdirs);
-                  android_env_exception(env, "File.mkdirs");
-               }
-               /* android_env_file_path releases dir. */
-               android_env_file_path(env, dir,
-                     internal_storage_path, sizeof(internal_storage_path));
-            }
-         }
-         if (dirs)
-            (*env)->DeleteLocalRef(env, dirs);
-      }
-   }
-
-   if (!*internal_storage_path)
-   {
-      get_ext_storage_dir = (*env)->GetStaticMethodID(env, env_class,
-            "getExternalStorageDirectory", "()Ljava/io/File;");
-      if (!android_env_exception(env, "getExternalStorageDirectory lookup"))
-      {
-         dir = (*env)->CallStaticObjectMethod(env, env_class,
-               get_ext_storage_dir);
-         if (!android_env_exception(env, "getExternalStorageDirectory"))
-            android_env_file_path(env, dir,
-                  internal_storage_path, sizeof(internal_storage_path));
-      }
-   }
-   (*env)->DeleteLocalRef(env, env_class);
+   path = (jstring)(*env)->CallObjectMethod(env, activity, method);
+   if (android_env_exception(env, "getSharedStoragePath") || !path)
+      return;
+   android_env_jstring_copy(env, path,
+         internal_storage_path, sizeof(internal_storage_path));
+   android_env_exception(env, "shared storage path");
 }
 
 /* Only lend the framework's files directory to config discovery. Neither
