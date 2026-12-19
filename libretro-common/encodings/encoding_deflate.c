@@ -524,7 +524,6 @@ struct rinf_huff
    uint16_t firstcode[RINF_MAX_BITS + 1];  /* first canonical code of len  */
    int      firstsym[RINF_MAX_BITS + 1];   /* symbol index of that code    */
    uint16_t maxcode[RINF_MAX_BITS + 2];    /* first code >= this is too big */
-   uint16_t value[288];                    /* symbols in canonical order   */
 };
 
 struct rinflate
@@ -578,6 +577,10 @@ struct rinflate
    uint32_t dist_fast[1 << RINF_DIST_BITS];
    struct rinf_huff lencode;
    struct rinf_huff distcode;
+   /* Canonical symbol order, sized for each alphabet. The code-length
+    * alphabet borrows len_value while reading a dynamic header. */
+   uint16_t len_value[288];
+   uint16_t dist_value[32];
    /* lencode/distcode currently hold the RFC 1951 fixed tables. */
    int              fixed_loaded;
    int              have_tables;
@@ -731,6 +734,8 @@ static int rinf_build(struct rinflate *s, const uint8_t *lengths, int num,
 {
    struct rinf_huff *h = table == RINF_TABLE_DIST
          ? &s->distcode : &s->lencode;
+   uint16_t *value = table == RINF_TABLE_DIST
+         ? s->dist_value : s->len_value;
    uint32_t *pfast = table == RINF_TABLE_DIST
          ? s->dist_fast : s->len_fast;
    const int fast_bits = table == RINF_TABLE_DIST
@@ -785,7 +790,7 @@ static int rinf_build(struct rinflate *s, const uint8_t *lengths, int num,
    {
       int len = lengths[i];
       if (len)
-         h->value[next_sym[len]++] = (uint16_t)i;
+         value[next_sym[len]++] = (uint16_t)i;
    }
 
    /* Code-length codes fit in seven bits. Pack the total bit count
@@ -797,10 +802,10 @@ static int rinf_build(struct rinflate *s, const uint8_t *lengths, int num,
       };
       for (i = 0; i < k; i++)
       {
-         int len = lengths[h->value[i]];
+         int len = lengths[value[i]];
          int c   = h->firstcode[len] + (i - h->firstsym[len]);
          int rev = rinf_rev8[c] >> (8 - len);
-         uint32_t sym = h->value[i];
+         uint32_t sym = value[i];
          uint32_t entry = (sym << 16) | ((len + extra[sym]) << 4) | len;
          for (; rev < (1 << RINF_CL_BITS); rev += 1 << len)
             pfast[rev] = entry;
@@ -839,7 +844,7 @@ static int rinf_build(struct rinflate *s, const uint8_t *lengths, int num,
          end = h->firstsym[len] + sizes[len];
          for (k = h->firstsym[len]; k < end; k++)
          {
-            int sym = h->value[k];
+            int sym = value[k];
             int c   = h->firstcode[len] + (k - h->firstsym[len]);
             /* the 'len' bits of c in reading order */
             int rev = ((rinf_rev8[c & 0xff] << 8) | rinf_rev8[(c >> 8) & 0xff])
@@ -922,7 +927,7 @@ static int rinf_decode(struct rinflate *s, struct rinf_huff *h)
          sym = h->firstsym[len] + (cur - h->firstcode[len]);
          s->bitbuf >>= len;
          s->bitcnt  -= len;
-         return h->value[sym];
+         return h == &s->distcode ? s->dist_value[sym] : s->len_value[sym];
       }
    }
    s->error = 1;
