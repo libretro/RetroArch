@@ -8558,7 +8558,14 @@ static bool display_menu_libretro(
 
    if (     video_st->poke
          && video_st->poke->set_texture_enable)
-      video_st->poke->set_texture_enable(video_st->data, true, false);
+   {
+      bool fullscreen = false;
+#if defined(RARCH_MOBILE) && defined(HAVE_PIX16)
+      /* The threaded driver consumes this before Pix16's frame callback. */
+      fullscreen = menu_state_get_ptr()->driver_ctx == &menu_ctx_pix16;
+#endif
+      video_st->poke->set_texture_enable(video_st->data, true, fullscreen);
+   }
 
    if (libretro_running)
    {

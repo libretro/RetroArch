@@ -123,15 +123,64 @@ static void pix16_pointer_test(struct menu_state *menu_st, const char *fixture)
       menu_st->selection_ptr = 1;
       pix16_populate_entries(pix, NULL, NULL, 0);
       render(menu_st);
+#ifdef RARCH_MOBILE
+      if (!native_gpu)
+      {
+         pix16_render(pix, VIDEO_SCALE_PACK(1080, 2400), false);
+         CHECK("mobile portrait surface", disp_get_ptr()->framebuf_dims
+               == VIDEO_SCALE_PACK(320, 712));
+         hit = pix16_hit_at(pix, 60, 350);
+         CHECK("portrait file rows below preview", hit && hit->kind == PIX16_HIT_ENTRY);
+         pointer->type = MENU_POINTER_TOUCHSCREEN;
+         pointer->pos = VIDEO_POS_PACK(60, 335);
+         pointer->flags = MENU_INP_PTR_FLG_PRESSED;
+         pix16_pointer_down(pix, 60, 335, 0, NULL, NULL, 0);
+         pix16_pointer_up(pix, 60, 335, 0, MENU_INPUT_GESTURE_TAP, NULL, NULL, 0);
+         CHECK("portrait tap opens file", pix->media_active);
+         pix16_media_back(pix);
+         pix16_render(pix, VIDEO_SCALE_PACK(1080, 2400), false);
+         pix16_pointer_down(pix, 60, 335, 0, NULL, NULL, 0);
+         pointer->flags |= MENU_INP_PTR_FLG_DRAGGED;
+         pix16_render(pix, VIDEO_SCALE_PACK(2400, 1080), true);
+         CHECK("mobile rotation cancels drag and reflows on idle",
+               !pix->scroll_drag && !pix->press_active && !pix->tr_active
+               && disp_get_ptr()->framebuf_dims == VIDEO_SCALE_PACK(600, 270));
+         hit = pix16_hit_at(pix, 350, 60);
+         CHECK("landscape file rows beside preview", hit && hit->kind == PIX16_HIT_ENTRY);
+         pix16_render(pix, 0, true);
+         CHECK("mobile ignores zero surface", pix->view_w == 600 && pix->view_h == 270);
+         pointer->flags = 0;
+         pix16_pointer_up(pix, 350, 60, 0, MENU_INPUT_GESTURE_TAP, NULL, NULL, 0);
+         CHECK("rotation discards touch release", !pix->media_active
+               && menu_st->selection_ptr == 1 && !pix->scroll_swallow);
+         pointer->type = MENU_POINTER_MOUSE;
+         pointer->pos = VIDEO_POS_PACK(350, 60);
+         pix16_render(pix, VIDEO_SCALE_PACK(2400, 1080), false);
+         CHECK("landscape mouse hovers parent", menu_st->selection_ptr == 0);
+         pointer->pos = VIDEO_POS_PACK(350, 80);
+         pix16_pointer_down(pix, 350, 80, 0, NULL, NULL, 0);
+         pix16_pointer_up(pix, 350, 80, 0, MENU_INPUT_GESTURE_TAP, NULL, NULL, 0);
+         CHECK("landscape click opens file", pix->media_active
+               && menu_st->selection_ptr == 1);
+         pix16_media_back(pix);
+         pointer->type = MENU_POINTER_DISABLED;
+         pointer->pos = 0;
+         render(menu_st);
+      }
+#endif
       /* Run the pointer harness with --video-driver glcore and an
        * animated GIF or seekable MP4 to exercise the viewer handoff. */
       if (native_gpu && (movie || image_texture_get_type(fixture) == IMAGE_TYPE_GIF))
       {
          settings_t *settings = config_get_ptr();
          unsigned pass;
+#ifdef RARCH_MOBILE
+         CHECK("mobile preview uses full display", pix16_menu_fullscreen(true));
+#else
          if (video_driver_thread_wrapper_active())
             CHECK("threaded widescreen previews follow the menu viewport",
                   !pix16_menu_fullscreen(true));
+#endif
          for (pass = 0; pass < 2; pass++)
          {
             settings->bools.menu_file_browser_list_autoplay = pass != 0;

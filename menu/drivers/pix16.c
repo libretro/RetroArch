@@ -93,8 +93,14 @@
 
 /* Framebuffer: 320x240 for 4:3; 480x270 for 16:9 (an exact 4x of
  * 1080p) with the Widescreen Layout setting when the picture is wide */
-#define PIX16_FB_MAX_W        480
-#define PIX16_FB_MAX_H        270
+#define PIX16_WIDE_W          480
+#ifdef RARCH_MOBILE
+/* Mobile extends one axis at a time. Reserve the larger portrait area,
+ * not a rectangle combining the longest edges of both orientations. */
+#define PIX16_FB_PIXELS       (320 * 768)
+#else
+#define PIX16_FB_PIXELS       (PIX16_WIDE_W * 270)
+#endif
 static int pix16_fb_w      = 320;
 static int pix16_fb_h      = 240;
 /* The grid is justified: rows are full except the last, whose tiles
@@ -111,11 +117,19 @@ static int pix16_row_stride= 56;
 static int pix16_tile_gap  = 4;
 #define PIX16_FB_WIDTH        pix16_fb_w
 #define PIX16_FB_HEIGHT       pix16_fb_h
-/* the systems grid sits lower on the taller widescreen frame */
+#ifdef RARCH_MOBILE
+#define PIX16_GRID_DY         0
+#define PIX16_ROW_H           (PIX16_FB_HEIGHT > PIX16_FB_WIDTH ? 28 : 20)
+#define PIX16_J_ROW_H         PIX16_ROW_H
+#define PIX16_TILE_MAX_ROWS   6
+#else
 #define PIX16_GRID_DY         ((PIX16_FB_HEIGHT - 240) / 2)
+#define PIX16_ROW_H           15
+#define PIX16_J_ROW_H         14
+#define PIX16_TILE_MAX_ROWS   3
+#endif
 #define PIX16_SAFE            12   /* overscan margin */
 #define PIX16_BAR_H           18   /* tab bar / title bar */
-#define PIX16_ROW_H           15
 #define PIX16_GAP             6
 #define PIX16_DESC_H          24
 #define PIX16_FOOTER_H        10
@@ -2037,7 +2051,7 @@ static void pix16_button_names(const pix16_t *pix, const char **l,
    }
    if (pix->keys)
    {
-      bool narrow = pix16_fb_w < PIX16_FB_MAX_W;
+      bool narrow = pix16_fb_w < PIX16_WIDE_W;
       *l     = narrow ? "PGU" : "PGUP";
       *r     = narrow ? "PGD" : "PGDN";
       *start = narrow ? "SPC" : "SPACE";
@@ -2049,7 +2063,7 @@ static int pix16_pill(pix16_t *pix, int x, int y, const char *text,
 /* The actions button: Select on a pad, Right Shift on a keyboard */
 static const char *pix16_select_name(const pix16_t *pix)
 {
-   bool narrow = pix16_fb_w < PIX16_FB_MAX_W;
+   bool narrow = pix16_fb_w < PIX16_WIDE_W;
    if (pix->keys)
       return narrow ? "RSFT" : "RSHIFT";
    switch (pix->buttons)
@@ -2067,7 +2081,7 @@ static const char *pix16_select_name(const pix16_t *pix)
  * between items, so a full guide still fits */
 static bool pix16_guide_tight(const pix16_t *pix)
 {
-   return pix->keys && pix16_fb_w < PIX16_FB_MAX_W;
+   return pix->keys && pix16_fb_w < PIX16_WIDE_W;
 }
 
 #define PIX16_PILL_PAD(pix) (pix16_guide_tight(pix) ? 4 : 6)
@@ -2081,7 +2095,7 @@ static const char *pix16_okback_key(bool ok)
 {
    if (!ok && menu_input_dialog_get_display_kb())
       return "ESC";   /* backspace deletes while typing */
-   if (pix16_fb_w < PIX16_FB_MAX_W)
+   if (pix16_fb_w < PIX16_WIDE_W)
       return ok ? "ENTR" : "BK";
    return ok ? "ENTER" : "BKSP";
 }
@@ -2410,7 +2424,11 @@ static void pix16_load_settings(pix16_t *pix)
    pix->wide_cfg = settings && settings->bools.menu_pix16_widescreen;
    pix->reduced_motion = settings && settings->bools.menu_pix16_reduced_motion;
    pix->start_enabled = settings && settings->bools.menu_pix16_start_screen;
+#ifdef RARCH_MOBILE
+   pix->screen_asked = true; /* the display chooses the layout */
+#else
    pix->screen_asked  = settings && settings->bools.menu_pix16_screen_asked;
+#endif
    pix->buttons  = settings ? settings->uints.menu_pix16_button_style
          : PIX16_BUTTONS_PLAYSTATION;
    {
@@ -3217,6 +3235,7 @@ static void pix16_draw_list(pix16_t *pix, int x, int y, int w, int h,
       size_t max_label;
       uint16_t fg, val_fg;
 
+      int text_y = row_y + (PIX16_ROW_H - 7) / 2;
       pix16_hit_add(pix, inner_x, row_y, inner_w, PIX16_ROW_H, PIX16_HIT_ENTRY, i);
       label = pix16_list_title(pix, list, i, split);
       value = pix16_entry_value(&pix->entry, split, list->list[i].type);
@@ -3224,7 +3243,7 @@ static void pix16_draw_list(pix16_t *pix, int x, int y, int w, int h,
       if (selected)
       {
          pix16_fill(pix, inner_x, row_y, inner_w, PIX16_ROW_H - 1, hl_bg);
-         pix16_cursor(pix, inner_x + 3, row_y + 4, hl_fg);
+         pix16_cursor(pix, inner_x + 3, text_y, hl_fg);
          fg     = hl_fg;
          val_fg = hl_fg;
       }
@@ -3236,17 +3255,17 @@ static void pix16_draw_list(pix16_t *pix, int x, int y, int w, int h,
 
       if (!string_is_empty(value))
          value_len = pix16_draw_row_value(pix, value, inner_x + 12,
-               inner_x + inner_w - 4, row_y + 4, val_fg, selected);
+               inner_x + inner_w - 4, text_y, val_fg, selected);
 
       if (pix->entry.flags & MENU_ENTRY_FLAG_CHECKED)
          pix16_glyph(pix,
                inner_x + inner_w - 4 - (int)(value_len + 2) * PIX16_GLYPH_W,
-               row_y + 4, '*', val_fg, 1);
+               text_y, '*', val_fg, 1);
 
       max_label = (size_t)((inner_w - 12 - 4
                - (value_len ? (int)(value_len + 1) * PIX16_GLYPH_W : 0))
                / PIX16_GLYPH_W);
-      pix16_list_label(pix, inner_x + 12, row_y + 4, label, fg,
+      pix16_list_label(pix, inner_x + 12, text_y, label, fg,
             max_label, selected);
    }
 
@@ -5173,7 +5192,6 @@ static void pix16_j_grid_tile(pix16_t *pix, size_t list_idx, int tx,
  * stays inside. */
 #define PIX16_TILE_MIN_W      71
 #define PIX16_TILE_MIN_H      54
-#define PIX16_TILE_MAX_ROWS   3
 #define PIX16_TILE_VGAP       2
 #define PIX16_TILE_TARGET     1.35f   /* the shape a tile wants to be */
 
@@ -6690,7 +6708,6 @@ static void pix16_draw_osk(pix16_t *pix)
  * ------------------------------------------------------------------ */
 
 #define PIX16_J_BAR_H   24
-#define PIX16_J_ROW_H   14
 #define PIX16_J_HELP_H  40
 
 /* Command window with the tabs; the glove points at the active one */
@@ -8036,7 +8053,8 @@ static int pix16_browser_panel(pix16_t *pix, int x, int y,
    const char *dir;
    struct pix16_preview *p;
    char count[48];
-   int w = width * 2 / 5;
+   bool portrait = PIX16_FB_HEIGHT > PIX16_FB_WIDTH;
+   int w = portrait ? width : width * 2 / 5;
    int cols = (w - 16) / PIX16_GLYPH_W;
    uint16_t gold = pix->colors[jrpg ? PIX16_C_J_GOLD : PIX16_C_YELLOW];
    uint16_t text = pix->colors[jrpg ? PIX16_C_J_TEXT : PIX16_C_TEXT];
@@ -8059,6 +8077,8 @@ static int pix16_browser_panel(pix16_t *pix, int x, int y,
       return 0;
    pix16_preview_select(pix, dir, &list->list[sel], archive);
    p = pix->preview;
+   if (portrait)
+      h = h * 2 / 5;
    if (jrpg)
       pix16_window(pix, x, y, w, h);
    else
@@ -8094,7 +8114,7 @@ static int pix16_browser_panel(pix16_t *pix, int x, int y,
             p->bytes >= 1048576 ? "MB" : "KB");
       pix16_text_fit(pix, x + 8, y + h - 19, count, text, cols);
    }
-   return w + (jrpg ? 2 : PIX16_GAP);
+   return (portrait ? h : w) + (jrpg ? 2 : PIX16_GAP);
 }
 
 /* Everything except the systems grid, JRPG style */
@@ -8136,7 +8156,10 @@ static void pix16_j_screen(pix16_t *pix, bool quick, bool at_root,
    {
       int h = bottom - PIX16_J_HELP_H - 2 - list_y;
       int side = at_root ? 0 : pix16_browser_panel(pix, x, list_y, w, h, true);
-      pix16_j_list(pix, x + side, list_y, w - side, h, side != 0);
+      if (PIX16_FB_HEIGHT > PIX16_FB_WIDTH)
+         pix16_j_list(pix, x, list_y + side, w, h - side, side != 0);
+      else
+         pix16_j_list(pix, x + side, list_y, w - side, h, side != 0);
    }
 
    if (at_root && pix->opt_back)
@@ -8255,13 +8278,32 @@ static void pix16_pause_title(char *out, size_t len)
  * columns and the text looks squished, so only the part of the
  * framebuffer the mode can show 1:1 is sent: 224 lines lose the empty
  * border rows; narrow modes keep the centre (for the pause window). */
-/* 480x270 when set up for 16:9 and the picture really is wide; 320x240
+/* Desktop: 480x270 when set up for 16:9 and the picture really is wide; 320x240
  * otherwise (a 4:3 game's pause menu on a widescreen TV, or 4:3 set) */
-static void pix16_apply_size(pix16_t *pix)
+static void pix16_apply_size(pix16_t *pix, unsigned dims)
 {
+   int w, h;
+#ifdef RARCH_MOBILE
+   unsigned width = VIDEO_SCALE_W(dims);
+   unsigned height = VIDEO_SCALE_H(dims);
+   /* Keep the short edge readable. Round to even framebuffer dimensions
+    * and ignore transient zero-size surfaces while rotating. */
+   if (!width || !height)
+      return;
+   if (width * 3 < height * 4)
+   {
+      w = 320;
+      h = MIN(768u, ((height * 160 + width / 2) / width) * 2);
+   }
+   else
+   {
+      h = width * 5 >= height * 8 ? 270 : 240;
+      w = MIN(672u, ((width * (h / 2) + height / 2) / height) * 2);
+   }
+#else
    struct video_viewport vp;
    bool wide = pix->wide_cfg;
-   int w, h;
+   (void)dims;
 
    /* no game: the menu fills the screen (see pix16_set_texture), so
     * only a game's own picture can make it 4:3 */
@@ -8276,16 +8318,23 @@ static void pix16_apply_size(pix16_t *pix)
    }
    w = wide ? 480 : 320;
    h = wide ? 270 : 240;
+#endif
    if (w == pix16_fb_w && h == pix16_fb_h)
       return;
 
    pix->fb_stride  = w;
    pix16_fb_w      = w;
    pix16_fb_h      = h;
-   pix16_tile_gap  = wide ? 6 : 4;
+   pix16_tile_gap  = w >= PIX16_WIDE_W ? 6 : 4;
+   pix16_cancel_press(pix);
+   pix16_clear_hits(pix);
+   pix->flags |= PIX16_FLAG_FORCE_REDRAW;
    pix->view_w     = 0;              /* update_view sets the upload size */
    pix->view_h     = 0;
-   pix->scr_key_valid = false;       /* no transitions across the switch */
+   /* On rotation keep the current screen key so its windows stay open. */
+#ifndef RARCH_MOBILE
+   pix->scr_key_valid = false;
+#endif
    pix->slide_active  = false;
    pix->swirl_active  = false;
    pix->handover      = false;
@@ -8295,14 +8344,16 @@ static void pix16_apply_size(pix16_t *pix)
    pix->grid_valid    = false;
    pix->last_n        = 0;
    pix16_clip_reset(pix);
-   memset(pix->fb, 0, sizeof(uint16_t) * PIX16_FB_MAX_W * PIX16_FB_MAX_H);
+   memset(pix->fb, 0, sizeof(uint16_t) * PIX16_FB_PIXELS);
 }
 
 static void pix16_update_view(pix16_t *pix, bool pause)
 {
-   struct video_viewport vp;
    int vw = PIX16_FB_WIDTH, vh = PIX16_FB_HEIGHT;
-
+#ifdef RARCH_MOBILE
+   (void)pause;
+#else
+   struct video_viewport vp;
    memset(&vp, 0, sizeof(vp));
    if (pix16_content_running() && video_driver_get_viewport_info(&vp)
          && VIDEO_SCALE_W(vp.full_dims) && VIDEO_SCALE_H(vp.full_dims))
@@ -8316,6 +8367,7 @@ static void pix16_update_view(pix16_t *pix, bool pause)
       if (pause && cols % PIX16_FB_WIDTH != 0 && cols >= 240 && cols < PIX16_FB_WIDTH)
          vw = cols;
    }
+#endif
    vw &= ~1;
    vh &= ~1;
    if (vw != pix->view_w || vh != pix->view_h)
@@ -11443,7 +11495,7 @@ static void pix16_launch_static(pix16_t *pix, float t)
 static bool pix16_ensure_buffer(uint16_t **buffer)
 {
    if (!*buffer)
-      *buffer = (uint16_t*)calloc(PIX16_FB_MAX_W * PIX16_FB_MAX_H,
+      *buffer = (uint16_t*)calloc(PIX16_FB_PIXELS,
             sizeof(uint16_t));
    return *buffer != NULL;
 }
@@ -11882,8 +11934,13 @@ static void pix16_preview_update(pix16_t *pix)
 static bool pix16_menu_fullscreen(bool wide)
 {
    video_driver_state_t *video = video_state_get_ptr();
+#ifdef RARCH_MOBILE
+   (void)wide;
+   return video->poke && video->poke->set_texture_enable;
+#else
    return wide && !video_driver_thread_wrapper_active()
       && !pix16_content_running() && video->poke && video->poke->set_texture_enable;
+#endif
 }
 
 static void pix16_preview_frame(const pix16_media_view_t *view,
@@ -12164,6 +12221,11 @@ static void pix16_render(void *data, unsigned dims, bool is_idle)
 
    if (!pix || !pix->fb)
       return;
+#ifdef RARCH_MOBILE
+   /* Reflow before idle-frame rejection and pointer processing. */
+   pix16_apply_size(pix, dims);
+   pix16_update_view(pix, false);
+#endif
    if (!retro_atomic_load_relaxed_int(&pix->media_resources_tried)
          && (pix->media_active || pix->media.settings_open || menu_tiles_in_browser()))
       pix16_prepare_media_resources(pix);
@@ -12188,7 +12250,9 @@ static void pix16_render(void *data, unsigned dims, bool is_idle)
    {
       pix16_preview_reset(pix);
       if (pix->media_wait_image) return;
-      pix16_apply_size(pix);
+#ifndef RARCH_MOBILE
+      pix16_apply_size(pix, dims);
+#endif
       pix->view_x = pix->view_y = 0;
       pix->view_w = PIX16_FB_WIDTH; pix->view_h = PIX16_FB_HEIGHT;
       return;
@@ -12239,7 +12303,9 @@ static void pix16_render(void *data, unsigned dims, bool is_idle)
       }
       else
       {
-         pix16_apply_size(pix);
+#ifndef RARCH_MOBILE
+         pix16_apply_size(pix, dims);
+#endif
          pix16_update_view(pix, false);
          pix16_clip_reset(pix);
          pix16_clear_hits(pix);
@@ -12301,7 +12367,9 @@ static void pix16_render(void *data, unsigned dims, bool is_idle)
          pix->handover = false;
       else
       {
-         pix16_apply_size(pix);
+#ifndef RARCH_MOBILE
+         pix16_apply_size(pix, dims);
+#endif
          pix16_update_view(pix, false);
          pix16_clip_reset(pix);
          pix->launch_fx_in_upload = false;
@@ -12445,7 +12513,9 @@ static void pix16_render(void *data, unsigned dims, bool is_idle)
       pix->shown_title = pix->title;
 
    pix->text_shadow = false;
-   pix16_apply_size(pix);
+#ifndef RARCH_MOBILE
+   pix16_apply_size(pix, dims);
+#endif
    pix16_clip_reset(pix);
 
    /* window transitions: a new screen closes the old windows and opens
@@ -12615,8 +12685,12 @@ static void pix16_render(void *data, unsigned dims, bool is_idle)
          int h = desc_y - PIX16_GAP - list_y;
          int side = at_root ? 0 : pix16_browser_panel(pix, PIX16_SAFE,
                list_y, full_w, h, false);
-         pix16_draw_list(pix, PIX16_SAFE + side, list_y, full_w - side,
-               h, hl_bg, hl_fg, side != 0);
+         if (PIX16_FB_HEIGHT > PIX16_FB_WIDTH)
+            pix16_draw_list(pix, PIX16_SAFE, list_y + side, full_w,
+                  h - side, hl_bg, hl_fg, side != 0);
+         else
+            pix16_draw_list(pix, PIX16_SAFE + side, list_y, full_w - side,
+                  h, hl_bg, hl_fg, side != 0);
 
          if (list && sel < list->size)
          {
@@ -12846,7 +12920,7 @@ static void *pix16_init(void **userdata, bool video_is_threaded)
    if (!pix)
       goto error;
 
-   pix->fb = (uint16_t*)calloc(PIX16_FB_MAX_W * PIX16_FB_MAX_H,
+   pix->fb = (uint16_t*)calloc(PIX16_FB_PIXELS,
          sizeof(uint16_t));
    if (!pix->fb)
       goto error;
@@ -13049,6 +13123,13 @@ static int pix16_environ(enum menu_environ_cb type, void *data,
       const pix16_hit_t *hit;
       if (!video_driver_get_viewport_info(&vp) || !VIDEO_SCALE_W(vp.dims) || !VIDEO_SCALE_H(vp.dims))
          return -1;
+#ifdef RARCH_MOBILE
+      if (VIDEO_SCALE_W(vp.full_dims) && VIDEO_SCALE_H(vp.full_dims))
+      {
+         vp.pos  = 0;
+         vp.dims = vp.full_dims;
+      }
+#endif
       hit = pix16_hit_at(pix, pix->view_x + (row->x - VIDEO_POS_X(vp.pos)) * (int)pix->view_w / (int)VIDEO_SCALE_W(vp.dims),
             pix->view_y + (row->y - VIDEO_POS_Y(vp.pos)) * (int)pix->view_h / (int)VIDEO_SCALE_H(vp.dims));
       return hit && hit->kind == PIX16_HIT_ENTRY && hit->value == row->index ? 0 : -1;

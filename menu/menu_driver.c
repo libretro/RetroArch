@@ -2198,6 +2198,13 @@ MENU_NOINLINE static void menu_input_get_mouse_hw_state(
    {
       struct video_viewport vp     = {0};
       video_driver_get_viewport_info(&vp);
+#if defined(RARCH_MOBILE) && defined(HAVE_PIX16)
+      if (menu->driver_ctx == &menu_ctx_pix16 && vp.full_dims)
+      {
+         vp.pos  = 0;
+         vp.dims = vp.full_dims;
+      }
+#endif
       menu_input_fb_point(p_disp, &vp, (float)x, (float)y, &x, &y);
    }
    hw_state->pos                   = VIDEO_POS_PACK(x, y);
@@ -2307,8 +2314,11 @@ MENU_NOINLINE static bool menu_input_get_touchscreen_hw_state(
    /* With views the window's point is mapped here: the pointer
     * device's is in the core's packed frame. */
    int pointer_device                           =
-         (menu_has_fb && !layout && !window) ?
-               RETRO_DEVICE_POINTER : RARCH_DEVICE_POINTER_SCREEN;
+         (menu_has_fb && !layout && !window
+#if defined(RARCH_MOBILE) && defined(HAVE_PIX16)
+          && menu->driver_ctx != &menu_ctx_pix16
+#endif
+         ) ? RETRO_DEVICE_POINTER : RARCH_DEVICE_POINTER_SCREEN;
    static uint32_t last_pos                     = 0;
    uint32_t now_pos;
    static bool last_select_pressed              = false;
