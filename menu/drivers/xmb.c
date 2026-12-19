@@ -378,6 +378,7 @@ typedef struct
 typedef struct
 {
    int x, y, width, row_height, rows;
+   float font_scale;
    size_t first;
 } xmb_context_layout_t;
 
@@ -7037,24 +7038,40 @@ static void xmb_draw_fitted_label(xmb_handle_t *xmb,
    unsigned offset = 0;
    char clipped[NAME_MAX_LENGTH];
    float text_width;
-   gfx_animation_ctx_ticker_smooth_t ticker;
    if (string_is_empty(text) || width < 1.0f || alpha <= 0.0f)
       return;
    text_width = font_driver_get_message_width(xmb->font, text, strlen(text), scale);
    if (text_width > width)
    {
-      memset(&ticker, 0, sizeof(ticker));
-      ticker.idx = anim_get_ptr()->ticker_pixel_idx;
-      ticker.font = xmb->font;
-      ticker.font_scale = scale;
-      ticker.type_enum = (enum gfx_animation_ticker_type)video_info->menu.ticker_type;
-      ticker.selected = selected;
-      ticker.field_width = (unsigned)width;
-      ticker.src_str = text;
-      ticker.dst_str = clipped;
-      ticker.dst_str_len = sizeof(clipped);
-      ticker.x_offset = &offset;
-      gfx_animation_ticker_smooth_view(&ticker, &view);
+      if (video_info->menu.flags & VIDEO_MENU_FLAG_TICKER_SMOOTH)
+      {
+         gfx_animation_ctx_ticker_smooth_t ticker;
+         memset(&ticker, 0, sizeof(ticker));
+         ticker.idx = anim_get_ptr()->ticker_pixel_idx;
+         ticker.font = xmb->font;
+         ticker.font_scale = scale;
+         ticker.type_enum = (enum gfx_animation_ticker_type)video_info->menu.ticker_type;
+         ticker.selected = selected;
+         ticker.field_width = (unsigned)width;
+         ticker.src_str = text;
+         ticker.dst_str = clipped;
+         ticker.dst_str_len = sizeof(clipped);
+         ticker.x_offset = &offset;
+         gfx_animation_ticker_smooth_view(&ticker, &view);
+      }
+      else
+      {
+         gfx_animation_ctx_ticker_t ticker;
+         memset(&ticker, 0, sizeof(ticker));
+         ticker.idx = anim_get_ptr()->ticker_idx;
+         ticker.type_enum = (enum gfx_animation_ticker_type)video_info->menu.ticker_type;
+         ticker.selected = selected;
+         ticker.len = (unsigned)(width / MAX(1.0f, xmb->font_glyph_width * scale));
+         ticker.str = text;
+         ticker.s = clipped;
+         ticker.s_len = sizeof(clipped);
+         gfx_animation_ticker_view(&ticker, &view);
+      }
    }
    else if (centered)
       left += (width - text_width) * 0.5f;
@@ -7284,6 +7301,7 @@ static void xmb_context_layout(const xmb_handle_t *xmb, unsigned dims,
    layout->width = MIN(width, MAX(1, (int)(width * 0.36f)));
    layout->x = width - (int)(layout->width * xmb->context_progress);
    layout->y = height / 4;
+   layout->font_scale = MAX(0.9f, 12.0f / MAX(1.0f, xmb->font_size));
    layout->row_height = MAX(1, (int)(MAX(12.0f, xmb->font_size) * 1.65f));
    layout->rows = MAX(1, (height - layout->y - height / 8) / layout->row_height);
    layout->first = MIN(xmb->context_first, selection);
@@ -7631,8 +7649,8 @@ static void xmb_draw_context_panel(xmb_handle_t *xmb,
       menu_entry_get(entry, 0, i, list, true);
       xmb_draw_fitted_label(xmb, video_info, shadows,
             *entry->rich_label ? entry->rich_label : entry->path,
-            layout.x + padding, y + (layout.row_height + xmb->font_size * 0.9f) * 0.5f,
-            layout.width - padding * 2, 0.9f,
+            layout.x + padding, y + (layout.row_height + xmb->font_size * layout.font_scale) * 0.5f,
+            layout.width - padding * 2, layout.font_scale,
             xmb->alpha * xmb->context_progress * (i == selection ? 1.0f : 0.72f), false, i == selection);
    }
    if (cues)

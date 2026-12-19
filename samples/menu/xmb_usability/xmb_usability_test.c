@@ -36,7 +36,7 @@ static unsigned caption_draws;
 static const char *expected_caption;
 static bool caption_borrowed;
 static float caption_x, caption_y;
-static unsigned caption_field;
+static unsigned caption_field, caption_characters;
 static unsigned label_pixels;
 static unsigned value_pixels;
 static const char *test_value = "setting-value";
@@ -95,6 +95,8 @@ bool xmb_test_ticker(gfx_animation_ctx_ticker_smooth_t *ticker)
 
 bool xmb_test_basic_ticker(gfx_animation_ctx_ticker_t *ticker)
 {
+   if (expected_caption && ticker->str == expected_caption)
+      caption_characters = ticker->len;
    if (string_is_equal(ticker->str, "selected-title"))
       label_characters = ticker->len;
    if (string_is_equal(ticker->str, test_value))
@@ -763,8 +765,32 @@ static void xmb_test_context(xmb_handle_t *xmb)
          "active caption is centered below its icon without copying fitting text");
    expected_caption = "A very long localized category with UTF-8 \xe6\x97\xa5\xe6\x9c\xac";
    caption_field = 0;
+   video.menu.flags |= VIDEO_MENU_FLAG_TICKER_SMOOTH;
    xmb_draw_fitted_label(xmb, &video, false, expected_caption, 8, 120, 80, 1, 1, true, true);
    CHECK(caption_field == 80, "long category names use pixel-bounded text fitting");
+   video.menu.flags &= ~VIDEO_MENU_FLAG_TICKER_SMOOTH;
+   xmb->font_glyph_width = 10;
+   caption_field = caption_characters = 0;
+   xmb_draw_fitted_label(xmb, &video, false, expected_caption, 8, 120, 80, 1, 1, true, true);
+   CHECK(caption_field == 0 && caption_characters == 8,
+         "fitted labels honor character scrolling when smooth ticker is disabled");
+   caption_characters = 0;
+   xmb_draw_fitted_label(xmb, &video, false, expected_caption, 8, 120, 80, 2, 1, true, true);
+   CHECK(caption_characters == 4,
+         "character fitting accounts for the drawn font scale");
+   {
+      static const unsigned sizes[][2] = {{320,240},{480,272},{640,480},{1920,1080}};
+      float saved_size = xmb->font_size;
+      for (i = 0; i < ARRAY_SIZE(sizes); i++)
+      {
+         xmb->font_size = 32 * sizes[i][0] / 1920.0f;
+         xmb_context_layout(xmb, VIDEO_SCALE_PACK(sizes[i][0], sizes[i][1]), 0, &layout);
+         CHECK(xmb->font_size * layout.font_scale >= 11.99f
+               && xmb->font_size * layout.font_scale < layout.row_height,
+               "compact options keep readable text within their touch rows");
+      }
+      xmb->font_size = saved_size;
+   }
    expected_caption = NULL;
    memset(&playlist_entry, 0, sizeof(playlist_entry));
    playlist_config.capacity = 100;
