@@ -100,8 +100,8 @@ uint64_t memstream_read(memstream_t *stream, void *data, uint64_t bytes)
       bytes = avail;
 
    stream->ptr = pos + bytes;
-   if (stream->ptr > stream->max_ptr)
-      stream->max_ptr = stream->ptr;
+   stream->max_ptr = stream->ptr > stream->max_ptr
+         ? stream->ptr : stream->max_ptr;
    /* Use the library copy for larger memory transfers. */
    if (bytes > 64)
       memcpy(data, stream->buf + pos, (size_t)bytes);
