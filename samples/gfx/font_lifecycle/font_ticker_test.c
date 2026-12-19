@@ -910,6 +910,21 @@ int main(void)
       gfx_animation_ticker_smooth_filename(&t, &text);
       CHECK(text == label && width == (unsigned)x_at(label, strlen(label)),
             "cached bidirectional filename remains valid");
+      /* Exercise two-, three- and four-byte glyphs both inside the
+       * filename and at the end of the measured span. */
+      {
+         static const char *names[] = {
+            "A\xc3\xa9" "B\xe6\x97\xa5" "C\xf0\x9f\x8e\xae.rom",
+            "Game \xc3\xa9", "Game \xe6\x97\xa5", "Game \xf0\x9f\x8e\xae"
+         };
+         for (i = 0; i < sizeof(names) / sizeof(names[0]); i++)
+         {
+            strcpy(label, names[i]);
+            gfx_animation_ticker_smooth_filename(&t, &text);
+            CHECK(text == label && width == (unsigned)x_at(label, strlen(label)) && !offset,
+                  "mixed UTF-8 filename advances");
+         }
+      }
       /* Cycle equal-sized names through every set. The test font
        * returns a negative advance at negative scale. A failed refill
        * must leave neither a stale key nor a dangling allocation. */

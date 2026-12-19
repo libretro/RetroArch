@@ -1968,7 +1968,15 @@ static const ticker_wcache_entry_t *ticker_wcache_get(
       widths[i]  = (unsigned)glyph_width;
       total     += (unsigned)glyph_width;
 
-      str_ptr    = utf8skip(str_ptr, 1);
+      /* The cache key already gives us the byte limit. Match utf8skip
+       * for short tails and malformed leads without stepping past NUL. */
+      if (str + len - str_ptr >= 4 && (unsigned char)*str_ptr < 0xf8)
+      {
+         unsigned char c = (unsigned char)*str_ptr;
+         str_ptr += c < 0xc0 ? 1 : c < 0xe0 ? 2 : c < 0xf0 ? 3 : 4;
+      }
+      else
+         str_ptr = utf8skip(str_ptr, 1);
    }
 
    victim->str = (char*)widths + prefix;
