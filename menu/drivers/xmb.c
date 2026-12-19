@@ -12214,6 +12214,7 @@ static int xmb_pointer_up(void *userdata,
    size_t selection           = menu_st->selection_ptr;
    menu_list_t *menu_list     = menu_st->entries.list;
    unsigned end               = (unsigned)MENU_LIST_GET_SELECTION(menu_list, 0)->size;
+   bool missed_press          = false;
 
    if (!xmb)
       return -1;
@@ -12331,12 +12332,27 @@ static int xmb_pointer_up(void *userdata,
       return 0;
    }
 
+   /* A short movement can cross a row edge before drag detection
+    * locks. Match the press against the same row as the release. */
+   if (xmb->drag_mode == XMB_DRAG_DETECTING && menu_settings_search_active())
+   {
+      xmb->drag_mode = XMB_DRAG_NONE;
+      missed_press = ptr >= end || selection != xmb->drag_start_selection ||
+            xmb->drag_start_x <= margin_left || xmb->drag_start_x >= margin_right ||
+            !xmb_row_contains_y(xmb, ptr, selection, (int)xmb->drag_start_y);
+      /* Hover testing scans in list order. Where neighbouring hit
+       * boxes overlap, the earlier row owns the press. */
+      if (!missed_press && ptr > 0 &&
+          xmb_row_contains_y(xmb, ptr - 1, selection, (int)xmb->drag_start_y))
+         missed_press = true;
+   }
+
    /* A horizontal swipe in a submenu edits the focused setting.
     * Do not apply a swipe over another row to that setting. */
    if (xmb->depth > 1 && (gesture == MENU_INPUT_GESTURE_SWIPE_LEFT ||
             gesture == MENU_INPUT_GESTURE_SWIPE_RIGHT)
          && menu_settings_search_active()
-         && (ptr >= end || ptr != selection || (int)x <= margin_left ||
+         && (missed_press || ptr >= end || ptr != selection || (int)x <= margin_left ||
             (int)x >= margin_right || !xmb_row_contains_y(xmb, ptr, selection, (int)y)))
       return 0;
 
@@ -12392,7 +12408,7 @@ static int xmb_pointer_up(void *userdata,
             /* The last hovered index survives a miss between rows. */
             if (menu_settings_search_active())
             {
-               if (!xmb_row_contains_y(xmb, ptr, selection, (int)y))
+               if (missed_press || !xmb_row_contains_y(xmb, ptr, selection, (int)y))
                   break;
                entry = &xmb->render_entry;
                MENU_ENTRY_INITIALIZE((*entry));

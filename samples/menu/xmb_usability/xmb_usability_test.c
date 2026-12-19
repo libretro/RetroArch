@@ -945,7 +945,22 @@ static void xmb_test_settings_pointer(xmb_handle_t *xmb, file_list_t *list,
    reset_calls = 0;
    xmb_pointer_up(xmb, 240, 380, 0, MENU_INPUT_GESTURE_TAP, &row, &entry, 0);
    CHECK(!reset_calls, "blank space must not activate a stale row");
+   /* A few pixels of drift can cross the selected row boundary
+    * without starting a drag. The release alone is not a hit. */
+   CHECK(!xmb_row_contains_y(xmb, 0, 0, 231) && xmb_row_contains_y(xmb, 0, 0, 229),
+         "fixture straddles the focused row edge");
+   xmb_pointer_down(xmb, 240, 231, 1, &row, &entry, 0);
+   xmb_pointer_up(xmb, 240, 229, 0, MENU_INPUT_GESTURE_TAP, &row, &entry, 0);
+   CHECK(!reset_calls, "a tap drifting onto the selected result must not activate it");
+   xmb_pointer_down(xmb, 120, 231, 1, &row, &entry, 0);
+   xmb_pointer_up(xmb, 240, 229, 0, MENU_INPUT_GESTURE_SWIPE_RIGHT, &row, &entry, 0);
+   CHECK(search_edits == 1, "a swipe entering the focused result must not edit it");
    list->list[1].actiondata = &row;
+   xmb_pointer_down(xmb, 240, 229, 0, &row, &entry, 0);
+   xmb_pointer_up(xmb, 240, 231, 1, MENU_INPUT_GESTURE_SHORT_PRESS, &row, &entry, 0);
+   CHECK(!reset_calls && !menu->selection_ptr,
+         "a press leaving the focused row must not activate its overlapping neighbour");
+   xmb_pointer_down(xmb, 240, 230, 1, &row, &entry, 0);
    xmb_pointer_up(xmb, 240, 230, 1, MENU_INPUT_GESTURE_TAP, &row, &entry, 0);
    CHECK(reset_calls == 1 && menu->selection_ptr == 1,
          "a direct tap activates the other visible result once");
