@@ -786,9 +786,10 @@ int64_t rzipstream_view(rzipstream_t *stream, uint64_t len, const uint8_t **ptr)
  * the event of an error */
 int64_t rzipstream_read(rzipstream_t *stream, void *data, int64_t len)
 {
-   int64_t _len      = len;
+   int64_t left;
+   uint64_t remaining;
+   bool through_eof;
    uint8_t *data_ptr = (uint8_t *)data;
-   int64_t data_read = 0;
 
    if (!stream || stream->is_writing || stream->read_failed || !data)
       return -1;
@@ -798,49 +799,43 @@ int64_t rzipstream_read(rzipstream_t *stream, void *data, int64_t len)
    if (!stream->is_compressed)
       return filestream_read(stream->file, data, len);
 
-   /* Process input data */
-   while (_len > 0)
+   if (len <= 0 || stream->virtual_ptr >= stream->size)
+      return 0;
+   remaining = stream->size - stream->virtual_ptr;
+   through_eof = (uint64_t)len >= remaining;
+   if (through_eof)
+      len = (int64_t)remaining;
+   left = len;
+
+   while (left > 0)
    {
-      int64_t read_size = 0;
-
-      /* Check whether we have reached the end
-       * of the file */
-      if (stream->virtual_ptr >= stream->size)
-         return data_read;
-
-      /* Fast path, the read-side mirror of the write's: nothing left
-       * in the output buffer and a whole chunk still wanted - the
-       * chunk is inflated straight into the caller's buffer instead of
-       * into the output buffer and copied out of it. A written chunk
-       * is never longer than chunk_size; one that would be is corrupt
-       * and fails here as it would below. */
-      if (   (stream->out_buf_ptr >= stream->out_buf_occupancy)
-          && (_len >= (int64_t)stream->chunk_size))
-      {
-         uint32_t written = 0;
-         if (!rzipstream_inflate_chunk(stream, data_ptr,
-                  stream->chunk_size, &written))
-            return -1;
-         data_ptr            += written;
-         _len                -= written;
-         stream->virtual_ptr += written;
-         data_read           += written;
-         continue;
-      }
-
-      /* If everything in the output buffer has already
-       * been read, grab and extract the next chunk
-       * from disk */
+      int64_t read_size;
       if (stream->out_buf_ptr >= stream->out_buf_occupancy)
+      {
+         /* A read through EOF has room for every remaining chunk,
+          * including a short final one. */
+         if (through_eof || left >= stream->chunk_size)
+         {
+            uint32_t written = 0;
+            uint32_t want = left < stream->chunk_size
+                  ? (uint32_t)left : stream->chunk_size;
+            if (!rzipstream_inflate_chunk(stream, data_ptr, want, &written))
+               return -1;
+            data_ptr            += written;
+            left                -= written;
+            stream->virtual_ptr += written;
+            continue;
+         }
          if (!rzipstream_read_chunk(stream))
             return -1;
+      }
 
       /* Get amount of data to 'read out' this loop
        * > i.e. minimum of remaining output buffer
        *   occupancy and remaining 'read data' size */
       if ((read_size = stream->out_buf_occupancy - stream->out_buf_ptr) >
-            _len)
-         read_size = _len;
+            left)
+         read_size = left;
 
       /* Copy as much cached data as possible into
        * the read buffer */
@@ -849,14 +844,12 @@ int64_t rzipstream_read(rzipstream_t *stream, void *data, int64_t len)
       /* Increment pointers and remaining length */
       stream->out_buf_ptr += read_size;
       data_ptr            += read_size;
-      _len                -= read_size;
+      left                -= read_size;
 
       stream->virtual_ptr += read_size;
-
-      data_read           += read_size;
    }
 
-   return data_read;
+   return len;
 }
 
 /* Reads next character from an RZIP file.

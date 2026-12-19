@@ -348,6 +348,46 @@ static int64_t RETRO_CALLCONV fail_rewind(struct retro_vfs_file_handle *f,
          off, whence);
 }
 
+/* Read through EOF with and without a cached prefix. The decoder
+ * must leave the byte immediately following the final chunk alone. */
+static void check_tails(const char *path, const uint8_t *data)
+{
+   static const size_t sizes[] = {1, 17, RZIP_DEFAULT_CHUNK_SIZE - 1,
+      RZIP_DEFAULT_CHUNK_SIZE, RZIP_DEFAULT_CHUNK_SIZE + 1,
+      2 * RZIP_DEFAULT_CHUNK_SIZE - 1};
+   uint8_t *out = (uint8_t*)malloc(2 * RZIP_DEFAULT_CHUNK_SIZE);
+   size_t i;
+   CHECK(out, "tail buffer");
+   if (!out)
+      return;
+   for (i = 0; i < sizeof(sizes) / sizeof(sizes[0]); i++)
+   {
+      size_t n = sizes[i];
+      unsigned pass;
+      CHECK(rzipstream_write_file(path, data, n), "write tail fixture");
+      for (pass = 0; pass < 3; pass++)
+      {
+         size_t prefix = pass == 2 && n > 1 ? 1 : 0;
+         rzipstream_t *st = rzipstream_open(path, RETRO_VFS_FILE_ACCESS_READ);
+         CHECK(st, "open tail fixture");
+         if (!st)
+            continue;
+         memset(out, 0xa5, n + 1);
+         if (prefix)
+            CHECK(rzipstream_read(st, out, 1) == 1, "cache first chunk");
+         CHECK(rzipstream_read(st, out + prefix, n - prefix + (pass != 0))
+                  == (int64_t)(n - prefix)
+               && out[n] == 0xa5 && !memcmp(out, data, n)
+               && rzipstream_tell(st) == (int64_t)n
+               && rzipstream_read(st, out, 1) == 0,
+               "tail length %u, pass %u", (unsigned)n, pass);
+         rzipstream_close(st);
+      }
+   }
+   free(out);
+   filestream_delete(path);
+}
+
 static void check_lines(const char *path, bool raw)
 {
    size_t chunk = RZIP_DEFAULT_CHUNK_SIZE;
@@ -565,10 +605,12 @@ int main(void)
       filestream_delete(pr);
    }
 
+   check_tails(pr, data);
    check_lines(pr, false);
    check_printf(pr);
    check_writes(pr, data);
    rzipstream_set_write_codec(RZIP_CODEC_ZSTD);
+   check_tails(pr, data);
    check_lines(pr, false);
    check_printf(pr);
    check_writes(pr, data);
