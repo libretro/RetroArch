@@ -1268,11 +1268,16 @@ bool cocoa_audio_session_begin_record(unsigned preferred_rate,
          if (string_is_equal(icon_name, icons->elems[i].data))
             appicon_setting->value.target.string = icons->elems[i].data;
       }
-      options = (char*)calloc(_len, sizeof(char));
-      string_list_join_concat(options, _len, icons, "|");
-      if (appicon_setting->aux.values)
-         free((void*)appicon_setting->aux.values);
-      appicon_setting->aux.values = options;
+      if ((options = (char*)malloc(_len)))
+      {
+         options[0] = '\0';
+         string_list_join_concat(options, _len, icons, "|");
+         /* The initial empty option string is borrowed. */
+         if (appicon_setting->free_flags & SD_FREE_FLAG_VALUES)
+            free((void*)appicon_setting->aux.values);
+         appicon_setting->aux.values = options;
+         appicon_setting->free_flags |= SD_FREE_FLAG_VALUES;
+      }
    }
 
 #if TARGET_OS_TV

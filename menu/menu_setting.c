@@ -20429,14 +20429,14 @@ static void settings_build_user_interface(
       GROUP_STATE(MENU_ENUM_LABEL_VALUE_USER_INTERFACE_SETTINGS, MENU_ENUM_LABEL_USER_INTERFACE_SETTINGS);
 
       {
-         CONFIG_STRING_OPTIONS(
+         CONFIG_STRING_OPTIONS_BORROWED(
             list, list_info,
             settings->paths.app_icon,
             sizeof(settings->paths.app_icon),
             MENU_ENUM_LABEL_APPICON_SETTINGS,
             MENU_ENUM_LABEL_VALUE_APPICON_SETTINGS,
             "",
-            (char*)calloc(1, sizeof(char)),
+            "",
             &group_info,
             &subgroup_info,
             parent_group,
