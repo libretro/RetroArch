@@ -19,8 +19,8 @@ public class PlayCoreManager {
     public void onCreate(RetroActivityCommon newActivity) {}
     public void onDestroy() {}
 
-    public String[] getInstalledModules() {
-        return new String[0];
+    public boolean isModuleInstalled(String moduleName) {
+        return false;
     }
 
     public void downloadCore(final String coreName) {}

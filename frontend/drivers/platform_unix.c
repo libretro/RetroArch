@@ -4210,8 +4210,8 @@ static void frontend_unix_init(void *data)
          "isMetaQuestBuild", "()Z");
    GET_METHOD_ID(env, android_app->getAvailableCores, class,
          "getAvailableCores", "()[Ljava/lang/String;");
-   GET_METHOD_ID(env, android_app->getInstalledCores, class,
-         "getInstalledCores", "()[Ljava/lang/String;");
+   GET_METHOD_ID(env, android_app->isCoreInstalled, class,
+         "isCoreInstalled", "(Ljava/lang/String;)Z");
    GET_METHOD_ID(env, android_app->downloadCore, class,
          "downloadCore", "(Ljava/lang/String;)V");
    GET_METHOD_ID(env, android_app->deleteCore, class,

@@ -1848,31 +1848,16 @@ public class RetroActivityCommon extends NativeActivity
     return getResources().getStringArray(id);
   }
 
-  /**
-   * Gets the list of cores that are currently installed as Dynamic Feature Modules.
-   *
-   * @return the list of installed cores
-   */
-  public String[] getInstalledCores() {
-    String[] modules = PlayCoreManager.getInstance().getInstalledModules();
-    if (modules.length == 0)
-      return modules;
-
-    // PlayCoreManager returns a fresh array. Compact it before returning it to JNI.
-    int count = 0;
-    List<String> availableCores = Arrays.asList(getAvailableCores());
+  public boolean isCoreInstalled(String coreName) {
+    // Module names collapse dashes to underscores. Only accept the canonical core name.
+    String moduleName = sanitizeCoreName(coreName);
+    if (!PlayCoreManager.getInstance().isModuleInstalled(moduleName)
+          || !coreName.equals(unsanitizeCoreName(moduleName)))
+      return false;
 
     SharedPreferences prefs = UserPreferences.getPreferences(this);
-
-    for(int i = 0; i < modules.length; i++) {
-      String coreName = unsanitizeCoreName(modules[i]);
-      if(!prefs.getBoolean("core_deleted_" + coreName, false)
-              && availableCores.contains(coreName)) {
-        modules[count++] = coreName;
-      }
-    }
-
-    return count == modules.length ? modules : Arrays.copyOf(modules, count);
+    return !prefs.getBoolean("core_deleted_" + coreName, false)
+          && Arrays.asList(getAvailableCores()).contains(coreName);
   }
 
   /**

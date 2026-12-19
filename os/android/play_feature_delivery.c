@@ -350,55 +350,39 @@ bool play_feature_delivery_core_installed(const char *core_file)
 {
    JNIEnv *env             = jni_thread_getenv();
    struct android_app *app = (struct android_app*)g_android;
-   jobjectArray installed_cores;
-   jsize num_cores;
+   jstring name;
+   jboolean installed;
    char core_name[256];
-   size_t i;
+   const unsigned char *p;
 
-   core_name[0] = '\0';
-
-   if (!env ||
-       !app ||
-       !app->getInstalledCores)
+   if (!env || !app || !app->isCoreInstalled ||
+       !play_feature_delivery_get_core_name(
+          core_file, core_name, sizeof(core_name)) || !*core_name)
       return false;
 
-   /* Extract core name */
-   if (!play_feature_delivery_get_core_name(
-         core_file, core_name, sizeof(core_name)))
-      return false;
+   /* Play module names are ASCII. Never pass arbitrary filename
+    * bytes to NewStringUTF, which requires modified UTF-8. */
+   for (p = (const unsigned char*)core_name; *p; p++)
+      if (*p > 127)
+         return false;
 
-   /* Get list of installed cores */
-   CALL_OBJ_METHOD(env, installed_cores, app->activity->clazz,
-         app->getInstalledCores);
-   num_cores = (*env)->GetArrayLength(env, installed_cores);
-
-   for (i = 0; i < num_cores; i++)
+   name = (*env)->NewStringUTF(env, core_name);
+   if (!name)
    {
-      /* Extract element of installed cores array */
-      jstring installed_core_name_jni = (jstring)
-            ((*env)->GetObjectArrayElement(env, installed_cores, i));
-      const char *installed_core_name = NULL;
-
-      /* Convert Java-style string to a proper char array */
-      installed_core_name = (*env)->GetStringUTFChars(
-            env, installed_core_name_jni, NULL);
-
-      /* Check for a match */
-      if (  (installed_core_name && *installed_core_name)
-          && string_is_equal(core_name, installed_core_name))
-      {
-         /* Must always 'release' the converted string */
-         (*env)->ReleaseStringUTFChars(env,
-               installed_core_name_jni, installed_core_name);
-         return true;
-      }
-
-      /* Must always 'release' the converted string */
-      (*env)->ReleaseStringUTFChars(env,
-            installed_core_name_jni, installed_core_name);
+      JNI_EXCEPTION(env);
+      return false;
    }
 
-   return false;
+   installed = (*env)->CallBooleanMethod(env, app->activity->clazz,
+         app->isCoreInstalled, name);
+   (*env)->DeleteLocalRef(env, name);
+   if ((*env)->ExceptionCheck(env))
+   {
+      (*env)->ExceptionDescribe(env);
+      (*env)->ExceptionClear(env);
+      return false;
+   }
+   return installed == JNI_TRUE;
 }
 
 /* Fetches last recorded status of the most

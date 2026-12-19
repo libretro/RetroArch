@@ -79,9 +79,9 @@ public class PlayCoreManager {
         activity = null;
     }
 
-    public String[] getInstalledModules() {
+    public boolean isModuleInstalled(String moduleName) {
         SplitInstallManager manager = SplitInstallManagerFactory.create(activity);
-        return manager.getInstalledModules().toArray(new String[0]);
+        return manager.getInstalledModules().contains(moduleName);
     }
 
     public void downloadCore(final String coreName) {

@@ -339,7 +339,7 @@ struct android_app
    jmethodID isPlayStoreBuild;
    jmethodID isMetaQuestBuild;
    jmethodID getAvailableCores;
-   jmethodID getInstalledCores;
+   jmethodID isCoreInstalled;
    jmethodID downloadCore;
    jmethodID deleteCore;
 
