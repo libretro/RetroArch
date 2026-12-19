@@ -10108,15 +10108,11 @@ bool config_unload_override(void)
 bool config_load_remap(const char *directory_input_remapping,
       void *data)
 {
-   /* final path for core-specific configuration (prefix+suffix) */
-   char core_path[PATH_MAX_LENGTH];
-   /* final path for game-specific configuration (prefix+suffix) */
-   char game_path[PATH_MAX_LENGTH];
-   /* final path for content-dir-specific configuration (prefix+suffix) */
-   char content_path[PATH_MAX_LENGTH];
+   /* Try one candidate at a time. The loader copies the selected path. */
+   char file_path[PATH_MAX_LENGTH];
    char remap_path[PATH_MAX_LENGTH];
 
-   config_file_t *new_conf                = NULL;
+   config_file_t *new_conf;
    rarch_system_info_t *sys_info          = (rarch_system_info_t*)data;
    const char *core_name                  = sys_info ? sys_info->info.library_name : NULL;
    const char *rarch_path_basename        = path_get(RARCH_PATH_BASENAME);
@@ -10132,10 +10128,6 @@ bool config_load_remap(const char *directory_input_remapping,
        || (!directory_input_remapping || !*directory_input_remapping))
       return false;
 
-   core_path[0]    = '\0';
-   game_path[0]    = '\0';
-   content_path[0] = '\0';
-
    fill_pathname_join_sanitized(remap_path, core_name,
          sort_remaps_by_controller
             ? input_config_get_device_display_name(joypad_port) : NULL,
@@ -10145,19 +10137,18 @@ bool config_load_remap(const char *directory_input_remapping,
    {
       char content_dir_name[DIR_MAX_LENGTH];
 
-      fill_pathname_join_special_ext(game_path,
+      fill_pathname_join_special_ext(file_path,
             directory_input_remapping, remap_path,
             path_basename_nocompression(rarch_path_basename),
             FILE_PATH_REMAP_EXTENSION,
-            sizeof(game_path));
+            sizeof(file_path));
 
       /* If a game remap file exists, load it. */
-      if ((new_conf = config_file_new_from_path_to_string(game_path)))
+      if ((new_conf = config_file_new_from_path_to_string(file_path)))
       {
-         bool ret = input_remapping_load_file(new_conf, game_path);
+         bool ret = input_remapping_load_file(new_conf, file_path);
          config_file_free(new_conf);
-         new_conf = NULL;
-         RARCH_LOG("[Remap] Game-specific remap found at \"%s\".\n", game_path);
+         RARCH_LOG("[Remap] Game-specific remap found at \"%s\".\n", file_path);
          if (ret)
          {
             retroarch_ctl(RARCH_CTL_SET_REMAPS_GAME_ACTIVE, NULL);
@@ -10170,19 +10161,18 @@ bool config_load_remap(const char *directory_input_remapping,
       fill_pathname_parent_dir_name(content_dir_name,
             rarch_path_basename, sizeof(content_dir_name));
 
-      fill_pathname_join_special_ext(content_path,
+      fill_pathname_join_special_ext(file_path,
             directory_input_remapping, remap_path,
             content_dir_name,
             FILE_PATH_REMAP_EXTENSION,
-            sizeof(content_path));
+            sizeof(file_path));
 
       /* If a content-dir remap file exists, load it. */
-      if ((new_conf = config_file_new_from_path_to_string(content_path)))
+      if ((new_conf = config_file_new_from_path_to_string(file_path)))
       {
-         bool ret = input_remapping_load_file(new_conf, content_path);
+         bool ret = input_remapping_load_file(new_conf, file_path);
          config_file_free(new_conf);
-         new_conf = NULL;
-         RARCH_LOG("[Remap] Content-dir-specific remap found at \"%s\".\n", content_path);
+         RARCH_LOG("[Remap] Content-dir-specific remap found at \"%s\".\n", file_path);
          if (ret)
          {
             retroarch_ctl(RARCH_CTL_SET_REMAPS_CONTENT_DIR_ACTIVE, NULL);
@@ -10192,19 +10182,18 @@ bool config_load_remap(const char *directory_input_remapping,
       }
    }
 
-   fill_pathname_join_special_ext(core_path,
+   fill_pathname_join_special_ext(file_path,
          directory_input_remapping, remap_path,
          core_name,
          FILE_PATH_REMAP_EXTENSION,
-         sizeof(core_path));
+         sizeof(file_path));
 
    /* If a core remap file exists, load it. */
-   if ((new_conf = config_file_new_from_path_to_string(core_path)))
+   if ((new_conf = config_file_new_from_path_to_string(file_path)))
    {
-      bool ret = input_remapping_load_file(new_conf, core_path);
+      bool ret = input_remapping_load_file(new_conf, file_path);
       config_file_free(new_conf);
-      new_conf = NULL;
-      RARCH_LOG("[Remap] Core-specific remap found at \"%s\".\n", core_path);
+      RARCH_LOG("[Remap] Core-specific remap found at \"%s\".\n", file_path);
       if (ret)
       {
          retroarch_ctl(RARCH_CTL_SET_REMAPS_CORE_ACTIVE, NULL);
@@ -10212,10 +10201,6 @@ bool config_load_remap(const char *directory_input_remapping,
          goto success;
       }
    }
-
-   if (new_conf)
-      config_file_free(new_conf);
-   new_conf = NULL;
 
    return false;
 
