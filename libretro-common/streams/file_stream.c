@@ -142,8 +142,8 @@ struct RFILE
    bool rbuf_no_tell;
    /* A zero read ended the current span. Reset on every new fill. */
    bool rbuf_at_end;
-   /* Sequential read lookahead.  Only filestream_rbuf_fill() ever
-    * puts bytes here, and only gets/getc/getline/scanf
+   bool scan_growth_failed;
+   /* Sequential read lookahead. Only gets/getc/getline/scanf
     * trigger a fill; every other operation on the handle either
     * serves from it (read, tell) or discards it (seek, write,
     * truncate, flush) so the logical stream position stays exact.
@@ -441,11 +441,9 @@ static int filestream_rbuf_fill(RFILE *stream)
       /* Step down rather than give up: 16 KiB, then 4, then 1.  A
        * handle that gets the smallest is still a buffered handle.
        * Runs only after the allocator has refused the nominal size,
-       * which is unchanged.  Whatever is granted is kept for the life
-       * of the handle - there is no path back up to 16 KiB once a
-       * smaller buffer exists, and none is worth the bookkeeping when
-       * the worst case is still a thousandth of the VFS traffic the
-       * byte path would cost.  The cap != 0 term keeps the loop off
+       * which is unchanged. Only scanf may later need to grow a
+       * smaller buffer to fit its conversion window.
+       * The cap != 0 term keeps the loop off
        * malloc(0) for an override small enough that the floor divides
        * to zero. */
       for (cap = FILESTREAM_RBUF_LEN;
@@ -515,6 +513,7 @@ RFILE* filestream_open(const char *path, unsigned mode, unsigned hints)
    output->map_hint      = (hints & RETRO_VFS_FILE_ACCESS_HINT_FREQUENT_ACCESS)
       && mode == RETRO_VFS_FILE_ACCESS_READ;
    output->rbuf_no_tell  = false;
+   output->scan_growth_failed = false;
    output->hfile         = fp;
    output->rbuf          = NULL;
    output->rbuf_cap      = 0;
@@ -1346,6 +1345,30 @@ static int fs_scan_wide(const char **pp, const fs_scan_spec_t *sp,
    return (int)(p - start);
 }
 
+#if defined(__GNUC__)
+__attribute__((noinline))
+#endif
+static bool filestream_scan_grow(RFILE *stream)
+{
+   /* A smaller buffer needs a separate scan window and a seek per
+    * conversion. An exact fit slides almost the whole window after
+    * each token. Leave up to 1 KiB for refills in either case. */
+   if (!stream->scan_growth_failed)
+   {
+      size_t extra = stream->rbuf_cap < 1024 ? stream->rbuf_cap : 1024;
+      size_t cap = FILESTREAM_SCANF_WINDOW + extra;
+      uint8_t *grown = (uint8_t*)realloc(stream->rbuf, cap);
+      if (grown)
+      {
+         stream->rbuf = grown;
+         stream->rbuf_cap = cap;
+      }
+      else
+         stream->scan_growth_failed = true;
+   }
+   return stream->rbuf_cap >= FILESTREAM_SCANF_WINDOW;
+}
+
 /* Keep the unconsumed suffix across refills. A positive short read
  * may have split a token, so continue until the scan window is full
  * or the backend stops. The physical cursor stays at the span end. */
@@ -1354,6 +1377,8 @@ static void filestream_scan_extend(RFILE *stream)
    size_t left = stream->rbuf_len - stream->rbuf_pos;
    if (stream->rbuf_pos)
    {
+      if (stream->rbuf_cap == FILESTREAM_SCANF_WINDOW)
+         filestream_scan_grow(stream);
       memmove(stream->rbuf, stream->rbuf + stream->rbuf_pos, left);
       stream->rbuf_file_off += (int64_t)stream->rbuf_pos;
       stream->rbuf_pos = 0;
@@ -1390,7 +1415,8 @@ int filestream_vscanf(RFILE *stream, const char *format, va_list *args)
 
    if (!stream->rbuf_len && !filestream_rbuf_fill(stream))
       return EOF;
-   buffered = stream->rbuf_len && stream->rbuf_cap >= FILESTREAM_SCANF_WINDOW;
+   buffered = stream->rbuf_len && (stream->rbuf_cap >= FILESTREAM_SCANF_WINDOW
+         || filestream_scan_grow(stream));
    if (buffered)
    {
       size_t left = stream->rbuf_len - stream->rbuf_pos;
