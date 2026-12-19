@@ -1719,6 +1719,73 @@ static int browser_sublabel(file_list_t *list, unsigned type, unsigned i,
    return 0;
 }
 
+static size_t preview_copy_path(file_list_t *list, unsigned *width,
+      unsigned type, unsigned i, const char *label, char *value,
+      size_t len, const char *path, char *out, size_t capacity)
+{
+   CHECK(false, "browser preview requested a filename copy");
+   return strlcpy(out, path, capacity);
+}
+
+static void check_browser_preview(void)
+{
+   static gfx_thumbnail_path_data_t paths;
+   static ozone_handle_t ozone;
+   struct menu_state *menu = menu_state_get_ptr();
+   gfx_thumbnail_path_data_t *saved = menu->thumbnail_path_data;
+   menu_list_t *saved_lists = menu->entries.list;
+   size_t selection = menu->selection_ptr;
+   menu_list_t lists = {0};
+   file_list_t list = {0}, stack = {0};
+   file_list_t *rows = &list, *top = &stack;
+   struct item_file row = {0};
+   ozone_node_t node = {0};
+   menu_file_list_cbs_t cbs = {0};
+   bool init = !config_get_ptr();
+   if (init)
+      retroarch_config_init();
+   lists.selection_buf = &rows;
+   lists.menu_stack = &top;
+   lists.menu_stack_size = lists.selection_buf_size = 1;
+   menu->entries.list = &lists;
+   menu->selection_ptr = 0;
+   menu->thumbnail_path_data = &paths;
+   ozone.flags = OZONE_FLAG_IS_FILE_LIST;
+   list.browser_sortable = true;
+   list.list = &row;
+   list.size = 1;
+   row.type = FILE_TYPE_IMAGEVIEWER;
+   row.path = "cover.png";
+   row.userdata = &node;
+   row.actiondata = &cbs;
+   node.fullpath = "images";
+   cbs.enum_idx = MSG_UNKNOWN;
+   cbs.action_get_value = preview_copy_path;
+   ozone_set_thumbnail_content(&ozone, "imageviewer");
+   CHECK((ozone.flags & OZONE_FLAG_FULLSCREEN_THUMBNAILS_AVAILABLE)
+         && string_is_equal(paths.content_img, row.path), "preview the original filename");
+   row.path = "unsupported.txt";
+   ozone_set_thumbnail_content(&ozone, "imageviewer");
+   CHECK(!(ozone.flags & (OZONE_FLAG_WANT_THUMBNAIL_BAR
+         | OZONE_FLAG_FULLSCREEN_THUMBNAILS_AVAILABLE)), "reject unsupported preview");
+   row.type = FILE_TYPE_IMAGE;
+   row.path = "photo.png";
+   cbs.file_unit = 1;
+   ozone_set_thumbnail_content(&ozone, "imageviewer");
+   CHECK((ozone.flags & OZONE_FLAG_WANT_THUMBNAIL_BAR)
+         && string_is_equal(paths.content_img, row.path), "preview image with metadata");
+   list.size = 0;
+   ozone_set_thumbnail_content(&ozone, "imageviewer");
+   CHECK(!(ozone.flags & (OZONE_FLAG_WANT_THUMBNAIL_BAR
+         | OZONE_FLAG_FULLSCREEN_THUMBNAILS_AVAILABLE))
+         && !*paths.content_path, "clear a stale preview selection");
+   menu->entries.list = saved_lists;
+   menu->selection_ptr = selection;
+   menu->thumbnail_path_data = saved;
+   if (init)
+      retroarch_config_deinit();
+}
+
 static void check_browser_values(void)
 {
    static const unsigned types[] = {
@@ -1807,6 +1874,7 @@ int main(void)
       check_footer(ozone, widths[i], 0.75f, true);
    }
    check_browser_values();
+   check_browser_preview();
    check_zoom_bars();
    check_settings_search_right(ozone);
    check_sidebar_artwork(ozone);

@@ -10273,28 +10273,37 @@ static void ozone_set_thumbnail_content(void *data, const char *s)
       }
    }
 #endif
-   else if (!strcmp(s, "imageviewer"))
+   else if (s && string_is_equal(s, "imageviewer"))
    {
-      /* Filebrowser image updates */
-      size_t selection           = menu_st->selection_ptr;
-      file_list_t *selection_buf = MENU_LIST_GET_SELECTION(menu_list, 0);
-      /* selection_ptr can exceed the list size when the list is
-       * rebuilt before the navigation pointer is re-clamped; guard
-       * the index like the other accesses in this file (cf. #18797). */
-      ozone_node_t *node         = (selection < selection_buf->size)
-         ? (ozone_node_t*)selection_buf->list[selection].userdata
-         : NULL;
+      file_list_t *list = MENU_LIST_GET_SELECTION(menu_list, 0);
+      size_t selection = menu_st->selection_ptr;
+      const ozone_node_t *node = list && selection < list->size
+            ? (const ozone_node_t*)list->list[selection].userdata : NULL;
+      bool available = false;
 
-      if (node)
+      if (node && node->fullpath && *node->fullpath)
       {
          menu_entry_t entry;
-
+         const char *path;
          MENU_ENTRY_INITIALIZE(entry);
          entry.flags |= MENU_ENTRY_FLAG_PATH_ENABLED;
-         menu_entry_get(&entry, 0, selection, NULL, true);
-
-         if (*entry.path && node->fullpath && *node->fullpath)
-            gfx_thumbnail_set_content_image(menu_st->thumbnail_path_data, node->fullpath, entry.path);
+         /* Consume the borrowed filename while the row is live. */
+         path = menu_entry_get_draw(&entry, selection, list);
+         if (*path && (entry.type == FILE_TYPE_IMAGEVIEWER
+                  || entry.type == FILE_TYPE_IMAGE
+                  || image_type_is_movie(image_texture_get_type(path))
+                  || menu_media_music_supported(path)))
+            available = gfx_thumbnail_set_content_image(
+                  menu_st->thumbnail_path_data, node->fullpath, path);
+      }
+      if (available)
+         ozone->flags |= OZONE_FLAG_WANT_THUMBNAIL_BAR
+                       | OZONE_FLAG_FULLSCREEN_THUMBNAILS_AVAILABLE;
+      else
+      {
+         gfx_thumbnail_set_content(menu_st->thumbnail_path_data, NULL);
+         ozone->flags &= ~(OZONE_FLAG_WANT_THUMBNAIL_BAR
+                         | OZONE_FLAG_FULLSCREEN_THUMBNAILS_AVAILABLE);
       }
    }
    else if (s && *s)
@@ -15799,8 +15808,6 @@ static void ozone_selection_changed(ozone_handle_t *ozone, bool allow_animation)
    if (ozone->selection != new_selection)
    {
       uintptr_t tag                = (uintptr_t)selection_buf;
-      size_t selection             = new_selection;
-
 
       ozone->selection_old         = ozone->selection;
       ozone->selection             = new_selection;
@@ -15843,36 +15850,10 @@ static void ozone_selection_changed(ozone_handle_t *ozone, bool allow_animation)
          /* Filebrowser image updates */
          else if (ozone->flags & OZONE_FLAG_IS_FILE_LIST)
          {
-            menu_entry_t entry;
-            MENU_ENTRY_INITIALIZE(entry);
-            entry.flags |= MENU_ENTRY_FLAG_PATH_ENABLED;
-            menu_entry_get(&entry, 0, selection, NULL, true);
-
-            if (   (entry.type == FILE_TYPE_IMAGEVIEWER)
-                || (entry.type == FILE_TYPE_IMAGE)
-                /* WebM and MP4 files preview like images: the thumbnail
-                 * pipeline decodes their video track */
-                || image_type_is_movie(image_texture_get_type(entry.path))
-                || menu_media_music_supported(entry.path))
-            {
-               ozone_set_thumbnail_content(ozone, "imageviewer");
-               update_thumbnails = true;
-               ozone->flags |= OZONE_FLAG_WANT_THUMBNAIL_BAR
-                             | OZONE_FLAG_FULLSCREEN_THUMBNAILS_AVAILABLE;
-            }
-            else
-            {
-               /* If this is a file list and current
-                * entry is not an image, have to 'reset'
-                * content + right/left thumbnails
-                * (otherwise last loaded thumbnail will
-                * persist, and be shown on the wrong entry) */
-               gfx_thumbnail_set_content(menu_st->thumbnail_path_data, NULL);
+            ozone_set_thumbnail_content(ozone, "imageviewer");
+            if (!(ozone->flags & OZONE_FLAG_WANT_THUMBNAIL_BAR))
                ozone_unload_thumbnail_textures(ozone);
-               update_thumbnails = true;
-               ozone->flags &= ~(OZONE_FLAG_WANT_THUMBNAIL_BAR
-                               | OZONE_FLAG_FULLSCREEN_THUMBNAILS_AVAILABLE);
-            }
+            update_thumbnails = true;
          }
 
          if (update_thumbnails)
@@ -17213,8 +17194,8 @@ static void ozone_populate_entries(
                    || list->list[selection].type == FILE_TYPE_IMAGE))
             {
                ozone_set_thumbnail_content(ozone, "imageviewer");
-               ozone->flags |= OZONE_FLAG_WANT_THUMBNAIL_BAR;
-               ozone_update_thumbnail_image(ozone);
+               if (ozone->flags & OZONE_FLAG_WANT_THUMBNAIL_BAR)
+                  ozone_update_thumbnail_image(ozone);
             }
             else
                ozone->flags &= ~OZONE_FLAG_WANT_THUMBNAIL_BAR;
