@@ -74,6 +74,21 @@ typedef struct
    uint16_t scanline[SCANLINE_ROOM];
 } video_driver_state_t;
 
+/* Run the menu path up to core_run(), then the video callback's
+ * elapsed-time calculation with a 5 ms core. */
+typedef struct
+{
+   retro_time_t core_run_time;
+   retro_time_t core_runtime_last;
+   unsigned flags;
+} test_loop_t;
+typedef struct { unsigned flags; } test_input_t;
+#define INP_FLAG_BLOCK_LIBRETRO_INPUT 1
+#define RUNLOOP_FLAG_PAUSED 1
+#define RUNLOOP_NOW(st, mark) t_now
+#define video_driver_ff_frameskip_decide(t) ((void)(t))
+#define calendar_time_set_held(x) ((void)0)
+static void test_video_sample(test_loop_t *runloop_st, retro_time_t new_time);
 #include "scanline_wait_driver.h"
 
 static unsigned failures;
@@ -115,6 +130,22 @@ int main(void)
 
    CHECK(SCANLINE_LAST <= SCANLINE_ROOM, "the test's state is too small");
    t_now = 1000000;
+   {
+      test_loop_t loop = { 0, 990000, 0 };
+      test_input_t input = { 0 };
+      menu_frame(&loop, &input, false, t_now - 500);
+      CHECK(!input.flags && !loop.core_run_time, "cached frame skips the core");
+      menu_frame(&loop, &input, true, t_now - 500);
+      CHECK(loop.core_run_time == 5000, "menu measures the core from its actual start");
+      memset(&st, 0, sizeof(st));
+      st.scanline[SCANLINE_TARGET] = TARGET;
+      st.scanline[SCANLINE_ACTIVE] = ACTIVE;
+      beam = arrives + 3;
+      beam_len = 1;
+      beam_at = 0;
+      video_driver_scanline_after_frame(&st, 8333, (uint16_t)loop.core_run_time);
+      CHECK(t_now - 1000000 + 5000 < 8333, "menu sleep fits the 120 Hz frame");
+   }
 
    wait_for(&st, arrives, 5, 4000, &polled);
    CHECK(polls == 4 && st.scanline[SCANLINE_TARGET] == 640,

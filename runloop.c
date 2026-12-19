@@ -8581,6 +8581,8 @@ static bool display_menu_libretro(
 
       video_driver_ff_frameskip_decide(current_time);
       calendar_time_set_held(runloop_calendar_held());
+      /* Scanline Sync needs the time spent in the core behind the menu. */
+      runloop_st->core_run_time = RUNLOOP_NOW(runloop_st, CPU_FEATURES_MARK());
       if (!core_run())
          runloop_st->menu_core_skipped = true;
       runloop_load_deferred_auto_state();

@@ -21,8 +21,8 @@ endif
 all: $(TARGET)
 
 # The wait and its state's indices, taken from the driver.
-scanline_wait_driver.h: $(CORE_DIR)/gfx/video_driver.h $(CORE_DIR)/gfx/video_driver.c extract_scanline.awk
-	awk -f extract_scanline.awk $(CORE_DIR)/gfx/video_driver.h $(CORE_DIR)/gfx/video_driver.c > $@.tmp && mv $@.tmp $@
+scanline_wait_driver.h: $(CORE_DIR)/gfx/video_driver.h $(CORE_DIR)/gfx/video_driver.c $(CORE_DIR)/runloop.c extract_scanline.awk
+	awk -f extract_scanline.awk $(CORE_DIR)/gfx/video_driver.h $(CORE_DIR)/gfx/video_driver.c $(CORE_DIR)/runloop.c > $@.tmp && mv $@.tmp $@
 
 scanline_wait_test.o: scanline_wait_driver.h
 
