@@ -2020,35 +2020,31 @@ static bool pix16_list_label(pix16_t *pix, int x, int y, const char *s,
    return pix16_text_ticker(pix, x, y, s, color, cols, selected);
 }
 
-/* Face buttons by position: RetroPad A is the right one, B the bottom */
-enum pix16_face { PIX16_FACE_RIGHT = 0, PIX16_FACE_BOTTOM };
-
-/* Dark round button with the symbol or letter of the chosen style */
+/* Dark round button with the symbol or letter of the chosen style. */
 static void pix16_face_icon(pix16_t *pix, int x, int y,
-      enum pix16_face f, unsigned style)
+      enum menu_button_symbol face, unsigned style)
 {
-   static const uint8_t sym[4][6] = {
-      { 0x1E, 0x21, 0x21, 0x21, 0x21, 0x1E },   /* circle */
-      { 0x21, 0x12, 0x0C, 0x0C, 0x12, 0x21 },   /* cross  */
-      { 0x0C, 0x12, 0x12, 0x1E, 0x12, 0x12 },   /* A      */
-      { 0x1C, 0x12, 0x1C, 0x12, 0x12, 0x1C }    /* B      */
-   };
-   /* [style][face]: symbol, colour */
-   static const uint8_t face_sym[MENU_BUTTONS_LAST][2] = {
-      { 0, 1 }, { 2, 3 }, { 3, 2 }
-   };
-   static const uint32_t face_col[MENU_BUTTONS_LAST][2] = {
-      { 0xFFF07070, 0xFF8AB4F8 },   /* red circle, blue cross */
-      { 0xFFF07070, 0xFFF0D050 },   /* red A, yellow B */
-      { 0xFFF07070, 0xFF6CD86C }    /* red B, green A */
+   static const uint32_t colors[] = {
+      0, 0xFFF07070, 0xFF8AB4F8, 0xFFF090D0, 0xFF6CD86C,
+      0xFFF07070, 0xFFF0D050, 0xFF8AB4F8, 0xFF6CD86C
    };
    unsigned family = style < MENU_BUTTONS_AUTO ? style : pix->guide.family;
-   unsigned st = family < MENU_BUTTONS_AUTO ? family : MENU_BUTTONS_NINTENDO;
-   const uint8_t *g = sym[face_sym[st][f]];
+   const uint8_t *g = menu_button_pixels(face);
    uint16_t edge = pix->conv(0xFF0A0A14);
    uint16_t body = pix->conv(0xFF3A3A48);
-   uint16_t c    = pix->conv(face_col[st][f]);
+   uint16_t c;
    int r, k;
+   if (!g)
+      return;
+   if (family == MENU_BUTTONS_XBOX && face >= MENU_SYMBOL_A)
+   {
+      static const uint32_t xbox[] = {
+         0xFF6CD86C, 0xFFF07070, 0xFF8AB4F8, 0xFFF0D050
+      };
+      c = pix->conv(xbox[face - MENU_SYMBOL_A]);
+   }
+   else
+      c = pix->conv(colors[face]);
 
    pix16_fill(pix, x + 2, y,     6, 10, edge);
    pix16_fill(pix, x + 1, y + 1, 8,  8, edge);
@@ -2067,14 +2063,14 @@ typedef struct
 {
    const char *text;
    int width;
-   enum pix16_face face;
+   enum menu_button_symbol face;
 } pix16_button_t;
 
 /* Keep the pill (also a pointer target) when the action has no key. */
 static const char *pix16_button_label(const pix16_t *pix,
-      enum menu_action action, unsigned *face)
+      enum menu_action action)
 {
-   const char *name = menu_button_style_label(action, pix->buttons, face);
+   const char *name = menu_button_style_label(action, pix->buttons, NULL);
    if (string_is_empty(name))
       return pix->guide.keys ? "-" : "?";
    return name;
@@ -2088,7 +2084,7 @@ static const char *pix16_select_name(const pix16_t *pix)
       return "...";
    if (pix->guide.keys && !pix->guide.unified)
       return narrow ? "RSFT" : "RSHIFT";
-   name = pix16_button_label(pix, MENU_ACTION_INFO, NULL);
+   name = pix16_button_label(pix, MENU_ACTION_INFO);
    if (narrow && string_is_equal_noncase(name, "SELECT"))
       return "SEL";
    return name;
@@ -2118,21 +2114,17 @@ static const char *pix16_okback_key(bool ok)
 }
 
 static const char *pix16_face_text(const pix16_t *pix, bool ok,
-      enum pix16_face *face)
+      enum menu_button_symbol *face)
 {
    enum menu_action action = ok ? MENU_ACTION_OK : MENU_ACTION_CANCEL;
-   unsigned pos;
    const char *label;
    if (pix->touch_guide)
       return ok ? ">" : "<";
    if (pix->guide.keys && !pix->guide.unified)
       return pix16_okback_key(ok);
-   label = pix16_button_label(pix, action, &pos);
-   if (pos != RETRO_DEVICE_ID_JOYPAD_A && pos != RETRO_DEVICE_ID_JOYPAD_B)
-      return label;
-   *face = pos == RETRO_DEVICE_ID_JOYPAD_B
-         ? PIX16_FACE_BOTTOM : PIX16_FACE_RIGHT;
-   return NULL;
+   label = pix16_button_label(pix, action);
+   *face = pix->guide.keys ? MENU_SYMBOL_NONE : menu_button_symbol_id(label);
+   return *face == MENU_SYMBOL_NONE ? label : NULL;
 }
 
 static void pix16_measure_face(const pix16_t *pix, bool ok, pix16_button_t *button)
@@ -3158,8 +3150,10 @@ static void pix16_button_preview(pix16_t *pix, int x, int y,
          return;
       }
    }
-   pix16_face_icon(pix, x, y - 1, PIX16_FACE_BOTTOM, style);
-   pix16_face_icon(pix, x + 12, y - 1, PIX16_FACE_RIGHT, style);
+   pix16_face_icon(pix, x, y - 1, style == MENU_BUTTONS_PLAYSTATION
+         ? MENU_SYMBOL_CROSS : style == MENU_BUTTONS_XBOX ? MENU_SYMBOL_A : MENU_SYMBOL_B, style);
+   pix16_face_icon(pix, x + 12, y - 1, style == MENU_BUTTONS_PLAYSTATION
+         ? MENU_SYMBOL_CIRCLE : style == MENU_BUTTONS_XBOX ? MENU_SYMBOL_B : MENU_SYMBOL_A, style);
 }
 
 static void pix16_dropdown(pix16_t *pix, int right, int y, uint16_t color)
@@ -7663,15 +7657,15 @@ static int pix16_guide_item_width(pix16_t *pix, pix16_guide_item_t *it,
    if (it->key == 'L')
    {
       it->button.text = keys ? (narrow ? "PGU" : "PGUP")
-            : pix16_button_label(pix, MENU_ACTION_SCROLL_UP, NULL);
+            : pix16_button_label(pix, MENU_ACTION_SCROLL_UP);
       right->text = keys ? (narrow ? "PGD" : "PGDN")
-            : pix16_button_label(pix, MENU_ACTION_SCROLL_DOWN, NULL);
+            : pix16_button_label(pix, MENU_ACTION_SCROLL_DOWN);
       right->width = pix16_text_w(right->text) + pad;
       w += right->width + PIX16_PAIR_GAP(pix);
    }
    else
       it->button.text = keys ? (narrow ? "SPC" : "SPACE")
-            : pix16_button_label(pix, MENU_ACTION_START, NULL);
+            : pix16_button_label(pix, MENU_ACTION_START);
    it->button.width = pix16_text_w(it->button.text) + pad;
    return w + it->button.width + PIX16_PILL_GAP(pix);
 }

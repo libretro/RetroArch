@@ -3830,8 +3830,8 @@ static void materialui_render_messagebox(
          gfx_display_blend_begin(dispctx, userdata);
 
          if (buttons.icon[b] && !text_only
-               && !menu_button_draw(mui->font_data.list.font,
-                     menu_dialog_legend(buttons.icon[b]), icon_x,
+               && !menu_button_draw(NULL, p_disp, userdata, mui->font_data.list.font,
+                     menu_dialog_legend(buttons.icon[b]), row_y + dy + icon_padding, icon_x,
                      label_y + dy, icon_size, video_dims,
                      lit ? mui->colors.list_text_highlighted : mui->colors.list_text))
          {

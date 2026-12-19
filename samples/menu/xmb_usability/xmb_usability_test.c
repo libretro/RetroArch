@@ -85,7 +85,7 @@ static bool value_borrowed;
 void xmb_test_hint_stream(gfx_display_t *display, void *data, unsigned dims,
       const gfx_display_mesh_stream_t *stream, const gfx_display_mesh_draw_t *draw)
 {
-   static gfx_display_mesh_vertex_t vertices[103];
+   static gfx_display_mesh_vertex_t vertices[169];
    unsigned i;
    (void)display;
    (void)data;
@@ -1837,11 +1837,11 @@ static void xmb_test_options_hint(xmb_handle_t *xmb, file_list_t *list)
    xmb->use_ps3_layout = false;
    CHECK(xmb_options_hint_alpha(xmb, list, 0, 1000000) == 0,
          "PSP layout is independent of the PS3 hint");
-   xmb_options_hint_symbol(&triangle, "Triangle");
-   triangle.x = 100; triangle.y = 100; triangle.size = 12;
-   triangle.width = 1280; triangle.height = 720;
-   triangle.rgba[0] = 15; triangle.rgba[1] = 30;
-   triangle.rgba[2] = 45; triangle.rgba[3] = 128;
+   menu_button_glyph_set(&triangle.glyph, "Triangle");
+   triangle.glyph.x = 100; triangle.glyph.y = 100; triangle.glyph.size = 12;
+   triangle.glyph.width = 1280; triangle.glyph.height = 720;
+   triangle.glyph.rgba[0] = 15; triangle.glyph.rgba[1] = 30;
+   triangle.glyph.rgba[2] = 45; triangle.glyph.rgba[3] = 128;
    triangle.left = 98; triangle.top = 98; triangle.right = 200; triangle.bottom = 116;
    vertices[24].rgba[3] = 37;
    CHECK(xmb_options_hint_mesh_write(&triangle, vertices) == 24
@@ -1854,17 +1854,17 @@ static void xmb_test_options_hint(xmb_handle_t *xmb, file_list_t *list)
             "triangle stream preserves the menu tint and bounded geometry");
    CHECK(vertices[0].rgba[0] == 255 && vertices[0].rgba[3] == 57,
          "dark text receives a light translucent options backing");
-   triangle.rgba[0] = triangle.rgba[1] = triangle.rgba[2] = 240;
+   triangle.glyph.rgba[0] = triangle.glyph.rgba[1] = triangle.glyph.rgba[2] = 240;
    xmb_options_hint_mesh_write(&triangle, vertices);
    CHECK(vertices[0].rgba[0] == 0 && vertices[6].rgba[0] == 240,
          "light text receives a dark backing without losing its tint");
-   xmb_options_hint_symbol(&triangle, "Y");
+   menu_button_glyph_set(&triangle.glyph, "Custom");
    vertices[6].rgba[3] = 37;
    CHECK(xmb_options_hint_mesh_write(&triangle, vertices) == 6
          && vertices[6].rgba[3] == 37,
          "text legends write only the backing into the vertex lend");
-   xmb_options_hint_symbol(&triangle, "Triangle");
-   triangle.rgba[3] = 0;
+   menu_button_glyph_set(&triangle.glyph, "Triangle");
+   triangle.glyph.rgba[3] = 0;
    xmb_options_hint_mesh_write(&triangle, vertices);
    CHECK(vertices[0].rgba[3] == 0 && vertices[6].rgba[3] == 0,
          "options backing and triangle disappear together");
@@ -2353,6 +2353,13 @@ static void xmb_test_hint_remaps(xmb_handle_t *xmb, file_list_t *list)
       xmb_draw_options_hint(xmb, &video, NULL, &display, list, 0);
       CHECK(hint_vertices == counts[i], "remapped face button uses its own symbol");
    }
+   menu->legend_family = MENU_BUTTONS_XBOX;
+   xmb_draw_options_hint(xmb, &video, NULL, &display, list, 0);
+   CHECK(hint_vertices == 120, "Xbox bottom button draws a circled A");
+   menu->legend_family = MENU_BUTTONS_NINTENDO;
+   xmb_draw_options_hint(xmb, &video, NULL, &display, list, 0);
+   CHECK(hint_vertices == 168, "Nintendo bottom button draws a circled B");
+   menu->legend_family = MENU_BUTTONS_PLAYSTATION;
    names.joykey = strdup("Action Button Up (4)");
    names.joyaxis = NULL;
    input_autoconf_bind_names_take(0, faces[3], &names);
@@ -2535,16 +2542,16 @@ static void xmb_test_button_labels(void)
    {
       static const uint16_t textures[] = MENU_BUTTON_TEXTURES(
             XMB_TEXTURE_INPUT_, XMB_TEXTURE_LAST);
-      CHECK(menu_button_draw_legend(NULL, MENU_ACTION_OK, 0, 0, 20, 0, 0,
+      CHECK(menu_button_draw_legend(NULL, NULL, NULL, NULL, MENU_ACTION_OK, 0, 0, 0, 20, 0, 0,
             textures) == XMB_TEXTURE_INPUT_BTN_D
-            && menu_button_draw_legend(NULL, MENU_ACTION_CANCEL, 0, 0, 20, 0, 0,
+            && menu_button_draw_legend(NULL, NULL, NULL, NULL, MENU_ACTION_CANCEL, 0, 0, 0, 20, 0, 0,
                   textures) == XMB_TEXTURE_INPUT_BTN_R,
             "pointer icons follow the swapped confirm and cancel actions");
       menu->legend_pad = MAX_USERS;
       menu->input_state.pointer.type = MENU_POINTER_TOUCHSCREEN;
-      CHECK(menu_button_draw_legend(NULL, MENU_ACTION_OK, 0, 0, 20, 0, 0,
+      CHECK(menu_button_draw_legend(NULL, NULL, NULL, NULL, MENU_ACTION_OK, 0, 0, 0, 20, 0, 0,
             textures) == XMB_TEXTURE_LAST
-            && menu_button_draw_legend(NULL, MENU_ACTION_RIGHT, 0, 0, 20, 0, 0,
+            && menu_button_draw_legend(NULL, NULL, NULL, NULL, MENU_ACTION_RIGHT, 0, 0, 0, 20, 0, 0,
                   textures) != XMB_TEXTURE_LAST,
             "touch keeps paging arrows without advertising a face button");
    }

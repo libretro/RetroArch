@@ -16162,12 +16162,246 @@ const char *menu_button_style_label(enum menu_action action,
    return menu_button_resolve(action, style, icon, NULL);
 }
 
-bool menu_button_draw(font_data_t *font, const char *key,
+/* Match the resolved name, including explicit autoconfig labels. */
+enum menu_button_symbol menu_button_symbol_id(const char *label)
+{
+   if (string_is_empty(label))
+      return MENU_SYMBOL_NONE;
+   if (!label[1])
+   {
+      switch (label[0])
+      {
+         case 'A': case 'a': return MENU_SYMBOL_A;
+         case 'B': case 'b': return MENU_SYMBOL_B;
+         case 'X': case 'x': return MENU_SYMBOL_X;
+         case 'Y': case 'y': return MENU_SYMBOL_Y;
+         default: return MENU_SYMBOL_NONE;
+      }
+   }
+   if (string_is_equal_noncase(label, "Triangle"))
+      return MENU_SYMBOL_TRIANGLE;
+   if (string_is_equal_noncase(label, "Square"))
+      return MENU_SYMBOL_SQUARE;
+   if (string_is_equal_noncase(label, "Cross"))
+      return MENU_SYMBOL_CROSS;
+   if (string_is_equal_noncase(label, "Circle"))
+      return MENU_SYMBOL_CIRCLE;
+   return MENU_SYMBOL_NONE;
+}
+
+/* Six-pixel masks for direct framebuffer drawing, in symbol order. */
+const uint8_t *menu_button_pixels(enum menu_button_symbol id)
+{
+   static const uint8_t pixels[][6] = {
+      { 0x1E, 0x21, 0x21, 0x21, 0x21, 0x1E },
+      { 0x21, 0x12, 0x0C, 0x0C, 0x12, 0x21 },
+      { 0x3F, 0x21, 0x21, 0x21, 0x21, 0x3F },
+      { 0x0C, 0x0C, 0x12, 0x12, 0x21, 0x3F },
+      { 0x0C, 0x12, 0x12, 0x1E, 0x12, 0x12 },
+      { 0x1C, 0x12, 0x1C, 0x12, 0x12, 0x1C },
+      { 0x21, 0x12, 0x0C, 0x0C, 0x12, 0x21 },
+      { 0x21, 0x12, 0x0C, 0x0C, 0x0C, 0x0C }
+   };
+   return id > MENU_SYMBOL_NONE && id <= MENU_SYMBOL_Y ? pixels[id - 1] : NULL;
+}
+
+static const uint8_t menu_button_ring[][8] = {
+   { 50, 0, 31, 4, 50, 12, 35, 15 },
+   { 31, 4, 15, 15, 35, 15, 23, 23 },
+   { 15, 15, 4, 31, 23, 23, 15, 35 },
+   { 4, 31, 0, 50, 15, 35, 12, 50 },
+   { 0, 50, 4, 69, 12, 50, 15, 65 },
+   { 4, 69, 15, 85, 15, 65, 23, 77 },
+   { 15, 85, 31, 96, 23, 77, 35, 85 },
+   { 31, 96, 50, 100, 35, 85, 50, 88 },
+   { 50, 100, 69, 96, 50, 88, 65, 85 },
+   { 69, 96, 85, 85, 65, 85, 77, 77 },
+   { 85, 85, 96, 69, 77, 77, 85, 65 },
+   { 96, 69, 100, 50, 85, 65, 88, 50 },
+   { 100, 50, 96, 31, 88, 50, 85, 35 },
+   { 96, 31, 85, 15, 85, 35, 77, 23 },
+   { 85, 15, 69, 4, 77, 23, 65, 15 },
+   { 69, 4, 50, 0, 65, 15, 50, 12 }
+};
+
+/* Each stroke is a quad, in hundredths of the button size. Split the
+ * short arms of the cross at the diagonal so the fade never overlaps. */
+void menu_button_glyph_set(menu_button_glyph_t *hint,
+      const char *button)
+{
+   static const uint8_t triangle[][8] = {
+      { 50, 0, 0, 100, 50, 24, 20, 88 },
+      { 0, 100, 100, 100, 20, 88, 80, 88 },
+      { 100, 100, 50, 0, 80, 88, 50, 24 }
+   };
+   static const uint8_t square[][8] = {
+      { 0, 0, 0, 100, 12, 12, 12, 88 },
+      { 0, 100, 100, 100, 12, 88, 88, 88 },
+      { 100, 100, 100, 0, 88, 88, 88, 12 },
+      { 100, 0, 0, 0, 88, 12, 12, 12 }
+   };
+   static const uint8_t cross[][8] = {
+      { 10, 0, 0, 10, 100, 90, 90, 100 },
+      { 100, 10, 90, 0, 60, 50, 50, 40 },
+      { 50, 60, 40, 50, 10, 100, 0, 90 }
+   };
+   /* The letters sit inside the same outline used by Circle. */
+   static const uint8_t a[][8] = {
+      { 45, 24, 55, 24, 24, 76, 35, 76 },
+      { 55, 24, 50, 37, 76, 76, 65, 76 },
+      { 40, 55, 60, 55, 37, 64, 63, 64 }
+   };
+   static const uint8_t b[][8] = {
+      { 32, 24, 42, 24, 32, 76, 42, 76 },
+      { 42, 24, 58, 24, 42, 33, 55, 33 },
+      { 58, 24, 68, 34, 55, 33, 59, 37 },
+      { 68, 34, 68, 44, 59, 37, 59, 41 },
+      { 68, 44, 62, 50, 59, 41, 54, 46 },
+      { 42, 46, 54, 46, 42, 54, 54, 54 },
+      { 54, 46, 62, 50, 54, 54, 62, 50 },
+      { 62, 50, 69, 57, 54, 54, 60, 60 },
+      { 69, 57, 69, 66, 60, 60, 60, 63 },
+      { 69, 66, 59, 76, 60, 63, 56, 67 },
+      { 59, 76, 42, 76, 56, 67, 42, 67 }
+   };
+   static const uint8_t x[][8] = {
+      { 25, 26, 38, 26, 62, 74, 75, 74 },
+      { 62, 26, 75, 26, 50, 42, 56, 50 },
+      { 44, 50, 50, 58, 25, 74, 38, 74 }
+   };
+   static const uint8_t y[][8] = {
+      { 24, 26, 36, 26, 45, 56, 50, 46 },
+      { 64, 26, 76, 26, 50, 46, 55, 56 },
+      { 45, 56, 50, 46, 55, 56, 55, 56 },
+      { 45, 56, 55, 56, 45, 76, 55, 76 }
+   };
+
+   static const struct
+   {
+      const uint8_t (*quads)[8];
+      uint8_t count;
+   } shapes[] = {
+      { NULL, 0 },
+      { menu_button_ring, ARRAY_SIZE(menu_button_ring) },
+      { cross, ARRAY_SIZE(cross) },
+      { square, ARRAY_SIZE(square) },
+      { triangle, ARRAY_SIZE(triangle) },
+      { a, ARRAY_SIZE(a) },
+      { b, ARRAY_SIZE(b) },
+      { x, ARRAY_SIZE(x) },
+      { y, ARRAY_SIZE(y) }
+   };
+   enum menu_button_symbol id = menu_button_symbol_id(button);
+   hint->symbol = shapes[id].quads;
+   hint->ring = id >= MENU_SYMBOL_A ? ARRAY_SIZE(menu_button_ring) : 0;
+   hint->strokes = shapes[id].count + hint->ring;
+}
+
+unsigned menu_button_glyph_write(void *data, gfx_display_mesh_vertex_t *vertices)
+{
+   static const unsigned corners[6] = {0, 2, 4, 4, 2, 6};
+   const menu_button_glyph_t *hint = (const menu_button_glyph_t*)data;
+   float unit = hint->size * 0.01f;
+   float x = hint->x * 2 / hint->width - 1;
+   float y = 1 - hint->y * 2 / hint->height;
+   float dx = unit * 2 / hint->width;
+   float dy = unit * 2 / hint->height;
+   unsigned edge, i, out = 0;
+   /* The display consumes this stream synchronously. Write straight into
+    * its lend; there is no intermediate vertex or image buffer. */
+   for (edge = 0; edge < hint->strokes; edge++)
+   {
+      const uint8_t *stroke = edge < hint->ring ? menu_button_ring[edge]
+            : hint->symbol[edge - hint->ring];
+      for (i = 0; i < 6; i++)
+      {
+         const uint8_t *point = stroke + corners[i];
+         gfx_display_mesh_vertex_t *v = &vertices[out++];
+         v->x = x + point[0] * dx;
+         v->y = y - point[1] * dy;
+         v->z = 0;
+         v->u = v->v = 0;
+         v->rgba[0] = hint->rgba[0];
+         v->rgba[1] = hint->rgba[1];
+         v->rgba[2] = hint->rgba[2];
+         v->rgba[3] = hint->rgba[3];
+      }
+   }
+   return out;
+}
+
+static unsigned menu_button_batch_write(void *data, gfx_display_mesh_vertex_t *vertices)
+{
+   menu_button_batch_t *batch = (menu_button_batch_t*)data;
+   unsigned i, out = 0;
+   for (i = 0; i < batch->count; i++)
+      out += menu_button_glyph_write(&batch->glyphs[i], vertices + out);
+   return out;
+}
+
+void menu_button_batch_flush(menu_button_batch_t *batch, gfx_display_t *display,
+      void *userdata, unsigned dims)
+{
+   gfx_display_mesh_stream_t stream;
+   gfx_display_mesh_draw_t draw = {0};
+   if (!batch->count)
+      return;
+   stream.write = menu_button_batch_write;
+   stream.user = batch;
+   stream.vertex_count = batch->vertices;
+   draw.program = GFX_MESH_PROGRAM_COLORED;
+   gfx_display_mesh_stream_draw(display, userdata, dims, &stream, &draw);
+   batch->count = batch->vertices = 0;
+}
+
+bool menu_button_draw(menu_button_batch_t *batch,
+      gfx_display_t *display, void *userdata,
+      font_data_t *font, const char *key, float top,
       float x, float y, float size, unsigned dims, uint32_t color)
 {
    int width;
    if (string_is_empty(key))
       return false;
+   if (display && display->dispctx && size >= 8.0f
+         && (display->dispctx->mesh_draw || display->dispctx->handles_vertex_strip)
+         && VIDEO_SCALE_W(dims) && VIDEO_SCALE_H(dims)
+         && !menu_button_uses_keyboard(menu_state_get_ptr()))
+   {
+      menu_button_glyph_t single;
+      menu_button_glyph_t *glyph = batch ? &batch->glyphs[batch->count] : &single;
+      menu_button_glyph_set(glyph, key);
+      if (glyph->symbol)
+      {
+         /* Inset the glyph inside the existing hit target, leaving a
+          * gap before the action caption even at narrow footer sizes. */
+         glyph->size = size * 0.72f;
+         glyph->x = x + (size - glyph->size) * 0.5f;
+         glyph->y = top + (size - glyph->size) * 0.5f;
+         glyph->width = VIDEO_SCALE_W(dims);
+         glyph->height = VIDEO_SCALE_H(dims);
+         glyph->rgba[0] = FONT_COLOR_GET_RED(color);
+         glyph->rgba[1] = FONT_COLOR_GET_GREEN(color);
+         glyph->rgba[2] = FONT_COLOR_GET_BLUE(color);
+         glyph->rgba[3] = FONT_COLOR_GET_ALPHA(color);
+         if (batch)
+         {
+            batch->vertices += glyph->strokes * 6;
+            if (++batch->count == ARRAY_SIZE(batch->glyphs))
+               menu_button_batch_flush(batch, display, userdata, dims);
+         }
+         else
+         {
+            gfx_display_mesh_stream_t stream;
+            gfx_display_mesh_draw_t draw = {0};
+            stream.write = menu_button_glyph_write;
+            stream.user = glyph;
+            stream.vertex_count = glyph->strokes * 6;
+            draw.program = GFX_MESH_PROGRAM_COLORED;
+            gfx_display_mesh_stream_draw(display, userdata, dims, &stream, &draw);
+         }
+         return true;
+      }
+   }
    width = font_driver_get_message_width(font, key, strlen(key), 1.0f);
    if (width <= 0 || width > size * 2.5f)
       return false;
@@ -16176,14 +16410,16 @@ bool menu_button_draw(font_data_t *font, const char *key,
    return true;
 }
 
-unsigned menu_button_draw_legend(font_data_t *font, enum menu_action action,
+unsigned menu_button_draw_legend(menu_button_batch_t *batch,
+      gfx_display_t *display, void *userdata,
+      font_data_t *font, enum menu_action action, float top,
       float x, float y, float size, unsigned dims, uint32_t color,
       const uint16_t *textures)
 {
    unsigned position;
    const char *key = menu_button_resolve(action, MENU_BUTTONS_AUTO,
          NULL, &position);
-   if (menu_button_draw(font, key, x, y, size, dims, color))
+   if (menu_button_draw(batch, display, userdata, font, key, top, x, y, size, dims, color))
       position = RARCH_FIRST_CUSTOM_BIND;
    return textures[position];
 }

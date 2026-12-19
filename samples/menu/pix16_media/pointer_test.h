@@ -258,6 +258,12 @@ static void pix16_pointer_test(struct menu_state *menu_st, const char *fixture)
          CHECK("remapped confirm uses the physical button pill",
                pix->glove_to_x == caption_x - pix16_text_w("#23")
                   - PIX16_PILL_PAD(pix) - PIX16_PILL_GAP(pix));
+         names.joykey = strdup("Triangle");
+         input_config_bind_names_take(0, id, &names);
+         pix16_load_settings(pix);
+         pix16_measure_face(pix, true, &button);
+         CHECK("a profile face name uses the compact symbol",
+               !button.text && button.face == MENU_SYMBOL_TRIANGLE && button.width == 13);
          names.joykey = strdup("A very long profile name that cannot fit in a dialog");
          pix16_load_settings(pix);
          pix->flags &= ~PIX16_FLAG_FORCE_REDRAW;

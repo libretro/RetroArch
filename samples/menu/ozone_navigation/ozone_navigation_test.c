@@ -286,6 +286,105 @@ static void check_playlist_category_icons(ozone_handle_t *ozone)
          "guarded category lookup loses the Music tab icon");
 }
 
+static unsigned glyph_draws, glyph_count;
+static gfx_display_mesh_vertex_t glyph_vertices[1025];
+
+static bool check_glyph_mesh(void *data, unsigned dims,
+      const struct gfx_display_mesh *mesh, const float *mvp,
+      uintptr_t texture, const float *tint)
+{
+   const gfx_display_mesh_stream_t *stream =
+         (const gfx_display_mesh_stream_t*)mesh->vertices;
+   (void)data;
+   (void)dims;
+   (void)mvp;
+   (void)texture;
+   (void)tint;
+   glyph_draws++;
+   CHECK(!mesh->id && mesh->vertex_count < ARRAY_SIZE(glyph_vertices),
+         "footer lends a bounded vertex stream");
+   if (mesh->id || mesh->vertex_count >= ARRAY_SIZE(glyph_vertices))
+      return false;
+   glyph_vertices[mesh->vertex_count].rgba[3] = 37;
+   glyph_count = stream->write(stream->user, glyph_vertices);
+   CHECK(glyph_count == mesh->vertex_count && glyph_vertices[glyph_count].rgba[3] == 37,
+         "the writer fills exactly the promised lend");
+   return true;
+}
+
+static void check_face_glyphs(ozone_handle_t *ozone)
+{
+   static const enum menu_action actions[] = {
+      MENU_ACTION_SCAN, MENU_ACTION_SEARCH, MENU_ACTION_OK, MENU_ACTION_CANCEL
+   };
+   static const unsigned ids[] = {
+      RETRO_DEVICE_ID_JOYPAD_Y, RETRO_DEVICE_ID_JOYPAD_X,
+      RETRO_DEVICE_ID_JOYPAD_B, RETRO_DEVICE_ID_JOYPAD_A
+   };
+   struct retro_keybind saved[4];
+   static gfx_display_t display;
+   static gfx_display_ctx_driver_t ctx;
+   struct menu_state *menu = menu_state_get_ptr();
+   settings_t *settings = config_get_ptr();
+   bool swap = settings->bools.input_menu_swap_ok_cancel_buttons;
+   unsigned dims = VIDEO_SCALE_PACK(640, 480);
+   unsigned i, j;
+   menu_button_batch_t batch;
+   for (i = 0; i < ARRAY_SIZE(ids); i++)
+   {
+      struct retro_keybind *bind = input_config_bind_edit(0, ids[i]);
+      saved[i] = *bind;
+      bind->joykey = NO_BTN;
+      bind->joyaxis = AXIS_NONE;
+   }
+   ctx.mesh_draw = check_glyph_mesh;
+   display.dispctx = &ctx;
+   settings->bools.input_menu_swap_ok_cancel_buttons = true;
+   batch.count = batch.vertices = 0;
+   for (i = 0; i < ARRAY_SIZE(actions); i++)
+      ozone_button_icon(ozone, &batch, &display, NULL, 10, actions[i],
+            dims, 40, 40 * i, 40);
+   CHECK(batch.count == 4 && batch.vertices == 156 && !glyph_draws,
+         "four PlayStation shapes queue together");
+   menu_button_batch_flush(&batch, &display, NULL, dims);
+   CHECK(glyph_draws == 1 && glyph_count == 156 && !batch.count && !batch.vertices,
+         "one submission for the four face buttons");
+   for (i = 0; i < glyph_count; i++)
+   {
+      unsigned slot = i < 24 ? 0 : i < 42 ? 1 : i < 60 ? 2 : 3;
+      float x = (glyph_vertices[i].x + 1) * 320 - slot * 40;
+      float y = (1 - glyph_vertices[i].y) * 240 - 10;
+      CHECK(x > 5 && x < 35 && y > 5 && y < 35,
+            "each glyph stays inset in its own icon slot");
+      CHECK(glyph_vertices[i].rgba[0] == FONT_COLOR_GET_RED(ozone->theme->text_rgba)
+            && glyph_vertices[i].rgba[3] == FONT_COLOR_GET_ALPHA(ozone->theme->text_rgba),
+            "glyph keeps the footer tint");
+   }
+   for (j = MENU_BUTTONS_NINTENDO; j <= MENU_BUTTONS_XBOX; j++)
+   {
+      menu->legend_family = j;
+      for (i = 0; i < ARRAY_SIZE(actions); i++)
+         ozone_button_icon(ozone, &batch, &display, NULL, 10, actions[i],
+               dims, 40, 40 * i, 40);
+      CHECK(batch.count == 4 && batch.glyphs[0].ring && batch.glyphs[1].ring
+            && batch.glyphs[2].ring && batch.glyphs[3].ring,
+            "lettered controllers use four circled face buttons");
+      menu_button_batch_flush(&batch, &display, NULL, dims);
+   }
+   CHECK(!footer_width_calls, "face symbols skip text measurement");
+   menu->legend_keyboard = true;
+   footer_width_unit = 200;
+   CHECK(!menu_button_draw(&batch, &display, NULL, ozone->fonts.footer.font,
+         "X", 10, 0, 40, 40, dims, 0xffffffff) && !batch.count
+         && footer_width_calls == 1, "a keyboard X stays on the text path");
+   footer_width_unit = 10;
+   menu->legend_keyboard = false;
+   for (i = 0; i < ARRAY_SIZE(ids); i++)
+      *input_config_bind_edit(0, ids[i]) = saved[i];
+   settings->bools.input_menu_swap_ok_cancel_buttons = swap;
+   menu->legend_family = MENU_BUTTONS_PLAYSTATION;
+}
+
 static void check_button_icons(ozone_handle_t *ozone)
 {
    struct menu_state *menu = menu_state_get_ptr();
@@ -308,17 +407,19 @@ static void check_button_icons(ozone_handle_t *ozone)
    menu->legend_pad = menu->legend_port = 0;
    menu->legend_keyboard = menu->legend_pointer = false;
    menu->legend_family = MENU_BUTTONS_PLAYSTATION;
+   footer_width_calls = 0;
+   check_face_glyphs(ozone);
    input_autoconf_bind_edit(0, left)->joykey = 42;
    input_config_bind_edit(0, search)->joykey = 42;
    names.joykey = strdup("Action Button Left (42)");
    input_autoconf_bind_names_take(0, left, &names);
    footer_width_calls = 0;
-   CHECK(ozone_button_icon(ozone, MENU_ACTION_SEARCH, dims, 20, 0, 40)
+   CHECK(ozone_button_icon(ozone, NULL, NULL, NULL, 0, MENU_ACTION_SEARCH, dims, 20, 0, 40)
          == OZONE_ENTRIES_ICONS_TEXTURE_INPUT_BTN_L,
          "a long profile label falls back to the remapped face");
    CHECK(footer_width_calls == 1, "measure a profile label once");
    menu->legend_pointer = true;
-   CHECK(ozone_button_icon(ozone, MENU_ACTION_SEARCH, dims, 20, 0, 40)
+   CHECK(ozone_button_icon(ozone, NULL, NULL, NULL, 0, MENU_ACTION_SEARCH, dims, 20, 0, 40)
          == OZONE_ENTRIES_ICONS_TEXTURE_INPUT_BTN_U && footer_width_calls == 1,
          "pointer mode keeps the native search icon without measuring text");
    menu->legend_pointer = false;
@@ -329,15 +430,15 @@ static void check_button_icons(ozone_handle_t *ozone)
       unsigned key = RETRO_KEYBIND_KEY(direction);
       bool unified = config_get_ptr()->bools.menu_unified_controls;
       direction->joykey = 42;
-      CHECK(ozone_button_icon(ozone, MENU_ACTION_RIGHT, dims, 20, 0, 40)
+      CHECK(ozone_button_icon(ozone, NULL, NULL, NULL, 0, MENU_ACTION_RIGHT, dims, 20, 0, 40)
             == OZONE_ENTRIES_ICONS_TEXTURE_INPUT_BTN_L,
             "a remapped page direction uses its physical face");
       direction->joykey = HAT_MAP(0, HAT_LEFT_MASK);
-      CHECK(ozone_button_icon(ozone, MENU_ACTION_RIGHT, dims, 20, 0, 40)
+      CHECK(ozone_button_icon(ozone, NULL, NULL, NULL, 0, MENU_ACTION_RIGHT, dims, 20, 0, 40)
             == OZONE_ENTRIES_ICONS_TEXTURE_INPUT_DPAD_L,
             "a reversed direction follows the primary hat");
       menu->legend_pointer = true;
-      CHECK(ozone_button_icon(ozone, MENU_ACTION_RIGHT, dims, 20, 0, 40)
+      CHECK(ozone_button_icon(ozone, NULL, NULL, NULL, 0, MENU_ACTION_RIGHT, dims, 20, 0, 40)
             == OZONE_ENTRIES_ICONS_TEXTURE_INPUT_DPAD_R,
             "pointer mode keeps the native direction");
       menu->legend_pointer = false;
@@ -356,17 +457,17 @@ static void check_button_icons(ozone_handle_t *ozone)
       menu->legend_keyboard = false;
    }
    input_config_bind_edit(0, search)->joykey = HAT_MAP(0, HAT_DOWN_MASK);
-   CHECK(ozone_button_icon(ozone, MENU_ACTION_SEARCH, dims, 8, 0, 40)
+   CHECK(ozone_button_icon(ozone, NULL, NULL, NULL, 0, MENU_ACTION_SEARCH, dims, 8, 0, 40)
          == OZONE_ENTRIES_ICONS_TEXTURE_INPUT_DPAD_D,
          "a primary hat uses its own direction");
    names.joykey = strdup("Custom direction");
    input_config_bind_names_take(0, search, &names);
-   CHECK(ozone_button_icon(ozone, MENU_ACTION_SEARCH, dims, 8, 0, 40)
+   CHECK(ozone_button_icon(ozone, NULL, NULL, NULL, 0, MENU_ACTION_SEARCH, dims, 8, 0, 40)
          == OZONE_ENTRIES_ICONS_TEXTURE_INPUT_DPAD_D,
          "a custom hat name keeps the same positional fallback");
    input_config_bind_names_drop(0, search);
    menu->legend_keyboard = true;
-   CHECK(ozone_button_icon(ozone, MENU_ACTION_START, dims, 8, 0, 40)
+   CHECK(ozone_button_icon(ozone, NULL, NULL, NULL, 0, MENU_ACTION_START, dims, 8, 0, 40)
          == OZONE_ENTRIES_ICONS_TEXTURE_LAST,
          "a keyboard shortcut must not turn into a controller icon");
    input_config_bind_edit(0, search)->joykey = NO_BTN;

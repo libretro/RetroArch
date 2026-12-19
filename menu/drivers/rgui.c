@@ -5877,6 +5877,7 @@ static void rgui_render_messagebox(
    menu_dialog_buttons_t buttons;
    const char *button_label[MENU_DIALOG_BUTTONS_MAX];
    const char *button_key[MENU_DIALOG_BUTTONS_MAX];
+   const uint8_t *button_pixels[MENU_DIALOG_BUTTONS_MAX];
    int key_width[MENU_DIALOG_BUTTONS_MAX];
    int button_w[MENU_DIALOG_BUTTONS_MAX];
    int button_x[MENU_DIALOG_BUTTONS_MAX];
@@ -5944,7 +5945,11 @@ static void rgui_render_messagebox(
       for (b = 0; b < buttons.count; b++)
       {
          const char *key = menu_dialog_legend(buttons.icon[b]);
-         int extra = string_is_empty(key) ? 0 : ((int)utf8len(key) + 1) * stride;
+         const uint8_t *pixels = menu_button_uses_keyboard(menu_st) ? NULL
+               : menu_button_pixels(menu_button_symbol_id(key));
+         int extra = pixels ? 6 + stride
+               : string_is_empty(key) ? 0 : ((int)utf8len(key) + 1) * stride;
+         button_pixels[b] = pixels;
          button_label[b] = msg_hash_to_str((enum msg_hash_enums)buttons.label[b]);
          button_key[b] = key;
          button_w[b] = ((int)utf8len(button_label[b]) + 2) * stride;
@@ -6139,9 +6144,22 @@ static void rgui_render_messagebox(
 
             if (key_width[b])
             {
-               rgui_blit_line(rgui, label_x, label_y, button_key[b],
-                     lit ? rgui->colors.hover_color : rgui->colors.normal_color,
-                     rgui->colors.shadow_color);
+               uint16_t color = lit ? rgui->colors.hover_color : rgui->colors.normal_color;
+               if (button_pixels[b])
+               {
+                  int top = cursor_y + (cursor_h - 6) / 2;
+                  int row, col;
+                  for (row = 0; row < 6; row++)
+                     for (col = 0; col < 6; col++)
+                        if ((button_pixels[b][row] & (0x20 >> col))
+                              && (unsigned)(top + row) < fb_height
+                              && (unsigned)(label_x + col) < fb_width)
+                           frame_buf_data[(top + row) * rgui->frame_buf.stride
+                                 + (label_x + col)] = color;
+               }
+               else
+                  rgui_blit_line(rgui, label_x, label_y, button_key[b],
+                        color, rgui->colors.shadow_color);
                label_x += key_width[b];
             }
             rgui_blit_line(rgui, label_x, label_y, button_label[b],

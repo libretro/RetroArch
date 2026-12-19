@@ -1585,13 +1585,56 @@ const char *menu_button_style_label(enum menu_action action,
    prefix##DPAD_U, prefix##DPAD_D, prefix##DPAD_L, prefix##DPAD_R, \
    prefix##BTN_R, prefix##BTN_U, prefix##LB, prefix##RB, \
    prefix##LT, prefix##RT, prefix##STCK_P, prefix##STCK_P, none }
-/* Draw the borrowed text if it fits and return the fallback texture
+enum menu_button_symbol
+{
+   MENU_SYMBOL_NONE = 0,
+   MENU_SYMBOL_CIRCLE,
+   MENU_SYMBOL_CROSS,
+   MENU_SYMBOL_SQUARE,
+   MENU_SYMBOL_TRIANGLE,
+   MENU_SYMBOL_A,
+   MENU_SYMBOL_B,
+   MENU_SYMBOL_X,
+   MENU_SYMBOL_Y
+};
+
+enum menu_button_symbol menu_button_symbol_id(const char *label);
+const uint8_t *menu_button_pixels(enum menu_button_symbol id);
+
+/* Shared face glyphs write directly into the display's vertex lend. */
+typedef struct menu_button_glyph
+{
+   const uint8_t (*symbol)[8];
+   float x, y, size, width, height;
+   uint8_t rgba[4];
+   uint8_t strokes, ring;
+} menu_button_glyph_t;
+
+void menu_button_glyph_set(menu_button_glyph_t *glyph, const char *button);
+unsigned menu_button_glyph_write(void *data, gfx_display_mesh_vertex_t *vertices);
+
+/* The footer queues just placement and static shape references.
+ * Initialize count and vertices to zero. A NULL batch draws immediately. */
+typedef struct menu_button_batch
+{
+   unsigned count, vertices;
+   menu_button_glyph_t glyphs[8];
+} menu_button_batch_t;
+
+void menu_button_batch_flush(menu_button_batch_t *batch, gfx_display_t *display,
+      void *userdata, unsigned dims);
+
+/* Draw a face glyph or borrowed text and return the fallback texture
  * index otherwise. Touch without a pad keeps only directional icons. */
-unsigned menu_button_draw_legend(font_data_t *font, enum menu_action action,
+unsigned menu_button_draw_legend(menu_button_batch_t *batch,
+      gfx_display_t *display, void *userdata,
+      font_data_t *font, enum menu_action action, float top,
       float x, float y, float size, unsigned dims, uint32_t color,
       const uint16_t *textures);
 const char *menu_dialog_legend(unsigned icon);
-bool menu_button_draw(font_data_t *font, const char *key,
+bool menu_button_draw(menu_button_batch_t *batch,
+      gfx_display_t *display, void *userdata,
+      font_data_t *font, const char *key, float top,
       float x, float y, float size, unsigned dims, uint32_t color);
 
 enum menu_dialog_icon

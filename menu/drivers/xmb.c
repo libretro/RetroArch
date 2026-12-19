@@ -2166,9 +2166,9 @@ XMB_NOINLINE static void xmb_render_messagebox_internal(
          gfx_display_blend_begin(dispctx, userdata);
 
          if (buttons.icon[b] && !text_only
-               && (icon = menu_button_draw_legend(xmb->font2,
+               && (icon = menu_button_draw_legend(NULL, p_disp, userdata, xmb->font2,
                      menu_dialog_button_action(buttons.icon[b]),
-                     icon_x, label_y + dy, icon_size, video_dims,
+                     row_y + dy + icon_padding, icon_x, label_y + dy, icon_size, video_dims,
                      0x444444ff, textures)) != XMB_TEXTURE_LAST)
          {
             /* Dimmed to half */
@@ -9541,78 +9541,9 @@ static float xmb_options_hint_alpha(const xmb_handle_t *xmb,
 
 typedef struct
 {
-   const uint8_t (*symbol)[8];
-   float x, y, size, width, height;
+   menu_button_glyph_t glyph;
    float left, top, right, bottom;
-   uint8_t rgba[4];
-   unsigned strokes;
 } xmb_options_hint_mesh_t;
-
-/* Each stroke is a quad, in hundredths of the button size. Split the
- * short arms of the cross at the diagonal so the fade never overlaps. */
-static void xmb_options_hint_symbol(xmb_options_hint_mesh_t *hint,
-      const char *button)
-{
-   static const uint8_t triangle[][8] = {
-      { 50, 0, 0, 100, 50, 24, 20, 88 },
-      { 0, 100, 100, 100, 20, 88, 80, 88 },
-      { 100, 100, 50, 0, 80, 88, 50, 24 }
-   };
-   static const uint8_t square[][8] = {
-      { 0, 0, 0, 100, 12, 12, 12, 88 },
-      { 0, 100, 100, 100, 12, 88, 88, 88 },
-      { 100, 100, 100, 0, 88, 88, 88, 12 },
-      { 100, 0, 0, 0, 88, 12, 12, 12 }
-   };
-   static const uint8_t cross[][8] = {
-      { 10, 0, 0, 10, 100, 90, 90, 100 },
-      { 100, 10, 90, 0, 60, 50, 50, 40 },
-      { 50, 60, 40, 50, 10, 100, 0, 90 }
-   };
-   static const uint8_t circle[][8] = {
-      { 50, 0, 31, 4, 50, 12, 35, 15 },
-      { 31, 4, 15, 15, 35, 15, 23, 23 },
-      { 15, 15, 4, 31, 23, 23, 15, 35 },
-      { 4, 31, 0, 50, 15, 35, 12, 50 },
-      { 0, 50, 4, 69, 12, 50, 15, 65 },
-      { 4, 69, 15, 85, 15, 65, 23, 77 },
-      { 15, 85, 31, 96, 23, 77, 35, 85 },
-      { 31, 96, 50, 100, 35, 85, 50, 88 },
-      { 50, 100, 69, 96, 50, 88, 65, 85 },
-      { 69, 96, 85, 85, 65, 85, 77, 77 },
-      { 85, 85, 96, 69, 77, 77, 85, 65 },
-      { 96, 69, 100, 50, 85, 65, 88, 50 },
-      { 100, 50, 96, 31, 88, 50, 85, 35 },
-      { 96, 31, 85, 15, 85, 35, 77, 23 },
-      { 85, 15, 69, 4, 77, 23, 65, 15 },
-      { 69, 4, 50, 0, 65, 15, 50, 12 }
-   };
-
-   hint->symbol  = NULL;
-   hint->strokes = 0;
-   if (!button || !button[0] || !button[1])
-      return;
-   if (string_is_equal_noncase(button, "Triangle"))
-   {
-      hint->symbol  = triangle;
-      hint->strokes = ARRAY_SIZE(triangle);
-   }
-   else if (string_is_equal_noncase(button, "Square"))
-   {
-      hint->symbol  = square;
-      hint->strokes = ARRAY_SIZE(square);
-   }
-   else if (string_is_equal_noncase(button, "Cross"))
-   {
-      hint->symbol  = cross;
-      hint->strokes = ARRAY_SIZE(cross);
-   }
-   else if (string_is_equal_noncase(button, "Circle"))
-   {
-      hint->symbol  = circle;
-      hint->strokes = ARRAY_SIZE(circle);
-   }
-}
 
 static unsigned xmb_options_hint_mesh_write(void *data,
       gfx_display_mesh_vertex_t *vertices)
@@ -9620,42 +9551,23 @@ static unsigned xmb_options_hint_mesh_write(void *data,
    static const float quad[6][2] = {
       {0,0}, {0,1}, {1,0}, {1,0}, {0,1}, {1,1}
    };
-   static const unsigned corners[6] = {0, 2, 4, 4, 2, 6};
-   const xmb_options_hint_mesh_t *hint = (const xmb_options_hint_mesh_t*)data;
-   float unit = hint->size * 0.01f;
-   unsigned edge, i, out = 0;
-   unsigned backdrop = xmb_text_is_light(hint->rgba[0], hint->rgba[1], hint->rgba[2]) ? 0 : 255;
+   xmb_options_hint_mesh_t *hint = (xmb_options_hint_mesh_t*)data;
+   unsigned i, out = 0;
+   unsigned backdrop = xmb_text_is_light(hint->glyph.rgba[0],
+         hint->glyph.rgba[1], hint->glyph.rgba[2]) ? 0 : 255;
    for (i = 0; i < 6; i++)
    {
       gfx_display_mesh_vertex_t *v = &vertices[out++];
       v->x = (hint->left + quad[i][0] * (hint->right - hint->left))
-            * 2 / hint->width - 1;
+            * 2 / hint->glyph.width - 1;
       v->y = 1 - (hint->top + quad[i][1] * (hint->bottom - hint->top))
-            * 2 / hint->height;
+            * 2 / hint->glyph.height;
       v->z = 0;
       v->u = v->v = 0;
       v->rgba[0] = v->rgba[1] = v->rgba[2] = backdrop;
-      v->rgba[3] = hint->rgba[3] * 0.45f;
+      v->rgba[3] = hint->glyph.rgba[3] * 0.45f;
    }
-   if (!hint->symbol)
-      return out;
-   /* The display consumes this stream synchronously. Write straight into
-    * its lend; there is no intermediate vertex or image buffer. */
-   for (edge = 0; edge < hint->strokes; edge++)
-      for (i = 0; i < 6; i++)
-      {
-         const uint8_t *point = hint->symbol[edge] + corners[i];
-         gfx_display_mesh_vertex_t *v = &vertices[out++];
-         v->x = (hint->x + point[0] * unit) * 2 / hint->width - 1;
-         v->y = 1 - (hint->y + point[1] * unit) * 2 / hint->height;
-         v->z = 0;
-         v->u = v->v = 0;
-         v->rgba[0] = hint->rgba[0];
-         v->rgba[1] = hint->rgba[1];
-         v->rgba[2] = hint->rgba[2];
-         v->rgba[3] = hint->rgba[3];
-      }
-   return out;
+   return out + menu_button_glyph_write(&hint->glyph, vertices + out);
 }
 
 XMB_NOINLINE static void xmb_draw_options_hint(xmb_handle_t *xmb,
@@ -9677,57 +9589,58 @@ XMB_NOINLINE static void xmb_draw_options_hint(xmb_handle_t *xmb,
          || *MENU_STATE_TEXT(menu_state_get_ptr()->driver_data))
       return;
    button = menu_button_label(MENU_ACTION_SEARCH);
-   xmb_options_hint_symbol(&hint, button);
-   hint.size = MAX(8.0f, xmb->font_size * scale);
-   span = hint.symbol ? hint.size : string_is_empty(button) ? 0
+   menu_button_glyph_set(&hint.glyph, menu_button_uses_keyboard(menu_state_get_ptr())
+         ? NULL : button);
+   hint.glyph.size = MAX(8.0f, xmb->font_size * scale);
+   span = hint.glyph.symbol ? hint.glyph.size : string_is_empty(button) ? 0
          : font_driver_get_message_width(xmb->font, button, strlen(button), scale);
    width = font_driver_get_message_width(xmb->font, label, strlen(label), scale);
    right = VIDEO_SCALE_W(video->dims) - MAX(12.0f, xmb->margins_title_left);
-   total = width + span + hint.size * 0.5f;
+   total = width + span + hint.glyph.size * 0.5f;
    /* Keep a longer profile name with its translated action when both
     * fit one size smaller. The strings stay in their owners' storage. */
    if (span > 0 && total > limit && total * 0.75f <= limit
-         && hint.size * limit >= 8.0f * total)
+         && hint.glyph.size * limit >= 8.0f * total)
    {
       float fit = limit / total;
       scale *= fit;
       width *= fit;
       span *= fit;
-      hint.size *= fit;
+      hint.glyph.size *= fit;
    }
    else if (span <= 0 || total > limit)
    {
       span = 0;
       button = NULL;
-      xmb_options_hint_symbol(&hint, NULL);
+      menu_button_glyph_set(&hint.glyph, NULL);
    }
    if (width <= 0 || width > limit)
       return;
    baseline = VIDEO_SCALE_H(video->dims)
          - MAX(xmb->font_size * 2.2f, xmb->margins_title_bottom + xmb->font_size);
-   hint.width = VIDEO_SCALE_W(video->dims);
-   hint.height = VIDEO_SCALE_H(video->dims);
-   hint.x = right - width - (span ? span + hint.size * 0.5f : 0);
-   hint.y = baseline - hint.size;
+   hint.glyph.width = VIDEO_SCALE_W(video->dims);
+   hint.glyph.height = VIDEO_SCALE_H(video->dims);
+   hint.glyph.x = right - width - (span ? span + hint.glyph.size * 0.5f : 0);
+   hint.glyph.y = baseline - hint.glyph.size;
    padding = MAX(2.0f, xmb->font_size * 0.18f);
-   hint.left = MAX(0.0f, hint.x - padding);
-   hint.top = MAX(0.0f, hint.y - padding);
-   hint.right = MIN(hint.width, right + padding);
-   hint.bottom = MIN(hint.height, baseline + xmb->font_size * 0.2f + padding);
-   hint.rgba[0] = video->menu.font_color_red;
-   hint.rgba[1] = video->menu.font_color_green;
-   hint.rgba[2] = video->menu.font_color_blue;
-   hint.rgba[3] = 255 * MIN(xmb->alpha, alpha);
+   hint.left = MAX(0.0f, hint.glyph.x - padding);
+   hint.top = MAX(0.0f, hint.glyph.y - padding);
+   hint.right = MIN(hint.glyph.width, right + padding);
+   hint.bottom = MIN(hint.glyph.height, baseline + xmb->font_size * 0.2f + padding);
+   hint.glyph.rgba[0] = video->menu.font_color_red;
+   hint.glyph.rgba[1] = video->menu.font_color_green;
+   hint.glyph.rgba[2] = video->menu.font_color_blue;
+   hint.glyph.rgba[3] = 255 * MIN(xmb->alpha, alpha);
    stream.write = xmb_options_hint_mesh_write;
    stream.user = &hint;
-   stream.vertex_count = (1 + hint.strokes) * 6;
+   stream.vertex_count = (1 + hint.glyph.strokes) * 6;
    draw.program = GFX_MESH_PROGRAM_COLORED;
    gfx_display_blend_begin(display->dispctx, userdata);
    gfx_display_mesh_stream_draw(display, userdata, video->dims, &stream, &draw);
    gfx_display_blend_end(display->dispctx, userdata);
-   if (button && !hint.symbol)
+   if (button && !hint.glyph.symbol)
       xmb_draw_text(video->xmb_shadows_enable, xmb, video, button,
-            hint.x, baseline, scale, alpha, TEXT_ALIGN_LEFT, video->dims, xmb->font);
+            hint.glyph.x, baseline, scale, alpha, TEXT_ALIGN_LEFT, video->dims, xmb->font);
    xmb_draw_text(video->xmb_shadows_enable, xmb, video, label,
          right, baseline, scale, alpha, TEXT_ALIGN_RIGHT, video->dims, xmb->font);
 }

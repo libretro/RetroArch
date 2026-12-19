@@ -9199,12 +9199,13 @@ static void ozone_draw_messagebox_rules(ozone_handle_t *ozone,
 /* The profile text and its positional fallback come from one bind
  * resolution. A shortcut without a pad position keeps just the action
  * caption when its name cannot be drawn. */
-static unsigned ozone_button_icon(ozone_handle_t *ozone,
+static unsigned ozone_button_icon(ozone_handle_t *ozone, menu_button_batch_t *batch,
+      gfx_display_t *display, void *userdata, float top,
       enum menu_action action, unsigned dims, float size, float x, float y)
 {
    static const uint16_t textures[] = MENU_BUTTON_TEXTURES(
          OZONE_ENTRIES_ICONS_TEXTURE_INPUT_, OZONE_ENTRIES_ICONS_TEXTURE_LAST);
-   return menu_button_draw_legend(ozone->fonts.footer.font, action,
+   return menu_button_draw_legend(batch, display, userdata, ozone->fonts.footer.font, action, top,
          x, y, size, dims, ozone->theme->text_rgba, textures);
 }
 
@@ -9657,8 +9658,8 @@ OZONE_NOINLINE static void ozone_draw_messagebox(
          gfx_display_blend_begin(dispctx, userdata);
 
          if (buttons.icon[b] && !text_only
-               && (icon = ozone_button_icon(ozone,
-                     menu_dialog_button_action(buttons.icon[b]),
+               && (icon = ozone_button_icon(ozone, NULL, p_disp, userdata,
+                     row_y + dy + icon_padding, menu_dialog_button_action(buttons.icon[b]),
                      video_dims, icon_size, icon_x, label_y + dy))
                      != OZONE_ENTRIES_ICONS_TEXTURE_LAST)
          {
@@ -15271,6 +15272,8 @@ draw_footer:
 
       if (dispctx->draw)
       {
+         menu_button_batch_t batch;
+         batch.count = batch.vertices = 0;
          /* > Resume */
          if (ozone->footer_labels.resume.show)
             ozone_draw_icon(
@@ -15289,8 +15292,8 @@ draw_footer:
 
          /* Use the same actions as the overflow list. */
 #define OZONE_FOOTER_CONTROL(control, at) do { \
-   unsigned icon = ozone_button_icon(ozone, (control), video_dims, \
-         icon_size, (at), footer_text_y); \
+   unsigned icon = ozone_button_icon(ozone, &batch, p_disp, userdata, icon_y, \
+         (control), video_dims, icon_size, (at), footer_text_y); \
    if (icon != OZONE_ENTRIES_ICONS_TEXTURE_LAST) \
       ozone_draw_icon(p_disp, userdata, video_dims, icon_size, icon_size, \
             icons_tex[icon], (at), icon_y, 0.0f, 1.0f, col, mymat); \
@@ -15326,6 +15329,7 @@ draw_footer:
          if (more_right)
             OZONE_FOOTER_CONTROL(MENU_ACTION_RIGHT, ozone->footer_labels.more.x);
 #undef OZONE_FOOTER_CONTROL
+         menu_button_batch_flush(&batch, p_disp, userdata, video_dims);
       }
 
       gfx_display_blend_end(dispctx, userdata);
