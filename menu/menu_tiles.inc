@@ -390,6 +390,13 @@ static bool menu_tiles_context(file_list_t **out, const char **path)
           || menu_browser_archive_label(label));
 }
 
+bool menu_tiles_in_browser(void)
+{
+   file_list_t *list;
+   const char *path;
+   return menu_tiles_context(&list, &path);
+}
+
 /* Tiles adds a density control below the five common sort options. */
 typedef struct menu_sort_box
 {
