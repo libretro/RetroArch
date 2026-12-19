@@ -2509,6 +2509,7 @@ static retro_time_t task_timers_run(retro_task_t *task,
 {
    retro_time_t  now  = 0;
    retro_task_t *prev = NULL;
+   retro_task_t **immediate = list;
    int sequence       = retro_atomic_load_acquire_int(&wakes->sequence);
 
    while (task)
@@ -2518,6 +2519,15 @@ static retro_time_t task_timers_run(retro_task_t *task,
       {
          task_release(task);
          (*released)++;
+      }
+      else if (!task->when)
+      {
+         /* Immediate arrivals share a deadline. Keep their place
+          * separately so alternating them with timed tasks does not
+          * restart either search at the head. Nothing is removed
+          * from this list until the inbox pass ends. */
+         task_timed_insert(immediate, task);
+         immediate = &task->next;
       }
       else
       {

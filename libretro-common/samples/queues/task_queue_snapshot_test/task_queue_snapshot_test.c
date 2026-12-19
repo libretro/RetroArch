@@ -473,30 +473,29 @@ static void test_scalar_publication(void)
 }
 
 #ifdef TASK_QUEUE_LF
-/* A sorted run, a wake bypassing insertion, then an earlier deadline.
- * Equal times must follow both existing and newly inserted peers. */
+/* Interleave immediate arrivals (-1) with a sorted run, a wake and
+ * an earlier deadline. Wake first, then FIFO within each deadline. */
 static void test_timer_inbox(void)
 {
-   static const unsigned offset[] = {2, 5, 1, 2, 3, 5, 5, 0, 2};
-   static const unsigned order[] = {7, 2, 0, 3, 8, 1, 5, 6};
+   static const int offset[] = {2, 5, 1, -1, 2, -1, 3, 5, -1, 5, 0, 2};
+   static const unsigned order[] = {10, 2, 0, 4, 11, 1, 7, 9};
+   static const unsigned ready[] = {6, 3, 5, 8};
    retro_time_t base = cpu_features_get_time_usec() + 60000000;
    retro_atomic_ptr_t inbox;
-   retro_task_t *items[9];
+   retro_task_t *items[12];
    retro_task_t *list = NULL;
    unsigned i, released = 0;
    struct task_timer_wakes wakes = { RETRO_ATOMIC_INT_INITIALIZER(0), 0 };
    retro_atomic_ptr_init(&inbox, NULL);
-   for (i = 0; i < 9; i++)
+   for (i = 0; i < 12; i++)
    {
       retro_task_t *t = items[i] = task_init();
       assert(t);
-      t->when = base + offset[i];
-      t->parked = true;
-      if (i == 4)
-      {
-         task_set_flags(t, RETRO_TASK_FLG_MAIN_THREAD, true);
+      task_set_flags(t, RETRO_TASK_FLG_MAIN_THREAD, true);
+      t->when = offset[i] < 0 ? 0 : base + offset[i];
+      t->parked = t->when != 0;
+      if (i == 6)
          retro_atomic_store_release_int(&t->wake, 1);
-      }
       if (i < 2)
          task_timed_insert(&list, t);
       else
@@ -504,16 +503,21 @@ static void test_timer_inbox(void)
    }
    assert(task_timers_run(task_stack_take(&inbox), &list, &wakes,
          &released) == base);
-   assert(released == 1 && task_main_ready.front == items[4]);
-   assert(task_main_ready.back == items[4] && !items[4]->when);
-   task_main_ready.front = task_main_ready.back = NULL;
+   assert(released == 4 && task_main_ready.back == items[8]);
+   for (i = 0; i < 4; i++)
+   {
+      retro_task_t *t = task_queue_get(&task_main_ready);
+      assert(t == items[ready[i]] && !t->when && !t->parked);
+   }
+   assert(!task_main_ready.front);
+   task_main_ready.back = NULL;
    for (i = 0; i < 8; i++)
    {
       assert(list == items[order[i]]);
       list = list->next;
    }
    assert(!list);
-   for (i = 0; i < 9; i++)
+   for (i = 0; i < 12; i++)
       free(items[i]);
 }
 
