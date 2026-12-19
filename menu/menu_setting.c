@@ -2412,7 +2412,7 @@ static VIDEO_NOINLINE struct setting_labels setting_copy_labels(const char *name
    {
       size      = screen->name_size;
       desc_size = screen->label_size;
-      if (name == screen->block.next)
+      if (name == screen->block.next && description == name + size)
       {
          /* Already formatted in the tail of a block owned by an earlier row. */
          labels.name        = name;
@@ -2430,7 +2430,7 @@ static VIDEO_NOINLINE struct setting_labels setting_copy_labels(const char *name
    }
    dst = setting_reserve_labels(&labels, description, size, desc_size,
          screen ? &screen->block : NULL);
-   if (dst)
+   if (dst && dst != name)
       memcpy(dst, name, size);
    return labels;
 }
@@ -18188,10 +18188,12 @@ static VIDEO_NOINLINE void setting_format_screen_labels(
 {
    int len;
    size_t limit = sizeof(pair->scratch) / 2;
-   pair->name = pair->block.remaining >= sizeof(pair->scratch)
+   pair->name = pair->block.remaining >= limit
          ? pair->block.next : pair->scratch;
    pair->name_size = setting_numbered_key(pair->name, limit, format, number) + 1;
-   pair->label = pair->name + pair->name_size;
+   /* The key may fit in the block even when the label needs scratch space. */
+   pair->label = pair->block.remaining >= pair->name_size + limit
+         ? pair->name + pair->name_size : pair->scratch + limit;
    len = snprintf(pair->label, limit, msg_hash_to_str(title), screen + 1);
    if (len < 0)
    {
