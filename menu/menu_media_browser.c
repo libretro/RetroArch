@@ -494,5 +494,16 @@ opened:
 }
 
 #ifndef GFX_MEDIA_ONLY
+#include <queues/task_queue.h>
+#include <streams/file_stream.h>
+#include <vfs/vfs_implementation.h>
+#if defined(_WIN32) && !defined(_XBOX) && !defined(__WINRT__) && !defined(LEGACY_WIN32)
+#include <wchar.h>
+#include <encodings/utf.h>
+#define MENU_TILES_NATIVE_MOVE
+#elif defined(__linux__) && defined(RENAME_NOREPLACE) && !defined(ANDROID)
+#include <fcntl.h>
+#define MENU_TILES_NATIVE_MOVE
+#endif
 #include "menu_tiles.inc"
 #endif

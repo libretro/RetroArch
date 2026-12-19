@@ -34818,6 +34818,46 @@ MSG_HASH(
    "More"
    )
 MSG_HASH(
+   MSG_TILES_COPY_FILE,
+   "Copy File"
+   )
+MSG_HASH(
+   MSG_TILES_CUT_FILE,
+   "Cut File"
+   )
+MSG_HASH(
+   MSG_TILES_PASTE_FILE,
+   "Paste File Here"
+   )
+MSG_HASH(
+   MSG_TILES_MOVE_FILE,
+   "Move Here"
+   )
+MSG_HASH(
+   MSG_TILES_READY_COPY,
+   "File selected. Choose Paste File Here in the destination folder."
+   )
+MSG_HASH(
+   MSG_TILES_READY_MOVE,
+   "File selected. Choose Move Here in the destination folder."
+   )
+MSG_HASH(
+   MSG_TILES_FILE_EXISTS,
+   "A file or folder with that name already exists."
+   )
+MSG_HASH(
+   MSG_TILES_TRANSFER_FAILED,
+   "Could not transfer file. The source was left in place."
+   )
+MSG_HASH(
+   MSG_TILES_FILE_COPIED,
+   "File copied"
+   )
+MSG_HASH(
+   MSG_TILES_FILE_MOVED,
+   "File moved"
+   )
+MSG_HASH(
    MSG_TILES_COPY_PATH,
    "Copy Path"
    )

@@ -37,6 +37,7 @@
 #include <boolean.h>
 #include <libretro.h>
 #include <lists/file_list.h>
+#include <queues/task_queue.h>
 #include <file/config_file.h>
 #include <file/file_path.h>
 #include <time/rtime.h>
@@ -1001,18 +1002,35 @@ static void tiles_resize(unsigned dims)
 }
 
 #ifdef __linux__
-static void tiles_clipboard_action(unsigned ok, bool copy)
+static void tiles_item_panel(void)
 {
    held.buttons = 1u << RETRO_DEVICE_ID_JOYPAD_SELECT;
    frames(MENU_INPUT_PRESS_TIME_LONG / FRAME_US + 5);
    held.buttons = 0;
    frames(3);
+}
+
+static void tiles_clipboard_action(unsigned ok, bool copy)
+{
+   tiles_item_panel();
    tiles_pad(RETRO_DEVICE_ID_JOYPAD_UP);
    tiles_pad(RETRO_DEVICE_ID_JOYPAD_UP);
    if (copy)
       tiles_pad(RETRO_DEVICE_ID_JOYPAD_UP);
    tiles_pad(ok);
    frames(4);
+}
+
+static void tiles_paste_file(unsigned ok)
+{
+   unsigned i;
+   tiles_item_panel();
+   /* Paste File Here / Move Here precedes the two path commands and Cancel. */
+   for (i = 0; i < 4; i++)
+      tiles_pad(RETRO_DEVICE_ID_JOYPAD_UP);
+   tiles_pad(ok);
+   CHECK(task_queue_wait_timeout(NULL, NULL, 5000000), "file task did not finish");
+   frames(5);
 }
 #endif
 
@@ -1182,12 +1200,67 @@ static void lane_tiles(const char *driver, const char *fixture)
          fp = fopen(path, "wb");
          CHECK(fp != NULL, "cannot create path fixture");
          if (fp)
+         {
+            fseek(fp, 300000, SEEK_SET);
+            fputc(42, fp);
             fclose(fp);
+         }
          snprintf(clipboard_path, sizeof(clipboard_path), "\"%s\"\r\n", path);
          tiles_clipboard_action(ok, false);
          CHECK(stack_depth() == depth + 1 && st->selection_ptr < entries()->size &&
                string_is_equal(entries()->list[st->selection_ptr].path, "test file.png"),
                "Paste Path missed exact file");
+         /* Tap Copy File, then use the independent text clipboard to
+          * navigate without replacing the internal file selection. */
+         tiles_item_panel();
+         touch_at(0, 1200);
+         lift_touch();
+         snprintf(clipboard_path, sizeof(clipboard_path), "%s/00/child", root);
+         tiles_clipboard_action(ok, false);
+         CHECK(stack_depth() == depth + 2, "could not enter paste folder");
+         tiles_paste_file(ok);
+         {
+            char dest[720];
+            snprintf(dest, sizeof(dest), "%s/00/child/test file.png", root);
+            CHECK(path_get_size(dest) == 300001 && path_get_size(path) == 300001,
+                  "Paste File Here did not preserve both files");
+            CHECK(entries()->size == 2, "paste did not refresh the listing");
+            fp = fopen(dest, "rb");
+            if (fp)
+            {
+               fseek(fp, 300000, SEEK_SET);
+               CHECK(fgetc(fp) == 42, "copy lost the final byte");
+               fclose(fp);
+            }
+#ifdef RENAME_NOREPLACE
+            tiles_pad(cancel);
+            CHECK(st->selection_ptr < entries()->size &&
+                  string_is_equal(entries()->list[st->selection_ptr].path, "test file.png"),
+                  "return from destination lost source");
+            /* The file panel now has all eight actions. Click Cut File. */
+            tiles_item_panel();
+            held.x = 360;
+            held.y = 516;
+            frames(2);
+            held.left = true;
+            frames(2);
+            held.left = false;
+            frames(3);
+            tiles_clipboard_action(ok, false);
+            fp = fopen(dest, "wb");
+            if (fp)
+               fclose(fp);
+            tiles_paste_file(ok);
+            CHECK(path_get_size(dest) == 0 && path_get_size(path) == 300001,
+                  "Move Here replaced a conflict or removed the source");
+            unlink(dest);
+            tiles_paste_file(ok);
+            CHECK(path_get_size(dest) == 300001 && !path_is_valid(path),
+                  "retry after collision did not move the file");
+#endif
+            unlink(dest);
+         }
+         tiles_pad(cancel);
          tiles_pad(cancel);
          unlink(path);
          snprintf(clipboard_path, sizeof(clipboard_path), "%s\n%s", root, root);
