@@ -1333,27 +1333,35 @@ static void xmb_draw_icon(
    if (!dispctx)
       return;
 
-   if (!dispctx->handles_transform)
+   /* Standalone panel draws may have no frame matrix. */
+   if (!dispctx->handles_transform && !mymat)
    {
-      float radians = rotation;
-      float cosine  = cosf(radians);
-      float sine    = sinf(radians);
+      memset(&mymat_tmp, 0, sizeof(mymat_tmp));
+      gfx_display_rotate_z(p_disp, &mymat_tmp, 1.0f, 0.0f, userdata);
+      mymat = &mymat_tmp;
+   }
 
-      gfx_display_rotate_z(p_disp, &mymat_tmp, cosine, sine, userdata);
+   /* Borrow the frame's default MVP unchanged for ordinary icons.
+    * Left multiplication by a Z rotation and XY scale only changes
+    * the first two rows. Never modify the shared frame matrix. */
+   if (!dispctx->handles_transform && (rotation != 0.0f || scale_factor != 1.0f))
+   {
+      unsigned col;
+      float cosine = rotation != 0.0f ? cosf(rotation) : 1.0f;
+      float sine   = rotation != 0.0f ? sinf(rotation) : 0.0f;
 
-      if (scale_factor != 1.0f)
+      for (col = 0; col < 4; col++)
       {
-         math_matrix_4x4 matrix_scaled = {
-            { 0.0f, 0.0f, 0.0f, 0.0f,
-              0.0f, 0.0f, 0.0f, 0.0f,
-              0.0f, 0.0f, 0.0f, 0.0f,
-              0.0f, 0.0f, 0.0f, 1.0f }
-         };
-         MAT_ELEM_4X4(matrix_scaled, 0, 0)    = scale_factor;
-         MAT_ELEM_4X4(matrix_scaled, 1, 1)    = scale_factor;
-         MAT_ELEM_4X4(matrix_scaled, 2, 2)    = 1.0f;
-         matrix_4x4_multiply(mymat_tmp, matrix_scaled, mymat_tmp);
+         float vx = MAT_ELEM_4X4(*mymat, 0, col);
+         float vy = MAT_ELEM_4X4(*mymat, 1, col);
+         float rx = rotation != 0.0f ? cosine * vx - sine * vy : vx;
+         float ry = rotation != 0.0f ? sine * vx + cosine * vy : vy;
+         MAT_ELEM_4X4(mymat_tmp, 0, col) = scale_factor * rx;
+         MAT_ELEM_4X4(mymat_tmp, 1, col) = scale_factor * ry;
+         MAT_ELEM_4X4(mymat_tmp, 2, col) = MAT_ELEM_4X4(*mymat, 2, col);
+         MAT_ELEM_4X4(mymat_tmp, 3, col) = MAT_ELEM_4X4(*mymat, 3, col);
       }
+      mymat = &mymat_tmp;
    }
 
    coords.vertices      = 4;
@@ -1373,7 +1381,7 @@ static void xmb_draw_icon(
    draw.rotation        = rotation;
    draw.scale_factor    = scale_factor;
    draw.coords          = &coords;
-   draw.matrix_data     = dispctx->handles_transform ? mymat : &mymat_tmp;
+   draw.matrix_data     = mymat;
    draw.texture         = texture;
    draw.pipeline_id     = 0;
    draw.effect          = NULL;
