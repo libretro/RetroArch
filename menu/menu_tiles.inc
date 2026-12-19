@@ -924,6 +924,10 @@ static void menu_tiles_bulk_select(file_list_t *list, const char *path,
       char *line, *next;
       size_t capacity = 1;
       uintptr_t origin = (uintptr_t)path;
+      bool native;
+#if defined(_WIN32) && !defined(_XBOX) && !defined(__WINRT__)
+      lines = frontend_clipboard_get_files();
+#else
       lines = frontend_clipboard_get_file();
       if (lines)
       {
@@ -931,7 +935,9 @@ static void menu_tiles_bulk_select(file_list_t *list, const char *path,
          if (!path_is_absolute(lines) || strpbrk(lines, "\r\n"))
             goto fail;
       }
-      else if (!frontend_clipboard_read_text(menu_tiles_read_selection, &lines))
+#endif
+      native = lines != NULL;
+      if (!native && !frontend_clipboard_read_text(menu_tiles_read_selection, &lines))
          goto fail;
       /* Clipboard backends can pump events and replace the listing. */
       if (!menu_tiles_context(&list, &path) || origin != (uintptr_t)path ||
@@ -955,7 +961,7 @@ static void menu_tiles_bulk_select(file_list_t *list, const char *path,
                next[-1] = 0;
             *next++ = 0;
          }
-         if (!*line || strchr(line, '\r'))
+         if (!*line || strchr(line, '\r') || (native && !path_is_absolute(line)))
             continue;
          /* Windows Copy as path quotes each absolute path separately.
           * Keep literal quotes on bare filenames where they are legal. */

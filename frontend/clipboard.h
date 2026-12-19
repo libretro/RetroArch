@@ -44,6 +44,11 @@ bool frontend_clipboard_read_text(frontend_clipboard_reader_t reader,
 /* A single native file reference, returned as a malloc-owned UTF-8 path. */
 char *frontend_clipboard_get_file(void);
 
+#if defined(_WIN32) && !defined(_XBOX) && !defined(__WINRT__)
+/* Native file selection as malloc-owned UTF-8 paths, separated by LF. */
+char *frontend_clipboard_get_files(void);
+#endif
+
 #define CLIPBOARD_MAX_PIXELS (64u * 1024u * 1024u)
 
 struct clipboard_image

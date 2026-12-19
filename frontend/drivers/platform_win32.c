@@ -16,6 +16,7 @@
  */
 
 #include <stdint.h>
+#include <limits.h>
 #include <stddef.h>
 #include <stdlib.h>
 #include <string.h>
@@ -110,14 +111,14 @@ static char *clipboard_wide_to_utf8(const wchar_t *wide, size_t units)
    return utf8;
 }
 
-static char *clipboard_ansi_to_utf8(const char *ansi)
+static char *clipboard_ansi_to_utf8(const char *ansi, int length)
 {
-   int units = MultiByteToWideChar(CP_ACP, 0, ansi, -1, NULL, 0);
+   int units = MultiByteToWideChar(CP_ACP, 0, ansi, length, NULL, 0);
    wchar_t *wide;
    char *utf8 = NULL;
    if (units <= 0 || !(wide = (wchar_t*)calloc(units, sizeof(*wide))))
       return NULL;
-   if (MultiByteToWideChar(CP_ACP, 0, ansi, -1, wide, units))
+   if (MultiByteToWideChar(CP_ACP, 0, ansi, length, wide, units))
       utf8 = clipboard_wide_to_utf8(wide, units - 1);
    free(wide);
    return utf8;
@@ -125,7 +126,60 @@ static char *clipboard_ansi_to_utf8(const char *ansi)
 
 /* Read the packed DROPFILES list in place. Windows 9x can publish the
  * ANSI form and does not need the wide Shell query entry points. */
-char *frontend_clipboard_get_file(void)
+static char *win32_clipboard_drop_paths(const DROPFILES *drop, size_t size,
+      bool multiple)
+{
+   const char *names;
+   const wchar_t *wide = NULL;
+   size_t i, units, separators = 0;
+   char *result;
+   if (size < sizeof(*drop) || drop->pFiles < sizeof(*drop) ||
+         drop->pFiles >= size)
+      return NULL;
+   names = (const char*)drop + drop->pFiles;
+   units = size - drop->pFiles;
+   if (drop->fWide)
+   {
+      if (drop->pFiles % sizeof(wchar_t))
+         return NULL;
+      wide = (const wchar_t*)names;
+      units /= sizeof(*wide);
+   }
+   /* Require the final double NUL inside the locked allocation. Convert
+    * the whole list once, preserving its embedded NULs until after decoding. */
+   for (i = 0; i + 1 < units; i++)
+   {
+      unsigned ch = wide ? wide[i] : (unsigned char)names[i];
+      if (ch == '\r' || ch == '\n')
+         return NULL;
+      if (ch)
+         continue;
+      if (!i)
+         return NULL;
+      if (wide ? !wide[i + 1] : !names[i + 1])
+         break;
+      if (!multiple)
+         return NULL;
+      separators++;
+   }
+   if (i + 1 >= units || (!wide && i >= INT_MAX))
+      return NULL;
+   result = wide ? clipboard_wide_to_utf8(wide, i)
+                 : clipboard_ansi_to_utf8(names, (int)i + 1);
+   if (result)
+   {
+      char *p = result;
+      while (separators)
+      {
+         p += strlen(p);
+         *p++ = '\n';
+         separators--;
+      }
+   }
+   return result;
+}
+
+static char *win32_clipboard_read_drop(bool multiple)
 {
    HANDLE handle;
    DROPFILES *drop;
@@ -136,34 +190,21 @@ char *frontend_clipboard_get_file(void)
    drop = handle ? (DROPFILES*)GlobalLock(handle) : NULL;
    if (drop)
    {
-      size_t size = GlobalSize(handle);
-      if (size >= sizeof(*drop) && drop->pFiles >= sizeof(*drop) && drop->pFiles < size)
-      {
-         const char *names = (const char*)drop + drop->pFiles;
-         size_t left = size - drop->pFiles;
-         if (drop->fWide && !(drop->pFiles % sizeof(wchar_t)))
-         {
-            const wchar_t *wide = (const wchar_t*)names;
-            size_t i;
-            for (i = 0; i + 1 < left / sizeof(*wide); i++)
-               if (!wide[i])
-               {
-                  if (i && !wide[i + 1])
-                     result = clipboard_wide_to_utf8(wide, i);
-                  break;
-               }
-         }
-         else if (!drop->fWide && left >= 2 && *names)
-         {
-            const char *end = (const char*)memchr(names, 0, left - 1);
-            if (end && !end[1])
-               result = clipboard_ansi_to_utf8(names);
-         }
-      }
+      result = win32_clipboard_drop_paths(drop, GlobalSize(handle), multiple);
       GlobalUnlock(handle);
    }
    CloseClipboard();
    return result;
+}
+
+char *frontend_clipboard_get_file(void)
+{
+   return win32_clipboard_read_drop(false);
+}
+
+char *frontend_clipboard_get_files(void)
+{
+   return win32_clipboard_read_drop(true);
 }
 
 static HWND win32_clipboard_owner(void)
@@ -320,7 +361,7 @@ char *frontend_clipboard_get_text(void)
             }
       }
       else if (memchr(data, 0, size))
-         result = clipboard_ansi_to_utf8((const char*)data);
+         result = clipboard_ansi_to_utf8((const char*)data, -1);
       GlobalUnlock(handle);
    }
    CloseClipboard();
