@@ -34,6 +34,10 @@ with tempfile.TemporaryDirectory() as work:
         archive.writestr("menu/icons.png", "data")
         archive.writestr("menu/only/file", "data")
         archive.writestr("next/file", "data")
+        archive.writestr("mixed/icon", "shadowed")
+        archive.writestr("mixed/cover", "case")
+        archive.writestr("mixed/virtual", "zip")
+        archive.writestr("mixed/be", "collision")
     with zipfile.ZipFile("assets/replace.zip", "w") as archive:
         archive.writestr("pinned", b"before")
     for case, name in (("bad", "../outside"), ("absolute", "/file"),

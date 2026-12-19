@@ -134,6 +134,35 @@ static void check_cache(void)
    file_archive_mount(0, NULL, NULL);
 }
 
+static void check_mixed(void)
+{
+   struct RDIR *dir;
+   unsigned exact = 0, upper = 0, lower = 0, extra = 0, collision = 0;
+   bool case_sensitive;
+   assert(path_mkdir("assets/mixed"));
+   assert(filestream_write_file("assets/mixed/icon", "disk", 4));
+   assert(filestream_write_file("assets/mixed/COVER", "disk", 4));
+   /* 'dc' and 'be' share a filter bit. */
+   assert(filestream_write_file("assets/mixed/dc", "disk", 4));
+   case_sensitive = !path_is_valid("assets/mixed/cover");
+   file_archive_mount(0, "assets", "tree.zip");
+   dir = retro_opendir("assets/mixed");
+   assert(dir);
+   while (retro_readdir(dir))
+   {
+      const char *name = retro_dirent_get_name(dir);
+      exact += !strcmp(name, "icon");
+      upper += !strcmp(name, "COVER");
+      lower += !strcmp(name, "cover");
+      extra += !strcmp(name, "virtual");
+      collision += !strcmp(name, "be");
+   }
+   retro_closedir(dir);
+   assert(exact == 1 && upper == 1 && lower == (unsigned)case_sensitive);
+   assert(extra == 1 && collision == 1);
+   file_archive_mount(0, NULL, NULL);
+}
+
 static void check_children(void)
 {
    static const char *names[] = { ".hidden", "icons.png", "icons", "icons0", "only" };
@@ -207,6 +236,7 @@ int main(void)
    file_archive_mount(0, NULL, NULL);
    assert(!path_is_valid("assets/menu/icon"));
    assert(path_get_size(path) == 5);
+   check_mixed();
    check_children();
    check_cache();
    check_replace();

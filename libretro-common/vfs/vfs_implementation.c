@@ -6126,6 +6126,7 @@ struct libretro_vfs_implementation_dir
 #ifdef HAVE_ASSET_MOUNTS
    struct string_list *children;
    size_t child;
+   uint64_t native_names;
    bool virtual_only;
 #endif
 #if defined(_WIN32)
@@ -7219,18 +7220,63 @@ static const char *vfs_win32_name_utf16(
 #endif
 #endif
 
+#ifdef HAVE_ASSET_MOUNTS
+/* Native entries are returned first. Remember possible overrides without
+ * allocating a second directory listing. Collisions and ambiguous names
+ * still go through the filesystem, which decides case and alias matches. */
+static uint64_t vfs_native_name_bit(const char *name)
+{
+   const unsigned char *p = (const unsigned char*)name;
+   unsigned hash = 0;
+   if (!p || !*p)
+      return UINT64_MAX;
+   while (*p)
+   {
+      unsigned c = *p++;
+      if (c >= 128)
+         return UINT64_MAX;
+      hash = hash * 33 + (c | 32);
+   }
+   if (p[-1] == '.' || p[-1] == ' ')
+      return UINT64_MAX;
+   return (uint64_t)1 << (hash & 63);
+}
+#endif
+
 bool retro_vfs_readdir_impl(libretro_vfs_implementation_dir *rdir)
 {
 #ifdef HAVE_ASSET_MOUNTS
    if (rdir->children)
    {
       if (!rdir->virtual_only && !rdir->child && vfs_native_readdir(rdir))
+      {
+         if (rdir->native_names != UINT64_MAX)
+         {
+            const char *name;
+#if defined(_WIN32)
+#if defined(LEGACY_WIN32_RUNTIME) || defined(LEGACY_WIN32)
+            /* Keep the native check for codepage-dependent aliases. */
+            rdir->native_names = UINT64_MAX;
+#else
+            /* The short name can also resolve to this loose entry. */
+            if (*rdir->entry.cAlternateFileName)
+               rdir->native_names |= vfs_native_name_bit(vfs_win32_name_utf16(
+                        rdir, rdir->entry.cAlternateFileName));
+#endif
+#endif
+            name = retro_vfs_dirent_get_name_impl(rdir);
+            if (!name || (strcmp(name, ".") && strcmp(name, "..")))
+               rdir->native_names |= vfs_native_name_bit(name);
+         }
          return true;
+      }
       while (rdir->child < rdir->children->size)
       {
          char path[PATH_MAX_LENGTH];
          const char *name = rdir->children->elems[rdir->child++].data;
-         if (rdir->virtual_only)
+         if (rdir->virtual_only || !rdir->native_names
+               || (rdir->native_names != UINT64_MAX
+                  && !(rdir->native_names & vfs_native_name_bit(name))))
             return true;
          fill_pathname_join_special(path, rdir->orig_path, name, sizeof(path));
          if (!retro_vfs_stat_full(path, NULL, NULL))
