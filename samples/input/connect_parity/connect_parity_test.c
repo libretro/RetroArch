@@ -1984,12 +1984,20 @@ static int16_t ref_ds3_axis(const uint8_t *report, uint32_t axis)
 }
 
 static unsigned set_reports;
+static uint8_t ds3_test_weak, ds3_test_strong;
 static int32_t stub_count_set_report(void *handle, uint8_t type, uint8_t id,
       uint8_t *data, size_t len)
 {
    (void)handle; (void)id; (void)data;
    if (type == HID_REPORT_OUTPUT)
+   {
       set_reports++;
+      if (len >= 6)
+      {
+         ds3_test_weak   = data[3];
+         ds3_test_strong = data[5];
+      }
+   }
    return (int32_t)len;
 }
 
@@ -2042,6 +2050,24 @@ static void test_ds3(void)
             bad++;
    }
    CHECK(!bad, "ds3: %u reads disagree with the copying handler", bad);
+   stub_hid.set_report = stub_count_set_report;
+   set_reports = 0;
+   ifc->set_rumble(dev, RETRO_RUMBLE_WEAK, 0x0100);
+   deliver(ifc, dev, p, sizeof(p));
+   CHECK(set_reports == 1 && ds3_test_weak == 1, "ds3: weak motor did not start");
+   ifc->set_rumble(dev, RETRO_RUMBLE_WEAK, 0xffff);
+   deliver(ifc, dev, p, sizeof(p));
+   CHECK(set_reports == 1, "ds3: duplicate weak motor output");
+   set_reports = 0;
+   ifc->set_rumble(dev, RETRO_RUMBLE_STRONG, 0x7f00);
+   deliver(ifc, dev, p, sizeof(p));
+   CHECK(set_reports == 1 && ds3_test_strong == 0x7f && ds3_test_weak == 1,
+         "ds3: strong motor magnitude lost");
+   ifc->set_rumble(dev, RETRO_RUMBLE_WEAK, 0x00ff);
+   deliver(ifc, dev, p, sizeof(p));
+   CHECK(set_reports == 2 && !ds3_test_weak && ds3_test_strong == 0x7f,
+         "ds3: weak motor did not stop");
+   stub_hid.set_report = stub_set_report;
    ifc->deinit(dev);
    /* ShanWan's: no output report at init; the converter's 7-byte
     * report read as SDL reads it; a state of 0xFF not taken */

@@ -43,7 +43,7 @@ typedef struct ds3_instance
    /* the RetroPad's buttons and PS as 16; the sticks as 0 to 3, the
     * pressures 4 to 15 */
    input_pad_view_t view;
-   uint8_t motors[2]; /* strong, weak: what the core asked last */
+   uint8_t motors[2]; /* strong force, weak on/off */
 } ds3_instance_t;
 
 struct __attribute__((__packed__)) sixaxis_led
@@ -195,8 +195,7 @@ static int ds3_send_output_report(ds3_instance_t *instance)
 
    /* Initialize the report with default values */
    memcpy(&report, &default_report, sizeof(struct sixaxis_output_report));
-   /* the small motor is only on or off */
-   report.rumble.right_motor_on   = instance->motors[1] ? 1 : 0;
+   report.rumble.right_motor_on   = instance->motors[1];
    report.rumble.left_motor_force = instance->motors[0];
    report.leds_bitmap = instance->player < 0 ? 0
       : ds3_get_leds(instance->player ? (unsigned)instance->player
@@ -439,6 +438,9 @@ static void ds3_set_rumble(void *device_data,
    unsigned idx           = (effect == RETRO_RUMBLE_STRONG) ? 0 : 1;
    uint8_t motor          = (uint8_t)(strength >> 8);
 
+   /* Compare the bytes sent to the pad. The weak motor is binary. */
+   if (idx)
+      motor = motor ? 1 : 0;
    if (device && device->motors[idx] != motor)
    {
       device->motors[idx] = motor;
