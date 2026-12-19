@@ -185,6 +185,8 @@ static void release_tracked_images(void)
 
 unsigned input_config_translate_str_to_bind_id(const char *str)
 {
+   if (!strcmp(str, "overlay_next"))
+      return RARCH_OVERLAY_NEXT;
    if (!strcmp(str, "a"))
       return RETRO_DEVICE_ID_JOYPAD_A;
    if (!strcmp(str, "b"))
@@ -251,6 +253,8 @@ static char fixture_dir[256];
 
 static bool check_eightway;
 static bool check_bindings;
+static bool check_targets;
+static bool missing_target;
 
 /* Writes an overlay config with @overlays overlays of @descs
  * descriptors each, plus the dummy image files they reference. */
@@ -265,7 +269,11 @@ static bool write_fixture(const char *path, unsigned overlays,
    fprintf(f, "overlays = %u\n", overlays);
    for (o = 0; o < overlays; o++)
    {
-      fprintf(f, "overlay%u_name = ol%u\n", o, o);
+      if (check_targets)
+         fprintf(f, "overlay%u_name = %s\n", o,
+               o == 0 ? "landscape" : o == 1 ? "middle" : "portrait");
+      else
+         fprintf(f, "overlay%u_name = ol%u\n", o, o);
       fprintf(f, "overlay%u_full_screen = true\n", o);
       if (check_bindings)
          fprintf(f, "overlay%u_rect = \"0.125,0.25,0.5,0.75\"\n", o);
@@ -275,7 +283,14 @@ static bool write_fixture(const char *path, unsigned overlays,
       fprintf(f, "overlay%u_descs = %u\n", o, descs);
       for (d = 0; d < descs; d++)
       {
-         if (check_bindings)
+         if (check_targets)
+         {
+            fprintf(f, "overlay%u_desc%u = \"overlay_next,0.5,0.5,rect,0.1,0.1\"\n", o, d);
+            if (!d)
+               fprintf(f, "overlay%u_desc0_next_target = %s\n", o,
+                     missing_target ? "absent" : o ? "landscape" : "portrait");
+         }
+         else if (check_bindings)
          {
             if (d == 0)
             {
@@ -342,6 +357,20 @@ static void overlay_cb(retro_task_t *task, void *task_data,
    if (!data)
       return;
 
+   if (check_targets && data->size == 3)
+   {
+      unsigned flags = OVERLAY_DESC_TARGET_PORTRAIT | OVERLAY_DESC_TARGET_LANDSCAPE;
+      CHECK(data->active == data->overlays, "wrong initial page");
+      for (i = 0; i < 3; i++)
+      {
+         const struct overlay_desc *d = data->overlays[i].descs;
+         CHECK(data->overlays[i].size == 2 && d[0].next_index == (i ? 0 : 2)
+               && (d[0].flags & flags) == (i ? OVERLAY_DESC_TARGET_LANDSCAPE
+                                              : OVERLAY_DESC_TARGET_PORTRAIT)
+               && d[1].next_index == (i + 1) % 3 && !(d[1].flags & flags),
+               "incorrect page targets on overlay %u", i);
+      }
+   }
    if (check_bindings && data->size && data->overlays[0].size == 2)
    {
       const struct overlay *ol = &data->overlays[0];
@@ -838,6 +867,15 @@ int main(void)
    lane_predecode();
    slock_free(decode_lock);
    decode_lock = NULL;
+
+   check_targets = true;
+   run_load(3, 2, 100000);
+   CHECK(loaded_overlays == 3 && loaded_descs == 6, "page target load failed");
+   missing_target = true;
+   CHECK(run_load(3, 2, 0) < 100000 && !loaded_overlays,
+         "missing target did not retire the task");
+   missing_target = false;
+   check_targets = false;
 
    snprintf(cmd, sizeof(cmd), "rm -rf %s", fixture_dir);
    if (system(cmd) != 0) { }

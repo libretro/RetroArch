@@ -63,7 +63,6 @@ struct overlay_loader
     * attr.p, each taken by the item that names it first */
    struct string_list *predecoded;
 
-   size_t resolve_pos;
    unsigned size;
    unsigned pos;
 
@@ -751,6 +750,33 @@ static char *task_overlay_split(char *p, char **fields, unsigned count)
    return first_end;
 }
 
+/* Page names are loaded before the first descriptor, including names
+ * of later pages. Match the first page with the requested name. */
+static bool task_overlay_set_target(overlay_loader_t *loader,
+      struct overlay_desc *desc, const char *key)
+{
+   char target[sizeof(loader->overlays[0].name)] = {0};
+   unsigned i;
+   config_get_array(loader->conf, key, target, sizeof(target));
+   if (!*target)
+      return true;
+
+   for (i = 0; i < loader->size; i++)
+   {
+      if (!string_is_equal(loader->overlays[i].name, target))
+         continue;
+      desc->next_index = i;
+      if (strstr(target, "portrait"))
+         desc->flags |= OVERLAY_DESC_TARGET_PORTRAIT;
+      if (strstr(target, "landscape"))
+         desc->flags |= OVERLAY_DESC_TARGET_LANDSCAPE;
+      return true;
+   }
+
+   RARCH_ERR("[Overlay] Couldn't find overlay called: \"%s\".\n", target);
+   return false;
+}
+
 static bool task_overlay_load_desc(
       overlay_loader_t *loader,
       struct overlay_desc *desc,
@@ -816,6 +842,7 @@ static bool task_overlay_load_desc(
     * buffer and won't be touched. */
    box                 = elems[3];
 
+   desc->next_index    = ol_idx + 1 == loader->size ? 0 : ol_idx + 1;
    desc->retro_key_idx = 0;
    BIT256_CLEAR_ALL(desc->button_mask);
 
@@ -872,8 +899,8 @@ static bool task_overlay_load_desc(
       {
          strlcpy_lit(overlay_key + _len, "_next_target",
                sizeof(overlay_key) - _len);
-         config_get_array(conf, overlay_key,
-               desc->next_index_name, sizeof(desc->next_index_name));
+         if (!task_overlay_set_target(loader, desc, overlay_key))
+            return false;
       }
       else if (BIT256_GET(desc->button_mask, RARCH_OSK))
          BIT16_SET(loader->overlay_types, OVERLAY_TYPE_OSK_TOGGLE);
@@ -1030,76 +1057,6 @@ static bool task_overlay_load_desc(
    return true;
 }
 
-static ssize_t task_overlay_find_index(const struct overlay *ol,
-      const char *name, size_t len)
-{
-   size_t i;
-   if (!ol)
-      return -1;
-   for (i = 0; i < len; i++)
-   {
-      if (string_is_equal(ol[i].name, name))
-         return i;
-   }
-   return -1;
-}
-
-static bool task_overlay_resolve_targets(struct overlay *ol,
-      size_t idx, size_t len)
-{
-   unsigned i;
-   struct overlay *current = (struct overlay*)&ol[idx];
-
-   for (i = 0; i < current->size; i++)
-   {
-      struct overlay_desc *desc = (struct overlay_desc*)&current->descs[i];
-      const char *next          = desc->next_index_name;
-      ssize_t         next_idx  = (idx + 1) % len;
-
-      if (next && *next)
-      {
-         next_idx = task_overlay_find_index(ol, next, len);
-
-         if (next_idx < 0)
-         {
-            RARCH_ERR("[Overlay] Couldn't find overlay called: \"%s\".\n",
-                  next);
-            return false;
-         }
-      }
-
-      desc->next_index = (unsigned)next_idx;
-   }
-
-   return true;
-}
-
-static void task_overlay_resolve_iterate(retro_task_t *task)
-{
-   overlay_loader_t *loader  = (overlay_loader_t*)task->state;
-   bool             not_done = loader->resolve_pos < loader->size;
-
-   if (!not_done)
-   {
-      loader->state = OVERLAY_STATUS_DEFERRED_DONE;
-      return;
-   }
-
-   if (!task_overlay_resolve_targets(loader->overlays,
-            loader->resolve_pos, loader->size))
-   {
-      RARCH_ERR("[Overlay] Failed to resolve next targets.\n");
-      task_set_flags(task, RETRO_TASK_FLG_CANCELLED, true);
-      loader->state   = OVERLAY_STATUS_DEFERRED_ERROR;
-      return;
-   }
-
-   if (loader->resolve_pos == 0)
-      loader->active = &loader->overlays[0];
-
-   loader->resolve_pos += 1;
-}
-
 static void task_overlay_deferred_loading(retro_task_t *task, void *budget)
 {
    overlay_loader_t *loader  = (overlay_loader_t*)task->state;
@@ -1108,7 +1065,9 @@ static void task_overlay_deferred_loading(retro_task_t *task, void *budget)
 
    if (!not_done)
    {
-      loader->state = OVERLAY_STATUS_DEFERRED_LOADING_RESOLVE;
+      if (loader->size)
+         loader->active = loader->overlays;
+      loader->state = OVERLAY_STATUS_DEFERRED_DONE;
       return;
    }
 
@@ -1177,9 +1136,6 @@ static void task_overlay_deferred_loading(retro_task_t *task, void *budget)
          }
          break;
       case OVERLAY_IMAGE_TRANSFER_DESC_DONE:
-         if (loader->pos == 0)
-            task_overlay_resolve_iterate(task);
-
          loader->pos += 1;
          loader->loading_status = OVERLAY_IMAGE_TRANSFER_NONE;
          break;
@@ -1525,9 +1481,6 @@ static void task_overlay_handler(retro_task_t *task)
          break;
       case OVERLAY_STATUS_DEFERRED_LOAD:
          task_overlay_deferred_load(task, &budget);
-         break;
-      case OVERLAY_STATUS_DEFERRED_LOADING_RESOLVE:
-         task_overlay_resolve_iterate(task);
          break;
       case OVERLAY_STATUS_DEFERRED_ERROR:
          /* The queue retires a task on FINISHED alone. */

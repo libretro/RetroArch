@@ -7158,33 +7158,17 @@ void input_overlay_auto_rotate_(
    if (screen_orientation == active_overlay_orientation)
       return;
 
-   /* Attempt to find index of overlay corresponding
-    * to opposite orientation */
+   /* Only explicitly named targets can switch orientation. */
    for (i = 0; i < ol->active->size; i++)
    {
-      overlay_desc_t *desc = &ol->active->descs[i];
-
-      if (!desc)
-         continue;
-
-      if (*desc->next_index_name)
+      const overlay_desc_t *desc = &ol->active->descs[i];
+      if (desc->flags & (screen_orientation == OVERLAY_ORIENTATION_PORTRAIT
+               ? OVERLAY_DESC_TARGET_PORTRAIT : OVERLAY_DESC_TARGET_LANDSCAPE))
       {
-         bool next_overlay_found = false;
-         if (active_overlay_orientation == OVERLAY_ORIENTATION_LANDSCAPE)
-            next_overlay_found = (strstr(desc->next_index_name, "portrait") != 0);
-         else
-            next_overlay_found = (strstr(desc->next_index_name, "landscape") != 0);
-
-         if (next_overlay_found)
-         {
-            /* We have a valid target overlay
-             * > Trigger 'overly next' command event
-             * Note: tmp == false. This prevents CMD_EVENT_OVERLAY_NEXT
-             * from calling input_overlay_auto_rotate_() again */
-            ol->next_index     = desc->next_index;
-            command_event(CMD_EVENT_OVERLAY_NEXT, &tmp);
-            break;
-         }
+         /* Passing false prevents recursive auto-rotation. */
+         ol->next_index = desc->next_index;
+         command_event(CMD_EVENT_OVERLAY_NEXT, &tmp);
+         break;
       }
    }
 }

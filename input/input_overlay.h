@@ -69,7 +69,6 @@ enum overlay_status
    OVERLAY_STATUS_DEFERRED_LOADING_IMAGE,
    OVERLAY_STATUS_DEFERRED_LOADING_IMAGE_PROCESS,
    OVERLAY_STATUS_DEFERRED_LOADING,
-   OVERLAY_STATUS_DEFERRED_LOADING_RESOLVE,
    OVERLAY_STATUS_DEFERRED_DONE,
    OVERLAY_STATUS_DEFERRED_ERROR
 };
@@ -156,7 +155,10 @@ enum OVERLAY_DESC_FLAGS
    /* If true, blocks input from overlapped hitboxes */
    OVERLAY_DESC_EXCLUSIVE           = (1 << 1),
    /* Similar, but only applies after range_mod takes effect */
-   OVERLAY_DESC_RANGE_MOD_EXCLUSIVE = (1 << 2)
+   OVERLAY_DESC_RANGE_MOD_EXCLUSIVE = (1 << 2),
+   /* Only explicit page targets participate in auto-rotation. */
+   OVERLAY_DESC_TARGET_PORTRAIT     = (1 << 3),
+   OVERLAY_DESC_TARGET_LANDSCAPE    = (1 << 4)
 };
 
 enum overlay_lightgun_action
@@ -288,8 +290,6 @@ struct overlay_desc
    input_bits_t button_mask;
 
    overlay_eightway_config_t *eightway_config;
-
-   char next_index_name[64];
 
    /* Nonzero if pressed. Lower bits used for pointer indexes */
    uint32_t touch_mask;
