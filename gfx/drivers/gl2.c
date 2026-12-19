@@ -65,6 +65,7 @@
 #include "../../verbosity.h"
 #include "../common/gl2_common.h"
 #if defined(_WIN32) && !defined(HAVE_OPENGLES) && !defined(HAVE_PSGL)
+#include <features/features_cpu.h>
 #include "../common/gl2_icon_mip.h"
 #endif
 #include "../common/gl_nvdec.h"
@@ -12039,6 +12040,9 @@ static bool gl2_upload_icon_mips(GLuint id, const void *pixels, unsigned size,
    GLint internal = format == GL_RGBA ? GL_RGBA : RARCH_GL_INTERNAL_FORMAT32;
    bool linear = filter == TEXTURE_FILTER_MIPMAP_LINEAR;
    const uint8_t *src = (const uint8_t*)pixels;
+#ifdef GL2_MIP_AVX2
+   bool avx2 = !(size & 15) && (cpu_features_get() & RETRO_SIMD_AVX2);
+#endif
    uint8_t *scratch = (uint8_t*)malloc(size * size);
    if (!scratch)
       return false;
@@ -12066,7 +12070,12 @@ static bool gl2_upload_icon_mips(GLuint id, const void *pixels, unsigned size,
       level++;
       if (size == 1)
          break;
-      gl2_icon_mip_downsample(scratch, src, size);
+#ifdef GL2_MIP_AVX2
+      if (avx2 && !(size & 15))
+         gl2_icon_mip_avx2(scratch, src, size);
+      else
+#endif
+         gl2_icon_mip_downsample(scratch, src, size);
       size >>= 1;
       src = scratch;
    }

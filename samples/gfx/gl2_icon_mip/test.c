@@ -54,6 +54,18 @@ int main(void)
       assert(!memcmp(buf + 1 + bytes, src + bytes, n * n * 4 - bytes));
       gl2_icon_mip_downsample(buf + 1 + bytes, src, n);
       assert(!memcmp(buf + 1, buf + 1 + bytes, bytes));
+#if defined(GL2_MIP_AVX2) && !defined(_MSC_VER)
+      if (!(n & 15) && __builtin_cpu_supports("avx2"))
+      {
+         gl2_icon_mip_avx2(buf + 1 + bytes, src, n);
+         assert(!memcmp(buf + 1, buf + 1 + bytes, bytes));
+         memcpy(buf + 1, src, n * n * 4);
+         gl2_icon_mip_avx2(buf + 1, buf + 1, n);
+         assert(!memcmp(buf + 1 + bytes, src + bytes, n * n * 4 - bytes));
+         gl2_icon_mip_downsample(buf + 1 + bytes, src, n);
+         assert(!memcmp(buf + 1, buf + 1 + bytes, bytes));
+      }
+#endif
    }
    puts("GL2 icon mip levels passed for sizes 2 through 256");
    return 0;

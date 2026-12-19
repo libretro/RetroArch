@@ -5,6 +5,62 @@
 #include <stdint.h>
 #include <string.h>
 
+#if defined(__x86_64__) || defined(__i386__) || defined(_M_X64) || defined(_M_IX86)
+#if defined(_MSC_VER) && !defined(__clang__) && _MSC_VER >= 1911
+#define GL2_MIP_AVX2
+#elif !defined(_MSC_VER) && ((defined(__clang__) && __clang_major__ >= 4) \
+      || (defined(__GNUC__) && __GNUC__ >= 5))
+#define GL2_MIP_AVX2 __attribute__((target("avx2")))
+#endif
+#endif
+
+#ifdef GL2_MIP_AVX2
+#include <immintrin.h>
+
+/* Pair matching channels of adjacent pixels, then add the two rows.
+ * Sums fit in ten bits. Adding 1 plus the quotient's low bit before
+ * shifting by two rounds halfway values to even, as below. */
+static GL2_MIP_AVX2 __m256i gl2_icon_mip_sum(const uint8_t *p, unsigned stride)
+{
+   const __m256i order = _mm256_setr_epi8(
+         0,4,1,5,2,6,3,7,8,12,9,13,10,14,11,15,
+         0,4,1,5,2,6,3,7,8,12,9,13,10,14,11,15);
+   const __m256i ones = _mm256_set1_epi8(1);
+   const __m256i one = _mm256_set1_epi16(1);
+   __m256i a = _mm256_loadu_si256((const __m256i*)p);
+   __m256i b = _mm256_loadu_si256((const __m256i*)(p + stride));
+   __m256i sum = _mm256_add_epi16(
+         _mm256_maddubs_epi16(_mm256_shuffle_epi8(a, order), ones),
+         _mm256_maddubs_epi16(_mm256_shuffle_epi8(b, order), ones));
+   __m256i bias = _mm256_add_epi16(one,
+         _mm256_and_si256(one, _mm256_srli_epi16(sum, 2)));
+   return _mm256_srli_epi16(_mm256_add_epi16(sum, bias), 2);
+}
+
+/* Width is a multiple of 16. Read both halves before storing so later
+ * levels can reuse the same buffer as their source. */
+static GL2_MIP_AVX2 void gl2_icon_mip_avx2(uint8_t *dst, const uint8_t *src,
+      unsigned size)
+{
+   unsigned x, y, stride = size * 4;
+   for (y = 0; y < size; y += 2)
+   {
+      const uint8_t *row = src + y * stride;
+      for (x = 0; x < stride; x += 64)
+      {
+         __m256i a = gl2_icon_mip_sum(row + x, stride);
+         __m256i b = gl2_icon_mip_sum(row + x + 32, stride);
+         __m256i out = _mm256_packus_epi16(a, b);
+         _mm256_storeu_si256((__m256i*)dst, _mm256_permute4x64_epi64(out, 0xd8));
+         dst += 32;
+      }
+   }
+#if defined(_MSC_VER) && !defined(__clang__)
+   _mm256_zeroupper();
+#endif
+}
+#endif
+
 /* One square RGBA8 or BGRA8 level, 2..256 texels across. The output
  * may start at src since it always trails the unread input. Channels
  * are independent and ties round to the nearest even value. */
