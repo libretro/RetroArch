@@ -7474,24 +7474,32 @@ static void input_overlay_poll_mouse(settings_t *settings,
  * input_overlay_track_touch_inputs
  * @state : Overlay input state for this poll
  * @old_state : Overlay input state for previous poll
+ * @old_index_lut : Previous touch index for each current touch, or -1
  *
  * Matches current touch inputs to previous poll's, based on distance.
- * Updates old_touch_index_lut and assigns -1 to any new inputs.
  */
 static void input_overlay_track_touch_inputs(
-      input_overlay_state_t *state, input_overlay_state_t *old_state)
+      input_overlay_state_t *state, input_overlay_state_t *old_state,
+      int8_t *old_index_lut)
 {
-   int *const old_index_lut = input_driver_st.old_touch_index_lut;
    int i, j, t, new_idx;
    float x_dist, y_dist, sq_dist, outlier;
    float min_sq_dist[OVERLAY_MAX_TOUCH];
 
-   memset(old_index_lut, -1, sizeof(int) * OVERLAY_MAX_TOUCH);
+   if (!state->touch_count)
+      return;
+
+   if (!old_state->touch_count)
+   {
+      memset(old_index_lut, -1, sizeof(*old_index_lut) * OVERLAY_MAX_TOUCH);
+      return;
+   }
 
    /* Compute (squared) distances and match new indexes to old */
    for (i = 0; i < state->touch_count; i++)
    {
-      min_sq_dist[i] = 3e8f;
+      float best = 3e8f;
+      int best_idx = -1;
 
       for (j = 0; j < old_state->touch_count; j++)
       {
@@ -7500,12 +7508,14 @@ static void input_overlay_track_touch_inputs(
 
          sq_dist = x_dist * x_dist + y_dist * y_dist;
 
-         if (sq_dist < min_sq_dist[i])
+         if (sq_dist < best)
          {
-            min_sq_dist[i]   = sq_dist;
-            old_index_lut[i] = j;
+            best     = sq_dist;
+            best_idx = j;
          }
       }
+      min_sq_dist[i]   = best;
+      old_index_lut[i] = (int8_t)best_idx;
    }
 
    /* If touch_count increased, find the outliers and assign -1 */
@@ -7598,6 +7608,7 @@ INPUT_NOINLINE static void input_poll_overlay(
       float axis_threshold)
 {
    input_overlay_state_t *old_ol_state;
+   int8_t old_touch_index_lut[OVERLAY_MAX_TOUCH];
    int i, j;
    input_overlay_t *ol                      = (input_overlay_t*)ol_data;
    int blocked_touch_idx                    = -1;
@@ -7696,14 +7707,15 @@ INPUT_NOINLINE static void input_poll_overlay(
       ol_state->touch_count = i;
 
       /* Update lookup table of new to old touch indexes */
-      input_overlay_track_touch_inputs(ol_state, old_ol_state);
+      input_overlay_track_touch_inputs(ol_state, old_ol_state,
+            old_touch_index_lut);
 
       /* Poll overlay */
       for (i = 0; i < ol_state->touch_count; i++)
       {
          input_overlay_state_t polled_data;
          input_overlay_state_t *out = i ? &polled_data : ol_state;
-         int old_i           = input_st->old_touch_index_lut[i];
+         int old_i           = old_touch_index_lut[i];
          bool hitbox_pressed = false;
 
          if (old_i != -1)
@@ -7947,7 +7959,7 @@ INPUT_NOINLINE static void input_poll_overlay(
 
          for (t = 0; t < ol_state->touch_count; t++)
          {
-            int old_t = input_st->old_touch_index_lut[t];
+            int old_t = old_touch_index_lut[t];
             if (old_t >= 0 && BIT32_GET(desc->old_touch_mask, old_t))
             {
                input_st->flags |= INP_FLAG_MENU_PRESS_CANCEL;

@@ -823,8 +823,6 @@ typedef struct
    float overlay_eightway_dpad_slopes[2];
    float overlay_eightway_abxy_slopes[2];
 
-   /* touch pointer indexes from previous poll */
-   int old_touch_index_lut[OVERLAY_MAX_TOUCH];
    /* Bit n: LED n + 1 is lit, for the overlay LED driver. */
    uint32_t overlay_leds_lit;
 #endif
