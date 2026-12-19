@@ -3975,6 +3975,10 @@ static void frontend_unix_init(void *data)
          "readClipboardFile", "()[B");
    GET_METHOD_ID(env, android_app->writeClipboardText, class,
          "writeClipboardText", "([B)V");
+#ifdef HAVE_IMAGEVIEWER
+   GET_METHOD_ID(env, android_app->readClipboardImage, class,
+         "readClipboardImage", "()[I");
+#endif
    GET_METHOD_ID(env, android_app->getControllerIme, class,
          "getControllerIme", "(Landroid/content/Intent;)Ljava/lang/String;");
    GET_METHOD_ID(env, android_app->getAudioDefaults, class,
@@ -5240,44 +5244,53 @@ bool frontend_clipboard_get_image(struct clipboard_image *image)
 {
    struct android_app *app = g_android;
    JNIEnv *env;
-   jclass cls;
-   jmethodID method;
    jintArray array;
    jint dims[2];
    jsize count;
-   if (!app || !app->activity || !(env = jni_thread_getenv()))
+   uint32_t *pixels;
+
+   if (!image || !app || !app->activity || !app->readClipboardImage
+         || !(env = jni_thread_getenv()))
       return false;
-   if ((*env)->PushLocalFrame(env, 4) < 0)
-   {
-      (*env)->ExceptionClear(env);
-      return false;
-   }
-   cls = (*env)->GetObjectClass(env, app->activity->clazz);
-   method = cls ? (*env)->GetMethodID(env, cls, "readClipboardImage", "()[I") : NULL;
-   array = method ? (jintArray)(*env)->CallObjectMethod(env, app->activity->clazz, method) : NULL;
-   if (!(*env)->ExceptionCheck(env) && array && (count = (*env)->GetArrayLength(env, array)) > 2)
-   {
-      (*env)->GetIntArrayRegion(env, array, 0, 2, dims);
-      if (dims[0] > 0 && dims[1] > 0 && (unsigned)dims[0] <= CLIPBOARD_MAX_PIXELS / (unsigned)dims[1]
-            && dims[0] * dims[1] == count - 2)
-      {
-         image->pixels = (uint32_t*)malloc((size_t)(count - 2) * 4);
-         if (image->pixels)
-         {
-            (*env)->GetIntArrayRegion(env, array, 2, count - 2, (jint*)image->pixels);
-            image->width = dims[0];
-            image->height = dims[1];
-         }
-      }
-   }
+   array = (jintArray)(*env)->CallObjectMethod(env, app->activity->clazz,
+         app->readClipboardImage);
    if ((*env)->ExceptionCheck(env))
    {
       (*env)->ExceptionClear(env);
-      free(image->pixels);
-      image->pixels = NULL;
+      return false;
    }
-   (*env)->PopLocalFrame(env, NULL);
-   return image->pixels != NULL;
+   if (!array)
+      return false;
+
+   /* Java prefixes the pixels with width and height. Bound the payload
+    * before multiplying dimensions or allocating the caller's buffer. */
+   count = (*env)->GetArrayLength(env, array) - 2;
+   if (count <= 0 || (unsigned)count > CLIPBOARD_MAX_PIXELS)
+      goto fail;
+   (*env)->GetIntArrayRegion(env, array, 0, 2, dims);
+   if ((*env)->ExceptionCheck(env) || dims[0] <= 0 || dims[1] <= 0
+         || (uint64_t)dims[0] * dims[1] != (uint64_t)count)
+      goto fail;
+
+   pixels = (uint32_t*)malloc((size_t)count * sizeof(*pixels));
+   if (!pixels)
+      goto fail;
+   (*env)->GetIntArrayRegion(env, array, 2, count, (jint*)pixels);
+   if ((*env)->ExceptionCheck(env))
+   {
+      free(pixels);
+      goto fail;
+   }
+   (*env)->DeleteLocalRef(env, array);
+   image->pixels = pixels;
+   image->width  = dims[0];
+   image->height = dims[1];
+   return true;
+
+fail:
+   (*env)->DeleteLocalRef(env, array);
+   (*env)->ExceptionClear(env);
+   return false;
 }
 #endif
 
