@@ -406,6 +406,9 @@ int main(void)
    {
       union { RAWHID hid; BYTE bytes[16]; } successor;
       BYTE mixed[] = { 2, 7, 8, 9,  1, 0, 0, 0,  1, 4, 5, 6 };
+      BYTE interleaved[] = { 1, 0, 0, 0,  2, 7, 8, 9,  3, 4, 5, 6,
+                             2, 8, 9, 0,  1, 1, 2, 3 };
+      winraw_joypad_held_t *held = &winraw_joypad_held[0];
       BYTE full[]  = { 2, 0, 0, 0,  3, 0, 0, 0,  4, 0, 0, 0,
                        5, 0, 0, 0,  1, 0, 0, 0 };
       unsigned long before;
@@ -421,6 +424,22 @@ int main(void)
             || winraw_joypad_held[0].data[0][1] != 7)
       {
          printf("FAIL: mixed adjacent records needed %u copies\n", report_copies);
+         failures++;
+      }
+      winraw_joypad_parse_held();
+
+      /* ID 1 occupies the first slot but is newest. Its replacement
+       * must leave ID 3 before ID 2, even after the caller reuses the bytes. */
+      report_copies = 0;
+      winraw_joypad_take_hid(HELD, interleaved, 4, 5, &successor.hid);
+      memset(interleaved, 0, sizeof(interleaved));
+      winraw_joypad_take_hid(HELD, successor.hid.bRawData, 4, 1, NULL);
+      if (report_copies != 3 || held->count != 3
+            || held->data[held->order[0]][1] != 4
+            || held->data[held->order[1]][1] != 8
+            || held->data[held->order[2]][0] != 1)
+      {
+         printf("FAIL: interleaved records needed %u copies\n", report_copies);
          failures++;
       }
       winraw_joypad_parse_held();

@@ -2114,12 +2114,28 @@ void winraw_joypad_take_hid(HANDLE device, const BYTE *data,
          continue;
       winraw_joypad_hold_report(slot, data, report_size, pending);
    }
-   /* Process the last ID first so a fifth ID still flushes in order.
-    * If the next record replaces it, drop its slot when doing so
-    * leaves both the order and the storage indices contiguous. */
-   if (following && following->bRawData[0] == data[0]
-         && held->order[held->count - 1] == held->count - 1)
-      held->count--;
+   /* Wait until after any fifth-ID flush to discard the newest ID.
+    * Keep storage dense by redirecting a borrowed tail into the gap.
+    * An owned tail would require another copy, so leave it in place. */
+   if (following && following->bRawData[0] == data[0])
+   {
+      unsigned tail = held->count - 1;
+      unsigned drop = held->order[tail];
+      if (drop == tail)
+         held->count--;
+      else if (pending[tail] != held->data[tail])
+      {
+         /* Both slots borrow reports of the same size from this record. */
+         pending[drop] = pending[tail];
+         for (i = 0; i < tail; i++)
+            if (held->order[i] == tail)
+            {
+               held->order[i] = (uint8_t)drop;
+               break;
+            }
+         held->count--;
+      }
+   }
    for (i = 0; i < held->count; i++)
       if (pending[i] != held->data[i])
          memcpy(held->data[i], pending[i], held->size[i]);
