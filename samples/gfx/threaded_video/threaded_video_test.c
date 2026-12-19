@@ -14999,32 +14999,44 @@ static void ovl_enable(void *data, bool state)
       ovl_disables++;
 }
 
-static bool ovl_load(void *data, const void *images, unsigned num_images)
-{
-   (void)data; (void)images;
-   ovl_loads++;
-   ovl_page_num = num_images;
-   return true;
-}
-
-/* Closed by a lane, the driver's load_textures holds the video thread
- * until the main thread opens it again - or two seconds, noted: a
- * caller that waits for the page would otherwise never come back. */
+/* Closed by a lane, the driver's load and load_textures hold the video
+ * thread until the main thread opens it again - or two seconds, noted:
+ * a caller that waits for the page would otherwise never come back. */
 static retro_atomic_int_t ovl_gate;
 static retro_atomic_int_t ovl_gate_timed_out;
+/* The first image of the last page load() was handed, as it read it */
+static const uint32_t *ovl_load_pixels;
+static unsigned        ovl_load_width;
+
+static void ovl_gate_wait(void)
+{
+   unsigned i;
+   if (!retro_atomic_load_acquire_int(&ovl_gate))
+      return;
+   for (i = 0; i < 2000 && retro_atomic_load_acquire_int(&ovl_gate); i++)
+      retro_sleep(1);
+   if (retro_atomic_load_acquire_int(&ovl_gate))
+      retro_atomic_store_release_int(&ovl_gate_timed_out, 1);
+}
+
+static bool ovl_load(void *data, const void *images, unsigned num_images)
+{
+   const struct texture_image *img = (const struct texture_image*)images;
+   (void)data;
+   ovl_gate_wait();
+   ovl_loads++;
+   ovl_page_num    = num_images;
+   ovl_load_pixels = num_images ? img[0].pixels : NULL;
+   ovl_load_width  = num_images ? img[0].width : 0;
+   return true;
+}
 
 static bool ovl_load_textures(void *data, const uintptr_t *textures,
       unsigned num_textures)
 {
    unsigned i;
    (void)data;
-   if (retro_atomic_load_acquire_int(&ovl_gate))
-   {
-      for (i = 0; i < 2000 && retro_atomic_load_acquire_int(&ovl_gate); i++)
-         retro_sleep(1);
-      if (retro_atomic_load_acquire_int(&ovl_gate))
-         retro_atomic_store_release_int(&ovl_gate_timed_out, 1);
-   }
+   ovl_gate_wait();
    if (num_textures > OVLFAKE_MAX)
       return false;
    ovl_pages++;
@@ -15299,6 +15311,50 @@ static void lane_overlay_textures_pass(bool threaded)
       CHECK(video_thread_overlay_answer() == 1,
             "a page taken after a refusal was answered %d",
             video_thread_overlay_answer());
+
+      /* A page the driver refused is no page: geometry for it is not
+       * passed on. */
+      for (i = 0; i <= OVLFAKE_MAX; i++)
+         page[i] = tex[i % 3];
+      CHECK(iface->load_textures(video_st->data, page, OVLFAKE_MAX + 1),
+            "a page was refused at the call");
+      {
+         unsigned geoms = ovl_tex_geoms;
+         iface->tex_geom(video_st->data, 0, 0, 0, 1, 1);
+         run_frames(3);
+         video_thread_wait_idle();
+         CHECK(ovl_tex_geoms == geoms,
+               "geometry for a refused page reached the driver");
+      }
+
+      /* load() too is queued: the driver reads the page's images when
+       * it is handed on, from a copy of the caller's array made at the
+       * call - the pixels stay the caller's to keep. */
+      {
+         struct texture_image page_img[2];
+         unsigned loads = ovl_loads;
+         page_img[0] = img[1];
+         page_img[1] = img[2];
+         retro_atomic_store_release_int(&ovl_gate_timed_out, 0);
+         retro_atomic_store_release_int(&ovl_gate, 1);
+         CHECK(iface->load(video_st->data, page_img, 2),
+               "a page of pixels was refused at the call");
+         retro_atomic_store_release_int(&ovl_gate, 0);
+         CHECK(!retro_atomic_load_acquire_int(&ovl_gate_timed_out),
+               "the caller waited for the driver to load the page");
+         memset(page_img, 0, sizeof(page_img));
+         run_frames(3);
+         video_thread_wait_idle();
+         CHECK(ovl_loads == loads + 1 && ovl_page_num == 2
+               && ovl_load_pixels == img[1].pixels && ovl_load_width == 16,
+               "the queued pixel page arrived as %u load() calls of %u "
+               "images, the first %p wide %u, not the caller's at the call",
+               ovl_loads - loads, ovl_page_num, (const void*)ovl_load_pixels,
+               ovl_load_width);
+         CHECK(video_thread_overlay_answer() == 1,
+               "the queued pixel page was answered %d",
+               video_thread_overlay_answer());
+      }
    }
 
    /* The alpha path. Threaded, a set is fire-and-forget: the value goes

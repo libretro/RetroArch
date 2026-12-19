@@ -116,6 +116,58 @@ static void input_overlay_forget_compressed(input_overlay_t *ol,
    }
 }
 
+/* Pixels a surface adopted and is done with, while a page is queued
+ * for the driver that may name them (a load() reads them when the
+ * page is handed on): kept here until none is, then freed. */
+static void  **overlay_retired;
+static size_t  overlay_retired_count;
+static size_t  overlay_retired_cap;
+
+static bool input_overlay_page_queued(void)
+{
+#ifdef HAVE_THREADS
+   return     video_driver_thread_wrapper_active()
+           && video_thread_overlay_answer() < 0;
+#else
+   return false;
+#endif
+}
+
+static void input_overlay_pixels_free(void *pixels)
+{
+   if (input_overlay_page_queued())
+   {
+      if (overlay_retired_count == overlay_retired_cap)
+      {
+         size_t cap = overlay_retired_cap ? overlay_retired_cap * 2 : 8;
+         void **list = (void**)realloc(overlay_retired,
+               cap * sizeof(*list));
+         if (list)
+         {
+            overlay_retired     = list;
+            overlay_retired_cap = cap;
+         }
+      }
+      if (overlay_retired_count < overlay_retired_cap)
+      {
+         overlay_retired[overlay_retired_count++] = pixels;
+         return;
+      }
+   }
+   free(pixels);
+}
+
+bool input_overlay_retired_free(void)
+{
+   size_t i;
+   if (input_overlay_page_queued())
+      return false;
+   for (i = 0; i < overlay_retired_count; i++)
+      free(overlay_retired[i]);
+   overlay_retired_count = 0;
+   return true;
+}
+
 static void input_overlay_compressed_free(void *payload)
 {
    struct texture_image img;
@@ -180,8 +232,9 @@ void input_overlay_release_textures(input_overlay_t *ol)
                      input_overlay_compressed_free))
                input_overlay_forget_compressed(ol, tc);
          }
-         else if (gfx_surface_free_adopt((gfx_surface_t*)ol->surfaces[i],
-                  pixels))
+         else if (gfx_surface_free_adopt_payload(
+                  (gfx_surface_t*)ol->surfaces[i], pixels,
+                  input_overlay_pixels_free))
          {
             if (pair)
                ol->anim_2frame_pix[i] = NULL;

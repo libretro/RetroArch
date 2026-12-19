@@ -1722,7 +1722,8 @@ static bool video_thread_handle_packet(
                free(thr->alpha);
                thr->alpha = pkt->data.image.alpha;
             }
-            thr->alpha_mods = thr->alpha
+            thr->overlay_count = ok ? num : 0;
+            thr->alpha_mods    = thr->alpha && ok
                ? (num < thr->alpha->cap ? num : thr->alpha->cap) : 0;
             /* Whatever the driver holds now, it is not alpha_applied. */
             thr->alpha_reset = true;
@@ -1742,7 +1743,8 @@ static bool video_thread_handle_packet(
          break;
 
       case CMD_OVERLAY_TEX_GEOM:
-         if (thr->driver_data && thr->overlay && thr->overlay->tex_geom)
+         if (     thr->driver_data && thr->overlay && thr->overlay->tex_geom
+               && pkt->data.rect.index < thr->overlay_count)
             thr->overlay->tex_geom(thr->driver_data,
                   pkt->data.rect.index,
                   pkt->data.rect.x,
@@ -1753,7 +1755,9 @@ static bool video_thread_handle_packet(
          break;
 
       case CMD_OVERLAY_VERTEX_GEOM:
-         if (thr->driver_data && thr->overlay && thr->overlay->vertex_geom)
+         if (     thr->driver_data && thr->overlay
+               && thr->overlay->vertex_geom
+               && pkt->data.rect.index < thr->overlay_count)
             thr->overlay->vertex_geom(thr->driver_data,
                   pkt->data.rect.index,
                   pkt->data.rect.x,
@@ -5863,8 +5867,8 @@ static void video_thread_free(void *data)
       if (thr->alpha_main != thr->alpha)
          free(thr->alpha_main);
       free(thr->alpha);
-      free(thr->overlay_page[0]);
-      free(thr->overlay_page[1]);
+      free(thr->overlay_stage[0]);
+      free(thr->overlay_stage[1]);
 
 #ifndef RETRO_ATOMIC_HAS_PTR
       slock_free(thr->lock);
@@ -5942,6 +5946,49 @@ static video_thread_alpha_t *thread_overlay_alpha_grow(
    return a;
 }
 
+/* Queue a page of @num entries of @size bytes at @src, copied: the
+ * caller's array is not read again. The driver takes it before the
+ * next frame; whether it did is video_thread_overlay_answer()'s.
+ * False when it could not be queued, and the caller sends it. */
+static bool thread_overlay_queue(thread_video_t *thr, enum thread_cmd type,
+      const void *src, size_t size, unsigned num,
+      video_thread_alpha_t *alpha)
+{
+   thread_packet_t *q;
+   int head, tail;
+   unsigned k = thr->overlay_sent & 1;
+   size_t len = size * num;
+
+   if (     retro_atomic_load_acquire_int(&thr->overlay_pending) >= 2
+         || !(q = video_thread_defer_begin(thr, &head, &tail)))
+      return false;
+   /* Slot k's last page was handed on: at most one is queued, the one
+    * in the other slot. */
+   if (len > thr->overlay_stage_cap[k])
+   {
+      void *stage = realloc(thr->overlay_stage[k], len);
+      if (!stage)
+         return false;
+      thr->overlay_stage[k]     = stage;
+      thr->overlay_stage_cap[k] = len;
+   }
+   if (len)
+      memcpy(thr->overlay_stage[k], src, len);
+   q->type                = type;
+   q->data.image.data     = (const struct texture_image*)thr->overlay_stage[k];
+   q->data.image.textures = (const uintptr_t*)thr->overlay_stage[k];
+   q->data.image.alpha    = alpha;
+   q->data.image.num      = num;
+   q->data.image.queued   = true;
+   thr->overlay_sent++;
+   retro_atomic_fetch_add_int(&thr->overlay_pending, 1);
+   video_thread_defer_commit(thr, head, tail);
+   return true;
+}
+
+/* The driver reads the pack's pixels when the page is handed on: the
+ * caller keeps them while video_thread_overlay_answer() says one is
+ * queued. */
 static bool thread_overlay_load(void *data,
       const void *image_data, unsigned num_images)
 {
@@ -5951,12 +5998,14 @@ static bool thread_overlay_load(void *data,
    if (!thr)
       return false;
 
-   /* Waited for: the driver reads the pack's pixels, and the pack
-    * may be gone the moment this returns. */
-   pkt.type             = CMD_OVERLAY_LOAD;
-   pkt.data.image.data  = (const struct texture_image*)image_data;
    pkt.data.image.alpha = thread_overlay_alpha_grow(thr, num_images);
-   pkt.data.image.num   = num_images;
+   if (thread_overlay_queue(thr, CMD_OVERLAY_LOAD, image_data,
+            sizeof(struct texture_image), num_images, pkt.data.image.alpha))
+      return true;
+
+   pkt.type              = CMD_OVERLAY_LOAD;
+   pkt.data.image.data   = (const struct texture_image*)image_data;
+   pkt.data.image.num    = num_images;
    pkt.data.image.queued = false;
 
    video_thread_send_and_wait_user_to_thread(thr, &pkt);
@@ -5964,16 +6013,10 @@ static bool thread_overlay_load(void *data,
    return pkt.data.b;
 }
 
-/* A page of handles needs nothing of the caller's once they are
- * copied: it is queued, and taken before the next frame. Whether the
- * driver took it is video_thread_overlay_answer()'s. */
 static bool thread_overlay_load_textures(void *data,
       const uintptr_t *textures, unsigned num_textures)
 {
    thread_packet_t pkt;
-   thread_packet_t *q;
-   int head, tail;
-   unsigned k;
    thread_video_t *thr = (thread_video_t*)data;
 
    if (!thr)
@@ -5984,39 +6027,9 @@ static bool thread_overlay_load_textures(void *data,
       return false;
 
    pkt.data.image.alpha = thread_overlay_alpha_grow(thr, num_textures);
-   k = thr->overlay_sent & 1;
-   if (     retro_atomic_load_acquire_int(&thr->overlay_pending) < 2
-         && (q = video_thread_defer_begin(thr, &head, &tail)))
-   {
-      /* Slot k's last page was handed on: at most one is queued, the
-       * one in the other slot. */
-      if (num_textures > thr->overlay_page_cap[k])
-      {
-         uintptr_t *page = (uintptr_t*)realloc(thr->overlay_page[k],
-               num_textures * sizeof(*page));
-         if (page)
-         {
-            thr->overlay_page[k]     = page;
-            thr->overlay_page_cap[k] = num_textures;
-         }
-      }
-      if (num_textures <= thr->overlay_page_cap[k])
-      {
-         if (num_textures)
-            memcpy(thr->overlay_page[k], textures,
-                  num_textures * sizeof(*textures));
-         q->type                = CMD_OVERLAY_LOAD_TEXTURES;
-         q->data.image.data     = NULL;
-         q->data.image.textures = thr->overlay_page[k];
-         q->data.image.alpha    = pkt.data.image.alpha;
-         q->data.image.num      = num_textures;
-         q->data.image.queued   = true;
-         thr->overlay_sent++;
-         retro_atomic_fetch_add_int(&thr->overlay_pending, 1);
-         video_thread_defer_commit(thr, head, tail);
-         return true;
-      }
-   }
+   if (thread_overlay_queue(thr, CMD_OVERLAY_LOAD_TEXTURES, textures,
+            sizeof(*textures), num_textures, pkt.data.image.alpha))
+      return true;
 
    pkt.type                = CMD_OVERLAY_LOAD_TEXTURES;
    pkt.data.image.data     = NULL;

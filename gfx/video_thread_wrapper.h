@@ -761,15 +761,20 @@ typedef struct thread_video
    video_thread_alpha_t *alpha;        /* video thread */
    video_thread_alpha_t *alpha_main;   /* main thread */
    /* Pages queued for the driver and not yet handed on, and whether
-    * the last one handed on was taken. A queued page's handles are
-    * copied to overlay_page, two of them used in turn: a third page
-    * while two are queued is sent and waited for. Main thread, but
-    * for the reads of the copy the video thread makes. */
+    * the last one handed on was taken. A queued page - its handles, or
+    * its image structs - is copied to overlay_stage, two of them used
+    * in turn: a third page while two are queued is sent and waited
+    * for. Main thread, but for the reads of the copy the video thread
+    * makes. A queued load()'s pixels stay the caller's to keep alive
+    * until none is pending. */
    retro_atomic_int_t overlay_pending;
    retro_atomic_int_t overlay_answer;
-   uintptr_t *overlay_page[2];
-   unsigned overlay_page_cap[2];
+   void *overlay_stage[2];
+   size_t overlay_stage_cap[2];
    unsigned overlay_sent;
+   /* Video thread: the images of the page the driver holds; geometry
+    * for any other index is not passed on. */
+   unsigned overlay_count;
 
    /* The menu texture: the main thread fills the next frame in the
     * triple buffer's back slot and publishes it, the video thread takes

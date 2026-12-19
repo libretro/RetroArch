@@ -7150,18 +7150,10 @@ void input_overlay_free_overlay(struct overlay *overlay)
  *
  * Frees overlay handle.
  **/
-static void input_overlay_free(input_overlay_t *ol)
+static input_overlay_t *input_overlay_parked;
+
+static void input_overlay_free_memory(input_overlay_t *ol)
 {
-   if (!ol)
-      return;
-
-   /* The driver's page refers to the pack's textures: it lets go of
-    * them first, before they are unloaded - under threaded video a
-    * frame can be drawn between the two calls. */
-   if (ol->iface && ol->iface->enable)
-      ol->iface->enable(ol->iface_data, false);
-
-   input_overlay_release_textures(ol);
    input_overlay_free_images(ol);
 
    input_overlay_free_overlays(ol);
@@ -7176,6 +7168,41 @@ static void input_overlay_free(input_overlay_t *ol)
    free(ol->alpha_sent);
 
    free(ol);
+}
+
+static void input_overlay_free(input_overlay_t *ol)
+{
+   if (!ol)
+      return;
+
+   /* The driver's page refers to the pack's textures: it lets go of
+    * them first, before they are unloaded - under threaded video a
+    * frame can be drawn between the two calls. */
+   if (ol->iface && ol->iface->enable)
+      ol->iface->enable(ol->iface_data, false);
+
+   input_overlay_release_textures(ol);
+   /* A page queued for the driver reads the pack's pixels when it is
+    * handed on: the pack waits for it, parked, and goes at a poll. */
+   if (!input_overlay_retired_free())
+   {
+      ol->parked_next      = input_overlay_parked;
+      input_overlay_parked = ol;
+      return;
+   }
+   input_overlay_free_memory(ol);
+}
+
+void input_overlay_reap(void)
+{
+   if (!input_overlay_retired_free())
+      return;
+   while (input_overlay_parked)
+   {
+      input_overlay_t *ol  = input_overlay_parked;
+      input_overlay_parked = ol->parked_next;
+      input_overlay_free_memory(ol);
+   }
 }
 
 void input_overlay_auto_rotate_(
@@ -19528,6 +19555,8 @@ void input_driver_poll(void)
    }
 
 #ifdef HAVE_OVERLAY
+   /* What waited for a page queued for the driver last frame */
+   input_overlay_reap();
    if (      input_st->overlay_ptr
          && (input_st->overlay_ptr->flags & INPUT_OVERLAY_ALIVE))
    {

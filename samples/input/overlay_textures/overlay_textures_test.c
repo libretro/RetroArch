@@ -620,6 +620,49 @@ static void lane_threaded_queued(bool refused, bool released)
    printf("[%s] %s lane\n", failures == before ? "pass" : "fail", lane);
 }
 
+/* Released with its uploads still out while a page is queued for the
+ * driver: the surfaces adopt the pixels, and what they are done with
+ * is kept until no page is queued - a queued load() reads them when it
+ * is handed on - and only then freed. */
+static void lane_threaded_retired(void)
+{
+   const char *lane = "threaded, released while a page is queued";
+   unsigned before  = failures;
+   input_overlay_t *ol;
+   uint32_t *kept, first;
+   drv_reset();
+   stub_thread_active    = true;
+   stub_thread_wins_race = false;
+   ol = pack_new(&iface_textures, NUM_IMAGES);
+
+   pack_show(ol, 0);
+   CHECK(input_overlay_load_page(ol) == INPUT_OVERLAY_PAGE_PIXELS,
+         "%s: the page did not go through load()", lane);
+   kept  = ol->images[0]->pixels;
+   first = kept ? kept[0] : 0;
+   stub_overlay_answer = -1;
+   input_overlay_release_textures(ol);
+   CHECK(kept && !ol->images[0]->pixels,
+         "%s: the in-flight upload's pixels were not adopted", lane);
+   /* The uploads complete; the surfaces are done with the pixels */
+   stub_video_thread_run();
+   video_thread_async_poll();
+   if (kept)
+      CHECK(kept[0] == first,
+            "%s: the pixels changed after their upload", lane);
+   CHECK(!input_overlay_retired_free(),
+         "%s: freed with a page still queued", lane);
+   stub_overlay_answer = 1;
+   CHECK(input_overlay_retired_free(),
+         "%s: kept with no page queued", lane);
+
+   pack_free(ol);
+   CHECK(stub_tex_live == 0, "%s: %u textures outlived the pack", lane,
+         stub_tex_live);
+   stub_thread_active = false;
+   printf("[%s] %s lane\n", failures == before ? "pass" : "fail", lane);
+}
+
 /* The handles come in late and then the driver beneath the wrapper
  * declines them, or the thread could not make them: the pack stays
  * on load() with its pixels and holds no texture for nothing. */
@@ -1107,6 +1150,7 @@ int main(void)
    lane_threaded_queued(false, false);
    lane_threaded_queued(true,  false);
    lane_threaded_queued(false, true);
+   lane_threaded_retired();
    lane_threaded_late();
    lane_threaded_late_refused("threaded, late and declined", true,  false);
    lane_threaded_late_refused("threaded, late and failed",   false, true);

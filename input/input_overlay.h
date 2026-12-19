@@ -475,6 +475,10 @@ struct input_overlay
    size_t index;
    size_t size;
 
+   /* Freed while a page of its was still queued for the driver: the
+    * next pack waiting for none to be (input_overlay_reap). */
+   struct input_overlay *parked_next;
+
    unsigned next_index;
 
    uint16_t flags;
@@ -619,6 +623,14 @@ void input_overlay_anim_stop(input_overlay_t *ol);
 /* Whether the pack can still be shown: it has its textures, or the
  * pixels to make them from. */
 bool input_overlay_has_source(const input_overlay_t *ol);
+
+/* Free the pixels surfaces adopted while a page was queued for the
+ * driver, once none is: false while one still is. Main thread. */
+bool input_overlay_retired_free(void);
+
+/* Free what waited for the pages queued for the driver - surfaces'
+ * pixels, packs freed meanwhile - once none is. Main thread. */
+void input_overlay_reap(void);
 
 /* What the driver holds after input_overlay_load_page(). */
 enum input_overlay_page
