@@ -1018,10 +1018,12 @@ static INLINE bool menu_setting_is_response(const menu_entry_t *entry)
 
 static INLINE bool menu_setting_has_fixed_diagram(const menu_entry_t *entry)
 {
-#ifdef HAVE_OVERLAY
    if (entry->setting_type == ST_INT)
-      return entry->enum_idx == MENU_ENUM_LABEL_INPUT_OVERLAY_LIGHTGUN_PORT;
+      return entry->enum_idx == MENU_ENUM_LABEL_VIDEO_VIEWPORT_CUSTOM_X
+#ifdef HAVE_OVERLAY
+          || entry->enum_idx == MENU_ENUM_LABEL_INPUT_OVERLAY_LIGHTGUN_PORT
 #endif
+          || entry->enum_idx == MENU_ENUM_LABEL_VIDEO_VIEWPORT_CUSTOM_Y;
    if (entry->setting_type == ST_FLOAT)
       return entry->enum_idx == MENU_ENUM_LABEL_FASTFORWARD_RATIO
           || entry->enum_idx == MENU_ENUM_LABEL_SLOWMOTION_RATIO

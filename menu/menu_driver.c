@@ -4707,6 +4707,30 @@ static void menu_diagram_infinity(void *ctx, unsigned dims, int x, int y,
    rect(ctx, dims, x, y, u, u, color);
 }
 
+static void menu_offset_axis(void *ctx, unsigned dims, int x, int y, int u,
+      bool vertical, float offset, uint32_t color, uint32_t idle, menu_grid_rect_t rect)
+{
+   int span = (vertical ? 3 : 12) * u;
+   int delta;
+
+   /* Reserve the center tick for exactly zero on coarse displays. */
+   delta = (int)(offset * span + (offset < 0 ? -0.5f : 0.5f));
+   if (!delta && offset != 0.0f)
+      delta = offset < 0 ? -1 : 1;
+   if (vertical)
+   {
+      rect(ctx, dims, x, y - span, u, 2 * span + u, idle);
+      rect(ctx, dims, x - 2 * u, y, 5 * u, u, idle);
+      rect(ctx, dims, x - 4 * u, y + delta, 9 * u, u, color);
+   }
+   else
+   {
+      rect(ctx, dims, x - span, y, 2 * span + u, u, idle);
+      rect(ctx, dims, x, y - u, u, 3 * u, idle);
+      rect(ctx, dims, x + delta, y - 3 * u, u, 7 * u, color);
+   }
+}
+
 void menu_fixed_diagram_draw(const menu_entry_t *entry, void *ctx, unsigned dims, int x, int y,
       unsigned unit, uint32_t color, uint32_t idle, menu_grid_rect_t rect)
 {
@@ -4714,6 +4738,23 @@ void menu_fixed_diagram_draw(const menu_entry_t *entry, void *ctx, unsigned dims
    unsigned first = 0, held, result;
    unsigned pad, i;
    int u = (int)unit;
+   if (entry->enum_idx == MENU_ENUM_LABEL_VIDEO_VIEWPORT_CUSTOM_X
+         || entry->enum_idx == MENU_ENUM_LABEL_VIDEO_VIEWPORT_CUSTOM_Y)
+   {
+      bool vertical = entry->enum_idx == MENU_ENUM_LABEL_VIDEO_VIEWPORT_CUSTOM_Y;
+      unsigned pos = settings->video_vp_custom.pos;
+      unsigned size = settings->video_vp_custom.dims;
+      int pixels = vertical ? VIDEO_POS_Y(pos) : VIDEO_POS_X(pos);
+      unsigned extent = vertical ? VIDEO_SCALE_H(size) : VIDEO_SCALE_W(size);
+      /* Each half of the ruler represents one viewport dimension. */
+      if (extent)
+      {
+         float offset = (float)pixels / extent;
+         menu_offset_axis(ctx, dims, x, y, u, vertical,
+               MAX(-1.0f, MIN(offset, 1.0f)), color, idle, rect);
+      }
+      return;
+   }
 #ifdef HAVE_OVERLAY
    if (entry->enum_idx == MENU_ENUM_LABEL_INPUT_OVERLAY_LIGHTGUN_PORT
          || entry->enum_idx == MENU_ENUM_LABEL_INPUT_OVERLAY_SHOW_INPUTS_PORT)
@@ -4890,8 +4931,6 @@ void menu_fixed_diagram_draw(const menu_entry_t *entry, void *ctx, unsigned dims
                    || entry->enum_idx == MENU_ENUM_LABEL_OVERLAY_Y_OFFSET_PORTRAIT;
       bool portrait = entry->enum_idx == MENU_ENUM_LABEL_OVERLAY_X_OFFSET_PORTRAIT
                    || entry->enum_idx == MENU_ENUM_LABEL_OVERLAY_Y_OFFSET_PORTRAIT;
-      int span = (vertical ? 3 : 12) * u;
-      int delta;
       float offset;
 
       /* Overlay Y increases upwards, opposite to screen coordinates. */
@@ -4904,22 +4943,7 @@ void menu_fixed_diagram_draw(const menu_entry_t *entry, void *ctx, unsigned dims
       if (!(offset >= -1.0f && offset <= 1.0f))
          return;
 
-      /* Reserve the center tick for exactly zero on coarse displays. */
-      delta = (int)(offset * span + (offset < 0 ? -0.5f : 0.5f));
-      if (!delta && offset != 0.0f)
-         delta = offset < 0 ? -1 : 1;
-      if (vertical)
-      {
-         rect(ctx, dims, x, y - span, u, 2 * span + u, idle);
-         rect(ctx, dims, x - 2*u, y, 5*u, u, idle);
-         rect(ctx, dims, x - 4*u, y + delta, 9*u, u, color);
-      }
-      else
-      {
-         rect(ctx, dims, x - span, y, 2 * span + u, u, idle);
-         rect(ctx, dims, x, y - u, u, 3*u, idle);
-         rect(ctx, dims, x + delta, y - 3*u, u, 7*u, color);
-      }
+      menu_offset_axis(ctx, dims, x, y, u, vertical, offset, color, idle, rect);
       return;
    }
 
