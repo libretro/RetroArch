@@ -45,6 +45,9 @@
 
 #define RAC3_PI 3.14159265358979323846
 #define ENC_NCH_MAX 5
+#define ENC_FULL_BINS 253u /* chbwcod 60 */
+#define ENC_LFE_BINS 7u
+#define ENC_MDCT_ROWS ((ENC_FULL_BINS + 1u) & ~1u)
 
 /* ---- bit writer ---------------------------------------------------- */
 
@@ -107,7 +110,6 @@ struct rac3_encoder
          int bndpsd[50], excite[50], mask[ENC_NCH_MAX + 1][50];
       } alloc;
    } scratch;
-   unsigned endmant[ENC_NCH_MAX];
 };
 
 static const uint8_t enc_nfchans[8] = { 2, 1, 2, 3, 3, 4, 4, 5 };
@@ -190,7 +192,6 @@ rac3_encoder_t *rac3_encoder_new(unsigned rate, uint32_t layout, unsigned kbps)
       e->window512[i]       = rac3_window[i];
       e->window512[511 - i] = rac3_window[i];
    }
-   for (i = 0; i < ENC_NCH_MAX; i++) e->endmant[i] = 253;   /* chbwcod 60 */
    return e;
 }
 
@@ -217,10 +218,9 @@ size_t rac3_encoder_frame_bytes(const rac3_encoder_t *e)
 
 /* XD[k] = -2/N sum x[n] cos(2 pi/(4N) (2n+1)(2k+1) + pi/4 (2k+1)), the
  * long transform (alpha = 0), on a 512-sample windowed block. A
- * direct sum against a full table of the cosines, 256 rows of 512,
- * built once: a plain dot product per output, which the compiler
- * vectorises, at 512 KiB of memory the process pays once. */
-static float mdct_cos[256][512];
+ * direct sum against the cosine rows needed by the coded bandwidth,
+ * rounded up to a complete pair for the two-row inner loop. */
+static float mdct_cos[ENC_MDCT_ROWS][512];
 static bool  mdct_cos_have = false;
 
 static void rac3_mdct_init(void)
@@ -228,7 +228,7 @@ static void rac3_mdct_init(void)
    unsigned n, k;
    if (!mdct_cos_have)
    {
-      for (k = 0; k < 256; k++)
+      for (k = 0; k < ENC_MDCT_ROWS; k++)
          for (n = 0; n < 512; n++)
             mdct_cos[k][n] = (float)(-2.0 / 512.0 * cos(2.0 * RAC3_PI / 2048.0 * (double)((2 * n + 1) * (2 * k + 1))
                   + RAC3_PI / 4.0 * (double)(2 * k + 1)));
@@ -236,21 +236,36 @@ static void rac3_mdct_init(void)
    }
 }
 
-static void mdct512(const float *x, float *X)
+static void mdct512(const float *x, float *X, unsigned bins)
 {
    unsigned n, k;
    /* Share each input load across two rows without changing the order
     * of the four partial sums for either coefficient. */
-   for (k = 0; k < 256; k += 2)
+   for (k = 0; k < bins; k += 2)
    {
       const float *c = mdct_cos[k];
       const float *d = mdct_cos[k + 1];
+#if defined(__clang__)
+      /* Keep adjacent samples together. Clang otherwise packs pairs
+       * across rows with scalar loads and shuffles for every sample. */
+      typedef float float4_t __attribute__((vector_size(16)));
+      float4_t a = {0}, b = {0};
+      for (n = 0; n < 512; n += 4)
+      {
+         float4_t samples, first, second;
+         memcpy(&samples, x + n, sizeof(samples));
+         memcpy(&first, c + n, sizeof(first));
+         memcpy(&second, d + n, sizeof(second));
+         a += samples * first;
+         b += samples * second;
+      }
+#else
       float a[4] = {0}, b[4] = {0};
       unsigned lane;
       /* Keep the four lanes together. Early unrolling makes GCC 13
        * shuffle samples across iterations at -O3. */
       for (n = 0; n < 512; n += 4)
-#if defined(__GNUC__) && !defined(__clang__) && __GNUC__ >= 8
+#if defined(__GNUC__) && __GNUC__ >= 8
 #pragma GCC unroll 1
 #endif
          for (lane = 0; lane < 4; lane++)
@@ -258,6 +273,7 @@ static void mdct512(const float *x, float *X)
             a[lane] += x[n + lane] * c[n + lane];
             b[lane] += x[n + lane] * d[n + lane];
          }
+#endif
       X[k]     = (a[0] + a[1]) + (a[2] + a[3]);
       X[k + 1] = (b[0] + b[1]) + (b[2] + b[3]);
    }
@@ -289,7 +305,14 @@ static void frame_exponents(rac3_encoder_t *e, unsigned ch, unsigned nmant, bool
    unsigned blk, i;
    uint8_t *ex = e->exps[ch];
    if (silent)
-      memset(ex, 24, nmant);
+   {
+      /* Silence starts at 24 everywhere. The DC cap and maximum
+       * step of two produce the same ramp for all channels. */
+      static const uint8_t ramp[] = {15, 17, 19, 21, 23};
+      memcpy(ex, ramp, sizeof(ramp));
+      memset(ex + sizeof(ramp), 24, nmant - sizeof(ramp));
+      return;
+   }
    else
    {
       for (i = 0; i < nmant; i++)
@@ -597,9 +620,9 @@ static unsigned rac3_block_mantissa_bits(rac3_encoder_t *e, unsigned snr)
    uint64_t cost = 0;
    unsigned ch;
    for (ch = 0; ch < e->nfchans; ch++)
-      cost += rac3_apply_snr(e, ch, e->endmant[ch], snr, true);
+      cost += rac3_apply_snr(e, ch, ENC_FULL_BINS, snr, true);
    if (e->lfeon)
-      cost += rac3_apply_snr(e, ENC_NCH_MAX, 7, snr, true);
+      cost += rac3_apply_snr(e, ENC_NCH_MAX, ENC_LFE_BINS, snr, true);
 
    return (unsigned)(cost & 0xffff)
         + 5 * ((((unsigned)(cost >> 16) & 0xffff) + 2) / 3)
@@ -662,11 +685,11 @@ static size_t pack_frame(rac3_encoder_t *e, rac3_bw_t *w, unsigned csnroffst, un
          for (ch = 0; ch < e->nfchans; ch++) bw_put(w, 60, 6);   /* chbwcod */
          for (ch = 0; ch < e->nfchans; ch++)
          {
-            put_exponents(w, e->exps[ch], e->endmant[ch], true);
+            put_exponents(w, e->exps[ch], ENC_FULL_BINS, true);
             bw_put(w, 0, 2);                                     /* gainrng */
          }
          if (e->lfeon)
-            put_exponents(w, e->exps[ENC_NCH_MAX], 7, true);
+            put_exponents(w, e->exps[ENC_NCH_MAX], ENC_LFE_BINS, true);
       }
       /* bit allocation parameters and SNR offsets: block 0 only */
       if (blk == 0)
@@ -691,9 +714,9 @@ static size_t pack_frame(rac3_encoder_t *e, rac3_bw_t *w, unsigned csnroffst, un
       {
          rac3_group_t groups[3] = {{0}};
          for (ch = 0; ch < e->nfchans; ch++)
-            rac3_write_channel(e, w, groups, blk, ch, e->endmant[ch]);
+            rac3_write_channel(e, w, groups, blk, ch, ENC_FULL_BINS);
          if (e->lfeon)
-            rac3_write_channel(e, w, groups, blk, ENC_NCH_MAX, 7);
+            rac3_write_channel(e, w, groups, blk, ENC_NCH_MAX, ENC_LFE_BINS);
          for (i = 0; i < 3; i++)
          {
             rac3_group_t *g = &groups[i];
@@ -778,8 +801,8 @@ static size_t rac3_pack_coefficients(rac3_encoder_t *e, uint8_t *out,
    rac3_bw_t w;
 
    /* exponents for the frame */
-   for (ch = 0; ch < e->nfchans; ch++) frame_exponents(e, ch, e->endmant[ch], silent);
-   if (e->lfeon) frame_exponents(e, ENC_NCH_MAX, 7, silent);
+   for (ch = 0; ch < e->nfchans; ch++) frame_exponents(e, ch, ENC_FULL_BINS, silent);
+   if (e->lfeon) frame_exponents(e, ENC_NCH_MAX, ENC_LFE_BINS, silent);
 
    /* the SNR offset: the largest that fits, by bisection on the
     * combined (csnroffst, fsnroffst) in 0..1023 */
@@ -789,8 +812,8 @@ static size_t rac3_pack_coefficients(rac3_encoder_t *e, uint8_t *out,
    fixed_bits = pack_frame(e, &w, 0, 0, frmsizecod) + 18;
    if (fixed_bits > frame_bits) return 0;
    for (ch = 0; ch < e->nfchans; ch++)
-      rac3_prepare_mask(e, ch, e->endmant[ch]);
-   if (e->lfeon) rac3_prepare_mask(e, ENC_NCH_MAX, 7);
+      rac3_prepare_mask(e, ch, ENC_FULL_BINS);
+   if (e->lfeon) rac3_prepare_mask(e, ENC_NCH_MAX, ENC_LFE_BINS);
    /* Reverse the address table so exponent steps are positive.
     * Extend both clamped ends. The final allocation replaces it. */
    for (lo = 0; lo < 96; lo++)
@@ -807,8 +830,8 @@ static size_t rac3_pack_coefficients(rac3_encoder_t *e, uint8_t *out,
    /* the final pack, for real */
    {
       unsigned cs = best_snr >> 4, fs = best_snr & 15;
-      for (ch = 0; ch < e->nfchans; ch++) rac3_apply_snr(e, ch, e->endmant[ch], best_snr, false);
-      if (e->lfeon) rac3_apply_snr(e, ENC_NCH_MAX, 7, best_snr, false);
+      for (ch = 0; ch < e->nfchans; ch++) rac3_apply_snr(e, ch, ENC_FULL_BINS, best_snr, false);
+      if (e->lfeon) rac3_apply_snr(e, ENC_NCH_MAX, ENC_LFE_BINS, best_snr, false);
       memset(out, 0, frame_bytes);
       w.p = out; w.cap = frame_bytes;
       used = pack_frame(e, &w, cs, fs, frmsizecod);
@@ -875,7 +898,7 @@ size_t rac3_encode_frame(rac3_encoder_t *e, const float *in, uint8_t *out, size_
             x[i]       = (blk == 0 ? e->prev[sch][i] : in[((blk - 1) * 256 + i) * e->nchans + slot]) * e->window512[i];
             x[256 + i] = in[(blk * 256 + i) * e->nchans + slot] * e->window512[256 + i];
          }
-         mdct512(x, e->coef[blk][sch]);
+         mdct512(x, e->coef[blk][sch], ch < e->nfchans ? ENC_FULL_BINS : ENC_LFE_BINS);
       }
       for (i = 0; i < 256; i++)
          e->prev[sch][i] = in[(5 * 256 + i) * e->nchans + slot];
