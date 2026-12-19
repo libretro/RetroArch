@@ -18852,14 +18852,35 @@ void input_driver_capture_pad(unsigned pad, bool poll,
           * all at once, where they are kept */
          if (view || (joypad->get_buttons && input_snapshot_driver_checked(joypad)))
          {
-            if (view)
+            unsigned words = num_buttons >> 5;
+            unsigned bits  = num_buttons & 31;
+            /* Keep the menu's 219-button capture a fixed-size copy. */
+            if (view && num_buttons == 219)
+            {
+               memcpy(buttons->data, view->buttons.data,
+                     words * sizeof(buttons->data[0]));
+               buttons->data[words] = view->buttons.data[words] & ((1u << bits) - 1);
+               buttons->data[words + 1] = 0;
+            }
+            else if (view && words >= ARRAY_SIZE(buttons->data))
                memcpy(buttons->data, view->buttons.data, sizeof(buttons->data));
             else
-               joypad->get_buttons(pad, buttons);
-            /* only the first @num_buttons are asked for */
-            for (i = num_buttons >> 5; i < ARRAY_SIZE(buttons->data); i++)
-               buttons->data[i] &= (i == (num_buttons >> 5))
-                  ? ((1u << (num_buttons & 31)) - 1) : 0;
+            {
+               if (!view)
+                  joypad->get_buttons(pad, buttons);
+               else if (words)
+                  memcpy(buttons->data, view->buttons.data,
+                        words * sizeof(buttons->data[0]));
+               i = words;
+               if (bits && i < ARRAY_SIZE(buttons->data))
+               {
+                  buttons->data[i] = (view ? view->buttons.data[i] : buttons->data[i])
+                        & ((1u << bits) - 1);
+                  i++;
+               }
+               for (; i < ARRAY_SIZE(buttons->data); i++)
+                  buttons->data[i] = 0;
+            }
          }
          else
             for (i = 0; i < num_buttons; i++)

@@ -544,6 +544,25 @@ static void test_pad_view(void)
    CHECK(hats[0] == (1 | HAT_UP_MASK) && hats[1] == HAT_DOWN_MASK);
    CHECK(hats[2] == HAT_LEFT_MASK && hats[3] == HAT_RIGHT_MASK);
 
+   /* Reusing the destination must clear every unrequested bit,
+    * including exact word boundaries, without changing the view. */
+   {
+      unsigned count, bit;
+      memset(&capture_view.buttons, 0xff, sizeof(capture_view.buttons));
+      for (count = 0; count <= 256; count++)
+      {
+         memset(&buttons, 0xa5, sizeof(buttons));
+         input_driver_capture_pad(0, false, &buttons, count, NULL, 0, NULL, 0);
+         CHECK(buttons.analogs[0] == 0xa5a5);
+         CHECK(buttons.analog_buttons[0] == 0xa5a5);
+         for (bit = 0; bit < 256; bit++)
+         {
+            CHECK(!!BIT256_GET(buttons, bit) == (bit < count));
+            CHECK(BIT256_GET(capture_view.buttons, bit));
+         }
+      }
+   }
+
    /* The same driver can decline to lend another pad. */
    pad_rest[1] = -789;
    input_driver_capture_pad(1, false, NULL, 0, axes, 4, NULL, 0);
