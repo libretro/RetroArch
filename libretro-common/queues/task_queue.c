@@ -1066,7 +1066,7 @@ static unsigned retro_task_threaded_due_main(retro_task_t *task,
 /* The running tasks gather() reports on after dropping running_lock;
  * main thread only, grown as needed and freed at deinit. */
 static retro_task_t **task_report    = NULL;
-static unsigned       task_report_cap = 0;
+static size_t         task_report_cap = 0;
 
 static void retro_task_threaded_gather(void)
 {
@@ -1095,17 +1095,22 @@ static void retro_task_threaded_gather(void)
       retro_time_t now     = 0;
       unsigned     due     = 0;
       unsigned     reports = 0;
-      unsigned     want    = (unsigned)retro_atomic_load_acquire_int(
-            &tasks_running_count) + 8;
+      size_t       want    = (size_t)retro_atomic_load_acquire_int(
+            &tasks_running_count);
       unsigned     i;
-      if (want > task_report_cap)
+      if (want > task_report_cap && want <= (size_t)-1 / sizeof(*task_report))
       {
-         retro_task_t **grown = (retro_task_t**)realloc(task_report,
-               want * sizeof(*grown));
+         retro_task_t **grown;
+         size_t cap = task_report_cap ? task_report_cap : 8;
+         if (task_report_cap && cap <= (size_t)-1 / sizeof(*grown) / 2)
+            cap *= 2;
+         if (cap < want)
+            cap = want;
+         grown = (retro_task_t**)realloc(task_report, cap * sizeof(*grown));
          if (grown)
          {
             task_report     = grown;
-            task_report_cap = want;
+            task_report_cap = cap;
          }
       }
       slock_lock(running_lock);
