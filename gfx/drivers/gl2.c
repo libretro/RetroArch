@@ -12032,7 +12032,7 @@ static void gl2_load_texture_fp16(GLuint id,
  * generating each chain on the driver can stall the next icon upload.
  * The first reduced level needs size/2 * size/2 * 4 bytes, and
  * subsequent levels reuse that same buffer. */
-static bool gl2_upload_icon_mips(GLuint id, const void *pixels, unsigned size,
+static bool gl2_upload_icon_mips(gl2_t *gl, GLuint id, const void *pixels, unsigned size,
       enum texture_filter_type filter, bool storage)
 {
    unsigned level = 0;
@@ -12044,7 +12044,11 @@ static bool gl2_upload_icon_mips(GLuint id, const void *pixels, unsigned size,
 #ifdef GL2_MIP_AVX2
    bool avx2 = !(size & 15) && (cpu_features_get() & RETRO_SIMD_AVX2);
 #endif
-   uint8_t *scratch = (uint8_t*)malloc(size * size);
+   /* Frame conversion and icon uploads run serially on the GL thread.
+    * Both consume the conversion buffer before returning. */
+   uint8_t *scratch = (uint8_t*)gl->conv_buffer;
+   if (!scratch || VIDEO_SCALE_AREA(gl->tex_dims) < size * size / 4)
+      scratch = (uint8_t*)malloc(size * size);
    if (!scratch)
       return false;
 
@@ -12080,7 +12084,8 @@ static bool gl2_upload_icon_mips(GLuint id, const void *pixels, unsigned size,
       size >>= 1;
       src = scratch;
    }
-   free(scratch);
+   if (scratch != gl->conv_buffer)
+      free(scratch);
    return true;
 }
 #endif
@@ -12124,7 +12129,7 @@ static void video_texture_load_gl2(gl2_t *gl,
          && (filter_type == TEXTURE_FILTER_MIPMAP_LINEAR
             || filter_type == TEXTURE_FILTER_MIPMAP_NEAREST)
          && (gl->flags & GL2_FLAG_HAVE_MIPMAP)
-         && gl2_upload_icon_mips(id, pixels, width, filter_type,
+         && gl2_upload_icon_mips(gl, id, pixels, width, filter_type,
                (gl->flags & GL2_FLAG_ICON_STORAGE) != 0))
       return;
 #endif
