@@ -586,75 +586,42 @@ static void ticker_smooth_scan_characters(
       unsigned *x_offset, unsigned *str_width,
       unsigned *display_width)
 {
+   unsigned first = 0;
+   unsigned offset = 0;
+   unsigned width = 0;
    unsigned i;
-   unsigned text_width     = 0;
-   unsigned scroll_pos     = scroll_offset;
-   bool deferred_str_width = true;
 
-   /* Initialise output variables to 'sane' values */
-   *char_offset       = 0;
-   *num_chars_to_copy = 0;
-   *x_offset          = 0;
-   if (str_width)
-      *str_width      = 0;
-   if (display_width)
-      *display_width  = 0;
-
-   /* Determine index of first character to copy */
-   if (scroll_pos > 0)
-   {
+   /* Skip the partially visible glyph at the left edge. */
+   if (scroll_offset)
       for (i = 0; i < num_chars; i++)
       {
-         if (scroll_pos > char_widths[i])
-            scroll_pos -= char_widths[i];
-         else
+         if (scroll_offset <= char_widths[i])
          {
-            /* Note: It's okay for char_offset to go out
-             * of range here (num_chars_to_copy will be zero
-             * in this case) */
-            *char_offset = i + 1;
-            *x_offset    = char_widths[i] - scroll_pos;
+            first  = i + 1;
+            offset = char_widths[i] - scroll_offset;
             break;
          }
+         scroll_offset -= char_widths[i];
       }
-   }
 
-   /* Determine number of characters to copy */
-   for (i = *char_offset; i < num_chars; i++)
+   /* Keep the scan local. A clipped glyph reserves the remaining
+    * field for layout, but contributes nothing to the drawn width. */
+   for (i = first; i < num_chars; i++)
    {
-      text_width += char_widths[i];
-
-      if (*x_offset + text_width <= field_width)
-         (*num_chars_to_copy)++;
-      else
-      {
-         /* Get actual width of resultant string
-          * (excluding x offset + end padding)
-          * Note that this is only set if we exceed the
-          * field width - if all characters up to the end
-          * of the string are copied... */
-         if (str_width)
-         {
-            deferred_str_width = false;
-            *str_width         = text_width - char_widths[i];
-         }
+      unsigned next = width + char_widths[i];
+      if (offset + next > field_width)
          break;
-      }
+      width = next;
    }
 
-   /* ...then we have to update str_width here instead */
+   *char_offset       = first;
+   *num_chars_to_copy = i - first;
+   *x_offset          = offset;
    if (str_width)
-      if (deferred_str_width)
-         *str_width = text_width;
-
-   /* Get total display width of resultant string
-    * (x offset + text width + end padding) */
+      *str_width = width;
    if (display_width)
-   {
-      *display_width    = *x_offset + text_width;
-      if (*display_width > field_width)
-         *display_width = field_width;
-   }
+      *display_width = (i < num_chars || offset + width > field_width)
+            ? field_width : offset + width;
 }
 
 static void gfx_animation_ticker_smooth_generic(uint64_t idx,
@@ -782,16 +749,14 @@ static void gfx_animation_ticker_smooth_loop(uint64_t idx,
       {
          text_width += char_widths[i];
 
-         if (text_width <= remaining_width)
-            (*num_chars_to_copy3)++;
-         else
+         if (text_width > remaining_width)
          {
-            /* Update dst_str_width */
             if (dst_str_width)
                *dst_str_width += text_width - char_widths[i];
             break;
          }
       }
+      *num_chars_to_copy3 = i;
    }
 }
 
@@ -1179,29 +1144,6 @@ void gfx_animation_widgets_own(bool worker)
    }
 }
 
-static size_t build_ticker_loop_string(
-      const char* src_str, const char *spacer,
-      size_t char_offset1, size_t num_chars1,
-      size_t char_offset2, size_t num_chars2,
-      size_t char_offset3, size_t num_chars3,
-      char *s, size_t len)
-{
-   size_t _len = 0;
-   /* Copy 'trailing' chunk of source string, if required */
-   if (num_chars1 > 0)
-      _len += utf8cpy(s + _len, len - _len,
-            utf8skip(src_str, char_offset1), num_chars1);
-   /* Copy chunk of spacer string, if required */
-   if (num_chars2 > 0)
-      _len += utf8cpy(s + _len, len - _len,
-            utf8skip(spacer, char_offset2), num_chars2);
-   /* Copy 'leading' chunk of source string, if required */
-   if (num_chars3 > 0)
-      _len += utf8cpy(s + _len, len - _len,
-            utf8skip(src_str, char_offset3), num_chars3);
-   return _len;
-}
-
 /* utf8cpy() for a run of n one-byte characters: copies what fits of
  * them to s, len bytes, terminates it and returns the bytes copied */
 static size_t ticker_cpy_bytes(char *s, size_t len, const char *in,
@@ -1214,6 +1156,31 @@ static size_t ticker_cpy_bytes(char *s, size_t len, const char *in,
    memcpy(s, in, n);
    s[n] = '\0';
    return n;
+}
+
+static size_t build_ticker_loop_string(
+      const char* src_str, const char *spacer, bool spacer_is_bytes,
+      size_t char_offset1, size_t num_chars1,
+      size_t char_offset2, size_t num_chars2,
+      size_t char_offset3, size_t num_chars3,
+      char *s, size_t len)
+{
+   size_t _len = 0;
+   /* Copy 'trailing' chunk of source string, if required */
+   if (num_chars1 > 0)
+      _len += utf8cpy(s + _len, len - _len,
+            utf8skip(src_str, char_offset1), num_chars1);
+   /* Copy chunk of spacer string, if required */
+   if (num_chars2 > 0)
+      _len += spacer_is_bytes
+            ? ticker_cpy_bytes(s + _len, len - _len, spacer + char_offset2, num_chars2)
+            : utf8cpy(s + _len, len - _len,
+                  char_offset2 ? utf8skip(spacer, char_offset2) : spacer, num_chars2);
+   /* Copy 'leading' chunk of source string, if required */
+   if (num_chars3 > 0)
+      _len += utf8cpy(s + _len, len - _len,
+            char_offset3 ? utf8skip(src_str, char_offset3) : src_str, num_chars3);
+   return _len;
 }
 
 /* utf8cpy() of the characters of in that end n bytes in, n at a
@@ -1505,7 +1472,7 @@ static bool gfx_animation_ticker_in(gfx_animation_t *p_anim,
                      ticker->s, ticker->s_len);
             else
                build_ticker_loop_string(
-                     ticker->str, ticker->spacer,
+                     ticker->str, ticker->spacer, spacer_len == spacer_bytes,
                      offset1, width1,
                      offset2, width2,
                      offset3, width3,
@@ -2250,7 +2217,7 @@ fixed_done:
                   ticker->dst_str, ticker->dst_str_len);
          else
             build_ticker_loop_string(
-                  ticker->src_str, spacer,
+                  ticker->src_str, spacer, spacer_len == spacer_bytes,
                   char_offset1, num_chars1,
                   char_offset2, num_chars2,
                   char_offset3, num_chars3,
@@ -2487,7 +2454,7 @@ variable_done:
 #endif
          else
             build_ticker_loop_string(
-               ticker->src_str, ticker->spacer,
+               ticker->src_str, ticker->spacer, TICKER_WCACHE_IS_BYTES(spacer_entry),
                char_offset1, num_chars1,
                char_offset2, num_chars2,
                char_offset3, num_chars3,
