@@ -1064,6 +1064,12 @@ public class RetroActivityCommon extends NativeActivity
     requestPermissionForConnectedSonyControllers();
   }
 
+  public boolean isAlphabeticKeyboard(int deviceId)
+  {
+    InputDevice device = InputDevice.getDevice(deviceId);
+    return device != null && device.getKeyboardType() == InputDevice.KEYBOARD_TYPE_ALPHABETIC;
+  }
+
   public void onInputDeviceChanged(int deviceId)
   {
     /* The vibrator topology can change with the device. */

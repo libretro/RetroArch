@@ -644,59 +644,34 @@ static bool android_input_lookup_name_prekitkat(char *s,
    return android_input_lookup_name(s, NULL, NULL, len, id);
 }
 
-static bool android_input_can_be_keyboard_jni(int id)
-{
-    jmethodID getKeyboardType  = NULL;
-    jobject device             = NULL;
-    jint keyboard_type         = -1;
-    jmethodID method           = NULL;
-    jclass class               = NULL;
-    const char *str            = NULL;
-    JNIEnv     *env            = (JNIEnv*)jni_thread_getenv();
-
-    if (!env)
-        return false;
-
-    FIND_CLASS(env, class, "android/view/InputDevice");
-    if (!class)
-        return false;
-
-    GET_STATIC_METHOD_ID(env, method, class, "getDevice",
-                         "(I)Landroid/view/InputDevice;");
-    if (!method)
-        return false;
-
-    CALL_OBJ_STATIC_METHOD_PARAM(env, device, class, method, (jint)id);
-    if (!device)
-        return false;
-
-    GET_METHOD_ID(env, getKeyboardType, class, "getKeyboardType", "()I");
-    if (!getKeyboardType)
-        return false;
-
-    CALL_INT_METHOD(env, keyboard_type, device, getKeyboardType);
-    if (keyboard_type < 0)
-        return false;
-
-    return keyboard_type == AINPUT_KEYBOARD_TYPE_ALPHABETIC;
-}
-
 bool android_input_can_be_keyboard(void *data, int port)
 {
-    android_input_t *android = (android_input_t *) data;
-    if (!android)
-        return false;
+   android_input_t *android = (android_input_t*)data;
+   struct android_app *app  = g_android;
+   const state_device_t *device;
+   JNIEnv *env;
+   jboolean alphabetic;
 
-    if (port < 0 || port >= android->pads_connected)
-        return false;
+   if (!android || port < 0 || port >= android->pads_connected)
+      return false;
 
-    state_device_t *device = &android->pad_states[port];
-    if (!device->id && !*device->name)
-        return false;
-    if (device->id == ANDROID_PAD_ID_REMOVED)
-        return false;
+   device = &android->pad_states[port];
+   if ((!device->id && !*device->name) || device->id == ANDROID_PAD_ID_REMOVED)
+      return false;
 
-    return android_input_can_be_keyboard_jni(device->id);
+   if (!app || !app->activity || !app->isAlphabeticKeyboard ||
+       !(env = jni_thread_getenv()))
+      return false;
+
+   alphabetic = (*env)->CallBooleanMethod(env, app->activity->clazz,
+         app->isAlphabeticKeyboard, (jint)device->id);
+   if ((*env)->ExceptionCheck(env))
+   {
+      (*env)->ExceptionDescribe(env);
+      (*env)->ExceptionClear(env);
+      return false;
+   }
+   return alphabetic == JNI_TRUE;
 }
 
 /* Set once the background flush has been performed, cleared again on

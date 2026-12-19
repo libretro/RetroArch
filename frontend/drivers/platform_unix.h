@@ -331,6 +331,7 @@ struct android_app
    jmethodID setWindowSettings;
    jmethodID setScreenOrientation;
    jmethodID getUserLanguageString;
+   jmethodID isAlphabeticKeyboard;
    jmethodID doVibrate;
    jmethodID doVibrateJoypad;
    jmethodID doVibrateUSB;
