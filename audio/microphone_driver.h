@@ -499,7 +499,7 @@ typedef struct microphone_driver
 typedef struct microphone_driver_state
 {
    /**
-    * Shared staging storage allocated on first open and freed at deinit.
+    * Shared staging storage allocated when needed and freed at deinit.
     * Integer and float views are mutually exclusive. Device input shares
     * the resampler output region, as described in mic_driver_allocate_frames().
     */

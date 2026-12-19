@@ -643,7 +643,10 @@ static void resampler_choice_case(void)
       }
       {
          bool stereo = cases[c].f32 && !sinc_resampler_has_mono(the_mic->resampler_data);
-         if ((!stereo && mic_driver_st.input_frames_length !=
+         bool direct = !cases[c].fl && !cases[c].i16;
+         if ((direct && (mic_driver_st.arena_float || mic_driver_st.input_frames
+                     || mic_driver_st.input_frames_length))
+               || (!direct && !stereo && mic_driver_st.input_frames_length !=
                   AUDIO_CHUNK_SIZE_NONBLOCKING * mic_driver_get_sample_size(the_mic))
                || !!mic_driver_st.dual_mono_frames != stereo
                || !!mic_driver_st.dual_mono_frames_int16 != stereo)
@@ -729,8 +732,8 @@ static void direct_read_case(void)
    mic.microphone_context       = (void*)&mic;
    mic_st->driver               = &clocked_mic;
    mic_st->driver_context       = (void*)&mic;
-   mic_st->input_frames         = scratch;
-   mic_st->input_frames_length  = sizeof(scratch);
+   mic_st->input_frames         = NULL;
+   mic_st->input_frames_length  = 0;
 
    retro_atomic_store_release_size(&dev_avail, 4096);
    first  = dev_pattern;
@@ -740,6 +743,17 @@ static void direct_read_case(void)
    if (retro_spsc_read(&mic.outgoing_samples, got, 32) != 32)
       bad++;
    for (k = 0; k < 16; k++)
+      if (got[k] != (int16_t)(first + 1 + k))
+         bad++;
+
+   /* The next 24 frames cross the end of the 32-frame ring. Each
+    * backend read must stop at the end of its borrowed span. */
+   first = dev_pattern;
+   if (microphone_driver_flush(mic_st, &mic, 24, NULL) != 16
+         || microphone_driver_flush(mic_st, &mic, 8, NULL) != 8
+         || retro_spsc_read(&mic.outgoing_samples, got, 48) != 48)
+      bad++;
+   for (k = 0; k < 24; k++)
       if (got[k] != (int16_t)(first + 1 + k))
          bad++;
 
@@ -776,8 +790,8 @@ static void direct_read_case(void)
       mdev_float = false;
       mic.flags &= ~MICROPHONE_FLAG_USE_FLOAT;
       mic.worker_sample_size = sizeof(int16_t);
-      mic_st->input_frames = scratch;
-      mic_st->input_frames_length = sizeof(scratch);
+      mic_st->input_frames = NULL;
+      mic_st->input_frames_length = 0;
    }
 
    /* Silence on stall must preserve the prefix ahead of the next read. */
@@ -800,6 +814,8 @@ static void direct_read_case(void)
    {
       int16_t input[32], output[64];
       size_t head = retro_atomic_load_relaxed_size(&mic.outgoing_samples.head);
+      mic_st->input_frames = scratch;
+      mic_st->input_frames_length = sizeof(scratch);
       mic_st->dual_mono_frames_int16 = input;
       mic_st->resampled_frames_int16 = output;
       mic_st->resampled_frames_int16_length = sizeof(output);
@@ -838,6 +854,16 @@ static void direct_read_case(void)
          || retro_atomic_load_acquire_size(&dev_avail) != 0)
       bad++;
 
+   /* No spare staging on a fresh direct open. A full ring must leave
+    * the device alone until the consumer makes room. */
+   mic_st->input_frames = NULL;
+   mic_st->input_frames_length = 0;
+   retro_atomic_store_release_size(&dev_avail, 32);
+   last_read_buf = NULL;
+   if (microphone_driver_flush(mic_st, &mic, 16, NULL) || last_read_buf
+         || retro_atomic_load_acquire_size(&dev_avail) != 32)
+      bad++;
+
    /* The second slice must start immediately after the first. */
    {
       int16_t batch[AUDIO_CHUNK_SIZE_NONBLOCKING + 1];
@@ -868,7 +894,7 @@ static void direct_read_case(void)
       failures++;
    }
    else
-      printf("mic direct read: into the ring, and a full ring drains the device\n");
+      printf("mic direct read: ring wrap, stalls and full-ring handling\n");
 }
 
 static void enqueue_case(void)

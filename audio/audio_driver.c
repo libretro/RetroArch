@@ -17602,7 +17602,7 @@ static void mic_driver_microphone_handle_free(retro_microphone_t *microphone, bo
    /* Do NOT free the microphone handle itself! It's allocated statically! */
 }
 
-/* Matching rates and mono resamplers need only a device input slice for
+/* Matching-rate float input and mono resamplers need one input slice for
  * capture. A later open can grow it before capture starts.
  * Other resamplers need two disjoint stereo regions shared by the integer
  * and float paths. Device input expires after dual-mono expansion,
@@ -17845,13 +17845,16 @@ static bool mic_driver_open_mic_internal(retro_microphone_t* microphone)
                   ? "integer s16 (no float round-trip)" : "float");
    }
 
-   stereo_resampler = !rates_match && !microphone_uses_mono_resampler(
-         microphone, mic_driver_get_sample_size(microphone));
-   if (!mic_driver_allocate_frames(mic_st, stereo_resampler,
-            rates_match ? mic_driver_get_sample_size(microphone) :
-            (microphone->resampler_data_int16 && microphone->resampler_int16_process
-               ? sizeof(int16_t) : sizeof(float))))
-      goto error;
+   /* Matching int16 goes straight to the core or a writable ring span. */
+   if (!rates_match || mic_driver_get_sample_size(microphone) == sizeof(float))
+   {
+      size_t width = microphone->resampler_data_int16
+            && microphone->resampler_int16_process ? sizeof(int16_t) : sizeof(float);
+      stereo_resampler = !rates_match && !microphone_uses_mono_resampler(
+            microphone, mic_driver_get_sample_size(microphone));
+      if (!mic_driver_allocate_frames(mic_st, stereo_resampler, width))
+         goto error;
+   }
 
    microphone->flags &= ~MICROPHONE_FLAG_PENDING;
    RARCH_LOG("[Microphone] Initialized microphone.\n");
@@ -18193,14 +18196,13 @@ static size_t microphone_driver_flush(
    /* No worker without threads; the frame-synchronous path derives it. */
    unsigned sample_size = mic_driver_get_sample_size(microphone);
 #endif
-   size_t bytes_to_read = MIN(mic_st->input_frames_length,
-         MIN(num_frames, AUDIO_CHUNK_SIZE_NONBLOCKING) * sample_size);
+   size_t bytes_to_read = MIN(num_frames, AUDIO_CHUNK_SIZE_NONBLOCKING) * sample_size;
    size_t frames_to_enqueue;
    int bytes_read;
 
    /* 16-bit at the requested rate has nothing to change: the device
-    * reads into the core buffer or ring. With no room, the read below still
-    * drains it. */
+    * reads into the core buffer or ring. The worker waits for room
+    * before calling and is the only producer. */
    if (     sample_size == sizeof(int16_t)
          && fabs((double)microphone->effective_params.rate
             / (double)microphone->actual_params.rate - 1.0) < 1e-8)
@@ -18217,8 +18219,8 @@ static size_t microphone_driver_flush(
       room = microphone_outgoing_room(microphone);
       if (want > room)
          want = room;
-      if (want > num_frames * sizeof(int16_t))
-         want = num_frames * sizeof(int16_t);
+      if (want > bytes_to_read)
+         want = bytes_to_read;
       want &= ~(size_t)1;
       if (want && span)
       {
@@ -18234,8 +18236,12 @@ static size_t microphone_driver_flush(
          return (size_t)bytes_read / sizeof(int16_t);
       }
       retro_spsc_write_end(&microphone->outgoing_samples, 0);
+      if (!mic_st->input_frames)
+         return 0;
    }
 
+   retro_assert(mic_st->input_frames != NULL);
+   bytes_to_read = MIN(bytes_to_read, mic_st->input_frames_length);
    /* First, get the most recent mic data */
    bytes_read = mic_st->driver->read(
          mic_st->driver_context,
@@ -18511,8 +18517,6 @@ int microphone_driver_read(retro_microphone_t *microphone, int16_t* frames, size
    /* If the core asked for more frames than the ring can hold... */
    if (num_frames > microphone->outgoing_size / sizeof(*frames))
       return -1;
-
-   retro_assert(mic_st->input_frames != NULL);
 
 #ifdef HAVE_THREADS
    if (microphone_driver_capture_threaded(mic_st, microphone))
