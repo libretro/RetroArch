@@ -4577,26 +4577,31 @@ struct task_cancel_batch
    struct task_cancel_node *bucket[TASK_CANCEL_BUCKETS];
    struct task_cancel_node *done;
    struct task_cancel_wakes wakes;
+   bool unordered;
    size_t pending;
 };
 
 static bool task_cancel_take(struct task_cancel_batch *batch, uint32_t ident)
 {
    struct task_cancel_node **link = &batch->bucket[ident % TASK_CANCEL_BUCKETS];
+   struct task_cancel_node *node = *link;
    bool found = false;
-   while (*link)
+   while (node)
    {
-      struct task_cancel_node *node = *link;
+      struct task_cancel_node *next = node->next;
       if (node->ident == ident)
       {
-         *link = node->next;
+         *link = next;
          node->next = batch->done;
          batch->done = node;
          batch->pending--;
+         if (!batch->unordered)
+            return true;
          found = true;
       }
       else
          link = &node->next;
+      node = next;
    }
    return found;
 }
@@ -4619,6 +4624,11 @@ static void task_cancel_many(struct task_cancel_node *node)
    {
       struct task_cancel_node *next = node->next;
       i = node->ident % TASK_CANCEL_BUCKETS;
+      /* Strictly increasing chains cannot contain duplicate IDs.
+       * On any inversion or tie, keep scanning after a match so
+       * every duplicate is consumed in the same visit. */
+      if (batch.bucket[i] && node->ident >= batch.bucket[i]->ident)
+         batch.unordered = true;
       node->next = batch.bucket[i];
       batch.bucket[i] = node;
       batch.pending++;
