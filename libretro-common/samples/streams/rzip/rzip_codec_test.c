@@ -575,6 +575,15 @@ static void check_writes(const char *path, const uint8_t *data)
       }
       write_fault = 0;
    }
+   /* A one-shot tail bypasses the input buffer. Failure after two
+    * compressed bytes must neither retry the tail nor finalize it. */
+   for (write_fault = 1; write_fault <= 3; write_fault++)
+   {
+      write_calls = 0;
+      CHECK(!rzipstream_write_file(path, data, 17) && write_calls == 3,
+            "failed whole-file tail retried or finalized");
+   }
+   write_fault = 0;
    seek_calls = 0;
    v.seek = fail_rewind;
    filestream_vfs_init(&info);

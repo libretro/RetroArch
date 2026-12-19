@@ -1604,26 +1604,27 @@ int rzipstream_printf(rzipstream_t *stream, const char* format, ...)
  * Returns false in the event of an error */
 bool rzipstream_write_file(const char *path, const void *data, int64_t len)
 {
-   int64_t bytes_written = 0;
-   rzipstream_t *stream  = NULL;
+   int64_t done = 0;
+   rzipstream_t *stream;
 
    if (!data || len < 0 || (uint64_t)len > SIZE_MAX)
       return false;
-
-   /* Attempt to open file */
    if (!(stream = rzipstream_open(path, RETRO_VFS_FILE_ACCESS_WRITE)))
       return false;
 
-   /* Write contents of data buffer to file */
-   bytes_written = rzipstream_write(stream, data, len);
+   /* Keep complete chunks on the normal parallel-capable path. Since
+    * no more writes follow, compress the tail directly from the caller
+    * instead of allocating and filling an input buffer just for close. */
+   if (len >= RZIP_DEFAULT_CHUNK_SIZE)
+      done = rzipstream_write(stream, data,
+            len - len % RZIP_DEFAULT_CHUNK_SIZE);
+   if (done < 0 || (done < len && !rzipstream_write_chunk_data(stream,
+               (const uint8_t*)data + (size_t)done, (uint32_t)(len - done))))
+      stream->write_failed = true;
+   else
+      stream->size = (uint64_t)len;
 
-   /* Close file */
-   if (rzipstream_close(stream) != 0)
-      return false;
-
-   /* Check that the correct number of bytes
-    * were written */
-   return (bytes_written == len);
+   return rzipstream_close(stream) == 0;
 }
 
 /* File Control */

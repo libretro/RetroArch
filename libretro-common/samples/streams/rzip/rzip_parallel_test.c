@@ -240,6 +240,11 @@ int main(void)
          CHECK(write_one_call("rzip_par.par", body, len)
                && files_identical("rzip_par.serial", "rzip_par.par"), msg);
 
+         sprintf(msg, "%u cores: whole-file tail is byte-identical to serial",
+               widths[w]);
+         CHECK(rzipstream_write_file("rzip_par.par", body, len)
+               && files_identical("rzip_par.serial", "rzip_par.par"), msg);
+
          sprintf(msg, "%u cores: pieced write is byte-identical to serial",
                widths[w]);
          CHECK(write_pieces("rzip_par.par", body, len, chunk)
