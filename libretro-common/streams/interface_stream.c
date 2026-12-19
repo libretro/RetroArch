@@ -443,38 +443,37 @@ static int64_t intfstream_buffered_read_miss(intfstream_internal_t *intf,
       uint8_t *dst, uint64_t pos, uint64_t len)
 {
    uint64_t at = pos;
-   /* A read wider than the window cannot be served from it.
-    * Go straight to the file rather than failing: field
-    * payloads are read in one call, so a single large field
-    * would otherwise be unreadable and the record silently
-    * lost. */
-   if (len > intf->buffered.cap)
-   {
-      int64_t got;
-      if ((got = filestream_read_at(intf->buffered.fp, dst,
-                  (int64_t)len, (int64_t)pos)) < 0)
-      {
-         if (filestream_seek(intf->buffered.fp, (int64_t)pos,
-                  RETRO_VFS_SEEK_POSITION_START) < 0)
-            return -1;
-         got = filestream_read(intf->buffered.fp, dst, (int64_t)len);
-      }
-      if (got <= 0 || (uint64_t)got > len)
-         return -1;
-      /* The window still holds what it held: only the logical
-       * position moves */
-      intf->buffered.pos = pos + (uint64_t)got;
-      return got;
-   }
-
-   /* Consume the resident suffix before replacing it. Commit the
-    * cursor only after all short refills have supplied the field. */
+   /* Use the resident suffix even when the request is wider than
+    * the window. A miss guarantees the suffix fits in dst. */
    if (at >= intf->buffered.lo && at < intf->buffered.hi)
    {
       size_t take = (size_t)(intf->buffered.hi - at);
       memcpy(dst, intf->buffered.buf + (at - intf->buffered.lo), take);
       at += take;
    }
+
+   /* Read the rest of a bulk request directly into caller storage. */
+   if (len > intf->buffered.cap)
+   {
+      int64_t got;
+      size_t prefix = (size_t)(at - pos);
+      dst += prefix;
+      len -= prefix;
+      if ((got = filestream_read_at(intf->buffered.fp, dst,
+                  (int64_t)len, (int64_t)at)) < 0)
+      {
+         if (filestream_seek(intf->buffered.fp, (int64_t)at,
+                  RETRO_VFS_SEEK_POSITION_START) < 0)
+            return -1;
+         got = filestream_read(intf->buffered.fp, dst, (int64_t)len);
+      }
+      if (got <= 0 || (uint64_t)got > len)
+         return -1;
+      /* Keep the window intact for backward seeks. */
+      intf->buffered.pos = at + (uint64_t)got;
+      return (int64_t)prefix + got;
+   }
+
    do
    {
       uint64_t take;

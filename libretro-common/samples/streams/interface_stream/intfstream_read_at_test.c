@@ -300,11 +300,15 @@ static void crc_steps(intfstream_t *s)
 /* Force positive short refills, then invalidate the previous bytes
  * before reporting a failed refill. */
 static unsigned short_calls;
+static int64_t short_offset;
+static uint64_t short_request;
 static int64_t RETRO_CALLCONV short_at(struct retro_vfs_file_handle *f,
       void *dst, uint64_t len, int64_t offset)
 {
    (void)f;
    short_calls++;
+   short_offset = offset;
+   short_request = len;
    if (offset == WINDOW)
    {
       memset(dst, 0xff, (size_t)len);
@@ -349,6 +353,26 @@ static void short_window(void)
       CHECK(intfstream_read(s, buf, 10) == 10 && same(buf, 0, 10));
       CHECK(intfstream_read(s, buf, 41) == 41 && same(buf, 10, 41));
       CHECK(short_calls == 3 && intfstream_tell(s) == 51);
+      /* A wide read reuses seven resident bytes and counts them
+       * together with the short direct read. */
+      {
+         static uint8_t wide[WINDOW + 1];
+         CHECK(intfstream_seek(s, 44, SEEK_SET) == 44);
+         CHECK(intfstream_read(s, wide, sizeof(wide)) == 24);
+         CHECK(short_calls == 4 && short_offset == 51
+               && short_request == sizeof(wide) - 7);
+         CHECK(same(wide, 44, 24) && intfstream_tell(s) == 68);
+         CHECK(intfstream_seek(s, 44, SEEK_SET) == 44);
+         CHECK(intfstream_getc(s) == data[44] && short_calls == 4);
+
+         /* A failed direct read leaves the window and the
+          * logical cursor intact. */
+         CHECK(intfstream_seek(s, WINDOW - 17, SEEK_SET) == WINDOW - 17);
+         CHECK(intfstream_getc(s) == data[WINDOW - 17]);
+         CHECK(intfstream_read(s, wide, sizeof(wide)) == -1);
+         CHECK(short_offset == WINDOW && intfstream_tell(s) == WINDOW - 16);
+         CHECK(intfstream_getc(s) == data[WINDOW - 16] && short_calls == 6);
+      }
       CHECK(intfstream_seek(s, WINDOW - 17, SEEK_SET) == WINDOW - 17);
       CHECK(intfstream_read(s, buf, 18) == -1);
       CHECK(intfstream_tell(s) == WINDOW - 17);
