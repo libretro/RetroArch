@@ -2016,10 +2016,10 @@ static int filestream_copy_loop(const char *src, const char *dst)
          scratch = stack_buf;
          if (capacity <= sizeof(stack_buf))
          {
-            /* Short reads can exceed a stale hint while the entire
-             * remainder still fits in the stack window. */
+            /* Allow a second stack window before growing. A short
+             * read past the size hint may already have reached EOF. */
             capacity = sizeof(stack_buf);
-            size     = sizeof(stack_buf);
+            size     = 2 * sizeof(stack_buf);
          }
          else
          {
