@@ -439,6 +439,36 @@ static void test_scalar_publication(void)
    task_queue_deinit();
 }
 
+static void test_progress_format(void)
+{
+   static char title[1100];
+   static char expected[1200];
+   static char actual[TASK_PROGRESS_MSG_SIZE];
+   static const unsigned lengths[] = {0, 7, 1010, 1021, 1022, 1023, 1099};
+   unsigned i;
+   int progress;
+   for (i = 0; i < sizeof(lengths) / sizeof(lengths[0]); i++)
+   {
+      memset(title, '%', lengths[i]);
+      title[lengths[i]] = '\0';
+      for (progress = -128; progress <= 127; progress++)
+      {
+         bool percent = progress >= 0 && progress <= 100;
+         if (percent)
+            snprintf(expected, sizeof(expected), "%i%%: %s", progress, title);
+         else
+            snprintf(expected, sizeof(expected), "%s...", title);
+         expected[sizeof(actual) - 1] = '\0';
+         assert(task_queue_msg_format(actual, title, progress, false) == percent);
+         assert(!strcmp(expected, actual));
+      }
+      snprintf(expected, sizeof(expected), "Task failed: %s", title);
+      expected[sizeof(actual) - 1] = '\0';
+      task_queue_msg_format(actual, title, 100, true);
+      assert(!strcmp(expected, actual));
+   }
+}
+
 int main(void)
 {
    task_progress_snapshot_t snapshot;
@@ -533,6 +563,7 @@ int main(void)
    }
    task_queue_deinit();
    test_regular_progress();
+   test_progress_format();
    test_suppressed_completion(false);
    test_suppressed_completion(true);
    test_report_outside_running_lock();

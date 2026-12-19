@@ -22,7 +22,6 @@
 
 #include <stdio.h>
 #include <stdlib.h>
-#include <stdarg.h>
 #include <string.h>
 
 #include <queues/task_queue.h>
@@ -321,13 +320,46 @@ static void task_flags_clear(retro_task_t *task, int flags)
    TASK_FLAGS_RMW_UNLOCK();
 }
 
-static void task_queue_msg_format(char *s, size_t len, const char *fmt, ...)
-{
-   va_list ap;
+#define TASK_PROGRESS_MSG_SIZE 1024
 
-   va_start(ap, fmt);
-   vsnprintf(s, len, fmt, ap);
-   va_end(ap);
+/* Copy only the visible part of a title while its storage is pinned.
+ * The longest prefix is "Task failed: ". */
+static bool task_queue_msg_format(char *buf, const char *title,
+      int progress, bool failed)
+{
+   char *out = buf;
+   char *end = buf + TASK_PROGRESS_MSG_SIZE - 1;
+   bool percent = progress >= 0 && progress <= 100;
+   size_t len = strlen(title);
+
+   if (failed)
+   {
+      memcpy(out, "Task failed: ", sizeof("Task failed: ") - 1);
+      out += sizeof("Task failed: ") - 1;
+   }
+   else if (percent)
+   {
+      if (progress == 100)
+         *out++ = '1';
+      if (progress >= 10)
+         *out++ = (char)('0' + progress / 10 % 10);
+      *out++ = (char)('0' + progress % 10);
+      *out++ = '%';
+      *out++ = ':';
+      *out++ = ' ';
+   }
+   if (len > (size_t)(end - out))
+      len = (size_t)(end - out);
+   memcpy(out, title, len);
+   out += len;
+   if (!failed && !percent)
+   {
+      unsigned i;
+      for (i = 0; i < 3 && out < end; i++)
+         *out++ = '.';
+   }
+   *out = '\0';
+   return percent;
 }
 
 /* Builds this frame's message from the task's properties and hands it to
@@ -345,67 +377,47 @@ static void task_queue_msg_format(char *s, size_t len, const char *fmt, ...)
  * runloop_task_msg_queue_push(). */
 static void task_queue_push_progress(retro_task_t *task)
 {
-   char buf[1024];
-   const char *title;
-   const char *error;
+   char buf[TASK_PROGRESS_MSG_SIZE];
    bool have_msg = false;
    bool flush    = false;
    int flg       = retro_atomic_load_acquire_int(&task->flags);
    bool finished = (flg & RETRO_TASK_FLG_FINISHED) != 0;
    bool mute     = (flg & RETRO_TASK_FLG_MUTE) != 0;
-#ifdef TASK_QUEUE_LF
-   int e;
-#endif
+   bool report   = !mute && impl_current->msg_push;
 
    if (mute && !finished)
       return;
 
+   buf[0] = '\0';
 #ifdef TASK_QUEUE_LF
-   e = task_ep_enter();
-   title         = TASK_SHOWN(task, title_shown);
-   error         = TASK_SHOWN(task, error_shown);
-#else
-#ifdef HAVE_THREADS
+   /* A null publication needs no reader epoch. Reload inside the
+    * epoch before dereferencing a non-null publication. */
+   report = report && TASK_SHOWN(task, title_shown);
+#elif defined(HAVE_THREADS)
    slock_lock(property_lock);
 #endif
-   title         = task->title;
-   error         = task->error;
-#endif
-
-   buf[0] = '\0';
-
-   if (title && !mute)
+   if (report)
    {
-      have_msg = true;
-
-      if (finished)
-      {
-         if (error)
-         {
-            flush = true;
-            task_queue_msg_format(buf, sizeof(buf), "%s: %s",
-                  "Task failed", title);
-         }
-         else
-            task_queue_msg_format(buf, sizeof(buf), "100%%: %s", title);
-      }
-      else
-      {
-         int progress = retro_atomic_load_acquire_int(&task->progress);
-         if (progress >= 0 && progress <= 100)
-         {
-            flush = true;
-            task_queue_msg_format(buf, sizeof(buf), "%i%%: %s",
-                  progress, title);
-         }
-         else
-            task_queue_msg_format(buf, sizeof(buf), "%s...", title);
-      }
-   }
-
 #ifdef TASK_QUEUE_LF
-   task_ep_leave(e);
+      int e             = task_ep_enter();
+      const char *title = TASK_SHOWN(task, title_shown);
+      bool failed       = finished && TASK_SHOWN(task, error_shown);
+#else
+      const char *title = task->title;
+      bool failed       = finished && task->error;
 #endif
+      if (title)
+      {
+         int progress = finished ? 100 :
+               retro_atomic_load_acquire_int(&task->progress);
+         bool percent = task_queue_msg_format(buf, title, progress, failed);
+         flush        = finished ? failed : percent;
+         have_msg     = true;
+      }
+#ifdef TASK_QUEUE_LF
+      task_ep_leave(e);
+#endif
+   }
 
    /* Messages are gated on the title above; the callback is for
     * code, so it needs only the mute opt-out. It reads the task's
