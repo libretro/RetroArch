@@ -248,6 +248,8 @@ enum
    MUI_TEXTURE_TAB_BACK,
    MUI_TEXTURE_TAB_RESUME,
    MUI_TEXTURE_SEARCH,
+   MUI_TEXTURE_SWITCH_VIEW,
+   /* Battery icons form the optional tail of the snapshot. */
    MUI_TEXTURE_BATTERY_CRITICAL,
    MUI_TEXTURE_BATTERY_20,
    MUI_TEXTURE_BATTERY_30,
@@ -257,7 +259,6 @@ enum
    MUI_TEXTURE_BATTERY_90,
    MUI_TEXTURE_BATTERY_100,
    MUI_TEXTURE_BATTERY_CHARGING,
-   MUI_TEXTURE_SWITCH_VIEW,
    MUI_FRAME_TEXTURE_COUNT,
 
    MUI_TEXTURE_SWITCH_ON = MUI_FRAME_TEXTURE_COUNT,
@@ -10814,8 +10815,11 @@ static void materialui_frame(void *data, video_frame_info_t *video_info)
    {
       uintptr_t tex_list[MUI_FRAME_TEXTURE_COUNT];
       uintptr_t tex_bg = GFX_SURFACE_HANDLE(mui->textures.bg);
+      /* Match the header's battery guard using the same frame settings. */
+      unsigned tex_count = video_info->battery_level_enable
+            ? ARRAY_SIZE(tex_list) : MUI_TEXTURE_BATTERY_CRITICAL;
       unsigned tex_i;
-      for (tex_i = 0; tex_i < ARRAY_SIZE(tex_list); tex_i++)
+      for (tex_i = 0; tex_i < tex_count; tex_i++)
          tex_list[tex_i] = GFX_SURFACE_HANDLE(mui->textures.list[tex_i]);
 
    if (p_disp->dispctx && !p_disp->dispctx->handles_transform)
