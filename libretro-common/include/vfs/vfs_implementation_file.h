@@ -75,7 +75,7 @@ struct libretro_vfs_implementation_file
 #endif
 #endif
    char *buf;
-   char* orig_path;
+   char *orig_path; /* Owned tail storage following the handle. */
 #ifdef HAVE_ZIP_ASSETS
    void *archive_lease;
 #endif

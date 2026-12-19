@@ -47,6 +47,7 @@ static uint8_t data[LEN];
 static void test_stable_read_and_map(void)
 {
    libretro_vfs_implementation_file *s;
+   char path[] = FILE_A;
    struct retro_vfs_file_identity id;
    const uint8_t *p, *q;
    uint8_t buf[100];
@@ -55,11 +56,14 @@ static void test_stable_read_and_map(void)
    struct stat st;
 #endif
 
-   s = retro_vfs_file_open_impl(FILE_A, RETRO_VFS_FILE_ACCESS_READ,
+   s = retro_vfs_file_open_impl(path, RETRO_VFS_FILE_ACCESS_READ,
          RETRO_VFS_FILE_ACCESS_HINT_IMPL_STABLE);
    CHECK(s != NULL);
    if (!s)
       return;
+   memset(path, 0, sizeof(path));
+   CHECK(retro_vfs_file_get_path_impl(s) != NULL
+         && !strcmp(retro_vfs_file_get_path_impl(s), FILE_A));
    CHECK(retro_vfs_file_size_impl(s) == LEN);
 
    CHECK(retro_vfs_file_identity_impl(s, &id));

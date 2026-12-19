@@ -1449,6 +1449,27 @@ static int64_t vfs_stable_size(libretro_vfs_implementation_file *stream,
 #endif
 }
 
+/* Keep the path alive with the handle, including during failed-open
+ * cleanup. Only the handle needs clearing before the path is copied. */
+static libretro_vfs_implementation_file *vfs_file_alloc(const char *path)
+{
+   libretro_vfs_implementation_file *stream;
+   size_t len;
+   if (!path)
+      return NULL;
+   len = strlen(path);
+   if (len > SIZE_MAX - sizeof(*stream) - 1)
+      return NULL;
+   stream = (libretro_vfs_implementation_file*)malloc(sizeof(*stream) + len + 1);
+   if (!stream)
+      return NULL;
+   memset(stream, 0, sizeof(*stream));
+   stream->fd = -1;
+   stream->orig_path = (char*)(stream + 1);
+   memcpy(stream->orig_path, path, len + 1);
+   return stream;
+}
+
 static libretro_vfs_implementation_file *vfs_file_open(
       const char *path, unsigned mode, unsigned hints,
       struct retro_vfs_file_identity *id)
@@ -1456,16 +1477,10 @@ static libretro_vfs_implementation_file *vfs_file_open(
    int64_t                      stable_size = -1;
    int                                flags = 0;
    const char                     *mode_str = NULL;
-   libretro_vfs_implementation_file *stream =
-      (libretro_vfs_implementation_file*)
-      calloc(1, sizeof(*stream));
-
-   if (!stream)
-      return NULL;
-
-   stream->fd                     = -1;
-   stream->hints                  = hints;
-   stream->scheme                 = VFS_SCHEME_NONE;
+   libretro_vfs_implementation_file *stream;
+#ifdef HAVE_CDROM
+   int cdrom;
+#endif
 
 #ifdef VFS_FRONTEND
    if (     path
@@ -1483,20 +1498,29 @@ static libretro_vfs_implementation_file *vfs_file_open(
 #endif
 
 #ifdef HAVE_CDROM
-   if (path_is_cdrom(path))
+   cdrom = path_is_cdrom(path);
+   if (cdrom)
+      path += sizeof("cdrom://") - 1;
+#endif
+   if (!(stream = vfs_file_alloc(path)))
+      return NULL;
+   stream->hints  = hints;
+   stream->scheme = VFS_SCHEME_NONE;
+
+#ifdef HAVE_CDROM
+   if (cdrom)
    {
       /* The sector cache and cue sheet state only exist for cdrom://
        * handles, so they are allocated here rather than carried by
        * every open file. Zeroed, because the old inline member was
-       * zeroed by the calloc() above and the cdrom paths rely on
+       * zeroed with the handle and the cdrom paths rely on
        * that (cue_buf NULL, last_frame_valid false, cur_track 0). */
       if (!(stream->cdrom = (vfs_cdrom_t*)calloc(1, sizeof(*stream->cdrom))))
       {
          free(stream);
          return NULL;
       }
-      path             += sizeof("cdrom://")-1;
-      stream->scheme    = VFS_SCHEME_CDROM;
+      stream->scheme = VFS_SCHEME_CDROM;
    }
 #endif
 
@@ -1517,9 +1541,6 @@ static libretro_vfs_implementation_file *vfs_file_open(
       stream->scheme    = VFS_SCHEME_SAF;
    }
 #endif
-
-   if (path)
-      stream->orig_path = strdup(path);
 
 #ifdef VFS_HAVE_FILE_MAPPING
    /* Only a descriptor can be mapped: plain files, and SAF, which the
@@ -2068,23 +2089,20 @@ libretro_vfs_implementation_file *retro_vfs_file_open_impl(
 {
    libretro_vfs_implementation_file *s = vfs_file_open(path, mode, hints, NULL);
 #ifdef HAVE_ASSET_MOUNTS
-   if (!s && mode == RETRO_VFS_FILE_ACCESS_READ)
+   if (!s && path && mode == RETRO_VFS_FILE_ACCESS_READ)
    {
       uint8_t *bytes;
       uint64_t size;
       void *lease = file_archive_acquire(path, &bytes, &size);
       if (lease)
       {
-         s = (libretro_vfs_implementation_file*)calloc(1, sizeof(*s) + strlen(path) + 1);
+         s = vfs_file_alloc(path);
          if (!s)
          {
             file_archive_release(lease);
             return NULL;
          }
          s->archive_lease = lease;
-         s->orig_path = (char*)(s + 1);
-         strcpy(s->orig_path, path);
-         s->fd = -1;
          s->mapped = bytes;
          s->mapsize = s->size = size;
          s->hints = RFILE_HINT_UNBUFFERED | RETRO_VFS_FILE_ACCESS_HINT_FREQUENT_ACCESS;
@@ -2243,9 +2261,6 @@ netend:
 
    if (stream->buf)
       free(stream->buf);
-
-   if (stream->orig_path)
-      free(stream->orig_path);
 
    free(stream);
 
