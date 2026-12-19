@@ -184,7 +184,42 @@ void memstream_rewind(memstream_t *stream)
 }
 
 uint64_t memstream_pos(memstream_t *stream) { return stream->ptr; }
-char *memstream_gets(memstream_t *stream, char *s, size_t len) { return NULL; }
+
+char *memstream_gets(memstream_t *stream, char *s, size_t len)
+{
+   const uint8_t *start, *nl;
+   size_t n;
+
+   if (!stream || !s || !len)
+      return NULL;
+   if (len == 1 || stream->ptr >= stream->size)
+   {
+      s[0] = '\0';
+      return len == 1 ? s : NULL;
+   }
+
+   n = len - 1;
+   if (n > stream->size - stream->ptr)
+      n = (size_t)(stream->size - stream->ptr);
+   start = stream->buf + stream->ptr;
+   /* A blank line or a one-byte window needs neither library call. */
+   if (*start == '\n' || n == 1)
+   {
+      s[0] = (char)*start;
+      n = 1;
+   }
+   else
+   {
+      if ((nl = (const uint8_t*)memchr(start, '\n', n)))
+         n = (size_t)(nl - start) + 1;
+      memcpy(s, start, n);
+   }
+   s[n] = '\0';
+   stream->ptr += n;
+   if (stream->ptr > stream->max_ptr)
+      stream->max_ptr = stream->ptr;
+   return s;
+}
 
 int memstream_getc(memstream_t *stream)
 {

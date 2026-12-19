@@ -202,6 +202,38 @@ static void threads(intfstream_t *s, const char *what)
 }
 #endif
 
+static void memory_lines(void)
+{
+   uint8_t data[] = "ab\r\n\nx\0y\nlast";
+   char line[16];
+   const uint8_t *span = NULL;
+   intfstream_t *s = intfstream_open_memory(data, RETRO_VFS_FILE_ACCESS_READ,
+         RETRO_VFS_FILE_ACCESS_HINT_NONE, sizeof(data) - 1);
+   CHECK(s != NULL);
+   if (!s)
+      return;
+
+   line[0] = '!';
+   CHECK(!intfstream_gets(s, line, 0) && line[0] == '!');
+   CHECK(intfstream_gets(s, line, 1) == line && !line[0]);
+   CHECK(intfstream_tell(s) == 0);
+   CHECK(intfstream_gets(s, line, 3) == line && !strcmp(line, "ab"));
+   CHECK(intfstream_gets(s, line, 3) == line && !strcmp(line, "\r\n"));
+   CHECK(intfstream_view(s, 1, &span) == 1 && span == data + 4);
+   CHECK(intfstream_gets(s, line, sizeof(line)) == line
+         && !memcmp(line, "x\0y\n", 5));
+   CHECK(intfstream_gets(s, line, sizeof(line)) == line && !strcmp(line, "last"));
+   CHECK(!intfstream_gets(s, line, sizeof(line)));
+   CHECK(intfstream_tell(s) == (int64_t)sizeof(data) - 1);
+   CHECK(intfstream_seek(s, 0, SEEK_SET) >= 0);
+   CHECK(intfstream_gets(s, line, 2) == line && !strcmp(line, "a"));
+   CHECK(intfstream_tell(s) == 1);
+   CHECK(intfstream_seek(s, 4, SEEK_SET) >= 0);
+   CHECK(intfstream_gets(s, line, sizeof(line)) == line && !strcmp(line, "\n"));
+   intfstream_close(s);
+   free(s);
+}
+
 /* A memory stream's view is its own buffer, the position past what
  * it lends; resizing points the same stream at another buffer, from
  * its start, writable or not. Other streams refuse a resize. */
@@ -417,6 +449,7 @@ int main(void)
    else
       failures++;
 
+   memory_lines();
    memory_view_resize();
 
    /* An oversized window is bounded by the file, including at EOF. */
