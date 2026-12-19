@@ -2343,6 +2343,23 @@ static void rpng_reverse_filter_copy_line_plt(uint32_t *data,
                if (((indices << 8) | (indices >> 56)) == indices)
                {
                   uint32_t color = palette[decoded[0]];
+                  /* For long flat runs, emit 24 pixels and retain
+                   * the last eight as the known prefix of the next
+                   * block. The final store consumes that prefix. */
+                  while (width >= 32)
+                  {
+                     uint64_t b, c, d;
+                     memcpy(&b, decoded + 8, 8);
+                     memcpy(&c, decoded + 16, 8);
+                     memcpy(&d, decoded + 24, 8);
+                     if (((b ^ indices) | (c ^ indices) | (d ^ indices)) != 0)
+                        break;
+                     for (i = 0; i < 24; i++)
+                        data[i] = color;
+                     decoded += 24;
+                     data    += 24;
+                     width   -= 24;
+                  }
                   for (i = 0; i < 8; i++)
                      data[i] = color;
                }
