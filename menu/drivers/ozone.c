@@ -9900,19 +9900,27 @@ static bool ozone_image_overlaps_bars(const gfx_media_view_t *view,
 
 /* Only the single artwork viewer covers the playlist completely.
  * Keep the underlying list if the viewer would reject its box on resize. */
-static bool ozone_artwork_covers_list(const ozone_handle_t *ozone,
+enum ozone_artwork_coverage
+{
+   OZONE_COVERS_NONE,
+   OZONE_COVERS_LIST,
+   OZONE_COVERS_SCREEN
+};
+
+static enum ozone_artwork_coverage ozone_get_artwork_coverage(const ozone_handle_t *ozone,
       unsigned width, unsigned height)
 {
    unsigned padding;
    if (!ozone->media.artwork
          || !(ozone->flags2 & OZONE_FLAG2_SHOW_FULLSCREEN_THUMBNAILS)
          || ozone->animations.fullscreen_thumbnail_alpha < 1.0f)
-      return false;
+      return OZONE_COVERS_NONE;
    if (ozone->media.view.statusbars_hidden)
-      return width && height;
+      return width && height ? OZONE_COVERS_SCREEN : OZONE_COVERS_NONE;
    padding = 2 * ozone->dimensions.fullscreen_thumbnail_padding;
    return width > padding && height > padding + ozone->dimensions.header_height
-         + ozone->dimensions.spacer_1px + ozone->dimensions.footer_height;
+         + ozone->dimensions.spacer_1px + ozone->dimensions.footer_height
+         ? OZONE_COVERS_LIST : OZONE_COVERS_NONE;
 }
 
 OZONE_NOINLINE static void ozone_draw_fullscreen_thumbnails(
@@ -16004,6 +16012,7 @@ static void ozone_frame(void *data, video_frame_info_t *video_info)
    uintptr_t messagebox_tag               = (uintptr_t)&ozone->animations.messagebox_alpha;
    bool draw_osk                          = menu_input_dialog_get_display_kb();
    static bool draw_osk_old               = false;
+   enum ozone_artwork_coverage coverage;
    float *background_color                = NULL;
    float background_color_buf[16]; /* stack copy to avoid mutating static theme struct */
    void *userdata                         = video_info->userdata;
@@ -16208,6 +16217,12 @@ static void ozone_frame(void *data, video_frame_info_t *video_info)
       ozone_animation_list_alpha(ozone, true);
    }
 
+   /* The opaque viewer paints its own black backdrop. Keep the menu
+    * background whenever the header and footer may still be visible. */
+   coverage = ozone_get_artwork_coverage(ozone, video_width, video_height);
+   if (coverage == OZONE_COVERS_SCREEN)
+      goto setup_transform;
+
    /* Blank dummy core output */
    if (!libretro_running)
    {
@@ -16252,6 +16267,7 @@ static void ozone_frame(void *data, video_frame_info_t *video_info)
          background_color,
          NULL);
 
+setup_transform:
    if (dispctx && !dispctx->handles_transform)
    {
       float cosine             = 1.0f; /* cos(rad)  = cos(0)  = 1.0f */
@@ -16290,7 +16306,7 @@ static void ozone_frame(void *data, video_frame_info_t *video_info)
       ozone->header_ticker.valid = false;
 
    /* Skip the covered layers and their paired scissor calls together. */
-   if (ozone_artwork_covers_list(ozone, video_width, video_height))
+   if (coverage != OZONE_COVERS_NONE)
       goto flush_first_layer;
 
    /* Sidebar */
