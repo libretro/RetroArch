@@ -555,6 +555,7 @@ typedef struct audio_driver
  * driver opening a device reads this; a driver without the layout
  * hook is not asked. */
 uint32_t audio_driver_requested_layout(void);
+uint32_t audio_driver_layout_of_setting(unsigned value);
 
 /* Netplay's gate on the float batch entry; see
  * audio_driver_set_float_gate(). */

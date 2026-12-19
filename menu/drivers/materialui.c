@@ -7004,6 +7004,30 @@ static void materialui_render_menu_entry_default(
          break;
    }
 
+   if (entry->dropdown_id != MSG_UNKNOWN && usable_width > 0)
+   {
+      unsigned w = MIN((unsigned)usable_width / 5, mui->font_data.list.glyph_width * 7);
+      unsigned reserved = w + mui->icon_size + mui->margin;
+      if (w >= 32 && reserved < (unsigned)usable_width / 2)
+      {
+         int left = entry_x + (int)node->entry_width - entry_margin - (int)reserved;
+         int mid = value_icon_y + (int)mui->icon_size / 2;
+         entry_value_width = reserved;
+         if (entry->dropdown_id == MENU_ENUM_LABEL_MATERIALUI_MENU_COLOR_THEME)
+         {
+            const materialui_theme_t *t = materialui_get_theme(
+                  (enum materialui_color_theme)entry->dropdown_value);
+            menu_dropdown_swatches(p_disp, userdata, video_dims, left, mid, w, 255,
+                  t->list_background, t->title_bar_background,
+                  t->list_highlighted_background, t->list_text);
+         }
+         else
+            menu_dropdown_gpu(p_disp, userdata, video_dims, entry, left, mid, w,
+                  entry_selected || touch_feedback_active
+                     ? mui->colors.list_text_highlighted : mui->colors.list_text);
+      }
+   }
+
    /* Draw entry label */
    if (entry_label && *entry_label)
    {

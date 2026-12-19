@@ -834,9 +834,21 @@ void menu_entry_get(menu_entry_t *entry, size_t stack_idx,
    menu_entry_resolve(entry, stack_idx, i, userdata, use_representation, false);
 }
 
+static enum msg_hash_enums menu_dropdown_id(unsigned type, const char *label, size_t count);
+
 const char *menu_entry_get_draw(menu_entry_t *entry, size_t i, file_list_t *list)
 {
-   return menu_entry_resolve(entry, 0, i, list, true, true);
+   const char *path = menu_entry_resolve(entry, 0, i, list, true, true);
+   entry->dropdown_id = MSG_UNKNOWN;
+   if (list && i < list->size
+         && entry->type >= MENU_SETTING_DROPDOWN_SETTING_STRING_OPTIONS_ITEM
+         && entry->type <= MENU_SETTING_DROPDOWN_SETTING_UINT_ITEM_SPECIAL)
+   {
+      entry->dropdown_id = menu_dropdown_id(entry->type, list->list[i].label, list->size);
+      entry->dropdown_count = list->size <= 6 ? (uint8_t)list->size : 0;
+      entry->dropdown_value = (unsigned)list->list[i].directory_ptr;
+   }
+   return path;
 }
 
 static menu_search_terms_t *menu_entries_search_get_terms_internal(void)
@@ -4511,15 +4523,15 @@ unsigned menu_setting_choice_count(const menu_entry_t *entry, unsigned *index)
 
 /* Only continuous settings belong here. Numeric device identifiers and
  * modes can have bounds too, but do not describe a scale. */
-static bool menu_setting_is_range(const menu_entry_t *entry)
+static bool menu_setting_is_range_for(enum msg_hash_enums id, unsigned type)
 {
 #ifdef HAVE_REWIND
-   if (entry->setting_type == ST_SIZE)
-      return entry->enum_idx == MENU_ENUM_LABEL_REWIND_BUFFER_SIZE;
+   if (type == ST_SIZE)
+      return id == MENU_ENUM_LABEL_REWIND_BUFFER_SIZE;
 #endif
-   if (entry->setting_type != ST_FLOAT && entry->setting_type != ST_UINT)
+   if (type != ST_FLOAT && type != ST_UINT)
       return false;
-   switch (entry->enum_idx)
+   switch (id)
    {
 #ifdef HAVE_REWIND
       case MENU_ENUM_LABEL_REWIND_BUFFER_SIZE_STEP:
@@ -4538,7 +4550,7 @@ static bool menu_setting_is_range(const menu_entry_t *entry)
       case MENU_ENUM_LABEL_MICROPHONE_INPUT_RATE:
       case MENU_ENUM_LABEL_MICROPHONE_LATENCY:
 #endif
-         return entry->setting_type == ST_UINT;
+         return type == ST_UINT;
       case MENU_ENUM_LABEL_AUDIO_VOLUME:
       case MENU_ENUM_LABEL_AUDIO_MIXER_VOLUME:
       case MENU_ENUM_LABEL_AUDIO_RATE_CONTROL_DELTA:
@@ -4560,10 +4572,15 @@ static bool menu_setting_is_range(const menu_entry_t *entry)
       case MENU_ENUM_LABEL_OVERLAY_OPACITY:
       case MENU_ENUM_LABEL_OSK_OVERLAY_OPACITY:
 #endif
-         return entry->setting_type == ST_FLOAT;
+         return type == ST_FLOAT;
       default:
          return false;
    }
+}
+
+static INLINE bool menu_setting_is_range(const menu_entry_t *entry)
+{
+   return menu_setting_is_range_for(entry->enum_idx, entry->setting_type);
 }
 
 /* Sample the usable part of stick travel, from just outside the
@@ -4596,12 +4613,10 @@ const float *menu_setting_response_samples(void)
 
 /* Show one turbo cycle. Keep the two phases visible even when the
  * period is too long to draw a separate block for every frame. */
-static void menu_turbo_draw(const settings_t *settings, void *ctx,
+static void menu_turbo_draw(unsigned period, unsigned held, void *ctx,
       unsigned dims, int x, int y,
       unsigned unit, uint32_t color, menu_grid_rect_t rect)
 {
-   unsigned period = settings->uints.input_turbo_period;
-   unsigned held   = settings->uints.input_turbo_duty_cycle;
    unsigned width  = 30 * unit;
    int left        = x - (int)width / 2;
    int bottom      = y + (int)(3 * unit);
@@ -4763,21 +4778,25 @@ static void menu_slot_grid(void *ctx, unsigned dims, int x, int y, int u,
 }
 #endif
 
-void menu_fixed_diagram_draw(const menu_entry_t *entry, void *ctx, unsigned dims, int x, int y,
+/* Only a live settings row supplies an entry for pointer tracking.
+ * Both paths pass the value to draw without writing to the target. */
+static void menu_diagram_draw(const menu_entry_t *entry,
+      const rarch_setting_t *s, unsigned value, float scalar,
+      void *ctx, unsigned dims, int x, int y,
       int view_x, int view_y,
       unsigned unit, uint32_t color, uint32_t idle, menu_grid_rect_t rect)
 {
    const settings_t *settings = config_get_ptr();
+   enum msg_hash_enums id = s->enum_idx;
    unsigned first = 0, held, result;
    unsigned pad, i;
    int u = (int)unit;
-   if (entry->enum_idx == MENU_ENUM_LABEL_VIDEO_VIEWPORT_CUSTOM_X
-         || entry->enum_idx == MENU_ENUM_LABEL_VIDEO_VIEWPORT_CUSTOM_Y)
+   if (id == MENU_ENUM_LABEL_VIDEO_VIEWPORT_CUSTOM_X
+         || id == MENU_ENUM_LABEL_VIDEO_VIEWPORT_CUSTOM_Y)
    {
-      bool vertical = entry->enum_idx == MENU_ENUM_LABEL_VIDEO_VIEWPORT_CUSTOM_Y;
-      unsigned pos = settings->video_vp_custom.pos;
+      bool vertical = id == MENU_ENUM_LABEL_VIDEO_VIEWPORT_CUSTOM_Y;
       unsigned size = settings->video_vp_custom.dims;
-      int pixels = vertical ? VIDEO_POS_Y(pos) : VIDEO_POS_X(pos);
+      int pixels = (int)scalar;
       unsigned extent = vertical ? VIDEO_SCALE_H(size) : VIDEO_SCALE_W(size);
       /* Each half of the ruler represents one viewport dimension. */
       if (extent)
@@ -4789,19 +4808,11 @@ void menu_fixed_diagram_draw(const menu_entry_t *entry, void *ctx, unsigned dims
       return;
    }
 #ifdef HAVE_OVERLAY
-   if (entry->enum_idx == MENU_ENUM_LABEL_INPUT_OVERLAY_LIGHTGUN_PORT
-         || entry->enum_idx == MENU_ENUM_LABEL_INPUT_OVERLAY_SHOW_INPUTS_PORT)
+   if (id == MENU_ENUM_LABEL_INPUT_OVERLAY_LIGHTGUN_PORT
+         || id == MENU_ENUM_LABEL_INPUT_OVERLAY_SHOW_INPUTS_PORT)
    {
-      unsigned port;
-      bool any = false;
-      if (entry->enum_idx == MENU_ENUM_LABEL_INPUT_OVERLAY_LIGHTGUN_PORT)
-      {
-         int target = settings->ints.input_overlay_lightgun_port;
-         any = target == -1;
-         port = (unsigned)target;
-      }
-      else
-         port = settings->uints.input_overlay_show_inputs_port;
+      bool any = s->type == ST_INT && scalar < 0;
+      unsigned port = s->type == ST_INT ? (unsigned)(int)scalar : value;
       if (!any && port >= MAX_USERS)
          return;
 
@@ -4810,9 +4821,9 @@ void menu_fixed_diagram_draw(const menu_entry_t *entry, void *ctx, unsigned dims
       return;
    }
 
-   if (entry->enum_idx == MENU_ENUM_LABEL_INPUT_OVERLAY_LIGHTGUN_TRIGGER_DELAY)
+   if (id == MENU_ENUM_LABEL_INPUT_OVERLAY_LIGHTGUN_TRIGGER_DELAY)
    {
-      unsigned delay = settings->uints.input_overlay_lightgun_trigger_delay;
+      unsigned delay = value;
       int left = x - 14 * u;
       int span = 28 * u;
       int mark;
@@ -4821,8 +4832,9 @@ void menu_fixed_diagram_draw(const menu_entry_t *entry, void *ctx, unsigned dims
 
       /* Mark five-frame intervals and keep frame zero visible. */
       mark = left + (int)delay * span / OVERLAY_LIGHTGUN_TRIG_MAX_DELAY;
-      menu_input_meter_track(entry, left - view_x, y - view_y,
-            span + u, 7 * u, mark - left, u);
+      if (entry)
+         menu_input_meter_track(entry, left - view_x, y - view_y,
+               span + u, 7 * u, mark - left, u);
       rect(ctx, dims, left, y, span + u, u, idle);
       for (i = 0; i <= OVERLAY_LIGHTGUN_TRIG_MAX_DELAY; i += 5)
          rect(ctx, dims, left + (int)i * span / OVERLAY_LIGHTGUN_TRIG_MAX_DELAY,
@@ -4831,26 +4843,13 @@ void menu_fixed_diagram_draw(const menu_entry_t *entry, void *ctx, unsigned dims
       rect(ctx, dims, mark, y - 3 * u, u, 7 * u, color);
       return;
    }
-   if (entry->enum_idx == MENU_ENUM_LABEL_INPUT_OVERLAY_LIGHTGUN_TWO_TOUCH_INPUT
-         || entry->enum_idx == MENU_ENUM_LABEL_INPUT_OVERLAY_LIGHTGUN_THREE_TOUCH_INPUT
-         || entry->enum_idx == MENU_ENUM_LABEL_INPUT_OVERLAY_LIGHTGUN_FOUR_TOUCH_INPUT)
+   if (id == MENU_ENUM_LABEL_INPUT_OVERLAY_LIGHTGUN_TWO_TOUCH_INPUT
+         || id == MENU_ENUM_LABEL_INPUT_OVERLAY_LIGHTGUN_THREE_TOUCH_INPUT
+         || id == MENU_ENUM_LABEL_INPUT_OVERLAY_LIGHTGUN_FOUR_TOUCH_INPUT)
    {
-      unsigned touches, action;
-      if (entry->enum_idx == MENU_ENUM_LABEL_INPUT_OVERLAY_LIGHTGUN_TWO_TOUCH_INPUT)
-      {
-         touches = 2;
-         action  = settings->uints.input_overlay_lightgun_two_touch_input;
-      }
-      else if (entry->enum_idx == MENU_ENUM_LABEL_INPUT_OVERLAY_LIGHTGUN_THREE_TOUCH_INPUT)
-      {
-         touches = 3;
-         action  = settings->uints.input_overlay_lightgun_three_touch_input;
-      }
-      else
-      {
-         touches = 4;
-         action  = settings->uints.input_overlay_lightgun_four_touch_input;
-      }
+      unsigned action = value;
+      unsigned touches = id == MENU_ENUM_LABEL_INPUT_OVERLAY_LIGHTGUN_TWO_TOUCH_INPUT
+            ? 2 : id == MENU_ENUM_LABEL_INPUT_OVERLAY_LIGHTGUN_THREE_TOUCH_INPUT ? 3 : 4;
       x -= ((int)touches - 1) * 3 * u + 2 * u;
       for (i = 0; i < touches; i++, x += 6 * u)
       {
@@ -4862,27 +4861,18 @@ void menu_fixed_diagram_draw(const menu_entry_t *entry, void *ctx, unsigned dims
       return;
    }
 
-   if (entry->enum_idx == MENU_ENUM_LABEL_OVERLAY_SCALE_LANDSCAPE
-         || entry->enum_idx == MENU_ENUM_LABEL_OVERLAY_SCALE_PORTRAIT
-         || entry->enum_idx == MENU_ENUM_LABEL_OVERLAY_ASPECT_ADJUST_LANDSCAPE
-         || entry->enum_idx == MENU_ENUM_LABEL_OVERLAY_ASPECT_ADJUST_PORTRAIT)
+   if (id == MENU_ENUM_LABEL_OVERLAY_SCALE_LANDSCAPE
+         || id == MENU_ENUM_LABEL_OVERLAY_SCALE_PORTRAIT
+         || id == MENU_ENUM_LABEL_OVERLAY_ASPECT_ADJUST_LANDSCAPE
+         || id == MENU_ENUM_LABEL_OVERLAY_ASPECT_ADJUST_PORTRAIT)
    {
-      bool portrait = entry->enum_idx == MENU_ENUM_LABEL_OVERLAY_SCALE_PORTRAIT
-                   || entry->enum_idx == MENU_ENUM_LABEL_OVERLAY_ASPECT_ADJUST_PORTRAIT;
-      bool aspect = entry->enum_idx == MENU_ENUM_LABEL_OVERLAY_ASPECT_ADJUST_LANDSCAPE
-                 || entry->enum_idx == MENU_ENUM_LABEL_OVERLAY_ASPECT_ADJUST_PORTRAIT;
+      bool portrait = id == MENU_ENUM_LABEL_OVERLAY_SCALE_PORTRAIT
+                   || id == MENU_ENUM_LABEL_OVERLAY_ASPECT_ADJUST_PORTRAIT;
+      bool aspect = id == MENU_ENUM_LABEL_OVERLAY_ASPECT_ADJUST_LANDSCAPE
+                 || id == MENU_ENUM_LABEL_OVERLAY_ASPECT_ADJUST_PORTRAIT;
       int w = portrait ? 3 * u : 6 * u;
       int h = portrait ? 5 * u : 3 * u;
-      float factor;
-
-      /* Compare each setting independently with its neutral shape.
-       * Compress enlargement to fit the seven-pixel bitmap row. */
-      if (aspect)
-         factor = portrait ? settings->floats.input_overlay_aspect_adjust_portrait
-                           : settings->floats.input_overlay_aspect_adjust_landscape;
-      else
-         factor = portrait ? settings->floats.input_overlay_scale_portrait
-                           : settings->floats.input_overlay_scale_landscape;
+      float factor = scalar;
       if (!(factor >= (aspect ? -2.0f : 0.0f) && factor <= 2.0f))
          return;
 
@@ -4904,25 +4894,16 @@ void menu_fixed_diagram_draw(const menu_entry_t *entry, void *ctx, unsigned dims
       return;
    }
 
-   if (entry->enum_idx == MENU_ENUM_LABEL_OVERLAY_X_SEPARATION_LANDSCAPE
-         || entry->enum_idx == MENU_ENUM_LABEL_OVERLAY_Y_SEPARATION_LANDSCAPE
-         || entry->enum_idx == MENU_ENUM_LABEL_OVERLAY_X_SEPARATION_PORTRAIT
-         || entry->enum_idx == MENU_ENUM_LABEL_OVERLAY_Y_SEPARATION_PORTRAIT)
+   if (id == MENU_ENUM_LABEL_OVERLAY_X_SEPARATION_LANDSCAPE
+         || id == MENU_ENUM_LABEL_OVERLAY_Y_SEPARATION_LANDSCAPE
+         || id == MENU_ENUM_LABEL_OVERLAY_X_SEPARATION_PORTRAIT
+         || id == MENU_ENUM_LABEL_OVERLAY_Y_SEPARATION_PORTRAIT)
    {
-      bool vertical = entry->enum_idx == MENU_ENUM_LABEL_OVERLAY_Y_SEPARATION_LANDSCAPE
-                   || entry->enum_idx == MENU_ENUM_LABEL_OVERLAY_Y_SEPARATION_PORTRAIT;
-      bool portrait = entry->enum_idx == MENU_ENUM_LABEL_OVERLAY_X_SEPARATION_PORTRAIT
-                   || entry->enum_idx == MENU_ENUM_LABEL_OVERLAY_Y_SEPARATION_PORTRAIT;
+      bool vertical = id == MENU_ENUM_LABEL_OVERLAY_Y_SEPARATION_LANDSCAPE
+                   || id == MENU_ENUM_LABEL_OVERLAY_Y_SEPARATION_PORTRAIT;
       int span = vertical ? u : 6 * u;
       int gap;
-      float separation;
-
-      if (vertical)
-         separation = portrait ? settings->floats.input_overlay_y_separation_portrait
-                               : settings->floats.input_overlay_y_separation_landscape;
-      else
-         separation = portrait ? settings->floats.input_overlay_x_separation_portrait
-                               : settings->floats.input_overlay_x_separation_landscape;
+      float separation = scalar;
       if (!(separation >= -2.0f && separation <= 2.0f))
          return;
 
@@ -4947,24 +4928,15 @@ void menu_fixed_diagram_draw(const menu_entry_t *entry, void *ctx, unsigned dims
       return;
    }
 
-   if (entry->enum_idx == MENU_ENUM_LABEL_OVERLAY_X_OFFSET_LANDSCAPE
-         || entry->enum_idx == MENU_ENUM_LABEL_OVERLAY_Y_OFFSET_LANDSCAPE
-         || entry->enum_idx == MENU_ENUM_LABEL_OVERLAY_X_OFFSET_PORTRAIT
-         || entry->enum_idx == MENU_ENUM_LABEL_OVERLAY_Y_OFFSET_PORTRAIT)
+   if (id == MENU_ENUM_LABEL_OVERLAY_X_OFFSET_LANDSCAPE
+         || id == MENU_ENUM_LABEL_OVERLAY_Y_OFFSET_LANDSCAPE
+         || id == MENU_ENUM_LABEL_OVERLAY_X_OFFSET_PORTRAIT
+         || id == MENU_ENUM_LABEL_OVERLAY_Y_OFFSET_PORTRAIT)
    {
-      bool vertical = entry->enum_idx == MENU_ENUM_LABEL_OVERLAY_Y_OFFSET_LANDSCAPE
-                   || entry->enum_idx == MENU_ENUM_LABEL_OVERLAY_Y_OFFSET_PORTRAIT;
-      bool portrait = entry->enum_idx == MENU_ENUM_LABEL_OVERLAY_X_OFFSET_PORTRAIT
-                   || entry->enum_idx == MENU_ENUM_LABEL_OVERLAY_Y_OFFSET_PORTRAIT;
-      float offset;
-
+      bool vertical = id == MENU_ENUM_LABEL_OVERLAY_Y_OFFSET_LANDSCAPE
+                   || id == MENU_ENUM_LABEL_OVERLAY_Y_OFFSET_PORTRAIT;
       /* Overlay Y increases upwards, opposite to screen coordinates. */
-      if (vertical)
-         offset = portrait ? -settings->floats.input_overlay_y_offset_portrait
-                           : -settings->floats.input_overlay_y_offset_landscape;
-      else
-         offset = portrait ? settings->floats.input_overlay_x_offset_portrait
-                           : settings->floats.input_overlay_x_offset_landscape;
+      float offset = vertical ? -scalar : scalar;
       if (!(offset >= -1.0f && offset <= 1.0f))
          return;
 
@@ -4972,20 +4944,14 @@ void menu_fixed_diagram_draw(const menu_entry_t *entry, void *ctx, unsigned dims
       return;
    }
 
-   if (entry->enum_idx == MENU_ENUM_LABEL_INPUT_OVERLAY_DPAD_DIAGONAL_SENSITIVITY
-         || entry->enum_idx == MENU_ENUM_LABEL_INPUT_OVERLAY_ABXY_DIAGONAL_SENSITIVITY
-         || entry->enum_idx == MENU_ENUM_LABEL_INPUT_OVERLAY_ANALOG_RECENTER_ZONE)
+   if (id == MENU_ENUM_LABEL_INPUT_OVERLAY_DPAD_DIAGONAL_SENSITIVITY
+         || id == MENU_ENUM_LABEL_INPUT_OVERLAY_ABXY_DIAGONAL_SENSITIVITY
+         || id == MENU_ENUM_LABEL_INPUT_OVERLAY_ANALOG_RECENTER_ZONE)
    {
-      bool analog = entry->enum_idx == MENU_ENUM_LABEL_INPUT_OVERLAY_ANALOG_RECENTER_ZONE;
-      unsigned percent, divisor;
+      bool analog = id == MENU_ENUM_LABEL_INPUT_OVERLAY_ANALOG_RECENTER_ZONE;
+      unsigned percent = value, divisor;
       int span = 15 * u;
       int radius, handle;
-      if (analog)
-         percent = settings->uints.input_overlay_analog_recenter_zone;
-      else if (entry->enum_idx == MENU_ENUM_LABEL_INPUT_OVERLAY_DPAD_DIAGONAL_SENSITIVITY)
-         percent = settings->uints.input_overlay_dpad_diagonal_sensitivity;
-      else
-         percent = settings->uints.input_overlay_abxy_diagonal_sensitivity;
       if (percent > 100)
          return;
 
@@ -5008,6 +4974,8 @@ void menu_fixed_diagram_draw(const menu_entry_t *entry, void *ctx, unsigned dims
 
       /* The zone grows in both directions. Give the percentage its
        * own linear handle so either end of the range is reachable. */
+      if (!entry)
+         return;
       handle = (28 * u * percent + 50) / 100;
       menu_input_meter_track(entry, x - span - view_x, y - view_y,
             2 * span, 7 * u, handle, 2 * u);
@@ -5017,11 +4985,11 @@ void menu_fixed_diagram_draw(const menu_entry_t *entry, void *ctx, unsigned dims
    }
 #endif
 #ifdef HAVE_REWIND
-   if (entry->enum_idx == MENU_ENUM_LABEL_REWIND_GRANULARITY)
+   if (id == MENU_ENUM_LABEL_REWIND_GRANULARITY)
    {
       /* Read from the current frame at right into the past. Tall
        * ticks are snapshots, short ticks are intervening frames. */
-      unsigned interval = MAX(1u, settings->uints.rewind_granularity);
+      unsigned interval = MAX(1u, value);
       for (i = 0; i < 15; i++)
       {
          bool saved = i % interval == 0;
@@ -5032,13 +5000,13 @@ void menu_fixed_diagram_draw(const menu_entry_t *entry, void *ctx, unsigned dims
    }
 #endif
 #ifdef HAVE_RUNAHEAD
-   if (entry->enum_idx == MENU_ENUM_LABEL_RUN_AHEAD_FRAMES
-         || entry->enum_idx == MENU_ENUM_LABEL_PREEMPT_FRAMES)
+   if (id == MENU_ENUM_LABEL_RUN_AHEAD_FRAMES
+         || id == MENU_ENUM_LABEL_PREEMPT_FRAMES)
    {
       /* Outline the current frame. Run-ahead advances past it, while
        * preemptive frames replay the preceding input history. */
-      bool replay = entry->enum_idx == MENU_ENUM_LABEL_PREEMPT_FRAMES;
-      unsigned count = settings->uints.run_ahead_frames;
+      bool replay = id == MENU_ENUM_LABEL_PREEMPT_FRAMES;
+      unsigned count = value;
       int step, left;
       if (!count || count > 12)
          return;
@@ -5053,11 +5021,11 @@ void menu_fixed_diagram_draw(const menu_entry_t *entry, void *ctx, unsigned dims
       return;
    }
 #endif
-   if (entry->enum_idx == MENU_ENUM_LABEL_AUDIO_OUTPUT_LAYOUT)
+   if (id == MENU_ENUM_LABEL_AUDIO_OUTPUT_LAYOUT)
    {
       /* Top view of the requested layout. Keep the non-directional
        * LFE channel separate from the positioned speaker pairs. */
-      uint32_t layout = audio_driver_requested_layout();
+      uint32_t layout = audio_driver_layout_of_setting(value);
       int cx = (layout & AUDIO_SPEAKER_LOW_FREQUENCY) ? x - 4 * u : x;
       for (i = 0; i < 2; i++)
       {
@@ -5074,14 +5042,11 @@ void menu_fixed_diagram_draw(const menu_entry_t *entry, void *ctx, unsigned dims
          menu_diagram_frame(ctx, dims, x + 9 * u, y - 2 * u, 5 * u, 5 * u, u, color, rect);
       return;
    }
-   if (entry->enum_idx == MENU_ENUM_LABEL_SAVESTATE_SLOT_SIZE
-         || entry->enum_idx == MENU_ENUM_LABEL_SAVESTATE_MAX_KEEP
-         || entry->enum_idx == MENU_ENUM_LABEL_REPLAY_MAX_KEEP)
+   if (id == MENU_ENUM_LABEL_SAVESTATE_SLOT_SIZE
+         || id == MENU_ENUM_LABEL_SAVESTATE_MAX_KEEP
+         || id == MENU_ENUM_LABEL_REPLAY_MAX_KEEP)
    {
-      unsigned count = entry->enum_idx == MENU_ENUM_LABEL_SAVESTATE_SLOT_SIZE
-            ? (unsigned)SETTINGS_SAVESTATE_SLOT_SIZE(settings)
-            : (entry->enum_idx == MENU_ENUM_LABEL_REPLAY_MAX_KEEP
-               ? settings->uints.replay_max_keep : settings->uints.savestate_max_keep);
+      unsigned count = value;
       if (!count)
          menu_diagram_infinity(ctx, dims, x, y, u, color, rect);
       else
@@ -5097,10 +5062,10 @@ void menu_fixed_diagram_draw(const menu_entry_t *entry, void *ctx, unsigned dims
       }
       return;
    }
-   if (entry->enum_idx == MENU_ENUM_LABEL_MENU_FRAME_RATE)
+   if (id == MENU_ENUM_LABEL_MENU_FRAME_RATE)
    {
       /* Identify the selected timing source even without a loaded core. */
-      if (settings->uints.menu_frame_rate == MENU_FRAME_RATE_CONTENT)
+      if (value == MENU_FRAME_RATE_CONTENT)
       {
          int dy;
          menu_diagram_frame(ctx, dims, x - 5 * u, y - 3 * u, 11 * u, 7 * u, u, color, rect);
@@ -5121,9 +5086,9 @@ void menu_fixed_diagram_draw(const menu_entry_t *entry, void *ctx, unsigned dims
       return;
    }
 #ifdef HAVE_VIDEO_FILTER
-   if (entry->enum_idx == MENU_ENUM_LABEL_VIDEO_FILTER_THREADS)
+   if (id == MENU_ENUM_LABEL_VIDEO_FILTER_THREADS)
    {
-      unsigned threads = settings->uints.video_filter_threads;
+      unsigned threads = value;
       /* Automatic selects workers per filter, not a fixed count. */
       if (!threads)
       {
@@ -5136,18 +5101,18 @@ void menu_fixed_diagram_draw(const menu_entry_t *entry, void *ctx, unsigned dims
       return;
    }
 #endif
-   if (entry->enum_idx == MENU_ENUM_LABEL_VIDEO_HARD_SYNC_FRAMES)
+   if (id == MENU_ENUM_LABEL_VIDEO_HARD_SYNC_FRAMES)
    {
-      unsigned lead = MIN(settings->uints.video_hard_sync_frames, 3u);
+      unsigned lead = MIN(value, 3u);
       /* Align the first CPU and GPU frames, then extend the CPU row. */
       for (i = 0; i <= lead; i++)
          rect(ctx, dims, x + (7 * (int)i - 13) * u, y - 3 * u, 5 * u, 3 * u, color);
       rect(ctx, dims, x - 13 * u, y + u, 5 * u, 3 * u, color);
       return;
    }
-   if (entry->enum_idx == MENU_ENUM_LABEL_VIDEO_FRAME_DELAY)
+   if (id == MENU_ENUM_LABEL_VIDEO_FRAME_DELAY)
    {
-      unsigned delay = settings->uints.video_frame_delay;
+      unsigned delay = value;
       bool automatic = settings->bools.video_frame_delay_auto;
       float rate = settings->floats.video_refresh_rate;
       int left = x - 15 * u;
@@ -5159,11 +5124,12 @@ void menu_fixed_diagram_draw(const menu_entry_t *entry, void *ctx, unsigned dims
        * refresh when no explicit target is set. */
       target = menu_delay_offset(delay >= 20 ? delay / 100.0f
             : (!delay && automatic ? 0.75f : delay * rate / 1000.0f), width);
-      menu_slider_track(entry, left - view_x, y - view_y, width + 2 * u,
-            7 * u, (float)target / width);
+      if (entry)
+         menu_slider_track(entry, left - view_x, y - view_y, width + 2 * u,
+               7 * u, (float)target / width);
       rect(ctx, dims, left, y - u, width + 2 * u, u, idle);
       rect(ctx, dims, left + target, y - 3 * u, 2 * u, 4 * u, color);
-      if (automatic)
+      if (automatic && entry)
       {
          int effective = menu_delay_offset(
                video_state_get_ptr()->frame_delay_effective * rate / 1000.0f, width);
@@ -5171,9 +5137,9 @@ void menu_fixed_diagram_draw(const menu_entry_t *entry, void *ctx, unsigned dims
       }
       return;
    }
-   if (entry->enum_idx == MENU_ENUM_LABEL_VIDEO_MAX_SWAPCHAIN_IMAGES)
+   if (id == MENU_ENUM_LABEL_VIDEO_MAX_SWAPCHAIN_IMAGES)
    {
-      unsigned images = settings->uints.video_max_swapchain_images;
+      unsigned images = value;
       if (!images || images > 4)
          return;
       /* Show the requested image count, independent of the number
@@ -5183,9 +5149,9 @@ void menu_fixed_diagram_draw(const menu_entry_t *entry, void *ctx, unsigned dims
          menu_diagram_frame(ctx, dims, x, y - 2 * u, 6 * u, 5 * u, u, color, rect);
       return;
    }
-   if (entry->enum_idx == MENU_ENUM_LABEL_VIDEO_SHADER_SUBFRAMES)
+   if (id == MENU_ENUM_LABEL_VIDEO_SHADER_SUBFRAMES)
    {
-      unsigned passes = settings->uints.video_shader_subframes;
+      unsigned passes = value;
       int left = x - 15 * u;
       int width = (passes == 16 ? 31 : 30) * u;
       if (!passes || passes > 16)
@@ -5208,20 +5174,23 @@ void menu_fixed_diagram_draw(const menu_entry_t *entry, void *ctx, unsigned dims
       }
       return;
    }
-   if (entry->enum_idx == MENU_ENUM_LABEL_VIDEO_SWAP_INTERVAL
-         || entry->enum_idx == MENU_ENUM_LABEL_VIDEO_BLACK_FRAME_INSERTION
-         || entry->enum_idx == MENU_ENUM_LABEL_VIDEO_BFI_DARK_FRAMES)
+   if (id == MENU_ENUM_LABEL_VIDEO_SWAP_INTERVAL
+         || id == MENU_ENUM_LABEL_VIDEO_BLACK_FRAME_INSERTION
+         || id == MENU_ENUM_LABEL_VIDEO_BFI_DARK_FRAMES)
    {
-      bool swap = entry->enum_idx == MENU_ENUM_LABEL_VIDEO_SWAP_INTERVAL;
-      unsigned period = swap ? settings->uints.video_swap_interval
-                             : settings->uints.video_black_frame_insertion + 1;
+      bool swap = id == MENU_ENUM_LABEL_VIDEO_SWAP_INTERVAL;
+      unsigned period = swap ? value
+                             : (id == MENU_ENUM_LABEL_VIDEO_BLACK_FRAME_INSERTION
+                                   ? value : settings->uints.video_black_frame_insertion) + 1;
       unsigned count;
       int step;
       /* Auto has no fixed cadence. BFI starts with the original frame,
        * then any lit duplicates, then the clamped number of dark frames. */
       if (!period || period > 16)
          return;
-      held = swap ? 1 : period - MIN(period - 1, settings->uints.video_bfi_dark_frames);
+      held = swap ? 1 : period - MIN(period - 1,
+            id == MENU_ENUM_LABEL_VIDEO_BFI_DARK_FRAMES
+               ? value : settings->uints.video_bfi_dark_frames);
       /* Show whole cycles. Use wider marks for common short periods. */
       count = (period <= 8 ? 8 : 16) / period * period;
       step  = period <= 8 ? 4 * u : 2 * u;
@@ -5234,12 +5203,11 @@ void menu_fixed_diagram_draw(const menu_entry_t *entry, void *ctx, unsigned dims
       }
       return;
    }
-   if (entry->enum_idx == MENU_ENUM_LABEL_FASTFORWARD_RATIO
-         || entry->enum_idx == MENU_ENUM_LABEL_SLOWMOTION_RATIO)
+   if (id == MENU_ENUM_LABEL_FASTFORWARD_RATIO
+         || id == MENU_ENUM_LABEL_SLOWMOTION_RATIO)
    {
-      bool slow = entry->enum_idx == MENU_ENUM_LABEL_SLOWMOTION_RATIO;
-      float ratio = slow ? settings->floats.slowmotion_ratio
-                         : settings->floats.fastforward_ratio;
+      bool slow = id == MENU_ENUM_LABEL_SLOWMOTION_RATIO;
+      float ratio = scalar;
       int normal = 30 * u, speed = normal;
       if (!(ratio >= 0.0f))
          return;
@@ -5260,28 +5228,21 @@ void menu_fixed_diagram_draw(const menu_entry_t *entry, void *ctx, unsigned dims
       rect(ctx, dims, x - 15 * u, y + u, speed, 3 * u, color);
       return;
    }
-   if (entry->enum_idx == MENU_ENUM_LABEL_VIDEO_ASPECT_RATIO)
+   if (id == MENU_ENUM_LABEL_VIDEO_ASPECT_RATIO)
    {
-      float ratio = settings->floats.video_aspect_ratio;
+      float ratio = scalar;
       /* Negative values use the aspect calculated from core geometry. */
       if (ratio < 0.0f)
          ratio = aspectratio_lut[ASPECT_RATIO_CONFIG].value;
       menu_aspect_frame(ctx, dims, x, y, u, ratio, 30, color, rect);
       return;
    }
-   if (entry->setting_type == ST_FLOAT)
+   if (s->type == ST_FLOAT)
    {
-      bool vertical = entry->enum_idx == MENU_ENUM_LABEL_VIDEO_VIEWPORT_BIAS_Y;
-      float bias = vertical ? settings->floats.video_vp_bias_y
-                            : settings->floats.video_vp_bias_x;
+      bool vertical = id == MENU_ENUM_LABEL_VIDEO_VIEWPORT_BIAS_Y;
+      float bias = scalar;
 #ifdef RARCH_MOBILE
-      if (entry->enum_idx == MENU_ENUM_LABEL_VIDEO_VIEWPORT_BIAS_PORTRAIT_X
-            || entry->enum_idx == MENU_ENUM_LABEL_VIDEO_VIEWPORT_BIAS_PORTRAIT_Y)
-      {
-         vertical = entry->enum_idx == MENU_ENUM_LABEL_VIDEO_VIEWPORT_BIAS_PORTRAIT_Y;
-         bias = vertical ? settings->floats.video_vp_bias_portrait_y
-                         : settings->floats.video_vp_bias_portrait_x;
-      }
+      vertical = vertical || id == MENU_ENUM_LABEL_VIDEO_VIEWPORT_BIAS_PORTRAIT_Y;
 #endif
       if (!(bias >= 0.0f && bias <= 1.0f))
          return;
@@ -5295,9 +5256,9 @@ void menu_fixed_diagram_draw(const menu_entry_t *entry, void *ctx, unsigned dims
                7 * u, 3 * u, color);
       return;
    }
-   if (entry->enum_idx == MENU_ENUM_LABEL_VIDEO_SCALE_INTEGER_AXIS)
+   if (id == MENU_ENUM_LABEL_VIDEO_SCALE_INTEGER_AXIS)
    {
-      unsigned axis = settings->uints.video_scale_integer_axis;
+      unsigned axis = value;
       /* Full steps span six units. Insert a midpoint for half steps. */
       if (axis != VIDEO_SCALE_INTEGER_AXIS_Y)
       {
@@ -5317,9 +5278,9 @@ void menu_fixed_diagram_draw(const menu_entry_t *entry, void *ctx, unsigned dims
       }
       return;
    }
-   if (entry->enum_idx == MENU_ENUM_LABEL_VIDEO_SCALE_INTEGER_SCALING)
+   if (id == MENU_ENUM_LABEL_VIDEO_SCALE_INTEGER_SCALING)
    {
-      unsigned mode = settings->uints.video_scale_integer_scaling;
+      unsigned mode = value;
       bool smart = mode == VIDEO_SCALE_INTEGER_SCALING_SMART;
       /* Smart may fit or crop. Show both outcomes side by side. */
       for (i = 0; i < (smart ? 2u : 1u); i++)
@@ -5332,23 +5293,22 @@ void menu_fixed_diagram_draw(const menu_entry_t *entry, void *ctx, unsigned dims
       }
       return;
    }
-   if (entry->enum_idx == MENU_ENUM_LABEL_VIDEO_SCALE)
+   if (id == MENU_ENUM_LABEL_VIDEO_SCALE)
    {
       /* One block per whole multiple, including the first at 1x. */
       for (i = 0; i < 10; i++)
       {
-         bool lit = i < settings->uints.video_scale;
+         bool lit = i < value;
          rect(ctx, dims, x + (3 * (int)i - 14) * u, lit ? y - 2 * u : y + 2 * u,
                2 * u, lit ? 5 * u : u, lit ? color : idle);
       }
       return;
    }
-   if (entry->enum_idx == MENU_ENUM_LABEL_VIDEO_ASPECT_RATIO_INDEX
-         || entry->enum_idx == MENU_ENUM_LABEL_VIDEO_WINDOW_FIT_ASPECT_RATIO_INDEX)
+   if (id == MENU_ENUM_LABEL_VIDEO_ASPECT_RATIO_INDEX
+         || id == MENU_ENUM_LABEL_VIDEO_WINDOW_FIT_ASPECT_RATIO_INDEX)
    {
-      bool window = entry->enum_idx == MENU_ENUM_LABEL_VIDEO_WINDOW_FIT_ASPECT_RATIO_INDEX;
-      unsigned idx = window ? settings->uints.video_window_fit_aspect_ratio_idx
-                            : settings->uints.video_aspect_ratio_idx;
+      bool window = id == MENU_ENUM_LABEL_VIDEO_WINDOW_FIT_ASPECT_RATIO_INDEX;
+      unsigned idx = value;
       float ratio;
       if (idx >= ASPECT_RATIO_END)
          return;
@@ -5358,20 +5318,26 @@ void menu_fixed_diagram_draw(const menu_entry_t *entry, void *ctx, unsigned dims
          rect(ctx, dims, x - 6 * u, y - 3 * u, 13 * u, 7 * u, color);
          return;
       }
-      ratio = (window || idx < ASPECT_RATIO_CONFIG)
+      ratio = (!entry || window || idx < ASPECT_RATIO_CONFIG)
             ? aspectratio_lut[idx].value : video_driver_get_aspect_ratio();
+      if (!entry && idx == ASPECT_RATIO_FULL)
+      {
+         unsigned output = VIDEO_DRIVER_OUTPUT_DIMS(video_state_get_ptr());
+         if (VIDEO_SCALE_W(output) && VIDEO_SCALE_H(output))
+            ratio = (float)VIDEO_SCALE_W(output) / VIDEO_SCALE_H(output);
+      }
       if (idx == ASPECT_RATIO_CUSTOM)
       {
          unsigned vp = settings->video_vp_custom.dims;
          if (VIDEO_SCALE_W(vp) && VIDEO_SCALE_H(vp))
             ratio = (float)VIDEO_SCALE_W(vp) / VIDEO_SCALE_H(vp);
-         else if (window)
+         else if (window || !entry)
             ratio = aspectratio_lut[ASPECT_RATIO_CORE].value;
       }
       menu_aspect_frame(ctx, dims, x, y, u, ratio, 30, color, rect);
       return;
    }
-   switch (entry->enum_idx)
+   switch (id)
    {
       case MENU_ENUM_LABEL_VIDEO_VIEWPORT_CUSTOM_WIDTH:
       case MENU_ENUM_LABEL_VIDEO_VIEWPORT_CUSTOM_HEIGHT:
@@ -5383,21 +5349,24 @@ void menu_fixed_diagram_draw(const menu_entry_t *entry, void *ctx, unsigned dims
       case MENU_ENUM_LABEL_VIDEO_FULLSCREEN_Y:
       {
          unsigned size = settings->uints.window_position_dims;
-         bool horizontal = entry->enum_idx == MENU_ENUM_LABEL_VIDEO_WINDOW_WIDTH
-               || entry->enum_idx == MENU_ENUM_LABEL_VIDEO_VIEWPORT_CUSTOM_WIDTH
-               || entry->enum_idx == MENU_ENUM_LABEL_VIDEO_WINDOW_AUTO_WIDTH_MAX
-               || entry->enum_idx == MENU_ENUM_LABEL_VIDEO_FULLSCREEN_X;
-         if (entry->enum_idx == MENU_ENUM_LABEL_VIDEO_VIEWPORT_CUSTOM_WIDTH
-               || entry->enum_idx == MENU_ENUM_LABEL_VIDEO_VIEWPORT_CUSTOM_HEIGHT)
+         bool horizontal = id == MENU_ENUM_LABEL_VIDEO_WINDOW_WIDTH
+               || id == MENU_ENUM_LABEL_VIDEO_VIEWPORT_CUSTOM_WIDTH
+               || id == MENU_ENUM_LABEL_VIDEO_WINDOW_AUTO_WIDTH_MAX
+               || id == MENU_ENUM_LABEL_VIDEO_FULLSCREEN_X;
+         if (id == MENU_ENUM_LABEL_VIDEO_VIEWPORT_CUSTOM_WIDTH
+               || id == MENU_ENUM_LABEL_VIDEO_VIEWPORT_CUSTOM_HEIGHT)
             size = settings->video_vp_custom.dims;
-         else if (entry->enum_idx == MENU_ENUM_LABEL_VIDEO_WINDOW_AUTO_WIDTH_MAX
-               || entry->enum_idx == MENU_ENUM_LABEL_VIDEO_WINDOW_AUTO_HEIGHT_MAX)
+         else if (id == MENU_ENUM_LABEL_VIDEO_WINDOW_AUTO_WIDTH_MAX
+               || id == MENU_ENUM_LABEL_VIDEO_WINDOW_AUTO_HEIGHT_MAX)
             size = settings->uints.window_auto_dims_max;
-         else if (entry->enum_idx == MENU_ENUM_LABEL_VIDEO_FULLSCREEN_X
-               || entry->enum_idx == MENU_ENUM_LABEL_VIDEO_FULLSCREEN_Y)
+         else if (id == MENU_ENUM_LABEL_VIDEO_FULLSCREEN_X
+               || id == MENU_ENUM_LABEL_VIDEO_FULLSCREEN_Y)
             size = VIDEO_SCALE_PACK(settings->uints.video_fullscreen_x,
                   settings->uints.video_fullscreen_y);
 
+         if (!entry)
+            size = horizontal ? VIDEO_SCALE_PACK(value, VIDEO_SCALE_H(size))
+                              : VIDEO_SCALE_PACK(VIDEO_SCALE_W(size), value);
          /* Separate the ruler from the frame even on monochrome menus.
           * An automatic dimension has no fixed aspect. */
          if (horizontal)
@@ -5412,18 +5381,18 @@ void menu_fixed_diagram_draw(const menu_entry_t *entry, void *ctx, unsigned dims
       default:
          break;
    }
-   if (entry->enum_idx == MENU_ENUM_LABEL_VIDEO_ROTATION)
+   if (id == MENU_ENUM_LABEL_VIDEO_ROTATION)
    {
       menu_rotation_frame(ctx, dims, x - 8 * u, y, u, 0, color, rect);
       menu_diagram_arrow(ctx, dims, x, y, u, color, rect);
       menu_rotation_frame(ctx, dims, x + 8 * u, y, u,
-            settings->uints.video_rotation & 3, color, rect);
+            value & 3, color, rect);
       return;
    }
-   if (entry->enum_idx == MENU_ENUM_LABEL_MENU_SCROLL_DELAY)
+   if (id == MENU_ENUM_LABEL_MENU_SCROLL_DELAY)
    {
       /* A single press, the adjustable pause and a fixed repeat cadence. */
-      unsigned delay = MIN(settings->uints.menu_scroll_delay, 999u);
+      unsigned delay = MIN(value, 999u);
       int left = x - 15 * u;
       int repeat = left + 4 * u + (int)((delay * 18 * unit + 500) / 1000);
       rect(ctx, dims, left, y - 3 * u, 2 * u, 7 * u, color);
@@ -5432,19 +5401,19 @@ void menu_fixed_diagram_draw(const menu_entry_t *entry, void *ctx, unsigned dims
          rect(ctx, dims, repeat + (int)i * 3 * u, y - 2 * u, u, 5 * u, color);
       return;
    }
-   if (entry->enum_idx == MENU_ENUM_LABEL_INPUT_BIND_HOLD
-         || entry->enum_idx == MENU_ENUM_LABEL_INPUT_BIND_TIMEOUT)
+   if (id == MENU_ENUM_LABEL_INPUT_BIND_HOLD
+         || id == MENU_ENUM_LABEL_INPUT_BIND_TIMEOUT)
    {
       /* Five one-second blocks for a hold, six five-second blocks
        * for the timeout. A partial block shows the remaining seconds. */
-      bool hold = entry->enum_idx == MENU_ENUM_LABEL_INPUT_BIND_HOLD;
-      unsigned seconds = hold ? settings->uints.input_bind_hold
-                              : settings->uints.input_bind_timeout;
+      bool hold = id == MENU_ENUM_LABEL_INPUT_BIND_HOLD;
+      unsigned seconds = value;
       unsigned count = hold ? 5 : 6;
       unsigned step = 30 * unit / count;
       unsigned span = hold ? 1 : 5;
-      menu_slider_track(entry, x - 15 * u - view_x, y - view_y,
-            30 * u, 6 * u, (float)seconds / (count * span));
+      if (entry)
+         menu_slider_track(entry, x - 15 * u - view_x, y - view_y,
+               30 * u, 6 * u, (float)seconds / (count * span));
       for (i = 0; i < count; i++)
       {
          int left = x - 15 * u + (int)(i * step);
@@ -5457,13 +5426,14 @@ void menu_fixed_diagram_draw(const menu_entry_t *entry, void *ctx, unsigned dims
       }
       return;
    }
-   if (entry->enum_idx == MENU_ENUM_LABEL_INPUT_RUMBLE_GAIN)
+   if (id == MENU_ENUM_LABEL_INPUT_RUMBLE_GAIN)
    {
       /* Ten centered bars. A half-height bar represents the 5% step
        * between whole bars. Keep empty positions visible in one color. */
-      unsigned gain = settings->uints.input_rumble_gain;
-      menu_slider_track(entry, x - 15 * u - view_x, y - view_y,
-            30 * u, 6 * u, gain / 100.0f);
+      unsigned gain = value;
+      if (entry)
+         menu_slider_track(entry, x - 15 * u - view_x, y - view_y,
+               30 * u, 6 * u, gain / 100.0f);
       for (i = 0; i < 10; i++)
       {
          int radius = gain >= (i + 1) * 10 ? 3 : gain > i * 10 ? 1 : 0;
@@ -5472,18 +5442,22 @@ void menu_fixed_diagram_draw(const menu_entry_t *entry, void *ctx, unsigned dims
       }
       return;
    }
-   if (entry->enum_idx == MENU_ENUM_LABEL_INPUT_TURBO_PERIOD
-         || entry->enum_idx == MENU_ENUM_LABEL_INPUT_TURBO_DUTY_CYCLE)
+   if (id == MENU_ENUM_LABEL_INPUT_TURBO_PERIOD
+         || id == MENU_ENUM_LABEL_INPUT_TURBO_DUTY_CYCLE)
    {
-      menu_turbo_draw(settings, ctx, dims, x, y, unit, color, rect);
+      menu_turbo_draw(id == MENU_ENUM_LABEL_INPUT_TURBO_PERIOD
+            ? value : settings->uints.input_turbo_period,
+            id == MENU_ENUM_LABEL_INPUT_TURBO_DUTY_CYCLE
+            ? value : settings->uints.input_turbo_duty_cycle,
+            ctx, dims, x, y, unit, color, rect);
       return;
    }
    /* Each mask uses clockwise bits starting at Up. Priority modes show
     * one direction held before the other arrives. A simultaneous press
     * would instead give neutral for both (see input_socd_axis). */
-   if (entry->enum_idx == MENU_ENUM_LABEL_INPUT_ROTATION)
+   if (id == MENU_ENUM_LABEL_INPUT_ROTATION)
    {
-      unsigned turns = settings->uints.input_rotation;
+      unsigned turns = value;
       if (turns == INPUT_ROTATION_AUTO)
          turns = settings->uints.video_rotation;
       held   = 1u << 3;
@@ -5491,9 +5465,8 @@ void menu_fixed_diagram_draw(const menu_entry_t *entry, void *ctx, unsigned dims
    }
    else
    {
-      bool vertical = entry->enum_idx == MENU_ENUM_LABEL_INPUT_SOCD_VERTICAL;
-      unsigned mode = vertical ? settings->uints.input_socd_vertical
-                               : settings->uints.input_socd_horizontal;
+      bool vertical = id == MENU_ENUM_LABEL_INPUT_SOCD_VERTICAL;
+      unsigned mode = value;
       unsigned earlier = vertical ? 1u << 2 : 1u << 3;
       unsigned later   = vertical ? 1u : 1u << 1;
       held = earlier | later;
@@ -5544,6 +5517,27 @@ void menu_fixed_diagram_draw(const menu_entry_t *entry, void *ctx, unsigned dims
    menu_diagram_arrow(ctx, dims, x, y, u, color, rect);
 }
 
+void menu_fixed_diagram_draw(const menu_entry_t *entry, void *ctx, unsigned dims, int x, int y,
+      int view_x, int view_y,
+      unsigned unit, uint32_t color, uint32_t idle, menu_grid_rect_t rect)
+{
+   const rarch_setting_t *s = menu_setting_find_enum(entry->enum_idx);
+   unsigned value = 0;
+   float scalar = 0;
+   if (!s || s->type != entry->setting_type)
+      return;
+   if (s->type == ST_UINT && s->value.target.unsigned_integer)
+      value = setting_uint_get(s);
+   else if (s->type == ST_INT && s->value.target.integer)
+      scalar = (float)setting_int_get(s);
+   else if (s->type == ST_FLOAT && s->value.target.fraction)
+      scalar = *s->value.target.fraction;
+   else
+      return;
+   menu_diagram_draw(entry, s, value, scalar, ctx, dims, x, y, view_x, view_y,
+         unit, color, idle, rect);
+}
+
 bool menu_setting_has_scale(const menu_entry_t *entry)
 {
    return menu_setting_is_choice(entry) || menu_setting_is_range(entry)
@@ -5555,21 +5549,23 @@ bool menu_setting_has_scale(const menu_entry_t *entry)
 
 /* The active interval is half-open. Deadzones use physical travel,
  * while signed sensitivity extends in either direction from zero. */
-bool menu_setting_input_travel(const menu_entry_t *entry, unsigned width,
+static bool menu_input_travel_for(enum msg_hash_enums id, const menu_entry_t *entry,
+      float value, float fraction, unsigned width,
       unsigned marker_width, menu_input_travel_t *travel)
 {
    float start, end = 1.0f;
    const settings_t *settings;
-   if (width <= marker_width || entry->setting_type != ST_FLOAT)
+   if (width <= marker_width)
       return false;
-   switch (entry->enum_idx)
+   switch (id)
    {
       case MENU_ENUM_LABEL_INPUT_ANALOG_SENSITIVITY:
          {
-            float fraction = menu_setting_meter_fraction(entry);
             unsigned half = (width - marker_width) / 2;
             unsigned length;
             float distance;
+            if (entry)
+               fraction = menu_setting_meter_fraction(entry);
             if (!(fraction >= 0.0f && fraction <= 1.0f))
                return false;
             /* Reserve the zero tick before splitting the track so that
@@ -5587,14 +5583,16 @@ bool menu_setting_input_travel(const menu_entry_t *entry, unsigned width,
       case MENU_ENUM_LABEL_INPUT_ANALOG_DEADZONE:
       case MENU_ENUM_LABEL_INPUT_ANALOG_OUTER_DEADZONE:
          settings = config_get_ptr();
-         start = settings->floats.input_analog_deadzone;
-         end   = 1.0f - settings->floats.input_analog_outer_deadzone;
+         start = !entry && id == MENU_ENUM_LABEL_INPUT_ANALOG_DEADZONE
+               ? value : settings->floats.input_analog_deadzone;
+         end = 1.0f - (!entry && id == MENU_ENUM_LABEL_INPUT_ANALOG_OUTER_DEADZONE
+               ? value : settings->floats.input_analog_outer_deadzone);
          break;
       case MENU_ENUM_LABEL_INPUT_ANALOG_TRIGGER_DEADZONE:
-         start = config_get_ptr()->floats.input_analog_trigger_deadzone;
+         start = entry ? config_get_ptr()->floats.input_analog_trigger_deadzone : value;
          break;
       case MENU_ENUM_LABEL_INPUT_BUTTON_AXIS_THRESHOLD:
-         start = config_get_ptr()->floats.input_axis_threshold;
+         start = entry ? config_get_ptr()->floats.input_axis_threshold : value;
          break;
       default:
          return false;
@@ -5604,9 +5602,16 @@ bool menu_setting_input_travel(const menu_entry_t *entry, unsigned width,
    travel->start = (unsigned)(start * width + 0.5f);
    travel->end   = (unsigned)(end * width + 0.5f);
    travel->marker = (unsigned)((width - marker_width) *
-         (entry->enum_idx == MENU_ENUM_LABEL_INPUT_ANALOG_OUTER_DEADZONE
+         (id == MENU_ENUM_LABEL_INPUT_ANALOG_OUTER_DEADZONE
           ? end : start) + 0.5f);
    return true;
+}
+
+bool menu_setting_input_travel(const menu_entry_t *entry, unsigned width,
+      unsigned marker_width, menu_input_travel_t *travel)
+{
+   return entry->setting_type == ST_FLOAT
+         && menu_input_travel_for(entry->enum_idx, entry, 0, 0, width, marker_width, travel);
 }
 
 /* Reserve the last quarter of the track for gain above unity. */
@@ -5614,6 +5619,162 @@ static float menu_gain_fraction(float value, float low, float high)
 {
    return value <= 0 ? 0.75f * ((value - low) / -low)
                      : 0.75f + 0.25f * (value / high);
+}
+
+/* Generic dropdowns borrow the parent setting's numeric label. Keep
+ * the action identity intact, including for checked and filtered rows. */
+static enum msg_hash_enums menu_dropdown_id(unsigned type, const char *label, size_t count)
+{
+   enum msg_hash_enums id;
+   unsigned setting_type;
+   switch (type)
+   {
+      case MENU_SETTING_DROPDOWN_SETTING_UINT_ITEM:
+      case MENU_SETTING_DROPDOWN_SETTING_UINT_ITEM_SPECIAL:
+         setting_type = ST_UINT;
+         break;
+      case MENU_SETTING_DROPDOWN_SETTING_FLOAT_ITEM:
+      case MENU_SETTING_DROPDOWN_SETTING_FLOAT_ITEM_SPECIAL:
+         setting_type = ST_FLOAT;
+         break;
+      case MENU_SETTING_DROPDOWN_SETTING_INT_ITEM:
+      case MENU_SETTING_DROPDOWN_SETTING_INT_ITEM_SPECIAL:
+         setting_type = ST_INT;
+         break;
+      case MENU_SETTING_DROPDOWN_SETTING_STRING_OPTIONS_ITEM:
+      case MENU_SETTING_DROPDOWN_SETTING_STRING_OPTIONS_ITEM_SPECIAL:
+         setting_type = ST_STRING_OPTIONS;
+         break;
+      default:
+         return MSG_UNKNOWN;
+   }
+   if (!label || *label < '0' || *label > '9')
+      return MSG_UNKNOWN;
+   id = (enum msg_hash_enums)strtoul(label, NULL, 10);
+   if (id == MENU_ENUM_LABEL_MATERIALUI_MENU_COLOR_THEME
+         || id == MENU_ENUM_LABEL_OZONE_MENU_COLOR_THEME
+         || id == MENU_ENUM_LABEL_RGUI_MENU_COLOR_THEME
+         || id == MENU_ENUM_LABEL_XMB_MENU_COLOR_THEME
+         || id == MENU_ENUM_LABEL_MENU_PIX16_PALETTE
+         || menu_setting_has_fixed_diagram_for(id, setting_type)
+         || menu_setting_is_range_for(id, setting_type)
+         || (count >= 2 && count <= 6 && menu_setting_is_choice_for(id, setting_type)))
+      return id;
+   return MSG_UNKNOWN;
+}
+
+/* A preview never changes a setting or registers a pointer target.
+ * Integer lists can omit unavailable choices, so use their stored value.
+ * Float rows follow the setting's step, independent of translated text. */
+void menu_dropdown_draw(const menu_entry_t *entry, void *ctx, unsigned dims,
+      int x, int y, unsigned unit, uint32_t color, uint32_t idle, menu_grid_rect_t rect)
+{
+   enum msg_hash_enums id = entry->dropdown_id;
+   const rarch_setting_t *s = menu_setting_find_enum(id);
+   int u = (int)unit;
+   unsigned value = entry->dropdown_value;
+   float scalar = 0;
+   if (!s || !u)
+      return;
+   if (s->type == ST_FLOAT)
+      scalar = ((s->flags & SD_FLAG_ENFORCE_MINRANGE) ? s->min : 0.0f)
+            + entry->idx * s->step;
+   else if (s->type == ST_INT)
+      scalar = (float)(int)value;
+   if (s->type == ST_FLOAT && (s->flags & SD_FLAG_ENFORCE_MAXRANGE))
+      scalar = MIN(scalar, s->max);
+   if (menu_setting_has_fixed_diagram_for(id, s->type))
+      menu_diagram_draw(NULL, s, value, scalar, ctx, dims, x, y,
+            0, 0, unit, color, idle, rect);
+   else if (menu_setting_is_choice_for(id, s->type))
+   {
+      unsigned i, count = entry->dropdown_count, index = entry->idx;
+      if (index >= count || count > 6)
+         return;
+      x -= (int)(count * 5 - 1) * u / 2;
+      for (i = 0; i < count; i++, x += 5 * u)
+         rect(ctx, dims, x, y - (i == index ? 3 : 1) * u, 4 * u,
+               (i == index ? 7 : 3) * u, i == index ? color : idle);
+   }
+   else if (id == MENU_ENUM_LABEL_INPUT_ANALOG_RESPONSE_CURVE
+         || id == MENU_ENUM_LABEL_INPUT_ANALOG_ANTI_DEADZONE)
+   {
+      const settings_t *settings = config_get_ptr();
+      float curve = id == MENU_ENUM_LABEL_INPUT_ANALOG_RESPONSE_CURVE
+            ? scalar : settings->floats.input_analog_response_curve;
+      float anti = id == MENU_ENUM_LABEL_INPUT_ANALOG_ANTI_DEADZONE
+            ? scalar : settings->floats.input_analog_anti_deadzone;
+      int i;
+      if (!(curve >= 0.5f && curve <= 3.0f))
+         curve = 1.0f;
+      if (!(anti >= 0.0f && anti <= 0.9f))
+         anti = 0.0f;
+      for (i = 0; i < 10; i++)
+      {
+         float v = anti + (1 - anti) * powf(i / 9.0f, curve);
+         int h = u + (int)(6 * u * v + 0.5f);
+         rect(ctx, dims, x + (3 * i - 15) * u, y + 4 * u - h, 2 * u, h, color);
+      }
+   }
+   else if (s->max > s->min)
+   {
+      float v = s->type == ST_UINT ? (float)value : scalar;
+      float f = (v - s->min) / (s->max - s->min);
+      menu_input_travel_t travel;
+      unsigned mark;
+      rect(ctx, dims, x - 15 * u, y, 30 * u, u, idle);
+      if (menu_input_travel_for(id, NULL, v, f, 30 * u, 2 * u, &travel))
+      {
+         mark = travel.marker;
+         if (id == MENU_ENUM_LABEL_INPUT_ANALOG_SENSITIVITY)
+            rect(ctx, dims, x, y - 2 * u, u, 5 * u, color);
+         if (travel.end > travel.start)
+            rect(ctx, dims, x - 15 * u + (int)travel.start, y - u,
+                  travel.end - travel.start, 3 * u, color);
+      }
+      else
+      {
+         if (id == MENU_ENUM_LABEL_AUDIO_VOLUME || id == MENU_ENUM_LABEL_AUDIO_MIXER_VOLUME)
+            f = menu_gain_fraction(v, s->min, s->max);
+         else if (id == MENU_ENUM_LABEL_VIDEO_WINDOW_OPACITY)
+            f = v / 100.0f;
+         mark = (unsigned)(MAX(0.0f, MIN(f, 1.0f)) * 28 * u + 0.5f);
+         if (mark)
+            rect(ctx, dims, x - 15 * u, y - u, mark, 3 * u, color);
+      }
+      rect(ctx, dims, x - 15 * u + (int)mark, y - 3 * u, 2 * u, 7 * u, color);
+   }
+}
+
+void menu_dropdown_swatches(gfx_display_t *disp, void *userdata, unsigned dims,
+      int x, int y, unsigned width, unsigned alpha, uint32_t bg, uint32_t panel,
+      uint32_t accent, uint32_t text)
+{
+   struct grid_gpu_ctx ctx;
+   unsigned w = width / 4;
+   ctx.disp = disp;
+   ctx.userdata = userdata;
+   ctx.font = NULL;
+   y -= (int)w / 2;
+   alpha <<= 24;
+   grid_gpu_rect(&ctx, dims, x, y, w, w, alpha | bg);
+   grid_gpu_rect(&ctx, dims, x + w, y, w, w, alpha | panel);
+   grid_gpu_rect(&ctx, dims, x + 2 * w, y, w, w, alpha | accent);
+   grid_gpu_rect(&ctx, dims, x + 3 * w, y, w, w, alpha | text);
+}
+
+void menu_dropdown_gpu(gfx_display_t *disp, void *userdata, unsigned dims,
+      const menu_entry_t *entry, int x, int y, unsigned width, uint32_t color)
+{
+   struct grid_gpu_ctx ctx;
+   if (width < 32 || !(color & 255))
+      return;
+   ctx.disp = disp;
+   ctx.userdata = userdata;
+   ctx.font = NULL;
+   menu_dropdown_draw(entry, &ctx, dims, x + (int)width / 2, y, width / 32,
+         (color >> 8) | (color << 24),
+         (color >> 8) | ((color & 255) / 3 << 24), grid_gpu_rect);
 }
 
 float menu_setting_meter_fraction(const menu_entry_t *entry)

@@ -50,6 +50,7 @@ RETRO_BEGIN_DECLS
    entry.entry_idx          = 0; \
    entry.idx                = 0; \
    entry.type               = 0; \
+   entry.dropdown_id        = MSG_UNKNOWN; \
    entry.file_metadata      = false; \
    entry.setting_type       = 0; \
    entry.spacing            = 0; \
@@ -135,6 +136,9 @@ typedef struct menu_entry
    uint8_t setting_type;
    uint8_t flags;
    bool file_metadata;
+   uint8_t dropdown_count;
+   enum msg_hash_enums dropdown_id;
+   unsigned dropdown_value;
    char sublabel[MENU_LABEL_MAX_LENGTH];
    char path[NAME_MAX_LENGTH];
    char label[MENU_LABEL_MAX_LENGTH];

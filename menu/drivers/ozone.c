@@ -2219,18 +2219,19 @@ static void ozone_restart_cursor_animation(ozone_handle_t *ozone)
          ozone->theme->cursor_border_1);
 }
 
+#define OZONE_COLOR_THEME_ROW(ident, theme, label) { ident, &theme },
+static const struct
+{
+   const char *ident;
+   ozone_theme_t *theme;
+} ozone_color_themes[] = {
+   OZONE_COLOR_THEME_LIST(OZONE_COLOR_THEME_ROW)
+};
+#undef OZONE_COLOR_THEME_ROW
+
 static void ozone_set_color_theme(ozone_handle_t *ozone,
       const char *color_theme)
 {
-#define OZONE_COLOR_THEME_ROW(ident, theme, label) { ident, &theme },
-   static const struct
-   {
-      const char *ident;
-      ozone_theme_t *theme;
-   } ozone_color_themes[] = {
-      OZONE_COLOR_THEME_LIST(OZONE_COLOR_THEME_ROW)
-   };
-#undef OZONE_COLOR_THEME_ROW
    unsigned i;
    ozone_theme_t *theme = ozone->default_theme;
 
@@ -7574,6 +7575,34 @@ border_iterate:
          entry_rich_label  = e->rich_label;
       else
          entry_rich_label  = entry_path;
+
+      if (!old_list && e->dropdown_id != MSG_UNKNOWN)
+      {
+         unsigned w = MIN(entry_width / 5, ozone->fonts.entries_label.glyph_width * 7);
+         unsigned gap = ozone->dimensions.entry_icon_size + 2 * ozone->dimensions.entry_icon_padding;
+         if (w >= 32 && w + gap < label_width / 2)
+         {
+            int left = (int)(ozone->dimensions_sidebar_width + entry_padding + entry_width)
+                  + (int)x_offset - (int)(w + gap);
+            int mid = (int)((float)y + scroll_y + button_height * 0.5f);
+            label_width -= w + gap;
+            if (e->dropdown_id == MENU_ENUM_LABEL_OZONE_MENU_COLOR_THEME
+                  && e->idx < ARRAY_SIZE(ozone_color_themes))
+            {
+               const ozone_theme_t *t = ozone_color_themes[e->idx].theme;
+               menu_dropdown_swatches(p_disp, userdata, video_dims,
+                     left, mid, w, alpha_uint32,
+                     FONT_COLOR_RGBA((unsigned)(t->background[0] * 255),
+                        (unsigned)(t->background[1] * 255),
+                        (unsigned)(t->background[2] * 255), 255) >> 8,
+                     t->text_sublabel_rgba >> 8, t->text_selected_rgba >> 8, t->text_rgba >> 8);
+            }
+            else
+               menu_dropdown_gpu(p_disp, userdata, video_dims, e,
+                     left, mid, w,
+                     COLOR_TEXT_ALPHA(ozone->theme->text_selected_rgba, alpha_uint32));
+         }
+      }
 
       if (entry_selected && !old_list && !cursor_in_sidebar && menu_setting_has_diagram(e))
       {

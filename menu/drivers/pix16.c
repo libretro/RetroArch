@@ -2990,6 +2990,22 @@ static size_t pix16_setting_indicator(pix16_t *pix, int left, int right,
    return 0;
 }
 
+static void pix16_dropdown(pix16_t *pix, int right, int y, uint16_t color)
+{
+   if (pix->entry.dropdown_id == MENU_ENUM_LABEL_MENU_PIX16_PALETTE
+         && pix->entry.dropdown_value < ARRAY_SIZE(pix16_palettes))
+   {
+      const pix16_palette_t *t = &pix16_palettes[pix->entry.dropdown_value];
+      pix16_fill(pix, right - 54, y, 7, 7, pix->conv(t->bg_dark));
+      pix16_fill(pix, right - 47, y, 7, 7, pix->conv(t->bg_light));
+      pix16_fill(pix, right - 40, y, 7, 7, pix->conv(t->sel_bot));
+      pix16_fill(pix, right - 33, y, 7, 7, pix->conv(t->sel_top));
+   }
+   else
+      menu_dropdown_draw(&pix->entry, pix, 0, right - 40,
+            y + 3, 1, color, color, pix16_diagram_rect);
+}
+
 /* Measure only the visible twelve columns, once for both alignment and
  * label reservation. The value is borrowed from the current entry. */
 static size_t pix16_draw_row_value(pix16_t *pix, const char *value,
@@ -3274,6 +3290,12 @@ static void pix16_draw_list(pix16_t *pix, int x, int y, int w, int h,
          pix16_glyph(pix,
                inner_x + inner_w - 4 - (int)(value_len + 2) * PIX16_GLYPH_W,
                text_y, '*', val_fg, 1);
+
+      if (pix->entry.dropdown_id != MSG_UNKNOWN && inner_w >= 16 * PIX16_GLYPH_W)
+      {
+         pix16_dropdown(pix, inner_x + inner_w - 4, text_y, val_fg);
+         value_len = 7;
+      }
 
       max_label = (size_t)((inner_w - 12 - 4
                - (value_len ? (int)(value_len + 1) * PIX16_GLYPH_W : 0))
@@ -7128,6 +7150,12 @@ static void pix16_j_list(pix16_t *pix, int x, int y, int w, int h, bool split)
          if (     hearts && list->list[i].type == FILE_TYPE_RPL_ENTRY
                && pix16_is_favorite(list->list[i].label))
             pix16_heart(pix, x + 23, ty + 1);
+         if (pix->entry.dropdown_id != MSG_UNKNOWN && right - lx >= 16 * PIX16_GLYPH_W)
+         {
+            pix16_dropdown(pix, right, ty, pix->colors[PIX16_C_J_VALUE]);
+            value_len = 7;
+         }
+
          max_label = (size_t)((right - lx - 4
                   - (value_len ? (int)(value_len + 1) * PIX16_GLYPH_W : 0))
                   / PIX16_GLYPH_W);

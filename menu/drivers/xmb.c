@@ -6340,6 +6340,33 @@ XMB_NOINLINE static int xmb_draw_item(
       text_right = MIN(text_right, xmb->margins_screen_left * xmb->scale_mod[5]
             + xmb->icon_spacing_horizontal * 5 - xmb->icon_size / 2.0f);
 
+   if (entry->dropdown_id != MSG_UNKNOWN)
+   {
+      float opacity = MIN(label_alpha * xmb->alpha_list, xmb->alpha);
+      unsigned w = (unsigned)(xmb->font_size * 4.0f);
+      int left = (int)MIN(value_x - w, text_right - xmb->icon_size - w);
+      if (w >= 32 && left > label_x + 6 * xmb->font_size)
+      {
+         if (entry->dropdown_id == MENU_ENUM_LABEL_XMB_MENU_COLOR_THEME)
+         {
+            unsigned h = w / 4;
+            gfx_display_draw_quad(ctx->p_disp, ctx->userdata, video_dims, left,
+                  (int)(xmb->margins_screen_top + node->y + xmb->margins_label_top
+                     - xmb->font_size * 0.4f) - (int)h / 2,
+                  VIDEO_SCALE_PACK(w, h), video_dims,
+                  xmb_gradient_ident(entry->dropdown_value), NULL);
+         }
+         else
+            menu_dropdown_gpu(ctx->p_disp, ctx->userdata, video_dims, entry, left,
+               (int)(xmb->margins_screen_top + node->y + xmb->margins_label_top
+                  - xmb->font_size * 0.4f), w,
+               FONT_COLOR_RGBA(video_info->menu.font_color_red,
+                  video_info->menu.font_color_green, video_info->menu.font_color_blue,
+                  (uint8_t)(255 * MAX(0.0f, MIN(1.0f, opacity)))));
+         text_right = left - xmb->font_size;
+      }
+   }
+
    value_width    = MAX(0.0f, text_right - value_x);
    sublabel_width = MAX(0.0f, text_right - label_x);
    if ((draw_text_value && *entry->value) || texture_switch)

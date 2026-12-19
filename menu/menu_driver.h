@@ -1016,94 +1016,99 @@ static INLINE bool menu_setting_is_response(const menu_entry_t *entry)
           || entry->enum_idx == MENU_ENUM_LABEL_INPUT_ANALOG_ANTI_DEADZONE);
 }
 
-static INLINE bool menu_setting_has_fixed_diagram(const menu_entry_t *entry)
+static INLINE bool menu_setting_has_fixed_diagram_for(enum msg_hash_enums id, unsigned type)
 {
-   if (entry->setting_type == ST_INT)
-      return entry->enum_idx == MENU_ENUM_LABEL_VIDEO_VIEWPORT_CUSTOM_X
+   if (type == ST_INT)
+      return id == MENU_ENUM_LABEL_VIDEO_VIEWPORT_CUSTOM_X
 #ifdef HAVE_OVERLAY
-          || entry->enum_idx == MENU_ENUM_LABEL_INPUT_OVERLAY_LIGHTGUN_PORT
+          || id == MENU_ENUM_LABEL_INPUT_OVERLAY_LIGHTGUN_PORT
 #endif
-          || entry->enum_idx == MENU_ENUM_LABEL_VIDEO_VIEWPORT_CUSTOM_Y;
-   if (entry->setting_type == ST_FLOAT)
-      return entry->enum_idx == MENU_ENUM_LABEL_FASTFORWARD_RATIO
-          || entry->enum_idx == MENU_ENUM_LABEL_SLOWMOTION_RATIO
+          || id == MENU_ENUM_LABEL_VIDEO_VIEWPORT_CUSTOM_Y;
+   if (type == ST_FLOAT)
+      return id == MENU_ENUM_LABEL_FASTFORWARD_RATIO
+          || id == MENU_ENUM_LABEL_SLOWMOTION_RATIO
 #ifdef HAVE_OVERLAY
-          || entry->enum_idx == MENU_ENUM_LABEL_OVERLAY_SCALE_LANDSCAPE
-          || entry->enum_idx == MENU_ENUM_LABEL_OVERLAY_SCALE_PORTRAIT
-          || entry->enum_idx == MENU_ENUM_LABEL_OVERLAY_ASPECT_ADJUST_LANDSCAPE
-          || entry->enum_idx == MENU_ENUM_LABEL_OVERLAY_ASPECT_ADJUST_PORTRAIT
-          || entry->enum_idx == MENU_ENUM_LABEL_OVERLAY_X_SEPARATION_LANDSCAPE
-          || entry->enum_idx == MENU_ENUM_LABEL_OVERLAY_Y_SEPARATION_LANDSCAPE
-          || entry->enum_idx == MENU_ENUM_LABEL_OVERLAY_X_SEPARATION_PORTRAIT
-          || entry->enum_idx == MENU_ENUM_LABEL_OVERLAY_Y_SEPARATION_PORTRAIT
-          || entry->enum_idx == MENU_ENUM_LABEL_OVERLAY_X_OFFSET_LANDSCAPE
-          || entry->enum_idx == MENU_ENUM_LABEL_OVERLAY_Y_OFFSET_LANDSCAPE
-          || entry->enum_idx == MENU_ENUM_LABEL_OVERLAY_X_OFFSET_PORTRAIT
-          || entry->enum_idx == MENU_ENUM_LABEL_OVERLAY_Y_OFFSET_PORTRAIT
+          || id == MENU_ENUM_LABEL_OVERLAY_SCALE_LANDSCAPE
+          || id == MENU_ENUM_LABEL_OVERLAY_SCALE_PORTRAIT
+          || id == MENU_ENUM_LABEL_OVERLAY_ASPECT_ADJUST_LANDSCAPE
+          || id == MENU_ENUM_LABEL_OVERLAY_ASPECT_ADJUST_PORTRAIT
+          || id == MENU_ENUM_LABEL_OVERLAY_X_SEPARATION_LANDSCAPE
+          || id == MENU_ENUM_LABEL_OVERLAY_Y_SEPARATION_LANDSCAPE
+          || id == MENU_ENUM_LABEL_OVERLAY_X_SEPARATION_PORTRAIT
+          || id == MENU_ENUM_LABEL_OVERLAY_Y_SEPARATION_PORTRAIT
+          || id == MENU_ENUM_LABEL_OVERLAY_X_OFFSET_LANDSCAPE
+          || id == MENU_ENUM_LABEL_OVERLAY_Y_OFFSET_LANDSCAPE
+          || id == MENU_ENUM_LABEL_OVERLAY_X_OFFSET_PORTRAIT
+          || id == MENU_ENUM_LABEL_OVERLAY_Y_OFFSET_PORTRAIT
 #endif
-          || entry->enum_idx == MENU_ENUM_LABEL_VIDEO_ASPECT_RATIO
-          || entry->enum_idx == MENU_ENUM_LABEL_VIDEO_VIEWPORT_BIAS_X
+          || id == MENU_ENUM_LABEL_VIDEO_ASPECT_RATIO
+          || id == MENU_ENUM_LABEL_VIDEO_VIEWPORT_BIAS_X
 #ifdef RARCH_MOBILE
-          || entry->enum_idx == MENU_ENUM_LABEL_VIDEO_VIEWPORT_BIAS_PORTRAIT_X
-          || entry->enum_idx == MENU_ENUM_LABEL_VIDEO_VIEWPORT_BIAS_PORTRAIT_Y
+          || id == MENU_ENUM_LABEL_VIDEO_VIEWPORT_BIAS_PORTRAIT_X
+          || id == MENU_ENUM_LABEL_VIDEO_VIEWPORT_BIAS_PORTRAIT_Y
 #endif
-          || entry->enum_idx == MENU_ENUM_LABEL_VIDEO_VIEWPORT_BIAS_Y;
-   return entry->setting_type == ST_UINT
-         && (entry->enum_idx == MENU_ENUM_LABEL_AUDIO_OUTPUT_LAYOUT
-          || entry->enum_idx == MENU_ENUM_LABEL_SAVESTATE_SLOT_SIZE
-          || entry->enum_idx == MENU_ENUM_LABEL_SAVESTATE_MAX_KEEP
-          || entry->enum_idx == MENU_ENUM_LABEL_REPLAY_MAX_KEEP
-          || entry->enum_idx == MENU_ENUM_LABEL_MENU_FRAME_RATE
-          || entry->enum_idx == MENU_ENUM_LABEL_VIDEO_FRAME_DELAY
+          || id == MENU_ENUM_LABEL_VIDEO_VIEWPORT_BIAS_Y;
+   return type == ST_UINT
+         && (id == MENU_ENUM_LABEL_AUDIO_OUTPUT_LAYOUT
+          || id == MENU_ENUM_LABEL_SAVESTATE_SLOT_SIZE
+          || id == MENU_ENUM_LABEL_SAVESTATE_MAX_KEEP
+          || id == MENU_ENUM_LABEL_REPLAY_MAX_KEEP
+          || id == MENU_ENUM_LABEL_MENU_FRAME_RATE
+          || id == MENU_ENUM_LABEL_VIDEO_FRAME_DELAY
 #ifdef HAVE_OVERLAY
-          || entry->enum_idx == MENU_ENUM_LABEL_INPUT_OVERLAY_SHOW_INPUTS_PORT
-          || entry->enum_idx == MENU_ENUM_LABEL_INPUT_OVERLAY_LIGHTGUN_TRIGGER_DELAY
-          || entry->enum_idx == MENU_ENUM_LABEL_INPUT_OVERLAY_LIGHTGUN_TWO_TOUCH_INPUT
-          || entry->enum_idx == MENU_ENUM_LABEL_INPUT_OVERLAY_LIGHTGUN_THREE_TOUCH_INPUT
-          || entry->enum_idx == MENU_ENUM_LABEL_INPUT_OVERLAY_LIGHTGUN_FOUR_TOUCH_INPUT
-          || entry->enum_idx == MENU_ENUM_LABEL_INPUT_OVERLAY_DPAD_DIAGONAL_SENSITIVITY
-          || entry->enum_idx == MENU_ENUM_LABEL_INPUT_OVERLAY_ABXY_DIAGONAL_SENSITIVITY
-          || entry->enum_idx == MENU_ENUM_LABEL_INPUT_OVERLAY_ANALOG_RECENTER_ZONE
+          || id == MENU_ENUM_LABEL_INPUT_OVERLAY_SHOW_INPUTS_PORT
+          || id == MENU_ENUM_LABEL_INPUT_OVERLAY_LIGHTGUN_TRIGGER_DELAY
+          || id == MENU_ENUM_LABEL_INPUT_OVERLAY_LIGHTGUN_TWO_TOUCH_INPUT
+          || id == MENU_ENUM_LABEL_INPUT_OVERLAY_LIGHTGUN_THREE_TOUCH_INPUT
+          || id == MENU_ENUM_LABEL_INPUT_OVERLAY_LIGHTGUN_FOUR_TOUCH_INPUT
+          || id == MENU_ENUM_LABEL_INPUT_OVERLAY_DPAD_DIAGONAL_SENSITIVITY
+          || id == MENU_ENUM_LABEL_INPUT_OVERLAY_ABXY_DIAGONAL_SENSITIVITY
+          || id == MENU_ENUM_LABEL_INPUT_OVERLAY_ANALOG_RECENTER_ZONE
 #endif
 #ifdef HAVE_REWIND
-          || entry->enum_idx == MENU_ENUM_LABEL_REWIND_GRANULARITY
+          || id == MENU_ENUM_LABEL_REWIND_GRANULARITY
 #endif
 #ifdef HAVE_RUNAHEAD
-          || entry->enum_idx == MENU_ENUM_LABEL_RUN_AHEAD_FRAMES
-          || entry->enum_idx == MENU_ENUM_LABEL_PREEMPT_FRAMES
+          || id == MENU_ENUM_LABEL_RUN_AHEAD_FRAMES
+          || id == MENU_ENUM_LABEL_PREEMPT_FRAMES
 #endif
 #ifdef HAVE_VIDEO_FILTER
-          || entry->enum_idx == MENU_ENUM_LABEL_VIDEO_FILTER_THREADS
+          || id == MENU_ENUM_LABEL_VIDEO_FILTER_THREADS
 #endif
-          || entry->enum_idx == MENU_ENUM_LABEL_VIDEO_HARD_SYNC_FRAMES
-          || entry->enum_idx == MENU_ENUM_LABEL_VIDEO_SWAP_INTERVAL
-          || entry->enum_idx == MENU_ENUM_LABEL_VIDEO_MAX_SWAPCHAIN_IMAGES
-          || entry->enum_idx == MENU_ENUM_LABEL_VIDEO_SHADER_SUBFRAMES
-          || entry->enum_idx == MENU_ENUM_LABEL_VIDEO_BLACK_FRAME_INSERTION
-          || entry->enum_idx == MENU_ENUM_LABEL_VIDEO_BFI_DARK_FRAMES
-          || entry->enum_idx == MENU_ENUM_LABEL_VIDEO_SCALE
-          || entry->enum_idx == MENU_ENUM_LABEL_VIDEO_WINDOW_FIT_ASPECT_RATIO_INDEX
-          || entry->enum_idx == MENU_ENUM_LABEL_VIDEO_VIEWPORT_CUSTOM_WIDTH
-          || entry->enum_idx == MENU_ENUM_LABEL_VIDEO_VIEWPORT_CUSTOM_HEIGHT
-          || entry->enum_idx == MENU_ENUM_LABEL_VIDEO_WINDOW_WIDTH
-          || entry->enum_idx == MENU_ENUM_LABEL_VIDEO_WINDOW_HEIGHT
-          || entry->enum_idx == MENU_ENUM_LABEL_VIDEO_WINDOW_AUTO_WIDTH_MAX
-          || entry->enum_idx == MENU_ENUM_LABEL_VIDEO_WINDOW_AUTO_HEIGHT_MAX
-          || entry->enum_idx == MENU_ENUM_LABEL_VIDEO_FULLSCREEN_X
-          || entry->enum_idx == MENU_ENUM_LABEL_VIDEO_FULLSCREEN_Y
-          || entry->enum_idx == MENU_ENUM_LABEL_VIDEO_SCALE_INTEGER_AXIS
-          || entry->enum_idx == MENU_ENUM_LABEL_VIDEO_SCALE_INTEGER_SCALING
-          || entry->enum_idx == MENU_ENUM_LABEL_VIDEO_ASPECT_RATIO_INDEX
-          || entry->enum_idx == MENU_ENUM_LABEL_VIDEO_ROTATION
-          || entry->enum_idx == MENU_ENUM_LABEL_INPUT_ROTATION
-          || entry->enum_idx == MENU_ENUM_LABEL_INPUT_SOCD_HORIZONTAL
-          || entry->enum_idx == MENU_ENUM_LABEL_INPUT_SOCD_VERTICAL
-          || entry->enum_idx == MENU_ENUM_LABEL_MENU_SCROLL_DELAY
-          || entry->enum_idx == MENU_ENUM_LABEL_INPUT_BIND_HOLD
-          || entry->enum_idx == MENU_ENUM_LABEL_INPUT_BIND_TIMEOUT
-          || entry->enum_idx == MENU_ENUM_LABEL_INPUT_RUMBLE_GAIN
-          || entry->enum_idx == MENU_ENUM_LABEL_INPUT_TURBO_PERIOD
-          || entry->enum_idx == MENU_ENUM_LABEL_INPUT_TURBO_DUTY_CYCLE);
+          || id == MENU_ENUM_LABEL_VIDEO_HARD_SYNC_FRAMES
+          || id == MENU_ENUM_LABEL_VIDEO_SWAP_INTERVAL
+          || id == MENU_ENUM_LABEL_VIDEO_MAX_SWAPCHAIN_IMAGES
+          || id == MENU_ENUM_LABEL_VIDEO_SHADER_SUBFRAMES
+          || id == MENU_ENUM_LABEL_VIDEO_BLACK_FRAME_INSERTION
+          || id == MENU_ENUM_LABEL_VIDEO_BFI_DARK_FRAMES
+          || id == MENU_ENUM_LABEL_VIDEO_SCALE
+          || id == MENU_ENUM_LABEL_VIDEO_WINDOW_FIT_ASPECT_RATIO_INDEX
+          || id == MENU_ENUM_LABEL_VIDEO_VIEWPORT_CUSTOM_WIDTH
+          || id == MENU_ENUM_LABEL_VIDEO_VIEWPORT_CUSTOM_HEIGHT
+          || id == MENU_ENUM_LABEL_VIDEO_WINDOW_WIDTH
+          || id == MENU_ENUM_LABEL_VIDEO_WINDOW_HEIGHT
+          || id == MENU_ENUM_LABEL_VIDEO_WINDOW_AUTO_WIDTH_MAX
+          || id == MENU_ENUM_LABEL_VIDEO_WINDOW_AUTO_HEIGHT_MAX
+          || id == MENU_ENUM_LABEL_VIDEO_FULLSCREEN_X
+          || id == MENU_ENUM_LABEL_VIDEO_FULLSCREEN_Y
+          || id == MENU_ENUM_LABEL_VIDEO_SCALE_INTEGER_AXIS
+          || id == MENU_ENUM_LABEL_VIDEO_SCALE_INTEGER_SCALING
+          || id == MENU_ENUM_LABEL_VIDEO_ASPECT_RATIO_INDEX
+          || id == MENU_ENUM_LABEL_VIDEO_ROTATION
+          || id == MENU_ENUM_LABEL_INPUT_ROTATION
+          || id == MENU_ENUM_LABEL_INPUT_SOCD_HORIZONTAL
+          || id == MENU_ENUM_LABEL_INPUT_SOCD_VERTICAL
+          || id == MENU_ENUM_LABEL_MENU_SCROLL_DELAY
+          || id == MENU_ENUM_LABEL_INPUT_BIND_HOLD
+          || id == MENU_ENUM_LABEL_INPUT_BIND_TIMEOUT
+          || id == MENU_ENUM_LABEL_INPUT_RUMBLE_GAIN
+          || id == MENU_ENUM_LABEL_INPUT_TURBO_PERIOD
+          || id == MENU_ENUM_LABEL_INPUT_TURBO_DUTY_CYCLE);
+}
+
+static INLINE bool menu_setting_has_fixed_diagram(const menu_entry_t *entry)
+{
+   return menu_setting_has_fixed_diagram_for(entry->enum_idx, entry->setting_type);
 }
 
 static INLINE bool menu_setting_has_diagram(const menu_entry_t *entry)
@@ -1113,6 +1118,13 @@ static INLINE bool menu_setting_has_diagram(const menu_entry_t *entry)
 
 void menu_slider_track(const menu_entry_t *entry, int x, int y,
       int width, int radius, float fraction);
+void menu_dropdown_draw(const menu_entry_t *entry, void *ctx, unsigned dims,
+      int x, int y, unsigned unit, uint32_t color, uint32_t idle, menu_grid_rect_t rect);
+void menu_dropdown_swatches(gfx_display_t *disp, void *userdata, unsigned dims,
+      int x, int y, unsigned width, unsigned alpha, uint32_t bg, uint32_t panel,
+      uint32_t accent, uint32_t text);
+void menu_dropdown_gpu(gfx_display_t *disp, void *userdata, unsigned dims,
+      const menu_entry_t *entry, int x, int y, unsigned width, uint32_t color);
 void menu_fixed_diagram_draw(const menu_entry_t *entry, void *ctx, unsigned dims, int x, int y,
       int view_x, int view_y,
       unsigned unit, uint32_t color, uint32_t idle, menu_grid_rect_t rect);
@@ -1123,28 +1135,33 @@ int menu_response_track(const menu_entry_t *entry, int x, int y,
 const float *menu_setting_response_samples(void);
 bool menu_setting_has_scale(const menu_entry_t *entry);
 bool menu_entry_is_settings_link(const menu_entry_t *entry);
-static INLINE bool menu_setting_is_choice(const menu_entry_t *entry)
+static INLINE bool menu_setting_is_choice_for(enum msg_hash_enums id, unsigned type)
 {
-   return entry->setting_type == ST_STRING_OPTIONS
-      || (entry->setting_type == ST_UINT
-         && (entry->enum_idx == MENU_ENUM_LABEL_AUDIO_FORMAT_NEGOTIATION
-          || entry->enum_idx == MENU_ENUM_LABEL_AUDIO_RESAMPLER_QUALITY
-          || entry->enum_idx == MENU_ENUM_LABEL_VIDEO_DRIVER_PACING
-          || entry->enum_idx == MENU_ENUM_LABEL_INPUT_TOUCH_SCALE
-          || entry->enum_idx == MENU_ENUM_LABEL_INPUT_POLL_TYPE_BEHAVIOR
+   return type == ST_STRING_OPTIONS
+      || (type == ST_UINT
+         && (id == MENU_ENUM_LABEL_AUDIO_FORMAT_NEGOTIATION
+          || id == MENU_ENUM_LABEL_AUDIO_RESAMPLER_QUALITY
+          || id == MENU_ENUM_LABEL_VIDEO_DRIVER_PACING
+          || id == MENU_ENUM_LABEL_INPUT_TOUCH_SCALE
+          || id == MENU_ENUM_LABEL_INPUT_POLL_TYPE_BEHAVIOR
 #ifdef HAVE_OVERLAY
-          || entry->enum_idx == MENU_ENUM_LABEL_INPUT_OVERLAY_SHOW_INPUTS
-          || entry->enum_idx == MENU_ENUM_LABEL_INPUT_OVERLAY_MOUSE_ALT_TWO_TOUCH_INPUT
-          || entry->enum_idx == MENU_ENUM_LABEL_INPUT_OVERLAY_DPAD_METHOD
-          || entry->enum_idx == MENU_ENUM_LABEL_INPUT_OVERLAY_ABXY_METHOD
+          || id == MENU_ENUM_LABEL_INPUT_OVERLAY_SHOW_INPUTS
+          || id == MENU_ENUM_LABEL_INPUT_OVERLAY_MOUSE_ALT_TWO_TOUCH_INPUT
+          || id == MENU_ENUM_LABEL_INPUT_OVERLAY_DPAD_METHOD
+          || id == MENU_ENUM_LABEL_INPUT_OVERLAY_ABXY_METHOD
 #endif
 #ifdef HAVE_MICROPHONE
-          || entry->enum_idx == MENU_ENUM_LABEL_MICROPHONE_RESAMPLER_QUALITY
+          || id == MENU_ENUM_LABEL_MICROPHONE_RESAMPLER_QUALITY
 #endif
 #if defined(HAVE_COMPRESSION) && defined(HAVE_RZSTD)
-          || entry->enum_idx == MENU_ENUM_LABEL_SAVE_COMPRESSION_CODEC
+          || id == MENU_ENUM_LABEL_SAVE_COMPRESSION_CODEC
 #endif
          ));
+}
+
+static INLINE bool menu_setting_is_choice(const menu_entry_t *entry)
+{
+   return menu_setting_is_choice_for(entry->enum_idx, entry->setting_type);
 }
 
 unsigned menu_setting_choice_count(const menu_entry_t *entry, unsigned *index);

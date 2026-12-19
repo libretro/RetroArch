@@ -1396,7 +1396,7 @@ void audio_driver_list_remove(const audio_driver_t *drv)
 }
 
 /* The setting's values, in menu order: what each opens. */
-static uint32_t audio_driver_layout_of_setting(unsigned value)
+uint32_t audio_driver_layout_of_setting(unsigned value)
 {
    switch (value)
    {

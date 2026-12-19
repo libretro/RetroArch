@@ -4298,12 +4298,12 @@ static void rgui_render_mini_thumbnail(
    }
 }
 
-static const rgui_theme_t *rgui_get_theme(rgui_t *rgui)
+static const rgui_theme_t *rgui_get_theme(rgui_t *rgui, unsigned theme)
 {
    bool transparent = (rgui->flags & RGUI_FLAG_TRANSPARENCY_SUPPORTED)
                    && (rgui->flags & RGUI_FLAG_TRANSPARENCY_ENABLE);
 
-   switch (rgui->color_theme)
+   switch (theme)
    {
       case RGUI_THEME_CLASSIC_RED:
          return transparent
@@ -4719,7 +4719,7 @@ static void rgui_prepare_colors(
    }
    else
    {
-      const rgui_theme_t *current_theme = rgui_get_theme(rgui);
+      const rgui_theme_t *current_theme = rgui_get_theme(rgui, rgui->color_theme);
 
       theme_colors.hover_color          = current_theme->hover_color;
       theme_colors.normal_color         = current_theme->normal_color;
@@ -8142,6 +8142,34 @@ static void rgui_render(void *data, unsigned dims,
                break;
             default:
                break;
+         }
+
+         if (entry->dropdown_id != MSG_UNKNOWN && entry_title_max_len >= 16
+               && value_end_x >= 9 * rgui->font_width_stride)
+         {
+            int cx = value_end_x - 6 * rgui->font_width_stride;
+            int cy = y + rgui->font_height_stride / 2;
+            entry_title_max_len -= 7;
+            if (entry->dropdown_id == MENU_ENUM_LABEL_RGUI_MENU_COLOR_THEME)
+            {
+               unsigned theme = entry->dropdown_value;
+               if (theme != RGUI_THEME_DYNAMIC && theme != RGUI_THEME_CUSTOM)
+               {
+                  const rgui_theme_t *t = rgui_get_theme(rgui, theme);
+                  unsigned dims = p_disp->framebuf_dims;
+                  rgui_diagram_rect(rgui, dims, cx - 14, cy - 3, 7, 7,
+                        argb32_to_pixel_platform_format(t->bg_dark_color));
+                  rgui_diagram_rect(rgui, dims, cx - 7, cy - 3, 7, 7,
+                        argb32_to_pixel_platform_format(t->border_light_color));
+                  rgui_diagram_rect(rgui, dims, cx, cy - 3, 7, 7,
+                        argb32_to_pixel_platform_format(t->hover_color));
+                  rgui_diagram_rect(rgui, dims, cx + 7, cy - 3, 7, 7,
+                        argb32_to_pixel_platform_format(t->normal_color));
+               }
+            }
+            else
+               menu_dropdown_draw(entry, rgui, p_disp->framebuf_dims,
+                     cx, cy, 1, entry_color, entry_color, rgui_diagram_rect);
          }
 
          /* The header and each preceding field have already been blitted.
