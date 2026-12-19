@@ -2066,7 +2066,7 @@ static INLINE void winraw_joypad_hold_report(int slot, const BYTE *report,
 }
 
 void winraw_joypad_take_hid(HANDLE device, const BYTE *data,
-      DWORD report_size, DWORD count)
+      DWORD report_size, DWORD count, const RAWHID *following)
 {
    int slot = winraw_joypad_find_pad(device);
    unsigned i;
@@ -2084,6 +2084,13 @@ void winraw_joypad_take_hid(HANDLE device, const BYTE *data,
                data, report_size);
       return;
    }
+   /* A single report replaced by the first report of the next record
+    * never needs a held copy. Oversized reports were parsed above. */
+   if (following && count == 1 && following->dwCount
+         && following->dwSizeHid == report_size
+         && following->bRawData[0] == data[0])
+      return;
+
    /* A run of one ID only needs its last report. Keep these records
     * on the single-report path without staging the held slots. */
    while (count > 1 && data[0] == data[report_size])

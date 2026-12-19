@@ -363,8 +363,8 @@ enum retro_key input_keymaps_translate_keysym_to_rk(unsigned sym)
 { return (enum retro_key)sym; }
 uint16_t win32_get_keyboard_mods(void) { return 0; }
 void winraw_joypad_take_hid(HANDLE device, const BYTE *data,
-      DWORD report_size, DWORD count)
-{ (void)device; (void)data; (void)report_size; (void)count; }
+      DWORD report_size, DWORD count, const RAWHID *following)
+{ (void)device; (void)data; (void)report_size; (void)count; (void)following; }
 bool winraw_joypad_survives_video(void) { return true; }
 
 static unsigned failures;

@@ -318,7 +318,7 @@ int main(void)
          reports += count;
 
          p0 = parses;
-         winraw_joypad_take_hid(HELD, rec, size, count);
+         winraw_joypad_take_hid(HELD, rec, size, count, NULL);
          parses_held += parses - p0;
 
          p0 = parses;
@@ -377,6 +377,30 @@ int main(void)
       }
    }
 
+   /* Adjacent records in one bulk read. Only the last needs to
+    * survive buffer reuse, but both still count as reports read. */
+   {
+      union { RAWHID hid; BYTE bytes[16]; } next_record;
+      BYTE first[] = { 1, 0, 0, 0 };
+      unsigned long taken = winraw_joypad_reports_taken;
+      memset(&next_record, 0, sizeof(next_record));
+      next_record.hid.dwSizeHid = 4;
+      next_record.hid.dwCount   = 1;
+      next_record.hid.bRawData[0] = 1;
+      next_record.bytes[offsetof(RAWHID, bRawData) + 1] = 7;
+      report_copies = 0;
+      winraw_joypad_take_hid(HELD, first, 4, 1, &next_record.hid);
+      winraw_joypad_take_hid(HELD, next_record.hid.bRawData, 4, 1, NULL);
+      memset(&next_record, 0, sizeof(next_record));
+      if (report_copies != 1 || winraw_joypad_reports_taken != taken + 2
+            || winraw_joypad_held[0].data[0][1] != 7)
+      {
+         printf("FAIL: adjacent records needed %u copies\n", report_copies);
+         failures++;
+      }
+      winraw_joypad_parse_held();
+   }
+
    /* Two runs in one raw input record. The caller reuses the buffer
     * immediately, so the final report of each run must be owned. */
    {
@@ -385,7 +409,7 @@ int main(void)
          2, 0, 0, 0,  2, 7, 8, 9 };
       winraw_joypad_held_t *held = &winraw_joypad_held[0];
       report_copies = 0;
-      winraw_joypad_take_hid(HELD, packet, 4, 5);
+      winraw_joypad_take_hid(HELD, packet, 4, 5, NULL);
       memset(packet, 0, sizeof(packet));
       if (report_copies != 2 || held->count != 2
             || held->data[held->order[0]][1] != 4
@@ -403,7 +427,7 @@ int main(void)
       BYTE packet[] = { 1, 0, 0, 0,  2, 7, 8, 9,  1, 4, 5, 6 };
       winraw_joypad_held_t *held = &winraw_joypad_held[0];
       report_copies = 0;
-      winraw_joypad_take_hid(HELD, packet, 4, 3);
+      winraw_joypad_take_hid(HELD, packet, 4, 3, NULL);
       memset(packet, 0, sizeof(packet));
       if (report_copies != 2 || held->count != 2
             || held->data[held->order[0]][1] != 7
@@ -422,7 +446,7 @@ int main(void)
                         4, 10, 11, 12,  5, 13, 14, 15 };
       unsigned long before = parses;
       report_copies = 0;
-      winraw_joypad_take_hid(HELD, packet, 4, 5);
+      winraw_joypad_take_hid(HELD, packet, 4, 5, NULL);
       memset(packet, 0, sizeof(packet));
       if (report_copies != 1 || parses != before + 4
             || winraw_joypad_held[0].count != 1
@@ -436,7 +460,7 @@ int main(void)
 
    /* a controller that goes takes what was held for it with it */
    rec[0] = 1;
-   winraw_joypad_take_hid(HELD, rec, 4, 1);
+   winraw_joypad_take_hid(HELD, rec, 4, 1, NULL);
    if (!winraw_joypad_held[0].count)
    {
       printf("FAIL: a report read in bulk was not held\n");
@@ -449,7 +473,7 @@ int main(void)
       failures++;
    }
    /* and reports for a controller that is not there go nowhere */
-   winraw_joypad_take_hid(HELD, rec, 4, 1);
+   winraw_joypad_take_hid(HELD, rec, 4, 1, NULL);
    winraw_joypad_parse_held();
 
    if (value_allocations)
@@ -583,7 +607,7 @@ int main(void)
    {
       unsigned long before = parses;
       winraw_joypad_pads[0].num_buttons = 19;
-      winraw_joypad_take_hid(HELD, rec, 4, 1);
+      winraw_joypad_take_hid(HELD, rec, 4, 1, NULL);
       winraw_joypad_parse_held();
       if (parses != before)
       {

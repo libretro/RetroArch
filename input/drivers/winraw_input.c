@@ -1441,7 +1441,7 @@ static void winraw_update_mouse_state(winraw_input_t *wr,
 }
 
 extern void winraw_joypad_take_hid(HANDLE device, const BYTE *data,
-      DWORD report_size, DWORD count);
+      DWORD report_size, DWORD count, const RAWHID *following);
 
 /* The thread whose raw input queue the poll reads in bulk, and how
  * many windows on it are read that way: this driver's, and
@@ -1716,16 +1716,25 @@ static void winraw_drain(winraw_input_t *wr)
       {
          RAWINPUT *ri  = (RAWINPUT*)p;
          BYTE *payload = (BYTE*)&ri->data + shift;
+         p += (ri->header.dwSize + align - 1) & ~(align - 1);
 
          if (ri->header.dwType == RIM_TYPEHID)
          {
-            /* a controller's, for winraw_joypad's window on this
-             * thread */
             RAWHID *hid = (RAWHID*)payload;
+            const RAWHID *following = NULL;
+            /* Lend only the next record in this read, and only for
+             * the same controller. Neither pointer survives the call. */
+            if (i + 1 < n && hid->dwCount == 1)
+            {
+               const RAWINPUT *other = (const RAWINPUT*)p;
+               if (other->header.dwType == RIM_TYPEHID
+                     && other->header.hDevice == ri->header.hDevice)
+                  following = (const RAWHID*)((const BYTE*)&other->data + shift);
+            }
             if (wr)
                wr->drained_hid++;
             winraw_joypad_take_hid(ri->header.hDevice, hid->bRawData,
-                  hid->dwSizeHid, hid->dwCount);
+                  hid->dwSizeHid, hid->dwCount, following);
          }
          /* no keyboard and mouse driver: nothing is registered for
           * them, and there is nothing to take them */
@@ -1735,8 +1744,6 @@ static void winraw_drain(winraw_input_t *wr)
             winraw_take(wr, ri->header.dwType, ri->header.hDevice,
                   payload);
          }
-
-         p += (ri->header.dwSize + align - 1) & ~(align - 1);
       }
 
       /* It had room for as much again: the queue is empty, and the

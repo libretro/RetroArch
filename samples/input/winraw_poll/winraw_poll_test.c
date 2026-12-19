@@ -76,9 +76,35 @@ static void *test_copy(void *dst, const void *src, size_t len)
    return memcpy(dst, src, len);
 }
 
+static unsigned test_shift;
+static int test_bulk;
+
+static UINT WINAPI test_raw_buffer(PRAWINPUT buf, PUINT size, UINT header)
+{
+   unsigned i;
+   if (!test_bulk)
+      return GetRawInputBuffer(buf, size, header);
+   if (*size < 3 * 64)
+      return (UINT)-1;
+   memset(buf, 0, 3 * 64);
+   for (i = 0; i < 3; i++)
+   {
+      RAWINPUT *ri = (RAWINPUT*)((BYTE*)buf + i * 64);
+      RAWHID *hid  = (RAWHID*)((BYTE*)&ri->data + test_shift);
+      ri->header.dwType  = RIM_TYPEHID;
+      ri->header.dwSize  = 64;
+      ri->header.hDevice = (HANDLE)(uintptr_t)(i == 2 ? 2 : 1);
+      hid->dwSizeHid     = 7;
+      hid->dwCount       = i == 2 ? 2 : 1;
+   }
+   return 3;
+}
+
+#define GetRawInputBuffer test_raw_buffer
 #define memcpy test_copy
 #include "input/drivers/winraw_input.c"
 #undef memcpy
+#undef GetRawInputBuffer
 #include "gfx/common/win32_foreground.h"
 
 /* The frontend, as far as the driver links against it. */
@@ -319,10 +345,13 @@ uint16_t win32_get_keyboard_mods(void) { return published_mods; }
 /* the controller driver's entry for reports read in bulk */
 static unsigned hid_taken;
 static DWORD    hid_taken_size;
+static unsigned hid_following;
 void winraw_joypad_take_hid(HANDLE device, const BYTE *data,
-      DWORD report_size, DWORD count)
+      DWORD report_size, DWORD count, const RAWHID *following)
 {
    (void)device; (void)data;
+   if (test_bulk && following && hid_taken < 3)
+      hid_following |= 1u << hid_taken;
    hid_taken++;
    hid_taken_size = report_size * count;
 }
@@ -726,21 +755,15 @@ int main(void)
 
    /* ---- a controller's report in a bulk read --------------------- */
    {
-      /* What the loop in winraw_drain() does with a record of this
-       * type, on a record made here: the payload it hands over is the
-       * report bytes and their size. */
-      union { RAWINPUT ri; BYTE bytes[64]; } rec;
-      RAWHID *hid;
-      memset(&rec, 0, sizeof(rec));
-      rec.ri.header.dwType = RIM_TYPEHID;
-      hid            = (RAWHID*)((BYTE*)&rec.ri.data + winraw_wow64_shift());
-      hid->dwSizeHid = 7;
-      hid->dwCount   = 2;
-      hid_taken      = 0;
-      winraw_joypad_take_hid(rec.ri.header.hDevice, hid->bRawData,
-            hid->dwSizeHid, hid->dwCount);
-      CHECK(hid_taken == 1 && hid_taken_size == 14, "a controller report of 2 x 7 bytes: %u, %lu",
-            hid_taken, (unsigned long)hid_taken_size);
+      test_shift    = winraw_wow64_shift();
+      hid_taken     = 0;
+      hid_following = 0;
+      test_bulk     = 1;
+      winraw_drain(NULL);
+      test_bulk     = 0;
+      CHECK(hid_taken == 3 && hid_taken_size == 14 && hid_following == 1,
+            "only the first record has a same-device successor: %u, %lu, %u",
+            hid_taken, (unsigned long)hid_taken_size, hid_following);
    }
 
    /* ---- modifiers ------------------------------------------------ */
