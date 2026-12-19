@@ -1091,9 +1091,31 @@ static void lane_tiles(const char *driver, const char *fixture)
       tiles_pad(cancel);
       CHECK(stack_depth() == depth, "Cancel on the header left the folder");
 
-      /* Open Search from the second tile. Even a filter that leaves
-       * only the parent entry must restore this tile when cleared. */
+      /* A short Select keeps Information. Holding Select opens
+       * the same actions as a stationary touch, with Open focused. */
       tiles_pad(RETRO_DEVICE_ID_JOYPAD_RIGHT);
+      tiles_pad(RETRO_DEVICE_ID_JOYPAD_SELECT);
+      CHECK(stack_depth() == depth + 1, "short Select missed Information");
+      tiles_pad(cancel);
+      frames(3);
+      CHECK(stack_depth() == depth && st->selection_ptr == 1,
+            "Information lost the selected tile");
+      held.buttons = 1u << RETRO_DEVICE_ID_JOYPAD_SELECT;
+      frames(MENU_INPUT_PRESS_TIME_LONG / FRAME_US + 5);
+      held.buttons = 0;
+      frames(3);
+      CHECK(stack_depth() == depth, "held Select opened Information directly");
+      tiles_pad(RETRO_DEVICE_ID_JOYPAD_DOWN);
+      tiles_pad(ok);
+      CHECK(stack_depth() == depth + 1 && !menu_tiles_grid_active(),
+            "gamepad could not reach Information through tile actions");
+      tiles_pad(cancel);
+      frames(3);
+      CHECK(stack_depth() == depth && st->selection_ptr == 1,
+            "gamepad item actions lost selection");
+
+      /* Even a filter that leaves only the parent entry must restore
+       * the second tile when cleared. */
       tiles_pad(RETRO_DEVICE_ID_JOYPAD_UP);
       tiles_pad(RETRO_DEVICE_ID_JOYPAD_LEFT);
       tiles_pad(RETRO_DEVICE_ID_JOYPAD_LEFT);

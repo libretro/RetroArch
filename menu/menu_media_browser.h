@@ -41,6 +41,7 @@ bool menu_tiles_action(enum menu_action action);
 bool menu_tiles_sort_action(enum menu_action action);
 bool menu_tiles_activation_visible(size_t index, bool list_visible);
 bool menu_tiles_grid_active(void);
+bool menu_tiles_hold_select(bool down);
 bool menu_tiles_in_browser(void);
 bool menu_tiles_scroll(int rows);
 void menu_tiles_pinch(uint32_t first, uint32_t second, unsigned dims);

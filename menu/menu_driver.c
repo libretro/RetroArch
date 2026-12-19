@@ -7547,6 +7547,9 @@ unsigned menu_event(
       if (ret == MENU_ACTION_NOOP && !ok_trigger && !ok_trigger_release)
       {
          MENU_ACTION_RET(RETRO_DEVICE_ID_JOYPAD_START, MENU_ACTION_START);
+         if (!keydown[RETRO_DEVICE_ID_JOYPAD_SELECT] &&
+               BIT256_GET_PTR(p_input, RETRO_DEVICE_ID_JOYPAD_SELECT))
+            menu_tiles_hold_select(true);
          MENU_ACTION_RET(RETRO_DEVICE_ID_JOYPAD_SELECT, MENU_ACTION_INFO);
          MENU_ACTION_RET(RETRO_DEVICE_ID_JOYPAD_X, MENU_ACTION_SEARCH);
          MENU_ACTION_RET(RETRO_DEVICE_ID_JOYPAD_Y, MENU_ACTION_SCAN);
@@ -7604,6 +7607,9 @@ unsigned menu_event(
          || (pointer_active && !(tiles_direction &&
                (ret == MENU_ACTION_UP || ret == MENU_ACTION_DOWN ||
                 ret == MENU_ACTION_LEFT || ret == MENU_ACTION_RIGHT))))
+      ret = MENU_ACTION_NOOP;
+
+   if (ret == MENU_ACTION_INFO && menu_tiles_hold_select(false))
       ret = MENU_ACTION_NOOP;
 
    return ret;
@@ -9973,6 +9979,13 @@ static int generic_menu_iterate(
       size_t selection         = menu_st->selection_ptr;
       size_t new_selection_ptr = selection;
       menu_entries_pop_stack(&new_selection_ptr, 0, 0);
+      /* While Information covers Tiles, a driver's list layout may
+       * select a different row. Restore the tile saved on entry. */
+      if (iterate_type == ITERATE_TYPE_INFO &&
+            settings->uints.menu_file_browser_view == MENU_FILE_BROWSER_VIEW_TILES &&
+            menu_tiles_in_browser() &&
+            new_selection_ptr < MENU_LIST_GET_SELECTION(menu_st->entries.list, 0)->size)
+         selection = new_selection_ptr;
       menu_st->selection_ptr   = selection;
       /* Play sound for closing the info box */
 #ifdef HAVE_AUDIOMIXER

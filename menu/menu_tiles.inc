@@ -65,6 +65,7 @@ static bool tiles_initialized, tiles_in_archive;
 #define MENU_TILES_CONTROL_REPEAT (-19)
 static int64_t tiles_thumb_origin;
 static int tiles_press_x;
+static retro_time_t tiles_select_start;
 static bool tiles_header_mouse;
 static float tiles_pinch_span;
 static int tiles_press = -1, tiles_y;
@@ -339,6 +340,7 @@ static void menu_tiles_release_page(void)
          gfx_thumbnail_reset(&tiles_art[i]);
    tiles_flick.rows = 0;
    tiles_pinch_span = 0;
+   tiles_select_start = 0;
    tiles_initialized = false;
    tiles_column_offset = 0;
    tiles.available = tiles.grid = false;
@@ -806,6 +808,51 @@ static bool menu_tiles_item_valid(file_list_t *list, const char *path)
          string_is_equal(list->list[index].path, tiles_press_name);
 }
 
+static bool menu_tiles_record_item(const file_list_t *list, const char *path, size_t index)
+{
+   if ((uintptr_t)path != tiles_path || index >= list->size ||
+         !list->list[index].path ||
+         strlcpy(tiles_press_name, list->list[index].path,
+            sizeof(tiles_press_name)) >= sizeof(tiles_press_name))
+      return false;
+   tiles_press_type = list->list[index].type;
+   return true;
+}
+
+static void menu_tiles_open_actions(void)
+{
+   tiles.sort.open = true;
+   tiles.sort.actions = config_get_ptr()->bools.menu_disable_info_button ? 2 : 3;
+   tiles.sort.focus = 0;
+   tiles_sort_start = menu_driver_get_current_time();
+}
+
+/* Select already fires Information on release. Consume only a long
+ * hold on a tile, and never apply it to a replacement after refresh. */
+bool menu_tiles_hold_select(bool down)
+{
+   file_list_t *list;
+   const char *path;
+   retro_time_t start = tiles_select_start;
+   retro_time_t now = menu_driver_get_current_time();
+   tiles_select_start = 0;
+   if (!tiles.grid || tiles.sort.open || tiles.header_focus || tiles_press != -1 ||
+         !menu_tiles_context(&list, &path))
+      return false;
+   if (down)
+   {
+      tiles_flick.rows = 0;
+      if (menu_tiles_record_item(list, path, menu_state_get_ptr()->selection_ptr))
+         tiles_select_start = now;
+      return false;
+   }
+   if (!start || now - start < MENU_INPUT_PRESS_TIME_LONG)
+      return false;
+   if (menu_tiles_item_valid(list, path))
+      menu_tiles_open_actions();
+   return true;
+}
+
 static int menu_tiles_item_action(enum menu_action action)
 {
    menu_tile_sort_t *panel = &tiles.sort;
@@ -1198,6 +1245,7 @@ bool menu_tiles_pointer(int x, int y, unsigned dims, bool down,
    hit = menu_tiles_hit(x, y);
    if (down)
    {
+      tiles_select_start = 0;
       /* A press on a moving cell brakes the grid. It may start a
        * new drag, but releasing it cannot open the cell underneath. */
       if (tiles_flick.rows && hit >= 0 &&
@@ -1339,17 +1387,8 @@ bool menu_tiles_pointer(int x, int y, unsigned dims, bool down,
    {
       /* A refresh can replace a row without changing the folder or
        * list size. Copy the full name before the list releases it. */
-      if (hit >= 0)
-      {
-         size_t index = tiles.start + hit;
-         if ((uintptr_t)path != tiles_path || index >= list->size ||
-               !list->list[index].path ||
-               strlcpy(tiles_press_name, list->list[index].path,
-                  sizeof(tiles_press_name)) >= sizeof(tiles_press_name))
-            tiles_press = MENU_TILES_EMPTY_PRESS;
-         else
-            tiles_press_type = list->list[index].type;
-      }
+      if (hit >= 0 && !menu_tiles_record_item(list, path, tiles.start + hit))
+         tiles_press = MENU_TILES_EMPTY_PRESS;
       /* Empty cells can start a scroll, but never activate an entry. */
       if (tiles.grid && hit == -1 && y >= (int)tiles.header)
          tiles_press = MENU_TILES_EMPTY_PRESS;
@@ -1381,10 +1420,7 @@ bool menu_tiles_pointer(int x, int y, unsigned dims, bool down,
       menu_tiles_select(index);
       if (gesture == MENU_INPUT_GESTURE_LONG_PRESS)
       {
-         tiles.sort.open = true;
-         tiles.sort.actions = config_get_ptr()->bools.menu_disable_info_button ? 2 : 3;
-         tiles.sort.focus = 0;
-         tiles_sort_start = menu_driver_get_current_time();
+         menu_tiles_open_actions();
          return true;
       }
       if (tiles_press_type == FILE_TYPE_DIRECTORY ||
