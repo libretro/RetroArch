@@ -643,6 +643,7 @@ typedef struct xmb_handle
 
    bool allow_horizontal_animation;
    bool allow_dynamic_wallpaper;
+   bool wallpaper_request_failed;
    bool fullscreen_thumbnails_available;
    bool show_fullscreen_thumbnails;
    bool want_fullscreen_thumbnails;
@@ -2292,25 +2293,43 @@ static void xmb_set_wallpaper(xmb_handle_t *xmb, const char *path, bool reset)
    if (path[0])
    {
       gfx_surface_t *surface;
+      bool changed = !string_is_equal(path, xmb->bg_file_path);
       if (reset)
          xmb_context_bg_destroy(xmb);
       surface = gfx_surface_still(&xmb->textures.bg, gfx_display_texture_filter());
       /* The surface owns the decode generation and survives its callbacks.
        * Older requests cannot replace a newer category or a retired surface. */
-      if (!reset || !menu_display_submit_wallpaper_file(surface,
-               path, gfx_surface_wants_rgba()))
-         gfx_surface_submit_path_capped(surface, path,
-               gfx_surface_wants_rgba(), menu_display_wallpaper_cap());
-
-      if (!string_is_equal(path, xmb->bg_file_path))
+      if ((!reset || !menu_display_submit_wallpaper_file(surface,
+                  path, gfx_surface_wants_rgba()))
+            && !gfx_surface_submit_path_capped(surface, path,
+                  gfx_surface_wants_rgba(), menu_display_wallpaper_cap()))
       {
-         free(xmb->bg_file_path);
-         xmb->bg_file_path = strdup(path);
+         xmb->wallpaper_request_failed = true;
+         if (reset)
+         {
+            free(xmb->bg_file_path);
+            xmb->bg_file_path = NULL;
+         }
+         return;
       }
+
+      if (changed)
+      {
+         char *next_path = strdup(path);
+         if (!next_path)
+         {
+            xmb->wallpaper_request_failed = true;
+            return;
+         }
+         free(xmb->bg_file_path);
+         xmb->bg_file_path = next_path;
+      }
+      xmb->wallpaper_request_failed = false;
    }
    else
    {
       xmb_load_image(xmb, NULL, MENU_IMAGE_NONE);
+      xmb->wallpaper_request_failed = false;
 
       free(xmb->bg_file_path);
       xmb->bg_file_path = NULL;
@@ -2329,7 +2348,9 @@ static void xmb_update_dynamic_wallpaper(xmb_handle_t *xmb, bool reset)
    if (!path_is_valid(path))
       path[0] = '\0';
 
-   if (reset || !string_is_equal(path, xmb->bg_file_path ? xmb->bg_file_path : ""))
+   /* A refused replacement can invalidate the cached path's pending decode. */
+   if (reset || xmb->wallpaper_request_failed
+         || !string_is_equal(path, xmb->bg_file_path ? xmb->bg_file_path : ""))
       xmb_set_wallpaper(xmb, path, reset);
 }
 
@@ -10362,7 +10383,7 @@ XMB_NOINLINE static void xmb_draw_bg(
       bool particles,
       float alpha,
       uintptr_t texture_id,
-      const char *bg_file_path,
+      bool has_wallpaper,
       float *coord_black,
       float *coord_white)
 {
@@ -10388,8 +10409,7 @@ XMB_NOINLINE static void xmb_draw_bg(
 
    /* Draw background wallpaper */
    if (     draw.texture
-         && (  xmb_color_theme == XMB_THEME_WALLPAPER
-            || (bg_file_path && *bg_file_path)))
+         && (xmb_color_theme == XMB_THEME_WALLPAPER || has_wallpaper))
    {
       draw.color = &coord_white[0];
 
@@ -11214,7 +11234,7 @@ static void xmb_frame(void *data, video_frame_info_t *video_info)
              & VIDEO_MENU_FLAG_XMB_RIBBON_PARTICLES_ENABLE) != 0,
             MIN(xmb->alpha, alpha_factor / 100),
             tex_bg,
-            xmb->bg_file_path,
+            xmb->bg_file_path != NULL,
             coord_black,
             coord_white);
 

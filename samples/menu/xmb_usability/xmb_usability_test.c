@@ -273,7 +273,7 @@ bool xmb_test_wallpaper_legacy(const char *path, bool rgba,
 static void xmb_test_wallpaper_requests(xmb_handle_t *xmb)
 {
    const char *first = "missing-xmb-wallpaper-a.png";
-   const char *second = "missing-xmb-wallpaper-b.png";
+   const char *second = __FILE__;
    gfx_surface_t *surface;
    wallpaper_submits = wallpaper_legacy_calls = 0;
    wallpaper_submit_ok = true;
@@ -296,15 +296,51 @@ static void xmb_test_wallpaper_requests(xmb_handle_t *xmb)
          && wallpaper_path == second && string_is_equal(xmb->bg_file_path, second),
          "category changes stay on the surface that rejects stale decode completions");
    wallpaper_submit_ok = false;
+   {
+      const char *owned = xmb->bg_file_path;
+      xmb_set_wallpaper(xmb, first, false);
+      CHECK(xmb->textures.bg == surface && xmb->bg_file_path == owned
+            && xmb->wallpaper_request_failed
+            && string_is_equal(xmb->bg_file_path, second),
+            "a refused wallpaper request preserves the displayed surface and cached path");
+   }
+   wallpaper_submit_ok = true;
+   {
+      settings_t *settings = config_get_ptr();
+      char *saved = strdup(settings->paths.path_menu_wallpaper);
+      bool dynamic = settings->bools.menu_dynamic_wallpaper_enable;
+      CHECK(saved != NULL, "save the wallpaper setting for the retry fixture");
+      if (saved)
+      {
+         /* An existing file for path validation; the decoder is a recording stub. */
+         strlcpy(settings->paths.path_menu_wallpaper, second,
+               sizeof(settings->paths.path_menu_wallpaper));
+         settings->bools.menu_dynamic_wallpaper_enable = false;
+         xmb_update_dynamic_wallpaper(xmb, false);
+         CHECK(wallpaper_submits == 5 && !xmb->wallpaper_request_failed
+               && string_is_equal(xmb->bg_file_path, second),
+               "a matching cached wallpaper is retried after a refused request");
+         strlcpy(settings->paths.path_menu_wallpaper, saved,
+               sizeof(settings->paths.path_menu_wallpaper));
+         settings->bools.menu_dynamic_wallpaper_enable = dynamic;
+         free(saved);
+      }
+   }
    xmb_set_wallpaper(xmb, first, false);
-   CHECK(xmb->textures.bg == surface,
-         "a refused wallpaper request preserves the currently displayed surface");
+   CHECK(wallpaper_submits == 6 && xmb->textures.bg == surface
+         && !xmb->wallpaper_request_failed
+         && string_is_equal(xmb->bg_file_path, first),
+         "an accepted retry commits the new wallpaper path");
+   wallpaper_submit_ok = false;
+   xmb_set_wallpaper(xmb, xmb->bg_file_path, true);
+   CHECK(!xmb->bg_file_path && xmb->wallpaper_request_failed,
+         "a refused reset clears the retired wallpaper key so it can be retried");
    xmb_set_wallpaper(xmb, "", false);
-   CHECK(!xmb->textures.bg && !xmb->bg_file_path,
+   CHECK(!xmb->textures.bg && !xmb->bg_file_path && !xmb->wallpaper_request_failed,
          "clearing a wallpaper retires the surface and its pending requests");
    wallpaper_submit_ok = true;
    xmb_set_wallpaper(xmb, first, true);
-   CHECK(wallpaper_submits == 5 && wallpaper_legacy_calls == 0
+   CHECK(wallpaper_submits == 8 && wallpaper_legacy_calls == 0
          && wallpaper_surface == xmb->textures.bg && wallpaper_path == first,
          "reset fallback also stays bound to its wallpaper surface");
    xmb_set_wallpaper(xmb, "", false);
