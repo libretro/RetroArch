@@ -62,7 +62,13 @@ check-pdf: $(TARGET)
 		"$$dir/pdf_scan_test"; \
 		PATH="$(CURDIR):$$PATH" "$$dir/pdf_state_test" "$$dir/state.pdf"
 
+check-stb: $(TARGET)
+	@set -e; dir=$$(mktemp -d); trap 'rm -rf "$$dir"' EXIT; \
+		$(CC) $(CFLAGS) $(INCLUDES) stb_symbol_test.c $(LDFLAGS) \
+			-rdynamic -ldl -o "$$dir/stb_symbol_test"; \
+		"$$dir/stb_symbol_test" "$(CURDIR)/$(TARGET)" "$$dir/image.png"
+
 clean:
 	rm -f $(TARGET)
 
-.PHONY: all clean check-pdf
+.PHONY: all clean check-pdf check-stb

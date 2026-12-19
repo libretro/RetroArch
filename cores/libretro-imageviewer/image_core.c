@@ -19,6 +19,10 @@
 
 #if defined(HAVE_STB_IMAGE) && !defined(PREFER_NON_STB_IMAGE)
 #define STB_IMAGE_IMPLEMENTATION
+/* Keep the decoder private to this file: as a shared object the core
+ * would otherwise export every stbi_* symbol and bind its own calls to
+ * whichever copy the host process already carries. */
+#define STB_IMAGE_STATIC
 
 #if 0
 #define STBI_NO_PSD
