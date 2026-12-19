@@ -7580,11 +7580,15 @@ static void pix16_bg_diamonds(pix16_t *pix, int x0, int y0, int w, int h,
    uint16_t light = pix->bg_light;
    int off = (t / 70) & 1023;
    int period = w < 32 ? w : 32;
+   /* The 64 wave offsets each last two rows. Both vertical periods
+    * preserve the diamond and Bayer phases. */
+   int repeat = wavy ? 128 : 32;
+   int rows = h < repeat ? h : repeat;
    int x, y;
-   for (y = y0; y < y0 + h; y++)
+   for (y = y0; y < y0 + rows; y++)
    {
       uint16_t pattern[32];
-      uint16_t *row = pix->fb + (size_t)y * pix->fb_stride + x0;
+      int py;
       int v  = ((y + off / 2) & 31) - 16;
       int av = v < 0 ? -v : v;
       int sx = off;
@@ -7600,10 +7604,14 @@ static void pix16_bg_diamonds(pix16_t *pix, int x0, int y0, int w, int h,
          if (lvl > 9) lvl = 9;                 /* never full bright */
          pattern[x - x0] = (lvl > (int)pix16_bayer4[y & 3][x & 3]) ? light : dark;
       }
-      for (x = 0; x + 32 <= w; x += 32)
-         memcpy(row + x, pattern, sizeof(pattern));
-      if (x < w)
-         memcpy(row + x, pattern, (w - x) * sizeof(*row));
+      for (py = y; py < y0 + h; py += repeat)
+      {
+         uint16_t *row = pix->fb + (size_t)py * pix->fb_stride + x0;
+         for (x = 0; x + 32 <= w; x += 32)
+            memcpy(row + x, pattern, sizeof(pattern));
+         if (x < w)
+            memcpy(row + x, pattern, (w - x) * sizeof(*row));
+      }
    }
 }
 
