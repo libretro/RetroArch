@@ -266,7 +266,7 @@ void win32_menubar_rebuild(void);
    end_group(a, b, c)
 
 #define START_SUB_GROUP(a, b, c, d, e, f) \
-   start_sub_group(a, b, c, d, e, f)
+   start_sub_group(a, b, c, e, f)
 
 #define END_SUB_GROUP(a, b, c) \
    end_sub_group(a, b, c)
@@ -2422,6 +2422,16 @@ static rarch_setting_t setting_string_setting(enum setting_type type,
       change_handler_t read_handler,
       bool dont_use_enum_idx)
 {
+   static const setting_actions_t string_actions = {
+      NULL, setting_string_action_start_generic, NULL, NULL, NULL,
+      general_write_handler, general_read_handler,
+      setting_get_string_representation_st_string
+   };
+   static const setting_actions_t path_actions = {
+      NULL, setting_string_action_start_generic, NULL, NULL, NULL,
+      general_write_handler, general_read_handler,
+      setting_get_string_representation_st_path
+   };
    rarch_setting_t result = {0};
 
    result.type                      = type;
@@ -2448,23 +2458,11 @@ static rarch_setting_t setting_string_setting(enum setting_type type,
    if (dont_use_enum_idx)
       result.flags |= SD_FLAG_DONT_USE_ENUM_IDX_REPRESENTATION;
 
-   {
-      setting_actions_t _t;
-      memset(&_t, 0, sizeof(_t));
-      _t.ok = NULL;
-      _t.start = setting_string_action_start_generic;
-      _t.sel = NULL;
-      _t.left = NULL;
-      _t.right = NULL;
-      _t.change = change_handler;
-      _t.read = read_handler;
-      /* ST_STRING must show the raw value. Path-style basename/extension
-       * stripping turns "192.168.1.76" into "192.168.1". */
-      _t.repr = (type == ST_PATH || type == ST_DIR)
-            ? &setting_get_string_representation_st_path
-            : &setting_get_string_representation_st_string;
-      result.actions = settings_actions_intern(&_t);
-   }
+   /* Keep raw strings intact. Path formatting would strip the last
+    * component of an address such as "192.168.1.76". */
+   result.actions = setting_default_actions(
+         (type == ST_PATH || type == ST_DIR) ? &path_actions : &string_actions,
+         change_handler, read_handler);
    return result;
 }
 
@@ -2502,45 +2500,6 @@ static rarch_setting_t setting_string_setting_options(enum setting_type type,
   result.aux.values      = values;
    SETTINGS_ACTION_SET(start, &result, setting_generic_action_start_default)
   return result;
-}
-
-/**
- * setting_subgroup_setting:
- * @type               : type of setting.
- * @name               : name of setting.
- * @parent_name        : group that the subgroup setting belongs to.
- *
- * Initializes a setting of type ST_SUBGROUP.
- *
- * Returns: setting of type ST_SUBGROUP.
- **/
-static rarch_setting_t setting_subgroup_setting(enum setting_type type,
-      const char* name, const char *parent_name, const char *parent_group,
-      bool dont_use_enum_idx)
-{
-   rarch_setting_t result = {0};
-
-   result.type                      = type;
-   result.name                      = name;
-   result.short_description         = name;
-
-   if (dont_use_enum_idx)
-      result.flags |= SD_FLAG_DONT_USE_ENUM_IDX_REPRESENTATION;
-
-   {
-      setting_actions_t _t;
-      memset(&_t, 0, sizeof(_t));
-      _t.ok = NULL;
-      _t.start = NULL;
-      _t.sel = NULL;
-      _t.left = NULL;
-      _t.right = NULL;
-      _t.change = NULL;
-      _t.read = NULL;
-      _t.repr = &setting_get_string_representation_default;
-      result.actions = settings_actions_intern(&_t);
-   }
-   return result;
 }
 
 /**
@@ -3280,7 +3239,6 @@ static void end_group(rarch_setting_t **list,
 
 static bool start_sub_group(rarch_setting_t **list,
       rarch_setting_info_t *list_info, const char *name,
-      rarch_setting_group_info_t *group_info,
       rarch_setting_group_info_t *subgroup_info,
       const char *parent_group)
 {
@@ -3290,11 +3248,8 @@ static bool start_sub_group(rarch_setting_t **list,
       return false;
 
    subgroup_info->name = name;
-
-   if (!SETTINGS_LIST_APPEND(list, list_info))
-      return false;
-   (*list)[list_info->index++] = setting_subgroup_setting(ST_SUB_GROUP,
-         name, group_info->name, parent_group, false);
+   (*list)[list_info->index++] = setting_group_setting(ST_SUB_GROUP,
+         name, parent_group);
    return true;
 }
 
