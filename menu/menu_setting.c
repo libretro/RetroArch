@@ -10399,38 +10399,25 @@ static size_t setting_get_string_representation_uint_input_remap_port(
          *setting->value.target.unsigned_integer + 1);
 }
 
-#ifdef HAVE_THREADS
+#if defined(HAVE_THREADS) || defined(HAVE_BSV_MOVIE)
 static size_t setting_get_string_representation_uint_autosave_interval(
       rarch_setting_t *setting, char *s, size_t len)
 {
-   if (setting)
-   {
-      if (*setting->value.target.unsigned_integer)
-      {
-         size_t _len = snprintf(s, len, "%u ", *setting->value.target.unsigned_integer);
-         _len += strlcpy(s + _len, msg_hash_to_str(MENU_ENUM_LABEL_VALUE_SECONDS), len - _len);
-         return _len;
-      }
-      return strlcpy(s, msg_hash_to_str(MENU_ENUM_LABEL_VALUE_OFF), len);
-   }
-   return 0;
-}
-#endif
-
-#ifdef HAVE_BSV_MOVIE
-static size_t setting_get_string_representation_uint_replay_checkpoint_interval(
-      rarch_setting_t *setting,
-      char *s, size_t len)
-{
-   if (!setting)
+   unsigned seconds;
+   if (!setting || !setting->value.target.unsigned_integer)
       return 0;
-   if (*setting->value.target.unsigned_integer)
-   {
-      size_t _len = snprintf(s, len, "%u ", *setting->value.target.unsigned_integer);
-      _len += strlcpy(s + _len, msg_hash_to_str(MENU_ENUM_LABEL_VALUE_SECONDS), len - _len);
-      return _len;
-   }
-   return strlcpy(s, msg_hash_to_str(MENU_ENUM_LABEL_VALUE_OFF), len);
+
+   seconds = *setting->value.target.unsigned_integer;
+   if (!seconds)
+      return strlcpy(s, msg_hash_to_str(MENU_ENUM_LABEL_VALUE_OFF), len);
+   if (seconds < 60)
+      return snprintf(s, len, "%u %s", seconds, msg_hash_to_str(seconds == 1
+            ? MENU_ENUM_LABEL_VALUE_TIME_UNIT_SECONDS_SINGLE
+            : MENU_ENUM_LABEL_VALUE_SECONDS));
+
+   /* Durations can exceed a day. Keep the hours unbounded. */
+   return snprintf(s, len, "%u:%02u:%02u",
+         seconds / 3600, seconds / 60 % 60, seconds % 60);
 }
 #endif
 
