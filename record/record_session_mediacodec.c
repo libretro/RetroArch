@@ -56,7 +56,7 @@ record_session_mediacodec_t *record_session_mediacodec_new(JNIEnv *env,
    if (audio)
    {
       s->audio = record_mediacodec_encoder_audio_new(rate, channels, bitrate);
-      s->pcm = record_audio_queue_new(
+      s->pcm = record_audio_queue_new_mirrored(
             channels, max_audio_frames, audio_capacity);
       s->probe = record_aac_probe_new(rate, channels);
       if (!s->audio || !s->pcm || !s->probe)

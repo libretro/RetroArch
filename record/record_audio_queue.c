@@ -16,8 +16,8 @@ struct record_audio_queue
    uint64_t last_end,timestamp;
    bool submitted,lent;
 };
-record_audio_queue_t *record_audio_queue_new(unsigned channels,
-      size_t max_frames,size_t capacity_bytes)
+static record_audio_queue_t *record_audio_queue_create(unsigned channels,
+      size_t max_frames,size_t capacity_bytes,bool mirror)
 {
    record_audio_queue_t *q;
    size_t frame_bytes=channels*2u;
@@ -37,10 +37,21 @@ record_audio_queue_t *record_audio_queue_new(unsigned channels,
    q->max_frames=max_frames; q->frame_bytes=frame_bytes;
    start=(uint8_t*)(q+1)+padding;
    q->staging=(int16_t*)(start-((uintptr_t)start%RETRO_SPSC_CACHE_LINE));
-   if (!retro_spsc_init(&q->data,capacity_bytes))
+   if (!(mirror ? retro_spsc_init_mirrored(&q->data,capacity_bytes)
+                : retro_spsc_init(&q->data,capacity_bytes)))
    { free(q); return NULL; }
    q->slack=q->data.capacity-capacity_bytes;
    retro_atomic_int_init(&q->closed,0); return q;
+}
+record_audio_queue_t *record_audio_queue_new(unsigned channels,
+      size_t max_frames,size_t capacity_bytes)
+{
+   return record_audio_queue_create(channels,max_frames,capacity_bytes,false);
+}
+record_audio_queue_t *record_audio_queue_new_mirrored(unsigned channels,
+      size_t max_frames,size_t capacity_bytes)
+{
+   return record_audio_queue_create(channels,max_frames,capacity_bytes,true);
 }
 unsigned record_audio_queue_channels(const record_audio_queue_t *q)
 {
