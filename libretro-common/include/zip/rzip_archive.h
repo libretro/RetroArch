@@ -107,7 +107,8 @@ typedef const uint8_t *(*rzip_view_t)(void *ud, uint64_t off, size_t len);
 int rzip_archive_open_segmented(rzip_archive_t **out, uint64_t len,
       rzip_read_t read_cb, rzip_view_t view_cb, void *ud);
 
-/* Directory metadata without reading the local header. Do not access
+/* Directory metadata without reading the local header. Entries form a
+ * contiguous array in central directory order until close. Do not access
  * data_off through this pointer. Use rzip_archive_entry() for that. */
 const rzip_entry_t *rzip_archive_metadata(const rzip_archive_t *a,
       uint32_t index);

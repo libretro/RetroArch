@@ -242,6 +242,9 @@ static layer_t *index_zip(const char *root, uint8_t *bytes, size_t len,
 {
    int result;
    unsigned i, n;
+   bool sorted = true;
+   const char *previous = NULL;
+   const rzip_entry_t *entries;
    layer_t *l = (layer_t*)calloc(1, sizeof(*l));
    if (!l)
    {
@@ -274,9 +277,10 @@ static layer_t *index_zip(const char *root, uint8_t *bytes, size_t len,
    n = rzip_archive_num_entries(l->zip);
    if (!l->prefix || !n || !(l->members = (member_t*)calloc(n, sizeof(member_t))))
       goto fail;
+   entries = rzip_archive_metadata(l->zip, 0);
    for (i = 0; i < n; i++)
    {
-      const rzip_entry_t *e = rzip_archive_metadata(l->zip, i);
+      const rzip_entry_t *e = entries + i;
       uint64_t off = (mapping || delta) ? e->local_off : e->data_off;
       if (!valid_member(e->name) || e->size > 128 * 1024 * 1024
             || off > len || e->csize > len - off
@@ -285,26 +289,26 @@ static layer_t *index_zip(const char *root, uint8_t *bytes, size_t len,
          goto fail;
       if (e->is_dir)
          continue;
+      if (sorted && previous)
+      {
+         int order = strcmp(previous, e->name);
+         if (!order)
+            goto fail;
+         sorted = order < 0;
+      }
+      previous = e->name;
       l->members[l->count].entry = e;
       l->members[l->count++].index = i;
    }
    if (!l->count)
       goto fail;
-   /* Buildbot normally emits files in name order. One linear pass
-    * both verifies that order and rejects duplicate file names. */
-   for (i = 1; i < l->count; i++)
+   /* Only out-of-order archives need another pass for duplicates. */
+   if (!sorted)
    {
-      int order = member_cmp(l->members + i - 1, l->members + i);
-      if (!order)
-         goto fail;
-      if (order > 0)
-      {
-         qsort(l->members, l->count, sizeof(member_t), member_cmp);
-         for (i = 1; i < l->count; i++)
-            if (!member_cmp(l->members + i - 1, l->members + i))
-               goto fail;
-         break;
-      }
+      qsort(l->members, l->count, sizeof(member_t), member_cmp);
+      for (i = 1; i < l->count; i++)
+         if (!member_cmp(l->members + i - 1, l->members + i))
+            goto fail;
    }
    return l;
 fail:
@@ -1117,32 +1121,62 @@ size_t file_archive_tail_size(unsigned slot)
    return n;
 }
 
+/* Most directories stay in place. Index only explicit directories,
+ * and only if a name mismatch requires a search. The mounted file
+ * index already covers every non-directory record. */
+static member_t *plan_directories(layer_t *l, unsigned count)
+{
+   unsigned i, n = 0;
+   member_t *dirs = (member_t*)calloc(count, sizeof(*dirs));
+   if (!dirs)
+      return NULL;
+   for (i = 0; i < l->count + count; i++)
+   {
+      const rzip_entry_t *e = rzip_archive_metadata(l->zip, i);
+      if (e->is_dir)
+      {
+         dirs[n].entry = e;
+         dirs[n++].index = i;
+      }
+   }
+   qsort(dirs, n, sizeof(*dirs), member_cmp);
+   return dirs;
+}
+
 /* The buildbot writes the central directory in local record order.
  * Each reused record must fill the same space in the new layout. Local
  * timestamps and extra fields may remain those of the previous build.
  * Installation checks every decoded member against the new CRC. */
-static bool reuse_record(layer_t *l, const member_t *lookup, unsigned *next,
+static bool reuse_record(layer_t *l, member_t **dirs, unsigned *next,
       const rzip_entry_t *e, size_t span, uint8_t *dst)
 {
-   const rzip_entry_t *old;
-   unsigned count = rzip_archive_num_entries(l->zip);
    unsigned i = *next;
-   /* Adjacent records usually stay adjacent across updates. Re-sync
-    * by name after insertions, deletions or changes in build order. */
-   if (i >= count || strcmp(lookup[i].entry->name, e->name))
+   const rzip_entry_t *old = rzip_archive_metadata(l->zip, i);
+   /* Follow central directory order even for unsorted archives.
+    * Re-sync through the mounted index after insertions or moves. */
+   if (!old || strcmp(old->name, e->name))
    {
+      const member_t *lookup = l->members;
+      unsigned count = l->count;
+      if (e->is_dir)
+      {
+         count = rzip_archive_num_entries(l->zip) - count;
+         if (!count || (!*dirs && !(*dirs = plan_directories(l, count))))
+            return false;
+         lookup = *dirs;
+      }
       i = member_index(lookup, count, e->name, true);
       if (i == count)
          return false;
+      old = lookup[i].entry;
+      i = lookup[i].index;
    }
    *next = i + 1;
-   old = lookup[i].entry;
    if (old->crc != e->crc
          || old->size != e->size || old->csize != e->csize
          || old->method != e->method || old->flags != e->flags
          || old->local_off > l->length || span > l->length - old->local_off
-         || !rzip_archive_record_matches(l->zip, lookup[i].index,
-               old->local_off + span))
+         || !rzip_archive_record_matches(l->zip, i, old->local_off + span))
       return false;
    if (l->delta)
       return delta_read(l->delta, old->local_off, dst, span) == (int64_t)span;
@@ -1154,9 +1188,11 @@ bool file_archive_plan(unsigned slot, const uint8_t *tail, size_t len,
       size_t total, file_archive_plan_t *plan)
 {
    layer_t *l;
+   member_t *dirs = NULL;
    rzip_archive_t *zip = NULL;
+   const rzip_entry_t *entries;
    uint64_t cd;
-   unsigned i, n, files = 0;
+   unsigned i, n, files = 0, next = 0;
    size_t needed;
    bool ok = false;
    memset(plan, 0, sizeof(*plan));
@@ -1172,75 +1208,54 @@ bool file_archive_plan(unsigned slot, const uint8_t *tail, size_t len,
    if (cd < total - len || cd >= total || !n)
       goto done;
 
-   /* Include directories in the temporary name index. Otherwise each
-    * directory would cause a separate request for its local header. */
+   /* The ordered records cover [0, cd). Each byte is either
+    * copied here, supplied by the suffix or a requested range. */
+   if (!(plan->bytes = (uint8_t*)malloc(total)))
+      goto done;
+   plan->length = total;
+   memcpy(plan->bytes + total - len, tail, len);
+   entries = rzip_archive_metadata(zip, 0);
+   for (i = 0; i < n; i++)
    {
-      unsigned count = rzip_archive_num_entries(l->zip);
-      unsigned next = 0;
-      bool sorted = true;
-      member_t *lookup = (member_t*)calloc(count, sizeof(member_t));
-      if (!lookup)
+      const rzip_entry_t *e = entries + i;
+      uint64_t end = i + 1 == n ? cd : e[1].local_off;
+      file_archive_range_t *r;
+      if (!valid_member(e->name) || (!i && e->local_off)
+            || end > cd || e->local_off >= end || (e->flags & ~0x806u)
+            || end - e->local_off < 30 || e->csize > end - e->local_off - 30)
          goto done;
-      for (i = 0; i < count; i++)
+      /* Whole records inside the suffix have already arrived. */
+      if (e->local_off >= total - len)
+         continue;
+      if (reuse_record(l, &dirs, &next, e, (size_t)(end - e->local_off),
+               plan->bytes + (size_t)e->local_off))
       {
-         lookup[i].entry = rzip_archive_metadata(l->zip, i);
-         lookup[i].index = i;
-         if (sorted && i && member_cmp(lookup + i - 1, lookup + i) > 0)
-            sorted = false;
+         if (!e->is_dir)
+            files++;
+         continue;
       }
-      if (!sorted)
-         qsort(lookup, count, sizeof(member_t), member_cmp);
-
-      /* The ordered records cover [0, cd). Each byte is either
-       * copied here, supplied by the suffix or a requested range. */
-      if (!(plan->bytes = (uint8_t*)malloc(total)))
-         goto cleanup;
-      plan->length = total;
-      memcpy(plan->bytes + total - len, tail, len);
-      for (i = 0; i < n; i++)
+      /* Fetch whole records, coalescing short intervening gaps. */
+      if (plan->count && e->local_off - plan->ranges[plan->count - 1].end < 32768)
+         r = &plan->ranges[plan->count - 1];
+      else
       {
-         const rzip_entry_t *e = rzip_archive_metadata(zip, i);
-         uint64_t end = i + 1 == n ? cd :
-               rzip_archive_metadata(zip, i + 1)->local_off;
-         file_archive_range_t *r;
-         if (!valid_member(e->name) || (!i && e->local_off)
-               || end > cd || e->local_off >= end || (e->flags & ~0x806u)
-               || end - e->local_off < 30 || e->csize > end - e->local_off - 30)
-            goto cleanup;
-         /* Whole records inside the suffix have already arrived. */
-         if (e->local_off >= total - len)
-            continue;
-         if (reuse_record(l, lookup, &next, e, (size_t)(end - e->local_off),
-                  plan->bytes + (size_t)e->local_off))
-         {
-            if (!e->is_dir)
-               files++;
-            continue;
-         }
-         /* Fetch whole records, coalescing short intervening gaps. */
-         if (plan->count && e->local_off - plan->ranges[plan->count - 1].end < 32768)
-            r = &plan->ranges[plan->count - 1];
-         else
-         {
-            if (plan->count == FILE_ARCHIVE_MAX_RANGES)
-               goto cleanup;
-            r = &plan->ranges[plan->count++];
-            r->start = (size_t)e->local_off;
-         }
-         r->end = end > total - len ? total - len : (size_t)end;
-         /* Clear only the hole, leaving reused records in merged
-          * ranges and the downloaded suffix intact. */
-         memset(plan->bytes + (size_t)e->local_off, 0,
-               r->end - (size_t)e->local_off);
+         if (plan->count == FILE_ARCHIVE_MAX_RANGES)
+            goto done;
+         r = &plan->ranges[plan->count++];
+         r->start = (size_t)e->local_off;
       }
-      needed = len;
-      for (i = 0; i < plan->count; i++)
-         needed += plan->ranges[i].end - plan->ranges[i].start;
-      ok = files && needed < total - total / 4;
-cleanup:
-      free(lookup);
+      r->end = end > total - len ? total - len : (size_t)end;
+      /* Clear only the hole, leaving reused records in merged
+       * ranges and the downloaded suffix intact. */
+      memset(plan->bytes + (size_t)e->local_off, 0,
+            r->end - (size_t)e->local_off);
    }
+   needed = len;
+   for (i = 0; i < plan->count; i++)
+      needed += plan->ranges[i].end - plan->ranges[i].start;
+   ok = files && needed < total - total / 4;
 done:
+   free(dirs);
    rzip_archive_close(zip);
    drop_layer(l);
    if (!ok)

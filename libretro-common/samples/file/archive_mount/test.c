@@ -395,6 +395,8 @@ int main(void)
    old = filestream_open(path, RETRO_VFS_FILE_ACCESS_READ, 0);
    assert(old);
    install_ranges();
+   assert(!install("aab.zip"));
+   assert(!install("bab.zip"));
    assert(!install("bad.zip"));
    assert(!install("absolute.zip"));
    assert(!install("empty.zip"));

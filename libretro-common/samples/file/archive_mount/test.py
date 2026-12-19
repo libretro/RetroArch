@@ -7,6 +7,7 @@ from pathlib import Path
 import subprocess
 import tempfile
 import zipfile
+import warnings
 
 windows = os.name == "nt" or sys.platform in ("msys", "cygwin")
 here = Path(__file__).resolve().parent
@@ -34,6 +35,10 @@ with tempfile.TemporaryDirectory() as work:
     for name, entries in (("assets/ordered.zip", "abcdef"),
                           ("reordered.zip", "acd2fe")):
         with zipfile.ZipFile(name, "w") as archive:
+            # Move explicit directory records independently of the files.
+            for directory in (("menu/", "other/") if entries == "abcdef"
+                              else ("other/", "menu/")):
+                archive.writestr(zipfile.ZipInfo(directory), b"")
             for entry in entries:
                 archive.writestr(zipfile.ZipInfo("menu/" + entry),
                                  entry.encode() * (3 if entry == "2" else 40000))
@@ -134,6 +139,13 @@ with tempfile.TemporaryDirectory() as work:
         archive.writestr("mixed/be", "collision")
     with zipfile.ZipFile("assets/replace.zip", "w") as archive:
         archive.writestr("pinned", b"before")
+    # Duplicate files must be refused both in order and after sorting.
+    with warnings.catch_warnings():
+        warnings.filterwarnings("ignore", message="Duplicate name:")
+        for names in ("aab", "bab"):
+            with zipfile.ZipFile(names + ".zip", "w") as archive:
+                for name in names:
+                    archive.writestr(name, "duplicate")
     for case, name in (("bad", "../outside"), ("absolute", "/file"),
                        ("empty", "menu//file"), ("dot", "menu/./file"),
                        ("parent", "menu/../file"), ("colon", "menu/a:b"),
