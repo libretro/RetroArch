@@ -5925,6 +5925,36 @@ static void menu_diagram_draw(const menu_entry_t *entry,
          rect(ctx, dims, repeat + (int)i * 3 * u, y - 2 * u, u, 5 * u, color);
       return;
    }
+   if (id == MENU_ENUM_LABEL_INPUT_HOTKEY_BLOCK_DELAY
+         || id == MENU_ENUM_LABEL_INPUT_HOTKEY_TAP_DELAY)
+   {
+      /* A linear millisecond ruler has a tick every 100 ms. Give
+       * the first ten frames half the frame ruler for fine control. */
+      bool frames = id == MENU_ENUM_LABEL_INPUT_HOTKEY_BLOCK_DELAY;
+      int left = x - 15 * u;
+      int span = 28 * u;
+      float fraction;
+      int mark;
+      if (value > s->max)
+         return;
+      fraction = frames ? (value <= 10 ? value / 20.0f
+            : 0.5f + 0.5f * (value - 10) / (s->max - 10.0f)) : value / s->max;
+      mark = (int)(span * fraction + 0.5f);
+      if (entry)
+         menu_input_meter_track(entry, left - view_x, y - view_y,
+               span + 2 * u, 7 * u, mark, 2 * u);
+      rect(ctx, dims, left, y, span + 2 * u, u, idle);
+      for (i = 0; i <= 10; i++)
+      {
+         int tick = ((int)i * span + (frames ? 10 : 5)) / (frames ? 20 : 10);
+         int h = i % 5 ? u : 3 * u;
+         rect(ctx, dims, left + tick, y - h, u, h, idle);
+      }
+      if (mark)
+         rect(ctx, dims, left, y, mark, 2 * u, color);
+      rect(ctx, dims, left + mark, y - 3 * u, 2 * u, 7 * u, color);
+      return;
+   }
    if (id == MENU_ENUM_LABEL_INPUT_BIND_HOLD
          || id == MENU_ENUM_LABEL_INPUT_BIND_TIMEOUT)
    {
@@ -12610,7 +12640,8 @@ static void menu_slider_apply(rarch_setting_t *s, float fraction)
    else if (s->enum_idx == MENU_ENUM_LABEL_REWIND_GRANULARITY)
       value = menu_rewind_steps[(unsigned)(fraction * (ARRAY_SIZE(menu_rewind_steps) - 1) + 0.5f)];
 #endif
-   else if (s->enum_idx == MENU_ENUM_LABEL_INPUT_TURBO_PERIOD
+   else if (s->enum_idx == MENU_ENUM_LABEL_INPUT_HOTKEY_BLOCK_DELAY
+         || s->enum_idx == MENU_ENUM_LABEL_INPUT_TURBO_PERIOD
          || s->enum_idx == MENU_ENUM_LABEL_INPUT_TURBO_DUTY_CYCLE)
       value = fraction <= 0.5f ? s->min + 2.0f * fraction * (10.0f - s->min)
             : 10.0f + (2.0f * fraction - 1.0f) * (s->max - 10.0f);
