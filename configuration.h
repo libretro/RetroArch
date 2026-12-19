@@ -31,6 +31,7 @@
 #include "config.h"
 #endif
 
+#include "input/input_defines.h"
 #include "gfx/video_defines.h"
 #include "led/led_defines.h"
 
@@ -230,6 +231,8 @@ typedef struct settings
       unsigned input_mouse_scale;
 #endif
       unsigned input_touch_scale;
+      /* Indexed by bind ID in memory, by stable action name on disk. */
+      uint8_t input_hotkey_direct[(RARCH_BIND_LIST_END + 7) / 8];
       unsigned input_hotkey_block_delay;
       unsigned input_hotkey_tap_delay;
       unsigned input_quit_gamepad_combo;

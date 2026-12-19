@@ -9520,8 +9520,14 @@ MENU_NOINLINE static bool menu_input_key_bind_iterate(
    uint64_t input_bind_timeout_us = settings->uints.input_bind_timeout * 1000000;
    unsigned bind_id               = _binds->begin - MENU_SETTINGS_BIND_BEGIN;
 
+   /* An ordered run has more than one target even on the last step. */
+   if (_binds->order || _binds->begin != _binds->last)
+      snprintf(heard, sizeof(heard), "  %u/%u", (unsigned)_binds->order + 1,
+            (unsigned)ARRAY_SIZE(input_config_bind_order));
+   else
+      heard[0] = '\0';
+
    /* a hotkey says whose controllers it hears */
-   heard[0] = '\0';
    if (bind_id >= RARCH_FIRST_META_KEY && bind_id < RARCH_BIND_LIST_END)
    {
       size_t _len = strlcpy(heard, "\n", sizeof(heard));
@@ -9530,6 +9536,17 @@ MENU_NOINLINE static bool menu_input_key_bind_iterate(
             input_config_user_player(input_config_hotkey_user()) + 1);
    }
 
+   if (bind_id < RARCH_BIND_LIST_END && strlen(heard) + 2 < sizeof(heard))
+   {
+      size_t used = strlen(heard);
+      heard[used++] = '\n';
+      input_config_get_bind_string(settings, heard + used,
+            input_config_bind(_binds->out_user, bind_id),
+            input_config_get_bind_auto(_binds->out_user, bind_id),
+            input_config_bind_names(_binds->out_user, bind_id),
+            input_autoconf_bind_names(_binds->out_user, bind_id), true,
+            sizeof(heard) - used);
+   }
    snprintf(bind->s, bind->len,
          "%s..\n(%s %1.1f %s)\n \n%s%s\n \n",
          msg_hash_to_str(MSG_INPUT_BIND_PRESS),

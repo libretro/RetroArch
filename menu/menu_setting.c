@@ -1247,6 +1247,34 @@ static int setting_int_action_right_default(
    return 0;
 }
 
+/* Directional selection is idempotent under key repeat. */
+static int setting_hotkey_direct(rarch_setting_t *setting, bool direct)
+{
+   unsigned id = setting->bind_type - MENU_SETTINGS_BIND_BEGIN;
+   settings_t *settings = config_get_ptr();
+   uint8_t *mask = settings->uints.input_hotkey_direct;
+   if (id < RARCH_FIRST_META_KEY || id >= RARCH_BIND_LIST_END
+         || id == RARCH_ENABLE_HOTKEY || id == RARCH_GAME_FOCUS_TOGGLE
+         || !!BIT_GET(mask, id) == direct)
+      return 0;
+   if (direct)
+      BIT_SET(mask, id);
+   else
+      BIT_CLEAR(mask, id);
+   settings->flags |= SETTINGS_FLG_MODIFIED;
+   return 0;
+}
+
+static int setting_bind_left(rarch_setting_t *setting, size_t idx, bool wrap)
+{
+   return setting_hotkey_direct(setting, false);
+}
+
+static int setting_bind_right(rarch_setting_t *setting, size_t idx, bool wrap)
+{
+   return setting_hotkey_direct(setting, true);
+}
+
 static int setting_bind_action_start(rarch_setting_t *setting)
 {
    unsigned bind_type;
@@ -2068,6 +2096,10 @@ static size_t setting_get_string_representation_st_bind(rarch_setting_t *setting
    _len         = input_config_get_bind_string(settings, s, keybind,
          auto_bind, input_config_bind_names(index_offset, id),
          input_autoconf_bind_names(index_offset, id), true, len);
+   if (id >= RARCH_FIRST_META_KEY && id < RARCH_BIND_LIST_END
+         && BIT_GET(settings->uints.input_hotkey_direct, id) && _len < len)
+      _len += snprintf(s + _len, len - _len, " [%s]",
+            msg_hash_to_str(MENU_ENUM_LABEL_VALUE_ALWAYS));
    /* a hotkey's, then the controllers' own */
    if (id >= RARCH_FIRST_META_KEY && _len < len)
       _len     += input_config_plays_as_hotkey_string(id, s + _len,
@@ -2908,7 +2940,7 @@ static VIDEO_NOINLINE void config_bind_alt(
       setting_bind_action_ok,
       setting_bind_action_start,
       setting_bind_action_ok,
-      NULL, NULL, NULL, NULL,
+      setting_bind_left, setting_bind_right, NULL, NULL,
       setting_get_string_representation_st_bind
    };
    rarch_setting_t *row;

@@ -6207,6 +6207,9 @@ void config_set_defaults(settings_t *target)
    struct config_uint_setting       *uint_settings  = populate_settings_uint  (settings, &uint_settings_size);
    struct config_size_setting       *size_settings  = populate_settings_size  (settings, &size_settings_size);
 
+   memset(settings->uints.input_hotkey_direct, 0,
+         sizeof(settings->uints.input_hotkey_direct));
+
    if (bool_settings && (bool_settings_size > 0))
    {
       for (i = 0; i < (unsigned)bool_settings_size; i++)
@@ -9312,6 +9315,22 @@ static bool config_load_conf(config_file_t *conf, const char *path,
    }
 
    config_read_keybinds_conf(conf);
+   for (i = RARCH_FIRST_META_KEY; i < RARCH_BIND_LIST_END; i++)
+   {
+      char name[128];
+      bool direct;
+      const char *base = input_config_bind_map_get_base(i);
+      if (!base || i == RARCH_ENABLE_HOTKEY || i == RARCH_GAME_FOCUS_TOGGLE)
+         continue;
+      snprintf(name, sizeof(name), "input_%s_direct", base);
+      if (config_get_bool(conf, name, &direct))
+      {
+         if (direct)
+            BIT_SET(settings->uints.input_hotkey_direct, i);
+         else
+            BIT_CLEAR(settings->uints.input_hotkey_direct, i);
+      }
+   }
    /* the binds, and the device settings read above */
    input_config_binds_changed();
 
@@ -11725,6 +11744,19 @@ bool config_save_file(const char *path)
          input_config_save_keybinds_user_minimal(conf, i);
       else
          input_config_save_keybinds_user(conf, i);
+   }
+
+   for (i = RARCH_FIRST_META_KEY; i < RARCH_BIND_LIST_END; i++)
+   {
+      char name[128];
+      const char *base = input_config_bind_map_get_base(i);
+      if (!base || i == RARCH_ENABLE_HOTKEY || i == RARCH_GAME_FOCUS_TOGGLE)
+         continue;
+      snprintf(name, sizeof(name), "input_%s_direct", base);
+      if (BIT_GET(settings->uints.input_hotkey_direct, i))
+         config_set_string(conf, name, "true");
+      else
+         config_unset(conf, name);
    }
 
    /* the entries and macros, as they are now */

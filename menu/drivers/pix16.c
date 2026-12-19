@@ -3211,9 +3211,17 @@ static size_t pix16_draw_row_value(pix16_t *pix, const char *value,
       return cols;
    }
 
-   units = pix16_measure_units(value, 24);
-   cols  = units > 24 ? 12 : (units + 1) / 2;
-   width = (int)(units > 24 ? 24 : units) * PIX16_UNIT_W;
+   /* Keep the modifier exception visible beside a keyboard bind. */
+   {
+      size_t limit = (pix->entry.enum_idx >= MENU_ENUM_LABEL_INPUT_HOTKEY_BIND_BEGIN
+            && pix->entry.enum_idx < MENU_ENUM_LABEL_INPUT_HOTKEY_BIND_END)
+            ? 36 : 24;
+      units = pix16_measure_units(value, limit);
+      if (units > limit)
+         units = limit;
+      cols  = (units + 1) / 2;
+      width = (int)units * PIX16_UNIT_W;
+   }
    if (menu_entry_is_settings_link(&pix->entry))
    {
       int i;

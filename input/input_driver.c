@@ -16990,6 +16990,7 @@ static INPUT_FORCEINLINE void input_keys_pressed(
       bool is_menu,
       unsigned libretro_device,
       unsigned input_hotkey_block_delay,
+      const uint8_t *direct,
       input_bits_t *p_new_state,
       const retro_keybind_set *binds,
       const input_device_driver_t *joypad,
@@ -17375,6 +17376,7 @@ static INPUT_FORCEINLINE void input_keys_pressed(
             {
                /* Do not block "other source" (input overlay) presses */
                if (     !other_pressed
+                     && !BIT_GET(direct, i)
                      && (   (shared_pressed && !bit_pressed)
                          || input_hotkey_blocked(&blk, i))
                      && !input_hotkey_shared_passes(&blk, shared_pressed,
@@ -21684,6 +21686,7 @@ void input_driver_collect_system_input(input_driver_state_t *input_st,
 #endif
             settings->uints.input_libretro_device[port],
             block_delay,
+            settings->uints.input_hotkey_direct,
             current_bits,
             (const retro_keybind_set *)input_config_binds,
             joypad,

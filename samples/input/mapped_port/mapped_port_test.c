@@ -3993,6 +3993,19 @@ static void test_hotkey_enable_shared(void)
    CHECK(!BIT256_GET(bits, RARCH_FAST_FORWARD_KEY),
          "a hotkey on user 1's pad fires without Hotkey Enable");
 
+   BIT_SET(settings.uints.input_hotkey_direct, RARCH_FAST_FORWARD_KEY);
+   t_bind(RARCH_FAST_FORWARD_HOLD_KEY, T_FF);
+   t_collect(&bits);
+   CHECK(BIT256_GET(bits, RARCH_FAST_FORWARD_KEY)
+         && !BIT256_GET(bits, RARCH_FAST_FORWARD_HOLD_KEY),
+         "direct toggle must leave hold on the same button gated");
+   t_buttons[0] = 0;
+   t_buttons[1] = T_BIT(T_OWN_FF);
+   t_collect(&bits);
+   CHECK(BIT256_GET(bits, RARCH_FAST_FORWARD_KEY),
+         "direct hotkey on a sharing controller still needs Enable");
+   BIT_CLEAR(settings.uints.input_hotkey_direct, RARCH_FAST_FORWARD_KEY);
+
    t_buttons[0] = T_BIT(T_ENABLE);
    t_buttons[1] = T_BIT(T_OWN_FF);
    t_collect(&bits);
@@ -4894,6 +4907,14 @@ static void test_hotkey_keys_sharer(void)
          t_collect(&bits);
          CHECK(!BIT256_GET(bits, RARCH_FAST_FORWARD_KEY),
                "a key's hotkey fired with no Hotkey Enable held");
+         BIT_SET(settings.uints.input_hotkey_direct, RARCH_FAST_FORWARD_KEY);
+         t_collect(&bits);
+         CHECK(BIT256_GET(bits, RARCH_FAST_FORWARD_KEY),
+               "an exempt key still required Hotkey Enable");
+         BIT_CLEAR(settings.uints.input_hotkey_direct, RARCH_FAST_FORWARD_KEY);
+         t_collect(&bits);
+         CHECK(!BIT256_GET(bits, RARCH_FAST_FORWARD_KEY),
+               "clearing an exemption did not restore Hotkey Enable");
          if (s <= 1)
          {
             t_key_too = RETROK_TAB;
