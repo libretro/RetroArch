@@ -78,7 +78,7 @@ bool frontend_clipboard_offer_text(const char *text, void *owner,
    return true;
 }
 
-#if !(defined(__APPLE__) && defined(__MACH__))
+#if !defined(ANDROID) && !(defined(__APPLE__) && defined(__MACH__))
 bool frontend_clipboard_read_text(frontend_clipboard_reader_t reader, void *userdata)
 {
    if (!reader)

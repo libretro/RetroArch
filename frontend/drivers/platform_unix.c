@@ -3969,6 +3969,12 @@ static void frontend_unix_init(void *data)
          "getInputDeviceName", "(Landroid/view/InputDevice;)Ljava/lang/String;");
    GET_METHOD_ID(env, android_app->getInputDeviceHardwareIds, class,
          "getInputDeviceHardwareIds", "(Landroid/view/InputDevice;)J");
+   GET_METHOD_ID(env, android_app->readClipboardText, class,
+         "readClipboardText", "()[B");
+   GET_METHOD_ID(env, android_app->readClipboardFile, class,
+         "readClipboardFile", "()[B");
+   GET_METHOD_ID(env, android_app->writeClipboardText, class,
+         "writeClipboardText", "([B)V");
    GET_METHOD_ID(env, android_app->getControllerIme, class,
          "getControllerIme", "(Landroid/content/Intent;)Ljava/lang/String;");
    GET_METHOD_ID(env, android_app->getAudioDefaults, class,
@@ -5159,87 +5165,74 @@ frontend_ctx_driver_t frontend_ctx_unix = {
 #ifdef ANDROID
 #include "../clipboard.h"
 
-/* Exchange byte arrays so JNI modified UTF-8 cannot corrupt supplementary
- * characters. A local frame also bounds references on the native thread. */
-static bool android_clipboard_transfer(const char *input, char **output, const char *read_method)
+/* Java supplies standard UTF-8 bytes without a terminator. Only synchronous
+ * readers lend a buffer. Owned results always get their own allocation. */
+static char *android_clipboard_string(struct android_app *app, jmethodID method,
+      char *buf, size_t capacity)
 {
-   struct android_app *app = g_android;
    JNIEnv *env;
-   jobject activity;
-   jclass cls;
-   jmethodID method;
    jbyteArray bytes;
-   bool ok = false;
+   jsize len;
+   char *result;
 
-   if (!app || !app->activity || !(env = jni_thread_getenv()))
-      return false;
-   if ((*env)->PushLocalFrame(env, 4) < 0)
-   {
-      (*env)->ExceptionClear(env);
-      return false;
-   }
-   activity = app->activity->clazz;
-   cls = (*env)->GetObjectClass(env, activity);
-   if (!cls)
-      goto done;
-   if (input)
-   {
-      size_t len = strlen(input);
-      if (len > INT32_MAX)
-         goto done;
-      method = (*env)->GetMethodID(env, cls, "writeClipboardText", "([B)V");
-      if (!method || !(bytes = (*env)->NewByteArray(env, (jsize)len)))
-         goto done;
-      (*env)->SetByteArrayRegion(env, bytes, 0, (jsize)len, (const jbyte*)input);
-      if (!(*env)->ExceptionCheck(env))
-         (*env)->CallVoidMethod(env, activity, method, bytes);
-      ok = true;
-   }
-   else
-   {
-      jsize len;
-      method = (*env)->GetMethodID(env, cls, read_method, "()[B");
-      if (!method)
-         goto done;
-      bytes = (jbyteArray)(*env)->CallObjectMethod(env, activity, method);
-      if (!bytes || (*env)->ExceptionCheck(env))
-         goto done;
-      len = (*env)->GetArrayLength(env, bytes);
-      if (!(*output = (char*)malloc((size_t)len + 1)))
-         goto done;
-      (*env)->GetByteArrayRegion(env, bytes, 0, len, (jbyte*)*output);
-      (*output)[len] = 0;
-      ok = true;
-   }
-done:
+   if (!method || !app->activity || !(env = jni_thread_getenv()))
+      return NULL;
+   bytes = (jbyteArray)(*env)->CallObjectMethod(env, app->activity->clazz, method);
    if ((*env)->ExceptionCheck(env))
    {
       (*env)->ExceptionClear(env);
-      ok = false;
-   }
-   (*env)->PopLocalFrame(env, NULL);
-   return ok;
-}
-
-static char *android_clipboard_string(const char *method)
-{
-   char *result = NULL;
-   if (!android_clipboard_transfer(NULL, &result, method))
-   {
-      free(result);
       return NULL;
    }
+   if (!bytes)
+      return NULL;
+
+   len    = (*env)->GetArrayLength(env, bytes);
+   result = (size_t)len < capacity ? buf : (char*)malloc((size_t)len + 1);
+   if (result)
+   {
+      (*env)->GetByteArrayRegion(env, bytes, 0, len, (jbyte*)result);
+      if ((*env)->ExceptionCheck(env))
+      {
+         (*env)->ExceptionClear(env);
+         if (result != buf)
+            free(result);
+         result = NULL;
+      }
+      else
+         result[len] = '\0';
+   }
+   (*env)->DeleteLocalRef(env, bytes);
    return result;
 }
 
 char *frontend_clipboard_get_text(void)
 {
-   return android_clipboard_string("readClipboardText");
+   struct android_app *app = g_android;
+   return app ? android_clipboard_string(app, app->readClipboardText, NULL, 0) : NULL;
+}
+
+bool frontend_clipboard_read_text(frontend_clipboard_reader_t reader, void *userdata)
+{
+   struct android_app *app = g_android;
+   char buf[512];
+   char *text;
+   bool ok;
+
+   if (!app || !reader)
+      return false;
+   text = android_clipboard_string(app, app->readClipboardText, buf, sizeof(buf));
+   if (!text)
+      return false;
+   ok = reader(text, strlen(text), userdata);
+   if (text != buf)
+      free(text);
+   return ok;
 }
 
 char *frontend_clipboard_get_file(void)
 {
-   return android_clipboard_string("readClipboardFile");
+   struct android_app *app = g_android;
+   return app ? android_clipboard_string(app, app->readClipboardFile, NULL, 0) : NULL;
 }
 
 #ifdef HAVE_IMAGEVIEWER
@@ -5290,6 +5283,30 @@ bool frontend_clipboard_get_image(struct clipboard_image *image)
 
 bool frontend_clipboard_set_text(const char *text)
 {
-   return text && android_clipboard_transfer(text, NULL, NULL);
+   struct android_app *app = g_android;
+   JNIEnv *env;
+   jbyteArray bytes;
+   size_t len;
+
+   if (!text || !app || !app->activity || !app->writeClipboardText
+         || !(env = jni_thread_getenv()))
+      return false;
+   len = strlen(text);
+   if (len > INT32_MAX)
+      return false;
+   bytes = (*env)->NewByteArray(env, (jsize)len);
+   if (!bytes)
+      goto fail;
+   (*env)->SetByteArrayRegion(env, bytes, 0, (jsize)len, (const jbyte*)text);
+   if (!(*env)->ExceptionCheck(env))
+      (*env)->CallVoidMethod(env, app->activity->clazz,
+            app->writeClipboardText, bytes);
+   (*env)->DeleteLocalRef(env, bytes);
+   if (!(*env)->ExceptionCheck(env))
+      return true;
+
+fail:
+   (*env)->ExceptionClear(env);
+   return false;
 }
 #endif
