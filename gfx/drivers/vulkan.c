@@ -2643,13 +2643,13 @@ static void vulkan_wait_own_submissions(vk_t *vk)
    vulkan_deferred_cmds_tick(vk);
 }
 
-static struct vk_texture vulkan_create_texture(vk_t *vk,
+static struct vk_texture vulkan_create_texture_ex(vk_t *vk,
       struct vk_texture *old,
       unsigned width, unsigned height,
       VkFormat format,
       const void *initial,
       const VkComponentMapping *swizzle,
-      enum vk_texture_type type)
+      enum vk_texture_type type, bool mipmaps)
 {
    unsigned i;
    uint64_t buffer_size_64;
@@ -2747,11 +2747,9 @@ static struct vk_texture vulkan_create_texture(vk_t *vk,
    switch (type)
    {
       case VULKAN_TEXTURE_STATIC:
-         /* Static textures get a full mip chain, so a sampler can
-          * enable mipmapping on its own - where the format can be
-          * blitted with linear filtering, which is how the chain is
-          * built. Packed 10-bit formats often cannot; those get one
-          * level, and samplers follow VK_TEX_FLAG_MIPMAP. */
+         /* Build a chain only for samplers that can use it and
+          * formats that support linear blits. */
+         if (mipmaps)
          {
             VkFormatProperties fp;
             const VkFormatFeatureFlags blit =
@@ -2765,8 +2763,6 @@ static struct vk_texture vulkan_create_texture(vk_t *vk,
                info.mipLevels = vulkan_num_miplevels(width, height);
                tex.flags     |= VK_TEX_FLAG_MIPMAP;
             }
-            else
-               info.mipLevels = 1;
          }
          retro_assert(initial && "Static textures must have initial data.\n");
          info.tiling        = VK_IMAGE_TILING_OPTIMAL;
@@ -3085,8 +3081,8 @@ static struct vk_texture vulkan_create_texture(vk_t *vk,
                   ? VK_IMAGE_LAYOUT_GENERAL
                   : VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
                struct vk_deferred_staging *keep;
-               struct vk_texture tmp                = vulkan_create_texture(vk, NULL,
-                     width, height, format, initial, NULL, VULKAN_TEXTURE_STAGING);
+               struct vk_texture tmp                = vulkan_create_texture_ex(vk, NULL,
+                     width, height, format, initial, NULL, VULKAN_TEXTURE_STAGING, false);
 
                if (     tmp.buffer == VK_NULL_HANDLE
                      || !(keep = vulkan_upload_batch_reserve(vk, &staging)))
@@ -3171,6 +3167,7 @@ static struct vk_texture vulkan_create_texture(vk_t *vk,
                            VK_PIPELINE_STAGE_TRANSFER_BIT,
                            VK_PIPELINE_STAGE_TRANSFER_BIT);
 
+                     GFX_INSTR_INC(GFX_INSTR_UPLOAD_MIP_BLIT);
                      vkCmdBlitImage(
                            staging,
                            tex.image,
@@ -3239,6 +3236,18 @@ static struct vk_texture vulkan_create_texture(vk_t *vk,
    }
 
    return tex;
+}
+
+static struct vk_texture vulkan_create_texture(vk_t *vk,
+      struct vk_texture *old,
+      unsigned width, unsigned height,
+      VkFormat format,
+      const void *initial,
+      const VkComponentMapping *swizzle,
+      enum vk_texture_type type)
+{
+   return vulkan_create_texture_ex(vk, old, width, height, format,
+         initial, swizzle, type, true);
 }
 
 #include "../common/vulkan_media_pool.h"
@@ -21373,17 +21382,13 @@ static uintptr_t vulkan_load_texture_internal(vk_t *vk, void *data,
          tex_fmt = vulkan_pick_10bit_sampled_format(vk->context->gpu, &swz);
          pswz    = &swz;
       }
-      *texture = vulkan_create_texture(vk, NULL,
+      /* A plain sampler never uses the lower levels. Avoid allocating
+       * and blitting them on upload and subsequent media updates. */
+      *texture = vulkan_create_texture_ex(vk, NULL,
             image->width, image->height,
-            tex_fmt,
-            image->pixels, pswz, VULKAN_TEXTURE_STATIC);
-      /* vulkan_create_texture builds the full mip chain for a static
-       * texture where the format allows and says so with
-       * VK_TEX_FLAG_MIPMAP; sampler selection gates its use. The
-       * inherited sampler flags come off so the requested filter_type
-       * is honoured - otherwise TEXTURE_FILTER_LINEAR still samples
-       * through the mipmap sampler - and the mipmap one goes back on
-       * only where there is a chain to sample. */
+            tex_fmt, image->pixels, pswz, VULKAN_TEXTURE_STATIC,
+            filter_type == TEXTURE_FILTER_MIPMAP_LINEAR ||
+            filter_type == TEXTURE_FILTER_MIPMAP_NEAREST);
       has_mips        = (texture->flags & VK_TEX_FLAG_MIPMAP) != 0;
       texture->flags &= ~(VK_TEX_FLAG_DEFAULT_SMOOTH
                         | VK_TEX_FLAG_MIPMAP);

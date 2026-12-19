@@ -11322,11 +11322,12 @@ static void lane_upload_batch(void)
    static struct texture_image imgs[UPLOAD_BATCH_N];
    uintptr_t handles[UPLOAD_BATCH_N];
    unsigned i;
-   int before, during, after;
+   int before, during, after, blits;
 
    set_threaded_via_setting(false);
    run_frames(2);
    expect_wrapper(false, "upload batch lane");
+   blits = gfx_instrument_get(GFX_INSTR_UPLOAD_MIP_BLIT);
 
    before = gfx_instrument_get(GFX_INSTR_UPLOAD_SUBMIT);
    for (i = 0; i < UPLOAD_BATCH_N; i++)
@@ -11338,6 +11339,9 @@ static void lane_upload_batch(void)
                &handles[i]) && handles[i],
             "upload %u refused", i);
    }
+   blits = gfx_instrument_get(GFX_INSTR_UPLOAD_MIP_BLIT) - blits;
+   CHECK(blits == 0, "%d unused mip blits for %u linear uploads",
+         blits, UPLOAD_BATCH_N);
    during = gfx_instrument_get(GFX_INSTR_UPLOAD_SUBMIT);
    if (during == before)
    {

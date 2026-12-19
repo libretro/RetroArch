@@ -106,6 +106,7 @@ enum gfx_instrument_counter
    /* Queue submissions a driver makes for the texture uploads
     * recorded between two frames: one per batch (Vulkan) */
    GFX_INSTR_UPLOAD_SUBMIT,
+   GFX_INSTR_UPLOAD_MIP_BLIT,   /* static texture mip levels built  */
 
    GFX_INSTR_COUNT
 };
