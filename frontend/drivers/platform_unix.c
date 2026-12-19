@@ -2828,24 +2828,24 @@ static enum frontend_powerstate frontend_unix_get_powerstate(
 {
    enum frontend_powerstate ret = FRONTEND_POWERSTATE_NONE;
 #if defined(ANDROID)
-   jint powerstate              = FRONTEND_POWERSTATE_NONE;
-   jint battery_level           = 0;
-   JNIEnv *env                  = jni_thread_getenv();
+   jint battery;
+   JNIEnv *env = jni_thread_getenv();
 
-   if (!env || !g_android)
+   *percent = 0;
+   if (!env || !g_android || !g_android->activity || !g_android->getBatteryStatus)
       return FRONTEND_POWERSTATE_NONE;
 
-   if (g_android->getPowerstate)
-      CALL_INT_METHOD(env, powerstate,
-            g_android->activity->clazz, g_android->getPowerstate);
+   battery = (*env)->CallIntMethod(env, g_android->activity->clazz,
+         g_android->getBatteryStatus);
+   if ((*env)->ExceptionCheck(env))
+   {
+      (*env)->ExceptionDescribe(env);
+      (*env)->ExceptionClear(env);
+      return FRONTEND_POWERSTATE_NONE;
+   }
 
-   if (g_android->getBatteryLevel)
-      CALL_INT_METHOD(env, battery_level,
-            g_android->activity->clazz, g_android->getBatteryLevel);
-
-   *percent = battery_level;
-
-   ret = (enum frontend_powerstate)powerstate;
+   *percent = battery & 0xff;
+   ret      = (enum frontend_powerstate)(battery >> 8);
 #elif defined(RETROFW)
    *percent = retrofw_get_battery_level(&ret);
 
@@ -4130,10 +4130,8 @@ static void frontend_unix_init(void *data)
          "getAudioOutputs", "()[Ljava/lang/Object;");
    GET_METHOD_ID(env, android_app->getAudioDeviceCaps, class,
          "getAudioDeviceCaps", "(I)J");
-   GET_METHOD_ID(env, android_app->getPowerstate, class,
-         "getPowerstate", "()I");
-   GET_METHOD_ID(env, android_app->getBatteryLevel, class,
-         "getBatteryLevel", "()I");
+   GET_METHOD_ID(env, android_app->getBatteryStatus, class,
+         "getBatteryStatus", "()I");
    GET_METHOD_ID(env, android_app->setSustainedPerformanceMode, class,
          "setSustainedPerformanceMode", "(Z)V");
    GET_METHOD_ID(env, android_app->setWindowSettings, class,

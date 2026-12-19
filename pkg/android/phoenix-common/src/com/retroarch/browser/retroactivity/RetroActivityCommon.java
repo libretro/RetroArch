@@ -1450,21 +1450,6 @@ public class RetroActivityCommon extends NativeActivity
     return supported;
   }
 
-  public int getBatteryLevel()
-  {
-    IntentFilter ifilter = new IntentFilter(Intent.ACTION_BATTERY_CHANGED);
-    // This doesn't actually register anything (or need to) because we know this particular intent is sticky and we do not specify a BroadcastReceiver anyway
-    Intent batteryStatus = registerReceiver(null, ifilter);
-    int level = batteryStatus.getIntExtra(BatteryManager.EXTRA_LEVEL, 0);
-    int scale = batteryStatus.getIntExtra(BatteryManager.EXTRA_SCALE, 100);
-
-    float percent = ((float)level / (float)scale) * 100.0f;
-
-    Log.i("RetroActivity", "battery: level = " + level + ", scale = " + scale + ", percent = " + percent);
-
-    return (int)percent;
-  }
-
   /**
    * The refresh rate the screen is actually running at, in Hz, or 0
    * if it cannot be determined.
@@ -1881,29 +1866,31 @@ public class RetroActivityCommon extends NativeActivity
     return Build.VERSION.SDK_INT >= Build.VERSION_CODES.M ? AudioOutputs.caps(this, id) : -1;
   }
 
-  public int getPowerstate()
-  {
-    IntentFilter ifilter = new IntentFilter(Intent.ACTION_BATTERY_CHANGED);
-    // This doesn't actually register anything (or need to) because we know this particular intent is sticky and we do not specify a BroadcastReceiver anyway
-    Intent batteryStatus = registerReceiver(null, ifilter);
-    int status = batteryStatus.getIntExtra(BatteryManager.EXTRA_STATUS, -1);
-    boolean hasBattery = batteryStatus.getBooleanExtra(BatteryManager.EXTRA_PRESENT, false);
-    boolean isCharging = (status == BatteryManager.BATTERY_STATUS_CHARGING);
-    boolean isCharged = (status == BatteryManager.BATTERY_STATUS_FULL);
-    int powerstate = FRONTEND_POWERSTATE_NONE;
+  private static final IntentFilter BATTERY_FILTER =
+      new IntentFilter(Intent.ACTION_BATTERY_CHANGED);
 
-    if (isCharged)
+  /** Power state in the high byte, battery percentage in the low byte. */
+  public int getBatteryStatus()
+  {
+    Intent battery = registerReceiver(null, BATTERY_FILTER);
+    if (battery == null)
+      return FRONTEND_POWERSTATE_NONE;
+
+    int status = battery.getIntExtra(BatteryManager.EXTRA_STATUS, -1);
+    int powerstate;
+    if (status == BatteryManager.BATTERY_STATUS_FULL)
       powerstate = FRONTEND_POWERSTATE_CHARGED;
-    else if (isCharging)
+    else if (status == BatteryManager.BATTERY_STATUS_CHARGING)
       powerstate = FRONTEND_POWERSTATE_CHARGING;
-    else if (!hasBattery)
+    else if (!battery.getBooleanExtra(BatteryManager.EXTRA_PRESENT, false))
       powerstate = FRONTEND_POWERSTATE_NO_SOURCE;
     else
       powerstate = FRONTEND_POWERSTATE_ON_POWER_SOURCE;
 
-    Log.i("RetroActivity", "power state = " + powerstate);
-
-    return powerstate;
+    int level = battery.getIntExtra(BatteryManager.EXTRA_LEVEL, 0);
+    int scale = battery.getIntExtra(BatteryManager.EXTRA_SCALE, 100);
+    int percent = scale > 0 ? (int)((float)level / scale * 100.0f) : 0;
+    return (powerstate << 8) | Math.max(0, Math.min(100, percent));
   }
 
   public boolean isAndroidTV()
