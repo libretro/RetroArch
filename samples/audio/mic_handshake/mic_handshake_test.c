@@ -613,6 +613,7 @@ static void resampler_choice_case(void)
 {
    static const struct { unsigned rate; bool fl; bool i16; bool f32; } cases[] = {
       { 0,     false, false, false },
+      { 0,     true,  false, false },
       { 44100, false, true,  false },
       { 44100, true,  false, true  }
    };
@@ -638,7 +639,9 @@ static void resampler_choice_case(void)
                the_mic->resampler_data ? " float" : "");
          failures++;
       }
-      if (cases[c].i16 || cases[c].f32)
+      if (!cases[c].rate && mic_driver_st.dual_mono_frames)
+         failures++;
+      if (cases[c].i16 || cases[c].fl)
       {
          pthread_t dev;
          size_t    per_frame = (size_t)(CORE_RATE / FPS), heard = 0, i, j;
@@ -807,7 +810,12 @@ static void capture_slice_case(void)
    size_t n = AUDIO_CHUNK_SIZE_NONBLOCKING;
    unsigned pass;
 
-   if (!mic_driver_allocate_frames(&st)
+   /* Reopen at a different rate, then reuse the larger allocation. */
+   if (!mic_driver_allocate_frames(&st, false) || !st.input_frames
+         || st.dual_mono_frames || st.resampled_frames
+         || !mic_driver_allocate_frames(&st, true)
+         || !mic_driver_allocate_frames(&st, false)
+         || !st.dual_mono_frames || !st.resampled_frames
          || !retro_spsc_init(&mic.outgoing_samples, 64))
       abort();
    st.driver = &clocked_mic;

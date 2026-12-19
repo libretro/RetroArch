@@ -17602,18 +17602,13 @@ static void mic_driver_microphone_handle_free(retro_microphone_t *microphone, bo
    /* Do NOT free the microphone handle itself! It's allocated statically! */
 }
 
-/* The staging buffers the mic read pipeline flushes through. Only
- * allocated once a core actually opens a microphone: with mic
- * support enabled by default, allocating them at driver init cost
- * every session over 800KB that all but a handful ever used.
- * Freed and nulled by deinit, so a later open reallocates.
- *
- * A flush uses either the float or the integer resampler. Both need
- * two disjoint stereo regions, sized for the wider float format.
- * The device reads into the output region first. Its mono input is
- * consumed in full when building dual mono, before resampling starts.
- * At unity rate the input goes directly to the ring instead. */
-static bool mic_driver_allocate_frames(microphone_driver_state_t *mic_st)
+/* Matching rates need only a mono slice for float conversion or
+ * draining a full ring. A later open can grow it before capture starts.
+ * Resampling needs two disjoint stereo regions shared by the integer
+ * and float paths. Device input expires after dual-mono expansion,
+ * so the resampler can reuse its storage for output. */
+static bool mic_driver_allocate_frames(microphone_driver_state_t *mic_st,
+      bool resample)
 {
    /* Capture expands one slice to dual mono without changing its
     * frame count. Only the resampler output needs the ratio headroom. */
@@ -17622,17 +17617,22 @@ static bool mic_driver_allocate_frames(microphone_driver_state_t *mic_st)
    size_t dual_mono    = AUDIO_ARENA_NEXT(0, max_frames * 2, AUDIO_ARENA_ALIGN_FLOAT);
    float *arena;
 
-   if (mic_st->arena_float)
+   if (mic_st->arena_float && (!resample || mic_st->dual_mono_frames))
       return true;
 
-   arena = (float*)memalign_alloc(64, (dual_mono + input_frames * 2) * sizeof(float));
+   arena = (float*)memalign_alloc(64, sizeof(float) *
+         (resample ? dual_mono + input_frames * 2 : input_frames));
    if (!arena)
       return false;
 
+   if (mic_st->arena_float)
+      memalign_free(mic_st->arena_float);
    mic_st->arena_float                   = arena;
    mic_st->input_frames                  = arena;
    mic_st->input_frames_length           = input_frames * sizeof(float);
-   /* Need room for dual-mono frames */
+   if (!resample)
+      return true;
+
    mic_st->dual_mono_frames              = arena + dual_mono;
    mic_st->dual_mono_frames_length       = input_frames * sizeof(float) * 2;
    mic_st->resampled_frames              = arena;
@@ -17719,12 +17719,10 @@ static bool mic_driver_open_mic_internal(retro_microphone_t* microphone)
    unsigned setting_audio_latency        = settings->uints.microphone_latency;
    unsigned audio_latency                = MAX(runloop_audio_latency, setting_audio_latency);
    size_t max_samples                    = AUDIO_CHUNK_SIZE_NONBLOCKING * 1 * AUDIO_MAX_RATIO;
+   bool rates_match;
 
    if (!microphone || !mic_driver || !(mic_st->flags & MICROPHONE_DRIVER_FLAG_ACTIVE))
       return false;
-
-   if (!mic_driver_allocate_frames(mic_st))
-      goto error;
 
    microphone->outgoing_size = max_samples * sizeof(int16_t);
    microphone->outgoing_init = retro_spsc_init(&microphone->outgoing_samples,
@@ -17764,7 +17762,10 @@ static bool mic_driver_open_mic_internal(retro_microphone_t* microphone)
    microphone->resampler_data_int16    = NULL;
    microphone->resampler_int16_process = NULL;
    microphone->resampler_int16_free    = NULL;
-   if (fabs(microphone->orig_ratio - 1.0f) < 1e-8)
+   rates_match = fabs(microphone->orig_ratio - 1.0f) < 1e-8;
+   if (!mic_driver_allocate_frames(mic_st, !rates_match))
+      goto error;
+   if (rates_match)
       RARCH_LOG("[Microphone] Resampler path: none (rates match).\n");
    else
    {
