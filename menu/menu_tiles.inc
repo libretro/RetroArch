@@ -889,11 +889,41 @@ static bool menu_tiles_can_transfer(const char *path)
          path_is_absolute(path) && !strstr(path, "://");
 }
 
-static bool menu_tiles_file_pressed(void)
+static bool menu_tiles_file_type(unsigned type)
 {
-   return tiles_press_type != FILE_TYPE_DIRECTORY &&
-         tiles_press_type != FILE_TYPE_PARENT_DIRECTORY &&
-         tiles_press_type != FILE_TYPE_USE_DIRECTORY;
+   return type != FILE_TYPE_DIRECTORY && type != FILE_TYPE_PARENT_DIRECTORY &&
+         type != FILE_TYPE_USE_DIRECTORY && type != FILE_TYPE_NONE;
+}
+
+/* Replace the marks only after the complete filtered listing has been
+ * captured. A directory walk preview may still be missing rows. */
+static void menu_tiles_select_all(const file_list_t *list, const char *path)
+{
+   struct menu_tile_set picked = {0};
+   struct menu_tile_pick **tail = &picked.first;
+   size_t i;
+   if (!list->browser_sortable || !menu_tiles_can_transfer(path))
+      goto fail;
+   for (i = 0; i < list->size; i++)
+   {
+      const char *name = list->list[i].path;
+      if (!name || !*name || !menu_tiles_file_type(list->list[i].type))
+         continue;
+      if (!(*tail = menu_tiles_pick(path, name)))
+         goto fail;
+      tail = &(*tail)->next;
+      picked.count++;
+   }
+   if (!picked.count)
+      goto fail;
+   menu_tiles_clear_marks();
+   tiles_marks = picked;
+   tiles_dirty = true;
+   return;
+
+fail:
+   menu_tiles_clear_set(&picked);
+   menu_tiles_path_message(MSG_TILES_TRANSFER_FAILED);
 }
 
 static void menu_tiles_open_actions(const char *path)
@@ -908,6 +938,9 @@ static void menu_tiles_open_actions(const char *path)
       if (menu_tiles_can_move(&tiles_marks))
          panel->item[panel->actions++] = MSG_TILES_CUT_SELECTED;
 #endif
+      if (menu_tiles_can_transfer(path) && !menu_dirwalk_pending() &&
+            !menu_displaylist_filebrowser_pending())
+         panel->item[panel->actions++] = MSG_TILES_SELECT_ALL_FILES;
       panel->item[panel->actions++] = MSG_TILES_CLEAR_SELECTION;
       panel->item[panel->actions++] = MENU_ENUM_LABEL_VALUE_BASIC_MENU_CONTROLS_CANCEL;
       panel->focus = 0;
@@ -921,7 +954,7 @@ static void menu_tiles_open_actions(const char *path)
    {
       if (menu_tiles_can_transfer(path))
       {
-         if (menu_tiles_file_pressed())
+         if (menu_tiles_file_type(tiles_press_type))
          {
             panel->item[panel->actions++] = MSG_TILES_COPY_FILE;
 #ifdef MENU_TILES_NATIVE_MOVE
@@ -958,7 +991,7 @@ static void menu_tiles_open_actions(const char *path)
  * cannot silently discard the selection by changing directories. */
 static void menu_tiles_toggle_mark(const char *path)
 {
-   if (menu_tiles_file_pressed())
+   if (menu_tiles_file_type(tiles_press_type))
       menu_tiles_transfer_action(MSG_TILES_SELECT_FILES, path);
    else
       menu_tiles_open_actions(path);
@@ -1152,6 +1185,11 @@ static int menu_tiles_item_action(enum menu_action action)
       if (action == MENU_ACTION_CANCEL || panel->focus == count-1 ||
             !menu_tiles_context(&list, &path) || !menu_tiles_panel_valid(list, path))
          return 0;
+      if (panel->item[panel->focus] == MSG_TILES_SELECT_ALL_FILES)
+      {
+         menu_tiles_select_all(list, path);
+         return 0;
+      }
       if (menu_tiles_transfer_action(panel->item[panel->focus], path))
          return 0;
       if (panel->item[panel->focus] == MSG_TILES_COPY_PATH)
@@ -2008,7 +2046,7 @@ bool menu_tiles_update(struct menu_media_controls *media, unsigned dims, bool bl
          bool dragged = (st->input_state.pointer.flags & MENU_INP_PTR_FLG_DRAGGED) != 0;
          /* A touch must be stationary through the hold threshold.
           * Crossing it midway through a scroll must never pick up a file. */
-         if (tiles_press >= 0 && !tiles_scrolled && menu_tiles_file_pressed() &&
+         if (tiles_press >= 0 && !tiles_scrolled && menu_tiles_file_type(tiles_press_type) &&
                menu_tiles_can_transfer(path) &&
                (!tiles_marks.count || *menu_tiles_mark(tiles_press_name)))
          {

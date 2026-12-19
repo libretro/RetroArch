@@ -1146,6 +1146,23 @@ static void tiles_batch(const char *fixture, unsigned ok, unsigned cancel)
    tiles_select_files(ok);
    tiles_pad(cancel);
    CHECK(stack_depth() == depth, "Back left the folder instead of clearing marks");
+   /* Select All Files precedes Clear Selection and Cancel. */
+   tiles_select_files(ok);
+   tiles_item_panel();
+   for (i = 0; i < 3; i++)
+      tiles_pad(RETRO_DEVICE_ID_JOYPAD_UP);
+   tiles_pad(ok);
+   tiles_item_panel();
+   tiles_pad(ok);
+   tiles_paste_into_folder(ok, depth);
+   for (i = 0; i < 9; i++)
+   {
+      snprintf(path, sizeof(path), "%s/folder/%u.png", root, i);
+      CHECK(path_get_size(path) == 1, "Select All Files missed file %u", i);
+      unlink(path);
+   }
+   snprintf(path, sizeof(path), "%s/folder/folder", root);
+   CHECK(!path_is_valid(path), "Select All Files included the destination");
    tiles_select_files(ok);
 #ifdef RENAME_NOREPLACE
    /* Move the other two, retaining the first checkmark for retry. */
