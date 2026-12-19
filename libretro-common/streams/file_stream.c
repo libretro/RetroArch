@@ -140,6 +140,8 @@ struct RFILE
     * seek, since the latch re-arms on the first failure and not per
     * byte; never clearing costs per-byte reads without bound. */
    bool rbuf_no_tell;
+   /* A zero read ended the current span. Reset on every new fill. */
+   bool rbuf_at_end;
    /* Sequential read lookahead.  Only filestream_rbuf_fill() ever
     * puts bytes here, and only gets/getc/getline/scanf
     * trigger a fill; every other operation on the handle either
@@ -479,6 +481,7 @@ static int filestream_rbuf_fill(RFILE *stream)
          || (uint64_t)got > stream->rbuf_cap)
       return 0;
 
+   stream->rbuf_at_end   = false;
    stream->rbuf_file_off = off;
    stream->rbuf_pos      = 0;
    stream->rbuf_len      = (size_t)got;
@@ -1343,6 +1346,33 @@ static int fs_scan_wide(const char **pp, const fs_scan_spec_t *sp,
    return (int)(p - start);
 }
 
+/* Keep the unconsumed suffix across refills. A positive short read
+ * may have split a token, so continue until the scan window is full
+ * or the backend stops. The physical cursor stays at the span end. */
+static void filestream_scan_extend(RFILE *stream)
+{
+   size_t left = stream->rbuf_len - stream->rbuf_pos;
+   if (stream->rbuf_pos)
+   {
+      memmove(stream->rbuf, stream->rbuf + stream->rbuf_pos, left);
+      stream->rbuf_file_off += (int64_t)stream->rbuf_pos;
+      stream->rbuf_pos = 0;
+      stream->rbuf_len = left;
+   }
+   while (stream->rbuf_len < FILESTREAM_SCANF_WINDOW - 1)
+   {
+      size_t space = stream->rbuf_cap - stream->rbuf_len;
+      int64_t got = filestream_raw_read(stream,
+            stream->rbuf + stream->rbuf_len, (int64_t)space);
+      if (got <= 0 || (uint64_t)got > space)
+      {
+         stream->rbuf_at_end = got == 0;
+         break;
+      }
+      stream->rbuf_len += (size_t)got;
+   }
+}
+
 int filestream_vscanf(RFILE *stream, const char *format, va_list *args)
 {
    char       *buf;
@@ -1358,23 +1388,21 @@ int filestream_vscanf(RFILE *stream, const char *format, va_list *args)
    if (!stream)
       return EOF;
 
-   /* A fresh short read is itself the scan window. For a partially
-    * consumed buffer, fall back below if a conversion could cross
-    * its end. Never overwrite a byte in a VFS-owned mapping. */
-   buffered = stream->rbuf_len - stream->rbuf_pos >= FILESTREAM_SCANF_WINDOW;
-   if (!stream->rbuf_len)
-   {
-      int filled = filestream_rbuf_fill(stream);
-      if (!filled)
-         return EOF;
-      buffered = filled > 0 && stream->rbuf_cap >= FILESTREAM_SCANF_WINDOW;
-   }
+   if (!stream->rbuf_len && !filestream_rbuf_fill(stream))
+      return EOF;
+   buffered = stream->rbuf_len && stream->rbuf_cap >= FILESTREAM_SCANF_WINDOW;
    if (buffered)
    {
+      size_t left = stream->rbuf_len - stream->rbuf_pos;
+      if (left < FILESTREAM_SCANF_WINDOW && !stream->rbuf_at_end)
+      {
+         filestream_scan_extend(stream);
+         left = stream->rbuf_len - stream->rbuf_pos;
+      }
       buf = (char*)stream->rbuf + stream->rbuf_pos;
       maxlen = FILESTREAM_SCANF_WINDOW - 1;
-      if (stream->rbuf_len < FILESTREAM_SCANF_WINDOW)
-         maxlen = (int64_t)stream->rbuf_len;
+      if (left < FILESTREAM_SCANF_WINDOW)
+         maxlen = (int64_t)left;
       else
          saved = buf[maxlen];
    }
@@ -1395,6 +1423,14 @@ int filestream_vscanf(RFILE *stream, const char *format, va_list *args)
       maxlen = filestream_read(stream, buf, FILESTREAM_SCANF_WINDOW - 1);
       if (maxlen <= 0 || maxlen >= FILESTREAM_SCANF_WINDOW)
          return EOF;
+      while (startpos >= 0 && maxlen < FILESTREAM_SCANF_WINDOW - 1)
+      {
+         int64_t want = FILESTREAM_SCANF_WINDOW - 1 - maxlen;
+         int64_t got = filestream_read(stream, buf + maxlen, want);
+         if (got <= 0 || got > want)
+            break;
+         maxlen += got;
+      }
    }
    buf[maxlen] = '\0';
 

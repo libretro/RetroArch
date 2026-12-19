@@ -236,6 +236,70 @@ static void test_short_writes(void)
    filestream_vfs_init(&info);
 }
 
+static const char scan_text[] = "123456789 987654321!";
+
+static int64_t RETRO_CALLCONV scan_read(struct retro_vfs_file_handle *file,
+      void *buf, uint64_t len)
+{
+   size_t left = sizeof(scan_text) - 1 - accepted;
+   (void)file;
+   if (len > 7)
+      len = 7;
+   if (len > left)
+      len = left;
+   memcpy(buf, scan_text + accepted, (size_t)len);
+   accepted += (size_t)len;
+   return (int64_t)len;
+}
+
+static int64_t RETRO_CALLCONV scan_tell(struct retro_vfs_file_handle *file)
+{
+   (void)file;
+   return (int64_t)accepted;
+}
+
+static int64_t RETRO_CALLCONV scan_seek(struct retro_vfs_file_handle *file,
+      int64_t off, int whence)
+{
+   (void)file;
+   if (whence != RETRO_VFS_SEEK_POSITION_START
+         || off < 0 || (uint64_t)off >= sizeof(scan_text))
+      return -1;
+   accepted = (size_t)off;
+   return off;
+}
+
+static void test_scan_short_reads(void)
+{
+   const char *path = "filestream_scan_short.txt";
+   struct retro_vfs_interface v = {0};
+   struct retro_vfs_interface_info info = {FILESTREAM_REQUIRED_VFS_VERSION, &v};
+   RFILE *f;
+   v.read = scan_read;
+   v.tell = scan_tell;
+   v.seek = scan_seek;
+   accepted = 0;
+   filestream_vfs_init(&info);
+   f = filestream_open(path, RETRO_VFS_FILE_ACCESS_READ_WRITE, 0);
+   CHECK(f, "open for short scans");
+   if (f)
+   {
+      int value = 0;
+      CHECK(filestream_scanf(f, "%d", &value) == 1 && value == 123456789
+            && filestream_tell(f) == 9, "first token spans short reads");
+      CHECK(filestream_scanf(f, "%d", &value) == 1 && value == 987654321
+            && filestream_getc(f) == '!' && filestream_getc(f) == EOF,
+            "second token and trailing delimiter survive short reads");
+      filestream_rewind(f);
+      CHECK(filestream_scanf(f, "%d", &value) == 1 && value == 123456789,
+            "rewinding after EOF starts a new scan window");
+      filestream_close(f);
+      filestream_delete(path);
+   }
+   info.iface = NULL;
+   filestream_vfs_init(&info);
+}
+
 static void test_scan_window(void)
 {
    const char *path = "filestream_scan_window.txt";
@@ -282,6 +346,7 @@ int main(void)
 
    test_short_writes();
    test_scan_window();
+   test_scan_short_reads();
    CHECK(long_line("filestream_printf_short.txt", 10),
          "a short line is written whole");
    CHECK(long_line("filestream_printf_edge.txt", 1019),
