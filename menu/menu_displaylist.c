@@ -10946,6 +10946,11 @@ static int picker_apply(const char *path, const char *label, unsigned type,
    unsigned r = picker_rgb >> 16;
    unsigned g = (picker_rgb >> 8) & 255;
    unsigned b = picker_rgb & 255;
+
+   /* Preserve the original storage precision and dirty flag on a no-op. */
+   if (picker_rgb == picker_read(picker_target))
+      return action_cancel_pop_default(path, label, type, idx);
+
    switch (picker_target)
    {
       case MENU_ENUM_LABEL_VALUE_PICKER_NOTIFICATION:
@@ -11032,7 +11037,13 @@ static int picker_right(unsigned type, const char *label, bool wrap)
 static int picker_restore(const char *path, const char *label, unsigned type,
       size_t idx, size_t entry_idx)
 {
-   picker_rgb = picker_read(picker_target);
+   unsigned saved = picker_read(picker_target);
+   /* Palette restores the whole draft. On a channel row keep the
+    * adjustments made to the other two channels. */
+   if (!idx)
+      picker_rgb = saved;
+   else if (idx <= 3)
+      menu_picker_set_channel((unsigned)idx, (saved >> (8 * (3 - idx))) & 255);
    return 0;
 }
 
