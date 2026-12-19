@@ -2693,11 +2693,16 @@ static int action_ok_file_load_with_detect_core_collection(const char *path,
 
 void menu_apply_wallpaper_path(const char *path)
 {
+   struct menu_state *menu = menu_state_get_ptr();
    settings_t *settings = config_get_ptr();
    settings->uints.menu_xmb_shader_pipeline = XMB_SHADER_PIPELINE_WALLPAPER;
    if (path != settings->paths.path_menu_wallpaper)
       configuration_set_string(settings, settings->paths.path_menu_wallpaper, path);
    settings->flags |= SETTINGS_FLG_MODIFIED;
+   if (menu->driver_ctx && menu->driver_ctx->environ_cb
+         && menu->driver_ctx->environ_cb(MENU_ENVIRON_SET_WALLPAPER,
+               settings->paths.path_menu_wallpaper, menu->userdata) == 0)
+      return;
    task_push_image_load(settings->paths.path_menu_wallpaper,
          gfx_surface_wants_rgba(), 0, menu_display_wallpaper_cap(),
          menu_display_handle_wallpaper_upload, NULL);

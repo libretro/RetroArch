@@ -2288,6 +2288,40 @@ static void xmb_path_dynamic_wallpaper(xmb_handle_t *xmb, char *s, size_t len)
    }
 }
 
+static void xmb_set_wallpaper(xmb_handle_t *xmb, const char *path, bool reset)
+{
+   if (path[0])
+   {
+      if (reset)
+      {
+         xmb_context_bg_destroy(xmb);
+
+         if (!menu_display_submit_wallpaper_file(gfx_surface_still(
+               &xmb->textures.bg, gfx_display_texture_filter()),
+               path, gfx_surface_wants_rgba()))
+            task_push_image_load(path,
+                  gfx_surface_wants_rgba(), 0,
+                  menu_display_wallpaper_cap(),
+                  menu_display_handle_wallpaper_upload, NULL);
+      }
+      else
+         task_push_image_load(path,
+               gfx_surface_wants_rgba(), 0,
+               menu_display_wallpaper_cap(),
+               menu_display_handle_wallpaper_upload, NULL);
+
+      free(xmb->bg_file_path);
+      xmb->bg_file_path = strdup(path);
+   }
+   else
+   {
+      xmb_load_image(xmb, NULL, MENU_IMAGE_NONE);
+
+      free(xmb->bg_file_path);
+      xmb->bg_file_path = NULL;
+   }
+}
+
 static void xmb_update_dynamic_wallpaper(xmb_handle_t *xmb, bool reset)
 {
    char path[PATH_MAX_LENGTH];
@@ -2300,41 +2334,8 @@ static void xmb_update_dynamic_wallpaper(xmb_handle_t *xmb, bool reset)
    if (!path_is_valid(path))
       path[0] = '\0';
 
-   if (     !string_is_equal(path, xmb->bg_file_path
-               ? xmb->bg_file_path : "")
-         || reset)
-   {
-      if (path[0])
-      {
-         if (reset)
-         {
-            xmb_context_bg_destroy(xmb);
-
-            if (!menu_display_submit_wallpaper_file(gfx_surface_still(
-                  &xmb->textures.bg, gfx_display_texture_filter()),
-                  path, gfx_surface_wants_rgba()))
-               task_push_image_load(path,
-                     gfx_surface_wants_rgba(), 0,
-                     menu_display_wallpaper_cap(),
-                     menu_display_handle_wallpaper_upload, NULL);
-         }
-         else
-            task_push_image_load(path,
-                  gfx_surface_wants_rgba(), 0,
-                  menu_display_wallpaper_cap(),
-                  menu_display_handle_wallpaper_upload, NULL);
-
-         free(xmb->bg_file_path);
-         xmb->bg_file_path = strdup(path);
-      }
-      else
-      {
-         xmb_load_image(xmb, NULL, MENU_IMAGE_NONE);
-
-         free(xmb->bg_file_path);
-         xmb->bg_file_path = NULL;
-      }
-   }
+   if (reset || !string_is_equal(path, xmb->bg_file_path ? xmb->bg_file_path : ""))
+      xmb_set_wallpaper(xmb, path, reset);
 }
 
 static void xmb_update_savestate_thumbnail_path(void *data, unsigned i)
@@ -4693,6 +4694,9 @@ static int xmb_environ(enum menu_environ_cb type, void *data, void *userdata)
 
    switch (type)
    {
+      case MENU_ENVIRON_SET_WALLPAPER:
+         xmb_set_wallpaper(xmb, (const char*)data, false);
+         return 0;
       case MENU_ENVIRON_DROP_HIT_ENTRY:
          {
             const struct menu_drop_row *row = (const struct menu_drop_row*)data;
@@ -10282,7 +10286,7 @@ XMB_NOINLINE static void xmb_draw_bg(
    /* Draw background wallpaper */
    if (     draw.texture
          && (  xmb_color_theme == XMB_THEME_WALLPAPER
-            || ((bg_file_path && *bg_file_path) && !strstr(bg_file_path, FILE_PATH_BACKGROUND_IMAGE))))
+            || (bg_file_path && *bg_file_path)))
    {
       draw.color = &coord_white[0];
 
