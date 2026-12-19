@@ -879,9 +879,13 @@ enum menu_meter_style
 {
    MENU_METER_THUMB,
    MENU_METER_LINE,
-   MENU_METER_SEGMENTS
+   MENU_METER_SEGMENTS,
+   MENU_METER_PALETTE
 };
 
+/* Opaque ARGB for the selected color or an adjacent palette swatch. */
+uint32_t menu_picker_neighbor(int delta);
+uint32_t menu_setting_color_preview(const menu_entry_t *entry);
 bool menu_setting_has_scale(const menu_entry_t *entry);
 bool menu_entry_is_settings_link(const menu_entry_t *entry);
 unsigned menu_setting_choice_count(const menu_entry_t *entry, unsigned *index);

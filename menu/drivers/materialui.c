@@ -6920,12 +6920,16 @@ static void materialui_render_menu_entry_default(
 
             if (entry_selected && menu_setting_has_scale(entry) && usable_width > 0)
             {
+               bool palette = entry->enum_idx == MENU_ENUM_LABEL_VALUE_PICKER_PALETTE
+                     && usable_width >= mui->font_data.list.glyph_width * 36;
                unsigned w = MIN((unsigned)usable_width / 4,
                      (unsigned)mui->font_data.list.glyph_width * 7);
                menu_setting_meter_draw(p_disp, userdata, video_dims, entry,
-                     entry_x + (int)node->entry_width - entry_margin - (int)w,
-                     entry_y + (int)node->entry_height - (int)(w / 12) - 2,
-                     w, entry_value_color, MENU_METER_THUMB);
+                     entry_x + (palette ? ((int)node->entry_width - (int)w) / 2 :
+                        (int)node->entry_width - entry_margin - (int)w),
+                     entry_y + (palette ? (int)node->entry_height / 2 :
+                        (int)node->entry_height - (int)(w / 12) - 2),
+                     w, entry_value_color, palette ? MENU_METER_PALETTE : MENU_METER_THUMB);
             }
             /* Draw value string */
             gfx_display_draw_text(mui->font_data.list.font, draw_value,

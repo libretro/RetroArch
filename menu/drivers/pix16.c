@@ -2806,9 +2806,29 @@ static size_t pix16_setting_indicator(pix16_t *pix, int left, int right,
       if (fraction >= 0.0f && fraction <= 1.0f)
       {
          unsigned lit = (unsigned)(fraction * 8 + 0.5f);
+         uint32_t preview = menu_setting_color_preview(entry);
+         if (preview)
+         {
+            if (entry->enum_idx <= MENU_ENUM_LABEL_VALUE_PICKER_PALETTE)
+            {
+               if (entry->enum_idx == MENU_ENUM_LABEL_VALUE_PICKER_PALETTE)
+               {
+                  int j;
+                  for (j = -2; j <= 2; j++)
+                     if (j)
+                        pix16_fill(pix, x - 23 + j * 7, y + 1, 5, 5,
+                              pix->conv(menu_picker_neighbor(j)));
+               }
+               pix16_fill(pix, x - 24, y, 7, 7, color);
+               pix16_fill(pix, x - 23, y + 1, 5, 5, pix->conv(preview));
+               return entry->enum_idx == MENU_ENUM_LABEL_VALUE_PICKER_PALETTE ? 6 : 4;
+            }
+            pix16_fill(pix, x - 36, y, 7, 7, color);
+            pix16_fill(pix, x - 35, y + 1, 5, 5, pix->conv(preview));
+         }
          for (i = 0; i < 8; i++)
-            pix16_fill(pix, x - 36 + (int)i * 4,
-                  y + (i < lit ? 1 : 5), 3, i < lit ? 5 : 1, color);
+            pix16_fill(pix, x - 4 - (8 - (int)i) * (preview ? 3 : 4),
+                  y + (i < lit ? 1 : 5), preview ? 2 : 3, i < lit ? 5 : 1, color);
          return 5;
       }
    }

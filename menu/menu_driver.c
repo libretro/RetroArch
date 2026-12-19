@@ -4053,13 +4053,24 @@ static bool menu_setting_is_range(const menu_entry_t *entry)
 
 bool menu_setting_has_scale(const menu_entry_t *entry)
 {
-   return entry->setting_type == ST_STRING_OPTIONS || menu_setting_is_range(entry);
+   return entry->setting_type == ST_STRING_OPTIONS || menu_setting_is_range(entry)
+         || (entry->enum_idx >= MENU_ENUM_LABEL_VALUE_PICKER_NOTIFICATION
+            && entry->enum_idx <= MENU_ENUM_LABEL_VALUE_PICKER_BLUE);
 }
 
 float menu_setting_meter_fraction(const menu_entry_t *entry)
 {
    const rarch_setting_t *s;
    float value;
+   if (entry->enum_idx >= MENU_ENUM_LABEL_VALUE_PICKER_NOTIFICATION
+         && entry->enum_idx <= MENU_ENUM_LABEL_VALUE_PICKER_BLUE)
+   {
+      unsigned shift;
+      if (entry->enum_idx < MENU_ENUM_LABEL_VALUE_PICKER_RED)
+         return 0.0f;
+      shift = 8 * (MENU_ENUM_LABEL_VALUE_PICKER_BLUE - entry->enum_idx);
+      return ((menu_setting_color_preview(entry) >> shift) & 255) / 255.0f;
+   }
    if (!menu_setting_is_range(entry))
       return -1.0f;
    s = menu_setting_find_enum(entry->enum_idx);
@@ -4100,6 +4111,38 @@ void menu_setting_meter_draw(gfx_display_t *disp, void *userdata,
       return;
 
    h = MAX(1u, width / 48);
+   if (!choices)
+   {
+      uint32_t preview = menu_setting_color_preview(entry);
+      if (preview)
+      {
+         bool palette = entry->enum_idx == MENU_ENUM_LABEL_VALUE_PICKER_PALETTE;
+         unsigned w = palette ? width / 5 :
+               entry->enum_idx < MENU_ENUM_LABEL_VALUE_PICKER_RED ? width : width / 4;
+         int j;
+         for (j = palette ? -2 : 0; j <= (palette ? 2 : 0); j++)
+         {
+            uint32_t rgb = j ? menu_picker_neighbor(j) : preview;
+            bool large = palette && (style == MENU_METER_PALETTE || style == MENU_METER_SEGMENTS);
+            unsigned height = large ? (j ? w * 2 / 3 : w) : (j ? 2 * h : 3 * h);
+            for (i = 0; i < 16; i += 4)
+            {
+               rgba[i]     = ((rgb >> 16) & 255) / 255.0f;
+               rgba[i + 1] = ((rgb >> 8) & 255) / 255.0f;
+               rgba[i + 2] = (rgb & 255) / 255.0f;
+               rgba[i + 3] = alpha;
+            }
+            gfx_display_draw_quad(disp, userdata, dims,
+                  x + (palette ? (j + 2) * (int)w : 0),
+                  large ? y - (int)height / 2 : (j ? y : y - (int)h),
+                  VIDEO_SCALE_PACK(palette ? w - h : w, height), dims, rgba, NULL);
+         }
+         if (palette || w == width)
+            return;
+         x += w + 2 * h;
+         width -= w + 2 * h;
+      }
+   }
    fill = (unsigned)(fraction * width + 0.5f);
    for (i = 0; i < 16; i += 4)
    {

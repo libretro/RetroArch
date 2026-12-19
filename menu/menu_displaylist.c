@@ -10811,6 +10811,226 @@ static VIDEO_NOINLINE unsigned menu_displaylist_parse_build_list(
    return count;
 }
 
+/* Only one picker can be on the menu stack. Back discards the draft
+ * without ever writing to the configuration. */
+static enum msg_hash_enums picker_target;
+static unsigned picker_rgb;
+
+static unsigned picker_byte(float channel)
+{
+   if (!(channel > 0.0f))
+      return 0;
+   return channel >= 1.0f ? 255 : (unsigned)(channel * 255.0f + 0.5f);
+}
+
+static unsigned picker_read(enum msg_hash_enums id)
+{
+   const settings_t *s = config_get_ptr();
+   switch (id)
+   {
+      case MENU_ENUM_LABEL_VALUE_PICKER_NOTIFICATION:
+         return (picker_byte(s->floats.video_msg_color_r) << 16)
+              | (picker_byte(s->floats.video_msg_color_g) << 8)
+              | picker_byte(s->floats.video_msg_color_b);
+      case MENU_ENUM_LABEL_VALUE_PICKER_BACKGROUND:
+         return ((s->uints.video_msg_bgcolor_red & 255) << 16)
+              | ((s->uints.video_msg_bgcolor_green & 255) << 8)
+              | (s->uints.video_msg_bgcolor_blue & 255);
+      case MENU_ENUM_LABEL_VALUE_PICKER_FONT:
+         return ((s->uints.menu_font_color_red & 255) << 16)
+              | ((s->uints.menu_font_color_green & 255) << 8)
+              | (s->uints.menu_font_color_blue & 255);
+#ifdef _3DS
+      case MENU_ENUM_LABEL_VALUE_PICKER_BOTTOM_FONT:
+         return ((s->ints.bottom_font_color_red & 255) << 16)
+              | ((s->ints.bottom_font_color_green & 255) << 8)
+              | (s->ints.bottom_font_color_blue & 255);
+#endif
+      default:
+         return picker_rgb;
+   }
+}
+
+uint32_t menu_setting_color_preview(const menu_entry_t *entry)
+{
+   if (entry->enum_idx < MENU_ENUM_LABEL_VALUE_PICKER_NOTIFICATION || entry->enum_idx > MENU_ENUM_LABEL_VALUE_PICKER_BLUE)
+      return 0;
+   return 0xff000000u | picker_read(entry->enum_idx);
+}
+
+static int picker_apply(const char *path, const char *label, unsigned type,
+      size_t idx, size_t entry_idx)
+{
+   settings_t *s = config_get_ptr();
+   unsigned r = picker_rgb >> 16;
+   unsigned g = (picker_rgb >> 8) & 255;
+   unsigned b = picker_rgb & 255;
+   switch (picker_target)
+   {
+      case MENU_ENUM_LABEL_VALUE_PICKER_NOTIFICATION:
+         s->floats.video_msg_color_r = r / 255.0f;
+         s->floats.video_msg_color_g = g / 255.0f;
+         s->floats.video_msg_color_b = b / 255.0f;
+         break;
+      case MENU_ENUM_LABEL_VALUE_PICKER_BACKGROUND:
+         s->uints.video_msg_bgcolor_red   = r;
+         s->uints.video_msg_bgcolor_green = g;
+         s->uints.video_msg_bgcolor_blue  = b;
+         break;
+      case MENU_ENUM_LABEL_VALUE_PICKER_FONT:
+         s->uints.menu_font_color_red   = r;
+         s->uints.menu_font_color_green = g;
+         s->uints.menu_font_color_blue  = b;
+         break;
+#ifdef _3DS
+      case MENU_ENUM_LABEL_VALUE_PICKER_BOTTOM_FONT:
+         s->ints.bottom_font_color_red   = r;
+         s->ints.bottom_font_color_green = g;
+         s->ints.bottom_font_color_blue  = b;
+         break;
+#endif
+      default:
+         return 0;
+   }
+   s->flags |= SETTINGS_FLG_MODIFIED;
+   return action_cancel_pop_default(path, label, type, idx);
+}
+
+uint32_t menu_picker_neighbor(int delta)
+{
+   static const unsigned palette[] = {
+      0xffffff, 0xc0c0c0, 0x808080, 0x404040, 0x000000,
+      0xff4040, 0xff9000, 0xffe040, 0x80e040, 0x20cc80,
+      0x00e0e0, 0x4090ff, 0x5050ff, 0xa060ff, 0xff60b0
+   };
+   unsigned i, n = ARRAY_SIZE(palette);
+   for (i = 0; i < n && palette[i] != picker_rgb; i++) {}
+   if (i == n)
+      i = delta > 0 ? n - 1 : 0;
+   return 0xff000000u | palette[(i + n + delta) % n];
+}
+
+static int picker_adjust(int delta, bool wrap)
+{
+   size_t row = menu_state_get_ptr()->selection_ptr;
+   if (!row)
+      picker_rgb = menu_picker_neighbor(delta) & 0xffffff;
+   else if (row <= 3)
+   {
+      unsigned shift = (3 - row) * 8;
+      int value = (int)((picker_rgb >> shift) & 255) + delta;
+      if (wrap || (value >= 0 && value <= 255))
+         picker_rgb = (picker_rgb & ~(255u << shift))
+                    | (((unsigned)value & 255) << shift);
+   }
+   return 0;
+}
+
+static int picker_left(unsigned type, const char *label, bool wrap)
+{
+   return picker_adjust(-1, wrap);
+}
+
+static int picker_right(unsigned type, const char *label, bool wrap)
+{
+   return picker_adjust(1, wrap);
+}
+
+static int picker_restore(const char *path, const char *label, unsigned type,
+      size_t idx, size_t entry_idx)
+{
+   picker_rgb = picker_read(picker_target);
+   return 0;
+}
+
+static int picker_next(const char *path, const char *label, unsigned type,
+      size_t idx, size_t entry_idx)
+{
+   return picker_adjust(1, true);
+}
+
+static size_t picker_value(file_list_t *list, unsigned *w, unsigned type,
+      unsigned i, const char *label, char *s, size_t len,
+      const char *path, char *s2, size_t len2)
+{
+   const menu_file_list_cbs_t *cbs = (const menu_file_list_cbs_t*)
+         list->list[i].actiondata;
+   enum msg_hash_enums id = cbs->enum_idx;
+   if (len2)
+      strlcpy(s2, path, len2);
+   *w = id >= MENU_ENUM_LABEL_VALUE_PICKER_RED ? 3 : 7;
+   if (!len)
+      return 0;
+   if (id >= MENU_ENUM_LABEL_VALUE_PICKER_RED)
+      return snprintf(s, len, "%u", (picker_rgb >> (8 * (MENU_ENUM_LABEL_VALUE_PICKER_BLUE - id))) & 255);
+   return snprintf(s, len, "#%06X", picker_read(id));
+}
+
+static int picker_open(const char *, const char *, unsigned, size_t, size_t);
+
+static bool picker_row(file_list_t *list, enum msg_hash_enums id)
+{
+   menu_file_list_cbs_t *cbs;
+   if (!menu_entries_append_action(list, id, "", id))
+      return false;
+   cbs = (menu_file_list_cbs_t*)list->list[list->size - 1].actiondata;
+   if (!cbs)
+      return false;
+   cbs->action_ok = id < MENU_ENUM_LABEL_VALUE_PICKER_PALETTE ? picker_open :
+         id == MENU_ENUM_LABEL_VALUE_PICKER_APPLY ? picker_apply : picker_next;
+   if (id != MENU_ENUM_LABEL_VALUE_PICKER_APPLY)
+      cbs->action_get_value = picker_value;
+   if (id >= MENU_ENUM_LABEL_VALUE_PICKER_PALETTE && id <= MENU_ENUM_LABEL_VALUE_PICKER_BLUE)
+   {
+      cbs->action_start = picker_restore;
+      cbs->action_left  = picker_left;
+      cbs->action_right = picker_right;
+   }
+   return true;
+}
+
+static int picker_list(menu_displaylist_info_t *info)
+{
+   unsigned id;
+   menu_entries_clear(info->list);
+   for (id = MENU_ENUM_LABEL_VALUE_PICKER_PALETTE; id <= MENU_ENUM_LABEL_VALUE_PICKER_APPLY; id++)
+      if (!picker_row(info->list, (enum msg_hash_enums)id))
+         return -1;
+   info->flags |= MD_FLAG_NEED_REFRESH | MD_FLAG_NEED_PUSH;
+   return menu_displaylist_process(info) ? 0 : -1;
+}
+
+static int picker_title(const char *path, const char *label, unsigned type,
+      char *s, size_t len)
+{
+   strlcpy(s, msg_hash_to_str(picker_target), len);
+   return 1;
+}
+
+static int picker_open(const char *path, const char *label, unsigned type,
+      size_t idx, size_t entry_idx)
+{
+   menu_list_t *lists = menu_state_get_ptr()->entries.list;
+   file_list_t *list  = MENU_LIST_GET_SELECTION(lists, 0);
+   file_list_t *stack = MENU_LIST_GET(lists, 0);
+   menu_file_list_cbs_t *cbs = (menu_file_list_cbs_t*)list->list[idx].actiondata;
+   menu_displaylist_info_t info;
+   picker_target = cbs->enum_idx;
+   picker_rgb    = picker_read(picker_target);
+   menu_displaylist_info_init(&info);
+   info.list          = stack;
+   info.type          = type;
+   info.directory_ptr = idx;
+   info.label         = (char*)"color_picker";
+   info.path          = (char*)path;
+   if (!menu_displaylist_ctl(DISPLAYLIST_GENERIC, &info, config_get_ptr()))
+      return -1;
+   cbs = (menu_file_list_cbs_t*)stack->list[stack->size - 1].actiondata;
+   cbs->action_deferred_push = picker_list;
+   cbs->action_get_title     = picker_title;
+   return menu_displaylist_process(&info) ? 0 : -1;
+}
+
 static VIDEO_NOINLINE unsigned menu_displaylist_parse_selective_list(
       file_list_t *list, settings_t *settings,
       const menu_displaylist_build_info_selective_t *rows, unsigned n,
@@ -10818,10 +11038,46 @@ static VIDEO_NOINLINE unsigned menu_displaylist_parse_selective_list(
 {
    unsigned i, count = 0;
    for (i = 0; i < n; i++)
+   {
+      if (!include_everything && rows[i].checked && i + 2 < n)
+      {
+         enum msg_hash_enums id = MSG_UNKNOWN;
+         switch (rows[i].enum_idx)
+         {
+            case MENU_ENUM_LABEL_VIDEO_MESSAGE_COLOR_RED:
+               id = MENU_ENUM_LABEL_VALUE_PICKER_NOTIFICATION;
+               break;
+            case MENU_ENUM_LABEL_VIDEO_MESSAGE_BGCOLOR_RED:
+               id = MENU_ENUM_LABEL_VALUE_PICKER_BACKGROUND;
+               break;
+#ifdef HAVE_XMB
+            case MENU_ENUM_LABEL_MENU_FONT_COLOR_RED:
+               if (settings->bools.menu_show_advanced_settings)
+                  id = MENU_ENUM_LABEL_VALUE_PICKER_FONT;
+               break;
+#endif
+#ifdef _3DS
+            case MENU_ENUM_LABEL_BOTTOM_FONT_COLOR_RED:
+               id = MENU_ENUM_LABEL_VALUE_PICKER_BOTTOM_FONT;
+               break;
+#endif
+            default:
+               break;
+         }
+         if (id != MSG_UNKNOWN
+               && list == MENU_LIST_GET_SELECTION(menu_state_get_ptr()->entries.list, 0)
+               && picker_row(list, id))
+         {
+            i += 2;
+            count++;
+            continue;
+         }
+      }
       if ((include_everything || rows[i].checked)
             && MENU_DISPLAYLIST_PARSE_SETTINGS_ENUM(list,
                rows[i].enum_idx, rows[i].parse_type, false) == 0)
          count++;
+   }
    return count;
 }
 

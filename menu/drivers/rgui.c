@@ -6629,16 +6629,35 @@ static void rgui_render_toggle_switch(
  * the value. Leave another column blank between the two. */
 static void rgui_setting_scale(rgui_t *rgui, unsigned dims,
       unsigned value_x, unsigned y, unsigned count, unsigned mark,
-      bool choice, uint16_t color)
+      bool choice, uint16_t color, const menu_entry_t *entry)
 {
+   uint32_t preview = menu_setting_color_preview(entry);
    unsigned i;
    unsigned cell   = rgui->font_width_stride;
-   unsigned step   = (5 * cell) / count;
+   unsigned step   = ((preview ? 3 : 5) * cell) / count;
    unsigned height = rgui->font_height_stride / 2;
    unsigned left   = value_x - cell - step * count;
 
    if (step < 2 || !height)
       return;
+   if (preview && entry->enum_idx <= MENU_ENUM_LABEL_VALUE_PICKER_PALETTE)
+   {
+      bool palette = entry->enum_idx == MENU_ENUM_LABEL_VALUE_PICKER_PALETTE;
+      int j;
+      for (j = palette ? -2 : 0; j <= (palette ? 2 : 0); j++)
+      {
+         unsigned h = j ? height : height + 2;
+         rgui_color_rect(rgui->frame_buf.data, rgui->frame_buf.stride, dims,
+               value_x - (4 - j) * cell, y + (rgui->font_height_stride - h) / 2,
+               cell - 1, h, argb32_to_pixel_platform_format(
+                     j ? menu_picker_neighbor(j) : preview));
+      }
+      return;
+   }
+   if (preview)
+      rgui_color_rect(rgui->frame_buf.data, rgui->frame_buf.stride, dims,
+            left - 2 * cell, y + (rgui->font_height_stride - height) / 2,
+            2 * cell - 2, height, argb32_to_pixel_platform_format(preview));
    for (i = 0; i < count; i++)
    {
       bool lit = choice ? i == mark : i < mark;
@@ -8074,7 +8093,7 @@ static void rgui_render(void *data, unsigned dims,
                   if (scale_count)
                      rgui_setting_scale(rgui, p_disp->framebuf_dims, value_x, y,
                            scale_count, scale_mark, entry->setting_type == ST_STRING_OPTIONS,
-                           entry_value_color);
+                           entry_value_color, entry);
                   /* Print entry value */
                   rgui_blit_line(rgui,
                         ticker_x_offset + value_x,
