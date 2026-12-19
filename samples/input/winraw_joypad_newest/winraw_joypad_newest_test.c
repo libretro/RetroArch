@@ -541,6 +541,24 @@ int main(void)
       {
          BYTE prior[] = { 2, 0, 0, 0,  4, 6, 0, 0 };
          BYTE pair[]  = { 1, 0, 0, 0,  3, 7, 0, 0 };
+         /* With all four IDs held, a single update to ID 1
+          * needs no extra slot before IDs 2 and 1 arrive. */
+         winraw_joypad_take_hid(HELD, packet, 4, 3, NULL);
+         winraw_joypad_take_hid(HELD, prior + 4, 4, 1, NULL);
+         report_copies = 0;
+         winraw_joypad_take_hid(HELD, pair, 4, 1, &next_record.hid);
+         winraw_joypad_take_hid(HELD, next_record.hid.bRawData, 4, 2, NULL);
+         if (report_copies != 2 || held->count != 4
+               || held->data[held->order[0]][1] != 7
+               || held->data[held->order[1]][1] != 6
+               || held->data[held->order[2]][1] != 8
+               || held->data[held->order[3]][1] != 9)
+         {
+            printf("FAIL: full set update needed %u copies\n", report_copies);
+            failures++;
+         }
+         winraw_joypad_parse_held();
+
          winraw_joypad_take_hid(HELD, prior, 4, 2, NULL);
          report_copies = 0;
          winraw_joypad_take_hid(HELD, pair, 4, 2, &next_record.hid);

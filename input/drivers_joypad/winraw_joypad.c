@@ -2091,16 +2091,24 @@ static INLINE void winraw_joypad_hold_report(int slot, const BYTE *report,
    }
 }
 
+static INLINE bool winraw_joypad_owns_id(const winraw_joypad_held_t *held,
+      unsigned owned, BYTE id)
+{
+   unsigned i;
+   for (i = 0; i < owned; i++)
+      if (held->data[held->order[i]][0] == id)
+         return true;
+   return false;
+}
+
 /* A held ID or an earlier occurrence in this packet already has
  * a slot. Callers inspect at most WINRAW_JOYPAD_HELD_IDS reports. */
 static INLINE bool winraw_joypad_known_id(const winraw_joypad_held_t *held,
       unsigned owned, const RAWHID *following, const BYTE *data)
 {
    const BYTE *prior;
-   unsigned i;
-   for (i = 0; i < owned; i++)
-      if (held->data[held->order[i]][0] == data[0])
-         return true;
+   if (winraw_joypad_owns_id(held, owned, data[0]))
+      return true;
    for (prior = following->bRawData; prior != data;
          prior += following->dwSizeHid)
       if (prior[0] == data[0])
@@ -2194,8 +2202,11 @@ void winraw_joypad_take_hid(HANDLE device, const BYTE *data,
             return;
          held = &winraw_joypad_held[slot];
          room = WINRAW_JOYPAD_HELD_IDS - held->count;
-         /* Reserve one slot for this report. Repeated IDs in a
-          * longer packet need no additional slots. */
+         /* Count the current slot as available for an update.
+          * Only search when the free slots alone may not suffice. */
+         if (following->dwCount > 1 && following->dwCount > room
+               && winraw_joypad_owns_id(held, held->count, data[0]))
+            room++;
          for (i = 1; room && i < WINRAW_JOYPAD_HELD_IDS
                && i < following->dwCount; i++, next += following->dwSizeHid)
          {
