@@ -221,6 +221,7 @@ void create_gl_context(HWND hwnd, bool *quit)
    bool debug                           = hwr->debug_context;
 #endif
    bool cached                          = false;
+   bool hw_context                      = hwr->context_type != RETRO_HW_CONTEXT_NONE;
 
 #ifdef __WINRT__
    win32_hdc                            = (HDC)(hwnd);
@@ -239,8 +240,9 @@ void create_gl_context(HWND hwnd, bool *quit)
    else
    {
       win32_hrc         = wglCreateContext(win32_hdc);
-      /* We'll create shared context later if not. */
-      if (win32_hrc && !core_context && !debug)
+      /* Menu and software frames use the window context alone. A
+       * hardware core needs its share group before rendering starts. */
+      if (win32_hrc && hw_context && !core_context && !debug)
       {
          win32_hw_hrc   = wglCreateContext(win32_hdc);
          if (win32_hw_hrc)
@@ -355,7 +357,7 @@ void create_gl_context(HWND hwnd, bool *quit)
                   break;
                }
 
-               if (wgl_flags & WGL_FLAG_USE_HW_CTX)
+               if (hw_context && (wgl_flags & WGL_FLAG_USE_HW_CTX))
                {
                   win32_hw_hrc = pcreate_context(win32_hdc, context, attribs);
 
