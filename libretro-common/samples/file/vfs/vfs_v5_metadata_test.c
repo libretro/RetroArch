@@ -359,7 +359,12 @@ static void test_copy(const char *dir)
       int rc, st;
       int64_t done = 0;
       snprintf(cdst, sizeof(cdst), "%s/cancelled.bin", dir);
-      h = filestream_copy_begin(src, cdst, 0);
+      {
+         char caller_dst[512];
+         strcpy(caller_dst, cdst);
+         h = filestream_copy_begin(src, caller_dst, 0);
+         memset(caller_dst, 0, sizeof(caller_dst));
+      }
       CHECK(h != NULL, "begin for cancellation before the first step");
       if (h)
       {

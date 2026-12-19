@@ -6572,8 +6572,6 @@ static void vfs_copy_handle_free(struct retro_vfs_copy_handle *h)
    if (h->in)  retro_vfs_file_close_impl(h->in);
    if (h->out) retro_vfs_file_close_impl(h->out);
    free(h->buf);
-   free(h->src);
-   free(h->dst);
    free(h);
 }
 
@@ -6943,6 +6941,7 @@ struct retro_vfs_copy_handle *retro_vfs_copy_begin_impl(
       const char *src, const char *dst, unsigned flags)
 {
    struct retro_vfs_copy_handle *h = NULL;
+   size_t src_len, dst_len;
    int64_t src_size = 0;
    int     sflags, dflags;
    bool    native   = true; /* both ends are plain paths */
@@ -6971,6 +6970,32 @@ struct retro_vfs_copy_handle *retro_vfs_copy_begin_impl(
          return NULL;
       if (!(flags & RETRO_VFS_COPY_OVERWRITE))
          return NULL;
+   }
+
+   /* Own both paths for the lifetime of the copy. Reserve storage before
+    * removing an existing destination or creating its parents. */
+   src_len = strlen(src);
+   dst_len = strlen(dst);
+   if (src_len > SIZE_MAX - sizeof(*h) - 2
+         || dst_len > SIZE_MAX - sizeof(*h) - 2 - src_len)
+      return NULL;
+   h = (struct retro_vfs_copy_handle*)malloc(
+         sizeof(*h) + src_len + dst_len + 2);
+   if (!h)
+      return NULL;
+   memset(h, 0, sizeof(*h));
+#if defined(VFS_HAVE_COPY_FILE_RANGE)
+   h->in_fd = h->out_fd = -1;
+#endif
+   h->src    = (char*)(h + 1);
+   h->dst    = h->src + src_len + 1;
+   memcpy(h->src, src, src_len + 1);
+   memcpy(h->dst, dst, dst_len + 1);
+   h->total  = src_size;
+   h->status = RETRO_VFS_COPY_RUNNING;
+
+   if (dflags & RETRO_VFS_STAT_IS_VALID)
+   {
       /* cp -f semantics: a stale read-only dst must not defeat an
        * explicit overwrite, and a fresh inode is what the kernel
        * paths want anyway.  Windows refuses to delete a read-only
@@ -6980,46 +7005,32 @@ struct retro_vfs_copy_handle *retro_vfs_copy_begin_impl(
          if (     !(dflags & RETRO_VFS_STAT_IS_READONLY)
                || retro_vfs_set_readonly_impl(dst, 0) != 0
                || retro_vfs_file_remove_impl(dst) != 0)
-            return NULL;
+            goto fail_before_open;
       }
    }
    else
    {
       /* Parent directory of dst, if dst has one. */
-      const char *last = strrchr(dst, '/');
-      const char *bs   = strrchr(dst, '\\');
-      if (bs > last)
-         last = bs;
-      if (last && last > dst)
+      char *dst_dir = h->dst;
+      size_t n = dst_len;
+      while (n && dst_dir[n - 1] != '/' && dst_dir[n - 1] != '\\')
+         n--;
+      if (n > 1)
       {
-         size_t n = (size_t)(last - dst);
-         char  *dst_dir;
-         int    parent_ok;
-         if (n >= PATH_MAX_LENGTH || !(dst_dir = (char*)malloc(n + 1)))
-            return NULL;
-         memcpy(dst_dir, dst, n);
+         int parent_ok;
+         n--;
+         if (n >= PATH_MAX_LENGTH)
+            goto fail_before_open;
          dst_dir[n] = '\0';
          /* mkdir reports "exists" for a file of that name too, so
           * confirm the parent really is a directory. */
          parent_ok =   vfs_copy_mkdir_parents(dst_dir) == 0
                     && (retro_vfs_stat_full(dst_dir, NULL, NULL) & RETRO_VFS_STAT_IS_DIRECTORY);
-         free(dst_dir);
+         dst_dir[n] = dst[n];
          if (!parent_ok)
-            return NULL;
+            goto fail_before_open;
       }
    }
-
-   if (!(h = (struct retro_vfs_copy_handle*)calloc(1, sizeof(*h))))
-      return NULL;
-#if defined(VFS_HAVE_COPY_FILE_RANGE)
-   h->in_fd = h->out_fd = -1;
-#endif
-   h->src    = strdup(src);
-   h->dst    = strdup(dst);
-   h->total  = src_size;
-   h->status = RETRO_VFS_COPY_RUNNING;
-   if (!h->src || !h->dst)
-      goto fail;
 
    /* Fast paths only when both ends are native. */
 #if defined(HAVE_SMBCLIENT)
@@ -7065,6 +7076,10 @@ struct retro_vfs_copy_handle *retro_vfs_copy_begin_impl(
    if (vfs_copy_open_portable(h) != 0)
       goto fail;
    return h;
+
+fail_before_open:
+   free(h);
+   return NULL;
 
 fail:
    vfs_copy_handle_free(h);
