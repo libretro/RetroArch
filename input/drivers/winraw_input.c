@@ -1498,13 +1498,28 @@ static uint16_t winraw_held_mods(const winraw_input_t *wr)
    return mod;
 }
 
-/* Hands the held key events on. Called last in winraw_poll(), from a
- * copy, and touches the driver no more once the first is delivered:
- * what an event sets off is not this function's to know. */
-static void winraw_kev_deliver(winraw_input_t *wr)
+static INLINE void winraw_kev_send(uint32_t event)
+{
+   input_keyboard_event((event >> 16) & 1,
+         input_keymaps_translate_keysym_to_rk(event & 0xFFFF),
+         0, (uint16_t)(event >> 17), RETRO_DEVICE_KEYBOARD);
+}
+
+/* Keep the full queue buffer off the short delivery path. */
+static void winraw_kev_batch(const uint32_t *events, unsigned n)
 {
    uint32_t ev[WINRAW_KEV_SIZE];
    unsigned i;
+
+   memcpy(ev, events, n * sizeof(ev[0]));
+   for (i = 0; i < n; i++)
+      winraw_kev_send(ev[i]);
+}
+
+/* The first callback can reuse the queue or destroy the driver.
+ * Capture the entire batch before delivering any of it. */
+static void winraw_kev_deliver(winraw_input_t *wr)
+{
    unsigned n = wr->kev_n;
 
    if (!n)
@@ -1518,13 +1533,17 @@ static void winraw_kev_deliver(winraw_input_t *wr)
       return;
    }
 #endif
-   memcpy(ev, wr->kev, n * sizeof(ev[0]));
    wr->kev_n = 0;
-
-   for (i = 0; i < n; i++)
-      input_keyboard_event((ev[i] >> 16) & 1,
-            input_keymaps_translate_keysym_to_rk(ev[i] & 0xFFFF),
-            0, (uint16_t)(ev[i] >> 17), RETRO_DEVICE_KEYBOARD);
+   if (n <= 2)
+   {
+      uint32_t first  = wr->kev[0];
+      uint32_t second = n == 2 ? wr->kev[1] : 0;
+      winraw_kev_send(first);
+      if (n == 2)
+         winraw_kev_send(second);
+   }
+   else
+      winraw_kev_batch(wr->kev, n);
 }
 
 /* One keyboard or mouse report, however it was read. False for a

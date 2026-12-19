@@ -48,6 +48,7 @@
  * not have the focus. */
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 
 #include <retro_atomic.h>
 #include <windows.h>
@@ -65,7 +66,19 @@ static BOOL WINAPI test_peek_message(LPMSG msg, HWND wnd, UINT first,
 }
 #define PeekMessageA test_peek_message
 
+static const void *watched_queue;
+static unsigned queue_copies;
+
+static void *test_copy(void *dst, const void *src, size_t len)
+{
+   if (src == watched_queue)
+      queue_copies++;
+   return memcpy(dst, src, len);
+}
+
+#define memcpy test_copy
 #include "input/drivers/winraw_input.c"
+#undef memcpy
 #include "gfx/common/win32_foreground.h"
 
 /* The frontend, as far as the driver links against it. */
@@ -273,11 +286,20 @@ bool win32_hotplug_due(void) { return false; }
 #define SEEN_MAX 64
 static struct { bool down; unsigned code; uint16_t mod; DWORD tid; } seen[SEEN_MAX];
 static unsigned seen_n;
+static winraw_input_t *refill;
 
 void input_keyboard_event(bool down, unsigned code, uint32_t character,
       uint16_t mod, unsigned device)
 {
    (void)character; (void)device;
+   if (refill)
+   {
+      /* A callback may immediately reuse the queue. */
+      refill->kev[0] = WINRAW_KEV_PACK(0x20, true, 0);
+      refill->kev[1] = WINRAW_KEV_PACK(0x21, true, 0);
+      refill->kev_n  = 2;
+      refill = NULL;
+   }
    if (seen_n < SEEN_MAX)
    {
       seen[seen_n].down = down;
@@ -445,6 +467,28 @@ int main(void)
    if (!wr)
       return 1;
    CHECK(!wr->window, "init made the window");
+   wr->kb_focus = true;
+   watched_queue = wr->kev;
+   for (i = 1; i <= 3; i++)
+   {
+      seen_n = queue_copies = 0;
+      wr->kev[0] = WINRAW_KEV_PACK(0x1e, true, RETROKMOD_SHIFT);
+      wr->kev[1] = WINRAW_KEV_PACK(0x1e, false, 0);
+      wr->kev[2] = WINRAW_KEV_PACK(0x30, true, 0);
+      wr->kev_n = i;
+      refill = wr;
+      winraw_kev_deliver(wr);
+      CHECK(seen_n == i && seen[0].down && seen[0].code == 0x1e
+            && seen[0].mod == RETROKMOD_SHIFT
+            && (i < 2 || (!seen[1].down && seen[1].code == 0x1e))
+            && (i < 3 || seen[2].code == 0x30), "batch of %u changed", i);
+      CHECK(i > 2 || !queue_copies, "copied a batch of %u", i);
+      winraw_kev_deliver(wr);
+      CHECK(seen_n == i + 2 && seen[i].code == 0x20 && seen[i + 1].code == 0x21,
+            "lost events queued by the callback");
+   }
+   seen_n = 0;
+   watched_queue = NULL;
    winraw_poll(wr);
    raw_window = wr->window;
    CHECK(raw_window && IsWindow(raw_window), "the first poll made no window");
