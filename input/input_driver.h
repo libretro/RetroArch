@@ -2017,7 +2017,9 @@ void input_config_set_mouse_display_name(unsigned port, const char *name);
 void input_config_clear_mouse_info(void);
 void input_config_set_mouse_device(unsigned idx, const char *device,
       uint16_t vid, uint16_t pid, bool hidden);
-const char *input_config_get_mouse_device(unsigned idx);
+/* Borrow MAX_INPUT_DEVICES records for a main-thread menu scan.
+ * The driver may replace their contents when the device list changes. */
+const input_mouse_info_t *input_config_get_mouse_info(void);
 /* Whether Mouse Index offers this index. Where the input driver
  * lists its mice, the ones on the desk are offered - not an index
  * with no mouse, and not one the driver says to leave out (a keyboard
@@ -2027,7 +2029,6 @@ const char *input_config_get_mouse_device(unsigned idx);
 bool input_config_mouse_offered(unsigned idx);
 uint16_t input_config_get_mouse_vid(unsigned idx);
 uint16_t input_config_get_mouse_pid(unsigned idx);
-bool input_config_get_mouse_hidden(unsigned idx);
 
 /* The keyboards the input driver can tell apart, for the menu
  * (Information > Input Information). A driver that lists its

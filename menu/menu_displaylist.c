@@ -4779,6 +4779,7 @@ static unsigned menu_displaylist_parse_input_info(file_list_t *list)
    unsigned port;
    unsigned count          = 0;
    unsigned keyboards      = 0;
+   const input_mouse_info_t *mouse_info;
    bool skip_mouse[MAX_INPUT_DEVICES] = {false};
    unsigned mice           = 0;
 #ifdef HAVE_RGUI
@@ -4979,9 +4980,8 @@ static unsigned menu_displaylist_parse_input_info(file_list_t *list)
       snprintf(entry, sizeof(entry),
             msg_hash_to_str(MENU_ENUM_LABEL_VALUE_KEYBOARD_DEVICE_NAME),
             port + 1, name);
-      if (menu_entries_append(list, entry, "",
-            MENU_ENUM_LABEL_SYSTEM_INFO_KEYBOARD_ENTRY,
-            MENU_SETTINGS_CORE_INFO_NONE, 0, port, NULL))
+      if (menu_entries_append_info(list, entry,
+            MENU_ENUM_LABEL_SYSTEM_INFO_KEYBOARD_ENTRY, port))
       {
          count++;
          keyboards++;
@@ -4999,47 +4999,40 @@ static unsigned menu_displaylist_parse_input_info(file_list_t *list)
       snprintf(entry, sizeof(entry),
             msg_hash_to_str(MENU_ENUM_LABEL_VALUE_KEYBOARD_SYSTEM_NAME),
             input_driver_get_ident());
-      if (menu_entries_append(list, entry, "",
-            MENU_ENUM_LABEL_SYSTEM_INFO_KEYBOARD_ENTRY,
-            MENU_SETTINGS_CORE_INFO_NONE, 0, MAX_INPUT_DEVICES, NULL))
-         count++;
+      count += menu_entries_append_info(list, entry,
+            MENU_ENUM_LABEL_SYSTEM_INFO_KEYBOARD_ENTRY, MAX_INPUT_DEVICES);
    }
 
    /* The mice. Each is numbered by its Mouse Index, the number a port
     * is given it by. One mouse on the desk is often more than one of
     * the input driver's mice: where the driver says which belong
     * together they are one line, with all of their numbers. */
+   mouse_info = input_config_get_mouse_info();
    for (port = 0; port < MAX_INPUT_DEVICES; port++)
    {
+      const input_mouse_info_t *mouse = &mouse_info[port];
       char numbers[64];
       unsigned other;
       size_t _len;
-      const char *name;
-      const char *device;
 
-      if (skip_mouse[port])
-         continue;
-      name = input_config_get_mouse_display_name(port);
-      if (!name || input_config_get_mouse_hidden(port))
+      if (skip_mouse[port] || !*mouse->display_name || mouse->hidden)
          continue;
 
       _len = snprintf(numbers, sizeof(numbers), "%u", port + 1);
-      device = input_config_get_mouse_device(port);
       /* The first visible index owns the row. Mark its other indices
        * here so later rows never need to scan backwards. */
-      if (*device)
+      if (*mouse->device)
       {
          for (other = port + 1; other < MAX_INPUT_DEVICES; other++)
          {
             if (skip_mouse[other])
                continue;
-            if (!input_config_get_mouse_display_name(other)
-                  || input_config_get_mouse_hidden(other))
+            if (!*mouse_info[other].display_name || mouse_info[other].hidden)
             {
                skip_mouse[other] = true;
                continue;
             }
-            if (string_is_equal(device, input_config_get_mouse_device(other)))
+            if (string_is_equal(mouse->device, mouse_info[other].device))
             {
                skip_mouse[other] = true;
                if (_len < sizeof(numbers))
@@ -5051,10 +5044,9 @@ static unsigned menu_displaylist_parse_input_info(file_list_t *list)
 
       snprintf(entry, sizeof(entry),
             msg_hash_to_str(MENU_ENUM_LABEL_VALUE_MOUSE_DEVICE_NAME),
-            numbers, name);
-      if (menu_entries_append(list, entry, "",
-            MENU_ENUM_LABEL_SYSTEM_INFO_MOUSE_ENTRY,
-            MENU_SETTINGS_CORE_INFO_NONE, 0, port, NULL))
+            numbers, mouse->display_name);
+      if (menu_entries_append_info(list, entry,
+            MENU_ENUM_LABEL_SYSTEM_INFO_MOUSE_ENTRY, port))
       {
          count++;
          mice++;
@@ -5067,10 +5059,8 @@ static unsigned menu_displaylist_parse_input_info(file_list_t *list)
       snprintf(entry, sizeof(entry),
             msg_hash_to_str(MENU_ENUM_LABEL_VALUE_MOUSE_SYSTEM_NAME),
             input_driver_get_ident());
-      if (menu_entries_append(list, entry, "",
-            MENU_ENUM_LABEL_SYSTEM_INFO_MOUSE_ENTRY,
-            MENU_SETTINGS_CORE_INFO_NONE, 0, MAX_INPUT_DEVICES, NULL))
-         count++;
+      count += menu_entries_append_info(list, entry,
+            MENU_ENUM_LABEL_SYSTEM_INFO_MOUSE_ENTRY, MAX_INPUT_DEVICES);
    }
 
 #if defined(HAVE_NETWORKING) && defined(HAVE_NETWORKGAMEPAD)

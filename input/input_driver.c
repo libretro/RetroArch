@@ -13796,10 +13796,9 @@ void input_config_set_mouse_device(unsigned idx, const char *device,
    info->hidden = hidden;
 }
 
-const char *input_config_get_mouse_device(unsigned idx)
+const input_mouse_info_t *input_config_get_mouse_info(void)
 {
-   return (idx < MAX_INPUT_DEVICES)
-      ? input_driver_st.input_mouse_info[idx].device : "";
+   return input_driver_st.input_mouse_info;
 }
 
 bool input_config_mouse_offered(unsigned idx)
@@ -13827,12 +13826,6 @@ uint16_t input_config_get_mouse_pid(unsigned idx)
 {
    return (idx < MAX_INPUT_DEVICES)
       ? input_driver_st.input_mouse_info[idx].pid : 0;
-}
-
-bool input_config_get_mouse_hidden(unsigned idx)
-{
-   return (idx < MAX_INPUT_DEVICES)
-      && input_driver_st.input_mouse_info[idx].hidden;
 }
 
 void input_config_clear_keyboard_display_names(void)
