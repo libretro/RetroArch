@@ -3737,11 +3737,11 @@ static VFS_NOINLINE int64_t vfs_writev_descriptor(
       const struct retro_vfs_span *spans, size_t count)
 {
    int64_t total = 0;
-   size_t i = 0;
+   const struct retro_vfs_span *end = spans + count;
 #ifndef VFS_SIZE_LAZY
    int64_t pos = retro_vfs_file_tell_impl(stream);
 #endif
-   while (i < count)
+   while (spans != end)
    {
       struct iovec iov[VFS_WRITEV_MAX];
       int used = 0;
@@ -3750,13 +3750,13 @@ static VFS_NOINLINE int64_t vfs_writev_descriptor(
 
       /* Empty pieces consume neither vector slots nor syscalls.
        * Leave a piece beyond the byte limit for the next batch. */
-      while (i < count && used < VFS_WRITEV_MAX)
+      while (spans != end && used < VFS_WRITEV_MAX)
       {
-         const struct retro_vfs_span *piece = &spans[i];
+         const struct retro_vfs_span *piece = spans;
          size_t len = piece->len;
          if (len > VFS_STDIO_IO_CHUNK_MAX - want)
             break;
-         i++;
+         spans++;
          if (!len)
             continue;
          iov[used].iov_base = (void*)piece->data;
@@ -3767,16 +3767,16 @@ static VFS_NOINLINE int64_t vfs_writev_descriptor(
       if (!want)
       {
          int64_t one;
-         if (i == count)
+         if (spans == end)
             break;
          one = retro_vfs_file_write_impl(stream,
-               spans[i].data, spans[i].len);
+               spans->data, spans->len);
          if (one < 0)
             return total ? total : -1;
          total += one;
-         if ((uint64_t)one < spans[i].len)
+         if ((uint64_t)one < spans->len)
             return total;
-         i++;
+         spans++;
          continue;
       }
       do
@@ -3814,6 +3814,8 @@ int64_t retro_vfs_file_writev_impl(libretro_vfs_implementation_file *stream,
    if (!stream || (count && !spans))
       return -1;
 
+   if (!count)
+      return 0;
    if (count == 1)
       return spans[0].len ? retro_vfs_file_write_impl(stream,
             spans[0].data, spans[0].len) : 0;
