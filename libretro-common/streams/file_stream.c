@@ -211,6 +211,7 @@ static retro_vfs_write_at_t filestream_write_at_cb = NULL;
 /* VFS API v7. NULL where a frontend before it owns the files: each
  * wrapper then answers "can't be told" rather than run the local _impl
  * behind the frontend's back. */
+static filestream_mapped_ptr_cb_t filestream_mapped_ptr_cb;
 static retro_vfs_view_t           filestream_view_cb           = NULL;
 static retro_vfs_map_t            filestream_map_cb            = NULL;
 static retro_vfs_identity_t       filestream_identity_cb       = NULL;
@@ -527,6 +528,8 @@ static INLINE bool filestream_init(RFILE *output, const char *path,
    filestream_attach(output, fp, mode, hints);
    return true;
 }
+
+static INLINE int filestream_deinit(RFILE *stream);
 
 RFILE* filestream_open(const char *path, unsigned mode, unsigned hints)
 {
@@ -2172,19 +2175,29 @@ const char* filestream_get_path(RFILE *stream)
          (libretro_vfs_implementation_file*)stream->hfile);
 }
 
+static INLINE int64_t filestream_backend_view(
+      struct retro_vfs_file_handle *handle, int64_t len, const uint8_t **ptr)
+{
+   if (!filestream_read_cb)
+      return retro_vfs_file_view_impl(
+            (libretro_vfs_implementation_file*)handle, (uint64_t)len, ptr);
+   return filestream_view_cb ? filestream_view_cb(handle, (uint64_t)len, ptr) : -1;
+}
+
 /* Keep the 1 KiB window off the fully lent path. A GEKKO thread
  * has only 8 KiB of stack. Once lending stops, read from the first
  * unmatched byte without probing the same backend on every read. */
 #if defined(__GNUC__)
 __attribute__((noinline))
 #endif
-static bool filestream_matches_read(RFILE *file, const uint8_t *mem, size_t len)
+static bool filestream_matches_read(struct retro_vfs_file_handle *handle,
+      const uint8_t *mem, size_t len)
 {
    uint8_t window[FILESTREAM_MATCHES_BUF_WINDOW];
    while (len)
    {
       size_t want = len < sizeof(window) ? len : sizeof(window);
-      int64_t got = filestream_read(file, window, (int64_t)want);
+      int64_t got = filestream_backend_read(handle, window, (int64_t)want);
       if (got <= 0 || (uint64_t)got > want || memcmp(window, mem, (size_t)got))
          return false;
       mem += (size_t)got;
@@ -2197,28 +2210,41 @@ bool filestream_matches_buf(const char *path, const void *data, size_t len)
 {
    const uint8_t *mem     = (const uint8_t*)data;
    bool           match   = false;
-   RFILE         *file;
+   RFILE          file;
+   size_t         total   = len;
 
    if (!path || !*path || (len && !data) || (uint64_t)len > INT64_MAX)
       return false;
 
-   if (!(file = filestream_open(path, RETRO_VFS_FILE_ACCESS_READ,
-               RETRO_VFS_FILE_ACCESS_HINT_FREQUENT_ACCESS)))
+   if (!filestream_init(&file, path, RETRO_VFS_FILE_ACCESS_READ,
+            RETRO_VFS_FILE_ACCESS_HINT_FREQUENT_ACCESS))
       return false;
 
    /* The cheap answer, before a byte moves.  Callers that slurped the
     * file to memcmp it were paying a full-size allocation and a
     * full-file read to learn this, and learning it last. */
-   if (filestream_get_size(file) != (int64_t)len)
+   if (filestream_get_size(&file) != (int64_t)len)
       goto done;
 
    while (len)
    {
       const uint8_t *ptr = NULL;
-      int64_t got = filestream_view(file, (int64_t)len, &ptr);
+      int64_t got = filestream_backend_view(file.hfile, (int64_t)len, &ptr);
       if (got < 0)
       {
-         match = filestream_matches_read(file, mem, len);
+         /* This private stream closes after the comparison. A complete
+          * mapping can supply the suffix without a tell or seek. */
+         if (filestream_read_cb && filestream_mapped_ptr_cb)
+         {
+            int64_t size = 0;
+            ptr = filestream_mapped_ptr_cb(file.hfile, &size);
+            if (ptr && size == (int64_t)total)
+            {
+               match = !memcmp(ptr + (total - len), mem, len);
+               goto done;
+            }
+         }
+         match = filestream_matches_read(file.hfile, mem, len);
          goto done;
       }
       if (!got || (uint64_t)got > len || !ptr)
@@ -2236,7 +2262,7 @@ bool filestream_matches_buf(const char *path, const void *data, size_t len)
    match = true;
 
 done:
-   if (filestream_close(file) != 0)
+   if (filestream_deinit(&file) != 0)
       match = false;
    return match;
 }
@@ -2246,8 +2272,6 @@ done:
  * answers per handle; NULL from the callback means unmapped, same as
  * everywhere else. Without a registration, an installed VFS keeps the
  * conservative answer below. */
-static filestream_mapped_ptr_cb_t filestream_mapped_ptr_cb;
-
 void filestream_set_mapped_ptr_cb(filestream_mapped_ptr_cb_t cb)
 {
    filestream_mapped_ptr_cb = cb;
@@ -2345,16 +2369,10 @@ int64_t filestream_view(RFILE *stream, int64_t len, const uint8_t **ptr)
    if (!filestream_prepare_read(stream))
       return -1;
 
-   if (!filestream_read_cb)
-      return retro_vfs_file_view_impl(
-            (libretro_vfs_implementation_file*)stream->hfile,
-            (uint64_t)len, ptr);
-
-   /* v7: the frontend lends them itself */
-   if (filestream_view_cb)
    {
-      int64_t got = filestream_view_cb(stream->hfile, (uint64_t)len, ptr);
-      if (got >= 0 || !filestream_mapped_ptr_cb)
+      bool frontend = filestream_read_cb != NULL;
+      int64_t got = filestream_backend_view(stream->hfile, len, ptr);
+      if (!frontend || got >= 0 || !filestream_mapped_ptr_cb)
          return got;
    }
    return filestream_mapped_view(stream, len, ptr);

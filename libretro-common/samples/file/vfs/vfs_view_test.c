@@ -428,6 +428,13 @@ static int64_t RETRO_CALLCONV failed_read_cb(struct retro_vfs_file_handle *f,
    return -1;
 }
 
+static unsigned match_tells;
+static int64_t RETRO_CALLCONV match_tell(struct retro_vfs_file_handle *f)
+{
+   match_tells++;
+   return retro_vfs_file_tell_impl(f);
+}
+
 static unsigned copy_views;
 static bool lend_once;
 static unsigned declined;
@@ -601,6 +608,22 @@ static void test_short_io(void)
    filestream_vfs_init(&info);
    CHECK(filestream_copy(FIXTURE, copy) == 0 && copy_views >= 2,
          "copy writes lent spans without reading into scratch");
+   /* After one short loan the only available source is the mapping. */
+   shim_iface.tell = match_tell;
+   filestream_vfs_init(&info);
+   shim_map = body;
+   shim_map_len = FILE_LEN;
+   filestream_set_mapped_ptr_cb(shim_mapped_ptr);
+   copy_views = declined = match_tells = 0;
+   lend_once = true;
+   CHECK(filestream_matches_buf(FIXTURE, body, FILE_LEN)
+         && copy_views == 1 && declined == 1 && !match_tells,
+         "compare a mapped suffix without repositioning the stream");
+   shim_map_len--;
+   copy_views = declined = 0;
+   CHECK(!filestream_matches_buf(FIXTURE, body, FILE_LEN),
+         "partial mapping cannot supply missing bytes after a short loan");
+   lend_once = false;
    install_shim_vfs(false);
    CHECK(filestream_matches_buf(copy, body, FILE_LEN), "lent copy contents");
    copy_views = 0;
