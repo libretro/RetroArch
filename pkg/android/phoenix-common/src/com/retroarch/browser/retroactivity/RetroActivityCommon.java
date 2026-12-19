@@ -76,6 +76,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Locale;
+import java.util.concurrent.atomic.AtomicReferenceArray;
 
 /**
  * Class which provides common methods for RetroActivity related classes.
@@ -662,12 +663,31 @@ public class RetroActivityCommon extends NativeActivity
     }
   }
 
+  private static final long[] RUMBLE_LOOP = {0, 1000};
+  private static final long[] RUMBLE_PULSE = {0, 16};
+
+  /* Keep VibrationEffect out of class initialization before API 26. */
+  @TargetApi(26)
+  private static final class RumbleEffects
+  {
+    private static final AtomicReferenceArray<VibrationEffect> loops =
+        new AtomicReferenceArray<VibrationEffect>(256);
+
+    static VibrationEffect loop(int amplitude)
+    {
+      VibrationEffect effect = loops.get(amplitude);
+      if (effect == null)
+      {
+        effect = VibrationEffect.createWaveform(RUMBLE_LOOP, new int[]{0, amplitude}, 0);
+        loops.set(amplitude, effect);
+      }
+      return effect;
+    }
+  }
+
   public void doVibrate(int id, int effect, int strength, int oneShot)
   {
     Vibrator vibrator = null;
-    int repeat = 0;
-    long[] pattern = {0, 16};
-    int[] strengths = {0, strength};
 
     if (Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.JELLY_BEAN) {
       if (id == -1)
@@ -689,15 +709,13 @@ public class RetroActivityCommon extends NativeActivity
       return;
     }
 
-    if (oneShot > 0)
-      repeat = -1;
-    else
-      pattern[1] = 1000;
-
     if (Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O) {
-      vibrator.vibrate(VibrationEffect.createWaveform(pattern, strengths, repeat), vibrateAttrs());
-    }else{
-      vibrator.vibrate(pattern, repeat);
+      VibrationEffect vibration = oneShot > 0
+          ? VibrationEffect.createWaveform(RUMBLE_PULSE, new int[]{0, strength}, -1)
+          : RumbleEffects.loop(strength);
+      vibrator.vibrate(vibration, vibrateAttrs());
+    } else {
+      vibrator.vibrate(oneShot > 0 ? RUMBLE_PULSE : RUMBLE_LOOP, oneShot > 0 ? -1 : 0);
     }
   }
 
@@ -807,10 +825,7 @@ public class RetroActivityCommon extends NativeActivity
         return true;
       }
 
-      long[] timings = {0, 1000};
-      int[]  amps    = {0, singleStrength};
-      singleVibrator.vibrate(
-          VibrationEffect.createWaveform(timings, amps, 0), vibrateAttrs());
+      singleVibrator.vibrate(RumbleEffects.loop(singleStrength), vibrateAttrs());
       return true;
     }
 
@@ -822,11 +837,8 @@ public class RetroActivityCommon extends NativeActivity
     }
 
     /* Drive both motors with independent looping waveforms. */
-    long[]          timings     = {0, 1000};
-    VibrationEffect strongEffect = VibrationEffect.createWaveform(
-        timings, new int[]{0, strongStrength}, 0);
-    VibrationEffect weakEffect   = VibrationEffect.createWaveform(
-        timings, new int[]{0, weakStrength},   0);
+    VibrationEffect strongEffect = RumbleEffects.loop(strongStrength);
+    VibrationEffect weakEffect   = RumbleEffects.loop(weakStrength);
 
     CombinedVibration combined = CombinedVibration.startParallel()
         .addVibrator(vibratorIds[0], strongEffect)
@@ -1106,13 +1118,23 @@ public class RetroActivityCommon extends NativeActivity
       JoypadVibrators.remove(deviceId);
   }
 
+  /* The synchronous OUT transfer borrows the calling thread's report
+   * until it returns. Both formats overwrite the same four bytes. */
+  private static final ThreadLocal<byte[]> usbRumbleReport = new ThreadLocal<byte[]>()
+  {
+    @Override protected byte[] initialValue()
+    {
+      return new byte[48];
+    }
+  };
+
   /**
    * DS4 USB rumble: 48-byte HID SET_REPORT (class request).
    * Report ID 0x05; rumble bytes at offsets 3 (right/weak) and 4 (left/strong).
    */
   private boolean sendDs4Rumble(UsbDeviceConnection conn, int strong, int weak)
   {
-    byte[] report = new byte[48];
+    byte[] report = usbRumbleReport.get();
     report[0] = 0x05;                   /* Report ID */
     report[1] = 0x01;                   /* Flags: enable rumble */
     report[3] = (byte)(weak   & 0xFF);  /* Right motor (weak / high-freq) */
@@ -1134,7 +1156,7 @@ public class RetroActivityCommon extends NativeActivity
    */
   private boolean sendDualSenseRumble(UsbDeviceConnection conn, int strong, int weak)
   {
-    byte[] report = new byte[48];
+    byte[] report = usbRumbleReport.get();
     report[0] = 0x02;                   /* Report ID */
     report[1] = (byte)0xFF;             /* Enable compatible rumble */
     report[3] = (byte)(weak   & 0xFF);  /* Right motor */
