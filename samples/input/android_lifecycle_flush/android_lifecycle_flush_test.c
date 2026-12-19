@@ -23,10 +23,15 @@
  *      elsewhere still gets its save before the following onStop()
  *      returns.
  *   5. A resume that arrives after such a timeout stays in effect.
+ *   6. A driver reinit asked for while there is no window (between
+ *      TERM_WINDOW and INIT_WINDOW) runs only once the window is back,
+ *      also when RESUME ends the pause before INIT_WINDOW arrives, and
+ *      runs once when it is asked for on every iteration away.
  *
- * Two sabotage modes reproduce the bugs the lanes exist for and are
+ * Sabotage modes reproduce the bugs the lanes exist for and are
  * asserted to be caught: acknowledging before the save (the previous
- * behaviour) and holding the acknowledgement in the startup pump.
+ * behaviour), holding the acknowledgement in the startup pump, a reinit
+ * that is not held, and one held only while the app is paused.
  *
  * The acknowledgement and its wait are the driver's own, from
  * frontend/drivers/android_lifecycle.h; the command handling around
@@ -43,6 +48,7 @@
 #include <boolean.h>
 
 #include "../../../frontend/drivers/android_lifecycle.h"
+#include "../../../runloop_reinit_hold.h"
 
 /* APP_CMD_*, as far as the handshake cares. */
 enum
@@ -51,8 +57,14 @@ enum
    CMD_RESUME,
    CMD_PAUSE,
    CMD_STOP,
-   CMD_DESTROY
+   CMD_DESTROY,
+   CMD_INIT_WINDOW,
+   CMD_TERM_WINDOW,
+   CMD_GAINED_FOCUS,
+   CMD_LOST_FOCUS
 };
+
+#define REINIT_FLAGS 0x7
 
 #define FLUSH_MS          30
 #define ACK_TIMEOUT_MS  3000
@@ -60,6 +72,8 @@ enum
 /* Sabotage hooks: 0 = shipping behaviour. */
 static int sab_ack_before_flush = 0;
 static int sab_hold_in_pump     = 0;
+static int sab_reinit_now       = 0;
+static int sab_hold_while_idle  = 0;
 
 /* struct android_app, as far as the handshake cares. Everything the two
  * threads share sits behind mtx. */
@@ -80,6 +94,16 @@ static int  stall_ms;       /* app thread held outside the looper */
 static bool state_flushed;
 static bool state_flush_pending;
 static int  state_ack_cmd;
+
+/* The runloop's, also app-thread-only: the platform pause
+ * (runloop_set_platform_paused()), the window (runloop_set_platform_window())
+ * and the reinits run. */
+static runloop_reinit_hold_t reinit_hold;
+static bool idle;
+static bool unfocused;
+static int  idle_held_flags;   /* sab_hold_while_idle */
+static int  reinits;
+static int  reinits_without_window;
 
 static int  failures;
 static int  quiet;          /* sabotage runs: failures are expected */
@@ -151,6 +175,11 @@ static void poll_main_cmd(int cmd)
             android_lifecycle_set_state(&lc, cmd);
 
          if (cmd == CMD_PAUSE)
+            idle = true;
+         else if (cmd == CMD_RESUME && !unfocused)
+            idle = false;
+
+         if (cmd == CMD_PAUSE)
          {
             state_flush_pending = true;
             if (hold_ack)
@@ -173,9 +202,70 @@ static void poll_main_cmd(int cmd)
          else
             android_lifecycle_set_state(&lc, cmd);
          break;
+      case CMD_INIT_WINDOW:
+         reinit_hold.no_window = false;
+         break;
+      case CMD_TERM_WINDOW:
+         reinit_hold.no_window = true;
+         break;
+      case CMD_GAINED_FOCUS:
+         unfocused = false;
+         idle      = false;
+         break;
+      case CMD_LOST_FOCUS:
+         unfocused = true;
+         idle      = true;
+         break;
       default:
          break;
    }
+}
+
+static void run_reinit(int flags)
+{
+   if (!flags)
+      return;
+   reinits++;
+   if (reinit_hold.no_window)
+      reinits_without_window++;
+}
+
+/* runloop_reinit_when_present() */
+static void reinit_when_present(int flags)
+{
+   if (sab_reinit_now)
+      run_reinit(flags);
+   else if (sab_hold_while_idle)
+   {
+      if (idle)
+         idle_held_flags |= flags;
+      else
+         run_reinit(flags);
+   }
+   else
+      run_reinit(runloop_reinit_hold_ask(&reinit_hold, flags));
+}
+
+/* runloop_iterate(), as far as the held reinit goes */
+static void iterate(void)
+{
+   if (sab_hold_while_idle)
+   {
+      if (!idle)
+      {
+         run_reinit(idle_held_flags);
+         idle_held_flags = 0;
+      }
+   }
+   else if (!sab_reinit_now)
+      run_reinit(runloop_reinit_hold_take(&reinit_hold));
+}
+
+/* Each command as its own poll, with a runloop iteration after it */
+static void deliver(int cmd)
+{
+   poll_main_cmd(cmd);
+   iterate();
 }
 
 /* rarch_main(): the startup pump while pump_mode is set, the runloop
@@ -395,6 +485,114 @@ static int lane_supersede(void)
    return failures - before;
 }
 
+static void start_window_lane(void)
+{
+   android_lifecycle_init(&lc);
+   state_flushed          = false;
+   state_flush_pending    = false;
+   state_ack_cmd          = -1;
+   reinit_hold.flags      = 0;
+   reinit_hold.no_window  = false;
+   idle                   = false;
+   unfocused              = false;
+   idle_held_flags        = 0;
+   reinits                = 0;
+   reinits_without_window = 0;
+   deliver(CMD_START);
+   deliver(CMD_RESUME);
+   deliver(CMD_INIT_WINDOW);
+   deliver(CMD_GAINED_FOCUS);
+}
+
+/* 6: the bundle unpack finishing while the app is away, the focus
+ * lost with the window */
+static int lane_reinit_away(void)
+{
+   int before = failures;
+
+   start_window_lane();
+   reinit_when_present(REINIT_FLAGS);
+   expect("away: a reinit in front runs at once", reinits, 1);
+
+   deliver(CMD_PAUSE);
+   deliver(CMD_LOST_FOCUS);
+   deliver(CMD_TERM_WINDOW);
+   deliver(CMD_STOP);
+   reinit_when_present(REINIT_FLAGS);
+   iterate();
+   deliver(CMD_START);
+   deliver(CMD_RESUME);
+   expect("away: held until the window is back", reinits, 1);
+   deliver(CMD_INIT_WINDOW);
+   deliver(CMD_GAINED_FOCUS);
+   expect("away: runs once the window is back", reinits, 2);
+   expect("away: none without a window", reinits_without_window, 0);
+
+   android_lifecycle_free(&lc);
+   return failures - before;
+}
+
+/* 6: the same, with RESUME ending the pause before INIT_WINDOW - the
+ * focus loss was never applied */
+static int lane_reinit_resume_first(void)
+{
+   int before = failures;
+
+   start_window_lane();
+   deliver(CMD_PAUSE);
+   deliver(CMD_TERM_WINDOW);
+   deliver(CMD_STOP);
+   reinit_when_present(REINIT_FLAGS);
+   deliver(CMD_START);
+   deliver(CMD_RESUME);
+   expect("resume first: held until INIT_WINDOW", reinits, 0);
+   deliver(CMD_INIT_WINDOW);
+   expect("resume first: runs once the window is back", reinits, 1);
+   expect("resume first: none without a window",
+         reinits_without_window, 0);
+
+   android_lifecycle_free(&lc);
+   return failures - before;
+}
+
+/* 6: the HDR poll, which asks on every iteration until a reinit is
+ * made, with the display's HDR changed while the app is away */
+static int lane_reinit_every_iteration(void)
+{
+   int i;
+   int before = failures;
+
+   start_window_lane();
+   deliver(CMD_PAUSE);
+   deliver(CMD_LOST_FOCUS);
+   deliver(CMD_TERM_WINDOW);
+   deliver(CMD_STOP);
+   for (i = 0; i < 3; i++)
+   {
+      reinit_when_present(REINIT_FLAGS);
+      iterate();
+   }
+   deliver(CMD_START);
+   reinit_when_present(REINIT_FLAGS);
+   deliver(CMD_RESUME);
+   reinit_when_present(REINIT_FLAGS);
+   expect("every iteration: held until the window is back", reinits, 0);
+   deliver(CMD_INIT_WINDOW);
+   deliver(CMD_GAINED_FOCUS);
+   expect("every iteration: runs once the window is back", reinits, 1);
+   expect("every iteration: none without a window",
+         reinits_without_window, 0);
+
+   android_lifecycle_free(&lc);
+   return failures - before;
+}
+
+static int lanes_reinit(void)
+{
+   return lane_reinit_away() + lane_reinit_resume_first()
+        + lane_reinit_every_iteration();
+}
+
 int main(void)
 {
    int shipping;
@@ -403,6 +601,7 @@ int main(void)
    shipping += lane_pump();
    shipping += lane_stop_backstop();
    shipping += lane_supersede();
+   shipping += lanes_reinit();
    if (!shipping)
       printf("[pass] shipping handshake\n");
 
@@ -428,7 +627,27 @@ int main(void)
    else
       printf("[pass] holding the acknowledgement in the pump is caught\n");
    sab_hold_in_pump = 0;
-   quiet            = 0;
+
+   sab_reinit_now = 1;
+   if (lanes_reinit() == 0)
+   {
+      printf("[fail] a reinit run without a window was not caught\n");
+      shipping++;
+   }
+   else
+      printf("[pass] a reinit run without a window is caught\n");
+   sab_reinit_now = 0;
+
+   sab_hold_while_idle = 1;
+   if (lanes_reinit() == 0)
+   {
+      printf("[fail] a reinit held only while paused was not caught\n");
+      shipping++;
+   }
+   else
+      printf("[pass] a reinit held only while paused is caught\n");
+   sab_hold_while_idle = 0;
+   quiet               = 0;
 
    if (shipping)
    {
