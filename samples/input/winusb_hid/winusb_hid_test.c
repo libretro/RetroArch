@@ -31,6 +31,11 @@
 /* The driver leaves a request's event to the I/O manager: it never
  * resets one itself */
 #include <windows.h>
+#include <setupapi.h>
+
+/* The fixture opens its own stand-ins. Host devices must not claim
+ * their slots during the initial scan or a notification rescan. */
+#define SetupDiGetClassDevsA(g, e, w, f) INVALID_HANDLE_VALUE
 static unsigned driver_resets;
 static BOOL test_driver_reset(HANDLE h)
 {
@@ -40,6 +45,7 @@ static BOOL test_driver_reset(HANDLE h)
 #define ResetEvent test_driver_reset
 #include "input/drivers_hid/winusb_hid.c"
 #undef ResetEvent
+#undef SetupDiGetClassDevsA
 #include "input/common/sony_pad_output.h"
 #include "../joypad_bridge_checked/bridge_view.h"
 #include "input/common/input_ignore_devices.h"
@@ -49,6 +55,20 @@ bool input_device_ignored(uint16_t vid, uint16_t pid)
 { return input_ignore_devices_check(NULL, vid, pid); }
 
 /* winusb as the HID joypad driver (hid_joypad.c) has it */
+static unsigned test_view_reads, test_button_copies;
+
+static const input_pad_view_t *test_generic_view(void *data)
+{
+   test_view_reads++;
+   return winusb_generic_view(data);
+}
+
+static void test_generic_buttons(void *data, input_bits_t *buttons)
+{
+   test_button_copies++;
+   winusb_generic_get_buttons(data, buttons);
+}
+
 static void *bridge_hid;
 static int32_t bridge_button(unsigned pad, uint16_t key)
 { return winusb_hid.button(bridge_hid, pad, key); }
@@ -793,6 +813,40 @@ static void test_hidclass(const char *path)
             && !BIT256_GET(v->buttons, 1),
             "hid class: a pad with no handler: its state, hat and all, is not lent");
       CHECK(!bridge_check(hid), "hid class: a pad with no handler: its reads say what the bridge would not");
+   }
+   {
+      pad_connection_interface_t *original = hid->slots[0].iface;
+      pad_connection_interface_t counted = *original;
+      rarch_joypad_info_t info;
+      uint16_t keys[RARCH_FIRST_CUSTOM_BIND];
+      uint32_t axes[RARCH_FIRST_CUSTOM_BIND];
+      unsigned i;
+      int16_t state;
+      memset(&info, 0, sizeof(info));
+      for (i = 0; i < RARCH_FIRST_CUSTOM_BIND; i++)
+      {
+         keys[i] = 1;
+         axes[i] = AXIS_NONE;
+      }
+      keys[0] = 2;
+      keys[1] = HAT_MAP(0, HAT_RIGHT_MASK);
+      axes[2] = AXIS_NEG(1);
+      counted.view = test_generic_view;
+      counted.get_buttons = test_generic_buttons;
+      hid->slots[0].iface = &counted;
+      test_view_reads = test_button_copies = 0;
+      state = winusb_hid.state(hid, &info, keys, axes, 0);
+      CHECK(state == 7 && test_view_reads == 1 && !test_button_copies,
+            "bound buttons, hat and axis should share one borrowed view");
+      test_button_copies = 0;
+      CHECK(winusb_hid.button(hid, 0, 2) && !test_button_copies,
+            "a single button should read the borrowed view");
+      counted.view = NULL;
+      test_button_copies = 0;
+      state = winusb_hid.state(hid, &info, keys, axes, 0);
+      hid->slots[0].iface = original;
+      CHECK(state == 5 && test_button_copies == 1,
+            "without a view the binds should share one button snapshot");
    }
    g_value[0x39] = 8;    /* at rest: out of the hat's range */
    push_hreport(r, 9);

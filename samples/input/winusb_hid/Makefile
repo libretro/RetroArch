@@ -26,7 +26,9 @@ WINE ?= $(shell for w in wine wine64 /usr/lib/wine/wine64; do \
 
 all: $(TARGET)
 
-$(TARGET): $(SOURCES) $(REPO_ROOT)/input/drivers_hid/winusb_hid.c
+$(TARGET): $(SOURCES) $(REPO_ROOT)/input/drivers_hid/winusb_hid.c \
+           $(REPO_ROOT)/input/drivers_hid/usb_hid_state.h \
+           $(REPO_ROOT)/input/include/input_pad_view.h
 	$(CC) $(CFLAGS) -o $@ $(SOURCES) $(LDLIBS)
 
 check: all
