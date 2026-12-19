@@ -39,7 +39,12 @@ IOHIDElementRef IOHIDValueGetElement(IOHIDValueRef v) { return v->element; }
 CFIndex IOHIDValueGetIntegerValue(IOHIDValueRef v) { return v->v; }
 IOHIDElementType IOHIDElementGetType(IOHIDElementRef e) { return e->type; }
 uint32_t IOHIDElementGetUsagePage(IOHIDElementRef e) { return e->page; }
-uint32_t IOHIDElementGetUsage(IOHIDElementRef e) { return e->usage; }
+static unsigned test_usage_reads;
+uint32_t IOHIDElementGetUsage(IOHIDElementRef e)
+{
+   test_usage_reads++;
+   return e->usage;
+}
 IOHIDElementCookie IOHIDElementGetCookie(IOHIDElementRef e) { return e->cookie; }
 CFIndex IOHIDElementGetLogicalMin(IOHIDElementRef e) { return e->lmin; }
 CFIndex IOHIDElementGetLogicalMax(IOHIDElementRef e) { return e->lmax; }
@@ -191,15 +196,6 @@ static const input_pad_view_t *t_view(unsigned p)
 #define BUTTONS 40
 #define AXES    11
 
-static apple_input_rec_t *rec(apple_input_rec_t *r, uint32_t id, uint32_t cookie,
-      apple_input_rec_t *next)
-{
-   r->id     = id;
-   r->cookie = cookie;
-   r->next   = next;
-   return r;
-}
-
 /* a pad no handler reads on @slot, with BUTTONS buttons (cookies 100
  * on), AXES axes (200 on) and a hat (300) */
 static struct iohidmanager_hid_adapter *plug(unsigned slot)
@@ -213,9 +209,14 @@ static struct iohidmanager_hid_adapter *plug(unsigned slot)
    controls->button_count = ARRAY_SIZE(controls->buttons);
    for (i = 0; i < 32; i++)
       controls->buttons[i] = (IOHIDElementCookie)(100 + i);
-   for (i = AXES - 1; i >= 0; i--)
-      a->axes = rec(&controls->axes[i], (uint32_t)i, (uint32_t)(200 + i), a->axes);
-   a->hats = rec(&controls->hat, 0, 300, NULL);
+   controls->axis_count = AXES;
+   for (i = 0; i < AXES; i++)
+   {
+      controls->axes[i].id = (uint32_t)i;
+      controls->axes[i].cookie = (IOHIDElementCookie)(200 + i);
+   }
+   controls->has_hat = true;
+   controls->hat = 300;
    test_hid->slots[slot].data      = a;
    test_hid->slots[slot].connected = true;
    return a;
@@ -302,7 +303,8 @@ int main(void)
       test_element_count = 64;
       iohidmanager_hid_device_add(device, test_hid);
       a = (struct iohidmanager_hid_adapter*)test_hid->slots[0].data;
-      if (!a || a->input.controls.button_count != ARRAY_SIZE(expected))
+      if (!a || a->input.controls.axis_count != AXES
+            || a->input.controls.button_count != ARRAY_SIZE(expected))
          return 1;
       for (i = 0; i < ARRAY_SIZE(expected); i++)
          if (a->input.controls.buttons[i] != expected[i])
@@ -310,7 +312,8 @@ int main(void)
       for (i = 0; i < AXES; i++)
       {
          unsigned cookie = i == 1 ? 108 : i == 2 ? 107 : 106 + i;
-         if (a->input.controls.axes[i].cookie != cookie)
+         if (a->input.controls.axes[i].cookie != cookie
+               || a->input.controls.axes[i].id != i)
             bad++;
       }
       iohidmanager_hid_device_remove(device, test_hid);
@@ -318,6 +321,16 @@ int main(void)
    memset(want_axes, 0, sizeof(want_axes));
    for (s = 0; s < 2; s++)
       ad[s] = plug(slots[s]);
+
+   test_usage_reads = 0;
+   send(ad[0], kIOHIDElementTypeInput_Button, kHIDPage_Button,
+         1, 100, 0, 1, 0, 1, 0);
+   send(ad[0], kIOHIDElementTypeInput_Misc, kHIDPage_Simulation,
+         0, 200, 0, 2, 0, 2, 2);
+   if (test_usage_reads || test_hid->views[slots[0]].axes[0] != 32767)
+      return 1;
+   send(ad[0], kIOHIDElementTypeInput_Misc, kHIDPage_Simulation,
+         0, 200, 0, 2, 0, 2, 1);
 
    for (n = 0; n < 4000; n++)
    {
