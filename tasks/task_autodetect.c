@@ -902,7 +902,7 @@ static config_file_t *input_autoconfigure_index_try(
          return NULL;
       }
 
-      if (!(winner = config_file_new_take_string(f_buf, 0,
+      if (!(winner = config_file_new_take_string(f_buf, (size_t)f_len,
             profile_path)))
          return NULL;
 
@@ -1056,7 +1056,7 @@ static bool input_autoconfigure_scan_config_files_external(
                   (void**)&buf, &buf_len) || !buf)
             continue;
 
-         if (!(config = config_file_new_take_string(buf, 0,
+         if (!(config = config_file_new_take_string(buf, (size_t)buf_len,
                config_file_path)))
             continue;
 
@@ -1250,12 +1250,8 @@ static void reallocate_leading_ports(
       const char *device_display_name)
 {
    int player;
-   char settings_value[NAME_MAX_LENGTH];
-   char settings_value_device_name[NAME_MAX_LENGTH];
    unsigned prev_assigned_player_slots[MAX_USERS];
    unsigned holder;
-   unsigned int settings_value_vendor_id  = 0;
-   unsigned int settings_value_product_id = 0;
    unsigned first_free_player_slot        = MAX_USERS + 1;
    bool device_has_reserved_slot          = false;
    bool no_reservation_at_all             = true;
@@ -1311,18 +1307,15 @@ static void reallocate_leading_ports(
 
    for (player = 0; player < MAX_USERS; player++)
    {
-      if (leader[player] != player)
-         settings_value[0] = '\0';
-      else if (settings->uints.input_device_reservation_type[player] != INPUT_DEVICE_RESERVATION_NONE)
-         strlcpy(settings_value, settings->arrays.input_reserved_devices[player],
-                 sizeof(settings_value));
-      else
-         settings_value[0] = '\0';
+      const char *settings_value = settings->arrays.input_reserved_devices[player];
 
-      if (*settings_value)
+      if (     leader[player] == player
+            && settings->uints.input_device_reservation_type[player] != INPUT_DEVICE_RESERVATION_NONE
+            && *settings_value)
       {
          unsigned long parsed_vid;
          unsigned long parsed_pid;
+         bool by_id;
 
          RARCH_DBG("[Autoconf] Examining reserved device for player %d "
                    "type %d: \"%s\" against \"%04x:%04x\".\n",
@@ -1330,32 +1323,26 @@ static void reallocate_leading_ports(
                    settings->uints.input_device_reservation_type[player],
                    settings_value, vendor_id, product_id);
 
-         if (input_config_parse_vid_pid(settings_value,
-                  &parsed_vid, &parsed_pid, NULL))
-         {
-            settings_value_vendor_id  = (unsigned int)parsed_vid;
-            settings_value_product_id = (unsigned int)parsed_pid;
-            device_has_reserved_slot  = (  vendor_id  == settings_value_vendor_id
-                                        && product_id == settings_value_product_id);
-         }
+         by_id = input_config_parse_vid_pid(settings_value,
+               &parsed_vid, &parsed_pid, NULL);
+         if (by_id)
+            device_has_reserved_slot = vendor_id == parsed_vid
+                                    && product_id == parsed_pid;
          else
-         {
-            strlcpy(settings_value_device_name, settings_value,
-                    sizeof(settings_value_device_name));
             device_has_reserved_slot =
-                  string_is_equal(device_name, settings_value_device_name)
-               || string_is_equal(device_display_name, settings_value_device_name);
-         }
+                  string_is_equal(device_name, settings_value)
+               || string_is_equal(device_display_name, settings_value);
 
          if (device_has_reserved_slot)
          {
             unsigned prev_assigned_port = settings->uints.input_joypad_index[player];
             const char *a = input_config_get_device_name(prev_assigned_port);
             if (     detected_port != prev_assigned_port
-                 && (a && *a)
-                 && (( settings_value_vendor_id  == input_config_get_device_vid(prev_assigned_port)
-                 && settings_value_product_id == input_config_get_device_pid(prev_assigned_port))
-                 || strcmp(a, settings_value_device_name) == 0))
+                  && a && *a
+                  && (by_id
+                     ? (   parsed_vid == input_config_get_device_vid(prev_assigned_port)
+                        && parsed_pid == input_config_get_device_pid(prev_assigned_port))
+                     : string_is_equal(a, settings_value)))
             {
                RARCH_DBG("[Autoconf] Same type of device already took this slot, continuing search...\n");
                device_has_reserved_slot = false;

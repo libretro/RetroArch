@@ -1171,6 +1171,17 @@ static void test_place_again_never_in_effect(void)
 static void test_place_again_reserved(void)
 {
    t_reset();
+   settings.uints.input_device_reservation_type[0] =
+      INPUT_DEVICE_RESERVATION_PREFERRED;
+   strlcpy(settings.arrays.input_reserved_devices[0], "Pad",
+         sizeof(settings.arrays.input_reserved_devices[0]));
+   t_dev(0, "Other", 0, 0);
+   t_dev(1, "Pad", 1, 1);
+   t_place_again(1);
+   CHECK(t_user_of(1) == 0,
+         "an unrelated pad without IDs blocked a name reservation");
+
+   t_reset();
    settings.uints.input_device_reservation_type[1] =
       INPUT_DEVICE_RESERVATION_PREFERRED;
    strlcpy(settings.arrays.input_reserved_devices[1], "0001:0001 Pad",
