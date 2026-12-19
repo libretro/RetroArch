@@ -4480,16 +4480,19 @@ static bool task_queue_cancel_ident_now(uint32_t ident)
 
 #ifdef TASK_PUSH_DEFER
 #ifdef TASK_QUEUE_LF
-/* Keep one request inline. The producer owns the slot until it
- * publishes the node, then the consumer owns it until release.
- * Never clear it on a runner switch: a producer may still own it. */
-static struct task_cancel_node task_cancel_inline;
-static retro_atomic_int_t task_cancel_busy = RETRO_ATOMIC_INT_INITIALIZER(0);
+/* Consecutive task identifiers use distinct slots. Try only one:
+ * a collision falls back to malloc without waiting or searching.
+ * A producer owns its slot until publication, then the consumer owns
+ * it through its last read. A switch must not reset these flags. */
+#define TASK_CANCEL_SLOTS 16
+static struct task_cancel_node task_cancel_inline[TASK_CANCEL_SLOTS];
+static retro_atomic_int_t task_cancel_busy[TASK_CANCEL_SLOTS];
 
 static void task_cancel_free(struct task_cancel_node *node)
 {
-   if (node == &task_cancel_inline)
-      retro_atomic_store_release_int(&task_cancel_busy, 0);
+   unsigned i = node->ident % TASK_CANCEL_SLOTS;
+   if (node == &task_cancel_inline[i])
+      retro_atomic_store_release_int(&task_cancel_busy[i], 0);
    else
       free(node);
 }
@@ -4502,9 +4505,10 @@ static bool task_queue_defer_cancel(uint32_t ident)
    void *head;
    struct task_cancel_node *node;
 #ifdef TASK_QUEUE_LF
-   if (!retro_atomic_load_relaxed_int(&task_cancel_busy)
-         && retro_atomic_cas_int(&task_cancel_busy, 0, 1))
-      node = &task_cancel_inline;
+   unsigned i = ident % TASK_CANCEL_SLOTS;
+   if (!retro_atomic_load_relaxed_int(&task_cancel_busy[i])
+         && retro_atomic_cas_int(&task_cancel_busy[i], 0, 1))
+      node = &task_cancel_inline[i];
    else
 #endif
       node = (struct task_cancel_node*)malloc(sizeof(*node));

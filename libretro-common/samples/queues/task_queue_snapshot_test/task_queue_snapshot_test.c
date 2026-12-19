@@ -698,23 +698,36 @@ static void test_cancel_batch(bool threaded)
    task_queue_deinit();
 }
 
+static void check_cancel_slots_free(void)
+{
+   unsigned i;
+   for (i = 0; i < TASK_CANCEL_SLOTS; i++)
+      assert(!retro_atomic_load_acquire_int(&task_cancel_busy[i]));
+}
+
 static void test_cancel_slot(void)
 {
+   unsigned i;
    task_queue_init(false, NULL);
    fail_allocation = 1;
-   assert(task_queue_defer_cancel(1));
+   for (i = 1; i <= TASK_CANCEL_SLOTS; i++)
+      assert(task_queue_defer_cancel(i));
    assert(fail_allocation == 1);
-   assert(!task_queue_defer_cancel(2));
+   assert(!task_queue_defer_cancel(1 + TASK_CANCEL_SLOTS));
    assert(!fail_allocation);
    task_queue_deinit();
-   assert(!retro_atomic_load_acquire_int(&task_cancel_busy));
+   check_cancel_slots_free();
 
    task_queue_init(false, NULL);
+   /* Two requests mapped to one slot, plus a duplicate. */
    assert(task_queue_defer_cancel(3));
-   assert(task_queue_defer_cancel(4));
-   assert(task_queue_defer_cancel(5));
+   assert(task_queue_defer_cancel(3 + TASK_CANCEL_SLOTS));
+   assert(task_queue_defer_cancel(3));
    task_queue_cancel_deferred();
-   assert(!retro_atomic_load_acquire_int(&task_cancel_busy));
+   check_cancel_slots_free();
+   assert(task_queue_defer_cancel(3));
+   task_queue_cancel_deferred();
+   check_cancel_slots_free();
    task_queue_deinit();
 }
 
@@ -755,7 +768,7 @@ static void test_concurrent_cancels(void)
    }
    /* reset_handler checks every cancellation before finishing. */
    task_queue_wait(NULL, NULL);
-   assert(!retro_atomic_load_acquire_int(&task_cancel_busy));
+   check_cancel_slots_free();
    task_queue_deinit();
 }
 
