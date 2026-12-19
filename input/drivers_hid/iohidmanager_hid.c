@@ -61,13 +61,19 @@ struct iohidmanager_hid_adapter
     * unsigned comparison GCC warns about.  Matches wiiusb_hid_libogc.c's
     * adapter struct which got this right. */
    int32_t slot;
-   IOHIDDeviceRef handle;
    uint32_t locationId;
+   IOHIDDeviceRef handle;
    char name[NAME_MAX_LENGTH];
    apple_input_rec_t *axes;
    apple_input_rec_t *hats;
    apple_input_rec_t *buttons;
-   uint8_t data[2048];
+   apple_input_rec_t *extra_records;
+   /* The device registers either a report callback or a value callback. */
+   union
+   {
+      uint8_t report[2048];
+      apple_input_rec_t records[2048 / sizeof(apple_input_rec_t)];
+   } input;
 };
 
 enum IOHIDReportType translate_hid_report_type(
@@ -294,7 +300,7 @@ static void iohidmanager_hid_device_report(void *data,
 
    if (hid && adapter)
       pad_connection_packet(&hid->slots[adapter->slot], adapter->slot,
-            adapter->data, (uint32_t)(reportLength + 1));
+            adapter->input.report, (uint32_t)(reportLength + 1));
 }
 
 /* NOTE: I pieced this together through trial and error,
@@ -487,32 +493,8 @@ static void iohidmanager_hid_device_remove(IOHIDDeviceRef device, iohidmanager_h
       pad_connection_pad_deinit(&hid->slots[adapter->slot], adapter->slot);
    }
 
-   if (adapter)
-   {
-      apple_input_rec_t* tmp = NULL;
-      while (adapter->hats)
-      {
-          tmp           = adapter->hats;
-          adapter->hats = adapter->hats->next;
-          free(tmp);
-      }
-
-      while (adapter->axes)
-      {
-          tmp           = adapter->axes;
-          adapter->axes = adapter->axes->next;
-          free(tmp);
-      }
-
-      while (adapter->buttons)
-      {
-          tmp              = adapter->buttons;
-          adapter->buttons = adapter->buttons->next;
-          free(tmp);
-      }
-      free(adapter);
-      adapter = NULL;
-   }
+   free(adapter->extra_records);
+   free(adapter);
    RARCH_LOG("[IOHID] Device removed from port %d.\n", slot);
 }
 
@@ -583,13 +565,14 @@ static void iohidmanager_hid_device_add(IOHIDDeviceRef device, iohidmanager_hid_
    CFMutableArrayRef elements;
    CFArrayRef elements_raw;
    uint16_t dev_vid, dev_pid;
-   int count;
+   CFIndex count, element_idx;
    bool found_axis[11]                      =
    { false, false, false, false, false, false, false, false, false, false, false };
    apple_input_rec_t *tmp                   = NULL;
    apple_input_rec_t *tmp_buttons           = NULL;
    apple_input_rec_t *tmp_axes              = NULL;
    struct iohidmanager_hid_adapter *adapter = NULL;
+   const size_t inline_count = ARRAY_SIZE(adapter->input.records);
 
    static const uint32_t axis_use_ids[11]   =
    {
@@ -640,6 +623,7 @@ static void iohidmanager_hid_device_add(IOHIDDeviceRef device, iohidmanager_hid_
    if (!(adapter = (struct iohidmanager_hid_adapter*)calloc(1, sizeof(*adapter))))
       return;
 
+   adapter->slot       = -1;
    adapter->handle     = device;
    adapter->locationId = device_location_id;
 
@@ -675,13 +659,10 @@ static void iohidmanager_hid_device_add(IOHIDDeviceRef device, iohidmanager_hid_
       /* The pad handler consumes reports directly. Only the value
        * callback needs the sorted elements and per-control records. */
       IOHIDDeviceRegisterInputReportCallback(device,
-            adapter->data, sizeof(adapter->data),
+            adapter->input.report, sizeof(adapter->input.report),
             iohidmanager_hid_device_report, adapter);
       goto autodetect;
    }
-
-   IOHIDDeviceRegisterInputValueCallback(device,
-         iohidmanager_hid_device_input_callback, adapter);
 
    /* scan for buttons, axis, hats */
    elements_raw = IOHIDDeviceCopyMatchingElements(device, NULL, kIOHIDOptionsTypeNone);
@@ -689,22 +670,40 @@ static void iohidmanager_hid_device_add(IOHIDDeviceRef device, iohidmanager_hid_
    if (!elements_raw)
       goto error;
 
-   count        = (int)CFArrayGetCount(elements_raw);
+   count        = CFArrayGetCount(elements_raw);
    elements     = CFArrayCreateMutableCopy(
          kCFAllocatorDefault,(CFIndex)count,elements_raw);
    range        = CFRangeMake(0,count);
 
    CFRelease(elements_raw);
+   if (!elements)
+      goto error;
+
+   /* At most one record per element. Keep every address stable until
+    * removal, including duplicates temporarily linked during setup. */
+   if ((size_t)count > inline_count)
+   {
+      adapter->extra_records = (apple_input_rec_t*)calloc(
+            (size_t)count - inline_count, sizeof(apple_input_rec_t));
+      if (!adapter->extra_records)
+      {
+         CFRelease(elements);
+         goto error;
+      }
+   }
 
    CFArraySortValues(elements,
          range, iohidmanager_sort_elements, NULL);
 
-   for (i = 0; i < count; i++)
+   for (element_idx = 0; element_idx < count; element_idx++)
    {
       IOHIDElementType type;
       uint32_t page, use, cookie;
       int detected_button     = 0;
-      IOHIDElementRef element = (IOHIDElementRef)CFArrayGetValueAtIndex(elements, i);
+      IOHIDElementRef element = (IOHIDElementRef)CFArrayGetValueAtIndex(elements, element_idx);
+      apple_input_rec_t *record = (size_t)element_idx < inline_count
+            ? &adapter->input.records[element_idx]
+            : &adapter->extra_records[(size_t)element_idx - inline_count];
 
       if (!element)
          continue;
@@ -725,7 +724,7 @@ static void iohidmanager_hid_device_add(IOHIDDeviceRef device, iohidmanager_hid_
                      case kHIDUsage_GD_Hatswitch:
                         {
                            /* as far as I can tell, OSX only reports one Hat */
-                           apple_input_rec_t *hat = (apple_input_rec_t *)malloc(sizeof(apple_input_rec_t));
+                           apple_input_rec_t *hat = record;
                            hat->id                = 0;
                            hat->cookie            = (IOHIDElementCookie)cookie;
                            hat->next              = NULL;
@@ -741,7 +740,7 @@ static void iohidmanager_hid_device_add(IOHIDDeviceRef device, iohidmanager_hid_
 
                            if (i < 11)
                            {
-                              apple_input_rec_t *axis = (apple_input_rec_t *)malloc(sizeof(apple_input_rec_t));
+                              apple_input_rec_t *axis = record;
                               axis->id                = i;
                               axis->cookie            = (IOHIDElementCookie)cookie;
                               axis->next              = NULL;
@@ -800,7 +799,7 @@ static void iohidmanager_hid_device_add(IOHIDDeviceRef device, iohidmanager_hid_
 
                      if (i < 11)
                      {
-                        apple_input_rec_t *axis = (apple_input_rec_t *)malloc(sizeof(apple_input_rec_t));
+                        apple_input_rec_t *axis = record;
                         axis->id                = i;
                         axis->cookie            = (IOHIDElementCookie)cookie;
                         axis->next              = NULL;
@@ -832,7 +831,7 @@ static void iohidmanager_hid_device_add(IOHIDDeviceRef device, iohidmanager_hid_
 
       if (detected_button)
       {
-         apple_input_rec_t *btn = (apple_input_rec_t *)malloc(sizeof(apple_input_rec_t));
+         apple_input_rec_t *btn = record;
          btn->id                = (uint32_t)use;
          btn->cookie            = (IOHIDElementCookie)cookie;
          btn->next              = NULL;
@@ -889,47 +888,22 @@ static void iohidmanager_hid_device_add(IOHIDDeviceRef device, iohidmanager_hid_
       tmp_buttons             = next;
    }
 
+   IOHIDDeviceRegisterInputValueCallback(device,
+         iohidmanager_hid_device_input_callback, adapter);
+
 autodetect:
    iohidmanager_hid_device_add_autodetect(adapter->slot,
          adapter->name, iohidmanager_hid.ident, dev_vid, dev_pid);
    return;
 
 error:
+   if (adapter->slot >= 0)
    {
-      apple_input_rec_t *tmp = NULL;
-      while (adapter->hats)
-      {
-         tmp              = adapter->hats;
-         adapter->hats    = adapter->hats->next;
-         free(tmp);
-      }
-      while (adapter->axes)
-      {
-         tmp              = adapter->axes;
-         adapter->axes    = adapter->axes->next;
-         free(tmp);
-      }
-      while (adapter->buttons)
-      {
-         tmp              = adapter->buttons;
-         adapter->buttons = adapter->buttons->next;
-         free(tmp);
-      }
-      while (tmp_axes)
-      {
-         tmp              = tmp_axes;
-         tmp_axes         = tmp_axes->next;
-         free(tmp);
-      }
-      while (tmp_buttons)
-      {
-         tmp              = tmp_buttons;
-         tmp_buttons      = tmp_buttons->next;
-         free(tmp);
-      }
-      free(adapter);
-      adapter = NULL;
+      hid->slots[adapter->slot].data = NULL;
+      pad_connection_pad_deinit(&hid->slots[adapter->slot], adapter->slot);
    }
+   free(adapter->extra_records);
+   free(adapter);
 }
 
 static void iohidmanager_hid_device_matched(void *data, IOReturn result,

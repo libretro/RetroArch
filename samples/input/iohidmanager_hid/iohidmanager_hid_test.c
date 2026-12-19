@@ -17,7 +17,9 @@
 #include "../joypad_bridge_checked/bridge_view.h"
 
 /* ---- IOKit's objects, as the stand-in header leaves them opaque ---- */
-static unsigned test_element_scans, test_report_callbacks;
+static unsigned test_element_scans, test_report_callbacks, test_value_callbacks;
+static CFIndex test_element_count;
+static struct __CFArray { int unused; } test_elements;
 struct __CFNumber { int32_t value; };
 struct __IOHIDElement
 {
@@ -61,12 +63,20 @@ Boolean CFNumberGetValue(CFNumberRef n, CFNumberType t, void *v)
 Boolean CFStringGetCString(CFStringRef s, char *b, CFIndex l, uint32_t e)
 { (void)s; (void)e; if (l) *b = '\0'; return 0; }
 CFRange CFRangeMake(CFIndex a, CFIndex b) { CFRange r; r.location = a; r.length = b; return r; }
-CFIndex CFArrayGetCount(CFArrayRef a) { (void)a; return 0; }
-const void *CFArrayGetValueAtIndex(CFArrayRef a, CFIndex i) { (void)a; (void)i; return NULL; }
+CFIndex CFArrayGetCount(CFArrayRef a) { (void)a; return test_element_count; }
+const void *CFArrayGetValueAtIndex(CFArrayRef a, CFIndex i) {
+   static struct __IOHIDElement button;
+   (void)a;
+   button.type = kIOHIDElementTypeInput_Button;
+   button.page = kHIDPage_Button;
+   button.usage = (uint32_t)i + 1;
+   button.cookie = (IOHIDElementCookie)(100 + i);
+   return &button;
+}
 CFMutableArrayRef CFArrayCreateMutable(CFAllocatorRef a, CFIndex n,
       const CFArrayCallBacks *c) { (void)a; (void)n; (void)c; return NULL; }
 CFMutableArrayRef CFArrayCreateMutableCopy(CFAllocatorRef a, CFIndex n,
-      CFArrayRef s) { (void)a; (void)n; (void)s; return NULL; }
+      CFArrayRef s) { (void)a; (void)n; (void)s; return &test_elements; }
 void CFArrayAppendValue(CFMutableArrayRef a, const void *v) { (void)a; (void)v; }
 void CFArraySortValues(CFMutableArrayRef a, CFRange r, CFComparatorFunction f,
       void *c) { (void)a; (void)r; (void)f; (void)c; }
@@ -98,7 +108,8 @@ CFTypeRef IOHIDDeviceGetProperty(IOHIDDeviceRef d, CFStringRef k)
 {
    static const struct __CFNumber vendor = { VID_SONY };
    static const struct __CFNumber product = { PID_SONY_DS4 };
-   (void)d;
+   if (d != (IOHIDDeviceRef)(uintptr_t)1)
+      return NULL;
    if (!strcmp((const char*)k, kIOHIDVendorIDKey))
       return &vendor;
    if (!strcmp((const char*)k, kIOHIDProductIDKey))
@@ -106,9 +117,14 @@ CFTypeRef IOHIDDeviceGetProperty(IOHIDDeviceRef d, CFStringRef k)
    return NULL;
 }
 CFArrayRef IOHIDDeviceCopyMatchingElements(IOHIDDeviceRef d, CFDictionaryRef m,
-      IOOptionBits o) { (void)d; (void)m; (void)o; test_element_scans++; return NULL; }
+      IOOptionBits o)
+{
+   (void)d; (void)m; (void)o;
+   test_element_scans++;
+   return test_element_count ? &test_elements : NULL;
+}
 void IOHIDDeviceRegisterInputValueCallback(IOHIDDeviceRef d,
-      IOHIDValueCallback c, void *x) { (void)d; (void)c; (void)x; }
+      IOHIDValueCallback c, void *x) { (void)d; if (c && x) test_value_callbacks++; }
 void IOHIDDeviceRegisterInputReportCallback(IOHIDDeviceRef d, uint8_t *b,
       CFIndex l, IOHIDReportCallback c, void *x)
 {
@@ -162,10 +178,9 @@ static const input_pad_view_t *t_view(unsigned p)
 #define BUTTONS 40
 #define AXES    11
 
-static apple_input_rec_t *rec(uint32_t id, uint32_t cookie,
+static apple_input_rec_t *rec(apple_input_rec_t *r, uint32_t id, uint32_t cookie,
       apple_input_rec_t *next)
 {
-   apple_input_rec_t *r = (apple_input_rec_t*)calloc(1, sizeof(*r));
    r->id     = id;
    r->cookie = cookie;
    r->next   = next;
@@ -179,13 +194,14 @@ static struct iohidmanager_hid_adapter *plug(unsigned slot)
    int i;
    struct iohidmanager_hid_adapter *a =
       (struct iohidmanager_hid_adapter*)calloc(1, sizeof(*a));
+   apple_input_rec_t *record = a->input.records;
    a->slot   = (int32_t)slot;
    a->handle = (IOHIDDeviceRef)(uintptr_t)(slot + 1);
    for (i = BUTTONS - 1; i >= 0; i--)
-      a->buttons = rec((uint32_t)i, (uint32_t)(100 + i), a->buttons);
+      a->buttons = rec(record++, (uint32_t)i, (uint32_t)(100 + i), a->buttons);
    for (i = AXES - 1; i >= 0; i--)
-      a->axes = rec((uint32_t)i, (uint32_t)(200 + i), a->axes);
-   a->hats = rec(0, 300, NULL);
+      a->axes = rec(record++, (uint32_t)i, (uint32_t)(200 + i), a->axes);
+   a->hats = rec(record, 0, 300, NULL);
    test_hid->slots[slot].data      = a;
    test_hid->slots[slot].connected = true;
    return a;
@@ -240,6 +256,36 @@ int main(void)
       iohidmanager_hid_device_remove(device, test_hid);
       if (test_hid->slots[0].connected || test_hid->slots[0].data)
          bad++;
+   }
+   /* No array: never leave a callback or slot pointing at a freed adapter. */
+   iohidmanager_hid_device_add((IOHIDDeviceRef)(uintptr_t)2, test_hid);
+   if (test_value_callbacks || test_hid->slots[0].connected || test_hid->slots[0].data)
+   {
+      printf("FAIL: incomplete element setup retained a callback or slot\n");
+      return 1;
+   }
+   /* Exercise both sides of the inline storage limit. */
+   for (n = 0; n < 2; n++)
+   {
+      IOHIDDeviceRef device = (IOHIDDeviceRef)(uintptr_t)2;
+      struct iohidmanager_hid_adapter *a;
+      apple_input_rec_t *button;
+      size_t capacity = ARRAY_SIZE(a->input.records);
+      test_element_count = (CFIndex)(capacity + n);
+      iohidmanager_hid_device_add(device, test_hid);
+      a = (struct iohidmanager_hid_adapter*)test_hid->slots[0].data;
+      if (!a || test_value_callbacks != n + 1 || !!a->extra_records != !!n)
+         return 1;
+      button = a->buttons;
+      for (i = 0; i < capacity + n; i++)
+      {
+         if (!button || button->cookie != 100 + i)
+            return 1;
+         button = button->next;
+      }
+      if (button)
+         bad++;
+      iohidmanager_hid_device_remove(device, test_hid);
    }
    memset(want_axes, 0, sizeof(want_axes));
    for (s = 0; s < 2; s++)
