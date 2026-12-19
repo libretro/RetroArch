@@ -571,6 +571,16 @@ static RMP4_NOINLINE void rmp4_parse_stsd(rmp4_itrack *t, const uint8_t *p, uint
             }
             break;
          }
+         case RMP4_FOURCC('m','j','p','a'):
+         {
+            rmp4_box field;
+            if (e.size > 78 && !(t->pub.height & 1)
+                  && rmp4_find_child(e.body + 78, e.size - 78,
+                     RMP4_FOURCC('f','i','e','l'), &field)
+                  && field.size >= 2 && field.body[0] == 2 && field.body[1] == 1)
+               t->pub.codec = RMP4_CODEC_MJPA;
+            break;
+         }
          case RMP4_FOURCC('S','V','Q','1'):
             t->pub.codec = RMP4_CODEC_SVQ1;
             break;
@@ -704,6 +714,15 @@ static RMP4_NOINLINE void rmp4_parse_stsd(rmp4_itrack *t, const uint8_t *p, uint
             t->pub.codec_private = fmt.body;
             t->pub.codec_private_size = fmt.size;
          }
+         return;
+      }
+      if (e.type == RMP4_FOURCC('s','o','w','t') && e.size >= 28
+            && !rmp4_be16(e.body + 8) && rmp4_be16(e.body + 18) == 16
+            && t->pub.channels && t->pub.channels <= 2 && t->pub.sample_rate)
+      {
+         t->pub.codec = RMP4_CODEC_PCM;
+         t->pub.pcm_bits = 16;
+         t->pub.pcm_big_endian = 0;
          return;
       }
       /* QuickTime v1 in24 keeps 16 in the legacy sample size field.

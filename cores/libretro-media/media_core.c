@@ -54,7 +54,7 @@
 #include <formats/rh264.h>
 #endif
 
-#if defined(HAVE_ROPUS) || defined(HAVE_RVORBIS) || defined(HAVE_RAAC) || defined(HAVE_RWMA) || defined(HAVE_RDTS_DECODER) || defined(HAVE_RMP3)
+#if defined(HAVE_ROPUS) || defined(HAVE_RVORBIS) || defined(HAVE_RAAC) || defined(HAVE_RWMA) || defined(HAVE_RDTS_DECODER) || defined(HAVE_RMP3) || defined(HAVE_RLPCM)
 #define MEDIA_HAVE_AUDIO 1
 #include <formats/audio.h>
 #endif
@@ -713,9 +713,9 @@ static int media_audio_read(media_player_t *p, int16_t *out, size_t want, size_t
    unsigned walked;
    int mapped;
    *got = 0;
-#if defined(HAVE_RMP4) && defined(HAVE_RMP3)
-   /* FLV MP3 already has an indexed transfer with its own cursor. */
-   if (p->atype == AUDIO_TYPE_MP3)
+#if defined(HAVE_RMP4) && (defined(HAVE_RMP3) || defined(HAVE_RLPCM))
+   /* Indexed transfers own their sample cursor. */
+   if (p->atype == AUDIO_TYPE_MP3 || p->atype == AUDIO_TYPE_LPCM)
       return media_audio_decode(p, out, want, got);
 #endif
    mapped = media_audio_map(p);
@@ -2976,6 +2976,10 @@ void MEDIA_CORE_PREFIX(retro_run)(void)
                p->pending_seek_ns = -1;
          }
 #ifdef MEDIA_HAVE_AUDIO
+#ifdef HAVE_RLPCM
+         if (p->actx && p->atype == AUDIO_TYPE_LPCM)
+            audio_transfer_set_avail(p->actx, p->atype, avail);
+#endif
          if (p->agather)
          {
             rmp4_set_avail(p->agather, avail);
@@ -3074,9 +3078,9 @@ void MEDIA_CORE_PREFIX(retro_run)(void)
       {
          size_t mfloor  = rmp4_video_stream_media_floor(p->mp4vs);
          size_t consumed = rmp4_video_stream_consumed(p->mp4vs);
-#ifdef HAVE_RMP3
-         /* The MP3 transfer borrows the FLV bytes, including on rewind. */
-         if (p->actx && p->atype == AUDIO_TYPE_MP3)
+#if defined(HAVE_RMP3) || defined(HAVE_RLPCM)
+         /* Indexed audio borrows the source bytes, including on rewind. */
+         if (p->actx && (p->atype == AUDIO_TYPE_MP3 || p->atype == AUDIO_TYPE_LPCM))
             consumed = 0;
 #endif
          if (   consumed > mfloor
@@ -3596,19 +3600,30 @@ static bool media_load_mp4(media_player_t *p)
                }
 #endif
             }
-#ifdef HAVE_RMP3
-            if (atrack < 0 && !memcmp(p->file_buf, "FLV\1", 4))
+#if defined(HAVE_RMP3) || defined(HAVE_RLPCM)
+            if (atrack < 0)
             {
                for (i = 0; i < rmp4_num_tracks(m); i++)
                {
                   const rmp4_track *t = rmp4_get_track(m, i);
-                  if (!t || t->codec != RMP4_CODEC_MPEG_AUDIO)
+                  if (!t) continue;
+#ifdef HAVE_RMP3
+                  if (t->codec == RMP4_CODEC_MPEG_AUDIO
+                        && !memcmp(p->file_buf, "FLV\1", 4))
+                     p->atype = AUDIO_TYPE_MP3;
+                  else
+#endif
+#ifdef HAVE_RLPCM
+                  if (t->codec == RMP4_CODEC_PCM)
+                     p->atype = AUDIO_TYPE_LPCM;
+                  else
+#endif
                      continue;
-                  p->atype = AUDIO_TYPE_MP3;
                   p->actx = audio_transfer_new(p->atype);
                   if (!p->actx) break;
                   audio_transfer_set_buffer_ptr(p->actx, p->atype,
                         p->file_buf, (size_t)p->file_len);
+                  audio_transfer_set_avail(p->actx, p->atype, data_transfer_avail(p->dt));
                   if (!audio_transfer_set_container_track(p->actx, p->atype, i)
                         || !audio_transfer_start(p->actx, p->atype)
                         || !audio_transfer_info(p->actx, p->atype,
@@ -3885,6 +3900,7 @@ bool MEDIA_CORE_PREFIX(retro_load_game)(const struct retro_game_info *info)
    if (len >= 8
          && (   !memcmp(p->file_buf, "FLV\1", 4)
              || !memcmp(p->file_buf + 4, "ftyp", 4)
+             || !memcmp(p->file_buf + 4, "udta", 4)
              || !memcmp(p->file_buf + 4, "moov", 4)
              || !memcmp(p->file_buf + 4, "styp", 4)))
    {

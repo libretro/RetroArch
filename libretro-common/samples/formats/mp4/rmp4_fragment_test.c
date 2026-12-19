@@ -78,6 +78,41 @@ static void box_end(buf_t *w, size_t at)
 #ifdef RMP4_TEST_ALLOCATOR
 /* mp4creator writes MPEG audio and video without DecoderSpecificInfo.
  * The sample entry alone cannot distinguish these from AAC or Part 2. */
+static void test_quicktime_fields(void)
+{
+   rmp4_itrack t;
+   buf_t w = {{0},0};
+   size_t entry, field;
+   memset(&t, 0, sizeof(t));
+   t.pub.type = RMP4_TRACK_VIDEO;
+   put32(&w, 0); put32(&w, 1);
+   entry = box(&w, "mjpa");
+   putz(&w, 24); put32(&w, (720u << 16) | 576); putz(&w, 50);
+   field = box(&w, "fiel");
+   put8(&w, 2); put8(&w, 1);
+   box_end(&w, field); box_end(&w, entry);
+   rmp4_parse_stsd(&t, w.b, w.n);
+   CHECK(t.pub.codec == RMP4_CODEC_MJPA && t.pub.height == 576,
+         "MJPA top field first");
+   w.b[w.n - 1] = 6;
+   t.pub.codec = RMP4_CODEC_UNKNOWN;
+   rmp4_parse_stsd(&t, w.b, w.n);
+   CHECK(t.pub.codec == RMP4_CODEC_UNKNOWN, "MJPA unsupported field order");
+
+   memset(&t, 0, sizeof(t));
+   t.pub.type = RMP4_TRACK_AUDIO;
+   w.n = 0;
+   put32(&w, 0); put32(&w, 1);
+   entry = box(&w, "sowt");
+   putz(&w, 16); put32(&w, (2u << 16) | 16);
+   put32(&w, 0); put32(&w, 48000u << 16);
+   box_end(&w, entry);
+   rmp4_parse_stsd(&t, w.b, w.n);
+   CHECK(t.pub.codec == RMP4_CODEC_PCM && t.pub.pcm_bits == 16
+         && !t.pub.pcm_big_endian && t.pub.channels == 2
+         && t.pub.sample_rate == 48000, "QuickTime little-endian PCM");
+}
+
 static void test_mpeg_entries(void)
 {
    static const unsigned types[] = { 0x6a, 0x61, 0x20, 0x6b, 0x69, 0x40 };
@@ -1031,6 +1066,7 @@ int main(void)
    test_text_fragment();
    test_long_fragment();
 #ifdef RMP4_TEST_ALLOCATOR
+   test_quicktime_fields();
    test_mpeg_entries();
    test_long_track();
    test_track_selection();

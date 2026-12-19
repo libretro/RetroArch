@@ -52,6 +52,9 @@
 #endif
 #include <formats/rmp4.h>
 #include "rsvq1.h"
+#ifdef HAVE_RJPEG
+#include <formats/rjpeg.h>
+#endif
 #ifdef HAVE_RMPEG4
 #include <formats/rmpeg4_video.h>
 #endif
@@ -116,6 +119,10 @@ struct rmp4_video_stream
    rmp4_wmv *wmv;
    const uint8_t *wmv_frame;
 #endif
+#ifdef HAVE_RJPEG
+   rjpeg_t     *mjpa;
+   unsigned     field;
+#endif
    svq1_t      *svq1;
    uint8_t     *packed16;
    rvp8_video  *vp8;
@@ -176,7 +183,7 @@ struct rmp4_video_stream
     * rmp4_video_stream_render and never happens at all for frames a
     * caller passes over with rmp4_video_stream_skip (this replaces
     * the old seek-only 'catchup' blit suppression). */
-   int          rndr_kind;     /* 0 none, 1 vp8, 2 vp9, 3 h264, 4 h265, 5 GPU, 6 MPEG-1/2, 7 packed 16-bit, 8 MPEG-4 Visual, 9 WMV3, 10 SVQ1 */
+   int          rndr_kind;     /* 0 none, 1 vp8, 2 vp9, 3 h264, 4 h265, 5 GPU, 6 MPEG-1/2, 7 packed 16-bit, 8 MPEG-4 Visual, 9 WMV3, 10 SVQ1, 11 MJPA */
    int          rndr_vp9_show; /* fbs index of the vp9 picture       */
    int completed;
    int          wait_key;   /* a reference failed; hold out for a key */
@@ -910,6 +917,11 @@ static bool rmp4_video_stream_open_decoder(rmp4_video_stream_t *s)
          return s->wmv != NULL;
       }
 #endif
+#ifdef HAVE_RJPEG
+      case RMP4_CODEC_MJPA:
+         s->mjpa = rjpeg_alloc();
+         return s->mjpa != NULL;
+#endif
       case RMP4_CODEC_SVQ1:
          s->svq1 = svq1_open(s->width, s->height);
          return s->svq1 != NULL;
@@ -1055,6 +1067,10 @@ static void rmp4_video_stream_close_decoder(rmp4_video_stream_t *s)
    rmp4_wmv_free(s->wmv);
    s->wmv = NULL;
 #endif
+#ifdef HAVE_RJPEG
+   if (s->mjpa) rjpeg_free(s->mjpa);
+   s->mjpa = NULL;
+#endif
    svq1_free(s->svq1);
    s->svq1 = NULL;
    free(s->packed16);
@@ -1162,6 +1178,9 @@ static rmp4_video_stream_t *rmp4_video_stream_open_begin(
 #endif
 #ifdef HAVE_RWMV3
           && t->codec != RMP4_CODEC_WMV3
+#endif
+#ifdef HAVE_RJPEG
+          && t->codec != RMP4_CODEC_MJPA
 #endif
           && t->codec != RMP4_CODEC_SVQ1
           && t->codec != RMP4_CODEC_RGB555BE
@@ -1646,6 +1665,48 @@ static int rmp4_video_av1_output(rmp4_video_stream_t *s, int discard, int termin
 }
 #endif
 
+#ifdef HAVE_RJPEG
+static bool rmp4_mjpa_size(void *user, unsigned w, unsigned h)
+{
+   rmp4_video_stream_t *s = (rmp4_video_stream_t*)user;
+   return w == s->width && h == s->height / 2;
+}
+
+static uint8_t *rmp4_mjpa_row(void *user, unsigned y)
+{
+   rmp4_video_stream_t *s = (rmp4_video_stream_t*)user;
+   return (uint8_t*)(s->frame + (size_t)(2 * y + s->field) * s->width);
+}
+
+/* QuickTime Motion JPEG A stores the offset of the second field
+ * in the first JPEG's APP1 directory, including any field padding. */
+static bool rmp4_mjpa_decode(rmp4_video_stream_t *s, const uint8_t *p, size_t n)
+{
+   struct rjpeg_rows rows;
+   size_t split;
+   if (n < 28 || memcmp(p, "\xff\xd8\xff\xe1", 4)
+         || memcmp(p + 10, "mjpg", 4))
+      return false;
+   split = ((uint32_t)p[22] << 24) | (p[23] << 16) | (p[24] << 8) | p[25];
+   if (split < 26 || split > n - 2 || !s->width || !s->height
+         || s->height > SIZE_MAX / sizeof(uint32_t) / s->width)
+      return false;
+   if (!s->frame)
+      s->frame = (uint32_t*)malloc((size_t)s->width * s->height * sizeof(uint32_t));
+   if (!s->frame) return false;
+   rows.size = rmp4_mjpa_size;
+   rows.row  = rmp4_mjpa_row;
+   rows.done = NULL;
+   rows.user = s;
+   s->field = 0;
+   if (!rjpeg_decode_rows(s->mjpa, p, split, !s->emit_argb, &rows, NULL, NULL))
+      return false;
+   s->field = 1;
+   return rjpeg_decode_rows(s->mjpa, p + split, n - split,
+         !s->emit_argb, &rows, NULL, NULL);
+}
+#endif
+
 /* Decode one demuxed packet into s->frame. Returns 1 when a picture was
  * produced, 0 when the packet decoded but is not displayed, -1 on a
  * decode error. */
@@ -1811,6 +1872,14 @@ static int rmp4_video_decode_packet(rmp4_video_stream_t *s,
             pkt->data, pkt->size, &s->wmv_frame);
       if (result == 1) s->rndr_kind = 9;
       return result;
+   }
+#endif
+#ifdef HAVE_RJPEG
+   if (s->mjpa)
+   {
+      if (!rmp4_mjpa_decode(s, pkt->data, pkt->size)) return -1;
+      s->rndr_kind = 11;
+      return 1;
    }
 #endif
    if (s->svq1)
@@ -2892,6 +2961,18 @@ const uint32_t *rmp4_video_stream_render(rmp4_video_stream_t *s)
          rmp4_video_blit_frame(s, &c, s->height);
          return dst;
       }
+#endif
+#ifdef HAVE_RJPEG
+      case 11:
+         if (dst != s->frame)
+         {
+            size_t stride = s->out_stride ? s->out_stride : s->width;
+            unsigned y;
+            for (y = 0; y < s->height; y++)
+               memcpy(dst + y * stride, s->frame + (size_t)y * s->width,
+                     s->width * sizeof(uint32_t));
+         }
+         return dst;
 #endif
       case 10: /* SVQ1 planar 4:1:0 */
       {

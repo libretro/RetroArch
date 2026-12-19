@@ -75,7 +75,8 @@ enum rmp4_codec
    RMP4_CODEC_WMA2,
    RMP4_CODEC_SVQ1,
    RMP4_CODEC_QDM2,
-   RMP4_CODEC_SPARK
+   RMP4_CODEC_SPARK,
+   RMP4_CODEC_MJPA
 };
 
 typedef struct
