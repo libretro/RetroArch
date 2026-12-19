@@ -296,8 +296,6 @@ static void wiiu_hid_delete_adapter(wiiu_adapter_t *adapter)
 {
    if (!adapter)
       return;
-   free(adapter->rx_buffer);
-   free(adapter->tx_buffer);
    free(adapter);
 }
 
@@ -825,6 +823,14 @@ static void wiiu_hid_poll(void *data)
    wiiu_hid_process_adapters(hid);
 }
 
+static void wiiu_hid_stage_output(wiiu_adapter_t *adapter,
+      const uint8_t *src, size_t len)
+{
+   memcpy(adapter->tx_buffer, src, len);
+   if (len < (size_t)adapter->tx_size)
+      memset(adapter->tx_buffer + len, 0, adapter->tx_size - len);
+}
+
 static void wiiu_hid_send_control(void *data, uint8_t *s, size_t len)
 {
    wiiu_adapter_t *adapter = (wiiu_adapter_t *)data;
@@ -836,8 +842,9 @@ static void wiiu_hid_send_control(void *data, uint8_t *s, size_t len)
       return;
    }
 
-   memset(adapter->tx_buffer, 0, adapter->tx_size);
-   memcpy(adapter->tx_buffer, s, len);
+   if (!s || !len || len > (size_t)adapter->tx_size)
+      return;
+   wiiu_hid_stage_output(adapter, s, len);
 
    /* From testing, HIDWrite returns an error that looks like it's two
     * int16_t's bitmasked together. For example, one error I saw when trying
@@ -852,26 +859,26 @@ static void wiiu_hid_send_control(void *data, uint8_t *s, size_t len)
    }
 }
 
-static void _fixup_report_buffer(uint8_t **s, uint8_t report_id, size_t *len)
+static bool wiiu_hid_prepare_report(wiiu_adapter_t *adapter,
+      uint8_t report_id, const uint8_t *src, size_t len)
 {
-   if ((*s)[0] == report_id)
+   if (!adapter || !src || !len || len > (size_t)adapter->tx_size)
+      return false;
+   if (*src == report_id)
    {
-      *s   = (*s)+ 1;
-      *len = *len - 1;
+      src++;
+      len--;
    }
+   wiiu_hid_stage_output(adapter, src, len);
+   return true;
 }
 
 static int32_t wiiu_hid_set_report(void *data, uint8_t report_type,
                uint8_t report_id, uint8_t *report_data, size_t report_length)
 {
    wiiu_adapter_t *adapter = (wiiu_adapter_t *)data;
-   if (!adapter || report_length > adapter->tx_size)
+   if (!wiiu_hid_prepare_report(adapter, report_id, report_data, report_length))
       return -1;
-
-   _fixup_report_buffer(&report_data, report_id, &report_length);
-
-   memset(adapter->tx_buffer, 0, adapter->tx_size);
-   memcpy(adapter->tx_buffer, report_data, report_length);
 
    return HIDSetReport(adapter->handle,
          report_type,
@@ -885,13 +892,8 @@ static int32_t wiiu_hid_get_report(void *handle, uint8_t report_type, uint8_t re
       uint8_t *report_data, size_t report_length)
 {
    wiiu_adapter_t *adapter = (wiiu_adapter_t *)handle;
-   if (!adapter || report_length > adapter->tx_size)
+   if (!wiiu_hid_prepare_report(adapter, report_id, report_data, report_length))
       return -1;
-
-   _fixup_report_buffer(&report_data, report_id, &report_length);
-
-   memset(adapter->tx_buffer, 0, adapter->tx_size);
-   memcpy(adapter->tx_buffer, report_data, report_length);
 
    return HIDGetReport(adapter->handle,
          report_type,
@@ -938,16 +940,20 @@ static int32_t wiiu_hid_read(void *data, void *buffer, size_t len)
    return result;
 }
 
-static void wiiu_hid_init_cachealigned_buffer(int32_t min_size,
-      uint8_t **out_buf_ptr, int32_t *actual_size)
+static size_t wiiu_hid_aligned_size(size_t len)
 {
-   *actual_size = (min_size + 0x3f) & ~0x3f;
-   *out_buf_ptr = wiiu_hid_alloc_zeroed(64, *actual_size);
+   return (len + 63) & ~(size_t)63;
 }
 
 static wiiu_adapter_t *wiiu_hid_new_adapter(wiiu_attach_event *event)
 {
-   wiiu_adapter_t *adapter  = wiiu_hid_alloc_zeroed(32, sizeof(wiiu_adapter_t));
+   /* Endpoint sizes are 16-bit. Keep the adapter and both buffers
+    * on separate cache lines for the lifetime of pending reads. */
+   size_t rx_offset = wiiu_hid_aligned_size(sizeof(wiiu_adapter_t));
+   size_t rx_size   = wiiu_hid_aligned_size(event->max_packet_size_rx);
+   size_t tx_size   = wiiu_hid_aligned_size(event->max_packet_size_tx);
+   wiiu_adapter_t *adapter = wiiu_hid_alloc_zeroed(
+         64, rx_offset + rx_size + tx_size);
 
    if (!adapter)
       return NULL;
@@ -956,8 +962,10 @@ static wiiu_adapter_t *wiiu_hid_new_adapter(wiiu_attach_event *event)
    adapter->interface_index = event->interface_index;
    adapter->product_id      = event->product_id;
    adapter->vendor_id       = event->vendor_id;
-   wiiu_hid_init_cachealigned_buffer(event->max_packet_size_rx, &adapter->rx_buffer, &adapter->rx_size);
-   wiiu_hid_init_cachealigned_buffer(event->max_packet_size_tx, &adapter->tx_buffer, &adapter->tx_size);
+   adapter->rx_size         = (int32_t)rx_size;
+   adapter->tx_size         = (int32_t)tx_size;
+   adapter->rx_buffer       = (uint8_t *)adapter + rx_offset;
+   adapter->tx_buffer       = adapter->rx_buffer + rx_size;
    memcpy(adapter->device_name, event->device_name, sizeof(adapter->device_name));
    adapter->connected       = true;
 
@@ -976,8 +984,6 @@ static void wiiu_hid_attach(wiiu_hid_t *hid, wiiu_attach_event *event)
    }
 
    adapter->hid        = hid;
-   adapter->vendor_id  = event->vendor_id;
-   adapter->product_id = event->product_id;
    retro_atomic_int_init(&adapter->state, ADAPTER_STATE_NEW);
 
    /* On this thread's list, and to the frontend to set up */

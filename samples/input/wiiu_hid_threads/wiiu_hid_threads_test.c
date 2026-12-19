@@ -40,9 +40,18 @@
 
 /* No memalign on Windows; the host needs no alignment from it. The
  * macro also renames glibc's declaration, to the same signature. */
+static int test_count_allocations;
+static unsigned test_allocations;
+static size_t test_alignment, test_bytes;
+
 static void *harness_memalign(size_t alignment, size_t len)
 {
-   (void)alignment;
+   if (test_count_allocations)
+   {
+      test_allocations++;
+      test_alignment = alignment;
+      test_bytes = len;
+   }
    return malloc(len);
 }
 #define memalign(a, n) harness_memalign(a, n)
@@ -351,8 +360,52 @@ int32_t HIDSetIdle(uint32_t h, uint8_t i, uint8_t d, HIDCallback cb, void *u)
 int32_t HIDSetProtocol(uint32_t h, uint8_t i, uint8_t p, HIDCallback cb,
       void *u)
 { (void)h; (void)i; (void)p; (void)cb; (void)u; return 0; }
+static unsigned test_writes;
 int32_t HIDWrite(uint32_t h, uint8_t *b, uint32_t l, HIDCallback cb, void *u)
-{ (void)h; (void)b; (void)l; (void)cb; (void)u; return 0; }
+{
+   (void)h; (void)b; (void)l; (void)cb; (void)u;
+   test_writes++;
+   return 0;
+}
+
+static void test_adapter_buffers(void)
+{
+   wiiu_attach_event event;
+   wiiu_adapter_t *adapter;
+   uint8_t payload[65];
+   memset(&event, 0, sizeof(event));
+   event.max_packet_size_rx = 65;
+   event.max_packet_size_tx = 33;
+   test_count_allocations = 1;
+   adapter = wiiu_hid_new_adapter(&event);
+   test_count_allocations = 0;
+   CHECK(adapter && test_allocations == 1 && test_alignment == 64);
+   if (!adapter)
+      return;
+   CHECK(adapter->rx_size == 128 && adapter->tx_size == 64);
+   if (test_allocations == 1)
+   {
+      CHECK(adapter->rx_buffer >= (uint8_t *)(adapter + 1));
+      CHECK((adapter->rx_buffer - (uint8_t *)adapter) % 64 == 0);
+      CHECK(adapter->tx_buffer == adapter->rx_buffer + 128);
+      CHECK(adapter->tx_buffer + 64 == (uint8_t *)adapter + test_bytes);
+   }
+   memset(payload, 0x5a, sizeof(payload));
+   adapter->rx_buffer[127] = 0x71;
+   wiiu_hid_send_control(adapter, payload, 64);
+   CHECK(test_writes == 1 && adapter->tx_buffer[63] == 0x5a);
+   wiiu_hid_send_control(adapter, payload, 1);
+   CHECK(test_writes == 2 && adapter->tx_buffer[0] == 0x5a
+         && !adapter->tx_buffer[1] && !adapter->tx_buffer[63]);
+   wiiu_hid_send_control(adapter, payload, sizeof(payload));
+   CHECK(test_writes == 2 && !adapter->tx_buffer[63]);
+   CHECK(wiiu_hid_set_report(adapter, 0, 0, payload, 0) == -1);
+   CHECK(wiiu_hid_get_report(adapter, 0, 0, NULL, 1) == -1);
+   CHECK(wiiu_hid_prepare_report(adapter, 0x5a, payload, 1));
+   CHECK(!adapter->tx_buffer[0]);
+   CHECK(adapter->rx_buffer[127] == 0x71);
+   wiiu_hid_delete_adapter(adapter);
+}
 
 /* ---- the pads ---- */
 #define PAD_LIVE       0x11
@@ -616,6 +669,7 @@ int main(void)
    test_pad_iface.deinit         = test_pad_deinit;
    test_pad_iface.packet_handler = test_pad_packet;
    joypad_state.max_slot         = 1;
+   test_adapter_buffers();
    test_bound_state();
 
    frontend_thread = pthread_self();
