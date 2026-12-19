@@ -2,8 +2,34 @@
 #ifndef RECORD_GPU_PCM_H
 #define RECORD_GPU_PCM_H
 
+#include <stdlib.h>
+#include <formats/rac3.h>
 #include <retro_inline.h>
 #include <retro_spsc.h>
+
+/* The encoder has validated the speaker mask. Each set bit contributes
+ * one interleaved channel. Only the PCM base owns this allocation. */
+static INLINE float *record_gpu_pcm_alloc(uint32_t layout, size_t packet_bytes,
+      uint8_t **packet, unsigned *channels)
+{
+   unsigned count = 0;
+   size_t pcm_bytes;
+   float *pcm;
+   while (layout)
+   {
+      layout &= layout - 1;
+      count++;
+   }
+   if (!count || count > 6 || !packet_bytes || packet_bytes > RAC3_MAX_FRAME_BYTES)
+      return NULL;
+   pcm_bytes = 1536 * count * sizeof(float);
+   pcm = (float*)calloc(1, pcm_bytes + packet_bytes);
+   if (!pcm)
+      return NULL;
+   *packet = (uint8_t*)pcm + pcm_bytes;
+   *channels = count;
+   return pcm;
+}
 
 static INLINE void record_gpu_pcm_convert(float *dst, const int16_t *src, size_t count)
 {

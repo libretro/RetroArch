@@ -92,7 +92,7 @@ struct record_gpu_output_vulkan
    rac3_encoder_t *encoder;
    float *pcm;
    uint8_t *packet;
-   size_t frame_bytes, fifo_frames;
+   size_t frame_bytes, fifo_frames, packet_bytes;
    unsigned rate, channels, staged, timescale;
    retro_atomic_int_t audio_closed, failed;
    bool writing, video_end, audio_end, audio_turn, ended, audio_follow_video;
@@ -437,7 +437,6 @@ static void record_gpu_output_vulkan_destroy(record_gpu_output_vulkan_t *p)
    record_mux_mp4_free(p->mux);
    rac3_encoder_free(p->encoder);
    retro_spsc_free(&p->audio);
-   free(p->packet);
    free(p->pcm);
    free(p);
 }
@@ -501,17 +500,19 @@ record_gpu_output_vulkan_new(record_gpu_worker_vulkan_t *worker,
           config->audio_fifo_frames < 1536 || config->audio_fifo_frames > p->rate * 2u)
          goto error;
       p->encoder = rac3_encoder_new(p->rate, config->audio_layout, config->audio_kbps);
-      if (!p->encoder || rac3_encoder_frame_bytes(p->encoder) > mux.max_packet_size)
+      if (!p->encoder)
          goto error;
-      p->packet = (uint8_t *)malloc(RAC3_MAX_FRAME_BYTES);
-      p->pcm = (float *)calloc(1536 * 6, sizeof(*p->pcm));
-      if (!p->encoder || !p->packet || !p->pcm)
+      p->packet_bytes = rac3_encoder_frame_bytes(p->encoder);
+      if (p->packet_bytes > mux.max_packet_size)
          goto error;
-      size = rac3_encode_frame(p->encoder, p->pcm, p->packet, RAC3_MAX_FRAME_BYTES);
+      p->pcm = record_gpu_pcm_alloc(config->audio_layout, p->packet_bytes,
+            &p->packet, &p->channels);
+      if (!p->pcm)
+         goto error;
+      size = rac3_encode_frame(p->encoder, p->pcm, p->packet, p->packet_bytes);
       if (!size || rac3_parse_frame_info(p->packet, size, &info) != RAC3_OK ||
-          !info.channels || info.channels > 6)
+          info.channels != p->channels)
          goto error;
-      p->channels = info.channels;
       p->frame_bytes = sizeof(int16_t) * p->channels;
       p->fifo_frames = config->audio_fifo_frames;
       if (!retro_spsc_init(&p->audio, p->fifo_frames * p->frame_bytes))
@@ -622,7 +623,7 @@ static int record_gpu_output_vulkan_audio_step(record_gpu_output_vulkan_t *p)
    if (p->staged < 1536)
       memset(p->pcm + p->staged * p->channels, 0,
             (1536 - p->staged) * p->channels * sizeof(*p->pcm));
-   size = rac3_encode_frame(p->encoder, p->pcm, p->packet, RAC3_MAX_FRAME_BYTES);
+   size = rac3_encode_frame(p->encoder, p->pcm, p->packet, p->packet_bytes);
    if (!size)
       return record_gpu_output_vulkan_fail(p, RECORD_VULKAN_OUTPUT_ERROR_AUDIO);
    if (record_mux_mp4_push(p->mux, 2, p->packet, size, p->audio_pts, 1536, true) !=

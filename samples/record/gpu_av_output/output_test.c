@@ -96,6 +96,8 @@ int main(void)
    CHECK(record_gpu_output_d3d12_free(p));
    setup(&c, &w); c.audio_rate = 44100; c.audio_layout = 3; c.audio_kbps = 192; c.audio_fifo_frames = 1536;
    p = record_gpu_output_d3d12_new(&w, &c, "unused"); CHECK(p != NULL);
+   CHECK(p->packet == (uint8_t*)(p->pcm + 1536 * 2));
+   CHECK(p->packet_bytes == 2 * (192 * 320 / 147 + 1));
    block = (int16_t*)calloc(1536 * 2, sizeof(*block)); CHECK(block != NULL);
    CHECK(record_gpu_output_d3d12_audio(p, block, 1536) == RECORD_GPU_OUTPUT_PROGRESS);
    CHECK(record_gpu_output_d3d12_audio(p, samples, 1) == RECORD_GPU_OUTPUT_BUSY);
