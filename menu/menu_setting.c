@@ -521,7 +521,7 @@ typedef struct rarch_setting_info
 {
    int index;
    int size;
-   struct bind_label_block *label_pool;
+   struct screen_setting_labels *screen_labels;
 } rarch_setting_info_t;
 
 /* SETTINGS LIST */
@@ -2392,13 +2392,44 @@ static VIDEO_NOINLINE char *setting_reserve_labels(
    return block;
 }
 
+struct screen_setting_labels
+{
+   struct bind_label_block block;
+   char scratch[128];
+   char *name;
+   char *label;
+   size_t name_size;
+   size_t label_size;
+};
+
 static VIDEO_NOINLINE struct setting_labels setting_copy_labels(const char *name,
-      const char *description, struct bind_label_block *pool)
+      const char *description, struct screen_setting_labels *screen)
 {
    struct setting_labels labels;
-   size_t size = strlen(name) + 1;
-   char *dst = setting_reserve_labels(&labels, description,
-         size, strlen(description) + 1, pool);
+   size_t size, desc_size;
+   char *dst;
+   if (screen && name == screen->name && description == screen->label)
+   {
+      size      = screen->name_size;
+      desc_size = screen->label_size;
+      if (name == screen->block.next)
+      {
+         /* Already formatted in the tail of a block owned by an earlier row. */
+         labels.name        = name;
+         labels.description = description;
+         labels.flags       = 0;
+         screen->block.next      += size + desc_size;
+         screen->block.remaining -= size + desc_size;
+         return labels;
+      }
+   }
+   else
+   {
+      size      = strlen(name) + 1;
+      desc_size = strlen(description) + 1;
+   }
+   dst = setting_reserve_labels(&labels, description, size, desc_size,
+         screen ? &screen->block : NULL);
    if (dst)
       memcpy(dst, name, size);
    return labels;
@@ -2426,7 +2457,7 @@ static VIDEO_NOINLINE void config_bool_alt(
    if (!SETTINGS_LIST_APPEND(list, list_info))
       return;
 
-   labels = setting_copy_labels(name, SHORT, list_info->label_pool);
+   labels = setting_copy_labels(name, SHORT, list_info->screen_labels);
    setting_init_bool(&(*list)[list_info->index++],
          labels.name, labels.description,
          target, default_value,
@@ -2515,7 +2546,7 @@ static VIDEO_NOINLINE void config_int_alt(
    if (!SETTINGS_LIST_APPEND(list, list_info))
       return;
 
-   labels = setting_copy_labels(name, SHORT, list_info->label_pool);
+   labels = setting_copy_labels(name, SHORT, list_info->screen_labels);
    setting_init_int(&(*list)[list_info->index++],
          labels.name, labels.description,
          target, default_value,
@@ -2618,7 +2649,7 @@ static VIDEO_NOINLINE void config_uint_alt(
       return;
 
    labels = player ? player_setting_label(player, name, SHORT)
-            : setting_copy_labels(name, SHORT, list_info->label_pool);
+            : setting_copy_labels(name, SHORT, list_info->screen_labels);
    setting_init_uint(&(*list)[list_info->index++],
          labels.name, labels.description,
          target, default_value,
@@ -2801,7 +2832,7 @@ static VIDEO_NOINLINE void config_string_alt(
 
    if (copy_labels)
       labels = player ? player_setting_label(player, label, shortname)
-            : setting_copy_labels(label, shortname, list_info->label_pool);
+            : setting_copy_labels(label, shortname, list_info->screen_labels);
    setting_init_string(&(*list)[list_info->index++], ST_STRING,
          labels.name, labels.description,
          s, (unsigned)len,
@@ -2912,7 +2943,7 @@ static VIDEO_NOINLINE void config_action_alt(
       return;
 
    labels = player ? player_setting_label(player, name, SHORT)
-            : setting_copy_labels(name, SHORT, list_info->label_pool);
+            : setting_copy_labels(name, SHORT, list_info->screen_labels);
    row = &(*list)[list_info->index++];
    setting_init_action(row, labels.name, labels.description);
    row->flags      = SD_FLAG_DONT_USE_ENUM_IDX_REPRESENTATION;
@@ -18149,6 +18180,28 @@ static VIDEO_NOINLINE const setting_actions_t *setting_screen_actions(
    return settings_actions_intern(&actions);
 }
 
+/* Keep the existing 64-byte limits for both strings. A partially filled
+ * block may still fit the actual pair even when it cannot fit the maximum. */
+static VIDEO_NOINLINE void setting_format_screen_labels(
+      struct screen_setting_labels *pair, const char *format,
+      enum msg_hash_enums title, const char *number, unsigned screen)
+{
+   int len;
+   size_t limit = sizeof(pair->scratch) / 2;
+   pair->name = pair->block.remaining >= sizeof(pair->scratch)
+         ? pair->block.next : pair->scratch;
+   pair->name_size = setting_numbered_key(pair->name, limit, format, number) + 1;
+   pair->label = pair->name + pair->name_size;
+   len = snprintf(pair->label, limit, msg_hash_to_str(title), screen + 1);
+   if (len < 0)
+   {
+      pair->label[limit - 1] = '\0';
+      pair->label_size = strlen(pair->label) + 1;
+   }
+   else
+      pair->label_size = (size_t)len < limit ? (size_t)len + 1 : limit;
+}
+
 /* Each screen's Display, then its Corner, Size and Opacity, then its
  * Shader, Filter and Integer Scale */
 static void setting_append_list_video_screen_display(
@@ -18195,8 +18248,7 @@ static void setting_append_list_video_screen_display(
    for (screen = 0; screen < RETRO_VIDEO_VIEWS_MAX; screen++)
    {
       char number[16];
-      char name[64];
-      char label[64];
+      struct screen_setting_labels *pair = list_info->screen_labels;
       unsigned r;
 
       setting_number_digits(number, sizeof(number), screen + 1);
@@ -18207,9 +18259,8 @@ static void setting_append_list_video_screen_display(
          const unsigned first_draw = 1 + ARRAY_SIZE(setting_video_screen_inset_value);
          bool is_inset = r < first_draw;
 
-         setting_numbered_key(name, sizeof(name), rows[r].name, number);
-         snprintf(label, sizeof(label), msg_hash_to_str(rows[r].label),
-               screen + 1);
+         setting_format_screen_labels(pair, rows[r].name, rows[r].label,
+               number, screen);
          /* Display comes first, followed by the inset and drawing
           * values in the same order as their backing arrays. */
          if (!r)
@@ -18217,7 +18268,7 @@ static void setting_append_list_video_screen_display(
             CONFIG_STRING_ALT(list, list_info,
                   setting_video_screen_display_value[screen],
                   sizeof(setting_video_screen_display_value[screen]),
-                  name, label, "", group_info, subgroup_info, parent_group,
+                  pair->name, pair->label, "", group_info, subgroup_info, parent_group,
                   setting_video_screen_display_change,
                   setting_video_screen_display_read);
          }
@@ -18227,7 +18278,7 @@ static void setting_append_list_video_screen_display(
                   ? setting_video_screen_inset_value[r - 1]
                   : setting_video_screen_draw_value[r - first_draw];
             CONFIG_UINT_ALT(list, list_info, &values[screen],
-                  name, label, 0, group_info, subgroup_info, parent_group,
+                  pair->name, pair->label, 0, group_info, subgroup_info, parent_group,
                   is_inset ? setting_video_screen_inset_change
                            : setting_video_screen_draw_change,
                   is_inset ? setting_video_screen_inset_read
@@ -18345,21 +18396,19 @@ static void setting_append_list_video_screen_windows(
    {
       unsigned r;
       char number[16];
-      char name[64];
-      char label[64];
+      struct screen_setting_labels *pair = list_info->screen_labels;
 
       setting_number_digits(number, sizeof(number), screen + 1);
       for (r = 0; r < ARRAY_SIZE(rows); r++)
       {
          enum msg_hash_enums row = rows[r].row;
          rarch_setting_t *setting;
-         setting_numbered_key(name, sizeof(name), rows[r].name, number);
-         snprintf(label, sizeof(label), msg_hash_to_str(rows[r].label),
-               screen + 1);
+         setting_format_screen_labels(pair, rows[r].name, rows[r].label,
+               number, screen);
 
          if (row == MENU_ENUM_LABEL_VIDEO_SCREEN_SETTINGS)
          {
-            CONFIG_ACTION_ALT(list, list_info, name, label,
+            CONFIG_ACTION_ALT(list, list_info, pair->name, pair->label,
                   group_info, subgroup_info, parent_group);
             setting = &(*list)[list_info->index - 1];
          }
@@ -18367,7 +18416,7 @@ static void setting_append_list_video_screen_windows(
          {
             CONFIG_BOOL_ALT(list, list_info,
                   &setting_video_screen_fullscreen_value[screen],
-                  name, label, false, MENU_ENUM_LABEL_VALUE_OFF,
+                  pair->name, pair->label, false, MENU_ENUM_LABEL_VALUE_OFF,
                   MENU_ENUM_LABEL_VALUE_ON, group_info, subgroup_info,
                   parent_group, setting_video_screen_window_fullscreen_change,
                   setting_video_screen_window_read, SD_FLAG_NONE);
@@ -18380,7 +18429,8 @@ static void setting_append_list_video_screen_windows(
          {
             unsigned axis = row == MENU_ENUM_LABEL_VIDEO_SCREEN_WINDOW_HEIGHT;
             CONFIG_UINT_ALT(list, list_info,
-                  &setting_video_screen_window_wh[screen][axis], name, label, 0,
+                  &setting_video_screen_window_wh[screen][axis],
+                  pair->name, pair->label, 0,
                   group_info, subgroup_info, parent_group,
                   setting_video_screen_window_wh_change,
                   setting_video_screen_window_read);
@@ -18394,7 +18444,8 @@ static void setting_append_list_video_screen_windows(
          {
             unsigned axis = row == MENU_ENUM_LABEL_VIDEO_SCREEN_WINDOW_Y;
             CONFIG_INT_ALT(list, list_info,
-                  &setting_video_screen_window_xy[screen][axis], name, label, 0,
+                  &setting_video_screen_window_xy[screen][axis],
+                  pair->name, pair->label, 0,
                   group_info, subgroup_info, parent_group,
                   setting_video_screen_window_xy_change,
                   setting_video_screen_window_read);
@@ -18490,13 +18541,13 @@ static void setting_append_list_video_hdr_displays(
 
    for (i = 0; i < VIDEO_HDR_DISPLAYS_MAX; i++)
    {
-      char name[64];
-      char label[64];
-      snprintf(name, sizeof(name),
-            MENU_ENUM_LABEL_VIDEO_HDR_DISPLAY_SETTINGS_STR, i + 1);
-      snprintf(label, sizeof(label), msg_hash_to_str(
-               MENU_ENUM_LABEL_VALUE_VIDEO_HDR_DISPLAY_SETTINGS), i + 1);
-      CONFIG_ACTION_ALT(list, list_info, name, label,
+      struct screen_setting_labels *pair = list_info->screen_labels;
+      char number[16];
+      setting_number_digits(number, sizeof(number), i + 1);
+      setting_format_screen_labels(pair,
+            MENU_ENUM_LABEL_VIDEO_HDR_DISPLAY_SETTINGS_STR,
+            MENU_ENUM_LABEL_VALUE_VIDEO_HDR_DISPLAY_SETTINGS, number, i);
+      CONFIG_ACTION_ALT(list, list_info, pair->name, pair->label,
             group_info, subgroup_info, parent_group);
       (*list)[list_info->index - 1].index_offset = i;
       MENU_SETTINGS_LIST_CURRENT_ADD_ENUM_IDX_PTR(list, list_info,
@@ -18511,7 +18562,7 @@ static void settings_build_video(
       rarch_setting_t **list, rarch_setting_info_t *list_info,
       const char *parent_group)
 {
-   struct bind_label_block screen_labels = { NULL, 0 };
+   struct screen_setting_labels screen_labels;
    rarch_setting_group_info_t group_info;
    rarch_setting_group_info_t subgroup_info;
    group_info.name    = NULL;
@@ -18769,7 +18820,11 @@ static void settings_build_video(
          END_SUB_GROUP(list, list_info, parent_group);
 
          /* Generated HDR and screen rows share the lifetime of the video list. */
-         list_info->label_pool = &screen_labels;
+         screen_labels.block.next = NULL;
+         screen_labels.block.remaining = 0;
+         screen_labels.name = NULL;
+         screen_labels.label = NULL;
+         list_info->screen_labels = &screen_labels;
          if ((video_driver_get_disp_flags() & VIDEO_FLAG_HDR_SUPPORT))
          {
             START_SUB_GROUP(list, list_info, "HDR", &group_info, &subgroup_info, parent_group);
@@ -18837,7 +18892,7 @@ static void settings_build_video(
          setting_append_list_video_screen_windows(settings, list, list_info,
                &group_info, &subgroup_info, parent_group);
 #endif
-         list_info->label_pool = NULL;
+         list_info->screen_labels = NULL;
          setting_append_list_video_screen_settings(list, list_info, parent_group);
 
          END_SUB_GROUP(list, list_info, parent_group);
