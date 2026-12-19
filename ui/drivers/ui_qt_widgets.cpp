@@ -38,6 +38,7 @@
 #include <QAbstractItemView>
 #include <QStyle>
 #include <QStyleOption>
+#include <QMouseEvent>
 #include <QTimer>
 #include <QWhatsThis>
 #include <QWindow>
@@ -4398,8 +4399,18 @@ QVariant CheatsModel::data(const QModelIndex &index, int role) const
       return row.enabled ? Qt::Checked : Qt::Unchecked;
    if (role == Qt::DisplayRole)
       return QString::fromUtf8(index.column() == 0 ? row.desc : row.location);
-   if (role == Qt::ToolTipRole && *row.code)
-      return QString::fromUtf8(row.code);
+   if (role == Qt::ToolTipRole)
+   {
+      /* rich text, so a long description wraps */
+      QString tip = QString::fromUtf8(row.desc);
+      if (*row.code)
+         tip += QLatin1Char('\n') + QString::fromUtf8(row.code);
+      tip.replace(QLatin1Char('&'), QLatin1String("&amp;"));
+      tip.replace(QLatin1Char('<'), QLatin1String("&lt;"));
+      tip.replace(QLatin1Char('>'), QLatin1String("&gt;"));
+      tip.replace(QLatin1Char('\n'), QLatin1String("<br>"));
+      return QLatin1String("<p>") + tip + QLatin1String("</p>");
+   }
    return QVariant();
 }
 
@@ -4493,6 +4504,87 @@ void CheatsModel::reload()
    endResetModel();
 }
 
+#if (QT_VERSION >= QT_VERSION_CHECK(5, 0, 0))
+typedef QStyleOptionViewItem qt_cheat_item_opt;
+#else
+typedef QStyleOptionViewItemV4 qt_cheat_item_opt;
+#endif
+
+/* The cheat list's rows on the window's colour with their switches
+ * drawn as the theme draws a checkbox (a hidden one lends its style),
+ * and the row a drag can start from outlined in the highlight colour */
+class CheatsDelegate : public QStyledItemDelegate
+{
+public:
+   CheatsDelegate(QTableView *view) :
+      QStyledItemDelegate(view)
+      ,m_view(view)
+      ,m_box(new QCheckBox(view))
+      ,m_hover(-1)
+   {
+      m_box->hide();
+   }
+
+   QRect checkRect(const QModelIndex &index) const
+   {
+      qt_cheat_item_opt opt;
+      opt.initFrom(m_view->viewport());
+      opt.rect = m_view->visualRect(index);
+      initStyleOption(&opt, index);
+      return m_view->style()->subElementRect(
+            QStyle::SE_ItemViewItemCheckIndicator, &opt, m_view);
+   }
+
+   void setHover(int row)
+   {
+      if (row == m_hover)
+         return;
+      m_hover = row;
+      m_view->viewport()->update();
+   }
+
+   void paint(QPainter *p, const QStyleOptionViewItem &option,
+         const QModelIndex &index) const
+   {
+      QVariant check = index.data(Qt::CheckStateRole);
+      qt_cheat_item_opt opt(option);
+      initStyleOption(&opt, index);
+      /* rows on the window's colour, as the theme's checkboxes expect */
+      opt.backgroundBrush = m_view->window()->palette().color(QPalette::Window);
+      m_view->style()->drawControl(QStyle::CE_ItemViewItem, &opt, p, m_view);
+      if (index.column() == 0 && check.isValid())
+      {
+         QStyleOptionButton cb;
+         QRect r = checkRect(index);
+         int w   = m_box->style()->pixelMetric(QStyle::PM_IndicatorWidth, 0, m_box);
+         int h   = m_box->style()->pixelMetric(QStyle::PM_IndicatorHeight, 0, m_box);
+         cb.initFrom(m_box);
+         cb.rect  = QRect(r.center().x() - w / 2, r.center().y() - h / 2, w, h);
+         cb.state = QStyle::State_Enabled
+            | (check.toInt() == Qt::Checked ? QStyle::State_On : QStyle::State_Off);
+         m_box->style()->drawPrimitive(QStyle::PE_IndicatorCheckBox, &cb, p, m_box);
+      }
+      if (index.row() == m_hover)
+      {
+         QRect r = option.rect.adjusted(0, 0, -1, -1);
+         p->save();
+         p->setPen(QPen(option.palette.color(QPalette::Highlight), 1));
+         p->drawLine(r.topLeft(), r.topRight());
+         p->drawLine(r.bottomLeft(), r.bottomRight());
+         if (index.column() == 0)
+            p->drawLine(r.topLeft(), r.bottomLeft());
+         if (index.column() == index.model()->columnCount() - 1)
+            p->drawLine(r.topRight(), r.bottomRight());
+         p->restore();
+      }
+   }
+
+private:
+   QTableView *m_view;
+   QCheckBox *m_box;
+   int m_hover;
+};
+
 static QTableView *qt_cheat_table(QWidget *parent, CheatsModel *model,
       bool multi)
 {
@@ -4505,6 +4597,8 @@ static QTableView *qt_cheat_table(QWidget *parent, CheatsModel *model,
    t->verticalHeader()->hide();
    t->horizontalHeader()->setStretchLastSection(true);
    t->setShowGrid(false);
+   /* one line each, the rest of a long description in its tooltip */
+   t->setWordWrap(false);
    return t;
 }
 
@@ -4519,6 +4613,7 @@ static QPushButton *qt_cheat_button(QWidget *parent, const char *label,
 CheatsDialog::CheatsDialog(QWidget *parent) :
    QDialog(parent)
    ,m_list(new CheatsModel(false, this))
+   ,m_delegate(NULL)
    ,m_matches(new CheatsModel(true, this))
    ,m_editing(0)
 {
@@ -4595,7 +4690,19 @@ CheatsDialog::CheatsDialog(QWidget *parent) :
    m_listView->setAcceptDrops(true);
    m_listView->setDropIndicatorShown(true);
    m_listView->setDragDropMode(QAbstractItemView::DragDrop);
-   m_listView->setColumnWidth(0, 460);
+   /* the description takes what the address does not need */
+   m_listView->horizontalHeader()->setStretchLastSection(false);
+#if (QT_VERSION >= QT_VERSION_CHECK(5, 0, 0))
+   m_listView->horizontalHeader()->setSectionResizeMode(0, QHeaderView::Stretch);
+   m_listView->horizontalHeader()->setSectionResizeMode(1, QHeaderView::ResizeToContents);
+#else
+   m_listView->horizontalHeader()->setResizeMode(0, QHeaderView::Stretch);
+   m_listView->horizontalHeader()->setResizeMode(1, QHeaderView::ResizeToContents);
+#endif
+   m_delegate = new CheatsDelegate(m_listView);
+   m_listView->setItemDelegate(m_delegate);
+   m_listView->setMouseTracking(true);
+   m_listView->viewport()->installEventFilter(this);
    connect(m_listView, SIGNAL(customContextMenuRequested(QPoint)), this, SLOT(onRowMenu(QPoint)));
    connect(m_listView, SIGNAL(doubleClicked(QModelIndex)), this, SLOT(onButton()));
    connect(m_listView->selectionModel(),
@@ -4676,6 +4783,32 @@ CheatsDialog::CheatsDialog(QWidget *parent) :
    layout->addWidget(m_pages, 1);
 }
 
+/* Over a row, not its switch, in an unfiltered list: the open hand and
+ * the outline say it drags */
+bool CheatsDialog::eventFilter(QObject *obj, QEvent *event)
+{
+   if (     m_listView && obj == m_listView->viewport()
+         && (event->type() == QEvent::MouseMove || event->type() == QEvent::Leave))
+   {
+      int row = -1;
+      if (event->type() == QEvent::MouseMove)
+      {
+         QMouseEvent *e = static_cast<QMouseEvent*>(event);
+         QModelIndex at = m_listView->indexAt(e->pos());
+         companion_cheats_status_t st;
+         if (e->buttons() != Qt::NoButton)
+            return QDialog::eventFilter(obj, event);
+         companion_cheats_status(&st);
+         if (     at.isValid() && (st.flags & COMPANION_CHEATS_F_MOVABLE)
+               && !m_delegate->checkRect(m_list->index(at.row(), 0)).contains(e->pos()))
+            row = at.row();
+      }
+      m_listView->viewport()->setCursor(row < 0 ? Qt::ArrowCursor : Qt::OpenHandCursor);
+      m_delegate->setHover(row);
+   }
+   return QDialog::eventFilter(obj, event);
+}
+
 void CheatsDialog::showEvent(QShowEvent *event)
 {
    qt_dialog_restore_geometry(this, COMPANION_WINDOW_CHEATS);
@@ -4707,6 +4840,7 @@ void CheatsDialog::refresh()
    char text[NAME_MAX_LENGTH * 2];
    companion_cheats_status_t st;
    companion_cheats_view(m_filter->text().toUtf8().constData());
+   m_delegate->setHover(-1);
    m_list->reload();
    companion_cheats_text(COMPANION_CHEATS_TEXT_FILE, text, sizeof(text));
    m_file->setText(QString::fromUtf8(text));

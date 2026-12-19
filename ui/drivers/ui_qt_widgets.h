@@ -1052,6 +1052,8 @@ private:
    bool m_matches;
 };
 
+class CheatsDelegate;
+
 /* The Cheats window: companion_cheats.h drawn, as Win32 and Cocoa do */
 class CheatsDialog : public QDialog
 {
@@ -1089,6 +1091,7 @@ private:
    void matchesEach(bool add);
    void fieldDone(QObject *control);
    CheatsModel *m_list;
+   CheatsDelegate *m_delegate;
    CheatsModel *m_matches;
    QPointer<QTableView> m_listView;
    QPointer<QTableView> m_matchView;
@@ -1107,6 +1110,7 @@ private:
    QCheckBox *m_flags[4];     /* after load, after toggle, big endian, hex */
    size_t m_editing;
 protected:
+   bool eventFilter(QObject *obj, QEvent *event);
    void closeEvent(QCloseEvent *event);
    void showEvent(QShowEvent *event);
    void moveEvent(QMoveEvent *event);
