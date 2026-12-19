@@ -804,6 +804,12 @@ video_driver_t video_null = {
    1  /* unpadded_tail_alignment: frame() consumes metadata only */
 };
 
+/* GL Core needs a shader even for the stock pass. Keep the driver
+ * list and hardware context selection in sync in shaderless builds. */
+#if defined(HAVE_OPENGL_CORE) && (defined(HAVE_GLSL) || defined(HAVE_SLANG))
+#define HAVE_GLCORE_DRIVER
+#endif
+
 const video_driver_t *video_drivers[] = {
 #ifdef HAVE_GCM
    &video_gcm,
@@ -814,7 +820,7 @@ const video_driver_t *video_drivers[] = {
 #ifdef HAVE_VULKAN
    &video_vulkan,
 #endif
-#if defined(HAVE_OPENGL_CORE)
+#if defined(HAVE_GLCORE_DRIVER)
    &video_gl3,
 #endif
 #ifdef HAVE_OPENGL
@@ -2985,7 +2991,7 @@ video_driver_t *hw_render_context_driver(
    switch (type)
    {
       case RETRO_HW_CONTEXT_OPENGL_CORE:
-#ifdef HAVE_OPENGL_CORE
+#ifdef HAVE_GLCORE_DRIVER
          return &video_gl3;
 #else
          break;
@@ -3045,7 +3051,7 @@ video_driver_t *hw_render_context_driver(
 const char *hw_render_context_name(
       enum retro_hw_context_type type, int major, int minor)
 {
-#ifdef HAVE_OPENGL_CORE
+#ifdef HAVE_GLCORE_DRIVER
    if (type == RETRO_HW_CONTEXT_OPENGL_CORE)
       return "glcore";
 #endif
@@ -3056,7 +3062,7 @@ const char *hw_render_context_name(
       case RETRO_HW_CONTEXT_OPENGLES3:
       case RETRO_HW_CONTEXT_OPENGLES_VERSION:
       case RETRO_HW_CONTEXT_OPENGL:
-#ifndef HAVE_OPENGL_CORE
+#ifndef HAVE_GLCORE_DRIVER
       case RETRO_HW_CONTEXT_OPENGL_CORE:
 #endif
          return "gl";
@@ -3101,7 +3107,7 @@ static enum retro_hw_context_type hw_render_context_type(const char *s)
     * string_is_equal() says what is meant and carries no length of
     * its own - the driver set is decided at build time, and on a
     * build with none of them a cached length has no reader. */
-#ifdef HAVE_OPENGL_CORE
+#ifdef HAVE_GLCORE_DRIVER
    if (string_is_equal(s, "glcore"))
       return RETRO_HW_CONTEXT_OPENGL_CORE;
 #endif
@@ -9500,7 +9506,7 @@ bool video_driver_find_driver(
             case RETRO_HW_CONTEXT_D3D10:
             case RETRO_HW_CONTEXT_D3D11:
             case RETRO_HW_CONTEXT_D3D12:
-#if defined(HAVE_VULKAN) || defined(HAVE_D3D9) || defined(HAVE_D3D10) || defined(HAVE_D3D11) || defined(HAVE_D3D12) || defined(HAVE_OPENGL_CORE) || defined(HAVE_GCM) || defined(HAVE_DEKO3D)
+#if defined(HAVE_VULKAN) || defined(HAVE_D3D9) || defined(HAVE_D3D10) || defined(HAVE_D3D11) || defined(HAVE_D3D12) || defined(HAVE_GLCORE_DRIVER) || defined(HAVE_GCM) || defined(HAVE_DEKO3D)
                RARCH_LOG("[Video] Using HW render, %s driver forced.\n",
                      rdr_context_name);
 
@@ -9528,7 +9534,7 @@ bool video_driver_find_driver(
 
                /* If we have configured one of the HW render
                 * capable GL drivers, go with that. */
-#if defined(HAVE_OPENGL_CORE)
+#if defined(HAVE_GLCORE_DRIVER)
                if (     memcmp(settings->arrays.video_driver, "gl", 3) != 0
                      && memcmp(settings->arrays.video_driver, "glcore", 7) != 0)
                {
@@ -11708,7 +11714,7 @@ bool video_driver_has_headset_path(const char *ident)
 #ifdef HAVE_OPENXR_GL
    /* The desktop GL drivers, through a context in the window's share
     * group where the context driver makes one. */
-#ifdef HAVE_OPENGL_CORE
+#ifdef HAVE_GLCORE_DRIVER
    if (string_is_equal(ident, "glcore"))
       return true;
 #endif
@@ -11924,7 +11930,7 @@ bool video_driver_supports_10bit_source(void)
  * @mode */
 static bool video_driver_fp16_source_in(unsigned mode)
 {
-#if defined(HAVE_D3D11) || defined(HAVE_D3D12) || defined(HAVE_VULKAN) || defined(HAVE_OPENGL_CORE)
+#if defined(HAVE_D3D11) || defined(HAVE_D3D12) || defined(HAVE_VULKAN) || defined(HAVE_GLCORE_DRIVER)
    settings_t *settings = config_get_ptr();
    const char *ident = settings ? settings->arrays.video_driver : NULL;
    if (     !settings
@@ -11941,7 +11947,7 @@ static bool video_driver_fp16_source_in(unsigned mode)
 #ifdef HAVE_VULKAN
          !string_is_equal(ident, "vulkan") &&
 #endif
-#ifdef HAVE_OPENGL_CORE
+#ifdef HAVE_GLCORE_DRIVER
          !string_is_equal(ident, "glcore") &&
 #endif
          true)

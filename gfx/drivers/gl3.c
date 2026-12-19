@@ -4294,18 +4294,14 @@ static bool gl3_init_filter_chain_with_path(gl3_t *gl, const char *shader_path)
    gl->chain.shader_data       = NULL;
    gl->chain.num_fbo_passes    = 0;
    gl->chain.num_prev_textures = 0;
-#ifdef HAVE_SLANG
-   gl->chain.active = false;
-#else
-   gl->chain.active = true;
-#endif
+   gl->chain.active               = false;
    gl->chain.mipmap_active        = false;
    gl->chain.fbo_feedback_texture = 0;
 
    if (type == RARCH_SHADER_NONE)
    {
-      RARCH_ERR("[GLCore] Couldn't find any supported shader backend! Continuing without shaders.\n");
-      return true;
+      RARCH_ERR("[GLCore] The current context supports no available shader backend.\n");
+      return false;
    }
 
    if (type != parse_type)
