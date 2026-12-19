@@ -4715,6 +4715,37 @@ void menu_fixed_diagram_draw(const menu_entry_t *entry, void *ctx, unsigned dims
    unsigned pad, i;
    int u = (int)unit;
 #ifdef HAVE_OVERLAY
+   if (entry->enum_idx == MENU_ENUM_LABEL_INPUT_OVERLAY_LIGHTGUN_PORT
+         || entry->enum_idx == MENU_ENUM_LABEL_INPUT_OVERLAY_SHOW_INPUTS_PORT)
+   {
+      unsigned port;
+      bool any = false;
+      if (entry->enum_idx == MENU_ENUM_LABEL_INPUT_OVERLAY_LIGHTGUN_PORT)
+      {
+         int target = settings->ints.input_overlay_lightgun_port;
+         any = target == -1;
+         port = (unsigned)target;
+      }
+      else
+         port = settings->uints.input_overlay_show_inputs_port;
+      if (!any && port >= MAX_USERS)
+         return;
+
+      /* Two rows of eight, grouped in fours. Size also distinguishes
+       * the selected port on single-colour bitmap menus. */
+      for (i = 0; i < MAX_USERS; i++)
+      {
+         int col = (int)(i % 8);
+         int px = x + (3 * col - 12 + (col >= 4 ? 2 : 0)) * u;
+         int py = y + (i < 8 ? -3 : 1) * u;
+         if (any || i == port)
+            rect(ctx, dims, px, py, 2 * u, 3 * u, color);
+         else
+            rect(ctx, dims, px, py + u, u, u, idle);
+      }
+      return;
+   }
+
    if (entry->enum_idx == MENU_ENUM_LABEL_INPUT_OVERLAY_LIGHTGUN_TRIGGER_DELAY)
    {
       unsigned delay = settings->uints.input_overlay_lightgun_trigger_delay;

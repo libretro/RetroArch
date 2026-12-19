@@ -1018,6 +1018,10 @@ static INLINE bool menu_setting_is_response(const menu_entry_t *entry)
 
 static INLINE bool menu_setting_has_fixed_diagram(const menu_entry_t *entry)
 {
+#ifdef HAVE_OVERLAY
+   if (entry->setting_type == ST_INT)
+      return entry->enum_idx == MENU_ENUM_LABEL_INPUT_OVERLAY_LIGHTGUN_PORT;
+#endif
    if (entry->setting_type == ST_FLOAT)
       return entry->enum_idx == MENU_ENUM_LABEL_FASTFORWARD_RATIO
           || entry->enum_idx == MENU_ENUM_LABEL_SLOWMOTION_RATIO
@@ -1049,6 +1053,7 @@ static INLINE bool menu_setting_has_fixed_diagram(const menu_entry_t *entry)
           || entry->enum_idx == MENU_ENUM_LABEL_MENU_FRAME_RATE
           || entry->enum_idx == MENU_ENUM_LABEL_VIDEO_FRAME_DELAY
 #ifdef HAVE_OVERLAY
+          || entry->enum_idx == MENU_ENUM_LABEL_INPUT_OVERLAY_SHOW_INPUTS_PORT
           || entry->enum_idx == MENU_ENUM_LABEL_INPUT_OVERLAY_LIGHTGUN_TRIGGER_DELAY
           || entry->enum_idx == MENU_ENUM_LABEL_INPUT_OVERLAY_LIGHTGUN_TWO_TOUCH_INPUT
           || entry->enum_idx == MENU_ENUM_LABEL_INPUT_OVERLAY_LIGHTGUN_THREE_TOUCH_INPUT
