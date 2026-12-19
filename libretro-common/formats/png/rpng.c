@@ -3647,15 +3647,16 @@ static int rpng_load_image_argb_process_inflate_init(
       size_t free_sp = flat ? contig
          : process->ring_size - (rel - process->restore_buf_size);
       size_t bound   = process->avail_out;
-      /* A single IDAT fitting the existing ring can finish without
-       * allocating or copying inflate history. Allow up to two slices
-       * plus filter bytes (e.g. a 256x256 gray-alpha icon). Keep the
-       * usual short-tail limit for incremental and interlaced output. */
+      /* A single IDAT fitting the ring can finish without copying
+       * inflate history. Direct RGBA unfiltering retains the previous
+       * row in the output, so a second ring can follow with just one
+       * history copy. Keep each step bounded to two slices plus tags. */
       if (bound > RPNG_INFLATE_SLICE + 1024
-            && (bound > 2 * RPNG_INFLATE_SLICE + 1024
-               || bound > contig || bound > free_sp
-               || process->inflated_total || rpng->idat_buf.n != 1
-               || rpng->rows || rpng->ihdr.interlace))
+            && (rpng->rows || rpng->ihdr.interlace || rpng->idat_buf.n != 1
+               || process->ring_size > 2 * RPNG_INFLATE_SLICE + 1024
+               || (process->inflate_buf_size > process->ring_size
+                  && (process->inflate_buf_size > 2 * process->ring_size
+                     || !rpng_unfilter_direct(&rpng->ihdr, process)))))
          bound = RPNG_INFLATE_SLICE;
       if (bound > contig)
          bound = contig;

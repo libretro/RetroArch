@@ -629,6 +629,47 @@ START_TEST (test_rpng_inflate_tail)
 }
 END_TEST
 
+START_TEST (test_rpng_rgba_ring)
+{
+   /* With 1025 bytes per scanline the ring holds 128 rows. Up reads
+    * the preceding output row across each refill. */
+   enum { W = 256, LINE = W * 4 + 1, MAX_H = 257 };
+   uint8_t ihdr[13] = { 0,0,1,0, 0,0,0,0, 8,6,0,0,0 };
+   uint8_t *raw = (uint8_t*)malloc(LINE * MAX_H);
+   uLongf cap = compressBound(LINE * MAX_H);
+   uint8_t *zbuf = (uint8_t*)malloc(cap);
+   uint8_t *png = (uint8_t*)malloc(cap + 128);
+   unsigned x, y, height;
+   ck_assert(raw && zbuf && png);
+   memset(raw, 1, LINE * MAX_H);
+   for (y = 0; y < MAX_H; y++)
+      raw[y * LINE] = 2;
+   for (height = 255; height <= MAX_H; height++)
+   {
+      unsigned w, h;
+      uint32_t *pixels;
+      size_t len = 8;
+      uLongf zlen = cap;
+      ihdr[6] = (uint8_t)(height >> 8);
+      ihdr[7] = (uint8_t)height;
+      ck_assert(compress2(zbuf, &zlen, raw, LINE * height, 6) == Z_OK);
+      memcpy(png, png_magic, 8);
+      len += rpng_sweep_emit_chunk(png + len, "IHDR", ihdr, sizeof(ihdr));
+      len += rpng_sweep_emit_chunk(png + len, "IDAT", zbuf, (size_t)zlen);
+      len += rpng_sweep_emit_chunk(png + len, "IEND", NULL, 0);
+      pixels = rpng_out_decode(png, len, true, NULL, 0, &w, &h);
+      ck_assert(pixels && w == W && h == height);
+      for (y = 0; y < h; y++)
+         for (x = 0; x < w; x++)
+            ck_assert_uint_eq(pixels[y * w + x], ((y + 1) & 255) * 0x01010101u);
+      free(pixels);
+   }
+   free(png);
+   free(zbuf);
+   free(raw);
+}
+END_TEST
+
 START_TEST (test_rpng_palette_ring)
 {
    /* 256 bytes per row including the filter. Up needs the preceding
@@ -774,6 +815,7 @@ Suite *create_suite(void)
    tcase_add_test(tc_core, test_rpng_get_info);
    tcase_add_test(tc_core, test_rpng_palette_blocks);
    tcase_add_test(tc_core, test_rpng_palette_ring);
+   tcase_add_test(tc_core, test_rpng_rgba_ring);
    tcase_add_test(tc_core, test_rpng_inflate_tail);
    suite_add_tcase(s, tc_core);
 
