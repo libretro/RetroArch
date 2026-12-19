@@ -94,6 +94,9 @@ static bool RETRO_CALLCONV preview_fixture_read(struct retro_vfs_dir_handle *dir
    if (pos >= (preview_fixture_dir.child ? 4 : PREVIEW_FIXTURE_COUNT)) return false;
    snprintf(preview_fixture_dir.name, sizeof(preview_fixture_dir.name),
          "%c_%04u.rom", pos < 256 ? 'z' : 'a', pos);
+   if (preview_fixture_nested && !preview_fixture_dir.child
+         && pos == PREVIEW_FIXTURE_COUNT / 2)
+      strcpy(preview_fixture_dir.name, "a_0000.PnG");
    if (preview_fixture_dir.child)
       snprintf(preview_fixture_dir.name, sizeof(preview_fixture_dir.name),
             "child_%04u.rom", pos);

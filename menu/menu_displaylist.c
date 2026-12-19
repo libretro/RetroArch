@@ -801,10 +801,32 @@ static const char *filebrowser_video_screen_shader_exts(void)
  * their internal paths, including when a staged list replaces a preview.
  * Adopt owned names unchanged and copy only borrowed ones. */
 static bool filebrowser_append_name(file_list_t *info_list,
-      const char *file_path, char **adopt, enum msg_hash_enums enum_idx,
-      unsigned file_type)
+      const char *file_path, char **adopt, unsigned file_type)
 {
    char *buf = adopt ? *adopt : NULL;
+   enum msg_hash_enums enum_idx = MSG_UNKNOWN;
+   switch (file_type)
+   {
+      case FILE_TYPE_DIRECTORY:
+         enum_idx = MENU_ENUM_LABEL_FILE_BROWSER_DIRECTORY;
+         break;
+      case FILE_TYPE_MOVIE:
+         enum_idx = MENU_ENUM_LABEL_FILE_BROWSER_MOVIE_OPEN;
+         break;
+      case FILE_TYPE_MUSIC:
+         enum_idx = MENU_ENUM_LABEL_FILE_BROWSER_MUSIC_OPEN;
+         break;
+      case FILE_TYPE_IMAGE:
+         enum_idx = MENU_ENUM_LABEL_FILE_BROWSER_IMAGE;
+         break;
+      case FILE_TYPE_PDF:
+      case FILE_TYPE_IMAGEVIEWER:
+         enum_idx = MENU_ENUM_LABEL_FILE_BROWSER_IMAGE_OPEN_WITH_VIEWER;
+         break;
+      default:
+         break;
+   }
+
    if (buf)
    {
       if (!menu_entries_append_owned(info_list, buf, "",
@@ -825,8 +847,7 @@ static int filebrowser_append_row(file_list_t *info_list,
       const menu_row_term_t *terms, size_t term_count)
 {
    bool dir_only_mode;
-   enum msg_hash_enums enum_idx      = MSG_UNKNOWN;
-   enum msg_file_type file_type      = FILE_TYPE_NONE;
+   enum msg_file_type file_type = FILE_TYPE_NONE;
    bool classify_media;
    const char *ext = NULL;
 
@@ -860,9 +881,7 @@ static int filebrowser_append_row(file_list_t *info_list,
    }
 
    if (attr == RARCH_DIRECTORY)
-      return filebrowser_append_name(info_list, file_path, adopt,
-            MENU_ENUM_LABEL_FILE_BROWSER_DIRECTORY,
-            FILE_TYPE_DIRECTORY) ? 1 : -1;
+      return filebrowser_append_name(info_list, file_path, adopt, FILE_TYPE_DIRECTORY) ? 1 : -1;
 
    /* Scan for an extension only if it can change the row action. */
    classify_media = (builtin_mediaplayer_enable || builtin_imageviewer_enable)
@@ -927,27 +946,7 @@ static int filebrowser_append_row(file_list_t *info_list,
       }
    }
 
-   switch (file_type)
-   {
-      case FILE_TYPE_MOVIE:
-         enum_idx = MENU_ENUM_LABEL_FILE_BROWSER_MOVIE_OPEN;
-         break;
-      case FILE_TYPE_MUSIC:
-         enum_idx = MENU_ENUM_LABEL_FILE_BROWSER_MUSIC_OPEN;
-         break;
-      case FILE_TYPE_IMAGE:
-         enum_idx = MENU_ENUM_LABEL_FILE_BROWSER_IMAGE;
-         break;
-      case FILE_TYPE_PDF:
-      case FILE_TYPE_IMAGEVIEWER:
-         enum_idx = MENU_ENUM_LABEL_FILE_BROWSER_IMAGE_OPEN_WITH_VIEWER;
-         break;
-      default:
-         break;
-   }
-
-   return filebrowser_append_name(info_list, file_path, adopt,
-         enum_idx, file_type) ? 1 : -1;
+   return filebrowser_append_name(info_list, file_path, adopt, file_type) ? 1 : -1;
 }
 
 static enum menu_dirwalk_sort menu_filebrowser_sort_mode(const settings_t *settings)
@@ -1662,7 +1661,7 @@ static menu_filebrowser_rows_t *menu_filebrowser_cache_find(
  * Preview rows need neither userdata nor the full string list union. */
 typedef struct menu_cached_file
 {
-   uint8_t attr;
+   uint8_t type;
    uint8_t extension;
 } menu_cached_file_t;
 
@@ -1745,10 +1744,13 @@ void menu_displaylist_filebrowser_capture(file_list_t *list)
             || item->type == MENU_SETTING_NO_ITEM)
          continue;
       file = &menu_filebrowser_cached_files(view)[view->cached_count];
-      file->attr = item->type == FILE_TYPE_DIRECTORY ? RARCH_DIRECTORY
-         : item->type == FILE_TYPE_CARCHIVE ? RARCH_COMPRESSED_ARCHIVE
-         : item->type == FILE_TYPE_IN_CARCHIVE ? RARCH_COMPRESSED_FILE_IN_ARCHIVE
-         : RARCH_PLAIN_FILE;
+      /* Never narrow a future row type into a different action. */
+      if (item->type > UINT8_MAX)
+      {
+         menu_filebrowser_cache_retire(view);
+         return;
+      }
+      file->type = (uint8_t)item->type;
       if (i == selected)
          view->selection = view->cached_count;
       file->extension = cbs->file_extension_state;
@@ -2015,7 +2017,7 @@ static int filebrowser_parse(
       bool filter_ext
       )
 {
-   size_t i, list_size;
+   size_t i, list_size, before_prepend, cached_row = SIZE_MAX;
    const struct retro_subsystem_info *subsystem = NULL;
    bool ret                                     = false;
    bool walk_deferred                           = false;
@@ -2410,21 +2412,30 @@ static int filebrowser_parse(
       const char *name;
       char **adopt = NULL;
       int64_t key;
-      bool have_key = false;
+      bool have_key;
       int attr;
       if (cached)
       {
-         name = cached->cached_paths[i];
-         attr = menu_filebrowser_cached_files(cached)[i].attr;
+         /* The cache key includes the search, filters and viewer settings.
+          * Rebind the saved type without classifying the same path again. */
+         const menu_cached_file_t *file = &menu_filebrowser_cached_files(cached)[i];
+         if (filebrowser_append_name(info_list, cached->cached_paths[i], NULL, file->type))
+         {
+            size_t idx = info_list->size - 1;
+            menu_file_list_cbs_t *cbs = (menu_file_list_cbs_t*)info_list->list[idx].actiondata;
+            if (cbs)
+               cbs->file_extension_state = file->extension;
+            if (i == cached->selection)
+               cached_row = idx;
+            count++;
+         }
+         continue;
       }
-      else
-      {
-         name = str_list.elems[i].data;
-         attr = dir_list_name_type(str_list.elems[i].attr.i);
-         have_key = metadata && dir_list_name_stat(&str_list.elems[i], &key);
-         if (!walk_preview)
-            adopt = &str_list.elems[i].data;
-      }
+      name = str_list.elems[i].data;
+      attr = dir_list_name_type(str_list.elems[i].attr.i);
+      have_key = metadata && dir_list_name_stat(&str_list.elems[i], &key);
+      if (!walk_preview)
+         adopt = &str_list.elems[i].data;
       if (filebrowser_append_row(info_list, name, adopt, attr,
                type_default, type, filebrowser_type,
                builtin_mediaplayer_enable,
@@ -2432,10 +2443,7 @@ static int filebrowser_parse(
                search_terms ? search_terms->size : 0) > 0)
       {
          count++;
-         if (cached)
-            ((menu_file_list_cbs_t*)info_list->list[info_list->size - 1].actiondata)
-               ->file_extension_state = menu_filebrowser_cached_files(cached)[i].extension;
-         else if (have_key)
+         if (have_key)
             menu_filebrowser_sort_value(info_list, key, sort_mode, &last_date);
       }
    }
@@ -2491,6 +2499,7 @@ static int filebrowser_parse(
 #undef RESOLVE_SUBSYSTEM
 
 end:
+   before_prepend = info_list->size;
    if (allow_parent_directory && filebrowser_parent_is_hidden_root(full_path))
       allow_parent_directory = false;
 
@@ -2506,18 +2515,13 @@ end:
 #endif
    if (type == DISPLAYLIST_VIDEO_SCREEN_SHADER_LIST)
       filebrowser_prepend_video_screen_shader(info_list, true);
-   if (cached && cached->selection < cached->cached_count)
+   if (cached_row != SIZE_MAX)
    {
       struct menu_state *menu_st = menu_state_get_ptr();
-      const char *selected = cached->cached_paths[cached->selection];
-      for (i = 0; i < info_list->size; i++)
-         if (string_is_equal(info_list->list[i].path, selected))
-         {
-            menu_st->selection_ptr = i;
-            if (menu_st->driver_ctx->navigation_set)
-               menu_st->driver_ctx->navigation_set(menu_st->userdata, true);
-            break;
-         }
+      /* Only prepends can shift the row since insertion. */
+      menu_st->selection_ptr = cached_row + (info_list->size - before_prepend);
+      if (menu_st->driver_ctx->navigation_set)
+         menu_st->driver_ctx->navigation_set(menu_st->userdata, true);
    }
    if (ret && !walk_preview && !walk_deferred && walk_status == MENU_DIRWALK_DONE
          && menu_filebrowser_rows)

@@ -198,7 +198,8 @@ static void smb_cache_pause_next(void)
 }
 
 /* kind: 0 cached Back + changed listing; 1 credentials; 2 extension
- * display; 3 failed refresh; 4 hidden-file filter; 5 credentials mid-refresh. */
+ * display; 3 failed refresh; 4 hidden-file filter; 5 credentials mid-refresh;
+ * 6 image viewer disabled before Back. */
 static void smb_cached_back(unsigned kind)
 {
    settings_t *settings = config_get_ptr();
@@ -210,6 +211,8 @@ static void smb_cached_back(unsigned kind)
    char *username = strdup(settings->arrays.smb_client_username);
    file_list_t *list;
    size_t i, selected = 0;
+   const char *folder = kind == 0 ? "z_0255.rom" : "z_0128.rom";
+   bool images = settings->bools.multimedia_builtin_imageviewer_enable;
    bool hit = kind == 0 || kind == 3 || kind == 5;
    menu_displaylist_filebrowser_deinit();
    menu_dirwalk_cancel();
@@ -226,6 +229,7 @@ static void smb_cached_back(unsigned kind)
       goto restore;
    }
    preview_fixture_nested = true;
+   settings->bools.multimedia_builtin_imageviewer_enable = true;
    strlcpy(settings->arrays.smb_client_server_address, "preview.test",
          sizeof(settings->arrays.smb_client_server_address));
    settings->arrays.smb_client_share[0] = '\0';
@@ -252,7 +256,7 @@ static void smb_cached_back(unsigned kind)
    }
    list = selection_buf();
    for (i = 0; list && i < list->size; i++)
-      if (string_is_equal(list->list[i].path, "z_0128.rom"))
+      if (string_is_equal(list->list[i].path, folder))
          selected = i;
    CHECK(selected > MENU_FILEBROWSER_CACHE_WINDOW,
          "cached Back fixture selects a folder beyond the first window");
@@ -310,6 +314,8 @@ static void smb_cached_back(unsigned kind)
          ? MENU_FILE_BROWSER_EXTENSION_DISPLAY_NEVER : MENU_FILE_BROWSER_EXTENSION_DISPLAY_ALWAYS;
    if (kind == 4)
       settings->bools.show_hidden_files = !hidden;
+   if (kind == 6)
+      settings->bools.multimedia_builtin_imageviewer_enable = false;
    smb_cache_pause_next();
    preview_fixture_fail_open = kind == 3;
    preview_fixture_changed = true;
@@ -321,12 +327,12 @@ static void smb_cached_back(unsigned kind)
       goto finish;
    }
    list = selection_buf();
-   CHECK(hit ? smb_cache_has("z_0128.rom") : !smb_cache_has("z_0128.rom"),
+   CHECK(hit ? smb_cache_has(folder) : !smb_cache_has(folder),
          "cached Back restores compatible data and rejects changed settings");
    if (hit)
       CHECK(list && list->size <= MENU_FILEBROWSER_CACHE_WINDOW + 2
             && menu_st->selection_ptr < list->size
-            && string_is_equal(list->list[menu_st->selection_ptr].path, "z_0128.rom"),
+            && string_is_equal(list->list[menu_st->selection_ptr].path, folder),
             "cached Back restores the selected filename in a bounded window without network results");
    if (hit && list && menu_st->selection_ptr < list->size)
    {
@@ -336,12 +342,24 @@ static void smb_cached_back(unsigned kind)
       draw.flags = MENU_ENTRY_FLAG_PATH_ENABLED | MENU_ENTRY_FLAG_VALUE_ENABLED;
       view = menu_entry_get_draw(&draw, menu_st->selection_ptr, list);
       CHECK(list->browser_preview && !list->browser_sortable
-            && string_is_equal(view, "z_0128.rom") && string_is_equal(draw.value, "(DIR)"),
+            && string_is_equal(view, folder) && string_is_equal(draw.value, "(DIR)"),
             "cached folder preview keeps its badge while sorting is disabled");
 #if !TARGET_OS_IPHONE
       CHECK(view == list->list[menu_st->selection_ptr].path && !draw.path[0],
             "cached Back draws the folder directly from the preview row");
 #endif
+   }
+   if (kind == 0 && list)
+   {
+      bool image = false;
+      for (i = 0; i < list->size; i++)
+         if (string_is_equal(list->list[i].path, "a_0000.PnG"))
+         {
+            menu_file_list_cbs_t *cbs = (menu_file_list_cbs_t*)list->list[i].actiondata;
+            image = list->list[i].type == FILE_TYPE_IMAGEVIEWER && cbs
+                  && cbs->enum_idx == MENU_ENUM_LABEL_FILE_BROWSER_IMAGE_OPEN_WITH_VIEWER;
+         }
+      CHECK(image, "cached Back restores the image viewer action beside the last folder");
    }
    if (kind == 5)
    {
@@ -350,13 +368,13 @@ static void smb_cached_back(unsigned kind)
       retroarch_smb_init();
       menu_st->flags |= MENU_ST_FLAG_ENTRIES_NEED_REFRESH | MENU_ST_FLAG_PREVENT_POPULATE;
       smb_cache_tick(MENU_ACTION_NOOP);
-      CHECK(!smb_cache_has("z_0128.rom"),
+      CHECK(!smb_cache_has(folder),
             "changing credentials during refresh drops the old cached view and restarts the walk");
    }
    preview_fixture_resume();
    CHECK(smb_cache_finish_refresh(), "cached Back background refresh finishes");
    if (kind == 3)
-      CHECK(smb_cache_has("z_0128.rom")
+      CHECK(smb_cache_has(folder)
             && smb_cache_has(msg_hash_to_str(MENU_ENUM_LABEL_VALUE_DIRECTORY_NOT_FOUND))
             && !menu_displaylist_filebrowser_pending(),
             "a failed refresh keeps cached entries and ends the loading state");
@@ -365,7 +383,7 @@ static void smb_cached_back(unsigned kind)
       CHECK(smb_cache_has("fresh.rom"), "background refresh replaces cached data with the new listing");
       if (hit && kind != 5)
          CHECK(menu_st->selection_ptr < selection_buf()->size
-               && string_is_equal(selection_buf()->list[menu_st->selection_ptr].path, "z_0128.rom"),
+               && string_is_equal(selection_buf()->list[menu_st->selection_ptr].path, folder),
                "fresh results preserve the cached selection after row indices change");
    }
 finish:
@@ -380,6 +398,7 @@ restore:
             sizeof(settings->arrays.smb_client_username));
    free(username);
    settings->uints.menu_file_browser_extension_display = extension;
+   settings->bools.multimedia_builtin_imageviewer_enable = images;
    settings->bools.show_hidden_files = hidden;
    settings->bools.menu_navigation_browser_filter_supported_extensions_enable = filter;
    retroarch_smb_init();
@@ -448,7 +467,7 @@ restore:
 static void smb_cache_suite(void)
 {
    unsigned kind;
-   for (kind = 0; kind < 6; kind++)
+   for (kind = 0; kind < 7; kind++)
       smb_cached_back(kind);
    smb_cache_eviction();
 }
