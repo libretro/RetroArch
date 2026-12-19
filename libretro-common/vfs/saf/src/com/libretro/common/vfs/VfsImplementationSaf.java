@@ -550,14 +550,17 @@ public final class VfsImplementationSaf
             return false;
 
          // The source may itself be called "<destination>.old", and must not be mistaken for a leftover
-         asideName = newPath.concat(".old").equals(oldPath) ? newName.concat(".old2") : newName.concat(".old");
+         final boolean sourceIsBackup = sameDirectory && oldName.length() - newName.length() == 4
+               && oldName.endsWith(".old") && oldName.startsWith(newName);
+         final String suffix = sourceIsBackup ? ".old2" : ".old";
+         asideName = newName.concat(suffix);
 
          asideUri = renameDocumentExact(content, newUri, asideName, newName);
          if (asideUri == null)
          {
             // Most likely a leftover from an earlier rename that could not clean up, which is rare enough to only look for now.
             // Deleting a directory would delete everything in it, so anything but a file stays where it is.
-            final Uri leftoverUri = t.documentUri(newPath.substring(0, newSlash + 1).concat(asideName));
+            final Uri leftoverUri = t.documentUri(newPath.concat(suffix));
             final String leftoverMimeType = queryMimeType(content, leftoverUri);
 
             if (leftoverMimeType == null || leftoverMimeType.equals(Document.MIME_TYPE_DIR))

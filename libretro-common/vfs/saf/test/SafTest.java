@@ -79,6 +79,28 @@ public final class SafTest
             "a create answered with an existing file never deletes it");
    }
 
+   static void replaceSave()
+   {
+      final FakeProvider p = provider();
+      final ContentResolver c = new ContentResolver(p);
+      p.mkdir("primary:Tree/saves");
+      p.file("primary:Tree/saves/game", 1);
+      p.file("primary:Tree/saves/game.old", 2);
+      p.file("primary:Tree/saves/game.old2", 3);
+      check(VfsImplementationSaf.renameSafFile(c, TREE, "/saves/game.old", "/saves/game")
+            && VfsImplementationSaf.statSaf(c, TREE, "/saves/game", true) == (2 << 1)
+            && p.children("primary:Tree/saves").size() == 1,
+            "restoring .old clears a stale .old2 without deleting the source");
+
+      p.file("primary:Tree/saves/temp.old", 4);
+      p.mkdir("primary:Tree/saves/game.old2");
+      final int before = p.transactions;
+      check(VfsImplementationSaf.renameSafFile(c, TREE, "/saves/temp.old", "/saves/game")
+            && p.transactions - before == 4
+            && VfsImplementationSaf.statSaf(c, TREE, "/saves/game", true) == (4 << 1),
+            "an unrelated .old source uses the ordinary four-call replacement");
+   }
+
    static void pathsStayInsideTheTree()
    {
       final FakeProvider p = provider();
@@ -227,6 +249,7 @@ public final class SafTest
       openCreates();
       openRenamedByProvider();
       deleteKeepsExisting();
+      replaceSave();
       pathsStayInsideTheTree();
       statInOneQuery();
       openExistingIsOneCall();
