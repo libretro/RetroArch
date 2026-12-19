@@ -241,7 +241,12 @@ static retro_atomic_int_t menu_session_setup_core_check_generation =
    RETRO_ATOMIC_INT_INITIALIZER(0);
 #endif
 
-typedef char menu_row_term_t[MENU_SEARCH_FILTER_MAX_LENGTH];
+/* Live and staged terms have the same stride, but the last staged
+ * string ends at its terminator without the rest of the slot. */
+static INLINE const char *menu_row_term(const void *terms, size_t index)
+{
+   return (const char*)terms + index * MENU_SEARCH_FILTER_MAX_LENGTH;
+}
 
 /* Main-thread owner of an unfinished SMB menu. Publication moves the list;
  * driver nodes and callbacks are never built or released on a worker. */
@@ -844,7 +849,7 @@ static int filebrowser_append_row(file_list_t *info_list,
       enum menu_displaylist_ctl_state type,
       enum filebrowser_enums filebrowser_type,
       bool builtin_mediaplayer_enable, bool builtin_imageviewer_enable,
-      const menu_row_term_t *terms, size_t term_count)
+      const void *terms, size_t term_count)
 {
    bool dir_only_mode;
    enum msg_file_type file_type = FILE_TYPE_NONE;
@@ -867,7 +872,7 @@ static int filebrowser_append_row(file_list_t *info_list,
 
       for (j = 0; j < term_count; j++)
       {
-         const char *search_term = terms[j];
+         const char *search_term = menu_row_term(terms, j);
          if (search_term && *search_term
              && !compat_strcasestr(file_path, search_term))
          {
@@ -971,9 +976,16 @@ static enum menu_dirwalk_sort menu_filebrowser_sort_mode(const settings_t *setti
 static void *menu_rows_alloc(size_t size, const char *strings[3],
       const menu_search_terms_t *search)
 {
-   size_t search_bytes = search ? search->size * sizeof(search->terms[0]) : 0;
-   size_t i, lengths[3], total = size + search_bytes;
+   size_t search_bytes = 0;
+   size_t i, lengths[3], total = size;
    char *rows;
+   if (search && search->size)
+   {
+      size_t last = search->size - 1;
+      search_bytes = last * sizeof(search->terms[0])
+                   + strlen(search->terms[last]) + 1;
+      total += search_bytes;
+   }
    for (i = 0; i < ARRAY_SIZE(lengths); i++)
    {
       size_t len = strings[i] ? strlen(strings[i]) + 1 : 0;
@@ -985,7 +997,7 @@ static void *menu_rows_alloc(size_t size, const char *strings[3],
    if (!(rows = (char*)malloc(total)))
       return NULL;
    memset(rows, 0, size);
-   if (search)
+   if (search_bytes)
    {
       memcpy(rows + size, search->terms, search_bytes);
       size += search_bytes;
@@ -1536,14 +1548,14 @@ const char *menu_session_setup_supported_exts(void)
 }
 
 static bool menu_filebrowser_terms_match(const menu_filebrowser_rows_t *rows,
-      const menu_row_term_t *terms, size_t count)
+      const void *terms, size_t count)
 {
-   const menu_row_term_t *saved = (const menu_row_term_t*)(rows + 1);
+   const void *saved = rows + 1;
    size_t i;
    if (rows->search_count != count)
       return false;
    for (i = 0; i < count; i++)
-      if (strcmp(saved[i], terms[i]))
+      if (strcmp(menu_row_term(saved, i), menu_row_term(terms, i)))
          return false;
    return true;
 }
@@ -1623,7 +1635,7 @@ static bool menu_filebrowser_cache_key_equal(const menu_filebrowser_rows_t *a,
       && a->hidden == b->hidden && a->media == b->media
       && a->images == b->images && a->filter == b->filter
       && menu_filebrowser_terms_match(a,
-            (const menu_row_term_t*)(b + 1), b->search_count);
+            b + 1, b->search_count);
 }
 
 static void menu_filebrowser_cache_retire(menu_filebrowser_rows_t *rows)
@@ -1950,7 +1962,7 @@ static void menu_filebrowser_rows_step(menu_filebrowser_rows_t *rows)
             dir_list_name_type(elem->attr.i),
             rows->type_default, (enum menu_displaylist_ctl_state)rows->type_data,
             rows->browser_type, rows->media, rows->images,
-            (const menu_row_term_t*)(rows + 1), rows->search_count);
+            rows + 1, rows->search_count);
       if (appended > 0 && have_key)
          menu_filebrowser_sort_value(&rows->list, key, rows->sort_mode, &last_date);
       /* Adopted names and inline keys leave nothing to release. */
@@ -5731,7 +5743,7 @@ static unsigned menu_displaylist_parse_system_info(file_list_t *list)
 typedef struct menu_playlist_row_ctx
 {
    const char *path_playlist;
-   const menu_row_term_t *terms;
+   const void *terms;
    size_t (*sanitization)(char*);
    uint8_t term_count;
    bool show_inline_core_name;
@@ -5825,7 +5837,7 @@ static int menu_displaylist_playlist_row(file_list_t *info_list,
 
       for (j = 0; j < ctx->term_count; j++)
       {
-         const char *search_term = ctx->terms[j];
+         const char *search_term = menu_row_term(ctx->terms, j);
 
          if (   (search_term && *search_term)
              && !compat_strcasestr(lbl, search_term))
@@ -6352,7 +6364,7 @@ static int menu_displaylist_parse_playlist(
          if (dynamic_name)
             rows->ctx.path_playlist = rows->source_path;
          if (search_terms)
-            rows->ctx.terms = (const menu_row_term_t*)(rows + 1);
+            rows->ctx.terms = rows + 1;
          /* The first batch now, the rest a budget a frame. */
          count = menu_staged_rows_first_batch(rows, info_list);
          /* Ozone treats an empty search result as final and moves focus
