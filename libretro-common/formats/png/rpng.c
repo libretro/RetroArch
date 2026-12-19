@@ -2319,29 +2319,13 @@ static void rpng_reverse_filter_copy_line_plt(uint32_t *data,
                *data++ = palette[*decoded & 1];
             }
 
-            switch (width & 7)
+            /* Read the last packed byte before the output covers it. */
+            if (width & 7)
             {
-               case 7:
-                  data[6] = palette[(*decoded >> 1) & 1];
-                  /* fall-through */
-               case 6:
-                  data[5] = palette[(*decoded >> 2) & 1];
-                  /* fall-through */
-               case 5:
-                  data[4] = palette[(*decoded >> 3) & 1];
-                  /* fall-through */
-               case 4:
-                  data[3] = palette[(*decoded >> 4) & 1];
-                  /* fall-through */
-               case 3:
-                  data[2] = palette[(*decoded >> 5) & 1];
-                  /* fall-through */
-               case 2:
-                  data[1] = palette[(*decoded >> 6) & 1];
-                  /* fall-through */
-               case 1:
-                  data[0] = palette[(*decoded >> 7) & 1];
-                  break;
+               uint8_t tail = *decoded;
+               unsigned j;
+               for (j = 0; j < (width & 7); j++)
+                  data[j] = palette[(tail >> (7 - j)) & 1];
             }
          }
          break;
@@ -2358,17 +2342,13 @@ static void rpng_reverse_filter_copy_line_plt(uint32_t *data,
                *data++ = palette[*decoded & 3];
             }
 
-            switch (width & 3)
+            /* Read the last packed byte before the output covers it. */
+            if (width & 3)
             {
-               case 3:
-                  data[2] = palette[(*decoded >> 2) & 3];
-                  /* fall-through */
-               case 2:
-                  data[1] = palette[(*decoded >> 4) & 3];
-                  /* fall-through */
-               case 1:
-                  data[0] = palette[(*decoded >> 6) & 3];
-                  break;
+               uint8_t tail = *decoded;
+               unsigned j;
+               for (j = 0; j < (width & 3); j++)
+                  data[j] = palette[(tail >> (6 - 2 * j)) & 3];
             }
          }
          break;
@@ -3903,6 +3883,17 @@ static int rpng_load_image_argb_process_output_init(
    if (!*data && !rpng->rows)
       return -1;
 
+   if (!process->inflate_base)
+   {
+      /* Each raw row needs at most half an output row (width + 1
+       * bytes). The preceding row remains intact until it is used.
+       * On the last row the indices and pixels end together. Both
+       * palette expanders read each index before writing its pixel
+       * and advance forwards, so stores never reach unread indices. */
+      uint8_t *end = (uint8_t*)(*data + rows_w * rpng->ihdr.height);
+      process->inflate_base = end - process->ring_size;
+      process->inflate_buf  = process->inflate_base;
+   }
    process->adam7_restore_buf_size = 0;
    process->restore_buf_size       = 0;
    process->palette                = rpng->palette;
@@ -3993,7 +3984,8 @@ static void rpng_process_give_back(struct rpng_process *p)
    rpng_pool_give(p->pool, RPNG_POOL_PASS, p->pass_buf,
          p->pass_cap * sizeof(uint32_t));
    rpng_pool_give(p->pool, RPNG_POOL_LINES, p->lines, p->lines_cap);
-   rpng_pool_give(p->pool, RPNG_POOL_RING, p->inflate_base, p->inflate_alloc);
+   if (p->inflate_alloc)
+      rpng_pool_give(p->pool, RPNG_POOL_RING, p->inflate_base, p->inflate_alloc);
    p->data       = NULL;   /* a view of pass_buf */
    p->pass_buf   = NULL;
    p->pass_cap   = 0;
@@ -4093,14 +4085,21 @@ static struct rpng_process *rpng_process_init(rpng_t *rpng)
       goto error;
 
    process->pool = rpng->pool;
-   if (   !(inflate_buf = (uint8_t*)rpng_pool_take(process->pool,
-               RPNG_POOL_RING, process->ring_size))
-       && !(inflate_buf = (uint8_t*)malloc(process->ring_size)))
-      goto error;
-   process->inflate_alloc = process->ring_size;
+   /* A complete index stream can live in the pixel allocation.
+    * Keep recycling rings and caller-owned surfaces independent. */
+   if (rpng->ihdr.color_type != PNG_IHDR_COLOR_PLT
+         || rpng->ihdr.interlace || rpng->rows || rpng->out_dst || rpng->pool
+         || process->ring_size != process->inflate_buf_size)
+   {
+      if (   !(inflate_buf = (uint8_t*)rpng_pool_take(process->pool,
+                  RPNG_POOL_RING, process->ring_size))
+          && !(inflate_buf = (uint8_t*)malloc(process->ring_size)))
+         goto error;
+      process->inflate_alloc = process->ring_size;
 
-   process->inflate_buf  = inflate_buf;
-   process->inflate_base = inflate_buf;
+      process->inflate_buf  = inflate_buf;
+      process->inflate_base = inflate_buf;
+   }
    process->avail_in     = rpng->idat_buf.total;
    process->avail_out   = process->inflate_buf_size;
    process->span_idx    = 0;

@@ -718,6 +718,48 @@ START_TEST (test_rpng_palette_ring)
 }
 END_TEST
 
+START_TEST (test_rpng_palette_overlap)
+{
+   /* The last packed byte shares storage with the final pixel. Cover
+    * partial bytes and both sides of the scalar and vector blocks. */
+   unsigned depth, width;
+   for (depth = 1; depth <= 8; depth *= 2)
+      for (width = 1; width <= 67; width++)
+      {
+         uint8_t png[512], zbuf[256], raw[3 * 68] = {0};
+         uint8_t ihdr[13] = { 0,0,0,0, 0,0,0,3, 0,3,0,0,0 };
+         uint8_t plte[] = { 255,0,0, 0,0,255 };
+         size_t line = 1 + (width * depth + 7) / 8;
+         size_t len = 8;
+         uLongf zlen = sizeof(zbuf);
+         unsigned x, w, h;
+         uint32_t *pixels;
+         ihdr[3] = (uint8_t)width;
+         ihdr[8] = (uint8_t)depth;
+         raw[line] = 2; /* Up repeats the first row. */
+         for (x = 0; x < width; x++)
+         {
+            unsigned off = 1 + x * depth / 8;
+            unsigned shift = 8 - depth - (x * depth % 8);
+            raw[off] |= (uint8_t)((x & 1) << shift);
+            raw[2 * line + off] |= (uint8_t)((1 - (x & 1)) << shift);
+         }
+         ck_assert(compress2(zbuf, &zlen, raw, (uLong)(3 * line), 6) == Z_OK);
+         memcpy(png, png_magic, 8);
+         len += rpng_sweep_emit_chunk(png + len, "IHDR", ihdr, sizeof(ihdr));
+         len += rpng_sweep_emit_chunk(png + len, "PLTE", plte, sizeof(plte));
+         len += rpng_sweep_emit_chunk(png + len, "IDAT", zbuf, (size_t)zlen);
+         len += rpng_sweep_emit_chunk(png + len, "IEND", NULL, 0);
+         pixels = rpng_out_decode(png, len, false, NULL, 0, &w, &h);
+         ck_assert(pixels && w == width && h == 3);
+         for (x = 0; x < 3 * width; x++)
+            ck_assert_uint_eq(pixels[x], ((x % width) & 1) ^ (x >= 2 * width)
+                  ? 0xff0000ffu : 0xffff0000u);
+         free(pixels);
+      }
+}
+END_TEST
+
 START_TEST (test_rpng_palette_blocks)
 {
    /* Two 32-pixel blocks (solid and mixed), then a three-pixel tail. */
@@ -813,6 +855,7 @@ Suite *create_suite(void)
    tcase_add_test(tc_core, test_rpng_set_output_stride);
    tcase_add_test(tc_core, test_rpng_set_output_refused);
    tcase_add_test(tc_core, test_rpng_get_info);
+   tcase_add_test(tc_core, test_rpng_palette_overlap);
    tcase_add_test(tc_core, test_rpng_palette_blocks);
    tcase_add_test(tc_core, test_rpng_palette_ring);
    tcase_add_test(tc_core, test_rpng_rgba_ring);
