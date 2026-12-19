@@ -256,6 +256,7 @@ static void memory_view_resize(void)
    n = intfstream_view(s, 1000, &p);
    CHECK(n == 50 && p == data + 50);
    CHECK(intfstream_view(s, 1, &p) == 0);
+   CHECK(intfstream_eof(s) == 1);
 
    memset(other, 0x5a, sizeof(other));
    info.type            = INTFSTREAM_MEMORY;
@@ -263,6 +264,7 @@ static void memory_view_resize(void)
    info.memory.buf.size = 32;
    info.memory.writable = true;
    CHECK(intfstream_resize(s, &info));
+   CHECK(intfstream_eof(s) == 0);
    CHECK(intfstream_tell(s) == 0 && intfstream_get_size(s) == 32);
    CHECK(intfstream_write(s, "ab", 2) == 2 && other[0] == 'a' && other[1] == 'b');
    CHECK(intfstream_seek(s, 0, SEEK_SET) == 0);
@@ -271,6 +273,12 @@ static void memory_view_resize(void)
    CHECK(intfstream_seek(s, 31, SEEK_SET) == 0
          && intfstream_read(s, &b, 1) == 1 && b == 0x5a);
    CHECK(intfstream_read(s, &b, 1) == 0);
+   CHECK(intfstream_eof(s) == 1);
+   intfstream_rewind(s);
+   CHECK(intfstream_eof(s) == 0 && intfstream_getc(s) == 'a');
+   info.memory.buf.data = NULL;
+   info.memory.buf.size = 0;
+   CHECK(intfstream_resize(s, &info) && intfstream_eof(s) == 1);
    intfstream_close(s);
    free(s);
 

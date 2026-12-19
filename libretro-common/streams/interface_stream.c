@@ -25,7 +25,7 @@
 #include <string.h>
 #include <streams/interface_stream.h>
 #include <streams/file_stream.h>
-#include <streams/memory_stream.h>
+#include "memory_stream_internal.h"
 #ifdef HAVE_CHD
 #include <streams/chd_stream.h>
 #endif
@@ -36,38 +36,33 @@
 
 struct intfstream_internal
 {
-   struct
+   /* Only one backend is active. The memory cursor lives here and
+    * borrows the caller's bytes for the lifetime of the binding. */
+   union
    {
-      RFILE *fp;
-   } file;
-
-   struct
-   {
-      memstream_t *fp;
-   } memory;
+      RFILE *file;
+      memstream_t memory;
 #ifdef HAVE_CHD
-   struct
-   {
-      chdstream_t *fp;
-      int32_t track;
-   } chd;
+      struct
+      {
+         chdstream_t *fp;
+         int32_t track;
+      } chd;
 #endif
-#if defined(HAVE_COMPRESSION)
-   struct
-   {
-      rzipstream_t *fp;
-   } rzip;
+#ifdef HAVE_COMPRESSION
+      rzipstream_t *rzip;
 #endif
-   struct
-   {
-      RFILE   *fp;
-      uint8_t *buf;        /* window contents                     */
-      uint64_t cap;        /* window size                         */
-      uint64_t lo;         /* file offset of buf[0]               */
-      uint64_t hi;         /* file offset one past buf's last byte */
-      uint64_t pos;        /* logical read position                */
-      uint64_t size;
-   } buffered;
+      struct
+      {
+         RFILE   *fp;
+         uint8_t *buf;
+         uint64_t cap;
+         uint64_t lo;   /* file offset of buf[0] */
+         uint64_t hi;   /* one past the last resident byte */
+         uint64_t pos;  /* logical read position */
+         uint64_t size;
+      } buffered;
+   } u;
    /* Scratch for intfstream_crc_step() on streams whose bytes are not
     * addressable: allocated on the first step, kept for the rest,
     * freed with the stream.  It used to malloc 256 KB per step. */
@@ -82,21 +77,21 @@ static bool intfstream_buffered_fill(intfstream_internal_t *intf, uint64_t pos)
    int64_t got;
 
    /* A failed backend may already have overwritten the old bytes. */
-   intf->buffered.hi = intf->buffered.lo;
-   if ((got = filestream_read_at(intf->buffered.fp, intf->buffered.buf,
-               (int64_t)intf->buffered.cap, (int64_t)pos)) < 0)
+   intf->u.buffered.hi = intf->u.buffered.lo;
+   if ((got = filestream_read_at(intf->u.buffered.fp, intf->u.buffered.buf,
+               (int64_t)intf->u.buffered.cap, (int64_t)pos)) < 0)
    {
-      if (filestream_seek(intf->buffered.fp, (int64_t)pos,
+      if (filestream_seek(intf->u.buffered.fp, (int64_t)pos,
                RETRO_VFS_SEEK_POSITION_START) < 0)
          return false;
-      got = filestream_read(intf->buffered.fp, intf->buffered.buf,
-            (int64_t)intf->buffered.cap);
+      got = filestream_read(intf->u.buffered.fp, intf->u.buffered.buf,
+            (int64_t)intf->u.buffered.cap);
    }
-   if (got <= 0 || (uint64_t)got > intf->buffered.cap)
+   if (got <= 0 || (uint64_t)got > intf->u.buffered.cap)
       return false;
 
-   intf->buffered.lo = pos;
-   intf->buffered.hi = pos + (uint64_t)got;
+   intf->u.buffered.lo = pos;
+   intf->u.buffered.hi = pos + (uint64_t)got;
    return true;
 }
 
@@ -133,16 +128,16 @@ intfstream_t *intfstream_open_buffered(const char *path, uint64_t window)
    if (window > (uint64_t)sz)
       window = (uint64_t)sz;
    if (window > SIZE_MAX || (window
-         && !(fd->buffered.buf = (uint8_t*)malloc((size_t)window))))
+         && !(fd->u.buffered.buf = (uint8_t*)malloc((size_t)window))))
    {
       filestream_close(fp);
       free(fd);
       return NULL;
    }
 
-   fd->buffered.fp   = fp;
-   fd->buffered.cap  = window;
-   fd->buffered.size = (uint64_t)sz;
+   fd->u.buffered.fp   = fp;
+   fd->u.buffered.cap  = window;
+   fd->u.buffered.size = (uint64_t)sz;
    return fd;
 }
 
@@ -154,20 +149,20 @@ int64_t intfstream_get_size(intfstream_internal_t *intf)
    switch (intf->type)
    {
       case INTFSTREAM_FILE:
-         return filestream_get_size(intf->file.fp);
+         return filestream_get_size(intf->u.file);
       case INTFSTREAM_MEMORY:
-         return memstream_get_size(intf->memory.fp);
+         return memstream_get_size(&intf->u.memory);
       case INTFSTREAM_CHD:
 #ifdef HAVE_CHD
-        return chdstream_get_size(intf->chd.fp);
+        return chdstream_get_size(intf->u.chd.fp);
 #else
         break;
 #endif
       case INTFSTREAM_BUFFERED:
-         return (int64_t)intf->buffered.size;
+         return (int64_t)intf->u.buffered.size;
       case INTFSTREAM_RZIP:
 #if defined(HAVE_COMPRESSION)
-         return rzipstream_get_size(intf->rzip.fp);
+         return rzipstream_get_size(intf->u.rzip);
 #else
          break;
 #endif
@@ -180,9 +175,9 @@ bool intfstream_resize(intfstream_internal_t *intf,
       intfstream_info_t *info)
 {
    if (     !intf || !info
-         || intf->type != INTFSTREAM_MEMORY || !intf->memory.fp)
+         || intf->type != INTFSTREAM_MEMORY)
       return false;
-   memstream_set_buffer(intf->memory.fp, info->memory.buf.data,
+   memstream_set_buffer(&intf->u.memory, info->memory.buf.data,
          info->memory.buf.size, info->memory.writable);
    return true;
 }
@@ -196,31 +191,29 @@ bool intfstream_open(intfstream_internal_t *intf, const char *path,
    switch (intf->type)
    {
       case INTFSTREAM_FILE:
-         intf->file.fp = filestream_open(path, mode, hints);
-         if (!intf->file.fp)
+         intf->u.file = filestream_open(path, mode, hints);
+         if (!intf->u.file)
             return false;
          break;
       case INTFSTREAM_MEMORY:
-         if (!intf->memory.fp)
-            return false;
          break;
       case INTFSTREAM_CHD:
 #ifdef HAVE_CHD
-         intf->chd.fp = chdstream_open(path, intf->chd.track);
-         if (!intf->chd.fp)
+         intf->u.chd.fp = chdstream_open(path, intf->u.chd.track);
+         if (!intf->u.chd.fp)
             return false;
          break;
 #else
          return false;
 #endif
       case INTFSTREAM_BUFFERED:
-         if (!intf->buffered.fp)
+         if (!intf->u.buffered.fp)
             return false;
          break;
       case INTFSTREAM_RZIP:
 #if defined(HAVE_COMPRESSION)
-         intf->rzip.fp = rzipstream_open(path, mode);
-         if (!intf->rzip.fp)
+         intf->u.rzip = rzipstream_open(path, mode);
+         if (!intf->u.rzip)
             return false;
          break;
 #else
@@ -239,7 +232,7 @@ int intfstream_flush(intfstream_internal_t *intf)
    switch (intf->type)
    {
       case INTFSTREAM_FILE:
-         return filestream_flush(intf->file.fp);
+         return filestream_flush(intf->u.file);
       case INTFSTREAM_MEMORY:
       case INTFSTREAM_CHD:
       case INTFSTREAM_BUFFERED:
@@ -266,31 +259,29 @@ int intfstream_close(intfstream_internal_t *intf)
    switch (intf->type)
    {
       case INTFSTREAM_FILE:
-         if (intf->file.fp)
-            return filestream_close(intf->file.fp);
+         if (intf->u.file)
+            return filestream_close(intf->u.file);
          return 0;
       case INTFSTREAM_MEMORY:
-         if (intf->memory.fp)
-            memstream_close(intf->memory.fp);
          return 0;
       case INTFSTREAM_CHD:
 #ifdef HAVE_CHD
-         if (intf->chd.fp)
-            chdstream_close(intf->chd.fp);
+         if (intf->u.chd.fp)
+            chdstream_close(intf->u.chd.fp);
 #endif
          return 0;
       case INTFSTREAM_BUFFERED:
-         if (intf->buffered.fp)
-            filestream_close(intf->buffered.fp);
-         if (intf->buffered.buf)
-            free(intf->buffered.buf);
-         intf->buffered.fp  = NULL;
-         intf->buffered.buf = NULL;
+         if (intf->u.buffered.fp)
+            filestream_close(intf->u.buffered.fp);
+         if (intf->u.buffered.buf)
+            free(intf->u.buffered.buf);
+         intf->u.buffered.fp  = NULL;
+         intf->u.buffered.buf = NULL;
          return 0;
       case INTFSTREAM_RZIP:
 #if defined(HAVE_COMPRESSION)
-         if (intf->rzip.fp)
-            return rzipstream_close(intf->rzip.fp);
+         if (intf->u.rzip)
+            return rzipstream_close(intf->u.rzip);
 #endif
          return 0;
    }
@@ -307,37 +298,34 @@ void *intfstream_init(intfstream_info_t *info)
    if (!(intf = (intfstream_internal_t*)malloc(sizeof(*intf))))
       return NULL;
 
-   intf->type            = info->type;
-   memset(&intf->buffered, 0, sizeof(intf->buffered));
-   intf->crc_scratch     = NULL;
-   intf->file.fp         = NULL;
-   intf->memory.fp       = NULL;
-#ifdef HAVE_CHD
-   intf->chd.track       = 0;
-   intf->chd.fp          = NULL;
-#endif
-#ifdef HAVE_COMPRESSION
-   intf->rzip.fp         = NULL;
-#endif
+   intf->type        = info->type;
+   intf->crc_scratch = NULL;
 
    switch (intf->type)
    {
       case INTFSTREAM_FILE:
+         intf->u.file = NULL;
          break;
       case INTFSTREAM_MEMORY:
-         intf->memory.fp = memstream_open(info->memory.buf.data, info->memory.buf.size, info->memory.writable);
+         memstream_set_buffer(&intf->u.memory, info->memory.buf.data,
+               info->memory.buf.size, info->memory.writable);
          break;
       case INTFSTREAM_CHD:
 #ifdef HAVE_CHD
-         intf->chd.track = info->chd.track;
+         intf->u.chd.fp    = NULL;
+         intf->u.chd.track = info->chd.track;
          break;
 #else
          free(intf);
          return NULL;
 #endif
       case INTFSTREAM_BUFFERED:
-         break;   /* filled in by intfstream_open_buffered() */
+         memset(&intf->u.buffered, 0, sizeof(intf->u.buffered));
+         break;
       case INTFSTREAM_RZIP:
+#ifdef HAVE_COMPRESSION
+         intf->u.rzip = NULL;
+#endif
          break;
    }
 
@@ -367,14 +355,14 @@ int64_t intfstream_seek(
                   seek_position = RETRO_VFS_SEEK_POSITION_END;
                   break;
             }
-            return (int64_t)filestream_seek(intf->file.fp, (int64_t)offset,
+            return (int64_t)filestream_seek(intf->u.file, (int64_t)offset,
                   seek_position);
          }
       case INTFSTREAM_MEMORY:
-         return (int64_t)memstream_seek(intf->memory.fp, offset, whence);
+         return (int64_t)memstream_seek(&intf->u.memory, offset, whence);
       case INTFSTREAM_CHD:
 #ifdef HAVE_CHD
-         return (int64_t)chdstream_seek(intf->chd.fp, offset, whence);
+         return (int64_t)chdstream_seek(intf->u.chd.fp, offset, whence);
 #else
          break;
 #endif
@@ -387,22 +375,22 @@ int64_t intfstream_seek(
                   origin = 0;
                   break;
                case RETRO_VFS_SEEK_POSITION_CURRENT:
-                  origin = (int64_t)intf->buffered.pos;
+                  origin = (int64_t)intf->u.buffered.pos;
                   break;
                case RETRO_VFS_SEEK_POSITION_END:
-                  origin = (int64_t)intf->buffered.size;
+                  origin = (int64_t)intf->u.buffered.size;
                   break;
                default:
                   return -1;
             }
             if (      origin + offset < 0
-                  || (uint64_t)(origin + offset) > intf->buffered.size)
+                  || (uint64_t)(origin + offset) > intf->u.buffered.size)
                return -1;
             /* Purely logical: a seek back into the window costs
              * nothing, and one outside it is paid for by the refill
              * on the next read rather than here. */
-            intf->buffered.pos = (uint64_t)(origin + offset);
-            return (int64_t)intf->buffered.pos;
+            intf->u.buffered.pos = (uint64_t)(origin + offset);
+            return (int64_t)intf->u.buffered.pos;
          }
       case INTFSTREAM_RZIP:
          /* Unsupported */
@@ -420,7 +408,7 @@ int64_t intfstream_truncate(intfstream_internal_t *intf, uint64_t len)
    switch (intf->type)
    {
       case INTFSTREAM_FILE:
-         return filestream_truncate(intf->file.fp, len);
+         return filestream_truncate(intf->u.file, len);
       case INTFSTREAM_MEMORY:
          break;
       case INTFSTREAM_CHD:
@@ -445,32 +433,32 @@ static int64_t intfstream_buffered_read_miss(intfstream_internal_t *intf,
    uint64_t at = pos;
    /* Use the resident suffix even when the request is wider than
     * the window. A miss guarantees the suffix fits in dst. */
-   if (at >= intf->buffered.lo && at < intf->buffered.hi)
+   if (at >= intf->u.buffered.lo && at < intf->u.buffered.hi)
    {
-      size_t take = (size_t)(intf->buffered.hi - at);
-      memcpy(dst, intf->buffered.buf + (at - intf->buffered.lo), take);
+      size_t take = (size_t)(intf->u.buffered.hi - at);
+      memcpy(dst, intf->u.buffered.buf + (at - intf->u.buffered.lo), take);
       at += take;
    }
 
    /* Read the rest of a bulk request directly into caller storage. */
-   if (len > intf->buffered.cap)
+   if (len > intf->u.buffered.cap)
    {
       int64_t got;
       size_t prefix = (size_t)(at - pos);
       dst += prefix;
       len -= prefix;
-      if ((got = filestream_read_at(intf->buffered.fp, dst,
+      if ((got = filestream_read_at(intf->u.buffered.fp, dst,
                   (int64_t)len, (int64_t)at)) < 0)
       {
-         if (filestream_seek(intf->buffered.fp, (int64_t)at,
+         if (filestream_seek(intf->u.buffered.fp, (int64_t)at,
                   RETRO_VFS_SEEK_POSITION_START) < 0)
             return -1;
-         got = filestream_read(intf->buffered.fp, dst, (int64_t)len);
+         got = filestream_read(intf->u.buffered.fp, dst, (int64_t)len);
       }
       if (got <= 0 || (uint64_t)got > len)
          return -1;
       /* Keep the window intact for backward seeks. */
-      intf->buffered.pos = at + (uint64_t)got;
+      intf->u.buffered.pos = at + (uint64_t)got;
       return (int64_t)prefix + got;
    }
 
@@ -479,14 +467,14 @@ static int64_t intfstream_buffered_read_miss(intfstream_internal_t *intf,
       uint64_t take;
       if (!intfstream_buffered_fill(intf, at))
          return -1;
-      take = intf->buffered.hi - at;
+      take = intf->u.buffered.hi - at;
       if (take > pos + len - at)
          take = pos + len - at;
-      memcpy(dst + (at - pos), intf->buffered.buf, (size_t)take);
+      memcpy(dst + (at - pos), intf->u.buffered.buf, (size_t)take);
       at += take;
    } while (at < pos + len);
 
-   intf->buffered.pos = at;
+   intf->u.buffered.pos = at;
    return (int64_t)len;
 }
 
@@ -498,38 +486,38 @@ int64_t intfstream_read(intfstream_internal_t *intf, void *s, uint64_t len)
    switch (intf->type)
    {
       case INTFSTREAM_FILE:
-         return filestream_read(intf->file.fp, s, len);
+         return filestream_read(intf->u.file, s, len);
       case INTFSTREAM_MEMORY:
-         return memstream_read(intf->memory.fp, s, len);
+         return memstream_read(&intf->u.memory, s, len);
       case INTFSTREAM_CHD:
 #ifdef HAVE_CHD
-         return chdstream_read(intf->chd.fp, s, len);
+         return chdstream_read(intf->u.chd.fp, s, len);
 #else
          break;
 #endif
       case INTFSTREAM_BUFFERED:
          {
-            uint64_t p = intf->buffered.pos;
+            uint64_t p = intf->u.buffered.pos;
             uint64_t n = len;
-            if (p >= intf->buffered.size)
+            if (p >= intf->u.buffered.size)
                return 0;
-            if (n > intf->buffered.size - p)
-               n = intf->buffered.size - p;
+            if (n > intf->u.buffered.size - p)
+               n = intf->u.buffered.size - p;
             if (n == 0)
                return 0;
             /* Hit test inline: the callers this exists for issue on
              * the order of a million reads, so an out-of-line call on
              * the common path is itself measurable. */
-            if (p < intf->buffered.lo || p + n > intf->buffered.hi)
+            if (p < intf->u.buffered.lo || p + n > intf->u.buffered.hi)
                return intfstream_buffered_read_miss(intf, (uint8_t*)s, p, n);
-            memcpy(s, intf->buffered.buf + (p - intf->buffered.lo),
+            memcpy(s, intf->u.buffered.buf + (p - intf->u.buffered.lo),
                   (size_t)n);
-            intf->buffered.pos = p + n;
+            intf->u.buffered.pos = p + n;
             return (int64_t)n;
          }
       case INTFSTREAM_RZIP:
 #if defined(HAVE_COMPRESSION)
-         return rzipstream_read(intf->rzip.fp, s, len);
+         return rzipstream_read(intf->u.rzip, s, len);
 #else
          break;
 #endif
@@ -549,23 +537,23 @@ int64_t intfstream_read_at(intfstream_internal_t *intf, void *s,
    switch (intf->type)
    {
       case INTFSTREAM_FILE:
-         if ((got = filestream_read_at(intf->file.fp, s, (int64_t)len,
+         if ((got = filestream_read_at(intf->u.file, s, (int64_t)len,
                      offset)) >= 0)
             return got;
          break;
       case INTFSTREAM_MEMORY:
-         return memstream_read_at(intf->memory.fp, s, len, offset);
+         return memstream_read_at(&intf->u.memory, s, len, offset);
       case INTFSTREAM_BUFFERED:
          /* From the file: the window and the position are the
           * sequential reader's, and its seeks are logical, so the
           * file is the buffered reader's to move */
-         if ((got = filestream_read_at(intf->buffered.fp, s, (int64_t)len,
+         if ((got = filestream_read_at(intf->u.buffered.fp, s, (int64_t)len,
                      offset)) >= 0)
             return got;
-         if (filestream_seek(intf->buffered.fp, offset,
+         if (filestream_seek(intf->u.buffered.fp, offset,
                   RETRO_VFS_SEEK_POSITION_START) < 0)
             return -1;
-         return filestream_read(intf->buffered.fp, s, (int64_t)len);
+         return filestream_read(intf->u.buffered.fp, s, (int64_t)len);
       case INTFSTREAM_CHD:
          break;
       case INTFSTREAM_RZIP:
@@ -590,11 +578,11 @@ int64_t intfstream_read_at_direct(intfstream_internal_t *intf, void *s,
    switch (intf->type)
    {
       case INTFSTREAM_FILE:
-         return filestream_read_at(intf->file.fp, s, (int64_t)len, offset);
+         return filestream_read_at(intf->u.file, s, (int64_t)len, offset);
       case INTFSTREAM_MEMORY:
-         return memstream_read_at(intf->memory.fp, s, len, offset);
+         return memstream_read_at(&intf->u.memory, s, len, offset);
       case INTFSTREAM_BUFFERED:
-         return filestream_read_at(intf->buffered.fp, s, (int64_t)len,
+         return filestream_read_at(intf->u.buffered.fp, s, (int64_t)len,
                offset);
       case INTFSTREAM_CHD:
       case INTFSTREAM_RZIP:
@@ -612,28 +600,28 @@ int64_t intfstream_view(intfstream_internal_t *intf, uint64_t len,
    switch (intf->type)
    {
       case INTFSTREAM_FILE:
-         return filestream_view(intf->file.fp, (int64_t)len, ptr);
+         return filestream_view(intf->u.file, (int64_t)len, ptr);
       case INTFSTREAM_BUFFERED:
          {
-            uint64_t p = intf->buffered.pos;
+            uint64_t p = intf->u.buffered.pos;
             uint64_t n = len;
-            if (p >= intf->buffered.size || !n)
+            if (p >= intf->u.buffered.size || !n)
                return 0;
-            if (n > intf->buffered.size - p)
-               n = intf->buffered.size - p;
-            if (n > intf->buffered.cap)
-               n = intf->buffered.cap;
-            if (   !(p >= intf->buffered.lo && p < intf->buffered.hi)
+            if (n > intf->u.buffered.size - p)
+               n = intf->u.buffered.size - p;
+            if (n > intf->u.buffered.cap)
+               n = intf->u.buffered.cap;
+            if (   !(p >= intf->u.buffered.lo && p < intf->u.buffered.hi)
                 && !intfstream_buffered_fill(intf, p))
                return -1;
-            if (n > intf->buffered.hi - p)
-               n = intf->buffered.hi - p;
-            *ptr               = intf->buffered.buf + (p - intf->buffered.lo);
-            intf->buffered.pos = p + n;
+            if (n > intf->u.buffered.hi - p)
+               n = intf->u.buffered.hi - p;
+            *ptr               = intf->u.buffered.buf + (p - intf->u.buffered.lo);
+            intf->u.buffered.pos = p + n;
             return (int64_t)n;
          }
       case INTFSTREAM_MEMORY:
-         return memstream_view(intf->memory.fp, len, ptr);
+         return memstream_view(&intf->u.memory, len, ptr);
       default:
          break;
    }
@@ -650,16 +638,16 @@ int64_t intfstream_write(intfstream_internal_t *intf,
    switch (intf->type)
    {
       case INTFSTREAM_FILE:
-         return filestream_write(intf->file.fp, s, len);
+         return filestream_write(intf->u.file, s, len);
       case INTFSTREAM_MEMORY:
-         return memstream_write(intf->memory.fp, s, len);
+         return memstream_write(&intf->u.memory, s, len);
       case INTFSTREAM_CHD:
          return -1;
       case INTFSTREAM_BUFFERED:
          return -1;  /* read-only */
       case INTFSTREAM_RZIP:
 #if defined(HAVE_COMPRESSION)
-         return rzipstream_write(intf->rzip.fp, s, len);
+         return rzipstream_write(intf->u.rzip, s, len);
 #else
          return -1;
 #endif
@@ -681,7 +669,7 @@ int intfstream_printf(intfstream_internal_t *intf,
    {
       case INTFSTREAM_FILE:
          va_start(vl, format);
-         ret = filestream_vprintf(intf->file.fp, format, vl);
+         ret = filestream_vprintf(intf->u.file, format, vl);
          va_end(vl);
          return ret;
       case INTFSTREAM_MEMORY:
@@ -693,7 +681,7 @@ int intfstream_printf(intfstream_internal_t *intf,
       case INTFSTREAM_RZIP:
 #if defined(HAVE_COMPRESSION)
          va_start(vl, format);
-         ret = rzipstream_vprintf(intf->rzip.fp, format, vl);
+         ret = rzipstream_vprintf(intf->u.rzip, format, vl);
          va_end(vl);
          return ret;
 #else
@@ -714,11 +702,11 @@ int64_t intfstream_get_ptr(intfstream_internal_t* intf)
       case INTFSTREAM_FILE:
          return -1;
       case INTFSTREAM_MEMORY:
-         return memstream_get_ptr(intf->memory.fp);
+         return memstream_get_ptr(&intf->u.memory);
       case INTFSTREAM_CHD:
          return -1;
       case INTFSTREAM_BUFFERED:
-         return (int64_t)intf->buffered.pos;
+         return (int64_t)intf->u.buffered.pos;
       case INTFSTREAM_RZIP:
          return -1;
    }
@@ -735,14 +723,14 @@ char *intfstream_gets(intfstream_internal_t *intf,
    switch (intf->type)
    {
       case INTFSTREAM_FILE:
-         return filestream_gets(intf->file.fp,
+         return filestream_gets(intf->u.file,
                s, (size_t)len);
       case INTFSTREAM_MEMORY:
-         return memstream_gets(intf->memory.fp,
+         return memstream_gets(&intf->u.memory,
                s, (size_t)len);
       case INTFSTREAM_CHD:
 #ifdef HAVE_CHD
-         return chdstream_gets(intf->chd.fp, s, len);
+         return chdstream_gets(intf->u.chd.fp, s, len);
 #else
          break;
 #endif
@@ -760,16 +748,16 @@ char *intfstream_gets(intfstream_internal_t *intf,
             {
                uint64_t want;
                const uint8_t *nl;
-               uint64_t p = intf->buffered.pos;
-               if (p >= intf->buffered.size)
+               uint64_t p = intf->u.buffered.pos;
+               if (p >= intf->u.buffered.size)
                   break;
-               if (   !(p >= intf->buffered.lo && p < intf->buffered.hi)
+               if (   !(p >= intf->u.buffered.lo && p < intf->u.buffered.hi)
                    && !intfstream_buffered_fill(intf, p))
                   break;
                {
-                  const uint8_t *src = intf->buffered.buf
-                        + (p - intf->buffered.lo);
-                  uint64_t avail     = intf->buffered.hi - p;
+                  const uint8_t *src = intf->u.buffered.buf
+                        + (p - intf->u.buffered.lo);
+                  uint64_t avail     = intf->u.buffered.hi - p;
                   want               = (uint64_t)len - 1 - i;
                   if (want > avail)
                      want = avail;
@@ -779,7 +767,7 @@ char *intfstream_gets(intfstream_internal_t *intf,
                   memcpy(s + i, src, (size_t)want);
                }
                i                  += want;
-               intf->buffered.pos  = p + want;
+               intf->u.buffered.pos  = p + want;
                if (nl)
                   break;
             }
@@ -790,7 +778,7 @@ char *intfstream_gets(intfstream_internal_t *intf,
          }
       case INTFSTREAM_RZIP:
 #if defined(HAVE_COMPRESSION)
-         return rzipstream_gets(intf->rzip.fp, s, (size_t)len);
+         return rzipstream_gets(intf->u.rzip, s, (size_t)len);
 #else
          break;
 #endif
@@ -807,12 +795,12 @@ int intfstream_getc(intfstream_internal_t *intf)
    switch (intf->type)
    {
       case INTFSTREAM_FILE:
-         return filestream_getc(intf->file.fp);
+         return filestream_getc(intf->u.file);
       case INTFSTREAM_MEMORY:
-         return memstream_getc(intf->memory.fp);
+         return memstream_getc(&intf->u.memory);
       case INTFSTREAM_CHD:
 #ifdef HAVE_CHD
-         return chdstream_getc(intf->chd.fp);
+         return chdstream_getc(intf->u.chd.fp);
 #else
          break;
 #endif
@@ -822,18 +810,18 @@ int intfstream_getc(intfstream_internal_t *intf)
              * bulk path: getc-driven consumers issue enough calls
              * that the extra dispatch through intfstream_read() for
              * one byte is itself measurable. */
-            uint64_t p = intf->buffered.pos;
-            if (p >= intf->buffered.size)
+            uint64_t p = intf->u.buffered.pos;
+            if (p >= intf->u.buffered.size)
                return EOF;
-            if (   !(p >= intf->buffered.lo && p < intf->buffered.hi)
+            if (   !(p >= intf->u.buffered.lo && p < intf->u.buffered.hi)
                 && !intfstream_buffered_fill(intf, p))
                return EOF;
-            intf->buffered.pos = p + 1;
-            return (int)intf->buffered.buf[p - intf->buffered.lo];
+            intf->u.buffered.pos = p + 1;
+            return (int)intf->u.buffered.buf[p - intf->u.buffered.lo];
          }
       case INTFSTREAM_RZIP:
 #if defined(HAVE_COMPRESSION)
-         return rzipstream_getc(intf->rzip.fp);
+         return rzipstream_getc(intf->u.rzip);
 #else
          break;
 #endif
@@ -850,20 +838,20 @@ int64_t intfstream_tell(intfstream_internal_t *intf)
    switch (intf->type)
    {
       case INTFSTREAM_FILE:
-         return (int64_t)filestream_tell(intf->file.fp);
+         return (int64_t)filestream_tell(intf->u.file);
       case INTFSTREAM_MEMORY:
-         return (int64_t)memstream_pos(intf->memory.fp);
+         return (int64_t)memstream_pos(&intf->u.memory);
       case INTFSTREAM_CHD:
 #ifdef HAVE_CHD
-         return (int64_t)chdstream_tell(intf->chd.fp);
+         return (int64_t)chdstream_tell(intf->u.chd.fp);
 #else
          break;
 #endif
       case INTFSTREAM_BUFFERED:
-         return (int64_t)intf->buffered.pos;
+         return (int64_t)intf->u.buffered.pos;
       case INTFSTREAM_RZIP:
 #if defined(HAVE_COMPRESSION)
-         return (int64_t)rzipstream_tell(intf->rzip.fp);
+         return (int64_t)rzipstream_tell(intf->u.rzip);
 #else
          break;
 #endif
@@ -880,20 +868,18 @@ int intfstream_eof(intfstream_internal_t *intf)
    switch (intf->type)
    {
       case INTFSTREAM_FILE:
-         return filestream_eof(intf->file.fp);
+         return filestream_eof(intf->u.file);
       case INTFSTREAM_MEMORY:
-         /* TODO: Add this functionality to
-          * memory_stream interface */
-         break;
+         return intf->u.memory.ptr >= intf->u.memory.size;
       case INTFSTREAM_CHD:
          /* TODO: Add this functionality to
           * chd_stream interface */
          break;
       case INTFSTREAM_BUFFERED:
-         return (intf->buffered.pos >= intf->buffered.size);
+         return (intf->u.buffered.pos >= intf->u.buffered.size);
       case INTFSTREAM_RZIP:
 #if defined(HAVE_COMPRESSION)
-         return rzipstream_eof(intf->rzip.fp);
+         return rzipstream_eof(intf->u.rzip);
 #else
          break;
 #endif
@@ -907,22 +893,22 @@ void intfstream_rewind(intfstream_internal_t *intf)
    switch (intf->type)
    {
       case INTFSTREAM_FILE:
-         filestream_rewind(intf->file.fp);
+         filestream_rewind(intf->u.file);
          break;
       case INTFSTREAM_MEMORY:
-         memstream_rewind(intf->memory.fp);
+         memstream_rewind(&intf->u.memory);
          break;
       case INTFSTREAM_CHD:
 #ifdef HAVE_CHD
-         chdstream_rewind(intf->chd.fp);
+         chdstream_rewind(intf->u.chd.fp);
 #endif
          break;
       case INTFSTREAM_BUFFERED:
-         intf->buffered.pos = 0;
+         intf->u.buffered.pos = 0;
          return;
       case INTFSTREAM_RZIP:
 #if defined(HAVE_COMPRESSION)
-         rzipstream_rewind(intf->rzip.fp);
+         rzipstream_rewind(intf->u.rzip);
 #endif
          break;
    }
@@ -936,10 +922,10 @@ void intfstream_putc(intfstream_internal_t *intf, int c)
    switch (intf->type)
    {
       case INTFSTREAM_FILE:
-         filestream_putc(intf->file.fp, c);
+         filestream_putc(intf->u.file, c);
          break;
       case INTFSTREAM_MEMORY:
-         memstream_putc(intf->memory.fp, c);
+         memstream_putc(&intf->u.memory, c);
          break;
       case INTFSTREAM_CHD:
          break;
@@ -947,7 +933,7 @@ void intfstream_putc(intfstream_internal_t *intf, int c)
          return;     /* read-only */
       case INTFSTREAM_RZIP:
 #if defined(HAVE_COMPRESSION)
-         rzipstream_putc(intf->rzip.fp, c);
+         rzipstream_putc(intf->u.rzip, c);
 #else
          break;
 #endif
@@ -960,7 +946,7 @@ uint32_t intfstream_get_offset_to_start(intfstream_internal_t *intf)
    {
 #ifdef HAVE_CHD
       if (intf->type == INTFSTREAM_CHD)
-         return chdstream_get_track_start(intf->chd.fp);
+         return chdstream_get_track_start(intf->u.chd.fp);
 #endif
    }
 
@@ -973,7 +959,7 @@ uint32_t intfstream_get_frame_size(intfstream_internal_t *intf)
    {
 #ifdef HAVE_CHD
       if (intf->type == INTFSTREAM_CHD)
-         return chdstream_get_frame_size(intf->chd.fp);
+         return chdstream_get_frame_size(intf->u.chd.fp);
 #endif
    }
 
@@ -986,7 +972,7 @@ uint32_t intfstream_get_first_sector(intfstream_internal_t* intf)
    {
 #ifdef HAVE_CHD
       if (intf->type == INTFSTREAM_CHD)
-         return chdstream_get_first_track_sector(intf->chd.fp);
+         return chdstream_get_first_track_sector(intf->u.chd.fp);
 #endif
    }
 
@@ -1010,7 +996,7 @@ bool intfstream_is_compressed(intfstream_internal_t *intf)
          return false;
       case INTFSTREAM_RZIP:
 #if defined(HAVE_COMPRESSION)
-         return rzipstream_is_compressed(intf->rzip.fp);
+         return rzipstream_is_compressed(intf->u.rzip);
 #else
          break;
 #endif
@@ -1066,8 +1052,8 @@ int64_t intfstream_crc_step(intfstream_internal_t *intf,
     * into scratch. Splitting it into window-sized lends can turn
     * one bulk read into dozens of positional reads. */
    if (intf->type != INTFSTREAM_BUFFERED
-         || step_len <= intf->buffered.cap
-         || intf->buffered.size - intf->buffered.pos <= intf->buffered.cap)
+         || step_len <= intf->u.buffered.cap
+         || intf->u.buffered.size - intf->u.buffered.pos <= intf->u.buffered.cap)
    {
       const uint8_t *ptr = NULL;
       if ((data_read = intfstream_view(intf, step_len, &ptr)) >= 0)
@@ -1156,22 +1142,15 @@ intfstream_t *intfstream_open_memory(void *data,
       unsigned mode, unsigned hints, uint64_t size)
 {
    intfstream_info_t info;
-   intfstream_t *fd     = NULL;
 
+   (void)hints;
    info.type            = INTFSTREAM_MEMORY;
    info.memory.buf.data = (uint8_t*)data;
    info.memory.buf.size = size;
    info.memory.writable = (mode & RETRO_VFS_FILE_ACCESS_WRITE) != 0;
 
-   if (!(fd = (intfstream_t*)intfstream_init(&info)))
-      return NULL;
-
-   if (intfstream_open(fd, NULL, mode, hints))
-      return fd;
-
-   intfstream_close(fd);
-   free(fd);
-   return NULL;
+   /* Initialization binds the caller's storage. No file to open. */
+   return (intfstream_t*)intfstream_init(&info);
 }
 
 intfstream_t *intfstream_open_writable_memory(void *data,

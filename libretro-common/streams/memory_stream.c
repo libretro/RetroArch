@@ -24,17 +24,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-#include <streams/memory_stream.h>
-
-struct memstream
-{
-   uint64_t size;
-   uint64_t ptr;
-   uint64_t max_ptr;
-   uint8_t *buf;
-   unsigned writing;
-};
-
+#include "memory_stream_internal.h"
 
 memstream_t *memstream_open(uint8_t *buf, uint64_t size, unsigned writing)
 {
