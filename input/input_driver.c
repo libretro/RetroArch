@@ -7821,19 +7821,20 @@ INPUT_NOINLINE static void input_poll_overlay(
       } while (changed);
    }
 
-   /* Map "analog" buttons to analog axes like regular input drivers do. */
-   for (j = 0; j < 4; j++)
+   /* Map the four adjacent +/- bind pairs to analog axes. */
    {
-      unsigned bind_plus  = RARCH_ANALOG_LEFT_X_PLUS + 2 * j;
-      unsigned bind_minus = bind_plus + 1;
-
-      if (ol_state->analog[j])
-         continue;
-
-      if ((BIT256_GET(INPUT_OVERLAY_ST(ol)->buttons, bind_plus)))
-         ol_state->analog[j] += 0x7fff;
-      if ((BIT256_GET(INPUT_OVERLAY_ST(ol)->buttons, bind_minus)))
-         ol_state->analog[j] -= 0x7fff;
+      uint32_t buttons = BITS_GET_ELEM(INPUT_OVERLAY_ST(ol)->buttons, 0);
+      if (buttons & (0xffu << RARCH_ANALOG_LEFT_X_PLUS))
+         for (j = 0; j < 4; j++)
+         {
+            unsigned plus = RARCH_ANALOG_LEFT_X_PLUS + 2 * j;
+            if (!(buttons & (3u << plus)) || ol_state->analog[j])
+               continue;
+            if (buttons & (1u << plus))
+               ol_state->analog[j] += 0x7fff;
+            if (buttons & (2u << plus))
+               ol_state->analog[j] -= 0x7fff;
+         }
    }
 
    /* Check for analog_dpad_mode.
