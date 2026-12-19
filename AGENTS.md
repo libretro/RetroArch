@@ -188,6 +188,23 @@ Adding or modifying a menu option commonly requires changes in several parts of 
 
 Do not assume that a menu option can be implemented by modifying only the file where it is displayed.
 
+### Setting descriptors and display lists
+
+For a `MENU_ENUM_LABEL_*` row paired with `PARSE_ONLY_*` in
+`menu/menu_displaylist.c`, keep the corresponding setting identifier
+visible in `menu/menu_setting.c` or `settings/settings_def_*.h`.
+`tools/displaylist_setting_check.py` reads source text before macro
+expansion. Pass the full label (for example,
+`MENU_ENUM_LABEL_CHEAT_SEARCH_LT`) to a descriptor macro instead of
+assembling it from a prefix and `LT` with `##`. A complete settings
+key such as `CHEAT_SEARCH_LT` also works in a settings definition.
+
+After changing these rows or macros, run
+`python3 tools/displaylist_setting_check.py` from the repository root.
+When adding or changing the check, run it on the current merged tree
+as well as running `--selftest`. The self-test uses synthetic rows
+and cannot catch a mismatch with existing descriptors.
+
 ### Before adding a menu option:
 
 - Find an existing menu option with similar behavior.
