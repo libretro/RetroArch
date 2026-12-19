@@ -872,6 +872,25 @@ void menu_entry_get(menu_entry_t *entry, size_t stack_idx,
 
 static enum msg_hash_enums menu_dropdown_id(unsigned type, const char *label, size_t count);
 
+enum menu_resampler_shape
+{
+   MENU_KERNEL_BYPASS,
+   MENU_KERNEL_NEAREST,
+   MENU_KERNEL_CC,
+   MENU_KERNEL_SINC
+};
+
+static unsigned menu_resampler_shape_for(const char *name)
+{
+   if (name && string_is_equal(name, "sinc"))
+      return MENU_KERNEL_SINC;
+   if (name && string_is_equal_noncase(name, "cc"))
+      return MENU_KERNEL_CC;
+   if (name && string_is_equal(name, "nearest"))
+      return MENU_KERNEL_NEAREST;
+   return MENU_KERNEL_BYPASS;
+}
+
 const char *menu_entry_get_draw(menu_entry_t *entry, size_t i, file_list_t *list)
 {
    const char *path = menu_entry_resolve(entry, 0, i, list, true, MENU_ENTRY_RESOLVE_DRAW);
@@ -882,7 +901,10 @@ const char *menu_entry_get_draw(menu_entry_t *entry, size_t i, file_list_t *list
    {
       entry->dropdown_id = menu_dropdown_id(entry->type, list->list[i].label, list->size);
       entry->dropdown_count = list->size <= 6 ? (uint8_t)list->size : 0;
-      entry->dropdown_value = (unsigned)list->list[i].directory_ptr;
+      if (menu_setting_has_fixed_diagram_for(entry->dropdown_id, ST_STRING_OPTIONS))
+         entry->dropdown_value = menu_resampler_shape_for(list->list[i].path);
+      else
+         entry->dropdown_value = (unsigned)list->list[i].directory_ptr;
    }
    else if (list && i < list->size
          && entry->type == MENU_SETTING_DROPDOWN_ITEM_INPUT_RETROPAD_BIND)
@@ -5258,6 +5280,32 @@ static void menu_diagram_draw(const menu_entry_t *entry,
       return;
    }
 #endif
+   if (s->type == ST_STRING_OPTIONS)
+   {
+      /* Schematic symmetric kernels, independent of quality and ratio. */
+      int base = y + 2 * u;
+      rect(ctx, dims, x - 15 * u, base, 31 * u, u, idle);
+      if (value == MENU_KERNEL_BYPASS)
+         return;
+      if (value == MENU_KERNEL_NEAREST)
+      {
+         rect(ctx, dims, x - 4 * u, base - 5 * u, 9 * u, 5 * u, color);
+         return;
+      }
+      for (i = 0; i < 9; i++)
+      {
+         static const int8_t sinc[] = {6, 5, 3, 1, -1, -1, 0, 1, 1};
+         static const int8_t cc[]   = {6, 6, 5, 4, 3, 2, 1, 0, 0};
+         int h = value == MENU_KERNEL_SINC ? sinc[i] : cc[i];
+         int top = h > 0 ? base - h * u : base + u;
+         if (!h)
+            continue;
+         rect(ctx, dims, x + (int)i * u, top, u, abs(h) * u, color);
+         if (i)
+            rect(ctx, dims, x - (int)i * u, top, u, abs(h) * u, color);
+      }
+      return;
+   }
    if (id == MENU_ENUM_LABEL_AUDIO_OUTPUT_RATE
 #ifdef HAVE_MICROPHONE
          || id == MENU_ENUM_LABEL_MICROPHONE_INPUT_RATE
@@ -6425,7 +6473,9 @@ void menu_fixed_diagram_draw(const menu_entry_t *entry, void *ctx, unsigned dims
    float scalar = 0;
    if (!s || s->type != entry->setting_type)
       return;
-   if (s->type == ST_UINT && s->value.target.unsigned_integer)
+   if (s->type == ST_STRING_OPTIONS)
+      value = menu_resampler_shape_for(s->value.target.string);
+   else if (s->type == ST_UINT && s->value.target.unsigned_integer)
       value = setting_uint_get(s);
    else if (s->type == ST_INT && s->value.target.integer)
       scalar = (float)setting_int_get(s);

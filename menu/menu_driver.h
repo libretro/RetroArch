@@ -1102,6 +1102,12 @@ static INLINE bool menu_setting_is_overlay_position(enum msg_hash_enums id)
 
 static INLINE bool menu_setting_has_fixed_diagram_for(enum msg_hash_enums id, unsigned type)
 {
+   if (type == ST_STRING_OPTIONS)
+      return id == MENU_ENUM_LABEL_AUDIO_RESAMPLER_DRIVER
+#ifdef HAVE_MICROPHONE
+          || id == MENU_ENUM_LABEL_MICROPHONE_RESAMPLER_DRIVER
+#endif
+          ;
    if (type == ST_INT)
       return id == MENU_ENUM_LABEL_INPUT_TURBO_BIND
           || id == MENU_ENUM_LABEL_VIDEO_VIEWPORT_CUSTOM_X
