@@ -614,7 +614,16 @@ static void menu_file_browser_stem_insert(uint32_t *stems,
    uint32_t hash = 2166136261u;
    size_t k, bucket;
 
-   for (k = 0; k < len; k++)
+   /* Unroll the FNV-1a loop to reduce per-byte overhead while
+    * preserving byte order and staying within the borrowed stem. */
+   for (k = 0; len - k >= 4; k += 4)
+   {
+      hash = (hash ^ (uint8_t)TOLOWER(path[k]))     * 16777619u;
+      hash = (hash ^ (uint8_t)TOLOWER(path[k + 1])) * 16777619u;
+      hash = (hash ^ (uint8_t)TOLOWER(path[k + 2])) * 16777619u;
+      hash = (hash ^ (uint8_t)TOLOWER(path[k + 3])) * 16777619u;
+   }
+   for (; k < len; k++)
       hash = (hash ^ (uint8_t)TOLOWER(path[k])) * 16777619u;
    bucket = hash & (cap - 1);
    hash &= ~row_mask;
