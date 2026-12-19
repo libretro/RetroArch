@@ -2177,11 +2177,19 @@ static void pix16_vgradient(pix16_t *pix, int x, int y, int w, int h,
       uint32_t top, uint32_t bot)
 {
    int i, j;
+   int left  = x > pix->clip_x0 ? x : pix->clip_x0;
+   int right = x + w < pix->clip_x1 ? x + w : pix->clip_x1;
+   int span  = right - left;
    int tr = (top >> 16) & 0xFF, tg = (top >> 8) & 0xFF, tb = top & 0xFF;
    int br = (bot >> 16) & 0xFF, bg = (bot >> 8) & 0xFF, bb = bot & 0xFF;
 
+   if (span <= 0)
+      return;
+
    for (j = 0; j < h; j++)
    {
+      uint16_t pattern[4];
+      uint16_t *row;
       int py = y + j;
       int r8, g8, b8;
       if (py < pix->clip_y0 || py >= pix->clip_y1)
@@ -2189,22 +2197,27 @@ static void pix16_vgradient(pix16_t *pix, int x, int y, int w, int h,
       r8 = tr + (br - tr) * j / (h > 1 ? h - 1 : 1);
       g8 = tg + (bg - tg) * j / (h > 1 ? h - 1 : 1);
       b8 = tb + (bb - tb) * j / (h > 1 ? h - 1 : 1);
-      for (i = 0; i < w; i++)
+      /* Each Bayer row repeats every four pixels. Start at the
+       * clipped phase and never read back the destination surface. */
+      for (i = 0; i < 4 && i < span; i++)
       {
-         int px = x + i;
+         int px = left + i;
          int d, r, g, b;
-         if (px < pix->clip_x0 || px >= pix->clip_x1)
-            continue;
          /* one 4-bit step is 17 in 8-bit space */
          d = ((int)pix16_bayer4[py & 3][px & 3] - 8) * 17 / 16;
          r = r8 + d; g = g8 + d; b = b8 + d;
          r = r < 0 ? 0 : r > 255 ? 255 : r;
          g = g < 0 ? 0 : g > 255 ? 255 : g;
          b = b < 0 ? 0 : b > 255 ? 255 : b;
-         pix->fb[(size_t)(py - pix->fb_y) * pix->fb_stride
-               + (px - pix->fb_x)] = pix->conv(
+         pattern[i] = pix->conv(
                0xFF000000u | ((uint32_t)r << 16) | ((uint32_t)g << 8) | (uint32_t)b);
       }
+      row = pix->fb + (size_t)(py - pix->fb_y) * pix->fb_stride
+            + (left - pix->fb_x);
+      for (i = 0; i + 4 <= span; i += 4)
+         memcpy(row + i, pattern, sizeof(pattern));
+      for (; i < span; i++)
+         row[i] = pattern[i & 3];
    }
 }
 
