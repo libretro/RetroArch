@@ -4571,6 +4571,7 @@ static bool menu_setting_is_range_for(enum msg_hash_enums id, unsigned type)
       case MENU_ENUM_LABEL_MENU_SCALE_FACTOR:
       case MENU_ENUM_LABEL_MENU_TICKER_SPEED:
       case MENU_ENUM_LABEL_MENU_SCREENSAVER_ANIMATION_SPEED:
+      case MENU_ENUM_LABEL_MENU_RGUI_PARTICLE_EFFECT_SPEED:
       case MENU_ENUM_LABEL_OZONE_THUMBNAIL_SCALE_FACTOR:
       case MENU_ENUM_LABEL_MENU_WALLPAPER_OPACITY:
       case MENU_ENUM_LABEL_MENU_FRAMEBUFFER_OPACITY:
@@ -5413,7 +5414,35 @@ static void menu_diagram_draw(const menu_entry_t *entry,
                3 * u, (i < value ? 7 : 3) * u, i < value ? color : idle);
       return;
    }
-   if (id == MENU_ENUM_LABEL_MENU_SCREENSAVER_ANIMATION)
+   if (id == MENU_ENUM_LABEL_MENU_RGUI_PARTICLE_EFFECT)
+   {
+      if (value == RGUI_PARTICLE_EFFECT_RAIN)
+      {
+         for (i = 0; i < 5; i++)
+            rect(ctx, dims, x + ((int)i - 2) * 4 * u,
+                  y + ((i & 1) ? -3 : -1) * u, u, 5 * u, color);
+         return;
+      }
+      if (value == RGUI_PARTICLE_EFFECT_SNOW || value == RGUI_PARTICLE_EFFECT_SNOW_ALT)
+      {
+         /* Alternate snow mixes one-, two- and three-pixel flakes. */
+         for (i = 0; i < 7; i++)
+         {
+            int side = value == RGUI_PARTICLE_EFFECT_SNOW ? u : (1 + (int)i % 3) * u;
+            rect(ctx, dims, x + ((int)i - 3) * 3 * u,
+                  y + ((i & 1) ? -3 : 1) * u, side, side, color);
+         }
+         return;
+      }
+      if (value == RGUI_PARTICLE_EFFECT_VORTEX)
+         value = MENU_SCREENSAVER_VORTEX;
+      else if (value == RGUI_PARTICLE_EFFECT_STARFIELD)
+         value = MENU_SCREENSAVER_STARFIELD;
+      else
+         value = MENU_SCREENSAVER_BLANK;
+   }
+   if (id == MENU_ENUM_LABEL_MENU_SCREENSAVER_ANIMATION
+         || id == MENU_ENUM_LABEL_MENU_RGUI_PARTICLE_EFFECT)
    {
       switch (value)
       {
@@ -12241,6 +12270,7 @@ void menu_slider_track(const menu_entry_t *entry, int x, int y,
       case MENU_ENUM_LABEL_VIDEO_MESSAGE_BGCOLOR_OPACITY:
       case MENU_ENUM_LABEL_MENU_TICKER_SPEED:
       case MENU_ENUM_LABEL_MENU_SCREENSAVER_ANIMATION_SPEED:
+      case MENU_ENUM_LABEL_MENU_RGUI_PARTICLE_EFFECT_SPEED:
       case MENU_ENUM_LABEL_OZONE_THUMBNAIL_SCALE_FACTOR:
       case MENU_ENUM_LABEL_MENU_WALLPAPER_OPACITY:
       case MENU_ENUM_LABEL_MENU_FRAMEBUFFER_OPACITY:

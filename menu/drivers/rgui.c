@@ -8095,7 +8095,8 @@ static void rgui_render(void *data, unsigned dims,
                      || entry->enum_idx == MENU_ENUM_LABEL_MENU_RGUI_THUMBNAIL_DELAY
                      || entry->enum_idx == MENU_ENUM_LABEL_INPUT_RUMBLE_GAIN))
                   entry_value_len = MAX(entry_value_len, 4u);
-               else if (entry_selected && entry->enum_idx == MENU_ENUM_LABEL_MENU_TICKER_SPEED)
+               else if (entry_selected && (entry->enum_idx == MENU_ENUM_LABEL_MENU_TICKER_SPEED
+                     || entry->enum_idx == MENU_ENUM_LABEL_MENU_RGUI_PARTICLE_EFFECT_SPEED))
                   entry_value_len = MAX(entry_value_len, 5u);
                else if (entry_selected && entry->enum_idx == MENU_ENUM_LABEL_MENU_SCREENSAVER_TIMEOUT)
                   entry_value_len = MAX(entry_value_len, 12u);

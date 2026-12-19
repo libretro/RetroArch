@@ -1110,6 +1110,7 @@ static INLINE bool menu_setting_has_fixed_diagram_for(enum msg_hash_enums id, un
           || id == MENU_ENUM_LABEL_INPUT_ROTATION
           || id == MENU_ENUM_LABEL_INPUT_SOCD_HORIZONTAL
           || id == MENU_ENUM_LABEL_INPUT_SOCD_VERTICAL
+          || id == MENU_ENUM_LABEL_MENU_RGUI_PARTICLE_EFFECT
           || id == MENU_ENUM_LABEL_MENU_SCREENSAVER_ANIMATION
 #ifdef HAVE_MATERIALUI
           || id == MENU_ENUM_LABEL_MATERIALUI_MENU_TRANSITION_ANIMATION
