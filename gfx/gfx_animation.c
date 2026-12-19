@@ -1290,22 +1290,51 @@ static bool ticker_filename(char *dst, size_t cap, const char *src,
       tail = end - b;
       goto emit;
    }
-   while (tail > src && (!widths || count) && (right < room * 2 / 5 || *tail == '.'))
+   if (!widths)
    {
-      size_t w = widths ? widths[--count] : 1;
-      if (w > room - right)
-         break;
-      right += w;
-      do { tail--; } while (tail > src && ((unsigned char)*tail & 0xc0) == 0x80);
+      while (tail > src && (right < room * 2 / 5 || *tail == '.') && right < room)
+      {
+         right++;
+         do { tail--; } while (tail > src && ((unsigned char)*tail & 0xc0) == 0x80);
+      }
+      while (head < tail && i < room - right)
+      {
+         i++;
+         do { head++; } while (((unsigned char)*head & 0xc0) == 0x80);
+      }
    }
-   while (head < tail && (!widths || i < count))
+   else if (count == bytes)
    {
-      size_t w = widths ? widths[i] : 1;
-      if (w > room - right - left)
-         break;
-      left += w;
-      i++;
-      do { head++; } while (((unsigned char)*head & 0xc0) == 0x80);
+      /* Width indices are byte offsets. Only the extension boundary
+       * needs a string read. */
+      while (count && (right < room * 2 / 5 || src[count] == '.'))
+      {
+         unsigned w = widths[count - 1];
+         if (w > room - right)
+            break;
+         right += w;
+         count--;
+      }
+      while (i < count && widths[i] <= room - right - left)
+         left += widths[i++];
+      head = src + i;
+      tail = src + count;
+   }
+   else
+   {
+      while (tail > src && count && (right < room * 2 / 5 || *tail == '.'))
+      {
+         unsigned w = widths[--count];
+         if (w > room - right)
+            break;
+         right += w;
+         do { tail--; } while (tail > src && ((unsigned char)*tail & 0xc0) == 0x80);
+      }
+      while (head < tail && i < count && widths[i] <= room - right - left)
+      {
+         left += widths[i++];
+         do { head++; } while (((unsigned char)*head & 0xc0) == 0x80);
+      }
    }
    a = head - src;
    b = end - tail;
