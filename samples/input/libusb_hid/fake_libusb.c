@@ -202,13 +202,23 @@ void fake_forget_devices(void) { memset(devs, 0, sizeof(devs)); }
 
 int LIBUSB_CALL libusb_init(libusb_context **ctx) { *ctx = (libusb_context*)&mtx; return 0; }
 void LIBUSB_CALL libusb_exit(libusb_context *ctx) { fake_stats.exits++; }
-int LIBUSB_CALL libusb_has_capability(uint32_t cap) { return 1; }
+static int scan_only, scan_error;
+
+void fake_scan_only(int fail_scan)
+{
+   scan_only = 1;
+   scan_error = fail_scan;
+}
+
+int LIBUSB_CALL libusb_has_capability(uint32_t cap) { return !scan_only; }
 
 int LIBUSB_CALL libusb_hotplug_register_callback(libusb_context *ctx,
       int events_mask, int flags, int vid, int pid, int dev_class,
       libusb_hotplug_callback_fn cb, void *user, libusb_hotplug_callback_handle *h)
 {
    int i;
+   if (scan_only)
+      return LIBUSB_ERROR_NOT_SUPPORTED;
    hp_cb = cb; hp_user = user; hp_registered = 1; *h = 1;
    /* LIBUSB_HOTPLUG_ENUMERATE: ARRIVED for attached devices, now. */
    for (i = 0; i < 4; i++)
@@ -225,12 +235,32 @@ void LIBUSB_CALL libusb_hotplug_deregister_callback(libusb_context *ctx,
    pthread_mutex_unlock(&mtx);
 }
 
-ssize_t LIBUSB_CALL libusb_get_device_list(libusb_context *ctx, libusb_device ***list) { *list = NULL; return 0; }
-void LIBUSB_CALL libusb_free_device_list(libusb_device **list, int unref) { }
+ssize_t LIBUSB_CALL libusb_get_device_list(libusb_context *ctx, libusb_device ***list)
+{
+   static libusb_device *attached[5];
+   int i, count = 0;
+   if (scan_error)
+      return LIBUSB_ERROR_IO;
+   for (i = 0; i < 4; i++)
+      if (devs[i].fd && devs[i].fd->present)
+         attached[count++] = &devs[i];
+   attached[count] = NULL;
+   *list = attached;
+   return count;
+}
+
+void LIBUSB_CALL libusb_free_device_list(libusb_device **list, int unref)
+{
+   if (list && unref)
+      fake_stats.lists_freed++;
+}
 
 int LIBUSB_CALL libusb_get_device_descriptor(libusb_device *dev,
       struct libusb_device_descriptor *desc)
 {
+   pthread_mutex_lock(&mtx);
+   fake_stats.descriptor_reads++;
+   pthread_mutex_unlock(&mtx);
    memset(desc, 0, sizeof(*desc));
    desc->idVendor = 0x1234; desc->idProduct = 0x5678; desc->iProduct = 1;
    desc->iManufacturer = 2;

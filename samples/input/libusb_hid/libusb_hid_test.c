@@ -500,6 +500,34 @@ int main(void)
    check(fake_snapshot().exits == 1, "libusb is shut down");
    check(retro_atomic_load_acquire_int(&deinits) == 4, "the slot is released");
 
+   printf("startup without hotplug\n");
+   fake_forget_devices();
+   fake_scan_only(0);
+   hid = libusb_hid.init();
+   check(hid && fake_snapshot().lists_freed == 1,
+         "an empty scan releases its list");
+   if (hid)
+      libusb_hid.free(hid);
+   {
+      int reads = fake_snapshot().descriptor_reads;
+      pad = fake_new_device(64, 0);
+      fake_plug(pad);
+      hid = libusb_hid.init();
+      check(hid && fake_in_flight(pad, 1) == 1
+            && fake_snapshot().descriptor_reads == reads + 1,
+            "the startup scan reads the pad descriptor once");
+      if (hid)
+         libusb_hid.free(hid);
+      check(fake_snapshot().lists_freed == 2, "the populated list is released");
+   }
+
+   fake_scan_only(1);
+   hid = libusb_hid.init();
+   check(!hid && fake_snapshot().lists_freed == 2,
+         "a failed scan stops initialization without freeing an invalid list");
+   if (hid)
+      libusb_hid.free(hid);
+
    if (failures)
    {
       printf("\n%u failure(s)\n", failures);

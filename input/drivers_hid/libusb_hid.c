@@ -519,6 +519,11 @@ static int add_adapter(void *data, struct libusb_device *dev)
       return -1;
    }
 
+   /* Preserve the startup scan's ID filter without fetching the
+    * descriptor a second time. Hotplug accepts devices with zero IDs. */
+   if (!hid->can_hotplug && (!desc.idVendor || !desc.idProduct))
+      return -1;
+
    libusb_get_description(dev, &ep);
    if (!ep.endpoint_in || !ep.endpoint_in_max_size)
    {
@@ -924,9 +929,7 @@ static void poll_thread(void *data)
 
 static void *libusb_hid_init(void)
 {
-   unsigned i, count;
    int ret;
-   struct libusb_device **devices;
    libusb_hid_t *hid = (libusb_hid_t*)calloc(1, sizeof(*hid));
 
    if (!hid)
@@ -993,18 +996,17 @@ static void *libusb_hid_init(void)
    {
       /* No hotplug: one scan at start is all the devices there will
        * ever be. */
-      count = libusb_get_device_list(hid->ctx, &devices);
-
-      for (i = 0; i < count; i++)
+      struct libusb_device **devices = NULL;
+      ssize_t i, count = libusb_get_device_list(hid->ctx, &devices);
+      if (count < 0)
       {
-         struct libusb_device_descriptor desc;
-         libusb_get_device_descriptor(devices[i], &desc);
-
-         if (desc.idVendor > 0 && desc.idProduct > 0)
-            add_adapter(hid, devices[i]);
+         RARCH_ERR("[libusb] Error listing devices (%d).\n", (int)count);
+         goto error;
       }
+      for (i = 0; i < count; i++)
+         add_adapter(hid, devices[i]);
 
-      if (count > 0)
+      if (devices)
          libusb_free_device_list(devices, 1);
    }
 
