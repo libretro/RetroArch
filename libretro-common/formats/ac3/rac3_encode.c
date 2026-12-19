@@ -98,8 +98,11 @@ struct rac3_encoder
    /* per block per channel: coefficients, exponents, mantissas */
    float    coef[6][ENC_NCH_MAX + 1][256];
    uint8_t  exps[ENC_NCH_MAX + 1][256];   /* the frame's shared exponents */
-   uint8_t  bap[ENC_NCH_MAX + 1][256];
-   unsigned endmant[ENC_NCH_MAX];
+   union
+   {
+      uint64_t cost[192];
+      uint8_t bap[ENC_NCH_MAX + 1][256];
+   } allocation;
    float    window512[512];
    /* All transforms finish before the rate search begins. */
    union
@@ -110,6 +113,7 @@ struct rac3_encoder
          int bndpsd[50], excite[50], mask[ENC_NCH_MAX + 1][50];
       } alloc;
    } scratch;
+   unsigned endmant[ENC_NCH_MAX];
    /* the block's mantissas, queued then written (see write_mantissas) */
    uint8_t  mq_bap[ENC_NCH_MAX * 256 + 7];
    uint16_t mq_code[ENC_NCH_MAX * 256 + 7];
@@ -246,20 +250,27 @@ static void rac3_mdct_init(void)
 static void mdct512(const float *x, float *X)
 {
    unsigned n, k;
-   for (k = 0; k < 256; k++)
+   /* Share each input load across two rows without changing the order
+    * of the four partial sums for either coefficient. */
+   for (k = 0; k < 256; k += 2)
    {
       const float *c = mdct_cos[k];
-      /* four partial sums: the compiler may not reorder a float sum,
-       * so the independence is written out for it */
-      float a0 = 0.0f, a1 = 0.0f, a2 = 0.0f, a3 = 0.0f;
+      const float *d = mdct_cos[k + 1];
+      float a[4] = {0}, b[4] = {0};
+      unsigned lane;
+      /* Keep the four lanes together. Early unrolling makes GCC 13
+       * shuffle samples across iterations at -O3. */
       for (n = 0; n < 512; n += 4)
-      {
-         a0 += x[n]     * c[n];
-         a1 += x[n + 1] * c[n + 1];
-         a2 += x[n + 2] * c[n + 2];
-         a3 += x[n + 3] * c[n + 3];
-      }
-      X[k] = (a0 + a1) + (a2 + a3);
+#if defined(__GNUC__) && !defined(__clang__) && __GNUC__ >= 8
+#pragma GCC unroll 1
+#endif
+         for (lane = 0; lane < 4; lane++)
+         {
+            a[lane] += x[n + lane] * c[n + lane];
+            b[lane] += x[n + lane] * d[n + lane];
+         }
+      X[k]     = (a[0] + a[1]) + (a[2] + a[3]);
+      X[k + 1] = (b[0] + b[1]) + (b[2] + b[3]);
    }
 }
 
@@ -407,19 +418,29 @@ static void rac3_prepare_mask(rac3_encoder_t *e, unsigned ch, unsigned end)
    }
 }
 
-static void rac3_apply_snr(rac3_encoder_t *e, unsigned ch, unsigned end, unsigned snr)
+/* A block has at most 5 * 253 + 7 mantissas. Four 16-bit fields
+ * hold the direct bit cost (at most 20352) and the counts for the
+ * three grouped codes. No field can carry into its neighbour. */
+static const uint64_t rac3_mantissa_cost[16] = {
+   0, (uint64_t)1 << 16, (uint64_t)1 << 32, 3, (uint64_t)1 << 48, 4,
+   5, 6, 7, 8, 9, 10, 11, 12, 14, 16
+};
+
+static uint64_t rac3_apply_snr(rac3_encoder_t *e, unsigned ch, unsigned end,
+      unsigned snr, bool trial)
 {
+   uint64_t cost = 0;
    const int *mask = e->scratch.alloc.mask[ch];
    const uint8_t *exps = e->exps[ch];
-   uint8_t *bap = e->bap[ch];
+   uint8_t *bap = e->allocation.bap[ch];
    int floor_ = rac3_floortab[ENC_FLOORCOD];
    int offset = ((int)snr - 15 * 16) * 4;
    unsigned i = 0, j = 0;
 
    if (!snr)
    {
-      memset(bap, 0, end);
-      return;
+      if (!trial) memset(bap, 0, end);
+      return 0;
    }
    do
    {
@@ -430,15 +451,33 @@ static void rac3_apply_snr(rac3_encoder_t *e, unsigned ch, unsigned end, unsigne
       /* Each exponent step subtracts 128 from the PSD, exactly four
        * allocation table entries after the five-bit shift. */
       m = (3072 - floor_ - (m & 0x1fe0)) >> 5;
-      for (; i < lastbin; i++)
+      if (trial)
       {
-         int address = m - 4 * (int)exps[i];
-         if (address < 0) address = 0;
-         if (address > 63) address = 63;
-         bap[i] = rac3_baptab[address];
+         /* The base cannot exceed 3072 / 32. Nonpositive bases
+          * can only produce BAP 0. For positive bases the index is
+          * at most 95 + 4 * 24, including the largest exponent. */
+         if (m <= 0)
+            i = lastbin;
+         else
+         {
+            const uint64_t *base = e->allocation.cost + (96 - m);
+            for (; i < lastbin; i++)
+               cost += base[4u * exps[i]];
+         }
+      }
+      else
+      {
+         for (; i < lastbin; i++)
+         {
+            int address = m - 4 * (int)exps[i];
+            if (address < 0) address = 0;
+            if (address > 63) address = 63;
+            bap[i] = rac3_baptab[address];
+         }
       }
       j++;
    } while (i < end);
+   return cost;
 }
 
 /* ---- 7.3 forward: quantisation and packing --------------------------- */
@@ -482,7 +521,7 @@ static unsigned mantissa_code(unsigned bap, float m)
 
 static void queue_mantissa(rac3_encoder_t *e, unsigned blk, unsigned ch, unsigned i)
 {
-   unsigned bap = e->bap[ch][i];
+   unsigned bap = e->allocation.bap[ch][i];
    float m;
    if (!bap) return;
    /* frame_exponents bounds the shift to 0..24. Every power of two
@@ -554,22 +593,19 @@ static void put_exponents(rac3_bw_t *w, const uint8_t *exps, unsigned nmant, boo
 
 /* All six blocks reuse the same bit allocation. Grouped mantissas
  * span channels (including LFE) but restart at each block boundary. */
-static unsigned rac3_block_mantissa_bits(const rac3_encoder_t *e)
+static unsigned rac3_block_mantissa_bits(rac3_encoder_t *e, unsigned snr)
 {
-   unsigned count[16] = {0};
-   unsigned ch, i, bits;
+   uint64_t cost = 0;
+   unsigned ch;
    for (ch = 0; ch < e->nfchans; ch++)
-      for (i = 0; i < e->endmant[ch]; i++)
-         count[e->bap[ch][i]]++;
+      cost += rac3_apply_snr(e, ch, e->endmant[ch], snr, true);
    if (e->lfeon)
-      for (i = 0; i < 7; i++)
-         count[e->bap[ENC_NCH_MAX][i]]++;
+      cost += rac3_apply_snr(e, ENC_NCH_MAX, 7, snr, true);
 
-   bits = 5 * ((count[1] + 2) / 3) + 7 * ((count[2] + 2) / 3)
-        + 3 * count[3] + 7 * ((count[4] + 1) / 2) + 4 * count[5];
-   for (i = 6; i < 16; i++)
-      bits += count[i] * rac3_bap_bits[i];
-   return bits;
+   return (unsigned)(cost & 0xffff)
+        + 5 * ((((unsigned)(cost >> 16) & 0xffff) + 2) / 3)
+        + 7 * ((((unsigned)(cost >> 32) & 0xffff) + 2) / 3)
+        + 7 * (((unsigned)(cost >> 48) + 1) / 2);
 }
 
 /* A count-only writer measures the fixed fields without mantissas. */
@@ -747,21 +783,24 @@ static size_t rac3_pack_coefficients(rac3_encoder_t *e, uint8_t *out,
    for (ch = 0; ch < e->nfchans; ch++)
       rac3_prepare_mask(e, ch, e->endmant[ch]);
    if (e->lfeon) rac3_prepare_mask(e, ENC_NCH_MAX, 7);
+   /* Reverse the address table so exponent steps are positive.
+    * Extend both clamped ends. The final allocation replaces it. */
+   for (lo = 0; lo < 96; lo++)
+      e->allocation.cost[lo] = rac3_mantissa_cost[rac3_baptab[lo < 33 ? 63 : 96 - lo]];
+   memset(e->allocation.cost + 96, 0, 96 * sizeof(uint64_t));
    lo = 0; hi = 1023;
    while (lo <= hi)
    {
       unsigned mid = (lo + hi) / 2;
-      for (ch = 0; ch < e->nfchans; ch++) rac3_apply_snr(e, ch, e->endmant[ch], mid);
-      if (e->lfeon) rac3_apply_snr(e, ENC_NCH_MAX, 7, mid);
-      used = fixed_bits + 6 * rac3_block_mantissa_bits(e);
+      used = fixed_bits + 6 * rac3_block_mantissa_bits(e, mid);
       if (used <= frame_bits) { best_snr = mid; lo = mid + 1; }
       else { if (mid == 0) break; hi = mid - 1; }
    }
    /* the final pack, for real */
    {
       unsigned cs = best_snr >> 4, fs = best_snr & 15;
-      for (ch = 0; ch < e->nfchans; ch++) rac3_apply_snr(e, ch, e->endmant[ch], best_snr);
-      if (e->lfeon) rac3_apply_snr(e, ENC_NCH_MAX, 7, best_snr);
+      for (ch = 0; ch < e->nfchans; ch++) rac3_apply_snr(e, ch, e->endmant[ch], best_snr, false);
+      if (e->lfeon) rac3_apply_snr(e, ENC_NCH_MAX, 7, best_snr, false);
       w.p = out; w.cap = frame_bytes;
       used = pack_frame(e, &w, cs, fs, frmsizecod);
       /* bw_put clears each byte it enters, including the unused bits
