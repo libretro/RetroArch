@@ -397,6 +397,12 @@ typedef struct
 
 typedef struct
 {
+   uintptr_t clock_icon;
+   uintptr_t charging, full, level_80, level_60, level_40, level_20;
+} xmb_status_icons_t;
+
+typedef struct
+{
    const char *timedate, *battery;
    uintptr_t clock_icon, battery_icon;
    int timedate_width, battery_width;
@@ -7313,7 +7319,7 @@ XMB_NOINLINE static size_t xmb_draw_status_strip(xmb_handle_t *xmb,
 
 XMB_NOINLINE static size_t xmb_draw_status(xmb_handle_t *xmb,
       const video_frame_info_t *video_info, bool shadows, gfx_display_t *p_disp,
-      void *userdata, const uintptr_t *textures, math_matrix_4x4 *matrix)
+      void *userdata, const xmb_status_icons_t *textures, math_matrix_4x4 *matrix)
 {
    xmb_status_data_t data = {0};
    char battery[12];
@@ -7335,7 +7341,7 @@ XMB_NOINLINE static size_t xmb_draw_status(xmb_handle_t *xmb,
          xmb->timedate_font_size = xmb->font_size;
       }
       data.timedate_width = xmb->timedate_width;
-      data.clock_icon = icons ? textures[XMB_TEXTURE_CLOCK] : 0;
+      data.clock_icon = icons ? textures->clock_icon : 0;
    }
    if (video_info->battery_level_enable)
    {
@@ -7347,12 +7353,12 @@ XMB_NOINLINE static size_t xmb_draw_status(xmb_handle_t *xmb,
          data.battery = battery;
          data.battery_width = font_driver_get_message_width(xmb->font,
                battery, strlen(battery), 1.0f);
-         data.battery_icon = !icons ? 0 : textures[
-               power.charging ? XMB_TEXTURE_BATTERY_CHARGING :
-               power.percent > 80 ? XMB_TEXTURE_BATTERY_FULL :
-               power.percent > 60 ? XMB_TEXTURE_BATTERY_80 :
-               power.percent > 40 ? XMB_TEXTURE_BATTERY_60 :
-               power.percent > 20 ? XMB_TEXTURE_BATTERY_40 : XMB_TEXTURE_BATTERY_20];
+         data.battery_icon = !icons ? 0 :
+               power.charging ? textures->charging :
+               power.percent > 80 ? textures->full :
+               power.percent > 60 ? textures->level_80 :
+               power.percent > 40 ? textures->level_60 :
+               power.percent > 20 ? textures->level_40 : textures->level_20;
       }
    }
    return xmb_draw_status_strip(xmb, video_info, shadows, p_disp,
@@ -11061,6 +11067,14 @@ static void xmb_frame(void *data, video_frame_info_t *video_info)
     * can read it without locking video_st. */
    xmb->last_dims   = video_info->dims;
 
+   /* If menu screensaver is active, draw
+    * screensaver and return */
+   if (xmb->show_screensaver)
+   {
+      menu_screensaver_frame(xmb->screensaver, video_info, p_disp);
+      return;
+   }
+
    /* Snapshot context generation — if xmb_context_destroy()
     * runs on the main thread while we are mid-render on the
     * video thread, the generation will change and we must
@@ -11081,27 +11095,25 @@ static void xmb_frame(void *data, video_frame_info_t *video_info)
       memcpy(coord_white,    xmb_color_white,      sizeof(coord_white));
       memcpy(xmb_item_color, xmb->item_color_base, sizeof(xmb_item_color));
 
-   /* Snapshot texture handles — the main thread may write new
-    * handles via async icon load callbacks or context reset at
-    * any time.  Copy the entire array once and use the snapshot
-    * for all rendering this frame, eliminating torn reads and
-    * use-after-free on handles freed by context destroy. */
+   /* Borrow only the handles consumed by this frame's snapshot.
+    * Keep them together across the context generation checks. */
    {
-      uintptr_t tex_list[XMB_TEXTURE_LAST];
+      gfx_surface_t *const *slots = xmb->textures.list;
       uintptr_t tex_bg = GFX_SURFACE_HANDLE(xmb->textures.bg);
-      for (i = 0; i < XMB_TEXTURE_LAST; i++)
-         tex_list[i] = GFX_SURFACE_HANDLE(xmb->textures.list[i]);
+      uintptr_t tex_arrow = GFX_SURFACE_HANDLE(slots[XMB_TEXTURE_ARROW]);
+      uintptr_t tex_cursor = GFX_SURFACE_HANDLE(slots[XMB_TEXTURE_CURSOR]);
+      uintptr_t tex_pointer = GFX_SURFACE_HANDLE(slots[XMB_TEXTURE_POINTER]);
+      xmb_status_icons_t status;
+      status.clock_icon = GFX_SURFACE_HANDLE(slots[XMB_TEXTURE_CLOCK]);
+      status.charging   = GFX_SURFACE_HANDLE(slots[XMB_TEXTURE_BATTERY_CHARGING]);
+      status.full       = GFX_SURFACE_HANDLE(slots[XMB_TEXTURE_BATTERY_FULL]);
+      status.level_80   = GFX_SURFACE_HANDLE(slots[XMB_TEXTURE_BATTERY_80]);
+      status.level_60   = GFX_SURFACE_HANDLE(slots[XMB_TEXTURE_BATTERY_60]);
+      status.level_40   = GFX_SURFACE_HANDLE(slots[XMB_TEXTURE_BATTERY_40]);
+      status.level_20   = GFX_SURFACE_HANDLE(slots[XMB_TEXTURE_BATTERY_20]);
 
    msg[0]                              = '\0';
    title_msg[0]                        = '\0';
-
-   /* If menu screensaver is active, draw
-    * screensaver and return */
-   if (xmb->show_screensaver)
-   {
-      menu_screensaver_frame(xmb->screensaver, video_info, p_disp);
-      return;
-   }
 
    if (video_st->current_video && video_st->current_video->set_viewport)
       video_st->current_video->set_viewport(
@@ -11378,7 +11390,7 @@ static void xmb_frame(void *data, video_frame_info_t *video_info)
                (video_info->menu.flags & VIDEO_MENU_FLAG_XMB_PLASTIC_EFFECT_ENABLE) != 0,
                xmb->icon_size,
                xmb->icon_size,
-               tex_list[XMB_TEXTURE_ARROW],
+               tex_arrow,
                current_x + (xmb->use_ps3_layout ? (icon_size * 1.1f) : (icon_size * 0.70f)),
                current_y,
                xmb->alpha,
@@ -11420,7 +11432,7 @@ static void xmb_frame(void *data, video_frame_info_t *video_info)
             /* A tab draws the list's still, a playlist its own; one
              * not landed, or an explore view, draws the cursor */
             if (!texture)
-               texture = tex_list[XMB_TEXTURE_CURSOR];
+               texture = tex_cursor;
 
             x                        = xmb_category_x(xmb, video_info->dims, i);
             y                        = xmb->margins_screen_top
@@ -11875,7 +11887,7 @@ static void xmb_frame(void *data, video_frame_info_t *video_info)
    if (!xmb->media.view.statusbars_hidden)
    {
       title_header_max_width = xmb_draw_status(xmb, video_info, shadows_enable,
-            p_disp, userdata, tex_list, &mymat);
+            p_disp, userdata, &status, &mymat);
 
       /* Title text */
       if (show_title_header)
@@ -12086,7 +12098,7 @@ static void xmb_frame(void *data, video_frame_info_t *video_info)
                cursor_visible,
                &coord_white[0],
                xmb->cursor_size,
-               tex_list[XMB_TEXTURE_POINTER],
+               tex_pointer,
                VIDEO_POS_X(xmb->pointer.pos),
                VIDEO_POS_Y(xmb->pointer.pos));
    }

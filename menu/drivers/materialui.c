@@ -10786,6 +10786,15 @@ static void materialui_frame(void *data, video_frame_info_t *video_info)
          && mui->changed_setting_color == MENU_CHANGED_SETTING_COLOR_AUTO)
       mui->changed_setting_color = MENU_CHANGED_SETTING_COLOR_OFF;
 
+   /* If menu screensaver is active, draw
+    * screensaver and return */
+   if (mui->flags & MUI_FLAG_SHOW_SCREENSAVER)
+   {
+      menu_screensaver_frame(mui->screensaver,
+            video_info, p_disp);
+      return;
+   }
+
    /* Snapshot context generation — if materialui_context_destroy()
     * runs on the main thread while we are mid-render on the
     * video thread, the generation will change and we must
@@ -10804,15 +10813,6 @@ static void materialui_frame(void *data, video_frame_info_t *video_info)
       unsigned tex_i;
       for (tex_i = 0; tex_i < MUI_TEXTURE_LAST; tex_i++)
          tex_list[tex_i] = GFX_SURFACE_HANDLE(mui->textures.list[tex_i]);
-
-   /* If menu screensaver is active, draw
-    * screensaver and return */
-   if (mui->flags & MUI_FLAG_SHOW_SCREENSAVER)
-   {
-      menu_screensaver_frame(mui->screensaver,
-            video_info, p_disp);
-      return;
-   }
 
    if (p_disp->dispctx && !p_disp->dispctx->handles_transform)
    {
