@@ -2028,32 +2028,34 @@ static void winraw_joypad_parse_held(void)
 }
 
 static INLINE void winraw_joypad_hold_report(int slot, const BYTE *report,
-      DWORD size, const BYTE **pending)
+      DWORD size, const BYTE **pending, bool id_changed)
 {
    unsigned i, k;
    winraw_joypad_held_t *held = &winraw_joypad_held[slot];
 
-   for (i = 0; i < held->count; i++)
+   /* After the first run in a record, the newest slot holds the
+    * preceding run's ID, which cannot match this one. */
+   unsigned candidates = held->count - (id_changed ? 1 : 0);
+
+   for (i = 0; i < candidates; i++)
    {
       k = held->order[i];
       if ((pending ? pending[k] : held->data[k])[0] == report[0])
          break;
    }
 
-   if (i < held->count)
-   {
-      /* this ID again: it takes the older one's place, and is now the
-       * newest of them all */
-      k = held->order[i];
-      for (; i + 1 < held->count; i++)
-         held->order[i] = held->order[i + 1];
-      held->order[held->count - 1] = (uint8_t)k;
-   }
-   else
+   if (i == candidates)
    {
       if (held->count == WINRAW_JOYPAD_HELD_IDS)
          winraw_joypad_parse_held_slot(slot, pending);
       k = held->order[held->count++];
+   }
+   else if (i + 1 < held->count)
+   {
+      /* Move a repeated ID to the end unless it is already newest. */
+      for (; i + 1 < held->count; i++)
+         held->order[i] = held->order[i + 1];
+      held->order[held->count - 1] = (uint8_t)k;
    }
 
    if (pending)
@@ -2095,7 +2097,7 @@ void winraw_joypad_take_hid(HANDLE device, const BYTE *data,
    if (count == 1)
    {
       if (!following || following->bRawData[0] != data[0])
-         winraw_joypad_hold_report(slot, data, report_size, NULL);
+         winraw_joypad_hold_report(slot, data, report_size, NULL, false);
       return;
    }
 
@@ -2107,13 +2109,13 @@ void winraw_joypad_take_hid(HANDLE device, const BYTE *data,
       unsigned k = held->order[i];
       pending[k] = held->data[k];
    }
-   winraw_joypad_hold_report(slot, data, report_size, pending);
+   winraw_joypad_hold_report(slot, data, report_size, pending, false);
    while (--count)
    {
       data += report_size;
       if (count > 1 && data[0] == data[report_size])
          continue;
-      winraw_joypad_hold_report(slot, data, report_size, pending);
+      winraw_joypad_hold_report(slot, data, report_size, pending, true);
    }
    /* A fifth ID must still flush its predecessors before we discard
     * the report replaced by the next record. */
