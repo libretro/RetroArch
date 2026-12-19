@@ -163,18 +163,6 @@ static void free_autoconfig_handle(autoconfig_handle_t *autoconfig_handle)
       autoconfig_handle->scan_best = NULL;
    }
 
-   if (autoconfig_handle->dir_autoconfig)
-   {
-      free(autoconfig_handle->dir_autoconfig);
-      autoconfig_handle->dir_autoconfig = NULL;
-   }
-
-   if (autoconfig_handle->dir_driver_autoconfig)
-   {
-      free(autoconfig_handle->dir_driver_autoconfig);
-      autoconfig_handle->dir_driver_autoconfig = NULL;
-   }
-
    if (autoconfig_handle->autoconfig_file)
    {
       config_file_free(autoconfig_handle->autoconfig_file);
@@ -2080,7 +2068,8 @@ static bool input_autoconfigure_connect_main(
    uint32_t name_hash;
    retro_task_t *task                     = NULL;
    autoconfig_handle_t *autoconfig_handle = NULL;
-   bool driver_valid                      = false;
+   size_t base_size                       = 0;
+   size_t driver_size                     = 0;
    bool replaces                          = false;
    settings_t *settings                   = config_get_ptr();
    bool autoconfig_enabled                = settings ?
@@ -2120,9 +2109,25 @@ static bool input_autoconfigure_connect_main(
       replaces = true;
    }
 
-   /* Configure handle */
+   if (autoconfig_enabled)
+      flags |= AUTOCONF_FLAG_AUTOCONFIG_ENABLED;
+
+   /* Snapshot both paths in the handle for the entire asynchronous scan. */
+   if (     (flags & AUTOCONF_FLAG_AUTOCONFIG_ENABLED)
+         && dir_autoconfig && *dir_autoconfig)
+   {
+      base_size = strlen(dir_autoconfig) + 1;
+      if (driver && *driver)
+      {
+         /* The base terminator leaves room for the separator. */
+         driver_size = base_size + sizeof(autoconfig_handle->device_info.joypad_driver);
+         if (driver_size > DIR_MAX_LENGTH)
+            driver_size = DIR_MAX_LENGTH;
+      }
+   }
+
    if (!(autoconfig_handle = (autoconfig_handle_t*)
-            calloc(1, sizeof(autoconfig_handle_t))))
+            calloc(1, sizeof(*autoconfig_handle) + base_size + driver_size)))
       return false;
 
    autoconfig_handle->port                         = port;
@@ -2140,8 +2145,6 @@ static bool input_autoconfigure_connect_main(
    strlcpy(autoconfig_handle->device_info.tag, tag ? tag : "",
          sizeof(autoconfig_handle->device_info.tag));
    autoconfig_handle->flags                        = flags;
-   if (autoconfig_enabled)
-      autoconfig_handle->flags |= AUTOCONF_FLAG_AUTOCONFIG_ENABLED;
    if (!notification_show_autoconfig)
       autoconfig_handle->flags |= AUTOCONF_FLAG_SUPPRESS_NOTIFICATIONS;
    if (!notification_show_autoconfig_fails)
@@ -2162,33 +2165,21 @@ static bool input_autoconfigure_connect_main(
        strlcpy(autoconfig_handle->device_info.phys, phys,
              sizeof(autoconfig_handle->device_info.phys));
 
-   if ((driver_valid = (driver && *driver)))
+   if (driver && *driver)
       strlcpy(autoconfig_handle->device_info.joypad_driver,
             driver, sizeof(autoconfig_handle->device_info.joypad_driver));
 
-   /* > Have to cache both the base autoconfig directory
-    *   and the driver-specific autoconfig directory
-    *   - Driver-specific directory is scanned by
-    *     default, if available
-    *   - If driver-specific directory is unavailable,
-    *     we scan the base autoconfig directory as
-    *     a fallback */
-   if (dir_autoconfig && *dir_autoconfig)
+   if (base_size)
    {
-      autoconfig_handle->dir_autoconfig = strdup(dir_autoconfig);
-
-      if (driver_valid)
+      char *base = (char*)(autoconfig_handle + 1);
+      memcpy(base, dir_autoconfig, base_size);
+      autoconfig_handle->dir_autoconfig = base;
+      if (driver_size)
       {
-         char dir_driver_autoconfig[DIR_MAX_LENGTH];
-         /* Generate driver-specific autoconfig directory */
-         fill_pathname_join_special(dir_driver_autoconfig,
-               dir_autoconfig,
-               autoconfig_handle->device_info.joypad_driver,
-               sizeof(dir_driver_autoconfig));
-
-         if (*dir_driver_autoconfig)
-            autoconfig_handle->dir_driver_autoconfig =
-                  strdup(dir_driver_autoconfig);
+         char *joined = base + base_size;
+         fill_pathname_join_special(joined, base,
+               autoconfig_handle->device_info.joypad_driver, driver_size);
+         autoconfig_handle->dir_driver_autoconfig = joined;
       }
    }
 
