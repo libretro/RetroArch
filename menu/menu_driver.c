@@ -5253,6 +5253,36 @@ static void menu_diagram_draw(const menu_entry_t *entry,
       }
       return;
    }
+   if (id == MENU_ENUM_LABEL_AUDIO_FORMAT_NEGOTIATION)
+   {
+      /* Requested sample width in bits, followed by one tile per byte.
+       * Draw horizontal runs so bitmap menus need no extra font. */
+      static const uint8_t bits[][5] = {
+         {0x27, 0x64, 0x27, 0x25, 0x77}, /* 16 */
+         {0x77, 0x11, 0x77, 0x14, 0x77}  /* 32 */
+      };
+      unsigned fp = value == AUDIO_FORMAT_NEGOTIATION_FLOAT;
+      if (!fp && value != AUDIO_FORMAT_NEGOTIATION_INT16)
+         return;
+      for (i = 0; i < 5; i++)
+      {
+         unsigned row = bits[fp][i];
+         int col = 0;
+         while (col < 7)
+         {
+            int start = col;
+            while (col < 7 && (row & (0x40 >> col)))
+               col++;
+            if (col > start)
+               rect(ctx, dims, x + (start - 14) * u, y + ((int)i - 2) * u,
+                     (col - start) * u, u, color);
+            col++;
+         }
+      }
+      for (i = 0; i < (fp ? 4u : 2u); i++)
+         rect(ctx, dims, x + ((int)i * 5 - 4) * u, y - 2 * u, 4 * u, 5 * u, color);
+      return;
+   }
    if (id == MENU_ENUM_LABEL_AUDIO_OUTPUT_LAYOUT)
    {
       /* Top view of the requested layout. Keep the non-directional
