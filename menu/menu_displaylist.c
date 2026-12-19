@@ -8577,6 +8577,23 @@ static bool menu_displaylist_parse_playlist_manager_settings(
    return true;
 }
 
+static VIDEO_NOINLINE unsigned menu_content_info_row(file_list_t *list,
+      char *tmp, const char *title, const char *value, const char *label,
+      enum msg_hash_enums id)
+{
+   size_t len = strlcpy(tmp, title, PATH_MAX_LENGTH);
+   if (len < PATH_MAX_LENGTH - 2)
+   {
+      tmp[len++] = ':';
+      tmp[len++] = ' ';
+      if (id == MENU_ENUM_LABEL_CONTENT_INFO_DATABASE)
+         fill_pathname(tmp + len, value, "", PATH_MAX_LENGTH - len);
+      else
+         strlcpy(tmp + len, value, PATH_MAX_LENGTH - len);
+   }
+   return menu_entries_append(list, tmp, label, id, 0, 0, 0, NULL);
+}
+
 static unsigned menu_displaylist_parse_content_information(
       menu_handle_t *menu, settings_t *settings, file_list_t *info_list)
 {
@@ -8703,19 +8720,10 @@ static unsigned menu_displaylist_parse_content_information(
    /* Core name */
    if (   *core_name
        && !string_is_equal(core_name, FILE_PATH_DETECT))
-   {
-      size_t _len = strlcpy(tmp,
+      count += menu_content_info_row(info_list, tmp,
             msg_hash_to_str(MENU_ENUM_LABEL_VALUE_CONTENT_INFO_CORE_NAME),
-            sizeof(tmp));
-      _len       += strlcpy_lit(tmp + _len, ": ", sizeof(tmp) - _len);
-      strlcpy(tmp + _len, core_name, sizeof(tmp) - _len);
-
-      if (menu_entries_append(info_list, tmp,
-            MENU_ENUM_LABEL_CONTENT_INFO_CORE_NAME_STR,
-            MENU_ENUM_LABEL_CORE_INFORMATION, /* Shortcut to core info */
-            0, 0, 0, NULL))
-         count++;
-   }
+            core_name, MENU_ENUM_LABEL_CONTENT_INFO_CORE_NAME_STR,
+            MENU_ENUM_LABEL_CORE_INFORMATION);
 
 #ifdef HAVE_LIBRETRODB
    /* Database entry */
@@ -8745,53 +8753,28 @@ static unsigned menu_displaylist_parse_content_information(
 
    /* Database */
    if (db_name && *db_name)
-   {
-      size_t _len = strlcpy(tmp,
+      count += menu_content_info_row(info_list, tmp,
             msg_hash_to_str(MENU_ENUM_LABEL_VALUE_CONTENT_INFO_DATABASE),
-            sizeof(tmp));
-      _len          += strlcpy_lit(tmp + _len, ": ", sizeof(tmp) - _len);
-      fill_pathname(tmp + _len, db_name, "", sizeof(tmp) - _len);
-      if (menu_entries_append(info_list, tmp,
-               MENU_ENUM_LABEL_CONTENT_INFO_DATABASE_STR,
-               MENU_ENUM_LABEL_CONTENT_INFO_DATABASE,
-               0, 0, 0, NULL))
-         count++;
-   }
+            db_name, MENU_ENUM_LABEL_CONTENT_INFO_DATABASE_STR,
+            MENU_ENUM_LABEL_CONTENT_INFO_DATABASE);
 
    /* If content path is empty and core supports
     * contentless operation, skip label/path entries */
    if (      !(core_supports_no_game
             && (!content_path || !*content_path)))
    {
-      /* Content label */
-      size_t _len = strlcpy(tmp,
+      count += menu_content_info_row(info_list, tmp,
             msg_hash_to_str(MENU_ENUM_LABEL_VALUE_CONTENT_INFO_LABEL),
-            sizeof(tmp));
-      _len          += strlcpy_lit(tmp + _len, ": ", sizeof(tmp) - _len);
-      strlcpy(tmp + _len, *content_label
-                  ? content_label
+            *content_label ? content_label
                   : msg_hash_to_str(MENU_ENUM_LABEL_VALUE_NOT_AVAILABLE),
-                  sizeof(tmp) - _len);
-      if (menu_entries_append(info_list, tmp,
             MENU_ENUM_LABEL_CONTENT_INFO_LABEL_STR,
-            MENU_ENUM_LABEL_CONTENT_INFO_LABEL,
-            0, 0, 0, NULL))
-         count++;
-
-      /* Content path */
-      _len        = strlcpy(tmp,
+            MENU_ENUM_LABEL_CONTENT_INFO_LABEL);
+      count += menu_content_info_row(info_list, tmp,
             msg_hash_to_str(MENU_ENUM_LABEL_VALUE_CONTENT_INFO_PATH),
-            sizeof(tmp));
-      _len       += strlcpy_lit(tmp + _len, ": ", sizeof(tmp) - _len);
-      strlcpy(tmp + _len, (content_path && *content_path)
-                  ? content_path
+            (content_path && *content_path) ? content_path
                   : msg_hash_to_str(MENU_ENUM_LABEL_VALUE_NOT_AVAILABLE),
-                  sizeof(tmp) - _len);
-      if (menu_entries_append(info_list, tmp,
             MENU_ENUM_LABEL_CONTENT_INFO_PATH_STR,
-            MENU_ENUM_LABEL_CONTENT_INFO_PATH,
-            0, 0, 0, NULL))
-         count++;
+            MENU_ENUM_LABEL_CONTENT_INFO_PATH);
    }
 
    /* Runtime */
@@ -8860,15 +8843,9 @@ static unsigned menu_displaylist_parse_content_information(
    {
       const char *cheevos_hash_str =
          msg_hash_to_str(MENU_ENUM_LABEL_VALUE_CONTENT_INFO_CHEEVOS_HASH);
-      size_t _len                  = strlcpy(tmp, cheevos_hash_str, sizeof(tmp) - 4);
-      tmp[  _len]                  = ':';
-      tmp[++_len]                  = ' ';
-      tmp[++_len]                  = '\0';
-      strlcpy(tmp + _len, rcheevos_get_hash(), sizeof(tmp) - _len);
-      if (menu_entries_append(info_list, tmp, cheevos_hash_str,
-            MENU_ENUM_LABEL_VALUE_CONTENT_INFO_CHEEVOS_HASH,
-            0, 0, 0, NULL))
-         count++;
+      count += menu_content_info_row(info_list, tmp, cheevos_hash_str,
+            rcheevos_get_hash(), cheevos_hash_str,
+            MENU_ENUM_LABEL_VALUE_CONTENT_INFO_CHEEVOS_HASH);
    }
 #endif
 
