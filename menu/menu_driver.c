@@ -68,6 +68,7 @@
 #include "menu_dirwalk.h"
 #include "menu_timedate.h"
 #include "menu_cbs.h"
+#include "menu_setting.h"
 #include "../frontend/clipboard.h"
 #include "../driver.h"
 #include "../file_path_special.h"
@@ -719,6 +720,13 @@ static const char *menu_entry_resolve(menu_entry_t *entry, size_t stack_idx,
                path,
                entry->path,
                path_enabled ? sizeof(entry->path) : 0);
+
+         if (entry->setting_type == ST_DIR && !*entry->value
+               && (entry_flags & MENU_ENTRY_FLAG_VALUE_ENABLED)
+               && cbs->setting->value.target.string && !*cbs->setting->value.target.string
+               && menu_directory_settings_active())
+            strlcpy(entry->value, msg_hash_to_str(MENU_ENUM_LABEL_VALUE_DIRECTORY_NONE),
+                  sizeof(entry->value));
 
          if (entry->enum_idx == MENU_ENUM_LABEL_CHEEVOS_PASSWORD)
          {
@@ -4123,8 +4131,9 @@ static struct
    char hex[2][8];
    unsigned cell;
    bool pressed;
-   bool dirty;
 } color_grid;
+
+static bool settings_redraw;
 
 static uint32_t grid_color(unsigned cell)
 {
@@ -4175,7 +4184,7 @@ bool menu_grid_open(unsigned *draft)
    color_grid.draft = draft;
    color_grid.pointer_pos = menu_state_get_ptr()->input_pointer_hw_state.pos;
    color_grid.pressed = false;
-   color_grid.dirty = true;
+   settings_redraw = true;
    return true;
 }
 
@@ -4210,17 +4219,17 @@ bool menu_picker_clipboard_shortcut(bool paste)
       if (cbs && cbs->enum_idx == target && cbs->action_ok)
       {
          cbs->action_ok(item->path, item->label, item->type, i, item->entry_idx);
-         color_grid.dirty = true;
+         settings_redraw = true;
          return true;
       }
    }
    return false;
 }
 
-bool menu_grid_dirty(void)
+bool menu_settings_take_redraw(void)
 {
-   bool dirty = color_grid.dirty;
-   color_grid.dirty = false;
+   bool dirty = settings_redraw;
+   settings_redraw = false;
    return dirty;
 }
 
@@ -4293,7 +4302,7 @@ static void grid_input(struct menu_state *menu_st, enum menu_action action,
          break;
    }
    if (cell != color_grid.cell || !color_grid.draft)
-      color_grid.dirty = true;
+      settings_redraw = true;
    if (cell != color_grid.cell && color_grid.draft)
       snprintf(color_grid.hex[1], sizeof(color_grid.hex[1]), "#%06X",
             (unsigned)(grid_color(cell) & 0xffffff));
@@ -5561,6 +5570,90 @@ bool menu_driver_read_clipboard_path(char *path)
    return frontend_clipboard_read_text(menu_clipboard_path, path);
 }
 
+bool menu_directory_settings_active(void)
+{
+   struct menu_state *menu = &menu_driver_state;
+   file_list_t *stack = menu->entries.list ? MENU_LIST_GET(menu->entries.list, 0) : NULL;
+   const char *label;
+   if (!stack || !stack->size)
+      return false;
+   label = stack->list[stack->size - 1].label;
+   return string_is_equal(label, MENU_ENUM_LABEL_DIRECTORY_SETTINGS_STR)
+       || string_is_equal(label, MENU_ENUM_LABEL_DEFERRED_DIRECTORY_SETTINGS_LIST_STR);
+}
+
+static rarch_setting_t *menu_selected_directory(void)
+{
+   struct menu_state *menu = &menu_driver_state;
+   file_list_t *list;
+   menu_file_list_cbs_t *cbs;
+   if (!(menu->flags & MENU_ST_FLAG_ALIVE) || !menu_directory_settings_active()
+         || menu_input_dialog_get_display_kb())
+      return NULL;
+   list = MENU_LIST_GET_SELECTION(menu->entries.list, 0);
+   if (!list || menu->selection_ptr >= list->size)
+      return NULL;
+   cbs = (menu_file_list_cbs_t*)list->list[menu->selection_ptr].actiondata;
+   return cbs && cbs->action_drop && cbs->setting && cbs->setting->type == ST_DIR
+         && cbs->setting->value.target.string ? cbs->setting : NULL;
+}
+
+/* Validate before writing the permanent setting storage. The change
+ * handler runs only after the clipboard has released its native view. */
+bool menu_directory_store(rarch_setting_t *setting, const char *path)
+{
+   if (menu_setting_get_browser_selection_type(setting) != ST_DIR || !setting->value.target.string ||
+         string_is_empty(path) || strlen(path) >= setting->size || !path_is_directory(path))
+      return false;
+   strlcpy(setting->value.target.string, path, setting->size);
+   return true;
+}
+
+static bool menu_directory_text(const char *text, size_t len, void *userdata)
+{
+   rarch_setting_t *setting = (rarch_setting_t*)userdata;
+   if (menu_selected_directory() != setting || !len || len >= PATH_MAX_LENGTH ||
+         memchr(text, 0, len))
+      return false;
+   if (text[0] == '"' || memchr(text, '\n', len) || memchr(text, '\r', len))
+   {
+      char path[PATH_MAX_LENGTH];
+      return menu_clipboard_path(text, len, path) && menu_directory_store(setting, path);
+   }
+   return menu_directory_store(setting, text);
+}
+
+bool menu_directory_clipboard_shortcut(bool paste)
+{
+   rarch_setting_t *setting = menu_selected_directory();
+   const char *message;
+   if (!setting)
+      return false;
+   if (paste)
+   {
+      char *folder = frontend_clipboard_get_file();
+      bool ok = folder ? menu_selected_directory() == setting && menu_directory_store(setting, folder)
+            : frontend_clipboard_read_text(menu_directory_text, setting);
+      free(folder);
+      if (ok && menu_selected_directory() == setting)
+      {
+         menu_setting_generic(setting, 0, false);
+         settings_redraw = true;
+         return true;
+      }
+      message = msg_hash_to_str(MENU_ENUM_LABEL_VALUE_DIRECTORY_NOT_FOUND);
+   }
+   else
+   {
+      const char *dir = setting->value.target.string;
+      message = msg_hash_to_str(*dir && frontend_clipboard_set_text(dir)
+            ? MSG_TILES_PATH_COPIED : MSG_TILES_COPY_FAILED);
+   }
+   runloop_msg_queue_push(message, strlen(message), 1, 100, true, NULL,
+         MESSAGE_QUEUE_ICON_DEFAULT, MESSAGE_QUEUE_CATEGORY_INFO);
+   return true;
+}
+
 static struct item_file *menu_selected_load_content(void)
 {
    struct menu_state *menu = &menu_driver_state;
@@ -5725,7 +5818,7 @@ static void menu_picker_drop_poll(void)
          && retro_atomic_cas_int(&picker_drop, state, PICKER_DROP_READY))
    {
       menu_picker_stage_rgb((unsigned)state);
-      color_grid.dirty = true;
+      settings_redraw = true;
    }
 }
 
@@ -10110,7 +10203,7 @@ static bool picker_track_input(struct menu_state *menu_st)
    span = picker_tracks.drag.width - 1;
    dx = MAX(0, MIN(span, x - picker_tracks.drag.x));
    if (menu_picker_set_channel(picker_tracks.row, (dx * 255 + span / 2) / span))
-      color_grid.dirty = true;
+      settings_redraw = true;
    if (!pressed)
       picker_tracks.row = 0;
    return true;

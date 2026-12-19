@@ -7637,8 +7637,10 @@ border_iterate:
       }
 
       /* Icon */
-      texture = ozone_entries_icon_get_texture(ozone, icons_tex,
-            e->enum_idx, entry_path, e->label, e->type, entry_selected);
+      texture = e->setting_type == ST_DIR && menu_directory_settings_active()
+            ? icons_tex[OZONE_ENTRIES_ICONS_TEXTURE_FOLDER]
+            : ozone_entries_icon_get_texture(ozone, icons_tex,
+                  e->enum_idx, entry_path, e->label, e->type, entry_selected);
 
       if (texture)
       {

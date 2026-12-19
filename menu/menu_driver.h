@@ -905,7 +905,7 @@ enum menu_grid_style
 typedef void (*menu_grid_rect_t)(void *, unsigned, int, int, unsigned, unsigned, uint32_t);
 typedef void (*menu_grid_label_t)(void *, unsigned, int, int, int, const char *, uint32_t);
 bool menu_grid_open(unsigned *draft);
-bool menu_grid_dirty(void);
+bool menu_settings_take_redraw(void);
 void menu_picker_tracks_clear(void);
 void menu_picker_track(const menu_entry_t *entry, int x, int y,
       int width, int radius, int marker, int thumb);
@@ -1001,6 +1001,9 @@ void menu_picker_drop_begin(void);
 bool menu_driver_read_clipboard_path(char *path);
 bool menu_picker_active(void);
 bool menu_picker_clipboard_shortcut(bool paste);
+bool menu_directory_settings_active(void);
+bool menu_directory_clipboard_shortcut(bool paste);
+bool menu_directory_store(rarch_setting_t *setting, const char *path);
 bool menu_driver_paste_load_content(void);
 bool menu_driver_drop_image(const void *data, size_t size, int x, int y);
 bool menu_driver_drop_text(const char *text, size_t len, int x, int y);

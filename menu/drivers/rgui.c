@@ -7451,7 +7451,7 @@ static void rgui_render(void *data, unsigned dims,
          && !*rgui->media_requested_path && menu_media_selected_is_image(menu_st))
       return;
 
-   if (menu_grid_dirty())
+   if (menu_settings_take_redraw())
       rgui->flags |= RGUI_FLAG_FORCE_REDRAW;
    if (!(rgui->flags & RGUI_FLAG_FORCE_REDRAW))
    {
@@ -7919,6 +7919,7 @@ static void rgui_render(void *data, unsigned dims,
          const char *draw_text;
          const char *title;
          unsigned scale_count = 0, scale_mark = 0, value_chars = 0;
+         bool folder = false;
          menu_entry_t *entry = &rgui->render_entry;
          const char *entry_value                     = NULL;
          unsigned value_end_x                        = term_end_x;
@@ -8013,6 +8014,12 @@ static void rgui_render(void *data, unsigned dims,
                      ? rgui->term_layout.value_maxlen
                      : entry_value_len;
 
+               if (entry->setting_type == ST_DIR && entry_title_max_len >= entry_value_len + 18
+                     && menu_directory_settings_active())
+               {
+                  folder = true;
+                  entry_title_max_len -= 2;
+               }
                /* Reserve a scale only when the label keeps at least
                 * fourteen columns and the value fits without scrolling. */
                if ((entry_selected || menu_picker_channel(entry))
@@ -8131,6 +8138,17 @@ static void rgui_render(void *data, unsigned dims,
                            ? rgui->colors.changed_disabled_color
                            : rgui->colors.changed_color;
 
+                  if (folder)
+                  {
+                     unsigned fw = rgui->font_width_stride;
+                     unsigned fh = rgui->font_height_stride;
+                     rgui_color_rect(rgui->frame_buf.data, rgui->frame_buf.stride,
+                           p_disp->framebuf_dims, value_x - 2 * fw, y + fh / 5,
+                           fw / 2, 1, entry_value_color);
+                     rgui_color_rect(rgui->frame_buf.data, rgui->frame_buf.stride,
+                           p_disp->framebuf_dims, value_x - 2 * fw, y + fh / 5 + 1,
+                           fw + fw / 2, fh / 2, entry_value_color);
+                  }
                   if (scale_count)
                      rgui_setting_scale(rgui, p_disp->framebuf_dims, value_x, y,
                            scale_count, scale_mark, entry->setting_type == ST_STRING_OPTIONS,

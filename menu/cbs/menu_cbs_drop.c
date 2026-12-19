@@ -36,10 +36,8 @@ static int action_drop_directory(const char *path, const char *label,
 {
    const char *dir = payload->elems[0].data;
    rarch_setting_t *setting = menu_setting_find(label);
-   if (payload->size != 1 || !setting || !setting->value.target.string
-         || strlen(dir) >= setting->size || !path_is_directory(dir))
+   if (payload->size != 1 || !menu_directory_store(setting, dir))
       return -1;
-   strlcpy(setting->value.target.string, dir, setting->size);
    return menu_setting_generic(setting, 0, false);
 }
 

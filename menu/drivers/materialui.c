@@ -14853,7 +14853,12 @@ static void materialui_list_insert(void *userdata,
    if (string_is_equal(fullpath, msg_hash_to_str(MENU_ENUM_LABEL_VALUE_INPUT_HOTKEY_BINDS)))
       menu_materialui_icons_enable = false;
 
-   if (menu_materialui_icons_enable)
+   if (menu_materialui_icons_enable && menu_directory_settings_active())
+   {
+      node->icon_texture_index = MUI_TEXTURE_FOLDER;
+      node->icon_type          = MUI_ICON_TYPE_INTERNAL;
+   }
+   else if (menu_materialui_icons_enable)
    {
       switch (type)
       {

@@ -2901,6 +2901,15 @@ static size_t pix16_draw_row_value(pix16_t *pix, const char *value,
       return 1;
    }
    pix16_text_fit(pix, right - width, y, value, color, cols);
+   if (pix->entry.setting_type == ST_DIR && menu_directory_settings_active()
+         && right - width - left >= 14 * PIX16_GLYPH_W)
+   {
+      int x = right - width - 12;
+      pix16_fill(pix, x, y, 4, 1, color);
+      pix16_fill(pix, x, y + 1, 9, 1, color);
+      pix16_fill(pix, x, y + 3, 9, 4, color);
+      return cols + 2;
+   }
    if (units > 24)
       return cols;
    if (menu_picker_channel(&pix->entry))
@@ -12321,7 +12330,7 @@ static void pix16_render(void *data, unsigned dims, bool is_idle)
    }
 
    pix16_preview_update(pix);
-   if (menu_grid_dirty())
+   if (menu_settings_take_redraw())
       pix->flags |= PIX16_FLAG_FORCE_REDRAW;
    if (!(pix->flags & PIX16_FLAG_FORCE_REDRAW))
    {

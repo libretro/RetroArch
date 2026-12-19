@@ -6487,7 +6487,9 @@ XMB_NOINLINE static int xmb_draw_item(
                && entry_type <= MENU_SETTING_DROPDOWN_SETTING_UINT_ITEM_SPECIAL))
       )
    {
-      uintptr_t texture        = xmb_icon_get_id(xmb, ctx->core_node, node,
+      uintptr_t texture = entry->setting_type == ST_DIR && menu_directory_settings_active()
+            ? GFX_SURFACE_HANDLE(xmb->textures.list[XMB_TEXTURE_FOLDER])
+            : xmb_icon_get_id(xmb, ctx->core_node, node,
             entry->enum_idx, entry_path, entry_label,
             entry_type, (i == current), entry->flags & MENU_ENTRY_FLAG_CHECKED,
             video_info->menu.input_turbo_bind,
