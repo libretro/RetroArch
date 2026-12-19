@@ -7493,10 +7493,14 @@ static void xmb_draw_context_parent(xmb_handle_t *xmb,
          - xmb_context_offset(xmb, video_info->dims);
    bool show_icons = (video_info->menu.flags & VIDEO_MENU_FLAG_XMB_ENTRY_ICONS) != 0;
    float label_x = x + xmb->margins_label_left - (show_icons ? 0 : xmb->icon_size);
-   float color[16] = {
-      1, 1, 1, 0, 1, 1, 1, 0,
-      1, 1, 1, 0, 1, 1, 1, 0
-   };
+   float color[16];
+   for (i = 0; i < 16; i += 4)
+   {
+      color[i] = xmb->item_color_base[i];
+      color[i + 1] = xmb->item_color_base[i + 1];
+      color[i + 2] = xmb->item_color_base[i + 2];
+      color[i + 3] = 0;
+   }
    xmb_context_layout(xmb, video_info->dims, 0, &layout);
    for (i = 0; i < xmb->context_count; i++)
    {

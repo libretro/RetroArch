@@ -20,6 +20,13 @@
 #include "../../../retroarch.h"
 #include "../../../config.def.h"
 
+typedef struct
+{
+   float expected[4];
+   unsigned calls;
+   unsigned mismatches;
+} xmb_test_icon_audit_t;
+
 static unsigned failures;
 static unsigned context_action_calls;
 static unsigned sublabel_draws;
@@ -1198,6 +1205,80 @@ static void xmb_test_context_dismissal(xmb_handle_t *xmb)
    input->select_inhibit = saved_inhibit;
 }
 
+static void xmb_test_icon_draw(gfx_display_ctx_draw_t *draw,
+      void *userdata, unsigned dims)
+{
+   xmb_test_icon_audit_t *audit = (xmb_test_icon_audit_t*)userdata;
+   unsigned i;
+   (void)dims;
+   audit->calls++;
+   for (i = 0; i < 16; i++)
+      if (fabsf(draw->coords->color[i] - audit->expected[i % 4]) > 0.00001f)
+         audit->mismatches++;
+}
+
+static void xmb_test_context_theme(xmb_handle_t *xmb)
+{
+   static const float themes[][3] = {{1,1,1}, {0,0,0}, {0.2f,0.4f,0.6f}};
+   gfx_display_ctx_driver_t backend = {0};
+   gfx_display_t *display = disp_get_ptr();
+   gfx_display_ctx_driver_t *saved_backend = display->dispctx;
+   gfx_surface_t surface = {0};
+   gfx_surface_t *saved_file = xmb->textures.list[XMB_TEXTURE_FILE];
+   xmb_context_row_t row = {0};
+   video_frame_info_t video = {0};
+   math_matrix_4x4 matrix;
+   xmb_test_icon_audit_t audit;
+   unsigned i, j;
+   backend.draw = xmb_test_icon_draw;
+   backend.handles_transform = true;
+   display->dispctx = &backend;
+   surface.handle = 101;
+   xmb->textures.list[XMB_TEXTURE_FILE] = &surface;
+   row.label = "theme-parent";
+   row.sublabel = row.db_name = "";
+   row.type = FILE_TYPE_PLAIN;
+   xmb->context_rows = &row;
+   xmb->context_count = 1;
+   xmb->context_selection = 0;
+   xmb->context_progress = 1;
+   xmb->context_depth = 1;
+   xmb->x = 0;
+   xmb->margins_screen_top = 100;
+   xmb->icon_spacing_horizontal = 128;
+   xmb->icon_spacing_vertical = 32;
+   xmb->icon_size = 64;
+   xmb->font_size = 20;
+   xmb->active_item_factor = 1;
+   video.dims = VIDEO_SCALE_PACK(640, 480);
+   video.menu.flags = VIDEO_MENU_FLAG_XMB_ENTRY_ICONS;
+   for (i = 0; i < ARRAY_SIZE(themes); i++)
+   {
+      memset(&audit, 0, sizeof(audit));
+      xmb->alpha = i == 2 ? 0.4f : 1;
+      for (j = 0; j < 16; j += 4)
+      {
+         xmb->item_color_base[j] = audit.expected[0] = themes[i][0];
+         xmb->item_color_base[j + 1] = audit.expected[1] = themes[i][1];
+         xmb->item_color_base[j + 2] = audit.expected[2] = themes[i][2];
+         xmb->item_color_base[j + 3] = 1;
+      }
+      audit.expected[3] = xmb->alpha;
+      xmb_draw_context_parent(xmb, &video, false, &audit, display, &matrix);
+      CHECK(audit.calls == 1 && audit.mismatches == 0,
+            "context parent submits current theme tint and menu opacity to the real icon draw");
+   }
+   audit.calls = 0;
+   video.menu.flags = 0;
+   xmb_draw_context_parent(xmb, &video, false, &audit, display, &matrix);
+   CHECK(audit.calls == 0, "hidden entry icons stay hidden in the themed context parent");
+   xmb->context_rows = NULL;
+   xmb->context_count = 0;
+   xmb->textures.list[XMB_TEXTURE_FILE] = saved_file;
+   display->dispctx = saved_backend;
+   xmb->alpha = 1;
+}
+
 static void xmb_test_status(xmb_handle_t *xmb)
 {
    static const unsigned sizes[][2] = {{320,240},{1280,720},{1920,1080},{3840,2160}};
@@ -1374,6 +1455,7 @@ int main(int argc, char **argv)
    xmb_test_context_hover(xmb);
    xmb_test_context_touch(xmb);
    xmb_test_context_dismissal(xmb);
+   xmb_test_context_theme(xmb);
    xmb_test_controls_setting(argc > 1 ? argv[1] : NULL);
    xmb_test_memory(xmb, &list);
    xmb_test_sparkle_mesh();
