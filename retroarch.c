@@ -1831,7 +1831,7 @@ static font_preload_t *menu_preload_fonts(const settings_t *settings)
    if (string_is_equal(driver, "ozone"))
    {
       if (*settings->paths.path_menu_ozone_font)
-         return NULL;
+         return font_driver_preload_begin(settings->paths.path_menu_ozone_font, NULL);
       if (!lang)
       {
          fill_pathname_join_special(second, assets, "ozone" PATH_DEFAULT_SLASH() "bold.ttf", sizeof(second));
@@ -1845,7 +1845,7 @@ static font_preload_t *menu_preload_fonts(const settings_t *settings)
    if (string_is_equal(driver, "xmb"))
    {
       if (*settings->paths.path_menu_xmb_font)
-         return NULL;
+         return font_driver_preload_begin(settings->paths.path_menu_xmb_font, NULL);
       if (!lang)
       {
          fill_pathname_application_special(first, sizeof(first),
