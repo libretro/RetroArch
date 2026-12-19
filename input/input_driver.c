@@ -6849,7 +6849,7 @@ static void input_overlay_set_vertex_geom(input_overlay_t *ol)
    if (!ol->iface->vertex_geom)
       return;
 
-   if (OVERLAY_HAS_IMAGE(&ol->active->image))
+   if (ol->active->flags & OVERLAY_HAS_BASE_IMAGE)
       ol->iface->vertex_geom(ol->iface_data, 0,
             ol->active->mod_x, ol->active->mod_y,
             ol->active->mod_w, ol->active->mod_h);

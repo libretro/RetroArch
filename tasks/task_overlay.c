@@ -574,9 +574,6 @@ static bool task_overlay_load_image_texture(
          *pack_idx = (unsigned)img_idx;
    }
 
-   /* Button images already occupy their final page slot. */
-   if (image != &overlay->load_images[overlay->load_images_size])
-      overlay->load_images[overlay->load_images_size] = *image;
    overlay->load_images_size++;
 
    return true;
@@ -1122,8 +1119,9 @@ static void task_overlay_deferred_loading(retro_task_t *task, void *budget)
                if (!task_overlay_load_desc(loader,
                         &overlay->descs[overlay->pos], overlay,
                         loader->pos, (unsigned)overlay->pos,
-                        VIDEO_SCALE_PACK(overlay->image.width,
-                           overlay->image.height),
+                        (overlay->flags & OVERLAY_HAS_BASE_IMAGE)
+                           ? VIDEO_SCALE_PACK(overlay->load_images[0].width,
+                                 overlay->load_images[0].height) : 0,
                         overlay->config.normalized,
                         overlay->config.alpha_mod, overlay->config.range_mod))
                {
@@ -1172,6 +1170,7 @@ static void task_overlay_deferred_load(retro_task_t *task, void *budget)
       char conf_key[32];
       char tmp_str[PATH_MAX_LENGTH > 256 ? PATH_MAX_LENGTH : 256];
       unsigned desc_count;
+      bool has_background;
       float tmp_float                   = 0.0;
       bool tmp_bool                     = false;
       struct texture_image *texture_img = NULL;
@@ -1238,9 +1237,15 @@ static void task_overlay_deferred_load(retro_task_t *task, void *budget)
       else
          overlay->flags &= ~OVERLAY_FULL_SCREEN;
 
-      /* Precache load image array for simplicity. */
+      strlcpy_lit(conf_key + _len, "_overlay", sizeof(conf_key) - _len);
+      has_background = config_get_path(conf, conf_key, tmp_str, PATH_MAX_LENGTH)
+            && *tmp_str;
+
+      /* Reserve one slot per button and one for the optional background.
+       * Keep an empty page independent of calloc(0) behaviour. */
       texture_img = (struct texture_image*)
-         calloc(1 + overlay->size, sizeof(struct texture_image));
+         calloc(overlay->size + (has_background || !overlay->size),
+               sizeof(struct texture_image));
 
       if (!texture_img)
       {
@@ -1250,8 +1255,7 @@ static void task_overlay_deferred_load(retro_task_t *task, void *budget)
 
       overlay->load_images = texture_img;
 
-      strlcpy_lit(conf_key + _len, "_overlay", sizeof(conf_key) - _len);
-      if (config_get_path(conf, conf_key, tmp_str, PATH_MAX_LENGTH) && *tmp_str)
+      if (has_background)
       {
          char overlay_resolved_path[PATH_MAX_LENGTH];
 
@@ -1261,7 +1265,7 @@ static void task_overlay_deferred_load(retro_task_t *task, void *budget)
                loader->overlay_path,
                tmp_str, sizeof(overlay_resolved_path));
 
-         if (!task_overlay_load_image_texture(loader, overlay, &overlay->image,
+         if (!task_overlay_load_image_texture(loader, overlay, texture_img,
                overlay_resolved_path, tmp_str, NULL))
          {
             RARCH_ERR("[Overlay] Failed to load image: \"%s\".\n",
@@ -1269,6 +1273,8 @@ static void task_overlay_deferred_load(retro_task_t *task, void *budget)
             loader->loading_status = OVERLAY_IMAGE_TRANSFER_ERROR;
             goto error;
          }
+         if (OVERLAY_HAS_IMAGE(texture_img))
+            overlay->flags |= OVERLAY_HAS_BASE_IMAGE;
       }
 
       strlcpy_lit(conf_key + _len, "_name", sizeof(conf_key) - _len);
@@ -1381,8 +1387,7 @@ static void task_overlay_deferred_load(retro_task_t *task, void *budget)
       }
       else
       {
-         if (overlay->flags & OVERLAY_BLOCK_X_SEPARATION
-               || overlay->image.width != 0)
+         if (overlay->flags & (OVERLAY_BLOCK_X_SEPARATION | OVERLAY_HAS_BASE_IMAGE))
             overlay->flags &= ~OVERLAY_AUTO_X_SEPARATION;
       }
 

@@ -64,8 +64,6 @@ static void input_overlay_share_pixels(input_overlay_t *ol, size_t u)
       for (j = 0; j < o->load_images_size; j++)
          if (o->load_images[j].compressed == tc)
             o->load_images[j].pixels = pixels;
-      if (o->image.compressed == tc)
-         o->image.pixels = pixels;
    }
 }
 
@@ -102,8 +100,6 @@ static void input_overlay_forget_pixels(input_overlay_t *ol,
       for (j = 0; j < o->load_images_size; j++)
          if (o->load_images[j].pixels == pixels)
             o->load_images[j].pixels = NULL;
-      if (o->image.pixels == pixels)
-         o->image.pixels = NULL;
    }
 }
 
@@ -117,8 +113,6 @@ static void input_overlay_forget_compressed(input_overlay_t *ol,
       for (j = 0; j < o->load_images_size; j++)
          if (o->load_images[j].compressed == tc)
             o->load_images[j].compressed = NULL;
-      if (o->image.compressed == tc)
-         o->image.compressed = NULL;
    }
 }
 
@@ -563,7 +557,7 @@ bool input_overlay_has_source(const input_overlay_t *ol)
  * load(), which reads them.
  *
  * Preserve dimensions for geometry and page image checks. Each unique
- * image lives in a page's base image or load_images array. Clear all
+ * image lives in a page's load_images array. Clear all
  * aliases on other pages after freeing the unique allocation. */
 static void input_overlay_drop_pixels(input_overlay_t *ol)
 {
@@ -597,8 +591,6 @@ static void input_overlay_drop_pixels(input_overlay_t *ol)
          o->load_images[j].pixels     = NULL;
          o->load_images[j].compressed = NULL;
       }
-      o->image.pixels     = NULL;
-      o->image.compressed = NULL;
    }
 }
 

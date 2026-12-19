@@ -359,9 +359,16 @@ static void overlay_cb(retro_task_t *task, void *task_data,
    {
       unsigned flags = OVERLAY_DESC_TARGET_PORTRAIT | OVERLAY_DESC_TARGET_LANDSCAPE;
       CHECK(data->active == data->overlays, "wrong initial page");
+      CHECK(data->image_list->size == 1
+            && data->image_list->elems[0].attr.p == data->overlays[0].load_images,
+            "shared background must use the first page slot");
       for (i = 0; i < 3; i++)
       {
          const struct overlay_desc *d = data->overlays[i].descs;
+         CHECK((data->overlays[i].flags & OVERLAY_HAS_BASE_IMAGE)
+               && data->overlays[i].load_images_size == 3
+               && d[0].image_index == 1 && d[1].image_index == 2,
+               "incorrect background or button slots on overlay %u", i);
          CHECK(data->overlays[i].size == 2 && d[0].next_index == (i ? 0 : 2)
                && (d[0].flags & flags) == (i ? OVERLAY_DESC_TARGET_LANDSCAPE
                                               : OVERLAY_DESC_TARGET_PORTRAIT)
@@ -372,7 +379,8 @@ static void overlay_cb(retro_task_t *task, void *task_data,
    if (check_bindings && data->size && data->overlays[0].size == 2)
    {
       const struct overlay *ol = &data->overlays[0];
-      CHECK(ol->load_images_size == 2 && data->image_list->size == 1
+      CHECK(!(ol->flags & OVERLAY_HAS_BASE_IMAGE)
+            && ol->load_images_size == 2 && data->image_list->size == 1
             && data->image_list->elems[0].attr.p == &ol->load_images[0]
             && ol->load_images[0].pixels == ol->load_images[1].pixels
             && (ol->descs[0].flags & OVERLAY_DESC_HAS_IMAGE)

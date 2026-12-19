@@ -146,7 +146,9 @@ enum OVERLAY_FLAGS
    /* At least one desc on the page does something when pressed. A
     * page of nothing but "nul" buttons (an LED or decoration overlay)
     * takes no input, so it has no claim on the menu's mouse. */
-   OVERLAY_TAKES_INPUT        = (1 << 8)
+   OVERLAY_TAKES_INPUT        = (1 << 8),
+   /* Slot zero holds the page background when this flag is set. */
+   OVERLAY_HAS_BASE_IMAGE     = (1 << 9)
 };
 
 enum OVERLAY_DESC_FLAGS
@@ -311,8 +313,6 @@ struct overlay
    /* The pack's unique image behind each of those handles, alongside
     * them in the same block. */
    uint32_t *texture_images;
-
-   struct texture_image image;
 
    unsigned load_images_size;
    unsigned id;
