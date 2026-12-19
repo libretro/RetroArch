@@ -581,6 +581,52 @@ START_TEST (test_rpng_set_output_refused)
 }
 END_TEST
 
+START_TEST (test_rpng_inflate_tail)
+{
+   /* Including the filter byte, 256 rows end at 64 KiB, inside the
+    * short tail, exactly at 65 KiB, and beyond it. */
+   static const unsigned widths[] = { 255, 256, 259, 260 };
+   uint8_t ihdr[13] = { 0,0,0,0, 0,0,1,0, 8,0,0,0,0 };
+   uint8_t *raw = (uint8_t*)malloc(261 * 256);
+   uLongf cap = compressBound(261 * 256);
+   uint8_t *zbuf = (uint8_t*)malloc(cap);
+   uint8_t *png = (uint8_t*)malloc(cap + 128);
+   unsigned i;
+   ck_assert(raw && zbuf && png);
+   for (i = 0; i < sizeof(widths) / sizeof(widths[0]); i++)
+   {
+      unsigned x, y, w, h, width = widths[i];
+      size_t len = 8;
+      uLongf zlen = cap;
+      uint32_t *pixels;
+      ihdr[2] = (uint8_t)(width >> 8);
+      ihdr[3] = (uint8_t)width;
+      for (y = 0; y < 256; y++)
+      {
+         uint8_t *row = raw + y * (width + 1);
+         row[0] = 0;
+         for (x = 0; x < width; x++)
+            row[x + 1] = (uint8_t)(x + y);
+      }
+      ck_assert(compress2(zbuf, &zlen, raw, (width + 1) * 256, 6) == Z_OK);
+      memcpy(png, png_magic, 8);
+      len += rpng_sweep_emit_chunk(png + len, "IHDR", ihdr, sizeof(ihdr));
+      len += rpng_sweep_emit_chunk(png + len, "IDAT", zbuf, (size_t)zlen);
+      len += rpng_sweep_emit_chunk(png + len, "IEND", NULL, 0);
+      pixels = rpng_out_decode(png, len, false, NULL, 0, &w, &h);
+      ck_assert(pixels && w == width && h == 256);
+      for (y = 0; y < h; y++)
+         for (x = 0; x < w; x++)
+            ck_assert_uint_eq(pixels[y * w + x],
+                  0xff000000u | ((x + y) & 255) * 0x010101u);
+      free(pixels);
+   }
+   free(png);
+   free(zbuf);
+   free(raw);
+}
+END_TEST
+
 START_TEST (test_rpng_palette_blocks)
 {
    /* A solid block, a block differing only at the last pixel, and a tail. */
@@ -672,6 +718,7 @@ Suite *create_suite(void)
    tcase_add_test(tc_core, test_rpng_set_output_refused);
    tcase_add_test(tc_core, test_rpng_get_info);
    tcase_add_test(tc_core, test_rpng_palette_blocks);
+   tcase_add_test(tc_core, test_rpng_inflate_tail);
    suite_add_tcase(s, tc_core);
 
    return s;

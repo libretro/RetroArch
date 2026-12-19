@@ -3543,7 +3543,10 @@ static int rpng_load_image_argb_process_inflate_init(
       size_t free_sp = flat ? contig
          : process->ring_size - (rel - process->restore_buf_size);
       size_t bound   = process->avail_out;
-      if (bound > RPNG_INFLATE_SLICE)
+      /* Finish a short tail in this call when the ring permits it.
+       * A 256x256 indexed icon exceeds 64 KiB by its 256 filter bytes.
+       * Ending the stream here saves a 32 KiB inflate history copy. */
+      if (bound > RPNG_INFLATE_SLICE + 1024)
          bound = RPNG_INFLATE_SLICE;
       if (bound > contig)
          bound = contig;
