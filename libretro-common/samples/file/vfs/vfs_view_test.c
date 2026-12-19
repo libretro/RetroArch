@@ -703,6 +703,7 @@ static void test_copy_size_hints(void)
    } tails[] = {
       {    0, FILE_LEN,  512 },
       {  511, FILE_LEN,  512 },
+      {  512, FILE_LEN - 511, 512 },
       { 4096, FILE_LEN, 4096 },
       { 4096,        1,  512 },
       { 4096,       -1,  512 }
@@ -745,6 +746,9 @@ static void test_copy_size_hints(void)
       first_request = largest_request = 0;
       CHECK(!filestream_copy(FIXTURE, copy), "copy resumes after mapped prefix");
       filestream_set_mapped_ptr_cb(NULL);
+      if (tails[i].tail <= 512)
+         CHECK(largest_request <= 512,
+               "a short tail stays in the stack window through EOF");
       CHECK(first_request == tails[i].request,
             "only the remaining bytes determine the scratch window");
       shim_iface.size = retro_vfs_file_size_impl;

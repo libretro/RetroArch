@@ -2015,7 +2015,12 @@ static int filestream_copy_loop(const char *src, const char *dst)
          size_t capacity = size < 0 ? buf_len : (size_t)size;
          scratch = stack_buf;
          if (capacity <= sizeof(stack_buf))
+         {
+            /* Short reads can exceed a stale hint while the entire
+             * remainder still fits in the stack window. */
             capacity = sizeof(stack_buf);
+            size     = sizeof(stack_buf);
+         }
          else
          {
             char *bulk = buf ? (char*)realloc(buf, capacity)
