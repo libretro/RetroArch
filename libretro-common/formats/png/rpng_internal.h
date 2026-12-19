@@ -70,6 +70,16 @@ struct rpng_pool
    const struct trans_stream_backend *stream_backend;
 };
 
+#if defined(_WIN32) && !defined(_XBOX) && defined(HAVE_THREADS)
+#define RPNG_WORKER_POOL
+struct rpng_worker
+{
+   struct rpng_pool pool;
+   rpng_t *idle;
+};
+struct rpng_worker *rpng_swap_worker_pool(struct rpng_worker *worker);
+#endif
+
 void  rpng_set_pool(rpng_t *rpng, struct rpng_pool *pool);
 void *rpng_pool_take(struct rpng_pool *pool, int slot, size_t size);
 void  rpng_pool_give(struct rpng_pool *pool, int slot, void *p,

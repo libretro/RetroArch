@@ -48,6 +48,9 @@
 #include <features/features_cpu.h>
 #if defined(_WIN32) && !defined(_XBOX)
 #include <windows.h>
+#ifdef HAVE_RPNG
+#include "png/rpng_internal.h"
+#endif
 #if defined(_WIN32_WINNT) && _WIN32_WINNT >= 0x0600
 #define IMAGE_SET_WIN_POOL
 #endif
@@ -65,16 +68,32 @@ typedef struct
    unsigned n;
 } image_texture_set_t;
 
+static void image_texture_load_one(unsigned i, void *ud);
+
 static void image_texture_set_worker(void *data)
 {
    image_texture_set_t *set = (image_texture_set_t*)data;
+#ifdef RPNG_WORKER_POOL
+   struct rpng_worker worker = {0};
+   struct rpng_worker *prev = NULL;
+   if (set->fn == image_texture_load_one)
+      prev = rpng_swap_worker_pool(&worker);
+#endif
    for (;;)
    {
       unsigned i = (unsigned)retro_atomic_fetch_add_int(&set->next, 1);
       if (i >= set->n)
-         return;
+         break;
       set->fn(i, set->ud);
    }
+#ifdef RPNG_WORKER_POOL
+   if (set->fn == image_texture_load_one)
+   {
+      rpng_swap_worker_pool(prev);
+      rpng_pool_release(&worker.pool);
+      free(worker.idle);
+   }
+#endif
 }
 
 static void image_texture_set_thread(void *data)
@@ -86,8 +105,6 @@ static void image_texture_set_thread(void *data)
 }
 
 #ifdef IMAGE_SET_WIN_POOL
-static void image_texture_load_one(unsigned i, void *ud);
-
 static VOID CALLBACK image_texture_set_work(PTP_CALLBACK_INSTANCE instance,
       PVOID data, PTP_WORK work)
 {

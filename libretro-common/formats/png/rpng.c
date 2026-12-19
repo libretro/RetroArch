@@ -2665,6 +2665,24 @@ void rpng_pool_give(struct rpng_pool *pool, int slot, void *p, size_t size)
    pool->cap[slot] = size;
 }
 
+/* Recycle cleared decoders and resettable streams. Never attach the
+ * stack pool to a decoder, which may outlive the worker. Explicit APNG
+ * pools take priority and pixel buffers retain their normal ownership. */
+#ifdef RPNG_WORKER_POOL
+#ifdef _MSC_VER
+static __declspec(thread) struct rpng_worker *rpng_worker_pool;
+#else
+static __thread struct rpng_worker *rpng_worker_pool;
+#endif
+
+struct rpng_worker *rpng_swap_worker_pool(struct rpng_worker *pool)
+{
+   struct rpng_worker *prev = rpng_worker_pool;
+   rpng_worker_pool = pool;
+   return prev;
+}
+#endif
+
 /* The inflate stream: kept only where its backend can reset it, and
  * reset as it is taken, so a decode starts from exactly what
  * stream_new would have given it. */
@@ -2672,6 +2690,10 @@ static void *rpng_pool_take_stream(struct rpng_pool *pool,
       const struct trans_stream_backend *backend)
 {
    void *st;
+#ifdef RPNG_WORKER_POOL
+   if (!pool && rpng_worker_pool)
+      pool = &rpng_worker_pool->pool;
+#endif
    if (   !pool || !pool->stream || pool->stream_backend != backend
        || !backend->reset)
       return NULL;
@@ -2686,6 +2708,10 @@ static void rpng_pool_give_stream(struct rpng_pool *pool,
 {
    if (!st)
       return;
+#ifdef RPNG_WORKER_POOL
+   if (!pool && rpng_worker_pool)
+      pool = &rpng_worker_pool->pool;
+#endif
    if (!pool || !backend->reset)
    {
       backend->stream_free(st);
@@ -5140,6 +5166,13 @@ void rpng_free(rpng_t *rpng)
       }
    }
 
+#ifdef RPNG_WORKER_POOL
+   if (rpng_worker_pool && !rpng_worker_pool->idle)
+   {
+      rpng_worker_pool->idle = rpng;
+      return;
+   }
+#endif
    free(rpng);
 }
 
@@ -5383,8 +5416,14 @@ bool rpng_set_output(rpng_t *rpng, uint32_t *dst, size_t stride)
 
 rpng_t *rpng_alloc(void)
 {
-   rpng_t *rpng = (rpng_t*)calloc(1, sizeof(*rpng));
-   if (!rpng)
-      return NULL;
-   return rpng;
+#ifdef RPNG_WORKER_POOL
+   if (rpng_worker_pool && rpng_worker_pool->idle)
+   {
+      rpng_t *rpng = rpng_worker_pool->idle;
+      rpng_worker_pool->idle = NULL;
+      memset(rpng, 0, sizeof(*rpng));
+      return rpng;
+   }
+#endif
+   return (rpng_t*)calloc(1, sizeof(rpng_t));
 }

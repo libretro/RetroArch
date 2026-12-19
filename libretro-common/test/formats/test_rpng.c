@@ -55,11 +55,7 @@
 
 #define SUITE_NAME "rpng"
 
-/* PNG file signature, replicated from rpng_internal.h (which is
- * not part of the public install set). */
-static const uint8_t png_magic[8] = {
-   0x89, 'P', 'N', 'G', 0x0d, 0x0a, 0x1a, 0x0a,
-};
+#include "../../formats/png/rpng_internal.h"
 
 /* Build a minimal valid-shape PNG buffer containing the file
  * signature and a single IHDR chunk with the supplied dimensions,
@@ -351,6 +347,32 @@ static void rpng_sweep_run(int interlace)
       ck_assert(fnv == ref_fnv);
    }
 }
+
+#ifdef RPNG_WORKER_POOL
+START_TEST (test_rpng_worker_reuse)
+{
+   struct rpng_worker outer = {0}, inner = {0};
+   struct rpng_worker *prev = rpng_swap_worker_pool(&outer);
+   rpng_t *saved;
+
+   /* Each sweep abandons partial decodes then verifies full output. */
+   rpng_sweep_run(0);
+   saved = outer.idle;
+   ck_assert(saved != NULL);
+   ck_assert(rpng_swap_worker_pool(&inner) == &outer);
+   rpng_sweep_run(1);
+   ck_assert(inner.idle != NULL && inner.idle != saved);
+   ck_assert(rpng_swap_worker_pool(&outer) == &inner);
+   rpng_sweep_run(1);
+   ck_assert(outer.idle == saved);
+   ck_assert(rpng_swap_worker_pool(prev) == &outer);
+   rpng_pool_release(&inner.pool);
+   rpng_pool_release(&outer.pool);
+   free(inner.idle);
+   free(outer.idle);
+}
+END_TEST
+#endif
 
 START_TEST (test_rpng_abandoned_decode_teardown_regular)
 {
@@ -1006,6 +1028,9 @@ Suite *create_suite(void)
 #endif
    tcase_add_test(tc_core, test_rpng_ihdr_size_cap_reject_uint32_max);
    tcase_add_test(tc_core, test_rpng_ihdr_dimension_cap_accept_small);
+#ifdef RPNG_WORKER_POOL
+   tcase_add_test(tc_core, test_rpng_worker_reuse);
+#endif
    tcase_add_test(tc_core, test_rpng_abandoned_decode_teardown_regular);
    tcase_add_test(tc_core, test_rpng_abandoned_decode_teardown_adam7);
    tcase_add_test(tc_core, test_rpng_ihdr_zero_dimensions_rejected);
