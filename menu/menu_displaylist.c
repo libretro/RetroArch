@@ -1066,12 +1066,24 @@ static void *menu_rows_alloc(size_t size, const char *strings[3],
    return rows;
 }
 
+/* Duplicate hints may occupy the consumed prefix of the source.
+ * Publication and cancellation must release that storage only once. */
+static void menu_filebrowser_release_source(menu_filebrowser_rows_t *rows)
+{
+   if ((void*)rows->stems != (void*)rows->source.elems)
+      free(rows->stems);
+   rows->stems = NULL;
+   rows->stem_cap = 0;
+   free(rows->source.elems);
+   memset(&rows->source, 0, sizeof(rows->source));
+   rows->index = 0;
+}
+
 static void menu_filebrowser_rows_free(menu_filebrowser_rows_t *rows)
 {
-   free(rows->source.elems);
+   menu_filebrowser_release_source(rows);
    free(rows->cached_paths);
    file_list_deinitialize(&rows->list);
-   free(rows->stems);
    free(rows);
 }
 
@@ -1931,7 +1943,15 @@ static void menu_filebrowser_row_extension(menu_filebrowser_rows_t *rows, size_t
             cap = menu_file_browser_stem_cap(remaining + 1);
          /* Do not retry failed reservations on every subsequent row. */
          rows->stem_cap = cap ? cap : 1;
-         if (cap)
+         /* Reads and cancellation cleanup both start at index. Never
+          * touch a source element whose name has not been consumed. */
+         if (cap && cap * sizeof(*rows->stems)
+               <= rows->index * sizeof(*rows->source.elems))
+         {
+            rows->stems = (menu_file_browser_stem_t*)rows->source.elems;
+            memset(rows->stems, 0, cap * sizeof(*rows->stems));
+         }
+         else if (cap)
             rows->stems = (menu_file_browser_stem_t*)calloc(cap, sizeof(*rows->stems));
       }
       if (rows->stems)
@@ -2056,11 +2076,7 @@ static void menu_filebrowser_rows_step(menu_filebrowser_rows_t *rows)
       return;
    if (defer_hints && rows->count <= MENU_FILE_BROWSER_SMALL_ROWS)
       menu_file_browser_prepare_extensions(&rows->list, rows->extension_mode, NULL);
-   free(rows->source.elems);
-   memset(&rows->source, 0, sizeof(rows->source));
-   rows->index = 0;
-   free(rows->stems);
-   rows->stems = NULL;
+   menu_filebrowser_release_source(rows);
    rows->list.browser_status = rows->count ? 0 : (rows->search_count
          ? MSG_NO_MATCHING_ENTRIES : MENU_ENUM_LABEL_VALUE_NO_ITEMS_AVAILABLE);
    rows->list.browser_sortable = rows->extensions;
