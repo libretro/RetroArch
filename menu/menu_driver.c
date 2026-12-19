@@ -4106,6 +4106,13 @@ struct picker_track
 static struct
 {
    struct picker_track rows[3];
+   struct picker_track slider;
+   enum msg_hash_enums slider_id;
+   enum msg_hash_enums drag_id;
+   bool slider_visible;
+   bool sliding;
+   bool percent;
+   bool released;
    struct picker_track drag;
    int grab_x;
    bool on_thumb;
@@ -4117,6 +4124,7 @@ static struct
 void menu_picker_tracks_clear(void)
 {
    picker_tracks.visible = 0;
+   picker_tracks.slider_visible = false;
 }
 
 void menu_picker_track(const menu_entry_t *entry, int x, int y,
@@ -4154,7 +4162,8 @@ static struct
  * release that dismisses the grid out of that frame of list input. */
 bool menu_grid_captures_pointer(void)
 {
-   return color_grid.draft || color_grid.closing;
+   return color_grid.draft || color_grid.closing
+       || picker_tracks.sliding || picker_tracks.released;
 }
 
 static bool settings_redraw;
@@ -4744,6 +4753,7 @@ static void menu_slot_grid(void *ctx, unsigned dims, int x, int y, int u,
 #endif
 
 void menu_fixed_diagram_draw(const menu_entry_t *entry, void *ctx, unsigned dims, int x, int y,
+      int view_x, int view_y,
       unsigned unit, uint32_t color, uint32_t idle, menu_grid_rect_t rect)
 {
    const settings_t *settings = config_get_ptr();
@@ -5128,6 +5138,8 @@ void menu_fixed_diagram_draw(const menu_entry_t *entry, void *ctx, unsigned dims
        * refresh when no explicit target is set. */
       target = menu_delay_offset(delay >= 20 ? delay / 100.0f
             : (!delay && automatic ? 0.75f : delay * rate / 1000.0f), width);
+      menu_slider_track(entry, left - view_x, y - view_y, width + 2 * u,
+            7 * u, (float)target / width);
       rect(ctx, dims, left, y - u, width + 2 * u, u, idle);
       rect(ctx, dims, left + target, y - 3 * u, 2 * u, 4 * u, color);
       if (automatic)
@@ -5643,7 +5655,7 @@ void menu_setting_meter_draw(gfx_display_t *disp, void *userdata,
       ctx.disp = disp;
       ctx.userdata = userdata;
       ctx.font = NULL;
-      menu_fixed_diagram_draw(entry, &ctx, dims, x + (int)width / 2, y,
+      menu_fixed_diagram_draw(entry, &ctx, dims, x + (int)width / 2, y, 0, 0,
             MAX(1u, width / ((entry->enum_idx == MENU_ENUM_LABEL_INPUT_ROTATION
                || entry->enum_idx == MENU_ENUM_LABEL_VIDEO_ROTATION) ? 24 : 30)),
             (color >> 8) | (color << 24),
@@ -5794,6 +5806,7 @@ void menu_setting_meter_draw(gfx_display_t *disp, void *userdata,
       }
       return;
    }
+   menu_slider_track(entry, x, y, width, MAX(6u, 5 * h), fraction);
    if (style == MENU_METER_SEGMENTS)
    {
       unsigned lit = menu_setting_meter_steps(entry, fraction, 12);
@@ -7821,6 +7834,7 @@ void menu_driver_destroy(
    color_grid.draft = NULL;
    color_grid.closing = false;
    picker_tracks.row = 0;
+   picker_tracks.sliding = picker_tracks.released = false;
    menu_picker_tracks_clear();
    menu_pointer_outside_press = false;
    if (!task_content_load_pending() || (menu_driver_media_startup_token() & 1))
@@ -11478,7 +11492,108 @@ static void menu_dialog_buttons_action(struct menu_state *menu_st,
    }
 }
 
-static bool picker_track_input(struct menu_state *menu_st)
+/* Only live, continuously adjustable settings belong here. In particular
+ * do not restart audio or resize the menu on every pointer sample. */
+void menu_slider_track(const menu_entry_t *entry, int x, int y,
+      int width, int radius, float fraction)
+{
+   struct picker_track *track = &picker_tracks.slider;
+   int half = MAX(1, width / 30);
+   switch (entry->enum_idx)
+   {
+      case MENU_ENUM_LABEL_VIDEO_FRAME_DELAY:
+      case MENU_ENUM_LABEL_AUDIO_VOLUME:
+      case MENU_ENUM_LABEL_AUDIO_MIXER_VOLUME:
+      case MENU_ENUM_LABEL_MIDI_VOLUME:
+      case MENU_ENUM_LABEL_VIDEO_WINDOW_OPACITY:
+      case MENU_ENUM_LABEL_VIDEO_MESSAGE_BGCOLOR_OPACITY:
+      case MENU_ENUM_LABEL_MENU_WALLPAPER_OPACITY:
+      case MENU_ENUM_LABEL_MENU_FRAMEBUFFER_OPACITY:
+#ifdef HAVE_OVERLAY
+      case MENU_ENUM_LABEL_OVERLAY_OPACITY:
+      case MENU_ENUM_LABEL_OSK_OVERLAY_OPACITY:
+      case MENU_ENUM_LABEL_INPUT_OVERLAY_MOUSE_HOLD_MSEC:
+      case MENU_ENUM_LABEL_INPUT_OVERLAY_MOUSE_DTAP_MSEC:
+      case MENU_ENUM_LABEL_INPUT_OVERLAY_MOUSE_SPEED:
+      case MENU_ENUM_LABEL_INPUT_OVERLAY_MOUSE_SWIPE_THRESHOLD:
+#endif
+         break;
+      default:
+         return;
+   }
+   if (width < 2 || !(fraction >= 0.0f && fraction <= 1.0f))
+      return;
+   picker_tracks.slider_id = entry->enum_idx;
+   picker_tracks.slider_visible = true;
+   track->x = x;
+   track->y = y;
+   track->width = width;
+   track->radius = radius;
+   track->thumb = 2 * half;
+   track->marker = (int)(fraction * (width - track->thumb) + 0.5f);
+}
+
+/* Resolve the selected row each time. A list refresh must never leave
+ * the pointer holding a borrowed setting or editing a different row. */
+static rarch_setting_t *menu_slider_setting(struct menu_state *menu_st,
+      enum msg_hash_enums id)
+{
+   file_list_t *list = menu_st->entries.list
+         ? MENU_LIST_GET_SELECTION(menu_st->entries.list, 0) : NULL;
+   menu_file_list_cbs_t *cbs;
+   if (!list || menu_st->selection_ptr >= list->size)
+      return NULL;
+   cbs = (menu_file_list_cbs_t*)list->list[menu_st->selection_ptr].actiondata;
+   if (!cbs || !cbs->setting || cbs->setting->enum_idx != id
+         || !(cbs->setting->flags & SD_FLAG_HAS_RANGE) || !(cbs->setting->step > 0))
+      return NULL;
+   return cbs->setting;
+}
+
+static void menu_slider_apply(rarch_setting_t *s, float fraction)
+{
+   float value = s->min + fraction * (s->max - s->min);
+   if (s->enum_idx == MENU_ENUM_LABEL_VIDEO_FRAME_DELAY)
+   {
+      float rate = config_get_ptr()->floats.video_refresh_rate;
+      /* Keep the starting unit where representable. Below 20% only
+       * milliseconds are available; above 19 ms use percentages. */
+      float ms;
+      if (!(rate > 0.0f))
+         return;
+      ms = fraction * 1000.0f / rate;
+      if (fraction >= 0.2f && (picker_tracks.percent || ms >= 19.5f))
+         value = fraction * 100.0f;
+      else
+         value = MIN(ms, 19.0f);
+   }
+   else if (s->enum_idx == MENU_ENUM_LABEL_VIDEO_WINDOW_OPACITY)
+      value = fraction * 100.0f;
+   else if (s->enum_idx == MENU_ENUM_LABEL_AUDIO_VOLUME
+         || s->enum_idx == MENU_ENUM_LABEL_AUDIO_MIXER_VOLUME)
+      value = fraction <= 0.75f ? s->min * (1.0f - fraction / 0.75f)
+                                : s->max * (fraction - 0.75f) * 4.0f;
+   value = s->min + floorf((value - s->min) / s->step + 0.5f) * s->step;
+   value = MAX(s->min, MIN(s->max, value));
+   if (s->type == ST_UINT && s->value.target.unsigned_integer)
+   {
+      if (setting_uint_get(s) == (unsigned)value)
+         return;
+      setting_uint_set(s, (unsigned)value);
+   }
+   else if (s->type == ST_FLOAT && s->value.target.fraction)
+   {
+      if (fabsf(*s->value.target.fraction - value) < s->step * 0.001f)
+         return;
+      *s->value.target.fraction = value;
+   }
+   else
+      return;
+   menu_setting_generic(s, 0, false);
+   settings_redraw = true;
+}
+
+static bool menu_track_input(struct menu_state *menu_st, bool picker)
 {
    menu_input_t *input = &menu_st->input_state;
    const menu_input_pointer_hw_state_t *hw = &menu_st->input_pointer_hw_state;
@@ -11487,26 +11602,45 @@ static bool picker_track_input(struct menu_state *menu_st)
    int x = VIDEO_POS_X(hw->pos);
    int y = VIDEO_POS_Y(hw->pos);
    int dx, span;
+   rarch_setting_t *setting = NULL;
 
-   if (!picker_tracks.row)
+   if (!picker)
+   {
+      if (!picker_tracks.sliding && (!pressed || !picker_tracks.slider_visible))
+         return false;
+      setting = menu_slider_setting(menu_st, picker_tracks.sliding
+            ? picker_tracks.drag_id : picker_tracks.slider_id);
+      if (!setting && !picker_tracks.sliding)
+         return false;
+   }
+   if (!picker_tracks.row && !picker_tracks.sliding)
    {
       unsigned i;
       if (!pressed || device == MENU_POINTER_DISABLED || input->select_inhibit
             || input->cancel_inhibit || menu_press_device != MENU_POINTER_DISABLED)
          return false;
-      for (i = 0; i < 3; i++)
+      for (i = 0; i < (picker ? 3u : 1u); i++)
       {
-         const struct picker_track *track = &picker_tracks.rows[i];
-         if (!(picker_tracks.visible & (1u << i))
+         const struct picker_track *track = picker
+               ? &picker_tracks.rows[i] : &picker_tracks.slider;
+         if ((picker && !(picker_tracks.visible & (1u << i)))
                || x < track->x || x >= track->x + track->width
                || abs(y - track->y) > track->radius)
             continue;
+         picker_tracks.device = device;
          picker_tracks.drag = *track;
          picker_tracks.grab_x = x;
          picker_tracks.on_thumb = x - track->x >= track->marker
                && x - track->x < track->marker + track->thumb;
+         if (!picker)
+         {
+            picker_tracks.sliding = true;
+            picker_tracks.drag_id = picker_tracks.slider_id;
+            picker_tracks.percent = picker_tracks.drag_id == MENU_ENUM_LABEL_VIDEO_FRAME_DELAY
+                  && config_get_ptr()->uints.video_frame_delay >= 20;
+            break;
+         }
          picker_tracks.row = i + 1;
-         picker_tracks.device = device;
          if (menu_st->selection_ptr != picker_tracks.row)
          {
             menu_st->selection_ptr = picker_tracks.row;
@@ -11515,7 +11649,7 @@ static bool picker_track_input(struct menu_state *menu_st)
          }
          break;
       }
-      if (!picker_tracks.row)
+      if (!picker_tracks.row && !picker_tracks.sliding)
          return false;
    }
 
@@ -11524,13 +11658,19 @@ static bool picker_track_input(struct menu_state *menu_st)
    input->pointer.flags &= ~(MENU_INP_PTR_FLG_PRESSED | MENU_INP_PTR_FLG_DRAGGED);
    input->pointer.y_accel = 0.0f;
    input->pointer.delta = 0;
-   if (device != picker_tracks.device || (!pressed && device != MENU_POINTER_MOUSE))
+   if (!picker && (!pressed || device != picker_tracks.device || !setting))
+   {
+      picker_tracks.sliding = false;
+      picker_tracks.released = true;
+   }
+   if (device != picker_tracks.device || (!pressed && device != MENU_POINTER_MOUSE)
+         || (!picker && !setting))
    {
       picker_tracks.row = 0;
       return true;
    }
-   /* A short track maps multiple bytes to one pixel. Grabbing the
-    * thumb without moving must preserve the exact channel value. */
+   /* Multiple values may share a pixel. Preserve the exact value
+    * when the thumb is pressed without moving. */
    if (picker_tracks.on_thumb && x == picker_tracks.grab_x)
    {
       if (!pressed)
@@ -11540,7 +11680,15 @@ static bool picker_track_input(struct menu_state *menu_st)
    picker_tracks.on_thumb = false;
    span = picker_tracks.drag.width - 1;
    dx = MAX(0, MIN(span, x - picker_tracks.drag.x));
-   if (menu_picker_set_channel(picker_tracks.row, (dx * 255 + span / 2) / span))
+   if (!picker)
+   {
+      int inset = picker_tracks.drag.thumb / 2;
+      /* Map the thumb centre to the pointer, including both ends. */
+      span = picker_tracks.drag.width - picker_tracks.drag.thumb;
+      if (span > 0)
+         menu_slider_apply(setting, (float)MAX(0, MIN(span, dx - inset)) / span);
+   }
+   else if (menu_picker_set_channel(picker_tracks.row, (dx * 255 + span / 2) / span))
       settings_redraw = true;
    if (!pressed)
       picker_tracks.row = 0;
@@ -11599,11 +11747,18 @@ static int generic_menu_iterate(
    }
 
    color_grid.closing = false;
-   if (color_grid.draft || picker_tracks.visible || picker_tracks.row)
+   picker_tracks.released = false;
+   iterate_type = action_iterate_type(label, menu_st);
+   if (color_grid.draft || picker_tracks.visible || picker_tracks.row
+         || picker_tracks.slider_visible || picker_tracks.sliding)
    {
       bool picker = label && string_is_equal(label, "color_picker");
-      if (picker && !menu_input_dialog_get_display_kb()
-            && (color_grid.draft || picker_track_input(menu_st)))
+      if (picker || iterate_type != ITERATE_TYPE_DEFAULT || menu_input_dialog_get_display_kb())
+         picker_tracks.sliding = false;
+      if (!menu_input_dialog_get_display_kb()
+            && ((picker && (color_grid.draft || menu_track_input(menu_st, true)))
+               || (!picker && iterate_type == ITERATE_TYPE_DEFAULT
+                  && menu_track_input(menu_st, false))))
       {
          if (color_grid.draft)
             grid_input(menu_st, action, menu_st->driver_ctx->set_texture
@@ -11618,11 +11773,10 @@ static int generic_menu_iterate(
       {
          color_grid.draft = NULL;
          picker_tracks.row = 0;
-         menu_picker_tracks_clear();
+         picker_tracks.visible = 0;
       }
    }
 
-   iterate_type                    = action_iterate_type(label, menu_st);
    menu_st->flags                 &= ~MENU_ST_FLAG_IS_BINDING;
 
    if (     action != MENU_ACTION_NOOP

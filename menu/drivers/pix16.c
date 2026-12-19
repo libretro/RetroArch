@@ -2899,7 +2899,7 @@ static size_t pix16_setting_indicator(pix16_t *pix, int left, int right,
       bool compact = entry->enum_idx == MENU_ENUM_LABEL_VIDEO_SCALE_INTEGER_AXIS
                   || entry->enum_idx == MENU_ENUM_LABEL_MENU_FRAME_RATE;
       menu_fixed_diagram_draw(entry, pix, 0, x - (compact ? 12 : 20),
-            y + 3, 1, color, color, pix16_diagram_rect);
+            y + 3, pix->view_x, pix->view_y, 1, color, color, pix16_diagram_rect);
       return compact ? 3 : 5;
    }
    if (menu_setting_is_response(entry))
@@ -2965,6 +2965,8 @@ static size_t pix16_setting_indicator(pix16_t *pix, int left, int right,
          else
          {
             bool gain = menu_setting_is_gain(entry);
+            menu_slider_track(entry, x - 36 - pix->view_x, y + 3 - pix->view_y,
+                  32, 5, fraction);
             if (gain)
                pix16_fill(pix, x - 13, y, 1, 7, color);
             for (i = 0; i < 8; i++)

@@ -1110,7 +1110,10 @@ static INLINE bool menu_setting_has_diagram(const menu_entry_t *entry)
    return menu_setting_is_response(entry) || menu_setting_has_fixed_diagram(entry);
 }
 
+void menu_slider_track(const menu_entry_t *entry, int x, int y,
+      int width, int radius, float fraction);
 void menu_fixed_diagram_draw(const menu_entry_t *entry, void *ctx, unsigned dims, int x, int y,
+      int view_x, int view_y,
       unsigned unit, uint32_t color, uint32_t idle, menu_grid_rect_t rect);
 
 #define MENU_RESPONSE_SAMPLES 10

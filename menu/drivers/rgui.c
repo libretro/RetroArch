@@ -6651,7 +6651,7 @@ static void rgui_setting_scale(rgui_t *rgui, unsigned dims,
       return;
    if (menu_setting_has_fixed_diagram(entry))
    {
-      menu_fixed_diagram_draw(entry, rgui, dims, left + step * count / 2, y + height,
+      menu_fixed_diagram_draw(entry, rgui, dims, left + step * count / 2, y + height, 0, 0,
             MAX(1u, MIN(5 * cell / 30, rgui->font_height_stride / 8)),
             color, color, rgui_diagram_rect);
       return;
@@ -6699,6 +6699,9 @@ static void rgui_setting_scale(rgui_t *rgui, unsigned dims,
             2, height + 2, color);
       return;
    }
+   if (!choice)
+      menu_slider_track(entry, left, y + height, step * count, height,
+            (float)mark / count);
    if (gain)
       rgui_color_rect(rgui->frame_buf.data, rgui->frame_buf.stride, dims,
             left + step * 6, y + (rgui->font_height_stride - height) / 2 - 1,
