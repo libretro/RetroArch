@@ -7224,13 +7224,13 @@ static OZONE_NOINLINE void ozone_draw_cover_list(ozone_handle_t *ozone,
 }
 
 static const char *ozone_resolve_draw_entry(menu_entry_t *entry,
-      size_t i, file_list_t *list)
+      size_t i, file_list_t *list, bool show_sublabel)
 {
    MENU_ENTRY_INITIALIZE((*entry));
    entry->flags |= MENU_ENTRY_FLAG_RICH_LABEL_ENABLED
-                | MENU_ENTRY_FLAG_BASELINE_ENABLED
-                | MENU_ENTRY_FLAG_LABEL_ENABLED
-                | MENU_ENTRY_FLAG_SUBLABEL_ENABLED;
+                | MENU_ENTRY_FLAG_BASELINE_ENABLED;
+   if (show_sublabel)
+      entry->flags |= MENU_ENTRY_FLAG_SUBLABEL_ENABLED;
    if (!menu_entry_has_browser_badge(list, i))
       entry->flags |= MENU_ENTRY_FLAG_VALUE_ENABLED;
    return menu_entry_get_draw(entry, i, list);
@@ -7506,6 +7506,8 @@ border_iterate:
       unsigned label_width = entry_width - ozone->dimensions.entry_icon_padding * 6;
       const char *draw_label;
       const char *entry_path;
+      const char *entry_label;
+      bool show_sublabel;
       const char *entry_rich_label = NULL;
       const char *entry_value      = NULL;
       bool entry_selected          = false;
@@ -7549,7 +7551,9 @@ border_iterate:
          break;
       }
 
-      entry_selected                 = selection == i;
+      entry_selected = selection == i;
+      show_sublabel  = menu_show_sublabels && (!menu_current_sel_only
+            || (!cursor_in_sidebar && entry_selected));
 
       /* The outgoing list's strings were resolved by
        * ozone_snapshot_visible() while its list was still live; the
@@ -7558,10 +7562,13 @@ border_iterate:
       {
          e = &ozone->entries_old[i].entry;
          entry_path = e->path;
+         entry_label = e->label;
       }
       else
       {
-         entry_path = ozone_resolve_draw_entry(entry, i, selection_buf);
+         entry_path = ozone_resolve_draw_entry(entry, i, selection_buf, show_sublabel);
+         /* Icon lookup only borrows the live identifier for this draw. */
+         entry_label = selection_buf->list[i].label;
          e = entry;
       }
 
@@ -7671,7 +7678,7 @@ border_iterate:
 
       sublabel_str = e->sublabel;
 
-      if (menu_show_sublabels && (!menu_current_sel_only || (!cursor_in_sidebar && entry_selected)))
+      if (show_sublabel)
       {
          if (OZONE_NODE_WRAP(node) && (sublabel_str && *sublabel_str))
          {
@@ -7693,7 +7700,8 @@ border_iterate:
       texture = e->setting_type == ST_DIR && menu_directory_settings_active()
             ? icons_tex[OZONE_ENTRIES_ICONS_TEXTURE_FOLDER]
             : ozone_entries_icon_get_texture(ozone, icons_tex,
-                  e->enum_idx, entry_path, e->label, e->type, entry_selected);
+                  e->enum_idx, entry_path, entry_label ? entry_label : "",
+                  e->type, entry_selected);
 
       if (texture)
       {
@@ -7902,7 +7910,7 @@ border_iterate:
             1.0f,
             false);
 
-      if (menu_show_sublabels && (!menu_current_sel_only || (!cursor_in_sidebar && entry_selected)))
+      if (show_sublabel)
       {
          if (sublabel_str && *sublabel_str)
             gfx_display_draw_text(
