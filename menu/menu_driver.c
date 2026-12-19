@@ -3958,6 +3958,30 @@ bool menu_driver_disk_index_selectable(void)
    return false;
 }
 
+/* Only replace the generic More marker on settings pages. Other actions
+ * (including those that open a file picker) keep their own presentation. */
+bool menu_entry_is_settings_link(const menu_entry_t *entry)
+{
+   const char *label;
+   if (entry->setting_type != ST_ACTION || entry->enum_idx == MSG_UNKNOWN
+         || (entry->flags & MENU_ENTRY_FLAG_CHECKED)
+         || !string_is_equal(entry->value, msg_hash_to_str(MENU_ENUM_LABEL_VALUE_MORE)))
+      return false;
+   switch (entry->enum_idx)
+   {
+      case MENU_ENUM_LABEL_MENU_SOUNDS:
+      case MENU_ENUM_LABEL_INPUT_RETROPAD_BINDS:
+      case MENU_ENUM_LABEL_INPUT_CONTROLLERS:
+      case MENU_ENUM_LABEL_INPUT_HOTKEY_BINDS:
+         return true;
+      default:
+         break;
+   }
+   label = msg_hash_to_str(entry->enum_idx);
+   return label && string_ends_with_size(label, "_settings",
+         strlen(label), STRLEN_CONST("_settings"));
+}
+
 /* Match the displayed value, since some option rows have custom storage.
  * Borrow both strings only for the duration of this call. */
 unsigned menu_setting_choice_count(const menu_entry_t *entry, unsigned *index)

@@ -6372,7 +6372,7 @@ OZONE_NOINLINE static void ozone_draw_entry_value(
       gfx_display_t *p_disp,
       void *userdata,
       unsigned video_dims,
-      char *value,
+      const char *value,
       unsigned x, unsigned y,
       uint32_t alpha_uint32,
       menu_entry_t *entry,
@@ -6405,7 +6405,11 @@ OZONE_NOINLINE static void ozone_draw_entry_value(
       if (*entry->value)
       {
          if (string_is_equal(entry->value, msg_hash_to_str(MENU_ENUM_LABEL_VALUE_MORE)))
-            return;
+         {
+            if (!menu_entry_is_settings_link(entry))
+               return;
+            value = "\xe2\x80\xba";
+         }
          if (string_starts_with_size(entry->value, "(", STRLEN_CONST("("))
                && string_ends_with  (entry->value, ")"))
          {

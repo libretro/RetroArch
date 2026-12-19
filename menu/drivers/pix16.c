@@ -2823,6 +2823,13 @@ static size_t pix16_draw_row_value(pix16_t *pix, const char *value,
    size_t units = pix16_measure_units(value, 24);
    size_t cols  = units > 24 ? 12 : (units + 1) / 2;
    int width    = (int)(units > 24 ? 24 : units) * PIX16_UNIT_W;
+   if (menu_entry_is_settings_link(&pix->entry))
+   {
+      int i;
+      for (i = 0; i < 4; i++)
+         pix16_fill(pix, right - 5 + i, y + i, 1, 7 - 2 * i, color);
+      return 1;
+   }
    pix16_text_fit(pix, right - width, y, value, color, cols);
    if (units > 24)
       return cols;

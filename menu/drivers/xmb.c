@@ -6123,6 +6123,7 @@ XMB_NOINLINE static int xmb_draw_item(
    const float half_size               = xmb->icon_size / 2.0f;
    uintptr_t texture_switch            = 0;
    bool draw_text_value                = false;
+   bool settings_link                  = false;
    int extra_margins_setting_left      = 0;
    unsigned ticker_limit               = 0;
    unsigned line_ticker_width          = 0;
@@ -6234,7 +6235,10 @@ XMB_NOINLINE static int xmb_draw_item(
       {
          bool found = false;
          if (string_is_equal(entry->value, msg_hash_to_str(MENU_ENUM_LABEL_VALUE_MORE)))
-            found   = (!show_entry_icons) ? false : true;
+         {
+            settings_link = i == current && menu_entry_is_settings_link(entry);
+            found = show_entry_icons && !settings_link;
+         }
          else if (string_starts_with_size(entry->value, "(", STRLEN_CONST("("))
                && string_ends_with(entry->value, ")"))
          {
@@ -6398,14 +6402,18 @@ XMB_NOINLINE static int xmb_draw_item(
    /* Entry value */
    if (draw_text_value)
    {
+      unsigned value_pixels = 0;
       tmp[0]                       = '\0';
       draw_text = tmp;
 
-      if (use_smooth_ticker)
+      if (settings_link)
+         draw_text = "\xe2\x80\xba";
+      else if (use_smooth_ticker)
       {
          ticker_smooth.selected    = (i == current);
          ticker_smooth.field_width = (unsigned)value_width;
          ticker_smooth.src_str     = entry->value;
+         ticker_smooth.dst_str_width = &value_pixels;
          ticker_smooth.dst_str     = tmp;
          ticker_smooth.dst_str_len = sizeof(tmp);
 
@@ -6423,17 +6431,24 @@ XMB_NOINLINE static int xmb_draw_item(
          if (*entry->value)
             gfx_animation_ticker_view(&ticker, &draw_text);
       }
-      if (i == current && (entry->setting_type == ST_FLOAT
+      /* Keep the scale on the value baseline, clear of the full-width
+       * description below. A scrolling value needs the entire field. */
+      if (i == current && draw_text == entry->value && *draw_text
+            && (entry->setting_type == ST_FLOAT
                || entry->setting_type == ST_STRING_OPTIONS))
       {
          float opacity = MIN(label_alpha * xmb->alpha_list, xmb->alpha);
-         unsigned w = (unsigned)MIN(value_width, xmb->font_size * 4.0f);
+         float offset = (use_smooth_ticker ? (float)value_pixels :
+               (float)font_driver_get_message_width(xmb->font, draw_text,
+                     strlen(draw_text), 1.0f)) + xmb->font_size * 0.75f;
+         unsigned w = (unsigned)MAX(0.0f,
+               MIN(value_width - offset, xmb->font_size * 4.0f));
          uint32_t meter_color = FONT_COLOR_RGBA(video_info->menu.font_color_red,
                video_info->menu.font_color_green, video_info->menu.font_color_blue,
                (uint8_t)(255 * MAX(0.0f, MIN(1.0f, opacity))));
          menu_setting_meter_draw(ctx->p_disp, ctx->userdata, video_dims,
-               entry, (int)value_x, (int)(xmb->margins_screen_top + node->y
-                  + xmb->margins_label_top + xmb->font_size * 0.35f),
+               entry, (int)(value_x + offset), (int)(xmb->margins_screen_top
+                  + node->y + xmb->margins_label_top - xmb->font_size * 0.4f),
                w, meter_color, MENU_METER_SEGMENTS);
       }
       xmb_draw_text_internal(shadows_enable, xmb, video_info, draw_text,

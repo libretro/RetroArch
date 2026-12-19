@@ -884,6 +884,7 @@ enum menu_meter_style
    MENU_METER_SEGMENTS
 };
 
+bool menu_entry_is_settings_link(const menu_entry_t *entry);
 unsigned menu_setting_choice_count(const menu_entry_t *entry, unsigned *index);
 float menu_setting_meter_fraction(const menu_entry_t *entry);
 void menu_setting_meter_draw(gfx_display_t *disp, void *userdata,

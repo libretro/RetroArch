@@ -6584,6 +6584,12 @@ static void materialui_render_menu_entry_default(
          mui, entry_value, entry->flags & MENU_ENTRY_FLAG_CHECKED,
          entry_type, entry_file_type, entry->setting_type);
 
+   if (entry_file_type == FILE_TYPE_MORE && menu_entry_is_settings_link(entry))
+   {
+      entry_value      = "\xe2\x80\xba"; /* Single right angle */
+      entry_value_type = MUI_ENTRY_VALUE_TEXT;
+   }
+
    /* Draw entry icon
     * > Has to be done first, since it affects the left
     *   hand margin size for label + sublabel text */
