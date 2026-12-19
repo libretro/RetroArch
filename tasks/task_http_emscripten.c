@@ -75,9 +75,7 @@ struct http_handle
    /* Full request URL, owned; see the matching comment in
     * tasks/task_http.c.  A fixed buffer truncated the stored copy but
     * not the candidate task_http_finder() compares it against, so the
-    * duplicate-download guard stopped working past NAME_MAX_LENGTH.
-    * NULL matches nothing, so OOM admits a redundant download rather
-    * than dropping one. */
+    * duplicate-download guard stopped working past NAME_MAX_LENGTH. */
    char                 *connection_url;
 };
 
@@ -215,9 +213,6 @@ static void http_handle_free(http_handle_t *http)
       http->fetch = NULL;
    }
    free(http->req_headers);
-   free(http->req_data);
-   free(http->sink_path);
-   free(http->connection_url);
    free(http);
 }
 
@@ -428,10 +423,56 @@ static void http_fetch_onprogress(emscripten_fetch_t *fetch)
 
 /* ------------------------------------------------------------------ */
 
-static void *task_push_http_transfer_generic(
+/* Fetch borrows the binary body. Keep it and the task's private
+ * strings in the handle allocation until after fetch_close(). */
+static http_handle_t *http_handle_alloc(const char *url,
+      const void *data, size_t data_len, const char *path, bool in_place)
+{
+   size_t url_size  = strlen(url) + 1;
+   size_t path_size = path ? strlen(path) + 1 : 0;
+   size_t size      = sizeof(http_handle_t);
+   http_handle_t *http;
+   char *tail;
+
+   if (!data)
+      data_len = 0;
+   if (url_size > SIZE_MAX - size)
+      return NULL;
+   size += url_size;
+   if (path_size > SIZE_MAX - size)
+      return NULL;
+   size += path_size;
+   if (data_len > SIZE_MAX - size
+         || !(http = (http_handle_t*)malloc(size + data_len)))
+      return NULL;
+
+   memset(http, 0, sizeof(*http));
+   retro_atomic_int_init(&http->settled, 0);
+   tail = (char*)(http + 1);
+   http->connection_url = tail;
+   memcpy(tail, url, url_size);
+   tail += url_size;
+   if (path)
+   {
+      http->sink_path     = tail;
+      http->sink_in_place = in_place;
+      memcpy(tail, path, path_size);
+      tail += path_size;
+   }
+   if (data_len)
+   {
+      http->req_data = tail;
+      http->req_len  = data_len;
+      memcpy(tail, data, data_len);
+   }
+   return http;
+}
+
+static void *task_push_http_transfer_internal(
       const char *url, const char *method,
       const void *data, size_t data_len, const char *user_agent,
       const char *headers, bool mute, const char *title,
+      const char *path, bool in_place,
       retro_task_callback_t cb, void *user_data)
 {
    retro_task_t            *t    = NULL;
@@ -457,24 +498,8 @@ static void *task_push_http_transfer_generic(
          return NULL;
    }
 
-   if (!(http = (http_handle_t*)calloc(1, sizeof(*http))))
+   if (!(http = http_handle_alloc(url, data, data_len, path, in_place)))
       return NULL;
-   retro_atomic_int_init(&http->settled, 0);
-
-   http->connection_url = strdup(url);
-
-   /* Own a copy of the request body.  emscripten_fetch keeps the
-    * pointer rather than copying it, so a caller's stack buffer, or
-    * one it frees on return, would be read after the fact.  The
-    * length travels explicitly so a binary body is sent whole, zero
-    * bytes included. */
-   if (data && data_len)
-   {
-      if (!(http->req_data = (char*)malloc(data_len)))
-         goto error;
-      memcpy(http->req_data, data, data_len);
-      http->req_len = data_len;
-   }
 
    http->req_headers = http_req_headers_parse(headers);
 
@@ -539,6 +564,16 @@ static void *task_push_http_transfer_generic(
 error:
    http_handle_free(http);
    return NULL;
+}
+
+static void *task_push_http_transfer_generic(
+      const char *url, const char *method,
+      const void *data, size_t data_len, const char *user_agent,
+      const char *headers, bool mute, const char *title,
+      retro_task_callback_t cb, void *user_data)
+{
+   return task_push_http_transfer_internal(url, method, data, data_len,
+         user_agent, headers, mute, title, NULL, false, cb, user_data);
 }
 
 void* task_push_http_transfer(const char *url, bool mute,
@@ -739,26 +774,11 @@ static void *task_push_http_download(const char *url,
       const char *path, bool mute, const char *title, const char *headers,
       bool in_place, retro_task_callback_t cb, void *user_data)
 {
-   retro_task_t  *t;
-   http_handle_t *http;
-
-   if (!url || !*url || !path || !*path)
+   if (!path || !*path)
       return NULL;
 
-   if (!(t = (retro_task_t*)task_push_http_transfer_generic(url, "GET",
-               NULL, 0, NULL, headers, mute, title, cb, user_data)))
-      return NULL;
-
-   /* Safe to reach into the handle here: the fetch cannot have
-    * settled yet, since its callbacks only run once this function
-    * yields to the browser event loop. */
-   if ((http = (http_handle_t*)t->state))
-   {
-      http->sink_path     = strdup(path);
-      http->sink_in_place = in_place;
-   }
-
-   return t;
+   return task_push_http_transfer_internal(url, "GET", NULL, 0, NULL,
+         headers, mute, title, path, in_place, cb, user_data);
 }
 
 void *task_push_http_download_file_with_headers(const char *url,
