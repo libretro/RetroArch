@@ -69,6 +69,8 @@ enum
 
 /* -------- decompression (inflate) -------- */
 
+/* History storage is allocated on demand for dictionaries and streams
+ * that suspend after producing output. Resets retain this allocation. */
 void *rinflate_new(int window_bits);
 void  rinflate_free(void *stream);
 
@@ -108,6 +110,8 @@ void  rinflate_extend_out(void *stream, size_t out_size);
  * plaintext - the indexed-gzip random access pattern. Only the last
  * 32768 bytes of @dict are used; the call replaces any existing
  * history. Raw streams (negative window_bits) only.
+ * If allocating history fails, the next rinflate_process() reports
+ * RDEFLATE_PROCESS_ERROR.
  */
 void  rinflate_set_dictionary(void *stream, const uint8_t *dict, size_t len);
 

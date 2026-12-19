@@ -546,7 +546,7 @@ struct rinflate
 
    /* 32KB sliding window for back-references: the last bytes produced,
     * ending with out[0..wcur) of the current output buffer */
-   uint8_t        window[32768];
+   uint8_t       *window;  /* allocated only when history is needed     */
    uint32_t       whave;   /* how many bytes are valid in the ring       */
    uint32_t       wnext;   /* next write position in the ring            */
    uint32_t       wprior;  /* of those, how many precede out[0]          */
@@ -987,17 +987,30 @@ static uint8_t rinf_back(struct rinflate *s, uint32_t dist)
 }
 
 
+/* A one-shot decode resolves every match in the bound output.
+ * Allocate history only for a dictionary or a suspended stream,
+ * and keep it across resets for callers that reuse the inflater. */
+static int rinf_window_reserve(struct rinflate *s)
+{
+   if (!s->window)
+      s->window = (uint8_t*)malloc(32768);
+   return s->window != NULL;
+}
+
 /* Append the output produced since the last commit, out[wcur..out_pos),
  * to the ring window, so back-references into it still resolve once the
  * caller binds another output buffer.  Called once per process()
  * invocation rather than per byte; a caller may keep one buffer bound
  * across many calls, so only the new bytes go in. */
-static void rinf_window_commit(struct rinflate *s)
+static int rinf_window_commit(struct rinflate *s)
 {
    size_t n = s->out_pos - s->wcur;
-   const uint8_t *src = s->out + s->wcur;
+   const uint8_t *src;
    if (n == 0)
-      return;
+      return 1;
+   if (!rinf_window_reserve(s))
+      return 0;
+   src = s->out + s->wcur;
    if (n > 32768)
    {
       src += n - 32768;
@@ -1026,16 +1039,25 @@ static void rinf_window_commit(struct rinflate *s)
    if (s->whave > 32768) s->whave = 32768;
    s->wcur   = (uint32_t)s->out_pos;
    s->wprior = (s->whave > s->wcur) ? s->whave - s->wcur : 0;
+   return 1;
 }
 
 void *rinflate_new(int window_bits)
 {
    struct rinflate *s = (struct rinflate*)malloc(sizeof(*s));
+   if (s)
+      s->window = NULL;
    rinflate_reset(s, window_bits);
    return s;
 }
 
-void rinflate_free(void *data) { free(data); }
+void rinflate_free(void *data)
+{
+   struct rinflate *s = (struct rinflate*)data;
+   if (s)
+      free(s->window);
+   free(s);
+}
 
 void rinflate_reset(void *data, int window_bits)
 {
@@ -1156,7 +1178,16 @@ void rinflate_set_dictionary(void *data, const uint8_t *dict, size_t len)
       dict += len - 32768;
       len   = 32768;
    }
-   memcpy(s->window, dict, len);
+   if (len)
+   {
+      if (!rinf_window_reserve(s))
+      {
+         /* This void API reports failure on the next process call. */
+         s->error = 1;
+         return;
+      }
+      memcpy(s->window, dict, len);
+   }
    s->whave  = (uint32_t)len;
    s->wnext  = (uint32_t)(len & 32767);
    s->wcur   = 0;
@@ -1198,6 +1229,8 @@ int rinflate_process(void *data, size_t *read, size_t *wrote)
    size_t fold_start = s->out_pos;   /* adler fold cursor (wrapped mode)   */
    int status = RDEFLATE_PROCESS_NEXT;
 
+   if (s->error)
+      goto error;
    if (s->skip_bits)
    {
       if (!rinf_need(s, s->skip_bits))
@@ -2088,8 +2121,11 @@ done:
     * longer copies its last 32 KB into a window nothing will read.
     * The commit cannot move to rinflate_set_out instead: callers such
     * as rpng unfilter the output in place before they rebind. */
-   if (status != RDEFLATE_PROCESS_END)
-      rinf_window_commit(s);
+   if (status != RDEFLATE_PROCESS_END && !rinf_window_commit(s))
+   {
+      s->error = 1;
+      goto error;
+   }
    if (s->out_pos > fold_start)
    {
       if (s->wrap == RINF_WRAP_ZLIB)
