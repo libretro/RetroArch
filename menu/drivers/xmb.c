@@ -9635,8 +9635,28 @@ XMB_NOINLINE static void xmb_draw_options_hint(xmb_handle_t *xmb,
    stream.user = &hint;
    stream.vertex_count = (1 + hint.glyph.strokes) * 6;
    draw.program = GFX_MESH_PROGRAM_COLORED;
-   gfx_display_blend_begin(display->dispctx, userdata);
-   gfx_display_mesh_stream_draw(display, userdata, video->dims, &stream, &draw);
+   if (menu_button_quads_only(display))
+   {
+      float color[16];
+      float shade = xmb_text_is_light(hint.glyph.rgba[0],
+            hint.glyph.rgba[1], hint.glyph.rgba[2]) ? 0.0f : 1.0f;
+      unsigned i;
+      for (i = 0; i < 16; i += 4)
+      {
+         color[i] = color[i + 1] = color[i + 2] = shade;
+         color[i + 3] = hint.glyph.rgba[3] * (0.45f / 255.0f);
+      }
+      gfx_display_draw_quad(display, userdata, video->dims, (int)hint.left,
+            (int)hint.top, VIDEO_SCALE_PACK((int)hint.right - (int)hint.left,
+            (int)hint.bottom - (int)hint.top), video->dims, color, NULL);
+      gfx_display_blend_begin(display->dispctx, userdata);
+      menu_button_glyph_quads(&hint.glyph, display, userdata, video->dims);
+   }
+   else
+   {
+      gfx_display_blend_begin(display->dispctx, userdata);
+      gfx_display_mesh_stream_draw(display, userdata, video->dims, &stream, &draw);
+   }
    gfx_display_blend_end(display->dispctx, userdata);
    if (button && !hint.glyph.symbol)
       xmb_draw_text(video->xmb_shadows_enable, xmb, video, button,

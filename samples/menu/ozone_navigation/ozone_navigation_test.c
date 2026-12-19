@@ -312,6 +312,15 @@ static bool check_glyph_mesh(void *data, unsigned dims,
    return true;
 }
 
+static void check_glyph_quad(gfx_display_ctx_draw_t *draw, void *data, unsigned dims)
+{
+   unsigned *quads = (unsigned*)data;
+   (void)dims;
+   CHECK(VIDEO_SCALE_W(draw->dims) && VIDEO_SCALE_H(draw->dims),
+         "fallback mask has visible pixels");
+   (*quads)++;
+}
+
 static void check_face_glyphs(ozone_handle_t *ozone)
 {
    static const enum menu_action actions[] = {
@@ -328,7 +337,7 @@ static void check_face_glyphs(ozone_handle_t *ozone)
    settings_t *settings = config_get_ptr();
    bool swap = settings->bools.input_menu_swap_ok_cancel_buttons;
    unsigned dims = VIDEO_SCALE_PACK(640, 480);
-   unsigned i, j;
+   unsigned i, j, quads = 0;
    menu_button_batch_t batch;
    for (i = 0; i < ARRAY_SIZE(ids); i++)
    {
@@ -371,6 +380,14 @@ static void check_face_glyphs(ozone_handle_t *ozone)
             "lettered controllers use four circled face buttons");
       menu_button_batch_flush(&batch, &display, NULL, dims);
    }
+   ctx.mesh_draw = NULL;
+   footer_width_unit = 200;
+   ctx.draw = check_glyph_quad;
+   menu->legend_family = MENU_BUTTONS_PLAYSTATION;
+   ozone_button_icon(ozone, &batch, &display, &quads, 10, MENU_ACTION_SCAN,
+         dims, 40, 0, 40);
+   menu_button_batch_flush(&batch, &display, &quads, dims);
+   CHECK(quads == 4 && !batch.count, "quad-only footer draws the square in four runs");
    CHECK(!footer_width_calls, "face symbols skip text measurement");
    menu->legend_keyboard = true;
    footer_width_unit = 200;

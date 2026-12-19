@@ -1607,9 +1607,17 @@ typedef struct menu_button_glyph
    const uint8_t (*symbol)[8];
    float x, y, size, width, height;
    uint8_t rgba[4];
-   uint8_t strokes, ring;
+   uint8_t strokes, ring, id;
 } menu_button_glyph_t;
 
+static INLINE bool menu_button_quads_only(const gfx_display_t *display)
+{
+   return display && display->dispctx && display->dispctx->draw
+         && !display->dispctx->handles_vertex_strip && !display->dispctx->mesh_draw;
+}
+
+void menu_button_glyph_quads(const menu_button_glyph_t *glyph,
+      gfx_display_t *display, void *userdata, unsigned dims);
 void menu_button_glyph_set(menu_button_glyph_t *glyph, const char *button);
 unsigned menu_button_glyph_write(void *data, gfx_display_mesh_vertex_t *vertices);
 

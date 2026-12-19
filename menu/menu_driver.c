@@ -16292,9 +16292,61 @@ void menu_button_glyph_set(menu_button_glyph_t *hint,
       { y, ARRAY_SIZE(y) }
    };
    enum menu_button_symbol id = menu_button_symbol_id(button);
+   hint->id = (uint8_t)id;
    hint->symbol = shapes[id].quads;
    hint->ring = id >= MENU_SYMBOL_A ? ARRAY_SIZE(menu_button_ring) : 0;
    hint->strokes = shapes[id].count + hint->ring;
+}
+
+/* Fixed-quad blitters (CTR, GDI, Switch 2D) cannot consume a triangle
+ * stream. Use the software menus' face masks, merging equal rows and
+ * adjacent lit pixels. Round shared edges once to avoid seams. The
+ * caller owns the blend group throughout the glyph. */
+void menu_button_glyph_quads(const menu_button_glyph_t *glyph,
+      gfx_display_t *display, void *userdata, unsigned dims)
+{
+   const uint8_t *rows = menu_button_pixels((enum menu_button_symbol)glyph->id);
+   gfx_display_ctx_draw_t draw = {0};
+   struct video_coords coords = {0};
+   float color[16];
+   int edge[7];
+   int x = (int)(glyph->x + 0.5f);
+   int bottom = (int)VIDEO_SCALE_H(dims) - (int)(glyph->y + 0.5f);
+   unsigned i, row;
+   if (!rows)
+      return;
+   for (i = 0; i < 4; i++)
+      color[i] = color[4 + i] = color[8 + i] = color[12 + i]
+            = glyph->rgba[i] * (1.0f / 255.0f);
+   for (i = 0; i <= 6; i++)
+      edge[i] = (int)(glyph->size * i / 6.0f + 0.5f);
+   coords.vertices = 4;
+   coords.color = color;
+   draw.coords = &coords;
+   draw.scale_factor = 1.0f;
+   for (row = 0; row < 6; )
+   {
+      unsigned next = row + 1;
+      unsigned col = 0;
+      while (next < 6 && rows[next] == rows[row])
+         next++;
+      while (col < 6)
+      {
+         unsigned start;
+         if (!(rows[row] & (0x20 >> col)))
+         {
+            col++;
+            continue;
+         }
+         start = col++;
+         while (col < 6 && (rows[row] & (0x20 >> col)))
+            col++;
+         draw.pos = VIDEO_POS_PACK(x + edge[start], bottom - edge[next]);
+         draw.dims = VIDEO_SCALE_PACK(edge[col] - edge[start], edge[next] - edge[row]);
+         gfx_display_draw(display->dispctx, &draw, userdata, dims);
+      }
+      row = next;
+   }
 }
 
 unsigned menu_button_glyph_write(void *data, gfx_display_mesh_vertex_t *vertices)
@@ -16363,7 +16415,8 @@ bool menu_button_draw(menu_button_batch_t *batch,
    if (string_is_empty(key))
       return false;
    if (display && display->dispctx && size >= 8.0f
-         && (display->dispctx->mesh_draw || display->dispctx->handles_vertex_strip)
+         && (display->dispctx->mesh_draw || display->dispctx->handles_vertex_strip
+            || display->dispctx->draw)
          && VIDEO_SCALE_W(dims) && VIDEO_SCALE_H(dims)
          && !menu_button_uses_keyboard(menu_state_get_ptr()))
    {
@@ -16383,7 +16436,9 @@ bool menu_button_draw(menu_button_batch_t *batch,
          glyph->rgba[1] = FONT_COLOR_GET_GREEN(color);
          glyph->rgba[2] = FONT_COLOR_GET_BLUE(color);
          glyph->rgba[3] = FONT_COLOR_GET_ALPHA(color);
-         if (batch)
+         if (menu_button_quads_only(display))
+            menu_button_glyph_quads(glyph, display, userdata, dims);
+         else if (batch)
          {
             batch->vertices += glyph->strokes * 6;
             if (++batch->count == ARRAY_SIZE(batch->glyphs))

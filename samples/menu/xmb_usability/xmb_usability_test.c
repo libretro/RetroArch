@@ -2316,6 +2316,17 @@ static void xmb_test_settings_pointer(xmb_handle_t *xmb, file_list_t *list,
    menu->driver_ctx = saved;
 }
 
+static void xmb_test_hint_quad(gfx_display_ctx_draw_t *draw,
+      void *data, unsigned dims)
+{
+   unsigned *runs = (unsigned*)data;
+   (void)dims;
+   CHECK(draw->coords->vertices == 4 && draw->coords->color
+         && VIDEO_SCALE_W(draw->dims) && VIDEO_SCALE_H(draw->dims),
+         "fixed blitter receives a tinted rectangle");
+   (*runs)++;
+}
+
 static void xmb_test_hint_remaps(xmb_handle_t *xmb, file_list_t *list)
 {
    static const unsigned faces[] = {
@@ -2329,6 +2340,9 @@ static void xmb_test_hint_remaps(xmb_handle_t *xmb, file_list_t *list)
    struct input_bind_label names;
    struct retro_keybind *bind = input_config_bind_edit(0, RETRO_DEVICE_ID_JOYPAD_X);
    font_data_t *saved = xmb->font;
+   static gfx_display_ctx_driver_t quad_ctx;
+   unsigned runs = 0;
+   unsigned before;
    unsigned i;
    menu->legend_profile = 1;
    menu->legend_family = MENU_BUTTONS_PLAYSTATION;
@@ -2353,6 +2367,14 @@ static void xmb_test_hint_remaps(xmb_handle_t *xmb, file_list_t *list)
       xmb_draw_options_hint(xmb, &video, NULL, &display, list, 0);
       CHECK(hint_vertices == counts[i], "remapped face button uses its own symbol");
    }
+   quad_ctx.draw = xmb_test_hint_quad;
+   display.dispctx = &quad_ctx;
+   hint_vertices = 0;
+   before = quad_calls;
+   xmb_draw_options_hint(xmb, &video, &runs, &display, list, 0);
+   CHECK(!hint_vertices && quad_calls == before + 1 && runs == 9,
+         "fixed blitter draws the backing and remapped Cross");
+   display.dispctx = NULL;
    menu->legend_family = MENU_BUTTONS_XBOX;
    xmb_draw_options_hint(xmb, &video, NULL, &display, list, 0);
    CHECK(hint_vertices == 120, "Xbox bottom button draws a circled A");
