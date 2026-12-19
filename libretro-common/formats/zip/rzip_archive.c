@@ -340,8 +340,9 @@ static int rzip_open_internal(rzip_archive_t **out, const uint8_t *data,
       goto fail;
    }
 
-   /* count the records that fit, and size the name pool */
-   for (p = cd; (size_t)(p - cd) + CENTRAL_LEN <= (size_t)cd_size
+   /* Count the records that fit and size the name pool. Add lengths in
+    * the directory size type so a record cannot wrap a 32-bit offset. */
+   for (p = cd; (uint64_t)(size_t)(p - cd) + CENTRAL_LEN <= cd_size
          && n < cd_count; n++)
    {
       size_t vlen;
@@ -349,7 +350,7 @@ static int rzip_open_internal(rzip_archive_t **out, const uint8_t *data,
       if (rzip_rd32(p) != SIG_CENTRAL)
          break;
       vlen = rzip_rd16(p + 28) + rzip_rd16(p + 30) + rzip_rd16(p + 32);
-      if ((size_t)(p - cd) + CENTRAL_LEN + vlen > (size_t)cd_size)
+      if ((uint64_t)(size_t)(p - cd) + CENTRAL_LEN + vlen > cd_size)
          break;
       name_bytes += rzip_rd16(p + 28) + 1;
       p          += CENTRAL_LEN + vlen;
