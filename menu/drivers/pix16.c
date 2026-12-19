@@ -682,7 +682,7 @@ typedef struct
    bool cnt_done;
    bool keys;                 /* no pad connected: show keyboard keys */
 #ifdef HAVE_LANGEXTRA
-   bitmapfont_lut_t *sheet[7];  /* PIX16_SHEET_*, loaded on first use */
+   bitmapfont_lut_t *sheet[8];  /* PIX16_SHEET_*, loaded on first use */
    uint8_t sheet_tried;
    uint8_t sheet_6x10;        /* sheets loaded from the 6x10 set, one bit each */
 #endif
@@ -703,6 +703,7 @@ enum pix16_sheet
    PIX16_SHEET_KANA,       /* U+3000..30FF, 10x10 */
    PIX16_SHEET_HAN,        /* U+4E00..9FFF, 10x10 */
    PIX16_SHEET_HANGUL,     /* U+AC00..D7A3, 10x10 */
+   PIX16_SHEET_THAI,       /* U+0E00..0E7F, 6x10 */
    PIX16_SHEET_NONE
 };
 
@@ -1292,10 +1293,35 @@ static uint32_t pix16_utf8_next(const char **sp)
 /* Text is measured in 4-pixel units: two for a letter, three for
  * CJK, kana and Hangul (their 10-pixel glyphs plus a gap) */
 #define PIX16_UNIT_W 4
+/* Thai marks drawn over the letter before them: 1 above it, 2 a tone
+ * mark (raised over a mark above), 3 below it; 0 for anything else */
+static int pix16_thai_mark(uint32_t cp)
+{
+   if (cp < 0xE31 || cp > 0xE4E)
+      return 0;
+   if (cp == 0xE31 || (cp >= 0xE34 && cp <= 0xE37) || cp == 0xE47
+         || cp == 0xE4D)
+      return 1;
+   if (cp >= 0xE38 && cp <= 0xE3A)
+      return 3;
+   if (cp >= 0xE48 && cp <= 0xE4E)
+      return 2;
+   return 0;
+}
+
+/* Thai that must stay on the line of the letter before it */
+static bool pix16_thai_follows(uint32_t cp)
+{
+   return pix16_thai_mark(cp) || cp == 0xE30 || cp == 0xE32
+       || cp == 0xE33 || cp == 0xE45 || cp == 0xE46;
+}
+
 static int pix16_cp_units(uint32_t cp)
 {
    if (cp < 0x80)
       return 2;   /* nearly every character drawn */
+   if (pix16_thai_mark(cp))
+      return 0;
    if (     (cp >= 0x200B && cp <= 0x200F)
          || cp == 0x2060 || cp == 0xFEFF)
       return 0;   /* zero-width spaces and marks */
@@ -1320,6 +1346,7 @@ static enum pix16_sheet pix16_cp_sheet(uint32_t cp)
    if (cp >= 0x3000 && cp <= 0x30FF) return PIX16_SHEET_KANA;
    if (cp >= 0x4E00 && cp <= 0x9FFF) return PIX16_SHEET_HAN;
    if (cp >= 0xAC00 && cp <= 0xD7A3) return PIX16_SHEET_HANGUL;
+   if (cp >= 0xE00  && cp <= 0xE7F)  return PIX16_SHEET_THAI;
    return PIX16_SHEET_NONE;
 }
 
@@ -1331,13 +1358,14 @@ static bitmapfont_lut_t *pix16_sheet_get(pix16_t *pix, enum pix16_sheet sh)
       static const unsigned lang[PIX16_SHEET_NONE] = {
          RETRO_LANGUAGE_ENGLISH, RETRO_LANGUAGE_SPANISH,
          RETRO_LANGUAGE_GREEK, RETRO_LANGUAGE_RUSSIAN, RETRO_LANGUAGE_JAPANESE,
-         RETRO_LANGUAGE_CHINESE_SIMPLIFIED, RETRO_LANGUAGE_KOREAN };
+         RETRO_LANGUAGE_CHINESE_SIMPLIFIED, RETRO_LANGUAGE_KOREAN,
+         RETRO_LANGUAGE_THAI };
       pix->sheet_tried |= (uint8_t)(1 << sh);
       /* Cyrillic: the 6x10 sheet when installed, else the 10x10 one */
-      if (sh <= PIX16_SHEET_CYRILLIC
+      if ((sh <= PIX16_SHEET_CYRILLIC || sh == PIX16_SHEET_THAI)
             && (pix->sheet[sh] = bitmapfont_6x10_load(lang[sh])))
          pix->sheet_6x10 |= (uint8_t)(1 << sh);
-      else if (sh >= PIX16_SHEET_CYRILLIC)
+      else if (sh >= PIX16_SHEET_CYRILLIC && sh != PIX16_SHEET_THAI)
          pix->sheet[sh] = bitmapfont_10x10_load(lang[sh]);
    }
    return pix->sheet[sh];
@@ -1369,6 +1397,9 @@ static void pix16_sheets_preload(pix16_t *pix)
          break;
       case RETRO_LANGUAGE_KOREAN:
          pix16_sheet_get(pix, PIX16_SHEET_HANGUL);
+         break;
+      case RETRO_LANGUAGE_THAI:
+         pix16_sheet_get(pix, PIX16_SHEET_THAI);
          break;
       default:
          pix16_sheet_get(pix, PIX16_SHEET_LATIN1);
@@ -1691,6 +1722,8 @@ static int pix16_text(pix16_t *pix, int x, int y, const char *s,
       uint16_t color, int scale, size_t max_chars)
 {
    size_t n = 0, max_u = max_chars * 2;
+   int base_x       = x;   /* the letter a Thai mark goes over */
+   bool mark_above  = false;
    if (!s)
       return 0;
    while (*s)
@@ -1698,9 +1731,25 @@ static int pix16_text(pix16_t *pix, int x, int y, const char *s,
       const char *next = s;
       uint32_t cp      = pix16_utf8_next(&next);
       int units        = pix16_cp_units(cp);
+      int mark         = pix16_thai_mark(cp);
       if (max_chars && n + (size_t)units > max_u)
          break;
       s = next;
+      if (mark)
+      {
+         /* a pixel clear of the letter, which the 6x10 cell has no
+          * row for; a tone mark goes above a vowel already there */
+         int my = mark == 3 ? y + scale
+               : (mark == 2 && mark_above) ? y - 3 * scale : y - scale;
+         if (pix->text_shadow)
+            pix16_cp_glyph(pix, base_x + scale, my + scale, cp, 2,
+                  pix->colors[PIX16_C_J_SHADOW], scale);
+         pix16_cp_glyph(pix, base_x, my, cp, 2, color, scale);
+         mark_above = mark_above || mark == 1;
+         continue;
+      }
+      base_x     = x;
+      mark_above = false;
       /* a capital is as wide as its letter: widths need no change */
       if (pix->text_upper && cp >= 'a')
          cp = pix16_cp_upper(cp);
@@ -3525,8 +3574,17 @@ static size_t pix16_wrap_line(const char *s, size_t cols)
       used += units;
       n     = (size_t)(p - s);
       /* CJK has no spaces: any wide glyph ends a breakable run, as
-       * does a zero-width space */
-      if (units != 2)
+       * does a zero-width space. Thai has none either: a line may end
+       * after a letter, but not before its marks and vowels or after
+       * a vowel written before the letter */
+      if (cp >= 0xE01 && cp <= 0xE5B)
+      {
+         const char *q = p;
+         if (     (cp < 0xE40 || cp > 0xE44)
+               && !pix16_thai_follows(pix16_utf8_next(&q)))
+            cut = n;
+      }
+      else if (units != 2)
          cut = n;
    }
    if (full && cut > 0)

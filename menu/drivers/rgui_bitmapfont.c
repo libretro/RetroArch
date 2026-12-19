@@ -164,6 +164,12 @@ error:
 #define FONT_6X10_GLYPH_MIN_CYR 0x400
 #define FONT_6X10_GLYPH_MAX_CYR 0x52F
 
+/* Thai */
+#define FONT_6X10_FILE_THA      "bitmap6x10_tha.bin"
+#define FONT_6X10_SIZE_THA      1024
+#define FONT_6X10_GLYPH_MIN_THA 0xE00
+#define FONT_6X10_GLYPH_MAX_THA 0xE7F
+
 /* Loads a font of the specified language
  * Returns NULL if language is invalid or
  * font file is missing */
@@ -227,6 +233,12 @@ bitmapfont_lut_t *bitmapfont_6x10_load(unsigned language)
 	      font_file = FONT_6X10_FILE_CYR;
 	      glyph_min = FONT_6X10_GLYPH_MIN_CYR;
 	      glyph_max = FONT_6X10_GLYPH_MAX_CYR;
+	      break;
+	   case RETRO_LANGUAGE_THAI:
+	      font_file = FONT_6X10_FILE_THA;
+	      font_size = FONT_6X10_SIZE_THA;
+	      glyph_min = FONT_6X10_GLYPH_MIN_THA;
+	      glyph_max = FONT_6X10_GLYPH_MAX_THA;
 	      break;
 	   default:
 	      break;
