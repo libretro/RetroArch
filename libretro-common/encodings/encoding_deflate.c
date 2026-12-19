@@ -1968,7 +1968,23 @@ fast_again:
                      }
                      else
                      {
-                        /* rare: reaches into prior-call output */
+                        /* A match entirely in contiguous history can stay
+                         * in the fast loop. Split and overlapping matches
+                         * still go through the careful path below. */
+                        uint32_t back = dist - (uint32_t)out_pos;
+                        if (length <= back)
+                        {
+                           uint32_t idx = (s->wnext - back - s->wcur) & 32767;
+                           if (s->output_ring || idx + length <= 32768)
+                           {
+                              const uint8_t *src = s->output_ring
+                                 ? out + (s->output_ring - back)
+                                 : s->window + idx;
+                              memcpy(out + out_pos, src, length);
+                              out_pos += length;
+                              continue;
+                           }
+                        }
                         s->copy_len    = length;
                         s->copy_dist   = dist;
                         s->copy_active = 1;
