@@ -49,6 +49,7 @@
 #define ENC_FULL_BINS 253u /* chbwcod 60 */
 #define ENC_LFE_BINS 7u
 #define ENC_MDCT_ROWS ((ENC_FULL_BINS + 3u) & ~3u)
+#define ENC_LFE_ROWS ((ENC_LFE_BINS + 3u) & ~3u)
 
 /* ---- bit writer ---------------------------------------------------- */
 
@@ -93,10 +94,6 @@ struct rac3_encoder
    unsigned lfe_slot;
    unsigned words_even, words_odd; /* 44.1 kHz: the two sizes */
    long     size_acc;              /* which of the two this frame takes */
-   /* the previous frame's last 256 samples per stream channel (+LFE) */
-   float    prev[ENC_NCH_MAX + 1][256];
-   /* per block per channel: coefficients, exponents, mantissas */
-   float    coef[6][ENC_NCH_MAX + 1][256];
    /* All transforms finish before exponent selection and bit allocation. */
    union
    {
@@ -118,6 +115,9 @@ struct rac3_encoder
       } alloc;
    } scratch;
    float    window512[512];
+   /* Overlap and coefficients follow the encoder in one allocation. */
+   float *prev;
+   float *coef;
 };
 
 static const uint8_t enc_nfchans[8] = { 2, 1, 2, 3, 3, 4, 4, 5 };
@@ -177,11 +177,17 @@ rac3_encoder_t *rac3_encoder_new(unsigned rate, uint32_t layout, unsigned kbps)
    for (i = 0; i < 19; i++) if (rates[i] == kbps) code = i;
    if (code == 19) return NULL;
    if (rate != 48000 && rate != 44100 && rate != 32000) return NULL;
-   e = (rac3_encoder_t*)calloc(1, sizeof(*e));
-   if (!e) return NULL;
    {
-      enc_layout_t l;
-      if (!enc_layout(&l, layout)) { free(e); return NULL; }
+      enc_layout_t l = {0};
+      unsigned rows;
+      if (!enc_layout(&l, layout)) return NULL;
+      /* The paired transform writes complete groups of four bins. */
+      rows = l.nfchans * ENC_MDCT_ROWS + l.lfeon * ENC_LFE_ROWS;
+      e = (rac3_encoder_t*)calloc(1, sizeof(*e)
+            + (l.nchans * 256u + 6u * rows) * sizeof(float));
+      if (!e) return NULL;
+      e->prev = (float*)(e + 1);
+      e->coef = e->prev + l.nchans * 256u;
       e->acmod = l.acmod; e->lfeon = l.lfeon; e->nfchans = l.nfchans;
       e->nchans = l.nchans; e->lfe_slot = l.lfe_slot;
       memcpy(e->slot, l.slot, sizeof(e->slot));
@@ -222,7 +228,7 @@ void rac3_encoder_reset(rac3_encoder_t *e)
       return;
    /* The remaining work buffers are overwritten for each frame. */
    e->size_acc = 0;
-   memset(e->prev, 0, sizeof(e->prev));
+   memset(e->prev, 0, e->nchans * 256u * sizeof(float));
 }
 
 void rac3_encoder_free(rac3_encoder_t *e)
@@ -342,6 +348,14 @@ static unsigned rac3_peak_exponent(float peak)
 #endif
 }
 
+/* Six consecutive blocks per channel, with the short LFE rows
+ * immediately after the active full-band channels. */
+static float *rac3_channel_coef(const rac3_encoder_t *e, unsigned ch)
+{
+   unsigned slot = ch == ENC_NCH_MAX ? e->nfchans : ch;
+   return e->coef + slot * 6u * ENC_MDCT_ROWS;
+}
+
 /* The frame's shared exponent per bin is the smallest over the six
  * blocks (the largest coefficient decides), then made D15-legal:
  * exps[0] within 4 bits and every step within +/-2, by lowering
@@ -350,6 +364,8 @@ static unsigned rac3_peak_exponent(float peak)
 static void frame_exponents(rac3_encoder_t *e, unsigned ch, unsigned nmant, bool silent)
 {
    unsigned blk, i;
+   size_t rows = ch == ENC_NCH_MAX ? ENC_LFE_ROWS : ENC_MDCT_ROWS;
+   const float *coef = rac3_channel_coef(e, ch);
    uint8_t *ex = e->scratch.alloc.exps[ch];
    if (silent)
    {
@@ -367,7 +383,7 @@ static void frame_exponents(rac3_encoder_t *e, unsigned ch, unsigned nmant, bool
          float peak = 0.0f;
          for (blk = 0; blk < 6; blk++)
          {
-            float v = (float)fabs((double)e->coef[blk][ch][i]);
+            float v = (float)fabs((double)coef[blk * rows + i]);
             /* Larger magnitudes already select exponent zero. */
             v = v < 0.5f ? v : 0.5f;
             if (v > peak) peak = v;
@@ -633,6 +649,8 @@ static void rac3_write_channel(const rac3_encoder_t *e, rac3_bw_t *w,
       rac3_group_t *groups, unsigned blk, unsigned ch, unsigned end)
 {
    unsigned i;
+   unsigned rows = ch == ENC_NCH_MAX ? ENC_LFE_ROWS : ENC_MDCT_ROWS;
+   const float *coef = rac3_channel_coef(e, ch) + blk * rows;
    for (i = 0; i < end; i++)
    {
       unsigned bap = e->scratch.alloc.work.bap[ch][i];
@@ -640,7 +658,7 @@ static void rac3_write_channel(const rac3_encoder_t *e, rac3_bw_t *w,
       float m;
       if (!bap) continue;
       /* frame_exponents bounds the shift to 0..24. */
-      m = e->coef[blk][ch][i] * (float)(1u << e->scratch.alloc.exps[ch][i]);
+      m = coef[i] * (float)(1u << e->scratch.alloc.exps[ch][i]);
       switch (bap)
       {
          case 1:
@@ -931,9 +949,9 @@ size_t rac3_encoder_probe(rac3_encoder_t *e, uint8_t *out, size_t cap)
    /* All six blocks borrow the first block of zero coefficients. */
    if (e->coef_dirty)
    {
-      memset(e->coef[0][0], 0, ENC_FULL_BINS * sizeof(float));
+      memset(e->coef, 0, ENC_FULL_BINS * sizeof(float));
       if (e->lfeon)
-         memset(e->coef[0][ENC_NCH_MAX], 0, ENC_LFE_BINS * sizeof(float));
+         memset(rac3_channel_coef(e, ENC_NCH_MAX), 0, ENC_LFE_BINS * sizeof(float));
       e->coef_dirty = false;
    }
    return rac3_pack_coefficients(e, out, e->words_even, e->frmsizecod_even, true);
@@ -1019,15 +1037,17 @@ size_t rac3_encode_frame(rac3_encoder_t *e, const float *in, uint8_t *out, size_
    {
       unsigned sch  = ch < e->nfchans ? ch : ENC_NCH_MAX;
       unsigned slot = ch < e->nfchans ? e->slot[ch] : e->lfe_slot;
-      float *prev = e->prev[sch];
+      float *prev = e->prev + ch * 256u;
+      float *coef = rac3_channel_coef(e, sch);
       unsigned stride = e->nchans;
+      unsigned rows = sch == ENC_NCH_MAX ? ENC_LFE_ROWS : ENC_MDCT_ROWS;
       /* Keep the second half of each pair as overlap for the next
        * pair, including the first pair of the following frame. */
       for (blk = 0; blk < 6; blk += 2)
       {
          const float *pair = in + slot + blk * 256 * stride;
          rac3_window_input(x, prev, e->window512, pair, stride);
-         mdct512(x, e->coef[blk][sch], e->coef[blk + 1][sch],
+         mdct512(x, coef + blk * rows, coef + (blk + 1) * rows,
                ch < e->nfchans ? ENC_FULL_BINS : ENC_LFE_BINS);
       }
    }
