@@ -1048,6 +1048,10 @@ static INLINE bool menu_setting_needs_five_chars(enum msg_hash_enums id)
          || id == MENU_ENUM_LABEL_INPUT_HOTKEY_BLOCK_DELAY
          || id == MENU_ENUM_LABEL_INPUT_HOTKEY_TAP_DELAY)
       return true;
+#ifdef HAVE_OVERLAY
+   if (id == MENU_ENUM_LABEL_INPUT_OVERLAY_CONTACT_SCALE)
+      return true;
+#endif
 #ifdef HAVE_REWIND
    return id == MENU_ENUM_LABEL_REWIND_GRANULARITY;
 #else
@@ -1133,6 +1137,9 @@ static INLINE bool menu_setting_has_fixed_diagram_for(enum msg_hash_enums id, un
           || id == MENU_ENUM_LABEL_INPUT_OVERLAY_LIGHTGUN_TWO_TOUCH_INPUT
           || id == MENU_ENUM_LABEL_INPUT_OVERLAY_LIGHTGUN_THREE_TOUCH_INPUT
           || id == MENU_ENUM_LABEL_INPUT_OVERLAY_LIGHTGUN_FOUR_TOUCH_INPUT
+          || id == MENU_ENUM_LABEL_INPUT_OVERLAY_DPAD_METHOD
+          || id == MENU_ENUM_LABEL_INPUT_OVERLAY_ABXY_METHOD
+          || id == MENU_ENUM_LABEL_INPUT_OVERLAY_CONTACT_SCALE
           || id == MENU_ENUM_LABEL_INPUT_OVERLAY_DPAD_DIAGONAL_SENSITIVITY
           || id == MENU_ENUM_LABEL_INPUT_OVERLAY_ABXY_DIAGONAL_SENSITIVITY
           || id == MENU_ENUM_LABEL_INPUT_OVERLAY_ANALOG_RECENTER_ZONE
@@ -1257,8 +1264,6 @@ static INLINE bool menu_setting_is_choice_for(enum msg_hash_enums id, unsigned t
 #ifdef HAVE_OVERLAY
           || id == MENU_ENUM_LABEL_INPUT_OVERLAY_SHOW_INPUTS
           || id == MENU_ENUM_LABEL_INPUT_OVERLAY_MOUSE_ALT_TWO_TOUCH_INPUT
-          || id == MENU_ENUM_LABEL_INPUT_OVERLAY_DPAD_METHOD
-          || id == MENU_ENUM_LABEL_INPUT_OVERLAY_ABXY_METHOD
 #endif
 #ifdef HAVE_MICROPHONE
           || id == MENU_ENUM_LABEL_MICROPHONE_RESAMPLER_QUALITY

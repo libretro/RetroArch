@@ -107,6 +107,9 @@
 #include "../input/input_driver.h"
 #include "../input/input_osk.h"
 #include "../input/input_remapping.h"
+#ifdef HAVE_OVERLAY
+#include "../input/common/overlay_contact.h"
+#endif
 #ifdef HAVE_OPENXR
 #include "../input/common/input_openxr.h"
 #endif
@@ -5077,6 +5080,50 @@ static void menu_diagram_draw(const menu_entry_t *entry,
       return;
    }
 
+   if (id == MENU_ENUM_LABEL_INPUT_OVERLAY_DPAD_METHOD
+         || id == MENU_ENUM_LABEL_INPUT_OVERLAY_ABXY_METHOD)
+   {
+      /* A centre near Up, with a contact patch extending to Right.
+       * The dot and outline identify which measurements are used. */
+      bool area = value != OVERLAY_CONTACT_METHOD_VECTOR;
+      bool face = id == MENU_ENUM_LABEL_INPUT_OVERLAY_ABXY_METHOD;
+      int cx = x + 9 * u;
+      if (value >= OVERLAY_CONTACT_METHOD_LAST)
+         return;
+      if (area)
+         menu_diagram_frame(ctx, dims, x - 14 * u, y - 3 * u,
+               11 * u, 7 * u, u, color, rect);
+      if (value != OVERLAY_CONTACT_METHOD_AREA)
+         rect(ctx, dims, x - 10 * u, y - u, 3 * u, 3 * u, color);
+      menu_diagram_arrow(ctx, dims, x, y, u, color, rect);
+      for (i = 0; i < 4; i++)
+      {
+         bool active = i == 0 || (i == 1 && area);
+         int thick = active ? 2 : 1;
+         int wide = face ? thick : 3;
+         int dx = i == 1 ? 4 - thick : i == 3 ? -3 : -wide / 2;
+         int dy = i == 2 ? 4 - thick : i == 0 ? -3 : -wide / 2;
+         rect(ctx, dims, cx + dx * u, y + dy * u,
+               (i & 1 ? thick : wide) * u, (i & 1 ? wide : thick) * u,
+               active ? color : idle);
+      }
+      return;
+   }
+   if (id == MENU_ENUM_LABEL_INPUT_OVERLAY_CONTACT_SCALE)
+   {
+      /* Show the scaled footprint about the same touch centre. */
+      int radius;
+      if (value < 50 || value > 300)
+         return;
+      radius = (int)((value * 5 * unit + 50) / 100);
+      menu_diagram_frame(ctx, dims, x - radius, y - 3 * u,
+            2 * radius, 7 * u, u, color, rect);
+      rect(ctx, dims, x - u, y - u, 2 * u, 3 * u, color);
+      if (entry)
+         menu_frame_track(entry, ctx, dims, x, y, view_x, view_y, u, color, idle, rect,
+               (value - s->min) / (s->max - s->min));
+      return;
+   }
    if (id == MENU_ENUM_LABEL_INPUT_OVERLAY_DPAD_DIAGONAL_SENSITIVITY
          || id == MENU_ENUM_LABEL_INPUT_OVERLAY_ABXY_DIAGONAL_SENSITIVITY
          || id == MENU_ENUM_LABEL_INPUT_OVERLAY_ANALOG_RECENTER_ZONE)
