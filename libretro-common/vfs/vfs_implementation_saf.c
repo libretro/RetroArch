@@ -540,12 +540,14 @@ bool retro_vfs_path_split_content_saf(struct libretro_vfs_implementation_saf_pat
    return true;
 }
 
-int retro_vfs_file_open_saf(const char *tree, const char *path, unsigned mode)
+static int vfs_saf_open_internal(const char *tree, const char *path,
+      unsigned mode, const char *dst, int *out_fd)
 {
    JNIEnv *env;
    jstring tree_object;
    jstring path_object;
-   int fd;
+   int fd = -1;
+   int result;
 
    if (vfs_saf_get_jni_env == NULL)
       return -1;
@@ -553,7 +555,7 @@ int retro_vfs_file_open_saf(const char *tree, const char *path, unsigned mode)
    if (env == NULL)
       return -1;
 
-   if ((*env)->PushLocalFrame(env, 2) < 0)
+   if ((*env)->PushLocalFrame(env, dst ? 3 : 2) < 0)
    {
       (*env)->ExceptionDescribe(env);
       (*env)->ExceptionClear(env);
@@ -568,9 +570,27 @@ int retro_vfs_file_open_saf(const char *tree, const char *path, unsigned mode)
    if (!path_object)
       goto error;
 
-   fd = (*env)->CallStaticIntMethod(env, vfs_saf_vfs_implementation_saf_class, vfs_saf_open_saf_file_method, vfs_saf_content_resolver_object, tree_object, path_object, !!(mode & RETRO_VFS_FILE_ACCESS_READ), !!(mode & RETRO_VFS_FILE_ACCESS_WRITE), !(mode & RETRO_VFS_FILE_ACCESS_UPDATE_EXISTING));
+   result = (*env)->CallStaticIntMethod(env, vfs_saf_vfs_implementation_saf_class,
+         vfs_saf_open_saf_file_method, vfs_saf_content_resolver_object,
+         tree_object, path_object, !!(mode & RETRO_VFS_FILE_ACCESS_READ),
+         !!(mode & RETRO_VFS_FILE_ACCESS_WRITE),
+         !(mode & RETRO_VFS_FILE_ACCESS_UPDATE_EXISTING));
    if ((*env)->ExceptionCheck(env))
       goto error;
+   fd = result;
+
+   if (fd >= 0 && dst)
+   {
+      path_object = (*env)->NewStringUTF(env, dst);
+      if (!path_object)
+         goto error;
+      result = (*env)->CallStaticIntMethod(env, vfs_saf_vfs_implementation_saf_class,
+            vfs_saf_open_saf_file_method, vfs_saf_content_resolver_object,
+            tree_object, path_object, JNI_FALSE, JNI_TRUE, JNI_TRUE);
+      if ((*env)->ExceptionCheck(env))
+         goto error;
+      *out_fd = result;
+   }
 
    (*env)->PopLocalFrame(env, NULL);
    return fd;
@@ -579,7 +599,19 @@ error:
    (*env)->ExceptionDescribe(env);
    (*env)->ExceptionClear(env);
    (*env)->PopLocalFrame(env, NULL);
-   return -1;
+   return fd;
+}
+
+int retro_vfs_file_open_saf(const char *tree, const char *path, unsigned mode)
+{
+   return vfs_saf_open_internal(tree, path, mode, NULL, NULL);
+}
+
+int retro_vfs_copy_open_saf(const char *tree, const char *src,
+      const char *dst, int *out_fd)
+{
+   *out_fd = -1;
+   return vfs_saf_open_internal(tree, src, RETRO_VFS_FILE_ACCESS_READ, dst, out_fd);
 }
 
 int retro_vfs_file_remove_saf(const char *tree, const char *path)

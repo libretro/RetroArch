@@ -162,6 +162,20 @@ static void test_readdir(void)
          "empty directory needs no JNI lookup at close");
 }
 
+static void test_copy_open(void)
+{
+   int dst;
+   /* The fake provider returns numbers, not descriptors to close. */
+   env_lookups = 0;
+   check(retro_vfs_copy_open_saf(TREE, "/big.bin", "/copy.bin", &dst) >= 0
+         && dst >= 0 && env_lookups == 1, "same-tree opens share one JNI environment");
+   check(retro_vfs_copy_open_saf(TREE, "/missing", "/untouched", &dst) == -1
+         && dst == -1 && !retro_vfs_stat_saf(TREE, "/untouched", NULL),
+         "missing source leaves destination absent");
+   check(retro_vfs_copy_open_saf(TREE, "/big.bin", "/missing/file", &dst) >= 0
+         && dst == -1, "failed destination leaves source for caller cleanup");
+}
+
 static void test_mutations(void)
 {
    int64_t size = -1;
@@ -213,6 +227,7 @@ int main(void)
       test_tree_buffer();
       test_stat();
       test_readdir();
+      test_copy_open();
       test_mutations();
       check(retro_vfs_deinit_saf(), "deinit");
    }

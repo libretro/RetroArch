@@ -123,6 +123,12 @@ bool retro_vfs_path_split_content_saf(struct libretro_vfs_implementation_saf_pat
  */
 int retro_vfs_file_open_saf(const char *tree, const char *path, unsigned mode);
 
+/* Return the source descriptor even if opening the destination fails.
+ * The caller owns both nonnegative descriptors. */
+int retro_vfs_copy_open_saf(const char *tree, const char *src,
+      const char *dst, int *out_fd);
+
+
 int retro_vfs_file_remove_saf(const char *tree, const char *path);
 
 /*

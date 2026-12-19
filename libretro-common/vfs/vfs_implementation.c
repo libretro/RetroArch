@@ -716,6 +716,15 @@ static int path_is_saf(const char *p)
          && p[3] == ':' && p[4] == '/' && p[5] == '/'
          && p[6] != '\0');
 }
+
+/* Match through the separator so a longer tree cannot match a prefix. */
+static const char *vfs_saf_shared_suffix(const char *src, const char *suffix,
+      const char *dst)
+{
+   size_t prefix = (size_t)(suffix - src);
+   return src[prefix - 1] == '/' && !strncmp(src, dst, prefix)
+      ? dst + prefix : NULL;
+}
 #endif
 
 int64_t retro_vfs_file_seek_internal(
@@ -4425,17 +4434,16 @@ int retro_vfs_file_rename_impl(const char *old_path, const char *new_path)
       if (path_is_saf(old_path) && path_is_saf(new_path))
       {
          int ret = -1;
-         size_t prefix;
+         const char *suffix;
          struct retro_vfs_saf_path_buffer old_saf, new_saf;
          if (!retro_vfs_path_buffer_saf(&old_saf, old_path))
             return -1;
 
-         /* Include the separator so a longer tree cannot match a prefix.
-          * Different escapes can still denote the same decoded tree. */
-         prefix = (size_t)(old_saf.view.path - old_path);
-         if (old_path[prefix - 1] == '/' && !strncmp(old_path, new_path, prefix))
+         /* Different escapes can still denote the same decoded tree. */
+         suffix = vfs_saf_shared_suffix(old_path, old_saf.view.path, new_path);
+         if (suffix)
             ret = retro_vfs_file_rename_saf(old_saf.view.tree, old_saf.view.path,
-                  old_saf.view.tree, new_path + prefix);
+                  old_saf.view.tree, suffix);
          else if (retro_vfs_path_buffer_saf(&new_saf, new_path))
          {
             ret = retro_vfs_file_rename_saf(old_saf.view.tree, old_saf.view.path,
@@ -6781,35 +6789,51 @@ static int vfs_copy_step_portable(struct retro_vfs_copy_handle *h, int64_t budge
  * the portable path, which is bounded by construction. */
 static bool vfs_cfr_untrusted = false;
 
+/* SAF providers hand back descriptors the kernel can copy between.
+ * Open the source before creating or truncating the destination. */
+static void vfs_copy_open_fds(struct retro_vfs_copy_handle *h)
+{
+#if defined(ANDROID) && defined(HAVE_SAF)
+   struct retro_vfs_saf_path_buffer split;
+   if (path_is_saf(h->src))
+   {
+      const char *suffix;
+      if (!retro_vfs_path_buffer_saf(&split, h->src))
+         return;
+      suffix = vfs_saf_shared_suffix(h->src, split.view.path, h->dst);
+      if (suffix)
+         h->in_fd = retro_vfs_copy_open_saf(split.view.tree, split.view.path,
+               suffix, &h->out_fd);
+      else
+         h->in_fd = retro_vfs_file_open_saf(split.view.tree, split.view.path,
+               RETRO_VFS_FILE_ACCESS_READ);
+      retro_vfs_path_buffer_free_saf(&split);
+      if (suffix)
+         return;
+   }
+   else
+#endif
+      h->in_fd = open(h->src, O_RDONLY | O_CLOEXEC);
+   if (h->in_fd < 0)
+      return;
+#if defined(ANDROID) && defined(HAVE_SAF)
+   if (path_is_saf(h->dst))
+   {
+      if (!retro_vfs_path_buffer_saf(&split, h->dst))
+         return;
+      h->out_fd = retro_vfs_file_open_saf(split.view.tree, split.view.path,
+            RETRO_VFS_FILE_ACCESS_WRITE);
+      retro_vfs_path_buffer_free_saf(&split);
+   }
+   else
+#endif
+      h->out_fd = open(h->dst, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0666);
+}
+
 /* Kernel path: copy_file_range at explicit offsets, resumable from
  * h->done with no state in the kernel between steps.  Returns 1 if it
  * is in use after this call, 0 if the kernel declined before any byte
  * moved (caller falls back to the portable path), -1 on error. */
-/* A descriptor for one end of a kernel copy. A SAF document is opened
- * by its provider, which hands back a descriptor like any other: the
- * kernel copies between it and the other end with no buffer here,
- * and declines with an error the step turns into the portable path
- * when the provider's descriptor is not a file (a pipe, a socket). */
-static int vfs_copy_open_fd(const char *path, bool write)
-{
-#if defined(ANDROID) && defined(HAVE_SAF)
-   if (path_is_saf(path))
-   {
-      struct retro_vfs_saf_path_buffer split;
-      int fd;
-      if (!retro_vfs_path_buffer_saf(&split, path))
-         return -1;
-      fd = retro_vfs_file_open_saf(split.view.tree, split.view.path,
-            write ? RETRO_VFS_FILE_ACCESS_WRITE : RETRO_VFS_FILE_ACCESS_READ);
-      retro_vfs_path_buffer_free_saf(&split);
-      return fd;
-   }
-#endif
-   return write
-      ? open(path, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0666)
-      : open(path, O_RDONLY | O_CLOEXEC);
-}
-
 static int vfs_copy_open_linux(struct retro_vfs_copy_handle *h)
 {
    if (vfs_cfr_untrusted)
@@ -6817,10 +6841,9 @@ static int vfs_copy_open_linux(struct retro_vfs_copy_handle *h)
       VFS_COPY_DBG("open: kernel path retired, portable\n");
       return 0;
    }
-   h->in_fd = vfs_copy_open_fd(h->src, false);
+   vfs_copy_open_fds(h);
    if (h->in_fd < 0)
       return 0;
-   h->out_fd = vfs_copy_open_fd(h->dst, true);
    if (h->out_fd < 0)
    {
       close(h->in_fd);
