@@ -130,7 +130,7 @@ S_BOOL(menu_xmb_plastic_effect_enable, XMB_PLASTIC_EFFECT_ENABLE,
       "xmb_plastic_effect_enable",
       DEFAULT_XMB_PLASTIC_EFFECT_ENABLE, SD_FLAG_NONE, 0, 0,
       "Plastic Effect",
-      "Apply translucent plastic shading and highlights to XMB icons and text.")
+      "Apply translucent plastic shading and highlights to XMB icons, text and context menus.")
 S_BOOL(menu_xmb_ribbon_bloom_enable, XMB_RIBBON_BLOOM_ENABLE,
       "xmb_ribbon_bloom_enable",
       DEFAULT_XMB_RIBBON_BLOOM_ENABLE, SD_FLAG_NONE, 0, 0,

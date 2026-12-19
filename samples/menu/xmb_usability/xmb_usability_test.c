@@ -50,6 +50,10 @@ static unsigned reset_calls;
 static float measured_alpha;
 static unsigned quad_calls;
 static unsigned invalid_quads;
+static bool surface_audit, surface_borrowed;
+static float *surface_colors;
+static unsigned surface_calls;
+static float surface_bottom, surface_top, surface_left, surface_right;
 static const char *expected_label_source;
 static const char *expected_value_source;
 static bool label_borrowed;
@@ -76,6 +80,21 @@ void xmb_test_draw_quad(gfx_display_t *display, void *data, unsigned video_dims,
    (void)y;
    (void)color;
    (void)texture;
+   if (surface_audit)
+   {
+      surface_borrowed = surface_borrowed && color == surface_colors;
+      if (!surface_calls)
+      {
+         surface_bottom = color[3];
+         surface_top = color[11];
+      }
+      else
+      {
+         surface_left = color[3];
+         surface_right = color[7];
+      }
+      surface_calls++;
+   }
    quad_calls++;
    if (!VIDEO_SCALE_W(dims) || !VIDEO_SCALE_H(dims) || ref_dims != video_dims)
       invalid_quads++;
@@ -544,6 +563,7 @@ static void xmb_test_actions(xmb_handle_t *xmb, file_list_t *list)
    video.dims = xmb->last_dims;
    video.menu.font_color_red = video.menu.font_color_green = video.menu.font_color_blue = 255;
    xmb->pointer.pos = VIDEO_POS_PACK(4, bar.y + 4);
+   quad_calls = invalid_quads = 0;
    xmb_draw_action_bar(xmb, &video, NULL, disp_get_ptr());
    CHECK(quad_calls == 5 && invalid_quads == 0,
          "legend backdrop and focus frame must use valid packed geometry");
@@ -1555,6 +1575,54 @@ static void xmb_test_context_ticker(xmb_handle_t *xmb)
    xmb_context_clear(xmb);
 }
 
+static void xmb_test_context_surface(xmb_handle_t *xmb)
+{
+   video_frame_info_t video = {0};
+   float color[16] = {0};
+   unsigned i;
+   video.dims = VIDEO_SCALE_PACK(1280,720);
+   video.menu.font_color_red = video.menu.font_color_green = video.menu.font_color_blue = 255;
+   xmb->font_size = 24;
+   surface_audit = surface_borrowed = true;
+   surface_colors = color;
+   surface_calls = 0;
+   xmb_draw_context_surface(xmb, &video, NULL, disp_get_ptr(), 800, 0,
+         VIDEO_SCALE_PACK(480,720), 1, true, color);
+   CHECK(surface_calls == 1 && surface_bottom == 0.82f && surface_top == 0.82f,
+         "disabled plastic effect preserves the flat context panel");
+   video.menu.flags = VIDEO_MENU_FLAG_XMB_PLASTIC_EFFECT_ENABLE;
+   surface_calls = 0;
+   xmb_draw_context_surface(xmb, &video, NULL, disp_get_ptr(), 800, 0,
+         VIDEO_SCALE_PACK(480,720), 1, true, color);
+   CHECK(surface_calls == 2 && surface_bottom > surface_top
+         && surface_left > surface_right && surface_right == 0,
+         "plastic context panel has a shaded face and fading glass lip");
+   surface_calls = 0;
+   xmb_draw_context_surface(xmb, &video, NULL, disp_get_ptr(), 810, 200,
+         VIDEO_SCALE_PACK(460,36), 0.5f, false, color);
+   CHECK(surface_calls == 2 && surface_top > surface_bottom
+         && fabsf(surface_top - 0.09f) < 0.00001f
+         && fabsf(surface_left - 0.10f) < 0.00001f,
+         "plastic focus highlight and bevel follow the panel fade");
+   surface_calls = 0;
+   xmb_draw_context_surface(xmb, &video, NULL, disp_get_ptr(), 810, 200,
+         VIDEO_SCALE_PACK(460,36), 0, false, color);
+   CHECK(surface_calls == 0 && surface_borrowed,
+         "invisible surfaces do not draw and surfaces reuse caller-owned colors");
+   video.menu.flags = 0;
+   video.menu.font_color_red = video.menu.font_color_green = video.menu.font_color_blue = 0;
+   for (i = 0; i < 16; i += 4)
+      color[i] = color[i + 1] = color[i + 2] = 1;
+   surface_calls = 0;
+   xmb_draw_context_surface(xmb, &video, NULL, disp_get_ptr(), 800, 0,
+         VIDEO_SCALE_PACK(480,720), 1, true, color);
+   CHECK(surface_calls == 1 && color[0] == 1,
+         "light context backgrounds retain their contrast with dark text");
+   CHECK(invalid_quads == 0, "context surfaces use valid bounded geometry");
+   surface_audit = false;
+   surface_colors = NULL;
+}
+
 static void xmb_test_status(xmb_handle_t *xmb)
 {
    static const unsigned sizes[][2] = {{320,240},{1280,720},{1920,1080},{3840,2160}};
@@ -1736,6 +1804,7 @@ int main(int argc, char **argv)
    xmb_test_options_hint(xmb, &list);
    xmb_test_context_footer(xmb);
    xmb_test_context_ticker(xmb);
+   xmb_test_context_surface(xmb);
    xmb_test_controls_setting(argc > 1 ? argv[1] : NULL);
    xmb_test_memory(xmb, &list);
    xmb_test_sparkle_mesh();

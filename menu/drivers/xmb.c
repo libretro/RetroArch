@@ -7629,6 +7629,49 @@ static void xmb_draw_context_parent(xmb_handle_t *xmb,
    }
 }
 
+static void xmb_draw_context_surface(const xmb_handle_t *xmb,
+      const video_frame_info_t *video, void *userdata, gfx_display_t *display,
+      int x, int y, unsigned dims, float alpha, bool panel, float *color)
+{
+   unsigned i;
+   bool plastic = (video->menu.flags & VIDEO_MENU_FLAG_XMB_PLASTIC_EFFECT_ENABLE) != 0;
+   if (alpha <= 0 || !VIDEO_SCALE_W(dims) || !VIDEO_SCALE_H(dims))
+      return;
+   gfx_display_set_alpha(color, alpha * (panel ? 0.82f : 0.08f));
+   if (plastic)
+   {
+      /* Quad corners are bottom-left/right, then top-left/right. */
+      color[3] = color[7] = alpha * (panel ? 0.82f : 0.06f);
+      color[11] = color[15] = alpha * (panel ? 0.74f : 0.18f);
+   }
+   gfx_display_draw_quad(display, userdata, video->dims, x, y, dims,
+         video->dims, color, NULL);
+   if (!plastic)
+      return;
+   /* Reuse the caller's corner colors for the glass lip or row bevel.
+    * No texture, offscreen pass or intermediate color buffer is needed. */
+   for (i = 0; i < 16; i += 4)
+   {
+      color[i] = video->menu.font_color_red / 255.0f;
+      color[i + 1] = video->menu.font_color_green / 255.0f;
+      color[i + 2] = video->menu.font_color_blue / 255.0f;
+   }
+   gfx_display_set_alpha(color, alpha * (panel ? 0.12f : 0.20f));
+   if (panel)
+   {
+      unsigned width = MIN(VIDEO_SCALE_W(dims), (unsigned)MAX(4.0f, xmb->font_size * 0.75f));
+      color[7] = color[15] = 0;
+      gfx_display_draw_quad(display, userdata, video->dims, x, y,
+            VIDEO_SCALE_PACK(width, VIDEO_SCALE_H(dims)), video->dims, color, NULL);
+   }
+   else
+   {
+      unsigned height = MIN(VIDEO_SCALE_H(dims), (unsigned)MAX(1.0f, xmb->font_size / 24.0f));
+      gfx_display_draw_quad(display, userdata, video->dims, x, y,
+            VIDEO_SCALE_PACK(VIDEO_SCALE_W(dims), height), video->dims, color, NULL);
+   }
+}
+
 static void xmb_draw_context_panel(xmb_handle_t *xmb,
       const video_frame_info_t *video_info, bool shadows, void *userdata,
       gfx_display_t *p_disp, file_list_t *list, size_t selection,
@@ -7653,10 +7696,9 @@ static void xmb_draw_context_panel(xmb_handle_t *xmb,
    for (j = 0; j < 16; j += 4)
       color[j] = color[j + 1] = color[j + 2] = backdrop;
    gfx_display_blend_begin(p_disp->dispctx, userdata);
-   gfx_display_set_alpha(color, xmb->alpha * xmb->context_progress * 0.82f);
-   gfx_display_draw_quad(p_disp, userdata, video_info->dims, layout.x, 0,
+   xmb_draw_context_surface(xmb, video_info, userdata, p_disp, layout.x, 0,
          VIDEO_SCALE_PACK(layout.width, VIDEO_SCALE_H(video_info->dims)),
-         video_info->dims, color, NULL);
+         xmb->alpha * xmb->context_progress, true, color);
    end = MIN(list->size, layout.first + layout.rows);
    {
       int y = layout.y + (int)(MAX(0.0f, MIN(xmb->context_focus,
@@ -7667,12 +7709,11 @@ static void xmb_draw_context_panel(xmb_handle_t *xmb,
          color[j + 1] = video_info->menu.font_color_green / 255.0f;
          color[j + 2] = video_info->menu.font_color_blue / 255.0f;
       }
-      gfx_display_set_alpha(color, xmb->alpha * xmb->context_progress * 0.08f);
-      gfx_display_draw_quad(p_disp, userdata, video_info->dims,
+      xmb_draw_context_surface(xmb, video_info, userdata, p_disp,
             layout.x + (int)(padding * 0.5f), y + layout.row_height / 10,
             VIDEO_SCALE_PACK(MAX(1, layout.width - (int)padding),
                MAX(1, layout.row_height * 4 / 5)),
-            video_info->dims, color, NULL);
+            xmb->alpha * xmb->context_progress, false, color);
    }
    for (i = layout.first; i < end; i++)
    {
@@ -10980,8 +11021,12 @@ static void xmb_frame(void *data, video_frame_info_t *video_info)
    if (ctx_gen != xmb->context_generation)
       goto ctx_destroyed;
 
+   /* The plastic font shader fades dark material. Keep dark lettering
+    * opaque so it stays readable on the light context surface. */
    xmb->raster_block.xmb_plastic  =
-         (video_info->menu.flags & VIDEO_MENU_FLAG_XMB_PLASTIC_EFFECT_ENABLE) != 0;
+         (video_info->menu.flags & VIDEO_MENU_FLAG_XMB_PLASTIC_EFFECT_ENABLE) != 0
+         && MAX(video_info->menu.font_color_red,
+               MAX(video_info->menu.font_color_green, video_info->menu.font_color_blue)) >= 128;
    xmb->raster_block2.xmb_plastic = xmb->raster_block.xmb_plastic;
    font_driver_bind_block(xmb->font,  &xmb->raster_block);
    font_driver_bind_block(xmb->font2, &xmb->raster_block2);
