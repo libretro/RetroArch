@@ -213,8 +213,7 @@ static void input_autoconfigure_free(retro_task_t *task)
 static unsigned input_autoconfigure_tuple_affinity(
       autoconfig_handle_t *autoconfig_handle,
       uint16_t config_vid, uint16_t config_pid,
-      const char *config_device, const char *config_phys,
-      int alt)
+      bool name_match, const char *config_phys, int alt)
 {
    unsigned affinity = 0;
 
@@ -242,10 +241,7 @@ static unsigned input_autoconfigure_tuple_affinity(
 #endif
 
    /* Check for matching device name */
-   if (     config_device
-         && *config_device
-         && string_is_equal(config_device,
-               autoconfig_handle->device_info.name))
+   if (name_match)
       affinity += 20;
 
    /* Check for matching physical location */
@@ -335,7 +331,8 @@ static unsigned input_autoconfigure_get_config_file_affinity(
 
       affinity = input_autoconfigure_tuple_affinity(
             autoconfig_handle, config_vid, config_pid,
-            config_device, config_phys, i);
+            *config_device && string_is_equal(config_device,
+               autoconfig_handle->device_info.name), config_phys, i);
 
       if (max_affinity < affinity)
          max_affinity = affinity;
@@ -613,9 +610,9 @@ static void input_autoconfigure_index_collect(
  * only directory, out of space) is ignored: the index is an
  * optimisation, and without one every connect scans as before. */
 static void input_autoconfigure_index_write(
-      autoconfig_handle_t *autoconfig_handle, const char *dir)
+      autoconfig_handle_t *autoconfig_handle, const char *dir,
+      char *index_path, size_t path_size)
 {
-   char index_path[PATH_MAX_LENGTH];
    char index_val[32];
    config_file_t *index_build = autoconfig_handle->index_build;
    int64_t total_size         = 0;
@@ -658,7 +655,7 @@ static void input_autoconfigure_index_write(
    config_set_string(index_build, "__newest_mtime", index_val);
 
    fill_pathname_join_special(index_path, dir,
-         AUTOCONFIG_INDEX_NAME, sizeof(index_path));
+         AUTOCONFIG_INDEX_NAME, path_size);
    index_build->flags |= CONF_FILE_FLG_MODIFIED;
    /* Not fatal - a missing index just means the next connect does
     * the full directory scan - but silently rebuilding it on every
@@ -678,9 +675,8 @@ static void input_autoconfigure_index_write(
  * miss or doubt, and the caller performs the full scan. */
 static config_file_t *input_autoconfigure_index_try(
       autoconfig_handle_t *autoconfig_handle, const char *dir,
-      unsigned *affinity)
+      unsigned *affinity, char *path, size_t path_size)
 {
-   char index_path[PATH_MAX_LENGTH];
    config_file_t *index_conf = NULL;
    config_file_t *winner     = NULL;
    struct config_entry_list *fp_entry;
@@ -690,12 +686,13 @@ static config_file_t *input_autoconfigure_index_try(
    int dir_count             = 0;
    int version               = 0;
    int best_file             = -1;
+   size_t name_len;
    unsigned best_affinity    = 0;
    unsigned fi;
 
-   fill_pathname_join_special(index_path, dir,
-         AUTOCONFIG_INDEX_NAME, sizeof(index_path));
-   if (!(index_conf = config_file_new(index_path)))
+   fill_pathname_join_special(path, dir,
+         AUTOCONFIG_INDEX_NAME, path_size);
+   if (!(index_conf = config_file_new(path)))
       return NULL;
 
    /* Header */
@@ -767,6 +764,7 @@ static config_file_t *input_autoconfigure_index_try(
    }
 
    /* Rank every recorded tuple with the real affinity function */
+   name_len = strlen(autoconfig_handle->device_info.name);
    for (fi = 0; fi < (unsigned)file_count; fi++)
    {
       int i;
@@ -777,7 +775,6 @@ static config_file_t *input_autoconfigure_index_try(
          const char *p;
          const char *tab;
          char *endp;
-         char config_device[NAME_MAX_LENGTH];
          unsigned config_vid, config_pid, a;
          const char *config_phys;
          size_t device_len;
@@ -800,15 +797,16 @@ static config_file_t *input_autoconfigure_index_try(
          if (!(tab = strchr(p, '\t')))
             continue;
          device_len = (size_t)(tab - p);
-         if (device_len >= sizeof(config_device))
-            device_len = sizeof(config_device) - 1;
-         memcpy(config_device, p, device_len);
-         config_device[device_len] = '\0';
+         /* Preserve the old name limit while borrowing the index field. */
+         if (device_len >= NAME_MAX_LENGTH)
+            device_len = NAME_MAX_LENGTH - 1;
          config_phys = tab + 1;
 
          a = input_autoconfigure_tuple_affinity(autoconfig_handle,
                (uint16_t)config_vid, (uint16_t)config_pid,
-               config_device, config_phys, i);
+               name_len && device_len == name_len &&
+               !memcmp(p, autoconfig_handle->device_info.name, name_len),
+               config_phys, i);
          if (a > best_affinity)
          {
             best_affinity = a;
@@ -831,7 +829,6 @@ static config_file_t *input_autoconfigure_index_try(
    /* Open only the winner and verify the claim against the file */
    {
       char index_key[32];
-      char profile_path[PATH_MAX_LENGTH];
       struct config_entry_list *entry;
       int64_t f_size    = 0;
       int64_t f_len     = 0;
@@ -846,8 +843,8 @@ static config_file_t *input_autoconfigure_index_try(
          config_file_free(index_conf);
          return NULL;
       }
-      fill_pathname_join_special(profile_path, dir, entry->value,
-            sizeof(profile_path));
+      fill_pathname_join_special(path, dir, entry->value,
+            path_size);
 
       snprintf(index_key, sizeof(index_key), "s%d", best_file);
       {
@@ -857,7 +854,7 @@ static config_file_t *input_autoconfigure_index_try(
       }
       config_file_free(index_conf);
 
-      if (     !filestream_read_file(profile_path,
+      if (     !filestream_read_file(path,
                   (void**)&f_buf, &f_len)
             || !f_buf)
          return NULL;
@@ -870,7 +867,7 @@ static config_file_t *input_autoconfigure_index_try(
       }
 
       if (!(winner = config_file_new_take_string(f_buf, (size_t)f_len,
-            profile_path)))
+            path)))
          return NULL;
 
       real_affinity = input_autoconfigure_get_config_file_affinity(
@@ -921,6 +918,7 @@ static bool input_autoconfigure_scan_config_files_external(
    while (budget > 0)
    {
       const char *entry_name;
+      /* Index and profile loads each keep their own path. */
       char        config_file_path[PATH_MAX_LENGTH];
       config_file_t *config = NULL;
       unsigned    affinity  = 0;
@@ -943,7 +941,8 @@ static bool input_autoconfigure_scan_config_files_external(
          autoconfig_handle->scan_dir_start_affinity  =
                autoconfig_handle->scan_max_affinity;
          if ((config = input_autoconfigure_index_try(
-               autoconfig_handle, dir, &affinity)))
+               autoconfig_handle, dir, &affinity, config_file_path,
+               sizeof(config_file_path))))
          {
             if (autoconfig_handle->scan_best)
                config_file_free(autoconfig_handle->scan_best);
@@ -980,7 +979,8 @@ static bool input_autoconfigure_scan_config_files_external(
                      && (autoconfig_handle->scan_max_affinity >
                           autoconfig_handle->scan_dir_start_affinity)))
             input_autoconfigure_index_write(autoconfig_handle,
-                  dirs[autoconfig_handle->scan_dir_idx]);
+                  dirs[autoconfig_handle->scan_dir_idx],
+                  config_file_path, sizeof(config_file_path));
          else if (autoconfig_handle->index_build)
          {
             config_file_free(autoconfig_handle->index_build);
@@ -1120,10 +1120,9 @@ static unsigned input_autoconfigure_builtin_affinity(
       if (!q)
          return 1;
       _len = (size_t)(q - s);
-      /* An equal name is passed as the device's own string */
       if (_len && !strncmp(name, s, _len) && name[_len] == '\0')
          return input_autoconfigure_tuple_affinity(
-               autoconfig_handle, 0, 0, name, NULL, 0);
+               autoconfig_handle, 0, 0, true, NULL, 0);
       return 0;
    }
 
@@ -1136,7 +1135,7 @@ static unsigned input_autoconfigure_builtin_affinity(
    if (*end != '\n')
       return 1;
    return input_autoconfigure_tuple_affinity(autoconfig_handle,
-         (uint16_t)vid, (uint16_t)pid, NULL, NULL, 0);
+         (uint16_t)vid, (uint16_t)pid, false, NULL, 0);
 }
 
 static bool input_autoconfigure_scan_config_files_internal(
