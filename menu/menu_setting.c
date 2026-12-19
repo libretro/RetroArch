@@ -2333,24 +2333,23 @@ struct bind_label_block
    size_t remaining;
 };
 
-/* Generated names and descriptions often come from stack buffers.
+/* Reserve writable name storage and copy the description if needed.
  * Only the name owns the block. A zero description size borrows
  * a static translation instead of storing a second string. */
-static VIDEO_NOINLINE struct setting_labels setting_copy_labels_sized(
-      const char *name, const char *description,
+static VIDEO_NOINLINE char *setting_reserve_labels(
+      struct setting_labels *labels, const char *description,
       size_t name_size, size_t desc_size, struct bind_label_block *pool)
 {
    enum { BIND_BLOCK_SIZE = 256 };
-   struct setting_labels labels;
    char *block = NULL;
-   labels.flags = SD_FREE_FLAG_NAME;
+   labels->flags = SD_FREE_FLAG_NAME;
    if (name_size <= SIZE_MAX - desc_size)
    {
       size_t bytes = name_size + desc_size;
       if (pool && bytes <= pool->remaining)
       {
          block            = pool->next;
-         labels.flags     = 0;
+         labels->flags     = 0;
       }
       else if (pool && bytes <= BIND_BLOCK_SIZE / 2)
       {
@@ -2371,28 +2370,33 @@ static VIDEO_NOINLINE struct setting_labels setting_copy_labels_sized(
    if (!block)
    {
       /* Separate copies may still fit in a fragmented heap. */
-      labels.name        = strdup(name);
-      labels.description = desc_size ? strdup(description) : description;
+      block = (char*)malloc(name_size);
+      labels->name = block;
+      labels->description = desc_size ? strdup(description) : description;
       if (desc_size)
-         labels.flags |= SD_FREE_FLAG_SHORT;
-      return labels;
+         labels->flags |= SD_FREE_FLAG_SHORT;
+      return block;
    }
-   memcpy(block, name, name_size);
-   labels.name        = block;
-   labels.description = description;
+   labels->name        = block;
+   labels->description = description;
    if (desc_size)
    {
       memcpy(block + name_size, description, desc_size);
-      labels.description = block + name_size;
+      labels->description = block + name_size;
    }
-   return labels;
+   return block;
 }
 
 static VIDEO_NOINLINE struct setting_labels setting_copy_labels(const char *name,
       const char *description)
 {
-   return setting_copy_labels_sized(name, description,
-         strlen(name) + 1, strlen(description) + 1, NULL);
+   struct setting_labels labels;
+   size_t size = strlen(name) + 1;
+   char *dst = setting_reserve_labels(&labels, description,
+         size, strlen(description) + 1, NULL);
+   if (dst)
+      memcpy(dst, name, size);
+   return labels;
 }
 
 #if defined(HAVE_NETWORKING) || (defined(HAVE_VIDEO_WINDOWS) && !defined(VIDEO_WINDOWS_PLACED))
@@ -2565,8 +2569,12 @@ static VIDEO_NOINLINE struct setting_labels player_setting_label(
 {
    char key[64];
    size_t len = setting_numbered_key(key, sizeof(key), format, player->number);
-   return setting_copy_labels_sized(key, description, len + 1,
+   struct setting_labels labels;
+   char *dst = setting_reserve_labels(&labels, description, len + 1,
          player->description_size, &player->block);
+   if (dst)
+      memcpy(dst, key, len + 1);
+   return labels;
 }
 
 static VIDEO_NOINLINE void config_uint_alt(
@@ -2819,10 +2827,8 @@ static VIDEO_NOINLINE void config_bind_alt(
       uint32_t player_offset,
       const char *name, const char *SHORT,
       const struct retro_keybind_def *default_value,
-      rarch_setting_group_info_t *group_info,
-      rarch_setting_group_info_t *subgroup_info,
-      const char *parent_group, struct bind_label_block *block,
-      size_t name_size, size_t desc_size)
+      const char *prefix, size_t prefix_len, struct bind_label_block *block,
+      size_t base_size, size_t desc_size)
 {
    static const setting_actions_t actions = {
       setting_bind_action_ok,
@@ -2840,7 +2846,19 @@ static VIDEO_NOINLINE void config_bind_alt(
       return;
 
    if (block)
-      labels = setting_copy_labels_sized(name, SHORT, name_size, desc_size, block);
+   {
+      size_t size = prefix_len + base_size;
+      char *dst;
+      if (size > NAME_MAX_LENGTH)
+         size = NAME_MAX_LENGTH;
+      dst = setting_reserve_labels(&labels, SHORT, size, desc_size, block);
+      if (dst)
+      {
+         memcpy(dst, prefix, prefix_len);
+         memcpy(dst + prefix_len, name, size - prefix_len);
+         dst[size - 1] = '\0';
+      }
+   }
    /* The caller sets bind_type. The row identifies the player but
     * does not hold a pointer to the live binding. */
    row = &(*list)[list_info->index++];
@@ -15087,18 +15105,18 @@ static bool setting_append_list_input_player_options(
       bool input_descriptor_label_show   = settings->bools.input_descriptor_label_show
             && core_has_set_input_descriptor();
       bool input_descriptor_hide_unbound = settings->bools.input_descriptor_hide_unbound;
-      char name[NAME_MAX_LENGTH];
+      char prefix[sizeof(player.number) + 2];
       size_t prefix_len = number_len + 2;
 
-      name[0] = 'p';
-      memcpy(name + 1, player.number, number_len);
-      name[prefix_len - 1] = '_';
+      prefix[0] = 'p';
+      memcpy(prefix + 1, player.number, number_len);
+      prefix[prefix_len - 1] = '_';
 
       for (j = 0; j < RARCH_FIRST_META_KEY; j++)
       {
          char label[NAME_MAX_LENGTH];
          const char *description = label;
-         size_t name_size, label_size;
+         size_t label_size;
          const struct input_bind_map *map;
          i = (j < RARCH_ANALOG_BIND_LIST_END)
                ? input_config_bind_order[j]
@@ -15145,22 +15163,9 @@ static bool setting_append_list_input_player_options(
             }
          }
 
-         name_size = prefix_len + map->base_size;
-         if (name_size > sizeof(name))
-            name_size = sizeof(name);
-         memcpy(name + prefix_len, map->base, name_size - prefix_len);
-         name[name_size - 1] = '\0';
-
-         config_bind_alt(
-               list, list_info,
-               user,
-               name,
-               description,
-               input_config_bind_def(user, i),
-               &group_info,
-               &subgroup_info,
-               parent_group, &player.block,
-               name_size, label_size);
+         config_bind_alt(list, list_info, user, map->base, description,
+               input_config_bind_def(user, i), prefix, prefix_len,
+               &player.block, map->base_size, label_size);
          (*list)[list_info->index - 1].bind_type = i + MENU_SETTINGS_BIND_BEGIN;
       }
    }
@@ -19529,7 +19534,7 @@ static void settings_build_input_hotkey(
                   map->base,
                   msg_hash_to_str(map->desc),
                   input_config_bind_def(0, i),
-                  &group_info, &subgroup_info, parent_group, NULL, 0, 0);
+                  NULL, 0, NULL, 0, 0);
             (*list)[list_info->index - 1].ui_type        = ST_UI_TYPE_BIND_BUTTON;
             (*list)[list_info->index - 1].bind_type      = i + MENU_SETTINGS_BIND_BEGIN;
             MENU_SETTINGS_LIST_CURRENT_ADD_ENUM_IDX_PTR(list, list_info,
