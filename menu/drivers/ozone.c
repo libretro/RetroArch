@@ -13314,6 +13314,15 @@ static enum ozone_confirm_action ozone_confirm_for_selection(
    return OZONE_CONFIRM_OK;
 }
 
+static float ozone_entry_top(const ozone_handle_t *ozone, const ozone_node_t *node)
+{
+   return ozone->dimensions.header_height
+         + ozone->dimensions.spacer_1px
+         + ozone->dimensions.entry_padding_vertical
+         + ozone->animations.scroll_y
+         + node->position_y;
+}
+
 static void ozone_render(void *data,
       unsigned dims,
       bool is_idle)
@@ -13862,11 +13871,7 @@ static void ozone_render(void *data,
             break;
 
          /* Get current entry y position */
-         entry_y = ozone->dimensions.header_height
-               + ozone->dimensions.spacer_1px
-               + ozone->dimensions.entry_padding_vertical
-               + ozone->animations.scroll_y
-               + node->position_y;
+         entry_y = ozone_entry_top(ozone, node);
 
          /* Check whether this is the first on screen entry */
          if (!first_entry_found)
@@ -17462,6 +17467,23 @@ static bool ozone_hits_row_cover(ozone_handle_t *ozone, file_list_t *list,
          GFX_THUMBNAIL_ALIGN_CENTRE);
 }
 
+/* The pointer index survives a miss. Recheck the release against the
+ * scrolled row before allowing a Settings search result to change. */
+static bool ozone_search_result_hit(const ozone_handle_t *ozone,
+      const file_list_t *list, unsigned ptr, unsigned x, unsigned y)
+{
+   const ozone_node_t *node = (const ozone_node_t*)list->list[ptr].userdata;
+   int padding = ozone->depth == 1
+         ? ozone->dimensions.entry_padding_horizontal_half
+         : ozone->dimensions.entry_padding_horizontal_full;
+   float top;
+   if (!node || x <= ozone->dimensions_sidebar_width + ozone->sidebar_offset + padding
+         || x >= VIDEO_SCALE_W(ozone->last_dims) - ozone->animations.thumbnail_bar_position - padding)
+      return false;
+   top = ozone_entry_top(ozone, node);
+   return y > top && y < top + OZONE_NODE_HEIGHT(node);
+}
+
 static int ozone_pointer_up(void *userdata,
       unsigned x,
       unsigned y,
@@ -17578,6 +17600,9 @@ static int ozone_pointer_up(void *userdata,
                && ((int)x > (int)(ozone->dimensions_sidebar_width + ozone->sidebar_offset))
                && ((int)x < (int)((float)width - ozone->animations.thumbnail_bar_position)))
          {
+            bool search = menu_settings_search_active();
+            if (search && !ozone_search_result_hit(ozone, selection_buf, ptr, x, y))
+               return 0;
             if (ozone_uses_cover_details(ozone)
                   && !(ozone->flags & OZONE_FLAG_CURSOR_IN_SIDEBAR)
                   && ozone_hits_row_cover(ozone, selection_buf, ptr, x, y))
@@ -17597,16 +17622,12 @@ static int ozone_pointer_up(void *userdata,
                if (ptr != selection)
                   menu_st->selection_ptr = ptr;
 
-               /* If we are not currently in the sidebar,
-                * perform a MENU_ACTION_SELECT on currently
-                * active item
-                * > NOTE 1: Cannot perform a 'leave sidebar' operation
-                *   and a MENU_ACTION_SELECT at the same time...
-                * > NOTE 2: We still use 'selection' (i.e. old selection
-                *   value) here. This ensures that ozone_menu_entry_action()
-                *   registers any change due to the above automatic
-                *   'pointer item' activation, and thus operates
-                *   on the correct target entry */
+               /* A direct tap targets a specific result. Leave the sidebar
+                * first, then pass the old selection so the dispatcher
+                * reloads the tapped row when the selection changed. */
+               if (search && (ozone->flags & OZONE_FLAG_CURSOR_IN_SIDEBAR))
+                  ozone_leave_sidebar(ozone, ozone_collapse_sidebar, sidebar_tag,
+                        MENU_REMEMBER_SELECTION_OFF);
                if (!(ozone->flags & OZONE_FLAG_CURSOR_IN_SIDEBAR))
                   return ozone_menu_entry_action(ozone, entry,
                         selection, MENU_ACTION_SELECT);
@@ -17690,6 +17711,8 @@ static int ozone_pointer_up(void *userdata,
                && ((int)y < (int)(height - ozone->dimensions.footer_height))
                && (ptr < entries_end)
                && (ptr == selection)
+               && (!menu_settings_search_active() ||
+                     ozone_search_result_hit(ozone, selection_buf, ptr, x, y))
                && ((int)x > ozone->dimensions_sidebar_width + ozone->sidebar_offset)
                && ((int)x < width - ozone->animations.thumbnail_bar_position))
             return ozone_menu_entry_action(ozone,

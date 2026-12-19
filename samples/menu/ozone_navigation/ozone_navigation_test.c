@@ -1515,6 +1515,67 @@ static void check_zoom_bars(void)
          "zooming back to fit restores bars");
 }
 
+static unsigned settings_taps;
+static size_t settings_tapped_row;
+
+static int record_settings_tap(const char *path, const char *label,
+      unsigned type, size_t idx, size_t entry_idx)
+{
+   (void)path;
+   (void)label;
+   (void)type;
+   (void)entry_idx;
+   settings_taps++;
+   settings_tapped_row = idx;
+   return 0;
+}
+
+static void check_settings_search_pointer(ozone_handle_t *ozone,
+      struct item_file *row)
+{
+   struct menu_state *menu = menu_state_get_ptr();
+   static menu_file_list_cbs_t cbs;
+   menu_entry_t entry = {0};
+   static ozone_node_t nodes[2];
+   unsigned i;
+   cbs.action_select = record_settings_tap;
+   ozone->last_dims = VIDEO_SCALE_PACK(800, 600);
+   ozone->dimensions.header_height = 60;
+   ozone->dimensions.entry_padding_horizontal_half = 20;
+   ozone->dimensions_sidebar_width = 180;
+   ozone->animations.scroll_y = -40;
+   for (i = 0; i < 2; i++)
+   {
+      nodes[i].position_y = i * 100;
+      OZONE_NODE_SET_HEIGHT(&nodes[i], 100);
+      row[i].userdata = &nodes[i];
+      row[i].actiondata = &cbs;
+   }
+   for (i = 0; i < 2; i++)
+   {
+      ozone->pointer.type = i ? MENU_POINTER_MOUSE : MENU_POINTER_TOUCHSCREEN;
+      ozone->flags |= OZONE_FLAG_CURSOR_IN_SIDEBAR;
+      menu->selection_ptr = 0;
+      settings_taps = 0;
+      ozone_pointer_up(ozone, 300, 195, 1, MENU_INPUT_GESTURE_TAP, NULL, &entry, 0);
+      CHECK(settings_taps == 1 && settings_tapped_row == 1 &&
+            !(ozone->flags & OZONE_FLAG_CURSOR_IN_SIDEBAR),
+            "one tap from sidebar activates only the touched result");
+      settings_taps = 0;
+      ozone_pointer_up(ozone, 300, 235, 0, MENU_INPUT_GESTURE_TAP, NULL, &entry, 0);
+      CHECK(menu->selection_ptr == 1, "blank space preserves the selected result");
+      ozone_pointer_up(ozone, 300, 235, 1, MENU_INPUT_GESTURE_TAP, NULL, &entry, 0);
+      ozone_pointer_up(ozone, 190, 195, 1, MENU_INPUT_GESTURE_TAP, NULL, &entry, 0);
+      ozone_pointer_up(ozone, 300, 195, 1, MENU_INPUT_GESTURE_SHORT_PRESS, NULL, &entry, 0);
+      CHECK(!settings_taps, "blank space, padding and a short hold do not activate results");
+   }
+   for (i = 0; i < 2; i++)
+   {
+      row[i].userdata = NULL;
+      row[i].actiondata = NULL;
+   }
+}
+
 static void check_settings_search_right(ozone_handle_t *ozone)
 {
    struct menu_state *menu = menu_state_get_ptr();
@@ -1588,6 +1649,10 @@ static void check_settings_search_right(ozone_handle_t *ozone)
          == MENU_ACTION_ACCESSIBILITY_SPEAK_LABEL &&
          !(ozone->flags & OZONE_FLAG_CURSOR_IN_SIDEBAR),
          "OK enters results without activating a setting");
+   search.selection[0] = 4;
+   check_settings_search_pointer(ozone, row);
+   CHECK(menu_entries_search_pop(&menu->selection_ptr) && menu->selection_ptr == 4
+         && !menu_settings_search_active(), "clearing search restores the original row");
    menu->entries.list = saved;
    menu->driver_ctx = driver;
    menu->thumbnail_path_data = saved_paths;
