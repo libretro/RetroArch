@@ -1140,6 +1140,28 @@ int main(void)
    FILE *f;
 
    for (i = 0; i < n; i++) ref[i] = (uint8_t)(i * 211 + 13);
+   /* A whole first read can use an owned buffer. The same file
+    * one byte over the limit still uses a moving window. */
+   f = fopen(path, "wb"); fwrite(ref, 1, 65536, f); fclose(f);
+   if (!(dt = data_transfer_open_window_ex(path, 0, 65536)))
+   { fail("open resident window"); return 1; }
+   base = data_transfer_window_base(dt, &blen);
+   if (!base || blen != 65536 || data_transfer_window_is_reserved(dt)
+         || data_transfer_window_resident(dt) != blen
+         || memcmp(base, ref, blen))
+      fail("resident first read");
+   data_transfer_free(dt);
+
+   if (!(dt = data_transfer_open_window_ex(path, 0, 65535)))
+   { fail("open above resident limit"); return 1; }
+   base = data_transfer_window_base(dt, &blen);
+   if ((data_transfer_window_is_reserved(dt)
+            && data_transfer_window_resident(dt) != 0)
+         || !base || blen != 65536 || !data_transfer_window_extend(dt, blen)
+         || memcmp(base, ref, blen))
+      fail("window above resident limit");
+   data_transfer_free(dt);
+
    f = fopen(path, "wb"); fwrite(ref, 1, n, f); fclose(f);
 
    printf("reservations %s on this build\n",

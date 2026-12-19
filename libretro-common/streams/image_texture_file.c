@@ -54,7 +54,10 @@ bool image_texture_load_request_sink_probe(struct texture_image *out_img,
    if (out_img && image_loader_window_supported(type)
          && data_transfer_reserve_supported())
    {
-      data_transfer_t *window = data_transfer_open_window(path, 0);
+      /* The first image_loader_step_window asks for up to 64 KiB.
+       * Keep cancellable loads lazy until the initial abort check. */
+      data_transfer_t *window = data_transfer_open_window_ex(path, 0,
+            should_abort ? 0 : 65536);
       if (window)
       {
          image_loader_t *l = image_loader_new(type, req);

@@ -26,6 +26,7 @@
  * reader and closes the file with the transfer. */
 
 #include <stdint.h>
+#include <stdlib.h>
 
 #include <streams/file_stream.h>
 #include <streams/data_transfer_file.h>
@@ -112,6 +113,12 @@ data_transfer_t *data_transfer_open_prefix(const char *path,
 
 data_transfer_t *data_transfer_open_window(const char *path, size_t keep)
 {
+   return data_transfer_open_window_ex(path, keep, 0);
+}
+
+data_transfer_t *data_transfer_open_window_ex(const char *path, size_t keep,
+      size_t first_read)
+{
    data_transfer_t *dt;
    size_t           len = 0;
    RFILE           *f   = data_transfer_file_open(path, &len);
@@ -121,6 +128,23 @@ data_transfer_t *data_transfer_open_window(const char *path, size_t keep)
    if ((dt = data_transfer_file_view(f, len, true)))
       return dt;
 #endif
+   /* A single read would commit the whole reservation. Avoid the
+    * reserve/commit/release cycle and let the view own the bytes.
+    * A short read falls back to the normal offset reader. */
+   if (len <= first_read)
+   {
+      uint8_t *buf = (uint8_t*)malloc(len);
+      if (buf)
+      {
+         if (filestream_read(f, buf, (int64_t)len) == (int64_t)len
+               && (dt = data_transfer_window_from_view(buf, len, buf, free)))
+         {
+            filestream_close(f);
+            return dt;
+         }
+         free(buf);
+      }
+   }
    if (!(dt = data_transfer_open_window_reader(len, keep,
                data_transfer_file_read_at, f)))
    {
