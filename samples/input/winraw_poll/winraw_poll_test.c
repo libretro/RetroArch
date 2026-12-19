@@ -95,7 +95,7 @@ static UINT WINAPI test_raw_buffer(PRAWINPUT buf, PUINT size, UINT header)
       ri->header.dwSize  = 64;
       ri->header.hDevice = (HANDLE)(uintptr_t)(i == 2 ? 2 : 1);
       hid->dwSizeHid     = 7;
-      hid->dwCount       = i == 2 ? 2 : 1;
+      hid->dwCount       = i == 1 ? 1 : 2;
    }
    return 3;
 }

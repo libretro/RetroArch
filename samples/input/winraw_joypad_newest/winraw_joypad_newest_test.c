@@ -401,6 +401,42 @@ int main(void)
       winraw_joypad_parse_held();
    }
 
+   /* A run can cross a record boundary. Keep the earlier ID, and
+    * flush four distinct IDs before skipping a superseded fifth. */
+   {
+      union { RAWHID hid; BYTE bytes[16]; } successor;
+      BYTE mixed[] = { 2, 7, 8, 9,  1, 0, 0, 0,  1, 4, 5, 6 };
+      BYTE full[]  = { 2, 0, 0, 0,  3, 0, 0, 0,  4, 0, 0, 0,
+                       5, 0, 0, 0,  1, 0, 0, 0 };
+      unsigned long before;
+      memset(&successor, 0, sizeof(successor));
+      successor.hid.dwSizeHid   = 4;
+      successor.hid.dwCount     = 1;
+      successor.hid.bRawData[0] = 1;
+      report_copies = 0;
+      winraw_joypad_take_hid(HELD, mixed, 4, 3, &successor.hid);
+      memset(mixed, 0, sizeof(mixed));
+      winraw_joypad_take_hid(HELD, successor.hid.bRawData, 4, 1, NULL);
+      if (report_copies != 2 || winraw_joypad_held[0].count != 2
+            || winraw_joypad_held[0].data[0][1] != 7)
+      {
+         printf("FAIL: mixed adjacent records needed %u copies\n", report_copies);
+         failures++;
+      }
+      winraw_joypad_parse_held();
+
+      before = parses;
+      report_copies = 0;
+      winraw_joypad_take_hid(HELD, full, 4, 5, &successor.hid);
+      if (report_copies || parses != before + 4)
+      {
+         printf("FAIL: superseded fifth ID needed %u copies\n", report_copies);
+         failures++;
+      }
+      winraw_joypad_take_hid(HELD, successor.hid.bRawData, 4, 1, NULL);
+      winraw_joypad_parse_held();
+   }
+
    /* Two runs in one raw input record. The caller reuses the buffer
     * immediately, so the final report of each run must be owned. */
    {

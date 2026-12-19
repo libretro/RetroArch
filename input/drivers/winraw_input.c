@@ -1724,7 +1724,7 @@ static void winraw_drain(winraw_input_t *wr)
             const RAWHID *following = NULL;
             /* Lend only the next record in this read, and only for
              * the same controller. Neither pointer survives the call. */
-            if (i + 1 < n && hid->dwCount == 1)
+            if (i + 1 < n)
             {
                const RAWINPUT *other = (const RAWINPUT*)p;
                if (other->header.dwType == RIM_TYPEHID

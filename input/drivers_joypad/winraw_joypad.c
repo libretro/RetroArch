@@ -2084,12 +2084,8 @@ void winraw_joypad_take_hid(HANDLE device, const BYTE *data,
                data, report_size);
       return;
    }
-   /* A single report replaced by the first report of the next record
-    * never needs a held copy. Oversized reports were parsed above. */
-   if (following && count == 1 && following->dwCount
-         && following->dwSizeHid == report_size
-         && following->bRawData[0] == data[0])
-      return;
+   if (following && (!following->dwCount || following->dwSizeHid != report_size))
+      following = NULL;
 
    /* A run of one ID only needs its last report. Keep these records
     * on the single-report path without staging the held slots. */
@@ -2100,7 +2096,8 @@ void winraw_joypad_take_hid(HANDLE device, const BYTE *data,
    }
    if (count == 1)
    {
-      winraw_joypad_hold_report(slot, data, report_size, NULL);
+      if (!following || following->bRawData[0] != data[0])
+         winraw_joypad_hold_report(slot, data, report_size, NULL);
       return;
    }
 
@@ -2117,6 +2114,12 @@ void winraw_joypad_take_hid(HANDLE device, const BYTE *data,
          continue;
       winraw_joypad_hold_report(slot, data, report_size, pending);
    }
+   /* Process the last ID first so a fifth ID still flushes in order.
+    * If the next record replaces it, drop its slot when doing so
+    * leaves both the order and the storage indices contiguous. */
+   if (following && following->bRawData[0] == data[0]
+         && held->order[held->count - 1] == held->count - 1)
+      held->count--;
    for (i = 0; i < held->count; i++)
       if (pending[i] != held->data[i])
          memcpy(held->data[i], pending[i], held->size[i]);
