@@ -102,6 +102,8 @@ enum overlay_show_input_type
 
 enum OVERLAY_LOADER_FLAGS
 {
+   /* Animated images load as stills: no file bytes are kept. */
+   OVERLAY_LOADER_NO_ANIM      = (1 << 0),
    OVERLAY_LOADER_IS_OSK       = (1 << 1),
    /* A desc of the pack names the LED its image shows (_led). */
    OVERLAY_LOADER_HAS_LEDS     = (1 << 3),
@@ -127,7 +129,9 @@ enum INPUT_OVERLAY_FLAGS
     * takes no touches and answers no pointer queries, so the pen
     * reaches the core through the input driver. Level-triggered from
     * the run loop. */
-   INPUT_OVERLAY_STYLUS_HIDDEN = (1 << 7)
+   INPUT_OVERLAY_STYLUS_HIDDEN = (1 << 7),
+   /* Loaded with animated images off: every image is a still. */
+   INPUT_OVERLAY_NO_ANIM = (1 << 8)
 };
 
 enum OVERLAY_FLAGS
@@ -487,8 +491,7 @@ struct input_overlay
 
    unsigned next_index;
 
-   uint8_t flags;
-   bool allow_animated_images;
+   uint16_t flags;
 };
 
 /* Holds general layout information for an

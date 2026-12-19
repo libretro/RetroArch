@@ -26,6 +26,8 @@
  *                  progress, so the loader cannot stall.
  *   one read     - a still is read once, by its decode; only a file
  *                  the decode found animated is read for its bytes.
+ *   anim off     - with animated images off that file is not read
+ *                  again either, and loads as a still.
  *   error        - a load that fails retires, once, with no overlay.
  *   predecode    - with a threaded task queue a pack's distinct
  *                  images are decoded together across the cores before
@@ -371,7 +373,7 @@ static unsigned run_load(unsigned overlays, unsigned descs,
    clock_now  = 0;
    clock_step = step;
 
-   if (!task_push_overlay_load_default(overlay_cb, cfg, false, NULL))
+   if (!task_push_overlay_load_default(overlay_cb, cfg, 0, NULL))
    {
       CHECK(false, "overlay task push failed");
       task_queue_deinit();
@@ -417,7 +419,7 @@ static void anim_cb(retro_task_t *task, void *task_data,
          bool anim = strstr(data->image_list->elems[i].data, "anim") != NULL;
          if (anim && src && src->len == 4)
             anim_kept++;
-         if (!anim && !src)
+         if (!src)
             anim_null++;
       }
    overlay_cb(task, task_data, user_data, err);
@@ -427,8 +429,11 @@ static void anim_cb(retro_task_t *task, void *task_data,
 /* Lanes                                                               */
 /* ------------------------------------------------------------------ */
 
-static void lane_still_read_once(void)
+/* flags 0: the animated file is read once for its bytes and kept.
+ * OVERLAY_LOADER_NO_ANIM: it is never read again and loads a still. */
+static void lane_anim_files(unsigned flags)
 {
+   bool no_anim = (flags & OVERLAY_LOADER_NO_ANIM) != 0;
    static struct retro_vfs_interface iface;
    struct retro_vfs_interface_info info;
    char cfg[512], path[512];
@@ -474,7 +479,7 @@ static void lane_still_read_once(void)
    task_queue_init(false, NULL);
    clock_now  = 0;
    clock_step = 0;
-   if (task_push_overlay_load_default(anim_cb, cfg, false, NULL))
+   if (task_push_overlay_load_default(anim_cb, cfg, flags, NULL))
       while (queue_busy() && ticks < 100000)
       {
          task_queue_check();
@@ -487,14 +492,16 @@ static void lane_still_read_once(void)
 
    CHECK(still_opens == 0, "a still was read %u times beyond its decode",
          still_opens);
-   CHECK(anim_opens == 1, "an animated file was read %u times for its "
-         "bytes, wanted 1", anim_opens);
-   CHECK(anim_kept == 1 && anim_null == 1,
-         "the pack kept %u animations and %u stills as stills, wanted 1 "
-         "and 1", anim_kept, anim_null);
+   CHECK(anim_opens == (no_anim ? 0u : 1u), "an animated file was read "
+         "%u times for its bytes, wanted %u", anim_opens, no_anim ? 0 : 1);
+   CHECK(anim_kept == (no_anim ? 0u : 1u)
+         && anim_null == (no_anim ? 2u : 1u),
+         "the pack kept %u animations and %u stills, wanted %u and %u",
+         anim_kept, anim_null, no_anim ? 0 : 1, no_anim ? 2 : 1);
 
    if (failures == had)
-      fprintf(stderr, "[pass] one-read lane\n");
+      fprintf(stderr, "[pass] %s lane\n",
+            no_anim ? "animations-off" : "one-read");
 }
 
 /* A load that fails retires: its callback runs once, with no overlay. */
@@ -534,7 +541,7 @@ static void lane_error_retires(void)
    task_queue_init(false, NULL);
    clock_now  = 0;
    clock_step = 0;
-   CHECK(task_push_overlay_load_default(error_cb, cfg, false, NULL),
+   CHECK(task_push_overlay_load_default(error_cb, cfg, 0, NULL),
          "overlay task push failed");
    while (queue_busy() && ticks < 100000)
    {
@@ -710,7 +717,7 @@ static void lane_predecode(void)
       task_queue_init(threaded, NULL);
       clock_now  = 0;
       clock_step = 0;
-      if (task_push_overlay_load_default(overlay_cb, cfg, false, NULL))
+      if (task_push_overlay_load_default(overlay_cb, cfg, 0, NULL))
          while (queue_busy() && ticks < 1000000)
          {
             task_queue_check();
@@ -762,7 +769,8 @@ int main(void)
    lane_paced_matches_unpaced();
    lane_work_per_tick_does_not_scale();
    lane_exhausted_window_progresses();
-   lane_still_read_once();
+   lane_anim_files(0);
+   lane_anim_files(OVERLAY_LOADER_NO_ANIM);
    lane_error_retires();
    decode_lock = slock_new();
    lane_predecode();

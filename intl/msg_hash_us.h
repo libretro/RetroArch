@@ -15736,11 +15736,11 @@ MSG_HASH(
    )
 MSG_HASH(
    MENU_ENUM_LABEL_VALUE_INPUT_OVERLAY_ALLOW_ANIMATED_IMAGES,
-   "Allow Animated Images"
+   "Animated Overlay Images"
    )
 MSG_HASH(
    MENU_ENUM_SUBLABEL_INPUT_OVERLAY_ALLOW_ANIMATED_IMAGES,
-   "Allow animated images, such as APNG, to animate on press (exactly two frames) or independently (three or more frames)."
+   "Play animated overlay images. When off, each shows its first frame."
    )
 MSG_HASH(
    MENU_ENUM_LABEL_VALUE_INPUT_OVERLAY_AUTO_ROTATE,

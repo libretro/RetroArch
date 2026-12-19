@@ -149,3 +149,13 @@ jobs:
           # sublabel without any build failing.
           python3 tools/sublabel_map_check.py --selftest
           python3 tools/sublabel_map_check.py
+
+      - name: Displaylist setting rows have descriptors
+        shell: bash
+        run: |
+          set -eu
+          # A PARSE_ONLY_* row whose setting has no descriptor is
+          # dropped from the menu and the Qt page without any build
+          # failing.
+          python3 tools/displaylist_setting_check.py --selftest
+          python3 tools/displaylist_setting_check.py

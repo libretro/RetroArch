@@ -478,10 +478,11 @@ bool task_push_manual_content_scan_group(const struct string_list *group,
 #endif
 
 #ifdef HAVE_OVERLAY
+/* flags: OVERLAY_LOADER_IS_OSK, OVERLAY_LOADER_NO_ANIM */
 bool task_push_overlay_load_default(
       retro_task_callback_t cb,
       const char *overlay_path,
-      bool is_osk,
+      unsigned flags,
       void *user_data);
 #endif
 

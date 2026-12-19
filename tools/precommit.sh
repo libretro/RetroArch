@@ -57,6 +57,7 @@ if has '^(menu/|intl/|msg_hash|settings/)'; then
    run "msg_hash packed table" tools/check.sh tools/msg_hash_packed_check.c
    run "msg_hash formats" tools/check.sh tools/msg_hash_format_check.c
    run "sublabel map order" $PY tools/sublabel_map_check.py
+   run "displaylist descriptors" $PY tools/displaylist_setting_check.py
    lbl_before=$(git hash-object msg_hash_lbl_str.h)
    $PY tools/gen_lbl_str.py >/dev/null 2>&1
    if [ "$(git hash-object msg_hash_lbl_str.h)" != "$lbl_before" ]; then
