@@ -29,6 +29,39 @@
 #include "../configuration.h"
 #include "../gfx/gfx_media_display.h"
 
+#include "../frontend/clipboard.h"
+#include <streams/image_texture_file.h>
+
+#ifdef HAVE_CLIPBOARD_IMAGE_WRITE
+bool menu_media_copy_image(menu_media_controls_t *media, struct rpdf *pdf,
+      unsigned page, struct gfx_spread_reader *reader, bool clipboard,
+      const struct texture_image *external)
+{
+   const gfx_media_target_t *target = &media->controls.target;
+   struct texture_image image = {0};
+   bool ok = false;
+   if (!media->fullscreen || !target->image)
+      return false;
+   if (clipboard)
+      return frontend_clipboard_set_image(external);
+   if (reader && target->spread_active)
+      return frontend_clipboard_set_image(gfx_spread_view(reader));
+   if (pdf ? gfx_thumbnail_read_view(&image, pdf, page, NULL, NULL, false)
+           : target->source_path && image_texture_load(&image, target->source_path))
+      ok = frontend_clipboard_set_image(&image);
+   image_texture_free(&image);
+   return ok;
+}
+
+bool menu_media_copy_thumbnail(menu_media_controls_t *media, const struct texture_image *external)
+{
+   const gfx_media_target_t *target = &media->controls.target;
+   gfx_thumbnail_t *picture = (gfx_thumbnail_t*)target->user;
+   return target->image && picture && menu_media_copy_image(media, picture->document,
+         picture->document_page, picture->reader, picture->clipboard_image, external);
+}
+#endif
+
 static gfx_media_mailbox_t menu_media_display_mailbox;
 static gfx_media_view_t menu_media_display_view;
 static menu_media_controls_t *menu_media_display_owner;
@@ -301,8 +334,14 @@ bool menu_media_controls_update(menu_media_controls_t *media,
    bool bars_hidden, bars_changed;
    menu_media_controls_resume(media, target, now);
    if (media->settings_open) return false;
-   if (!media->fullscreen || menu->external_image_row != menu->selection_ptr + 1)
+   if (menu->external_image_row && (!media->fullscreen ||
+            menu->external_image_row != menu->selection_ptr + 1))
+   {
+#ifdef HAVE_CLIPBOARD_IMAGE_WRITE
+      menu_driver_release_viewer_image();
+#endif
       menu->external_image_row = 0;
+   }
    bars_changed = menu_media_statusbars_update(media, target, pointer, now,
          menu->external_image_row != 0);
    bars_hidden = media->controls.statusbars_hidden;

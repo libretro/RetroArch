@@ -1098,6 +1098,8 @@ bool menu_path_setting_supported(const rarch_setting_t *setting);
 int menu_path_setting_apply(rarch_setting_t *setting);
 bool menu_path_setting_store(rarch_setting_t *setting, const char *path);
 bool menu_driver_paste_load_content(void);
+bool menu_driver_copy_viewer_image(void);
+void menu_driver_release_viewer_image(void);
 bool menu_driver_drop_image(const void *data, size_t size, int x, int y);
 bool menu_driver_drop_text(const char *text, size_t len, int x, int y);
 

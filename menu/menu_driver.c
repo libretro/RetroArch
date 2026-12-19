@@ -6408,6 +6408,16 @@ static struct item_file *menu_selected_load_content(void)
 }
 
 #ifdef HAVE_IMAGEVIEWER
+#ifdef HAVE_CLIPBOARD_IMAGE_WRITE
+/* Keep the owned decode only for an image with no backing file. */
+static struct texture_image viewer_image;
+
+void menu_driver_release_viewer_image(void)
+{
+   image_texture_free(&viewer_image);
+}
+#endif
+
 static void menu_open_image_texture(struct menu_state *menu, struct texture_image *texture)
 {
    if (!texture->pixels || !menu->driver_ctx || !menu->driver_ctx->environ_cb
@@ -6419,7 +6429,14 @@ static void menu_open_image_texture(struct menu_state *menu, struct texture_imag
             MESSAGE_QUEUE_ICON_DEFAULT, MESSAGE_QUEUE_CATEGORY_ERROR);
    }
    else
+   {
       menu->external_image_row = menu->selection_ptr + 1;
+#ifdef HAVE_CLIPBOARD_IMAGE_WRITE
+      image_texture_free(&viewer_image);
+      viewer_image = *texture;
+      memset(texture, 0, sizeof(*texture));
+#endif
+   }
 }
 
 static bool menu_paste_viewer_active(void)
@@ -6438,6 +6455,20 @@ static void menu_open_image_file(struct menu_state *menu, const char *path)
    image_texture_free(&image);
 }
 #endif
+
+bool menu_driver_copy_viewer_image(void)
+{
+#ifdef HAVE_CLIPBOARD_IMAGE_WRITE
+   struct menu_state *menu = &menu_driver_state;
+   if (menu_paste_viewer_active())
+   {
+      menu->driver_ctx->environ_cb(MENU_ENVIRON_COPY_VIEWER_IMAGE,
+            &viewer_image, menu->userdata);
+      return true;
+   }
+#endif
+   return false;
+}
 
 bool menu_driver_paste_load_content(void)
 {
@@ -6826,6 +6857,9 @@ static void menu_driver_drop_accept(bool accept)
    {
       retro_atomic_store_release_int(&picker_drop, 0);
       menu_driver_state.external_image_row = 0;
+#ifdef HAVE_CLIPBOARD_IMAGE_WRITE
+      image_texture_free(&viewer_image);
+#endif
    }
 #ifdef RETRO_ATOMIC_HAS_PTR
    retro_atomic_store_release_int(&menu_drop_accept, accept ? 1 : 0);

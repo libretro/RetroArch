@@ -541,6 +541,7 @@ bool gfx_spread_request(struct gfx_spread_job **slot,struct gfx_spread_reader **
       void *owner,gfx_spread_present_t present,const char *path,bool spread,
       bool rgba,float rows);
 bool gfx_spread_animate(struct gfx_spread_reader *reader,int64_t now);
+const struct texture_image *gfx_spread_view(const struct gfx_spread_reader *reader);
 bool gfx_spread_move(struct gfx_spread_reader *reader,float rows,struct texture_image *view,unsigned *page);
 bool gfx_thumbnail_scroll_spread(void *user,float rows);
 bool gfx_thumbnail_toggle_spread(void *user,const char *path);

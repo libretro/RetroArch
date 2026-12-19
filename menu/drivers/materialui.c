@@ -46,6 +46,7 @@
 #include "../menu_value_color.h"
 #include "../menu_media_browser.h"
 #include "../menu_media_controls.h"
+#include "../../frontend/clipboard.h"
 #include "../menu_screensaver.h"
 
 #include "../../gfx/gfx_animation.h"
@@ -13155,6 +13156,10 @@ static int materialui_environ(enum menu_environ_cb type, void *data,
          strlcpy(mui->fullscreen_thumbnail_label, msg_hash_to_str(MENU_ENUM_LABEL_VALUE_IMAGE),
                sizeof(mui->fullscreen_thumbnail_label));
          return 0;
+#ifdef HAVE_CLIPBOARD_IMAGE_WRITE
+      case MENU_ENVIRON_COPY_VIEWER_IMAGE:
+         return menu_media_copy_thumbnail(&mui->media, (const struct texture_image*)data) ? 0 : -1;
+#endif
       case MENU_ENVIRON_QUERY_FULLSCREEN_THUMBNAILS:
          return (mui->flags & MUI_FLAG_SHOW_FULLSCREEN_THUMBNAILS) ? 0 : -1;
       case MENU_ENVIRON_FULLSCREEN_SHADERS:

@@ -46,6 +46,12 @@ struct clipboard_image
    unsigned height;
 };
 
+#if defined(HAVE_IMAGEVIEWER) && defined(_WIN32) && !defined(_XBOX) && !defined(__WINRT__)
+#define HAVE_CLIPBOARD_IMAGE_WRITE
+struct texture_image;
+bool frontend_clipboard_set_image(const struct texture_image *image);
+#endif
+
 #ifdef HAVE_IMAGEVIEWER
 bool frontend_clipboard_get_image(struct clipboard_image *image);
 #endif

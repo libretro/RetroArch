@@ -50,6 +50,7 @@
 #include "../../camera/camera_driver.h"
 #include <formats/image_yuv_blit.h>
 #include "../menu_media_controls.h"
+#include "../../frontend/clipboard.h"
 #include "../menu_shader.h"
 #include "../../gfx/video_shader_parse.h"
 #include "../menu_media_browser.h"
@@ -10526,6 +10527,11 @@ static int rgui_environ(
             rgui_media_settings_show(rgui);
             return 0;
          }
+#ifdef HAVE_CLIPBOARD_IMAGE_WRITE
+      case MENU_ENVIRON_COPY_VIEWER_IMAGE:
+         return menu_media_copy_image(&rgui->media, rgui->document, rgui->document_page,
+               rgui->reader, rgui->fs_thumbnail.clipboard_image, (const struct texture_image*)data) ? 0 : -1;
+#endif
       case MENU_ENVIRON_QUERY_FULLSCREEN_THUMBNAILS:
          return (rgui->flags & RGUI_FLAG_SHOW_FULLSCREEN_THUMBNAIL) ? 0 : -1;
       case MENU_ENVIRON_FULLSCREEN_SHADERS:

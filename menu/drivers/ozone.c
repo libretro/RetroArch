@@ -43,6 +43,7 @@
 #include "../menu_driver.h"
 #include "../menu_value_color.h"
 #include "../menu_media_controls.h"
+#include "../../frontend/clipboard.h"
 #include "../menu_media_browser.h"
 #include "../menu_str.h"
 #include "../menu_screensaver.h"
@@ -17429,6 +17430,10 @@ static int ozone_environ_cb(enum menu_environ_cb type, void *data, void *userdat
          strlcpy(ozone->fullscreen_thumbnail_label, "DVD",
                sizeof(ozone->fullscreen_thumbnail_label));
          return 0;
+#ifdef HAVE_CLIPBOARD_IMAGE_WRITE
+      case MENU_ENVIRON_COPY_VIEWER_IMAGE:
+         return menu_media_copy_thumbnail(&ozone->media, (const struct texture_image*)data) ? 0 : -1;
+#endif
       case MENU_ENVIRON_QUERY_FULLSCREEN_THUMBNAILS:
          return (ozone->flags2 & (OZONE_FLAG2_SHOW_FULLSCREEN_THUMBNAILS | OZONE_FLAG2_WANT_FULLSCREEN_THUMBNAILS)) ? 0 : -1;
       case MENU_ENVIRON_FULLSCREEN_SHADERS:

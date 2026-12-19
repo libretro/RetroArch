@@ -16,6 +16,7 @@ enum menu_media_icon
    MEDIA_ICON_AUDIO, MEDIA_ICON_CC, MEDIA_ICON_SHADER, MEDIA_ICON_SPREAD, MEDIA_ICON_COUNT
 };
 
+struct texture_image;
 typedef struct menu_media_controls
 {
    gfx_media_playback_state_t resume;
@@ -54,6 +55,12 @@ typedef struct menu_media_controls
    bool subtitle_seeking, context_reset; /* main thread */
    bool settings_open, settings_returning; /* main thread */
 } menu_media_controls_t;
+
+bool menu_media_copy_image(menu_media_controls_t *media, struct rpdf *pdf,
+      unsigned page, struct gfx_spread_reader *reader, bool clipboard,
+      const struct texture_image *external);
+bool menu_media_copy_thumbnail(menu_media_controls_t *media, const struct texture_image *external);
+
 
 RETRO_BEGIN_DECLS
 

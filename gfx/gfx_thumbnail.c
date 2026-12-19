@@ -2820,6 +2820,11 @@ static struct texture_image *gfx_spread_row(struct gfx_spread_reader *r,unsigned
 }
 
 /* Borrow a viewport assembled from the two rows intersecting the scroll position. */
+const struct texture_image *gfx_spread_view(const struct gfx_spread_reader *reader)
+{
+   return &reader->view;
+}
+
 bool gfx_spread_move(struct gfx_spread_reader *r,float rows,struct texture_image *out,unsigned *page)
 {
    unsigned row,x,y,offset;

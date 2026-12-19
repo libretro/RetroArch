@@ -46,6 +46,7 @@
 #include "../menu_driver.h"
 #include "../menu_value_color.h"
 #include "../menu_media_controls.h"
+#include "../../frontend/clipboard.h"
 #include "../menu_media_browser.h"
 #include "../menu_str.h"
 #include "../menu_entries.h"
@@ -4677,6 +4678,10 @@ static int xmb_environ(enum menu_environ_cb type, void *data, void *userdata)
          strlcpy(xmb->fullscreen_thumbnail_label, "DVD",
                sizeof(xmb->fullscreen_thumbnail_label));
          return 0;
+#ifdef HAVE_CLIPBOARD_IMAGE_WRITE
+      case MENU_ENVIRON_COPY_VIEWER_IMAGE:
+         return menu_media_copy_thumbnail(&xmb->media, (const struct texture_image*)data) ? 0 : -1;
+#endif
       case MENU_ENVIRON_QUERY_FULLSCREEN_THUMBNAILS:
          return (xmb->show_fullscreen_thumbnails) ? 0 : -1;
       case MENU_ENVIRON_FULLSCREEN_SHADERS:
