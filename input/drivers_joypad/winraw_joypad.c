@@ -31,6 +31,7 @@
  */
 
 #include <stdlib.h>
+#include <malloc.h>
 #include <stddef.h>
 #include <string.h>
 
@@ -1464,7 +1465,18 @@ static void winraw_joypad_init_values(winraw_joypad_joypad_data_t *pad,
    }
    pad->num_hats = (uint16_t)hats;
    if (values != pad->inline_values)
+   {
+      /* Only the reused HidP buffer has excess capacity. Shrink in
+       * place after the last descriptor read. On failure the original
+       * allocation still holds the complete table. */
+      if (caps != local_caps)
+      {
+         void *trimmed = _expand(values, pad->num_values * sizeof(*values));
+         if (trimmed)
+            values = (winraw_joypad_value_t*)trimmed;
+      }
       pad->heap_values = values;
+   }
    else if (caps != local_caps)
       free(caps);
 }

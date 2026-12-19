@@ -22,6 +22,7 @@
  * driver lends the frontend in place of a copy is what its reads say. */
 #include <stdio.h>
 #include <stdlib.h>
+#include <malloc.h>
 #include <string.h>
 
 #define WIN32_LEAN_AND_MEAN
@@ -201,6 +202,14 @@ static void *count_copy(void *dst, const void *src, size_t size)
 
 static void *large_caps;
 static unsigned large_allocations;
+static size_t trim_bytes;
+static int fail_trim;
+
+static void *count_trim(void *ptr, size_t bytes)
+{
+   trim_bytes = bytes;
+   return fail_trim ? NULL : _expand(ptr, bytes);
+}
 
 static void count_free(void *ptr)
 {
@@ -231,6 +240,7 @@ static void *count_alloc(size_t count, size_t size)
    return calloc(count, size);
 }
 
+#define _expand count_trim
 #define free count_free
 #define calloc count_alloc
 #define memcpy count_copy
@@ -238,6 +248,7 @@ static void *count_alloc(size_t count, size_t size)
 #undef memcpy
 #undef calloc
 #undef free
+#undef _expand
 
 /* the frontend's; the user's list is the settings', here none */
 bool input_device_ignored(uint16_t vid, uint16_t pid)
@@ -847,15 +858,22 @@ int main(void)
    vendor_values = 0;
 
    /* More descriptors than axis and hat slots, including unused caps. */
+   if (trim_bytes)
+   {
+      printf("FAIL: tried to trim an exact-size or inline array\n");
+      failures++;
+   }
    value_caps_count = 13;
    button_caps_count = 2;
    if (!winraw_joypad_add_device(HELD)
          || winraw_joypad_pads[0].num_buttons != 9
          || winraw_joypad_pads[0].num_values != 7
-         || !winraw_joypad_pads[0].heap_values
+         || trim_bytes != 7 * sizeof(winraw_joypad_value_t)
+         || !large_caps || winraw_joypad_pads[0].heap_values != large_caps
          || winraw_joypad_pads[0].heap_values[6].slot != 5)
    {
-      printf("FAIL: mixed buttons and oversized value descriptor list\n");
+      printf("FAIL: oversized value list trim requested %u bytes\n",
+            (unsigned)trim_bytes);
       failures++;
    }
    winraw_joypad_remove_device(HELD);
@@ -919,16 +937,21 @@ int main(void)
    /* A slightly larger button buffer can serve both queries. */
    value_caps_count  = 13;
    large_allocations = 0;
+   trim_bytes = 0;
+   fail_trim = 1;
    if (!winraw_joypad_add_device(HELD)
          || large_allocations != 1
+         || trim_bytes != 7 * sizeof(winraw_joypad_value_t)
          || winraw_joypad_pads[0].num_buttons != 21
          || winraw_joypad_pads[0].num_values != 7
          || !large_caps || winraw_joypad_pads[0].heap_values != large_caps
          || winraw_joypad_pads[0].heap_values[6].slot != 5)
    {
-      printf("FAIL: larger button list used %u allocations\n", large_allocations);
+      printf("FAIL: shared buffer after failed trim (%u allocations)\n",
+            large_allocations);
       failures++;
    }
+   fail_trim = 0;
    winraw_joypad_remove_device(HELD);
    if (large_caps)
    {
