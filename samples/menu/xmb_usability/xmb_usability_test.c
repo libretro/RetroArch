@@ -1352,6 +1352,76 @@ static void xmb_test_context_artwork(xmb_handle_t *xmb)
    xmb_context_clear(xmb);
 }
 
+static void xmb_test_options_hint(xmb_handle_t *xmb, file_list_t *list)
+{
+   gfx_display_mesh_vertex_t vertices[19];
+   xmb_options_triangle_t triangle;
+   unsigned i;
+   unsigned saved_type = list->list[0].type;
+   settings_t *settings = config_get_ptr();
+   bool saved_auto = settings->bools.menu_xmb_controls_auto;
+   unsigned saved_mode = settings->uints.menu_xmb_controls;
+   settings->bools.menu_xmb_controls_auto = false;
+   settings->uints.menu_xmb_controls = 0;
+   xmb->use_ps3_layout = true;
+   xmb->is_playlist = true;
+   xmb->context_active = false;
+   xmb->show_fullscreen_thumbnails = false;
+   xmb->show_screensaver = false;
+   xmb->media.view.statusbars_hidden = false;
+   xmb->action_bar_last_activity = 1000000;
+   list->list[0].type = FILE_TYPE_RPL_ENTRY;
+   CHECK(xmb_options_hint_alpha(xmb, list, 0, 1000000) == 1,
+         "playlist options must be discoverable after navigation");
+   CHECK(xmb_options_hint_alpha(xmb, list, 0, 4750000) == 0.5f
+         && xmb_options_hint_alpha(xmb, list, 0, 5000000) == 0,
+         "options hint fades away after inactivity without reserving a control bar");
+   CHECK(xmb_options_hint_alpha(xmb, list, 0, 999999) == 0,
+         "clock reset cannot revive a stale options hint");
+   CHECK(xmb_options_hint_alpha(xmb, NULL, 0, 1000000) == 0
+         && xmb_options_hint_alpha(xmb, list, list->size, 1000000) == 0,
+         "empty or replaced lists must not advertise an unavailable action");
+   list->list[0].type = FILE_TYPE_PLAIN;
+   CHECK(xmb_options_hint_alpha(xmb, list, 0, 1000000) == 0,
+         "ordinary files do not advertise playlist options");
+   list->list[0].type = FILE_TYPE_RPL_ENTRY;
+   xmb->context_active = true;
+   CHECK(xmb_options_hint_alpha(xmb, list, 0, 1000000) == 0,
+         "open options suppress the options hint");
+   xmb->context_active = false;
+   xmb->show_fullscreen_thumbnails = true;
+   CHECK(xmb_options_hint_alpha(xmb, list, 0, 1000000) == 0,
+         "fullscreen artwork retains its own controls");
+   xmb->show_fullscreen_thumbnails = false;
+   settings->bools.menu_xmb_controls_auto = true;
+   xmb->controls_input = 2;
+   CHECK(xmb_options_hint_alpha(xmb, list, 0, 1000000) == 0,
+         "pointer controls must not compete with a controller hint");
+   xmb->controls_input = 1;
+   CHECK(xmb_options_hint_alpha(xmb, list, 0, 1000000) == 1,
+         "controller input restores contextual discoverability");
+   xmb->use_ps3_layout = false;
+   CHECK(xmb_options_hint_alpha(xmb, list, 0, 1000000) == 0,
+         "PSP layout is independent of the PS3 hint");
+   triangle.x = 100; triangle.y = 100; triangle.size = 12;
+   triangle.width = 1280; triangle.height = 720;
+   triangle.rgba[0] = 15; triangle.rgba[1] = 30;
+   triangle.rgba[2] = 45; triangle.rgba[3] = 128;
+   vertices[18].rgba[3] = 37;
+   CHECK(xmb_options_triangle_write(&triangle, vertices) == 18
+         && vertices[18].rgba[3] == 37,
+         "triangle stream writes exactly its promised vertex count");
+   for (i = 0; i < 18; i++)
+      CHECK(vertices[i].x >= -1 && vertices[i].x <= 1
+            && vertices[i].y >= -1 && vertices[i].y <= 1
+            && vertices[i].rgba[0] == 15 && vertices[i].rgba[3] == 128,
+            "triangle stream preserves the menu tint and bounded geometry");
+   list->list[0].type = saved_type;
+   settings->bools.menu_xmb_controls_auto = saved_auto;
+   settings->uints.menu_xmb_controls = saved_mode;
+   xmb->use_ps3_layout = true;
+}
+
 static void xmb_test_status(xmb_handle_t *xmb)
 {
    static const unsigned sizes[][2] = {{320,240},{1280,720},{1920,1080},{3840,2160}};
@@ -1530,6 +1600,7 @@ int main(int argc, char **argv)
    xmb_test_context_dismissal(xmb);
    xmb_test_context_theme(xmb);
    xmb_test_context_artwork(xmb);
+   xmb_test_options_hint(xmb, &list);
    xmb_test_controls_setting(argc > 1 ? argv[1] : NULL);
    xmb_test_memory(xmb, &list);
    xmb_test_sparkle_mesh();

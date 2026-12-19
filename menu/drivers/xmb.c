@@ -7852,7 +7852,7 @@ static INLINE bool xmb_fullscreen_thumbnails_available(xmb_handle_t *xmb,
    return ret;
 }
 
-static bool xmb_controls_bar(xmb_handle_t *xmb)
+static bool xmb_controls_bar(const xmb_handle_t *xmb)
 {
    settings_t *settings = config_get_ptr();
    if (settings->bools.menu_xmb_controls_auto && xmb->controls_input)
@@ -9347,6 +9347,102 @@ static void xmb_draw_action_bar(xmb_handle_t *xmb,
             scale, xmb->alpha, TEXT_ALIGN_LEFT, video_info->dims, xmb->font);
    }
    gfx_display_blend_end(p_disp->dispctx, userdata);
+}
+
+static float xmb_options_hint_alpha(const xmb_handle_t *xmb,
+      const file_list_t *list, size_t selection, retro_time_t now)
+{
+   retro_time_t elapsed;
+   if (!xmb->use_ps3_layout || xmb_controls_bar(xmb)
+         || !xmb->is_playlist || !list || selection >= list->size
+         || list->list[selection].type != FILE_TYPE_RPL_ENTRY
+         || xmb->context_active || xmb->show_fullscreen_thumbnails
+         || xmb->show_screensaver || xmb->media.view.statusbars_hidden
+         || menu_input_dialog_get_display_kb()
+         || now < xmb->action_bar_last_activity)
+      return 0;
+   elapsed = now - xmb->action_bar_last_activity;
+   if (elapsed >= XMB_ACTION_BAR_TIMEOUT)
+      return 0;
+   return MIN(1.0f, (XMB_ACTION_BAR_TIMEOUT - elapsed) / 500000.0f);
+}
+
+typedef struct
+{
+   float x, y, size, width, height;
+   uint8_t rgba[4];
+} xmb_options_triangle_t;
+
+static unsigned xmb_options_triangle_write(void *data,
+      gfx_display_mesh_vertex_t *vertices)
+{
+   static const float points[6][2] = {
+      {0.5f, 0}, {0, 1}, {1, 1},
+      {0.5f, 0.24f}, {0.20f, 0.88f}, {0.80f, 0.88f}
+   };
+   static const unsigned corners[6] = {0, 1, 3, 3, 1, 4};
+   const xmb_options_triangle_t *triangle = (const xmb_options_triangle_t*)data;
+   unsigned edge, i, out = 0;
+   /* The display consumes this stream synchronously. Write straight into
+    * its lend; there is no intermediate vertex or image buffer. */
+   for (edge = 0; edge < 3; edge++)
+      for (i = 0; i < 6; i++)
+      {
+         unsigned corner = corners[i];
+         unsigned index = (corner % 3 + edge) % 3 + (corner >= 3 ? 3 : 0);
+         gfx_display_mesh_vertex_t *v = &vertices[out++];
+         v->x = (triangle->x + points[index][0] * triangle->size) * 2 / triangle->width - 1;
+         v->y = 1 - (triangle->y + points[index][1] * triangle->size) * 2 / triangle->height;
+         v->z = 0;
+         v->u = v->v = 0;
+         v->rgba[0] = triangle->rgba[0];
+         v->rgba[1] = triangle->rgba[1];
+         v->rgba[2] = triangle->rgba[2];
+         v->rgba[3] = triangle->rgba[3];
+      }
+   return out;
+}
+
+XMB_NOINLINE static void xmb_draw_options_hint(xmb_handle_t *xmb,
+      const video_frame_info_t *video, void *userdata, gfx_display_t *display,
+      const file_list_t *list, size_t selection)
+{
+   float alpha = xmb_options_hint_alpha(xmb, list, selection,
+         menu_driver_get_current_time());
+   const char *label = msg_hash_to_str(MSG_OZONE_CONFIRM_OPTIONS);
+   float scale = 0.75f;
+   float width, right, baseline;
+   xmb_options_triangle_t triangle;
+   gfx_display_mesh_stream_t stream;
+   gfx_display_mesh_draw_t draw = {0};
+   if (alpha <= 0 || !xmb->font || !VIDEO_SCALE_W(video->dims)
+         || !VIDEO_SCALE_H(video->dims) || video->menu.msgbox
+         || *MENU_STATE_TEXT(menu_state_get_ptr()->driver_data))
+      return;
+   width = font_driver_get_message_width(xmb->font, label, strlen(label), scale);
+   right = VIDEO_SCALE_W(video->dims) - MAX(12.0f, xmb->margins_title_left);
+   if (width <= 0 || width + xmb->font_size * 1.5f > VIDEO_SCALE_W(video->dims) * 0.4f)
+      return;
+   baseline = VIDEO_SCALE_H(video->dims)
+         - MAX(xmb->font_size * 2.2f, xmb->margins_title_bottom + xmb->font_size);
+   triangle.width = VIDEO_SCALE_W(video->dims);
+   triangle.height = VIDEO_SCALE_H(video->dims);
+   triangle.size = MAX(8.0f, xmb->font_size * scale);
+   triangle.x = right - width - triangle.size * 1.5f;
+   triangle.y = baseline - triangle.size;
+   triangle.rgba[0] = video->menu.font_color_red;
+   triangle.rgba[1] = video->menu.font_color_green;
+   triangle.rgba[2] = video->menu.font_color_blue;
+   triangle.rgba[3] = 255 * MIN(xmb->alpha, alpha);
+   stream.write = xmb_options_triangle_write;
+   stream.user = &triangle;
+   stream.vertex_count = 18;
+   draw.program = GFX_MESH_PROGRAM_COLORED;
+   gfx_display_blend_begin(display->dispctx, userdata);
+   gfx_display_mesh_stream_draw(display, userdata, video->dims, &stream, &draw);
+   gfx_display_blend_end(display->dispctx, userdata);
+   xmb_draw_text(video->xmb_shadows_enable, xmb, video, label,
+         right, baseline, scale, alpha, TEXT_ALIGN_RIGHT, video->dims, xmb->font);
 }
 
 static void xmb_render(void *data,
@@ -11635,6 +11731,7 @@ static void xmb_frame(void *data, video_frame_info_t *video_info)
    }
 
    xmb_draw_action_bar(xmb, video_info, userdata, p_disp);
+   xmb_draw_options_hint(xmb, video_info, userdata, p_disp, selection_buf, selection);
 
    /* Guard: bail if context was destroyed during the draw pass */
    if (ctx_gen != xmb->context_generation)
