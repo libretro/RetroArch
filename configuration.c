@@ -7008,6 +7008,9 @@ enum config_baseline_type
       + SETTINGS_PATH_COUNT_MAX)
 /* A typical configuration fills about a kilobyte of this */
 #define CONFIG_BASELINE_POOL_SIZE    0x4000
+#if CONFIG_BASELINE_POOL_SIZE > 0x10000
+#error "Baseline string offsets and lengths require a pool of at most 64 KiB"
+#endif
 #define CONFIG_BASELINE_EXTERNAL_MAX 5
 /* The live pair, then the defaults */
 #define CONFIG_BASELINE_SLOT_DEFAULTS 2
@@ -7033,7 +7036,9 @@ struct config_baseline_external
 struct config_baseline_string
 {
    uint32_t str_field_offset; /* into settings_t, sorted */
-   uint32_t str_pool_offset;
+   /* Both values are bounded by the 16 KiB string pool. */
+   uint16_t str_pool_offset;
+   uint16_t str_length; /* excludes the terminator */
 };
 
 typedef struct config_baseline
@@ -7236,7 +7241,8 @@ static void config_baseline_add_string(config_baseline_t *baseline,
       return;
    str                   = &baseline->strs[baseline->str_count++];
    str->str_field_offset = (uint32_t)((uintptr_t)field - (uintptr_t)scratch);
-   str->str_pool_offset  = baseline->pool_used;
+   str->str_pool_offset  = (uint16_t)baseline->pool_used;
+   str->str_length       = (uint16_t)(len - 1);
    baseline->pool_used  += (uint32_t)len;
 }
 
@@ -7727,7 +7733,8 @@ static int config_baseline_search(const uint32_t *keys, size_t stride,
 /* Two path values that differ as text: a save leaves out a trailing
  * separator and writes an empty path as "default", and neither of
  * those is a change. */
-static bool config_baseline_path_differs(const char *a, const char *b)
+static bool config_baseline_path_differs(const char *a, const char *b,
+      const struct config_baseline_string *saved)
 {
    size_t a_len, b_len;
    /* Only an empty path can match a different first character. */
@@ -7737,7 +7744,7 @@ static bool config_baseline_path_differs(const char *a, const char *b)
       return true;
 
    a_len = strlen(a);
-   b_len = strlen(b);
+   b_len = saved->str_length;
    if (a_len > 1 && PATH_CHAR_IS_SLASH(a[a_len - 1]) && a[a_len - 2] != ':')
       a_len--;
    if (b_len > 1 && PATH_CHAR_IS_SLASH(b[b_len - 1]) && b[b_len - 2] != ':')
@@ -7818,10 +7825,12 @@ bool config_baseline_compare_setting(const struct settings *current,
                return false;
             /* As the loader cuts it to the field */
             base     = baseline->pool + baseline->strs[idx].str_pool_offset;
-            *differs = strncmp(str, base, setting->size - 1) != 0;
+            *differs = setting->size > 1 && (*str != *base
+                  || strncmp(str, base, setting->size - 1) != 0);
             if (     *differs
                   && at - (uintptr_t)&current->paths < sizeof(current->paths))
-               *differs = config_baseline_path_differs(str, base);
+               *differs = config_baseline_path_differs(str, base,
+                     &baseline->strs[idx]);
             return true;
          }
       case ST_BIND:
