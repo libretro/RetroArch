@@ -584,7 +584,9 @@ static int general_push(menu_displaylist_info_t *info,
    if (multimedia_builtin_imageviewer_enable
          && id != PUSH_ARCHIVE_OPEN && !is_session_browser)
    {
+#if !defined(HAVE_RPDF) || HAVE_RPDF
       string_ext_list_merge_dedup(ext_filter, &_len, ext_size, "pdf");
+#endif
 #ifdef HAVE_RPNG
       string_ext_list_merge_dedup(ext_filter, &_len, ext_size, "png");
 #endif

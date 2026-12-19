@@ -37,7 +37,11 @@ INCLUDES := \
 	-I../../libretro-common/include/ \
 	-I../../deps/stb/
 
-DEFINES := -DHAVE_STB_IMAGE
+HAVE_RPDF ?= 1
+DEFINES := -DHAVE_STB_IMAGE -DHAVE_RPDF=$(HAVE_RPDF)
+ifeq ($(HAVE_RPDF), 0)
+   SOURCES := $(filter-out %/rjbig2.c %/rjp2.c %/rpdf.c,$(SOURCES))
+endif
 
 TARGET := image_core.so
 

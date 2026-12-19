@@ -75,10 +75,17 @@ static bool      slideshow_enable;
 static struct string_list *image_file_list;
 
 #ifdef STB_IMAGE_IMPLEMENTATION
-static const char* IMAGE_CORE_PREFIX(valid_extensions) = "pdf|jpg|jpeg|png|bmp|psd|tga|gif|hdr|pic|ppm|pgm";
+static const char* IMAGE_CORE_PREFIX(valid_extensions) =
+#if HAVE_RPDF
+   "pdf|"
+#endif
+   "jpg|jpeg|png|bmp|psd|tga|gif|hdr|pic|ppm|pgm";
 #else
 
-static const char image_formats[] = "|pdf"
+static const char image_formats[] = ""
+#if HAVE_RPDF
+"|pdf"
+#endif
 
 #ifdef HAVE_RJPEG
 "|jpg|jpeg"
@@ -111,7 +118,7 @@ static const char image_formats[] = "|pdf"
 ;
 
 /* to remove the first |, the alternative is 25 extra lines of ifdef/etc */
-static const char* IMAGE_CORE_PREFIX(valid_extensions) = image_formats + 1;
+static const char* IMAGE_CORE_PREFIX(valid_extensions) = image_formats + (sizeof(image_formats) > 1);
 
 #endif
 
@@ -651,6 +658,7 @@ static bool imageviewer_load_game(const struct retro_game_info *info, struct cli
    }
    if (!info || !info->path)
       goto error;
+#if HAVE_RPDF
    if (strcasecmp(path_get_extension(info->path), "pdf") == 0)
    {
       document = rpdf_open(info->path);
@@ -664,13 +672,21 @@ static bool imageviewer_load_game(const struct retro_game_info *info, struct cli
       process_new_image = true;
    }
    else
+#endif
    {
-      const char *extensions = strchr(IMAGE_CORE_PREFIX(valid_extensions), '|');
+      const char *extensions = IMAGE_CORE_PREFIX(valid_extensions);
       char *dir;
-      if (!extensions || !(dir = strdup(info->path)))
+#if HAVE_RPDF
+      /* Skip the leading PDF entry when browsing adjacent images. */
+      extensions = strchr(extensions, '|');
+      if (!extensions)
+         goto error;
+      extensions++;
+#endif
+      if (!*extensions || !(dir = strdup(info->path)))
          goto error;
       path_basedir(dir);
-      image_file_list = dir_list_new(dir, extensions + 1, false,true,false,false);
+      image_file_list = dir_list_new(dir, extensions, false,true,false,false);
       free(dir);
       if (!image_file_list)
          goto error;

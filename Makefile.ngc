@@ -200,6 +200,7 @@ OBJ =  audio/drivers/gekko_audio.o gfx/drivers/gekko_gfx.o gfx/display_servers/d
 endif
 
 
+HAVE_RPDF ?= 0
 include Makefile.common
 
 CFLAGS += $(DEFINES)

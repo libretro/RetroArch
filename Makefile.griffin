@@ -93,6 +93,7 @@ endif
 libogc_platform    :=
 
 ifeq ($(platform), ngc)
+   HAVE_RPDF ?= 0
    libogc_platform    := 1
 else ifeq ($(platform), wii)
    libogc_platform    := 1
@@ -1061,6 +1062,9 @@ endif
 ifeq ($(BIG_STACK),1)
    CFLAGS      += -DBIG_STACK
 endif
+
+HAVE_RPDF ?= 1
+CFLAGS += -DHAVE_RPDF=$(HAVE_RPDF)
 
 ifeq ($(HAVE_RJPEG), 1)
    CFLAGS      += -DHAVE_RJPEG

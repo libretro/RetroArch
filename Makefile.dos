@@ -82,6 +82,7 @@ OBJ := \
     input/drivers/dos_input.o \
     input/drivers_joypad/dos_joypad.o
 
+HAVE_RPDF ?= 0
 include Makefile.common
 
 #---------------------------------------------------------------------------------

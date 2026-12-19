@@ -585,7 +585,10 @@ ifeq ($(HAVE_IMAGEVIEWER), 1)
    OBJ += cores/libretro-imageviewer/image_core.o
 endif
 ifneq ($(filter 1,$(HAVE_MENU) $(HAVE_IMAGEVIEWER)),)
-   HAVE_RPDF = 1
+   HAVE_RPDF ?= 1
+   DEFINES += -DHAVE_RPDF=$(HAVE_RPDF)
+endif
+ifeq ($(HAVE_RPDF), 1)
    OBJ += $(LIBRETRO_COMM_DIR)/formats/jbig2/rjbig2.o
    OBJ += $(LIBRETRO_COMM_DIR)/formats/jpeg2000/rjp2.o
    OBJ += $(LIBRETRO_COMM_DIR)/formats/pdf/rpdf.o

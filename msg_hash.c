@@ -746,8 +746,10 @@ enum msg_file_type msg_hash_to_file_type(const char *value)
       { "JPG",       FILE_TYPE_JPEG },
       { "jpeg",      FILE_TYPE_JPEG },
       { "JPEG",      FILE_TYPE_JPEG },
+#if !defined(HAVE_RPDF) || HAVE_RPDF
       { "pdf",       FILE_TYPE_PDF },
       { "PDF",       FILE_TYPE_PDF },
+#endif
       { "png",       FILE_TYPE_PNG },
       { "PNG",       FILE_TYPE_PNG },
       { "tga",       FILE_TYPE_TGA },
