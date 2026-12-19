@@ -267,7 +267,10 @@ static bool write_fixture(const char *path, unsigned overlays,
    {
       fprintf(f, "overlay%u_name = ol%u\n", o, o);
       fprintf(f, "overlay%u_full_screen = true\n", o);
-      fprintf(f, "overlay%u_rect = \"0.0,0.0,1.0,1.0\"\n", o);
+      if (check_bindings)
+         fprintf(f, "overlay%u_rect = \"0.125,0.25,0.5,0.75\"\n", o);
+      else
+         fprintf(f, "overlay%u_rect = \"0.0,0.0,1.0,1.0\"\n", o);
       fprintf(f, "overlay%u_overlay = img.png\n", o);
       fprintf(f, "overlay%u_descs = %u\n", o, descs);
       for (d = 0; d < descs; d++)
@@ -342,6 +345,10 @@ static void overlay_cb(retro_task_t *task, void *task_data,
    if (check_bindings && data->size && data->overlays[0].size == 2)
    {
       const struct overlay *ol = &data->overlays[0];
+      CHECK(!strcmp(ol->name, "ol0")
+            && ol->x == 0.125f && ol->y == 0.25f
+            && ol->w == 0.5f && ol->h == 0.75f,
+            "overlay name or rectangle lost during viewport parsing");
       CHECK(BIT256_GET(ol->descs[0].button_mask, RETRO_DEVICE_ID_JOYPAD_A)
             && BIT256_GET(ol->descs[0].button_mask, RETRO_DEVICE_ID_JOYPAD_B),
             "legacy button aliases not resolved");

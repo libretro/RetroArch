@@ -340,29 +340,6 @@ struct overlay
       float alpha_mod;
       float range_mod;
 
-      struct
-      {
-         unsigned size;
-         char key[64];
-      } descs;
-
-      struct
-      {
-         char key[64];
-         char path[PATH_MAX_LENGTH];
-      } paths;
-
-      struct
-      {
-         char key[64];
-      } names;
-
-      struct
-      {
-         char array[256];
-         char key[64];
-      } rect;
-
       bool normalized;
    } config;
 

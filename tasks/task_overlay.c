@@ -1202,7 +1202,8 @@ static void task_overlay_deferred_load(retro_task_t *task, void *budget)
    {
       size_t _len;
       char conf_key[32];
-      char tmp_str[PATH_MAX_LENGTH];
+      char tmp_str[PATH_MAX_LENGTH > 256 ? PATH_MAX_LENGTH : 256];
+      unsigned desc_count;
       float tmp_float                   = 0.0;
       bool tmp_bool                     = false;
       struct texture_image *texture_img = NULL;
@@ -1223,32 +1224,16 @@ static void task_overlay_deferred_load(retro_task_t *task, void *budget)
 
       _len = snprintf(conf_key, sizeof(conf_key), "overlay%u", loader->pos);
 
-      strlcpy_lit(conf_key + _len, "_rect", sizeof(conf_key) - _len);
-      strlcpy(overlay->config.rect.key, conf_key,
-            sizeof(overlay->config.rect.key));
-
-      strlcpy_lit(conf_key + _len, "_name", sizeof(conf_key) - _len);
-      strlcpy(overlay->config.names.key, conf_key,
-            sizeof(overlay->config.names.key));
-
       strlcpy_lit(conf_key + _len, "_descs", sizeof(conf_key) - _len);
-      strlcpy(overlay->config.descs.key, conf_key,
-            sizeof(overlay->config.descs.key));
-
-      strlcpy_lit(conf_key + _len, "_overlay", sizeof(conf_key) - _len);
-      strlcpy(overlay->config.paths.key, conf_key,
-            sizeof(overlay->config.paths.key));
-
-      if (!config_get_uint(conf, overlay->config.descs.key,
-               &overlay->config.descs.size))
+      if (!config_get_uint(conf, conf_key, &desc_count))
       {
          RARCH_ERR("[Overlay] Failed to read number of descs from config key: %s.\n",
-               overlay->config.descs.key);
+               conf_key);
          goto error;
       }
 
       overlay_desc = (struct overlay_desc*)
-         calloc(overlay->config.descs.size, sizeof(*overlay->descs));
+         calloc(desc_count, sizeof(*overlay->descs));
 
       if (!overlay_desc)
       {
@@ -1257,7 +1242,7 @@ static void task_overlay_deferred_load(retro_task_t *task, void *budget)
       }
 
       overlay->descs = overlay_desc;
-      overlay->size  = overlay->config.descs.size;
+      overlay->size  = desc_count;
 
       strlcpy_lit(conf_key + _len, "_alpha_mod", sizeof(conf_key) - _len);
       if (config_get_float(conf, conf_key, &tmp_float))
@@ -1297,12 +1282,8 @@ static void task_overlay_deferred_load(retro_task_t *task, void *budget)
 
       overlay->load_images = texture_img;
 
-      if (config_get_path(conf, overlay->config.paths.key,
-               tmp_str, sizeof(tmp_str)))
-         strlcpy(overlay->config.paths.path,
-               tmp_str, sizeof(overlay->config.paths.path));
-
-      if (*overlay->config.paths.path)
+      strlcpy_lit(conf_key + _len, "_overlay", sizeof(conf_key) - _len);
+      if (config_get_path(conf, conf_key, tmp_str, PATH_MAX_LENGTH) && *tmp_str)
       {
          char overlay_resolved_path[PATH_MAX_LENGTH];
 
@@ -1310,10 +1291,10 @@ static void task_overlay_deferred_load(retro_task_t *task, void *budget)
 
          overlay_resolve_path(overlay_resolved_path,
                loader->overlay_path,
-               overlay->config.paths.path, sizeof(overlay_resolved_path));
+               tmp_str, sizeof(overlay_resolved_path));
 
          if (!task_overlay_load_image_texture(loader, overlay, &overlay->image,
-               overlay_resolved_path, overlay->config.paths.path, NULL))
+               overlay_resolved_path, tmp_str, NULL))
          {
             RARCH_ERR("[Overlay] Failed to load image: \"%s\".\n",
                   overlay_resolved_path);
@@ -1322,8 +1303,8 @@ static void task_overlay_deferred_load(retro_task_t *task, void *budget)
          }
       }
 
-      config_get_array(conf, overlay->config.names.key,
-            overlay->name, sizeof(overlay->name));
+      strlcpy_lit(conf_key + _len, "_name", sizeof(conf_key) - _len);
+      config_get_array(conf, conf_key, overlay->name, sizeof(overlay->name));
 
       /* Attempt to determine native aspect ratio */
       strlcpy_lit(conf_key + _len, "_aspect_ratio", sizeof(conf_key) - _len);
@@ -1349,17 +1330,14 @@ static void task_overlay_deferred_load(retro_task_t *task, void *budget)
       overlay->x = overlay->y = 0.0f;
       overlay->w = overlay->h = 1.0f;
 
-      if (config_get_array(conf, overlay->config.rect.key,
-               overlay->config.rect.array, sizeof(overlay->config.rect.array)))
+      strlcpy_lit(conf_key + _len, "_rect", sizeof(conf_key) - _len);
+      if (config_get_array(conf, conf_key, tmp_str, 256))
       {
-         char cfg_rect_buf[256];
          char *elems[4];
-
-         strlcpy(cfg_rect_buf, overlay->config.rect.array, sizeof(cfg_rect_buf));
-         if (!task_overlay_split(cfg_rect_buf, elems, 4))
+         if (!task_overlay_split(tmp_str, elems, 4))
          {
             RARCH_ERR("[Overlay] Failed to split rect \"%s\" into at least four tokens.\n",
-                  overlay->config.rect.array);
+                  config_get_entry(conf, conf_key)->value);
             goto error;
          }
 
@@ -1378,14 +1356,14 @@ static void task_overlay_deferred_load(retro_task_t *task, void *budget)
       /* Parse viewport override (optional) */
       strlcpy_lit(conf_key + _len, "_viewport", sizeof(conf_key) - _len);
 
-      if (config_get_array(conf, conf_key, tmp_str, sizeof(tmp_str)))
+      if (config_get_array(conf, conf_key, tmp_str, PATH_MAX_LENGTH))
       {
-         char cfg_vp_buf[256];
          char *elems[4];
          RARCH_DBG("[Overlay] Found viewport value: %s\n", tmp_str);
 
-         strlcpy(cfg_vp_buf, tmp_str, sizeof(cfg_vp_buf));
-         if (task_overlay_split(cfg_vp_buf, elems, 4))
+         /* Preserve the original 256-byte viewport parsing limit. */
+         tmp_str[255] = '\0';
+         if (task_overlay_split(tmp_str, elems, 4))
          {
             overlay->viewport.x  = (float)rstrtod(elems[0], NULL);
             overlay->viewport.y  = (float)rstrtod(elems[1], NULL);
@@ -1397,7 +1375,8 @@ static void task_overlay_deferred_load(retro_task_t *task, void *budget)
                   overlay->viewport.w, overlay->viewport.h);
          }
          else
-            RARCH_WARN("[Overlay] viewport \"%s\" requires four tokens.\n", tmp_str);
+            RARCH_WARN("[Overlay] viewport \"%s\" requires four tokens.\n",
+                  config_get_entry(conf, conf_key)->value);
       }
 
       /* Parse viewport_fill option (optional, default false) */
