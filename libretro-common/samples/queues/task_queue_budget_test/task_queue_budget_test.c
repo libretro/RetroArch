@@ -188,13 +188,13 @@ static void lane_handlers(void)
 
 /* A handler pushes new work before exhausting the budget. Equal
  * deadlines keep pushes before the unvisited suffix, then yielders. */
-static unsigned visit_order[6];
+static unsigned visit_order[11];
 static unsigned visits;
 
 static void push_during_pass(retro_task_t *task)
 {
    unsigned id = (unsigned)(size_t)task->user_data;
-   if (visits < 6)
+   if (visits < 11)
       visit_order[visits] = id;
    if (++visits == 1)
    {
@@ -209,13 +209,19 @@ static void push_during_pass(retro_task_t *task)
       }
       busy_usec(1000);
    }
+   else if (visits <= 6)
+   {
+      /* All five yield during the full pass. Their new deadlines
+       * reorder them, preserving the previous order within ties. */
+      task->when = id % 2;
+   }
    else
       task_set_flags(task, RETRO_TASK_FLG_FINISHED, true);
 }
 
 static void lane_push_during_pass(void)
 {
-   static const unsigned expected[] = {0, 3, 1, 0, 4, 2};
+   static const unsigned expected[] = {0, 3, 1, 0, 4, 2, 0, 4, 2, 3, 1};
    unsigned i;
    task_queue_init(false, NULL);
    for (i = 0; i < 3; i++)
@@ -231,8 +237,11 @@ static void lane_push_during_pass(void)
    CHECK(visits == 1, "only the first handler ran (%u)", visits);
    task_queue_set_budget(0, 0, 0);
    task_queue_check();
-   CHECK(visits == 6 && !memcmp(visit_order, expected, sizeof(expected)),
+   CHECK(visits == 6 && !memcmp(visit_order, expected, 6 * sizeof(unsigned)),
          "merged pushes, unvisited tasks and yielders in order (%u)", visits);
+   task_queue_check();
+   CHECK(visits == 11 && !memcmp(visit_order, expected, sizeof(expected)),
+         "rescheduled tasks keep their order on ties (%u)", visits);
    task_queue_deinit();
 }
 

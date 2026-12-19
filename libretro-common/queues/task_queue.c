@@ -670,10 +670,8 @@ static void task_queue_cancel_deferred(void);
 static void retro_task_regular_gather(void)
 {
    task_queue_t pass;
+   task_queue_t ran = {NULL, NULL};
    retro_task_t *task;
-   retro_task_t *next;
-   retro_task_t *ran      = NULL;
-   retro_task_t *ran_tail = NULL;
    retro_time_t  started  = 0;
    unsigned      n_ran    = 0;
 
@@ -728,21 +726,13 @@ static void retro_task_regular_gather(void)
       else
       {
          task_queue_push_progress(task);
-         task->next = NULL;
-         if (ran_tail)
-            ran_tail->next = task;
-         else
-            ran            = task;
-         ran_tail = task;
+         task_queue_put(&ran, task);
       }
    }
 
-   /* The tasks that ran go behind the ones that did not. */
-   for (task = ran; task; task = next)
-   {
-      next = task->next;
-      task_queue_put(&tasks_running, task);
-   }
+   /* A handler may have changed its deadline. Merge the sorted
+    * survivors after new pushes and unvisited tasks on ties. */
+   task_queue_merge_sorted(&tasks_running, &ran);
 
    retro_task_internal_gather();
 }
