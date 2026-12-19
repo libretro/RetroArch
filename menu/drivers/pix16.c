@@ -1213,6 +1213,25 @@ static void pix16_glyph(pix16_t *pix, int x, int y, unsigned char c,
       c = '?';
    bits = pix16_font8x8[c - 0x20];
 
+   /* Clip a native-size cell once instead of clipping each lit pixel. */
+   if (scale == 1 && x >= pix->clip_x0 && y >= pix->clip_y0
+         && x + PIX16_GLYPH_W <= pix->clip_x1
+         && y + PIX16_GLYPH_H <= pix->clip_y1)
+   {
+      uint16_t *dst = pix->fb + (size_t)(y - pix->fb_y) * pix->fb_stride
+            + (x - pix->fb_x);
+      for (gy = 0; gy < PIX16_GLYPH_H; gy++)
+      {
+         uint8_t line = bits[gy];
+         if (!line)
+            continue;
+         for (gx = 0; gx < PIX16_GLYPH_W; gx++)
+            if (line & (1 << gx))
+               dst[(size_t)gy * pix->fb_stride + gx] = color;
+      }
+      return;
+   }
+
    for (gy = 0; gy < PIX16_GLYPH_H; gy++)
    {
       uint8_t line = bits[gy];
