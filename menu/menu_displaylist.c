@@ -663,11 +663,27 @@ static bool menu_file_browser_entry_is_file(
  * that may need processing in a single frame. */
 #define MENU_FILE_BROWSER_SMALL_ROWS 32
 
+/* An adopted name has already been detached. Release only the parts
+ * of the source row that did not transfer to the menu. */
+static void menu_filebrowser_release_source_row(struct string_list_elem *elem)
+{
+   if (elem->data)
+   {
+      free(elem->data);
+      elem->data = NULL;
+   }
+   if (elem->userdata)
+   {
+      free(elem->userdata);
+      elem->userdata = NULL;
+   }
+}
+
 static void menu_file_browser_prepare_extensions(
-      file_list_t *list, unsigned mode)
+      file_list_t *list, unsigned mode, struct string_list *source)
 {
    menu_file_browser_stem_t local[MENU_FILE_BROWSER_SMALL_ROWS * 2];
-   menu_file_browser_stem_t *stems;
+   menu_file_browser_stem_t *stems, *allocated = NULL;
    size_t i, cap, count = 0, last = 0;
    uint8_t initial;
 
@@ -707,20 +723,35 @@ static void menu_file_browser_prepare_extensions(
    if (last >= UINT32_MAX || !(cap = menu_file_browser_stem_cap(count)))
       return;
    if (cap <= ARRAY_SIZE(local))
-   {
       stems = local;
-      memset(stems, 0, cap * sizeof(*stems));
+   else if (source && source->elems && source->cap
+         && cap * sizeof(*stems) <= source->cap * sizeof(*source->elems))
+   {
+      /* Only completed, owned listings can lend their allocation.
+       * Leave an empty list so normal teardown frees just the array. */
+      for (i = 0; i < source->size; i++)
+         menu_filebrowser_release_source_row(&source->elems[i]);
+      source->size = 0;
+      stems = (menu_file_browser_stem_t*)source->elems;
    }
-   else if (!(stems = (menu_file_browser_stem_t*)calloc(cap, sizeof(*stems))))
-      return;
+   else
+   {
+      if (source)
+         dir_list_deinitialize(source);
+      allocated = (menu_file_browser_stem_t*)calloc(cap, sizeof(*stems));
+      if (!allocated)
+         return;
+      stems = allocated;
+   }
+   if (!allocated)
+      memset(stems, 0, cap * sizeof(*stems));
 
    for (i = 0; i <= last; i++)
    {
       if (menu_file_browser_entry_is_file(list, i))
          menu_file_browser_stem_insert(stems, cap, list, i);
    }
-   if (stems != local)
-      free(stems);
+   free(allocated);
 }
 
 /* True when Parent Directory from @dir would land on the filesystem
@@ -2004,17 +2035,7 @@ static void menu_filebrowser_rows_step(menu_filebrowser_rows_t *rows)
             rows + 1, rows->search_count, true);
       if (appended > 0 && have_key)
          menu_filebrowser_sort_value(&rows->list, key, rows->sort_mode, &last_date);
-      /* Adopted names and inline keys leave nothing to release. */
-      if (elem->data)
-      {
-         free(elem->data);
-         elem->data = NULL;
-      }
-      if (elem->userdata)
-      {
-         free(elem->userdata);
-         elem->userdata = NULL;
-      }
+      menu_filebrowser_release_source_row(elem);
       rows->index++;
       n++;
       if (appended > 0)
@@ -2041,7 +2062,7 @@ static void menu_filebrowser_rows_step(menu_filebrowser_rows_t *rows)
    if (menu_filebrowser_rows != rows || rows->index != rows->source.size)
       return;
    if (defer_hints && rows->count <= MENU_FILE_BROWSER_SMALL_ROWS)
-      menu_file_browser_prepare_extensions(&rows->list, rows->extension_mode);
+      menu_file_browser_prepare_extensions(&rows->list, rows->extension_mode, NULL);
    free(rows->source.elems);
    memset(&rows->source, 0, sizeof(rows->source));
    rows->index = 0;
@@ -2524,9 +2545,7 @@ static int filebrowser_parse(
       }
    }
 
-   if (!walk_preview)
-      dir_list_deinitialize(&str_list);
-   else
+   if (walk_preview)
    {
       menu_entries_append(info_list, msg_hash_to_str(cache_failed
                ? MENU_ENUM_LABEL_VALUE_DIRECTORY_NOT_FOUND : MSG_LOADING), "",
@@ -2540,7 +2559,10 @@ static int filebrowser_parse(
     * Duplicate hints apply only to entries in the filtered view. */
    if (settings && !cached && content_browser)
       menu_file_browser_prepare_extensions(info_list,
-            settings->uints.menu_file_browser_extension_display);
+            settings->uints.menu_file_browser_extension_display,
+            walk_preview ? NULL : &str_list);
+   if (!walk_preview)
+      dir_list_deinitialize(&str_list);
 
    info_list->browser_status = count ? 0 : (search_terms && search_terms->size
          ? MSG_NO_MATCHING_ENTRIES : MENU_ENUM_LABEL_VALUE_NO_ITEMS_AVAILABLE);

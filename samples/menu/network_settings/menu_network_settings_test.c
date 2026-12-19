@@ -1667,7 +1667,8 @@ int main(int argc, char *argv[])
    if (getenv("MENU_TEST_LIST_METADATA"))
    {
       unsigned pass;
-      char sample[640], image[2][640];
+      char sample[640], image[2][640], extra[640];
+      unsigned n;
       /* Mid-January 2000 in every local time zone. */
       struct utimbuf times = {947937600, 947937600};
       struct utimbuf other = {1011096000, 1011096000};
@@ -1691,13 +1692,24 @@ int main(int argc, char *argv[])
          fclose(file);
          CHECK(!utime(image[pass], &times), "set matching image timestamps");
       }
+      /* Cross the small-table limit with case-insensitive stem pairs. */
+      for (n = 0; n < 40; n++)
+      {
+         snprintf(extra, sizeof(extra), "%s/%s%u.%s", fixture_dir,
+               n & 1 ? "pair" : "Pair", n / 2, n & 1 ? "bin" : "rom");
+         if (!(file = fopen(extra, "wb")))
+            return 1;
+         fclose(file);
+      }
+      settings->uints.menu_file_browser_extension_display =
+            MENU_FILE_BROWSER_EXTENSION_DISPLAY_DUPLICATES_ONLY;
       settings->bools.menu_navigation_browser_filter_supported_extensions_enable = false;
       for (pass = 0; pass < 4; pass++)
       {
          file_list_t *list;
          size_t i;
          bool found = false;
-         unsigned images = 0, image_date = 0;
+         unsigned images = 0, image_date = 0, hints = 0;
          bool by_date = pass == 1 || pass == 3;
          unsigned expected = pass == 0 ? FILE_TYPE_PLAIN
                : pass == 1 ? FILE_TYPE_IMAGE : FILE_TYPE_IMAGEVIEWER;
@@ -1787,10 +1799,26 @@ int main(int argc, char *argv[])
                      "image row action follows the enabled viewers in either case");
                images++;
             }
+            else if (list->list[i].path &&
+                  (!strncmp(list->list[i].path, "Pair", 4)
+                   || !strncmp(list->list[i].path, "pair", 4)))
+            {
+               const menu_file_list_cbs_t *cbs =
+                     (const menu_file_list_cbs_t*)list->list[i].actiondata;
+               if (cbs && cbs->file_extension_state == MENU_FILE_BROWSER_EXTENSION_STATE_HINT)
+                  hints++;
+            }
+         CHECK(hints == 40, "completed listing keeps all duplicate stem hints");
          CHECK(images == 2, "both image extensions listed");
          CHECK(found, "fixture file listed");
       }
       menu_entries_clear(selection_buf());
+      for (n = 0; n < 40; n++)
+      {
+         snprintf(extra, sizeof(extra), "%s/%s%u.%s", fixture_dir,
+               n & 1 ? "pair" : "Pair", n / 2, n & 1 ? "bin" : "rom");
+         remove(extra);
+      }
       remove(sample);
       remove(image[0]);
       remove(image[1]);
