@@ -118,9 +118,11 @@ typedef struct settings_search_query
    struct
    {
       uint8_t len;
-      bool number;
+      uint8_t number : 1;
+      uint8_t in_section : 1;
    } words[MENU_SEARCH_FILTER_MAX_TERMS * (MENU_SEARCH_FILTER_MAX_LENGTH / 2)];
    size_t count;
+   size_t section_checked;
 } settings_search_query_t;
 
 static void settings_search_prepare(settings_search_query_t *query,
@@ -168,7 +170,7 @@ static bool settings_search_contains(const char *text, const char *word,
    return false;
 }
 
-static bool settings_search_match(const settings_search_query_t *query,
+static bool settings_search_match(settings_search_query_t *query,
       const rarch_setting_t *setting, const char *section,
       enum msg_hash_enums id, unsigned type)
 {
@@ -179,9 +181,17 @@ static bool settings_search_match(const settings_search_query_t *query,
    {
       size_t len = query->words[i].len;
       size_t number_len = query->words[i].number ? len : 0;
-      if (!settings_search_contains(setting->short_description, word, number_len)
-            && !settings_search_contains(setting->name, word, number_len)
-            && !settings_search_contains(section, word, number_len))
+      /* Every row visits words in order. Only check the breadcrumb
+       * for words reached by at least one candidate on this page. */
+      if (i == query->section_checked)
+      {
+         query->words[i].in_section = settings_search_contains(section,
+               word, number_len);
+         query->section_checked++;
+      }
+      if (!query->words[i].in_section
+            && !settings_search_contains(setting->short_description, word, number_len)
+            && !settings_search_contains(setting->name, word, number_len))
       {
          /* Only use static descriptions. Dynamic handlers may need
           * a real menu stack or read the current setting value. */
@@ -250,6 +260,7 @@ unsigned menu_settings_search_build(file_list_t *out, settings_t *settings,
       else
          menu_displaylist_build_list(&settings_scan, settings,
                queue[page].screen, false);
+      query.section_checked = 0;
       for (i = 0; i < settings_scan.size; i++)
       {
          size_t j;
