@@ -251,6 +251,7 @@ GENERIC_DEFERRED_PUSH(deferred_push_network_remote_users_list,          DISPLAYL
 GENERIC_DEFERRED_PUSH(deferred_push_ai_service_settings_list,            DISPLAYLIST_AI_SERVICE_SETTINGS_LIST)
 GENERIC_DEFERRED_PUSH(deferred_push_accessibility_settings_list,         DISPLAYLIST_ACCESSIBILITY_SETTINGS_LIST)
 GENERIC_DEFERRED_PUSH(deferred_push_latency_settings_list,          DISPLAYLIST_LATENCY_SETTINGS_LIST)
+GENERIC_DEFERRED_PUSH(deferred_push_backdrop_settings_list,         DISPLAYLIST_BACKDROP_SETTINGS_LIST)
 GENERIC_DEFERRED_PUSH(deferred_push_recording_settings_list,        DISPLAYLIST_RECORDING_SETTINGS_LIST)
 GENERIC_DEFERRED_PUSH(deferred_push_playlist_settings_list,         DISPLAYLIST_PLAYLIST_SETTINGS_LIST)
 GENERIC_DEFERRED_PUSH(deferred_push_playlist_manager_list,          DISPLAYLIST_PLAYLIST_MANAGER_LIST)
@@ -858,6 +859,7 @@ static int menu_cbs_init_bind_deferred_push_compare_label(
       {MENU_ENUM_LABEL_DEFERRED_AUDIO_THREADING_SETTINGS_LIST, deferred_push_audio_threading_settings_list},
       {MENU_ENUM_LABEL_DEFERRED_AUDIO_MIXER_SETTINGS_LIST, deferred_push_audio_mixer_settings_list},
       {MENU_ENUM_LABEL_DEFERRED_LATENCY_SETTINGS_LIST, deferred_push_latency_settings_list},
+      {MENU_ENUM_LABEL_DEFERRED_BACKDROP_SETTINGS_LIST, deferred_push_backdrop_settings_list},
 #if  defined(HAVE_LIBNX)
       {MENU_ENUM_LABEL_SWITCH_CPU_PROFILE, deferred_push_switch_cpu_profile},
 #endif
@@ -923,6 +925,7 @@ static int menu_cbs_init_bind_deferred_push_compare_label(
       {MENU_ENUM_LABEL_VIDEO_SHADER_PASS, deferred_push_video_shader_pass},
       {MENU_ENUM_LABEL_VIDEO_FILTER, deferred_push_video_filter},
       {MENU_ENUM_LABEL_MENU_WALLPAPER, deferred_push_images},
+      {MENU_ENUM_LABEL_VIDEO_BACKDROP, deferred_push_images},
       {MENU_ENUM_LABEL_AUDIO_DSP_PLUGIN, deferred_push_audio_dsp_plugin},
       {MENU_ENUM_LABEL_INPUT_OVERLAY, deferred_push_input_overlay},
       {MENU_ENUM_LABEL_INPUT_OSK_OVERLAY, deferred_push_input_osk_overlay},
@@ -1067,6 +1070,7 @@ static int menu_cbs_init_bind_deferred_push_compare_label(
          { MENU_ENUM_LABEL_VIDEO_SHADER_PASS, deferred_push_video_shader_pass },
          { MENU_ENUM_LABEL_VIDEO_FILTER, deferred_push_video_filter },
          { MENU_ENUM_LABEL_MENU_WALLPAPER, deferred_push_images },
+         { MENU_ENUM_LABEL_VIDEO_BACKDROP, deferred_push_images },
          { MENU_ENUM_LABEL_AUDIO_DSP_PLUGIN, deferred_push_audio_dsp_plugin },
          { MENU_ENUM_LABEL_INPUT_OVERLAY, deferred_push_input_overlay },
          { MENU_ENUM_LABEL_INPUT_OSK_OVERLAY, deferred_push_input_osk_overlay },
@@ -1109,6 +1113,7 @@ static int menu_cbs_init_bind_deferred_push_compare_label(
          { MENU_ENUM_LABEL_DEFERRED_AUDIO_THREADING_SETTINGS_LIST, deferred_push_audio_threading_settings_list },
          { MENU_ENUM_LABEL_DEFERRED_AUDIO_SYNCHRONIZATION_SETTINGS_LIST, deferred_push_audio_synchronization_settings_list },
          { MENU_ENUM_LABEL_DEFERRED_LATENCY_SETTINGS_LIST, deferred_push_latency_settings_list },
+         { MENU_ENUM_LABEL_DEFERRED_BACKDROP_SETTINGS_LIST, deferred_push_backdrop_settings_list },
          { MENU_ENUM_LABEL_DEFERRED_CORE_SETTINGS_LIST, deferred_push_core_settings_list },
          { MENU_ENUM_LABEL_DEFERRED_CORE_INFORMATION_LIST, deferred_push_core_information_list },
          { MENU_ENUM_LABEL_DEFERRED_DUMP_DISC_LIST, deferred_push_dump_disk_list },
