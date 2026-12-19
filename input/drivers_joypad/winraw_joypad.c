@@ -1708,12 +1708,11 @@ static bool winraw_joypad_add_device(HANDLE hDevice)
    {
       USHORT num_btn_caps = caps.NumberInputButtonCaps;
       HIDP_BUTTON_CAPS *btn_caps = local_caps.buttons;
+      size_t button_bytes = num_btn_caps * sizeof(*btn_caps);
+      size_t value_bytes  = caps.NumberInputValueCaps * sizeof(*value_buffer);
 
       if (num_btn_caps > WINRAW_LOCAL_CAPS)
       {
-         size_t button_bytes = num_btn_caps * sizeof(*btn_caps);
-         size_t value_bytes  = caps.NumberInputValueCaps * sizeof(*value_buffer);
-
          /* Value setup takes ownership even if the button query fails.
           * It may retain the buffer until disconnect, so allow at most
           * 12.5% extra space when the button list is larger. */
@@ -1750,7 +1749,15 @@ static bool winraw_joypad_add_device(HANDLE hDevice)
                   RAWINPUT_MAX_BUTTONS);
          }
          if (btn_caps != local_caps.buttons && !value_buffer)
-            free(btn_caps);
+         {
+            /* The button list is no longer needed. Reuse an oversized
+             * buffer only if it can shrink in place for the value query. */
+            if (caps.NumberInputValueCaps > WINRAW_LOCAL_CAPS
+                  && button_bytes > value_bytes)
+               value_buffer = (HIDP_VALUE_CAPS*)_expand(btn_caps, value_bytes);
+            if (!value_buffer)
+               free(btn_caps);
+         }
       }
    }
 

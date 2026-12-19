@@ -204,17 +204,24 @@ static void *large_caps;
 static unsigned large_allocations;
 static size_t trim_bytes;
 static int fail_trim;
+static unsigned button_trims;
+static unsigned large_releases;
 
 static void *count_trim(void *ptr, size_t bytes)
 {
+   if (bytes == 13 * sizeof(HIDP_VALUE_CAPS))
+      button_trims++;
    trim_bytes = bytes;
    return fail_trim ? NULL : _expand(ptr, bytes);
 }
 
 static void count_free(void *ptr)
 {
-   if (ptr == large_caps)
+   if (ptr && ptr == large_caps)
+   {
+      large_releases++;
       large_caps = NULL;
+   }
    free(ptr);
 }
 
@@ -226,7 +233,7 @@ static void *count_alloc(size_t count, size_t size)
    if (fail_button_alloc && count == 14 && size == sizeof(HIDP_BUTTON_CAPS))
       return NULL;
    if ((count == 13 && size == sizeof(HIDP_VALUE_CAPS))
-         || (count == 14 && size == sizeof(HIDP_BUTTON_CAPS)))
+         || ((count == 14 || count == 64) && size == sizeof(HIDP_BUTTON_CAPS)))
    {
       large_caps = calloc(count, size);
       return large_caps;
@@ -959,16 +966,39 @@ int main(void)
       failures++;
    }
 
-   /* Avoid retaining a much larger button buffer until disconnect. */
+   /* Once button metadata is read, shrink its buffer for the
+    * value query before compacting it to the seven mapped values. */
    button_caps_count = 64;
    large_allocations = 0;
+   button_trims = 0;
+   large_releases = 0;
    if (!winraw_joypad_add_device(HELD)
-         || large_allocations != 2 || !large_caps
-         || winraw_joypad_pads[0].heap_values != large_caps)
+         || large_allocations != 1 || button_trims != 1
+         || !large_caps || winraw_joypad_pads[0].heap_values != large_caps
+         || winraw_joypad_pads[0].num_buttons != 71
+         || winraw_joypad_pads[0].num_values != 7
+         || winraw_joypad_pads[0].heap_values[6].slot != 5)
    {
-      printf("FAIL: oversized button buffer retained\n");
+      printf("FAIL: oversized button list used %u allocations\n", large_allocations);
       failures++;
    }
+   winraw_joypad_remove_device(HELD);
+
+   /* A failed shrink must not retain the oversized allocation. */
+   fail_trim = 1;
+   large_allocations = 0;
+   button_trims = 0;
+   large_releases = 0;
+   if (!winraw_joypad_add_device(HELD)
+         || large_allocations != 2 || button_trims != 1 || large_releases != 1
+         || !large_caps
+         || winraw_joypad_pads[0].heap_values != large_caps
+         || winraw_joypad_pads[0].num_values != 7)
+   {
+      printf("FAIL: value setup after failed button trim\n");
+      failures++;
+   }
+   fail_trim = 0;
    winraw_joypad_remove_device(HELD);
    button_caps_count = 14;
 
