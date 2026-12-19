@@ -1010,7 +1010,8 @@ int main(void)
    {
       /* x and y scaled by 1, w = -z: a point (1, 1, -2) lands at 0.5 in ndc */
       static const float proj[16] = { 1,0,0,0,  0,1,0,0,  0,0,1,-1,  0,0,0,0 };
-      gfx_display_mesh_vertex_t t[3];
+      static const uint16_t mixed[] = { 0,1,2, 1,2,3, 2,0,1 };
+      gfx_display_mesh_vertex_t t[4];
       gfx_display_mesh_t *tri;
       vtx(&t[0], 0, 0, -2, 0, 0, 255, 255, 255, 255);
       vtx(&t[1], 1, 0, -2, 0, 0, 255, 255, 255, 255);
@@ -1027,6 +1028,17 @@ int main(void)
       tri = make(t, 3, NULL, 0, GFX_MESH_TRIANGLES, 0);
       gfx_display_mesh_draw(p_disp, NULL, vd, tri, &md);
       CHECK(rec_draws == 0, "a triangle reaching behind the eye is not drawn");
+      gfx_display_mesh_free(tri);
+      /* The middle triangle fails only on its final vertex. */
+      reset();
+      t[3] = t[0];
+      t[0].z = -2;
+      tri = make(t, 4, mixed, 9, GFX_MESH_TRIANGLES, 0);
+      gfx_display_mesh_draw(p_disp, NULL, vd, tri, &md);
+      CHECK(rec_draws == 1 && rec_vertices == 10
+            && TEST_NEAR(rec_xy[10], 0.75f) && TEST_NEAR(rec_xy[11], 0.75f)
+            && TEST_NEAR(rec_xy[18], 0.75f) && TEST_NEAR(rec_xy[19], 0.5f),
+            "a rejected partial triangle leaves both adjacent strips intact");
       gfx_display_mesh_free(tri);
       md.mvp = NULL;
    }

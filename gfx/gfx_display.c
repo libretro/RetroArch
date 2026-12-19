@@ -1319,50 +1319,30 @@ static void gfx_display_mesh_draw_cpu(gfx_display_t *p_disp,
       /* A triangle is five strip vertices, a b c with a and c twice;
        * a strip is its vertices as they are */
       unsigned take = (mesh->topology == GFX_MESH_TRIANGLES) ? 3 : 1;
-      unsigned k, j;
-      float cx[3], cy[3], cw[3];
-      const gfx_display_mesh_vertex_t *v[3];
-      bool behind = false;
+      unsigned j, start = out;
 
-      for (k = 0; k < take; k++)
-      {
-         const gfx_display_mesh_vertex_t *p = &vertices[
-            mesh->indices ? mesh->indices[i + k] : i + k];
-         v[k] = p;
-         if (m)
-         {
-            cx[k] = m[0] * p->x + m[4] * p->y + m[8]  * p->z + m[12];
-            cy[k] = m[1] * p->x + m[5] * p->y + m[9]  * p->z + m[13];
-            cw[k] = m[3] * p->x + m[7] * p->y + m[11] * p->z + m[15];
-         }
-         else
-         {
-            cx[k] = p->x;
-            cy[k] = p->y;
-            cw[k] = 1.0f;
-         }
-         if (cw[k] <= 1e-6f)
-            behind = true;
-      }
-      i += take;
-
-      /* No near clipping: a triangle reaching behind the eye is not
-       * drawn rather than drawn inside out */
-      if (behind)
-      {
-         if (take == 1)
-            return;
-         continue;
-      }
-
-      /* Convert each vertex once. Leave room for the first seam. */
+      /* Leave room for the first seam. A rejected triangle rewinds
+       * to start, so its partial output never reaches the driver. */
       if (take == 3)
          out++;
       for (j = 0; j < take; j++)
       {
-         const gfx_display_mesh_vertex_t *p = v[j];
-         xy [2 * out]     = (cx[j] / cw[j] + 1.0f) * 0.5f;
-         xy [2 * out + 1] = (cy[j] / cw[j] + 1.0f) * 0.5f;
+         const gfx_display_mesh_vertex_t *p = &vertices[
+            mesh->indices ? mesh->indices[i + j] : i + j];
+         float x = p->x;
+         float y = p->y;
+
+         /* Menu glyphs are already in clip space. */
+         if (m)
+         {
+            float w = m[3] * p->x + m[7] * p->y + m[11] * p->z + m[15];
+            if (w <= 1e-6f)
+               break;
+            x = (m[0] * p->x + m[4] * p->y + m[8]  * p->z + m[12]) / w;
+            y = (m[1] * p->x + m[5] * p->y + m[9]  * p->z + m[13]) / w;
+         }
+         xy [2 * out]     = (x + 1.0f) * 0.5f;
+         xy [2 * out + 1] = (y + 1.0f) * 0.5f;
          uv [2 * out]     = p->u * (1.0f / 65535.0f);
          uv [2 * out + 1] = p->v * (1.0f / 65535.0f);
          col[4 * out]     = p->rgba[0] * (1.0f / 255.0f) * tint[0];
@@ -1370,6 +1350,14 @@ static void gfx_display_mesh_draw_cpu(gfx_display_t *p_disp,
          col[4 * out + 2] = p->rgba[2] * (1.0f / 255.0f) * tint[2];
          col[4 * out + 3] = p->rgba[3] * (1.0f / 255.0f) * tint[3];
          out++;
+      }
+      i += take;
+      if (j != take)
+      {
+         if (take == 1)
+            return;
+         out = start;
+         continue;
       }
       if (take == 3)
       {
