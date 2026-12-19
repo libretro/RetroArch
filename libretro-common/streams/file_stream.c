@@ -571,16 +571,22 @@ RFILE* filestream_open(const char *path, unsigned mode, unsigned hints)
    return output;
 }
 
-/* Consume at most one buffered span. A short result without a newline
- * exhausts the span, so the caller can refill without another scan. */
-static INLINE size_t filestream_gets_span(RFILE *stream, char *s, size_t want,
-      bool *newline)
+/* Only seek with empty lookahead here. A failed tell disables
+ * lookahead until positioning succeeds again. */
+static INLINE int64_t filestream_seek_empty(RFILE *stream,
+      int64_t offset, int seek_position)
 {
-   const uint8_t *span = stream->rbuf + stream->rbuf_pos;
+   int64_t result = filestream_raw_seek(stream, offset, seek_position);
+   if (result != VFS_ERROR_RETURN_VALUE)
+      stream->rbuf_no_tell = false;
+   return result;
+}
+
+/* Both callers supply a nonempty span bounded by the output room. */
+static INLINE size_t filestream_gets_copy(const uint8_t *span, char *s,
+      size_t take, bool *newline)
+{
    const uint8_t *nl;
-   size_t take = stream->rbuf_len - stream->rbuf_pos;
-   if (take > want)
-      take = want;
    *newline = *span == '\n';
    if (*newline || take == 1)
    {
@@ -600,6 +606,19 @@ static INLINE size_t filestream_gets_span(RFILE *stream, char *s, size_t want,
       *newline = nl != NULL;
       memcpy(s, span, take);
    }
+   return take;
+}
+
+/* Consume at most one buffered span. A short result without a newline
+ * exhausts the span, so the caller can refill without another scan. */
+static INLINE size_t filestream_gets_span(RFILE *stream, char *s, size_t want,
+      bool *newline)
+{
+   const uint8_t *span = stream->rbuf + stream->rbuf_pos;
+   size_t take = stream->rbuf_len - stream->rbuf_pos;
+   if (take > want)
+      take = want;
+   take = filestream_gets_copy(span, s, take, newline);
    stream->rbuf_pos += take;
    if (stream->rbuf_pos == stream->rbuf_len)
       stream->rbuf_pos = stream->rbuf_len = 0;
@@ -623,23 +642,21 @@ static char *filestream_gets_refill(RFILE *stream, char *s, size_t want,
       const uint8_t *map = filestream_get_mapped_ptr(stream, &map_len);
       if (map)
       {
-         int64_t pos = filestream_tell(stream);
+         int64_t pos = filestream_raw_tell(stream);
          if (pos >= 0)
          {
             size_t n = 0;
             if (pos < map_len)
             {
-               const uint8_t *nl;
+               bool newline;
                uint64_t avail = (uint64_t)(map_len - pos);
                n = want;
                if ((uint64_t)n > avail)
                   n = (size_t)avail;
-               if ((nl = (const uint8_t*)memchr(map + pos, '\n', n)))
-                  n = (size_t)(nl - (map + pos)) + 1;
-               memcpy(s, map + pos, n);
+               n = filestream_gets_copy(map + pos, s, n, &newline);
                /* Copy before seeking since a seek may end the loan.
                 * Do not report a line unless its cursor advanced. */
-               if (filestream_seek(stream, pos + (int64_t)n,
+               if (filestream_seek_empty(stream, pos + (int64_t)n,
                         RETRO_VFS_SEEK_POSITION_START) == VFS_ERROR_RETURN_VALUE)
                   n = 0;
             }
@@ -1681,8 +1698,6 @@ static int64_t filestream_raw_seek(RFILE *stream,
 
 int64_t filestream_seek(RFILE *stream, int64_t offset, int seek_position)
 {
-   int64_t plain;
-
    if (stream && stream->rbuf_len != 0)
    {
       int64_t output;
@@ -1711,14 +1726,7 @@ int64_t filestream_seek(RFILE *stream, int64_t offset, int seek_position)
       return output;
    }
 
-   /* The latch clears here and only here: it cannot be set while a
-    * span exists, so a latched handle always has rbuf_len == 0 and
-    * always takes this path.  A clear in the branch above would be
-    * unreachable. */
-   plain = filestream_raw_seek(stream, offset, seek_position);
-   if (plain != VFS_ERROR_RETURN_VALUE)
-      stream->rbuf_no_tell = false;
-   return plain;
+   return filestream_seek_empty(stream, offset, seek_position);
 }
 
 int filestream_eof(RFILE *stream)
