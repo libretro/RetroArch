@@ -2265,10 +2265,7 @@ static bool xmb_osk_pointer_over_textbox(
 #ifdef HAVE_LIBRETRODB
 static bool xmb_is_main_menu_explore(void)
 {
-   menu_entry_t entry;
-   MENU_ENTRY_INITIALIZE(entry);
-   menu_entry_get(&entry, 0, 0, NULL, true);
-   return entry.type == FILE_TYPE_RDB;
+   return menu_entries_get_type(0) == FILE_TYPE_RDB;
 }
 #endif
 
@@ -2668,14 +2665,10 @@ static void xmb_set_thumbnail_content(void *data, const char *s)
       /* Explore list */
       if (!s || !*s)
       {
-         /* Selected entry */
-         menu_entry_t entry;
-         MENU_ENTRY_INITIALIZE(entry);
-         entry.flags |= MENU_ENTRY_FLAG_PATH_ENABLED;
-         menu_entry_get(&entry, 0, selection, NULL, true);
-
          xmb->fullscreen_thumbnails_available =
-               (menu_explore_set_playlist_thumbnail(entry.type, menu_st->thumbnail_path_data) >= 0);
+               (menu_explore_set_playlist_thumbnail(
+                  menu_entries_get_type(selection),
+                  menu_st->thumbnail_path_data) >= 0);
       }
    }
 #endif
@@ -5012,16 +5005,7 @@ static void xmb_populate_entries(void *data,
 
    if (xmb->is_explore_list)
    {
-      menu_entry_t entry;
-      MENU_ENTRY_INITIALIZE(entry);
-      entry.flags |= MENU_ENTRY_FLAG_LABEL_ENABLED;
-      menu_entry_get(&entry, 0, 0, NULL, true);
-
-      /* Quick Menu under Explore list must also be Quick Menu */
-      if (     string_is_equal(entry.label, MENU_ENUM_LABEL_RUN_STR)
-            || string_is_equal(entry.label, MENU_ENUM_LABEL_RESUME_CONTENT_STR)
-            || string_is_equal(entry.label, MENU_ENUM_LABEL_STATE_SLOT_STR)
-         )
+      if (menu_entries_explore_is_quick_menu())
       {
          xmb->is_quick_menu = true;
          xmb->is_explore_list = false;
@@ -5099,13 +5083,10 @@ static void xmb_populate_entries(void *data,
          else
          {
             /* Skip header items (Search Name + Add Additional Filter + Save as View + Delete this View) */
-            menu_entry_t entry;
-            MENU_ENTRY_INITIALIZE(entry);
-            menu_entry_get(&entry, 0, 0, NULL, true);
-
-            if (entry.type == MENU_SETTINGS_LAST + 1 || entry.type == FILE_TYPE_PLAIN)
+            unsigned type = menu_entries_get_type(0);
+            if (type == MENU_SETTINGS_LAST + 1 || type == FILE_TYPE_PLAIN)
                entry_idx_offset = 1;
-            else if (entry.type == FILE_TYPE_RDB)
+            else if (type == FILE_TYPE_RDB)
                entry_idx_offset = 2;
          }
 
@@ -8345,11 +8326,9 @@ static enum menu_action xmb_parse_menu_entry_action(
             if (xmb->is_explore_list)
             {
 #if defined(HAVE_LIBRETRODB)
-               menu_entry_t entry;
-               MENU_ENTRY_INITIALIZE(entry);
-               menu_entry_get(&entry, 0, menu_st->selection_ptr, NULL, true);
-               if (     entry.type == FILE_TYPE_RDB
-                     || entry.type == FILE_TYPE_PLAIN
+               unsigned type = menu_entries_get_type(menu_st->selection_ptr);
+               if (     type == FILE_TYPE_RDB
+                     || type == FILE_TYPE_PLAIN
                      || !menu_explore_is_content_list())
                   break;
 #endif

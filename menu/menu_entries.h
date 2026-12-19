@@ -216,6 +216,13 @@ typedef struct menu_file_list_cbs
    unsigned file_stem_len : 16; /* bytes in the immutable row path, 0 if uncached */
 } menu_file_list_cbs_t;
 
+/* Type in the active selection list, or zero for a missing row. */
+unsigned menu_entries_get_type(size_t index);
+
+#ifdef HAVE_LIBRETRODB
+bool menu_entries_explore_is_quick_menu(void);
+#endif
+
 size_t menu_entries_get_title(char *s, size_t len);
 
 void menu_entries_get_core_title(char *title_msg, size_t title_msg_len);

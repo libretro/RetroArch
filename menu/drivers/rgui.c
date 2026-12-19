@@ -9645,14 +9645,8 @@ static void rgui_scan_selected_entry_thumbnail(rgui_t *rgui, bool force_load)
           * to the selected entry */
          if (list && selection < list_size)
          {
-            /* Selected entry */
-            menu_entry_t entry;
-            MENU_ENTRY_INITIALIZE(entry);
-            entry.flags |= MENU_ENTRY_FLAG_PATH_ENABLED;
-            menu_entry_get(&entry, 0, selection, NULL, true);
-
-            rgui->playlist_index =
-                  menu_explore_set_playlist_thumbnail(entry.type, menu_st->thumbnail_path_data);
+            rgui->playlist_index = menu_explore_set_playlist_thumbnail(
+                  list->list[selection].type, menu_st->thumbnail_path_data);
          }
       }
 #endif
@@ -10166,16 +10160,7 @@ static void rgui_populate_entries(
    /* Quick Menu under Explore list must also be Quick Menu */
    if (rgui->flags & RGUI_FLAG_IS_EXPLORE_LIST)
    {
-      menu_entry_t entry;
-      MENU_ENTRY_INITIALIZE(entry);
-      entry.flags |= MENU_ENTRY_FLAG_LABEL_ENABLED;
-      menu_entry_get(&entry, 0, 0, NULL, true);
-
-      /* Quick Menu under Explore list must also be Quick Menu */
-      if (     string_is_equal(entry.label, MENU_ENUM_LABEL_RUN_STR)
-            || string_is_equal(entry.label, MENU_ENUM_LABEL_RESUME_CONTENT_STR)
-            || string_is_equal(entry.label, MENU_ENUM_LABEL_STATE_SLOT_STR)
-         )
+      if (menu_entries_explore_is_quick_menu())
       {
          rgui->flags |=  RGUI_FLAG_IS_QUICK_MENU;
          rgui->flags &= ~RGUI_FLAG_IS_EXPLORE_LIST;
@@ -10248,13 +10233,10 @@ static void rgui_populate_entries(
          else
          {
             /* Skip header items (Search Name + Add Additional Filter + Save as View + Delete this View) */
-            menu_entry_t entry;
-            MENU_ENTRY_INITIALIZE(entry);
-            menu_entry_get(&entry, 0, 0, NULL, true);
-
-            if (entry.type == MENU_SETTINGS_LAST + 1 || entry.type == FILE_TYPE_PLAIN)
+            unsigned type = menu_entries_get_type(0);
+            if (type == MENU_SETTINGS_LAST + 1 || type == FILE_TYPE_PLAIN)
                entry_idx_offset = 1;
-            else if (entry.type == FILE_TYPE_RDB)
+            else if (type == FILE_TYPE_RDB)
                entry_idx_offset = 2;
          }
 
@@ -11144,11 +11126,9 @@ static enum menu_action rgui_parse_menu_entry_action(
             if (rgui->flags & RGUI_FLAG_IS_EXPLORE_LIST)
             {
 #if defined(HAVE_LIBRETRODB)
-               menu_entry_t entry;
-               MENU_ENTRY_INITIALIZE(entry);
-               menu_entry_get(&entry, 0, menu_st->selection_ptr, NULL, true);
-               if (     entry.type == FILE_TYPE_RDB
-                     || entry.type == FILE_TYPE_PLAIN
+               unsigned type = menu_entries_get_type(menu_st->selection_ptr);
+               if (     type == FILE_TYPE_RDB
+                     || type == FILE_TYPE_PLAIN
                      || !menu_explore_is_content_list())
                   break;
 #endif

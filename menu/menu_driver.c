@@ -627,6 +627,25 @@ static unsigned menu_file_browser_write_value(char *dst,
    }
 }
 
+/* These checks only need list metadata. Avoid resolving a display
+ * path or invoking value callbacks during Explore navigation. */
+unsigned menu_entries_get_type(size_t index)
+{
+   const file_list_t *list = MENU_LIST_GET_SELECTION(menu_driver_state.entries.list, 0);
+   return list && index < list->size ? list->list[index].type : 0;
+}
+
+#ifdef HAVE_LIBRETRODB
+bool menu_entries_explore_is_quick_menu(void)
+{
+   const file_list_t *list = MENU_LIST_GET_SELECTION(menu_driver_state.entries.list, 0);
+   const char *label = list && list->size ? list->list[0].label : NULL;
+   return label && (string_is_equal(label, MENU_ENUM_LABEL_RUN_STR)
+         || string_is_equal(label, MENU_ENUM_LABEL_RESUME_CONTENT_STR)
+         || string_is_equal(label, MENU_ENUM_LABEL_STATE_SLOT_STR));
+}
+#endif
+
 static const char *menu_entry_resolve(menu_entry_t *entry, size_t stack_idx,
       size_t i, void *userdata, bool use_representation,
       enum menu_entry_resolve_mode mode)

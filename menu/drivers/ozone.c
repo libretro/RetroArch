@@ -4624,19 +4624,13 @@ static void ozone_thumbnail_bar_hide_end(void *userdata)
 
 static bool ozone_is_main_menu_playlist(void)
 {
-   menu_entry_t entry;
-   MENU_ENTRY_INITIALIZE(entry);
-   menu_entry_get(&entry, 0, 0, NULL, true);
-   return entry.type == FILE_TYPE_RPL_ENTRY;
+   return menu_entries_get_type(0) == FILE_TYPE_RPL_ENTRY;
 }
 
 #ifdef HAVE_LIBRETRODB
 static bool ozone_is_main_menu_explore(void)
 {
-   menu_entry_t entry;
-   MENU_ENTRY_INITIALIZE(entry);
-   menu_entry_get(&entry, 0, 0, NULL, true);
-   return entry.type == FILE_TYPE_RDB;
+   return menu_entries_get_type(0) == FILE_TYPE_RDB;
 }
 #endif
 
@@ -10368,14 +10362,9 @@ static void ozone_set_thumbnail_content(void *data, const char *s)
       /* Explore list */
       if (!s || !*s)
       {
-         /* Selected entry */
-         menu_entry_t entry;
-
-         MENU_ENTRY_INITIALIZE(entry);
-         entry.flags |= MENU_ENTRY_FLAG_PATH_ENABLED;
-         menu_entry_get(&entry, 0, menu_st->selection_ptr, NULL, true);
-
-         if (menu_explore_set_playlist_thumbnail(entry.type, menu_st->thumbnail_path_data) >= 0)
+         if (menu_explore_set_playlist_thumbnail(
+                  menu_entries_get_type(menu_st->selection_ptr),
+                  menu_st->thumbnail_path_data) >= 0)
             ozone->flags |=  OZONE_FLAG_FULLSCREEN_THUMBNAILS_AVAILABLE;
          else
             ozone->flags &= ~OZONE_FLAG_FULLSCREEN_THUMBNAILS_AVAILABLE;
@@ -11758,11 +11747,9 @@ static enum menu_action ozone_parse_menu_entry_action(
             if (ozone->flags & OZONE_FLAG_IS_EXPLORE_LIST)
             {
 #if defined(HAVE_LIBRETRODB)
-               menu_entry_t entry;
-               MENU_ENTRY_INITIALIZE(entry);
-               menu_entry_get(&entry, 0, menu_st->selection_ptr, NULL, true);
-               if (     entry.type == FILE_TYPE_RDB
-                     || entry.type == FILE_TYPE_PLAIN
+               unsigned type = menu_entries_get_type(menu_st->selection_ptr);
+               if (     type == FILE_TYPE_RDB
+                     || type == FILE_TYPE_PLAIN
                      || !menu_explore_is_content_list())
                   break;
 #endif
@@ -17054,16 +17041,7 @@ static void ozone_populate_entries(
 #if defined(HAVE_LIBRETRODB)
    if (ozone->flags & OZONE_FLAG_IS_EXPLORE_LIST)
    {
-      menu_entry_t entry;
-      MENU_ENTRY_INITIALIZE(entry);
-      entry.flags |= MENU_ENTRY_FLAG_LABEL_ENABLED;
-      menu_entry_get(&entry, 0, 0, NULL, true);
-
-      /* Quick Menu under Explore list must also be Quick Menu */
-      if (     string_is_equal(entry.label, MENU_ENUM_LABEL_RUN_STR)
-            || string_is_equal(entry.label, MENU_ENUM_LABEL_RESUME_CONTENT_STR)
-            || string_is_equal(entry.label, MENU_ENUM_LABEL_STATE_SLOT_STR)
-         )
+      if (menu_entries_explore_is_quick_menu())
       {
          ozone->flags2 |=  OZONE_FLAG2_IS_QUICK_MENU;
          ozone->flags  &= ~OZONE_FLAG_IS_EXPLORE_LIST;

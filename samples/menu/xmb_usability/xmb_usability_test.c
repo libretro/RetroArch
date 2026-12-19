@@ -2769,6 +2769,27 @@ int main(int argc, char **argv)
    xmb_test_sparkle_mesh();
    xmb_test_borrowed_paths();
    xmb_test_snapshot_storage(xmb);
+   {
+      size_t count = list.size;
+      unsigned row_type = list.list[0].type;
+      char *label = list.list[0].label;
+      list.list[0].type = FILE_TYPE_RDB;
+      CHECK(menu_entries_get_type(0) == FILE_TYPE_RDB, "Explore row type");
+#ifdef HAVE_LIBRETRODB
+      list.list[0].label = (char*)MENU_ENUM_LABEL_RESUME_CONTENT_STR;
+      CHECK(menu_entries_explore_is_quick_menu(), "Explore resume opens Quick Menu");
+      list.list[0].label = NULL;
+      CHECK(!menu_entries_explore_is_quick_menu(), "missing Explore label");
+#endif
+      list.size = 0;
+      CHECK(!menu_entries_get_type(0), "selection outlived Explore rows");
+#ifdef HAVE_LIBRETRODB
+      CHECK(!menu_entries_explore_is_quick_menu(), "empty Explore list");
+#endif
+      list.size = count;
+      list.list[0].type = row_type;
+      list.list[0].label = label;
+   }
    xmb_test_render(xmb, &list);
    xmb_test_actions(xmb, &list);
    xmb_test_settings_pointer(xmb, &list, &stack);
