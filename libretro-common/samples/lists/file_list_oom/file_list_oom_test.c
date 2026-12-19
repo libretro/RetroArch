@@ -20,6 +20,28 @@ static char *test_strdup(const char *s)
    return p;
 }
 
+static void *test_calloc(size_t count, size_t size)
+{
+   void *result;
+   if (++calls == fail_at)
+      return NULL;
+   result = calloc(count, size);
+   assert(result);
+   live++;
+   return result;
+}
+
+static void *test_malloc(size_t size)
+{
+   void *result;
+   if (++calls == fail_at)
+      return NULL;
+   result = malloc(size);
+   assert(result);
+   live++;
+   return result;
+}
+
 static void *test_realloc(void *p, size_t size)
 {
    void *result;
@@ -42,10 +64,14 @@ static void test_free(void *p)
    free(p);
 }
 
+#define calloc test_calloc
+#define malloc test_malloc
 #define strdup test_strdup
 #define realloc test_realloc
 #define free test_free
 #include "../../../lists/file_list.c"
+#undef calloc
+#undef malloc
 #undef strdup
 #undef realloc
 #undef free
@@ -81,6 +107,11 @@ int main(void)
       file_list_t list;
       memset(&list, 0, sizeof(list));
       calls = 0;
+      fail_at = 1;
+      assert(!file_list_reserve(&list, 4));
+      assert(!list.list && !list.capacity && !list.size && !live);
+      fail_at = 0;
+      calls = 0;
       assert(file_list_reserve(&list, 4));
       assert(calls == 1);
       assert(file_list_reserve(&list, 4));
@@ -93,6 +124,29 @@ int main(void)
       file_list_deinitialize_internal(&list);
       assert(!live);
    }
-   puts("PASS: append/insert allocation failures, rollback, retry, empty strings, reserve reuse");
+   {
+      file_list_t list;
+      memset(&list, 0, sizeof(list));
+      assert(file_list_reserve(&list, 2));
+      calls = 0;
+      fail_at = 1;
+      assert(!file_list_set_strings(&list, 4096));
+      assert(!list.strings);
+      fail_at = 0;
+      assert(file_list_set_strings(&list, 4096));
+      /* A failed first block falls back to one separately owned name. */
+      calls = 0;
+      fail_at = 1;
+      assert(file_list_append(&list, "fallback", "", 0, 0, 0));
+      assert(!file_list_strings_has(list.strings, list.list[0].path));
+      assert(!strcmp(list.list[0].path, "fallback"));
+      fail_at = 0;
+      assert(file_list_append(&list, "pooled", "", 0, 0, 0));
+      assert(file_list_strings_has(list.strings, list.list[1].path));
+      file_list_clear(&list);
+      file_list_deinitialize(&list);
+      assert(!live);
+   }
+   puts("PASS: append/insert rollback, retry, empty strings, reserve reuse, string store fallback");
    return 0;
 }

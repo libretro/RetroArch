@@ -341,6 +341,8 @@ static void smb_cached_back(unsigned kind)
       MENU_ENTRY_INITIALIZE(draw);
       draw.flags = MENU_ENTRY_FLAG_PATH_ENABLED | MENU_ENTRY_FLAG_VALUE_ENABLED;
       view = menu_entry_get_draw(&draw, menu_st->selection_ptr, list);
+      CHECK(file_list_strings_has(list->strings, list->list[menu_st->selection_ptr].path),
+            "cached Back keeps the restored name in the preview string store");
       CHECK(list->browser_preview && !list->browser_sortable
             && string_is_equal(view, folder) && string_is_equal(draw.value, "(DIR)"),
             "cached folder preview keeps its badge while sorting is disabled");
@@ -541,8 +543,16 @@ static void smb_progressive_browser(enum menu_action completion_action,
          MENU_ACTION_NOOP, cpu_features_get_time_usec());
    buf = selection_buf();
    if (!search)
+   {
+      size_t pooled = 0;
       CHECK(buf && buf->capacity == MAX(prior_capacity, preview_size),
             "unfiltered preview reserves the parent and status without geometric growth");
+      for (index = 0; buf && index < buf->size; index++)
+         if (buf->list[index].type == FILE_TYPE_PLAIN
+               && file_list_strings_has(buf->strings, buf->list[index].path))
+            pooled++;
+      CHECK(pooled == preview_size - 2, "all live preview filenames share list storage");
+   }
    CHECK(buf && buf->size == preview_size && menu_dirwalk_preview_active(),
          "SMB browser displays matching preview rows before enumeration finishes");
    for (index = 0; buf && index < buf->size; index++)
@@ -619,6 +629,8 @@ static void smb_progressive_browser(enum menu_action completion_action,
    CHECK(max_inserts <= MENU_FILEBROWSER_ROW_FRAME_MAX + 1 && frames > 1,
          "SMB row construction yields between bounded batches");
    buf = selection_buf();
+   CHECK(buf && buf->size > 1 && !file_list_strings_has(buf->strings, buf->list[1].path),
+         "published rows adopt walk names independently of preview storage");
    CHECK(buf && buf->browser_sortable && !buf->browser_preview,
          "published rows replace the preview and enable sorting");
    CHECK(buf && buf->size == final_size
@@ -1055,6 +1067,8 @@ static void large_archive_progressive(const char *fixture_dir, bool threaded)
       {
          previewed = string_is_equal(buf->list[buf->size - 1].path,
                msg_hash_to_str(MSG_LOADING));
+         CHECK(file_list_strings_has(buf->strings, buf->list[17].path),
+               "nested archive preview owns a pooled member path");
          menu_st->selection_ptr = 17;
          strlcpy(at17, buf->list[17].path ? buf->list[17].path : "",
                sizeof(at17));

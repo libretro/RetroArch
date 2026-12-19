@@ -2405,8 +2405,15 @@ static int filebrowser_parse(
       return 0;
    }
 
-   /* Only a listing this build owns can hand filenames to the rows.
-    * Both cached windows and live previews retain their strings. */
+   /* Preview names must outlive the worker or cache that lent them.
+    * Pool the copies for a populated window. Live searches may discard
+    * nearly every name, whereas cached windows are already filtered.
+    * Completed walks still hand their allocations directly to the rows. */
+   if (walk_preview && content_browser && list_size >= 32
+         && (cached || ((!search_terms || !search_terms->size)
+               && filebrowser_type != FILEBROWSER_SELECT_DIR
+               && filebrowser_type != FILEBROWSER_SCAN_DIR)))
+      file_list_set_strings(info_list, list_size * 16);
    for (i = 0; i < list_size; i++)
    {
       const char *name;
