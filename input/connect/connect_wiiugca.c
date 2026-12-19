@@ -63,7 +63,7 @@ struct hidpad_wiiugca_data
    hid_driver_t *driver;
    char connected[GCA_MAX_PAD];
    gca_pad_data_t pad_data[GCA_MAX_PAD];
-   uint8_t motors[GCA_MAX_PAD]; /* as last sent */
+   uint8_t rumble_report[1 + GCA_MAX_PAD]; /* ID and last motor states */
    bool motors_due;
 };
 
@@ -100,6 +100,7 @@ static void* hidpad_wiiugca_init(void *data, uint32_t slot, hid_driver_t *driver
    }
 
    device->handle                     = data;
+   device->rumble_report[0]           = 0x11;
    for (i = 0; i < GCA_MAX_PAD; i++)
    {
       device->pad_data[i].datatype    = GCA_TYPE_PAD;
@@ -236,27 +237,26 @@ static void update_analog_state(gca_pad_data_t *pad, const uint8_t *data)
 static void hidpad_wiiugca_send_rumble(gca_device_data_t *device)
 {
 #if !defined(__APPLE__) || defined(WIIU)
-   uint8_t r[1 + GCA_MAX_PAD];
    unsigned i;
    bool changed = false;
 
    device->motors_due = false;
-   r[0] = 0x11;
    for (i = 0; i < GCA_MAX_PAD; i++)
    {
       const gca_pad_data_t *pad = &device->pad_data[i];
-      r[1 + i] = (uint8_t)(
+      uint8_t motor = (uint8_t)(
                (pad->rumble_strong || pad->rumble_weak)
             && (device->connected[i] & GCA_PORT_RUMBLE_POWER)
             &&  device->connected[i] != GCA_WAVEBIRD_CONNECTED);
-      if (r[1 + i] != device->motors[i])
+      if (motor != device->rumble_report[1 + i])
+      {
+         device->rumble_report[1 + i] = motor;
          changed = true;
+      }
    }
-   if (!changed)
-      return;
-   memcpy(device->motors, r + 1, GCA_MAX_PAD);
-   if (device->driver && device->driver->send_control)
-      device->driver->send_control(device->handle, r, sizeof(r));
+   if (changed && device->driver && device->driver->send_control)
+      device->driver->send_control(device->handle, device->rumble_report,
+            sizeof(device->rumble_report));
 #else
    device->motors_due = false;
 #endif
