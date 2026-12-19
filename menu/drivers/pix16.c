@@ -609,7 +609,6 @@ typedef struct
    char title[NAME_MAX_LENGTH];
    char system_title[NAME_MAX_LENGTH];
    const char *shown_title; /* borrows title or system_title */
-   char sel_full[NAME_MAX_LENGTH];    /* full name of a cut-off row */
    char qm_status[128];       /* "STATE SAVED", shown for a moment */
 
    bool sys_glove_on;
@@ -1816,15 +1815,19 @@ static void pix16_text_ellipsis(pix16_t *pix, int x, int y, const char *s,
    }
 }
 
-static void pix16_text_fit(pix16_t *pix, int x, int y, const char *s,
+/* Return whether the text needed clipping. */
+static bool pix16_text_fit(pix16_t *pix, int x, int y, const char *s,
       uint16_t color, size_t max_chars)
 {
    if (!max_chars)
-      return;
+      return s && *s;
    if (pix16_measure_units(s, max_chars * 2) <= max_chars * 2)
+   {
       pix16_text(pix, x, y, s, color, 1, 0);
-   else
-      pix16_text_ellipsis(pix, x, y, s, color, max_chars);
+      return false;
+   }
+   pix16_text_ellipsis(pix, x, y, s, color, max_chars);
+   return true;
 }
 
 /* Milliseconds a moving label (its text at its place) has been on
@@ -1877,7 +1880,7 @@ static void pix16_ticker_span(pix16_t *pix, int x, int y, const char *s,
 #define PIX16_TICK_WAIT_MS 1000
 #define PIX16_TICK_PX_S    40
 #define PIX16_TICK_GAP     4      /* spaces between the end and the start */
-static void pix16_text_ticker(pix16_t *pix, int x, int y, const char *s,
+static bool pix16_text_ticker(pix16_t *pix, int x, int y, const char *s,
       uint16_t color, size_t max_chars, bool selected)
 {
    int width;
@@ -1885,15 +1888,12 @@ static void pix16_text_ticker(pix16_t *pix, int x, int y, const char *s,
    int cx0, cy0, cx1, cy1;
 
    if (!selected || pix->reduced_motion || max_chars < 3)
-   {
-      pix16_text_fit(pix, x, y, s, color, max_chars);
-      return;
-   }
+      return pix16_text_fit(pix, x, y, s, color, max_chars);
    width = pix16_text_w(s);
    if ((size_t)width <= max_chars * PIX16_GLYPH_W)
    {
       pix16_text(pix, x, y, s, color, 1, 0);
-      return;
+      return false;
    }
 
    {
@@ -1910,7 +1910,7 @@ static void pix16_text_ticker(pix16_t *pix, int x, int y, const char *s,
       if (off == 0)
       {
          pix16_text_ellipsis(pix, x, y, s, color, max_chars);
-         return;
+         return true;
       }
       cx0 = pix->clip_x0; cy0 = pix->clip_y0;
       cx1 = pix->clip_x1; cy1 = pix->clip_y1;
@@ -1922,11 +1922,12 @@ static void pix16_text_ticker(pix16_t *pix, int x, int y, const char *s,
       pix->clip_x0 = cx0; pix->clip_y0 = cy0;
       pix->clip_x1 = cx1; pix->clip_y1 = cy1;
    }
+   return true;
 }
 
 /* Draw borrowed spans. Pix16 measures in half-columns, so reserve
  * whole columns for the tail before emitting the prefix. */
-static void pix16_list_label(pix16_t *pix, int x, int y, const char *s,
+static bool pix16_list_label(pix16_t *pix, int x, int y, const char *s,
       uint16_t color, size_t cols, bool selected)
 {
    if ((!selected || pix->reduced_motion) && cols >= 12
@@ -1938,7 +1939,7 @@ static void pix16_list_label(pix16_t *pix, int x, int y, const char *s,
       if (pix16_measure_units(s, cols * 2) <= cols * 2)
       {
          pix16_text(pix, x, y, s, color, 1, 0);
-         return;
+         return false;
       }
       tail = s + strlen(s);
       while (tail > s && units < (cols - 2) / 5 * 4)
@@ -1951,9 +1952,9 @@ static void pix16_list_label(pix16_t *pix, int x, int y, const char *s,
       w = pix16_text(pix, x, y, s, color, 1, cols - 2 - (units + 1) / 2);
       w += pix16_text(pix, x + w, y, "..", color, 1, 0);
       pix16_text(pix, x + w, y, tail, color, 1, 0);
-      return;
+      return true;
    }
-   pix16_text_ticker(pix, x, y, s, color, cols, selected);
+   return pix16_text_ticker(pix, x, y, s, color, cols, selected);
 }
 
 /* Face buttons by position: RetroPad A is the right one, B the bottom */
@@ -2788,6 +2789,24 @@ static const char *pix16_display_label(pix16_t *pix, size_t idx)
    return pix16_entry_label(&pix->entry);
 }
 
+/* Resolve the selected title once with its description. Both views
+ * stay live until the next use of pix->entry. */
+static const char *pix16_help_label(pix16_t *pix, file_list_t *list, size_t i)
+{
+   const char *path;
+   if (!list->browser_sortable && !list->browser_preview)
+   {
+      pix16_get_entry(pix, i, true);
+      return pix16_entry_label(&pix->entry);
+   }
+   MENU_ENTRY_INITIALIZE(pix->entry);
+   pix->entry.flags = MENU_ENTRY_FLAG_PATH_ENABLED
+                    | MENU_ENTRY_FLAG_RICH_LABEL_ENABLED
+                    | MENU_ENTRY_FLAG_SUBLABEL_ENABLED;
+   path = menu_entry_get_draw(&pix->entry, i, list);
+   return *pix->entry.rich_label ? pix->entry.rich_label : path;
+}
+
 static const char *pix16_list_title(pix16_t *pix, file_list_t *list,
       size_t i, bool split)
 {
@@ -3287,8 +3306,7 @@ static int pix16_wrap(pix16_t *pix, int x, int y, const char *s,
 
       if (!pix)
          ; /* counting only */
-      else if (lines == max_lines - 1 && s[n] && s[n] != '\n'
-            && strlen(s + n) > 0)
+      else if (lines == max_lines - 1 && s[n] && s[n] != '\n')
          pix16_text_fit(pix, x, y, s, color, cols); /* last line: ".." */
       else
       {
@@ -7083,13 +7101,9 @@ static void pix16_j_list(pix16_t *pix, int x, int y, int w, int h, bool split)
          max_label = (size_t)((right - lx - 4
                   - (value_len ? (int)(value_len + 1) * PIX16_GLYPH_W : 0))
                   / PIX16_GLYPH_W);
-         pix16_list_label(pix, lx, ty, label,
-               pix->colors[PIX16_C_J_TEXT], max_label, selected);
-         if (selected && pix16_strlen_glyphs(label) > max_label)
-         {
+         if (pix16_list_label(pix, lx, ty, label,
+                  pix->colors[PIX16_C_J_TEXT], max_label, selected) && selected)
             pix->sel_cut = true;
-            strlcpy(pix->sel_full, label, sizeof(pix->sel_full));
-         }
       }
    }
 
@@ -8132,25 +8146,24 @@ static void pix16_j_screen(pix16_t *pix, bool quick, bool at_root,
    {
       /* name too long for the list: in full here, then the description */
       int hx = x, hy = bottom - PIX16_J_HELP_H, cols = (w - 20) / PIX16_GLYPH_W;
-      int lines;
       bool sub;
-      pix16_get_entry(pix, sel, true);
+      const char *title = pix16_help_label(pix, list, sel);
       pix16_window(pix, hx, hy, w, PIX16_J_HELP_H);
       sub   = *pix->entry.sublabel
-            && !string_is_equal(pix->entry.sublabel, pix->sel_full);
-      lines = pix16_wrap(NULL, 0, 0, pix->sel_full, 0, (size_t)cols, 64, 0);
-      if (sub && lines >= 2 && !pix->reduced_motion)
+            && !string_is_equal(pix->entry.sublabel, title);
+      if (sub && !pix->reduced_motion
+            && pix16_wrap(NULL, 0, 0, title, 0, (size_t)cols, 2, 0) == 2)
       {
          /* a two-line name would hide the description: both scroll,
           * each drawn from its own string */
          pix16_wrap_scroll(pix, hx + 10, hy + 9,
-               pix->sel_full, pix->colors[PIX16_C_J_GOLD],
+               title, pix->colors[PIX16_C_J_GOLD],
                pix->entry.sublabel, pix->colors[PIX16_C_J_TEXT],
                (size_t)cols, 2, 12);
       }
       else
       {
-         lines = pix16_wrap(pix, hx + 10, hy + 9, pix->sel_full,
+         int lines = pix16_wrap(pix, hx + 10, hy + 9, title,
                pix->colors[PIX16_C_J_GOLD], (size_t)cols, 2, 12);
          if (lines < 2 && sub)
             pix16_wrap_scroll(pix, hx + 10, hy + 9 + 12 * lines,
@@ -8160,10 +8173,10 @@ static void pix16_j_screen(pix16_t *pix, bool quick, bool at_root,
    }
    else if (list && sel < list->size)
    {
-      pix16_get_entry(pix, sel, true);
+      const char *title = pix16_help_label(pix, list, sel);
       pix16_j_help(pix,
             *pix->entry.sublabel ? pix->entry.sublabel
-                                 : pix16_entry_label(&pix->entry),
+                                 : title,
             x, bottom - PIX16_J_HELP_H, w, PIX16_J_HELP_H);
    }
    else
@@ -12607,13 +12620,13 @@ static void pix16_render(void *data, unsigned dims, bool is_idle)
 
          if (list && sel < list->size)
          {
-            pix16_get_entry(pix, sel, true);
+            const char *title = pix16_help_label(pix, list, sel);
             /* no help text (e.g. games in a playlist): show the full
              * name instead, since long names get cut in the list */
             pix16_draw_desc(pix, PIX16_SAFE, desc_y, full_w,
                   *pix->entry.sublabel
                   ? pix->entry.sublabel
-                  : pix16_entry_label(&pix->entry));
+                  : title);
          }
          else
             pix16_draw_desc(pix, PIX16_SAFE, desc_y, full_w, NULL);

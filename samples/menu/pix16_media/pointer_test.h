@@ -87,6 +87,29 @@ static void pix16_pointer_test(struct menu_state *menu_st, const char *fixture)
    list = pix16_selection_buf();
    menu_entries_clear(list);
    {
+      char name[NAME_MAX_LENGTH + 32];
+      bool reduced = pix->reduced_motion;
+      unsigned pass;
+      memset(name, 'A', sizeof(name));
+      strlcpy(name + sizeof(name) - 5, ".rom", 5);
+      menu_entries_append(list, name, "", MSG_UNKNOWN, FILE_TYPE_PLAIN, 0, 0, NULL);
+      list->browser_sortable = true;
+      CHECK("help borrows the entire filename beyond the old scratch limit",
+            pix16_help_label(pix, list, 0) == list->list[0].path
+            && !pix->entry.path[0] && !pix->entry.value[0]);
+      for (pass = 0; pass < 2; pass++)
+      {
+         pix->reduced_motion = pass != 0;
+         CHECK("exact column fit needs no expanded help",
+               !pix16_list_label(pix, 8, 8, "ABCDEFGHIJKL", 1, 12, true));
+         CHECK("clipped filename needs expanded help",
+               pix16_list_label(pix, 8, 8, name, 1, 12, true));
+      }
+      pix->reduced_motion = reduced;
+      list->browser_sortable = false;
+      menu_entries_clear(list);
+   }
+   {
       char dir[PATH_MAX_LENGTH];
       bool found = false;
       bool movie = image_texture_get_type(fixture) == IMAGE_TYPE_MP4;
