@@ -46,6 +46,7 @@
 #include "../../frontend/frontend_driver.h"
 
 #include "../menu_driver.h"
+#include "../menu_cbs.h"
 #include "../menu_value_color.h"
 #include "../../camera/camera_driver.h"
 #include <formats/image_yuv_blit.h>
@@ -7386,6 +7387,7 @@ static void rgui_render(void *data, unsigned dims,
    struct menu_state *menu_st     = menu_state_get_ptr();
    menu_input_t *menu_input       = &menu_st->input_state;
    menu_list_t *menu_list         = menu_st->entries.list;
+   file_list_t *rows;
    rgui_t *rgui                   = (rgui_t*)data;
    enum gfx_animation_ticker_type
          menu_ticker_type         = (enum gfx_animation_ticker_type)settings->uints.menu_ticker_type;
@@ -7547,7 +7549,8 @@ static void rgui_render(void *data, unsigned dims,
    rgui->flags              &= ~RGUI_FLAG_FORCE_REDRAW;
    menu_picker_tracks_clear();
 
-   entries_end               = menu_list ? MENU_LIST_GET_SELECTION(menu_list, 0)->size : 0;
+   rows                      = menu_list ? MENU_LIST_GET_SELECTION(menu_list, 0) : NULL;
+   entries_end               = rows ? rows->size : 0;
 
    /* Get offset of bottommost entry */
    bottom                    = (int)(entries_end - rgui->term_layout.height);
@@ -7929,10 +7932,10 @@ static void rgui_render(void *data, unsigned dims,
       y         = rgui->term_layout.start_y;
       new_start = menu_st->entries.begin;
 
-      if (show_entries && menu_list && MENU_LIST_GET_SELECTION(menu_list, 0)->browser_status
+      if (show_entries && rows && rows->browser_status
             && entries_end < rgui->term_layout.height)
       {
-         const char *msg = msg_hash_to_str((enum msg_hash_enums)MENU_LIST_GET_SELECTION(menu_list, 0)->browser_status);
+         const char *msg = msg_hash_to_str((enum msg_hash_enums)rows->browser_status);
          size_t glyphs = utf8len(msg);
          if (glyphs > rgui->term_layout.width)
          {
@@ -7955,7 +7958,9 @@ static void rgui_render(void *data, unsigned dims,
          bool input_travel = false;
          bool folder = false;
          menu_entry_t *entry = &rgui->render_entry;
-         const char *entry_value                     = NULL;
+         const char *badge;
+         const char *entry_value;
+         unsigned fixed_width;
          unsigned value_end_x                        = term_end_x;
          size_t entry_title_max_len                  = 0;
          unsigned entry_value_len                    = 0;
@@ -7970,14 +7975,20 @@ static void rgui_render(void *data, unsigned dims,
 
          /* Get current entry */
          MENU_ENTRY_INITIALIZE((*entry));
-         entry->flags        |= MENU_ENTRY_FLAG_RICH_LABEL_ENABLED
-                             | MENU_ENTRY_FLAG_VALUE_ENABLED
-                             | MENU_ENTRY_FLAG_BASELINE_ENABLED;
-         title = menu_entry_get_draw(entry, i, NULL);
+         badge = i < rows->size && (rows->browser_sortable || rows->browser_preview)
+               ? menu_cbs_get_file_badge(&rows->list[i], &entry->spacing) : NULL;
+         entry->flags |= MENU_ENTRY_FLAG_RICH_LABEL_ENABLED
+                      | MENU_ENTRY_FLAG_BASELINE_ENABLED;
+         if (!badge)
+            entry->flags |= MENU_ENTRY_FLAG_VALUE_ENABLED;
+         title = menu_entry_get_draw(entry, i, rows);
          if (*entry->rich_label)
             title = entry->rich_label;
 
-         if (entry->enum_idx == MENU_ENUM_LABEL_CHEEVOS_PASSWORD)
+         fixed_width = (badge || entry->file_metadata) ? entry->spacing : 0;
+         if (badge)
+            entry_value = badge;
+         else if (entry->enum_idx == MENU_ENUM_LABEL_CHEEVOS_PASSWORD)
             entry_value      = entry->password_value;
          else
             entry_value      = entry->value;
@@ -8041,7 +8052,7 @@ static void rgui_render(void *data, unsigned dims,
                 * Otherwise, use classic fixed widths 'rounded
                 * down' to current value_maxlen */
                if (rgui_full_width_layout)
-                  value_chars = (unsigned)utf8len(entry_value);
+                  value_chars = fixed_width ? fixed_width : (unsigned)utf8len(entry_value);
                entry_value_len = rgui_full_width_layout ? value_chars : entry->spacing;
                if (entry_selected && (entry->enum_idx == MENU_ENUM_LABEL_INPUT_ANALOG_SENSITIVITY
                      || entry->enum_idx == MENU_ENUM_LABEL_INPUT_RUMBLE_GAIN))
@@ -8152,7 +8163,14 @@ static void rgui_render(void *data, unsigned dims,
          {
             case RGUI_ENTRY_VALUE_TEXT:
                title_buf[0] = '\0';
-               if (use_smooth_ticker)
+               /* A fitting ASCII badge or metadata value needs no ticker.
+                * Do not inherit the scrolling filename's pixel offset. */
+               if (fixed_width && fixed_width <= entry_value_len)
+               {
+                  ticker_x_offset = 0;
+                  draw_text = entry_value;
+               }
+               else if (use_smooth_ticker)
                {
                   ticker_smooth.field_width = entry_value_len * rgui->font_width_stride;
                   ticker_smooth.src_str     = entry_value;

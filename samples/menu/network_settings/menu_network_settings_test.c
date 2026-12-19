@@ -1483,6 +1483,47 @@ static void camera_settings(void)
    settings->bools.camera_allow = allow;
 }
 
+static void check_browser_badges(void)
+{
+   static const struct { unsigned type; const char *text; } cases[] = {
+      {FILE_TYPE_PLAIN, "(FILE)"}, {FILE_TYPE_DIRECTORY, "(DIR)"},
+      {FILE_TYPE_MOVIE, "(MOVIE)"}, {FILE_TYPE_MUSIC, "(MUSIC)"},
+      {FILE_TYPE_IMAGE, "(IMAGE)"}, {FILE_TYPE_IMAGEVIEWER, "(IMAGE)"},
+      {FILE_TYPE_CARCHIVE, "(COMP)"}, {FILE_TYPE_IN_CARCHIVE, "(CFILE)"}
+   };
+   size_t i;
+   file_list_t list = {0};
+   struct item_file item = {0};
+   list.browser_sortable = true;
+   list.list = &item;
+   list.size = 1;
+   item.path = "Example";
+   for (i = 0; i < ARRAY_SIZE(cases); i++)
+   {
+      menu_file_list_cbs_t cbs = {0};
+      menu_entry_t entry;
+      unsigned width = 0;
+      const char *badge;
+      item.type = cases[i].type;
+      item.actiondata = &cbs;
+      cbs.enum_idx = MSG_UNKNOWN;
+      menu_cbs_init_bind_get_string_representation(&cbs, item.path, "", item.type, 0);
+      badge = menu_cbs_get_file_badge(&item, &width);
+      MENU_ENTRY_INITIALIZE(entry);
+      entry.flags = MENU_ENTRY_FLAG_VALUE_ENABLED;
+      menu_entry_get_draw(&entry, 0, &list);
+      CHECK(badge && string_is_equal(badge, cases[i].text)
+            && string_is_equal(entry.value, badge)
+            && width == strlen(badge) && width == entry.spacing,
+            "borrowed browser badge matches the owned value and spacing");
+      cbs.file_unit = 1;
+      CHECK(!menu_cbs_get_file_badge(&item, &width), "metadata overrides the file badge");
+      cbs.file_unit = 0;
+      cbs.action_get_value = NULL;
+      CHECK(!menu_cbs_get_file_badge(&item, &width), "file type alone cannot supply a badge");
+   }
+}
+
 #if defined(_WIN32) && !defined(__WINRT__)
 int frontend_win32_main(int argc, char *argv[], int (*entry)(int, char *[], void *));
 static int network_settings_main(int argc, char **argv, void *unused);
@@ -1591,6 +1632,7 @@ int main(int argc, char *argv[])
       struct utimbuf other = {1011096000, 1011096000};
       FILE *file;
       settings_t *settings = config_get_ptr();
+      check_browser_badges();
       snprintf(sample, sizeof(sample), "%s/Example (USA).rom", fixture_dir);
       file = fopen(sample, "wb");
       if (!file)

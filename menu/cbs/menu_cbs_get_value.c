@@ -1395,72 +1395,51 @@ static VIDEO_NOINLINE size_t menu_file_type_label(unsigned *w,
    return written;
 }
 
-static size_t menu_action_setting_disp_set_label_menu_file_plain(
-      file_list_t* list,
-      unsigned *w, unsigned type, unsigned i,
-      const char *label,
-      char *s, size_t len,
-      const char *path,
-      char *s2, size_t len2)
+/* Browser badges are fixed ASCII strings. Their byte counts are also
+ * the number of columns used by a fixed-width renderer. */
+static const char *menu_file_badge(unsigned type, unsigned *width)
 {
-   return menu_file_type_label(w, s, len, path, s2, len2,
-         "(FILE)", STRLEN_CONST("(FILE)"));
+#define FILE_BADGE(text) do { *width = STRLEN_CONST(text); return text; } while (0)
+   switch (type)
+   {
+      case FILE_TYPE_PLAIN:        FILE_BADGE("(FILE)");
+      case FILE_TYPE_IMAGE:
+      case FILE_TYPE_IMAGEVIEWER:  FILE_BADGE("(IMAGE)");
+      case FILE_TYPE_MOVIE:        FILE_BADGE("(MOVIE)");
+      case FILE_TYPE_MUSIC:        FILE_BADGE("(MUSIC)");
+      case FILE_TYPE_DIRECTORY:    FILE_BADGE("(DIR)");
+      case FILE_TYPE_CARCHIVE:     FILE_BADGE("(COMP)");
+      case FILE_TYPE_IN_CARCHIVE:  FILE_BADGE("(CFILE)");
+   }
+#undef FILE_BADGE
+   return NULL;
 }
 
-static size_t menu_action_setting_disp_set_label_menu_file_imageviewer(
-      file_list_t* list,
-      unsigned *w, unsigned type, unsigned i,
-      const char *label,
-      char *s, size_t len,
-      const char *path,
-      char *s2, size_t len2)
+static size_t menu_action_file_badge(file_list_t *list,
+      unsigned *w, unsigned type, unsigned i, const char *label,
+      char *s, size_t len, const char *path, char *s2, size_t len2)
 {
-   return menu_file_type_label(w, s, len, path, s2, len2,
-         "(IMAGE)", STRLEN_CONST("(IMAGE)"));
-}
-
-static size_t menu_action_setting_disp_set_label_movie(
-      file_list_t* list,
-      unsigned *w, unsigned type, unsigned i,
-      const char *label,
-      char *s, size_t len,
-      const char *path,
-      char *s2, size_t len2)
-{
-   return menu_file_type_label(w, s, len, path, s2, len2,
-         "(MOVIE)", STRLEN_CONST("(MOVIE)"));
-}
-
-static size_t menu_action_setting_disp_set_label_music(
-      file_list_t* list,
-      unsigned *w, unsigned type, unsigned i,
-      const char *label,
-      char *s, size_t len,
-      const char *path,
-      char *s2, size_t len2)
-{
-   return menu_file_type_label(w, s, len, path, s2, len2,
-         "(MUSIC)", STRLEN_CONST("(MUSIC)"));
-}
-
-static size_t menu_action_setting_disp_set_label_menu_file_directory(
-      file_list_t* list,
-      unsigned *w, unsigned type, unsigned i,
-      const char *label,
-      char *s, size_t len,
-      const char *path,
-      char *s2, size_t len2)
-{
+   unsigned width = 0;
+   const char *text = menu_file_badge(type, &width);
 #if TARGET_OS_IPHONE
    char tmp[256];
-   if (len2)
+   if (type == FILE_TYPE_DIRECTORY && len2)
    {
       fill_pathname_abbreviate_special(tmp, path, sizeof(tmp));
       path = tmp;
    }
 #endif
    return menu_file_type_label(w, s, len, path, s2, len2,
-         "(DIR)", STRLEN_CONST("(DIR)"));
+         text ? text : "", width);
+}
+
+const char *menu_cbs_get_file_badge(const struct item_file *item, unsigned *width)
+{
+   const menu_file_list_cbs_t *cbs = (const menu_file_list_cbs_t*)item->actiondata;
+   if (!cbs || cbs->action_get_value != menu_action_file_badge
+         || cbs->file_unit || cbs->setting)
+      return NULL;
+   return menu_file_badge(item->type, width);
 }
 
 static size_t menu_action_setting_disp_set_label_generic(
@@ -1475,18 +1454,6 @@ static size_t menu_action_setting_disp_set_label_generic(
    *w = 0;
    menu_value_copy_path(s2, len2, path);
    return 0;
-}
-
-static size_t menu_action_setting_disp_set_label_menu_file_carchive(
-      file_list_t* list,
-      unsigned *w, unsigned type, unsigned i,
-      const char *label,
-      char *s, size_t len,
-      const char *path,
-      char *s2, size_t len2)
-{
-   return menu_file_type_label(w, s, len, path, s2, len2,
-         "(COMP)", STRLEN_CONST("(COMP)"));
 }
 
 static size_t menu_action_setting_disp_set_label_menu_file_shader(
@@ -1511,18 +1478,6 @@ static size_t menu_action_setting_disp_set_label_menu_file_shader_preset(
 {
    return menu_file_type_label(w, s, len, path, s2, len2,
          "(PRESET)", STRLEN_CONST("(PRESET)"));
-}
-
-static size_t menu_action_setting_disp_set_label_menu_file_in_carchive(
-      file_list_t* list,
-      unsigned *w, unsigned type, unsigned i,
-      const char *label,
-      char *s, size_t len,
-      const char *path,
-      char *s2, size_t len2)
-{
-   return menu_file_type_label(w, s, len, path, s2, len2,
-         "(CFILE)", STRLEN_CONST("(CFILE)"));
 }
 
 static size_t menu_action_setting_disp_set_label_menu_file_overlay(
@@ -2707,35 +2662,20 @@ static int menu_cbs_init_bind_get_string_representation_compare_type(
                menu_action_setting_disp_set_label_menu_file_core);
          break;
       case FILE_TYPE_PLAIN:
-         BIND_ACTION_GET_VALUE(cbs,
-               menu_action_setting_disp_set_label_menu_file_plain);
-         break;
       case FILE_TYPE_MOVIE:
-         BIND_ACTION_GET_VALUE(cbs,
-               menu_action_setting_disp_set_label_movie);
-         break;
       case FILE_TYPE_MUSIC:
-         BIND_ACTION_GET_VALUE(cbs,
-               menu_action_setting_disp_set_label_music);
-         break;
       case FILE_TYPE_IMAGE:
       case FILE_TYPE_IMAGEVIEWER:
-         BIND_ACTION_GET_VALUE(cbs,
-               menu_action_setting_disp_set_label_menu_file_imageviewer);
-         break;
       case FILE_TYPE_DIRECTORY:
-         BIND_ACTION_GET_VALUE(cbs,
-               menu_action_setting_disp_set_label_menu_file_directory);
+      case FILE_TYPE_CARCHIVE:
+      case FILE_TYPE_IN_CARCHIVE:
+         BIND_ACTION_GET_VALUE(cbs, menu_action_file_badge);
          break;
       case FILE_TYPE_PARENT_DIRECTORY:
       case FILE_TYPE_USE_DIRECTORY:
       case FILE_TYPE_VULKAN_DRIVER_SYSTEM:
          BIND_ACTION_GET_VALUE(cbs,
                menu_action_setting_disp_set_label_generic);
-         break;
-      case FILE_TYPE_CARCHIVE:
-         BIND_ACTION_GET_VALUE(cbs,
-               menu_action_setting_disp_set_label_menu_file_carchive);
          break;
       case FILE_TYPE_OVERLAY:
       case FILE_TYPE_OSK_OVERLAY:
@@ -2758,10 +2698,6 @@ static int menu_cbs_init_bind_get_string_representation_compare_type(
       case FILE_TYPE_CONFIG:
          BIND_ACTION_GET_VALUE(cbs,
                menu_action_setting_disp_set_label_menu_file_config);
-         break;
-      case FILE_TYPE_IN_CARCHIVE:
-         BIND_ACTION_GET_VALUE(cbs,
-               menu_action_setting_disp_set_label_menu_file_in_carchive);
          break;
       case FILE_TYPE_VIDEOFILTER:
       case FILE_TYPE_AUDIOFILTER:
