@@ -4471,10 +4471,17 @@ unsigned menu_setting_choice_count(const menu_entry_t *entry, unsigned *index)
  * modes can have bounds too, but do not describe a scale. */
 static bool menu_setting_is_range(const menu_entry_t *entry)
 {
+#ifdef HAVE_REWIND
+   if (entry->setting_type == ST_SIZE)
+      return entry->enum_idx == MENU_ENUM_LABEL_REWIND_BUFFER_SIZE;
+#endif
    if (entry->setting_type != ST_FLOAT && entry->setting_type != ST_UINT)
       return false;
    switch (entry->enum_idx)
    {
+#ifdef HAVE_REWIND
+      case MENU_ENUM_LABEL_REWIND_BUFFER_SIZE_STEP:
+#endif
       case MENU_ENUM_LABEL_VIDEO_WINDOW_FIT_MARGIN:
       case MENU_ENUM_LABEL_VIDEO_WINDOW_OPACITY:
       case MENU_ENUM_LABEL_AUDIO_LATENCY:
@@ -4644,6 +4651,21 @@ void menu_fixed_diagram_draw(const menu_entry_t *entry, void *ctx, unsigned dims
    unsigned first = 0, held, result;
    unsigned pad, i;
    int u = (int)unit;
+#ifdef HAVE_REWIND
+   if (entry->enum_idx == MENU_ENUM_LABEL_REWIND_GRANULARITY)
+   {
+      /* Read from the current frame at right into the past. Tall
+       * ticks are snapshots, short ticks are intervening frames. */
+      unsigned interval = MAX(1u, settings->uints.rewind_granularity);
+      for (i = 0; i < 15; i++)
+      {
+         bool saved = i % interval == 0;
+         rect(ctx, dims, x + (14 - 2 * (int)i) * u, saved ? y - 3 * u : y + u,
+               u, saved ? 6 * u : 2 * u, saved ? color : idle);
+      }
+      return;
+   }
+#endif
 #ifdef HAVE_RUNAHEAD
    if (entry->enum_idx == MENU_ENUM_LABEL_RUN_AHEAD_FRAMES
          || entry->enum_idx == MENU_ENUM_LABEL_PREEMPT_FRAMES)
@@ -5117,6 +5139,14 @@ float menu_setting_meter_fraction(const menu_entry_t *entry)
          return -1.0f;
       value = (float)setting_uint_get(s);
    }
+#ifdef HAVE_REWIND
+   else if (s->type == ST_SIZE)
+   {
+      if (!s->value.target.sizet)
+         return -1.0f;
+      value = (float)*s->value.target.sizet;
+   }
+#endif
    else
    {
       if (!s->value.target.fraction)

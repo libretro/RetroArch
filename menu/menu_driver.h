@@ -973,6 +973,9 @@ static INLINE bool menu_setting_has_fixed_diagram(const menu_entry_t *entry)
           || entry->enum_idx == MENU_ENUM_LABEL_VIDEO_VIEWPORT_BIAS_Y;
    return entry->setting_type == ST_UINT
          && (entry->enum_idx == MENU_ENUM_LABEL_VIDEO_FRAME_DELAY
+#ifdef HAVE_REWIND
+          || entry->enum_idx == MENU_ENUM_LABEL_REWIND_GRANULARITY
+#endif
 #ifdef HAVE_RUNAHEAD
           || entry->enum_idx == MENU_ENUM_LABEL_RUN_AHEAD_FRAMES
           || entry->enum_idx == MENU_ENUM_LABEL_PREEMPT_FRAMES
