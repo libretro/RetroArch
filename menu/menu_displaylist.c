@@ -4209,6 +4209,27 @@ static unsigned menu_displaylist_parse_display_info(file_list_t *list)
    return count;
 }
 
+/* Uppercase byte pairs separated by spaces (EDID) or colons (Bluetooth). */
+static VIDEO_NOINLINE void menu_displaylist_hex_bytes(char *out, size_t size,
+      const uint8_t *bytes, unsigned count, char separator)
+{
+   static const char hex[] = "0123456789ABCDEF";
+   unsigned i;
+   size_t pos = 0;
+   if (!size)
+      return;
+   for (i = 0; i < count && pos < size - 1; i++)
+   {
+      if (i)
+         out[pos++] = separator;
+      if (pos < size - 1)
+         out[pos++] = hex[bytes[i] >> 4];
+      if (pos < size - 1)
+         out[pos++] = hex[bytes[i] & 15];
+   }
+   out[pos] = '\0';
+}
+
 #ifdef HAVE_MODELINE
 /* One "Label: value" line */
 static VIDEO_NOINLINE bool menu_displaylist_edid_line(file_list_t *list,
@@ -4655,28 +4676,23 @@ static unsigned menu_displaylist_parse_display_edid(file_list_t *list)
    }
 
    /* Raw bytes, 16 per line, for pasting into edid-decode */
-   for (i = 0; i < n; i += 16)
    {
-      int j;
-      _len = snprintf(value, sizeof(value), "%s %04X:",
-            msg_hash_to_str(MENU_ENUM_LABEL_VALUE_DISPLAY_EDID_RAW), (unsigned)i);
-      for (j = 0; j < 16 && i + j < n; j++)
-         _len += snprintf(value + _len, sizeof(value) - _len, " %02X", raw[i + j]);
-      count += menu_entries_append_info(list, value,
-            MENU_ENUM_LABEL_DISPLAY_EDID_ENTRY, 0);
+      const char *label = msg_hash_to_str(MENU_ENUM_LABEL_VALUE_DISPLAY_EDID_RAW);
+      for (i = 0; i < n; i += 16)
+      {
+         _len = snprintf(value, sizeof(value), "%s %04X: ", label, (unsigned)i);
+         if (_len < sizeof(value))
+            menu_displaylist_hex_bytes(value + _len, sizeof(value) - _len,
+                  raw + i, n - i < 16 ? n - i : 16, ' ');
+         count += menu_entries_append_info(list, value,
+               MENU_ENUM_LABEL_DISPLAY_EDID_ENTRY, 0);
+      }
    }
 
    free(raw);
    return count;
 }
 #endif
-
-static void menu_displaylist_bt_addr(char *s, size_t len,
-      const uint8_t *addr)
-{
-   snprintf(s, len, "%02X:%02X:%02X:%02X:%02X:%02X",
-         addr[0], addr[1], addr[2], addr[3], addr[4], addr[5]);
-}
 
 /* Each port with a device in it: its name, marked when no autoconfig
  * profile matched it, and on RGUI the display and configuration names
@@ -4703,7 +4719,7 @@ static unsigned menu_displaylist_parse_input_info(file_list_t *list)
          host_name, sizeof(host_name));
 
    if (host_known)
-      menu_displaylist_bt_addr(host_str, sizeof(host_str), host);
+      menu_displaylist_hex_bytes(host_str, sizeof(host_str), host, 6, ':');
 
    for (port = 0; port < MAX_USERS; port++)
    {
@@ -4789,12 +4805,13 @@ static unsigned menu_displaylist_parse_input_info(file_list_t *list)
             static const uint8_t none[6] = { 0 };
             char addr[18];
             bool this_host = host_known && !memcmp(pad_host, host, 6);
-            menu_displaylist_bt_addr(addr, sizeof(addr), pad_host);
+            if (!this_host)
+               menu_displaylist_hex_bytes(addr, sizeof(addr), pad_host, 6, ':');
             snprintf(entry, sizeof(entry), msg_hash_to_str(this_host
                      ? MENU_ENUM_LABEL_VALUE_PORT_BT_HOST_THIS
                      : !memcmp(pad_host, none, 6)
                      ? MENU_ENUM_LABEL_VALUE_PORT_BT_HOST_NONE
-                     : MENU_ENUM_LABEL_VALUE_PORT_BT_HOST), addr);
+                     : MENU_ENUM_LABEL_VALUE_PORT_BT_HOST), this_host ? host_str : addr);
             /* a line of its own: the controller's details are the
              * port's entry's, not this one's */
             count += menu_entries_append_info(list, entry,
