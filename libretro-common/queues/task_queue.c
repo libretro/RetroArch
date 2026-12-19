@@ -2901,6 +2901,8 @@ static void task_collect_finished(void)
 /* --- the gather --- */
 static void retro_task_threaded_gather(void)
 {
+   int running;
+
    task_queue_push_deferred();
    task_queue_cancel_deferred();
    if (retro_atomic_load_acquire_ptr(&task_orphans))
@@ -2910,13 +2912,18 @@ static void retro_task_threaded_gather(void)
       task_ep_drain(true);
 
    /* Nothing running and nothing finished, as on nearly every frame. */
-   if (   !retro_atomic_load_acquire_int(&tasks_running_count)
+   running = retro_atomic_load_acquire_int(&tasks_running_count);
+   if (   !running
        && !retro_atomic_load_acquire_int(&tasks_finished_count)
        && !task_retire.front)
       return;
 
    retro_atomic_fetch_add_int(&task_gather_seq, 1);
 
+   /* A retirement backlog stays on the live list for finders. When
+    * no handlers remain, skip walking it on every budgeted check.
+    * Retirement itself publishes each final progress update. */
+   if (running)
    {
       retro_task_t *task = (retro_task_t*)
          retro_atomic_load_acquire_ptr(&task_live);

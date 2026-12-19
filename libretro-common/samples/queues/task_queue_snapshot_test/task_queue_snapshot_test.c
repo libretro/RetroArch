@@ -81,6 +81,39 @@ static void completion_push(retro_task_t *task, const char *msg,
    completion_updates++;
 }
 
+static void finish_muted(retro_task_t *task)
+{
+   task_set_progress(task, 37);
+   task_set_flags(task, RETRO_TASK_FLG_FINISHED, true);
+}
+
+/* All handlers finish on the first check. The remaining checks must
+ * still deliver one terminal notification per retirement. */
+static void test_retirement_progress(void)
+{
+   unsigned i;
+   task_queue_init(true, completion_push);
+   task_queue_set_budget(0, 1, 0);
+   completion_updates = 0;
+   for (i = 0; i < 4; i++)
+   {
+      retro_task_t *t = task_init();
+      assert(t);
+      t->handler = finish_muted;
+      task_set_flags(t, RETRO_TASK_FLG_MAIN_THREAD | RETRO_TASK_FLG_MUTE, true);
+      task_queue_push(t);
+   }
+   for (i = 1; i <= 4; i++)
+   {
+      task_queue_check();
+      assert(completion_updates == i);
+   }
+   task_queue_check();
+   assert(completion_updates == 4);
+   task_queue_set_budget(0, 0, 0);
+   task_queue_deinit();
+}
+
 static void test_suppressed_completion(bool threaded)
 {
    retro_task_t task;
@@ -760,6 +793,7 @@ int main(void)
    }
    task_queue_deinit();
    test_regular_progress();
+   test_retirement_progress();
 #ifdef TASK_QUEUE_LF
    test_timer_inbox();
    test_live_unlink();
