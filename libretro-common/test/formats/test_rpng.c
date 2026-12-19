@@ -583,12 +583,14 @@ END_TEST
 
 START_TEST (test_rpng_inflate_tail)
 {
-   /* Including the filter byte, 256 rows end at 64 KiB, inside the
-    * short tail, exactly at 65 KiB, and beyond it. */
-   static const unsigned widths[] = { 255, 256, 259, 260 };
+   /* Include the filter byte in each row. Exercise the short tail
+    * around 64 KiB, then 128 KiB and the last width that fits in
+    * the rounded ring (512) followed by the first that wraps. */
+   enum { MAX_WIDTH = 513 };
+   static const unsigned widths[] = { 255, 256, 259, 260, 511, 512, MAX_WIDTH };
    uint8_t ihdr[13] = { 0,0,0,0, 0,0,1,0, 8,0,0,0,0 };
-   uint8_t *raw = (uint8_t*)malloc(261 * 256);
-   uLongf cap = compressBound(261 * 256);
+   uint8_t *raw = (uint8_t*)malloc((MAX_WIDTH + 1) * 256);
+   uLongf cap = compressBound((MAX_WIDTH + 1) * 256);
    uint8_t *zbuf = (uint8_t*)malloc(cap);
    uint8_t *png = (uint8_t*)malloc(cap + 128);
    unsigned i;

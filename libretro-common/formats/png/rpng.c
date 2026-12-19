@@ -3647,10 +3647,15 @@ static int rpng_load_image_argb_process_inflate_init(
       size_t free_sp = flat ? contig
          : process->ring_size - (rel - process->restore_buf_size);
       size_t bound   = process->avail_out;
-      /* Finish a short tail in this call when the ring permits it.
-       * A 256x256 indexed icon exceeds 64 KiB by its 256 filter bytes.
-       * Ending the stream here saves a 32 KiB inflate history copy. */
-      if (bound > RPNG_INFLATE_SLICE + 1024)
+      /* A single IDAT fitting the existing ring can finish without
+       * allocating or copying inflate history. Allow up to two slices
+       * plus filter bytes (e.g. a 256x256 gray-alpha icon). Keep the
+       * usual short-tail limit for incremental and interlaced output. */
+      if (bound > RPNG_INFLATE_SLICE + 1024
+            && (bound > 2 * RPNG_INFLATE_SLICE + 1024
+               || bound > contig || bound > free_sp
+               || process->inflated_total || rpng->idat_buf.n != 1
+               || rpng->rows || rpng->ihdr.interlace))
          bound = RPNG_INFLATE_SLICE;
       if (bound > contig)
          bound = contig;
