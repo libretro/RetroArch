@@ -192,6 +192,7 @@ static void *count_copy(void *dst, const void *src, size_t size)
 }
 
 static void *large_caps;
+static unsigned large_allocations;
 
 static void count_free(void *ptr)
 {
@@ -202,6 +203,9 @@ static void count_free(void *ptr)
 
 static void *count_alloc(size_t count, size_t size)
 {
+   if (count > 12 && (size == sizeof(HIDP_VALUE_CAPS)
+         || size == sizeof(HIDP_BUTTON_CAPS)))
+      large_allocations++;
    if (count == 13 && size == sizeof(HIDP_VALUE_CAPS))
    {
       large_caps = calloc(count, size);
@@ -552,8 +556,26 @@ int main(void)
    }
    winraw_joypad_remove_device(HELD);
 
+   /* Both lists exceed the stack buffer. The larger value array
+    * can hold the buttons until the driver extracts their metadata. */
+   value_caps_count  = 16;
+   large_allocations = 0;
+   if (!winraw_joypad_add_device(HELD)
+         || large_allocations != 1
+         || winraw_joypad_pads[0].num_buttons != 21
+         || winraw_joypad_pads[0].btn_usage_page != 0x09
+         || winraw_joypad_pads[0].num_values != 7
+         || !winraw_joypad_pads[0].heap_values
+         || winraw_joypad_pads[0].heap_values[6].slot != 5)
+   {
+      printf("FAIL: two large lists used %u allocations\n", large_allocations);
+      failures++;
+   }
+   winraw_joypad_remove_device(HELD);
+
    /* A feature report can supply buttons even when the HID button
     * capabilities could not be read. Do not query an unknown page. */
+   value_caps_count  = 13; /* too short to hold the buttons */
    fail_button_alloc = 1;
    if (!winraw_joypad_add_device(HELD))
       failures++;
