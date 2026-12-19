@@ -6697,27 +6697,43 @@ void menu_dropdown_draw(const menu_entry_t *entry, void *ctx, unsigned dims,
       float f = (v - s->min) / (s->max - s->min);
       menu_input_travel_t travel;
       unsigned mark;
-      rect(ctx, dims, x - 15 * u, y, 30 * u, u, idle);
-      if (menu_input_travel_for(id, NULL, v, f, 30 * u, 2 * u, &travel))
+      int left = x - 15 * u;
+      int span = 28 * u;
+      bool gain = id == MENU_ENUM_LABEL_AUDIO_VOLUME || id == MENU_ENUM_LABEL_AUDIO_MIXER_VOLUME;
+      if (gain)
+      {
+         /* Adjacent dB steps can round to the same pixel. Show the sign
+          * and mark unity at three quarters of the slider travel. */
+         rect(ctx, dims, left, v == 0 ? y - u : y, 5 * u, u, color);
+         if (v == 0)
+            rect(ctx, dims, left, y + u, 5 * u, u, color);
+         else if (v > 0)
+            rect(ctx, dims, left + 2 * u, y - 2 * u, u, 5 * u, color);
+         left += 8 * u;
+         span -= 8 * u;
+         rect(ctx, dims, left + span * 3 / 4, y - 5 * u, 2 * u, u, color);
+      }
+      rect(ctx, dims, left, y, span + 2 * u, u, idle);
+      if (!gain && menu_input_travel_for(id, NULL, v, f, 30 * u, 2 * u, &travel))
       {
          mark = travel.marker;
          if (menu_setting_has_zero_center(id))
             rect(ctx, dims, x, y - 2 * u, u, 5 * u, color);
          if (travel.end > travel.start)
-            rect(ctx, dims, x - 15 * u + (int)travel.start, y - u,
+            rect(ctx, dims, left + (int)travel.start, y - u,
                   travel.end - travel.start, 3 * u, color);
       }
       else
       {
-         if (id == MENU_ENUM_LABEL_AUDIO_VOLUME || id == MENU_ENUM_LABEL_AUDIO_MIXER_VOLUME)
+         if (gain)
             f = menu_gain_fraction(v, s->min, s->max);
          else if (id == MENU_ENUM_LABEL_VIDEO_WINDOW_OPACITY)
             f = v / 100.0f;
-         mark = (unsigned)(MAX(0.0f, MIN(f, 1.0f)) * 28 * u + 0.5f);
+         mark = (unsigned)(MAX(0.0f, MIN(f, 1.0f)) * span + 0.5f);
          if (mark)
-            rect(ctx, dims, x - 15 * u, y - u, mark, 3 * u, color);
+            rect(ctx, dims, left, y - u, mark, 3 * u, color);
       }
-      rect(ctx, dims, x - 15 * u + (int)mark, y - 3 * u, 2 * u, 7 * u, color);
+      rect(ctx, dims, left + (int)mark, y - 3 * u, 2 * u, 7 * u, color);
    }
 }
 
