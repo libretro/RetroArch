@@ -84,10 +84,34 @@ static void wrapped(void)
    assert(record_audio_queue_free(queue));
 }
 
+/* With an exact ring budget the pair write itself enforces capacity.
+ * A loan frees its header immediately but pins the payload through ack. */
+static void exact_budget(void)
+{
+   record_audio_queue_t *queue = record_audio_queue_new(2, 8, 64);
+   const int16_t *loan;
+   int16_t input[16] = { 17, -23 };
+   size_t frames;
+   uint64_t pts;
+   assert(queue && queue->data.capacity == 64);
+   assert(record_audio_queue_push(queue, input, 8, 0) == RECORD_AUDIO_OK);
+   assert(record_audio_queue_push(queue, input, 4, 8) == RECORD_AUDIO_BUSY);
+   assert(retro_spsc_read_avail(&queue->data) == 48);
+   assert(record_audio_queue_peek_lend(queue, &loan, &frames, &pts) == RECORD_AUDIO_OK);
+   assert(frames == 8 && !pts);
+   assert(record_audio_queue_push(queue, input, 4, 8) == RECORD_AUDIO_OK);
+   assert(!memcmp(loan, input, sizeof(input)));
+   assert(record_audio_queue_ack(queue));
+   assert(record_audio_queue_peek_lend(queue, &loan, &frames, &pts) == RECORD_AUDIO_OK);
+   assert(frames == 4 && pts == 8 && !memcmp(loan, input, 16));
+   assert(record_audio_queue_ack(queue) && record_audio_queue_free(queue));
+}
+
 int main(void)
 {
    contiguous();
    wrapped();
+   exact_budget();
    puts("PASS: PCM ring loans, stable BUSY ownership, wrapped staging and EOF retirement");
    return 0;
 }
