@@ -1450,9 +1450,11 @@ void menu_dialog_confirm_set(struct menu_state *menu_st,
 void menu_dialog_confirm_clear(struct menu_state *menu_st);
 
 /* Labels are borrowed until the next input configuration change. */
-unsigned menu_button_position(enum menu_action action);
 const char *menu_button_label(enum menu_action action);
-const char *menu_button_style_label(enum menu_action action, unsigned style);
+/* When a standard family icon matches the label, also return its
+ * RetroPad position. Otherwise leave the caller a text-only hint. */
+const char *menu_button_style_label(enum menu_action action,
+      unsigned style, unsigned *icon);
 const char *menu_dialog_legend(unsigned icon);
 bool menu_button_draw(font_data_t *font, const char *key,
       float x, float y, float size, unsigned dims, uint32_t color);

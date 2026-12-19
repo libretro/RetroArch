@@ -1806,6 +1806,30 @@ static void xmb_test_button_labels(void)
    input_config_bind_edit(0, search)->joykey = 42;
    CHECK(string_is_equal(menu_button_label(MENU_ACTION_SEARCH), "Y"),
          "rebinding Options follows the physical button");
+   {
+      struct input_bind_label names;
+      unsigned icon;
+      const struct input_bind_label *profile;
+      struct retro_keybind *bind = input_config_bind_edit(0, search);
+      names.joykey  = strdup("L2");
+      names.joyaxis = strdup("LT");
+      input_autoconf_bind_names_take(0, left, &names);
+      profile = input_autoconf_bind_names(0, left);
+      input_autoconf_bind_edit(0, left)->joyaxis = AXIS_POS(4);
+      CHECK(profile->joykey && menu_button_style_label(MENU_ACTION_SEARCH,
+            MENU_BUTTONS_AUTO, &icon) == profile->joykey
+            && icon == RARCH_FIRST_CUSTOM_BIND,
+            "a custom profile name takes precedence over a family icon");
+      CHECK(string_is_equal(menu_button_style_label(MENU_ACTION_SEARCH,
+            MENU_BUTTONS_XBOX, &icon), "X") && icon == left,
+            "a forced style keeps the physical position");
+      bind->joykey = NO_BTN;
+      bind->joyaxis = AXIS_POS(4);
+      CHECK(profile->joyaxis && menu_button_label(MENU_ACTION_SEARCH) == profile->joyaxis,
+            "an axis remap borrows the axis name even when the profile has a button");
+      bind->joyaxis = AXIS_NONE;
+      input_autoconf_bind_names_free(0);
+   }
    input_config_bind_edit(0, search)->joykey = 13;
    CHECK(string_is_equal(menu_button_label(MENU_ACTION_SEARCH), "#13"),
          "an unprofiled physical bind uses its button number");
@@ -1818,6 +1842,17 @@ static void xmb_test_button_labels(void)
    CHECK(string_is_equal(menu_button_label(MENU_ACTION_SEARCH), "/")
          && string_is_equal(menu_button_label(MENU_ACTION_OK), "Enter"),
          "menu keyboard shortcuts are independent of pad swaps");
+   {
+      struct retro_keybind *bind = input_config_bind_edit(0, search);
+      settings->bools.menu_unified_controls = true;
+      RETRO_KEYBIND_SET_KEY(bind, RETROK_a);
+      CHECK(string_is_equal(menu_button_label(MENU_ACTION_SEARCH), "A"),
+            "unified controls use the bound key");
+      RETRO_KEYBIND_SET_KEY(bind, RETROK_s);
+      CHECK(string_is_equal(menu_button_label(MENU_ACTION_SEARCH), "S"),
+            "a key edit replaces the old label immediately");
+      settings->bools.menu_unified_controls = false;
+   }
    menu->legend_keyboard = false;
    menu->legend_pointer = true;
    CHECK(!menu_dialog_legend(MENU_DIALOG_ICON_OK),

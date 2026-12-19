@@ -2072,9 +2072,9 @@ static void pix16_button_names(const pix16_t *pix, const char **l,
       *start = narrow ? "SPC" : "SPACE";
       return;
    }
-   *l = menu_button_style_label(MENU_ACTION_SCROLL_UP, pix->buttons);
-   *r = menu_button_style_label(MENU_ACTION_SCROLL_DOWN, pix->buttons);
-   *start = menu_button_style_label(MENU_ACTION_START, pix->buttons);
+   *l = menu_button_style_label(MENU_ACTION_SCROLL_UP, pix->buttons, NULL);
+   *r = menu_button_style_label(MENU_ACTION_SCROLL_DOWN, pix->buttons, NULL);
+   *start = menu_button_style_label(MENU_ACTION_START, pix->buttons, NULL);
    if (!*l) *l = "L";
    if (!*r) *r = "R";
    if (!*start) *start = "START";
@@ -2089,7 +2089,7 @@ static const char *pix16_select_name(const pix16_t *pix)
    bool narrow = pix16_fb_w < PIX16_WIDE_W;
    if (pix->keys && !config_get_ptr()->bools.menu_unified_controls)
       return narrow ? "RSFT" : "RSHIFT";
-   name = menu_button_style_label(MENU_ACTION_INFO, pix->buttons);
+   name = menu_button_style_label(MENU_ACTION_INFO, pix->buttons, NULL);
    if (!name || (narrow && string_is_equal_noncase(name, "SELECT")))
       return "SEL";
    return name;
@@ -2118,28 +2118,32 @@ static const char *pix16_okback_key(bool ok)
    return ok ? "ENTER" : "BKSP";
 }
 
-static const char *pix16_face_text(const pix16_t *pix, bool ok)
+static const char *pix16_face_text(const pix16_t *pix, bool ok,
+      enum pix16_face *face)
 {
    enum menu_action action = ok ? MENU_ACTION_OK : MENU_ACTION_CANCEL;
    unsigned pos;
+   const char *label;
    if (pix->keys && !config_get_ptr()->bools.menu_unified_controls)
       return pix16_okback_key(ok);
-   pos = menu_button_position(action);
-   if (pix->keys || (pix->buttons == MENU_BUTTONS_AUTO
-         && menu_state_get_ptr()->legend_family == MENU_BUTTONS_AUTO)
-         || (pos != RETRO_DEVICE_ID_JOYPAD_A
-         && pos != RETRO_DEVICE_ID_JOYPAD_B))
-      return menu_button_style_label(action, pix->buttons);
+   label = menu_button_style_label(action, pix->buttons, &pos);
+   if (pos != RETRO_DEVICE_ID_JOYPAD_A && pos != RETRO_DEVICE_ID_JOYPAD_B)
+      return string_is_empty(label) ? "?" : label;
+   if (face)
+      *face = pos == RETRO_DEVICE_ID_JOYPAD_B
+            ? PIX16_FACE_BOTTOM : PIX16_FACE_RIGHT;
    return NULL;
+}
+
+static int pix16_face_width(const pix16_t *pix, const char *key)
+{
+   return key ? pix16_text_w(key) + PIX16_PILL_PAD(pix)
+         + PIX16_PILL_GAP(pix) : 13;
 }
 
 static int pix16_okback_width(const pix16_t *pix, bool ok)
 {
-   const char *key = pix16_face_text(pix, ok);
-   if (key)
-      return pix16_text_w(key)
-            + PIX16_PILL_PAD(pix) + PIX16_PILL_GAP(pix);
-   return 13;
+   return pix16_face_width(pix, pix16_face_text(pix, ok, NULL));
 }
 
 /* OK or back: the pad's face button, or its key without a pad */
@@ -2148,9 +2152,9 @@ static void pix16_hit_add(pix16_t *pix, int x, int y, int w, int h,
 
 static int pix16_okback(pix16_t *pix, int x, int y, bool ok, bool jrpg)
 {
-   const char *key = pix16_face_text(pix, ok);
-   int width = key ? pix16_text_w(key) + PIX16_PILL_PAD(pix)
-         + PIX16_PILL_GAP(pix) : 13;
+   enum pix16_face face = PIX16_FACE_RIGHT;
+   const char *key = pix16_face_text(pix, ok, &face);
+   int width = pix16_face_width(pix, key);
    pix16_hit_add(pix, x, y - 1, width, 13,
          PIX16_HIT_ACTION, ok ? MENU_ACTION_OK : MENU_ACTION_CANCEL);
    if (key)
@@ -2158,9 +2162,7 @@ static int pix16_okback(pix16_t *pix, int x, int y, bool ok, bool jrpg)
             jrpg ? pix->colors[PIX16_C_J_BORDER] : pix->colors[PIX16_C_LAVENDER],
             jrpg ? pix->colors[PIX16_C_J_EDGE]   : pix->colors[PIX16_C_DARK_TEXT])
             + PIX16_PILL_GAP(pix);
-   pix16_face_icon(pix, x, y, menu_button_position(ok ? MENU_ACTION_OK
-         : MENU_ACTION_CANCEL) == RETRO_DEVICE_ID_JOYPAD_B
-         ? PIX16_FACE_BOTTOM : PIX16_FACE_RIGHT);
+   pix16_face_icon(pix, x, y, face);
    return 13;
 }
 

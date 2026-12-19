@@ -15206,17 +15206,10 @@ void menu_dialog_confirm(struct menu_state *menu_st)
 
 /* A manual bind names a physical button. Find its position in the
  * connected controller's profile, independently of core remaps. */
-unsigned menu_button_position(enum menu_action action)
+static unsigned menu_button_position(unsigned pad, unsigned id,
+      const struct retro_keybind *bind)
 {
-   struct menu_state *menu = menu_state_get_ptr();
-   unsigned id = menu_button_id(action, config_get_ptr());
-   unsigned pad = menu->legend_pad;
    unsigned j;
-   const struct retro_keybind *bind;
-
-   if (id >= RARCH_FIRST_CUSTOM_BIND || pad >= MAX_USERS)
-      return id;
-   bind = input_config_bind(menu->legend_port, id);
    if (bind->joykey == NO_BTN && bind->joyaxis == AXIS_NONE)
       return id;
    for (j = 0; j < RARCH_FIRST_CUSTOM_BIND; j++)
@@ -15229,75 +15222,8 @@ unsigned menu_button_position(enum menu_action action)
    return RARCH_FIRST_CUSTOM_BIND;
 }
 
-const char *menu_button_label(enum menu_action action)
+static const char *menu_button_default_label(unsigned pos, unsigned family)
 {
-   return menu_button_style_label(action, MENU_BUTTONS_AUTO);
-}
-
-const char *menu_button_style_label(enum menu_action action, unsigned style)
-{
-   struct menu_state *menu = menu_state_get_ptr();
-   unsigned pad = menu->legend_pad;
-   unsigned family = style < MENU_BUTTONS_AUTO ? style : menu->legend_family;
-   unsigned pos;
-   const char *label;
-
-   if (menu->legend_keyboard || pad >= MAX_USERS || !menu->legend_profile)
-   {
-      if (config_get_ptr()->bools.menu_unified_controls)
-      {
-         unsigned id = menu_button_id(action, config_get_ptr());
-         unsigned k;
-         unsigned key = id < RARCH_FIRST_CUSTOM_BIND
-               ? RETRO_KEYBIND_KEY(input_config_bind(menu->legend_port, id)) : 0;
-         if (key)
-            for (k = 0; k < RARCH_MAX_KEYS; k++)
-               if (key_descriptors[k].key == key)
-                  return key_descriptors[k].desc;
-         return NULL;
-      }
-      switch (action)
-      {
-         case MENU_ACTION_OK:     return "Enter";
-         case MENU_ACTION_CANCEL: return "Bksp";
-         case MENU_ACTION_SEARCH: return "/";
-         case MENU_ACTION_SCAN:   return "Del";
-         case MENU_ACTION_INFO:   return "RShift";
-         case MENU_ACTION_START:  return "Space";
-         case MENU_ACTION_SCROLL_UP: return "PgUp";
-         case MENU_ACTION_SCROLL_DOWN: return "PgDn";
-         default:                 return NULL;
-      }
-   }
-
-   pos = menu_button_position(action);
-   if (pos >= RARCH_FIRST_CUSTOM_BIND)
-   {
-      unsigned id = menu_button_id(action, config_get_ptr());
-      static const char *const numbers[] = {
-         "#0", "#1", "#2", "#3", "#4", "#5", "#6", "#7",
-         "#8", "#9", "#10", "#11", "#12", "#13", "#14", "#15"
-      };
-      const struct input_bind_label *names;
-      unsigned key;
-      if (id >= RARCH_FIRST_CUSTOM_BIND)
-         return NULL;
-      names = input_config_bind_names(menu->legend_port, id);
-      key   = input_config_bind(menu->legend_port, id)->joykey;
-      if (key == NO_BTN)
-         return names->joyaxis;
-      if (!string_is_empty(names->joykey))
-         return names->joykey;
-      return key < ARRAY_SIZE(numbers) ? numbers[key] : NULL;
-   }
-   if (style >= MENU_BUTTONS_AUTO)
-   {
-      const struct input_bind_label *names = input_autoconf_bind_names(pad, pos);
-      label = input_autoconf_bind(pad, pos)->joykey == NO_BTN
-            ? names->joyaxis : names->joykey;
-      if (!string_is_empty(label))
-         return label;
-   }
    switch (pos)
    {
       case RETRO_DEVICE_ID_JOYPAD_A:
@@ -15332,6 +15258,98 @@ const char *menu_button_style_label(enum menu_action action, unsigned style)
               : family == MENU_BUTTONS_NINTENDO ? "-" : "SELECT";
       default: return NULL;
    }
+}
+
+const char *menu_button_label(enum menu_action action)
+{
+   return menu_button_style_label(action, MENU_BUTTONS_AUTO, NULL);
+}
+
+const char *menu_button_style_label(enum menu_action action,
+      unsigned style, unsigned *icon)
+{
+   struct menu_state *menu = menu_state_get_ptr();
+   const settings_t *settings = config_get_ptr();
+   unsigned id = menu_button_id(action, settings);
+   unsigned pad = menu->legend_pad;
+   unsigned family = style < MENU_BUTTONS_AUTO ? style : menu->legend_family;
+   unsigned pos;
+   const struct retro_keybind *bind;
+   const char *label;
+
+   if (icon)
+      *icon = RARCH_FIRST_CUSTOM_BIND;
+   if (id >= RARCH_FIRST_CUSTOM_BIND)
+      return NULL;
+   bind = input_config_bind(menu->legend_port, id);
+   if (menu->legend_keyboard || pad >= MAX_USERS || !menu->legend_profile)
+   {
+      if (settings->bools.menu_unified_controls)
+      {
+         /* Keep only a descriptor index. An edit or port change
+          * invalidates the hit as soon as the bound key differs. */
+         static uint8_t last[RARCH_FIRST_CUSTOM_BIND];
+         unsigned key = RETRO_KEYBIND_KEY(bind);
+         unsigned k = last[id];
+         if (!key)
+            return NULL;
+         if (key_descriptors[k].key == key)
+            return key_descriptors[k].desc;
+         for (k = 0; k < RARCH_MAX_KEYS; k++)
+            if (key_descriptors[k].key == key)
+            {
+               last[id] = (uint8_t)k;
+               return key_descriptors[k].desc;
+            }
+         return NULL;
+      }
+      switch (action)
+      {
+         case MENU_ACTION_OK:     return "Enter";
+         case MENU_ACTION_CANCEL: return "Bksp";
+         case MENU_ACTION_SEARCH: return "/";
+         case MENU_ACTION_SCAN:   return "Del";
+         case MENU_ACTION_INFO:   return "RShift";
+         case MENU_ACTION_START:  return "Space";
+         case MENU_ACTION_SCROLL_UP: return "PgUp";
+         case MENU_ACTION_SCROLL_DOWN: return "PgDn";
+         default:                 return NULL;
+      }
+   }
+
+   pos = menu_button_position(pad, id, bind);
+   if (pos >= RARCH_FIRST_CUSTOM_BIND)
+   {
+      static const char *const numbers[] = {
+         "#0", "#1", "#2", "#3", "#4", "#5", "#6", "#7",
+         "#8", "#9", "#10", "#11", "#12", "#13", "#14", "#15"
+      };
+      const struct input_bind_label *names;
+      unsigned key = bind->joykey;
+      names = input_config_bind_names(menu->legend_port, id);
+      if (key == NO_BTN)
+         return names->joyaxis;
+      if (!string_is_empty(names->joykey))
+         return names->joykey;
+      return key < ARRAY_SIZE(numbers) ? numbers[key] : NULL;
+   }
+   label = menu_button_default_label(pos, family);
+   if (style >= MENU_BUTTONS_AUTO)
+   {
+      const struct input_bind_label *names = input_autoconf_bind_names(pad, pos);
+      bool axis = bind->joykey == NO_BTN && (bind->joyaxis != AXIS_NONE
+            || input_autoconf_bind(pad, pos)->joykey == NO_BTN);
+      const char *name = axis ? names->joyaxis : names->joykey;
+      if (!string_is_empty(name))
+      {
+         if (icon && label && string_is_equal_noncase(name, label))
+            *icon = pos;
+         return name;
+      }
+   }
+   if (icon)
+      *icon = pos;
+   return label;
 }
 
 bool menu_button_draw(font_data_t *font, const char *key,
