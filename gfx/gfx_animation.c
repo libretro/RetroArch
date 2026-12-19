@@ -1648,6 +1648,7 @@ static ticker_wcache_entry_t ticker_wcache
 static uint32_t ticker_wcache_seq = 0;
 static const char ticker_default_spacer[] = TICKER_SPACER_DEFAULT;
 static ticker_wcache_entry_t *ticker_spacer_entry;
+static ticker_wcache_entry_t *ticker_period_entry;
 
 /* FNV-1a for the spacers and ellipses, XXH64 for the labels */
 static uint32_t ticker_wcache_hash(const char *s, size_t len)
@@ -1665,6 +1666,8 @@ static void ticker_wcache_entry_clear(ticker_wcache_entry_t *e)
 {
    if (e == ticker_spacer_entry)
       ticker_spacer_entry = NULL;
+   if (e == ticker_period_entry)
+      ticker_period_entry = NULL;
    if (e->widths)
       free(e->widths);
    memset(e, 0, sizeof(*e));
@@ -2006,21 +2009,20 @@ static ticker_wcache_entry_t *ticker_wcache_get(
    return victim;
 }
 
-/* Borrow the default separator's slot until eviction. The source lookup
+/* Borrow a fixed string's slot until eviction. The source lookup
  * already sampled the font generation for this frame. */
-static INLINE const ticker_wcache_entry_t *ticker_loop_spacer(
-      const ticker_wcache_entry_t *src, const char *spacer)
+static INLINE const ticker_wcache_entry_t *ticker_wcache_literal(
+      const ticker_wcache_entry_t *src, const char *literal,
+      ticker_wcache_entry_t **slot)
 {
-   ticker_wcache_entry_t *e = ticker_spacer_entry;
-   if (spacer != ticker_default_spacer)
-      return ticker_wcache_get(src->font, src->font_scale, spacer);
+   ticker_wcache_entry_t *e = *slot;
 
    if (e && e->font == src->font && e->generation == src->generation
          && e->font_scale == src->font_scale)
       e->last_use = ++ticker_wcache_seq;
    else
-      ticker_spacer_entry = ticker_wcache_get(src->font, src->font_scale, spacer);
-   return ticker_spacer_entry;
+      *slot = ticker_wcache_get(src->font, src->font_scale, literal);
+   return *slot;
 }
 
 #ifdef HAVE_LANGEXTRA
@@ -2296,6 +2298,8 @@ end:
    if (!success)
    {
       *ticker->x_offset = 0;
+      if (ticker->dst_str_width)
+         *ticker->dst_str_width = 0;
 
       if (ticker->dst_str_len > 0)
          ticker->dst_str[0] = '\0';
@@ -2370,7 +2374,7 @@ static bool ticker_smooth_view(gfx_animation_ctx_ticker_smooth_t *ticker,
       unsigned num_chars     = 0;
       unsigned period_width;
       const ticker_wcache_entry_t *period_entry =
-            ticker_wcache_get(ticker->font, ticker->font_scale, ".");
+            ticker_wcache_literal(src_entry, ".", &ticker_period_entry);
 
       /* Sanity check */
       if (!period_entry)
@@ -2447,8 +2451,11 @@ variable_done:
          unsigned char_offset3 = 0;
          unsigned num_chars3   = 0;
 
-         const ticker_wcache_entry_t *spacer_entry = ticker_loop_spacer(
-               src_entry, ticker->spacer);
+         const ticker_wcache_entry_t *spacer_entry =
+               ticker->spacer == ticker_default_spacer
+               ? ticker_wcache_literal(src_entry, ticker_default_spacer,
+                     &ticker_spacer_entry)
+               : ticker_wcache_get(ticker->font, ticker->font_scale, ticker->spacer);
          if (!spacer_entry)
             goto end;
 
@@ -2530,6 +2537,8 @@ end:
    if (!success)
    {
       *ticker->x_offset = 0;
+      if (ticker->dst_str_width)
+         *ticker->dst_str_width = 0;
 
       if (ticker->dst_str_len > 0)
          ticker->dst_str[0] = '\0';

@@ -944,6 +944,19 @@ int main(void)
             CHECK(!strcmp(text, TICKER_SPACER_DEFAULT) && width == t.field_width && !offset,
                   "loop separator survives width cache eviction");
             t.selected = false;
+            t.field_width = 3 * x_at(".", 1);
+            gfx_animation_ticker_smooth_filename(&t, &text);
+            CHECK(!strcmp(text, "...") && width == t.field_width && !offset,
+                  "ellipsis survives width cache eviction");
+            t.field_width = 1;
+            gfx_animation_ticker_smooth_filename(&t, &text);
+            CHECK(!*text && !width && !offset, "no room for proportional ellipsis");
+            t.font = NULL;
+            t.glyph_width = 8;
+            width = 99;
+            gfx_animation_ticker_smooth_filename(&t, &text);
+            CHECK(!*text && !width && !offset, "no room for fixed ellipsis");
+            t.font = &font;
             t.field_width = 1024;
          }
          snprintf(label, sizeof(label), "Game %03u%s.rom", (unsigned)i, i & 1 ? "x" : "");
