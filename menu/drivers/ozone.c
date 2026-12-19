@@ -5396,7 +5396,8 @@ static void ozone_leave_sidebar(ozone_handle_t *ozone,
       ozone->flags                 |= OZONE_FLAG_NEED_COMPUTE;
 
    /* Restore last selection per tab */
-   if (ozone_remembers_selection(ozone, remember_selection_type))
+   if (ozone_remembers_selection(ozone, remember_selection_type)
+         && !menu_settings_search_active())
       ozone_tab_set_selection(ozone);
 
    ozone_sidebar_update_collapse(ozone, ozone_collapse_sidebar, true);
@@ -11374,7 +11375,10 @@ static enum menu_action ozone_parse_menu_entry_action(
       case MENU_ACTION_RIGHT:
          ozone->flags &= ~OZONE_FLAG_CURSOR_MODE;
 
-         if (menu_settings_search_active())
+         /* Right enters results from the sidebar. Only a focused
+          * result may consume Right as a value change. */
+         if (!(ozone->flags & OZONE_FLAG_CURSOR_IN_SIDEBAR)
+               && menu_settings_search_active())
             break;
 
          /* Without a sidebar, Right keeps its fast-scroll binding until

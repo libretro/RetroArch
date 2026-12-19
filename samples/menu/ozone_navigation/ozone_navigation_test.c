@@ -1515,6 +1515,72 @@ static void check_zoom_bars(void)
          "zooming back to fit restores bars");
 }
 
+static void check_settings_search_right(ozone_handle_t *ozone)
+{
+   struct menu_state *menu = menu_state_get_ptr();
+   menu_list_t *saved = menu->entries.list;
+   const menu_ctx_driver_t *driver = menu->driver_ctx;
+   size_t selection = menu->selection_ptr;
+   settings_t *settings = config_get_ptr();
+   menu_search_terms_t search = {0};
+   menu_file_list_cbs_t frame = {0};
+   static gfx_thumbnail_path_data_t paths;
+   gfx_thumbnail_path_data_t *saved_paths = menu->thumbnail_path_data;
+   unsigned remember;
+   struct item_file tab = {0}, row[2] = {{0}};
+   file_list_t stack = {0}, results = {0};
+   file_list_t *top = &stack, *rows = &results;
+   menu_list_t lists = {0};
+   enum menu_action action;
+
+   if (!settings)
+      retroarch_config_init();
+   memset(ozone, 0, sizeof(*ozone));
+   ozone->flags = OZONE_FLAG_CURSOR_IN_SIDEBAR;
+   ozone->show_sidebar = ozone->reduce_motion = true;
+   ozone->depth = 1;
+   menu->thumbnail_path_data = &paths;
+   remember = config_get_ptr()->uints.menu_remember_selection;
+   config_get_ptr()->uints.menu_remember_selection = MENU_REMEMBER_SELECTION_ALWAYS;
+   ozone->tab_selection[0] = 1;
+   search.size = 1;
+   search.settings_scope = true;
+   strcpy(search.terms[0], "Sync");
+   frame.search = &search;
+   tab.label = (char*)MENU_ENUM_LABEL_SETTINGS_TAB_STR;
+   tab.actiondata = &frame;
+   row[0].label = "video_vsync";
+   row[0].path = "Vertical Sync (VSync)";
+   row[1].label = "audio_sync";
+   row[1].path = "Audio Sync";
+   stack.list = &tab;
+   results.list = row;
+   stack.size = 1;
+   results.size = 2;
+   lists.menu_stack = &top;
+   lists.selection_buf = &rows;
+   lists.menu_stack_size = lists.selection_buf_size = 1;
+   menu->entries.list = &lists;
+   menu->driver_ctx = &menu_ctx_ozone;
+   menu->selection_ptr = 0;
+
+   action = ozone_parse_menu_entry_action(ozone, false, false, MENU_ACTION_RIGHT);
+   CHECK(!(ozone->flags & OZONE_FLAG_CURSOR_IN_SIDEBAR) &&
+         action == MENU_ACTION_ACCESSIBILITY_SPEAK_LABEL,
+         "Right enters Settings results without editing the first match");
+   CHECK(menu_settings_search_active() && menu->selection_ptr == 0,
+         "entering results keeps the query and selection");
+   CHECK(ozone_parse_menu_entry_action(ozone, false, false, MENU_ACTION_RIGHT)
+         == MENU_ACTION_RIGHT, "second Right reaches the focused setting");
+   menu->entries.list = saved;
+   menu->driver_ctx = driver;
+   menu->thumbnail_path_data = saved_paths;
+   config_get_ptr()->uints.menu_remember_selection = remember;
+   menu->selection_ptr = selection;
+   if (!settings)
+      retroarch_config_deinit();
+}
+
 int main(void)
 {
    static const unsigned widths[] = {320, 640, 1280, 1920};
@@ -1530,6 +1596,7 @@ int main(void)
       check_footer(ozone, widths[i], 0.75f, true);
    }
    check_zoom_bars();
+   check_settings_search_right(ozone);
    check_sidebar_artwork(ozone);
    check_footer_font_refresh(ozone);
    check_columns(ozone);
