@@ -435,6 +435,21 @@ int VT_STREAM_TEST_MAIN(int argc,char **argv)
    cfg.audio_rate=aac.rate=44100; cfg.channels=aac.channels=1; aac.asc[0]=18; aac.asc[1]=8;
    cfg.video_epoch_ticks=2874;
    stream=record_stream_vt_new(&worker,&aac,&client,&cfg); assert(stream);
+   assert(record_stream_vt_audio(stream,pcm,31)==RECORD_STREAM_VT_PROGRESS);
+   for(i=0;i<1000 && !aac.loan;i++) assert(record_stream_vt_step(stream,0,&wait)!=RECORD_STREAM_VT_ERROR);
+   assert(aac.loan && !aac.consumed);
+   for(i=0;i<10;i++) assert(record_stream_vt_step(stream,0,&wait)!=RECORD_STREAM_VT_ERROR);
+   assert(aac.loan && !aac.consumed);
+   assert(record_stream_vt_audio_finish(stream));
+   result=RECORD_STREAM_VT_BUSY;
+   for(i=0;i<10000 && result!=RECORD_STREAM_VT_END;i++)
+   { result=record_stream_vt_step(stream,0,&wait); assert(result!=RECORD_STREAM_VT_ERROR); }
+   assert(result==RECORD_STREAM_VT_END && aac.consumed==31 && aac.ended);
+   assert(record_stream_vt_free(stream) && net_rtmp_session_free(client.session));
+   setup(&client,&worker,&aac,&cfg);
+   cfg.audio_rate=aac.rate=44100; cfg.channels=aac.channels=1; aac.asc[0]=18; aac.asc[1]=8;
+   cfg.video_epoch_ticks=2874;
+   stream=record_stream_vt_new(&worker,&aac,&client,&cfg); assert(stream);
    assert(record_stream_vt_audio(stream,pcm,1025)==RECORD_STREAM_VT_PROGRESS && record_stream_vt_audio_finish(stream));
    for(i=0;i<1000 && !aac.held;i++) assert(record_stream_vt_step(stream,0,&wait)!=RECORD_STREAM_VT_ERROR);
    assert(aac.held); client.blocked=true;
