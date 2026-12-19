@@ -1386,7 +1386,7 @@ int main(int argc, char *argv[])
    if (getenv("MENU_TEST_LIST_METADATA"))
    {
       unsigned pass;
-      char sample[640];
+      char sample[640], image[2][640];
       FILE *file;
       settings_t *settings = config_get_ptr();
       snprintf(sample, sizeof(sample), "%s/Example (USA).rom", fixture_dir);
@@ -1396,12 +1396,25 @@ int main(int argc, char *argv[])
       fseek(file, 1535, SEEK_SET);
       fputc(0, file);
       fclose(file);
+      for (pass = 0; pass < 2; pass++)
+      {
+         snprintf(image[pass], sizeof(image[pass]), "%s/%s", fixture_dir,
+               pass ? "Mixed.PnG" : "Lower.png");
+         if (!(file = fopen(image[pass], "wb")))
+            return 1;
+         fclose(file);
+      }
       settings->bools.menu_navigation_browser_filter_supported_extensions_enable = false;
       for (pass = 0; pass < 3; pass++)
       {
          file_list_t *list;
          size_t i;
          bool found = false;
+         unsigned images = 0;
+         unsigned expected = pass == 0 ? FILE_TYPE_PLAIN
+               : pass == 1 ? FILE_TYPE_IMAGE : FILE_TYPE_IMAGEVIEWER;
+         settings->bools.multimedia_builtin_mediaplayer_enable = pass == 1;
+         settings->bools.multimedia_builtin_imageviewer_enable = pass == 2;
          settings->uints.menu_file_browser_sort = pass == 0 ? MENU_BROWSER_SORT_SIZE
                : pass == 1 ? MENU_BROWSER_SORT_DATE : MENU_BROWSER_SORT_NAME;
          CHECK(!generic_action_ok_displaylist_push(NULL, fixture_dir,
@@ -1469,10 +1482,20 @@ int main(int argc, char *argv[])
                      : !entry.file_metadata, "size, date and recycled ordinary row");
                fprintf(TEST_OUTPUT, "%s %s\n", entry.path, entry.value);
             }
+            else if (string_is_equal(list->list[i].path, "Lower.png")
+                  || string_is_equal(list->list[i].path, "Mixed.PnG"))
+            {
+               CHECK(list->list[i].type == expected,
+                     "image row action follows the enabled viewers in either case");
+               images++;
+            }
+         CHECK(images == 2, "both image extensions listed");
          CHECK(found, "fixture file listed");
       }
       menu_entries_clear(selection_buf());
       remove(sample);
+      remove(image[0]);
+      remove(image[1]);
       remove(cfg_path);
       rmdir(fixture_dir);
       return failures ? 1 : 0;

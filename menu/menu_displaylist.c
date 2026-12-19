@@ -825,9 +825,9 @@ static int filebrowser_append_row(file_list_t *info_list,
 {
    bool dir_only_mode;
    enum msg_hash_enums enum_idx      = MSG_UNKNOWN;
-   enum rarch_content_type path_type = RARCH_CONTENT_NONE;
    enum msg_file_type file_type      = FILE_TYPE_NONE;
-   const char *ext;
+   bool classify_media;
+   const char *ext = NULL;
 
    if (!file_path || !*file_path)
       return 0;
@@ -863,8 +863,12 @@ static int filebrowser_append_row(file_list_t *info_list,
             MENU_ENUM_LABEL_FILE_BROWSER_DIRECTORY,
             FILE_TYPE_DIRECTORY) ? 1 : -1;
 
-   /* The extension, found once for the checks below */
-   ext = path_get_extension(file_path);
+   /* Scan for an extension only if it can change the row action. */
+   classify_media = (builtin_mediaplayer_enable || builtin_imageviewer_enable)
+         && filebrowser_type != FILEBROWSER_MANUAL_SCAN_DIR
+         && filebrowser_type != FILEBROWSER_SELECT_FILE_SESSION;
+   if (classify_media)
+      ext = path_get_extension(file_path);
 
    /* Resolve base file type */
    switch (attr)
@@ -883,22 +887,17 @@ static int filebrowser_append_row(file_list_t *info_list,
 
          if (   (type == DISPLAYLIST_CORES_DETECTED
                  || filebrowser_type == FILEBROWSER_SELECT_FILE_SESSION)
-             && path_extension_is_compressed(ext))
+             && path_extension_is_compressed(ext ? ext : path_get_extension(file_path)))
             file_type = FILE_TYPE_CARCHIVE;
          break;
    }
 
-   path_type = path_is_media_type_ext(file_path, ext);
-
    if (filebrowser_type == FILEBROWSER_SELECT_COLLECTION)
       file_type = FILE_TYPE_PLAYLIST_COLLECTION;
 
-   /* Content Location picks media files as scan content */
-   if (     (builtin_mediaplayer_enable || builtin_imageviewer_enable)
-         && filebrowser_type != FILEBROWSER_MANUAL_SCAN_DIR
-         && filebrowser_type != FILEBROWSER_SELECT_FILE_SESSION)
+   if (classify_media)
    {
-      switch (path_type)
+      switch (path_is_media_type_ext(file_path, ext))
       {
          case RARCH_CONTENT_MUSIC:
 #if defined(HAVE_FFMPEG) || defined(HAVE_MPV) || defined(HAVE_AUDIOMIXER)

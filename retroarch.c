@@ -3410,10 +3410,17 @@ enum rarch_content_type path_is_media_type(const char *path)
    return path_is_media_type_ext(path, path ? path_get_extension(path) : "");
 }
 
+static INLINE char media_extension_lower(char c)
+{
+   return (c >= 'A' && c <= 'Z') ? (char)(c | 0x20) : c;
+}
+
 enum rarch_content_type path_is_media_type_ext(const char *path,
       const char *ext)
 {
-   char ext_lower[16];
+   char folded[16];
+   const char *ext_lower = ext;
+   enum msg_file_type file_type;
 
    if (!path || !*path)
       return RARCH_CONTENT_NONE;
@@ -3447,25 +3454,37 @@ enum rarch_content_type path_is_media_type_ext(const char *path,
    if (!ext || !*ext)
       return RARCH_CONTENT_NONE;
 
-   /* Lowercase the extension into a tiny stack buffer so the
-    * value-table lookup matches the lowercase entries regardless
-    * of what case the filesystem returned (e.g. "MP4" vs "mp4").
-    * Real file extensions are short; truncate at 15 chars. */
+   /* Borrow common three-byte extensions directly when already
+    * lowercase. Keep the 15-byte limit for longer extensions. */
+   if (ext[1] && ext[2] && !ext[3])
+   {
+      char a = media_extension_lower(ext[0]);
+      char b = media_extension_lower(ext[1]);
+      char c = media_extension_lower(ext[2]);
+      if (a != ext[0] || b != ext[1] || c != ext[2])
+      {
+         folded[0] = a;
+         folded[1] = b;
+         folded[2] = c;
+         folded[3] = 0;
+         ext_lower = folded;
+      }
+   }
+   else
    {
       size_t i;
-      for (i = 0; i < sizeof(ext_lower) - 1 && ext[i]; i++)
-      {
-         unsigned char c = (unsigned char)ext[i];
-         ext_lower[i] = (c >= 'A' && c <= 'Z') ? (char)(c | 0x20) : (char)c;
-      }
-      ext_lower[i] = '\0';
+      for (i = 0; i < sizeof(folded) - 1 && ext[i]; i++)
+         folded[i] = media_extension_lower(ext[i]);
+      folded[i] = 0;
+      ext_lower = folded;
    }
 
 #if defined(HAVE_RWMA) && (defined(HAVE_WEBMPLAYER) || defined(HAVE_AUDIOMIXER))
    if (string_is_equal(ext_lower, "wma") || string_is_equal(ext_lower, "xwma") || string_is_equal(ext_lower, "xma"))
       return RARCH_CONTENT_MUSIC;
 #endif
-   switch (msg_hash_to_file_type(ext_lower))
+   file_type = msg_hash_to_file_type(ext_lower);
+   switch (file_type)
    {
 #if defined(HAVE_WEBMPLAYER) && !defined(HAVE_FFMPEG) && !defined(HAVE_MPV)
 #ifdef HAVE_RAVI
@@ -3514,7 +3533,7 @@ enum rarch_content_type path_is_media_type_ext(const char *path,
          if (!libretro_ffmpeg_ffmpeg_core_supports_extension(ext_lower))
             return RARCH_CONTENT_NONE;
 #endif
-         return (msg_hash_to_file_type(ext_lower) == FILE_TYPE_MOVIE_OTHER)
+         return (file_type == FILE_TYPE_MOVIE_OTHER)
             ? RARCH_CONTENT_MOVIE : RARCH_CONTENT_MUSIC;
       case FILE_TYPE_WMA:
       case FILE_TYPE_M4A:
