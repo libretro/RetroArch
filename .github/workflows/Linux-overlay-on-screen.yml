@@ -144,7 +144,7 @@ jobs:
           make -j$(nproc)
           ccache -s
 
-      - name: Run overlay_on_screen_test (threaded video off, then on)
+      - name: Run overlay_on_screen_test (threaded video off, then on; again zipped, as BC1)
         shell: bash
         run: |
           set -eu
@@ -157,7 +157,7 @@ jobs:
           # modes.
           timeout 180 python3 samples/input/overlay_on_screen/overlay_on_screen_test.py ./retroarch
 
-      - name: Run overlay_apng_on_screen_test (an animated image plays and loops, threaded off and on, and holds its first frame with animations off)
+      - name: Run overlay_apng_on_screen_test (an animated image plays and loops, threaded off and on, and holds its first frame with animations off, and plays from a ZIP)
         shell: bash
         run: |
           set -eu

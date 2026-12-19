@@ -522,15 +522,39 @@ static bool task_overlay_load_image_texture(
          RARCH_DBG("[Overlay] Read %lld bytes of image data.\n",
                (long long)buf_len);
          img_type = image_texture_get_type(full_path);
-         if (!image_texture_load_buffer(
-                  image, img_type, buf, (size_t)buf_len))
          {
-            RARCH_ERR("[Overlay] Failed to decode image buffer.\n");
-            free(buf);
-            return false;
+            /* A compressed texture takes the member's bytes as they
+             * are, through a transfer over them; a PNG is read here */
+            image_texture_request_t areq = loader->req;
+            data_transfer_t *keep        = img_type == IMAGE_TYPE_PNG
+               ? NULL : data_transfer_from_owned_buffer((uint8_t*)buf,
+                     (size_t)buf_len);
+            bool kept                    = false;
+            bool ok                      = image_texture_load_buffer_probe(
+                  keep, &kept, image, img_type, buf, (size_t)buf_len,
+                  &areq, NULL, NULL, &png_probe);
+            if (keep)
+            {
+               if (!kept)
+                  data_transfer_free(keep);
+               buf = NULL;
+            }
+            if (!ok)
+            {
+               RARCH_ERR("[Overlay] Failed to decode image buffer.\n");
+               free(buf);
+               return false;
+            }
          }
          RARCH_DBG("[Overlay] Image decoded: %ux%u\n",
                image->width, image->height);
+         /* an animated member keeps the bytes it came out as */
+         if (png_probe == 1 && !(loader->flags & OVERLAY_LOADER_NO_ANIM))
+         {
+            anim.data = buf;
+            anim.len  = (size_t)buf_len;
+            buf       = NULL;
+         }
          free(buf);
       }
       else

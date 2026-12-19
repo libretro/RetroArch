@@ -29,6 +29,9 @@ overlay - a slow runner failed this way twice, once with a black
 screen and once with both squares squeezed into the top three
 quarters of it.
 
+Then the same pack again from a ZIP, its squares a BC1 DDS: a texture
+the driver samples as it lies is handed the archive member's own bytes.
+
 Usage: overlay_on_screen_test.py /path/to/retroarch
 Needs Xvfb, xwd (x11-apps) and a software GL (Mesa llvmpipe).
 """
@@ -40,6 +43,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import zipfile
 import zlib
 
 W, H       = 640, 480
@@ -63,15 +67,28 @@ def png_solid(path, rgba, size=16):
         f.write(chunk(b"IEND", b""))
 
 
-def write_overlay(d):
-    png_solid(os.path.join(d, "sq.png"), (255, 0, 255, 255))
+def dds_bc1_magenta(path, size=16):
+    """Solid magenta in BC1 blocks: both endpoints 565 magenta"""
+    blocks = (size // 4) * (size // 4)
+    pf     = struct.pack("<II4s5I", 32, 0x4, b"DXT1", 0, 0, 0, 0, 0)
+    head   = struct.pack("<7I", 124, 0x81007, size, size, blocks * 8, 0, 0)
+    head  += b"\0" * 44 + pf + struct.pack("<5I", 0x1000, 0, 0, 0, 0)
+    with open(path, "wb") as f:
+        f.write(b"DDS " + head + struct.pack("<HHI", 0xf81f, 0xf81f, 0) * blocks)
+
+
+def write_overlay(d, image="sq.png"):
+    if image.endswith(".dds"):
+        dds_bc1_magenta(os.path.join(d, image))
+    else:
+        png_solid(os.path.join(d, image), (255, 0, 255, 255))
     lines = ["overlays = 1",
              "overlay0_full_screen = true",
              "overlay0_normalized = true",
              "overlay0_descs = %d" % len(SQUARES)]
     for i, (x, y, w, h) in enumerate(SQUARES):
         lines.append('overlay0_desc%d = "nul,%f,%f,rect,%f,%f"' % (i, x, y, w, h))
-        lines.append('overlay0_desc%d_overlay = "sq.png"' % i)
+        lines.append('overlay0_desc%d_overlay = "%s"' % (i, image))
     path = os.path.join(d, "test.cfg")
     with open(path, "w") as f:
         f.write("\n".join(lines) + "\n")
@@ -239,8 +256,21 @@ def interesting(log_path):
     return hits + ["..."] + lines[-10:]
 
 
-def run(retroarch, threaded):
-    label = "threaded %s" % ("on" if threaded else "off")
+def zip_overlay(d):
+    """write_overlay's pack with BC1 squares, as members of a ZIP"""
+    cfg  = write_overlay(d, "sq.dds")
+    pack = os.path.join(d, "pack.zip")
+    with zipfile.ZipFile(pack, "w", zipfile.ZIP_DEFLATED) as z:
+        z.write(os.path.join(d, "sq.dds"), "sq.dds")
+        z.write(cfg, "test.cfg")
+    os.remove(os.path.join(d, "sq.dds"))
+    os.remove(cfg)
+    return pack + "#test.cfg"
+
+
+def run(retroarch, threaded, zipped=False):
+    label = "threaded %s%s" % ("on" if threaded else "off",
+                               ", zipped BC1" if zipped else "")
     d     = tempfile.mkdtemp(prefix="overlay_screen_")
     disp  = ":%d" % (90 + int(threaded))
     xvfb  = subprocess.Popen(["Xvfb", disp, "-screen", "0", "%dx%dx24" % (W, H)],
@@ -249,7 +279,8 @@ def run(retroarch, threaded):
     fails = []
     try:
         time.sleep(1.5)
-        cfg = write_config(d, write_overlay(d), threaded)
+        cfg = write_config(d, zip_overlay(d) if zipped else write_overlay(d),
+                           threaded)
         env = dict(os.environ, DISPLAY=disp, LIBGL_ALWAYS_SOFTWARE="1",
                    HOME=d, XDG_CONFIG_HOME=d)
         log = open(os.path.join(d, "log.txt"), "w")
@@ -306,6 +337,8 @@ def main():
     fails = []
     for threaded in (False, True):
         fails += run(os.path.abspath(sys.argv[1]), threaded)
+    for threaded in (False, True):
+        fails += run(os.path.abspath(sys.argv[1]), threaded, zipped=True)
     for f in fails:
         print("[FAIL] " + f)
     print("%s overlay_on_screen_test" % ("FAIL" if fails else "PASS"))
