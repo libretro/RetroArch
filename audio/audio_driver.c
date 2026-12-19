@@ -17615,29 +17615,32 @@ static void mic_driver_microphone_handle_free(retro_microphone_t *microphone, bo
  * At unity rate the input goes directly to the ring instead. */
 static bool mic_driver_allocate_frames(microphone_driver_state_t *mic_st)
 {
-   size_t max_frames = AUDIO_CHUNK_SIZE_NONBLOCKING * AUDIO_MAX_RATIO;
-   size_t dual_mono  = AUDIO_ARENA_NEXT(0, max_frames * 2, AUDIO_ARENA_ALIGN_FLOAT);
+   /* Capture expands one slice to dual mono without changing its
+    * frame count. Only the resampler output needs the ratio headroom. */
+   size_t input_frames = AUDIO_CHUNK_SIZE_NONBLOCKING;
+   size_t max_frames   = input_frames * AUDIO_MAX_RATIO;
+   size_t dual_mono    = AUDIO_ARENA_NEXT(0, max_frames * 2, AUDIO_ARENA_ALIGN_FLOAT);
    float *arena;
 
    if (mic_st->arena_float)
       return true;
 
-   arena = (float*)memalign_alloc(64, (dual_mono + max_frames * 2) * sizeof(float));
+   arena = (float*)memalign_alloc(64, (dual_mono + input_frames * 2) * sizeof(float));
    if (!arena)
       return false;
 
    mic_st->arena_float                   = arena;
    mic_st->input_frames                  = arena;
-   mic_st->input_frames_length           = max_frames * sizeof(float);
+   mic_st->input_frames_length           = input_frames * sizeof(float);
    /* Need room for dual-mono frames */
    mic_st->dual_mono_frames              = arena + dual_mono;
-   mic_st->dual_mono_frames_length       = max_frames * sizeof(float) * 2;
+   mic_st->dual_mono_frames_length       = input_frames * sizeof(float) * 2;
    mic_st->resampled_frames              = arena;
    mic_st->resampled_frames_length       = max_frames * sizeof(float) * 2;
 
    /* Interleaved stereo, for the integer flush path. */
    mic_st->dual_mono_frames_int16        = (int16_t*)(arena + dual_mono);
-   mic_st->dual_mono_frames_int16_length = max_frames * sizeof(int16_t) * 2;
+   mic_st->dual_mono_frames_int16_length = input_frames * sizeof(int16_t) * 2;
    mic_st->resampled_frames_int16        = (int16_t*)arena;
    mic_st->resampled_frames_int16_length = max_frames * sizeof(int16_t) * 2;
 
@@ -18020,7 +18023,8 @@ static size_t microphone_driver_flush(
    /* No worker without threads; the frame-synchronous path derives it. */
    unsigned sample_size = mic_driver_get_sample_size(microphone);
 #endif
-   size_t bytes_to_read = MIN(mic_st->input_frames_length, num_frames * sample_size);
+   size_t bytes_to_read = MIN(mic_st->input_frames_length,
+         MIN(num_frames, AUDIO_CHUNK_SIZE_NONBLOCKING) * sample_size);
    size_t frames_to_enqueue;
    int bytes_read;
 

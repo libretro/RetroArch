@@ -798,6 +798,46 @@ static void enqueue_case(void)
       printf("mic enqueue: every head position, both fills, the ring holds what the stage produced\n");
 }
 
+/* An oversized request must still expand at most one capture slice.
+ * Leave the resampler unset to inspect its dual-mono input directly. */
+static void capture_slice_case(void)
+{
+   microphone_driver_state_t st = {0};
+   retro_microphone_t mic = {0};
+   size_t n = AUDIO_CHUNK_SIZE_NONBLOCKING;
+   unsigned pass;
+
+   if (!mic_driver_allocate_frames(&st)
+         || !retro_spsc_init(&mic.outgoing_samples, 64))
+      abort();
+   st.driver = &clocked_mic;
+   st.driver_context = mic.microphone_context = (void*)&mic;
+   mic.outgoing_size = 64;
+   mic.actual_params.rate = 44100;
+   mic.effective_params.rate = 48000;
+   for (pass = 0; pass < 2; pass++)
+   {
+      size_t bytes = pass ? sizeof(float) : sizeof(int16_t);
+      size_t last = 2 * n - 1;
+      float expected;
+      mdev_float = pass != 0;
+      mic.worker_sample_size = bytes;
+      retro_atomic_store_release_size(&dev_avail, (n + 1) * bytes);
+      microphone_driver_flush(&st, &mic, n + 1);
+      expected = pass ? 0.25f : dev_pattern * (1.0f / 32768.0f);
+      if (retro_atomic_load_acquire_size(&dev_avail) != bytes
+            || st.dual_mono_frames[last] != expected
+            || st.dual_mono_frames[last - 1] != expected)
+      {
+         printf("FAIL mic capture slice (%u-byte samples)\n", (unsigned)bytes);
+         failures++;
+      }
+   }
+   mdev_float = false;
+   retro_spsc_free(&mic.outgoing_samples);
+   memalign_free(st.arena_float);
+}
+
 int main(int argc, char **argv)
 {
    static const unsigned sweep[] = { 8, 16, 32, 64 };
@@ -809,6 +849,7 @@ int main(int argc, char **argv)
 
    enqueue_case();
    direct_read_case();
+   capture_slice_case();
 
    printf("threaded microphone capture against a clocked device,"
          " %.0f s per setting, %g fps core\n", seconds, FPS);
