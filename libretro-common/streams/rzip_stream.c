@@ -1527,7 +1527,7 @@ int rzipstream_putc(rzipstream_t *stream, int c)
    return EOF;
 }
 
-/* A line spanning chunks needs a second pass. The first pass did
+/* A line exceeding the available space needs a second pass. The first pass did
  * not advance the cursor, so the writer can reuse its space. */
 #if defined(__GNUC__)
 __attribute__((noinline))
@@ -1536,8 +1536,24 @@ static bool rzipstream_printf_spill(rzipstream_t *stream, const char *format,
       va_list args, int len)
 {
    size_t cap = (size_t)len + 1;
-   char *line = (char*)malloc(cap);
+   char *line;
    bool ok;
+
+   /* A small binary prefix may have reserved only part of a chunk.
+    * Retry directly in the enlarged buffer if the line fits the chunk. */
+   if ((uint32_t)len <= stream->chunk_size - stream->in_buf_ptr)
+   {
+      if (!rzipstream_grow_input(stream, stream->chunk_size)
+            || vsnprintf((char*)stream->in_buf + stream->in_buf_ptr,
+                  cap, format, args) != len)
+         return false;
+      stream->in_buf_ptr += len;
+      stream->size += len;
+      stream->virtual_ptr += len;
+      return true;
+   }
+
+   line = (char*)malloc(cap);
    if (!line)
       return false;
    ok = vsnprintf(line, cap, format, args) == len
@@ -1554,14 +1570,18 @@ int rzipstream_vprintf(rzipstream_t *stream, const char* format, va_list args)
    int len;
    if (!stream || !stream->is_writing || stream->write_failed || !format)
       return -1;
-   if (stream->in_buf_size < stream->chunk_size
-         && !rzipstream_grow_input(stream, stream->chunk_size))
-      goto error;
-   if (stream->in_buf_ptr == stream->chunk_size
-         && !rzipstream_write_chunk(stream))
-      goto error;
+   if (stream->in_buf_ptr == stream->in_buf_size)
+   {
+      if (stream->in_buf_size == stream->chunk_size)
+      {
+         if (!rzipstream_write_chunk(stream))
+            goto error;
+      }
+      else if (!rzipstream_grow_input(stream, stream->chunk_size))
+         goto error;
+   }
 
-   avail = stream->chunk_size - stream->in_buf_ptr;
+   avail = stream->in_buf_size - stream->in_buf_ptr;
 #ifdef __va_copy
    __va_copy(copy, args);
 #else
