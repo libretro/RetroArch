@@ -10148,18 +10148,6 @@ OZONE_NOINLINE static void ozone_draw_fullscreen_thumbnails(
       /* > Background */
       gfx_display_set_alpha(background_color, background_alpha);
 
-      /* > Separators */
-      memcpy(separator_color, ozone->theme->header_footer_separator, sizeof(separator_color));
-      gfx_display_set_alpha(
-            separator_color,
-            ozone->animations.fullscreen_thumbnail_alpha);
-
-      /* > Thumbnail frame */
-      memcpy(frame_color, ozone->sidebar_background, sizeof(frame_color));
-      gfx_display_set_alpha(
-            frame_color,
-            ozone->animations.fullscreen_thumbnail_alpha);
-
       /* Darken background */
       gfx_display_draw_quad(
             p_disp,
@@ -10176,6 +10164,17 @@ OZONE_NOINLINE static void ozone_draw_fullscreen_thumbnails(
       /* Draw full-width separators */
       if (!hide_bars)
       {
+         /* > Separators */
+         memcpy(separator_color, ozone->theme->header_footer_separator, sizeof(separator_color));
+         gfx_display_set_alpha(
+               separator_color,
+               ozone->animations.fullscreen_thumbnail_alpha);
+         /* > Thumbnail frame */
+         memcpy(frame_color, ozone->sidebar_background, sizeof(frame_color));
+         gfx_display_set_alpha(
+               frame_color,
+               ozone->animations.fullscreen_thumbnail_alpha);
+
          gfx_display_draw_quad(
                p_disp,
                userdata,
@@ -16188,25 +16187,32 @@ static void ozone_frame(void *data, video_frame_info_t *video_info)
    if (ctx_gen != ozone->context_generation)
       goto ctx_destroyed;
 
+   coverage = ozone_get_artwork_coverage(ozone, video_width, video_height);
    /* Clear text */
    font_driver_bind_block(ozone->fonts.footer.font,
          &ozone->fonts.footer.raster_block);
    ozone->fonts.footer.raster_block.carr.coords.vertices = 0;
-   font_driver_bind_block(ozone->fonts.title.font,
-         &ozone->fonts.title.raster_block);
-   ozone->fonts.title.raster_block.carr.coords.vertices = 0;
-   font_driver_bind_block(ozone->fonts.time.font,
-         &ozone->fonts.time.raster_block);
-   ozone->fonts.time.raster_block.carr.coords.vertices = 0;
+   if (coverage != OZONE_COVERS_SCREEN)
+   {
+      font_driver_bind_block(ozone->fonts.title.font,
+            &ozone->fonts.title.raster_block);
+      ozone->fonts.title.raster_block.carr.coords.vertices = 0;
+      font_driver_bind_block(ozone->fonts.time.font,
+            &ozone->fonts.time.raster_block);
+      ozone->fonts.time.raster_block.carr.coords.vertices = 0;
+   }
    font_driver_bind_block(ozone->fonts.entries_label.font,
          &ozone->fonts.entries_label.raster_block);
    ozone->fonts.entries_label.raster_block.carr.coords.vertices = 0;
-   font_driver_bind_block(ozone->fonts.entries_sublabel.font,
-         &ozone->fonts.entries_sublabel.raster_block);
-   ozone->fonts.entries_sublabel.raster_block.carr.coords.vertices = 0;
-   font_driver_bind_block(ozone->fonts.sidebar.font,
-         &ozone->fonts.sidebar.raster_block);
-   ozone->fonts.sidebar.raster_block.carr.coords.vertices = 0;
+   if (coverage == OZONE_COVERS_NONE)
+   {
+      font_driver_bind_block(ozone->fonts.entries_sublabel.font,
+            &ozone->fonts.entries_sublabel.raster_block);
+      ozone->fonts.entries_sublabel.raster_block.carr.coords.vertices = 0;
+      font_driver_bind_block(ozone->fonts.sidebar.font,
+            &ozone->fonts.sidebar.raster_block);
+      ozone->fonts.sidebar.raster_block.carr.coords.vertices = 0;
+   }
 
    /* Single-click playlist button hold delay */
    if (     ozone->animations.list_alpha == 0.0f
@@ -16219,7 +16225,6 @@ static void ozone_frame(void *data, video_frame_info_t *video_info)
 
    /* The opaque viewer paints its own black backdrop. Keep the menu
     * background whenever the header and footer may still be visible. */
-   coverage = ozone_get_artwork_coverage(ozone, video_width, video_height);
    if (coverage == OZONE_COVERS_SCREEN)
       goto setup_transform;
 
@@ -16412,14 +16417,20 @@ flush_first_layer:
    /* Flush first layer of text */
    font_flush(VIDEO_SCALE_PACK(video_width,
          video_height), &ozone->fonts.footer);
-   font_flush(VIDEO_SCALE_PACK(video_width, video_height), &ozone->fonts.title);
-   font_flush(VIDEO_SCALE_PACK(video_width, video_height), &ozone->fonts.time);
+   if (coverage != OZONE_COVERS_SCREEN)
+   {
+      font_flush(VIDEO_SCALE_PACK(video_width, video_height), &ozone->fonts.title);
+      font_flush(VIDEO_SCALE_PACK(video_width, video_height), &ozone->fonts.time);
+   }
    font_flush(VIDEO_SCALE_PACK(video_width,
          video_height), &ozone->fonts.entries_label);
-   font_flush(VIDEO_SCALE_PACK(video_width,
-         video_height), &ozone->fonts.entries_sublabel);
-   font_flush(VIDEO_SCALE_PACK(video_width,
-         video_height), &ozone->fonts.sidebar);
+   if (coverage == OZONE_COVERS_NONE)
+   {
+      font_flush(VIDEO_SCALE_PACK(video_width,
+            video_height), &ozone->fonts.entries_sublabel);
+      font_flush(VIDEO_SCALE_PACK(video_width,
+            video_height), &ozone->fonts.sidebar);
+   }
 
    /* Draw fullscreen thumbnails, if required */
    ozone_draw_fullscreen_thumbnails(ozone,
@@ -16525,11 +16536,17 @@ flush_first_layer:
 
    /* Unbind fonts */
    font_driver_bind_block(ozone->fonts.footer.font, NULL);
-   font_driver_bind_block(ozone->fonts.title.font, NULL);
-   font_driver_bind_block(ozone->fonts.time.font, NULL);
+   if (coverage != OZONE_COVERS_SCREEN)
+   {
+      font_driver_bind_block(ozone->fonts.title.font, NULL);
+      font_driver_bind_block(ozone->fonts.time.font, NULL);
+   }
    font_driver_bind_block(ozone->fonts.entries_label.font, NULL);
-   font_driver_bind_block(ozone->fonts.entries_sublabel.font, NULL);
-   font_driver_bind_block(ozone->fonts.sidebar.font, NULL);
+   if (coverage == OZONE_COVERS_NONE)
+   {
+      font_driver_bind_block(ozone->fonts.entries_sublabel.font, NULL);
+      font_driver_bind_block(ozone->fonts.sidebar.font, NULL);
+   }
 
    if (video_st->current_video && video_st->current_video->set_viewport)
       video_st->current_video->set_viewport(
