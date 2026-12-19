@@ -50,6 +50,25 @@ static void check(int ok, const char *what)
       failures++;
 }
 
+static void test_content_uri(void)
+{
+   char *path = retro_vfs_path_from_content_saf(
+         "content://p/tree/a%3Ab/document/a:b%2fgame%20one%00%2");
+   check(path && !strcmp(path, "saf://content:%2F%2Fp%2Ftree%2Fa%253Ab//game one%00%2"),
+         "tree prefix uses decoded length and invalid escapes stay literal");
+   free(path);
+   path = retro_vfs_path_from_content_saf("content://p/document/a%2Fb");
+   check(path && !strcmp(path, "saf://content:%2F%2Fp%2Fdocument%2Fa%252Fb//"),
+         "standalone document keeps the entire URI as its tree");
+   free(path);
+   path = retro_vfs_path_from_content_saf("content://p/tree/a/document/a");
+   check(path && !strcmp(path, "saf://content:%2F%2Fp%2Ftree%2Fa//"),
+         "tree root has a slash path");
+   free(path);
+   check(!retro_vfs_path_from_content_saf("content://p"),
+         "content URI without a path is rejected");
+}
+
 static void test_path_view(void)
 {
    char input[] = "saf://a%2Fb%25/dir/file%20name";
@@ -232,6 +251,7 @@ int main(void)
    check(retro_vfs_init_saf(get_env, activity), "init finds every class and method it uses");
    if (!failures)
    {
+      test_content_uri();
       test_path_view();
       test_tree_buffer();
       test_stat();

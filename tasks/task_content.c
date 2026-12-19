@@ -1373,21 +1373,13 @@ static void content_file_get_path(
    /* Convert content:// URIs to the path format used by the VFS */
    if (strncmp(content_path, "content://", sizeof "content://" - 1) == 0)
    {
-      struct libretro_vfs_implementation_saf_path_split_result result;
-      if (retro_vfs_path_split_content_saf(&result, content_path))
+      char *serialized_path = retro_vfs_path_from_content_saf(content_path);
+      if (serialized_path)
       {
-         char *serialized_path = retro_vfs_path_join_saf(result.tree, result.path);
-         free(result.path);
-         free(result.tree);
-         if (serialized_path != NULL)
-         {
-            /* Store the serialized path in the content list entry
-             * itself, so it is freed when the list is freed and we
-             * avoid a static buffer leak. */
-            free(content->elems[idx].data);
-            content->elems[idx].data = serialized_path;
-            content_path             = serialized_path;
-         }
+         /* The list owns the replacement until it is freed. */
+         free(content->elems[idx].data);
+         content->elems[idx].data = serialized_path;
+         content_path             = serialized_path;
       }
    }
 #endif

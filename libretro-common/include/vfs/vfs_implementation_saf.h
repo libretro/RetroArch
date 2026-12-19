@@ -109,6 +109,9 @@ bool retro_vfs_path_split_saf(struct libretro_vfs_implementation_saf_path_split_
  */
 char *retro_vfs_path_join_saf(const char *tree, const char *path);
 
+/* Convert a content URI directly to a caller-owned serialized SAF path. */
+char *retro_vfs_path_from_content_saf(const char *uri);
+
 /*
  * Split a "content://" document URI returned by the Android Storage Access Framework into tree and path components for use with this backend.
  * Returns true if successful or false if not.

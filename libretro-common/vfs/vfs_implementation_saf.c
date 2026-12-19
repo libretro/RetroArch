@@ -333,208 +333,161 @@ bool retro_vfs_path_split_saf(struct libretro_vfs_implementation_saf_path_split_
    return true;
 }
 
+/* A zero escape stays literal because the result is a C string. */
+static int vfs_saf_hex_digit(char c)
+{
+   if (c >= '0' && c <= '9')
+      return c - '0';
+   if (c >= 'A' && c <= 'F')
+      return c - 'A' + 10;
+   if (c >= 'a' && c <= 'f')
+      return c - 'a' + 10;
+   return -1;
+}
+
+static char vfs_saf_uri_byte(const char **cursor)
+{
+   const char *p = *cursor;
+   if (*p == '%')
+   {
+      int hi = vfs_saf_hex_digit(p[1]);
+      if (hi >= 0)
+      {
+         int lo = vfs_saf_hex_digit(p[2]);
+         if (lo >= 0 && (hi || lo))
+         {
+            *cursor = p + 3;
+            return (char)((hi << 4) | lo);
+         }
+      }
+   }
+   *cursor = p + 1;
+   return *p;
+}
+
+/* Return the encoded document suffix after the tree ID. Standalone
+ * documents and tree roots use the whole URI and an empty suffix. */
+static const char *vfs_saf_content_suffix(const char *uri, size_t *tree_length)
+{
+   const char *id;
+   const char *end;
+   const char *doc;
+   if (strncmp(uri, "content://", sizeof("content://") - 1))
+      return NULL;
+   id = strchr(uri + sizeof("content://") - 1, '/');
+   if (!id)
+      return NULL;
+   if (!strncmp(id, "/tree/", sizeof("/tree/") - 1))
+   {
+      id += sizeof("/tree/") - 1;
+      end = strchr(id, '/');
+      if (end && !strncmp(end, "/document/", sizeof("/document/") - 1))
+      {
+         *tree_length = (size_t)(end - uri);
+         doc = end + sizeof("/document/") - 1;
+         /* Skip one decoded document byte per decoded tree byte. */
+         while (id < end && *doc && *doc != '/')
+         {
+            vfs_saf_uri_byte(&id);
+            vfs_saf_uri_byte(&doc);
+         }
+         return doc;
+      }
+   }
+   *tree_length = strlen(uri);
+   return "";
+}
+
+static void vfs_saf_write_suffix(char *out, const char *suffix)
+{
+   if (strncmp(suffix, "%2F", 3) && strncmp(suffix, "%2f", 3))
+      *out++ = '/';
+   while (*suffix && *suffix != '/')
+      *out++ = vfs_saf_uri_byte(&suffix);
+   *out = 0;
+}
+
+/* Escape the tree and reserve space for the path in the same allocation. */
+static char *vfs_saf_serialize(const char *tree, size_t tree_length,
+      const char *path, bool encoded)
+{
+   size_t i;
+   size_t path_length = encoded ? strcspn(path, "/") : strlen(path);
+   size_t overhead = sizeof("saf://") + 1 + (encoded ? 1 : 0);
+   size_t size;
+   char *result;
+   char *out;
+   if (path_length > SIZE_MAX - overhead ||
+       tree_length > SIZE_MAX - overhead - path_length)
+      return NULL;
+   size = overhead + tree_length + path_length;
+   for (i = 0; i < tree_length; ++i)
+      if (tree[i] == '%' || tree[i] == '/')
+      {
+         if (size > SIZE_MAX - 2)
+            return NULL;
+         size += 2;
+      }
+   result = (char *)malloc(size);
+   if (!result)
+      return NULL;
+   memcpy(result, "saf://", sizeof("saf://") - 1);
+   out = result + sizeof("saf://") - 1;
+   for (i = 0; i < tree_length; ++i)
+   {
+      if (tree[i] == '%' || tree[i] == '/')
+      {
+         memcpy(out, tree[i] == '%' ? "%25" : "%2F", 3);
+         out += 3;
+      }
+      else
+         *out++ = tree[i];
+   }
+   if (encoded || path_length)
+      *out++ = '/';
+   if (encoded)
+      vfs_saf_write_suffix(out, path);
+   else
+      memcpy(out, path, path_length + 1);
+   return result;
+}
+
 char *retro_vfs_path_join_saf(const char *tree, const char *path)
 {
-   size_t tree_length = strlen(tree);
-   size_t path_length = strlen(path);
-   char *serialized_path;
-   char *serialized_path_ptr;
+   return vfs_saf_serialize(tree, strlen(tree), path, false);
+}
 
-   if (3 * tree_length < tree_length || 3 * tree_length + path_length < 3 * tree_length || 3 * tree_length + path_length + (sizeof "saf://" - 1) + 2 < 3 * tree_length + path_length)
-      return NULL;
-   serialized_path = (char *)malloc(3 * tree_length + path_length + (sizeof "saf://" - 1) + 2);
-   if (serialized_path == NULL)
-      return NULL;
-   serialized_path_ptr = serialized_path;
-
-   memcpy(serialized_path_ptr, "saf://", sizeof "saf://" - 1);
-   serialized_path_ptr += sizeof "saf://" - 1;
-
-   for (; *tree != 0; ++tree)
-      switch (*tree)
-      {
-         case '%':
-            memcpy(serialized_path_ptr, "%25", 3);
-            serialized_path_ptr += 3;
-            break;
-         case '/':
-            memcpy(serialized_path_ptr, "%2F", 3);
-            serialized_path_ptr += 3;
-            break;
-         default:
-            *serialized_path_ptr++ = *tree;
-            break;
-      }
-
-   if (*path != 0)
-   {
-      *serialized_path_ptr++ = '/';
-      *serialized_path_ptr = 0;
-      strcpy(serialized_path_ptr, path);
-   }
-   else
-      *serialized_path_ptr = 0;
-
-   return serialized_path;
+char *retro_vfs_path_from_content_saf(const char *uri)
+{
+   size_t tree_length;
+   const char *suffix = vfs_saf_content_suffix(uri, &tree_length);
+   return suffix ? vfs_saf_serialize(uri, tree_length, suffix, true) : NULL;
 }
 
 bool retro_vfs_path_split_content_saf(struct libretro_vfs_implementation_saf_path_split_result *out, const char *content_uri)
 {
-   const char *ptr;
+   size_t tree_length;
+   size_t length;
+   const char *suffix = vfs_saf_content_suffix(content_uri, &tree_length);
    char *tree;
    char *path;
-
-   if (strncmp(content_uri, "content://", sizeof "content://" - 1) != 0)
+   if (!suffix)
       return false;
-
-   /* Advance ptr to the first forward slash in the content URI after the content:// */
-   for (ptr = content_uri + (sizeof "content://" - 1); *ptr != 0 && *ptr != '/'; ++ptr);
-   if (*ptr == 0)
+   length = strcspn(suffix, "/");
+   if (length > SIZE_MAX - 2)
       return false;
-
-   /* If the content URI does not contain a tree component, consider the entire content URI to be the tree and the path to be the root */
-   if (strncmp(ptr, "/tree/", sizeof "/tree/" - 1) != 0)
+   tree = (char *)malloc(tree_length + 1);
+   if (!tree)
+      return false;
+   path = (char *)malloc(length + 2);
+   if (!path)
    {
-      if ((tree = strdup(content_uri)) == NULL)
-         return false;
-      if ((path = strdup("/")) == NULL)
-      {
-         free(tree);
-         return false;
-      }
+      free(tree);
+      return false;
    }
-   else
-   {
-      size_t tree_size;
-
-      /* Advance ptr to the next forward slash after /tree/ */
-      for (tree_size = 0, ptr += sizeof "/tree/" - 1; *ptr != 0 && *ptr != '/'; ++tree_size)
-      {
-         if (
-            *ptr == '%'
-               && (
-                  (ptr[1] >= '0' && ptr[1] <= '9')
-                     || (ptr[1] >= 'A' && ptr[1] <= 'F')
-                     || (ptr[1] >= 'a' && ptr[1] <= 'f')
-               ) && (
-                  (ptr[2] >= '0' && ptr[2] <= '9')
-                     || (ptr[2] >= 'A' && ptr[2] <= 'F')
-                     || (ptr[2] >= 'a' && ptr[2] <= 'f')
-               ) && (
-                  ptr[1] != '0'
-                     || ptr[2] != '0'
-               )
-         )
-            ptr += 3;
-         else
-            ++ptr;
-      }
-
-      /* If the content URI does not also contain a document component, consider the entire content URI to be the tree and the path to be the root */
-      if (*ptr == 0 || strncmp(ptr, "/document/", sizeof "/document/" - 1) != 0)
-      {
-         if ((tree = strdup(content_uri)) == NULL)
-            return false;
-         if ((path = strdup("/")) == NULL)
-         {
-            free(tree);
-            return false;
-         }
-      }
-      /* Otherwise, isolate the document component of the content URI as the path and use the rest of the content URI as the tree */
-      else
-      {
-         char *path_ptr;
-         size_t path_size;
-
-         if ((tree = (char *)malloc(ptr - content_uri + 1)) == NULL)
-            return false;
-         memcpy(tree, content_uri, ptr - content_uri);
-         tree[ptr - content_uri] = 0;
-
-         content_uri = ptr + (sizeof "/document/" - 1);
-         for (path_size = 0, ptr = content_uri; *ptr != 0 && *ptr != '/'; ++path_size)
-         {
-            if (
-               *ptr == '%'
-                  && (
-                     (ptr[1] >= '0' && ptr[1] <= '9')
-                        || (ptr[1] >= 'A' && ptr[1] <= 'F')
-                        || (ptr[1] >= 'a' && ptr[1] <= 'f')
-                  ) && (
-                     (ptr[2] >= '0' && ptr[2] <= '9')
-                        || (ptr[2] >= 'A' && ptr[2] <= 'F')
-                        || (ptr[2] >= 'a' && ptr[2] <= 'f')
-                  ) && (
-                     ptr[1] != '0'
-                        || ptr[2] != '0'
-                  )
-            )
-            {
-               ptr += 3;
-               if (path_size < tree_size)
-                  content_uri += 3;
-            }
-            else
-            {
-               ++ptr;
-               if (path_size < tree_size)
-                  ++content_uri;
-            }
-         }
-         if (path_size <= tree_size)
-            path_size = 0;
-         else
-            path_size -= tree_size;
-         if (*content_uri != '%' || content_uri[1] != '2' || (content_uri[2] != 'F' && content_uri[2] != 'f'))
-            ++path_size;
-         if ((path_ptr = path = (char *)malloc(path_size + 1)) == NULL)
-         {
-            free(tree);
-            return false;
-         }
-         if (*content_uri != '%' || content_uri[1] != '2' || (content_uri[2] != 'F' && content_uri[2] != 'f'))
-            *path_ptr++ = '/';
-         for (ptr = content_uri; *ptr != 0 && *ptr != '/';)
-         {
-            if (
-               *ptr == '%'
-                  && (
-                     (ptr[1] >= '0' && ptr[1] <= '9')
-                        || (ptr[1] >= 'A' && ptr[1] <= 'F')
-                        || (ptr[1] >= 'a' && ptr[1] <= 'f')
-                  ) && (
-                     (ptr[2] >= '0' && ptr[2] <= '9')
-                        || (ptr[2] >= 'A' && ptr[2] <= 'F')
-                        || (ptr[2] >= 'a' && ptr[2] <= 'f')
-                  ) && (
-                     ptr[1] != '0'
-                        || ptr[2] != '0'
-                  )
-            )
-            {
-               if (ptr[1] >= '0' && ptr[1] <= '9')
-                  *path_ptr = (ptr[1] - '0') << 4;
-               else if (ptr[1] >= 'A' && ptr[1] <= 'F')
-                  *path_ptr = (ptr[1] - ('A' - 10)) << 4;
-               else
-                  *path_ptr = (ptr[1] - ('a' - 10)) << 4;
-               if (ptr[2] >= '0' && ptr[2] <= '9')
-                  *path_ptr |= ptr[2] - '0';
-               else if (ptr[2] >= 'A' && ptr[2] <= 'F')
-                  *path_ptr |= ptr[2] - ('A' - 10);
-               else
-                  *path_ptr |= ptr[2] - ('a' - 10);
-               ++path_ptr;
-               ptr += 3;
-            }
-            else
-               *path_ptr++ = *ptr++;
-         }
-         *path_ptr = 0;
-      }
-   }
-
+   memcpy(tree, content_uri, tree_length);
+   tree[tree_length] = 0;
+   vfs_saf_write_suffix(path, suffix);
    out->tree = tree;
    out->path = path;
    return true;
