@@ -5855,13 +5855,30 @@ static void rgui_render_messagebox(
                {
                   int top = cursor_y + (cursor_h - 6) / 2;
                   int row, col;
-                  for (row = 0; row < 6; row++)
-                     for (col = 0; col < 6; col++)
-                        if ((button_pixels[b][row] & (0x20 >> col))
-                              && (unsigned)(top + row) < fb_height
-                              && (unsigned)(label_x + col) < fb_width)
-                           frame_buf_data[(top + row) * rgui->frame_buf.stride
-                                 + (label_x + col)] = color;
+                  if (label_x >= 0 && top >= 0 && label_x <= (int)fb_width - 6
+                        && top <= (int)fb_height - 6)
+                  {
+                     for (row = 0; row < 6; row++)
+                     {
+                        uint16_t *dst = frame_buf_data +
+                              (size_t)(top + row) * rgui->frame_buf.stride + label_x;
+                        unsigned bits = button_pixels[b][row];
+                        if (bits & 0x20) dst[0] = color;
+                        if (bits & 0x10) dst[1] = color;
+                        if (bits & 0x08) dst[2] = color;
+                        if (bits & 0x04) dst[3] = color;
+                        if (bits & 0x02) dst[4] = color;
+                        if (bits & 0x01) dst[5] = color;
+                     }
+                  }
+                  else
+                     for (row = 0; row < 6; row++)
+                        for (col = 0; col < 6; col++)
+                           if ((button_pixels[b][row] & (0x20 >> col))
+                                 && (unsigned)(top + row) < fb_height
+                                 && (unsigned)(label_x + col) < fb_width)
+                              frame_buf_data[(top + row) * rgui->frame_buf.stride
+                                    + (label_x + col)] = color;
                }
                else
                   rgui_blit_line(rgui, label_x, label_y, button_key[b],
