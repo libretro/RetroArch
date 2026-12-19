@@ -829,16 +829,17 @@ int64_t rzipstream_read(rzipstream_t *stream, void *data, int64_t len)
  * for writing. */
 int rzipstream_getc(rzipstream_t *stream)
 {
-   char c = 0;
-
    if (!stream || stream->is_writing)
       return EOF;
-
-   /* Attempt to read a single character */
-   if (rzipstream_read(stream, &c, 1) == 1)
-      return (int)(unsigned char)c;
-
-   return EOF;
+   if (!stream->is_compressed)
+      return filestream_getc(stream->file);
+   if (stream->virtual_ptr >= stream->size)
+      return EOF;
+   if (stream->out_buf_ptr >= stream->out_buf_occupancy
+         && !rzipstream_read_chunk(stream))
+      return EOF;
+   stream->virtual_ptr++;
+   return stream->out_buf[stream->out_buf_ptr++];
 }
 
 /* Reads one line from an RZIP file and stores it
@@ -851,41 +852,52 @@ int rzipstream_getc(rzipstream_t *stream)
  * have been read, returns NULL. */
 char* rzipstream_gets(rzipstream_t *stream, char *s, size_t len)
 {
-   size_t str_len;
-   int c         = 0;
-   char *str_ptr = s;
-
-   if (!stream || stream->is_writing || (len == 0))
+   size_t done = 0;
+   if (!stream || stream->is_writing || !s || !len)
       return NULL;
+   if (!stream->is_compressed)
+      return filestream_gets(stream->file, s, len);
 
-   /* Read bytes until newline or EOF is reached,
-    * or string buffer is full */
-   for (str_len = (len - 1); str_len > 0; str_len--)
+   /* Search the resident chunk before inflating another. Never
+    * consume bytes beyond the line or the caller's capacity. */
+   while (done < len - 1 && stream->virtual_ptr < stream->size)
    {
-      /* Get next character */
-      c = rzipstream_getc(stream);
+      const uint8_t *src, *nl;
+      size_t take;
+      if (stream->out_buf_ptr >= stream->out_buf_occupancy
+            && !rzipstream_read_chunk(stream))
+      {
+         s[done] = '\0';
+         return NULL;
+      }
 
-      /* Check for newline and EOF */
-      if (c == EOF)
+      src = stream->out_buf + stream->out_buf_ptr;
+      take = stream->out_buf_occupancy - stream->out_buf_ptr;
+      if (take > len - 1 - done)
+         take = len - 1 - done;
+      if (take > stream->size - stream->virtual_ptr)
+         take = (size_t)(stream->size - stream->virtual_ptr);
+      if (*src == '\n' || take == 1)
+      {
+         s[done] = (char)*src;
+         nl = *src == '\n' ? src : NULL;
+         take = 1;
+      }
+      else
+      {
+         nl = (const uint8_t*)memchr(src, '\n', take);
+         if (nl)
+            take = (size_t)(nl - src) + 1;
+         memcpy(s + done, src, take);
+      }
+      stream->out_buf_ptr += (uint32_t)take;
+      stream->virtual_ptr += take;
+      done += take;
+      if (nl)
          break;
-
-      /* Copy character to string buffer */
-      *str_ptr++ = c;
-
-      /* Check for newline and EOF */
-      if (c == '\n')
-          break;
    }
-
-   /* Add NUL termination */
-   *str_ptr = '\0';
-
-   /* Check whether EOF has been reached without
-    * reading any characters */
-   if ((str_ptr == s) && (c == EOF))
-      return NULL;
-
-   return (s);
+   s[done] = '\0';
+   return done || len == 1 ? s : NULL;
 }
 
 /* Does the file at 'path' hold exactly 'len' bytes equal to 'data'?

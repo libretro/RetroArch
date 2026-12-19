@@ -285,6 +285,75 @@ static int64_t RETRO_CALLCONV fail_rewind(struct retro_vfs_file_handle *f,
          off, whence);
 }
 
+static void check_lines(const char *path, bool raw)
+{
+   size_t chunk = RZIP_DEFAULT_CHUNK_SIZE;
+   size_t len = 2 * chunk + 13;
+   char *src = (char*)malloc(len);
+   char *line = (char*)malloc(len + 1);
+   rzipstream_t *st = NULL;
+   CHECK(src && line, "line buffers");
+   if (!src || !line)
+      goto done;
+   memset(src, 'x', len);
+   memcpy(src, "a\0b\n\n", 5);
+   src[5] = (char)0xff;
+   src[chunk - 1] = '\r';
+   src[chunk] = '\n';
+   src[2 * chunk - 1] = '\n';
+   CHECK(raw ? filestream_write_file(path, src, len)
+             : rzipstream_write_file(path, src, len), "write lines");
+   st = rzipstream_open(path, RETRO_VFS_FILE_ACCESS_READ);
+   CHECK(st, "open lines");
+   if (!st)
+      goto done;
+
+   line[0] = '!';
+   CHECK(!rzipstream_gets(st, line, 0) && line[0] == '!', "zero capacity");
+   CHECK(rzipstream_gets(st, line, 1) == line && !line[0]
+         && rzipstream_tell(st) == 0, "terminator only");
+   CHECK(rzipstream_gets(st, line, 5) == line && !memcmp(line, "a\0b\n", 5),
+         "embedded NUL and exact fit");
+   CHECK(rzipstream_gets(st, line, len) == line && !strcmp(line, "\n"),
+         "empty line");
+   CHECK(rzipstream_getc(st) == 255, "unsigned byte after line");
+   CHECK(rzipstream_read(st, line, 7) == 7 && !memcmp(line, src + 6, 7),
+         "binary read after getc");
+   CHECK(rzipstream_gets(st, line, len) == line
+         && !memcmp(line, src + 13, chunk - 12) && !line[chunk - 12]
+         && rzipstream_tell(st) == (int64_t)chunk + 1, "split CRLF");
+   CHECK(rzipstream_gets(st, line, 2) == line && !strcmp(line, "x"),
+         "one-byte window");
+   CHECK(rzipstream_gets(st, line, len) == line
+         && !memcmp(line, src + chunk + 2, chunk - 2) && !line[chunk - 2],
+         "newline ends chunk");
+   CHECK(rzipstream_gets(st, line, len) == line
+         && !memcmp(line, src + 2 * chunk, 13) && !line[13], "unterminated tail");
+   CHECK(!rzipstream_gets(st, line, len) && rzipstream_getc(st) == EOF,
+         "line EOF");
+   rzipstream_rewind(st);
+   CHECK(rzipstream_getc(st) == 'a' && rzipstream_tell(st) == 1, "rewind lines");
+   if (!raw)
+   {
+      void *bytes = NULL;
+      int64_t size = 0;
+      rzipstream_close(st);
+      CHECK(filestream_read_file(path, &bytes, &size) && size > 1
+            && filestream_write_file(path, bytes, size - 1), "truncate last chunk");
+      free(bytes);
+      st = rzipstream_open(path, RETRO_VFS_FILE_ACCESS_READ);
+      CHECK(st && rzipstream_read(st, line, 2 * chunk - 1) == (int64_t)(2 * chunk - 1)
+            && rzipstream_getc(st) == '\n' && !rzipstream_gets(st, line, len)
+            && !line[0], "truncated last chunk");
+   }
+done:
+   if (st)
+      rzipstream_close(st);
+   filestream_delete(path);
+   free(line);
+   free(src);
+}
+
 static void check_printf(const char *path)
 {
    const int chunk = RZIP_DEFAULT_CHUNK_SIZE;
@@ -431,13 +500,16 @@ int main(void)
       filestream_delete(pr);
    }
 
+   check_lines(pr, false);
    check_printf(pr);
    check_writes(pr, data);
    rzipstream_set_write_codec(RZIP_CODEC_ZSTD);
+   check_lines(pr, false);
    check_printf(pr);
    check_writes(pr, data);
    rzipstream_set_write_codec(RZIP_CODEC_DEFLATE);
 
+   check_lines(pr, true);
    printf("   the stream reports compression, the raw file does not\n");
    st = rzipstream_open(p2, RETRO_VFS_FILE_ACCESS_READ);
    CHECK(st && rzipstream_is_compressed(st), "the zstd file is not reported compressed");
