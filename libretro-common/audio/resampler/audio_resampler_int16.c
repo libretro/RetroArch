@@ -55,25 +55,25 @@ static enum sinc_int16_quality resampler_sinc_int16_quality(
    }
 }
 
-bool retro_resampler_int16_new(retro_resampler_int16_t *out,
-      const char *short_ident, enum resampler_quality quality,
-      double bw_ratio, bool hq_oversampling)
+static bool resampler_int16_create(retro_resampler_int16_t *out,
+      const retro_resampler_t *drv, enum resampler_quality quality,
+      double bw_ratio, bool hq_oversampling, bool capture)
 {
-   const retro_resampler_t *drv;
+   const char *short_ident;
    if (!out)
       return false;
    memset(out, 0, sizeof(*out));
-   /* The same lookup retro_resampler_realloc() uses, so a NULL or
-    * unknown name lands on the fallback here too. */
-   if (!(drv = audio_resampler_driver_find(short_ident)) || !drv->short_ident)
+   if (!drv || !drv->short_ident)
       return false;
    short_ident = drv->short_ident;
 
    if (string_is_equal(short_ident, "sinc"))
    {
-      out->data    = sinc_resampler_int16_init_simd(bw_ratio,
-            resampler_sinc_int16_quality(quality), hq_oversampling,
-            (unsigned)cpu_features_get());
+      unsigned mask = (unsigned)cpu_features_get();
+      enum sinc_int16_quality q = resampler_sinc_int16_quality(quality);
+      out->data = capture
+         ? sinc_resampler_int16_init_capture(bw_ratio, q, mask)
+         : sinc_resampler_int16_init_simd(bw_ratio, q, hq_oversampling, mask);
       out->process = sinc_resampler_int16_process;
       out->reset   = sinc_resampler_int16_reset;
       out->free    = sinc_resampler_int16_free;
@@ -104,4 +104,19 @@ bool retro_resampler_int16_new(retro_resampler_int16_t *out,
       return true;
    memset(out, 0, sizeof(*out));
    return false;
+}
+
+bool retro_resampler_int16_new(retro_resampler_int16_t *out,
+      const char *short_ident, enum resampler_quality quality,
+      double bw_ratio, bool hq_oversampling)
+{
+   return out && resampler_int16_create(out, audio_resampler_driver_find(short_ident),
+         quality, bw_ratio, hq_oversampling, false);
+}
+
+bool retro_resampler_int16_new_capture(retro_resampler_int16_t *out,
+      const retro_resampler_t *backend, enum resampler_quality quality,
+      double ratio)
+{
+   return resampler_int16_create(out, backend, quality, ratio, false, true);
 }

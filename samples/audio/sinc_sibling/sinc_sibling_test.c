@@ -115,6 +115,42 @@ static void check_capture(unsigned mask)
    sinc_resampler.free(sib);
 }
 
+static size_t capture_i16(void *re, int16_t *out)
+{
+   const int16_t *input = in_i;
+   size_t frames = 127;
+   size_t n = sinc_resampler_int16_mono(re, &input, &frames, 1.5, out, CAP);
+   CHECK(!input && !frames);
+   return n;
+}
+
+static void check_capture_i16(void)
+{
+   void *parent = sinc_resampler_int16_init_capture(1.5,
+         SINC_INT16_QUALITY_NORMAL, 0);
+   void *sib;
+   size_t n;
+#ifdef SINC_TRACK_ALLOCATIONS
+   size_t before = requested;
+#endif
+   if (!parent)
+      exit(2);
+   n = capture_i16(parent, a_i);
+   sib = sinc_resampler_int16_sibling(parent);
+   if (!sib)
+      exit(2);
+#ifdef SINC_TRACK_ALLOCATIONS
+   CHECK(requested - before < 1024);
+#endif
+   sinc_resampler_int16_free(parent);
+   CHECK(n && capture_i16(sib, b_i) == n);
+   CHECK(!memcmp(a_i, b_i, n * sizeof(*a_i)));
+   sinc_resampler_int16_reset(sib);
+   CHECK(capture_i16(sib, b_i) == n);
+   CHECK(!memcmp(a_i, b_i, n * sizeof(*a_i)));
+   sinc_resampler_int16_free(sib);
+}
+
 int main(void)
 {
    static const double nominals[] = { 0.5, 1.0, 1.5, 4.0 };
@@ -206,6 +242,7 @@ int main(void)
             sinc_resampler.free(fresh);
             sinc_resampler_int16_free(fresh_i);
          }
+   check_capture_i16();
    check_capture(0);
    check_capture(RESAMPLER_SIMD_SSE);
    CHECK(!sinc_resampler.sibling(NULL) && !sinc_resampler_int16_sibling(NULL));

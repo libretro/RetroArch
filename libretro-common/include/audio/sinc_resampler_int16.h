@@ -79,6 +79,10 @@ void *sinc_resampler_int16_init_simd(double bandwidth_mod,
 void  sinc_resampler_int16_process(void *re,
       struct resampler_data_int16 *data);
 
+/* Compact fixed-rate state. Process only with sinc_resampler_int16_mono. */
+void *sinc_resampler_int16_init_capture(double ratio,
+      enum sinc_int16_quality quality, unsigned simd_mask);
+
 /* Fixed-rate mono capture only. Use a fresh state at its nominal ratio.
  * Repeat with the returned cursor until *input is NULL, even if *frames
  * reaches zero first. A NULL dst consumes and discards all pending output. */

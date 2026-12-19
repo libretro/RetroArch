@@ -289,6 +289,12 @@ bool retro_resampler_int16_new(retro_resampler_int16_t *out,
       const char *short_ident, enum resampler_quality quality,
       double bw_ratio, bool hq_oversampling);
 
+/* Fixed-rate microphone capture with an already resolved backend.
+ * For sinc, process identifies the driver but only its mono entry is valid. */
+bool retro_resampler_int16_new_capture(retro_resampler_int16_t *out,
+      const retro_resampler_t *backend, enum resampler_quality quality,
+      double ratio);
+
 /* The backend the named one resolves to, by the lookup
  * retro_resampler_realloc() uses: NULL or an unknown name gives the
  * fallback. */

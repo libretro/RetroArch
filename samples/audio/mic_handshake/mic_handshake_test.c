@@ -1043,7 +1043,7 @@ static unsigned int16_mono_compare(double ratio, void *ref, void *state,
 static unsigned sinc_mono_compare(double ratio, enum sinc_int16_quality quality)
 {
    return int16_mono_compare(ratio, sinc_resampler_int16_init(ratio, quality),
-         sinc_resampler_int16_init_simd(ratio, quality, 0, (unsigned)cpu_features_get()),
+         sinc_resampler_int16_init_capture(ratio, quality, (unsigned)cpu_features_get()),
          sinc_resampler_int16_process, sinc_resampler_int16_free);
 }
 

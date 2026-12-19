@@ -17812,8 +17812,8 @@ static bool mic_driver_open_mic_internal(retro_microphone_t* microphone)
             &&   backend && backend->short_ident)
       {
          retro_resampler_int16_t rs;
-         retro_resampler_int16_new(&rs, backend->short_ident,
-               mic_st->resampler_quality, microphone->orig_ratio, false);
+         retro_resampler_int16_new_capture(&rs, backend,
+               mic_st->resampler_quality, microphone->orig_ratio);
          microphone->resampler_data_int16    = rs.data;
          microphone->resampler_int16_process = rs.process;
          microphone->resampler_int16_free    = rs.free;

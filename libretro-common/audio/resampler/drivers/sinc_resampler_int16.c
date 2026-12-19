@@ -1467,7 +1467,7 @@ void sinc_resampler_int16_process(void *re_, struct resampler_data_int16 *data)
 {
    uint64_t bits;
    rarch_sinc_resampler_int16_t *re = (rarch_sinc_resampler_int16_t*)re_;
-   if (!sinc_resampler_ratio_valid(data->ratio,
+   if (!re->dec || !sinc_resampler_ratio_valid(data->ratio,
             re->phase_bits, re->subphase_bits))
    {
       data->output_frames = 0;
@@ -1549,7 +1549,7 @@ void sinc_resampler_int16_reset(void *re_)
    rarch_sinc_resampler_int16_t *re = (rarch_sinc_resampler_int16_t*)re_;
    if (!re)
       return;
-   memset(re->buffer_l, 0, 4 * re->taps * sizeof(*re->buffer_l));
+   memset(re->buffer_l, 0, (re->dec ? 4 : 2) * re->taps * sizeof(*re->buffer_l));
    re->ptr         = 0;
    re->time        = 0;
    re->ratio_fixed = 0;
@@ -1612,6 +1612,28 @@ static size_t sinc_i16_state(rarch_sinc_resampler_int16_t *re,
       * (2 * SINC_I16_FADE_FRAMES + 2 * SINC_I16_DEC_HALF);
 }
 
+/* Fixed-rate capture needs only a mirrored mono history. The shared
+ * kernels form both channel pointers even when only the left is read. */
+static int sinc_i16_alloc_mono(rarch_sinc_resampler_int16_t *re)
+{
+   size_t len = sizeof(int16_t) * 2 * re->taps;
+#ifdef SINC_I16_KAISER_FISSION
+   size_t offset = SINC_I16_ALIGN64(len);
+   if (re->kernel == sinc_i16_process_kaiser)
+      len = offset + sizeof(int32_t) * (re->taps + 4u);
+#endif
+   re->buffer_l = (int16_t*)memalign_alloc(128, len);
+   if (!re->buffer_l)
+      return 0;
+   re->buffer_r = re->buffer_l;
+#ifdef SINC_I16_KAISER_FISSION
+   if (re->kernel == sinc_i16_process_kaiser)
+      re->coef_scratch = (int32_t*)((uint8_t*)re->buffer_l + offset);
+#endif
+   sinc_resampler_int16_reset(re);
+   return 1;
+}
+
 void *sinc_resampler_int16_sibling(void *re_)
 {
    unsigned s;
@@ -1621,6 +1643,16 @@ void *sinc_resampler_int16_sibling(void *re_)
    if (!src || !(re = (rarch_sinc_resampler_int16_t*)calloc(1, sizeof(*re))))
       return NULL;
    *re          = *src;
+   if (!src->dec)
+   {
+      if (!sinc_i16_alloc_mono(re))
+      {
+         free(re);
+         return NULL;
+      }
+      retro_atomic_inc_int(&re->tables->refs);
+      return re;
+   }
    len          = sinc_i16_state(src, src->dec[0].taps, 0);
    re->buffer_l = (int16_t*)memalign_alloc(128, len);
    re->dec      = (rarch_sinc_resampler_int16_t*)
@@ -1653,9 +1685,9 @@ void *sinc_resampler_int16_sibling(void *re_)
    return re;
 }
 
-void *sinc_resampler_int16_init_simd(double bandwidth_mod,
+static void *sinc_i16_init_internal(double bandwidth_mod,
       enum sinc_int16_quality quality, int hq_oversampling,
-      unsigned simd_mask)
+      unsigned simd_mask, int capture)
 {
    double   cutoff  = 0.0;
    unsigned sidelobes = 0;
@@ -1763,20 +1795,12 @@ void *sinc_resampler_int16_init_simd(double bandwidth_mod,
    phases      = 1 << re->phase_bits;
    phase_elems = (size_t)phases * re->taps * stride;
 
-   re->dec = (rarch_sinc_resampler_int16_t*)
-      calloc(SINC_I16_DEC_STAGES + 1, sizeof(*re->dec));
-   if (!re->dec)
-      goto error;
-   re->dec[0].taps = dec_taps;
    o_dec_table     = SINC_I16_TABLES_OFFSET
       + SINC_I16_ALIGN64(sizeof(int32_t) * phase_elems);
-   re->buffer_l    = (int16_t*)memalign_alloc(128,
-         sinc_i16_state(re, dec_taps, 0));
    re->tables      = (sinc_i16_tables_t*)memalign_alloc(128,
-         o_dec_table + sizeof(int32_t) * 2 * dec_taps);
-   if (!re->buffer_l || !re->tables)
+         o_dec_table + (capture ? 0 : sizeof(int32_t) * 2 * dec_taps));
+   if (!re->tables)
       goto error;
-   memset(re->buffer_l, 0, sizeof(int16_t) * 4 * re->taps);
    retro_atomic_int_init(&re->tables->refs, 1);
    re->phase_table = (int32_t*)((uint8_t*)re->tables
          + SINC_I16_TABLES_OFFSET);
@@ -1787,6 +1811,25 @@ void *sinc_resampler_int16_init_simd(double bandwidth_mod,
    else
       sinc_i16_init_table_lanczos(re, cutoff, re->phase_table,
             phases, (int)re->taps);
+
+   re->kernel = sinc_i16_select(re, (unsigned)phases, simd_mask);
+   if (capture)
+   {
+      if (!sinc_i16_alloc_mono(re))
+         goto error;
+      return re;
+   }
+
+   re->dec = (rarch_sinc_resampler_int16_t*)
+      calloc(SINC_I16_DEC_STAGES + 1, sizeof(*re->dec));
+   if (!re->dec)
+      goto error;
+   re->dec[0].taps = dec_taps;
+   re->buffer_l    = (int16_t*)memalign_alloc(128,
+         sinc_i16_state(re, dec_taps, 0));
+   if (!re->buffer_l)
+      goto error;
+   memset(re->buffer_l, 0, sizeof(int16_t) * 4 * re->taps);
 
    /* The Kaiser builder's delta row follows the one the stages read. */
    for (s = 0; s < SINC_I16_DEC_STAGES; s++)
@@ -1802,7 +1845,6 @@ void *sinc_resampler_int16_init_simd(double bandwidth_mod,
    sinc_i16_init_table_kaiser(&re->dec[0],
          0.5 * SINC_I16_DEC_ENGAGE * dec_cutoff,
          re->dec[0].phase_table, 1, (int)dec_taps);
-   re->kernel = sinc_i16_select(re, (unsigned)phases, simd_mask);
    for (s = 0; s < SINC_I16_DEC_STAGES; s++)
       re->dec[s].kernel = sinc_i16_select(&re->dec[s], 1, simd_mask);
    sinc_i16_state(re, dec_taps, 1);
@@ -1815,6 +1857,20 @@ error:
    free(re->dec);
    free(re);
    return NULL;
+}
+
+void *sinc_resampler_int16_init_capture(double ratio,
+      enum sinc_int16_quality quality, unsigned simd_mask)
+{
+   return sinc_i16_init_internal(ratio, quality, 0, simd_mask, 1);
+}
+
+void *sinc_resampler_int16_init_simd(double bandwidth_mod,
+      enum sinc_int16_quality quality, int hq_oversampling,
+      unsigned simd_mask)
+{
+   return sinc_i16_init_internal(bandwidth_mod, quality, hq_oversampling,
+         simd_mask, 0);
 }
 
 void *sinc_resampler_int16_init_hq(double bandwidth_mod,
