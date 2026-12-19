@@ -423,9 +423,8 @@ static void unlink_idle(layer_t *l, member_t *m)
    l->idle -= (size_t)m->entry->size;
 }
 
-void file_archive_release(void *handle)
+static void release_lease(lease_t *h)
 {
-   lease_t *h = (lease_t*)handle;
    layer_t *l = h->layer;
    member_t *m = h->pinned;
    if (m)
@@ -446,7 +445,12 @@ void file_archive_release(void *handle)
    }
    free(h->owned);
    drop_layer(l);
-   free(h);
+}
+
+void file_archive_release(void *handle)
+{
+   release_lease((lease_t*)handle);
+   free(handle);
 }
 
 /* On a miss, inflate outside the lock. A concurrent reader may have
@@ -498,12 +502,13 @@ static uint8_t *pin_decoded(lease_t *h, member_t *m)
 }
 
 
-void *file_archive_acquire(const char *path, uint8_t **data, uint64_t *size)
+static lease_t *acquire_lease(const char *path, uint8_t **data, uint64_t *size,
+      lease_t *local)
 {
    char buf[PATH_MAX_LENGTH];
    char *key = buf;
    layer_t *l = lookup_root(path, &key);
-   lease_t *h;
+   lease_t *h = local;
    unsigned i;
    member_t *m;
    size_t len;
@@ -511,12 +516,14 @@ void *file_archive_acquire(const char *path, uint8_t **data, uint64_t *size)
       return NULL;
    i = lower_member(l, key);
    if (i == l->count || strcmp(l->members[i].entry->name, key)
-         || !(h = (lease_t*)calloc(1, sizeof(*h))))
+         || (!h && !(h = (lease_t*)malloc(sizeof(*h)))))
    {
       drop_layer(l);
       return NULL;
    }
-   h->layer = l;
+   h->layer  = l;
+   h->pinned = NULL;
+   h->owned  = NULL;
    m = l->members + i;
    *size = m->entry->size;
    *data = (uint8_t*)rzip_archive_entry_view(l->zip, m->index, &len);
@@ -548,8 +555,28 @@ void *file_archive_acquire(const char *path, uint8_t **data, uint64_t *size)
          return h;
       }
    }
-   file_archive_release(h);
+   release_lease(h);
+   if (!local)
+      free(h);
    return NULL;
+}
+
+void *file_archive_acquire(const char *path, uint8_t **data, uint64_t *size)
+{
+   return acquire_lease(path, data, size, NULL);
+}
+
+bool file_archive_visit(const char *path,
+      void (*visit)(const uint8_t *data, size_t size, void *ud), void *ud)
+{
+   lease_t local;
+   uint8_t *data;
+   uint64_t size;
+   if (!visit || !acquire_lease(path, &data, &size, &local))
+      return false;
+   visit(data, (size_t)size, ud);
+   release_lease(&local);
+   return true;
 }
 
 /* A delta is a recipe for the exact new ZIP, including its central

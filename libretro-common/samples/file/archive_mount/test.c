@@ -95,6 +95,13 @@ static void check_replace(void)
    assert(!file_archive_mounted(0));
 }
 
+static void unmount_during_visit(const uint8_t *data, size_t size, void *ud)
+{
+   const char *expected = (const char*)ud;
+   file_archive_mount(0, NULL, NULL);
+   assert(size == strlen(expected) && !memcmp(data, expected, size));
+}
+
 static void check_cache(void)
 {
    uint8_t *a, *b, *other;
@@ -130,7 +137,7 @@ static void check_cache(void)
    file_archive_mount(0, "assets", "corrupt.zip");
    assert(*a == 'a');
    file_archive_release(first);
-   assert(!file_archive_acquire("assets/stored", &other, &size));
+   assert(!file_archive_visit("assets/stored", unmount_during_visit, "original"));
    assert(!file_archive_acquire("assets/stored", &other, &size));
    file_archive_mount(0, NULL, NULL);
 }
@@ -313,6 +320,13 @@ int main(void)
    check_view("assets/menu/icon");
    file_archive_mount(0, "assets", "bundle.zip");
    check_view("assets/menu/new");
+   file_archive_mount(0, "assets", "bundle.zip");
+   assert(!file_archive_visit("assets/menu/old", unmount_during_visit, "old"));
+   assert(file_archive_visit("assets/menu/new", unmount_during_visit, "new"));
+   assert(!file_archive_mounted(0));
+   file_archive_mount(0, "assets", "bundle.zip");
+   assert(file_archive_visit(path, unmount_during_visit, "new"));
+   assert(!file_archive_mounted(0));
    file_archive_mount(0, NULL, NULL);
    assert(!path_is_valid("assets/menu/icon"));
    assert(path_get_size(path) == 5);

@@ -33,6 +33,10 @@ bool file_archive_validator(unsigned slot, const char *root, const char *name,
 int file_archive_stat(const char *path, int64_t *size);
 bool file_archive_only_dir(const char *path);
 struct string_list *file_archive_children(const char *path, bool hidden);
+/* Return true if visit ran. The read-only bytes stay pinned until the
+ * callback returns, even if it replaces or unmounts the archive. */
+bool file_archive_visit(const char *path,
+      void (*visit)(const uint8_t *data, size_t size, void *ud), void *ud);
 /* On success the handle pins read-only data, possibly shared between
  * concurrent readers, until file_archive_release(). */
 void *file_archive_acquire(const char *path, uint8_t **data, uint64_t *size);

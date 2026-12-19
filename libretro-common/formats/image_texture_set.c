@@ -233,6 +233,20 @@ static bool image_set_archive_only(const char *const *paths, unsigned n)
    }
    return prefix != 0;
 }
+
+typedef struct
+{
+   struct texture_image *img;
+   const image_texture_request_t *req;
+} image_set_png_t;
+
+static void image_set_decode_png(const uint8_t *data, size_t len, void *ud)
+{
+   image_set_png_t *png = (image_set_png_t*)ud;
+   if (!image_texture_load_buffer_request(png->img, IMAGE_TYPE_PNG,
+            data, len, png->req, NULL, NULL))
+      png->img->pixels = NULL;
+}
 #endif
 
 static void image_texture_load_one(unsigned i, void *ud)
@@ -242,17 +256,11 @@ static void image_texture_load_one(unsigned i, void *ud)
 #ifdef HAVE_ASSET_MOUNTS
    if (set->archive_only && set->paths[i] && *set->paths[i])
    {
-      uint8_t *data;
-      uint64_t len;
-      void *lease = file_archive_acquire(set->paths[i], &data, &len);
-      if (lease)
-      {
-         if (!image_texture_load_buffer_request(img, IMAGE_TYPE_PNG,
-                  data, (size_t)len, set->req, NULL, NULL))
-            img->pixels = NULL;
-         file_archive_release(lease);
+      image_set_png_t png;
+      png.img = img;
+      png.req = set->req;
+      if (file_archive_visit(set->paths[i], image_set_decode_png, &png))
          return;
-      }
    }
 #endif
    if (     !set->paths[i] || !*set->paths[i]
