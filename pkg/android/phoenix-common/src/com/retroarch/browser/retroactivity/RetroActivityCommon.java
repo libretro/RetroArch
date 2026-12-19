@@ -1845,9 +1845,7 @@ public class RetroActivityCommon extends NativeActivity
       return new String[0];
     }
 
-    String[] returnVal = getResources().getStringArray(id);
-    Log.i("RetroActivity", "getAvailableCores: " + Arrays.toString(returnVal));
-    return returnVal;
+    return getResources().getStringArray(id);
   }
 
   /**
@@ -1857,7 +1855,11 @@ public class RetroActivityCommon extends NativeActivity
    */
   public String[] getInstalledCores() {
     String[] modules = PlayCoreManager.getInstance().getInstalledModules();
-    List<String> cores = new ArrayList<>();
+    if (modules.length == 0)
+      return modules;
+
+    // PlayCoreManager returns a fresh array. Compact it before returning it to JNI.
+    int count = 0;
     List<String> availableCores = Arrays.asList(getAvailableCores());
 
     SharedPreferences prefs = UserPreferences.getPreferences(this);
@@ -1866,13 +1868,11 @@ public class RetroActivityCommon extends NativeActivity
       String coreName = unsanitizeCoreName(modules[i]);
       if(!prefs.getBoolean("core_deleted_" + coreName, false)
               && availableCores.contains(coreName)) {
-        cores.add(coreName);
+        modules[count++] = coreName;
       }
     }
 
-    String[] returnVal = cores.toArray(new String[0]);
-    Log.i("RetroActivity", "getInstalledCores: " + Arrays.toString(returnVal));
-    return returnVal;
+    return count == modules.length ? modules : Arrays.copyOf(modules, count);
   }
 
   /**
