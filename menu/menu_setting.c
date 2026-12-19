@@ -2206,29 +2206,10 @@ static int setting_bool_action_ok_default(
    return 0;
 }
 
-/**
- * setting_string_setting:
- * @type               : type of setting.
- * @name               : name of setting.
- * @short_description  : Short description of setting.
- * @target             : Target of string setting.
- * @size               : Size of string setting.
- * @default_value      : Default value (in string format).
- * @group              : Group that the setting belongs to.
- * @subgroup           : Subgroup that the setting belongs to.
- * @change_handler     : Function callback for change handler function pointer.
- * @read_handler       : Function callback for read handler function pointer.
- *
- * Initializes a string setting (of type @type).
- *
- * Returns: String setting of type @type.
- **/
-static rarch_setting_t setting_string_setting(enum setting_type type,
-      const char* name, const char* short_description, char* target,
-      unsigned size, const char* default_value,
-      const char *group, const char *subgroup, const char *parent_group,
-      change_handler_t change_handler,
-      change_handler_t read_handler,
+static void setting_init_string(rarch_setting_t *row, enum setting_type type,
+      const char *name, const char *short_description, char *target,
+      unsigned size, const char *default_value,
+      change_handler_t change_handler, change_handler_t read_handler,
       bool dont_use_enum_idx)
 {
    static const setting_actions_t string_actions = {
@@ -2241,74 +2222,34 @@ static rarch_setting_t setting_string_setting(enum setting_type type,
       general_write_handler, general_read_handler,
       setting_get_string_representation_st_path
    };
-   rarch_setting_t result = {0};
+   static const setting_actions_t option_actions = {
+      NULL, setting_generic_action_start_default, NULL, NULL, NULL,
+      general_write_handler, general_read_handler,
+      setting_get_string_representation_st_string
+   };
+   const setting_actions_t *defaults = &string_actions;
 
-   result.type                      = type;
-   result.size                      = (uint16_t)size;
-
-   result.name                      = name;
-   result.short_description         = short_description;
-
-   result.value.target.string       = target;
-   result.default_value.string      = default_value;
-
-   switch (type)
-   {
-      case ST_DIR:
-         result.browser_selection_type    = ST_DIR;
-         break;
-      case ST_PATH:
-         result.browser_selection_type    = ST_PATH;
-         break;
-      default:
-         break;
-   }
-
-   if (dont_use_enum_idx)
-      result.flags |= SD_FLAG_DONT_USE_ENUM_IDX_REPRESENTATION;
+   memset(row, 0, sizeof(*row));
+   row->type                 = type;
+   row->size                 = (uint16_t)size;
+   row->name                 = name;
+   row->short_description    = short_description;
+   row->value.target.string  = target;
+   row->default_value.string = default_value;
 
    /* Keep raw strings intact. Path formatting would strip the last
     * component of an address such as "192.168.1.76". */
-   result.actions = setting_default_actions(
-         (type == ST_PATH || type == ST_DIR) ? &path_actions : &string_actions,
-         change_handler, read_handler);
-   return result;
-}
+   if (type == ST_PATH || type == ST_DIR)
+   {
+      row->browser_selection_type = type;
+      defaults = &path_actions;
+   }
+   else if (type == ST_STRING_OPTIONS)
+      defaults = &option_actions;
 
-/**
- * setting_string_setting_options:
- * @type               : type of setting.
- * @name               : name of setting.
- * @short_description  : Short description of setting.
- * @target             : Target of bind setting.
- * @size               : Size of string setting.
- * @default_value      : Default value.
- * @values             : Values, separated by a delimiter.
- * @group              : Group that the setting belongs to.
- * @subgroup           : Subgroup that the setting belongs to.
- * @change_handler     : Function callback for change handler function pointer.
- * @read_handler       : Function callback for read handler function pointer.
- *
- * Initializes a string options list setting.
- *
- * Returns: string option list setting.
- **/
-static rarch_setting_t setting_string_setting_options(enum setting_type type,
-      const char* name, const char* short_description, char* target,
-      unsigned size, const char* default_value,
-      const char *values,
-      const char *group, const char *subgroup, const char *parent_group,
-      change_handler_t change_handler, change_handler_t read_handler,
-      bool dont_use_enum_idx)
-{
-  rarch_setting_t result = setting_string_setting(type, name,
-        short_description, target, size, default_value, group,
-        subgroup, parent_group, change_handler, read_handler,
-        dont_use_enum_idx);
-
-  result.aux.values      = values;
-   SETTINGS_ACTION_SET(start, &result, setting_generic_action_start_default)
-  return result;
+   if (dont_use_enum_idx)
+      row->flags = SD_FLAG_DONT_USE_ENUM_IDX_REPRESENTATION;
+   row->actions = setting_default_actions(defaults, change_handler, read_handler);
 }
 
 static void setting_init_bool(rarch_setting_t *row, const char *name,
@@ -2731,12 +2672,11 @@ static void config_path(
    if (!SETTINGS_LIST_APPEND(list, list_info))
       return;
 
-   (*list)[list_info->index++] = setting_string_setting(ST_PATH,
+   setting_init_string(&(*list)[list_info->index++], ST_PATH,
          msg_hash_to_str(name_enum_idx),
          msg_hash_to_str(SHORT_enum_idx),
          s, (unsigned)len,
          default_value,
-         group_info->name, subgroup_info->name, parent_group,
          change_handler, read_handler,
          false);
    (*list)[list_info->index - 1].ui_type   = ST_UI_TYPE_FILE_SELECTOR;
@@ -2762,12 +2702,11 @@ static void config_dir(
    if (!SETTINGS_LIST_APPEND(list, list_info))
       return;
 
-   (*list)[list_info->index++] = setting_string_setting(ST_DIR,
+   setting_init_string(&(*list)[list_info->index++], ST_DIR,
          msg_hash_to_str(name_enum_idx),
          msg_hash_to_str(SHORT_enum_idx),
          s, (unsigned)len,
          default_value,
-         group_info->name, subgroup_info->name, parent_group,
          change_handler, read_handler,
          false);
    (*list)[list_info->index - 1].ui_type   = ST_UI_TYPE_DIRECTORY_SELECTOR;
@@ -2797,12 +2736,11 @@ static void config_string(
    if (!SETTINGS_LIST_APPEND(list, list_info))
       return;
 
-   (*list)[list_info->index++] = setting_string_setting(ST_STRING,
+   setting_init_string(&(*list)[list_info->index++], ST_STRING,
          msg_hash_to_str(name_enum_idx),
          msg_hash_to_str(SHORT_enum_idx),
          s, (unsigned)len,
          default_value,
-         group_info->name, subgroup_info->name, parent_group,
          change_handler, read_handler, false);
    MENU_SETTINGS_LIST_CURRENT_ADD_ENUM_IDX_PTR(list, list_info, name_enum_idx);
    MENU_SETTINGS_LIST_CURRENT_ADD_ENUM_VALUE_IDX(list, list_info, SHORT_enum_idx);
@@ -2831,11 +2769,10 @@ static void config_string_alt(
    if (copy_labels)
       labels = player ? player_setting_label(player, label, shortname)
             : setting_copy_labels(label, shortname);
-   (*list)[list_info->index++] = setting_string_setting(ST_STRING,
+   setting_init_string(&(*list)[list_info->index++], ST_STRING,
          labels.name, labels.description,
          s, (unsigned)len,
          default_value,
-         group_info->name, subgroup_info->name, parent_group,
          change_handler, read_handler, true);
    SETTINGS_DATA_LIST_CURRENT_ADD_FREE_FLAGS(list, list_info, labels.flags);
 }
@@ -2858,15 +2795,14 @@ static void config_string_options(
    if (!SETTINGS_LIST_APPEND(list, list_info))
       return;
 
-   (*list)[list_info->index++] = setting_string_setting_options(
-         ST_STRING_OPTIONS,
+   setting_init_string(&(*list)[list_info->index++], ST_STRING_OPTIONS,
          msg_hash_to_str(name_enum_idx),
          msg_hash_to_str(SHORT_enum_idx),
          s, (unsigned)len,
-         default_value, values,
-         group_info->name, subgroup_info->name, parent_group,
+         default_value,
          change_handler, read_handler, false);
-   (*list)[list_info->index - 1].ui_type      = ST_UI_TYPE_STRING_COMBOBOX;
+   (*list)[list_info->index - 1].aux.values = values;
+   (*list)[list_info->index - 1].ui_type    = ST_UI_TYPE_STRING_COMBOBOX;
 
    MENU_SETTINGS_LIST_CURRENT_ADD_ENUM_IDX_PTR(list, list_info, name_enum_idx);
    MENU_SETTINGS_LIST_CURRENT_ADD_ENUM_VALUE_IDX(list, list_info, SHORT_enum_idx);
