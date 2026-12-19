@@ -728,8 +728,9 @@ static void record_slice(gfx_display_ctx_draw_t *draw, void *data, unsigned dims
    const struct video_coords *coords = draw->coords;
    const float *colors = (const float*)data;
    unsigned i;
+   bool compact = rec_ctx.handles_vertex_strip
+         && (!colors || !memcmp(colors, colors + 8, 8 * sizeof(float)));
    (void)dims;
-   bool compact = rec_ctx.handles_vertex_strip && (!colors || colors[0] == colors[12]);
    CHECK(coords->vertices == (rec_ctx.handles_vertex_strip ? (compact ? 28u : 52u) : 4u),
          "slice vertex count matches driver");
    if (!rec_ctx.handles_vertex_strip && colors)
@@ -751,7 +752,8 @@ static void record_slice(gfx_display_ctx_draw_t *draw, void *data, unsigned dims
          unsigned slot = (i + 1) % 10;
          /* Each column repeats its first and last vertex at seams. */
          unsigned index = slot == 0 ? 0 : (slot == 9 ? 7 : slot - 1);
-         x = (i + 1) / 10 + (index & 1);
+         corner = index & 1;
+         x = (i + 1) / 10 + corner;
          y = 3 - index / 2;
       }
       CHECK(coords->tex_coord[2 * i] == uv[x]
@@ -777,7 +779,7 @@ static void test_slices(gfx_display_t *display)
    for (i = 0; i < 16; i++)
       colors[i] = i / 16.0f;
    rec_ctx.draw = record_slice;
-   for (i = 0; i < 7; i++)
+   for (i = 0; i < 9; i++)
    {
       float *tint = (i & 1) ? colors : NULL;
       if (i == 4)
@@ -792,6 +794,18 @@ static void test_slices(gfx_display_t *display)
          unsigned j;
          for (j = 4; j < 16; j++)
             colors[j] = colors[j & 3];
+      }
+      if (i == 7)
+      {
+         unsigned j;
+         for (j = 0; j < 16; j++)
+            colors[j] = (j & 7) / 8.0f;
+      }
+      if (i == 8)
+      {
+         /* A difference in just the last alpha prevents sharing. */
+         colors[15] = 0.25f;
+         tint = colors;
       }
       reset();
       rec_ctx.handles_vertex_strip = i >= 2;

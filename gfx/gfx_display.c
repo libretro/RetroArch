@@ -1850,29 +1850,36 @@ void gfx_display_draw_texture_slice(
       ty[2] = ty[1] + tex_mid_height;
       ty[3] = 1.0f;
 
-      /* With a uniform tint each column can share its horizontal
-       * edges. Walk bottom to top to keep the original triangle
-       * diagonals and winding. Repeat endpoints only between columns. */
-      if (strip && (!color || (!memcmp(color, color + 8, 8 * sizeof(float))
-            && !memcmp(color, color + 4, 4 * sizeof(float)))))
+      /* Matching top and bottom colours let each column share its
+       * horizontal edges, including when the tint varies left to right.
+       * Walk bottom to top to keep the triangle diagonals and winding. */
+      if (strip && offset <= w / 2 && offset <= h / 2
+            && (!color || !memcmp(color, color + 8, 8 * sizeof(float))))
       {
-         /* Row-major indices into the 4x4 grid. */
-         static const uint8_t grid[] = {
-            12, 13, 8, 9,  4, 5, 0, 1, 1,
-            13, 13, 14, 9, 10, 5, 6, 1, 2, 2,
-            14, 14, 15, 10, 11, 6, 7, 2, 3
-         };
-         for (v = 0; v < ARRAY_SIZE(grid); v++)
+         for (col = 0; col < 3; col++)
          {
-            col = grid[v] & 3;
-            row = grid[v] >> 2;
-            vert_coord[2 * v]     = vx[col];
-            vert_coord[2 * v + 1] = vy[row];
-            tex_coord[2 * v]      = tx[col];
-            tex_coord[2 * v + 1]  = ty[row];
-            memcpy(vert_color + 4 * v, coords.color, 4 * sizeof(float));
+            float *xy = vert_coord + 20 * col;
+            float *uv = tex_coord + 20 * col;
+            float *dst = vert_color + 40 * col;
+            if (col)
+            {
+               /* Previous top right, then this bottom left. */
+               xy[-4] = xy[-2] = vx[col];
+               xy[-3] = vy[0];
+               xy[-1] = vy[3];
+               uv[-4] = uv[-2] = tx[col];
+               uv[-3] = ty[0];
+               uv[-1] = ty[3];
+               memcpy(dst - 8, coords.color + 4, 8 * sizeof(float));
+            }
+            gfx_display_slice_rect(xy, vx[col], vx[col + 1], vy[3], vy[2]);
+            gfx_display_slice_rect(xy + 8, vx[col], vx[col + 1], vy[1], vy[0]);
+            gfx_display_slice_rect(uv, tx[col], tx[col + 1], ty[3], ty[2]);
+            gfx_display_slice_rect(uv + 8, tx[col], tx[col + 1], ty[1], ty[0]);
+            memcpy(dst, coords.color, 16 * sizeof(float));
+            memcpy(dst + 16, coords.color, 16 * sizeof(float));
          }
-         coords.vertices = v;
+         coords.vertices = 28;
          coords.color    = vert_color;
          dispctx->draw(&draw, userdata, video_dims);
          return;
