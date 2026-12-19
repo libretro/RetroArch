@@ -94,22 +94,27 @@ struct rac3_encoder
    float    prev[ENC_NCH_MAX + 1][256];
    /* per block per channel: coefficients, exponents, mantissas */
    float    coef[6][ENC_NCH_MAX + 1][256];
-   uint8_t  exps[ENC_NCH_MAX + 1][256];   /* the frame's shared exponents */
-   union
-   {
-      uint64_t cost[192];
-      uint8_t bap[ENC_NCH_MAX + 1][256];
-   } allocation;
-   float    window512[512];
-   /* All transforms finish before the rate search begins. */
+   /* All transforms finish before exponent selection and bit allocation. */
    union
    {
       float x[1024];
       struct
       {
-         int bndpsd[50], excite[50], mask[ENC_NCH_MAX + 1][50];
+         uint8_t  exps[ENC_NCH_MAX + 1][256];   /* the frame's shared exponents */
+         /* Band scratch expires before the cost table is built. */
+         union
+         {
+            struct
+            {
+               int bndpsd[50], excite[50];
+            } bands;
+            uint64_t cost[192];
+            uint8_t bap[ENC_NCH_MAX + 1][256];
+         } work;
+         int mask[ENC_NCH_MAX + 1][50];
       } alloc;
    } scratch;
+   float    window512[512];
 };
 
 static const uint8_t enc_nfchans[8] = { 2, 1, 2, 3, 3, 4, 4, 5 };
@@ -329,7 +334,7 @@ static unsigned rac3_peak_exponent(float peak)
 static void frame_exponents(rac3_encoder_t *e, unsigned ch, unsigned nmant, bool silent)
 {
    unsigned blk, i;
-   uint8_t *ex = e->exps[ch];
+   uint8_t *ex = e->scratch.alloc.exps[ch];
    if (silent)
    {
       /* Silence starts at 24 everywhere. The DC cap and maximum
@@ -405,9 +410,9 @@ static int rac3_bin_psd(uint8_t exponent)
 /* Exponents and masking thresholds are fixed for the entire SNR search. */
 static void rac3_prepare_mask(rac3_encoder_t *e, unsigned ch, unsigned end)
 {
-   const uint8_t *exps = e->exps[ch];
-   int *bndpsd = e->scratch.alloc.bndpsd;
-   int *excite = e->scratch.alloc.excite;
+   const uint8_t *exps = e->scratch.alloc.exps[ch];
+   int *bndpsd = e->scratch.alloc.work.bands.bndpsd;
+   int *excite = e->scratch.alloc.work.bands.excite;
    int *mask = e->scratch.alloc.mask[ch];
    int sdecay = rac3_slowdec[ENC_SDCYCOD], fdecay = rac3_fastdec[ENC_FDCYCOD];
    int sgain = rac3_slowgain[ENC_SGAINCOD], dbknee = rac3_dbpbtab[ENC_DBPBCOD];
@@ -479,8 +484,8 @@ static uint64_t rac3_apply_snr(rac3_encoder_t *e, unsigned ch, unsigned end,
 {
    uint64_t cost = 0;
    const int *mask = e->scratch.alloc.mask[ch];
-   const uint8_t *exps = e->exps[ch];
-   uint8_t *bap = e->allocation.bap[ch];
+   const uint8_t *exps = e->scratch.alloc.exps[ch];
+   uint8_t *bap = e->scratch.alloc.work.bap[ch];
    int floor_ = rac3_floortab[ENC_FLOORCOD];
    int offset = ((int)snr - 15 * 16) * 4;
    unsigned i = 0, j = 0;
@@ -508,7 +513,7 @@ static uint64_t rac3_apply_snr(rac3_encoder_t *e, unsigned ch, unsigned end,
             i = lastbin;
          else
          {
-            const uint64_t *base = e->allocation.cost + (96 - m);
+            const uint64_t *base = e->scratch.alloc.work.cost + (96 - m);
             for (; i < lastbin; i++)
                cost += base[4u * exps[i]];
          }
@@ -583,12 +588,12 @@ static void rac3_write_channel(const rac3_encoder_t *e, rac3_bw_t *w,
    unsigned i;
    for (i = 0; i < end; i++)
    {
-      unsigned bap = e->allocation.bap[ch][i];
+      unsigned bap = e->scratch.alloc.work.bap[ch][i];
       unsigned code;
       float m;
       if (!bap) continue;
       /* frame_exponents bounds the shift to 0..24. */
-      m = e->coef[blk][ch][i] * (float)(1u << e->exps[ch][i]);
+      m = e->coef[blk][ch][i] * (float)(1u << e->scratch.alloc.exps[ch][i]);
       code = mantissa_code(bap, m);
       if (bap == 1 || bap == 2 || bap == 4)
       {
@@ -711,11 +716,11 @@ static size_t pack_frame(rac3_encoder_t *e, rac3_bw_t *w, unsigned csnroffst, un
          for (ch = 0; ch < e->nfchans; ch++) bw_put(w, 60, 6);   /* chbwcod */
          for (ch = 0; ch < e->nfchans; ch++)
          {
-            put_exponents(w, e->exps[ch], ENC_FULL_BINS, true);
+            put_exponents(w, e->scratch.alloc.exps[ch], ENC_FULL_BINS, true);
             bw_put(w, 0, 2);                                     /* gainrng */
          }
          if (e->lfeon)
-            put_exponents(w, e->exps[ENC_NCH_MAX], ENC_LFE_BINS, true);
+            put_exponents(w, e->scratch.alloc.exps[ENC_NCH_MAX], ENC_LFE_BINS, true);
       }
       /* bit allocation parameters and SNR offsets: block 0 only */
       if (blk == 0)
@@ -761,60 +766,24 @@ static size_t pack_frame(rac3_encoder_t *e, rac3_bw_t *w, unsigned csnroffst, un
    return w->bit;
 }
 
-/* crc1 such that the CRC over the first five eighths, crc1 field
- * included, is zero: X with CRC(X || rest) = 0. CRC(X || 0^n) is
- * linear in X, so its 16 columns come from the unit vectors and the
- * system is solved over GF(2). */
+/* AC-3 CRC1 precedes the bytes it covers. Walk those bytes backwards
+ * from the required final remainder of zero. The low bit tells us
+ * whether the forward step applied the polynomial (0x8005). Undo
+ * the shift and feedback, then undo the byte XOR. Two more zero
+ * bytes undo the shifts for the CRC1 field itself. */
 static uint16_t solve_crc1(const uint8_t *rest, size_t n)
 {
-   uint16_t target = rac3_crc16(rest, n);   /* CRC(0^2 || rest) = CRC(rest) */
-   uint16_t col[16];
-   unsigned i, r, c;
-   uint16_t x = 0;
-   /* columns: CRC(e_i || 0^n): run the unit vector then n zero bytes */
-   for (i = 0; i < 16; i++)
+   uint16_t crc = 0;
+   size_t i;
+   for (i = n + 2; i > 0; i--)
    {
-      uint16_t crc = (uint16_t)(1u << (15 - i));   /* the two bytes with bit i set, as the CRC state after them (init 0, no xor) */
-      size_t z;
-      /* CRC state after feeding the two bytes with only bit i set is
-       * those bytes shifted through the polynomial: feed them */
-      uint8_t two[2];
-      two[0] = (uint8_t)((1u << (15 - i)) >> 8);
-      two[1] = (uint8_t)(1u << (15 - i));
-      crc = rac3_crc16(two, 2);
-      for (z = 0; z < n; z++)
-      {
-         unsigned k;
-         crc ^= 0;
-         for (k = 0; k < 8; k++)
-            crc = (crc & 0x8000u) ? (uint16_t)((crc << 1) ^ 0x8005u) : (uint16_t)(crc << 1);
-      }
-      col[i] = crc;
+      unsigned bit;
+      for (bit = 0; bit < 8; bit++)
+         crc = (uint16_t)((crc >> 1) ^ ((0u - (crc & 1u)) & 0xc002u));
+      if (i > 2)
+         crc ^= (uint16_t)(rest[i - 3] << 8);
    }
-   /* solve M x = target by Gaussian elimination: rows are bit
-    * positions of the CRC, unknowns the bits of X */
-   {
-      uint32_t rows[16];   /* each: 16 coefficient bits | rhs bit at 16 */
-      for (r = 0; r < 16; r++)
-      {
-         rows[r] = 0;
-         for (c = 0; c < 16; c++)
-            if (col[c] & (1u << (15 - r))) rows[r] |= 1u << c;
-         if (target & (1u << (15 - r))) rows[r] |= 1u << 16;
-      }
-      for (c = 0; c < 16; c++)
-      {
-         unsigned piv = 16;
-         for (r = c; r < 16; r++) if (rows[r] & (1u << c)) { piv = r; break; }
-         if (piv == 16) continue;
-         if (piv != c) { uint32_t t = rows[c]; rows[c] = rows[piv]; rows[piv] = t; }
-         for (r = 0; r < 16; r++)
-            if (r != c && (rows[r] & (1u << c))) rows[r] ^= rows[c];
-      }
-      for (c = 0; c < 16; c++)
-         if (rows[c] & (1u << 16)) x |= (uint16_t)(1u << (15 - c));
-   }
-   return x;
+   return crc;
 }
 
 static size_t rac3_pack_coefficients(rac3_encoder_t *e, uint8_t *out,
@@ -843,8 +812,8 @@ static size_t rac3_pack_coefficients(rac3_encoder_t *e, uint8_t *out,
    /* Reverse the address table so exponent steps are positive.
     * Extend both clamped ends. The final allocation replaces it. */
    for (lo = 0; lo < 96; lo++)
-      e->allocation.cost[lo] = rac3_mantissa_cost[rac3_baptab[lo < 33 ? 63 : 96 - lo]];
-   memset(e->allocation.cost + 96, 0, 96 * sizeof(uint64_t));
+      e->scratch.alloc.work.cost[lo] = rac3_mantissa_cost[rac3_baptab[lo < 33 ? 63 : 96 - lo]];
+   memset(e->scratch.alloc.work.cost + 96, 0, 96 * sizeof(uint64_t));
    lo = 0; hi = 1023;
    while (lo <= hi)
    {
