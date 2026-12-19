@@ -2178,7 +2178,11 @@ static bool gfx_animation_ticker_smooth_fw(
                bytes))
          goto fixed_done;
       /* Copy string segment + add suffix */
-      _len      = utf8cpy(ticker->dst_str, ticker->dst_str_len, ticker->src_str, num_chars);
+      _len = src_str_len == bytes
+         ? ticker_cpy_bytes(ticker->dst_str, ticker->dst_str_len,
+               ticker->src_str, num_chars)
+         : utf8cpy(ticker->dst_str, ticker->dst_str_len,
+               ticker->src_str, num_chars);
       if (_len + 4 <= ticker->dst_str_len)
       {
          ticker->dst_str[  _len] = '.';
