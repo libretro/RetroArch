@@ -81,21 +81,21 @@ struct wiiu_adapter
    bool connected;                  /* the polling thread's alone */
 };
 
-/**
- * When a HID device is connected, the OS generates an attach
- * event; the attach event handler translate them into these
- * structures.
- */
-struct wiiu_attach
+/* Disconnects need only this header. Only an attach carries the
+ * device information needed to build an adapter. */
+typedef struct wiiu_hid_event
 {
    mpsc_stack_node_t node;          /* first: the event stack hands this out */
    uint32_t type;
    uint32_t handle;
+} wiiu_hid_event_t;
+
+struct wiiu_attach
+{
+   wiiu_hid_event_t header;         /* first: shared by both event types */
    uint16_t vendor_id;
    uint16_t product_id;
    uint8_t interface_index;
-   uint8_t is_keyboard;
-   uint8_t is_mouse;
    uint16_t max_packet_size_rx;
    uint16_t max_packet_size_tx;
    uint8_t device_name[32];

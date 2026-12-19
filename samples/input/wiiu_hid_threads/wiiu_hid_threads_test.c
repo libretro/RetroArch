@@ -384,6 +384,7 @@ static void test_device_events(void)
 {
    HIDDevice dev;
    wiiu_attach_event *event;
+   wiiu_hid_event_t *detach_event;
    memset(&dev, 0, sizeof(dev));
    dev.handle = 17;
    mpsc_stack_init(&hid_events);
@@ -397,10 +398,12 @@ static void test_device_events(void)
             "ABCDEFGHIJKLMNOPQRSTUV"));
    free(event);
    wiiu_attach_callback(NULL, &dev, HID_DEVICE_DETACH);
-   event = (wiiu_attach_event *)mpsc_stack_drain(&hid_events);
-   CHECK(event && event->handle == dev.handle && event->type == HID_DEVICE_DETACH);
+   detach_event = (wiiu_hid_event_t *)mpsc_stack_drain(&hid_events);
+   CHECK(detach_event && detach_event->handle == dev.handle
+         && detach_event->type == HID_DEVICE_DETACH);
    CHECK(test_allocations == 2 && test_descriptor_calls == 1);
-   free(event);
+   CHECK(test_bytes == sizeof(mpsc_stack_node_t) + 2 * sizeof(uint32_t));
+   free(detach_event);
    test_count_allocations = 0;
 }
 

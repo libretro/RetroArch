@@ -358,7 +358,7 @@ static void wiiu_hid_polling_thread_cleanup(OSThread *thread, void *stack)
 }
 
 /* Polling thread */
-static void wiiu_hid_detach(wiiu_hid_t *hid, wiiu_attach_event *event)
+static void wiiu_hid_detach(uint32_t handle)
 {
    wiiu_adapter_t *adapter;
 
@@ -366,7 +366,7 @@ static void wiiu_hid_detach(wiiu_hid_t *hid, wiiu_attach_event *event)
    {
       /* Its reads stop; it is then wound down and handed back to the
        * frontend to retire. */
-      if (adapter->handle == event->handle)
+      if (adapter->handle == handle)
       {
          adapter->connected = false;
          break;
@@ -383,12 +383,12 @@ static void wiiu_handle_attach_events(wiiu_hid_t *hid)
 
    while (node)
    {
-      wiiu_attach_event *event = (wiiu_attach_event *)node;
+      wiiu_hid_event_t *event = (wiiu_hid_event_t *)node;
       node                     = node->next;
       if (event->type == HID_DEVICE_ATTACH)
-         wiiu_hid_attach(hid, event);
+         wiiu_hid_attach(hid, (wiiu_attach_event *)event);
       else
-         wiiu_hid_detach(hid, event);
+         wiiu_hid_detach(event->handle);
       free(event);
    }
 }
@@ -561,50 +561,43 @@ static void wiiu_hid_get_device_name(HIDDevice *device, wiiu_attach_event *event
       event->device_name[(i - 2) / 2] = descriptor.bytes[i];
 }
 
-static wiiu_attach_event *wiiu_hid_new_attach_event(HIDDevice *device,
-      uint32_t attach)
-{
-   wiiu_attach_event *event = NULL;
-   /* Ignore mice and keyboards as HID devices */
-   if (device->protocol > 0)
-      return NULL;
-   if (!(event = wiiu_hid_alloc_zeroed(4, sizeof(wiiu_attach_event))))
-      return NULL;
-
-   event->type   = attach;
-   event->handle = device->handle;
-   if (attach != HID_DEVICE_ATTACH)
-      return event;
-
-   event->vendor_id          = device->vid;
-   event->product_id         = device->pid;
-   event->interface_index    = device->interface_index;
-   event->max_packet_size_rx = device->max_packet_size_rx;
-   event->max_packet_size_tx = device->max_packet_size_tx;
-   wiiu_hid_get_device_name(device, event);
-
-   return event;
-}
-
 static int32_t wiiu_attach_callback(HIDClient *client,
       HIDDevice *device, uint32_t attach)
 {
-   wiiu_attach_event *event = NULL;
+   wiiu_hid_event_t *event;
 
-   if (device)
-   {
-      if (attach)
-         wiiu_hid_log_device(device);
-      if (!(event = wiiu_hid_new_attach_event(device, attach)))
-         return DEVICE_UNUSED;
-   }
-   else
+   if (!device)
    {
       if (attach)
          RARCH_LOG("[HID] NULL device.\n");
       return DEVICE_UNUSED;
    }
 
+   if (attach)
+      wiiu_hid_log_device(device);
+   /* Ignore mice and keyboards as HID devices. */
+   if (device->protocol > 0)
+      return DEVICE_UNUSED;
+
+   if (attach == HID_DEVICE_ATTACH)
+   {
+      wiiu_attach_event *info = wiiu_hid_alloc_zeroed(4, sizeof(*info));
+      if (!info)
+         return DEVICE_UNUSED;
+
+      info->vendor_id          = device->vid;
+      info->product_id         = device->pid;
+      info->interface_index    = device->interface_index;
+      info->max_packet_size_rx = device->max_packet_size_rx;
+      info->max_packet_size_tx = device->max_packet_size_tx;
+      wiiu_hid_get_device_name(device, info);
+      event = &info->header;
+   }
+   else if (!(event = wiiu_hid_alloc_zeroed(4, sizeof(*event))))
+      return DEVICE_UNUSED;
+
+   event->type   = attach;
+   event->handle = device->handle;
    mpsc_stack_push(&hid_events, &event->node);
    OSSignalEvent(&hid_wake);
 
@@ -915,7 +908,7 @@ static wiiu_adapter_t *wiiu_hid_new_adapter(wiiu_attach_event *event)
    if (!adapter)
       return NULL;
 
-   adapter->handle          = event->handle;
+   adapter->handle          = event->header.handle;
    adapter->interface_index = event->interface_index;
    adapter->product_id      = event->product_id;
    adapter->vendor_id       = event->vendor_id;
