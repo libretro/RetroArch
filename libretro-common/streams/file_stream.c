@@ -2191,7 +2191,7 @@ static INLINE int64_t filestream_compare_span(
 #if defined(__GNUC__)
 __attribute__((noinline))
 #endif
-static int filestream_compare_buffered(
+static int filestream_compare_windows(
       struct retro_vfs_file_handle *src, struct retro_vfs_file_handle *dst,
       int64_t left,
       const uint8_t *a, int64_t n, const uint8_t *b, int64_t m)
@@ -2253,6 +2253,49 @@ static int filestream_compare_buffered(
             (m = filestream_compare_span(dst, n, buf_dst, &b)) <= 0)
          return -1;
    }
+}
+
+/* Keep the 1 KiB window off the fully lent path. A GEKKO thread
+ * has only 8 KiB of stack. Once lending stops, read from the first
+ * unmatched byte without probing the same backend on every read. */
+#if defined(__GNUC__)
+__attribute__((noinline))
+#endif
+static int filestream_compare_read(struct retro_vfs_file_handle *handle,
+      const uint8_t *mem, size_t len, bool reverse)
+{
+   uint8_t window[FILESTREAM_MATCHES_BUF_WINDOW];
+   while (len)
+   {
+      size_t want = len < sizeof(window) ? len : sizeof(window);
+      int64_t got = filestream_backend_read(handle, window, (int64_t)want);
+      int ret;
+      if (got <= 0 || (uint64_t)got > want)
+         return -1;
+      ret = memcmp(window, mem, (size_t)got);
+      if (ret)
+         return reverse ? (ret < 0 ? 1 : -1) : ret;
+      mem += (size_t)got;
+      len -= (size_t)got;
+   }
+   return 0;
+}
+
+#if defined(__GNUC__)
+__attribute__((noinline))
+#endif
+static int filestream_compare_buffered(
+      struct retro_vfs_file_handle *src, struct retro_vfs_file_handle *dst,
+      int64_t left,
+      const uint8_t *a, int64_t n, const uint8_t *b, int64_t m)
+{
+   /* At least one handle declined a loan. If the other lent the
+    * entire remainder, only the reader needs a scratch window. */
+   if (n == left)
+      return filestream_compare_read(dst, a, (size_t)n, true);
+   if (m == left)
+      return filestream_compare_read(src, b, (size_t)m, false);
+   return filestream_compare_windows(src, dst, left, a, n, b, m);
 }
 
 static int64_t filestream_compare_loan(
@@ -2370,28 +2413,6 @@ const char* filestream_get_path(RFILE *stream)
          (libretro_vfs_implementation_file*)stream->hfile);
 }
 
-/* Keep the 1 KiB window off the fully lent path. A GEKKO thread
- * has only 8 KiB of stack. Once lending stops, read from the first
- * unmatched byte without probing the same backend on every read. */
-#if defined(__GNUC__)
-__attribute__((noinline))
-#endif
-static bool filestream_matches_read(struct retro_vfs_file_handle *handle,
-      const uint8_t *mem, size_t len)
-{
-   uint8_t window[FILESTREAM_MATCHES_BUF_WINDOW];
-   while (len)
-   {
-      size_t want = len < sizeof(window) ? len : sizeof(window);
-      int64_t got = filestream_backend_read(handle, window, (int64_t)want);
-      if (got <= 0 || (uint64_t)got > want || memcmp(window, mem, (size_t)got))
-         return false;
-      mem += (size_t)got;
-      len -= (size_t)got;
-   }
-   return true;
-}
-
 bool filestream_matches_buf(const char *path, const void *data, size_t len)
 {
    const uint8_t *mem     = (const uint8_t*)data;
@@ -2430,7 +2451,7 @@ bool filestream_matches_buf(const char *path, const void *data, size_t len)
                goto done;
             }
          }
-         match = filestream_matches_read(file.hfile, mem, len);
+         match = filestream_compare_read(file.hfile, mem, len, false) == 0;
          goto done;
       }
       if (!got || (uint64_t)got > len || !ptr)
