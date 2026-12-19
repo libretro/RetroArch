@@ -35519,6 +35519,9 @@ enum msg_hash_enums
    MENU_LABEL(NFS_CLIENT_READAHEAD),
    MENU_LABEL(NFS_CLIENT_BROWSE),
 #endif
+#if defined(HAVE_SMBCLIENT) || defined(HAVE_NFSCLIENT)
+   MENU_LABEL(NETWORK_CONTENT_CACHE_SIZE),
+#endif
 
    /* pix16 menu driver */
    MSG_PIX16_HISTORY,

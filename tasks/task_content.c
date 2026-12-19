@@ -189,6 +189,9 @@ struct content_information_ctx
       unsigned size;
    } subsystem;
 
+#if defined(HAVE_SMBCLIENT) || defined(HAVE_NFSCLIENT)
+   unsigned network_cache_size; /* GiB, 0 when off */
+#endif
    uint16_t flags;
 };
 
@@ -736,6 +739,9 @@ static void content_information_ctx_init(
    content_ctx->valid_extensions   = NULL;
    content_ctx->subsystem.data     = NULL;
    content_ctx->subsystem.size     = 0;
+#if defined(HAVE_SMBCLIENT) || defined(HAVE_NFSCLIENT)
+   content_ctx->network_cache_size = 0;
+#endif
 
 #ifdef HAVE_PATCH
    {
@@ -792,6 +798,10 @@ static void content_information_ctx_init(
             if (!path_is_directory(path_dir_cache))
                path_mkdir(path_dir_cache);
          }
+#if defined(HAVE_SMBCLIENT) || defined(HAVE_NFSCLIENT)
+         content_ctx->network_cache_size =
+               settings->uints.network_content_cache_size;
+#endif
       }
 
       if (sysinfo->valid_extensions && *sysinfo->valid_extensions)
@@ -1507,6 +1517,201 @@ static bool content_path_is_network(const char *path)
 {
    return path && (string_starts_with(path, "smb://") || string_starts_with(path, "nfs://"));
 }
+
+/* Kept network content: <cache>/network-content/<crc32 of the network
+ * path>/ holds the copy under its own name, and a note of its source
+ * and of the size and time the server gave. Writing the note on each
+ * use dates the entry for eviction. */
+#define CONTENT_NETCACHE_DIR  "network-content"
+#define CONTENT_NETCACHE_NOTE ".source"
+
+struct content_netcache_paths
+{
+   char entry[PATH_MAX_LENGTH];
+   char file[PATH_MAX_LENGTH];
+   char note[PATH_MAX_LENGTH];
+   char part[PATH_MAX_LENGTH];
+   char text[PATH_MAX_LENGTH + 48];
+};
+
+static int64_t content_netcache_parse(const char **s)
+{
+   int64_t v = 0;
+   bool neg  = (**s == '-');
+   if (neg)
+      (*s)++;
+   while (**s >= '0' && **s <= '9')
+      v = v * 10 + (*(*s)++ - '0');
+   return neg ? -v : v;
+}
+
+/* Sum of the files in @dir, which are all removed when @remove is set,
+ * the directory after them. */
+static uint64_t content_netcache_walk(const char *dir, bool remove)
+{
+   size_t i;
+   uint64_t total           = 0;
+   struct string_list *list = dir_list_new(dir, NULL, false, true,
+         false, false);
+
+   if (list)
+   {
+      for (i = 0; i < list->size; i++)
+      {
+         int64_t size = path_get_size(list->elems[i].data);
+         if (size > 0)
+            total += (uint64_t)size;
+         if (remove)
+            filestream_delete(list->elems[i].data);
+      }
+      string_list_free(list);
+   }
+   if (remove)
+      filestream_delete(dir);
+   return total;
+}
+
+/* Removes the least recently used entries under @root, never @keep,
+ * until what is left fits in @limit bytes. */
+static void content_netcache_trim(const char *root, const char *keep,
+      uint64_t limit)
+{
+   size_t i;
+   uint64_t total           = 0;
+   uint64_t *sizes          = NULL;
+   int64_t *used            = NULL;
+   char *note               = NULL;
+   struct string_list *dirs = dir_list_new(root, NULL, true, true,
+         false, false);
+
+   if (!dirs)
+      return;
+   sizes = (uint64_t*)calloc(dirs->size + 1, sizeof(*sizes));
+   used  = (int64_t*)calloc(dirs->size + 1, sizeof(*used));
+   note  = (char*)malloc(PATH_MAX_LENGTH);
+   if (sizes && used && note)
+   {
+      for (i = 0; i < dirs->size; i++)
+      {
+         if (dirs->elems[i].attr.i != RARCH_DIRECTORY)
+            continue;
+         sizes[i] = content_netcache_walk(dirs->elems[i].data, false);
+         total   += sizes[i];
+         fill_pathname_join_special(note, dirs->elems[i].data,
+               CONTENT_NETCACHE_NOTE, PATH_MAX_LENGTH);
+         if (!path_get_mtime(note, &used[i]))
+            used[i] = 0;
+      }
+      while (total > limit)
+      {
+         size_t oldest = dirs->size;
+         for (i = 0; i < dirs->size; i++)
+            if (     dirs->elems[i].attr.i == RARCH_DIRECTORY
+                  && !string_is_equal(dirs->elems[i].data, keep)
+                  && (oldest == dirs->size || used[i] < used[oldest]))
+               oldest = i;
+         if (oldest == dirs->size)
+            break;
+         RARCH_LOG("[Content] Removing kept network content \"%s\".\n",
+               dirs->elems[oldest].data);
+         content_netcache_walk(dirs->elems[oldest].data, true);
+         dirs->elems[oldest].attr.i = RARCH_PLAIN_FILE;
+         total                     -= sizes[oldest];
+      }
+   }
+   free(note);
+   free(used);
+   free(sizes);
+   string_list_free(dirs);
+}
+
+/* The local copy of network content @src kept in @cache_dir, downloaded
+ * first when there is none or the server's file changed. A kept copy
+ * also serves while the server can't be reached. NULL when the file is
+ * larger than @limit bytes or can't be kept; the caller then stages a
+ * temporary copy. The result is the caller's to free. */
+static char *content_netcache_get(const char *cache_dir, const char *src,
+      uint64_t limit)
+{
+   char name[16];
+   char *ret          = NULL;
+   void *note         = NULL;
+   int64_t note_len   = 0;
+   int64_t size       = path_get_size(src);
+   int64_t mtime      = -1;
+   int64_t kept_size  = -1;
+   int64_t kept_mtime = -1;
+   bool fresh         = false;
+   struct content_netcache_paths *p;
+
+   if (size > 0 && (uint64_t)size > limit)
+      return NULL;
+   if (!(p = (struct content_netcache_paths*)malloc(sizeof(*p))))
+      return NULL;
+   if (size >= 0 && !path_get_mtime(src, &mtime))
+      mtime = -1;
+
+   fill_pathname_join_special(p->text, cache_dir, CONTENT_NETCACHE_DIR,
+         sizeof(p->text));
+   snprintf(name, sizeof(name), "%08x", (unsigned)encoding_crc32(0,
+         (const uint8_t*)src, strlen(src)));
+   fill_pathname_join_special(p->entry, p->text, name, sizeof(p->entry));
+   fill_pathname_join_special(p->file, p->entry, path_basename(src),
+         sizeof(p->file));
+   fill_pathname_join_special(p->note, p->entry, CONTENT_NETCACHE_NOTE,
+         sizeof(p->note));
+
+   if (     path_is_valid(p->file)
+         && filestream_read_file(p->note, &note, &note_len)
+         && note)
+   {
+      const char *s = (const char*)note;
+      kept_size     = content_netcache_parse(&s);
+      if (*s == ' ')
+         s++;
+      kept_mtime    = content_netcache_parse(&s);
+      fresh         = *s == '\n'
+            && string_is_equal(s + 1, src)
+            && path_get_size(p->file) == kept_size
+            && (size < 0 || (size == kept_size
+                  && (mtime < 0 || kept_mtime < 0 || mtime == kept_mtime)));
+      free(note);
+   }
+
+   if (fresh)
+      RARCH_LOG("[Content] Using kept network content \"%s\".\n", p->file);
+   else if (size >= 0)
+   {
+      content_netcache_walk(p->entry, true);
+      strlcpy(p->part, p->file, sizeof(p->part));
+      strlcat(p->part, ".part", sizeof(p->part));
+      RARCH_LOG("[Content] Keeping network content in \"%s\".\n", p->file);
+      if (     path_mkdir(p->entry)
+            && filestream_copy(src, p->part) == 0
+            && filestream_rename(p->part, p->file) == 0)
+      {
+         fresh      = true;
+         kept_size  = size;
+         kept_mtime = mtime;
+      }
+      else
+         content_netcache_walk(p->entry, true);
+   }
+
+   if (fresh)
+   {
+      snprintf(p->text, sizeof(p->text),
+            STRING_REP_INT64 " " STRING_REP_INT64 "\n%s",
+            kept_size, kept_mtime, src);
+      filestream_write_file(p->note, p->text, strlen(p->text));
+      fill_pathname_join_special(p->part, cache_dir, CONTENT_NETCACHE_DIR,
+            sizeof(p->part));
+      content_netcache_trim(p->part, p->entry, limit);
+      ret = strdup(p->file);
+   }
+   free(p);
+   return ret;
+}
 #endif
 
 /* patch false: a session console's list, read without soft patches */
@@ -1553,6 +1758,9 @@ static bool content_file_list_build(
             : content_ctx->valid_extensions;
       bool content_compressed  = false;
       bool borrowed            = false;
+#if defined(HAVE_SMBCLIENT) || defined(HAVE_NFSCLIENT)
+      char *kept_path          = NULL;
+#endif
 
       /* Get content path */
       content_file_get_path(content, i, valid_exts,
@@ -1649,12 +1857,22 @@ static bool content_file_list_build(
                   *err_string = strdup(msg);
                   return false;
                }
-               /* A private directory of its own, so the copy can never
-                * land on (and later remove) an unrelated cache file, and
-                * two remote files sharing a name cannot collide; the
-                * basename is kept inside it for the save paths. The
-                * copy is written under a part name and renamed into
-                * place only once complete. */
+               if (content_ctx->network_cache_size)
+                  kept_path = content_netcache_get(
+                        content_ctx->directory_cache, content_path,
+                        (uint64_t)content_ctx->network_cache_size << 30);
+               if (kept_path)
+               {
+                  content_path = kept_path;
+                  *vfs_copy    = true;
+               }
+               /* Otherwise a private directory of its own, so the copy
+                * can never land on (and later remove) an unrelated cache
+                * file, and two remote files sharing a name cannot
+                * collide; the basename is kept inside it for the save
+                * paths. The copy is written under a part name and
+                * renamed into place only once complete. */
+               else
                {
                   char stage_dir[PATH_MAX_LENGTH];
                   char part_path[PATH_MAX_LENGTH];
@@ -1806,9 +2024,15 @@ static bool content_file_list_build(
          RARCH_LOG("[Content] Failed to process content file: \"%s\".\n", content_path);
          if (content_data && !borrowed)
             free((void*)content_data);
+#if defined(HAVE_SMBCLIENT) || defined(HAVE_NFSCLIENT)
+         free(kept_path);
+#endif
          *error_enum = MSG_FAILED_TO_LOAD_CONTENT;
          return false;
       }
+#if defined(HAVE_SMBCLIENT) || defined(HAVE_NFSCLIENT)
+      free(kept_path);
+#endif
       file_list->entries[i].data_borrowed = borrowed;
    }
 
