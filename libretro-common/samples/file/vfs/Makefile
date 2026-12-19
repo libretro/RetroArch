@@ -216,7 +216,7 @@ $(TARGET_TEST13): vfs_descriptor_rw_test.o $(COMMON_OBJS)
 # Linux with GNU ld: interrupt descriptor calls without actual signals.
 vfs_eintr_test: vfs_descriptor_rw_test.c $(COMMON_OBJS)
 	$(CC) $(CFLAGS) -DVFS_TEST_EINTR -o $@ $^ $(LDFLAGS) \
-		-Wl,--wrap=read,--wrap=write,--wrap=pread,--wrap=pwrite
+		-Wl,--wrap=read,--wrap=write,--wrap=pread,--wrap=pwrite,--wrap=writev
 
 $(TARGET_TEST14): vfs_positional_test.o $(COMMON_OBJS)
 	$(CC) -o $@ $^ $(LDFLAGS) -lpthread

@@ -43,6 +43,7 @@ static unsigned failures = 0;
 
 #ifdef VFS_TEST_EINTR
 #include <errno.h>
+#include <sys/uio.h>
 #include <unistd.h>
 
 /* Interrupt the first sequential call and split positional transfers
@@ -79,6 +80,44 @@ ssize_t __wrap_pwrite(int fd, const void *p, size_t n, off_t off)
 {
    return ++pwrites == 2 ? interrupt_io()
       : __real_pwrite(fd, p, n > 3 ? 3 : n, off);
+}
+
+static unsigned gathers;
+ssize_t __real_writev(int, const struct iovec*, int);
+
+ssize_t __wrap_writev(int fd, const struct iovec *iov, int count)
+{
+   if (++gathers == 1)
+      return interrupt_io();
+   if (gathers == 4)
+      return __real_write(fd, iov[0].iov_base, 1);
+   return __real_writev(fd, iov, count);
+}
+
+static void test_gather(libretro_vfs_implementation_file *s)
+{
+   static const char text[] = "abcdefghijklmnopqrstuvwxyz01234567";
+   struct retro_vfs_span spans[68] = {{0}};
+   char buf[sizeof(text)];
+   size_t i;
+   int64_t start = retro_vfs_file_tell_impl(s);
+
+   CHECK(retro_vfs_file_writev_impl(s, spans, 68) == 0 && !gathers,
+         "empty spans issue no write");
+   for (i = 0; i < 17; i++)
+   {
+      spans[4 * i + 1].data = text + 2 * i;
+      spans[4 * i + 1].len = 2;
+   }
+   CHECK(retro_vfs_file_writev_impl(s, spans, 68) == 34 && gathers == 3,
+         "17 nonempty spans need two batches plus one interrupted call");
+   CHECK(retro_vfs_file_read_at_impl(s, buf, 34, start) == 34
+         && !memcmp(buf, text, 34), "sparse batches retain byte order");
+   CHECK(retro_vfs_file_writev_impl(s, spans, 68) == 1 && gathers == 4
+         && retro_vfs_file_tell_impl(s) == start + 35,
+         "short gathered write stops inside the first piece");
+   CHECK(retro_vfs_file_writev_impl(s, spans + 1, 1) == 2 && gathers == 4,
+         "single span uses a scalar write");
 }
 #endif
 
@@ -169,6 +208,10 @@ int main(void)
    memset(buf, 0x55, sizeof(buf));
    CHECK(retro_vfs_file_read_impl(s, buf, sizeof(buf)) == 8
          && memcmp(buf, "hello\0\0\0", 8) == 0, "truncate: zero filled");
+#ifdef VFS_TEST_EINTR
+   test_gather(s);
+   CHECK(retro_vfs_file_truncate_impl(s, 8) == 0, "restore after gather");
+#endif
    CHECK(retro_vfs_file_close_impl(s) == 0, "close: succeeds");
 
    /* Reopen to update: the contents stay */

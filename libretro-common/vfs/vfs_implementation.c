@@ -3725,6 +3725,10 @@ int64_t retro_vfs_file_writev_impl(libretro_vfs_implementation_file *stream,
    if (!stream || (count && !spans))
       return -1;
 
+   if (count == 1)
+      return spans[0].len ? retro_vfs_file_write_impl(stream,
+            spans[0].data, spans[0].len) : 0;
+
 #ifdef VFS_HAVE_WRITEV
    if (     (stream->hints & RFILE_HINT_UNBUFFERED)
          && stream->scheme == VFS_SCHEME_NONE)
@@ -3735,24 +3739,32 @@ int64_t retro_vfs_file_writev_impl(libretro_vfs_implementation_file *stream,
       while (i < count)
       {
          struct iovec iov[VFS_WRITEV_MAX];
-         size_t  n    = 0;
-         size_t  want = 0;
+         struct iovec *next = iov;
+         size_t want = 0;
          ssize_t put;
 
-         /* Empty pieces carry nothing; a piece past the per-call
-          * clamp goes on its own, through the write loop */
-         while (     i + n < count && n < VFS_WRITEV_MAX
-               &&    spans[i + n].len <= VFS_STDIO_IO_CHUNK_MAX
-               &&    want + spans[i + n].len <= VFS_STDIO_IO_CHUNK_MAX)
+         /* Empty pieces consume neither vector slots nor syscalls.
+          * Leave a piece beyond the byte limit for the next batch. */
+         while (i < count && next < iov + VFS_WRITEV_MAX)
          {
-            iov[n].iov_base = (void*)spans[i + n].data;
-            iov[n].iov_len  = spans[i + n].len;
-            want           += spans[i + n].len;
-            n++;
+            const struct retro_vfs_span *piece = &spans[i];
+            size_t len = piece->len;
+            if (len > VFS_STDIO_IO_CHUNK_MAX - want)
+               break;
+            i++;
+            if (!len)
+               continue;
+            next->iov_base = (void*)piece->data;
+            next->iov_len  = len;
+            next++;
+            want += len;
          }
-         if (!n)
+         if (!want)
          {
-            int64_t one = retro_vfs_file_write_impl(stream,
+            int64_t one;
+            if (i == count)
+               break;
+            one = retro_vfs_file_write_impl(stream,
                   spans[i].data, spans[i].len);
             if (one < 0)
                return total ? total : -1;
@@ -3764,7 +3776,7 @@ int64_t retro_vfs_file_writev_impl(libretro_vfs_implementation_file *stream,
          }
          do
          {
-            put = writev(stream->fd, iov, (int)n);
+            put = writev(stream->fd, iov, (int)(next - iov));
          } while (put < 0 && errno == EINTR);
          if (put < 0)
             return total ? total : -1;
@@ -3778,7 +3790,6 @@ int64_t retro_vfs_file_writev_impl(libretro_vfs_implementation_file *stream,
 #endif
          if ((size_t)put < want)
             return total;
-         i += n;
       }
       return total;
    }
