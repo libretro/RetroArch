@@ -30,7 +30,12 @@
 static void ozone_harness_cancel_requests(void);
 #define gfx_thumbnail_cancel_pending_requests ozone_harness_cancel_requests
 #include <queues/task_queue.h>
+#include <encodings/utf.h>
+static unsigned harness_utf8_copies;
+#define utf8cpy(d, len, src, chars) \
+   (harness_utf8_copies++, utf8cpy(d, len, src, chars))
 #include "../../../menu/drivers/ozone.c"
+#undef utf8cpy
 #undef gfx_thumbnail_cancel_pending_requests
 #undef accessibility_speak_priority
 #undef audio_driver_mixer_play_scroll_sound
@@ -602,6 +607,30 @@ int main(int argc, char *argv[])
             unsigned row_height = ozone->cover_row_height;
             CHECK(node->cover && strstr(node->cover->sublabel, "Fixture Core"),
                   "visible card lacks assigned-core metadata", 0, 0);
+            if (node->cover)
+            {
+               struct playlist_entry card = {0};
+               char name[] = "Fixture Core";
+               card.core_name = name;
+               card.core_path = (char*)"/cores/fixture.so";
+               card.db_name = (char*)"Test.lpl";
+               ozone_cover_sublabel(node->cover, &card, true, NULL, NULL);
+               harness_utf8_copies = 0;
+               ozone_cover_sublabel(node->cover, &card, true, NULL, NULL);
+               CHECK(!harness_utf8_copies, "unchanged cover rebuilt", harness_utf8_copies, 0);
+               name[0] = 'M';
+               ozone_cover_sublabel(node->cover, &card, true, NULL, NULL);
+               CHECK(strstr(node->cover->sublabel, "Mixture Core\nTest") != NULL,
+                     "in-place core rename lost", 0, 0);
+               card.db_name = (char*)"Tes.lpl";
+               ozone_cover_sublabel(node->cover, &card, true, NULL, NULL);
+               CHECK(string_is_equal(strchr(node->cover->sublabel, '\n'), "\nTes"),
+                     "shorter system left a stale suffix", 0, 0);
+               card.core_name = NULL;
+               ozone_cover_sublabel(node->cover, &card, true, NULL, NULL);
+               CHECK(string_is_equal(node->cover->sublabel, "Tes"),
+                     "removed core still visible", 0, 0);
+            }
             config_get_ptr()->bools.playlist_show_sublabels = false;
             render();
             CHECK(node->cover && !*node->cover->sublabel,

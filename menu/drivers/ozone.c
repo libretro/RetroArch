@@ -13368,6 +13368,29 @@ static bool ozone_wheel_scroll(void *data, int notches)
    return true;
 }
 
+/* Compare the owned text with the live fields. Playlist strings can
+ * change in place. Truncated labels fall through to the UTF-8 formatter. */
+static bool ozone_cover_sublabel_matches(const char *text, const char *prefix,
+      const char *core_name, const char *system, size_t system_len)
+{
+   if (core_name)
+   {
+      size_t len = strlen(prefix);
+      if (strncmp(text, prefix, len) || text[len] != ' ')
+         return false;
+      text += len + 1;
+      len = strlen(core_name);
+      if (strncmp(text, core_name, len))
+         return false;
+      text += len;
+      if (system_len && *text++ != '\n')
+         return false;
+   }
+   if (system_len && strncmp(text, system, system_len))
+      return false;
+   return !text[system_len];
+}
+
 static void ozone_cover_sublabel(ozone_cover_t *cover,
       const struct playlist_entry *entry, bool enabled,
       const char *default_core, const char *default_name)
@@ -13377,9 +13400,13 @@ static void ozone_cover_sublabel(ozone_cover_t *cover,
    size_t core_size = sizeof(cover->sublabel);
    const char *core_name;
    const char *system = NULL;
-   cover->sublabel[0] = '\0';
+   const char *prefix = NULL;
    if (!enabled || !entry)
+   {
+      if (*cover->sublabel)
+         cover->sublabel[0] = '\0';
       return;
+   }
    if (entry->db_name && *entry->db_name)
    {
       const char *extension;
@@ -13391,9 +13418,15 @@ static void ozone_cover_sublabel(ozone_cover_t *cover,
       core_size -= MIN(system_len, sizeof(cover->sublabel) / 2) + 1;
    core_name = ozone_playlist_core_name(entry, default_core, default_name);
    if (core_name)
+      prefix = msg_hash_to_str(MENU_ENUM_LABEL_VALUE_PLAYLIST_SUBLABEL_CORE);
+   if (ozone_cover_sublabel_matches(cover->sublabel, prefix, core_name,
+            system, system_len))
+      return;
+
+   cover->sublabel[0] = '\0';
+   if (core_name)
    {
-      len = utf8cpy(cover->sublabel, core_size,
-            msg_hash_to_str(MENU_ENUM_LABEL_VALUE_PLAYLIST_SUBLABEL_CORE), core_size);
+      len = utf8cpy(cover->sublabel, core_size, prefix, core_size);
       if (len + 1 < core_size)
       {
          cover->sublabel[len++] = ' ';
