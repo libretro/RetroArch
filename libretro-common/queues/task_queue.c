@@ -2803,12 +2803,14 @@ static void retro_task_threaded_run_main(void)
    retro_time_t started = 0;
    unsigned     n_ran   = 0;
    retro_task_t *pass;
+   retro_task_t *tail;
 
    if (in_run_main || !task_main_ready.front)
       return;
    in_run_main = true;
 
    pass                  = task_main_ready.front;
+   tail                  = task_main_ready.back;
    task_main_ready.front = NULL;
    task_main_ready.back  = NULL;
 
@@ -2822,14 +2824,13 @@ static void retro_task_threaded_run_main(void)
       if (   n_ran && task_handler_budget_usec
           && cpu_features_get_time_usec() - started >= task_handler_budget_usec)
       {
-         /* The rest go first next time. */
-         retro_task_t *rest = pass;
-         while (rest)
-         {
-            retro_task_t *next = rest->next;
-            task_queue_put(&task_main_ready, rest);
-            rest = next;
-         }
+         /* The untouched suffix still ends at the original tail.
+          * Put it before handlers that yielded and tasks made ready
+          * by a nested gather. All ready tasks have when == 0. */
+         tail->next = task_main_ready.front;
+         if (!task_main_ready.front)
+            task_main_ready.back = tail;
+         task_main_ready.front = pass;
          break;
       }
       pass = task->next;

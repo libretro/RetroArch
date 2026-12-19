@@ -1035,12 +1035,12 @@ void task_queue_init(bool threaded, retro_task_queue_msg_t msg_push);
  * allowance with the same limits. While a backlog remains, each check
  * retires at most one new task. Waits drain eligible cleanups in full.
  *
- * Handlers (unthreaded queue only): task handlers run on the checking
- * thread, one call per running task per check. With a budget, a check
- * runs at least one due handler, then stops once @handler_usec has
- * gone by; the tasks not run keep their place at the front of the
- * queue so the list rotates rather than starving its tail. On the
- * threaded queue handlers run on the worker and this bound is unused.
+ * The handler budget applies to handlers on the checking thread:
+ * all handlers on the unthreaded queue and RETRO_TASK_FLG_MAIN_THREAD
+ * handlers on the threaded queue. A check runs at least one due
+ * handler, then stops once @handler_usec has elapsed. Unvisited ready
+ * tasks go ahead of those that yielded, so a busy queue rotates.
+ * Worker handlers are outside this budget.
  *
  * Zero for any bound means unbounded, which is the default and the
  * behaviour before budgets existed.

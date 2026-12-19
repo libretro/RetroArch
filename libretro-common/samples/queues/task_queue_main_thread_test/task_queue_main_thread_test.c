@@ -164,6 +164,29 @@ static void lane_once_per_check(void)
       fprintf(stderr, "[pass] once-per-check lane\n");
 }
 
+/* Each unfinished probe sleeps longer than the budget. A yielding
+ * handler must not run again ahead of the unvisited part of its pass. */
+static void lane_budget_rotation(void)
+{
+   struct probe p[3];
+   unsigned i;
+   unsigned had = failures;
+   task_queue_set_budget(0, 0, 1);
+   for (i = 0; i < 3; i++)
+      CHECK(push(&p[i], true, 3, 0) != NULL, "push");
+   for (i = 0; i < 3; i++)
+      task_queue_check();
+   for (i = 0; i < 3; i++)
+      CHECK(p[i].calls == 1, "task %u ran %u times", i, p[i].calls);
+   task_queue_set_budget(0, 0, 0);
+   task_queue_wait(NULL, NULL);
+   for (i = 0; i < 3; i++)
+      CHECK(p[i].calls == 3 && p[i].retired == 1,
+            "task %u lost or duplicated across the budget cut", i);
+   if (failures == had)
+      fprintf(stderr, "[pass] budget rotation lane\n");
+}
+
 static void lane_when(void)
 {
    struct probe p;
@@ -356,6 +379,7 @@ int main(void)
    }
    lane_where_it_runs(true);
    lane_once_per_check();
+   lane_budget_rotation();
    lane_when();
    lane_wait();
    lane_interleaved();
