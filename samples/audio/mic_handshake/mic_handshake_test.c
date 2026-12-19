@@ -640,10 +640,10 @@ static void resampler_choice_case(void)
                the_mic->resampler_data ? " float" : "");
          failures++;
       }
-      if ((!cases[c].rate && mic_driver_st.input_frames_length !=
+      if ((!cases[c].f32 && mic_driver_st.input_frames_length !=
                AUDIO_CHUNK_SIZE_NONBLOCKING * mic_driver_get_sample_size(the_mic))
             || !!mic_driver_st.dual_mono_frames != cases[c].f32
-            || !!mic_driver_st.dual_mono_frames_int16 != (cases[c].i16 || cases[c].f32))
+            || !!mic_driver_st.dual_mono_frames_int16 != cases[c].f32)
          failures++;
       if (cases[c].i16 || cases[c].fl)
       {
@@ -993,6 +993,66 @@ static void capture_slice_case(void)
    memalign_free(st.arena_float);
 }
 
+static unsigned sinc_mono_compare(double ratio, enum sinc_int16_quality quality)
+{
+   retro_microphone_t mic = {0};
+   void *ref = sinc_resampler_int16_init(ratio, quality);
+   int16_t mono[31], stereo[62], out[256], got[64];
+   unsigned i, pass, bad = 0;
+
+   mic.resampler_int16_process = sinc_resampler_int16_process;
+   mic.resampler_data_int16 = sinc_resampler_int16_init_simd(ratio,
+         quality, 0, (unsigned)cpu_features_get());
+   mic.outgoing_size = 64;
+   if (!ref || !mic.resampler_data_int16 || !retro_spsc_init(&mic.outgoing_samples, 64))
+      abort();
+   for (pass = 0; pass < 160; pass++)
+   {
+      struct resampler_data_int16 data;
+      size_t cap = pass % 17;
+      size_t direct, queued, sent;
+      for (i = 0; i < 31; i++)
+         mono[i] = stereo[2*i] = stereo[2*i+1] = (int16_t)((pass * 31 + i) * 7919);
+      data.data_in = stereo;
+      data.data_out = out;
+      data.input_frames = 1 + pass % 31;
+      data.output_frames = 0;
+      data.ratio = ratio;
+      sinc_resampler_int16_process(ref, &data);
+      direct = MIN(cap, data.output_frames);
+      queued = MIN(32, data.output_frames - direct);
+      sent = microphone_resample_mono(&mic, mono, data.input_frames, data.ratio, cap ? got : NULL, cap);
+      if (sent != (cap ? direct : queued)
+            || retro_spsc_read_avail(&mic.outgoing_samples) != queued * sizeof(*got)
+            || retro_spsc_read(&mic.outgoing_samples, got + direct, queued * sizeof(*got))
+                  != queued * sizeof(*got))
+         bad++;
+      for (i = 0; i < direct + queued; i++)
+         if (got[i] != out[2*i])
+            bad++;
+   }
+   retro_spsc_free(&mic.outgoing_samples);
+   sinc_resampler_int16_free(ref);
+   sinc_resampler_int16_free(mic.resampler_data_int16);
+
+   return bad;
+}
+
+static void sinc_mono_case(void)
+{
+   unsigned q, bad = 0;
+   for (q = 0; q <= SINC_INT16_QUALITY_HIGHEST; q++)
+   {
+      enum sinc_int16_quality quality = (enum sinc_int16_quality)q;
+      bad += sinc_mono_compare(1.0 / 3, quality);
+      bad += sinc_mono_compare(48000.0 / 44100, quality);
+      bad += sinc_mono_compare(3.75, quality);
+   }
+   if (bad)
+      failures++;
+   printf("mic sinc mono: %u mismatches\n", bad);
+}
+
 #ifdef HAVE_NEAREST_RESAMPLER
 static void nearest_mono_case(void)
 {
@@ -1021,7 +1081,7 @@ static void nearest_mono_case(void)
       nearest_resampler_int16_process(ref, &data);
       direct = MIN(cap, data.output_frames);
       queued = MIN(32, data.output_frames - direct);
-      sent = microphone_nearest_mono(&mic, mono, 31, data.ratio, cap ? got : NULL, cap);
+      sent = microphone_resample_mono(&mic, mono, 31, data.ratio, cap ? got : NULL, cap);
       if (sent != (cap ? direct : queued)
             || retro_spsc_read_avail(&mic.outgoing_samples) != queued * sizeof(*got)
             || retro_spsc_read(&mic.outgoing_samples, got + direct, queued * sizeof(*got))
@@ -1057,7 +1117,7 @@ static void nearest_mono_case(void)
          nearest_resampler.process(ref, &data);
          direct = MIN(cap, data.output_frames);
          queued = MIN(32, data.output_frames - direct);
-         sent = microphone_nearest_mono(&mic, src, 31, data.ratio, cap ? got : NULL, cap);
+         sent = microphone_resample_mono(&mic, src, 31, data.ratio, cap ? got : NULL, cap);
          if (sent != (cap ? direct : queued)
                || retro_spsc_read_avail(&mic.outgoing_samples) != queued * sizeof(*got)
                || retro_spsc_read(&mic.outgoing_samples, got + direct, queued * sizeof(*got))
@@ -1124,6 +1184,7 @@ int main(int argc, char **argv)
    resume_case();
    away_case();
    resampler_choice_case();
+   sinc_mono_case();
 #ifdef HAVE_NEAREST_RESAMPLER
    nearest_mono_case();
 #endif

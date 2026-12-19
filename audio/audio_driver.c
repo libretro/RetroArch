@@ -17602,7 +17602,7 @@ static void mic_driver_microphone_handle_free(retro_microphone_t *microphone, bo
    /* Do NOT free the microphone handle itself! It's allocated statically! */
 }
 
-/* Matching rates and mono nearest need only a device input slice for
+/* Matching rates and mono resamplers need only a device input slice for
  * capture. A later open can grow it before capture starts.
  * Other resamplers need two disjoint stereo regions shared by the integer
  * and float paths. Device input expires after dual-mono expansion,
@@ -17812,7 +17812,8 @@ static bool mic_driver_open_mic_internal(retro_microphone_t* microphone)
                   ? "integer s16 (no float round-trip)" : "float");
    }
 
-   stereo_resampler = !rates_match;
+   stereo_resampler = !rates_match
+         && microphone->resampler_int16_process != sinc_resampler_int16_process;
 #ifdef HAVE_NEAREST_RESAMPLER
    if (microphone->resampler_int16_process == nearest_resampler_int16_process
          || ((microphone->flags & MICROPHONE_FLAG_USE_FLOAT)
@@ -18053,23 +18054,36 @@ static size_t microphone_resampled_output(retro_microphone_t *microphone,
    return dst ? direct : frames;
 }
 
-#ifdef HAVE_NEAREST_RESAMPLER
-static size_t microphone_nearest_span(retro_microphone_t *mic,
+static size_t microphone_mono_span(retro_microphone_t *mic,
       const void **input, size_t *frames, double ratio,
       int16_t *dst, size_t capacity)
 {
    size_t n;
-   if (mic->resampler_data_int16)
+#ifdef HAVE_NEAREST_RESAMPLER
+   if (mic->resampler_int16_process != sinc_resampler_int16_process)
+   {
+      if (mic->resampler_data_int16)
+      {
+         const int16_t *in = (const int16_t*)*input;
+         n = nearest_resampler_int16_mono(mic->resampler_data_int16,
+               &in, frames, ratio, dst, capacity);
+         *input = in;
+      }
+      else
+      {
+         const float *in = (const float*)*input;
+         n = nearest_resampler_float_mono_s16(mic->resampler_data,
+               &in, frames, ratio, dst, capacity);
+         *input = in;
+      }
+      if (!*frames)
+         *input = NULL;
+      return n;
+   }
+#endif
    {
       const int16_t *in = (const int16_t*)*input;
-      n = nearest_resampler_int16_mono(mic->resampler_data_int16,
-            &in, frames, ratio, dst, capacity);
-      *input = in;
-   }
-   else
-   {
-      const float *in = (const float*)*input;
-      n = nearest_resampler_float_mono_s16(mic->resampler_data,
+      n = sinc_resampler_int16_mono(mic->resampler_data_int16,
             &in, frames, ratio, dst, capacity);
       *input = in;
    }
@@ -18078,30 +18092,31 @@ static size_t microphone_nearest_span(retro_microphone_t *mic,
 
 /* Use the same ratio limit as the stereo path, independent of how
  * many output spans a single device read crosses. */
-static size_t microphone_nearest_mono(retro_microphone_t *mic,
+static size_t microphone_resample_mono(retro_microphone_t *mic,
       const void *input, size_t frames, double ratio,
       int16_t *dst, size_t remaining)
 {
    size_t direct = 0, queued = 0;
+   if (!frames)
+      return 0;
    ratio = audio_driver_bound_ratio(ratio, frames,
          AUDIO_CHUNK_SIZE_NONBLOCKING * AUDIO_MAX_RATIO);
    if (dst)
-      direct = microphone_nearest_span(mic, &input, &frames,
+      direct = microphone_mono_span(mic, &input, &frames,
             ratio, dst, remaining);
-   while (frames)
+   while (input)
    {
       void *span = NULL;
       size_t bytes = retro_spsc_write_begin(&mic->outgoing_samples, &span);
       size_t room = microphone_outgoing_room(mic);
       size_t count = MIN(bytes, room) / sizeof(int16_t);
-      size_t n = microphone_nearest_span(mic, &input, &frames,
+      size_t n = microphone_mono_span(mic, &input, &frames,
             ratio, count ? (int16_t*)span : NULL, count);
       retro_spsc_write_end(&mic->outgoing_samples, n * sizeof(int16_t));
       queued += n;
    }
    return dst ? direct : queued;
 }
-#endif
 
 static size_t microphone_driver_flush(
       microphone_driver_state_t *mic_st,
@@ -18220,13 +18235,15 @@ static size_t microphone_driver_flush(
    }
    /* Couldn't take the fast path, so let's resample the mic input */
 
+   if (microphone->resampler_int16_process == sinc_resampler_int16_process
 #ifdef HAVE_NEAREST_RESAMPLER
-   if (microphone->resampler_int16_process == nearest_resampler_int16_process
-         || (sample_size == sizeof(float) && microphone->resampler == &nearest_resampler))
-      return microphone_nearest_mono(microphone,
+         || microphone->resampler_int16_process == nearest_resampler_int16_process
+         || (sample_size == sizeof(float) && microphone->resampler == &nearest_resampler)
+#endif
+      )
+      return microphone_resample_mono(microphone,
             mic_st->input_frames, resampler_data.input_frames,
             resampler_data.ratio, dst, num_frames);
-#endif
 
    /* Deterministic integer path: the device gave us int16 and the selected
     * resampler has an integer implementation, so the whole flush stays in

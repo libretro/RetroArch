@@ -405,7 +405,17 @@ static void sinc_i16_init_table_lanczos(rarch_sinc_resampler_int16_t *re,
 /* Processing.                                                               */
 /* ------------------------------------------------------------------------- */
 
-#define SINC_I16_PUSH(re, input, taps, phases, frames) \
+/* Specialize the same arithmetic for stereo playback and bounded mono
+ * capture. With no right store the compiler drops the right dot product. */
+#if defined(__GNUC__) || defined(__clang__)
+#define SINC_I16_INLINE __inline__ __attribute__((always_inline))
+#elif defined(_MSC_VER)
+#define SINC_I16_INLINE __forceinline
+#else
+#define SINC_I16_INLINE INLINE
+#endif
+
+#define SINC_I16_PUSH(re, input, taps, phases, frames, mono) \
    do { \
       while ((frames) && (re)->time >= (phases)) \
       { \
@@ -414,13 +424,31 @@ static void sinc_i16_init_table_lanczos(rarch_sinc_resampler_int16_t *re,
          (re)->ptr--; \
          (re)->buffer_l[(re)->ptr + (taps)] = \
             (re)->buffer_l[(re)->ptr]       = (input)[0]; \
-         (re)->buffer_r[(re)->ptr + (taps)] = \
-            (re)->buffer_r[(re)->ptr]       = (input)[1]; \
-         (input) += 2; \
+         if (!(mono)) \
+            (re)->buffer_r[(re)->ptr + (taps)] = \
+               (re)->buffer_r[(re)->ptr] = (input)[1]; \
+         (input) += (mono) ? 1 : 2; \
          (re)->time -= (phases); \
          (frames)--; \
       } \
    } while (0)
+
+/* A span may end after the last input was consumed but before its
+ * last output. Keep a non-NULL input cursor until the clock catches up. */
+#define SINC_I16_CHECK_OUTPUT() \
+   if (mono) { \
+      if (!output) \
+      { \
+         re->time += ratio; \
+         continue; \
+      } \
+      if (out_frames == data->output_frames) \
+      { \
+         data->data_in = in; \
+         data->input_frames = frames; \
+         return; \
+      } \
+   }
 
 /* Convert the (double) ratio to the fixed-point time step. This is the only
  * floating-point operation in the whole runtime path, and it is skipped unless
@@ -441,8 +469,8 @@ static uint32_t sinc_i16_time_step(rarch_sinc_resampler_int16_t *re,
    return re->ratio_fixed;
 }
 
-static void sinc_i16_process_kaiser(rarch_sinc_resampler_int16_t *re,
-      struct resampler_data_int16 *data)
+static SINC_I16_INLINE void sinc_i16_process_kaiser_impl(rarch_sinc_resampler_int16_t *re,
+      struct resampler_data_int16 *data, int mono)
 {
    unsigned phases   = 1u << (re->phase_bits + re->subphase_bits);
    uint32_t ratio    = sinc_i16_time_step(re, phases, data->ratio);
@@ -456,9 +484,9 @@ static void sinc_i16_process_kaiser(rarch_sinc_resampler_int16_t *re,
    uint32_t sub_mask = re->subphase_mask;
    uint32_t row_mask = (1u << re->phase_bits) - 1u;
 
-   while (frames)
+   while (frames || (mono && re->time < phases))
    {
-      SINC_I16_PUSH(re, in, taps, phases, frames);
+      SINC_I16_PUSH(re, in, taps, phases, frames, mono);
 
       {
          const int16_t *buffer_l = re->buffer_l + re->ptr;
@@ -475,6 +503,7 @@ static void sinc_i16_process_kaiser(rarch_sinc_resampler_int16_t *re,
             const int32_t *np = re->phase_table
                               + (((re->time + ratio) >> sb) & row_mask) * taps2;
 
+            SINC_I16_CHECK_OUTPUT();
             SINC_I16_PREFETCH(np);
             /* Exact table phases need neither delta reads nor interpolation. */
             if (!dsub)
@@ -526,19 +555,37 @@ static void sinc_i16_process_kaiser(rarch_sinc_resampler_int16_t *re,
             }
 
             output[0] = sinc_i16_sat(sinc_i16_round_shift(sum_l));
-            output[1] = sinc_i16_sat(sinc_i16_round_shift(sum_r));
-            output   += 2;
+            if (!mono)
+               output[1] = sinc_i16_sat(sinc_i16_round_shift(sum_r));
+            output += mono ? 1 : 2;
             out_frames++;
             re->time += ratio;
          }
       }
    }
 
+   if (mono)
+   {
+      data->data_in = NULL;
+      data->input_frames = 0;
+   }
    data->output_frames = out_frames;
 }
 
-static void sinc_i16_process_lanczos(rarch_sinc_resampler_int16_t *re,
+static void sinc_i16_process_kaiser(rarch_sinc_resampler_int16_t *re,
       struct resampler_data_int16 *data)
+{
+   sinc_i16_process_kaiser_impl(re, data, 0);
+}
+
+static void sinc_i16_process_kaiser_mono(rarch_sinc_resampler_int16_t *re,
+      struct resampler_data_int16 *data)
+{
+   sinc_i16_process_kaiser_impl(re, data, 1);
+}
+
+static SINC_I16_INLINE void sinc_i16_process_lanczos_impl(rarch_sinc_resampler_int16_t *re,
+      struct resampler_data_int16 *data, int mono)
 {
    unsigned phases   = 1u << (re->phase_bits + re->subphase_bits);
    uint32_t ratio    = sinc_i16_time_step(re, phases, data->ratio);
@@ -550,9 +597,9 @@ static void sinc_i16_process_lanczos(rarch_sinc_resampler_int16_t *re,
    unsigned sb       = re->subphase_bits;
    uint32_t row_mask = (1u << re->phase_bits) - 1u;
 
-   while (frames)
+   while (frames || (mono && re->time < phases))
    {
-      SINC_I16_PUSH(re, in, taps, phases, frames);
+      SINC_I16_PUSH(re, in, taps, phases, frames, mono);
 
       {
          const int16_t *buffer_l = re->buffer_l + re->ptr;
@@ -567,6 +614,7 @@ static void sinc_i16_process_lanczos(rarch_sinc_resampler_int16_t *re,
             const int32_t *np = re->phase_table
                               + (((re->time + ratio) >> sb) & row_mask) * taps;
 
+            SINC_I16_CHECK_OUTPUT();
             SINC_I16_PREFETCH(np);
 
             for (i = 0; i < taps; i++)
@@ -576,15 +624,33 @@ static void sinc_i16_process_lanczos(rarch_sinc_resampler_int16_t *re,
             }
 
             output[0] = sinc_i16_sat(sinc_i16_round_shift(sum_l));
-            output[1] = sinc_i16_sat(sinc_i16_round_shift(sum_r));
-            output   += 2;
+            if (!mono)
+               output[1] = sinc_i16_sat(sinc_i16_round_shift(sum_r));
+            output += mono ? 1 : 2;
             out_frames++;
             re->time += ratio;
          }
       }
    }
 
+   if (mono)
+   {
+      data->data_in = NULL;
+      data->input_frames = 0;
+   }
    data->output_frames = out_frames;
+}
+
+static void sinc_i16_process_lanczos(rarch_sinc_resampler_int16_t *re,
+      struct resampler_data_int16 *data)
+{
+   sinc_i16_process_lanczos_impl(re, data, 0);
+}
+
+static void sinc_i16_process_lanczos_mono(rarch_sinc_resampler_int16_t *re,
+      struct resampler_data_int16 *data)
+{
+   sinc_i16_process_lanczos_impl(re, data, 1);
 }
 
 /* ------------------------------------------------------------------------- */
@@ -639,8 +705,8 @@ static void sinc_i16_process_lanczos(rarch_sinc_resampler_int16_t *re,
 #endif
 
 #ifdef SINC_I16_HAVE_SSE2
-static SINC_I16_TARGET_SSE2 void sinc_i16_process_sse2(
-      rarch_sinc_resampler_int16_t *re, struct resampler_data_int16 *data)
+static SINC_I16_TARGET_SSE2 SINC_I16_INLINE void sinc_i16_process_sse2_impl(
+      rarch_sinc_resampler_int16_t *re, struct resampler_data_int16 *data, int mono)
 {
    unsigned phases   = 1u << (re->phase_bits + re->subphase_bits);
    uint32_t ratio    = sinc_i16_time_step(re, phases, data->ratio);
@@ -657,9 +723,9 @@ static SINC_I16_TARGET_SSE2 void sinc_i16_process_sse2(
    __m128i m10       = _mm_set1_epi32(1023);
    __m128i vsb       = _mm_cvtsi32_si128((int)sb);
 
-   while (frames)
+   while (frames || (mono && re->time < phases))
    {
-      SINC_I16_PUSH(re, in, taps, phases, frames);
+      SINC_I16_PUSH(re, in, taps, phases, frames, mono);
 
       {
          const int16_t *buffer_l = re->buffer_l + re->ptr;
@@ -676,6 +742,7 @@ static SINC_I16_TARGET_SSE2 void sinc_i16_process_sse2(
                               + (((re->time + ratio) >> sb) & row_mask) * stride;
             __m128i vds       = _mm_set_epi32(0, (int)dsub, 0, (int)dsub);
 
+            SINC_I16_CHECK_OUTPUT();
             SINC_I16_PREFETCH(np);
             if (dsub)
                SINC_I16_PREFETCH(np + taps);
@@ -714,21 +781,41 @@ static SINC_I16_TARGET_SSE2 void sinc_i16_process_sse2(
                   br = _mm_add_epi32(br, _mm_madd_epi16(xr, b));
                   dr = _mm_add_epi32(dr, _mm_madd_epi16(xr, d));
                }
-               SINC_I16_SSE2_REDUCE(sums, al, bl, dl, ar, br, dr);
+               /* The transpose pairs dl with ar. Duplicate dl into the
+                * unused lane so mono never needs the right accumulator. */
+               SINC_I16_SSE2_REDUCE(sums, al, bl, dl, mono ? dl : ar, br, dr);
                SINC_I16_JOIN(sum_l, sums[0], sums[1], sums[2]);
                SINC_I16_JOIN(sum_r, sums[3], sums[4], sums[5]);
             }
 
             output[0] = sinc_i16_sat(sinc_i16_round_shift(sum_l));
-            output[1] = sinc_i16_sat(sinc_i16_round_shift(sum_r));
-            output   += 2;
+            if (!mono)
+               output[1] = sinc_i16_sat(sinc_i16_round_shift(sum_r));
+            output += mono ? 1 : 2;
             out_frames++;
             re->time += ratio;
          }
       }
    }
 
+   if (mono)
+   {
+      data->data_in = NULL;
+      data->input_frames = 0;
+   }
    data->output_frames = out_frames;
+}
+
+static SINC_I16_TARGET_SSE2 void sinc_i16_process_sse2(
+      rarch_sinc_resampler_int16_t *re, struct resampler_data_int16 *data)
+{
+   sinc_i16_process_sse2_impl(re, data, 0);
+}
+
+static SINC_I16_TARGET_SSE2 void sinc_i16_process_sse2_mono(
+      rarch_sinc_resampler_int16_t *re, struct resampler_data_int16 *data)
+{
+   sinc_i16_process_sse2_impl(re, data, 1);
 }
 #endif
 
@@ -761,8 +848,8 @@ static SINC_I16_TARGET_SSE2 void sinc_i16_process_sse2(
 #define SINC_I16_AVX2_FOLD(v) \
    _mm_add_epi32(_mm256_castsi256_si128(v), _mm256_extracti128_si256((v), 1))
 
-static SINC_I16_TARGET_AVX2 void sinc_i16_process_avx2(
-      rarch_sinc_resampler_int16_t *re, struct resampler_data_int16 *data)
+static SINC_I16_TARGET_AVX2 SINC_I16_INLINE void sinc_i16_process_avx2_impl(
+      rarch_sinc_resampler_int16_t *re, struct resampler_data_int16 *data, int mono)
 {
    unsigned phases   = 1u << (re->phase_bits + re->subphase_bits);
    uint32_t ratio    = sinc_i16_time_step(re, phases, data->ratio);
@@ -780,9 +867,9 @@ static SINC_I16_TARGET_AVX2 void sinc_i16_process_avx2(
    __m128i m10x      = _mm_set1_epi32(1023);
    __m128i vsb       = _mm_cvtsi32_si128((int)sb);
 
-   while (frames)
+   while (frames || (mono && re->time < phases))
    {
-      SINC_I16_PUSH(re, in, taps, phases, frames);
+      SINC_I16_PUSH(re, in, taps, phases, frames, mono);
 
       {
          const int16_t *buffer_l = re->buffer_l + re->ptr;
@@ -801,6 +888,7 @@ static SINC_I16_TARGET_AVX2 void sinc_i16_process_avx2(
                   0, (int)dsub, 0, (int)dsub);
             __m128i vdsx      = _mm_set_epi32(0, (int)dsub, 0, (int)dsub);
 
+            SINC_I16_CHECK_OUTPUT();
             SINC_I16_PREFETCH(np);
             if (dsub)
                SINC_I16_PREFETCH(np + taps);
@@ -872,21 +960,39 @@ static SINC_I16_TARGET_AVX2 void sinc_i16_process_avx2(
                   fdr  = _mm_add_epi32(fdr,  _mm_madd_epi16(xr, d));
                   i   += 8;
                }
-               SINC_I16_SSE2_REDUCE(sums, fal, fbl, fdl, far_, fbr, fdr);
+               SINC_I16_SSE2_REDUCE(sums, fal, fbl, fdl, mono ? fdl : far_, fbr, fdr);
                SINC_I16_JOIN(sum_l, sums[0], sums[1], sums[2]);
                SINC_I16_JOIN(sum_r, sums[3], sums[4], sums[5]);
             }
 
             output[0] = sinc_i16_sat(sinc_i16_round_shift(sum_l));
-            output[1] = sinc_i16_sat(sinc_i16_round_shift(sum_r));
-            output   += 2;
+            if (!mono)
+               output[1] = sinc_i16_sat(sinc_i16_round_shift(sum_r));
+            output += mono ? 1 : 2;
             out_frames++;
             re->time += ratio;
          }
       }
    }
 
+   if (mono)
+   {
+      data->data_in = NULL;
+      data->input_frames = 0;
+   }
    data->output_frames = out_frames;
+}
+
+static SINC_I16_TARGET_AVX2 void sinc_i16_process_avx2(
+      rarch_sinc_resampler_int16_t *re, struct resampler_data_int16 *data)
+{
+   sinc_i16_process_avx2_impl(re, data, 0);
+}
+
+static SINC_I16_TARGET_AVX2 void sinc_i16_process_avx2_mono(
+      rarch_sinc_resampler_int16_t *re, struct resampler_data_int16 *data)
+{
+   sinc_i16_process_avx2_impl(re, data, 1);
 }
 #endif
 
@@ -923,8 +1029,8 @@ static SINC_I16_TARGET_AVX512 int64_t sinc_i16_avx512_sum(__m512i v)
    return lanes[0] + lanes[1];
 }
 
-static SINC_I16_TARGET_AVX512 void sinc_i16_process_avx512(
-      rarch_sinc_resampler_int16_t *re, struct resampler_data_int16 *data)
+static SINC_I16_TARGET_AVX512 SINC_I16_INLINE void sinc_i16_process_avx512_impl(
+      rarch_sinc_resampler_int16_t *re, struct resampler_data_int16 *data, int mono)
 {
    unsigned phases   = 1u << (re->phase_bits + re->subphase_bits);
    uint32_t ratio    = sinc_i16_time_step(re, phases, data->ratio);
@@ -941,9 +1047,9 @@ static SINC_I16_TARGET_AVX512 void sinc_i16_process_avx512(
    __m512i  zero     = _mm512_setzero_si512();
    __m128i  vsb      = _mm_cvtsi32_si128((int)sb);
 
-   while (frames)
+   while (frames || (mono && re->time < phases))
    {
-      SINC_I16_PUSH(re, in, taps, phases, frames);
+      SINC_I16_PUSH(re, in, taps, phases, frames, mono);
 
       {
          const int16_t *buffer_l = re->buffer_l + re->ptr;
@@ -962,6 +1068,7 @@ static SINC_I16_TARGET_AVX512 void sinc_i16_process_avx512(
                               + (((re->time + ratio) >> sb) & row_mask) * stride;
             __m512i  vds      = _mm512_set1_epi32((int)dsub);
 
+            SINC_I16_CHECK_OUTPUT();
             SINC_I16_PREFETCH(np);
             if (dsub)
                SINC_I16_PREFETCH(np + taps);
@@ -1003,24 +1110,42 @@ static SINC_I16_TARGET_AVX512 void sinc_i16_process_avx512(
 
             output[0] = sinc_i16_sat(sinc_i16_round_shift(
                      sinc_i16_avx512_sum(_mm512_add_epi64(le, lo))));
-            output[1] = sinc_i16_sat(sinc_i16_round_shift(
-                     sinc_i16_avx512_sum(_mm512_add_epi64(re_, ro))));
-            output   += 2;
+            if (!mono)
+               output[1] = sinc_i16_sat(sinc_i16_round_shift(
+                        sinc_i16_avx512_sum(_mm512_add_epi64(re_, ro))));
+            output += mono ? 1 : 2;
             out_frames++;
             re->time += ratio;
          }
       }
    }
 
+   if (mono)
+   {
+      data->data_in = NULL;
+      data->input_frames = 0;
+   }
    data->output_frames = out_frames;
+}
+
+static SINC_I16_TARGET_AVX512 void sinc_i16_process_avx512(
+      rarch_sinc_resampler_int16_t *re, struct resampler_data_int16 *data)
+{
+   sinc_i16_process_avx512_impl(re, data, 0);
+}
+
+static SINC_I16_TARGET_AVX512 void sinc_i16_process_avx512_mono(
+      rarch_sinc_resampler_int16_t *re, struct resampler_data_int16 *data)
+{
+   sinc_i16_process_avx512_impl(re, data, 1);
 }
 #endif
 
 #ifdef SINC_I16_HAVE_NEON
 /* NEON multiplies int32 by int32 into int64 lanes (vmlal_s32), so the
  * coefficients go in whole and no bound applies. */
-static AUDIO_NEON_TARGET void sinc_i16_process_neon(rarch_sinc_resampler_int16_t *re,
-      struct resampler_data_int16 *data)
+static AUDIO_NEON_TARGET SINC_I16_INLINE void sinc_i16_process_neon_impl(rarch_sinc_resampler_int16_t *re,
+      struct resampler_data_int16 *data, int mono)
 {
    unsigned phases   = 1u << (re->phase_bits + re->subphase_bits);
    uint32_t ratio    = sinc_i16_time_step(re, phases, data->ratio);
@@ -1036,9 +1161,9 @@ static AUDIO_NEON_TARGET void sinc_i16_process_neon(rarch_sinc_resampler_int16_t
    uint32_t row_mask = (1u << re->phase_bits) - 1u;
    int64x2_t vnsb    = vdupq_n_s64(-(int64_t)sb);
 
-   while (frames)
+   while (frames || (mono && re->time < phases))
    {
-      SINC_I16_PUSH(re, in, taps, phases, frames);
+      SINC_I16_PUSH(re, in, taps, phases, frames, mono);
 
       {
          const int16_t *buffer_l = re->buffer_l + re->ptr;
@@ -1057,6 +1182,7 @@ static AUDIO_NEON_TARGET void sinc_i16_process_neon(rarch_sinc_resampler_int16_t
                               + (((re->time + ratio) >> sb) & row_mask) * stride;
             uint32x2_t vds    = vdup_n_u32(dsub);
 
+            SINC_I16_CHECK_OUTPUT();
             SINC_I16_PREFETCH(np);
             if (dsub)
                SINC_I16_PREFETCH(np + taps);
@@ -1090,16 +1216,34 @@ static AUDIO_NEON_TARGET void sinc_i16_process_neon(rarch_sinc_resampler_int16_t
 
             output[0] = sinc_i16_sat(sinc_i16_round_shift(
                      vgetq_lane_s64(l0, 0) + vgetq_lane_s64(l0, 1)));
-            output[1] = sinc_i16_sat(sinc_i16_round_shift(
-                     vgetq_lane_s64(r0, 0) + vgetq_lane_s64(r0, 1)));
-            output   += 2;
+            if (!mono)
+               output[1] = sinc_i16_sat(sinc_i16_round_shift(
+                        vgetq_lane_s64(r0, 0) + vgetq_lane_s64(r0, 1)));
+            output += mono ? 1 : 2;
             out_frames++;
             re->time += ratio;
          }
       }
    }
 
+   if (mono)
+   {
+      data->data_in = NULL;
+      data->input_frames = 0;
+   }
    data->output_frames = out_frames;
+}
+
+static AUDIO_NEON_TARGET void sinc_i16_process_neon(rarch_sinc_resampler_int16_t *re,
+      struct resampler_data_int16 *data)
+{
+   sinc_i16_process_neon_impl(re, data, 0);
+}
+
+static AUDIO_NEON_TARGET void sinc_i16_process_neon_mono(rarch_sinc_resampler_int16_t *re,
+      struct resampler_data_int16 *data)
+{
+   sinc_i16_process_neon_impl(re, data, 1);
 }
 #endif
 
@@ -1351,6 +1495,49 @@ void sinc_resampler_int16_process(void *re_, struct resampler_data_int16 *data)
       sinc_i16_kernel(re, data);
    else
       sinc_i16_process_decimated(re, data);
+}
+
+size_t sinc_resampler_int16_mono(void *state, const int16_t **input,
+      size_t *frames, double ratio, int16_t *dst, size_t capacity)
+{
+   rarch_sinc_resampler_int16_t *re = (rarch_sinc_resampler_int16_t*)state;
+   struct resampler_data_int16 data;
+   sinc_i16_kernel_t kernel = re->window == SINC_I16_WINDOW_KAISER
+      ? sinc_i16_process_kaiser_mono : sinc_i16_process_lanczos_mono;
+
+   /* Capture runs at its design rates, so no adaptive decimation or
+    * crossfade is needed. Match the runtime-selected stereo kernel. */
+   if (!sinc_resampler_ratio_valid(ratio, re->phase_bits, re->subphase_bits))
+   {
+      *input = NULL;
+      *frames = 0;
+      return 0;
+   }
+#ifdef SINC_I16_HAVE_SSE2
+   if (re->kernel == sinc_i16_process_sse2)
+      kernel = sinc_i16_process_sse2_mono;
+#endif
+#ifdef SINC_I16_HAVE_AVX2
+   if (re->kernel == sinc_i16_process_avx2)
+      kernel = sinc_i16_process_avx2_mono;
+#endif
+#ifdef SINC_I16_HAVE_AVX512
+   if (re->kernel == sinc_i16_process_avx512)
+      kernel = sinc_i16_process_avx512_mono;
+#endif
+#ifdef SINC_I16_HAVE_NEON
+   if (re->kernel == sinc_i16_process_neon)
+      kernel = sinc_i16_process_neon_mono;
+#endif
+   data.data_in       = *input;
+   data.input_frames  = *frames;
+   data.ratio         = ratio;
+   data.data_out      = dst;
+   data.output_frames = capacity;
+   kernel(re, &data);
+   *input  = data.data_in;
+   *frames = data.input_frames;
+   return data.output_frames;
 }
 
 /* ------------------------------------------------------------------------- */

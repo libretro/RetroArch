@@ -79,6 +79,12 @@ void *sinc_resampler_int16_init_simd(double bandwidth_mod,
 void  sinc_resampler_int16_process(void *re,
       struct resampler_data_int16 *data);
 
+/* Fixed-rate mono capture only. Use a fresh state at its nominal ratio.
+ * Repeat with the returned cursor until *input is NULL, even if *frames
+ * reaches zero first. A NULL dst consumes and discards all pending output. */
+size_t sinc_resampler_int16_mono(void *state, const int16_t **input,
+      size_t *frames, double ratio, int16_t *dst, size_t capacity);
+
 /* Clear stream history and timing without allocating or rebuilding tables.
  * Call on the processing owner, or after processing has stopped. NULL is safe. */
 void  sinc_resampler_int16_reset(void *re);
