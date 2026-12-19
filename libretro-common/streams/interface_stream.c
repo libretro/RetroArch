@@ -71,24 +71,30 @@ struct intfstream_internal
    uint32_t crc_capacity;
 };
 
-/* Refill starting at a known position before EOF. A short read
- * still provides a usable span. */
-static bool intfstream_buffered_fill(intfstream_internal_t *intf, uint64_t pos)
+/* Bound every resident span by the opening length even if the file
+ * grows. A short read still provides a usable span. */
+static INLINE bool intfstream_buffered_fill(intfstream_internal_t *intf, uint64_t pos)
 {
    int64_t got;
+   uint64_t want;
+   if (pos >= intf->u.buffered.size)
+      return false;
+   want = intf->u.buffered.size - pos;
+   if (want > intf->u.buffered.cap)
+      want = intf->u.buffered.cap;
 
    /* A failed backend may already have overwritten the old bytes. */
    intf->u.buffered.hi = intf->u.buffered.lo;
    if ((got = filestream_read_at(intf->u.buffered.fp, intf->u.buffered.buf,
-               (int64_t)intf->u.buffered.cap, (int64_t)pos)) < 0)
+               (int64_t)want, (int64_t)pos)) < 0)
    {
       if (filestream_seek(intf->u.buffered.fp, (int64_t)pos,
                RETRO_VFS_SEEK_POSITION_START) < 0)
          return false;
       got = filestream_read(intf->u.buffered.fp, intf->u.buffered.buf,
-            (int64_t)intf->u.buffered.cap);
+            (int64_t)want);
    }
-   if (got <= 0 || (uint64_t)got > intf->u.buffered.cap)
+   if (got <= 0 || (uint64_t)got > want)
       return false;
 
    intf->u.buffered.lo = pos;
@@ -601,10 +607,8 @@ int64_t intfstream_view(intfstream_internal_t *intf, uint64_t len,
             uint64_t n = len;
             if (p >= intf->u.buffered.size || !n)
                return 0;
-            if (n > intf->u.buffered.size - p)
-               n = intf->u.buffered.size - p;
-            if (n > intf->u.buffered.cap)
-               n = intf->u.buffered.cap;
+            /* A refill already limits hi to both the window capacity
+             * and the file length observed at open. */
             if (   !(p >= intf->u.buffered.lo && p < intf->u.buffered.hi)
                 && !intfstream_buffered_fill(intf, p))
                return -1;
@@ -734,17 +738,8 @@ char *intfstream_gets(intfstream_internal_t *intf,
             uint64_t done = 0;
             if (!s || !len)
                return NULL;
-            if (len == 1 || p >= intf->u.buffered.size)
-            {
-               s[0] = '\0';
-               return len == 1 ? s : NULL;
-            }
-
-            /* Stay within the opening length even if the file grows. */
             len--;
-            if (len > intf->u.buffered.size - p)
-               len = intf->u.buffered.size - p;
-            do
+            while (done < len)
             {
                const uint8_t *src, *nl;
                uint64_t take;
@@ -774,10 +769,10 @@ char *intfstream_gets(intfstream_internal_t *intf,
                p += take;
                if (nl)
                   break;
-            } while (done < len);
+            }
             intf->u.buffered.pos = p;
             s[done] = '\0';
-            return done ? s : NULL;
+            return done || !len ? s : NULL;
          }
       case INTFSTREAM_RZIP:
 #if defined(HAVE_COMPRESSION)
@@ -788,6 +783,17 @@ char *intfstream_gets(intfstream_internal_t *intf,
    }
 
    return NULL;
+}
+
+#if defined(__GNUC__)
+__attribute__((noinline))
+#endif
+static int intfstream_buffered_getc_miss(intfstream_internal_t *intf, uint64_t p)
+{
+   if (!intfstream_buffered_fill(intf, p))
+      return EOF;
+   intf->u.buffered.pos = p + 1;
+   return intf->u.buffered.buf[0];
 }
 
 int intfstream_getc(intfstream_internal_t *intf)
@@ -814,11 +820,8 @@ int intfstream_getc(intfstream_internal_t *intf)
              * that the extra dispatch through intfstream_read() for
              * one byte is itself measurable. */
             uint64_t p = intf->u.buffered.pos;
-            if (p >= intf->u.buffered.size)
-               return EOF;
-            if (   !(p >= intf->u.buffered.lo && p < intf->u.buffered.hi)
-                && !intfstream_buffered_fill(intf, p))
-               return EOF;
+            if (p < intf->u.buffered.lo || p >= intf->u.buffered.hi)
+               return intfstream_buffered_getc_miss(intf, p);
             intf->u.buffered.pos = p + 1;
             return (int)intf->u.buffered.buf[p - intf->u.buffered.lo];
          }

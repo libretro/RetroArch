@@ -453,6 +453,13 @@ static void short_window(void)
       CHECK(intfstream_view(s, 1, &ptr) == -1);
       CHECK(intfstream_seek(s, 0, SEEK_SET) == 0);
       CHECK(intfstream_getc(s) == data[0]);
+      /* A refill near EOF must never ask for a full window. */
+      CHECK(intfstream_seek(s, FILE_BYTES - 3, SEEK_SET) == FILE_BYTES - 3);
+      CHECK(intfstream_getc(s) == data[FILE_BYTES - 3]);
+      CHECK(short_offset == FILE_BYTES - 3 && short_request == 3);
+      CHECK(intfstream_view(s, UINT64_MAX, &ptr) == 2
+            && same(ptr, FILE_BYTES - 2, 2));
+      CHECK(intfstream_getc(s) == EOF && intfstream_tell(s) == FILE_BYTES);
       intfstream_close(s);
       free(s);
    }
