@@ -11004,6 +11004,24 @@ static enum menu_action ozone_parse_menu_entry_action(
       }
    }
 
+   /* A wheel or touch scroll can leave the selected setting off screen.
+    * Give the first edit press to focus, without changing either row. */
+   if (     (ozone->flags & OZONE_FLAG_CURSOR_MODE)
+         && !(ozone->flags & OZONE_FLAG_CURSOR_IN_SIDEBAR)
+         && (action == MENU_ACTION_LEFT || action == MENU_ACTION_RIGHT
+            || action == MENU_ACTION_OK || action == MENU_ACTION_START)
+         && !OZONE_ENTRY_ONSCREEN(ozone, selection)
+         && menu_settings_search_active())
+   {
+      size_t first = ozone->first_onscreen_entry;
+      size_t last  = ozone->last_onscreen_entry;
+      if (first > last || last >= selection_total)
+         return MENU_ACTION_NOOP;
+      menu_st->selection_ptr = first + (last - first) / 2;
+      ozone->flags &= ~OZONE_FLAG_CURSOR_MODE;
+      return MENU_ACTION_ACCESSIBILITY_SPEAK_LABEL;
+   }
+
    /* Don't wiggle left or right if the current entry is a setting. This is
       partially wrong because some settings don't use left and right to change their value, such as
       free input fields (passwords...). This is good enough. */

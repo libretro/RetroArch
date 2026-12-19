@@ -1649,6 +1649,26 @@ static void check_settings_search_right(ozone_handle_t *ozone)
          == MENU_ACTION_ACCESSIBILITY_SPEAK_LABEL &&
          !(ozone->flags & OZONE_FLAG_CURSOR_IN_SIDEBAR),
          "OK enters results without activating a setting");
+   {
+      static const enum menu_action edits[] = {
+         MENU_ACTION_LEFT, MENU_ACTION_RIGHT, MENU_ACTION_OK, MENU_ACTION_START
+      };
+      unsigned i;
+      ozone->first_onscreen_entry = ozone->last_onscreen_entry = 1;
+      for (i = 0; i < ARRAY_SIZE(edits); i++)
+      {
+         menu->selection_ptr = 0;
+         ozone->flags |= OZONE_FLAG_CURSOR_MODE;
+         action = ozone_parse_menu_entry_action(ozone, false, false, edits[i]);
+         CHECK(action == MENU_ACTION_ACCESSIBILITY_SPEAK_LABEL &&
+               menu->selection_ptr == 1 && !(ozone->flags & OZONE_FLAG_CURSOR_MODE),
+               "after scrolling, focus the visible result before editing");
+         CHECK(ozone_parse_menu_entry_action(ozone, false, false, edits[i]) == edits[i],
+               "a second press acts on the visible result");
+      }
+      ozone->first_onscreen_entry = 0;
+      menu->selection_ptr = 0;
+   }
    search.selection[0] = 4;
    check_settings_search_pointer(ozone, row);
    CHECK(menu_entries_search_pop(&menu->selection_ptr) && menu->selection_ptr == 4
