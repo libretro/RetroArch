@@ -239,10 +239,16 @@ typedef struct audio_frame_float
 
 extern retro_resampler_t sinc_resampler;
 
+/* Fixed-rate capture. If has_mono reports true use only the bounded mono
+ * processor, otherwise use the normal stereo processor. Free with the
+ * sinc_resampler vtable in either case. */
+void *sinc_resampler_init_capture(double ratio, enum resampler_quality quality,
+      resampler_simd_mask_t mask);
+bool sinc_resampler_has_mono(const void *state);
+
 /* Only for fresh fixed-rate sinc capture states reporting mono support.
  * Resume until *input is NULL, even when *frames is zero. NULL dst drops
  * all remaining output while retaining the input history. */
-bool sinc_resampler_has_mono(const void *state);
 size_t sinc_resampler_float_mono_s16(void *state, const float **input,
       size_t *frames, double ratio, int16_t *dst, size_t capacity);
 #ifdef HAVE_CC_RESAMPLER

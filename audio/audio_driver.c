@@ -17815,13 +17815,19 @@ static bool mic_driver_open_mic_internal(retro_microphone_t* microphone)
             microphone->resampler_int16_free    = NULL;
          }
       }
-      if (     !microphone->resampler_data_int16
-            && !retro_resampler_realloc(
-               &microphone->resampler_data,
-               &microphone->resampler,
-               mic_st->resampler_ident,
-               mic_st->resampler_quality,
-               microphone->orig_ratio))
+      if ((microphone->flags & MICROPHONE_FLAG_USE_FLOAT)
+            && backend == &sinc_resampler)
+      {
+         microphone->resampler = backend;
+         microphone->resampler_data = sinc_resampler_init_capture(
+               microphone->orig_ratio, mic_st->resampler_quality,
+               (resampler_simd_mask_t)cpu_features_get());
+      }
+      else if (!microphone->resampler_data_int16)
+         retro_resampler_realloc(&microphone->resampler_data,
+               &microphone->resampler, mic_st->resampler_ident,
+               mic_st->resampler_quality, microphone->orig_ratio);
+      if (!microphone->resampler_data_int16 && !microphone->resampler_data)
       {
          RARCH_ERR("[Microphone] Failed to initialize resampler: \"%s\".\n", mic_st->resampler_ident);
          goto error;

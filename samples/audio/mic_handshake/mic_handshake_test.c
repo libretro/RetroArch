@@ -1041,17 +1041,17 @@ static unsigned sinc_mono_compare(double ratio, enum sinc_int16_quality quality)
    return bad;
 }
 
-static unsigned sinc_float_compare(double ratio, enum resampler_quality quality)
+static unsigned sinc_float_compare(double ratio, enum resampler_quality quality,
+      unsigned mask)
 {
    retro_microphone_t mic = {0};
-   unsigned mask = (unsigned)cpu_features_get();
    void *ref = sinc_resampler.init(NULL, ratio, quality, mask);
    float mono[31], stereo[62], out[256];
    int16_t got[64];
    unsigned i, pass, bad = 0;
 
    mic.resampler = &sinc_resampler;
-   mic.resampler_data = sinc_resampler.init(NULL, ratio, quality, mask);
+   mic.resampler_data = sinc_resampler_init_capture(ratio, quality, mask);
    if (!ref || !mic.resampler_data)
       abort();
    if (!sinc_resampler_has_mono(mic.resampler_data))
@@ -1098,12 +1098,25 @@ static unsigned sinc_float_compare(double ratio, enum resampler_quality quality)
 static void sinc_mono_case(void)
 {
    unsigned q, bad = 0;
+   unsigned mask = (unsigned)cpu_features_get();
    for (q = RESAMPLER_QUALITY_LOWEST; q <= RESAMPLER_QUALITY_NORMAL; q++)
    {
       enum resampler_quality quality = (enum resampler_quality)q;
-      bad += sinc_float_compare(0.5, quality);
-      bad += sinc_float_compare(48000.0 / 44100, quality);
-      bad += sinc_float_compare(3.75, quality);
+      bad += sinc_float_compare(0.5, quality, mask);
+      bad += sinc_float_compare(48000.0 / 44100, quality, mask);
+      bad += sinc_float_compare(3.75, quality, mask);
+   }
+   /* Exercise both wide kernels on AVX-512 hosts, including the
+    * eight-tap tail of the 72-tap filter at a ratio of 0.9. */
+   for (q = 0; q < 2; q++)
+   {
+      unsigned feature = q ? RESAMPLER_SIMD_AVX512 : RESAMPLER_SIMD_AVX;
+      if (mask & feature)
+      {
+         bad += sinc_float_compare(0.5, RESAMPLER_QUALITY_HIGHER, feature);
+         bad += sinc_float_compare(0.9, RESAMPLER_QUALITY_HIGHER, feature);
+         bad += sinc_float_compare(3.75, RESAMPLER_QUALITY_HIGHER, feature);
+      }
    }
    for (q = 0; q <= SINC_INT16_QUALITY_HIGHEST; q++)
    {
