@@ -4578,6 +4578,9 @@ static bool menu_setting_is_range_for(enum msg_hash_enums id, unsigned type)
    if (type == ST_SIZE)
       return id == MENU_ENUM_LABEL_REWIND_BUFFER_SIZE;
 #endif
+   if (type == ST_INT)
+      return id == MENU_ENUM_LABEL_MENU_XMB_TITLE_MARGIN
+          || id == MENU_ENUM_LABEL_MENU_XMB_TITLE_MARGIN_HORIZONTAL_OFFSET;
    if (type != ST_FLOAT && type != ST_UINT)
       return false;
    switch (id)
@@ -5993,6 +5996,8 @@ static bool menu_input_travel_for(enum msg_hash_enums id, const menu_entry_t *en
       return false;
    switch (id)
    {
+      case MENU_ENUM_LABEL_MENU_XMB_TITLE_MARGIN:
+      case MENU_ENUM_LABEL_MENU_XMB_TITLE_MARGIN_HORIZONTAL_OFFSET:
       case MENU_ENUM_LABEL_INPUT_ANALOG_SENSITIVITY:
          {
             unsigned half = (width - marker_width) / 2;
@@ -6044,7 +6049,7 @@ static bool menu_input_travel_for(enum msg_hash_enums id, const menu_entry_t *en
 bool menu_setting_input_travel(const menu_entry_t *entry, unsigned width,
       unsigned marker_width, menu_input_travel_t *travel)
 {
-   return entry->setting_type == ST_FLOAT
+   return (entry->setting_type == ST_FLOAT || entry->setting_type == ST_INT)
          && menu_input_travel_for(entry->enum_idx, entry, 0, 0, width, marker_width, travel);
 }
 
@@ -6164,7 +6169,7 @@ void menu_dropdown_draw(const menu_entry_t *entry, void *ctx, unsigned dims,
       if (menu_input_travel_for(id, NULL, v, f, 30 * u, 2 * u, &travel))
       {
          mark = travel.marker;
-         if (id == MENU_ENUM_LABEL_INPUT_ANALOG_SENSITIVITY)
+         if (menu_setting_has_zero_center(id))
             rect(ctx, dims, x, y - 2 * u, u, 5 * u, color);
          if (travel.end > travel.start)
             rect(ctx, dims, x - 15 * u + (int)travel.start, y - u,
@@ -6252,6 +6257,12 @@ float menu_setting_meter_fraction(const menu_entry_t *entry)
       /* The minimum opacity is 1%, not transparent. */
       if (entry->enum_idx == MENU_ENUM_LABEL_VIDEO_WINDOW_OPACITY)
          return value / 100.0f;
+   }
+   else if (s->type == ST_INT)
+   {
+      if (!s->value.target.integer)
+         return -1.0f;
+      value = (float)setting_int_get(s);
    }
 #ifdef HAVE_REWIND
    else if (s->type == ST_SIZE)
@@ -6424,7 +6435,7 @@ void menu_setting_meter_draw(gfx_display_t *disp, void *userdata,
       gfx_display_draw_quad(disp, userdata, dims, x, y,
             VIDEO_SCALE_PACK(width, h), dims, rgba, NULL);
       gfx_display_set_alpha(rgba, alpha);
-      if (entry->enum_idx == MENU_ENUM_LABEL_INPUT_ANALOG_SENSITIVITY)
+      if (menu_setting_has_zero_center(entry->enum_idx))
          gfx_display_draw_quad(disp, userdata, dims, x + (int)((width - thumb) / 2),
                y - (int)h, VIDEO_SCALE_PACK(h, 2 * h), dims, rgba, NULL);
       if (travel.end > travel.start)
@@ -12520,6 +12531,12 @@ static void menu_slider_apply(rarch_setting_t *s, float fraction)
          return;
       setting_uint_set(s, (unsigned)value);
    }
+   else if (s->type == ST_INT && s->value.target.integer)
+   {
+      if (setting_int_get(s) == (int)value)
+         return;
+      setting_int_set(s, (int)value);
+   }
    else if (s->type == ST_FLOAT && s->value.target.fraction)
    {
       if (fabsf(*s->value.target.fraction - value) < s->step * 0.001f)
@@ -12625,7 +12642,7 @@ static bool menu_track_input(struct menu_state *menu_st, bool picker)
       /* Map the thumb centre to the pointer, including both ends. */
       span = picker_tracks.drag.width - picker_tracks.drag.thumb;
       /* Give zero a small detent even on odd-width bitmap tracks. */
-      if (picker_tracks.drag_id == MENU_ENUM_LABEL_INPUT_ANALOG_SENSITIVITY
+      if (menu_setting_has_zero_center(picker_tracks.drag_id)
             && abs(dx - inset - span / 2) <= MAX(1, inset))
          menu_slider_apply(setting, 0.5f);
       else if (span > 0)

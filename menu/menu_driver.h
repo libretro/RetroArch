@@ -1172,6 +1172,14 @@ int menu_response_track(const menu_entry_t *entry, int x, int y,
       int width, int radius, int thumb);
 const float *menu_setting_response_samples(void);
 bool menu_setting_has_scale(const menu_entry_t *entry);
+
+static INLINE bool menu_setting_has_zero_center(enum msg_hash_enums id)
+{
+   return id == MENU_ENUM_LABEL_INPUT_ANALOG_SENSITIVITY
+       || id == MENU_ENUM_LABEL_MENU_XMB_TITLE_MARGIN
+       || id == MENU_ENUM_LABEL_MENU_XMB_TITLE_MARGIN_HORIZONTAL_OFFSET;
+}
+
 bool menu_entry_is_settings_link(const menu_entry_t *entry);
 static INLINE bool menu_setting_is_choice_for(enum msg_hash_enums id, unsigned type)
 {
