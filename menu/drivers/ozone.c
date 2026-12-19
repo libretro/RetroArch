@@ -14494,7 +14494,7 @@ static uint64_t ozone_header_ticker_index(ozone_handle_t *ozone,
 OZONE_NOINLINE static void ozone_draw_header(
       ozone_handle_t *ozone,
       const uintptr_t *icons_tex,
-      const uintptr_t *ozone_tex,
+      uintptr_t fallback_logo,
       gfx_display_t *p_disp,
       gfx_animation_t *p_anim,
       const video_frame_info_t *video_info,
@@ -14538,7 +14538,7 @@ OZONE_NOINLINE static void ozone_draw_header(
     * textures a context reset frees after this frame. */
    if (  !header_icon
        && video_info->menu.ozone_header_icon != OZONE_HEADER_ICON_NONE)
-      header_icon = ozone_tex[OZONE_TEXTURE_RETROARCH];
+      header_icon = fallback_logo;
 
    logo_icon_size                           = (header_icon) ? 60 * scale_factor : 0;
    status_row_size                          = 160 * scale_factor;
@@ -16054,19 +16054,6 @@ static void ozone_frame(void *data, video_frame_info_t *video_info)
    {
       uint32_t ctx_gen = ozone->context_generation;
 
-   /* Snapshot texture handles — the main thread may write new
-    * handles via async icon load callbacks or context reset at
-    * any time.  Copy all arrays once and use the snapshots for
-    * all rendering this frame. */
-   {
-      uintptr_t icons_tex[OZONE_ENTRIES_ICONS_TEXTURE_LAST];
-      uintptr_t ozone_tex[OZONE_TEXTURE_LAST];
-      uintptr_t tab_tex[OZONE_TAB_TEXTURE_LAST];
-      ozone_icons_snapshot(ozone->icons_textures, icons_tex,
-            OZONE_ENTRIES_ICONS_TEXTURE_LAST);
-      ozone_icons_snapshot(ozone->textures, ozone_tex, OZONE_TEXTURE_LAST);
-      ozone_icons_snapshot(ozone->tab_textures, tab_tex, OZONE_TAB_TEXTURE_LAST);
-
    if (ozone->flags & OZONE_FLAG_FIRST_FRAME)
    {
       menu_input_get_pointer_state(&ozone->pointer);
@@ -16163,6 +16150,24 @@ static void ozone_frame(void *data, video_frame_info_t *video_info)
             video_info, p_disp);
       return;
    }
+
+   /* Only menu frames borrow the context's icon handles. Keep one
+    * snapshot across all layers, including the outgoing list. */
+   {
+      uintptr_t icons_tex[OZONE_ENTRIES_ICONS_TEXTURE_LAST];
+      uintptr_t tab_tex[OZONE_TAB_TEXTURE_LAST];
+      uintptr_t fallback_logo;
+      bool draw_sidebar;
+
+      if (ctx_gen != ozone->context_generation)
+         return;
+
+      draw_sidebar = (ozone->flags & OZONE_FLAG_DRAW_SIDEBAR) != 0;
+      if (draw_sidebar)
+         ozone_icons_snapshot(ozone->tab_textures, tab_tex, OZONE_TAB_TEXTURE_LAST);
+      fallback_logo = GFX_SURFACE_HANDLE(ozone->textures[OZONE_TEXTURE_RETROARCH]);
+      ozone_icons_snapshot(ozone->icons_textures, icons_tex,
+            OZONE_ENTRIES_ICONS_TEXTURE_LAST);
 
    if (video_st->current_video && video_st->current_video->set_viewport)
       video_st->current_video->set_viewport(
@@ -16262,7 +16267,7 @@ static void ozone_frame(void *data, video_frame_info_t *video_info)
    {
       ozone_draw_header(ozone,
             icons_tex,
-            ozone_tex,
+            fallback_logo,
             p_disp,
             p_anim,
             video_info,
@@ -16292,7 +16297,7 @@ static void ozone_frame(void *data, video_frame_info_t *video_info)
       goto flush_first_layer;
 
    /* Sidebar */
-   if (ozone->flags & OZONE_FLAG_DRAW_SIDEBAR)
+   if (draw_sidebar)
       ozone_draw_sidebar(ozone,
             icons_tex,
             tab_tex,
