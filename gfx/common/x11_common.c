@@ -224,7 +224,9 @@ static void x11_clipboard_request(XSelectionRequestEvent *request)
       Atom png = XInternAtom(g_x11_dpy, "image/png", False);
       if (request->target == targets)
       {
-         Atom types[2] = {targets, png};
+         Atom types[2];
+         types[0] = targets;
+         types[1] = png;
          XChangeProperty(g_x11_dpy, request->requestor, prop, XA_ATOM, 32,
                PropModeReplace, (unsigned char*)types, 2);
          reply.xselection.property = prop;
@@ -251,7 +253,10 @@ static void x11_clipboard_request(XSelectionRequestEvent *request)
       if (request->target == targets)
       {
          char *latin1 = x11_clipboard_latin1(x11_clipboard_text);
-         Atom types[3] = {targets, utf8, XA_STRING};
+         Atom types[3];
+         types[0] = targets;
+         types[1] = utf8;
+         types[2] = XA_STRING;
          XChangeProperty(g_x11_dpy, request->requestor, prop, XA_ATOM,
                32, PropModeReplace, (unsigned char*)types, latin1 ? 3 : 2);
          free(latin1);
@@ -309,7 +314,9 @@ static bool x11_clipboard_chunks(Window window, Atom prop, Atom target,
    retro_time_t deadline = cpu_features_get_time_usec() + 2000000;
    bool ok = false;
    XEvent event;
-   struct x11_property_match match = { window, prop };
+   struct x11_property_match match;
+   match.window   = window;
+   match.property = prop;
    /* Discard the notification for the initial size before inviting data. */
    while (XCheckIfEvent(g_x11_dpy, &event, x11_clipboard_property, (XPointer)&match)) { }
    XDeleteProperty(g_x11_dpy, window, prop);
@@ -1343,7 +1350,10 @@ static Atom x11_dnd_offered_target(const XClientMessageEvent *m)
    unsigned char *data = NULL;
    if (!(m->data.l[1] & 1))
    {
-      Atom types[3] = { (Atom)m->data.l[2], (Atom)m->data.l[3], (Atom)m->data.l[4] };
+      Atom types[3];
+      types[0] = (Atom)m->data.l[2];
+      types[1] = (Atom)m->data.l[3];
+      types[2] = (Atom)m->data.l[4];
       return x11_dnd_choose_target(types, 3);
    }
    if (XGetWindowProperty(g_x11_dpy, (Window)m->data.l[0],

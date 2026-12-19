@@ -13131,11 +13131,13 @@ static void materialui_context_reset(void *data, bool is_threaded)
    materialui_handle_t *mui        = (materialui_handle_t*)data;
    settings_t *settings            = config_get_ptr();
    const char *path_menu_wallpaper = settings ? settings->paths.path_menu_wallpaper : NULL;
-   struct materialui_reset_work work = { mui, is_threaded };
+   struct materialui_reset_work work;
    materialui_icon_prefix_t prefix;
 
    if (!mui)
       return;
+   work.mui         = mui;
+   work.is_threaded = is_threaded;
 
    /* Build fonts and generated textures on the caller while the
     * first batch of file-backed icons decodes. */

@@ -13058,10 +13058,11 @@ static void ozone_context_reset(void *data, bool is_threaded)
    if (ozone)
    {
       settings_t *settings = config_get_ptr();
-      bool supports_rgba   = gfx_surface_wants_rgba();
+      struct ozone_reset_work work;
 
-      struct ozone_reset_work work = { ozone, is_threaded, supports_rgba };
-
+      work.ozone         = ozone;
+      work.is_threaded   = is_threaded;
+      work.supports_rgba = gfx_surface_wants_rgba();
       ozone->flags |= OZONE_FLAG_HAS_ALL_ASSETS;
 
       if (settings->bools.menu_ignore_missing_assets)
@@ -13070,7 +13071,7 @@ static void ozone_context_reset(void *data, bool is_threaded)
       /* Icons textures init */
       gfx_surface_submit_named_now_with_work(ozone->icons_textures,
             OZONE_ENTRIES_ICONS_TEXTURE_LAST, gfx_display_texture_filter(),
-            ozone_entries_icon_path, ozone, supports_rgba,
+            ozone_entries_icon_path, ozone, work.supports_rgba,
             ozone_reset_layout_and_textures, &work);
 
       /* Horizontal list */

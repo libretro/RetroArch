@@ -119,9 +119,9 @@ typedef struct settings_search_query
    {
       uint8_t offset;
       uint8_t len;
-      uint8_t term : 6;
-      uint8_t number : 1;
-      uint8_t in_section : 1;
+      unsigned term : 6;
+      unsigned number : 1;
+      unsigned in_section : 1;
    } words[MENU_SEARCH_FILTER_MAX_TERMS * (MENU_SEARCH_FILTER_MAX_LENGTH / 2)];
    size_t count;
    size_t section_checked;

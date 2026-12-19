@@ -7,7 +7,8 @@ REPO_ROOT := ../../..
 SOURCES := x11_frame_poll_test.c \
            $(REPO_ROOT)/gfx/common/x11_common.c \
            $(REPO_ROOT)/libretro-common/compat/compat_strl.c \
-           $(REPO_ROOT)/libretro-common/encodings/encoding_utf.c
+           $(REPO_ROOT)/libretro-common/encodings/encoding_utf.c \
+           $(REPO_ROOT)/libretro-common/features/features_cpu.c
 
 CFLAGS  += -Wall -g1 -O0 \
            -I$(REPO_ROOT) \

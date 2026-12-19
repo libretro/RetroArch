@@ -9274,8 +9274,10 @@ static void xmb_context_reset_internal(xmb_handle_t *xmb,
 {
    char iconpath[PATH_MAX_LENGTH];
    struct menu_state *menu_st = menu_state_get_ptr();
-   struct xmb_reset_work work = { xmb, is_threaded };
+   struct xmb_reset_work work;
 
+   work.xmb         = xmb;
+   work.is_threaded = is_threaded;
    iconpath[0] = '\0';
    fill_pathname_application_special(iconpath, sizeof(iconpath),
          APPLICATION_SPECIAL_DIRECTORY_ASSETS_XMB_ICONS);

@@ -14938,7 +14938,7 @@ static bool setting_append_list_input_player_options(
 {
    unsigned i, j;
    size_t number_len;
-   struct player_setting_labels player = { block, { 0 }, 0 };
+   struct player_setting_labels player;
    rarch_setting_group_info_t group_info;
    rarch_setting_group_info_t subgroup_info;
    settings_t *settings                       = config_get_ptr();
@@ -14946,6 +14946,8 @@ static bool setting_append_list_input_player_options(
    const char *binds_group_label              = msg_hash_to_str
          ((enum msg_hash_enums)(MENU_ENUM_LABEL_INPUT_USER_1_BINDS + user));
 
+   memset(&player, 0, sizeof(player));
+   player.block                               = block;
    group_info.name                            = NULL;
    subgroup_info.name                         = NULL;
 
@@ -15360,7 +15362,7 @@ static void setting_append_list_input_port_options(
 {
    rarch_setting_group_info_t group_info;
    rarch_setting_group_info_t subgroup_info;
-   struct player_setting_labels player = { block, { 0 }, 0 };
+   struct player_setting_labels player;
    settings_t *settings = remap ? config_get_ptr() : NULL;
    const char *format = remap ? MENU_ENUM_LABEL_INPUT_REMAP_PORT_STR
          : MENU_ENUM_LABEL_INPUT_LIBRETRO_DEVICE_STR;
@@ -15373,6 +15375,8 @@ static void setting_append_list_input_port_options(
    char truncated[64];
    unsigned user;
 
+   memset(&player, 0, sizeof(player));
+   player.block = block;
    /* Preserve the previous label limit. Only truncated translations
     * need an owned copy since the original lives in a static table. */
    if (strlen(description) >= sizeof(truncated))

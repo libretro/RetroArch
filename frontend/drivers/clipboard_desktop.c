@@ -177,7 +177,9 @@ fail:
 
 static char *clipboard_read_files(bool multiple)
 {
-   struct clipboard_uri_list list = {NULL, multiple};
+   struct clipboard_uri_list list;
+   list.paths    = NULL;
+   list.multiple = multiple;
    if (!clipboard_read_format("text/uri-list", clipboard_read_uri, &list))
       clipboard_read_format("x-special/gnome-copied-files", clipboard_read_uri, &list);
    return list.paths;
