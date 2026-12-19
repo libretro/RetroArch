@@ -5456,6 +5456,30 @@ static void menu_diagram_draw(const menu_entry_t *entry,
       return;
    }
 #ifdef HAVE_MATERIALUI
+   if (id == MENU_ENUM_LABEL_MATERIALUI_MENU_TRANSITION_ANIMATION)
+   {
+      switch (value)
+      {
+         case MATERIALUI_TRANSITION_ANIM_AUTO:
+            menu_diagram_arrow(ctx, dims, x - 3 * u, y, u, idle, rect);
+            menu_diagram_arrow(ctx, dims, x + 3 * u, y, u, color, rect);
+            break;
+         case MATERIALUI_TRANSITION_ANIM_FADE:
+            for (i = 0; i < 3; i++)
+               rect(ctx, dims, x + (4 * (int)i - 5) * u, y - 2 * u,
+                     (i + 1) * u, 5 * u, i ? color : idle);
+            break;
+         case MATERIALUI_TRANSITION_ANIM_SLIDE:
+            menu_diagram_frame(ctx, dims, x - 6 * u, y - 3 * u,
+                  6 * u, 7 * u, u, color, rect);
+            menu_diagram_arrow(ctx, dims, x + 4 * u, y, u, color, rect);
+            break;
+         case MATERIALUI_TRANSITION_ANIM_NONE:
+            rect(ctx, dims, x - 3 * u, y, 7 * u, u, idle);
+            break;
+      }
+      return;
+   }
    if (id == MENU_ENUM_LABEL_MATERIALUI_MENU_THUMBNAIL_VIEW_PORTRAIT
          || id == MENU_ENUM_LABEL_MATERIALUI_MENU_THUMBNAIL_VIEW_LANDSCAPE)
    {
@@ -5486,6 +5510,42 @@ static void menu_diagram_draw(const menu_entry_t *entry,
          rect(ctx, dims, left, y - (int)value * u, size, size, color);
          rect(ctx, dims, left + size + 2 * u, y - u, 11 * u - size, u, color);
          rect(ctx, dims, left + size + 2 * u, y + u, 9 * u - size, u, color);
+      }
+      return;
+   }
+#endif
+#ifdef HAVE_XMB
+   if (id == MENU_ENUM_LABEL_MENU_XMB_ANIMATION_HORIZONTAL_HIGHLIGHT
+         || id == MENU_ENUM_LABEL_MENU_XMB_ANIMATION_OPENING_MAIN_MENU
+         || id == MENU_ENUM_LABEL_MENU_XMB_ANIMATION_MOVE_UP_DOWN)
+   {
+      /* Samples on a 13 x 7 grid. The three selectors order their
+       * curves differently. Join steep steps in the same column. */
+      static const uint8_t quad[]   = {0,1,2,3,3,4,5,5,5,6,6,6,6};
+      static const uint8_t circ[]   = {0,2,3,4,4,5,5,5,6,6,6,6,6};
+      static const uint8_t expo[]   = {0,3,4,5,5,6,6,6,6,6,6,6,6};
+      static const uint8_t sine[]   = {0,0,0,0,1,1,2,2,3,4,4,5,6};
+      static const uint8_t bounce[] = {0,0,1,3,5,6,5,4,5,6,5,6,6};
+      const uint8_t *curve = quad;
+      if (value && id == MENU_ENUM_LABEL_MENU_XMB_ANIMATION_MOVE_UP_DOWN)
+      {
+         if (value == 2)
+         {
+            rect(ctx, dims, x - 3 * u, y, 7 * u, u, idle);
+            return;
+         }
+         curve = expo;
+      }
+      else if (value && id == MENU_ENUM_LABEL_MENU_XMB_ANIMATION_HORIZONTAL_HIGHLIGHT)
+         curve = value == 1 ? sine : bounce;
+      else if (value)
+         curve = value == 1 ? circ : value == 2 ? expo : bounce;
+      for (i = 0; i < 13; i++)
+      {
+         int prev = i ? curve[i - 1] : 0;
+         int rise = curve[i] - prev;
+         rect(ctx, dims, x + ((int)i - 6) * u, y + (3 - curve[i]) * u,
+               u, rise > 1 ? rise * u : u, color);
       }
       return;
    }
