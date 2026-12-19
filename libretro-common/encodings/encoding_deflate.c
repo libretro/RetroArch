@@ -586,10 +586,8 @@ struct rinflate
 
    /* dynamic-table construction scratch, persisted across suspends */
    int            hlit, hdist, hclen;
-   uint8_t        cl_lengths[19];   /* code-length-code lengths            */
    uint8_t        lengths[288 + 32];
    int            lengths_have;
-   int            clcodes_read;
    int            clcode_built;
 
    /* symbol decode scratch (persist a pending copy across suspends) */
@@ -1055,8 +1053,8 @@ void rinflate_reset(void *data, int window_bits)
     * to be zeroed. The tables are safe because have_tables and
     * fixed_loaded are cleared, so any stream must rebuild them before
     * a symbol is decoded, and rinf_build writes every entry a code of
-    * its own can reach. Dynamic headers initialize cl_lengths and
-    * fill the used prefix of lengths before building either table.
+    * its own can reach. Dynamic headers initialize the used
+    * prefix of lengths before building each table.
     *
     * Everything else is set to the same value calloc would have
     * produced. Fields are listed rather than memset in bulk so that
@@ -1101,7 +1099,6 @@ void rinflate_reset(void *data, int window_bits)
    s->hdist            = 0;
    s->hclen            = 0;
    s->lengths_have     = 0;
-   s->clcodes_read     = 0;
    s->clcode_built     = 0;
 
    s->copy_len         = 0;
@@ -1375,7 +1372,6 @@ int rinflate_process(void *data, size_t *read, size_t *wrote)
             else if (s->btype == 2)
             {
                s->lengths_have = 0;
-               s->clcodes_read = 0;
                s->hlit = s->hdist = s->hclen = -1;
                s->phase = RINF_DYN_TABLE;
             }
@@ -1452,30 +1448,28 @@ int rinflate_process(void *data, size_t *read, size_t *wrote)
                s->hlit  = rinf_getbits(s, 5) + 257;
                s->hdist = rinf_getbits(s, 5) + 1;
                s->hclen = rinf_getbits(s, 4) + 4;
-               s->clcodes_read = 0;
                s->clcode_built = 0;
-               /* Only the code-length alphabet has implicit zeros.
-                * The other two alphabets encode even zero runs. */
-               memset(s->cl_lengths, 0, sizeof(s->cl_lengths));
             }
-            /* read hclen code-length-code lengths */
+            if (!s->clcode_built)
             {
-               while (s->clcodes_read < s->hclen)
+               uint64_t bits;
+               int i, count = 3 * s->hclen;
+               /* At most 19 three-bit lengths fit in the bit buffer,
+                * even with seven bits left over from the last byte.
+                * Reuse lengths until the lookup is ready. */
+               if (!rinf_need(s, count)) goto suspend;
+               bits = s->bitbuf;
+               s->bitbuf >>= count;
+               s->bitcnt  -= count;
+               memset(s->lengths, 0, 19);
+               for (i = 0; i < s->hclen; i++)
                {
-                  if (!rinf_need(s, 3)) goto suspend;
-                  s->cl_lengths[rinf_clc_order[s->clcodes_read]] =
-                     (uint8_t)rinf_getbits(s, 3);
-                  s->clcodes_read++;
+                  s->lengths[rinf_clc_order[i]] = (uint8_t)(bits & 7);
+                  bits >>= 3;
                }
-               if (!s->clcode_built)
-               {
-                  /* Borrow lencode until the literal/length alphabet is
-                   * ready, including across input buffer boundaries. */
-                  if (!rinf_build(s, s->cl_lengths, 19,
-                           RINF_TABLE_CL))
-                     { s->error = 1; goto error; }
-                  s->clcode_built = 1;
-               }
+               if (!rinf_build(s, s->lengths, 19, RINF_TABLE_CL))
+                  { s->error = 1; goto error; }
+               s->clcode_built = 1;
             }
             /* Code-length codes fit entirely in the seven-bit lookup.
              * Leave a repeat and its extra bits in the bit buffer until
