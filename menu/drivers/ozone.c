@@ -14977,6 +14977,18 @@ static void ozone_layout_footer(ozone_handle_t *ozone,
    ozone->footer_labels.pad_find.show = false;
 }
 
+static bool ozone_footer_pages_fit(ozone_handle_t *ozone,
+      float margin, float size, float gap, float padding)
+{
+   ozone_footer_label_t *label = &ozone->footer_labels.page_navigation;
+   label->x = margin + 2 * (size + gap);
+   return ozone->depth > 1 && !ozone->more_open
+         && !(ozone->flags & OZONE_FLAG_CURSOR_IN_SIDEBAR)
+         && !(ozone->flags2 & (OZONE_FLAG2_WANT_FULLSCREEN_THUMBNAILS
+               | OZONE_FLAG2_SHOW_FULLSCREEN_THUMBNAILS))
+         && label->x + label->width < ozone->footer_labels.pad_find.x - padding * 2;
+}
+
 static void ozone_draw_footer_primary(ozone_handle_t *ozone,
       const ozone_footer_label_t *label, unsigned dims, float icon_size,
       float icon_padding, float baseline)
@@ -15051,7 +15063,7 @@ static void ozone_draw_footer(
    unsigned separator                     = video_info->menu.ozone_header_separator;
    const ozone_footer_label_t *random_label = &ozone->footer_labels.random_generic;
    menu_entry_t *selected_entry = &ozone->draw_entry.entry;
-   bool check_reset, is_setting;
+   bool check_reset, is_setting, combo, more_right;
 
    /* Borrow the cached text; the widest variant reserves a stable slot. */
    ozone->footer_labels.ok.str =
@@ -15144,11 +15156,10 @@ static void ozone_draw_footer(
 
    ozone->footer_labels.reset_to_default.show      = is_setting;
 
-   ozone->footer_labels.combo_right.show           =
-            !ozone->footer_labels.fullscreen_thumbnails.show
+   combo = !ozone->footer_labels.fullscreen_thumbnails.show
          && ozone_combo_row_selected(selection);
-   ozone->footer_labels.combo_left.show            =
-         ozone->footer_labels.combo_right.show;
+   ozone->footer_labels.combo_right.show = combo;
+   ozone->footer_labels.combo_left.show  = combo;
 
    ozone->footer_labels.help.show                  =
             !ozone->footer_labels.metadata_override.show
@@ -15178,6 +15189,19 @@ static void ozone_draw_footer(
       ozone_draw_footer_pad_find(ozone, icons_tex, p_disp, userdata,
             video_dims, mymat, col, icon_size, icon_y, icon_spacer,
             icon_padding_small, footer_text_y, footer_margin);
+
+   /* A combination consumes both directions even when its controls
+    * overflow. Measure after Press to Find has taken its space. */
+   ozone->footer_labels.page_navigation.show = !empty_browser && !combo
+         && ozone_footer_pages_fit(ozone, footer_margin, icon_size,
+               icon_padding_small, icon_padding)
+         && !(check_reset ? is_setting : ozone_is_current_entry_settings(selection));
+   more_right = ozone->footer_labels.more.show && ozone->depth == 1
+         && !ozone->more_open && !(ozone->flags & OZONE_FLAG_CURSOR_IN_SIDEBAR)
+         && !(ozone->flags2 & (OZONE_FLAG2_SHOW_FULLSCREEN_THUMBNAILS
+               | OZONE_FLAG2_WANT_FULLSCREEN_THUMBNAILS))
+         && (ozone->show_sidebar || (entries_end && selection == entries_end - 1
+               && !(check_reset ? is_setting : ozone_is_current_entry_settings(selection))));
 
    /* Separator */
    if (separator)
@@ -15223,16 +15247,17 @@ static void ozone_draw_footer(
                mymat);
 
          /* Use the same actions as the overflow list. */
+#define OZONE_FOOTER_CONTROL(control, at) do { \
+   unsigned icon = ozone_button_icon(ozone, (control), video_dims, \
+         icon_size, (at), footer_text_y); \
+   if (icon != OZONE_ENTRIES_ICONS_TEXTURE_LAST) \
+      ozone_draw_icon(p_disp, userdata, video_dims, icon_size, icon_size, \
+            icons_tex[icon], (at), icon_y, 0.0f, 1.0f, col, mymat); \
+} while (0)
 #define OZONE_FOOTER_BUTTON(field) do { \
    const ozone_footer_label_t *item = &ozone->footer_labels.field; \
    if (item->show) \
-   { \
-      unsigned icon = ozone_button_icon(ozone, (enum menu_action)item->action, \
-            video_dims, icon_size, item->x, footer_text_y); \
-      if (icon != OZONE_ENTRIES_ICONS_TEXTURE_LAST) \
-         ozone_draw_icon(p_disp, userdata, video_dims, icon_size, icon_size, \
-               icons_tex[icon], item->x, icon_y, 0.0f, 1.0f, col, mymat); \
-   } \
+      OZONE_FOOTER_CONTROL((enum menu_action)item->action, item->x); \
 } while (0)
          OZONE_FOOTER_BUTTON(ok);
          OZONE_FOOTER_BUTTON(back);
@@ -15242,37 +15267,8 @@ static void ozone_draw_footer(
          OZONE_FOOTER_BUTTON(fullscreen_thumbnails);
          OZONE_FOOTER_BUTTON(metadata_override);
 
-         /* > A combination's row: Right and Left */
-         if (ozone->footer_labels.combo_right.show)
-         {
-            ozone_draw_icon(
-                  p_disp,
-                  userdata,
-                  video_dims,
-                  icon_size,
-                  icon_size,
-                  icons_tex[OZONE_ENTRIES_ICONS_TEXTURE_INPUT_DPAD_R],
-                  ozone->footer_labels.combo_right.x,
-                  icon_y,
-                  0.0f,
-                  1.0f,
-                  col,
-                  mymat);
-            ozone_draw_icon(
-                  p_disp,
-                  userdata,
-                  video_dims,
-                  icon_size,
-                  icon_size,
-                  icons_tex[OZONE_ENTRIES_ICONS_TEXTURE_INPUT_DPAD_L],
-                  ozone->footer_labels.combo_left.x,
-                  icon_y,
-                  0.0f,
-                  1.0f,
-                  col,
-                  mymat);
-         }
-
+         OZONE_FOOTER_BUTTON(combo_right);
+         OZONE_FOOTER_BUTTON(combo_left);
          OZONE_FOOTER_BUTTON(reset_to_default);
          OZONE_FOOTER_BUTTON(help);
          OZONE_FOOTER_BUTTON(clear_setting);
@@ -15280,6 +15276,15 @@ static void ozone_draw_footer(
          OZONE_FOOTER_BUTTON(scan);
          OZONE_FOOTER_BUTTON(manage);
 #undef OZONE_FOOTER_BUTTON
+         if (ozone->footer_labels.page_navigation.show)
+         {
+            OZONE_FOOTER_CONTROL(MENU_ACTION_LEFT, footer_margin);
+            OZONE_FOOTER_CONTROL(MENU_ACTION_RIGHT,
+                  footer_margin + icon_size + icon_padding_small);
+         }
+         if (more_right)
+            OZONE_FOOTER_CONTROL(MENU_ACTION_RIGHT, ozone->footer_labels.more.x);
+#undef OZONE_FOOTER_CONTROL
       }
 
       gfx_display_blend_end(dispctx, userdata);
@@ -15504,18 +15509,9 @@ static void ozone_draw_footer(
             1.0f,
             false);
 
-   ozone->footer_labels.page_navigation.show =
-            !empty_browser && ozone->depth > 1
-         && !(ozone->flags & OZONE_FLAG_CURSOR_IN_SIDEBAR)
-         && !(ozone->flags2 & (OZONE_FLAG2_WANT_FULLSCREEN_THUMBNAILS
-               | OZONE_FLAG2_SHOW_FULLSCREEN_THUMBNAILS))
-         && !(check_reset ? is_setting : ozone_is_current_entry_settings(selection))
-         && ozone->footer_labels.page_navigation.width
-               < ozone->footer_labels.pad_find.x - footer_margin - icon_padding * 2;
-   ozone->footer_labels.page_navigation.x = footer_margin;
    if (ozone->footer_labels.page_navigation.show)
       gfx_display_draw_text(ozone->fonts.footer.font,
-            ozone->footer_labels.page_navigation.str, footer_margin,
+            ozone->footer_labels.page_navigation.str, ozone->footer_labels.page_navigation.x,
             footer_text_y, video_dims, ozone->theme->text_rgba,
             TEXT_ALIGN_LEFT, 1.0f, false, 1.0f, false);
 
@@ -15527,17 +15523,11 @@ static void ozone_draw_footer(
             footer_text_y, video_dims, ozone->theme->text_rgba,
             TEXT_ALIGN_LEFT, 1.0f, false, 1.0f, false);
 
-      gfx_display_draw_text(ozone->fonts.footer.font,
-            (ozone->depth == 1
-                  && (ozone->show_sidebar || (entries_end
-                        && selection == entries_end - 1
-                        && !(check_reset ? is_setting : ozone_is_current_entry_settings(selection))))
-                  && !(ozone->flags & OZONE_FLAG_CURSOR_IN_SIDEBAR)
-                  && !(ozone->flags2 & (OZONE_FLAG2_SHOW_FULLSCREEN_THUMBNAILS
-                        | OZONE_FLAG2_WANT_FULLSCREEN_THUMBNAILS))) ? ">" : "...",
-            ozone->footer_labels.more.x + icon_size / 2,
-            footer_text_y, video_dims, ozone->theme->text_rgba,
-            TEXT_ALIGN_CENTER, 1.0f, false, 1.0f, false);
+      if (!more_right)
+         gfx_display_draw_text(ozone->fonts.footer.font, "...",
+               ozone->footer_labels.more.x + icon_size / 2,
+               footer_text_y, video_dims, ozone->theme->text_rgba,
+               TEXT_ALIGN_CENTER, 1.0f, false, 1.0f, false);
    }
 
    /* Core title or Switch icon */
@@ -17531,14 +17521,6 @@ static enum menu_action ozone_footer_action(
       ozone_handle_t *ozone, unsigned x)
 {
    ozone_footer_label_t *labels[16];
-   const enum menu_action actions[] = {
-      MENU_ACTION_OK, MENU_ACTION_CANCEL, MENU_ACTION_RESUME,
-      MENU_ACTION_SEARCH, MENU_ACTION_SEARCH, MENU_ACTION_SCAN,
-      MENU_ACTION_SCAN, MENU_ACTION_SCAN, MENU_ACTION_SCAN,
-      MENU_ACTION_RIGHT, MENU_ACTION_LEFT, MENU_ACTION_START,
-      MENU_ACTION_INFO, MENU_ACTION_START, MENU_ACTION_START,
-      MENU_ACTION_INFO
-   };
    float icon_size    = 35 * ozone->last_scale_factor;
    float text_padding = 8 * ozone->last_scale_factor / 5;
    size_t i;
@@ -17569,13 +17551,7 @@ static enum menu_action ozone_footer_action(
          text_width = MIN(text_width, ozone->footer_labels.primary_width);
       if (label->show && x >= label->x
             && x <= label->x + icon_size + text_padding + text_width)
-      {
-         enum menu_action action = actions[i];
-         if (label == &ozone->footer_labels.fullscreen_thumbnails
-               && *ozone->savestate_thumbnail_file_path)
-            action = MENU_ACTION_SEARCH;
-         return action;
-      }
+         return (enum menu_action)label->action;
    }
    return MENU_ACTION_NOOP;
 }

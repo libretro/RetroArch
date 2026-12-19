@@ -322,6 +322,39 @@ static void check_button_icons(ozone_handle_t *ozone)
          == OZONE_ENTRIES_ICONS_TEXTURE_INPUT_BTN_U && footer_width_calls == 1,
          "pointer mode keeps the native search icon without measuring text");
    menu->legend_pointer = false;
+   {
+      struct retro_keybind *direction = input_config_bind_edit(0,
+            RETRO_DEVICE_ID_JOYPAD_RIGHT);
+      unsigned saved = direction->joykey;
+      unsigned key = RETRO_KEYBIND_KEY(direction);
+      bool unified = config_get_ptr()->bools.menu_unified_controls;
+      direction->joykey = 42;
+      CHECK(ozone_button_icon(ozone, MENU_ACTION_RIGHT, dims, 20, 0, 40)
+            == OZONE_ENTRIES_ICONS_TEXTURE_INPUT_BTN_L,
+            "a remapped page direction uses its physical face");
+      direction->joykey = HAT_MAP(0, HAT_LEFT_MASK);
+      CHECK(ozone_button_icon(ozone, MENU_ACTION_RIGHT, dims, 20, 0, 40)
+            == OZONE_ENTRIES_ICONS_TEXTURE_INPUT_DPAD_L,
+            "a reversed direction follows the primary hat");
+      menu->legend_pointer = true;
+      CHECK(ozone_button_icon(ozone, MENU_ACTION_RIGHT, dims, 20, 0, 40)
+            == OZONE_ENTRIES_ICONS_TEXTURE_INPUT_DPAD_R,
+            "pointer mode keeps the native direction");
+      menu->legend_pointer = false;
+      menu->legend_keyboard = true;
+      config_get_ptr()->bools.menu_unified_controls = false;
+      CHECK(string_is_equal(menu_button_label(MENU_ACTION_LEFT), "Left")
+            && string_is_equal(menu_button_label(MENU_ACTION_RIGHT), "Right"),
+            "menu arrow keys follow the fixed keyboard shortcuts");
+      config_get_ptr()->bools.menu_unified_controls = true;
+      RETRO_KEYBIND_SET_KEY(direction, RETROK_d);
+      CHECK(string_is_equal(menu_button_label(MENU_ACTION_RIGHT), "D"),
+            "a unified directional binding follows its key");
+      RETRO_KEYBIND_SET_KEY(direction, key);
+      direction->joykey = saved;
+      config_get_ptr()->bools.menu_unified_controls = unified;
+      menu->legend_keyboard = false;
+   }
    input_config_bind_edit(0, search)->joykey = HAT_MAP(0, HAT_DOWN_MASK);
    CHECK(ozone_button_icon(ozone, MENU_ACTION_SEARCH, dims, 8, 0, 40)
          == OZONE_ENTRIES_ICONS_TEXTURE_INPUT_DPAD_D,
@@ -359,6 +392,16 @@ static void check_footer_font_refresh(ozone_handle_t *ozone)
    ozone->fonts.footer.font = &font;
    footer_width_unit = 8;
    ozone_cache_footer_labels(ozone);
+   CHECK(!strstr(ozone->footer_labels.page_navigation.str, "Left/Right"),
+         "page caption leaves the controls to the active bindings");
+   ozone->depth = 2;
+   ozone->footer_labels.pad_find.x = 130 + ozone->footer_labels.page_navigation.width;
+   CHECK(ozone_footer_pages_fit(ozone, 40, 35, 1.6f, 8),
+         "two navigation controls and caption fit with one pixel to spare");
+   ozone->footer_labels.pad_find.x -= 2;
+   CHECK(!ozone_footer_pages_fit(ozone, 40, 35, 1.6f, 8),
+         "drop both controls with the caption before they overlap Press to Find");
+   ozone->depth = 0;
    original_width = ozone->footer_labels.back.width;
    original_label = ozone->footer_labels.back.str;
    footer_width_calls = 0;
@@ -447,6 +490,15 @@ static void check_footer(ozone_handle_t *ozone, unsigned width,
                   + (j < 2 ? MIN(labels[j]->width, ozone->footer_labels.primary_width)
                         : labels[j]->width) + 36.6f * scale <= labels[i]->x,
                   "visible hints overlap");
+   }
+   if (ozone->footer_labels.fullscreen_thumbnails.show)
+   {
+      /* A path can change between drawing the footer and release. */
+      ozone->savestate_thumbnail_file_path[0] = 'x';
+      CHECK(ozone_footer_action(ozone,
+            (unsigned)(ozone->footer_labels.fullscreen_thumbnails.x + 5 * scale))
+            == MENU_ACTION_START, "dispatch the action shown at layout");
+      ozone->savestate_thumbnail_file_path[0] = 0;
    }
    CHECK(ozone->footer_labels.combo_left.show
          == ozone->footer_labels.combo_right.show,

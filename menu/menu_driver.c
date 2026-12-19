@@ -9623,6 +9623,14 @@ static INLINE unsigned menu_button_id(enum menu_action action,
          return ((action == MENU_ACTION_OK) !=
                settings->bools.input_menu_swap_ok_cancel_buttons)
                ? RETRO_DEVICE_ID_JOYPAD_A : RETRO_DEVICE_ID_JOYPAD_B;
+      case MENU_ACTION_UP:
+         return RETRO_DEVICE_ID_JOYPAD_UP;
+      case MENU_ACTION_DOWN:
+         return RETRO_DEVICE_ID_JOYPAD_DOWN;
+      case MENU_ACTION_LEFT:
+         return RETRO_DEVICE_ID_JOYPAD_LEFT;
+      case MENU_ACTION_RIGHT:
+         return RETRO_DEVICE_ID_JOYPAD_RIGHT;
       case MENU_ACTION_SEARCH:
          return RETRO_DEVICE_ID_JOYPAD_X;
       case MENU_ACTION_SCAN:
@@ -15634,7 +15642,6 @@ static const char *menu_button_resolve(enum menu_action action,
       *icon = RARCH_FIRST_CUSTOM_BIND;
    if (id >= RARCH_FIRST_CUSTOM_BIND)
       return NULL;
-   bind = input_config_bind(menu->legend_port, id);
    if (menu->legend_keyboard || pad >= MAX_USERS || !menu->legend_profile)
    {
       if (settings->bools.menu_unified_controls)
@@ -15642,7 +15649,7 @@ static const char *menu_button_resolve(enum menu_action action,
          /* Keep only a descriptor index. An edit or port change
           * invalidates the hit as soon as the bound key differs. */
          static uint8_t last[RARCH_FIRST_CUSTOM_BIND];
-         unsigned key = RETRO_KEYBIND_KEY(bind);
+         unsigned key = RETRO_KEYBIND_KEY(input_config_bind(menu->legend_port, id));
          unsigned k = last[id];
          if (!key)
             return NULL;
@@ -15658,6 +15665,10 @@ static const char *menu_button_resolve(enum menu_action action,
       }
       switch (action)
       {
+         case MENU_ACTION_UP:     return "Up";
+         case MENU_ACTION_DOWN:   return "Down";
+         case MENU_ACTION_LEFT:   return "Left";
+         case MENU_ACTION_RIGHT:  return "Right";
          case MENU_ACTION_OK:     return "Enter";
          case MENU_ACTION_CANCEL: return "Bksp";
          case MENU_ACTION_SEARCH: return "/";
@@ -15670,6 +15681,7 @@ static const char *menu_button_resolve(enum menu_action action,
       }
    }
 
+   bind = input_config_bind(menu->legend_port, id);
    pos = menu_button_position(pad, id, bind);
    if (pos >= RARCH_FIRST_CUSTOM_BIND)
    {
@@ -15701,7 +15713,7 @@ static const char *menu_button_resolve(enum menu_action action,
       if ((label = input_autoconf_physical_label(pad, bind)))
          return label;
       if (pos < RARCH_FIRST_CUSTOM_BIND)
-         return menu_button_default_label(pos, family);
+         return position ? NULL : menu_button_default_label(pos, family);
       return key < ARRAY_SIZE(numbers) ? numbers[key] : NULL;
    }
    if (position)
@@ -15723,6 +15735,11 @@ static const char *menu_button_resolve(enum menu_action action,
          return name;
       }
    }
+   /* A native D-pad icon already identifies the direction. Text-only
+    * drivers still get the translated name. */
+   if (position && pos >= RETRO_DEVICE_ID_JOYPAD_UP
+         && pos <= RETRO_DEVICE_ID_JOYPAD_RIGHT)
+      return NULL;
    if (icon)
       *icon = pos;
    return menu_button_default_label(pos, family);
