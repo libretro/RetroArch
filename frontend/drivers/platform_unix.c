@@ -1453,8 +1453,7 @@ static bool device_is_game_console(const char *name)
  * unset after the intent has been read.
  * ------------------------------------------------------------------- */
 
-/* Clears and reports a pending Java exception; every JNI call below
- * can leave one and must be followed by this check. */
+/* Clear and report pending Java exceptions before continuing with JNI. */
 static bool android_env_exception(JNIEnv *env, const char *what)
 {
    if (!(*env)->ExceptionCheck(env))
@@ -1463,6 +1462,17 @@ static bool android_env_exception(JNIEnv *env, const char *what)
    __android_log_print(ANDROID_LOG_WARN,
       "RetroArch", "[ENV] Derivation failed: %s.\n", what);
    return true;
+}
+
+/* A non-null element is a local reference owned by the caller.
+ * Only a null result needs distinguishing from an array access error. */
+static jstring android_env_string_element(JNIEnv *env, jobjectArray array,
+      jsize index, const char *what)
+{
+   jstring value = (jstring)(*env)->GetObjectArrayElement(env, array, index);
+   if (!value)
+      android_env_exception(env, what);
+   return value;
 }
 
 /* Copies a jstring into buf and releases the local reference. */
@@ -1730,11 +1740,7 @@ static void android_env_launch_paths(JNIEnv *env, struct android_app *app,
       char *buf = paths[i].buf;
       jstring value;
       if (values)
-      {
-         value = (jstring)(*env)->GetObjectArrayElement(env, values, (jsize)i);
-         if (android_env_exception(env, paths[i].key))
-            continue;
-      }
+         value = android_env_string_element(env, values, (jsize)i, paths[i].key);
       else
          value = android_env_string_extra(env, app, intent, paths[i].key);
       if (!value)
@@ -1974,10 +1980,10 @@ static char *android_saf_serialize_tree(JNIEnv *env, jstring tree)
 
 static char *android_saf_tree_path(JNIEnv *env, jobjectArray trees, jsize i)
 {
-   jstring tree = (jstring)(*env)->GetObjectArrayElement(env, trees, i);
+   jstring tree = android_env_string_element(env, trees, i, "SAF tree");
    char *path;
 
-   if (android_env_exception(env, "SAF tree") || !tree)
+   if (!tree)
       return NULL;
    path = android_saf_serialize_tree(env, tree);
    (*env)->DeleteLocalRef(env, tree);
@@ -3987,9 +3993,9 @@ static int frontend_unix_parse_drive_list(void *data, bool load_content)
          jsize count = (*env)->GetArrayLength(env, paths);
          for (i = 0; i < count; i++)
          {
-            jstring path = (jstring)(*env)->GetObjectArrayElement(env, paths, i);
+            jstring path = android_env_string_element(env, paths, i, "volume path");
             const char *str;
-            if (android_env_exception(env, "volume path") || !path)
+            if (!path)
                continue;
             str = (*env)->GetStringUTFChars(env, path, NULL);
             if (str)
