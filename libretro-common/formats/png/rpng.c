@@ -389,7 +389,6 @@ struct rpng
    bool pixels_done;
    bool saw_actl;
    struct png_ihdr ihdr; /* uint32 alignment */
-   uint32_t palette[256];
    uint16_t trns_key[3]; /* RPNG_FLAG_TRNS_KEY */
    /* Populated from cICP / cLLI / mDCV when present (RPNG_FLAG_HAS_HDR). */
    struct rpng_hdr_metadata hdr;
@@ -424,6 +423,9 @@ struct rpng
    unsigned  rows_half;
    uint32_t *rows_even;   /* an Adam7 image's even rows (process->half);
                            * process->half_bpp bytes a pixel when not 0 */
+   /* Zeroed with the decoder. process points here during a decode. */
+   struct rpng_process state;
+   uint32_t palette[256];
 };
 
 static const struct adam7_pass rpng_passes[] = {
@@ -3867,11 +3869,7 @@ static struct rpng_process *rpng_process_init(rpng_t *rpng)
 {
    uint8_t *inflate_buf            = NULL;
    size_t   largest_pass           = 0;
-   /* calloc zeroes all fields (pointers, integers, flags) in one call */
-   struct rpng_process *process    = (struct rpng_process*)calloc(1, sizeof(*process));
-
-   if (!process)
-      return NULL;
+   struct rpng_process *process    = &rpng->state;
 
 #if defined(RPNG_SSSE3_RUNTIME)
    process->ssse3 = (cpu_features_get() & RETRO_SIMD_SSSE3) != 0;
@@ -3887,10 +3885,7 @@ static struct rpng_process *rpng_process_init(rpng_t *rpng)
     * fail the open honestly. */
    if (   !process->stream_backend
        || !process->stream_backend->stream_new)
-   {
-      free(process);
-      return NULL;
-   }
+      goto error;
 
    if (rpng->ihdr.interlace == 1)
       process->inflate_buf_size = rpng_adam7_buf_size(&rpng->ihdr,
@@ -3951,10 +3946,7 @@ static struct rpng_process *rpng_process_init(rpng_t *rpng)
       process->stream = process->stream_backend->stream_new();
 
    if (!process->stream)
-   {
-      free(process);
-      return NULL;
-   }
+      goto error;
 
    process->pool = rpng->pool;
    if (   !(inflate_buf = (uint8_t*)rpng_pool_take(process->pool,
@@ -3977,12 +3969,9 @@ static struct rpng_process *rpng_process_init(rpng_t *rpng)
    return process;
 
 error:
-   if (process)
-   {
-      if (process->stream)
-         process->stream_backend->stream_free(process->stream);
-      free(process);
-   }
+   if (process->stream)
+      process->stream_backend->stream_free(process->stream);
+   memset(process, 0, sizeof(*process));
    return NULL;
 }
 
@@ -4688,7 +4677,7 @@ error:
       if (rpng->process->stream)
          rpng_pool_give_stream(rpng->process->pool,
                rpng->process->stream_backend, rpng->process->stream);
-      free(rpng->process);
+      memset(&rpng->state, 0, sizeof(rpng->state));
       rpng->process = NULL;
    }
    return IMAGE_PROCESS_ERROR;
@@ -4827,7 +4816,6 @@ void rpng_free(rpng_t *rpng)
          else
             free(rpng->process->stream);
       }
-      free(rpng->process);
    }
 
    free(rpng);
