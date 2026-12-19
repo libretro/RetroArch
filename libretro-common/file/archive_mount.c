@@ -69,6 +69,9 @@ typedef struct
    unsigned count;
    retro_atomic_int_t refs;
    retro_atomic_int_t loose_dir;
+#ifdef HAVE_THREADS
+   struct pending_mount *pending;
+#endif
 } layer_t;
 
 typedef struct
@@ -93,11 +96,48 @@ static void leave_layers(void)
    retro_atomic_store_release_int(&busy, 0);
 }
 
+#ifdef HAVE_THREADS
+typedef struct pending_mount
+{
+   layer_t *base;
+   uint8_t *patch;
+   size_t length;
+   sthread_t *thread;
+   slock_t *lock;
+   retro_atomic_int_t ready;
+} pending_mount_t;
+
+/* A caller holds a layer reference. Never wait under the global lock:
+ * other roots and loose files can be used while the delta is checked. */
+static void finish_mount(layer_t *l)
+{
+   pending_mount_t *p = l->pending;
+   if (!p || retro_atomic_load_acquire_int(&p->ready))
+      return;
+   slock_lock(p->lock);
+   if (p->thread)
+   {
+      sthread_join(p->thread);
+      p->thread = NULL;
+      retro_atomic_store_release_int(&p->ready, 1);
+   }
+   slock_unlock(p->lock);
+}
+#endif
+
 static void drop_layer(layer_t *l)
 {
    if (l && retro_atomic_fetch_sub_int(&l->refs, 1) == 1)
    {
       unsigned i;
+#ifdef HAVE_THREADS
+      if (l->pending)
+      {
+         finish_mount(l);
+         slock_free(l->pending->lock);
+         free(l->pending);
+      }
+#endif
       for (i = 0; i < l->count; i++)
          free(l->members[i].decoded);
       free(l->members);
@@ -292,7 +332,12 @@ static layer_t *lookup_root(const char *path, char **relative)
       retro_atomic_fetch_add_int(&l->refs, 1);
    leave_layers();
    if (l)
+   {
+#ifdef HAVE_THREADS
+      finish_mount(l);
+#endif
       *relative = key + l->prefix + (n > l->prefix);
+   }
    return l;
 }
 
@@ -649,9 +694,9 @@ static int64_t delta_read(void *ud, uint64_t off, void *dst, size_t len)
    return done;
 }
 
-/* Consume the patch. Only transfer the base storage after the new
- * directory and both checksums pass, leaving the fallback intact. */
-static layer_t *mount_delta(layer_t *base, uint8_t *patch, size_t left)
+/* Only the immutable root, prefix and reference count are used before
+ * the first reader joins. Keep the base index on any patch failure. */
+static void mount_delta(layer_t *base, uint8_t *patch, size_t left)
 {
    const uint8_t *p = patch;
    delta_header_t header;
@@ -737,20 +782,52 @@ static layer_t *mount_delta(layer_t *base, uint8_t *patch, size_t left)
          || !(l = index_zip(base->root, NULL, pos, NULL, d)))
       goto fail;
    d->patch = patch;
-   l->delta = d;
-   l->from_delta = true;
-   l->mapping = base->mapping;
-   l->bytes = base->bytes;
-   base->mapping = NULL;
-   base->bytes = NULL;
-   return l;
+   free(base->members);
+   rzip_archive_close(base->zip);
+   base->members = l->members;
+   base->count = l->count;
+   base->zip = l->zip;
+   base->length = pos;
+   base->delta = d;
+   base->from_delta = true;
+   free(l);
+   return;
 fail:
    if (d)
       free(d->spans);
    free(d);
    free(patch);
-   return NULL;
 }
+
+#ifdef HAVE_THREADS
+static void mount_delta_worker(void *data)
+{
+   pending_mount_t *p = (pending_mount_t*)data;
+   mount_delta(p->base, p->patch, p->length);
+}
+
+static bool start_mount(layer_t *l, uint8_t *patch, size_t length)
+{
+   pending_mount_t *p = (pending_mount_t*)calloc(1, sizeof(*p));
+   if (!p)
+      return false;
+   if ((p->lock = slock_new()))
+   {
+      p->base = l;
+      p->patch = patch;
+      p->length = length;
+      retro_atomic_int_init(&p->ready, 0);
+      if ((p->thread = sthread_create(mount_delta_worker, p)))
+      {
+         l->pending = p;
+         return true;
+      }
+      slock_free(p->lock);
+   }
+   free(p);
+   return false;
+}
+#endif
 
 static int offset_cmp(const void *a, const void *b)
 {
@@ -937,12 +1014,10 @@ void file_archive_mount(unsigned slot, const char *root, const char *name)
          && (l = open_base(root, path))
          && filestream_read_file(delta, &patch, &count))
    {
-      layer_t *updated = mount_delta(l, (uint8_t*)patch, count);
-      if (updated)
-      {
-         drop_layer(l);
-         l = updated;
-      }
+#ifdef HAVE_THREADS
+      if (l->length < 4 * 1024 * 1024 || !start_mount(l, (uint8_t*)patch, count))
+#endif
+         mount_delta(l, (uint8_t*)patch, count);
    }
    publish_layer(slot, l);
 }
@@ -988,6 +1063,10 @@ static layer_t *retain_slot(unsigned slot)
    if (l)
       retro_atomic_fetch_add_int(&l->refs, 1);
    leave_layers();
+#ifdef HAVE_THREADS
+   if (l)
+      finish_mount(l);
+#endif
    return l;
 }
 

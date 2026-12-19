@@ -8,6 +8,9 @@
 #include <streams/file_stream.h>
 #include <streams/data_transfer_file.h>
 #include <retro_dirent.h>
+#ifdef HAVE_THREADS
+#include <rthreads/rthreads.h>
+#endif
 
 static bool install(const char *path)
 {
@@ -40,6 +43,15 @@ static void check_batch(void)
    file_archive_mount(0, NULL, NULL);
 }
 
+static void read_changed_icon(void *ud)
+{
+   int64_t len;
+   void *data;
+   assert(filestream_read_file("assets/icons/007", &data, &len));
+   assert(len == 8192 && *(char*)data == *(const char*)ud);
+   free(data);
+}
+
 static void check_directory_delta(void)
 {
    int64_t len;
@@ -51,14 +63,36 @@ static void check_directory_delta(void)
    assert(len > 0 && len < 256);
    file_archive_mount(0, NULL, NULL);
    file_archive_mount(0, "assets", "icons.zip");
+   /* Replacing a pending mount must join it even without a reader. */
+   file_archive_mount(0, NULL, NULL);
+   file_archive_mount(0, "assets", "icons.zip");
+#ifdef HAVE_THREADS
+   {
+      unsigned i;
+      sthread_t *readers[4];
+      for (i = 0; i < 4; i++)
+      {
+         readers[i] = sthread_create(read_changed_icon, (void*)"b");
+         assert(readers[i]);
+      }
+      for (i = 0; i < 4; i++)
+         sthread_join(readers[i]);
+   }
+#endif
    assert(file_archive_validator(0, "assets", "icons.zip", 1, tag, sizeof(tag)));
    assert(!strcmp(tag, "\"icons\""));
-   assert(filestream_read_file("assets/icons/007", &data, &len));
-   assert(len == 64 && *(char*)data == 'b');
-   free(data);
+   read_changed_icon((void*)"b");
    assert(filestream_read_file("assets/icons/511", &data, &len));
-   assert(len == 64 && *(char*)data == 'a');
+   assert(len == 8192 && *(char*)data == 'a');
    free(data);
+   file_archive_mount(0, NULL, NULL);
+   /* Damage the target checksum. The first read must see the base. */
+   assert(filestream_read_file("assets/icons.zip.delta", &data, &len));
+   ((uint8_t*)data)[8] ^= 1;
+   assert(filestream_write_file("assets/icons.zip.delta", data, len));
+   free(data);
+   file_archive_mount(0, "assets", "icons.zip");
+   read_changed_icon((void*)"a");
    file_archive_mount(0, NULL, NULL);
 }
 

@@ -43,7 +43,7 @@ with tempfile.TemporaryDirectory() as work:
         with zipfile.ZipFile(name, "w") as archive:
             for i in range(512):
                 payload = value if i == 7 else b"a"
-                archive.writestr(zipfile.ZipInfo(f"icons/{i:03}"), payload + bytes(63))
+                archive.writestr(zipfile.ZipInfo(f"icons/{i:03}"), payload + bytes(8191))
     # A large enough batch to use parallel verification when enabled.
     with zipfile.ZipFile("batch.zip", "w", zipfile.ZIP_DEFLATED) as archive:
         for i in range(32):
