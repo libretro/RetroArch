@@ -1800,7 +1800,8 @@ void driver_set_nonblock_state(void)
       audio_driver_set_nonblock_state(audio_sync ? enable : true);
 }
 
-#if defined(HAVE_MENU) && defined(HAVE_THREADS) && (defined(HAVE_XMB) || defined(HAVE_OZONE))
+#if defined(HAVE_MENU) && defined(HAVE_THREADS) && \
+      (defined(HAVE_XMB) || defined(HAVE_OZONE) || defined(HAVE_MATERIALUI))
 #define HAVE_MENU_FONT_PRELOAD
 /* Resolve paths on the main thread. The live menu takes its own
  * references by path, so a change of theme still loads the right face. */
@@ -1813,6 +1814,19 @@ static font_preload_t *menu_preload_fonts(const settings_t *settings)
    char second[PATH_MAX_LENGTH];
    if (!driver || !*assets)
       return NULL;
+#ifdef HAVE_MATERIALUI
+   if (string_is_equal(driver, "glui"))
+   {
+      /* MaterialUI shares one face across the title, list and hint. */
+      if (!lang)
+      {
+         fill_pathname_join_special(first, assets,
+               "glui" PATH_DEFAULT_SLASH() FILE_PATH_TTF_FONT, sizeof(first));
+         return font_driver_preload_begin(first, NULL);
+      }
+   }
+   else
+#endif
 #ifdef HAVE_OZONE
    if (string_is_equal(driver, "ozone"))
    {
