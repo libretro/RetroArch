@@ -4424,18 +4424,24 @@ int retro_vfs_file_rename_impl(const char *old_path, const char *new_path)
 #if defined(ANDROID) && defined(HAVE_SAF)
       if (path_is_saf(old_path) && path_is_saf(new_path))
       {
-         int ret;
+         int ret = -1;
+         size_t prefix;
          struct retro_vfs_saf_path_buffer old_saf, new_saf;
          if (!retro_vfs_path_buffer_saf(&old_saf, old_path))
             return -1;
-         if (!retro_vfs_path_buffer_saf(&new_saf, new_path))
+
+         /* Include the separator so a longer tree cannot match a prefix.
+          * Different escapes can still denote the same decoded tree. */
+         prefix = (size_t)(old_saf.view.path - old_path);
+         if (old_path[prefix - 1] == '/' && !strncmp(old_path, new_path, prefix))
+            ret = retro_vfs_file_rename_saf(old_saf.view.tree, old_saf.view.path,
+                  old_saf.view.tree, new_path + prefix);
+         else if (retro_vfs_path_buffer_saf(&new_saf, new_path))
          {
-            retro_vfs_path_buffer_free_saf(&old_saf);
-            return -1;
+            ret = retro_vfs_file_rename_saf(old_saf.view.tree, old_saf.view.path,
+                  new_saf.view.tree, new_saf.view.path);
+            retro_vfs_path_buffer_free_saf(&new_saf);
          }
-         ret = retro_vfs_file_rename_saf(old_saf.view.tree, old_saf.view.path,
-               new_saf.view.tree, new_saf.view.path);
-         retro_vfs_path_buffer_free_saf(&new_saf);
          retro_vfs_path_buffer_free_saf(&old_saf);
          return ret;
       }

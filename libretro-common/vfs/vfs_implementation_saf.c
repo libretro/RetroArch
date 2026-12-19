@@ -633,7 +633,7 @@ int retro_vfs_file_rename_saf(const char *old_tree, const char *old_path, const 
    bool ret;
 
    /* A document can only be renamed within the tree it was granted through */
-   if (strcmp(old_tree, new_tree) != 0)
+   if (old_tree != new_tree && strcmp(old_tree, new_tree) != 0)
       return -1;
 
    if (vfs_saf_get_jni_env == NULL)

@@ -160,6 +160,22 @@ int main(void)
    check(copy(saf_src, saf_dst2) && same_as(data, BACKING "primary_Tree_empty_copy2.bin"),
          "copy between SAF documents");
 
+   {
+      char *renamed = retro_vfs_path_join_saf(TREE, "renamed.bin");
+      char *other   = retro_vfs_path_join_saf(TREE "2", "renamed.bin");
+      char *escape  = renamed ? strstr(renamed, "%2F") : NULL;
+      check(other && retro_vfs_file_rename_impl(saf_dst, other) == -1,
+            "rename rejects a longer tree with the same prefix");
+      check(renamed && retro_vfs_file_rename_impl(saf_dst, renamed) == 0,
+            "rename within the same serialized tree");
+      if (escape)
+         escape[2] = 'f';
+      check(escape && retro_vfs_file_rename_impl(renamed, saf_dst) == 0,
+            "rename accepts different escapes for the same tree");
+      free(other);
+      free(renamed);
+   }
+
    free(saf_src);
    free(saf_dst);
    free(saf_dst2);
