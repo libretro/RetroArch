@@ -275,6 +275,13 @@ int font_renderer_create_default(
       const char *font_path, unsigned font_size,
       enum font_atlas_format fmt);
 
+/* Renderers that upload the atlas on first draw can populate it
+ * on demand instead of rasterizing every printable ASCII glyph. */
+int font_renderer_create_with_preload(
+      const font_renderer_driver_t **drv,
+      void **handle, const char *font_path, unsigned font_size,
+      enum font_atlas_format fmt, bool preload_ascii);
+
 void font_driver_render_msg(void *data,
       const char *msg, size_t msg_len,
       const struct font_params *params, void *font_data);

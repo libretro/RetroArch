@@ -1603,15 +1603,22 @@ static void *gl2_raster_font_init(void *data,
       bool is_threaded)
 {
    gl2_raster_t   *font  = (gl2_raster_t*)calloc(1, sizeof(*font));
+#if defined(_WIN32) && defined(GL2_FONT_COVERAGE_TEXTURE) && defined(HAVE_MENU)
+   /* Ozone opens six fonts together, each using only part of ASCII. */
+   const bool preload_ascii = !font_path || !*font_path
+         || !string_is_equal(menu_driver_ident(), "ozone");
+#else
+   const bool preload_ascii = true;
+#endif
 
    if (!font)
       return NULL;
 
    font->gl              = (gl2_t*)data;
 
-   if (!font_renderer_create_default(
-            &font->font_driver,
-            &font->font_data, font_path, font_size, FONT_ATLAS_FORMAT_A8))
+   if (!font_renderer_create_with_preload(
+            &font->font_driver, &font->font_data, font_path,
+            font_size, FONT_ATLAS_FORMAT_A8, preload_ascii))
    {
       free(font);
       return NULL;
@@ -1651,7 +1658,10 @@ static void *gl2_raster_font_init(void *data,
                (unsigned)max_tex, (unsigned)max_tex);
    }
 
-   font->respecify = !gl2_raster_font_upload_atlas(font, 0, 0, true);
+   /* Skip the empty atlas upload. The first draw sends the glyphs
+    * requested during layout along with the rest of the texture. */
+   font->respecify = !preload_ascii
+         || !gl2_raster_font_upload_atlas(font, 0, 0, true);
    font->atlas->dirty = font->respecify;
 
    if (font->gl)

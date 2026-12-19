@@ -37,7 +37,25 @@ int main(void)
    if (ok)
    {
       struct font_atlas *at = drv->get_atlas(handle);
-      CHECK(at && at->buffer, "atlas produced");
+      CHECK(at && at->buffer && at->dirty, "ASCII preloaded by default");
+      drv->free(handle);
+   }
+
+   ok = font_renderer_create_with_preload(&drv, &handle,
+         NULL, 16, FONT_ATLAS_FORMAT_A8, false);
+   CHECK(ok, "on-demand font created");
+   if (ok)
+   {
+      struct font_atlas *at = drv->get_atlas(handle);
+      CHECK(at && at->buffer && !at->dirty, "empty atlas before layout");
+      CHECK(drv->get_glyph(handle, 'A') && at && at->dirty,
+            "first lookup populates atlas");
+      if (at)
+      {
+         at->dirty = false;
+         CHECK(drv->get_glyph(handle, 'A') && !at->dirty,
+               "cached glyph requires no new upload");
+      }
       drv->free(handle);
    }
 

@@ -1213,7 +1213,7 @@ static const font_renderer_driver_t font_cache_driver = {
 /* Builds the cache around an opened face; takes @face and @ref */
 static font_cache_t *font_cache_new(const font_rasterizer_t *rast,
       void *face, font_file_ref_t *ref, float font_size,
-      enum font_atlas_format fmt)
+      enum font_atlas_format fmt, bool preload_ascii)
 {
    unsigned x, y, i;
    unsigned cell_w, cell_h;
@@ -1267,8 +1267,9 @@ static font_cache_t *font_cache_new(const font_rasterizer_t *rast,
    c->pending_glyph.advance_x = (int)(font_size + 0.5f);
 
    /* Printable ASCII up front; control characters are never drawn */
-   for (i = 32; i < 127; i++)
-      font_cache_get_glyph(c, i);
+   if (preload_ascii)
+      for (i = 32; i < 127; i++)
+         font_cache_get_glyph(c, i);
 
    return c;
 
@@ -1595,6 +1596,15 @@ int font_renderer_create_default(
       void **handle, const char *font_path, unsigned font_size,
       enum font_atlas_format fmt)
 {
+   return font_renderer_create_with_preload(drv, handle, font_path,
+         font_size, fmt, true);
+}
+
+int font_renderer_create_with_preload(
+      const font_renderer_driver_t **drv,
+      void **handle, const char *font_path, unsigned font_size,
+      enum font_atlas_format fmt, bool preload_ascii)
+{
    static const font_rasterizer_t *font_backends[] = {
 #ifdef HAVE_FREETYPE
       &freetype_font_rasterizer,
@@ -1657,7 +1667,7 @@ int font_renderer_create_default(
                   (float)font_size)))
       {
          font_cache_t *c = font_cache_new(font_backends[i], f, entry,
-               (float)font_size, fmt);
+               (float)font_size, fmt, preload_ascii);
          if (!c)
             break;
          *handle = c;
