@@ -439,7 +439,10 @@ static menu_file_list_cbs_t *menu_cbs_alloc(void)
             (menu_file_list_cbs_t*)mempool_alloc(&menu_cbs_pool);
       /* Pool blocks retain their previous contents. */
       if (cbs)
+      {
+         cbs->file_unit = 0;
          cbs->file_extension_state = MENU_FILE_BROWSER_EXTENSION_STATE_FULL;
+      }
       return cbs;
    }
 }
@@ -570,6 +573,7 @@ void menu_entry_get(menu_entry_t *entry, size_t stack_idx,
    entry_label                = list->list[i].label;
    entry->type                = list->list[i].type;
    entry->entry_idx           = list->list[i].entry_idx;
+   entry->file_metadata       = false;
    entry->setting_type        = 0;
    entry->flags              &= ~MENU_ENTRY_FLAG_BASELINE_DIFFERS;
 
@@ -632,7 +636,32 @@ void menu_entry_get(menu_entry_t *entry, size_t stack_idx,
           && cbs->action_get_value
           && use_representation)
       {
-         cbs->action_get_value(list,
+         if (cbs->file_unit)
+         {
+            if (path_enabled && path)
+               strlcpy(entry->path, path, sizeof(entry->path));
+            if (entry_flags & MENU_ENTRY_FLAG_VALUE_ENABLED)
+            {
+               unsigned v = cbs->data.file_value;
+               entry->file_metadata = true;
+               if (cbs->file_unit == 1)
+                  entry->spacing = snprintf(entry->value, sizeof(entry->value),
+                        "%04u-%02u-%02u", v / 10000, v / 100 % 100, v % 100);
+               else
+               {
+                  static const char *const units[] = {
+                     "B", "KiB", "MiB", "GiB", "TiB", "PiB", "EiB" };
+                  const char *unit = units[cbs->file_unit - 2];
+                  entry->spacing = v % 10
+                     ? snprintf(entry->value, sizeof(entry->value),
+                           "%u.%u %s", v / 10, v % 10, unit)
+                     : snprintf(entry->value, sizeof(entry->value),
+                           "%u %s", v / 10, unit);
+               }
+            }
+         }
+         else
+            cbs->action_get_value(list,
                &entry->spacing, entry->type,
                (unsigned)i, label,
                entry->value,
@@ -736,11 +765,11 @@ static menu_search_terms_t *menu_entries_search_get_terms_internal(void)
       {
          /* Root tabs reuse one stack entry. A Settings query must never
           * become a playlist filter, or vice versa. */
-         if (list->size == 1 && cbs->search && cbs->search->size &&
-               cbs->search->settings_scope !=
+         if (list->size == 1 && cbs->data.search && cbs->data.search->size &&
+               cbs->data.search->settings_scope !=
                menu_settings_search_enabled(list->list[0].label))
-            cbs->search->size = 0;
-         return cbs->search;
+            cbs->data.search->size = 0;
+         return cbs->data.search;
       }
    }
    return NULL;
@@ -758,10 +787,10 @@ static menu_search_terms_t *menu_entries_search_get_terms_alloc(void)
       menu_file_list_cbs_t *cbs = NULL;
       if ((cbs = (menu_file_list_cbs_t*)list->list[list->size - 1].actiondata))
       {
-         if (!cbs->search)
-            cbs->search = (menu_search_terms_t*)
-               calloc(1, sizeof(*cbs->search));
-         return cbs->search;
+         if (!cbs->data.search)
+            cbs->data.search = (menu_search_terms_t*)
+               calloc(1, sizeof(*cbs->data.search));
+         return cbs->data.search;
       }
    }
    return NULL;
@@ -781,9 +810,9 @@ void menu_entries_cbs_free(void *actiondata)
    if (!cbs)
       return;
 
-   if (cbs->search)
-      free(cbs->search);
-   cbs->search = NULL;
+   if (!cbs->file_unit && cbs->data.search)
+      free(cbs->data.search);
+   cbs->data.search = NULL;
 
    mempool_free(&menu_cbs_pool, cbs);
 }
@@ -1005,7 +1034,7 @@ size_t menu_entries_get_title(char *s, size_t len)
    menu_file_list_cbs_t *cbs  = (list && list->size)
       ? (menu_file_list_cbs_t*)list->list[list->size - 1].actiondata
       : NULL;
-   if (cbs && cbs->search && menu_settings_search_active())
+   if (cbs && cbs->data.search && menu_settings_search_active())
    {
       if (!s || !len)
          return 0;
@@ -5893,7 +5922,7 @@ static bool menu_entries_append_internal(
    cbs->enum_idx                   = enum_idx;
    cbs->checked                    = false;
    cbs->setting                    = setting;
-   cbs->search                     = NULL;
+   cbs->data.search                = NULL;
 
    if (!cbs->setting && enum_idx != MSG_UNKNOWN)
    {
@@ -5963,7 +5992,7 @@ void menu_entries_prepend(file_list_t *list,
    cbs->enum_idx                   = enum_idx;
    cbs->checked                    = false;
    cbs->setting                    = menu_setting_find_enum(cbs->enum_idx);
-   cbs->search                     = NULL;
+   cbs->data.search                = NULL;
 
    list->list[idx].actiondata      = cbs;
 

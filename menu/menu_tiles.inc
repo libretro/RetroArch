@@ -2279,7 +2279,14 @@ static void menu_tiles_draw_action_tip(video_frame_info_t *info, int x, int y, i
                               : MENU_ENUM_LABEL_VALUE_MENU_FILE_BROWSER_VIEW_TILES;
    else if (tiles_view.hover == MENU_TILES_SORT_BUTTON && tiles_view.sort.available)
    {
-      label = MENU_ENUM_LABEL_VALUE_PLAYLIST_MANAGER_SORT_MODE;
+      static const enum msg_hash_enums keys[] = {
+         MENU_ENUM_LABEL_VALUE_MENU_BROWSER_SORT_NAME,
+         MENU_ENUM_LABEL_VALUE_MENU_BROWSER_SORT_DATE,
+         MENU_ENUM_LABEL_VALUE_MENU_BROWSER_SORT_SIZE,
+         MENU_ENUM_LABEL_VALUE_MENU_BROWSER_SORT_TYPE
+      };
+      label = tiles_view.grid ? MENU_ENUM_LABEL_VALUE_PLAYLIST_MANAGER_SORT_MODE
+                              : keys[tiles_view.sort.key];
       x -= u;
    }
    else if (tiles_view.grid && tiles_view.search_button &&

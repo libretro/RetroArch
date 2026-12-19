@@ -6503,6 +6503,9 @@ static INLINE bool materialui_entry_ticker(gfx_animation_ctx_ticker_t *ticker,
 {
    ticker->s     = entry->label;
    ticker->s_len = MIN(sizeof(entry->label), NAME_MAX_LENGTH);
+   if (menu_entry_is_filename(entry->type) && (ticker->str == entry->path
+            || ticker->str == entry->rich_label))
+      return gfx_animation_ticker_filename(ticker, text);
    return gfx_animation_ticker_view(ticker, text);
 }
 
@@ -6512,6 +6515,9 @@ static INLINE bool materialui_entry_ticker_smooth(
 {
    ticker->dst_str     = entry->label;
    ticker->dst_str_len = MIN(sizeof(entry->label), NAME_MAX_LENGTH);
+   if (menu_entry_is_filename(entry->type) && (ticker->src_str == entry->path
+            || ticker->src_str == entry->rich_label))
+      return gfx_animation_ticker_smooth_filename(ticker, text);
    return gfx_animation_ticker_smooth_view(ticker, text);
 }
 

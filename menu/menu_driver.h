@@ -58,6 +58,16 @@ RETRO_BEGIN_DECLS
 #define MAX_CHEAT_COUNTERS 6000
 #endif
 
+/* Only shorten rendered file labels. The original path and the user's
+ * extension visibility policy stay with the entry resolver. */
+static INLINE bool menu_entry_is_filename(unsigned type)
+{
+   return type == FILE_TYPE_PLAIN || type == FILE_TYPE_CARCHIVE
+       || type == FILE_TYPE_IN_CARCHIVE || type == FILE_TYPE_IMAGE
+       || type == FILE_TYPE_IMAGEVIEWER || type == FILE_TYPE_MOVIE
+       || type == FILE_TYPE_MUSIC;
+}
+
 #define SCROLL_INDEX_SIZE          (2 * (26 + 2) + 1)
 
 #ifdef __EMSCRIPTEN__

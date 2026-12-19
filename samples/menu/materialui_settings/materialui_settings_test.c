@@ -101,7 +101,7 @@ int main(void)
    results.size = 2;
    tab.label = (char*)MENU_ENUM_LABEL_SETTINGS_TAB_STR;
    tab.actiondata = &frame;
-   frame.search = &search;
+   frame.data.search = &search;
    search.settings_scope = true;
    search.size = 1;
    strlcpy(search.terms[0], "Sync", sizeof(search.terms[0]));

@@ -452,11 +452,11 @@ static void smb_progressive_browser(enum menu_action completion_action,
    {
       file_list_t *stack = MENU_LIST_GET(menu_st->entries.list, 0);
       menu_file_list_cbs_t *cbs = (menu_file_list_cbs_t*)stack->list[stack->size - 1].actiondata;
-      cbs->search = (menu_search_terms_t*)calloc(1, sizeof(*cbs->search));
-      if (!cbs->search)
+      cbs->data.search = (menu_search_terms_t*)calloc(1, sizeof(*cbs->data.search));
+      if (!cbs->data.search)
          goto finish;
-      cbs->search->size = 1;
-      strlcpy(cbs->search->terms[0], ".rom", sizeof(cbs->search->terms[0]));
+      cbs->data.search->size = 1;
+      strlcpy(cbs->data.search->terms[0], ".rom", sizeof(cbs->data.search->terms[0]));
       menu_st->flags |= MENU_ST_FLAG_ENTRIES_NEED_REFRESH | MENU_ST_FLAG_PREVENT_POPULATE;
    }
    menu_driver_iterate(menu_st, disp_get_ptr(), anim_get_ptr(), settings,
@@ -1366,6 +1366,61 @@ int main(int argc, char *argv[])
       return failures ? 1 : 0;
    }
 #endif
+   if (getenv("MENU_TEST_LIST_METADATA"))
+   {
+      unsigned pass;
+      char sample[640];
+      FILE *file;
+      settings_t *settings = config_get_ptr();
+      snprintf(sample, sizeof(sample), "%s/Example (USA).rom", fixture_dir);
+      file = fopen(sample, "wb");
+      if (!file)
+         return 1;
+      fseek(file, 1535, SEEK_SET);
+      fputc(0, file);
+      fclose(file);
+      settings->bools.menu_navigation_browser_filter_supported_extensions_enable = false;
+      for (pass = 0; pass < 3; pass++)
+      {
+         file_list_t *list;
+         size_t i;
+         bool found = false;
+         settings->uints.menu_file_browser_sort = pass == 0 ? MENU_BROWSER_SORT_SIZE
+               : pass == 1 ? MENU_BROWSER_SORT_DATE : MENU_BROWSER_SORT_NAME;
+         CHECK(!generic_action_ok_displaylist_push(NULL, fixture_dir,
+               MENU_ENUM_LABEL_FAVORITES_STR, FILE_TYPE_DIRECTORY, 0, 0,
+               ACTION_OK_DL_CONTENT_LIST), "open local file browser");
+         for (i = 0; i < 32; i++)
+         {
+            menu_driver_iterate(menu_state_get_ptr(), disp_get_ptr(), anim_get_ptr(),
+                  settings, MENU_ACTION_NOOP, cpu_features_get_time_usec());
+            if (!menu_dirwalk_pending() && !menu_displaylist_filebrowser_pending())
+               break;
+            task_queue_wait_timeout(NULL, NULL, 5000000);
+         }
+         list = selection_buf();
+         for (i = 0; i < list->size; i++)
+            if (string_is_equal(list->list[i].path, "Example (USA).rom"))
+            {
+               menu_entry_t entry;
+               MENU_ENTRY_INITIALIZE(entry);
+               entry.flags |= MENU_ENTRY_FLAG_VALUE_ENABLED | MENU_ENTRY_FLAG_PATH_ENABLED;
+               menu_entry_get(&entry, 0, (unsigned)i, list, true);
+               found = true;
+               CHECK(string_is_equal(entry.path, "Example (USA).rom"), "path survives sort");
+               CHECK(pass == 0 ? string_is_equal(entry.value, "1.5 KiB") :
+                     pass == 1 ? strlen(entry.value) == 10 && entry.value[4] == '-'
+                     : !entry.file_metadata, "size, date and recycled ordinary row");
+               fprintf(TEST_OUTPUT, "%s %s\n", entry.path, entry.value);
+            }
+         CHECK(found, "fixture file listed");
+      }
+      menu_entries_clear(selection_buf());
+      remove(sample);
+      remove(cfg_path);
+      rmdir(fixture_dir);
+      return failures ? 1 : 0;
+   }
    media_settings(cfg_path);
    camera_settings();
    large_playlist_progressive(fixture_dir, false);

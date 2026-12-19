@@ -98,7 +98,7 @@ static void check_unicode_headers(ozone_handle_t *ozone)
    stack.list = &stack_item;
    stack.size = 1;
    stack_item.actiondata = cbs;
-   cbs->search = search;
+   cbs->data.search = search;
    cbs->action_get_title = check_short_header;
    menu_st->entries.list = &lists;
    retroarch_config_init();
@@ -1626,7 +1626,7 @@ static void check_settings_search_right(ozone_handle_t *ozone)
    search.size = 1;
    search.settings_scope = true;
    strcpy(search.terms[0], "Sync");
-   frame.search = &search;
+   frame.data.search = &search;
    tab.label = (char*)MENU_ENUM_LABEL_SETTINGS_TAB_STR;
    tab.actiondata = &frame;
    row[0].label = "video_vsync";

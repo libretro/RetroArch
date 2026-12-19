@@ -2435,7 +2435,7 @@ static void lane_settings_search(void)
          menu_file_list_cbs_t *frame = (menu_file_list_cbs_t*)
                stack->list[stack->size - 1].actiondata;
          terms.settings_scope = true;
-         frame->search = &terms;
+         frame->data.search = &terms;
          {
             menu_displaylist_info_t info;
             file_list_t results = {0};
@@ -2445,11 +2445,11 @@ static void lane_settings_search(void)
             menu_displaylist_ctl(DISPLAYLIST_USER_BINDS_LIST, &info, settings);
             CHECK(hdr_list_find(&results, MENU_ENUM_LABEL_VIDEO_SMOOTH) < results.size,
                   "search from Port Controls reaches video settings");
-            frame->search = NULL;
+            frame->data.search = NULL;
             menu_displaylist_ctl(DISPLAYLIST_USER_BINDS_LIST, &info, settings);
             CHECK(results.size && hdr_list_find(&results, MENU_ENUM_LABEL_VIDEO_SMOOTH)
                   == results.size, "leaving search restores the port list");
-            frame->search = &terms;
+            frame->data.search = &terms;
             menu_displaylist_info_free(&info);
             file_list_deinitialize(&results);
          }
@@ -2460,7 +2460,7 @@ static void lane_settings_search(void)
          menu_entry_get(&entry, 0, i, &list, true);
          CHECK(strstr(entry.sublabel, "Video / Scaling") &&
                strstr(entry.sublabel, "pixel edges"), "breadcrumb preserves help");
-         frame->search = NULL;
+         frame->data.search = NULL;
          file_list_pop(stack, NULL);
       }
       else

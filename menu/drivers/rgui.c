@@ -8051,7 +8051,10 @@ static void rgui_render(void *data, unsigned dims,
             else
                ticker_smooth.src_str  = entry->path;
 
-            gfx_animation_ticker_smooth_view(&ticker_smooth, &draw_text);
+            if (menu_entry_is_filename(entry->type))
+               gfx_animation_ticker_smooth_filename(&ticker_smooth, &draw_text);
+            else
+               gfx_animation_ticker_smooth_view(&ticker_smooth, &draw_text);
          }
          else
          {
@@ -8062,7 +8065,10 @@ static void rgui_render(void *data, unsigned dims,
                ticker.str             = entry->path;
             ticker.selected           = entry_selected;
 
-            gfx_animation_ticker_view(&ticker, &draw_text);
+            if (menu_entry_is_filename(entry->type))
+               gfx_animation_ticker_filename(&ticker, &draw_text);
+            else
+               gfx_animation_ticker_view(&ticker, &draw_text);
          }
 
          /* Print entry title */

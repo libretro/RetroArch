@@ -6321,7 +6321,12 @@ XMB_NOINLINE static int xmb_draw_item(
       ticker_smooth.dst_str_len = sizeof(tmp);
 
       if (ticker_smooth.src_str)
-         gfx_animation_ticker_smooth_view(&ticker_smooth, &draw_text);
+      {
+         if (list->browser_sortable && menu_entry_is_filename(entry->type))
+            gfx_animation_ticker_smooth_filename(&ticker_smooth, &draw_text);
+         else
+            gfx_animation_ticker_smooth_view(&ticker_smooth, &draw_text);
+      }
    }
    else
    {
@@ -6332,7 +6337,12 @@ XMB_NOINLINE static int xmb_draw_item(
       ticker.s_len              = sizeof(tmp);
 
       if (ticker.str)
-         gfx_animation_ticker_view(&ticker, &draw_text);
+      {
+         if (list->browser_sortable && menu_entry_is_filename(entry->type))
+            gfx_animation_ticker_filename(&ticker, &draw_text);
+         else
+            gfx_animation_ticker_view(&ticker, &draw_text);
+      }
    }
 
    if (vertical_fade_factor && i != current)
@@ -12231,6 +12241,7 @@ static int xmb_pointer_up(void *userdata,
    size_t selection           = menu_st->selection_ptr;
    menu_list_t *menu_list     = menu_st->entries.list;
    unsigned end               = (unsigned)MENU_LIST_GET_SELECTION(menu_list, 0)->size;
+   bool browser               = MENU_LIST_GET_SELECTION(menu_list, 0)->browser_sortable;
    bool missed_press          = false;
 
    if (!xmb)
@@ -12351,7 +12362,7 @@ static int xmb_pointer_up(void *userdata,
 
    /* A short movement can cross a row edge before drag detection
     * locks. Match the press against the same row as the release. */
-   if (xmb->drag_mode == XMB_DRAG_DETECTING && menu_settings_search_active())
+   if (xmb->drag_mode == XMB_DRAG_DETECTING && (browser || menu_settings_search_active()))
    {
       xmb->drag_mode = XMB_DRAG_NONE;
       missed_press = ptr >= end || selection != xmb->drag_start_selection ||
@@ -12423,7 +12434,7 @@ static int xmb_pointer_up(void *userdata,
          if ((int)x >= margin_left && (int)x <= margin_right && ptr < end)
          {
             /* The last hovered index survives a miss between rows. */
-            if (menu_settings_search_active())
+            if (browser || menu_settings_search_active())
             {
                if (missed_press || !xmb_row_contains_y(xmb, ptr, selection, (int)y))
                   break;

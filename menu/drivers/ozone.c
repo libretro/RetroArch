@@ -7486,6 +7486,9 @@ border_iterate:
       int value_x_offset           = 0;
       const char *sublabel_str     = NULL;
       ozone_node_t *node           = NULL;
+      unsigned file_width = 0;
+      unsigned label_width = entry_width - ozone->dimensions.entry_icon_padding * 6;
+      const char *draw_label;
       const char *entry_rich_label = NULL;
       const char *entry_value      = NULL;
       bool entry_selected          = false;
@@ -7559,15 +7562,32 @@ border_iterate:
       else
          entry_rich_label  = e->path;
 
+      if (e->file_metadata)
+      {
+         unsigned gap = ozone->dimensions.entry_icon_padding;
+         file_width = font_driver_get_message_width(ozone->fonts.entries_label.font,
+               entry_value, strlen(entry_value), 1.0f);
+         if (file_width + gap < label_width / 2)
+            label_width -= file_width + gap;
+         else
+         {
+            entry_value = "";
+            file_width = 0;
+         }
+      }
+
       if (use_smooth_ticker)
       {
          ticker_smooth.selected    = entry_selected && (!(ozone->flags & OZONE_FLAG_CURSOR_IN_SIDEBAR));
-         ticker_smooth.field_width = entry_width - ozone->dimensions.entry_icon_padding * 6;
+         ticker_smooth.field_width = label_width;
          ticker_smooth.src_str     = entry_rich_label;
          ticker_smooth.dst_str     = rich_label;
          ticker_smooth.dst_str_len = NAME_MAX_LENGTH;
 
-         gfx_animation_ticker_smooth(&ticker_smooth);
+         if (menu_entry_is_filename(e->type))
+            gfx_animation_ticker_smooth_filename(&ticker_smooth, &draw_label);
+         else
+            gfx_animation_ticker_smooth_view(&ticker_smooth, &draw_label);
       }
       else
       {
@@ -7575,16 +7595,19 @@ border_iterate:
          ticker.s_len    = NAME_MAX_LENGTH;
          ticker.str      = entry_rich_label;
          ticker.selected = entry_selected && (!(ozone->flags & OZONE_FLAG_CURSOR_IN_SIDEBAR));
-         ticker.len      = (entry_width - ozone->dimensions.entry_icon_padding * 6) / ozone->fonts.entries_label.glyph_width;
+         ticker.len      = label_width / ozone->fonts.entries_label.glyph_width;
 
-         gfx_animation_ticker(&ticker);
+         if (menu_entry_is_filename(e->type))
+            gfx_animation_ticker_filename(&ticker, &draw_label);
+         else
+            gfx_animation_ticker_view(&ticker, &draw_label);
       }
 
       if (ozone->flags & OZONE_FLAG_EMPTY_PLAYLIST)
       {
          /* Note: This entry can never be selected, so ticker_x_offset
           * is irrelevant here (i.e. this text will never scroll) */
-         unsigned text_width = font_driver_get_message_width(ozone->fonts.entries_label.font, rich_label, strlen(rich_label), 1.0f);
+         unsigned text_width = font_driver_get_message_width(ozone->fonts.entries_label.font, draw_label, strlen(draw_label), 1.0f);
          x_offset            = (video_info_width - (unsigned)ozone->dimensions_sidebar_width - entry_padding * 2) / 2 - (text_width / 2) - (60 * scale_factor);
          y                   = (video_info_height / 2) - (60 * scale_factor);
       }
@@ -7800,7 +7823,7 @@ border_iterate:
       /* Draw text */
       gfx_display_draw_text(
             ozone->fonts.entries_label.font,
-            rich_label,
+            draw_label,
             ticker_x_offset
                   + text_offset
                   + (unsigned)ozone->dimensions_sidebar_width
@@ -7847,8 +7870,8 @@ border_iterate:
                   false);
       }
 
-      /* Value */
-      if (use_smooth_ticker)
+      /* A measured file value fits and remains live through the draw. */
+      if (!file_width && use_smooth_ticker)
       {
          ticker_smooth.selected    = entry_selected && (!(ozone->flags & OZONE_FLAG_CURSOR_IN_SIDEBAR));
          ticker_smooth.field_width = (entry_width
@@ -7864,7 +7887,7 @@ border_iterate:
          if (gfx_animation_ticker_smooth(&ticker_smooth))
             value_x_offset = (ticker_x_offset + ticker_str_width) - ticker_smooth.field_width;
       }
-      else
+      else if (!file_width)
       {
          ticker.s        = entry_value_ticker;
          ticker.s_len    = NAME_MAX_LENGTH;
@@ -7896,7 +7919,7 @@ border_iterate:
             p_disp,
             userdata,
             video_dims,
-            entry_value_ticker,
+            file_width ? entry_value : entry_value_ticker,
             value_x_offset
                   + (unsigned)ozone->dimensions_sidebar_width
                   + entry_padding

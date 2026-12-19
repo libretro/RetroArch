@@ -1924,6 +1924,38 @@ static void pix16_text_ticker(pix16_t *pix, int x, int y, const char *s,
    }
 }
 
+/* Draw borrowed spans. Pix16 measures in half-columns, so reserve
+ * whole columns for the tail before emitting the prefix. */
+static void pix16_list_label(pix16_t *pix, int x, int y, const char *s,
+      uint16_t color, size_t cols, bool selected)
+{
+   if ((!selected || pix->reduced_motion) && cols >= 12
+         && menu_entry_is_filename(pix->entry.type))
+   {
+      const char *tail;
+      size_t units = 0;
+      int w;
+      if (pix16_measure_units(s, cols * 2) <= cols * 2)
+      {
+         pix16_text(pix, x, y, s, color, 1, 0);
+         return;
+      }
+      tail = s + strlen(s);
+      while (tail > s && units < (cols - 2) / 5 * 4)
+      {
+         const char *p;
+         do { tail--; } while (tail > s && ((unsigned char)*tail & 0xc0) == 0x80);
+         p = tail;
+         units += pix16_cp_units(pix16_utf8_next(&p));
+      }
+      w = pix16_text(pix, x, y, s, color, 1, cols - 2 - (units + 1) / 2);
+      w += pix16_text(pix, x + w, y, "..", color, 1, 0);
+      pix16_text(pix, x + w, y, tail, color, 1, 0);
+      return;
+   }
+   pix16_text_ticker(pix, x, y, s, color, cols, selected);
+}
+
 /* Face buttons by position: RetroPad A is the right one, B the bottom */
 enum pix16_face { PIX16_FACE_RIGHT = 0, PIX16_FACE_BOTTOM };
 
@@ -2761,7 +2793,8 @@ static const char *pix16_entry_value(const menu_entry_t *entry,
 {
    /* In the preview layout the extension already identifies a file.
     * Keep directory markers, but give filenames the rest of the row. */
-   if (split && type != FILE_TYPE_DIRECTORY && type != FILE_TYPE_PARENT_DIRECTORY)
+   if (split && type != FILE_TYPE_DIRECTORY && type != FILE_TYPE_PARENT_DIRECTORY
+         && !entry->file_metadata)
       return NULL;
    if (entry->enum_idx == MENU_ENUM_LABEL_CHEEVOS_PASSWORD)
       return entry->password_value;
@@ -3109,7 +3142,7 @@ static void pix16_draw_list(pix16_t *pix, int x, int y, int w, int h,
       max_label = (size_t)((inner_w - 12 - 4
                - (value_len ? (int)(value_len + 1) * PIX16_GLYPH_W : 0))
                / PIX16_GLYPH_W);
-      pix16_text_ticker(pix, inner_x + 12, row_y + 4, label, fg,
+      pix16_list_label(pix, inner_x + 12, row_y + 4, label, fg,
             max_label, selected);
    }
 
@@ -6966,7 +6999,7 @@ static void pix16_j_list(pix16_t *pix, int x, int y, int w, int h, bool split)
          max_label = (size_t)((right - lx - 4
                   - (value_len ? (int)(value_len + 1) * PIX16_GLYPH_W : 0))
                   / PIX16_GLYPH_W);
-         pix16_text_ticker(pix, lx, ty, label,
+         pix16_list_label(pix, lx, ty, label,
                pix->colors[PIX16_C_J_TEXT], max_label, selected);
          if (selected && pix16_strlen_glyphs(label) > max_label)
          {

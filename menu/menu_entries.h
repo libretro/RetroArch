@@ -48,6 +48,7 @@ RETRO_BEGIN_DECLS
    entry.entry_idx          = 0; \
    entry.idx                = 0; \
    entry.type               = 0; \
+   entry.file_metadata      = false; \
    entry.setting_type       = 0; \
    entry.spacing            = 0; \
    entry.flags              = 0
@@ -122,6 +123,7 @@ typedef struct menu_entry
    enum msg_hash_enums enum_idx;
    uint8_t setting_type;
    uint8_t flags;
+   bool file_metadata;
    char sublabel[MENU_LABEL_MAX_LENGTH];
    char path[NAME_MAX_LENGTH];
    char label[MENU_LABEL_MAX_LENGTH];
@@ -177,7 +179,13 @@ typedef struct menu_file_list_cbs
     * reads it from the top entry of the menu stack and nowhere else.
     * Freed by menu_entries_cbs_free(), which file_list_t dispatches to
     * through its actiondata_free hook. */
-   menu_search_terms_t *search;
+   /* Stack frames own search terms. File rows instead keep the compact
+    * display value of the sort key, never a pointer into a finished walk. */
+   union
+   {
+      menu_search_terms_t *search;
+      uint32_t file_value;
+   } data;
    enum msg_hash_enums enum_idx;
    /* When the generic sublabel handler is bound from the data map,
     * this carries the description enum to look up. */
@@ -186,8 +194,9 @@ typedef struct menu_file_list_cbs
     * these carry the title enum and formatting variant. */
    enum msg_hash_enums title_enum;
    uint8_t title_variant;
-   bool checked;
-   bool action_ok_full_path;
+   unsigned char checked : 1;
+   unsigned char action_ok_full_path : 1;
+   unsigned char file_unit : 4; /* 0 = stack/ordinary, 1 = date, 2..8 = B..EiB */
    uint8_t file_extension_state; /* enum menu_file_browser_extension_state */
 } menu_file_list_cbs_t;
 

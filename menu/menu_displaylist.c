@@ -164,6 +164,7 @@
 #include "../tasks/tasks_internal.h"
 #include "../gfx/gfx_thumbnail_results.h"
 #include "../dynamic.h"
+#include <time/rtime.h>
 #include "../runtime_file.h"
 #include "../manual_content_scan.h"
 #include "../core_backup.h"
@@ -1835,6 +1836,44 @@ static void menu_filebrowser_row_extension(menu_filebrowser_rows_t *rows)
       menu_file_browser_stem_insert(rows->stems, rows->stem_cap, &rows->list, idx);
 }
 
+/* Consume the walk's existing sort key before the source is released.
+ * Keep dates in local calendar order and sizes in tenths of a binary unit. */
+static void menu_filebrowser_sort_value(file_list_t *list,
+      const struct string_list_elem *elem, enum menu_dirwalk_sort mode)
+{
+   struct item_file *item = &list->list[list->size - 1];
+   menu_file_list_cbs_t *cbs = (menu_file_list_cbs_t*)item->actiondata;
+   if (!elem->userdata || !cbs || !menu_entry_is_filename(item->type))
+      return;
+   if (mode == MENU_DIRWALK_SORT_DATE || mode == MENU_DIRWALK_SORT_DATE_DESC)
+   {
+      int64_t stamp = *(const int64_t*)elem->userdata;
+      time_t t = (time_t)stamp;
+      struct tm date;
+      if ((int64_t)t != stamp || !rtime_localtime(&t, &date)
+            || date.tm_year < -1900 || date.tm_year > 8099)
+         return;
+      cbs->file_unit = 1;
+      cbs->data.file_value = (date.tm_year + 1900) * 10000
+            + (date.tm_mon + 1) * 100 + date.tm_mday;
+   }
+   else if (mode == MENU_DIRWALK_SORT_SIZE || mode == MENU_DIRWALK_SORT_SIZE_DESC)
+   {
+      int64_t bytes = *(const int64_t*)elem->userdata;
+      unsigned unit = 2, fraction = 0;
+      if (bytes < 0)
+         return;
+      while (bytes >= 1024)
+      {
+         fraction = ((unsigned)(bytes % 1024) * 10 + 512) / 1024;
+         bytes /= 1024;
+         unit++;
+      }
+      cbs->file_unit = unit;
+      cbs->data.file_value = (unsigned)bytes * 10 + fraction;
+   }
+}
+
 static void menu_filebrowser_rows_step(menu_filebrowser_rows_t *rows)
 {
    unsigned n = 0;
@@ -1856,6 +1895,8 @@ static void menu_filebrowser_rows_step(menu_filebrowser_rows_t *rows)
             rows->type_default, (enum menu_displaylist_ctl_state)rows->type_data,
             rows->browser_type, false, rows->media, rows->images,
             (const menu_row_term_t*)(rows + 1), rows->search_count);
+      if (appended > 0 && rows->extensions && elem->userdata)
+         menu_filebrowser_sort_value(&rows->list, elem, rows->sort_mode);
       free(elem->data);
       free(elem->userdata);
       elem->userdata = NULL;
@@ -2303,6 +2344,8 @@ static int filebrowser_parse(
          if (cached)
             ((menu_file_list_cbs_t*)info_list->list[info_list->size - 1].actiondata)
                ->file_extension_state = menu_filebrowser_cached_files(cached)[i].extension;
+         else if (content_browser && str_list.elems[i].userdata && !path_is_compressed)
+            menu_filebrowser_sort_value(info_list, &str_list.elems[i], sort_mode);
       }
    }
 

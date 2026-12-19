@@ -909,7 +909,7 @@ static void xmb_test_settings_pointer(xmb_handle_t *xmb, file_list_t *list,
    menu->selection_ptr = 0;
    file_list_append(stack, "Settings", MENU_ENUM_LABEL_SETTINGS_TAB_STR, 0, 0, 0);
    stack->list[0].actiondata = &frame;
-   frame.search = &search;
+   frame.data.search = &search;
    search.settings_scope = true;
    search.size = 1;
    strcpy(search.terms[0], "Sync");
@@ -964,6 +964,18 @@ static void xmb_test_settings_pointer(xmb_handle_t *xmb, file_list_t *list,
    xmb_pointer_up(xmb, 240, 230, 1, MENU_INPUT_GESTURE_TAP, &row, &entry, 0);
    CHECK(reset_calls == 1 && menu->selection_ptr == 1,
          "a direct tap activates the other visible result once");
+   frame.data.search = NULL;
+   list->browser_sortable = true;
+   menu->selection_ptr = 0;
+   reset_calls = 0;
+   xmb_pointer_up(xmb, 240, 380, 0, MENU_INPUT_GESTURE_TAP, &row, &entry, 0);
+   xmb_pointer_down(xmb, 240, 231, 1, &row, &entry, 0);
+   xmb_pointer_up(xmb, 240, 229, 0, MENU_INPUT_GESTURE_TAP, &row, &entry, 0);
+   CHECK(!reset_calls, "blank space and cross-row releases do not open files");
+   xmb_pointer_down(xmb, 240, 230, 1, &row, &entry, 0);
+   xmb_pointer_up(xmb, 240, 230, 1, MENU_INPUT_GESTURE_TAP, &row, &entry, 0);
+   CHECK(reset_calls == 1 && menu->selection_ptr == 1, "tap opens the intended file once");
+   list->browser_sortable = false;
    list->list[1].actiondata = NULL;
    list->list[0].actiondata = NULL;
    stack->list[0].actiondata = NULL;

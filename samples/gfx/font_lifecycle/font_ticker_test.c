@@ -840,6 +840,44 @@ int main(void)
       run_case(&cases[i], TICKER_TYPE_LOOP);
    }
 
+   {
+      gfx_animation_ctx_ticker_t t = {0};
+      gfx_animation_ctx_ticker_smooth_t smooth = {0};
+      const char *text;
+      char dst[128];
+      unsigned width, offset;
+      t.s = dst;
+      t.s_len = sizeof(dst);
+      t.str = "ABCDEF long filename (USA).sfc";
+      t.len = 13;
+      gfx_animation_ticker_filename(&t, &text);
+      CHECK(text == dst && !strcmp(text, "ABCDE...).sfc"), "filename retains extension");
+      t.str = "ABCDEF long filename " "\xc3\xa9" ".ab";
+      gfx_animation_ticker_filename(&t, &text);
+      CHECK(!strcmp(text, "ABCDEF..." "\xc3\xa9" ".ab"), "whole UTF-8 suffix");
+      smooth.src_str = t.str;
+      smooth.dst_str = dst;
+      smooth.dst_str_len = sizeof(dst);
+      smooth.dst_str_width = &width;
+      smooth.x_offset = &offset;
+      smooth.glyph_width = 8;
+      smooth.field_width = 104;
+      gfx_animation_ticker_smooth_filename(&smooth, &text);
+      CHECK(!strcmp(text, "ABCDEF..." "\xc3\xa9" ".ab") && width == 104 && !offset,
+            "fixed width filename");
+      smooth.field_width = 1024;
+      gfx_animation_ticker_smooth_filename(&smooth, &text);
+      CHECK(text == t.str, "fitting bitmap filename borrows source");
+      smooth.font = &font;
+      smooth.font_scale = 1.0f;
+      smooth.src_str = "ABCDEF long filename (USA).sfc";
+      smooth.field_width = x_at(smooth.src_str, 18);
+      gfx_animation_ticker_smooth_filename(&smooth, &text);
+      CHECK(text == dst && strstr(text, "...") && strstr(text, ".sfc")
+            && width <= smooth.field_width && width == (unsigned)x_at(text, strlen(text)),
+            "proportional filename fits and reports actual width");
+   }
+
    check_caret();
 
    printf("stepped ticker:\n");
