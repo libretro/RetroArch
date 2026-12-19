@@ -187,6 +187,17 @@ static int64_t shim_read(libretro_vfs_implementation_file *stream,
    return retro_vfs_file_read_impl(stream, s, len);
 }
 
+static unsigned write_fault_at;
+static int64_t write_fault_result;
+
+static int64_t shim_write(libretro_vfs_implementation_file *stream,
+      const void *s, uint64_t len)
+{
+   if (write_fault_at && !--write_fault_at)
+      return write_fault_result;
+   return retro_vfs_file_write_impl(stream, s, len);
+}
+
 static struct retro_vfs_interface shim_iface;
 
 static void install_shim_vfs(void)
@@ -201,7 +212,7 @@ static void install_shim_vfs(void)
    shim_iface.tell     = shim_tell;
    shim_iface.seek     = shim_seek;
    shim_iface.read     = shim_read;
-   shim_iface.write    = retro_vfs_file_write_impl;
+   shim_iface.write    = shim_write;
    shim_iface.flush    = retro_vfs_file_flush_impl;
    shim_iface.remove   = retro_vfs_file_remove_impl;
    shim_iface.rename   = retro_vfs_file_rename_impl;
@@ -864,6 +875,62 @@ static void case_read_counts(void)
    filestream_close(fp);
 }
 
+static void case_write_counts(void)
+{
+   const struct retro_vfs_span spans[] = {
+      {NULL, 0}, {"ab", 2}, {NULL, 0}, {"cd", 2}
+   };
+   RFILE *fp;
+   reset_counters();
+   fp = filestream_open(FIXTURE_PATH, RETRO_VFS_FILE_ACCESS_READ_WRITE
+         | RETRO_VFS_FILE_ACCESS_UPDATE_EXISTING, 0);
+   CHECK(fp != NULL, "write counts: open fixture");
+   if (!fp)
+      return;
+   CHECK(filestream_getc(fp) == fixture[0], "write counts: seed lookahead");
+   vfs_seek_fails = true;
+   CHECK(filestream_write(fp, NULL, 0) == 0
+         && filestream_writev(fp, spans, 1) == 0
+         && filestream_writev(fp, NULL, 0) == 0 && !filestream_error(fp),
+         "write counts: empty requests need no seek");
+   vfs_seek_fails = false;
+   write_fault_at = 1;
+   write_fault_result = 3;
+   CHECK(filestream_write(fp, "a", -1) == -1 && filestream_error(fp)
+         && write_fault_at == 1 && filestream_tell(fp) == 1,
+         "write counts: reject negative length before dispatch");
+   filestream_rewind(fp);
+   CHECK(filestream_write(fp, "ab", 2) == -1 && filestream_error(fp),
+         "write counts: reject oversized callback result");
+   filestream_rewind(fp);
+   write_fault_at = 2;
+   CHECK(filestream_writev(fp, spans, 4) == 2 && filestream_error(fp)
+         && filestream_tell(fp) == 2, "write counts: reject oversized second result");
+   filestream_rewind(fp);
+   write_fault_at = 2;
+   write_fault_result = -1;
+   CHECK(filestream_writev(fp, spans, 4) == 2 && filestream_error(fp),
+         "write counts: preserve prefix on error");
+   filestream_rewind(fp);
+   write_fault_at = 1;
+   write_fault_result = 1;
+   CHECK(filestream_writev(fp, spans, 4) == 1 && !filestream_error(fp),
+         "write counts: stop at a positive short write");
+   write_fault_at = 0;
+   CHECK(filestream_writev(fp, spans, 2) == 2,
+         "write counts: single nonempty span");
+#if SIZE_MAX > INT64_MAX
+   {
+      const struct retro_vfs_span huge = { "x", SIZE_MAX };
+      write_fault_at = 1;
+      CHECK(filestream_writev(fp, &huge, 1) == -1 && filestream_error(fp)
+            && write_fault_at == 1, "write counts: unrepresentable span");
+      write_fault_at = 0;
+   }
+#endif
+   filestream_close(fp);
+}
+
 int main(void)
 {
    if (!make_fixture())
@@ -890,6 +957,7 @@ int main(void)
    case_transient_alloc_failure_recovers();
    case_read_after_write_failure();
    case_rewind_failure();
+   case_write_counts();
    case_getline();
 
    remove(FIXTURE_PATH);

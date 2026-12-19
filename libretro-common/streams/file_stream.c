@@ -2513,13 +2513,25 @@ int64_t filestream_write(RFILE *stream, const void *s, int64_t len)
 {
    int64_t output;
 
-   if (!stream || !filestream_prepare_write(stream))
+   if (!stream)
+      return -1;
+   /* Validate before synchronizing an update stream's lookahead. */
+   if (len <= 0)
+   {
+      if (!len)
+         return 0;
+      stream->err_flag = true;
+      return -1;
+   }
+   if (!filestream_prepare_write(stream))
       return -1;
 
    output = filestream_backend_write(stream->hfile, s, len);
-
-   if (output == VFS_ERROR_RETURN_VALUE)
+   if ((uint64_t)output > (uint64_t)len)
+   {
       stream->err_flag = true;
+      return -1;
+   }
 
    return output;
 }
@@ -2646,42 +2658,64 @@ int64_t filestream_writev(RFILE *stream,
       const struct retro_vfs_span *spans, size_t count)
 {
    int64_t output = 0;
-   size_t  i;
+   retro_vfs_write_t write_cb;
 
    if (!stream || (count && !spans))
       return -1;
 
+   /* Empty spans must not force a read-to-write transition. */
+   while (count && !spans->len)
+   {
+      spans++;
+      count--;
+   }
+   if (!count)
+      return 0;
+
+#if SIZE_MAX > INT64_MAX
+   if (spans->len > INT64_MAX)
+      goto error;
+#endif
+   if (count == 1)
+      return filestream_write(stream, spans->data, (int64_t)spans->len);
+
    if (!filestream_prepare_write(stream))
       return -1;
 
-   if (!filestream_write_cb)
+   write_cb = filestream_write_cb;
+   if (!write_cb)
+   {
       output = retro_vfs_file_writev_impl(
             (libretro_vfs_implementation_file*)stream->hfile, spans, count);
-   else
-   {
-      /* A core's VFS has no gathered write: one piece at a time */
-      for (i = 0; i < count; i++)
-      {
-         int64_t one;
-         if (!spans[i].len)
-            continue;
-         if ((one = filestream_write_cb(stream->hfile, spans[i].data,
-                     (uint64_t)spans[i].len)) < 0)
-         {
-            if (!output)
-               output = VFS_ERROR_RETURN_VALUE;
-            break;
-         }
-         output += one;
-         if ((uint64_t)one < spans[i].len)
-            break;
-      }
+      if (output == VFS_ERROR_RETURN_VALUE)
+         stream->err_flag = true;
+      return output;
    }
 
-   if (output == VFS_ERROR_RETURN_VALUE)
-      stream->err_flag = true;
-
+   /* A core's VFS has no gathered write. Stop at the first short
+    * piece and preserve the completed prefix on a backend error. */
+   for (; count; count--, spans++)
+   {
+      int64_t one;
+      size_t len = spans->len;
+      if (!len)
+         continue;
+      if (len > (uint64_t)(INT64_MAX - output))
+         goto error;
+      one = write_cb(stream->hfile, spans->data, len);
+      if ((uint64_t)one != len)
+      {
+         if ((uint64_t)one > len)
+            goto error;
+         return output + one;
+      }
+      output += one;
+   }
    return output;
+
+error:
+   stream->err_flag = true;
+   return output ? output : -1;
 }
 
 int filestream_putc(RFILE *stream, int c)
