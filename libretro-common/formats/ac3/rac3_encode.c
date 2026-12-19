@@ -87,13 +87,12 @@ static void bw_put(rac3_bw_t *w, unsigned v, unsigned n)
 struct rac3_encoder
 {
    unsigned fscod, kbps, frmsizecod_even;
+   long     size_acc;              /* which of the two this frame takes */
    int16_t block_budget[2]; /* per-block mantissa bits, or -1 if impossible */
    unsigned acmod, lfeon, nfchans, nchans;
-   bool coef_dirty;
    unsigned slot[ENC_NCH_MAX];     /* stream channel -> input slot */
    unsigned lfe_slot;
    unsigned words_even, words_odd; /* 44.1 kHz: the two sizes */
-   long     size_acc;              /* which of the two this frame takes */
    /* All transforms finish before exponent selection and bit allocation. */
    union
    {
@@ -645,6 +644,26 @@ static void rac3_write_group(rac3_bw_t *w, rac3_group_t *g,
    }
 }
 
+/* Zero maps to the midpoint of each symmetric quantizer. Signed
+ * mantissas are already zero in the cleared frame. Keep the same
+ * group state across channel boundaries as for live input. */
+static void rac3_write_silence(rac3_bw_t *w, rac3_group_t *groups,
+      const uint8_t *bap, unsigned end)
+{
+   unsigned i;
+   for (i = 0; i < end; i++)
+      switch (bap[i])
+      {
+         case 0: break;
+         case 1: rac3_write_group(w, &groups[0], 1, 3, 3, 5); break;
+         case 2: rac3_write_group(w, &groups[1], 2, 5, 3, 7); break;
+         case 3: bw_put(w, 3, 3); break;
+         case 4: rac3_write_group(w, &groups[2], 5, 11, 2, 7); break;
+         case 5: bw_put(w, 7, 4); break;
+         default: w->bit += rac3_bap_bits[bap[i]]; break;
+      }
+}
+
 static void rac3_write_channel(const rac3_encoder_t *e, rac3_bw_t *w,
       rac3_group_t *groups, unsigned blk, unsigned ch, unsigned end)
 {
@@ -822,16 +841,22 @@ static size_t pack_frame(rac3_encoder_t *e, rac3_bw_t *w, unsigned csnroffst,
 
    for (blk = 0; blk < 6; blk++)
    {
-      unsigned source = silent ? 0 : blk;
       rac3_group_t groups[3] = {{0}};
       if (blk) w->bit += reuse_bits;
-      for (ch = 0; ch < e->nfchans; ch++)
+      if (silent)
       {
-         unsigned channel = silent ? 0 : ch;
-         rac3_write_channel(e, w, groups, source, channel, ends[channel]);
+         for (ch = 0; ch < e->nfchans; ch++)
+            rac3_write_silence(w, groups, e->scratch.alloc.work.bap[0], ends[0]);
+         if (e->lfeon)
+            rac3_write_silence(w, groups, e->scratch.alloc.work.bap[ENC_NCH_MAX], ENC_LFE_BINS);
       }
-      if (e->lfeon)
-         rac3_write_channel(e, w, groups, source, ENC_NCH_MAX, ENC_LFE_BINS);
+      else
+      {
+         for (ch = 0; ch < e->nfchans; ch++)
+            rac3_write_channel(e, w, groups, blk, ch, ends[ch]);
+         if (e->lfeon)
+            rac3_write_channel(e, w, groups, blk, ENC_NCH_MAX, ENC_LFE_BINS);
+      }
       for (i = 0; i < 3; i++)
       {
          rac3_group_t *g = &groups[i];
@@ -946,14 +971,6 @@ size_t rac3_encoder_probe(rac3_encoder_t *e, uint8_t *out, size_t cap)
    /* Silence with zero history has zero coefficients. Warm the table
     * before live input, leaving overlap and frame-size phase untouched. */
    rac3_mdct_init();
-   /* All six blocks borrow the first block of zero coefficients. */
-   if (e->coef_dirty)
-   {
-      memset(e->coef, 0, ENC_FULL_BINS * sizeof(float));
-      if (e->lfeon)
-         memset(rac3_channel_coef(e, ENC_NCH_MAX), 0, ENC_LFE_BINS * sizeof(float));
-      e->coef_dirty = false;
-   }
    return rac3_pack_coefficients(e, out, e->words_even, e->frmsizecod_even, true);
 }
 
@@ -1051,6 +1068,5 @@ size_t rac3_encode_frame(rac3_encoder_t *e, const float *in, uint8_t *out, size_
                ch < e->nfchans ? ENC_FULL_BINS : ENC_LFE_BINS);
       }
    }
-   e->coef_dirty = true;
    return rac3_pack_coefficients(e, out, words, frmsizecod, false);
 }
