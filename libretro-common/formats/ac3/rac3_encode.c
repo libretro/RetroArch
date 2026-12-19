@@ -38,6 +38,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <math.h>
+#include <limits.h>
 
 #include <formats/rac3.h>
 #include "rac3_tables.h"
@@ -276,15 +277,18 @@ static void mdct512(const float *x, float *X)
 
 /* ---- 8.2.7 / 8.2.10: exponents ----------------------------------------- */
 
-static unsigned exponent_of(float c)
+static unsigned rac3_peak_exponent(float peak)
 {
-   /* leading zeros of |c| as a fraction: the e with |c| 2^e in [0.5, 1) */
-   int e;
-   float a = (float)fabs((double)c);
-   if (a < 1e-9f) return 24;
-   e = 0;
-   while (a < 0.5f && e < 24) { a *= 2.0f; e++; }
-   return (unsigned)e;
+   /* Scale the 24 exponent steps to bits 24..1. Bit zero represents
+    * every smaller value and keeps the leading-zero count defined. */
+#if (defined(__GNUC__) || defined(__clang__)) && INT_MAX >= 16777216
+   unsigned value = (unsigned)(int)(peak * 33554432.0f) | 1u;
+   return (unsigned)__builtin_clz(value) - (sizeof(unsigned) * CHAR_BIT - 25);
+#else
+   unsigned exponent = 0;
+   while (peak < 0.5f && exponent < 24) { peak *= 2.0f; exponent++; }
+   return exponent;
+#endif
 }
 
 /* The frame's shared exponent per bin is the smallest over the six
@@ -292,19 +296,26 @@ static unsigned exponent_of(float c)
  * exps[0] within 4 bits and every step within +/-2, by lowering
  * exponents (a lower exponent only costs mantissa precision, never
  * legality). */
-static void frame_exponents(rac3_encoder_t *e, unsigned ch, unsigned nmant)
+static void frame_exponents(rac3_encoder_t *e, unsigned ch, unsigned nmant, bool silent)
 {
    unsigned blk, i;
    uint8_t *ex = e->exps[ch];
-   for (i = 0; i < nmant; i++)
+   if (silent)
+      memset(ex, 24, nmant);
+   else
    {
-      unsigned m = 24;
-      for (blk = 0; blk < 6; blk++)
+      for (i = 0; i < nmant; i++)
       {
-         unsigned v = exponent_of(e->coef[blk][ch][i]);
-         if (v < m) m = v;
+         float peak = 0.0f;
+         for (blk = 0; blk < 6; blk++)
+         {
+            float v = (float)fabs((double)e->coef[blk][ch][i]);
+            /* Larger magnitudes already select exponent zero. */
+            v = v < 0.5f ? v : 0.5f;
+            if (v > peak) peak = v;
+         }
+         ex[i] = (uint8_t)rac3_peak_exponent(peak);
       }
-      ex[i] = (uint8_t)m;
    }
    if (ex[0] > 15) ex[0] = 15;
    for (i = 1; i < nmant; i++)
@@ -761,7 +772,7 @@ static uint16_t solve_crc1(const uint8_t *rest, size_t n)
 }
 
 static size_t rac3_pack_coefficients(rac3_encoder_t *e, uint8_t *out,
-      unsigned words, unsigned frmsizecod)
+      unsigned words, unsigned frmsizecod, bool silent)
 {
    size_t frame_bytes = words * 2;
    size_t frame_bits = frame_bytes * 8;
@@ -770,8 +781,8 @@ static size_t rac3_pack_coefficients(rac3_encoder_t *e, uint8_t *out,
    rac3_bw_t w;
 
    /* exponents for the frame */
-   for (ch = 0; ch < e->nfchans; ch++) frame_exponents(e, ch, e->endmant[ch]);
-   if (e->lfeon) frame_exponents(e, ENC_NCH_MAX, 7);
+   for (ch = 0; ch < e->nfchans; ch++) frame_exponents(e, ch, e->endmant[ch], silent);
+   if (e->lfeon) frame_exponents(e, ENC_NCH_MAX, 7, silent);
 
    /* the SNR offset: the largest that fits, by bisection on the
     * combined (csnroffst, fsnroffst) in 0..1023 */
@@ -830,7 +841,7 @@ size_t rac3_encoder_probe(rac3_encoder_t *e, uint8_t *out, size_t cap)
     * before live input, leaving overlap and frame-size phase untouched. */
    rac3_mdct_init();
    memset(e->coef, 0, sizeof(e->coef));
-   return rac3_pack_coefficients(e, out, e->words_even, e->frmsizecod_even);
+   return rac3_pack_coefficients(e, out, e->words_even, e->frmsizecod_even, true);
 }
 
 size_t rac3_encode_frame(rac3_encoder_t *e, const float *in, uint8_t *out, size_t cap)
@@ -874,5 +885,5 @@ size_t rac3_encode_frame(rac3_encoder_t *e, const float *in, uint8_t *out, size_
       for (i = 0; i < 256; i++)
          e->prev[sch][i] = in[(5 * 256 + i) * e->nchans + slot];
    }
-   return rac3_pack_coefficients(e, out, words, frmsizecod);
+   return rac3_pack_coefficients(e, out, words, frmsizecod, false);
 }
