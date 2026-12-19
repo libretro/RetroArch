@@ -20,6 +20,8 @@ typedef struct
 } file_archive_plan_t;
 
 size_t file_archive_tail_size(unsigned slot);
+/* On success fill every returned range before reading or installing
+ * plan->bytes. The plan owns the output independently of tail. */
 bool file_archive_plan(unsigned slot, const uint8_t *tail, size_t len,
       size_t total, file_archive_plan_t *plan);
 bool file_archive_valid_tag(const char *s);

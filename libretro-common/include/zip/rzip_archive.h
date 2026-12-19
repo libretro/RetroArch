@@ -89,6 +89,12 @@ typedef int64_t (*rzip_read_t)(void *ud, uint64_t off, void *dst,
 int rzip_archive_open(rzip_archive_t **out, const uint8_t *data,
       uint64_t len, rzip_read_t read_cb, void *ud);
 
+/* Parse directory metadata from a proper suffix of a ZIP. Offsets
+ * remain relative to the complete archive. The suffix may be released
+ * on return. Extraction and local header access are unavailable. */
+int rzip_archive_open_tail(rzip_archive_t **out, const uint8_t *tail,
+      size_t size, uint64_t total);
+
 /* Memory-backed open that only reads the directory. Local headers are
  * resolved on first data access, including concurrent readers. */
 int rzip_archive_open_lazy(rzip_archive_t **out, const uint8_t *data,

@@ -1164,6 +1164,14 @@ bool file_archive_plan(unsigned slot, const uint8_t *tail, size_t len,
          || !(l = retain_slot(slot)))
       return false;
 
+   /* Parse only the downloaded suffix, before allocating the target. */
+   if (rzip_archive_open_tail(&zip, tail, len, total))
+      goto done;
+   cd = rzip_archive_directory_offset(zip);
+   n = rzip_archive_num_entries(zip);
+   if (cd < total - len || cd >= total || !n)
+      goto done;
+
    /* Include directories in the temporary name index. Otherwise each
     * directory would cause a separate request for its local header. */
    {
@@ -1183,23 +1191,17 @@ bool file_archive_plan(unsigned slot, const uint8_t *tail, size_t len,
       if (!sorted)
          qsort(lookup, count, sizeof(member_t), member_cmp);
 
-      /* Only the directory and end record are authoritative here. The
-       * local headers are unavailable until the ranges have arrived. */
-      if (!(plan->bytes = (uint8_t*)calloc(total, 1)))
+      /* The ordered records cover [0, cd). Each byte is either
+       * copied here, supplied by the suffix or a requested range. */
+      if (!(plan->bytes = (uint8_t*)malloc(total)))
          goto cleanup;
       plan->length = total;
       memcpy(plan->bytes + total - len, tail, len);
-      if (rzip_archive_open(&zip, plan->bytes, total, NULL, NULL))
-         goto cleanup;
-      cd = rzip_archive_directory_offset(zip);
-      n = rzip_archive_num_entries(zip);
-      if (cd < total - len || cd >= total || !n)
-         goto cleanup;
       for (i = 0; i < n; i++)
       {
-         const rzip_entry_t *e = rzip_archive_entry(zip, i);
+         const rzip_entry_t *e = rzip_archive_metadata(zip, i);
          uint64_t end = i + 1 == n ? cd :
-               rzip_archive_entry(zip, i + 1)->local_off;
+               rzip_archive_metadata(zip, i + 1)->local_off;
          file_archive_range_t *r;
          if (!valid_member(e->name) || (!i && e->local_off)
                || end > cd || e->local_off >= end || (e->flags & ~0x806u)
@@ -1226,6 +1228,10 @@ bool file_archive_plan(unsigned slot, const uint8_t *tail, size_t len,
             r->start = (size_t)e->local_off;
          }
          r->end = end > total - len ? total - len : (size_t)end;
+         /* Clear only the hole, leaving reused records in merged
+          * ranges and the downloaded suffix intact. */
+         memset(plan->bytes + (size_t)e->local_off, 0,
+               r->end - (size_t)e->local_off);
       }
       needed = len;
       for (i = 0; i < plan->count; i++)

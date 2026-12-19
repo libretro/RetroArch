@@ -1224,6 +1224,30 @@ static void check_archive(const uint8_t *data, size_t len, const char *what,
    check(res == RZIP_OK && a, "open in memory");
    if (a)
    {
+      size_t cd = (size_t)rzip_archive_directory_offset(a);
+      rzip_archive_t *tail = NULL;
+      check(cd && cd < len, "central directory in fixture");
+      if (cd && cd < len)
+      {
+         check(rzip_archive_open_tail(&tail, data + cd + 1, len - cd - 1,
+                  len) != RZIP_OK && !tail, "reject truncated directory");
+         check(rzip_archive_open_tail(&tail, data + cd, len - cd, len)
+               == RZIP_OK && tail, "open directory suffix");
+         if (tail)
+         {
+            uint8_t *out = NULL;
+            size_t n;
+            int idx = rzip_archive_find(tail, "a.bin");
+            check(rzip_archive_directory_offset(tail) == cd
+                  && rzip_archive_num_entries(tail) == rzip_archive_num_entries(a)
+                  && idx >= 0 && rzip_archive_metadata(tail, idx)->size == A_LEN,
+                  "suffix preserves directory metadata");
+            check(rzip_archive_extract(tail, idx, &out, &n) != RZIP_OK
+                  && !out, "suffix has no payload");
+            free(out);
+            rzip_archive_close(tail);
+         }
+      }
       check_member(a, "a.bin", a_want, A_LEN, 1, "memory");
       if (b_name)
          check_member(a, b_name, b_want, B_LEN, 1, "memory");
