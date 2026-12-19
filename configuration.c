@@ -13388,6 +13388,16 @@ void input_config_reset_autoconfig_binds(unsigned port)
    input_config_binds_changed();
 }
 
+/* Borrow from the profile during parsing, retaining config_get_array's limits. */
+static const char *input_config_autoconfig_value(config_file_t *conf,
+      const char *key, size_t limit)
+{
+   const struct config_entry_list *entry = config_get_entry(conf, key);
+   if (entry && entry->value && strlen(entry->value) < limit)
+      return entry->value;
+   return NULL;
+}
+
 void input_config_set_autoconfig_binds(unsigned port, void *data)
 {
    static const char *sensor_keys[6] = {
@@ -13432,18 +13442,14 @@ void input_config_set_autoconfig_binds(unsigned port, void *data)
    map = *current;
    for (i = 0; i < 6; i++)
    {
-      char tmp[16];
-      tmp[0] = '\0';
-      if (config_get_array(config, sensor_keys[i], tmp, sizeof(tmp)))
+      const char *value = input_config_autoconfig_value(config, sensor_keys[i], 16);
+      if (value && (value[0] == '+' || value[0] == '-'))
       {
-         if (tmp[0] == '+' || tmp[0] == '-')
+         int code = (int)strtol(value + 1, NULL, 0);
+         if (code >= 0 && code <= 5)
          {
-            int code = (int)strtol(tmp + 1, NULL, 0);
-            if (code >= 0 && code <= 5)
-            {
-               map.axes[i].source = (int8_t)code;
-               map.axes[i].sign   = (tmp[0] == '-') ? -1 : 1;
-            }
+            map.axes[i].source = (int8_t)code;
+            map.axes[i].sign   = (value[0] == '-') ? -1 : 1;
          }
       }
    }
@@ -13599,20 +13605,19 @@ void input_config_parse_joy_axis(char *s,
       const char *axis, void *bind_data, void *label_data)
 {
    struct input_bind_label *label = (struct input_bind_label*)label_data;
-   char tmp[64];
+   const char *value;
    char key[64];
    config_file_t *conf             = (config_file_t*)conf_data;
    struct retro_keybind *bind      = (struct retro_keybind*)bind_data;
    struct config_entry_list *tmp_a = NULL;
 
-   tmp[0] = '\0';
-
    fill_pathname_join_delim(key, s, "axis", '_', sizeof(key));
+   value = input_config_autoconfig_value(conf, key, 64);
 
    /* "nul" clears it; an axis read makes the bind a set one */
-   if (     config_get_array(conf, key, tmp, sizeof(tmp))
-         && input_config_parse_joyaxis(tmp, &bind->joyaxis)
-         && !string_is_equal(tmp, "nul"))
+   if (     value
+         && input_config_parse_joyaxis(value, &bind->joyaxis)
+         && !string_is_equal(value, "nul"))
       RETRO_KEYBIND_SET_VALID(bind, true);
 
    fill_pathname_join_delim(key, s,
@@ -13634,17 +13639,18 @@ void input_config_parse_joy_button(
       const char *btn, void *bind_data, void *label_data)
 {
    struct input_bind_label *label = (struct input_bind_label*)label_data;
-   char tmp[64], key[64];
+   const char *value;
+   char key[64];
    config_file_t *conf             = (config_file_t*)data;
    struct retro_keybind *bind      = (struct retro_keybind*)bind_data;
    struct config_entry_list *tmp_a = NULL;
-   tmp[0]                          = '\0';
    fill_pathname_join_delim(key, s, "btn", '_', sizeof(key));
-   if (config_get_array(conf, key, tmp, sizeof(tmp)))
+   value = input_config_autoconfig_value(conf, key, 64);
+   if (value)
    {
-      input_config_parse_joykey(tmp, &bind->joykey);
+      input_config_parse_joykey(value, &bind->joykey);
       /* any value but "nul" makes the bind a set one, read or not */
-      if (!string_is_equal(tmp, "nul"))
+      if (!string_is_equal(value, "nul"))
          RETRO_KEYBIND_SET_VALID(bind, true);
    }
    fill_pathname_join_delim(key, s,
