@@ -1475,21 +1475,26 @@ static jstring android_env_string_element(JNIEnv *env, jobjectArray array,
    return value;
 }
 
-/* Copies a jstring into buf and releases the local reference. */
+/* Consume the local reference. An empty string preserves the default. */
 static bool android_env_jstring_copy(JNIEnv *env, jstring jstr,
-      char *buf, size_t len)
+      char *buf, size_t len, const char *what)
 {
    const char *utf;
-
    if (!jstr)
-      return false;
-   utf = (*env)->GetStringUTFChars(env, jstr, 0);
-   if (utf)
    {
-      if (*utf)
-         strlcpy(buf, utf, len);
-      (*env)->ReleaseStringUTFChars(env, jstr, utf);
+      android_env_exception(env, what);
+      return false;
    }
+   utf = (*env)->GetStringUTFChars(env, jstr, NULL);
+   if (!utf)
+   {
+      android_env_exception(env, what);
+      (*env)->DeleteLocalRef(env, jstr);
+      return false;
+   }
+   if (*utf)
+      strlcpy(buf, utf, len);
+   (*env)->ReleaseStringUTFChars(env, jstr, utf);
    (*env)->DeleteLocalRef(env, jstr);
    return (*buf != '\0');
 }
@@ -1500,13 +1505,13 @@ static bool android_env_appinfo_string(JNIEnv *env, jobject appinfo,
 {
    jfieldID fid = (*env)->GetFieldID(env, appinfo_class, name, "Ljava/lang/String;");
    *buf = '\0';
-   if (!fid || !android_env_jstring_copy(env,
-            (jstring)(*env)->GetObjectField(env, appinfo, fid), buf, len))
+   if (!fid)
    {
       android_env_exception(env, name);
       return false;
    }
-   return true;
+   return android_env_jstring_copy(env,
+         (jstring)(*env)->GetObjectField(env, appinfo, fid), buf, len, name);
 }
 
 /* sourceDir is <install dir>/[~~X/]<package>-Y/base.apk. */
@@ -1687,8 +1692,11 @@ static jstring android_env_string_extra(JNIEnv *env, struct android_app *app,
    if (!intent || !app->getStringExtra)
       return NULL;
    key = (*env)->NewStringUTF(env, name);
-   if (android_env_exception(env, name) || !key)
+   if (!key)
+   {
+      android_env_exception(env, name);
       return NULL;
+   }
    value = (jstring)(*env)->CallObjectMethod(env, intent, app->getStringExtra, key);
    (*env)->DeleteLocalRef(env, key);
    return android_env_exception(env, name) ? NULL : value;
@@ -1748,8 +1756,7 @@ static void android_env_launch_paths(JNIEnv *env, struct android_app *app,
       /* An empty config extra leaves the current config path intact. */
       if (buf != android_config_path)
          *buf = '\0';
-      android_env_jstring_copy(env, value, buf, paths[i].size);
-      if (android_env_exception(env, paths[i].key) || !*buf)
+      if (!android_env_jstring_copy(env, value, buf, paths[i].size, paths[i].key))
          continue;
       __android_log_print(ANDROID_LOG_INFO,
             "RetroArch", "[ENV] %s: \"%s\".\n", paths[i].key, buf);
@@ -1784,8 +1791,9 @@ static unsigned android_env_version_code(JNIEnv *env,
             version = (unsigned)strtoul(text, NULL, 10);
             (*env)->ReleaseStringUTFChars(env, extra, text);
          }
+         else
+            android_env_exception(env, "VERSIONCODE value");
          (*env)->DeleteLocalRef(env, extra);
-         android_env_exception(env, "VERSIONCODE value");
       }
    }
    if (!version && app->getInstalledVersionCode)
@@ -1824,7 +1832,6 @@ static bool android_env_storage_path(JNIEnv *env, jobject activity,
 {
    jmethodID method;
    jstring path;
-   bool copied;
 
    method = (*env)->GetMethodID(env, activity_class, name, "()Ljava/lang/String;");
    if (!method)
@@ -1836,8 +1843,7 @@ static bool android_env_storage_path(JNIEnv *env, jobject activity,
    path = (jstring)(*env)->CallObjectMethod(env, activity, method);
    if (android_env_exception(env, name) || !path)
       return false;
-   copied = android_env_jstring_copy(env, path, buf, len);
-   return !android_env_exception(env, name) && copied;
+   return android_env_jstring_copy(env, path, buf, len, name);
 }
 
 /* Only lend the framework's files directory to config discovery. Neither
@@ -2993,8 +2999,9 @@ static void frontend_unix_get_env(int *argc,
             safe_mode = string_is_equal(value, "system");
             (*env)->ReleaseStringUTFChars(env, driver, value);
          }
+         else
+            android_env_exception(env, "VULKAN_DRIVER");
          (*env)->DeleteLocalRef(env, driver);
-         android_env_exception(env, "VULKAN_DRIVER");
       }
       vulkan_custom_driver_set_safe_mode(safe_mode);
    }
@@ -3006,11 +3013,8 @@ static void frontend_unix_get_env(int *argc,
       jstring ime = (jstring)(*env)->CallObjectMethod(env,
             android_app->activity->clazz, android_app->getControllerIme, obj);
       if (!android_env_exception(env, "getControllerIme") && ime)
-      {
          android_env_jstring_copy(env, ime, android_app->controller_ime,
-               sizeof(android_app->controller_ime));
-         android_env_exception(env, "controller IME name");
-      }
+               sizeof(android_app->controller_ime), "controller IME name");
    }
 
    android_env_audio_defaults(env, android_app, obj);
