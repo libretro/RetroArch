@@ -72,6 +72,38 @@ static void pix16_test_keyboard_guide(pix16_t *pix, struct menu_state *menu)
    pix16_load_settings(pix);
    CHECK("pad connection leaves the active keyboard guide idle",
          !(pix->flags & PIX16_FLAG_FORCE_REDRAW));
+   {
+      unsigned family = menu->legend_family;
+      uint8_t preview = pix->preview_family;
+      menu->legend_family = MENU_BUTTONS_PLAYSTATION;
+      pix16_button_preview(pix, 20, 20, MENU_BUTTONS_NINTENDO, 0xffff);
+      menu->legend_family = MENU_BUTTONS_XBOX;
+      pix16_load_settings(pix);
+      CHECK("a fixed style preview ignores a pad replacement",
+            !(pix->flags & PIX16_FLAG_FORCE_REDRAW));
+      pix16_button_preview(pix, 20, 20, MENU_BUTTONS_AUTO, 0xffff);
+      menu->legend_family = MENU_BUTTONS_PLAYSTATION;
+      pix16_load_settings(pix);
+      CHECK("Auto preview follows the new pad while keys stay active",
+            pix->guide.keys && (pix->flags & PIX16_FLAG_FORCE_REDRAW));
+      pix->flags &= ~PIX16_FLAG_FORCE_REDRAW;
+      pix16_button_preview(pix, 20, 20, MENU_BUTTONS_AUTO, 0xffff);
+      pix16_load_settings(pix);
+      CHECK("unchanged Auto preview stays idle",
+            !(pix->flags & PIX16_FLAG_FORCE_REDRAW));
+      menu->legend_pad = MAX_USERS;
+      menu->legend_family = MENU_BUTTONS_AUTO;
+      pix16_load_settings(pix);
+      CHECK("Auto preview refreshes on unplug while keys stay active",
+            pix->guide.keys && (pix->flags & PIX16_FLAG_FORCE_REDRAW));
+      pix16_button_preview(pix, 20, 20, MENU_BUTTONS_AUTO, 0xffff);
+      pix->flags &= ~PIX16_FLAG_FORCE_REDRAW;
+      pix16_load_settings(pix);
+      CHECK("unplugged Auto preview stays idle",
+            !(pix->flags & PIX16_FLAG_FORCE_REDRAW));
+      menu->legend_family = family;
+      pix->preview_family = preview;
+   }
    pix->flags &= ~PIX16_FLAG_FORCE_REDRAW;
    menu->legend_keyboard = false;
    menu->legend_pad = MAX_USERS;

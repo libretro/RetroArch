@@ -681,6 +681,7 @@ typedef struct
    bool boot_active;
    bool boot_counted;
    bool cnt_done;
+   uint8_t preview_family; /* Auto preview family plus one, zero if absent */
    bool touch_guide;
 #ifdef HAVE_LANGEXTRA
    bitmapfont_lut_t *sheet[7];  /* PIX16_SHEET_*, loaded on first use */
@@ -2041,9 +2042,8 @@ static void pix16_face_icon(pix16_t *pix, int x, int y,
       { 0xFFF07070, 0xFFF0D050 },   /* red A, yellow B */
       { 0xFFF07070, 0xFF6CD86C }    /* red B, green A */
    };
-   unsigned family = menu_state_get_ptr()->legend_family;
-   unsigned st = style < MENU_BUTTONS_AUTO ? style
-         : family < MENU_BUTTONS_AUTO ? family : MENU_BUTTONS_NINTENDO;
+   unsigned family = style < MENU_BUTTONS_AUTO ? style : pix->guide.family;
+   unsigned st = family < MENU_BUTTONS_AUTO ? family : MENU_BUTTONS_NINTENDO;
    const uint8_t *g = sym[face_sym[st][f]];
    uint16_t edge = pix->conv(0xFF0A0A14);
    uint16_t body = pix->conv(0xFF3A3A48);
@@ -2547,7 +2547,8 @@ static void pix16_load_settings(pix16_t *pix)
    /* A controller can disappear or be replaced while the framebuffer
     * is idle. Reuse the source already selected by the input poll. */
    if (menu_button_state_update(&pix->guide, menu, settings)
-         || pix->touch_guide != touch || pix->buttons != buttons)
+         || pix->touch_guide != touch || pix->buttons != buttons
+         || (pix->preview_family && pix->preview_family != menu->legend_family + 1))
    {
       pix->buttons = buttons;
       pix->touch_guide = touch;
@@ -3146,10 +3147,16 @@ static size_t pix16_setting_indicator(pix16_t *pix, int left, int right,
 static void pix16_button_preview(pix16_t *pix, int x, int y,
       unsigned style, uint16_t color)
 {
-   if (style == MENU_BUTTONS_AUTO && menu_state_get_ptr()->legend_family == MENU_BUTTONS_AUTO)
+   if (style == MENU_BUTTONS_AUTO)
    {
-      pix16_glyph(pix, x + 7, y, '?', color, 1);
-      return;
+      /* The preview follows the pad even while the guide shows keys. */
+      style = menu_state_get_ptr()->legend_family;
+      pix->preview_family = style + 1;
+      if (style >= MENU_BUTTONS_AUTO)
+      {
+         pix16_glyph(pix, x + 7, y, '?', color, 1);
+         return;
+      }
    }
    pix16_face_icon(pix, x, y - 1, PIX16_FACE_BOTTOM, style);
    pix16_face_icon(pix, x + 12, y - 1, PIX16_FACE_RIGHT, style);
@@ -12841,6 +12848,7 @@ static void pix16_render(void *data, unsigned dims, bool is_idle)
          return;
    }
    pix->flags &= ~PIX16_FLAG_FORCE_REDRAW;
+   pix->preview_family = 0;
    pix16_clear_hits(pix);
    menu_picker_tracks_clear();
 
