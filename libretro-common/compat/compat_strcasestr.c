@@ -68,7 +68,9 @@ char *compat_strcasestr(const char *haystack, const char *needle)
 {
    size_t      nlen = strlen(needle);
    size_t      hlen = strlen(haystack);
-   const char *end  = haystack + hlen;
+   const char *end;
+   const char *a;
+   const char *b;
    int         lo;
    int         up;
 
@@ -80,19 +82,24 @@ char *compat_strcasestr(const char *haystack, const char *needle)
    lo = STRCASESTR_LOWER((unsigned char)needle[0]);
    up = (lo >= 'a' && lo <= 'z') ? (lo - ('a' - 'A')) : lo;
 
-   while ((size_t)(end - haystack) >= nlen)
+   /* Search only positions where the whole needle fits. Keep the next
+    * hit for each case so repeated letters never cause a second scan
+    * of the same suffix for the opposite case. */
+   hlen = hlen - nlen + 1;
+   end   = haystack + hlen;
+   a     = (const char*)memchr(haystack, lo, hlen);
+   b     = up != lo ? (const char*)memchr(haystack, up, hlen) : NULL;
+   while (a || b)
    {
-      size_t      left = (size_t)(end - haystack);
-      const char *a    = (const char*)memchr(haystack, lo, left);
-      const char *b    = (up != lo)
-         ? (const char*)memchr(haystack, up, left) : NULL;
-      const char *p    = !a ? b : (!b ? a : (a < b ? a : b));
-
-      if (!p || (size_t)(end - p) < nlen)
-         return NULL;
-      if (!casencmp(p + 1, needle + 1, nlen - 1))
-         return (char*)p;
-      haystack = p + 1;
+      if (!a || (b && b < a))
+      {
+         const char *tmp = a;
+         a = b;
+         b = tmp;
+      }
+      if (!casencmp(a + 1, needle + 1, nlen - 1))
+         return (char*)a;
+      a = (const char*)memchr(a + 1, (unsigned char)*a, end - (a + 1));
    }
 
    return NULL;
