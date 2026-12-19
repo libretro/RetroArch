@@ -672,7 +672,8 @@ static const char *menu_entry_resolve(menu_entry_t *entry, size_t stack_idx,
 
       /* Borrow unchanged browser paths for this draw only. The value
        * callback still supplies the badge. iOS abbreviates directories. */
-      if (draw && list->browser_sortable && path && !cbs->setting
+      if (draw && (list->browser_sortable || list->browser_preview)
+            && path && !cbs->setting
             && (menu_entry_is_filename(entry->type)
 #if !TARGET_OS_IPHONE
                || entry->type == FILE_TYPE_DIRECTORY

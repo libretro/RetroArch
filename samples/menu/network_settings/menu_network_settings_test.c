@@ -328,6 +328,21 @@ static void smb_cached_back(unsigned kind)
             && menu_st->selection_ptr < list->size
             && string_is_equal(list->list[menu_st->selection_ptr].path, "z_0128.rom"),
             "cached Back restores the selected filename in a bounded window without network results");
+   if (hit && list && menu_st->selection_ptr < list->size)
+   {
+      menu_entry_t draw;
+      const char *view;
+      MENU_ENTRY_INITIALIZE(draw);
+      draw.flags = MENU_ENTRY_FLAG_PATH_ENABLED | MENU_ENTRY_FLAG_VALUE_ENABLED;
+      view = menu_entry_get_draw(&draw, menu_st->selection_ptr, list);
+      CHECK(list->browser_preview && !list->browser_sortable
+            && string_is_equal(view, "z_0128.rom") && string_is_equal(draw.value, "(DIR)"),
+            "cached folder preview keeps its badge while sorting is disabled");
+#if !TARGET_OS_IPHONE
+      CHECK(view == list->list[menu_st->selection_ptr].path && !draw.path[0],
+            "cached Back draws the folder directly from the preview row");
+#endif
+   }
    if (kind == 5)
    {
       strlcpy(settings->arrays.smb_client_username, "changed-while-refreshing",
@@ -452,7 +467,7 @@ static void smb_progressive_browser(enum menu_action completion_action,
    file_list_t *buf;
    bool threaded = task_queue_is_threaded();
    bool filter_extensions = settings->bools.menu_navigation_browser_filter_supported_extensions_enable;
-   size_t index, old_index = 0;
+   size_t index, old_index = 0, prior_capacity;
    unsigned frames, max_inserts = 0;
    unsigned old_extension_mode = settings->uints.menu_file_browser_extension_display;
    menu_ctx_driver_t *driver = NULL;
@@ -484,6 +499,7 @@ static void smb_progressive_browser(enum menu_action completion_action,
       CHECK(false, "progressive SMB browser opened");
       goto finish;
    }
+   prior_capacity = selection_buf()->capacity;
    if (search)
    {
       file_list_t *stack = MENU_LIST_GET(menu_st->entries.list, 0);
@@ -505,6 +521,9 @@ static void smb_progressive_browser(enum menu_action completion_action,
    menu_driver_iterate(menu_st, disp_get_ptr(), anim_get_ptr(), settings,
          MENU_ACTION_NOOP, cpu_features_get_time_usec());
    buf = selection_buf();
+   if (!search)
+      CHECK(buf && buf->capacity == MAX(prior_capacity, preview_size),
+            "unfiltered preview reserves the parent and status without geometric growth");
    CHECK(buf && buf->size == preview_size && menu_dirwalk_preview_active(),
          "SMB browser displays matching preview rows before enumeration finishes");
    for (index = 0; buf && index < buf->size; index++)
@@ -515,6 +534,18 @@ static void smb_progressive_browser(enum menu_action completion_action,
          break;
       }
    CHECK(selected, "an initial SMB result can be selected");
+   if (selected)
+   {
+      menu_entry_t draw;
+      const char *view;
+      MENU_ENTRY_INITIALIZE(draw);
+      draw.flags = MENU_ENTRY_FLAG_PATH_ENABLED | MENU_ENTRY_FLAG_VALUE_ENABLED;
+      view = menu_entry_get_draw(&draw, old_index, buf);
+      CHECK(buf->browser_preview && !buf->browser_sortable
+            && view == buf->list[old_index].path && !draw.path[0]
+            && string_is_equal(draw.value, "(FILE)"),
+            "loading preview lends the file path without enabling sorting");
+   }
    menu_st->flags |= MENU_ST_FLAG_ENTRIES_NEED_REFRESH | MENU_ST_FLAG_PREVENT_POPULATE;
    menu_driver_iterate(menu_st, disp_get_ptr(), anim_get_ptr(), settings,
          MENU_ACTION_NOOP, cpu_features_get_time_usec());
@@ -569,6 +600,8 @@ static void smb_progressive_browser(enum menu_action completion_action,
    CHECK(max_inserts <= MENU_FILEBROWSER_ROW_FRAME_MAX + 1 && frames > 1,
          "SMB row construction yields between bounded batches");
    buf = selection_buf();
+   CHECK(buf && buf->browser_sortable && !buf->browser_preview,
+         "published rows replace the preview and enable sorting");
    CHECK(buf && buf->size == final_size
          && !menu_dirwalk_pending() && !menu_dirwalk_preview_active(),
          "SMB preview is replaced by the full listing without a loading row");

@@ -2022,6 +2022,7 @@ static int filebrowser_parse(
    bool walk_preview                            = false;
    bool cache_failed                            = false;
    menu_filebrowser_rows_t *cached               = NULL;
+   menu_filebrowser_rows_t *staged               = NULL;
    bool list_presorted                          = false;
    struct string_list *walk_list                = NULL;
    enum menu_dirwalk_status walk_status         = MENU_DIRWALK_FAILED;
@@ -2364,19 +2365,30 @@ static int filebrowser_parse(
    }
 
    if (menu_filebrowser_rows && info_list == &menu_filebrowser_rows->list)
+      staged = menu_filebrowser_rows;
+
+   /* Reserve once for the known rows, parent and preview status.
+    * Searches, directory pickers and failed reservations grow on demand. */
+   if ((staged || walk_preview) && content_browser && list_size
+         && !(staged ? staged->search_count : search_terms && search_terms->size)
+         && filebrowser_type != FILEBROWSER_SELECT_DIR
+         && filebrowser_type != FILEBROWSER_SCAN_DIR)
    {
-      menu_filebrowser_rows_t *rows = menu_filebrowser_rows;
-      rows->source = str_list;
-      rows->extensions = content_browser;
-      /* The staged walk already knows its row count. Reserve before the
-       * first insert so later batches need not relocate earlier rows.
-       * Keep incremental growth for sparse results and allocation failure. */
-      if (content_browser && !rows->search_count && list_size
-            && filebrowser_type != FILEBROWSER_SELECT_DIR
-            && filebrowser_type != FILEBROWSER_SCAN_DIR
-            && list_size < SIZE_MAX - info_list->size)
-         file_list_reserve(info_list, info_list->size + list_size
-               + (!path_is_compressed && allow_parent_directory));
+      size_t extra = (!staged && walk_preview)
+            + (!path_is_compressed && allow_parent_directory);
+      if (list_size <= SIZE_MAX - extra
+            && info_list->size <= SIZE_MAX - extra - list_size)
+      {
+         size_t needed = info_list->size + list_size + extra;
+         if (needed > info_list->capacity)
+            file_list_reserve(info_list, needed);
+      }
+   }
+
+   if (staged)
+   {
+      staged->source = str_list;
+      staged->extensions = content_browser;
       if (!path_is_compressed && allow_parent_directory)
          menu_entries_prepend(info_list,
                msg_hash_to_str(MENU_ENUM_LABEL_VALUE_PARENT_DIRECTORY), path,
@@ -2449,6 +2461,7 @@ static int filebrowser_parse(
    info_list->browser_status = count ? 0 : (search_terms && search_terms->size
          ? MSG_NO_MATCHING_ENTRIES : MENU_ENUM_LABEL_VALUE_NO_ITEMS_AVAILABLE);
    info_list->browser_sortable = content_browser && !walk_preview;
+   info_list->browser_preview = content_browser && walk_preview;
 
 #if TARGET_OS_IPHONE || (TARGET_OS_OSX && defined(HAVE_APPLE_STORE))
    {

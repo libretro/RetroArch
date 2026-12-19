@@ -90,6 +90,8 @@ typedef struct file_list
    /* Localised status message ID for the file browser, or zero. */
    unsigned browser_status;
    bool browser_sortable;
+   /* Content preview rows can lend paths while sorting is unavailable. */
+   bool browser_preview;
 } file_list_t;
 
 void *file_list_get_userdata_at_offset(const file_list_t *list,
