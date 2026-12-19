@@ -38,7 +38,7 @@ trap 'rm -f "$cc_line" "$ld_line"' EXIT
 # Keep automated path tests off the desktop clipboard.
 wrap=""
 if [ "$(uname -s)" = Linux ]; then
-   wrap="-Wl,--wrap=frontend_clipboard_take_text,--wrap=frontend_clipboard_get_file,--wrap=frontend_clipboard_read_text"
+   wrap="-Wl,--wrap=frontend_clipboard_take_text,--wrap=frontend_clipboard_get_file,--wrap=frontend_clipboard_get_files,--wrap=frontend_clipboard_read_text"
 fi
 
 # The project's own compile line for retroarch.o ...

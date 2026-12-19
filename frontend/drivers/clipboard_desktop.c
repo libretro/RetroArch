@@ -100,11 +100,19 @@ static bool clipboard_read_format(const char *mime, frontend_clipboard_reader_t 
 
 /* Clipboard URI lists use CRLF and may contain comment lines. Only
  * one local file can be the target of a single Load Content operation. */
+struct clipboard_uri_list
+{
+   char *paths;
+   bool multiple;
+};
+
 static bool clipboard_read_uri(const char *data, size_t len, void *userdata)
 {
-   char **result = (char**)userdata;
-   const char *path = NULL;
-   size_t size = 0;
+   struct clipboard_uri_list *list = (struct clipboard_uri_list*)userdata;
+   char *paths;
+   size_t used = 0;
+   if (!len || len == SIZE_MAX)
+      return false;
    /* GNOME prefixes the URI list with the file manager operation. */
    if (len >= 5 && !memcmp(data, "copy\n", 5))
    {
@@ -116,6 +124,10 @@ static bool clipboard_read_uri(const char *data, size_t len, void *userdata)
       data += 4;
       len -= 4;
    }
+   /* Decoding and stripping URI prefixes can only shorten the input. */
+   paths = (char*)malloc(len + 1);
+   if (!paths)
+      return false;
    while (len)
    {
       const char *end = (const char*)memchr(data, '\n', len);
@@ -125,47 +137,63 @@ static bool clipboard_read_uri(const char *data, size_t len, void *userdata)
          n--;
       if (n && data[0] != '#')
       {
-         size_t prefix;
-         if (path)
-            return false;
+         size_t prefix, size;
+         char *path;
+         int decoded;
+         if (used && !list->multiple)
+            goto fail;
          if (n >= 8 && !memcmp(data, "file:///", 8))
             prefix = 7;
          else if (n >= 17 && !memcmp(data, "file://localhost/", 17))
             prefix = 16;
          else
-            return false;
-         path = data + prefix;
+            goto fail;
          size = n - prefix;
+         if (size >= PATH_MAX_LENGTH || memchr(data + prefix, 0, size))
+            goto fail;
+         if (used)
+            paths[used++] = '\n';
+         path = paths + used;
+         memcpy(path, data + prefix, size);
+         path[size] = 0;
+         decoded = string_percent_decode(path, size + 1, path);
+         if (decoded <= 0 || (size_t)decoded != strlen(path) ||
+               (list->multiple && strpbrk(path, "\r\n")))
+            goto fail;
+         used += decoded;
       }
       len -= step;
       data += step;
    }
-   if (path && size < PATH_MAX_LENGTH && !memchr(path, 0, size))
+   if (used)
    {
-      char *copy = (char*)malloc(size + 1);
-      int decoded;
-      if (!copy)
-         return false;
-      memcpy(copy, path, size);
-      copy[size] = 0;
-      decoded = string_percent_decode(copy, size + 1, copy);
-      if (decoded > 0 && (size_t)decoded == strlen(copy))
-      {
-         *result = copy;
-         return true;
-      }
-      free(copy);
+      list->paths = paths;
+      return true;
    }
+fail:
+   free(paths);
    return false;
+}
+
+static char *clipboard_read_files(bool multiple)
+{
+   struct clipboard_uri_list list = {NULL, multiple};
+   if (!clipboard_read_format("text/uri-list", clipboard_read_uri, &list))
+      clipboard_read_format("x-special/gnome-copied-files", clipboard_read_uri, &list);
+   return list.paths;
 }
 
 char *frontend_clipboard_get_file(void)
 {
-   char *result = NULL;
-   if (!clipboard_read_format("text/uri-list", clipboard_read_uri, &result))
-      clipboard_read_format("x-special/gnome-copied-files", clipboard_read_uri, &result);
-   return result;
+   return clipboard_read_files(false);
 }
+
+#ifdef HAVE_CLIPBOARD_FILE_LIST
+char *frontend_clipboard_get_files(void)
+{
+   return clipboard_read_files(true);
+}
+#endif
 
 bool frontend_clipboard_get_image(struct clipboard_image *image)
 {

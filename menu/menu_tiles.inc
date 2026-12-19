@@ -925,7 +925,7 @@ static void menu_tiles_bulk_select(file_list_t *list, const char *path,
       size_t capacity = 1;
       uintptr_t origin = (uintptr_t)path;
       bool native;
-#if defined(_WIN32) && !defined(_XBOX) && !defined(__WINRT__)
+#ifdef HAVE_CLIPBOARD_FILE_LIST
       lines = frontend_clipboard_get_files();
 #else
       lines = frontend_clipboard_get_file();

@@ -72,6 +72,11 @@ char *__wrap_frontend_clipboard_get_file(void)
    return clipboard_file ? strdup(clipboard_file) : NULL;
 }
 
+char *__wrap_frontend_clipboard_get_files(void)
+{
+   return clipboard_file ? strdup(clipboard_file) : NULL;
+}
+
 bool __wrap_frontend_clipboard_read_text(frontend_clipboard_reader_t read_path,
       void *userdata)
 {
@@ -1156,6 +1161,17 @@ static void tiles_batch(const char *fixture, unsigned ok, unsigned cancel)
    tiles_group_action(ok, 6);
    CHECK(string_is_equal(clipboard_path, "8.png") && stack_depth() == depth,
          "native clipboard selection changed folders or selected the wrong file");
+   {
+      char native_paths[2100];
+      snprintf(native_paths, sizeof(native_paths),
+            "%s/1.png\n%s/folder/0.png\n%s/7.png", root, root, root);
+      clipboard_file = native_paths;
+      tiles_group_action(ok, 7);
+      clipboard_file = NULL;
+      tiles_group_action(ok, 6);
+      CHECK(string_is_equal(clipboard_path, "1.png\n7.png"),
+            "native clipboard list included a foreign path or missed a file");
+   }
    /* A quoted path per line, with no newline after the last quote. */
    snprintf(clipboard_path, sizeof(clipboard_path),
          "\"%s/0.png\"\r\n\"%s/2.png\"", root, root);
