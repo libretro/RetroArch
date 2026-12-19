@@ -4644,6 +4644,28 @@ void menu_fixed_diagram_draw(const menu_entry_t *entry, void *ctx, unsigned dims
    unsigned first = 0, held, result;
    unsigned pad, i;
    int u = (int)unit;
+#ifdef HAVE_RUNAHEAD
+   if (entry->enum_idx == MENU_ENUM_LABEL_RUN_AHEAD_FRAMES
+         || entry->enum_idx == MENU_ENUM_LABEL_PREEMPT_FRAMES)
+   {
+      /* Outline the current frame. Run-ahead advances past it, while
+       * preemptive frames replay the preceding input history. */
+      bool replay = entry->enum_idx == MENU_ENUM_LABEL_PREEMPT_FRAMES;
+      unsigned count = settings->uints.run_ahead_frames;
+      int step, left;
+      if (!count || count > 12)
+         return;
+      step = count <= 6 ? 4 * u : 2 * u;
+      left = x - (5 * u + (int)count * step) / 2;
+      menu_diagram_frame(ctx, dims, replay ? left + (int)count * step : left,
+            y - 3 * u, 5 * u, 7 * u, u, color, rect);
+      if (!replay)
+         left += 6 * u;
+      for (i = 0; i < count; i++, left += step)
+         rect(ctx, dims, left, y - 2 * u, step - u, 5 * u, color);
+      return;
+   }
+#endif
    if (entry->enum_idx == MENU_ENUM_LABEL_VIDEO_HARD_SYNC_FRAMES)
    {
       unsigned lead = MIN(settings->uints.video_hard_sync_frames, 3u);
