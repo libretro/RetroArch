@@ -996,16 +996,15 @@ static void capture_slice_case(void)
    memalign_free(st.arena_float);
 }
 
-static unsigned sinc_mono_compare(double ratio, enum sinc_int16_quality quality)
+static unsigned int16_mono_compare(double ratio, void *ref, void *state,
+      void (*process)(void*, struct resampler_data_int16*), void (*release)(void*))
 {
    retro_microphone_t mic = {0};
-   void *ref = sinc_resampler_int16_init(ratio, quality);
    int16_t mono[31], stereo[62], out[256], got[64];
    unsigned i, pass, bad = 0;
 
-   mic.resampler_int16_process = sinc_resampler_int16_process;
-   mic.resampler_data_int16 = sinc_resampler_int16_init_simd(ratio,
-         quality, 0, (unsigned)cpu_features_get());
+   mic.resampler_int16_process = process;
+   mic.resampler_data_int16 = state;
    mic.outgoing_size = 64;
    if (!ref || !mic.resampler_data_int16 || !retro_spsc_init(&mic.outgoing_samples, 64))
       abort();
@@ -1021,7 +1020,7 @@ static unsigned sinc_mono_compare(double ratio, enum sinc_int16_quality quality)
       data.input_frames = 1 + pass % 31;
       data.output_frames = 0;
       data.ratio = ratio;
-      sinc_resampler_int16_process(ref, &data);
+      process(ref, &data);
       direct = MIN(cap, data.output_frames);
       queued = MIN(32, data.output_frames - direct);
       sent = microphone_resample_mono(&mic, mono, data.input_frames, data.ratio, cap ? got : NULL, cap);
@@ -1035,11 +1034,43 @@ static unsigned sinc_mono_compare(double ratio, enum sinc_int16_quality quality)
             bad++;
    }
    retro_spsc_free(&mic.outgoing_samples);
-   sinc_resampler_int16_free(ref);
-   sinc_resampler_int16_free(mic.resampler_data_int16);
-
+   release(ref);
+   release(state);
    return bad;
 }
+
+static unsigned sinc_mono_compare(double ratio, enum sinc_int16_quality quality)
+{
+   return int16_mono_compare(ratio, sinc_resampler_int16_init(ratio, quality),
+         sinc_resampler_int16_init_simd(ratio, quality, 0, (unsigned)cpu_features_get()),
+         sinc_resampler_int16_process, sinc_resampler_int16_free);
+}
+
+#ifdef HAVE_CC_RESAMPLER
+static void cc_mono_case(void)
+{
+   static const double rates[] = { 0.125, 1.0 / 3, 0.749, 0.75, 48000.0 / 44100, 3.75 };
+   unsigned i, bad = 0;
+   for (i = 0; i < sizeof(rates) / sizeof(rates[0]); i++)
+      bad += int16_mono_compare(rates[i], cc_resampler_int16_init(rates[i]),
+            cc_resampler_int16_init(rates[i]), cc_resampler_int16_process,
+            cc_resampler_int16_free);
+   mdev_rate = 44100;
+   mdev_resampler = "cc";
+   if (!mic_up(32))
+      abort();
+   if (the_mic->resampler_int16_process != cc_resampler_int16_process
+         || mic_driver_st.dual_mono_frames_int16
+         || mic_driver_st.input_frames_length != AUDIO_CHUNK_SIZE_NONBLOCKING * sizeof(int16_t))
+      bad++;
+   mic_down();
+   mdev_rate = 0;
+   mdev_resampler = "sinc";
+   if (bad)
+      failures++;
+   printf("mic CC mono: %u mismatches\n", bad);
+}
+#endif
 
 static unsigned sinc_float_compare(double ratio, enum resampler_quality quality,
       unsigned mask)
@@ -1277,6 +1308,9 @@ int main(int argc, char **argv)
    away_case();
    resampler_choice_case();
    sinc_mono_case();
+#ifdef HAVE_CC_RESAMPLER
+   cc_mono_case();
+#endif
 #ifdef HAVE_NEAREST_RESAMPLER
    nearest_mono_case();
 #endif

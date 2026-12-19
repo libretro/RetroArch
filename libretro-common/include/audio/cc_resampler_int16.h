@@ -52,6 +52,12 @@ void *cc_resampler_int16_init(double bandwidth_mod);
 void  cc_resampler_int16_process(void *re,
       struct resampler_data_int16 *data);
 
+/* Fixed-rate mono capture on a fresh state, using the nominal ratio.
+ * Resume with the returned cursor until *input is NULL. A NULL dst
+ * consumes the remainder without storing samples. */
+size_t cc_resampler_int16_mono(void *state, const int16_t **input,
+      size_t *frames, double ratio, int16_t *dst, size_t capacity);
+
 /* Restore fresh-stream history without allocation or configuration changes. */
 void  cc_resampler_int16_reset(void *re);
 

@@ -47,6 +47,7 @@ typedef struct cc_resampler_int16
    int64_t buf_l[4];
    int64_t buf_r[4];
    int64_t distance; /* Q24 phase */
+   size_t mono_remaining; /* Output budget across spans of one capture batch. */
 } cc_resampler_int16_t;
 
 /* struct resampler_data_int16 carries no output capacity, so the
@@ -96,8 +97,11 @@ static INLINE int64_t cc_i16_int(int64_t x, int64_t b)
 #if (CC_RESAMPLER_PRECISION > 0)
    {
       int64_t u2 = cc_i16_mulq(u, u);
-      int64_t t  = cc_i16_mulq(u2, ((int64_t)3 << CC_I16_FRAC_BITS) - u2);
-      t          = cc_i16_mulq(t, CC_I16_ONE >> 2);      /* * 0.25 */
+      /* The clamp bounds u2 below 3, so both products are
+       * nonnegative. Preserve both roundings before scaling u. */
+      int64_t t  = (u2 * (3 * CC_I16_ONE - u2) + CC_I16_HALF)
+            >> CC_I16_FRAC_BITS;
+      t          = (t + 2) >> 2;
       u          = cc_i16_mulq(u, CC_I16_ONE - t);       /* u * (1 - ...) */
    }
 #endif
@@ -269,6 +273,93 @@ void cc_resampler_int16_process(void *re_, struct resampler_data_int16 *data)
    re->process(re_, data);
 }
 
+size_t cc_resampler_int16_mono(void *state, const int16_t **input,
+      size_t *frames, double rate, int16_t *dst, size_t capacity)
+{
+   cc_resampler_int16_t *re = (cc_resampler_int16_t*)state;
+   const int16_t *in = *input;
+   const int16_t *end = in + *frames;
+   int64_t *buf = re->buf_l;
+   int64_t d = re->distance;
+   int64_t step, b;
+   size_t out = 0;
+
+   if (!CC_I16_RATIO_USABLE(rate) || rate < 1.0 / UINT32_MAX)
+   {
+      *input = NULL;
+      *frames = 0;
+      return 0;
+   }
+   step = (int64_t)((1.0 / rate) * (double)CC_I16_ONE + 0.5);
+   b = (int64_t)((rate < 1.0 ? rate : 1.0) * (double)CC_I16_ONE + 0.5);
+   if (re->process == cc_i16_downsample)
+   {
+      while (in != end)
+      {
+         int64_t sample;
+         if (dst && out == capacity)
+            break;
+         sample = *in++;
+         buf[0] += sample * cc_i16_kernel(d, b);
+         buf[1] += sample * cc_i16_kernel(d - step, b);
+         buf[2] += sample * cc_i16_kernel(d - 2 * step, b);
+         d += CC_I16_ONE;
+         if (d > step + CC_I16_HALF)
+         {
+            if (dst)
+               dst[out++] = cc_i16_sat(buf[0]);
+            buf[0] = buf[1];
+            buf[1] = buf[2];
+            buf[2] = 0;
+            d -= step;
+         }
+      }
+   }
+   else
+   {
+      size_t left = re->mono_remaining;
+      if (!left)
+         left = (size_t)((double)*frames * rate) + 2;
+      while (in != end)
+      {
+         /* Leave the current sample in the borrowed input until all
+          * of its output fits, including across a ring wrap. */
+         while (d < CC_I16_ONE && left)
+         {
+            if (dst)
+            {
+               int64_t e0, e1, e2, e3;
+               if (out == capacity)
+                  goto paused;
+               /* At fixed rates >= 0.75 the two outer endpoints
+                * are always clamped to +/-0.5 for 0 <= d < 1. */
+               e0 = d >= 0 ? CC_I16_HALF
+                     : cc_i16_int(d + CC_I16_ONE + CC_I16_HALF, b);
+               e1 = cc_i16_int(d + CC_I16_HALF, b);
+               e2 = cc_i16_int(d - CC_I16_HALF, b);
+               e3 = cc_i16_int(d - CC_I16_ONE - CC_I16_HALF, b);
+               dst[out++] = cc_i16_sat(buf[0] * (e0 - e1)
+                     + buf[1] * (e1 - e2) + buf[2] * (e2 - e3)
+                     + *in * (e3 + CC_I16_HALF));
+            }
+            d += step;
+            left--;
+         }
+         buf[0] = buf[1];
+         buf[1] = buf[2];
+         buf[2] = *in++;
+         d -= CC_I16_ONE;
+      }
+      left = 0;
+paused:
+      re->mono_remaining = left;
+   }
+   re->distance = d;
+   *frames = end - in;
+   *input = in == end ? NULL : in;
+   return out;
+}
+
 void cc_resampler_int16_reset(void *re_)
 {
    cc_resampler_int16_t *re = (cc_resampler_int16_t*)re_;
@@ -276,6 +367,7 @@ void cc_resampler_int16_reset(void *re_)
    if (!re) return;
    for (i = 0; i < 4; i++)
       re->buf_l[i] = re->buf_r[i] = 0;
+   re->mono_remaining = 0;
    re->distance = re->process == cc_i16_upsample ? 2 * CC_I16_ONE : 0;
 }
 
