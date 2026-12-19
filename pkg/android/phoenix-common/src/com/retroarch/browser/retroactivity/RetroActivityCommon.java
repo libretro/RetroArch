@@ -33,6 +33,8 @@ import android.hardware.usb.UsbDevice;
 import android.hardware.usb.UsbDeviceConnection;
 import android.hardware.usb.UsbManager;
 import android.media.AudioAttributes;
+import android.media.AudioDeviceInfo;
+import android.media.AudioFormat;
 import android.media.AudioManager;
 import android.net.Uri;
 import android.os.Bundle;
@@ -1827,6 +1829,56 @@ public class RetroActivityCommon extends NativeActivity
       Log.w("RetroActivityCommon", "getRefreshRate failed: " + e.getMessage());
       return 0.0f;
     }
+  }
+
+  /* Keep AudioDeviceInfo out of JNI signatures on pre-M devices. */
+  @TargetApi(23)
+  private static final class AudioOutputs
+  {
+    static AudioDeviceInfo[] devices(Context context)
+    {
+      AudioManager manager = (AudioManager)context.getSystemService(Context.AUDIO_SERVICE);
+      return manager == null ? null : manager.getDevices(AudioManager.GET_DEVICES_OUTPUTS);
+    }
+
+    static long caps(Context context, int id)
+    {
+      AudioDeviceInfo[] outputs = devices(context);
+      if (outputs != null)
+      {
+        for (AudioDeviceInfo output : outputs)
+        {
+          if (output == null || output.getId() != id)
+            continue;
+
+          int maxChannels = 0;
+          int[] counts = output.getChannelCounts();
+          if (counts != null)
+            for (int count : counts)
+              maxChannels = Math.max(maxChannels, count);
+
+          long caps = (long)maxChannels << 1;
+          int[] encodings = output.getEncodings();
+          if (encodings != null)
+            for (int encoding : encodings)
+              if (encoding == AudioFormat.ENCODING_AC3)
+                return caps | 1;
+          return caps;
+        }
+      }
+      return -1;
+    }
+  }
+
+  public Object[] getAudioOutputs()
+  {
+    return Build.VERSION.SDK_INT >= Build.VERSION_CODES.M ? AudioOutputs.devices(this) : null;
+  }
+
+  /** Maximum channel count shifted left one, AC-3 in bit zero, or -1 if absent. */
+  public long getAudioDeviceCaps(int id)
+  {
+    return Build.VERSION.SDK_INT >= Build.VERSION_CODES.M ? AudioOutputs.caps(this, id) : -1;
   }
 
   public int getPowerstate()

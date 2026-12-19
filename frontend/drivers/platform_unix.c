@@ -1275,82 +1275,25 @@ static const char *android_audio_device_type(jint type)
    return NULL;
 }
 
-/* The largest entry of an int[] from Java; 0 when it is empty. With
- * find, whether find is among them instead (1 or 0). */
-static jint android_int_array_scan(JNIEnv *env, jobject arr, jint find,
-      bool want_find)
-{
-   jsize n, k;
-   jint best = 0;
-   jint *v;
-   if (!arr)
-      return 0;
-   n = (*env)->GetArrayLength(env, (jintArray)arr);
-   if (n <= 0 || !(v = (*env)->GetIntArrayElements(env, (jintArray)arr, NULL)))
-      return 0;
-   for (k = 0; k < n; k++)
-   {
-      if (want_find && v[k] == find)
-         best = 1;
-      else if (!want_find && v[k] > best)
-         best = v[k];
-   }
-   (*env)->ReleaseIntArrayElements(env, (jintArray)arr, v, JNI_ABORT);
-   return best;
-}
-
-/* Walks AudioManager's outputs: appends each to list where one is
- * given, and fills the caps of the output with want_id where that is
- * not zero. True when that output was found. */
-static bool android_audio_outputs_walk(struct string_list *list,
-      int32_t want_id, unsigned *max_channels, bool *ac3)
+static void android_audio_outputs_list(struct string_list *list)
 {
    union string_list_elem_attr attr;
-   jclass ctx_class, am_class, dev_class = NULL;
-   jmethodID get_service, get_devices;
    jmethodID get_id = NULL, get_type = NULL, get_name = NULL, to_string = NULL;
-   jmethodID get_counts = NULL, get_encodings = NULL;
-   jobject am, devices;
-   jstring svc;
+   jobjectArray devices;
    jsize i, count;
-   bool found  = false;
    JNIEnv *env = jni_thread_getenv();
 
-   if (!env || !g_android || !g_android->activity)
-      return false;
-   if ((*env)->PushLocalFrame(env, 16) != 0)
-   {
-      JNI_EXCEPTION(env);
-      return false;
-   }
-   attr.i = 0;
+   if (!env || !g_android || !g_android->activity || !g_android->getAudioOutputs)
+      return;
 
-   svc = (*env)->NewStringUTF(env, "audio");
-   GET_OBJECT_CLASS(env, ctx_class, g_android->activity->clazz);
-   if (!svc || !ctx_class)
-      goto done;
-   GET_METHOD_ID(env, get_service, ctx_class, "getSystemService",
-         "(Ljava/lang/String;)Ljava/lang/Object;");
-   if (!get_service)
-      goto done;
-   CALL_OBJ_METHOD_PARAM(env, am, g_android->activity->clazz,
-         get_service, svc);
-   if (!am)
-      goto done;
-   GET_OBJECT_CLASS(env, am_class, am);
-   if (!am_class)
-      goto done;
-   GET_METHOD_ID(env, get_devices, am_class, "getDevices",
-         "(I)[Landroid/media/AudioDeviceInfo;");
-   if (!get_devices)
-      goto done;
-   /* AudioManager.GET_DEVICES_OUTPUTS */
-   CALL_OBJ_METHOD_PARAM(env, devices, am, get_devices, (jint)2);
+   CALL_OBJ_METHOD(env, devices, g_android->activity->clazz,
+         g_android->getAudioOutputs);
    if (!devices)
-      goto done;
+      return;
 
-   count = (*env)->GetArrayLength(env, (jobjectArray)devices);
-   for (i = 0; i < count && !found; i++)
+   attr.i = 0;
+   count = (*env)->GetArrayLength(env, devices);
+   for (i = 0; i < count; i++)
    {
       jobject dev;
       jint     id   = 0;
@@ -1361,11 +1304,11 @@ static bool android_audio_outputs_walk(struct string_list *list,
          JNI_EXCEPTION(env);
          break;
       }
-      dev = (*env)->GetObjectArrayElement(env, (jobjectArray)devices, i);
+      dev = (*env)->GetObjectArrayElement(env, devices, i);
       JNI_EXCEPTION(env);
-      if (dev && !dev_class)
+      if (dev && !get_id)
       {
-         jclass obj_class;
+         jclass dev_class, obj_class;
          /* Popped with the frame below; the IDs outlive it. */
          GET_OBJECT_CLASS(env, dev_class, dev);
          FIND_CLASS(env, obj_class, "java/lang/Object");
@@ -1375,8 +1318,6 @@ static bool android_audio_outputs_walk(struct string_list *list,
             GET_METHOD_ID(env, get_type,      dev_class, "getType", "()I");
             GET_METHOD_ID(env, get_name,      dev_class, "getProductName",
                   "()Ljava/lang/CharSequence;");
-            GET_METHOD_ID(env, get_counts,    dev_class, "getChannelCounts", "()[I");
-            GET_METHOD_ID(env, get_encodings, dev_class, "getEncodings", "()[I");
          }
          if (obj_class)
             GET_METHOD_ID(env, to_string, obj_class, "toString",
@@ -1390,23 +1331,8 @@ static bool android_audio_outputs_walk(struct string_list *list,
       CALL_INT_METHOD(env, id, dev, get_id);
       CALL_INT_METHOD(env, type, dev, get_type);
 
-      if (want_id && id == want_id)
-      {
-         jobject counts = NULL, encodings = NULL;
-         found = true;
-         if (get_counts)
-            CALL_OBJ_METHOD(env, counts, dev, get_counts);
-         if (get_encodings)
-            CALL_OBJ_METHOD(env, encodings, dev, get_encodings);
-         if (max_channels)
-            *max_channels = (unsigned)android_int_array_scan(env, counts, 0, false);
-         /* AudioFormat.ENCODING_AC3 */
-         if (ac3)
-            *ac3 = android_int_array_scan(env, encodings, 5, true) != 0;
-      }
-
       /* Telephony and remote submix are not places to play to. */
-      if (list && get_name && to_string && id > 0 && type != 18 && type != 25)
+      if (get_name && to_string && id > 0 && type != 18 && type != 25)
       {
          char entry[256];
          const char *name = NULL;
@@ -1431,27 +1357,43 @@ static bool android_audio_outputs_walk(struct string_list *list,
       (*env)->PopLocalFrame(env, NULL);
    }
 
-done:
-   (*env)->PopLocalFrame(env, NULL);
-   return found;
+   (*env)->DeleteLocalRef(env, devices);
 }
 
 struct string_list *frontend_android_audio_outputs_new(void)
 {
    struct string_list *list = string_list_new();
    if (list)
-      android_audio_outputs_walk(list, 0, NULL, NULL);
+      android_audio_outputs_list(list);
    return list;
 }
 
 bool frontend_android_audio_device_caps(int32_t id,
       unsigned *max_channels, bool *ac3)
 {
+   JNIEnv *env;
+   jlong caps;
+
    *max_channels = 0;
    *ac3          = false;
-   if (id <= 0)
+   if (id <= 0 || !g_android || !g_android->activity ||
+       !g_android->getAudioDeviceCaps || !(env = jni_thread_getenv()))
       return false;
-   return android_audio_outputs_walk(NULL, id, max_channels, ac3);
+
+   caps = (*env)->CallLongMethod(env, g_android->activity->clazz,
+         g_android->getAudioDeviceCaps, (jint)id);
+   if ((*env)->ExceptionCheck(env))
+   {
+      (*env)->ExceptionDescribe(env);
+      (*env)->ExceptionClear(env);
+      return false;
+   }
+   if (caps < 0)
+      return false;
+
+   *max_channels = (unsigned)(caps >> 1);
+   *ac3          = (caps & 1) != 0;
+   return true;
 }
 
 static bool device_is_xperia_play(const char *name)
@@ -4184,6 +4126,10 @@ static void frontend_unix_init(void *data)
          "getCurrentDisplayInfo", "()J");
    GET_METHOD_ID(env, android_app->setDisplayModeId, class,
          "setDisplayModeId", "(I)Z");
+   GET_METHOD_ID(env, android_app->getAudioOutputs, class,
+         "getAudioOutputs", "()[Ljava/lang/Object;");
+   GET_METHOD_ID(env, android_app->getAudioDeviceCaps, class,
+         "getAudioDeviceCaps", "(I)J");
    GET_METHOD_ID(env, android_app->getPowerstate, class,
          "getPowerstate", "()I");
    GET_METHOD_ID(env, android_app->getBatteryLevel, class,
