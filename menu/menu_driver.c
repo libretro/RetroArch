@@ -3988,6 +3988,8 @@ bool menu_entry_is_settings_link(const menu_entry_t *entry)
 static struct
 {
    unsigned *draft;
+   uint32_t pointer_pos;
+   char hex[2][8];
    unsigned cell;
    bool pressed;
    bool dirty;
@@ -4036,7 +4038,11 @@ bool menu_grid_open(unsigned *draft)
          color_grid.cell = i;
       }
    }
+   snprintf(color_grid.hex[0], sizeof(color_grid.hex[0]), "#%06X", *draft & 0xffffff);
+   snprintf(color_grid.hex[1], sizeof(color_grid.hex[1]), "#%06X",
+         (unsigned)(grid_color(color_grid.cell) & 0xffffff));
    color_grid.draft = draft;
+   color_grid.pointer_pos = menu_state_get_ptr()->input_pointer_hw_state.pos;
    color_grid.pressed = false;
    color_grid.dirty = true;
    return true;
@@ -4066,7 +4072,10 @@ static void grid_input(struct menu_state *menu_st, enum menu_action action,
    unsigned cell = color_grid.cell;
    bool enabled = menu_st->input_state.pointer.type != MENU_POINTER_DISABLED;
    bool pressed = enabled && (hw->flags & MENU_INP_PTR_FLG_PRESS_SELECT);
-   if (enabled && (pressed || color_grid.pressed))
+   bool hover = menu_st->input_state.pointer.type == MENU_POINTER_MOUSE
+         && hw->pos != color_grid.pointer_pos && action == MENU_ACTION_NOOP;
+   color_grid.pointer_pos = hw->pos;
+   if (enabled && (pressed || color_grid.pressed || hover))
    {
       int x, y;
       int step = grid_layout(dims, &x, &y);
@@ -4075,10 +4084,10 @@ static void grid_input(struct menu_state *menu_st, enum menu_action action,
       if (dx >= 0 && dy >= 0 && dx < GRID_COLS * step && dy < GRID_ROWS * step)
       {
          cell = dy / step * GRID_COLS + dx / step;
-         if (!pressed)
+         if (!pressed && color_grid.pressed)
             action = MENU_ACTION_OK;
       }
-      else if (!pressed)
+      else if (!pressed && color_grid.pressed)
          action = MENU_ACTION_CANCEL;
    }
    color_grid.pressed = pressed;
@@ -4116,11 +4125,14 @@ static void grid_input(struct menu_state *menu_st, enum menu_action action,
    }
    if (cell != color_grid.cell || !color_grid.draft)
       color_grid.dirty = true;
+   if (cell != color_grid.cell && color_grid.draft)
+      snprintf(color_grid.hex[1], sizeof(color_grid.hex[1]), "#%06X",
+            (unsigned)(grid_color(cell) & 0xffffff));
    color_grid.cell = cell;
 }
 
 void menu_grid_draw(void *ctx, unsigned dims, enum menu_grid_style style,
-      menu_grid_rect_t rect)
+      menu_grid_rect_t rect, menu_grid_label_t label)
 {
    static const uint32_t surface[] = {0xff282533, 0xff282828, 0xe818304e, 0xff162570, 0xff111111};
    static const uint32_t accent[] = {0xffddc6ff, 0xff28f4de, 0xffffffff, 0xffffda58, 0xffffffff};
@@ -4152,10 +4164,17 @@ void menu_grid_draw(void *ctx, unsigned dims, enum menu_grid_style style,
       rect(ctx, dims, x-pad, top, width+2*pad, height, surface[style]);
 
    /* Original and proposed colors remain side by side while browsing. */
-   rect(ctx, dims, x+gap, y-step, width/2-gap*2, step-gap*3,
-         0xff000000u | *color_grid.draft);
-   rect(ctx, dims, x+width/2+gap, y-step, width/2-gap*2, step-gap*3,
-         grid_color(color_grid.cell));
+   for (i = 0; i < 2; i++)
+   {
+      uint32_t rgb = i ? grid_color(color_grid.cell) : 0xff000000u | *color_grid.draft;
+      unsigned light = 299 * ((rgb >> 16) & 255) + 587 * ((rgb >> 8) & 255)
+            + 114 * (rgb & 255);
+      int left = x + (int)i * width / 2;
+      int bar = step - 3 * gap;
+      rect(ctx, dims, left + gap, y - step, width / 2 - 2 * gap, bar, rgb);
+      label(ctx, dims, left + width / 4, y - step + bar / 2, bar, color_grid.hex[i],
+            light >= 135000 ? 0xff000000u : 0xffffffffu);
+   }
    for (i = 0; i < GRID_COLS * GRID_ROWS; i++)
    {
       int left = x + (i % GRID_COLS) * step;
@@ -4174,6 +4193,7 @@ void menu_grid_draw(void *ctx, unsigned dims, enum menu_grid_style style,
 
 struct grid_gpu_ctx
 {
+   font_data_t *font;
    gfx_display_t *disp;
    void *userdata;
 };
@@ -4195,15 +4215,31 @@ static void grid_gpu_rect(void *ctx, unsigned dims, int x, int y,
          VIDEO_SCALE_PACK(w, h), dims, rgba, NULL);
 }
 
+static void grid_gpu_label(void *ctx, unsigned dims, int x, int y, int height,
+      const char *hex, uint32_t argb)
+{
+   font_data_t *font = ((struct grid_gpu_ctx*)ctx)->font;
+   float scale;
+   if (!font || font->metrics.height <= 0)
+      return;
+   scale = MIN(1.0f, height * 0.88f / font->metrics.height);
+   gfx_display_draw_text_len(font, hex, 7, x,
+         y + (font->metrics.ascender - font->metrics.descender) * scale * 0.5f,
+         dims, (argb << 8) | 255, TEXT_ALIGN_CENTER, scale, false, 0, false);
+}
+
 void menu_grid_gpu(gfx_display_t *disp, void *userdata, unsigned dims,
-      enum menu_grid_style style)
+      enum menu_grid_style style, font_data_t *font)
 {
    struct grid_gpu_ctx ctx;
    if (!color_grid.draft)
       return;
    ctx.disp = disp;
    ctx.userdata = userdata;
-   menu_grid_draw(&ctx, dims, style, grid_gpu_rect);
+   ctx.font = font;
+   if (font)
+      font_driver_bind_block(font, NULL);
+   menu_grid_draw(&ctx, dims, style, grid_gpu_rect, grid_gpu_label);
 }
 
 /* Match the displayed value, since some option rows have custom storage.

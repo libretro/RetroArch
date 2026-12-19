@@ -893,10 +893,11 @@ enum menu_grid_style
 };
 
 typedef void (*menu_grid_rect_t)(void *, unsigned, int, int, unsigned, unsigned, uint32_t);
+typedef void (*menu_grid_label_t)(void *, unsigned, int, int, int, const char *, uint32_t);
 bool menu_grid_open(unsigned *draft);
 bool menu_grid_dirty(void);
-void menu_grid_draw(void *ctx, unsigned dims, enum menu_grid_style style, menu_grid_rect_t rect);
-void menu_grid_gpu(gfx_display_t *disp, void *userdata, unsigned dims, enum menu_grid_style style);
+void menu_grid_draw(void *ctx, unsigned dims, enum menu_grid_style style, menu_grid_rect_t rect, menu_grid_label_t label);
+void menu_grid_gpu(gfx_display_t *disp, void *userdata, unsigned dims, enum menu_grid_style style, font_data_t *font);
 
 /* Opaque ARGB for the selected color or an adjacent palette swatch. */
 uint32_t menu_picker_neighbor(int delta);

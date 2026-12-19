@@ -11009,7 +11009,7 @@ draw_viewer:
             video_height), &mui->font_data.list);
    }
 
-   menu_grid_gpu(p_disp, userdata, video_info->dims, MENU_GRID_MATERIAL);
+   menu_grid_gpu(p_disp, userdata, video_info->dims, MENU_GRID_MATERIAL, mui->font_data.list.font);
 
    /* Draw mouse cursor */
    if (     (mui->flags & MUI_FLAG_SHOW_MOUSE)

@@ -12001,6 +12001,15 @@ static void pix16_prepare_media_resources(pix16_t *pix)
    retro_atomic_store_release_int(&pix->media_resources_tried, 1);
 }
 
+static void pix16_grid_label(void *ctx, unsigned dims, int x, int y, int height,
+      const char *hex, uint32_t argb)
+{
+   pix16_t *pix = (pix16_t*)ctx;
+   if (height >= 9)
+      pix16_text(pix, x + pix->view_x - 7 * PIX16_GLYPH_W / 2,
+            y + pix->view_y - 4, hex, pix->conv(argb), 1, 7);
+}
+
 static void pix16_grid_rect(void *ctx, unsigned dims, int x, int y,
       unsigned w, unsigned h, uint32_t argb)
 {
@@ -12572,7 +12581,7 @@ static void pix16_render(void *data, unsigned dims, bool is_idle)
          own = pix16_launch_effect(pix, p_disp, t);
    }
 
-   menu_grid_draw(pix, p_disp->framebuf_dims, MENU_GRID_PIX16, pix16_grid_rect);
+   menu_grid_draw(pix, p_disp->framebuf_dims, MENU_GRID_PIX16, pix16_grid_rect, pix16_grid_label);
 
    /* The sampled launch image, unlike the menu, excludes the cursor. */
    if (!pix->swirl_active || (!own && !pix->launch_fx_in_upload))

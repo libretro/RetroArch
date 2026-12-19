@@ -11348,7 +11348,7 @@ static void xmb_frame(void *data, video_frame_info_t *video_info)
                xmb, box, draw_caret, &mymat);
    }
 
-   menu_grid_gpu(p_disp, userdata, video_info->dims, MENU_GRID_XMB);
+   menu_grid_gpu(p_disp, userdata, video_info->dims, MENU_GRID_XMB, xmb->font);
 
    /* Cursor image */
    if (xmb->show_mouse)

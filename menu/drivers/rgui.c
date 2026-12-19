@@ -7303,6 +7303,16 @@ static void rgui_frame_loan_publish(rgui_t *rgui, gfx_display_t *p_disp,
    p_disp->flags         &= ~GFX_DISP_FLAG_FB_DIRTY;
 }
 
+static void rgui_grid_label(void *ctx, unsigned dims, int x, int y, int height,
+      const char *hex, uint32_t argb)
+{
+   rgui_t *rgui = (rgui_t*)ctx;
+   uint16_t color = argb32_to_pixel_platform_format(argb);
+   if (height >= (int)rgui->font_height_stride)
+      rgui_blit_line(rgui, x - 7 * (int)rgui->font_width_stride / 2,
+            y - (int)rgui->font_height_stride / 2, hex, color, color);
+}
+
 static void rgui_grid_rect(void *ctx, unsigned dims, int x, int y,
       unsigned w, unsigned h, uint32_t argb)
 {
@@ -8305,7 +8315,7 @@ static void rgui_render(void *data, unsigned dims,
       rgui->msgbox_hover     = rgui_msgbox_hover(d);
    }
 
-   menu_grid_draw(rgui, p_disp->framebuf_dims, MENU_GRID_RGUI, rgui_grid_rect);
+   menu_grid_draw(rgui, p_disp->framebuf_dims, MENU_GRID_RGUI, rgui_grid_rect, rgui_grid_label);
 
    if (rgui->flags & RGUI_FLAG_SHOW_MOUSE)
    {

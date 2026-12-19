@@ -16385,7 +16385,7 @@ static void ozone_frame(void *data, video_frame_info_t *video_info)
       ozone->animations.messagebox_alpha = 0.0f;
    }
 
-   menu_grid_gpu(p_disp, userdata, video_info->dims, MENU_GRID_OZONE);
+   menu_grid_gpu(p_disp, userdata, video_info->dims, MENU_GRID_OZONE, ozone->fonts.entries_label.font);
 
    /* Cursor */
    if (     (ozone->flags & OZONE_FLAG_SHOW_CURSOR)
