@@ -66,11 +66,12 @@ static void rac3_store_bits(rac3_bw_t *w, size_t bit, unsigned v, unsigned n)
    unsigned end = (unsigned)(bit & 7) + n;
    uint32_t value = (uint32_t)(v & ((1u << n) - 1)) << (24 - end);
    /* The final 18 bits are reserved for flags and CRC2. Even the
-    * last valid field therefore has a three-byte window. */
+    * last valid field therefore has a three-byte window. Bits
+    * outside the field are zero and leave adjacent fields intact. */
    if (byte + 2 >= w->cap) return;
    w->p[byte]     |= (uint8_t)(value >> 16);
-   if (end > 8) w->p[byte + 1] |= (uint8_t)(value >> 8);
-   if (end > 16) w->p[byte + 2] |= (uint8_t)value;
+   w->p[byte + 1] |= (uint8_t)(value >> 8);
+   w->p[byte + 2] |= (uint8_t)value;
 }
 
 static void bw_put(rac3_bw_t *w, unsigned v, unsigned n)
@@ -83,7 +84,7 @@ static void bw_put(rac3_bw_t *w, unsigned v, unsigned n)
 
 struct rac3_encoder
 {
-   unsigned fscod, rate, kbps, frmsizecod_even;
+   unsigned fscod, fixed_bits, kbps, frmsizecod_even;
    unsigned acmod, lfeon, nfchans, nchans;
    uint32_t layout;
    unsigned slot[ENC_NCH_MAX];     /* stream channel -> input slot */
@@ -165,6 +166,9 @@ int rac3_layout_acmod(uint32_t layout)
    return (int)l.acmod;
 }
 
+static size_t pack_frame(rac3_encoder_t *e, rac3_bw_t *w, unsigned csnroffst,
+      unsigned fsnroffst, unsigned frmsizecod);
+
 rac3_encoder_t *rac3_encoder_new(unsigned rate, uint32_t layout, unsigned kbps)
 {
    static const uint16_t rates[19] = { 32, 40, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320, 384, 448, 512, 576, 640 };
@@ -182,7 +186,6 @@ rac3_encoder_t *rac3_encoder_new(unsigned rate, uint32_t layout, unsigned kbps)
       e->nchans = l.nchans; e->lfe_slot = l.lfe_slot; e->layout = l.layout;
       memcpy(e->slot, l.slot, sizeof(e->slot));
    }
-   e->rate  = rate;
    e->kbps  = kbps;
    e->fscod = rate == 48000 ? 0 : rate == 44100 ? 1 : 2;
    e->frmsizecod_even = code * 2;
@@ -196,6 +199,12 @@ rac3_encoder_t *rac3_encoder_new(unsigned rate, uint32_t layout, unsigned kbps)
    {
       e->window512[i]       = rac3_window[i];
       e->window512[511 - i] = rac3_window[i];
+   }
+   /* Layout and D15 fix the non-mantissa widths even when 44.1 kHz
+    * alternates frame sizes. Include auxdatae, crcrsv and CRC2. */
+   {
+      rac3_bw_t w = {0};
+      e->fixed_bits = (unsigned)pack_frame(e, &w, 0, 0, e->frmsizecod_even) + 18;
    }
    return e;
 }
@@ -696,10 +705,9 @@ static size_t pack_frame(rac3_encoder_t *e, rac3_bw_t *w, unsigned csnroffst, un
 
    for (blk = 0; blk < 6; blk++)
    {
-      for (ch = 0; ch < e->nfchans; ch++) bw_put(w, 0, 1);   /* blksw */
-      for (ch = 0; ch < e->nfchans; ch++) bw_put(w, 0, 1);   /* dithflag: off */
-      bw_put(w, 0, 1);                                        /* dynrnge */
-      if (e->acmod == 0) bw_put(w, 0, 1);
+      /* The packet starts cleared. Skip zero blksw, dithflag and
+       * dynrnge fields, including the second dual-mono flag. */
+      w->bit += 2 * e->nfchans + 1 + (e->acmod == 0);
       /* coupling: block 0 says off, later blocks reuse */
       if (blk == 0) { bw_put(w, 1, 1); bw_put(w, 0, 1); }
       else bw_put(w, 0, 1);
@@ -791,7 +799,7 @@ static size_t rac3_pack_coefficients(rac3_encoder_t *e, uint8_t *out,
 {
    size_t frame_bytes = words * 2;
    size_t frame_bits = frame_bytes * 8;
-   size_t used, fixed_bits;
+   size_t used, fixed_bits = e->fixed_bits;
    unsigned ch, lo, hi, best_snr = 0;
    rac3_bw_t w;
 
@@ -801,10 +809,6 @@ static size_t rac3_pack_coefficients(rac3_encoder_t *e, uint8_t *out,
 
    /* the SNR offset: the largest that fits, by bisection on the
     * combined (csnroffst, fsnroffst) in 0..1023 */
-   /* The SNR fields have fixed widths. Include auxdatae, crcrsv and CRC2. */
-   w.p = NULL;
-   w.cap = 0;
-   fixed_bits = pack_frame(e, &w, 0, 0, frmsizecod) + 18;
    if (fixed_bits > frame_bits) return 0;
    for (ch = 0; ch < e->nfchans; ch++)
       rac3_prepare_mask(e, ch, ENC_FULL_BINS);
