@@ -2912,9 +2912,9 @@ enum msg_hash_enums input_config_bind_label(unsigned id);
 void input_config_bind_from_def(struct retro_keybind *bind,
       const struct retro_keybind_def *def);
 
-/* Changes on writable row access, profile reset or label edits. Unlike
- * the input cache generation, this stays stable during idle polls. */
-unsigned input_config_bind_edits(void);
+/* Writable row access, profile resets and label edits for this user
+ * and physical pad. Pass MAX_USERS for a keyboard without a profile. */
+unsigned input_config_bind_edits(unsigned user, unsigned pad);
 
 /* A bind to be written, now: counted as a change, and the row it is
  * in becomes the user's or the port's own if it was a shared one (see

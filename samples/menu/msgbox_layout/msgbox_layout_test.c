@@ -1695,6 +1695,39 @@ static void rgui_redraw_lane(void)
    n = rgui_uploads(10, true);
    CHECK(n == 1, "swapping the two legends uploaded %u frames", n);
 
+   /* User zero is playing on physical slot one. Only those two
+    * binding rows can supply this controller's legends. */
+   menu_st->legend_pad = 1;
+   menu_st->legend_profile = 2;
+   rgui_uploads(1, true);
+   {
+      unsigned id = RETRO_DEVICE_ID_JOYPAD_A;
+      unsigned key = input_config_bind(1, id)->joykey;
+      unsigned other = input_autoconf_bind(0, id)->joykey;
+      unsigned active = input_autoconf_bind(1, id)->joykey;
+      bool unified = config_get_ptr()->bools.menu_unified_controls;
+      input_config_bind_edit(1, id)->joykey = 23;
+      input_autoconf_bind_edit(0, id)->joykey = 24;
+      n = rgui_uploads(10, true);
+      CHECK(!n, "unrelated binding rows uploaded %u frames", n);
+      input_config_bind_edit(1, id)->joykey = key;
+      input_autoconf_bind_edit(0, id)->joykey = other;
+      input_autoconf_bind_edit(1, id)->joykey = 25;
+      n = rgui_uploads(10, true);
+      CHECK(n == 1, "active profile edit uploaded %u frames", n);
+      config_get_ptr()->bools.menu_unified_controls = true;
+      menu_st->legend_keyboard = true;
+      rgui_uploads(1, true);
+      input_autoconf_bind_edit(1, id)->joykey = active;
+      n = rgui_uploads(10, true);
+      CHECK(!n, "a pad profile edit uploaded %u keyboard frames", n);
+      menu_st->legend_keyboard = false;
+      config_get_ptr()->bools.menu_unified_controls = unified;
+   }
+   menu_st->legend_pad = 0;
+   menu_st->legend_profile = 1;
+   rgui_uploads(1, true);
+
    {
       struct retro_keybind *bind = input_config_bind_edit(0, RETRO_DEVICE_ID_JOYPAD_A);
       unsigned saved = bind->joykey;

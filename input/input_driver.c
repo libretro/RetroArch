@@ -297,13 +297,47 @@ struct retro_keybind *input_config_binds[MAX_USERS] = {
 };
 typedef char input_binds_rows_for_sixteen[(MAX_USERS == 16) ? 1 : -1];
 
-/* A menu poll invalidates the input caches even when no bind was
- * edited. Cached guides track writable rows and label changes. */
-static retro_atomic_int_t input_bind_edits;
-
-unsigned input_config_bind_edits(void)
+/* What a bind's button and its axis are called, for the binds that are
+ * called anything: a controller's profile names some of its buttons
+ * and axes, and a user's bind takes the name over when the menu fills
+ * it in from the profile. The rest have no name.
+ *
+ * They were two tables with room for two names for every bind of
+ * every user - 50,176 bytes of pointers, nearly all null. Each user
+ * has a list of the binds that have a name, which is as long as there
+ * are such binds: none for a keyboard, a couple of dozen for a
+ * controller whose profile names everything. */
+struct input_bind_label_entry
 {
-   return (unsigned)retro_atomic_load_acquire_int(&input_bind_edits);
+   struct input_bind_label label;
+   uint8_t id;
+};
+
+typedef struct
+{
+   struct input_bind_label_entry *list;
+   retro_atomic_int_t edits;
+   uint8_t count;
+   uint8_t room;
+} input_bind_label_list_t;
+
+static input_bind_label_list_t input_config_label_lists[MAX_USERS];
+static input_bind_label_list_t input_autoconf_label_lists[MAX_USERS];
+
+/* A menu poll invalidates the input caches even when no bind was
+ * edited. Only count the rows that supply this guide. Both counters
+ * advance, so their unsigned sum advances on a change to either row.
+ * This is a redraw hint, not synchronization for accessing the rows. */
+unsigned input_config_bind_edits(unsigned user, unsigned pad)
+{
+   unsigned edits = 0;
+   if (user < MAX_USERS)
+      edits = (unsigned)retro_atomic_load_relaxed_int(
+            &input_config_label_lists[user].edits);
+   if (pad < MAX_USERS)
+      edits += (unsigned)retro_atomic_load_relaxed_int(
+            &input_autoconf_label_lists[pad].edits);
+   return edits;
 }
 
 /* A row that is its user's own, to be written: the one it has, or a
@@ -312,6 +346,8 @@ static struct retro_keybind *input_binds_row_own(
       struct retro_keybind **rows, unsigned who)
 {
    struct retro_keybind *row = rows[who];
+   input_bind_label_list_t *labels = rows == input_config_binds
+         ? input_config_label_lists : input_autoconf_label_lists;
    if (     row == input_binds_first_user
          || row == input_binds_other_users
          || row == input_binds_no_profile)
@@ -324,7 +360,7 @@ static struct retro_keybind *input_binds_row_own(
       rows[who] = own;
       row       = own;
    }
-   retro_atomic_fetch_add_int(&input_bind_edits, 1);
+   retro_atomic_fetch_add_int(&labels[who].edits, 1);
    return row;
 }
 
@@ -446,32 +482,6 @@ retro_atomic_int_t input_binds_generation;
  * input_port_keys_get(). Taken back to none by a change to a bind. */
 static unsigned input_keys_ports_at_poll;
 
-/* What a bind's button and its axis are called, for the binds that are
- * called anything: a controller's profile names some of its buttons
- * and axes, and a user's bind takes the name over when the menu fills
- * it in from the profile. The rest have no name.
- *
- * They were two tables with room for two names for every bind of
- * every user - 50,176 bytes of pointers, nearly all null. Each user
- * has a list of the binds that have a name, which is as long as there
- * are such binds: none for a keyboard, a couple of dozen for a
- * controller whose profile names everything. */
-struct input_bind_label_entry
-{
-   struct input_bind_label label;
-   uint8_t id;
-};
-
-typedef struct
-{
-   struct input_bind_label_entry *list;
-   uint8_t count;
-   uint8_t room;
-} input_bind_label_list_t;
-
-static input_bind_label_list_t input_config_label_lists[MAX_USERS];
-static input_bind_label_list_t input_autoconf_label_lists[MAX_USERS];
-
 /* a bind with no name: both null, as an empty place in the tables was */
 static const struct input_bind_label input_bind_label_none = { NULL, NULL };
 
@@ -545,7 +555,7 @@ static void input_bind_label_take(input_bind_label_list_t *l,
    }
    got->joykey  = NULL;
    got->joyaxis = NULL;
-   retro_atomic_fetch_add_int(&input_bind_edits, 1);
+   retro_atomic_fetch_add_int(&l->edits, 1);
 }
 
 /* One bind's names forgotten: its place in the list goes to the last. */
@@ -559,7 +569,7 @@ static void input_bind_label_drop(input_bind_label_list_t *l, unsigned id)
       free(l->list[i].label.joykey);
       free(l->list[i].label.joyaxis);
       l->list[i] = l->list[--l->count];
-      retro_atomic_fetch_add_int(&input_bind_edits, 1);
+      retro_atomic_fetch_add_int(&l->edits, 1);
       return;
    }
 }
@@ -574,7 +584,7 @@ static void input_bind_label_list_free(input_bind_label_list_t *l)
    }
    free(l->list);
    if (l->count)
-      retro_atomic_fetch_add_int(&input_bind_edits, 1);
+      retro_atomic_fetch_add_int(&l->edits, 1);
    l->list  = NULL;
    l->count = 0;
    l->room  = 0;
@@ -11327,7 +11337,7 @@ void input_autoconf_binds_none(unsigned port)
    row = input_autoconf_binds[port];
    if (row == input_binds_no_profile)
       return;
-   retro_atomic_fetch_add_int(&input_bind_edits, 1);
+   retro_atomic_fetch_add_int(&input_autoconf_label_lists[port].edits, 1);
    for (i = 0; i < RARCH_BIND_LIST_END; i++)
    {
       row[i].joykey  = NO_BTN;

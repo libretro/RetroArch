@@ -15905,7 +15905,8 @@ bool menu_button_state_update(menu_button_state_t *state,
    bool unified = keys && settings && settings->bools.menu_unified_controls;
    bool swap = (!keys || unified) && settings
          && settings->bools.input_menu_swap_ok_cancel_buttons;
-   unsigned edits = (!keys || unified) ? input_config_bind_edits() : 0;
+   unsigned edits = (!keys || unified) ? input_config_bind_edits(
+         menu->legend_port, keys ? MAX_USERS : menu->legend_pad) : 0;
 
    if (state->keys == keys && state->unified == unified
          && state->swap == swap
