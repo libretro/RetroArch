@@ -4584,6 +4584,15 @@ static void menu_diagram_arrow(void *ctx, unsigned dims, int x, int y,
    }
 }
 
+static void menu_diagram_frame(void *ctx, unsigned dims, int x, int y,
+      int w, int h, int u, uint32_t color, menu_grid_rect_t rect)
+{
+   rect(ctx, dims, x, y, w, u, color);
+   rect(ctx, dims, x, y + h - u, w, u, color);
+   rect(ctx, dims, x, y + u, u, h - 2 * u, color);
+   rect(ctx, dims, x + w - u, y + u, u, h - 2 * u, color);
+}
+
 /* The inset marks the original top edge. Show the added quarter turns,
  * independent of any rotation already requested by the core. */
 static void menu_rotation_frame(void *ctx, unsigned dims, int x, int y,
@@ -4591,10 +4600,7 @@ static void menu_rotation_frame(void *ctx, unsigned dims, int x, int y,
 {
    int w = (turns & 1) ? 2 * u : 3 * u;
    int h = (turns & 1) ? 3 * u : 2 * u;
-   rect(ctx, dims, x - w, y - h, 2 * w + u, u, color);
-   rect(ctx, dims, x - w, y + h, 2 * w + u, u, color);
-   rect(ctx, dims, x - w, y - h + u, u, 2 * h - u, color);
-   rect(ctx, dims, x + w, y - h + u, u, 2 * h - u, color);
+   menu_diagram_frame(ctx, dims, x - w, y - h, 2 * w + u, 2 * h + u, u, color, rect);
    if (turns & 1)
       rect(ctx, dims, x + (turns == 1 ? -u : u), y - u, u, 3 * u, color);
    else
@@ -4608,6 +4614,61 @@ void menu_fixed_diagram_draw(const menu_entry_t *entry, void *ctx, unsigned dims
    unsigned first = 0, held, result;
    unsigned pad, i;
    int u = (int)unit;
+   if (entry->setting_type == ST_FLOAT)
+   {
+      bool vertical = entry->enum_idx == MENU_ENUM_LABEL_VIDEO_VIEWPORT_BIAS_Y;
+      float bias = vertical ? settings->floats.video_vp_bias_y
+                            : settings->floats.video_vp_bias_x;
+#ifdef RARCH_MOBILE
+      if (entry->enum_idx == MENU_ENUM_LABEL_VIDEO_VIEWPORT_BIAS_PORTRAIT_X
+            || entry->enum_idx == MENU_ENUM_LABEL_VIDEO_VIEWPORT_BIAS_PORTRAIT_Y)
+      {
+         vertical = entry->enum_idx == MENU_ENUM_LABEL_VIDEO_VIEWPORT_BIAS_PORTRAIT_Y;
+         bias = vertical ? settings->floats.video_vp_bias_portrait_y
+                         : settings->floats.video_vp_bias_portrait_x;
+      }
+#endif
+      if (!(bias >= 0.0f && bias <= 1.0f))
+         return;
+      /* Show the spare space on the selected axis only. */
+      menu_diagram_frame(ctx, dims, x - 8 * u, y - 3 * u, 17 * u, 7 * u, u, idle, rect);
+      if (vertical)
+         rect(ctx, dims, x - 6 * u, y - u + (int)(bias * 2 * u + 0.5f),
+               13 * u, u, color);
+      else
+         rect(ctx, dims, x - 6 * u + (int)(bias * 6 * u + 0.5f), y - u,
+               7 * u, 3 * u, color);
+      return;
+   }
+   if (entry->enum_idx == MENU_ENUM_LABEL_VIDEO_ASPECT_RATIO_INDEX)
+   {
+      unsigned idx = settings->uints.video_aspect_ratio_idx;
+      float ratio;
+      int w, h = 7 * u;
+      if (idx >= ASPECT_RATIO_END)
+         return;
+      ratio = idx < ASPECT_RATIO_CONFIG ? aspectratio_lut[idx].value
+                                        : video_driver_get_aspect_ratio();
+      if (idx == ASPECT_RATIO_CUSTOM)
+      {
+         unsigned vp = settings->video_vp_custom.dims;
+         if (VIDEO_SCALE_W(vp) && VIDEO_SCALE_H(vp))
+            ratio = (float)VIDEO_SCALE_W(vp) / VIDEO_SCALE_H(vp);
+      }
+      if (!(ratio > 0.0f))
+         return;
+      /* Fit the frame inside the same 30 by 7 box as the input meters.
+       * Keep a one-pixel opening even at extreme custom ratios. */
+      if (ratio > 30.0f / 7.0f)
+      {
+         w = 30 * u;
+         h = MAX(2 * u + 1, (int)(w / ratio + 0.5f));
+      }
+      else
+         w = MAX(2 * u + 1, (int)(h * ratio + 0.5f));
+      menu_diagram_frame(ctx, dims, x - w / 2, y - h / 2, w, h, u, color, rect);
+      return;
+   }
    if (entry->enum_idx == MENU_ENUM_LABEL_VIDEO_ROTATION)
    {
       menu_rotation_frame(ctx, dims, x - 8 * u, y, u, 0, color, rect);
