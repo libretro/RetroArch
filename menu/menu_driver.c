@@ -903,7 +903,7 @@ void menu_entries_cbs_free(void *actiondata)
  * 'idx' to the matching list entry index. */
 bool menu_entries_list_search(const char *needle, size_t *idx)
 {
-   size_t i;
+   size_t i, needle_len;
    struct menu_state *menu_st  = &menu_driver_state;
    menu_list_t *menu_list      = menu_st->entries.list;
    file_list_t *list           = MENU_LIST_GET_SELECTION(menu_list, (unsigned)0);
@@ -919,6 +919,7 @@ bool menu_entries_list_search(const char *needle, size_t *idx)
    /* Check if we are searching for a single
     * Latin alphabet character */
    char_search    = ((needle[1] == '\0') && (ISALPHA(needle[0])));
+   needle_len     = char_search ? 1 : strlen(needle);
    if (char_search)
       needle_char = TOLOWER(needle[0]);
 
@@ -974,7 +975,8 @@ bool menu_entries_list_search(const char *needle, size_t *idx)
        * comparison */
       else
       {
-         const char *found_str = (const char *)compat_strcasestr(entry_label, needle);
+         const char *found_str = compat_strcasestr_len(entry_label,
+               needle, needle_len);
 
          /* Found a match with the first characters
           * of the label -> best possible match,

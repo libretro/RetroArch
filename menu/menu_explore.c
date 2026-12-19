@@ -1873,7 +1873,7 @@ unsigned menu_displaylist_explore(file_list_t *list, settings_t *settings)
    {
       size_t first_list_entry;
       unsigned           view_levels      = state->view_levels;
-      char*              view_search      = state->view_search;
+      const char*        view_search      = state->view_search;
       uint8_t*           view_op          = state->view_op;
       bool*              view_use_split   = state->view_use_split;
       unsigned*          view_cats        = state->view_cats;
@@ -1882,8 +1882,8 @@ unsigned menu_displaylist_explore(file_list_t *list, settings_t *settings)
       uint32_t*          view_idx_max     = state->view_idx_max;
       explore_entry_t*   entries          = state->entries, *e, *eend;
       bool* map_filtered_category         = NULL;
-      bool has_search                     = !!*view_search;
-      bool is_show_all                    = (!view_levels && !has_search);
+      size_t search_len                   = *view_search ? strlen(view_search) : 0;
+      bool is_show_all                    = (!view_levels && !search_len);
       bool is_filtered_category           = (current_cat < EXPLORE_CAT_COUNT);
       bool filtered_category_have_unknown = false;
 
@@ -1978,7 +1978,8 @@ unsigned menu_displaylist_explore(file_list_t *list, settings_t *settings)
             }
          }
 
-         if (has_search && !compat_strcasestr(e->playlist_entry->label, view_search))
+         if (search_len && !compat_strcasestr_len(e->playlist_entry->label,
+                  view_search, search_len))
             goto SKIP_ENTRY;
 
          if (is_filtered_category)
