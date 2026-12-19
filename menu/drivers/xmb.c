@@ -656,6 +656,7 @@ typedef struct xmb_handle
    bool show_playlist_tabs;
    bool show_horizontal_list;
    bool context_active;
+   bool context_press_active;
    bool use_ps3_layout;
    bool last_use_ps3_layout;
    bool assets_missing;
@@ -3775,6 +3776,7 @@ static void xmb_context_clear(xmb_handle_t *xmb)
    xmb->context_rows = NULL;
    xmb->context_count = 0;
    xmb->context_active = false;
+   xmb->context_press_active = false;
 }
 
 XMB_NOINLINE static bool xmb_context_capture(xmb_handle_t *xmb, file_list_t *list,
@@ -3890,6 +3892,7 @@ static void xmb_context_sync(xmb_handle_t *xmb, const char *label, unsigned dept
       uintptr_t tag = (uintptr_t)&xmb->context_progress;
       gfx_animation_kill_by_tag(&tag);
       xmb->context_progress = 1;
+      xmb->context_press_active = false;
    }
    if (was_active || xmb->context_active)
    {
@@ -7354,6 +7357,63 @@ static void xmb_context_hover(xmb_handle_t *xmb, unsigned dims,
       input->ptr = (unsigned)hit;
       *selection = hit;
    }
+}
+
+static int xmb_context_scroll_direction(const xmb_handle_t *xmb, unsigned dims,
+      size_t selection, size_t count, int start_x, int start_y, int x, int y,
+      enum menu_input_pointer_gesture gesture)
+{
+   xmb_context_layout_t layout;
+   unsigned cues;
+   int bottom, band;
+   if (!count || xmb->context_progress < 1)
+      return 0;
+   selection = MIN(selection, count - 1);
+   xmb_context_layout(xmb, dims, selection, &layout);
+   if (y < 0 || y >= (int)VIDEO_SCALE_H(dims)
+         || start_x < layout.x || start_x >= (int)VIDEO_SCALE_W(dims)
+         || x < layout.x || x >= (int)VIDEO_SCALE_W(dims))
+      return 0;
+   cues = xmb_context_scroll_cues(&layout, count);
+   bottom = layout.y + (int)MIN((size_t)layout.rows, count - layout.first) * layout.row_height;
+   if (start_y >= layout.y && start_y < bottom)
+   {
+      if (gesture == MENU_INPUT_GESTURE_SWIPE_UP && (cues & 2))
+         return 1;
+      if (gesture == MENU_INPUT_GESTURE_SWIPE_DOWN && (cues & 1))
+         return -1;
+   }
+   if (gesture != MENU_INPUT_GESTURE_TAP && gesture != MENU_INPUT_GESTURE_SHORT_PRESS)
+      return 0;
+   band = (int)MAX(24.0f, xmb->font_size * 1.5f);
+   if ((cues & 1) && start_y >= layout.y - band && start_y < layout.y
+         && y >= layout.y - band && y < layout.y)
+      return -1;
+   if ((cues & 2) && start_y >= bottom && start_y < bottom + band
+         && y >= bottom && y < bottom + band)
+      return 1;
+   return 0;
+}
+
+static bool xmb_context_scroll(xmb_handle_t *xmb, unsigned dims,
+      size_t count, int direction, size_t *selection)
+{
+   xmb_context_layout_t layout;
+   size_t first, max_first, offset;
+   if (!count || !direction)
+      return false;
+   *selection = MIN(*selection, count - 1);
+   xmb_context_layout(xmb, dims, *selection, &layout);
+   max_first = count > (size_t)layout.rows ? count - layout.rows : 0;
+   first = direction > 0 ? MIN(max_first, layout.first + layout.rows)
+         : layout.first > (size_t)layout.rows ? layout.first - layout.rows : 0;
+   if (first == layout.first)
+      return false;
+   offset = *selection - layout.first;
+   xmb->context_first = first;
+   *selection = MIN(count - 1, first + offset);
+   xmb_context_focus_update(xmb, dims, *selection, false);
+   return true;
 }
 
 static float xmb_context_offset(const xmb_handle_t *xmb, unsigned dims)
@@ -12397,6 +12457,7 @@ static int xmb_pointer_down(void *userdata,
       return -1;
 
    xmb->pointer_bar_action = MENU_ACTION_NOOP;
+   xmb->context_press_active = false;
 
    if (xmb->show_fullscreen_thumbnails && xmb->media.controls.target.user)
    {
@@ -12425,6 +12486,10 @@ static int xmb_pointer_down(void *userdata,
 
    if (xmb->context_active)
    {
+      xmb->context_press_active = true;
+      xmb->drag_start_selection = menu_state_get_ptr()->selection_ptr;
+      xmb->drag_start_x = (float)x;
+      xmb->drag_start_y = (float)y;
       xmb->drag_mode = XMB_DRAG_NONE;
       return 0;
    }
@@ -12457,9 +12522,13 @@ static int xmb_pointer_up(void *userdata,
    unsigned end               = (unsigned)MENU_LIST_GET_SELECTION(menu_list, 0)->size;
    bool browser               = MENU_LIST_GET_SELECTION(menu_list, 0)->browser_sortable;
    bool missed_press          = false;
+   bool context_press;
 
    if (!xmb)
       return -1;
+
+   context_press = xmb->context_press_active;
+   xmb->context_press_active = false;
 
    if (xmb->show_fullscreen_thumbnails
          && menu_media_controls_release(&xmb->media, x, y,
@@ -12555,6 +12624,19 @@ static int xmb_pointer_up(void *userdata,
 
    if (xmb->context_active)
    {
+      int direction = context_press ? xmb_context_scroll_direction(xmb,
+            xmb->last_dims, selection, end, (int)xmb->drag_start_x,
+            (int)xmb->drag_start_y, (int)x, (int)y, gesture) : 0;
+      if (direction)
+      {
+         if (xmb_context_scroll(xmb, xmb->last_dims, end, direction,
+                  &menu_st->selection_ptr))
+         {
+            menu_st->input_state.ptr = (unsigned)menu_st->selection_ptr;
+            xmb->context_pointer_pos = VIDEO_POS_PACK(x, y);
+         }
+         return 0;
+      }
       if (gesture == MENU_INPUT_GESTURE_TAP || gesture == MENU_INPUT_GESTURE_SHORT_PRESS)
       {
          xmb_context_layout_t layout;
@@ -12562,7 +12644,9 @@ static int xmb_pointer_up(void *userdata,
          xmb_context_layout(xmb, xmb->last_dims, selection, &layout);
          if ((int)x < layout.x)
             return xmb_pointer_entry_action(xmb, entry, selection, MENU_ACTION_CANCEL);
-         if (hit != SIZE_MAX)
+         if (context_press && selection == xmb->drag_start_selection && hit != SIZE_MAX
+               && hit == xmb_context_hit(xmb, xmb->last_dims, selection, end,
+                  (int)xmb->drag_start_x, (int)xmb->drag_start_y))
          {
             menu_entry_t *target = &xmb->render_entry;
             menu_st->selection_ptr = hit;

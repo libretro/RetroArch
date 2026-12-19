@@ -21,6 +21,7 @@
 #include "../../../config.def.h"
 
 static unsigned failures;
+static unsigned context_action_calls;
 static unsigned sublabel_draws;
 static float sublabel_y;
 static float sublabel_x, parent_x, parent_y, parent_alpha;
@@ -1030,6 +1031,96 @@ static void xmb_test_context_hover(xmb_handle_t *xmb)
    memset(&xmb->pointer, 0, sizeof(xmb->pointer));
 }
 
+static int xmb_test_context_action(const char *path, const char *label,
+      unsigned type, size_t index, size_t entry_index)
+{
+   (void)path;
+   (void)label;
+   (void)type;
+   (void)index;
+   (void)entry_index;
+   context_action_calls++;
+   return 0;
+}
+
+static void xmb_test_context_touch(xmb_handle_t *xmb)
+{
+   struct menu_state *menu = menu_state_get_ptr();
+   file_list_t options = {0};
+   file_list_t *saved = menu->entries.list->selection_buf[0];
+   xmb_context_layout_t layout;
+   menu_entry_t entry;
+   size_t selection = menu->selection_ptr;
+   unsigned i, x, y, bottom;
+   xmb_context_clear(xmb);
+   for (i = 0; i < 20; i++)
+   {
+      menu_file_list_cbs_t *cbs = (menu_file_list_cbs_t*)calloc(1, sizeof(*cbs));
+      CHECK(cbs != NULL, "allocate touch option callback");
+      if (!cbs)
+         break;
+      cbs->action_ok = xmb_test_context_action;
+      file_list_append(&options, "fixture-option", "", FILE_TYPE_PLAIN, 0, i);
+      options.list[i].actiondata = cbs;
+   }
+   menu->entries.list->selection_buf[0] = &options;
+   menu->selection_ptr = 1;
+   xmb->context_active = true;
+   xmb->context_progress = 1;
+   xmb->font_size = 20;
+   xmb->last_dims = VIDEO_SCALE_PACK(640, 480);
+   xmb->show_fullscreen_thumbnails = false;
+   xmb->is_file_list = xmb->is_playlist = false;
+   context_action_calls = 0;
+   MENU_ENTRY_INITIALIZE(entry);
+   xmb_context_layout(xmb, xmb->last_dims, 1, &layout);
+   x = layout.x + layout.width / 2;
+   y = layout.y + layout.row_height * 2;
+   bottom = layout.y + layout.rows * layout.row_height;
+   xmb_pointer_down(xmb, x, y, 1, NULL, &entry, MENU_ACTION_NOOP);
+   xmb_pointer_up(xmb, x, layout.y + 1, 1,
+         MENU_INPUT_GESTURE_SWIPE_UP, NULL, &entry, MENU_ACTION_NOOP);
+   CHECK(xmb->context_first == (size_t)layout.rows && menu->selection_ptr == (size_t)layout.rows + 1,
+         "a panel swipe reveals the next page while preserving relative focus");
+   xmb_pointer_down(xmb, x, bottom + 8, 1, NULL, &entry, MENU_ACTION_NOOP);
+   xmb_pointer_up(xmb, x, bottom + 8, 1,
+         MENU_INPUT_GESTURE_TAP, NULL, &entry, MENU_ACTION_NOOP);
+   CHECK(xmb->context_first == options.size - layout.rows,
+         "tapping the lower cue reaches the final bounded options page");
+   CHECK(context_action_calls == 0, "swipes and overflow taps never execute an option");
+   xmb_pointer_down(xmb, layout.x - 1, y, 1, NULL, &entry, MENU_ACTION_NOOP);
+   xmb_pointer_up(xmb, x, y + 50, 1,
+         MENU_INPUT_GESTURE_SWIPE_DOWN, NULL, &entry, MENU_ACTION_NOOP);
+   CHECK(xmb->context_first == options.size - layout.rows,
+         "a swipe beginning outside the panel cannot move its options");
+   xmb_pointer_down(xmb, x, layout.y - 8, 1, NULL, &entry, MENU_ACTION_NOOP);
+   xmb_pointer_up(xmb, x, y, 1,
+         MENU_INPUT_GESTURE_SHORT_PRESS, NULL, &entry, MENU_ACTION_NOOP);
+   CHECK(context_action_calls == 0, "moving from a cue into an option cannot activate it");
+   xmb_pointer_down(xmb, x, layout.y - 8, 1, NULL, &entry, MENU_ACTION_NOOP);
+   xmb_pointer_up(xmb, x, layout.y - 8, 1,
+         MENU_INPUT_GESTURE_TAP, NULL, &entry, MENU_ACTION_NOOP);
+   CHECK(xmb->context_first < options.size - layout.rows,
+         "tapping the upper cue reveals earlier options");
+   xmb_pointer_down(xmb, x, y, 1, NULL, &entry, MENU_ACTION_NOOP);
+   xmb_pointer_up(xmb, x, y, 1,
+         MENU_INPUT_GESTURE_TAP, NULL, &entry, MENU_ACTION_NOOP);
+   CHECK(context_action_calls == 1, "a matching option press and release still activates normally");
+   xmb_pointer_down(xmb, x, y, 1, NULL, &entry, MENU_ACTION_NOOP);
+   menu->selection_ptr++;
+   xmb_pointer_up(xmb, x, y, 1,
+         MENU_INPUT_GESTURE_TAP, NULL, &entry, MENU_ACTION_NOOP);
+   CHECK(context_action_calls == 1, "changing keyboard focus during a press cannot launch another option");
+   xmb->context_press_active = false;
+   xmb_pointer_up(xmb, x, y, 1,
+         MENU_INPUT_GESTURE_TAP, NULL, &entry, MENU_ACTION_NOOP);
+   CHECK(context_action_calls == 1, "a release without a panel press cannot activate an option");
+   xmb_context_clear(xmb);
+   file_list_deinitialize(&options);
+   menu->entries.list->selection_buf[0] = saved;
+   menu->selection_ptr = selection;
+}
+
 static void xmb_test_status(xmb_handle_t *xmb)
 {
    static const unsigned sizes[][2] = {{320,240},{1280,720},{1920,1080},{3840,2160}};
@@ -1204,6 +1295,7 @@ int main(int argc, char **argv)
    xmb_test_context(xmb);
    xmb_test_context_navigation(xmb);
    xmb_test_context_hover(xmb);
+   xmb_test_context_touch(xmb);
    xmb_test_controls_setting(argc > 1 ? argv[1] : NULL);
    xmb_test_memory(xmb, &list);
    xmb_test_sparkle_mesh();
