@@ -297,6 +297,15 @@ struct retro_keybind *input_config_binds[MAX_USERS] = {
 };
 typedef char input_binds_rows_for_sixteen[(MAX_USERS == 16) ? 1 : -1];
 
+/* A menu poll invalidates the input caches even when no bind was
+ * edited. Cached guides track writable rows and label changes. */
+static retro_atomic_int_t input_bind_edits;
+
+unsigned input_config_bind_edits(void)
+{
+   return (unsigned)retro_atomic_load_acquire_int(&input_bind_edits);
+}
+
 /* A row that is its user's own, to be written: the one it has, or a
  * copy of the shared one it had. NULL if there is no memory for one. */
 static struct retro_keybind *input_binds_row_own(
@@ -315,6 +324,7 @@ static struct retro_keybind *input_binds_row_own(
       rows[who] = own;
       row       = own;
    }
+   retro_atomic_fetch_add_int(&input_bind_edits, 1);
    return row;
 }
 
@@ -535,6 +545,7 @@ static void input_bind_label_take(input_bind_label_list_t *l,
    }
    got->joykey  = NULL;
    got->joyaxis = NULL;
+   retro_atomic_fetch_add_int(&input_bind_edits, 1);
 }
 
 /* One bind's names forgotten: its place in the list goes to the last. */
@@ -548,6 +559,7 @@ static void input_bind_label_drop(input_bind_label_list_t *l, unsigned id)
       free(l->list[i].label.joykey);
       free(l->list[i].label.joyaxis);
       l->list[i] = l->list[--l->count];
+      retro_atomic_fetch_add_int(&input_bind_edits, 1);
       return;
    }
 }
@@ -561,6 +573,8 @@ static void input_bind_label_list_free(input_bind_label_list_t *l)
       free(l->list[i].label.joyaxis);
    }
    free(l->list);
+   if (l->count)
+      retro_atomic_fetch_add_int(&input_bind_edits, 1);
    l->list  = NULL;
    l->count = 0;
    l->room  = 0;
@@ -11313,6 +11327,7 @@ void input_autoconf_binds_none(unsigned port)
    row = input_autoconf_binds[port];
    if (row == input_binds_no_profile)
       return;
+   retro_atomic_fetch_add_int(&input_bind_edits, 1);
    for (i = 0; i < RARCH_BIND_LIST_END; i++)
    {
       row[i].joykey  = NO_BTN;

@@ -50,7 +50,9 @@ static void pix16_test_keyboard_guide(pix16_t *pix, struct menu_state *menu)
    unsigned profile = menu->legend_profile;
    unsigned port = menu->legend_port;
    bool keyboard = menu->legend_keyboard;
-   bool unified = config_get_ptr()->bools.menu_unified_controls;
+   settings_t *settings = config_get_ptr();
+   bool unified = settings->bools.menu_unified_controls;
+   unsigned style = settings->uints.menu_pix16_button_style;
    pix16_guide_item_t item;
    pix16_button_t right;
    unsigned i;
@@ -85,13 +87,28 @@ static void pix16_test_keyboard_guide(pix16_t *pix, struct menu_state *menu)
    menu->legend_pointer = false;
    menu->input_state.pointer.type = MENU_POINTER_DISABLED;
    pix16_load_settings(pix);
-   config_get_ptr()->bools.menu_unified_controls = true;
+   settings->bools.menu_unified_controls = false;
+   pix16_load_settings(pix);
+   pix->flags &= ~PIX16_FLAG_FORCE_REDRAW;
+   settings->bools.menu_unified_controls = true;
+   pix16_load_settings(pix);
+   CHECK("enabling unified keys refreshes the idle guide",
+         pix->flags & PIX16_FLAG_FORCE_REDRAW);
+   pix->flags &= ~PIX16_FLAG_FORCE_REDRAW;
    for (i = 0; i < ARRAY_SIZE(ids); i++)
    {
       struct retro_keybind *bind = input_config_bind_edit(0, ids[i]);
       keys[i] = RETRO_KEYBIND_KEY(bind);
       RETRO_KEYBIND_SET_KEY(bind, RETROK_UNKNOWN);
    }
+   pix16_load_settings(pix);
+   CHECK("editing unified binds refreshes the idle guide",
+         pix->flags & PIX16_FLAG_FORCE_REDRAW);
+   pix->flags &= ~PIX16_FLAG_FORCE_REDRAW;
+   input_config_binds_changed();
+   pix16_load_settings(pix);
+   CHECK("routine menu poll keeps the guide idle",
+         !(pix->flags & PIX16_FLAG_FORCE_REDRAW));
    item.label = "Page";
    item.key = 'L';
    pix16_guide_item_width(pix, &item, &right);
@@ -111,6 +128,20 @@ static void pix16_test_keyboard_guide(pix16_t *pix, struct menu_state *menu)
    pix16_load_settings(pix);
    CHECK("reconnecting the pad refreshes the idle controller guide",
          !pix->keys && (pix->flags & PIX16_FLAG_FORCE_REDRAW));
+   pix->flags &= ~PIX16_FLAG_FORCE_REDRAW;
+   settings->bools.input_menu_swap_ok_cancel_buttons ^= true;
+   pix16_load_settings(pix);
+   CHECK("swapping confirm and cancel refreshes the idle guide",
+         pix->flags & PIX16_FLAG_FORCE_REDRAW);
+   settings->bools.input_menu_swap_ok_cancel_buttons ^= true;
+   pix16_load_settings(pix);
+   pix->flags &= ~PIX16_FLAG_FORCE_REDRAW;
+   settings->uints.menu_pix16_button_style = style == MENU_BUTTONS_AUTO
+         ? MENU_BUTTONS_PLAYSTATION : MENU_BUTTONS_AUTO;
+   pix16_load_settings(pix);
+   CHECK("changing button style refreshes the idle guide",
+         pix->flags & PIX16_FLAG_FORCE_REDRAW);
+   settings->uints.menu_pix16_button_style = style;
    menu->legend_keyboard = keyboard;
    menu->legend_port = port;
    menu->legend_pad = pad;
@@ -156,6 +187,7 @@ static void pix16_pointer_test(struct menu_state *menu_st, const char *fixture)
       menu_st->legend_pointer = false;
       config_get_ptr()->bools.menu_unified_controls = false;
       pix->keys = true;
+      pix->guide_unified = false;
       pix16_measure_face(pix, true, &button);
       pix16_draw_messagebox(pix, msg);
       CHECK("keyboard confirm pill fits beside the caption",
@@ -180,7 +212,12 @@ static void pix16_pointer_test(struct menu_state *menu_st, const char *fixture)
                pix->glove_to_x == caption_x - pix16_text_w("#23")
                   - PIX16_PILL_PAD(pix) - PIX16_PILL_GAP(pix));
          names.joykey = strdup("A very long profile name that cannot fit in a dialog");
+         pix16_load_settings(pix);
+         pix->flags &= ~PIX16_FLAG_FORCE_REDRAW;
          input_config_bind_names_take(0, id, &names);
+         pix16_load_settings(pix);
+         CHECK("renaming a button refreshes the idle guide",
+               pix->flags & PIX16_FLAG_FORCE_REDRAW);
          pix16_draw_messagebox(pix, msg);
          CHECK("oversized legends leave the original caption layout",
                pix->glove_to_x == caption_x);
@@ -196,6 +233,7 @@ static void pix16_pointer_test(struct menu_state *menu_st, const char *fixture)
       CHECK("pointer mode restores the caption alone", pix->glove_to_x == caption_x);
       menu_st->legend_pointer = pointer_mode;
       config_get_ptr()->bools.menu_unified_controls = unified;
+      pix16_load_settings(pix);
       pix->keys = keys;
    }
    pix16_draw_messagebox(pix, "Press again to quit...");
