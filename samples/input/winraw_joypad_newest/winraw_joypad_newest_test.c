@@ -282,7 +282,7 @@ int main(void)
    BYTE rec[3 * 250];
 
    memset(winraw_joypad_pads, 0, sizeof(winraw_joypad_pads));
-   memset(winraw_joypad_held, 0, sizeof(winraw_joypad_held));
+   winraw_joypad_init_held();
    if (   !winraw_joypad_add_device(HELD)
        || !winraw_joypad_add_device(EVERY)
        || winraw_joypad_find_pad(HELD)  != 0
@@ -290,6 +290,25 @@ int main(void)
    {
       printf("FAIL: the two controllers did not connect in slots 0 and 1\n");
       return 1;
+   }
+
+   /* A flush releases every slot. The next burst can use the order
+    * left by the last one, even when it starts with a nonzero index. */
+   {
+      BYTE packet[] = { 1, 0, 0, 0,  2, 7, 8, 9,  1, 4, 5, 6 };
+      winraw_joypad_held_t *held = &winraw_joypad_held[0];
+      unsigned first_slot;
+      winraw_joypad_take_hid(HELD, packet, 4, 3, NULL);
+      first_slot = held->order[0];
+      winraw_joypad_parse_held();
+      winraw_joypad_take_hid(HELD, packet, 4, 1, NULL);
+      if (held->count != 1 || held->order[0] != first_slot
+            || held->data[first_slot][0] != 1)
+      {
+         printf("FAIL: held slot order rebuilt between bursts\n");
+         failures++;
+      }
+      winraw_joypad_parse_held();
    }
 
    for (burst = 0; burst < 20000 && failures < 5; burst++)
@@ -382,6 +401,7 @@ int main(void)
    {
       union { RAWHID hid; BYTE bytes[16]; } next_record;
       BYTE first[] = { 1, 0, 0, 0 };
+      winraw_joypad_held_t *held = &winraw_joypad_held[0];
       unsigned long taken = winraw_joypad_reports_taken;
       memset(&next_record, 0, sizeof(next_record));
       next_record.hid.dwSizeHid = 4;
@@ -393,7 +413,7 @@ int main(void)
       winraw_joypad_take_hid(HELD, next_record.hid.bRawData, 4, 1, NULL);
       memset(&next_record, 0, sizeof(next_record));
       if (report_copies != 1 || winraw_joypad_reports_taken != taken + 2
-            || winraw_joypad_held[0].data[0][1] != 7)
+            || held->data[held->order[0]][1] != 7)
       {
          printf("FAIL: adjacent records needed %u copies\n", report_copies);
          failures++;
@@ -414,6 +434,7 @@ int main(void)
       BYTE full[]  = { 2, 0, 0, 0,  3, 0, 0, 0,  4, 0, 0, 0,
                        5, 0, 0, 0,  1, 0, 0, 0 };
       unsigned long before;
+      unsigned owned;
       memset(&successor, 0, sizeof(successor));
       successor.hid.dwSizeHid   = 4;
       successor.hid.dwCount     = 1;
@@ -423,7 +444,7 @@ int main(void)
       memset(mixed, 0, sizeof(mixed));
       winraw_joypad_take_hid(HELD, successor.hid.bRawData, 4, 1, NULL);
       if (report_copies != 2 || winraw_joypad_held[0].count != 2
-            || winraw_joypad_held[0].data[0][1] != 7)
+            || held->data[held->order[0]][1] != 7)
       {
          printf("FAIL: mixed adjacent records needed %u copies\n", report_copies);
          failures++;
@@ -449,13 +470,14 @@ int main(void)
       /* ID 3 already owns the last slot. Dropping ID 1 must leave
        * those five bytes in place while the four-byte updates arrive. */
       winraw_joypad_take_hid(HELD, prior, 5, 3, NULL);
+      owned = held->order[2];
       report_copies = 0;
       winraw_joypad_take_hid(HELD, updates, 4, 2, &successor.hid);
       memset(updates, 0, sizeof(updates));
       winraw_joypad_take_hid(HELD, successor.hid.bRawData, 4, 1, NULL);
       if (report_copies != 2 || held->count != 3
-            || held->order[0] != 2 || held->size[2] != 5
-            || held->data[2][1] != 9 || held->data[held->order[1]][1] != 8
+            || held->order[0] != owned || held->size[owned] != 5
+            || held->data[owned][1] != 9 || held->data[held->order[1]][1] != 8
             || held->data[held->order[2]][0] != 1)
       {
          printf("FAIL: owned last slot needed %u copies\n", report_copies);
@@ -519,12 +541,13 @@ int main(void)
       BYTE packet[] = { 1, 1, 2, 3,  2, 4, 5, 6,  3, 7, 8, 9,
                         4, 10, 11, 12,  5, 13, 14, 15 };
       unsigned long before = parses;
+      winraw_joypad_held_t *held = &winraw_joypad_held[0];
       report_copies = 0;
       winraw_joypad_take_hid(HELD, packet, 4, 5, NULL);
       memset(packet, 0, sizeof(packet));
       if (report_copies != 1 || parses != before + 4
             || winraw_joypad_held[0].count != 1
-            || winraw_joypad_held[0].data[0][1] != 13)
+            || held->data[held->order[0]][1] != 13)
       {
          printf("FAIL: fifth ID needed %u copies\n", report_copies);
          failures++;

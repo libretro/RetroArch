@@ -2053,11 +2053,6 @@ static INLINE void winraw_joypad_hold_report(int slot, const BYTE *report,
    {
       if (held->count == WINRAW_JOYPAD_HELD_IDS)
          winraw_joypad_parse_held_slot(slot, pending);
-      /* Keep every slot in order[] so a discarded report frees its
-       * slot just by reducing count, without moving any report bytes. */
-      if (!held->count)
-         for (i = 0; i < WINRAW_JOYPAD_HELD_IDS; i++)
-            held->order[i] = (uint8_t)i;
       k = held->order[held->count++];
    }
 
@@ -2295,10 +2290,24 @@ static void winraw_joypad_enumerate_devices(void)
 /* input_device_driver_t interface                                     */
 /* ------------------------------------------------------------------ */
 
+/* Order always contains every slot exactly once. Flushing only resets
+ * count, so even a reordered list is ready for the next burst. */
+static void winraw_joypad_init_held(void)
+{
+   unsigned slot, i;
+   for (slot = 0; slot < MAX_USERS; slot++)
+   {
+      winraw_joypad_held_t *held = &winraw_joypad_held[slot];
+      held->count = 0;
+      for (i = 0; i < WINRAW_JOYPAD_HELD_IDS; i++)
+         held->order[i] = (uint8_t)i;
+   }
+}
+
 static void *winraw_joypad_joypad_init(void *data)
 {
    memset(winraw_joypad_pads, 0, sizeof(winraw_joypad_pads));
-   memset(winraw_joypad_held, 0, sizeof(winraw_joypad_held));
+   winraw_joypad_init_held();
    memset(winraw_joypad_twin, 0, sizeof(winraw_joypad_twin));
    winraw_joypad_sixaxis_init();
    winraw_joypad_pad_count      = 0;
