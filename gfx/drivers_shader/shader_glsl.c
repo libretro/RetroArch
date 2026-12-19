@@ -1123,7 +1123,8 @@ static void gl_glsl_destroy_resources(glsl_shader_data_t *glsl)
    memset(&glsl->mesh, 0, sizeof(glsl->mesh));
    memset(&glsl->music_mesh, 0, sizeof(glsl->music_mesh));
 
-   for (i = 0; i < VIDEO_SHADER_PROGRAM_COUNT; i++)
+   /* Delete slot zero last so aliases still match its ID. */
+   for (i = VIDEO_SHADER_PROGRAM_COUNT; i-- > 0; )
    {
       if (glsl->prg[i].id == 0 || (i && glsl->prg[i].id == glsl->prg[0].id))
          continue;
@@ -1278,8 +1279,14 @@ static bool gl_glsl_build_finalize(glsl_shader_data_t *glsl)
       return false;
    }
 
-   for (i = 0; i <= glsl->shader->passes; i++)
-      gl_glsl_find_uniforms(glsl, i, glsl->prg[i].id, &glsl->uniforms[i]);
+   gl_glsl_find_uniforms(glsl, 0, glsl->prg[0].id, &glsl->uniforms[0]);
+   for (i = 1; i <= glsl->shader->passes; i++)
+   {
+      if (glsl->prg[i].id == glsl->prg[0].id)
+         glsl->uniforms[i] = glsl->uniforms[0];
+      else
+         gl_glsl_find_uniforms(glsl, i, glsl->prg[i].id, &glsl->uniforms[i]);
+   }
 
 #ifdef GLSL_DEBUG
    if (!gl_check_error(&err_string))
@@ -1347,14 +1354,19 @@ static bool gl_glsl_build_finalize(glsl_shader_data_t *glsl)
 
 /* @glsl's programs, LUTs and buffers from its preset, parsed already:
  * false when they can't be made */
-static bool gl_glsl_build(glsl_shader_data_t *glsl)
+static bool gl_glsl_build(glsl_shader_data_t *glsl, bool stock)
 {
    unsigned i;
    if (!gl_glsl_build_begin(glsl))
       return false;
-   for (i = 0; i < glsl->shader->passes; i++)
-      if (!gl_glsl_compile_pass(glsl, i))
-         return false;
+   /* The default pass uses the program just built for slot zero.
+    * Keep its source available for viewer and planar variants. */
+   if (stock)
+      glsl->prg[1] = glsl->prg[0];
+   else
+      for (i = 0; i < glsl->shader->passes; i++)
+         if (!gl_glsl_compile_pass(glsl, i))
+            return false;
    return gl_glsl_build_finalize(glsl);
 }
 
@@ -1447,7 +1459,7 @@ static void *gl_glsl_init(void *data, const char *path)
       }
    }
 
-   if (!gl_glsl_build(glsl))
+   if (!gl_glsl_build(glsl, !path || !*path))
       goto error;
 
    return glsl;
