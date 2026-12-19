@@ -1558,6 +1558,14 @@ static void check_sidebar_artwork(ozone_handle_t *ozone)
       CHECK(ozone->media.artwork == thumb
             && (ozone->flags2 & OZONE_FLAG2_SHOW_FULLSCREEN_THUMBNAILS),
             "open only the selected sidebar image");
+      CHECK(ozone_artwork_covers_list(ozone, 800, 600),
+            "opaque artwork covers the playlist");
+      ozone->animations.fullscreen_thumbnail_alpha = 0.99f;
+      CHECK(!ozone_artwork_covers_list(ozone, 800, 600),
+            "playlist remains visible during artwork fade");
+      ozone->animations.fullscreen_thumbnail_alpha = 1.0f;
+      CHECK(!ozone_artwork_covers_list(ozone, 800, 0),
+            "invalid viewer dimensions keep the underlying list");
       ozone->footer_labels.random_select.show = true;
       ozone->footer_labels.metadata_override.show = true;
       ozone->footer_labels.cycle_thumbnails.show = true;
@@ -1610,6 +1618,8 @@ static void check_sidebar_artwork(ozone_handle_t *ozone)
          ozone_parse_menu_entry_action(ozone, false, false, MENU_ACTION_CANCEL);
       CHECK(!ozone->media.artwork && !(ozone->flags2 & OZONE_FLAG2_SHOW_FULLSCREEN_THUMBNAILS)
             && menu_st->selection_ptr == 1 && list.size == 2, "return to selected playlist row");
+      CHECK(!ozone_artwork_covers_list(ozone, 800, 600),
+            "playlist draws immediately on close");
    }
    {
       ozone_node_t node = {0};

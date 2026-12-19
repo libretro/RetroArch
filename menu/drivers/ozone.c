@@ -9902,6 +9902,23 @@ static bool ozone_image_overlaps_bars(const gfx_media_view_t *view,
    return height > view_height;
 }
 
+/* Only the single artwork viewer covers the playlist completely.
+ * Keep the underlying list if the viewer would reject its box on resize. */
+static bool ozone_artwork_covers_list(const ozone_handle_t *ozone,
+      unsigned width, unsigned height)
+{
+   unsigned padding;
+   if (!ozone->media.artwork
+         || !(ozone->flags2 & OZONE_FLAG2_SHOW_FULLSCREEN_THUMBNAILS)
+         || ozone->animations.fullscreen_thumbnail_alpha < 1.0f)
+      return false;
+   if (ozone->media.view.statusbars_hidden)
+      return width && height;
+   padding = 2 * ozone->dimensions.fullscreen_thumbnail_padding;
+   return width > padding && height > padding + ozone->dimensions.header_height
+         + ozone->dimensions.spacer_1px + ozone->dimensions.footer_height;
+}
+
 OZONE_NOINLINE static void ozone_draw_fullscreen_thumbnails(
       ozone_handle_t *ozone,
       void *userdata,
@@ -16240,6 +16257,10 @@ static void ozone_frame(void *data, video_frame_info_t *video_info)
          || video_info->menu.msgbox || draw_osk)
       ozone->header_ticker.valid = false;
 
+   /* Skip the covered layers and their paired scissor calls together. */
+   if (ozone_artwork_covers_list(ozone, video_width, video_height))
+      goto flush_first_layer;
+
    /* Sidebar */
    if (ozone->flags & OZONE_FLAG_DRAW_SIDEBAR)
       ozone_draw_sidebar(ozone,
@@ -16339,6 +16360,7 @@ static void ozone_frame(void *data, video_frame_info_t *video_info)
       dispctx->scissor_end(userdata, VIDEO_SCALE_PACK(video_width,
             video_height));
 
+flush_first_layer:
    /* Flush first layer of text */
    font_flush(VIDEO_SCALE_PACK(video_width,
          video_height), &ozone->fonts.footer);
