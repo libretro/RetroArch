@@ -2492,6 +2492,29 @@ static void xmb_test_button_labels(void)
    menu_event(settings, &held, &pressed, false);
    CHECK(string_is_equal(menu_button_label(MENU_ACTION_SEARCH), "X"),
          "unknown pad uses RetroPad lettering");
+   input_config_set_device_display_name(0, "Sony DualSense");
+   menu_event(settings, &held, &pressed, false);
+   CHECK(string_is_equal(menu_button_label(MENU_ACTION_SEARCH), "Triangle"),
+         "a generic device borrows the family from its profile name");
+   input_config_set_device_display_name(0, "Xbox Wireless Controller");
+   menu_event(settings, &held, &pressed, false);
+   CHECK(string_is_equal(menu_button_label(MENU_ACTION_SEARCH), "Y"),
+         "a new profile replaces the cached family in the same slot");
+   input_config_set_device_vid(0, 0x057e);
+   menu_event(settings, &held, &pressed, false);
+   CHECK(menu->legend_family == MENU_BUTTONS_NINTENDO,
+         "a known vendor takes precedence over a display name");
+   input_config_set_device_vid(0, 0);
+   input_config_set_device_name(0, "DualShock 4");
+   menu_event(settings, &held, &pressed, false);
+   CHECK(menu->legend_family == MENU_BUTTONS_PLAYSTATION,
+         "a recognized device name takes precedence over profile fallback");
+   input_config_set_device_name(0, "Generic Controller");
+   menu_event(settings, &held, &pressed, false);
+   input_config_clear_device_display_name(0);
+   menu_event(settings, &held, &pressed, false);
+   CHECK(menu->legend_family == MENU_BUTTONS_AUTO,
+         "clearing a profile restores the generic family");
    menu->legend_keyboard = true;
    CHECK(string_is_equal(menu_button_label(MENU_ACTION_SEARCH), "/")
          && string_is_equal(menu_button_label(MENU_ACTION_OK), "Enter"),

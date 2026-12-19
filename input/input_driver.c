@@ -13742,8 +13742,12 @@ void input_config_set_device_display_name(unsigned port, const char *name)
    input_driver_state_t *input_st = &input_driver_st;
    if (name && *name)
    {
-      strlcpy(input_st->input_device_info[port].display_name, name,
-            sizeof(input_st->input_device_info[port].display_name));
+      input_device_info_t *device = &input_st->input_device_info[port];
+      if (!string_is_equal(device->display_name, name))
+      {
+         strlcpy(device->display_name, name, sizeof(device->display_name));
+         input_plays_as_gen++;
+      }
       input_config_retag_devices(input_st);
    }
 }
@@ -13787,8 +13791,12 @@ void input_config_set_device_ident(unsigned port, uint32_t ident,
 
 void input_config_set_device_vid(unsigned port, uint16_t vid)
 {
-   input_driver_state_t *input_st        = &input_driver_st;
-   input_st->input_device_info[port].vid = vid;
+   input_driver_state_t *input_st = &input_driver_st;
+   if (input_st->input_device_info[port].vid != vid)
+   {
+      input_st->input_device_info[port].vid = vid;
+      input_plays_as_gen++;
+   }
 }
 
 void input_config_set_device_pid(unsigned port, uint16_t pid)
@@ -13820,7 +13828,11 @@ void input_config_clear_device_name(unsigned port)
 void input_config_clear_device_display_name(unsigned port)
 {
    input_driver_state_t *input_st = &input_driver_st;
-   input_st->input_device_info[port].display_name[0] = '\0';
+   if (*input_st->input_device_info[port].display_name)
+   {
+      input_st->input_device_info[port].display_name[0] = '\0';
+      input_plays_as_gen++;
+   }
    input_config_retag_devices(input_st);
 }
 

@@ -9972,6 +9972,19 @@ static INLINE unsigned menu_button_id(enum menu_action action,
    }
 }
 
+static unsigned menu_button_name_family(const char *name)
+{
+   if (compat_strcasestr(name, "PlayStation") || compat_strcasestr(name, "DualShock")
+         || compat_strcasestr(name, "DualSense"))
+      return MENU_BUTTONS_PLAYSTATION;
+   if (compat_strcasestr(name, "Nintendo") || compat_strcasestr(name, "Switch Pro")
+         || compat_strcasestr(name, "Joy-Con"))
+      return MENU_BUTTONS_NINTENDO;
+   if (compat_strcasestr(name, "Xbox") || compat_strcasestr(name, "XInput"))
+      return MENU_BUTTONS_XBOX;
+   return MENU_BUTTONS_AUTO;
+}
+
 /* The name changes with Plays As, while the bind generation advances
  * every menu frame. Don't scan names on a bind edit. */
 static void menu_button_update(struct menu_state *menu)
@@ -9979,7 +9992,7 @@ static void menu_button_update(struct menu_state *menu)
    unsigned pad = menu->legend_pad;
    unsigned generation = input_config_plays_as_generation();
    const char *name;
-   uint16_t vid;
+   const char *display;
 
    if (menu->legend_profile == pad + 1
          && menu->legend_generation == generation)
@@ -9989,19 +10002,28 @@ static void menu_button_update(struct menu_state *menu)
    menu->legend_family     = MENU_BUTTONS_AUTO;
    if (pad >= MAX_USERS)
       return;
-   vid  = input_config_get_device_vid(pad);
+   switch (input_config_get_device_vid(pad))
+   {
+      case 0x054c:
+         menu->legend_family = MENU_BUTTONS_PLAYSTATION;
+         return;
+      case 0x057e:
+         menu->legend_family = MENU_BUTTONS_NINTENDO;
+         return;
+      case 0x045e:
+         menu->legend_family = MENU_BUTTONS_XBOX;
+         return;
+   }
    name = input_config_get_device_name(pad);
-   if (!name)
+   if (name)
+      menu->legend_family = menu_button_name_family(name);
+   if (menu->legend_family != MENU_BUTTONS_AUTO)
       return;
-   if (vid == 0x054c || compat_strcasestr(name, "PlayStation")
-         || compat_strcasestr(name, "DualShock") || compat_strcasestr(name, "DualSense"))
-      menu->legend_family = MENU_BUTTONS_PLAYSTATION;
-   else if (vid == 0x057e || compat_strcasestr(name, "Nintendo")
-         || compat_strcasestr(name, "Switch Pro") || compat_strcasestr(name, "Joy-Con"))
-      menu->legend_family = MENU_BUTTONS_NINTENDO;
-   else if (vid == 0x045e || compat_strcasestr(name, "Xbox")
-         || compat_strcasestr(name, "XInput"))
-      menu->legend_family = MENU_BUTTONS_XBOX;
+   /* Autoconfig often uses the device name as the display name.
+    * Only search a second string when the profile supplied one. */
+   display = input_config_get_device_display_name(pad);
+   if (display && (!name || !string_is_equal(name, display)))
+      menu->legend_family = menu_button_name_family(display);
 }
 
 unsigned menu_event(
