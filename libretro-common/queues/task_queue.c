@@ -4572,41 +4572,64 @@ static bool task_queue_defer_cancel(uint32_t ident)
 /* Reuse the detached nodes as chains. Only the checking thread owns
  * them, and no task pointer has to survive the live-list epoch. */
 #define TASK_CANCEL_BUCKETS 64
+#define TASK_CANCEL_ASCENDING  1
+#define TASK_CANCEL_DESCENDING 2
+#define TASK_CANCEL_MIXED      (TASK_CANCEL_ASCENDING | TASK_CANCEL_DESCENDING)
 struct task_cancel_batch
 {
    struct task_cancel_node *bucket[TASK_CANCEL_BUCKETS];
    struct task_cancel_node *done;
    struct task_cancel_wakes wakes;
-   bool unordered;
+   unsigned order;
    size_t pending;
 };
+
+static INLINE void task_cancel_consume(struct task_cancel_batch *batch,
+      struct task_cancel_node **link, struct task_cancel_node *node)
+{
+   *link = node->next;
+   node->next = batch->done;
+   batch->done = node;
+   batch->pending--;
+}
 
 static INLINE bool task_cancel_take(struct task_cancel_batch *batch, uint32_t ident)
 {
    struct task_cancel_node **link = &batch->bucket[ident % TASK_CANCEL_BUCKETS];
    struct task_cancel_node *node = *link;
-   bool found = false;
+   if (batch->order == TASK_CANCEL_MIXED)
+   {
+      /* Consume every duplicate without testing direction on each miss. */
+      bool found = false;
+      while (node)
+      {
+         struct task_cancel_node *next = node->next;
+         if (node->ident == ident)
+         {
+            task_cancel_consume(batch, link, node);
+            found = true;
+         }
+         else
+            link = &node->next;
+         node = next;
+      }
+      return found;
+   }
+
+   /* A strictly ordered chain can match once at most. */
    while (node)
    {
-      struct task_cancel_node *next = node->next;
       if (node->ident == ident)
       {
-         *link = next;
-         node->next = batch->done;
-         batch->done = node;
-         batch->pending--;
-         if (!batch->unordered)
-            return true;
-         found = true;
+         task_cancel_consume(batch, link, node);
+         return true;
       }
-      /* In a strictly increasing chain, the remaining IDs are larger. */
-      else if (node->ident > ident && !batch->unordered)
-         return false;
-      else
-         link = &node->next;
-      node = next;
+      if ((node->ident < ident) == (batch->order == TASK_CANCEL_DESCENDING))
+         break;
+      link = &node->next;
+      node = *link;
    }
-   return found;
+   return false;
 }
 
 static bool task_cancel_visit(retro_task_t *task, void *data)
@@ -4627,11 +4650,15 @@ static void task_cancel_many(struct task_cancel_node *node)
    {
       struct task_cancel_node *next = node->next;
       i = node->ident % TASK_CANCEL_BUCKETS;
-      /* Strictly increasing chains cannot contain duplicate IDs.
-       * On any inversion or tie, keep scanning after a match so
-       * every duplicate is consumed in the same visit. */
-      if (batch.bucket[i] && node->ident >= batch.bucket[i]->ident)
-         batch.unordered = true;
+      /* Only collisions contribute a direction. A tie sets both bits,
+       * so duplicates and mixed chains always get a full scan. */
+      if (batch.bucket[i])
+      {
+         if (node->ident <= batch.bucket[i]->ident)
+            batch.order |= TASK_CANCEL_ASCENDING;
+         if (node->ident >= batch.bucket[i]->ident)
+            batch.order |= TASK_CANCEL_DESCENDING;
+      }
       node->next = batch.bucket[i];
       batch.bucket[i] = node;
       batch.pending++;
