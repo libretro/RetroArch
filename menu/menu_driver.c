@@ -4257,24 +4257,29 @@ bool menu_grid_captures_pointer(void)
 
 static bool settings_redraw;
 
+/* The picker has a fixed palette. Keep the same ARGB values for
+ * drawing, nearest-colour selection and the hexadecimal readout.
+ * Rows mix the twelve hues with 3/4, 1/2 and 1/4 white, then show
+ * full, 2/3 and 1/3 intensity, followed by the grey ramp. */
 static uint32_t grid_color(unsigned cell)
 {
-   static const uint32_t hue[GRID_COLS] = {
-      0xff0000, 0xff8000, 0xffff00, 0x80ff00, 0x00ff00, 0x00ff80,
-      0x00ffff, 0x0080ff, 0x0000ff, 0x8000ff, 0xff00ff, 0xff0080
+   static const uint32_t palette[GRID_COLS * GRID_ROWS] = {
+      0xffffc0c0u, 0xffffe0c0u, 0xffffffc0u, 0xffe0ffc0u, 0xffc0ffc0u, 0xffc0ffe0u,
+      0xffc0ffffu, 0xffc0e0ffu, 0xffc0c0ffu, 0xffe0c0ffu, 0xffffc0ffu, 0xffffc0e0u,
+      0xffff8080u, 0xffffc080u, 0xffffff80u, 0xffc0ff80u, 0xff80ff80u, 0xff80ffc0u,
+      0xff80ffffu, 0xff80c0ffu, 0xff8080ffu, 0xffc080ffu, 0xffff80ffu, 0xffff80c0u,
+      0xffff4040u, 0xffffa040u, 0xffffff40u, 0xffa0ff40u, 0xff40ff40u, 0xff40ffa0u,
+      0xff40ffffu, 0xff40a0ffu, 0xff4040ffu, 0xffa040ffu, 0xffff40ffu, 0xffff40a0u,
+      0xffff0000u, 0xffff8000u, 0xffffff00u, 0xff80ff00u, 0xff00ff00u, 0xff00ff80u,
+      0xff00ffffu, 0xff0080ffu, 0xff0000ffu, 0xff8000ffu, 0xffff00ffu, 0xffff0080u,
+      0xffaa0000u, 0xffaa5500u, 0xffaaaa00u, 0xff55aa00u, 0xff00aa00u, 0xff00aa55u,
+      0xff00aaaau, 0xff0055aau, 0xff0000aau, 0xff5500aau, 0xffaa00aau, 0xffaa0055u,
+      0xff550000u, 0xff552a00u, 0xff555500u, 0xff2a5500u, 0xff005500u, 0xff00552au,
+      0xff005555u, 0xff002a55u, 0xff000055u, 0xff2a0055u, 0xff550055u, 0xff55002au,
+      0xff000000u, 0xff171717u, 0xff2e2e2eu, 0xff454545u, 0xff5c5c5cu, 0xff737373u,
+      0xff8b8b8bu, 0xffa2a2a2u, 0xffb9b9b9u, 0xffd0d0d0u, 0xffe7e7e7u, 0xffffffffu
    };
-   unsigned x = cell % GRID_COLS;
-   unsigned y = cell / GRID_COLS;
-   unsigned shift, rgb = 0xff000000u;
-   if (y == GRID_ROWS - 1)
-      return rgb | ((255 * x / (GRID_COLS - 1)) * 0x010101u);
-   for (shift = 0; shift < 24; shift += 8)
-   {
-      unsigned c = (hue[x] >> shift) & 255;
-      c = y < 3 ? 255 - (255 - c) * (y + 1) / 4 : c * (6 - y) / 3;
-      rgb |= c << shift;
-   }
-   return rgb;
+   return palette[cell];
 }
 
 bool menu_grid_open(unsigned *draft)
@@ -4298,6 +4303,8 @@ bool menu_grid_open(unsigned *draft)
       {
          best = distance;
          color_grid.cell = i;
+         if (!distance)
+            break;
       }
    }
    snprintf(color_grid.hex[0], sizeof(color_grid.hex[0]), "#%06X", *draft & 0xffffff);
