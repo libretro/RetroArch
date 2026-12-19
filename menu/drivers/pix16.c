@@ -2859,7 +2859,7 @@ static size_t pix16_setting_indicator(pix16_t *pix, int left, int right,
    {
       menu_input_travel_t travel;
       float fraction;
-      if (menu_setting_input_travel(entry, 32, &travel))
+      if (menu_setting_input_travel(entry, 32, 2, &travel))
       {
          for (i = 0; i < 32; i += 4)
             pix16_fill(pix, x - 36 + (int)i, y + 3, 2, 1, color);
@@ -2941,6 +2941,8 @@ static size_t pix16_draw_row_value(pix16_t *pix, const char *value,
       return cols;
    if (menu_picker_channel(&pix->entry))
       cols = MAX(cols, 3);
+   else if (selected && pix->entry.enum_idx == MENU_ENUM_LABEL_INPUT_ANALOG_SENSITIVITY)
+      cols = MAX(cols, 4);
    return cols + pix16_setting_indicator(pix, left, right, y, cols, color, selected);
 }
 

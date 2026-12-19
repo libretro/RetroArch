@@ -8029,6 +8029,8 @@ static void rgui_render(void *data, unsigned dims,
                if (rgui_full_width_layout)
                   value_chars = (unsigned)utf8len(entry_value);
                entry_value_len = rgui_full_width_layout ? value_chars : entry->spacing;
+               if (entry_selected && entry->enum_idx == MENU_ENUM_LABEL_INPUT_ANALOG_SENSITIVITY)
+                  entry_value_len = MAX(entry_value_len, 4u);
 
                entry_value_len = (entry_value_len > rgui->term_layout.value_maxlen)
                      ? rgui->term_layout.value_maxlen
@@ -8049,7 +8051,7 @@ static void rgui_render(void *data, unsigned dims,
                         ? value_chars : utf8len(entry_value)) <= entry_value_len)
                {
                   input_travel = menu_setting_input_travel(entry,
-                        5 * rgui->font_width_stride, &travel);
+                        5 * rgui->font_width_stride, 1, &travel);
                   if (menu_setting_is_response(entry))
                      scale_count = MENU_RESPONSE_SAMPLES;
                   else if (!input_travel && entry->setting_type != ST_STRING_OPTIONS)

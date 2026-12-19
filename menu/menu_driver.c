@@ -4539,17 +4539,36 @@ bool menu_setting_has_scale(const menu_entry_t *entry)
             && entry->enum_idx <= MENU_ENUM_LABEL_VALUE_PICKER_BLUE);
 }
 
-/* Positions are measured from rest to full travel, independent of
- * the limits of the setting editor. The active interval is half-open. */
+/* The active interval is half-open. Deadzones use physical travel,
+ * while signed sensitivity extends in either direction from zero. */
 bool menu_setting_input_travel(const menu_entry_t *entry, unsigned width,
-      menu_input_travel_t *travel)
+      unsigned marker_width, menu_input_travel_t *travel)
 {
    float start, end = 1.0f;
    const settings_t *settings;
-   if (!width || entry->setting_type != ST_FLOAT)
+   if (width <= marker_width || entry->setting_type != ST_FLOAT)
       return false;
    switch (entry->enum_idx)
    {
+      case MENU_ENUM_LABEL_INPUT_ANALOG_SENSITIVITY:
+         {
+            float fraction = menu_setting_meter_fraction(entry);
+            unsigned half = (width - marker_width) / 2;
+            unsigned length;
+            float distance;
+            if (!(fraction >= 0.0f && fraction <= 1.0f))
+               return false;
+            /* Reserve the zero tick before splitting the track so that
+             * neither direction loses its first step under the marker. */
+            distance = fabsf(fraction - 0.5f);
+            length = (unsigned)(distance * 2 * half + 0.5f);
+            if (!length && distance >= 0.005f && half)
+               length = 1;
+            travel->marker = half;
+            travel->start  = fraction < 0.5f ? half - length : half + marker_width;
+            travel->end    = travel->start + length;
+            return true;
+         }
       case MENU_ENUM_LABEL_INPUT_ANALOG_DEADZONE:
       case MENU_ENUM_LABEL_INPUT_ANALOG_OUTER_DEADZONE:
          settings = config_get_ptr();
@@ -4622,7 +4641,7 @@ void menu_setting_meter_draw(gfx_display_t *disp, void *userdata,
    float rgba[16];
    float fraction;
    float alpha = FONT_COLOR_GET_ALPHA(color) / 255.0f;
-   unsigned i, fill, h, index;
+   unsigned i, fill, h, index, thumb;
    unsigned choices;
    menu_input_travel_t travel;
    bool input_travel;
@@ -4661,12 +4680,13 @@ void menu_setting_meter_draw(gfx_display_t *disp, void *userdata,
       return;
    }
    choices = menu_setting_choice_count(entry, &index);
-   input_travel = menu_setting_input_travel(entry, width, &travel);
+   h = MAX(1u, width / 48);
+   thumb = style == MENU_METER_THUMB ? 2 * h : h;
+   input_travel = menu_setting_input_travel(entry, width, thumb, &travel);
    fraction = choices || input_travel ? 0.0f : menu_setting_meter_fraction(entry);
    if (!(fraction >= 0.0f && fraction <= 1.0f))
       return;
 
-   h = MAX(1u, width / 48);
    if (menu_picker_channel(entry))
    {
       uint32_t rgb = menu_setting_color_preview(entry);
@@ -4735,7 +4755,6 @@ void menu_setting_meter_draw(gfx_display_t *disp, void *userdata,
    }
    if (input_travel)
    {
-      unsigned thumb = style == MENU_METER_THUMB ? 2 * h : h;
       unsigned pos = MIN(travel.marker, width - thumb);
       gfx_display_draw_quad(disp, userdata, dims, x, y,
             VIDEO_SCALE_PACK(width, h), dims, rgba, NULL);

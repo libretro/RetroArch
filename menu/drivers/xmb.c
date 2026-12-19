@@ -6450,9 +6450,13 @@ XMB_NOINLINE static int xmb_draw_item(
          float offset = (use_smooth_ticker ? (float)value_pixels :
                (float)font_driver_get_message_width(xmb->font, draw_text,
                      strlen(draw_text), 1.0f)) + xmb->font_size * 0.75f;
-         unsigned w = (unsigned)MAX(0.0f,
-               MIN(value_width - offset, xmb->font_size * 4.0f));
-         uint32_t meter_color = FONT_COLOR_RGBA(video_info->menu.font_color_red,
+         unsigned w;
+         uint32_t meter_color;
+         /* Keep the zero tick fixed when the minus sign comes and goes. */
+         if (entry->enum_idx == MENU_ENUM_LABEL_INPUT_ANALOG_SENSITIVITY)
+            offset = MAX(offset, xmb->font_size * 3.25f);
+         w = (unsigned)MAX(0.0f, MIN(value_width - offset, xmb->font_size * 4.0f));
+         meter_color = FONT_COLOR_RGBA(video_info->menu.font_color_red,
                video_info->menu.font_color_green, video_info->menu.font_color_blue,
                (uint8_t)(255 * MAX(0.0f, MIN(1.0f, opacity))));
          menu_setting_meter_draw(ctx->p_disp, ctx->userdata, video_dims,
