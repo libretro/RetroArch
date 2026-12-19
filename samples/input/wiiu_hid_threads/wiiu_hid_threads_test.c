@@ -56,7 +56,21 @@ static void *harness_memalign(size_t alignment, size_t len)
 }
 #define memalign(a, n) harness_memalign(a, n)
 
+/* Count queue exchanges only in the single-threaded idle test. */
+#include <queues/mpsc_stack.h>
+static int test_count_drains;
+static unsigned test_drains;
+
+static mpsc_stack_node_t *harness_stack_drain(mpsc_stack_t *stack)
+{
+   if (test_count_drains)
+      test_drains++;
+   return mpsc_stack_drain(stack);
+}
+
+#define mpsc_stack_drain harness_stack_drain
 #include "input/drivers_hid/wiiu_hid.c"
+#undef mpsc_stack_drain
 
 #define ATTACH_THREADS 2
 #define CYCLES         300
@@ -390,6 +404,12 @@ static void test_device_events(void)
    memset(&dev, 0, sizeof(dev));
    dev.handle = 17;
    wiiu_hid_init_lists();
+   test_count_drains = 1;
+   wiiu_handle_attach_events(NULL);
+   wiiu_hid_free_retired();
+   wiiu_hid_process_adapters(NULL);
+   test_count_drains = 0;
+   CHECK(test_drains == 0);
    test_allocations = 0;
    test_count_allocations = 1;
    wiiu_attach_callback(NULL, &dev, HID_DEVICE_ATTACH);

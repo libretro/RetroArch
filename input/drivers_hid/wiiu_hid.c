@@ -387,12 +387,20 @@ static void wiiu_hid_release_event(wiiu_hid_event_t *event)
       free(event);
 }
 
+/* Most wakes are read completions. Avoid an atomic exchange on empty
+ * queues. A later push signals the polling thread, or is picked up on
+ * the next frontend poll for hid_new. Shutdown drains unconditionally. */
+static mpsc_stack_node_t *wiiu_hid_poll_queue(mpsc_stack_t *queue)
+{
+   return mpsc_stack_empty(queue) ? NULL : mpsc_stack_drain(queue);
+}
+
 /* Polling thread: the events since the last call, in the order they
  * came */
 static void wiiu_handle_attach_events(wiiu_hid_t *hid)
 {
    mpsc_stack_node_t *node = mpsc_stack_reverse(
-         mpsc_stack_drain(&hid_events));
+         wiiu_hid_poll_queue(&hid_events));
 
    while (node)
    {
@@ -410,7 +418,7 @@ static void wiiu_handle_attach_events(wiiu_hid_t *hid)
  * list and freed */
 static void wiiu_hid_free_retired(void)
 {
-   mpsc_stack_node_t *node = mpsc_stack_drain(&hid_retired);
+   mpsc_stack_node_t *node = wiiu_hid_poll_queue(&hid_retired);
 
    while (node)
    {
@@ -740,7 +748,8 @@ static uint8_t wiiu_hid_try_init_driver(wiiu_adapter_t *adapter)
  * with retired, and multi-pad devices refreshed */
 static void wiiu_hid_process_adapters(wiiu_hid_t *hid)
 {
-   mpsc_stack_node_t *node = mpsc_stack_reverse(mpsc_stack_drain(&hid_new));
+   mpsc_stack_node_t *node = mpsc_stack_reverse(
+         wiiu_hid_poll_queue(&hid_new));
    wiiu_adapter_t **link   = &frontend_adapters;
    bool wake               = false;
 
