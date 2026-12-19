@@ -265,6 +265,40 @@ static void install_shim_vfs(bool on)
    filestream_set_mapped_ptr_cb(on ? shim_mapped_ptr : NULL);
 }
 
+static int64_t RETRO_CALLCONV reject_line_seek(struct retro_vfs_file_handle *file,
+      int64_t offset, int origin)
+{
+   (void)file;
+   (void)offset;
+   (void)origin;
+   return -1;
+}
+
+static void test_mapped_gets_seek_failure(void)
+{
+   struct retro_vfs_interface_info info;
+   RFILE *f;
+   char line[8];
+   install_shim_vfs(true);
+   shim_iface.seek = reject_line_seek;
+   info.required_interface_version = FILESTREAM_REQUIRED_VFS_VERSION;
+   info.iface = &shim_iface;
+   filestream_vfs_init(&info);
+   shim_map = body;
+   shim_map_len = FILE_LEN;
+   filestream_set_mapped_ptr_cb(shim_mapped_ptr);
+   f = filestream_open(FIXTURE, RETRO_VFS_FILE_ACCESS_READ, 0);
+   CHECK(f != NULL, "mapped gets fixture opens");
+   if (f)
+   {
+      CHECK(!filestream_gets(f, line, sizeof(line)) && !line[0]
+            && filestream_error(f) && filestream_tell(f) == 0,
+            "mapped gets rejects a line when its cursor cannot advance");
+      filestream_close(f);
+   }
+   install_shim_vfs(false);
+}
+
 static void test_whole_file_mapping(void)
 {
    unsigned i;
@@ -820,6 +854,7 @@ int main(void)
    test_unmapped();
    test_lookahead();
    test_update_stream();
+   test_mapped_gets_seek_failure();
    test_whole_file_mapping();
    test_frontend_mapping();
    test_frontend_v7_mapping();

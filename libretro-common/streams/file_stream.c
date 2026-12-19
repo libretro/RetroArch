@@ -563,28 +563,36 @@ RFILE* filestream_open(const char *path, unsigned mode, unsigned hints)
    return output;
 }
 
-char* filestream_gets(RFILE *stream, char *s, size_t len)
+/* Consume at most one buffered span. A short result without a newline
+ * exhausts the span, so the caller can refill without another scan. */
+static INLINE size_t filestream_gets_span(RFILE *stream, char *s, size_t want)
 {
-   size_t done    = 0;
-   size_t want;
-   bool   hit_end = false;
+   const uint8_t *span = stream->rbuf + stream->rbuf_pos;
+   const uint8_t *nl;
+   size_t take = stream->rbuf_len - stream->rbuf_pos;
+   if (take > want)
+      take = want;
+   if ((nl = (const uint8_t*)memchr(span, '\n', take)))
+      take = (size_t)(nl - span) + 1;
+   memcpy(s, span, take);
+   stream->rbuf_pos += take;
+   if (stream->rbuf_pos == stream->rbuf_len)
+      stream->rbuf_pos = stream->rbuf_len = 0;
+   return take;
+}
 
-   /* len == 0 leaves no room even for the terminator; the previous
-    * implementation decremented the size_t straight past zero and
-    * wrote unbounded output.  fgets() with n <= 0 returns NULL on
-    * every libc worth matching, so do that. */
-   if (!stream || len == 0)
-      return NULL;
-
-   /* get max bytes or up to a newline */
-   want = len - 1;
-
-   /* Zero-copy path: when the handle carries a file mapping
+#if defined(__GNUC__) && (__GNUC__ >= 4)
+__attribute__((noinline))
+#endif
+static char *filestream_gets_refill(RFILE *stream, char *s, size_t want,
+      size_t done)
+{
+   /* Mapped path: when the handle carries a file mapping
     * (RETRO_VFS_FILE_ACCESS_HINT_FREQUENT_ACCESS, or a frontend
     * mapped-ptr callback), find the line bound with memchr() over the
     * mapping and copy exactly the bytes returned.  Only taken with an
     * empty lookahead so the two never both hold stream position. */
-   if (want != 0 && stream->rbuf_pos == stream->rbuf_len)
+   if (!done)
    {
       int64_t map_len    = 0;
       const uint8_t *map = filestream_get_mapped_ptr(stream, &map_len);
@@ -604,9 +612,11 @@ char* filestream_gets(RFILE *stream, char *s, size_t len)
                if ((nl = (const uint8_t*)memchr(map + pos, '\n', n)))
                   n = (size_t)(nl - (map + pos)) + 1;
                memcpy(s, map + pos, n);
-               if (n != 0)
-                  filestream_seek(stream, pos + (int64_t)n,
-                        RETRO_VFS_SEEK_POSITION_START);
+               /* Copy before seeking since a seek may end the loan.
+                * Do not report a line unless its cursor advanced. */
+               if (filestream_seek(stream, pos + (int64_t)n,
+                        RETRO_VFS_SEEK_POSITION_START) == VFS_ERROR_RETURN_VALUE)
+                  n = 0;
             }
             s[n] = '\0';
             if (n == 0)
@@ -620,65 +630,48 @@ char* filestream_gets(RFILE *stream, char *s, size_t len)
 
    while (done < want)
    {
-      const uint8_t *span;
-      const uint8_t *nl;
-      size_t take;
-      bool newline = false;
-
-      if (stream->rbuf_pos == stream->rbuf_len)
+      int filled = filestream_rbuf_fill(stream);
+      if (!filled)
+         break;
+      if (filled < 0)
       {
-         int filled = filestream_rbuf_fill(stream);
-         if (filled == 0)
+         /* No lookahead available. */
+         while (done < want)
          {
-            hit_end = true;
-            break;
+            int c = filestream_getc(stream);
+            if (c == EOF)
+               break;
+            s[done++] = (char)c;
+            if (c == '\n')
+               break;
          }
-         if (filled < 0)
-         {
-            /* No lookahead available on this handle; degrade to the
-             * historical byte loop for the remainder. */
-            int c = 0;
-            while (done < want)
-            {
-               if ((c = filestream_getc(stream)) == EOF)
-               {
-                  hit_end = true;
-                  break;
-               }
-               s[done++] = (char)c;
-               if (c == '\n')
-                  break;
-            }
-            break;
-         }
+         break;
       }
-
-      span = stream->rbuf + stream->rbuf_pos;
-      take = stream->rbuf_len - stream->rbuf_pos;
-      if (take > want - done)
-         take = want - done;
-      if ((nl = (const uint8_t*)memchr(span, '\n', take)))
-      {
-         take    = (size_t)(nl - span) + 1;
-         newline = true;
-      }
-      memcpy(s + done, span, take);
-      done             += take;
-      stream->rbuf_pos += take;
-      if (stream->rbuf_pos == stream->rbuf_len)
-      {
-         stream->rbuf_pos = 0;
-         stream->rbuf_len = 0;
-      }
-      if (newline)
+      done += filestream_gets_span(stream, s + done, want - done);
+      if (s[done - 1] == '\n')
          break;
    }
 
    s[done] = '\0';
 
-   if (done == 0 && hit_end)
+   return done ? s : NULL;
+}
+
+char* filestream_gets(RFILE *stream, char *s, size_t len)
+{
+   size_t done = 0;
+   size_t want;
+   if (!stream || !len)
       return NULL;
-   return (s);
+   want = len - 1;
+   if (want && stream->rbuf_pos < stream->rbuf_len)
+      done = filestream_gets_span(stream, s, want);
+   if (done == want || (done && s[done - 1] == '\n'))
+   {
+      s[done] = '\0';
+      return s;
+   }
+   return filestream_gets_refill(stream, s, want, done);
 }
 
 int filestream_getc(RFILE *stream)
