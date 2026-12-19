@@ -1911,7 +1911,8 @@ static bool rgui_fonts_init(rgui_t *rgui)
       case RETRO_LANGUAGE_CHINESE_TRADITIONAL:
       {
          rgui->fonts.eng_10x10    = bitmapfont_10x10_load(RETRO_LANGUAGE_ENGLISH);
-         rgui->fonts.chn_10x10    = bitmapfont_10x10_load(RETRO_LANGUAGE_CHINESE_SIMPLIFIED);
+         if (!rgui->fonts.chn_10x10)
+            rgui->fonts.chn_10x10 = bitmapfont_10x10_load(RETRO_LANGUAGE_CHINESE_SIMPLIFIED);
          rgui->fonts.jpn_10x10    = bitmapfont_10x10_load(RETRO_LANGUAGE_JAPANESE);
          rgui->fonts.kor_10x10    = bitmapfont_10x10_load(RETRO_LANGUAGE_KOREAN);
 
@@ -9164,7 +9165,11 @@ static void *rgui_init(void **userdata, bool video_is_threaded)
    if (rgui_set_pixel_format_function())
       rgui->flags                  |=  RGUI_FLAG_TRANSPARENCY_SUPPORTED;
 
-   /* Initialise fonts */
+   /* Only menu creation consumes a preload. Later language changes
+    * rebuild the sheets synchronously after rgui_fonts_free(). */
+#if defined(HAVE_LANGEXTRA) && defined(HAVE_THREADS)
+   rgui->fonts.chn_10x10 = bitmapfont_han_take(menu_state_get_ptr()->han_preload);
+#endif
    if (!rgui_fonts_init(rgui))
       goto error;
 

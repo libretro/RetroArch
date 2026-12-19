@@ -611,6 +611,9 @@ struct menu_state
 
    gfx_thumbnail_path_data_t *thumbnail_path_data;
    menu_handle_t *driver_data;
+#if defined(HAVE_THREADS) && defined(HAVE_LANGEXTRA) && (defined(HAVE_RGUI) || defined(HAVE_PIX16))
+   struct bitmapfont_preload *han_preload;
+#endif
    void *userdata;
    const menu_ctx_driver_t *driver_ctx;
    const char **input_dialog_keyboard_buffer;

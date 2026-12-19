@@ -127,6 +127,10 @@
 
 #ifdef HAVE_MENU
 #include "menu/menu_driver.h"
+#if defined(HAVE_THREADS) && defined(HAVE_LANGEXTRA) && (defined(HAVE_RGUI) || defined(HAVE_PIX16))
+#define HAVE_MENU_HAN_PRELOAD
+#include "menu/drivers/rgui_bitmapfont.h"
+#endif
 #endif
 
 #include "location_driver.h"
@@ -1801,7 +1805,8 @@ void driver_set_nonblock_state(void)
 }
 
 #if defined(HAVE_MENU) && defined(HAVE_THREADS) && \
-      (defined(HAVE_XMB) || defined(HAVE_OZONE) || defined(HAVE_MATERIALUI))
+      (defined(HAVE_XMB) || defined(HAVE_OZONE) || defined(HAVE_MATERIALUI) || \
+       defined(HAVE_MENU_HAN_PRELOAD))
 #define HAVE_MENU_FONT_PRELOAD
 /* Resolve paths on the main thread. The live menu takes its own
  * references by path, so a change of theme still loads the right face. */
@@ -1814,6 +1819,20 @@ static font_preload_t *menu_preload_fonts(const settings_t *settings)
    char second[PATH_MAX_LENGTH];
    if (!driver || !*assets)
       return NULL;
+#ifdef HAVE_MENU_HAN_PRELOAD
+   /* RGUI uses all four CJK sheets. Pix16 only needs Han for
+    * Chinese and Japanese. Leave smaller sheets on demand. */
+   if (string_is_equal(driver, "rgui") || string_is_equal(driver, "pix16"))
+   {
+      unsigned language = *msg_hash_get_uint(MSG_HASH_USER_LANGUAGE);
+      if (language == RETRO_LANGUAGE_JAPANESE
+            || language == RETRO_LANGUAGE_CHINESE_SIMPLIFIED
+            || language == RETRO_LANGUAGE_CHINESE_TRADITIONAL
+            || (language == RETRO_LANGUAGE_KOREAN && string_is_equal(driver, "rgui")))
+         menu_state_get_ptr()->han_preload = bitmapfont_han_begin();
+      return NULL;
+   }
+#endif
 #ifdef HAVE_MATERIALUI
    if (string_is_equal(driver, "glui"))
    {
@@ -1859,6 +1878,16 @@ static font_preload_t *menu_preload_fonts(const settings_t *settings)
    fill_pathname_join_special(first, assets, "pkg", sizeof(first));
    fill_pathname_join_special(second, first, lang, sizeof(second));
    return font_driver_preload_begin(second, NULL);
+}
+
+static void menu_preload_fonts_end(font_preload_t *fonts)
+{
+#ifdef HAVE_MENU_HAN_PRELOAD
+   struct menu_state *menu_st = menu_state_get_ptr();
+   bitmapfont_han_end(menu_st->han_preload);
+   menu_st->han_preload = NULL;
+#endif
+   font_driver_preload_end(fonts);
 }
 #endif
 
@@ -1951,7 +1980,7 @@ void drivers_init(
       if (!video_ready)
       {
 #ifdef HAVE_MENU_FONT_PRELOAD
-         font_driver_preload_end(menu_fonts);
+         menu_preload_fonts_end(menu_fonts);
 #endif
          retroarch_fail(1, "video_driver_init_internal()");
       }
@@ -2050,7 +2079,7 @@ void drivers_init(
                "audio driver", verbosity_enabled))
       {
 #ifdef HAVE_MENU_FONT_PRELOAD
-         font_driver_preload_end(menu_fonts);
+         menu_preload_fonts_end(menu_fonts);
 #endif
          retroarch_fail(1, "audio_driver_find()");
       }
@@ -2095,7 +2124,7 @@ void drivers_init(
                      verbosity_enabled))
             {
 #ifdef HAVE_MENU_FONT_PRELOAD
-               font_driver_preload_end(menu_fonts);
+               menu_preload_fonts_end(menu_fonts);
 #endif
                retroarch_fail(1, "find_camera_driver()");
             }
@@ -2216,7 +2245,7 @@ void drivers_init(
          if (!menu_driver_init(video_is_threaded))
              RARCH_ERR("Unable to init menu driver.\n");
 #ifdef HAVE_MENU_FONT_PRELOAD
-         font_driver_preload_end(menu_fonts);
+         menu_preload_fonts_end(menu_fonts);
 #endif
 
 #ifdef HAVE_LIBRETRODB

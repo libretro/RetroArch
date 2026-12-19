@@ -351,7 +351,7 @@ size_t fill_pathname_application_special(char *s,
          break;
 
       case APPLICATION_SPECIAL_DIRECTORY_ASSETS_RGUI_FONT:
-#ifdef HAVE_RGUI
+#if defined(HAVE_RGUI) || (defined(HAVE_PIX16) && defined(HAVE_LANGEXTRA))
          {
             char tmp_dir[DIR_MAX_LENGTH];
             settings_t *settings     = config_get_ptr();

@@ -29,6 +29,9 @@
 #include <file/file_path.h>
 #include <streams/rzip_stream.h>
 #include <retro_miscellaneous.h>
+#if defined(HAVE_THREADS) && defined(HAVE_LANGEXTRA)
+#include <rthreads/rthreads.h>
+#endif
 
 #include "../../file_path_special.h"
 
@@ -247,6 +250,9 @@ error:
 #include <file/file_path.h>
 #include <streams/rzip_stream.h>
 #include <retro_miscellaneous.h>
+#if defined(HAVE_THREADS) && defined(HAVE_LANGEXTRA)
+#include <rthreads/rthreads.h>
+#endif
 
 #include "../../file_path_special.h"
 
@@ -278,70 +284,22 @@ error:
 #define FONT_10X10_GLYPH_MAX_RUS 0x45F
 
 
-/* Loads a font of the specified language
- * Returns NULL if language is invalid or
- * font file is missing */
-bitmapfont_lut_t *bitmapfont_10x10_load(unsigned language)
+static void bitmapfont_10x10_path(char *path, size_t size, const char *file)
 {
-   char font_dir[DIR_MAX_LENGTH];
-   char font_path[PATH_MAX_LENGTH];
-   const char *font_file      = NULL;
+   char dir[DIR_MAX_LENGTH];
+   fill_pathname_application_special(dir, sizeof(dir),
+         APPLICATION_SPECIAL_DIRECTORY_ASSETS_RGUI_FONT);
+   fill_pathname_join_special(path, dir, file, size);
+}
+
+static bitmapfont_lut_t *bitmapfont_10x10_read(const char *font_path,
+      int64_t font_size, size_t glyph_min, size_t glyph_max)
+{
    void *bitmap_raw           = NULL;
    unsigned char *bitmap_char = NULL;
    bitmapfont_lut_t *font     = NULL;
-   int64_t font_size          = 0;
    int64_t len                = 0;
-   size_t glyph_min           = 0;
-   size_t glyph_max           = 0;
    size_t num_glyphs          = 0;
-
-   /* Get font file associated with
-    * specified language */
-   switch (language)
-   {
-      case RETRO_LANGUAGE_ENGLISH:
-         font_file = FONT_10X10_FILE_ENG;
-         font_size = FONT_10X10_SIZE_ENG;
-         glyph_min = FONT_10X10_GLYPH_MIN_ENG;
-         glyph_max = FONT_10X10_GLYPH_MAX_ENG;
-         break;
-      case RETRO_LANGUAGE_CHINESE_SIMPLIFIED:
-      case RETRO_LANGUAGE_CHINESE_TRADITIONAL:
-         font_file = FONT_10X10_FILE_CHN;
-         font_size = FONT_10X10_SIZE_CHN;
-         glyph_min = FONT_10X10_GLYPH_MIN_CHN;
-         glyph_max = FONT_10X10_GLYPH_MAX_CHN;
-         break;
-      case RETRO_LANGUAGE_JAPANESE:
-         font_file = FONT_10X10_FILE_JPN;
-         font_size = FONT_10X10_SIZE_JPN;
-         glyph_min = FONT_10X10_GLYPH_MIN_JPN;
-         glyph_max = FONT_10X10_GLYPH_MAX_JPN;
-         break;
-      case RETRO_LANGUAGE_KOREAN:
-         font_file = FONT_10X10_FILE_KOR;
-         font_size = FONT_10X10_SIZE_KOR;
-         glyph_min = FONT_10X10_GLYPH_MIN_KOR;
-         glyph_max = FONT_10X10_GLYPH_MAX_KOR;
-         break;
-      case RETRO_LANGUAGE_RUSSIAN:
-         font_file = FONT_10X10_FILE_RUS;
-         font_size = FONT_10X10_SIZE_RUS;
-         glyph_min = FONT_10X10_GLYPH_MIN_RUS;
-         glyph_max = FONT_10X10_GLYPH_MAX_RUS;
-         break;
-      default:
-         break;
-   }
-
-   if (!font_file || !*font_file)
-      goto error;
-
-   /* Get font path */
-   fill_pathname_application_special(font_dir, sizeof(font_dir),
-         APPLICATION_SPECIAL_DIRECTORY_ASSETS_RGUI_FONT);
-   fill_pathname_join_special(font_path, font_dir, font_file,
-         sizeof(font_path));
 
    /* Attempt to read bitmap file */
    if (!rzipstream_read_file(font_path, &bitmap_raw, &len))
@@ -380,3 +338,109 @@ error:
 
    return NULL;
 }
+
+bitmapfont_lut_t *bitmapfont_10x10_load(unsigned language)
+{
+   char font_path[PATH_MAX_LENGTH];
+   const char *font_file;
+   int64_t font_size;
+   size_t glyph_min, glyph_max;
+
+   /* Get font file associated with
+    * specified language */
+   switch (language)
+   {
+      case RETRO_LANGUAGE_ENGLISH:
+         font_file = FONT_10X10_FILE_ENG;
+         font_size = FONT_10X10_SIZE_ENG;
+         glyph_min = FONT_10X10_GLYPH_MIN_ENG;
+         glyph_max = FONT_10X10_GLYPH_MAX_ENG;
+         break;
+      case RETRO_LANGUAGE_CHINESE_SIMPLIFIED:
+      case RETRO_LANGUAGE_CHINESE_TRADITIONAL:
+         font_file = FONT_10X10_FILE_CHN;
+         font_size = FONT_10X10_SIZE_CHN;
+         glyph_min = FONT_10X10_GLYPH_MIN_CHN;
+         glyph_max = FONT_10X10_GLYPH_MAX_CHN;
+         break;
+      case RETRO_LANGUAGE_JAPANESE:
+         font_file = FONT_10X10_FILE_JPN;
+         font_size = FONT_10X10_SIZE_JPN;
+         glyph_min = FONT_10X10_GLYPH_MIN_JPN;
+         glyph_max = FONT_10X10_GLYPH_MAX_JPN;
+         break;
+      case RETRO_LANGUAGE_KOREAN:
+         font_file = FONT_10X10_FILE_KOR;
+         font_size = FONT_10X10_SIZE_KOR;
+         glyph_min = FONT_10X10_GLYPH_MIN_KOR;
+         glyph_max = FONT_10X10_GLYPH_MAX_KOR;
+         break;
+      case RETRO_LANGUAGE_RUSSIAN:
+         font_file = FONT_10X10_FILE_RUS;
+         font_size = FONT_10X10_SIZE_RUS;
+         glyph_min = FONT_10X10_GLYPH_MIN_RUS;
+         glyph_max = FONT_10X10_GLYPH_MAX_RUS;
+         break;
+      default:
+         return NULL;
+   }
+
+   bitmapfont_10x10_path(font_path, sizeof(font_path), font_file);
+   return bitmapfont_10x10_read(font_path, font_size, glyph_min, glyph_max);
+}
+
+#if defined(HAVE_THREADS) && defined(HAVE_LANGEXTRA)
+struct bitmapfont_preload
+{
+   sthread_t *thread;
+   bitmapfont_lut_t *font;
+   char path[PATH_MAX_LENGTH];
+};
+
+static void bitmapfont_han_worker(void *data)
+{
+   struct bitmapfont_preload *job = (struct bitmapfont_preload*)data;
+   job->font = bitmapfont_10x10_read(job->path, FONT_10X10_SIZE_CHN,
+         FONT_10X10_GLYPH_MIN_CHN, FONT_10X10_GLYPH_MAX_CHN);
+}
+
+struct bitmapfont_preload *bitmapfont_han_begin(void)
+{
+   struct bitmapfont_preload *job =
+         (struct bitmapfont_preload*)calloc(1, sizeof(*job));
+   if (!job)
+      return NULL;
+   bitmapfont_10x10_path(job->path, sizeof(job->path), FONT_10X10_FILE_CHN);
+   if (!strstr(job->path, "://")
+         && (job->thread = sthread_create(bitmapfont_han_worker, job)))
+      return job;
+   free(job);
+   return NULL;
+}
+
+bitmapfont_lut_t *bitmapfont_han_take(struct bitmapfont_preload *job)
+{
+   char path[PATH_MAX_LENGTH];
+   bitmapfont_lut_t *font;
+   if (!job || !job->thread)
+      return NULL;
+   sthread_join(job->thread);
+   job->thread = NULL;
+   bitmapfont_10x10_path(path, sizeof(path), FONT_10X10_FILE_CHN);
+   if (strcmp(path, job->path))
+      return NULL;
+   font = job->font;
+   job->font = NULL;
+   return font;
+}
+
+void bitmapfont_han_end(struct bitmapfont_preload *job)
+{
+   if (!job)
+      return;
+   if (job->thread)
+      sthread_join(job->thread);
+   bitmapfont_free_lut(job->font);
+   free(job);
+}
+#endif

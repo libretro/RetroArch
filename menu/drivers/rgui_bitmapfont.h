@@ -62,4 +62,12 @@ bitmapfont_lut_t *bitmapfont_6x10_load(unsigned language);
  * font file is missing */
 bitmapfont_lut_t *bitmapfont_10x10_load(unsigned language);
 
+#if defined(HAVE_THREADS) && defined(HAVE_LANGEXTRA)
+struct bitmapfont_preload;
+struct bitmapfont_preload *bitmapfont_han_begin(void);
+/* Transfer ownership once at menu init. NULL means use the normal loader. */
+bitmapfont_lut_t *bitmapfont_han_take(struct bitmapfont_preload *job);
+void bitmapfont_han_end(struct bitmapfont_preload *job);
+#endif
+
 #endif

@@ -12886,6 +12886,11 @@ static void *pix16_init(void **userdata, bool video_is_threaded)
    menu_state_get_ptr()->entries.begin = 0;
 
 #ifdef HAVE_LANGEXTRA
+#ifdef HAVE_THREADS
+   pix->sheet[PIX16_SHEET_HAN] = bitmapfont_han_take(menu_state_get_ptr()->han_preload);
+   if (pix->sheet[PIX16_SHEET_HAN])
+      pix->sheet_tried |= (uint8_t)(1 << PIX16_SHEET_HAN);
+#endif
    pix16_sheets_preload(pix);
 #endif
    *userdata = pix;
