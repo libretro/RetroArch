@@ -194,7 +194,7 @@ unsigned input_config_translate_str_to_bind_id(const char *str)
 
 unsigned input_config_translate_str_to_rk(const char *str, size_t len)
 {
-   return 0;
+   return len == 5 && !strcmp(str, "space") ? RETROK_SPACE : 0;
 }
 
 /* Mirrors input/input_driver.c's implementation exactly.  Note what
@@ -250,6 +250,7 @@ void RARCH_DBG(const char *fmt, ...) { }
 static char fixture_dir[256];
 
 static bool check_eightway;
+static bool check_bindings;
 
 /* Writes an overlay config with @overlays overlays of @descs
  * descriptors each, plus the dummy image files they reference. */
@@ -271,7 +272,17 @@ static bool write_fixture(const char *path, unsigned overlays,
       fprintf(f, "overlay%u_descs = %u\n", o, descs);
       for (d = 0; d < descs; d++)
       {
-         if (check_eightway)
+         if (check_bindings)
+         {
+            if (d == 0)
+            {
+               fprintf(f, "overlay0_viewport = \"0.25, 0.5 0.75,1,extra\"\n");
+               fprintf(f, "overlay0_desc0 = \"a_enable|nul|b_enable,0.5,0.5,rect,0.1,0.1\"\n");
+            }
+            else
+               fprintf(f, "overlay0_desc1 = \"retrok_space , 0.5,0.5,rect,0.1,0.1\"\n");
+         }
+         else if (check_eightway)
          {
             fprintf(f, "overlay0_desc0 = \"dpad_area,0.5,0.5,rect,0.1,0.1\"\n");
             fprintf(f, "overlay0_desc0_up = \"a||unknown|b|\"\n");
@@ -328,6 +339,18 @@ static void overlay_cb(retro_task_t *task, void *task_data,
    if (!data)
       return;
 
+   if (check_bindings && data->size && data->overlays[0].size == 2)
+   {
+      const struct overlay *ol = &data->overlays[0];
+      CHECK(BIT256_GET(ol->descs[0].button_mask, RETRO_DEVICE_ID_JOYPAD_A)
+            && BIT256_GET(ol->descs[0].button_mask, RETRO_DEVICE_ID_JOYPAD_B),
+            "legacy button aliases not resolved");
+      CHECK(ol->descs[1].retro_key_idx == RETROK_SPACE, "keyboard name length");
+      CHECK((ol->flags & OVERLAY_HAS_VIEWPORT)
+            && ol->viewport.x == 0.25f && ol->viewport.y == 0.5f
+            && ol->viewport.w == 0.75f && ol->viewport.h == 1.0f,
+            "viewport field parsing");
+   }
    if (check_eightway && data->size && data->overlays[0].size)
    {
       const overlay_eightway_config_t *e = data->overlays[0].descs[0].eightway_config;
@@ -789,6 +812,10 @@ int main(void)
       return 1;
    }
 
+   check_bindings = true;
+   run_load(1, 2, 0);
+   CHECK(loaded_descs == 2, "binding descriptors missing");
+   check_bindings = false;
    check_eightway = true;
    run_load(1, 1, 0);
    CHECK(loaded_descs == 1, "eightway descriptor missing");

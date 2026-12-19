@@ -729,6 +729,28 @@ static void task_overlay_desc_populate_eightway_config(
          CUSTOM_BINDS_U32_COUNT);
 }
 
+/* Split the required fields in place. Return the first field's end
+ * for binding lookups, or NULL if the record is incomplete. */
+static char *task_overlay_split(char *p, char **fields, unsigned count)
+{
+   char *first_end = NULL;
+   do
+   {
+      while (*p == ',' || *p == ' ')
+         p++;
+      if (!*p)
+         return NULL;
+      *fields++ = p;
+      while (*p && *p != ',' && *p != ' ')
+         p++;
+      if (!first_end)
+         first_end = p;
+      if (*p)
+         *p++ = '\0';
+   } while (--count);
+   return first_end;
+}
+
 static bool task_overlay_load_desc(
       overlay_loader_t *loader,
       struct overlay_desc *desc,
@@ -743,8 +765,8 @@ static bool task_overlay_load_desc(
    char overlay_desc_key[32];
    char overlay_key[64];
    char overlay[256];
-   unsigned list_size          = 0;
-   char *elems[6]              = {NULL, NULL, NULL, NULL, NULL, NULL};
+   char *key_end;
+   char *elems[6];
    float tmp_float             = 0.0f;
    bool tmp_bool               = false;
    bool by_pixel               = false;
@@ -781,27 +803,8 @@ static bool task_overlay_load_desc(
       return false;
    }
 
-   /* Tokenize in-place — overlay[] is a local buffer,
-    * no heap allocation needed */
-   {
-      char *p = overlay;
-      while (*p && list_size < 6)
-      {
-         /* skip delimiters */
-         while (*p == ',' || *p == ' ')
-            p++;
-         if (!*p)
-            break;
-         elems[list_size++] = p;
-         /* advance to next delimiter or end */
-         while (*p && *p != ',' && *p != ' ')
-            p++;
-         if (*p)
-            *p++ = '\0';
-      }
-   }
-
-   if (list_size < 6)
+   key_end = task_overlay_split(overlay, elems, 6);
+   if (!key_end)
    {
       RARCH_ERR("[Overlay] Overlay desc is invalid. Requires at least 6 tokens.\n");
       return false;
@@ -816,23 +819,23 @@ static bool task_overlay_load_desc(
    desc->retro_key_idx = 0;
    BIT256_CLEAR_ALL(desc->button_mask);
 
-   if (memcmp(elems[0], "analog_left", 11) == 0)
+   if (strncmp(elems[0], "analog_left", 11) == 0)
       desc->type          = OVERLAY_TYPE_ANALOG_LEFT;
-   else if (memcmp(elems[0], "analog_right", 12) == 0)
+   else if (strncmp(elems[0], "analog_right", 12) == 0)
       desc->type          = OVERLAY_TYPE_ANALOG_RIGHT;
-   else if (memcmp(elems[0], "dpad_area", 9) == 0)
+   else if (strncmp(elems[0], "dpad_area", 9) == 0)
       desc->type          = OVERLAY_TYPE_DPAD_AREA;
-   else if (memcmp(elems[0], "abxy_area", 9) == 0)
+   else if (strncmp(elems[0], "abxy_area", 9) == 0)
       desc->type          = OVERLAY_TYPE_ABXY_AREA;
-   else if (strstr(elems[0], "retrok_") == elems[0])
+   else if (strncmp(elems[0], "retrok_", 7) == 0)
    {
       desc->type          = OVERLAY_TYPE_KEYBOARD;
       desc->retro_key_idx = input_config_translate_str_to_rk(
-            elems[0] + 7, strlen(elems[0] + 7));
+            elems[0] + 7, key_end - (elems[0] + 7));
    }
    else
    {
-      const char *tmp;
+      char *tmp;
       char *p = elems[0];
 
       desc->type  = OVERLAY_TYPE_BUTTONS;
@@ -846,18 +849,18 @@ static bool task_overlay_load_desc(
          tmp = p;
          p   = delim ? delim + 1 : NULL;
 
-         if (memcmp(tmp, "nul", 4) != 0)
+         if (strcmp(tmp, "nul") != 0)
          {
             unsigned bind_id = input_config_translate_str_to_bind_id(tmp);
             if (bind_id == RARCH_BIND_LIST_END)
             {
-               size_t __len = strlen(tmp);
-               if (__len > 7 && memcmp(tmp + __len - 7, "_enable", 7) == 0)
+               char *end = delim ? delim : key_end;
+               if (end - tmp > 7 && memcmp(end - 7, "_enable", 7) == 0)
                {
-                  char stripped[64];
-                  strlcpy(stripped, tmp, __len - 7 + 1 < sizeof(stripped)
-                        ? __len - 7 + 1 : sizeof(stripped));
-                  bind_id = input_config_translate_str_to_bind_id(stripped);
+                  /* Keep the legacy 63-byte limit on stripped names. */
+                  size_t len = (size_t)(end - tmp) - 7;
+                  tmp[len < 63 ? len : 63] = '\0';
+                  bind_id = input_config_translate_str_to_bind_id(tmp);
                }
             }
             BIT256_SET(desc->button_mask, bind_id);
@@ -1350,31 +1353,10 @@ static void task_overlay_deferred_load(retro_task_t *task, void *budget)
                overlay->config.rect.array, sizeof(overlay->config.rect.array)))
       {
          char cfg_rect_buf[256];
-         char *elems[4]                = {NULL, NULL, NULL, NULL};
-         unsigned list_size            = 0;
-         char *p                       = NULL;
+         char *elems[4];
 
-         strlcpy(cfg_rect_buf, overlay->config.rect.array,
-               sizeof(cfg_rect_buf));
-
-         p = cfg_rect_buf;
-
-         while (*p && list_size < 4)
-         {
-            /* Skip leading delimiters */
-            while (*p == ',' || *p == ' ')
-               p++;
-            if (*p == '\0')
-               break;
-            elems[list_size++] = p;
-            /* Advance to next delimiter or end */
-            while (*p && *p != ',' && *p != ' ')
-               p++;
-            if (*p)
-               *p++ = '\0';
-         }
-
-         if (list_size < 4)
+         strlcpy(cfg_rect_buf, overlay->config.rect.array, sizeof(cfg_rect_buf));
+         if (!task_overlay_split(cfg_rect_buf, elems, 4))
          {
             RARCH_ERR("[Overlay] Failed to split rect \"%s\" into at least four tokens.\n",
                   overlay->config.rect.array);
@@ -1399,29 +1381,11 @@ static void task_overlay_deferred_load(retro_task_t *task, void *budget)
       if (config_get_array(conf, conf_key, tmp_str, sizeof(tmp_str)))
       {
          char cfg_vp_buf[256];
-         char *elems[4]             = {NULL, NULL, NULL, NULL};
-         unsigned list_size         = 0;
-         char *p                    = NULL;
+         char *elems[4];
          RARCH_DBG("[Overlay] Found viewport value: %s\n", tmp_str);
 
          strlcpy(cfg_vp_buf, tmp_str, sizeof(cfg_vp_buf));
-
-         p = cfg_vp_buf;
-
-         while (*p && list_size < 4)
-         {
-            while (*p == ',' || *p == ' ')
-               p++;
-            if (*p == '\0')
-               break;
-            elems[list_size++] = p;
-            while (*p && *p != ',' && *p != ' ')
-               p++;
-            if (*p)
-               *p++ = '\0';
-         }
-
-         if (list_size >= 4)
+         if (task_overlay_split(cfg_vp_buf, elems, 4))
          {
             overlay->viewport.x  = (float)rstrtod(elems[0], NULL);
             overlay->viewport.y  = (float)rstrtod(elems[1], NULL);
