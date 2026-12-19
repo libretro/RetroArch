@@ -823,7 +823,9 @@ static int rinf_build(struct rinf_huff *h, const uint8_t *lengths, int num,
       for (len = 1; len <= RINF_FAST_BITS; len++)
       {
          int k, end;
-         memcpy(h->pfast + cur, h->pfast, (size_t)cur * sizeof(h->pfast[0]));
+         /* Only shorter codes need to be replicated. */
+         if (h->firstsym[len])
+            memcpy(h->pfast + cur, h->pfast, (size_t)cur * sizeof(h->pfast[0]));
          cur <<= 1;
          end = h->firstsym[len] + sizes[len];
          for (k = h->firstsym[len]; k < end; k++)
