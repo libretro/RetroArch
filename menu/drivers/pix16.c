@@ -2283,8 +2283,6 @@ static void pix16_window(pix16_t *pix, int x, int y, int w, int h)
       uint16_t edge = pix->colors[PIX16_C_J_EDGE];
       uint16_t bevel = pix->colors[PIX16_C_J_BORDER];
       uint16_t inner = pix->colors[PIX16_C_J_BORDER_LO];
-      uint16_t left[4]  = { edge, bevel, bevel, inner };
-      uint16_t right[4] = { inner, bevel, bevel, edge };
       int i;
 
       /* Mirror the four rounded rows at the top and bottom. */
@@ -2307,8 +2305,10 @@ static void pix16_window(pix16_t *pix, int x, int y, int w, int h)
       {
          uint16_t *row = pix->fb + (size_t)(y + i - pix->fb_y) * pix->fb_stride
                + (x - pix->fb_x);
-         memcpy(row, left, sizeof(left));
-         memcpy(row + w - 4, right, sizeof(right));
+         row[0] = row[w - 1] = edge;
+         row[1] = row[w - 2] = bevel;
+         row[2] = row[w - 3] = bevel;
+         row[3] = row[w - 4] = inner;
       }
    }
    else
