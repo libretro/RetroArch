@@ -869,7 +869,9 @@ static size_t make_delta(layer_t *base, size_t size, layer_t *next,
       size_t len, uint8_t **out)
 {
    size_t capacity = 0;
-   delta_header_t h;
+   size_t checked = 0, base_checked = 0;
+   const size_t block = 65536;
+   delta_header_t h = {0};
    member_t **order = NULL;
    size_t pos = 0, used = sizeof(h);
    unsigned i;
@@ -952,6 +954,28 @@ static size_t make_delta(layer_t *base, size_t size, layer_t *next,
             r.offset--;
             r.length++;
          }
+         /* Advance both checksums over long matches while the compared
+          * bytes are hot. Each cursor moves forward independently, even
+          * when records were reordered. */
+         while (size - r.offset - r.length >= block
+               && len - end - r.length >= block
+               && !memcmp(base->bytes + r.offset + r.length,
+                  next->bytes + end + r.length, block))
+         {
+            size_t base_end, target_end;
+            r.length += (uint32_t)block;
+            base_end = r.offset + r.length;
+            target_end = end + r.length;
+            h.crc = encoding_crc32(h.crc, next->bytes + checked,
+                  target_end - checked);
+            checked = target_end;
+            if (base_end > base_checked)
+            {
+               h.base_crc = encoding_crc32(h.base_crc, base->bytes + base_checked,
+                     base_end - base_checked);
+               base_checked = base_end;
+            }
+         }
          while (size - r.offset - r.length >= 1024 && len - end - r.length >= 1024 &&
                !memcmp(base->bytes + r.offset + r.length, next->bytes + end + r.length, 1024))
             r.length += 1024;
@@ -989,8 +1013,9 @@ static size_t make_delta(layer_t *base, size_t size, layer_t *next,
    if (used)
    {
       h.magic = ZIP_DELTA_MAGIC;
-      h.base_crc = encoding_crc32(0, base->bytes, size);
-      h.crc = encoding_crc32(0, next->bytes, len);
+      h.base_crc = encoding_crc32(h.base_crc, base->bytes + base_checked,
+            size - base_checked);
+      h.crc = encoding_crc32(h.crc, next->bytes + checked, len - checked);
       h.length = (uint32_t)len;
       next->crc = h.crc;
       next->crc_known = true;

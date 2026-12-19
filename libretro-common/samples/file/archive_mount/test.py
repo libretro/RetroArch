@@ -31,12 +31,12 @@ with tempfile.TemporaryDirectory() as work:
             archive.writestr("menu/" + version, version)
             archive.writestr(zipfile.ZipInfo("menu/font"), bytes(range(256)) * 300)
     # Exercise an ordered update with a deletion, an insertion, and a
-    # pair of files that swap positions in the new central directory.
-    for name, entries in (("assets/ordered.zip", "abcdef"),
-                          ("reordered.zip", "acd2fe")):
+    # pair of runs longer than 64 KiB that swap positions.
+    for name, entries in (("assets/ordered.zip", "abcdefghij"),
+                          ("reordered.zip", "aghij2cdef")):
         with zipfile.ZipFile(name, "w") as archive:
             # Move explicit directory records independently of the files.
-            for directory in (("menu/", "other/") if entries == "abcdef"
+            for directory in (("menu/", "other/") if entries == "abcdefghij"
                               else ("other/", "menu/")):
                 archive.writestr(zipfile.ZipInfo(directory), b"")
             for entry in entries:

@@ -108,6 +108,7 @@ static void check_reordered(void)
    int64_t len;
    void *data;
    file_archive_range_t r;
+   char tag[32];
    file_archive_mount(0, "assets", "ordered.zip");
    tail = file_archive_tail_size(0);
    assert(filestream_read_file("reordered.zip", &data, &len));
@@ -118,8 +119,16 @@ static void check_reordered(void)
    assert(r.start < r.end && r.end - r.start < 64);
    memcpy(plan.bytes + r.start, (uint8_t*)data + r.start, r.end - r.start);
    assert(!memcmp(plan.bytes, data, len));
-   free(plan.bytes);
    free(data);
+   assert(file_archive_install_take(0, "assets", "ordered.zip", plan.bytes,
+            plan.length, 1, "\"reordered\""));
+   assert(path_is_valid("assets/ordered.zip.delta"));
+   /* Remount independently verifies both checksums before publishing. */
+   file_archive_mount(0, "assets", "ordered.zip");
+   assert(file_archive_validator(0, "assets", "ordered.zip", 1, tag, sizeof(tag)));
+   assert(!strcmp(tag, "\"reordered\""));
+   assert(path_get_size("assets/menu/2") == 3);
+   assert(!path_is_valid("assets/menu/b"));
    file_archive_mount(0, NULL, NULL);
 }
 
