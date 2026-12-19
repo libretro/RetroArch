@@ -1051,6 +1051,8 @@ static void xmb_test_context_touch(xmb_handle_t *xmb)
    xmb_context_layout_t layout;
    menu_entry_t entry;
    size_t selection = menu->selection_ptr;
+   size_t saved_selection = selection;
+   bool saved_inhibit = menu->input_state.select_inhibit;
    unsigned i, x, y, bottom;
    xmb_context_clear(xmb);
    for (i = 0; i < 20; i++)
@@ -1115,10 +1117,85 @@ static void xmb_test_context_touch(xmb_handle_t *xmb)
    xmb_pointer_up(xmb, x, y, 1,
          MENU_INPUT_GESTURE_TAP, NULL, &entry, MENU_ACTION_NOOP);
    CHECK(context_action_calls == 1, "a release without a panel press cannot activate an option");
+   xmb->context_closing = true;
+   selection = menu->selection_ptr;
+   xmb_pointer_down(xmb, x, y, 1, NULL, &entry, MENU_ACTION_NOOP);
+   xmb_pointer_up(xmb, x, y, 1,
+         MENU_INPUT_GESTURE_TAP, NULL, &entry, MENU_ACTION_NOOP);
+   CHECK(context_action_calls == 1 && menu->selection_ptr == selection
+         && menu->input_state.select_inhibit,
+         "pointer activation cannot change selection while dismissal owns the panel");
    xmb_context_clear(xmb);
    file_list_deinitialize(&options);
    menu->entries.list->selection_buf[0] = saved;
-   menu->selection_ptr = selection;
+   menu->selection_ptr = saved_selection;
+   menu->input_state.select_inhibit = saved_inhibit;
+}
+
+static void xmb_test_context_dismissal(xmb_handle_t *xmb)
+{
+   unsigned dims = VIDEO_SCALE_PACK(640, 480);
+   retro_time_t now = MAX((retro_time_t)1000000, anim_get_ptr()->cur_time);
+   menu_input_t *input = &menu_state_get_ptr()->input_state;
+   bool saved_inhibit = input->select_inhibit;
+   uint16_t saved_flags = input->pointer.flags;
+   bool saved_animation = config_get_ptr()->bools.menu_horizontal_animation;
+   float start;
+   xmb_context_clear(xmb);
+   xmb->context_active = true;
+   xmb->context_progress = 1;
+   xmb->allow_horizontal_animation = true;
+   config_get_ptr()->bools.menu_horizontal_animation = false;
+   CHECK(xmb_parse_menu_entry_action(xmb, MENU_ACTION_CANCEL) == MENU_ACTION_CANCEL
+         && !xmb->context_closing,
+         "disabled animations dismiss contextual options immediately");
+   config_get_ptr()->bools.menu_horizontal_animation = true;
+   gfx_animation_update(now, false, 1, dims);
+   start = xmb_context_offset(xmb, dims);
+   input->pointer.flags |= MENU_INP_PTR_FLG_PRESSED;
+   input->select_inhibit = false;
+   CHECK(xmb_parse_menu_entry_action(xmb, MENU_ACTION_SEARCH) == MENU_ACTION_NOOP
+         && xmb->context_closing && xmb->context_progress == 1,
+         "Triangle dismissal starts from the currently displayed panel position");
+   CHECK(input->select_inhibit, "dismissal inhibits a held contact until its release");
+   input->pointer.flags &= ~MENU_INP_PTR_FLG_PRESSED;
+   input->select_inhibit = false;
+   gfx_animation_update(now + 60000, false, 1, dims);
+   CHECK(xmb->context_progress > 0 && xmb->context_progress < 1
+         && xmb_context_offset(xmb, dims) < start,
+         "dismissal moves the panel and parent smoothly toward their browsing positions");
+   CHECK(xmb_parse_menu_entry_action(xmb, MENU_ACTION_OK) == MENU_ACTION_NOOP
+         && xmb_parse_menu_entry_action(xmb, MENU_ACTION_CANCEL) == MENU_ACTION_NOOP,
+         "activation and repeated cancel cannot race an in-flight dismissal");
+   gfx_animation_update(now + 200000, false, 1, dims);
+   CHECK(xmb_parse_menu_entry_action(xmb, MENU_ACTION_NOOP) == MENU_ACTION_CANCEL
+         && !xmb->context_closing && xmb->context_progress == 0,
+         "completed dismissal emits one cancel through normal menu iteration");
+   CHECK(xmb_parse_menu_entry_action(xmb, MENU_ACTION_NOOP) == MENU_ACTION_NOOP,
+         "completed dismissal does not queue a second cancel");
+   xmb->context_progress = 0.5f;
+   CHECK(xmb_parse_menu_entry_action(xmb, MENU_ACTION_LEFT) == MENU_ACTION_NOOP
+         && xmb->context_progress == 0.5f,
+         "cancel during opening reverses the existing position without a jump");
+   gfx_animation_update(now + 250000, false, 1, dims);
+   CHECK(xmb->context_progress > 0 && xmb->context_progress < 0.5f,
+         "an interrupted opening continues directly into dismissal");
+   xmb_context_clear(xmb);
+   gfx_animation_update(now + 500000, false, 1, dims);
+   CHECK(!xmb->context_closing && xmb->context_progress == 0,
+         "retiring the snapshot also retires a pending dismissal");
+   xmb->context_active = true;
+   xmb->context_progress = 1;
+   xmb_parse_menu_entry_action(xmb, MENU_ACTION_CANCEL);
+   config_get_ptr()->bools.menu_horizontal_animation = false;
+   CHECK(xmb_parse_menu_entry_action(xmb, MENU_ACTION_NOOP) == MENU_ACTION_CANCEL
+         && !xmb->context_closing,
+         "disabling animation finishes an already-pending dismissal immediately");
+   xmb_context_clear(xmb);
+   config_get_ptr()->bools.menu_horizontal_animation = saved_animation;
+   xmb->allow_horizontal_animation = false;
+   input->pointer.flags = saved_flags;
+   input->select_inhibit = saved_inhibit;
 }
 
 static void xmb_test_status(xmb_handle_t *xmb)
@@ -1296,6 +1373,7 @@ int main(int argc, char **argv)
    xmb_test_context_navigation(xmb);
    xmb_test_context_hover(xmb);
    xmb_test_context_touch(xmb);
+   xmb_test_context_dismissal(xmb);
    xmb_test_controls_setting(argc > 1 ? argv[1] : NULL);
    xmb_test_memory(xmb, &list);
    xmb_test_sparkle_mesh();

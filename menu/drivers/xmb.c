@@ -656,6 +656,7 @@ typedef struct xmb_handle
    bool show_playlist_tabs;
    bool show_horizontal_list;
    bool context_active;
+   bool context_closing;
    bool context_press_active;
    bool use_ps3_layout;
    bool last_use_ps3_layout;
@@ -3776,6 +3777,7 @@ static void xmb_context_clear(xmb_handle_t *xmb)
    xmb->context_rows = NULL;
    xmb->context_count = 0;
    xmb->context_active = false;
+   xmb->context_closing = false;
    xmb->context_press_active = false;
 }
 
@@ -3893,6 +3895,7 @@ static void xmb_context_sync(xmb_handle_t *xmb, const char *label, unsigned dept
       gfx_animation_kill_by_tag(&tag);
       xmb->context_progress = 1;
       xmb->context_press_active = false;
+      xmb->context_closing = false;
    }
    if (was_active || xmb->context_active)
    {
@@ -4841,11 +4844,13 @@ static void xmb_populate_entries(void *data,
    struct menu_state *menu_st         = menu_state_get_ptr();
    menu_list_t *menu_list             = menu_st->entries.list;
    bool was_db_manager_list           = false;
+   bool returning_from_context;
    int depth                          = (unsigned)xmb_list_get_size(xmb, MENU_LIST_PLAIN);
 
    if (!xmb)
       return;
 
+   returning_from_context = xmb->context_active && depth <= (int)xmb->context_depth;
    xmb_context_sync(xmb, label, (unsigned)depth);
    xmb->show_playlist_tabs            = settings->bools.menu_content_show_playlist_tabs;
    xmb->show_horizontal_list          = settings->bools.menu_xmb_show_horizontal_list;
@@ -4986,7 +4991,8 @@ static void xmb_populate_entries(void *data,
    else
       xmb_list_open(xmb,
             settings->uints.menu_xmb_animation_opening_main_menu,
-            settings->bools.menu_horizontal_animation && xmb->allow_horizontal_animation,
+            settings->bools.menu_horizontal_animation && xmb->allow_horizontal_animation
+                  && !returning_from_context,
             settings->bools.savestate_thumbnail_enable);
 
    xmb_set_title(xmb);
@@ -7344,7 +7350,7 @@ static void xmb_context_hover(xmb_handle_t *xmb, unsigned dims,
    size_t hit;
    uint32_t previous = xmb->context_pointer_pos;
    xmb->context_pointer_pos = xmb->pointer.pos;
-   if (!xmb->context_active || xmb->context_progress < 1
+   if (!xmb->context_active || xmb->context_closing || xmb->context_progress < 1
          || xmb->pointer.type != MENU_POINTER_MOUSE || previous == UINT32_MAX
          || previous == xmb->pointer.pos
          || (xmb->pointer.flags & MENU_INP_PTR_FLG_PRESSED)
@@ -7366,7 +7372,7 @@ static int xmb_context_scroll_direction(const xmb_handle_t *xmb, unsigned dims,
    xmb_context_layout_t layout;
    unsigned cues;
    int bottom, band;
-   if (!count || xmb->context_progress < 1)
+   if (!count || xmb->context_closing || xmb->context_progress < 1)
       return 0;
    selection = MIN(selection, count - 1);
    xmb_context_layout(xmb, dims, selection, &layout);
@@ -7815,6 +7821,32 @@ static void xmb_action_bar_activity(xmb_handle_t *xmb)
    xmb->action_bar_active = xmb_controls_bar(xmb);
 }
 
+XMB_NOINLINE static enum menu_action xmb_context_dismiss(xmb_handle_t *xmb)
+{
+   uintptr_t tag = (uintptr_t)&xmb->context_progress;
+   menu_input_t *input = &menu_state_get_ptr()->input_state;
+   /* A held contact must not release onto the restored parent. */
+   if (input->pointer.flags & MENU_INP_PTR_FLG_PRESSED)
+      input->select_inhibit = true;
+   if (!config_get_ptr()->bools.menu_horizontal_animation
+         || !xmb->allow_horizontal_animation || xmb->context_progress <= 0)
+      return MENU_ACTION_CANCEL;
+   gfx_animation_kill_by_tag(&tag);
+   {
+      gfx_animation_ctx_entry_t entry = {0};
+      entry.subject = &xmb->context_progress;
+      entry.tag = tag;
+      entry.target_value = 0;
+      entry.duration = XMB_DELAY * 0.75f;
+      entry.easing_enum = EASING_OUT_QUAD;
+      if (!gfx_animation_push(&entry))
+         return MENU_ACTION_CANCEL;
+   }
+   xmb->context_closing = true;
+   xmb->context_press_active = false;
+   return MENU_ACTION_NOOP;
+}
+
 static enum menu_action xmb_parse_menu_entry_action(
       xmb_handle_t *xmb, enum menu_action action)
 {
@@ -7831,8 +7863,21 @@ static enum menu_action xmb_parse_menu_entry_action(
 
    if (xmb->context_active)
    {
-      if (action == MENU_ACTION_SEARCH || action == MENU_ACTION_LEFT)
+      if (xmb->context_closing)
+      {
+         if (!config_get_ptr()->bools.menu_horizontal_animation)
+         {
+            uintptr_t tag = (uintptr_t)&xmb->context_progress;
+            gfx_animation_kill_by_tag(&tag);
+            xmb->context_progress = 0;
+         }
+         if (xmb->context_progress > 0)
+            return MENU_ACTION_NOOP;
+         xmb->context_closing = false;
          return MENU_ACTION_CANCEL;
+      }
+      if (action == MENU_ACTION_CANCEL || action == MENU_ACTION_SEARCH || action == MENU_ACTION_LEFT)
+         return xmb_context_dismiss(xmb);
       if (action == MENU_ACTION_RIGHT || action == MENU_ACTION_SCAN)
          return MENU_ACTION_NOOP;
    }
@@ -12486,6 +12531,11 @@ static int xmb_pointer_down(void *userdata,
 
    if (xmb->context_active)
    {
+      if (xmb->context_closing)
+      {
+         menu_state_get_ptr()->input_state.select_inhibit = true;
+         return 0;
+      }
       xmb->context_press_active = true;
       xmb->drag_start_selection = menu_state_get_ptr()->selection_ptr;
       xmb->drag_start_x = (float)x;
@@ -12627,6 +12677,8 @@ static int xmb_pointer_up(void *userdata,
       int direction = context_press ? xmb_context_scroll_direction(xmb,
             xmb->last_dims, selection, end, (int)xmb->drag_start_x,
             (int)xmb->drag_start_y, (int)x, (int)y, gesture) : 0;
+      if (xmb->context_closing)
+         return 0;
       if (direction)
       {
          if (xmb_context_scroll(xmb, xmb->last_dims, end, direction,
