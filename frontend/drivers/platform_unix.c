@@ -1542,25 +1542,32 @@ static bool android_env_derive_install_dir(JNIEnv *env,
 
 /* getApplicationInfo().dataDir / .sourceDir for absent DATADIR / APK,
  * and the core folders, which no extra may move. */
-static void android_env_derive_application_info(JNIEnv *env, jobject activity)
+static void android_env_derive_application_info(JNIEnv *env, jobject activity,
+      jclass activity_class)
 {
    static const char *core_dir_fields[] = { "dataDir", "nativeLibraryDir" };
    size_t i;
-   jclass activity_class;
    jclass appinfo_class;
    jmethodID get_application_info;
    jobject appinfo;
 
-   activity_class       = (*env)->GetObjectClass(env, activity);
    get_application_info = (*env)->GetMethodID(env, activity_class,
          "getApplicationInfo", "()Landroid/content/pm/ApplicationInfo;");
-   (*env)->DeleteLocalRef(env, activity_class);
-   if (android_env_exception(env, "getApplicationInfo lookup"))
+   if (!get_application_info)
+   {
+      android_env_exception(env, "getApplicationInfo lookup");
       return;
+   }
    appinfo = (*env)->CallObjectMethod(env, activity, get_application_info);
    if (android_env_exception(env, "getApplicationInfo") || !appinfo)
       return;
    appinfo_class = (*env)->GetObjectClass(env, appinfo);
+   if (!appinfo_class)
+   {
+      android_env_exception(env, "ApplicationInfo class");
+      (*env)->DeleteLocalRef(env, appinfo);
+      return;
+   }
 
    for (i = 0; i < ARRAY_SIZE(android_core_dirs); i++)
    {
@@ -1813,19 +1820,18 @@ static void android_env_audio_defaults(JNIEnv *env,
 
 /* Resolve only paths needed for this launch. Java keeps the File objects. */
 static bool android_env_storage_path(JNIEnv *env, jobject activity,
-      const char *name, char *buf, size_t len)
+      jclass activity_class, const char *name, char *buf, size_t len)
 {
-   jclass activity_class = (*env)->GetObjectClass(env, activity);
    jmethodID method;
    jstring path;
    bool copied;
 
-   if (android_env_exception(env, "storage activity") || !activity_class)
-      return false;
    method = (*env)->GetMethodID(env, activity_class, name, "()Ljava/lang/String;");
-   (*env)->DeleteLocalRef(env, activity_class);
-   if (android_env_exception(env, name) || !method)
+   if (!method)
+   {
+      android_env_exception(env, name);
       return false;
+   }
 
    path = (jstring)(*env)->CallObjectMethod(env, activity, method);
    if (android_env_exception(env, name) || !path)
@@ -1836,14 +1842,15 @@ static bool android_env_storage_path(JNIEnv *env, jobject activity,
 
 /* Only lend the framework's files directory to config discovery. Neither
  * an EXTERNAL override nor the shared fallback identifies that directory. */
-static const char *android_env_derive_storage(JNIEnv *env, jobject activity)
+static const char *android_env_derive_storage(JNIEnv *env, jobject activity,
+      jclass activity_class)
 {
    if (!*internal_storage_path)
-      android_env_storage_path(env, activity, "getSharedStoragePath",
+      android_env_storage_path(env, activity, activity_class, "getSharedStoragePath",
             internal_storage_path, sizeof(internal_storage_path));
    if (*internal_storage_app_path)
       return NULL;
-   if (android_env_storage_path(env, activity, "getExternalFilesPath",
+   if (android_env_storage_path(env, activity, activity_class, "getExternalFilesPath",
             internal_storage_app_path, sizeof(internal_storage_app_path)))
       return internal_storage_app_path;
    if (*internal_storage_path)
@@ -1855,7 +1862,7 @@ static const char *android_env_derive_storage(JNIEnv *env, jobject activity)
 /* Prefer an existing external config, then an existing internal config.
  * For a new config prefer the app-external directory when available. */
 static void android_env_derive_config_path(JNIEnv *env, jobject activity,
-      const char *external)
+      jclass activity_class, const char *external)
 {
    static char external_buf[DIR_MAX_LENGTH];
    static char internal[DIR_MAX_LENGTH];
@@ -1863,7 +1870,7 @@ static void android_env_derive_config_path(JNIEnv *env, jobject activity,
    if (!external)
    {
       *external_buf = '\0';
-      if (android_env_storage_path(env, activity, "getExternalFilesPath",
+      if (android_env_storage_path(env, activity, activity_class, "getExternalFilesPath",
                external_buf, sizeof(external_buf)))
          external = external_buf;
    }
@@ -1883,7 +1890,7 @@ static void android_env_derive_config_path(JNIEnv *env, jobject activity,
    }
 
    *internal = '\0';
-   if (!android_env_storage_path(env, activity, "getInternalFilesPath",
+   if (!android_env_storage_path(env, activity, activity_class, "getInternalFilesPath",
             internal, sizeof(internal)))
       return;
 
@@ -2943,7 +2950,6 @@ static void frontend_unix_get_env(int *argc,
    JNIEnv                       *env  = NULL;
    jobject                       obj  = NULL;
    struct android_app   *android_app  = (struct android_app*)data;
-   const char *app_files_dir;
    char parent_path[PATH_MAX_LENGTH];
 
    if (!android_app)
@@ -3013,12 +3019,23 @@ static void frontend_unix_get_env(int *argc,
     * application context, so a direct launch of the native activity
     * behaves like one through the Java launcher.  Extras always win:
     * a value an extra can set is derived only while it is still unset. */
-   android_env_derive_application_info(env, android_app->activity->clazz);
-   app_files_dir = android_env_derive_storage(env, android_app->activity->clazz);
+   {
+      jobject activity = android_app->activity->clazz;
+      jclass activity_class = (*env)->GetObjectClass(env, activity);
+      if (activity_class)
+      {
+         const char *app_files_dir;
+         android_env_derive_application_info(env, activity, activity_class);
+         app_files_dir = android_env_derive_storage(env, activity, activity_class);
+         if (args && !args->config_path)
+            android_env_derive_config_path(env, activity, activity_class, app_files_dir);
+         (*env)->DeleteLocalRef(env, activity_class);
+      }
+      else
+         android_env_exception(env, "startup activity");
+   }
    if (args && !args->config_path)
    {
-      android_env_derive_config_path(env, android_app->activity->clazz,
-            app_files_dir);
       if (*android_config_path)
       {
          __android_log_print(ANDROID_LOG_INFO,
