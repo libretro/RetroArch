@@ -131,19 +131,23 @@ int64_t memstream_read_at(memstream_t *stream, void *data, uint64_t bytes,
 uint64_t memstream_write(memstream_t *stream,
       const void *data, uint64_t bytes)
 {
-   uint64_t avail = 0;
+   uint64_t pos, avail;
 
    if (!stream)
       return 0;
-
-   avail = stream->size - stream->ptr;
+   pos   = stream->ptr;
+   avail = stream->size - pos;
    if (bytes > avail)
       bytes = avail;
 
-   memcpy(stream->buf + stream->ptr, data, (size_t)bytes);
-   stream->ptr += bytes;
-   if (stream->ptr > stream->max_ptr)
-      stream->max_ptr = stream->ptr;
+   stream->ptr = pos + bytes;
+   stream->max_ptr = stream->ptr > stream->max_ptr
+         ? stream->ptr : stream->max_ptr;
+   if (bytes > 128)
+      memcpy(stream->buf + pos, data, (size_t)bytes);
+   else if (bytes)
+      stream_copy_resident(stream->buf + pos,
+            (const uint8_t*)data, (size_t)bytes);
    return bytes;
 }
 
