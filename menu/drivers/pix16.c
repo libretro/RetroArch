@@ -2892,6 +2892,9 @@ static const char *pix16_help_label(pix16_t *pix, file_list_t *list, size_t i)
       return pix16_entry_label(&pix->entry);
    }
    MENU_ENTRY_INITIALIZE(pix->entry);
+   if (i < list->size && (path = menu_cbs_get_file_caption(&list->list[i])))
+      return path;
+
    pix->entry.flags = MENU_ENTRY_FLAG_PATH_ENABLED
                     | MENU_ENTRY_FLAG_RICH_LABEL_ENABLED
                     | MENU_ENTRY_FLAG_SUBLABEL_ENABLED;

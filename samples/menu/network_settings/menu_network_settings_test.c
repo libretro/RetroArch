@@ -1509,6 +1509,15 @@ static void check_browser_badges(void)
       item.actiondata = &cbs;
       cbs.enum_idx = MSG_UNKNOWN;
       menu_cbs_init_bind_get_string_representation(&cbs, item.path, "", item.type, 0);
+      if (item.type == FILE_TYPE_PLAIN)
+      {
+         menu_cbs_init_bind_label(&cbs, item.path, "", item.type, 0);
+         CHECK(menu_cbs_get_file_caption(&item) == item.path,
+               "plain caption borrows the browser path");
+         cbs.file_extension_state = MENU_FILE_BROWSER_EXTENSION_STATE_HIDDEN;
+         CHECK(!menu_cbs_get_file_caption(&item), "formatted captions require resolution");
+         cbs.file_extension_state = MENU_FILE_BROWSER_EXTENSION_STATE_FULL;
+      }
       badge = menu_cbs_get_file_badge(&item, &width);
       MENU_ENTRY_INITIALIZE(entry);
       entry.flags = MENU_ENTRY_FLAG_VALUE_ENABLED;

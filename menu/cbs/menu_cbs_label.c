@@ -44,6 +44,17 @@ static int action_bind_label_generic(
    return 0;
 }
 
+const char *menu_cbs_get_file_caption(const struct item_file *item)
+{
+   const menu_file_list_cbs_t *cbs = (const menu_file_list_cbs_t*)item->actiondata;
+   if (!cbs || cbs->setting || cbs->action_sublabel
+         || cbs->file_extension_state != MENU_FILE_BROWSER_EXTENSION_STATE_FULL
+         || (cbs->action_label && cbs->action_label != action_bind_label_generic)
+         || !menu_entry_is_filename(item->type))
+      return NULL;
+   return item->path;
+}
+
 FILL_LABEL_MACRO(action_bind_label_rdb_entry_detail,         MENU_ENUM_LABEL_VALUE_RDB_ENTRY_DETAIL)
 FILL_LABEL_MACRO(action_bind_label_internal_memory,          MSG_INTERNAL_STORAGE)
 FILL_LABEL_MACRO(action_bind_label_removable_storage,        MSG_REMOVABLE_STORAGE)
