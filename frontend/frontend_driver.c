@@ -783,10 +783,22 @@ bool frontend_clipboard_set_image(const struct texture_image *image)
             dst[i] = (v & 0xff00ff00u) | ((v & 0xff) << 16) | ((v >> 16) & 0xff);
          }
       GlobalUnlock(block);
-      if (OpenClipboard(owner))
+      /* The foreground window may be on the video thread. EmptyClipboard
+       * synchronously notifies the old owner, so making that window the
+       * owner can make a later copy wait for a busy renderer. Publish
+       * eagerly from a hidden window belonging to this thread instead.
+       * Windows keeps the DIB after the temporary owner is destroyed. */
+      owner = CreateWindowExA(0, "STATIC", NULL, WS_POPUP,
+            0, 0, 0, 0, NULL, NULL, GetModuleHandle(NULL), NULL);
+      if (owner)
       {
-         bool ok = EmptyClipboard() && SetClipboardData(CF_DIB, block);
-         CloseClipboard();
+         bool ok = false;
+         if (OpenClipboard(owner))
+         {
+            ok = EmptyClipboard() && SetClipboardData(CF_DIB, block);
+            CloseClipboard();
+         }
+         DestroyWindow(owner);
          if (ok)
             return true;
       }
