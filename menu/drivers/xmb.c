@@ -3961,12 +3961,15 @@ static void xmb_list_switch_horizontal_list(xmb_handle_t *xmb,
       unsigned animation_horizontal_highlight)
 {
    unsigned j;
+   uintptr_t tag = (uintptr_t)&xmb->horizontal_list;
    size_t list_size = xmb_list_get_size(xmb, MENU_LIST_HORIZONTAL)
          + xmb->system_tab_end;
 
+   /* One owner for built-in and playlist category highlights. */
+   gfx_animation_kill_by_tag(&tag);
    for (j = 0; j <= list_size; j++)
    {
-      gfx_animation_ctx_entry_t entry;
+      gfx_animation_ctx_entry_t entry = {0};
       float ia           = xmb->categories_passive_alpha;
       float iz           = xmb->categories_passive_zoom;
       xmb_node_t *node   = xmb_get_node(xmb, j);
@@ -3991,13 +3994,7 @@ static void xmb_list_switch_horizontal_list(xmb_handle_t *xmb,
       /* Horizontal icon highlight animation */
       entry.target_value = ia;
       entry.subject      = &node->alpha;
-      /* Playlist categories (j > system_tab_end) are heap nodes in
-       * horizontal_list that can be freed at runtime (e.g. a dbscan
-       * finishing); tag their tweens with the owning list so the free
-       * paths can kill them.  Embedded system-tab nodes are never freed
-       * and keep the untagged (-1) sentinel. */
-      entry.tag          = (j > xmb->system_tab_end)
-            ? (uintptr_t)&xmb->horizontal_list : (uintptr_t)-1;
+      entry.tag          = tag;
       entry.cb           = NULL;
 
       switch (animation_horizontal_highlight)
@@ -4276,12 +4273,16 @@ static void xmb_list_switch(xmb_handle_t *xmb)
 static void xmb_list_open_horizontal_list(xmb_handle_t *xmb, bool animate)
 {
    unsigned j;
+   uintptr_t tag = (uintptr_t)&xmb->horizontal_list;
    size_t list_size = xmb_list_get_size(xmb, MENU_LIST_HORIZONTAL) + xmb->system_tab_end;
 
+   gfx_animation_kill_by_tag(&tag);
    for (j = 0; j <= list_size; j++)
    {
-      gfx_animation_ctx_entry_t anim_entry;
+      gfx_animation_ctx_entry_t anim_entry = {0};
       float ia                = 0;
+      float iz                = j == xmb->categories_active_idx
+            ? xmb->categories_active_zoom : xmb->categories_passive_zoom;
       xmb_node_t *node        = xmb_get_node(xmb, j);
 
       if (!node)
@@ -4298,18 +4299,19 @@ static void xmb_list_open_horizontal_list(xmb_handle_t *xmb, bool animate)
          anim_entry.target_value = ia;
          anim_entry.subject      = &node->alpha;
          anim_entry.easing_enum  = XMB_EASING_ALPHA;
-         /* See xmb_list_switch_horizontal_list: tag playlist-node tweens
-          * with the owning list so runtime frees can kill them; embedded
-          * system-tab nodes keep the untagged (-1) sentinel. */
-         anim_entry.tag          = (j > xmb->system_tab_end)
-               ? (uintptr_t)&xmb->horizontal_list : (uintptr_t)-1;
+         anim_entry.tag          = tag;
          anim_entry.cb           = NULL;
 
-         if (anim_entry.subject)
-            gfx_animation_push(&anim_entry);
+         gfx_animation_push(&anim_entry);
+         anim_entry.target_value = iz;
+         anim_entry.subject      = &node->zoom;
+         gfx_animation_push(&anim_entry);
       }
       else
-         node->alpha             = ia;
+      {
+         node->alpha = ia;
+         node->zoom  = iz;
+      }
    }
 }
 
@@ -4436,8 +4438,10 @@ static void xmb_init_horizontal_list(xmb_handle_t *xmb)
 static void xmb_toggle_horizontal_list(xmb_handle_t *xmb)
 {
    unsigned i;
+   uintptr_t tag = (uintptr_t)&xmb->horizontal_list;
    size_t list_size = xmb_list_get_size(xmb, MENU_LIST_HORIZONTAL) + xmb->system_tab_end;
 
+   gfx_animation_kill_by_tag(&tag);
    for (i = 0; i <= list_size; i++)
    {
       xmb_node_t *node = xmb_get_node(xmb, i);
@@ -4839,7 +4843,7 @@ static void xmb_list_open(xmb_handle_t *xmb,
    if (xmb->context_active)
    {
       xmb_list_open_new(xmb, false, false, selection_buf, dir, selection);
-      xmb_list_open_horizontal_list(xmb, false);
+      xmb_list_open_horizontal_list(xmb, horizontal_animation);
       return;
    }
    xmb_list_open_horizontal_list(xmb, horizontal_animation);

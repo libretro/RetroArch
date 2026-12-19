@@ -1286,6 +1286,121 @@ static void xmb_test_selection_motion(void)
    free(xmb);
 }
 
+static void xmb_test_category_motion(void)
+{
+   xmb_handle_t *xmb = (xmb_handle_t*)calloc(1, sizeof(*xmb));
+   xmb_node_t *playlist;
+   unsigned dims = VIDEO_SCALE_PACK(1280,720);
+   retro_time_t now = MAX((retro_time_t)1000000, anim_get_ptr()->cur_time);
+   unsigned style;
+   float alpha, zoom;
+   CHECK(xmb != NULL, "allocate isolated category motion fixture");
+   if (!xmb)
+      return;
+   xmb->system_tab_end = 1;
+   xmb->tabs[0] = XMB_SYSTEM_TAB_MAIN;
+   xmb->tabs[1] = XMB_SYSTEM_TAB_SETTINGS;
+   xmb->categories_active_alpha = xmb->categories_active_zoom = 1;
+   xmb->categories_passive_alpha = 0.25f;
+   xmb->categories_passive_zoom = 0.5f;
+   xmb->allow_horizontal_animation = true;
+   xmb->depth = 1;
+   playlist = xmb_alloc_node();
+   CHECK(playlist != NULL, "allocate playlist category motion node");
+   if (!playlist)
+   {
+      free(xmb);
+      return;
+   }
+   file_list_append(&xmb->horizontal_list, "fixture.lpl", "", FILE_TYPE_PLAIN, 0, 0);
+   xmb->horizontal_list.list[0].userdata = playlist;
+   xmb->horizontal_list.userdata_free = xmb_free_node_cb;
+   gfx_animation_update(now, false, 1, dims);
+   for (style = 0; style < 3; style++)
+   {
+      gfx_animation_update(now += 1000000, false, 1, dims);
+      xmb->categories_active_idx = 0;
+      xmb_list_switch_horizontal_list(xmb, false, style);
+      xmb->categories_active_idx = 1;
+      xmb_list_switch_horizontal_list(xmb, true, style);
+      xmb->categories_active_idx = 0;
+      xmb_list_switch_horizontal_list(xmb, true, style);
+      gfx_animation_update(now += 30000, false, 1, dims);
+      CHECK(xmb->main_menu_node.alpha == 1 && xmb->main_menu_node.zoom == 1
+            && xmb->settings_tab_node.alpha == 0.25f
+            && xmb->settings_tab_node.zoom == 0.5f,
+            "immediate category reversal cannot drift toward an abandoned highlight");
+      xmb->categories_active_idx = 2;
+      xmb_list_switch_horizontal_list(xmb, true, style);
+      gfx_animation_update(now += 30000, false, 1, dims);
+      alpha = playlist->alpha;
+      zoom = playlist->zoom;
+      CHECK(alpha > 0.25f && zoom > 0.5f,
+            "playlist category focus advances before retargeting");
+      xmb->categories_active_idx = 1;
+      xmb_list_switch_horizontal_list(xmb, true, style);
+      CHECK(playlist->alpha == alpha && playlist->zoom == zoom,
+            "category retargeting preserves interpolated scale and opacity");
+      gfx_animation_update(now += 25000, false, 1, dims);
+      CHECK(playlist->alpha < alpha && playlist->zoom < zoom,
+            "interrupted playlist focus glides toward the new passive state");
+      xmb->allow_horizontal_animation = false;
+      xmb->categories_active_idx = 0;
+      xmb_list_switch_horizontal_list(xmb, true, style);
+      gfx_animation_update(now += 30000, false, 1, dims);
+      CHECK(xmb->main_menu_node.alpha == 1 && xmb->main_menu_node.zoom == 1
+            && playlist->alpha == 0.25f && playlist->zoom == 0.5f,
+            "disabled category motion cannot be overwritten by older tweens");
+      xmb->allow_horizontal_animation = true;
+   }
+   gfx_animation_update(now += 1000000, false, 1, dims);
+   xmb->categories_active_idx = 2;
+   xmb_list_switch_horizontal_list(xmb, true, 2);
+   gfx_animation_update(now += 40000, false, 1, dims);
+   alpha = playlist->alpha;
+   zoom = playlist->zoom;
+   xmb->depth = 2;
+   xmb_list_open_horizontal_list(xmb, true);
+   CHECK(playlist->alpha == alpha && playlist->zoom == zoom,
+         "opening a submenu preserves the current category focus values");
+   gfx_animation_update(now += 180000, false, 1, dims);
+   gfx_animation_update(now += 10000, false, 1, dims);
+   CHECK(xmb->main_menu_node.alpha == 0 && xmb->settings_tab_node.alpha == 0
+         && playlist->alpha == 1 && playlist->zoom == 1,
+         "submenu category fade cannot be revived by an older highlight");
+   xmb->depth = 1;
+   xmb->categories_active_idx = 0;
+   xmb_list_open_horizontal_list(xmb, false);
+   xmb->categories_active_idx = 1;
+   xmb_list_switch_horizontal_list(xmb, true, 0);
+   gfx_animation_update(now += 30000, false, 1, dims);
+   xmb->categories_active_idx = 0;
+   xmb_toggle_horizontal_list(xmb);
+   gfx_animation_update(now += 30000, false, 1, dims);
+   CHECK(xmb->main_menu_node.alpha == 1 && xmb->main_menu_node.zoom == 1
+         && xmb->settings_tab_node.alpha == 0.25f,
+         "a category refresh retires its previous highlight writers");
+   gfx_animation_update(now += 1000000, false, 1, dims);
+   xmb->categories_active_idx = 1;
+   xmb_list_switch_horizontal_list(xmb, true, 0);
+   gfx_animation_update(now += 30000, false, 1, dims);
+   alpha = xmb->settings_tab_node.alpha;
+   zoom = xmb->settings_tab_node.zoom;
+   xmb->context_active = true;
+   xmb_list_open_horizontal_list(xmb, true);
+   CHECK(xmb->settings_tab_node.alpha == alpha && xmb->settings_tab_node.zoom == zoom,
+         "opening options retains the interpolated category focus");
+   gfx_animation_update(now += 1000000, false, 1, dims);
+   CHECK(xmb->settings_tab_node.alpha == 1 && xmb->settings_tab_node.zoom == 1
+         && xmb->main_menu_node.alpha == 0.25f,
+         "options keep passive categories visible while focus settles");
+   xmb->categories_active_idx = 0;
+   xmb_list_switch_horizontal_list(xmb, true, 0);
+   xmb_free(xmb);
+   free(xmb);
+   gfx_animation_update(now + 1000000, false, 1, dims);
+}
+
 static void xmb_test_context_navigation(xmb_handle_t *xmb)
 {
    unsigned dims = VIDEO_SCALE_PACK(640, 480);
@@ -2748,6 +2863,7 @@ int main(int argc, char **argv)
    xmb_test_context_icons(xmb);
    xmb_test_context(xmb);
    xmb_test_selection_motion();
+   xmb_test_category_motion();
    xmb_test_context_navigation(xmb);
    xmb_test_context_hover(xmb);
    xmb_test_context_touch(xmb);
