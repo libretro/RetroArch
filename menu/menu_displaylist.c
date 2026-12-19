@@ -4692,6 +4692,7 @@ static unsigned menu_displaylist_parse_input_info(file_list_t *list)
    unsigned port;
    unsigned count          = 0;
    unsigned keyboards      = 0;
+   bool skip_mouse[MAX_INPUT_DEVICES] = {false};
    unsigned mice           = 0;
    const char *menu_driver = menu_driver_ident();
    bool host_known         = input_bluetooth_host_address(host,
@@ -4915,30 +4916,40 @@ static unsigned menu_displaylist_parse_input_info(file_list_t *list)
       char numbers[64];
       unsigned other;
       size_t _len;
-      const char *name   = input_config_get_mouse_display_name(port);
-      const char *device = input_config_get_mouse_device(port);
+      const char *name;
+      const char *device;
 
-      if (!name || input_config_get_mouse_hidden(port))
+      if (skip_mouse[port])
          continue;
-      /* a part of a mouse that is listed already */
-      for (other = 0; other < port; other++)
-         if (     *device
-               && input_config_get_mouse_display_name(other)
-               && !input_config_get_mouse_hidden(other)
-               && string_is_equal(device, input_config_get_mouse_device(other)))
-            break;
-      if (other < port)
+      name = input_config_get_mouse_display_name(port);
+      if (!name || input_config_get_mouse_hidden(port))
          continue;
 
       _len = snprintf(numbers, sizeof(numbers), "%u", port + 1);
-      for (other = port + 1; other < MAX_INPUT_DEVICES; other++)
-         if (     *device
-               && _len < sizeof(numbers)
-               && input_config_get_mouse_display_name(other)
-               && !input_config_get_mouse_hidden(other)
-               && string_is_equal(device, input_config_get_mouse_device(other)))
-            _len += snprintf(numbers + _len, sizeof(numbers) - _len,
-                  ", %u", other + 1);
+      device = input_config_get_mouse_device(port);
+      /* The first visible index owns the row. Mark its other indices
+       * here so later rows never need to scan backwards. */
+      if (*device)
+      {
+         for (other = port + 1; other < MAX_INPUT_DEVICES; other++)
+         {
+            if (skip_mouse[other])
+               continue;
+            if (!input_config_get_mouse_display_name(other)
+                  || input_config_get_mouse_hidden(other))
+            {
+               skip_mouse[other] = true;
+               continue;
+            }
+            if (string_is_equal(device, input_config_get_mouse_device(other)))
+            {
+               skip_mouse[other] = true;
+               if (_len < sizeof(numbers))
+                  _len += snprintf(numbers + _len, sizeof(numbers) - _len,
+                        ", %u", other + 1);
+            }
+         }
+      }
 
       snprintf(entry, sizeof(entry),
             msg_hash_to_str(MENU_ENUM_LABEL_VALUE_MOUSE_DEVICE_NAME),
