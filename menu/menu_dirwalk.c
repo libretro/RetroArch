@@ -317,23 +317,35 @@ static bool menu_dirwalk_name_emit(void *ctx, const char *path, int type)
    struct menu_dirwalk_names *names = (struct menu_dirwalk_names*)ctx;
    struct string_list_elem *row;
    size_t len = strlen(path);
-   size_t off = 0;
+   size_t off = names->prefix_len;
    char *stored;
-   bool full_path = names->prefix != NULL;
    if (names->playlists)
    {
       /* Ignore unrelated files before allocating any row storage.
        * Explore views need the full action path even on horizontal tabs. */
-      if (len < 4 || path[len - 4] != '.')
+      if (len < 4 || path[len - 4] != '.' || TOLOWER(path[len - 3]) != 'l')
          return true;
-      if (string_is_equal_noncase(path + len - 3, "lpl"))
+      if (TOLOWER(path[len - 2]) == 'p' && TOLOWER(path[len - 1]) == 'l')
       {
          if (type == RARCH_DIRECTORY)
             return true;
-         full_path = !names->horizontal;
+         if (names->horizontal)
+            off = 0;
       }
-      else if (!string_is_equal_noncase(path + len - 3, "lvw"))
+      else if (TOLOWER(path[len - 2]) != 'v' || TOLOWER(path[len - 1]) != 'w')
          return true;
+   }
+   /* Never publish an action path that points to a truncated name. */
+   if (off)
+   {
+      if (len >= PATH_MAX_LENGTH - off)
+         return true;
+   }
+   else
+   {
+      const char *base = path_basename_nocompression(path);
+      len -= (size_t)(base - path);
+      path = base;
    }
    if (names->size == names->capacity)
    {
@@ -348,26 +360,13 @@ static bool menu_dirwalk_name_emit(void *ctx, const char *path, int type)
    }
    row = &names->rows[names->size];
    row->attr.i   = type;
-   if (full_path)
-   {
-      off = names->prefix_len;
-      if (len >= PATH_MAX_LENGTH - off)
-         len = PATH_MAX_LENGTH - off - 1;
-   }
-   else
-   {
-      const char *base = path_basename_nocompression(path);
-      len -= (size_t)(base - path);
-      path = base;
-   }
    if (!(stored = file_list_strings_alloc(names->strings, off + len + 1)))
       return false;
    if (off)
       memcpy(stored, names->prefix, off);
-   row->userdata = full_path ? stored : NULL;
+   row->userdata = off ? stored : NULL;
    row->data     = stored + off;
-   memcpy(row->data, path, len);
-   row->data[len] = '\0';
+   memcpy(row->data, path, len + 1);
    names->size++;
    return true;
 }
