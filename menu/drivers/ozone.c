@@ -7222,6 +7222,29 @@ static OZONE_NOINLINE void ozone_draw_cover_list(ozone_handle_t *ozone,
    }
 }
 
+static const char *ozone_resolve_draw_entry(menu_entry_t *entry,
+      size_t i, file_list_t *list)
+{
+   const struct item_file *item = &list->list[i];
+   MENU_ENTRY_INITIALIZE((*entry));
+   entry->flags |= MENU_ENTRY_FLAG_RICH_LABEL_ENABLED
+                | MENU_ENTRY_FLAG_BASELINE_ENABLED
+                | MENU_ENTRY_FLAG_LABEL_ENABLED
+                | MENU_ENTRY_FLAG_VALUE_ENABLED
+                | MENU_ENTRY_FLAG_SUBLABEL_ENABLED;
+
+   /* Ordinary browser badges are hidden by ozone_draw_entry_value().
+    * Keep size and date values, which share the same callbacks. */
+   if ((list->browser_sortable || list->browser_preview)
+         && (menu_entry_is_filename(item->type) || item->type == FILE_TYPE_DIRECTORY))
+   {
+      const menu_file_list_cbs_t *cbs = (const menu_file_list_cbs_t*)item->actiondata;
+      if (cbs && !cbs->setting && !cbs->file_unit)
+         entry->flags &= ~MENU_ENTRY_FLAG_VALUE_ENABLED;
+   }
+   return menu_entry_get_draw(entry, i, list);
+}
+
 static void ozone_draw_entries(
       ozone_handle_t *ozone,
       const uintptr_t *icons_tex,
@@ -7547,13 +7570,7 @@ border_iterate:
       }
       else
       {
-         MENU_ENTRY_INITIALIZE((*entry));
-         entry->flags |= MENU_ENTRY_FLAG_RICH_LABEL_ENABLED
-                      | MENU_ENTRY_FLAG_BASELINE_ENABLED
-                      | MENU_ENTRY_FLAG_LABEL_ENABLED
-                      | MENU_ENTRY_FLAG_VALUE_ENABLED
-                      | MENU_ENTRY_FLAG_SUBLABEL_ENABLED;
-         entry_path = menu_entry_get_draw(entry, i, selection_buf);
+         entry_path = ozone_resolve_draw_entry(entry, i, selection_buf);
          e = entry;
       }
 
@@ -7893,8 +7910,12 @@ border_iterate:
                   false);
       }
 
+      /* Empty values and checkmarks need no label measurement or ticker.
+       * Clear the shared buffer so a previous row cannot show through. */
+      if (!*entry_value || (e->flags & MENU_ENTRY_FLAG_CHECKED))
+         entry_value_ticker[0] = 0;
       /* A measured value fits and remains live through the draw. */
-      if (!measured_value_width && use_smooth_ticker)
+      else if (!measured_value_width && use_smooth_ticker)
       {
          ticker_smooth.selected    = entry_selected && (!(ozone->flags & OZONE_FLAG_CURSOR_IN_SIDEBAR));
          ticker_smooth.field_width = (entry_width

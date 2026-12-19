@@ -1700,6 +1700,62 @@ static void check_settings_search_right(ozone_handle_t *ozone)
       retroarch_config_deinit();
 }
 
+static void check_browser_values(void)
+{
+   static const unsigned types[] = {
+      FILE_TYPE_PLAIN, FILE_TYPE_DIRECTORY, FILE_TYPE_IN_CARCHIVE,
+      FILE_TYPE_MUSIC, FILE_TYPE_MOVIE, FILE_TYPE_IMAGE,
+      FILE_TYPE_IMAGEVIEWER, FILE_TYPE_CARCHIVE
+   };
+   struct menu_state *menu = menu_state_get_ptr();
+   menu_list_t *saved = menu->entries.list;
+   menu_list_t lists = {0};
+   file_list_t list = {0}, stack = {0};
+   file_list_t *rows = &list, *top = &stack;
+   struct item_file item = {0};
+   menu_file_list_cbs_t cbs = {0};
+   menu_entry_t entry;
+   bool init = !config_get_ptr();
+   size_t i;
+   if (init)
+      retroarch_config_init();
+   lists.menu_stack = &top;
+   lists.selection_buf = &rows;
+   lists.menu_stack_size = lists.selection_buf_size = 1;
+   menu->entries.list = &lists;
+   list.list = &item;
+   list.size = 1;
+   item.path = "Example";
+   item.actiondata = &cbs;
+   cbs.enum_idx = MSG_UNKNOWN;
+   for (i = 0; i < ARRAY_SIZE(types); i++)
+   {
+      item.type = types[i];
+      menu_cbs_init_bind_get_string_representation(&cbs, item.path, "", item.type, 0);
+      list.browser_sortable = list.browser_preview = false;
+      ozone_resolve_draw_entry(&entry, 0, &list);
+      CHECK(entry.value[0], "non-browser row lost its value");
+      list.browser_preview = (i & 1) != 0;
+      list.browser_sortable = !list.browser_preview;
+      ozone_resolve_draw_entry(&entry, 0, &list);
+      CHECK(!entry.value[0] && !(entry.flags & MENU_ENTRY_FLAG_VALUE_ENABLED),
+            "browser requested a hidden badge");
+   }
+   cbs.file_unit = 1;
+   cbs.data.file_value = 20000229;
+   ozone_resolve_draw_entry(&entry, 0, &list);
+   CHECK(entry.file_metadata && string_is_equal(entry.value, "2000-02-29"),
+         "browser lost date metadata");
+   cbs.file_unit = 3;
+   cbs.data.file_value = 15;
+   ozone_resolve_draw_entry(&entry, 0, &list);
+   CHECK(entry.file_metadata && string_is_equal(entry.value, "1.5 KiB"),
+         "browser lost size metadata");
+   menu->entries.list = saved;
+   if (init)
+      retroarch_config_deinit();
+}
+
 int main(void)
 {
    static const unsigned widths[] = {320, 640, 1280, 1920};
@@ -1714,6 +1770,7 @@ int main(void)
       check_footer(ozone, widths[i], 0.75f, false);
       check_footer(ozone, widths[i], 0.75f, true);
    }
+   check_browser_values();
    check_zoom_bars();
    check_settings_search_right(ozone);
    check_sidebar_artwork(ozone);
