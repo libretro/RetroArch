@@ -285,6 +285,43 @@ static int64_t RETRO_CALLCONV fail_rewind(struct retro_vfs_file_handle *f,
          off, whence);
 }
 
+static void check_printf(const char *path)
+{
+   const int chunk = RZIP_DEFAULT_CHUNK_SIZE;
+   const int len = 3 * chunk + 19;
+   uint8_t *expected = (uint8_t*)malloc(len);
+   rzipstream_t *st = rzipstream_open(path, RETRO_VFS_FILE_ACCESS_WRITE);
+   double ms;
+   CHECK(st && expected, "open formatted writer");
+   if (st && expected)
+   {
+      memset(expected, '0', len);
+      expected[0] = 'a';
+      expected[chunk - 1] = '1';
+      expected[chunk] = 'b';
+      expected[chunk + 1] = 0;
+      expected[len - 2] = '2';
+      expected[len - 1] = 'c';
+      CHECK(rzipstream_printf(st, "%s", "") == 0, "empty format result");
+      CHECK(rzipstream_write(st, expected, 1) == 1, "binary prefix");
+      CHECK(rzipstream_printf(st, "%0*d", chunk - 1, 1) == chunk - 1,
+            "formatted text exactly fills a chunk");
+      CHECK(rzipstream_printf(st, "b%c", 0) == 2, "embedded NUL");
+      CHECK(rzipstream_printf(st, "%0*d", len - chunk - 3, 2)
+            == len - chunk - 3, "formatted text spanning chunks");
+      CHECK(rzipstream_putc(st, 'c') == 'c', "binary suffix");
+      CHECK(rzipstream_tell(st) == len, "formatted write position");
+   }
+   if (st)
+   {
+      CHECK(rzipstream_close(st) == 0, "close formatted writer");
+      CHECK(expected && read_back(path, expected, len, &ms),
+            "formatted output round trip");
+   }
+   free(expected);
+   filestream_delete(path);
+}
+
 static void check_writes(const char *path, const uint8_t *data)
 {
    struct retro_vfs_interface v = {0};
@@ -315,6 +352,7 @@ static void check_writes(const char *path, const uint8_t *data)
          CHECK(rzipstream_write(st, data, cached ? chunk : len) == -1,
                "chunk failure");
          CHECK(rzipstream_write(st, data, 1) == -1, "write after failure");
+         CHECK(rzipstream_printf(st, "%s", "x") == -1, "printf after failure");
          CHECK(rzipstream_close(st) == -1 && write_calls == 3,
                "failed chunk retried on close");
       }
@@ -393,8 +431,10 @@ int main(void)
       filestream_delete(pr);
    }
 
+   check_printf(pr);
    check_writes(pr, data);
    rzipstream_set_write_codec(RZIP_CODEC_ZSTD);
+   check_printf(pr);
    check_writes(pr, data);
    rzipstream_set_write_codec(RZIP_CODEC_DEFLATE);
 

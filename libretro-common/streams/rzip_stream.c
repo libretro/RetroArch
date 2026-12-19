@@ -23,6 +23,9 @@
 #include <retro_posix_source.h>
 
 #include <string.h>
+#ifdef _MSC_VER
+#include <compat/msvc.h>
+#endif
 #include <file/file_path.h>
 
 #include <streams/file_stream.h>
@@ -1354,6 +1357,15 @@ static bool rzipstream_write_chunk(rzipstream_t *stream)
    return true;
 }
 
+/* Reserve one byte beyond the chunk for a formatted line's NUL.
+ * Only the payload bytes count towards the compressed chunk. */
+static bool rzipstream_prepare_input(rzipstream_t *stream)
+{
+   if (!stream->in_buf)
+      stream->in_buf = (uint8_t*)malloc((size_t)stream->in_buf_size + 1);
+   return stream->in_buf != NULL;
+}
+
 /* Writes 'len' bytes to an RZIP file.
  * Returns actual number of bytes written, or -1
  * in the event of an error */
@@ -1429,8 +1441,7 @@ int64_t rzipstream_write(rzipstream_t *stream, const void *data, int64_t len)
 
       /* Copy as much data as possible into
        * the input buffer */
-      if (!stream->in_buf &&
-            !(stream->in_buf = (uint8_t*)malloc(stream->in_buf_size)))
+      if (!rzipstream_prepare_input(stream))
          goto error;
       memcpy(stream->in_buf + stream->in_buf_ptr, data_ptr, (size_t)cache_size);
 
@@ -1466,21 +1477,65 @@ int rzipstream_putc(rzipstream_t *stream, int c)
    return EOF;
 }
 
-/* Writes a variable argument list to an RZIP file.
- * Ugly 'internal' function, required to enable
- * 'printf' support in the higher level 'interface_stream'.
- * Returns actual number of bytes written, or -1
- * in the event of an error */
+/* A line spanning chunks needs a second pass. The first pass did
+ * not advance the cursor, so the writer can reuse its space. */
+#if defined(__GNUC__)
+__attribute__((noinline))
+#endif
+static bool rzipstream_printf_spill(rzipstream_t *stream, const char *format,
+      va_list args, int len)
+{
+   size_t cap = (size_t)len + 1;
+   char *line = (char*)malloc(cap);
+   bool ok;
+   if (!line)
+      return false;
+   ok = vsnprintf(line, cap, format, args) == len
+         && rzipstream_write(stream, line, len) == len;
+   free(line);
+   return ok;
+}
+
+/* Format directly into uncommitted space in the current chunk. */
 int rzipstream_vprintf(rzipstream_t *stream, const char* format, va_list args)
 {
-   static char buffer[8 * 1024] = {0};
-   int _len = vsnprintf(buffer,
-         sizeof(buffer), format, args);
-   if (_len < 0)
+   va_list copy;
+   size_t avail;
+   int len;
+   if (!stream || !stream->is_writing || stream->write_failed || !format)
       return -1;
-   else if (_len == 0)
-      return 0;
-   return (int)rzipstream_write(stream, buffer, _len);
+   if (!rzipstream_prepare_input(stream))
+      goto error;
+   if (stream->in_buf_ptr == stream->in_buf_size
+         && !rzipstream_write_chunk(stream))
+      goto error;
+
+   avail = stream->in_buf_size - stream->in_buf_ptr;
+#ifdef __va_copy
+   __va_copy(copy, args);
+#else
+   va_copy(copy, args);
+#endif
+   len = vsnprintf((char*)stream->in_buf + stream->in_buf_ptr,
+         avail + 1, format, args);
+   if (len > 0)
+   {
+      if ((size_t)len <= avail)
+      {
+         stream->in_buf_ptr += len;
+         stream->size += len;
+         stream->virtual_ptr += len;
+      }
+      else if (!rzipstream_printf_spill(stream, format, copy, len))
+         len = -1;
+   }
+   va_end(copy);
+   if (len >= 0)
+      return len;
+
+error:
+   stream->write_failed = true;
+   return -1;
 }
 
 /* Writes formatted output to an RZIP file.
