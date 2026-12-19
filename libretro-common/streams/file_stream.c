@@ -141,7 +141,7 @@ struct RFILE
     * byte; never clearing costs per-byte reads without bound. */
    bool rbuf_no_tell;
    /* Sequential read lookahead.  Only filestream_rbuf_fill() ever
-    * puts bytes here, and only gets/getc/getline
+    * puts bytes here, and only gets/getc/getline/scanf
     * trigger a fill; every other operation on the handle either
     * serves from it (read, tell) or discards it (seek, write,
     * truncate, flush) so the logical stream position stays exact.
@@ -163,7 +163,7 @@ struct RFILE
    size_t rbuf_len;
    size_t rbuf_pos;
    int64_t rbuf_file_off;
-   /* filestream_vprintf()'s, reused across formatted writes */
+   /* Scratch shared by formatted reads and writes */
    char *pbuf;
    size_t pbuf_cap;
    /* C89 7.9.5.3: on an update stream, output followed by input (or
@@ -475,7 +475,8 @@ static int filestream_rbuf_fill(RFILE *stream)
    }
 
    if ((got = filestream_raw_read(stream, stream->rbuf,
-               (int64_t)stream->rbuf_cap)) <= 0)
+               (int64_t)stream->rbuf_cap)) <= 0
+         || (uint64_t)got > stream->rbuf_cap)
       return 0;
 
    stream->rbuf_file_off = off;
@@ -1344,34 +1345,57 @@ static int fs_scan_wide(const char **pp, const fs_scan_spec_t *sp,
 
 int filestream_vscanf(RFILE *stream, const char *format, va_list *args)
 {
-   /* The scan window is heap rather than a local: at char buf[4096]
-    * this was a 4368-byte frame, over half of the 8 KiB a GEKKO
-    * thread gets (the GEKKO STACKSIZE in rthreads.c).  Shrinking it
-    * instead would have been the cheaper change and the wrong one -
-    * the window is how far a single conversion may reach, so a
-    * smaller one fails differently on long input rather than merely
-    * more slowly.  One allocation per call is nothing beside the read
-    * this function already performs. */
-   char       *buf       = (char*)malloc(FILESTREAM_SCANF_WINDOW);
+   char       *buf;
    va_list     args_copy;
    const char *bufiter;
    const char *fmt      = format;
    int         ret      = 0;
-   int64_t     startpos;
+   int64_t     startpos = 0;
    int64_t     maxlen;
+   char        saved    = 0;
+   bool        buffered;
 
-   if (!buf)
+   if (!stream)
       return EOF;
 
-   startpos = filestream_tell(stream);
-   maxlen   = filestream_read(stream, buf, FILESTREAM_SCANF_WINDOW - 1);
-
-   if (maxlen <= 0)
+   /* A fresh short read is itself the scan window. For a partially
+    * consumed buffer, fall back below if a conversion could cross
+    * its end. Never overwrite a byte in a VFS-owned mapping. */
+   buffered = stream->rbuf_len - stream->rbuf_pos >= FILESTREAM_SCANF_WINDOW;
+   if (!stream->rbuf_len)
    {
-      free(buf);
-      return EOF;
+      int filled = filestream_rbuf_fill(stream);
+      if (!filled)
+         return EOF;
+      buffered = filled > 0 && stream->rbuf_cap >= FILESTREAM_SCANF_WINDOW;
    }
-
+   if (buffered)
+   {
+      buf = (char*)stream->rbuf + stream->rbuf_pos;
+      maxlen = FILESTREAM_SCANF_WINDOW - 1;
+      if (stream->rbuf_len < FILESTREAM_SCANF_WINDOW)
+         maxlen = (int64_t)stream->rbuf_len;
+      else
+         saved = buf[maxlen];
+   }
+   else
+   {
+      /* Keep the 4 KiB window off small thread stacks. A preceding
+       * printf may have allocated a smaller formatting buffer. */
+      if (stream->pbuf_cap < FILESTREAM_SCANF_WINDOW)
+      {
+         if (!(buf = (char*)malloc(FILESTREAM_SCANF_WINDOW)))
+            return EOF;
+         free(stream->pbuf);
+         stream->pbuf = buf;
+         stream->pbuf_cap = FILESTREAM_SCANF_WINDOW;
+      }
+      buf = stream->pbuf;
+      startpos = filestream_tell(stream);
+      maxlen = filestream_read(stream, buf, FILESTREAM_SCANF_WINDOW - 1);
+      if (maxlen <= 0 || maxlen >= FILESTREAM_SCANF_WINDOW)
+         return EOF;
+   }
    buf[maxlen] = '\0';
 
 #ifdef __va_copy
@@ -1489,12 +1513,17 @@ int filestream_vscanf(RFILE *stream, const char *format, va_list *args)
 
    va_end(args_copy);
 
-   /* Seek before the free: the new position is derived from how far
-    * bufiter walked into buf. */
-   filestream_seek(stream, startpos + (bufiter - buf),
-         RETRO_VFS_SEEK_POSITION_START);
+   if (buffered)
+   {
+      buf[maxlen] = saved;
+      stream->rbuf_pos += (size_t)(bufiter - buf);
+      if (stream->rbuf_pos == stream->rbuf_len)
+         stream->rbuf_pos = stream->rbuf_len = 0;
+   }
+   else
+      filestream_seek(stream, startpos + (bufiter - buf),
+            RETRO_VFS_SEEK_POSITION_START);
 
-   free(buf);
    return ret;
 }
 

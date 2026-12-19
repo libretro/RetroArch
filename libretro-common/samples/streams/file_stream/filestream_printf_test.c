@@ -236,12 +236,52 @@ static void test_short_writes(void)
    filestream_vfs_init(&info);
 }
 
+static void test_scan_window(void)
+{
+   const char *path = "filestream_scan_window.txt";
+   static char text[5 * FILESTREAM_SCANF_WINDOW];
+   static char token[FILESTREAM_SCANF_WINDOW];
+   RFILE *f;
+   int value = 0;
+   size_t i;
+
+   memset(text, 'x', FILESTREAM_SCANF_WINDOW - 1);
+   text[FILESTREAM_SCANF_WINDOW - 1] = '!';
+   for (i = FILESTREAM_SCANF_WINDOW; i < sizeof(text); i += 4)
+      memcpy(text + i, " 123", 4);
+   f = filestream_open(path, RETRO_VFS_FILE_ACCESS_READ_WRITE, 0);
+   CHECK(f, "open formatted update stream");
+   if (!f)
+      return;
+   CHECK(filestream_printf(f, "%c", '#') == 1
+         && filestream_write(f, text, sizeof(text)) == sizeof(text),
+         "write a scan window and successive numbers");
+   filestream_rewind(f);
+   CHECK(filestream_getc(f) == '#' && filestream_scanf(f, "%s", token) == 1
+         && strlen(token) == FILESTREAM_SCANF_WINDOW - 1
+         && !memcmp(token, text, FILESTREAM_SCANF_WINDOW - 1),
+         "conversion stops at the window limit");
+   CHECK(filestream_scanf(f, "%d", &value) == 0
+         && filestream_tell(f) == FILESTREAM_SCANF_WINDOW
+         && filestream_getc(f) == '!', "failed scan preserves the next byte");
+   for (i = FILESTREAM_SCANF_WINDOW; i < sizeof(text); i += 4)
+      if (filestream_scanf(f, "%d", &value) != 1 || value != 123)
+         break;
+   CHECK(i == sizeof(text) && filestream_scanf(f, "%d", &value) == EOF,
+         "scan across read-ahead boundaries to EOF");
+   CHECK(filestream_printf(f, "%d", 42) == 2,
+         "reuse scan scratch for formatted output");
+   filestream_close(f);
+   filestream_delete(path);
+}
+
 int main(void)
 {
    struct writer a, b;
    sthread_t    *ta, *tb;
 
    test_short_writes();
+   test_scan_window();
    CHECK(long_line("filestream_printf_short.txt", 10),
          "a short line is written whole");
    CHECK(long_line("filestream_printf_edge.txt", 1019),
