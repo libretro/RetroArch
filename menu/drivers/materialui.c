@@ -6524,6 +6524,28 @@ static INLINE bool materialui_entry_ticker_smooth(
    return gfx_animation_ticker_smooth_view(ticker, text);
 }
 
+/* The default renderer omits values only for browser badges.
+ * Preserve the two fallback icons without formatting a badge. */
+static enum msg_file_type materialui_default_file_type(
+      const menu_entry_t *entry, const char *value)
+{
+   if (!(entry->flags & MENU_ENTRY_FLAG_VALUE_ENABLED))
+   {
+      switch (entry->type)
+      {
+         case FILE_TYPE_IMAGE:
+         case FILE_TYPE_IMAGEVIEWER:
+            return FILE_TYPE_IMAGE;
+         case FILE_TYPE_CARCHIVE:
+            return FILE_TYPE_COMPRESSED;
+      }
+      return FILE_TYPE_NONE;
+   }
+   if (entry->file_metadata || !*value)
+      return FILE_TYPE_NONE;
+   return msg_hash_to_file_type(value);
+}
+
 /* Used for standard, non-playlist entries
  * > MUI_LIST_VIEW_DEFAULT */
 static void materialui_render_menu_entry_default(
@@ -6582,7 +6604,7 @@ static void materialui_render_menu_entry_default(
       entry_value          = entry->value;
    entry_type              = entry->type;
 
-   entry_file_type         = msg_hash_to_file_type(entry_value);
+   entry_file_type         = materialui_default_file_type(entry, entry_value);
    entry_value_type        = materialui_get_entry_value_type(
          mui, entry_value, entry->flags & MENU_ENTRY_FLAG_CHECKED,
          entry_type, entry_file_type, entry->setting_type);
@@ -8275,26 +8297,6 @@ static void materialui_render_browser_pane(materialui_handle_t *mui,
    }
 }
 
-/* These browser badges produce neither text nor a fallback icon.
- * Images and archives still need their value for icon selection. */
-static bool materialui_browser_hides_badge(const struct item_file *item)
-{
-   const menu_file_list_cbs_t *cbs =
-         (const menu_file_list_cbs_t*)item->actiondata;
-   if (!cbs || cbs->setting || cbs->file_unit)
-      return false;
-   switch (item->type)
-   {
-      case FILE_TYPE_PLAIN:
-      case FILE_TYPE_DIRECTORY:
-      case FILE_TYPE_IN_CARCHIVE:
-      case FILE_TYPE_MUSIC:
-      case FILE_TYPE_MOVIE:
-         return true;
-   }
-   return false;
-}
-
 MUI_NOINLINE static void materialui_render_menu_list(
       materialui_handle_t *mui, gfx_display_t *p_disp,
       void *userdata, size_t selection,
@@ -8374,8 +8376,8 @@ MUI_NOINLINE static void materialui_render_menu_list(
       entry.flags |= MENU_ENTRY_FLAG_RICH_LABEL_ENABLED;
       if (node->icon_type == MUI_ICON_TYPE_MENU_CONTENTLESS_CORE)
          entry.flags |= MENU_ENTRY_FLAG_LABEL_ENABLED;
-      if (entry_value_enabled && !(browser_list
-            && materialui_browser_hides_badge(&list->list[i])))
+      if (entry_value_enabled
+            && !(browser_list && menu_entry_has_browser_badge(list, i)))
          entry.flags |= MENU_ENTRY_FLAG_VALUE_ENABLED
                       | MENU_ENTRY_FLAG_BASELINE_ENABLED;
       if (entry_sublabel_enabled && (!selected_only || entry_selected))

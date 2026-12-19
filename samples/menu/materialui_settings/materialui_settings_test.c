@@ -141,12 +141,23 @@ int main(void)
          menu_entry_get_draw(&entry, 0, &results);
          tag = msg_hash_to_file_type(entry.value);
          icon = tag == FILE_TYPE_IMAGE || tag == FILE_TYPE_COMPRESSED;
-         if (!entry.value[0] || materialui_browser_hides_badge(&row[0]) == icon
+         if (!entry.value[0] || !menu_entry_has_browser_badge(&results, 0)
                || materialui_get_entry_value_type(&mui, entry.value, false,
                      types[i], tag, 0) != MUI_ENTRY_VALUE_NONE)
             return 1;
+         MENU_ENTRY_INITIALIZE(entry);
+         menu_entry_get_draw(&entry, 0, &results);
+         if (*entry.value || materialui_default_file_type(&entry, entry.value)
+               != (icon ? tag : FILE_TYPE_NONE))
+            return 1;
          file.file_unit = 1;
-         if (materialui_browser_hides_badge(&row[0]))
+         file.data.file_value = 20000229;
+         MENU_ENTRY_INITIALIZE(entry);
+         entry.flags = MENU_ENTRY_FLAG_VALUE_ENABLED;
+         menu_entry_get_draw(&entry, 0, &results);
+         if (menu_entry_has_browser_badge(&results, 0)
+               || !string_is_equal(entry.value, "2000-02-29")
+               || materialui_default_file_type(&entry, entry.value) != FILE_TYPE_NONE)
             return 1;
          file.file_unit = 0;
       }
