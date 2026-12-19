@@ -2101,9 +2101,20 @@ void winraw_joypad_take_hid(HANDLE device, const BYTE *data,
       return;
    }
 
+   /* The first run ended at an ID change. With room for both IDs,
+    * neither can flush or replace the other, so store them directly. */
+   held = &winraw_joypad_held[slot];
+   if (count == 2 && held->count + 2 <= WINRAW_JOYPAD_HELD_IDS)
+   {
+      winraw_joypad_hold_report(slot, data, report_size, NULL, false);
+      data += report_size;
+      if (!following || following->bRawData[0] != data[0])
+         winraw_joypad_hold_report(slot, data, report_size, NULL, true);
+      return;
+   }
+
    /* Borrow packet bytes until this call returns. A fifth ID can
     * flush both previously held and borrowed reports in order. */
-   held = &winraw_joypad_held[slot];
    for (i = 0; i < held->count; i++)
    {
       unsigned k = held->order[i];
