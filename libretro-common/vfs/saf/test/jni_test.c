@@ -35,9 +35,11 @@
 
 static JNIEnv *test_env;
 static int     failures;
+static unsigned env_lookups;
 
 static JNIEnv *get_env(void)
 {
+   env_lookups++;
    return test_env;
 }
 
@@ -70,6 +72,7 @@ static void test_readdir(void)
    check(d != NULL, "opendir");
    if (!d)
       return;
+   env_lookups = 0;
    while (retro_vfs_readdir_saf(d))
    {
       const char *name = retro_vfs_dirent_get_name_saf(d);
@@ -93,6 +96,7 @@ static void test_readdir(void)
    check(odd, "readdir hands names over in modified UTF-8");
    check(sub, "readdir flags directories");
    check(!retro_vfs_readdir_saf(d) && retro_vfs_dirent_get_name_saf(d) == NULL, "readdir stays exhausted");
+   check(env_lookups == 2, "only the two batch fills request a JNI environment");
    check(retro_vfs_closedir_saf(d) == 0, "closedir");
 
    d = retro_vfs_opendir_saf(TREE, "/empty", false);

@@ -739,11 +739,19 @@ public final class VfsImplementationSaf
        */
       public byte[] readdirBatch(int max)
       {
+         // Older native libraries expect an independent, exact-sized array.
+         final int length = fillBatch(max);
+         return Arrays.copyOf(scratch, length);
+      }
+
+      // JNI reads this many bytes from scratch before the next fill.
+      private int fillBatch(int max)
+      {
          int length = 0;
          int n = 0;
 
          if (cursor == null)
-            return new byte[0];
+            return 0;
 
          while (n < max && cursor.moveToNext())
          {
@@ -751,6 +759,8 @@ public final class VfsImplementationSaf
             final String id = cursor.getString(0);
             int start = prefixLength;
             int end = id.length();
+            if (start > end)
+               start = end;
             while (start < end && id.charAt(start) == '/')
                ++start;
             while (end > start && id.charAt(end - 1) == '/')
@@ -786,7 +796,7 @@ public final class VfsImplementationSaf
          if (n < max)
             close();
 
-         return Arrays.copyOf(scratch, length);
+         return length;
       }
    }
 }

@@ -33,9 +33,8 @@
 
 RETRO_BEGIN_DECLS
 
-/* Entries pulled from Java per readdirBatch() call. A batch costs one
- * JNI call and one copy into the arena whatever its size, so this only
- * has to be large enough that the per-batch cost disappears. */
+/* Entries per directory refill. Java packs them into reusable scratch
+ * and the native arena owns one copy until the next refill. */
 #define RETRO_VFS_SAF_DIRENT_BATCH 256
 
 typedef struct libretro_vfs_implementation_saf_dir

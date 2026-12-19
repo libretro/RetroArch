@@ -38,6 +38,7 @@ static jclass vfs_saf_saf_directory_class;
 static jmethodID vfs_saf_saf_directory_init_method;
 static jmethodID vfs_saf_saf_directory_close_method;
 static jmethodID vfs_saf_saf_directory_readdir_batch_method;
+static jfieldID vfs_saf_directory_scratch;
 
 bool retro_vfs_init_saf(JNIEnv *(*get_jni_env)(void), jobject activity_object)
 {
@@ -129,8 +130,25 @@ bool retro_vfs_init_saf(JNIEnv *(*get_jni_env)(void), jobject activity_object)
    vfs_saf_saf_directory_close_method = (*env)->GetMethodID(env, vfs_saf_saf_directory_class, "close", "()V");
    if ((*env)->ExceptionOccurred(env)) goto error;
 
-   vfs_saf_saf_directory_readdir_batch_method = (*env)->GetMethodID(env, vfs_saf_saf_directory_class, "readdirBatch", "(I)[B");
-   if ((*env)->ExceptionOccurred(env)) goto error;
+   /* Older Java classes return an exact-sized copy from readdirBatch. */
+   vfs_saf_directory_scratch = NULL;
+   vfs_saf_saf_directory_readdir_batch_method = (*env)->GetMethodID(env,
+         vfs_saf_saf_directory_class, "fillBatch", "(I)I");
+   if ((*env)->ExceptionCheck(env))
+      (*env)->ExceptionClear(env);
+   else
+   {
+      vfs_saf_directory_scratch = (*env)->GetFieldID(env,
+            vfs_saf_saf_directory_class, "scratch", "[B");
+      if ((*env)->ExceptionCheck(env))
+         (*env)->ExceptionClear(env);
+   }
+   if (!vfs_saf_directory_scratch)
+   {
+      vfs_saf_saf_directory_readdir_batch_method = (*env)->GetMethodID(env,
+            vfs_saf_saf_directory_class, "readdirBatch", "(I)[B");
+      if ((*env)->ExceptionCheck(env)) goto error;
+   }
 
    /*
     * ContentResolver vfs_saf_content_resolver_object = activity_object.getContentResolver();
@@ -774,49 +792,60 @@ static bool saf_batch_fill(JNIEnv *env,
    jsize       length;
    const char *p;
    const char *end;
-   bool        ok = false;
 
    dirstream->batch_count = 0;
    dirstream->batch_pos   = 0;
 
-   if (dirstream->exhausted)
-      return false;
-
-   if ((*env)->PushLocalFrame(env, 1) < 0)
+   if (vfs_saf_directory_scratch)
    {
+      length = (*env)->CallIntMethod(env, dirstream->directory_object,
+            vfs_saf_saf_directory_readdir_batch_method,
+            (jint)RETRO_VFS_SAF_DIRENT_BATCH);
       if ((*env)->ExceptionCheck(env))
+         goto error;
+      if (length <= 0)
       {
-         (*env)->ExceptionDescribe(env);
-         (*env)->ExceptionClear(env);
+         dirstream->exhausted = true;
+         return false;
       }
-      return false;
+      batch = (jbyteArray)(*env)->GetObjectField(env,
+            dirstream->directory_object, vfs_saf_directory_scratch);
+      if ((*env)->ExceptionCheck(env) || !batch)
+         goto error;
    }
-
-   batch = (jbyteArray)(*env)->CallObjectMethod(env,
-         dirstream->directory_object,
-         vfs_saf_saf_directory_readdir_batch_method,
-         (jint)RETRO_VFS_SAF_DIRENT_BATCH);
-   if ((*env)->ExceptionCheck(env) || !batch)
-      goto done;
-
-   if ((length = (*env)->GetArrayLength(env, batch)) <= 0)
+   else
    {
-      dirstream->exhausted = true;
-      goto done;
+      batch = (jbyteArray)(*env)->CallObjectMethod(env,
+            dirstream->directory_object,
+            vfs_saf_saf_directory_readdir_batch_method,
+            (jint)RETRO_VFS_SAF_DIRENT_BATCH);
+      if ((*env)->ExceptionCheck(env) || !batch)
+         goto error;
+      length = (*env)->GetArrayLength(env, batch);
+      if (length <= 0)
+      {
+         dirstream->exhausted = true;
+         (*env)->DeleteLocalRef(env, batch);
+         return false;
+      }
    }
 
    if ((size_t)length > dirstream->arena_size)
    {
       char *arena = (char *)realloc(dirstream->arena, (size_t)length);
       if (!arena)
-         goto done;
+      {
+         (*env)->DeleteLocalRef(env, batch);
+         return false;
+      }
       dirstream->arena      = arena;
       dirstream->arena_size = (size_t)length;
    }
 
    (*env)->GetByteArrayRegion(env, batch, 0, length, (jbyte *)dirstream->arena);
+   (*env)->DeleteLocalRef(env, batch);
    if ((*env)->ExceptionCheck(env))
-      goto done;
+      goto error;
 
    /* Per entry: a directory flag, the name, its terminator */
    for (  p = dirstream->arena, end = p + length;
@@ -836,43 +865,31 @@ static bool saf_batch_fill(JNIEnv *env,
    if (dirstream->batch_count < RETRO_VFS_SAF_DIRENT_BATCH)
       dirstream->exhausted = true;
 
-   ok = (dirstream->batch_count > 0);
+   return dirstream->batch_count > 0;
 
-done:
+error:
    if ((*env)->ExceptionCheck(env))
    {
       (*env)->ExceptionDescribe(env);
       (*env)->ExceptionClear(env);
    }
-   (*env)->PopLocalFrame(env, NULL);
-   return ok;
+   return false;
 }
 
 bool retro_vfs_readdir_saf(libretro_vfs_implementation_saf_dir *dirstream)
 {
-   JNIEnv *env;
-
-   if (vfs_saf_get_jni_env == NULL)
+   if (!vfs_saf_get_jni_env)
       return false;
-   env = vfs_saf_get_jni_env();
-   if (env == NULL)
-      return false;
-
    if (dirstream->batch_pos >= dirstream->batch_count)
    {
-      if (!saf_batch_fill(env, dirstream))
+      JNIEnv *env;
+      if (dirstream->exhausted || !(env = vfs_saf_get_jni_env())
+            || !saf_batch_fill(env, dirstream))
       {
          dirstream->dirent_name   = NULL;
          dirstream->dirent_is_dir = false;
          return false;
       }
-   }
-
-   if (dirstream->batch_pos >= dirstream->batch_count)
-   {
-      dirstream->dirent_name   = NULL;
-      dirstream->dirent_is_dir = false;
-      return false;
    }
 
    dirstream->dirent_name   = dirstream->batch_name[dirstream->batch_pos];

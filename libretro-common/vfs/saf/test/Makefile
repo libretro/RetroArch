@@ -55,13 +55,18 @@ COPY_SOURCES := jni_copy_test.c \
 	$(LIBRETRO_COMM_DIR)/file/retro_dirent.c \
 	$(LIBRETRO_COMM_DIR)/streams/file_stream.c \
 	$(LIBRETRO_COMM_DIR)/string/rstrtod.c \
-	$(LIBRETRO_COMM_DIR)/time/rtime.c
+	build/rtime.o
 
 CFLAGS += -std=gnu99 -Wall -Wextra -Wno-unused-parameter -g1 \
 	-DANDROID -DHAVE_SAF -I$(LIBRETRO_COMM_DIR)/include \
 	-I"$(JAVA_HOME)/include" -I"$(JAVA_HOME)/include/$(JNI_PLATFORM)"
 
 all: build/SafTest.class $(JNI_TEST) $(JNI_COPY_TEST)
+
+# The host clock does not use Android system properties.
+build/rtime.o: $(LIBRETRO_COMM_DIR)/time/rtime.c
+	@mkdir -p build
+	$(CC) $(filter-out -DANDROID,$(CFLAGS)) -c -o $@ $<
 
 build/SafTest.class: $(SOURCES)
 	$(JAVAC) -Xlint:all -Werror -d build $(SOURCES)
