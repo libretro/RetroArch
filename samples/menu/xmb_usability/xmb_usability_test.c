@@ -23,6 +23,7 @@
 static unsigned failures;
 static unsigned sublabel_draws;
 static float sublabel_y;
+static float sublabel_x, parent_x, parent_y, parent_alpha;
 static unsigned caption_draws;
 static const char *expected_caption;
 static bool caption_borrowed;
@@ -133,6 +134,13 @@ void xmb_test_draw_text(const font_data_t *font, const char *text,
    {
       sublabel_draws++;
       sublabel_y = y;
+      sublabel_x = x;
+   }
+   if (string_is_equal(text, "parent-title") && rgba[3] > 0.9f)
+   {
+      parent_x = x;
+      parent_y = y;
+      parent_alpha = rgba[3];
    }
    if (expected_caption)
    {
@@ -789,7 +797,8 @@ static void xmb_test_context(xmb_handle_t *xmb)
    xmb->depth = 2;
    xmb_draw_context_parent(xmb, &video, false, NULL, disp_get_ptr(), &matrix);
    CHECK(caption_x == xmb->x + xmb->margins_screen_left + xmb->icon_spacing_horizontal
-         + xmb->margins_label_left - xmb->icon_size,
+         + xmb->margins_label_left - xmb->icon_size
+         - xmb_context_offset(xmb, video.dims),
          "the parent snapshot respects disabled entry icons");
    expected_caption = NULL;
    xmb->font2_glyph_width = 8;
@@ -800,6 +809,33 @@ static void xmb_test_context(xmb_handle_t *xmb)
    xmb_draw_context_parent(xmb, &video, false, NULL, disp_get_ptr(), &matrix);
    CHECK(sublabel_draws == 1 && sublabel_y > xmb->margins_screen_top,
          "context parent renders its selected sublabel with the normal line ticker");
+   {
+      float start_x, start_y, start_sub_x, start_sub_y;
+      xmb_context_layout_t closed, moving, opened;
+      xmb->context_progress = 0;
+      xmb_context_layout(xmb, video.dims, 0, &closed);
+      xmb_draw_context_parent(xmb, &video, false, NULL, disp_get_ptr(), &matrix);
+      start_x = parent_x;
+      start_y = parent_y;
+      start_sub_x = sublabel_x;
+      start_sub_y = sublabel_y;
+      xmb->context_progress = 0.5f;
+      xmb_context_layout(xmb, video.dims, 0, &moving);
+      xmb_draw_context_parent(xmb, &video, false, NULL, disp_get_ptr(), &matrix);
+      CHECK(parent_x < start_x && parent_y == start_y && parent_alpha == 1,
+            "panel motion translates the selected title without vertical or alpha jumps");
+      CHECK(fabsf((start_x - parent_x) - (start_sub_x - sublabel_x)) < 0.1f
+            && sublabel_y == start_sub_y,
+            "selected title and multiline sublabel share the same translation");
+      xmb->context_progress = 1;
+      xmb_context_layout(xmb, video.dims, 0, &opened);
+      CHECK(closed.x > moving.x && moving.x > opened.x
+            && moving.row_height == opened.row_height && moving.width == opened.width,
+            "panel slides in with fixed option spacing and width");
+      CHECK(xmb_context_hit(xmb, video.dims, 0, 8, opened.x - 1, opened.y) == SIZE_MAX,
+            "parent area stays outside the option hit targets");
+      sublabel_draws = 1;
+   }
    video.menu.flags &= ~VIDEO_MENU_FLAG_SHOW_SUBLABELS;
    xmb_draw_context_parent(xmb, &video, false, NULL, disp_get_ptr(), &matrix);
    CHECK(sublabel_draws == 1, "disabled sublabels remain hidden behind the panel");
@@ -857,7 +893,25 @@ static void xmb_test_context(xmb_handle_t *xmb)
    file_list_pop(stack, NULL);
    menu_st->selection_ptr = 0;
    file_list_append(&source, "pending-parent", "", FILE_TYPE_RPL_ENTRY, 0, 0);
+   xmb->depth = 1;
    CHECK(xmb_context_capture(xmb, &source, 0), "capture pending context action");
+   file_list_append(stack, "", MENU_ENUM_LABEL_MAIN_MENU_STR, MENU_SETTINGS, 0, 0);
+   file_list_append(stack, "", MENU_ENUM_LABEL_DEFERRED_RPL_ENTRY_ACTIONS_STR, 0, 0, 0);
+   xmb->allow_horizontal_animation = true;
+   config_get_ptr()->bools.menu_horizontal_animation = true;
+   xmb_context_sync(xmb, MENU_ENUM_LABEL_DEFERRED_RPL_ENTRY_ACTIONS_STR, 2);
+   CHECK(xmb->context_active && xmb->context_progress == 0, "enabled context animation starts at the parent anchor");
+   gfx_animation_update(1000000, false, 1, video.dims);
+   gfx_animation_update(1080000, false, 1, video.dims);
+   CHECK(xmb->context_progress > 0 && xmb->context_progress < 1,
+         "context animation advances using the existing frame animation clock");
+   xmb_context_clear(xmb);
+   gfx_animation_update(2000000, false, 1, video.dims);
+   CHECK(xmb->context_progress == 0, "retired context state has no surviving animation writer");
+   file_list_pop(stack, NULL);
+   file_list_pop(stack, NULL);
+   xmb->allow_horizontal_animation = false;
+   CHECK(xmb_context_capture(xmb, &source, 0), "recapture pending action after animation cancellation");
    MENU_ENTRY_INITIALIZE(xmb->render_entry);
    xmb_menu_entry_action(xmb, &xmb->render_entry, 0, MENU_ACTION_NOOP);
    CHECK(!xmb->context_rows, "an action that opens no menu retires its pending snapshot");
