@@ -111,8 +111,8 @@ static float android_display_server_get_refresh_rate(void *data)
 static int   android_last_mode_id  = 0;
 static float android_last_mode_hz  = 0.0f;
 
-static void *android_display_server_get_resolution_list(
-      void *data, unsigned *len)
+static struct video_display_config *android_display_server_read_modes(
+      JNIEnv *env, unsigned *len)
 {
    struct video_display_config *conf = NULL;
    jintArray packed                  = NULL;
@@ -121,7 +121,6 @@ static void *android_display_server_get_resolution_list(
    jsize packed_len                  = 0;
    unsigned count                    = 0;
    unsigned i;
-   JNIEnv *env                       = jni_thread_getenv();
 
    if (len)
       *len = 0;
@@ -208,6 +207,12 @@ static void *android_display_server_get_resolution_list(
    return conf;
 }
 
+static void *android_display_server_get_resolution_list(
+      void *data, unsigned *len)
+{
+   return android_display_server_read_modes(jni_thread_getenv(), len);
+}
+
 /* Asks the system for a mode.
  *
  * Android does not let an app set an arbitrary resolution: it picks
@@ -217,24 +222,14 @@ static void *android_display_server_get_resolution_list(
  * 120Hz entry of the same resolution stay distinguishable.
  *
  * A request, not a guarantee: the system may stay where it is. */
-static bool android_display_server_set_resolution(void *data,
-      unsigned dims, int int_hz, float hz,
-      int center, int monitor_index, int xoffset, int padjust)
+static bool android_display_server_request_mode(JNIEnv *env,
+      const struct video_display_config *conf, unsigned count,
+      unsigned dims, float hz)
 {
-   struct video_display_config *conf = NULL;
-   unsigned count                    = 0;
    unsigned i;
-   int best_id                       = -1;
-   float best_delta                  = 0.0f;
-   jboolean ok                       = JNI_FALSE;
-   JNIEnv *env                       = jni_thread_getenv();
-
-   if (!env || !g_android || !g_android->setDisplayModeId)
-      return false;
-
-   if (!(conf = (struct video_display_config*)
-         android_display_server_get_resolution_list(data, &count)))
-      return false;
+   int best_id      = -1;
+   float best_delta = 0.0f;
+   jboolean ok      = JNI_FALSE;
 
    /* A rate-only change asks for size 0x0.
     *
@@ -272,8 +267,6 @@ static bool android_display_server_set_resolution(void *data,
          best_delta = delta;
       }
    }
-
-   free(conf);
 
    if (best_id < 0)
       return false;
@@ -341,6 +334,26 @@ static bool android_display_server_set_resolution(void *data,
    }
 
    return (ok == JNI_TRUE);
+}
+
+static bool android_display_server_set_resolution(void *data,
+      unsigned dims, int int_hz, float hz,
+      int center, int monitor_index, int xoffset, int padjust)
+{
+   struct video_display_config *conf = NULL;
+   unsigned count                    = 0;
+   bool accepted;
+   JNIEnv *env = jni_thread_getenv();
+
+   if (!env || !g_android || !g_android->setDisplayModeId)
+      return false;
+
+   if (!(conf = android_display_server_read_modes(env, &count)))
+      return false;
+
+   accepted = android_display_server_request_mode(env, conf, count, dims, hz);
+   free(conf);
+   return accepted;
 }
 
 /* The mode currently in effect, for the "Screen Resolution" label.
@@ -430,9 +443,12 @@ static bool android_display_server_step_video_output(void *data, int dir)
    unsigned curr_dims                = 0;
    unsigned i;
    bool found                        = false;
+   JNIEnv *env                       = jni_thread_getenv();
 
-   if (!(conf = (struct video_display_config*)
-         android_display_server_get_resolution_list(data, &count)))
+   if (!env || !g_android || !g_android->setDisplayModeId)
+      return false;
+
+   if (!(conf = android_display_server_read_modes(env, &count)))
       return false;
 
    for (i = 0; i < count; i++)
@@ -456,10 +472,8 @@ static bool android_display_server_step_video_output(void *data, int dir)
       if (conf[idx].dims == curr_dims)
          continue;
 
-      found = android_display_server_set_resolution(data,
-            conf[idx].dims,
-            (int)conf[idx].refreshrate, conf[idx].refreshrate_float,
-            0, 0, 0, 0);
+      found = android_display_server_request_mode(env, conf, count,
+            conf[idx].dims, conf[idx].refreshrate_float);
       break;
    }
 
