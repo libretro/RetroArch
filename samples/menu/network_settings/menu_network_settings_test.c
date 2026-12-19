@@ -1704,7 +1704,7 @@ int main(int argc, char *argv[])
       settings->uints.menu_file_browser_extension_display =
             MENU_FILE_BROWSER_EXTENSION_DISPLAY_DUPLICATES_ONLY;
       settings->bools.menu_navigation_browser_filter_supported_extensions_enable = false;
-      for (pass = 0; pass < 4; pass++)
+      for (pass = 0; pass < 5; pass++)
       {
          file_list_t *list;
          size_t i;
@@ -1721,6 +1721,21 @@ int main(int argc, char *argv[])
          CHECK(!generic_action_ok_displaylist_push(NULL, fixture_dir,
                MENU_ENUM_LABEL_FAVORITES_STR, FILE_TYPE_DIRECTORY, 0, 0,
                ACTION_OK_DL_CONTENT_LIST), "open local file browser");
+         /* A filtered rebuild adopts the matches and releases the rest. */
+         if (pass == 4)
+         {
+            struct menu_state *menu = menu_state_get_ptr();
+            file_list_t *stack = MENU_LIST_GET(menu->entries.list, 0);
+            menu_file_list_cbs_t *cbs = (menu_file_list_cbs_t*)
+                  stack->list[stack->size - 1].actiondata;
+            if (!cbs->data.search)
+               cbs->data.search = (menu_search_terms_t*)calloc(1, sizeof(*cbs->data.search));
+            if (!cbs->data.search)
+               return 1;
+            cbs->data.search->size = 1;
+            menu_search_set_term(cbs->data.search, 0, "pair");
+            menu->flags |= MENU_ST_FLAG_ENTRIES_NEED_REFRESH | MENU_ST_FLAG_PREVENT_POPULATE;
+         }
          for (i = 0; i < 32; i++)
          {
             menu_driver_iterate(menu_state_get_ptr(), disp_get_ptr(), anim_get_ptr(),
@@ -1809,8 +1824,13 @@ int main(int argc, char *argv[])
                   hints++;
             }
          CHECK(hints == 40, "completed listing keeps all duplicate stem hints");
-         CHECK(images == 2, "both image extensions listed");
-         CHECK(found, "fixture file listed");
+         if (pass == 4)
+            CHECK(!images && !found, "filtered folder excludes rejected names");
+         else
+         {
+            CHECK(images == 2, "both image extensions listed");
+            CHECK(found, "fixture file listed");
+         }
       }
       menu_entries_clear(selection_buf());
       for (n = 0; n < 40; n++)

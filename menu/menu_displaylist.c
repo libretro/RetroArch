@@ -724,16 +724,9 @@ static void menu_file_browser_prepare_extensions(
       return;
    if (cap <= ARRAY_SIZE(local))
       stems = local;
-   else if (source && source->elems && source->cap
+   else if (source && !source->size && source->elems && source->cap
          && cap * sizeof(*stems) <= source->cap * sizeof(*source->elems))
-   {
-      /* Only completed, owned listings can lend their allocation.
-       * Leave an empty list so normal teardown frees just the array. */
-      for (i = 0; i < source->size; i++)
-         menu_filebrowser_release_source_row(&source->elems[i]);
-      source->size = 0;
       stems = (menu_file_browser_stem_t*)source->elems;
-   }
    else
    {
       if (source)
@@ -2543,9 +2536,15 @@ static int filebrowser_parse(
          if (have_key)
             menu_filebrowser_sort_value(info_list, key, sort_mode, &last_date);
       }
+      /* Release rejected names and leftover metadata while the source
+       * row is hot. Preview rows still belong to the walk. */
+      if (adopt)
+         menu_filebrowser_release_source_row(&str_list.elems[i]);
    }
 
-   if (walk_preview)
+   if (!walk_preview)
+      str_list.size = 0; /* The empty array can now hold duplicate hints. */
+   else
    {
       menu_entries_append(info_list, msg_hash_to_str(cache_failed
                ? MENU_ENUM_LABEL_VALUE_DIRECTORY_NOT_FOUND : MSG_LOADING), "",
