@@ -16439,6 +16439,7 @@ unsigned menu_displaylist_build_list(
             static const menu_displaylist_build_info_t build_list[] = {
                {MENU_ENUM_LABEL_CORE_UPDATER_BUILDBOT_URL,             PARSE_ONLY_STRING},
                {MENU_ENUM_LABEL_BUILDBOT_ASSETS_URL,                   PARSE_ONLY_STRING},
+               {MENU_ENUM_LABEL_THUMBNAILS_SERVER_URL,                 PARSE_ONLY_STRING},
                {MENU_ENUM_LABEL_CORE_UPDATER_AUTO_EXTRACT_ARCHIVE,     PARSE_ONLY_BOOL},
 #ifdef HAVE_ASSET_MOUNTS
                {MENU_ENUM_LABEL_KEEP_ASSETS_IN_ZIP,                   PARSE_ONLY_BOOL},
