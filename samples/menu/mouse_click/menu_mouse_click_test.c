@@ -1034,6 +1034,147 @@ static void tiles_paste_file(unsigned ok)
 }
 #endif
 
+#ifdef __linux__
+static void tiles_select_files(unsigned ok)
+{
+   /* Start selection from the left file in the second row. */
+   touch_at(-16000, 2000);
+   frames(MENU_INPUT_PRESS_TIME_LONG / FRAME_US + 5);
+   lift_touch();
+   tiles_pad(RETRO_DEVICE_ID_JOYPAD_DOWN);
+   tiles_pad(RETRO_DEVICE_ID_JOYPAD_DOWN);
+   tiles_pad(RETRO_DEVICE_ID_JOYPAD_DOWN);
+#ifdef RENAME_NOREPLACE
+   tiles_pad(RETRO_DEVICE_ID_JOYPAD_DOWN);
+#endif
+   tiles_pad(ok);
+   touch_at(16000, 2000);
+   lift_touch();
+}
+
+static void tiles_batch(const char *fixture, unsigned ok, unsigned cancel)
+{
+   char root[640], path[700], dest[700];
+   size_t depth;
+   unsigned i;
+   FILE *fp;
+   snprintf(root, sizeof(root), "%s/batch", fixture);
+   snprintf(dest, sizeof(dest), "%s/folder", root);
+   CHECK(path_mkdir(dest), "cannot create batch destination");
+   for (i = 0; i < 9; i++)
+   {
+      snprintf(path, sizeof(path), "%s/%u.png", root, i);
+      fp = fopen(path, "wb");
+      CHECK(fp != NULL, "cannot create batch source");
+      if (fp)
+      {
+         fputc(42, fp);
+         fclose(fp);
+      }
+   }
+   generic_action_ok_displaylist_push(NULL, root, "favorites",
+         FILE_TYPE_DIRECTORY, 0, 0, ACTION_OK_DL_CONTENT_LIST);
+   frames(6);
+   depth = stack_depth();
+   CHECK(entries()->size == 11 && string_is_equal(entries()->list[2].path, "0.png"),
+         "unexpected batch layout");
+   tiles_select_files(ok);
+   menu_tiles_action(MENU_ACTION_SCROLL_DOWN);
+   frames(3);
+   CHECK(!menu_tiles_activation_visible(2, false), "marked file did not leave the viewport");
+   menu_tiles_action(MENU_ACTION_SCROLL_UP);
+   frames(3);
+   CHECK(menu_tiles_activation_visible(2, false), "could not return to the marked row");
+   /* Add the third file with OK and unmark the second by mouse. */
+   tiles_pad(RETRO_DEVICE_ID_JOYPAD_RIGHT);
+   tiles_pad(ok);
+   held.x = 540;
+   held.y = 510;
+   frames(2);
+   held.left = true;
+   frames(2);
+   held.left = false;
+   frames(3);
+   tiles_item_panel();
+   tiles_pad(ok);
+   CHECK(stack_depth() == depth, "selecting files opened content");
+
+   /* A collision on the first file must not block later files. */
+   snprintf(path, sizeof(path), "%s/folder/0.png", root);
+   fp = fopen(path, "wb");
+   CHECK(fp != NULL, "cannot create batch conflict");
+   if (fp)
+      fclose(fp);
+   strlcpy(clipboard_path, dest, sizeof(clipboard_path));
+   tiles_clipboard_action(ok, false);
+   tiles_paste_file(ok);
+   CHECK(path_get_size(path) == 0, "batch replaced a conflict");
+   snprintf(path, sizeof(path), "%s/folder/1.png", root);
+   CHECK(!path_is_valid(path), "batch copied an unmarked file");
+   snprintf(path, sizeof(path), "%s/folder/2.png", root);
+   CHECK(path_get_size(path) == 1, "batch stopped at the first conflict");
+   unlink(path);
+   snprintf(path, sizeof(path), "%s/folder/0.png", root);
+   unlink(path);
+   tiles_paste_file(ok);
+   CHECK(path_get_size(path) == 1, "failed copy was not available for retry");
+   unlink(path);
+   snprintf(path, sizeof(path), "%s/folder/2.png", root);
+   CHECK(!path_is_valid(path), "retry repeated a successful copy");
+   tiles_pad(cancel);
+   tiles_select_files(ok);
+   tiles_pad(cancel);
+   CHECK(stack_depth() == depth, "Back left the folder instead of clearing marks");
+   tiles_select_files(ok);
+#ifdef RENAME_NOREPLACE
+   /* Move the other two, retaining the first checkmark for retry. */
+   tiles_pad(RETRO_DEVICE_ID_JOYPAD_RIGHT);
+   tiles_pad(ok);
+   snprintf(path, sizeof(path), "%s/folder/0.png", root);
+   fp = fopen(path, "wb");
+   CHECK(fp != NULL, "cannot create move conflict");
+   if (fp)
+      fclose(fp);
+#endif
+   /* Drag one marked file and confirm the group transfer. */
+   touch_at(-16000, 2000);
+   frames(MENU_INPUT_PRESS_TIME_LONG / FRAME_US + 5);
+   touch_at(16000, -17000);
+   lift_touch();
+#ifdef RENAME_NOREPLACE
+   tiles_pad(RETRO_DEVICE_ID_JOYPAD_DOWN);
+#endif
+   tiles_pad(ok);
+   task_queue_wait_timeout(NULL, NULL, 5000000);
+   frames(5);
+#ifdef RENAME_NOREPLACE
+   CHECK(path_get_size(path) == 0, "group move replaced an existing file");
+   unlink(path);
+   snprintf(path, sizeof(path), "%s/0.png", root);
+   CHECK(path_get_size(path) == 1 && entries()->size == 9,
+         "partial move lost the blocked source or kept moved rows");
+   /* The remaining selection offers Cut Selected on the second row. */
+   tiles_item_panel();
+   tiles_pad(RETRO_DEVICE_ID_JOYPAD_DOWN);
+   tiles_pad(ok);
+   tiles_clipboard_action(ok, false);
+   tiles_paste_file(ok);
+   CHECK(!path_is_valid(path), "could not retry the remaining move");
+   snprintf(path, sizeof(path), "%s/folder/2.png", root);
+   CHECK(path_get_size(path) == 1, "group move missed the final file");
+#endif
+   for (i = 0; i < 2; i++)
+   {
+      snprintf(path, sizeof(path), "%s/folder/%u.png", root, i);
+      CHECK(path_get_size(path) == 1, "group drop missed file %u", i);
+#ifdef RENAME_NOREPLACE
+      snprintf(path, sizeof(path), "%s/%u.png", root, i);
+      CHECK(!path_is_valid(path), "group move left source %u", i);
+#endif
+   }
+}
+#endif
+
 /* Portrait shows six cells. Carry the last file past two rows to a
  * folder that started offscreen, reusing the same visible column. */
 static void tiles_drag_edges(const char *fixture, unsigned ok)
@@ -1327,7 +1468,7 @@ static void lane_tiles(const char *driver, const char *fixture)
          /* Tap Copy File, then use the independent text clipboard to
           * navigate without replacing the internal file selection. */
          tiles_item_panel();
-         touch_at(0, 1200);
+         touch_at(0, -1300);
          lift_touch();
          snprintf(clipboard_path, sizeof(clipboard_path), "%s/00/child", root);
          tiles_clipboard_action(ok, false);
@@ -1351,10 +1492,10 @@ static void lane_tiles(const char *driver, const char *fixture)
             CHECK(st->selection_ptr < entries()->size &&
                   string_is_equal(entries()->list[st->selection_ptr].path, "test file.png"),
                   "return from destination lost source");
-            /* The file panel now has all eight actions. Click Cut File. */
+            /* The file panel now includes a paste action. Click Cut File. */
             tiles_item_panel();
             held.x = 360;
-            held.y = 516;
+            held.y = 480;
             frames(2);
             held.left = true;
             frames(2);
@@ -1827,8 +1968,15 @@ static void lane_tiles(const char *driver, const char *fixture)
    touch_at(12000, -19000);
    lift_touch();
    CHECK(stack_depth() == depth + 2, "fresh portrait tap did not open child");
-   tiles_drag_edges(fixture, settings->bools.input_menu_swap_ok_cancel_buttons
-         ? RETRO_DEVICE_ID_JOYPAD_B : RETRO_DEVICE_ID_JOYPAD_A);
+   {
+      unsigned ok = settings->bools.input_menu_swap_ok_cancel_buttons
+            ? RETRO_DEVICE_ID_JOYPAD_B : RETRO_DEVICE_ID_JOYPAD_A;
+      tiles_drag_edges(fixture, ok);
+#ifdef __linux__
+      tiles_batch(fixture, ok, ok == RETRO_DEVICE_ID_JOYPAD_A
+            ? RETRO_DEVICE_ID_JOYPAD_B : RETRO_DEVICE_ID_JOYPAD_A);
+#endif
+   }
 }
 
 int main(int argc, char *argv[])

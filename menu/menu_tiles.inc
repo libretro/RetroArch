@@ -9,13 +9,13 @@ typedef struct menu_tile
    int64_t duration_us;
    uint64_t bytes;
    bool folder, poster, parent, movie, music, archive, image;
-   bool playback_checked;
+   bool playback_checked, marked;
 } menu_tile_t;
 
 typedef struct menu_tile_sort
 {
    unsigned key, focus, density, actions;
-   enum msg_hash_enums item[8];
+   enum msg_hash_enums item[9];
    float opening, density_position;
    bool available, open, descending;
 } menu_tile_sort_t;
@@ -34,7 +34,7 @@ typedef struct menu_tile_page
    menu_tile_t items[MENU_TILES_MAX];
    char title[256];
    char paste_name[256];
-   unsigned search_depth;
+   unsigned search_depth, marked_count;
    unsigned browser_status;
    bool search_button;
    unsigned dims, columns, rows, header, unit, height, count;
@@ -341,11 +341,15 @@ static void menu_tiles_publish(void)
    }
 }
 
+static void menu_tiles_clear_marks(void);
+static void menu_tiles_clear_clipboard(void);
+
 /* List view and fullscreen media release previews temporarily. Keep
  * ancestor positions until the browser itself is reset. */
 static void menu_tiles_release_page(void)
 {
    unsigned i;
+   menu_tiles_clear_marks();
    menu_tiles_forget_sort_name();
    if (tiles_initialized)
       for (i = 0; i < MENU_TILES_MAX; i++)
@@ -372,12 +376,18 @@ static void menu_tiles_release_page(void)
    menu_tiles_publish();
 }
 
-void menu_tiles_reset(void)
+static void menu_tiles_reset_browser(void)
 {
    tiles_switch_start = 0;
    tiles_last_open.until = 0;
    memset(tiles_history, 0, sizeof(tiles_history));
    menu_tiles_release_page();
+}
+
+void menu_tiles_reset(void)
+{
+   menu_tiles_clear_clipboard();
+   menu_tiles_reset_browser();
 }
 
 bool menu_browser_archive_label(const char *label)
@@ -891,6 +901,19 @@ static void menu_tiles_open_actions(const char *path)
    menu_tile_sort_t *panel = &tiles.sort;
    panel->open = true;
    panel->actions = 0;
+   if (tiles_marks.count)
+   {
+      panel->item[panel->actions++] = MSG_TILES_COPY_SELECTED;
+#ifdef MENU_TILES_NATIVE_MOVE
+      if (menu_tiles_can_move(&tiles_marks))
+         panel->item[panel->actions++] = MSG_TILES_CUT_SELECTED;
+#endif
+      panel->item[panel->actions++] = MSG_TILES_CLEAR_SELECTION;
+      panel->item[panel->actions++] = MENU_ENUM_LABEL_VALUE_BASIC_MENU_CONTROLS_CANCEL;
+      panel->focus = 0;
+      tiles_sort_start = menu_driver_get_current_time();
+      return;
+   }
    panel->item[panel->actions++] = MSG_OZONE_CONFIRM_OPEN;
    if (!config_get_ptr()->bools.menu_disable_info_button)
       panel->item[panel->actions++] = MENU_ENUM_LABEL_VALUE_INFORMATION;
@@ -904,13 +927,17 @@ static void menu_tiles_open_actions(const char *path)
 #ifdef MENU_TILES_NATIVE_MOVE
             panel->item[panel->actions++] = MSG_TILES_CUT_FILE;
 #endif
+            panel->item[panel->actions++] = MSG_TILES_SELECT_FILES;
          }
-         if (*tiles_file_source)
+         if (tiles_clipboard.count)
          {
             panel->item[panel->actions++] = tiles_file_cut
                   ? MSG_TILES_MOVE_FILE : MSG_TILES_PASTE_FILE;
-            strlcpy(tiles.paste_name, path_basename_nocompression(tiles_file_source),
-                  sizeof(tiles.paste_name));
+            if (tiles_clipboard.count > 1)
+               snprintf(tiles.paste_name, sizeof(tiles.paste_name),
+                     msg_hash_to_str(MSG_TILES_SELECTED), tiles_clipboard.count);
+            else
+               strlcpy(tiles.paste_name, tiles_clipboard.first->name, sizeof(tiles.paste_name));
             tiles_dirty = true;
          }
       }
@@ -920,6 +947,16 @@ static void menu_tiles_open_actions(const char *path)
    panel->item[panel->actions++] = MENU_ENUM_LABEL_VALUE_BASIC_MENU_CONTROLS_CANCEL;
    panel->focus = 0;
    tiles_sort_start = menu_driver_get_current_time();
+}
+
+/* Files toggle in place. A folder opens the group actions so a tap
+ * cannot silently discard the selection by changing directories. */
+static void menu_tiles_toggle_mark(const char *path)
+{
+   if (menu_tiles_file_pressed())
+      menu_tiles_transfer_action(MSG_TILES_SELECT_FILES, path);
+   else
+      menu_tiles_open_actions(path);
 }
 
 /* The drop panel is bound to both rows. A refreshed listing can
@@ -948,10 +985,16 @@ static void menu_tiles_drop(file_list_t *list, const char *path, int hit)
    folder = list->list[tiles_drop_index].path;
    if (!folder || !*folder ||
          fill_pathname_join(tiles_drop_dir, path, folder,
-            sizeof(tiles_drop_dir)) >= sizeof(tiles_drop_dir) ||
-         fill_pathname_join(tiles_drop_source, path, tiles_press_name,
-            sizeof(tiles_drop_source)) >= sizeof(tiles_drop_source))
+            sizeof(tiles_drop_dir)) >= sizeof(tiles_drop_dir))
       return;
+   if (!tiles_marks.count)
+   {
+      menu_tiles_clear_set(&tiles_single_drop);
+      tiles_single_drop.first = menu_tiles_pick(path, tiles_press_name);
+      if (!tiles_single_drop.first)
+         return;
+      tiles_single_drop.count = 1;
+   }
    strlcpy(tiles.paste_name, folder, sizeof(tiles.paste_name));
    tiles_dirty = true;
    /* Keep the destination in view if the source scrolled away. */
@@ -960,7 +1003,7 @@ static void menu_tiles_drop(file_list_t *list, const char *path, int hit)
    panel->actions = 0;
    panel->item[panel->actions++] = MSG_TILES_COPY_TO;
 #ifdef MENU_TILES_NATIVE_MOVE
-   if (filestream_stat_identity(tiles_drop_source, &tiles_drop_identity) == 1)
+   if (menu_tiles_can_move(tiles_marks.count ? &tiles_marks : &tiles_single_drop))
       panel->item[panel->actions++] = MSG_TILES_MOVE_TO;
 #endif
    panel->item[panel->actions++] = MENU_ENUM_LABEL_VALUE_BASIC_MENU_CONTROLS_CANCEL;
@@ -1001,6 +1044,7 @@ static void menu_tiles_path_message(enum msg_hash_enums id)
    runloop_msg_queue_push(msg, strlen(msg), 1, 120, true, NULL,
          MESSAGE_QUEUE_ICON_DEFAULT, id == MSG_TILES_PATH_COPIED ||
          id == MSG_TILES_READY_COPY || id == MSG_TILES_READY_MOVE ||
+         id == MSG_TILES_READY_COPIES || id == MSG_TILES_READY_MOVES ||
          id == MSG_TILES_FILE_COPIED || id == MSG_TILES_FILE_MOVED
          ? MESSAGE_QUEUE_CATEGORY_INFO : MESSAGE_QUEUE_CATEGORY_ERROR);
 }
@@ -1222,6 +1266,17 @@ bool menu_tiles_action(enum menu_action action)
       return false;
    tiles_flick.rows = 0;
    tiles_header_mouse = false;
+   if (tiles_marks.count && action == MENU_ACTION_CANCEL)
+   {
+      menu_tiles_clear_marks();
+      return true;
+   }
+   if (tiles_marks.count && !tiles.header_focus && action == MENU_ACTION_OK)
+   {
+      if (menu_tiles_record_item(list, path, i))
+         menu_tiles_toggle_mark(path);
+      return true;
+   }
    /* Up from the first row transfers focus without moving selection.
     * Traverse only controls present in this layout, in screen order. */
    if (tiles.grid && tiles.header_focus)
@@ -1604,6 +1659,7 @@ bool menu_tiles_pointer(int x, int y, unsigned dims, bool down,
          if (hit <= MENU_TILES_SORT_FIRST)
             tiles.sort.focus = MENU_TILES_SORT_FIRST-hit;
          menu_tiles_remember_open(path, x, y, tiles.sort.focus == 0 &&
+               tiles.sort.item[0] == MSG_OZONE_CONFIRM_OPEN &&
                hit <= MENU_TILES_SORT_FIRST ? TILE_OPEN_FOLDER : TILE_CLOSE_SORT);
          *result = menu_tiles_item_action(hit <= MENU_TILES_SORT_FIRST
                ? MENU_ACTION_OK : MENU_ACTION_CANCEL);
@@ -1668,6 +1724,11 @@ bool menu_tiles_pointer(int x, int y, unsigned dims, bool down,
          menu_tiles_open_actions(path);
          return true;
       }
+      if (tiles_marks.count)
+      {
+         menu_tiles_toggle_mark(path);
+         return true;
+      }
       if (tiles_press_type == FILE_TYPE_DIRECTORY ||
             tiles_press_type == FILE_TYPE_PARENT_DIRECTORY)
       {
@@ -1712,13 +1773,17 @@ bool menu_tiles_update(struct menu_media_controls *media, unsigned dims, bool bl
          if (blocked)
             menu_tiles_release_page();
          else
-            menu_tiles_reset();
+            menu_tiles_reset_browser();
          tiles_return_path = resume;
       }
       if (!blocked)
          tiles_return_path = 0;
       return false;
    }
+   if (tiles_path != (uintptr_t)path)
+      menu_tiles_clear_marks();
+   if (!tiles.sort.actions && tiles_single_drop.count)
+      menu_tiles_clear_set(&tiles_single_drop);
    if (tiles_sort_name)
    {
       if ((tiles_paste_dir ? tiles_paste_dir : tiles_path) != (uintptr_t)path)
@@ -1875,7 +1940,8 @@ bool menu_tiles_update(struct menu_media_controls *media, unsigned dims, bool bl
    tiles.grid = grid;
    {
       file_list_t *stack = MENU_LIST_GET(st->entries.list,0);
-      menu_tiles_path_layout(path, tiles.sort.available && !search_depth &&
+      tiles.marked_count = tiles_marks.count;
+      menu_tiles_path_layout(path, tiles.sort.available && !tiles.marked_count && !search_depth &&
             (grid || string_is_equal(st->driver_ctx->ident,"glui")) &&
             !menu_browser_archive_label(stack->list[stack->size-1].label));
    }
@@ -1932,7 +1998,8 @@ bool menu_tiles_update(struct menu_media_controls *media, unsigned dims, bool bl
          /* A touch must be stationary through the hold threshold.
           * Crossing it midway through a scroll must never pick up a file. */
          if (tiles_press >= 0 && !tiles_scrolled && menu_tiles_file_pressed() &&
-               menu_tiles_can_transfer(path))
+               menu_tiles_can_transfer(path) &&
+               (!tiles_marks.count || *menu_tiles_mark(tiles_press_name)))
          {
             if (!dragged && st->input_state.pointer.press_duration >= MENU_INPUT_PRESS_TIME_LONG)
                tiles_file_armed = true;
@@ -1941,7 +2008,11 @@ bool menu_tiles_update(struct menu_media_controls *media, unsigned dims, bool bl
                if (!tiles.dragging_file)
                {
                   tiles_drag_index = tiles.start + tiles_press;
-                  strlcpy(tiles.drag_name, tiles_press_name, sizeof(tiles.drag_name));
+                  if (tiles_marks.count > 1)
+                     snprintf(tiles.drag_name, sizeof(tiles.drag_name),
+                           msg_hash_to_str(MSG_TILES_SELECTED), tiles_marks.count);
+                  else
+                     strlcpy(tiles.drag_name, tiles_press_name, sizeof(tiles.drag_name));
                   tiles_dirty = true;
                   tiles_drag_edge = 0;
                   tiles.dragging_file = true;
@@ -2141,6 +2212,8 @@ bool menu_tiles_update(struct menu_media_controls *media, unsigned dims, bool bl
                : (tile->image || tile->movie
                   || (tile->folder && !tile->parent && *name && name[0] != '.'));
       }
+      if (tiles_dirty)
+         tile->marked = tiles_marks.count && !tile->folder && *menu_tiles_mark(name);
       if (!tiles_in_archive && (tile->movie || tile->image))
       {
          gfx_thumbnail_t *art = &tiles_art[slot];
@@ -2832,8 +2905,12 @@ static void menu_tiles_draw_sort(video_frame_info_t *info)
          if (!i)
          {
             unsigned slot = menu_tile_slot(&tiles_view, tiles_view.selected-tiles_view.start);
-            strlcpy(label, tiles_view.sort.item[0] == MSG_TILES_COPY_TO
-                  ? tiles_view.drag_name : tiles_view.items[slot].name, sizeof(label));
+            if (tiles_view.marked_count)
+               snprintf(label, sizeof(label), msg_hash_to_str(MSG_TILES_SELECTED),
+                     tiles_view.marked_count);
+            else
+               strlcpy(label, tiles_view.sort.item[0] == MSG_TILES_COPY_TO
+                     ? tiles_view.drag_name : tiles_view.items[slot].name, sizeof(label));
          }
          else
          {
@@ -3075,7 +3152,11 @@ bool menu_tiles_frame(video_frame_info_t *info, const font_data_t *font,
       menu_tile_rect(info,0,0,u,u,menu_tiles_button_color(TILE_BACK));
    if (measure)
    {
-      strlcpy(title,tiles_view.title,sizeof(title));
+      if (tiles_view.marked_count)
+         snprintf(title, sizeof(title), msg_hash_to_str(MSG_TILES_SELECTED),
+               tiles_view.marked_count);
+      else
+         strlcpy(title,tiles_view.title,sizeof(title));
       menu_tile_clip(font,title,sizeof(title),menu_tiles_title_width(&tiles_view),header_scale);
       if (tiles_view.browser_status)
       {
@@ -3351,6 +3432,17 @@ bool menu_tiles_frame(video_frame_info_t *info, const font_data_t *font,
          if (tile->bytes && tw > 0)
             gfx_display_draw_text(font,line->detail,tx,baseline+2*pad,info->dims,
                   selected ? theme->selected_hint : theme->hint,align,scale*0.82f,false,0.0f,false);
+      }
+      if (tile->marked)
+      {
+         int d = MAX(1, u / 12);
+         int left = (i % tiles_view.columns + 1) * cw - 14*d;
+         int top_mark = u + i / tiles_view.columns * rh + 2*d;
+         int j;
+         menu_tiles_surface(info, left, top_mark, 12*d, 12*d, 6*d, theme->selection);
+         for (j = 0; j < 8; j++)
+            menu_tile_rect(info, left+(2+j)*d, top_mark+(7-abs(j-2))*d,
+                  d, 2*d, theme->selected_text >> 8);
       }
    }
    if (measure || file_tip.part != hovered_file)

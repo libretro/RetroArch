@@ -34842,6 +34842,38 @@ MSG_HASH(
    "More"
    )
 MSG_HASH(
+   MSG_TILES_SELECT_FILES,
+   "Select Files"
+   )
+MSG_HASH(
+   MSG_TILES_SELECTED,
+   "%u selected"
+   )
+MSG_HASH(
+   MSG_TILES_COPY_SELECTED,
+   "Copy Selected"
+   )
+MSG_HASH(
+   MSG_TILES_CUT_SELECTED,
+   "Cut Selected"
+   )
+MSG_HASH(
+   MSG_TILES_CLEAR_SELECTION,
+   "Clear Selection"
+   )
+MSG_HASH(
+   MSG_TILES_READY_COPIES,
+   "Choose Paste File Here in the destination folder."
+   )
+MSG_HASH(
+   MSG_TILES_READY_MOVES,
+   "Choose Move Here in the destination folder."
+   )
+MSG_HASH(
+   MSG_TILES_BATCH_RESULT,
+   "%u of %u files transferred"
+   )
+MSG_HASH(
    MSG_TILES_COPY_TO,
    "Copy to"
    )
