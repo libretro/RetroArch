@@ -335,6 +335,34 @@ static void test_whole_file_mapping(void)
    install_shim_vfs(false);
 }
 
+static void test_mapped_gets_prefix(void)
+{
+   RFILE *f;
+   char line[17];
+
+   /* The first 32 fixture bytes include a NUL but no newline. */
+   shim_map = body;
+   shim_map_len = 7;
+   install_shim_vfs(true);
+   f = filestream_open(FIXTURE, RETRO_VFS_FILE_ACCESS_READ,
+         RETRO_VFS_FILE_ACCESS_HINT_NONE);
+   CHECK(f != NULL, "fixture opens for mapped prefix line reads");
+   if (f)
+   {
+      CHECK(filestream_gets(f, line, sizeof(line)) == line
+            && !memcmp(line, body, 16) && !line[16]
+            && filestream_tell(f) == 16,
+            "a line continues beyond a mapped prefix");
+      CHECK(filestream_seek(f, 7, RETRO_VFS_SEEK_POSITION_START) == 0
+            && filestream_gets(f, line, sizeof(line)) == line
+            && !memcmp(line, body + 7, 16) && !line[16]
+            && filestream_tell(f) == 23,
+            "the end of a mapped prefix is not EOF");
+      filestream_close(f);
+   }
+   install_shim_vfs(false);
+}
+
 static void test_frontend_mapping(void)
 {
    RFILE         *f;
@@ -855,6 +883,7 @@ int main(void)
    test_lookahead();
    test_update_stream();
    test_mapped_gets_seek_failure();
+   test_mapped_gets_prefix();
    test_whole_file_mapping();
    test_frontend_mapping();
    test_frontend_v7_mapping();

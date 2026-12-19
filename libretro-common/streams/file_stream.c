@@ -645,10 +645,10 @@ static char *filestream_gets_refill(RFILE *stream, char *s, size_t want,
          int64_t pos = filestream_raw_tell(stream);
          if (pos >= 0)
          {
+            bool newline = false;
             size_t n = 0;
             if (pos < map_len)
             {
-               bool newline;
                uint64_t avail = (uint64_t)(map_len - pos);
                n = want;
                if ((uint64_t)n > avail)
@@ -658,15 +658,21 @@ static char *filestream_gets_refill(RFILE *stream, char *s, size_t want,
                 * Do not report a line unless its cursor advanced. */
                if (filestream_seek_empty(stream, pos + (int64_t)n,
                         RETRO_VFS_SEEK_POSITION_START) == VFS_ERROR_RETURN_VALUE)
-                  n = 0;
+               {
+                  s[0] = '\0';
+                  return NULL;
+               }
             }
-            s[n] = '\0';
-            if (n == 0)
-               return NULL;
-            return s;
+            /* A frontend may map only a prefix. Continue the line
+             * from the advanced cursor when the loan runs out. */
+            if (newline || n == want || !filestream_read_cb
+                  || !filestream_mapped_ptr_cb)
+            {
+               s[n] = '\0';
+               return n ? s : NULL;
+            }
+            done = n;
          }
-         /* Position unknown; the buffered path below reads
-          * sequentially and does not need it. */
       }
    }
 
