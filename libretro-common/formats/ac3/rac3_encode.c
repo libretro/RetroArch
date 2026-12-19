@@ -101,14 +101,20 @@ struct rac3_encoder
    uint8_t  bap[ENC_NCH_MAX + 1][256];
    unsigned endmant[ENC_NCH_MAX];
    float    window512[512];
-   float    x[512];            /* the windowed block, here rather than on a small stack */
+   /* All transforms finish before the rate search begins. */
+   union
+   {
+      float x[512];
+      struct
+      {
+         int bndpsd[50], excite[50], mask[ENC_NCH_MAX + 1][50];
+      } alloc;
+   } scratch;
    /* the block's mantissas, queued then written (see write_mantissas) */
    uint8_t  mq_bap[ENC_NCH_MAX * 256 + 7];
    uint16_t mq_code[ENC_NCH_MAX * 256 + 7];
    unsigned mq_n;
    rac3_bw_t *w;
-   /* allocation scratch */
-   int      psd[256], bndpsd[50], excite[50], mask[50];
 };
 
 static const uint8_t enc_nfchans[8] = { 2, 1, 2, 3, 3, 4, 4, 5 };
@@ -332,35 +338,33 @@ static int enc_calc_lowcomp(int a, int b0, int b1, int bin)
 #define ENC_FLOORCOD 4
 #define ENC_FGAINCOD 4
 
-static void allocate(rac3_encoder_t *e, const uint8_t *exps, unsigned start, unsigned end,
-      unsigned csnroffst, unsigned fsnroffst, uint8_t *bap)
+static int rac3_bin_psd(uint8_t exponent)
 {
-   int *psd = e->psd, *bndpsd = e->bndpsd, *excite = e->excite, *mask = e->mask;
+   return 3072 - ((int)exponent << 7);
+}
+
+/* Exponents and masking thresholds are fixed for the entire SNR search. */
+static void rac3_prepare_mask(rac3_encoder_t *e, unsigned ch, unsigned end)
+{
+   const uint8_t *exps = e->exps[ch];
+   int *bndpsd = e->scratch.alloc.bndpsd;
+   int *excite = e->scratch.alloc.excite;
+   int *mask = e->scratch.alloc.mask[ch];
    int sdecay = rac3_slowdec[ENC_SDCYCOD], fdecay = rac3_fastdec[ENC_FDCYCOD];
    int sgain = rac3_slowgain[ENC_SGAINCOD], dbknee = rac3_dbpbtab[ENC_DBPBCOD];
-   int floor_ = rac3_floortab[ENC_FLOORCOD], fgain = rac3_fastgain[ENC_FGAINCOD];
-   int snroffset = ((((int)csnroffst - 15) * 16) + (int)fsnroffst) * 4;
+   int fgain = rac3_fastgain[ENC_FGAINCOD];
    int fastleak = 0, slowleak = 0, lowcomp = 0;
-   unsigned bin, j, kk, bndstrt, bndend, begin, lastbin;
+   unsigned bin, j = 0, kk = 0, bndend, begin, lastbin;
 
-   if (csnroffst == 0 && fsnroffst == 0)
-   {
-      memset(bap + start, 0, end - start);
-      return;
-   }
-   for (bin = start; bin < end; bin++)
-      psd[bin] = 3072 - ((int)exps[bin] << 7);
-   j = start; kk = rac3_masktab[start];
    do
    {
-      unsigned i;
       lastbin = rac3_bndtab[kk] + rac3_bndsz[kk];
       if (lastbin > end) lastbin = end;
-      bndpsd[kk] = psd[j]; j++;
-      for (i = j; i < lastbin; i++) { bndpsd[kk] = enc_logadd(bndpsd[kk], psd[j]); j++; }
+      bndpsd[kk] = rac3_bin_psd(exps[j++]);
+      while (j < lastbin)
+         bndpsd[kk] = enc_logadd(bndpsd[kk], rac3_bin_psd(exps[j++]));
       kk++;
    } while (end > lastbin);
-   bndstrt = rac3_masktab[start];
    bndend  = rac3_masktab[end - 1] + 1;
    {
       lowcomp = enc_calc_lowcomp(lowcomp, bndpsd[0], bndpsd[1], 0);
@@ -394,37 +398,47 @@ static void allocate(rac3_encoder_t *e, const uint8_t *exps, unsigned start, uns
       slowleak -= sdecay; if (slowleak < bndpsd[bin] - sgain) slowleak = bndpsd[bin] - sgain;
       excite[bin] = fastleak > slowleak ? fastleak : slowleak;
    }
-   for (bin = bndstrt; bin < bndend; bin++)
+   for (bin = 0; bin < bndend; bin++)
    {
       int m;
       if (bndpsd[bin] < dbknee) excite[bin] += (dbknee - bndpsd[bin]) >> 2;
       m = (int)rac3_hth[e->fscod][bin];
       mask[bin] = excite[bin] > m ? excite[bin] : m;
    }
+}
+
+static void rac3_apply_snr(rac3_encoder_t *e, unsigned ch, unsigned end, unsigned snr)
+{
+   const int *mask = e->scratch.alloc.mask[ch];
+   const uint8_t *exps = e->exps[ch];
+   uint8_t *bap = e->bap[ch];
+   int floor_ = rac3_floortab[ENC_FLOORCOD];
+   int offset = ((int)snr - 15 * 16) * 4;
+   unsigned i = 0, j = 0;
+
+   if (!snr)
    {
-      unsigned i = start;
-      j = rac3_masktab[start];
-      do
-      {
-         unsigned c;
-         lastbin = rac3_bndtab[j] + rac3_bndsz[j];
-         if (lastbin > end) lastbin = end;
-         mask[j] -= snroffset;
-         mask[j] -= floor_;
-         if (mask[j] < 0) mask[j] = 0;
-         mask[j] &= 0x1fe0;
-         mask[j] += floor_;
-         for (c = i; c < lastbin; c++)
-         {
-            int address = (psd[i] - mask[j]) >> 5;
-            if (address < 0) address = 0;
-            if (address > 63) address = 63;
-            bap[i] = rac3_baptab[address];
-            i++;
-         }
-         j++;
-      } while (end > lastbin);
+      memset(bap, 0, end);
+      return;
    }
+   do
+   {
+      unsigned lastbin = rac3_bndtab[j] + rac3_bndsz[j];
+      int m = mask[j] - offset - floor_;
+      if (lastbin > end) lastbin = end;
+      if (m < 0) m = 0;
+      /* Each exponent step subtracts 128 from the PSD, exactly four
+       * allocation table entries after the five-bit shift. */
+      m = (3072 - floor_ - (m & 0x1fe0)) >> 5;
+      for (; i < lastbin; i++)
+      {
+         int address = m - 4 * (int)exps[i];
+         if (address < 0) address = 0;
+         if (address > 63) address = 63;
+         bap[i] = rac3_baptab[address];
+      }
+      j++;
+   } while (i < end);
 }
 
 /* ---- 7.3 forward: quantisation and packing --------------------------- */
@@ -466,9 +480,14 @@ static unsigned mantissa_code(unsigned bap, float m)
    }
 }
 
-static void queue_mantissa(rac3_encoder_t *e, unsigned bap, float m)
+static void queue_mantissa(rac3_encoder_t *e, unsigned blk, unsigned ch, unsigned i)
 {
+   unsigned bap = e->bap[ch][i];
+   float m;
    if (!bap) return;
+   /* frame_exponents bounds the shift to 0..24. Every power of two
+    * in that range is exactly representable in float. */
+   m = e->coef[blk][ch][i] * (float)(1u << e->exps[ch][i]);
    e->mq_bap[e->mq_n]  = (uint8_t)bap;
    e->mq_code[e->mq_n] = (uint16_t)mantissa_code(bap, m);
    e->mq_n++;
@@ -638,10 +657,10 @@ static size_t pack_frame(rac3_encoder_t *e, rac3_bw_t *w, unsigned csnroffst, un
       e->mq_n = 0;
       for (ch = 0; ch < e->nfchans; ch++)
          for (i = 0; i < e->endmant[ch]; i++)
-            queue_mantissa(e, e->bap[ch][i], (float)ldexp((double)e->coef[blk][ch][i], (int)e->exps[ch][i]));
+            queue_mantissa(e, blk, ch, i);
       if (e->lfeon)
          for (i = 0; i < 7; i++)
-            queue_mantissa(e, e->bap[ENC_NCH_MAX][i], (float)ldexp((double)e->coef[blk][ENC_NCH_MAX][i], (int)e->exps[ENC_NCH_MAX][i]));
+            queue_mantissa(e, blk, ENC_NCH_MAX, i);
       write_mantissas(e);
    }
    /* auxdata: auxdatae = 0 is the last bit before errorcheck; the
@@ -725,13 +744,15 @@ static size_t rac3_pack_coefficients(rac3_encoder_t *e, uint8_t *out,
    w.cap = 0;
    fixed_bits = pack_frame(e, &w, 0, 0, frmsizecod) + 18;
    if (fixed_bits > frame_bits) return 0;
+   for (ch = 0; ch < e->nfchans; ch++)
+      rac3_prepare_mask(e, ch, e->endmant[ch]);
+   if (e->lfeon) rac3_prepare_mask(e, ENC_NCH_MAX, 7);
    lo = 0; hi = 1023;
    while (lo <= hi)
    {
       unsigned mid = (lo + hi) / 2;
-      unsigned cs = mid >> 4, fs = mid & 15;
-      for (ch = 0; ch < e->nfchans; ch++) allocate(e, e->exps[ch], 0, e->endmant[ch], cs, fs, e->bap[ch]);
-      if (e->lfeon) allocate(e, e->exps[ENC_NCH_MAX], 0, 7, cs, fs, e->bap[ENC_NCH_MAX]);
+      for (ch = 0; ch < e->nfchans; ch++) rac3_apply_snr(e, ch, e->endmant[ch], mid);
+      if (e->lfeon) rac3_apply_snr(e, ENC_NCH_MAX, 7, mid);
       used = fixed_bits + 6 * rac3_block_mantissa_bits(e);
       if (used <= frame_bits) { best_snr = mid; lo = mid + 1; }
       else { if (mid == 0) break; hi = mid - 1; }
@@ -739,8 +760,8 @@ static size_t rac3_pack_coefficients(rac3_encoder_t *e, uint8_t *out,
    /* the final pack, for real */
    {
       unsigned cs = best_snr >> 4, fs = best_snr & 15;
-      for (ch = 0; ch < e->nfchans; ch++) allocate(e, e->exps[ch], 0, e->endmant[ch], cs, fs, e->bap[ch]);
-      if (e->lfeon) allocate(e, e->exps[ENC_NCH_MAX], 0, 7, cs, fs, e->bap[ENC_NCH_MAX]);
+      for (ch = 0; ch < e->nfchans; ch++) rac3_apply_snr(e, ch, e->endmant[ch], best_snr);
+      if (e->lfeon) rac3_apply_snr(e, ENC_NCH_MAX, 7, best_snr);
       w.p = out; w.cap = frame_bytes;
       used = pack_frame(e, &w, cs, fs, frmsizecod);
       /* bw_put clears each byte it enters, including the unused bits
@@ -797,7 +818,7 @@ size_t rac3_encode_frame(rac3_encoder_t *e, const float *in, uint8_t *out, size_
 
    /* the transforms: block b covers prev's last 256 and the new 256 */
    rac3_mdct_init();
-   x = e->x;
+   x = e->scratch.x;
    for (ch = 0; ch < e->nfchans + e->lfeon; ch++)
    {
       unsigned sch  = ch < e->nfchans ? ch : ENC_NCH_MAX;
