@@ -1702,17 +1702,26 @@ void filestream_rewind(RFILE *stream)
    stream->err_flag = false;
 }
 
+/* Keep the write state on failure so a retry (including a view
+ * falling back to a read) must still synchronize the handle. */
+static INLINE bool filestream_prepare_read(RFILE *stream)
+{
+   if (stream->last_io == FILESTREAM_LAST_IO_READ)
+      return true;
+   if (stream->last_io == FILESTREAM_LAST_IO_WRITE
+         && filestream_raw_seek(stream, 0,
+            RETRO_VFS_SEEK_POSITION_CURRENT) == VFS_ERROR_RETURN_VALUE)
+      return false;
+   stream->last_io = FILESTREAM_LAST_IO_READ;
+   return true;
+}
+
 static int64_t filestream_raw_read(RFILE *stream, void *s, int64_t len)
 {
    int64_t output;
 
-   /* Update-stream rule: input directly after output needs a
-    * positioning call between them, or stdio-backed VFS paths hand
-    * back stale bytes.  A zero-byte relative seek is the cheapest
-    * legal one. */
-   if (stream->last_io == FILESTREAM_LAST_IO_WRITE)
-      filestream_raw_seek(stream, 0, RETRO_VFS_SEEK_POSITION_CURRENT);
-   stream->last_io = FILESTREAM_LAST_IO_READ;
+   if (!filestream_prepare_read(stream))
+      return -1;
 
    if (filestream_read_cb)
       output = filestream_read_cb(stream->hfile, s, len);
@@ -2178,6 +2187,29 @@ const uint8_t *filestream_get_mapped_ptr(RFILE *stream, int64_t *len)
          (libretro_vfs_implementation_file*)stream->hfile, len);
 }
 
+#if defined(__GNUC__) && (__GNUC__ >= 4)
+__attribute__((noinline))
+#endif
+static int64_t filestream_mapped_view(RFILE *stream, int64_t len,
+      const uint8_t **ptr)
+{
+   /* a frontend's mapping, which starts at the start of the file */
+   int64_t        mlen = 0;
+   int64_t        pos;
+   const uint8_t *map;
+   map = filestream_mapped_ptr_cb
+      ? filestream_mapped_ptr_cb(stream->hfile, &mlen) : NULL;
+   if (!map || (pos = filestream_raw_tell(stream)) < 0 || pos >= mlen)
+      return -1;
+   if (len > mlen - pos)
+      len = mlen - pos;
+   if (filestream_raw_seek(stream, pos + len,
+            RETRO_VFS_SEEK_POSITION_START) < 0)
+      return -1;
+   *ptr = map + pos;
+   return len;
+}
+
 int64_t filestream_view(RFILE *stream, int64_t len, const uint8_t **ptr)
 {
    if (!stream || !ptr || len < 0)
@@ -2201,38 +2233,22 @@ int64_t filestream_view(RFILE *stream, int64_t len, const uint8_t **ptr)
       return (int64_t)n;
    }
 
-   if (stream->last_io == FILESTREAM_LAST_IO_WRITE)
-      filestream_raw_seek(stream, 0, RETRO_VFS_SEEK_POSITION_CURRENT);
-   stream->last_io = FILESTREAM_LAST_IO_READ;
+   if (!filestream_prepare_read(stream))
+      return -1;
 
-   if (filestream_read_cb)
+   if (!filestream_read_cb)
+      return retro_vfs_file_view_impl(
+            (libretro_vfs_implementation_file*)stream->hfile,
+            (uint64_t)len, ptr);
+
+   /* v7: the frontend lends them itself */
+   if (filestream_view_cb)
    {
-      /* a frontend's mapping, which starts at the start of the file */
-      int64_t        mlen = 0;
-      int64_t        pos;
-      const uint8_t *map;
-      /* v7: the frontend lends them itself */
-      if (filestream_view_cb)
-      {
-         int64_t got = filestream_view_cb(stream->hfile, (uint64_t)len, ptr);
-         if (got >= 0 || !filestream_mapped_ptr_cb)
-            return got;
-      }
-      map = filestream_mapped_ptr_cb
-         ? filestream_mapped_ptr_cb(stream->hfile, &mlen) : NULL;
-      if (!map || (pos = filestream_raw_tell(stream)) < 0 || pos >= mlen)
-         return -1;
-      if (len > mlen - pos)
-         len = mlen - pos;
-      if (filestream_raw_seek(stream, pos + len,
-               RETRO_VFS_SEEK_POSITION_START) < 0)
-         return -1;
-      *ptr = map + pos;
-      return len;
+      int64_t got = filestream_view_cb(stream->hfile, (uint64_t)len, ptr);
+      if (got >= 0 || !filestream_mapped_ptr_cb)
+         return got;
    }
-   return retro_vfs_file_view_impl(
-         (libretro_vfs_implementation_file*)stream->hfile,
-         (uint64_t)len, ptr);
+   return filestream_mapped_view(stream, len, ptr);
 }
 
 /* A successful rewind also satisfies the update-stream transition.

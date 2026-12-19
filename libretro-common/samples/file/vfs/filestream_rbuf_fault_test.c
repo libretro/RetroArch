@@ -317,6 +317,52 @@ static size_t scan_file(bool *err_flag_out)
 
 /* ---- cases --------------------------------------------------------- */
 
+static unsigned view_calls;
+
+static int64_t shim_view(libretro_vfs_implementation_file *stream,
+      uint64_t len, const uint8_t **ptr)
+{
+   view_calls++;
+   return retro_vfs_file_view_impl(stream, len, ptr);
+}
+
+static void case_read_after_write_failure(void)
+{
+   struct retro_vfs_interface_info info;
+   const uint8_t *view = NULL;
+   char byte = 0;
+   RFILE *fp;
+   reset_counters();
+   shim_iface.view = shim_view;
+   info.required_interface_version = 7;
+   info.iface = &shim_iface;
+   filestream_vfs_init(&info);
+   fp = filestream_open(FIXTURE_PATH, RETRO_VFS_FILE_ACCESS_READ_WRITE
+         | RETRO_VFS_FILE_ACCESS_UPDATE_EXISTING,
+         RETRO_VFS_FILE_ACCESS_HINT_NONE);
+   CHECK(fp != NULL, "transition: opened update stream");
+   if (!fp)
+   {
+      install_shim_vfs();
+      return;
+   }
+   CHECK(filestream_write(fp, fixture, 1) == 1, "transition: wrote first byte");
+   vfs_seek_fails = true;
+   CHECK(filestream_view(fp, 1, &view) == -1 && !view,
+         "transition: no loan after failed seek");
+   CHECK(view_calls == 0, "transition: no backend view");
+   CHECK(filestream_error(fp), "transition: view reported failed seek");
+   CHECK(filestream_read(fp, &byte, 1) == -1,
+         "transition: fallback read must still synchronize");
+   CHECK(filestream_getc(fp) == EOF, "transition: refuse lookahead refill");
+   CHECK(vfs_read_calls == 0, "transition: no backend read");
+   vfs_seek_fails = false;
+   CHECK(filestream_read(fp, &byte, 1) == 1 && byte == fixture[1],
+         "transition: retry at original position");
+   filestream_close(fp);
+   install_shim_vfs();
+}
+
 static void case_rewind_failure(void)
 {
    const struct retro_vfs_span spans[] = { { "x", 1 }, { "y", 1 } };
@@ -777,6 +823,7 @@ int main(void)
    case_alloc_falls_back_to_smaller();
    case_smaller_buffer_is_kept();
    case_transient_alloc_failure_recovers();
+   case_read_after_write_failure();
    case_rewind_failure();
    case_getline();
 
