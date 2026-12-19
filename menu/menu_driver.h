@@ -1126,6 +1126,10 @@ static INLINE bool menu_setting_has_fixed_diagram_for(enum msg_hash_enums id, un
           || id == MENU_ENUM_LABEL_VIDEO_VIEWPORT_BIAS_Y;
    return type == ST_UINT
          && (id == MENU_ENUM_LABEL_AUDIO_OUTPUT_LAYOUT
+          || id == MENU_ENUM_LABEL_AUDIO_RESAMPLER_QUALITY
+#ifdef HAVE_MICROPHONE
+          || id == MENU_ENUM_LABEL_MICROPHONE_RESAMPLER_QUALITY
+#endif
           || id == MENU_ENUM_LABEL_SAVESTATE_SLOT_SIZE
           || id == MENU_ENUM_LABEL_SAVESTATE_MAX_KEEP
           || id == MENU_ENUM_LABEL_REPLAY_MAX_KEEP
@@ -1258,15 +1262,11 @@ static INLINE bool menu_setting_is_choice_for(enum msg_hash_enums id, unsigned t
    return type == ST_STRING_OPTIONS
       || (type == ST_UINT
          && (id == MENU_ENUM_LABEL_AUDIO_FORMAT_NEGOTIATION
-          || id == MENU_ENUM_LABEL_AUDIO_RESAMPLER_QUALITY
           || id == MENU_ENUM_LABEL_VIDEO_DRIVER_PACING
           || id == MENU_ENUM_LABEL_MENU_RGUI_THUMBNAIL_DOWNSCALER
           || id == MENU_ENUM_LABEL_INPUT_TOUCH_SCALE
 #ifdef HAVE_OVERLAY
           || id == MENU_ENUM_LABEL_INPUT_OVERLAY_MOUSE_ALT_TWO_TOUCH_INPUT
-#endif
-#ifdef HAVE_MICROPHONE
-          || id == MENU_ENUM_LABEL_MICROPHONE_RESAMPLER_QUALITY
 #endif
 #if defined(HAVE_COMPRESSION) && defined(HAVE_RZSTD)
           || id == MENU_ENUM_LABEL_SAVE_COMPRESSION_CODEC

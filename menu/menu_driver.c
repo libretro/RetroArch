@@ -5232,6 +5232,27 @@ static void menu_diagram_draw(const menu_entry_t *entry,
       return;
    }
 #endif
+   if (id == MENU_ENUM_LABEL_AUDIO_RESAMPLER_QUALITY
+#ifdef HAVE_MICROPHONE
+         || id == MENU_ENUM_LABEL_MICROPHONE_RESAMPLER_QUALITY
+#endif
+      )
+   {
+      /* Each pair of samples represents one requested quality level.
+       * Keep an unranked baseline for the resampler's own choice. */
+      static const uint8_t peaks[] = {1, 2, 1, 3, 2, 3, 1, 2, 3, 1};
+      if (value > RESAMPLER_QUALITY_HIGHEST)
+         return;
+      for (i = 0; i < ARRAY_SIZE(peaks); i++)
+      {
+         bool active = i < 2 * value;
+         int h = active ? peaks[i] * u : 0;
+         rect(ctx, dims, x + ((int)i * 3 - 15) * u, y - h,
+               2 * u, 2 * h + u,
+               active || value == RESAMPLER_QUALITY_DONTCARE ? color : idle);
+      }
+      return;
+   }
    if (id == MENU_ENUM_LABEL_AUDIO_OUTPUT_LAYOUT)
    {
       /* Top view of the requested layout. Keep the non-directional
