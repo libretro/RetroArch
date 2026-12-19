@@ -71,6 +71,26 @@ int main(void)
       return 1;
    for (i = 0; i < FILE_BYTES; i++)
       data[i] = at(i);
+   /* Read the entire small file before any read-ahead, then seek
+    * back for partial reads. The first buffer belongs to the caller. */
+   CHECK(filestream_write_file(path, data, 4097));
+   f = filestream_open(path, RETRO_VFS_FILE_ACCESS_READ,
+         RETRO_VFS_FILE_ACCESS_HINT_NONE);
+   CHECK(f != NULL);
+   if (!f)
+      return 1;
+   CHECK(filestream_read(f, buf, 4097) == 4097);
+   CHECK(same(buf, 0, 4097));
+   CHECK(filestream_tell(f) == 4097);
+   CHECK(filestream_read(f, buf, 1) == 0);
+   memset(buf, 0, 4097);
+   CHECK(filestream_seek(f, 17, RETRO_VFS_SEEK_POSITION_START) >= 0);
+   CHECK(filestream_read(f, buf, 3) == 3);
+   CHECK(filestream_read(f, buf + 3, 4094) == 4077);
+   CHECK(same(buf, 17, 4080));
+   CHECK(filestream_tell(f) == 4097);
+   filestream_close(f);
+
    CHECK(filestream_write_file(path, data, FILE_BYTES));
    free(data);
 

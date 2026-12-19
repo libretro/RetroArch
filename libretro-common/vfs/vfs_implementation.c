@@ -375,9 +375,9 @@ static void vfs_unix_to_filetime(int64_t unix_s, FILETIME *ft)
 #define RFILE_HINT_SIZE_STALE (1 << 14)
 
 /* A stream on Windows NT opens a handle of its own rather than a C
- * runtime FILE, keeps its own position and a 64 KiB buffer, and reads
- * and writes at offsets - with no CRT lock or buffer on the way, and its
- * reads and writes at offsets on the same handle. The buffer holds what
+ * runtime FILE, keeps its own position and buffers up to 64 KiB.
+ * Reads and writes use offsets on the same handle, without a CRT lock
+ * or buffer along the way. The native buffer holds what
  * was last read or a run of writes not yet in the file, never both.
  * VFS_WIN32_NO_NATIVE keeps the C runtime;
  * samples/file/vfs/vfs_native_bench.c times the two. */
@@ -942,7 +942,7 @@ static enum vfs_native_result vfs_native_open(
    wchar_t *wide;
    HANDLE   h;
    DWORD    hi = 0, lo;
-   char    *buf;
+   char    *buf     = NULL;
    bool     write   = mode != RETRO_VFS_FILE_ACCESS_READ;
    DWORD    access  = write ? (GENERIC_READ | GENERIC_WRITE) : GENERIC_READ;
    DWORD    share   = write ? (FILE_SHARE_READ | FILE_SHARE_WRITE)
@@ -974,7 +974,7 @@ static enum vfs_native_result vfs_native_open(
    vfs_wide_free(wide, wide_buf);
    lo = GetFileSize(h, &hi);
    if (     (lo == INVALID_FILE_SIZE && GetLastError() != NO_ERROR)
-         || !(buf = (char*)malloc(VFS_NATIVE_BUF)))
+         || (write && !(buf = (char*)malloc(VFS_NATIVE_BUF))))
    {
       CloseHandle(h);
       return VFS_NATIVE_RETRY;
@@ -1149,7 +1149,15 @@ static int64_t vfs_native_read(libretro_vfs_implementation_file *stream,
          stream->npos += n;
          continue;
       }
-      if (len >= VFS_NATIVE_BUF)
+      /* A read-only handle needs scratch only for read-ahead. For a
+       * whole file read use the caller's storage even below 64 KiB.
+       * The size at open is a hint, never a cap on a growing file.
+       * If scratch allocation fails, direct reads still work. */
+      if (!stream->buf && len < VFS_NATIVE_BUF
+            && at < (uint64_t)stream->size
+            && len < (uint64_t)stream->size - at)
+         stream->buf = (char*)malloc(VFS_NATIVE_BUF);
+      if (!stream->buf || len >= VFS_NATIVE_BUF)
       {
          if ((got = vfs_win32_io(stream->fh, NULL, p, len, at, false)) < 0)
             break;
