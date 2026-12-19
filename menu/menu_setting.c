@@ -18161,7 +18161,10 @@ static void setting_append_list_video_screen_display(
       const char *name;
       enum msg_hash_enums row;
       enum msg_hash_enums label;
-   } insets[] = {
+   } rows[] = {
+      { MENU_ENUM_LABEL_VIDEO_SCREEN_DISPLAY_STR,
+        MENU_ENUM_LABEL_VIDEO_SCREEN_DISPLAY,
+        MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_DISPLAY },
       { MENU_ENUM_LABEL_VIDEO_SCREEN_CORNER_STR,
         MENU_ENUM_LABEL_VIDEO_SCREEN_CORNER,
         MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_CORNER },
@@ -18170,8 +18173,7 @@ static void setting_append_list_video_screen_display(
         MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_SIZE },
       { MENU_ENUM_LABEL_VIDEO_SCREEN_OPACITY_STR,
         MENU_ENUM_LABEL_VIDEO_SCREEN_OPACITY,
-        MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_OPACITY }
-   }, draws[] = {
+        MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_OPACITY },
       { MENU_ENUM_LABEL_VIDEO_SCREEN_SHADER_STR,
         MENU_ENUM_LABEL_VIDEO_SCREEN_SHADER,
         MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_SHADER },
@@ -18197,106 +18199,88 @@ static void setting_append_list_video_screen_display(
       unsigned r;
 
       setting_number_digits(number, sizeof(number), screen + 1);
-      setting_numbered_key(name, sizeof(name),
-            MENU_ENUM_LABEL_VIDEO_SCREEN_DISPLAY_STR, number);
-      snprintf(label, sizeof(label), msg_hash_to_str(
-               MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_DISPLAY), screen + 1);
-      CONFIG_STRING_ALT(
-            list, list_info,
-            setting_video_screen_display_value[screen],
-            sizeof(setting_video_screen_display_value[screen]),
-            name,
-            label,
-            "",
-            group_info,
-            subgroup_info,
-            parent_group,
-            setting_video_screen_display_change,
-            setting_video_screen_display_read);
-      /* Values from the platform's list, as the theme row has its own */
-      (*list)[list_info->index - 1].type         = ST_STRING_OPTIONS;
-      (*list)[list_info->index - 1].ui_type      = ST_UI_TYPE_STRING_COMBOBOX;
-      (*list)[list_info->index - 1].aux.values   = setting_video_screen_display_list[screen];
-      (*list)[list_info->index - 1].index_offset = screen;
-      if (!display)
-         display = setting_screen_actions(&(*list)[list_info->index - 1],
-               setting_string_action_left_video_screen_display,
-               setting_string_action_right_video_screen_display,
-               setting_string_action_ok_video_screen_display,
-               setting_string_action_start_video_screen_display,
-               setting_get_string_representation_video_screen_display);
-      (*list)[list_info->index - 1].actions = display;
-      MENU_SETTINGS_LIST_CURRENT_ADD_ENUM_IDX_PTR(list, list_info,
-            (enum msg_hash_enums)(MENU_ENUM_LABEL_VIDEO_SCREEN_DISPLAY + screen));
-
-      for (r = 0; r < ARRAY_SIZE(insets); r++)
+      for (r = 0; r < ARRAY_SIZE(rows); r++)
       {
-         setting_numbered_key(name, sizeof(name), insets[r].name, number);
-         snprintf(label, sizeof(label), msg_hash_to_str(insets[r].label),
-               screen + 1);
-         CONFIG_UINT_ALT(
-               list, list_info,
-               &setting_video_screen_inset_value[r][screen],
-               name,
-               label,
-               0,
-               group_info,
-               subgroup_info,
-               parent_group,
-               setting_video_screen_inset_change,
-               setting_video_screen_inset_read);
-         (*list)[list_info->index - 1].index_offset = screen;
-         /* Default, then the anchors or the percents */
-         menu_settings_list_current_add_range(list, list_info, 0,
-               r ? 100 : RETRO_VIDEO_SCREEN_ANCHOR_BOTTOM_RIGHT, r ? 5 : 1,
-               true, true);
-         if (!inset)
-            inset = setting_screen_actions(&(*list)[list_info->index - 1],
-                  setting_uint_action_left_video_screen_inset,
-                  setting_uint_action_right_video_screen_inset,
-                  setting_action_ok_uint,
-                  setting_video_screen_inset_start,
-                  setting_get_string_representation_video_screen_inset);
-         (*list)[list_info->index - 1].actions = inset;
-         MENU_SETTINGS_LIST_CURRENT_ADD_ENUM_IDX_PTR(list, list_info,
-               (enum msg_hash_enums)(insets[r].row + screen));
-      }
+         enum msg_hash_enums row = rows[r].row;
+         rarch_setting_t *setting;
+         const unsigned first_draw = 1 + ARRAY_SIZE(setting_video_screen_inset_value);
+         bool is_inset = r < first_draw;
 
-      for (r = 0; r < ARRAY_SIZE(draws); r++)
-      {
-         setting_numbered_key(name, sizeof(name), draws[r].name, number);
-         snprintf(label, sizeof(label), msg_hash_to_str(draws[r].label),
+         setting_numbered_key(name, sizeof(name), rows[r].name, number);
+         snprintf(label, sizeof(label), msg_hash_to_str(rows[r].label),
                screen + 1);
-         CONFIG_UINT_ALT(
-               list, list_info,
-               &setting_video_screen_draw_value[r][screen],
-               name,
-               label,
-               0,
-               group_info,
-               subgroup_info,
-               parent_group,
-               setting_video_screen_draw_change,
-               setting_video_screen_draw_read);
-         (*list)[list_info->index - 1].index_offset = screen;
+         /* Display comes first, followed by the inset and drawing
+          * values in the same order as their backing arrays. */
+         if (!r)
          {
-            bool is_shader = draws[r].row == MENU_ENUM_LABEL_VIDEO_SCREEN_SHADER;
+            CONFIG_STRING_ALT(list, list_info,
+                  setting_video_screen_display_value[screen],
+                  sizeof(setting_video_screen_display_value[screen]),
+                  name, label, "", group_info, subgroup_info, parent_group,
+                  setting_video_screen_display_change,
+                  setting_video_screen_display_read);
+         }
+         else
+         {
+            unsigned *values = is_inset
+                  ? setting_video_screen_inset_value[r - 1]
+                  : setting_video_screen_draw_value[r - first_draw];
+            CONFIG_UINT_ALT(list, list_info, &values[screen],
+                  name, label, 0, group_info, subgroup_info, parent_group,
+                  is_inset ? setting_video_screen_inset_change
+                           : setting_video_screen_draw_change,
+                  is_inset ? setting_video_screen_inset_read
+                           : setting_video_screen_draw_read);
+         }
+
+         setting = &(*list)[list_info->index - 1];
+         setting->index_offset = screen;
+         setting->enum_idx = (enum msg_hash_enums)(row + screen);
+         if (!r)
+         {
+            setting->type       = ST_STRING_OPTIONS;
+            setting->ui_type    = ST_UI_TYPE_STRING_COMBOBOX;
+            setting->aux.values = setting_video_screen_display_list[screen];
+            if (!display)
+               display = setting_screen_actions(setting,
+                     setting_string_action_left_video_screen_display,
+                     setting_string_action_right_video_screen_display,
+                     setting_string_action_ok_video_screen_display,
+                     setting_string_action_start_video_screen_display,
+                     setting_get_string_representation_video_screen_display);
+            setting->actions = display;
+         }
+         else if (is_inset)
+         {
+            bool corner = row == MENU_ENUM_LABEL_VIDEO_SCREEN_CORNER;
+            menu_settings_list_current_add_range(list, list_info, 0,
+                  corner ? RETRO_VIDEO_SCREEN_ANCHOR_BOTTOM_RIGHT : 100,
+                  corner ? 1 : 5, true, true);
+            if (!inset)
+               inset = setting_screen_actions(setting,
+                     setting_uint_action_left_video_screen_inset,
+                     setting_uint_action_right_video_screen_inset,
+                     setting_action_ok_uint,
+                     setting_video_screen_inset_start,
+                     setting_get_string_representation_video_screen_inset);
+            setting->actions = inset;
+         }
+         else
+         {
+            bool is_shader = row == MENU_ENUM_LABEL_VIDEO_SCREEN_SHADER;
             const setting_actions_t **cache = is_shader ? &shader : &draw;
             if (!*cache)
-               *cache = setting_screen_actions(&(*list)[list_info->index - 1],
+               *cache = setting_screen_actions(setting,
                      setting_uint_action_left_video_screen_draw,
                      setting_uint_action_right_video_screen_draw,
                      is_shader ? setting_action_ok_video_screen_shader : setting_action_ok_uint,
                      setting_video_screen_draw_start,
                      setting_get_string_representation_video_screen_draw);
-            (*list)[list_info->index - 1].actions = *cache;
+            setting->actions = *cache;
+            menu_settings_list_current_add_range(list, list_info, 0,
+                  setting_video_screen_draw_last(setting_video_screen_draw_pref(setting)),
+                  1, true, true);
          }
-         MENU_SETTINGS_LIST_CURRENT_ADD_ENUM_IDX_PTR(list, list_info,
-               (enum msg_hash_enums)(draws[r].row + screen));
-         /* Auto, then the values; Shader has no Auto */
-         menu_settings_list_current_add_range(list, list_info, 0,
-               setting_video_screen_draw_last(setting_video_screen_draw_pref(
-                     &(*list)[list_info->index - 1])), 1, true, true);
       }
    }
 }
