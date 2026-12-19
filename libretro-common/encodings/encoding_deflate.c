@@ -1972,15 +1972,24 @@ fast_again:
                          * in the fast loop. Split and overlapping matches
                          * still go through the careful path below. */
                         uint32_t back = dist - (uint32_t)out_pos;
-                        if (length <= back)
+                        /* As for matches in current output, the guard
+                         * allows a final 16-byte store. Keep every read
+                         * inside contiguous, initialized history. */
+                        uint32_t span = (length + 15) & ~15u;
+                        if (span <= back)
                         {
                            uint32_t idx = (s->wnext - back - s->wcur) & 32767;
-                           if (s->output_ring || idx + length <= 32768)
+                           if (s->output_ring || idx + span <= 32768)
                            {
                               const uint8_t *src = s->output_ring
                                  ? out + (s->output_ring - back)
                                  : s->window + idx;
-                              memcpy(out + out_pos, src, length);
+                              uint32_t offset = 0;
+                              do
+                              {
+                                 memcpy(out + out_pos + offset, src + offset, 16);
+                                 offset += 16;
+                              } while (offset < length);
                               out_pos += length;
                               continue;
                            }
