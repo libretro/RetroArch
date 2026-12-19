@@ -11028,7 +11028,6 @@ static enum menu_action ozone_parse_menu_entry_action(
    uintptr_t tag;
    size_t new_selection, selection;
    size_t selection_total;
-   bool is_current_entry_settings = false;
    struct menu_state *menu_st     = menu_state_get_ptr();
    menu_list_t *menu_list         = menu_st->entries.list;
    size_t menu_stack_size         = MENU_LIST_GET_STACK_SIZE(menu_list, 0);
@@ -11130,12 +11129,8 @@ static enum menu_action ozone_parse_menu_entry_action(
       return MENU_ACTION_ACCESSIBILITY_SPEAK_LABEL;
    }
 
-   /* Don't wiggle left or right if the current entry is a setting. This is
-      partially wrong because some settings don't use left and right to change their value, such as
-      free input fields (passwords...). This is good enough. */
-   is_current_entry_settings = ozone_is_current_entry_settings(selection);
-
-   /* Scan user inputs */
+   /* Only resolve the setting value when Left or Right reaches a
+    * boundary where it affects the cursor wiggle or opening More. */
    switch (action)
    {
       case MENU_ACTION_START:
@@ -11483,7 +11478,7 @@ static enum menu_action ozone_parse_menu_entry_action(
                even though the user pressed the left button */
             if (     !menu_navigation_wraparound_enable
                   && (selection == 0)
-                  && !is_current_entry_settings)
+                  && !ozone_is_current_entry_settings(selection))
                ozone_start_cursor_wiggle(ozone, MENU_ACTION_UP);
 
             if (      (ozone->flags2 & OZONE_FLAG2_SHOW_FULLSCREEN_THUMBNAILS)
@@ -11521,7 +11516,7 @@ static enum menu_action ozone_parse_menu_entry_action(
                      | OZONE_FLAG2_WANT_FULLSCREEN_THUMBNAILS))
                && (ozone->show_sidebar || (selection_total
                      && selection == selection_total - 1
-                     && !is_current_entry_settings))
+                     && !ozone_is_current_entry_settings(selection)))
                && ozone_open_more(ozone, menu_st))
             return MENU_ACTION_NOOP;
 
@@ -11540,7 +11535,7 @@ static enum menu_action ozone_parse_menu_entry_action(
                even though the user pressed the right button */
             else if (!menu_navigation_wraparound_enable
                   && selection == (selection_total - 1)
-                  && !is_current_entry_settings)
+                  && !ozone_is_current_entry_settings(selection))
                ozone_start_cursor_wiggle(ozone, MENU_ACTION_DOWN);
 
             if (     (ozone->flags2 & OZONE_FLAG2_SHOW_FULLSCREEN_THUMBNAILS)
