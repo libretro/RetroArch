@@ -564,62 +564,16 @@ static void android_keyboard_free(void)
     kbd_num = 0;
 }
 
-static bool android_input_lookup_name_prekitkat(char *s,
-      int *vendorId, int *productId, size_t len, int id)
-{
-   jobject name      = NULL;
-   jmethodID getName = NULL;
-   jobject device    = NULL;
-   jmethodID method  = NULL;
-   jclass    class   = 0;
-   const char *str   = NULL;
-   JNIEnv     *env   = (JNIEnv*)jni_thread_getenv();
-
-   if (!env)
-      return false;
-
-   FIND_CLASS(env, class, "android/view/InputDevice");
-   if (!class)
-      return false;
-
-   GET_STATIC_METHOD_ID(env, method, class, "getDevice",
-         "(I)Landroid/view/InputDevice;");
-   if (!method)
-      return false;
-
-   CALL_OBJ_STATIC_METHOD_PARAM(env, device, class, method, (jint)id);
-   if (!device)
-      return false;
-
-   GET_METHOD_ID(env, getName, class, "getName", "()Ljava/lang/String;");
-   if (!getName)
-      return false;
-
-   CALL_OBJ_METHOD(env, name, device, getName);
-   if (!name)
-      return false;
-
-   s[0] = '\0';
-   str  = (*env)->GetStringUTFChars(env, name, 0);
-   if (str)
-      strlcpy(s, str, len);
-   (*env)->ReleaseStringUTFChars(env, name, str);
-
-   return true;
-}
-
 static bool android_input_lookup_name(char *s,
       int *vendorId, int *productId, size_t len, int id)
 {
-   jmethodID getVendorId  = NULL;
-   jmethodID getProductId = NULL;
-   jmethodID getName      = NULL;
-   jobject device         = NULL;
-   jobject name           = NULL;
-   jmethodID method       = NULL;
-   jclass class           = NULL;
-   const char *str        = NULL;
-   JNIEnv     *env        = (JNIEnv*)jni_thread_getenv();
+   JNIEnv *env      = (JNIEnv*)jni_thread_getenv();
+   jclass class     = NULL;
+   jobject device   = NULL;
+   jstring name     = NULL;
+   jmethodID method = NULL;
+   const char *str;
+   bool found       = false;
 
    if (!env)
       return false;
@@ -631,41 +585,63 @@ static bool android_input_lookup_name(char *s,
    GET_STATIC_METHOD_ID(env, method, class, "getDevice",
          "(I)Landroid/view/InputDevice;");
    if (!method)
-      return false;
+      goto done;
 
    CALL_OBJ_STATIC_METHOD_PARAM(env, device, class, method, (jint)id);
    if (!device)
-      return false;
+      goto done;
 
-   GET_METHOD_ID(env, getName, class, "getName", "()Ljava/lang/String;");
-   if (!getName)
-      return false;
+   /* A stale port probe only needs to know whether the id resolves. */
+   if (!s)
+   {
+      found = true;
+      goto done;
+   }
 
-   CALL_OBJ_METHOD(env, name, device, getName);
+   GET_METHOD_ID(env, method, class, "getName", "()Ljava/lang/String;");
+   if (!method)
+      goto done;
+
+   CALL_OBJ_METHOD(env, name, device, method);
    if (!name)
-      return false;
+      goto done;
 
-   s[0] = '\0';
-
-   str = (*env)->GetStringUTFChars(env, name, 0);
-   if (str)
-      strlcpy(s, str, len);
+   str = (*env)->GetStringUTFChars(env, name, NULL);
+   if (!str)
+   {
+      JNI_EXCEPTION(env);
+      goto done;
+   }
+   strlcpy(s, str, len);
    (*env)->ReleaseStringUTFChars(env, name, str);
 
-   GET_METHOD_ID(env, getVendorId, class, "getVendorId", "()I");
-   if (!getVendorId)
-      return false;
+   if (vendorId && productId)
+   {
+      GET_METHOD_ID(env, method, class, "getVendorId", "()I");
+      if (!method)
+         goto done;
+      CALL_INT_METHOD(env, *vendorId, device, method);
 
-   CALL_INT_METHOD(env, *vendorId, device, getVendorId);
+      GET_METHOD_ID(env, method, class, "getProductId", "()I");
+      if (!method)
+         goto done;
+      CALL_INT_METHOD(env, *productId, device, method);
+   }
+   found = true;
 
-   GET_METHOD_ID(env, getProductId, class, "getProductId", "()I");
-   if (!getProductId)
-      return false;
+done:
+   if (name)
+      (*env)->DeleteLocalRef(env, name);
+   if (device)
+      (*env)->DeleteLocalRef(env, device);
+   (*env)->DeleteLocalRef(env, class);
+   return found;
+}
 
-   *productId = 0;
-   CALL_INT_METHOD(env, *productId, device, getProductId);
-
-   return true;
+static bool android_input_lookup_name_prekitkat(char *s,
+      int *vendorId, int *productId, size_t len, int id)
+{
+   return android_input_lookup_name(s, NULL, NULL, len, id);
 }
 
 static bool android_input_can_be_keyboard_jni(int id)
@@ -2070,16 +2046,10 @@ static int android_input_get_id_index_from_name(android_input_t *android,
    return -1;
 }
 
-static int android_input_recover_port(android_input_t *android, int id)
+static int android_input_recover_port(android_input_t *android, int id,
+      const char *device_name, int vendorId, int productId)
 {
-   char device_name[256] = { 0 };
-   int vendorId          = 0;
-   int productId         = 0;
-   int ret               = -1;
-
-   if (!engine_lookup_name(device_name, &vendorId,
-			   &productId, sizeof(device_name), id))
-       return -1;
+   int ret;
 
    /* A pad the OS reported as removed comes back to the slot it left,
     * whatever id it returns under. Its disconnect was reported to the
@@ -2108,9 +2078,6 @@ static int android_input_recover_port(android_input_t *android, int id)
 
    if (!input_config_get_android_disconnect_workaround())
    {
-      char stale_name[256];
-
-      stale_name[0] = '\0';
       /* Even without the user-facing disconnect workaround enabled,
        * rebind the device to its old port when the previously mapped
        * id has verifiably vanished (InputDevice.getDevice() returns
@@ -2118,8 +2085,8 @@ static int android_input_recover_port(android_input_t *android, int id)
        * ids across suspend/resume, which would otherwise burn one pad
        * slot per wake-up. If the old id still resolves, this is a
        * second identical controller and must get its own port. */
-      if (engine_lookup_name(stale_name, &vendorId, &productId,
-               sizeof(stale_name), android->pad_states[ret].id))
+      if (android_input_lookup_name(NULL, NULL, NULL, 0,
+               android->pad_states[ret].id))
           return -1;
    }
 
@@ -2215,6 +2182,11 @@ static void handle_hotplug(android_input_t *android,
 
    if (!engine_lookup_name(device_name, &vendorId,
             &productId, sizeof(device_name), id))
+      return;
+
+   *port = android_input_recover_port(android, id, device_name,
+         vendorId, productId);
+   if (*port >= 0)
       return;
 
    group = input_group_rule_find(android_group_rules, ANDROID_GROUP_RULES,
@@ -2407,9 +2379,6 @@ static int android_input_resolve_port(android_input_t *android,
 {
    int port     = android_input_get_id_port(android, id, source);
    *is_keyboard = android_input_event_is_keyboard(android, id, source);
-
-   if (port < 0 && !*is_keyboard)
-      port = android_input_recover_port(android, id);
 
    if (port < 0 && !*is_keyboard)
       handle_hotplug(android, android_app, &port, id, source);
