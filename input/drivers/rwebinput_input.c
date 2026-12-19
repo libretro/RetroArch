@@ -55,14 +55,16 @@ typedef struct rwebinput_key_to_code_map_entry
 typedef struct rwebinput_keyboard_event
 {
    uint32_t keycode;
-   uint32_t character;
-   uint16_t mod;
-   bool keydown;
+   /* Private to this queue. A Unicode scalar needs 21 bits and
+    * the callback only sets Shift, Ctrl, Alt and Meta. */
+   unsigned character : 21;
+   unsigned mod       : 10;
+   unsigned keydown   : 1;
 } rwebinput_keyboard_event_t;
 
 typedef struct rwebinput_keyboard_event_queue
 {
-   rwebinput_keyboard_event_t local[8];
+   rwebinput_keyboard_event_t local[12];
    rwebinput_keyboard_event_t *overflow;
    size_t count;
    size_t overflow_capacity;
@@ -275,7 +277,7 @@ static EM_BOOL rwebinput_keyboard_cb(int event_type,
          rwebinput_keyboard_event_t *tmp;
          if (capacity > SIZE_MAX / sizeof(*tmp) / 2)
             return EM_TRUE;
-         capacity = capacity ? capacity * 2 : 2 * ARRAY_SIZE(queue->local);
+         capacity = capacity ? capacity * 2 : 16;
          tmp = (rwebinput_keyboard_event_t*)realloc(queue->overflow,
                capacity * sizeof(*tmp));
          if (!tmp)
