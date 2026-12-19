@@ -474,8 +474,7 @@ static int filestream_rbuf_refill(RFILE *stream, bool consume_first)
    }
 
    if ((got = filestream_raw_read(stream, stream->rbuf,
-               (int64_t)stream->rbuf_cap)) <= 0
-         || (uint64_t)got > stream->rbuf_cap)
+               (int64_t)stream->rbuf_cap)) <= 0)
       return 0;
 
    stream->rbuf_at_end = false;
@@ -1420,7 +1419,7 @@ static void filestream_scan_extend(RFILE *stream)
       size_t space = stream->rbuf_cap - stream->rbuf_len;
       int64_t got = filestream_raw_read(stream,
             stream->rbuf + stream->rbuf_len, (int64_t)space);
-      if (got <= 0 || (uint64_t)got > space)
+      if (got <= 0)
       {
          stream->rbuf_at_end = got == 0;
          break;
@@ -1763,28 +1762,41 @@ static int64_t filestream_raw_read(RFILE *stream, void *s, int64_t len)
       return -1;
 
    output = filestream_backend_read(stream->hfile, s, len);
-   if (output == VFS_ERROR_RETURN_VALUE)
+   /* Reject both negative results and counts beyond the request. */
+   if ((uint64_t)output > (uint64_t)len)
+   {
       stream->err_flag = true;
+      return -1;
+   }
 
    return output;
 }
 
 int64_t filestream_read(RFILE *stream, void *s, int64_t len)
 {
-   if (stream && stream->rbuf_pos < stream->rbuf_len && len > 0)
+   if (!stream)
+      return -1;
+   if (len <= 0)
+   {
+      if (!len)
+         return 0;
+      stream->err_flag = true;
+      return -1;
+   }
+   if (stream->rbuf_pos < stream->rbuf_len)
    {
       int64_t rest;
       size_t drained = stream->rbuf_len - stream->rbuf_pos;
+      const uint8_t *span = stream->rbuf + stream->rbuf_pos;
 
-      if ((uint64_t)len < (uint64_t)drained)
-         drained = (size_t)len;
-      memcpy(s, stream->rbuf + stream->rbuf_pos, drained);
-      stream->rbuf_pos += drained;
-      if (stream->rbuf_pos == stream->rbuf_len)
+      if ((uint64_t)len < drained)
       {
-         stream->rbuf_pos = 0;
-         stream->rbuf_len = 0;
+         memcpy(s, span, (size_t)len);
+         stream->rbuf_pos += (size_t)len;
+         return len;
       }
+      memcpy(s, span, drained);
+      stream->rbuf_pos = stream->rbuf_len = 0;
       if ((int64_t)drained == len)
          return len;
 

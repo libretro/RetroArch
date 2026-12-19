@@ -158,6 +158,7 @@ static unsigned long vfs_read_calls;
 static bool          vfs_tell_fails;
 static bool          vfs_seek_fails;
 static unsigned      vfs_read_limit;
+static bool          vfs_read_overreports;
 
 static int64_t shim_seek(libretro_vfs_implementation_file *stream,
       int64_t offset, int whence)
@@ -179,6 +180,8 @@ static int64_t shim_read(libretro_vfs_implementation_file *stream,
       void *s, uint64_t len)
 {
    vfs_read_calls++;
+   if (vfs_read_overreports)
+      return (int64_t)len + 1;
    if (vfs_read_limit && len > vfs_read_limit)
       len = vfs_read_limit;
    return retro_vfs_file_read_impl(stream, s, len);
@@ -830,6 +833,37 @@ static void case_getc_short_reads(void)
    filestream_close(fp);
 }
 
+static void case_read_counts(void)
+{
+   RFILE *fp;
+   char bytes[8];
+   reset_counters();
+   fp = filestream_open(FIXTURE_PATH, RETRO_VFS_FILE_ACCESS_READ, 0);
+   CHECK(fp != NULL, "read counts: open fixture");
+   if (!fp)
+      return;
+   vfs_read_limit = 3;
+   CHECK(filestream_getc(fp) == fixture[0], "read counts: seed lookahead");
+   vfs_read_calls = 0;
+   CHECK(filestream_read(fp, bytes, 0) == 0 && !filestream_error(fp),
+         "read counts: empty request is a no-op");
+   CHECK(filestream_read(fp, bytes, -1) == -1 && filestream_error(fp)
+         && !vfs_read_calls && filestream_tell(fp) == 1,
+         "read counts: invalid length leaves lookahead and backend alone");
+   vfs_read_limit = 0;
+   vfs_read_overreports = true;
+   CHECK(filestream_read(fp, bytes, sizeof(bytes)) == 2
+         && !memcmp(bytes, fixture + 1, 2) && filestream_tell(fp) == 3,
+         "read counts: only report bytes drained before an invalid count");
+   filestream_rewind(fp);
+   CHECK(filestream_read(fp, bytes, sizeof(bytes)) == -1 && filestream_error(fp),
+         "read counts: reject an oversized backend result");
+   vfs_read_overreports = false;
+   CHECK(filestream_read(fp, bytes, sizeof(bytes)) == sizeof(bytes)
+         && !memcmp(bytes, fixture, sizeof(bytes)), "read counts: retry");
+   filestream_close(fp);
+}
+
 int main(void)
 {
    if (!make_fixture())
@@ -845,6 +879,7 @@ int main(void)
 
    case_baseline();
    case_getc_short_reads();
+   case_read_counts();
    case_tell_failure_is_latched();
    case_tell_latch_clears_on_seek();
    case_failed_seek_keeps_the_latch();
