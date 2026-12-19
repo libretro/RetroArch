@@ -13052,6 +13052,20 @@ static int pix16_find_last_state(const struct playlist_entry *e)
          pix16_scan_state_subdirs(dir, name, &slot, &best);
       }
    }
+   if (settings->bools.sort_savestates_by_content_enable)
+   {
+      bool core_first = string_is_equal(
+            settings->arrays.sort_savestates_precedence, "corename-contentdir");
+      bool subfolders = settings->bools.sort_savestates_by_content_subfolders_enable;
+      if (core_first || subfolders)
+      {
+         strlcpy(dir, base_dir, PATH_MAX_LENGTH);
+         runloop_save_sort_dir(settings, dir, PATH_MAX_LENGTH, content,
+               settings->bools.sort_savestates_enable ? core_name : NULL,
+               core_first, subfolders);
+         pix16_scan_states(dir, name, &slot, &best);
+      }
+   }
    free(buf);
    return slot;
 }
