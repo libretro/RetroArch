@@ -344,10 +344,18 @@ bool file_list_reserve(file_list_t *list, size_t nitems)
    if (nitems == list->capacity)
       return true;
 
-   if (!(new_data = (struct item_file*)realloc(list->list, nitems * item_size)))
-      return false;
-
-   memset(&new_data[list->capacity], 0, item_size * (nitems - list->capacity));
+   if (!list->list)
+   {
+      /* Let the allocator supply zeroed pages for large initial reserves. */
+      if (!(new_data = (struct item_file*)calloc(nitems, item_size)))
+         return false;
+   }
+   else
+   {
+      if (!(new_data = (struct item_file*)realloc(list->list, nitems * item_size)))
+         return false;
+      memset(&new_data[list->capacity], 0, item_size * (nitems - list->capacity));
+   }
 
    list->list     = new_data;
    list->capacity = nitems;

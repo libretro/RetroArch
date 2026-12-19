@@ -2298,6 +2298,15 @@ static int filebrowser_parse(
       menu_filebrowser_rows_t *rows = menu_filebrowser_rows;
       rows->source = str_list;
       rows->extensions = content_browser;
+      /* The staged walk already knows its row count. Reserve before the
+       * first insert so later batches need not relocate earlier rows.
+       * Keep incremental growth for sparse results and allocation failure. */
+      if (content_browser && !rows->search_count && list_size
+            && filebrowser_type != FILEBROWSER_SELECT_DIR
+            && filebrowser_type != FILEBROWSER_SCAN_DIR
+            && list_size < SIZE_MAX - info_list->size)
+         file_list_reserve(info_list, info_list->size + list_size
+               + (!path_is_compressed && allow_parent_directory));
       if (rows->extensions
             && rows->extension_mode == MENU_FILE_BROWSER_EXTENSION_DISPLAY_DUPLICATES_ONLY)
       {

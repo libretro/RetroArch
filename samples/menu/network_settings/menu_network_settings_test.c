@@ -143,12 +143,15 @@ static void smb_parent_navigation(const char *server_path)
 #if defined(HAVE_THREADS) && defined(RETRO_ATOMIC_HAS_PTR)
 static const menu_ctx_driver_t *rows_test_driver;
 static unsigned rows_test_inserts;
+static size_t rows_test_initial_capacity;
 static struct item_file *rows_test_items;
 
 static void rows_test_insert(void *userdata, file_list_t *list,
       const char *path, const char *fullpath, const char *label,
       size_t idx, unsigned type)
 {
+   if (!rows_test_initial_capacity)
+      rows_test_initial_capacity = list->capacity;
    rows_test_inserts++;
    rows_test_items = list->list;
    if (rows_test_driver->list_insert)
@@ -500,6 +503,7 @@ static void smb_progressive_browser(enum menu_action completion_action,
    *driver = *rows_test_driver;
    driver->list_insert = rows_test_insert;
    menu_st->driver_ctx = driver;
+   rows_test_initial_capacity = 0;
    rows_test_inserts = 0;
    menu_driver_iterate(menu_st, disp_get_ptr(), anim_get_ptr(), settings,
          completion_action, cpu_features_get_time_usec());
@@ -535,6 +539,10 @@ static void smb_progressive_browser(enum menu_action completion_action,
    CHECK(buf && buf->size == PREVIEW_FIXTURE_COUNT + 1 - (search_rom ? 1 : 0)
          && !menu_dirwalk_pending() && !menu_dirwalk_preview_active(),
          "SMB preview is replaced by the full listing without a loading row");
+   if (!search_rom)
+      CHECK(buf && rows_test_initial_capacity == buf->size
+            && buf->capacity == rows_test_initial_capacity,
+            "unfiltered SMB rows fit the initial reservation including the parent");
    CHECK(buf && buf->list == rows_test_items,
          "completed SMB menu is published by ownership transfer without copying rows");
    CHECK(selected && buf && menu_st->selection_ptr < buf->size
