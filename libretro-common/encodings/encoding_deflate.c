@@ -588,7 +588,6 @@ struct rinflate
    int            lengths_have;
    int            clcodes_read;
    int            clcode_built;
-   int            cl_pending_sym;  /* clcode sym awaiting its extra bits (-1 none) */
 
    /* symbol decode scratch (persist a pending copy across suspends) */
    uint32_t       copy_len;
@@ -639,7 +638,7 @@ static uint32_t rinf_getbits(struct rinflate *s, int n)
    return v;
 }
 
-/* The code-length alphabet uses only literal entries. */
+/* The code-length alphabet has its own compact lookup. */
 enum
 {
    RINF_TABLE_CL = 0,
@@ -788,17 +787,22 @@ static int rinf_build(struct rinf_huff *h, const uint8_t *lengths, int num,
       h->value[sym] = (uint16_t)i;
    }
 
-   /* Code-length codes use at most seven bits. Fill their 128 slots
-    * directly as literals in canonical order. */
+   /* Code-length codes fit in seven bits. Pack the total bit count
+    * alongside the code length so a repeat can be consumed at once. */
    if (table == RINF_TABLE_CL)
    {
+      static const uint8_t extra[19] = {
+         0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,2,3,7
+      };
       for (i = 0; i < k; i++)
       {
          int len = h->size[i];
          int c   = h->firstcode[len] + (i - h->firstsym[len]);
          int rev = rinf_rev8[c] >> (8 - len);
+         uint32_t sym = h->value[i];
+         uint32_t entry = (sym << 16) | ((len + extra[sym]) << 4) | len;
          for (; rev < (1 << RINF_CL_BITS); rev += 1 << len)
-            h->pfast[rev] = ((uint32_t)h->value[i] << 16) | RINF_PF_LIT | len;
+            h->pfast[rev] = entry;
       }
       return 1;
    }
@@ -857,14 +861,8 @@ static int rinf_build(struct rinf_huff *h, const uint8_t *lengths, int num,
    return 1;
 }
 
-/* Decode one symbol; returns -1 if not enough bits are buffered yet
- * (caller should suspend), otherwise the symbol. */
-static int rinf_decode_mask(struct rinflate *s, struct rinf_huff *h,
-      unsigned mask)
+static INLINE void rinf_refill(struct rinflate *s)
 {
-   int len, sym;
-   uint32_t rev, cur, f;
-
    /* Refill the bit buffer as full as it will go in a single pass, so
     * the common case needs no further input reads. */
    while (s->bitcnt <= 56 && s->in_pos < s->in_size)
@@ -872,8 +870,17 @@ static int rinf_decode_mask(struct rinflate *s, struct rinf_huff *h,
       s->bitbuf |= (uint64_t)s->in[s->in_pos++] << s->bitcnt;
       s->bitcnt += 8;
    }
+}
 
-   f = h->pfast[s->bitbuf & mask];
+/* Decode one symbol; returns -1 if not enough bits are buffered yet
+ * (caller should suspend), otherwise the symbol. */
+static int rinf_decode(struct rinflate *s, struct rinf_huff *h)
+{
+   int len, sym;
+   uint32_t rev, cur, f;
+
+   rinf_refill(s);
+   f = h->pfast[s->bitbuf & ((1u << RINF_FAST_BITS) - 1)];
    if (f)
    {
       len = f & 15;
@@ -914,11 +921,6 @@ static int rinf_decode_mask(struct rinflate *s, struct rinf_huff *h,
    return -2;
 }
 
-
-static INLINE int rinf_decode(struct rinflate *s, struct rinf_huff *h)
-{
-   return rinf_decode_mask(s, h, (1u << RINF_FAST_BITS) - 1);
-}
 
 /* order of code-length code lengths (RFC 1951 3.2.7) */
 static const uint8_t rinf_clc_order[19] = {
@@ -1096,7 +1098,6 @@ void rinflate_reset(void *data, int window_bits)
    s->lengths_have     = 0;
    s->clcodes_read     = 0;
    s->clcode_built     = 0;
-   s->cl_pending_sym   = 0;
 
    s->copy_len         = 0;
    s->copy_dist        = 0;
@@ -1448,7 +1449,6 @@ int rinflate_process(void *data, size_t *read, size_t *wrote)
                s->hclen = rinf_getbits(s, 4) + 4;
                s->clcodes_read = 0;
                s->clcode_built = 0;
-               s->cl_pending_sym = -1;
                /* Only the code-length alphabet has implicit zeros.
                 * The other two alphabets encode even zero runs. */
                memset(s->cl_lengths, 0, sizeof(s->cl_lengths));
@@ -1472,52 +1472,46 @@ int rinflate_process(void *data, size_t *read, size_t *wrote)
                   s->clcode_built = 1;
                }
             }
-            /* read hlit+hdist code lengths using clcode */
+            /* Code-length codes fit entirely in the seven-bit lookup.
+             * Leave a repeat and its extra bits in the bit buffer until
+             * both are available, even across input slices. */
             while (s->lengths_have < s->hlit + s->hdist)
             {
-               int sym = s->cl_pending_sym;
-               if (sym < 0)
+               uint32_t entry;
+               int total, sym;
+               if (s->bitcnt < RINF_CL_BITS + 7)
+                  rinf_refill(s);
+               entry = s->lencode.pfast[s->bitbuf & ((1u << RINF_CL_BITS) - 1)];
+               total = (entry >> 4) & 31;
+               if (total > s->bitcnt)
+                  goto suspend;
+               if (!total)
                {
-                  sym = rinf_decode_mask(s, &s->lencode,
-                        (1u << RINF_CL_BITS) - 1);
-                  if (sym == -1) goto suspend;
-                  if (sym < 0) { goto error; }
+                  if (s->bitcnt < RINF_CL_BITS) goto suspend;
+                  s->error = 1;
+                  goto error;
                }
+               sym = entry >> 16;
                if (sym < 16)
-               {
-                  s->cl_pending_sym = -1;
                   s->lengths[s->lengths_have++] = (uint8_t)sym;
-               }
                else
                {
-                  int repeat, val = 0;
-                  /* Remember the symbol so that, if we suspend waiting for
-                   * its extra bits, we do not re-decode (and re-consume)
-                   * on resume. */
-                  s->cl_pending_sym = sym;
+                  int bits = entry & 15;
+                  int repeat = (sym == 18 ? 11 : 3)
+                        + ((s->bitbuf >> bits) & ((1u << (total - bits)) - 1));
+                  int val = 0;
                   if (sym == 16)
                   {
-                     if (s->lengths_have == 0) { s->error = 1; goto error; }
-                     if (!rinf_need(s, 2)) goto suspend;
-                     repeat = 3 + rinf_getbits(s, 2);
+                     if (!s->lengths_have) { s->error = 1; goto error; }
                      val = s->lengths[s->lengths_have - 1];
                   }
-                  else if (sym == 17)
-                  {
-                     if (!rinf_need(s, 3)) goto suspend;
-                     repeat = 3 + rinf_getbits(s, 3);
-                  }
-                  else /* 18 */
-                  {
-                     if (!rinf_need(s, 7)) goto suspend;
-                     repeat = 11 + rinf_getbits(s, 7);
-                  }
-                  s->cl_pending_sym = -1;
                   if (s->lengths_have + repeat > s->hlit + s->hdist)
                      { s->error = 1; goto error; }
-                  while (repeat--)
-                     s->lengths[s->lengths_have++] = (uint8_t)val;
+                  memset(s->lengths + s->lengths_have, val, repeat);
+                  s->lengths_have += repeat;
                }
+               s->bitbuf >>= total;
+               s->bitcnt  -= total;
             }
             /* build lit/len and dist tables */
             s->fixed_loaded = 0;
