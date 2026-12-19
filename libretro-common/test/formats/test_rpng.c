@@ -445,7 +445,7 @@ END_TEST
  * and the interlaced image covers the Adam7 passes and pass 7 written
  * in place. */
 static size_t rpng_out_build_png(uint8_t *out, size_t out_size,
-      int interlace, uint8_t filter)
+      int interlace, uint8_t first, uint8_t filter)
 {
    uint8_t  raw[8 * 1024];
    uint8_t  ihdr[13];
@@ -465,7 +465,7 @@ static size_t rpng_out_build_png(uint8_t *out, size_t out_size,
          continue;
       for (y = oy; y < RPNG_SWEEP_H; y += sy)
       {
-         raw[rlen++] = filter;
+         raw[rlen++] = y == oy ? first : filter;
          for (x = ox; x < RPNG_SWEEP_W; x += sx)
          {
             raw[rlen++] = (uint8_t)(x * 7 + y);
@@ -527,7 +527,7 @@ static void rpng_out_check(int interlace, uint8_t filter, bool rgba)
    uint32_t  dst[STRIDE * RPNG_SWEEP_H];
    uint32_t *ref;
    unsigned  w = 0, h = 0, x, y;
-   size_t    len = rpng_out_build_png(png, sizeof(png), interlace, filter);
+   size_t    len = rpng_out_build_png(png, sizeof(png), interlace, filter, filter);
 
    ck_assert(len > 0);
    ref = rpng_out_decode(png, len, rgba, NULL, 0, &w, &h);
@@ -548,6 +548,35 @@ static void rpng_out_check(int interlace, uint8_t filter, bool rgba)
    free(ref);
 }
 
+START_TEST (test_rpng_first_row_filters)
+{
+   /* Each Adam7 pass has its own zero predecessor. Keep subsequent
+    * rows identical so they also check the retained first row. */
+   uint8_t png[24 * 1024];
+   int interlace;
+   for (interlace = 0; interlace <= 1; interlace++)
+   {
+      uint8_t first;
+      for (first = 2; first <= 4; first += 2)
+      {
+         unsigned w, h;
+         uint32_t *pixels, *ref;
+         size_t len = rpng_out_build_png(png, sizeof(png), interlace,
+               first == 2 ? 0 : 1, first);
+         ck_assert(len > 0);
+         ref = rpng_out_decode(png, len, true, NULL, 0, &w, &h);
+         len = rpng_out_build_png(png, sizeof(png), interlace, first, first);
+         ck_assert(len > 0);
+         pixels = rpng_out_decode(png, len, true, NULL, 0, &w, &h);
+         ck_assert(ref && pixels && w == RPNG_SWEEP_W && h == RPNG_SWEEP_H);
+         ck_assert(!memcmp(ref, pixels, w * h * sizeof(*ref)));
+         free(ref);
+         free(pixels);
+      }
+   }
+}
+END_TEST
+
 START_TEST (test_rpng_set_output_stride)
 {
    static const uint8_t filters[] = { 0, 1, 2, 3, 4 };
@@ -566,7 +595,7 @@ START_TEST (test_rpng_set_output_refused)
 {
    uint8_t  png[24 * 1024];
    uint32_t dst[RPNG_SWEEP_W * RPNG_SWEEP_H];
-   size_t   len = rpng_out_build_png(png, sizeof(png), 0, 0);
+   size_t   len = rpng_out_build_png(png, sizeof(png), 0, 0, 0);
    rpng_t  *r   = rpng_alloc();
    ck_assert(len > 0 && r != NULL);
    ck_assert(rpng_set_buf_ptr(r, png, len));
@@ -935,6 +964,7 @@ Suite *create_suite(void)
    tcase_add_test(tc_core, test_rpng_abandoned_decode_teardown_regular);
    tcase_add_test(tc_core, test_rpng_abandoned_decode_teardown_adam7);
    tcase_add_test(tc_core, test_rpng_ihdr_zero_dimensions_rejected);
+   tcase_add_test(tc_core, test_rpng_first_row_filters);
    tcase_add_test(tc_core, test_rpng_set_output_stride);
    tcase_add_test(tc_core, test_rpng_set_output_refused);
    tcase_add_test(tc_core, test_rpng_get_info);

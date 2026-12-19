@@ -549,7 +549,7 @@ static void rpng_filter_up(uint8_t *out,
  * All three helpers assume:
  *   - bpp == 4, pitch is a multiple of 4 (guaranteed by PNG spec for RGBA)
  *   - prev is a valid previous-line pointer (a zero line on row 0
- *     from rpng_prepare_lines)
+ *     from rpng_prepare_filter)
  *   - raw and decoded may alias (the original code memcpy's raw->decoded
  *     first; we do the filter in-place from raw directly)
  *
@@ -2693,6 +2693,15 @@ static INLINE bool rpng_needs_scratch(unsigned bpp)
 #endif
 }
 
+/* Up and the prefix Sub kernels can overwrite their input even
+ * at strides where the other SIMD filters need separate lines. */
+static INLINE bool rpng_filter_needs_scratch(unsigned filter, unsigned bpp)
+{
+   return filter != PNG_FILTER_NONE && filter != PNG_FILTER_UP
+         && (filter != PNG_FILTER_SUB || bpp == 3 || bpp == 6)
+         && rpng_needs_scratch(bpp);
+}
+
 static bool rpng_lines_reserve(struct rpng_process *pngp, size_t pitch,
       unsigned bpp)
 {
@@ -3165,11 +3174,7 @@ static int rpng_reverse_filter_copy_line(uint32_t *data,
    if (direct)
       dec = (uint8_t*)data;
 #if defined(RPNG_SIMD_SSE2) || defined(RPNG_SIMD_NEON)
-   else if (!(   filter == PNG_FILTER_NONE
-         || filter == PNG_FILTER_UP
-         || (filter == PNG_FILTER_SUB
-               && pngp->bpp != 3 && pngp->bpp != 6)
-         || !rpng_needs_scratch(pngp->bpp)))
+   else if (rpng_filter_needs_scratch(filter, pngp->bpp))
    {
       pngp->scratch_cur = (pngp->scratch_cur + 1) % 3;
       dec = pngp->scratch[pngp->scratch_cur];
@@ -3239,12 +3244,23 @@ static int rpng_reverse_filter_copy_line(uint32_t *data,
    return IMAGE_PROCESS_NEXT;
 }
 
-/* Unfiltered rows already live in the inflate ring. If a later row
- * needs scratch, retain its predecessor instead of starting at zero. */
-static bool rpng_prepare_lines(struct rpng_process *pngp)
+/* Only Average needs an explicit zero predecessor. On the first
+ * row of a pass Up adds nothing and Paeth picks the left byte. */
+static int rpng_prepare_filter(struct rpng_process *pngp, unsigned filter)
 {
+   if (!pngp->prev_line)
+   {
+      if (filter == PNG_FILTER_UP)
+         return PNG_FILTER_NONE;
+      if (filter == PNG_FILTER_PAETH)
+         filter = PNG_FILTER_SUB;
+   }
+   if ((pngp->prev_line || filter != PNG_FILTER_AVERAGE)
+         && !rpng_filter_needs_scratch(filter, pngp->bpp))
+      return (int)filter;
+
    if (!rpng_lines_reserve(pngp, pngp->pitch, pngp->bpp))
-      return false;
+      return -1;
    pngp->scratch[0] = pngp->lines;
    if (rpng_needs_scratch(pngp->bpp))
    {
@@ -3257,7 +3273,7 @@ static bool rpng_prepare_lines(struct rpng_process *pngp)
       memset(pngp->scratch[0], 0, pngp->pitch);
       pngp->prev_line = pngp->scratch[0];
    }
-   return true;
+   return (int)filter;
 }
 
 static int rpng_reverse_filter_regular_iterate(
@@ -3269,9 +3285,13 @@ static int rpng_reverse_filter_regular_iterate(
    if (pngp->h >= ihdr->height)
       goto end;
    filter = *pngp->inflate_buf;
-   if (filter != PNG_FILTER_NONE && !pngp->scratch[0]
-         && !rpng_prepare_lines(pngp))
-      return IMAGE_PROCESS_ERROR;
+   if (filter != PNG_FILTER_NONE && !pngp->scratch[0])
+   {
+      int first = rpng_prepare_filter(pngp, filter);
+      if (first < 0)
+         return IMAGE_PROCESS_ERROR;
+      filter = (unsigned)first;
+   }
 #if defined(RPNG_HAVE_PAIR_KERNELS)
    /* Wavefront pair: when the next two scanlines are fully inflated,
     * contiguous in the ring and carry the same chain-bound filter,
