@@ -69,6 +69,26 @@ const char *input_config_bind_map_get_desc(unsigned index)
    return "";
 }
 
+/* Capture uses the selected pad's automatic binds. This fixture has
+ * no custom labels for either the user or the pad. */
+static const struct input_bind_label capture_empty_label = { NULL, NULL };
+
+const struct retro_keybind *input_config_get_bind_auto(unsigned port, unsigned id)
+{
+   unsigned pad = settings.uints.input_joypad_index[port];
+   return pad < MAX_USERS ? &input_autoconf_binds[pad][id] : NULL;
+}
+
+const struct input_bind_label *input_config_bind_names(unsigned user, unsigned id)
+{
+   return &capture_empty_label;
+}
+
+const struct input_bind_label *input_autoconf_bind_names(unsigned port, unsigned id)
+{
+   return &capture_empty_label;
+}
+
 size_t input_config_get_bind_string(void *settings_data,
       char *s, const struct retro_keybind *bind,
       const struct retro_keybind *auto_bind,
