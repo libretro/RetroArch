@@ -1966,14 +1966,16 @@ bool config_get_char(config_file_t *conf, const char *key, char *in)
    return false;
 }
 
-/**
- * config_get_string:
- *
- * Extracts an allocated string in *in. This must be free()-d if
- * this function succeeds.
- *
- * @return true if found, otherwise false.
- **/
+static CONFIG_FILE_NOINLINE char *config_dup_value(
+      const struct config_entry_list *entry)
+{
+   size_t len = entry->value_len ? entry->value_len : strlen(entry->value);
+   char *value = (char*)malloc(len + 1);
+   if (value)
+      memcpy(value, entry->value, len + 1);
+   return value;
+}
+
 char *config_take_string_cached(config_file_t *conf, const char *key,
       uint16_t *cached_len)
 {
@@ -1989,10 +1991,8 @@ char *config_take_string_cached(config_file_t *conf, const char *key,
    {
       /* The string lives in the conf's adopted buffer: hand the
        * caller a copy it can own. */
-      size_t len = entry->value_len ? entry->value_len : strlen(entry->value);
-      if (!(value = (char*)malloc(len + 1)))
+      if (!(value = config_dup_value(entry)))
          return NULL;
-      memcpy(value, entry->value, len + 1);
    }
    else
       value = entry->value;
@@ -2010,6 +2010,7 @@ char *config_take_string(config_file_t *conf, const char *key)
    return config_take_string_cached(conf, key, NULL);
 }
 
+/* On success the caller owns *str. Leave it untouched on failure. */
 bool config_get_string(config_file_t *conf, const char *key, char **str)
 {
    const struct config_entry_list *entry = config_get_entry(conf, key);
@@ -2018,11 +2019,7 @@ bool config_get_string(config_file_t *conf, const char *key, char **str)
    if (!entry || !entry->value)
       return false;
 
-   /* strdup can fail; pre-patch the function claimed success with
-    * *str possibly left as NULL or uninitialised garbage.  Callers
-    * that don't defensively zero *str ahead of the call end up
-    * dereferencing a stale pointer. */
-   if (!(dup = strdup(entry->value)))
+   if (!(dup = config_dup_value(entry)))
       return false;
 
    *str = dup;

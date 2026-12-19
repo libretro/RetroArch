@@ -809,6 +809,9 @@ static void test_config_take_string(void)
       memset(large, 'x', 65536);
       large[65536] = '\0';
       config_set_string(cfg, "large", large);
+      if (!config_get_string(cfg, "large", &taken) || strcmp(taken, large))
+         abort();
+      free(taken);
       taken = config_take_string_cached(cfg, "large", &len);
       if (!taken || len || strcmp(taken, large))
          abort();
