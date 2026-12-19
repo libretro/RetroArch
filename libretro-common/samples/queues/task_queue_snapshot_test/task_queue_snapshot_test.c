@@ -749,6 +749,15 @@ static void test_cancel_slot(void)
    task_queue_cancel_deferred();
    check_cancel_slots_free();
 
+   /* Identical low 18 bits must not force all requests through
+    * the same five overflow slots. */
+   fail_allocation = 1;
+   for (i = 0; i < TASK_CANCEL_OVERFLOW; i++)
+      assert(task_queue_defer_cancel(1u + ((uint32_t)i << 18)));
+   assert(fail_allocation == 1);
+   task_queue_cancel_deferred();
+   check_cancel_slots_free();
+
    /* Fill adjacent overflow slots. A repeat can still find
     * a free slot outside that group without allocating. */
    fail_allocation = 1;

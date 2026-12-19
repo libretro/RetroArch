@@ -4535,10 +4535,12 @@ static bool task_queue_defer_cancel(uint32_t ident)
    bool available = !retro_atomic_load_relaxed_int(TASK_CANCEL_BUSY(i));
    if (!available)
    {
-      /* An odd step visits distinct slots in the power-of-two
+      /* Fold the upper half before selecting the six-bit slot index.
+       * An odd step visits distinct slots in the power-of-two
        * pool. IDs sharing a first probe need not compete for
        * the same four fallback slots. */
-      uint32_t base = ident ^ (ident >> 6) ^ (ident >> 12);
+      uint32_t mixed = ident ^ (ident >> 16);
+      uint32_t base = mixed ^ (mixed >> 6) ^ (mixed >> 12);
       uint32_t step = ident | 1u;
       unsigned probe;
       for (probe = 0; probe < TASK_CANCEL_PROBES; probe++)
