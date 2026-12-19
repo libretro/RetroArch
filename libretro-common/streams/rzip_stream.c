@@ -277,10 +277,8 @@ static bool rzipstream_read_file_header(rzipstream_t *stream)
                          |  (uint32_t)header_bytes[8]) == 0)
       return false;
 
-   /* Sanity-cap the declared chunk size.  Without this, a malformed
-    * RZIP can request a multi-gigabyte allocation on every chunk
-    * read -- and with the derived in_buf_size/out_buf_size multipliers
-    * that compounds to several times more. */
+   /* Bound decoded scratch and the compressed input limit derived
+    * from the declared chunk size. */
    if (stream->chunk_size > RZIP_MAX_CHUNK_SIZE)
       return false;
 
@@ -296,6 +294,11 @@ static bool rzipstream_read_file_header(rzipstream_t *stream)
                    |  (uint64_t)header_bytes[12]) == 0)
       return false;
 
+   /* Partial reads and views need at most one decoded chunk, or
+    * the entire file if smaller. Whole chunks can still inflate
+    * directly into the caller's destination without this scratch. */
+   stream->out_buf_size = stream->size < stream->chunk_size
+         ? (uint32_t)stream->size : stream->chunk_size;
    stream->is_compressed = true;
    return true;
 }
@@ -496,10 +499,6 @@ static bool rzipstream_init_stream(
 
       if (!(stream->inflate_stream = stream->inflate_backend->stream_new()))
          return false;
-
-      /* A complete VFS loan needs no input scratch. Whole chunks
-       * inflate into the caller's destination without output scratch. */
-      stream->out_buf_size = stream->chunk_size + (stream->chunk_size >> 2);
    }
 
    /* Writers allocate input scratch only for partial chunks, and
