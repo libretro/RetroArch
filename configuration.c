@@ -2072,13 +2072,12 @@ bool config_overlay_enable_default(void)
 #endif
 }
 
-static struct config_array_setting *populate_settings_array(
-      settings_t *settings, int *size)
+static struct config_array_setting *populate_settings_array_into(
+      settings_t *settings, int *size, struct config_array_setting *tmp)
 {
    unsigned i                           = 0;
    unsigned count                       = 0;
    unsigned cap                         = SETTINGS_ARRAY_COUNT_MAX;
-   struct config_array_setting  *tmp    = (struct config_array_setting*)calloc(SETTINGS_ARRAY_COUNT_MAX, sizeof(struct config_array_setting));
 
    if (!tmp)
       return NULL;
@@ -2259,13 +2258,20 @@ static struct config_array_setting *populate_settings_array(
    return tmp;
 }
 
-static struct config_path_setting *populate_settings_path(
+static struct config_array_setting *populate_settings_array(
       settings_t *settings, int *size)
+{
+   return populate_settings_array_into(settings, size,
+         (struct config_array_setting*)calloc(SETTINGS_ARRAY_COUNT_MAX,
+               sizeof(struct config_array_setting)));
+}
+
+static struct config_path_setting *populate_settings_path_into(
+      settings_t *settings, int *size, struct config_path_setting *tmp)
 {
    unsigned count = 0;
    recording_state_t *recording_st     = recording_state_get_ptr();
    unsigned cap                         = SETTINGS_PATH_COUNT_MAX;
-   struct config_path_setting  *tmp    = (struct config_path_setting*)calloc(SETTINGS_PATH_COUNT_MAX, sizeof(struct config_path_setting));
 
    if (!tmp)
       return NULL;
@@ -2383,6 +2389,14 @@ static struct config_path_setting *populate_settings_path(
    *size = count;
 
    return tmp;
+}
+
+static struct config_path_setting *populate_settings_path(
+      settings_t *settings, int *size)
+{
+   return populate_settings_path_into(settings, size,
+         (struct config_path_setting*)calloc(SETTINGS_PATH_COUNT_MAX,
+               sizeof(struct config_path_setting)));
 }
 
 #if defined(__APPLE__) && defined(HAVE_VULKAN)
@@ -3054,11 +3068,10 @@ static const struct config_bool_row config_bool_rows[] = {
 };
 CONFIG_ROWS_ADD(bool, bool)
 
-static struct config_bool_setting *populate_settings_bool(
-      settings_t *settings, int *size)
+static struct config_bool_setting *populate_settings_bool_into(
+      settings_t *settings, int *size, struct config_bool_setting *tmp)
 {
    unsigned cap                         = SETTINGS_BOOL_COUNT_MAX;
-   struct config_bool_setting  *tmp    = (struct config_bool_setting*)calloc(SETTINGS_BOOL_COUNT_MAX, sizeof(struct config_bool_setting));
    unsigned count                      = 0;
 
    if (!tmp)
@@ -3248,6 +3261,14 @@ static struct config_bool_setting *populate_settings_bool(
    *size = count;
 
    return tmp;
+}
+
+static struct config_bool_setting *populate_settings_bool(
+      settings_t *settings, int *size)
+{
+   return populate_settings_bool_into(settings, size,
+         (struct config_bool_setting*)calloc(SETTINGS_BOOL_COUNT_MAX,
+               sizeof(struct config_bool_setting)));
 }
 
 static const struct config_float_row config_float_rows[] = {
@@ -3863,12 +3884,11 @@ static const struct config_float_row config_float_rows[] = {
 };
 CONFIG_ROWS_ADD(float, float)
 
-static struct config_float_setting *populate_settings_float(
-      settings_t *settings, int *size)
+static struct config_float_setting *populate_settings_float_into(
+      settings_t *settings, int *size, struct config_float_setting *tmp)
 {
    unsigned count = 0;
    unsigned cap                         = SETTINGS_FLOAT_COUNT_MAX;
-   struct config_float_setting  *tmp      = (struct config_float_setting*)calloc(SETTINGS_FLOAT_COUNT_MAX, sizeof(struct config_float_setting));
 
    if (!tmp)
       return NULL;
@@ -3900,6 +3920,14 @@ static struct config_float_setting *populate_settings_float(
    *size = count;
 
    return tmp;
+}
+
+static struct config_float_setting *populate_settings_float(
+      settings_t *settings, int *size)
+{
+   return populate_settings_float_into(settings, size,
+         (struct config_float_setting*)calloc(SETTINGS_FLOAT_COUNT_MAX,
+               sizeof(struct config_float_setting)));
 }
 
 static const struct config_uint_row config_uint_rows[] = {
@@ -4546,12 +4574,11 @@ static const struct config_uint_row config_uint_rows[] = {
 };
 CONFIG_ROWS_ADD(uint, unsigned)
 
-static struct config_uint_setting *populate_settings_uint(
-      settings_t *settings, int *size)
+static struct config_uint_setting *populate_settings_uint_into(
+      settings_t *settings, int *size, struct config_uint_setting *tmp)
 {
    unsigned count                     = 0;
    unsigned cap                         = SETTINGS_UINT_COUNT_MAX;
-   struct config_uint_setting  *tmp   = (struct config_uint_setting*)calloc(SETTINGS_UINT_COUNT_MAX, sizeof(struct config_uint_setting));
 
    if (!tmp)
       return NULL;
@@ -4690,12 +4717,19 @@ static struct config_uint_setting *populate_settings_uint(
    return tmp;
 }
 
-static struct config_size_setting *populate_settings_size(
+static struct config_uint_setting *populate_settings_uint(
       settings_t *settings, int *size)
+{
+   return populate_settings_uint_into(settings, size,
+         (struct config_uint_setting*)calloc(SETTINGS_UINT_COUNT_MAX,
+               sizeof(struct config_uint_setting)));
+}
+
+static struct config_size_setting *populate_settings_size_into(
+      settings_t *settings, int *size, struct config_size_setting *tmp)
 {
    unsigned count                     = 0;
    unsigned cap                         = SETTINGS_SIZE_COUNT_MAX;
-   struct config_size_setting  *tmp   = (struct config_size_setting*)calloc(SETTINGS_SIZE_COUNT_MAX, sizeof(struct config_size_setting));
 
    if (!tmp)
       return NULL;
@@ -4705,6 +4739,14 @@ static struct config_size_setting *populate_settings_size(
    *size = count;
 
    return tmp;
+}
+
+static struct config_size_setting *populate_settings_size(
+      settings_t *settings, int *size)
+{
+   return populate_settings_size_into(settings, size,
+         (struct config_size_setting*)calloc(SETTINGS_SIZE_COUNT_MAX,
+               sizeof(struct config_size_setting)));
 }
 
 static const struct config_int_row config_int_rows[] = {
@@ -5318,12 +5360,11 @@ static const struct config_int_row config_int_rows[] = {
 };
 CONFIG_ROWS_ADD(int, int)
 
-static struct config_int_setting *populate_settings_int(
-      settings_t *settings, int *size)
+static struct config_int_setting *populate_settings_int_into(
+      settings_t *settings, int *size, struct config_int_setting *tmp)
 {
    unsigned count                     = 0;
    unsigned cap                         = SETTINGS_INT_COUNT_MAX;
-   struct config_int_setting  *tmp    = (struct config_int_setting*)calloc(SETTINGS_INT_COUNT_MAX, sizeof(struct config_int_setting));
 
    if (!tmp)
       return NULL;
@@ -5993,6 +6034,14 @@ static struct config_int_setting *populate_settings_int(
    *size = count;
 
    return tmp;
+}
+
+static struct config_int_setting *populate_settings_int(
+      settings_t *settings, int *size)
+{
+   return populate_settings_int_into(settings, size,
+         (struct config_int_setting*)calloc(SETTINGS_INT_COUNT_MAX,
+               sizeof(struct config_int_setting)));
 }
 
 /* Only for fixed-size settings buffers. Include the terminator so
@@ -7332,13 +7381,28 @@ static void config_baseline_apply_defaults(
    }
 }
 
+/* Each table is consumed before the next one is populated. */
+struct config_baseline_scratch
+{
+   settings_t settings;
+   union
+   {
+      struct config_bool_setting bools[SETTINGS_BOOL_COUNT_MAX];
+      struct config_int_setting ints[SETTINGS_INT_COUNT_MAX];
+      struct config_uint_setting uints[SETTINGS_UINT_COUNT_MAX];
+      struct config_size_setting sizes[SETTINGS_SIZE_COUNT_MAX];
+      struct config_float_setting floats[SETTINGS_FLOAT_COUNT_MAX];
+      struct config_array_setting arrays[SETTINGS_ARRAY_COUNT_MAX];
+      struct config_path_setting paths[SETTINGS_PATH_COUNT_MAX];
+   } rows;
+};
+
 /* Fills @baseline from @conf over @defaults. With neither, takes the
  * live settings as they are: the defaults, before any file is loaded */
 static bool config_baseline_build(config_baseline_t *baseline,
       config_file_t *conf, const config_baseline_t *defaults)
 {
    unsigned i;
-   bool ret                     = false;
    int bool_count               = SETTINGS_BOOL_COUNT_MAX;
    int int_count                = SETTINGS_INT_COUNT_MAX;
    int uint_count               = SETTINGS_UINT_COUNT_MAX;
@@ -7356,10 +7420,10 @@ static bool config_baseline_build(config_baseline_t *baseline,
    /* Only the numeric fields preceding arrays need a writable copy.
     * During default capture, borrow live strings until they are copied
     * into the pool. Later builds read missing strings from that pool. */
-   settings_t *scratch          = defaults
-         ? (settings_t*)calloc(1, sizeof(*scratch))
-         : (settings_t*)malloc(sizeof(*scratch));
-   settings_t *strings          = defaults ? scratch : config_st;
+   struct config_baseline_scratch *work =
+         (struct config_baseline_scratch*)malloc(sizeof(*work));
+   settings_t *scratch;
+   settings_t *strings;
 
    baseline->num_count  = 0;
    baseline->size_count = 0;
@@ -7367,17 +7431,21 @@ static bool config_baseline_build(config_baseline_t *baseline,
    baseline->ext_count = 0;
    baseline->pool_used = 0;
 
-   if (!scratch)
+   if (!work)
       return false;
+   scratch = &work->settings;
+   strings = defaults ? scratch : config_st;
    if (!defaults)
       memcpy(scratch, config_st, offsetof(settings_t, arrays));
-   if (defaults)
+   else
+   {
+      memset(scratch, 0, offsetof(settings_t, arrays));
       config_baseline_apply_defaults(defaults, scratch);
+   }
 
    /* Only one row table is needed at a time. */
-   bools = populate_settings_bool(scratch, &bool_count);
-   if (!bools)
-      goto end;
+   memset(work->rows.bools, 0, sizeof(work->rows.bools));
+   bools = populate_settings_bool_into(scratch, &bool_count, work->rows.bools);
    for (i = 0; i < (unsigned)bool_count; i++)
    {
       if (config_baseline_add(baseline, scratch, bools[i].ptr,
@@ -7395,11 +7463,9 @@ static bool config_baseline_build(config_baseline_t *baseline,
          }
       }
    }
-   free(bools);
 
-   ints = populate_settings_int(scratch, &int_count);
-   if (!ints)
-      goto end;
+   memset(work->rows.ints, 0, sizeof(work->rows.ints));
+   ints = populate_settings_int_into(scratch, &int_count, work->rows.ints);
    for (i = 0; i < (unsigned)int_count; i++)
    {
       enum config_baseline_type type = CONFIG_BASELINE_INT;
@@ -7414,11 +7480,9 @@ static bool config_baseline_build(config_baseline_t *baseline,
             && config_get_int(conf, ints[i].ident, &value))
          cfg_int_set(&ints[i], value);
    }
-   free(ints);
 
-   uints = populate_settings_uint(scratch, &uint_count);
-   if (!uints)
-      goto end;
+   memset(work->rows.uints, 0, sizeof(work->rows.uints));
+   uints = populate_settings_uint_into(scratch, &uint_count, work->rows.uints);
    for (i = 0; i < (unsigned)uint_count; i++)
    {
       enum config_baseline_type type = CONFIG_BASELINE_UINT;
@@ -7447,11 +7511,9 @@ static bool config_baseline_build(config_baseline_t *baseline,
          }
       }
    }
-   free(uints);
 
-   sizes = populate_settings_size(scratch, &size_count);
-   if (!sizes)
-      goto end;
+   memset(work->rows.sizes, 0, sizeof(work->rows.sizes));
+   sizes = populate_settings_size_into(scratch, &size_count, work->rows.sizes);
    for (i = 0; i < (unsigned)size_count; i++)
    {
       if (config_baseline_add(baseline, scratch, sizes[i].ptr,
@@ -7466,11 +7528,9 @@ static bool config_baseline_build(config_baseline_t *baseline,
             *sizes[i].ptr = *sizes[i].ptr * 1024 * 1024;
       }
    }
-   free(sizes);
 
-   floats = populate_settings_float(scratch, &float_count);
-   if (!floats)
-      goto end;
+   memset(work->rows.floats, 0, sizeof(work->rows.floats));
+   floats = populate_settings_float_into(scratch, &float_count, work->rows.floats);
    for (i = 0; i < (unsigned)float_count; i++)
    {
       if (config_baseline_add(baseline, scratch, floats[i].ptr,
@@ -7488,7 +7548,6 @@ static bool config_baseline_build(config_baseline_t *baseline,
          }
       }
    }
-   free(floats);
 
    for (i = 0; i < MAX_USERS; i++)
    {
@@ -7562,8 +7621,11 @@ static bool config_baseline_build(config_baseline_t *baseline,
    {
       const struct config_entry_list *entry = conf
             ? config_get_entry(conf, "cheevos_leaderboards_enable") : NULL;
-      config_migrate_leaderboards(scratch, entry
-            ? entry->value : strings->arrays.cheevos_leaderboards_enable);
+      if (entry)
+         config_migrate_leaderboards(scratch, entry->value);
+      else if (!defaults)
+         config_migrate_leaderboards(scratch,
+               strings->arrays.cheevos_leaderboards_enable);
    }
 #endif
 
@@ -7610,18 +7672,15 @@ static bool config_baseline_build(config_baseline_t *baseline,
       }
    }
 
-   arrays = populate_settings_array(strings, &array_count);
-   if (!arrays)
-      goto end;
+   memset(work->rows.arrays, 0, sizeof(work->rows.arrays));
+   arrays = populate_settings_array_into(strings, &array_count, work->rows.arrays);
    for (i = 0; i < (unsigned)array_count; i++)
       if (arrays[i].flags & CFG_BOOL_FLG_HANDLE)
          config_baseline_add_string(baseline, defaults, strings, arrays[i].ptr,
                arrays[i].ident, conf, false);
-   free(arrays);
 
-   paths = populate_settings_path(strings, &path_count);
-   if (!paths)
-      goto end;
+   memset(work->rows.paths, 0, sizeof(work->rows.paths));
+   paths = populate_settings_path_into(strings, &path_count, work->rows.paths);
    for (i = 0; i < (unsigned)path_count; i++)
       if (   (paths[i].flags & CFG_BOOL_FLG_HANDLE)
 #if !IOS
@@ -7630,7 +7689,6 @@ static bool config_baseline_build(config_baseline_t *baseline,
          )
          config_baseline_add_string(baseline, defaults, strings, paths[i].ptr,
                paths[i].ident, conf, true);
-   free(paths);
 
    qsort(baseline->strs, baseline->str_count, sizeof(baseline->strs[0]),
          config_baseline_string_cmp);
@@ -7643,11 +7701,8 @@ static bool config_baseline_build(config_baseline_t *baseline,
                sizeof(baseline->binds[i]));
    if (conf)
       config_baseline_read_binds(baseline, conf);
-   ret = true;
-
-end:
-   free(scratch);
-   return ret;
+   free(work);
+   return true;
 }
 
 /* Builds from @conf, or from the file when NULL, and publishes */
