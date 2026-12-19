@@ -226,88 +226,35 @@ bool string_list_append_n(struct string_list *list, const char *elem,
 void string_list_join_concat(char *s, size_t len,
       const struct string_list *list, const char *delim)
 {
-   size_t _len = strlen(s);
-
-   /* If @s is already 'full', nothing
-    * further can be added
-    * > This condition will also be triggered
-    *   if @s is not NULL-terminated,
-    *   in which case any attempt to increment
-    *   @s or decrement @len would lead to
-    *   undefined behaviour */
-   if (_len < len)
+   size_t i, used;
+   if (!len || !list->size)
+      return;
+   used = strlen(s);
+   if (used >= len - 1)
+      return;
+   for (i = 0; i < list->size; i++)
    {
-      size_t i;
-      size_t dlen = strlen(delim);
-
-      for (i = 0; i < list->size; i++)
+      size_t n;
+      /* strlcpy reports the full source length. Stop at an exact
+       * fit or truncation before advancing the destination. */
+      if (i)
       {
-         /* strlcpy() reports the length it was handed rather than the
-          * length it wrote, so an append that truncates would carry
-          * _len past len and leave every later len - _len wrapping to
-          * a very large size_t with s + _len already past the end.
-          * Fill what is left and stop instead. */
-         size_t elen = strlen(list->elems[i].data);
-
-         if (_len + elen >= len)
-         {
-            strlcpy(s + _len, list->elems[i].data, len - _len);
+         n = strlcpy(s + used, delim, len - used);
+         if (n >= len - used - 1)
             break;
-         }
-
-         _len += strlcpy(s + _len, list->elems[i].data, len - _len);
-
-         if ((i + 1) < list->size)
-         {
-            if (_len + dlen >= len)
-            {
-               strlcpy(s + _len, delim, len - _len);
-               break;
-            }
-
-            _len += strlcpy(s + _len, delim, len - _len);
-         }
+         used += n;
       }
+      n = strlcpy(s + used, list->elems[i].data, len - used);
+      if (n >= len - used - 1)
+         break;
+      used += n;
    }
 }
 
 void string_list_join_concat_special(char *s, size_t len,
       const struct string_list *list, const char *delim)
 {
-   size_t _len = strlen(s);
-
-   /* As in string_list_join_concat() above: @s already being full
-    * leaves nothing to add, and an append is made only once it is
-    * known to fit. */
-   if (_len < len)
-   {
-      size_t i;
-      size_t dlen = strlen(delim);
-
-      for (i = 0; i < list->size; i++)
-      {
-         size_t elen = strlen(list->elems[i].data);
-
-         if (_len + elen >= len)
-         {
-            strlcpy(s + _len, list->elems[i].data, len - _len);
-            break;
-         }
-
-         _len += strlcpy(s + _len, list->elems[i].data, len - _len);
-
-         if ((i + 1) < list->size)
-         {
-            if (_len + dlen >= len)
-            {
-               strlcpy(s + _len, delim, len - _len);
-               break;
-            }
-
-            _len += strlcpy(s + _len, delim, len - _len);
-         }
-      }
-   }
+   string_list_join_concat(s, len, list, delim);
 }
 
 /**

@@ -198,8 +198,7 @@ void string_list_join_concat(char *s, size_t len,
  * @list             : pointer to string list.
  * @delim            : delimiter character for @list.
  *
- * Specialized version of string_list_join_concat
- * without the bounds check.
+ * Compatibility entry point with the same bounds as string_list_join_concat.
  *
  * A string list will be joined/concatenated as a
  * string to @s, delimited by @delim.
