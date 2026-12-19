@@ -90,11 +90,15 @@ typedef struct
 static layer_t *layers[2];
 static retro_atomic_int_t busy, active;
 
-/* Only pointer exchange and reference acquisition under the lock.
+/* Protect layer publication, reference acquisition and cache metadata.
  * No disk access, allocation or decompression in the critical section. */
 static void enter_layers(void)
 {
-   while (retro_atomic_exchange_int(&busy, 1)) {}
+   /* Poll with shared reads while another worker owns the lock.
+    * Only the successful exchange grants access to the layer. */
+   while (retro_atomic_exchange_int(&busy, 1))
+      while (retro_atomic_load_relaxed_int(&busy))
+         retro_cpu_relax();
 }
 
 static void leave_layers(void)
