@@ -3823,18 +3823,21 @@ XMB_NOINLINE static bool xmb_context_capture(xmb_handle_t *xmb, file_list_t *lis
    for (i = first; i <= last; i++)
    {
       const char *label;
+      const menu_file_list_cbs_t *cbs = (const menu_file_list_cbs_t*)list->list[i].actiondata;
       const struct playlist_entry *pl_entry = NULL;
       const char *db_name = "";
       size_t label_size, db_size, sublabel_size;
       xmb_context_row_t *row = &xmb->context_rows[i - first];
       MENU_ENTRY_INITIALIZE((*entry));
-      entry->flags |= MENU_ENTRY_FLAG_RICH_LABEL_ENABLED | MENU_ENTRY_FLAG_PATH_ENABLED;
+      entry->flags |= MENU_ENTRY_FLAG_RICH_LABEL_ENABLED;
+      if (list->list[i].type != FILE_TYPE_RPL_ENTRY || (cbs && cbs->setting))
+         entry->flags |= MENU_ENTRY_FLAG_PATH_ENABLED;
       if (i == selection)
          entry->flags |= MENU_ENTRY_FLAG_SUBLABEL_ENABLED;
-      menu_entry_get(entry, 0, i, list, true);
-      /* The outgoing list is freed before the panel is rendered. */
+      /* Borrow playlist captions until the owned snapshot below is filled. */
+      label = menu_entry_get_caption(entry, i, list);
       label = *entry->rich_label ? entry->rich_label
-            : (*entry->path ? entry->path : list->list[i].path);
+            : (*label ? label : list->list[i].path);
       if (entry->type == FILE_TYPE_RPL_ENTRY)
          playlist_get_index(playlist_get_cached(), entry->entry_idx, &pl_entry);
       if (pl_entry && pl_entry->db_name)

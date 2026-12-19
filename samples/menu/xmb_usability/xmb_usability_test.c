@@ -942,6 +942,7 @@ static int xmb_test_parent_sublabel(file_list_t *list,
 static void xmb_test_context(xmb_handle_t *xmb)
 {
    static playlist_config_t playlist_config;
+   static char long_title[sizeof(((menu_entry_t*)0)->path) * 2];
    struct playlist_entry playlist_entry;
    struct menu_state *menu_st = menu_state_get_ptr();
    const menu_ctx_driver_t *saved_driver = menu_st->driver_ctx;
@@ -1023,12 +1024,28 @@ static void xmb_test_context(xmb_handle_t *xmb)
    source.list[47].actiondata = calloc(1, sizeof(menu_file_list_cbs_t));
    CHECK(source.list[47].actiondata != NULL, "allocate selected sublabel callback");
    ((menu_file_list_cbs_t*)source.list[47].actiondata)->action_sublabel = xmb_test_parent_sublabel;
+   memset(long_title, 'X', sizeof(long_title) - 1);
+   long_title[sizeof(long_title) - 1] = '\0';
+   free(source.list[46].path);
+   source.list[46].path = strdup(long_title);
+   source.list[46].actiondata = calloc(1, sizeof(menu_file_list_cbs_t));
+   CHECK(source.list[46].actiondata != NULL, "allocate neighboring caption callback");
+   ((menu_file_list_cbs_t*)source.list[46].actiondata)->action_get_value = xmb_test_value;
+   source.list[45].type = FILE_TYPE_PLAIN;
+   source.list[45].actiondata = calloc(1, sizeof(menu_file_list_cbs_t));
+   CHECK(source.list[45].actiondata != NULL, "allocate represented caption callback");
+   ((menu_file_list_cbs_t*)source.list[45].actiondata)->action_get_value = xmb_test_value;
+   value_requests = 0;
    strlcpy(xmb->title_name, "parent-wallpaper", sizeof(xmb->title_name));
    CHECK(xmb_context_capture(xmb, &source, 47), "capture visible context parent");
+   CHECK(value_requests == 1, "playlist snapshots skip redundant copies while other rows keep path representation");
    CHECK(xmb->context_count <= 32 && xmb->context_selection < xmb->context_count,
          "parent snapshot is bounded and retains the selected row");
    file_list_deinitialize(&source);
    playlist_free_cached();
+   CHECK(xmb->context_selection > 0
+         && string_is_equal(xmb->context_rows[xmb->context_selection - 1].label, long_title),
+         "snapshot owns the complete long playlist caption after source destruction");
    CHECK(string_is_equal(xmb->context_rows[xmb->context_selection].db_name,
             "Sega - Dreamcast.lpl"),
          "parent snapshot owns database identifiers after the playlist is freed");
