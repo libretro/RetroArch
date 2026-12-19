@@ -17698,9 +17698,7 @@ static int ozone_pointer_up(void *userdata,
       return 0;
    }
 
-   /* If fullscreen thumbnail view is enabled,
-    * all input will disable it and otherwise
-    * be ignored */
+   /* Handle gestures outside the fullscreen viewer controls. */
    if (ozone->flags2 & OZONE_FLAG2_SHOW_FULLSCREEN_THUMBNAILS)
    {
       /* Must reset scroll acceleration, in case
@@ -17712,7 +17710,17 @@ static int ozone_pointer_up(void *userdata,
       /* An uncaptured drag on playlist artwork is not a close tap. */
       if (ozone->media.artwork && gesture != MENU_INPUT_GESTURE_TAP
             && gesture != MENU_INPUT_GESTURE_SHORT_PRESS)
+      {
+         if (gesture == MENU_INPUT_GESTURE_LONG_PRESS
+               && ozone->pointer.type == MENU_POINTER_TOUCHSCREEN
+               && ozone->media.controls.target.image)
+         {
+            gfx_media_controls_t *controls = &ozone->media.controls;
+            controls->image_zoom = controls->image_zoom ? 0 : 1;
+            controls->pan_x = controls->pan_y = 0;
+         }
          return 0;
+      }
 
       ozone_hide_fullscreen_thumbnails(ozone, true);
       ozone->flags2 &= ~OZONE_FLAG2_WANT_FULLSCREEN_THUMBNAILS;

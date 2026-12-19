@@ -1569,6 +1569,21 @@ static void check_sidebar_artwork(ozone_handle_t *ozone)
             && (ozone->flags2 & OZONE_FLAG2_SHOW_FULLSCREEN_THUMBNAILS),
             "releasing a drag keeps the same playlist artwork open");
       ozone->media.controls.statusbars_hidden = true;
+      {
+         const gfx_media_rect_t *button = &ozone->media.controls.layout.buttons[1];
+         CHECK(button->w && button->h, "zoom button has a hit area");
+         ozone_pointer_up(ozone, button->x + button->w / 2, button->y + button->h / 2,
+               0, MENU_INPUT_GESTURE_LONG_PRESS, NULL, NULL, 0);
+         CHECK(ozone->media.controls.image_zoom == i && ozone->media.artwork == thumb,
+               "only touch holds zoom over a hidden toolbar");
+         if (i)
+         {
+            ozone->media.controls.pan_y = 20;
+            ozone_pointer_up(ozone, 400, 100, 0, MENU_INPUT_GESTURE_LONG_PRESS, NULL, NULL, 0);
+            CHECK(!ozone->media.controls.image_zoom && !ozone->media.controls.pan_y,
+                  "second touch hold restores centred artwork");
+         }
+      }
       ozone_parse_menu_entry_action(ozone, false, false, MENU_ACTION_UP);
       CHECK(ozone->media.controls.image_zoom == 1 && menu_st->selection_ptr == 1,
             "zoom artwork without moving the playlist selection");

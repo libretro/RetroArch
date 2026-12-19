@@ -792,6 +792,13 @@ bool menu_media_controls_release(menu_media_controls_t *media,
       gfx_media_controls_publish(&media->controls, &media->mailbox);
       return dragged;
    }
+   /* Hidden image controls have no hit area. Keep pan release above
+    * this check so a drag still consumes its own release. */
+   if (media->controls.target.image && media->controls.statusbars_hidden)
+   {
+      gfx_media_controls_cancel_pointer(&media->controls);
+      return false;
+   }
    if (     media->controls.target.image
          && (   (int)x <  panel->x || (int)x >= panel->x + panel->w
              || (int)y <  panel->y || (int)y >= panel->y + panel->h))
