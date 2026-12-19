@@ -4548,6 +4548,7 @@ static bool menu_setting_is_range_for(enum msg_hash_enums id, unsigned type)
       case MENU_ENUM_LABEL_MENU_XMB_THUMBNAIL_SCALE_FACTOR:
       case MENU_ENUM_LABEL_MENU_THUMBNAIL_UPSCALE_THRESHOLD:
       case MENU_ENUM_LABEL_MENU_RGUI_THUMBNAIL_DELAY:
+      case MENU_ENUM_LABEL_MENU_SCREENSAVER_TIMEOUT:
       case MENU_ENUM_LABEL_AUDIO_LATENCY:
       case MENU_ENUM_LABEL_AUDIO_LATENCY_FLOOR:
       case MENU_ENUM_LABEL_AUDIO_OUTPUT_RATE:
@@ -4569,6 +4570,7 @@ static bool menu_setting_is_range_for(enum msg_hash_enums id, unsigned type)
       case MENU_ENUM_LABEL_INPUT_ANALOG_SENSITIVITY:
       case MENU_ENUM_LABEL_MENU_SCALE_FACTOR:
       case MENU_ENUM_LABEL_MENU_TICKER_SPEED:
+      case MENU_ENUM_LABEL_MENU_SCREENSAVER_ANIMATION_SPEED:
       case MENU_ENUM_LABEL_OZONE_THUMBNAIL_SCALE_FACTOR:
       case MENU_ENUM_LABEL_MENU_WALLPAPER_OPACITY:
       case MENU_ENUM_LABEL_MENU_FRAMEBUFFER_OPACITY:
@@ -5409,6 +5411,48 @@ static void menu_diagram_draw(const menu_entry_t *entry,
       for (i = 0; i < 8; i++)
          rect(ctx, dims, left + (int)i * 4 * u, y - (i < value ? 3 : 1) * u,
                3 * u, (i < value ? 7 : 3) * u, i < value ? color : idle);
+      return;
+   }
+   if (id == MENU_ENUM_LABEL_MENU_SCREENSAVER_ANIMATION)
+   {
+      switch (value)
+      {
+         case MENU_SCREENSAVER_BLANK:
+            menu_diagram_frame(ctx, dims, x - 6 * u, y - 3 * u,
+                  13 * u, 7 * u, u, idle, rect);
+            break;
+         case MENU_SCREENSAVER_SNOW:
+            rect(ctx, dims, x - 3 * u, y, 7 * u, u, color);
+            rect(ctx, dims, x, y - 3 * u, u, 7 * u, color);
+            for (i = 0; i < 4; i++)
+            {
+               int dx = (i & 1) ? u : -u;
+               int dy = (i & 2) ? u : -u;
+               rect(ctx, dims, x + dx, y + dy, u, u, color);
+               rect(ctx, dims, x + 2 * dx, y + 2 * dy, u, u, color);
+               rect(ctx, dims, x + 8 * dx, y + 2 * dy, u, u, idle);
+            }
+            break;
+         case MENU_SCREENSAVER_STARFIELD:
+            rect(ctx, dims, x, y, u, u, color);
+            for (i = 0; i < 2; i++)
+            {
+               int d = i ? u : -u;
+               rect(ctx, dims, x + 5 * d - u, y - 2 * u, 3 * u, u, color);
+               rect(ctx, dims, x + 9 * d - 2 * u, y + 2 * u, 5 * u, u, color);
+               rect(ctx, dims, x + 12 * d - u, y - u, 3 * u, u, idle);
+            }
+            break;
+         case MENU_SCREENSAVER_VORTEX:
+            rect(ctx, dims, x - 5 * u, y - 3 * u, 11 * u, u, color);
+            rect(ctx, dims, x + 5 * u, y - 2 * u, u, 6 * u, color);
+            rect(ctx, dims, x - 3 * u, y + 3 * u, 8 * u, u, color);
+            rect(ctx, dims, x - 3 * u, y - u, u, 4 * u, color);
+            rect(ctx, dims, x - 2 * u, y - u, 5 * u, u, color);
+            rect(ctx, dims, x + 2 * u, y, u, 2 * u, color);
+            rect(ctx, dims, x, y + u, 2 * u, u, color);
+            break;
+      }
       return;
    }
    if (id == MENU_ENUM_LABEL_MENU_TICKER_TYPE)
@@ -11999,8 +12043,10 @@ void menu_slider_track(const menu_entry_t *entry, int x, int y,
       case MENU_ENUM_LABEL_MENU_XMB_THUMBNAIL_SCALE_FACTOR:
       case MENU_ENUM_LABEL_MENU_THUMBNAIL_UPSCALE_THRESHOLD:
       case MENU_ENUM_LABEL_MENU_RGUI_THUMBNAIL_DELAY:
+      case MENU_ENUM_LABEL_MENU_SCREENSAVER_TIMEOUT:
       case MENU_ENUM_LABEL_VIDEO_MESSAGE_BGCOLOR_OPACITY:
       case MENU_ENUM_LABEL_MENU_TICKER_SPEED:
+      case MENU_ENUM_LABEL_MENU_SCREENSAVER_ANIMATION_SPEED:
       case MENU_ENUM_LABEL_OZONE_THUMBNAIL_SCALE_FACTOR:
       case MENU_ENUM_LABEL_MENU_WALLPAPER_OPACITY:
       case MENU_ENUM_LABEL_MENU_FRAMEBUFFER_OPACITY:

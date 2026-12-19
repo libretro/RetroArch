@@ -6557,8 +6557,11 @@ XMB_NOINLINE static int xmb_draw_item(
                || entry->enum_idx == MENU_ENUM_LABEL_XMB_RIBBON_OPACITY
                || entry->enum_idx == MENU_ENUM_LABEL_MENU_XMB_THUMBNAIL_SCALE_FACTOR
                || entry->enum_idx == MENU_ENUM_LABEL_MENU_THUMBNAIL_UPSCALE_THRESHOLD
+               || entry->enum_idx == MENU_ENUM_LABEL_MENU_SCREENSAVER_ANIMATION_SPEED
                || entry->enum_idx == MENU_ENUM_LABEL_MENU_TICKER_SPEED)
             offset = MAX(offset, xmb->font_size * 4.0f);
+         else if (entry->enum_idx == MENU_ENUM_LABEL_MENU_SCREENSAVER_TIMEOUT)
+            offset = MAX(offset, xmb->font_size * 8.0f);
          w = (unsigned)MAX(0.0f, MIN(value_width - offset, xmb->font_size * 4.0f));
          meter_color = FONT_COLOR_RGBA(video_info->menu.font_color_red,
                video_info->menu.font_color_green, video_info->menu.font_color_blue,
