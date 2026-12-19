@@ -6392,76 +6392,76 @@ static bool rdb_checksum_matches(const char *checksum,
          && !strncmp(checksum, expected, len) && !expected[len];
 }
 
-static int menu_displaylist_parse_database_entry(menu_handle_t *menu,
-      menu_displaylist_info_t *info,
-      bool show_advanced_settings,
-      bool playlist_use_old_format,
-      bool playlist_compression,
-      bool playlist_fuzzy_archive_match,
-      bool playlist_portable_paths,
-      const char *dir_playlist,
-      const char *directory_menu_content
-      )
+/* Keep the playlist configuration and its path buffers off the stack
+ * while the database scan is pending or the cached playlist matches. */
+static VIDEO_NOINLINE playlist_t *menu_database_open_playlist(
+      const settings_t *settings, const char *path)
 {
-   size_t _len;
+   playlist_config_t config;
+   config.capacity            = COLLECTION_SIZE;
+   config.old_format          = settings->bools.playlist_use_old_format;
+   config.compress            = settings->bools.playlist_compression;
+   config.fuzzy_archive_match = settings->bools.playlist_fuzzy_archive_match;
+   playlist_config_set_base_content_directory(&config,
+         settings->bools.playlist_portable_paths
+         ? settings->paths.directory_menu_content : NULL);
+   playlist_config_set_path(&config, path);
+   return playlist_init(&config);
+}
+
+static int menu_displaylist_parse_database_entry(menu_handle_t *menu,
+      menu_displaylist_info_t *info, const settings_t *settings)
+{
+   bool show_advanced_settings = settings->bools.menu_show_advanced_settings;
    unsigned i, j;
-   char query[256];
-   char path_base[NAME_MAX_LENGTH];
-   playlist_config_t playlist_config;
    playlist_t *playlist                = NULL;
    bool playlist_is_cached             = false;
    database_info_list_t *db_info       = NULL;
    struct menu_state *menu_st          = menu_state_get_ptr();
 
-   playlist_config.capacity            = COLLECTION_SIZE;
-   playlist_config.old_format          = playlist_use_old_format;
-   playlist_config.compress            = playlist_compression;
-   playlist_config.fuzzy_archive_match = playlist_fuzzy_archive_match;
-
-   playlist_config_set_base_content_directory(&playlist_config,
-           playlist_portable_paths
-         ? directory_menu_content
-         : NULL);
-
-   database_info_build_query_enum(query, sizeof(query),
-         DATABASE_QUERY_ENTRY, info->path_b);
-
-   /* The scan walks the entire .rdb; it runs on the task queue and
-    * the result arrives via the one-slot cache. While pending, show
-    * a placeholder - the task callback refreshes this list. */
-   if (!(db_info = menu_dbinfo_cache_get(info->path, query)))
    {
-      /* A cached NULL means the scan already ran and failed -
-       * behave like the old synchronous failure path instead of
-       * re-pushing the scan on every rebuild. */
-      if (menu_dbinfo_cache_has(info->path, query))
-         return -1;
+      char query[256];
+      database_info_build_query_enum(query, sizeof(query),
+            DATABASE_QUERY_ENTRY, info->path_b);
 
-      if (!menu_dbinfo_load_in_progress(NULL))
-         task_push_dbinfo_load(info->path, query);
+      /* The scan walks the entire .rdb; it runs on the task queue and
+       * the result arrives via the one-slot cache. While pending, show
+       * a placeholder - the task callback refreshes this list. */
+      if (!(db_info = menu_dbinfo_cache_get(info->path, query)))
+      {
+         /* A cached NULL means the scan already ran and failed -
+          * behave like the old synchronous failure path instead of
+          * re-pushing the scan on every rebuild. */
+         if (menu_dbinfo_cache_has(info->path, query))
+            return -1;
 
-      menu_entries_append(info->list,
-            msg_hash_to_str(MENU_ENUM_LABEL_VALUE_EXPLORE_INITIALISING_LIST),
-            MENU_ENUM_LABEL_EXPLORE_INITIALISING_LIST_STR,
-            MENU_ENUM_LABEL_EXPLORE_INITIALISING_LIST,
-            FILE_TYPE_NONE, 0, 0, NULL);
+         if (!menu_dbinfo_load_in_progress(NULL))
+            task_push_dbinfo_load(info->path, query);
 
-      return 0;
+         menu_entries_append(info->list,
+               msg_hash_to_str(MENU_ENUM_LABEL_VALUE_EXPLORE_INITIALISING_LIST),
+               MENU_ENUM_LABEL_EXPLORE_INITIALISING_LIST_STR,
+               MENU_ENUM_LABEL_EXPLORE_INITIALISING_LIST,
+               FILE_TYPE_NONE, 0, 0, NULL);
+
+         return 0;
+      }
    }
 
-   _len = fill_pathname(path_base, path_basename(info->path), "",
-         sizeof(path_base));
+   {
+      char path_base[NAME_MAX_LENGTH];
+      size_t _len = fill_pathname(path_base, path_basename(info->path), "",
+            sizeof(path_base));
 
-   gfx_thumbnail_set_system(menu_st->thumbnail_path_data,
-         path_base, playlist_get_cached());
+      gfx_thumbnail_set_system(menu_st->thumbnail_path_data,
+            path_base, playlist_get_cached());
 
-   strlcpy_lit(path_base + _len, ".lpl", sizeof(path_base) - _len);
+      strlcpy_lit(path_base + _len, ".lpl", sizeof(path_base) - _len);
 
-   fill_pathname_join_special(menu->db_playlist_file,
-         dir_playlist, path_base,
-         sizeof(menu->db_playlist_file));
-
-   playlist_config_set_path(&playlist_config, menu->db_playlist_file);
+      fill_pathname_join_special(menu->db_playlist_file,
+            settings->paths.directory_playlist, path_base,
+            sizeof(menu->db_playlist_file));
+   }
 
    /* Read-only CRC matching against the database playlist: reuse
     * the menu's cached playlist when it is the same file - the
@@ -6477,7 +6477,7 @@ static int menu_displaylist_parse_database_entry(menu_handle_t *menu,
          playlist_is_cached = true;
       }
       else
-         playlist = playlist_init(&playlist_config);
+         playlist = menu_database_open_playlist(settings, menu->db_playlist_file);
    }
 
    for (i = 0; i < db_info->count; i++)
@@ -18295,15 +18295,7 @@ static bool menu_displaylist_ctl_internal(
                }
 #ifdef HAVE_LIBRETRODB
                if (parse_database)
-                  ret = menu_displaylist_parse_database_entry(menu, info,
-                        settings->bools.menu_show_advanced_settings,
-                        settings->bools.playlist_use_old_format,
-                        settings->bools.playlist_compression,
-                        settings->bools.playlist_fuzzy_archive_match,
-                        settings->bools.playlist_portable_paths,
-                        settings->paths.directory_playlist,
-                        settings->paths.directory_menu_content
-                        );
+                  ret = menu_displaylist_parse_database_entry(menu, info, settings);
                else
                   info->flags       |= MD_FLAG_NEED_PUSH_NO_PLAYLIST_ENTRIES;
 #else
