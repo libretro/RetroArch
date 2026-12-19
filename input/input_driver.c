@@ -7601,7 +7601,6 @@ INPUT_NOINLINE static void input_poll_overlay(
    int i, j;
    input_overlay_t *ol                      = (input_overlay_t*)ol_data;
    int blocked_touch_idx                    = -1;
-   uint16_t key_mod                         = 0;
    uint16_t ptrdev_touch_mask               = 0;
    uint16_t hitbox_touch_mask               = 0;
    bool button_pressed                      = false;
@@ -7784,41 +7783,59 @@ INPUT_NOINLINE static void input_poll_overlay(
                ptr_state->count, old_ptr_count);
    }
 
-   if (     OVERLAY_GET_KEY(ol_state, RETROK_LSHIFT)
-         || OVERLAY_GET_KEY(ol_state, RETROK_RSHIFT))
-      key_mod |= RETROKMOD_SHIFT;
-
-   if (     OVERLAY_GET_KEY(ol_state, RETROK_LCTRL)
-         || OVERLAY_GET_KEY(ol_state, RETROK_RCTRL))
-      key_mod |= RETROKMOD_CTRL;
-
-   if (     OVERLAY_GET_KEY(ol_state, RETROK_LALT)
-         || OVERLAY_GET_KEY(ol_state, RETROK_RALT))
-      key_mod |= RETROKMOD_ALT;
-
-   if (     OVERLAY_GET_KEY(ol_state, RETROK_LMETA)
-         || OVERLAY_GET_KEY(ol_state, RETROK_RMETA))
-      key_mod |= RETROKMOD_META;
-
-   /* CAPSLOCK SCROLLOCK NUMLOCK */
-   for (i = (int)ARRAY_SIZE(ol_state->keys); i-- > 0;)
+   /* Only touches set overlay keys. Keep the release poll, then
+    * skip unchanged words before collecting modifiers. */
+   if (ol_state->touch_count || old_ol_state->touch_count)
    {
-      uint32_t new_bits = ol_state->keys[i];
-      uint32_t changed  = new_bits ^ old_ol_state->keys[i];
-      if (!changed)
-         continue;
-
-      osk_state_changed = true;
-      do
+      uint16_t key_mod = 0;
+      uint32_t changed = 0;
+      i = (int)ARRAY_SIZE(ol_state->keys);
+      while (i && !changed)
       {
-         unsigned bit = (unsigned)compat_ctz(changed);
-         unsigned rk  = i * 32 + bit;
-         uint32_t c   = input_keymaps_translate_rk_to_ascii(
-               (enum retro_key)rk, (enum retro_mod)key_mod);
-         input_keyboard_event((new_bits & (1u << bit)) != 0,
-               rk, c, key_mod, RETRO_DEVICE_POINTER);
-         changed &= changed - 1;
-      } while (changed);
+         i--;
+         changed = ol_state->keys[i] ^ old_ol_state->keys[i];
+      }
+
+      if (changed)
+      {
+         osk_state_changed = true;
+         if (     OVERLAY_GET_KEY(ol_state, RETROK_LSHIFT)
+               || OVERLAY_GET_KEY(ol_state, RETROK_RSHIFT))
+            key_mod |= RETROKMOD_SHIFT;
+
+         if (     OVERLAY_GET_KEY(ol_state, RETROK_LCTRL)
+               || OVERLAY_GET_KEY(ol_state, RETROK_RCTRL))
+            key_mod |= RETROKMOD_CTRL;
+
+         if (     OVERLAY_GET_KEY(ol_state, RETROK_LALT)
+               || OVERLAY_GET_KEY(ol_state, RETROK_RALT))
+            key_mod |= RETROKMOD_ALT;
+
+         if (     OVERLAY_GET_KEY(ol_state, RETROK_LMETA)
+               || OVERLAY_GET_KEY(ol_state, RETROK_RMETA))
+            key_mod |= RETROKMOD_META;
+      }
+
+      while (changed)
+      {
+         uint32_t new_bits = ol_state->keys[i];
+         do
+         {
+            unsigned bit = (unsigned)compat_ctz(changed);
+            unsigned rk  = i * 32 + bit;
+            uint32_t c   = input_keymaps_translate_rk_to_ascii(
+                  (enum retro_key)rk, (enum retro_mod)key_mod);
+            input_keyboard_event((new_bits & (1u << bit)) != 0,
+                  rk, c, key_mod, RETRO_DEVICE_POINTER);
+            changed &= changed - 1;
+         } while (changed);
+
+         while (i && !changed)
+         {
+            i--;
+            changed = ol_state->keys[i] ^ old_ol_state->keys[i];
+         }
+      }
    }
 
    /* Map the four adjacent +/- bind pairs to analog axes. */
