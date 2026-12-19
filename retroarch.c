@@ -109,6 +109,7 @@
 
 #if defined(ANDROID)
 #include <android/api-level.h>
+#include <streams/file_stream.h>
 #include "frontend/drivers/platform_unix.h"
 #endif
 
@@ -3728,6 +3729,81 @@ void dir_check_defaults(const char *custom_ini_path)
          path_mkdir(new_path);
    }
 }
+
+#ifdef ANDROID
+static bool android_dir_uses_app_specific_storage(const char *path)
+{
+   static const char prefix[] = "/storage/emulated/";
+   static const char s1[]     = "/Android/data/com.retroarch/files";
+   static const char s2[]     = "/Android/data/com.retroarch.aarch64/files";
+   const char *p;
+   size_t len;
+
+   if (string_is_empty(path))
+      return false;
+
+   if (strncmp(path, prefix, sizeof(prefix) - 1) != 0)
+      return false;
+
+   p = path + (sizeof(prefix) - 1);
+   if (*p < '0' || *p > '9')
+      return false;
+
+   while (*p >= '0' && *p <= '9')
+      p++;
+
+   len = sizeof(s1) - 1;
+   if (strncmp(p, s1, len) == 0
+         && (p[len] == '\0' || p[len] == '/'))
+      return true;
+
+   len = sizeof(s2) - 1;
+   if (strncmp(p, s2, len) == 0
+         && (p[len] == '\0' || p[len] == '/'))
+      return true;
+
+   return false;
+}
+
+static void android_ensure_directory_nomedia(const char *dir)
+{
+   char nomedia_path[PATH_MAX_LENGTH];
+
+   if (string_is_empty(dir))
+      return;
+   if (android_dir_uses_app_specific_storage(dir))
+      return;
+
+   if (!path_is_directory(dir))
+      path_mkdir(dir);
+
+   fill_pathname_join(nomedia_path, dir, ".nomedia",
+         sizeof(nomedia_path));
+
+   if (!path_is_valid(nomedia_path))
+   {
+      RFILE *file = filestream_open(nomedia_path,
+            RETRO_VFS_FILE_ACCESS_WRITE,
+            RETRO_VFS_FILE_ACCESS_HINT_NONE);
+
+      if (file)
+         filestream_close(file);
+   }
+}
+
+static void android_ensure_nomedia_files(void)
+{
+   settings_t *settings = config_get_ptr();
+
+   if (!settings)
+      return;
+
+   android_ensure_directory_nomedia(
+         settings->paths.directory_thumbnails);
+   android_ensure_directory_nomedia(
+         settings->paths.directory_system);
+}
+#endif
 
 #ifdef __APPLE__
 static void dir_check_config(void)
@@ -10424,6 +10500,10 @@ bool retroarch_main_init_core(int argc, char *argv[],
    /* Apply the persisted TLS certificate-verification policy to the active
     * SSL backend before any HTTPS task (cloud sync, cheevos, updater) runs. */
    ssl_socket_set_verify_mode(settings->uints.tls_verify_mode);
+#endif
+
+#ifdef ANDROID
+   android_ensure_nomedia_files();
 #endif
 
 #ifdef __APPLE__
