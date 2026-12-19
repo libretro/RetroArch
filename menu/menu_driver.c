@@ -16422,14 +16422,24 @@ enum menu_button_symbol menu_button_symbol_id(const char *label)
          default: return MENU_SYMBOL_NONE;
       }
    }
-   if (string_is_equal_noncase(label, "Triangle"))
-      return MENU_SYMBOL_TRIANGLE;
-   if (string_is_equal_noncase(label, "Square"))
-      return MENU_SYMBOL_SQUARE;
-   if (string_is_equal_noncase(label, "Cross"))
-      return MENU_SYMBOL_CROSS;
-   if (string_is_equal_noncase(label, "Circle"))
-      return MENU_SYMBOL_CIRCLE;
+   /* Reject unrelated profile labels before comparing the suffix. */
+   switch (label[0])
+   {
+      case 'T': case 't':
+         if (string_is_equal_case_insensitive(label + 1, "riangle"))
+            return MENU_SYMBOL_TRIANGLE;
+         break;
+      case 'S': case 's':
+         if (string_is_equal_case_insensitive(label + 1, "quare"))
+            return MENU_SYMBOL_SQUARE;
+         break;
+      case 'C': case 'c':
+         if (string_is_equal_case_insensitive(label + 1, "ross"))
+            return MENU_SYMBOL_CROSS;
+         if (string_is_equal_case_insensitive(label + 1, "ircle"))
+            return MENU_SYMBOL_CIRCLE;
+         break;
+   }
    return MENU_SYMBOL_NONE;
 }
 
