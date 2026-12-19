@@ -70,7 +70,7 @@ typedef struct libusb_hid
 #else
    int hp; /* libusb_hotplug_callback_handle is just int */
 #endif
-   int quit;
+   retro_atomic_int_t quit;
 } libusb_hid_t;
 
 /* Each pad is driven by libusb's asynchronous transfers, completed on
@@ -833,7 +833,7 @@ static void libusb_hid_free(const void *data)
     * after, with the callbacks racing the loop below.) */
    if (hid->poll_thread)
    {
-      hid->quit = 1;
+      retro_atomic_store_release_int(&hid->quit, 1);
 #ifdef LIBUSB_HID_CAN_INTERRUPT
       /* Wakes the poll thread out of its wait for events, so the join
        * below returns as soon as it has seen the flag. If it is not in
@@ -901,14 +901,12 @@ static void poll_thread(void *data)
 {
    libusb_hid_t *hid = (libusb_hid_t*)data;
 
-   while (!hid->quit)
+   while (!retro_atomic_load_acquire_int(&hid->quit))
    {
 #ifdef LIBUSB_HID_CAN_INTERRUPT
-      /* Block until there are events to handle - transfers, hotplug -
-       * with no timeout to wake for. libusb_hid_free() sets hid->quit
-       * and interrupts this wait, and libusb checks the completed flag
-       * on the way out. */
-      libusb_handle_events_completed(hid->ctx, &hid->quit);
+      /* Shutdown interrupts this wait. Only the loop reads quit,
+       * since libusb would read a completion flag non-atomically. */
+      libusb_handle_events_completed(hid->ctx, NULL);
       libusb_hid_reap();
 #else
       /* No way to interrupt the wait: block for up to 100 ms per lap
@@ -919,7 +917,7 @@ static void poll_thread(void *data)
       timeout.tv_sec  = 0;
       timeout.tv_usec = 100000;
       libusb_handle_events_timeout_completed(hid->ctx,
-            &timeout, &hid->quit);
+            &timeout, NULL);
       libusb_hid_reap();
 #endif
    }
@@ -933,6 +931,7 @@ static void *libusb_hid_init(void)
    if (!hid)
       goto error;
 
+   retro_atomic_int_init(&hid->quit, 0);
    ret = libusb_init(&hid->ctx);
 
    if (ret < 0)
