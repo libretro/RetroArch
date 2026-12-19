@@ -193,11 +193,11 @@ typedef struct menu_file_list_cbs
    /* When the generic title handler is bound from the data map,
     * these carry the title enum and formatting variant. */
    enum msg_hash_enums title_enum;
-   uint8_t title_variant;
-   unsigned char checked : 1;
-   unsigned char action_ok_full_path : 1;
-   unsigned char file_unit : 4; /* 0 = stack/ordinary, 1 = date, 2..8 = B..EiB */
-   uint8_t file_extension_state; /* enum menu_file_browser_extension_state */
+   unsigned title_variant : 8;
+   unsigned checked : 1;
+   unsigned action_ok_full_path : 1;
+   unsigned file_unit : 4; /* 0 = stack/ordinary, 1 = date, 2..8 = B..EiB */
+   unsigned file_extension_state : 8; /* enum menu_file_browser_extension_state */
 } menu_file_list_cbs_t;
 
 size_t menu_entries_get_title(char *s, size_t len);
