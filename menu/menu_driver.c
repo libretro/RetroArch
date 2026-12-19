@@ -16446,33 +16446,45 @@ void menu_button_glyph_quads(const menu_button_glyph_t *glyph,
 
 unsigned menu_button_glyph_write(void *data, gfx_display_mesh_vertex_t *vertices)
 {
-   static const unsigned corners[6] = {0, 2, 4, 4, 2, 6};
    const menu_button_glyph_t *hint = (const menu_button_glyph_t*)data;
    float unit = hint->size * 0.01f;
    float x = hint->x * 2 / hint->width - 1;
    float y = 1 - hint->y * 2 / hint->height;
    float dx = unit * 2 / hint->width;
    float dy = unit * 2 / hint->height;
-   unsigned edge, i, out = 0;
+   gfx_display_mesh_vertex_t v;
+   unsigned edge, out = 0;
+
+   v.z = 0;
+   v.u = v.v = 0;
+   memcpy(v.rgba, hint->rgba, sizeof(v.rgba));
    /* The display consumes this stream synchronously. Write straight into
     * its lend; there is no intermediate vertex or image buffer. */
    for (edge = 0; edge < hint->strokes; edge++)
    {
       const uint8_t *stroke = edge < hint->ring ? menu_button_ring[edge]
             : hint->symbol[edge - hint->ring];
-      for (i = 0; i < 6; i++)
-      {
-         const uint8_t *point = stroke + corners[i];
-         gfx_display_mesh_vertex_t *v = &vertices[out++];
-         v->x = x + point[0] * dx;
-         v->y = y - point[1] * dy;
-         v->z = 0;
-         v->u = v->v = 0;
-         v->rgba[0] = hint->rgba[0];
-         v->rgba[1] = hint->rgba[1];
-         v->rgba[2] = hint->rgba[2];
-         v->rgba[3] = hint->rgba[3];
-      }
+      float x1 = x + stroke[2] * dx;
+      float y1 = y - stroke[3] * dy;
+
+      /* Emit corners 0,1,2 and 2,1,3 in order without reading back
+       * from a potentially write-only driver mapping. */
+      v.x = x + stroke[0] * dx;
+      v.y = y - stroke[1] * dy;
+      vertices[out++] = v;
+      v.x = x1;
+      v.y = y1;
+      vertices[out++] = v;
+      v.x = x + stroke[4] * dx;
+      v.y = y - stroke[5] * dy;
+      vertices[out++] = v;
+      vertices[out++] = v;
+      v.x = x1;
+      v.y = y1;
+      vertices[out++] = v;
+      v.x = x + stroke[6] * dx;
+      v.y = y - stroke[7] * dy;
+      vertices[out++] = v;
    }
    return out;
 }
