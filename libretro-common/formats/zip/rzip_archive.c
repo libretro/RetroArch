@@ -373,17 +373,28 @@ static int rzip_open_internal(rzip_archive_t **out, const uint8_t *data,
       rzip_entry_t *e         = &a->entries[i];
       size_t        name_len  = rzip_rd16(p + 28);
       size_t        extra_len = rzip_rd16(p + 30);
-      uint64_t      size      = rzip_rd32(p + 24);
-      uint64_t      csize     = rzip_rd32(p + 20);
-      uint64_t      local     = rzip_rd32(p + 42);
+      uint64_t size, csize, local;
 
-      memcpy(name_out, p + CENTRAL_LEN, name_len);
+      /* Two fixed copies cover common asset names without reading
+       * outside the name, even when the ranges overlap. */
+      if (name_len >= 32 && name_len <= 64)
+      {
+         memcpy(name_out, p + CENTRAL_LEN, 32);
+         memcpy(name_out + name_len - 32, p + CENTRAL_LEN + name_len - 32, 32);
+      }
+      else
+         memcpy(name_out, p + CENTRAL_LEN, name_len);
       name_out[name_len] = '\0';
       e->name            = name_out;
       name_out          += name_len + 1;
 
-      rzip_parse_zip64(p + CENTRAL_LEN + name_len, extra_len,
-            &size, &csize, &local);
+      size  = rzip_rd32(p + 24);
+      csize = rzip_rd32(p + 20);
+      local = rzip_rd32(p + 42);
+      /* A zero bit shared by all three fields rules out ZIP64 sentinels. */
+      if ((size | csize | local) == 0xffffffffu)
+         rzip_parse_zip64(p + CENTRAL_LEN + name_len, extra_len,
+               &size, &csize, &local);
 
       e->size   = size;
       e->csize  = csize;
