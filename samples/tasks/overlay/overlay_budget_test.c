@@ -185,7 +185,11 @@ static void release_tracked_images(void)
 
 unsigned input_config_translate_str_to_bind_id(const char *str)
 {
-   return 0;
+   if (!strcmp(str, "a"))
+      return RETRO_DEVICE_ID_JOYPAD_A;
+   if (!strcmp(str, "b"))
+      return RETRO_DEVICE_ID_JOYPAD_B;
+   return RARCH_BIND_LIST_END;
 }
 
 unsigned input_config_translate_str_to_rk(const char *str, size_t len)
@@ -245,6 +249,8 @@ void RARCH_DBG(const char *fmt, ...) { }
 
 static char fixture_dir[256];
 
+static bool check_eightway;
+
 /* Writes an overlay config with @overlays overlays of @descs
  * descriptors each, plus the dummy image files they reference. */
 static bool write_fixture(const char *path, unsigned overlays,
@@ -265,8 +271,15 @@ static bool write_fixture(const char *path, unsigned overlays,
       fprintf(f, "overlay%u_descs = %u\n", o, descs);
       for (d = 0; d < descs; d++)
       {
-         fprintf(f, "overlay%u_desc%u = \"a,0.5,0.5,rect,0.1,0.1\"\n",
-               o, d);
+         if (check_eightway)
+         {
+            fprintf(f, "overlay0_desc0 = \"dpad_area,0.5,0.5,rect,0.1,0.1\"\n");
+            fprintf(f, "overlay0_desc0_up = \"a||unknown|b|\"\n");
+            fprintf(f, "overlay0_desc0_left = \"\"\n");
+         }
+         else
+            fprintf(f, "overlay%u_desc%u = \"a,0.5,0.5,rect,0.1,0.1\"\n",
+                  o, d);
          fprintf(f, "overlay%u_desc%u_overlay = img.png\n", o, d);
       }
    }
@@ -315,6 +328,17 @@ static void overlay_cb(retro_task_t *task, void *task_data,
    if (!data)
       return;
 
+   if (check_eightway && data->size && data->overlays[0].size)
+   {
+      const overlay_eightway_config_t *e = data->overlays[0].descs[0].eightway_config;
+      CHECK(e && BIT256_GET(e->up, RETRO_DEVICE_ID_JOYPAD_A)
+            && BIT256_GET(e->up, RETRO_DEVICE_ID_JOYPAD_B)
+            && !BIT256_GET(e->up, RETRO_DEVICE_ID_JOYPAD_UP)
+            && !BIT256_GET(e->left, RETRO_DEVICE_ID_JOYPAD_LEFT)
+            && BIT256_GET(e->up_right, RETRO_DEVICE_ID_JOYPAD_A)
+            && BIT256_GET(e->up_right, RETRO_DEVICE_ID_JOYPAD_RIGHT),
+            "eightway direction overrides or diagonal masks differ");
+   }
    loaded_overlays = (unsigned)data->size;
    loaded_descs    = 0;
    for (i = 0; i < data->size; i++)
@@ -765,6 +789,10 @@ int main(void)
       return 1;
    }
 
+   check_eightway = true;
+   run_load(1, 1, 0);
+   CHECK(loaded_descs == 1, "eightway descriptor missing");
+   check_eightway = false;
    lane_completeness();
    lane_paced_matches_unpaced();
    lane_work_per_tick_does_not_scale();

@@ -612,21 +612,31 @@ static void task_overlay_load_desc_image(
 }
 
 static void task_overlay_redefine_eightway_direction(
-      char *str, input_bits_t *data)
+      config_file_t *conf, const char *key, input_bits_t *data)
 {
-   unsigned bit;
-   char *cur = str;
-   char *next;
+   struct config_entry_list *entry = config_get_entry(conf, key);
+   char *cur;
+   if (!entry || !entry->value)
+      return;
+
+   /* The loader owns this writable config. Restore each separator
+    * immediately after the synchronous bind lookup. */
    BIT256_CLEAR_ALL(*data);
-   while (cur && *cur)
+   cur = entry->value;
+   while (*cur)
    {
-      next = strchr(cur, '|');
+      unsigned bit;
+      char *next = strchr(cur, '|');
       if (next)
-         *next++ = '\0';
+         *next = '\0';
       bit = input_config_translate_str_to_bind_id(cur);
+      if (next)
+         *next = '|';
       if (bit < RARCH_CUSTOM_BIND_LIST_END)
          BIT256_SET(*data, bit);
-      cur = next;
+      if (!next)
+         break;
+      cur = next + 1;
    }
 }
 
@@ -638,7 +648,6 @@ static void task_overlay_desc_populate_eightway_config(
    size_t _len;
    overlay_eightway_config_t *eightway;
    char conf_key[64];
-   char *str;
 
    desc->eightway_config = (overlay_eightway_config_t *)
          calloc(1, sizeof(overlay_eightway_config_t));
@@ -688,35 +697,14 @@ static void task_overlay_desc_populate_eightway_config(
 
    _len = snprintf(conf_key, sizeof(conf_key), "overlay%u_desc%u", ol_idx, desc_idx);
 
-   /* Redefine eightway vals if specified in conf
-    */
    strlcpy_lit(conf_key + _len, "_up", sizeof(conf_key) - _len);
-   if (config_get_string(loader->conf, conf_key, &str))
-   {
-      task_overlay_redefine_eightway_direction(str, &eightway->up);
-      free(str);
-   }
-
+   task_overlay_redefine_eightway_direction(loader->conf, conf_key, &eightway->up);
    strlcpy_lit(conf_key + _len, "_down", sizeof(conf_key) - _len);
-   if (config_get_string(loader->conf, conf_key, &str))
-   {
-      task_overlay_redefine_eightway_direction(str, &eightway->down);
-      free(str);
-   }
-
+   task_overlay_redefine_eightway_direction(loader->conf, conf_key, &eightway->down);
    strlcpy_lit(conf_key + _len, "_left", sizeof(conf_key) - _len);
-   if (config_get_string(loader->conf, conf_key, &str))
-   {
-      task_overlay_redefine_eightway_direction(str, &eightway->left);
-      free(str);
-   }
-
+   task_overlay_redefine_eightway_direction(loader->conf, conf_key, &eightway->left);
    strlcpy_lit(conf_key + _len, "_right", sizeof(conf_key) - _len);
-   if (config_get_string(loader->conf, conf_key, &str))
-   {
-      task_overlay_redefine_eightway_direction(str, &eightway->right);
-      free(str);
-   }
+   task_overlay_redefine_eightway_direction(loader->conf, conf_key, &eightway->right);
 
    /* Prepopulate diagonals.
     */
