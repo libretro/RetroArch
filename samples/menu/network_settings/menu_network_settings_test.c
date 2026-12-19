@@ -417,8 +417,11 @@ static void smb_progressive_browser(enum menu_action completion_action,
    struct menu_state *menu_st = menu_state_get_ptr();
    settings_t *settings = config_get_ptr();
    bool narrow = search && string_is_equal(search, "z_001");
-   size_t preview_size = narrow ? 12 : 258;
-   size_t final_size = narrow ? 11 : PREVIEW_FIXTURE_COUNT + 1 - (search ? 1 : 0);
+   bool sparse = search && string_is_equal(search, "_001");
+   bool overflow = search && string_is_equal(search, "_00");
+   size_t preview_size = overflow ? 102 : (narrow || sparse) ? 12 : 258;
+   size_t final_size = overflow ? 103 : sparse ? 13 : narrow ? 11
+         : PREVIEW_FIXTURE_COUNT + 1 - (search ? 1 : 0);
    file_list_t *buf;
    bool threaded = task_queue_is_threaded();
    bool filter_extensions = settings->bools.menu_navigation_browser_filter_supported_extensions_enable;
@@ -564,7 +567,7 @@ static void smb_progressive_browser(enum menu_action completion_action,
          if (!cbs || buf->list[index].type == FILE_TYPE_PARENT_DIRECTORY)
             continue;
          if (extension_mode == MENU_FILE_BROWSER_EXTENSION_DISPLAY_DUPLICATES_ONLY
-               && !search && name && !strncmp(name, "a_same.", 7))
+               && (!search || sparse || overflow) && name && !strncmp(name, "a_001same.", 10))
             expected = MENU_FILE_BROWSER_EXTENSION_STATE_HINT;
          if (cbs->file_extension_state != expected)
             correct = false;
@@ -1373,6 +1376,8 @@ int main(int argc, char *argv[])
       smb_progressive_browser(MENU_ACTION_NOOP, MENU_FILE_BROWSER_EXTENSION_DISPLAY_DUPLICATES_ONLY, true, NULL);
       smb_progressive_browser(MENU_ACTION_NOOP, MENU_FILE_BROWSER_EXTENSION_DISPLAY_DUPLICATES_ONLY, false, ".rom");
       smb_progressive_browser(MENU_ACTION_NOOP, MENU_FILE_BROWSER_EXTENSION_DISPLAY_DUPLICATES_ONLY, false, "z_001");
+      smb_progressive_browser(MENU_ACTION_NOOP, MENU_FILE_BROWSER_EXTENSION_DISPLAY_DUPLICATES_ONLY, false, "_001");
+      smb_progressive_browser(MENU_ACTION_NOOP, MENU_FILE_BROWSER_EXTENSION_DISPLAY_DUPLICATES_ONLY, false, "_00");
       remove(cfg_path);
       rmdir(fixture_dir);
       return failures ? 1 : 0;

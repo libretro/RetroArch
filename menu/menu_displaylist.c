@@ -629,9 +629,14 @@ static bool menu_file_browser_entry_is_file(
          && list->list[i].path && *list->list[i].path;
 }
 
+/* Bound both the stack table and the number of deferred search rows
+ * that may need processing in a single frame. */
+#define MENU_FILE_BROWSER_SMALL_ROWS 32
+
 static void menu_file_browser_prepare_extensions(
       file_list_t *list, unsigned mode)
 {
+   menu_file_browser_stem_t local[MENU_FILE_BROWSER_SMALL_ROWS * 2];
    menu_file_browser_stem_t *stems;
    size_t i, cap, count = 0, last = 0;
    uint8_t initial;
@@ -669,9 +674,14 @@ static void menu_file_browser_prepare_extensions(
 
    /* The visible list keeps its order: one pass over a hash of the
     * stems finds the duplicates without sorting anything. */
-   if (   last >= UINT32_MAX
-       || !(cap = menu_file_browser_stem_cap(count))
-       || !(stems = (menu_file_browser_stem_t*)calloc(cap, sizeof(*stems))))
+   if (last >= UINT32_MAX || !(cap = menu_file_browser_stem_cap(count)))
+      return;
+   if (cap <= ARRAY_SIZE(local))
+   {
+      stems = local;
+      memset(stems, 0, cap * sizeof(*stems));
+   }
+   else if (!(stems = (menu_file_browser_stem_t*)calloc(cap, sizeof(*stems))))
       return;
 
    for (i = 0; i <= last; i++)
@@ -679,7 +689,8 @@ static void menu_file_browser_prepare_extensions(
       if (menu_file_browser_entry_is_file(list, i))
          menu_file_browser_stem_insert(stems, cap, list, i);
    }
-   free(stems);
+   if (stems != local)
+      free(stems);
 }
 
 /* True when Parent Directory from @dir would land on the filesystem
@@ -1827,9 +1838,8 @@ static void menu_filebrowser_rows_remember(const char *path, const char *exts,
 }
 
 /* Resolve duplicate hints as staged rows arrive. */
-static void menu_filebrowser_row_extension(menu_filebrowser_rows_t *rows)
+static void menu_filebrowser_row_extension(menu_filebrowser_rows_t *rows, size_t idx)
 {
-   size_t idx = rows->list.size - 1;
    if (!rows->extensions || !menu_file_browser_entry_is_file(&rows->list, idx))
       return;
    if (rows->extension_mode == MENU_FILE_BROWSER_EXTENSION_DISPLAY_NEVER)
@@ -1841,7 +1851,9 @@ static void menu_filebrowser_row_extension(menu_filebrowser_rows_t *rows)
        * and rejected search results before the first file need no slots. */
       if (!rows->stem_cap)
       {
-         size_t remaining = rows->source.size - rows->index;
+         /* Include any later rows already accepted during a search. */
+         size_t remaining = (rows->source.size - rows->index)
+               + (rows->list.size - 1 - idx);
          size_t cap = 0;
          if (!remaining)
          {
@@ -1902,6 +1914,8 @@ static void menu_filebrowser_sort_value(file_list_t *list,
 static void menu_filebrowser_rows_step(menu_filebrowser_rows_t *rows)
 {
    unsigned n = 0;
+   bool defer_hints = rows->extensions && rows->search_count
+         && rows->extension_mode == MENU_FILE_BROWSER_EXTENSION_DISPLAY_DUPLICATES_ONLY;
    /* Keep smaller listings responsive across several polls. Amortise
     * the wait between polls for very large listings on fast machines. */
    size_t row_limit = MIN(MENU_FILEBROWSER_ROW_FRAME_MAX,
@@ -1935,7 +1949,16 @@ static void menu_filebrowser_rows_step(menu_filebrowser_rows_t *rows)
       if (appended > 0)
       {
          rows->count++;
-         menu_filebrowser_row_extension(rows);
+         /* A small search can resolve hints on the stack at publication.
+          * On overflow feed the accepted prefix once, then stream as usual. */
+         if (!defer_hints || rows->count > MENU_FILE_BROWSER_SMALL_ROWS + 1)
+            menu_filebrowser_row_extension(rows, rows->list.size - 1);
+         else if (rows->count == MENU_FILE_BROWSER_SMALL_ROWS + 1)
+         {
+            size_t i;
+            for (i = rows->list.size - rows->count; i < rows->list.size; i++)
+               menu_filebrowser_row_extension(rows, i);
+         }
       }
       else if (appended < 0)
       {
@@ -1946,6 +1969,8 @@ static void menu_filebrowser_rows_step(menu_filebrowser_rows_t *rows)
    }
    if (menu_filebrowser_rows != rows || rows->index != rows->source.size)
       return;
+   if (defer_hints && rows->count <= MENU_FILE_BROWSER_SMALL_ROWS)
+      menu_file_browser_prepare_extensions(&rows->list, rows->extension_mode);
    free(rows->source.elems);
    memset(&rows->source, 0, sizeof(rows->source));
    rows->index = 0;

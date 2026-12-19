@@ -107,7 +107,7 @@ static bool RETRO_CALLCONV preview_fixture_read(struct retro_vfs_dir_handle *dir
       strcpy(preview_fixture_dir.name, "a_long-ekpd93.rom");
    if (preview_fixture_duplicate_names && pos >= PREVIEW_FIXTURE_COUNT - 2)
       snprintf(preview_fixture_dir.name, sizeof(preview_fixture_dir.name),
-            "a_same.%s", pos == PREVIEW_FIXTURE_COUNT - 2 ? "rom" : "bin");
+            "a_001same.%s", pos == PREVIEW_FIXTURE_COUNT - 2 ? "rom" : "bin");
    preview_fixture_dir.pos++;
    return true;
 }
