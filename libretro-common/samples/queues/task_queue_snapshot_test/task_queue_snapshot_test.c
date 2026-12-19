@@ -702,7 +702,7 @@ static void check_cancel_slots_free(void)
 {
    unsigned i;
    for (i = 0; i < TASK_CANCEL_SLOTS; i++)
-      assert(!retro_atomic_load_acquire_int(&task_cancel_busy[i]));
+      assert(!retro_atomic_load_acquire_int(TASK_CANCEL_BUSY(i)));
 }
 
 static void test_cancel_slot(void)

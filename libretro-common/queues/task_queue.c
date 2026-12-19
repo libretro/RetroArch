@@ -271,6 +271,11 @@ struct task_cancel_node
 {
    struct task_cancel_node *next;
    uint32_t                 ident;
+#if defined(TASK_QUEUE_LF) && (defined(__LP64__) || defined(_WIN64))
+   /* Use the padding after ident for inline nodes. Heap nodes never
+    * access this field. Keep 32-bit heap nodes at two words. */
+   retro_atomic_int_t       busy;
+#endif
 };
 #endif
 #endif
@@ -4487,7 +4492,12 @@ static bool task_queue_cancel_ident_now(uint32_t ident)
  * it through its last read. A switch must not reset these flags. */
 #define TASK_CANCEL_SLOTS 16
 static struct task_cancel_node task_cancel_inline[TASK_CANCEL_SLOTS];
+#if defined(__LP64__) || defined(_WIN64)
+#define TASK_CANCEL_BUSY(i) (&task_cancel_inline[i].busy)
+#else
 static retro_atomic_int_t task_cancel_busy[TASK_CANCEL_SLOTS];
+#define TASK_CANCEL_BUSY(i) (&task_cancel_busy[i])
+#endif
 
 static unsigned task_cancel_alternate(uint32_t ident)
 {
@@ -4506,7 +4516,7 @@ static void task_cancel_free(struct task_cancel_node *node)
          return;
       }
    }
-   retro_atomic_store_release_int(&task_cancel_busy[i], 0);
+   retro_atomic_store_release_int(TASK_CANCEL_BUSY(i), 0);
 }
 #else
 #define task_cancel_free(node) free(node)
@@ -4518,13 +4528,13 @@ static bool task_queue_defer_cancel(uint32_t ident)
    struct task_cancel_node *node;
 #ifdef TASK_QUEUE_LF
    unsigned i = ident % TASK_CANCEL_SLOTS;
-   bool available = !retro_atomic_load_relaxed_int(&task_cancel_busy[i]);
+   bool available = !retro_atomic_load_relaxed_int(TASK_CANCEL_BUSY(i));
    if (!available)
    {
       i = task_cancel_alternate(ident);
-      available = !retro_atomic_load_relaxed_int(&task_cancel_busy[i]);
+      available = !retro_atomic_load_relaxed_int(TASK_CANCEL_BUSY(i));
    }
-   if (available && retro_atomic_cas_int(&task_cancel_busy[i], 0, 1))
+   if (available && retro_atomic_cas_int(TASK_CANCEL_BUSY(i), 0, 1))
       node = &task_cancel_inline[i];
    else
 #endif
