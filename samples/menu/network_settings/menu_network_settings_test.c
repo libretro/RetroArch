@@ -597,6 +597,20 @@ static void smb_progressive_browser(enum menu_action completion_action,
    CHECK(buf && buf->size == preview_size && menu_st->selection_ptr < buf->size
          && string_is_equal(buf->list[menu_st->selection_ptr].path, "z_0017.rom"),
          "SMB preview stays visible and selected across another refresh");
+   if (completion_action == MENU_ACTION_DOWN)
+   {
+      /* Refresh on the same tick as a move: the action snapshot still
+       * names the previous row. Restore the newly selected file. */
+      menu_st->flags |= MENU_ST_FLAG_ENTRIES_NEED_REFRESH | MENU_ST_FLAG_PREVENT_POPULATE;
+      menu_driver_iterate(menu_st, disp_get_ptr(), anim_get_ptr(), settings,
+            MENU_ACTION_DOWN, cpu_features_get_time_usec());
+      buf = selection_buf();
+      CHECK(buf && menu_st->selection_ptr < buf->size
+            && string_is_equal(buf->list[menu_st->selection_ptr].path, "z_0018.rom"),
+            "preview refresh follows input past the action snapshot");
+      menu_driver_iterate(menu_st, disp_get_ptr(), anim_get_ptr(), settings,
+            MENU_ACTION_UP, cpu_features_get_time_usec());
+   }
    preview_fixture_resume();
    if (!task_queue_wait_timeout(NULL, NULL, 5000000))
    {

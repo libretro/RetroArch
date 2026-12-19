@@ -11387,6 +11387,21 @@ bool menu_driver_dismiss_fullscreen(void)
    return true;
 }
 
+/* A preview refresh often leaves the selected name in the same slot.
+ * Require the full path and type even there, since sorting can move it. */
+static size_t menu_preview_find_row(const file_list_t *list, size_t previous,
+      unsigned type, const char *path)
+{
+   size_t i;
+   if (previous < list->size && list->list[previous].type == type
+         && string_is_equal(list->list[previous].path, path))
+      return previous;
+   for (i = 0; i < list->size; i++)
+      if (list->list[i].type == type && string_is_equal(list->list[i].path, path))
+         break;
+   return i;
+}
+
 int generic_menu_entry_action(
       void *userdata, menu_entry_t *entry, size_t i,
       enum menu_action action)
@@ -11747,24 +11762,31 @@ int generic_menu_entry_action(
                && menu_displaylist_playlist_view_title_order();
          size_t game_index     = keep_sorted_game
                ? selection_buf->list[old_selection].entry_idx : 0;
-         char *preview_path    = NULL;
+         const char *preview_path = NULL;
+         char *preview_copy = NULL;
 
-         if (     action == MENU_ACTION_NOOP
-               && old_selection < old_size
-               && selection_buf->list[old_selection].path)
+         if (old_selection < old_size && selection_buf->list[old_selection].path)
          {
-            old_type    = selection_buf->list[old_selection].type;
-            old_hash    = djb2_calculate(
-                  selection_buf->list[old_selection].path);
-            keep_cursor = true;
-         }
-         if ((menu_dirwalk_preview_active() || menu_displaylist_filebrowser_pending())
-               && old_selection < old_size
-               && selection_buf->list[old_selection].path)
-         {
-            /* The rebuild frees the old list; keep just the chosen name. */
-            preview_path = strdup(selection_buf->list[old_selection].path);
-            old_type = selection_buf->list[old_selection].type;
+            const struct item_file *selected = &selection_buf->list[old_selection];
+            old_type = selected->type;
+            if (menu_dirwalk_preview_active() || menu_displaylist_filebrowser_pending())
+            {
+               /* The menu loop's action snapshot survives this list rebuild.
+                * A move or a truncated snapshot needs its own full name. */
+               if (entry == &menu_st->iterate_entry && i == old_selection
+                     && string_is_equal(entry->path, selected->path))
+                  preview_path = entry->path;
+               else
+               {
+                  preview_copy = strdup(selected->path);
+                  preview_path = preview_copy;
+               }
+            }
+            if (!preview_path && action == MENU_ACTION_NOOP)
+            {
+               old_hash = djb2_calculate(selected->path);
+               keep_cursor = true;
+            }
          }
 
          menu_driver_displaylist_push(
@@ -11779,18 +11801,19 @@ int generic_menu_entry_action(
                   ? MENU_LIST_GET_SELECTION(menu_st->entries.list, 0) : NULL;
             const file_list_t *new_stack = menu_st->entries.list
                   ? MENU_LIST_GET(menu_st->entries.list, 0) : NULL;
-            size_t index;
             if (new_buf && new_stack && new_stack->size == old_depth)
-               for (index = 0; index < new_buf->size; index++)
-                  if (new_buf->list[index].type == old_type
-                        && string_is_equal(new_buf->list[index].path, preview_path))
-                  {
-                     menu_st->selection_ptr = index;
-                     if (menu_st->driver_ctx && menu_st->driver_ctx->navigation_set)
-                        menu_st->driver_ctx->navigation_set(menu_st->userdata, true);
-                     break;
-                  }
-            free(preview_path);
+            {
+               size_t index = menu_preview_find_row(new_buf, old_selection,
+                     old_type, preview_path);
+               if (index < new_buf->size)
+               {
+                  menu_st->selection_ptr = index;
+                  if (menu_st->driver_ctx && menu_st->driver_ctx->navigation_set)
+                     menu_st->driver_ctx->navigation_set(menu_st->userdata, true);
+               }
+            }
+            if (preview_copy)
+               free(preview_copy);
          }
          else if (keep_sorted_game)
          {
