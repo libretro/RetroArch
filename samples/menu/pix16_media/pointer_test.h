@@ -63,6 +63,61 @@ static void pix16_pointer_test(struct menu_state *menu_st, const char *fixture)
    pix->flags &= ~PIX16_FLAG_BOOT_PENDING;
    for (i = 0; i < 300; i++) render(menu_st);
    menu_dialog_confirm_set(menu_st, MSG_PRESS_AGAIN_TO_QUIT, CMD_EVENT_QUIT);
+   {
+      const char *msg = "Press again to quit the application";
+      bool pointer_mode = menu_st->legend_pointer;
+      bool keys = pix->keys;
+      bool unified = config_get_ptr()->bools.menu_unified_controls;
+      int caption_x;
+      pix16_button_t button;
+      menu_st->legend_pointer = true;
+      pix16_draw_messagebox(pix, msg);
+      caption_x = pix->glove_to_x;
+      menu_st->legend_pointer = false;
+      config_get_ptr()->bools.menu_unified_controls = false;
+      pix->keys = true;
+      pix16_measure_face(pix, true, &button);
+      pix16_draw_messagebox(pix, msg);
+      CHECK("keyboard confirm pill fits beside the caption",
+            pix->glove_to_x == caption_x - button.width);
+      CHECK("dialog legends leave pointer handling to the dialog", !pix->hit_count);
+      {
+         bool keyboard = menu_st->legend_keyboard;
+         unsigned pad = menu_st->legend_pad;
+         unsigned port = menu_st->legend_port;
+         unsigned profile = menu_st->legend_profile;
+         unsigned id = config_get_ptr()->bools.input_menu_swap_ok_cancel_buttons
+               ? RETRO_DEVICE_ID_JOYPAD_B : RETRO_DEVICE_ID_JOYPAD_A;
+         struct retro_keybind *bind = input_config_bind_edit(0, id);
+         struct input_bind_label names = {0};
+         unsigned saved = bind->joykey;
+         menu_st->legend_keyboard = pix->keys = false;
+         menu_st->legend_pad = menu_st->legend_port = 0;
+         menu_st->legend_profile = 1;
+         bind->joykey = 23;
+         pix16_draw_messagebox(pix, msg);
+         CHECK("remapped confirm uses the physical button pill",
+               pix->glove_to_x == caption_x - pix16_text_w("#23")
+                  - PIX16_PILL_PAD(pix) - PIX16_PILL_GAP(pix));
+         names.joykey = strdup("A very long profile name that cannot fit in a dialog");
+         input_config_bind_names_take(0, id, &names);
+         pix16_draw_messagebox(pix, msg);
+         CHECK("oversized legends leave the original caption layout",
+               pix->glove_to_x == caption_x);
+         input_config_bind_names_drop(0, id);
+         bind->joykey = saved;
+         menu_st->legend_keyboard = keyboard;
+         menu_st->legend_pad = pad;
+         menu_st->legend_port = port;
+         menu_st->legend_profile = profile;
+      }
+      menu_st->legend_pointer = true;
+      pix16_draw_messagebox(pix, msg);
+      CHECK("pointer mode restores the caption alone", pix->glove_to_x == caption_x);
+      menu_st->legend_pointer = pointer_mode;
+      config_get_ptr()->bools.menu_unified_controls = unified;
+      pix->keys = keys;
+   }
    pix16_draw_messagebox(pix, "Press again to quit...");
    x = pix->glove_to_x;
    CHECK("Quit dialog starts on OK", menu_st->dialog_st.button_highlight == 1);

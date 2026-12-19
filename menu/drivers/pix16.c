@@ -2134,11 +2134,9 @@ static int pix16_pill(pix16_t *pix, int x, int y, const char *text,
 static void pix16_hit_add(pix16_t *pix, int x, int y, int w, int h,
       enum pix16_hit_kind kind, size_t value);
 
-static int pix16_okback(pix16_t *pix, int x, int y, bool ok, bool jrpg,
+static int pix16_draw_face(pix16_t *pix, int x, int y, bool jrpg,
       const pix16_button_t *button)
 {
-   pix16_hit_add(pix, x, y - 1, button->width, 13,
-         PIX16_HIT_ACTION, ok ? MENU_ACTION_OK : MENU_ACTION_CANCEL);
    if (button->text)
       pix16_pill(pix, x, y, button->text, button->width - PIX16_PILL_GAP(pix),
             jrpg ? pix->colors[PIX16_C_J_BORDER] : pix->colors[PIX16_C_LAVENDER],
@@ -2146,6 +2144,14 @@ static int pix16_okback(pix16_t *pix, int x, int y, bool ok, bool jrpg,
    else
       pix16_face_icon(pix, x, y, button->face, pix->buttons);
    return button->width;
+}
+
+static int pix16_okback(pix16_t *pix, int x, int y, bool ok, bool jrpg,
+      const pix16_button_t *button)
+{
+   pix16_hit_add(pix, x, y - 1, button->width, 13,
+         PIX16_HIT_ACTION, ok ? MENU_ACTION_OK : MENU_ACTION_CANCEL);
+   return pix16_draw_face(pix, x, y, jrpg, button);
 }
 
 /* Pixel-art cursor: a 4x7 right-pointing triangle */
@@ -6814,17 +6820,43 @@ static void pix16_draw_messagebox(pix16_t *pix, const char *msg)
    if (confirm)
    {
       menu_dialog_buttons_t buttons;
+      const char *labels[MENU_DIALOG_BUTTONS_MAX];
+      pix16_button_t legends[2];
+      bool ok[MENU_DIALOG_BUTTONS_MAX];
+      bool show = !menu_st->legend_pointer;
       unsigned k;
+      int need;
       int bx[MENU_DIALOG_BUTTONS_MAX], bw[MENU_DIALOG_BUTTONS_MAX];
       int by = y + h - 14;
       int hover = -1;
       menu_dialog_get_buttons(menu_st, &buttons);
-      for (k = 0; k < buttons.count; k++)
-         bw[k] = (int)pix16_strlen_glyphs(pix16_msg((enum msg_hash_enums)buttons.label[k]))
-               * PIX16_GLYPH_W + 8;
-      menu_dialog_buttons_layout(bw, buttons.count, 6, x + 8, w - 16, bx);
+      /* Borrow each caption once. Reserve the same OK space as focus
+       * moves between choices, measuring the shared button only once. */
+      legends[0].width = legends[1].width = 0;
       for (k = 0; k < buttons.count; k++)
       {
+         labels[k] = pix16_msg((enum msg_hash_enums)buttons.label[k]);
+         bw[k] = (int)pix16_strlen_glyphs(labels[k]) * PIX16_GLYPH_W + 8;
+         if (show)
+         {
+            ok[k] = menu_dialog_button_action(buttons.icon[k]) == MENU_ACTION_OK;
+            if (!legends[ok[k]].width)
+               pix16_measure_face(pix, ok[k], &legends[ok[k]]);
+            bw[k] += legends[ok[k]].width;
+         }
+      }
+      need = menu_dialog_buttons_layout(bw, buttons.count, 6, x + 8, w - 16, bx);
+      if (show && need > w - 16)
+      {
+         /* Keep the captions intact when a remap is too wide. */
+         show = false;
+         for (k = 0; k < buttons.count; k++)
+            bw[k] -= legends[ok[k]].width;
+         menu_dialog_buttons_layout(bw, buttons.count, 6, x + 8, w - 16, bx);
+      }
+      for (k = 0; k < buttons.count; k++)
+      {
+         int label_x = bx[k] + 4;
          bool lit;
          if (pix->pointer_type != MENU_POINTER_DISABLED
                && pix->pointer_x >= bx[k] && pix->pointer_x < bx[k] + bw[k]
@@ -6834,8 +6866,15 @@ static void pix16_draw_messagebox(pix16_t *pix, const char *msg)
          if (lit && pix->theme != PIX16_THEME_JRPG)
             pix16_fill(pix, bx[k], by - 1, bw[k], 12,
                   pix->colors[PIX16_C_J_BG]);
-         pix16_text(pix, bx[k] + 4, by + 1,
-               pix16_msg((enum msg_hash_enums)buttons.label[k]), text_c, 1, 0);
+         if (show)
+         {
+            const pix16_button_t *button = &legends[ok[k]];
+            if (buttons.icon[k] != MENU_DIALOG_ICON_OK_DIM)
+               pix16_draw_face(pix, label_x, by,
+                     pix->theme == PIX16_THEME_JRPG, button);
+            label_x += button->width;
+         }
+         pix16_text(pix, label_x, by + 1, labels[k], text_c, 1, 0);
          if (pix->theme == PIX16_THEME_JRPG && (int)k == buttons.highlight)
             pix16_glove_at(pix, bx[k] - 10, by,
                   pix16_glove_context(pix, 78));
