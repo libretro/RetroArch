@@ -1558,6 +1558,19 @@ static void check_sidebar_artwork(ozone_handle_t *ozone)
       CHECK(ozone->media.artwork == thumb
             && (ozone->flags2 & OZONE_FLAG2_SHOW_FULLSCREEN_THUMBNAILS),
             "open only the selected sidebar image");
+      ozone->footer_labels.random_select.show = true;
+      ozone->footer_labels.metadata_override.show = true;
+      ozone->footer_labels.cycle_thumbnails.show = true;
+      ozone->footer_labels.sort_by_title.show = true;
+      ozone->more_count = 1;
+      ozone_layout_footer(ozone, i ? 480 : 1920, 40, 35, 1.6f, 51, i != 0, false);
+      CHECK(ozone->footer_labels.ok.show && ozone->footer_labels.back.show
+            && !ozone->footer_labels.random_select.show
+            && !ozone->footer_labels.metadata_override.show
+            && !ozone->footer_labels.cycle_thumbnails.show
+            && !ozone->footer_labels.sort_by_title.show
+            && !ozone->footer_labels.more.show && !ozone->more_count,
+            "single artwork removes stale playlist hints and overflow actions");
       menu_media_controls_thumbnail(&ozone->media, &ozone->thumbnails.left,
             &ozone->thumbnails.right, true, 800, 600, NULL, 1000);
       CHECK(ozone->media.controls.target.image

@@ -14878,15 +14878,6 @@ static void ozone_layout_footer(ozone_handle_t *ozone,
    labels[12] = &ozone->footer_labels.manage;
    labels[13] = &ozone->footer_labels.metadata_override;
 
-
-   for (i = 0; i < ARRAY_SIZE(labels); i++)
-   {
-      labels[i]->action = (labels[i] == &ozone->footer_labels.fullscreen_thumbnails
-            && *ozone->savestate_thumbnail_file_path) ? MENU_ACTION_SEARCH : actions[i];
-      wanted[i] = labels[i]->show;
-      if (wanted[i])
-         total += labels[i]->width + icon_spacer;
-   }
    /* Keep cached label widths intact; constrain only their visible text. */
    ozone->footer_labels.primary_width = show_ok && left->width > right->width
          ? left->width : right->width;
@@ -14912,6 +14903,37 @@ static void ozone_layout_footer(ozone_handle_t *ozone,
       left->x = x - MIN(left->width, ozone->footer_labels.primary_width) - icon_spacer;
       x = left->x;
    }
+   /* The panel borrows these immutable strings; freeze its actions until closed. */
+   if (!ozone->more_open)
+   {
+      ozone->more_count = 0;
+      ozone->more_label_width = 0;
+      ozone->more_ticker_selection = OZONE_ENTRY_NONE;
+   }
+   ozone->footer_labels.ok.show   = show_ok;
+   ozone->footer_labels.back.show = true;
+   /* Single artwork accepts OK and Back but no playlist commands.
+    * Clear cached hit targets as well as the overflow actions. */
+   if (ozone->media.artwork && (ozone->flags2 & OZONE_FLAG2_SHOW_FULLSCREEN_THUMBNAILS))
+   {
+      for (i = 0; i < ARRAY_SIZE(labels); i++)
+         labels[i]->show = false;
+      ozone->footer_labels.sort_by_title.show = false;
+      ozone->footer_labels.restore_playlist_order.show = false;
+      ozone->footer_labels.more.show = false;
+      ozone->footer_labels.page_navigation.show = false;
+      ozone->footer_labels.pad_find.x = x;
+      ozone->footer_labels.pad_find.show = false;
+      return;
+   }
+   for (i = 0; i < ARRAY_SIZE(labels); i++)
+   {
+      labels[i]->action = (labels[i] == &ozone->footer_labels.fullscreen_thumbnails
+            && *ozone->savestate_thumbnail_file_path) ? MENU_ACTION_SEARCH : actions[i];
+      wanted[i] = labels[i]->show;
+      if (wanted[i])
+         total += labels[i]->width + icon_spacer;
+   }
    ozone->footer_labels.more.show = (total > x - footer_margin
          || ozone->footer_labels.sort_by_title.show
          || ozone->footer_labels.restore_playlist_order.show
@@ -14922,15 +14944,6 @@ static void ozone_layout_footer(ozone_handle_t *ozone,
    if (ozone->footer_labels.more.show)
       x -= ozone->footer_labels.more.width + icon_spacer;
    ozone->footer_labels.more.x = x;
-   /* The panel borrows these immutable strings; freeze its actions until closed. */
-   if (!ozone->more_open)
-   {
-      ozone->more_count = 0;
-      ozone->more_label_width = 0;
-      ozone->more_ticker_selection = OZONE_ENTRY_NONE;
-   }
-   ozone->footer_labels.ok.show   = show_ok;
-   ozone->footer_labels.back.show = true;
    for (slot = 0; slot < ARRAY_SIZE(labels); slot++)
    {
       ozone_footer_label_t *label;
@@ -15082,6 +15095,14 @@ static void ozone_draw_footer(
    if (footer_margin < footer_margin_min)
       footer_margin = footer_margin_min;
 
+   if (ozone->media.artwork && (ozone->flags2 & OZONE_FLAG2_SHOW_FULLSCREEN_THUMBNAILS))
+   {
+      ozone_layout_footer(ozone, video_width, footer_margin, icon_size,
+            icon_padding_small, icon_spacer, input_menu_swap_ok_cancel_buttons, empty_browser);
+      more_right = false;
+      goto draw_footer;
+   }
+
    ozone->footer_labels.fullscreen_thumbnails.show =
          ozone_fullscreen_thumbnails_available(ozone, menu_st);
    {
@@ -15212,6 +15233,7 @@ static void ozone_draw_footer(
          && (ozone->show_sidebar || (entries_end && selection == entries_end - 1
                && !(check_reset ? is_setting : ozone_is_current_entry_settings(selection))));
 
+draw_footer:
    /* Separator */
    if (separator)
       gfx_display_draw_quad(
