@@ -535,6 +535,9 @@ typedef struct settings
       unsigned smb_client_timeout;
       unsigned smb_client_readahead;
 #endif
+#if defined(HAVE_SMBCLIENT) || defined(HAVE_NFSCLIENT)
+      unsigned network_content_cache_size;
+#endif
 #ifdef HAVE_NFSCLIENT
       unsigned nfs_timeout;
       unsigned nfs_num_contexts;

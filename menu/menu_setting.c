@@ -20925,6 +20925,22 @@ static void settings_build_netplay(
                &subgroup_info,
                parent_group);
 
+#if defined(HAVE_SMBCLIENT) || defined(HAVE_NFSCLIENT)
+         CONFIG_UINT(
+               list, list_info,
+               &settings->uints.network_content_cache_size,
+               MENU_ENUM_LABEL_NETWORK_CONTENT_CACHE_SIZE,
+               MENU_ENUM_LABEL_VALUE_NETWORK_CONTENT_CACHE_SIZE,
+               DEFAULT_NETWORK_CONTENT_CACHE_SIZE,
+               &group_info,
+               &subgroup_info,
+               parent_group,
+               general_write_handler,
+               general_read_handler);
+         SETTINGS_ACTION_SET(ok, &(*list)[list_info->index - 1], &setting_action_ok_uint)
+         menu_settings_list_current_add_range(list, list_info, 0, 1024, 1, true, true);
+#endif
+
 #if defined(HAVE_NETWORK_CMD)
             ADD_DESC(np_desc_5);
 

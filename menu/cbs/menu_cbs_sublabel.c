@@ -3504,6 +3504,9 @@ int menu_cbs_init_bind_sublabel(menu_file_list_cbs_t *cbs,
       { MENU_ENUM_LABEL_NFS_CLIENT_VERSION, MENU_ENUM_SUBLABEL_NFS_CLIENT_VERSION },
       { MENU_ENUM_LABEL_NFS_CLIENT_READAHEAD, MENU_ENUM_SUBLABEL_NFS_CLIENT_READAHEAD },
 #endif
+#if defined(HAVE_SMBCLIENT) || defined(HAVE_NFSCLIENT)
+      { MENU_ENUM_LABEL_NETWORK_CONTENT_CACHE_SIZE, MENU_ENUM_SUBLABEL_NETWORK_CONTENT_CACHE_SIZE },
+#endif
    };
 
    static const sublabel_func_map_t sublabel_func_map[] = {

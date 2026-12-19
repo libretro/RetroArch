@@ -4040,6 +4040,12 @@ MSG_HASH(
    "nfs_client_browse"
    )
 #endif
+#if defined(HAVE_SMBCLIENT) || defined(HAVE_NFSCLIENT)
+MSG_HASH(
+   MENU_ENUM_LABEL_NETWORK_CONTENT_CACHE_SIZE,
+   "network_content_cache_size"
+   )
+#endif
 
 MSG_HASH(
    MENU_ENUM_LABEL_PYROWAVE_DEVICES,

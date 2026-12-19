@@ -4092,6 +4092,11 @@ extern const struct msg_hash_us_lbl_blob_s msg_hash_us_lbl_blob;
 #else
 #define MENU_ENUM_LABEL_NFS_CLIENT_BROWSE_STR "nfs_client_browse"
 #endif
+#if defined(HAVE_MENU) && (((defined(HAVE_SMBCLIENT) || defined(HAVE_NFSCLIENT))))
+#define MENU_ENUM_LABEL_NETWORK_CONTENT_CACHE_SIZE_STR (msg_hash_us_lbl_blob.m_MENU_ENUM_LABEL_NETWORK_CONTENT_CACHE_SIZE)
+#else
+#define MENU_ENUM_LABEL_NETWORK_CONTENT_CACHE_SIZE_STR "network_content_cache_size"
+#endif
 #if defined(HAVE_MENU) && (((defined(HAVE_GAME_AI))))
 #define MENU_ENUM_LABEL_QUICK_MENU_SHOW_GAME_AI_STR (msg_hash_us_lbl_blob.m_MENU_ENUM_LABEL_QUICK_MENU_SHOW_GAME_AI)
 #else

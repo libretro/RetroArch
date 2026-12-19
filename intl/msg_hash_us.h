@@ -39847,6 +39847,16 @@ MSG_HASH(
    "Browse the configured NFS export for content."
    )
 #endif
+#if defined(HAVE_SMBCLIENT) || defined(HAVE_NFSCLIENT)
+MSG_HASH(
+   MENU_ENUM_LABEL_VALUE_NETWORK_CONTENT_CACHE_SIZE,
+   "Keep Network Content (GB)"
+   )
+MSG_HASH(
+   MENU_ENUM_SUBLABEL_NETWORK_CONTENT_CACHE_SIZE,
+   "Content opened over SMB or NFS by a core that needs a local file is kept in the Cache directory up to this size, so the next launch skips the download. The least recently played is removed first. 0 removes each copy when the content closes."
+   )
+#endif
 MSG_HASH(
    MSG_PIX16_HISTORY,
    "HISTORY"

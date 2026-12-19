@@ -2457,3 +2457,7 @@
 #define DEFAULT_NFS_VERSION 3
 #define DEFAULT_NFS_READAHEAD 0
 #define DEFAULT_NFS_MAX_READAHEAD 16384
+
+/* Network content kept in the cache directory for cores that need a
+ * local file, in GiB; 0 removes each copy when the content closes. */
+#define DEFAULT_NETWORK_CONTENT_CACHE_SIZE 0
