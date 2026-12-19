@@ -3038,6 +3038,31 @@ static void pix16_effect_icon(pix16_t *pix, enum msg_hash_enums id,
    }
 }
 
+static void pix16_picker_gradient(pix16_t *pix, const menu_entry_t *entry,
+      uint32_t preview, int x, int y)
+{
+   unsigned i;
+   /* Keep the two-pixel swatches aligned when the view clips a pair. */
+   if (x < pix->clip_x0 || x + 32 > pix->clip_x1
+         || y < pix->clip_y0 || y + 5 > pix->clip_y1)
+   {
+      for (i = 0; i < 16; i++)
+         pix16_fill(pix, x + (int)i * 2, y, 2, 5,
+               pix->conv(menu_picker_sample(entry, preview, i * 17)));
+      return;
+   }
+
+   for (i = 0; i < 16; i++)
+   {
+      unsigned j;
+      uint16_t color = pix->conv(menu_picker_sample(entry, preview, i * 17));
+      uint16_t *dst = pix->fb + (size_t)(y - pix->fb_y) * pix->fb_stride
+            + (x - pix->fb_x) + 2 * i;
+      for (j = 0; j < 5; j++)
+         dst[j * pix->fb_stride] = dst[j * pix->fb_stride + 1] = color;
+   }
+}
+
 /* Reserve whole bitmap columns before the value. Keep short rows and
  * checked entries on the text path so the label and star retain space. */
 static size_t pix16_setting_indicator(pix16_t *pix, int left, int right,
@@ -3134,9 +3159,7 @@ static size_t pix16_setting_indicator(pix16_t *pix, int left, int right,
             }
             menu_picker_track(entry, x - 36 - pix->view_x, y + 3 - pix->view_y,
                   32, 5, (int)(fraction * 30 + 0.5f), 2);
-            for (i = 0; i < 16; i++)
-               pix16_fill(pix, x - 36 + (int)i * 2, y + 1, 2, 5,
-                     pix->conv(menu_picker_sample(entry, preview, i * 17)));
+            pix16_picker_gradient(pix, entry, preview, x - 36, y + 1);
             pix16_fill(pix, x - 36 + (int)(fraction * 30 + 0.5f), y, 2, 7, color);
          }
          else

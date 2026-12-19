@@ -6385,6 +6385,32 @@ static void rgui_diagram_rect(void *ctx, unsigned dims, int x, int y,
          x, y, w, h, (uint16_t)color);
 }
 
+static void rgui_picker_gradient(rgui_t *rgui, const menu_entry_t *entry,
+      uint32_t preview, unsigned dims, unsigned left, unsigned top,
+      unsigned width, unsigned height)
+{
+   unsigned i, j;
+   unsigned fb_width = VIDEO_SCALE_W(dims);
+   unsigned fb_height = VIDEO_SCALE_H(dims);
+   size_t stride = rgui->frame_buf.stride;
+   if (top >= fb_height || width < 2)
+      return;
+   height = MIN(height, fb_height - top);
+   for (i = 0; i < width; i++)
+   {
+      unsigned x = left + i;
+      uint16_t color;
+      uint16_t *dst;
+      if (x >= fb_width)
+         continue;
+      color = argb32_to_pixel_platform_format(
+            menu_picker_sample(entry, preview, i * 255 / (width - 1)));
+      dst = rgui->frame_buf.data + top * stride + x;
+      for (j = 0; j < height; j++)
+         dst[j * stride] = color;
+   }
+}
+
 /* Fit a discrete scale into five terminal columns immediately before
  * the value. Leave another column blank between the two. */
 static void rgui_setting_scale(rgui_t *rgui, unsigned dims,
@@ -6448,11 +6474,8 @@ static void rgui_setting_scale(rgui_t *rgui, unsigned dims,
       left = value_x - 6 * cell;
       menu_picker_track(entry, left, y + rgui->font_height_stride / 2,
             width, rgui->font_height_stride / 2, pos, 2);
-      for (i = 0; i < width; i++)
-         rgui_color_rect(rgui->frame_buf.data, rgui->frame_buf.stride, dims,
-               left + i, y + (rgui->font_height_stride - height) / 2,
-               1, height, argb32_to_pixel_platform_format(
-                     menu_picker_sample(entry, preview, i * 255 / (width - 1))));
+      rgui_picker_gradient(rgui, entry, preview, dims, left,
+            y + (rgui->font_height_stride - height) / 2, width, height);
       rgui_color_rect(rgui->frame_buf.data, rgui->frame_buf.stride, dims,
             left + pos, y + (rgui->font_height_stride - height) / 2 - 1,
             2, height + 2, color);
