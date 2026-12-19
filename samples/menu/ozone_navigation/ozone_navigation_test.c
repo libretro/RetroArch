@@ -1568,6 +1568,14 @@ static void check_sidebar_artwork(ozone_handle_t *ozone)
       CHECK(ozone->media.artwork == thumb
             && (ozone->flags2 & OZONE_FLAG2_SHOW_FULLSCREEN_THUMBNAILS),
             "releasing a drag keeps the same playlist artwork open");
+      ozone->media.controls.statusbars_hidden = true;
+      ozone_parse_menu_entry_action(ozone, false, false, MENU_ACTION_UP);
+      CHECK(ozone->media.controls.image_zoom == 1 && menu_st->selection_ptr == 1,
+            "zoom artwork without moving the playlist selection");
+      ozone->media.controls.pan_y = 20;
+      ozone_parse_menu_entry_action(ozone, false, false, MENU_ACTION_DOWN);
+      CHECK(!ozone->media.controls.image_zoom && !ozone->media.controls.pan_y,
+            "returning to fit resets artwork pan");
       if (i)
          ozone_pointer_up(ozone, 400, 100, 0, MENU_INPUT_GESTURE_TAP, NULL, NULL, 0);
       else

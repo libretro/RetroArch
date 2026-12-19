@@ -100,6 +100,17 @@ typedef struct gfx_media_view
    float pan_x, pan_y;
    char audio_language[64];
 } gfx_media_view_t;
+
+static INLINE void gfx_media_image_zoom_step(gfx_media_controls_t *c, bool zoom_in)
+{
+   if (zoom_in && c->image_zoom < 4)
+      c->image_zoom++;
+   else if (!zoom_in && c->image_zoom)
+      c->image_zoom--;
+   if (!c->image_zoom)
+      c->pan_x = c->pan_y = 0;
+}
+
 /* Magnify the complete image or page around the centre of its viewport. */
 static INLINE float gfx_media_image_scale(const gfx_media_view_t *view)
 {

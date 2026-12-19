@@ -622,9 +622,7 @@ static bool gfx_media_button(gfx_media_controls_t *c, unsigned button, int64_t n
    int64_t step = (int64_t)(c->seek_seconds ? c->seek_seconds : 5) * 1000000;
    if (c->target.image && button < 2)
    {
-      if (button && c->image_zoom < 4) c->image_zoom++;
-      else if (!button && c->image_zoom) c->image_zoom--;
-      if (!c->image_zoom) c->pan_x = c->pan_y = 0;
+      gfx_media_image_zoom_step(c, button != 0);
       return true;
    }
    if (c->target.document_page && (button == 2 || button == 3))

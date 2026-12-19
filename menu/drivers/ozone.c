@@ -11171,6 +11171,13 @@ static enum menu_action ozone_parse_menu_entry_action(
       return MENU_ACTION_NOOP;
    if (ozone->media.artwork && (ozone->flags2 & OZONE_FLAG2_SHOW_FULLSCREEN_THUMBNAILS))
    {
+      /* A single cover has no adjacent files to browse. Keep zoom
+       * accessible to the wheel and D-pad with the toolbar hidden. */
+      if ((action == MENU_ACTION_UP || action == MENU_ACTION_DOWN)
+            && ozone->media.controls.target.image
+            && !menu_media_controls_settings_active(&ozone->media)
+            && !menu_input_dialog_get_display_kb())
+         gfx_media_image_zoom_step(&ozone->media.controls, action == MENU_ACTION_UP);
       if (action == MENU_ACTION_CANCEL || action == MENU_ACTION_OK
             || action == MENU_ACTION_SELECT)
       {
