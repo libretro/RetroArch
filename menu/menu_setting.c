@@ -1350,6 +1350,18 @@ static size_t setting_get_string_representation_hex_and_uint(
 
 /* Show the request passed to the driver when it exceeds the configured
  * value. The device may negotiate a different latency. */
+unsigned menu_setting_latency_request(enum msg_hash_enums id, unsigned value)
+{
+   unsigned request = runloop_state_get_ptr()->audio_latency;
+   /* Microphones share the core request, but only output has a floor. */
+   if (id == MENU_ENUM_LABEL_AUDIO_LATENCY)
+   {
+      unsigned minimum = config_get_ptr()->uints.audio_latency_floor;
+      request = MAX(request, MAX(1u, minimum));
+   }
+   return MAX(value, request);
+}
+
 static size_t setting_get_string_representation_audio_latency(
       rarch_setting_t *setting, char *s, size_t len)
 {
@@ -1357,13 +1369,7 @@ static size_t setting_get_string_representation_audio_latency(
    if (!setting)
       return 0;
    value   = setting_uint_get(setting);
-   request = runloop_state_get_ptr()->audio_latency;
-   /* Microphones share the core request, but only output has a floor. */
-   if (setting->enum_idx == MENU_ENUM_LABEL_AUDIO_LATENCY)
-   {
-      unsigned minimum = config_get_ptr()->uints.audio_latency_floor;
-      request = MAX(request, MAX(1u, minimum));
-   }
+   request = menu_setting_latency_request(setting->enum_idx, value);
    if (request > value)
       return snprintf(s, len, "%u -> %u", value, request);
    return snprintf(s, len, "%u", value);

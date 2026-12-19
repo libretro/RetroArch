@@ -5258,6 +5258,42 @@ static void menu_diagram_draw(const menu_entry_t *entry,
       return;
    }
 #endif
+   if (id == MENU_ENUM_LABEL_AUDIO_LATENCY_FLOOR)
+   {
+      /* One tick per millisecond, with a taller stop at the floor. */
+      for (i = 1; i <= 16; i++)
+      {
+         int h = i == value ? 3 : i < value ? 1 : 0;
+         rect(ctx, dims, x + (2 * (int)i - 17) * u, y - h * u,
+               u, (2 * h + 1) * u, i <= value ? color : idle);
+      }
+      return;
+   }
+   if (id == MENU_ENUM_LABEL_AUDIO_LATENCY
+#ifdef HAVE_MICROPHONE
+         || id == MENU_ENUM_LABEL_MICROPHONE_LATENCY
+#endif
+      )
+   {
+      /* Configured delay above the resulting driver request. Give
+       * the first 16 ms half the width, then mark 64 and 512 ms. */
+      unsigned request = menu_setting_latency_request(id, value);
+      int left = x - 15 * u;
+      for (i = 0; i < 2; i++)
+      {
+         unsigned ms = i ? request : value;
+         int top = y + (i ? 1 : -3) * u;
+         float units = ms <= 16 ? ms * (15.0f / 16.0f)
+               : ms <= 64 ? 15.0f + (ms - 16) / 6.0f
+               : 23.0f + (MIN(ms, 512u) - 64) / 64.0f;
+         int w = (int)(units * u + 0.5f);
+         if (w)
+            rect(ctx, dims, left, top, w, 3 * u, color);
+         if (w < 30 * u)
+            rect(ctx, dims, left + w, top + u, 30 * u - w, u, idle);
+      }
+      return;
+   }
    if (id == MENU_ENUM_LABEL_AUDIO_RESAMPLER_QUALITY
 #ifdef HAVE_MICROPHONE
          || id == MENU_ENUM_LABEL_MICROPHONE_RESAMPLER_QUALITY

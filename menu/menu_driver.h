@@ -1129,6 +1129,11 @@ static INLINE bool menu_setting_has_fixed_diagram_for(enum msg_hash_enums id, un
    return type == ST_UINT
          && (id == MENU_ENUM_LABEL_AUDIO_OUTPUT_LAYOUT
           || id == MENU_ENUM_LABEL_AUDIO_FORMAT_NEGOTIATION
+          || id == MENU_ENUM_LABEL_AUDIO_LATENCY
+          || id == MENU_ENUM_LABEL_AUDIO_LATENCY_FLOOR
+#ifdef HAVE_MICROPHONE
+          || id == MENU_ENUM_LABEL_MICROPHONE_LATENCY
+#endif
           || id == MENU_ENUM_LABEL_AUDIO_RESAMPLER_QUALITY
 #ifdef HAVE_MICROPHONE
           || id == MENU_ENUM_LABEL_MICROPHONE_RESAMPLER_QUALITY
