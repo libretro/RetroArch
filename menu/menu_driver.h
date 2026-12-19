@@ -970,7 +970,13 @@ static INLINE bool menu_setting_has_fixed_diagram(const menu_entry_t *entry)
 #endif
           || entry->enum_idx == MENU_ENUM_LABEL_VIDEO_VIEWPORT_BIAS_Y;
    return entry->setting_type == ST_UINT
-         && (entry->enum_idx == MENU_ENUM_LABEL_VIDEO_SCALE_INTEGER_AXIS
+         && (entry->enum_idx == MENU_ENUM_LABEL_VIDEO_WINDOW_WIDTH
+          || entry->enum_idx == MENU_ENUM_LABEL_VIDEO_WINDOW_HEIGHT
+          || entry->enum_idx == MENU_ENUM_LABEL_VIDEO_WINDOW_AUTO_WIDTH_MAX
+          || entry->enum_idx == MENU_ENUM_LABEL_VIDEO_WINDOW_AUTO_HEIGHT_MAX
+          || entry->enum_idx == MENU_ENUM_LABEL_VIDEO_FULLSCREEN_X
+          || entry->enum_idx == MENU_ENUM_LABEL_VIDEO_FULLSCREEN_Y
+          || entry->enum_idx == MENU_ENUM_LABEL_VIDEO_SCALE_INTEGER_AXIS
           || entry->enum_idx == MENU_ENUM_LABEL_VIDEO_SCALE_INTEGER_SCALING
           || entry->enum_idx == MENU_ENUM_LABEL_VIDEO_ASPECT_RATIO_INDEX
           || entry->enum_idx == MENU_ENUM_LABEL_VIDEO_ROTATION

@@ -4607,6 +4607,24 @@ static void menu_rotation_frame(void *ctx, unsigned dims, int x, int y,
       rect(ctx, dims, x - u, y + (turns == 0 ? -u : u), 3 * u, u, color);
 }
 
+static void menu_aspect_frame(void *ctx, unsigned dims, int x, int y, int u,
+      float ratio, int max_width, uint32_t color, menu_grid_rect_t rect)
+{
+   int w, h = 7 * u;
+   if (!(ratio > 0.0f))
+      return;
+   /* Limit the frame to the space left beside the axis marker.
+    * Keep a one-pixel opening even at extreme custom ratios. */
+   if (ratio > max_width / 7.0f)
+   {
+      w = max_width * u;
+      h = MAX(2 * u + 1, (int)(w / ratio + 0.5f));
+   }
+   else
+      w = MAX(2 * u + 1, (int)(h * ratio + 0.5f));
+   menu_diagram_frame(ctx, dims, x - w / 2, y - h / 2, w, h, u, color, rect);
+}
+
 void menu_fixed_diagram_draw(const menu_entry_t *entry, void *ctx, unsigned dims, int x, int y,
       unsigned unit, uint32_t color, uint32_t idle, menu_grid_rect_t rect)
 {
@@ -4681,7 +4699,6 @@ void menu_fixed_diagram_draw(const menu_entry_t *entry, void *ctx, unsigned dims
    {
       unsigned idx = settings->uints.video_aspect_ratio_idx;
       float ratio;
-      int w, h = 7 * u;
       if (idx >= ASPECT_RATIO_END)
          return;
       ratio = idx < ASPECT_RATIO_CONFIG ? aspectratio_lut[idx].value
@@ -4692,19 +4709,43 @@ void menu_fixed_diagram_draw(const menu_entry_t *entry, void *ctx, unsigned dims
          if (VIDEO_SCALE_W(vp) && VIDEO_SCALE_H(vp))
             ratio = (float)VIDEO_SCALE_W(vp) / VIDEO_SCALE_H(vp);
       }
-      if (!(ratio > 0.0f))
-         return;
-      /* Fit the frame inside the same 30 by 7 box as the input meters.
-       * Keep a one-pixel opening even at extreme custom ratios. */
-      if (ratio > 30.0f / 7.0f)
-      {
-         w = 30 * u;
-         h = MAX(2 * u + 1, (int)(w / ratio + 0.5f));
-      }
-      else
-         w = MAX(2 * u + 1, (int)(h * ratio + 0.5f));
-      menu_diagram_frame(ctx, dims, x - w / 2, y - h / 2, w, h, u, color, rect);
+      menu_aspect_frame(ctx, dims, x, y, u, ratio, 30, color, rect);
       return;
+   }
+   switch (entry->enum_idx)
+   {
+      case MENU_ENUM_LABEL_VIDEO_WINDOW_WIDTH:
+      case MENU_ENUM_LABEL_VIDEO_WINDOW_HEIGHT:
+      case MENU_ENUM_LABEL_VIDEO_WINDOW_AUTO_WIDTH_MAX:
+      case MENU_ENUM_LABEL_VIDEO_WINDOW_AUTO_HEIGHT_MAX:
+      case MENU_ENUM_LABEL_VIDEO_FULLSCREEN_X:
+      case MENU_ENUM_LABEL_VIDEO_FULLSCREEN_Y:
+      {
+         unsigned size = settings->uints.window_position_dims;
+         bool horizontal = entry->enum_idx == MENU_ENUM_LABEL_VIDEO_WINDOW_WIDTH
+               || entry->enum_idx == MENU_ENUM_LABEL_VIDEO_WINDOW_AUTO_WIDTH_MAX
+               || entry->enum_idx == MENU_ENUM_LABEL_VIDEO_FULLSCREEN_X;
+         if (entry->enum_idx == MENU_ENUM_LABEL_VIDEO_WINDOW_AUTO_WIDTH_MAX
+               || entry->enum_idx == MENU_ENUM_LABEL_VIDEO_WINDOW_AUTO_HEIGHT_MAX)
+            size = settings->uints.window_auto_dims_max;
+         else if (entry->enum_idx == MENU_ENUM_LABEL_VIDEO_FULLSCREEN_X
+               || entry->enum_idx == MENU_ENUM_LABEL_VIDEO_FULLSCREEN_Y)
+            size = VIDEO_SCALE_PACK(settings->uints.video_fullscreen_x,
+                  settings->uints.video_fullscreen_y);
+
+         /* Separate the ruler from the frame even on monochrome menus.
+          * An automatic dimension has no fixed aspect. */
+         if (horizontal)
+            rect(ctx, dims, x - 14 * u, y, 7 * u, u, color);
+         else
+            rect(ctx, dims, x - 11 * u, y - 3 * u, u, 7 * u, color);
+         if (VIDEO_SCALE_W(size) && VIDEO_SCALE_H(size))
+            menu_aspect_frame(ctx, dims, x + 5 * u, y, u,
+                  (float)VIDEO_SCALE_W(size) / VIDEO_SCALE_H(size), 20, color, rect);
+         return;
+      }
+      default:
+         break;
    }
    if (entry->enum_idx == MENU_ENUM_LABEL_VIDEO_ROTATION)
    {
