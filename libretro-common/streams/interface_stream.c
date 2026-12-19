@@ -764,12 +764,16 @@ char *intfstream_gets(intfstream_internal_t *intf,
                }
                nl = (const uint8_t*)memchr(src, '\n', (size_t)take);
                if (nl)
+               {
                   take = (size_t)(nl - src) + 1;
+                  stream_copy_line_fragment(s + done, src, (size_t)take);
+                  done += take;
+                  p += take;
+                  break;
+               }
                memcpy(s + done, src, (size_t)take);
                done += take;
                p += take;
-               if (nl)
-                  break;
             }
             intf->u.buffered.pos = p;
             s[done] = '\0';

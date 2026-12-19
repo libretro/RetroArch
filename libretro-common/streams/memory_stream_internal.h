@@ -81,4 +81,20 @@ static INLINE void stream_copy_resident(uint8_t *dst,
    }
 }
 
+/* The line readers handle single bytes before searching for a newline.
+ * Each remaining fragment contains at least two bytes. */
+static INLINE void stream_copy_line_fragment(char *dst,
+      const uint8_t *src, size_t n)
+{
+   if (n > 64)
+      memcpy(dst, src, n);
+   else if (n >= 4)
+      stream_copy_resident((uint8_t*)dst, src, n);
+   else
+   {
+      memcpy(dst, src, 2);
+      dst[n - 1] = (char)src[n - 1];
+   }
+}
+
 #endif

@@ -213,15 +213,7 @@ char *memstream_gets(memstream_t *stream, char *s, size_t len)
    {
       if ((nl = (const uint8_t*)memchr(start, '\n', n)))
          n = (size_t)(nl - start) + 1;
-      if (n > 64)
-         memcpy(s, start, n);
-      else if (n >= 4)
-         stream_copy_resident((uint8_t*)s, start, n);
-      else
-      {
-         memcpy(s, start, 2);
-         s[n - 1] = (char)start[n - 1];
-      }
+      stream_copy_line_fragment(s, start, n);
    }
    s[n] = '\0';
    stream->ptr += n;
