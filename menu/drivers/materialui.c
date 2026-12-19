@@ -13565,10 +13565,11 @@ static enum menu_action materialui_parse_menu_entry_action(
    {
       case MENU_ACTION_UP:
       case MENU_ACTION_DOWN:
-         /* Navigate up/down
-          * > If current selection is off screen,
-          *   auto select 'middle' item */
-         materialui_auto_select_onscreen_entry(mui, MUI_ONSCREEN_ENTRY_CENTRE);
+         /* A refreshed browser has no current visible range until layout.
+          * Keep moving from the selected file when input beats that frame. */
+         if (!(mui->flags & MUI_FLAG_IS_FILE_LIST)
+               || !(mui->flags & MUI_FLAG_NEED_COMPUTE))
+            materialui_auto_select_onscreen_entry(mui, MUI_ONSCREEN_ENTRY_CENTRE);
 
          if (     (mui->flags & MUI_FLAG_SHOW_FULLSCREEN_THUMBNAILS)
                && (mui->flags & MUI_FLAG_IS_SAVESTATE_LIST)
