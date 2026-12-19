@@ -6641,6 +6641,18 @@ static void rgui_setting_scale(rgui_t *rgui, unsigned dims,
 
    if (step < 2 || !height)
       return;
+   if (menu_setting_is_response(entry))
+   {
+      const float *samples = menu_setting_response_samples();
+      unsigned span = rgui->font_height_stride - 2;
+      for (i = 0; i < MENU_RESPONSE_SAMPLES; i++)
+      {
+         unsigned level = (unsigned)(samples[i] * (span - 1) + 0.5f);
+         rgui_color_rect(rgui->frame_buf.data, rgui->frame_buf.stride, dims,
+               left + step * i, y + span - level, step - 1, level + 1, color);
+      }
+      return;
+   }
    if (preview && entry->enum_idx <= MENU_ENUM_LABEL_VALUE_PICKER_PALETTE)
    {
       bool palette = entry->enum_idx == MENU_ENUM_LABEL_VALUE_PICKER_PALETTE;
@@ -8038,7 +8050,9 @@ static void rgui_render(void *data, unsigned dims,
                {
                   input_travel = menu_setting_input_travel(entry,
                         5 * rgui->font_width_stride, &travel);
-                  if (!input_travel && entry->setting_type != ST_STRING_OPTIONS)
+                  if (menu_setting_is_response(entry))
+                     scale_count = MENU_RESPONSE_SAMPLES;
+                  else if (!input_travel && entry->setting_type != ST_STRING_OPTIONS)
                   {
                      float fraction = menu_setting_meter_fraction(entry);
                      if (fraction >= 0.0f && fraction <= 1.0f)

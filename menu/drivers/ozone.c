@@ -7486,7 +7486,8 @@ border_iterate:
       int value_x_offset           = 0;
       const char *sublabel_str     = NULL;
       ozone_node_t *node           = NULL;
-      unsigned file_width = 0;
+      unsigned measured_value_width = 0;
+      unsigned response_width = 0;
       unsigned label_width = entry_width - ozone->dimensions.entry_icon_padding * 6;
       const char *draw_label;
       const char *entry_path;
@@ -7566,17 +7567,30 @@ border_iterate:
       else
          entry_rich_label  = entry_path;
 
+      if (entry_selected && !old_list && !cursor_in_sidebar && menu_setting_is_response(e))
+      {
+         unsigned gap = ozone->dimensions.entry_icon_padding;
+         unsigned w = MIN(entry_width / 5, ozone->fonts.entries_label.glyph_width * 6);
+         unsigned digits = font_driver_get_message_width(ozone->fonts.entries_label.font,
+               entry_value, strlen(entry_value), 1.0f);
+         if (w >= 40 && w + digits + 2 * gap < label_width / 2)
+         {
+            response_width = w;
+            measured_value_width = digits;
+            label_width -= w + digits + 2 * gap;
+         }
+      }
       if (e->file_metadata)
       {
          unsigned gap = ozone->dimensions.entry_icon_padding;
-         file_width = font_driver_get_message_width(ozone->fonts.entries_label.font,
+         measured_value_width = font_driver_get_message_width(ozone->fonts.entries_label.font,
                entry_value, strlen(entry_value), 1.0f);
-         if (file_width + gap < label_width / 2)
-            label_width -= file_width + gap;
+         if (measured_value_width + gap < label_width / 2)
+            label_width -= measured_value_width + gap;
          else
          {
             entry_value = "";
-            file_width = 0;
+            measured_value_width = 0;
          }
       }
 
@@ -7876,8 +7890,8 @@ border_iterate:
                   false);
       }
 
-      /* A measured file value fits and remains live through the draw. */
-      if (!file_width && use_smooth_ticker)
+      /* A measured value fits and remains live through the draw. */
+      if (!measured_value_width && use_smooth_ticker)
       {
          ticker_smooth.selected    = entry_selected && (!(ozone->flags & OZONE_FLAG_CURSOR_IN_SIDEBAR));
          ticker_smooth.field_width = (entry_width
@@ -7893,7 +7907,7 @@ border_iterate:
          if (gfx_animation_ticker_smooth(&ticker_smooth))
             value_x_offset = (ticker_x_offset + ticker_str_width) - ticker_smooth.field_width;
       }
-      else if (!file_width)
+      else if (!measured_value_width)
       {
          ticker.s        = entry_value_ticker;
          ticker.s_len    = NAME_MAX_LENGTH;
@@ -7907,8 +7921,16 @@ border_iterate:
          gfx_animation_ticker(&ticker);
       }
 
-      if ((entry_selected || menu_picker_channel(entry))
-            && !old_list && menu_setting_has_scale(entry)
+      if (response_width)
+         menu_setting_meter_draw(p_disp, userdata, video_dims, entry,
+               (int)(ozone->dimensions_sidebar_width + entry_padding + entry_width)
+                  + (int)x_offset - (int)(2 * ozone->dimensions.entry_icon_padding
+                     + measured_value_width + response_width),
+               (int)((float)y + scroll_y + button_height * 0.5f),
+               response_width, COLOR_TEXT_ALPHA(ozone->theme->text_selected_rgba, alpha_uint32),
+               MENU_METER_LINE);
+      else if ((entry_selected || menu_picker_channel(entry))
+            && !old_list && !menu_setting_is_response(entry) && menu_setting_has_scale(entry)
             && !(ozone->flags & OZONE_FLAG_CURSOR_IN_SIDEBAR))
       {
          bool channel = menu_picker_channel(entry);
@@ -7929,7 +7951,7 @@ border_iterate:
             p_disp,
             userdata,
             video_dims,
-            file_width ? entry_value : entry_value_ticker,
+            measured_value_width ? entry_value : entry_value_ticker,
             value_x_offset
                   + (unsigned)ozone->dimensions_sidebar_width
                   + entry_padding

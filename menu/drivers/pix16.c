@@ -2837,6 +2837,16 @@ static size_t pix16_setting_indicator(pix16_t *pix, int left, int right,
    }
    if (!selected && !menu_picker_channel(entry))
       return 0;
+   if (menu_setting_is_response(entry))
+   {
+      const float *samples = menu_setting_response_samples();
+      for (i = 0; i < MENU_RESPONSE_SAMPLES; i++)
+      {
+         int level = (int)(samples[i] * 6 + 0.5f);
+         pix16_fill(pix, x - 35 + (int)i * 3, y + 6 - level, 2, level + 1, color);
+      }
+      return 5;
+   }
    count = menu_setting_choice_count(entry, &index);
    if (count)
    {

@@ -6918,7 +6918,18 @@ static void materialui_render_menu_entry_default(
                      & 0xffffff00) | (entry_value_color & 0xff);
             }
 
-            if ((entry_selected || menu_picker_channel(entry))
+            if (entry_selected && menu_setting_is_response(entry) && usable_width > 0)
+            {
+               unsigned w = MIN((unsigned)usable_width / 5, mui->font_data.list.glyph_width * 6);
+               if (w >= 40 && entry_value_width + mui->margin + w < (unsigned)usable_width / 2)
+               {
+                  entry_value_width += mui->margin + w;
+                  menu_setting_meter_draw(p_disp, userdata, video_dims, entry,
+                        entry_x + (int)node->entry_width - entry_margin - (int)entry_value_width,
+                        value_icon_y + (int)mui->icon_size / 2, w, entry_value_color, MENU_METER_THUMB);
+               }
+            }
+            else if ((entry_selected || menu_picker_channel(entry))
                   && menu_setting_has_scale(entry) && usable_width > 0)
             {
                bool channel = menu_picker_channel(entry);

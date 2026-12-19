@@ -952,6 +952,15 @@ static INLINE unsigned menu_setting_meter_steps(const menu_entry_t *entry,
    return steps;
 }
 
+static INLINE bool menu_setting_is_response(const menu_entry_t *entry)
+{
+   return entry->setting_type == ST_FLOAT
+         && (entry->enum_idx == MENU_ENUM_LABEL_INPUT_ANALOG_RESPONSE_CURVE
+          || entry->enum_idx == MENU_ENUM_LABEL_INPUT_ANALOG_ANTI_DEADZONE);
+}
+
+#define MENU_RESPONSE_SAMPLES 10
+const float *menu_setting_response_samples(void);
 bool menu_setting_has_scale(const menu_entry_t *entry);
 bool menu_entry_is_settings_link(const menu_entry_t *entry);
 unsigned menu_setting_choice_count(const menu_entry_t *entry, unsigned *index);
