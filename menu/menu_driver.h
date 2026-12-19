@@ -1100,9 +1100,11 @@ static INLINE bool menu_setting_is_overlay_position(enum msg_hash_enums id)
 #endif
 }
 
-static INLINE bool menu_setting_is_save_interval(enum msg_hash_enums id)
+static INLINE bool menu_setting_is_interval(enum msg_hash_enums id)
 {
-   return id == MENU_ENUM_LABEL_AUTOSAVE_INTERVAL
+   return id == MENU_ENUM_LABEL_FPS_UPDATE_INTERVAL
+       || id == MENU_ENUM_LABEL_MEMORY_UPDATE_INTERVAL
+       || id == MENU_ENUM_LABEL_AUTOSAVE_INTERVAL
        || id == MENU_ENUM_LABEL_SAVESTATE_AUTOMATIC_INTERVAL
        || id == MENU_ENUM_LABEL_REPLAY_CHECKPOINT_INTERVAL;
 }
@@ -1143,7 +1145,7 @@ static INLINE bool menu_setting_has_fixed_diagram_for(enum msg_hash_enums id, un
          && (id == MENU_ENUM_LABEL_AUDIO_OUTPUT_LAYOUT
           || id == MENU_ENUM_LABEL_AUDIO_FORMAT_NEGOTIATION
           || id == MENU_ENUM_LABEL_AUDIO_LATENCY
-          || menu_setting_is_save_interval(id)
+          || menu_setting_is_interval(id)
 #if defined(HAVE_SCREENSHOTS) && defined(HAVE_GFX_WIDGETS)
           || id == MENU_ENUM_LABEL_NOTIFICATION_SHOW_SCREENSHOT_DURATION
           || id == MENU_ENUM_LABEL_NOTIFICATION_SHOW_SCREENSHOT_FLASH

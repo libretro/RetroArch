@@ -5333,11 +5333,14 @@ static void menu_diagram_draw(const menu_entry_t *entry,
       return;
    }
 #endif
-   if (menu_setting_is_save_interval(id))
+   if (menu_setting_is_interval(id))
    {
-      /* Separate the first few seconds, then widen the gap once per
-       * doubling. The interval has no upper bound. */
+      /* Separate the first few frames or seconds, then widen the gap
+       * once per doubling. Only frame intervals have a slider range. */
       unsigned gap = 2 + MIN(value, 4u);
+      if (entry && s->max > s->min && value >= s->min && value <= s->max)
+         menu_frame_track(entry, ctx, dims, x, y, view_x, view_y, u, color, idle, rect,
+               (value - s->min) / (s->max - s->min));
       rect(ctx, dims, x - 15 * u, y, 31 * u, u, idle);
       if (!value)
          return;
