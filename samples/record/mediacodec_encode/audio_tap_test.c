@@ -3,7 +3,26 @@
 #include <assert.h>
 #include <stdio.h>
 #include <string.h>
+#include <stdlib.h>
+static unsigned allocations;
+static size_t allocated_bytes;
+static void *tap_malloc(size_t size)
+{
+   allocations++;
+   allocated_bytes += size;
+   return malloc(size);
+}
+static void *tap_calloc(size_t count, size_t size)
+{
+   allocations++;
+   allocated_bytes += count * size;
+   return calloc(count, size);
+}
+#define malloc tap_malloc
+#define calloc tap_calloc
 #include "../../../record/record_audio_tap.c"
+#undef calloc
+#undef malloc
 uint64_t cpu_features_get(void) { return 0; }
 static unsigned calls, fail_at;
 static uint64_t accepted;
@@ -25,8 +44,12 @@ static record_audio_tap_t *create(void)
    record_audio_tap_t *t;
    calls = fail_at = 0;
    accepted = 0;
+   allocations = 0;
+   allocated_bytes = 0;
    t = record_audio_tap_new(48000, submit, &accepted);
    assert(t && record_audio_tap_rate(t) == 48000);
+   assert(allocations == 1 && allocated_bytes >= sizeof(*t) +
+         RECORD_AUDIO_TAP_FRAMES * 2 * sizeof(int16_t));
    assert(record_audio_tap_begin(t) && !record_audio_tap_begin(t));
    assert(!record_audio_tap_end(t, NULL) && !record_audio_tap_free(t));
    return t;
@@ -88,8 +111,11 @@ int main(void)
    assert(!record_audio_tap_new(0, submit, NULL));
    assert(!record_audio_tap_new(48000, NULL, NULL));
    calls = fail_at = 0; accepted = 0;
+   allocations = 0;
+   allocated_bytes = 0;
    t = record_audio_tap_new_raw(48000, submit_raw, &accepted);
-   assert(t && !t->scratch && record_audio_tap_begin(t));
+   assert(t && record_audio_tap_begin(t));
+   assert(allocations == 1 && allocated_bytes == sizeof(*t));
    raw_input = floating; raw_float = true;
    assert(record_audio_tap_push(t, floating, 5000, true, 48000) && calls == 1 && accepted == 5000);
    raw_input = input; raw_float = false;

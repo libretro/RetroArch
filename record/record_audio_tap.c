@@ -2,6 +2,7 @@
  * GPL-3.0-or-later */
 #include "record_audio_tap.h"
 #include <stdlib.h>
+#include <string.h>
 #include <retro_atomic.h>
 #include <audio/conversion/float_to_s16.h>
 #define RECORD_AUDIO_TAP_FRAMES 4096
@@ -14,19 +15,27 @@ struct record_audio_tap
    unsigned rate;
    retro_atomic_int_t state, failed;
    bool producer_failed;
-   int16_t *scratch;
+};
+
+/* Only the PCM callback needs conversion storage. The tap is the first
+ * member so both kinds share the same lifetime and release path. */
+struct record_pcm_tap
+{
+   record_audio_tap_t tap;
+   int16_t scratch[RECORD_AUDIO_TAP_FRAMES * 2];
 };
 record_audio_tap_t *record_audio_tap_new(unsigned rate,
       int (*submit)(void *, const int16_t *, size_t, uint64_t), void *context)
 {
+   struct record_pcm_tap *pcm;
    record_audio_tap_t *t;
    if (!submit || rate < 8000 || rate > 192000)
       return NULL;
-   t = (record_audio_tap_t *)calloc(1, sizeof(*t));
-   if (!t)
+   pcm = (struct record_pcm_tap *)malloc(sizeof(*pcm));
+   if (!pcm)
       return NULL;
-   t->scratch = (int16_t*)malloc(RECORD_AUDIO_TAP_FRAMES * 2 * sizeof(int16_t));
-   if (!t->scratch) { free(t); return NULL; }
+   t = &pcm->tap;
+   memset(t, 0, sizeof(*t));
    t->rate = rate;
    t->submit = submit;
    t->context = context;
@@ -91,8 +100,9 @@ bool record_audio_tap_push(record_audio_tap_t *t, const void *data,
       const int16_t *samples = (const int16_t *)input;
       if (floating)
       {
-         convert_float_to_s16(t->scratch, (const float *)input, n * 2);
-         samples = t->scratch;
+         int16_t *scratch = ((struct record_pcm_tap *)t)->scratch;
+         convert_float_to_s16(scratch, (const float *)input, n * 2);
+         samples = scratch;
       }
       if (t->submit(t->context, samples, n, t->frames) != RECORD_AUDIO_OK)
          goto failed;
@@ -118,7 +128,6 @@ bool record_audio_tap_free(record_audio_tap_t *t)
 {
    if (t && !record_audio_tap_end(t, NULL))
       return false;
-   if (t) free(t->scratch);
    free(t);
    return true;
 }
