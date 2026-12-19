@@ -564,8 +564,12 @@ static void test_pad_view(void)
    }
 
    /* The same driver can decline to lend another pad. */
+   checked.get_buttons = pad_get_buttons;
+   BIT256_SET(pad_bits, 31);
+   BIT256_SET(pad_bits, 32);
    pad_rest[1] = -789;
-   input_driver_capture_pad(1, false, NULL, 0, axes, 4, NULL, 0);
+   input_driver_capture_pad(1, false, &buttons, 32, axes, 4, NULL, 0);
+   CHECK(buttons.data[0] == (1u << 31) && buttons.data[1] == 0);
    CHECK(axes[3] == -789 && capture_reads == 10);
 }
 

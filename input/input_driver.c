@@ -18837,50 +18837,60 @@ void input_driver_capture_pad(unsigned pad, bool poll,
       return;
    {
       const input_pad_view_t *view = NULL;
+      bool checked;
 
       if (poll && joypad->poll)
          joypad->poll();
 
       /* Borrow only after polling. The menu keeps its readings across
        * polls, so write them straight into the caller's storage. */
-      if (joypad->view && pad < MAX_USERS && input_snapshot_driver_checked(joypad))
-         view = joypad->view(pad);
+      if (joypad->view && pad < MAX_USERS)
+      {
+         checked = input_snapshot_driver_checked(joypad);
+         if (checked)
+            view = joypad->view(pad);
+      }
+      else
+         checked = buttons && joypad->get_buttons
+               && input_snapshot_driver_checked(joypad);
 
       if (buttons)
       {
-         /* a driver checked to answer the same either way writes them
-          * all at once, where they are kept */
-         if (view || (joypad->get_buttons && input_snapshot_driver_checked(joypad)))
+         unsigned words = num_buttons >> 5;
+         unsigned bits  = num_buttons & 31;
+         if (view && words >= ARRAY_SIZE(buttons->data))
+            memcpy(buttons->data, view->buttons.data, sizeof(buttons->data));
+         else if (view && num_buttons == 219)
          {
-            unsigned words = num_buttons >> 5;
-            unsigned bits  = num_buttons & 31;
-            /* Keep the menu's 219-button capture a fixed-size copy. */
-            if (view && num_buttons == 219)
-            {
+            /* The menu captures six whole words and part of the seventh. */
+            memcpy(buttons->data, view->buttons.data,
+                  words * sizeof(buttons->data[0]));
+            buttons->data[words] = view->buttons.data[words] & ((1u << bits) - 1);
+            buttons->data[words + 1] = 0;
+         }
+         else if (view && num_buttons && num_buttons <= 32)
+         {
+            buttons->data[0] = num_buttons == 32 ? view->buttons.data[0]
+                  : view->buttons.data[0] & ((1u << bits) - 1);
+            for (i = 1; i < ARRAY_SIZE(buttons->data); i++)
+               buttons->data[i] = 0;
+         }
+         else if (view || (checked && joypad->get_buttons))
+         {
+            if (!view)
+               joypad->get_buttons(pad, buttons);
+            else if (words)
                memcpy(buttons->data, view->buttons.data,
                      words * sizeof(buttons->data[0]));
-               buttons->data[words] = view->buttons.data[words] & ((1u << bits) - 1);
-               buttons->data[words + 1] = 0;
-            }
-            else if (view && words >= ARRAY_SIZE(buttons->data))
-               memcpy(buttons->data, view->buttons.data, sizeof(buttons->data));
-            else
+            i = words;
+            if (bits && i < ARRAY_SIZE(buttons->data))
             {
-               if (!view)
-                  joypad->get_buttons(pad, buttons);
-               else if (words)
-                  memcpy(buttons->data, view->buttons.data,
-                        words * sizeof(buttons->data[0]));
-               i = words;
-               if (bits && i < ARRAY_SIZE(buttons->data))
-               {
-                  buttons->data[i] = (view ? view->buttons.data[i] : buttons->data[i])
-                        & ((1u << bits) - 1);
-                  i++;
-               }
-               for (; i < ARRAY_SIZE(buttons->data); i++)
-                  buttons->data[i] = 0;
+               buttons->data[i] = (view ? view->buttons.data[i] : buttons->data[i])
+                     & ((1u << bits) - 1);
+               i++;
             }
+            for (; i < ARRAY_SIZE(buttons->data); i++)
+               buttons->data[i] = 0;
          }
          else
             for (i = 0; i < num_buttons; i++)
