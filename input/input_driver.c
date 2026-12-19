@@ -5977,6 +5977,17 @@ static bool input_overlay_add_inputs(input_overlay_t *ol,
    size_t i;
    bool button_pressed      = false;
 
+   /* Without touches, keys and axes are clear. A zero stick
+    * threshold can still produce synthetic D-pad buttons. */
+   if (show_touched && !ol_state->touch_count)
+   {
+      for (i = 0; i < CUSTOM_BINDS_U32_COUNT; i++)
+         if (BITS_GET_ELEM(ol_state->buttons, i))
+            break;
+      if (i == CUSTOM_BINDS_U32_COUNT)
+         return false;
+   }
+
    for (i = 0; i < ol->active->size; i++)
    {
       overlay_desc_t *desc  = &(ol->active->descs[i]);
