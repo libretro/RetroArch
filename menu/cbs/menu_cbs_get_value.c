@@ -116,15 +116,12 @@ static size_t menu_action_setting_audio_mixer_stream_volume(
       const char *path,
       char *s2, size_t len2)
 {
-   size_t _len;
    unsigned offset = (type - MENU_SETTINGS_AUDIO_MIXER_STREAM_ACTIONS_VOLUME_BEGIN);
    *w              = 19;
    menu_value_copy_path(s2, len2, path);
    if (offset >= AUDIO_MIXER_MAX_SYSTEM_STREAMS)
       return 0;
-   _len  = snprintf(s, len, "%.2f", audio_driver_mixer_get_stream_volume(offset));
-   _len += strlcpy_lit(s + _len, " dB", len - _len);
-   return _len;
+   return snprintf(s, len, "%.2f dB", audio_driver_mixer_get_stream_volume(offset));
 }
 #endif
 

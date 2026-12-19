@@ -931,10 +931,22 @@ static INLINE uint32_t menu_picker_sample(const menu_entry_t *entry,
    return (rgb & ~(255u << shift)) | (value << shift);
 }
 
+static INLINE bool menu_setting_is_stream_gain(const menu_entry_t *entry)
+{
+#ifdef HAVE_AUDIOMIXER
+   return entry->type >= MENU_SETTINGS_AUDIO_MIXER_STREAM_ACTIONS_VOLUME_BEGIN
+       && entry->type <= MENU_SETTINGS_AUDIO_MIXER_STREAM_ACTIONS_VOLUME_END;
+#else
+   (void)entry;
+   return false;
+#endif
+}
+
 static INLINE bool menu_setting_is_gain(const menu_entry_t *entry)
 {
    return entry->enum_idx == MENU_ENUM_LABEL_AUDIO_VOLUME
-       || entry->enum_idx == MENU_ENUM_LABEL_AUDIO_MIXER_VOLUME;
+       || entry->enum_idx == MENU_ENUM_LABEL_AUDIO_MIXER_VOLUME
+       || menu_setting_is_stream_gain(entry);
 }
 
 /* Keep the first step on either side of unity visible on coarse meters.

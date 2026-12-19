@@ -5154,6 +5154,7 @@ void menu_fixed_diagram_draw(const menu_entry_t *entry, void *ctx, unsigned dims
 bool menu_setting_has_scale(const menu_entry_t *entry)
 {
    return menu_setting_is_choice(entry) || menu_setting_is_range(entry)
+         || menu_setting_is_stream_gain(entry)
          || menu_setting_has_diagram(entry)
          || (entry->enum_idx >= MENU_ENUM_LABEL_VALUE_PICKER_NOTIFICATION
             && entry->enum_idx <= MENU_ENUM_LABEL_VALUE_PICKER_BLUE);
@@ -5213,10 +5214,27 @@ bool menu_setting_input_travel(const menu_entry_t *entry, unsigned width,
    return true;
 }
 
+/* Reserve the last quarter of the track for gain above unity. */
+static float menu_gain_fraction(float value, float low, float high)
+{
+   return value <= 0 ? 0.75f * ((value - low) / -low)
+                     : 0.75f + 0.25f * (value / high);
+}
+
 float menu_setting_meter_fraction(const menu_entry_t *entry)
 {
    const rarch_setting_t *s;
    float value;
+#ifdef HAVE_AUDIOMIXER
+   if (menu_setting_is_stream_gain(entry))
+   {
+      /* Stream actions have no setting descriptor or bounds. Saturate
+       * only the preview at the master mixer scale endpoints. */
+      value = audio_driver_mixer_get_stream_volume(
+            entry->type - MENU_SETTINGS_AUDIO_MIXER_STREAM_ACTIONS_VOLUME_BEGIN);
+      return menu_gain_fraction(MAX(-80.0f, MIN(value, 12.0f)), -80.0f, 12.0f);
+   }
+#endif
    if (entry->enum_idx >= MENU_ENUM_LABEL_VALUE_PICKER_NOTIFICATION
          && entry->enum_idx <= MENU_ENUM_LABEL_VALUE_PICKER_BLUE)
    {
@@ -5254,11 +5272,8 @@ float menu_setting_meter_fraction(const menu_entry_t *entry)
    }
    if (!(value >= s->min && value <= s->max))
       return -1.0f;
-   /* Give boost its own quarter of the track. Keep the actual dB
-    * range and adjustment steps unchanged. */
    if (menu_setting_is_gain(entry) && s->min < 0 && s->max > 0)
-      return value <= 0 ? 0.75f * ((value - s->min) / -s->min)
-                        : 0.75f + 0.25f * (value / s->max);
+      return menu_gain_fraction(value, s->min, s->max);
    return (value - s->min) / (s->max - s->min);
 }
 
