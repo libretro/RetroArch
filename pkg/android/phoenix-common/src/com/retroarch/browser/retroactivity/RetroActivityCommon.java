@@ -715,10 +715,20 @@ public class RetroActivityCommon extends NativeActivity
    * @param id             InputDevice ID of the controller
    * @param strongStrength  Large / low-frequency motor amplitude (0–255)
    * @param weakStrength    Small / high-frequency motor amplitude (0–255)
-   * @param unused          Reserved; always pass 0
    */
-  public void doVibrateJoypad(int id, int strongStrength, int weakStrength, int unused)
+  public void doVibrateJoypad(int id, int strongStrength, int weakStrength)
   {
+    /* USB DS4 and DualSense controllers may expose only one vibrator. */
+    try
+    {
+      if (doVibrateUSB(id, strongStrength, weakStrength))
+        return;
+    }
+    catch (RuntimeException e)
+    {
+      Log.w("RetroActivity", "USB rumble failed, trying platform vibrators", e);
+    }
+
     /* Android 12+ (API 31): attempt the multi-vibrator path. */
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S)
     {
@@ -831,8 +841,6 @@ public class RetroActivityCommon extends NativeActivity
    * Sends a dual-motor rumble report to a USB HID controller.
    *
    * Called from the native JNI thread during the rumble update cycle.
-   * Returns true if the USB HID report was successfully sent so the C
-   * caller can skip the VibratorManager fallback path.
    * Returns false if the device is not a supported USB HID target,
    * permission has not yet been granted, or the transfer failed.
    *
@@ -841,7 +849,7 @@ public class RetroActivityCommon extends NativeActivity
    * @param weak      Small/high-frequency motor amplitude (0–255)
    * @return true if the HID report was sent successfully
    */
-  public boolean doVibrateUSB(int deviceId, int strong, int weak)
+  private boolean doVibrateUSB(int deviceId, int strong, int weak)
   {
     UsbDevice usbDevice = findUsbDeviceForInputDevice(deviceId);
     if (usbDevice == null)

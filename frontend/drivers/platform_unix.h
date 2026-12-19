@@ -334,7 +334,6 @@ struct android_app
    jmethodID isAlphabeticKeyboard;
    jmethodID doVibrate;
    jmethodID doVibrateJoypad;
-   jmethodID doVibrateUSB;
    jmethodID doHapticFeedback;
 
    jmethodID isPlayStoreBuild;

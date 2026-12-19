@@ -15,9 +15,6 @@
 /* JNI as the rumble path names it; never reached here */
 typedef void JNIEnv;
 typedef int jint;
-typedef unsigned char jboolean;
-#define JNI_FALSE 0
-#define CALL_BOOLEAN_METHOD_PARAM(env, var, obj, mid, ...) ((void)(var = JNI_FALSE))
 #define CALL_VOID_METHOD_PARAM(env, obj, mid, ...) ((void)0)
 static void *jni_thread_getenv(void) { return NULL; }
 
@@ -32,7 +29,6 @@ struct android_app
 {
    struct android_test_activity *activity;
    void *doVibrate;
-   void *doVibrateUSB;
    void *doVibrateJoypad;
    int8_t hat_state[DEFAULT_MAX_PADS][2];
    uint16_t rumble_last_strength_strong[DEFAULT_MAX_PADS];
