@@ -324,15 +324,16 @@ bool filestream_exists(const char *path)
    return true;
 }
 
+static INLINE int64_t filestream_backend_size(struct retro_vfs_file_handle *handle)
+{
+   if (filestream_size_cb)
+      return filestream_size_cb(handle);
+   return retro_vfs_file_size_impl((libretro_vfs_implementation_file*)handle);
+}
+
 int64_t filestream_get_size(RFILE *stream)
 {
-   int64_t output;
-
-   if (filestream_size_cb)
-      output = filestream_size_cb(stream->hfile);
-   else
-      output = retro_vfs_file_size_impl(
-            (libretro_vfs_implementation_file*)stream->hfile);
+   int64_t output = filestream_backend_size(stream->hfile);
 
    if (output == VFS_ERROR_RETURN_VALUE)
       stream->err_flag = true;
@@ -510,18 +511,26 @@ static INLINE void filestream_attach(RFILE *output,
    output->last_io       = FILESTREAM_LAST_IO_NONE;
 }
 
+static INLINE struct retro_vfs_file_handle *filestream_backend_open(
+      const char *path, unsigned mode, unsigned hints)
+{
+   if (filestream_open_cb)
+      return filestream_open_cb(path, mode, hints);
+   return (struct retro_vfs_file_handle*)
+      retro_vfs_file_open_impl(path, mode, hints);
+}
+
+static INLINE int filestream_backend_close(struct retro_vfs_file_handle *handle)
+{
+   if (filestream_close_cb)
+      return filestream_close_cb(handle);
+   return retro_vfs_file_close_impl((libretro_vfs_implementation_file*)handle);
+}
+
 static INLINE bool filestream_init(RFILE *output, const char *path,
       unsigned mode, unsigned hints)
 {
-   struct retro_vfs_file_handle *fp;
-
-   if (filestream_open_cb)
-      fp = (struct retro_vfs_file_handle*)
-         filestream_open_cb(path, mode, hints);
-   else
-      fp = (struct retro_vfs_file_handle*)
-         retro_vfs_file_open_impl(path, mode, hints);
-
+   struct retro_vfs_file_handle *fp = filestream_backend_open(path, mode, hints);
    if (!fp)
       return false;
 
@@ -1977,7 +1986,45 @@ int filestream_copy(const char *src, const char *dst)
    return filestream_copy_loop(src, dst);
 }
 
-static INLINE int64_t filestream_compare_span(RFILE *file, int64_t want,
+static INLINE int64_t filestream_backend_view(
+      struct retro_vfs_file_handle *handle, int64_t len, const uint8_t **ptr)
+{
+   if (!filestream_read_cb)
+      return retro_vfs_file_view_impl(
+            (libretro_vfs_implementation_file*)handle, (uint64_t)len, ptr);
+   return filestream_view_cb ? filestream_view_cb(handle, (uint64_t)len, ptr) : -1;
+}
+
+static int64_t filestream_mapped_view(RFILE *stream, int64_t len,
+      const uint8_t **ptr);
+
+/* Comparison handles only move forward and never buffer lookahead.
+ * Adapt a frontend mapping to the regular cursor logic on demand. */
+#if defined(__GNUC__)
+__attribute__((noinline))
+#endif
+static int64_t filestream_compare_mapped(struct retro_vfs_file_handle *handle,
+      int64_t want, const uint8_t **ptr)
+{
+   RFILE cursor;
+   filestream_attach(&cursor, handle, RETRO_VFS_FILE_ACCESS_READ,
+         RETRO_VFS_FILE_ACCESS_HINT_NONE);
+   return filestream_mapped_view(&cursor, want, ptr);
+}
+
+static INLINE int64_t filestream_compare_view(
+      struct retro_vfs_file_handle *handle,
+      int64_t want, const uint8_t **ptr)
+{
+   bool frontend = filestream_read_cb != NULL;
+   int64_t got = filestream_backend_view(handle, want, ptr);
+   if (got < 0 && frontend && filestream_mapped_ptr_cb)
+      return filestream_compare_mapped(handle, want, ptr);
+   return got;
+}
+
+static INLINE int64_t filestream_compare_span(
+      struct retro_vfs_file_handle *file, int64_t want,
       uint8_t *buf, const uint8_t **ptr)
 {
    int64_t got;
@@ -1985,12 +2032,12 @@ static INLINE int64_t filestream_compare_span(RFILE *file, int64_t want,
       want = (int64_t)SIZE_MAX;
    /* The previous span points at this side's scratch once lending
     * stops. Keep reading that handle without probing again. */
-   got = *ptr == buf ? -1 : filestream_view(file, want, ptr);
+   got = *ptr == buf ? -1 : filestream_compare_view(file, want, ptr);
    if (got < 0)
    {
       if (want > FILESTREAM_MATCHES_BUF_WINDOW)
          want = FILESTREAM_MATCHES_BUF_WINDOW;
-      got = filestream_read(file, buf, want);
+      got = filestream_backend_read(file, buf, want);
       *ptr = buf;
    }
    return got > 0 && got <= want && *ptr ? got : -1;
@@ -2001,7 +2048,9 @@ static INLINE int64_t filestream_compare_span(RFILE *file, int64_t want,
 #if defined(__GNUC__)
 __attribute__((noinline))
 #endif
-static int filestream_compare_buffered(RFILE *src, RFILE *dst, int64_t left,
+static int filestream_compare_buffered(
+      struct retro_vfs_file_handle *src, struct retro_vfs_file_handle *dst,
+      int64_t left,
       const uint8_t *a, int64_t n, const uint8_t *b, int64_t m)
 {
    uint8_t scratch[2][FILESTREAM_MATCHES_BUF_WINDOW];
@@ -2025,7 +2074,7 @@ static int filestream_compare_buffered(RFILE *src, RFILE *dst, int64_t left,
     * valid across calls on the other handle. */
    if (n < m)
    {
-      RFILE *file = src;
+      struct retro_vfs_file_handle *file = src;
       const uint8_t *ptr = a;
       int64_t len = n;
       src = dst;
@@ -2063,20 +2112,23 @@ static int filestream_compare_buffered(RFILE *src, RFILE *dst, int64_t left,
    }
 }
 
-static int64_t filestream_compare_loan(RFILE *file, int64_t want,
+static int64_t filestream_compare_loan(
+      struct retro_vfs_file_handle *file, int64_t want,
       const uint8_t **ptr)
 {
    int64_t got;
    if ((uint64_t)want > SIZE_MAX)
       want = (int64_t)SIZE_MAX;
    *ptr = NULL;
-   got = filestream_view(file, want, ptr);
+   got = filestream_compare_view(file, want, ptr);
    return got > want || (got > 0 && !*ptr) ? 0 : got;
 }
 
 /* Consume one longer loan with successive shorter loans. Only the
  * short handle is touched until both have reached the same offset. */
-static int filestream_compare_uneven(RFILE *src, RFILE *dst, int64_t left,
+static int filestream_compare_uneven(
+      struct retro_vfs_file_handle *src, struct retro_vfs_file_handle *dst,
+      int64_t left,
       const uint8_t *a, int64_t n, const uint8_t *b, int64_t m, bool reverse)
 {
    for (;;)
@@ -2119,15 +2171,15 @@ int filestream_cmp(const char *src, const char *dst)
 {
    int ret = -1;
    int64_t left;
-   RFILE *fp_dst = NULL;
-   RFILE *fp_src = filestream_open(src, RETRO_VFS_FILE_ACCESS_READ,
-         RETRO_VFS_FILE_ACCESS_HINT_NONE);
+   struct retro_vfs_file_handle *fp_dst = NULL;
+   struct retro_vfs_file_handle *fp_src = filestream_backend_open(src,
+         RETRO_VFS_FILE_ACCESS_READ, RETRO_VFS_FILE_ACCESS_HINT_NONE);
    if (!fp_src)
       return -1;
-   if ((left = filestream_get_size(fp_src)) >= 0)
-      fp_dst = filestream_open(dst, RETRO_VFS_FILE_ACCESS_READ,
+   if ((left = filestream_backend_size(fp_src)) >= 0)
+      fp_dst = filestream_backend_open(dst, RETRO_VFS_FILE_ACCESS_READ,
             RETRO_VFS_FILE_ACCESS_HINT_NONE);
-   if (fp_dst && left == filestream_get_size(fp_dst))
+   if (fp_dst && left == filestream_backend_size(fp_dst))
    {
       ret = 0;
       while (left)
@@ -2159,9 +2211,9 @@ int filestream_cmp(const char *src, const char *dst)
       }
    }
 
-   if (filestream_close(fp_src) != 0)
+   if (filestream_backend_close(fp_src) != 0)
       ret = -1;
-   if (fp_dst && filestream_close(fp_dst) != 0)
+   if (fp_dst && filestream_backend_close(fp_dst) != 0)
       ret = -1;
    return ret;
 }
@@ -2173,15 +2225,6 @@ const char* filestream_get_path(RFILE *stream)
 
    return retro_vfs_file_get_path_impl(
          (libretro_vfs_implementation_file*)stream->hfile);
-}
-
-static INLINE int64_t filestream_backend_view(
-      struct retro_vfs_file_handle *handle, int64_t len, const uint8_t **ptr)
-{
-   if (!filestream_read_cb)
-      return retro_vfs_file_view_impl(
-            (libretro_vfs_implementation_file*)handle, (uint64_t)len, ptr);
-   return filestream_view_cb ? filestream_view_cb(handle, (uint64_t)len, ptr) : -1;
 }
 
 /* Keep the 1 KiB window off the fully lent path. A GEKKO thread
@@ -2669,14 +2712,7 @@ int filestream_error(RFILE *stream)
 
 static INLINE int filestream_deinit(RFILE *stream)
 {
-   int output;
-   struct retro_vfs_file_handle* fp = stream->hfile;
-
-   if (filestream_close_cb)
-      output = filestream_close_cb(fp);
-   else
-      output = retro_vfs_file_close_impl(
-            (libretro_vfs_implementation_file*)fp);
+   int output = filestream_backend_close(stream->hfile);
 
    /* VFS close consumes the handle even on failure (VFS API v1). */
    if (stream->rbuf)

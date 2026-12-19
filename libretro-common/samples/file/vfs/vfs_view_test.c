@@ -601,6 +601,22 @@ static void test_short_io(void)
    shim_iface.read = failed_read_cb;
    filestream_vfs_init(&info);
    CHECK(filestream_cmp(FIXTURE, copy) != 0, "read error is not equality");
+   shim_map = body;
+   shim_map_len = FILE_LEN;
+   filestream_set_mapped_ptr_cb(shim_mapped_ptr);
+   shim_opens = shim_closes = 0;
+   CHECK(filestream_cmp(FIXTURE, copy) == 0
+         && shim_opens == 2 && shim_closes == 2,
+         "two mapped handles compare and close without reads");
+   shim_map_len = 70000;
+   CHECK(filestream_cmp(FIXTURE, copy) != 0,
+         "a mapped prefix alone cannot establish equality");
+   shim_iface.read = short_read_cb;
+   filestream_vfs_init(&info);
+   CHECK(filestream_cmp(FIXTURE, copy) == 0,
+         "both handles resume short reads after the mapped prefix");
+   filestream_set_mapped_ptr_cb(NULL);
+   shim_iface.read = failed_read_cb;
    /* No read callback can succeed. Each lend must survive all the
     * short writes on the destination before the next source call. */
    info.required_interface_version = 7;
