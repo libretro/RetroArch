@@ -354,7 +354,14 @@ static void task_queue_push_progress(retro_task_t *task)
    bool finished = (flg & RETRO_TASK_FLG_FINISHED) != 0;
    bool mute     = (flg & RETRO_TASK_FLG_MUTE) != 0;
 #ifdef TASK_QUEUE_LF
-   int e         = task_ep_enter();
+   int e;
+#endif
+
+   if (mute && !finished)
+      return;
+
+#ifdef TASK_QUEUE_LF
+   e = task_ep_enter();
    title         = TASK_SHOWN(task, title_shown);
    error         = TASK_SHOWN(task, error_shown);
 #else
