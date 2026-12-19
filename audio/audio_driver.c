@@ -17722,6 +17722,10 @@ static bool microphone_uses_mono_resampler(const retro_microphone_t *mic,
 {
    if (sample_size == sizeof(float))
    {
+#if defined(HAVE_CC_RESAMPLER) && !defined(_MIPS_ARCH_ALLEGREX)
+      if (mic->resampler == &CC_resampler)
+         return cc_resampler_has_mono(mic->resampler_data);
+#endif
 #ifdef HAVE_NEAREST_RESAMPLER
       if (mic->resampler == &nearest_resampler)
          return true;
@@ -18090,6 +18094,16 @@ static size_t microphone_mono_span(retro_microphone_t *mic,
       *input = in;
       return n;
    }
+#if defined(HAVE_CC_RESAMPLER) && !defined(_MIPS_ARCH_ALLEGREX)
+   if (!mic->resampler_data_int16 && mic->resampler == &CC_resampler)
+   {
+      const float *in = (const float*)*input;
+      n = cc_resampler_float_mono_s16(mic->resampler_data,
+            &in, frames, ratio, dst, capacity);
+      *input = in;
+      return n;
+   }
+#endif
 #ifdef HAVE_CC_RESAMPLER
    if (mic->resampler_int16_process == cc_resampler_int16_process)
    {

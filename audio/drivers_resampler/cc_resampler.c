@@ -16,6 +16,8 @@
 /* Convoluted Cosine Resampler */
 
 #include <stdint.h>
+#include <string.h>
+#include <audio/float_to_s16_sat.h>
 #include <stdlib.h>
 #include <audio/conversion/simd.h>
 
@@ -361,6 +363,37 @@ static void resampler_CC_upsample_c(void *re_, struct resampler_data *data)
 }
 
 #if defined(__SSE__) && CC_VECTOR_ARMS
+static INLINE __m128 cc_sse_window(__m128 vec_w, __m128 vec_b)
+{
+   __m128 vec_w1    = _mm_add_ps(vec_w , _mm_set_ps1(0.5));
+   __m128 vec_w2    = _mm_sub_ps(vec_w , _mm_set_ps1(0.5));
+#if (CC_RESAMPLER_PRECISION > 0)
+   __m128 vec_ww1, vec_ww2;
+#endif
+   vec_w1        = _mm_mul_ps(vec_w1, vec_b);
+   vec_w2        = _mm_mul_ps(vec_w2, vec_b);
+
+#if (CC_RESAMPLER_PRECISION > 0)
+   vec_ww1 = _mm_mul_ps(vec_w1, vec_w1);
+   vec_ww2 = _mm_mul_ps(vec_w2, vec_w2);
+
+   vec_ww1 = _mm_mul_ps(vec_ww1, _mm_sub_ps(_mm_set_ps1(3.0),vec_ww1));
+   vec_ww2 = _mm_mul_ps(vec_ww2, _mm_sub_ps(_mm_set_ps1(3.0),vec_ww2));
+
+   vec_ww1 = _mm_mul_ps(_mm_set_ps1(1.0/4.0), vec_ww1);
+   vec_ww2 = _mm_mul_ps(_mm_set_ps1(1.0/4.0), vec_ww2);
+
+   vec_w1  = _mm_mul_ps(vec_w1, _mm_sub_ps(_mm_set_ps1(1.0), vec_ww1));
+   vec_w2  = _mm_mul_ps(vec_w2, _mm_sub_ps(_mm_set_ps1(1.0), vec_ww2));
+#endif
+
+   vec_w1  = _mm_min_ps(vec_w1, _mm_set_ps1( 0.5));
+   vec_w2  = _mm_min_ps(vec_w2, _mm_set_ps1( 0.5));
+   vec_w1  = _mm_max_ps(vec_w1, _mm_set_ps1(-0.5));
+   vec_w2  = _mm_max_ps(vec_w2, _mm_set_ps1(-0.5));
+   return _mm_sub_ps(vec_w1, vec_w2);
+}
+
 static void resampler_CC_downsample_sse(void *re_, struct resampler_data *data)
 {
    rarch_CC_resampler_t *re     = (rarch_CC_resampler_t*)re_;
@@ -376,7 +409,6 @@ static void resampler_CC_downsample_sse(void *re_, struct resampler_data *data)
 
    while (inp != inp_max)
    {
-      __m128 vec_ww1, vec_ww2;
       __m128 vec_w_previous;
       __m128 vec_w_current;
       __m128 vec_in;
@@ -384,37 +416,7 @@ static void resampler_CC_downsample_sse(void *re_, struct resampler_data *data)
          _mm_mul_ps(_mm_set_ps1(ratio), _mm_set_ps(3.0, 2.0, 1.0, 0.0));
       __m128 vec_w     = _mm_sub_ps(_mm_set_ps1(re->distance), vec_ratio);
 
-      __m128 vec_w1    = _mm_add_ps(vec_w , _mm_set_ps1(0.5));
-      __m128 vec_w2    = _mm_sub_ps(vec_w , _mm_set_ps1(0.5));
-
-      __m128 vec_b     = _mm_set_ps1(b);
-
-      vec_w1           = _mm_mul_ps(vec_w1, vec_b);
-      vec_w2           = _mm_mul_ps(vec_w2, vec_b);
-
-      (void)vec_ww1;
-      (void)vec_ww2;
-
-#if (CC_RESAMPLER_PRECISION > 0)
-      vec_ww1 = _mm_mul_ps(vec_w1, vec_w1);
-      vec_ww2 = _mm_mul_ps(vec_w2, vec_w2);
-
-      vec_ww1 = _mm_mul_ps(vec_ww1, _mm_sub_ps(_mm_set_ps1(3.0),vec_ww1));
-      vec_ww2 = _mm_mul_ps(vec_ww2, _mm_sub_ps(_mm_set_ps1(3.0),vec_ww2));
-
-      vec_ww1 = _mm_mul_ps(_mm_set_ps1(1.0/4.0), vec_ww1);
-      vec_ww2 = _mm_mul_ps(_mm_set_ps1(1.0/4.0), vec_ww2);
-
-      vec_w1  = _mm_mul_ps(vec_w1, _mm_sub_ps(_mm_set_ps1(1.0), vec_ww1));
-      vec_w2  = _mm_mul_ps(vec_w2, _mm_sub_ps(_mm_set_ps1(1.0), vec_ww2));
-#endif
-
-      vec_w1  = _mm_min_ps(vec_w1, _mm_set_ps1( 0.5));
-      vec_w2  = _mm_min_ps(vec_w2, _mm_set_ps1( 0.5));
-      vec_w1  = _mm_max_ps(vec_w1, _mm_set_ps1(-0.5));
-      vec_w2  = _mm_max_ps(vec_w2, _mm_set_ps1(-0.5));
-      vec_w   = _mm_sub_ps(vec_w1, vec_w2);
-
+      vec_w = cc_sse_window(vec_w, _mm_set1_ps(b));
       vec_w_previous =
          _mm_shuffle_ps(vec_w,vec_w,_MM_SHUFFLE(1, 1, 0, 0));
       vec_w_current  =
@@ -473,39 +475,9 @@ static void resampler_CC_upsample_sse(void *re_, struct resampler_data *data)
       while (re->distance < 1.0 && outp != outp_max)
       {
          __m128 vec_w_previous, vec_w_current, vec_out;
-#if (CC_RESAMPLER_PRECISION > 0)
-         __m128 vec_ww1, vec_ww2;
-#endif
-         __m128 vec_w =
-            _mm_add_ps(_mm_set_ps1(re->distance), _mm_set_ps(-2.0, -1.0, 0.0, 1.0));
-
-         __m128 vec_w1 = _mm_add_ps(vec_w , _mm_set_ps1(0.5));
-         __m128 vec_w2 = _mm_sub_ps(vec_w , _mm_set_ps1(0.5));
-
-         __m128 vec_b = _mm_set_ps1(b);
-         vec_w1 = _mm_mul_ps(vec_w1, vec_b);
-         vec_w2 = _mm_mul_ps(vec_w2, vec_b);
-
-#if (CC_RESAMPLER_PRECISION > 0)
-         vec_ww1 = _mm_mul_ps(vec_w1, vec_w1);
-         vec_ww2 = _mm_mul_ps(vec_w2, vec_w2);
-
-         vec_ww1 = _mm_mul_ps(vec_ww1,_mm_sub_ps(_mm_set_ps1(3.0),vec_ww1));
-         vec_ww2 = _mm_mul_ps(vec_ww2,_mm_sub_ps(_mm_set_ps1(3.0),vec_ww2));
-
-         vec_ww1 = _mm_mul_ps(_mm_set_ps1(1.0 / 4.0), vec_ww1);
-         vec_ww2 = _mm_mul_ps(_mm_set_ps1(1.0 / 4.0), vec_ww2);
-
-         vec_w1  = _mm_mul_ps(vec_w1, _mm_sub_ps(_mm_set_ps1(1.0), vec_ww1));
-         vec_w2  = _mm_mul_ps(vec_w2, _mm_sub_ps(_mm_set_ps1(1.0), vec_ww2));
-#endif
-
-         vec_w1  = _mm_min_ps(vec_w1, _mm_set_ps1( 0.5));
-         vec_w2  = _mm_min_ps(vec_w2, _mm_set_ps1( 0.5));
-         vec_w1  = _mm_max_ps(vec_w1, _mm_set_ps1(-0.5));
-         vec_w2  = _mm_max_ps(vec_w2, _mm_set_ps1(-0.5));
-
-         vec_w   = _mm_sub_ps(vec_w1, vec_w2);
+         __m128 vec_w = _mm_add_ps(_mm_set1_ps(re->distance),
+               _mm_set_ps(-2, -1, 0, 1));
+         vec_w = cc_sse_window(vec_w, _mm_set1_ps(b));
 
          vec_w_previous = _mm_shuffle_ps(vec_w,vec_w,_MM_SHUFFLE(1, 1, 0, 0));
          vec_w_current  = _mm_shuffle_ps(vec_w,vec_w,_MM_SHUFFLE(3, 3, 2, 2));
@@ -663,6 +635,125 @@ static AUDIO_NEON_TARGET void resampler_CC_upsample_neon(void *re_, struct resam
 }
 #endif
 
+
+/* Dedicated capture states pack the four mono taps into the first
+ * two stereo frames. The scalar downsampler uses only three taps. */
+static INLINE void cc_mono_down_c(float *h, float x, float d, float step, float b)
+{
+   h[0] += x * (float)cc_kernel(d, b);
+   h[1] += x * (float)cc_kernel(d - step, b);
+   h[2] += x * (float)cc_kernel(d - step - step, b);
+}
+
+#if defined(__SSE__) && CC_VECTOR_ARMS
+static INLINE void cc_mono_down_sse(float *h, float x, float d, float step, float b)
+{
+   __m128 offsets = _mm_mul_ps(_mm_set1_ps(step), _mm_set_ps(3, 2, 1, 0));
+   __m128 weights = cc_sse_window(_mm_sub_ps(_mm_set1_ps(d), offsets), _mm_set1_ps(b));
+   _mm_storeu_ps(h, _mm_add_ps(_mm_loadu_ps(h), _mm_mul_ps(_mm_set1_ps(x), weights)));
+}
+#endif
+
+#if CC_HAVE_NEON && CC_VECTOR_ARMS
+static AUDIO_NEON_TARGET INLINE void cc_mono_down_neon(float *h, float x,
+      float d, float step, float b)
+{
+   const float32x4_t offsets = { 0, 1, 2, 3 };
+   float32x4_t weights = cc_neon_window(vsubq_f32(vdupq_n_f32(d),
+            vmulq_n_f32(offsets, step)), vdupq_n_f32(b));
+   vst1q_f32(h, vaddq_f32(vld1q_f32(h), vmulq_n_f32(weights, x)));
+}
+#endif
+
+static INLINE void cc_shift_c(float *h)
+{
+   h[0] = h[1];
+   h[1] = h[2];
+   h[2] = h[3];
+   h[3] = 0;
+}
+
+#if defined(__SSE__) && CC_VECTOR_ARMS
+static INLINE void cc_shift_sse(float *h)
+{
+   __m128 v = _mm_move_ss(_mm_loadu_ps(h), _mm_setzero_ps());
+   _mm_storeu_ps(h, _mm_shuffle_ps(v, v, _MM_SHUFFLE(0, 3, 2, 1)));
+}
+#endif
+
+/* Specialize the whole span with the kernel selected at open. */
+#if defined(__GNUC__)
+__attribute__((always_inline))
+#endif
+static INLINE size_t cc_mono_span(rarch_CC_resampler_t *re,
+      const float **input, size_t *frames, double rate, int16_t *dst, size_t capacity,
+      void (*shift)(float*),
+      void (*down)(float*, float, float, float, float))
+{
+   const float *in = *input;
+   const float *end = in + *frames;
+   float h[4];
+   float d = re->distance;
+   float step = 1.0 / rate;
+   float b = float_min(rate, 1.0);
+   size_t n = 0;
+   memcpy(h, re->buffer, sizeof(h));
+   while (in != end && (!dst || n < capacity))
+   {
+      down(h, *in++, d, step, b);
+      d++;
+      if (d > step + 0.5)
+      {
+         if (dst)
+            dst[n++] = (int16_t)audio_float_to_s16_sat(h[0]);
+         shift(h);
+         d -= step;
+      }
+   }
+   memcpy(re->buffer, h, sizeof(h));
+   re->distance = d;
+   *frames = end - in;
+   *input = in == end ? NULL : in;
+   return n;
+}
+
+#if CC_HAVE_NEON && CC_VECTOR_ARMS
+static AUDIO_NEON_TARGET size_t cc_mono_span_neon(rarch_CC_resampler_t *re,
+      const float **input, size_t *frames, double rate, int16_t *dst, size_t capacity)
+{
+   return cc_mono_span(re, input, frames, rate, dst, capacity,
+         cc_shift_c, cc_mono_down_neon);
+}
+#endif
+
+bool cc_resampler_has_mono(const void *state)
+{
+   const rarch_CC_resampler_t *re = (const rarch_CC_resampler_t*)state;
+   return re && re->process == re->downsample;
+}
+
+size_t cc_resampler_float_mono_s16(void *state, const float **input,
+      size_t *frames, double rate, int16_t *dst, size_t capacity)
+{
+   rarch_CC_resampler_t *re = (rarch_CC_resampler_t*)state;
+   if (!CC_RATIO_USABLE(rate))
+   {
+      *input = NULL;
+      *frames = 0;
+      return 0;
+   }
+#if defined(__SSE__) && CC_VECTOR_ARMS
+   if (re->upsample == resampler_CC_upsample_sse)
+      return cc_mono_span(re, input, frames, rate, dst, capacity,
+            cc_shift_sse, cc_mono_down_sse);
+#endif
+#if CC_HAVE_NEON && CC_VECTOR_ARMS
+   if (re->upsample == resampler_CC_upsample_neon)
+      return cc_mono_span_neon(re, input, frames, rate, dst, capacity);
+#endif
+   return cc_mono_span(re, input, frames, rate, dst, capacity,
+         cc_shift_c, cc_mono_down_c);
+}
 
 static void resampler_CC_reset(void *re_);
 

@@ -253,6 +253,13 @@ size_t sinc_resampler_float_mono_s16(void *state, const float **input,
       size_t *frames, double ratio, int16_t *dst, size_t capacity);
 #ifdef HAVE_CC_RESAMPLER
 extern retro_resampler_t CC_resampler;
+#ifndef _MIPS_ARCH_ALLEGREX
+bool cc_resampler_has_mono(const void *state);
+/* For fresh mono-only downsamplers at their nominal rate. Resume each batch
+ * with the returned cursor until *input is NULL. NULL dst drops the rest. */
+size_t cc_resampler_float_mono_s16(void *state, const float **input,
+      size_t *frames, double rate, int16_t *dst, size_t capacity);
+#endif
 #endif
 extern retro_resampler_t nearest_resampler;
 
