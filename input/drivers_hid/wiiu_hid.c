@@ -577,33 +577,26 @@ static void wiiu_hid_log_device(HIDDevice *device)
 
 static void wiiu_hid_get_device_name(HIDDevice *device, wiiu_attach_event *event)
 {
-   uint8_t name_buffer_size = 46; /* enough to detect WiiU Pro controller */
-   uint8_t *name_buffer     = wiiu_hid_alloc_zeroed(4, name_buffer_size);
-
-   if (name_buffer)
+   /* Synchronous request. Keep the four-byte alignment and the 46-byte
+    * limit used for Wii U Pro detection. Larger requests fail on some pads. */
+   union
    {
-      /* HIDGetDescriptor() fills name_buffer in this way:
-       * - First two bytes are empty
-       * - Every second byte is empty
-       * - Maximum name_buffer size is unknown (with 63 it starts to fail with one of my controllers)
-       * - Truncates device names if name_buffer is too small */
-      uint8_t *top   = &event->device_name[0];
-      int32_t result = HIDGetDescriptor(device->handle, 3, 2, 0, name_buffer, name_buffer_size, NULL, NULL);
-      if (result > 0)
-      {
-         int i;
-         for(i = 2; i < result; i += 2)
-         {
-            top[0] = name_buffer[i];
-            top++;
-         }
-      }
-      free(name_buffer);
-   }
+      uint32_t alignment;
+      uint8_t bytes[46];
+   } descriptor;
+   int32_t i, result;
+
+   memset(descriptor.bytes, 0, sizeof(descriptor.bytes));
+   result = HIDGetDescriptor(device->handle, 3, 2, 0, descriptor.bytes,
+         sizeof(descriptor.bytes), NULL, NULL);
+   /* Skip the header and keep the low byte of each UTF-16LE code unit.
+    * At most 22 bytes go into the zeroed 32-byte event name. */
+   for (i = 2; i < result && i < (int32_t)sizeof(descriptor.bytes); i += 2)
+      event->device_name[(i - 2) / 2] = descriptor.bytes[i];
 }
 
-
-static wiiu_attach_event *wiiu_hid_new_attach_event(HIDDevice *device)
+static wiiu_attach_event *wiiu_hid_new_attach_event(HIDDevice *device,
+      uint32_t attach)
 {
    wiiu_attach_event *event = NULL;
    /* Ignore mice and keyboards as HID devices */
@@ -612,14 +605,14 @@ static wiiu_attach_event *wiiu_hid_new_attach_event(HIDDevice *device)
    if (!(event = wiiu_hid_alloc_zeroed(4, sizeof(wiiu_attach_event))))
       return NULL;
 
-   event->handle             = device->handle;
+   event->type   = attach;
+   event->handle = device->handle;
+   if (attach != HID_DEVICE_ATTACH)
+      return event;
+
    event->vendor_id          = device->vid;
    event->product_id         = device->pid;
    event->interface_index    = device->interface_index;
-   event->is_keyboard        = (device->sub_class == 1
-         && device->protocol == 1);
-   event->is_mouse           = (device->sub_class == 1
-         && device->protocol == 2);
    event->max_packet_size_rx = device->max_packet_size_rx;
    event->max_packet_size_tx = device->max_packet_size_tx;
    wiiu_hid_get_device_name(device, event);
@@ -636,7 +629,7 @@ static int32_t wiiu_attach_callback(HIDClient *client,
    {
       if (attach)
          wiiu_hid_log_device(device);
-      if (!(event = wiiu_hid_new_attach_event(device)))
+      if (!(event = wiiu_hid_new_attach_event(device, attach)))
          return DEVICE_UNUSED;
    }
    else
@@ -646,7 +639,6 @@ static int32_t wiiu_attach_callback(HIDClient *client,
       return DEVICE_UNUSED;
    }
 
-   event->type = attach;
    mpsc_stack_push(&hid_events, &event->node);
    OSSignalEvent(&hid_wake);
 

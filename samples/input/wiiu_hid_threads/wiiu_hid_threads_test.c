@@ -342,11 +342,20 @@ static void *ios_main(void *arg)
    }
 }
 
+static unsigned test_descriptor_calls;
 int32_t HIDGetDescriptor(uint32_t handle, uint8_t type, uint8_t index,
       uint16_t lang, uint8_t *buf, uint32_t len, HIDCallback cb, void *user)
 {
-   (void)handle; (void)type; (void)index; (void)lang; (void)buf;
-   (void)len; (void)cb; (void)user;
+   (void)handle; (void)type; (void)index; (void)lang; (void)user;
+   if (test_count_allocations)
+   {
+      unsigned i;
+      test_descriptor_calls++;
+      CHECK(!cb && len == 46 && ((uintptr_t)buf & 3) == 0);
+      for (i = 2; i < len; i += 2)
+         buf[i] = 'A' + (i - 2) / 2;
+      return len;
+   }
    return 0;
 }
 int32_t HIDGetReport(uint32_t h, uint8_t t, uint8_t id, uint8_t *b,
@@ -366,6 +375,30 @@ int32_t HIDWrite(uint32_t h, uint8_t *b, uint32_t l, HIDCallback cb, void *u)
    (void)h; (void)b; (void)l; (void)cb; (void)u;
    test_writes++;
    return 0;
+}
+
+static void test_device_events(void)
+{
+   HIDDevice dev;
+   wiiu_attach_event *event;
+   memset(&dev, 0, sizeof(dev));
+   dev.handle = 17;
+   mpsc_stack_init(&hid_events);
+   OSInitEvent(&hid_wake, FALSE, OS_EVENT_MODE_AUTO);
+   test_allocations = 0;
+   test_count_allocations = 1;
+   wiiu_attach_callback(NULL, &dev, HID_DEVICE_ATTACH);
+   event = (wiiu_attach_event *)mpsc_stack_drain(&hid_events);
+   CHECK(test_allocations == 1 && test_descriptor_calls == 1);
+   CHECK(event && !strcmp((const char *)event->device_name,
+            "ABCDEFGHIJKLMNOPQRSTUV"));
+   free(event);
+   wiiu_attach_callback(NULL, &dev, HID_DEVICE_DETACH);
+   event = (wiiu_attach_event *)mpsc_stack_drain(&hid_events);
+   CHECK(event && event->handle == dev.handle && event->type == HID_DEVICE_DETACH);
+   CHECK(test_allocations == 2 && test_descriptor_calls == 1);
+   free(event);
+   test_count_allocations = 0;
 }
 
 static void test_adapter_buffers(void)
@@ -670,6 +703,7 @@ int main(void)
    test_pad_iface.packet_handler = test_pad_packet;
    joypad_state.max_slot         = 1;
    test_adapter_buffers();
+   test_device_events();
    test_bound_state();
 
    frontend_thread = pthread_self();
