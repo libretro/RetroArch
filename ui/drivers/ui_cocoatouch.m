@@ -721,11 +721,8 @@ API_AVAILABLE(ios(13.0), tvos(13.0))
  * is also accepted by the pre-ARC compiler - so the file remains
  * buildable under MRR without a separate code path. */
 @property (nonatomic, retain) UITextField *keyboardTextField;
-@property (nonatomic, copy) void(^keyboardCompletionCallback)(const char *);
-@property (nonatomic, assign) char **keyboardBufferPtr;
-@property (nonatomic, assign) size_t *keyboardSizePtr;
-@property (nonatomic, assign) size_t *keyboardPtrPtr;
-@property (nonatomic, assign) char *keyboardAllocatedBuffer;
+/* Borrowed until completion. The input driver owns the line and buffer. */
+@property (nonatomic, assign) struct input_keyboard_line *keyboardLine;
 @end
 
 @implementation RetroArch_iOS
@@ -1700,73 +1697,57 @@ bool cocoa_audio_session_begin_record(unsigned preferred_rate,
 
 #pragma mark - UITextFieldDelegate (iOS/tvOS Native Keyboard Support)
 
-- (BOOL)textField:(UITextField *)textField shouldChangeCharactersInRange:(NSRange)range replacementString:(NSString *)string
+static void ios_keyboard_update_line(struct input_keyboard_line *line,
+      const char *text)
 {
-   if (textField != self.keyboardTextField || !self.keyboardAllocatedBuffer || !self.keyboardSizePtr)
-      return YES;
-
-   /* Calculate new text */
-   NSString *newText = [textField.text stringByReplacingCharactersInRange:range withString:string];
-
-   /* Update the RetroArch buffer in real-time so the menu can display it */
-   const char *utf8Text = [newText UTF8String];
-   if (utf8Text)
+   if (text && line->fixed && line->buffer)
    {
-      size_t newLen;
-      strlcpy(self.keyboardAllocatedBuffer, utf8Text, INPUT_NATIVE_KEYBOARD_BUFFER_SIZE);
-      newLen = strlen(self.keyboardAllocatedBuffer);
-      *self.keyboardSizePtr = newLen;
-      /* Keep ptr in sync with size to prevent buffer overrun when appending */
-      if (self.keyboardPtrPtr)
-         *self.keyboardPtrPtr = newLen;
+      size_t len = strlcpy(line->buffer, text, line->capacity + 1);
+      line->size = len > line->capacity ? line->capacity : len;
+      line->ptr  = line->size;
       input_driver_keyboard_line_changed();
    }
+}
 
+- (BOOL)textField:(UITextField *)textField shouldChangeCharactersInRange:(NSRange)range replacementString:(NSString *)string
+{
+   struct input_keyboard_line *line = self.keyboardLine;
+   if (textField == self.keyboardTextField && line)
+   {
+      NSString *newText = [textField.text stringByReplacingCharactersInRange:range withString:string];
+      ios_keyboard_update_line(line, [newText UTF8String]);
+   }
    return YES;
+}
+
+- (void)finishKeyboardLine:(BOOL)cancel
+{
+   struct input_keyboard_line *line = self.keyboardLine;
+   if (!line)
+      return;
+
+   /* The callback can dismiss the field and reenter textFieldDidEndEditing. */
+   self.keyboardLine = NULL;
+   if (!line->fixed || !line->buffer)
+      return;
+   if (line->cb)
+      line->cb(line->userdata, cancel ? NULL : line->buffer);
+
+   /* A callback may already have opened another line. */
+   if (!self.keyboardLine && line->fixed)
+      input_driver_keyboard_line_end();
 }
 
 - (BOOL)textFieldShouldReturn:(UITextField *)textField
 {
    if (textField == self.keyboardTextField)
    {
-      /* Update buffer with final text before calling callback */
-      if (self.keyboardAllocatedBuffer && self.keyboardSizePtr)
-      {
-         const char *finalText = [textField.text UTF8String];
-         if (finalText)
-         {
-            size_t finalLen;
-            strlcpy(self.keyboardAllocatedBuffer, finalText, INPUT_NATIVE_KEYBOARD_BUFFER_SIZE);
-            finalLen = strlen(self.keyboardAllocatedBuffer);
-            *self.keyboardSizePtr = finalLen;
-            if (self.keyboardPtrPtr)
-               *self.keyboardPtrPtr = finalLen;
-            input_driver_keyboard_line_changed();
-         }
-      }
-
-      /* Store callback and buffer before clearing callback reference */
-      void(^callback)(const char *) = self.keyboardCompletionCallback;
-      char *buffer = self.keyboardAllocatedBuffer;
-
-      /* Clear callback to prevent double-invoke, but keep buffer references
-       * since the callback will free the buffer via input_keyboard_line_free() */
-      self.keyboardCompletionCallback = nil;
-
-      /* DON'T dismiss keyboard here - let menu_input_dialog_end() -> ios_keyboard_end() do it
-       * This ensures ios_keyboard_active() returns true when the callback checks it */
-
-      /* Call completion callback with buffer pointer
-       * The callback will call menu_input_dialog_end() which will call ios_keyboard_end() */
-      if (callback && buffer)
-         callback(buffer);
-      /* Clear our references after callback completes */
-      self.keyboardBufferPtr = NULL;
-      self.keyboardSizePtr = NULL;
-      self.keyboardPtrPtr = NULL;
-      self.keyboardAllocatedBuffer = NULL;
-
-      return NO;  /* Return NO to prevent UIKit from processing the return key event further */
+      struct input_keyboard_line *line = self.keyboardLine;
+      if (line)
+         ios_keyboard_update_line(line, [textField.text UTF8String]);
+      /* Leave dismissal to menu_input_dialog_end() in the callback. */
+      [self finishKeyboardLine:NO];
+      return NO;
    }
    return YES;
 }
@@ -1774,28 +1755,7 @@ bool cocoa_audio_session_begin_record(unsigned preferred_rate,
 - (void)textFieldDidEndEditing:(UITextField *)textField
 {
    if (textField == self.keyboardTextField)
-   {
-      /* Only call callback if it wasn't already called (by textFieldShouldReturn) */
-      if (self.keyboardCompletionCallback)
-      {
-         /* User dismissed keyboard without hitting return - treat as cancel */
-         void(^callback)(const char *) = self.keyboardCompletionCallback;
-
-         /* Clear callback to prevent double-invoke, but keep buffer references
-          * since the callback will free the buffer via input_keyboard_line_free() */
-         self.keyboardCompletionCallback = nil;
-
-         /* Call callback with NULL to indicate cancel
-          * The callback will handle cleanup via input_keyboard_line_free() */
-         callback(NULL);
-
-         /* Clear our references after callback completes */
-         self.keyboardBufferPtr = NULL;
-         self.keyboardSizePtr = NULL;
-         self.keyboardPtrPtr = NULL;
-         self.keyboardAllocatedBuffer = NULL;
-      }
-   }
+      [self finishKeyboardLine:YES];
 }
 
 #if !__has_feature(objc_arc)
@@ -1814,7 +1774,6 @@ bool cocoa_audio_session_begin_record(unsigned preferred_rate,
    RARCH_RELEASE(_documentsDirectory);
    RARCH_RELEASE(_bgDate);
    RARCH_RELEASE(_keyboardTextField);
-   RARCH_RELEASE(_keyboardCompletionCallback);
    RARCH_SUPER_DEALLOC();
 }
 #endif
@@ -1850,38 +1809,20 @@ ui_companion_driver_t ui_companion_cocoatouch = {
 bool ios_keyboard_start(struct input_keyboard_line *line,
       const char *label, const char *initial_text)
 {
-   input_keyboard_line_complete_t callback;
-   void *userdata;
    size_t len;
    RetroArch_iOS *app = [RetroArch_iOS get];
    if (!app || !app.keyboardTextField || !line
          || !input_keyboard_line_init_native(line, initial_text))
       return false;
 
-   callback = line->cb;
-   userdata = line->userdata;
-   len      = line->size;
-   app.keyboardBufferPtr = &line->buffer;
-   app.keyboardSizePtr = &line->size;
-   app.keyboardPtrPtr = &line->ptr;
-   app.keyboardAllocatedBuffer = line->buffer;
-
+   len = line->size;
+   app.keyboardLine = line;
    app.keyboardTextField.text = len ?
       [NSString stringWithUTF8String:line->buffer] : @"";
 
    /* Optionally set placeholder from label */
    if (label)
       app.keyboardTextField.placeholder = [NSString stringWithUTF8String:label];
-
-   /* Store the completion callback */
-   app.keyboardCompletionCallback = ^(const char *text) {
-      if (callback)
-         callback(userdata, text);
-
-      /* Clean up RetroArch's keyboard state, mirroring what the built-in keyboard does */
-      RARCH_LOG("[iOS KB] cleaning up input state\n");
-      input_driver_keyboard_line_end();
-   };
 
    /* Show the keyboard */
    [app.keyboardTextField becomeFirstResponder];
@@ -1902,7 +1843,8 @@ void ios_keyboard_end(void)
    if (app && app.keyboardTextField)
    {
       [app.keyboardTextField resignFirstResponder];
-      app.keyboardCompletionCallback = nil;
+      if (![app.keyboardTextField isFirstResponder])
+         app.keyboardLine = NULL;
 
       /* Reset keyboard state to ensure keys aren't stuck after dialog closes */
       apple_input_keyboard_reset();
