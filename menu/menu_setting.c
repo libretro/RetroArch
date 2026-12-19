@@ -5765,6 +5765,14 @@ static size_t setting_get_string_representation_input_time(
          ? "%u ms" : "%u s", setting_uint_get(setting));
 }
 
+static size_t setting_get_string_representation_audio_tolerance(
+      rarch_setting_t *setting, char *s, size_t len)
+{
+   if (!setting)
+      return 0;
+   return snprintf(s, len, "%.1f%%", 100.0 * *setting->value.target.fraction);
+}
+
 static size_t setting_get_string_representation_percentage(rarch_setting_t *setting,
       char *s, size_t len)
 {
