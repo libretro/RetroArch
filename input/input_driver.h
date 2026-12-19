@@ -2706,6 +2706,9 @@ extern input_driver_t input_sdl2;
 extern input_driver_t input_sdl3;
 extern input_driver_t input_sdl_dingux;
 extern input_driver_t input_dinput;
+#if defined(HAVE_DINPUT) && defined(HAVE_THREADS) && !defined(_XBOX)
+void dinput_warmup(void *unused);
+#endif
 extern input_driver_t input_win32;
 extern input_driver_t input_x;
 extern input_driver_t input_ps4;

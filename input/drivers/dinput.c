@@ -162,25 +162,34 @@ void dinput_destroy_context(void)
    g_dinput_ctx = NULL;
 }
 
+static bool dinput_create_context(LPDIRECTINPUT8 *ctx)
+{
+   return SUCCEEDED(DirectInput8Create(GetModuleHandle(NULL),
+            DIRECTINPUT_VERSION,
+#ifdef __cplusplus
+            IID_IDirectInput8,
+#else
+            &IID_IDirectInput8,
+#endif
+            (void**)ctx, NULL));
+}
+
+#if defined(HAVE_THREADS) && !defined(_XBOX)
+/* The first DirectInput8Create performs process-wide initialization.
+ * Keep this temporary context local to the worker. The input driver
+ * still creates its own context and acquires devices on its usual thread. */
+void dinput_warmup(void *unused)
+{
+   LPDIRECTINPUT8 ctx = NULL;
+   (void)unused;
+   if (dinput_create_context(&ctx))
+      IDirectInput8_Release(ctx);
+}
+#endif
+
 bool dinput_init_context(void)
 {
-   if (!g_dinput_ctx)
-   {
-      /* Who said we shouldn't have same call signature in a COM API? <_< */
-#ifdef __cplusplus
-      if (!(SUCCEEDED(DirectInput8Create(
-                     GetModuleHandle(NULL), DIRECTINPUT_VERSION,
-                     IID_IDirectInput8,
-                     (void**)&g_dinput_ctx, NULL))))
-#else
-         if (!(SUCCEEDED(DirectInput8Create(
-                        GetModuleHandle(NULL), DIRECTINPUT_VERSION,
-                        &IID_IDirectInput8,
-                        (void**)&g_dinput_ctx, NULL))))
-#endif
-            return false;
-   }
-   return true;
+   return g_dinput_ctx || dinput_create_context(&g_dinput_ctx);
 }
 
 static struct dinput_input *dinput_alloc(const char *joypad_driver)

@@ -1895,6 +1895,12 @@ void drivers_init(
       struct retro_hw_render_callback *hwr   =
          VIDEO_DRIVER_GET_HW_CONTEXT_INTERNAL(video_st);
 
+      bool video_ready;
+#if defined(HAVE_DINPUT) && defined(HAVE_THREADS) && !defined(_XBOX)
+      static bool dinput_started;
+      sthread_t *warmup = NULL;
+#endif
+
       video_st->frame_time_count = 0;
 
 #ifdef HAVE_OPENXR
@@ -1912,8 +1918,23 @@ void drivers_init(
       if ((flags & DRIVER_MENU_MASK) && !menu_st->driver_data)
          menu_fonts = menu_preload_fonts(settings);
 #endif
-      if (!video_driver_init_internal(&video_is_threaded,
-               verbosity_enabled))
+#if defined(HAVE_DINPUT) && defined(HAVE_THREADS) && !defined(_XBOX)
+      /* Overlap the first DirectInput startup with graphics setup.
+       * A failed worker launch leaves the normal input path intact. */
+      if (!dinput_started && input_st->current_driver == &input_dinput
+            && !input_st->current_data)
+      {
+         dinput_started = true;
+         warmup = sthread_create(dinput_warmup, NULL);
+      }
+#endif
+      video_ready = video_driver_init_internal(&video_is_threaded,
+            verbosity_enabled);
+#if defined(HAVE_DINPUT) && defined(HAVE_THREADS) && !defined(_XBOX)
+      if (warmup)
+         sthread_join(warmup);
+#endif
+      if (!video_ready)
       {
 #ifdef HAVE_MENU_FONT_PRELOAD
          font_driver_preload_end(menu_fonts);
