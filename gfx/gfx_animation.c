@@ -533,6 +533,8 @@ static void gfx_animation_ticker_smooth_loop_fw(uint64_t idx,
        * is known a priori, so we can just subtract the string width
        * + offset here, and perform an 'if (remaining_width > glyph_width)'
        * for strings 2 and 3 */
+      if (*x_offset >= remaining_width)
+         return;
       remaining_width -= (*x_offset + (*num_chars_to_copy1 * glyph_width));
    }
 
@@ -2105,10 +2107,8 @@ static bool gfx_animation_ticker_smooth_fw(
 {
    size_t src_str_len, bytes;
    unsigned scan_flags;
-   size_t spacer_len            = 0;
    unsigned glyph_width         = ticker->glyph_width;
    unsigned src_str_width       = 0;
-   unsigned spacer_width        = 0;
    bool success                 = false;
    bool is_active               = false;
 
@@ -2181,16 +2181,6 @@ fixed_done:
    /* If we get this far, then a scrolling animation
     * is required... */
 
-   /* Use default spacer, if none is provided */
-   if (!ticker->spacer)
-      ticker->spacer     = TICKER_SPACER_DEFAULT;
-
-   /* Get length + width of spacer */
-   if ((spacer_len = utf8len(ticker->spacer)) < 1)
-      goto end;
-
-   spacer_width          = (unsigned)(spacer_len * glyph_width);
-
    /* Determine animation type */
    switch (ticker->type_enum)
    {
@@ -2203,6 +2193,19 @@ fixed_done:
          unsigned char_offset3 = 0;
          unsigned num_chars3   = 0;
 
+         const char *spacer = ticker->spacer;
+         size_t spacer_len = sizeof(TICKER_SPACER_DEFAULT) - 1;
+         size_t spacer_bytes = spacer_len;
+         unsigned spacer_flags;
+         unsigned spacer_width;
+         if (spacer)
+            spacer_len = ticker_scan(spacer, &spacer_bytes, &spacer_flags);
+         else
+            spacer = TICKER_SPACER_DEFAULT;
+         spacer_width = (unsigned)(spacer_len * glyph_width);
+         if (!spacer_len)
+            goto end;
+
          gfx_animation_ticker_smooth_loop_fw(
                ticker->idx,
                src_str_width, src_str_len, spacer_width, spacer_len,
@@ -2212,12 +2215,23 @@ fixed_done:
                &char_offset3, &num_chars3,
                ticker->x_offset);
 
-         build_ticker_loop_string(
-               ticker->src_str, ticker->spacer,
-               char_offset1, num_chars1,
-               char_offset2, num_chars2,
-               char_offset3, num_chars3,
-               ticker->dst_str, ticker->dst_str_len);
+         /* The scans already establish when character offsets are bytes. */
+         if (!(num_chars1 | num_chars2 | num_chars3))
+            ticker->dst_str[0] = 0;
+         else if (src_str_len == bytes && spacer_len == spacer_bytes)
+            build_ticker_loop_bytes(
+                  ticker->src_str, spacer,
+                  char_offset1, num_chars1,
+                  char_offset2, num_chars2,
+                  char_offset3, num_chars3,
+                  ticker->dst_str, ticker->dst_str_len);
+         else
+            build_ticker_loop_string(
+                  ticker->src_str, spacer,
+                  char_offset1, num_chars1,
+                  char_offset2, num_chars2,
+                  char_offset3, num_chars3,
+                  ticker->dst_str, ticker->dst_str_len);
 
          if (ticker->dst_str_width)
             *ticker->dst_str_width = (num_chars1 + num_chars2 + num_chars3) * glyph_width;
@@ -2236,7 +2250,10 @@ fixed_done:
                &char_offset, &num_chars, ticker->x_offset);
 
          /* Copy required substring */
-         if (num_chars > 0)
+         if (src_str_len == bytes)
+            ticker_cpy_bytes(ticker->dst_str, ticker->dst_str_len,
+                  ticker->src_str + char_offset, num_chars);
+         else if (num_chars > 0)
             utf8cpy(
                   ticker->dst_str, ticker->dst_str_len,
                   utf8skip(ticker->src_str, char_offset), num_chars);
@@ -2270,13 +2287,9 @@ static bool ticker_smooth_view(gfx_animation_ctx_ticker_smooth_t *ticker,
       const char **text, bool filename)
 {
    size_t src_str_len           = 0;
-   size_t spacer_len            = 0;
    unsigned src_str_width       = 0;
-   unsigned spacer_width        = 0;
    const unsigned *src_char_widths    = NULL;
-   const unsigned *spacer_char_widths = NULL;
    const ticker_wcache_entry_t *src_entry    = NULL;
-   const ticker_wcache_entry_t *spacer_entry = NULL;
    bool success                 = false;
    bool is_active               = false;
    gfx_animation_t *p_anim      = &anim_st;
@@ -2401,16 +2414,6 @@ variable_done:
    if (!ticker->spacer)
       ticker->spacer = TICKER_SPACER_DEFAULT;
 
-   /* Get the display width of each character in the
-    * spacer (cached across frames) */
-   if (!(spacer_entry = ticker_wcache_get(
-         ticker->font, ticker->font_scale, ticker->spacer)))
-      goto end;
-
-   spacer_len         = spacer_entry->num_chars;
-   spacer_char_widths = spacer_entry->widths;
-   spacer_width       = spacer_entry->total_width;
-
    /* Determine animation type */
    switch (ticker->type_enum)
    {
@@ -2423,11 +2426,16 @@ variable_done:
          unsigned char_offset3 = 0;
          unsigned num_chars3   = 0;
 
+         const ticker_wcache_entry_t *spacer_entry = ticker_wcache_get(
+               ticker->font, ticker->font_scale, ticker->spacer);
+         if (!spacer_entry)
+            goto end;
+
          gfx_animation_ticker_smooth_loop(
                ticker->idx,
                src_char_widths, src_str_len,
-               spacer_char_widths, spacer_len,
-               src_str_width, spacer_width, ticker->field_width,
+               spacer_entry->widths, spacer_entry->num_chars,
+               src_str_width, spacer_entry->total_width, ticker->field_width,
                &char_offset1, &num_chars1,
                &char_offset2, &num_chars2,
                &char_offset3, &num_chars3,
@@ -2445,8 +2453,8 @@ variable_done:
          /* A line holding right-to-left text scrolls over what it
           * draws */
          else if (src_entry->has_vis)
-            ticker_vis_write(ticker, src_entry, spacer_char_widths,
-                  spacer_len, char_offset1, num_chars1, char_offset2,
+            ticker_vis_write(ticker, src_entry, spacer_entry->widths,
+                  spacer_entry->num_chars, char_offset1, num_chars1, char_offset2,
                   num_chars2, num_chars3);
 #endif
          else

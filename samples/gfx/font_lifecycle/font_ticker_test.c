@@ -879,6 +879,39 @@ int main(void)
       CHECK(text == dst && strstr(text, "...") && strstr(text, ".sfc")
             && width <= smooth.field_width && width == (unsigned)x_at(text, strlen(text)),
             "proportional filename fits and reports actual width");
+
+      smooth.selected = true;
+      smooth.type_enum = TICKER_TYPE_BOUNCE;
+      smooth.spacer = "";
+      smooth.field_width = 48;
+      CHECK(gfx_animation_ticker_smooth_filename(&smooth, &text)
+            && !strcmp(text, "ABCDEF l") && width == 48,
+            "proportional bounce ignores unused empty spacer");
+      smooth.font = NULL;
+      CHECK(gfx_animation_ticker_smooth_filename(&smooth, &text)
+            && !strcmp(text, "ABCDEF") && width == 48,
+            "fixed bounce ignores unused empty spacer");
+      smooth.type_enum = TICKER_TYPE_LOOP;
+      smooth.spacer = NULL;
+      smooth.idx = (strlen(smooth.src_str) - 2) * 8;
+      smooth.field_width = 80;
+      gfx_animation_ticker_smooth_filename(&smooth, &text);
+      CHECK(!strcmp(text, "fc" TICKER_SPACER_DEFAULT "ABC") && width == 80 && !offset,
+            "fixed loop joins the filename tail, spacer and head");
+      smooth.spacer = " \xe2\x80\xa2 ";
+      gfx_animation_ticker_smooth_filename(&smooth, &text);
+      CHECK(!strcmp(text, "fc \xe2\x80\xa2 ABCDE") && width == 80 && !offset,
+            "fixed loop preserves multibyte spacer");
+      smooth.spacer = NULL;
+      smooth.idx = 1;
+      smooth.field_width = 3;
+      strcpy(dst, "stale");
+      gfx_animation_ticker_smooth_filename(&smooth, &text);
+      CHECK(!*text && !width, "partial glyph cannot wrap the remaining field width");
+      smooth.idx = 0;
+      strcpy(dst, "stale");
+      gfx_animation_ticker_smooth_filename(&smooth, &text);
+      CHECK(!*text && !width, "empty fixed-width loop frame clears stale text");
    }
 
    /* Reuse one input buffer across cache eviction and layout growth.
