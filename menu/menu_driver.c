@@ -5306,6 +5306,26 @@ static void menu_diagram_draw(const menu_entry_t *entry,
       }
       return;
    }
+   if (id == MENU_ENUM_LABEL_MIDI_VOLUME)
+   {
+      unsigned level = MIN(value, 100u);
+      for (i = 0; i < 10; i++)
+      {
+         int height = (int)(i + 1) * u;
+         int left = x + ((int)i * 3 - 15) * u;
+         int bottom = y + 4 * u;
+         int fill = (height * (int)MIN(level, 10u) + 9) / 10;
+         if (fill < height)
+            rect(ctx, dims, left, bottom - height, 2 * u, height - fill, idle);
+         if (fill)
+            rect(ctx, dims, left, bottom - fill, 2 * u, fill, color);
+         level -= MIN(level, 10u);
+      }
+      if (entry)
+         menu_frame_track(entry, ctx, dims, x, y, view_x, view_y, u, color, idle, rect,
+               MIN(value, 100u) / 100.0f);
+      return;
+   }
    if (id == MENU_ENUM_LABEL_AUDIO_OUTPUT_RATE
 #ifdef HAVE_MICROPHONE
          || id == MENU_ENUM_LABEL_MICROPHONE_INPUT_RATE
