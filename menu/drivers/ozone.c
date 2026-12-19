@@ -7225,23 +7225,13 @@ static OZONE_NOINLINE void ozone_draw_cover_list(ozone_handle_t *ozone,
 static const char *ozone_resolve_draw_entry(menu_entry_t *entry,
       size_t i, file_list_t *list)
 {
-   const struct item_file *item = &list->list[i];
    MENU_ENTRY_INITIALIZE((*entry));
    entry->flags |= MENU_ENTRY_FLAG_RICH_LABEL_ENABLED
                 | MENU_ENTRY_FLAG_BASELINE_ENABLED
                 | MENU_ENTRY_FLAG_LABEL_ENABLED
-                | MENU_ENTRY_FLAG_VALUE_ENABLED
                 | MENU_ENTRY_FLAG_SUBLABEL_ENABLED;
-
-   /* Ordinary browser badges are hidden by ozone_draw_entry_value().
-    * Keep size and date values, which share the same callbacks. */
-   if ((list->browser_sortable || list->browser_preview)
-         && (menu_entry_is_filename(item->type) || item->type == FILE_TYPE_DIRECTORY))
-   {
-      const menu_file_list_cbs_t *cbs = (const menu_file_list_cbs_t*)item->actiondata;
-      if (cbs && !cbs->setting && !cbs->file_unit)
-         entry->flags &= ~MENU_ENTRY_FLAG_VALUE_ENABLED;
-   }
+   if (!menu_entry_has_browser_badge(list, i))
+      entry->flags |= MENU_ENTRY_FLAG_VALUE_ENABLED;
    return menu_entry_get_draw(entry, i, list);
 }
 

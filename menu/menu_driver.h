@@ -68,6 +68,20 @@ static INLINE bool menu_entry_is_filename(unsigned type)
        || type == FILE_TYPE_MUSIC;
 }
 
+/* Drivers that hide all browser badges can skip the value request.
+ * Size and date metadata use the same callbacks and must stay enabled. */
+static INLINE bool menu_entry_has_browser_badge(const file_list_t *list, size_t i)
+{
+   const struct item_file *item;
+   const menu_file_list_cbs_t *cbs;
+   if (!list->browser_sortable && !list->browser_preview)
+      return false;
+   item = &list->list[i];
+   cbs  = (const menu_file_list_cbs_t*)item->actiondata;
+   return cbs && !cbs->setting && !cbs->file_unit
+         && (menu_entry_is_filename(item->type) || item->type == FILE_TYPE_DIRECTORY);
+}
+
 #define SCROLL_INDEX_SIZE          (2 * (26 + 2) + 1)
 
 #ifdef __EMSCRIPTEN__

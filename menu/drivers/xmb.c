@@ -6200,8 +6200,9 @@ XMB_NOINLINE static int xmb_draw_item(
    MENU_ENTRY_INITIALIZE((*entry));
    entry->flags |= MENU_ENTRY_FLAG_PATH_ENABLED
                 | MENU_ENTRY_FLAG_RICH_LABEL_ENABLED
-                | MENU_ENTRY_FLAG_VALUE_ENABLED
                 | MENU_ENTRY_FLAG_BASELINE_ENABLED;
+   if (!menu_entry_has_browser_badge(list, i))
+      entry->flags |= MENU_ENTRY_FLAG_VALUE_ENABLED;
    if (i == current)
       entry->flags |= MENU_ENTRY_FLAG_SUBLABEL_ENABLED;
    entry_path = menu_entry_get_draw(entry, i, list);
@@ -6415,7 +6416,7 @@ XMB_NOINLINE static int xmb_draw_item(
          video_dims, xmb->font);
 
    /* Entry value */
-   if (draw_text_value)
+   if (draw_text_value && *entry->value)
    {
       unsigned value_pixels = 0;
       tmp[0]                       = '\0';
@@ -6432,8 +6433,7 @@ XMB_NOINLINE static int xmb_draw_item(
          ticker_smooth.dst_str     = tmp;
          ticker_smooth.dst_str_len = sizeof(tmp);
 
-         if (*entry->value)
-            gfx_animation_ticker_smooth_view(&ticker_smooth, &draw_text);
+         gfx_animation_ticker_smooth_view(&ticker_smooth, &draw_text);
       }
       else
       {
@@ -6443,8 +6443,7 @@ XMB_NOINLINE static int xmb_draw_item(
          ticker.selected           = (i == current);
          ticker.str                = entry->value;
 
-         if (*entry->value)
-            gfx_animation_ticker_view(&ticker, &draw_text);
+         gfx_animation_ticker_view(&ticker, &draw_text);
       }
       /* Keep the scale on the value baseline, clear of the full-width
        * description below. A scrolling value needs the entire field. */

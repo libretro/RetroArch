@@ -32,6 +32,7 @@ static unsigned label_pixels;
 static unsigned value_pixels;
 static const char *test_value = "setting-value";
 static unsigned value_ticker_calls;
+static unsigned value_requests;
 static unsigned label_characters;
 static unsigned value_characters;
 static unsigned info_calls;
@@ -187,6 +188,7 @@ static size_t xmb_test_value(file_list_t *list, unsigned *spacing,
    (void)type;
    (void)index;
    (void)label;
+   value_requests++;
    strlcpy(newpath, path, path_length);
    return strlcpy(value, test_value, value_length);
 }
@@ -382,7 +384,30 @@ static void xmb_test_render(xmb_handle_t *xmb, file_list_t *list)
    label_borrowed = value_borrowed = false;
    xmb_draw_item(&ctx, 1, 0);
    CHECK(value_ticker_calls == 0, "icon-only values must not produce intermediate basic ticker text");
+   /* Both preview and published rows borrow their filename. Neither
+    * needs to request a badge just to discard it before rendering. */
+   test_value = "(FILE)";
+   value_requests = 0;
+   list->browser_preview = true;
+   xmb_draw_item(&ctx, 1, 0);
+   CHECK(!value_requests && !xmb->draw_entry.value[0],
+         "browser preview must skip the badge callback");
+   list->browser_preview = false;
+   list->browser_sortable = true;
+   video.menu.flags = VIDEO_MENU_FLAG_TICKER_SMOOTH;
+   xmb_draw_item(&ctx, 1, 0);
+   CHECK(!value_requests && !value_ticker_calls && !xmb->draw_entry.value[0],
+         "published browser must skip badge generation and ticking");
+   cbs.file_unit = 3;
+   cbs.data.file_value = 15;
+   xmb_draw_item(&ctx, 1, 0);
+   CHECK(xmb->draw_entry.file_metadata && string_is_equal(xmb->draw_entry.value, "1.5 KiB"),
+         "browser metadata must remain visible");
+   cbs.file_unit = 0;
+   list->browser_sortable = false;
    test_value = "setting-value";
+   xmb_draw_item(&ctx, 1, 0);
+   CHECK(value_requests == 1, "ordinary rows must request their values again");
    list->list[1].userdata = NULL;
    list->list[1].actiondata = NULL;
 }
