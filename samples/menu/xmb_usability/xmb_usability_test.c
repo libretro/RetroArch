@@ -1745,6 +1745,22 @@ static void xmb_test_context_captions(xmb_handle_t *xmb)
    xmb_context_clear(xmb);
 }
 
+static void xmb_test_text_contrast(void)
+{
+   static const unsigned cases[][4] = {
+      {0, 0, 0, 0}, {255, 255, 255, 1},
+      {127, 127, 127, 0}, {128, 128, 128, 1},
+      {255, 0, 0, 0}, {0, 0, 255, 0}, {48, 80, 224, 0},
+      {0, 255, 0, 1}, {0, 255, 255, 1}, {255, 255, 0, 1},
+      {255, 0, 255, 0}
+   };
+   unsigned i;
+   for (i = 0; i < ARRAY_SIZE(cases); i++)
+      CHECK(xmb_text_is_light(cases[i][0], cases[i][1], cases[i][2])
+            == (bool)cases[i][3],
+            "plastic text and its backing share perceived brightness, including saturated colors");
+}
+
 static void xmb_test_context_surface(xmb_handle_t *xmb)
 {
    video_frame_info_t video = {0};
@@ -2241,6 +2257,7 @@ int main(int argc, char **argv)
    xmb_test_context_footer(xmb);
    xmb_test_context_ticker(xmb);
    xmb_test_context_captions(xmb);
+   xmb_test_text_contrast();
    xmb_test_context_surface(xmb);
    xmb_test_context_blur(xmb);
    xmb_test_controls_setting(argc > 1 ? argv[1] : NULL);

@@ -7044,6 +7044,11 @@ static void xmb_draw_items(
    }
 }
 
+static INLINE bool xmb_text_is_light(unsigned red, unsigned green, unsigned blue)
+{
+   return red * 299 + green * 587 + blue * 114 >= 128000;
+}
+
 static void xmb_draw_fitted_label(xmb_handle_t *xmb,
       const video_frame_info_t *video_info, bool shadows,
       const char *text, float left, float y, float width,
@@ -7193,9 +7198,8 @@ XMB_NOINLINE static size_t xmb_draw_status_strip(xmb_handle_t *xmb,
 {
    xmb_status_layout_t layout;
    float stroke = MAX(1.0f, VIDEO_SCALE_H(video_info->dims) / 1080.0f);
-   float tint = (video_info->menu.font_color_red * 299
-         + video_info->menu.font_color_green * 587
-         + video_info->menu.font_color_blue * 114) >= 128000 ? 1.0f : 0.0f;
+   float tint = xmb_text_is_light(video_info->menu.font_color_red,
+         video_info->menu.font_color_green, video_info->menu.font_color_blue) ? 1.0f : 0.0f;
    float alpha = xmb->alpha;
    if ((!data->timedate && !data->battery)
          || !VIDEO_SCALE_W(video_info->dims) || !VIDEO_SCALE_H(video_info->dims))
@@ -7699,9 +7703,8 @@ static void xmb_draw_context_panel(xmb_handle_t *xmb,
    size_t i, end;
    unsigned j, cues;
    float color[16] = {0};
-   float backdrop = (video_info->menu.font_color_red * 299
-         + video_info->menu.font_color_green * 587
-         + video_info->menu.font_color_blue * 114) < 128000 ? 1.0f : 0.0f;
+   float backdrop = xmb_text_is_light(video_info->menu.font_color_red,
+         video_info->menu.font_color_green, video_info->menu.font_color_blue) ? 0.0f : 1.0f;
    float padding = MAX(8.0f, xmb->font_size);
    menu_entry_t *entry = &xmb->draw_entry;
    if (!xmb->context_active || !list || !list->size)
@@ -9393,9 +9396,8 @@ static void xmb_draw_action_bar(xmb_handle_t *xmb,
    xmb_action_bar_t bar;
    int width = VIDEO_SCALE_W(video_info->dims);
    float bg[16] = {0};
-   float backdrop = (video_info->menu.font_color_red * 299
-         + video_info->menu.font_color_green * 587
-         + video_info->menu.font_color_blue * 114) < 128000 ? 1.0f : 0.0f;
+   float backdrop = xmb_text_is_light(video_info->menu.font_color_red,
+         video_info->menu.font_color_green, video_info->menu.font_color_blue) ? 0.0f : 1.0f;
 
    xmb_action_bar_layout(xmb, video_info->dims, &bar);
    if (!bar.count)
@@ -9569,8 +9571,7 @@ static unsigned xmb_options_hint_mesh_write(void *data,
    const xmb_options_hint_mesh_t *hint = (const xmb_options_hint_mesh_t*)data;
    float unit = hint->size * 0.01f;
    unsigned edge, i, out = 0;
-   unsigned backdrop = (hint->rgba[0] * 299 + hint->rgba[1] * 587
-         + hint->rgba[2] * 114) < 128000 ? 255 : 0;
+   unsigned backdrop = xmb_text_is_light(hint->rgba[0], hint->rgba[1], hint->rgba[2]) ? 0 : 255;
    for (i = 0; i < 6; i++)
    {
       gfx_display_mesh_vertex_t *v = &vertices[out++];
@@ -11144,8 +11145,8 @@ static void xmb_frame(void *data, video_frame_info_t *video_info)
     * opaque so it stays readable on the light context surface. */
    xmb->raster_block.xmb_plastic  =
          (video_info->menu.flags & VIDEO_MENU_FLAG_XMB_PLASTIC_EFFECT_ENABLE) != 0
-         && MAX(video_info->menu.font_color_red,
-               MAX(video_info->menu.font_color_green, video_info->menu.font_color_blue)) >= 128;
+         && xmb_text_is_light(video_info->menu.font_color_red,
+               video_info->menu.font_color_green, video_info->menu.font_color_blue);
    xmb->raster_block2.xmb_plastic = xmb->raster_block.xmb_plastic;
    font_driver_bind_block(xmb->font,  &xmb->raster_block);
    font_driver_bind_block(xmb->font2, &xmb->raster_block2);
