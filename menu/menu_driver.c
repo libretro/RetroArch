@@ -12504,6 +12504,10 @@ void menu_slider_track(const menu_entry_t *entry, int x, int y,
    int half = MAX(1, width / 30);
    switch (entry->enum_idx)
    {
+#ifdef HAVE_REWIND
+      case MENU_ENUM_LABEL_REWIND_BUFFER_SIZE:
+      case MENU_ENUM_LABEL_REWIND_BUFFER_SIZE_STEP:
+#endif
       case MENU_ENUM_LABEL_VIDEO_FRAME_DELAY:
       case MENU_ENUM_LABEL_INPUT_BIND_HOLD:
       case MENU_ENUM_LABEL_INPUT_BIND_TIMEOUT:
@@ -12598,7 +12602,16 @@ static void menu_slider_apply(rarch_setting_t *s, float fraction)
          || s->enum_idx == MENU_ENUM_LABEL_AUDIO_MIXER_VOLUME)
       value = fraction <= 0.75f ? s->min * (1.0f - fraction / 0.75f)
                                 : s->max * (fraction - 0.75f) * 4.0f;
-   value = s->min + floorf((value - s->min) / s->step + 0.5f) * s->step;
+#ifdef HAVE_REWIND
+   /* Snap to whole buffer increments in bytes. Starting the grid at
+    * the 1 MB minimum would turn the default 10 MB steps into 11, 21...
+    * Keep both endpoints reachable for steps that don't divide 1024. */
+   if (s->enum_idx == MENU_ENUM_LABEL_REWIND_BUFFER_SIZE)
+      value = fraction >= 1.0f ? s->max : fraction <= 0.0f ? s->min
+            : floorf(value / s->step + 0.5f) * s->step;
+   else
+#endif
+      value = s->min + floorf((value - s->min) / s->step + 0.5f) * s->step;
    value = MAX(s->min, MIN(s->max, value));
    if (s->type == ST_UINT && s->value.target.unsigned_integer)
    {
@@ -12606,6 +12619,15 @@ static void menu_slider_apply(rarch_setting_t *s, float fraction)
          return;
       setting_uint_set(s, (unsigned)value);
    }
+#ifdef HAVE_REWIND
+   else if (s->type == ST_SIZE && s->value.target.sizet
+         && s->enum_idx == MENU_ENUM_LABEL_REWIND_BUFFER_SIZE)
+   {
+      if (*s->value.target.sizet == (size_t)value)
+         return;
+      *s->value.target.sizet = (size_t)value;
+   }
+#endif
    else if (s->type == ST_INT && s->value.target.integer)
    {
       if (setting_int_get(s) == (int)value)
