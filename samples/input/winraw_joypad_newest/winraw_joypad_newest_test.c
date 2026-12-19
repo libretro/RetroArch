@@ -421,6 +421,45 @@ int main(void)
       winraw_joypad_parse_held();
    }
 
+   /* The ID determines replacement across records of different sizes.
+    * An oversized successor instead flushes the earlier report. */
+   {
+      union
+      {
+         RAWHID hid;
+         BYTE bytes[sizeof(RAWHID) + WINRAW_JOYPAD_HELD_BYTES];
+      } next_record;
+      BYTE first[] = { 1, 0, 0, 0 };
+      winraw_joypad_held_t *held = &winraw_joypad_held[0];
+      unsigned long before;
+      memset(&next_record, 0, sizeof(next_record));
+      next_record.hid.dwCount     = 1;
+      next_record.hid.dwSizeHid   = WINRAW_JOYPAD_HELD_BYTES;
+      next_record.hid.bRawData[0] = 1;
+      report_copies = 0;
+      winraw_joypad_take_hid(HELD, first, sizeof(first), 1, &next_record.hid);
+      winraw_joypad_take_hid(HELD, next_record.hid.bRawData,
+            next_record.hid.dwSizeHid, 1, NULL);
+      if (report_copies != 1 || held->count != 1
+            || held->size[held->order[0]] != WINRAW_JOYPAD_HELD_BYTES)
+      {
+         printf("FAIL: different report sizes needed %u copies\n", report_copies);
+         failures++;
+      }
+      winraw_joypad_parse_held();
+
+      before = parses;
+      next_record.hid.dwSizeHid++;
+      winraw_joypad_take_hid(HELD, first, sizeof(first), 1, &next_record.hid);
+      winraw_joypad_take_hid(HELD, next_record.hid.bRawData,
+            next_record.hid.dwSizeHid, 1, NULL);
+      if (parses != before + 2 || held->count)
+      {
+         printf("FAIL: oversized successor must parse both reports\n");
+         failures++;
+      }
+   }
+
    /* A run can cross a record boundary. Keep the earlier ID, and
     * flush four distinct IDs before skipping a superseded fifth. */
    {

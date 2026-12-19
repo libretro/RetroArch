@@ -2110,7 +2110,10 @@ void winraw_joypad_take_hid(HANDLE device, const BYTE *data,
                data, report_size);
       return;
    }
-   if (following && (!following->dwCount || following->dwSizeHid != report_size))
+   /* Held reports replace by ID regardless of size. An oversized
+    * successor flushes the held reports before it is parsed. */
+   if (following && (!following->dwCount || !following->dwSizeHid
+            || following->dwSizeHid > WINRAW_JOYPAD_HELD_BYTES))
       following = NULL;
 
    /* A run of one ID only needs its last report. Keep these records
