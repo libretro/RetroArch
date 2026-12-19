@@ -374,6 +374,15 @@ static void check_children(void)
    static const char *names[] = { ".hidden", "icons.png", "icons", "icons0", "only" };
    unsigned start;
    file_archive_mount(0, "assets", "tree.zip");
+   /* Three names differing only in the extension share both hints. */
+   for (start = 0; start < 9; start++)
+   {
+      char path[] = "assets/same/base.0";
+      int64_t size;
+      path[sizeof(path) - 2] += start % 3;
+      assert(file_archive_stat(path, &size) && size == 1 + start % 3);
+      assert(!file_archive_stat("assets/same/base.3", NULL));
+   }
    for (start = 0; start < 2; start++)
    {
       unsigned i;

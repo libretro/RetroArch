@@ -133,6 +133,8 @@ with tempfile.TemporaryDirectory() as work:
         archive.writestr("menu/icons.png", "data")
         archive.writestr("menu/only/file", "data")
         archive.writestr("next/file", "data")
+        for i in range(3):
+            archive.writestr(f"same/base.{i}", b"x" * (i + 1))
         archive.writestr("mixed/icon", "shadowed")
         archive.writestr("mixed/cover", "case")
         archive.writestr("mixed/virtual", "zip")

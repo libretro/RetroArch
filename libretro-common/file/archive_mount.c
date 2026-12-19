@@ -201,6 +201,45 @@ static unsigned member_index(const member_t *members, unsigned count,
    return exact ? count : lo;
 }
 
+/* Repeated stat/open pairs and icon reloads can reuse a sorted slot.
+ * Hints carry no pointers or ownership. Always check against the live
+ * index, including after a collision, archive replacement or remount. */
+static unsigned find_member(const layer_t *l, const char *key)
+{
+#ifdef RETRO_ATOMIC_HAS_8_16
+   static retro_atomic_16_t hints[4096];
+   size_t n = strlen(key);
+   uint32_t hash = (uint32_t)n;
+   unsigned slot, i;
+   /* Sample before the common extension and in the middle of the path. */
+   if (n >= 8)
+   {
+      uint32_t a, b;
+      memcpy(&a, key + n - 8, 4);
+      memcpy(&b, key + (n - 4) / 2, 4);
+      hash ^= a + b * 33u;
+   }
+   slot = (uint32_t)(hash * 2654435761u) >> 20;
+   i = (unsigned)retro_atomic_load_relaxed_16(&hints[slot]) - 1;
+   if (i < l->count && !strcmp(l->members[i].entry->name, key))
+      return i;
+   if (i < l->count)
+   {
+      /* Probe the adjacent slot before falling back to binary search. */
+      slot ^= 1;
+      i = (unsigned)retro_atomic_load_relaxed_16(&hints[slot]) - 1;
+      if (i < l->count && !strcmp(l->members[i].entry->name, key))
+         return i;
+   }
+   i = member_index(l->members, l->count, key, true);
+   if (i < l->count && i < UINT16_MAX)
+      retro_atomic_store_relaxed_16(&hints[slot], i + 1);
+   return i;
+#else
+   return member_index(l->members, l->count, key, true);
+#endif
+}
+
 static unsigned lower_member(layer_t *l, const char *key)
 {
    return member_index(l->members, l->count, key, false);
@@ -406,7 +445,7 @@ int file_archive_stat(const char *path, int64_t *size)
    int flags = 0;
    if (l)
    {
-      unsigned i = member_index(l->members, l->count, key, true);
+      unsigned i = find_member(l, key);
       if (i < l->count)
       {
          flags = RETRO_VFS_STAT_IS_VALID;
@@ -607,7 +646,7 @@ static lease_t *acquire_lease(const char *path, uint8_t **data, uint64_t *size,
    size_t len;
    if (!l)
       return NULL;
-   i = member_index(l->members, l->count, key, true);
+   i = find_member(l, key);
    if (i == l->count || (!h && !(h = (lease_t*)malloc(sizeof(*h)))))
    {
       drop_layer(l);
