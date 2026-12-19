@@ -378,11 +378,19 @@ static int64_t RETRO_CALLCONV failed_read_cb(struct retro_vfs_file_handle *f,
 
 static unsigned copy_views;
 static bool lend_once;
+static unsigned declined;
 static int64_t RETRO_CALLCONV copy_view_cb(struct retro_vfs_file_handle *f,
       uint64_t len, const uint8_t **ptr)
 {
    int64_t pos = retro_vfs_file_tell_impl(f);
-   if ((lend_once && copy_views) || pos < 0 || pos > FILE_LEN)
+   if (lend_once && copy_views)
+   {
+      declined++;
+      return -1;
+   }
+   if (lend_once && len > 211)
+      len = 211;
+   if (pos < 0 || pos > FILE_LEN)
       return -1;
    if (len > (uint64_t)(FILE_LEN - pos))
       len = FILE_LEN - pos;
@@ -464,6 +472,16 @@ static void test_short_io(void)
    shim_iface.read = short_read_cb;
    shim_iface.write = short_write_cb;
    filestream_vfs_init(&info);
+   declined = 0;
+   CHECK(filestream_matches_buf(FIXTURE, body, FILE_LEN)
+         && copy_views == 1 && declined == 1,
+         "compare switches once from a short loan to ordinary reads");
+   copy_views = 0;
+   body[FILE_LEN - 1] ^= 1;
+   CHECK(!filestream_matches_buf(FIXTURE, body, FILE_LEN),
+         "compare detects a mismatch after lending ends");
+   body[FILE_LEN - 1] ^= 1;
+   copy_views = 0;
    CHECK(filestream_copy(FIXTURE, copy) == 0 && copy_views == 1,
          "copy switches from a lent span to short reads");
    install_shim_vfs(false);

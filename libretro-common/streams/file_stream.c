@@ -2048,13 +2048,34 @@ const char* filestream_get_path(RFILE *stream)
          (libretro_vfs_implementation_file*)stream->hfile);
 }
 
+/* Keep the 1 KiB window off the fully lent path. A GEKKO thread
+ * has only 8 KiB of stack. Once lending stops, read from the first
+ * unmatched byte without probing the same backend on every read. */
+#if defined(__GNUC__)
+__attribute__((noinline))
+#endif
+static bool filestream_matches_read(RFILE *file, const uint8_t *mem, size_t len)
+{
+   uint8_t window[FILESTREAM_MATCHES_BUF_WINDOW];
+   while (len)
+   {
+      size_t want = len < sizeof(window) ? len : sizeof(window);
+      int64_t got = filestream_read(file, window, (int64_t)want);
+      if (got <= 0 || (uint64_t)got > want || memcmp(window, mem, (size_t)got))
+         return false;
+      mem += (size_t)got;
+      len -= (size_t)got;
+   }
+   return true;
+}
+
 bool filestream_matches_buf(const char *path, const void *data, size_t len)
 {
    const uint8_t *mem     = (const uint8_t*)data;
    bool           match   = false;
    RFILE         *file;
 
-   if (!path || !*path || (len && !data))
+   if (!path || !*path || (len && !data) || len > INT64_MAX)
       return false;
 
    if (!(file = filestream_open(path, RETRO_VFS_FILE_ACCESS_READ,
@@ -2067,48 +2088,28 @@ bool filestream_matches_buf(const char *path, const void *data, size_t len)
    if (filestream_get_size(file) != (int64_t)len)
       goto done;
 
+   while (len)
    {
-      /* Compared where it lies when the stream can lend it - the
-       * mapping, which covers the whole file in one call, or a network
-       * stream's read-ahead - and through FILESTREAM_MATCHES_BUF_WINDOW
-       * otherwise.  The window is sized by the smallest thread stack in
-       * the tree rather than by throughput.  GEKKO threads get 8 KiB
-       * (STACKSIZE in rthreads.c), 3DS and PSP 32 KiB and Vita 64 KiB -
-       * and this is libretro-common API, so a caller on a spawned
-       * thread is not hypothetical.  The 8 KiB floor is GEKKO's.
-       *
-       * Bigger reads are faster, and at or above the VFS's own 64 KiB
-       * stdio buffer they skip it entirely: measured on the unchanged
-       * case, which reads every byte, 1 KiB against 4 KiB against
-       * 64 KiB is 1753 / 1432 / 1153 us on an 8 MiB file.  The
-       * platforms paying that are the ones with no memory mapping -
-       * a mapping copies nothing - which are the same
-       * ones with the 8 KiB stacks, and this runs when a save is
-       * written rather than in a frame. */
-      uint8_t window[FILESTREAM_MATCHES_BUF_WINDOW];
-      size_t  off = 0;
-
-      match = true;
-      while (off < len)
+      const uint8_t *ptr = NULL;
+      int64_t got = filestream_view(file, (int64_t)len, &ptr);
+      if (got < 0)
       {
-         const uint8_t *ptr = NULL;
-         int64_t got = filestream_compare_span(file,
-               (int64_t)(len - off), window, &ptr);
-         if (got < 0)
-         {
-            match = false;
-            break;
-         }
-         /* Stop at the first difference: the caller asked a yes/no
-          * question and a 'no' is final. */
-         if (memcmp(ptr, mem + off, (size_t)got) != 0)
-         {
-            match = false;
-            break;
-         }
-         off += (size_t)got;
+         match = filestream_matches_read(file, mem, len);
+         goto done;
       }
+      if (!got || (uint64_t)got > len || !ptr)
+         goto done;
+      if ((size_t)got == len)
+      {
+         match = !memcmp(ptr, mem, len);
+         goto done;
+      }
+      if (memcmp(ptr, mem, (size_t)got))
+         goto done;
+      mem += (size_t)got;
+      len -= (size_t)got;
    }
+   match = true;
 
 done:
    if (filestream_close(file) != 0)
