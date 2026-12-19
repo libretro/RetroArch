@@ -14559,11 +14559,27 @@ static void menu_http_movie_finish(retro_task_t *task, void *data, void *userdat
 
 static int menu_http_movie_open(const char *url, const char *name, size_t row, bool direct)
 {
+   struct menu_state *menu = &menu_driver_state;
    const char *parent = config_get_ptr()->paths.directory_cache;
    char fallback[DIR_MAX_LENGTH], leaf[96];
    struct menu_http_movie *movie;
    retro_task_t *task;
    int n;
+
+   /* Opening a QuickTime URL here would synchronously fetch separate
+    * video and audio windows on the menu thread. Short uncompressed
+    * clips can trigger repeated range requests as they loop. Use the
+    * background file transfer for both pasted and directory URLs. */
+   if (!string_is_equal_noncase(path_get_extension(name), "mov")
+         && menu->driver_ctx && menu->driver_ctx->environ_cb
+         && menu->driver_ctx->environ_cb(MENU_ENVIRON_OPEN_HTTP_MOVIE,
+               (void*)url, menu->userdata) == 0)
+   {
+      if (direct)
+         menu_content_download = NULL;
+      return 0;
+   }
+
    /* The menu decoder seeks a local file. Stream the transfer to a private
     * directory so a large MP4 never needs a movie-sized memory buffer. */
    if (menu_cached_movie && string_is_equal(url, menu_cached_movie->url)
@@ -14628,11 +14644,6 @@ static int menu_http_entry_open(const char *path, const char *label,
       return -1;
    if (type == FILE_TYPE_MOVIE && menu_driver_media_can_open(path))
    {
-      struct menu_state *menu = &menu_driver_state;
-      if (menu->driver_ctx && menu->driver_ctx->environ_cb
-            && menu->driver_ctx->environ_cb(MENU_ENVIRON_OPEN_HTTP_MOVIE,
-                  url, menu->userdata) == 0)
-         return 0;
       return menu_http_movie_open(url, path, idx, false);
    }
    if (type == FILE_TYPE_DIRECTORY || type == FILE_TYPE_IMAGEVIEWER)
@@ -14822,14 +14833,6 @@ static void menu_request_content_url(const char *url, bool viewer, size_t row)
       if (image_type_is_movie(image_texture_get_type(name))
             && menu_driver_media_can_open(path_basename(name)))
       {
-         struct menu_state *menu = &menu_driver_state;
-         if (menu->driver_ctx && menu->driver_ctx->environ_cb
-               && menu->driver_ctx->environ_cb(MENU_ENVIRON_OPEN_HTTP_MOVIE,
-                  (void*)url, menu->userdata) == 0)
-         {
-            menu_content_download = NULL;
-            return;
-         }
          if (menu_http_movie_open(url, path_basename(name), row, true) < 0)
          {
             const char *msg = msg_hash_to_str(MSG_FAILED_TO_LOAD_CONTENT);
