@@ -1822,22 +1822,9 @@ static bool input_autoconfigure_connect_main(const char *name,
 static bool input_autoconfigure_disconnect_main(unsigned port,
       const char *name);
 
-static void free_autoconfig_handoff(autoconfig_handoff_t *handoff)
-{
-   free(handoff->name);
-   free(handoff->display_name);
-   free(handoff->phys);
-   free(handoff->driver);
-   free(handoff);
-}
-
 static void input_autoconfigure_handoff_free(retro_task_t *task)
 {
-   autoconfig_handoff_t *handoff = (autoconfig_handoff_t*)task->state;
-
-   if (!handoff)
-      return;
-   free_autoconfig_handoff(handoff);
+   free(task->state);
    task->state = NULL;
 }
 
@@ -1865,11 +1852,24 @@ static void cb_input_autoconfigure_handoff(retro_task_t *task,
       input_autoconfigure_disconnect_main(handoff->port, handoff->name);
 }
 
-static bool input_autoconfigure_handoff_dup(char **dst, const char *s)
+static bool autoconfig_handoff_measure(const char *s, size_t *len,
+      size_t *total)
 {
-   if (s && *s && !(*dst = strdup(s)))
+   *len = (s && *s) ? strlen(s) + 1 : 0;
+   if (*len > (size_t)-1 - *total)
       return false;
+   *total += *len;
    return true;
+}
+
+static char *autoconfig_handoff_store(char **next, const char *s, size_t len)
+{
+   char *dst = *next;
+   if (!len)
+      return NULL;
+   memcpy(dst, s, len);
+   *next += len;
+   return dst;
 }
 
 /* True once queued; the main thread decides what it does. */
@@ -1879,28 +1879,37 @@ static bool input_autoconfigure_handoff(bool is_connect,
       uint8_t flags, uint32_t ident, const char *tag)
 {
    retro_task_t *task;
-   autoconfig_handoff_t *handoff = (autoconfig_handoff_t*)
-      calloc(1, sizeof(*handoff));
+   autoconfig_handoff_t *handoff;
+   size_t total = sizeof(*handoff);
+   size_t name_len, display_len, phys_len, driver_len;
+   char *next;
 
-   if (!handoff)
+   if (   !autoconfig_handoff_measure(name, &name_len, &total)
+       || !autoconfig_handoff_measure(display_name, &display_len, &total)
+       || !autoconfig_handoff_measure(phys, &phys_len, &total)
+       || !autoconfig_handoff_measure(driver, &driver_len, &total))
       return false;
+   if (!(handoff = (autoconfig_handoff_t*)malloc(total)))
+      return false;
+
+   /* Driver strings can expire before the callback. Keep them in the tail. */
+   next = (char*)(handoff + 1);
+   handoff->name = autoconfig_handoff_store(&next, name, name_len);
+   handoff->display_name = autoconfig_handoff_store(&next, display_name,
+         display_len);
+   handoff->phys = autoconfig_handoff_store(&next, phys, phys_len);
+   handoff->driver = autoconfig_handoff_store(&next, driver, driver_len);
    handoff->port       = port;
    handoff->vid        = vid;
    handoff->pid        = pid;
    handoff->ident      = ident;
    handoff->flags      = flags;
-   if (tag)
-      strlcpy(handoff->tag, tag, sizeof(handoff->tag));
+   strlcpy(handoff->tag, tag ? tag : "", sizeof(handoff->tag));
    handoff->is_connect = is_connect ? 1 : 0;
 
-   if (     !input_autoconfigure_handoff_dup(&handoff->name, name)
-         || !input_autoconfigure_handoff_dup(&handoff->display_name,
-               display_name)
-         || !input_autoconfigure_handoff_dup(&handoff->phys, phys)
-         || !input_autoconfigure_handoff_dup(&handoff->driver, driver)
-         || !(task = task_init()))
+   if (!(task = task_init()))
    {
-      free_autoconfig_handoff(handoff);
+      free(handoff);
       return false;
    }
    task->handler  = input_autoconfigure_handoff_handler;
