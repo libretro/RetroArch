@@ -76,18 +76,7 @@ static int deferred_push_dlist(
    return 0;
 }
 
-static int deferred_push_database_manager_list_deferred(
-      menu_displaylist_info_t *info)
-{
-   settings_t *settings = config_get_ptr();
-   free(info->path_b);
-   free(info->path_c);
-   info->path_b = NULL;
-   info->path_c = NULL;
-
-   return deferred_push_dlist(info, DISPLAYLIST_DATABASE_QUERY, settings);
-}
-
+GENERIC_DEFERRED_PUSH(deferred_push_database_manager_list_deferred, DISPLAYLIST_DATABASE_QUERY)
 GENERIC_DEFERRED_PUSH(deferred_push_remappings_port,                DISPLAYLIST_OPTIONS_REMAPPINGS_PORT)
 GENERIC_DEFERRED_PUSH(deferred_push_video_shader_preset_parameters, DISPLAYLIST_SHADER_PARAMETERS_PRESET)
 GENERIC_DEFERRED_PUSH(deferred_push_video_shader_parameters,        DISPLAYLIST_SHADER_PARAMETERS)

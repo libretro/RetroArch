@@ -385,8 +385,6 @@ enum menu_dl_flags
 typedef struct menu_displaylist_info
 {
    char *path;
-   char *path_b;
-   char *path_c;
    char *exts;
    char *label;
    file_list_t *list;

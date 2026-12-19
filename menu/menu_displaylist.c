@@ -6453,7 +6453,8 @@ static VIDEO_NOINLINE playlist_t *menu_database_open_playlist(
 }
 
 static int menu_displaylist_parse_database_entry(menu_handle_t *menu,
-      menu_displaylist_info_t *info, const settings_t *settings)
+      menu_displaylist_info_t *info, const settings_t *settings,
+      const char *entry_name)
 {
    bool show_advanced_settings = settings->bools.menu_show_advanced_settings;
    unsigned i, j;
@@ -6465,7 +6466,7 @@ static int menu_displaylist_parse_database_entry(menu_handle_t *menu,
    {
       char query[256];
       database_info_build_query_enum(query, sizeof(query),
-            DATABASE_QUERY_ENTRY, info->path_b);
+            DATABASE_QUERY_ENTRY, entry_name);
 
       /* The scan walks the entire .rdb; it runs on the task queue and
        * the result arrives via the one-slot cache. While pending, show
@@ -9861,17 +9862,11 @@ void menu_displaylist_info_free(menu_displaylist_info_t *info)
       return;
    if (info->exts)
       free(info->exts);
-   if (info->path_b)
-      free(info->path_b);
-   if (info->path_c)
-      free(info->path_c);
    if (info->label)
       free(info->label);
    if (info->path)
       free(info->path);
    info->exts   = NULL;
-   info->path_b = NULL;
-   info->path_c = NULL;
    info->label  = NULL;
    info->path   = NULL;
 }
@@ -9888,8 +9883,6 @@ void menu_displaylist_info_init(menu_displaylist_info_t *info)
    info->directory_ptr            = 0;
    info->label                    = NULL;
    info->path                     = NULL;
-   info->path_b                   = NULL;
-   info->path_c                   = NULL;
    info->exts                     = NULL;
    info->list                     = NULL;
    info->setting                  = NULL;
@@ -18315,53 +18308,26 @@ static bool menu_displaylist_ctl_internal(
          case DISPLAYLIST_DATABASE_ENTRY:
             menu_entries_clear(info->list);
             {
-               char *elem0                  = NULL;
-               char *elem1                  = NULL;
+               char *delim = info->label ? strchr(info->label, '|') : NULL;
+               if (delim && delim != info->label && delim[1])
+               {
+                  /* Keep the entry name in the label allocation until
+                   * the query builder has copied it into the query. */
+                  *delim = '\0';
 #ifdef HAVE_LIBRETRODB
-               bool parse_database          = false;
-#endif
-               if (info->label && *info->label)
-               {
-                  char *delim = strchr(info->label, '|');
-                  if (delim)
-                  {
-                     *delim = '\0';
-                     if (*(delim + 1) != '\0')
-                        elem1 = delim + 1;
-                     if (info->label[0] != '\0')
-                        elem0 = info->label;
-                  }
-               }
-               if (info->path_b && *info->path_b)
-               {
-                  free(info->path_b);
-                  info->path_b = NULL;
-               }
-               if (elem0 && elem1)
-               {
-                  info->path_b   = strdup(elem1);
-                  /* Trim label in place by null-terminating at the delimiter
-                   * (already done above). info->label still owns the buffer
-                   * and now only contains elem0. */
-#ifdef HAVE_LIBRETRODB
-                  parse_database = true;
+                  ret = menu_displaylist_parse_database_entry(menu, info,
+                        settings, delim + 1);
 #endif
                }
                else
                {
-                  /* Neither element needed; free label since the original
-                   * code path freed it unconditionally. */
                   free(info->label);
                   info->label = NULL;
+                  info->flags |= MD_FLAG_NEED_PUSH_NO_PLAYLIST_ENTRIES;
                }
-#ifdef HAVE_LIBRETRODB
-               if (parse_database)
-                  ret = menu_displaylist_parse_database_entry(menu, info, settings);
-               else
-                  info->flags       |= MD_FLAG_NEED_PUSH_NO_PLAYLIST_ENTRIES;
-#else
-               ret                   = 0;
-               info->flags          |= MD_FLAG_NEED_PUSH_NO_PLAYLIST_ENTRIES;
+#ifndef HAVE_LIBRETRODB
+               ret = 0;
+               info->flags |= MD_FLAG_NEED_PUSH_NO_PLAYLIST_ENTRIES;
 #endif
             }
 
@@ -18372,12 +18338,11 @@ static bool menu_displaylist_ctl_internal(
 #ifdef HAVE_LIBRETRODB
             {
                unsigned i;
-               const char *query             = (info->path_c && *info->path_c) ? info->path_c : NULL;
                /* Full .rdb scan - runs on the task queue; result
                 * arrives via the one-slot cache and this list is
                 * refreshed by the task callback. The cache owns the
                 * returned list. */
-               database_info_list_t *db_list = menu_dbinfo_cache_get(info->path, query);
+               database_info_list_t *db_list = menu_dbinfo_cache_get(info->path, NULL);
                const file_list_t *live       = menu_st->entries.list
                   ? MENU_LIST_GET_SELECTION(menu_st->entries.list, 0) : NULL;
                menu_staged_rows_t *rows      = NULL;
@@ -18395,7 +18360,7 @@ static bool menu_displaylist_ctl_internal(
                      && db_list->count > MENU_FILEBROWSER_ROW_BATCH * 2
                      && (rows = menu_staged_rows_start(
                            MENU_STAGED_ROWS_DATABASE, db_list,
-                           db_list->count, db_list->count, info->path, query, NULL)))
+                           db_list->count, db_list->count, info->path, NULL, NULL)))
                   count = menu_staged_rows_first_batch(rows, info->list);
                else if (db_list)
                {
@@ -18405,13 +18370,13 @@ static bool menu_displaylist_ctl_internal(
                               i, info->path) > 0)
                         count++;
                }
-               else if (!menu_dbinfo_cache_has(info->path, query))
+               else if (!menu_dbinfo_cache_has(info->path, NULL))
                {
                   /* Never scanned (a cached NULL means the scan
                    * failed: fall through with no entries so the
                    * empty-list fallback shows, without re-pushing) */
                   if (!menu_dbinfo_load_in_progress(NULL))
-                     task_push_dbinfo_load(info->path, query);
+                     task_push_dbinfo_load(info->path, NULL);
 
                   if (menu_entries_append(info->list,
                         msg_hash_to_str(MENU_ENUM_LABEL_VALUE_EXPLORE_INITIALISING_LIST),
