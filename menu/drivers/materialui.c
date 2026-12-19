@@ -7036,19 +7036,22 @@ static void materialui_render_menu_entry_default(
          break;
    }
 
-   if (entry->dropdown_id != MSG_UNKNOWN && usable_width > 0)
+   if (usable_width > 0 && (entry->dropdown_id != MSG_UNKNOWN
+            || entry->enum_idx == MENU_ENUM_LABEL_MATERIALUI_MENU_COLOR_THEME))
    {
+      bool current = entry->enum_idx == MENU_ENUM_LABEL_MATERIALUI_MENU_COLOR_THEME;
       unsigned w = MIN((unsigned)usable_width / 5, mui->font_data.list.glyph_width * 7);
-      unsigned reserved = w + mui->icon_size + mui->margin;
+      unsigned reserved = w + (current ? entry_value_width : mui->icon_size) + mui->margin;
       if (w >= 32 && reserved < (unsigned)usable_width / 2)
       {
          int left = entry_x + (int)node->entry_width - entry_margin - (int)reserved;
          int mid = value_icon_y + (int)mui->icon_size / 2;
          entry_value_width = reserved;
-         if (entry->dropdown_id == MENU_ENUM_LABEL_MATERIALUI_MENU_COLOR_THEME)
+         if (current || entry->dropdown_id == MENU_ENUM_LABEL_MATERIALUI_MENU_COLOR_THEME)
          {
             const materialui_theme_t *t = materialui_get_theme(
-                  (enum materialui_color_theme)entry->dropdown_value);
+                  (enum materialui_color_theme)(current
+                     ? config_get_ptr()->uints.menu_materialui_color_theme : entry->dropdown_value));
             menu_dropdown_swatches(p_disp, userdata, video_dims, left, mid, w, 255,
                   t->list_background, t->title_bar_background,
                   t->list_highlighted_background, t->list_text);

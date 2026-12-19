@@ -6207,6 +6207,7 @@ XMB_NOINLINE static int xmb_draw_item(
    unsigned ticker_limit               = 0;
    unsigned line_ticker_width          = 0;
    float label_x, value_x, text_right, label_width, value_width;
+   float theme_width = 0.0f;
    float glyph_width, sublabel_width;
    xmb_node_t *node                    = (xmb_node_t*)list->list[i].userdata;
    bool use_smooth_ticker              = ((video_info->menu.flags & VIDEO_MENU_FLAG_TICKER_SMOOTH) ? true : false);
@@ -6377,21 +6378,26 @@ XMB_NOINLINE static int xmb_draw_item(
       text_right = MIN(text_right, xmb->margins_screen_left * xmb->scale_mod[5]
             + xmb->icon_spacing_horizontal * 5 - xmb->icon_size / 2.0f);
 
-   if (entry->dropdown_id != MSG_UNKNOWN)
+   if (entry->dropdown_id != MSG_UNKNOWN
+         || entry->enum_idx == MENU_ENUM_LABEL_XMB_MENU_COLOR_THEME)
    {
+      bool current = entry->enum_idx == MENU_ENUM_LABEL_XMB_MENU_COLOR_THEME;
       float opacity = MIN(label_alpha * xmb->alpha_list, xmb->alpha);
       unsigned w = (unsigned)(xmb->font_size * 4.0f);
       int left = (int)MIN(value_x - w, text_right - xmb->icon_size - w);
+      if (current)
+         left -= (int)xmb->font_size;
       if (w >= 32 && left > label_x + 6 * xmb->font_size)
       {
-         if (entry->dropdown_id == MENU_ENUM_LABEL_XMB_MENU_COLOR_THEME)
+         if (current || entry->dropdown_id == MENU_ENUM_LABEL_XMB_MENU_COLOR_THEME)
          {
             unsigned h = w / 4;
             gfx_display_draw_quad(ctx->p_disp, ctx->userdata, video_dims, left,
                   (int)(xmb->margins_screen_top + node->y + xmb->margins_label_top
                      - xmb->font_size * 0.4f) - (int)h / 2,
                   VIDEO_SCALE_PACK(w, h), video_dims,
-                  xmb_gradient_ident(entry->dropdown_value), NULL);
+                  xmb_gradient_ident(current ? config_get_ptr()->uints.menu_xmb_color_theme
+                        : entry->dropdown_value), NULL);
          }
          else
             menu_dropdown_gpu(ctx->p_disp, ctx->userdata, video_dims, entry, left,
@@ -6400,7 +6406,10 @@ XMB_NOINLINE static int xmb_draw_item(
                FONT_COLOR_RGBA(video_info->menu.font_color_red,
                   video_info->menu.font_color_green, video_info->menu.font_color_blue,
                   (uint8_t)(255 * MAX(0.0f, MIN(1.0f, opacity)))));
-         text_right = left - xmb->font_size;
+         if (current)
+            theme_width = value_x - left;
+         else
+            text_right = left - xmb->font_size;
       }
    }
 
@@ -6408,7 +6417,7 @@ XMB_NOINLINE static int xmb_draw_item(
    sublabel_width = MAX(0.0f, text_right - label_x);
    if ((draw_text_value && *entry->value) || texture_switch)
       text_right = MIN(text_right, value_x - xmb->font_size);
-   label_width = MAX(0.0f, text_right - label_x);
+   label_width = MAX(0.0f, text_right - label_x - theme_width);
    glyph_width = MAX(1.0f, xmb->font_glyph_width);
    ticker_limit = (unsigned)(label_width / glyph_width);
    glyph_width = MAX(1.0f, xmb->font2_glyph_width);

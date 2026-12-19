@@ -8166,15 +8166,19 @@ static void rgui_render(void *data, unsigned dims,
                break;
          }
 
-         if (entry->dropdown_id != MSG_UNKNOWN && entry_title_max_len >= 16
-               && value_end_x >= 9 * rgui->font_width_stride)
+         if ((entry->dropdown_id != MSG_UNKNOWN
+                  || entry->enum_idx == MENU_ENUM_LABEL_RGUI_MENU_COLOR_THEME)
+               && entry_title_max_len >= 16
+               && value_end_x >= (entry_value_len + 9) * rgui->font_width_stride)
          {
-            int cx = value_end_x - 6 * rgui->font_width_stride;
+            bool current = entry->enum_idx == MENU_ENUM_LABEL_RGUI_MENU_COLOR_THEME;
+            int cx = value_end_x - (6 + (current ? entry_value_len : 0)) * rgui->font_width_stride;
             int cy = y + rgui->font_height_stride / 2;
             entry_title_max_len -= 7;
-            if (entry->dropdown_id == MENU_ENUM_LABEL_RGUI_MENU_COLOR_THEME)
+            if (current || entry->dropdown_id == MENU_ENUM_LABEL_RGUI_MENU_COLOR_THEME)
             {
-               unsigned theme = entry->dropdown_value;
+               unsigned theme = current ? config_get_ptr()->uints.menu_rgui_color_theme
+                     : entry->dropdown_value;
                if (theme != RGUI_THEME_DYNAMIC && theme != RGUI_THEME_CUSTOM)
                {
                   const rgui_theme_t *t = rgui_get_theme(rgui, theme);

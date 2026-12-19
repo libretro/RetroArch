@@ -7564,20 +7564,26 @@ border_iterate:
       else
          entry_rich_label  = entry_path;
 
-      if (!old_list && e->dropdown_id != MSG_UNKNOWN)
+      if (!old_list && (e->dropdown_id != MSG_UNKNOWN
+               || e->enum_idx == MENU_ENUM_LABEL_OZONE_MENU_COLOR_THEME))
       {
+         bool current = e->enum_idx == MENU_ENUM_LABEL_OZONE_MENU_COLOR_THEME;
          unsigned w = MIN(entry_width / 5, ozone->fonts.entries_label.glyph_width * 7);
          unsigned gap = ozone->dimensions.entry_icon_size + 2 * ozone->dimensions.entry_icon_padding;
+         if (current)
+            gap = 2 * ozone->dimensions.entry_icon_padding
+                  + font_driver_get_message_width(ozone->fonts.entries_label.font,
+                        entry_value, strlen(entry_value), 1.0f);
          if (w >= 32 && w + gap < label_width / 2)
          {
             int left = (int)(ozone->dimensions_sidebar_width + entry_padding + entry_width)
                   + (int)x_offset - (int)(w + gap);
             int mid = (int)((float)y + scroll_y + button_height * 0.5f);
             label_width -= w + gap;
-            if (e->dropdown_id == MENU_ENUM_LABEL_OZONE_MENU_COLOR_THEME
-                  && e->idx < ARRAY_SIZE(ozone_color_themes))
+            if (current || (e->dropdown_id == MENU_ENUM_LABEL_OZONE_MENU_COLOR_THEME
+                  && e->idx < ARRAY_SIZE(ozone_color_themes)))
             {
-               const ozone_theme_t *t = ozone_color_themes[e->idx].theme;
+               const ozone_theme_t *t = current ? ozone->theme : ozone_color_themes[e->idx].theme;
                menu_dropdown_swatches(p_disp, userdata, video_dims,
                      left, mid, w, alpha_uint32,
                      FONT_COLOR_RGBA((unsigned)(t->background[0] * 255),

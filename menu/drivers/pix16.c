@@ -3073,14 +3073,20 @@ static size_t pix16_setting_indicator(pix16_t *pix, int left, int right,
 
 static void pix16_dropdown(pix16_t *pix, int right, int y, uint16_t color)
 {
-   if (pix->entry.dropdown_id == MENU_ENUM_LABEL_MENU_PIX16_PALETTE
-         && pix->entry.dropdown_value < ARRAY_SIZE(pix16_palettes))
+   bool current = pix->entry.enum_idx == MENU_ENUM_LABEL_MENU_PIX16_PALETTE;
+   if (current || pix->entry.dropdown_id == MENU_ENUM_LABEL_MENU_PIX16_PALETTE)
    {
-      const pix16_palette_t *t = &pix16_palettes[pix->entry.dropdown_value];
-      pix16_fill(pix, right - 54, y, 7, 7, pix->conv(t->bg_dark));
-      pix16_fill(pix, right - 47, y, 7, 7, pix->conv(t->bg_light));
-      pix16_fill(pix, right - 40, y, 7, 7, pix->conv(t->sel_bot));
-      pix16_fill(pix, right - 33, y, 7, 7, pix->conv(t->sel_top));
+      unsigned index = current ? config_get_ptr()->uints.menu_pix16_palette
+            : pix->entry.dropdown_value;
+      const pix16_palette_t *t;
+      int x = right - (current ? 36 : 54);
+      if (index >= ARRAY_SIZE(pix16_palettes))
+         return;
+      t = &pix16_palettes[index];
+      pix16_fill(pix, x, y, 7, 7, pix->conv(t->bg_dark));
+      pix16_fill(pix, x + 7, y, 7, 7, pix->conv(t->bg_light));
+      pix16_fill(pix, x + 14, y, 7, 7, pix->conv(t->sel_bot));
+      pix16_fill(pix, x + 21, y, 7, 7, pix->conv(t->sel_top));
    }
    else
       menu_dropdown_draw(&pix->entry, pix, 0, right - 40,
@@ -3103,6 +3109,12 @@ static size_t pix16_draw_row_value(pix16_t *pix, const char *value,
       return 1;
    }
    pix16_text_fit(pix, right - width, y, value, color, cols);
+   if (pix->entry.enum_idx == MENU_ENUM_LABEL_MENU_PIX16_PALETTE
+         && right - width - left >= 16 * PIX16_GLYPH_W)
+   {
+      pix16_dropdown(pix, right - width, y, color);
+      return cols + 5;
+   }
    if (pix->entry.setting_type == ST_DIR && menu_directory_settings_active()
          && right - width - left >= 14 * PIX16_GLYPH_W)
    {
