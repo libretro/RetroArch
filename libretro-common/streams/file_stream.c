@@ -185,7 +185,7 @@ static int64_t filestream_raw_read(RFILE *stream, void *s, int64_t len);
 static int64_t filestream_raw_seek(RFILE *stream,
       int64_t offset, int seek_position);
 static int64_t filestream_raw_tell(RFILE *stream);
-static void filestream_rbuf_discard(RFILE *stream);
+static INLINE bool filestream_rbuf_discard(RFILE *stream, bool writing);
 static int filestream_rbuf_fill(RFILE *stream);
 
 static retro_vfs_get_path_t filestream_get_path_cb = NULL;
@@ -375,8 +375,8 @@ int64_t filestream_truncate(RFILE *stream, int64_t length)
 
    /* The lookahead may hold bytes past the new length; drop it and
     * restore the underlying position first. */
-   if (stream)
-      filestream_rbuf_discard(stream);
+   if (!stream || !filestream_rbuf_discard(stream, false))
+      return -1;
 
    if (filestream_truncate_cb)
       output = filestream_truncate_cb(stream->hfile, length);
@@ -398,20 +398,21 @@ int64_t filestream_truncate(RFILE *stream, int64_t length)
  * the logical position again.  Must run before anything that hands the
  * underlying position to the VFS directly (write, truncate, flush).
  *
- * If the rewind itself fails the handle is one that cannot seek, in
- * which case interleaving buffered reads with writes was never going
- * to be coherent on it; err_flag is set by the failed raw seek. */
-static void filestream_rbuf_discard(RFILE *stream)
+ * Keep the unread bytes on failure so a retry still targets the
+ * logical position. The raw seek sets err_flag. */
+static INLINE bool filestream_rbuf_discard(RFILE *stream, bool writing)
 {
-   if (stream->rbuf_len != 0)
+   bool transition = writing && stream->last_io == FILESTREAM_LAST_IO_READ;
+   if (stream->rbuf_len || transition)
    {
-      size_t unconsumed = stream->rbuf_len - stream->rbuf_pos;
-      if (unconsumed != 0)
-         filestream_raw_seek(stream, -(int64_t)unconsumed,
-               RETRO_VFS_SEEK_POSITION_CURRENT);
-      stream->rbuf_pos = 0;
-      stream->rbuf_len = 0;
+      size_t unread = stream->rbuf_len - stream->rbuf_pos;
+      if ((unread || transition) && filestream_raw_seek(stream,
+               -(int64_t)unread, RETRO_VFS_SEEK_POSITION_CURRENT)
+            == VFS_ERROR_RETURN_VALUE)
+         return false;
+      stream->rbuf_pos = stream->rbuf_len = 0;
    }
+   return true;
 }
 
 /* Refill the lookahead from the current underlying position.
@@ -1761,8 +1762,8 @@ int filestream_flush(RFILE *stream)
 
    /* Match stdio fflush() on an update stream: synchronize the
     * underlying position with the logical one. */
-   if (stream)
-      filestream_rbuf_discard(stream);
+   if (!stream || !filestream_rbuf_discard(stream, false))
+      return -1;
 
    if (filestream_flush_cb)
       output = filestream_flush_cb(stream->hfile);
@@ -2234,22 +2235,29 @@ int64_t filestream_view(RFILE *stream, int64_t len, const uint8_t **ptr)
          (uint64_t)len, ptr);
 }
 
+/* A successful rewind also satisfies the update-stream transition.
+ * Without unread bytes, a read still needs a positioning call. */
+static INLINE bool filestream_prepare_write(RFILE *stream)
+{
+   /* Only a read can populate lookahead after a successful write. */
+#if defined(__GNUC__) && (__GNUC__ >= 4)
+   if (__builtin_expect(stream->last_io == FILESTREAM_LAST_IO_WRITE, 1))
+#else
+   if (stream->last_io == FILESTREAM_LAST_IO_WRITE)
+#endif
+      return true;
+   if (!filestream_rbuf_discard(stream, true))
+      return false;
+   stream->last_io = FILESTREAM_LAST_IO_WRITE;
+   return true;
+}
+
 int64_t filestream_write(RFILE *stream, const void *s, int64_t len)
 {
    int64_t output;
 
-   /* Reads may have run ahead of the logical position; put the
-    * underlying handle back on it before writing through it.  The
-    * discard's rewind doubles as the read-to-write transition seek;
-    * when there is nothing to discard, interpose one (update-stream
-    * rule, mirror of the one in filestream_raw_read). */
-   if (stream)
-   {
-      filestream_rbuf_discard(stream);
-      if (stream->last_io == FILESTREAM_LAST_IO_READ)
-         filestream_raw_seek(stream, 0, RETRO_VFS_SEEK_POSITION_CURRENT);
-      stream->last_io = FILESTREAM_LAST_IO_WRITE;
-   }
+   if (!stream || !filestream_prepare_write(stream))
+      return -1;
 
    if (filestream_write_cb)
       output = filestream_write_cb(stream->hfile, s, len);
@@ -2390,11 +2398,8 @@ int64_t filestream_writev(RFILE *stream,
    if (!stream || (count && !spans))
       return -1;
 
-   /* As filestream_write: back on the logical position first */
-   filestream_rbuf_discard(stream);
-   if (stream->last_io == FILESTREAM_LAST_IO_READ)
-      filestream_raw_seek(stream, 0, RETRO_VFS_SEEK_POSITION_CURRENT);
-   stream->last_io = FILESTREAM_LAST_IO_WRITE;
+   if (!filestream_prepare_write(stream))
+      return -1;
 
    if (!filestream_write_cb)
       output = retro_vfs_file_writev_impl(

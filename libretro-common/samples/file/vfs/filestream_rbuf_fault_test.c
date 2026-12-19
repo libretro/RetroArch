@@ -156,6 +156,15 @@ static unsigned long gets_calls;
 static unsigned long vfs_tell_calls;
 static unsigned long vfs_read_calls;
 static bool          vfs_tell_fails;
+static bool          vfs_seek_fails;
+
+static int64_t shim_seek(libretro_vfs_implementation_file *stream,
+      int64_t offset, int whence)
+{
+   if (vfs_seek_fails)
+      return -1;
+   return retro_vfs_file_seek_impl(stream, offset, whence);
+}
 
 static int64_t shim_tell(libretro_vfs_implementation_file *stream)
 {
@@ -184,7 +193,7 @@ static void install_shim_vfs(void)
    shim_iface.close    = retro_vfs_file_close_impl;
    shim_iface.size     = retro_vfs_file_size_impl;
    shim_iface.tell     = shim_tell;
-   shim_iface.seek     = retro_vfs_file_seek_impl;
+   shim_iface.seek     = shim_seek;
    shim_iface.read     = shim_read;
    shim_iface.write    = retro_vfs_file_write_impl;
    shim_iface.flush    = retro_vfs_file_flush_impl;
@@ -307,6 +316,32 @@ static size_t scan_file(bool *err_flag_out)
 }
 
 /* ---- cases --------------------------------------------------------- */
+
+static void case_rewind_failure(void)
+{
+   const struct retro_vfs_span spans[] = { { "x", 1 }, { "y", 1 } };
+   RFILE *fp;
+   reset_counters();
+   fp = filestream_open(FIXTURE_PATH, RETRO_VFS_FILE_ACCESS_READ_WRITE
+         | RETRO_VFS_FILE_ACCESS_UPDATE_EXISTING,
+         RETRO_VFS_FILE_ACCESS_HINT_NONE);
+   CHECK(fp != NULL, "rewind: opened update stream");
+   if (!fp)
+      return;
+   CHECK(filestream_getc(fp) == fixture[0], "rewind: fill lookahead");
+   vfs_seek_fails = true;
+   CHECK(filestream_write(fp, "x", 1) == -1, "rewind: refuse write");
+   CHECK(filestream_error(fp), "rewind: report failed seek");
+   CHECK(filestream_writev(fp, spans, 2) == -1, "rewind: refuse writev");
+   CHECK(filestream_flush(fp) == -1, "rewind: refuse flush");
+   CHECK(filestream_truncate(fp, 1) == -1, "rewind: refuse truncate");
+   CHECK(filestream_getc(fp) == fixture[1], "rewind: preserve unread bytes");
+   vfs_seek_fails = false;
+   CHECK(filestream_writev(fp, spans, 2) == 2, "rewind: retry writev");
+   CHECK(filestream_tell(fp) == 4, "rewind: retry at logical position");
+   CHECK(filestream_get_size(fp) == (int64_t)fixture_len, "rewind: size intact");
+   filestream_close(fp);
+}
 
 /* Baseline.  Nothing is faulted; this is what the shim on its own
  * costs, and it is what the faulted runs below are read against.  It
@@ -742,6 +777,7 @@ int main(void)
    case_alloc_falls_back_to_smaller();
    case_smaller_buffer_is_kept();
    case_transient_alloc_failure_recovers();
+   case_rewind_failure();
    case_getline();
 
    remove(FIXTURE_PATH);
