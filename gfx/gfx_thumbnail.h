@@ -546,7 +546,7 @@ void gfx_thumbnail_play_poster(gfx_thumbnail_t *thumbnail, const char *path,
 /* A bounded still for a persistent browser slot. Never starts playback.
  * Pass NULL for both metadata outputs to preview a directory. */
 void gfx_thumbnail_request_poster(const char *path, gfx_thumbnail_t *thumbnail,
-      int64_t *duration_us, uint64_t *bytes);
+      unsigned image_cap, int64_t *duration_us, uint64_t *bytes);
 
 struct texture_image;
 bool gfx_thumbnail_read_view(struct texture_image *image,struct rpdf *document,

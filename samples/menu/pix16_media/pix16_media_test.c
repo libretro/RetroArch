@@ -160,6 +160,7 @@ int main(int argc, char **argv)
    char directory[DIR_MAX_LENGTH];
    char *args[5];
    bool image, music;
+   unsigned preview_dims = 0;
    uintptr_t still = 0;
    unsigned tick;
    setvbuf(stdout, NULL, _IONBF, 0);
@@ -253,6 +254,30 @@ int main(int argc, char **argv)
          render(menu_st);
          CHECK("browser requested the display font",
                retro_atomic_load_acquire_int(&pix->media_resources_tried));
+         if (native_gpu && !pix->fmt_565 && disp_get_ptr()->dispctx
+               && disp_get_ptr()->dispctx->draw)
+         {
+            uint32_t hash;
+            for (tick = 0; tick < 5000 && !(pix->preview && pix->preview->ready); tick++)
+            {
+               task_queue_check();
+               render(menu_st);
+               retro_sleep(1);
+            }
+            preview_dims = pix16_poster.dims;
+            CHECK("initial browser poster is ready", preview_dims && pix16_poster.texture);
+            if (getenv("MEDIA_TEST_CAPTURE_DIR"))
+            {
+               /* Let the menu opening transition finish before readback. */
+               retro_time_t end = cpu_features_get_time_usec() + 500000;
+               while (cpu_features_get_time_usec() < end)
+               {
+                  render(menu_st);
+                  retro_sleep(5);
+               }
+               media_native_capture(&hash, 2);
+            }
+         }
       }
       CHECK("OK opens the viewer", pix16_menu_entry_action(pix, &entry, 0, MENU_ACTION_OK) == MENU_ACTION_NOOP && pix->media_active);
    }
@@ -385,6 +410,7 @@ int main(int argc, char **argv)
          && disp_get_ptr()->dispctx && disp_get_ptr()->dispctx->draw)
    {
       uint32_t hash;
+      CHECK("initial preview matches viewer resolution", preview_dims == pix->media_image.dims);
       still = pix->media_image.texture;
       CHECK("viewer has a still texture", still != 0);
       if (getenv("MEDIA_TEST_CAPTURE_DIR"))

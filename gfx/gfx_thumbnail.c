@@ -2579,7 +2579,7 @@ void gfx_thumbnail_play_poster(gfx_thumbnail_t *thumbnail, const char *path,
 }
 
 void gfx_thumbnail_request_poster(const char *path, gfx_thumbnail_t *thumbnail,
-      int64_t *duration_us, uint64_t *bytes)
+      unsigned image_cap, int64_t *duration_us, uint64_t *bytes)
 {
    gfx_thumbnail_tag_t *tag;
    size_t len;
@@ -2625,7 +2625,7 @@ void gfx_thumbnail_request_poster(const char *path, gfx_thumbnail_t *thumbnail,
 #endif
    else if (!task_push_image_load_ex(tag->path,
             GFX_THUMBNAIL_LOAD_FLAGS | TASK_IMAGE_LOAD_BORROW_PATHS,
-            0, 192, gfx_thumbnail_poster_done, tag))
+            0, image_cap, gfx_thumbnail_poster_done, tag))
    {
       free(tag);
       gfx_thumbnail_set_missing(thumbnail);

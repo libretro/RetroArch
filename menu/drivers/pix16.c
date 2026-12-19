@@ -12343,9 +12343,12 @@ static void pix16_preview_update(pix16_t *pix)
       if (!pix->fmt_565 && disp_get_ptr()->dispctx && disp_get_ptr()->dispctx->draw
             && video->poke && video->poke->load_texture)
       {
+         /* Match the still texture returned by the fullscreen viewer. */
+         unsigned cap = image_type_is_movie(image_texture_get_type(p->path))
+               ? 192 : gfx_thumbnail_downscale_cap();
          p->gpu = true;
          pix16_poster_bytes = 0;
-         gfx_thumbnail_request_poster(p->path, &pix16_poster, NULL, &pix16_poster_bytes);
+         gfx_thumbnail_request_poster(p->path, &pix16_poster, cap, NULL, &pix16_poster_bytes);
       }
       else
          p->pending = task_push_image_load_ex(p->path, TASK_IMAGE_LOAD_BORROW_PATHS,

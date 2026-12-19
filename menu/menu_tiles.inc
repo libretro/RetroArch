@@ -2468,7 +2468,7 @@ bool menu_tiles_update(struct menu_media_controls *media, unsigned dims, bool bl
          tile->poster = false;
          if (len < sizeof(full) - 1)
          {
-            gfx_thumbnail_request_poster(full, &tiles_art[slot], &tile->duration_us, &tile->bytes);
+            gfx_thumbnail_request_poster(full, &tiles_art[slot], 192, &tile->duration_us, &tile->bytes);
             requests++;
          }
       }
@@ -2494,7 +2494,7 @@ bool menu_tiles_update(struct menu_media_controls *media, unsigned dims, bool bl
          if (!name || strlen(path) + strlen(name) + 2 > sizeof(full))
             continue;
          fill_pathname_join(full,path,name,sizeof(full));
-         gfx_thumbnail_request_poster(full,&tiles_art[slot],NULL,NULL);
+         gfx_thumbnail_request_poster(full,&tiles_art[slot],192,NULL,NULL);
          requests++;
       }
    }
