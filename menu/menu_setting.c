@@ -2571,13 +2571,31 @@ static VIDEO_NOINLINE struct setting_labels player_setting_label(
       struct player_setting_labels *player, const char *format,
       const char *description)
 {
-   char key[64];
-   size_t len = setting_numbered_key(key, sizeof(key), format, player->number);
+   struct bind_label_block *block = player->block;
    struct setting_labels labels;
-   char *dst = setting_reserve_labels(&labels, description, len + 1,
-         player->description_size, player->block);
+   char key[64];
+   size_t size;
+   char *dst;
+
+   /* Format directly into an existing block when the longest key fits.
+    * Only the first name owns the block. */
+   if (!player->description_size && block->remaining >= sizeof(key))
+   {
+      size = setting_numbered_key(block->next, sizeof(key), format,
+            player->number) + 1;
+      labels.name        = block->next;
+      labels.description = description;
+      labels.flags       = 0;
+      block->next       += size;
+      block->remaining  -= size;
+      return labels;
+   }
+
+   size = setting_numbered_key(key, sizeof(key), format, player->number) + 1;
+   dst = setting_reserve_labels(&labels, description, size,
+         player->description_size, block);
    if (dst)
-      memcpy(dst, key, len + 1);
+      memcpy(dst, key, size);
    return labels;
 }
 
