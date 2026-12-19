@@ -2847,8 +2847,11 @@ static size_t pix16_setting_indicator(pix16_t *pix, int left, int right,
       return 0;
    if (menu_setting_has_fixed_diagram(entry))
    {
-      menu_fixed_diagram_draw(entry, pix, 0, x - 20, y + 3, 1, color, color, pix16_diagram_rect);
-      return 5;
+      /* The 13-pixel axis grid leaves two extra columns for the label. */
+      bool compact = entry->enum_idx == MENU_ENUM_LABEL_VIDEO_SCALE_INTEGER_AXIS;
+      menu_fixed_diagram_draw(entry, pix, 0, x - (compact ? 12 : 20),
+            y + 3, 1, color, color, pix16_diagram_rect);
+      return compact ? 3 : 5;
    }
    if (menu_setting_is_response(entry))
    {

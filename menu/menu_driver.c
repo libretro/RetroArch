@@ -4640,6 +4640,43 @@ void menu_fixed_diagram_draw(const menu_entry_t *entry, void *ctx, unsigned dims
                7 * u, 3 * u, color);
       return;
    }
+   if (entry->enum_idx == MENU_ENUM_LABEL_VIDEO_SCALE_INTEGER_AXIS)
+   {
+      unsigned axis = settings->uints.video_scale_integer_axis;
+      /* Full steps span six units. Insert a midpoint for half steps. */
+      if (axis != VIDEO_SCALE_INTEGER_AXIS_Y)
+      {
+         int step = (axis == VIDEO_SCALE_INTEGER_AXIS_XHALF
+                  || axis == VIDEO_SCALE_INTEGER_AXIS_Y_XHALF
+                  || axis == VIDEO_SCALE_INTEGER_AXIS_YHALF_XHALF) ? 3 : 6;
+         int col;
+         for (col = -6; col <= 6; col += step)
+            rect(ctx, dims, x + col * u, y - 3 * u, u, 7 * u, color);
+      }
+      if (axis != VIDEO_SCALE_INTEGER_AXIS_X && axis != VIDEO_SCALE_INTEGER_AXIS_XHALF)
+      {
+         rect(ctx, dims, x - 6 * u, y - 3 * u, 13 * u, u, color);
+         rect(ctx, dims, x - 6 * u, y + 3 * u, 13 * u, u, color);
+         if (axis == VIDEO_SCALE_INTEGER_AXIS_YHALF_XHALF)
+            rect(ctx, dims, x - 6 * u, y, 13 * u, u, color);
+      }
+      return;
+   }
+   if (entry->enum_idx == MENU_ENUM_LABEL_VIDEO_SCALE_INTEGER_SCALING)
+   {
+      unsigned mode = settings->uints.video_scale_integer_scaling;
+      bool smart = mode == VIDEO_SCALE_INTEGER_SCALING_SMART;
+      /* Smart may fit or crop. Show both outcomes side by side. */
+      for (i = 0; i < (smart ? 2u : 1u); i++)
+      {
+         bool crop = smart ? i != 0 : mode == VIDEO_SCALE_INTEGER_SCALING_OVERSCALE;
+         int cx = smart ? x + (i ? 7 : -7) * u : x;
+         int half = crop ? 6 * u : 2 * u;
+         menu_diagram_frame(ctx, dims, cx - 4 * u, y - 3 * u, 9 * u, 7 * u, u, idle, rect);
+         rect(ctx, dims, cx - half, y - u, 2 * half + u, 3 * u, color);
+      }
+      return;
+   }
    if (entry->enum_idx == MENU_ENUM_LABEL_VIDEO_ASPECT_RATIO_INDEX)
    {
       unsigned idx = settings->uints.video_aspect_ratio_idx;
