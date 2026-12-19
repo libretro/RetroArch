@@ -3762,6 +3762,24 @@ static void pix16_art_free_all(pix16_t *pix)
  * back to its own pixels, trimmed to what is drawn and scaled by the
  * largest whole number that fits the tile's icon area */
 #define PIX16_DOT 32
+/* Most standard Dot-Art cells are solid. Compare whole rows so the
+ * compiler can check several pixels at once. */
+static INLINE bool pix16_solid_cell(const uint32_t *src, unsigned stride)
+{
+   unsigned i, j;
+   uint32_t pixel = *src;
+   for (j = 0; j < 8; j++)
+   {
+      const uint32_t *row = src + j * stride;
+      uint32_t diff = 0;
+      for (i = 0; i < 8; i++)
+         diff |= row[i] ^ pixel;
+      if (diff)
+         return false;
+   }
+   return true;
+}
+
 /* A blank or undersized image is a cacheable miss. Only allocation
  * failure needs a retry. */
 static bool pix16_art_from_dot_art(pix16_t *pix, struct pix16_art *art,
@@ -3779,25 +3797,30 @@ static bool pix16_art_from_dot_art(pix16_t *pix, struct pix16_art *art,
    for (y = 0; y < PIX16_DOT; y++)
       for (x = 0; x < PIX16_DOT; x++)
       {
-         /* the block's average, alpha-weighted so edges keep their colour */
-         uint32_t r = 0, g = 0, b = 0, a = 0, c;
-         unsigned i, j;
-         for (j = 0; j < bh; j++)
-            for (i = 0; i < bw; i++)
-            {
-               c  = ti->pixels[(y * bh + j) * ti->width + x * bw + i];
-               a += (c >> 24) & 0xFF;
-               r += ((c >> 16) & 0xFF) * ((c >> 24) & 0xFF);
-               g += ((c >>  8) & 0xFF) * ((c >> 24) & 0xFF);
-               b += ( c        & 0xFF) * ((c >> 24) & 0xFF);
-            }
-         if (a / (bw * bh) < 110)
+         const uint32_t *src = ti->pixels + (size_t)y * bh * ti->width + x * bw;
+         uint32_t pixel;
+         if (bw == 8 && bh == 8 && pix16_solid_cell(src, ti->width))
+            pixel = (*src >> 24) < 110 ? 0 : *src | 0xff000000u;
+         else
          {
-            icon32[y * PIX16_DOT + x] = 0;
-            continue;
+            unsigned i, j;
+            uint32_t r = 0, g = 0, b = 0, a = 0;
+            for (j = 0; j < bh; j++)
+               for (i = 0; i < bw; i++)
+               {
+                  uint32_t c = src[j * ti->width + i];
+                  unsigned alpha = c >> 24;
+                  a += alpha;
+                  r += ((c >> 16) & 0xff) * alpha;
+                  g += ((c >>  8) & 0xff) * alpha;
+                  b += ( c        & 0xff) * alpha;
+               }
+            pixel = a / (bw * bh) < 110 ? 0 : 0xff000000u
+                  | ((r / a) << 16) | ((g / a) << 8) | (b / a);
          }
-         icon32[y * PIX16_DOT + x] = 0xFF000000u
-               | ((r / a) << 16) | ((g / a) << 8) | (b / a);
+         icon32[y * PIX16_DOT + x] = pixel;
+         if (!pixel)
+            continue;
          if (x < x0)
             x0 = x;
          if (y < y0)
