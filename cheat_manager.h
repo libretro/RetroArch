@@ -150,6 +150,8 @@ struct item_cheat
    unsigned int repeat_count;
    unsigned int repeat_add_to_value;
    unsigned int repeat_add_to_address;
+   /* Unique for the session: which cheat this is wherever it moves */
+   unsigned int uid;
 
    bool state;
    /* Whether to apply the cheat based on big-endian console memory or not */
@@ -164,10 +166,19 @@ struct cheat_memory_region
    unsigned size;
 };
 
+/* Where the match of a search ordinal lies */
+struct cheat_match_mark
+{
+   unsigned addr;
+   unsigned part;
+};
+
 struct cheat_manager
 {
    struct item_cheat working_cheat; /* retro_time_t alignment */
    struct item_cheat *cheats;
+   /* Every CHEAT_MATCH_MARK_STEP-th match, as far as walked */
+   struct cheat_match_mark *match_marks;
    uint8_t *curr_memory_buf;
    /* total_memory_size bytes each, one allocation owned by
     * prev_memory_buf */
@@ -191,6 +202,16 @@ struct cheat_manager
    unsigned search_eqminus_value;
    unsigned num_matches;
    unsigned browse_address;
+   /* Bumped by every change to the list, and to the matches */
+   unsigned gen;
+   unsigned match_gen;
+   unsigned next_uid;
+   unsigned match_marks_n;
+   unsigned match_marks_cap;
+   unsigned match_marks_gen;
+   /* The last match looked up */
+   struct cheat_match_mark match_cursor;
+   unsigned match_cursor_ordinal;
    char working_desc[CHEAT_DESC_SCRATCH_SIZE];
    /* The cheat file the list came from, or was last saved to; empty
     * when it came from none */
@@ -203,6 +224,7 @@ struct cheat_manager
    char *working_code;
    bool big_endian;
    bool memory_initialized;
+   bool match_cursor_valid;
 };
 
 typedef struct cheat_manager cheat_manager_t;
@@ -306,6 +328,25 @@ int cheat_manager_search_eqplus(rarch_setting_t *setting, size_t idx, bool wrapa
 int cheat_manager_search_eqminus(rarch_setting_t *setting, size_t idx, bool wraparound);
 
 unsigned cheat_manager_get_state_search_size(unsigned search_size);
+
+/* Puts a new cheat at @pos: a copy of cheat @copy_of, or, when
+ * @copy_of is past the list, a blank one with @handler */
+bool cheat_manager_insert(unsigned pos, unsigned copy_of, unsigned handler);
+bool cheat_manager_remove(unsigned idx);
+/* Cheat @from to place @to, the ones between shifting by one */
+bool cheat_manager_move(unsigned from, unsigned to);
+/* Where the cheat the menu edits is now, size when it is gone */
+unsigned cheat_manager_working_index(void);
+
+/* Starts a search over the core's memory, every address a match */
+bool cheat_manager_search_start(void);
+/* The searchable memory's size, without touching the search */
+unsigned cheat_manager_memory_size(void);
+/* Match @ordinal of the search: its address, the mask a cheat on it
+ * takes, and its value now (read from the core) and at the last search */
+bool cheat_manager_match_get(unsigned ordinal, unsigned *address,
+      unsigned *mask, unsigned *curr, unsigned *prev);
+bool cheat_manager_match_remove(unsigned ordinal);
 
 /* Adds a cheat on @address, at the end of the list */
 bool cheat_manager_add_new_code(unsigned int memory_search_size,

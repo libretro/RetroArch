@@ -15,8 +15,7 @@
 #  - copies between provably distinct elements/rows/members of one
 #    array or struct (decoder state rotation, dirs[] defaults,
 #    channel/grid structs)
-#  - single-element shifts in correctly-directed loops (netplay chat,
-#    cheat list)
+#  - single-element shifts in correctly-directed loops (netplay chat)
 #  - row-duplication at exactly one stride of distance (ntsc_crt,
 #    sdl_rs90, ctr_svchax cache flush)
 #
@@ -48,7 +47,6 @@ libretro-common/formats/mp3/rmp3.c|memcpy|dst|dst
 libretro-common/formats/opus/ropus.c|memcpy|ctrl->PredCoef_Q12|ctrl->PredCoef_Q12
 libretro-common/formats/opus/ropus.c|memcpy|oldBandE|oldBandE
 libretro-common/include/array/rhmap.h|memcpy|((char*)(hdr + 1))|((char*)(hdr + 1))
-menu/cbs/menu_cbs_ok.c|memcpy|cheat_manager_state.cheats|cheat_manager_state.cheats
 network/netplay/netplay_frontend.c|memcpy|chat->messages|chat->messages
 network/netplay/netplay_frontend.c|memcpy|netplay->buffer|netplay->buffer
 tasks/task_patch.c|memcpy|bps.target_data|bps.target_data

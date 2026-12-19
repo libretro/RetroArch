@@ -329,6 +329,14 @@ bool cheat_manager_copy_working_to_idx(unsigned idx)
    char *saved_code;
    if (!cheat_st->cheats || (cheat_st->size < idx + 1))
       return false;
+   /* the list may have changed under the edit: the cheat is where it
+    * is now, and gone is gone */
+   if (cheat_st->cheats[idx].uid != cheat_st->working_cheat.uid)
+   {
+      if ((idx = cheat_manager_working_index()) >= cheat_st->size)
+         return false;
+      cheat_st->working_cheat.idx = idx;
+   }
 
    /* Save cheats[idx]'s own desc/code pointers BEFORE the memcpy
     * overwrites them with working_cheat's aliases.
@@ -383,8 +391,24 @@ bool cheat_manager_copy_working_to_idx(unsigned idx)
 
    cheat_st->cheats[idx].code = strdup(
          cheat_st->working_code ? cheat_st->working_code : "");
+   cheat_st->gen++;
 
    return true;
+}
+
+unsigned cheat_manager_working_index(void)
+{
+   unsigned i;
+   cheat_manager_t *cheat_st = &cheat_manager_state;
+   if (!cheat_st->cheats)
+      return 0;
+   i = cheat_st->working_cheat.idx;
+   if (i < cheat_st->size && cheat_st->cheats[i].uid == cheat_st->working_cheat.uid)
+      return i;
+   for (i = 0; i < cheat_st->size; i++)
+      if (cheat_st->cheats[i].uid == cheat_st->working_cheat.uid)
+         return i;
+   return cheat_st->size;
 }
 
 static void cheat_manager_free(void)
@@ -409,6 +433,7 @@ static void cheat_manager_free(void)
 
    /* matches lives in the same block */
    free(cheat_st->prev_memory_buf);
+   free(cheat_st->match_marks);
 
    CHEAT_MEMORY_REGIONS_FREE(cheat_st);
 
@@ -422,6 +447,12 @@ static void cheat_manager_free(void)
    cheat_st->num_memory_buffers        = 0;
    cheat_st->total_memory_size         = 0;
    cheat_st->memory_initialized        = false;
+   cheat_st->match_marks               = NULL;
+   cheat_st->match_marks_n             = 0;
+   cheat_st->match_marks_cap           = 0;
+   cheat_st->match_cursor_valid        = false;
+   cheat_st->gen++;
+   cheat_st->match_gen++;
    runloop_frame_work_set(RUNLOOP_WORK_CHEATS, false);
 }
 
@@ -456,6 +487,7 @@ static void cheat_manager_new(unsigned size)
       cheat_st->cheats[i].repeat_count          = 1;
       cheat_st->cheats[i].repeat_add_to_value   = 0;
       cheat_st->cheats[i].repeat_add_to_address = 1;
+      cheat_st->cheats[i].uid                   = ++cheat_st->next_uid;
    }
 }
 
@@ -615,6 +647,7 @@ bool cheat_manager_load(const char *path, bool append)
    if (names_list)
       strlcpy(cheat_st->current_file, path,
             sizeof(cheat_st->current_file));
+   cheat_st->gen++;
 
    return true;
 }
@@ -691,6 +724,7 @@ bool cheat_manager_realloc(unsigned new_size, unsigned default_handler)
       }
    }
 
+   cheat_st->gen++;
    if (!cheat_st->cheats)
    {
       cheat_st->buf_size = cheat_st->size = 0;
@@ -714,8 +748,88 @@ bool cheat_manager_realloc(unsigned new_size, unsigned default_handler)
       cheat_st->cheats[i].repeat_count          = 1;
       cheat_st->cheats[i].repeat_add_to_value   = 0;
       cheat_st->cheats[i].repeat_add_to_address = 1;
+      cheat_st->cheats[i].uid                   = ++cheat_st->next_uid;
    }
 
+   return true;
+}
+
+/* The cheats from @from on numbered by their place */
+static void cheat_manager_renumber(cheat_manager_t *cheat_st, unsigned from)
+{
+   for (; from < cheat_st->size; from++)
+      cheat_st->cheats[from].idx = from;
+   cheat_st->gen++;
+}
+
+bool cheat_manager_insert(unsigned pos, unsigned copy_of, unsigned handler)
+{
+   struct item_cheat item;
+   cheat_manager_t *cheat_st = &cheat_manager_state;
+   unsigned n                = cheat_st->cheats ? cheat_st->size : 0;
+   bool copy                 = copy_of < n;
+
+   if (!cheat_manager_realloc(n + 1,
+            copy ? cheat_st->cheats[copy_of].handler : handler))
+      return false;
+   item = cheat_st->cheats[n];
+   if (copy)
+   {
+      unsigned uid = item.uid;
+      item         = cheat_st->cheats[copy_of];
+      item.uid     = uid;
+      item.desc    = cheat_st->cheats[copy_of].desc
+         ? strdup(cheat_st->cheats[copy_of].desc) : NULL;
+      item.code    = cheat_st->cheats[copy_of].code
+         ? strdup(cheat_st->cheats[copy_of].code) : NULL;
+   }
+   if (pos > n)
+      pos = n;
+   memmove(&cheat_st->cheats[pos + 1], &cheat_st->cheats[pos],
+         (n - pos) * sizeof(*cheat_st->cheats));
+   cheat_st->cheats[pos] = item;
+   cheat_manager_renumber(cheat_st, pos);
+   return true;
+}
+
+bool cheat_manager_remove(unsigned idx)
+{
+   cheat_manager_t *cheat_st = &cheat_manager_state;
+   unsigned n                = cheat_st->size;
+
+   if (!cheat_st->cheats || idx >= n)
+      return false;
+   free(cheat_st->cheats[idx].desc);
+   free(cheat_st->cheats[idx].code);
+   memmove(&cheat_st->cheats[idx], &cheat_st->cheats[idx + 1],
+         (n - idx - 1) * sizeof(*cheat_st->cheats));
+   /* the last slot is a duplicate now: the shrink must not free it */
+   cheat_st->cheats[n - 1].desc = NULL;
+   cheat_st->cheats[n - 1].code = NULL;
+   cheat_manager_renumber(cheat_st, idx);
+   /* down to none the list is freed, which is what was asked */
+   return cheat_manager_realloc(n - 1, CHEAT_HANDLER_TYPE_RETRO)
+      || (n == 1 && !cheat_st->cheats);
+}
+
+bool cheat_manager_move(unsigned from, unsigned to)
+{
+   struct item_cheat item;
+   cheat_manager_t *cheat_st = &cheat_manager_state;
+
+   if (!cheat_st->cheats || from >= cheat_st->size || to >= cheat_st->size)
+      return false;
+   if (from == to)
+      return true;
+   item = cheat_st->cheats[from];
+   if (from < to)
+      memmove(&cheat_st->cheats[from], &cheat_st->cheats[from + 1],
+            (to - from) * sizeof(*cheat_st->cheats));
+   else
+      memmove(&cheat_st->cheats[to + 1], &cheat_st->cheats[to],
+            (from - to) * sizeof(*cheat_st->cheats));
+   cheat_st->cheats[to] = item;
+   cheat_manager_renumber(cheat_st, from < to ? from : to);
    return true;
 }
 
@@ -753,10 +867,11 @@ void cheat_manager_toggle_index(
       unsigned i)
 {
    cheat_manager_t *cheat_st = &cheat_manager_state;
-   if (!cheat_st->cheats || cheat_st->size == 0)
+   if (!cheat_st->cheats || i >= cheat_st->size)
       return;
 
    cheat_st->cheats[i].state = !cheat_st->cheats[i].state;
+   cheat_st->gen++;
 
    if (notification_show_cheats_applied)
       cheat_manager_update(cheat_st, i);
@@ -772,6 +887,7 @@ void cheat_manager_toggle(bool notification_show_cheats_applied)
       return;
 
    cheat_st->cheats[cheat_st->ptr].state ^= true;
+   cheat_st->gen++;
    cheat_manager_apply_cheats(notification_show_cheats_applied);
 
    if (notification_show_cheats_applied)
@@ -1039,11 +1155,11 @@ static void cheat_manager_setup_search_meta(
       unsigned int *mask,
       unsigned int *bits);
 
-int cheat_manager_initialize_memory(rarch_setting_t *setting, size_t idx, bool wraparound)
+static int cheat_manager_init_memory(bool is_search_initialization,
+      bool wraparound)
 {
    unsigned i;
    retro_ctx_memory_info_t meminfo;
-   bool is_search_initialization          = (setting != NULL);
    rarch_system_info_t *sys_info          = &runloop_state_get_ptr()->system;
    unsigned offset                        = 0;
    cheat_manager_t *cheat_st              = &cheat_manager_state;
@@ -1185,6 +1301,8 @@ int cheat_manager_initialize_memory(rarch_setting_t *setting, size_t idx, bool w
    }
 
    cheat_st->memory_initialized = true;
+   if (is_search_initialization)
+      cheat_st->match_gen++;
 
 #ifdef HAVE_MENU
    if (!wraparound)
@@ -1193,6 +1311,41 @@ int cheat_manager_initialize_memory(rarch_setting_t *setting, size_t idx, bool w
 #endif
 
    return 0;
+}
+
+int cheat_manager_initialize_memory(rarch_setting_t *setting, size_t idx,
+      bool wraparound)
+{
+   return cheat_manager_init_memory(setting != NULL, wraparound);
+}
+
+bool cheat_manager_search_start(void)
+{
+   cheat_manager_init_memory(true, true);
+   return cheat_manager_state.prev_memory_buf != NULL;
+}
+
+unsigned cheat_manager_memory_size(void)
+{
+   unsigned i;
+   unsigned size                 = 0;
+   retro_ctx_memory_info_t meminfo;
+   rarch_system_info_t *sys_info = &runloop_state_get_ptr()->system;
+   if (cheat_manager_state.memory_initialized)
+      return cheat_manager_state.total_memory_size;
+   if (sys_info && sys_info->mmaps.num_descriptors > 0)
+   {
+      const struct retro_memory_descriptor *desc = sys_info->mmaps.descriptors;
+      for (i = 0; i < sys_info->mmaps.num_descriptors; i++)
+         if (CHEAT_DESC_IS_RAM(&desc[i]))
+            size += (unsigned)desc[i].len;
+      if (size)
+         return size;
+   }
+   meminfo.id   = RETRO_MEMORY_SYSTEM_RAM;
+   meminfo.data = NULL;
+   meminfo.size = 0;
+   return core_get_memory(&meminfo) ? (unsigned)meminfo.size : 0;
 }
 
 static void cheat_manager_setup_search_meta(
@@ -1401,6 +1554,164 @@ static INLINE unsigned cheat_read_item(const unsigned char *p,
          break;
    }
    return p[0];
+}
+
+#define CHEAT_MATCH_MARK_STEP 256
+
+/* The first match from @m on; false past the last */
+static bool cheat_match_seek(const cheat_manager_t *cheat_st,
+      struct cheat_match_mark *m, unsigned bytes, unsigned mask,
+      unsigned bits)
+{
+   unsigned addr  = m->addr;
+   unsigned part  = m->part;
+   unsigned parts = 8 / bits;
+   unsigned total = cheat_st->total_memory_size;
+   if (total < bytes)
+      return false;
+   while (addr <= total - bytes)
+   {
+      unsigned set = cheat_st->matches[addr];
+      if (set)
+      {
+         if (bits == 8 && !part)
+         {
+            m->addr = addr;
+            m->part = 0;
+            return true;
+         }
+         for (; bits < 8 && part < parts; part++)
+            if (set & (mask << (part * bits)))
+            {
+               m->addr = addr;
+               m->part = part;
+               return true;
+            }
+      }
+      addr = cheat_skip_unmatched(cheat_st->matches, addr + bytes,
+            total - bytes + 1, bytes);
+      part = 0;
+   }
+   return false;
+}
+
+static void cheat_match_mark_add(cheat_manager_t *cheat_st,
+      const struct cheat_match_mark *m)
+{
+   if (cheat_st->match_marks_n == cheat_st->match_marks_cap)
+   {
+      unsigned cap = cheat_st->match_marks_cap
+         ? cheat_st->match_marks_cap * 2
+         : cheat_st->num_matches / CHEAT_MATCH_MARK_STEP + 1;
+      struct cheat_match_mark *p = (struct cheat_match_mark*)realloc(
+            cheat_st->match_marks, cap * sizeof(*p));
+      if (!p)
+         return;
+      cheat_st->match_marks     = p;
+      cheat_st->match_marks_cap = cap;
+   }
+   cheat_st->match_marks[cheat_st->match_marks_n++] = *m;
+}
+
+bool cheat_manager_match_get(unsigned ordinal, unsigned *address,
+      unsigned *mask, unsigned *curr, unsigned *prev)
+{
+   struct cheat_match_mark at;
+   cheat_region_t region     = { NULL, 0, 0 };
+   unsigned o                = 0;
+   unsigned bytes            = 1;
+   unsigned m                = 0;
+   unsigned bits             = 8;
+   cheat_manager_t *cheat_st = &cheat_manager_state;
+
+   if (     !cheat_st->prev_memory_buf || !cheat_st->matches
+         || ordinal >= cheat_st->num_matches)
+      return false;
+   if (cheat_st->match_marks_gen != cheat_st->match_gen)
+   {
+      cheat_st->match_marks_n      = 0;
+      cheat_st->match_cursor_valid = false;
+      cheat_st->match_marks_gen    = cheat_st->match_gen;
+   }
+   cheat_manager_setup_search_meta(cheat_st->search_bit_size,
+         &bytes, &m, &bits);
+
+   /* from the nearest known match at or before it */
+   if (cheat_st->match_marks_n)
+   {
+      unsigned k = ordinal / CHEAT_MATCH_MARK_STEP;
+      if (k >= cheat_st->match_marks_n)
+         k = cheat_st->match_marks_n - 1;
+      at = cheat_st->match_marks[k];
+      o  = k * CHEAT_MATCH_MARK_STEP;
+   }
+   else
+   {
+      at.addr = 0;
+      at.part = 0;
+      if (!cheat_match_seek(cheat_st, &at, bytes, m, bits))
+         return false;
+      cheat_match_mark_add(cheat_st, &at);
+   }
+   if (     cheat_st->match_cursor_valid
+         && cheat_st->match_cursor_ordinal <= ordinal
+         && cheat_st->match_cursor_ordinal > o)
+   {
+      at = cheat_st->match_cursor;
+      o  = cheat_st->match_cursor_ordinal;
+   }
+   while (o < ordinal)
+   {
+      at.part++;
+      if (!cheat_match_seek(cheat_st, &at, bytes, m, bits))
+         return false;
+      o++;
+      if (     !(o % CHEAT_MATCH_MARK_STEP)
+            && o / CHEAT_MATCH_MARK_STEP == cheat_st->match_marks_n)
+         cheat_match_mark_add(cheat_st, &at);
+   }
+   cheat_st->match_cursor         = at;
+   cheat_st->match_cursor_ordinal = o;
+   cheat_st->match_cursor_valid   = true;
+
+   if (address)
+      *address = at.addr;
+   if (mask)
+      *mask    = bits < 8 ? (m << (at.part * bits)) : 0xFF;
+   if (curr)
+      *curr    = cheat_region_seek(&region, at.addr, bytes)
+         ? cheat_read_item(region.base + (at.addr - region.start), bytes,
+               cheat_st->big_endian)
+         : 0;
+   if (prev)
+      *prev    = cheat_read_item(cheat_st->prev_memory_buf + at.addr, bytes,
+            cheat_st->big_endian);
+   return true;
+}
+
+bool cheat_manager_match_remove(unsigned ordinal)
+{
+   unsigned address, mask, keep;
+   unsigned bytes            = 1;
+   unsigned m                = 0;
+   unsigned bits             = 8;
+   cheat_manager_t *cheat_st = &cheat_manager_state;
+
+   if (!cheat_manager_match_get(ordinal, &address, &mask, NULL, NULL))
+      return false;
+   cheat_manager_setup_search_meta(cheat_st->search_bit_size,
+         &bytes, &m, &bits);
+   if (bits < 8)
+      cheat_st->matches[address] &= (~mask) & 0xFF;
+   else
+      memset(cheat_st->matches + address, 0, bytes);
+   cheat_st->num_matches--;
+   /* the matches before it keep their number, and so their marks */
+   keep = (ordinal + CHEAT_MATCH_MARK_STEP - 1) / CHEAT_MATCH_MARK_STEP;
+   if (cheat_st->match_marks_n > keep)
+      cheat_st->match_marks_n = keep;
+   cheat_st->match_cursor_valid = false;
+   return true;
 }
 
 /* One region's items at byte size or wider, where an item is one
@@ -1639,6 +1950,7 @@ static int cheat_manager_search(enum cheat_search_type search_type)
       offset += cheat_st->memory_regions[i].size;
    }
 
+   cheat_st->match_gen++;
    _len = snprintf(msg, sizeof(msg), msg_hash_to_str(MSG_CHEAT_SEARCH_FOUND_MATCHES), cheat_st->num_matches);
    runloop_msg_queue_push(msg, _len, 1, 180, true, NULL,
          MESSAGE_QUEUE_ICON_DEFAULT, MESSAGE_QUEUE_CATEGORY_INFO);
@@ -2402,6 +2714,7 @@ void cheat_manager_match_action(enum cheat_match_action_type match_action, unsig
                            memset(cheat_st->matches + idx, 0, bytes_per_item);
                         if (cheat_st->num_matches > 0)
                            cheat_st->num_matches--;
+                        cheat_st->match_gen++;
                         _msg = msg_hash_to_str(MSG_CHEAT_SEARCH_DELETE_MATCH_SUCCESS);
                         runloop_msg_queue_push(_msg, strlen(_msg), 1, 180, true, NULL,
                               MESSAGE_QUEUE_ICON_DEFAULT, MESSAGE_QUEUE_CATEGORY_SUCCESS);
@@ -2455,6 +2768,7 @@ void cheat_manager_match_action(enum cheat_match_action_type match_action, unsig
                            memset(cheat_st->matches + idx, 0, bytes_per_item);
                         if (cheat_st->num_matches > 0)
                            cheat_st->num_matches--;
+                        cheat_st->match_gen++;
                         _msg = msg_hash_to_str(MSG_CHEAT_SEARCH_DELETE_MATCH_SUCCESS);
                         runloop_msg_queue_push(_msg, strlen(_msg), 1, 180, true, NULL,
                               MESSAGE_QUEUE_ICON_DEFAULT, MESSAGE_QUEUE_CATEGORY_INFO);
