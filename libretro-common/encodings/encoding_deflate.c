@@ -738,40 +738,26 @@ static int rinf_build(struct rinflate *s, const uint8_t *lengths, int num,
    uint32_t *pfast = table == RINF_TABLE_DIST
          ? s->dist_fast : s->len_fast;
    const int fast_bits = table == RINF_TABLE_DIST
-         ? RINF_DIST_BITS : RINF_FAST_BITS;
-   int i, k, left;
-   int code, next_sym[RINF_MAX_BITS + 1];
+         ? RINF_DIST_BITS : (table == RINF_TABLE_CL ? RINF_CL_BITS : RINF_FAST_BITS);
+   const int max_bits = table == RINF_TABLE_CL ? RINF_CL_BITS : RINF_MAX_BITS;
+   const uint32_t limit = 1u << (max_bits + 1);
+   int i, k;
+   uint32_t code;
+   int next_sym[RINF_MAX_BITS + 1];
    int sizes[RINF_MAX_BITS + 1];
 
-   for (i = 0; i <= RINF_MAX_BITS; i++)
+   for (i = 0; i <= max_bits; i++)
       sizes[i] = 0;
    for (i = 0; i < num; i++)
    {
-      if (lengths[i] > (table == RINF_TABLE_CL ? RINF_CL_BITS : RINF_MAX_BITS))
+      if (lengths[i] > max_bits)
          return 0;
       sizes[lengths[i]]++;
    }
-   sizes[0] = 0;
-
-   /* over-subscribed / incomplete check per RFC (allow single-symbol) */
-   left = 1;
-   for (i = 1; i <= RINF_MAX_BITS; i++)
-   {
-      left <<= 1;
-      left -= sizes[i];
-      if (left < 0)
-         return 0;
-   }
-   /* left > 0 means incomplete; permitted only in degenerate cases,
-    * zlib accepts them for the distance table, so we allow it. */
-   if (left > 0 && table == RINF_TABLE_CL)
-      memset(pfast, 0, (1 << RINF_CL_BITS) * sizeof(pfast[0]));
-   else if (left > 0)
-      memset(pfast, 0, (1 << fast_bits) * sizeof(pfast[0]));
 
    code = 0;
    k    = 0;
-   for (i = 1; i <= RINF_MAX_BITS; i++)
+   for (i = 1; i <= max_bits; i++)
    {
       /* Within a length, code and symbol index advance together. */
       next_sym[i]   = k;
@@ -780,6 +766,17 @@ static int rinf_build(struct rinflate *s, const uint8_t *lengths, int num,
       h->maxcode[i] = (uint16_t)code;
       code        <<= 1;
       k            += sizes[i];
+   }
+
+   /* Each level doubles the preceding code count, so an oversubscribed
+    * level stays oversubscribed. Check the full-width count after the
+    * final shift, before using any of the narrowed table entries. */
+   if (code > limit)
+      return 0;
+   if (code < limit)
+   {
+      /* Incomplete trees need zero entries for unused prefixes. */
+      memset(pfast, 0, (1 << fast_bits) * sizeof(pfast[0]));
    }
 
    /* After sorting, next_sym[len] is the exclusive end of this
