@@ -107,11 +107,31 @@ static void exact_budget(void)
    assert(record_audio_queue_ack(queue) && record_audio_queue_free(queue));
 }
 
+static void maximum_staging(void)
+{
+   static int16_t input[65536 * 8];
+   record_audio_queue_t *queue = record_audio_queue_new(8, 65536, sizeof(input) + 16);
+   const int16_t *pcm;
+   size_t frames;
+   uint64_t pts;
+   assert(queue && (uintptr_t)queue->staging % RETRO_SPSC_CACHE_LINE == 0);
+   assert((uintptr_t)queue->staging - (uintptr_t)(queue + 1) < RETRO_SPSC_CACHE_LINE);
+   input[0] = 123;
+   input[65536 * 8 - 1] = -321;
+   assert(record_audio_queue_push(queue, input, 65536, 0) == RECORD_AUDIO_OK);
+   assert(record_audio_queue_peek(queue, &pcm, &frames, &pts) == RECORD_AUDIO_OK);
+   assert(pcm == queue->staging && frames == 65536 && !pts);
+   assert(!memcmp(pcm, input, sizeof(input)));
+   assert(!record_audio_queue_free(queue));
+   assert(record_audio_queue_ack(queue) && record_audio_queue_free(queue));
+}
+
 int main(void)
 {
    contiguous();
    wrapped();
    exact_budget();
+   maximum_staging();
    puts("PASS: PCM ring loans, stable BUSY ownership, wrapped staging and EOF retirement");
    return 0;
 }

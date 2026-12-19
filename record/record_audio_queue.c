@@ -20,15 +20,24 @@ record_audio_queue_t *record_audio_queue_new(unsigned channels,
 {
    record_audio_queue_t *q;
    size_t frame_bytes=channels*2u;
+   const size_t padding=RETRO_SPSC_CACHE_LINE-1;
+   uint8_t *start;
    if (!channels || channels>8 || !max_frames || max_frames>65536
          || max_frames>((size_t)-1-sizeof(record_audio_packet_t))/frame_bytes
          || capacity_bytes<sizeof(record_audio_packet_t)+max_frames*frame_bytes
          || capacity_bytes>(size_t)-1/2) return NULL;
-   q=(record_audio_queue_t*)calloc(1,sizeof(*q)); if (!q) return NULL;
+   /* The queue owns one maximum packet of staging until teardown.
+    * Keep its samples off the cache line updated by the producer and
+    * leave them untouched until a packet actually needs copying. */
+   if (max_frames*frame_bytes>(size_t)-1-sizeof(*q)-padding) return NULL;
+   q=(record_audio_queue_t*)malloc(sizeof(*q)+padding+max_frames*frame_bytes);
+   if (!q) return NULL;
+   memset(q,0,sizeof(*q));
    q->max_frames=max_frames; q->frame_bytes=frame_bytes;
-   q->staging=(int16_t*)malloc(max_frames*frame_bytes);
-   if (!q->staging || !retro_spsc_init(&q->data,capacity_bytes))
-   { free(q->staging); free(q); return NULL; }
+   start=(uint8_t*)(q+1)+padding;
+   q->staging=(int16_t*)(start-((uintptr_t)start%RETRO_SPSC_CACHE_LINE));
+   if (!retro_spsc_init(&q->data,capacity_bytes))
+   { free(q); return NULL; }
    q->slack=q->data.capacity-capacity_bytes;
    retro_atomic_int_init(&q->closed,0); return q;
 }
@@ -149,5 +158,5 @@ bool record_audio_queue_free(record_audio_queue_t *q)
 {
    if (!q) return true;
    if (q->borrowed || retro_spsc_read_avail(&q->data)) return false;
-   retro_spsc_free(&q->data); free(q->staging); free(q); return true;
+   retro_spsc_free(&q->data); free(q); return true;
 }
