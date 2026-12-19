@@ -147,6 +147,35 @@ done:
    return ok;
 }
 
+static int encoder_reuse(const uint8_t *src, size_t cap, uint8_t *z)
+{
+   static const size_t sizes[] = { 0, 1, 257, 3 * BLK, 17, BLK + 1, 4096 };
+   rzstd_encoder_t encoder = { NULL, 0 };
+   uint8_t *fresh = (uint8_t*)malloc(cap);
+   size_t i, a, b;
+   int ok = 1;
+
+   if (!fresh)
+      return 0;
+   for (i = 0; i < sizeof(sizes) / sizeof(sizes[0]); i++)
+   {
+      int level = (int)i + 1;
+      if (     rzstd_encode(fresh, cap, src, sizes[i], level, &a)
+                     != RZSTD_PROCESS_END
+            || rzstd_encode_reuse(&encoder, z, cap, src, sizes[i], level, &b)
+                     != RZSTD_PROCESS_END
+            || a != b || memcmp(fresh, z, a)
+            || (sizes[i] <= 1 && encoder.scratch))
+      {
+         ok = 0;
+         break;
+      }
+   }
+   rzstd_encoder_clear(&encoder);
+   free(fresh);
+   return ok && !encoder.scratch && !encoder.capacity;
+}
+
 int main(void)
 {
    size_t   n = 3 * BLK, i, cap = rzstd_compress_bound(3 * BLK), wrote, got;
@@ -175,6 +204,12 @@ int main(void)
    /* a thousand octets of noise, then repeated */
    for (i = 2 * BLK; i < 3 * BLK; i++)
       src[i] = i < 2 * BLK + 1000 ? rnd() : src[i - 1000];
+
+   if (!encoder_reuse(src, cap, z))
+   {
+      fprintf(stderr, "FAIL: encoder reuse across frame sizes\n");
+      fails++;
+   }
 
    for (level = 1; level <= 9; level++)
    {

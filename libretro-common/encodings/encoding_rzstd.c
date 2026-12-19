@@ -4557,7 +4557,8 @@ int rzstd_encode(uint8_t *dst, size_t dst_len, const uint8_t *src,
          wrote);
 }
 
-int rzstd_encode_dict(uint8_t *dst, size_t dst_len, const uint8_t *src,
+static int rzstd_encode_frame(rzstd_encoder_t *encoder, uint8_t *dst,
+      size_t dst_len, const uint8_t *src,
       size_t src_len, int level, const rzstd_dict_t *dict, size_t *wrote)
 {
    size_t    at   = 0;
@@ -4576,6 +4577,8 @@ int rzstd_encode_dict(uint8_t *dst, size_t dst_len, const uint8_t *src,
     * to hold them as locals - see the comment there.  Allocated with
     * the match-finder scratch and freed with it. */
    rzstd_fse_ct_t *cts = NULL;
+   rzstd_seq_t *seq = NULL;
+   uint8_t *lits = NULL;
    const int depth_max = rzstd_enc_depth(level);
    const int lazy      = rzstd_enc_lazy(level);
    const int window    = rzstd_enc_window(level);
@@ -4635,20 +4638,15 @@ int rzstd_encode_dict(uint8_t *dst, size_t dst_len, const uint8_t *src,
 
       /* A block of one repeated byte costs one byte to store, so it is
        * worth the scan: replay payloads are full of them. */
+      if (take == 1 || (src[in] == src[in + 1]
+               && !memcmp(src + in, src + in + 1, take - 1)))
       {
-         size_t k = 1;
-
-         while (k < take && src[in + k] == src[in])
-            k++;
-         if (k == take)
-         {
-            rzstd_write_block_header(dst + at, (uint32_t)take,
-                  RZSTD_BLOCK_RLE, last);
-            at += 3;
-            dst[at++] = src[in];
-            in += take;
-            continue;
-         }
+         rzstd_write_block_header(dst + at, (uint32_t)take,
+               RZSTD_BLOCK_RLE, last);
+         at += 3;
+         dst[at++] = src[in];
+         in += take;
+         continue;
       }
 
       /* Try a compressed block, and store the block instead when that
@@ -4661,9 +4659,6 @@ int rzstd_encode_dict(uint8_t *dst, size_t dst_len, const uint8_t *src,
           * stored raw instead leaves the decoder's where they were,
           * so they go back with it. */
          uint32_t     rep_was[3];
-         rzstd_seq_t *seq      = (rzstd_seq_t*)malloc(
-               (take / RZSTD_ENC_MIN_MATCH + 1) * sizeof(rzstd_seq_t));
-         uint8_t     *lits     = (uint8_t*)malloc(take);
          size_t       nseq     = 0;
          size_t       lit_len  = 0;
          int          ok       = 0;
@@ -4673,24 +4668,35 @@ int rzstd_encode_dict(uint8_t *dst, size_t dst_len, const uint8_t *src,
          rep_was[2] = rep[2];
          if (!hash)
          {
-            /* Cleared once for the whole input, not once a block. */
-            hash  = (uint32_t*)calloc((size_t)1 << enc_log,
-                  sizeof(uint32_t));
-            /* Previous position sharing each position's hash, so a
-             * bucket can be walked rather than only its newest entry
-             * read. */
-            chain = (uint32_t*)calloc((size_t)1 << enc_log,
-                  sizeof(uint32_t));
-            /* Three sequence tables, a fourth for the Huffman weights,
-             * then a decoder's table to read a tree back and the
-             * literal coder's working memory after it. */
-            cts   = (rzstd_fse_ct_t*)calloc(4 + (sizeof(rzstd_huf_t)
-                     + sizeof(rzstd_huf_enc_t) + sizeof(rzstd_seq_stats_t)
-                     + sizeof(rzstd_fse_ct_t) - 1) / sizeof(rzstd_fse_ct_t),
-                  sizeof(*cts));
+            /* One workspace for all blocks. The first non-RLE block
+             * is at least as large as every subsequent block. */
+            size_t slots = (size_t)1 << enc_log;
+            size_t tables = (4 + (sizeof(rzstd_huf_t)
+                  + sizeof(rzstd_huf_enc_t) + sizeof(rzstd_seq_stats_t)
+                  + sizeof(*cts) - 1) / sizeof(*cts)) * sizeof(*cts);
+            size_t codes = (take / RZSTD_ENC_MIN_MATCH + 1) * sizeof(*seq);
+            size_t need = tables + 2 * slots * sizeof(*hash) + codes + take;
+
+            if (encoder->capacity < need)
+            {
+               free(encoder->scratch);
+               encoder->scratch = malloc(need);
+               encoder->capacity = encoder->scratch ? need : 0;
+            }
+            cts = (rzstd_fse_ct_t*)encoder->scratch;
+            if (cts)
+            {
+               hash  = (uint32_t*)((uint8_t*)cts + tables);
+               chain = hash + slots;
+               seq   = (rzstd_seq_t*)(chain + slots);
+               lits  = (uint8_t*)seq + codes;
+               /* Each chain link is written before its position
+                * becomes reachable from this frame's hash table. */
+               memset(cts, 0, tables + slots * sizeof(*hash));
+            }
          }
 
-         if (seq && lits && hash && chain && cts)
+         if (hash)
          {
             size_t   pos      = 0;
             size_t   lit_from = 0;
@@ -5037,9 +5043,6 @@ int rzstd_encode_dict(uint8_t *dst, size_t dst_len, const uint8_t *src,
             }
          }
 
-         free(seq);
-         free(lits);
-
          if (ok)
          {
             in += take;
@@ -5058,12 +5061,37 @@ int rzstd_encode_dict(uint8_t *dst, size_t dst_len, const uint8_t *src,
       in += take;
    }
 
-   free(hash);
-   free(chain);
-
-   free(cts);
-
    if (wrote)
       *wrote = at;
    return RZSTD_PROCESS_END;
+}
+
+void rzstd_encoder_clear(rzstd_encoder_t *encoder)
+{
+   if (encoder)
+   {
+      free(encoder->scratch);
+      encoder->scratch = NULL;
+      encoder->capacity = 0;
+   }
+}
+
+int rzstd_encode_reuse(rzstd_encoder_t *encoder, uint8_t *dst,
+      size_t dst_len, const uint8_t *src, size_t src_len, int level,
+      size_t *wrote)
+{
+   if (!encoder)
+      return RZSTD_PROCESS_ERROR;
+   return rzstd_encode_frame(encoder, dst, dst_len, src, src_len,
+         level, NULL, wrote);
+}
+
+int rzstd_encode_dict(uint8_t *dst, size_t dst_len, const uint8_t *src,
+      size_t src_len, int level, const rzstd_dict_t *dict, size_t *wrote)
+{
+   rzstd_encoder_t encoder = { NULL, 0 };
+   int rc = rzstd_encode_frame(&encoder, dst, dst_len, src, src_len,
+         level, dict, wrote);
+   rzstd_encoder_clear(&encoder);
+   return rc;
 }

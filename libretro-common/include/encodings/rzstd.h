@@ -219,6 +219,20 @@ size_t rzstd_compress_bound(size_t src_len);
 int rzstd_encode(uint8_t *dst, size_t dst_len,
       const uint8_t *src, size_t src_len, int level, size_t *wrote);
 
+/* Zero-initialize before first use. Each encoder owns its scratch
+ * space until cleared. Do not copy a live encoder or share it between
+ * concurrent calls. No input or output pointers survive a call. */
+typedef struct rzstd_encoder
+{
+   void  *scratch;
+   size_t capacity;
+} rzstd_encoder_t;
+
+void rzstd_encoder_clear(rzstd_encoder_t *encoder);
+int rzstd_encode_reuse(rzstd_encoder_t *encoder, uint8_t *dst,
+      size_t dst_len, const uint8_t *src, size_t src_len, int level,
+      size_t *wrote);
+
 /**
  * rzstd_encode_dict:
  *

@@ -39,6 +39,7 @@ struct rzstd_trans_stream
    uint32_t       out_size;
    uint32_t       level;
    rzstd_decoder_t *decoder;
+   rzstd_encoder_t encoder;
 };
 
 static void *rzstd_stream_new(void)
@@ -54,6 +55,8 @@ static void rzstd_stream_free(void *data)
    struct rzstd_trans_stream *s = (struct rzstd_trans_stream*)data;
    if (s && s->decoder)
       rzstd_decoder_free(s->decoder);
+   if (s)
+      rzstd_encoder_clear(&s->encoder);
    free(s);
 }
 
@@ -98,7 +101,8 @@ static bool rzstd_encode_trans(void *data, bool flush,
    if (!flush)
       return true;
 
-   rc = rzstd_encode(s->out, s->out_size, s->in, s->in_size, (int)s->level, &wrote);
+   rc = rzstd_encode_reuse(&s->encoder, s->out, s->out_size,
+         s->in, s->in_size, (int)s->level, &wrote);
    if (rc != RZSTD_PROCESS_END)
    {
       if (error)
