@@ -486,7 +486,7 @@ typedef struct
    menu_media_controls_t media;
    gfx_thumbnail_t media_image, media_secondary, previous_picture;
    font_data_t *media_font;
-   retro_atomic_int_t media_font_tried;
+   retro_atomic_int_t media_resources_tried;
    bool media_threaded;
    pix16_media_view_t media_views[3], media_view;
    retro_atomic_int_t media_states[3];
@@ -11913,14 +11913,15 @@ static void pix16_swap_rects(pix16_rect_t **a, pix16_rect_t **b)
    *b = tmp;
 }
 
-/* The software menu uses its bitmap font. Only the file browser and
- * media viewer need a display font. Create it on the menu thread before
- * publishing either view, once per context even if the font is absent. */
-static void pix16_prepare_media_font(pix16_t *pix)
+/* The software menu needs neither a display font nor playback icons.
+ * Prepare them on the menu thread before publishing a browser or viewer
+ * frame. Try once per context even if a resource is unavailable. */
+static void pix16_prepare_media_resources(pix16_t *pix)
 {
+   menu_media_icons_init(&pix->media);
    pix->media_font = gfx_display_font_file(disp_get_ptr(),
          config_get_ptr()->paths.path_font, 24.0f, pix->media_threaded);
-   retro_atomic_store_release_int(&pix->media_font_tried, 1);
+   retro_atomic_store_release_int(&pix->media_resources_tried, 1);
 }
 
 static void pix16_render(void *data, unsigned dims, bool is_idle)
@@ -11936,9 +11937,9 @@ static void pix16_render(void *data, unsigned dims, bool is_idle)
 
    if (!pix || !pix->fb)
       return;
-   if (!retro_atomic_load_relaxed_int(&pix->media_font_tried)
+   if (!retro_atomic_load_relaxed_int(&pix->media_resources_tried)
          && (pix->media_active || pix->media.settings_open || menu_tiles_in_browser()))
-      pix16_prepare_media_font(pix);
+      pix16_prepare_media_resources(pix);
    if (menu_tiles_update(&pix->media, dims, pix->media_active || pix->media.settings_open,
             &pix->media_image, &pix->media_secondary))
    {
@@ -12581,7 +12582,7 @@ static void pix16_frame(void *data, video_frame_info_t *video_info)
    bool fullscreen;
    if (!pix)
       return;
-   font = retro_atomic_load_acquire_int(&pix->media_font_tried)
+   font = retro_atomic_load_acquire_int(&pix->media_resources_tried)
       ? pix->media_font : NULL;
    if (menu_tiles_frame(video_info, font, 0, 0, NULL))
       return;
@@ -12636,7 +12637,7 @@ static void *pix16_init(void **userdata, bool video_is_threaded)
    gfx_thumbnail_init_blank(&pix->previous_picture);
    gfx_thumbnail_init_blank(&pix->media_image);
    gfx_thumbnail_init_blank(&pix->media_secondary);
-   retro_atomic_int_init(&pix->media_font_tried, 0);
+   retro_atomic_int_init(&pix->media_resources_tried, 0);
    retro_atomic_int_init(&pix->media_states[0], 0);
    retro_atomic_int_init(&pix->media_states[1], 0);
    retro_atomic_int_init(&pix->media_states[2], 0);
@@ -12756,10 +12757,9 @@ static void pix16_context_reset(void *data, bool is_threaded)
 
    if (!p_disp->dispctx)
       gfx_display_init_first_driver(p_disp, is_threaded);
-   menu_media_icons_init(&pix->media);
    pix->media_threaded = is_threaded;
    if (pix->media_active || pix->tiles_active)
-      pix16_prepare_media_font(pix);
+      pix16_prepare_media_resources(pix);
    if (pix->media_active) pix->media_reopen = true;
    video_driver_monitor_reset();
    p_disp->framebuf_dims  = VIDEO_SCALE_PACK(PIX16_FB_WIDTH, PIX16_FB_HEIGHT);
@@ -12781,7 +12781,7 @@ static void pix16_context_destroy(void *data)
    pix->media_blank = false;
    font_driver_free(pix->media_font);
    pix->media_font = NULL;
-   retro_atomic_store_release_int(&pix->media_font_tried, 0);
+   retro_atomic_store_release_int(&pix->media_resources_tried, 0);
 }
 
 static void pix16_populate_entries(void *data, const char *path,

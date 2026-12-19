@@ -220,8 +220,9 @@ int main(int argc, char **argv)
       menu_dirwalk_cancel();
       file_list_clear(list); file_list_clear(stack);
       fill_pathname_basedir(directory, argv[1], sizeof(directory));
-      CHECK("bitmap menu defers the display font",
-            !retro_atomic_load_acquire_int(&pix->media_font_tried));
+      CHECK("bitmap menu defers the display font and icons",
+            !retro_atomic_load_acquire_int(&pix->media_resources_tried)
+            && !pix->media.icons[MEDIA_ICON_PLAY]);
       CHECK("browser stack", menu_entries_append(stack, directory, MENU_ENUM_LABEL_FAVORITES_STR,
                MENU_ENUM_LABEL_FAVORITES, FILE_TYPE_DIRECTORY, 0, 0, NULL));
       CHECK("media row", file_list_append(list, path_basename(argv[1]), "",
@@ -242,13 +243,14 @@ int main(int argc, char **argv)
          pix->flags &= ~PIX16_FLAG_BOOT_PENDING;
          render(menu_st);
          CHECK("browser requested the display font",
-               retro_atomic_load_acquire_int(&pix->media_font_tried));
+               retro_atomic_load_acquire_int(&pix->media_resources_tried));
       }
       CHECK("OK opens the viewer", pix16_menu_entry_action(pix, &entry, 0, MENU_ACTION_OK) == MENU_ACTION_NOOP && pix->media_active);
    }
    CHECK("real media reaches pix16", ready(menu_st));
-   CHECK("viewer requested the display font",
-         retro_atomic_load_acquire_int(&pix->media_font_tried));
+   CHECK("viewer requested the display font and icons",
+         retro_atomic_load_acquire_int(&pix->media_resources_tried)
+         && pix->media.icons[MEDIA_ICON_PLAY]);
    if (failures) goto done;
    CHECK("shared controls own the session", image || pix->media.controls.target.user == &pix->media_image);
    if (getenv("MEDIA_TEST_WINDOW_TOGGLE"))
