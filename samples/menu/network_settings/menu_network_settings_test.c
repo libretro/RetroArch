@@ -144,6 +144,7 @@ static void smb_parent_navigation(const char *server_path)
 #if defined(HAVE_THREADS) && defined(RETRO_ATOMIC_HAS_PTR)
 static const menu_ctx_driver_t *rows_test_driver;
 static unsigned rows_test_inserts;
+static bool rows_test_parent_first;
 static size_t rows_test_initial_capacity;
 static struct item_file *rows_test_items;
 
@@ -151,6 +152,8 @@ static void rows_test_insert(void *userdata, file_list_t *list,
       const char *path, const char *fullpath, const char *label,
       size_t idx, unsigned type)
 {
+   if (type == FILE_TYPE_PARENT_DIRECTORY)
+      rows_test_parent_first = !idx && list->size == 1;
    if (!rows_test_initial_capacity)
       rows_test_initial_capacity = list->capacity;
    rows_test_inserts++;
@@ -539,6 +542,15 @@ static void smb_progressive_browser(enum menu_action completion_action,
       CHECK(false, "SMB worker reached the paused directory page");
       goto finish;
    }
+   driver = (menu_ctx_driver_t*)malloc(sizeof(*driver));
+   CHECK(driver != NULL, "row construction observer allocated");
+   if (!driver)
+      goto finish;
+   rows_test_driver = menu_st->driver_ctx;
+   *driver = *rows_test_driver;
+   driver->list_insert = rows_test_insert;
+   menu_st->driver_ctx = driver;
+   rows_test_parent_first = false;
    menu_driver_iterate(menu_st, disp_get_ptr(), anim_get_ptr(), settings,
          MENU_ACTION_NOOP, cpu_features_get_time_usec());
    buf = selection_buf();
@@ -553,6 +565,9 @@ static void smb_progressive_browser(enum menu_action completion_action,
             pooled++;
       CHECK(pooled == preview_size - 2, "all live preview filenames share list storage");
    }
+   CHECK(rows_test_parent_first && buf && buf->size
+         && buf->list[0].type == FILE_TYPE_PARENT_DIRECTORY,
+         "preview inserts the parent before matching files and loading status");
    CHECK(buf && buf->size == preview_size && menu_dirwalk_preview_active(),
          "SMB browser displays matching preview rows before enumeration finishes");
    for (index = 0; buf && index < buf->size; index++)
@@ -588,14 +603,7 @@ static void smb_progressive_browser(enum menu_action completion_action,
       CHECK(false, "SMB directory enumeration finished");
       goto finish;
    }
-   driver = (menu_ctx_driver_t*)malloc(sizeof(*driver));
-   CHECK(driver != NULL, "row construction observer allocated");
-   if (!driver)
-      goto finish;
-   rows_test_driver = menu_st->driver_ctx;
-   *driver = *rows_test_driver;
-   driver->list_insert = rows_test_insert;
-   menu_st->driver_ctx = driver;
+   rows_test_parent_first = false;
    rows_test_initial_capacity = 0;
    rows_test_inserts = 0;
    menu_driver_iterate(menu_st, disp_get_ptr(), anim_get_ptr(), settings,
@@ -631,6 +639,9 @@ static void smb_progressive_browser(enum menu_action completion_action,
    buf = selection_buf();
    CHECK(buf && buf->size > 1 && !file_list_strings_has(buf->strings, buf->list[1].path),
          "published rows adopt walk names independently of preview storage");
+   CHECK(rows_test_parent_first && buf && buf->size
+         && buf->list[0].type == FILE_TYPE_PARENT_DIRECTORY,
+         "staged listing preserves the preview parent position");
    CHECK(buf && buf->browser_sortable && !buf->browser_preview,
          "published rows replace the preview and enable sorting");
    CHECK(buf && buf->size == final_size

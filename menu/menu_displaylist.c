@@ -2308,35 +2308,9 @@ static int filebrowser_parse(
          break;
    }
 
-   if (!ret)
-   {
-      info_list->browser_status = path_is_compressed
-         ? MENU_ENUM_LABEL_VALUE_UNABLE_TO_READ_COMPRESSED_FILE
-         : MENU_ENUM_LABEL_VALUE_DIRECTORY_NOT_FOUND;
-      menu_entries_append(info_list, msg_hash_to_str(MENU_ENUM_LABEL_VALUE_FILE_BROWSER_RETRY),
-            "", MENU_ENUM_LABEL_VALUE_FILE_BROWSER_RETRY, MENU_SETTING_ACTION, 0, 0, NULL);
-
-#if defined(HAVE_NFSCLIENT) || defined(HAVE_SMBCLIENT)
-      if (!path_is_compressed && path && *path)
-         filebrowser_log_net_failure(path);
-#endif
-
-      goto end;
-   }
-
-   if (walk_deferred)
-   {
-      menu_entries_append(info_list,
-            msg_hash_to_str(MSG_LOADING), "",
-            MSG_UNKNOWN, MENU_SETTING_NO_ITEM, 0, 0, NULL);
-      count++;
-      goto end;   /* the parent-directory entry still applies */
-   }
-
-   if (!list_presorted)
-      dir_list_sort(&str_list, true);
-
    list_size = cached ? cached->cached_count : str_list.size;
+   if (list_size && !list_presorted)
+      dir_list_sort(&str_list, true);
 
    /* An archive with many members shows its first batch and builds the
     * rest in steps, as a large folder does.  The sorted listing goes to
@@ -2368,15 +2342,44 @@ static int filebrowser_parse(
    if (menu_filebrowser_rows && info_list == &menu_filebrowser_rows->list)
       staged = menu_filebrowser_rows;
 
+   allow_parent_directory = allow_parent_directory && !path_is_compressed
+         && !filebrowser_parent_is_hidden_root(full_path);
+#if TARGET_OS_IPHONE || (TARGET_OS_OSX && defined(HAVE_APPLE_STORE))
+   if (allow_parent_directory && ret && !walk_deferred)
+   {
+      struct string_list *sandbox_list = string_list_new();
+      if (sandbox_list)
+         dir_list_append(sandbox_list, "/private/var", NULL, true, false, false, false);
+      if (!sandbox_list || !sandbox_list->size)
+      {
+         char dir[DIR_MAX_LENGTH];
+         size_t _len = fill_pathname_application_dir(dir, sizeof(dir));
+         if (string_ends_with(full_path, "/") && !string_ends_with(dir, "/"))
+            strlcpy_lit(dir + _len, "/", sizeof(dir) - _len);
+         if (string_is_equal(dir, full_path))
+            allow_parent_directory = false;
+         else
+         {
+            _len = fill_pathname_home_dir(dir, sizeof(dir));
+            if (string_ends_with(full_path, "/") && !string_ends_with(dir, "/"))
+               strlcpy_lit(dir + _len, "/", sizeof(dir) - _len);
+            if (string_is_equal(dir, full_path))
+               allow_parent_directory = false;
+         }
+      }
+      string_list_free(sandbox_list);
+   }
+#endif
+
    /* Reserve once for the known rows, parent and preview status.
     * Searches, directory pickers and failed reservations grow on demand. */
-   if ((staged || walk_preview) && content_browser && list_size
+   if (content_browser && list_size
+         && (staged || walk_preview || (!info_list->capacity && list_size >= 32))
          && !(staged ? staged->search_count : search_terms && search_terms->size)
          && filebrowser_type != FILEBROWSER_SELECT_DIR
          && filebrowser_type != FILEBROWSER_SCAN_DIR)
    {
-      size_t extra = (!staged && walk_preview)
-            + (!path_is_compressed && allow_parent_directory);
+      size_t extra = (!staged && walk_preview) + allow_parent_directory;
       if (list_size <= SIZE_MAX - extra
             && info_list->size <= SIZE_MAX - extra - list_size)
       {
@@ -2386,14 +2389,54 @@ static int filebrowser_parse(
       }
    }
 
+   /* Preview names must outlive the worker or cache that lent them.
+    * Pool the copies for a populated window. Live searches may discard
+    * nearly every name, whereas cached windows are already filtered.
+    * Completed walks still hand their allocations directly to the rows. */
+   if (!staged && walk_preview && content_browser && list_size >= 32
+         && (cached || ((!search_terms || !search_terms->size)
+               && filebrowser_type != FILEBROWSER_SELECT_DIR
+               && filebrowser_type != FILEBROWSER_SCAN_DIR)))
+      file_list_set_strings(info_list, list_size * 16);
+
+   /* Insert the parent before file rows so driver indices stay stable
+    * and a full preview never has to move down by one slot. */
+   if (allow_parent_directory)
+      menu_entries_prepend(info_list,
+            msg_hash_to_str(MENU_ENUM_LABEL_VALUE_PARENT_DIRECTORY),
+            path,
+            MENU_ENUM_LABEL_PARENT_DIRECTORY,
+            FILE_TYPE_PARENT_DIRECTORY, 0, 0);
+
+   if (!ret)
+   {
+      info_list->browser_status = path_is_compressed
+         ? MENU_ENUM_LABEL_VALUE_UNABLE_TO_READ_COMPRESSED_FILE
+         : MENU_ENUM_LABEL_VALUE_DIRECTORY_NOT_FOUND;
+      menu_entries_append(info_list, msg_hash_to_str(MENU_ENUM_LABEL_VALUE_FILE_BROWSER_RETRY),
+            "", MENU_ENUM_LABEL_VALUE_FILE_BROWSER_RETRY, MENU_SETTING_ACTION, 0, 0, NULL);
+
+#if defined(HAVE_NFSCLIENT) || defined(HAVE_SMBCLIENT)
+      if (!path_is_compressed && path && *path)
+         filebrowser_log_net_failure(path);
+#endif
+
+      goto end;
+   }
+
+   if (walk_deferred)
+   {
+      menu_entries_append(info_list,
+            msg_hash_to_str(MSG_LOADING), "",
+            MSG_UNKNOWN, MENU_SETTING_NO_ITEM, 0, 0, NULL);
+      count++;
+      goto end;
+   }
+
    if (staged)
    {
       staged->source = str_list;
       staged->extensions = content_browser;
-      if (!path_is_compressed && allow_parent_directory)
-         menu_entries_prepend(info_list,
-               msg_hash_to_str(MENU_ENUM_LABEL_VALUE_PARENT_DIRECTORY), path,
-               MENU_ENUM_LABEL_PARENT_DIRECTORY, FILE_TYPE_PARENT_DIRECTORY, 0, 0);
 #ifdef HAVE_VULKAN_CUSTOM_DRIVER
       if (type == DISPLAYLIST_VULKAN_DRIVERS)
          filebrowser_prepend_vulkan_driver_system(info_list);
@@ -2404,15 +2447,6 @@ static int filebrowser_parse(
       return 0;
    }
 
-   /* Preview names must outlive the worker or cache that lent them.
-    * Pool the copies for a populated window. Live searches may discard
-    * nearly every name, whereas cached windows are already filtered.
-    * Completed walks still hand their allocations directly to the rows. */
-   if (walk_preview && content_browser && list_size >= 32
-         && (cached || ((!search_terms || !search_terms->size)
-               && filebrowser_type != FILEBROWSER_SELECT_DIR
-               && filebrowser_type != FILEBROWSER_SCAN_DIR)))
-      file_list_set_strings(info_list, list_size * 16);
    for (i = 0; i < list_size; i++)
    {
       const char *name;
@@ -2477,44 +2511,10 @@ static int filebrowser_parse(
    info_list->browser_sortable = content_browser && !walk_preview;
    info_list->browser_preview = content_browser && walk_preview;
 
-#if TARGET_OS_IPHONE || (TARGET_OS_OSX && defined(HAVE_APPLE_STORE))
-   {
-      struct string_list *sandbox_list = string_list_new();
-      dir_list_append(sandbox_list, "/private/var", NULL, true, false, false, false);
-      if (sandbox_list->size <= 0)
-      {
-         char dir[DIR_MAX_LENGTH];
-         size_t _len = fill_pathname_application_dir(dir, sizeof(dir));
-         if (string_ends_with(full_path, "/") && !string_ends_with(dir, "/"))
-            strlcpy_lit(dir + _len, "/", sizeof(dir) - _len);
-         if (string_is_equal(dir, full_path))
-            allow_parent_directory = false;
-         else
-         {
-            _len = fill_pathname_home_dir(dir, sizeof(dir));
-            if (string_ends_with(full_path, "/") && !string_ends_with(dir, "/"))
-               strlcpy_lit(dir + _len, "/", sizeof(dir) - _len);
-            if (string_is_equal(dir, full_path))
-               allow_parent_directory = false;
-         }
-      }
-      string_list_free(sandbox_list);
-   }
-#endif
-
 #undef RESOLVE_SUBSYSTEM
 
 end:
    before_prepend = info_list->size;
-   if (allow_parent_directory && filebrowser_parent_is_hidden_root(full_path))
-      allow_parent_directory = false;
-
-   if (!path_is_compressed && allow_parent_directory)
-      menu_entries_prepend(info_list,
-            msg_hash_to_str(MENU_ENUM_LABEL_VALUE_PARENT_DIRECTORY),
-            path,
-            MENU_ENUM_LABEL_PARENT_DIRECTORY,
-            FILE_TYPE_PARENT_DIRECTORY, 0, 0);
 #ifdef HAVE_VULKAN_CUSTOM_DRIVER
    if (type == DISPLAYLIST_VULKAN_DRIVERS)
       filebrowser_prepend_vulkan_driver_system(info_list);
