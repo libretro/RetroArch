@@ -2291,26 +2291,22 @@ static void xmb_set_wallpaper(xmb_handle_t *xmb, const char *path, bool reset)
 {
    if (path[0])
    {
+      gfx_surface_t *surface;
       if (reset)
-      {
          xmb_context_bg_destroy(xmb);
-
-         if (!menu_display_submit_wallpaper_file(gfx_surface_still(
-               &xmb->textures.bg, gfx_display_texture_filter()),
+      surface = gfx_surface_still(&xmb->textures.bg, gfx_display_texture_filter());
+      /* The surface owns the decode generation and survives its callbacks.
+       * Older requests cannot replace a newer category or a retired surface. */
+      if (!reset || !menu_display_submit_wallpaper_file(surface,
                path, gfx_surface_wants_rgba()))
-            task_push_image_load(path,
-                  gfx_surface_wants_rgba(), 0,
-                  menu_display_wallpaper_cap(),
-                  menu_display_handle_wallpaper_upload, NULL);
-      }
-      else
-         task_push_image_load(path,
-               gfx_surface_wants_rgba(), 0,
-               menu_display_wallpaper_cap(),
-               menu_display_handle_wallpaper_upload, NULL);
+         gfx_surface_submit_path_capped(surface, path,
+               gfx_surface_wants_rgba(), menu_display_wallpaper_cap());
 
-      free(xmb->bg_file_path);
-      xmb->bg_file_path = strdup(path);
+      if (!string_is_equal(path, xmb->bg_file_path))
+      {
+         free(xmb->bg_file_path);
+         xmb->bg_file_path = strdup(path);
+      }
    }
    else
    {

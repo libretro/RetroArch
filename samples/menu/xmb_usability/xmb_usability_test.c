@@ -8,6 +8,8 @@
 #define gfx_display_draw_text_hp xmb_test_draw_text
 #define gfx_display_draw_quad xmb_test_draw_quad
 #define gfx_display_mesh_stream_draw xmb_test_hint_stream
+#define gfx_surface_submit_path_capped xmb_test_wallpaper_submit
+#define task_push_image_load xmb_test_wallpaper_legacy
 #include "../../../menu/drivers/xmb.c"
 #include "../../../menu/menu_cbs.h"
 #undef gfx_animation_ticker_smooth_view
@@ -18,6 +20,8 @@
 #undef gfx_display_draw_text_hp
 #undef gfx_display_draw_quad
 #undef gfx_display_mesh_stream_draw
+#undef gfx_surface_submit_path_capped
+#undef task_push_image_load
 
 #include <stdio.h>
 #include "../../../retroarch.h"
@@ -31,6 +35,10 @@ typedef struct
 } xmb_test_icon_audit_t;
 
 static unsigned failures;
+static unsigned wallpaper_submits, wallpaper_legacy_calls, wallpaper_cap;
+static gfx_surface_t *wallpaper_surface;
+static const char *wallpaper_path;
+static bool wallpaper_rgba, wallpaper_submit_ok;
 static unsigned hint_vertices;
 static const char *hint_name;
 static float hint_scale;
@@ -236,6 +244,70 @@ void xmb_test_draw_text(const font_data_t *font, const char *text,
    (void)outside;
    if (string_is_equal(text, "selected-title"))
       measured_alpha = rgba[3];
+}
+
+bool xmb_test_wallpaper_submit(gfx_surface_t *surface, const char *path,
+      bool rgba, unsigned cap)
+{
+   wallpaper_submits++;
+   wallpaper_surface = surface;
+   wallpaper_path = path;
+   wallpaper_rgba = rgba;
+   wallpaper_cap = cap;
+   return wallpaper_submit_ok;
+}
+
+bool xmb_test_wallpaper_legacy(const char *path, bool rgba,
+      unsigned upscale, unsigned cap, retro_task_callback_t callback, void *data)
+{
+   (void)path;
+   (void)rgba;
+   (void)upscale;
+   (void)cap;
+   (void)callback;
+   (void)data;
+   wallpaper_legacy_calls++;
+   return true;
+}
+
+static void xmb_test_wallpaper_requests(xmb_handle_t *xmb)
+{
+   const char *first = "missing-xmb-wallpaper-a.png";
+   const char *second = "missing-xmb-wallpaper-b.png";
+   gfx_surface_t *surface;
+   wallpaper_submits = wallpaper_legacy_calls = 0;
+   wallpaper_submit_ok = true;
+   xmb_set_wallpaper(xmb, first, false);
+   surface = xmb->textures.bg;
+   CHECK(wallpaper_submits == 1 && wallpaper_legacy_calls == 0
+         && surface && wallpaper_surface == surface && wallpaper_path == first
+         && wallpaper_rgba == gfx_surface_wants_rgba()
+         && wallpaper_cap == menu_display_wallpaper_cap(),
+         "wallpapers submit the borrowed request path to their capped surface owner");
+   if (wallpaper_submits)
+   {
+      const char *owned = xmb->bg_file_path;
+      xmb_set_wallpaper(xmb, owned, false);
+      CHECK(xmb->bg_file_path == owned && string_is_equal(owned, first),
+            "same-path reloads retain owned storage even when the argument aliases it");
+   }
+   xmb_set_wallpaper(xmb, second, false);
+   CHECK(wallpaper_submits == 3 && wallpaper_surface == surface
+         && wallpaper_path == second && string_is_equal(xmb->bg_file_path, second),
+         "category changes stay on the surface that rejects stale decode completions");
+   wallpaper_submit_ok = false;
+   xmb_set_wallpaper(xmb, first, false);
+   CHECK(xmb->textures.bg == surface,
+         "a refused wallpaper request preserves the currently displayed surface");
+   xmb_set_wallpaper(xmb, "", false);
+   CHECK(!xmb->textures.bg && !xmb->bg_file_path,
+         "clearing a wallpaper retires the surface and its pending requests");
+   wallpaper_submit_ok = true;
+   xmb_set_wallpaper(xmb, first, true);
+   CHECK(wallpaper_submits == 5 && wallpaper_legacy_calls == 0
+         && wallpaper_surface == xmb->textures.bg && wallpaper_path == first,
+         "reset fallback also stays bound to its wallpaper surface");
+   xmb_set_wallpaper(xmb, "", false);
 }
 
 static int xmb_test_info(unsigned type, const char *label)
@@ -2266,6 +2338,7 @@ int main(int argc, char **argv)
    xmb_test_context_footer(xmb);
    xmb_test_context_ticker(xmb);
    xmb_test_context_captions(xmb);
+   xmb_test_wallpaper_requests(xmb);
    xmb_test_text_contrast();
    xmb_test_context_surface(xmb);
    xmb_test_context_blur(xmb);
