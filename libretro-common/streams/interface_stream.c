@@ -1084,7 +1084,15 @@ int64_t intfstream_crc_step(intfstream_internal_t *intf,
          || intf->u.buffered.size - intf->u.buffered.pos <= intf->u.buffered.cap)
    {
       const uint8_t *ptr = NULL;
-      if ((data_read = intfstream_view(intf, step_len, &ptr)) >= 0)
+      /* RZIP is sequential. Only borrow here, where the entire loan
+       * is consumed: general view users can seek back unused bytes. */
+#ifdef HAVE_COMPRESSION
+      if (intf->type == INTFSTREAM_RZIP)
+         data_read = rzipstream_view(intf->u.rzip, step_len, &ptr);
+      else
+#endif
+         data_read = intfstream_view(intf, step_len, &ptr);
+      if (data_read >= 0)
       {
          if (data_read > 0)
          {

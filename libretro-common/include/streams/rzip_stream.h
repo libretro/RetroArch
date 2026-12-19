@@ -107,6 +107,12 @@ rzipstream_t* rzipstream_open(const char *path, unsigned mode);
  * the event of an error */
 int64_t rzipstream_read(rzipstream_t *stream, void *data, int64_t len);
 
+/* Advance over up to len bytes and lend them read-only until the next
+ * stream operation. Returns the byte count, zero at EOF or for zero
+ * length, or -1 on failure or when a raw file cannot lend. A compressed
+ * span ends at the current chunk boundary. */
+int64_t rzipstream_view(rzipstream_t *stream, uint64_t len, const uint8_t **ptr);
+
 /* Reads next character from an RZIP file.
  * Returns character value, or EOF if no data
  * remains.
@@ -139,12 +145,7 @@ bool rzipstream_read_file(const char *path, void **buf, int64_t *len);
  * and compressed one chunk at a time. */
 #define RZIP_DEFAULT_CHUNK_SIZE 131072
 
-/* Size of the buffer rzipstream_matches_buf() decompresses through.
- *
- * Exposed so a test can aim at the real chunk boundary rather than a
- * remembered one.  Sized like its filestream counterpart, by the
- * smallest thread stacks in the tree (8 KiB on PSP and GX) rather
- * than by the decompressor - see FILESTREAM_MATCHES_BUF_WINDOW. */
+/* Stack buffer used only for raw files without a loan. */
 #define RZIPSTREAM_MATCHES_BUF_CHUNK 1024
 
 /* Does the file at 'path' hold exactly 'len' bytes equal to 'data'?
@@ -152,10 +153,7 @@ bool rzipstream_read_file(const char *path, void **buf, int64_t *len);
  * The rzip counterpart of filestream_matches_buf(), for callers
  * deciding whether a write is needed at all.  Settles a size
  * mismatch from the header before decompressing anything, compares
- * a chunk at a time, stops at the first difference, and allocates
- * nothing - where answering this with rzipstream_read_file() meant
- * decompressing the whole file into a fresh buffer to compare and
- * free it.
+ * decoded chunks in place and stops at the first difference.
  *
  * 'data' may be NULL only when 'len' is 0. A missing or unreadable
  * file returns false rather than an error: the caller's next step is

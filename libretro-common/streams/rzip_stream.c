@@ -199,6 +199,7 @@ struct rzipstream
    bool is_compressed;
    bool is_writing;
    bool write_failed;
+   bool read_failed;
 };
 
 /* Header Functions */
@@ -394,6 +395,7 @@ static bool rzipstream_init_stream(
    /* Check whether this is a read or write stream */
    stream->is_writing = is_writing;
    stream->write_failed = false;
+   stream->read_failed = false;
    if (stream->is_writing)
    {
       /* Written files are always compressed */
@@ -744,6 +746,41 @@ static bool rzipstream_read_chunk(rzipstream_t *stream)
    return true;
 }
 
+int64_t rzipstream_view(rzipstream_t *stream, uint64_t len, const uint8_t **ptr)
+{
+   uint64_t avail;
+   if (!stream || !ptr || stream->is_writing || stream->read_failed)
+      return -1;
+   if (!len)
+      return 0;
+   if (!stream->is_compressed)
+      return filestream_view(stream->file,
+            len > INT64_MAX ? INT64_MAX : (int64_t)len, ptr);
+   if (stream->virtual_ptr >= stream->size)
+      return 0;
+   if (stream->out_buf_ptr >= stream->out_buf_occupancy
+         && !rzipstream_read_chunk(stream))
+   {
+      /* A failed refill may have consumed input. A caller falling
+       * back to read must not silently skip that chunk. */
+      stream->read_failed = true;
+      return -1;
+   }
+
+   avail = stream->out_buf_occupancy - stream->out_buf_ptr;
+   if (avail > stream->size - stream->virtual_ptr)
+   {
+      stream->read_failed = true;
+      return -1;
+   }
+   if (len > avail)
+      len = avail;
+   *ptr = stream->out_buf + stream->out_buf_ptr;
+   stream->out_buf_ptr += (uint32_t)len;
+   stream->virtual_ptr += len;
+   return (int64_t)len;
+}
+
 /* Reads (a maximum of) 'len' bytes from an RZIP file.
  * Returns actual number of bytes read, or -1 in
  * the event of an error */
@@ -753,7 +790,7 @@ int64_t rzipstream_read(rzipstream_t *stream, void *data, int64_t len)
    uint8_t *data_ptr = (uint8_t *)data;
    int64_t data_read = 0;
 
-   if (!stream || stream->is_writing || !data)
+   if (!stream || stream->is_writing || stream->read_failed || !data)
       return -1;
 
    /* If we are reading uncompressed data, simply
@@ -829,7 +866,7 @@ int64_t rzipstream_read(rzipstream_t *stream, void *data, int64_t len)
  * for writing. */
 int rzipstream_getc(rzipstream_t *stream)
 {
-   if (!stream || stream->is_writing)
+   if (!stream || stream->is_writing || stream->read_failed)
       return EOF;
    if (!stream->is_compressed)
       return filestream_getc(stream->file);
@@ -853,7 +890,7 @@ int rzipstream_getc(rzipstream_t *stream)
 char* rzipstream_gets(rzipstream_t *stream, char *s, size_t len)
 {
    size_t done = 0;
-   if (!stream || stream->is_writing || !s || !len)
+   if (!stream || stream->is_writing || stream->read_failed || !s || !len)
       return NULL;
    if (!stream->is_compressed)
       return filestream_gets(stream->file, s, len);
@@ -900,6 +937,26 @@ char* rzipstream_gets(rzipstream_t *stream, char *s, size_t len)
    return done || len == 1 ? s : NULL;
 }
 
+/* Keep the stack window off the compressed and fully lent paths.
+ * Once the raw file stops lending, finish with ordinary reads. */
+#if defined(__GNUC__)
+__attribute__((noinline))
+#endif
+static bool rzipstream_compare_raw(RFILE *file, const uint8_t *mem, size_t len)
+{
+   uint8_t chunk[RZIPSTREAM_MATCHES_BUF_CHUNK];
+   while (len)
+   {
+      size_t want = len < sizeof(chunk) ? len : sizeof(chunk);
+      int64_t got = filestream_read(file, chunk, (int64_t)want);
+      if (got <= 0 || (uint64_t)got > want || memcmp(chunk, mem, (size_t)got))
+         return false;
+      mem += (size_t)got;
+      len -= (size_t)got;
+   }
+   return true;
+}
+
 /* Does the file at 'path' hold exactly 'len' bytes equal to 'data'?
  *
  * The rzip counterpart of filestream_matches_buf(), for the same
@@ -907,12 +964,6 @@ char* rzipstream_gets(rzipstream_t *stream, char *s, size_t len)
  * it the same way: the uncompressed size settles a mismatch before
  * anything is decompressed, and the comparison stops at the first
  * differing byte.
- *
- * There is no mapped fast path here and there cannot be - the bytes
- * being compared do not exist on disk in that form - so this always
- * decompresses into a window.  What it avoids is the whole-file
- * allocation: callers asked this question by decompressing the
- * entire file into a fresh buffer, comparing it, and freeing it.
  *
  * False for a missing file, a size mismatch, a short or failed read,
  * or the first difference - all of which mean "write it". */
@@ -931,42 +982,25 @@ bool rzipstream_matches_buf(const char *path, const void *data, size_t len)
    if (rzipstream_get_size(stream) != (int64_t)len)
       goto done;
 
+   while (len)
    {
-      /* RZIPSTREAM_MATCHES_BUF_CHUNK, sized by the stack rather than
-       * by the decompressor: this is libretro-common API, so a caller
-       * can be on a spawned thread, and GEKKO threads get 8 KiB
-       * (the GEKKO STACKSIZE in rthreads.c).  See the same
-       * ceiling and its measured cost in filestream_matches_buf(). */
-      uint8_t chunk[RZIPSTREAM_MATCHES_BUF_CHUNK];
-      size_t  off = 0;
-
-      match = true;
-      while (off < len)
+      const uint8_t *span = NULL;
+      int64_t got = rzipstream_view(stream, len, &span);
+      if (got < 0 && !stream->is_compressed)
       {
-         int64_t got;
-         size_t  want = len - off;
-
-         if (want > sizeof(chunk))
-            want = sizeof(chunk);
-
-         if ((got = rzipstream_read(stream, chunk, (int64_t)want))
-               != (int64_t)want)
-         {
-            match = false;
-            break;
-         }
-         if (memcmp(chunk, mem + off, (size_t)got) != 0)
-         {
-            match = false;
-            break;
-         }
-         off += (size_t)got;
+         match = rzipstream_compare_raw(stream->file, mem, len);
+         goto done;
       }
+      if (got <= 0 || (uint64_t)got > len || !span
+            || memcmp(span, mem, (size_t)got))
+         goto done;
+      mem += (size_t)got;
+      len -= (size_t)got;
    }
+   match = true;
 
 done:
-   rzipstream_close(stream);
-   return match;
+   return rzipstream_close(stream) == 0 && match;
 }
 
 /* Reads all data from file specified by 'path' and
@@ -1626,7 +1660,7 @@ void rzipstream_rewind(rzipstream_t *stream)
 
    /* If no file access has yet occurred, file is
     * already at the beginning -> do nothing */
-   if (stream->virtual_ptr == 0)
+   if (stream->virtual_ptr == 0 && !stream->read_failed)
       return;
 
    /* Check whether we are reading or writing */
@@ -1648,7 +1682,7 @@ void rzipstream_rewind(rzipstream_t *stream)
    {
       /* Check whether first file chunk is currently
        * buffered in memory */
-      if ((stream->virtual_ptr < stream->chunk_size) &&
+      if (!stream->read_failed && (stream->virtual_ptr < stream->chunk_size) &&
           (stream->out_buf_ptr < stream->out_buf_occupancy))
       {
          /* It is: No file access is therefore required
@@ -1671,6 +1705,7 @@ void rzipstream_rewind(rzipstream_t *stream)
             return;
 
          /* Reset pointers */
+         stream->read_failed = false;
          stream->virtual_ptr = 0;
          stream->out_buf_ptr = 0;
       }

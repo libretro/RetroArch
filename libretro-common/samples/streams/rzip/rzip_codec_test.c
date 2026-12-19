@@ -17,6 +17,8 @@
 #include <boolean.h>
 #include <streams/rzip_stream.h>
 #include <streams/file_stream.h>
+#include <streams/interface_stream.h>
+#include <encodings/crc32.h>
 #include <vfs/vfs_implementation.h>
 #include <file/file_path.h>
 
@@ -123,13 +125,56 @@ static int64_t RETRO_CALLCONV lend_piece(struct retro_vfs_file_handle *f,
    return (int64_t)len;
 }
 
-static int64_t RETRO_CALLCONV rewind_raw(struct retro_vfs_file_handle *f,
+static int64_t RETRO_CALLCONV seek_fixture(struct retro_vfs_file_handle *f,
       int64_t offset, int origin)
 {
-   if (offset || origin != RETRO_VFS_SEEK_POSITION_START)
+   if (offset < 0 || (uint64_t)offset > packed_len
+         || origin != RETRO_VFS_SEEK_POSITION_START)
       return -1;
-   cursor = 0;
+   cursor = (size_t)offset;
    return 0;
+}
+
+static void check_views(const char *path, const uint8_t *data, size_t len)
+{
+   const uint8_t *span = NULL;
+   size_t chunk = RZIP_DEFAULT_CHUNK_SIZE;
+   rzipstream_t *st = rzipstream_open(path, RETRO_VFS_FILE_ACCESS_READ);
+   intfstream_t *fd;
+   CHECK(st, "open for decoded loans");
+   if (st)
+   {
+      uint8_t buf[7];
+      CHECK(!rzipstream_view(st, 0, &span) && !rzipstream_tell(st),
+            "zero length loan");
+      CHECK(rzipstream_view(st, chunk - 3, &span) == (int64_t)chunk - 3
+            && !memcmp(span, data, chunk - 3), "partial loan");
+      CHECK(rzipstream_view(st, UINT64_MAX, &span) == 3
+            && !memcmp(span, data + chunk - 3, 3), "loan stops at chunk end");
+      CHECK(rzipstream_read(st, buf, sizeof(buf)) == sizeof(buf)
+            && !memcmp(buf, data + chunk, sizeof(buf)), "read after loan");
+      CHECK(rzipstream_view(st, 23, &span) == 23
+            && !memcmp(span, data + chunk + sizeof(buf), 23), "loan after read");
+      rzipstream_rewind(st);
+      CHECK(rzipstream_getc(st) == data[0], "rewind after loan");
+      rzipstream_close(st);
+   }
+   fd = intfstream_open_rzip_file(path, RETRO_VFS_FILE_ACCESS_READ);
+   CHECK(fd, "open for CRC");
+   if (fd)
+   {
+      int64_t n;
+      uint32_t crc = 0, expected = encoding_crc32(0, data, len);
+      CHECK(intfstream_view(fd, 1, &span) == -1, "sequential stream cannot seek back");
+      while ((n = intfstream_crc_step(fd, &crc, 997)) > 0)
+         CHECK(n <= 997, "CRC loan budget");
+      CHECK(!n && crc == expected && intfstream_tell(fd) == (int64_t)len,
+            "small CRC steps");
+      CHECK(intfstream_get_crc(fd, &crc) && crc == expected && !intfstream_tell(fd),
+            "whole CRC after loans");
+      intfstream_close(fd);
+      free(fd);
+   }
 }
 
 static void check_loans(const char *path, const uint8_t *data, size_t len)
@@ -148,6 +193,7 @@ static void check_loans(const char *path, const uint8_t *data, size_t len)
    packed_len = (size_t)size;
    v.read = read_piece;
    v.view = lend_piece;
+   v.seek = seek_fixture;
    filestream_vfs_init(&info);
    for (i = 0; i < 4; i++)
    {
@@ -162,6 +208,23 @@ static void check_loans(const char *path, const uint8_t *data, size_t len)
          CHECK(!rzipstream_read_file(path, &out, &got) && !out && got == -1,
                "stalled suffix accepted");
          free(out);
+         cursor = loan_bytes = read_bytes = 0;
+         {
+            const uint8_t *span = NULL;
+            uint8_t byte;
+            rzipstream_t *st = rzipstream_open(path, RETRO_VFS_FILE_ACCESS_READ);
+            CHECK(st && rzipstream_view(st, 1, &span) == -1, "failed loan");
+            stall = false;
+            CHECK(st && rzipstream_read(st, &byte, 1) == -1,
+                  "read skipped failed loan");
+            if (st)
+            {
+               rzipstream_rewind(st);
+               CHECK(rzipstream_view(st, 32, &span) == 32
+                     && !memcmp(span, data, 32), "rewind after failed loan");
+               rzipstream_close(st);
+            }
+         }
       }
       else
       {
@@ -469,6 +532,8 @@ int main(void)
    rzipstream_set_write_codec(RZIP_CODEC_ZSTD);
    CHECK(read_back(p1, data, n, &r1), "a deflate file did not read with zstd set for writing");
 
+   check_views(p1, data, n);
+   check_views(p2, data, n);
    check_loans(p1, data, n);
    check_loans(p2, data, n);
    printf("   read through the stream in any quantum, whole chunks or not\n");
@@ -526,7 +591,7 @@ int main(void)
       struct retro_vfs_interface v = {0};
       struct retro_vfs_interface_info info = {7, &v};
       v.read = read_piece;
-      v.seek = rewind_raw;
+      v.seek = seek_fixture;
       cursor = read_bytes = loan_bytes = 0;
       stall = false;
       packed = data;
