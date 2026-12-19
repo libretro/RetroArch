@@ -23,6 +23,8 @@
 #ifndef LIBRETRO_MEMORY_STREAM_INTERNAL_H
 #define LIBRETRO_MEMORY_STREAM_INTERNAL_H
 
+#include <string.h>
+#include <retro_inline.h>
 #include <streams/memory_stream.h>
 
 /* The stream owns its cursor, never the caller's backing buffer. */
@@ -34,5 +36,49 @@ struct memstream
    uint8_t *buf;
    unsigned writing;
 };
+
+/* The caller must supply at least one byte. For short fields, fixed-size
+ * copies from the two ends cover the field without reading beyond it.
+ * The stores may overlap each other and write the same bytes. */
+static INLINE void stream_copy_resident(uint8_t *dst,
+      const uint8_t *src, size_t n)
+{
+   if (n > 128)
+      memcpy(dst, src, n);
+   else if (n <= 16)
+   {
+      if (n > 8)
+      {
+         memcpy(dst, src, 8);
+         memcpy(dst + n - 8, src + n - 8, 8);
+      }
+      else if (n >= 4)
+      {
+         memcpy(dst, src, 4);
+         memcpy(dst + n - 4, src + n - 4, 4);
+      }
+      else
+      {
+         dst[0] = src[0];
+         dst[n >> 1] = src[n >> 1];
+         dst[n - 1] = src[n - 1];
+      }
+   }
+   else if (n <= 32)
+   {
+      memcpy(dst, src, 16);
+      memcpy(dst + n - 16, src + n - 16, 16);
+   }
+   else if (n <= 64)
+   {
+      memcpy(dst, src, 32);
+      memcpy(dst + n - 32, src + n - 32, 32);
+   }
+   else
+   {
+      memcpy(dst, src, 64);
+      memcpy(dst + n - 64, src + n - 64, 64);
+   }
+}
 
 #endif

@@ -90,19 +90,23 @@ uint64_t memstream_get_size(memstream_t *stream)
 
 uint64_t memstream_read(memstream_t *stream, void *data, uint64_t bytes)
 {
-   uint64_t avail = 0;
+   uint64_t pos, avail;
 
    if (!stream)
       return 0;
-
-   avail               = stream->size - stream->ptr;
+   pos   = stream->ptr;
+   avail = stream->size - pos;
    if (bytes > avail)
-      bytes            = avail;
+      bytes = avail;
 
-   memcpy(data, stream->buf + stream->ptr, (size_t)bytes);
-   stream->ptr        += bytes;
+   stream->ptr = pos + bytes;
    if (stream->ptr > stream->max_ptr)
-      stream->max_ptr  = stream->ptr;
+      stream->max_ptr = stream->ptr;
+   /* Use the library copy for larger memory transfers. */
+   if (bytes > 64)
+      memcpy(data, stream->buf + pos, (size_t)bytes);
+   else if (bytes)
+      stream_copy_resident((uint8_t*)data, stream->buf + pos, (size_t)bytes);
    return bytes;
 }
 

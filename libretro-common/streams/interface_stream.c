@@ -478,50 +478,6 @@ static int64_t intfstream_buffered_read_miss(intfstream_internal_t *intf,
    return (int64_t)len;
 }
 
-/* A hit always has at least one byte. For short fields, fixed-size
- * copies from the two ends cover the field without reading beyond it.
- * The stores may overlap each other and write the same bytes. */
-static INLINE void intfstream_copy_resident(uint8_t *dst,
-      const uint8_t *src, size_t n)
-{
-   if (n > 128)
-      memcpy(dst, src, n);
-   else if (n <= 16)
-   {
-      if (n > 8)
-      {
-         memcpy(dst, src, 8);
-         memcpy(dst + n - 8, src + n - 8, 8);
-      }
-      else if (n >= 4)
-      {
-         memcpy(dst, src, 4);
-         memcpy(dst + n - 4, src + n - 4, 4);
-      }
-      else
-      {
-         dst[0] = src[0];
-         dst[n >> 1] = src[n >> 1];
-         dst[n - 1] = src[n - 1];
-      }
-   }
-   else if (n <= 32)
-   {
-      memcpy(dst, src, 16);
-      memcpy(dst + n - 16, src + n - 16, 16);
-   }
-   else if (n <= 64)
-   {
-      memcpy(dst, src, 32);
-      memcpy(dst + n - 32, src + n - 32, 32);
-   }
-   else
-   {
-      memcpy(dst, src, 64);
-      memcpy(dst + n - 64, src + n - 64, 64);
-   }
-}
-
 int64_t intfstream_read(intfstream_internal_t *intf, void *s, uint64_t len)
 {
    if (!intf)
@@ -557,7 +513,7 @@ int64_t intfstream_read(intfstream_internal_t *intf, void *s, uint64_t len)
                return intfstream_buffered_read_miss(intf, (uint8_t*)s, p, n);
             src = intf->u.buffered.buf + (p - intf->u.buffered.lo);
             intf->u.buffered.pos = p + n;
-            intfstream_copy_resident((uint8_t*)s, src, (size_t)n);
+            stream_copy_resident((uint8_t*)s, src, (size_t)n);
             return (int64_t)n;
          }
       case INTFSTREAM_RZIP:
