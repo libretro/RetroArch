@@ -5464,6 +5464,25 @@ static void menu_diagram_draw(const menu_entry_t *entry,
       return;
    }
 #ifdef HAVE_XMB
+   if (id == MENU_ENUM_LABEL_XMB_CONTROLS)
+   {
+      /* Show the configured placement even when the active input
+       * temporarily overrides it via Auto-Switch Controls. */
+      menu_diagram_frame(ctx, dims, x - 8 * u, y - 3 * u,
+            17 * u, 7 * u, u, idle, rect);
+      if (value == 1)
+      {
+         for (i = 0; i < 3; i++)
+            rect(ctx, dims, x + (5 * (int)i - 6) * u, y + u, 4 * u, 2 * u, color);
+      }
+      else
+      {
+         rect(ctx, dims, x + 2 * u, y - 2 * u, u, 5 * u, color);
+         for (i = 0; i < 3; i++)
+            rect(ctx, dims, x + 4 * u, y + (2 * (int)i - 2) * u, 4 * u, u, color);
+      }
+      return;
+   }
    if (id == MENU_ENUM_LABEL_XMB_LAYOUT)
    {
       /* Auto adapts to the display, so show both silhouettes. */
