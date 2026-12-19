@@ -244,26 +244,28 @@ static unsigned bridge_check(void *hid)
 
 int main(void)
 {
-   struct libusb_device *pad = fake_new_device();
+   struct libusb_device *pad = fake_new_device(64);
    void *hid;
-   unsigned char rep[4] = { 0x42, 0, 0, 0 };
+   unsigned char rep[65] = { 0x42 };
    uint8_t cmd[3][2]    = { { 0xA1, 1 }, { 0xB2, 2 }, { 0xC3, 3 } };
    double t0, took;
 
    printf("attach\n");
+   fake_plug(fake_new_device(0));
    fake_plug(pad);
    hid = libusb_hid.init();
    check(hid != NULL, "driver initialises");
    if (!hid)
       return 1;
-   check(fake_snapshot().opens == 1, "the pad is opened");
+   check(fake_snapshot().opens == 1, "only the pad with a usable IN endpoint is opened");
    check(!fake_snapshot().manufacturer_reads, "unused manufacturer string is not fetched");
    check(bridge_check(hid) == 0,
          "the bridge reads the pad as the driver does");
    check(fake_in_flight(pad, 1) == 1, "one read is in flight");
 
    printf("reports\n");
-   check(fake_report(pad, rep, 4), "the pad sends a report");
+   check(!fake_report(pad, rep, 65), "the read respects the endpoint limit");
+   check(fake_report(pad, rep, 64), "the pad sends a full report");
    EVENTUALLY(retro_atomic_load_acquire_int(&packets) == 1);
    check(retro_atomic_load_acquire_int(&packets) == 1
       && retro_atomic_load_acquire_int(&last_byte) == 0x42,

@@ -78,13 +78,14 @@ static void flying_remove(int i) { flying[i] = flying[--nflying]; }
 static struct libusb_device devs[4];
 static struct fake_dev fds[4];
 
-struct libusb_device *fake_new_device(void)
+struct libusb_device *fake_new_device(unsigned short input_size)
 {
    int i;
    for (i = 0; i < 4; i++)
       if (!devs[i].fd)
       {
          memset(&fds[i], 0, sizeof(fds[i]));
+         fds[i].input_size = input_size;
          devs[i].fd = &fds[i];
          return &devs[i];
       }
@@ -139,6 +140,11 @@ int fake_report(struct libusb_device *dev, const unsigned char *d, int len)
       struct libusb_transfer *t = flying[i];
       if (t->dev_handle->dev == dev && (t->endpoint & LIBUSB_ENDPOINT_IN))
       {
+         if (len < 0 || len > t->length)
+         {
+            pthread_mutex_unlock(&mtx);
+            return 0;
+         }
          memcpy(t->buffer, d, len);
          t->actual_length = len;
          memset(&e, 0, sizeof(e));
@@ -238,7 +244,7 @@ static struct libusb_config_descriptor cfg;
 int LIBUSB_CALL libusb_get_config_descriptor(libusb_device *dev, uint8_t idx,
       struct libusb_config_descriptor **config)
 {
-   eps[0].bEndpointAddress = 0x81; eps[0].bmAttributes = LIBUSB_TRANSFER_TYPE_INTERRUPT; eps[0].wMaxPacketSize = 64;
+   eps[0].bEndpointAddress = 0x81; eps[0].bmAttributes = LIBUSB_TRANSFER_TYPE_INTERRUPT; eps[0].wMaxPacketSize = dev->fd->input_size;
    eps[1].bEndpointAddress = 0x02; eps[1].bmAttributes = LIBUSB_TRANSFER_TYPE_INTERRUPT; eps[1].wMaxPacketSize = 64;
    alt.bInterfaceNumber = 0; alt.bNumEndpoints = 2; alt.endpoint = eps;
    iface.altsetting = &alt; iface.num_altsetting = 1;

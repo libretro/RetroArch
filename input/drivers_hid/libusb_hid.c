@@ -105,13 +105,9 @@ struct libusb_adapter
    struct libusb_device *device;
    libusb_device_handle *handle;
    int interface_number;
-   int endpoint_in;
    int endpoint_out;
-   int endpoint_in_max_size;
-   int endpoint_out_max_size;
 
    uint8_t name[NAME_MAX_LENGTH];
-   uint8_t data[2048];
 
    int32_t slot;
 
@@ -273,7 +269,7 @@ static void LIBUSB_CALL libusb_adapter_in_cb(struct libusb_transfer *transfer)
          && transfer->actual_length > 0
          && hid && hid->slots)
       pad_connection_packet(&hid->slots[adapter->slot], adapter->slot,
-            adapter->data, transfer->actual_length);
+            transfer->buffer, transfer->actual_length);
 
    /* Anything else - the device went away, an error, a cancel - ends
     * the reads. */
@@ -418,8 +414,18 @@ static void libusb_hid_device_add_autodetect(unsigned idx,
          );
 }
 
+#define LIBUSB_HID_INPUT_MAX 2048
+
+struct libusb_hid_endpoints
+{
+   int interface_number;
+   int endpoint_in;
+   int endpoint_out;
+   int endpoint_in_max_size;
+};
+
 static void libusb_get_description(struct libusb_device *device,
-      struct libusb_adapter *adapter)
+      struct libusb_hid_endpoints *ep)
 {
    int j;
    unsigned i, k;
@@ -446,7 +452,7 @@ static void libusb_get_description(struct libusb_device *device,
          if (interdesc->bInterfaceClass == LIBUSB_CLASS_HID)
 #endif
          {
-            adapter->interface_number = (int)interdesc->bInterfaceNumber;
+            ep->interface_number = (int)interdesc->bInterfaceNumber;
 
             for (k = 0; k < (int)interdesc->bNumEndpoints; k++)
             {
@@ -463,14 +469,11 @@ static void libusb_get_description(struct libusb_device *device,
                {
                   if (is_in)
                   {
-                     adapter->endpoint_in = epdesc->bEndpointAddress;
-                     adapter->endpoint_in_max_size = epdesc->wMaxPacketSize;
+                     ep->endpoint_in = epdesc->bEndpointAddress;
+                     ep->endpoint_in_max_size = epdesc->wMaxPacketSize;
                   }
                   if (is_out)
-                  {
-                     adapter->endpoint_out = epdesc->bEndpointAddress;
-                     adapter->endpoint_out_max_size = epdesc->wMaxPacketSize;
-                  }
+                     ep->endpoint_out = epdesc->bEndpointAddress;
                }
             }
          }
@@ -490,18 +493,37 @@ static int add_adapter(void *data, struct libusb_device *dev)
    const char *device_name         = NULL;
    struct libusb_adapter *old_head = NULL;
    struct libusb_hid          *hid = (struct libusb_hid*)data;
-   struct libusb_adapter *adapter  = (struct libusb_adapter*)
-      calloc(1, sizeof(struct libusb_adapter));
-
-   if (!adapter)
-      return -1;
+   struct libusb_adapter *adapter;
+   struct libusb_hid_endpoints ep = {0};
 
    if (!hid)
+      return -1;
+
+   if (libusb_get_device_descriptor(dev, &desc) != LIBUSB_SUCCESS)
    {
-      free(adapter);
-      RARCH_ERR("[libusb] Allocation of adapter failed.\n");
+      RARCH_ERR("[libusb] Error getting device descriptor.\n");
       return -1;
    }
+
+   libusb_get_description(dev, &ep);
+   if (!ep.endpoint_in || !ep.endpoint_in_max_size)
+   {
+      RARCH_ERR("[libusb] Could not find HID config for device.\n");
+      return -1;
+   }
+
+   /* The IN transfer borrows the trailing storage until completion
+    * or cancellation. Both are retired with the adapter. */
+   if (ep.endpoint_in_max_size > LIBUSB_HID_INPUT_MAX)
+      ep.endpoint_in_max_size = LIBUSB_HID_INPUT_MAX;
+   adapter = (struct libusb_adapter*)calloc(1, sizeof(*adapter)
+         + ep.endpoint_in_max_size);
+   if (!adapter)
+      return -1;
+   adapter->device           = dev;
+   adapter->interface_number = ep.interface_number;
+   adapter->endpoint_out     = ep.endpoint_out;
+   adapter->slot             = -1;
 
    mpsc_stack_init(&adapter->pending);
    retro_atomic_int_init(&adapter->short_busy[0], 0);
@@ -509,24 +531,6 @@ static int add_adapter(void *data, struct libusb_device *dev)
    retro_atomic_int_init(&adapter->out_busy, 0);
    retro_atomic_int_init(&adapter->queued_bytes, 0);
    retro_atomic_int_init(&adapter->sender_gate, 0);
-
-   rc = libusb_get_device_descriptor(dev, &desc);
-
-   if (rc != LIBUSB_SUCCESS)
-   {
-      RARCH_ERR("[libusb] Error getting device descriptor.\n");
-      goto error;
-   }
-
-   adapter->device = dev;
-
-   libusb_get_description(adapter->device, adapter);
-
-   if (adapter->endpoint_in == 0)
-   {
-      RARCH_ERR("[libusb] Could not find HID config for device.\n");
-      goto error;
-   }
 
    rc = libusb_open (adapter->device, &adapter->handle);
 
@@ -552,7 +556,6 @@ static int add_adapter(void *data, struct libusb_device *dev)
    if (!*(const char*)adapter->name)
       goto error;
 
-   adapter->slot                = -1;
    adapter->in_transfer         = libusb_alloc_transfer(0);
    adapter->out_transfer        = libusb_alloc_transfer(0);
 
@@ -601,11 +604,9 @@ static int add_adapter(void *data, struct libusb_device *dev)
 
    adapter->hid = hid;
 
-   if (adapter->endpoint_in_max_size > (int)sizeof(adapter->data))
-      adapter->endpoint_in_max_size = (int)sizeof(adapter->data);
    libusb_fill_interrupt_transfer(adapter->in_transfer, adapter->handle,
-         (unsigned char)adapter->endpoint_in, adapter->data,
-         adapter->endpoint_in_max_size, libusb_adapter_in_cb, adapter, 0);
+         (unsigned char)ep.endpoint_in, (unsigned char*)(adapter + 1),
+         ep.endpoint_in_max_size, libusb_adapter_in_cb, adapter, 0);
    if (libusb_submit_transfer(adapter->in_transfer) != LIBUSB_SUCCESS)
    {
       RARCH_ERR("[libusb] Error starting reads from the adapter.\n");
