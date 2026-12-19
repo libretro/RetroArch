@@ -4607,51 +4607,26 @@ static void frontend_unix_destroy_signal_handler_state(void)
 
 #ifdef ANDROID
 #ifdef HAVE_VULKAN
-/* Whether the device declares Vulkan 1.1 or later, from
- * PackageManager.hasSystemFeature("android.hardware.vulkan.version",
- * 0x00401000).  The feature is what the device's Vulkan driver passed
- * conformance at, so it is read from the system rather than by loading
- * the driver and creating an instance.  The (String, int) overload is
- * API 24; nothing older declares a Vulkan version at all. */
+/* Only resolve this on a defaults reset or first start. Query the
+ * declared version without loading a driver or creating an instance. */
 static bool android_has_vulkan_1_1(JNIEnv *env, jobject activity)
 {
    jclass activity_class;
-   jclass pm_class;
-   jmethodID get_package_manager;
-   jmethodID has_feature;
-   jobject pm;
-   jstring name;
-   jboolean ret = JNI_FALSE;
+   jmethodID method;
+   jboolean supported;
 
-   activity_class      = (*env)->GetObjectClass(env, activity);
-   get_package_manager = (*env)->GetMethodID(env, activity_class,
-         "getPackageManager", "()Landroid/content/pm/PackageManager;");
+   if (!activity)
+      return false;
+   activity_class = (*env)->GetObjectClass(env, activity);
+   if (android_env_exception(env, "Vulkan activity class") || !activity_class)
+      return false;
+   method = (*env)->GetMethodID(env, activity_class, "hasVulkan11", "()Z");
    (*env)->DeleteLocalRef(env, activity_class);
-   if (android_env_exception(env, "getPackageManager lookup"))
+   if (android_env_exception(env, "hasVulkan11 lookup") || !method)
       return false;
 
-   pm = (*env)->CallObjectMethod(env, activity, get_package_manager);
-   if (android_env_exception(env, "getPackageManager") || !pm)
-      return false;
-
-   pm_class    = (*env)->GetObjectClass(env, pm);
-   has_feature = (*env)->GetMethodID(env, pm_class,
-         "hasSystemFeature", "(Ljava/lang/String;I)Z");
-   (*env)->DeleteLocalRef(env, pm_class);
-   if (!android_env_exception(env, "hasSystemFeature lookup"))
-   {
-      if ((name = (*env)->NewStringUTF(env,
-                  "android.hardware.vulkan.version")))
-      {
-         ret = (*env)->CallBooleanMethod(env, pm, has_feature, name,
-               (jint)0x00401000);
-         if (android_env_exception(env, "hasSystemFeature"))
-            ret = JNI_FALSE;
-         (*env)->DeleteLocalRef(env, name);
-      }
-   }
-   (*env)->DeleteLocalRef(env, pm);
-   return ret != JNI_FALSE;
+   supported = (*env)->CallBooleanMethod(env, activity, method);
+   return !android_env_exception(env, "hasVulkan11") && supported == JNI_TRUE;
 }
 #endif
 

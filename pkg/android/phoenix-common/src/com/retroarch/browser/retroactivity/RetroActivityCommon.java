@@ -1776,6 +1776,14 @@ public class RetroActivityCommon extends NativeActivity
     return display;
   }
 
+  /** The versioned feature query is available from Android 7.0. */
+  public boolean hasVulkan11()
+  {
+    return Build.VERSION.SDK_INT >= Build.VERSION_CODES.N
+        && getPackageManager().hasSystemFeature(
+            android.content.pm.PackageManager.FEATURE_VULKAN_HARDWARE_VERSION, 0x00401000);
+  }
+
   /**
    * The display's peak luminance in nits, as its HDR capabilities
    * report it (API 24); 0 where the display reports none or is not HDR.
