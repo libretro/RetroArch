@@ -4627,6 +4627,16 @@ static void menu_aspect_frame(void *ctx, unsigned dims, int x, int y, int u,
    menu_diagram_frame(ctx, dims, x - w / 2, y - h / 2, w, h, u, color, rect);
 }
 
+/* Position within one display refresh, saturating at its right edge. */
+static int menu_delay_offset(float fraction, int width)
+{
+   if (!(fraction > 0.0f))
+      return 0;
+   if (fraction >= 1.0f)
+      return width;
+   return MAX(1, (int)(fraction * width + 0.5f));
+}
+
 void menu_fixed_diagram_draw(const menu_entry_t *entry, void *ctx, unsigned dims, int x, int y,
       unsigned unit, uint32_t color, uint32_t idle, menu_grid_rect_t rect)
 {
@@ -4634,6 +4644,39 @@ void menu_fixed_diagram_draw(const menu_entry_t *entry, void *ctx, unsigned dims
    unsigned first = 0, held, result;
    unsigned pad, i;
    int u = (int)unit;
+   if (entry->enum_idx == MENU_ENUM_LABEL_VIDEO_HARD_SYNC_FRAMES)
+   {
+      unsigned lead = MIN(settings->uints.video_hard_sync_frames, 3u);
+      /* Align the first CPU and GPU frames, then extend the CPU row. */
+      for (i = 0; i <= lead; i++)
+         rect(ctx, dims, x + (7 * (int)i - 13) * u, y - 3 * u, 5 * u, 3 * u, color);
+      rect(ctx, dims, x - 13 * u, y + u, 5 * u, 3 * u, color);
+      return;
+   }
+   if (entry->enum_idx == MENU_ENUM_LABEL_VIDEO_FRAME_DELAY)
+   {
+      unsigned delay = settings->uints.video_frame_delay;
+      bool automatic = settings->bools.video_frame_delay_auto;
+      float rate = settings->floats.video_refresh_rate;
+      int left = x - 15 * u;
+      int width = 28 * u;
+      int target;
+      if (!(rate > 0.0f))
+         return;
+      /* Values below 20 are milliseconds. Auto starts at 3/4 of a
+       * refresh when no explicit target is set. */
+      target = menu_delay_offset(delay >= 20 ? delay / 100.0f
+            : (!delay && automatic ? 0.75f : delay * rate / 1000.0f), width);
+      rect(ctx, dims, left, y - u, width + 2 * u, u, idle);
+      rect(ctx, dims, left + target, y - 3 * u, 2 * u, 4 * u, color);
+      if (automatic)
+      {
+         int effective = menu_delay_offset(
+               video_state_get_ptr()->frame_delay_effective * rate / 1000.0f, width);
+         rect(ctx, dims, left + effective, y + 2 * u, 2 * u, 2 * u, color);
+      }
+      return;
+   }
    if (entry->enum_idx == MENU_ENUM_LABEL_VIDEO_SWAP_INTERVAL
          || entry->enum_idx == MENU_ENUM_LABEL_VIDEO_BLACK_FRAME_INSERTION
          || entry->enum_idx == MENU_ENUM_LABEL_VIDEO_BFI_DARK_FRAMES)
