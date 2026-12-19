@@ -1839,15 +1839,15 @@ static void menu_filebrowser_row_extension(menu_filebrowser_rows_t *rows)
 /* Consume the walk's existing sort key before the source is released.
  * Keep dates in local calendar order and sizes in tenths of a binary unit. */
 static void menu_filebrowser_sort_value(file_list_t *list,
-      const struct string_list_elem *elem, enum menu_dirwalk_sort mode)
+      int64_t key, enum menu_dirwalk_sort mode)
 {
    struct item_file *item = &list->list[list->size - 1];
    menu_file_list_cbs_t *cbs = (menu_file_list_cbs_t*)item->actiondata;
-   if (!elem->userdata || !cbs || !menu_entry_is_filename(item->type))
+   if (!cbs || !menu_entry_is_filename(item->type))
       return;
    if (mode == MENU_DIRWALK_SORT_DATE || mode == MENU_DIRWALK_SORT_DATE_DESC)
    {
-      int64_t stamp = *(const int64_t*)elem->userdata;
+      int64_t stamp = key;
       time_t t = (time_t)stamp;
       struct tm date;
       if ((int64_t)t != stamp || !rtime_localtime(&t, &date)
@@ -1859,7 +1859,7 @@ static void menu_filebrowser_sort_value(file_list_t *list,
    }
    else if (mode == MENU_DIRWALK_SORT_SIZE || mode == MENU_DIRWALK_SORT_SIZE_DESC)
    {
-      int64_t bytes = *(const int64_t*)elem->userdata;
+      int64_t bytes = key;
       unsigned unit = 2, fraction = 0;
       if (bytes < 0)
          return;
@@ -1886,17 +1886,21 @@ static void menu_filebrowser_rows_step(menu_filebrowser_rows_t *rows)
    while (rows->index < rows->source.size && n < row_limit)
    {
       int appended;
+      int64_t key;
+      bool have_key;
       struct string_list_elem *elem = &rows->source.elems[rows->index];
       if (n && !(n & 15)
             && CPU_FEATURES_MARK_TO_USEC(CPU_FEATURES_MARK() - mark) >= 2000)
          break;
+      /* Adoption clears elem->data. Read the key while its name is live. */
+      have_key = rows->extensions && dir_list_name_stat(elem, &key);
       appended = filebrowser_append_row(&rows->list, elem->data, &elem->data,
-            elem->attr.i,
+            dir_list_name_type(elem->attr.i),
             rows->type_default, (enum menu_displaylist_ctl_state)rows->type_data,
             rows->browser_type, false, rows->media, rows->images,
             (const menu_row_term_t*)(rows + 1), rows->search_count);
-      if (appended > 0 && rows->extensions && elem->userdata)
-         menu_filebrowser_sort_value(&rows->list, elem, rows->sort_mode);
+      if (appended > 0 && have_key)
+         menu_filebrowser_sort_value(&rows->list, key, rows->sort_mode);
       free(elem->data);
       free(elem->userdata);
       elem->userdata = NULL;
@@ -2321,6 +2325,8 @@ static int filebrowser_parse(
    {
       const char *name;
       char **adopt = NULL;
+      int64_t key;
+      bool have_key = false;
       int attr;
       if (cached)
       {
@@ -2330,7 +2336,9 @@ static int filebrowser_parse(
       else
       {
          name = str_list.elems[i].data;
-         attr = str_list.elems[i].attr.i;
+         attr = dir_list_name_type(str_list.elems[i].attr.i);
+         have_key = content_browser && !path_is_compressed
+               && dir_list_name_stat(&str_list.elems[i], &key);
          if (!walk_preview)
             adopt = &str_list.elems[i].data;
       }
@@ -2344,8 +2352,8 @@ static int filebrowser_parse(
          if (cached)
             ((menu_file_list_cbs_t*)info_list->list[info_list->size - 1].actiondata)
                ->file_extension_state = menu_filebrowser_cached_files(cached)[i].extension;
-         else if (content_browser && str_list.elems[i].userdata && !path_is_compressed)
-            menu_filebrowser_sort_value(info_list, &str_list.elems[i], sort_mode);
+         else if (have_key)
+            menu_filebrowser_sort_value(info_list, key, sort_mode);
       }
    }
 

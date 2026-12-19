@@ -146,7 +146,9 @@ bool menu_dirwalk_horizontal_playlists(const char *dir, bool include_hidden,
  * consumes the result.  A request with any other identity cancels
  * whatever was pending first.
  * FILEBROWSER_PROGRESSIVE returns basenames for direct row adoption
- * on both DONE and PREVIEW. It permits a PREVIEW while a threaded task
+ * on both DONE and PREVIEW. Decode file types with dir_list_name_type()
+ * and size/date keys with dir_list_name_stat() before adopting the name.
+ * It permits a PREVIEW while a threaded task
  * continues; the same batch can be borrowed again on refresh.
  * Its strings belong to that task: consume them before
  * task_queue_check() or cancel, and do not free the borrowed list.

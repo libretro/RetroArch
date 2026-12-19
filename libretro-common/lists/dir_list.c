@@ -23,6 +23,7 @@
 #include <retro_posix_source.h>
 
 #include <stdlib.h>
+#include <limits.h>
 #include <string.h>
 #include <ctype.h>
 
@@ -726,6 +727,7 @@ struct dir_list_iter
    bool                done;
    bool                collect_stat;
    bool                collect_mtime;
+   bool                name_stat;
    bool                failed;
 };
 
@@ -878,6 +880,14 @@ void dir_list_iter_collect_stat(dir_list_iter_t *iter, bool mtime)
    iter->collect_mtime = mtime;
 }
 
+void dir_list_iter_collect_name_stat(dir_list_iter_t *iter, bool mtime)
+{
+   if (iter->path || !iter->list)
+      return;
+   dir_list_iter_collect_stat(iter, mtime);
+   iter->name_stat = true;
+}
+
 int dir_list_iter_step(dir_list_iter_t *iter,
       bool (*within_budget)(void *userdata), void *userdata)
 {
@@ -1015,21 +1025,40 @@ int dir_list_iter_step(dir_list_iter_t *iter,
                iter->lengths, iter->include_compressed, &attr.i))
          continue;
 
-      if (!dir_list_iter_emit(iter, candidate, _len, attr))
-         goto fail;
       if (iter->collect_stat && (iter->collect_mtime || attr.i != RARCH_DIRECTORY))
       {
          int64_t size, mtime;
          if (retro_dirent_stat(entry, &size, &mtime))
          {
-            int64_t *key = (int64_t*)malloc(sizeof(*key));
-            if (key)
+            int64_t key = iter->collect_mtime ? mtime : size;
+            /* Three low bits hold the file type. Fall back to the
+             * ordinary owned key if the offset or type cannot fit. */
+            if (iter->name_stat && _len < (INT_MAX >> 3) && (unsigned)attr.i < 8)
             {
-               *key = iter->collect_mtime ? mtime : size;
-               iter->list->elems[iter->list->size - 1].userdata = key;
+               char *stored;
+               attr.i = -1 - (int)(((_len + 1) << 3) | attr.i);
+               stored = string_list_append_alloc(iter->list, _len + sizeof(key), attr);
+               if (!stored)
+                  goto fail;
+               memcpy(stored, name, _len + 1);
+               memcpy(stored + _len + 1, &key, sizeof(key));
+               continue;
             }
+            if (!dir_list_iter_emit(iter, candidate, _len, attr))
+               goto fail;
+            {
+               int64_t *owned = (int64_t*)malloc(sizeof(*owned));
+               if (owned)
+               {
+                  *owned = key;
+                  iter->list->elems[iter->list->size - 1].userdata = owned;
+               }
+            }
+            continue;
          }
       }
+      if (!dir_list_iter_emit(iter, candidate, _len, attr))
+         goto fail;
    }
 
    iter->done = true;

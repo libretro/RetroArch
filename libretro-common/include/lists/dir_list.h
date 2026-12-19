@@ -24,7 +24,10 @@
 #define __LIBRETRO_SDK_DIR_LIST_H
 
 #include <retro_common_api.h>
+#include <retro_inline.h>
 #include <boolean.h>
+#include <stdint.h>
+#include <string.h>
 
 #include <lists/string_list.h>
 
@@ -116,6 +119,32 @@ dir_list_iter_t *dir_list_iter_new_sink(const char *dir, const char *ext,
 /* Optionally attach an owned int64_t to each entry's userdata during
  * enumeration. Missing metadata leaves userdata NULL. */
 void dir_list_iter_collect_stat(dir_list_iter_t *iter, bool mtime);
+
+/* Opt-in flat name walks only. Successful stat keys follow the NUL in
+ * the name allocation. Use these accessors instead of reading attr.i
+ * directly. A negative attribute encodes the byte offset and file type
+ * without growing string_list_elem, including on 32-bit targets. */
+void dir_list_iter_collect_name_stat(dir_list_iter_t *iter, bool mtime);
+
+static INLINE int dir_list_name_type(int attr)
+{
+   return attr < 0 ? ((-1 - attr) & 7) : attr;
+}
+
+static INLINE bool dir_list_name_stat(const struct string_list_elem *elem, int64_t *key)
+{
+   int attr = elem->attr.i;
+   if (attr < 0)
+   {
+      /* The filename need not end on an aligned address. */
+      memcpy(key, elem->data + ((-1 - attr) >> 3), sizeof(*key));
+      return true;
+   }
+   if (!elem->userdata)
+      return false;
+   *key = *(const int64_t*)elem->userdata;
+   return true;
+}
 
 /**
  * dir_list_iter_step:

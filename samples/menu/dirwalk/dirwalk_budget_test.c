@@ -455,11 +455,78 @@ static bool check_parity(const char *dir, const char *lane)
    return true;
 }
 
+/* Compare the progressive representation with independently owned stat
+ * keys. The small fixture stays below the preview publication threshold. */
+static bool check_stat_names(const char *dir)
+{
+   static const enum menu_dirwalk_sort modes[] = {
+      MENU_DIRWALK_SORT_SIZE, MENU_DIRWALK_SORT_SIZE_DESC,
+      MENU_DIRWALK_SORT_DATE, MENU_DIRWALK_SORT_DATE_DESC
+   };
+   size_t pass;
+   for (pass = 0; pass < sizeof(modes) / sizeof(modes[0]); pass++)
+   {
+      struct string_list *ref = drive_to_done(dir, "bin", true, false,
+            false, modes[pass], MENU_DIRWALK_TAG_FILEBROWSER, NULL, NULL);
+      struct string_list *names = drive_to_done(dir, "bin", true, false,
+            false, modes[pass], MENU_DIRWALK_TAG_FILEBROWSER_PROGRESSIVE, NULL, NULL);
+      bool ok = ref && names && ref->size == names->size;
+      size_t i, keys = 0;
+      for (i = 0; ok && i < ref->size; i++)
+      {
+         const struct string_list_elem *a = &ref->elems[i];
+         const struct string_list_elem *b = &names->elems[i];
+         int64_t key;
+         bool present = dir_list_name_stat(b, &key);
+         ok = !b->userdata && a->attr.i == dir_list_name_type(b->attr.i)
+               && !strcmp(path_basename_nocompression(a->data), b->data)
+               && present == (a->userdata != NULL)
+               && (!present || key == *(const int64_t*)a->userdata);
+         if (present)
+            keys++;
+      }
+      string_list_free(ref);
+      string_list_free(names);
+      if (!ok || !keys)
+         return false;
+   }
+   fprintf(stderr, "[pass] inline size/date keys and file types\n");
+   return true;
+}
+
+#ifdef RETRO_ATOMIC_HAS_PTR
+/* Exercise unaligned 64-bit keys, plus a missing key that sorts last. */
+static int RETRO_CALLCONV preview_stat(struct retro_vfs_dir_handle *dir,
+      int64_t *size, int64_t *mtime)
+{
+   (void)dir;
+   *size = ((int64_t)1 << 40) + preview_fixture_dir.pos;
+   *mtime = 0;
+   return preview_fixture_dir.pos != 2;
+}
+
+static bool check_preview_sizes(const struct string_list *list)
+{
+   size_t i;
+   int64_t key;
+   for (i = 0; i + 1 < list->size; i++)
+   {
+      const struct string_list_elem *elem = &list->elems[i];
+      int64_t pos = i + 2 == list->size ? 1 : (int64_t)(list->size - i);
+      if (elem->userdata || !dir_list_name_stat(elem, &key)
+            || key != ((int64_t)1 << 40) + pos)
+         return false;
+   }
+   return !strcmp(list->elems[i].data, "z_0001.rom")
+         && !dir_list_name_stat(&list->elems[i], &key);
+}
+#endif
+
 static bool test_progressive_walk(void)
 {
 #ifdef RETRO_ATOMIC_HAS_PTR
    unsigned pass;
-   for (pass = 0; pass < 3; pass++)
+   for (pass = 0; pass < 5; pass++)
    {
       struct string_list *preview = NULL, *full = NULL;
       const char *borrowed = NULL;
@@ -467,9 +534,21 @@ static bool test_progressive_walk(void)
       enum menu_dirwalk_status status;
       bool ok = false;
       size_t i;
+      bool sizes = pass >= 3;
+      bool cancel = pass == 1 || pass == 2 || pass == 4;
+      enum menu_dirwalk_sort mode = sizes ? MENU_DIRWALK_SORT_SIZE_DESC
+                                          : MENU_DIRWALK_SORT_DIR_FIRST;
       if (!preview_fixture_start()) return false;
+      if (sizes)
+      {
+         struct retro_vfs_interface_info info;
+         preview_fixture_vfs.dirent_stat = preview_stat;
+         info.required_interface_version = 5;
+         info.iface = &preview_fixture_vfs;
+         dirent_vfs_init(&info);
+      }
       status = menu_dirwalk_request(PREVIEW_FIXTURE_PATH, NULL, true, false,
-            false, MENU_DIRWALK_SORT_DIR_FIRST,
+            false, mode,
             MENU_DIRWALK_TAG_FILEBROWSER_PROGRESSIVE, &preview);
       if (status != MENU_DIRWALK_PENDING
             || !preview_fixture_wait(&preview_fixture_blocked)) goto finish;
@@ -484,16 +563,17 @@ static bool test_progressive_walk(void)
          goto finish;
       }
       status = menu_dirwalk_request(PREVIEW_FIXTURE_PATH, NULL, true, false,
-            false, MENU_DIRWALK_SORT_DIR_FIRST,
+            false, mode,
             MENU_DIRWALK_TAG_FILEBROWSER_PROGRESSIVE, &preview);
       if (status != MENU_DIRWALK_PREVIEW || !preview || preview->size != 256
             || !menu_dirwalk_preview_active()) goto finish;
       borrowed = preview->elems[0].data;
-      if (strcmp(borrowed, "z_0000.rom")) goto finish;
+      if (strcmp(borrowed, sizes ? "z_0255.rom" : "z_0000.rom")) goto finish;
+      if (sizes && !check_preview_sizes(preview)) goto finish;
       if (menu_dirwalk_request(PREVIEW_FIXTURE_PATH, NULL, true, false, false,
-               MENU_DIRWALK_SORT_DIR_FIRST, MENU_DIRWALK_TAG_FILEBROWSER_PROGRESSIVE,
+               mode, MENU_DIRWALK_TAG_FILEBROWSER_PROGRESSIVE,
                &full) != MENU_DIRWALK_PREVIEW || full != preview) goto finish;
-      if (pass)
+      if (cancel)
       {
          menu_dirwalk_cancel();
          if (menu_dirwalk_preview_active() || menu_dirwalk_pending()) goto finish;
@@ -501,24 +581,29 @@ static bool test_progressive_walk(void)
       preview_fixture_resume();
       if (!preview_fixture_wait(&preview_fixture_closed)) goto finish;
       /* The worker can grow/sort its full list without changing the borrow. */
-      if (!pass && strcmp(preview->elems[0].data, borrowed)) goto finish;
+      if (!cancel && strcmp(preview->elems[0].data, borrowed)) goto finish;
       ok = true;
 finish:
       if (!ok) menu_dirwalk_cancel();
       if (!preview_fixture_finish()) ok = false;
-      if (ok && !pass)
+      if (ok && !cancel)
       {
          full = NULL;
          status = menu_dirwalk_request(PREVIEW_FIXTURE_PATH, NULL, true, false,
-               false, MENU_DIRWALK_SORT_DIR_FIRST,
+               false, mode,
                MENU_DIRWALK_TAG_FILEBROWSER_PROGRESSIVE, &full);
          ok = status == MENU_DIRWALK_DONE && full
                && full->size == PREVIEW_FIXTURE_COUNT && !menu_dirwalk_preview_active();
          if (ok)
          {
-            dir_list_sort_cmp_t cmp = dir_list_sort_cmp(true, false);
-            for (i = 1; i < full->size; i++)
-               if (cmp(&full->elems[i - 1], &full->elems[i]) > 0) ok = false;
+            if (sizes)
+               ok = check_preview_sizes(full);
+            else
+            {
+               dir_list_sort_cmp_t cmp = dir_list_sort_cmp(true, false);
+               for (i = 1; i < full->size; i++)
+                  if (cmp(&full->elems[i - 1], &full->elems[i]) > 0) ok = false;
+            }
             ok = ok && full->elems[768].data == borrowed;
          }
          string_list_free(full);
@@ -908,6 +993,7 @@ int main(int argc, char *argv[])
       fprintf(stderr, "FAIL playlist rows\n");
       goto out_queue;
    }
+   if (!check_stat_names(small_dir)) goto out_queue;
    if (!check_core_rows(small_dir))
    {
       fprintf(stderr, "FAIL core rows\n");
@@ -1184,6 +1270,7 @@ int main(int argc, char *argv[])
       fprintf(stderr, "FAIL playlist rows\n");
       goto out_queue;
    }
+   if (!check_stat_names(small_dir)) goto out_queue;
    if (!check_core_rows(small_dir))
    {
       fprintf(stderr, "FAIL core rows\n");

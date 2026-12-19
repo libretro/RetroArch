@@ -170,12 +170,15 @@ static bool menu_dirwalk_ident_matches(const menu_dirwalk_ident_t *ident,
    return string_is_equal(ident->ext, ext);
 }
 
-static void menu_dirwalk_collect_stat(dir_list_iter_t *iter, unsigned mode)
+static void menu_dirwalk_collect_stat(dir_list_iter_t *iter, unsigned mode, unsigned tag)
 {
-   if (mode == MENU_DIRWALK_SORT_DATE || mode == MENU_DIRWALK_SORT_DATE_DESC)
-      dir_list_iter_collect_stat(iter, true);
-   else if (mode == MENU_DIRWALK_SORT_SIZE || mode == MENU_DIRWALK_SORT_SIZE_DESC)
-      dir_list_iter_collect_stat(iter, false);
+   bool date = mode == MENU_DIRWALK_SORT_DATE || mode == MENU_DIRWALK_SORT_DATE_DESC;
+   if (!date && mode != MENU_DIRWALK_SORT_SIZE && mode != MENU_DIRWALK_SORT_SIZE_DESC)
+      return;
+   if (tag == MENU_DIRWALK_TAG_FILEBROWSER_PROGRESSIVE)
+      dir_list_iter_collect_name_stat(iter, date);
+   else
+      dir_list_iter_collect_stat(iter, date);
 }
 
 /* The comparator travels with the walk. Never read live menu settings
@@ -183,20 +186,21 @@ static void menu_dirwalk_collect_stat(dir_list_iter_t *iter, unsigned mode)
 static int menu_dirwalk_compare(const struct string_list_elem *a,
       const struct string_list_elem *b, bool metadata, bool extension, bool desc)
 {
-   bool folder = a->attr.i == RARCH_DIRECTORY;
+   int type_a = metadata ? dir_list_name_type(a->attr.i) : a->attr.i;
+   int type_b = metadata ? dir_list_name_type(b->attr.i) : b->attr.i;
+   bool folder = type_a == RARCH_DIRECTORY;
    int order = 0;
-   if (folder != (b->attr.i == RARCH_DIRECTORY))
+   if (folder != (type_b == RARCH_DIRECTORY))
       return folder ? -1 : 1;
    if (metadata)
    {
-      if ((a->userdata == NULL) != (b->userdata == NULL))
-         return a->userdata ? -1 : 1;
-      if (a->userdata)
-      {
-         int64_t x = *(const int64_t*)a->userdata;
-         int64_t y = *(const int64_t*)b->userdata;
+      int64_t x, y;
+      bool have_a = dir_list_name_stat(a, &x);
+      bool have_b = dir_list_name_stat(b, &y);
+      if (have_a != have_b)
+         return have_a ? -1 : 1;
+      if (have_a)
          order = (x > y) - (x < y);
-      }
    }
    else if (extension && !folder)
       order = strcasecmp(path_get_extension(a->data), path_get_extension(b->data));
@@ -407,7 +411,10 @@ static bool menu_dirwalk_sort_begin(menu_dirwalk_task_state_t *state)
     * by the first steps), not at every compare */
    if (state->list)
    {
-      state->sort_shift = dir_list_sort_shift(state->list);
+      /* Progressive names have no prefix. Their stat offsets are
+       * relative to the allocation base throughout the merge. */
+      if (state->tag != MENU_DIRWALK_TAG_FILEBROWSER_PROGRESSIVE)
+         state->sort_shift = dir_list_sort_shift(state->list);
       if (state->sort_mode <= MENU_DIRWALK_SORT_IGNORE_EXT)
          state->sort_keys = dir_list_sort_keys_new(state->list);
    }
@@ -520,7 +527,7 @@ static void menu_dirwalk_task_run(retro_task_t *task)
          task_set_flags(task, RETRO_TASK_FLG_FINISHED, true);
          return;
       }
-      menu_dirwalk_collect_stat(state->iter, state->sort_mode);
+      menu_dirwalk_collect_stat(state->iter, state->sort_mode, state->tag);
    }
    if (state->discover)
    {
@@ -964,7 +971,7 @@ static enum menu_dirwalk_status menu_dirwalk_request_internal(
       return MENU_DIRWALK_FAILED;
    }
 
-   menu_dirwalk_collect_stat(iter, sort_mode);
+   menu_dirwalk_collect_stat(iter, sort_mode, tag);
    /* Fast path: one budgeted pass, synchronously.  The iterator
     * consults the window between entries with a one-entry floor, so
     * this single call walks as much as the shared window allows -
