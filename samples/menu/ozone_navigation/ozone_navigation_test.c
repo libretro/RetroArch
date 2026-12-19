@@ -1539,6 +1539,7 @@ static void check_settings_search_pointer(ozone_handle_t *ozone,
    static ozone_node_t nodes[2];
    unsigned i;
    cbs.action_select = record_settings_tap;
+   cbs.action_start = record_settings_tap;
    ozone->last_dims = VIDEO_SCALE_PACK(800, 600);
    ozone->dimensions.header_height = 60;
    ozone->dimensions.entry_padding_horizontal_half = 20;
@@ -1557,15 +1558,33 @@ static void check_settings_search_pointer(ozone_handle_t *ozone,
       ozone->flags |= OZONE_FLAG_CURSOR_IN_SIDEBAR;
       menu->selection_ptr = 0;
       settings_taps = 0;
+      menu_ctx_ozone.pointer_down(ozone, 178, 195, 0, NULL, &entry, 0);
+      ozone_pointer_up(ozone, 202, 195, 1, MENU_INPUT_GESTURE_TAP, NULL, &entry, 0);
+      CHECK(!settings_taps && (ozone->flags & OZONE_FLAG_CURSOR_IN_SIDEBAR),
+            "a press from the sidebar cannot activate a result");
+
+      /* The touch index may still point to the previous row on press. */
+      menu_ctx_ozone.pointer_down(ozone, 300, 195, 0, NULL, &entry, 0);
       ozone_pointer_up(ozone, 300, 195, 1, MENU_INPUT_GESTURE_TAP, NULL, &entry, 0);
       CHECK(settings_taps == 1 && settings_tapped_row == 1 &&
             !(ozone->flags & OZONE_FLAG_CURSOR_IN_SIDEBAR),
             "one tap from sidebar activates only the touched result");
       settings_taps = 0;
+      menu_ctx_ozone.pointer_down(ozone, 300, 100, 0, NULL, &entry, 0);
+      ozone_pointer_up(ozone, 300, 195, 1, MENU_INPUT_GESTURE_LONG_PRESS, NULL, &entry, 0);
+      CHECK(!settings_taps, "a hold from another result cannot reset the selection");
+      menu_ctx_ozone.pointer_down(ozone, 300, 195, 1, NULL, &entry, 0);
+      ozone_pointer_up(ozone, 300, 195, 1, MENU_INPUT_GESTURE_LONG_PRESS, NULL, &entry, 0);
+      CHECK(settings_taps == 1, "holding the selected result resets it once");
+      settings_taps = 0;
+      menu_ctx_ozone.pointer_down(ozone, 300, 100, 0, NULL, &entry, 0);
       ozone_pointer_up(ozone, 300, 235, 0, MENU_INPUT_GESTURE_TAP, NULL, &entry, 0);
       CHECK(menu->selection_ptr == 1, "blank space preserves the selected result");
+      menu_ctx_ozone.pointer_down(ozone, 300, 195, 1, NULL, &entry, 0);
       ozone_pointer_up(ozone, 300, 235, 1, MENU_INPUT_GESTURE_TAP, NULL, &entry, 0);
+      menu_ctx_ozone.pointer_down(ozone, 300, 195, 1, NULL, &entry, 0);
       ozone_pointer_up(ozone, 190, 195, 1, MENU_INPUT_GESTURE_TAP, NULL, &entry, 0);
+      menu_ctx_ozone.pointer_down(ozone, 300, 195, 1, NULL, &entry, 0);
       ozone_pointer_up(ozone, 300, 195, 1, MENU_INPUT_GESTURE_SHORT_PRESS, NULL, &entry, 0);
       CHECK(!settings_taps, "blank space, padding and a short hold do not activate results");
    }

@@ -599,6 +599,7 @@ enum ozone_handle_flags2
 struct ozone_handle
 {
    menu_input_pointer_t pointer; /* retro_time_t alignment */
+   uintptr_t search_press_node;
    menu_media_controls_t media;
    retro_time_t cursor_old_time;
    retro_time_t draw_entry_hold_until;
@@ -17502,6 +17503,36 @@ static bool ozone_search_result_hit(const ozone_handle_t *ozone,
    return y > top && y < top + OZONE_NODE_HEIGHT(node);
 }
 
+static int ozone_pointer_down(void *userdata, unsigned x, unsigned y,
+      unsigned ptr, menu_file_list_cbs_t *cbs, menu_entry_t *entry, unsigned action)
+{
+   ozone_handle_t *ozone = (ozone_handle_t*)userdata;
+   menu_list_t *list = menu_state_get_ptr()->entries.list;
+   file_list_t *rows;
+   size_t i;
+
+   if (!ozone)
+      return -1;
+
+   ozone->search_press_node = 0;
+   if (!list || !menu_settings_search_active() ||
+       (int)y <= ozone->dimensions.header_height ||
+       y >= VIDEO_SCALE_H(ozone->last_dims) - ozone->dimensions.footer_height)
+      return 0;
+
+   /* Touch hover can still refer to the previous row on pointer down.
+    * Resolve the press before scrolling can move another row under it. */
+   rows = MENU_LIST_GET_SELECTION(list, 0);
+   for (i = ozone->first_onscreen_entry; rows && i < rows->size &&
+        i <= ozone->last_onscreen_entry; i++)
+      if (ozone_search_result_hit(ozone, rows, (unsigned)i, x, y))
+      {
+         ozone->search_press_node = (uintptr_t)rows->list[i].userdata;
+         break;
+      }
+   return 0;
+}
+
 static int ozone_pointer_up(void *userdata,
       unsigned x,
       unsigned y,
@@ -17524,8 +17555,13 @@ static int ozone_pointer_up(void *userdata,
    settings_t *settings              = config_get_ptr();
    bool ozone_collapse_sidebar       = settings->bools.ozone_collapse_sidebar;
 
+   uintptr_t press_node;
+
    if (!ozone)
       return -1;
+
+   press_node = ozone->search_press_node;
+   ozone->search_press_node = 0;
 
    if (ozone->more_open)
    {
@@ -17619,7 +17655,8 @@ static int ozone_pointer_up(void *userdata,
                && ((int)x < (int)((float)width - ozone->animations.thumbnail_bar_position)))
          {
             bool search = menu_settings_search_active();
-            if (search && !ozone_search_result_hit(ozone, selection_buf, ptr, x, y))
+            if (search && (press_node != (uintptr_t)selection_buf->list[ptr].userdata ||
+                  !ozone_search_result_hit(ozone, selection_buf, ptr, x, y)))
                return 0;
             if (ozone_uses_cover_details(ozone)
                   && !(ozone->flags & OZONE_FLAG_CURSOR_IN_SIDEBAR)
@@ -17730,7 +17767,8 @@ static int ozone_pointer_up(void *userdata,
                && (ptr < entries_end)
                && (ptr == selection)
                && (!menu_settings_search_active() ||
-                     ozone_search_result_hit(ozone, selection_buf, ptr, x, y))
+                     (press_node == (uintptr_t)selection_buf->list[ptr].userdata &&
+                      ozone_search_result_hit(ozone, selection_buf, ptr, x, y)))
                && ((int)x > ozone->dimensions_sidebar_width + ozone->sidebar_offset)
                && ((int)x < width - ozone->animations.thumbnail_bar_position))
             return ozone_menu_entry_action(ozone,
@@ -17805,7 +17843,7 @@ menu_ctx_driver_t menu_ctx_ozone = {
    ozone_osk_pointer_over_textbox,
    ozone_update_savestate_thumbnail_path,
    ozone_update_savestate_thumbnail_image,
-   NULL,                         /* pointer_down */
+   ozone_pointer_down,           /* pointer_down */
    ozone_pointer_up,
    ozone_menu_entry_action,
    ozone_wheel_scroll
