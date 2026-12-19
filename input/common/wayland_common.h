@@ -207,6 +207,8 @@ typedef struct output_info
    unsigned logical_dims;
    struct zxdg_output_v1 *xdg_output;
    unsigned scale;
+   /* Turned 90 or 270: the mode's width is the logical height */
+   bool rotated;
    /* wl_output v4's name, as gfx_ctx_wl_connector_code() has it */
    unsigned connector;
    char *make;

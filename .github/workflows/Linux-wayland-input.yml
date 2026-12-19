@@ -33,6 +33,7 @@ on:
       - 'gfx/video_windows.*'
       - 'samples/settings/video_screens/**'
       - 'samples/input/wayland_smoke/**'
+      - '.github/workflows/scripts/wayland-fullscreen-scale.sh'
       - 'samples/input/windows_wine_smoke/smoke_core.c'
       - '.github/workflows/Linux-wayland-input.yml'
   pull_request:
@@ -49,6 +50,7 @@ on:
       - 'gfx/video_windows.*'
       - 'samples/settings/video_screens/**'
       - 'samples/input/wayland_smoke/**'
+      - '.github/workflows/scripts/wayland-fullscreen-scale.sh'
       - 'samples/input/windows_wine_smoke/smoke_core.c'
       - '.github/workflows/Linux-wayland-input.yml'
   workflow_dispatch:
@@ -140,6 +142,12 @@ jobs:
         run: |
           set -eu
           timeout 600 samples/input/wayland_smoke/run.sh
+
+      - name: Fullscreen size on scaled and rotated outputs
+        shell: bash
+        run: |
+          set -eu
+          timeout 600 sh .github/workflows/scripts/wayland-fullscreen-scale.sh
 
       - name: Save ccache
         # Only master's pushes keep a cache: pull requests restore

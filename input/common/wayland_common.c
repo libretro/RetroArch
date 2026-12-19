@@ -1008,6 +1008,8 @@ static void wl_output_handle_geometry(void *data,
       int transform)
 {
    output_info_t *oi   = (output_info_t*)data;
+   /* 90 and 270, flipped or not, are the odd transforms */
+   oi->rotated         = (transform & 1) != 0;
    /* Sent again whenever the output changes */
    free(oi->make);
    free(oi->model);
@@ -1111,11 +1113,18 @@ static void xdg_output_handle_name(void *data,
    (void)data; (void)xdg_output; (void)name;
 }
 
+static void xdg_output_handle_description(void *data,
+      struct zxdg_output_v1 *xdg_output, const char *description)
+{
+   (void)data; (void)xdg_output; (void)description;
+}
+
 static const struct zxdg_output_v1_listener xdg_output_listener = {
    xdg_output_handle_logical_position,
    xdg_output_handle_logical_size,
    xdg_output_handle_done,
    xdg_output_handle_name,
+   xdg_output_handle_description,
 };
 
 static void wl_setup_xdg_output(gfx_ctx_wayland_data_t *wl, output_info_t *oi)
@@ -1293,6 +1302,8 @@ static void wl_registry_handle_global_remove(void *data,
             zxdg_output_v1_destroy(od->output->xdg_output);
             od->output->xdg_output = NULL;
          }
+         /* Nothing updates it any more */
+         od->output->logical_dims = 0;
       }
       zxdg_output_manager_v1_destroy(wl->xdg_output_manager);
       wl->xdg_output_manager = NULL;
