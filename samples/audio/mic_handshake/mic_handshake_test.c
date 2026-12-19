@@ -640,11 +640,14 @@ static void resampler_choice_case(void)
                the_mic->resampler_data ? " float" : "");
          failures++;
       }
-      if ((!cases[c].f32 && mic_driver_st.input_frames_length !=
-               AUDIO_CHUNK_SIZE_NONBLOCKING * mic_driver_get_sample_size(the_mic))
-            || !!mic_driver_st.dual_mono_frames != cases[c].f32
-            || !!mic_driver_st.dual_mono_frames_int16 != cases[c].f32)
-         failures++;
+      {
+         bool stereo = cases[c].f32 && !sinc_resampler_has_mono(the_mic->resampler_data);
+         if ((!stereo && mic_driver_st.input_frames_length !=
+                  AUDIO_CHUNK_SIZE_NONBLOCKING * mic_driver_get_sample_size(the_mic))
+               || !!mic_driver_st.dual_mono_frames != stereo
+               || !!mic_driver_st.dual_mono_frames_int16 != stereo)
+            failures++;
+      }
       if (cases[c].i16 || cases[c].fl)
       {
          pthread_t dev;
@@ -1038,9 +1041,70 @@ static unsigned sinc_mono_compare(double ratio, enum sinc_int16_quality quality)
    return bad;
 }
 
+static unsigned sinc_float_compare(double ratio, enum resampler_quality quality)
+{
+   retro_microphone_t mic = {0};
+   unsigned mask = (unsigned)cpu_features_get();
+   void *ref = sinc_resampler.init(NULL, ratio, quality, mask);
+   float mono[31], stereo[62], out[256];
+   int16_t got[64];
+   unsigned i, pass, bad = 0;
+
+   mic.resampler = &sinc_resampler;
+   mic.resampler_data = sinc_resampler.init(NULL, ratio, quality, mask);
+   if (!ref || !mic.resampler_data)
+      abort();
+   if (!sinc_resampler_has_mono(mic.resampler_data))
+   {
+      sinc_resampler.free(ref);
+      sinc_resampler.free(mic.resampler_data);
+      return 0;
+   }
+   mic.outgoing_size = 64;
+   if (!retro_spsc_init(&mic.outgoing_samples, 64))
+      abort();
+   for (pass = 0; pass < 160; pass++)
+   {
+      struct resampler_data data = {0};
+      size_t cap = pass % 17;
+      size_t direct, queued, sent;
+      for (i = 0; i < 31; i++)
+         mono[i] = stereo[2*i] = stereo[2*i+1] = (int16_t)((pass * 31 + i) * 7919) / 30000.0f;
+      data.data_in = stereo;
+      data.data_out = out;
+      data.input_frames = 1 + pass % 31;
+      data.output_frames = 0;
+      data.ratio = ratio;
+      sinc_resampler.process(ref, &data);
+      direct = MIN(cap, data.output_frames);
+      queued = MIN(32, data.output_frames - direct);
+      sent = microphone_resample_mono(&mic, mono, data.input_frames, data.ratio, cap ? got : NULL, cap);
+      if (sent != (cap ? direct : queued)
+            || retro_spsc_read_avail(&mic.outgoing_samples) != queued * sizeof(*got)
+            || retro_spsc_read(&mic.outgoing_samples, got + direct, queued * sizeof(*got))
+                  != queued * sizeof(*got))
+         bad++;
+      for (i = 0; i < direct + queued; i++)
+         if (got[i] != audio_float_to_s16_sat(out[2*i]))
+            bad++;
+   }
+   retro_spsc_free(&mic.outgoing_samples);
+   sinc_resampler.free(ref);
+   sinc_resampler.free(mic.resampler_data);
+
+   return bad;
+}
+
 static void sinc_mono_case(void)
 {
    unsigned q, bad = 0;
+   for (q = RESAMPLER_QUALITY_LOWEST; q <= RESAMPLER_QUALITY_NORMAL; q++)
+   {
+      enum resampler_quality quality = (enum resampler_quality)q;
+      bad += sinc_float_compare(0.5, quality);
+      bad += sinc_float_compare(48000.0 / 44100, quality);
+      bad += sinc_float_compare(3.75, quality);
+   }
    for (q = 0; q <= SINC_INT16_QUALITY_HIGHEST; q++)
    {
       enum sinc_int16_quality quality = (enum sinc_int16_quality)q;

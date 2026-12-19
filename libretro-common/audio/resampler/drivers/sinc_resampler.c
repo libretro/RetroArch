@@ -22,6 +22,11 @@
 
 /* Bog-standard windowed SINC implementation. */
 
+/* Check build flags before the local GCC fast-math pragma. */
+#if defined(__SSE__) && !defined(__FAST_MATH__) && !defined(__FMA__) && !defined(__FMA4__)
+#define SINC_MONO_SSE
+#endif
+
 #if defined(__GNUC__) && defined(__OPTIMIZE__) && !defined(__clang__)
 #pragma GCC push_options
 #pragma GCC optimize ("fast-math")
@@ -2099,4 +2104,130 @@ retro_resampler_t sinc_resampler = {
 #else
 #pragma GCC pop_options
 #endif
+#endif
+
+/* Keep the mono sum outside the local fast-math pragma. In builds
+ * allowing reassociation or fused products the unrolled sum may round
+ * differently from the stereo kernel. Retain stereo in those builds. */
+#if defined(__GNUC__) && !defined(__clang__) && defined(SINC_MONO_SSE)
+#pragma GCC push_options
+#pragma GCC optimize ("no-associative-math")
+#endif
+bool sinc_resampler_has_mono(const void *state)
+{
+#ifdef SINC_MONO_SSE
+   const rarch_sinc_resampler_t *re = (const rarch_sinc_resampler_t*)state;
+   return re && ((re->taps == 8 && re->process == resampler_sinc_process_sse_il)
+         || (re->taps == 16 && (re->process == resampler_sinc_process_sse_il
+               || re->process == resampler_sinc_process_sse_il_kaiser)));
+#else
+   (void)state;
+   return false;
+#endif
+}
+
+#ifdef SINC_MONO_SSE
+/* The four-wide interleaved table is already in chronological order.
+ * Accumulate one lane per tap, then add 0+2 and 1+3 in the same order
+ * as the left channel of SINC_IL_SSE_STORE. */
+#if defined(__GNUC__)
+__attribute__((always_inline))
+#endif
+static INLINE int16_t sinc_mono_dot(const float *w, const float *row,
+      unsigned taps, float fraction, bool interpolate)
+{
+   __m128 sum = _mm_setzero_ps();
+   __m128 d   = _mm_set1_ps(fraction);
+   unsigned i;
+   for (i = 0; i < taps; i += 4)
+   {
+      __m128 c = _mm_load_ps(row + i);
+      if (interpolate)
+         c = _mm_add_ps(c, _mm_mul_ps(_mm_load_ps(row + taps + i), d));
+      sum = _mm_add_ps(sum, _mm_mul_ps(_mm_loadu_ps(w + i), c));
+   }
+   sum = _mm_add_ps(sum, _mm_movehl_ps(sum, sum));
+   sum = _mm_add_ss(sum, _mm_shuffle_ps(sum, sum, 1));
+
+   /* Match audio_float_to_s16_sat without branching on the sign. */
+   sum = _mm_and_ps(sum, _mm_cmpord_ss(sum, sum));
+   sum = _mm_mul_ss(sum, _mm_set_ss(32768.0f));
+   sum = _mm_add_ss(sum, _mm_or_ps(_mm_set_ss(0.5f),
+            _mm_and_ps(sum, _mm_set_ss(-0.0f))));
+   sum = _mm_max_ss(sum, _mm_set_ss(-32768.0f));
+   sum = _mm_min_ss(sum, _mm_set_ss(32767.0f));
+   return (int16_t)_mm_cvttss_si32(sum);
+}
+#endif
+
+size_t sinc_resampler_float_mono_s16(void *state, const float **input,
+      size_t *frames, double ratio, int16_t *dst, size_t capacity)
+{
+#ifdef SINC_MONO_SSE
+   rarch_sinc_resampler_t *re = (rarch_sinc_resampler_t*)state;
+   unsigned taps = re->taps;
+   unsigned phases = 1u << (re->phase_bits + re->subphase_bits);
+   bool kaiser = re->process == resampler_sinc_process_sse_il_kaiser;
+   uint32_t step, time = re->time;
+   const float *in = *input;
+   float *history = re->buffer_l;
+   size_t n = *frames, used = 0, out = 0;
+   if (!sinc_resampler_ratio_valid(ratio, re->phase_bits, re->subphase_bits))
+   {
+      *input = NULL;
+      *frames = 0;
+      return 0;
+   }
+   step = phases / ratio;
+   memcpy(history + taps, in, (n < taps ? n : taps) * sizeof(float));
+   for (;;)
+   {
+      const float *w;
+      if (time >= phases)
+      {
+         if (used == n)
+            break;
+         used++;
+         time -= phases;
+         continue;
+      }
+      w = used >= taps ? in + (used - taps) : history + used;
+      if (dst)
+      {
+         unsigned phase = time >> re->subphase_bits;
+         const float *row = re->phase_table + phase * taps;
+         int16_t sample;
+         if (out == capacity)
+            break;
+         if (kaiser)
+            sample = sinc_mono_dot(w, row + phase * taps, 16,
+                  (time & re->subphase_mask) * re->subphase_mod, true);
+         else if (taps == 8)
+            sample = sinc_mono_dot(w, row, 8, 0, false);
+         else
+            sample = sinc_mono_dot(w, row, 16, 0, false);
+         dst[out++] = sample;
+      }
+      time += step;
+   }
+   /* Only consumed input belongs to history. An output can still be
+    * pending after consuming the final input, so keep its end cursor. */
+   if (used >= taps)
+      memcpy(history, in + (used - taps), taps * sizeof(float));
+   else if (used)
+      memmove(history, history + used, taps * sizeof(float));
+   re->time = time;
+   *frames = n - used;
+   *input = time < phases ? in + used : NULL;
+   return out;
+#else
+   (void)state; (void)ratio; (void)dst; (void)capacity;
+   *input = NULL;
+   *frames = 0;
+   return 0;
+#endif
+}
+
+#if defined(__GNUC__) && !defined(__clang__) && defined(SINC_MONO_SSE)
+#pragma GCC pop_options
 #endif

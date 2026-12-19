@@ -238,6 +238,13 @@ typedef struct audio_frame_float
 } audio_frame_float_t;
 
 extern retro_resampler_t sinc_resampler;
+
+/* Only for fresh fixed-rate sinc capture states reporting mono support.
+ * Resume until *input is NULL, even when *frames is zero. NULL dst drops
+ * all remaining output while retaining the input history. */
+bool sinc_resampler_has_mono(const void *state);
+size_t sinc_resampler_float_mono_s16(void *state, const float **input,
+      size_t *frames, double ratio, int16_t *dst, size_t capacity);
 #ifdef HAVE_CC_RESAMPLER
 extern retro_resampler_t CC_resampler;
 #endif

@@ -17717,6 +17717,25 @@ error:
    return microphone_driver_deinit(false);
 }
 
+static bool microphone_uses_mono_resampler(const retro_microphone_t *mic,
+      size_t sample_size)
+{
+   if (sample_size == sizeof(float))
+   {
+#ifdef HAVE_NEAREST_RESAMPLER
+      if (mic->resampler == &nearest_resampler)
+         return true;
+#endif
+      return mic->resampler == &sinc_resampler
+            && sinc_resampler_has_mono(mic->resampler_data);
+   }
+#ifdef HAVE_NEAREST_RESAMPLER
+   if (mic->resampler_int16_process == nearest_resampler_int16_process)
+      return true;
+#endif
+   return mic->resampler_int16_process == sinc_resampler_int16_process;
+}
+
 /**
  *
  * @param microphone Handle to the microphone to init with a context
@@ -17812,14 +17831,8 @@ static bool mic_driver_open_mic_internal(retro_microphone_t* microphone)
                   ? "integer s16 (no float round-trip)" : "float");
    }
 
-   stereo_resampler = !rates_match
-         && microphone->resampler_int16_process != sinc_resampler_int16_process;
-#ifdef HAVE_NEAREST_RESAMPLER
-   if (microphone->resampler_int16_process == nearest_resampler_int16_process
-         || ((microphone->flags & MICROPHONE_FLAG_USE_FLOAT)
-            && microphone->resampler == &nearest_resampler))
-      stereo_resampler = false;
-#endif
+   stereo_resampler = !rates_match && !microphone_uses_mono_resampler(
+         microphone, mic_driver_get_sample_size(microphone));
    if (!mic_driver_allocate_frames(mic_st, stereo_resampler,
             rates_match ? mic_driver_get_sample_size(microphone) :
             (microphone->resampler_data_int16 && microphone->resampler_int16_process
@@ -18059,6 +18072,14 @@ static size_t microphone_mono_span(retro_microphone_t *mic,
       int16_t *dst, size_t capacity)
 {
    size_t n;
+   if (!mic->resampler_data_int16 && mic->resampler == &sinc_resampler)
+   {
+      const float *in = (const float*)*input;
+      n = sinc_resampler_float_mono_s16(mic->resampler_data,
+            &in, frames, ratio, dst, capacity);
+      *input = in;
+      return n;
+   }
 #ifdef HAVE_NEAREST_RESAMPLER
    if (mic->resampler_int16_process != sinc_resampler_int16_process)
    {
@@ -18235,12 +18256,7 @@ static size_t microphone_driver_flush(
    }
    /* Couldn't take the fast path, so let's resample the mic input */
 
-   if (microphone->resampler_int16_process == sinc_resampler_int16_process
-#ifdef HAVE_NEAREST_RESAMPLER
-         || microphone->resampler_int16_process == nearest_resampler_int16_process
-         || (sample_size == sizeof(float) && microphone->resampler == &nearest_resampler)
-#endif
-      )
+   if (microphone_uses_mono_resampler(microphone, sample_size))
       return microphone_resample_mono(microphone,
             mic_st->input_frames, resampler_data.input_frames,
             resampler_data.ratio, dst, num_frames);
