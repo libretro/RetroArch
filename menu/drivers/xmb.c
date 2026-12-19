@@ -6555,6 +6555,8 @@ XMB_NOINLINE static int xmb_draw_item(
             offset = MAX(offset, xmb->font_size * 3.25f);
          else if (entry->enum_idx == MENU_ENUM_LABEL_XMB_ALPHA_FACTOR
                || entry->enum_idx == MENU_ENUM_LABEL_XMB_RIBBON_OPACITY
+               || entry->enum_idx == MENU_ENUM_LABEL_MENU_XMB_THUMBNAIL_SCALE_FACTOR
+               || entry->enum_idx == MENU_ENUM_LABEL_MENU_THUMBNAIL_UPSCALE_THRESHOLD
                || entry->enum_idx == MENU_ENUM_LABEL_MENU_TICKER_SPEED)
             offset = MAX(offset, xmb->font_size * 4.0f);
          w = (unsigned)MAX(0.0f, MIN(value_width - offset, xmb->font_size * 4.0f));
