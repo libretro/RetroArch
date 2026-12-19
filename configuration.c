@@ -9750,6 +9750,35 @@ bool config_load_video_screen_prefs(const char *library_name,
    return true;
 }
 
+/* path_clear() starts a fresh list. Once the first path has been
+ * stored, append subsequent overrides directly to that storage. */
+static bool config_add_override(const char *path, const char *kind)
+{
+   char *list;
+   if (!path_is_valid(path))
+      return false;
+
+   RARCH_LOG("[Override] %s-specific overrides found at \"%s\".\n", kind, path);
+   list = path_get_ptr(RARCH_PATH_CONFIG_OVERRIDE);
+   if (list && *list)
+   {
+      size_t size = path_get_realsize(RARCH_PATH_CONFIG_OVERRIDE);
+      size_t used = strlen(list);
+      /* Preserve the previous prefix limit for an oversized list. */
+      if (used >= size - 2)
+         list[size - 3] = '\0';
+      else
+      {
+         list[used++] = '|';
+         strlcpy(list + used, path, size - used);
+      }
+      RARCH_LOG("[Override] %s-specific overrides stacking on top of previous overrides.\n", kind);
+   }
+   else
+      path_set(RARCH_PATH_CONFIG_OVERRIDE, path);
+   return true;
+}
+
 /**
  * config_load_override:
  *
@@ -9773,22 +9802,16 @@ bool config_load_override(void *data)
 {
    bool loaded;
    const char *a = NULL;
-   char core_path[PATH_MAX_LENGTH];
-   char game_path[PATH_MAX_LENGTH];
-   char content_path[PATH_MAX_LENGTH];
+   char file_path[PATH_MAX_LENGTH];
    char config_directory[DIR_MAX_LENGTH];
-   bool should_append                     = false;
+   bool should_append;
    rarch_system_info_t *sys_info          = (rarch_system_info_t*)data;
    const char *core_name                  = sys_info
       ? sys_info->info.library_name : NULL;
    const char *rarch_path_basename        = path_get(RARCH_PATH_BASENAME);
-   const char *game_name                  = NULL;
    settings_t *settings                   = config_st;
    bool has_content                       = (rarch_path_basename && *rarch_path_basename);
 
-   core_path[0]        = '\0';
-   game_path[0]        = '\0';
-   content_path[0]     = '\0';
    config_directory[0] = '\0';
 
    path_clear(RARCH_PATH_CONFIG_OVERRIDE);
@@ -9802,122 +9825,29 @@ bool config_load_override(void *data)
          sizeof(config_directory),
          APPLICATION_SPECIAL_DIRECTORY_CONFIG);
 
-   /* Concatenate strings into full paths for core_path,
-    * game_path, content_path */
+   should_append = !path_is_empty(RARCH_PATH_CONFIG_APPEND);
+
+   /* Each successful probe copies its path before the next join. */
+   fill_pathname_join_special_ext(file_path, config_directory, core_name,
+         core_name, ".cfg", sizeof(file_path));
+   if (config_add_override(file_path, "Core"))
+      should_append = true;
+
    if (has_content)
    {
       char content_dir_name[DIR_MAX_LENGTH];
       fill_pathname_parent_dir_name(content_dir_name,
             rarch_path_basename, sizeof(content_dir_name));
-      game_name = path_basename_nocompression(rarch_path_basename);
-
-      fill_pathname_join_special_ext(game_path,
-            config_directory, core_name,
-            game_name,
-            ".cfg",
-            sizeof(game_path));
-
-      fill_pathname_join_special_ext(content_path,
-         config_directory, core_name,
-         content_dir_name,
-         ".cfg",
-         sizeof(content_path));
-   }
-
-   fill_pathname_join_special_ext(core_path,
-         config_directory, core_name,
-         core_name,
-         ".cfg",
-         sizeof(core_path));
-
-   /* Prevent "--appendconfig" from being ignored */
-   if (!path_is_empty(RARCH_PATH_CONFIG_APPEND))
-      should_append = true;
-
-   /* per-core overrides */
-   /* Create a new config file from core_path */
-   if (path_is_valid(core_path))
-   {
-      const char *a = path_get(RARCH_PATH_CONFIG_OVERRIDE);
-      RARCH_LOG("[Override] Core-specific overrides found at \"%s\".\n",
-            core_path);
-      if (should_append && a && *a)
-      {
-         char tmp_path[PATH_MAX_LENGTH];
-         size_t _len      = strlcpy(tmp_path, a, sizeof(tmp_path) - 2);
-         /* strlcpy() returns the path's own length: cap it where the
-          * copy stopped, so the '|' lands inside the buffer */
-         if (_len > sizeof(tmp_path) - 2)
-            _len = sizeof(tmp_path) - 2;
-         tmp_path[  _len] = '|';
-         tmp_path[++_len] = '\0';
-         strlcpy(tmp_path + _len, core_path, sizeof(tmp_path) - _len);
-         path_set(RARCH_PATH_CONFIG_OVERRIDE, tmp_path);
-         RARCH_LOG("[Override] Core-specific overrides stacking on top of previous overrides.\n");
-      }
-      else
-         path_set(RARCH_PATH_CONFIG_OVERRIDE, core_path);
-
-      should_append = true;
-   }
-
-   if (has_content)
-   {
-      /* per-content-dir overrides */
-      /* Create a new config file from content_path */
-      if (path_is_valid(content_path))
-      {
-         const char *a = path_get(RARCH_PATH_CONFIG_OVERRIDE);
-         RARCH_LOG("[Override] Content dir-specific overrides found at \"%s\".\n",
-               content_path);
-
-         if (should_append && a && *a)
-         {
-            char tmp_path[PATH_MAX_LENGTH];
-            size_t _len      = strlcpy(tmp_path, a, sizeof(tmp_path) - 2);
-            /* strlcpy() returns the path's own length: cap it where the
-             * copy stopped, so the '|' lands inside the buffer */
-            if (_len > sizeof(tmp_path) - 2)
-               _len = sizeof(tmp_path) - 2;
-            tmp_path[  _len] = '|';
-            tmp_path[++_len] = '\0';
-            strlcpy(tmp_path + _len, content_path, sizeof(tmp_path) - _len);
-            path_set(RARCH_PATH_CONFIG_OVERRIDE, tmp_path);
-            RARCH_LOG("[Override] Content dir-specific overrides stacking on top of previous overrides.\n");
-         }
-         else
-            path_set(RARCH_PATH_CONFIG_OVERRIDE, content_path);
-
+      fill_pathname_join_special_ext(file_path, config_directory, core_name,
+            content_dir_name, ".cfg", sizeof(file_path));
+      if (config_add_override(file_path, "Content dir"))
          should_append = true;
-      }
 
-      /* per-game overrides */
-      /* Create a new config file from game_path */
-      if (path_is_valid(game_path))
-      {
-         const char *a = path_get(RARCH_PATH_CONFIG_OVERRIDE);
-         RARCH_LOG("[Override] Game-specific overrides found at \"%s\".\n",
-               game_path);
-
-         if (should_append && a && *a)
-         {
-            char tmp_path[PATH_MAX_LENGTH];
-            size_t _len      = strlcpy(tmp_path, a, sizeof(tmp_path) - 2);
-            /* strlcpy() returns the path's own length: cap it where the
-             * copy stopped, so the '|' lands inside the buffer */
-            if (_len > sizeof(tmp_path) - 2)
-               _len = sizeof(tmp_path) - 2;
-            tmp_path[  _len] = '|';
-            tmp_path[++_len] = '\0';
-            strlcpy(tmp_path + _len, game_path, sizeof(tmp_path) - _len);
-            path_set(RARCH_PATH_CONFIG_OVERRIDE, tmp_path);
-            RARCH_LOG("[Override] Game-specific overrides stacking on top of previous overrides.\n");
-         }
-         else
-            path_set(RARCH_PATH_CONFIG_OVERRIDE, game_path);
-
+      fill_pathname_join_special_ext(file_path, config_directory, core_name,
+            path_basename_nocompression(rarch_path_basename),
+            ".cfg", sizeof(file_path));
+      if (config_add_override(file_path, "Game"))
          should_append = true;
-      }
    }
 
    if (!should_append)
