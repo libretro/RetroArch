@@ -4184,6 +4184,7 @@ static struct
    bool released;
    struct picker_track drag;
    int grab_x;
+   float separation_start;
    bool on_thumb;
    unsigned row;
    unsigned visible;
@@ -4957,10 +4958,7 @@ static void menu_diagram_draw(const menu_entry_t *entry,
       return;
    }
 
-   if (id == MENU_ENUM_LABEL_OVERLAY_X_SEPARATION_LANDSCAPE
-         || id == MENU_ENUM_LABEL_OVERLAY_Y_SEPARATION_LANDSCAPE
-         || id == MENU_ENUM_LABEL_OVERLAY_X_SEPARATION_PORTRAIT
-         || id == MENU_ENUM_LABEL_OVERLAY_Y_SEPARATION_PORTRAIT)
+   if (menu_setting_is_overlay_separation(id))
    {
       bool vertical = id == MENU_ENUM_LABEL_OVERLAY_Y_SEPARATION_LANDSCAPE
                    || id == MENU_ENUM_LABEL_OVERLAY_Y_SEPARATION_PORTRAIT;
@@ -4976,6 +4974,14 @@ static void menu_diagram_draw(const menu_entry_t *entry,
       if (!gap && separation != 0.0f)
          gap = separation < 0 ? -1 : 1;
       gap += span + u;
+      if (entry)
+      {
+         int axis = vertical ? y - view_y : x - view_x;
+         int cross = vertical ? x - view_x : y - view_y;
+         int reach = (vertical ? 3 : 14) * u;
+         menu_input_meter_track(entry, axis - reach, cross + u / 2,
+               2 * reach + u, MAX(6, 6 * u), 0, 2 * reach + u);
+      }
       if (vertical)
       {
          rect(ctx, dims, x - u, y, 3 * u, u, idle);
@@ -4991,7 +4997,7 @@ static void menu_diagram_draw(const menu_entry_t *entry,
       return;
    }
 
-   if (menu_setting_is_overlay_offset(id))
+   if (menu_setting_is_overlay_position(id))
    {
       bool vertical = id == MENU_ENUM_LABEL_OVERLAY_Y_OFFSET_LANDSCAPE
                    || id == MENU_ENUM_LABEL_OVERLAY_Y_OFFSET_PORTRAIT;
@@ -12564,7 +12570,9 @@ static bool menu_track_input(struct menu_state *menu_st, bool picker)
       /* Project both the initial hit and the captured drag onto the
        * drawn axis. Keep the perpendicular coordinate for hit testing. */
       vertical = setting && (setting->enum_idx == MENU_ENUM_LABEL_OVERLAY_Y_OFFSET_LANDSCAPE
-            || setting->enum_idx == MENU_ENUM_LABEL_OVERLAY_Y_OFFSET_PORTRAIT);
+            || setting->enum_idx == MENU_ENUM_LABEL_OVERLAY_Y_OFFSET_PORTRAIT
+            || setting->enum_idx == MENU_ENUM_LABEL_OVERLAY_Y_SEPARATION_LANDSCAPE
+            || setting->enum_idx == MENU_ENUM_LABEL_OVERLAY_Y_SEPARATION_PORTRAIT);
       if (vertical)
       {
          x = VIDEO_POS_Y(hw->pos);
@@ -12595,6 +12603,8 @@ static bool menu_track_input(struct menu_state *menu_st, bool picker)
          {
             picker_tracks.sliding = true;
             picker_tracks.drag_id = picker_tracks.slider_id;
+            if (menu_setting_is_overlay_separation(picker_tracks.drag_id))
+               picker_tracks.separation_start = *setting->value.target.fraction;
             picker_tracks.percent = picker_tracks.drag_id == MENU_ENUM_LABEL_VIDEO_FRAME_DELAY
                   && config_get_ptr()->uints.video_frame_delay >= 20;
             break;
@@ -12642,6 +12652,20 @@ static bool menu_track_input(struct menu_state *menu_st, bool picker)
    if (!picker)
    {
       int inset = picker_tracks.drag.thumb / 2;
+      if (menu_setting_is_overlay_separation(picker_tracks.drag_id))
+      {
+         /* Keep the grabbed half even when crossing the midpoint.
+          * Allow equal drag travel on both axes outside the tiny glyph. */
+         int center = picker_tracks.drag.x + picker_tracks.drag.width / 2;
+         int travel = picker_tracks.drag.width * (vertical ? 8 : 2);
+         int motion = x - picker_tracks.grab_x;
+         float range = setting->max - setting->min;
+         float start = (picker_tracks.separation_start - setting->min) / range;
+         if (picker_tracks.grab_x < center)
+            motion = -motion;
+         menu_slider_apply(setting, start + (float)motion / travel);
+         return true;
+      }
       /* Map the thumb centre to the pointer, including both ends. */
       span = picker_tracks.drag.width - picker_tracks.drag.thumb;
       /* Give zero a small detent even on odd-width bitmap tracks. */
