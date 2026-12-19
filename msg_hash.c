@@ -149,6 +149,11 @@ const char *msg_hash_strtab_lookup(const msg_hash_strtab_t *tab,
 }
 #endif /* MSG_HASH_HAVE_STRTAB */
 
+unsigned msg_hash_get_user_language(void)
+{
+   return uint_user_language;
+}
+
 const char *get_user_language_iso639_1(bool limit)
 {
    switch (uint_user_language)

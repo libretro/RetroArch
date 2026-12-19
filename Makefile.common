@@ -379,6 +379,10 @@ OBJ += \
        $(LIBRETRO_COMM_DIR)/compat/compat_fnmatch.o \
        $(LIBRETRO_COMM_DIR)/compat/compat_posix_string.o
 
+ifeq ($(HAVE_LANGEXTRA), 1)
+OBJ += gfx/bitmapfont_langextra.o
+endif
+
 ifeq ($(HAVE_CHEATS), 1)
    DEFINES += -DHAVE_CHEATS
    OBJ     += cheat_manager.o
@@ -1058,20 +1062,13 @@ ifeq ($(HAVE_MENU), 1)
    endif
 
    ifeq ($(HAVE_RGUI), 1)
-      OBJ += menu/drivers/rgui.o \
-             menu/drivers/rgui_bitmapfont.o
+      OBJ += menu/drivers/rgui.o
       DEFINES += -DHAVE_RGUI
    endif
 
    ifeq ($(HAVE_PIX16), 1)
       OBJ += menu/drivers/pix16.o
       DEFINES += -DHAVE_PIX16
-      # pix16 draws characters past ASCII with RGUI's bitmap fonts
-      ifeq ($(HAVE_LANGEXTRA), 1)
-         ifneq ($(HAVE_RGUI), 1)
-            OBJ += menu/drivers/rgui_bitmapfont.o
-         endif
-      endif
    endif
 
    ifeq ($(HAVE_MATERIALUI), 1)

@@ -17,7 +17,8 @@
  *  If not, see <http://www.gnu.org/licenses/>.
  */
 
-#include "rgui_bitmapfont.h"
+#include "bitmapfont.h"
+#include <libretro.h>
 
 #include <stdint.h>
 #include <stdlib.h>
@@ -30,7 +31,7 @@
 #include <streams/rzip_stream.h>
 #include <retro_miscellaneous.h>
 
-#include "../../file_path_special.h"
+#include "../file_path_special.h"
 
 /* Glyph rows straight from a sheet as stored on disk: glyphs one after
  * another, w * h bits each, least significant bit first. Bit i of a
@@ -231,7 +232,7 @@ error:
 #include <streams/rzip_stream.h>
 #include <retro_miscellaneous.h>
 
-#include "../../file_path_special.h"
+#include "../file_path_special.h"
 
 
 
