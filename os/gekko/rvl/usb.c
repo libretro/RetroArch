@@ -404,13 +404,18 @@ static int transfer(struct bus *bus, uint32_t cmd, uint8_t *msg,
    return ret < 0 ? -EPIPE : (int)ret;
 }
 
-static uint8_t *message(uint32_t id)
+static void message_id(uint8_t *m, uint32_t id)
 {
-   uint8_t *m = (uint8_t*)gk_iobuf_get(MSG_SIZE);
    m[0] = (uint8_t)(id >> 24);
    m[1] = (uint8_t)(id >> 16);
    m[2] = (uint8_t)(id >> 8);
    m[3] = (uint8_t)id;
+}
+
+static uint8_t *message(uint32_t id)
+{
+   uint8_t *m = (uint8_t*)gk_iobuf_get(MSG_SIZE);
+   message_id(m, id);
    return m;
 }
 
@@ -463,6 +468,29 @@ int gk_usb_bulk(uint32_t id, uint8_t ep, void *data, uint32_t len)
 int gk_usb_intr(uint32_t id, uint8_t ep, void *data, uint32_t len)
 {
    return data_transfer(USB_INTR, 14, id, ep, data, len);
+}
+
+/* The boot reader owns both vectors until this synchronous call returns.
+ * HID interrupt IN needs only the device ID in an otherwise zero message. */
+int gk_usb_boot_read(uint32_t id, uint8_t ep, struct gk_usb_boot_io *io,
+      unsigned slot)
+{
+   struct bus *bus = bus_of(id);
+   gk_ios_vec_t vec[2];
+   int32_t ret;
+   if (!bus)
+      return -ENODEV;
+   if (!bus->hid)
+      return gk_usb_intr(id, ep, io->reports[slot], 8);
+
+   message_id(io->msg, id);
+   memset(io->reports[slot], 0, 8);
+   vec[0].data = io->msg;
+   vec[0].len  = sizeof(io->msg);
+   vec[1].data = io->reports[slot];
+   vec[1].len  = 8;
+   ret = gk_ios_ioctlv(bus->fd, USB_INTR, 1, 1, vec);
+   return ret < 0 ? -EPIPE : (int)ret;
 }
 
 /* Leaving: transfers waiting on open devices return, IOS answers the
