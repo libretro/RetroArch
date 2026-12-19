@@ -4513,21 +4513,20 @@ static unsigned task_cancel_overflow(uint32_t ident)
 
 static void task_cancel_free(struct task_cancel_node *node)
 {
-   unsigned i = node->ident % TASK_CANCEL_SLOTS;
-   if (node != &task_cancel_inline[i])
+   /* A detached node is either a whole slot or a heap allocation.
+    * Test the unsigned byte offset once instead of replaying the
+    * producer's probes. Do not touch the slot after releasing it. */
+   uintptr_t offset = (uintptr_t)node - (uintptr_t)task_cancel_inline;
+   if (offset >= sizeof(task_cancel_inline))
    {
-      i = task_cancel_alternate(node->ident);
-      if (node != &task_cancel_inline[i])
-      {
-         i = task_cancel_overflow(node->ident);
-         if (node != &task_cancel_inline[i])
-         {
-            free(node);
-            return;
-         }
-      }
+      free(node);
+      return;
    }
-   retro_atomic_store_release_int(TASK_CANCEL_BUSY(i), 0);
+#if defined(__LP64__) || defined(_WIN64)
+   retro_atomic_store_release_int(&node->busy, 0);
+#else
+   retro_atomic_store_release_int(TASK_CANCEL_BUSY(offset / sizeof(*node)), 0);
+#endif
 }
 #else
 #define task_cancel_free(node) free(node)
