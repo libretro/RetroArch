@@ -3404,7 +3404,9 @@ static void xmb_set_title(xmb_handle_t *xmb)
    while ((scrub_char_ptr = strchr(xmb->title_name, ':')))
       *scrub_char_ptr = '_';
 
-   if (*xmb->title_name)
+   /* Explore titles end with a count or a filter in parenthesis,
+    * playlist names keep theirs (e.g. 'Amiga (Disk)') */
+   if (xmb->is_explore_list && *xmb->title_name)
    {
       int sub = string_find_index_substring_string(xmb->title_name, " (");
       if (sub > 0)
