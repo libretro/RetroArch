@@ -6924,8 +6924,9 @@ static void materialui_render_menu_entry_default(
                bool channel = menu_picker_channel(entry);
                bool centered = (entry->enum_idx == MENU_ENUM_LABEL_VALUE_PICKER_PALETTE || channel)
                      && (unsigned)usable_width >= mui->font_data.list.glyph_width * 36;
-               unsigned w = MIN((unsigned)usable_width / 4,
-                     (unsigned)mui->font_data.list.glyph_width * (channel && centered ? 13 : 7));
+               unsigned w = channel && centered
+                     ? MIN((unsigned)usable_width * 2 / 5, (unsigned)node->entry_height * 3)
+                     : MIN((unsigned)usable_width / 4, mui->font_data.list.glyph_width * 7);
                menu_setting_meter_draw(p_disp, userdata, video_dims, entry,
                      entry_x + (centered ? ((int)node->entry_width - (int)w) / 2 :
                         (int)node->entry_width - entry_margin - (int)w),

@@ -4076,12 +4076,15 @@ bool menu_entry_is_settings_link(const menu_entry_t *entry)
 struct picker_track
 {
    int x, y, width, radius;
+   int marker, thumb;
 };
 
 static struct
 {
    struct picker_track rows[3];
    struct picker_track drag;
+   int grab_x;
+   bool on_thumb;
    unsigned row;
    unsigned visible;
    enum menu_pointer_type device;
@@ -4093,7 +4096,7 @@ void menu_picker_tracks_clear(void)
 }
 
 void menu_picker_track(const menu_entry_t *entry, int x, int y,
-      int width, int radius)
+      int width, int radius, int marker, int thumb)
 {
    unsigned i = entry->enum_idx - MENU_ENUM_LABEL_VALUE_PICKER_RED;
    struct picker_track *track;
@@ -4104,6 +4107,8 @@ void menu_picker_track(const menu_entry_t *entry, int x, int y,
    track->y = y;
    track->width = width;
    track->radius = radius;
+   track->marker = marker;
+   track->thumb = thumb;
    picker_tracks.visible |= 1u << i;
 }
 
@@ -4503,7 +4508,8 @@ void menu_setting_meter_draw(gfx_display_t *disp, void *userdata,
       bool centered = style == MENU_METER_PALETTE || style == MENU_METER_SEGMENTS;
       unsigned radius = centered ? 3 * h : h;
       int marker = x + (int)(fraction * (width - 2 * h) + 0.5f);
-      menu_picker_track(entry, x, y, width, centered ? 6 * h : 3 * h);
+      menu_picker_track(entry, x, y, width, centered ? 6 * h : 3 * h,
+            marker - x, 2 * h);
       /* The strip alternates left/right vertices. Interpolate the
        * endpoints in one quad, without a gradient texture. */
       for (i = 0; i < 16; i += 4)
@@ -9978,6 +9984,9 @@ static bool picker_track_input(struct menu_state *menu_st)
                || abs(y - track->y) > track->radius)
             continue;
          picker_tracks.drag = *track;
+         picker_tracks.grab_x = x;
+         picker_tracks.on_thumb = x - track->x >= track->marker
+               && x - track->x < track->marker + track->thumb;
          picker_tracks.row = i + 1;
          picker_tracks.device = device;
          if (menu_st->selection_ptr != picker_tracks.row)
@@ -10002,6 +10011,15 @@ static bool picker_track_input(struct menu_state *menu_st)
       picker_tracks.row = 0;
       return true;
    }
+   /* A short track maps multiple bytes to one pixel. Grabbing the
+    * thumb without moving must preserve the exact channel value. */
+   if (picker_tracks.on_thumb && x == picker_tracks.grab_x)
+   {
+      if (!pressed)
+         picker_tracks.row = 0;
+      return true;
+   }
+   picker_tracks.on_thumb = false;
    span = picker_tracks.drag.width - 1;
    dx = MAX(0, MIN(span, x - picker_tracks.drag.x));
    if (menu_picker_set_channel(picker_tracks.row, (dx * 255 + span / 2) / span))

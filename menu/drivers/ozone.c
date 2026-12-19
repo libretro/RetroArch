@@ -7912,7 +7912,9 @@ border_iterate:
          bool channel = menu_picker_channel(entry);
          bool centered = (entry->enum_idx == MENU_ENUM_LABEL_VALUE_PICKER_PALETTE || channel)
                && entry_width >= ozone->fonts.entries_label.glyph_width * 36;
-         unsigned w = MIN(entry_width / 4, ozone->fonts.entries_label.glyph_width * (channel && centered ? 13 : 7));
+         unsigned w = channel && centered
+               ? MIN(entry_width * 2 / 5, (unsigned)button_height * 15 / 4)
+               : MIN(entry_width / 4, ozone->fonts.entries_label.glyph_width * 7);
          menu_setting_meter_draw(p_disp, userdata, video_dims, entry,
                (int)ozone->dimensions_sidebar_width + (int)entry_padding
                + (int)x_offset + (centered ? (int)(entry_width - w) / 2 :

@@ -6660,7 +6660,7 @@ static void rgui_setting_scale(rgui_t *rgui, unsigned dims,
       unsigned pos = (mark * (width - 2) + 127) / 255;
       left = value_x - 6 * cell;
       menu_picker_track(entry, left, y + rgui->font_height_stride / 2,
-            width, rgui->font_height_stride / 2);
+            width, rgui->font_height_stride / 2, pos, 2);
       for (i = 0; i < width; i++)
          rgui_color_rect(rgui->frame_buf.data, rgui->frame_buf.stride, dims,
                left + i, y + (rgui->font_height_stride - height) / 2,
