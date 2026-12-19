@@ -21,6 +21,11 @@ unsigned record_audio_queue_channels(const record_audio_queue_t *queue);
  * and complete packets are required; no silent trimming or replacement. */
 int record_audio_queue_push(record_audio_queue_t *queue,const int16_t *samples,
       size_t frames,uint64_t timestamp);
+/* Same packet and clock rules. Convert directly into queue storage.
+ * The converter receives a sample count and may run twice on a wrap. */
+int record_audio_queue_push_float(record_audio_queue_t *queue,const float *samples,
+      size_t frames,uint64_t timestamp,
+      void (*convert)(int16_t *,const float *,size_t));
 /* Producer, after its last push returns. Idempotent; no pushes after close. */
 bool record_audio_queue_finish(record_audio_queue_t *queue);
 /* Worker: borrowed samples remain unchanged through repeated peeks/BUSY at

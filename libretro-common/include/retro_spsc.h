@@ -397,6 +397,15 @@ size_t retro_spsc_peek_available(retro_spsc_t *q, const void **ptr, size_t *span
  * follow write_begin(). The queue must be initialized and ptr must be valid. */
 bool retro_spsc_write_reserve(retro_spsc_t *q, void **ptr, size_t bytes);
 
+/* Producer only. Reserve exactly bytes across at most two spans.
+ * Return the size of the first span, with the remaining bytes at *second
+ * (NULL for a contiguous reservation). On failure return zero and clear
+ * both pointers. Pass distinct output locations outside the queue.
+ * Publish the initialized prefix once with write_end, or abandon with
+ * write_end(q, 0). The write_reserve lifetime and alignment rules apply. */
+size_t retro_spsc_write_reserve_pair(retro_spsc_t *q, void **first,
+      void **second, size_t bytes);
+
 /**
  * retro_spsc_write_begin:
  * @q   : The queue.
@@ -429,13 +438,13 @@ size_t retro_spsc_write_begin(retro_spsc_t *q, void **ptr);
 /**
  * retro_spsc_write_end:
  * @q     : The queue.
- * @bytes : Bytes actually written into the span from write_begin.
+ * @bytes : Bytes written into the reserved span or pair of spans.
  *
  * Publishes @bytes with a release-store on head, making them visible
  * to the consumer.  Passing 0 abandons the reservation.
  *
- * SAFETY: producer thread only; @bytes must not exceed the span
- * returned by the matching retro_spsc_write_begin.
+ * SAFETY: producer thread only; @bytes must not exceed the total
+ * space reserved by write_begin, write_reserve or write_reserve_pair.
  */
 void retro_spsc_write_end(retro_spsc_t *q, size_t bytes);
 

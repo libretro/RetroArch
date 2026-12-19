@@ -14,6 +14,10 @@ record_audio_tap_t *record_audio_tap_new(unsigned rate,
  * Data expires when submit returns; callbacks keep the same serialization. */
 record_audio_tap_t *record_audio_tap_new_raw(unsigned rate,
       int (*submit)(void *, const void *, size_t, bool, uint64_t), void *context);
+/* Same native borrow, with the PCM callback packet limit and clock.
+ * A failed submission leaves earlier accepted packets on the clock. */
+record_audio_tap_t *record_audio_tap_new_packetized(unsigned rate,
+      int (*submit)(void *, const void *, size_t, bool, uint64_t), void *context);
 unsigned record_audio_tap_rate(const record_audio_tap_t *tap);
 /* Audio driver cold owner under its existing state serialization. begin is
  * once-only. retire requires producer quiescence; disconnected marks failure.

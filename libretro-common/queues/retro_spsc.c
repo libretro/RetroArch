@@ -646,6 +646,29 @@ bool retro_spsc_write_reserve(retro_spsc_t *q, void **ptr, size_t bytes)
    return true;
 }
 
+size_t retro_spsc_write_reserve_pair(retro_spsc_t *q, void **first,
+      void **second, size_t bytes)
+{
+   size_t head, index, span;
+   *first = *second = NULL;
+   if (!bytes || bytes > q->capacity)
+      return 0;
+   head = retro_atomic_load_relaxed_size(&q->head);
+   if (q->capacity - (head - q->cached_tail) < bytes)
+   {
+      q->cached_tail = retro_atomic_load_acquire_size(&q->tail);
+      if (q->capacity - (head - q->cached_tail) < bytes)
+         return 0;
+   }
+   index = head & q->mask;
+   span  = spsc_contig(q, index);
+   *first = q->buffer + index;
+   if (span >= bytes)
+      return bytes;
+   *second = q->buffer;
+   return span;
+}
+
 size_t retro_spsc_write_begin(retro_spsc_t *q, void **ptr)
 {
    size_t head_idx, span;

@@ -124,8 +124,9 @@ void *record_session_mediacodec_surface(record_session_mediacodec_t *s)
    return s;
 }
 int record_session_mediacodec_audio(record_session_mediacodec_t *s,
-      const int16_t *samples, size_t frames, uint64_t timestamp)
+      const void *samples, size_t frames, bool floating, uint64_t timestamp)
 {
+   assert(!floating);
    assert(s && !s->audio_closed && samples && frames == 2 && timestamp < 2000);
    retro_atomic_fetch_add_int(&inputs, 1);
    return RECORD_AUDIO_OK;
@@ -255,7 +256,7 @@ static void *pcm_producer(void *data)
    static const int16_t pcm[4] = {1, 2, 3, 4};
    unsigned i;
    for (i = 0; i < 1000; i++)
-      assert(record_dispatch_mediacodec_audio(j, pcm, 2, i * 2)
+      assert(record_dispatch_mediacodec_audio(j, pcm, 2, false, i * 2)
             == RECORD_AUDIO_OK);
    assert(record_dispatch_mediacodec_audio_finish(j, 2000));
    return NULL;
@@ -298,7 +299,7 @@ int main(void)
    retro_atomic_store_release_int(&hold_start, 1);
    j = start();
    assert(j
-         && record_dispatch_mediacodec_audio(j, NULL, 2, 0)
+         && record_dispatch_mediacodec_audio(j, NULL, 2, false, 0)
                == RECORD_AUDIO_BUSY);
    assert(!record_dispatch_mediacodec_surface(j));
    assert(record_dispatch_mediacodec_audio_finish(j, 0));

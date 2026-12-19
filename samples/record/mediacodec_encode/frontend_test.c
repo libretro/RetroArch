@@ -38,6 +38,7 @@ static bool tap_busy;
 static video_device_info_t device;
 static struct retro_hdr_metadata metadata;
 static unsigned dims, io_creates, config_creates, config_frees, io_frees;
+static const float *expected_float;
 static unsigned audio_calls, stops, starts, logs, failures;
 static unsigned config_fault, io_fault, request_fault;
 static bool async_audio, held_frames, producer_ready, native_retired;
@@ -263,8 +264,10 @@ record_dispatch_mediacodec_t *record_dispatch_mediacodec_new(
    return &io;
 }
 int record_dispatch_mediacodec_audio(record_dispatch_mediacodec_t *j,
-      const int16_t *samples, size_t frames, uint64_t pts)
+      const void *samples, size_t frames, bool floating, uint64_t pts)
 {
+   assert(floating == (expected_float != NULL));
+   if (floating) assert(samples == expected_float + 2 * pts);
    assert(j == &io && j->live && !j->audio_closed && samples && frames <= 4096);
    assert(pts == expected_audio);
    audio_calls++;
@@ -717,6 +720,7 @@ static void video_only(void)
 static void menu_capture(void)
 {
    static int16_t mixed[10000];
+   static float mixed_float[10000];
    static video_frame_info_t info;
    struct record_params p;
    struct record_audio_data silence;
@@ -744,7 +748,9 @@ static void menu_capture(void)
    assert(!record_audio_tap_end(ctx->tap, &end));
    silence.data = mixed; silence.frames = 5000;
    assert(record_mediacodec.push_audio(ctx, &silence) && !audio_calls);
-   assert(record_audio_tap_push(active_tap, mixed, 5000, false, 48000));
+   expected_float = mixed_float;
+   assert(record_audio_tap_push(active_tap, mixed_float, 5000, true, 48000));
+   expected_float = NULL;
    assert(audio_calls == 2 && expected_audio == 5000);
    video.frame_repeat = true;
    record_mediacodec_frame_info(&info, true);

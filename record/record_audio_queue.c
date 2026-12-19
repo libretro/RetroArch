@@ -3,6 +3,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <retro_spsc.h>
+#include <retro_inline.h>
 typedef struct record_audio_packet
 { uint64_t timestamp,frames; } record_audio_packet_t;
 struct record_audio_queue
@@ -45,8 +46,37 @@ unsigned record_audio_queue_channels(const record_audio_queue_t *q)
 {
    return q?(unsigned)(q->frame_bytes/sizeof(int16_t)):0;
 }
-int record_audio_queue_push(record_audio_queue_t *q,const int16_t *samples,
-      size_t frames,uint64_t timestamp)
+static bool record_audio_convert_packet(record_audio_queue_t *q,const float *samples,
+      size_t bytes,record_audio_packet_t header,
+      void (*convert)(int16_t *,const float *,size_t))
+{
+   void *first,*second;
+   size_t span,count;
+   span=retro_spsc_write_reserve_pair(&q->data,&first,&second,sizeof(header)+bytes);
+   if (!span) return false;
+   /* Header and PCM lengths are even, so the wrap cannot split a sample.
+    * A split header leaves the entire payload in the second span. */
+   if (span<sizeof(header))
+   {
+      size_t rest=sizeof(header)-span;
+      memcpy(first,&header,span);
+      memcpy(second,(const uint8_t*)&header+span,rest);
+      convert((int16_t*)((uint8_t*)second+rest),samples,bytes/sizeof(int16_t));
+   }
+   else
+   {
+      memcpy(first,&header,sizeof(header));
+      count=(span-sizeof(header))/sizeof(int16_t);
+      if (count)
+         convert((int16_t*)((uint8_t*)first+sizeof(header)),samples,count);
+      if (second)
+         convert((int16_t*)second,samples+count,bytes/sizeof(int16_t)-count);
+   }
+   retro_spsc_write_end(&q->data,sizeof(header)+bytes);
+   return true;
+}
+static INLINE int record_audio_push(record_audio_queue_t *q,const void *samples,
+      size_t frames,uint64_t timestamp,void (*convert)(int16_t *,const float *,size_t))
 {
    record_audio_packet_t header;
    size_t bytes;
@@ -60,9 +90,26 @@ int record_audio_queue_push(record_audio_queue_t *q,const int16_t *samples,
    if (q->slack && retro_spsc_write_avail(&q->data)<q->slack+sizeof(header)+bytes)
       return RECORD_AUDIO_BUSY;
    header.timestamp=timestamp; header.frames=frames;
-   if (!retro_spsc_write_pair(&q->data,&header,sizeof(header),samples,bytes))
+   if (convert)
+   {
+      if (!record_audio_convert_packet(q,(const float*)samples,bytes,header,convert))
+         return RECORD_AUDIO_BUSY;
+   }
+   else if (!retro_spsc_write_pair(&q->data,&header,sizeof(header),samples,bytes))
       return RECORD_AUDIO_BUSY;
    q->last_end=timestamp+frames; q->submitted=true; return RECORD_AUDIO_OK;
+}
+int record_audio_queue_push(record_audio_queue_t *q,const int16_t *samples,
+      size_t frames,uint64_t timestamp)
+{
+   return record_audio_push(q,samples,frames,timestamp,NULL);
+}
+int record_audio_queue_push_float(record_audio_queue_t *q,const float *samples,
+      size_t frames,uint64_t timestamp,
+      void (*convert)(int16_t *,const float *,size_t))
+{
+   if (!convert) return RECORD_AUDIO_ERROR;
+   return record_audio_push(q,samples,frames,timestamp,convert);
 }
 bool record_audio_queue_finish(record_audio_queue_t *q)
 {

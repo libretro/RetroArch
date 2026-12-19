@@ -41,6 +41,8 @@ static int fault, stops, completes, closes, aborts, finishes, reads_retired;
 static int worker_waits;
 static int output_error, stop_error, file_error;
 static int trim_error, edit_error;
+uint64_t cpu_features_get(void) { return 0; }
+static const float pcm_f[4] = {1.f/32768, 2.f/32768, 3.f/32768, 4.f/32768};
 static const int16_t pcm[4] = {1, 2, 3, 4};
 static void *session_allocate(size_t count, size_t bytes)
 {
@@ -253,8 +255,8 @@ static void balanced(void)
 static void *audio_producer(void *data)
 {
    record_session_mediacodec_t *s = (record_session_mediacodec_t *)data;
-   assert(record_session_mediacodec_audio(s, pcm, 2, 0) == RECORD_AUDIO_OK);
-   assert(record_session_mediacodec_audio(s, pcm, 2, 5) == RECORD_AUDIO_OK);
+   assert(record_session_mediacodec_audio(s, pcm, 2, false, 0) == RECORD_AUDIO_OK);
+   assert(record_session_mediacodec_audio(s, pcm_f, 2, true, 5) == RECORD_AUDIO_OK);
    assert(record_session_mediacodec_audio_finish(s, 7));
    return NULL;
 }
@@ -310,8 +312,8 @@ int main(void)
    assert(s && record_session_mediacodec_surface(s) == &video);
    assert(!record_session_mediacodec_free(s));
    assert(!record_session_mediacodec_gpu_released(s));
-   assert(record_session_mediacodec_audio(s, pcm, 2, 0) == RECORD_AUDIO_OK);
-   assert(record_session_mediacodec_audio(s, pcm, 2, 5) == RECORD_AUDIO_OK);
+   assert(record_session_mediacodec_audio(s, pcm, 2, false, 0) == RECORD_AUDIO_OK);
+   assert(record_session_mediacodec_audio(s, pcm_f, 2, true, 5) == RECORD_AUDIO_OK);
    assert(record_session_mediacodec_step(s) == RECORD_MC_WORKER_PROGRESS);
    assert(record_session_mediacodec_wait(s, 20000) && worker_waits == 1);
    assert(record_session_mediacodec_audio_finish(s, 7));
@@ -335,7 +337,7 @@ int main(void)
    {
       s = open_session(true);
       assert(s
-            && record_session_mediacodec_audio(s, pcm, 2, 0)
+            && record_session_mediacodec_audio(s, pcm, 2, false, 0)
                   == RECORD_AUDIO_OK);
       output_error = i == 0;
       stop_error = i == 2;
@@ -349,7 +351,7 @@ int main(void)
       assert(record_session_mediacodec_step(s) == RECORD_MC_WORKER_PROGRESS);
       assert(stops == before + 2 && record_session_mediacodec_cancelled(s));
       assert(!record_session_mediacodec_wait(s, 20000) && worker_waits == 1);
-      assert(record_session_mediacodec_audio(s, pcm, 2, 5)
+      assert(record_session_mediacodec_audio(s, pcm_f, 2, true, 5)
             == RECORD_AUDIO_ERROR);
       assert(record_session_mediacodec_step(s) == RECORD_MC_WORKER_BUSY);
       assert(video.live && audio.live && !record_session_mediacodec_free(s));

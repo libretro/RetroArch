@@ -70,6 +70,7 @@ with tempfile.TemporaryDirectory(prefix="mediacodec-encode-") as directory:
                 command += [str(root / "record/record_aac_probe.c")]
         if source == "session_test.c":
             command += ["-DHAVE_THREADS",
+                        str(root / "libretro-common/audio/conversion/float_to_s16.c"),
                         str(root / "record/record_audio_queue.c"),
                         str(root / "libretro-common/queues/retro_spsc.c")]
             if os.name != "nt":

@@ -64,6 +64,16 @@ static int submit_raw(void *context, const void *samples, size_t frames, bool fl
    accepted += frames;
    return RECORD_AUDIO_OK;
 }
+static int submit_packet(void *context, const void *samples, size_t frames,
+      bool floating, uint64_t pts)
+{
+   assert(floating && pts == accepted);
+   assert(samples == (const float *)context + pts * 2);
+   assert(frames == (pts ? 904 : 4096));
+   if (++calls == 2) return RECORD_AUDIO_BUSY;
+   accepted += frames;
+   return RECORD_AUDIO_OK;
+}
 int main(void)
 {
    static int16_t input[10000];
@@ -126,6 +136,15 @@ int main(void)
    assert(record_audio_tap_end(t, &end) && end == 5001 && record_audio_tap_free(t));
    assert(!record_audio_tap_new_raw(0, submit_raw, NULL));
    assert(!record_audio_tap_new_raw(48000, NULL, NULL));
+   calls = allocations = 0;
+   accepted = allocated_bytes = 0;
+   t = record_audio_tap_new_packetized(48000, submit_packet, floating);
+   assert(t && record_audio_tap_begin(t));
+   assert(allocations == 1 && allocated_bytes == sizeof(*t));
+   assert(!record_audio_tap_push(t, floating, 5000, true, 48000));
+   assert(calls == 2 && accepted == 4096 && record_audio_tap_failed(t));
+   record_audio_tap_retire(t, false);
+   assert(record_audio_tap_end(t, &end) && end == 4096 && record_audio_tap_free(t));
    assert(record_audio_tap_free(NULL));
    puts("PASS post-mixer S16/float capture, bounded packets, source clock, "
         "backpressure and independent producer retirement");

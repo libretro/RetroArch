@@ -14,7 +14,7 @@ struct record_audio_tap
    void *context;
    unsigned rate;
    retro_atomic_int_t state, failed;
-   bool producer_failed;
+   bool producer_failed, packetized;
 };
 
 /* Only the PCM callback needs conversion storage. The tap is the first
@@ -54,6 +54,13 @@ record_audio_tap_t *record_audio_tap_new_raw(unsigned rate,
    retro_atomic_int_init(&t->state, 0); retro_atomic_int_init(&t->failed, 0);
    return t;
 }
+record_audio_tap_t *record_audio_tap_new_packetized(unsigned rate,
+      int (*submit)(void *, const void *, size_t, bool, uint64_t), void *context)
+{
+   record_audio_tap_t *t = record_audio_tap_new_raw(rate, submit, context);
+   if (t) t->packetized = true;
+   return t;
+}
 unsigned record_audio_tap_rate(const record_audio_tap_t *t)
 {
    return t ? t->rate : 0;
@@ -87,7 +94,7 @@ bool record_audio_tap_push(record_audio_tap_t *t, const void *data,
                > (~(size_t)0) / 2 / (floating ? sizeof(float) : sizeof(int16_t))
          || t->frames > ~(uint64_t)0 - frames)
       goto failed;
-   if (t->submit_raw)
+   if (t->submit_raw && !t->packetized)
    {
       if (t->submit_raw(t->context, data, frames, floating, t->frames) != RECORD_AUDIO_OK) goto failed;
       t->frames += frames;
@@ -97,15 +104,23 @@ bool record_audio_tap_push(record_audio_tap_t *t, const void *data,
    {
       size_t n = frames > RECORD_AUDIO_TAP_FRAMES ? RECORD_AUDIO_TAP_FRAMES
                                                   : frames;
-      const int16_t *samples = (const int16_t *)input;
-      if (floating)
+      if (t->packetized)
       {
-         int16_t *scratch = ((struct record_pcm_tap *)t)->scratch;
-         convert_float_to_s16(scratch, (const float *)input, n * 2);
-         samples = scratch;
+         if (t->submit_raw(t->context, input, n, floating, t->frames) != RECORD_AUDIO_OK)
+            goto failed;
       }
-      if (t->submit(t->context, samples, n, t->frames) != RECORD_AUDIO_OK)
-         goto failed;
+      else
+      {
+         const int16_t *samples = (const int16_t *)input;
+         if (floating)
+         {
+            int16_t *scratch = ((struct record_pcm_tap *)t)->scratch;
+            convert_float_to_s16(scratch, (const float *)input, n * 2);
+            samples = scratch;
+         }
+         if (t->submit(t->context, samples, n, t->frames) != RECORD_AUDIO_OK)
+            goto failed;
+      }
       t->frames += n;
       input += n * 2 * (floating ? sizeof(float) : sizeof(int16_t));
       frames -= n;

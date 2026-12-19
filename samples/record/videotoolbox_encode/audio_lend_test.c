@@ -126,12 +126,57 @@ static void maximum_staging(void)
    assert(record_audio_queue_ack(queue) && record_audio_queue_free(queue));
 }
 
+static record_audio_queue_t *converting;
+static unsigned converted;
+static void narrow(int16_t *dst, const float *src, size_t count)
+{
+   size_t i;
+   uintptr_t offset = (uintptr_t)dst - (uintptr_t)converting->data.buffer;
+   assert(count && offset < converting->data.capacity);
+   assert(count * sizeof(*dst) <= converting->data.capacity - offset);
+   assert(!retro_spsc_read_avail(&converting->data));
+   converted++;
+   for (i = 0; i < count; i++)
+      dst[i] = (int16_t)src[i];
+}
+
+static void float_packets(void)
+{
+   unsigned i, j;
+   const int16_t *pcm;
+   float input[9];
+   size_t frames;
+   uint64_t pts;
+   /* 34 bytes per packet visits every even offset in the 64-byte ring,
+    * splitting the header, payload and individual three-channel frames. */
+   converting = record_audio_queue_new(3, 3, 64);
+   assert(converting);
+   for (i = 0; i < 32; i++)
+   {
+      unsigned calls;
+      for (j = 0; j < 9; j++) input[j] = (float)(i * 9 + j);
+      assert(record_audio_queue_push_float(converting, input, 3, i * 3, narrow)
+            == RECORD_AUDIO_OK);
+      calls = converted;
+      assert(record_audio_queue_push_float(converting, input, 3, i * 3 + 3, narrow)
+            == RECORD_AUDIO_BUSY);
+      assert(converted == calls);
+      assert(record_audio_queue_peek_lend(converting, &pcm, &frames, &pts)
+            == RECORD_AUDIO_OK);
+      assert(frames == 3 && pts == i * 3);
+      for (j = 0; j < 9; j++) assert(pcm[j] == (int16_t)input[j]);
+      assert(record_audio_queue_ack(converting));
+   }
+   assert(converted > 32 && record_audio_queue_free(converting));
+}
+
 int main(void)
 {
    contiguous();
    wrapped();
    exact_budget();
    maximum_staging();
+   float_packets();
    puts("PASS: PCM ring loans, stable BUSY ownership, wrapped staging and EOF retirement");
    return 0;
 }

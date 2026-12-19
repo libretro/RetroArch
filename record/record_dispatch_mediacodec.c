@@ -262,7 +262,7 @@ void record_dispatch_mediacodec_gpu_release_claim(
 }
 
 int record_dispatch_mediacodec_audio(record_dispatch_mediacodec_t *j,
-      const int16_t *samples, size_t frames, uint64_t timestamp)
+      const void *samples, size_t frames, bool floating, uint64_t timestamp)
 {
    int state, result;
    if (!j || retro_atomic_load_acquire_int(&j->audio_closed)
@@ -273,7 +273,7 @@ int record_dispatch_mediacodec_audio(record_dispatch_mediacodec_t *j,
       return state == RECORD_MC_DISPATCH_STARTING ? RECORD_AUDIO_BUSY
                                                   : RECORD_AUDIO_ERROR;
    result = record_session_mediacodec_audio(
-         j->session, samples, frames, timestamp);
+         j->session, samples, frames, floating, timestamp);
    if (result == RECORD_AUDIO_OK)
       record_dispatch_mediacodec_notify(j);
    return result;
@@ -404,10 +404,11 @@ void *record_dispatch_mediacodec_surface(record_dispatch_mediacodec_t *j)
    return NULL;
 }
 int record_dispatch_mediacodec_audio(record_dispatch_mediacodec_t *j,
-      const int16_t *samples, size_t frames, uint64_t timestamp)
+      const void *samples, size_t frames, bool floating, uint64_t timestamp)
 {
    (void)j;
    (void)samples;
+   (void)floating;
    (void)frames;
    (void)timestamp;
    return RECORD_AUDIO_ERROR;

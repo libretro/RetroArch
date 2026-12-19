@@ -310,10 +310,10 @@ static void record_mc_retire(record_mc_context_t *ctx)
 }
 
 static int record_mc_mixed_audio(
-      void *io, const int16_t *samples, size_t frames, uint64_t pts)
+      void *io, const void *samples, size_t frames, bool floating, uint64_t pts)
 {
    return record_dispatch_mediacodec_audio(
-         (record_dispatch_mediacodec_t *)io, samples, frames, pts);
+         (record_dispatch_mediacodec_t *)io, samples, frames, floating, pts);
 }
 static void *record_mc_init(const struct record_params *params)
 {
@@ -414,7 +414,7 @@ static void *record_mc_init(const struct record_params *params)
    }
    if (ctx->menu_source && audio)
    {
-      ctx->tap = record_audio_tap_new(rate, record_mc_mixed_audio, ctx->io);
+      ctx->tap = record_audio_tap_new_packetized(rate, record_mc_mixed_audio, ctx->io);
       if (!ctx->tap)
       {
          record_mc_fail(ctx);
@@ -471,7 +471,7 @@ static bool record_mc_audio(void *data, const struct record_audio_data *audio)
    {
       size_t chunk = frames > 4096 ? 4096 : frames;
       if (record_dispatch_mediacodec_audio(
-                ctx->io, samples, chunk, ctx->audio_frames)
+                ctx->io, samples, chunk, false, ctx->audio_frames)
             != RECORD_AUDIO_OK)
          goto failed;
       ctx->audio_frames += chunk;

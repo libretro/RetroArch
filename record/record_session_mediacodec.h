@@ -24,7 +24,7 @@ record_session_mediacodec_t *record_session_mediacodec_new(JNIEnv *env,
 void *record_session_mediacodec_surface(record_session_mediacodec_t *session);
 /* One PCM producer. Explicit source sample clock; BUSY copies nothing. */
 int record_session_mediacodec_audio(record_session_mediacodec_t *session,
-      const int16_t *samples, size_t frames, uint64_t timestamp);
+      const void *samples, size_t frames, bool floating, uint64_t timestamp);
 /* Producer or its I/O notification owner after the last push returns,
  * including cancellation. No pushes
  * after close. The end is immutable and includes any dropped source interval.

@@ -180,11 +180,49 @@ static void test_threads(void)
    retro_spsc_free(&sq);
 }
 
+static void test_reserve_pair(void)
+{
+   retro_spsc_t q;
+   void *a, *b;
+   size_t n;
+   uint8_t input[64], output[64];
+   memset(input, 3, sizeof(input));
+   if (!retro_spsc_init(&q, 64)) { fails++; return; }
+   CHECK(!retro_spsc_write_reserve_pair(&q, &a, &b, 0) && !a && !b, "zero reservation");
+   CHECK(!retro_spsc_write_reserve_pair(&q, &a, &b, SIZE_MAX) && !a && !b, "oversize reservation");
+   CHECK(retro_spsc_write(&q, input, 60) == 60, "seed pair");
+   CHECK(!retro_spsc_write_reserve_pair(&q, &a, &b, 5) && !a && !b, "no partial reservation");
+   CHECK(retro_spsc_skip(&q, 60) == 60, "advance to wrap");
+   n = retro_spsc_write_reserve_pair(&q, &a, &b, 64);
+   CHECK(n == 4 && a && b, "full wrapped reservation");
+   if (n == 4 && a && b)
+   {
+      memset(a, 3, n);
+      memset(b, 7, 64 - n);
+      CHECK(!retro_spsc_read_avail(&q), "unpublished reservation");
+      retro_spsc_write_end(&q, 0);
+      CHECK(!retro_spsc_read_avail(&q), "abandoned reservation");
+      n = retro_spsc_write_reserve_pair(&q, &a, &b, 64);
+      if (n == 4 && a && b)
+      {
+         memset(a, 3, n);
+         memset(b, 7, 64 - n);
+         retro_spsc_write_end(&q, 12);
+         memset(input + 4, 7, 8);
+         CHECK(retro_spsc_read(&q, output, 64) == 12 && !memcmp(input, output, 12),
+               "publish prefix crossing wrap");
+      }
+      else fails++;
+   }
+   retro_spsc_free(&q);
+}
+
 int main(void)
 {
    test_write_pair();
    test_read_begin_pair();
    test_reserve();
+   test_reserve_pair();
    test_threads();
    printf(fails ? "retro_spsc_pair_test: %d FAIL\n" : "retro_spsc_pair_test: PASS\n", fails);
    return fails != 0;

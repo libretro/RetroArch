@@ -34,7 +34,7 @@ void record_dispatch_mediacodec_gpu_release_claim(
       record_dispatch_mediacodec_t *job);
 /* PCM producer; STARTING is BUSY and copies nothing. Explicit sample clock. */
 int record_dispatch_mediacodec_audio(record_dispatch_mediacodec_t *job,
-      const int16_t *samples, size_t frames, uint64_t timestamp);
+      const void *samples, size_t frames, bool floating, uint64_t timestamp);
 /* PCM producer after last push returns, even on startup failure/cancellation.
  */
 bool record_dispatch_mediacodec_audio_finish(
