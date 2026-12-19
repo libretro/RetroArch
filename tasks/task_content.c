@@ -2932,7 +2932,7 @@ static void content_load_job_fall_back(struct content_load_job *job)
    wrap_args->state_path    = NULL;
    wrap_args->config_path   = NULL;
    wrap_args->libretro_path = NULL;
-   memset(wrap_args->session_roms, 0, sizeof(wrap_args->session_roms));
+   memset((void*)wrap_args->session_roms, 0, sizeof(wrap_args->session_roms));
    wrap_args->session_count = 0;
    wrap_args->flags         = 0;
    wrap_args->argc          = 0;
@@ -4422,7 +4422,7 @@ static bool content_load_session(content_ctx_info_t *info,
    wrap_args->state_path     = NULL;
    wrap_args->config_path    = NULL;
    wrap_args->libretro_path  = NULL;
-   memset(wrap_args->session_roms, 0, sizeof(wrap_args->session_roms));
+   memset((void*)wrap_args->session_roms, 0, sizeof(wrap_args->session_roms));
    wrap_args->session_count  = 0;
    wrap_args->flags          = 0;
    wrap_args->argc           = 0;

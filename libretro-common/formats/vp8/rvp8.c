@@ -1855,7 +1855,7 @@ static retro_atomic_int_t *rvp8_picture_refs(const void *owner)
 void rvp8_video_release_planes(void *owner)
 {
    if (owner && retro_atomic_fetch_sub_int(rvp8_picture_refs(owner), 1) == 1)
-      free(rvp8_picture_refs(owner));
+      free((void*)rvp8_picture_refs(owner));
 }
 
 static uint8_t *rvp8_picture_alloc(size_t len)

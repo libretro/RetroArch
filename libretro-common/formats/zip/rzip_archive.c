@@ -441,7 +441,7 @@ void rzip_archive_close(rzip_archive_t *a)
    if (!a)
       return;
    free(a->entries);
-   free(a->located);
+   free((void*)a->located);
    free(a->names);
    free(a);
 }

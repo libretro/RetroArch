@@ -5512,9 +5512,9 @@ void video_driver_free_internal(void)
    video_screen_shaders_driver_gone(&video_st->screen_shaders);
    video_st->views_core.own  = 0;
    video_st->views_frame.own = 0;
-   memset(video_st->views_core.own_preset, 0,
+   memset((void*)video_st->views_core.own_preset, 0,
          sizeof(video_st->views_core.own_preset));
-   memset(video_st->views_frame.own_preset, 0,
+   memset((void*)video_st->views_frame.own_preset, 0,
          sizeof(video_st->views_frame.own_preset));
    memset(video_st->views_core.own_gen, 0,
          sizeof(video_st->views_core.own_gen));

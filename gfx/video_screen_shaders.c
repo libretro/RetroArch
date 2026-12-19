@@ -217,7 +217,7 @@ unsigned video_screen_shaders_frame(video_screen_shaders_t *store,
    map->own        = 0;
    map->own_slot   = 0;
    map->own_report = &store->report;
-   memset(map->own_preset, 0, sizeof(map->own_preset));
+   memset((void*)map->own_preset, 0, sizeof(map->own_preset));
    memset(map->own_gen, 0, sizeof(map->own_gen));
    for (s = 0; s < num_screens; s++)
    {

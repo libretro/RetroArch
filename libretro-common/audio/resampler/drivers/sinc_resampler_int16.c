@@ -147,8 +147,8 @@
  * steps and 8-tap tail lose to SSE2's five 8-wide ones. AVX-512 takes the
  * same Kaiser tables (Higher: AVX2 40.7 ns, AVX-512 24.7; Highest 132
  * against 68) and loses on every Lanczos one, the stages included. */
-#define SINC_I16_SSE2_MIN_TAPS_LANCZOS 24
-#define SINC_I16_SSE2_MIN_TAPS_KAISER  16
+#define SINC_I16_SSE2_MIN_TAPS_LANCZOS 24u
+#define SINC_I16_SSE2_MIN_TAPS_KAISER  16u
 #define SINC_I16_AVX2_MIN_TAPS_KAISER  24
 #define SINC_I16_AVX512_MIN_TAPS_KAISER 24
 

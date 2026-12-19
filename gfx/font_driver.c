@@ -2010,7 +2010,7 @@ enum font_bidi_class
  * and in a resolved bracket's class while pairing */
 #define FONT_BIDI_TAKEN     0x80
 /* A level or class without that flag */
-#define FONT_BIDI_LEVEL(v)  ((v) & 0x7F)
+#define FONT_BIDI_LEVEL(v)  ((v) & 0x7Fu)
 
 /* Length of the character at p: its lead byte and every continuation
  * byte after it, never reaching end. Stepping back over continuation

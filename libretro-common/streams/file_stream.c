@@ -2075,7 +2075,7 @@ bool filestream_matches_buf(const char *path, const void *data, size_t len)
    bool           match   = false;
    RFILE         *file;
 
-   if (!path || !*path || (len && !data) || len > INT64_MAX)
+   if (!path || !*path || (len && !data) || (uint64_t)len > INT64_MAX)
       return false;
 
    if (!(file = filestream_open(path, RETRO_VFS_FILE_ACCESS_READ,

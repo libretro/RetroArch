@@ -1184,7 +1184,7 @@ float rstrtof_len(const char *str, size_t len, size_t *end)
       return 0.0f;
 
    if (p.special == 1)
-      return p.negative ? -(float)HUGE_VAL : (float)HUGE_VAL;
+      return rstrtod_bits_to_float(0x7F800000u, p.negative);
    if (p.special == 2)
       return rstrtod_bits_to_float(0x7FC00000u, p.negative);
 

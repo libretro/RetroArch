@@ -4359,7 +4359,7 @@ static void rjpeg_icc_reset(rjpeg_jpeg *j)
    image_cms_free(j->cms);
    j->cms       = NULL;
    j->icc_count = 0;
-   memset(j->icc_at, 0, sizeof(j->icc_at));
+   memset((void*)j->icc_at, 0, sizeof(j->icc_at));
 }
 
 static void rjpeg_cleanup_jpeg(rjpeg_jpeg *j)

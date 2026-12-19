@@ -164,14 +164,15 @@ void dinput_destroy_context(void)
 
 static bool dinput_create_context(LPDIRECTINPUT8 *ctx)
 {
-   return SUCCEEDED(DirectInput8Create(GetModuleHandle(NULL),
+   HRESULT result = DirectInput8Create(GetModuleHandle(NULL),
             DIRECTINPUT_VERSION,
 #ifdef __cplusplus
             IID_IDirectInput8,
 #else
             &IID_IDirectInput8,
 #endif
-            (void**)ctx, NULL));
+            (void**)ctx, NULL);
+   return SUCCEEDED(result);
 }
 
 #if defined(HAVE_THREADS) && !defined(_XBOX)
