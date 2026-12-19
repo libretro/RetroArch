@@ -1939,14 +1939,14 @@ static int filestream_copy_loop(const char *src, const char *dst)
        * only to choose scratch space, never to bound the copy. */
       int64_t size = filestream_open_cb && !filestream_size_cb
          ? -1 : filestream_backend_size(fp_src);
-      size_t capacity = (uint64_t)size < buf_len ? (size_t)size : buf_len;
+      if ((uint64_t)size >= buf_len)
+         size = -1;
       for (;;)
       {
+         size_t capacity = size < 0 ? buf_len : (size_t)size;
+         scratch = stack_buf;
          if (capacity <= sizeof(stack_buf))
-         {
-            scratch = stack_buf;
             capacity = sizeof(stack_buf);
-         }
          else
          {
             char *bulk = buf ? (char*)realloc(buf, capacity)
@@ -1955,25 +1955,24 @@ static int filestream_copy_loop(const char *src, const char *dst)
                scratch = buf = bulk;
             else
             {
-               scratch = stack_buf;
                capacity = sizeof(stack_buf);
-               buf_len = capacity;
+               size = -1;
             }
          }
 
          while ((n = filestream_backend_read(fp_src, scratch, capacity)) > 0)
          {
             if ((uint64_t)n > capacity
-                  || !filestream_write_all(fp_dst, (const uint8_t*)scratch, n, NULL))
+                  || !filestream_write_all(fp_dst,
+                     (const uint8_t*)scratch, n, NULL))
                goto end;
-            /* Switch to bulk reads if a growing or synthetic source
-             * exceeds its reported length. */
-            if (capacity < buf_len && (size -= n) < 0)
+            /* A negative size disables further growth. Only
+             * count down while a smaller size hint is in effect. */
+            if (size >= 0 && (size -= n) < 0)
                break;
          }
          if (n <= 0)
             break;
-         capacity = buf_len;
       }
    }
    ret = (n < 0) ? -1 : 0;
