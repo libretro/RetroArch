@@ -57,6 +57,11 @@ static int casencmp(const char *a, const char *b, size_t n)
    return 0;
 }
 
+char *compat_strcasestr(const char *haystack, const char *needle)
+{
+   return compat_strcasestr_len(haystack, needle, strlen(needle));
+}
+
 /* Let memchr find candidate positions on the portable path.
  *
  * Comparing at every offset means folding every byte of the haystack,
@@ -68,9 +73,8 @@ static int casencmp(const char *a, const char *b, size_t n)
  * where a match is actually possible.  A needle whose first character
  * has no case of its own - a digit, a punctuation mark - costs one
  * memchr rather than two. */
-char *compat_strcasestr(const char *haystack, const char *needle)
+char *compat_strcasestr_len(const char *haystack, const char *needle, size_t nlen)
 {
-   size_t      nlen = strlen(needle);
    size_t      hlen = strlen(haystack);
    const char *end;
    const char *a;

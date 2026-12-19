@@ -56,6 +56,10 @@ RETRO_BEGIN_DECLS
  */
 char *compat_strcasestr(const char *haystack, const char *needle);
 
+/* Search a NUL-terminated haystack for exactly nlen bytes of needle.
+ * The needle need not have a trailing NUL. */
+char *compat_strcasestr_len(const char *haystack, const char *needle, size_t nlen);
+
 RETRO_END_DECLS
 
 #endif

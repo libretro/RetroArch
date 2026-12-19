@@ -3375,7 +3375,8 @@ static unsigned menu_displaylist_parse_core_manager_list(file_list_t *list,
                   const char *search_term = search_terms->terms[j];
                   if (   (search_term && *search_term)
                       && (core_info->display_name && *core_info->display_name)
-                      && !compat_strcasestr(core_info->display_name, search_term))
+                      && !compat_strcasestr_len(core_info->display_name,
+                            search_term, search_terms->term_bytes[j]))
                   {
                      entry_valid = false;
                      break;
@@ -10504,7 +10505,8 @@ static unsigned menu_displaylist_parse_session_core_list(file_list_t *list)
                {
                   const char *search_term = search_terms->terms[j];
                   if (   (search_term && *search_term)
-                      && !compat_strcasestr(display_name, search_term))
+                      && !compat_strcasestr_len(display_name,
+                            search_term, search_terms->term_bytes[j]))
                   {
                      entry_valid = false;
                      break;
@@ -13354,7 +13356,8 @@ unsigned menu_displaylist_build_list(
                               entry_valid = false;
                         }
                         /* Normal label comparison */
-                        else if (!compat_strcasestr(cheat_label, search_term))
+                        else if (!compat_strcasestr_len(cheat_label,
+                              search_term, search_terms->term_bytes[j]))
                            entry_valid = false;
                      }
 
@@ -18950,7 +18953,8 @@ static bool menu_displaylist_ctl_internal(
 
                               if (     (search_term && *search_term)
                                     && (entry->display_name && *entry->display_name)
-                                    && !compat_strcasestr(entry->display_name, search_term))
+                                    && !compat_strcasestr_len(entry->display_name,
+                                          search_term, search_terms->term_bytes[j]))
                               {
                                  entry_valid = false;
                                  break;

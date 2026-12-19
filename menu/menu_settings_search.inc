@@ -114,10 +114,12 @@ static file_list_t settings_scan;
  * one byte and a separator or terminator in the original terms. */
 typedef struct settings_search_query
 {
-   char text[MENU_SEARCH_FILTER_MAX_TERMS * MENU_SEARCH_FILTER_MAX_LENGTH];
+   const menu_search_terms_t *terms;
    struct
    {
+      uint8_t offset;
       uint8_t len;
+      uint8_t term : 6;
       uint8_t number : 1;
       uint8_t in_section : 1;
    } words[MENU_SEARCH_FILTER_MAX_TERMS * (MENU_SEARCH_FILTER_MAX_LENGTH / 2)];
@@ -129,7 +131,7 @@ static void settings_search_prepare(settings_search_query_t *query,
       const menu_search_terms_t *terms)
 {
    size_t i;
-   char *dst = query->text;
+   query->terms = terms;
    query->count = 0;
    for (i = 0; i < terms->size; i++)
    {
@@ -143,12 +145,11 @@ static void settings_search_prepare(settings_search_query_t *query,
             continue;
          }
          len = strcspn(src, " ");
+         query->words[query->count].term = (uint8_t)i;
+         query->words[query->count].offset = (uint8_t)(src - terms->terms[i]);
          query->words[query->count].len = (uint8_t)len;
          query->words[query->count].number = strspn(src, "0123456789") == len;
          query->count++;
-         memcpy(dst, src, len);
-         dst[len] = '\0';
-         dst += len + 1;
          src += len;
       }
    }
@@ -157,13 +158,13 @@ static void settings_search_prepare(settings_search_query_t *query,
 /* A bare port number must not match the 2 in L2, p2 or Port 12.
  * Explicit keys such as p2_l2 still use ordinary substring matching. */
 static bool settings_search_contains(const char *text, const char *word,
-      size_t number_len)
+      size_t len, bool number)
 {
    const char *match = text;
-   while ((match = compat_strcasestr(match, word)) != NULL)
+   while ((match = compat_strcasestr_len(match, word, len)) != NULL)
    {
-      if (!number_len || ((match == text || !ISALNUM(match[-1])) &&
-               !ISALNUM(match[number_len])))
+      if (!number || ((match == text || !ISALNUM(match[-1])) &&
+               !ISALNUM(match[len])))
          return true;
       match++;
    }
@@ -176,22 +177,23 @@ static bool settings_search_match(settings_search_query_t *query,
 {
    size_t i;
    const char *help = NULL;
-   const char *word = query->text;
    for (i = 0; i < query->count; i++)
    {
       size_t len = query->words[i].len;
-      size_t number_len = query->words[i].number ? len : 0;
+      bool number = query->words[i].number;
+      const char *word = query->terms->terms[query->words[i].term]
+            + query->words[i].offset;
       /* Every row visits words in order. Only check the breadcrumb
        * for words reached by at least one candidate on this page. */
       if (i == query->section_checked)
       {
          query->words[i].in_section = settings_search_contains(section,
-               word, number_len);
+               word, len, number);
          query->section_checked++;
       }
       if (!query->words[i].in_section
-            && !settings_search_contains(setting->short_description, word, number_len)
-            && !settings_search_contains(setting->name, word, number_len))
+            && !settings_search_contains(setting->short_description, word, len, number)
+            && !settings_search_contains(setting->name, word, len, number))
       {
          /* Only use static descriptions. Dynamic handlers may need
           * a real menu stack or read the current setting value. */
@@ -207,10 +209,9 @@ static bool settings_search_match(settings_search_query_t *query,
                return false;
             help = msg_hash_to_str(cbs.sublabel_enum);
          }
-         if (!settings_search_contains(help, word, number_len))
+         if (!settings_search_contains(help, word, len, number))
             return false;
       }
-      word += len + 1;
    }
    return true;
 }
