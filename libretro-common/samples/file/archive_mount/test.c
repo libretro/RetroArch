@@ -220,6 +220,13 @@ static void check_split_delta(void)
    uint64_t size;
    void *lease;
 
+   file_archive_mount(0, "assets", "copies.zip");
+   assert(path_get_size("assets/copies") == 210000);
+   file_archive_mount(0, "assets", "gap.zip");
+   assert(!path_is_valid("assets/copies") && path_is_valid("assets/menu/old"));
+   file_archive_mount(0, "assets", "tail.zip");
+   assert(!path_is_valid("assets/copies") && path_is_valid("assets/menu/old"));
+
    file_archive_mount(0, "assets", "split.zip");
    assert(!path_is_valid("assets/menu/old"));
    assert(path_is_valid("assets/menu/new"));

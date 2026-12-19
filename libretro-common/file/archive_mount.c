@@ -657,7 +657,8 @@ static layer_t *mount_delta(layer_t *base, uint8_t *patch, size_t left)
    delta_header_t header;
    layer_t *l;
    delta_t *d = NULL;
-   size_t pos = 0, capacity = 0;
+   size_t pos = 0, capacity = 0, checked = 0;
+   uint32_t base_crc = 0;
    if (left < sizeof(header))
       goto fail;
    memcpy(&header, p, sizeof(header));
@@ -672,7 +673,6 @@ static layer_t *mount_delta(layer_t *base, uint8_t *patch, size_t left)
    while (left >= sizeof(delta_record_t))
    {
       delta_record_t r;
-      bool first = !pos;
       memcpy(&r, p, sizeof(r));
       p += sizeof(r);
       left -= sizeof(r);
@@ -701,23 +701,39 @@ static layer_t *mount_delta(layer_t *base, uint8_t *patch, size_t left)
       if (r.length)
       {
          const uint8_t *src = base->bytes + r.offset;
-         d->crc = encoding_crc32(d->crc, src, r.length);
+         size_t at = r.offset, end = at + r.length;
+         /* A common prefix needs only one checksum. For later spans
+          * consume both streams in cache-sized blocks. The base cursor
+          * covers skipped bytes and never rewinds on reordered copies. */
+         if (!pos && !at)
+         {
+            d->crc = encoding_crc32(0, src, r.length);
+            base_crc = d->crc;
+            checked = end;
+         }
+         else
+         {
+            while (at < end)
+            {
+               size_t n = end - at < 65536 ? end - at : 65536;
+               d->crc = encoding_crc32(d->crc, base->bytes + at, n);
+               at += n;
+               if (at > checked)
+               {
+                  base_crc = encoding_crc32(base_crc,
+                        base->bytes + checked, at - checked);
+                  checked = at;
+               }
+            }
+         }
          d->spans[d->count].data = src;
          pos += r.length;
          d->spans[d->count++].end = pos;
       }
-      /* An initial copy from offset zero often covers most of the
-       * ZIP. Continue the base checksum from that shared prefix. */
-      if (first && pos)
-      {
-         bool shared = !r.literal && !r.offset;
-         size_t start = shared ? pos : 0;
-         if (header.base_crc != encoding_crc32(shared ? d->crc : 0,
-                  base->bytes + start, base->length - start))
-            goto fail;
-      }
    }
    if (left || !pos || pos != header.length || d->crc != header.crc
+         || header.base_crc != encoding_crc32(base_crc,
+               base->bytes + checked, base->length - checked)
          || !(l = index_zip(base->root, NULL, pos, NULL, d)))
       goto fail;
    d->patch = patch;

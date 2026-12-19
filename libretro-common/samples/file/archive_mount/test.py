@@ -58,6 +58,33 @@ with tempfile.TemporaryDirectory() as work:
     # Cut a real ZIP across its local headers, names, stored and deflated
     # payloads and central directory. The base has no "menu/new" entry.
     base = Path("old.zip").read_bytes()
+    # Copy a late span first, then an earlier span and an overlapping
+    # one. Neither the skipped bytes nor the base tail enter the target.
+    with zipfile.ZipFile("old.zip") as archive:
+        offsets = [archive.getinfo("menu/" + n).header_offset + 39
+                   for n in ("font", "icon")]
+    offsets.append(offsets[0] + 256)
+    payload = b"".join(base[off:off + 70000] for off in offsets)
+    with zipfile.ZipFile("copies.zip", "w") as archive:
+        archive.writestr("copies", payload)
+    copies = Path("copies.zip").read_bytes()
+    start = copies.index(payload)
+    patch = bytearray(struct.pack("=4I", 0x315A4152, zlib.crc32(base),
+                                  zlib.crc32(copies), len(copies)))
+    for i, off in enumerate(offsets):
+        patch.extend(struct.pack("=3I", start if not i else 0, off, 70000))
+        if not i:
+            patch.extend(copies[:start])
+    tail = copies[start + len(payload):]
+    patch.extend(struct.pack("=3I", len(tail), 0, 0))
+    patch.extend(tail)
+    for name, flip in (("copies", None), ("gap", offsets[1] + 72000),
+                       ("tail", offsets[0] + 72000)):
+        original = bytearray(base)
+        if flip is not None:
+            original[flip] ^= 1
+        Path(f"assets/{name}.zip").write_bytes(original)
+        Path(f"assets/{name}.zip.delta").write_bytes(patch)
     with zipfile.ZipFile("split-target.zip", "w") as archive:
         with zipfile.ZipFile("new.zip") as source:
             for info in source.infolist():
