@@ -1186,6 +1186,41 @@ static void test_split_file_reads(const char *path, const uint8_t *ref)
 }
 #endif
 
+static int64_t resident_read(void *ud, uint8_t *dst, size_t len)
+{
+   int64_t result = *(int64_t*)ud;
+   if (len == 32)
+      memset(dst, 0x5a, len);
+   return result;
+}
+
+static void test_resident_read(void)
+{
+   int64_t result;
+   data_transfer_t *dt;
+   size_t len = 0;
+   const uint8_t *base;
+   for (result = -1; result <= 33; result++)
+   {
+      dt = data_transfer_read_window(32, resident_read, &result);
+      if (result != 32)
+      {
+         if (dt)
+            fail("resident window accepted incomplete or excessive read");
+      }
+      else
+      {
+         base = dt ? data_transfer_window_base(dt, &len) : NULL;
+         if (!base || len != 32 || base[0] != 0x5a || base[31] != 0x5a
+               || !data_transfer_complete(dt) || data_transfer_source_detach(dt, NULL))
+            fail("resident window must retain the complete read");
+      }
+      data_transfer_free(dt);
+   }
+   if (data_transfer_read_window(SIZE_MAX, resident_read, &result))
+      fail("resident window size overflow");
+}
+
 int main(void)
 {
    const char *path = "dtwin.bin";
@@ -1195,6 +1230,7 @@ int main(void)
    const uint8_t *base; size_t blen = 0;
    FILE *f;
 
+   test_resident_read();
    for (i = 0; i < n; i++) ref[i] = (uint8_t)(i * 211 + 13);
    /* A whole first read can use an owned buffer. The same file
     * one byte over the limit still uses a moving window. */

@@ -500,6 +500,16 @@ bool image_texture_load_buffer_sink_probe(struct data_transfer *keep,
       bool (*should_abort)(void *ud), void *abort_ud, int *png_probe,
       unsigned cap, const struct image_row_sink *sink);
 
+#ifdef IMAGE_LOADER_HAS_WINDOW
+/* Synchronously decode a borrowed window. The caller retains the
+ * transfer and releases it after this call. */
+bool image_texture_load_window_sink_probe(struct data_transfer *window,
+      struct texture_image *out_img, enum image_type_enum type,
+      const image_texture_request_t *req,
+      bool (*should_abort)(void *ud), void *ud, int *png_probe,
+      unsigned cap, const struct image_row_sink *sink);
+#endif
+
 /* Run @fn for every index below @n, across the cores at once where
  * there are threads: on Apple over the dispatch pool, elsewhere on
  * threads of its own with the caller working alongside, and in order

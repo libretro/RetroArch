@@ -33,8 +33,10 @@
 
 /* A transfer reader treats a short result as terminal. Keep positive
  * short file reads in the destination and request just the remainder. */
-static int64_t data_transfer_file_read(RFILE *f, uint8_t *dst, int64_t len)
+static int64_t data_transfer_file_read(void *ud, uint8_t *dst, size_t bytes)
 {
+   RFILE *f = (RFILE*)ud;
+   int64_t len = (int64_t)bytes;
    int64_t done = 0;
    do
    {
@@ -175,19 +177,11 @@ data_transfer_t *data_transfer_open_window_ex(const char *path, size_t keep,
    /* A single read would commit the whole reservation. Avoid the
     * reserve/commit/release cycle and let the view own the bytes.
     * An incomplete file falls back to the normal offset reader. */
-   if (len <= first_read)
+   if (len <= first_read
+         && (dt = data_transfer_read_window(len, data_transfer_file_read, f)))
    {
-      uint8_t *buf = (uint8_t*)malloc(len);
-      if (buf)
-      {
-         if (data_transfer_file_read(f, buf, (int64_t)len) == (int64_t)len
-               && (dt = data_transfer_window_from_view(buf, len, buf, free)))
-         {
-            filestream_close(f);
-            return dt;
-         }
-         free(buf);
-      }
+      filestream_close(f);
+      return dt;
    }
    if (!(dt = data_transfer_open_window_reader(len, keep,
                data_transfer_file_read_at, f)))

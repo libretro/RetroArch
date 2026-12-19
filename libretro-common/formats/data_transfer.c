@@ -331,7 +331,7 @@ struct data_transfer
    size_t  wlo, whi; /* the moving window [wlo, whi)                 */
    size_t  wtell;    /* last consumer position seen by feed()        */
    data_transfer_source_read_t src_cb; /* producer-backed transfer   */
-   const uint8_t *borrowed; /* complete read-only view, owned by read_ud */
+   const uint8_t *borrowed; /* read-only view, inline or owned by read_ud */
    size_t  pin_lo, pin_hi; /* one borrowed coded packet, page aligned */
    size_t  wfreed;   /* page-aligned decommit frontier: everything in
                         [keep-page-ceil, wfreed) is released.  Kept
@@ -561,6 +561,30 @@ data_transfer_t *data_transfer_window_from_view(const uint8_t *data, size_t len,
       dt->window = 1;
       dt->readable_head = dt->keep = dt->whi = len;
    }
+   return dt;
+}
+
+data_transfer_t *data_transfer_read_window(size_t len,
+      data_transfer_source_read_t read_cb, void *ud)
+{
+   data_transfer_t *dt;
+   uint8_t *bytes;
+   if (!len || !read_cb || len > SIZE_MAX - sizeof(*dt)
+         || (uint64_t)len > INT64_MAX
+         || !(dt = (data_transfer_t*)malloc(sizeof(*dt) + len)))
+      return NULL;
+   bytes = (uint8_t*)(dt + 1);
+   if (read_cb(ud, bytes, len) != (int64_t)len)
+   {
+      free(dt);
+      return NULL;
+   }
+   /* A complete read-only view into our own allocation. Nothing to
+    * detach, decommit or release separately. */
+   memset(dt, 0, sizeof(*dt));
+   dt->borrowed = bytes;
+   dt->len = dt->avail = dt->readable_head = dt->keep = dt->whi = len;
+   dt->done = dt->window = 1;
    return dt;
 }
 

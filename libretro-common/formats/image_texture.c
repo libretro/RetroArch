@@ -289,7 +289,7 @@ bool image_loader_ready(enum image_type_enum type,
    return false;
 }
 
-/* Both callers provide zeroed storage. */
+/* Callers provide zeroed storage. */
 static void image_loader_init(image_loader_t *l, enum image_type_enum type,
       const image_texture_request_t *req)
 {
@@ -874,6 +874,32 @@ static void image_texture_clear(struct texture_image *img)
    img->pix10         = false;
    img->fp16          = false;
 }
+
+#ifdef IMAGE_LOADER_HAS_WINDOW
+bool image_texture_load_window_sink_probe(struct data_transfer *window,
+      struct texture_image *out_img, enum image_type_enum type,
+      const image_texture_request_t *req,
+      bool (*should_abort)(void *ud), void *ud, int *png_probe,
+      unsigned cap, const struct image_row_sink *sink)
+{
+   image_loader_t loader;
+   enum image_loader_state st;
+   bool loaded;
+
+   memset(&loader, 0, sizeof(loader));
+   image_loader_init(&loader, type, req);
+   image_loader_set_abort(&loader, should_abort, ud);
+   image_loader_set_row_sink(&loader, cap, sink);
+   do
+      st = image_loader_step_window(&loader, window, NULL, 0);
+   while (st == IMAGE_LOADER_RUNNING);
+   loaded = st == IMAGE_LOADER_DONE && image_loader_finish(&loader, out_img);
+   if (loaded && png_probe)
+      *png_probe = image_loader_png_probe(&loader);
+   image_loader_release(&loader);
+   return loaded;
+}
+#endif
 
 bool image_texture_load_buffer_sink_probe(data_transfer_t *keep,
       bool *kept, struct texture_image *out_img,

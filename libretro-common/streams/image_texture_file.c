@@ -60,18 +60,8 @@ bool image_texture_load_request_sink_probe(struct texture_image *out_img,
             should_abort ? 0 : 65536);
       if (window)
       {
-         image_loader_t *l = image_loader_new(type, req);
-         enum image_loader_state st;
-         bool loaded;
-         image_loader_set_abort(l, should_abort, ud);
-         image_loader_set_row_sink(l, cap, sink);
-         do
-            st = image_loader_step_window(l, window, NULL, 0);
-         while (st == IMAGE_LOADER_RUNNING);
-         loaded = st == IMAGE_LOADER_DONE && image_loader_finish(l, out_img);
-         if (loaded && png_probe)
-            *png_probe = image_loader_png_probe(l);
-         image_loader_free(l);
+         bool loaded = image_texture_load_window_sink_probe(window, out_img,
+               type, req, should_abort, ud, png_probe, cap, sink);
          data_transfer_free(window);
          if (loaded) return true;
          type = IMAGE_TYPE_NONE;
