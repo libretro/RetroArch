@@ -376,6 +376,90 @@ static void rmp4_parse_mastering(const rmp4_box *box,
    *out = m;
 }
 
+static uint32_t rmp4_le32(const uint8_t *p)
+{
+   return p[0] | (p[1] << 8) | (p[2] << 16) | ((uint32_t)p[3] << 24);
+}
+
+static int rmp4_asf_config(rmp4_track *t, const uint8_t *p, size_t len)
+{
+   rmp4_box box;
+   if (!rmp4_find_child(p, len, RMP4_FOURCC('A','S','F',' '), &box)
+         || box.size < 8)
+      return 0;
+   t->asf_stream = rmp4_le32(box.body);
+   t->asf_packet_size = rmp4_le32(box.body + 4);
+   return t->asf_stream && t->asf_stream <= 127 && t->asf_packet_size >= 16;
+}
+
+/* QuickTime samples start at an ASF packet boundary and end at the
+ * requested object. Consecutive samples may share earlier payloads. */
+size_t rmp4_asf_object(const rmp4_track *t, const uint8_t *data,
+      size_t size, uint8_t *out, size_t capacity)
+{
+   size_t filled = 0, total = 0;
+   unsigned object = 0;
+   if (!t || !data || !out || !t->asf_packet_size) return 0;
+   while (size)
+   {
+      size_t len = size < t->asf_packet_size ? size : t->asf_packet_size;
+      size_t pos, padding;
+      unsigned multi, count;
+      /* One-byte object number, four-byte offset, one-byte replicated
+       * data length, no sequence number and one or two padding bytes. */
+      if (len < 14 || data[0] != 0x82 || data[4] != 0x5d
+            || ((data[3] & 0xfe) != 8 && (data[3] & 0xfe) != 16))
+         return 0;
+      multi = data[3] & 1;
+      pos = (data[3] >> 3) + 11;
+      padding = data[5] + (pos == 13 ? data[6] * 256u : 0);
+      if (padding >= t->asf_packet_size) return 0;
+      if (multi && (data[pos] >> 6) != 2) return 0;
+      count = multi ? data[pos++] & 63 : 1;
+      while (count-- && pos < len)
+      {
+         const uint8_t *p = data + pos;
+         size_t offset, bytes, declared;
+         if (len - pos < 15 || p[6] < 8 || p[6] > len - pos - 7) return 0;
+         offset = rmp4_le32(p + 2);
+         declared = rmp4_le32(p + 7);
+         pos += 7 + p[6];
+         if (multi)
+         {
+            if (len - pos < 2) return 0;
+            bytes = data[pos] | (data[pos+1] << 8);
+            pos += 2;
+         }
+         else
+         {
+            if (pos > t->asf_packet_size - padding) return 0;
+            bytes = t->asf_packet_size - padding - pos;
+         }
+         if (bytes > len - pos) return 0;
+         if ((p[0] & 127) == t->asf_stream)
+         {
+            if (!offset)
+            {
+               object = p[1];
+               total = declared;
+               filled = 0;
+            }
+            if (total)
+            {
+               if (object != p[1] || total != declared || offset != filled
+                     || total > capacity || bytes > total - filled) return 0;
+               memcpy(out + filled, data + pos, bytes);
+               filled += bytes;
+            }
+         }
+         pos += bytes;
+      }
+      data += len;
+      size -= len;
+   }
+   return filled == total ? filled : 0;
+}
+
 static RMP4_NOINLINE void rmp4_parse_stsd(rmp4_itrack *t, const uint8_t *p, uint64_t size)
 {
    uint64_t next;
@@ -484,6 +568,20 @@ static RMP4_NOINLINE void rmp4_parse_stsd(rmp4_itrack *t, const uint8_t *p, uint
             if (e.size >= 78 && rmp4_be16(e.body + 74) == 16)
                t->pub.codec = RMP4_CODEC_RGB555BE;
             break;
+         case RMP4_FOURCC('W','M','V','3'):
+         {
+            rmp4_box strf;
+            if (e.size > 78 && rmp4_find_child(e.body + 78, e.size - 78,
+                     RMP4_FOURCC('s','t','r','f'), &strf)
+                  && strf.size == 44 && !memcmp(strf.body + 16, "WMV3", 4)
+                  && rmp4_asf_config(&t->pub, e.body + 78, e.size - 78))
+            {
+               t->pub.codec = RMP4_CODEC_WMV3;
+               t->pub.codec_private = strf.body + 40;
+               t->pub.codec_private_size = 4;
+            }
+            break;
+         }
          case RMP4_FOURCC('2','v','u','y'):
             t->pub.codec = RMP4_CODEC_UYVY;
             break;
@@ -555,6 +653,21 @@ static RMP4_NOINLINE void rmp4_parse_stsd(rmp4_itrack *t, const uint8_t *p, uint
          if (!rmp4_box_at(e.body, e.size, child_off, &probe, &pnext)
              && e.size >= 10 && rmp4_be16(e.body + 8) == 1)
             child_off = 44;
+      }
+      if (e.type == RMP4_FOURCC('W','M','A','2') && e.size > 44
+            && rmp4_be16(e.body + 8) == 1)
+      {
+         rmp4_box wave, fmt;
+         if (rmp4_find_child(e.body + 44, e.size - 44,
+                  RMP4_FOURCC('w','a','v','e'), &wave)
+               && rmp4_find_child(wave.body, wave.size, e.type, &fmt)
+               && fmt.size >= 18 && rmp4_asf_config(&t->pub, wave.body, wave.size))
+         {
+            t->pub.codec = RMP4_CODEC_WMA2;
+            t->pub.codec_private = fmt.body;
+            t->pub.codec_private_size = fmt.size;
+         }
+         return;
       }
       /* QuickTime v1 in24 keeps 16 in the legacy sample size field.
        * The wave/enda atom overrides the default big-endian order. */

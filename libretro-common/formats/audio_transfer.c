@@ -2488,6 +2488,8 @@ struct audio_transfer_wma
 {
    const uint8_t *buf;
    rwma_stream *stream;
+   unsigned track_plus_one;
+   uint64_t seek_left;
    rwma_frame pending;
    size_t size, avail, offset;
    unsigned channels, rate;
@@ -3740,6 +3742,15 @@ bool audio_transfer_set_container_track(void *data, enum audio_type_enum type,
 {
    if (!data || track < -1)
       return false;
+#if defined(HAVE_RWMA) && defined(HAVE_RMP4)
+   if (type == AUDIO_TYPE_WMA)
+   {
+      struct audio_transfer_wma *a = (struct audio_transfer_wma*)data;
+      if (a->stream) return false;
+      a->track_plus_one = (unsigned)track + 1;
+      return true;
+   }
+#endif
    switch (type)
    {
 #if defined(HAVE_RLPCM) && defined(HAVE_RMP4)
@@ -3838,6 +3849,10 @@ bool audio_transfer_set_container_track(void *data, enum audio_type_enum type,
 
 int audio_transfer_container_track(const void *data, enum audio_type_enum type)
 {
+#if defined(HAVE_RWMA) && defined(HAVE_RMP4)
+   if (data && type == AUDIO_TYPE_WMA)
+      return (int)(((const struct audio_transfer_wma*)data)->track_plus_one - 1);
+#endif
 #if defined(HAVE_RLPCM) && defined(HAVE_RMP4)
    if (data && type == AUDIO_TYPE_LPCM)
    {
@@ -5200,7 +5215,17 @@ bool audio_transfer_start(void *data, enum audio_type_enum type)
       case AUDIO_TYPE_WMA:
       {
          struct audio_transfer_wma *a = (struct audio_transfer_wma*)data;
-         if (!a || a->stream || rwma_stream_open(&a->stream, a->buf, a->size, a->avail))
+         if (!a || a->stream) return false;
+#ifdef HAVE_RMP4
+         if (a->track_plus_one)
+         {
+            if (rwma_stream_open_mov(&a->stream, a->buf, a->size, a->avail,
+                     (int)(a->track_plus_one - 1)))
+               return false;
+         }
+         else
+#endif
+         if (rwma_stream_open(&a->stream, a->buf, a->size, a->avail))
             return false;
          rwma_stream_info(a->stream, &a->channels, &a->rate);
          return true;
@@ -7822,6 +7847,16 @@ static void audio_transfer_aac_seek_cluster(struct audio_transfer_aac *ac)
 bool audio_transfer_seek_begin_format(void *data, enum audio_type_enum type,
       uint64_t frame, bool s16)
 {
+#if defined(HAVE_RWMA) && defined(HAVE_RMP4)
+   if (type == AUDIO_TYPE_WMA)
+   {
+      struct audio_transfer_wma *a = (struct audio_transfer_wma*)data;
+      if (!a || !a->track_plus_one || !audio_transfer_seek(data, type, 0))
+         return false;
+      a->seek_left = frame;
+      return true;
+   }
+#endif
 #if defined(HAVE_RLPCM) && defined(HAVE_RMP4)
    if (type == AUDIO_TYPE_LPCM)
       return audio_transfer_seek(data, type, frame);
@@ -8012,6 +8047,25 @@ bool audio_transfer_seek_begin(void *data, enum audio_type_enum type,
 
 int audio_transfer_seek_step(void *data, enum audio_type_enum type)
 {
+#if defined(HAVE_RWMA) && defined(HAVE_RMP4)
+   if (type == AUDIO_TYPE_WMA)
+   {
+      struct audio_transfer_wma *a = (struct audio_transfer_wma*)data;
+      unsigned step;
+      if (!a || !a->stream || !a->track_plus_one) return -1;
+      /* Preserve overlap and bit reservoir history in bounded steps. */
+      for (step = 0; step < 8 && a->seek_left; step++)
+      {
+         int status = rwma_stream_next(a->stream, &a->pending);
+         if (status == RWMA_STREAM_WAIT) return 0;
+         if (status || !a->pending.samples) return -1;
+         a->offset = a->seek_left < a->pending.samples
+               ? (size_t)a->seek_left : a->pending.samples;
+         a->seek_left -= a->offset;
+      }
+      return a->seek_left ? 0 : 1;
+   }
+#endif
 #if defined(HAVE_RLPCM) && defined(HAVE_RMP4)
    if (type == AUDIO_TYPE_LPCM)
       return audio_transfer_is_valid(data, type) ? 1 : -1;
@@ -9874,6 +9928,9 @@ enum audio_type_enum audio_transfer_mp4_resolve_track(const void *buf,
 #endif
 #ifdef HAVE_RLPCM
       if (t->codec == RMP4_CODEC_PCM) type = AUDIO_TYPE_LPCM;
+#endif
+#ifdef HAVE_RWMA
+      if (t->codec == RMP4_CODEC_WMA2) type = AUDIO_TYPE_WMA;
 #endif
 #ifdef HAVE_RMP3
       if (t->codec == RMP4_CODEC_MPEG_AUDIO) type = AUDIO_TYPE_MP3;

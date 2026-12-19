@@ -217,6 +217,32 @@ static void test_2vuy(void)
    rmp4_close(m);
 }
 
+static void test_asf_sample(void)
+{
+   /* Two video objects share a packet. The second continues in
+    * another packet. Each MOV sample ends at its own last payload. */
+   static const uint8_t sample[] = {
+      0x82,0,0,9,0x5d,0,0,0,0,0,0,0,0x82,
+      0x82,1,0,0,0,0,8,2,0,0,0,0,0,0,0,2,0,10,11,
+      2,2,0,0,0,0,8,3,0,0,0,0,0,0,0,1,0,12,
+      0x82,0,0,9,0x5d,0,0,0,0,0,0,0,0x81,
+      2,2,1,0,0,0,8,3,0,0,0,0,0,0,0,2,0,13,14
+   };
+   rmp4_track t;
+   uint8_t out[3];
+   memset(&t, 0, sizeof(t));
+   t.asf_stream = 2;
+   t.asf_packet_size = 50;
+   CHECK(rmp4_asf_object(&t, sample, 32, out, sizeof(out)) == 2
+         && out[0] == 10 && out[1] == 11, "first ASF object");
+   CHECK(rmp4_asf_object(&t, sample, sizeof(sample), out, sizeof(out)) == 3
+         && out[0] == 12 && out[1] == 13 && out[2] == 14, "split ASF object");
+   CHECK(!rmp4_asf_object(&t, sample, sizeof(sample)-1, out, sizeof(out)),
+         "incomplete ASF payload");
+   CHECK(!rmp4_asf_object(&t, sample, sizeof(sample), out, 2),
+         "ASF output capacity");
+}
+
 static void test_raw_depth(void)
 {
    buf_t w;
@@ -848,6 +874,7 @@ int main(void)
    test_countless();
    test_2vuy();
    test_raw_depth();
+   test_asf_sample();
    test_private("avc1", "avcC", RMP4_CODEC_H264);
    test_private("hvc1", "hvcC", RMP4_CODEC_H265);
    test_private("av01", "av1C", RMP4_CODEC_AV1);

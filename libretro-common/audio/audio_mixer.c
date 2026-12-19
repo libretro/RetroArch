@@ -1388,10 +1388,18 @@ audio_mixer_sound_t* audio_mixer_load_m4a_track_avail(void *buffer, size_t size,
 #ifdef HAVE_RAAC
    audio_mixer_sound_t* sound;
 #endif
-#if defined(HAVE_RMP4) && (defined(HAVE_RAC3) || defined(HAVE_RMP3) || defined(HAVE_RLPCM))
+#if defined(HAVE_RMP4) && (defined(HAVE_RAC3) || defined(HAVE_RMP3) || defined(HAVE_RLPCM) || defined(HAVE_RWMA))
    int resolved;
    enum audio_type_enum type = audio_transfer_mp4_resolve_track(buffer,
          size, avail, track, &resolved);
+#ifdef HAVE_RWMA
+   if (type == AUDIO_TYPE_WMA)
+   {
+      audio_mixer_sound_t *wma = audio_mixer_load_wma(buffer, size);
+      if (wma) wma->container_track = (unsigned)resolved + 1;
+      return wma;
+   }
+#endif
 #ifdef HAVE_RLPCM
    if (type == AUDIO_TYPE_LPCM)
    {

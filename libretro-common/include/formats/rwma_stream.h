@@ -9,6 +9,10 @@ typedef struct rwma_stream rwma_stream;
 /* Input address and total size stay stable until close. avail is the
  * resident prefix; zero means fully resident. No file I/O is performed. */
 int rwma_stream_open(rwma_stream **out, const uint8_t *data, size_t size, size_t avail);
+#ifdef HAVE_RMP4
+int rwma_stream_open_mov(rwma_stream **out, const uint8_t *data,
+      size_t size, size_t avail, int track);
+#endif
 void rwma_stream_close(rwma_stream *stream);
 void rwma_stream_set_avail(rwma_stream *stream, size_t avail);
 int rwma_stream_next(rwma_stream *stream, rwma_frame *frame);

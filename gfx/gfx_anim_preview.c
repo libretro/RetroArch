@@ -385,6 +385,9 @@ static void gfx_anim_preview_audio_catalog(gfx_anim_preview_t *p)
 #if defined(HAVE_AUDIOMIXER) && defined(HAVE_RLPCM)
       if (info.codec == VIDEO_AUDIO_PCM) track->supported = true;
 #endif
+#if defined(HAVE_AUDIOMIXER) && defined(HAVE_RWMA)
+      if (info.codec == VIDEO_AUDIO_WMA) track->supported = true;
+#endif
 #if defined(HAVE_AUDIOMIXER) && defined(HAVE_RMP3)
       if (info.codec == VIDEO_AUDIO_MPEG) track->supported = true;
 #endif
@@ -1169,7 +1172,12 @@ static gfx_anim_preview_audio_prepared_t *gfx_anim_preview_audio_prepare_track(
       if (a->type != AUDIO_TYPE_AAC && a->type != AUDIO_TYPE_OPUS
             && a->type != AUDIO_TYPE_VORBIS && a->type != AUDIO_TYPE_FLAC
             && a->type != AUDIO_TYPE_AC3 && a->type != AUDIO_TYPE_MP3
-            && a->type != AUDIO_TYPE_LPCM) goto failed;
+            && a->type != AUDIO_TYPE_LPCM && a->type != AUDIO_TYPE_WMA) goto failed;
+      if (a->type == AUDIO_TYPE_WMA)
+      {
+         track = resolved;
+         a->mixer_type = AUDIO_MIXER_TYPE_WMA;
+      }
       if (a->type == AUDIO_TYPE_LPCM)
       {
          track = resolved;

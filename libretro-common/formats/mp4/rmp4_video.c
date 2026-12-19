@@ -47,6 +47,9 @@
 #include <retro_inline.h>
 
 #include <formats/image.h>
+#ifdef HAVE_WMV_DMO
+#include "rmp4_wmv.h"
+#endif
 #include <formats/rmp4.h>
 #ifdef HAVE_RMPEG4
 #include <formats/rmpeg4_video.h>
@@ -108,6 +111,10 @@ struct rmp4_video_stream
    rmpeg1_video_frame_t mpeg_frame;
    bool mpeg_flushed;
 #endif
+#ifdef HAVE_WMV_DMO
+   rmp4_wmv *wmv;
+   const uint8_t *wmv_frame;
+#endif
    uint8_t     *packed16;
    rvp8_video  *vp8;
 #ifdef HAVE_RVP9
@@ -167,7 +174,7 @@ struct rmp4_video_stream
     * rmp4_video_stream_render and never happens at all for frames a
     * caller passes over with rmp4_video_stream_skip (this replaces
     * the old seek-only 'catchup' blit suppression). */
-   int          rndr_kind;     /* 0 none, 1 vp8, 2 vp9, 3 h264, 4 h265, 5 GPU, 6 MPEG-1/2, 7 packed 16-bit, 8 MPEG-4 Visual */
+   int          rndr_kind;     /* 0 none, 1 vp8, 2 vp9, 3 h264, 4 h265, 5 GPU, 6 MPEG-1/2, 7 packed 16-bit, 8 MPEG-4 Visual, 9 WMV3 */
    int          rndr_vp9_show; /* fbs index of the vp9 picture       */
    int completed;
    int          wait_key;   /* a reference failed; hold out for a key */
@@ -891,6 +898,15 @@ static bool rmp4_video_stream_open_decoder(rmp4_video_stream_t *s)
          return true;
       }
 #endif
+#ifdef HAVE_WMV_DMO
+      case RMP4_CODEC_WMV3:
+      {
+         const rmp4_track *t = rmp4_get_track(s->demux, s->track);
+         s->wmv = rmp4_wmv_open(s->width, s->height,
+               t->codec_private, t->codec_private_size);
+         return s->wmv != NULL;
+      }
+#endif
       case RMP4_CODEC_RGB555BE:
          return true;
       case RMP4_CODEC_UYVY:
@@ -1029,6 +1045,10 @@ static void rmp4_video_stream_close_decoder(rmp4_video_stream_t *s)
       s->mpeg = NULL;
    }
 #endif
+#ifdef HAVE_WMV_DMO
+   rmp4_wmv_free(s->wmv);
+   s->wmv = NULL;
+#endif
    free(s->packed16);
    s->packed16 = NULL;
    if (s->vp8)
@@ -1130,6 +1150,9 @@ static rmp4_video_stream_t *rmp4_video_stream_open_begin(
 #endif
 #ifdef HAVE_RMPEG1
           && t->codec != RMP4_CODEC_MPEG_VIDEO
+#endif
+#ifdef HAVE_WMV_DMO
+          && t->codec != RMP4_CODEC_WMV3
 #endif
           && t->codec != RMP4_CODEC_RGB555BE
           && t->codec != RMP4_CODEC_UYVY
@@ -1315,6 +1338,7 @@ bool rmp4_video_stream_audio_track(const rmp4_video_stream_t *s,
          out->language_kind = VIDEO_AUDIO_LANGUAGE_TEXT;
       switch (track->codec)
       {
+         case RMP4_CODEC_WMA2: out->codec = VIDEO_AUDIO_WMA; break;
          case RMP4_CODEC_PCM: out->codec = VIDEO_AUDIO_PCM; break;
          case RMP4_CODEC_MPEG_AUDIO: out->codec = VIDEO_AUDIO_MPEG; break;
          case RMP4_CODEC_AAC: out->codec = VIDEO_AUDIO_AAC; break;
@@ -1761,6 +1785,15 @@ static int rmp4_video_decode_packet(rmp4_video_stream_t *s,
          return 0;
       s->rndr_kind = 6;
       return 1;
+   }
+#endif
+#ifdef HAVE_WMV_DMO
+   if (s->wmv)
+   {
+      int result = rmp4_wmv_decode(s->wmv, rmp4_get_track(s->demux, s->track),
+            pkt->data, pkt->size, pkt->keyframe, &s->wmv_frame);
+      if (result == 1) s->rndr_kind = 9;
+      return result;
    }
 #endif
    if (s->codec == RMP4_CODEC_UYVY || s->codec == RMP4_CODEC_RGB555BE)
@@ -2824,6 +2857,18 @@ const uint32_t *rmp4_video_stream_render(rmp4_video_stream_t *s)
    }
    switch (s->rndr_kind)
    {
+#ifdef HAVE_WMV_DMO
+      case 9: /* Windows Media YV12 */
+      {
+         size_t pixels = (size_t)s->width * s->height;
+         const uint8_t *cr = s->wmv_frame + pixels;
+         rmp4_blit_ctx_t c;
+         RMP4_BLIT_CTX(c, s, dst, s->width, s->wmv_frame, cr + pixels / 4,
+               cr, s->width, s->width / 2, 0, s->emit_argb);
+         rmp4_video_blit_frame(s, &c, s->height);
+         return dst;
+      }
+#endif
       case 7:  /* QuickTime packed 16-bit video */
       {
          const int16_t *k = rmp4_video_coefs(s->matrix, s->height, s->range);
@@ -3056,12 +3101,30 @@ const uint32_t *rmp4_video_stream_render(rmp4_video_stream_t *s)
    return NULL;
 }
 
+/* Synchronous next/seek have no retry result. Only wait for a
+ * submitted WMV frame, never for input from the window feeder. */
+static int rmp4_video_sync_step(rmp4_video_stream_t *s, int *duration_ms, int discard)
+{
+   int result;
+   do
+   {
+      result = discard ? rmp4_video_stream_discard(s, duration_ms)
+                       : rmp4_video_stream_skip(s, duration_ms);
+   }
+#ifdef HAVE_WMV_DMO
+   while (result == 2 && s->wmv && s->waiting == RMP4_VIDEO_WAIT_DECODER);
+#else
+   while (0);
+#endif
+   return result;
+}
+
 const uint32_t *rmp4_video_stream_next(rmp4_video_stream_t *s,
       int *duration_ms)
 {
    if (!s)
       return NULL;
-   if (rmp4_video_stream_advance(s, duration_ms, 0) != 1)
+   if (rmp4_video_sync_step(s, duration_ms, 0) != 1)
       return NULL;
    return rmp4_video_stream_render(s);
 }
@@ -3597,7 +3660,7 @@ int64_t rmp4_video_stream_seek_frame(rmp4_video_stream_t *s, int frame)
    s->disp_idx = kf;
    s->h265_decode_sample = (uint32_t)kf;
    while (s->disp_idx < tidx)
-      if (rmp4_video_stream_discard(s, NULL) != 1)
+      if (rmp4_video_sync_step(s, NULL, 1) != 1)
          break;
    /* The target slot itself is left for the caller's next
     * rmp4_video_stream_next call, so the frame at the position is the

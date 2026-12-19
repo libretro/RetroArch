@@ -70,12 +70,15 @@ enum rmp4_codec
    RMP4_CODEC_UYVY,
    RMP4_CODEC_PCM,
    RMP4_CODEC_MPEG4_VIDEO,
-   RMP4_CODEC_RGB555BE
+   RMP4_CODEC_RGB555BE,
+   RMP4_CODEC_WMV3,
+   RMP4_CODEC_WMA2
 };
 
 typedef struct
 {
    enum rmp4_track_type type;
+   unsigned asf_stream, asf_packet_size; /* QuickTime ASF sample wrapper */
    enum rmp4_codec       codec;
    int                    number;      /* MP4 track_ID (1-based)          */
    /* Video */
@@ -159,6 +162,10 @@ const rmp4_track *rmp4_get_track(const rmp4_t *mp4, int index);
  * validation or conversion, including Macintosh versus packed ISO639 mdhd codes. */
 const uint8_t *rmp4_get_track_language(const rmp4_t *mp4, int index,
       size_t *length, enum rmp4_language_kind *kind);
+
+/* Extract the final complete ASF object ending at this MOV sample. */
+size_t rmp4_asf_object(const rmp4_track *track, const uint8_t *data,
+      size_t size, uint8_t *out, size_t capacity);
 
 /* Movie duration in nanoseconds. Fall back to track timing for missing
  * or placeholder mvhd durations. Zero if unknown. */
