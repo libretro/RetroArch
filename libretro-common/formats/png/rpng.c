@@ -3834,8 +3834,20 @@ static int rpng_load_image_argb_process_output_init(
 {
    struct rpng_process *process = (struct rpng_process*)rpng->process;
    size_t rows_w                = rpng->ihdr.width;
-   size_t pad = !process->inflate_base
-         && rpng->ihdr.color_type == PNG_IHDR_COLOR_GRAY_ALPHA;
+   size_t pad = 0;
+
+   if (!process->inflate_base)
+   {
+      if (rpng->ihdr.color_type == PNG_IHDR_COLOR_GRAY_ALPHA)
+         pad = 1;
+      else if (rpng->ihdr.color_type == PNG_IHDR_COLOR_RGBA)
+      {
+         /* Leave room for the filter tags and one full row. Even
+          * the second store of a paired filter then stays behind
+          * the first row's unread samples. */
+         pad = rows_w * sizeof(uint32_t) + rpng->ihdr.height;
+      }
+   }
 
    /* rpng_set_rows: an 8-bit-output image whose size the caller takes
     * goes out a row at a time, made in four rows of rpng's (an Adam7
@@ -4024,7 +4036,31 @@ static void rpng_process_give_back(struct rpng_process *p)
    p->inflate_base = NULL;
 }
 
-static struct rpng_process *rpng_process_init(rpng_t *rpng)
+static bool rpng_ring_in_output(const rpng_t *rpng,
+      const struct rpng_process *process)
+{
+   const struct png_ihdr *ihdr = &rpng->ihdr;
+   bool single = process->ring_size == process->inflate_buf_size;
+   if (ihdr->interlace || rpng->rows || rpng->out_dst || rpng->pool)
+      return false;
+
+   /* Indexed and gray-alpha samples fit behind their expanding pixels. */
+   if (ihdr->color_type == PNG_IHDR_COLOR_PLT
+         || (ihdr->color_type == PNG_IHDR_COLOR_GRAY_ALPHA && ihdr->depth == 8))
+      return single;
+
+   /* Direct RGBA also works with two equal fills. The first half of
+    * the pixels ends before the ring, leaving its history intact for
+    * the second fill. Keep the extra row and tags small relative to
+    * the ring they replace. */
+   return rpng_unfilter_direct(ihdr, process)
+         && (single || process->ring_size * 2 == process->inflate_buf_size)
+         && (size_t)ihdr->width * sizeof(uint32_t) + ihdr->height
+               <= process->ring_size / 8;
+}
+
+static struct rpng_process *rpng_process_init(rpng_t *rpng,
+      const image_cms_t *cms)
 {
    uint8_t *inflate_buf            = NULL;
    size_t   largest_pass           = 0;
@@ -4042,7 +4078,9 @@ static struct rpng_process *rpng_process_init(rpng_t *rpng)
 #if defined(RPNG_AVX2)
    process->avx2 = (features & RETRO_SIMD_AVX2) != 0;
 #endif
-   process->stream_backend         = trans_stream_get_zlib_inflate_backend();
+   process->supports_rgba = rpng->supports_rgba;
+   process->cms = cms;
+   process->stream_backend = trans_stream_get_zlib_inflate_backend();
 
    /* A build without an inflate backend (no HAVE_ZLIB) gets a stub
     * whose members are NULL; without this check the call below jumps
@@ -4114,13 +4152,7 @@ static struct rpng_process *rpng_process_init(rpng_t *rpng)
       goto error;
 
    process->pool = rpng->pool;
-   /* A complete indexed or gray-alpha stream can live in the pixel allocation.
-    * Keep recycling rings and caller-owned surfaces independent. */
-   if ((rpng->ihdr.color_type != PNG_IHDR_COLOR_PLT
-            && !(rpng->ihdr.color_type == PNG_IHDR_COLOR_GRAY_ALPHA
-               && rpng->ihdr.depth == 8))
-         || rpng->ihdr.interlace || rpng->rows || rpng->out_dst || rpng->pool
-         || process->ring_size != process->inflate_buf_size)
+   if (!rpng_ring_in_output(rpng, process))
    {
       if (   !(inflate_buf = (uint8_t*)rpng_pool_take(process->pool,
                   RPNG_POOL_RING, process->ring_size))
@@ -4752,15 +4784,13 @@ int rpng_process_image(rpng_t *rpng,
          }
       }
 
-      process = rpng_process_init(rpng);
+      process = rpng_process_init(rpng, cms);
 
       if (!process)
          goto error;
 
       rpng->process = process;
-      rpng->process->supports_rgba = supports_rgba;
       rpng->process->want_10bit    = rpng->want_10bit;
-      rpng->process->cms           = cms;
       return IMAGE_PROCESS_NEXT;
    }
 
