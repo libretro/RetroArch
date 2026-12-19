@@ -116,12 +116,15 @@ int64_t memstream_read_at(memstream_t *stream, void *data, uint64_t bytes,
    uint64_t avail;
    if (!stream || offset < 0)
       return -1;
-   if ((uint64_t)offset >= stream->size)
+   if ((uint64_t)offset >= stream->size || !bytes)
       return 0;
    avail = stream->size - (uint64_t)offset;
    if (bytes > avail)
       bytes = avail;
-   memcpy(data, stream->buf + offset, (size_t)bytes);
+   if (bytes > 128)
+      memcpy(data, stream->buf + offset, (size_t)bytes);
+   else
+      stream_copy_resident((uint8_t*)data, stream->buf + offset, (size_t)bytes);
    return (int64_t)bytes;
 }
 
