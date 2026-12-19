@@ -724,6 +724,32 @@ static bool filebrowser_parent_is_hidden_root(const char *dir)
    return slash - 1 == dir;
 }
 
+#if TARGET_OS_IPHONE || (TARGET_OS_OSX && defined(HAVE_APPLE_STORE))
+/* Only the app and home roots need the drive list's visibility probe.
+ * Compare without adding a trailing separator to either buffer. */
+static bool filebrowser_is_apple_root(const char *path)
+{
+   char dir[DIR_MAX_LENGTH];
+   size_t len = strlen(path);
+   size_t n = fill_pathname_home_dir(dir, sizeof(dir));
+   if (len > 1 && path[len - 1] == '/')
+      len--;
+   if (n && n < sizeof(dir))
+   {
+      if (n > 1 && dir[n - 1] == '/')
+         n--;
+      if (n == len && !memcmp(dir, path, len))
+         return true;
+   }
+   n = fill_pathname_application_dir(dir, sizeof(dir));
+   if (!n || n >= sizeof(dir))
+      return false;
+   if (n > 1 && dir[n - 1] == '/')
+      n--;
+   return n == len && !memcmp(dir, path, len);
+}
+#endif
+
 #ifdef HAVE_VULKAN_CUSTOM_DRIVER
 static void filebrowser_prepend_vulkan_driver_system(file_list_t *list)
 {
@@ -2357,30 +2383,9 @@ static int filebrowser_parse(
    allow_parent_directory = allow_parent_directory && !path_is_compressed
          && !filebrowser_parent_is_hidden_root(full_path);
 #if TARGET_OS_IPHONE || (TARGET_OS_OSX && defined(HAVE_APPLE_STORE))
-   if (allow_parent_directory && ret && !walk_deferred)
-   {
-      struct string_list *sandbox_list = string_list_new();
-      if (sandbox_list)
-         dir_list_append(sandbox_list, "/private/var", NULL, true, false, false, false);
-      if (!sandbox_list || !sandbox_list->size)
-      {
-         char dir[DIR_MAX_LENGTH];
-         size_t _len = fill_pathname_application_dir(dir, sizeof(dir));
-         if (string_ends_with(full_path, "/") && !string_ends_with(dir, "/"))
-            strlcpy_lit(dir + _len, "/", sizeof(dir) - _len);
-         if (string_is_equal(dir, full_path))
-            allow_parent_directory = false;
-         else
-         {
-            _len = fill_pathname_home_dir(dir, sizeof(dir));
-            if (string_ends_with(full_path, "/") && !string_ends_with(dir, "/"))
-               strlcpy_lit(dir + _len, "/", sizeof(dir) - _len);
-            if (string_is_equal(dir, full_path))
-               allow_parent_directory = false;
-         }
-      }
-      string_list_free(sandbox_list);
-   }
+   if (allow_parent_directory && ret && !walk_deferred
+         && filebrowser_is_apple_root(full_path))
+      allow_parent_directory = dir_list_has_visible_entry("/private/var");
 #endif
 
    /* Reserve once for the known rows, parent and preview status.

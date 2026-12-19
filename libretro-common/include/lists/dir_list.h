@@ -50,6 +50,11 @@ RETRO_BEGIN_DECLS
 bool dir_list_append(struct string_list *list, const char *dir, const char *ext,
       bool include_dirs, bool include_hidden, bool include_compressed, bool recursive);
 
+/* True if an unfiltered, nonrecursive listing with directories included
+ * and hidden entries excluded would yield a row. Stops at the first one.
+ * An inaccessible directory has no visible entries. */
+bool dir_list_has_visible_entry(const char *dir);
+
 /**
  * dir_list_new:
  * @dir                : directory path.

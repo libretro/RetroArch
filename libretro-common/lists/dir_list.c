@@ -578,6 +578,39 @@ static bool dir_list_append_match(struct string_list *list,
    return true;
 }
 
+bool dir_list_has_visible_entry(const char *dir)
+{
+   struct RDIR *entry;
+   size_t len;
+   bool found = false;
+   if (!dir || !*dir)
+      return false;
+   len = strlen(dir);
+   if (dir[len - 1] != '/' && dir[len - 1] != '\\')
+      len++;
+   if (len >= PATH_MAX_LENGTH || !(entry = retro_opendir_include_hidden(dir, false)))
+      return false;
+
+   /* Match dir_list_read_ctx without constructing paths or classifying
+    * files. The name belongs to the directory until the next read. */
+   if (!retro_dirent_error(entry))
+      while (retro_readdir(entry))
+      {
+         const char *name = retro_dirent_get_name(entry);
+         if (!name || !*name || *name == '.' || *name == '$')
+            continue;
+         if (strlen(name) >= PATH_MAX_LENGTH - len)
+            continue;
+         if (!strcmp(name, "System Volume Information")
+               && retro_dirent_is_dir(entry, NULL))
+            continue;
+         found = true;
+         break;
+      }
+   retro_closedir(entry);
+   return found;
+}
+
 /* @dir_len : length of the current directory prefix already sitting
  * in ctx->path. The buffer is shared across recursion levels: each
  * level only ever writes at [dir_len, ...) and restores the NUL on

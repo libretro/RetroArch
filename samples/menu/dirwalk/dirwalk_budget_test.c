@@ -495,13 +495,51 @@ static bool check_stat_names(const char *dir)
 }
 
 #ifdef RETRO_ATOMIC_HAS_PTR
+static bool RETRO_CALLCONV visible_read(struct retro_vfs_dir_handle *dir)
+{
+   static const char *names[] = { ".", "..", ".hidden", "$hidden",
+      "System Volume Information", "visible", "unread" };
+   unsigned pos = preview_fixture_dir.pos;
+   (void)dir;
+   if (pos >= (preview_fixture_changed ? 5 : 7))
+      return false;
+   strcpy(preview_fixture_dir.name, names[pos]);
+   preview_fixture_dir.pos++;
+   return true;
+}
+
+static bool test_visible_entry(void)
+{
+   struct retro_vfs_interface_info info;
+   bool ok;
+   if (!preview_fixture_start())
+      return false;
+   preview_fixture_nested = true;
+   preview_fixture_vfs.readdir = visible_read;
+   info.required_interface_version = 3;
+   info.iface = &preview_fixture_vfs;
+   dirent_vfs_init(&info);
+   ok = dir_list_has_visible_entry(PREVIEW_FIXTURE_PATH)
+         && preview_fixture_dir.pos == 6
+         && retro_atomic_load_acquire_int(&preview_fixture_closed);
+   preview_fixture_changed = true;
+   retro_atomic_store_release_int(&preview_fixture_closed, 0);
+   ok = ok && !dir_list_has_visible_entry(PREVIEW_FIXTURE_PATH)
+         && retro_atomic_load_acquire_int(&preview_fixture_closed);
+   preview_fixture_fail_open = true;
+   ok = ok && !dir_list_has_visible_entry(PREVIEW_FIXTURE_PATH);
+   return preview_fixture_finish() && ok;
+}
+
 /* Exercise unaligned 64-bit keys, plus a missing key that sorts last. */
 static int RETRO_CALLCONV preview_stat(struct retro_vfs_dir_handle *dir,
       int64_t *size, int64_t *mtime)
 {
    (void)dir;
-   *size = ((int64_t)1 << 40) + preview_fixture_dir.pos;
-   *mtime = 0;
+   if (size)
+      *size = ((int64_t)1 << 40) + preview_fixture_dir.pos;
+   if (mtime)
+      *mtime = 0;
    return preview_fixture_dir.pos != 2;
 }
 
@@ -526,6 +564,8 @@ static bool test_progressive_walk(void)
 {
 #ifdef RETRO_ATOMIC_HAS_PTR
    unsigned pass;
+   if (!test_visible_entry())
+      return false;
    for (pass = 0; pass < 5; pass++)
    {
       struct string_list *preview = NULL, *full = NULL;
