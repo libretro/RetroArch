@@ -484,7 +484,7 @@ static void test_timer_inbox(void)
    retro_task_t *items[9];
    retro_task_t *list = NULL;
    unsigned i, released = 0;
-   int seen = retro_atomic_load_acquire_int(&task_timer_wakes);
+   struct task_timer_wakes wakes = { RETRO_ATOMIC_INT_INITIALIZER(0), 0 };
    retro_atomic_ptr_init(&inbox, NULL);
    for (i = 0; i < 9; i++)
    {
@@ -502,7 +502,7 @@ static void test_timer_inbox(void)
       else
          task_stack_push(&inbox, t);
    }
-   assert(task_timers_run(&inbox, &list, &seen, &released) == base);
+   assert(task_timers_run(&inbox, &list, &wakes, &released) == base);
    assert(released == 1 && task_main_ready.front == items[4]);
    assert(task_main_ready.back == items[4] && !items[4]->when);
    task_main_ready.front = task_main_ready.back = NULL;

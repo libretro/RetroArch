@@ -2399,16 +2399,23 @@ static retro_task_t      *task_timed     = NULL;
 #ifndef HAVE_GCD
 static retro_atomic_int_t task_timer_token = RETRO_ATOMIC_INT_INITIALIZER(0);
 #endif
-/* Bumped by every wake; a keeper or the checking thread that sees it
- * move looks for woken tasks among those it holds. */
-static retro_atomic_int_t task_timer_wakes = RETRO_ATOMIC_INT_INITIALIZER(0);
-static int                task_keeper_wakes_seen = 0;
+/* A task's main-thread flag is fixed before publication. Only its
+ * timer list needs a wake scan. Each consumer owns its seen value. */
+struct task_timer_wakes
+{
+   retro_atomic_int_t sequence;
+   int seen;
+};
+
+static struct task_timer_wakes task_keeper_wakes =
+   { RETRO_ATOMIC_INT_INITIALIZER(0), 0 };
+static struct task_timer_wakes task_main_wakes =
+   { RETRO_ATOMIC_INT_INITIALIZER(0), 0 };
 
 /* The checking thread's: main-thread tasks due, main-thread tasks
  * waiting, and finished tasks to retire, each in order. */
 static task_queue_t       task_main_ready = {NULL, NULL};
 static retro_task_t      *task_main_timed = NULL;
-static int                task_main_wakes_seen = 0;
 static task_queue_t       task_retire     = {NULL, NULL};
 
 /* Tasks waiting on a 'when' their pusher set rather than a park:
@@ -2498,12 +2505,12 @@ static void task_place(retro_task_t *task)
  * woken, counting those in @released; returns the earliest 'when'
  * left, or 0. */
 static retro_time_t task_timers_run(retro_atomic_ptr_t *inbox,
-      retro_task_t **list, int *wakes_seen, unsigned *released)
+      retro_task_t **list, struct task_timer_wakes *wakes, unsigned *released)
 {
    retro_time_t  now  = 0;
    retro_task_t *prev = NULL;
    retro_task_t *task = task_stack_take(inbox);
-   int wakes          = retro_atomic_load_acquire_int(&task_timer_wakes);
+   int sequence       = retro_atomic_load_acquire_int(&wakes->sequence);
 
    while (task)
    {
@@ -2527,10 +2534,10 @@ static retro_time_t task_timers_run(retro_atomic_ptr_t *inbox,
       task = next;
    }
 
-   if (wakes != *wakes_seen)
+   if (sequence != wakes->seen)
    {
       retro_task_t **link = list;
-      *wakes_seen = wakes;
+      wakes->seen = sequence;
       while (*link)
       {
          task = *link;
@@ -2565,12 +2572,17 @@ static retro_time_t task_timers_run(retro_atomic_ptr_t *inbox,
 static void task_wake_task(retro_task_t *task)
 {
    retro_atomic_store_release_int(&task->wake, 1);
-   retro_atomic_fetch_add_seq_cst_int(&task_timer_wakes, 1);
+   if (task_is_main_thread_task(task))
+      retro_atomic_fetch_add_seq_cst_int(&task_main_wakes.sequence, 1);
+   else
+   {
+      retro_atomic_fetch_add_seq_cst_int(&task_keeper_wakes.sequence, 1);
 #ifdef HAVE_GCD
-   task_gcd_poke_keeper();
+      task_gcd_poke_keeper();
 #else
-   retro_eventcount_notify(&task_work_ec);
+      retro_eventcount_notify(&task_work_ec);
 #endif
+   }
    retro_eventcount_notify(&task_done_ec);
 }
 
@@ -2935,7 +2947,7 @@ static void retro_task_threaded_gather(void)
    {
       unsigned released = 0;
       task_timers_run(&task_main_inbox, &task_main_timed,
-            &task_main_wakes_seen, &released);
+            &task_main_wakes, &released);
    }
    retro_task_threaded_run_main();
 
@@ -3086,7 +3098,7 @@ static void threaded_worker(void *userdata)
       {
          unsigned released = 0;
          next = task_timers_run(&task_timed_inbox, &task_timed,
-               &task_keeper_wakes_seen, &released);
+               &task_keeper_wakes, &released);
          /* The one worker may be waiting for a plain task. */
          if (released)
             retro_eventcount_notify(&task_work_ec);
@@ -3099,8 +3111,8 @@ static void threaded_worker(void *userdata)
                || task_worker_has_work(self)
                || (keeper
                   && (retro_atomic_load_acquire_ptr(&task_timed_inbox)
-                     ||    retro_atomic_load_acquire_int(&task_timer_wakes)
-                        != task_keeper_wakes_seen))
+                     ||    retro_atomic_load_acquire_int(&task_keeper_wakes.sequence)
+                        != task_keeper_wakes.seen))
                || (!keeper
                   && !retro_atomic_load_acquire_int(&task_timer_token)))
             retro_eventcount_cancel_wait(&task_work_ec);
@@ -3707,7 +3719,7 @@ static void task_gcd_keep(void *data)
       dispatch_time_t start    = DISPATCH_TIME_FOREVER;
 
       if ((next = task_timers_run(&task_timed_inbox, &task_timed,
-               &task_keeper_wakes_seen, &released)))
+               &task_keeper_wakes, &released)))
       {
          retro_time_t delay = next - 500 - cpu_features_get_time_usec();
          start              = DISPATCH_TIME_NOW;

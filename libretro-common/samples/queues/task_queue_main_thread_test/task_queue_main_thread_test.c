@@ -204,6 +204,35 @@ static void lane_when(void)
       fprintf(stderr, "[pass] when lane\n");
 }
 
+/* Move both tasks out of the inbox before waking one. The second
+ * must remain scheduled until its own cancellation wakes it. */
+static void lane_timer_wakes(void)
+{
+   struct probe a, b;
+   unsigned had = failures;
+   retro_time_t due = cpu_features_get_time_usec() + 60000000;
+   retro_task_t *first = push(&a, true, 1, due);
+   retro_task_t *second = push(&b, true, 1, due);
+   uint32_t first_id, second_id;
+   CHECK(first && second, "push timers");
+   if (!first || !second)
+      return;
+   first_id = first->ident;
+   second_id = second->ident;
+   task_queue_check();
+   CHECK(!a.calls && !b.calls, "ran before wake");
+   task_queue_wake(first_id);
+   task_queue_check();
+   CHECK(a.calls == 1 && a.retired == 1 && !a.off_main && !b.calls,
+         "wake did not release just the first main-thread timer");
+   task_queue_cancel_ident(second_id);
+   task_queue_check();
+   CHECK(b.calls == 1 && b.retired == 1 && !b.off_main,
+         "cancel did not release the second main-thread timer");
+   if (failures == had)
+      fprintf(stderr, "[pass] main-thread timer wakes\n");
+}
+
 static void lane_wait(void)
 {
    struct probe p;
@@ -381,6 +410,7 @@ int main(void)
    lane_once_per_check();
    lane_budget_rotation();
    lane_when();
+   lane_timer_wakes();
    lane_wait();
    lane_interleaved();
    lane_slow_main_handler();
