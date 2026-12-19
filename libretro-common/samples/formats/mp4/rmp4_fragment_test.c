@@ -429,6 +429,22 @@ static void test_long_track(void)
             && packet.data[0] == 29, "long track: playback continues after seek");
       CHECK(rmp4_read_packet(m, &packet) == 0, "long track: actual end of track");
       rmp4_close(m);
+      /* A cut MOV still advertises the full movie and edit duration.
+       * Only 143 video samples fit, even if fewer bytes are resident. */
+      m = (rmp4_t*)calloc(1, sizeof(*m));
+      if (!m) { free(bytes); failures++; return; }
+      m->num_tracks = 1;
+      m->movie_timescale = 1000;
+      m->movie_duration = 352933;
+      m->trk[0].pub.type = RMP4_TRACK_VIDEO;
+      m->trk[0].timescale = 30;
+      m->trk[0].play_edit_known = 1;
+      m->trk[0].pub.presentation_duration_ns = 352933000000LL;
+      CHECK(rmp4_build_samples(&m->trk[0], &tables, 143)
+            && m->trk[0].count == 143
+            && rmp4_duration_ns(m) == 4766666666LL,
+            "cut MOV: seek timeline ends at the last complete sample");
+      rmp4_close(m);
       free(bytes);
    }
    {

@@ -143,6 +143,7 @@ typedef struct
    uint64_t    empty_edit_ticks; /* leading empty edit, movie scale  */
    uint64_t    play_edit_ticks;
    int         play_edit_known;
+   int         truncated;       /* samples extend beyond the file */
    /* Per-sample tables (parallel arrays, 'count' entries). */
    uint64_t   *off;
    uint32_t   *size;
@@ -734,6 +735,55 @@ static int rmp4_build_samples(rmp4_itrack *t, const rmp4_stbl *s,
    for (i = 0; i < count; i++)
       t->size[i] = uniform ? uniform : rmp4_be32(s->stsz + 12 + i * 4);
 
+   /* --- offsets: walk chunks via stsc x stco/co64 --- */
+   if (!s->stco || s->stco_size < 8 || !s->stsc || s->stsc_size < 8)
+      return 0;
+   nchunks = rmp4_be32(s->stco + 4);
+   {
+      uint32_t entsz = s->co64 ? 8 : 4;
+      if (s->stco_size < 8 + (uint64_t)nchunks * entsz)
+         return 0;
+   }
+   {
+      uint32_t n_stsc = rmp4_be32(s->stsc + 4);
+      uint32_t run, sample = 0;
+      if (s->stsc_size < 8 + (uint64_t)n_stsc * 12)
+         return 0;
+      for (run = 0; run < n_stsc && sample < count; run++)
+      {
+         uint32_t first = rmp4_be32(s->stsc + 8 + run * 12);
+         uint32_t per   = rmp4_be32(s->stsc + 8 + run * 12 + 4);
+         uint32_t last  = (run + 1 < n_stsc)
+               ? rmp4_be32(s->stsc + 8 + (run + 1) * 12) - 1
+               : nchunks;
+         uint32_t c;
+         if (first < 1 || last > nchunks || first > last || !per)
+            return 0;
+         for (c = first; c <= last && sample < count; c++)
+         {
+            uint64_t off = s->co64
+                  ? rmp4_be64(s->stco + 8 + (uint64_t)(c - 1) * 8)
+                  : rmp4_be32(s->stco + 8 + (uint64_t)(c - 1) * 4);
+            uint32_t k;
+            for (k = 0; k < per && sample < count; k++)
+            {
+               t->off[sample] = off;
+               off           += t->size[sample];
+               sample++;
+            }
+         }
+      }
+      /* Every stored sample must have received an offset and must lie
+       * inside the file; drop the tail past the first bad one. */
+      for (i = 0; i < sample; i++)
+         if (t->off[i] > file_len || t->size[i] > file_len - t->off[i])
+            break;
+      /* Limit stts to complete samples before accumulating duration.
+       * file_len is the full file size, even for a windowed reader. */
+      t->truncated = i < sample;
+      t->count = count = i;
+   }
+
    /* --- decode times (stts), then composition offsets (ctts) --- */
    {
       uint64_t dts = 0;
@@ -800,51 +850,6 @@ static int rmp4_build_samples(rmp4_itrack *t, const rmp4_stbl *s,
    else
       memset(t->key, 1, count);
 
-   /* --- offsets: walk chunks via stsc x stco/co64 --- */
-   if (!s->stco || s->stco_size < 8 || !s->stsc || s->stsc_size < 8)
-      return 0;
-   nchunks = rmp4_be32(s->stco + 4);
-   {
-      uint32_t entsz = s->co64 ? 8 : 4;
-      if (s->stco_size < 8 + (uint64_t)nchunks * entsz)
-         return 0;
-   }
-   {
-      uint32_t n_stsc = rmp4_be32(s->stsc + 4);
-      uint32_t run, sample = 0;
-      if (s->stsc_size < 8 + (uint64_t)n_stsc * 12)
-         return 0;
-      for (run = 0; run < n_stsc && sample < count; run++)
-      {
-         uint32_t first = rmp4_be32(s->stsc + 8 + run * 12);
-         uint32_t per   = rmp4_be32(s->stsc + 8 + run * 12 + 4);
-         uint32_t last  = (run + 1 < n_stsc)
-               ? rmp4_be32(s->stsc + 8 + (run + 1) * 12) - 1
-               : nchunks;
-         uint32_t c;
-         if (first < 1 || last > nchunks || first > last || !per)
-            return 0;
-         for (c = first; c <= last && sample < count; c++)
-         {
-            uint64_t off = s->co64
-                  ? rmp4_be64(s->stco + 8 + (uint64_t)(c - 1) * 8)
-                  : rmp4_be32(s->stco + 8 + (uint64_t)(c - 1) * 4);
-            uint32_t k;
-            for (k = 0; k < per && sample < count; k++)
-            {
-               t->off[sample] = off;
-               off           += t->size[sample];
-               sample++;
-            }
-         }
-      }
-      /* Every stored sample must have received an offset and must lie
-       * inside the file; drop the tail past the first bad one. */
-      for (i = 0; i < sample; i++)
-         if (t->off[i] > file_len || t->size[i] > file_len - t->off[i])
-            break;
-      t->count = i;
-   }
    return 1;
 }
 
@@ -1643,16 +1648,26 @@ const uint8_t *rmp4_get_track_language(const rmp4_t *m, int index,
 
 int64_t rmp4_duration_ns(const rmp4_t *m)
 {
-   int64_t duration = 0;
-   int i;
+   int64_t duration = 0, declared;
+   int i, truncated = 0;
    if (!m) return 0;
+   if (!m->fragmented)
+      for (i = 0; i < m->num_tracks; i++)
+         if (m->trk[i].truncated && (m->trk[i].pub.type == RMP4_TRACK_VIDEO
+                  || m->trk[i].pub.type == RMP4_TRACK_AUDIO))
+            truncated = 1;
    if (m->movie_timescale && m->movie_duration
          && m->movie_duration <= (uint64_t)INT64_MAX)
    {
       duration = rmp4_ticks_to_ns((int64_t)m->movie_duration, m->movie_timescale);
-      if (m->movie_duration > 1 || m->fragmented)
+      if (!truncated && (m->movie_duration > 1 || m->fragmented))
          return duration;
    }
+   /* A cut movie may retain the original mvhd and edit list. Neither
+    * can extend playback beyond the last complete media sample. */
+   declared = duration;
+   if (truncated)
+      duration = 0;
    /* mp4creator can leave mvhd at one tick even for a full movie.
     * Recover the timeline from the longest audio/video sample table,
     * respecting edits and ignoring scene descriptor tracks. */
@@ -1662,12 +1677,19 @@ int64_t rmp4_duration_ns(const rmp4_t *m)
       int64_t end;
       uint64_t ticks = m->fragmented ? t->frag_dts : t->sample_ticks;
       if (!t->timescale || ticks > (uint64_t)INT64_MAX) continue;
+      if (truncated)
+      {
+         if (!t->count || ticks <= t->pub.media_skip)
+            continue;
+         ticks -= t->pub.media_skip;
+      }
       end = rmp4_ticks_to_ns((int64_t)ticks, t->timescale);
       if (!m->fragmented)
       {
          if (t->pub.type != RMP4_TRACK_VIDEO && t->pub.type != RMP4_TRACK_AUDIO)
             continue;
-         if (t->play_edit_known)
+         if (t->play_edit_known && (!truncated
+                  || t->pub.presentation_duration_ns < end))
             end = t->pub.presentation_duration_ns;
          if (end < 0 || end > INT64_MAX - t->pub.presentation_delay_ns)
             continue;
@@ -1675,6 +1697,8 @@ int64_t rmp4_duration_ns(const rmp4_t *m)
       }
       if (end > duration) duration = end;
    }
+   if (truncated && m->movie_duration > 1 && declared > 0 && declared < duration)
+      return declared;
    return duration;
 }
 
