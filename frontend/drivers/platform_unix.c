@@ -1808,61 +1808,24 @@ static void android_env_derive_ime(JNIEnv *env, jobject activity,
    (*env)->DeleteLocalRef(env, resolver);
 }
 
-/* AudioManager.getProperty() for absent AUDIO_RATE / AUDIO_FRAMES. */
-static void android_env_derive_audio(JNIEnv *env, jobject activity)
+/* Launch extras override existing defaults, then device properties fill gaps. */
+static void android_env_audio_defaults(JNIEnv *env,
+      struct android_app *app, jobject intent)
 {
-   int32_t sdk               = 0;
-   jclass activity_class;
-   jclass am_class;
-   jmethodID get_system_service;
-   jmethodID get_property;
-   jobject am;
-   jstring jval;
-   char value[32];
+   jlong audio;
 
-   frontend_android_get_version_sdk(&sdk);
-   if (sdk < 17)
+   if (!app->getAudioDefaults)
       return;
 
-   activity_class     = (*env)->GetObjectClass(env, activity);
-   get_system_service = (*env)->GetMethodID(env, activity_class,
-         "getSystemService", "(Ljava/lang/String;)Ljava/lang/Object;");
-   (*env)->DeleteLocalRef(env, activity_class);
-   if (android_env_exception(env, "getSystemService lookup"))
-      return;
-   am = (*env)->CallObjectMethod(env, activity, get_system_service,
-         (*env)->NewStringUTF(env, "audio"));
-   if (android_env_exception(env, "getSystemService(audio)") || !am)
+   audio = (*env)->CallLongMethod(env, app->activity->clazz,
+         app->getAudioDefaults, intent,
+         (jint)g_defaults.settings_out_sample_rate,
+         (jint)g_defaults.settings_out_block_frames);
+   if (android_env_exception(env, "getAudioDefaults"))
       return;
 
-   am_class     = (*env)->GetObjectClass(env, am);
-   get_property = (*env)->GetMethodID(env, am_class,
-         "getProperty", "(Ljava/lang/String;)Ljava/lang/String;");
-   (*env)->DeleteLocalRef(env, am_class);
-   if (!android_env_exception(env, "AudioManager.getProperty lookup"))
-   {
-      if (g_defaults.settings_out_sample_rate <= 0)
-      {
-         *value = '\0';
-         jval   = (jstring)(*env)->CallObjectMethod(env, am, get_property,
-               (*env)->NewStringUTF(env,
-                  "android.media.property.OUTPUT_SAMPLE_RATE"));
-         if (   !android_env_exception(env, "OUTPUT_SAMPLE_RATE")
-             && android_env_jstring_copy(env, jval, value, sizeof(value)))
-            g_defaults.settings_out_sample_rate = atoi(value);
-      }
-      if (g_defaults.settings_out_block_frames <= 0)
-      {
-         *value = '\0';
-         jval   = (jstring)(*env)->CallObjectMethod(env, am, get_property,
-               (*env)->NewStringUTF(env,
-                  "android.media.property.OUTPUT_FRAMES_PER_BUFFER"));
-         if (   !android_env_exception(env, "OUTPUT_FRAMES_PER_BUFFER")
-             && android_env_jstring_copy(env, jval, value, sizeof(value)))
-            g_defaults.settings_out_block_frames = atoi(value);
-      }
-   }
-   (*env)->DeleteLocalRef(env, am);
+   g_defaults.settings_out_sample_rate  = (int32_t)((uint64_t)audio >> 32);
+   g_defaults.settings_out_block_frames = (int32_t)(uint32_t)audio;
 }
 
 /* getExternalFilesDir(null) for an absent EXTERNAL extra: the
@@ -3358,48 +3321,7 @@ static void frontend_unix_get_env(int *argc,
       }
    }
 
-   /* Device-optimal audio output parameters, queried from
-    * AudioManager on the Java side.  These become the defaults;
-    * values saved in the config file still win. */
-   CALL_OBJ_METHOD_PARAM(env, jstr, obj, android_app->getStringExtra,
-         (*env)->NewStringUTF(env, "AUDIO_RATE"));
-
-   if (android_app->getStringExtra && jstr)
-   {
-      const char *argv = (*env)->GetStringUTFChars(env, jstr, 0);
-      int rate         = 0;
-
-      if (argv && *argv)
-         rate = atoi(argv);
-      (*env)->ReleaseStringUTFChars(env, jstr, argv);
-
-      if (rate > 0)
-      {
-         g_defaults.settings_out_sample_rate = rate;
-         __android_log_print(ANDROID_LOG_INFO,
-            "RetroArch", "[ENV] Device sample rate: %d Hz.\n", rate);
-      }
-   }
-
-   CALL_OBJ_METHOD_PARAM(env, jstr, obj, android_app->getStringExtra,
-         (*env)->NewStringUTF(env, "AUDIO_FRAMES"));
-
-   if (android_app->getStringExtra && jstr)
-   {
-      const char *argv = (*env)->GetStringUTFChars(env, jstr, 0);
-      int frames       = 0;
-
-      if (argv && *argv)
-         frames = atoi(argv);
-      (*env)->ReleaseStringUTFChars(env, jstr, argv);
-
-      if (frames > 0)
-      {
-         g_defaults.settings_out_block_frames = frames;
-         __android_log_print(ANDROID_LOG_INFO,
-            "RetroArch", "[ENV] Device audio block frames: %d.\n", frames);
-      }
-   }
+   android_env_audio_defaults(env, android_app, obj);
 
    /* Content. */
    CALL_OBJ_METHOD_PARAM(env, jstr, obj, android_app->getStringExtra,
@@ -3429,9 +3351,6 @@ static void frontend_unix_get_env(int *argc,
    if (!*android_app->current_ime)
       android_env_derive_ime(env, android_app->activity->clazz,
             android_app->current_ime, sizeof(android_app->current_ime));
-   if (   g_defaults.settings_out_sample_rate  <= 0
-       || g_defaults.settings_out_block_frames <= 0)
-      android_env_derive_audio(env, android_app->activity->clazz);
    if (args && !args->config_path)
    {
       android_env_derive_config_path(env, android_app->activity->clazz);
@@ -4148,6 +4067,8 @@ static void frontend_unix_init(void *data)
          "getCurrentDisplayInfo", "()J");
    GET_METHOD_ID(env, android_app->setDisplayModeId, class,
          "setDisplayModeId", "(I)Z");
+   GET_METHOD_ID(env, android_app->getAudioDefaults, class,
+         "getAudioDefaults", "(Landroid/content/Intent;II)J");
    GET_METHOD_ID(env, android_app->getAudioOutputs, class,
          "getAudioOutputs", "()[Ljava/lang/Object;");
    GET_METHOD_ID(env, android_app->getAudioDeviceCaps, class,

@@ -1816,6 +1816,85 @@ public class RetroActivityCommon extends NativeActivity
     }
   }
 
+  /* Accept the positive decimal prefix that native atoi used for launch extras. */
+  private static int audioDefault(String text, int fallback)
+  {
+    if (text == null)
+      return fallback;
+
+    int i = 0;
+    int value = 0;
+    while (i < text.length() && text.charAt(i) <= ' ')
+      i++;
+    if (i < text.length() && text.charAt(i) == '+')
+      i++;
+    while (i < text.length())
+    {
+      int digit = text.charAt(i++) - '0';
+      if (digit < 0 || digit > 9)
+        break;
+      if (value > (Integer.MAX_VALUE - digit) / 10)
+        return fallback;
+      value = value * 10 + digit;
+    }
+    return value > 0 ? value : fallback;
+  }
+
+  private static int audioExtra(Intent intent, String key, int fallback)
+  {
+    try
+    {
+      return audioDefault(intent.getStringExtra(key), fallback);
+    }
+    catch (RuntimeException e)
+    {
+      return fallback;
+    }
+  }
+
+  @TargetApi(17)
+  private static int audioProperty(AudioManager manager, String key, int fallback)
+  {
+    try
+    {
+      return audioDefault(manager.getProperty(key), fallback);
+    }
+    catch (RuntimeException e)
+    {
+      return fallback;
+    }
+  }
+
+  /** Sample rate in the high word, frames per buffer in the low word. */
+  public long getAudioDefaults(Intent intent, int rate, int frames)
+  {
+    if (intent != null)
+    {
+      rate = audioExtra(intent, "AUDIO_RATE", rate);
+      frames = audioExtra(intent, "AUDIO_FRAMES", frames);
+    }
+
+    if ((rate <= 0 || frames <= 0) && Build.VERSION.SDK_INT >= Build.VERSION_CODES.JELLY_BEAN_MR1)
+    {
+      try
+      {
+        AudioManager manager = (AudioManager)getSystemService(Context.AUDIO_SERVICE);
+        if (manager != null)
+        {
+          if (rate <= 0)
+            rate = audioProperty(manager, AudioManager.PROPERTY_OUTPUT_SAMPLE_RATE, rate);
+          if (frames <= 0)
+            frames = audioProperty(manager, AudioManager.PROPERTY_OUTPUT_FRAMES_PER_BUFFER, frames);
+        }
+      }
+      catch (RuntimeException e)
+      {
+        Log.w("RetroActivityCommon", "Audio defaults unavailable", e);
+      }
+    }
+    return ((long)rate << 32) | (frames & 0xffffffffL);
+  }
+
   /* Keep AudioDeviceInfo out of JNI signatures on pre-M devices. */
   @TargetApi(23)
   private static final class AudioOutputs
