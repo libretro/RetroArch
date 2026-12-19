@@ -165,7 +165,17 @@ static NTSTATUS NTAPI fake_HidP_GetUsageValue(HIDP_REPORT_TYPE type,
 #define HidP_GetUsageValue     fake_HidP_GetUsageValue
 #define HidP_GetUsages         fake_HidP_GetUsages
 
+static unsigned report_copies;
+
+static void *count_copy(void *dst, const void *src, size_t size)
+{
+   report_copies++;
+   return memcpy(dst, src, size);
+}
+
+#define memcpy count_copy
 #include "input/drivers_joypad/winraw_joypad.c"
+#undef memcpy
 
 /* the frontend's; the user's list is the settings', here none */
 bool input_device_ignored(uint16_t vid, uint16_t pid)
@@ -312,6 +322,26 @@ int main(void)
          printf("FAIL burst %u: reports still held after the poll's parse\n", burst);
          failures++;
       }
+   }
+
+   /* Two runs in one raw input record. The caller reuses the buffer
+    * immediately, so the final report of each run must be owned. */
+   {
+      BYTE packet[] = {
+         1, 0, 0, 0,  1, 1, 2, 3,  1, 4, 5, 6,
+         2, 0, 0, 0,  2, 7, 8, 9 };
+      winraw_joypad_held_t *held = &winraw_joypad_held[0];
+      report_copies = 0;
+      winraw_joypad_take_hid(HELD, packet, 4, 5);
+      memset(packet, 0, sizeof(packet));
+      if (report_copies != 2 || held->count != 2
+            || held->data[held->order[0]][1] != 4
+            || held->data[held->order[1]][1] != 7)
+      {
+         printf("FAIL: two report runs needed %u copies\n", report_copies);
+         failures++;
+      }
+      winraw_joypad_parse_held();
    }
 
    /* a controller that goes takes what was held for it with it */

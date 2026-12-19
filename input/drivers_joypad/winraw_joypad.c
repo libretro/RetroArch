@@ -2041,13 +2041,20 @@ static void winraw_joypad_hold_report(int slot, const BYTE *report, DWORD size)
 void winraw_joypad_take_hid(HANDLE device, const BYTE *data,
       DWORD report_size, DWORD count)
 {
-   DWORD i;
    int slot = winraw_joypad_find_pad(device);
-   if (slot < 0 || report_size == 0)
+   if (slot < 0 || !report_size)
       return;
    winraw_joypad_reports_taken += count;
-   for (i = 0; i < count; i++)
-      winraw_joypad_hold_report(slot, data + i * report_size, report_size);
+   for (; count; count--, data += report_size)
+   {
+      /* A following report with the same ID replaces this one before
+       * anything can parse it. Keep ID changes in order, since a fifth
+       * ID flushes the held reports. Oversized reports parse directly. */
+      if (     count > 1 && report_size <= WINRAW_JOYPAD_HELD_BYTES
+            && data[0] == data[report_size])
+         continue;
+      winraw_joypad_hold_report(slot, data, report_size);
+   }
 }
 
 /* ------------------------------------------------------------------ */
