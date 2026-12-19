@@ -213,6 +213,11 @@ $(TARGET_TEST8): vfs_prefetch_test.o $(COMMON_OBJS)
 $(TARGET_TEST13): vfs_descriptor_rw_test.o $(COMMON_OBJS)
 	$(CC) -o $@ $^ $(LDFLAGS)
 
+# Linux with GNU ld: interrupt descriptor calls without actual signals.
+vfs_eintr_test: vfs_descriptor_rw_test.c $(COMMON_OBJS)
+	$(CC) $(CFLAGS) -DVFS_TEST_EINTR -o $@ $^ $(LDFLAGS) \
+		-Wl,--wrap=read,--wrap=write,--wrap=pread,--wrap=pwrite
+
 $(TARGET_TEST14): vfs_positional_test.o $(COMMON_OBJS)
 	$(CC) -o $@ $^ $(LDFLAGS) -lpthread
 
@@ -394,6 +399,7 @@ $(TARGET_TEST12): vfs_close_result_test.o $(CLOSE_OBJS)
 	$(CC) -o $@ $^ $(LDFLAGS)
 
 clean:
+	rm -f vfs_eintr_test
 	rm -rf $(SAMPLE_OBJDIR)
 	rm -f $(TARGET) $(TARGET_TEST) $(TARGET_TEST2) $(TARGET_TEST3) \
 		$(TARGET_TEST4) $(TARGET_TEST5) $(TARGET_TEST6) \

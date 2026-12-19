@@ -3577,6 +3577,10 @@ int64_t retro_vfs_file_read_impl(libretro_vfs_implementation_file *stream,
          ssize_t _got   = (ssize_t)sceIoRead((SceUID)stream->fd, p, (SceSize)_chunk);
 #else
          ssize_t _got   = read(stream->fd, p, (unsigned)_chunk);
+#if defined(_POSIX_VERSION)
+         if (_got < 0 && errno == EINTR)
+            continue;
+#endif
 #endif
          if (_got < 0)
             return (total != 0) ? (int64_t)total : -1;
@@ -3675,6 +3679,10 @@ int64_t retro_vfs_file_write_impl(libretro_vfs_implementation_file *stream, cons
          ssize_t _put   = (ssize_t)sceIoWrite((SceUID)stream->fd, p, (SceSize)_chunk);
 #else
          ssize_t _put   = write(stream->fd, p, (unsigned)_chunk);
+#if defined(_POSIX_VERSION)
+         if (_put < 0 && errno == EINTR)
+            continue;
+#endif
 #endif
          if (_put < 0)
          {
@@ -4077,7 +4085,11 @@ int64_t retro_vfs_file_read_at_impl(libretro_vfs_implementation_file *stream,
                ? (size_t)VFS_STDIO_IO_CHUNK_MAX : (size_t)len;
          ssize_t _got   = VFS_PREAD(fd, p, _chunk, offset + (int64_t)total);
          if (_got < 0)
+         {
+            if (errno == EINTR)
+               continue;
             return (total != 0) ? (int64_t)total : -1;
+         }
          if (_got == 0)
             break;
          total += (uint64_t)_got;
@@ -4147,7 +4159,11 @@ int64_t retro_vfs_file_write_at_impl(libretro_vfs_implementation_file *stream,
                ? (size_t)VFS_STDIO_IO_CHUNK_MAX : (size_t)len;
          ssize_t _put   = VFS_PWRITE(fd, p, _chunk, offset + (int64_t)total);
          if (_put <= 0)
+         {
+            if (_put < 0 && errno == EINTR)
+               continue;
             break;
+         }
          total += (uint64_t)_put;
          p     += _put;
          len   -= (uint64_t)_put;

@@ -41,6 +41,47 @@ static unsigned failures = 0;
 #define PATH "vfs_descriptor_rw.bin"
 #define BULK RETRO_VFS_FILE_ACCESS_HINT_SEQUENTIAL_BULK
 
+#ifdef VFS_TEST_EINTR
+#include <errno.h>
+#include <unistd.h>
+
+/* Interrupt the first sequential call and split positional transfers
+ * before interrupting them, exercising both zero and partial progress. */
+static unsigned reads, writes, preads, pwrites;
+ssize_t __real_read(int, void*, size_t);
+ssize_t __real_write(int, const void*, size_t);
+ssize_t __real_pread(int, void*, size_t, off_t);
+ssize_t __real_pwrite(int, const void*, size_t, off_t);
+
+static ssize_t interrupt_io(void)
+{
+   errno = EINTR;
+   return -1;
+}
+
+ssize_t __wrap_read(int fd, void *p, size_t n)
+{
+   return ++reads == 1 ? interrupt_io() : __real_read(fd, p, n);
+}
+
+ssize_t __wrap_write(int fd, const void *p, size_t n)
+{
+   return ++writes == 1 ? interrupt_io() : __real_write(fd, p, n);
+}
+
+ssize_t __wrap_pread(int fd, void *p, size_t n, off_t off)
+{
+   return ++preads == 2 ? interrupt_io()
+      : __real_pread(fd, p, n > 3 ? 3 : n, off);
+}
+
+ssize_t __wrap_pwrite(int fd, const void *p, size_t n, off_t off)
+{
+   return ++pwrites == 2 ? interrupt_io()
+      : __real_pwrite(fd, p, n > 3 ? 3 : n, off);
+}
+#endif
+
 static void check_path(libretro_vfs_implementation_file *s, const char *what)
 {
    char msg[128];
@@ -69,6 +110,17 @@ int main(void)
    check_path(s, "create");
    CHECK(retro_vfs_file_write_impl(s, "hello world", 11) == 11, "write: whole");
    CHECK(retro_vfs_file_size_impl(s) == 11, "write: size follows");
+
+#ifdef VFS_TEST_EINTR
+   CHECK(retro_vfs_file_write_at_impl(s, "earth", 5, 6) == 5 && pwrites == 3,
+         "positional write retries after partial progress");
+   memset(buf, 0, sizeof(buf));
+   CHECK(retro_vfs_file_read_at_impl(s, buf, 5, 6) == 5 && preads == 3
+         && !memcmp(buf, "earth", 5), "positional read resumes at the suffix");
+   CHECK(retro_vfs_file_write_at_impl(s, "world", 5, 6) == 5,
+         "restore the original suffix");
+   CHECK(retro_vfs_file_tell_impl(s) == 11, "retries preserve the cursor");
+#endif
 
    /* Another handle sees it, without a flush (stdio would still hold
     * it, where the platform is not listed) */
@@ -132,6 +184,13 @@ int main(void)
       CHECK(retro_vfs_file_read_impl(s, buf, 5) == 5
             && memcmp(buf, "hello", 5) == 0, "update: contents kept");
       CHECK(retro_vfs_file_write_impl(s, "XYZ", 3) == 3, "update: written");
+#ifdef VFS_TEST_EINTR
+      pwrites = 0;
+      CHECK(retro_vfs_file_write_at_impl(s, "first", 5, -1) == 5
+            && retro_vfs_file_write_at_impl(s, "!", 1, -1) == 1
+            && retro_vfs_file_read_at_impl(s, buf, 6, 8) == 6
+            && !memcmp(buf, "first!", 6), "append reserves its offset once");
+#endif
       retro_vfs_file_close_impl(s);
    }
 
@@ -151,6 +210,9 @@ int main(void)
       retro_vfs_file_close_impl(s);
 #endif
 
+#ifdef VFS_TEST_EINTR
+   CHECK(reads >= 2 && writes >= 2, "sequential interruptions exercised");
+#endif
    CHECK(remove(PATH) == 0, "cleanup: removed");
 
    if (failures)
