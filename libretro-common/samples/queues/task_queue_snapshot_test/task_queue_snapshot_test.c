@@ -663,6 +663,41 @@ static void test_reset_wakes(void)
    task_queue_deinit();
 }
 
+/* Include a duplicate, a miss and a held push in the same detached
+ * batch. The first and last live identifiers share a bucket. */
+static void test_cancel_batch(bool threaded)
+{
+   retro_task_t *tasks[TASK_CANCEL_BUCKETS + 1];
+   retro_task_t *held;
+   unsigned i;
+   task_queue_init(threaded, NULL);
+   for (i = 0; i <= TASK_CANCEL_BUCKETS; i++)
+   {
+      retro_task_t *t = tasks[i] = task_init();
+      assert(t);
+      t->handler = reset_handler;
+      task_set_flags(t, RETRO_TASK_FLG_MAIN_THREAD, true);
+      task_queue_push(t);
+   }
+   held = task_init();
+   assert(held);
+   held->handler = reset_handler;
+   task_queue_defer(held);
+   assert(task_queue_defer_cancel(tasks[0]->ident));
+   assert(task_queue_defer_cancel(tasks[TASK_CANCEL_BUCKETS]->ident));
+   assert(task_queue_defer_cancel(tasks[0]->ident));
+   assert(task_queue_defer_cancel(held->ident));
+   assert(task_queue_defer_cancel(held->ident + 1));
+   task_queue_cancel_deferred();
+   assert(task_get_flags(held) & RETRO_TASK_FLG_CANCELLED);
+   for (i = 0; i <= TASK_CANCEL_BUCKETS; i++)
+      assert(!!(task_get_flags(tasks[i]) & RETRO_TASK_FLG_CANCELLED)
+            == (i == 0 || i == TASK_CANCEL_BUCKETS));
+   task_queue_reset();
+   task_queue_wait(NULL, NULL);
+   task_queue_deinit();
+}
+
 static unsigned cleaned;
 
 static void delayed_cleanup(retro_task_t *t)
@@ -946,6 +981,8 @@ int main(void)
    test_main_inbox();
    test_nested_reschedule();
    test_reset_wakes();
+   test_cancel_batch(false);
+   test_cancel_batch(true);
    test_live_unlink();
    test_delayed_cleanup();
 #endif

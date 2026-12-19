@@ -2723,7 +2723,7 @@ static bool retro_task_threaded_cancel_ident(uint32_t ident)
    return task_live_each(false, task_match_cancel_ident, &ident);
 }
 
-struct task_reset_wakes
+struct task_cancel_wakes
 {
    bool main_thread;
    bool worker;
@@ -2731,7 +2731,7 @@ struct task_reset_wakes
 
 static bool task_match_reset(retro_task_t *task, void *data)
 {
-   struct task_reset_wakes *wakes = (struct task_reset_wakes*)data;
+   struct task_cancel_wakes *wakes = (struct task_cancel_wakes*)data;
    task_flags_set(task, RETRO_TASK_FLG_CANCELLED);
    retro_atomic_store_release_int(&task->wake, 1);
    if (task_is_main_thread_task(task))
@@ -2745,7 +2745,7 @@ static bool task_match_reset(retro_task_t *task, void *data)
  * across the epoch boundary, never a pointer to a visited task. */
 static void retro_task_threaded_reset(void)
 {
-   struct task_reset_wakes wakes = {false, false};
+   struct task_cancel_wakes wakes = {false, false};
    task_live_each(false, task_match_reset, &wakes);
    if (wakes.main_thread || wakes.worker)
       task_notify_wakes(wakes.main_thread, wakes.worker);
@@ -4497,6 +4497,96 @@ static bool task_queue_defer_cancel(uint32_t ident)
 }
 #endif
 
+#ifdef TASK_QUEUE_LF
+/* Reuse the detached nodes as chains. Only the checking thread owns
+ * them, and no task pointer has to survive the live-list epoch. */
+#define TASK_CANCEL_BUCKETS 64
+struct task_cancel_batch
+{
+   struct task_cancel_node *bucket[TASK_CANCEL_BUCKETS];
+   struct task_cancel_node *done;
+   struct task_cancel_wakes wakes;
+   size_t pending;
+};
+
+static bool task_cancel_take(struct task_cancel_batch *batch, uint32_t ident)
+{
+   struct task_cancel_node **link = &batch->bucket[ident % TASK_CANCEL_BUCKETS];
+   bool found = false;
+   while (*link)
+   {
+      struct task_cancel_node *node = *link;
+      if (node->ident == ident)
+      {
+         *link = node->next;
+         node->next = batch->done;
+         batch->done = node;
+         batch->pending--;
+         found = true;
+      }
+      else
+         link = &node->next;
+   }
+   return found;
+}
+
+static bool task_cancel_visit(retro_task_t *task, void *data)
+{
+   struct task_cancel_batch *batch = (struct task_cancel_batch*)data;
+   if (task_cancel_take(batch, task->ident))
+      task_match_reset(task, &batch->wakes);
+   return !batch->pending;
+}
+
+static void task_cancel_many(struct task_cancel_node *node)
+{
+   struct task_cancel_batch batch;
+   retro_task_t *task;
+   unsigned i;
+   memset(&batch, 0, sizeof(batch));
+   while (node)
+   {
+      struct task_cancel_node *next = node->next;
+      i = node->ident % TASK_CANCEL_BUCKETS;
+      node->next = batch.bucket[i];
+      batch.bucket[i] = node;
+      batch.pending++;
+      node = next;
+   }
+   if (impl_current == &impl_threaded)
+   {
+      task_live_each(false, task_cancel_visit, &batch);
+      if (batch.wakes.main_thread || batch.wakes.worker)
+         task_notify_wakes(batch.wakes.main_thread, batch.wakes.worker);
+   }
+   else
+      for (task = tasks_running.front; task && batch.pending; task = task->next)
+         if (task_cancel_take(&batch, task->ident))
+            task_flags_set(task, RETRO_TASK_FLG_CANCELLED);
+
+   /* As with a single cancel, check pushes held across a switch last. */
+   if (batch.pending)
+      for (task = (retro_task_t*)retro_atomic_load_acquire_ptr(&task_deferred);
+            task && batch.pending; task = task->next)
+         if (task_cancel_take(&batch, task->ident))
+            task_flags_set(task, RETRO_TASK_FLG_CANCELLED);
+
+   /* Release the request nodes outside the reader epoch. */
+   while ((node = batch.done) != NULL)
+   {
+      batch.done = node->next;
+      free(node);
+   }
+   for (i = 0; batch.pending && i < TASK_CANCEL_BUCKETS; i++)
+      while ((node = batch.bucket[i]) != NULL)
+      {
+         batch.bucket[i] = node->next;
+         free(node);
+         batch.pending--;
+      }
+}
+#endif
+
 /* After the pushes in each gather, so that a cancel finds a push its
  * own thread made first. */
 static void task_queue_cancel_deferred(void)
@@ -4508,6 +4598,13 @@ static void task_queue_cancel_deferred(void)
       return;
    node = (struct task_cancel_node*)
       retro_atomic_exchange_ptr(&task_cancels, NULL);
+#ifdef TASK_QUEUE_LF
+   if (impl_current && node && node->next && node->next->next)
+   {
+      task_cancel_many(node);
+      return;
+   }
+#endif
    while (node)
    {
       struct task_cancel_node *next = node->next;
