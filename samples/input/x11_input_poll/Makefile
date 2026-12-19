@@ -10,6 +10,8 @@ SOURCES := x11_input_poll_test.c \
            $(REPO_ROOT)/input/common/input_x11_common.c \
            $(REPO_ROOT)/gfx/common/x11_common.c \
            $(REPO_ROOT)/libretro-common/compat/compat_strl.c \
+           $(REPO_ROOT)/libretro-common/features/features_cpu.c \
+           $(REPO_ROOT)/libretro-common/time/rtime.c \
            $(REPO_ROOT)/libretro-common/encodings/encoding_utf.c
 
 CFLAGS  += -Wall -g1 -O0 -DHAVE_X11 -DHAVE_XI2 \
