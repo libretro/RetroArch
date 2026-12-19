@@ -996,6 +996,8 @@ bool menu_driver_drop(struct string_list *payload);
 bool menu_driver_accepts_osk_text(void);
 /* Read a single text path into a PATH_MAX_LENGTH buffer. */
 bool menu_driver_read_clipboard_path(char *path);
+bool menu_picker_active(void);
+bool menu_picker_clipboard_shortcut(bool paste);
 bool menu_driver_paste_load_content(void);
 bool menu_driver_drop_image(const void *data, size_t size, int x, int y);
 bool menu_driver_drop_text(const char *text, size_t len, int x, int y);

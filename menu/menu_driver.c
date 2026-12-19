@@ -4179,6 +4179,44 @@ bool menu_grid_open(unsigned *draft)
    return true;
 }
 
+bool menu_picker_active(void)
+{
+   struct menu_state *menu = &menu_driver_state;
+   file_list_t *stack;
+   if (!(menu->flags & MENU_ST_FLAG_ALIVE) || !menu->entries.list)
+      return false;
+   stack = MENU_LIST_GET(menu->entries.list, 0);
+   return stack && stack->size &&
+         string_is_equal(stack->list[stack->size - 1].label, "color_picker");
+}
+
+/* Dispatch the same actions as the visible picker rows. Platforms
+ * without clipboard support omit those rows altogether. */
+bool menu_picker_clipboard_shortcut(bool paste)
+{
+   struct menu_state *menu = &menu_driver_state;
+   enum msg_hash_enums target = paste ? MENU_ENUM_LABEL_VALUE_PICKER_PASTE
+                                     : MENU_ENUM_LABEL_VALUE_PICKER_COPY;
+   file_list_t *list;
+   size_t i;
+   if (!menu_picker_active() || color_grid.draft || picker_tracks.row ||
+         menu_input_dialog_get_display_kb())
+      return false;
+   list = MENU_LIST_GET_SELECTION(menu->entries.list, 0);
+   for (i = 0; list && i < list->size; i++)
+   {
+      struct item_file *item = &list->list[i];
+      menu_file_list_cbs_t *cbs = (menu_file_list_cbs_t*)item->actiondata;
+      if (cbs && cbs->enum_idx == target && cbs->action_ok)
+      {
+         cbs->action_ok(item->path, item->label, item->type, i, item->entry_idx);
+         color_grid.dirty = true;
+         return true;
+      }
+   }
+   return false;
+}
+
 bool menu_grid_dirty(void)
 {
    bool dirty = color_grid.dirty;

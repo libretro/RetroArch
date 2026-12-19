@@ -21663,9 +21663,16 @@ void input_driver_collect_system_input(input_driver_state_t *input_st,
                      (const retro_keybind_set *)input_config_binds,
                      0,
                      RETRO_DEVICE_KEYBOARD, 0, osk_keys[i]))
+            {
+               /* A held clipboard modifier must not enter the highlighted
+                * character before the hex editor receives C or V. */
+               if ((osk_keys[i] == RETROK_LCTRL || osk_keys[i] == RETROK_RCTRL)
+                     && menu_picker_active())
+                  continue;
                BIT256_SET_PTR(current_bits,
                      (swap_ok_cancel_buttons && id == RETRO_DEVICE_ID_JOYPAD_A)
                      ? RETRO_DEVICE_ID_JOYPAD_B : id);
+            }
          }
       }
    }
@@ -22320,9 +22327,14 @@ static void input_keyboard_event_now_act(bool down, unsigned code,
    else
    {
 #ifdef HAVE_MENU
-      if (down && code == RETROK_v && input_keyboard_command_modifier(mod)
-            && menu_driver_paste_load_content())
-         return;
+      if (down && (code == RETROK_c || code == RETROK_v)
+            && input_keyboard_command_modifier(mod))
+      {
+         if (!(mod & RETROKMOD_SHIFT) && menu_picker_clipboard_shortcut(code == RETROK_v))
+            return;
+         if (code == RETROK_v && menu_driver_paste_load_content())
+            return;
+      }
 #endif
       if (code == RETROK_UNKNOWN)
          return;
