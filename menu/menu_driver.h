@@ -1132,6 +1132,7 @@ static INLINE bool menu_setting_has_fixed_diagram_for(enum msg_hash_enums id, un
           || id == MENU_ENUM_LABEL_MENU_FRAME_RATE
           || id == MENU_ENUM_LABEL_VIDEO_FRAME_DELAY
 #ifdef HAVE_OVERLAY
+          || id == MENU_ENUM_LABEL_INPUT_OVERLAY_SHOW_INPUTS
           || id == MENU_ENUM_LABEL_INPUT_OVERLAY_SHOW_INPUTS_PORT
           || id == MENU_ENUM_LABEL_INPUT_OVERLAY_LIGHTGUN_TRIGGER_DELAY
           || id == MENU_ENUM_LABEL_INPUT_OVERLAY_LIGHTGUN_TWO_TOUCH_INPUT
@@ -1262,7 +1263,6 @@ static INLINE bool menu_setting_is_choice_for(enum msg_hash_enums id, unsigned t
           || id == MENU_ENUM_LABEL_MENU_RGUI_THUMBNAIL_DOWNSCALER
           || id == MENU_ENUM_LABEL_INPUT_TOUCH_SCALE
 #ifdef HAVE_OVERLAY
-          || id == MENU_ENUM_LABEL_INPUT_OVERLAY_SHOW_INPUTS
           || id == MENU_ENUM_LABEL_INPUT_OVERLAY_MOUSE_ALT_TWO_TOUCH_INPUT
 #endif
 #ifdef HAVE_MICROPHONE

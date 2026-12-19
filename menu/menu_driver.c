@@ -4926,6 +4926,24 @@ static void menu_diagram_draw(const menu_entry_t *entry,
       return;
    }
 #ifdef HAVE_OVERLAY
+   if (id == MENU_ENUM_LABEL_INPUT_OVERLAY_SHOW_INPUTS)
+   {
+      /* An empty screen, a touch point, or a physical pad. */
+      if (value >= OVERLAY_SHOW_INPUT_LAST)
+         return;
+      menu_diagram_frame(ctx, dims, x - 8 * u, y - 3 * u,
+            17 * u, 7 * u, u, color, rect);
+      if (value == OVERLAY_SHOW_INPUT_TOUCHED)
+         rect(ctx, dims, x + 2 * u, y - u, 3 * u, 3 * u, color);
+      else if (value == OVERLAY_SHOW_INPUT_PHYSICAL)
+      {
+         rect(ctx, dims, x - 6 * u, y, 5 * u, u, color);
+         rect(ctx, dims, x - 4 * u, y - 2 * u, u, 5 * u, color);
+         rect(ctx, dims, x + 2 * u, y, 2 * u, 2 * u, color);
+         rect(ctx, dims, x + 5 * u, y - 2 * u, 2 * u, 2 * u, color);
+      }
+      return;
+   }
    if (id == MENU_ENUM_LABEL_INPUT_OVERLAY_LIGHTGUN_PORT
          || id == MENU_ENUM_LABEL_INPUT_OVERLAY_SHOW_INPUTS_PORT)
    {
