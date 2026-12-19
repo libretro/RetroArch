@@ -56,10 +56,16 @@ static void *deflate_trans_stream_new(void)
 
 static void *inflate_trans_stream_new(void)
 {
-   struct deflate_trans_stream *st = (struct deflate_trans_stream*)
-      calloc(1, sizeof(*st));
-   if (!st)
+   struct deflate_trans_stream *st;
+   void *tail;
+   void *codec = rinflate_alloc_with_tail(sizeof(*st), &tail);
+   if (!codec)
       return NULL;
+   /* The first buffer activates the codec with the requested wrapper.
+    * Only clear the adapter, leaving the decode tables untouched. */
+   st = (struct deflate_trans_stream*)tail;
+   memset(st, 0, sizeof(*st));
+   st->idle = codec;
    st->window_bits = 15;
    st->is_inflate  = 1;
    return (void*)st;
@@ -71,9 +77,12 @@ static void deflate_trans_stream_free(void *data)
    if (!st)
       return;
    if (st->is_inflate)
+   {
+      /* st lives in the inflater allocation. */
       rinflate_free(st->stream ? st->stream : st->idle);
-   else
-      rdeflate_free(st->stream ? st->stream : st->idle);
+      return;
+   }
+   rdeflate_free(st->stream ? st->stream : st->idle);
    free(st);
 }
 
@@ -123,8 +132,6 @@ static void deflate_prepare(struct deflate_trans_stream *st)
       else
          rdeflate_reset(st->stream, st->level, st->window_bits);
    }
-   else if (st->is_inflate)
-      st->stream = rinflate_new(st->window_bits);
    else
       st->stream = rdeflate_new(st->level, st->window_bits);
 }

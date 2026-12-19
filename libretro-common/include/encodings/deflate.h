@@ -69,6 +69,12 @@ enum
 
 /* -------- decompression (inflate) -------- */
 
+/* Allocate an idle inflater with extra storage for a stream adapter.
+ * On success *tail points to bytes of uninitialized storage aligned
+ * for pointers and uint32_t. Call rinflate_reset before first use.
+ * rinflate_free releases both, even before the first reset. */
+void *rinflate_alloc_with_tail(size_t bytes, void **tail);
+
 /* History storage is allocated on demand for dictionaries and streams
  * that suspend after producing output. Resets retain this allocation. */
 void *rinflate_new(int window_bits);

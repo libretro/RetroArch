@@ -390,6 +390,27 @@ static void reserved_codes(void)
    rinflate_free(z);
 }
 
+static void check_inflater_tail(void)
+{
+   void *tail = NULL;
+   void *z;
+   CHECK(!rinflate_alloc_with_tail((size_t)-1, &tail),
+         "overflowing inflater allocation accepted");
+   z = rinflate_alloc_with_tail(sizeof(void*), &tail);
+   CHECK(z && tail, "inflater adapter allocation");
+   if (z && tail)
+   {
+      *(void**)tail = z;
+      rinflate_reset(z, -15);
+      rinflate_reset(z, 31);
+      CHECK(*(void**)tail == z, "reset overwrote adapter");
+   }
+   rinflate_free(z);
+   /* Abandoning a stream before either buffer arrives is valid. */
+   z = rinflate_alloc_with_tail(1, &tail);
+   rinflate_free(z);
+}
+
 static void check_ring_limits(uint8_t *dst)
 {
    size_t rd = 0, wr = 0;
@@ -429,6 +450,7 @@ int main(void)
       return 1;
    }
 
+   check_inflater_tail();
    check_ring_limits(dst);
    build_data(orig, DATA_SIZE);
    if (!compress_raw(orig, DATA_SIZE, &comp, &comp_len))

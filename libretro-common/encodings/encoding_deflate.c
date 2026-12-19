@@ -1045,11 +1045,23 @@ static int rinf_window_commit(struct rinflate *s)
    return 1;
 }
 
+void *rinflate_alloc_with_tail(size_t bytes, void **tail)
+{
+   struct rinflate *s;
+   if (bytes > (size_t)-1 - sizeof(*s))
+      return NULL;
+   s = (struct rinflate*)malloc(sizeof(*s) + bytes);
+   if (!s)
+      return NULL;
+   s->window = NULL;
+   if (tail)
+      *tail = s + 1;
+   return s;
+}
+
 void *rinflate_new(int window_bits)
 {
-   struct rinflate *s = (struct rinflate*)malloc(sizeof(*s));
-   if (s)
-      s->window = NULL;
+   void *s = rinflate_alloc_with_tail(0, NULL);
    rinflate_reset(s, window_bits);
    return s;
 }
