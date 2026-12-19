@@ -266,9 +266,14 @@ static unsigned input_autoconfigure_tuple_affinity(
    return affinity;
 }
 
+static void input_autoconfigure_index_collect(
+      autoconfig_handle_t *autoconfig_handle,
+      uint16_t config_vid, uint16_t config_pid,
+      const char *config_device, const char *config_phys, int i);
+
 static unsigned input_autoconfigure_get_config_file_affinity(
       autoconfig_handle_t *autoconfig_handle,
-      config_file_t *config)
+      config_file_t *config, bool collect)
 {
    int i;
    char config_key[30];
@@ -284,8 +289,8 @@ static unsigned input_autoconfigure_get_config_file_affinity(
       uint16_t config_pid = 0;
       int tmp_int         = 0;
       unsigned affinity   = 0;
-      const char *config_device = NULL;
-      const char *config_phys   = NULL;
+      const char *config_device = "";
+      const char *config_phys   = "";
 
       if (i == 0)
          config_key_postfix[0] = '\0';
@@ -324,6 +329,10 @@ static unsigned input_autoconfigure_get_config_file_affinity(
             && (entry->value))
          config_phys = entry->value;
 
+      if (collect && autoconfig_handle->index_build)
+         input_autoconfigure_index_collect(autoconfig_handle,
+               config_vid, config_pid, config_device, config_phys, i);
+
       affinity = input_autoconfigure_tuple_affinity(
             autoconfig_handle, config_vid, config_pid,
             config_device, config_phys, i);
@@ -332,6 +341,8 @@ static unsigned input_autoconfigure_get_config_file_affinity(
          max_affinity = affinity;
    }
 
+   if (collect && autoconfig_handle->index_build)
+      autoconfig_handle->index_build_count++;
    return max_affinity;
 }
 
@@ -516,27 +527,21 @@ static int input_autoconfigure_index_dir_fingerprint(const char *dir,
    return count;
 }
 
-/* Record one profile's identity tuples into the index being built.
- * Reads exactly the keys input_autoconfigure_get_config_file_affinity
- * reads, and stores them verbatim (tab-separated inside the quoted
- * value; a device name containing a tab or quote would corrupt only
- * its own entry, which the verify step then rejects). */
-static void input_autoconfigure_index_collect(
+static bool input_autoconfigure_index_begin(
       autoconfig_handle_t *autoconfig_handle,
-      const char *entry_name, int64_t f_size, config_file_t *config)
+      const char *entry_name, int64_t f_size)
 {
-   int i;
    char index_key[32];
-   char index_val[NAME_MAX_LENGTH + 128];
+   char index_val[32];
    unsigned file_idx = autoconfig_handle->index_build_count;
 
    if (autoconfig_handle->index_build_abandoned)
-      return;
+      return false;
 
    if (!autoconfig_handle->index_build)
    {
       if (!(autoconfig_handle->index_build = config_file_new_alloc()))
-         return;
+         return false;
       autoconfig_handle->index_build->flags |=
             CONF_FILE_FLG_GUARANTEED_NO_DUPLICATES;
    }
@@ -554,92 +559,54 @@ static void input_autoconfigure_index_collect(
    config_set_string(autoconfig_handle->index_build, index_key,
          index_val);
 
-   for (i = 0; i < 10; i++)
+   return true;
+}
+
+/* Borrow the profile strings only until config_set_string copies the tuple. */
+static void input_autoconfigure_index_collect(
+      autoconfig_handle_t *autoconfig_handle,
+      uint16_t config_vid, uint16_t config_pid,
+      const char *config_device, const char *config_phys, int i)
+{
+   char index_key[32];
+   char index_val[NAME_MAX_LENGTH + 128];
+   unsigned file_idx = autoconfig_handle->index_build_count;
+
+   /* Absent alternatives are not stored */
+   if (     (i > 0)
+         && (config_vid == 0)
+         && (config_pid == 0)
+         && (*config_device == '\0'))
+      return;
+
+   snprintf(index_key, sizeof(index_key), "i%u_%d", file_idx, i);
+   /* Device names and physical locations come from the file and
+    * are not length-bounded, so the composed tuple can overflow
+    * this buffer.  A truncated tuple must never be stored: the
+    * verify step only catches an index that *overstates* a
+    * candidate (real < claimed), and truncation can just as
+    * easily understate one - a clipped physical location can
+    * drop the +10 phys bonus, and a clipped separator makes the
+    * parser skip the tuple entirely, hiding the profile from
+    * ranking.  Either way the index could rank the true winner
+    * below a rival whose own claim is honest, so the rival would
+    * verify successfully and be selected where a full scan would
+    * not have chosen it.  Abandon the whole index for this
+    * directory instead; connects then scan in full, exactly as
+    * they did before this mechanism existed. */
+   if ((size_t)snprintf(index_val, sizeof(index_val),
+            "%u\t%u\t%s\t%s",
+            (unsigned)config_vid, (unsigned)config_pid,
+            config_device, config_phys) >= sizeof(index_val))
    {
-      size_t _len;
-      char config_key[30];
-      char config_key_postfix[7];
-      struct config_entry_list *entry = NULL;
-      uint16_t config_vid       = 0;
-      uint16_t config_pid       = 0;
-      int tmp_int               = 0;
-      const char *config_device = "";
-      const char *config_phys   = "";
-
-      if (i == 0)
-         config_key_postfix[0] = '\0';
-      else
-         snprintf(config_key_postfix, sizeof(config_key_postfix),
-                  "_alt%d", i);
-
-      _len  = strlcpy_lit(config_key, "input_vendor_id",
-               sizeof(config_key));
-      strlcpy(config_key + _len, config_key_postfix,
-            sizeof(config_key) - _len);
-      if (config_get_int(config, config_key, &tmp_int))
-         config_vid = (uint16_t)tmp_int;
-
-      _len  = strlcpy_lit(config_key, "input_product_id",
-               sizeof(config_key));
-      strlcpy(config_key + _len, config_key_postfix,
-            sizeof(config_key) - _len);
-      if (config_get_int(config, config_key, &tmp_int))
-         config_pid = (uint16_t)tmp_int;
-
-      _len  = strlcpy_lit(config_key, "input_device",
-               sizeof(config_key));
-      strlcpy(config_key + _len, config_key_postfix,
-            sizeof(config_key) - _len);
-      if (     (entry = config_get_entry(config, config_key))
-            && (entry->value))
-         config_device = entry->value;
-
-      _len  = strlcpy_lit(config_key, "input_phys",
-               sizeof(config_key));
-      strlcpy(config_key + _len, config_key_postfix,
-            sizeof(config_key) - _len);
-      if (     (entry = config_get_entry(config, config_key))
-            && (entry->value))
-         config_phys = entry->value;
-
-      /* Absent alternatives are not stored */
-      if (     (i > 0)
-            && (config_vid == 0)
-            && (config_pid == 0)
-            && (*config_device == '\0'))
-         continue;
-
-      snprintf(index_key, sizeof(index_key), "i%u_%d", file_idx, i);
-      /* Device names and physical locations come from the file and
-       * are not length-bounded, so the composed tuple can overflow
-       * this buffer.  A truncated tuple must never be stored: the
-       * verify step only catches an index that *overstates* a
-       * candidate (real < claimed), and truncation can just as
-       * easily understate one - a clipped physical location can
-       * drop the +10 phys bonus, and a clipped separator makes the
-       * parser skip the tuple entirely, hiding the profile from
-       * ranking.  Either way the index could rank the true winner
-       * below a rival whose own claim is honest, so the rival would
-       * verify successfully and be selected where a full scan would
-       * not have chosen it.  Abandon the whole index for this
-       * directory instead; connects then scan in full, exactly as
-       * they did before this mechanism existed. */
-      if ((size_t)snprintf(index_val, sizeof(index_val),
-               "%u\t%u\t%s\t%s",
-               (unsigned)config_vid, (unsigned)config_pid,
-               config_device, config_phys) >= sizeof(index_val))
-      {
-         autoconfig_handle->index_build_abandoned = 1;
-         config_file_free(autoconfig_handle->index_build);
-         autoconfig_handle->index_build           = NULL;
-         autoconfig_handle->index_build_count     = 0;
-         return;
-      }
-      config_set_string(autoconfig_handle->index_build, index_key,
-            index_val);
+      autoconfig_handle->index_build_abandoned = 1;
+      config_file_free(autoconfig_handle->index_build);
+      autoconfig_handle->index_build           = NULL;
+      autoconfig_handle->index_build_count     = 0;
+      return;
    }
-
-   autoconfig_handle->index_build_count++;
+   config_set_string(autoconfig_handle->index_build, index_key,
+         index_val);
 }
 
 /* Write the accumulated index beside the profiles.  Failure (read
@@ -907,7 +874,7 @@ static config_file_t *input_autoconfigure_index_try(
          return NULL;
 
       real_affinity = input_autoconfigure_get_config_file_affinity(
-            autoconfig_handle, winner);
+            autoconfig_handle, winner, false);
       if (real_affinity < best_affinity)
       {
          /* The index lied (in-place edit): scan in full instead */
@@ -1049,6 +1016,7 @@ static bool input_autoconfigure_scan_config_files_external(
        * substring heuristics, which were a standing source of
        * false-negative encodings. */
       {
+         bool     collect;
          int64_t  buf_len = 0;
          char    *buf     = NULL;
 
@@ -1060,12 +1028,11 @@ static bool input_autoconfigure_scan_config_files_external(
                config_file_path)))
             continue;
 
-         input_autoconfigure_index_collect(autoconfig_handle,
-               entry_name, buf_len, config);
+         collect = input_autoconfigure_index_begin(autoconfig_handle,
+               entry_name, buf_len);
+         affinity = input_autoconfigure_get_config_file_affinity(
+               autoconfig_handle, config, collect);
       }
-
-      affinity = input_autoconfigure_get_config_file_affinity(
-            autoconfig_handle, config);
 
       if (affinity > autoconfig_handle->scan_max_affinity)
       {
@@ -1205,7 +1172,7 @@ static bool input_autoconfigure_scan_config_files_internal(
       /* Check for a match */
       if (autoconfig_handle && config)
          affinity = input_autoconfigure_get_config_file_affinity(
-               autoconfig_handle, config);
+               autoconfig_handle, config, false);
 
       /* > In the case of internal autoconfigs, any kind
        *   of match is considered to be a success */
