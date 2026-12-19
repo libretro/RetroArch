@@ -690,6 +690,18 @@ static void resampler_choice_case(void)
  * int16 stereo - must leave in the ring exactly what the stage used to
  * produce on its own and copy in, sample for sample, the samples it
  * reports and no more. */
+static void double_rate(void *context, struct resampler_data_int16 *data)
+{
+   size_t i;
+   (void)context;
+   data->output_frames = data->input_frames * 2;
+   for (i = 0; i < data->output_frames; i++)
+   {
+      data->data_out[2 * i]     = data->data_in[2 * (i / 2)];
+      data->data_out[2 * i + 1] = data->data_in[2 * (i / 2) + 1];
+   }
+}
+
 /* 16-bit at the rate asked for: the device reads straight into the
  * ring, a span at a time, and a full ring still drains it. */
 static void direct_read_case(void)
@@ -717,7 +729,7 @@ static void direct_read_case(void)
 
    retro_atomic_store_release_size(&dev_avail, 4096);
    first  = dev_pattern;
-   frames = microphone_driver_flush(mic_st, &mic, 16);
+   frames = microphone_driver_flush(mic_st, &mic, 16, NULL);
    if (frames != 16 || last_read_buf == scratch)
       bad++;
    if (retro_spsc_read(&mic.outgoing_samples, got, 32) != 32)
@@ -778,6 +790,36 @@ static void direct_read_case(void)
    for (k = 0; k < 16; k++)
       if (got[k] != (int16_t)(first + 1 + k))
          bad++;
+   /* The first half goes to the core and only the surplus goes
+    * through the ring. Reading that surplus needs no device call. */
+   {
+      int16_t input[32], output[64];
+      size_t head = retro_atomic_load_relaxed_size(&mic.outgoing_samples.head);
+      mic_st->dual_mono_frames_int16 = input;
+      mic_st->resampled_frames_int16 = output;
+      mic_st->resampled_frames_int16_length = sizeof(output);
+      mic.actual_params.rate = 24000;
+      mic.resampler_data_int16 = &mic;
+      mic.resampler_int16_process = double_rate;
+      retro_atomic_store_release_size(&dev_avail, 32);
+      first = dev_pattern;
+      if (microphone_driver_read(&mic, got, 16) != 16
+            || retro_atomic_load_relaxed_size(&mic.outgoing_samples.head) - head != 32
+            || retro_spsc_read_avail(&mic.outgoing_samples) != 32)
+         bad++;
+      last_read_buf = NULL;
+      if (microphone_driver_read(&mic, got + 16, 16) != 16 || last_read_buf)
+         bad++;
+      for (k = 0; k < 32; k++)
+         if (got[k] != (int16_t)(first + 1 + k / 2))
+            bad++;
+      mic.actual_params.rate = 48000;
+      mic.resampler_data_int16 = NULL;
+      mic.resampler_int16_process = NULL;
+      mic_st->dual_mono_frames_int16 = NULL;
+      mic_st->resampled_frames_int16 = NULL;
+      mic_st->resampled_frames_int16_length = 0;
+   }
    if (microphone_driver_read(&mic, got, SIZE_MAX / sizeof(*got) + 1) != -1)
       bad++;
    mic_st->flags = 0;
@@ -786,7 +828,7 @@ static void direct_read_case(void)
    retro_spsc_write(&mic.outgoing_samples, got, 32);
    retro_spsc_write(&mic.outgoing_samples, got, 32);
    retro_atomic_store_release_size(&dev_avail, 32);
-   microphone_driver_flush(mic_st, &mic, 16);
+   microphone_driver_flush(mic_st, &mic, 16, NULL);
    if (last_read_buf != scratch
          || retro_atomic_load_acquire_size(&dev_avail) != 0)
       bad++;
@@ -868,6 +910,24 @@ static void enqueue_case(void)
                         != n * sizeof(int16_t)
                   || memcmp(got, want, n * sizeof(int16_t)))
                bad++;
+            if (fill)
+            {
+               size_t split;
+               mic.outgoing_size = 64;
+               for (split = 1; split <= n; split++)
+               {
+                  size_t tail = (n - split) * sizeof(*got);
+                  memset(got, 0, sizeof(got));
+                  sent = microphone_resampled_output(&mic,
+                        fill == 1 ? (const void*)sin_ : (const void*)stereo, n,
+                        fill == 1 ? MIC_FILL_LEFT_S16 : MIC_FILL_LEFT_FLOAT,
+                        got, split);
+                  if (sent != split || retro_spsc_read_avail(&mic.outgoing_samples) != tail
+                        || retro_spsc_read(&mic.outgoing_samples, got + split, tail) != tail
+                        || memcmp(got, want, n * sizeof(*got)))
+                     bad++;
+               }
+            }
             retro_spsc_free(&mic.outgoing_samples);
          }
       }
@@ -917,7 +977,7 @@ static void capture_slice_case(void)
       mdev_float = pass != 0;
       mic.worker_sample_size = bytes;
       retro_atomic_store_release_size(&dev_avail, (n + 1) * bytes);
-      microphone_driver_flush(&st, &mic, n + 1);
+      microphone_driver_flush(&st, &mic, n + 1, NULL);
       expected = pass ? 0.25f : dev_pattern * (1.0f / 32768.0f);
       if (retro_atomic_load_acquire_size(&dev_avail) != bytes
             || st.dual_mono_frames[last] != expected

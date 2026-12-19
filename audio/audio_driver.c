@@ -17978,6 +17978,27 @@ static size_t microphone_outgoing_room(const retro_microphone_t *microphone)
    return room > excess ? room - excess : 0;
 }
 
+static void microphone_fill(int16_t *dst, const void *src,
+      size_t done, size_t n, enum mic_fill fill)
+{
+   if (fill == MIC_FILL_FLOAT)
+      convert_float_to_s16(dst, (const float*)src + done, n);
+   else if (fill == MIC_FILL_LEFT_FLOAT)
+   {
+      const float *in = (const float*)src + done * 2;
+      size_t k;
+      for (k = 0; k < n; k++)
+         dst[k] = (int16_t)audio_float_to_s16_sat(in[k * 2]);
+   }
+   else
+   {
+      const int16_t *in = (const int16_t*)src + (done << 1);
+      size_t k;
+      for (k = 0; k < n; k++)
+         dst[k] = in[k << 1];
+   }
+}
+
 /* @frames samples of @src into the outgoing ring where the core reads
  * them, in the one span or two its wrap leaves, instead of produced in
  * a buffer of its own and copied in by retro_spsc_write(). The ring holds
@@ -17998,32 +18019,37 @@ static size_t microphone_enqueue(retro_microphone_t *microphone,
          retro_spsc_write_end(&microphone->outgoing_samples, 0);
          break;
       }
-      if (fill == MIC_FILL_FLOAT)
-         convert_float_to_s16(dst, (const float*)src + done, n);
-      else if (fill == MIC_FILL_LEFT_FLOAT)
-      {
-         const float *in = (const float*)src + done * 2;
-         size_t k;
-         for (k = 0; k < n; k++)
-            dst[k] = (int16_t)audio_float_to_s16_sat(in[k * 2]);
-      }
-      else
-      {
-         const int16_t *in = (const int16_t*)src + (done << 1);
-         size_t k;
-         for (k = 0; k < n; k++)
-            dst[k] = in[k << 1];
-      }
+      microphone_fill(dst, src, done, n, fill);
       retro_spsc_write_end(&microphone->outgoing_samples, n * sizeof(int16_t));
       done += n;
    }
    return done;
 }
 
+/* Only synchronous reads lend a destination. Once it is full, queue
+ * the surplus stereo frames as mono for the next read. */
+static size_t microphone_resampled_output(retro_microphone_t *microphone,
+      const void *src, size_t frames, enum mic_fill fill,
+      int16_t *dst, size_t remaining)
+{
+   size_t direct = dst ? MIN(frames, remaining) : 0;
+   if (direct)
+   {
+      microphone_fill(dst, src, 0, direct, fill);
+      if (direct == frames)
+         return direct;
+      src = (const uint8_t*)src + direct * 2 *
+            (fill == MIC_FILL_LEFT_FLOAT ? sizeof(float) : sizeof(int16_t));
+   }
+   frames = MIN(frames - direct, microphone_outgoing_room(microphone) / sizeof(int16_t));
+   frames = microphone_enqueue(microphone, src, frames, fill);
+   return dst ? direct : frames;
+}
+
 static size_t microphone_driver_flush(
       microphone_driver_state_t *mic_st,
       retro_microphone_t *microphone,
-      size_t num_frames)
+      size_t num_frames, int16_t *dst)
 {
    struct resampler_data resampler_data;
    /* The worker's snapshot when it is running, so the capture path does
@@ -18046,15 +18072,22 @@ static size_t microphone_driver_flush(
    int bytes_read;
 
    /* 16-bit at the requested rate has nothing to change: the device
-    * reads straight into the ring. With no room, the read below still
+    * reads into the core buffer or ring. With no room, the read below still
     * drains it. */
    if (     sample_size == sizeof(int16_t)
          && fabs((double)microphone->effective_params.rate
             / (double)microphone->actual_params.rate - 1.0) < 1e-8)
    {
       void  *span = NULL;
-      size_t want = retro_spsc_write_begin(&microphone->outgoing_samples, &span);
-      size_t room = microphone_outgoing_room(microphone);
+      size_t want, room;
+      if (dst)
+      {
+         bytes_read = mic_st->driver->read(mic_st->driver_context,
+               microphone->microphone_context, dst, bytes_to_read);
+         return bytes_read > 0 ? MIN((size_t)bytes_read, bytes_to_read) / sizeof(*dst) : 0;
+      }
+      want = retro_spsc_write_begin(&microphone->outgoing_samples, &span);
+      room = microphone_outgoing_room(microphone);
       if (want > room)
          want = room;
       if (want > num_frames * sizeof(int16_t))
@@ -18110,6 +18143,11 @@ static size_t microphone_driver_flush(
    if (fabs(resampler_data.ratio - 1.0f) < 1e-8)
    { /* If the mic's native rate is practically the same as the requested one... */
 
+      if (dst)
+      {
+         convert_float_to_s16(dst, (const float*)mic_st->input_frames, resampler_data.input_frames);
+         return resampler_data.input_frames;
+      }
       /* ...then skip the resampler, since it'll produce (more or less) identical results. */
       frames_to_enqueue = MIN(microphone_outgoing_room(microphone) / sizeof(int16_t), resampler_data.input_frames);
 
@@ -18137,16 +18175,16 @@ static size_t microphone_driver_flush(
    {
       struct resampler_data_int16 s16;
       const int16_t *src = (const int16_t*)mic_st->input_frames;
-      int16_t       *dst = mic_st->dual_mono_frames_int16;
+      int16_t       *stereo = mic_st->dual_mono_frames_int16;
       size_t         n;
 
       for (n = 0; n < resampler_data.input_frames; n++)
       {
-         dst[(n << 1)    ] = src[n];
-         dst[(n << 1) + 1] = src[n];
+         stereo[(n << 1)    ] = src[n];
+         stereo[(n << 1) + 1] = src[n];
       }
 
-      s16.data_in       = dst;
+      s16.data_in       = stereo;
       s16.data_out      = mic_st->resampled_frames_int16;
       s16.input_frames  = resampler_data.input_frames;
       s16.output_frames = 0;
@@ -18160,13 +18198,8 @@ static size_t microphone_driver_flush(
       microphone->resampler_int16_process(
             microphone->resampler_data_int16, &s16);
 
-      /* Left channel only; both carry the same signal - taken straight
-       * into the ring. */
-      frames_to_enqueue = MIN(
-            microphone_outgoing_room(microphone) / sizeof(int16_t),
-            s16.output_frames);
-      return microphone_enqueue(microphone, mic_st->resampled_frames_int16,
-            frames_to_enqueue, MIC_FILL_LEFT_S16);
+      return microphone_resampled_output(microphone, mic_st->resampled_frames_int16,
+            s16.output_frames, MIC_FILL_LEFT_S16, dst, num_frames);
    }
 
    /* First we need to format the input for the resampler. */
@@ -18194,9 +18227,8 @@ static size_t microphone_driver_flush(
    else
       resampler_data.output_frames = 0;
 
-   frames_to_enqueue = MIN(microphone_outgoing_room(microphone) / sizeof(int16_t), resampler_data.output_frames);
-   return microphone_enqueue(microphone, mic_st->resampled_frames,
-         frames_to_enqueue, MIC_FILL_LEFT_FLOAT);
+   return microphone_resampled_output(microphone, mic_st->resampled_frames,
+         resampler_data.output_frames, MIC_FILL_LEFT_FLOAT, dst, num_frames);
 }
 
 #ifdef HAVE_THREADS
@@ -18270,7 +18302,7 @@ static void microphone_driver_capture_thread(void *data)
       /* The flush - device read, up-channel, resample, ring write -
        * runs without the lock: SPSC, this thread is the producer.  The
        * core's read no longer waits behind the resampler. */
-      microphone_driver_flush(mic_st, microphone, slice);
+      microphone_driver_flush(mic_st, microphone, slice, NULL);
       retro_eventcount_notify(&microphone->capture_park);
    }
 }
@@ -18385,46 +18417,20 @@ int microphone_driver_read(retro_microphone_t *microphone, int16_t* frames, size
 
    {
       unsigned stall_count = 0;
-      /* With no worker or queued prefix, read s16 or narrow float
-       * directly into the core buffer when the rates match. */
-      bool use_float = mic_driver_get_sample_size(microphone) == sizeof(float);
-      bool direct = microphone->effective_params.rate == microphone->actual_params.rate
-            && !retro_spsc_read_avail(&microphone->outgoing_samples);
-      while (direct ? frames_remaining != 0 :
-            retro_spsc_read_avail(&microphone->outgoing_samples) < num_frames * sizeof(int16_t))
+      /* With no worker, drain earlier surplus before lending the
+       * rest of the core buffer to each synchronous flush. */
+      frames_remaining -= retro_spsc_read(&microphone->outgoing_samples,
+            frames, num_frames * sizeof(*frames)) / sizeof(*frames);
+      while (frames_remaining)
       {
-         size_t frames_to_read = MIN(AUDIO_CHUNK_SIZE_NONBLOCKING, frames_remaining);
-         size_t frames_read;
-         if (direct)
-         {
-            int16_t *dst = frames + (num_frames - frames_remaining);
-            int bytes;
-            if (use_float)
-            {
-               size_t want = MIN(frames_to_read * sizeof(float), mic_st->input_frames_length);
-               bytes = driver->read(mic_st->driver_context,
-                     microphone->microphone_context, mic_st->input_frames, want);
-               frames_read = bytes > 0 ? MIN((size_t)bytes, want) / sizeof(float) : 0;
-               if (frames_read)
-                  convert_float_to_s16(dst, (const float*)mic_st->input_frames, frames_read);
-            }
-            else
-            {
-               bytes = driver->read(mic_st->driver_context,
-                     microphone->microphone_context, dst, frames_to_read * sizeof(*dst));
-               frames_read = bytes > 0 ? (size_t)bytes / sizeof(*dst) : 0;
-               if (frames_read > frames_to_read)
-                  frames_read = frames_to_read;
-            }
-         }
-         else
-            frames_read = microphone_driver_flush(mic_st, microphone, frames_to_read);
+         size_t frames_read = microphone_driver_flush(mic_st, microphone,
+               frames_remaining, frames + (num_frames - frames_remaining));
          if (frames_read == 0)
          {
             if (++stall_count > 512)
             { /* Driver isn't providing data; return silence */
                /* Preserve a partial direct read just as the queued path does. */
-               if (direct && frames_remaining < num_frames)
+               if (frames_remaining < num_frames)
                   retro_spsc_write(&microphone->outgoing_samples, frames,
                         (num_frames - frames_remaining) * sizeof(*frames));
                memset(frames, 0, num_frames * sizeof(int16_t));
@@ -18435,11 +18441,7 @@ int microphone_driver_read(retro_microphone_t *microphone, int16_t* frames, size
             stall_count = 0;
          frames_remaining -= frames_read;
       }
-      if (direct)
-         return (int)num_frames;
    }
-
-   retro_spsc_read(&microphone->outgoing_samples, frames, num_frames * sizeof(int16_t));
    return (int)num_frames;
 }
 
