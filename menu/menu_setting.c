@@ -2522,7 +2522,7 @@ static VIDEO_NOINLINE void config_int_alt(
 
 struct player_setting_labels
 {
-   struct bind_label_block block;
+   struct bind_label_block *block;
    char number[16];
    size_t description_size;
 };
@@ -2571,7 +2571,7 @@ static VIDEO_NOINLINE struct setting_labels player_setting_label(
    size_t len = setting_numbered_key(key, sizeof(key), format, player->number);
    struct setting_labels labels;
    char *dst = setting_reserve_labels(&labels, description, len + 1,
-         player->description_size, &player->block);
+         player->description_size, player->block);
    if (dst)
       memcpy(dst, key, len + 1);
    return labels;
@@ -14806,11 +14806,11 @@ static bool setting_append_list_input_player_options(
       rarch_setting_t **list,
       rarch_setting_info_t *list_info,
       const char *parent_group,
-      unsigned user)
+      unsigned user, struct bind_label_block *block)
 {
    unsigned i, j;
    size_t number_len;
-   struct player_setting_labels player = { { NULL, 0 }, { 0 }, 0 };
+   struct player_setting_labels player = { block, { 0 }, 0 };
    rarch_setting_group_info_t group_info;
    rarch_setting_group_info_t subgroup_info;
    settings_t *settings                       = config_get_ptr();
@@ -15165,7 +15165,7 @@ static bool setting_append_list_input_player_options(
 
          config_bind_alt(list, list_info, user, map->base, description,
                input_config_bind_def(user, i), prefix, prefix_len,
-               &player.block, map->base_size, label_size);
+               block, map->base_size, label_size);
          (*list)[list_info->index - 1].bind_type = i + MENU_SETTINGS_BIND_BEGIN;
       }
    }
@@ -15204,11 +15204,11 @@ static VIDEO_NOINLINE void setting_port_actions(rarch_setting_t *setting,
 static void setting_append_list_input_port_options(
       rarch_setting_t **list,
       rarch_setting_info_t *list_info,
-      const char *parent_group, bool remap)
+      const char *parent_group, bool remap, struct bind_label_block *block)
 {
    rarch_setting_group_info_t group_info;
    rarch_setting_group_info_t subgroup_info;
-   struct player_setting_labels player = { { NULL, 0 }, { 0 }, 0 };
+   struct player_setting_labels player = { block, { 0 }, 0 };
    settings_t *settings = remap ? config_get_ptr() : NULL;
    const char *format = remap ? MENU_ENUM_LABEL_INPUT_REMAP_PORT_STR
          : MENU_ENUM_LABEL_INPUT_LIBRETRO_DEVICE_STR;
@@ -17151,11 +17151,19 @@ static void settings_build_main_menu(
             mm_desc_16 + 1, (unsigned)ARRAY_SIZE(mm_desc_16) - 1,
             &group_info, &subgroup_info, parent_group);
 
-      for (user = 0; user < MAX_USERS; user++)
-         setting_append_list_input_player_options(list, list_info, parent_group, user);
+      /* These groups share the lifetime of the main menu settings list.
+       * Use the spare space in each label block across group boundaries. */
+      {
+         struct bind_label_block block = { NULL, 0 };
+         for (user = 0; user < MAX_USERS; user++)
+            setting_append_list_input_player_options(list, list_info,
+                  parent_group, user, &block);
 
-      setting_append_list_input_port_options(list, list_info, parent_group, false);
-      setting_append_list_input_port_options(list, list_info, parent_group, true);
+         setting_append_list_input_port_options(list, list_info,
+               parent_group, false, &block);
+         setting_append_list_input_port_options(list, list_info,
+               parent_group, true, &block);
+      }
 
       GROUP_END();
    }
