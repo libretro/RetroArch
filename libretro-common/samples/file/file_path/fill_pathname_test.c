@@ -337,6 +337,16 @@ static void test_abbreviated_or_relative_long_join(void)
    }
 
 #if !defined(_WIN32) && !defined(RARCH_CONSOLE) && defined(RARCH_INTERNAL)
+   /* Strip the leading ./ in place and report the full filename length. */
+   strlcpy(out, "./preset_b.slangp", sizeof(out));
+   _len = fill_pathname_abbreviated_or_relative(out,
+         "/r/a/preset_a.slangp", out, 8);
+   if (_len != strlen("preset_b.slangp") || strcmp(out, "preset_"))
+   {
+      printf("[FAILED] truncated relative sibling gave \"%s\" (%zu)\n", out, _len);
+      failures++;
+   }
+
    /* Going above root fails lexical resolution. Keep the original
     * join instead of publishing a partially resolved path. */
    _len = fill_pathname_abbreviated_or_relative(out,

@@ -1510,6 +1510,20 @@ static int get_pathname_num_slashes(const char *in_path)
    return num_slashes;
 }
 
+/* The destination can overlap either input. */
+static size_t path_copy_reference_name(char *s, size_t len,
+      const char *name, size_t name_len)
+{
+   if (name_len < len)
+      memmove(s, name, name_len + 1);
+   else if (len)
+   {
+      memmove(s, name, len - 1);
+      s[len - 1] = '\0';
+   }
+   return name_len;
+}
+
 /**
  * fill_pathname_abbreviated_or_relative:
  *
@@ -1528,6 +1542,7 @@ size_t fill_pathname_abbreviated_or_relative(char *s,
 {
    size_t _len;
    int rel_slashes;
+   const char *relative = NULL;
    const char *trimmed_path, *trimmed_base;
    char *paths, *abs_path, *ref_path;
 
@@ -1548,17 +1563,43 @@ size_t fill_pathname_abbreviated_or_relative(char *s,
       if (!trimmed_path[name_len]
             && (size_t)(trimmed_path - in_path) + name_len < PATH_MAX_LENGTH)
       {
-         /* The destination can overlap either input. */
-         if (name_len < len)
-            memmove(s, trimmed_path, name_len + 1);
-         else if (len)
-         {
-            memmove(s, trimmed_path, len - 1);
-            s[len - 1] = '\0';
-         }
-         return name_len;
+         return path_copy_reference_name(s, len, trimmed_path, name_len);
       }
    }
+
+#if !defined(_WIN32) && !defined(RARCH_CONSOLE) && defined(RARCH_INTERNAL)
+   /* A plain filename under a normalized absolute directory resolves
+    * to itself. Leave special prefixes and ambiguous joins to the resolver. */
+   if (!absolute && *in_path != '~' && !strpbrk(in_path, ":\\"))
+      relative = in_path;
+   if (relative && *in_refpath == '/' && *in_path)
+   {
+      const char *name = in_path;
+      size_t name_len;
+      if (name[0] == '.' && name[1] == '/')
+         name += 2;
+      name_len = strcspn(name, "/");
+      if (name_len && !name[name_len] && name[0] != '.'
+            && name_len < PATH_MAX_LENGTH)
+      {
+         size_t i, dir_len = 0;
+         for (i = 0; i < PATH_MAX_LENGTH && in_refpath[i]; i++)
+         {
+            if (in_refpath[i] == '\\')
+               break;
+            if (in_refpath[i] == '/')
+            {
+               if (in_refpath[i + 1] == '/' || in_refpath[i + 1] == '.')
+                  break;
+               dir_len = i + 1;
+            }
+         }
+         if (i < PATH_MAX_LENGTH && !in_refpath[i]
+               && dir_len + (size_t)(name - in_path) + name_len < PATH_MAX_LENGTH)
+            return path_copy_reference_name(s, len, name, name_len);
+      }
+   }
+#endif
 
    /* Both working paths on the heap, to keep the frame within the
     * 2 KiB thread-stack budget. */
@@ -1572,9 +1613,14 @@ size_t fill_pathname_abbreviated_or_relative(char *s,
    }
    ref_path = abs_path + PATH_MAX_LENGTH;
 
-   /* Expand paths which start with :\ to an absolute path */
-   fill_pathname_expand_special(abs_path, in_path, PATH_MAX_LENGTH);
-   pathname_conform_slashes_to_os(abs_path);
+   /* Plain relative paths can be joined directly from the input. */
+   if (!relative)
+   {
+      fill_pathname_expand_special(abs_path, in_path, PATH_MAX_LENGTH);
+      pathname_conform_slashes_to_os(abs_path);
+      if (!path_is_absolute(abs_path))
+         relative = abs_path;
+   }
 
    strlcpy(ref_path, in_refpath, PATH_MAX_LENGTH);
    pathname_conform_slashes_to_os(ref_path);
@@ -1583,10 +1629,10 @@ size_t fill_pathname_abbreviated_or_relative(char *s,
     * The join still carries its '..' segments and can be far longer
     * than the result, so it is built at full path size in ref_path
     * (only its directory is needed for the join) and never in @s. */
-   if (!path_is_absolute(abs_path))
+   if (relative)
    {
       _len = fill_pathname_basedir(ref_path, ref_path, PATH_MAX_LENGTH);
-      strlcpy(ref_path + _len, abs_path, PATH_MAX_LENGTH - _len);
+      strlcpy(ref_path + _len, relative, PATH_MAX_LENGTH - _len);
 #if !defined(RARCH_CONSOLE) && defined(RARCH_INTERNAL) && !defined(_WIN32)
       /* The join consumed abs_path. Resolve directly into its space,
        * keeping the original join if resolution fails. */
