@@ -76,15 +76,7 @@ static void pack_free(input_overlay_t *ol)
       free(ol->images[i]);
    }
    free(ol->images);
-   free(ol->anim_stream);
    free(ol->anim_data);
-   free(ol->anim_len);
-   free(ol->anim_player);
-   free(ol->anim_resend);
-   free(ol->anim_2frame);
-   free(ol->anim_2frame_pressed);
-   free(ol->anim_2frame_cur);
-   free(ol->anim_2frame_pix);
    free(ol);
 }
 
@@ -116,10 +108,19 @@ static input_overlay_t *load(const char *path)
    string_list_append(images, path, attr);
    images->elems[0].userdata = src;
 
-   ol->num_images = 1;
+   /* Include a still so a one-element stride cannot pass unnoticed. */
+   attr.p = calloc(1, sizeof(*img));
+   if (!attr.p || !string_list_append(images, "still.png", attr))
+      exit(1);
+   ol->num_images = images->size;
    frame_copies   = 0;
    input_overlay_loaded_move_images(ol, images);
    string_list_free(images);
+   CHECK(ol->anim_data && !ol->anim_data[1] && !ol->anim_stream[1]
+         && !ol->anim_player[1] && !ol->anim_2frame_pix[1]
+         && !ol->anim_resend[1] && !ol->anim_2frame[1]
+         && !ol->anim_2frame_pressed[1] && !ol->anim_2frame_cur[1],
+         "still image acquired animation state");
    return ol;
 }
 
@@ -143,7 +144,7 @@ static void lane_pair(const char *path, unsigned copies, const char *lane)
          "frame's first row, the next frame", lane);
    CHECK(frame_copies == copies, "%s: %u whole frames copied, wanted %u",
          lane, frame_copies, copies);
-   CHECK(!ol->anim_stream[0] && !ol->anim_data[0] && !ol->anim_len[0],
+   CHECK(!ol->anim_stream[0] && !ol->anim_data[0],
          "%s: the stream or the file bytes outlived the pair", lane);
    pack_free(ol);
    printf("[%s] %s lane\n", failures == before ? "pass" : "fail", lane);

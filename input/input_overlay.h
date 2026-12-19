@@ -420,8 +420,8 @@ struct input_overlay
     * once it is composed. The bytes are kept because the stream decodes
     * from them frame by frame; a still image's bytes and pixels both go
     * once its texture exists. */
+   /* Base of the shared allocation for all anim_* arrays. */
    void **anim_data;
-   size_t *anim_len;
    void **anim_stream;
    /* A looping image's playback (gfx_surface_player_t*) into its
     * surface, made on its first tick once the pack is uploaded. */

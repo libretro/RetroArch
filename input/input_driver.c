@@ -7031,21 +7031,12 @@ static void input_overlay_free_images(input_overlay_t *ol)
    if (ol->anim_data)
       for (i = 0; i < ol->num_images; i++)
          free(ol->anim_data[i]);
-   free(ol->anim_stream);
-   free(ol->anim_data);
-   free(ol->anim_len);
-   free(ol->anim_player);
-   free(ol->anim_resend);
    if (ol->anim_2frame_pix)
       for (i = 0; i < ol->num_images; i++)
          free(ol->anim_2frame_pix[i]);
-   free(ol->anim_2frame);
-   free(ol->anim_2frame_pressed);
-   free(ol->anim_2frame_cur);
-   free(ol->anim_2frame_pix);
+   free(ol->anim_data);
    ol->anim_stream         = NULL;
    ol->anim_data           = NULL;
-   ol->anim_len            = NULL;
    ol->anim_player         = NULL;
    ol->anim_resend         = NULL;
    ol->anim_2frame         = NULL;
@@ -14439,16 +14430,19 @@ static void input_overlay_loaded_move_images(input_overlay_t *ol,
       if (ol->images && !animated)
          return;
       if (     ol->images
-            && (ol->anim_data    = (void**)calloc(ol->num_images, sizeof(void*)))
-            && (ol->anim_len     = (size_t*)calloc(ol->num_images, sizeof(size_t)))
-            && (ol->anim_stream  = (void**)calloc(ol->num_images, sizeof(void*)))
-            && (ol->anim_player  = (void**)calloc(ol->num_images, sizeof(void*)))
-            && (ol->anim_resend  = (uint8_t*)calloc(ol->num_images, sizeof(uint8_t)))
-            && (ol->anim_2frame  = (uint8_t*)calloc(ol->num_images, sizeof(uint8_t)))
-            && (ol->anim_2frame_pressed = (uint8_t*)calloc(ol->num_images, sizeof(uint8_t)))
-            && (ol->anim_2frame_cur     = (uint8_t*)calloc(ol->num_images, sizeof(uint8_t)))
-            && (ol->anim_2frame_pix     = (uint32_t**)calloc(ol->num_images, sizeof(uint32_t*))))
+            && (ol->anim_data = (void**)calloc(ol->num_images,
+                  3 * sizeof(void*) + sizeof(uint32_t*) + 4 * sizeof(uint8_t))))
       {
+         /* Keep the pointer arrays together before the byte arrays. */
+         size_t n = ol->num_images;
+         ol->anim_stream         = ol->anim_data + n;
+         ol->anim_player         = ol->anim_stream + n;
+         ol->anim_2frame_pix     = (uint32_t**)(ol->anim_player + n);
+         ol->anim_resend         = (uint8_t*)(ol->anim_2frame_pix + n);
+         ol->anim_2frame         = ol->anim_resend + n;
+         ol->anim_2frame_pressed = ol->anim_2frame + n;
+         ol->anim_2frame_cur     = ol->anim_2frame_pressed + n;
+
          for (i = 0; i < ol->num_images; i++)
          {
             overlay_anim_src_t *src =
@@ -14457,7 +14451,6 @@ static void input_overlay_loaded_move_images(input_overlay_t *ol,
                continue;
             ol->anim_data[i]   = src->data;
             src->data          = NULL;
-            ol->anim_len[i]    = src->len;
             ol->anim_stream[i] = rpng_apng_stream_open(
                   (const uint8_t*)ol->anim_data[i], src->len);
             if (ol->anim_stream[i])
@@ -14519,7 +14512,6 @@ static void input_overlay_loaded_move_images(input_overlay_t *ol,
                      free(ol->anim_data[i]);
                      ol->anim_stream[i] = NULL;
                      ol->anim_data[i]   = NULL;
-                     ol->anim_len[i]    = 0;
                   }
                   else
                   {
