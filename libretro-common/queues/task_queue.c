@@ -4507,12 +4507,6 @@ static unsigned task_cancel_alternate(uint32_t ident)
    return (ident ^ (ident >> 4) ^ (ident >> 8)) % TASK_CANCEL_SLOTS;
 }
 
-/* Probe the overflow pool only after both common slots are busy. */
-static unsigned task_cancel_overflow(uint32_t ident)
-{
-   return TASK_CANCEL_SLOTS + (ident ^ (ident >> 6) ^ (ident >> 12)) % TASK_CANCEL_OVERFLOW;
-}
-
 static void task_cancel_free(struct task_cancel_node *node)
 {
    /* A detached node is either a whole slot or a heap allocation.
@@ -4547,17 +4541,19 @@ static bool task_queue_defer_cancel(uint32_t ident)
       available = !retro_atomic_load_relaxed_int(TASK_CANCEL_BUSY(i));
       if (!available)
       {
-         unsigned base = task_cancel_overflow(ident);
+         /* An odd step visits distinct slots in the power-of-two
+          * pool. IDs sharing a first probe need not compete for
+          * the same three fallback slots. */
+         uint32_t base = ident ^ (ident >> 6) ^ (ident >> 12);
+         uint32_t step = ident | 1u;
          unsigned probe;
-         /* Try the hashed slot first, then its three neighbours.
-          * XOR only the low two bits to stay in the same group.
-          * Still attempt just one reservation across all probes. */
          for (probe = 0; probe < TASK_CANCEL_PROBES; probe++)
          {
-            i = base ^ probe;
+            i = TASK_CANCEL_SLOTS + (base % TASK_CANCEL_OVERFLOW);
             available = !retro_atomic_load_relaxed_int(TASK_CANCEL_BUSY(i));
             if (available)
                break;
+            base += step;
          }
       }
    }
