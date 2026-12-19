@@ -2054,6 +2054,13 @@ void winraw_joypad_take_hid(HANDLE device, const BYTE *data,
                data, report_size);
       return;
    }
+   /* A run of one ID only needs its last report. Keep these records
+    * on the single-report path without staging the held slots. */
+   while (count > 1 && data[0] == data[report_size])
+   {
+      data += report_size;
+      count--;
+   }
    if (count == 1)
    {
       winraw_joypad_hold_report(slot, data, report_size, NULL);
@@ -2065,8 +2072,10 @@ void winraw_joypad_take_hid(HANDLE device, const BYTE *data,
    held = &winraw_joypad_held[slot];
    for (i = 0; i < held->count; i++)
       pending[i] = held->data[i];
-   for (; count; count--, data += report_size)
+   winraw_joypad_hold_report(slot, data, report_size, pending);
+   while (--count)
    {
+      data += report_size;
       if (count > 1 && data[0] == data[report_size])
          continue;
       winraw_joypad_hold_report(slot, data, report_size, pending);
