@@ -2126,6 +2126,7 @@ static retro_atomic_ptr_t task_live;
 static void task_live_insert(retro_task_t *task)
 {
    void *head;
+   task->live_prev = NULL;
    retro_atomic_store_relaxed_int(&task->qstate, TASK_Q_LIVE);
    do
    {
@@ -2134,17 +2135,32 @@ static void task_live_insert(retro_task_t *task)
    } while (!retro_atomic_cas_ptr(&task_live, head, task));
 }
 
-/* Checking thread only: pushes only ever change the head. */
+/* Pushes only prepend, so an established predecessor stays valid until
+ * this thread removes it. Cache the links crossed by a search: retiring
+ * a batch oldest first then walks the list once. Readers only follow
+ * live_next, which must stay intact on an unlinked task. */
 static void task_live_unlink(retro_task_t *task)
 {
-   retro_task_t *prev;
-   if (retro_atomic_cas_ptr(&task_live, task, TASK_LIVE_NEXT(task)))
-      return;
-   prev = (retro_task_t*)retro_atomic_load_acquire_ptr(&task_live);
-   while (prev && TASK_LIVE_NEXT(prev) != task)
-      prev = TASK_LIVE_NEXT(prev);
+   retro_task_t *prev = task->live_prev;
+   retro_task_t *next = TASK_LIVE_NEXT(task);
+   if (!prev && !retro_atomic_cas_ptr(&task_live, task, next))
+   {
+      retro_task_t *cur = (retro_task_t*)
+         retro_atomic_load_acquire_ptr(&task_live);
+      while (cur && cur != task)
+      {
+         if (prev)
+            cur->live_prev = prev;
+         prev = cur;
+         cur  = TASK_LIVE_NEXT(cur);
+      }
+      if (!cur)
+         return;
+   }
    if (prev)
-      retro_atomic_store_release_ptr(&prev->live_next, TASK_LIVE_NEXT(task));
+      retro_atomic_store_release_ptr(&prev->live_next, next);
+   if (next)
+      next->live_prev = prev;
 }
 
 /* --- lock-free stacks, linked through task->next --- */

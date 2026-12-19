@@ -432,6 +432,10 @@ struct retro_task
     * task queue, read and written under its running lock.
     */
    bool busy;
+
+   /** @private Predecessor cached by the checking thread only.
+    * NULL also covers a task whose predecessor is not yet known. */
+   retro_task_t *live_prev;
 };
 
 /**

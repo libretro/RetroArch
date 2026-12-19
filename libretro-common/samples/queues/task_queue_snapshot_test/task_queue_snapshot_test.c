@@ -439,6 +439,50 @@ static void test_scalar_publication(void)
    task_queue_deinit();
 }
 
+#ifdef TASK_QUEUE_LF
+/* Exercise both the cached and unknown predecessor paths, including
+ * a prepend between removals and a task returned by a runner switch. */
+static void test_live_unlink(void)
+{
+   retro_task_t *items[8];
+   retro_task_t *cur;
+   unsigned i;
+   int e;
+   for (i = 0; i < 8; i++)
+   {
+      items[i] = task_init();
+      assert(items[i]);
+      task_live_insert(items[i]);
+   }
+   e = task_ep_enter();
+   task_live_unlink(items[0]);
+   for (i = 1; i < 7; i++)
+      assert(items[i]->live_prev == items[i + 1]);
+   task_live_unlink(items[4]);
+   assert(TASK_LIVE_NEXT(items[4]) == items[3]);
+   assert(items[3]->live_prev == items[5]);
+   task_ep_leave(e);
+
+   task_live_insert(items[4]);
+   task_live_unlink(items[7]);
+   task_live_unlink(items[4]);
+   task_live_unlink(items[3]);
+   cur = (retro_task_t*)retro_atomic_load_acquire_ptr(&task_live);
+   assert(cur == items[6] && !cur->live_prev);
+   assert(TASK_LIVE_NEXT(cur) == items[5]);
+   assert(TASK_LIVE_NEXT(items[5]) == items[2]);
+   assert(TASK_LIVE_NEXT(items[2]) == items[1]);
+   assert(!TASK_LIVE_NEXT(items[1]));
+   task_live_unlink(items[1]);
+   task_live_unlink(items[2]);
+   task_live_unlink(items[5]);
+   task_live_unlink(items[6]);
+   assert(!retro_atomic_load_acquire_ptr(&task_live));
+   for (i = 0; i < 8; i++)
+      free(items[i]);
+}
+#endif
+
 static void test_progress_format(void)
 {
    static char title[1100];
@@ -563,6 +607,9 @@ int main(void)
    }
    task_queue_deinit();
    test_regular_progress();
+#ifdef TASK_QUEUE_LF
+   test_live_unlink();
+#endif
    test_progress_format();
    test_suppressed_completion(false);
    test_suppressed_completion(true);
