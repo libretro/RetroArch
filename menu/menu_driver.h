@@ -1197,6 +1197,7 @@ static INLINE bool menu_setting_has_fixed_diagram_for(enum msg_hash_enums id, un
           || id == MENU_ENUM_LABEL_MENU_SCROLL_DELAY
           || id == MENU_ENUM_LABEL_INPUT_HOTKEY_BLOCK_DELAY
           || id == MENU_ENUM_LABEL_INPUT_HOTKEY_TAP_DELAY
+          || id == MENU_ENUM_LABEL_INPUT_POLL_TYPE_BEHAVIOR
           || id == MENU_ENUM_LABEL_INPUT_BIND_HOLD
           || id == MENU_ENUM_LABEL_INPUT_BIND_TIMEOUT
           || id == MENU_ENUM_LABEL_INPUT_RUMBLE_GAIN
@@ -1250,7 +1251,6 @@ static INLINE bool menu_setting_is_choice_for(enum msg_hash_enums id, unsigned t
           || id == MENU_ENUM_LABEL_VIDEO_DRIVER_PACING
           || id == MENU_ENUM_LABEL_MENU_RGUI_THUMBNAIL_DOWNSCALER
           || id == MENU_ENUM_LABEL_INPUT_TOUCH_SCALE
-          || id == MENU_ENUM_LABEL_INPUT_POLL_TYPE_BEHAVIOR
 #ifdef HAVE_OVERLAY
           || id == MENU_ENUM_LABEL_INPUT_OVERLAY_SHOW_INPUTS
           || id == MENU_ENUM_LABEL_INPUT_OVERLAY_MOUSE_ALT_TWO_TOUCH_INPUT

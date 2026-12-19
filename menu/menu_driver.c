@@ -5925,6 +5925,24 @@ static void menu_diagram_draw(const menu_entry_t *entry,
          rect(ctx, dims, repeat + (int)i * 3 * u, y - 2 * u, u, 5 * u, color);
       return;
    }
+   if (id == MENU_ENUM_LABEL_INPUT_POLL_TYPE_BEHAVIOR)
+   {
+      /* A pulse between frame boundaries shows the polling order.
+       * Positions are schematic, not measured input latency. */
+      int left = x - 15 * u;
+      int pulse;
+      if (value > POLL_TYPE_LATE)
+         return;
+      pulse = x + ((int)value - POLL_TYPE_NORMAL) * 9 * u;
+      rect(ctx, dims, left, y - 3 * u, u, 7 * u, idle);
+      rect(ctx, dims, x + 14 * u, y - 3 * u, u, 7 * u, idle);
+      rect(ctx, dims, left + u, y + 2 * u, pulse - 2 * u - left - u, u, color);
+      rect(ctx, dims, pulse - 2 * u, y - 3 * u, u, 6 * u, color);
+      rect(ctx, dims, pulse - u, y - 3 * u, 2 * u, u, color);
+      rect(ctx, dims, pulse + u, y - 3 * u, u, 6 * u, color);
+      rect(ctx, dims, pulse + 2 * u, y + 2 * u, x + 12 * u - pulse, u, color);
+      return;
+   }
    if (id == MENU_ENUM_LABEL_INPUT_HOTKEY_BLOCK_DELAY
          || id == MENU_ENUM_LABEL_INPUT_HOTKEY_TAP_DELAY)
    {
