@@ -816,7 +816,7 @@ static void zip_le32(FILE *f, unsigned long v)
 static void archive_member_name(char *s, size_t len, unsigned i, unsigned count)
 {
    unsigned k = (unsigned)(((unsigned long)i * 7919u) % count);
-   snprintf(s, len, "%came %05u.sfc", (k & 1) ? 'g' : 'G', k);
+   snprintf(s, len, "Sets/%came %05u.sfc", (k & 1) ? 'g' : 'G', k);
 }
 static bool write_stored_zip(const char *path, unsigned count)
 {
@@ -985,7 +985,7 @@ static void large_archive_progressive(const char *fixture_dir, bool threaded)
          order = string_is_equal(buf->list[i].path, oracle.elems[i].data);
       string_list_deinitialize(&oracle);
    }
-   CHECK(order, "a large archive's rows are in the folder sort's order");
+   CHECK(order, "a large archive keeps nested member paths in sorted order");
    CHECK(buf && buf->list == rows_test_items,
          "a large archive is published by ownership transfer without copying rows");
    CHECK(menu_st->selection_ptr == 17 && buf && buf->size > 17
@@ -1473,6 +1473,16 @@ int main(int argc, char *argv[])
       }
       menu_entries_clear(selection_buf());
       remove(sample);
+      remove(cfg_path);
+      rmdir(fixture_dir);
+      return failures ? 1 : 0;
+   }
+   if (getenv("MENU_NETWORK_ARCHIVE_ONLY"))
+   {
+      large_archive_progressive(fixture_dir, false);
+#ifdef HAVE_THREADS
+      large_archive_progressive(fixture_dir, true);
+#endif
       remove(cfg_path);
       rmdir(fixture_dir);
       return failures ? 1 : 0;

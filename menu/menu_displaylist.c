@@ -796,9 +796,9 @@ static const char *filebrowser_video_screen_shader_exts(void)
    return NULL;
 }
 
-/* With @adopt (the heap string @source_path came from), the row takes
- * the string over: its basename moves to the front in place and
- * *@adopt is cleared.  Otherwise the row copies @source_path. */
+/* Progressive walks already yield basenames. Archive members must keep
+ * their internal paths, including when a staged list replaces a preview.
+ * Adopt owned names unchanged and copy only borrowed ones. */
 static bool filebrowser_append_name(file_list_t *info_list,
       const char *file_path, char **adopt, enum msg_hash_enums enum_idx,
       unsigned file_type)
@@ -806,8 +806,6 @@ static bool filebrowser_append_name(file_list_t *info_list,
    char *buf = adopt ? *adopt : NULL;
    if (buf)
    {
-      if (file_path != buf)
-         memmove(buf, file_path, strlen(file_path) + 1);
       if (!menu_entries_append_owned(info_list, buf, "",
                enum_idx, file_type, 0, 0, NULL))
          return false;
@@ -819,9 +817,9 @@ static bool filebrowser_append_name(file_list_t *info_list,
 }
 
 static int filebrowser_append_row(file_list_t *info_list,
-      const char *source_path, char **adopt, int attr, unsigned type_default,
+      const char *file_path, char **adopt, int attr, unsigned type_default,
       enum menu_displaylist_ctl_state type,
-      enum filebrowser_enums filebrowser_type, bool path_is_compressed,
+      enum filebrowser_enums filebrowser_type,
       bool builtin_mediaplayer_enable, bool builtin_imageviewer_enable,
       const menu_row_term_t *terms, size_t term_count)
 {
@@ -829,7 +827,6 @@ static int filebrowser_append_row(file_list_t *info_list,
    enum msg_hash_enums enum_idx      = MSG_UNKNOWN;
    enum rarch_content_type path_type = RARCH_CONTENT_NONE;
    enum msg_file_type file_type      = FILE_TYPE_NONE;
-   const char *file_path             = source_path;
    const char *ext;
 
    if (!file_path || !*file_path)
@@ -840,13 +837,6 @@ static int filebrowser_append_row(file_list_t *info_list,
 
    if (dir_only_mode && attr != RARCH_DIRECTORY)
       return 0;
-
-   if (!path_is_compressed)
-   {
-      file_path = path_basename_nocompression(file_path);
-      if (!file_path || !*file_path)
-         return 0;
-   }
 
    if (term_count)
    {
@@ -1936,7 +1926,7 @@ static void menu_filebrowser_rows_step(menu_filebrowser_rows_t *rows)
       appended = filebrowser_append_row(&rows->list, elem->data, &elem->data,
             dir_list_name_type(elem->attr.i),
             rows->type_default, (enum menu_displaylist_ctl_state)rows->type_data,
-            rows->browser_type, false, rows->media, rows->images,
+            rows->browser_type, rows->media, rows->images,
             (const menu_row_term_t*)(rows + 1), rows->search_count);
       if (appended > 0 && have_key)
          menu_filebrowser_sort_value(&rows->list, key, rows->sort_mode);
@@ -2395,7 +2385,7 @@ static int filebrowser_parse(
       }
       if (filebrowser_append_row(info_list, name, adopt, attr,
                type_default, type, filebrowser_type,
-               path_is_compressed, builtin_mediaplayer_enable,
+               builtin_mediaplayer_enable,
                builtin_imageviewer_enable, search_terms ? search_terms->terms : NULL,
                search_terms ? search_terms->size : 0) > 0)
       {
