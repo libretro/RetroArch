@@ -3,19 +3,39 @@
 #include "../../../menu/drivers/materialui.c"
 
 static unsigned edits;
-static enum menu_action direction;
+static enum menu_action dispatched;
 
 static int swipe_left(unsigned type, const char *label, bool wrap)
 {
    edits++;
-   direction = MENU_ACTION_LEFT;
+   dispatched = MENU_ACTION_LEFT;
    return 0;
 }
 
 static int swipe_right(unsigned type, const char *label, bool wrap)
 {
    edits++;
-   direction = MENU_ACTION_RIGHT;
+   dispatched = MENU_ACTION_RIGHT;
+   return 0;
+}
+
+static size_t target;
+
+static int tap_result(const char *path, const char *label, unsigned type,
+      size_t idx, size_t entry_idx)
+{
+   edits++;
+   dispatched = MENU_ACTION_SELECT;
+   target = idx;
+   return 0;
+}
+
+static int reset_result(const char *path, const char *label, unsigned type,
+      size_t idx, size_t entry_idx)
+{
+   edits++;
+   dispatched = MENU_ACTION_START;
+   target = idx;
    return 0;
 }
 
@@ -32,7 +52,7 @@ int main(void)
    menu_search_terms_t search = {0};
    menu_entry_t entry = {0};
    materialui_node_t nodes[2] = {0};
-   unsigned i;
+   unsigned i, device;
    static const struct
    {
       unsigned start_y, end_y, hover;
@@ -47,6 +67,24 @@ int main(void)
       {220, 220, 1, MENU_INPUT_GESTURE_SWIPE_LEFT,  MENU_ACTION_NOOP},
       {120, 120, 0, MENU_INPUT_GESTURE_SWIPE_RIGHT, MENU_ACTION_RIGHT},
       {120, 120, 0, MENU_INPUT_GESTURE_SWIPE_LEFT,  MENU_ACTION_LEFT}
+   };
+
+   static const struct
+   {
+      unsigned start_y, end_y;
+      enum menu_input_pointer_gesture gesture;
+      bool cancel;
+      unsigned selection;
+      enum menu_action expected;
+   } presses[] = {
+      /* A cancelled press must not swallow the next tap. */
+      {120, 120, MENU_INPUT_GESTURE_TAP,         true,  0, MENU_ACTION_NOOP},
+      {120, 120, MENU_INPUT_GESTURE_TAP,         false, 0, MENU_ACTION_SELECT},
+      {120, 220, MENU_INPUT_GESTURE_TAP,         false, 0, MENU_ACTION_NOOP},
+      {220, 120, MENU_INPUT_GESTURE_LONG_PRESS,  false, 0, MENU_ACTION_NOOP},
+      {220, 220, MENU_INPUT_GESTURE_SHORT_PRESS, false, 1, MENU_ACTION_NOOP},
+      {220, 220, MENU_INPUT_GESTURE_TAP,         false, 1, MENU_ACTION_SELECT},
+      {120, 120, MENU_INPUT_GESTURE_LONG_PRESS,  false, 0, MENU_ACTION_START}
    };
 
    retroarch_config_init();
@@ -92,20 +130,50 @@ int main(void)
    {
       unsigned x = cases[i].gesture == MENU_INPUT_GESTURE_SWIPE_RIGHT ? 900 : 300;
       edits = 0;
-      direction = MENU_ACTION_NOOP;
+      dispatched = MENU_ACTION_NOOP;
       if (cases[i].start_y)
          materialui_pointer_down(&mui, 600, cases[i].start_y,
                cases[i].start_y >= 180, &cbs, &entry, 0);
       materialui_pointer_up(&mui, x, cases[i].end_y, cases[i].hover,
             cases[i].gesture, &cbs, &entry, 0);
-      if (menu->selection_ptr != 0 || direction != cases[i].expected ||
+      if (menu->selection_ptr != 0 || dispatched != cases[i].expected ||
           edits != (unsigned)(cases[i].expected != MENU_ACTION_NOOP))
       {
          fprintf(stderr, "Swipe %u failed: selection %u, edits %u, action %d (expected %d)\n",
-               i, (unsigned)menu->selection_ptr, edits, direction, cases[i].expected);
+               i, (unsigned)menu->selection_ptr, edits, dispatched, cases[i].expected);
          return 1;
       }
    }
-   puts("MaterialUI Settings swipes passed");
+   cbs.action_select = tap_result;
+   cbs.action_start  = reset_result;
+   for (device = 0; device < 2; device++)
+   {
+      mui.pointer.type = menu->input_state.pointer.type =
+            device ? MENU_POINTER_MOUSE : MENU_POINTER_TOUCHSCREEN;
+      for (i = 0; i < ARRAY_SIZE(presses); i++)
+      {
+         menu->selection_ptr = 0;
+         edits = 0;
+         target = results.size;
+         dispatched = MENU_ACTION_NOOP;
+         materialui_pointer_down(&mui, 600, presses[i].start_y,
+               presses[i].start_y >= 180, &cbs, &entry, 0);
+         if (presses[i].cancel)
+            materialui_cancel_pointer_press(&mui);
+         materialui_pointer_up(&mui, 600, presses[i].end_y,
+               presses[i].end_y >= 180, presses[i].gesture, &cbs, &entry, 0);
+         if (menu->selection_ptr != presses[i].selection ||
+             dispatched != presses[i].expected ||
+             edits != (unsigned)(presses[i].expected != MENU_ACTION_NOOP) ||
+             (edits && target != presses[i].selection))
+         {
+            fprintf(stderr, "%s press %u failed: selection %u, edits %u, action %d, target %u\n",
+                  device ? "Mouse" : "Touch", i, (unsigned)menu->selection_ptr,
+                  edits, dispatched, (unsigned)target);
+            return 1;
+         }
+      }
+   }
+   puts("MaterialUI Settings pointer tests passed");
    return 0;
 }
