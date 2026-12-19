@@ -521,6 +521,7 @@ typedef struct rarch_setting_info
 {
    int index;
    int size;
+   struct bind_label_block *label_pool;
 } rarch_setting_info_t;
 
 /* SETTINGS LIST */
@@ -2392,12 +2393,12 @@ static VIDEO_NOINLINE char *setting_reserve_labels(
 }
 
 static VIDEO_NOINLINE struct setting_labels setting_copy_labels(const char *name,
-      const char *description)
+      const char *description, struct bind_label_block *pool)
 {
    struct setting_labels labels;
    size_t size = strlen(name) + 1;
    char *dst = setting_reserve_labels(&labels, description,
-         size, strlen(description) + 1, NULL);
+         size, strlen(description) + 1, pool);
    if (dst)
       memcpy(dst, name, size);
    return labels;
@@ -2425,7 +2426,7 @@ static VIDEO_NOINLINE void config_bool_alt(
    if (!SETTINGS_LIST_APPEND(list, list_info))
       return;
 
-   labels = setting_copy_labels(name, SHORT);
+   labels = setting_copy_labels(name, SHORT, list_info->label_pool);
    setting_init_bool(&(*list)[list_info->index++],
          labels.name, labels.description,
          target, default_value,
@@ -2514,7 +2515,7 @@ static VIDEO_NOINLINE void config_int_alt(
    if (!SETTINGS_LIST_APPEND(list, list_info))
       return;
 
-   labels = setting_copy_labels(name, SHORT);
+   labels = setting_copy_labels(name, SHORT, list_info->label_pool);
    setting_init_int(&(*list)[list_info->index++],
          labels.name, labels.description,
          target, default_value,
@@ -2617,7 +2618,7 @@ static VIDEO_NOINLINE void config_uint_alt(
       return;
 
    labels = player ? player_setting_label(player, name, SHORT)
-            : setting_copy_labels(name, SHORT);
+            : setting_copy_labels(name, SHORT, list_info->label_pool);
    setting_init_uint(&(*list)[list_info->index++],
          labels.name, labels.description,
          target, default_value,
@@ -2800,7 +2801,7 @@ static VIDEO_NOINLINE void config_string_alt(
 
    if (copy_labels)
       labels = player ? player_setting_label(player, label, shortname)
-            : setting_copy_labels(label, shortname);
+            : setting_copy_labels(label, shortname, list_info->label_pool);
    setting_init_string(&(*list)[list_info->index++], ST_STRING,
          labels.name, labels.description,
          s, (unsigned)len,
@@ -2911,7 +2912,7 @@ static VIDEO_NOINLINE void config_action_alt(
       return;
 
    labels = player ? player_setting_label(player, name, SHORT)
-            : setting_copy_labels(name, SHORT);
+            : setting_copy_labels(name, SHORT, list_info->label_pool);
    row = &(*list)[list_info->index++];
    setting_init_action(row, labels.name, labels.description);
    row->flags      = SD_FLAG_DONT_USE_ENUM_IDX_REPRESENTATION;
@@ -18510,6 +18511,7 @@ static void settings_build_video(
       rarch_setting_t **list, rarch_setting_info_t *list_info,
       const char *parent_group)
 {
+   struct bind_label_block screen_labels = { NULL, 0 };
    rarch_setting_group_info_t group_info;
    rarch_setting_group_info_t subgroup_info;
    group_info.name    = NULL;
@@ -18766,6 +18768,8 @@ static void settings_build_video(
 
          END_SUB_GROUP(list, list_info, parent_group);
 
+         /* Generated HDR and screen rows share the lifetime of the video list. */
+         list_info->label_pool = &screen_labels;
          if ((video_driver_get_disp_flags() & VIDEO_FLAG_HDR_SUPPORT))
          {
             START_SUB_GROUP(list, list_info, "HDR", &group_info, &subgroup_info, parent_group);
@@ -18833,6 +18837,7 @@ static void settings_build_video(
          setting_append_list_video_screen_windows(settings, list, list_info,
                &group_info, &subgroup_info, parent_group);
 #endif
+         list_info->label_pool = NULL;
          setting_append_list_video_screen_settings(list, list_info, parent_group);
 
          END_SUB_GROUP(list, list_info, parent_group);
@@ -22226,7 +22231,7 @@ void menu_setting_free(rarch_setting_t *setting)
 static rarch_setting_t *settings_lazy_get(unsigned k)
 {
    rarch_setting_t *sl;
-   rarch_setting_info_t li;
+   rarch_setting_info_t li = {0};
    unsigned start;
 
    if (k >= settings_lazy_nbuilders)
@@ -23056,7 +23061,7 @@ rarch_setting_t *menu_setting_new(void)
 {
    rarch_setting_t *list           = NULL;
    rarch_setting_t *token          = NULL;
-   rarch_setting_info_t list_info = {0, 32};
+   rarch_setting_info_t list_info = {0, 32, NULL};
 
    list = menu_setting_new_internal(&list_info);
 
@@ -23090,7 +23095,7 @@ rarch_setting_t *menu_setting_new(void)
          rarch_setting_t *e = &list[i2];
          const setting_desc_t *d;
          rarch_setting_t *sc = NULL;
-         rarch_setting_info_t li;
+         rarch_setting_info_t li = {0};
          rarch_setting_group_info_t gi, sgi;
          rarch_setting_t *one;
          bool diff = false;
