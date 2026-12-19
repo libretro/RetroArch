@@ -1006,6 +1006,12 @@ static INLINE bool menu_setting_has_fixed_diagram(const menu_entry_t *entry)
    if (entry->setting_type == ST_FLOAT)
       return entry->enum_idx == MENU_ENUM_LABEL_FASTFORWARD_RATIO
           || entry->enum_idx == MENU_ENUM_LABEL_SLOWMOTION_RATIO
+#ifdef HAVE_OVERLAY
+          || entry->enum_idx == MENU_ENUM_LABEL_OVERLAY_X_OFFSET_LANDSCAPE
+          || entry->enum_idx == MENU_ENUM_LABEL_OVERLAY_Y_OFFSET_LANDSCAPE
+          || entry->enum_idx == MENU_ENUM_LABEL_OVERLAY_X_OFFSET_PORTRAIT
+          || entry->enum_idx == MENU_ENUM_LABEL_OVERLAY_Y_OFFSET_PORTRAIT
+#endif
           || entry->enum_idx == MENU_ENUM_LABEL_VIDEO_VIEWPORT_BIAS_X
 #ifdef RARCH_MOBILE
           || entry->enum_idx == MENU_ENUM_LABEL_VIDEO_VIEWPORT_BIAS_PORTRAIT_X

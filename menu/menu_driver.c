@@ -4699,6 +4699,48 @@ void menu_fixed_diagram_draw(const menu_entry_t *entry, void *ctx, unsigned dims
    unsigned pad, i;
    int u = (int)unit;
 #ifdef HAVE_OVERLAY
+   if (entry->enum_idx == MENU_ENUM_LABEL_OVERLAY_X_OFFSET_LANDSCAPE
+         || entry->enum_idx == MENU_ENUM_LABEL_OVERLAY_Y_OFFSET_LANDSCAPE
+         || entry->enum_idx == MENU_ENUM_LABEL_OVERLAY_X_OFFSET_PORTRAIT
+         || entry->enum_idx == MENU_ENUM_LABEL_OVERLAY_Y_OFFSET_PORTRAIT)
+   {
+      bool vertical = entry->enum_idx == MENU_ENUM_LABEL_OVERLAY_Y_OFFSET_LANDSCAPE
+                   || entry->enum_idx == MENU_ENUM_LABEL_OVERLAY_Y_OFFSET_PORTRAIT;
+      bool portrait = entry->enum_idx == MENU_ENUM_LABEL_OVERLAY_X_OFFSET_PORTRAIT
+                   || entry->enum_idx == MENU_ENUM_LABEL_OVERLAY_Y_OFFSET_PORTRAIT;
+      int span = (vertical ? 3 : 12) * u;
+      int delta;
+      float offset;
+
+      /* Overlay Y increases upwards, opposite to screen coordinates. */
+      if (vertical)
+         offset = portrait ? -settings->floats.input_overlay_y_offset_portrait
+                           : -settings->floats.input_overlay_y_offset_landscape;
+      else
+         offset = portrait ? settings->floats.input_overlay_x_offset_portrait
+                           : settings->floats.input_overlay_x_offset_landscape;
+      if (!(offset >= -1.0f && offset <= 1.0f))
+         return;
+
+      /* Reserve the center tick for exactly zero on coarse displays. */
+      delta = (int)(offset * span + (offset < 0 ? -0.5f : 0.5f));
+      if (!delta && offset != 0.0f)
+         delta = offset < 0 ? -1 : 1;
+      if (vertical)
+      {
+         rect(ctx, dims, x, y - span, u, 2 * span + u, idle);
+         rect(ctx, dims, x - 2*u, y, 5*u, u, idle);
+         rect(ctx, dims, x - 4*u, y + delta, 9*u, u, color);
+      }
+      else
+      {
+         rect(ctx, dims, x - span, y, 2 * span + u, u, idle);
+         rect(ctx, dims, x, y - u, u, 3*u, idle);
+         rect(ctx, dims, x + delta, y - 3*u, u, 7*u, color);
+      }
+      return;
+   }
+
    if (entry->enum_idx == MENU_ENUM_LABEL_INPUT_OVERLAY_DPAD_DIAGONAL_SENSITIVITY
          || entry->enum_idx == MENU_ENUM_LABEL_INPUT_OVERLAY_ABXY_DIAGONAL_SENSITIVITY
          || entry->enum_idx == MENU_ENUM_LABEL_INPUT_OVERLAY_ANALOG_RECENTER_ZONE)
