@@ -782,6 +782,33 @@ static void msb_crcs(void)
             "MSB-first CRCs", cases);
 }
 
+static void combine_buffers(void)
+{
+   static const size_t splits[] = {0, 1, 7, 32, 256, 32768, 65535, 65536, 65537};
+   static uint8_t bytes[65537];
+   uint32_t want;
+   size_t i;
+   for (i = 0; i < sizeof(bytes); i++)
+      bytes[i] = (uint8_t)(i ^ (i >> 8));
+   want = encoding_crc32(0, bytes, sizeof(bytes));
+   for (i = 0; i < sizeof(splits) / sizeof(splits[0]); i++)
+   {
+      size_t split          = splits[i];
+      size_t len            = sizeof(bytes) - split;
+      const uint8_t *suffix = bytes + split;
+      uint32_t first        = encoding_crc32(0, bytes, split);
+      uint32_t second       = encoding_crc32(0, suffix, len);
+      uint32_t other        = encoding_crc32(0x12345678u, bytes, split);
+      if (encoding_crc32_combine(first, second, len) != want ||
+          encoding_crc32_combine(first ^ other, want, len) !=
+                encoding_crc32(other, suffix, len))
+      {
+         fprintf(stderr, "CRC combination failed at split %u\n", (unsigned)split);
+         failures++;
+      }
+   }
+}
+
 int main(void)
 {
    /* The concurrency check runs FIRST and must stay first.  Its whole
@@ -794,6 +821,7 @@ int main(void)
    concurrent_first_touch();
 
    frozen_vectors();
+   combine_buffers();
    length_alignment_sweep();
    fold_boundaries();
    cross_path_agreement();

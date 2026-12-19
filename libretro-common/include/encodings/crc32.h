@@ -40,6 +40,10 @@ RETRO_BEGIN_DECLS
  */
 uint32_t encoding_crc32(uint32_t crc, const uint8_t *buf, size_t len);
 
+/* CRC32 of two concatenated buffers from their individual checksums.
+ * The second checksum must start at zero and cover exactly len bytes. */
+uint32_t encoding_crc32_combine(uint32_t first, uint32_t second, size_t len);
+
 /* Ogg page CRC: the same generator polynomial taken MSB-first
  * (0x04C11DB7) rather than reflected, seeded with zero and with no
  * final complement. Ogg specifies it that way, so it is not

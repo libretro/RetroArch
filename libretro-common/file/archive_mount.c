@@ -774,13 +774,25 @@ static void mount_delta(layer_t *base, uint8_t *patch, size_t left)
       {
          const uint8_t *src = base->bytes + r.offset;
          size_t at = r.offset, end = at + r.length;
-         /* A common prefix needs only one checksum. For later spans
-          * consume both streams in cache-sized blocks. The base cursor
+         /* A common prefix needs only one checksum. The base cursor
           * covers skipped bytes and never rewinds on reordered copies. */
          if (!pos && !at)
          {
             crc = encoding_crc32(0, src, r.length);
             base_crc = crc;
+            checked = end;
+         }
+         else if (at >= checked && r.length >= 256 * 1024)
+         {
+            /* The same span follows two different prefixes. Advance
+             * their CRC difference over its length and read it once.
+             * Keep the direct path for small and overlapping spans. */
+            if (at > checked)
+               base_crc = encoding_crc32(base_crc, base->bytes + checked,
+                     at - checked);
+            base_crc = encoding_crc32_combine(base_crc ^ crc, 0, r.length);
+            crc = encoding_crc32(crc, src, r.length);
+            base_crc ^= crc;
             checked = end;
          }
          else

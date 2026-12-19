@@ -1034,3 +1034,33 @@ uint32_t encoding_crc32(uint32_t crc, const uint8_t *data, size_t len)
 
    return ~crc;
 }
+
+/* Polynomial multiplication in reflected CRC32 order. Bit 31 is the
+ * constant term and one right shift with reduction multiplies by x. */
+static uint32_t crc32_product(uint32_t a, uint32_t b)
+{
+   uint32_t result = 0;
+   unsigned i;
+   for (i = 0; i < 32; i++)
+   {
+      if (a & 0x80000000u)
+         result ^= b;
+      a <<= 1;
+      b = (b >> 1) ^ ((b & 1) ? 0xedb88320u : 0);
+   }
+   return result;
+}
+
+uint32_t encoding_crc32_combine(uint32_t first, uint32_t second, size_t len)
+{
+   uint32_t factor = 0x00800000u; /* x^8, one byte */
+   while (len)
+   {
+      if (len & 1)
+         first = crc32_product(first, factor);
+      len >>= 1;
+      if (len)
+         factor = crc32_product(factor, factor);
+   }
+   return first ^ second;
+}
