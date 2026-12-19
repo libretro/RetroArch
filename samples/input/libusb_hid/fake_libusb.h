@@ -7,6 +7,7 @@ struct fake_stats
 {
    int opens, closes, allocs, frees, freed_in_flight, double_submits, exits;
    int nsent, max_outs_in_flight;
+   int manufacturer_reads;
    unsigned char sent[16][8];
    /* The first two bytes of every OUT submit, in order. */
    int nlog, nout;

@@ -226,6 +226,7 @@ int LIBUSB_CALL libusb_get_device_descriptor(libusb_device *dev,
 {
    memset(desc, 0, sizeof(*desc));
    desc->idVendor = 0x1234; desc->idProduct = 0x5678; desc->iProduct = 1;
+   desc->iManufacturer = 2;
    return 0;
 }
 
@@ -264,6 +265,12 @@ void LIBUSB_CALL libusb_close(libusb_device_handle *h)
 int LIBUSB_CALL libusb_get_string_descriptor_ascii(libusb_device_handle *h,
       uint8_t idx, unsigned char *data, int length)
 {
+   if (idx == 2)
+   {
+      pthread_mutex_lock(&mtx);
+      fake_stats.manufacturer_reads++;
+      pthread_mutex_unlock(&mtx);
+   }
    strncpy((char*)data, "FakePad", length);
    return 7;
 }

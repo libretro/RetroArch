@@ -110,7 +110,6 @@ struct libusb_adapter
    int endpoint_in_max_size;
    int endpoint_out_max_size;
 
-   uint8_t manufacturer_name[NAME_MAX_LENGTH];
    uint8_t name[NAME_MAX_LENGTH];
    uint8_t data[2048];
 
@@ -127,11 +126,11 @@ struct libusb_adapter
    mpsc_stack_t pending;
    libusb_command_t *queue;
    libusb_command_t *in_flight;
-   /* One short report can stay entirely within the adapter. Producers
-    * claim it before enqueue and release it only after the last use. */
-   retro_atomic_int_t short_busy;
-   libusb_command_t short_cmd;
-   uint8_t short_data[64];
+   /* One short command in flight and another waiting. Each slot stays
+    * claimed through the transfer callback, including cancellation. */
+   retro_atomic_int_t short_busy[2];
+   libusb_command_t short_cmd[2];
+   uint8_t short_data[2][64];
    retro_atomic_int_t out_busy;
    retro_atomic_int_t queued_bytes;
    /* Removal (bit 0) and send_control() calls (increments of 2). */
@@ -164,10 +163,14 @@ static void libusb_hid_wake(libusb_hid_t *hid)
 static void libusb_command_release(struct libusb_adapter *adapter,
       libusb_command_t *cmd)
 {
-   if (cmd == &adapter->short_cmd)
-      retro_atomic_store_release_int(&adapter->short_busy, 0);
-   else
-      free(cmd);
+   unsigned i;
+   for (i = 0; i < ARRAY_SIZE(adapter->short_cmd); i++)
+      if (cmd == &adapter->short_cmd[i])
+      {
+         retro_atomic_store_release_int(&adapter->short_busy[i], 0);
+         return;
+      }
+   free(cmd);
 }
 
 /* The holder of out_busy: the next command in send order, or NULL. */
@@ -290,7 +293,7 @@ static void libusb_hid_device_send_control(void *data,
       uint8_t *s, size_t len)
 {
    struct libusb_adapter *adapter = (struct libusb_adapter*)data;
-   libusb_command_t *cmd;
+   libusb_command_t *cmd = NULL;
 
    if (!adapter || !adapter->endpoint_out)
       return;
@@ -308,13 +311,18 @@ static void libusb_hid_device_send_control(void *data,
       RARCH_WARN("[libusb] Adapter write buffer is full, cannot write send control.\n");
       goto done;
    }
-   if (len <= sizeof(adapter->short_data)
-         && !retro_atomic_exchange_int(&adapter->short_busy, 1))
+   if (len <= sizeof(adapter->short_data[0]))
    {
-      cmd       = &adapter->short_cmd;
-      cmd->data = adapter->short_data;
+      unsigned i;
+      for (i = 0; i < ARRAY_SIZE(adapter->short_cmd); i++)
+         if (!retro_atomic_exchange_int(&adapter->short_busy[i], 1))
+         {
+            cmd       = &adapter->short_cmd[i];
+            cmd->data = adapter->short_data[i];
+            break;
+         }
    }
-   else
+   if (!cmd)
    {
       if (!(cmd = (libusb_command_t*)malloc(sizeof(*cmd) + len)))
       {
@@ -496,7 +504,8 @@ static int add_adapter(void *data, struct libusb_device *dev)
    }
 
    mpsc_stack_init(&adapter->pending);
-   retro_atomic_int_init(&adapter->short_busy, 0);
+   retro_atomic_int_init(&adapter->short_busy[0], 0);
+   retro_atomic_int_init(&adapter->short_busy[1], 0);
    retro_atomic_int_init(&adapter->out_busy, 0);
    retro_atomic_int_init(&adapter->queued_bytes, 0);
    retro_atomic_int_init(&adapter->sender_gate, 0);
@@ -526,17 +535,6 @@ static int add_adapter(void *data, struct libusb_device *dev)
       RARCH_ERR("[libusb] Error opening device 0x%p (VID/PID: %04x:%04x).\n",
             (void*)adapter->device, desc.idVendor, desc.idProduct);
       goto error;
-   }
-
-   if (desc.iManufacturer)
-   {
-      libusb_get_string_descriptor_ascii(adapter->handle,
-            desc.iManufacturer, adapter->manufacturer_name,
-            sizeof(adapter->manufacturer_name));
-#if 0
-      RARCH_ERR("[libusb] Adapter manufacturer name: %s\n",
-            adapter->manufacturer_name);
-#endif
    }
 
    if (desc.iProduct)

@@ -257,6 +257,7 @@ int main(void)
    if (!hid)
       return 1;
    check(fake_snapshot().opens == 1, "the pad is opened");
+   check(!fake_snapshot().manufacturer_reads, "unused manufacturer string is not fetched");
    check(bridge_check(hid) == 0,
          "the bridge reads the pad as the driver does");
    check(fake_in_flight(pad, 1) == 1, "one read is in flight");
