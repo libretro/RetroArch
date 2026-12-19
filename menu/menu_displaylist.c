@@ -4678,9 +4678,21 @@ static unsigned menu_displaylist_parse_display_edid(file_list_t *list)
    /* Raw bytes, 16 per line, for pasting into edid-decode */
    {
       const char *label = msg_hash_to_str(MENU_ENUM_LABEL_VALUE_DISPLAY_EDID_RAW);
+      static const char hex[] = "0123456789ABCDEF";
+      /* Keep the translated label and punctuation in place. Offsets
+       * advance by 16, so the last digit is always zero. */
+      _len = snprintf(value, sizeof(value), "%s 0000: ", label);
       for (i = 0; i < n; i += 16)
       {
-         _len = snprintf(value, sizeof(value), "%s %04X: ", label, (unsigned)i);
+         if (_len >= STRLEN_CONST(" 0000: ") && _len < sizeof(value) && i <= 0xffff)
+         {
+            char *offset = value + _len - STRLEN_CONST("0000: ");
+            offset[0] = hex[i >> 12];
+            offset[1] = hex[(i >> 8) & 15];
+            offset[2] = hex[(i >> 4) & 15];
+         }
+         else
+            _len = snprintf(value, sizeof(value), "%s %04X: ", label, (unsigned)i);
          if (_len < sizeof(value))
             menu_displaylist_hex_bytes(value + _len, sizeof(value) - _len,
                   raw + i, n - i < 16 ? n - i : 16, ' ');
