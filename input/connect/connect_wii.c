@@ -181,26 +181,13 @@ static bool wiimote_is_connected(struct connect_wii_wiimote_t *wm)
    return WIIMOTE_IS_SET(wm, WIIMOTE_STATE_CONNECTED);
 }
 
-/*
- *	Send a packet to the wiimote.
- *
- *	This function should replace any write()s directly to the wiimote device.
- */
-static int wiimote_send(struct connect_wii_wiimote_t* wm,
-      uint8_t report_type, uint8_t* msg, int len)
+/* Each caller builds the complete packet. Report-only transports
+ * borrow the same bytes starting at the report ID. */
+static void wiimote_send(struct connect_wii_wiimote_t *wm,
+      uint8_t *packet, size_t len)
 {
-   uint8_t buf[32] = {0};
-
-   buf[0] = WM_SET_REPORT | WM_BT_OUTPUT;
-   buf[1] = report_type;
-
-   memcpy(buf+2, msg, len);
-
-   if (wm->ids_first)
-      wm->driver->send_control(wm->connection, buf + 1, len + 1);
-   else
-      wm->driver->send_control(wm->connection, buf, len + 2);
-   return 1;
+   size_t offset = wm->ids_first ? 1 : 0;
+   wm->driver->send_control(wm->connection, packet + offset, len - offset);
 }
 
 /*
@@ -210,25 +197,23 @@ static int wiimote_send(struct connect_wii_wiimote_t* wm,
  */
 static void wiimote_status(struct connect_wii_wiimote_t* wm)
 {
-   uint8_t buf = 0;
+   uint8_t packet[] = { WM_SET_REPORT | WM_BT_OUTPUT, WM_CMD_CTRL_STATUS, 0 };
 
    if (!wm || !wiimote_is_connected(wm))
       return;
 
-   wiimote_send(wm, WM_CMD_CTRL_STATUS, &buf, 1);
+   wiimote_send(wm, packet, sizeof(packet));
 }
 
 static void wiimote_data_report(struct connect_wii_wiimote_t* wm, uint8_t type)
 {
-   uint8_t buf[2] = {0x0,0x0};
+   uint8_t packet[] = { WM_SET_REPORT | WM_BT_OUTPUT, WM_CMD_REPORT_TYPE, 0, 0 };
 
    if (!wm  || !wiimote_is_connected(wm))
       return;
 
-   buf[1] = type;
-
-   /* CUIDADO es un &buf? */
-   wiimote_send(wm, WM_CMD_REPORT_TYPE, buf, 2);
+   packet[3] = type;
+   wiimote_send(wm, packet, sizeof(packet));
 }
 
 /*
@@ -243,16 +228,16 @@ static void wiimote_data_report(struct connect_wii_wiimote_t* wm, uint8_t type)
 
 static void wiimote_set_leds(struct connect_wii_wiimote_t* wm, int leds)
 {
-   uint8_t buf = {0};
+   uint8_t packet[] = { WM_SET_REPORT | WM_BT_OUTPUT, WM_CMD_LED, 0 };
 
    if (!wm || !wiimote_is_connected(wm))
       return;
 
    /* Remove the lower 4 bits because they control rumble. */
    wm->leds = (leds & 0xF0);
-   buf      = wm->leds;
+   packet[2] = wm->leds;
 
-   wiimote_send(wm, WM_CMD_LED, &buf, 1);
+   wiimote_send(wm, packet, sizeof(packet));
 }
 
 /* One light for players 1 to 4, as the console lights them. */
@@ -336,33 +321,23 @@ static void wiimote_handle_expansion(struct connect_wii_wiimote_t* wm, uint8_t* 
       classic_ctrl_event(&wm->exp.cc.classic, msg);
 }
 
-/*
- *	Write data to the wiimote.
- */
-static int wiimote_write_data(struct connect_wii_wiimote_t* wm,
-      uint32_t addr, uint8_t* data, uint8_t len)
+/* Extension setup writes one byte. The remaining 15 data bytes
+ * must still be sent as zero padding. */
+static void wiimote_write_byte(struct connect_wii_wiimote_t *wm,
+      uint32_t addr, uint8_t value)
 {
-   uint8_t buf[21] = {0};		/* the payload is always 23 */
+   uint8_t packet[23] = { WM_SET_REPORT | WM_BT_OUTPUT, WM_CMD_WRITE_DATA };
 
    if (!wm || !wiimote_is_connected(wm))
-      return 0;
-   if (!data || !len)
-      return 0;
+      return;
 
-   /* the offset is in big endian */
-   buf[0] = (uint8_t)(addr >> 24);
-   buf[1] = (uint8_t)(addr >> 16);
-   buf[2] = (uint8_t)(addr >> 8);
-   buf[3] = (uint8_t)addr;
-
-   /* length */
-   *(uint8_t*)(buf + 4) = len;
-
-   /* data */
-   memcpy(buf + 5, data, len);
-
-   wiimote_send(wm, WM_CMD_WRITE_DATA, buf, 21);
-   return 1;
+   packet[2] = (uint8_t)(addr >> 24);
+   packet[3] = (uint8_t)(addr >> 16);
+   packet[4] = (uint8_t)(addr >> 8);
+   packet[5] = (uint8_t)addr;
+   packet[6] = 1;
+   packet[7] = value;
+   wiimote_send(wm, packet, sizeof(packet));
 }
 
 /*
@@ -379,7 +354,7 @@ static int wiimote_write_data(struct connect_wii_wiimote_t* wm,
 static int wiimote_read_data(struct connect_wii_wiimote_t* wm, uint32_t addr,
       uint16_t len)
 {
-   uint8_t buf[6] = {0};
+   uint8_t packet[8] = { WM_SET_REPORT | WM_BT_OUTPUT, WM_CMD_READ_DATA };
 
    /* No puden ser mas de 16 lo leido o vendra en trozos! */
 
@@ -387,14 +362,14 @@ static int wiimote_read_data(struct connect_wii_wiimote_t* wm, uint32_t addr,
       return 0;
 
    /* the offsets are in big endian */
-   buf[0] = (uint8_t)(addr >> 24);
-   buf[1] = (uint8_t)(addr >> 16);
-   buf[2] = (uint8_t)(addr >> 8);
-   buf[3] = (uint8_t)addr;
-   buf[4] = (uint8_t)(len >> 8);
-   buf[5] = (uint8_t)len;
+   packet[2] = (uint8_t)(addr >> 24);
+   packet[3] = (uint8_t)(addr >> 16);
+   packet[4] = (uint8_t)(addr >> 8);
+   packet[5] = (uint8_t)addr;
+   packet[6] = (uint8_t)(len >> 8);
+   packet[7] = (uint8_t)len;
 
-   wiimote_send(wm, WM_CMD_READ_DATA, buf, 6);
+   wiimote_send(wm, packet, sizeof(packet));
 
    return 1;
 }
@@ -480,8 +455,6 @@ static int wiimote_handshake(struct connect_wii_wiimote_t* wm,
 
                if (attachment && !WIIMOTE_IS_SET(wm, WIIMOTE_STATE_EXP))
                {
-                  uint8_t buf = 0;
-
                   /* Expansion port */
 
                   WIIMOTE_ENABLE_STATE(wm, WIIMOTE_STATE_EXP);
@@ -501,15 +474,13 @@ static int wiimote_handshake(struct connect_wii_wiimote_t* wm,
                   /*Old way. initialize the extension was by writing the
                    * single encryption byte 0x00 to 0x(4)A40040. */
 #if 0
-                  buf = 0x00;
-                  wiimote_write_data(wm, WM_EXP_MEM_ENABLE, &buf, 1);
+                  wiimote_write_byte(wm, WM_EXP_MEM_ENABLE, 0x00);
 #endif
 
                   /* NEW WAY 0x55 to 0x(4)A400F0, then writing
                    * 0x00 to 0x(4)A400FB. (support clones) - each once
                    * the previous write has settled. */
-                  buf = 0x55;
-                  wiimote_write_data(wm, 0x04A400F0, &buf, 1);
+                  wiimote_write_byte(wm, 0x04A400F0, 0x55);
                   wm->handshake_write_time = cpu_features_get_time_usec();
                   wm->handshake_state      = WIIMOTE_HS_AWAIT_INIT1_ACK;
                   return 0;
@@ -575,10 +546,9 @@ static int wiimote_handshake(struct connect_wii_wiimote_t* wm,
             return 0;
          case WIIMOTE_HS_AWAIT_INIT1_ACK:
             {
-               uint8_t buf = 0x00;
                if (!wiimote_handshake_write_settled(wm, event, data))
                   return 0;
-               wiimote_write_data(wm, 0x04A400FB, &buf, 1);
+               wiimote_write_byte(wm, 0x04A400FB, 0x00);
                wm->handshake_write_time = cpu_features_get_time_usec();
                wm->handshake_state      = WIIMOTE_HS_AWAIT_INIT2_ACK;
             }

@@ -34,12 +34,16 @@
 /* ---- capture what the handshake sends ---- */
 
 static uint8_t sent[32][32];
+static size_t  sent_len[32];
 static int     nsent;
 
 static void capture(void *handle, uint8_t *s, size_t len)
 {
    if (nsent < 32)
+   {
+      sent_len[nsent] = len;
       memcpy(sent[nsent++], s, len < 32 ? len : 32);
+   }
 }
 
 static hid_driver_t fake_driver;
@@ -131,6 +135,11 @@ int main(void)
    void *wm;
    int base;
 
+   static const uint8_t init_write[23] = {
+      0x52, 0x16, 0x04, 0xa4, 0x00, 0xf0, 1, 0x55 };
+   static const uint8_t id_read[] = {
+      0x52, 0x17, 0x04, 0xa4, 0x00, 0xfc, 0, 4 };
+
    fake_driver.send_control = capture;
 
    printf("acknowledged writes\n");
@@ -138,16 +147,16 @@ int main(void)
    check(wm != NULL, "remote initialises");
    base = nsent;
    feed(wm, status, sizeof(status));
-   check(nsent == base + 1 && sent[base][1] == WM_CMD_WRITE_DATA
-      && sent_addr(base) == 0x04A400F0 && sent[base][7] == 0x55,
+   check(nsent == base + 1 && sent_len[base] == sizeof(init_write)
+      && !memcmp(sent[base], init_write, sizeof(init_write)),
          "status with an attachment sends the first init write only");
    feed(wm, ack, sizeof(ack));
    check(nsent == base + 2 && sent[base + 1][1] == WM_CMD_WRITE_DATA
       && sent_addr(base + 1) == 0x04A400FB && sent[base + 1][7] == 0x00,
          "its acknowledgement sends the second");
    feed(wm, ack, sizeof(ack));
-   check(nsent == base + 3 && sent[base + 2][1] == WM_CMD_READ_DATA
-      && sent_addr(base + 2) == WM_EXP_MEM_CALIBR + 220,
+   check(nsent == base + 3 && sent_len[base + 2] == sizeof(id_read)
+      && !memcmp(sent[base + 2], id_read, sizeof(id_read)),
          "that acknowledgement reads the extension id");
    feed(wm, id_cc, sizeof(id_cc));
    check(nsent == base + 4 && sent[base + 3][1] == WM_CMD_READ_DATA
@@ -187,7 +196,8 @@ int main(void)
    wm   = new_remote(4);
    base = nsent;
    feed(wm, status, sizeof(status));
-   check(nsent == base + 1 && sent[base][0] == WM_CMD_WRITE_DATA,
+   check(nsent == base + 1 && sent_len[base] == sizeof(init_write) - 1
+      && !memcmp(sent[base], init_write + 1, sizeof(init_write) - 1),
          "the write goes as its report, with no HIDP header");
    pad_connection_wii.deinit(wm);
    fake_driver.ident = NULL;
