@@ -2640,6 +2640,16 @@ static VIDEO_NOINLINE const char *menu_core_info_md5(const struct string_list *n
    return NULL;
 }
 
+/* Return the occupied bytes, keeping room for the terminator even
+ * when a translated title fills the row. */
+static VIDEO_NOINLINE size_t menu_info_prefix(char *entry, const char *title)
+{
+   size_t len = strlcpy(entry, title, NAME_MAX_LENGTH);
+   if (len < NAME_MAX_LENGTH)
+      len += strlcpy_lit(entry + len, ": ", NAME_MAX_LENGTH - len);
+   return len < NAME_MAX_LENGTH ? len : NAME_MAX_LENGTH - 1;
+}
+
 static VIDEO_NOINLINE unsigned menu_core_info_row(file_list_t *list,
       char *tmp, enum msg_hash_enums title, const char *value,
       const struct string_list *items)
@@ -2648,16 +2658,11 @@ static VIDEO_NOINLINE unsigned menu_core_info_row(file_list_t *list,
    if (!value && !items)
       return 0;
 
-   len = strlcpy(tmp, msg_hash_to_str(title), NAME_MAX_LENGTH);
-   if (len < NAME_MAX_LENGTH)
-      len += strlcpy_lit(tmp + len, ": ", NAME_MAX_LENGTH - len);
-   if (len < NAME_MAX_LENGTH)
-   {
-      if (items)
-         string_list_join_concat(tmp + len, NAME_MAX_LENGTH - len, items, ", ");
-      else
-         strlcpy(tmp + len, value, NAME_MAX_LENGTH - len);
-   }
+   len = menu_info_prefix(tmp, msg_hash_to_str(title));
+   if (items)
+      string_list_join_concat(tmp + len, NAME_MAX_LENGTH - len, items, ", ");
+   else
+      strlcpy(tmp + len, value, NAME_MAX_LENGTH - len);
    return menu_entries_append_info(list, tmp, MENU_ENUM_LABEL_CORE_INFO_ENTRY, 0);
 }
 
@@ -5131,61 +5136,45 @@ static unsigned menu_displaylist_parse_input_info(file_list_t *list)
    return count;
 }
 
+static VIDEO_NOINLINE unsigned menu_system_info_row(file_list_t *list,
+      char *entry, const char *title, const char *value)
+{
+   size_t len = menu_info_prefix(entry, title);
+   strlcpy(entry + len, value, NAME_MAX_LENGTH - len);
+   return menu_entries_append_info(list, entry, MENU_ENUM_LABEL_SYSTEM_INFO_ENTRY, 0);
+}
+
 static unsigned menu_displaylist_parse_system_info(file_list_t *list)
 {
    char entry[NAME_MAX_LENGTH];
+   size_t _len;
    unsigned count = 0;
 
-   /* RetroArch Version */
-   size_t _len = strlcpy(entry,
+   count += menu_system_info_row(list, entry,
          msg_hash_to_str(MENU_ENUM_LABEL_VALUE_SYSTEM_INFO_RETROARCH_VERSION),
-         sizeof(entry));
-   _len       += strlcpy_lit(entry + _len, ": ", sizeof(entry) - _len);
-   strlcpy(entry + _len, PACKAGE_VERSION, sizeof(entry) - _len);
-   count += menu_entries_append_info(list, entry,
-         MENU_ENUM_LABEL_SYSTEM_INFO_ENTRY, 0);
-
+         PACKAGE_VERSION);
 #ifdef HAVE_GIT_VERSION
-   /* Git Version */
-   _len        = strlcpy(entry,
+   count += menu_system_info_row(list, entry,
          msg_hash_to_str(MENU_ENUM_LABEL_VALUE_SYSTEM_INFO_GIT_VERSION),
-         sizeof(entry));
-   _len       += strlcpy_lit(entry + _len, ": ", sizeof(entry) - _len);
-   strlcpy(entry + _len, retroarch_git_version, sizeof(entry) - _len);
-   count += menu_entries_append_info(list, entry,
-         MENU_ENUM_LABEL_SYSTEM_INFO_ENTRY, 0);
+         retroarch_git_version);
 #endif
 
 #if defined(HAVE_VULKAN) && defined(__APPLE__)
-   /* MoltenVK Version */
    {
-      const char *moltenvk_version = vulkan_get_moltenvk_version();
-      _len        = strlcpy(entry,
+      const char *version = vulkan_get_moltenvk_version();
+      count += menu_system_info_row(list, entry,
             msg_hash_to_str(MENU_ENUM_LABEL_VALUE_SYSTEM_INFO_MOLTENVK_VERSION),
-            sizeof(entry));
-      _len       += strlcpy_lit(entry + _len, ": ", sizeof(entry) - _len);
-      if (!moltenvk_version || !*moltenvk_version)
-         strlcpy(entry + _len,
-               msg_hash_to_str(MENU_ENUM_LABEL_VALUE_NOT_AVAILABLE),
-               sizeof(entry) - _len);
-      else
-         strlcpy(entry + _len, moltenvk_version, sizeof(entry) - _len);
-      count += menu_entries_append_info(list, entry,
-            MENU_ENUM_LABEL_SYSTEM_INFO_ENTRY, 0);
+            version && *version ? version : msg_hash_to_str(MENU_ENUM_LABEL_VALUE_NOT_AVAILABLE));
    }
 #endif
 
-   /* Build Date */
-   _len        = strlcpy(entry,
+   count += menu_system_info_row(list, entry,
          msg_hash_to_str(MENU_ENUM_LABEL_VALUE_SYSTEM_INFO_BUILD_DATE),
-         sizeof(entry));
-   _len       += strlcpy_lit(entry + _len, ": ", sizeof(entry) - _len);
-   _len       += strlcpy(entry + _len, __DATE__, sizeof(entry) - _len);
 #ifdef DEBUG
-   _len       += strlcpy_lit(entry + _len, " (DEBUG)", sizeof(entry) - _len);
+         __DATE__ " (DEBUG)");
+#else
+         __DATE__);
 #endif
-   count += menu_entries_append_info(list, entry,
-         MENU_ENUM_LABEL_SYSTEM_INFO_ENTRY, 0);
 
    /* Compiler */
    retroarch_get_capabilities(RARCH_CAPABILITIES_COMPILER, entry, sizeof(entry));
@@ -5209,34 +5198,21 @@ static unsigned menu_displaylist_parse_system_info(file_list_t *list)
    /* CPU Model */
    {
       const char *cpu_model = frontend_driver_get_cpu_model_name();
-      _len            = strlcpy(entry,
+      count += menu_system_info_row(list, entry,
             msg_hash_to_str(MENU_ENUM_LABEL_VALUE_SYSTEM_INFO_CPU_MODEL),
-            sizeof(entry));
-      _len           += strlcpy_lit(entry + _len, ": ", sizeof(entry) - _len);
-      if (!cpu_model || !*cpu_model)
-         strlcpy(entry + _len,
-               msg_hash_to_str(MENU_ENUM_LABEL_VALUE_NOT_AVAILABLE),
-               sizeof(entry) - _len);
-      else
-         strlcpy(entry + _len, cpu_model, sizeof(entry) - _len);
-      count += menu_entries_append_info(list, entry,
-            MENU_ENUM_LABEL_SYSTEM_INFO_ENTRY, 0);
+            cpu_model && *cpu_model ? cpu_model : msg_hash_to_str(MENU_ENUM_LABEL_VALUE_NOT_AVAILABLE));
    }
 
    /* CPU Features */
-   _len            = strlcpy(entry,
-         msg_hash_to_str(MENU_ENUM_LABEL_VALUE_SYSTEM_INFO_CPU_FEATURES),
-         sizeof(entry));
-   _len           += strlcpy_lit(entry + _len, ": ", sizeof(entry) - _len);
+   _len = menu_info_prefix(entry,
+         msg_hash_to_str(MENU_ENUM_LABEL_VALUE_SYSTEM_INFO_CPU_FEATURES));
    retroarch_get_capabilities(RARCH_CAPABILITIES_CPU, entry + _len, sizeof(entry) - _len);
    count += menu_entries_append_info(list, entry,
          MENU_ENUM_LABEL_SYSTEM_INFO_ENTRY, 0);
 
    /* CPU Architecture */
-   _len            = strlcpy(entry,
-         msg_hash_to_str(MENU_ENUM_LABEL_VALUE_CPU_ARCHITECTURE),
-         sizeof(entry));
-   _len           += strlcpy_lit(entry + _len, ": ", sizeof(entry) - _len);
+   _len = menu_info_prefix(entry,
+         msg_hash_to_str(MENU_ENUM_LABEL_VALUE_CPU_ARCHITECTURE));
    frontend_driver_get_cpu_architecture_str(entry + _len, sizeof(entry) - _len);
    count += menu_entries_append_info(list, entry,
          MENU_ENUM_LABEL_CPU_ARCHITECTURE, 0);
@@ -5248,35 +5224,24 @@ static unsigned menu_displaylist_parse_system_info(file_list_t *list)
        * 16-core part. */
       unsigned threads = cpu_features_get_core_amount();
       unsigned cores   = cpu_features_get_core_amount_physical();
-      size_t _len      = strlcpy(entry,
-            msg_hash_to_str(MENU_ENUM_LABEL_VALUE_CPU_CORES),
-            sizeof(entry));
+      size_t _len = menu_info_prefix(entry,
+            msg_hash_to_str(MENU_ENUM_LABEL_VALUE_CPU_CORES));
       if (threads > cores)
          snprintf(entry + _len, sizeof(entry) - _len,
-               ": %u (%u %s)", cores, threads,
+               "%u (%u %s)", cores, threads,
                msg_hash_to_str(MENU_ENUM_LABEL_VALUE_CPU_THREADS));
       else
          snprintf(entry + _len, sizeof(entry) - _len,
-               ": %u", cores);
+               "%u", cores);
       count += menu_entries_append_info(list, entry,
             MENU_ENUM_LABEL_CPU_CORES, 0);
    }
 
 #if TARGET_OS_IPHONE
    {
-      const char *val_yes_str = msg_hash_to_str(MENU_ENUM_LABEL_VALUE_YES);
-      const char *val_no_str  = msg_hash_to_str(MENU_ENUM_LABEL_VALUE_NO);
-
-      size_t _len     = strlcpy(entry,
+      count += menu_system_info_row(list, entry,
             msg_hash_to_str(MENU_ENUM_LABEL_VALUE_JIT_AVAILABLE),
-            sizeof(entry));
-      _len           += strlcpy_lit(entry + _len, ": ", sizeof(entry) - _len);
-      if (jit_available())
-         strlcpy(entry + _len, val_yes_str, sizeof(entry) - _len);
-      else
-         strlcpy(entry + _len, val_no_str,  sizeof(entry) - _len);
-      count += menu_entries_append_info(list, entry,
-            MENU_ENUM_LABEL_SYSTEM_INFO_ENTRY, 0);
+            msg_hash_to_str(jit_available() ? MENU_ENUM_LABEL_VALUE_YES : MENU_ENUM_LABEL_VALUE_NO));
    }
 #endif
 #ifdef __APPLE__
@@ -5288,10 +5253,8 @@ static unsigned menu_displaylist_parse_system_info(file_list_t *list)
          if (bundleIdentifier)
          {
             Boolean result;
-            size_t _len    = strlcpy(entry,
-                  msg_hash_to_str(MENU_ENUM_LABEL_VALUE_BUNDLE_IDENTIFIER),
-                  sizeof(entry));
-            _len          += strlcpy_lit(entry + _len, ": ", sizeof(entry) - _len);
+            size_t _len = menu_info_prefix(entry,
+                  msg_hash_to_str(MENU_ENUM_LABEL_VALUE_BUNDLE_IDENTIFIER));
             result         = CFStringGetCString(bundleIdentifier, entry + _len, sizeof(entry) - _len, kCFStringEncodingUTF8);
             if (result) {
                count += menu_entries_append_info(list, entry,
@@ -5306,22 +5269,15 @@ static unsigned menu_displaylist_parse_system_info(file_list_t *list)
       const frontend_ctx_driver_t *frontend = frontend_get_ptr();
       if (frontend)
       {
-         /* Frontend Identifier */
-         _len            = strlcpy(entry,
+         count += menu_system_info_row(list, entry,
                msg_hash_to_str(MENU_ENUM_LABEL_VALUE_SYSTEM_INFO_FRONTEND_IDENTIFIER),
-               sizeof(entry));
-         _len           += strlcpy_lit(entry + _len, ": ", sizeof(entry) - _len);
-         strlcpy(entry + _len, frontend->ident, sizeof(entry) - _len);
-         count += menu_entries_append_info(list, entry,
-               MENU_ENUM_LABEL_SYSTEM_INFO_ENTRY, 0);
+               frontend->ident);
 
          /* Lakka Version */
          if (frontend->get_lakka_version)
          {
-            _len            = strlcpy(entry,
-                  msg_hash_to_str(MENU_ENUM_LABEL_VALUE_SYSTEM_INFO_LAKKA_VERSION),
-                  sizeof(entry));
-            _len           += strlcpy_lit(entry + _len, ": ", sizeof(entry) - _len);
+            _len = menu_info_prefix(entry,
+                  msg_hash_to_str(MENU_ENUM_LABEL_VALUE_SYSTEM_INFO_LAKKA_VERSION));
             frontend->get_lakka_version(entry + _len, sizeof(entry) - _len);
             count += menu_entries_append_info(list, entry,
                   MENU_ENUM_LABEL_SYSTEM_INFO_ENTRY, 0);
@@ -5330,10 +5286,8 @@ static unsigned menu_displaylist_parse_system_info(file_list_t *list)
          /* Frontend name */
          if (frontend->get_name)
          {
-            _len            = strlcpy(entry,
-                  msg_hash_to_str(MENU_ENUM_LABEL_VALUE_SYSTEM_INFO_FRONTEND_NAME),
-                  sizeof(entry));
-            _len           += strlcpy_lit(entry + _len, ": ", sizeof(entry) - _len);
+            _len = menu_info_prefix(entry,
+                  msg_hash_to_str(MENU_ENUM_LABEL_VALUE_SYSTEM_INFO_FRONTEND_NAME));
             frontend->get_name(entry + _len, sizeof(entry) - _len);
             count += menu_entries_append_info(list, entry,
                   MENU_ENUM_LABEL_SYSTEM_INFO_ENTRY, 0);
@@ -5344,15 +5298,13 @@ static unsigned menu_displaylist_parse_system_info(file_list_t *list)
          {
             int major = 0;
             int minor = 0;
-            _len            = strlcpy(entry,
-                  msg_hash_to_str(MENU_ENUM_LABEL_VALUE_SYSTEM_INFO_FRONTEND_OS),
-                  sizeof(entry));
-            _len           += strlcpy_lit(entry + _len, ": ", sizeof(entry) - _len);
-            _len           += frontend->get_os(entry + _len,
+            _len = menu_info_prefix(entry,
+                  msg_hash_to_str(MENU_ENUM_LABEL_VALUE_SYSTEM_INFO_FRONTEND_OS));
+            _len += frontend->get_os(entry + _len,
                   sizeof(entry) - _len, &major, &minor);
-            snprintf(entry + _len,
-                  sizeof(entry) - _len,
-                  " (v%d.%d)", major, minor);
+            if (_len < sizeof(entry))
+               snprintf(entry + _len, sizeof(entry) - _len,
+                     " (v%d.%d)", major, minor);
             count += menu_entries_append_info(list, entry,
                   MENU_ENUM_LABEL_SYSTEM_INFO_ENTRY, 0);
          }
@@ -5363,9 +5315,8 @@ static unsigned menu_displaylist_parse_system_info(file_list_t *list)
             uint64_t memory_used  = memory_total - mem_stats_free();
             if (memory_used != 0 && memory_total != 0)
             {
-               _len = strlcpy(entry,
-                     msg_hash_to_str(MSG_MEMORY), sizeof(entry));
-               snprintf(entry + _len, sizeof(entry) - _len, ": %" PRIu64 "/%" PRIu64 " MB",
+               _len = menu_info_prefix(entry, msg_hash_to_str(MSG_MEMORY));
+               snprintf(entry + _len, sizeof(entry) - _len, "%" PRIu64 "/%" PRIu64 " MB",
                      BYTES_TO_MB(memory_used), BYTES_TO_MB(memory_total));
                count += menu_entries_append_info(list, entry,
                      MENU_ENUM_LABEL_SYSTEM_INFO_ENTRY, 0);
@@ -5380,10 +5331,8 @@ static unsigned menu_displaylist_parse_system_info(file_list_t *list)
             enum frontend_powerstate state =
                frontend->get_powerstate(&seconds, &percent);
             /* Power Source */
-            size_t _len  = strlcpy(entry,
-                  msg_hash_to_str(MENU_ENUM_LABEL_VALUE_SYSTEM_INFO_POWER_SOURCE),
-                  sizeof(entry));
-            _len        += strlcpy_lit(entry + _len, ": ", sizeof(entry) - _len);
+            size_t _len = menu_info_prefix(entry,
+                  msg_hash_to_str(MENU_ENUM_LABEL_VALUE_SYSTEM_INFO_POWER_SOURCE));
             /* N/A */
             if (state == FRONTEND_POWERSTATE_NONE)
                strlcpy(entry + _len,
@@ -5417,18 +5366,10 @@ static unsigned menu_displaylist_parse_system_info(file_list_t *list)
       gfx_ctx_ident_t ident_info;
       video_context_driver_get_ident(&ident_info);
 
-      /* Video Context Driver */
-      _len  = strlcpy(entry,
+      count += menu_system_info_row(list, entry,
             msg_hash_to_str(MENU_ENUM_LABEL_VALUE_SYSTEM_INFO_VIDEO_CONTEXT_DRIVER),
-            sizeof(entry));
-      _len +=  strlcpy_lit(entry + _len, ": ", sizeof(entry) - _len);
-      strlcpy(entry + _len,
-            (ident_info.ident && *ident_info.ident)
-            ? ident_info.ident
-            : msg_hash_to_str(MENU_ENUM_LABEL_VALUE_NOT_AVAILABLE),
-            sizeof(entry) - _len);
-      count += menu_entries_append_info(list, entry,
-            MENU_ENUM_LABEL_SYSTEM_INFO_ENTRY, 0);
+            ident_info.ident && *ident_info.ident ? ident_info.ident
+                  : msg_hash_to_str(MENU_ENUM_LABEL_VALUE_NOT_AVAILABLE));
    }
 #endif
 
@@ -5659,15 +5600,8 @@ static unsigned menu_displaylist_parse_system_info(file_list_t *list)
 
       for (info_idx = 0; info_idx < ARRAY_SIZE(info_list); info_idx++)
       {
-         size_t _len = strlcpy(entry,
-               info_list[info_idx].msg,
-               sizeof(entry));
-         _len += strlcpy_lit(entry + _len, ": ", sizeof(entry) - _len);
-         _len += strlcpy(entry + _len,
-               (info_list[info_idx].enabled) ? val_yes_str : val_no_str, sizeof(entry) - _len);
-
-         count += menu_entries_append_info(list, entry,
-               MENU_ENUM_LABEL_SYSTEM_INFO_ENTRY, 0);
+         count += menu_system_info_row(list, entry, info_list[info_idx].msg,
+               info_list[info_idx].enabled ? val_yes_str : val_no_str);
       }
    }
 
