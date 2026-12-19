@@ -4817,6 +4817,8 @@ void menu_fixed_diagram_draw(const menu_entry_t *entry, void *ctx, unsigned dims
 
       /* Mark five-frame intervals and keep frame zero visible. */
       mark = left + (int)delay * span / OVERLAY_LIGHTGUN_TRIG_MAX_DELAY;
+      menu_input_meter_track(entry, left - view_x, y - view_y,
+            span + u, 7 * u, mark - left, u);
       rect(ctx, dims, left, y, span + u, u, idle);
       for (i = 0; i <= OVERLAY_LIGHTGUN_TRIG_MAX_DELAY; i += 5)
          rect(ctx, dims, left + (int)i * span / OVERLAY_LIGHTGUN_TRIG_MAX_DELAY,
@@ -4973,7 +4975,7 @@ void menu_fixed_diagram_draw(const menu_entry_t *entry, void *ctx, unsigned dims
       bool analog = entry->enum_idx == MENU_ENUM_LABEL_INPUT_OVERLAY_ANALOG_RECENTER_ZONE;
       unsigned percent, divisor;
       int span = 15 * u;
-      int radius;
+      int radius, handle;
       if (analog)
          percent = settings->uints.input_overlay_analog_recenter_zone;
       else if (entry->enum_idx == MENU_ENUM_LABEL_INPUT_OVERLAY_DPAD_DIAGONAL_SENSITIVITY)
@@ -4999,6 +5001,14 @@ void menu_fixed_diagram_draw(const menu_entry_t *entry, void *ctx, unsigned dims
       }
       if (radius)
          rect(ctx, dims, x - radius, y - 2 * u, 2 * radius, 5 * u, color);
+
+      /* The zone grows in both directions. Give the percentage its
+       * own linear handle so either end of the range is reachable. */
+      handle = (28 * u * percent + 50) / 100;
+      menu_input_meter_track(entry, x - span - view_x, y - view_y,
+            2 * span, 7 * u, handle, 2 * u);
+      rect(ctx, dims, x - span, y + 5 * u, 2 * span, u, idle);
+      rect(ctx, dims, x - span + handle, y + 4 * u, 2 * u, 3 * u, color);
       return;
    }
 #endif
