@@ -886,6 +886,7 @@ typedef struct materialui_handle
    /* Colour theme parameters */
    enum materialui_color_theme color_theme;
    unsigned changed_setting_color;
+   unsigned cutie_highlight;
    /* Unselected, then selected or touched */
    struct menu_value_tint_cache changed_tint[2];
 
@@ -2224,11 +2225,26 @@ static const materialui_color_map_t materialui_color_map[] = {
    MUI_COLOR_MAP(missing_thumbnail_icon, missing_thumbnail_icon, 1),
 };
 
+static unsigned materialui_highlight_color(enum materialui_color_theme theme,
+      const materialui_theme_t *palette, unsigned custom)
+{
+   if (MATERIALUI_THEME_IS_CUTIE(theme) && custom <= 0xFFFFFFu)
+      return custom;
+   return palette->list_highlighted_background;
+}
+
 static void materialui_prepare_colors(
       materialui_handle_t *mui, enum materialui_color_theme color_theme)
 {
    const materialui_theme_t *current_theme = materialui_get_theme(color_theme);
    size_t i;
+
+   materialui_theme_t palette = *current_theme;
+
+   mui->cutie_highlight = config_get_ptr()->uints.menu_materialui_cutie_highlight;
+   palette.list_highlighted_background = materialui_highlight_color(
+         color_theme, current_theme, mui->cutie_highlight);
+   current_theme = &palette;
 
    /* Parse theme colours */
 
@@ -7064,12 +7080,12 @@ static void materialui_render_menu_entry_default(
          entry_value_width = reserved;
          if (current || entry->dropdown_id == MENU_ENUM_LABEL_MATERIALUI_MENU_COLOR_THEME)
          {
-            const materialui_theme_t *t = materialui_get_theme(
-                  (enum materialui_color_theme)(current
-                     ? config_get_ptr()->uints.menu_materialui_color_theme : entry->dropdown_value));
+            enum materialui_color_theme theme = (enum materialui_color_theme)(current
+                  ? config_get_ptr()->uints.menu_materialui_color_theme : entry->dropdown_value);
+            const materialui_theme_t *t = materialui_get_theme(theme);
             menu_dropdown_swatches(p_disp, userdata, video_dims, left, mid, w, 255,
                   t->list_background, t->title_bar_background,
-                  t->list_highlighted_background, t->list_text);
+                  materialui_highlight_color(theme, t, mui->cutie_highlight), t->list_text);
          }
          else
             menu_dropdown_gpu(p_disp, userdata, video_dims, entry, left, mid, w,
@@ -10716,7 +10732,8 @@ static void materialui_frame(void *data, video_frame_info_t *video_info)
    if (!mui)
       return;
 
-   if (mui->color_theme != materialui_color_theme)
+   if (mui->color_theme != materialui_color_theme
+         || mui->cutie_highlight != config_get_ptr()->uints.menu_materialui_cutie_highlight)
    {
       materialui_prepare_colors(mui, (enum materialui_color_theme)materialui_color_theme);
       mui->color_theme = (enum materialui_color_theme)materialui_color_theme;

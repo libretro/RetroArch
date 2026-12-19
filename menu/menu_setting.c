@@ -3383,7 +3383,8 @@ static void setting_action_ok_menu_changed_setting_color_cb(
 
       if (setting)
       {
-         if (string_is_equal_case_insensitive(line, "off"))
+         if (setting->enum_idx == MENU_ENUM_LABEL_MENU_CHANGED_SETTING_COLOR
+               && string_is_equal_case_insensitive(line, "off"))
             *setting->value.target.unsigned_integer =
                   MENU_CHANGED_SETTING_COLOR_OFF;
          else if (string_is_equal_case_insensitive(line, "auto"))

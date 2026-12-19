@@ -371,6 +371,9 @@ enum materialui_color_theme
    MATERIALUI_THEME_LAST
 };
 
+#define MATERIALUI_THEME_IS_CUTIE(theme) \
+   ((theme) >= MATERIALUI_THEME_CUTIE_BLUE && (theme) <= MATERIALUI_THEME_CUTIE_RED)
+
 enum materialui_transition_animation
 {
    MATERIALUI_TRANSITION_ANIM_AUTO = 0,

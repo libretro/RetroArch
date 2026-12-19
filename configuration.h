@@ -398,6 +398,7 @@ typedef struct settings
       unsigned menu_xmb_thumbnail_scale_factor;
       unsigned menu_xmb_vertical_fade_factor;
       unsigned menu_materialui_color_theme;
+      unsigned menu_materialui_cutie_highlight;
       unsigned menu_materialui_transition_animation;
       unsigned menu_materialui_thumbnail_view_portrait;
       unsigned menu_materialui_thumbnail_view_landscape;

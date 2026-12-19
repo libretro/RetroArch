@@ -16815,6 +16815,7 @@ unsigned menu_displaylist_build_list(
                {MENU_ENUM_LABEL_XMB_ALPHA_FACTOR,                             PARSE_ONLY_UINT,   true},
                {MENU_ENUM_LABEL_OZONE_MENU_COLOR_THEME,                       PARSE_ONLY_STRING_OPTIONS, false},
                {MENU_ENUM_LABEL_MATERIALUI_MENU_COLOR_THEME,                  PARSE_ONLY_UINT,   true},
+               {MENU_ENUM_LABEL_MATERIALUI_CUTIE_HIGHLIGHT,                   PARSE_ONLY_UINT,   false},
                {MENU_ENUM_LABEL_RGUI_MENU_COLOR_THEME,                        PARSE_ONLY_UINT,   true},
                {MENU_ENUM_LABEL_RGUI_MENU_THEME_PRESET,                       PARSE_ONLY_PATH,   false},
 #ifndef RARCH_MOBILE
@@ -16961,6 +16962,11 @@ unsigned menu_displaylist_build_list(
                      build_list[i].checked =
                            (menu_screensaver_timeout  != 0)
                         && (menu_rgui_particle_effect != RGUI_PARTICLE_EFFECT_NONE);
+                     break;
+                  case MENU_ENUM_LABEL_MATERIALUI_CUTIE_HIGHLIGHT:
+                     build_list[i].checked =
+                           string_is_equal(settings->arrays.menu_driver, "glui")
+                        && MATERIALUI_THEME_IS_CUTIE(settings->uints.menu_materialui_color_theme);
                      break;
                   case MENU_ENUM_LABEL_MATERIALUI_PLAYLIST_ICONS_ENABLE:
                      build_list[i].checked = menu_materialui_icons_enable;
