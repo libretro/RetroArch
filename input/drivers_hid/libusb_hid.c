@@ -86,12 +86,11 @@ typedef struct libusb_hid
  * come back - by the poll thread between event batches, never from a
  * callback. Nothing waits on a transfer, and nothing takes a lock. */
 
-/* One queued command. Heap commands carry their payload immediately after the header. */
+/* Both pooled and heap commands carry their payload after the header. */
 typedef struct libusb_command
 {
    mpsc_stack_node_t link;   /* first: a node is its command */
    size_t len;
-   uint8_t *data;
 } libusb_command_t;
 
 /* Bytes of commands an adapter holds before it drops new ones. */
@@ -126,7 +125,6 @@ struct libusb_adapter
    /* One short command in flight and another waiting. Each slot stays
     * claimed through the transfer callback, including cancellation. */
    retro_atomic_int_t short_busy[2];
-   libusb_command_t short_cmd[2];
    retro_atomic_int_t out_busy;
    retro_atomic_int_t queued_bytes;
    /* Removal (bit 0) and send_control() calls (increments of 2). */
@@ -156,12 +154,24 @@ static void libusb_hid_wake(libusb_hid_t *hid)
 #endif
 }
 
+/* Place command headers before the variable-length IN buffer so an
+ * odd endpoint size cannot misalign them. The 64-byte payload keeps
+ * the next header aligned as well. */
+#define LIBUSB_HID_SHORT_STRIDE (sizeof(libusb_command_t) + LIBUSB_HID_SHORT_BYTES)
+
+static libusb_command_t *libusb_hid_short_command(
+      struct libusb_adapter *adapter, unsigned index)
+{
+   return (libusb_command_t*)((uint8_t*)(adapter + 1)
+         + index * LIBUSB_HID_SHORT_STRIDE);
+}
+
 static void libusb_command_release(struct libusb_adapter *adapter,
       libusb_command_t *cmd)
 {
    unsigned i;
-   for (i = 0; i < ARRAY_SIZE(adapter->short_cmd); i++)
-      if (cmd == &adapter->short_cmd[i])
+   for (i = 0; i < ARRAY_SIZE(adapter->short_busy); i++)
+      if (cmd == libusb_hid_short_command(adapter, i))
       {
          retro_atomic_store_release_int(&adapter->short_busy[i], 0);
          return;
@@ -219,7 +229,7 @@ static void libusb_adapter_send_next(struct libusb_adapter *adapter)
          adapter->in_flight = cmd;
          libusb_fill_interrupt_transfer(adapter->out_transfer,
                adapter->handle, (unsigned char)adapter->endpoint_out,
-               cmd->data, (int)_len,
+               (unsigned char*)(cmd + 1), (int)_len,
                libusb_adapter_out_cb, adapter, 1000);
          /* The callback sends the next one. A command that fails to
           * go is dropped, as one that fails on the wire is. */
@@ -310,10 +320,10 @@ static void libusb_hid_device_send_control(void *data,
    if (len <= LIBUSB_HID_SHORT_BYTES)
    {
       unsigned i;
-      for (i = 0; i < ARRAY_SIZE(adapter->short_cmd); i++)
+      for (i = 0; i < ARRAY_SIZE(adapter->short_busy); i++)
          if (!retro_atomic_exchange_int(&adapter->short_busy[i], 1))
          {
-            cmd = &adapter->short_cmd[i];
+            cmd = libusb_hid_short_command(adapter, i);
             break;
          }
    }
@@ -324,10 +334,9 @@ static void libusb_hid_device_send_control(void *data,
          retro_atomic_fetch_sub_int(&adapter->queued_bytes, (int)len);
          goto done;
       }
-      cmd->data = (uint8_t*)(cmd + 1);
    }
    cmd->len = len;
-   memcpy(cmd->data, s, len);
+   memcpy(cmd + 1, s, len);
    mpsc_stack_push(&adapter->pending, &cmd->link);
 
    /* Sends it now if no send is in flight; else the holder will. */
@@ -494,6 +503,7 @@ static int add_adapter(void *data, struct libusb_device *dev)
    struct libusb_hid          *hid = (struct libusb_hid*)data;
    struct libusb_adapter *adapter;
    struct libusb_hid_endpoints ep = {0};
+   size_t command_bytes;
 
    if (!hid)
       return -1;
@@ -511,15 +521,14 @@ static int add_adapter(void *data, struct libusb_device *dev)
       return -1;
    }
 
-   /* The IN buffer comes first after the adapter. Only devices with
-    * an OUT endpoint need the two short command buffers after it.
-    * All stay live through transfer completion or cancellation. */
+   /* The optional OUT slots and the IN buffer remain owned by the
+    * adapter through transfer completion or cancellation. */
    if (ep.endpoint_in_max_size > LIBUSB_HID_INPUT_MAX)
       ep.endpoint_in_max_size = LIBUSB_HID_INPUT_MAX;
+   command_bytes = ep.endpoint_out
+      ? ARRAY_SIZE(adapter->short_busy) * LIBUSB_HID_SHORT_STRIDE : 0;
    adapter = (struct libusb_adapter*)calloc(1, sizeof(*adapter)
-         + ep.endpoint_in_max_size
-         + (ep.endpoint_out ? ARRAY_SIZE(adapter->short_cmd)
-            * LIBUSB_HID_SHORT_BYTES : 0));
+         + command_bytes + ep.endpoint_in_max_size);
    if (!adapter)
       return -1;
    adapter->device           = dev;
@@ -531,12 +540,8 @@ static int add_adapter(void *data, struct libusb_device *dev)
    if (ep.endpoint_out)
    {
       unsigned i;
-      uint8_t *payload = (uint8_t*)(adapter + 1) + ep.endpoint_in_max_size;
-      for (i = 0; i < ARRAY_SIZE(adapter->short_cmd); i++)
-      {
+      for (i = 0; i < ARRAY_SIZE(adapter->short_busy); i++)
          retro_atomic_int_init(&adapter->short_busy[i], 0);
-         adapter->short_cmd[i].data = payload + i * LIBUSB_HID_SHORT_BYTES;
-      }
    }
    retro_atomic_int_init(&adapter->out_busy, 0);
    retro_atomic_int_init(&adapter->queued_bytes, 0);
@@ -616,7 +621,7 @@ static int add_adapter(void *data, struct libusb_device *dev)
    adapter->hid = hid;
 
    libusb_fill_interrupt_transfer(adapter->in_transfer, adapter->handle,
-         (unsigned char)ep.endpoint_in, (unsigned char*)(adapter + 1),
+         (unsigned char)ep.endpoint_in, (unsigned char*)(adapter + 1) + command_bytes,
          ep.endpoint_in_max_size, libusb_adapter_in_cb, adapter, 0);
    if (libusb_submit_transfer(adapter->in_transfer) != LIBUSB_SUCCESS)
    {

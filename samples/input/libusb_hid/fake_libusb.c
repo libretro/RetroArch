@@ -334,7 +334,11 @@ int LIBUSB_CALL libusb_submit_transfer(struct libusb_transfer *t)
    if (!(t->endpoint & LIBUSB_ENDPOINT_IN))
    {
       int n = fake_stats.nsent < 16 ? fake_stats.nsent++ : 15;
-      memcpy(fake_stats.sent[n], t->buffer, t->length < 8 ? t->length : 8);
+      if (t->length > 0)
+      {
+         fake_stats.sent[n][0] = t->buffer[0];
+         fake_stats.sent[n][1] = t->buffer[t->length - 1];
+      }
       fake_stats.nout++;
       if (fake_stats.nlog < 16384 && t->length >= 2)
       {

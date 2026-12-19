@@ -247,7 +247,7 @@ int main(void)
    struct libusb_device *pad = fake_new_device(64, 0);
    void *hid;
    unsigned char rep[65] = { 0x42 };
-   uint8_t cmd[3][2]    = { { 0xA1, 1 }, { 0xB2, 2 }, { 0xC3, 3 } };
+   uint8_t cmd[3][65]    = { { 0xA1, 1 }, { 0xB2, 2 }, { 0xC3, 3 } };
    double t0, took;
 
    printf("attach\n");
@@ -275,10 +275,14 @@ int main(void)
 
    printf("commands\n");
    /* The pad sends nothing from here: a command must not wait on it. */
-   libusb_hid.send_control(last_device, cmd[0], 2);
+   cmd[0][63] = 0x11;
+   cmd[1][63] = 0x22;
+   cmd[2][64] = 0x33;
+   libusb_hid.send_control(last_device, cmd[0], 64);
    check(fake_in_flight(pad, 0) == 1, "a command goes out at once, with no report pending");
-   libusb_hid.send_control(last_device, cmd[1], 2);
-   libusb_hid.send_control(last_device, cmd[2], 2);
+   libusb_hid.send_control(last_device, cmd[1], 64);
+   libusb_hid.send_control(last_device, cmd[2], 65);
+   cmd[1][63] = cmd[2][64] = 0;
    check(fake_in_flight(pad, 0) == 1, "further commands queue behind it");
    fake_ack_out(pad);
    EVENTUALLY(fake_snapshot().nsent == 2);
@@ -290,6 +294,10 @@ int main(void)
       && fake_snapshot().sent[0][0] == 0xA1
       && fake_snapshot().sent[1][0] == 0xB2
       && fake_snapshot().sent[2][0] == 0xC3, "all three are sent, in order");
+   check(fake_snapshot().sent[0][1] == 0x11
+      && fake_snapshot().sent[1][1] == 0x22
+      && fake_snapshot().sent[2][1] == 0x33,
+      "both pooled commands and the heap command retain their last byte");
    check(fake_snapshot().max_outs_in_flight == 1, "one at a time");
 
    printf("two senders\n");
