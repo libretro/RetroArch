@@ -413,11 +413,15 @@ static int64_t RETRO_CALLCONV compare_view_cb(struct retro_vfs_file_handle *f,
    return copy_view_cb(f, len, ptr);
 }
 
-/* Both sides lend three equal runs. The copy then switches to reads. */
+/* After three equal runs, the copy lends a short prefix of the
+ * fixture's last run, then switches to reads. */
 static int64_t RETRO_CALLCONV paired_view_cb(struct retro_vfs_file_handle *f,
       uint64_t len, const uint8_t **ptr)
 {
-   if (retro_vfs_file_tell_impl(f) >= 3 * 4096)
+   int64_t pos = retro_vfs_file_tell_impl(f);
+   if (pos == 3 * 4096 && strcmp(retro_vfs_file_get_path_impl(f), FIXTURE))
+      return copy_view_cb(f, len > 211 ? 211 : len, ptr);
+   if (pos >= 3 * 4096)
       return compare_view_cb(f, len, ptr);
    return copy_view_cb(f, len > 4096 ? 4096 : len, ptr);
 }
@@ -451,8 +455,11 @@ static void test_short_io(void)
    shim_iface.view = paired_view_cb;
    filestream_vfs_init(&info);
    copy_views = declined = 0;
-   CHECK(filestream_cmp(copy, FIXTURE) == 0 && copy_views == 7 && declined == 1,
-         "paired loans switch to short reads without replaying the prefix");
+   CHECK(filestream_cmp(copy, FIXTURE) == 0 && copy_views == 8 && declined == 1,
+         "keep the destination loan when the source switches to short reads");
+   copy_views = declined = 0;
+   CHECK(filestream_cmp(FIXTURE, copy) == 0 && copy_views == 8 && declined == 1,
+         "keep the source loan when the destination switches to short reads");
    copy_views = declined = 0;
    shim_iface.view = compare_view_cb;
    filestream_vfs_init(&info);

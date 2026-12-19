@@ -1977,7 +1977,7 @@ static INLINE int64_t filestream_compare_span(RFILE *file, int64_t want,
    return got > 0 && got <= want && *ptr ? got : -1;
 }
 
-/* Keep both scratch windows off the stack while the loans line up.
+/* Keep both scratch windows off the stack while both files lend.
  * A negative count means that handle already declined this loan. */
 #if defined(__GNUC__)
 __attribute__((noinline))
@@ -2047,8 +2047,53 @@ static int filestream_compare_buffered(RFILE *src, RFILE *dst, int64_t left,
 static int64_t filestream_compare_loan(RFILE *file, int64_t want,
       const uint8_t **ptr)
 {
-   int64_t got = filestream_view(file, want, ptr);
+   int64_t got;
+   if ((uint64_t)want > SIZE_MAX)
+      want = (int64_t)SIZE_MAX;
+   *ptr = NULL;
+   got = filestream_view(file, want, ptr);
    return got > want || (got > 0 && !*ptr) ? 0 : got;
+}
+
+/* Consume one longer loan with successive shorter loans. Only the
+ * short handle is touched until both have reached the same offset. */
+static int filestream_compare_uneven(RFILE *src, RFILE *dst, int64_t left,
+      const uint8_t *a, int64_t n, const uint8_t *b, int64_t m, bool reverse)
+{
+   for (;;)
+   {
+      const uint8_t *cursor = a;
+      left -= n;
+      for (;;)
+      {
+         int ret = memcmp(cursor, b, (size_t)m);
+         if (ret)
+            return reverse ? (ret < 0 ? 1 : -1) : ret;
+         if (n == m)
+            break;
+         cursor += m;
+         n -= m;
+         if ((m = filestream_compare_loan(dst, n, &b)) <= 0)
+         {
+            a = cursor;
+            left += n;
+            goto fallback;
+         }
+      }
+      if (!left)
+         return 0;
+      n = filestream_compare_loan(src, left, &a);
+      m = filestream_compare_loan(dst, n > 0 ? n : left, &b);
+      if (n <= 0 || m <= 0)
+         break;
+   }
+
+fallback:
+   if (!n || !m)
+      return -1;
+   return reverse
+      ? filestream_compare_buffered(dst, src, left, b, m, a, n)
+      : filestream_compare_buffered(src, dst, left, a, n, b, m);
 }
 
 int filestream_cmp(const char *src, const char *dst)
@@ -2066,10 +2111,9 @@ int filestream_cmp(const char *src, const char *dst)
       ret = 0;
       while (left)
       {
-         const uint8_t *a = NULL, *b = NULL;
-         int64_t want = (uint64_t)left > SIZE_MAX ? (int64_t)SIZE_MAX : left;
-         int64_t n = filestream_compare_loan(fp_src, want, &a);
-         int64_t m = filestream_compare_loan(fp_dst, want, &b);
+         const uint8_t *a, *b;
+         int64_t n = filestream_compare_loan(fp_src, left, &a);
+         int64_t m = filestream_compare_loan(fp_dst, left, &b);
          if (!n || !m)
          {
             ret = -1;
@@ -2077,8 +2121,15 @@ int filestream_cmp(const char *src, const char *dst)
          }
          if (n < 0 || n != m)
          {
-            ret = filestream_compare_buffered(fp_src, fp_dst, left,
-                  a, n, b, m);
+            if (n < 0 || m < 0)
+               ret = filestream_compare_buffered(fp_src, fp_dst, left,
+                     a, n, b, m);
+            else if (n > m)
+               ret = filestream_compare_uneven(fp_src, fp_dst, left,
+                     a, n, b, m, false);
+            else
+               ret = filestream_compare_uneven(fp_dst, fp_src, left,
+                     b, m, a, n, true);
             break;
          }
          if ((ret = memcmp(a, b, (size_t)n)) != 0)
