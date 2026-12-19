@@ -7118,6 +7118,10 @@ static bool menu_path_setting_text(const char *text, size_t len, void *userdata)
    return menu_path_setting_store(setting, text);
 }
 
+#ifdef HAVE_RPNG
+static bool menu_wallpaper_paste(rarch_setting_t *setting);
+#endif
+
 bool menu_path_clipboard_shortcut(bool paste)
 {
    rarch_setting_t *setting = menu_selected_path_setting();
@@ -7127,8 +7131,14 @@ bool menu_path_clipboard_shortcut(bool paste)
    if (paste)
    {
       bool directory = setting->type == ST_DIR;
-      char *file = frontend_clipboard_get_file();
-      bool ok = file ? menu_selected_path_setting() == setting && menu_path_setting_store(setting, file)
+      char *file;
+      bool ok;
+#ifdef HAVE_RPNG
+      if (setting->enum_idx == MENU_ENUM_LABEL_MENU_WALLPAPER)
+         return menu_wallpaper_paste(setting);
+#endif
+      file = frontend_clipboard_get_file();
+      ok = file ? menu_selected_path_setting() == setting && menu_path_setting_store(setting, file)
             : frontend_clipboard_read_text(menu_path_setting_text, setting);
       free(file);
       if (ok && menu_selected_path_setting() == setting)
@@ -7450,7 +7460,7 @@ static enum image_type_enum menu_drop_image_type(const char *src, size_t len)
 #endif
 
 #ifdef HAVE_RPNG
-static bool menu_write_dropped_thumbnail(const char *dst, enum image_type_enum type,
+static bool menu_write_dropped_image(const char *dst, enum image_type_enum type,
       const void *bytes, size_t len)
 {
    char temp[PATH_MAX_LENGTH];
@@ -7478,6 +7488,133 @@ end:
    return ok;
 }
 
+/* Keep imported wallpaper beside the configuration so it survives restarts. */
+static bool menu_wallpaper_destination(char *dst, size_t size)
+{
+   size_t used;
+   if (path_is_empty(RARCH_PATH_CONFIG))
+      return false;
+   used = fill_pathname_basedir(dst, path_get(RARCH_PATH_CONFIG), size);
+   return used < size && strlcpy(dst + used, "retroarch-imported-wallpaper.png",
+         size - used) < size - used;
+}
+
+static void menu_wallpaper_failed(void)
+{
+   const char *msg = msg_hash_to_str(MSG_FAILED_TO_LOAD);
+   runloop_msg_queue_push(msg, strlen(msg), 1, 180, true, NULL,
+         MESSAGE_QUEUE_ICON_DEFAULT, MESSAGE_QUEUE_CATEGORY_ERROR);
+}
+
+static bool menu_wallpaper_bytes(const void *bytes, size_t len)
+{
+   char dst[PATH_MAX_LENGTH];
+   enum image_type_enum type = menu_drop_image_type((const char*)bytes, len);
+   if (type == IMAGE_TYPE_NONE || !menu_wallpaper_destination(dst, sizeof(dst))
+         || !menu_write_dropped_image(dst, type, bytes, len))
+      return false;
+   menu_apply_wallpaper_path(dst);
+   return true;
+}
+
+#ifdef HAVE_NETWORKING
+static retro_task_t *menu_wallpaper_download;
+
+static void menu_wallpaper_downloaded(retro_task_t *task, void *data,
+      void *userdata, const char *error)
+{
+   http_transfer_data_t *response = (http_transfer_data_t*)data;
+   if (task == menu_wallpaper_download)
+   {
+      menu_wallpaper_download = NULL;
+      if (string_is_equal((const char*)userdata, config_get_ptr()->paths.path_menu_wallpaper)
+            && (error || !response || response->status < 200 || response->status >= 300
+               || !response->data || !menu_wallpaper_bytes(response->data, response->len)))
+         menu_wallpaper_failed();
+   }
+   free(userdata);
+}
+#endif
+
+static bool menu_wallpaper_source(rarch_setting_t *setting, const char *source)
+{
+   void *bytes = NULL;
+   int64_t len = 0;
+   bool ok;
+#ifdef HAVE_NETWORKING
+   menu_wallpaper_download = NULL;
+   if (menu_content_url(source, strlen(source)))
+   {
+      char *previous = strdup(config_get_ptr()->paths.path_menu_wallpaper);
+      if (previous)
+      {
+         menu_wallpaper_download = (retro_task_t*)task_push_http_transfer(source,
+               true, NULL, menu_wallpaper_downloaded, previous);
+         if (!menu_wallpaper_download)
+            free(previous);
+      }
+      return menu_wallpaper_download != NULL;
+   }
+#endif
+   if (menu_path_setting_store(setting, source))
+   {
+      menu_path_setting_apply(setting);
+      return true;
+   }
+   if (path_is_media_type(source) != RARCH_CONTENT_IMAGE
+         || !filestream_read_file(source, &bytes, &len))
+      return false;
+   ok = len > 0 && menu_wallpaper_bytes(bytes, (size_t)len);
+   free(bytes);
+   return ok;
+}
+
+static bool menu_wallpaper_paste(rarch_setting_t *setting)
+{
+   char path[PATH_MAX_LENGTH];
+   char *file = frontend_clipboard_get_file();
+   bool ok = false;
+   if (file)
+   {
+      if (menu_selected_path_setting() == setting)
+         ok = menu_wallpaper_source(setting, file);
+      free(file);
+   }
+   else
+   {
+#if defined(HAVE_IMAGEVIEWER)
+      struct clipboard_image image = {0};
+      if (frontend_clipboard_get_image(&image))
+      {
+         char temp[PATH_MAX_LENGTH];
+         if (menu_selected_path_setting() == setting
+               && menu_wallpaper_destination(path, sizeof(path))
+               && filestream_atomic_temp_name(temp, sizeof(temp), path))
+         {
+            size_t i;
+#ifdef HAVE_NETWORKING
+            menu_wallpaper_download = NULL;
+#endif
+            for (i = 0; i < (size_t)image.width * image.height; i++)
+               image.pixels[i] |= 0xff000000u;
+            ok = rpng_save_image_argb(temp, image.pixels, image.width,
+                  image.height, image.width * sizeof(uint32_t));
+            ok = filestream_finish_atomic_temp(path, temp, ok) == 0;
+            if (ok)
+               menu_apply_wallpaper_path(path);
+         }
+         free(image.pixels);
+      }
+      else
+#endif
+      if (menu_driver_read_clipboard_path(path) && menu_selected_path_setting() == setting)
+         ok = menu_wallpaper_source(setting, path);
+   }
+   if (!ok)
+      menu_wallpaper_failed();
+   return true;
+}
+
 #ifdef HAVE_NETWORKING
 static void menu_thumbnail_url_loaded(retro_task_t *task, void *data,
       void *userdata, const char *error)
@@ -7490,7 +7627,7 @@ static void menu_thumbnail_url_loaded(retro_task_t *task, void *data,
    {
       enum image_type_enum type = menu_drop_image_type(response->data, response->len);
       if (type != IMAGE_TYPE_NONE)
-         ok = menu_write_dropped_thumbnail((const char*)userdata, type,
+         ok = menu_write_dropped_image((const char*)userdata, type,
                response->data, response->len);
    }
    free(userdata);
@@ -7580,7 +7717,7 @@ bool menu_thumbnail_replace(const struct menu_file_drop *drop, const char *shown
             || !filestream_read_file(src, &bytes, &len))
          return false;
    }
-   ok = menu_write_dropped_thumbnail(dst, type, bytes, len);
+   ok = menu_write_dropped_image(dst, type, bytes, len);
    if (!drop->image_size)
       free(bytes);
    return ok;
@@ -13905,6 +14042,9 @@ static int menu_http_movie_open(const char *url, const char *name, size_t row, b
 
 static void menu_http_movie_deinit(void)
 {
+#ifdef HAVE_RPNG
+   menu_wallpaper_download = NULL;
+#endif
    menu_content_download = NULL;
    menu_http_movie_free(menu_cached_movie);
    menu_cached_movie = NULL;
@@ -14223,6 +14363,20 @@ static void menu_dispatch_entry_drop(struct menu_state *menu, const struct menu_
       row.node = list->list[row.index].userdata;
       if (menu->driver_ctx->environ_cb(MENU_ENVIRON_DROP_HIT_ENTRY, &row, menu->userdata) == 0)
       {
+#ifdef HAVE_RPNG
+         if (cbs->setting && cbs->setting->enum_idx == MENU_ENUM_LABEL_MENU_WALLPAPER)
+         {
+            const char *src = drop->files.elems[0].data;
+#ifdef HAVE_NETWORKING
+            menu_wallpaper_download = NULL;
+#endif
+            if (drop->files.size != 1 || !(drop->image_size
+                     ? menu_wallpaper_bytes(src, drop->image_size)
+                     : menu_wallpaper_source(cbs->setting, src)))
+               menu_wallpaper_failed();
+            return;
+         }
+#endif
 #ifdef HAVE_NETWORKING
          if (drop->url)
          {
