@@ -322,9 +322,8 @@ struct android_app
    jmethodID isAndroidTV;
    jmethodID getRefreshRate;
    jmethodID getHdrMaxLuminance;
-   jmethodID getDisplayModes;
+   jmethodID getDisplayModeSnapshot;
    jmethodID getCurrentDisplayInfo;
-   jmethodID getCurrentDisplayModeId;
    jmethodID setDisplayModeId;
    jmethodID getPowerstate;
    jmethodID getBatteryLevel;

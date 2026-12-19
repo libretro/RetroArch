@@ -96,7 +96,7 @@ static float android_display_server_get_refresh_rate(void *data)
  * Mode enumeration is API 23 on the Java side; older devices report a
  * single mode describing their current state, so this always yields
  * at least one entry with exactly one marked current, whatever the
- * device.  The Java packs {id, width, height, millihertz} per mode -
+ * device. Java sends the current id, then {id, VIDEO_SCALE_PACK, millihertz} -
  * millihertz because the config carries an integer rate alongside the
  * float one, and 59.94 must survive the trip as more than 59.
  *
@@ -125,28 +125,23 @@ static struct video_display_config *android_display_server_read_modes(
    if (len)
       *len = 0;
 
-   if (!env || !g_android || !g_android->getDisplayModes)
+   if (!env || !g_android || !g_android->getDisplayModeSnapshot)
       return NULL;
 
    CALL_OBJ_METHOD(env, packed, g_android->activity->clazz,
-         g_android->getDisplayModes);
+         g_android->getDisplayModeSnapshot);
 
    if (!packed)
       return NULL;
 
    packed_len = (*env)->GetArrayLength(env, packed);
-   count      = (unsigned)(packed_len / 4);
-
-   if (count < 1)
+   if (packed_len < 4 || (packed_len - 1) % 3 != 0)
    {
       (*env)->DeleteLocalRef(env, packed);
       return NULL;
    }
 
-   if (g_android->getCurrentDisplayModeId)
-      CALL_INT_METHOD(env, current_id, g_android->activity->clazz,
-            g_android->getCurrentDisplayModeId);
-
+   count = (unsigned)(packed_len - 1) / 3;
    if (!(modes = (*env)->GetIntArrayElements(env, packed, NULL)))
    {
       (*env)->DeleteLocalRef(env, packed);
@@ -161,14 +156,14 @@ static struct video_display_config *android_display_server_read_modes(
       return NULL;
    }
 
+   current_id = modes[0];
    for (i = 0; i < count; i++)
    {
-      jint id       = modes[i * 4];
-      jint width    = modes[i * 4 + 1];
-      jint height   = modes[i * 4 + 2];
-      jint millihz  = modes[i * 4 + 3];
+      const jint *mode = modes + 1 + i * 3;
+      jint id          = mode[0];
+      jint millihz     = mode[2];
 
-      conf[i].dims = VIDEO_SCALE_PACK((unsigned)width, (unsigned)height);
+      conf[i].dims = (unsigned)mode[1];
       /* Android composites 32-bit regardless of the mode. */
       conf[i].bpp               = 32;
       conf[i].refreshrate       = (unsigned)((millihz + 500) / 1000);

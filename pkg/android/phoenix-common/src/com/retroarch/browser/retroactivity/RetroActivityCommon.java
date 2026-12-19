@@ -1484,7 +1484,7 @@ public class RetroActivityCommon extends NativeActivity
    */
   /**
    * The display modes the screen supports, packed for JNI as
-   * {id, width, height, millihertz} per mode.
+   * the current id followed by {id, packed size, millihertz} per mode.
    *
    * Mode enumeration is API 23: Display.getSupportedModes() and
    * Display.Mode both arrived in Marshmallow, and nothing before it
@@ -1502,7 +1502,7 @@ public class RetroActivityCommon extends NativeActivity
    * Returns null when nothing can be determined.
    */
   @SuppressWarnings("deprecation")
-  public int[] getDisplayModes()
+  public int[] getDisplayModeSnapshot()
   {
     try
     {
@@ -1517,16 +1517,18 @@ public class RetroActivityCommon extends NativeActivity
 
         if (modes != null && modes.length > 0)
         {
-          int[] packed = new int[modes.length * 4];
+          int[] packed = new int[1 + modes.length * 3];
 
           for (int i = 0; i < modes.length; i++)
           {
-            packed[i * 4]     = modes[i].getModeId();
-            packed[i * 4 + 1] = modes[i].getPhysicalWidth();
-            packed[i * 4 + 2] = modes[i].getPhysicalHeight();
-            packed[i * 4 + 3] = Math.round(modes[i].getRefreshRate() * 1000.0f);
+            Display.Mode mode = modes[i];
+            int offset = 1 + i * 3;
+            packed[offset]     = mode.getModeId();
+            packed[offset + 1] = packDisplaySize(mode.getPhysicalWidth(), mode.getPhysicalHeight());
+            packed[offset + 2] = Math.round(mode.getRefreshRate() * 1000.0f);
           }
 
+          packed[0] = modes.length == 1 ? packed[1] : getCurrentDisplayModeId(display);
           return packed;
         }
       }
@@ -1545,16 +1547,23 @@ public class RetroActivityCommon extends NativeActivity
           return null;
 
         return new int[] {
-          0, size.x, size.y,
+          0, 0, packDisplaySize(size.x, size.y),
           Math.round(display.getRefreshRate() * 1000.0f)
         };
       }
     }
     catch (Exception e)
     {
-      Log.w("RetroActivityCommon", "getDisplayModes failed: " + e.getMessage());
+      Log.w("RetroActivityCommon", "getDisplayModeSnapshot failed: " + e.getMessage());
       return null;
     }
+  }
+
+  /* Match VIDEO_SCALE_PACK, including its unsigned clamp. */
+  private static int packDisplaySize(int width, int height)
+  {
+    return ((width & ~0xffff) != 0 ? 0xffff0000 : width << 16)
+        | ((height & ~0xffff) != 0 ? 0xffff : height);
   }
 
   /** Width and height in the upper 16 bits each, millihertz in the low 32.
@@ -1599,6 +1608,19 @@ public class RetroActivityCommon extends NativeActivity
       if (display == null || Build.VERSION.SDK_INT < Build.VERSION_CODES.M)
         return 0;
 
+      return getCurrentDisplayModeId(display);
+    }
+    catch (Exception e)
+    {
+      return 0;
+    }
+  }
+
+  @TargetApi(23)
+  private static int getCurrentDisplayModeId(Display display)
+  {
+    try
+    {
       Display.Mode mode = display.getMode();
       return (mode != null) ? mode.getModeId() : 0;
     }
