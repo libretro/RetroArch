@@ -40,6 +40,7 @@
 #include <math.h>
 #include <limits.h>
 
+#include <retro_inline.h>
 #include <formats/rac3.h>
 #include "rac3_tables.h"
 
@@ -938,9 +939,57 @@ size_t rac3_encoder_probe(rac3_encoder_t *e, uint8_t *out, size_t cap)
    return rac3_pack_coefficients(e, out, e->words_even, e->frmsizecod_even, true);
 }
 
+/* These arrays occupy disjoint encoder storage. The input pair is
+ * borrowed from the caller only for this transform. */
+#if defined(__GNUC__) || defined(__clang__) || defined(_MSC_VER)
+#define RAC3_RESTRICT __restrict
+#else
+#define RAC3_RESTRICT
+#endif
+static INLINE void rac3_window_pair(float *RAC3_RESTRICT x,
+      float *RAC3_RESTRICT prev, const float *window,
+      const float *pair, unsigned stride)
+{
+   unsigned i;
+   for (i = 0; i < 256; i++)
+   {
+      float low = window[i];
+      float high = window[256 + i];
+      float first = pair[i * stride];
+      float second = pair[(256 + i) * stride];
+      x[i]       = prev[i] * low;
+      x[256 + i] = first * high;
+      x[512 + i] = first * low;
+      x[768 + i] = second * high;
+      prev[i]    = second;
+   }
+}
+#undef RAC3_RESTRICT
+
+/* Keep the stride variants out of the transform loop. GCC otherwise
+ * duplicates them when splitting full-band and LFE processing. */
+#if defined(__GNUC__) || defined(__clang__)
+__attribute__((noinline))
+#endif
+static void rac3_window_input(float *x, float *prev, const float *window,
+      const float *pair, unsigned stride)
+{
+   /* Constant strides let the compiler vectorize interleaved loads. */
+   switch (stride)
+   {
+      case 1: rac3_window_pair(x, prev, window, pair, 1); break;
+      case 2: rac3_window_pair(x, prev, window, pair, 2); break;
+      case 3: rac3_window_pair(x, prev, window, pair, 3); break;
+      case 4: rac3_window_pair(x, prev, window, pair, 4); break;
+      case 5: rac3_window_pair(x, prev, window, pair, 5); break;
+      case 6: rac3_window_pair(x, prev, window, pair, 6); break;
+      default: rac3_window_pair(x, prev, window, pair, stride); break;
+   }
+}
+
 size_t rac3_encode_frame(rac3_encoder_t *e, const float *in, uint8_t *out, size_t cap)
 {
-   unsigned blk, ch, i, words, frmsizecod;
+   unsigned blk, ch, words, frmsizecod;
    float *x;
 
    if (!e || !in || !out)
@@ -970,20 +1019,17 @@ size_t rac3_encode_frame(rac3_encoder_t *e, const float *in, uint8_t *out, size_
    {
       unsigned sch  = ch < e->nfchans ? ch : ENC_NCH_MAX;
       unsigned slot = ch < e->nfchans ? e->slot[ch] : e->lfe_slot;
+      float *prev = e->prev[sch];
+      unsigned stride = e->nchans;
+      /* Keep the second half of each pair as overlap for the next
+       * pair, including the first pair of the following frame. */
       for (blk = 0; blk < 6; blk += 2)
       {
-         for (i = 0; i < 256; i++)
-         {
-            x[i]       = (blk == 0 ? e->prev[sch][i] : in[((blk - 1) * 256 + i) * e->nchans + slot]) * e->window512[i];
-            x[256 + i] = in[(blk * 256 + i) * e->nchans + slot] * e->window512[256 + i];
-            x[512 + i] = in[(blk * 256 + i) * e->nchans + slot] * e->window512[i];
-            x[768 + i] = in[((blk + 1) * 256 + i) * e->nchans + slot] * e->window512[256 + i];
-         }
+         const float *pair = in + slot + blk * 256 * stride;
+         rac3_window_input(x, prev, e->window512, pair, stride);
          mdct512(x, e->coef[blk][sch], e->coef[blk + 1][sch],
                ch < e->nfchans ? ENC_FULL_BINS : ENC_LFE_BINS);
       }
-      for (i = 0; i < 256; i++)
-         e->prev[sch][i] = in[(5 * 256 + i) * e->nchans + slot];
    }
    e->coef_dirty = true;
    return rac3_pack_coefficients(e, out, words, frmsizecod, false);
