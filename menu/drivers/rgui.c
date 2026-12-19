@@ -7925,6 +7925,8 @@ static void rgui_render(void *data, unsigned dims,
          const char *draw_text;
          const char *title;
          unsigned scale_count = 0, scale_mark = 0, value_chars = 0;
+         menu_input_travel_t travel;
+         bool input_travel = false;
          bool folder = false;
          menu_entry_t *entry = &rgui->render_entry;
          const char *entry_value                     = NULL;
@@ -8034,7 +8036,9 @@ static void rgui_render(void *data, unsigned dims,
                      && entry_value_len && (rgui_full_width_layout
                         ? value_chars : utf8len(entry_value)) <= entry_value_len)
                {
-                  if (entry->setting_type != ST_STRING_OPTIONS)
+                  input_travel = menu_setting_input_travel(entry,
+                        5 * rgui->font_width_stride, &travel);
+                  if (!input_travel && entry->setting_type != ST_STRING_OPTIONS)
                   {
                      float fraction = menu_setting_meter_fraction(entry);
                      if (fraction >= 0.0f && fraction <= 1.0f)
@@ -8047,9 +8051,9 @@ static void rgui_render(void *data, unsigned dims,
                            entry_value_len = 3;
                      }
                   }
-                  else
+                  else if (!input_travel)
                      scale_count = menu_setting_choice_count(entry, &scale_mark);
-                  if (scale_count)
+                  if (scale_count || input_travel)
                      entry_title_max_len -= 6;
                }
                entry_title_max_len -= entry_value_len + 2;
@@ -8156,7 +8160,24 @@ static void rgui_render(void *data, unsigned dims,
                            p_disp->framebuf_dims, value_x - 2 * fw, y + fh / 5 + 1,
                            fw + fw / 2, fh / 2, entry_value_color);
                   }
-                  if (scale_count)
+                  if (input_travel)
+                  {
+                     unsigned cell = rgui->font_width_stride;
+                     unsigned left = value_x - 6 * cell;
+                     unsigned mid = y + rgui->font_height_stride / 2;
+                     unsigned k;
+                     for (k = 0; k < 5 * cell; k += 2)
+                        rgui_color_rect(rgui->frame_buf.data, rgui->frame_buf.stride,
+                              p_disp->framebuf_dims, left + k, mid, 1, 1, entry_value_color);
+                     if (travel.end > travel.start)
+                        rgui_color_rect(rgui->frame_buf.data, rgui->frame_buf.stride,
+                              p_disp->framebuf_dims, left + travel.start, mid - 1,
+                              travel.end - travel.start, 3, entry_value_color);
+                     rgui_color_rect(rgui->frame_buf.data, rgui->frame_buf.stride,
+                           p_disp->framebuf_dims, left + MIN(travel.marker, 5 * cell - 1),
+                           mid - 3, 1, 7, entry_value_color);
+                  }
+                  else if (scale_count)
                      rgui_setting_scale(rgui, p_disp->framebuf_dims, value_x, y,
                            scale_count, scale_mark, entry->setting_type == ST_STRING_OPTIONS,
                            entry_value_color, entry);

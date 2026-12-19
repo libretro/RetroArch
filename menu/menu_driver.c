@@ -4474,6 +4474,7 @@ static bool menu_setting_is_range(const menu_entry_t *entry)
       case MENU_ENUM_LABEL_INPUT_BUTTON_AXIS_THRESHOLD:
       case MENU_ENUM_LABEL_INPUT_ANALOG_DEADZONE:
       case MENU_ENUM_LABEL_INPUT_ANALOG_TRIGGER_DEADZONE:
+      case MENU_ENUM_LABEL_INPUT_ANALOG_OUTER_DEADZONE:
       case MENU_ENUM_LABEL_INPUT_ANALOG_SENSITIVITY:
       case MENU_ENUM_LABEL_MENU_SCALE_FACTOR:
       case MENU_ENUM_LABEL_MENU_WALLPAPER_OPACITY:
@@ -4494,6 +4495,41 @@ bool menu_setting_has_scale(const menu_entry_t *entry)
    return entry->setting_type == ST_STRING_OPTIONS || menu_setting_is_range(entry)
          || (entry->enum_idx >= MENU_ENUM_LABEL_VALUE_PICKER_NOTIFICATION
             && entry->enum_idx <= MENU_ENUM_LABEL_VALUE_PICKER_BLUE);
+}
+
+/* Positions are measured from rest to full travel, independent of
+ * the limits of the setting editor. The active interval is half-open. */
+bool menu_setting_input_travel(const menu_entry_t *entry, unsigned width,
+      menu_input_travel_t *travel)
+{
+   float start, end = 1.0f;
+   const settings_t *settings;
+   if (!width || entry->setting_type != ST_FLOAT)
+      return false;
+   switch (entry->enum_idx)
+   {
+      case MENU_ENUM_LABEL_INPUT_ANALOG_DEADZONE:
+      case MENU_ENUM_LABEL_INPUT_ANALOG_OUTER_DEADZONE:
+         settings = config_get_ptr();
+         start = settings->floats.input_analog_deadzone;
+         end   = 1.0f - settings->floats.input_analog_outer_deadzone;
+         break;
+      case MENU_ENUM_LABEL_INPUT_ANALOG_TRIGGER_DEADZONE:
+         start = config_get_ptr()->floats.input_analog_trigger_deadzone;
+         break;
+      case MENU_ENUM_LABEL_INPUT_BUTTON_AXIS_THRESHOLD:
+         start = config_get_ptr()->floats.input_axis_threshold;
+         break;
+      default:
+         return false;
+   }
+   if (!(start >= 0 && start <= 1 && end >= 0 && end <= 1))
+      return false;
+   travel->start = (unsigned)(start * width + 0.5f);
+   travel->end   = (unsigned)(end * width + 0.5f);
+   travel->marker = entry->enum_idx == MENU_ENUM_LABEL_INPUT_ANALOG_OUTER_DEADZONE
+         ? travel->end : travel->start;
+   return true;
 }
 
 float menu_setting_meter_fraction(const menu_entry_t *entry)
@@ -4546,10 +4582,13 @@ void menu_setting_meter_draw(gfx_display_t *disp, void *userdata,
    float alpha = FONT_COLOR_GET_ALPHA(color) / 255.0f;
    unsigned i, fill, h, index;
    unsigned choices;
+   menu_input_travel_t travel;
+   bool input_travel;
    if (width < 40 || alpha <= 0)
       return;
    choices = menu_setting_choice_count(entry, &index);
-   fraction = choices ? 0.0f : menu_setting_meter_fraction(entry);
+   input_travel = menu_setting_input_travel(entry, width, &travel);
+   fraction = choices || input_travel ? 0.0f : menu_setting_meter_fraction(entry);
    if (!(fraction >= 0.0f && fraction <= 1.0f))
       return;
 
@@ -4584,7 +4623,7 @@ void menu_setting_meter_draw(gfx_display_t *disp, void *userdata,
             VIDEO_SCALE_PACK(2 * h, 2 * (radius + h)), dims, rgba, NULL);
       return;
    }
-   if (!choices)
+   if (!choices && !input_travel)
    {
       uint32_t preview = menu_setting_color_preview(entry);
       if (preview)
@@ -4619,6 +4658,30 @@ void menu_setting_meter_draw(gfx_display_t *disp, void *userdata,
       rgba[i + 1] = FONT_COLOR_GET_GREEN(color) / 255.0f;
       rgba[i + 2] = FONT_COLOR_GET_BLUE(color)  / 255.0f;
       rgba[i + 3] = alpha * 0.25f;
+   }
+   if (input_travel)
+   {
+      unsigned thumb = style == MENU_METER_THUMB ? 2 * h : h;
+      unsigned pos = MIN(travel.marker, width - thumb);
+      gfx_display_draw_quad(disp, userdata, dims, x, y,
+            VIDEO_SCALE_PACK(width, h), dims, rgba, NULL);
+      gfx_display_set_alpha(rgba, alpha);
+      if (travel.end > travel.start)
+      {
+         if (style == MENU_METER_SEGMENTS)
+         {
+            unsigned step = width / 12;
+            for (i = travel.start; i < travel.end; i += step)
+               gfx_display_draw_quad(disp, userdata, dims, x + (int)i, y,
+                     VIDEO_SCALE_PACK(MIN(step - h, travel.end - i), 2 * h), dims, rgba, NULL);
+         }
+         else
+            gfx_display_draw_quad(disp, userdata, dims, x + (int)travel.start, y,
+                  VIDEO_SCALE_PACK(travel.end - travel.start, h), dims, rgba, NULL);
+      }
+      gfx_display_draw_quad(disp, userdata, dims, x + (int)pos, y - (int)h,
+            VIDEO_SCALE_PACK(thumb, 3 * h), dims, rgba, NULL);
+      return;
    }
    if (choices)
    {

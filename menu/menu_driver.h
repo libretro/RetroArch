@@ -955,6 +955,13 @@ static INLINE unsigned menu_setting_meter_steps(const menu_entry_t *entry,
 bool menu_setting_has_scale(const menu_entry_t *entry);
 bool menu_entry_is_settings_link(const menu_entry_t *entry);
 unsigned menu_setting_choice_count(const menu_entry_t *entry, unsigned *index);
+typedef struct menu_input_travel
+{
+   unsigned start, end, marker;
+} menu_input_travel_t;
+
+bool menu_setting_input_travel(const menu_entry_t *entry, unsigned width,
+      menu_input_travel_t *travel);
 float menu_setting_meter_fraction(const menu_entry_t *entry);
 void menu_setting_meter_draw(gfx_display_t *disp, void *userdata,
       unsigned dims, const menu_entry_t *entry, int x, int y,

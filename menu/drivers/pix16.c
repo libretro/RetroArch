@@ -2847,7 +2847,19 @@ static size_t pix16_setting_indicator(pix16_t *pix, int left, int right,
    }
    if (entry->setting_type != ST_STRING_OPTIONS)
    {
-      float fraction = menu_setting_meter_fraction(entry);
+      menu_input_travel_t travel;
+      float fraction;
+      if (menu_setting_input_travel(entry, 32, &travel))
+      {
+         for (i = 0; i < 32; i += 4)
+            pix16_fill(pix, x - 36 + (int)i, y + 3, 2, 1, color);
+         if (travel.end > travel.start)
+            pix16_fill(pix, x - 36 + (int)travel.start, y + 2,
+                  travel.end - travel.start, 3, color);
+         pix16_fill(pix, x - 36 + (int)MIN(travel.marker, 30u), y, 2, 7, color);
+         return 5;
+      }
+      fraction = menu_setting_meter_fraction(entry);
       if (fraction >= 0.0f && fraction <= 1.0f)
       {
          unsigned lit = menu_setting_meter_steps(entry, fraction, 8);
