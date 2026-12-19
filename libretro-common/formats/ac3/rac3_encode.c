@@ -59,6 +59,12 @@ static void bw_put(rac3_bw_t *w, unsigned v, unsigned n)
    /* n bits of v, MSB first, into the byte stream; past cap the bits
     * are counted and not stored. Bytes are cleared as they are
     * entered, so a buffer need not be zeroed first. */
+   /* Trial packs only need the bit count for the rate search. */
+   if (!w->p)
+   {
+      w->bit += n;
+      return;
+   }
    while (n)
    {
       size_t   byte = w->bit >> 3;
@@ -218,7 +224,7 @@ size_t rac3_encoder_frame_bytes(const rac3_encoder_t *e)
 static float mdct_cos[256][512];
 static bool  mdct_cos_have = false;
 
-static void mdct512(const float *x, float *X)
+static void rac3_mdct_init(void)
 {
    unsigned n, k;
    if (!mdct_cos_have)
@@ -229,6 +235,11 @@ static void mdct512(const float *x, float *X)
                   + RAC3_PI / 4.0 * (double)(2 * k + 1)));
       mdct_cos_have = true;
    }
+}
+
+static void mdct512(const float *x, float *X)
+{
+   unsigned n, k;
    for (k = 0; k < 256; k++)
    {
       const float *c = mdct_cos[k];
@@ -674,51 +685,15 @@ static uint16_t solve_crc1(const uint8_t *rest, size_t n)
    return x;
 }
 
-size_t rac3_encode_frame(rac3_encoder_t *e, const float *in, uint8_t *out, size_t cap)
+static size_t rac3_pack_coefficients(rac3_encoder_t *e, uint8_t *out,
+      unsigned words, unsigned frmsizecod)
 {
-   unsigned blk, ch, i, words, frmsizecod;
-   size_t   frame_bytes, frame_bits, used;
-   unsigned lo, hi, best_snr = 0;
+   size_t frame_bytes = words * 2;
+   size_t frame_bits = frame_bytes * 8;
+   size_t used;
+   unsigned ch, lo, hi, best_snr = 0;
    rac3_bw_t w;
-   float *x;
 
-   if (!e || !in || !out)
-      return 0;
-   /* 44.1 kHz: the size that keeps the rate exact, alternating */
-   if (e->fscod == 1)
-   {
-      e->size_acc += (long)e->kbps * 320 - (long)e->words_even * 147;
-      if (e->size_acc >= 147) { words = e->words_odd; e->size_acc -= 147; frmsizecod = e->frmsizecod_even + 1; }
-      else { words = e->words_even; frmsizecod = e->frmsizecod_even; }
-   }
-   else
-   {
-      words = e->words_even;
-      frmsizecod = e->frmsizecod_even;
-   }
-   frame_bytes = words * 2;
-   frame_bits  = frame_bytes * 8;
-   if (cap < frame_bytes)
-      return 0;
-
-   /* the transforms: block b covers prev's last 256 and the new 256 */
-   x = e->x;
-   for (ch = 0; ch < e->nfchans + e->lfeon; ch++)
-   {
-      unsigned sch  = ch < e->nfchans ? ch : ENC_NCH_MAX;
-      unsigned slot = ch < e->nfchans ? e->slot[ch] : e->lfe_slot;
-      for (blk = 0; blk < 6; blk++)
-      {
-         for (i = 0; i < 256; i++)
-         {
-            x[i]       = (blk == 0 ? e->prev[sch][i] : in[((blk - 1) * 256 + i) * e->nchans + slot]) * e->window512[i];
-            x[256 + i] = in[(blk * 256 + i) * e->nchans + slot] * e->window512[256 + i];
-         }
-         mdct512(x, e->coef[blk][sch]);
-      }
-      for (i = 0; i < 256; i++)
-         e->prev[sch][i] = in[(5 * 256 + i) * e->nchans + slot];
-   }
    /* exponents for the frame */
    for (ch = 0; ch < e->nfchans; ch++) frame_exponents(e, ch, e->endmant[ch]);
    if (e->lfeon) frame_exponents(e, ENC_NCH_MAX, 7);
@@ -740,17 +715,14 @@ size_t rac3_encode_frame(rac3_encoder_t *e, const float *in, uint8_t *out, size_
    /* the final pack, for real */
    {
       unsigned cs = best_snr >> 4, fs = best_snr & 15;
-      size_t pad;
       for (ch = 0; ch < e->nfchans; ch++) allocate(e, e->exps[ch], 0, e->endmant[ch], cs, fs, e->bap[ch]);
       if (e->lfeon) allocate(e, e->exps[ENC_NCH_MAX], 0, 7, cs, fs, e->bap[ENC_NCH_MAX]);
-      memset(out, 0, frame_bytes);
       w.p = out; w.cap = frame_bytes;
       used = pack_frame(e, &w, cs, fs, frmsizecod);
-      /* auxbits to fill, then auxdatae, crcrsv, crc2 */
-      pad = frame_bits - 18 - used;
-      while (pad--) bw_put(&w, 0, 1);
-      bw_put(&w, 0, 1);      /* auxdatae */
-      bw_put(&w, 0, 1);      /* crcrsv */
+      /* bw_put clears each byte it enters, including the unused bits
+       * of the last byte. Clear the remaining padding and flags together. */
+      if (used > frame_bits - 18) return 0;
+      memset(out + (used + 7) / 8, 0, frame_bytes - 2 - (used + 7) / 8);
    }
    /* crc1 over the first five eighths (7.10.1), crc2 over the rest */
    {
@@ -764,4 +736,59 @@ size_t rac3_encode_frame(rac3_encoder_t *e, const float *in, uint8_t *out, size_
       out[frame_bytes - 1] = (uint8_t)c2;
    }
    return frame_bytes;
+}
+
+size_t rac3_encoder_probe(rac3_encoder_t *e, uint8_t *out, size_t cap)
+{
+   if (!e || !out || cap < e->words_even * 2u)
+      return 0;
+   /* Silence with zero history has zero coefficients. Warm the table
+    * before live input, leaving overlap and frame-size phase untouched. */
+   rac3_mdct_init();
+   memset(e->coef, 0, sizeof(e->coef));
+   return rac3_pack_coefficients(e, out, e->words_even, e->frmsizecod_even);
+}
+
+size_t rac3_encode_frame(rac3_encoder_t *e, const float *in, uint8_t *out, size_t cap)
+{
+   unsigned blk, ch, i, words, frmsizecod;
+   float *x;
+
+   if (!e || !in || !out)
+      return 0;
+   /* 44.1 kHz: the size that keeps the rate exact, alternating */
+   if (e->fscod == 1)
+   {
+      e->size_acc += (long)e->kbps * 320 - (long)e->words_even * 147;
+      if (e->size_acc >= 147) { words = e->words_odd; e->size_acc -= 147; frmsizecod = e->frmsizecod_even + 1; }
+      else { words = e->words_even; frmsizecod = e->frmsizecod_even; }
+   }
+   else
+   {
+      words = e->words_even;
+      frmsizecod = e->frmsizecod_even;
+   }
+   if (cap < words * 2u)
+      return 0;
+
+   /* the transforms: block b covers prev's last 256 and the new 256 */
+   rac3_mdct_init();
+   x = e->x;
+   for (ch = 0; ch < e->nfchans + e->lfeon; ch++)
+   {
+      unsigned sch  = ch < e->nfchans ? ch : ENC_NCH_MAX;
+      unsigned slot = ch < e->nfchans ? e->slot[ch] : e->lfe_slot;
+      for (blk = 0; blk < 6; blk++)
+      {
+         for (i = 0; i < 256; i++)
+         {
+            x[i]       = (blk == 0 ? e->prev[sch][i] : in[((blk - 1) * 256 + i) * e->nchans + slot]) * e->window512[i];
+            x[256 + i] = in[(blk * 256 + i) * e->nchans + slot] * e->window512[256 + i];
+         }
+         mdct512(x, e->coef[blk][sch]);
+      }
+      for (i = 0; i < 256; i++)
+         e->prev[sch][i] = in[(5 * 256 + i) * e->nchans + slot];
+   }
+   return rac3_pack_coefficients(e, out, words, frmsizecod);
 }

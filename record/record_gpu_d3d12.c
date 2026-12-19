@@ -1061,8 +1061,7 @@ record_gpu_output_d3d12_t *record_gpu_output_d3d12_new(
             &p->packet, &p->channels);
       if (!p->pcm)
          goto error;
-      size = rac3_encode_frame(p->encoder, p->pcm, p->packet,
-            p->packet_bytes);
+      size = rac3_encoder_probe(p->encoder, p->packet, p->packet_bytes);
       if (!size || rac3_parse_frame_info(p->packet, size, &info) != RAC3_OK
             || info.channels != p->channels)
          goto error;
@@ -1073,8 +1072,6 @@ record_gpu_output_d3d12_t *record_gpu_output_d3d12_new(
       p->audio.capacity = p->fifo_frames * p->frame_bytes;
       mux.ac3_header = p->packet;
       mux.ac3_header_size = size;
-      /* Header generation must not advance the live encoder's history. */
-      rac3_encoder_reset(p->encoder);
    }
    else
    {

@@ -23,7 +23,7 @@ static INLINE float *record_gpu_pcm_alloc(uint32_t layout, size_t packet_bytes,
    if (!count || count > 6 || !packet_bytes || packet_bytes > RAC3_MAX_FRAME_BYTES)
       return NULL;
    pcm_bytes = 1536 * count * sizeof(float);
-   pcm = (float*)calloc(1, pcm_bytes + packet_bytes);
+   pcm = (float*)malloc(pcm_bytes + packet_bytes);
    if (!pcm)
       return NULL;
    *packet = (uint8_t*)pcm + pcm_bytes;

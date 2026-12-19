@@ -191,6 +191,10 @@ void            rac3_encoder_free(rac3_encoder_t *e);
  * sizes alternate, so this is the larger). */
 size_t rac3_encoder_frame_bytes(const rac3_encoder_t *e);
 
+/* Emit a silent first frame for container setup without changing stream
+ * history or the frame-size sequence. Return zero if it cannot fit. */
+size_t rac3_encoder_probe(rac3_encoder_t *e, uint8_t *out, size_t cap);
+
 /* 1536 frames of in, interleaved at the layout's channel count, to
  * one AC-3 frame in out (cap bytes). Returns the bytes written, 0 if
  * cap is too small. */
