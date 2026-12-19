@@ -21671,17 +21671,20 @@ void input_driver_collect_system_input(input_driver_state_t *input_st,
    if (menu_is_alive)
    {
       struct menu_state *guide = menu_state_get_ptr();
-      if (guide_ports && !(guide_ports & (1U << guide->legend_port)))
+      unsigned source = guide->legend_port;
+      unsigned pad_port = source;
+      if ((guide_ports || source) && !(guide_ports & (1U << source)))
       {
-         unsigned first = 0;
-         while (!(guide_ports & (1U << first)))
-            first++;
-         guide->legend_port = first;
+         pad_port = guide_ports ? (unsigned)compat_ctz(guide_ports) : 0;
+         /* A keyboard user need not have a pad. Keep that user's
+          * unified binds until another source acts or access changes. */
+         if (!guide->legend_keyboard || !settings->bools.menu_unified_controls
+               || source >= max_users
+               || (!all_users_control_menu && !(menu_users & (1U << source))))
+            guide->legend_port = pad_port;
       }
-      if (!guide_ports)
-         guide->legend_port = 0;
       guide->legend_pad = guide_ports
-            ? settings->uints.input_joypad_index[guide->legend_port] : MAX_USERS;
+            ? settings->uints.input_joypad_index[pad_port] : MAX_USERS;
    }
    if (menu_input_active)
    {

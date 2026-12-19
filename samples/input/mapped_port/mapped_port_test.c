@@ -5286,6 +5286,22 @@ static void test_menu_legend_sources(void)
    t_collect(&bits);
    CHECK(t_menu_st.legend_pad == 1 && t_menu_st.legend_port == 1,
          "the only reconnected pad did not reclaim the guide");
+   t_menu_st.legend_pointer = true;
+   t_key = RETROK_g;
+   input_driver_poll();
+   t_collect(&bits);
+   CHECK(t_menu_st.legend_keyboard && !t_menu_st.legend_pointer
+         && !t_menu_st.legend_port && t_menu_st.legend_pad == 1,
+         "the only connected pad displaced user one's keyboard binds after touch");
+   t_key = 0;
+   input_driver_poll();
+   t_collect(&bits);
+   CHECK(!t_menu_st.legend_port, "key release changed the guide's port");
+   t_buttons[1] = T_B;
+   input_driver_poll();
+   t_collect(&bits);
+   CHECK(!t_menu_st.legend_keyboard && t_menu_st.legend_port == 1,
+         "a pad press did not restore its own binds");
    settings.bools.menu_unified_controls = false;
    st->current_driver = NULL;
    t_reset();

@@ -682,6 +682,7 @@ typedef struct
    bool boot_active;
    bool boot_counted;
    bool cnt_done;
+   uint8_t guide_port;
    bool touch_guide;
    bool keys;                 /* keyboard active or no controller */
 #ifdef HAVE_LANGEXTRA
@@ -2550,11 +2551,13 @@ static void pix16_load_settings(pix16_t *pix)
    /* A controller can disappear or be replaced while the framebuffer
     * is idle. Reuse the source already selected by the input poll. */
    if (pix->keys != keys || pix->touch_guide != touch
+         || pix->guide_port != menu->legend_port
          || pix->guide_pad != menu->legend_pad
          || pix->guide_generation != menu->legend_generation)
    {
       pix->touch_guide = touch;
       pix->keys = keys;
+      pix->guide_port = menu->legend_port;
       pix->guide_pad = menu->legend_pad;
       pix->guide_generation = menu->legend_generation;
       pix->flags |= PIX16_FLAG_FORCE_REDRAW;
