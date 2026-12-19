@@ -1396,33 +1396,11 @@ size_t fill_pathname_abbreviate_special(char *s,
 #endif
 }
 
-/**
- * sanitize_path_part:
- *
- * @path_part               : directory or filename
- * @len                     : length of path_part
- *
- * Takes single part of a path eg. single filename
- * or directory, and removes any special chars that are
- * unavailable.
- *
- * @returns newly allocated string that has been sanitized.
- * Caller is responsible for freeing the returned string.
- **/
-char *sanitize_path_part(const char *path_part, size_t len)
+static void copy_sanitized_path_part(char *tmp, const char *path_part, size_t len)
 {
    size_t i;
    size_t j = 0;
-   char *tmp = NULL;
-
-   if (!path_part || *path_part == '\0')
-      return NULL;
-
-   tmp = (char *)malloc((len + 1) * sizeof(char));
-   if (!tmp)
-      return NULL;
-
-   for (i = 0; path_part[i] != '\0'; i++)
+   for (i = 0; j + 1 < len && path_part[i] != '\0'; i++)
    {
       char c = path_part[i];
       /* Skip filesystem-unsafe characters */
@@ -1445,7 +1423,44 @@ char *sanitize_path_part(const char *path_part, size_t len)
    }
 
    tmp[j] = '\0';
+}
 
+void fill_pathname_join_sanitized(char *s, const char *dir,
+      const char *part, size_t len)
+{
+   size_t used = strlcpy(s, dir, len);
+   if (!part || !*part || used >= len)
+      return;
+   if (used)
+      used = fill_pathname_slash_len(s, len, used);
+   copy_sanitized_path_part(s + used, part, len - used);
+}
+
+/**
+ * sanitize_path_part:
+ *
+ * @path_part               : directory or filename
+ * @len                     : length of path_part
+ *
+ * Takes single part of a path eg. single filename
+ * or directory, and removes any special chars that are
+ * unavailable.
+ *
+ * @returns newly allocated string that has been sanitized.
+ * Caller is responsible for freeing the returned string.
+ **/
+char *sanitize_path_part(const char *path_part, size_t len)
+{
+   char *tmp = NULL;
+
+   if (!path_part || *path_part == '\0')
+      return NULL;
+
+   tmp = (char *)malloc((len + 1) * sizeof(char));
+   if (!tmp)
+      return NULL;
+
+   copy_sanitized_path_part(tmp, path_part, len + 1);
    return tmp;
 }
 

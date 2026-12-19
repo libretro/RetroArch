@@ -4516,19 +4516,10 @@ static int generic_action_ok_remap_file_operation(const char *path,
    if (!core_name || !*core_name)
       return -1;
 
-   strlcpy(remap_path, core_name, sizeof(remap_path));
-
-   if (sort_remaps_by_controller)
-   {
-      const char *input_device_name = input_config_get_device_display_name(joypad_port);
-
-      if (input_device_name && *input_device_name)
-      {
-         /* Ensure directory does not contain special chars */
-         const char *input_device_dir = sanitize_path_part(input_device_name, strlen(input_device_name));
-         fill_pathname_join_special(remap_path, core_name, input_device_dir, sizeof(remap_path));
-      }
-   }
+   fill_pathname_join_sanitized(remap_path, core_name,
+         sort_remaps_by_controller
+            ? input_config_get_device_display_name(joypad_port) : NULL,
+         sizeof(remap_path));
 
    switch (action_type)
    {

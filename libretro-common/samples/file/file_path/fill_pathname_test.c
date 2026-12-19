@@ -541,6 +541,19 @@ static void test_parent_dir_name_saf(void)
 
 int main(void)
 {
+   {
+      char out[32];
+      fill_pathname_join_sanitized(out, "core/", "P<>:\"/\\|?*ad", sizeof(out));
+      if (strcmp(out, "core/Pad"))
+         failures++;
+      fill_pathname_join_sanitized(out, "core", NULL, sizeof(out));
+      if (strcmp(out, "core"))
+         failures++;
+      fill_pathname_join_sanitized(out, "core/", "P?ad", 8);
+      if (strcmp(out, "core/Pa"))
+         failures++;
+   }
+
    /* Documented semantics. */
    check_spec("normal extension replacement preserved",
          "/foo/bar/baz/boo.c", ".asm", "/foo/bar/baz/boo.asm");
