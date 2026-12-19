@@ -238,16 +238,31 @@ enum materialui_node_icon_type
 /* Defines all standard menu textures */
 enum
 {
+   /* Keep all IDs used by the frame snapshot together, including
+    * the dynamically selected navigation tabs. */
    MUI_TEXTURE_POINTER = 0,
    MUI_TEXTURE_BACK,
-   MUI_TEXTURE_SWITCH_ON,
-   MUI_TEXTURE_SWITCH_OFF,
-   MUI_TEXTURE_SWITCH_BG,
    MUI_TEXTURE_TAB_MAIN,
    MUI_TEXTURE_TAB_PLAYLISTS,
    MUI_TEXTURE_TAB_SETTINGS,
    MUI_TEXTURE_TAB_BACK,
    MUI_TEXTURE_TAB_RESUME,
+   MUI_TEXTURE_SEARCH,
+   MUI_TEXTURE_BATTERY_CRITICAL,
+   MUI_TEXTURE_BATTERY_20,
+   MUI_TEXTURE_BATTERY_30,
+   MUI_TEXTURE_BATTERY_50,
+   MUI_TEXTURE_BATTERY_60,
+   MUI_TEXTURE_BATTERY_80,
+   MUI_TEXTURE_BATTERY_90,
+   MUI_TEXTURE_BATTERY_100,
+   MUI_TEXTURE_BATTERY_CHARGING,
+   MUI_TEXTURE_SWITCH_VIEW,
+   MUI_FRAME_TEXTURE_COUNT,
+
+   MUI_TEXTURE_SWITCH_ON = MUI_FRAME_TEXTURE_COUNT,
+   MUI_TEXTURE_SWITCH_OFF,
+   MUI_TEXTURE_SWITCH_BG,
    MUI_TEXTURE_KEY,
    MUI_TEXTURE_KEY_HOVER,
    MUI_TEXTURE_FOLDER,
@@ -297,17 +312,6 @@ enum
    MUI_TEXTURE_DISK,
    MUI_TEXTURE_EJECT,
    MUI_TEXTURE_CHECKMARK,
-   MUI_TEXTURE_SEARCH,
-   MUI_TEXTURE_BATTERY_CRITICAL,
-   MUI_TEXTURE_BATTERY_20,
-   MUI_TEXTURE_BATTERY_30,
-   MUI_TEXTURE_BATTERY_50,
-   MUI_TEXTURE_BATTERY_60,
-   MUI_TEXTURE_BATTERY_80,
-   MUI_TEXTURE_BATTERY_90,
-   MUI_TEXTURE_BATTERY_100,
-   MUI_TEXTURE_BATTERY_CHARGING,
-   MUI_TEXTURE_SWITCH_VIEW,
    MUI_TEXTURE_LAST
 };
 
@@ -10805,13 +10809,13 @@ static void materialui_frame(void *data, video_frame_info_t *video_info)
 
    /* Snapshot texture handles — the main thread may write new
     * handles via async icon load callbacks or context reset at
-    * any time.  Copy the texture list and bg once and use the
-    * snapshots for rendering this frame. */
+    * any time. Snapshot only the header, navigation bar, pointer
+    * and background handles used below. */
    {
-      uintptr_t tex_list[MUI_TEXTURE_LAST];
+      uintptr_t tex_list[MUI_FRAME_TEXTURE_COUNT];
       uintptr_t tex_bg = GFX_SURFACE_HANDLE(mui->textures.bg);
       unsigned tex_i;
-      for (tex_i = 0; tex_i < MUI_TEXTURE_LAST; tex_i++)
+      for (tex_i = 0; tex_i < ARRAY_SIZE(tex_list); tex_i++)
          tex_list[tex_i] = GFX_SURFACE_HANDLE(mui->textures.list[tex_i]);
 
    if (p_disp->dispctx && !p_disp->dispctx->handles_transform)
