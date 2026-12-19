@@ -2256,9 +2256,47 @@ static void pix16_record(pix16_t *pix, int x, int y, int w, int h, int kind)
 static void pix16_window(pix16_t *pix, int x, int y, int w, int h)
 {
    pix16_record(pix, x, y, w, h, PIX16_RECT_WIN);
-   pix16_round_fill(pix, x,     y,     w,     h,     2, pix->colors[PIX16_C_J_EDGE]);
-   pix16_round_fill(pix, x + 1, y + 1, w - 2, h - 2, 2, pix->colors[PIX16_C_J_BORDER]);
-   pix16_round_fill(pix, x + 3, y + 3, w - 6, h - 6, 1, pix->colors[PIX16_C_J_BORDER_LO]);
+   /* At height 8 the inner fill is only two rows and has square corners. */
+   if (w >= 8 && h > 8 && x >= pix->clip_x0 && y >= pix->clip_y0
+         && x + w <= pix->clip_x1 && y + h <= pix->clip_y1)
+   {
+      uint16_t edge = pix->colors[PIX16_C_J_EDGE];
+      uint16_t bevel = pix->colors[PIX16_C_J_BORDER];
+      uint16_t inner = pix->colors[PIX16_C_J_BORDER_LO];
+      uint16_t left[4]  = { edge, bevel, bevel, inner };
+      uint16_t right[4] = { inner, bevel, bevel, edge };
+      int i;
+
+      /* Mirror the four rounded rows at the top and bottom. */
+      for (i = 0; i < 2; i++)
+      {
+         int dy = i ? -1 : 1;
+         int py = i ? y + h - 1 : y;
+         pix16_fill(pix, x + 2, py,          w - 4, 1, edge);
+         pix16_fill(pix, x + 1, py + dy,     w - 2, 1, edge);
+         pix16_fill(pix, x + 3, py + dy,     w - 6, 1, bevel);
+         pix16_fill(pix, x,     py + 2 * dy, w,     1, edge);
+         pix16_fill(pix, x + 2, py + 2 * dy, w - 4, 1, bevel);
+         pix16_fill(pix, x,     py + 3 * dy, w,     1, edge);
+         pix16_fill(pix, x + 1, py + 3 * dy, w - 2, 1, bevel);
+         pix16_fill(pix, x + 4, py + 3 * dy, w - 8, 1, inner);
+      }
+
+      /* Leave the opaque gradient's interior untouched. */
+      for (i = 4; i < h - 4; i++)
+      {
+         uint16_t *row = pix->fb + (size_t)(y + i - pix->fb_y) * pix->fb_stride
+               + (x - pix->fb_x);
+         memcpy(row, left, sizeof(left));
+         memcpy(row + w - 4, right, sizeof(right));
+      }
+   }
+   else
+   {
+      pix16_round_fill(pix, x,     y,     w,     h,     2, pix->colors[PIX16_C_J_EDGE]);
+      pix16_round_fill(pix, x + 1, y + 1, w - 2, h - 2, 2, pix->colors[PIX16_C_J_BORDER]);
+      pix16_round_fill(pix, x + 3, y + 3, w - 6, h - 6, 1, pix->colors[PIX16_C_J_BORDER_LO]);
+   }
    pix16_vgradient(pix, x + 4, y + 4, w - 8, h - 8,
          pix->win_top, pix->win_bot);
 }
