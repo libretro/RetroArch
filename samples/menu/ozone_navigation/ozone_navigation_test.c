@@ -1564,6 +1564,13 @@ static void check_settings_search_right(ozone_handle_t *ozone)
    menu->driver_ctx = &menu_ctx_ozone;
    menu->selection_ptr = 0;
 
+   CHECK(ozone_parse_menu_entry_action(ozone, false, false, MENU_ACTION_LEFT)
+         == MENU_ACTION_ACCESSIBILITY_SPEAK_TITLE,
+         "Left in the sidebar must not edit a filtered setting");
+   CHECK(ozone_parse_menu_entry_action(ozone, false, false, MENU_ACTION_START)
+         == MENU_ACTION_NOOP, "Start in the sidebar must not reset a result");
+   CHECK(ozone_parse_menu_entry_action(ozone, false, false, MENU_ACTION_CANCEL)
+         == MENU_ACTION_CANCEL, "Back reaches the search filter from the sidebar");
    action = ozone_parse_menu_entry_action(ozone, false, false, MENU_ACTION_RIGHT);
    CHECK(!(ozone->flags & OZONE_FLAG_CURSOR_IN_SIDEBAR) &&
          action == MENU_ACTION_ACCESSIBILITY_SPEAK_LABEL,
@@ -1572,6 +1579,15 @@ static void check_settings_search_right(ozone_handle_t *ozone)
          "entering results keeps the query and selection");
    CHECK(ozone_parse_menu_entry_action(ozone, false, false, MENU_ACTION_RIGHT)
          == MENU_ACTION_RIGHT, "second Right reaches the focused setting");
+   CHECK(ozone_parse_menu_entry_action(ozone, false, false, MENU_ACTION_LEFT)
+         == MENU_ACTION_LEFT, "Left reaches the focused setting");
+   CHECK(ozone_parse_menu_entry_action(ozone, false, false, MENU_ACTION_START)
+         == MENU_ACTION_START, "Start still resets a focused setting");
+   ozone->flags |= OZONE_FLAG_CURSOR_IN_SIDEBAR;
+   CHECK(ozone_parse_menu_entry_action(ozone, false, false, MENU_ACTION_OK)
+         == MENU_ACTION_ACCESSIBILITY_SPEAK_LABEL &&
+         !(ozone->flags & OZONE_FLAG_CURSOR_IN_SIDEBAR),
+         "OK enters results without activating a setting");
    menu->entries.list = saved;
    menu->driver_ctx = driver;
    menu->thumbnail_path_data = saved_paths;

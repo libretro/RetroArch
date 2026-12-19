@@ -11018,6 +11018,11 @@ static enum menu_action ozone_parse_menu_entry_action(
                || ((ozone->flags2 & OZONE_FLAG2_IS_QUICK_MENU) && menu_is_running_quick_menu()))
             break;
 
+         /* The first result has a reset callback even before it has focus. */
+         if ((ozone->flags & OZONE_FLAG_CURSOR_IN_SIDEBAR)
+               && menu_settings_search_active())
+            return MENU_ACTION_NOOP;
+
          if (ozone->flags & OZONE_FLAG_CURSOR_IN_SIDEBAR)
          {
             char joined_path[PATH_MAX_LENGTH];
@@ -11335,7 +11340,8 @@ static enum menu_action ozone_parse_menu_entry_action(
       case MENU_ACTION_LEFT:
          ozone->flags &= ~OZONE_FLAG_CURSOR_MODE;
 
-         if (!ozone->show_sidebar || menu_settings_search_active())
+         if (!ozone->show_sidebar || (!(ozone->flags & OZONE_FLAG_CURSOR_IN_SIDEBAR)
+               && menu_settings_search_active()))
             break;
 
          if (ozone->flags & OZONE_FLAG_CURSOR_IN_SIDEBAR)
@@ -14865,7 +14871,8 @@ static void ozone_draw_footer(
          && ozone_scan_available(ozone, selection);
 
    ozone->footer_labels.reset_to_default.show      =
-            !ozone->footer_labels.fullscreen_thumbnails.show
+            !(ozone->flags & OZONE_FLAG_CURSOR_IN_SIDEBAR)
+         && !ozone->footer_labels.fullscreen_thumbnails.show
          && ozone_is_current_entry_settings(selection);
 
    ozone->footer_labels.combo_right.show           =
