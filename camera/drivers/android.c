@@ -154,18 +154,13 @@ typedef struct
 typedef struct android_camera
 {
    /* Java side: the legacy Camera and the SurfaceTexture */
-   jmethodID onCameraInit;
    jmethodID onCameraFree;
    jmethodID onCameraPoll;
    jmethodID onCameraStart;
    jmethodID onCameraStop;
    jmethodID onCameraSetTexture;
-   jmethodID onCameraRawInit;
    jmethodID onCameraPollRaw;
    jmethodID onCameraRawDone;
-   jmethodID onCameraRawWidth;
-   jmethodID onCameraRawHeight;
-   jmethodID onCameraRawRotation;
 
    /* Camera2 session */
    android_camera2_api_t api;
@@ -184,7 +179,7 @@ typedef struct android_camera
    uint32_t *rgb;
    unsigned rgb_dims;
 
-   unsigned dims;        /* requested size, VIDEO_SCALE_PACK; 0 axes free */
+   unsigned dims;        /* requested size, then actual size for legacy NV21 */
    unsigned rotation;
    GLuint tex;
    uint8_t mode;         /* enum android_camera_mode */
@@ -477,20 +472,17 @@ static bool android_java_frame(androidcamera_t *cam, JNIEnv *env,
 {
    struct android_app *android_app = (struct android_app*)g_android;
    jobject obj = NULL;
-   jint w, h, rot;
+   unsigned w = VIDEO_SCALE_W(cam->dims);
+   unsigned h = VIDEO_SCALE_H(cam->dims);
 
    CALL_OBJ_METHOD(env, obj, android_app->activity->clazz, cam->onCameraPollRaw);
    if (!obj)
       return false;
-   CALL_INT_METHOD(env, w,   android_app->activity->clazz, cam->onCameraRawWidth);
-   CALL_INT_METHOD(env, h,   android_app->activity->clazz, cam->onCameraRawHeight);
-   CALL_INT_METHOD(env, rot, android_app->activity->clazz, cam->onCameraRawRotation);
    *arr  = (jbyteArray)obj;
    *base = (*env)->GetByteArrayElements(env, *arr, NULL);
-   if (!*base || w <= 0 || h <= 0)
+   if (!*base)
    {
-      if (*base)
-         (*env)->ReleaseByteArrayElements(env, *arr, *base, JNI_ABORT);
+      JNI_EXCEPTION(env);
       CALL_VOID_METHOD_PARAM(env, android_app->activity->clazz,
             cam->onCameraRawDone, obj);
       (*env)->DeleteLocalRef(env, obj);
@@ -506,7 +498,7 @@ static bool android_java_frame(androidcamera_t *cam, JNIEnv *env,
    f->chroma_step = 2;
    f->width       = (unsigned)w;
    f->height      = (unsigned)h;
-   f->rotation    = (unsigned)rot;
+   f->rotation    = cam->rotation;
    f->flags       = 0;
    return true;
 }
@@ -563,7 +555,8 @@ static void android_camera_deliver(androidcamera_t *cam,
 static void *android_camera_init(const char *device, uint64_t caps,
       unsigned dims)
 {
-   jclass class;
+   jclass class                    = NULL;
+   jmethodID init_method;
    jboolean ok                     = JNI_FALSE;
    androidcamera_t *cam            = NULL;
    JNIEnv *env                     = NULL;
@@ -595,48 +588,76 @@ static void *android_camera_init(const char *device, uint64_t caps,
    if (!class)
       goto dealloc;
 
-   GET_METHOD_ID(env, cam->onCameraInit,        class, "onCameraInit",        "()Z");
-   GET_METHOD_ID(env, cam->onCameraFree,        class, "onCameraFree",        "()V");
-   GET_METHOD_ID(env, cam->onCameraSetTexture,  class, "onCameraSetTexture",  "(I)Z");
-   GET_METHOD_ID(env, cam->onCameraStart,       class, "onCameraStart",       "()V");
-   GET_METHOD_ID(env, cam->onCameraStop,        class, "onCameraStop",        "()V");
-   GET_METHOD_ID(env, cam->onCameraPoll,        class, "onCameraPoll",        "()Z");
-   GET_METHOD_ID(env, cam->onCameraRawInit,     class, "onCameraRawInit",     "(II)Z");
-   GET_METHOD_ID(env, cam->onCameraPollRaw,     class, "onCameraPollRaw",     "()[B");
-   GET_METHOD_ID(env, cam->onCameraRawDone,     class, "onCameraRawDone",     "([B)V");
-   GET_METHOD_ID(env, cam->onCameraRawWidth,    class, "onCameraRawWidth",    "()I");
-   GET_METHOD_ID(env, cam->onCameraRawHeight,   class, "onCameraRawHeight",   "()I");
-   GET_METHOD_ID(env, cam->onCameraRawRotation, class, "onCameraRawRotation", "()I");
-   if (     !cam->onCameraInit || !cam->onCameraFree || !cam->onCameraSetTexture
-         || !cam->onCameraStart || !cam->onCameraStop || !cam->onCameraPoll
-         || !cam->onCameraRawInit || !cam->onCameraPollRaw || !cam->onCameraRawDone
-         || !cam->onCameraRawWidth || !cam->onCameraRawHeight
-         || !cam->onCameraRawRotation)
+   GET_METHOD_ID(env, init_method, class, "onCameraInit", "()Z");
+   if (!init_method)
       goto dealloc;
-
-   /* The permission: asked for when missing, in which case there is
-    * no camera for the core this time round */
-   CALL_BOOLEAN_METHOD(env, ok, android_app->activity->clazz, cam->onCameraInit);
+   CALL_BOOLEAN_METHOD(env, ok, android_app->activity->clazz, init_method);
    if (!ok)
       goto dealloc;
 
    if (cam->mode != ANDROID_CAMERA_TEXTURE)
    {
       if (android_camera2_load(&cam->api) && android_camera2_open(cam))
-         cam->camera2 = 1;
-      else
       {
-         android_camera2_unload(&cam->api);
-         CALL_BOOLEAN_METHOD_PARAM(env, ok, android_app->activity->clazz,
-               cam->onCameraRawInit,
-               (jint)VIDEO_SCALE_W(dims), (jint)VIDEO_SCALE_H(dims));
-         if (!ok)
-            goto dealloc;
+         cam->camera2 = 1;
+         goto ready;
       }
+      android_camera2_unload(&cam->api);
    }
+
+   GET_METHOD_ID(env, cam->onCameraFree,  class, "onCameraFree",  "()V");
+   GET_METHOD_ID(env, cam->onCameraStart, class, "onCameraStart", "()V");
+   GET_METHOD_ID(env, cam->onCameraStop,  class, "onCameraStop",  "()V");
+   if (!cam->onCameraFree || !cam->onCameraStart || !cam->onCameraStop)
+      goto dealloc;
+
+   if (cam->mode == ANDROID_CAMERA_TEXTURE)
+   {
+      GET_METHOD_ID(env, cam->onCameraSetTexture, class, "onCameraSetTexture", "(I)Z");
+      GET_METHOD_ID(env, cam->onCameraPoll,       class, "onCameraPoll",       "()Z");
+      if (!cam->onCameraSetTexture || !cam->onCameraPoll)
+         goto dealloc;
+   }
+   else
+   {
+      jmethodID width_method, height_method, rotation_method;
+      jint w, h, rot;
+
+      GET_METHOD_ID(env, init_method,          class, "onCameraRawInit",     "(II)Z");
+      GET_METHOD_ID(env, cam->onCameraPollRaw, class, "onCameraPollRaw",     "()[B");
+      GET_METHOD_ID(env, cam->onCameraRawDone, class, "onCameraRawDone",     "([B)V");
+      GET_METHOD_ID(env, width_method,         class, "onCameraRawWidth",    "()I");
+      GET_METHOD_ID(env, height_method,        class, "onCameraRawHeight",   "()I");
+      GET_METHOD_ID(env, rotation_method,      class, "onCameraRawRotation", "()I");
+      if (!init_method || !cam->onCameraPollRaw || !cam->onCameraRawDone
+            || !width_method || !height_method || !rotation_method)
+         goto dealloc;
+
+      CALL_BOOLEAN_METHOD_PARAM(env, ok, android_app->activity->clazz,
+            init_method, (jint)VIDEO_SCALE_W(dims), (jint)VIDEO_SCALE_H(dims));
+      if (!ok)
+         goto dealloc;
+
+      /* The preview size and sensor orientation stay fixed until free. */
+      CALL_INT_METHOD(env, w,   android_app->activity->clazz, width_method);
+      CALL_INT_METHOD(env, h,   android_app->activity->clazz, height_method);
+      CALL_INT_METHOD(env, rot, android_app->activity->clazz, rotation_method);
+      if (w <= 0 || h <= 0 || !VIDEO_SCALE_FITS(w, h))
+      {
+         CALL_VOID_METHOD(env, android_app->activity->clazz, cam->onCameraFree);
+         goto dealloc;
+      }
+      cam->dims     = VIDEO_SCALE_PACK(w, h);
+      cam->rotation = (unsigned)rot;
+   }
+
+ready:
+   (*env)->DeleteLocalRef(env, class);
    return cam;
 
 dealloc:
+   if (class)
+      (*env)->DeleteLocalRef(env, class);
    free(cam);
    return NULL;
 }
