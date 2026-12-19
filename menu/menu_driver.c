@@ -510,10 +510,18 @@ size_t menu_file_browser_stem_length(const char *path, menu_file_list_cbs_t *cbs
 
 /* Rewrites the drawn label only; the entry path is left alone. */
 static void menu_file_browser_format_display_name(const char *path,
-      menu_file_list_cbs_t *cbs, char *s, size_t len)
+      menu_file_list_cbs_t *cbs, char *s, size_t len, bool borrowed)
 {
    size_t _len;
    size_t stem_len = menu_file_browser_stem_length(path, cbs);
+   /* An extensionless name is already ready to draw unless it needs
+    * a disambiguating hint. Other callers still need the owned label. */
+   if (borrowed && !path[stem_len]
+         && cbs->file_extension_state == MENU_FILE_BROWSER_EXTENSION_STATE_HIDDEN)
+   {
+      s[0] = '\0';
+      return;
+   }
    _len     = (stem_len < len) ? stem_len : len - 1;
    memcpy(s, path, _len);
    s[_len] = '\0';
@@ -690,7 +698,7 @@ static const char *menu_entry_resolve(menu_entry_t *entry, size_t stack_idx,
          if (cbs->file_extension_state != MENU_FILE_BROWSER_EXTENSION_STATE_FULL
                && path && *path)
             menu_file_browser_format_display_name(path, cbs,
-                  entry->rich_label, sizeof(entry->rich_label));
+                  entry->rich_label, sizeof(entry->rich_label), display_path == path);
          else
             cbs->action_label(list, entry->type, (unsigned)i,
                   label, path, entry->rich_label, sizeof(entry->rich_label));

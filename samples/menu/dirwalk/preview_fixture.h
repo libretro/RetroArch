@@ -106,6 +106,12 @@ static bool RETRO_CALLCONV preview_fixture_read(struct retro_vfs_dir_handle *dir
       strcpy(preview_fixture_dir.name, "fresh.rom");
    if (preview_fixture_case_pair && pos == 255)
       strcpy(preview_fixture_dir.name, "Z_0017.rom");
+   if (preview_fixture_duplicate_names && pos == PREVIEW_FIXTURE_COUNT - 7)
+      strcpy(preview_fixture_dir.name, "LICENSE");
+   if (preview_fixture_duplicate_names && pos == PREVIEW_FIXTURE_COUNT - 6)
+      strcpy(preview_fixture_dir.name, "LICENSE.rom");
+   if (preview_fixture_duplicate_names && pos == PREVIEW_FIXTURE_COUNT - 5)
+      strcpy(preview_fixture_dir.name, "README");
    /* Both stems hash to 0x7c7d87ce with FNV-1a. Neither needs a hint. */
    if (preview_fixture_duplicate_names && pos == PREVIEW_FIXTURE_COUNT - 4)
       strcpy(preview_fixture_dir.name, "a_v4s32c.rom");

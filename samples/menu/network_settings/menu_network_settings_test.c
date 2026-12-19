@@ -487,7 +487,7 @@ static void smb_progressive_browser(enum menu_action completion_action,
    bool overflow = search && string_is_equal(search, "_00");
    size_t preview_size = overflow ? 102 : (narrow || sparse) ? 12 : 258;
    size_t final_size = overflow ? 103 : sparse ? 13 : narrow ? 11
-         : PREVIEW_FIXTURE_COUNT + 1 - (search ? 1 : 0);
+         : PREVIEW_FIXTURE_COUNT + 1 - (search ? 3 : 0); /* README, LICENSE and .bin */
    file_list_t *buf;
    bool threaded = task_queue_is_threaded();
    bool filter_extensions = settings->bools.menu_navigation_browser_filter_supported_extensions_enable;
@@ -687,12 +687,28 @@ static void smb_progressive_browser(enum menu_action completion_action,
    {
       bool correct = true;
       bool saw_case_pair = false;
+      bool saw_readme = false;
+      bool saw_hint = false;
       for (index = 0; buf && index < buf->size; index++)
       {
          menu_file_list_cbs_t *cbs = (menu_file_list_cbs_t*)buf->list[index].actiondata;
          const char *name = buf->list[index].path;
          unsigned expected = extension_mode == MENU_FILE_BROWSER_EXTENSION_DISPLAY_ALWAYS
             ? MENU_FILE_BROWSER_EXTENSION_STATE_FULL : MENU_FILE_BROWSER_EXTENSION_STATE_HIDDEN;
+         if (string_is_equal(name, "README"))
+         {
+            menu_entry_t entry;
+            MENU_ENTRY_INITIALIZE(entry);
+            entry.flags = MENU_ENTRY_FLAG_PATH_ENABLED | MENU_ENTRY_FLAG_RICH_LABEL_ENABLED;
+            saw_readme = menu_entry_get_draw(&entry, index, buf) == name
+                  && !entry.rich_label[0] && !entry.path[0];
+            if (extension_mode != MENU_FILE_BROWSER_EXTENSION_DISPLAY_ALWAYS)
+            {
+               menu_entry_get(&entry, 0, index, buf, true);
+               if (!string_is_equal(entry.rich_label, name))
+                  correct = false;
+            }
+         }
          if (string_is_equal(name, "Z_0017.rom"))
             saw_case_pair = true;
          if (!cbs || buf->list[index].type == FILE_TYPE_PARENT_DIRECTORY)
@@ -700,6 +716,22 @@ static void smb_progressive_browser(enum menu_action completion_action,
          if (extension_mode == MENU_FILE_BROWSER_EXTENSION_DISPLAY_DUPLICATES_ONLY
                && (!search || sparse || overflow) && name && !strncmp(name, "a_001same.", 10))
             expected = MENU_FILE_BROWSER_EXTENSION_STATE_HINT;
+         if (!search && extension_mode == MENU_FILE_BROWSER_EXTENSION_DISPLAY_DUPLICATES_ONLY
+               && (string_is_equal(name, "LICENSE") || string_is_equal(name, "LICENSE.rom")))
+         {
+            menu_entry_t entry;
+            char hint[256];
+            expected = MENU_FILE_BROWSER_EXTENSION_STATE_HINT;
+            MENU_ENTRY_INITIALIZE(entry);
+            entry.flags = MENU_ENTRY_FLAG_PATH_ENABLED | MENU_ENTRY_FLAG_RICH_LABEL_ENABLED;
+            menu_entry_get_draw(&entry, index, buf);
+            snprintf(hint, sizeof(hint), "LICENSE (%s)", string_is_equal(name, "LICENSE")
+                  ? msg_hash_to_str(MENU_ENUM_LABEL_VALUE_NO_EXTENSION) : "rom");
+            if (!string_is_equal(entry.rich_label, hint))
+               correct = false;
+            if (string_is_equal(name, "LICENSE"))
+               saw_hint = true;
+         }
          if (cbs->file_extension_state != expected)
             correct = false;
          if (name && (string_is_equal(name, "z_0017.rom")
@@ -730,6 +762,10 @@ static void smb_progressive_browser(enum menu_action completion_action,
             }
          }
       }
+      if (!search && extension_mode == MENU_FILE_BROWSER_EXTENSION_DISPLAY_DUPLICATES_ONLY)
+         CHECK(saw_hint, "duplicate stems include an extensionless file");
+      if (!search)
+         CHECK(saw_readme, "draw borrows an unchanged extensionless name");
       if (preview_fixture_case_pair)
          CHECK(saw_case_pair, "SMB publication includes the case variant of the selected file");
       CHECK(correct, "staged SMB rows preserve extension display and duplicate hints");
