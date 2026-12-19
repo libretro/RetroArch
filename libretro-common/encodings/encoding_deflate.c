@@ -521,9 +521,8 @@ static int rinf_start_phase(int wrap)
 struct rinf_huff
 {
    /* Canonical decode for the slow path. */
-   uint16_t firstcode[RINF_MAX_BITS + 1];  /* first canonical code of len  */
-   int      firstsym[RINF_MAX_BITS + 1];   /* symbol index of that code    */
-   uint16_t maxcode[RINF_MAX_BITS + 2];    /* first code >= this is too big */
+   uint16_t offset[RINF_MAX_BITS + 1];  /* code minus canonical symbol index */
+   uint16_t maxcode[RINF_MAX_BITS + 1]; /* exclusive upper bound for length */
 };
 
 struct rinflate
@@ -774,18 +773,17 @@ static int rinf_build(struct rinflate *s, const uint8_t *lengths, int num,
    k    = 0;
    for (i = 1; i <= RINF_MAX_BITS; i++)
    {
-      next_sym[i]      = k;
-      h->firstcode[i]  = (uint16_t)code;
-      h->firstsym[i]   = k;
-      code            += sizes[i];
-      /* maxcode[i]: codes of length i are in [firstcode, firstcode+sizes) */
-      h->maxcode[i]    = (uint16_t)code;
-      code           <<= 1;
-      k               += sizes[i];
+      /* Within a length, code and symbol index advance together. */
+      next_sym[i]   = k;
+      h->offset[i]  = (uint16_t)(code - k);
+      code         += sizes[i];
+      h->maxcode[i] = (uint16_t)code;
+      code        <<= 1;
+      k            += sizes[i];
    }
-   h->maxcode[RINF_MAX_BITS + 1] = 0xffff;
 
-   /* Each length owns a contiguous range in canonical order. */
+   /* After sorting, next_sym[len] is the exclusive end of this
+    * length's range and the start of the next one. */
    for (i = 0; i < num; i++)
    {
       int len = lengths[i];
@@ -803,7 +801,7 @@ static int rinf_build(struct rinflate *s, const uint8_t *lengths, int num,
       for (i = 0; i < k; i++)
       {
          int len = lengths[value[i]];
-         int c   = h->firstcode[len] + (i - h->firstsym[len]);
+         int c   = h->offset[len] + i;
          int rev = rinf_rev8[c] >> (8 - len);
          uint32_t sym = value[i];
          uint32_t entry = (sym << 16) | ((len + extra[sym]) << 4) | len;
@@ -833,19 +831,17 @@ static int rinf_build(struct rinflate *s, const uint8_t *lengths, int num,
     * whole above and the copies keep its gaps zero. */
    {
       int cur = 1;   /* entries the table currently spans */
-      int len;
+      int len, pos = 0;
       for (len = 1; len <= fast_bits; len++)
       {
-         int k, end;
          /* Only shorter codes need to be replicated. */
-         if (h->firstsym[len])
+         if (pos)
             memcpy(pfast + cur, pfast, (size_t)cur * sizeof(pfast[0]));
          cur <<= 1;
-         end = h->firstsym[len] + sizes[len];
-         for (k = h->firstsym[len]; k < end; k++)
+         for (; pos < next_sym[len]; pos++)
          {
-            int sym = value[k];
-            int c   = h->firstcode[len] + (k - h->firstsym[len]);
+            int sym = value[pos];
+            int c   = h->offset[len] + pos;
             /* the 'len' bits of c in reading order */
             int rev = ((rinf_rev8[c & 0xff] << 8) | rinf_rev8[(c >> 8) & 0xff])
                     >> (16 - len);
@@ -853,16 +849,15 @@ static int rinf_build(struct rinflate *s, const uint8_t *lengths, int num,
          }
       }
       /* All k symbols fit if none remain after the last fast level. */
-      if (h->firstsym[fast_bits + 1] == k)
+      if (pos == k)
          return 1;
       /* Codes longer than the table: their prefix entry says "slow
        * path". */
       for (len = fast_bits + 1; len <= RINF_MAX_BITS; len++)
       {
-         int k, end = h->firstsym[len] + sizes[len];
-         for (k = h->firstsym[len]; k < end; k++)
+         for (; pos < next_sym[len]; pos++)
          {
-            int c   = h->firstcode[len] + (k - h->firstsym[len]);
+            int c   = h->offset[len] + pos;
             int rev = (((rinf_rev8[c & 0xff] << 8) | rinf_rev8[(c >> 8) & 0xff])
                     >> (16 - len)) & ((1 << fast_bits) - 1);
             pfast[rev] = 0;
@@ -924,7 +919,7 @@ static int rinf_decode(struct rinflate *s, struct rinf_huff *h)
       cur = rev;
       if (cur < h->maxcode[len])
       {
-         sym = h->firstsym[len] + (cur - h->firstcode[len]);
+         sym = cur - h->offset[len];
          s->bitbuf >>= len;
          s->bitcnt  -= len;
          return h == &s->distcode ? s->dist_value[sym] : s->len_value[sym];
