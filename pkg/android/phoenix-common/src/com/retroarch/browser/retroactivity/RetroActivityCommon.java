@@ -104,11 +104,44 @@ public class RetroActivityCommon extends NativeActivity
          return clip != null && clip.getItemCount() == 1 ? clip.getItemAt(0).getUri() : null;
       }
 
+      /* Snapshot removable mounts once per paste, only when needed. A
+       * cloned filesystem can give two mounted drives the same UUID. */
+      private Map<String, File> removable;
+
+      private static class MountedVolumes
+      {
+         static void collect(RetroActivityCommon activity, Map<String, File> roots)
+         {
+            try
+            {
+               StorageManager manager = (StorageManager)activity.getSystemService(Context.STORAGE_SERVICE);
+               if (manager == null)
+                  return;
+               for (StorageVolume volume : manager.getStorageVolumes())
+               {
+                  if (volume == null || !volume.isRemovable() || volume.isPrimary())
+                     continue;
+                  String uuid = volume.getUuid();
+                  File root = volume.getDirectory();
+                  if (uuid == null || uuid.isEmpty() || root == null || !root.isAbsolute())
+                     continue;
+                  String key = uuid.toLowerCase(Locale.ROOT);
+                  roots.put(key, roots.containsKey(key) ? null : root);
+               }
+            }
+            catch (RuntimeException e)
+            {
+               /* A mount changed during enumeration. Do not use partial results. */
+               roots.clear();
+            }
+         }
+      }
+
       /* Only Android's external storage provider uses this mapping.
        * Build a candidate for comparison with existing Tiles rows without
        * querying the provider, resolving symlinks or opening the document. */
       @SuppressWarnings("deprecation")
-      private static String localPath(Uri uri)
+      private String localPath(RetroActivityCommon activity, Uri uri)
       {
          String host = uri.getAuthority();
          if ("file".equals(uri.getScheme()))
@@ -127,19 +160,34 @@ public class RetroActivityCommon extends NativeActivity
          {
             String tree = parts.get(1);
             id = parts.get(3);
-            if (!tree.startsWith("primary:") ||
-                  !id.startsWith(tree.equals("primary:") ? tree : tree + "/"))
+            int colon = tree.indexOf(':');
+            if (colon <= 0 || !id.startsWith(colon == tree.length() - 1 ? tree : tree + "/"))
                return null;
          }
          else
             return null;
-         if (!id.startsWith("primary:"))
+         int separator = id.indexOf(':');
+         if (separator <= 0)
             return null;
-         String relative = id.substring("primary:".length());
+         String volume = id.substring(0, separator);
+         String relative = id.substring(separator + 1);
          for (String part : relative.split("/", -1))
             if (part.isEmpty() || ".".equals(part) || "..".equals(part))
                return null;
-         File root = Environment.getExternalStorageDirectory();
+         File root;
+         if ("primary".equals(volume))
+            root = Environment.getExternalStorageDirectory();
+         else
+         {
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R)
+               return null;
+            if (removable == null)
+            {
+               removable = new HashMap<String, File>();
+               MountedVolumes.collect(activity, removable);
+            }
+            root = removable.get(volume.toLowerCase(Locale.ROOT));
+         }
          return root == null ? null : new File(root, relative).getAbsolutePath();
       }
 
@@ -148,13 +196,14 @@ public class RetroActivityCommon extends NativeActivity
          android.content.ClipData clip = primary(activity);
          if (clip == null)
             return null;
+         ClipboardUris resolver = new ClipboardUris();
          StringBuilder paths = new StringBuilder();
          for (int i = 0; i < clip.getItemCount(); i++)
          {
             Uri uri = clip.getItemAt(i).getUri();
             if (uri == null)
                continue;
-            String path = localPath(uri);
+            String path = resolver.localPath(activity, uri);
             /* An empty native result suppresses text coercion for provider
              * URIs. Only a text-only clipboard should use the text reader. */
             if (path == null || !path.startsWith("/") || path.indexOf('\0') >= 0 ||
