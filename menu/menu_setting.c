@@ -2128,6 +2128,24 @@ static rarch_setting_t setting_group_setting(
    return result;
 }
 
+static void general_write_handler(rarch_setting_t *setting);
+static void general_read_handler(rarch_setting_t *setting);
+
+/* Descriptor rows share the default handlers. Only custom rows need
+ * a separate entry in the callback pool. */
+static VIDEO_NOINLINE const setting_actions_t *setting_default_actions(
+      const setting_actions_t *defaults,
+      change_handler_t change, change_handler_t read)
+{
+   setting_actions_t actions;
+   if (change == defaults->change && read == defaults->read)
+      return defaults;
+   actions        = *defaults;
+   actions.change = change;
+   actions.read   = read;
+   return settings_actions_intern(&actions);
+}
+
 /**
  * setting_float_setting:
  * @name               : name of setting.
@@ -2151,6 +2169,15 @@ static rarch_setting_t setting_float_setting(const char* name,
       change_handler_t change_handler, change_handler_t read_handler,
       bool dont_use_enum_idx)
 {
+   static const setting_actions_t defaults = {
+      setting_generic_action_ok_default,
+      setting_generic_action_start_default,
+      setting_generic_action_ok_default,
+      setting_fraction_action_left_default,
+      setting_fraction_action_right_default,
+      general_write_handler, general_read_handler,
+      setting_get_string_representation_st_float
+   };
    rarch_setting_t result = {0};
 
    result.type                      = ST_FLOAT;
@@ -2167,19 +2194,7 @@ static rarch_setting_t setting_float_setting(const char* name,
    if (dont_use_enum_idx)
       result.flags |= SD_FLAG_DONT_USE_ENUM_IDX_REPRESENTATION;
 
-   {
-      setting_actions_t _t;
-      memset(&_t, 0, sizeof(_t));
-      _t.ok = setting_generic_action_ok_default;
-      _t.start = setting_generic_action_start_default;
-      _t.sel = setting_generic_action_ok_default;
-      _t.left = setting_fraction_action_left_default;
-      _t.right = setting_fraction_action_right_default;
-      _t.change = change_handler;
-      _t.read = read_handler;
-      _t.repr = &setting_get_string_representation_st_float;
-      result.actions = settings_actions_intern(&_t);
-   }
+   result.actions = setting_default_actions(&defaults, change_handler, read_handler);
    return result;
 }
 
@@ -2205,6 +2220,15 @@ static rarch_setting_t setting_uint_setting(const char* name,
       change_handler_t change_handler, change_handler_t read_handler,
       bool dont_use_enum_idx)
 {
+   static const setting_actions_t defaults = {
+      setting_generic_action_ok_default,
+      setting_generic_action_start_default,
+      setting_generic_action_ok_default,
+      setting_uint_action_left_default,
+      setting_uint_action_right_default,
+      general_write_handler, general_read_handler,
+      setting_get_string_representation_uint
+   };
    rarch_setting_t result = {0};
 
    result.type                      = ST_UINT;
@@ -2219,19 +2243,7 @@ static rarch_setting_t setting_uint_setting(const char* name,
    if (dont_use_enum_idx)
       result.flags |= SD_FLAG_DONT_USE_ENUM_IDX_REPRESENTATION;
 
-   {
-      setting_actions_t _t;
-      memset(&_t, 0, sizeof(_t));
-      _t.ok = setting_generic_action_ok_default;
-      _t.start = setting_generic_action_start_default;
-      _t.sel = setting_generic_action_ok_default;
-      _t.left = setting_uint_action_left_default;
-      _t.right = setting_uint_action_right_default;
-      _t.change = change_handler;
-      _t.read = read_handler;
-      _t.repr = &setting_get_string_representation_uint;
-      result.actions = settings_actions_intern(&_t);
-   }
+   result.actions = setting_default_actions(&defaults, change_handler, read_handler);
    return result;
 }
 
@@ -2555,6 +2567,15 @@ static rarch_setting_t setting_bool_setting(const char* name,
       change_handler_t change_handler, change_handler_t read_handler,
       bool dont_use_enum_idx)
 {
+   static const setting_actions_t defaults = {
+      setting_bool_action_ok_default,
+      setting_generic_action_start_default,
+      setting_generic_action_ok_default,
+      setting_bool_action_ok_default,
+      setting_bool_action_ok_default,
+      general_write_handler, general_read_handler,
+      setting_get_string_representation_st_bool
+   };
    rarch_setting_t result = {0};
 
    result.type                      = ST_BOOL;
@@ -2569,19 +2590,7 @@ static rarch_setting_t setting_bool_setting(const char* name,
    if (dont_use_enum_idx)
       result.flags |= SD_FLAG_DONT_USE_ENUM_IDX_REPRESENTATION;
 
-   {
-      setting_actions_t _t;
-      memset(&_t, 0, sizeof(_t));
-      _t.ok = setting_bool_action_ok_default;
-      _t.start = setting_generic_action_start_default;
-      _t.sel = setting_generic_action_ok_default;
-      _t.left = setting_bool_action_ok_default;
-      _t.right = setting_bool_action_ok_default;
-      _t.change = change_handler;
-      _t.read = read_handler;
-      _t.repr = &setting_get_string_representation_st_bool;
-      result.actions = settings_actions_intern(&_t);
-   }
+   result.actions = setting_default_actions(&defaults, change_handler, read_handler);
    return result;
 }
 
@@ -2607,6 +2616,15 @@ static rarch_setting_t setting_int_setting(const char* name,
       change_handler_t change_handler, change_handler_t read_handler,
       bool dont_use_enum_idx)
 {
+   static const setting_actions_t defaults = {
+      setting_generic_action_ok_default,
+      setting_generic_action_start_default,
+      setting_generic_action_ok_default,
+      setting_int_action_left_default,
+      setting_int_action_right_default,
+      general_write_handler, general_read_handler,
+      setting_get_string_representation_int
+   };
    rarch_setting_t result = {0};
 
    result.type                      = ST_INT;
@@ -2621,19 +2639,7 @@ static rarch_setting_t setting_int_setting(const char* name,
    if (dont_use_enum_idx)
       result.flags |= SD_FLAG_DONT_USE_ENUM_IDX_REPRESENTATION;
 
-   {
-      setting_actions_t _t;
-      memset(&_t, 0, sizeof(_t));
-      _t.ok = setting_generic_action_ok_default;
-      _t.start = setting_generic_action_start_default;
-      _t.sel = setting_generic_action_ok_default;
-      _t.left = setting_int_action_left_default;
-      _t.right = setting_int_action_right_default;
-      _t.change = change_handler;
-      _t.read = read_handler;
-      _t.repr = &setting_get_string_representation_int;
-      result.actions = settings_actions_intern(&_t);
-   }
+   result.actions = setting_default_actions(&defaults, change_handler, read_handler);
    return result;
 }
 
