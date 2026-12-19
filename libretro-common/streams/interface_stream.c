@@ -484,33 +484,41 @@ static int64_t intfstream_buffered_read_miss(intfstream_internal_t *intf,
 static INLINE void intfstream_copy_resident(uint8_t *dst,
       const uint8_t *src, size_t n)
 {
-   if (n > 64)
+   if (n > 128)
       memcpy(dst, src, n);
-   else if (n > 32)
+   else if (n <= 16)
    {
-      memcpy(dst, src, 32);
-      memcpy(dst + n - 32, src + n - 32, 32);
+      if (n > 8)
+      {
+         memcpy(dst, src, 8);
+         memcpy(dst + n - 8, src + n - 8, 8);
+      }
+      else if (n >= 4)
+      {
+         memcpy(dst, src, 4);
+         memcpy(dst + n - 4, src + n - 4, 4);
+      }
+      else
+      {
+         dst[0] = src[0];
+         dst[n >> 1] = src[n >> 1];
+         dst[n - 1] = src[n - 1];
+      }
    }
-   else if (n > 16)
+   else if (n <= 32)
    {
       memcpy(dst, src, 16);
       memcpy(dst + n - 16, src + n - 16, 16);
    }
-   else if (n > 8)
+   else if (n <= 64)
    {
-      memcpy(dst, src, 8);
-      memcpy(dst + n - 8, src + n - 8, 8);
-   }
-   else if (n >= 4)
-   {
-      memcpy(dst, src, 4);
-      memcpy(dst + n - 4, src + n - 4, 4);
+      memcpy(dst, src, 32);
+      memcpy(dst + n - 32, src + n - 32, 32);
    }
    else
    {
-      dst[0] = src[0];
-      dst[n >> 1] = src[n >> 1];
-      dst[n - 1] = src[n - 1];
+      memcpy(dst, src, 64);
+      memcpy(dst + n - 64, src + n - 64, 64);
    }
 }
 
