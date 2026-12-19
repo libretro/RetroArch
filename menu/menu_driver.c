@@ -16671,37 +16671,60 @@ unsigned menu_button_glyph_write(void *data, gfx_display_mesh_vertex_t *vertices
    float dx = unit * 2 / hint->width;
    float dy = unit * 2 / hint->height;
    gfx_display_mesh_vertex_t v;
+   float outer_x, outer_y, inner_x, inner_y;
    unsigned edge, out = 0;
+   unsigned connected = hint->ring;
+   const uint8_t (*outline)[8] = menu_button_ring;
 
+   /* Circle, Square and Triangle share endpoints around the entire
+    * outline. Letters share them only around the enclosing ring. */
+   if (hint->id == MENU_SYMBOL_CIRCLE || hint->id == MENU_SYMBOL_SQUARE
+         || hint->id == MENU_SYMBOL_TRIANGLE)
+   {
+      connected = hint->strokes;
+      outline = hint->symbol;
+   }
+   if (!hint->strokes)
+      return 0;
    v.z = 0;
    v.u = v.v = 0;
    memcpy(v.rgba, hint->rgba, sizeof(v.rgba));
-   /* The display consumes this stream synchronously. Write straight into
-    * its lend; there is no intermediate vertex or image buffer. */
+   outer_x = x + outline[0][0] * dx;
+   outer_y = y - outline[0][1] * dy;
+   inner_x = x + outline[0][4] * dx;
+   inner_y = y - outline[0][5] * dy;
+
    for (edge = 0; edge < hint->strokes; edge++)
    {
-      const uint8_t *stroke = edge < hint->ring ? menu_button_ring[edge]
-            : hint->symbol[edge - hint->ring];
-      float x1 = x + stroke[2] * dx;
-      float y1 = y - stroke[3] * dy;
+      const uint8_t *stroke;
+      if (edge < connected)
+         stroke = outline[edge];
+      else
+      {
+         stroke = hint->symbol[edge - connected];
+         outer_x = x + stroke[0] * dx;
+         outer_y = y - stroke[1] * dy;
+         inner_x = x + stroke[4] * dx;
+         inner_y = y - stroke[5] * dy;
+      }
 
-      /* Emit corners 0,1,2 and 2,1,3 in order without reading back
-       * from a potentially write-only driver mapping. */
-      v.x = x + stroke[0] * dx;
-      v.y = y - stroke[1] * dy;
+      /* Write both triangles in order without reading back from
+       * the potentially write-only driver mapping. */
+      v.x = outer_x;
+      v.y = outer_y;
       vertices[out++] = v;
-      v.x = x1;
-      v.y = y1;
+      v.x = outer_x = x + stroke[2] * dx;
+      v.y = outer_y = y - stroke[3] * dy;
       vertices[out++] = v;
-      v.x = x + stroke[4] * dx;
-      v.y = y - stroke[5] * dy;
+      v.x = inner_x;
+      v.y = inner_y;
       vertices[out++] = v;
       vertices[out++] = v;
-      v.x = x1;
-      v.y = y1;
+      v.x = outer_x;
+      v.y = outer_y;
       vertices[out++] = v;
-      v.x = x + stroke[6] * dx;
-      v.y = y - stroke[7] * dy;
+      v.x = inner_x = x + stroke[6] * dx;
+      v.y = inner_y = y - stroke[7] * dy;
       vertices[out++] = v;
    }
    return out;
