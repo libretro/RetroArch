@@ -1035,6 +1035,43 @@ static void nearest_mono_case(void)
    nearest_resampler_int16_free(ref);
    nearest_resampler_int16_free(mic.resampler_data_int16);
 
+   {
+      float src[31], pair[62], result[256];
+      mic.resampler_data_int16 = NULL;
+      mic.resampler_data = nearest_resampler.init(NULL, 1.0, 0, 0);
+      ref = nearest_resampler.init(NULL, 1.0, 0, 0);
+      if (!ref || !mic.resampler_data || !retro_spsc_init(&mic.outgoing_samples, 64))
+         abort();
+      for (pass = 0; pass < 160; pass++)
+      {
+         struct resampler_data data = {0};
+         size_t cap = pass % 17;
+         size_t direct, queued, sent;
+         for (i = 0; i < 31; i++)
+            src[i] = pair[2*i] = pair[2*i+1] =
+                  ((int)((i * 13 + pass) % 39) - 19) * 0.0625f + 0.5f / 32768;
+         data.data_in = pair;
+         data.data_out = result;
+         data.input_frames = 31;
+         data.ratio = ratios[pass % 5];
+         nearest_resampler.process(ref, &data);
+         direct = MIN(cap, data.output_frames);
+         queued = MIN(32, data.output_frames - direct);
+         sent = microphone_nearest_mono(&mic, src, 31, data.ratio, cap ? got : NULL, cap);
+         if (sent != (cap ? direct : queued)
+               || retro_spsc_read_avail(&mic.outgoing_samples) != queued * sizeof(*got)
+               || retro_spsc_read(&mic.outgoing_samples, got + direct, queued * sizeof(*got))
+                     != queued * sizeof(*got))
+            bad++;
+         for (i = 0; i < direct + queued; i++)
+            if (got[i] != audio_float_to_s16_sat(result[2*i]))
+               bad++;
+      }
+      retro_spsc_free(&mic.outgoing_samples);
+      nearest_resampler.free(ref);
+      nearest_resampler.free(mic.resampler_data);
+   }
+
    mdev_rate = 44100;
    mdev_resampler = "nearest";
    if (!mic_up(32))
@@ -1044,6 +1081,14 @@ static void nearest_mono_case(void)
          || mic_driver_st.input_frames_length != AUDIO_CHUNK_SIZE_NONBLOCKING * sizeof(int16_t))
       bad++;
    mic_down();
+   mdev_float = true;
+   if (!mic_up(32))
+      abort();
+   if (the_mic->resampler != &nearest_resampler || mic_driver_st.dual_mono_frames
+         || mic_driver_st.input_frames_length != AUDIO_CHUNK_SIZE_NONBLOCKING * sizeof(float))
+      bad++;
+   mic_down();
+   mdev_float = false;
    mdev_rate = 0;
    mdev_resampler = "sinc";
    if (bad)

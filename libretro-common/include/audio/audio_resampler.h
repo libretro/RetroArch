@@ -243,6 +243,11 @@ extern retro_resampler_t CC_resampler;
 #endif
 extern retro_resampler_t nearest_resampler;
 
+/* Resume at *input if capacity runs out during a repeated sample.
+ * A NULL destination advances through all remaining input without stores. */
+size_t nearest_resampler_float_mono_s16(void *state, const float **input,
+      size_t *frames, double ratio, int16_t *dst, size_t capacity);
+
 /* The deterministic integer counterpart of a float backend. Zeroed
  * where the named backend has no int16 implementation, which is the
  * caller's signal to keep the float path. */
