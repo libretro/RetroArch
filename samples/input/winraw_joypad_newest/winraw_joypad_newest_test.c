@@ -495,6 +495,32 @@ int main(void)
       }
       winraw_joypad_parse_held();
 
+      /* The second report for ID 4 needs no additional slot.
+       * ID 1 can still be replaced without flushing ID 3. */
+      {
+         BYTE repeated[] = { 4, 0, 0, 0,  2, 8, 0, 0,
+                             4, 6, 0, 0,  1, 9, 0, 0 };
+         next_record.hid.dwCount = 4;
+         memcpy(next_record.bytes + offsetof(RAWHID, bRawData),
+               repeated, sizeof(repeated));
+         report_copies = 0;
+         winraw_joypad_take_hid(HELD, packet, 4, 3, &next_record.hid);
+         winraw_joypad_take_hid(HELD, next_record.hid.bRawData, 4, 4, NULL);
+         if (report_copies != 4 || held->count != 4
+               || held->data[held->order[0]][1] != 7
+               || held->data[held->order[1]][1] != 8
+               || held->data[held->order[2]][1] != 6
+               || held->data[held->order[3]][1] != 9)
+         {
+            printf("FAIL: repeated successor ID needed %u copies\n", report_copies);
+            failures++;
+         }
+         winraw_joypad_parse_held();
+         next_record.hid.dwCount = 2;
+         memcpy(next_record.bytes + offsetof(RAWHID, bRawData),
+               updates, sizeof(updates));
+      }
+
       /* IDs 2 and 4 are already held. Updating 2 cannot flush
        * the full set before the replacement of ID 1 arrives. */
       {

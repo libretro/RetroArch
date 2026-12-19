@@ -2091,7 +2091,7 @@ static INLINE void winraw_joypad_hold_report(int slot, const BYTE *report,
    }
 }
 
-/* Charge each unmatched ID against the original free slots. A
+/* Charge each distinct new ID against the original free slots. A
  * replacement still occupies its slot in the next record, so it
  * cannot make room for a new ID before a fifth-ID flush. */
 static void winraw_joypad_drop_replaced(winraw_joypad_held_t *held,
@@ -2124,6 +2124,15 @@ static void winraw_joypad_drop_replaced(winraw_joypad_held_t *held,
                break;
          if (i == pending->owned)
          {
+            /* A repeated ID already has a slot, even if its
+             * borrowed report was dropped earlier in this scan. */
+            const BYTE *prior;
+            for (prior = following->bRawData; prior != data;
+                  prior += following->dwSizeHid)
+               if (prior[0] == data[0])
+                  break;
+            if (prior != data)
+               continue;
             if (!spare)
                return;
             spare--;
