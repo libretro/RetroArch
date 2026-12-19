@@ -87,6 +87,55 @@ void nearest_resampler_int16_process(void *re_,
    data->output_frames = (size_t)((outp - outp_first) >> 1);
 }
 
+size_t nearest_resampler_int16_mono(void *re_, const int16_t **input,
+      size_t *frames, double ratio, int16_t *out, size_t capacity)
+{
+   nearest_resampler_int16_t *re = (nearest_resampler_int16_t*)re_;
+   const int64_t one = (int64_t)1 << NEAREST_I16_FRAC_BITS;
+   const int16_t *in = *input;
+   size_t left = *frames, written = 0;
+   int64_t step, fraction = re->fraction;
+
+   if (!(ratio > 0.0) || !(ratio <= NEAREST_I16_RATIO_MAX))
+   {
+      *input += left;
+      *frames = 0;
+      return 0;
+   }
+   step = (int64_t)((1.0 / ratio) * (double)one + 0.5);
+   /* A full ring drops output but must advance the same phase. Keep
+    * that case out of the per-sample destination checks. */
+   if (!out)
+   {
+      in += left;
+      while (left)
+      {
+         while (fraction > one)
+            fraction -= step;
+         fraction += one;
+         left--;
+      }
+   }
+   while (left)
+   {
+      while (fraction > one)
+      {
+         if (written == capacity)
+            goto done;
+         out[written++] = *in;
+         fraction -= step;
+      }
+      fraction += one;
+      in++;
+      left--;
+   }
+done:
+   re->fraction = fraction;
+   *input = in;
+   *frames = left;
+   return written;
+}
+
 void nearest_resampler_int16_reset(void *re_)
 {
    nearest_resampler_int16_t *re = (nearest_resampler_int16_t*)re_;

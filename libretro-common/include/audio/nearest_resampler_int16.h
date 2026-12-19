@@ -44,6 +44,12 @@ void *nearest_resampler_int16_init(void);
 void  nearest_resampler_int16_process(void *re,
       struct resampler_data_int16 *data);
 
+/* Return samples written and advance input and frames past consumed
+ * mono samples. Resume with the same ratio if the output fills mid-sample.
+ * A NULL output consumes the remaining input and discards its output. */
+size_t nearest_resampler_int16_mono(void *re_, const int16_t **input,
+      size_t *frames, double ratio, int16_t *out, size_t capacity);
+
 /* Restore fresh-stream history without allocation or configuration changes. */
 void  nearest_resampler_int16_reset(void *re);
 

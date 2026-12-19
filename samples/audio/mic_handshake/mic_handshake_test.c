@@ -174,6 +174,7 @@ static bool  mdev_stop(void *d, void *m)     { (void)d; (void)m; n_mdev_stop++; 
  * the resampler choice case is the only one to change them. */
 static unsigned mdev_rate;
 static bool     mdev_float;
+static const char *mdev_resampler = "sinc";
 static bool  mdev_use_float(const void *d, const void *m)
 { (void)d; (void)m; return mdev_float; }
 static void  mdev_close(void *d, void *m)    { (void)d; (void)m; }
@@ -340,7 +341,7 @@ static bool mic_up(unsigned latency_ms)
    settings->uints.microphone_latency        = latency_ms;
    settings->uints.microphone_resampler_quality = RESAMPLER_QUALITY_NORMAL;
    settings->arrays.microphone_device[0]     = '\0';
-   strlcpy(settings->arrays.microphone_resampler, "sinc",
+   strlcpy(settings->arrays.microphone_resampler, mdev_resampler,
          sizeof(settings->arrays.microphone_resampler));
 
    /* Everything microphone_driver_init_internal() would have set, short
@@ -348,7 +349,7 @@ static bool mic_up(unsigned latency_ms)
     * not in it. From here down the shipping path runs. */
    mic_st->driver         = &clocked_mic;
    mic_st->driver_context = clocked_mic.init();
-   strlcpy(mic_st->resampler_ident, "sinc", sizeof(mic_st->resampler_ident));
+   strlcpy(mic_st->resampler_ident, mdev_resampler, sizeof(mic_st->resampler_ident));
    mic_st->resampler_quality = RESAMPLER_QUALITY_NORMAL;
    mic_st->flags         |= MICROPHONE_DRIVER_FLAG_ACTIVE;
 
@@ -992,6 +993,65 @@ static void capture_slice_case(void)
    memalign_free(st.arena_float);
 }
 
+#ifdef HAVE_NEAREST_RESAMPLER
+static void nearest_mono_case(void)
+{
+   static const double ratios[] = { 2.0, 0.25, 48000.0 / 44100, 3.75, 0.8 };
+   retro_microphone_t mic = {0};
+   void *ref = nearest_resampler_int16_init();
+   int16_t mono[31], stereo[62], out[256], got[64];
+   unsigned i, pass, bad = 0;
+
+   mic.resampler_data_int16 = nearest_resampler_int16_init();
+   mic.outgoing_size = 64;
+   if (!ref || !mic.resampler_data_int16 || !retro_spsc_init(&mic.outgoing_samples, 64))
+      abort();
+   for (pass = 0; pass < 160; pass++)
+   {
+      struct resampler_data_int16 data;
+      size_t cap = pass % 17;
+      size_t direct, queued, sent;
+      for (i = 0; i < 31; i++)
+         mono[i] = stereo[2*i] = stereo[2*i+1] = (int16_t)(pass * 31 + i);
+      data.data_in = stereo;
+      data.data_out = out;
+      data.input_frames = 31;
+      data.output_frames = 0;
+      data.ratio = ratios[pass % 5];
+      nearest_resampler_int16_process(ref, &data);
+      direct = MIN(cap, data.output_frames);
+      queued = MIN(32, data.output_frames - direct);
+      sent = microphone_nearest_mono(&mic, mono, 31, data.ratio, cap ? got : NULL, cap);
+      if (sent != (cap ? direct : queued)
+            || retro_spsc_read_avail(&mic.outgoing_samples) != queued * sizeof(*got)
+            || retro_spsc_read(&mic.outgoing_samples, got + direct, queued * sizeof(*got))
+                  != queued * sizeof(*got))
+         bad++;
+      for (i = 0; i < direct + queued; i++)
+         if (got[i] != out[2*i])
+            bad++;
+   }
+   retro_spsc_free(&mic.outgoing_samples);
+   nearest_resampler_int16_free(ref);
+   nearest_resampler_int16_free(mic.resampler_data_int16);
+
+   mdev_rate = 44100;
+   mdev_resampler = "nearest";
+   if (!mic_up(32))
+      abort();
+   if (the_mic->resampler_int16_process != nearest_resampler_int16_process
+         || mic_driver_st.dual_mono_frames_int16
+         || mic_driver_st.input_frames_length != AUDIO_CHUNK_SIZE_NONBLOCKING * sizeof(int16_t))
+      bad++;
+   mic_down();
+   mdev_rate = 0;
+   mdev_resampler = "sinc";
+   if (bad)
+      failures++;
+   printf("mic nearest mono: %u mismatches\n", bad);
+}
+#endif
+
 int main(int argc, char **argv)
 {
    static const unsigned sweep[] = { 8, 16, 32, 64 };
@@ -1019,6 +1079,9 @@ int main(int argc, char **argv)
    resume_case();
    away_case();
    resampler_choice_case();
+#ifdef HAVE_NEAREST_RESAMPLER
+   nearest_mono_case();
+#endif
    printf("mic handshake: baseline taken\n");
    return failures ? 1 : 0;
 }
