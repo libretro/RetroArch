@@ -553,30 +553,32 @@ static void menu_displaylist_dirwalk_refresh(unsigned tag)
  * index survives list growth and leaves zero for an empty bucket. */
 typedef struct menu_file_browser_stem
 {
-   size_t row;
-   uint32_t len;
+   uint32_t row;
    uint32_t hash;
 } menu_file_browser_stem_t;
 
 static bool menu_file_browser_stems_equal(const char *a, const char *b,
-      uint32_t len)
+      size_t len)
 {
-   uint32_t k;
+   size_t k;
+   if (menu_file_browser_stem_length(b) != len)
+      return false;
    for (k = 0; k < len; k++)
       if (a[k] != b[k] && TOLOWER(a[k]) != TOLOWER(b[k]))
          return false;
    return true;
 }
 
-/* Probe by hash and length before looking up another row's path. */
+/* Borrow the other path only on a full hash match. This keeps the
+ * bucket at eight bytes without storing a length for every stem. */
 static void menu_file_browser_stem_insert(menu_file_browser_stem_t *stems,
       size_t cap, const file_list_t *list, size_t idx)
 {
    const char *path = list->list[idx].path;
    menu_file_list_cbs_t *cbs = (menu_file_list_cbs_t*)list->list[idx].actiondata;
-   uint32_t len = (uint32_t)menu_file_browser_stem_length(path);
-   uint32_t k, hash = 2166136261u;
-   size_t bucket;
+   size_t len = menu_file_browser_stem_length(path);
+   uint32_t hash = 2166136261u;
+   size_t k, bucket;
 
    for (k = 0; k < len; k++)
       hash = (hash ^ (uint8_t)TOLOWER(path[k])) * 16777619u;
@@ -584,7 +586,7 @@ static void menu_file_browser_stem_insert(menu_file_browser_stem_t *stems,
    while (stems[bucket].row)
    {
       const menu_file_browser_stem_t *st = &stems[bucket];
-      if (st->hash == hash && st->len == len
+      if (st->hash == hash
             && menu_file_browser_stems_equal(path, list->list[st->row - 1].path, len))
       {
          menu_file_list_cbs_t *other =
@@ -596,8 +598,7 @@ static void menu_file_browser_stem_insert(menu_file_browser_stem_t *stems,
       bucket = (bucket + 1) & (cap - 1);
    }
    cbs->file_extension_state = MENU_FILE_BROWSER_EXTENSION_STATE_HIDDEN;
-   stems[bucket].row  = idx + 1;
-   stems[bucket].len  = len;
+   stems[bucket].row  = (uint32_t)(idx + 1);
    stems[bucket].hash = hash;
 }
 
@@ -668,7 +669,8 @@ static void menu_file_browser_prepare_extensions(
 
    /* The visible list keeps its order: one pass over a hash of the
     * stems finds the duplicates without sorting anything. */
-   if (   !(cap = menu_file_browser_stem_cap(count))
+   if (   last >= UINT32_MAX
+       || !(cap = menu_file_browser_stem_cap(count))
        || !(stems = (menu_file_browser_stem_t*)calloc(cap, sizeof(*stems))))
       return;
 
@@ -2307,7 +2309,9 @@ static int filebrowser_parse(
             && list_size < SIZE_MAX - info_list->size)
          file_list_reserve(info_list, info_list->size + list_size
                + (!path_is_compressed && allow_parent_directory));
-      if (rows->extensions
+      /* Leave room for the parent in the one-based row index. */
+      if (rows->extensions && info_list->size < UINT32_MAX
+            && list_size < UINT32_MAX - info_list->size
             && rows->extension_mode == MENU_FILE_BROWSER_EXTENSION_DISPLAY_DUPLICATES_ONLY)
       {
          size_t cap = menu_file_browser_stem_cap(list_size);

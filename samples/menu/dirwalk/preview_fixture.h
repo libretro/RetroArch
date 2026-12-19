@@ -100,6 +100,11 @@ static bool RETRO_CALLCONV preview_fixture_read(struct retro_vfs_dir_handle *dir
    if (preview_fixture_changed && !preview_fixture_dir.child
          && pos == PREVIEW_FIXTURE_COUNT - 1)
       strcpy(preview_fixture_dir.name, "fresh.rom");
+   /* Both stems hash to 0x7c7d87ce with FNV-1a. Neither needs a hint. */
+   if (preview_fixture_duplicate_names && pos == PREVIEW_FIXTURE_COUNT - 4)
+      strcpy(preview_fixture_dir.name, "a_v4s32c.rom");
+   if (preview_fixture_duplicate_names && pos == PREVIEW_FIXTURE_COUNT - 3)
+      strcpy(preview_fixture_dir.name, "a_long-ekpd93.rom");
    if (preview_fixture_duplicate_names && pos >= PREVIEW_FIXTURE_COUNT - 2)
       snprintf(preview_fixture_dir.name, sizeof(preview_fixture_dir.name),
             "a_same.%s", pos == PREVIEW_FIXTURE_COUNT - 2 ? "rom" : "bin");
