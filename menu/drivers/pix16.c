@@ -2929,7 +2929,6 @@ static const char *pix16_list_title(pix16_t *pix, file_list_t *list,
    const char *path;
    MENU_ENTRY_INITIALIZE(pix->entry);
    pix->entry.flags = MENU_ENTRY_FLAG_PATH_ENABLED
-                    | MENU_ENTRY_FLAG_LABEL_ENABLED
                     | MENU_ENTRY_FLAG_RICH_LABEL_ENABLED
                     | MENU_ENTRY_FLAG_VALUE_ENABLED;
    /* The preview panel hides file badges. Skip their value callbacks
