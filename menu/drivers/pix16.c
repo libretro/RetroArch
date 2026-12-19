@@ -12172,13 +12172,17 @@ static void pix16_media_back(pix16_t *pix)
    bool tiles = settings->uints.menu_file_browser_view == MENU_FILE_BROWSER_VIEW_TILES;
    gfx_thumbnail_t *image = &pix->media_image;
 
+   bool playing = image->anim_player
+         && (image->flags & GFX_THUMB_FLAG_ANIM_ACTIVE)
+         && !(image->flags & GFX_THUMB_FLAG_MEDIA_ENDED);
+
    if (stack && stack->size > 1 && list && sel < list->size
          && disp_get_ptr()->dispctx && disp_get_ptr()->dispctx->draw
-         && (tiles || (settings->bools.menu_file_browser_list_autoplay
-               && (list->browser_sortable || list->list[0].type == FILE_TYPE_PARENT_DIRECTORY)))
-         && !pix->fmt_565 && image->texture && image->anim_player
-         && (image->flags & GFX_THUMB_FLAG_ANIM_ACTIVE)
-         && !(image->flags & GFX_THUMB_FLAG_MEDIA_ENDED))
+         && !pix->fmt_565 && image->texture
+         && ((tiles && playing) || (!tiles
+               && (list->browser_sortable || list->list[0].type == FILE_TYPE_PARENT_DIRECTORY)
+               && (playing ? settings->bools.menu_file_browser_list_autoplay
+                           : menu_media_selected_is_image(menu_state_get_ptr())))))
    {
       const struct item_file *top = &stack->list[stack->size - 1];
       if (!string_is_empty(top->path) && !menu_browser_archive_label(top->label))
@@ -12189,6 +12193,20 @@ static void pix16_media_back(pix16_t *pix)
          p = pix->preview;
          if (p && gfx_thumbnail_has_file(image, p->path))
          {
+            /* A completed still can move straight to the list poster.
+             * Leave the normal scroll delay in place if it cannot move. */
+            if (!playing)
+            {
+               gfx_thumbnail_take_still(&pix16_poster, image);
+               if (!image->texture)
+               {
+                  p->gpu = p->ready = true;
+                  p->bytes = pix->media_bytes;
+                  p->due = 0;
+               }
+               pix16_media_close(pix, false);
+               return;
+            }
             menu_media_controls_cancel(&pix->media);
             gfx_thumbnail_reset(&pix->previous_picture);
             gfx_thumbnail_reset(&pix->media_secondary);

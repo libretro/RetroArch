@@ -160,6 +160,7 @@ int main(int argc, char **argv)
    char directory[DIR_MAX_LENGTH];
    char *args[5];
    bool image, music;
+   uintptr_t still = 0;
    unsigned tick;
    setvbuf(stdout, NULL, _IONBF, 0);
    if (argc != 3) return 2;
@@ -223,6 +224,14 @@ int main(int argc, char **argv)
       CHECK("bitmap menu defers the display font and icons",
             !retro_atomic_load_acquire_int(&pix->media_resources_tried)
             && !pix->media.icons[MEDIA_ICON_PLAY]);
+      if (getenv("MEDIA_TEST_BROWSER_IMAGE"))
+      {
+         CHECK("browser parent", menu_entries_append(stack, "", MENU_ENUM_LABEL_MAIN_MENU_STR,
+                  MENU_ENUM_LABEL_MAIN_MENU, FILE_TYPE_DIRECTORY, 0, 0, NULL));
+         list->browser_sortable = true;
+         config_get_ptr()->uints.menu_file_browser_view = MENU_FILE_BROWSER_VIEW_LIST;
+         config_get_ptr()->bools.menu_file_browser_list_autoplay = false;
+      }
       CHECK("browser stack", menu_entries_append(stack, directory, MENU_ENUM_LABEL_FAVORITES_STR,
                MENU_ENUM_LABEL_FAVORITES, FILE_TYPE_DIRECTORY, 0, 0, NULL));
       CHECK("media row", file_list_append(list, path_basename(argv[1]), "",
@@ -372,9 +381,28 @@ int main(int argc, char **argv)
       CHECK("context reset restores pause", gfx_thumbnail_get_playback_state(&pix->media_image,
                menu_st->current_time_us, &state) && state.paused);
    }
+   if (native_gpu && getenv("MEDIA_TEST_BROWSER_IMAGE") && !pix->fmt_565
+         && disp_get_ptr()->dispctx && disp_get_ptr()->dispctx->draw)
+   {
+      uint32_t hash;
+      still = pix->media_image.texture;
+      CHECK("viewer has a still texture", still != 0);
+      if (getenv("MEDIA_TEST_CAPTURE_DIR"))
+         media_native_capture(&hash, 0);
+   }
    CHECK("Back dismisses viewer", pix16_menu_entry_action(pix, &entry, menu_st->selection_ptr, MENU_ACTION_CANCEL) == MENU_ACTION_NOOP && !pix->media_active);
    CHECK("hidden media is retired", !pix->media_image.anim_player && !pix->media_image.music_player);
    render(menu_st);
+   if (still)
+   {
+      uint32_t hash;
+      CHECK("first browser frame reuses the viewer texture without autoplay",
+            pix->preview && pix->preview->ready && !pix->preview->due
+            && pix->preview->box.w && pix16_poster.texture == still
+            && !pix->media_image.texture);
+      if (getenv("MEDIA_TEST_CAPTURE_DIR"))
+         media_native_capture(&hash, 1);
+   }
 done:
    if (old_poke) { gfx_thumbnail_anim_worker_deinit(); video->poke = old_poke; }
    main_exit(NULL);
