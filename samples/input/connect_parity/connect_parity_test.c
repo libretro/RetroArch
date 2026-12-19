@@ -1508,6 +1508,23 @@ static void test_switch_pro(void)
       deliver(ifc, dev, p, (uint16_t)sp_report(p, 0x30, &st));
    CHECK(sent_count == count + 4 && !memcmp(sent + 2, neutral, 8),
          "switch_pro: rumble not put at rest once");
+   /* Each threshold includes its upper endpoint. */
+   ifc->set_rumble(dev, RETRO_RUMBLE_STRONG, 514);
+   ifc->set_rumble(dev, RETRO_RUMBLE_WEAK, 515);
+   for (n = 0; n < 2; n++)
+      deliver(ifc, dev, p, (uint16_t)sp_report(p, 0x30, &st));
+   CHECK(sent[0] == 0x10 && sent[3] == 2 && sent[7] == 4,
+         "switch_pro: first amplitude boundary");
+   ifc->set_rumble(dev, RETRO_RUMBLE_STRONG, 64315);
+   ifc->set_rumble(dev, RETRO_RUMBLE_WEAK, 64316);
+   for (n = 0; n < 2; n++)
+      deliver(ifc, dev, p, (uint16_t)sp_report(p, 0x30, &st));
+   CHECK(sent[0] == 0x10 && sent[3] == 198 && sent[7] == 200,
+         "switch_pro: last amplitude boundary");
+   ifc->set_rumble(dev, RETRO_RUMBLE_STRONG, 0);
+   ifc->set_rumble(dev, RETRO_RUMBLE_WEAK, 0);
+   for (n = 0; n < 2; n++)
+      deliver(ifc, dev, p, (uint16_t)sp_report(p, 0x30, &st));
    /* told its port once ready: the lights as a command of their own,
     * port 5 as the console lights it; on no port, out */
    ifc->set_player(dev, 5);

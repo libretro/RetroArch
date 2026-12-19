@@ -588,7 +588,8 @@ static const uint16_t hidpad_switch_pro_amplitude[99] = {
 static void hidpad_switch_pro_encode(uint8_t *p, uint16_t strength,
       bool quiet_rest)
 {
-   unsigned amp = 1;
+   unsigned amp = 0;
+   unsigned end = ARRAY_SIZE(hidpad_switch_pro_amplitude);
 
    if (!strength)
    {
@@ -598,8 +599,17 @@ static void hidpad_switch_pro_encode(uint8_t *p, uint16_t strength,
       p[3] = 0x40;
       return;
    }
-   while (amp < 100 && strength > hidpad_switch_pro_amplitude[amp - 1])
-      amp++;
+   /* Find the first inclusive upper bound. Values above the last
+    * threshold use amplitude 100. */
+   while (amp < end)
+   {
+      unsigned mid = (amp + end) / 2;
+      if (strength > hidpad_switch_pro_amplitude[mid])
+         amp = mid + 1;
+      else
+         end = mid;
+   }
+   amp++;
    p[0] = 0x74;
    p[1] = (uint8_t)(amp * 2);
    p[2] = (uint8_t)(0x3d | ((amp & 1) << 7));
