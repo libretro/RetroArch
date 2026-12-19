@@ -43,6 +43,7 @@
 
 #include <retro_inline.h>
 #include <formats/rmpeg4_video.h>
+#include "rspark.h"
 
 #include "rmpeg4_tables.h"
 #include "rmpeg4_idct.h"
@@ -191,6 +192,7 @@ struct rmpeg4_video
    bool       has_vol;
    bool       vol_unsupported;
    bool       short_header;
+   unsigned   spark; /* 0 baseline, 1 or 2 for Spark versions 0 or 1 */
    bool       low_delay;
    bool       interlaced;      /* !progressive_sequence */
    bool       mpeg_quant;
@@ -1009,18 +1011,40 @@ static int parse_short_header(rmpeg4_video_t *v)
    m4_bits_t *b = &v->gb;
    unsigned   tr, src;
 
-   skip(b, 22);
-   tr = get(b, 8);
-   skip(b, 1 + 1 + 1 + 1 + 1);    /* marker, zero, split, camera, freeze */
-   src = get(b, 3);
-   if (src < 1 || src > 5)
-      return VOP_BAD;
-   if (!v->short_header || v->width != fmt[src][0] || v->height != fmt[src][1])
+   if (v->spark)
    {
-      v->short_header = true;
-      v->has_vol      = set_size(v, fmt[src][0], fmt[src][1]);
-      if (!v->has_vol)
+      unsigned w, h, type;
+      if (!rspark_size(b->p, b->bytes, &w, &h))
          return VOP_BAD;
+      skip(b, 22);
+      tr = get(b, 8);
+      src = get(b, 3);
+      if (src < 2) skip(b, src ? 32 : 16);
+      type = get(b, 2);
+      if (type == 3 || (!v->has_vol && type)
+            || (v->has_vol && (w != v->width || h != v->height)))
+         return VOP_BAD;
+      if (!v->has_vol && !set_size(v, w, h))
+         return VOP_BAD;
+      v->short_header = v->has_vol = true;
+      v->pict = type ? VOP_P : VOP_I;
+      skip(b, 1); /* deblocking hint */
+   }
+   else
+   {
+      skip(b, 22);
+      tr = get(b, 8);
+      skip(b, 1 + 1 + 1 + 1 + 1);    /* marker, zero, split, camera, freeze */
+      src = get(b, 3);
+      if (src < 1 || src > 5)
+         return VOP_BAD;
+      if (!v->short_header || v->width != fmt[src][0] || v->height != fmt[src][1])
+      {
+         v->short_header = true;
+         v->has_vol      = set_size(v, fmt[src][0], fmt[src][1]);
+         if (!v->has_vol)
+            return VOP_BAD;
+      }
    }
    v->vol_unsupported  = false;
    v->low_delay        = true;
@@ -1036,13 +1060,17 @@ static int parse_short_header(rmpeg4_video_t *v)
    v->par_num          = 12;
    v->par_den          = 11;
 
-   v->pict = get1(b) ? VOP_P : VOP_I;
-   if (get(b, 4))                 /* UMV, SAC, AP, PB-frames: not here */
-      return VOP_SKIP;
+   if (!v->spark)
+   {
+      v->pict = get1(b) ? VOP_P : VOP_I;
+      if (get(b, 4)) return VOP_SKIP;
+   }
+   else
+      v->par_num = v->par_den = 1;
    v->qp = get(b, 5);
    if (!v->qp)
       return VOP_BAD;
-   skip(b, 1);                    /* CPM, zero */
+   if (!v->spark) skip(b, 1);     /* CPM, zero */
    while (get1(b))                /* PEI and PSPARE */
    {
       skip(b, 8);
@@ -1820,6 +1848,15 @@ static bool tcoef(rmpeg4_video_t *v, int16_t *blk, int i, const uint8_t *scan,
          if (get1(b))
             level = -level;
       }
+      else if (v->spark == 2)
+      {
+         int width = get1(b) ? 11 : 7;
+         last = (int)get1(b);
+         run = (int)get(b, 6);
+         level = (int)get(b, width);
+         if (level & (1 << (width - 1))) level -= 1 << width;
+         if (!level) return false;
+      }
       else if (v->short_header)
       {
          last  = (int)get1(b);
@@ -2492,7 +2529,7 @@ static bool mb_short(rmpeg4_video_t *v, unsigned mb)
 
    memset(m, 0, sizeof(*m));
    intra = v->pict == VOP_I || (cbpc & 4);
-   if (v->pict == VOP_P && (cbpc & 16))
+   if (!v->spark && v->pict == VOP_P && (cbpc & 16))
       return false;                   /* no four vectors in H.263 baseline */
    if ((cbpy = vlc_value(v, T_CBPY)) < 0)
       return false;
@@ -2511,7 +2548,7 @@ static bool mb_short(rmpeg4_video_t *v, unsigned mb)
       put_blocks(v, mb % v->mb_w, mb / v->mb_w, 0x3F, true, false);
       return true;
    }
-   if (!p_vectors(v, mb, m, false, false))
+   if (!p_vectors(v, mb, m, (cbpc & 16) != 0, false))
       return false;
    store_mvs(v, mb, m);
    predict_mb(v, m, mb % v->mb_w, mb / v->mb_w, v->ref_new, -1);
@@ -3093,6 +3130,21 @@ static int decode_vop(rmpeg4_video_t *v, bool sh, rmpeg4_video_frame_t *out)
    }
    v->held = slot;
    return r;
+}
+
+int rmpeg4_video_spark(rmpeg4_video_t *v, const uint8_t *data, size_t len,
+      rmpeg4_video_frame_t *out)
+{
+   int result;
+   if (!v || !data || !out || len < 6 || len > 0xffffff)
+      return 0;
+   v->gb.p = data;
+   v->gb.bytes = len;
+   v->gb.pos = 0;
+   v->spark = 1 + ((data[2] >> 2) & 1);
+   result = decode_vop(v, true, out);
+   v->spark = 0;
+   return result;
 }
 
 rmpeg4_video_t *rmpeg4_video_init(void)

@@ -371,6 +371,16 @@ int main(int argc, char **argv)
       test_reference(argv[1], argv[2]);
    else
    {
+      /* Spark v1, custom 16x16, one neutral intra macroblock. */
+      static const uint8_t spark[] = {
+         0,0,132,0,8,8,2,39,255,255,255,255,255,254
+      };
+      rmpeg4_video_t *v = rmpeg4_video_init();
+      rmpeg4_video_frame_t frame;
+      CHECK(v && !rmpeg4_video_spark(v, spark, 5, &frame));
+      CHECK(v && rmpeg4_video_spark(v, spark, sizeof(spark), &frame)
+            && !rmpeg4_video_errors(v) && frame.y[0] == 128);
+      rmpeg4_video_free(v);
       test_camera_header();
       test_fixture("asp",    m4_asp,   sizeof(m4_asp),   0x5dcfa72bUL);
       test_fixture("ilace",  m4_ilace, sizeof(m4_ilace), 0x8467c975UL);

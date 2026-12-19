@@ -861,6 +861,7 @@ static bool rmp4_video_stream_open_decoder(rmp4_video_stream_t *s)
          return !s->want_hw || rmp4_video_av1_open(s);
 #endif
 #ifdef HAVE_RMPEG4
+      case RMP4_CODEC_SPARK:
       case RMP4_CODEC_MPEG4_VIDEO:
       {
          const rmp4_track *t = rmp4_get_track(s->demux, s->track);
@@ -1153,6 +1154,7 @@ static rmp4_video_stream_t *rmp4_video_stream_open_begin(
           && t->codec != RMP4_CODEC_VP9
 #endif
 #ifdef HAVE_RMPEG4
+          && t->codec != RMP4_CODEC_SPARK
           && t->codec != RMP4_CODEC_MPEG4_VIDEO
 #endif
 #ifdef HAVE_RMPEG1
@@ -1779,7 +1781,12 @@ static int rmp4_video_decode_packet(rmp4_video_stream_t *s,
    if (s->mp4v)
    {
       size_t used;
-      if (!rmpeg4_video_decode(s->mp4v, pkt->data, pkt->size,
+      if (s->codec == RMP4_CODEC_SPARK)
+      {
+         if (!rmpeg4_video_spark(s->mp4v, pkt->data, pkt->size, &s->mp4v_frame))
+            return 0;
+      }
+      else if (!rmpeg4_video_decode(s->mp4v, pkt->data, pkt->size,
                &used, &s->mp4v_frame))
          return 0;
       s->rndr_kind = 8;

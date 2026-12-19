@@ -1065,8 +1065,8 @@ static gfx_anim_preview_audio_win_t *gfx_anim_preview_audio_source(
    ahead = gfx_anim_preview_audio_lookahead(p);
    prime_hi = floor_off > (size_t)-1 - ahead
       ? (size_t)-1 : floor_off + ahead;
-   /* The QuickTime MPEG handler has no separate audio sample table.
-    * Prime the same program stream the video opener indexed. */
+   /* FLV and QuickTime MPEG have no separate audio sample table.
+    * Prime the same byte range the video opener indexed. */
    if (p->type == IMAGE_TYPE_MP4 && p->audio_track_count &&
          p->audio_tracks[0].info.index_end > prime_hi)
       prime_hi = p->audio_tracks[0].info.index_end;

@@ -576,6 +576,9 @@ static int general_push(menu_displaylist_info_t *info,
 #endif
 #ifdef HAVE_RMP4
       string_ext_list_merge_dedup(ext_filter, &_len, ext_size, "mp4|m4v|mov");
+#ifdef HAVE_RMPEG4
+      string_ext_list_merge_dedup(ext_filter, &_len, ext_size, "flv");
+#endif
 #endif
    }
 #endif

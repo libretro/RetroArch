@@ -86,6 +86,10 @@ void            rmpeg4_video_free(rmpeg4_video_t *v);
  * stays. */
 void            rmpeg4_video_reset(rmpeg4_video_t *v);
 
+/* Decode one complete FLV Spark picture without the FLV tag byte. */
+int rmpeg4_video_spark(rmpeg4_video_t *v, const uint8_t *data, size_t len,
+      rmpeg4_video_frame_t *out);
+
 /**
  * rmpeg4_video_decode:
  * @v    : the decoder

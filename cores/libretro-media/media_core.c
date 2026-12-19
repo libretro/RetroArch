@@ -54,7 +54,7 @@
 #include <formats/rh264.h>
 #endif
 
-#if defined(HAVE_ROPUS) || defined(HAVE_RVORBIS) || defined(HAVE_RAAC) || defined(HAVE_RWMA) || defined(HAVE_RDTS_DECODER)
+#if defined(HAVE_ROPUS) || defined(HAVE_RVORBIS) || defined(HAVE_RAAC) || defined(HAVE_RWMA) || defined(HAVE_RDTS_DECODER) || defined(HAVE_RMP3)
 #define MEDIA_HAVE_AUDIO 1
 #include <formats/audio.h>
 #endif
@@ -711,8 +711,14 @@ static bool media_audio_channels(media_player_t *p)
 static int media_audio_read(media_player_t *p, int16_t *out, size_t want, size_t *got)
 {
    unsigned walked;
-   int mapped = media_audio_map(p);
+   int mapped;
    *got = 0;
+#if defined(HAVE_RMP4) && defined(HAVE_RMP3)
+   /* FLV MP3 already has an indexed transfer with its own cursor. */
+   if (p->atype == AUDIO_TYPE_MP3)
+      return media_audio_decode(p, out, want, got);
+#endif
+   mapped = media_audio_map(p);
    if (mapped < 0) return AUDIO_PROCESS_ERROR_END;
    if (!mapped && p->atime_cursor >= p->amapped) return AUDIO_PROCESS_NEXT;
    for (walked = 0; walked < 16; walked++)
@@ -1689,6 +1695,9 @@ void MEDIA_CORE_PREFIX(retro_get_system_info)(
 #endif
 #ifdef HAVE_RMP4
       "|mp4|m4v|mov"
+#ifdef HAVE_RMPEG4
+      "|flv"
+#endif
 #endif
 #ifdef HAVE_RWMA
       "|wma|xwma|xma"
@@ -3065,6 +3074,11 @@ void MEDIA_CORE_PREFIX(retro_run)(void)
       {
          size_t mfloor  = rmp4_video_stream_media_floor(p->mp4vs);
          size_t consumed = rmp4_video_stream_consumed(p->mp4vs);
+#ifdef HAVE_RMP3
+         /* The MP3 transfer borrows the FLV bytes, including on rewind. */
+         if (p->actx && p->atype == AUDIO_TYPE_MP3)
+            consumed = 0;
+#endif
          if (   consumed > mfloor
              && consumed - mfloor > MEDIA_DISCARD_MARGIN)
          {
@@ -3582,6 +3596,33 @@ static bool media_load_mp4(media_player_t *p)
                }
 #endif
             }
+#ifdef HAVE_RMP3
+            if (atrack < 0 && !memcmp(p->file_buf, "FLV\1", 4))
+            {
+               for (i = 0; i < rmp4_num_tracks(m); i++)
+               {
+                  const rmp4_track *t = rmp4_get_track(m, i);
+                  if (!t || t->codec != RMP4_CODEC_MPEG_AUDIO)
+                     continue;
+                  p->atype = AUDIO_TYPE_MP3;
+                  p->actx = audio_transfer_new(p->atype);
+                  if (!p->actx) break;
+                  audio_transfer_set_buffer_ptr(p->actx, p->atype,
+                        p->file_buf, (size_t)p->file_len);
+                  if (!audio_transfer_set_container_track(p->actx, p->atype, i)
+                        || !audio_transfer_start(p->actx, p->atype)
+                        || !audio_transfer_info(p->actx, p->atype,
+                           &p->ach, &p->arate, NULL)
+                        || !media_audio_channels(p))
+                  {
+                     audio_transfer_free(p->actx, p->atype);
+                     p->actx = NULL;
+                  }
+                  p->atotal = -1;
+                  break;
+               }
+            }
+#endif
             if (atrack >= 0)
             {
                uint32_t tcount = 0;
@@ -3842,7 +3883,8 @@ bool MEDIA_CORE_PREFIX(retro_load_game)(const struct retro_game_info *info)
     * starts with the EBML magic.  Only MP4 goes down the mp4 path;
     * everything else tries the EBML demuxer as before. */
    if (len >= 8
-         && (   !memcmp(p->file_buf + 4, "ftyp", 4)
+         && (   !memcmp(p->file_buf, "FLV\1", 4)
+             || !memcmp(p->file_buf + 4, "ftyp", 4)
              || !memcmp(p->file_buf + 4, "moov", 4)
              || !memcmp(p->file_buf + 4, "styp", 4)))
    {

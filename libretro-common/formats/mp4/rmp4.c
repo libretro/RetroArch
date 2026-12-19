@@ -34,6 +34,7 @@
 #include <string.h>
 
 #include <formats/rmp4.h>
+#include "../mpeg4/rspark.h"
 #ifdef HAVE_RMPEG1
 #include <formats/rmpeg1_ps.h>
 #endif
@@ -1729,6 +1730,67 @@ static void rmp4_scan_fragments(rmp4_t *m)
    }
 }
 
+/* FLV carries a timestamp and size on each tag. Reuse the sample
+ * index for seeking and leave compressed data in the source buffer. */
+static int rmp4_index_flv(rmp4_t *m)
+{
+   rmp4_itrack *v = &m->trk[0], *a = &m->trk[1];
+   size_t pos = rmp4_be32(m->buf + 5);
+   if (pos < 9 || pos > m->len - 4)
+      return 0;
+   pos += 4;
+   v->pub.type = RMP4_TRACK_VIDEO;
+   v->pub.codec = RMP4_CODEC_SPARK;
+   v->pub.number = 1;
+   memcpy(v->pub.codec_id, "FLV1", 5);
+   a->pub.type = RMP4_TRACK_AUDIO;
+   a->pub.codec = RMP4_CODEC_MPEG_AUDIO;
+   a->pub.number = 2;
+   memcpy(a->pub.codec_id, ".mp3", 5);
+   a->pub.presentation_duration_ns = v->pub.presentation_duration_ns = -1;
+   a->pub.index_end = m->len; /* Audio also needs the interleaved tag index. */
+   a->timescale = v->timescale = 1000;
+   while (m->len - pos >= 15)
+   {
+      const uint8_t *p = m->buf + pos;
+      uint32_t len = rmp4_be32(p) & 0xffffff;
+      uint32_t ms = (rmp4_be32(p + 4) >> 8) | ((uint32_t)p[7] << 24);
+      rmp4_itrack *t = NULL;
+      if (len > m->len - pos - 15)
+         break;
+      if (*p == 9 && len > 1 && (p[11] >> 4) != 5)
+      {
+         if ((p[11] & 15) != 2)
+            return 0;
+         if (!v->count && !rspark_size(p + 12, len - 1,
+                  &v->pub.width, &v->pub.height))
+            return 0;
+         t = v;
+      }
+      else if (*p == 8 && len > 1 && (p[11] >> 4) == 2)
+      {
+         static const unsigned rates[] = {5512, 11025, 22050, 44100};
+         a->pub.sample_rate = rates[(p[11] >> 2) & 3];
+         a->pub.channels = 1 + (p[11] & 1);
+         t = a;
+      }
+      if (t)
+      {
+         int64_t pts = (int64_t)ms * 1000000;
+         if (t->count && pts < t->pts[t->count - 1])
+            return 0;
+         t->sample_ticks = (uint64_t)ms +
+               (t->count ? ms - t->pts[t->count - 1] / 1000000 : 1);
+         if (!rmp4_track_append(t, pos + 12, len - 1, pts, 0,
+                  t == a || (p[11] >> 4) == 1))
+            return 0;
+      }
+      pos += 15 + len;
+   }
+   m->num_tracks = a->count ? 2 : 1;
+   return v->count != 0;
+}
+
 rmp4_t *rmp4_open_memory_avail(const uint8_t *data, size_t size,
       size_t avail, int *need_more, size_t *need_lo, size_t *need_hi)
 {
@@ -1754,6 +1816,21 @@ rmp4_t *rmp4_open_memory_avail(const uint8_t *data, size_t size,
    m->buf   = data;
    m->len   = size;
    m->avail = avail;
+
+   /* FLV has no separate packet directory. Wait for the complete
+    * range before scanning interleaved tag headers. */
+   if (avail >= 4 && !memcmp(data, "FLV\1", 4))
+   {
+      if (avail < size)
+      {
+         if (need_more) *need_more = 1;
+         if (need_hi) *need_hi = size;
+      }
+      else if (rmp4_index_flv(m))
+         return m;
+      rmp4_close(m);
+      return NULL;
+   }
 
    /* The top-level walk dereferences only box headers; bodies are
     * skipped arithmetically, so an mdat crossing the available prefix

@@ -624,6 +624,9 @@ enum msg_file_type msg_hash_to_file_type(const char *value)
       { "mp4",       FILE_TYPE_MP4 },
       { "m4v",       FILE_TYPE_MP4 },
       { "mov",       FILE_TYPE_MOV },
+#ifdef HAVE_RMPEG4
+      { "flv",       FILE_TYPE_FLV },
+#endif
 #endif
 #endif
 #if defined(HAVE_FFMPEG) || defined(HAVE_MPV)

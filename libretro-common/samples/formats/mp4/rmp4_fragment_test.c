@@ -220,6 +220,30 @@ static void test_2vuy(void)
    rmp4_close(m);
 }
 
+static void test_flv(void)
+{
+   static const uint8_t flv[] = {
+      'F','L','V',1,5,0,0,0,9,0,0,0,0,
+      8,0,0,3,0,0,0,0,0,0,0,0x2b,0xff,0xf3,0,0,0,14,
+      9,0,0,15,0,0,40,0,0,0,0,0x12,
+      0,0,132,0,8,8,2,39,255,255,255,255,255,254,0,0,0,26
+   };
+   size_t lo, hi;
+   int more;
+   rmp4_t *m = rmp4_open_memory_avail(flv, sizeof(flv), 16, &more, &lo, &hi);
+   CHECK(!m && more && !lo && hi == sizeof(flv), "FLV incomplete index");
+   m = rmp4_open_memory(flv, sizeof(flv));
+   CHECK(m && rmp4_num_tracks(m) == 2, "FLV track count");
+   if (!m) return;
+   CHECK(rmp4_get_track(m, 0)->codec == RMP4_CODEC_SPARK
+         && rmp4_get_track(m, 0)->width == 16
+         && rmp4_track_sample_key(m, 0, 0) == 1
+         && rmp4_track_pts(m, 0, NULL)[0] == 40000000, "FLV Spark picture");
+   CHECK(rmp4_track_sample_span(m, 1, 0, &lo, &hi)
+         && lo == 25 && hi == 27, "FLV MP3 payload");
+   rmp4_close(m);
+}
+
 static void test_qdm2(void)
 {
    /* Type 18, frequency 1, level 17, phase 0, then two eight-hop
@@ -1017,6 +1041,7 @@ int main(void)
    test_countless();
    test_2vuy();
    test_svq1();
+   test_flv();
    test_qdm2();
    test_raw_depth();
    test_asf_sample();

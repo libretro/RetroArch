@@ -3528,6 +3528,9 @@ enum rarch_content_type path_is_media_type_ext(const char *path,
       /* the built-in player also handles ISO-BMFF containers */
       case FILE_TYPE_MP4:
       case FILE_TYPE_MOV:
+#ifdef HAVE_RMPEG4
+      case FILE_TYPE_FLV:
+#endif
 #endif
          return RARCH_CONTENT_MOVIE;
 #endif
