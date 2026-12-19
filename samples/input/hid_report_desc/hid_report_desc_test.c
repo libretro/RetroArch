@@ -19,6 +19,13 @@
 
 #include "../../../input/common/hid_report_desc.h"
 
+typedef struct
+{
+   uint32_t buttons;
+   int16_t axes[HID_DESC_AXES];
+   uint16_t hats;
+} test_desc_state_t;
+
 static int failures;
 #define CHECK(c, m) do { if (!(c)) { printf("FAIL %s:%d: %s\n", \
    __FILE__, __LINE__, m); failures++; } } while (0)
@@ -63,7 +70,7 @@ static const uint8_t keyboard[] = {
 static void test_dragonrise(void)
 {
    hid_desc_layout_t l;
-   hid_desc_state_t st;
+   test_desc_state_t st;
    uint8_t r[8];
    int had = failures;
 
@@ -76,21 +83,33 @@ static void test_dragonrise(void)
    r[5] = 0x02 | (0x01 << 4) | (0x08 << 4);
    r[6] = 0x80;
    r[7] = 0xff;
-   hid_desc_decode(&l, r, sizeof(r), &st);
+   hid_desc_decode(&l, r, sizeof(r), &st.buttons, st.axes, &st.hats);
    CHECK(st.axes[0] == -32767 && st.axes[1] == 32767,
          "dragonrise: X and Y are not axes 0 and 1");
    CHECK(st.axes[2] < -16000 && st.axes[2] > -16600
          && st.axes[3] > -200 && st.axes[3] < 200
          && st.axes[4] > 16000,
          "dragonrise: the Xs named again are not axes 2, 3 and 4 in order");
-   CHECK(st.hat_x == 1 && st.hat_y == 0, "dragonrise: the hat is not right");
+   CHECK(st.hats == 8, "dragonrise: the hat is not right");
    CHECK(st.buttons == ((1u << 0) | (1u << 3) | (1u << 11)),
          "dragonrise: the buttons are not numbered by usage");
+   {
+      static const uint16_t expected[8] = { 1, 9, 8, 10, 2, 6, 4, 5 };
+      unsigned i;
+      for (i = 0; i < 8; i++)
+      {
+         r[5] = (uint8_t)i;
+         hid_desc_decode(&l, r, sizeof(r), &st.buttons, st.axes, &st.hats);
+         CHECK(st.hats == expected[i], "dragonrise: wrong hat direction");
+      }
+      hid_desc_decode(&l, r, 5, &st.buttons, st.axes, &st.hats);
+      CHECK(st.hats == 5, "dragonrise: a short report changed the hat");
+   }
    /* the hat at rest: past its range */
    r[5] = 0x0f;
    r[6] = 0x00;
-   hid_desc_decode(&l, r, sizeof(r), &st);
-   CHECK(st.hat_x == 0 && st.hat_y == 0 && st.buttons == 0,
+   hid_desc_decode(&l, r, sizeof(r), &st.buttons, st.axes, &st.hats);
+   CHECK(st.hats == 0 && st.buttons == 0,
          "dragonrise: the hat at rest or a button let go is still read");
    if (failures == had)
       printf("   ok   dragonrise: axes as on the Mac, hat, buttons by usage\n");
@@ -99,7 +118,7 @@ static void test_dragonrise(void)
 static void test_ids(void)
 {
    hid_desc_layout_t l;
-   hid_desc_state_t st;
+   test_desc_state_t st;
    uint8_t r1[3], r2[2];
    int had = failures;
 
@@ -108,16 +127,16 @@ static void test_ids(void)
    CHECK(l.ids, "ids: reports not said to have IDs");
    memset(&st, 0, sizeof(st));
    r1[0] = 0x01; r1[1] = 0x81; r1[2] = 0x03; /* X -127, hat 3: right */
-   hid_desc_decode(&l, r1, sizeof(r1), &st);
+   hid_desc_decode(&l, r1, sizeof(r1), &st.buttons, st.axes, &st.hats);
    CHECK(st.axes[0] == -32767, "ids: a signed axis is misread");
-   CHECK(st.hat_x == 1 && st.hat_y == 0, "ids: a hat counted from 1 is misread");
+   CHECK(st.hats == 8, "ids: a hat counted from 1 is misread");
    r2[0] = 0x02; r2[1] = 0x05; /* buttons 1 and 3 */
-   hid_desc_decode(&l, r2, sizeof(r2), &st);
-   CHECK(st.buttons == 0x05 && st.axes[0] == -32767 && st.hat_x == 1,
+   hid_desc_decode(&l, r2, sizeof(r2), &st.buttons, st.axes, &st.hats);
+   CHECK(st.buttons == 0x05 && st.axes[0] == -32767 && st.hats == 8,
          "ids: a report changed fields of another");
    r1[1] = 0x7f; r1[2] = 0x00; /* X +127, hat at rest (0, below 1) */
-   hid_desc_decode(&l, r1, sizeof(r1), &st);
-   CHECK(st.axes[0] == 32767 && st.hat_x == 0 && st.buttons == 0x05,
+   hid_desc_decode(&l, r1, sizeof(r1), &st.buttons, st.axes, &st.hats);
+   CHECK(st.axes[0] == 32767 && st.hats == 0 && st.buttons == 0x05,
          "ids: report 1 again is not read, or touched report 2's");
    if (failures == had)
       printf("   ok   ids: each report its own fields, signed, a hat from 1\n");
@@ -126,7 +145,7 @@ static void test_ids(void)
 static void test_edges(void)
 {
    hid_desc_layout_t l;
-   hid_desc_state_t st;
+   test_desc_state_t st;
    uint8_t r[8];
    size_t n;
    int had = failures;
@@ -142,7 +161,7 @@ static void test_edges(void)
    st.buttons = 0x800;
    memset(r, 0, sizeof(r));
    r[0] = 0xff;
-   hid_desc_decode(&l, r, 2, &st);
+   hid_desc_decode(&l, r, 2, &st.buttons, st.axes, &st.hats);
    CHECK(st.axes[0] == 32767 && st.buttons == 0x800,
          "a short report was read past its end");
    if (failures == had)

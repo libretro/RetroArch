@@ -71,7 +71,6 @@ typedef struct hidraw_device
    bool watched; /* in the event set */
    bool ready;   /* read this poll */
    hid_desc_layout_t layout;
-   hid_desc_state_t state;
    input_pad_view_t view;  /* the state, as it is lent */
 } hidraw_device_t;
 
@@ -170,16 +169,9 @@ static void hidraw_generic_deinit(void *data) { }
 static void hidraw_generic_packet(void *data, uint8_t *packet, uint16_t size)
 {
    hidraw_device_t *dev = (hidraw_device_t*)data;
-   unsigned i;
-   if (!dev)
-      return;
-   hid_desc_decode(&dev->layout, packet, size, &dev->state);
-   pad_view_set_buttons(&dev->view, dev->state.buttons, false);
-   for (i = 0; i < HID_DESC_AXES; i++)
-      dev->view.axes[i] = dev->state.axes[i];
-   dev->view.hats = (uint16_t)(
-           (dev->state.hat_y < 0 ? 1 : 0) | (dev->state.hat_y > 0 ? 2 : 0)
-         | (dev->state.hat_x < 0 ? 4 : 0) | (dev->state.hat_x > 0 ? 8 : 0));
+   if (dev)
+      hid_desc_decode(&dev->layout, packet, size, &dev->view.buttons.data[0],
+            dev->view.axes, &dev->view.hats);
 }
 
 static void hidraw_generic_rumble(void *data,
@@ -210,7 +202,7 @@ static int32_t hidraw_generic_button(void *data, uint16_t joykey)
 {
    hidraw_device_t *dev = (hidraw_device_t*)data;
    return (dev && joykey < 32)
-      ? (int32_t)((dev->state.buttons >> joykey) & 1) : 0;
+      ? (int32_t)((dev->view.buttons.data[0] >> joykey) & 1) : 0;
 }
 
 static const input_pad_view_t *hidraw_generic_view(void *data)

@@ -66,14 +66,6 @@ typedef struct
    hid_desc_field_t field[HID_DESC_FIELDS];
 } hid_desc_layout_t;
 
-typedef struct
-{
-   uint32_t buttons;
-   int16_t  axes[HID_DESC_AXES];
-   int8_t   hat_x;      /* -1 left, 1 right */
-   int8_t   hat_y;      /* -1 up, 1 down */
-} hid_desc_state_t;
-
 /* The Mac's order of axes: the index, or -1. */
 static INLINE int hid_desc_axis_index(unsigned page, unsigned usage)
 {
@@ -329,14 +321,16 @@ static INLINE uint32_t hid_desc_bits(const uint8_t *data, size_t len,
    return v;
 }
 
-/* One report into @state. Fields of another report are left as they
- * were. */
+/* Update the caller's button word, axes and first hat in place.
+ * Fields absent from this report retain their previous values. */
 static INLINE void hid_desc_decode(const hid_desc_layout_t *layout,
-      const uint8_t *report, size_t len, hid_desc_state_t *state)
+      const uint8_t *report, size_t len, uint32_t *buttons,
+      int16_t *axes, uint16_t *hats)
 {
-   /* eight ways from the top, clockwise; out of range is rest */
-   static const int8_t hx[8] = { 0, 1, 1, 1, 0, -1, -1, -1 };
-   static const int8_t hy[8] = { -1, -1, 0, 1, 1, 1, 0, -1 };
+   /* Clockwise from up. The pad view uses bits 1, 2, 4, 8 for
+    * up, down, left and right respectively. */
+   static const uint8_t ways[8] = {
+      1, 1 | 8, 8, 2 | 8, 2, 2 | 4, 4, 1 | 4 };
    const uint8_t *data = report;
    uint8_t id          = 0;
    unsigned i;
@@ -368,22 +362,16 @@ static INLINE void hid_desc_decode(const hid_desc_layout_t *layout,
             break;
          case HID_DESC_BUTTON:
             if (raw)
-               state->buttons |=  (1u << f->index);
+               *buttons |=  (1u << f->index);
             else
-               state->buttons &= ~(1u << f->index);
+               *buttons &= ~(1u << f->index);
             break;
          case HID_DESC_HAT:
          {
-            int32_t way = v - f->min;
-            if (f->max - f->min == 3)
+            int64_t way = (int64_t)v - f->min;
+            if ((int64_t)f->max - f->min == 3)
                way *= 2;
-            if (v < f->min || v > f->max || way < 0 || way > 7)
-               state->hat_x = state->hat_y = 0;
-            else
-            {
-               state->hat_x = hx[way];
-               state->hat_y = hy[way];
-            }
+            *hats = (v <= f->max && way >= 0 && way < 8) ? ways[way] : 0;
             break;
          }
          case HID_DESC_AXIS:
@@ -395,7 +383,7 @@ static INLINE void hid_desc_decode(const hid_desc_layout_t *layout,
                v = f->min;
             else if (v > f->max)
                v = f->max;
-            state->axes[f->index] = (int16_t)(
+            axes[f->index] = (int16_t)(
                   (((int64_t)v - f->min) * 65534) / range - 32767);
             break;
          }
