@@ -6942,6 +6942,18 @@ void config_load(void)
 #endif
 }
 
+/* Both the loader and the baseline builder consume one table at a time. */
+union config_setting_rows
+{
+   struct config_bool_setting bools[SETTINGS_BOOL_COUNT_MAX];
+   struct config_int_setting ints[SETTINGS_INT_COUNT_MAX];
+   struct config_uint_setting uints[SETTINGS_UINT_COUNT_MAX];
+   struct config_size_setting sizes[SETTINGS_SIZE_COUNT_MAX];
+   struct config_float_setting floats[SETTINGS_FLOAT_COUNT_MAX];
+   struct config_array_setting arrays[SETTINGS_ARRAY_COUNT_MAX];
+   struct config_path_setting paths[SETTINGS_PATH_COUNT_MAX];
+};
+
 #ifdef HAVE_CONFIGFILE
 static void config_normalize_video_scalars(settings_t *settings)
 {
@@ -7012,18 +7024,6 @@ static void config_migrate_leaderboards(settings_t *settings, const char *value)
 }
 #endif
 
-
-/* Both the loader and the baseline builder consume one table at a time. */
-union config_setting_rows
-{
-   struct config_bool_setting bools[SETTINGS_BOOL_COUNT_MAX];
-   struct config_int_setting ints[SETTINGS_INT_COUNT_MAX];
-   struct config_uint_setting uints[SETTINGS_UINT_COUNT_MAX];
-   struct config_size_setting sizes[SETTINGS_SIZE_COUNT_MAX];
-   struct config_float_setting floats[SETTINGS_FLOAT_COUNT_MAX];
-   struct config_array_setting arrays[SETTINGS_ARRAY_COUNT_MAX];
-   struct config_path_setting paths[SETTINGS_PATH_COUNT_MAX];
-};
 
 #ifdef HAVE_MENU
 /* Menu comparison baseline: the global configuration as the loader
@@ -11002,6 +11002,17 @@ unsigned config_keychain_reapply(void)
 
 bool config_save_file(const char *path)
 {
+   /* Credential saving needs both string tables at once. The later
+    * numeric passes each reuse the same storage. */
+   union config_save_rows
+   {
+      struct
+      {
+         struct config_array_setting arrays[SETTINGS_ARRAY_COUNT_MAX];
+         struct config_path_setting paths[SETTINGS_PATH_COUNT_MAX];
+      } strings;
+      union config_setting_rows numbers;
+   } *rows;
    float msg_color;
    unsigned i                                        = 0;
    bool ret                                          = false;
@@ -11036,14 +11047,6 @@ bool config_save_file(const char *path)
       return false;
    }
 
-   bool_settings   = populate_settings_bool  (settings, &bool_settings_size);
-   int_settings    = populate_settings_int   (settings, &int_settings_size);
-   uint_settings   = populate_settings_uint  (settings, &uint_settings_size);
-   size_settings   = populate_settings_size  (settings, &size_settings_size);
-   float_settings  = populate_settings_float (settings, &float_settings_size);
-   array_settings  = populate_settings_array (settings, &array_settings_size);
-   path_settings   = populate_settings_path  (settings, &path_settings_size);
-
    /* Check if we should save minimal config (only changed values) */
    minimal         = settings->bools.config_save_minimal;
 
@@ -11071,6 +11074,18 @@ bool config_save_file(const char *path)
          config_set_defaults(defaults);
       }
    }
+
+   rows = (union config_save_rows*)calloc(1, sizeof(*rows));
+   if (!rows)
+   {
+      free(defaults);
+      config_file_free(conf);
+      return false;
+   }
+   array_settings = populate_settings_array_into(settings,
+         &array_settings_size, rows->strings.arrays);
+   path_settings = populate_settings_path_into(settings,
+         &path_settings_size, rows->strings.paths);
 
    /* Save credentials to a separate file.
     * Only strip sensitive fields from retroarch.cfg
@@ -11226,6 +11241,9 @@ bool config_save_file(const char *path)
    }
 
    /* Float settings  */
+   memset(rows->numbers.floats, 0, sizeof(rows->numbers.floats));
+   float_settings = populate_settings_float_into(settings,
+         &float_settings_size, rows->numbers.floats);
    if (float_settings && (float_settings_size > 0))
    {
       for (i = 0; i < (unsigned)float_settings_size; i++)
@@ -11254,6 +11272,9 @@ bool config_save_file(const char *path)
    }
 
    /* Integer settings */
+   memset(rows->numbers.ints, 0, sizeof(rows->numbers.ints));
+   int_settings = populate_settings_int_into(settings,
+         &int_settings_size, rows->numbers.ints);
    if (int_settings && (int_settings_size > 0))
    {
       for (i = 0; i < (unsigned)int_settings_size; i++)
@@ -11282,6 +11303,9 @@ bool config_save_file(const char *path)
       }
    }
 
+   memset(rows->numbers.uints, 0, sizeof(rows->numbers.uints));
+   uint_settings = populate_settings_uint_into(settings,
+         &uint_settings_size, rows->numbers.uints);
    if (uint_settings && (uint_settings_size > 0))
    {
       for (i = 0; i < (unsigned)uint_settings_size; i++)
@@ -11326,6 +11350,9 @@ bool config_save_file(const char *path)
       }
    }
 
+   memset(rows->numbers.sizes, 0, sizeof(rows->numbers.sizes));
+   size_settings = populate_settings_size_into(settings,
+         &size_settings_size, rows->numbers.sizes);
    if (size_settings && (size_settings_size > 0))
    {
       for (i = 0; i < (unsigned)size_settings_size; i++)
@@ -11673,6 +11700,9 @@ bool config_save_file(const char *path)
    }
 
    /* Boolean settings */
+   memset(rows->numbers.bools, 0, sizeof(rows->numbers.bools));
+   bool_settings = populate_settings_bool_into(settings,
+         &bool_settings_size, rows->numbers.bools);
    if (bool_settings && (bool_settings_size > 0))
    {
       for (i = 0; i < (unsigned)bool_settings_size; i++)
@@ -11698,6 +11728,8 @@ bool config_save_file(const char *path)
          }
       }
    }
+
+   free(rows);
 
 #ifdef HAVE_NETWORKGAMEPAD
    {
@@ -11886,21 +11918,6 @@ bool config_save_file(const char *path)
 
    /* Clean up the defaults struct if allocated */
    free(defaults);
-
-   if (bool_settings)
-      free(bool_settings);
-   if (int_settings)
-      free(int_settings);
-   if (uint_settings)
-      free(uint_settings);
-   if (size_settings)
-      free(size_settings);
-   if (float_settings)
-      free(float_settings);
-   if (array_settings)
-      free(array_settings);
-   if (path_settings)
-      free(path_settings);
 
    return ret;
 }
