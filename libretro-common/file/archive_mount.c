@@ -16,14 +16,31 @@
 #include <retro_atomic.h>
 #include <compat/strl.h>
 
+typedef struct
+{
+   const uint8_t *data;
+   size_t end;
+} delta_span_t;
+
+typedef struct
+{
+   uint8_t *patch;
+   delta_span_t *spans;
+   size_t count;
+   uint32_t crc;
+} delta_t;
+
+static int64_t delta_read(void *ud, uint64_t off, void *dst, size_t len);
+static const uint8_t *delta_view(void *ud, uint64_t off, size_t len);
+
 typedef struct archive_member
 {
    const rzip_entry_t *entry;
    struct archive_member *prev, *next;
    union
    {
-      unsigned pins; /* deflated member */
-      bool verified; /* stored member */
+      unsigned pins; /* decoded or assembled member */
+      bool verified; /* contiguous stored member */
    } state;
    unsigned index;
    uint8_t *decoded;
@@ -38,8 +55,11 @@ typedef struct
    member_t *oldest, *newest;
    size_t length;
    bool from_delta;
+   /* Physical base storage. With a delta, length and zip describe
+    * the logical archive assembled from these bytes and the patch. */
    uint8_t *bytes;
    RFILE *mapping;
+   delta_t *delta;
    rzip_archive_t *zip;
    member_t *members;
    unsigned count;
@@ -77,6 +97,12 @@ static void drop_layer(layer_t *l)
          free(l->members[i].decoded);
       free(l->members);
       rzip_archive_close(l->zip);
+      if (l->delta)
+      {
+         free(l->delta->patch);
+         free(l->delta->spans);
+         free(l->delta);
+      }
       if (l->mapping)
          filestream_close(l->mapping);
       else
@@ -153,8 +179,9 @@ static void normalize_path(char *s)
 
 /* Takes ownership of the stream when mapped, otherwise of the buffer. */
 static layer_t *index_zip(const char *root, uint8_t *bytes, size_t len,
-      RFILE *mapping)
+      RFILE *mapping, delta_t *delta)
 {
+   int result;
    unsigned i, n;
    layer_t *l = (layer_t*)calloc(1, sizeof(*l));
    if (!l)
@@ -170,9 +197,16 @@ static layer_t *index_zip(const char *root, uint8_t *bytes, size_t len,
    l->mapping = mapping;
    l->length = len;
    l->prefix = strlcpy(l->root, root, sizeof(l->root));
-   if (!l->prefix || l->prefix >= sizeof(l->root)
-         || (mapping ? rzip_archive_open_lazy(&l->zip, bytes, len)
-                     : rzip_archive_open(&l->zip, bytes, len, NULL, NULL)))
+   if (!l->prefix || l->prefix >= sizeof(l->root))
+      goto fail;
+   if (delta)
+      result = rzip_archive_open_segmented(&l->zip, len,
+            delta_read, delta_view, delta);
+   else if (mapping)
+      result = rzip_archive_open_lazy(&l->zip, bytes, len);
+   else
+      result = rzip_archive_open(&l->zip, bytes, len, NULL, NULL);
+   if (result != RZIP_OK)
       goto fail;
    normalize_path(l->root);
    while (l->prefix && l->root[l->prefix - 1] == '/')
@@ -183,7 +217,7 @@ static layer_t *index_zip(const char *root, uint8_t *bytes, size_t len,
    for (i = 0; i < n; i++)
    {
       const rzip_entry_t *e = rzip_archive_metadata(l->zip, i);
-      uint64_t off = mapping ? e->local_off : e->data_off;
+      uint64_t off = (mapping || delta) ? e->local_off : e->data_off;
       if (!valid_member(e->name) || e->size > 128 * 1024 * 1024
             || off > len || e->csize > len - off
             || (e->method == RZIP_METHOD_STORED && e->size != e->csize)
@@ -497,21 +531,70 @@ typedef struct
 #define ZIP_DELTA_MAGIC 0x315A4152u
 #define ZIP_LIMIT (512u * 1024 * 1024)
 
-static uint8_t *apply_delta(const uint8_t *base, size_t size,
-      const uint8_t *p, size_t left, size_t *length)
+/* Each span ends where the next begins. Search once per read, even
+ * when a local header or central directory crosses several spans. */
+static size_t delta_find(const delta_t *d, uint64_t off)
 {
-   delta_header_t header;
-   uint8_t *out;
-   size_t pos = 0;
-   if (left < sizeof(header))
+   size_t lo = 0, hi = d->count;
+   while (lo < hi)
+   {
+      size_t mid = lo + (hi - lo) / 2;
+      if (off < d->spans[mid].end)
+         hi = mid;
+      else
+         lo = mid + 1;
+   }
+   return lo;
+}
+
+static const uint8_t *delta_view(void *ud, uint64_t off, size_t len)
+{
+   const delta_t *d = (const delta_t*)ud;
+   size_t i = delta_find(d, off);
+   if (i == d->count || len > d->spans[i].end - off)
       return NULL;
+   return d->spans[i].data + ((size_t)off - (i ? d->spans[i-1].end : 0));
+}
+
+static int64_t delta_read(void *ud, uint64_t off, void *dst, size_t len)
+{
+   const delta_t *d = (const delta_t*)ud;
+   size_t i = delta_find(d, off), done = 0;
+   while (done < len && i < d->count)
+   {
+      size_t start = i ? d->spans[i-1].end : 0;
+      size_t take = d->spans[i].end - (size_t)off;
+      if (take > len - done)
+         take = len - done;
+      memcpy((uint8_t*)dst + done, d->spans[i].data + ((size_t)off - start), take);
+      done += take;
+      off += take;
+      i++;
+   }
+   return done;
+}
+
+/* Consume the patch. Only transfer the base storage after the new
+ * directory and both checksums pass, leaving the fallback intact. */
+static layer_t *mount_delta(layer_t *base, uint8_t *patch, size_t left)
+{
+   const uint8_t *p = patch;
+   delta_header_t header;
+   layer_t *l;
+   delta_t *d = NULL;
+   size_t pos = 0, capacity = 0;
+   if (left < sizeof(header))
+      goto fail;
    memcpy(&header, p, sizeof(header));
    p += sizeof(header);
    left -= sizeof(header);
-   if (header.magic != ZIP_DELTA_MAGIC || header.length > ZIP_LIMIT
-         || header.base_crc != encoding_crc32(0, base, size)
-         || !(out = (uint8_t*)malloc(header.length)))
-      return NULL;
+   if (header.magic != ZIP_DELTA_MAGIC || !header.length || header.length > ZIP_LIMIT)
+      goto fail;
+   if (base->mapping)
+      filestream_prefetch(base->mapping, 0, base->length);
+   if (header.base_crc != encoding_crc32(0, base->bytes, base->length)
+         || !(d = (delta_t*)calloc(1, sizeof(*d))))
+      goto fail;
    while (left >= sizeof(delta_record_t))
    {
       delta_record_t r;
@@ -519,23 +602,52 @@ static uint8_t *apply_delta(const uint8_t *base, size_t size,
       p += sizeof(r);
       left -= sizeof(r);
       if (r.literal > left || r.literal > header.length - pos
-            || r.offset > size || r.length > size - r.offset
+            || r.offset > base->length || r.length > base->length - r.offset
             || r.length > header.length - pos - r.literal)
          goto fail;
-      memcpy(out + pos, p, r.literal);
-      p += r.literal;
-      left -= r.literal;
-      pos += r.literal;
-      memcpy(out + pos, base + r.offset, r.length);
-      pos += r.length;
+      if (d->count + 2 > capacity)
+      {
+         delta_span_t *grown;
+         capacity = capacity ? capacity * 2 : 16;
+         if (capacity > SIZE_MAX / sizeof(*grown)
+               || !(grown = (delta_span_t*)realloc(d->spans, capacity * sizeof(*grown))))
+            goto fail;
+         d->spans = grown;
+      }
+      if (r.literal)
+      {
+         d->crc = encoding_crc32(d->crc, p, r.literal);
+         d->spans[d->count].data = p;
+         pos += r.literal;
+         d->spans[d->count++].end = pos;
+         p += r.literal;
+         left -= r.literal;
+      }
+      if (r.length)
+      {
+         const uint8_t *src = base->bytes + r.offset;
+         d->crc = encoding_crc32(d->crc, src, r.length);
+         d->spans[d->count].data = src;
+         pos += r.length;
+         d->spans[d->count++].end = pos;
+      }
    }
-   if (!left && pos == header.length && encoding_crc32(0, out, pos) == header.crc)
-   {
-      *length = pos;
-      return out;
-   }
+   if (left || !pos || pos != header.length || d->crc != header.crc
+         || !(l = index_zip(base->root, NULL, pos, NULL, d)))
+      goto fail;
+   d->patch = patch;
+   l->delta = d;
+   l->from_delta = true;
+   l->mapping = base->mapping;
+   l->bytes = base->bytes;
+   base->mapping = NULL;
+   base->bytes = NULL;
+   return l;
 fail:
-   free(out);
+   if (d)
+      free(d->spans);
+   free(d);
+   free(patch);
    return NULL;
 }
 
@@ -655,11 +767,11 @@ static layer_t *open_base(const char *root, const char *path)
    }
    bytes = (void*)filestream_get_mapped_ptr(f, &size);
    if (bytes)
-      return index_zip(root, (uint8_t*)bytes, size, f);
+      return index_zip(root, (uint8_t*)bytes, size, f, NULL);
    filestream_close(f);
    if (!filestream_read_file(path, &bytes, &size))
       return NULL;
-   return index_zip(root, (uint8_t*)bytes, size, NULL);
+   return index_zip(root, (uint8_t*)bytes, size, NULL, NULL);
 }
 
 void file_archive_mount(unsigned slot, const char *root, const char *name)
@@ -674,19 +786,11 @@ void file_archive_mount(unsigned slot, const char *root, const char *name)
          && (l = open_base(root, path))
          && filestream_read_file(delta, &patch, &count))
    {
-      size_t len;
-      uint8_t *bytes = apply_delta(l->bytes, l->length,
-            (const uint8_t*)patch, count, &len);
-      free(patch);
-      if (bytes)
+      layer_t *updated = mount_delta(l, (uint8_t*)patch, count);
+      if (updated)
       {
-         layer_t *updated = index_zip(root, bytes, len, NULL);
-         if (updated)
-         {
-            drop_layer(l);
-            l = updated;
-            l->from_delta = true;
-         }
+         drop_layer(l);
+         l = updated;
       }
    }
    publish_layer(slot, l);
@@ -777,6 +881,8 @@ static bool reuse_record(layer_t *l, const member_t *lookup,
          || !rzip_archive_record_matches(l->zip, lookup[i].index,
                old->local_off + span))
       return false;
+   if (l->delta)
+      return delta_read(l->delta, old->local_off, dst, span) == (int64_t)span;
    memcpy(dst, l->bytes + (size_t)old->local_off, span);
    return true;
 }
@@ -900,7 +1006,8 @@ bool file_archive_validator(unsigned slot, const char *root, const char *name,
       ok = filestream_get_size(f) == sizeof(v)
          && filestream_read(f, &v, sizeof(v)) == sizeof(v)
          && v.source == source && !v.tag[sizeof(v.tag) - 1]
-         && file_archive_valid_tag(v.tag) && v.crc == encoding_crc32(0, l->bytes, l->length)
+         && file_archive_valid_tag(v.tag)
+         && v.crc == (l->delta ? l->delta->crc : encoding_crc32(0, l->bytes, l->length))
          && strlcpy(tag, v.tag, capacity) < capacity;
       filestream_close(f);
    }
@@ -924,7 +1031,7 @@ bool file_archive_install_take(unsigned slot, const char *root, const char *name
       free(data);
       return false;
    }
-   if (!(next = index_zip(root, data, len, NULL)))
+   if (!(next = index_zip(root, data, len, NULL, NULL)))
       return false;
    /* Check payload CRCs before replacing a usable installation. */
    for (i = 0; i < next->count; i++)

@@ -1,5 +1,7 @@
 """Run with python test.py and a native GCC-compatible CC on PATH."""
 import os
+import struct
+import zlib
 import sys
 from pathlib import Path
 import subprocess
@@ -27,6 +29,38 @@ with tempfile.TemporaryDirectory() as work:
             archive.writestr("menu/profile", version, zipfile.ZIP_DEFLATED)
             archive.writestr("menu/" + version, version)
             archive.writestr(zipfile.ZipInfo("menu/font"), bytes(range(256)) * 300)
+    # Cut a real ZIP across its local headers, names, stored and deflated
+    # payloads and central directory. The base has no "menu/new" entry.
+    base = Path("old.zip").read_bytes()
+    with zipfile.ZipFile("split-target.zip", "w") as archive:
+        with zipfile.ZipFile("new.zip") as source:
+            for info in source.infolist():
+                archive.writestr(info, source.read(info))
+        payload = os.urandom(100000)
+        archive.writestr("menu/large", payload, zipfile.ZIP_DEFLATED)
+        Path("large.bin").write_bytes(payload)
+    target = Path("split-target.zip").read_bytes()
+    Path("assets/split.zip").write_bytes(base)
+    delta = bytearray(struct.pack("=4I", 0x315A4152, zlib.crc32(base),
+                                  zlib.crc32(target), len(target)))
+    pos = 0
+    while pos < len(target):
+        literal = min(7, len(target) - pos)
+        start = pos + literal
+        count = 0
+        while (count < 11 and start + count < min(len(base), len(target))
+               and base[start + count] == target[start + count]):
+            count += 1
+        delta.extend(struct.pack("=3I", literal, start if count else 0, count))
+        delta.extend(target[pos:start])
+        pos = start + count
+    Path("assets/split.zip.delta").write_bytes(delta)
+    Path("short.delta").write_bytes(delta[:-1])
+    invalid = delta.copy()
+    struct.pack_into("=I", invalid, 20, 0xffffffff)
+    Path("offset.delta").write_bytes(invalid)
+    delta[8] ^= 1
+    Path("broken.delta").write_bytes(delta)
     with zipfile.ZipFile("assets/tree.zip", "w") as archive:
         for folder in ("icons0", "icons", ".hidden"):
             for i in range(32):

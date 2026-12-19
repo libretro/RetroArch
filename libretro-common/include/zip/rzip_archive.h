@@ -94,6 +94,13 @@ int rzip_archive_open(rzip_archive_t **out, const uint8_t *data,
 int rzip_archive_open_lazy(rzip_archive_t **out, const uint8_t *data,
       uint64_t len);
 
+/* A segmented memory source. view_cb returns an immutable span valid
+ * until close, or NULL for a split range. read_cb must handle all ranges.
+ * Both callbacks can be used concurrently and share ud. */
+typedef const uint8_t *(*rzip_view_t)(void *ud, uint64_t off, size_t len);
+int rzip_archive_open_segmented(rzip_archive_t **out, uint64_t len,
+      rzip_read_t read_cb, rzip_view_t view_cb, void *ud);
+
 /* Directory metadata without reading the local header. Do not access
  * data_off through this pointer. Use rzip_archive_entry() for that. */
 const rzip_entry_t *rzip_archive_metadata(const rzip_archive_t *a,
@@ -121,10 +128,8 @@ int rzip_archive_find(const rzip_archive_t *a, const char *name);
 /**
  * rzip_archive_entry_view:
  *
- * A stored member of an in-memory archive, in place: a pointer into
- * @data, valid as long as @data is. NULL for a deflated member, a
- * member of an archive read through a callback, or one whose data lies
- * outside the archive.
+ * Borrow a contiguous stored member until close. NULL for deflated
+ * members, split or out-of-range data, and plain read callbacks.
  */
 const uint8_t *rzip_archive_entry_view(const rzip_archive_t *a,
       uint32_t index, size_t *len);

@@ -70,6 +70,7 @@ struct rzip_archive
 {
    const uint8_t *data;
    rzip_read_t    read_cb;
+   rzip_view_t    view_cb;
    void          *ud;
    rzip_entry_t  *entries;
    retro_atomic_int_t *located;
@@ -104,7 +105,13 @@ static const uint8_t *rzip_bytes(const rzip_archive_t *a, uint64_t off,
       return NULL;
    if (a->data)
       return a->data + (size_t)off;
-   if (a->read_cb(a->ud, off, buf, n) != (int64_t)n)
+   if (a->view_cb)
+   {
+      const uint8_t *view = a->view_cb(a->ud, off, n);
+      if (view)
+         return view;
+   }
+   if (!buf || a->read_cb(a->ud, off, buf, n) != (int64_t)n)
       return NULL;
    return buf;
 }
@@ -284,7 +291,7 @@ static rzip_entry_t *rzip_entry_at(const rzip_archive_t *a, uint32_t index)
 }
 
 static int rzip_open_internal(rzip_archive_t **out, const uint8_t *data,
-      uint64_t len, rzip_read_t read_cb, void *ud, bool lazy)
+      uint64_t len, rzip_read_t read_cb, void *ud, bool lazy, rzip_view_t view_cb)
 {
    rzip_archive_t *a;
    uint8_t        *cd_buf = NULL;
@@ -304,6 +311,7 @@ static int rzip_open_internal(rzip_archive_t **out, const uint8_t *data,
       return RZIP_ERROR_MEM;
    a->data    = data;
    a->read_cb = read_cb;
+   a->view_cb = view_cb;
    a->ud      = ud;
    a->len     = len;
 
@@ -313,12 +321,13 @@ static int rzip_open_internal(rzip_archive_t **out, const uint8_t *data,
    res = RZIP_ERROR_DATA;
    if (cd_size > (uint64_t)((size_t)-1) - 1 || cd_count > 0x7fffffffu)
       goto fail;
-   if (!a->data && !(cd_buf = (uint8_t*)malloc((size_t)cd_size + 1)))
+   cd = rzip_bytes(a, cd_off, (size_t)cd_size, NULL);
+   if (!cd && !(cd_buf = (uint8_t*)malloc((size_t)cd_size + 1)))
    {
       res = RZIP_ERROR_MEM;
       goto fail;
    }
-   if (!(cd = rzip_bytes(a, cd_off, (size_t)cd_size, cd_buf)))
+   if (!cd && !(cd = rzip_bytes(a, cd_off, (size_t)cd_size, cd_buf)))
    {
       res = RZIP_ERROR_IO;
       goto fail;
@@ -406,13 +415,19 @@ fail:
 int rzip_archive_open(rzip_archive_t **out, const uint8_t *data,
       uint64_t len, rzip_read_t read_cb, void *ud)
 {
-   return rzip_open_internal(out, data, len, read_cb, ud, false);
+   return rzip_open_internal(out, data, len, read_cb, ud, false, NULL);
 }
 
 int rzip_archive_open_lazy(rzip_archive_t **out, const uint8_t *data,
       uint64_t len)
 {
-   return rzip_open_internal(out, data, len, NULL, NULL, true);
+   return rzip_open_internal(out, data, len, NULL, NULL, true, NULL);
+}
+
+int rzip_archive_open_segmented(rzip_archive_t **out, uint64_t len,
+      rzip_read_t read_cb, rzip_view_t view_cb, void *ud)
+{
+   return rzip_open_internal(out, NULL, len, read_cb, ud, true, view_cb);
 }
 
 const rzip_entry_t *rzip_archive_metadata(const rzip_archive_t *a,
@@ -441,20 +456,39 @@ bool rzip_archive_record_matches(const rzip_archive_t *a, uint32_t index,
 {
    const rzip_entry_t *e;
    const uint8_t *p;
+   uint8_t hdr[LOCAL_LEN];
    size_t n;
-   if (!a || !a->data || index >= a->num_entries || end > a->len)
+   if (!a || index >= a->num_entries || end > a->len)
       return false;
    e = a->entries + index;
    if (e->local_off >= end || end - e->local_off < LOCAL_LEN
          || (e->flags & ~0x806u) || e->csize > end - e->local_off - LOCAL_LEN)
       return false;
-   p = a->data + (size_t)e->local_off;
+   p = rzip_bytes(a, e->local_off, LOCAL_LEN, hdr);
+   if (!p || rzip_rd32(p) != SIG_LOCAL || rzip_rd16(p + 6) != e->flags
+         || rzip_rd16(p + 8) != e->method || rzip_rd32(p + 14) != e->crc
+         || rzip_rd32(p + 18) != e->csize || rzip_rd32(p + 22) != e->size)
+      return false;
    n = rzip_rd16(p + 26);
-   return rzip_rd32(p) == SIG_LOCAL && rzip_rd16(p + 6) == e->flags
-         && rzip_rd16(p + 8) == e->method && rzip_rd32(p + 14) == e->crc
-         && rzip_rd32(p + 18) == e->csize && rzip_rd32(p + 22) == e->size
-         && end - e->local_off == LOCAL_LEN + n + rzip_rd16(p + 28) + e->csize
-         && strlen(e->name) == n && !memcmp(p + LOCAL_LEN, e->name, n);
+   if (end - e->local_off != LOCAL_LEN + n + rzip_rd16(p + 28) + e->csize
+         || strlen(e->name) != n)
+      return false;
+   if (a->data)
+      return !memcmp(p + LOCAL_LEN, e->name, n);
+   /* A delta may split even the name across two source ranges. */
+   {
+      uint8_t buf[128];
+      size_t pos = 0;
+      while (pos < n)
+      {
+         size_t take = n - pos < sizeof(buf) ? n - pos : sizeof(buf);
+         p = rzip_bytes(a, e->local_off + LOCAL_LEN + pos, take, buf);
+         if (!p || memcmp(p, e->name + pos, take))
+            return false;
+         pos += take;
+      }
+   }
+   return true;
 }
 
 uint32_t rzip_archive_num_entries(const rzip_archive_t *a)
@@ -493,15 +527,16 @@ const uint8_t *rzip_archive_entry_view(const rzip_archive_t *a,
 {
    const rzip_entry_t *e;
 
-   if (!a || !a->data || index >= a->num_entries)
+   if (!a || (!a->data && !a->view_cb) || index >= a->num_entries)
       return NULL;
    e = rzip_entry_at(a, index);
-   if (e->is_dir || e->method != RZIP_METHOD_STORED
+   if (e->is_dir || e->method != RZIP_METHOD_STORED || e->size != e->csize
          || e->size > (uint64_t)((size_t)-1) || !rzip_entry_in_range(a, e))
       return NULL;
    if (len)
       *len = (size_t)e->size;
-   return a->data + (size_t)e->data_off;
+   return a->data ? a->data + (size_t)e->data_off
+         : a->view_cb(a->ud, e->data_off, (size_t)e->size);
 }
 
 /* Inflates @e into @out, which holds @e->size bytes, from memory or in
@@ -520,9 +555,12 @@ static int rzip_inflate(rzip_archive_t *a, const rzip_entry_t *e,
    size_t   out_pos   = 0;
    int      res       = RZIP_ERROR_DATA;
 
+   const uint8_t *input = a->data ? a->data + (size_t)in_off : NULL;
+   if (!input && a->view_cb && in_left <= SIZE_MAX)
+      input = a->view_cb(a->ud, in_off, (size_t)in_left);
    if (!(inf = rinflate_new(-15)))
       return RZIP_ERROR_MEM;
-   if (!a->data)
+   if (!input)
    {
       if (chunk_len <= sizeof(chunk_stack))
          chunk = chunk_stack;
@@ -539,10 +577,10 @@ static int rzip_inflate(rzip_archive_t *a, const rzip_entry_t *e,
       size_t take, rd, wr;
       int    st;
 
-      if (a->data)
+      if (input)
       {
          take = (size_t)in_left;
-         rinflate_set_in(inf, a->data + (size_t)in_off, take);
+         rinflate_set_in(inf, input, take);
       }
       else
       {

@@ -134,6 +134,55 @@ static void check_cache(void)
    file_archive_mount(0, NULL, NULL);
 }
 
+static void check_split_delta(void)
+{
+   file_archive_plan_t plan;
+   static const char *invalid[] = {"short.delta", "offset.delta", "broken.delta"};
+   size_t tail, i;
+   int64_t len;
+   void *data;
+   uint8_t *bytes;
+   uint64_t size;
+   void *lease;
+
+   file_archive_mount(0, "assets", "split.zip");
+   assert(!path_is_valid("assets/menu/old"));
+   assert(path_is_valid("assets/menu/new"));
+   assert(filestream_read_file("assets/menu/profile", &data, &len));
+   assert(len == 3 && !memcmp(data, "new", 3));
+   free(data);
+   lease = file_archive_acquire("assets/menu/large", &bytes, &size);
+   assert(filestream_read_file("large.bin", &data, &len));
+   assert(lease && size == (uint64_t)len && !memcmp(data, bytes, len));
+   free(data);
+   file_archive_release(lease);
+   lease = file_archive_acquire("assets/menu/font", &bytes, &size);
+   assert(lease && size == 76800 && bytes[0] == 0 && bytes[76799] == 255);
+
+   /* The next ranged update must still be able to reuse split records. */
+   assert(filestream_read_file("split-target.zip", &data, &len));
+   tail = file_archive_tail_size(0);
+   assert(tail && tail < (size_t)len);
+   assert(file_archive_plan(0, (uint8_t*)data + len - tail, tail, len, &plan));
+   assert(plan.count == 0 && !memcmp(plan.bytes, data, len));
+   free(plan.bytes);
+   free(data);
+
+   /* Reject truncated records, invalid offsets and bad checksums. */
+   for (i = 0; i < sizeof(invalid) / sizeof(*invalid); i++)
+   {
+      assert(filestream_read_file(invalid[i], &data, &len));
+      assert(filestream_write_file_atomic("assets/split.zip.delta", data, len));
+      free(data);
+      file_archive_mount(0, "assets", "split.zip");
+      assert(path_is_valid("assets/menu/old"));
+      assert(!path_is_valid("assets/menu/new"));
+      assert(bytes[76799] == 255);
+   }
+   file_archive_release(lease);
+   file_archive_mount(0, NULL, NULL);
+}
+
 static void check_mixed(void)
 {
    struct RDIR *dir;
@@ -194,6 +243,7 @@ int main(void)
    int64_t size;
    unsigned count = 0;
 
+   check_split_delta();
    assert(install("old.zip"));
    file_archive_mount(0, "assets", "bundle.zip");
    assert(path_is_directory("assets/menu"));
