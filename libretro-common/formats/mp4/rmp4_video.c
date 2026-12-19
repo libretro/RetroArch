@@ -108,7 +108,7 @@ struct rmp4_video_stream
    rmpeg1_video_frame_t mpeg_frame;
    bool mpeg_flushed;
 #endif
-   uint8_t     *uyvy;
+   uint8_t     *packed16;
    rvp8_video  *vp8;
 #ifdef HAVE_RVP9
    rvp9_dec    *vp9;
@@ -167,7 +167,7 @@ struct rmp4_video_stream
     * rmp4_video_stream_render and never happens at all for frames a
     * caller passes over with rmp4_video_stream_skip (this replaces
     * the old seek-only 'catchup' blit suppression). */
-   int          rndr_kind;     /* 0 none, 1 vp8, 2 vp9, 3 h264, 4 h265, 5 GPU, 6 MPEG-1/2, 7 UYVY, 8 MPEG-4 Visual */
+   int          rndr_kind;     /* 0 none, 1 vp8, 2 vp9, 3 h264, 4 h265, 5 GPU, 6 MPEG-1/2, 7 packed 16-bit, 8 MPEG-4 Visual */
    int          rndr_vp9_show; /* fbs index of the vp9 picture       */
    int completed;
    int          wait_key;   /* a reference failed; hold out for a key */
@@ -891,6 +891,8 @@ static bool rmp4_video_stream_open_decoder(rmp4_video_stream_t *s)
          return true;
       }
 #endif
+      case RMP4_CODEC_RGB555BE:
+         return true;
       case RMP4_CODEC_UYVY:
          return !(s->width & 1);
       case RMP4_CODEC_VP8:
@@ -1027,8 +1029,8 @@ static void rmp4_video_stream_close_decoder(rmp4_video_stream_t *s)
       s->mpeg = NULL;
    }
 #endif
-   free(s->uyvy);
-   s->uyvy = NULL;
+   free(s->packed16);
+   s->packed16 = NULL;
    if (s->vp8)
    {
       rvp8_video_close(s->vp8);
@@ -1129,6 +1131,7 @@ static rmp4_video_stream_t *rmp4_video_stream_open_begin(
 #ifdef HAVE_RMPEG1
           && t->codec != RMP4_CODEC_MPEG_VIDEO
 #endif
+          && t->codec != RMP4_CODEC_RGB555BE
           && t->codec != RMP4_CODEC_UYVY
           && t->codec != RMP4_CODEC_H264
           && t->codec != RMP4_CODEC_H265
@@ -1760,7 +1763,7 @@ static int rmp4_video_decode_packet(rmp4_video_stream_t *s,
       return 1;
    }
 #endif
-   if (s->codec == RMP4_CODEC_UYVY)
+   if (s->codec == RMP4_CODEC_UYVY || s->codec == RMP4_CODEC_RGB555BE)
    {
       size_t bytes = (size_t)s->width * s->height * 2;
       if (pkt->size != bytes)
@@ -1768,9 +1771,9 @@ static int rmp4_video_decode_packet(rmp4_video_stream_t *s,
       if (discard)
          return 1;
       /* The input window can advance before the renderer runs. */
-      if (!s->uyvy && !(s->uyvy = (uint8_t*)malloc(bytes)))
+      if (!s->packed16 && !(s->packed16 = (uint8_t*)malloc(bytes)))
          return -1;
-      memcpy(s->uyvy, pkt->data, bytes);
+      memcpy(s->packed16, pkt->data, bytes);
       s->rndr_kind = 7;
       return 1;
    }
@@ -2821,15 +2824,32 @@ const uint32_t *rmp4_video_stream_render(rmp4_video_stream_t *s)
    }
    switch (s->rndr_kind)
    {
-      case 7:  /* QuickTime 2vuy: Cb Y0 Cr Y1 */
+      case 7:  /* QuickTime packed 16-bit video */
       {
          const int16_t *k = rmp4_video_coefs(s->matrix, s->height, s->range);
-         const uint8_t *p = s->uyvy;
+         const uint8_t *p = s->packed16;
          size_t stride = s->out && s->out_stride ? s->out_stride : s->width;
          unsigned x, y;
          for (y = 0; y < s->height; y++)
          {
             uint32_t *row = dst + y * stride;
+            if (s->codec == RMP4_CODEC_RGB555BE)
+            {
+               /* Skip the high bit and replicate the top three
+                * bits of each channel to fill the low bits. */
+               for (x = 0; x < s->width; x++, p += 2)
+               {
+                  unsigned px = ((unsigned)p[0] << 8) | p[1];
+                  unsigned r  = (px >> 10) & 31;
+                  unsigned g  = (px >> 5) & 31;
+                  unsigned b  = px & 31;
+                  unsigned rgb = ((s->emit_argb ? r : b) << 16)
+                        | (g << 8) | (s->emit_argb ? b : r);
+                  row[x] = 0xff000000u | (rgb << 3) | ((rgb >> 2) & 0x070707);
+               }
+               continue;
+            }
+            /* 2vuy: Cb Y0 Cr Y1 */
             for (x = 0; x < s->width; x += 2, p += 4)
             {
                row[x] = rmp4_video_yuv_px(p[1], p[0], p[2], k, s->range, s->emit_argb);

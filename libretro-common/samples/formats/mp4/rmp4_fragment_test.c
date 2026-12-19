@@ -217,6 +217,29 @@ static void test_2vuy(void)
    rmp4_close(m);
 }
 
+static void test_raw_depth(void)
+{
+   buf_t w;
+   size_t config_pos;
+   unsigned depth;
+   for (depth = 8; depth <= 24; depth += 8)
+   {
+      rmp4_t *m;
+      const rmp4_track *track;
+      memset(&w, 0, sizeof(w));
+      head_private(&w, 0, 10, "raw ", "free", &config_pos);
+      /* Depth precedes the colour table ID and child box header. */
+      w.b[config_pos - 11] = (uint8_t)depth;
+      m = rmp4_open_memory(w.b, w.n);
+      CHECK(m != NULL, "raw: metadata fixture opens");
+      if (!m) return;
+      track = rmp4_get_track(m, 0);
+      CHECK(track && track->codec == (depth == 16
+            ? RMP4_CODEC_RGB555BE : RMP4_CODEC_UNKNOWN), "raw depth %u", depth);
+      rmp4_close(m);
+   }
+}
+
 static void test_private(const char *sample, const char *config,
       enum rmp4_codec codec)
 {
@@ -808,6 +831,7 @@ int main(void)
    test_wrap();
    test_countless();
    test_2vuy();
+   test_raw_depth();
    test_private("avc1", "avcC", RMP4_CODEC_H264);
    test_private("hvc1", "hvcC", RMP4_CODEC_H265);
    test_private("av01", "av1C", RMP4_CODEC_AV1);

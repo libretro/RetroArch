@@ -477,6 +477,12 @@ static RMP4_NOINLINE void rmp4_parse_stsd(rmp4_itrack *t, const uint8_t *p, uint
             }
             break;
          }
+         case RMP4_FOURCC('r','a','w',' '):
+            /* QuickTime raw video uses the ImageDescription depth
+             * to distinguish packed RGB from indexed pixels. */
+            if (e.size >= 78 && rmp4_be16(e.body + 74) == 16)
+               t->pub.codec = RMP4_CODEC_RGB555BE;
+            break;
          case RMP4_FOURCC('2','v','u','y'):
             t->pub.codec = RMP4_CODEC_UYVY;
             break;
