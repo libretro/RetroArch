@@ -73,66 +73,77 @@ int config_userdata_get_hex(void *userdata, const char *key_str,
    return 0;
 }
 
-int config_userdata_get_float_array(void *userdata, const char *key_str,
-      float **values, unsigned *out_num_values,
-      const float *default_values, unsigned num_default_values)
+/* Numeric readers finish parsing before the config can change. Borrow
+ * the first matching value, including an explicitly empty one. */
+static const char *config_userdata_array(void *userdata, const char *key_str,
+      unsigned *count)
 {
-   char key[2][256];
-   char *str = NULL;
-   struct config_file_userdata *usr = (struct config_file_userdata*)userdata;
-   fill_pathname_join_delim(key[0], usr->prefix[0], key_str, '_', sizeof(key[0]));
-   fill_pathname_join_delim(key[1], usr->prefix[1], key_str, '_', sizeof(key[1]));
-   if (     config_get_string(usr->conf, key[0], &str)
-         || config_get_string(usr->conf, key[1], &str))
+   const struct config_file_userdata *usr = (const struct config_file_userdata*)userdata;
+   char key[256];
+   unsigned i;
+   *count = 0;
+   for (i = 0; i < 2; i++)
    {
-      unsigned count = 0;
-      const char *p = str;
-      char *tok, *end;
-      float *arr;
+      const struct config_entry_list *entry;
+      const char *p;
+      fill_pathname_join_delim(key, usr->prefix[i], key_str, '_', sizeof(key));
+      entry = config_get_entry(usr->conf, key);
+      if (!entry || !entry->value)
+         continue;
 
-      /* Count tokens */
+      p = entry->value;
       while (*p)
       {
          while (*p == ' ')
             p++;
          if (!*p)
             break;
-         count++;
+         (*count)++;
          while (*p && *p != ' ')
             p++;
       }
+      return entry->value;
+   }
+   return NULL;
+}
+
+int config_userdata_get_float_array(void *userdata, const char *key_str,
+      float **values, unsigned *out_num_values,
+      const float *default_values, unsigned num_default_values)
+{
+   unsigned count;
+   const char *str = config_userdata_array(userdata, key_str, &count);
+   if (str)
+   {
+      const char *tok = str;
+      char *end;
+      float *arr;
+      unsigned i = 0;
 
       if (count == 0)
-      {
-         free(str);
          goto use_defaults;
-      }
 
       arr = (float*)calloc(count, sizeof(float));
       if (!arr)
       {
-         free(str);
          *values         = NULL;
          *out_num_values = 0;
          return 0;
       }
 
       /* Parse tokens */
-      count = 0;
-      tok   = str;
-      while (*tok)
+      while (*tok && i < count)
       {
          while (*tok == ' ')
             tok++;
          if (!*tok)
             break;
-         arr[count++] = (float)rstrtod(tok, &end);
+         arr[i++] = (float)rstrtod(tok, &end);
          tok = end;
       }
 
       *values         = arr;
-      *out_num_values = count;
-      free(str);
+      *out_num_values = i;
       return 1;
    }
 
@@ -162,32 +173,15 @@ int config_userdata_get_int_array(void *userdata, const char *key_str,
       int **values, unsigned *out_num_values,
       const int *default_values, unsigned num_default_values)
 {
-   char key[2][256];
-   char *str = NULL;
-   struct config_file_userdata *usr = (struct config_file_userdata*)userdata;
-   fill_pathname_join_delim(key[0], usr->prefix[0], key_str, '_', sizeof(key[0]));
-   fill_pathname_join_delim(key[1], usr->prefix[1], key_str, '_', sizeof(key[1]));
-   if (     config_get_string(usr->conf, key[0], &str)
-         || config_get_string(usr->conf, key[1], &str))
+   unsigned count;
+   const char *str = config_userdata_array(userdata, key_str, &count);
+   if (str)
    {
-      unsigned i, count = 0;
       const char *p = str;
-
-      /* First pass: count tokens */
-      while (*p)
-      {
-         while (*p == ' ')
-            p++;
-         if (!*p)
-            break;
-         count++;
-         while (*p && *p != ' ')
-            p++;
-      }
+      unsigned i = 0;
 
       if (count == 0)
       {
-         free(str);
          *values         = NULL;
          *out_num_values = 0;
          return 1;
@@ -196,14 +190,11 @@ int config_userdata_get_int_array(void *userdata, const char *key_str,
       *values = (int*)calloc(count, sizeof(int));
       if (!*values)
       {
-         free(str);
          *out_num_values = 0;
          return 1;
       }
 
       /* Second pass: parse integers */
-      p = str;
-      i = 0;
       while (*p && i < count)
       {
          char *end;
@@ -216,7 +207,6 @@ int config_userdata_get_int_array(void *userdata, const char *key_str,
       }
 
       *out_num_values = count;
-      free(str);
       return 1;
    }
 

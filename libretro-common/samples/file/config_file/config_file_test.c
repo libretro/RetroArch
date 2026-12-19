@@ -28,6 +28,7 @@
 #include <errno.h>
 
 #include <file/config_file.h>
+#include <file/config_file_userdata.h>
 #include <file/file_path.h>
 
 static void test_config_file_parse_contains(
@@ -750,6 +751,46 @@ static void test_config_file_take_string(void)
    config_file_free(ref);
    config_file_free(took);
    printf("[SUCCESS] take_string parses identically and owns its buffer\n");
+}
+
+static void test_config_userdata_arrays(void)
+{
+   struct config_file_userdata usr = { NULL, { "filter0", "filter" } };
+   const float fallback = 3.5f;
+   float *floats;
+   int *ints;
+   unsigned n;
+   char text[] =
+         "filter0_gain = \" 1.5  -2  \"\n"
+         "filter_gain = \"10\"\n"
+         "filter_steps = \"0x10  -3\"\n"
+         "filter0_empty = \"\"\n"
+         "filter_empty = \"42\"\n";
+   usr.conf = config_file_new_from_string(text, NULL);
+   if (!usr.conf)
+      abort();
+
+   if (config_userdata_get_float_array(&usr, "empty", &floats, &n,
+            &fallback, 1) || n != 1 || floats[0] != fallback)
+      abort();
+   free(floats);
+   if (!config_userdata_get_int_array(&usr, "empty", &ints, &n, NULL, 0)
+         || n || ints)
+      abort();
+
+   if (!config_userdata_get_float_array(&usr, "gain", &floats, &n, NULL, 0)
+         || n != 2)
+      abort();
+   if (!config_userdata_get_int_array(&usr, "steps", &ints, &n, NULL, 0)
+         || n != 2)
+      abort();
+   config_file_free(usr.conf);
+   if (floats[0] != 1.5f || floats[1] != -2.0f
+         || ints[0] != 16 || ints[1] != -3)
+      abort();
+   free(floats);
+   free(ints);
+   printf("[SUCCESS] numeric arrays respect prefix priority and own their results\n");
 }
 
 static void test_config_take_string(void)
@@ -1779,6 +1820,7 @@ int main(void)
    test_config_file_long_reference_kept();
    test_config_file_borrowed_entry_lifecycle();
    test_config_file_take_string();
+   test_config_userdata_arrays();
    test_config_take_string();
    test_config_entry_cached_lengths();
    test_config_file_per_config_io();
