@@ -34866,6 +34866,10 @@ MSG_HASH(
    "Cut Selected"
    )
 MSG_HASH(
+   MSG_TILES_CLEAR_CLIPBOARD,
+   "Clear File Clipboard"
+   )
+MSG_HASH(
    MSG_TILES_CLEAR_SELECTION,
    "Clear Selection"
    )

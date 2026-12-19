@@ -15,7 +15,7 @@ typedef struct menu_tile
 typedef struct menu_tile_sort
 {
    unsigned key, focus, density, actions;
-   enum msg_hash_enums item[9];
+   enum msg_hash_enums item[10];
    float opening, density_position;
    bool available, open, descending;
 } menu_tile_sort_t;
@@ -931,6 +931,7 @@ static void menu_tiles_open_actions(const char *path)
          }
          if (tiles_clipboard.count)
          {
+            panel->item[panel->actions++] = MSG_TILES_CLEAR_CLIPBOARD;
             if (tiles_press_type == FILE_TYPE_DIRECTORY ||
                   tiles_press_type == FILE_TYPE_PARENT_DIRECTORY)
                panel->item[panel->actions++] = tiles_file_cut

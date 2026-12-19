@@ -338,6 +338,16 @@ static bool menu_tiles_transfer_action(enum msg_hash_enums action, const char *d
    bool drop = action == MSG_TILES_COPY_TO || action == MSG_TILES_MOVE_TO;
    struct menu_tile_set *set = &tiles_clipboard;
    bool into = action == MSG_TILES_PASTE_INTO || action == MSG_TILES_MOVE_INTO;
+   if (action == MSG_TILES_CLEAR_CLIPBOARD)
+   {
+      if (!tiles_transfer_busy)
+      {
+         menu_tiles_clear_clipboard();
+         tiles_file_cut = false;
+         tiles_dirty = true;
+      }
+      return true;
+   }
    if (action == MSG_TILES_CLEAR_SELECTION)
    {
       menu_tiles_clear_marks();

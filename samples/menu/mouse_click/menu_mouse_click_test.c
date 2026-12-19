@@ -1645,13 +1645,28 @@ static void lane_tiles(const char *driver, const char *fixture)
             /* The file panel now includes a paste action. Click Cut File. */
             tiles_item_panel();
             held.x = 360;
-            held.y = 480;
+            held.y = 444;
             frames(2);
             held.left = true;
             frames(2);
             held.left = false;
             frames(3);
+            /* Clear File Clipboard is five rows up from Open. Once the
+             * transfer actions disappear, that position is Cut File. */
+            {
+               unsigned pass, step;
+               for (pass = 0; pass < 2; pass++)
+               {
+                  tiles_item_panel();
+                  for (step = 0; step < 5; step++)
+                     tiles_pad(RETRO_DEVICE_ID_JOYPAD_UP);
+                  tiles_pad(ok);
+                  CHECK(path_get_size(path) == 300001 && path_get_size(dest) == 300001,
+                        "changing the clipboard modified a file");
+               }
+            }
             tiles_clipboard_action(ok, false);
+            CHECK(stack_depth() == depth + 2, "clearing files lost the text clipboard");
             fp = fopen(dest, "wb");
             if (fp)
                fclose(fp);
