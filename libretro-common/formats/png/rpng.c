@@ -2318,14 +2318,40 @@ static void rpng_reverse_filter_copy_line_plt(uint32_t *data,
 
       case 4:
          {
-            int i;
-            unsigned w = width / 2;
-            for (i = 0; i < (int)w; i++, decoded++)
+            /* Each byte holds two palette indices. Repeated bytes
+             * represent a repeating pair, including solid runs. */
+            while (width >= 16)
+            {
+               uint64_t indices;
+               unsigned i;
+               memcpy(&indices, decoded, sizeof(indices));
+               if (((indices << 8) | (indices >> 56)) == indices)
+               {
+                  uint32_t first  = palette[decoded[0] >> 4];
+                  uint32_t second = palette[decoded[0] & 15];
+                  for (i = 0; i < 8; i++)
+                  {
+                     data[2 * i]     = first;
+                     data[2 * i + 1] = second;
+                  }
+               }
+               else
+               {
+                  for (i = 0; i < 8; i++)
+                  {
+                     data[2 * i]     = palette[decoded[i] >> 4];
+                     data[2 * i + 1] = palette[decoded[i] & 15];
+                  }
+               }
+               decoded += 8;
+               data    += 16;
+               width   -= 16;
+            }
+            for (; width >= 2; width -= 2, decoded++)
             {
                *data++ = palette[*decoded >> 4];
-               *data++ = palette[*decoded & 0x0f];
+               *data++ = palette[*decoded & 15];
             }
-
             if (width & 1)
                *data = palette[*decoded >> 4];
          }
