@@ -22,7 +22,7 @@ S_UINT(audio_latency_floor, AUDIO_LATENCY_FLOOR,
 S_UINT_DF(microphone_latency, MICROPHONE_LATENCY,
       "microphone_latency",
       settings_def_microphone_latency,
-      SD_FLAG_LAKKA_ADVANCED, SDESC_RANGE_MINMAX, 0, 0, 512, 1, 0, setting_action_ok_uint, NULL, 0,
+      SD_FLAG_LAKKA_ADVANCED, SDESC_RANGE_MINMAX, 0, 0, 512, 1, 0, setting_action_ok_uint, setting_get_string_representation_audio_latency, 0,
       "Microphone Latency (ms)",
       "Desired microphone latency in milliseconds. Might not be honored if the microphone driver can't provide it.")
 #endif

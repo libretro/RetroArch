@@ -4507,7 +4507,9 @@ static bool menu_setting_is_range(const menu_entry_t *entry)
       case MENU_ENUM_LABEL_VIDEO_WINDOW_OPACITY:
       case MENU_ENUM_LABEL_AUDIO_LATENCY:
       case MENU_ENUM_LABEL_AUDIO_LATENCY_FLOOR:
+      case MENU_ENUM_LABEL_AUDIO_OUTPUT_RATE:
 #ifdef HAVE_MICROPHONE
+      case MENU_ENUM_LABEL_MICROPHONE_INPUT_RATE:
       case MENU_ENUM_LABEL_MICROPHONE_LATENCY:
 #endif
          return entry->setting_type == ST_UINT;

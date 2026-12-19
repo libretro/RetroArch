@@ -1325,13 +1325,17 @@ static size_t setting_get_string_representation_hex_and_uint(
 static size_t setting_get_string_representation_audio_latency(
       rarch_setting_t *setting, char *s, size_t len)
 {
-   unsigned value, minimum, request;
+   unsigned value, request;
    if (!setting)
       return 0;
    value   = setting_uint_get(setting);
-   minimum = config_get_ptr()->uints.audio_latency_floor;
    request = runloop_state_get_ptr()->audio_latency;
-   request = MAX(request, MAX(1u, minimum));
+   /* Microphones share the core request, but only output has a floor. */
+   if (setting->enum_idx == MENU_ENUM_LABEL_AUDIO_LATENCY)
+   {
+      unsigned minimum = config_get_ptr()->uints.audio_latency_floor;
+      request = MAX(request, MAX(1u, minimum));
+   }
    if (request > value)
       return snprintf(s, len, "%u -> %u", value, request);
    return snprintf(s, len, "%u", value);
