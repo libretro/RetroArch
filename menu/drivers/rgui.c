@@ -7303,6 +7303,14 @@ static void rgui_frame_loan_publish(rgui_t *rgui, gfx_display_t *p_disp,
    p_disp->flags         &= ~GFX_DISP_FLAG_FB_DIRTY;
 }
 
+static void rgui_grid_rect(void *ctx, unsigned dims, int x, int y,
+      unsigned w, unsigned h, uint32_t argb)
+{
+   rgui_t *rgui = (rgui_t*)ctx;
+   rgui_color_rect(rgui->frame_buf.data, rgui->frame_buf.stride, dims,
+         x, y, w, h, argb32_to_pixel_platform_format(argb));
+}
+
 static void rgui_render(void *data, unsigned dims,
       bool is_idle)
 {
@@ -7420,6 +7428,8 @@ static void rgui_render(void *data, unsigned dims,
          && !*rgui->media_requested_path && menu_media_selected_is_image(menu_st))
       return;
 
+   if (menu_grid_dirty())
+      rgui->flags |= RGUI_FLAG_FORCE_REDRAW;
    if (!(rgui->flags & RGUI_FLAG_FORCE_REDRAW))
    {
       msg_force = p_disp->flags & GFX_DISP_FLAG_MSG_FORCE;
@@ -8294,6 +8304,8 @@ static void rgui_render(void *data, unsigned dims,
       rgui->msgbox_highlight = d->button_highlight;
       rgui->msgbox_hover     = rgui_msgbox_hover(d);
    }
+
+   menu_grid_draw(rgui, p_disp->framebuf_dims, MENU_GRID_RGUI, rgui_grid_rect);
 
    if (rgui->flags & RGUI_FLAG_SHOW_MOUSE)
    {

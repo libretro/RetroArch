@@ -12001,6 +12001,17 @@ static void pix16_prepare_media_resources(pix16_t *pix)
    retro_atomic_store_release_int(&pix->media_resources_tried, 1);
 }
 
+static void pix16_grid_rect(void *ctx, unsigned dims, int x, int y,
+      unsigned w, unsigned h, uint32_t argb)
+{
+   pix16_t *pix = (pix16_t*)ctx;
+   /* A transparent panel requests the native window frame. */
+   if (!argb)
+      pix16_window(pix, x + pix->view_x, y + pix->view_y, w, h);
+   else
+      pix16_fill(pix, x + pix->view_x, y + pix->view_y, w, h, pix->conv(argb));
+}
+
 static void pix16_render(void *data, unsigned dims, bool is_idle)
 {
    pix16_t *pix               = (pix16_t*)data;
@@ -12251,6 +12262,8 @@ static void pix16_render(void *data, unsigned dims, bool is_idle)
    }
 
    pix16_preview_update(pix);
+   if (menu_grid_dirty())
+      pix->flags |= PIX16_FLAG_FORCE_REDRAW;
    if (!(pix->flags & PIX16_FLAG_FORCE_REDRAW))
    {
       if (MENU_ENTRIES_NEEDS_REFRESH(menu_st))
@@ -12558,6 +12571,8 @@ static void pix16_render(void *data, unsigned dims, bool is_idle)
       else
          own = pix16_launch_effect(pix, p_disp, t);
    }
+
+   menu_grid_draw(pix, p_disp->framebuf_dims, MENU_GRID_PIX16, pix16_grid_rect);
 
    /* The sampled launch image, unlike the menu, excludes the cursor. */
    if (!pix->swirl_active || (!own && !pix->launch_fx_in_upload))

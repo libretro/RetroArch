@@ -3982,6 +3982,230 @@ bool menu_entry_is_settings_link(const menu_entry_t *entry)
          strlen(label), STRLEN_CONST("_settings"));
 }
 
+/* A single menu owns the draft. The grid borrows it only until OK/Back. */
+#define GRID_COLS 12
+#define GRID_ROWS 7
+static struct
+{
+   unsigned *draft;
+   unsigned cell;
+   bool pressed;
+   bool dirty;
+} color_grid;
+
+static uint32_t grid_color(unsigned cell)
+{
+   static const uint32_t hue[GRID_COLS] = {
+      0xff0000, 0xff8000, 0xffff00, 0x80ff00, 0x00ff00, 0x00ff80,
+      0x00ffff, 0x0080ff, 0x0000ff, 0x8000ff, 0xff00ff, 0xff0080
+   };
+   unsigned x = cell % GRID_COLS;
+   unsigned y = cell / GRID_COLS;
+   unsigned shift, rgb = 0xff000000u;
+   if (y == GRID_ROWS - 1)
+      return rgb | ((255 * x / (GRID_COLS - 1)) * 0x010101u);
+   for (shift = 0; shift < 24; shift += 8)
+   {
+      unsigned c = (hue[x] >> shift) & 255;
+      c = y < 3 ? 255 - (255 - c) * (y + 1) / 4 : c * (6 - y) / 3;
+      rgb |= c << shift;
+   }
+   return rgb;
+}
+
+bool menu_grid_open(unsigned *draft)
+{
+   unsigned i, best = ~0u;
+   const char *driver = menu_driver_ident();
+   if (!string_is_equal(driver, "glui") && !string_is_equal(driver, "ozone")
+         && !string_is_equal(driver, "xmb") && !string_is_equal(driver, "pix16")
+         && !string_is_equal(driver, "rgui"))
+      return false;
+   for (i = 0; i < GRID_COLS * GRID_ROWS; i++)
+   {
+      unsigned shift, distance = 0;
+      uint32_t rgb = grid_color(i);
+      for (shift = 0; shift < 24; shift += 8)
+      {
+         int d = (int)((rgb >> shift) & 255) - (int)((*draft >> shift) & 255);
+         distance += d * d;
+      }
+      if (distance < best)
+      {
+         best = distance;
+         color_grid.cell = i;
+      }
+   }
+   color_grid.draft = draft;
+   color_grid.pressed = false;
+   color_grid.dirty = true;
+   return true;
+}
+
+bool menu_grid_dirty(void)
+{
+   bool dirty = color_grid.dirty;
+   color_grid.dirty = false;
+   return dirty;
+}
+
+static int grid_layout(unsigned dims, int *x, int *y)
+{
+   int w = VIDEO_SCALE_W(dims);
+   int h = VIDEO_SCALE_H(dims);
+   int step = MIN(w / (GRID_COLS + 2), h / (GRID_ROWS + 5));
+   *x = (w - GRID_COLS * step) / 2;
+   *y = (h - (GRID_ROWS - 1) * step) / 2;
+   return step;
+}
+
+static void grid_input(struct menu_state *menu_st, enum menu_action action,
+      unsigned dims)
+{
+   menu_input_pointer_hw_state_t *hw = &menu_st->input_pointer_hw_state;
+   unsigned cell = color_grid.cell;
+   bool enabled = menu_st->input_state.pointer.type != MENU_POINTER_DISABLED;
+   bool pressed = enabled && (hw->flags & MENU_INP_PTR_FLG_PRESS_SELECT);
+   if (enabled && (pressed || color_grid.pressed))
+   {
+      int x, y;
+      int step = grid_layout(dims, &x, &y);
+      int dx = (int)VIDEO_POS_X(hw->pos) - x;
+      int dy = (int)VIDEO_POS_Y(hw->pos) - y;
+      if (dx >= 0 && dy >= 0 && dx < GRID_COLS * step && dy < GRID_ROWS * step)
+      {
+         cell = dy / step * GRID_COLS + dx / step;
+         if (!pressed)
+            action = MENU_ACTION_OK;
+      }
+      else if (!pressed)
+         action = MENU_ACTION_CANCEL;
+   }
+   color_grid.pressed = pressed;
+   if (enabled && (hw->flags & MENU_INP_PTR_FLG_PRESS_CANCEL))
+   {
+      menu_st->input_state.cancel_inhibit = true;
+      action = MENU_ACTION_CANCEL;
+   }
+   switch (action)
+   {
+      case MENU_ACTION_LEFT:
+         if (cell % GRID_COLS)
+            cell--;
+         break;
+      case MENU_ACTION_RIGHT:
+         if (cell % GRID_COLS != GRID_COLS - 1)
+            cell++;
+         break;
+      case MENU_ACTION_UP:
+         if (cell >= GRID_COLS)
+            cell -= GRID_COLS;
+         break;
+      case MENU_ACTION_DOWN:
+         if (cell < GRID_COLS * (GRID_ROWS - 1))
+            cell += GRID_COLS;
+         break;
+      case MENU_ACTION_OK:
+         *color_grid.draft = grid_color(cell) & 0xffffff;
+         /* fall through */
+      case MENU_ACTION_CANCEL:
+         color_grid.draft = NULL;
+         break;
+      default:
+         break;
+   }
+   if (cell != color_grid.cell || !color_grid.draft)
+      color_grid.dirty = true;
+   color_grid.cell = cell;
+}
+
+void menu_grid_draw(void *ctx, unsigned dims, enum menu_grid_style style,
+      menu_grid_rect_t rect)
+{
+   static const uint32_t surface[] = {0xff282533, 0xff282828, 0xe818304e, 0xff162570, 0xff111111};
+   static const uint32_t accent[] = {0xffddc6ff, 0xff28f4de, 0xffffffff, 0xffffda58, 0xffffffff};
+   int x, y, step, pad, gap, width, height, top;
+   unsigned i;
+   if (!color_grid.draft)
+      return;
+   step = grid_layout(dims, &x, &y);
+   if (step < 6)
+      return;
+   pad = step / 2;
+   gap = style == MENU_GRID_XMB ? 1 : MAX(1, step / 12);
+   width = GRID_COLS * step;
+   height = (GRID_ROWS + 1) * step + 2 * pad;
+   top = y - step - pad;
+   if (style <= MENU_GRID_XMB)
+      rect(ctx, dims, 0, 0, VIDEO_SCALE_W(dims), VIDEO_SCALE_H(dims), 0x88000000);
+   if (style == MENU_GRID_RGUI)
+      rect(ctx, dims, x-pad-2, top-2, width+2*pad+4, height+4, 0xffffffff);
+   if (style == MENU_GRID_PIX16)
+      rect(ctx, dims, x-pad-2, top-2, width+2*pad+4, height+4, 0);
+   else if (style == MENU_GRID_MATERIAL)
+   {
+      rect(ctx, dims, x-pad, top+gap, width+2*pad, height, 0x66000000);
+      rect(ctx, dims, x-pad+gap, top, width+2*pad-2*gap, height, surface[style]);
+      rect(ctx, dims, x-pad, top+gap, width+2*pad, height-2*gap, surface[style]);
+   }
+   else
+      rect(ctx, dims, x-pad, top, width+2*pad, height, surface[style]);
+
+   /* Original and proposed colors remain side by side while browsing. */
+   rect(ctx, dims, x+gap, y-step, width/2-gap*2, step-gap*3,
+         0xff000000u | *color_grid.draft);
+   rect(ctx, dims, x+width/2+gap, y-step, width/2-gap*2, step-gap*3,
+         grid_color(color_grid.cell));
+   for (i = 0; i < GRID_COLS * GRID_ROWS; i++)
+   {
+      int left = x + (i % GRID_COLS) * step;
+      int row = y + (i / GRID_COLS) * step;
+      int inset = gap;
+      if (i == color_grid.cell)
+      {
+         int rim = MAX(1, step / 10);
+         rect(ctx, dims, left, row, step, step, accent[style]);
+         rect(ctx, dims, left+rim, row+rim, step-2*rim, step-2*rim, 0xff000000);
+         inset = 2 * rim;
+      }
+      rect(ctx, dims, left+inset, row+inset, step-2*inset, step-2*inset, grid_color(i));
+   }
+}
+
+struct grid_gpu_ctx
+{
+   gfx_display_t *disp;
+   void *userdata;
+};
+
+static void grid_gpu_rect(void *ctx, unsigned dims, int x, int y,
+      unsigned w, unsigned h, uint32_t argb)
+{
+   struct grid_gpu_ctx *gpu = (struct grid_gpu_ctx*)ctx;
+   float rgba[16];
+   unsigned i;
+   for (i = 0; i < 16; i += 4)
+   {
+      rgba[i]   = ((argb >> 16) & 255) / 255.0f;
+      rgba[i+1] = ((argb >> 8) & 255) / 255.0f;
+      rgba[i+2] = (argb & 255) / 255.0f;
+      rgba[i+3] = (argb >> 24) / 255.0f;
+   }
+   gfx_display_draw_quad(gpu->disp, gpu->userdata, dims, x, y,
+         VIDEO_SCALE_PACK(w, h), dims, rgba, NULL);
+}
+
+void menu_grid_gpu(gfx_display_t *disp, void *userdata, unsigned dims,
+      enum menu_grid_style style)
+{
+   struct grid_gpu_ctx ctx;
+   if (!color_grid.draft)
+      return;
+   ctx.disp = disp;
+   ctx.userdata = userdata;
+   menu_grid_draw(&ctx, dims, style, grid_gpu_rect);
+}
+
 /* Match the displayed value, since some option rows have custom storage.
  * Borrow both strings only for the duration of this call. */
 unsigned menu_setting_choice_count(const menu_entry_t *entry, unsigned *index)
@@ -5877,6 +6101,7 @@ void menu_driver_frame(bool menu_is_alive, video_frame_info_t *video_info)
 void menu_driver_destroy(
       struct menu_state *menu_st)
 {
+   color_grid.draft = NULL;
    menu_pointer_outside_press = false;
    if (!task_content_load_pending() || (menu_driver_media_startup_token() & 1))
       menu_driver_media_open(NULL);
@@ -9581,6 +9806,21 @@ static int generic_menu_iterate(
       menu_setting_entry_pending();
       if (list && list->size)
          label                     = list->list[list->size - 1].label;
+   }
+
+   if (color_grid.draft)
+   {
+      if (label && string_is_equal(label, "color_picker"))
+      {
+         grid_input(menu_st, action, menu_st->driver_ctx->set_texture
+               ? p_disp->framebuf_dims : video_driver_get_ui_layer_dims(VIDEO_WINDOW_UI_MENU));
+         menu_input_set_pointer_visibility(&menu_st->input_pointer_hw_state,
+               &menu_st->input_state, current_time);
+         BIT64_SET(menu->state, MENU_STATE_RENDER_FRAMEBUFFER);
+         BIT64_SET(menu->state, MENU_STATE_BLIT);
+         return 0;
+      }
+      color_grid.draft = NULL;
    }
 
    iterate_type                    = action_iterate_type(label, menu_st);

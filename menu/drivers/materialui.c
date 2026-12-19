@@ -11009,6 +11009,8 @@ draw_viewer:
             video_height), &mui->font_data.list);
    }
 
+   menu_grid_gpu(p_disp, userdata, video_info->dims, MENU_GRID_MATERIAL);
+
    /* Draw mouse cursor */
    if (     (mui->flags & MUI_FLAG_SHOW_MOUSE)
          && (mui->pointer.type != MENU_POINTER_DISABLED))

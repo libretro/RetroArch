@@ -10973,6 +10973,8 @@ static int picker_restore(const char *path, const char *label, unsigned type,
 static int picker_next(const char *path, const char *label, unsigned type,
       size_t idx, size_t entry_idx)
 {
+   if (!idx && menu_grid_open(&picker_rgb))
+      return 0;
    return picker_adjust(1, true);
 }
 

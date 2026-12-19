@@ -883,6 +883,21 @@ enum menu_meter_style
    MENU_METER_PALETTE
 };
 
+enum menu_grid_style
+{
+   MENU_GRID_MATERIAL,
+   MENU_GRID_OZONE,
+   MENU_GRID_XMB,
+   MENU_GRID_PIX16,
+   MENU_GRID_RGUI
+};
+
+typedef void (*menu_grid_rect_t)(void *, unsigned, int, int, unsigned, unsigned, uint32_t);
+bool menu_grid_open(unsigned *draft);
+bool menu_grid_dirty(void);
+void menu_grid_draw(void *ctx, unsigned dims, enum menu_grid_style style, menu_grid_rect_t rect);
+void menu_grid_gpu(gfx_display_t *disp, void *userdata, unsigned dims, enum menu_grid_style style);
+
 /* Opaque ARGB for the selected color or an adjacent palette swatch. */
 uint32_t menu_picker_neighbor(int delta);
 uint32_t menu_setting_color_preview(const menu_entry_t *entry);
