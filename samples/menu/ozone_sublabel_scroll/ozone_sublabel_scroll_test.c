@@ -29,7 +29,15 @@
 #include "../../../gfx/gfx_thumbnail.h"
 static void ozone_harness_cancel_requests(void);
 #define gfx_thumbnail_cancel_pending_requests ozone_harness_cancel_requests
+#include <queues/task_queue.h>
+static unsigned cover_sync_loads;
+static bool cover_worker;
+#define task_queue_is_threaded() cover_worker
+#define gfx_thumbnail_load_initial_cover(paths, list, idx, image, scale, cap) \
+   (cover_sync_loads++, gfx_thumbnail_load_initial_cover(paths, list, idx, image, scale, cap))
 #include "../../../menu/drivers/ozone.c"
+#undef gfx_thumbnail_load_initial_cover
+#undef task_queue_is_threaded
 #undef gfx_thumbnail_cancel_pending_requests
 #undef accessibility_speak_priority
 #undef audio_driver_mixer_play_scroll_sound
@@ -482,7 +490,31 @@ int main(int argc, char *argv[])
          ozone->flags |= OZONE_FLAG_IS_PLAYLIST | OZONE_FLAG_NEED_COMPUTE;
          ozone->flags &= ~OZONE_FLAG_EMPTY_PLAYLIST;
          ozone->depth = 1;
-         render();
+         {
+            runloop_state_t *loop = runloop_state_get_ptr();
+            uint32_t flags = loop->flags;
+            bool pause = config_get_ptr()->bools.menu_pause_libretro;
+            unsigned type = config_get_ptr()->uints.gfx_thumbnails;
+            loop->flags = (flags | RUNLOOP_FLAG_CORE_RUNNING) & ~RUNLOOP_FLAG_PAUSED;
+            config_get_ptr()->bools.menu_pause_libretro = false;
+            cover_worker = true;
+            cover_sync_loads = 0;
+            render();
+            CHECK(!cover_sync_loads, "live core decodes covers on menu entry", cover_sync_loads, 0);
+            config_get_ptr()->bools.network_on_demand_thumbnails = true;
+            config_get_ptr()->uints.gfx_thumbnails = type == 1 ? 2 : 1;
+            ozone_update_covers(ozone, entries(), menu_st, config_get_ptr());
+            CHECK(!cover_sync_loads, "live core decodes covers on refresh", cover_sync_loads, 0);
+            config_get_ptr()->bools.network_on_demand_thumbnails = false;
+            config_get_ptr()->bools.menu_pause_libretro = true;
+            config_get_ptr()->uints.gfx_thumbnails = type;
+            cover_sync_loads = 0;
+            ozone_update_covers(ozone, entries(), menu_st, config_get_ptr());
+            CHECK(cover_sync_loads > 0, "paused menu skips initial covers", cover_sync_loads, 1);
+            cover_worker = false;
+            config_get_ptr()->bools.menu_pause_libretro = pause;
+            loop->flags = flags;
+         }
          CHECK(ozone->cover_list, "cover list preference not applied", 0, 0);
          {
             unsigned saved_flags = ozone->flags;

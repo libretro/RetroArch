@@ -35,6 +35,7 @@
 #include <formats/image.h>
 #include <math/float_minmax.h>
 #include <array/rhmap.h>
+#include <queues/task_queue.h>
 #include <retro_math.h>
 
 #include "../../gfx/gfx_surface.h"
@@ -13431,6 +13432,7 @@ static void ozone_update_covers(ozone_handle_t *ozone,
    unsigned thumbnail_type;
    unsigned downscale_cap = UINT_MAX;
    bool refresh;
+   bool load_now = false;
    bool initial_range = ozone->cover_load_visible
          || ozone->cover_first == ozone->cover_end;
    bool requests_cancelled = false;
@@ -13477,6 +13479,17 @@ static void ozone_update_covers(ozone_handle_t *ozone,
             break;
          }
       }
+   /* A core running behind the menu needs this frame too. Let the
+    * normal cover stream queue the first visible rows on its worker.
+    * Keep the stream delay for on-demand downloads. */
+   if (initial_range || refresh)
+   {
+      uint32_t flags = runloop_state_get_ptr()->flags;
+      load_now = settings->bools.menu_pause_libretro
+            || !(flags & RUNLOOP_FLAG_CORE_RUNNING)
+            || (flags & RUNLOOP_FLAG_PAUSED)
+            || !task_queue_is_threaded();
+   }
    ozone->cover_thumbnail_type = thumbnail_type;
    active_content = runloop_content_loaded() ? path_get(RARCH_PATH_CONTENT) : NULL;
    active_core    = active_content ? path_get(RARCH_PATH_CORE) : NULL;
@@ -13503,13 +13516,14 @@ static void ozone_update_covers(ozone_handle_t *ozone,
             continue;
          gfx_thumbnail_init_blank(&node->cover->image);
       }
-      /* Load local covers before drawing a new or refreshed view. */
+      /* Local-only streams can start immediately. */
       if ((initial_range || refresh) && node->cover->image.status == GFX_THUMBNAIL_STATUS_UNKNOWN)
       {
          float y = top + node->position_y + ozone->animations.scroll_y;
          if (!settings->bools.network_on_demand_thumbnails)
             node->cover->image.delay_timer = ozone->thumbnails.stream_delay;
-         if (y < bottom && y + OZONE_NODE_HEIGHT(node) - ozone->dimensions.entry_spacing > top)
+         if (load_now && y < bottom
+               && y + OZONE_NODE_HEIGHT(node) - ozone->dimensions.entry_spacing > top)
             gfx_thumbnail_load_initial_cover(ozone->cover_path, playlist,
                   list->list[i].entry_idx, &node->cover->image,
                   settings->uints.gfx_thumbnail_upscale_threshold, &downscale_cap);
