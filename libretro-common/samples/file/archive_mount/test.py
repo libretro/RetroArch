@@ -1,4 +1,4 @@
-"""Run with python test.py and a native GCC-compatible CC on PATH."""
+"""Run python test.py [--threads] with a native GCC-compatible CC on PATH."""
 import os
 import struct
 import zlib
@@ -44,6 +44,17 @@ with tempfile.TemporaryDirectory() as work:
             for i in range(512):
                 payload = value if i == 7 else b"a"
                 archive.writestr(zipfile.ZipInfo(f"icons/{i:03}"), payload + bytes(63))
+    # A large enough batch to use parallel verification when enabled.
+    with zipfile.ZipFile("batch.zip", "w", zipfile.ZIP_DEFLATED) as archive:
+        for i in range(32):
+            archive.writestr(f"batch/{i}", os.urandom(16384))
+        archive.writestr("batch/large", bytes(512 * 1024))
+    with zipfile.ZipFile("batch.zip") as archive:
+        for i in (0, 31, "large"):
+            info = archive.getinfo(f"batch/{i}")
+            damaged = bytearray(Path("batch.zip").read_bytes())
+            damaged[info.header_offset + 30 + len(info.filename) + info.compress_size // 2] ^= 1
+            Path(f"damaged-{i}.zip").write_bytes(damaged)
     # Cut a real ZIP across its local headers, names, stored and deflated
     # payloads and central directory. The base has no "menu/new" entry.
     base = Path("old.zip").read_bytes()
@@ -112,11 +123,15 @@ with tempfile.TemporaryDirectory() as work:
     corrupt.write_bytes(corrupt.read_bytes().replace(b"original", b"modified"))
     exe = Path(work) / ("test.exe" if windows else "test")
     flags = ["-lwinmm"] if windows else ["-DHAVE_MMAP", "-lm"]
+    if "--threads" in sys.argv:
+        sources.extend(["rthreads/rthreads", "rthreads/retro_eventcount"])
+        flags.extend(["-DHAVE_THREADS", "-pthread"])
     subprocess.run([os.environ.get("CC", "gcc"), "-O2", "-std=gnu99",
                     "-DHAVE_ZIP_ASSETS", "-I", root / "include",
                     here / "test.c", *(root / (s + ".c") for s in sources),
                     "-o", exe, *flags], check=True)
     subprocess.run([exe], check=True)
+    assert Path("assets/batch.zip").read_bytes() == Path("batch.zip").read_bytes()
     assert Path("assets/bundle.zip").read_bytes() == Path("old.zip").read_bytes()
     assert Path("assets/bundle.zip.delta").stat().st_size < 1024
     assert not Path("assets/menu/icon").exists()

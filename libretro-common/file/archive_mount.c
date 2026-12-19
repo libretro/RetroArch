@@ -14,6 +14,10 @@
 #include <zip/rzip_archive.h>
 #include <encodings/crc32.h>
 #include <retro_atomic.h>
+#ifdef HAVE_THREADS
+#include <features/features_cpu.h>
+#include <rthreads/rthreads.h>
+#endif
 #include <compat/strl.h>
 
 typedef struct
@@ -1159,6 +1163,102 @@ done:
    return ok;
 }
 
+typedef struct
+{
+   layer_t *layer;
+   unsigned *order;
+   retro_atomic_int_t next;
+   retro_atomic_int_t failed;
+} archive_check_t;
+
+/* The incoming archive is memory-backed and unpublished. Only one
+ * worker resolves and verifies each member. */
+static void check_members(void *data)
+{
+   archive_check_t *check = (archive_check_t*)data;
+   layer_t *l = check->layer;
+   while (!retro_atomic_load_acquire_int(&check->failed))
+   {
+      unsigned i = (unsigned)retro_atomic_fetch_add_int(&check->next, 1);
+      const uint8_t *stored;
+      uint8_t *decoded;
+      member_t *m;
+      size_t n;
+      if (i >= l->count)
+         return;
+      m = l->members + (check->order ? check->order[i] : i);
+      stored = rzip_archive_entry_view(l->zip, m->index, &n);
+      if (stored)
+      {
+         if (encoding_crc32(0, stored, n) != m->entry->crc)
+            break;
+         m->state.verified = true;
+      }
+      else
+      {
+         if (rzip_archive_extract(l->zip, m->index, &decoded, &n))
+            break;
+         free(decoded);
+      }
+   }
+   retro_atomic_store_release_int(&check->failed, 1);
+}
+
+static bool verify_members(layer_t *l)
+{
+   archive_check_t check;
+#ifdef HAVE_THREADS
+   sthread_t *threads[7];
+   unsigned spawned = 0;
+#endif
+   check.layer = l;
+   check.order = NULL;
+   retro_atomic_int_init(&check.next, 0);
+   retro_atomic_int_init(&check.failed, 0);
+#ifdef HAVE_THREADS
+   if (l->length >= 256 * 1024 && l->count >= 16)
+   {
+      unsigned i, workers = cpu_features_get_core_amount();
+      if (workers > 8)
+         workers = 8;
+      /* Limit simultaneous decoded buffers to 64 MiB. A single larger
+       * member still gets the same serial path as before. */
+      for (i = 0; i < l->count && workers > 1; i++)
+      {
+         const rzip_entry_t *e = l->members[i].entry;
+         if (e->method == RZIP_METHOD_DEFLATE)
+            while (workers > 1 && e->size * workers > 64 * 1024 * 1024)
+               workers--;
+      }
+      /* Start large fonts and backgrounds early so a single late
+       * inflate does not keep the other workers idle. */
+      if (workers > 1)
+         check.order = (unsigned*)calloc(l->count, sizeof(unsigned));
+      if (check.order)
+      {
+         unsigned front = 0, back = l->count;
+         for (i = 0; i < l->count; i++)
+            check.order[l->members[i].entry->size >= 256 * 1024
+                  ? front++ : --back] = i;
+      }
+      while (spawned + 1 < workers)
+      {
+         sthread_t *thread = sthread_create(check_members, &check);
+         if (!thread)
+            break;
+         threads[spawned++] = thread;
+      }
+   }
+#endif
+   check_members(&check);
+#ifdef HAVE_THREADS
+   while (spawned)
+      sthread_join(threads[--spawned]);
+   free(check.order);
+#endif
+   return !retro_atomic_load_acquire_int(&check.failed);
+}
+
 bool file_archive_install_take(unsigned slot, const char *root, const char *name,
       uint8_t *data, size_t len, uint32_t source, const char *etag)
 {
@@ -1168,7 +1268,6 @@ bool file_archive_install_take(unsigned slot, const char *root, const char *name
    layer_t *next;
    uint32_t delta_crc = 0;
    bool ok = false;
-   unsigned i;
    if (slot >= 2 || !data || len < 32 || len > ZIP_LIMIT
          || !bundle_paths(root, name, path, delta))
    {
@@ -1178,24 +1277,7 @@ bool file_archive_install_take(unsigned slot, const char *root, const char *name
    if (!(next = index_zip(root, data, len, NULL, NULL)))
       return false;
    /* Check payload CRCs before replacing a usable installation. */
-   for (i = 0; i < next->count; i++)
-   {
-      uint8_t *decoded;
-      size_t n;
-      member_t *m = next->members + i;
-      const uint8_t *stored = rzip_archive_entry_view(next->zip, m->index, &n);
-      if (stored)
-      {
-         if (encoding_crc32(0, stored, n) != m->entry->crc)
-            goto done;
-         m->state.verified = true;
-         continue;
-      }
-      if (rzip_archive_extract(next->zip, m->index, &decoded, &n))
-         goto done;
-      free(decoded);
-   }
-   if (!path_mkdir(root))
+   if (!verify_members(next) || !path_mkdir(root))
       goto done;
    if ((base = open_base(root, path)))
    {

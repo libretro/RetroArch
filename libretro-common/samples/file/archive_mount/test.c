@@ -19,6 +19,27 @@ static bool install(const char *path)
    return ok;
 }
 
+static void check_batch(void)
+{
+   static const char *bad[] = {
+      "damaged-0.zip", "damaged-31.zip", "damaged-large.zip"
+   };
+   unsigned i;
+   void *data;
+   int64_t len;
+   assert(filestream_read_file("batch.zip", &data, &len));
+   assert(file_archive_install_take(0, "assets", "batch.zip", data, len, 1, NULL));
+   assert(path_get_size("assets/batch/large") == 512 * 1024);
+   for (i = 0; i < sizeof(bad) / sizeof(*bad); i++)
+   {
+      assert(filestream_read_file(bad[i], &data, &len));
+      assert(!file_archive_install_take(0, "assets", "batch.zip", data, len, 1, NULL));
+      assert(path_get_size("assets/batch/31") == 16384);
+   }
+   assert(!path_is_valid("assets/batch.zip.delta"));
+   file_archive_mount(0, NULL, NULL);
+}
+
 static void check_directory_delta(void)
 {
    int64_t len;
@@ -297,6 +318,7 @@ int main(void)
    int64_t size;
    unsigned count = 0;
 
+   check_batch();
    check_directory_delta();
    check_reordered();
    check_split_delta();
