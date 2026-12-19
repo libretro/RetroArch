@@ -1250,7 +1250,7 @@ static INLINE size_t ticker_scan(const char *s, size_t *len,
    }
    for (; p < e; p++)
    {
-      if (*p & 0x80)
+      if (flags && (*p & 0x80))
       {
          f |= TICKER_SCAN_HIGH;
          if (*p - 0xD6u < 6)
@@ -1259,7 +1259,8 @@ static INLINE size_t ticker_scan(const char *s, size_t *len,
       chars += ((*p & 0xC0) != 0x80);
    }
    *len   = n;
-   *flags = f;
+   if (flags)
+      *flags = f;
    return chars;
 }
 
@@ -1357,6 +1358,8 @@ static bool gfx_animation_ticker_in(gfx_animation_t *p_anim,
    size_t   str_len = 0;
    size_t   bytes   = 0;
    unsigned flags   = TICKER_SCAN_HIGH;
+   /* Below 13 columns there is no filename suffix to locate. */
+   bool keep_suffix = filename && ticker->len >= 13;
 
    if (text)
       *text = ticker->s;
@@ -1370,8 +1373,10 @@ static bool gfx_animation_ticker_in(gfx_animation_t *p_anim,
 
    if (!ticker->str)
       ;
-   else if (ticker->selected || filename)
+   else if (ticker->selected)
       str_len = ticker_scan(ticker->str, &bytes, &flags);
+   else if (keep_suffix)
+      str_len = ticker_scan(ticker->str, &bytes, NULL);
    else
    {
       const unsigned char *p = (const unsigned char*)ticker->str;
@@ -1416,11 +1421,11 @@ static bool gfx_animation_ticker_in(gfx_animation_t *p_anim,
          utf8cpy(ticker->s, ticker->s_len, ticker->str, ticker->len);
          return false;
       }
-      if (filename && ticker->len >= 13 && ticker_filename(ticker->s,
+      if (keep_suffix && ticker_filename(ticker->s,
                ticker->s_len, ticker->str, ticker->len - 3, NULL, str_len, NULL,
                bytes))
          return false;
-      if (     !filename && ticker->len >= 3
+      if (     !keep_suffix && ticker->len >= 3
             && ((unsigned char)*ticker->str & 0xC0) != 0x80)
       {
          /* The count stopped past the lead byte of character len + 1;

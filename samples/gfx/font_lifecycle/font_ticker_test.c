@@ -852,6 +852,9 @@ int main(void)
       t.len = 2;
       gfx_animation_ticker_filename(&t, &text);
       CHECK(!strcmp(text, "AB"), "tiny field cannot fit dots");
+      t.len = 12;
+      gfx_animation_ticker_filename(&t, &text);
+      CHECK(text == dst && !strcmp(text, "ABCDEF lo..."), "last prefix-only filename width");
       t.len = 13;
       gfx_animation_ticker_filename(&t, &text);
       CHECK(text == dst && !strcmp(text, "ABCDE...).sfc"), "filename retains extension");
