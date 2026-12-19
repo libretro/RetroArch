@@ -11068,7 +11068,7 @@ static int picker_next(const char *path, const char *label, unsigned type,
 
 /* The clipboard view expires with the callback. Decode directly into
  * a packed value and publish it only after validating the entire span. */
-static bool picker_parse_hex(const char *text, size_t len, void *userdata)
+bool menu_picker_parse_hex(const char *text, size_t len, void *userdata)
 {
    unsigned rgb = 0;
    size_t i;
@@ -11106,6 +11106,11 @@ static bool picker_parse_hex(const char *text, size_t len, void *userdata)
    return true;
 }
 
+void menu_picker_stage_rgb(unsigned rgb)
+{
+   picker_rgb = rgb & 0xffffff;
+}
+
 static void picker_notice(enum msg_hash_enums id)
 {
    const char *msg = msg_hash_to_str(id);
@@ -11115,7 +11120,7 @@ static void picker_notice(enum msg_hash_enums id)
 
 static void picker_hex_done(void *userdata, const char *text)
 {
-   if (text && *text && !picker_parse_hex(text, strlen(text), &picker_rgb))
+   if (text && *text && !menu_picker_parse_hex(text, strlen(text), &picker_rgb))
       picker_notice(MENU_ENUM_LABEL_VALUE_PICKER_INVALID);
    menu_input_dialog_end();
 }
@@ -11150,8 +11155,8 @@ static int picker_paste(const char *path, const char *label, unsigned type,
       size_t idx, size_t entry_idx)
 {
    unsigned rgb;
-   if (frontend_clipboard_read_text(picker_parse_hex, &rgb))
-      picker_rgb = rgb;
+   if (frontend_clipboard_read_text(menu_picker_parse_hex, &rgb))
+      menu_picker_stage_rgb(rgb);
    else
       picker_notice(MENU_ENUM_LABEL_VALUE_PICKER_INVALID);
    return 0;
@@ -11219,6 +11224,7 @@ static bool picker_row(file_list_t *list, enum msg_hash_enums id)
 static int picker_list(menu_displaylist_info_t *info)
 {
    unsigned id;
+   menu_picker_drop_begin();
    menu_entries_clear(info->list);
    for (id = MENU_ENUM_LABEL_VALUE_PICKER_PALETTE; id <= MENU_ENUM_LABEL_VALUE_PICKER_APPLY; id++)
    {

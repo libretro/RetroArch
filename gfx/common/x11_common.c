@@ -1267,7 +1267,7 @@ static void x11_dnd_send(Atom type, long l1, long l2, long l4)
 
 static Atom x11_dnd_choose_target(const Atom *types, unsigned long count)
 {
-   unsigned first = menu_driver_accepts_osk_text() ? X11_DND_UTF8 : X11_DND_PNG;
+   unsigned first = menu_driver_accepts_drop_text() ? X11_DND_UTF8 : X11_DND_PNG;
    unsigned end   = first == X11_DND_UTF8 ? X11_DND_ATOM_LAST : X11_DND_UTF8;
    unsigned i;
    for (i = first; i < end; i++)

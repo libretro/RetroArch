@@ -993,7 +993,10 @@ struct string_list *menu_driver_drop_new(int x, int y);
  * Returns false when the menu is not open, so the caller can fall
  * back to its own handling. */
 bool menu_driver_drop(struct string_list *payload);
-bool menu_driver_accepts_osk_text(void);
+bool menu_driver_accepts_drop_text(void);
+bool menu_picker_parse_hex(const char *text, size_t len, void *userdata);
+void menu_picker_stage_rgb(unsigned rgb);
+void menu_picker_drop_begin(void);
 /* Read a single text path into a PATH_MAX_LENGTH buffer. */
 bool menu_driver_read_clipboard_path(char *path);
 bool menu_picker_active(void);

@@ -1559,7 +1559,7 @@ static void wl_data_device_handle_enter(void *data,
 
    offer_data->accepted_mime = offer_data->is_file_mime_type ? FILE_MIME : NULL;
 #ifdef HAVE_MENU
-   if (menu_driver_accepts_osk_text())
+   if (menu_driver_accepts_drop_text())
    {
       offer_data->accepted_mime = offer_data->text_mime;
       preferred = WL_DATA_DEVICE_MANAGER_DND_ACTION_COPY;

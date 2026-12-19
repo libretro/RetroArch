@@ -5687,9 +5687,46 @@ static retro_atomic_int_t menu_drop_accept;
 
 static retro_atomic_int_t menu_osk_open;
 
-bool menu_driver_accepts_osk_text(void)
+/* Platform drop handlers can run on a different thread. Only the
+ * packed RGB crosses threads, never a pointer into native text. */
+#define PICKER_DROP_READY 1
+#define PICKER_DROP_RGB   0x1000000
+static retro_atomic_int_t picker_drop;
+static bool picker_drop_screen;
+
+void menu_picker_drop_begin(void)
 {
-   return retro_atomic_load_acquire_int(&menu_osk_open) != 0;
+   picker_drop_screen = true;
+}
+
+bool menu_driver_accepts_drop_text(void)
+{
+   return retro_atomic_load_acquire_int(&menu_osk_open) != 0
+       || retro_atomic_load_acquire_int(&picker_drop) == PICKER_DROP_READY;
+}
+
+static void menu_picker_drop_poll(void)
+{
+   int state;
+   if (!picker_drop_screen)
+      return;
+   state = retro_atomic_load_acquire_int(&picker_drop);
+   picker_drop_screen = menu_picker_active();
+   if (!picker_drop_screen || color_grid.draft || picker_tracks.row
+         || menu_input_dialog_get_display_kb())
+   {
+      if (state)
+         retro_atomic_store_release_int(&picker_drop, 0);
+      return;
+   }
+   if (!state)
+      retro_atomic_store_release_int(&picker_drop, PICKER_DROP_READY);
+   else if ((state & PICKER_DROP_RGB)
+         && retro_atomic_cas_int(&picker_drop, state, PICKER_DROP_READY))
+   {
+      menu_picker_stage_rgb((unsigned)state);
+      color_grid.dirty = true;
+   }
 }
 
 bool menu_drop_hits_thumbnail(const struct menu_file_drop *drop,
@@ -5867,8 +5904,17 @@ bool menu_driver_drop_text(const char *text, size_t len, int x, int y)
 {
    struct string_list *list;
    union string_list_elem_attr attr = {0};
-   if (!len || !menu_driver_accepts_osk_text())
+   if (!len)
       return false;
+   if (!retro_atomic_load_acquire_int(&menu_osk_open))
+   {
+      unsigned rgb;
+      if (retro_atomic_load_acquire_int(&picker_drop) != PICKER_DROP_READY
+            || !menu_picker_parse_hex(text, len, &rgb))
+         return false;
+      return retro_atomic_cas_int(&picker_drop, PICKER_DROP_READY,
+            PICKER_DROP_RGB | (int)rgb);
+   }
    list = menu_driver_drop_new(x, y);
    if (!list)
       return false;
@@ -5920,7 +5966,10 @@ bool menu_driver_drop_uri_list(char *list, int x, int y)
 static void menu_driver_drop_accept(bool accept)
 {
    if (!accept)
+   {
+      retro_atomic_store_release_int(&picker_drop, 0);
       menu_driver_state.external_image_row = 0;
+   }
 #ifdef RETRO_ATOMIC_HAS_PTR
    retro_atomic_store_release_int(&menu_drop_accept, accept ? 1 : 0);
    if (!accept)
@@ -11756,6 +11805,7 @@ bool menu_driver_iterate(
 #ifdef HAVE_AUDIOMIXER
    gfx_music_player_reap();
 #endif
+   menu_picker_drop_poll();
    menu_dirwalk_poll();
    menu_displaylist_filebrowser_poll();
    menu_displaylist_staged_poll();
@@ -11774,7 +11824,7 @@ bool menu_driver_iterate(
       {
          if (drop->text)
          {
-            if (menu_driver_accepts_osk_text() && menu_input_dialog_get_display_kb()
+            if (retro_atomic_load_acquire_int(&menu_osk_open) && menu_input_dialog_get_display_kb()
                   && !input_osk_native_active() && menu_st->driver_ctx
                   && menu_st->driver_ctx->osk_pointer_over_textbox
                   && menu_st->driver_ctx->osk_pointer_over_textbox(menu_st->userdata,

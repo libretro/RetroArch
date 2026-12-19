@@ -45,7 +45,7 @@ static FORMATETC *win32_drop_format(IDataObject *data)
    unsigned i;
    if (!data)
       return NULL;
-   if (menu_driver_accepts_osk_text())
+   if (menu_driver_accepts_drop_text())
       return data->lpVtbl->QueryGetData(data, &win32_text_format) == S_OK
          ? &win32_text_format : NULL;
    for (i = 0; i < sizeof(formats) / sizeof(formats[0]); i++)
