@@ -792,6 +792,51 @@ START_TEST (test_rpng_palette_ring)
 }
 END_TEST
 
+START_TEST (test_rpng_narrow_filters)
+{
+   /* Two Paeth rows, two Average rows and a final single Paeth row.
+    * Each repeats the first row, including a zero prefix that ends
+    * at a vector boundary. Exercise partial and full zero blocks. */
+   unsigned bpp, width;
+   for (bpp = 1; bpp <= 2; bpp++)
+      for (width = 1; width <= 35; width++)
+      {
+         uint8_t png[768], zbuf[512], raw[6 * 71] = {0};
+         uint8_t ihdr[13] = { 0,0,0,0, 0,0,0,6, 8,0,0,0,0 };
+         size_t line = 1 + bpp * width;
+         size_t len = 8;
+         uLongf zlen = sizeof(zbuf);
+         unsigned i, w, h;
+         uint32_t *pixels;
+         ihdr[3] = (uint8_t)width;
+         ihdr[9] = bpp == 1 ? 0 : 4;
+         raw[line] = raw[2 * line] = raw[5 * line] = 4;
+         raw[3 * line] = raw[4 * line] = 3;
+         for (i = 1; i < line; i++)
+         {
+            unsigned left = i > bpp ? raw[i - bpp] : 0;
+            raw[i] = i <= 16 && width >= 8 ? 0 : (uint8_t)(i * 37);
+            raw[3 * line + i] = raw[4 * line + i] =
+                  (uint8_t)(raw[i] - ((left + raw[i]) >> 1));
+         }
+         ck_assert(compress2(zbuf, &zlen, raw, (uLong)(6 * line), 6) == Z_OK);
+         memcpy(png, png_magic, 8);
+         len += rpng_sweep_emit_chunk(png + len, "IHDR", ihdr, sizeof(ihdr));
+         len += rpng_sweep_emit_chunk(png + len, "IDAT", zbuf, (size_t)zlen);
+         len += rpng_sweep_emit_chunk(png + len, "IEND", NULL, 0);
+         pixels = rpng_out_decode(png, len, false, NULL, 0, &w, &h);
+         ck_assert(pixels && w == width && h == 6);
+         for (i = 0; i < w * h; i++)
+         {
+            unsigned off = 1 + (i % width) * bpp;
+            uint32_t alpha = bpp == 1 ? 255 : raw[off + 1];
+            ck_assert_uint_eq(pixels[i], (alpha << 24) | (raw[off] * 0x010101u));
+         }
+         free(pixels);
+      }
+}
+END_TEST
+
 START_TEST (test_rpng_gray_alpha_overlap)
 {
    /* Up reads the first gray byte of the penultimate row after that
@@ -968,6 +1013,7 @@ Suite *create_suite(void)
    tcase_add_test(tc_core, test_rpng_set_output_stride);
    tcase_add_test(tc_core, test_rpng_set_output_refused);
    tcase_add_test(tc_core, test_rpng_get_info);
+   tcase_add_test(tc_core, test_rpng_narrow_filters);
    tcase_add_test(tc_core, test_rpng_gray_alpha_overlap);
    tcase_add_test(tc_core, test_rpng_palette_overlap);
    tcase_add_test(tc_core, test_rpng_palette_blocks);
