@@ -968,13 +968,13 @@ static enum menu_dirwalk_sort menu_filebrowser_sort_mode(const settings_t *setti
 /* A staged view can outlive the menu stack that requested it. Keep
  * only the active term slots after the zeroed state, followed by the
  * string snapshots. Selection history belongs to the live menu. */
-static void *menu_rows_alloc(size_t size, const char *strings[4],
+static void *menu_rows_alloc(size_t size, const char *strings[3],
       const menu_search_terms_t *search)
 {
    size_t search_bytes = search ? search->size * sizeof(search->terms[0]) : 0;
-   size_t i, lengths[4], total = size + search_bytes;
+   size_t i, lengths[3], total = size + search_bytes;
    char *rows;
-   for (i = 0; i < 4; i++)
+   for (i = 0; i < ARRAY_SIZE(lengths); i++)
    {
       size_t len = strings[i] ? strlen(strings[i]) + 1 : 0;
       if (len > (size_t)-1 - total)
@@ -990,7 +990,7 @@ static void *menu_rows_alloc(size_t size, const char *strings[4],
       memcpy(rows + size, search->terms, search_bytes);
       size += search_bytes;
    }
-   for (i = 0; i < 4; i++)
+   for (i = 0; i < ARRAY_SIZE(lengths); i++)
       if (lengths[i])
       {
          memcpy(rows + size, strings[i], lengths[i]);
@@ -1784,7 +1784,7 @@ static void menu_filebrowser_rows_remember(const char *path, const char *exts,
       bool hidden, bool media, bool images, bool filter,
       const menu_search_terms_t *search)
 {
-   const char *strings[4];
+   const char *strings[3];
    menu_filebrowser_rows_t *rows;
    struct menu_state *menu_st = menu_state_get_ptr();
    const file_list_t *stack = menu_st->entries.list
@@ -1803,7 +1803,6 @@ static void menu_filebrowser_rows_remember(const char *path, const char *exts,
    strings[0] = path;
    strings[1] = exts;
    strings[2] = label;
-   strings[3] = NULL;
    if (!(rows = (menu_filebrowser_rows_t*)menu_rows_alloc(
             sizeof(*rows), strings, search)))
       return;
@@ -5966,7 +5965,6 @@ typedef struct menu_staged_rows
    const void *source;            /* playlist_t, database_info_list_t */
    const char *source_path;       /* playlist: path for rows without content;
                                    * database: the .rdb, each row's label */
-   const char *source_query;      /* database: the cache key's query */
    const char *stack_path;
    const char *stack_label;
    size_t depth;
@@ -6070,7 +6068,7 @@ static bool menu_staged_rows_current(const menu_staged_rows_t *rows)
    if (rows->kind == MENU_STAGED_ROWS_DATABASE)
    {
       const database_info_list_t *db_list = menu_dbinfo_cache_get(
-            rows->source_path, rows->source_query);
+            rows->source_path, NULL);
       return db_list == rows->source && db_list->count == rows->size;
    }
 #endif
@@ -6101,21 +6099,24 @@ static int menu_staged_rows_take(file_list_t *info_list, uint8_t kind)
 
 static menu_staged_rows_t *menu_staged_rows_start(uint8_t kind,
       const void *source, size_t size, size_t reserve, const char *source_path,
-      const char *source_query, const menu_search_terms_t *search)
+      const menu_search_terms_t *search)
 {
    menu_staged_rows_t *rows;
    struct menu_state *menu_st = menu_state_get_ptr();
    const file_list_t *stack   = menu_st->entries.list
       ? MENU_LIST_GET(menu_st->entries.list, 0) : NULL;
-   const char *strings[4];
+   const char *strings[3];
    const struct item_file *top;
+   bool same_path;
    if (!stack || !stack->size)
       return NULL;
    top                  = &stack->list[stack->size - 1];
+   /* The source and stack often name the same database. Keep one
+    * snapshot, preserving a missing stack path on menu tabs. */
+   same_path            = string_is_equal(source_path, top->path);
    strings[0]           = source_path;
-   strings[1]           = source_query;
-   strings[2]           = top->path; /* Absent on a menu tab. */
-   strings[3]           = top->label;
+   strings[1]           = same_path ? NULL : top->path;
+   strings[2]           = top->label;
    if (!(rows = (menu_staged_rows_t*)menu_rows_alloc(
             sizeof(*rows), strings, search)))
       return NULL;
@@ -6125,9 +6126,8 @@ static menu_staged_rows_t *menu_staged_rows_start(uint8_t kind,
    rows->size           = size;
    rows->depth          = stack->size;
    rows->source_path    = strings[0] ? strings[0] : "";
-   rows->source_query   = strings[1];
-   rows->stack_path     = strings[2];
-   rows->stack_label    = strings[3];
+   rows->stack_path     = same_path ? strings[0] : strings[1];
+   rows->stack_label    = strings[2];
    if (reserve && !file_list_reserve(&rows->list, reserve))
    {
       menu_staged_rows_retire();
@@ -6346,7 +6346,7 @@ static int menu_displaylist_parse_playlist(
             && list_size > MENU_FILEBROWSER_ROW_BATCH * 2
             && (rows = menu_staged_rows_start(MENU_STAGED_ROWS_PLAYLIST,
                   playlist, list_size, reserve,
-                  dynamic_name ? path_playlist : NULL, NULL, search_terms)))
+                  dynamic_name ? path_playlist : NULL, search_terms)))
       {
          rows->ctx = ctx;
          if (dynamic_name)
@@ -18572,7 +18572,7 @@ static bool menu_displaylist_ctl_internal(
                      && db_list->count > MENU_FILEBROWSER_ROW_BATCH * 2
                      && (rows = menu_staged_rows_start(
                            MENU_STAGED_ROWS_DATABASE, db_list,
-                           db_list->count, db_list->count, info->path, NULL, NULL)))
+                           db_list->count, db_list->count, info->path, NULL)))
                   count = menu_staged_rows_first_batch(rows, info->list);
                else if (db_list)
                {
