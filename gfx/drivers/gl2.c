@@ -64,6 +64,9 @@
 #include "../../record/record_driver.h"
 #include "../../verbosity.h"
 #include "../common/gl2_common.h"
+#if defined(_WIN32) && !defined(HAVE_OPENGLES) && !defined(HAVE_PSGL)
+#include "../common/gl2_icon_mip.h"
+#endif
 #include "../common/gl_nvdec.h"
 #ifdef GL2_KMS_FRAMES
 #include "../common/drm_common.h"
@@ -11961,6 +11964,42 @@ static void gl2_load_texture_fp16(GLuint id,
 }
 #endif
 
+#if defined(_WIN32) && !defined(HAVE_OPENGLES) && !defined(HAVE_PSGL)
+/* A 256px menu icon has eight smaller levels. On desktop Windows GL
+ * generating each chain on the driver can stall the next icon upload.
+ * The first reduced level needs size/2 * size/2 * 4 bytes, and
+ * subsequent levels reuse that same buffer. */
+static bool gl2_upload_icon_mips(GLuint id, const void *pixels, unsigned size,
+      enum texture_filter_type filter)
+{
+   unsigned level = 0;
+   GLenum format = (video_driver_get_disp_flags() & VIDEO_FLAG_USE_RGBA)
+         ? GL_RGBA : RARCH_GL_TEXTURE_TYPE32;
+   GLint internal = format == GL_RGBA ? GL_RGBA : RARCH_GL_INTERNAL_FORMAT32;
+   bool linear = filter == TEXTURE_FILTER_MIPMAP_LINEAR;
+   const uint8_t *src = (const uint8_t*)pixels;
+   uint8_t *scratch = (uint8_t*)malloc(size * size);
+   if (!scratch)
+      return false;
+
+   GL2_BIND_TEXTURE(id, GL_CLAMP_TO_EDGE, linear ? GL_LINEAR : GL_NEAREST,
+         linear ? GL_LINEAR_MIPMAP_NEAREST : GL_NEAREST_MIPMAP_NEAREST);
+   glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
+   for (;;)
+   {
+      glTexImage2D(GL_TEXTURE_2D, level++, internal, size, size, 0,
+            format, RARCH_GL_FORMAT32, src);
+      if (size == 1)
+         break;
+      gl2_icon_mip_downsample(scratch, src, size);
+      size >>= 1;
+      src = scratch;
+   }
+   free(scratch);
+   return true;
+}
+#endif
+
 static void video_texture_load_gl2(
       const struct texture_image *ti,
       enum texture_filter_type filter_type,
@@ -11993,6 +12032,16 @@ static void video_texture_load_gl2(
       pixels          = ti->pixels;
    }
 
+#if defined(_WIN32) && !defined(HAVE_OPENGLES) && !defined(HAVE_PSGL)
+   if (pixels && !ti->pix10 && width == height
+         && width >= 2 && width <= 256
+         && !(width & 1)
+         && (filter_type == TEXTURE_FILTER_MIPMAP_LINEAR
+            || filter_type == TEXTURE_FILTER_MIPMAP_NEAREST)
+         && gl_check_capability(GL_CAPS_MIPMAP)
+         && gl2_upload_icon_mips(id, pixels, width, filter_type))
+      return;
+#endif
    gl_load_texture_data(id,
          RARCH_WRAP_EDGE, filter_type,
          4 /* TODO/FIXME - dehardcode */,
