@@ -7346,13 +7346,13 @@ static bool config_baseline_build(config_baseline_t *baseline,
    int float_count              = SETTINGS_FLOAT_COUNT_MAX;
    int array_count              = SETTINGS_ARRAY_COUNT_MAX;
    int path_count               = SETTINGS_PATH_COUNT_MAX;
-   struct config_bool_setting *bools   = NULL;
-   struct config_int_setting *ints     = NULL;
-   struct config_uint_setting *uints   = NULL;
-   struct config_size_setting *sizes   = NULL;
-   struct config_float_setting *floats = NULL;
-   struct config_array_setting *arrays = NULL;
-   struct config_path_setting *paths   = NULL;
+   struct config_bool_setting *bools;
+   struct config_int_setting *ints;
+   struct config_uint_setting *uints;
+   struct config_size_setting *sizes;
+   struct config_float_setting *floats;
+   struct config_array_setting *arrays;
+   struct config_path_setting *paths;
    /* Only the numeric fields preceding arrays need a writable copy.
     * During default capture, borrow live strings until they are copied
     * into the pool. Later builds read missing strings from that pool. */
@@ -7371,18 +7371,13 @@ static bool config_baseline_build(config_baseline_t *baseline,
       return false;
    if (!defaults)
       memcpy(scratch, config_st, offsetof(settings_t, arrays));
-   bools  = populate_settings_bool(scratch, &bool_count);
-   ints   = populate_settings_int(scratch, &int_count);
-   uints  = populate_settings_uint(scratch, &uint_count);
-   sizes  = populate_settings_size(scratch, &size_count);
-   floats = populate_settings_float(scratch, &float_count);
-   arrays = populate_settings_array(strings, &array_count);
-   paths  = populate_settings_path(strings, &path_count);
-   if (!bools || !ints || !uints || !sizes || !floats || !arrays || !paths)
-      goto end;
    if (defaults)
       config_baseline_apply_defaults(defaults, scratch);
 
+   /* Only one row table is needed at a time. */
+   bools = populate_settings_bool(scratch, &bool_count);
+   if (!bools)
+      goto end;
    for (i = 0; i < (unsigned)bool_count; i++)
    {
       if (config_baseline_add(baseline, scratch, bools[i].ptr,
@@ -7400,6 +7395,11 @@ static bool config_baseline_build(config_baseline_t *baseline,
          }
       }
    }
+   free(bools);
+
+   ints = populate_settings_int(scratch, &int_count);
+   if (!ints)
+      goto end;
    for (i = 0; i < (unsigned)int_count; i++)
    {
       enum config_baseline_type type = CONFIG_BASELINE_INT;
@@ -7414,6 +7414,11 @@ static bool config_baseline_build(config_baseline_t *baseline,
             && config_get_int(conf, ints[i].ident, &value))
          cfg_int_set(&ints[i], value);
    }
+   free(ints);
+
+   uints = populate_settings_uint(scratch, &uint_count);
+   if (!uints)
+      goto end;
    for (i = 0; i < (unsigned)uint_count; i++)
    {
       enum config_baseline_type type = CONFIG_BASELINE_UINT;
@@ -7442,6 +7447,11 @@ static bool config_baseline_build(config_baseline_t *baseline,
          }
       }
    }
+   free(uints);
+
+   sizes = populate_settings_size(scratch, &size_count);
+   if (!sizes)
+      goto end;
    for (i = 0; i < (unsigned)size_count; i++)
    {
       if (config_baseline_add(baseline, scratch, sizes[i].ptr,
@@ -7456,6 +7466,11 @@ static bool config_baseline_build(config_baseline_t *baseline,
             *sizes[i].ptr = *sizes[i].ptr * 1024 * 1024;
       }
    }
+   free(sizes);
+
+   floats = populate_settings_float(scratch, &float_count);
+   if (!floats)
+      goto end;
    for (i = 0; i < (unsigned)float_count; i++)
    {
       if (config_baseline_add(baseline, scratch, floats[i].ptr,
@@ -7473,6 +7488,8 @@ static bool config_baseline_build(config_baseline_t *baseline,
          }
       }
    }
+   free(floats);
+
    for (i = 0; i < MAX_USERS; i++)
    {
       unsigned j;
@@ -7593,10 +7610,18 @@ static bool config_baseline_build(config_baseline_t *baseline,
       }
    }
 
+   arrays = populate_settings_array(strings, &array_count);
+   if (!arrays)
+      goto end;
    for (i = 0; i < (unsigned)array_count; i++)
       if (arrays[i].flags & CFG_BOOL_FLG_HANDLE)
          config_baseline_add_string(baseline, defaults, strings, arrays[i].ptr,
                arrays[i].ident, conf, false);
+   free(arrays);
+
+   paths = populate_settings_path(strings, &path_count);
+   if (!paths)
+      goto end;
    for (i = 0; i < (unsigned)path_count; i++)
       if (   (paths[i].flags & CFG_BOOL_FLG_HANDLE)
 #if !IOS
@@ -7605,6 +7630,8 @@ static bool config_baseline_build(config_baseline_t *baseline,
          )
          config_baseline_add_string(baseline, defaults, strings, paths[i].ptr,
                paths[i].ident, conf, true);
+   free(paths);
+
    qsort(baseline->strs, baseline->str_count, sizeof(baseline->strs[0]),
          config_baseline_string_cmp);
 
@@ -7619,13 +7646,6 @@ static bool config_baseline_build(config_baseline_t *baseline,
    ret = true;
 
 end:
-   free(bools);
-   free(ints);
-   free(uints);
-   free(sizes);
-   free(floats);
-   free(arrays);
-   free(paths);
    free(scratch);
    return ret;
 }
