@@ -2059,39 +2059,19 @@ static int setting_action_action_ok(
    return 0;
 }
 
-/**
- * setting_action_setting:
- * @name               : Name of setting.
- * @short_description  : Short description of setting.
- * @group              : Group that the setting belongs to.
- * @subgroup           : Subgroup that the setting belongs to.
- *
- * Initializes a setting of type ST_ACTION.
- *
- * Returns: setting of type ST_ACTION.
- **/
-static rarch_setting_t setting_action_setting(const char* name,
-      const char* short_description,
-      const char *group, const char *subgroup,
-      const char *parent_group,
-      bool dont_use_enum_idx)
+static void setting_init_action(rarch_setting_t *row,
+      const char *name, const char *description)
 {
    static const setting_actions_t actions = {
       setting_action_action_ok, NULL, setting_action_action_ok,
       NULL, NULL, NULL, NULL,
       setting_get_string_representation_default
    };
-   rarch_setting_t result = {0};
-
-   result.type                      = ST_ACTION;
-   result.name                      = name;
-   result.short_description         = short_description;
-
-   if (dont_use_enum_idx)
-      result.flags |= SD_FLAG_DONT_USE_ENUM_IDX_REPRESENTATION;
-
-   result.actions = &actions;
-   return result;
+   memset(row, 0, sizeof(*row));
+   row->type              = ST_ACTION;
+   row->name              = name;
+   row->short_description = description;
+   row->actions           = &actions;
 }
 
 static void general_write_handler(rarch_setting_t *setting);
@@ -2210,56 +2190,6 @@ static rarch_setting_t setting_uint_setting(const char* name,
       result.flags |= SD_FLAG_DONT_USE_ENUM_IDX_REPRESENTATION;
 
    result.actions = setting_default_actions(&defaults, change_handler, read_handler);
-   return result;
-}
-
-/**
- * setting_bind_setting:
- * @name               : name of setting.
- * @short_description  : Short description of setting.
- * @target             : Target of bind setting.
- * @idx                : Index of bind setting.
- * @idx_offset         : Index offset of bind setting.
- * @default_value      : Default value (in bind format).
- * @group              : Group that the setting belongs to.
- * @subgroup           : Subgroup that the setting belongs to.
- *
- * Initializes a setting of type ST_BIND.
- *
- * Returns: setting of type ST_BIND.
- **/
-/* A bind's setting says whose bind it is (its index_offset) and which
- * (its bind_type, set by whoever makes it); it does not hold where the
- * bind is stored. */
-static rarch_setting_t setting_bind_setting(const char* name,
-      const char* short_description,
-      uint32_t idx_offset,
-      const struct retro_keybind_def* default_value,
-      const char *group, const char *subgroup,
-      const char *parent_group,
-      bool dont_use_enum_idx)
-{
-   static const setting_actions_t actions = {
-      setting_bind_action_ok,
-      setting_bind_action_start,
-      setting_bind_action_ok,
-      NULL, NULL, NULL, NULL,
-      setting_get_string_representation_st_bind
-   };
-   rarch_setting_t result = {0};
-
-   result.type                      = ST_BIND;
-   result.name                      = name;
-   result.short_description         = short_description;
-
-   result.index_offset              = (uint16_t)idx_offset;
-
-   result.default_value.keybind     = default_value;
-
-   if (dont_use_enum_idx)
-      result.flags |= SD_FLAG_DONT_USE_ENUM_IDX_REPRESENTATION;
-
-   result.actions = &actions;
    return result;
 }
 
@@ -3034,19 +2964,32 @@ static VIDEO_NOINLINE void config_bind_alt(
       const char *parent_group, struct bind_label_block *block,
       size_t name_size, size_t desc_size)
 {
+   static const setting_actions_t actions = {
+      setting_bind_action_ok,
+      setting_bind_action_start,
+      setting_bind_action_ok,
+      NULL, NULL, NULL, NULL,
+      setting_get_string_representation_st_bind
+   };
+   rarch_setting_t *row;
    struct setting_labels labels = { name, SHORT, 0 };
    if (!SETTINGS_LIST_APPEND(list, list_info))
       return;
 
    if (block)
       labels = setting_copy_labels_sized(name, SHORT, name_size, desc_size, block);
-   (*list)[list_info->index++] = setting_bind_setting(
-         labels.name, labels.description,
-         player_offset,
-         default_value,
-         group_info->name, subgroup_info->name, parent_group,
-         true);
-   SETTINGS_DATA_LIST_CURRENT_ADD_FREE_FLAGS(list, list_info, labels.flags);
+   /* The caller sets bind_type. The row identifies the player but
+    * does not hold a pointer to the live binding. */
+   row = &(*list)[list_info->index++];
+   memset(row, 0, sizeof(*row));
+   row->type                  = ST_BIND;
+   row->name                  = labels.name;
+   row->short_description     = labels.description;
+   row->index_offset          = (uint16_t)player_offset;
+   row->default_value.keybind = default_value;
+   row->flags                 = SD_FLAG_DONT_USE_ENUM_IDX_REPRESENTATION;
+   row->free_flags            = labels.flags;
+   row->actions               = &actions;
 }
 
 static void config_action_alt(
@@ -3058,6 +3001,7 @@ static void config_action_alt(
       const char *parent_group,
       struct player_setting_labels *player)
 {
+   rarch_setting_t *row;
    struct setting_labels labels;
    /* Capacity check lives here now instead of inlined at every
     * call site - the wrappers below are plain calls. */
@@ -3066,11 +3010,10 @@ static void config_action_alt(
 
    labels = player ? player_setting_label(player, name, SHORT)
             : setting_copy_labels(name, SHORT);
-   (*list)[list_info->index++] = setting_action_setting(
-         labels.name, labels.description,
-         group_info->name, subgroup_info->name, parent_group,
-         true);
-   SETTINGS_DATA_LIST_CURRENT_ADD_FREE_FLAGS(list, list_info, labels.flags);
+   row = &(*list)[list_info->index++];
+   setting_init_action(row, labels.name, labels.description);
+   row->flags      = SD_FLAG_DONT_USE_ENUM_IDX_REPRESENTATION;
+   row->free_flags = labels.flags;
 }
 
 static void config_action(
@@ -3087,12 +3030,8 @@ static void config_action(
    if (!SETTINGS_LIST_APPEND(list, list_info))
       return;
 
-   (*list)[list_info->index++] = setting_action_setting(
-         msg_hash_to_str(name_enum_idx),
-         msg_hash_to_str(SHORT_enum_idx),
-         group_info->name, subgroup_info->name, parent_group,
-         false);
-
+   setting_init_action(&(*list)[list_info->index++],
+         msg_hash_to_str(name_enum_idx), msg_hash_to_str(SHORT_enum_idx));
    MENU_SETTINGS_LIST_CURRENT_ADD_ENUM_IDX_PTR(list, list_info, name_enum_idx);
    MENU_SETTINGS_LIST_CURRENT_ADD_ENUM_VALUE_IDX(list, list_info, SHORT_enum_idx);
 }
