@@ -38,6 +38,7 @@ endif
 
 TARGETS := btstack_hid_test btstack_hid_posix_test
 DEPS    := btstack_hid_test.c $(RARCH_DIR)/input/drivers_hid/btstack_hid.c \
+           $(RARCH_DIR)/input/drivers_hid/usb_hid_state.h \
            cf_sdk/CoreFoundation/CFRunLoop.h
 
 all: $(TARGETS)

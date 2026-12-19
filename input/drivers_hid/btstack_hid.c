@@ -38,6 +38,7 @@
 #include "../input_driver.h"
 #define BUILDING_BTDYNAMIC
 #include "../connect/joypad_connection.h"
+#include "usb_hid_state.h"
 #include "../../verbosity.h"
 
 /* Length of a Bluetooth device address. */
@@ -1407,23 +1408,10 @@ static int16_t btstack_hid_joypad_button(void *data,
 static int16_t btstack_hid_joypad_axis(void *data,
       unsigned port, uint32_t joyaxis)
 {
-   int16_t val;
    (void)data;
-   if (port >= MAX_USERS)
+   if (!slots || port >= MAX_USERS)
       return 0;
-   /* the sticks, then what a handler has past them: a DualShock 3's
-    * pressures */
-   if (AXIS_NEG_GET(joyaxis) < 16)
-   {
-      val = pad_connection_get_axis(&slots[port], port, AXIS_NEG_GET(joyaxis));
-      return (val < 0) ? val : 0;
-   }
-   if (AXIS_POS_GET(joyaxis) < 16)
-   {
-      val = pad_connection_get_axis(&slots[port], port, AXIS_POS_GET(joyaxis));
-      return (val > 0) ? val : 0;
-   }
-   return 0;
+   return usb_hid_bound_axis(&slots[port], port, joyaxis);
 }
 
 
@@ -1434,29 +1422,10 @@ static int16_t btstack_hid_joypad_state(
       const uint32_t *joyaxes,
       unsigned port)
 {
-   unsigned i;
-   int16_t ret                          = 0;
-   uint16_t port_idx                     = joypad_info->joy_idx;
-   joypad_connection_t              *pad = &slots[port_idx];
-
-   if (!pad)
+   unsigned idx = joypad_info->joy_idx;
+   if (!data || !slots || idx >= MAX_USERS)
       return 0;
-
-   for (i = 0; i < RARCH_FIRST_CUSTOM_BIND; i++)
-   {
-      const uint64_t joykey  = joykeys[i];
-      const uint32_t joyaxis = joyaxes[i];
-      if (
-               (uint16_t)joykey != NO_BTN
-            && btstack_hid_joypad_button(data, port_idx, (uint16_t)joykey))
-         ret |= ( 1 << i);
-      else if (joyaxis != AXIS_NONE &&
-            ((float)abs(btstack_hid_joypad_axis(data, port_idx, joyaxis))
-             / 0x8000) > joypad_info->axis_threshold)
-         ret |= (1 << i);
-   }
-
-   return ret;
+   return usb_hid_bound_state(&slots[idx], joypad_info, joykeys, joyaxes);
 }
 
 static bool btstack_hid_joypad_rumble(void *data, unsigned pad,

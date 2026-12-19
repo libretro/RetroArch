@@ -265,8 +265,65 @@ static void wait_open_entered(void)
    pthread_mutex_unlock(&bt_lock);
 }
 
+static unsigned test_button_reads;
+
+static void test_bt_buttons(void *data, input_bits_t *buttons)
+{
+   test_button_reads++;
+   BIT256_CLEAR_ALL_PTR(buttons);
+   BIT256_SET_PTR(buttons, 255);
+}
+
+static int16_t test_bt_axis(void *data, unsigned axis)
+{
+   return axis == 1 ? -16384 : 0;
+}
+
+static void test_bt_state(void)
+{
+   btstack_hid_t hid = {0};
+   pad_connection_interface_t iface = {0};
+   rarch_joypad_info_t info = {0};
+   uint16_t keys[RARCH_FIRST_CUSTOM_BIND];
+   uint32_t axes[RARCH_FIRST_CUSTOM_BIND];
+   unsigned i;
+   int16_t state;
+
+   slots = pad_connection_init(MAX_USERS);
+   if (!slots || pad_connection_pad_init_entry(slots, NULL, &hid, NULL) != 0)
+   {
+      CHECK(false, "cannot prepare the BTstack test slot");
+      return;
+   }
+   iface.get_buttons = test_bt_buttons;
+   iface.get_axis = test_bt_axis;
+   slots[0].iface = &iface;
+   for (i = 0; i < RARCH_FIRST_CUSTOM_BIND; i++)
+   {
+      keys[i] = i;
+      axes[i] = AXIS_NONE;
+   }
+   keys[0] = 255;
+   axes[1] = AXIS_NEG(1);
+   state = btstack_hid_joypad_state(&hid, &info, keys, axes, 0);
+   CHECK(state == 3 && test_button_reads == 1,
+         "digital binds should share one snapshot and fall back to axes");
+   for (i = 0; i < RARCH_FIRST_CUSTOM_BIND; i++)
+      keys[i] = NO_BTN;
+   test_button_reads = 0;
+   state = btstack_hid_joypad_state(&hid, &info, keys, axes, 0);
+   CHECK(state == 2 && !test_button_reads, "axis-only binds read buttons");
+   info.joy_idx = MAX_USERS;
+   CHECK(!btstack_hid_joypad_state(&hid, &info, keys, axes, 0),
+         "invalid port returned input");
+   slots[0].iface = NULL;
+   pad_connection_destroy(slots);
+   slots = NULL;
+}
+
 int main(void)
 {
+   test_bt_state();
    open_held = 1;
    btstack_set_poweron(true);
    CHECK(btstack_loaded, "BTstack is not loaded");
