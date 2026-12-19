@@ -4479,11 +4479,35 @@ static bool task_queue_cancel_ident_now(uint32_t ident)
 }
 
 #ifdef TASK_PUSH_DEFER
+#ifdef TASK_QUEUE_LF
+/* Keep one request inline. The producer owns the slot until it
+ * publishes the node, then the consumer owns it until release.
+ * Never clear it on a runner switch: a producer may still own it. */
+static struct task_cancel_node task_cancel_inline;
+static retro_atomic_int_t task_cancel_busy = RETRO_ATOMIC_INT_INITIALIZER(0);
+
+static void task_cancel_free(struct task_cancel_node *node)
+{
+   if (node == &task_cancel_inline)
+      retro_atomic_store_release_int(&task_cancel_busy, 0);
+   else
+      free(node);
+}
+#else
+#define task_cancel_free(node) free(node)
+#endif
+
 static bool task_queue_defer_cancel(uint32_t ident)
 {
-   void                    *head;
-   struct task_cancel_node *node = (struct task_cancel_node*)
-      malloc(sizeof(*node));
+   void *head;
+   struct task_cancel_node *node;
+#ifdef TASK_QUEUE_LF
+   if (!retro_atomic_load_relaxed_int(&task_cancel_busy)
+         && retro_atomic_cas_int(&task_cancel_busy, 0, 1))
+      node = &task_cancel_inline;
+   else
+#endif
+      node = (struct task_cancel_node*)malloc(sizeof(*node));
 
    if (!node)
       return false;
@@ -4575,13 +4599,13 @@ static void task_cancel_many(struct task_cancel_node *node)
    while ((node = batch.done) != NULL)
    {
       batch.done = node->next;
-      free(node);
+      task_cancel_free(node);
    }
    for (i = 0; batch.pending && i < TASK_CANCEL_BUCKETS; i++)
       while ((node = batch.bucket[i]) != NULL)
       {
          batch.bucket[i] = node->next;
-         free(node);
+         task_cancel_free(node);
          batch.pending--;
       }
 }
@@ -4609,7 +4633,7 @@ static void task_queue_cancel_deferred(void)
    {
       struct task_cancel_node *next = node->next;
       task_queue_cancel_ident_now(node->ident);
-      free(node);
+      task_cancel_free(node);
       node = next;
    }
 #endif

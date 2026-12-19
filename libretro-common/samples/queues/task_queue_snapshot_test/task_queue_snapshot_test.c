@@ -698,6 +698,67 @@ static void test_cancel_batch(bool threaded)
    task_queue_deinit();
 }
 
+static void test_cancel_slot(void)
+{
+   task_queue_init(false, NULL);
+   fail_allocation = 1;
+   assert(task_queue_defer_cancel(1));
+   assert(fail_allocation == 1);
+   assert(!task_queue_defer_cancel(2));
+   assert(!fail_allocation);
+   task_queue_deinit();
+   assert(!retro_atomic_load_acquire_int(&task_cancel_busy));
+
+   task_queue_init(false, NULL);
+   assert(task_queue_defer_cancel(3));
+   assert(task_queue_defer_cancel(4));
+   assert(task_queue_defer_cancel(5));
+   task_queue_cancel_deferred();
+   assert(!retro_atomic_load_acquire_int(&task_cancel_busy));
+   task_queue_deinit();
+}
+
+#define CANCEL_PRODUCERS 4
+#define CANCEL_PER_PRODUCER 64
+static uint32_t cancel_ids[CANCEL_PRODUCERS][CANCEL_PER_PRODUCER];
+
+static void cancel_producer(void *data)
+{
+   uint32_t *ids = (uint32_t*)data;
+   unsigned i;
+   for (i = 0; i < CANCEL_PER_PRODUCER; i++)
+      assert(task_queue_cancel_ident(ids[i]));
+}
+
+static void test_concurrent_cancels(void)
+{
+   sthread_t *threads[CANCEL_PRODUCERS];
+   unsigned i, j;
+   task_queue_init(false, NULL);
+   for (i = 0; i < CANCEL_PRODUCERS; i++)
+   {
+      for (j = 0; j < CANCEL_PER_PRODUCER; j++)
+      {
+         retro_task_t *t = task_init();
+         assert(t);
+         cancel_ids[i][j] = t->ident;
+         t->handler = reset_handler;
+         task_queue_push(t);
+      }
+      threads[i] = sthread_create(cancel_producer, cancel_ids[i]);
+      assert(threads[i]);
+   }
+   for (i = 0; i < CANCEL_PRODUCERS; i++)
+   {
+      task_queue_cancel_deferred();
+      sthread_join(threads[i]);
+   }
+   /* reset_handler checks every cancellation before finishing. */
+   task_queue_wait(NULL, NULL);
+   assert(!retro_atomic_load_acquire_int(&task_cancel_busy));
+   task_queue_deinit();
+}
+
 static unsigned cleaned;
 
 static void delayed_cleanup(retro_task_t *t)
@@ -983,6 +1044,8 @@ int main(void)
    test_reset_wakes();
    test_cancel_batch(false);
    test_cancel_batch(true);
+   test_cancel_slot();
+   test_concurrent_cancels();
    test_live_unlink();
    test_delayed_cleanup();
 #endif
