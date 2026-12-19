@@ -4571,7 +4571,8 @@ static bool task_queue_defer_cancel(uint32_t ident)
 #ifdef TASK_QUEUE_LF
 /* Reuse the detached nodes as chains. Only the checking thread owns
  * them, and no task pointer has to survive the live-list epoch. */
-#define TASK_CANCEL_BUCKETS 64
+#define TASK_CANCEL_BUCKET_BITS 6
+#define TASK_CANCEL_BUCKETS (1u << TASK_CANCEL_BUCKET_BITS)
 #define TASK_CANCEL_ASCENDING  1
 #define TASK_CANCEL_DESCENDING 2
 #define TASK_CANCEL_MIXED      (TASK_CANCEL_ASCENDING | TASK_CANCEL_DESCENDING)
@@ -4584,6 +4585,13 @@ struct task_cancel_batch
    size_t pending;
 };
 
+/* Take the high bits of a 32-bit Fibonacci hash. The low bits alone
+ * put requests spaced 64 IDs apart into one chain. */
+static INLINE unsigned task_cancel_bucket(uint32_t ident)
+{
+   return (uint32_t)(ident * 0x9e3779b9u) >> (32 - TASK_CANCEL_BUCKET_BITS);
+}
+
 static INLINE void task_cancel_consume(struct task_cancel_batch *batch,
       struct task_cancel_node **link, struct task_cancel_node *node)
 {
@@ -4595,7 +4603,7 @@ static INLINE void task_cancel_consume(struct task_cancel_batch *batch,
 
 static INLINE bool task_cancel_take(struct task_cancel_batch *batch, uint32_t ident)
 {
-   struct task_cancel_node **link = &batch->bucket[ident % TASK_CANCEL_BUCKETS];
+   struct task_cancel_node **link = &batch->bucket[task_cancel_bucket(ident)];
    struct task_cancel_node *node = *link;
    if (batch->order == TASK_CANCEL_MIXED)
    {
@@ -4649,7 +4657,7 @@ static void task_cancel_many(struct task_cancel_node *node)
    while (node)
    {
       struct task_cancel_node *next = node->next;
-      i = node->ident % TASK_CANCEL_BUCKETS;
+      i = task_cancel_bucket(node->ident);
       /* Only collisions contribute a direction. A tie sets both bits,
        * so duplicates and mixed chains always get a full scan. */
       if (batch.bucket[i])

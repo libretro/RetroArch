@@ -664,12 +664,19 @@ static void test_reset_wakes(void)
 }
 
 /* Include a duplicate, a miss and a held push in the same detached
- * batch. The first and last live identifiers share a bucket. */
+ * batch. Find a colliding pair among more tasks than buckets. */
 static void test_cancel_batch(bool threaded)
 {
    retro_task_t *tasks[TASK_CANCEL_BUCKETS + 1];
    retro_task_t *held;
-   unsigned i;
+   unsigned seen[TASK_CANCEL_BUCKETS] = {0};
+   unsigned first = 0, second, i;
+   /* A stride equal to the table size used to collapse every ID
+    * into one chain. */
+   for (i = 1; i < TASK_CANCEL_BUCKETS; i++)
+      if (task_cancel_bucket(1 + i * TASK_CANCEL_BUCKETS) != task_cancel_bucket(1))
+         break;
+   assert(i < TASK_CANCEL_BUCKETS);
    task_queue_init(threaded, NULL);
    for (i = 0; i <= TASK_CANCEL_BUCKETS; i++)
    {
@@ -679,20 +686,31 @@ static void test_cancel_batch(bool threaded)
       task_set_flags(t, RETRO_TASK_FLG_MAIN_THREAD, true);
       task_queue_push(t);
    }
+   for (second = 0; second <= TASK_CANCEL_BUCKETS; second++)
+   {
+      unsigned bucket = task_cancel_bucket(tasks[second]->ident);
+      if (seen[bucket])
+      {
+         first = seen[bucket] - 1;
+         break;
+      }
+      seen[bucket] = second + 1;
+   }
+   assert(second <= TASK_CANCEL_BUCKETS);
    held = task_init();
    assert(held);
    held->handler = reset_handler;
    task_queue_defer(held);
-   assert(task_queue_defer_cancel(tasks[0]->ident));
-   assert(task_queue_defer_cancel(tasks[TASK_CANCEL_BUCKETS]->ident));
-   assert(task_queue_defer_cancel(tasks[0]->ident));
+   assert(task_queue_defer_cancel(tasks[first]->ident));
+   assert(task_queue_defer_cancel(tasks[second]->ident));
+   assert(task_queue_defer_cancel(tasks[first]->ident));
    assert(task_queue_defer_cancel(held->ident));
    assert(task_queue_defer_cancel(held->ident + 1));
    task_queue_cancel_deferred();
    assert(task_get_flags(held) & RETRO_TASK_FLG_CANCELLED);
    for (i = 0; i <= TASK_CANCEL_BUCKETS; i++)
       assert(!!(task_get_flags(tasks[i]) & RETRO_TASK_FLG_CANCELLED)
-            == (i == 0 || i == TASK_CANCEL_BUCKETS));
+            == (i == first || i == second));
    task_queue_reset();
    task_queue_wait(NULL, NULL);
    task_queue_deinit();
