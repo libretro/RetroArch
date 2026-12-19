@@ -1994,6 +1994,38 @@ static void xmb_test_button_labels(void)
    menu_event(settings, &held, &pressed, false);
    CHECK(string_is_equal(menu_button_label(MENU_ACTION_SEARCH), "X"),
          "Nintendo Options uses X");
+   {
+      static const unsigned hats[] = {
+         HAT_UP_MASK, HAT_DOWN_MASK, HAT_LEFT_MASK, HAT_RIGHT_MASK
+      };
+      struct retro_keybind *bind = input_config_bind_edit(0, search);
+      unsigned j;
+      for (j = 0; j < ARRAY_SIZE(hats); j++)
+      {
+         const char *name = msg_hash_to_str((enum msg_hash_enums)
+               (MENU_ENUM_LABEL_VALUE_INPUT_JOYPAD_UP + j));
+         struct retro_keybind *direction = input_autoconf_bind_edit(0,
+               RETRO_DEVICE_ID_JOYPAD_UP + j);
+         unsigned saved = direction->joykey;
+         bind->joykey = HAT_MAP(0, hats[j]);
+         CHECK(menu_button_label(MENU_ACTION_SEARCH) == name,
+               "a raw primary hat borrows its translated direction");
+         direction->joykey = bind->joykey = 60 + j;
+         CHECK(menu_button_label(MENU_ACTION_SEARCH) == name,
+               "an unnamed D-pad button borrows its translated direction");
+         direction->joykey = saved;
+      }
+      for (j = 0; j < 2; j++)
+      {
+         struct retro_keybind *trigger = input_autoconf_bind_edit(0,
+               RETRO_DEVICE_ID_JOYPAD_L2 + j);
+         unsigned saved = trigger->joykey;
+         trigger->joykey = bind->joykey = 64 + j;
+         CHECK(string_is_equal(menu_button_label(MENU_ACTION_SEARCH), j ? "ZR" : "ZL"),
+               "unnamed Nintendo triggers use the Nintendo legend");
+         trigger->joykey = saved;
+      }
+   }
    input_autoconf_bind_edit(0, left)->joykey = 42;
    input_config_bind_edit(0, search)->joykey = 42;
    CHECK(string_is_equal(menu_button_label(MENU_ACTION_SEARCH), "Y"),

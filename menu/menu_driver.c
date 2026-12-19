@@ -15394,9 +15394,18 @@ static const char *menu_button_default_label(unsigned pos, unsigned family)
          return family == MENU_BUTTONS_PLAYSTATION ? "R1"
               : family == MENU_BUTTONS_XBOX ? "RB" : "R";
       case RETRO_DEVICE_ID_JOYPAD_L2:
-         return family == MENU_BUTTONS_XBOX ? "LT" : "L2";
+         return family == MENU_BUTTONS_XBOX ? "LT"
+              : family == MENU_BUTTONS_NINTENDO ? "ZL" : "L2";
       case RETRO_DEVICE_ID_JOYPAD_R2:
-         return family == MENU_BUTTONS_XBOX ? "RT" : "R2";
+         return family == MENU_BUTTONS_XBOX ? "RT"
+              : family == MENU_BUTTONS_NINTENDO ? "ZR" : "R2";
+      case RETRO_DEVICE_ID_JOYPAD_UP:
+      case RETRO_DEVICE_ID_JOYPAD_DOWN:
+      case RETRO_DEVICE_ID_JOYPAD_LEFT:
+      case RETRO_DEVICE_ID_JOYPAD_RIGHT:
+         return msg_hash_to_str((enum msg_hash_enums)(
+               MENU_ENUM_LABEL_VALUE_INPUT_JOYPAD_UP
+               + (pos - RETRO_DEVICE_ID_JOYPAD_UP)));
       case RETRO_DEVICE_ID_JOYPAD_L3: return "L3";
       case RETRO_DEVICE_ID_JOYPAD_R3: return "R3";
       case RETRO_DEVICE_ID_JOYPAD_START:
@@ -15485,9 +15494,16 @@ const char *menu_button_style_label(enum menu_action action,
          return label;
       if ((label = input_autoconf_physical_label(pad, bind)))
          return label;
-      return key < ARRAY_SIZE(numbers) ? numbers[key] : NULL;
+      /* Only the primary hat can be identified without a hat number. */
+      switch (key)
+      {
+         case HAT_UP_MASK:    return msg_hash_to_str(MENU_ENUM_LABEL_VALUE_INPUT_JOYPAD_UP);
+         case HAT_DOWN_MASK:  return msg_hash_to_str(MENU_ENUM_LABEL_VALUE_INPUT_JOYPAD_DOWN);
+         case HAT_LEFT_MASK:  return msg_hash_to_str(MENU_ENUM_LABEL_VALUE_INPUT_JOYPAD_LEFT);
+         case HAT_RIGHT_MASK: return msg_hash_to_str(MENU_ENUM_LABEL_VALUE_INPUT_JOYPAD_RIGHT);
+         default: return key < ARRAY_SIZE(numbers) ? numbers[key] : NULL;
+      }
    }
-   label = menu_button_default_label(pos, family);
    if (style >= MENU_BUTTONS_AUTO)
    {
       const struct input_bind_label *names = input_autoconf_bind_names(pad, pos);
@@ -15496,14 +15512,18 @@ const char *menu_button_style_label(enum menu_action action,
       const char *name = axis ? names->joyaxis : names->joykey;
       if (!string_is_empty(name))
       {
-         if (icon && label && string_is_equal_noncase(name, label))
-            *icon = pos;
+         if (icon)
+         {
+            label = menu_button_default_label(pos, family);
+            if (label && string_is_equal_noncase(name, label))
+               *icon = pos;
+         }
          return name;
       }
    }
    if (icon)
       *icon = pos;
-   return label;
+   return menu_button_default_label(pos, family);
 }
 
 bool menu_button_draw(font_data_t *font, const char *key,
