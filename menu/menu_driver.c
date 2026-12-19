@@ -5950,6 +5950,7 @@ static enum msg_hash_enums menu_dropdown_id(unsigned type, const char *label, si
          || id == MENU_ENUM_LABEL_RGUI_MENU_COLOR_THEME
          || id == MENU_ENUM_LABEL_XMB_MENU_COLOR_THEME
          || id == MENU_ENUM_LABEL_MENU_PIX16_PALETTE
+         || id == MENU_ENUM_LABEL_MENU_PIX16_BACKGROUND
          || menu_setting_has_fixed_diagram_for(id, setting_type)
          || menu_setting_is_range_for(id, setting_type)
          || (count >= 2 && count <= 6 && menu_setting_is_choice_for(id, setting_type)))

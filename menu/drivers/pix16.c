@@ -2952,6 +2952,41 @@ static void pix16_diagram_rect(void *ctx, unsigned dims, int x, int y,
    pix16_fill((pix16_t*)ctx, x, y, w, h, (uint16_t)color);
 }
 
+/* Two glyph columns by one text row, in pix16_background order.
+ * Emit horizontal runs directly into the clipped framebuffer. */
+static void pix16_background_icon(pix16_t *pix, unsigned index,
+      int x, int y, uint16_t color)
+{
+   static const uint16_t patterns[][7] = {
+      {0x1010,0x2828,0x4444,0x8282,0x4444,0x2828,0x1010}, /* Diamonds */
+      {0x0000,0xaaaa,0x3333,0xe38e,0xe38e,0x0ff0,0x0ff0}, /* Mode 7 */
+      {0x1000,0x3821,0x1000,0x0080,0x41c0,0x0084,0x0800}, /* Stars */
+      {0x1c00,0x2200,0x4104,0x9c88,0x2270,0x4104,0x8088}, /* Wavy */
+      {0x0000,0x3030,0x4848,0x8787,0x0000,0x3c3c,0x0000}, /* Water */
+      {0x0300,0x0780,0x1fe0,0x3ff8,0x7ffc,0xfffe,0x0000}, /* Clouds */
+      {0x3e03,0x4184,0x9c48,0xa252,0x4914,0x2822,0x07c1}, /* Plasma */
+      {0x1111,0x2222,0x4444,0x0000,0x0888,0x1110,0x2220}, /* Rain */
+      {0x2004,0x0180,0x8180,0x0021,0x0c00,0x0c0c,0x400c}, /* Snow */
+      {0xffff,0x0000,0xffff,0xffff,0x0000,0xffff,0x0000}  /* Copper */
+   };
+   unsigned row;
+   if (index >= ARRAY_SIZE(patterns))
+      return;
+   for (row = 0; row < 7; row++)
+   {
+      unsigned bits = patterns[index][row];
+      int col;
+      for (col = 0; col < 16; col++)
+      {
+         int start = col;
+         while (col < 16 && (bits & (0x8000u >> col)))
+            col++;
+         if (col > start)
+            pix16_fill(pix, x + start, y + (int)row, col - start, 1, color);
+      }
+   }
+}
+
 /* Reserve whole bitmap columns before the value. Keep short rows and
  * checked entries on the text path so the label and star retain space. */
 static size_t pix16_setting_indicator(pix16_t *pix, int left, int right,
@@ -3074,7 +3109,9 @@ static size_t pix16_setting_indicator(pix16_t *pix, int left, int right,
 static void pix16_dropdown(pix16_t *pix, int right, int y, uint16_t color)
 {
    bool current = pix->entry.enum_idx == MENU_ENUM_LABEL_MENU_PIX16_PALETTE;
-   if (current || pix->entry.dropdown_id == MENU_ENUM_LABEL_MENU_PIX16_PALETTE)
+   if (pix->entry.dropdown_id == MENU_ENUM_LABEL_MENU_PIX16_BACKGROUND)
+      pix16_background_icon(pix, pix->entry.dropdown_value, right - 48, y, color);
+   else if (current || pix->entry.dropdown_id == MENU_ENUM_LABEL_MENU_PIX16_PALETTE)
    {
       unsigned index = current ? config_get_ptr()->uints.menu_pix16_palette
             : pix->entry.dropdown_value;
@@ -3109,6 +3146,12 @@ static size_t pix16_draw_row_value(pix16_t *pix, const char *value,
       return 1;
    }
    pix16_text_fit(pix, right - width, y, value, color, cols);
+   if (pix->entry.enum_idx == MENU_ENUM_LABEL_MENU_PIX16_BACKGROUND
+         && right - width - left >= 14 * PIX16_GLYPH_W)
+   {
+      pix16_background_icon(pix, pix->background, right - width - 24, y, color);
+      return cols + 3;
+   }
    if (pix->entry.enum_idx == MENU_ENUM_LABEL_MENU_PIX16_PALETTE
          && right - width - left >= 16 * PIX16_GLYPH_W)
    {
