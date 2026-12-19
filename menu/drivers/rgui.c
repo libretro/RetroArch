@@ -5373,287 +5373,29 @@ static void rgui_blit_line_6x10_shadow(
 
 /* rgui_blit_symbol() */
 
-static const uint8_t *rgui_get_symbol_data(enum rgui_symbol_type symbol)
-{
-	/* All custom symbols must have dimensions
-	 * of exactly RGUI_SYMBOL_WIDTH * RGUI_SYMBOL_HEIGHT */
-	static const uint8_t rgui_symbol_data_backspace[RGUI_SYMBOL_WIDTH * RGUI_SYMBOL_HEIGHT] = {
-		0, 0, 0, 0, 0,
-		0, 0, 0, 0, 0,
-		0, 0, 1, 0, 0,
-		0, 1, 0, 0, 0,
-		1, 1, 1, 1, 1,
-		0, 1, 0, 0, 0,
-		0, 0, 1, 0, 0,
-		0, 0, 0, 0, 0, /* Baseline */
-		0, 0, 0, 0, 0,
-		0, 0, 0, 0, 0};
-
-	static const uint8_t rgui_symbol_data_enter[RGUI_SYMBOL_WIDTH * RGUI_SYMBOL_HEIGHT] = {
-		0, 0, 0, 0, 0,
-		0, 0, 0, 0, 1,
-		0, 0, 0, 0, 1,
-		0, 0, 0, 0, 1,
-		0, 0, 1, 0, 1,
-		0, 1, 0, 0, 1,
-		1, 1, 1, 1, 1,
-		0, 1, 0, 0, 0, /* Baseline */
-		0, 0, 1, 0, 0,
-		0, 0, 0, 0, 0};
-
-	static const uint8_t rgui_symbol_data_shift_up[RGUI_SYMBOL_WIDTH * RGUI_SYMBOL_HEIGHT] = {
-		0, 0, 0, 0, 0,
-		0, 0, 1, 0, 0,
-		0, 1, 1, 1, 0,
-		1, 1, 0, 1, 1,
-		0, 1, 0, 1, 0,
-		0, 1, 0, 1, 0,
-		0, 1, 0, 1, 0,
-		0, 1, 1, 1, 0, /* Baseline */
-		0, 0, 0, 0, 0,
-		0, 0, 0, 0, 0};
-
-	static const uint8_t rgui_symbol_data_shift_down[RGUI_SYMBOL_WIDTH * RGUI_SYMBOL_HEIGHT] = {
-		0, 0, 0, 0, 0,
-		0, 1, 1, 1, 0,
-		0, 1, 0, 1, 0,
-		0, 1, 0, 1, 0,
-		0, 1, 0, 1, 0,
-		1, 1, 0, 1, 1,
-		0, 1, 1, 1, 0,
-		0, 0, 1, 0, 0, /* Baseline */
-		0, 0, 0, 0, 0,
-		0, 0, 0, 0, 0};
-
-	static const uint8_t rgui_symbol_data_next[RGUI_SYMBOL_WIDTH * RGUI_SYMBOL_HEIGHT] = {
-		0, 0, 0, 0, 0,
-		0, 0, 0, 0, 0,
-		0, 1, 1, 1, 0,
-		1, 0, 1, 0, 1,
-		1, 1, 1, 1, 1,
-		1, 0, 1, 0, 1,
-		0, 1, 1, 1, 0,
-		0, 0, 0, 0, 0, /* Baseline */
-		0, 0, 0, 0, 0,
-		0, 0, 0, 0, 0};
-
-	static const uint8_t rgui_symbol_data_text_cursor[RGUI_SYMBOL_WIDTH * RGUI_SYMBOL_HEIGHT] = {
-		1, 1, 1, 1, 1,
-		1, 1, 1, 1, 1,
-		1, 1, 1, 1, 1,
-		1, 1, 1, 1, 1,
-		1, 1, 1, 1, 1,
-		1, 1, 1, 1, 1,
-		1, 1, 1, 1, 1,
-		1, 1, 1, 1, 1, /* Baseline */
-		1, 1, 1, 1, 1,
-		1, 1, 1, 1, 1};
-
-	static const uint8_t rgui_symbol_data_charging[RGUI_SYMBOL_WIDTH * RGUI_SYMBOL_HEIGHT] = {
-		0, 0, 0, 0, 0,
-		0, 1, 0, 1, 0,
-		0, 1, 0, 1, 0,
-		1, 1, 1, 1, 1,
-		1, 1, 1, 1, 1,
-		0, 1, 1, 1, 0,
-		0, 0, 1, 0, 0,
-		0, 0, 1, 0, 0, /* Baseline */
-		0, 0, 0, 0, 0,
-		0, 0, 0, 0, 0};
-
-	static const uint8_t rgui_symbol_data_battery_100[RGUI_SYMBOL_WIDTH * RGUI_SYMBOL_HEIGHT] = {
-		0, 0, 0, 0, 0,
-		0, 0, 1, 1, 0,
-		0, 1, 1, 1, 1,
-		0, 1, 1, 1, 1,
-		0, 1, 1, 1, 1,
-		0, 1, 1, 1, 1,
-		0, 1, 1, 1, 1,
-		0, 1, 1, 1, 1, /* Baseline */
-		0, 0, 0, 0, 0,
-		0, 0, 0, 0, 0};
-
-	static const uint8_t rgui_symbol_data_battery_80[RGUI_SYMBOL_WIDTH * RGUI_SYMBOL_HEIGHT] = {
-		0, 0, 0, 0, 0,
-		0, 0, 1, 1, 0,
-		0, 1, 1, 1, 1,
-		0, 1, 0, 0, 1,
-		0, 1, 1, 1, 1,
-		0, 1, 1, 1, 1,
-		0, 1, 1, 1, 1,
-		0, 1, 1, 1, 1, /* Baseline */
-		0, 0, 0, 0, 0,
-		0, 0, 0, 0, 0};
-
-	static const uint8_t rgui_symbol_data_battery_60[RGUI_SYMBOL_WIDTH * RGUI_SYMBOL_HEIGHT] = {
-		0, 0, 0, 0, 0,
-		0, 0, 1, 1, 0,
-		0, 1, 1, 1, 1,
-		0, 1, 0, 0, 1,
-		0, 1, 0, 0, 1,
-		0, 1, 1, 1, 1,
-		0, 1, 1, 1, 1,
-		0, 1, 1, 1, 1, /* Baseline */
-		0, 0, 0, 0, 0,
-		0, 0, 0, 0, 0};
-
-	static const uint8_t rgui_symbol_data_battery_40[RGUI_SYMBOL_WIDTH * RGUI_SYMBOL_HEIGHT] = {
-		0, 0, 0, 0, 0,
-		0, 0, 1, 1, 0,
-		0, 1, 1, 1, 1,
-		0, 1, 0, 0, 1,
-		0, 1, 0, 0, 1,
-		0, 1, 0, 0, 1,
-		0, 1, 1, 1, 1,
-		0, 1, 1, 1, 1, /* Baseline */
-		0, 0, 0, 0, 0,
-		0, 0, 0, 0, 0};
-
-	static const uint8_t rgui_symbol_data_battery_20[RGUI_SYMBOL_WIDTH * RGUI_SYMBOL_HEIGHT] = {
-		0, 0, 0, 0, 0,
-		0, 0, 1, 1, 0,
-		0, 1, 1, 1, 1,
-		0, 1, 0, 0, 1,
-		0, 1, 0, 0, 1,
-		0, 1, 0, 0, 1,
-		0, 1, 0, 0, 1,
-		0, 1, 1, 1, 1, /* Baseline */
-		0, 0, 0, 0, 0,
-		0, 0, 0, 0, 0};
-
-	/* Note: This is not actually a 'checkmark' - we don't
-	 * have enough pixels to draw one effectively. The 'icon'
-	 * is merely named according to its function... */
-	static const uint8_t rgui_symbol_data_checkmark[RGUI_SYMBOL_WIDTH * RGUI_SYMBOL_HEIGHT] = {
-		0, 1, 1, 0, 0,
-		0, 1, 1, 0, 0,
-		0, 1, 1, 0, 0,
-		0, 1, 1, 0, 0,
-		0, 1, 1, 0, 0,
-		0, 1, 1, 0, 0,
-		0, 1, 1, 0, 0,
-		0, 1, 1, 0, 0, /* Baseline */
-		0, 1, 1, 0, 0,
-		0, 0, 0, 0, 0};
-
-	static const uint8_t rgui_symbol_data_switch_on_left[RGUI_SYMBOL_WIDTH * RGUI_SYMBOL_HEIGHT] = {
-		0, 0, 0, 0, 0,
-		0, 0, 0, 0, 0,
-		0, 0, 0, 0, 0,
-		0, 1, 1, 1, 1,
-		1, 1, 1, 1, 1,
-		0, 1, 1, 1, 1,
-		0, 0, 0, 0, 0,
-		0, 0, 0, 0, 0, /* Baseline */
-		0, 0, 0, 0, 0,
-		0, 0, 0, 0, 0};
-
-	static const uint8_t rgui_symbol_data_switch_on_centre[RGUI_SYMBOL_WIDTH * RGUI_SYMBOL_HEIGHT] = {
-		0, 0, 0, 0, 0,
-		0, 0, 0, 0, 0,
-		0, 0, 0, 0, 0,
-		1, 1, 1, 1, 0,
-		1, 1, 1, 1, 0,
-		1, 1, 1, 1, 0,
-		0, 0, 0, 0, 0,
-		0, 0, 0, 0, 0, /* Baseline */
-		0, 0, 0, 0, 0,
-		0, 0, 0, 0, 0};
-
-	static const uint8_t rgui_symbol_data_switch_on_right[RGUI_SYMBOL_WIDTH * RGUI_SYMBOL_HEIGHT] = {
-		0, 0, 0, 0, 0,
-		0, 1, 1, 1, 0,
-		1, 1, 1, 1, 1,
-		1, 1, 1, 1, 1,
-		1, 1, 1, 1, 1,
-		1, 1, 1, 1, 1,
-		1, 1, 1, 1, 1,
-		0, 1, 1, 1, 0, /* Baseline */
-		0, 0, 0, 0, 0,
-		0, 0, 0, 0, 0};
-
-	static const uint8_t rgui_symbol_data_switch_off_left[RGUI_SYMBOL_WIDTH * RGUI_SYMBOL_HEIGHT] = {
-		0, 0, 0, 0, 0,
-		0, 1, 1, 1, 0,
-		1, 0, 0, 0, 1,
-		1, 0, 0, 0, 1,
-		1, 0, 0, 0, 1,
-		1, 0, 0, 0, 1,
-		1, 0, 0, 0, 1,
-		0, 1, 1, 1, 0, /* Baseline */
-		0, 0, 0, 0, 0,
-		0, 0, 0, 0, 0};
-
-	static const uint8_t rgui_symbol_data_switch_off_centre[RGUI_SYMBOL_WIDTH * RGUI_SYMBOL_HEIGHT] = {
-		0, 0, 0, 0, 0,
-		0, 0, 0, 0, 0,
-		0, 0, 0, 0, 0,
-		0, 1, 1, 1, 1,
-		0, 1, 0, 0, 0,
-		0, 1, 1, 1, 1,
-		0, 0, 0, 0, 0,
-		0, 0, 0, 0, 0, /* Baseline */
-		0, 0, 0, 0, 0,
-		0, 0, 0, 0, 0};
-
-	static const uint8_t rgui_symbol_data_switch_off_right[RGUI_SYMBOL_WIDTH * RGUI_SYMBOL_HEIGHT] = {
-		0, 0, 0, 0, 0,
-		0, 0, 0, 0, 0,
-		0, 0, 0, 0, 0,
-		1, 1, 1, 1, 0,
-		0, 0, 0, 0, 1,
-		1, 1, 1, 1, 0,
-		0, 0, 0, 0, 0,
-		0, 0, 0, 0, 0, /* Baseline */
-		0, 0, 0, 0, 0,
-		0, 0, 0, 0, 0};
-
-	switch (symbol)
-	{
-		case RGUI_SYMBOL_BACKSPACE:
-			return rgui_symbol_data_backspace;
-		case RGUI_SYMBOL_ENTER:
-			return rgui_symbol_data_enter;
-		case RGUI_SYMBOL_SHIFT_UP:
-			return rgui_symbol_data_shift_up;
-		case RGUI_SYMBOL_SHIFT_DOWN:
-			return rgui_symbol_data_shift_down;
-		case RGUI_SYMBOL_NEXT:
-			return rgui_symbol_data_next;
-		case RGUI_SYMBOL_TEXT_CURSOR:
-			return rgui_symbol_data_text_cursor;
-		case RGUI_SYMBOL_CHARGING:
-			return rgui_symbol_data_charging;
-		case RGUI_SYMBOL_BATTERY_100:
-			return rgui_symbol_data_battery_100;
-		case RGUI_SYMBOL_BATTERY_80:
-			return rgui_symbol_data_battery_80;
-		case RGUI_SYMBOL_BATTERY_60:
-			return rgui_symbol_data_battery_60;
-		case RGUI_SYMBOL_BATTERY_40:
-			return rgui_symbol_data_battery_40;
-		case RGUI_SYMBOL_BATTERY_20:
-			return rgui_symbol_data_battery_20;
-		case RGUI_SYMBOL_CHECKMARK:
-			return rgui_symbol_data_checkmark;
-		case RGUI_SYMBOL_SWITCH_ON_LEFT:
-			return rgui_symbol_data_switch_on_left;
-		case RGUI_SYMBOL_SWITCH_ON_CENTRE:
-			return rgui_symbol_data_switch_on_centre;
-		case RGUI_SYMBOL_SWITCH_ON_RIGHT:
-			return rgui_symbol_data_switch_on_right;
-		case RGUI_SYMBOL_SWITCH_OFF_LEFT:
-			return rgui_symbol_data_switch_off_left;
-		case RGUI_SYMBOL_SWITCH_OFF_CENTRE:
-			return rgui_symbol_data_switch_off_centre;
-		case RGUI_SYMBOL_SWITCH_OFF_RIGHT:
-			return rgui_symbol_data_switch_off_right;
-		default:
-			break;
-	}
-
-	return NULL;
-}
+/* Five pixels per row, low bit on the left, in rgui_symbol_type order.
+ * Use the same row format and shadow ordering as the font blitters. */
+static const uint16_t rgui_symbol_rows[][RGUI_SYMBOL_HEIGHT] = {
+   {  0,  0,  4,  2, 31,  2,  4,  0,  0,  0 }, /* backspace */
+   {  0, 16, 16, 16, 20, 18, 31,  2,  4,  0 }, /* enter */
+   {  0,  4, 14, 27, 10, 10, 10, 14,  0,  0 }, /* shift_up */
+   {  0, 14, 10, 10, 10, 27, 14,  4,  0,  0 }, /* shift_down */
+   {  0,  0, 14, 21, 31, 21, 14,  0,  0,  0 }, /* next */
+   { 31, 31, 31, 31, 31, 31, 31, 31, 31, 31 }, /* text_cursor */
+   {  0, 10, 10, 31, 31, 14,  4,  4,  0,  0 }, /* charging */
+   {  0, 12, 30, 30, 30, 30, 30, 30,  0,  0 }, /* battery_100 */
+   {  0, 12, 30, 18, 30, 30, 30, 30,  0,  0 }, /* battery_80 */
+   {  0, 12, 30, 18, 18, 30, 30, 30,  0,  0 }, /* battery_60 */
+   {  0, 12, 30, 18, 18, 18, 30, 30,  0,  0 }, /* battery_40 */
+   {  0, 12, 30, 18, 18, 18, 18, 30,  0,  0 }, /* battery_20 */
+   {  6,  6,  6,  6,  6,  6,  6,  6,  6,  0 }, /* checkmark */
+   {  0,  0,  0, 30, 31, 30,  0,  0,  0,  0 }, /* switch_on_left */
+   {  0,  0,  0, 15, 15, 15,  0,  0,  0,  0 }, /* switch_on_centre */
+   {  0, 14, 31, 31, 31, 31, 31, 14,  0,  0 }, /* switch_on_right */
+   {  0, 14, 17, 17, 17, 17, 17, 14,  0,  0 }, /* switch_off_left */
+   {  0,  0,  0, 30,  2, 30,  0,  0,  0,  0 }, /* switch_off_centre */
+   {  0,  0,  0, 15, 16, 15,  0,  0,  0,  0 }, /* switch_off_right */
+};
 
 static void rgui_blit_symbol_regular(
       rgui_t *rgui,
@@ -5663,24 +5405,11 @@ static void rgui_blit_symbol_regular(
       uint16_t color,
       uint16_t shadow_color)
 {
-   unsigned i, j;
-   uint16_t *frame_buf_data   = rgui->frame_buf.data;
-   unsigned fb_stride         = rgui->frame_buf.stride;
-   const uint8_t *symbol_data = rgui_get_symbol_data(symbol);
+   unsigned stride = rgui->frame_buf.stride;
 
-   if (!symbol_data)
-      return;
-
-   for (j = 0; j < RGUI_SYMBOL_HEIGHT; j++)
-   {
-      unsigned buff_offset = ((y + j) * fb_stride) + x;
-
-      for (i = 0; i < RGUI_SYMBOL_WIDTH; i++)
-      {
-         if (*symbol_data++ == 1)
-            *(frame_buf_data + buff_offset + i) = color;
-      }
-   }
+   if ((unsigned)symbol < ARRAY_SIZE(rgui_symbol_rows))
+      rgui_blit_glyph(rgui->frame_buf.data + (y * stride + x), stride,
+            rgui_symbol_rows[symbol], RGUI_SYMBOL_HEIGHT, color);
 }
 
 static void rgui_blit_symbol_shadow(
@@ -5691,41 +5420,18 @@ static void rgui_blit_symbol_shadow(
       uint16_t color,
       uint16_t shadow_color)
 {
-   unsigned i, j;
+   unsigned stride = rgui->frame_buf.stride;
    uint16_t color_buf[2];
-   uint16_t shadow_color_buf[2];
-   uint16_t *frame_buf_data   = rgui->frame_buf.data;
-   unsigned fb_stride         = rgui->frame_buf.stride;
-   const uint8_t *symbol_data = rgui_get_symbol_data(symbol);
+   uint16_t shadow_buf[2];
 
-   color_buf[0]               = color;
-   color_buf[1]               = shadow_color;
+   color_buf[0]  = color;
+   color_buf[1]  = shadow_color;
+   shadow_buf[0] = shadow_color;
+   shadow_buf[1] = shadow_color;
 
-   shadow_color_buf[0]        = shadow_color;
-   shadow_color_buf[1]        = shadow_color;
-
-   if (!symbol_data)
-      return;
-
-   for (j = 0; j < RGUI_SYMBOL_HEIGHT; j++)
-   {
-      unsigned buff_offset = ((y + j) * fb_stride) + x;
-
-      for (i = 0; i < RGUI_SYMBOL_WIDTH; i++)
-      {
-         if (*symbol_data++ == 1)
-         {
-            uint16_t *frame_buf_ptr = frame_buf_data + buff_offset + i;
-
-            /* Symbol pixel + right shadow */
-            memcpy(frame_buf_ptr, color_buf, sizeof(color_buf));
-
-            /* Bottom shadow */
-            frame_buf_ptr += fb_stride;
-            memcpy(frame_buf_ptr, shadow_color_buf, sizeof(shadow_color_buf));
-         }
-      }
-   }
+   if ((unsigned)symbol < ARRAY_SIZE(rgui_symbol_rows))
+      rgui_blit_glyph_shadow(rgui->frame_buf.data + (y * stride + x), stride,
+            rgui_symbol_rows[symbol], RGUI_SYMBOL_HEIGHT, color_buf, shadow_buf);
 }
 
 static void (*rgui_blit_symbol)(
