@@ -554,6 +554,9 @@ typedef struct
    int scroll_top, scroll_track, scroll_thumb_y, scroll_thumb_h, scroll_grab;
    bool scroll_drag, scroll_swallow, scroll_pan;
    bool press_active;
+#ifdef RARCH_MOBILE
+   unsigned press_dims;
+#endif
    enum pix16_hit_kind press_kind;
    size_t press_value;
    uint32_t pointer_pos;
@@ -14646,6 +14649,9 @@ static int pix16_pointer_down(void *data, unsigned x, unsigned y,
       hit = pix16_hit_at(pix, (int)x + pix->view_x, (int)y + pix->view_y);
       /* The next frame rebuilds hits, so remember identity, not a pointer. */
       pix->press_active = true;
+#ifdef RARCH_MOBILE
+      pix->press_dims = video_driver_get_ui_layer_dims(VIDEO_WINDOW_UI_MENU);
+#endif
       pix->press_type = menu_state_get_ptr()->input_state.pointer.type;
       pix->press_kind = hit ? hit->kind : PIX16_HIT_NONE;
       pix->press_value = hit ? hit->value : 0;
@@ -14729,9 +14735,13 @@ static int pix16_pointer_up(void *data, unsigned x, unsigned y, unsigned ptr,
    const pix16_hit_t *hit;
    bool pressed = pix && pix->press_active;
 
-   /* Devices can switch between frames. Never release a captured
-    * press at the other device's coordinates. */
-   if (pressed && pix->press_type != menu_state_get_ptr()->input_state.pointer.type)
+   /* Input dispatch precedes layout. A release can arrive after rotation
+    * but before the next render has invalidated the old hit map. */
+   if (pressed && (pix->press_type != menu_state_get_ptr()->input_state.pointer.type
+#ifdef RARCH_MOBILE
+         || pix->press_dims != video_driver_get_ui_layer_dims(VIDEO_WINDOW_UI_MENU)
+#endif
+         ))
    {
       pix16_cancel_press(pix);
       pix->scroll_swallow = false;

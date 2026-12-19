@@ -1287,6 +1287,52 @@ static void lane_tiles(const char *driver, const char *fixture)
    CHECK(menu_tiles_grid_active() && entries()->size == 65,
          "%s did not open the fixture in Tiles", driver);
 
+#ifdef RARCH_MOBILE
+   if (string_is_equal(driver, "pix16"))
+   {
+      unsigned cancel = settings->bools.input_menu_swap_ok_cancel_buttons
+            ? RETRO_DEVICE_ID_JOYPAD_A : RETRO_DEVICE_ID_JOYPAD_B;
+      settings->uints.menu_file_browser_view = MENU_FILE_BROWSER_VIEW_LIST;
+      tiles_resize(VIDEO_SCALE_PACK(1080, 2400));
+      frames(20);
+      touch_at(5000, 0);
+      tiles_resize(VIDEO_SCALE_PACK(2400, 1080));
+      lift_touch();
+      CHECK(stack_depth() == depth, "rotation opened a list folder on touch release");
+      if (stack_depth() > depth)
+         tiles_pad(cancel);
+      held.x = 1500;
+      held.y = 420;
+      frames(3);
+      held.left = true;
+      frames(2);
+      tiles_resize(VIDEO_SCALE_PACK(1080, 2400));
+      held.left = false;
+      frames(3);
+      CHECK(stack_depth() == depth, "rotation opened a list folder on mouse release");
+      if (stack_depth() > depth)
+         tiles_pad(cancel);
+      touch_at(5000, 0);
+      lift_touch();
+      CHECK(stack_depth() == depth + 1, "fresh portrait list tap missed");
+      if (stack_depth() > depth)
+         tiles_pad(cancel);
+      tiles_resize(VIDEO_SCALE_PACK(2400, 1080));
+      frames(5);
+      held.x = 1490;
+      frames(2);
+      held.left = true;
+      frames(2);
+      held.left = false;
+      frames(3);
+      CHECK(stack_depth() == depth + 1, "fresh landscape list click missed");
+      if (stack_depth() > depth)
+         tiles_pad(cancel);
+      settings->uints.menu_file_browser_view = MENU_FILE_BROWSER_VIEW_TILES;
+      st->selection_ptr = 0;
+      frames(4);
+   }
+#endif
    tiles_resize(VIDEO_SCALE_PACK(720, 960));
    frames(3);
    /* A fresh D-pad direction takes over a held touch or click.
