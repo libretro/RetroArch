@@ -104,7 +104,7 @@ struct rac3_encoder
    /* All transforms finish before the rate search begins. */
    union
    {
-      float x[512];
+      float x[1024];
       struct
       {
          int bndpsd[50], excite[50], mask[ENC_NCH_MAX + 1][50];
@@ -236,10 +236,10 @@ static void rac3_mdct_init(void)
    }
 }
 
-static void mdct512(const float *x, float *X, unsigned bins)
+static void mdct512(const float *x, float *X, float *Y, unsigned bins)
 {
    unsigned n, k;
-   /* Share each input load across four rows without changing the order
+   /* Share four rows across two blocks without changing the order
     * of the four partial sums for each coefficient. */
    for (k = 0; k < bins; k += 4)
    {
@@ -252,22 +252,29 @@ static void mdct512(const float *x, float *X, unsigned bins)
        * across rows with scalar loads and shuffles for every sample. */
       typedef float float4_t __attribute__((vector_size(16)));
       float4_t sum0 = {0}, sum1 = {0}, sum2 = {0}, sum3 = {0};
+      float4_t other0 = {0}, other1 = {0}, other2 = {0}, other3 = {0};
 #pragma clang loop unroll_count(2)
       for (n = 0; n < 512; n += 4)
       {
-         float4_t samples, first, second, third, fourth;
+         float4_t samples, next, first, second, third, fourth;
          memcpy(&samples, x + n, sizeof(samples));
+         memcpy(&next, x + 512 + n, sizeof(next));
          memcpy(&first, row0 + n, sizeof(first));
          memcpy(&second, row1 + n, sizeof(second));
          memcpy(&third, row2 + n, sizeof(third));
          memcpy(&fourth, row3 + n, sizeof(fourth));
          sum0 += samples * first;
+         other0 += next * first;
          sum1 += samples * second;
+         other1 += next * second;
          sum2 += samples * third;
+         other2 += next * third;
          sum3 += samples * fourth;
+         other3 += next * fourth;
       }
 #else
       float sum0[4] = {0}, sum1[4] = {0}, sum2[4] = {0}, sum3[4] = {0};
+      float other0[4] = {0}, other1[4] = {0}, other2[4] = {0}, other3[4] = {0};
       unsigned lane;
       /* Keep the four lanes together. Early unrolling makes GCC 13
        * shuffle samples across iterations at -O3. */
@@ -278,15 +285,23 @@ static void mdct512(const float *x, float *X, unsigned bins)
          for (lane = 0; lane < 4; lane++)
          {
             sum0[lane] += x[n + lane] * row0[n + lane];
+            other0[lane] += x[512 + n + lane] * row0[n + lane];
             sum1[lane] += x[n + lane] * row1[n + lane];
+            other1[lane] += x[512 + n + lane] * row1[n + lane];
             sum2[lane] += x[n + lane] * row2[n + lane];
+            other2[lane] += x[512 + n + lane] * row2[n + lane];
             sum3[lane] += x[n + lane] * row3[n + lane];
+            other3[lane] += x[512 + n + lane] * row3[n + lane];
          }
 #endif
       X[k]     = (sum0[0] + sum0[1]) + (sum0[2] + sum0[3]);
       X[k + 1] = (sum1[0] + sum1[1]) + (sum1[2] + sum1[3]);
       X[k + 2] = (sum2[0] + sum2[1]) + (sum2[2] + sum2[3]);
       X[k + 3] = (sum3[0] + sum3[1]) + (sum3[2] + sum3[3]);
+      Y[k]     = (other0[0] + other0[1]) + (other0[2] + other0[3]);
+      Y[k + 1] = (other1[0] + other1[1]) + (other1[2] + other1[3]);
+      Y[k + 2] = (other2[0] + other2[1]) + (other2[2] + other2[3]);
+      Y[k + 3] = (other3[0] + other3[1]) + (other3[2] + other3[3]);
    }
 }
 
@@ -902,14 +917,17 @@ size_t rac3_encode_frame(rac3_encoder_t *e, const float *in, uint8_t *out, size_
    {
       unsigned sch  = ch < e->nfchans ? ch : ENC_NCH_MAX;
       unsigned slot = ch < e->nfchans ? e->slot[ch] : e->lfe_slot;
-      for (blk = 0; blk < 6; blk++)
+      for (blk = 0; blk < 6; blk += 2)
       {
          for (i = 0; i < 256; i++)
          {
             x[i]       = (blk == 0 ? e->prev[sch][i] : in[((blk - 1) * 256 + i) * e->nchans + slot]) * e->window512[i];
             x[256 + i] = in[(blk * 256 + i) * e->nchans + slot] * e->window512[256 + i];
+            x[512 + i] = in[(blk * 256 + i) * e->nchans + slot] * e->window512[i];
+            x[768 + i] = in[((blk + 1) * 256 + i) * e->nchans + slot] * e->window512[256 + i];
          }
-         mdct512(x, e->coef[blk][sch], ch < e->nfchans ? ENC_FULL_BINS : ENC_LFE_BINS);
+         mdct512(x, e->coef[blk][sch], e->coef[blk + 1][sch],
+               ch < e->nfchans ? ENC_FULL_BINS : ENC_LFE_BINS);
       }
       for (i = 0; i < 256; i++)
          e->prev[sch][i] = in[(5 * 256 + i) * e->nchans + slot];
