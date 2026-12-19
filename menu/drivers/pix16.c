@@ -2974,7 +2974,8 @@ static void pix16_diagram_rect(void *ctx, unsigned dims, int x, int y,
       unsigned w, unsigned h, uint32_t color)
 {
    (void)dims;
-   pix16_fill((pix16_t*)ctx, x, y, w, h, (uint16_t)color);
+   pix16_fill((pix16_t*)ctx, x, y, w, h,
+         color > UINT16_MAX ? ((pix16_t*)ctx)->conv(color) : (uint16_t)color);
 }
 
 /* Two glyph columns by one text row, in background and launch effect

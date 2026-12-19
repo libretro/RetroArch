@@ -1126,6 +1126,7 @@ static INLINE bool menu_setting_has_fixed_diagram_for(enum msg_hash_enums id, un
           || id == MENU_ENUM_LABEL_VIDEO_VIEWPORT_CUSTOM_Y;
    if (type == ST_FLOAT)
       return id == MENU_ENUM_LABEL_VIDEO_FONT_SIZE
+          || id == MENU_ENUM_LABEL_VIDEO_MESSAGE_BGCOLOR_OPACITY
           || id == MENU_ENUM_LABEL_VIDEO_MESSAGE_POS_X
           || id == MENU_ENUM_LABEL_VIDEO_MESSAGE_POS_Y
           || id == MENU_ENUM_LABEL_FASTFORWARD_RATIO

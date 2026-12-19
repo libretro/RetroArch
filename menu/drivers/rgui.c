@@ -6399,7 +6399,8 @@ static void rgui_diagram_rect(void *ctx, unsigned dims, int x, int y,
 {
    rgui_t *rgui = (rgui_t*)ctx;
    rgui_color_rect(rgui->frame_buf.data, rgui->frame_buf.stride, dims,
-         x, y, w, h, (uint16_t)color);
+         x, y, w, h, color > UINT16_MAX
+               ? argb32_to_pixel_platform_format(color) : (uint16_t)color);
 }
 
 static void rgui_picker_gradient(rgui_t *rgui, const menu_entry_t *entry,

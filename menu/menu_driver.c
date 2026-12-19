@@ -5370,6 +5370,36 @@ static void menu_diagram_draw(const menu_entry_t *entry,
                24 * u, 7 * u, dx, 4 * u);
       return;
    }
+   if (id == MENU_ENUM_LABEL_VIDEO_MESSAGE_BGCOLOR_OPACITY)
+   {
+      /* Blend once per shade, including for opaque bitmap backends. */
+      unsigned opacity, shade;
+      uint32_t dark, light;
+      if (!(scalar >= 0 && scalar <= 1))
+         return;
+      opacity = (unsigned)(scalar * 255 + 0.5f);
+      shade   = 255 - opacity;
+      /* Bitmap callbacks accept opaque ARGB alongside native 16-bit ink. */
+      dark    = rect == grid_gpu_rect ? color & 0xff000000 : 0xff000000;
+      dark   |= (((settings->uints.video_msg_bgcolor_red & 255) * opacity + 64 * shade + 127) / 255) << 16;
+      dark   |= (((settings->uints.video_msg_bgcolor_green & 255) * opacity + 64 * shade + 127) / 255) << 8;
+      dark   |= ((settings->uints.video_msg_bgcolor_blue & 255) * opacity + 64 * shade + 127) / 255;
+      light   = dark + ((160 * shade + 127) / 255) * 0x010101;
+      if (light == dark)
+         rect(ctx, dims, x - 14 * u, y - 4 * u, 28 * u, 8 * u, dark);
+      else
+      {
+         for (i = 0; i < 7; i++)
+         {
+            int left = x + ((int)i * 4 - 14) * u;
+            rect(ctx, dims, left, y - 4 * u, 4 * u, 4 * u, i & 1 ? light : dark);
+            rect(ctx, dims, left, y, 4 * u, 4 * u, i & 1 ? dark : light);
+         }
+      }
+      if (entry)
+         menu_frame_track(entry, ctx, dims, x, y, view_x, view_y, u, color, idle, rect, scalar);
+      return;
+   }
    if (id == MENU_ENUM_LABEL_VIDEO_FONT_SIZE)
    {
       /* Draw type samples without loading fonts at each candidate size.
