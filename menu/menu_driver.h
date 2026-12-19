@@ -960,10 +960,11 @@ static INLINE bool menu_setting_is_response(const menu_entry_t *entry)
           || entry->enum_idx == MENU_ENUM_LABEL_INPUT_ANALOG_ANTI_DEADZONE);
 }
 
-static INLINE bool menu_setting_has_input_diagram(const menu_entry_t *entry)
+static INLINE bool menu_setting_has_fixed_diagram(const menu_entry_t *entry)
 {
    return entry->setting_type == ST_UINT
-         && (entry->enum_idx == MENU_ENUM_LABEL_INPUT_ROTATION
+         && (entry->enum_idx == MENU_ENUM_LABEL_VIDEO_ROTATION
+          || entry->enum_idx == MENU_ENUM_LABEL_INPUT_ROTATION
           || entry->enum_idx == MENU_ENUM_LABEL_INPUT_SOCD_HORIZONTAL
           || entry->enum_idx == MENU_ENUM_LABEL_INPUT_SOCD_VERTICAL
           || entry->enum_idx == MENU_ENUM_LABEL_MENU_SCROLL_DELAY
@@ -976,10 +977,10 @@ static INLINE bool menu_setting_has_input_diagram(const menu_entry_t *entry)
 
 static INLINE bool menu_setting_has_diagram(const menu_entry_t *entry)
 {
-   return menu_setting_is_response(entry) || menu_setting_has_input_diagram(entry);
+   return menu_setting_is_response(entry) || menu_setting_has_fixed_diagram(entry);
 }
 
-void menu_input_diagram_draw(const menu_entry_t *entry, void *ctx, unsigned dims, int x, int y,
+void menu_fixed_diagram_draw(const menu_entry_t *entry, void *ctx, unsigned dims, int x, int y,
       unsigned unit, uint32_t color, uint32_t idle, menu_grid_rect_t rect);
 
 #define MENU_RESPONSE_SAMPLES 10

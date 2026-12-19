@@ -6649,9 +6649,9 @@ static void rgui_setting_scale(rgui_t *rgui, unsigned dims,
 
    if (step < 2 || !height)
       return;
-   if (menu_setting_has_input_diagram(entry))
+   if (menu_setting_has_fixed_diagram(entry))
    {
-      menu_input_diagram_draw(entry, rgui, dims, left + step * count / 2, y + height,
+      menu_fixed_diagram_draw(entry, rgui, dims, left + step * count / 2, y + height,
             MAX(1u, MIN(5 * cell / 30, rgui->font_height_stride / 8)),
             color, color, rgui_diagram_rect);
       return;
@@ -8059,18 +8059,18 @@ static void rgui_render(void *data, unsigned dims,
                   entry_title_max_len -= 2;
                }
                /* Reserve a scale only when the label keeps at least
-                * fourteen columns. Input diagrams have a fixed footprint
+                * fourteen columns. Fixed diagrams use five columns
                 * and can sit beside a scrolling value. */
                if ((entry_selected || menu_picker_channel(entry))
                      && entry_title_max_len >= entry_value_len + 22
                      && menu_setting_has_scale(entry)
-                     && entry_value_len && (menu_setting_has_input_diagram(entry)
+                     && entry_value_len && (menu_setting_has_fixed_diagram(entry)
                         || (rgui_full_width_layout ? value_chars : utf8len(entry_value))
                            <= entry_value_len))
                {
                   input_travel = menu_setting_input_travel(entry,
                         5 * rgui->font_width_stride, 1, &travel);
-                  if (menu_setting_has_input_diagram(entry))
+                  if (menu_setting_has_fixed_diagram(entry))
                      scale_count = 5;
                   else if (menu_setting_is_response(entry))
                      scale_count = MENU_RESPONSE_SAMPLES;

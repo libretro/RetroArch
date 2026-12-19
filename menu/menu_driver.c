@@ -4571,13 +4571,51 @@ static void menu_turbo_draw(const settings_t *settings, void *ctx,
    }
 }
 
-void menu_input_diagram_draw(const menu_entry_t *entry, void *ctx, unsigned dims, int x, int y,
+static void menu_diagram_arrow(void *ctx, unsigned dims, int x, int y,
+      int u, uint32_t color, menu_grid_rect_t rect)
+{
+   unsigned i;
+   rect(ctx, dims, x - 2 * u, y, 5 * u, u, color);
+   for (i = 0; i < 2; i++)
+   {
+      int dy = (2 - (int)i) * u;
+      rect(ctx, dims, x + (int)i * u, y - dy, u, u, color);
+      rect(ctx, dims, x + (int)i * u, y + dy, u, u, color);
+   }
+}
+
+/* The inset marks the original top edge. Show the added quarter turns,
+ * independent of any rotation already requested by the core. */
+static void menu_rotation_frame(void *ctx, unsigned dims, int x, int y,
+      int u, unsigned turns, uint32_t color, menu_grid_rect_t rect)
+{
+   int w = (turns & 1) ? 2 * u : 3 * u;
+   int h = (turns & 1) ? 3 * u : 2 * u;
+   rect(ctx, dims, x - w, y - h, 2 * w + u, u, color);
+   rect(ctx, dims, x - w, y + h, 2 * w + u, u, color);
+   rect(ctx, dims, x - w, y - h + u, u, 2 * h - u, color);
+   rect(ctx, dims, x + w, y - h + u, u, 2 * h - u, color);
+   if (turns & 1)
+      rect(ctx, dims, x + (turns == 1 ? -u : u), y - u, u, 3 * u, color);
+   else
+      rect(ctx, dims, x - u, y + (turns == 0 ? -u : u), 3 * u, u, color);
+}
+
+void menu_fixed_diagram_draw(const menu_entry_t *entry, void *ctx, unsigned dims, int x, int y,
       unsigned unit, uint32_t color, uint32_t idle, menu_grid_rect_t rect)
 {
    const settings_t *settings = config_get_ptr();
    unsigned first = 0, held, result;
    unsigned pad, i;
    int u = (int)unit;
+   if (entry->enum_idx == MENU_ENUM_LABEL_VIDEO_ROTATION)
+   {
+      menu_rotation_frame(ctx, dims, x - 8 * u, y, u, 0, color, rect);
+      menu_diagram_arrow(ctx, dims, x, y, u, color, rect);
+      menu_rotation_frame(ctx, dims, x + 8 * u, y, u,
+            settings->uints.video_rotation & 3, color, rect);
+      return;
+   }
    if (entry->enum_idx == MENU_ENUM_LABEL_MENU_SCROLL_DELAY)
    {
       /* A single press, the adjustable pause and a fixed repeat cadence. */
@@ -4695,13 +4733,7 @@ void menu_input_diagram_draw(const menu_entry_t *entry, void *ctx, unsigned dims
    }
    if (first)
       return;
-   rect(ctx, dims, x - 2 * u, y, 5 * u, u, color);
-   for (i = 0; i < 2; i++)
-   {
-      int dy = (2 - (int)i) * u;
-      rect(ctx, dims, x + (int)i * u, y - dy, u, u, color);
-      rect(ctx, dims, x + (int)i * u, y + dy, u, u, color);
-   }
+   menu_diagram_arrow(ctx, dims, x, y, u, color, rect);
 }
 
 bool menu_setting_has_scale(const menu_entry_t *entry)
@@ -4820,14 +4852,15 @@ void menu_setting_meter_draw(gfx_display_t *disp, void *userdata,
    bool input_travel;
    if (width < 40 || alpha <= 0)
       return;
-   if (menu_setting_has_input_diagram(entry))
+   if (menu_setting_has_fixed_diagram(entry))
    {
       struct grid_gpu_ctx ctx;
       ctx.disp = disp;
       ctx.userdata = userdata;
       ctx.font = NULL;
-      menu_input_diagram_draw(entry, &ctx, dims, x + (int)width / 2, y,
-            MAX(1u, width / (entry->enum_idx == MENU_ENUM_LABEL_INPUT_ROTATION ? 24 : 30)),
+      menu_fixed_diagram_draw(entry, &ctx, dims, x + (int)width / 2, y,
+            MAX(1u, width / ((entry->enum_idx == MENU_ENUM_LABEL_INPUT_ROTATION
+               || entry->enum_idx == MENU_ENUM_LABEL_VIDEO_ROTATION) ? 24 : 30)),
             (color >> 8) | (color << 24),
             (color >> 8) | ((uint32_t)(alpha * 85) << 24), grid_gpu_rect);
       return;
