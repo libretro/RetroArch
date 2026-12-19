@@ -5306,6 +5306,23 @@ static void menu_diagram_draw(const menu_entry_t *entry,
       }
       return;
    }
+   if (menu_setting_is_save_interval(id))
+   {
+      /* Separate the first few seconds, then widen the gap once per
+       * doubling. The interval has no upper bound. */
+      unsigned gap = 2 + MIN(value, 4u);
+      rect(ctx, dims, x - 15 * u, y, 31 * u, u, idle);
+      if (!value)
+         return;
+      while (value >= 8 && gap < 14)
+      {
+         gap++;
+         value >>= 1;
+      }
+      for (i = 0; i <= 28; i += gap)
+         rect(ctx, dims, x + ((int)i - 15) * u, y - 3 * u, 2 * u, 7 * u, color);
+      return;
+   }
    if (id == MENU_ENUM_LABEL_MIDI_VOLUME)
    {
       unsigned level = MIN(value, 100u);

@@ -1100,6 +1100,13 @@ static INLINE bool menu_setting_is_overlay_position(enum msg_hash_enums id)
 #endif
 }
 
+static INLINE bool menu_setting_is_save_interval(enum msg_hash_enums id)
+{
+   return id == MENU_ENUM_LABEL_AUTOSAVE_INTERVAL
+       || id == MENU_ENUM_LABEL_SAVESTATE_AUTOMATIC_INTERVAL
+       || id == MENU_ENUM_LABEL_REPLAY_CHECKPOINT_INTERVAL;
+}
+
 static INLINE bool menu_setting_has_fixed_diagram_for(enum msg_hash_enums id, unsigned type)
 {
    if (type == ST_STRING_OPTIONS)
@@ -1136,6 +1143,7 @@ static INLINE bool menu_setting_has_fixed_diagram_for(enum msg_hash_enums id, un
          && (id == MENU_ENUM_LABEL_AUDIO_OUTPUT_LAYOUT
           || id == MENU_ENUM_LABEL_AUDIO_FORMAT_NEGOTIATION
           || id == MENU_ENUM_LABEL_AUDIO_LATENCY
+          || menu_setting_is_save_interval(id)
           || id == MENU_ENUM_LABEL_MIDI_VOLUME
           || id == MENU_ENUM_LABEL_AUDIO_OUTPUT_RATE
           || id == MENU_ENUM_LABEL_AUDIO_LATENCY_FLOOR
