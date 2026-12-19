@@ -4491,17 +4491,24 @@ static bool task_queue_cancel_ident_now(uint32_t ident)
  * A producer owns its slot until publication, then the consumer owns
  * it through its last read. A switch must not reset these flags. */
 #define TASK_CANCEL_SLOTS 16
-static struct task_cancel_node task_cancel_inline[TASK_CANCEL_SLOTS];
+#define TASK_CANCEL_OVERFLOW 64
+static struct task_cancel_node task_cancel_inline[TASK_CANCEL_SLOTS + TASK_CANCEL_OVERFLOW];
 #if defined(__LP64__) || defined(_WIN64)
 #define TASK_CANCEL_BUSY(i) (&task_cancel_inline[i].busy)
 #else
-static retro_atomic_int_t task_cancel_busy[TASK_CANCEL_SLOTS];
+static retro_atomic_int_t task_cancel_busy[TASK_CANCEL_SLOTS + TASK_CANCEL_OVERFLOW];
 #define TASK_CANCEL_BUSY(i) (&task_cancel_busy[i])
 #endif
 
 static unsigned task_cancel_alternate(uint32_t ident)
 {
    return (ident ^ (ident >> 4) ^ (ident >> 8)) % TASK_CANCEL_SLOTS;
+}
+
+/* Probe the overflow pool only after both common slots are busy. */
+static unsigned task_cancel_overflow(uint32_t ident)
+{
+   return TASK_CANCEL_SLOTS + (ident ^ (ident >> 6) ^ (ident >> 12)) % TASK_CANCEL_OVERFLOW;
 }
 
 static void task_cancel_free(struct task_cancel_node *node)
@@ -4512,8 +4519,12 @@ static void task_cancel_free(struct task_cancel_node *node)
       i = task_cancel_alternate(node->ident);
       if (node != &task_cancel_inline[i])
       {
-         free(node);
-         return;
+         i = task_cancel_overflow(node->ident);
+         if (node != &task_cancel_inline[i])
+         {
+            free(node);
+            return;
+         }
       }
    }
    retro_atomic_store_release_int(TASK_CANCEL_BUSY(i), 0);
@@ -4533,6 +4544,11 @@ static bool task_queue_defer_cancel(uint32_t ident)
    {
       i = task_cancel_alternate(ident);
       available = !retro_atomic_load_relaxed_int(TASK_CANCEL_BUSY(i));
+      if (!available)
+      {
+         i = task_cancel_overflow(ident);
+         available = !retro_atomic_load_relaxed_int(TASK_CANCEL_BUSY(i));
+      }
    }
    if (available && retro_atomic_cas_int(TASK_CANCEL_BUSY(i), 0, 1))
       node = &task_cancel_inline[i];

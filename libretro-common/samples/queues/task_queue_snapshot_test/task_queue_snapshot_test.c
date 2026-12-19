@@ -701,7 +701,7 @@ static void test_cancel_batch(bool threaded)
 static void check_cancel_slots_free(void)
 {
    unsigned i;
-   for (i = 0; i < TASK_CANCEL_SLOTS; i++)
+   for (i = 0; i < TASK_CANCEL_SLOTS + TASK_CANCEL_OVERFLOW; i++)
       assert(!retro_atomic_load_acquire_int(TASK_CANCEL_BUSY(i)));
 }
 
@@ -712,6 +712,10 @@ static void test_cancel_slot(void)
    fail_allocation = 1;
    for (i = 1; i <= TASK_CANCEL_SLOTS; i++)
       assert(task_queue_defer_cancel(i));
+   assert(fail_allocation == 1);
+   /* One aligned block visits every overflow slot exactly once. */
+   for (i = 0; i < TASK_CANCEL_OVERFLOW; i++)
+      assert(task_queue_defer_cancel(TASK_CANCEL_OVERFLOW + i));
    assert(fail_allocation == 1);
    assert(!task_queue_defer_cancel(1 + TASK_CANCEL_SLOTS));
    assert(!fail_allocation);
@@ -725,14 +729,17 @@ static void test_cancel_slot(void)
    for (i = 0; i < TASK_CANCEL_SLOTS; i++)
       assert(task_queue_defer_cancel(3 + i * TASK_CANCEL_SLOTS));
    assert(fail_allocation == 1);
+   assert(task_queue_defer_cancel(3 + TASK_CANCEL_SLOTS));
+   assert(fail_allocation == 1);
    assert(!task_queue_defer_cancel(3 + TASK_CANCEL_SLOTS));
    assert(!fail_allocation);
    task_queue_cancel_deferred();
    check_cancel_slots_free();
 
-   /* A duplicate with both choices occupied must use the heap and
-    * must not release either inline node when consumed. */
+   /* A duplicate with all three choices occupied must use the heap and
+    * must not release any inline node when consumed. */
    assert(task_queue_defer_cancel(3));
+   assert(task_queue_defer_cancel(3 + TASK_CANCEL_SLOTS));
    assert(task_queue_defer_cancel(3 + TASK_CANCEL_SLOTS));
    assert(task_queue_defer_cancel(3 + TASK_CANCEL_SLOTS));
    task_queue_cancel_deferred();
