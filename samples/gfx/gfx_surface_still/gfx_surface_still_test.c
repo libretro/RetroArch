@@ -1260,11 +1260,36 @@ int main(void)
             TEXTURE_FILTER_NEAREST, st_set_path, NULL, true, st_set_work, &calls);
       CHECK(up == SET_N - 2 && calls == 3, "unexpected deferred work or upload count");
       CHECK(!st_batches && st_loads == loads, "caller work forced immediate uploads");
+      CHECK(slots[0]->inflight && slots[0]->payload == slots[0]->img.pixels
+            && slots[0]->payload_free == free,
+            "pending icon did not take its pixel allocation directly");
       st_flush();
       CHECK(st_loads - loads == SET_N - 2, "missing deferred uploads after work");
       for (i = 0; i < SET_N; i++)
          gfx_surface_free(slots[i]);
       CHECK(st_live == 0, "%d live after the set went", st_live);
+   }
+
+   /* A temporary descriptor may go away immediately. A replacement
+    * arriving before completion must still have its own descriptor. */
+   {
+      gfx_surface_t *s = gfx_surface_new_still(TEXTURE_FILTER_NEAREST);
+      struct texture_image *first = st_image(8);
+      struct texture_image *next  = st_image(16);
+      void *pixels = first->pixels;
+      CHECK(gfx_surface_take_image(s, first) && !first->pixels
+            && s->payload == pixels, "first pixel buffer did not move");
+      free(first);
+      CHECK(gfx_surface_take_image(s, next) && !next->pixels
+            && s->next_img && s->next_img->width == 16,
+            "queued replacement did not retain its descriptor");
+      free(next);
+      st_flush();
+      st_flush();
+      CHECK(!s->inflight && !s->payload && VIDEO_SCALE_W(s->dims) == 16,
+            "queued replacement did not complete");
+      gfx_surface_free(s);
+      CHECK(!st_live, "taken images leaked a texture");
    }
 
    /* 8. direct: the image goes up at once */
@@ -1284,6 +1309,13 @@ int main(void)
                && VIDEO_SCALE_W(s->dims) == 16 && st_live == 1,
                "a taken image did not go up");
          image_texture_free(img);
+         free(img);
+      }
+      {
+         struct texture_image *img = st_image(16);
+         st_load_fail = 1;
+         CHECK(!gfx_surface_take_image(s, img) && !img->pixels && st_live == 1,
+               "failed load left ownership with the caller");
          free(img);
       }
       gfx_surface_free(s);

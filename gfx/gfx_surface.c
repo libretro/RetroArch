@@ -1467,6 +1467,17 @@ bool gfx_surface_take_image(gfx_surface_t *s, struct texture_image *img)
    struct texture_image *own;
    if (!s || !img)
       return false;
+   /* A plain upload only retains the pixels. Fit narrows in place,
+    * so the completion can free them without a heap descriptor.
+    * Pending replacements and compressed images need the full image. */
+   if (!s->inflight && img->pixels && !img->compressed && !img->planar)
+   {
+      bool ok = gfx_surface_submit_image_borrowed(s, img, img->pixels, free);
+      if (!ok)
+         free(img->pixels);
+      img->pixels = NULL;
+      return ok;
+   }
    if (!(own = (struct texture_image*)malloc(sizeof(*own))))
       return false;
    *own            = *img;
@@ -1657,25 +1668,15 @@ static unsigned gfx_surface_submit_files_internal(gfx_surface_t *const *slots,
       /* Up, in order, on this thread */
       for (i = 0; i < count; i++)
       {
-         struct texture_image *img;
-         if (!imgs[i].pixels && !imgs[i].compressed)
+         struct texture_image *img = &imgs[i];
+         if (!img->pixels && !img->compressed)
             continue;
-         if (immediate)
-         {
-            if (gfx_surface_submit_image_now_borrowed(slots[first + i], &imgs[i]))
-               done++;
-            image_texture_free(&imgs[i]);
-            continue;
-         }
-         if (     !slots[first + i]
-               || !(img = (struct texture_image*)malloc(sizeof(*img))))
-         {
-            image_texture_free(&imgs[i]);
-            continue;
-         }
-         *img = imgs[i];
-         if (gfx_surface_submit_image(slots[first + i], img))
+         if (immediate
+               ? gfx_surface_submit_image_now_borrowed(slots[first + i], img)
+               : gfx_surface_take_image(slots[first + i], img))
             done++;
+         if (img->pixels || img->compressed)
+            image_texture_free(img);
       }
    }
    return done;
