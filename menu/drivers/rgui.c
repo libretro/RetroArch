@@ -26,6 +26,7 @@
 #include <limits.h>
 
 #include <string/stdstring.h>
+#include <lrc_hash.h>
 #include <memalign.h>
 #include <lists/file_list.h>
 #include <compat/strl.h>
@@ -381,6 +382,7 @@ typedef struct
    /* The menu's own text, drawn by the next rgui_render() */
    const char *msgbox;
    /* The dialog's buttons as the framebuffer shows them */
+   uint32_t msgbox_legend[2]; /* Cancel, OK */
    int msgbox_highlight;
    int msgbox_hover;
    uint8_t msgbox_epoch;
@@ -1344,7 +1346,7 @@ static void rgui_render_messagebox(
       rgui_t *rgui,
       const char *message,
       bool heading,
-      unsigned fb_dims);
+      unsigned fb_dims, const char *const *legends);
 static int rgui_menu_entry_action(
       void *userdata, menu_entry_t *entry,
       size_t i, enum menu_action action);
@@ -4165,11 +4167,11 @@ RGUI_NOINLINE static void rgui_render_fs_thumbnail(
                || rgui->media_gpu.status == GFX_THUMBNAIL_STATUS_MISSING)
             && menu_media_selected_is_image(menu_state_get_ptr()))
          rgui_render_messagebox(rgui, msg_hash_to_str(MSG_UNABLE_TO_DISPLAY_IMAGE),
-               false, fb_dims);
+               false, fb_dims, NULL);
       else if (     !(rgui->flags & RGUI_FLAG_ENTRY_HAS_THUMBNAIL)
             && !(rgui->flags & RGUI_FLAG_ENTRY_HAS_LEFT_THUMBNAIL))
          rgui_render_messagebox(rgui,
-            msg_hash_to_str(MSG_NO_THUMBNAIL_AVAILABLE), false, fb_dims);
+            msg_hash_to_str(MSG_NO_THUMBNAIL_AVAILABLE), false, fb_dims, NULL);
    }
 }
 
@@ -5855,7 +5857,7 @@ static void rgui_render_messagebox(
       rgui_t *rgui,
       const char *message,
       bool heading,
-      unsigned fb_dims)
+      unsigned fb_dims, const char *const *legends)
 {
    unsigned fb_width  = VIDEO_SCALE_W(fb_dims);
    unsigned fb_height = VIDEO_SCALE_H(fb_dims);
@@ -5873,6 +5875,9 @@ static void rgui_render_messagebox(
    uint16_t *frame_buf_data   = rgui->frame_buf.data;
    struct menu_state *menu_st = menu_state_get_ptr();
    menu_dialog_buttons_t buttons;
+   const char *button_label[MENU_DIALOG_BUTTONS_MAX];
+   const char *button_key[MENU_DIALOG_BUTTONS_MAX];
+   int key_width[MENU_DIALOG_BUTTONS_MAX];
    int button_w[MENU_DIALOG_BUTTONS_MAX];
    int button_x[MENU_DIALOG_BUTTONS_MAX];
    unsigned button_rows       = 0;
@@ -5938,12 +5943,15 @@ static void rgui_render_messagebox(
       unsigned b;
       for (b = 0; b < buttons.count; b++)
       {
-         const char *key = menu_dialog_legend(buttons.icon[b]);
-         int extra = string_is_empty(key) ? 0 : (int)utf8len(key) + 1;
-         button_w[b] = ((int)utf8len(msg_hash_to_str(
-               (enum msg_hash_enums)buttons.label[b])) + 2) * stride;
-         if (button_w[b] + extra * stride <= fit * stride)
-            button_w[b] += extra * stride;
+         const char *key = legends && buttons.icon[b]
+               ? legends[buttons.icon[b] != MENU_DIALOG_ICON_CANCEL]
+               : menu_dialog_legend(buttons.icon[b]);
+         int extra = string_is_empty(key) ? 0 : ((int)utf8len(key) + 1) * stride;
+         button_label[b] = msg_hash_to_str((enum msg_hash_enums)buttons.label[b]);
+         button_key[b] = key;
+         button_w[b] = ((int)utf8len(button_label[b]) + 2) * stride;
+         key_width[b] = button_w[b] + extra <= fit * stride ? extra : 0;
+         button_w[b] += key_width[b];
       }
       need        = menu_dialog_buttons_layout(button_w, buttons.count,
             stride * 2, 0, 0, NULL);
@@ -6108,9 +6116,6 @@ static void rgui_render_messagebox(
 
          for (b = 0; b < buttons.count; b++)
          {
-            const char *str = msg_hash_to_str(
-                  (enum msg_hash_enums)buttons.label[b]);
-            const char *key = menu_dialog_legend(buttons.icon[b]);
             int stride = (int)rgui->font_width_stride;
             int label_x = button_x[b] + stride;
             int label_y     = rows_y
@@ -6134,15 +6139,14 @@ static void rgui_render_messagebox(
                      rgui->colors.bg_dark_color, rgui->colors.bg_light_color,
                      (rgui->flags & RGUI_FLAG_BG_THICKNESS) ? true : false);
 
-            if (!string_is_empty(key)
-                  && ((int)(utf8len(key) + utf8len(str)) + 3) * stride <= button_w[b])
+            if (key_width[b])
             {
-               rgui_blit_line(rgui, label_x, label_y, key,
+               rgui_blit_line(rgui, label_x, label_y, button_key[b],
                      lit ? rgui->colors.hover_color : rgui->colors.normal_color,
                      rgui->colors.shadow_color);
-               label_x += ((int)utf8len(key) + 1) * stride;
+               label_x += key_width[b];
             }
-            rgui_blit_line(rgui, label_x, label_y, str,
+            rgui_blit_line(rgui, label_x, label_y, button_label[b],
                   lit ? rgui->colors.hover_color : rgui->colors.normal_color,
                   rgui->colors.shadow_color);
          }
@@ -6326,7 +6330,7 @@ RGUI_NOINLINE static void rgui_render_osk(
       strlcpy_append(msg, sizeof(msg), &_len, input_label);
       strlcpy_append(msg, sizeof(msg), &_len, "\n");
       strlcpy_append(msg, sizeof(msg), &_len, input_str);
-      rgui_render_messagebox(rgui, msg, false, fb_dims);
+      rgui_render_messagebox(rgui, msg, false, fb_dims, NULL);
       return;
    }
 
@@ -7453,6 +7457,8 @@ static void rgui_render(void *data, unsigned dims,
    unsigned upscale_level         = settings->uints.menu_rgui_internal_upscale_level;
 #endif
    const char *msgbox             = NULL;
+   const char *legends[2]         = {NULL, NULL};
+   uint32_t legend_id[2]          = {0, 0};
    uint16_t *own_frame            = NULL;
 
    /* Sanity check */
@@ -7463,6 +7469,21 @@ static void rgui_render(void *data, unsigned dims,
     * drawn is painted over */
    msgbox       = rgui->msgbox;
    rgui->msgbox = NULL;
+   /* Input can change while the dialog itself stays put. Borrow the
+    * names only for this render; a replaced profile can free them. */
+   if (msgbox && (menu_st->dialog_st.button_count || menu_st->dialog_st.confirm_cmd))
+   {
+      unsigned k;
+      legends[0] = menu_dialog_legend(MENU_DIALOG_ICON_CANCEL);
+      legends[1] = menu_dialog_legend(MENU_DIALOG_ICON_OK);
+      for (k = 0; k < 2; k++)
+      {
+         if (legends[k])
+            legend_id[k] = djb2_calculate(legends[k]);
+         if (legend_id[k] != rgui->msgbox_legend[k])
+            rgui->flags |= RGUI_FLAG_FORCE_REDRAW;
+      }
+   }
    if (!msgbox && *rgui->msgbox_drawn)
    {
       rgui->msgbox_drawn[0] = '\0';
@@ -8508,7 +8529,9 @@ static void rgui_render(void *data, unsigned dims,
       /* Draw popup directly on top of the menu; the messagebox
        * paints its own opaque background within its footprint. */
       rgui_render_messagebox(rgui, msgbox, menu_st->dialog_st.heading,
-            p_disp->framebuf_dims);
+            p_disp->framebuf_dims, legends);
+      rgui->msgbox_legend[0] = legend_id[0];
+      rgui->msgbox_legend[1] = legend_id[1];
       if (strcmp(rgui->msgbox_drawn, msgbox))
          strlcpy(rgui->msgbox_drawn, msgbox, sizeof(rgui->msgbox_drawn));
       rgui->msgbox_epoch     = d->button_epoch;

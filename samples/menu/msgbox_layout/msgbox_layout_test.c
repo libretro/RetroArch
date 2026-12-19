@@ -227,7 +227,6 @@ static int font_message_width(void *data, const char *msg, size_t len,
 static const struct font_glyph *font_get_glyph(void *data, uint32_t code)
 {
    static struct font_glyph narrow, wide;
-   (void)data;
    const harness_face_t *face = (const harness_face_t*)data;
    narrow.advance_x = (int)(face->size * 0.5f);
    narrow.dims      = VIDEO_SCALE_PACK(narrow.advance_x, face->size);
@@ -1674,6 +1673,36 @@ static void rgui_redraw_lane(void)
    n = rgui_uploads(10, true);
    CHECK(n == 1, "the box coming up uploaded %u frame(s) of 10, want 1",
          n);
+
+   menu_st->legend_pointer = true;
+   n = rgui_uploads(10, true);
+   CHECK(n == 1, "hiding legends for pointer input uploaded %u frames", n);
+   menu_st->legend_pointer = false;
+   menu_st->legend_keyboard = true;
+   n = rgui_uploads(10, true);
+   CHECK(n == 1, "keyboard legends uploaded %u frames", n);
+   menu_st->legend_keyboard = false;
+   menu_st->legend_pad = 0;
+   menu_st->legend_profile = 1;
+   menu_st->legend_family = MENU_BUTTONS_PLAYSTATION;
+   n = rgui_uploads(10, true);
+   CHECK(n == 1, "controller legends uploaded %u frames", n);
+   menu_st->legend_family = MENU_BUTTONS_XBOX;
+   n = rgui_uploads(10, true);
+   CHECK(n == 1, "replacing a controller uploaded %u frames", n);
+   config_get_ptr()->bools.input_menu_swap_ok_cancel_buttons =
+         !config_get_ptr()->bools.input_menu_swap_ok_cancel_buttons;
+   n = rgui_uploads(10, true);
+   CHECK(n == 1, "swapping the two legends uploaded %u frames", n);
+
+   {
+      struct retro_keybind *bind = input_config_bind_edit(0, RETRO_DEVICE_ID_JOYPAD_A);
+      unsigned saved = bind->joykey;
+      bind->joykey = 27;
+      n = rgui_uploads(10, true);
+      CHECK(n == 1, "a remapped button uploaded %u frames", n);
+      bind->joykey = saved;
+   }
 
    /* A newer box in its place, with named buttons, the first lit:
     * what the Security Warning raises. Left and Right move the light. */

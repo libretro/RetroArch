@@ -210,9 +210,9 @@ static bool menu_media_selected_is_image(const struct menu_state *menu)
 }
 static const char *msg_hash_to_str(int msg) { (void)msg; return ""; }
 static void rgui_render_messagebox(rgui_t *rgui, const char *message,
-      bool heading, unsigned fb_dims)
+      bool heading, unsigned fb_dims, const char *const *legends)
 {
-   (void)rgui; (void)message; (void)heading; (void)fb_dims;
+   (void)rgui; (void)message; (void)heading; (void)fb_dims; (void)legends;
 }
 
 #include "rgui_menu_loan_test_functions.inc"
