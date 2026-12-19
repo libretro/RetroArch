@@ -137,6 +137,7 @@ enum gl2_flags
    GL2_FLAG_MENU_TEXTURE_FULLSCREEN= (1 << 20),
    GL2_FLAG_NONE                   = (1 << 21),
    GL2_FLAG_FRAME_DUPE_LOCK        = (1 << 22),
+   GL2_FLAG_ICON_STORAGE           = (1 << 23),
    /* Latched at init: the wrapper was active and the driver
     * configuration allowed a hw ring when this context came up.
     * core_context_is_mains() reads this instead of consulting the

@@ -10429,6 +10429,13 @@ static bool gl2_resolve_extensions(gl2_t *gl, const char *context_ident, const v
     */
    if (gl_check_capability(GL_CAPS_MIPMAP))
       gl->flags                 |=  GL2_FLAG_HAVE_MIPMAP;
+#if defined(_WIN32) && !defined(HAVE_OPENGLES) && !defined(HAVE_PSGL)
+   if (glTexStorage2D && gl2_tex_storage_allowed()
+         && gl_check_capability(GL_CAPS_TEX_STORAGE))
+      gl->flags                 |=  GL2_FLAG_ICON_STORAGE;
+   else
+      gl->flags                 &= ~GL2_FLAG_ICON_STORAGE;
+#endif
    if (gl_check_capability(GL_CAPS_ES2_COMPAT))
       gl->flags                 |=  GL2_FLAG_HAVE_ES2_COMPAT;
    else
@@ -11970,7 +11977,7 @@ static void gl2_load_texture_fp16(GLuint id,
  * The first reduced level needs size/2 * size/2 * 4 bytes, and
  * subsequent levels reuse that same buffer. */
 static bool gl2_upload_icon_mips(GLuint id, const void *pixels, unsigned size,
-      enum texture_filter_type filter)
+      enum texture_filter_type filter, bool storage)
 {
    unsigned level = 0;
    GLenum format = (video_driver_get_disp_flags() & VIDEO_FLAG_USE_RGBA)
@@ -11985,10 +11992,24 @@ static bool gl2_upload_icon_mips(GLuint id, const void *pixels, unsigned size,
    GL2_BIND_TEXTURE(id, GL_CLAMP_TO_EDGE, linear ? GL_LINEAR : GL_NEAREST,
          linear ? GL_LINEAR_MIPMAP_NEAREST : GL_NEAREST_MIPMAP_NEAREST);
    glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
+   /* This texture is new and its dimensions are fixed. Allocate the
+    * full chain once so each upload only fills an existing level. */
+   if (storage)
+   {
+      unsigned n, levels = 1;
+      for (n = size; n > 1; n >>= 1)
+         levels++;
+      glTexStorage2D(GL_TEXTURE_2D, levels, GL_RGBA8, size, size);
+   }
    for (;;)
    {
-      glTexImage2D(GL_TEXTURE_2D, level++, internal, size, size, 0,
-            format, RARCH_GL_FORMAT32, src);
+      if (storage)
+         glTexSubImage2D(GL_TEXTURE_2D, level, 0, 0, size, size,
+               format, RARCH_GL_FORMAT32, src);
+      else
+         glTexImage2D(GL_TEXTURE_2D, level, internal, size, size, 0,
+               format, RARCH_GL_FORMAT32, src);
+      level++;
       if (size == 1)
          break;
       gl2_icon_mip_downsample(scratch, src, size);
@@ -12000,7 +12021,7 @@ static bool gl2_upload_icon_mips(GLuint id, const void *pixels, unsigned size,
 }
 #endif
 
-static void video_texture_load_gl2(
+static void video_texture_load_gl2(gl2_t *gl,
       const struct texture_image *ti,
       enum texture_filter_type filter_type,
       uintptr_t *idptr)
@@ -12033,13 +12054,14 @@ static void video_texture_load_gl2(
    }
 
 #if defined(_WIN32) && !defined(HAVE_OPENGLES) && !defined(HAVE_PSGL)
-   if (pixels && !ti->pix10 && width == height
+   if (gl && pixels && !ti->pix10 && width == height
          && width >= 2 && width <= 256
          && !(width & 1)
          && (filter_type == TEXTURE_FILTER_MIPMAP_LINEAR
             || filter_type == TEXTURE_FILTER_MIPMAP_NEAREST)
-         && gl_check_capability(GL_CAPS_MIPMAP)
-         && gl2_upload_icon_mips(id, pixels, width, filter_type))
+         && (gl->flags & GL2_FLAG_HAVE_MIPMAP)
+         && gl2_upload_icon_mips(id, pixels, width, filter_type,
+               (gl->flags & GL2_FLAG_ICON_STORAGE) != 0))
       return;
 #endif
    gl_load_texture_data(id,
@@ -12100,7 +12122,7 @@ static void gl2_texture_load(gl2_t *gl, const struct texture_image *ti,
 #endif
    }
    else
-      video_texture_load_gl2(ti, filter_type, id);
+      video_texture_load_gl2(gl, ti, filter_type, id);
    if (*id)
    {
 #if defined(HAVE_OPENGLES) && !defined(HAVE_PSGL)
