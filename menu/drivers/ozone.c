@@ -6799,7 +6799,8 @@ static void ozone_compute_entries_position(ozone_handle_t *ozone,
 
    for (i = 0; i < entries_end; i++)
    {
-      /* Entry */
+      const menu_file_list_cbs_t *cbs = (const menu_file_list_cbs_t*)
+            selection_buf->list[i].actiondata;
       menu_entry_t entry;
       ozone_node_t *node       = NULL;
       bool entry_selected      = (menu_st->selection_ptr == i);
@@ -6819,41 +6820,20 @@ static void ozone_compute_entries_position(ozone_handle_t *ozone,
          continue;
       }
 
-      /* Empty playlist detection only needed when there is exactly one entry
-       * in a playlist - avoid the full entry fetch otherwise */
-      if (     (ozone->flags & OZONE_FLAG_IS_PLAYLIST)
-            && (entries_end == 1))
+      if ((ozone->flags & OZONE_FLAG_IS_PLAYLIST) && entries_end == 1
+            && selection_buf->list[i].type != FILE_TYPE_RPL_ENTRY)
+         ozone->flags |= OZONE_FLAG_EMPTY_PLAYLIST;
+      else
+         ozone->flags &= ~OZONE_FLAG_EMPTY_PLAYLIST;
+
+      /* Settings search can supply a section without a callback. */
+      if (menu_show_sublabels
+            && (!menu_current_sel_only || (!cursor_in_sidebar && entry_selected))
+            && cbs && (cbs->action_sublabel || cbs->setting))
       {
          MENU_ENTRY_INITIALIZE(entry);
          entry.flags |= MENU_ENTRY_FLAG_SUBLABEL_ENABLED;
-         menu_entry_get(&entry, 0, (unsigned)i, NULL, true);
-
-         if (entry.type != FILE_TYPE_RPL_ENTRY)
-            ozone->flags      |=  OZONE_FLAG_EMPTY_PLAYLIST;
-         else
-            ozone->flags      &= ~OZONE_FLAG_EMPTY_PLAYLIST;
-      }
-      else
-      {
-         ozone->flags         &= ~OZONE_FLAG_EMPTY_PLAYLIST;
-
-         if (menu_show_sublabels && (!menu_current_sel_only || (!cursor_in_sidebar && entry_selected)))
-         {
-            MENU_ENTRY_INITIALIZE(entry);
-            entry.flags |= MENU_ENTRY_FLAG_SUBLABEL_ENABLED;
-            menu_entry_get(&entry, 0, (unsigned)i, NULL, true);
-            goto compute_sublabel;
-         }
-
-         node->position_y       = ozone->entries_height;
-         ozone->entries_height += OZONE_NODE_HEIGHT(node);
-         continue;
-      }
-
-compute_sublabel:
-
-      if (menu_show_sublabels && (!menu_current_sel_only || (!cursor_in_sidebar && entry_selected)))
-      {
+         menu_entry_get(&entry, 0, i, selection_buf, true);
          if (*entry.sublabel)
          {
             char wrapped_sublabel_str[MENU_LABEL_MAX_LENGTH];
