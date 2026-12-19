@@ -1188,7 +1188,7 @@ static bool winraw_joypad_joypad_set_rumble(unsigned port,
 static int winraw_joypad_find_pad(HANDLE hDevice)
 {
    unsigned i;
-   for (i = 0; i < MAX_USERS; i++)
+   for (i = 0; i < winraw_joypad_pad_count; i++)
    {
       if (winraw_joypad_pads[i].connected 
        && winraw_joypad_pads[i].hDevice == hDevice)
@@ -1294,7 +1294,7 @@ static void winraw_joypad_xinput_rescan(void)
 
       memset(&st, 0, sizeof(st));
       there = winraw_joypad_xi_get_state(u, &st) == ERROR_SUCCESS;
-      for (i = 0; i < MAX_USERS; i++)
+      for (i = 0; i < winraw_joypad_pad_count; i++)
          if (     winraw_joypad_pads[i].connected
                && winraw_joypad_pads[i].xuser == (int8_t)u)
             pad = &winraw_joypad_pads[i];
@@ -2022,7 +2022,7 @@ static void winraw_joypad_parse_held_slot(int slot, const BYTE *const *pending)
 static void winraw_joypad_parse_held(void)
 {
    unsigned slot;
-   for (slot = 0; slot < MAX_USERS; slot++)
+   for (slot = 0; slot < winraw_joypad_pad_count; slot++)
       if (winraw_joypad_held[slot].count)
          winraw_joypad_parse_held_slot((int)slot, NULL);
 }
