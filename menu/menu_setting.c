@@ -2550,15 +2550,14 @@ static VIDEO_NOINLINE size_t setting_numbered_key(char *key, size_t size,
 {
    char *out = key;
    char *end = key + size - 1;
-   while (out < end && *format)
+   while (out < end && *format && !(format[0] == '%' && format[1] == 'u'))
+      *out++ = *format++;
+   if (out < end && *format)
    {
-      if (format[0] == '%' && format[1] == 'u')
-      {
-         while (out < end && *number)
-            *out++ = *number++;
-         format += 2;
-      }
-      else
+      format += 2;
+      while (out < end && *number)
+         *out++ = *number++;
+      while (out < end && *format)
          *out++ = *format++;
    }
    *out = '\0';
