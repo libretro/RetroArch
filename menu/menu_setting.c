@@ -15094,7 +15094,7 @@ static bool setting_append_list_input_player_options(
       memcpy(name + 1, player.number, number_len);
       name[prefix_len - 1] = '_';
 
-      for (j = 0; j < RARCH_BIND_LIST_END; j++)
+      for (j = 0; j < RARCH_FIRST_META_KEY; j++)
       {
          char label[NAME_MAX_LENGTH];
          const char *description = label;
@@ -15105,8 +15105,6 @@ static bool setting_append_list_input_player_options(
                : j;
 
          map = INPUT_CONFIG_BIND_MAP_GET(i);
-         if (map->meta)
-            continue;
 
          if (input_descriptor_label_show && i < RARCH_LIGHTGUN_BIND_LIST_END)
          {
@@ -19516,11 +19514,9 @@ static void settings_build_input_hotkey(
          START_SUB_GROUP(list, list_info, "State", &group_info, &subgroup_info,
                parent_group);
 
-         for (i = 0; i < RARCH_BIND_LIST_END; i ++)
+         for (i = RARCH_FIRST_META_KEY; i < RARCH_BIND_LIST_END; i++)
          {
             const struct input_bind_map *map = INPUT_CONFIG_BIND_MAP_GET(i);
-            if (!map->meta)
-               continue;
 #ifndef HAVE_COMPANION_WIMP
             if (i == RARCH_UI_COMPANION_TOGGLE)
                continue;
