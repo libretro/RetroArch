@@ -3032,22 +3032,6 @@ static void materialui_init_browser_icons(materialui_handle_t *mui)
    }
 }
 
-static void materialui_context_reset_textures(materialui_handle_t *mui,
-      const char *assets)
-{
-   materialui_icon_prefix_t prefix;
-   materialui_init_selection_mask(&mui->textures.selection, 1);
-   materialui_init_selection_mask(&mui->textures.selection_medium, MUI_MEDIUM_MASK_SCALE);
-   materialui_init_selection_mask(&mui->textures.selection_large, MUI_LARGE_MASK_SCALE);
-   materialui_init_browser_icons(mui);
-   /* submit_named resolves all paths synchronously before decoding. */
-   materialui_icon_prefix(&prefix, assets);
-   /* The set decoded across the cores, then up in order */
-   gfx_surface_submit_named(mui->textures.list, MUI_TEXTURE_LAST,
-         gfx_display_texture_filter(), materialui_texture_file_path,
-         &prefix, gfx_surface_wants_rgba());
-}
-
 /* Borrow only within the current viewport. Keep the historical zero
  * matrix for drivers handling transforms or providing no default MVP. */
 static INLINE math_matrix_4x4 *materialui_icon_mvp(
@@ -13003,22 +12987,45 @@ static void materialui_populate_entries(void *data, const char *path,
    mui->flags |= MUI_FLAG_NEED_COMPUTE;
 }
 
+struct materialui_reset_work
+{
+   materialui_handle_t *mui;
+   bool is_threaded;
+};
+
+static void materialui_reset_layout_and_masks(void *data)
+{
+   struct materialui_reset_work *work = (struct materialui_reset_work*)data;
+   materialui_handle_t *mui           = work->mui;
+
+   materialui_layout(mui, menu_state_get_ptr(), disp_get_ptr(),
+         config_get_ptr(), work->is_threaded);
+   mui->restore_reset_scroll = mui->reset_setting != MSG_UNKNOWN;
+   materialui_context_bg_destroy(mui);
+   materialui_init_selection_mask(&mui->textures.selection, 1);
+   materialui_init_selection_mask(&mui->textures.selection_medium, MUI_MEDIUM_MASK_SCALE);
+   materialui_init_selection_mask(&mui->textures.selection_large, MUI_LARGE_MASK_SCALE);
+   materialui_init_browser_icons(mui);
+}
+
 /* Context reset is called on launch or when a core is launched */
 static void materialui_context_reset(void *data, bool is_threaded)
 {
-   materialui_handle_t        *mui = (materialui_handle_t*)data;
-   settings_t        *settings     = config_get_ptr();
+   materialui_handle_t *mui        = (materialui_handle_t*)data;
+   settings_t *settings            = config_get_ptr();
    const char *path_menu_wallpaper = settings ? settings->paths.path_menu_wallpaper : NULL;
-   gfx_display_t *p_disp           = disp_get_ptr();
-   struct menu_state *menu_st      = menu_state_get_ptr();
+   struct materialui_reset_work work = { mui, is_threaded };
+   materialui_icon_prefix_t prefix;
 
    if (!mui)
       return;
 
-   materialui_layout(mui, menu_st, p_disp, settings, is_threaded);
-   mui->restore_reset_scroll = mui->reset_setting != MSG_UNKNOWN;
-   materialui_context_bg_destroy(mui);
-   materialui_context_reset_textures(mui, settings->paths.directory_assets);
+   /* Build fonts and generated textures on the caller while the
+    * first batch of file-backed icons decodes. */
+   materialui_icon_prefix(&prefix, settings->paths.directory_assets);
+   gfx_surface_submit_named_with_work(mui->textures.list, MUI_TEXTURE_LAST,
+         gfx_display_texture_filter(), materialui_texture_file_path,
+         &prefix, gfx_surface_wants_rgba(), materialui_reset_layout_and_masks, &work);
 
    if (path_is_valid(path_menu_wallpaper))
       task_push_image_load(path_menu_wallpaper,
