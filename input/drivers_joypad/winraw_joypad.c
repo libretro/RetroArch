@@ -2162,8 +2162,18 @@ void winraw_joypad_take_hid(HANDLE device, const BYTE *data,
    }
    if (count == 1)
    {
-      if (!following || following->bRawData[0] != data[0])
-         winraw_joypad_hold_report(slot, data, report_size, NULL, false);
+      if (following)
+      {
+         /* Each intervening ID could consume one free slot. Keep
+          * room for this report even if its ID is already held. */
+         unsigned room = WINRAW_JOYPAD_HELD_IDS - winraw_joypad_held[slot].count;
+         if (following->bRawData[0] == data[0])
+            return;
+         for (i = 1; i < room && i < following->dwCount; i++)
+            if (following->bRawData[i * following->dwSizeHid] == data[0])
+               return;
+      }
+      winraw_joypad_hold_report(slot, data, report_size, NULL, false);
       return;
    }
 
@@ -2171,7 +2181,8 @@ void winraw_joypad_take_hid(HANDLE device, const BYTE *data,
     * neither can flush or replace the other, so store them directly. */
    held = &winraw_joypad_held[slot];
    if (count == 2 && held->count + 2 <= WINRAW_JOYPAD_HELD_IDS
-         && (!following || following->bRawData[0] != data[0]))
+         && (!following || (following->dwCount == 1
+               && following->bRawData[0] != data[0])))
    {
       winraw_joypad_hold_report(slot, data, report_size, NULL, false);
       data += report_size;
