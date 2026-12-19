@@ -2850,7 +2850,7 @@ static size_t pix16_setting_indicator(pix16_t *pix, int left, int right,
       float fraction = menu_setting_meter_fraction(entry);
       if (fraction >= 0.0f && fraction <= 1.0f)
       {
-         unsigned lit = (unsigned)(fraction * 8 + 0.5f);
+         unsigned lit = menu_setting_meter_steps(entry, fraction, 8);
          uint32_t preview = menu_setting_color_preview(entry);
          if (preview)
          {
@@ -2876,9 +2876,14 @@ static size_t pix16_setting_indicator(pix16_t *pix, int left, int right,
             pix16_fill(pix, x - 36 + (int)(fraction * 30 + 0.5f), y, 2, 7, color);
          }
          else
+         {
+            bool gain = menu_setting_is_gain(entry);
+            if (gain)
+               pix16_fill(pix, x - 13, y, 1, 7, color);
             for (i = 0; i < 8; i++)
-               pix16_fill(pix, x - 36 + (int)i * 4,
+               pix16_fill(pix, x - 36 + (int)i * 4 + (gain ? (i < 6 ? -1 : 1) : 0),
                      y + (i < lit ? 1 : 5), 3, i < lit ? 5 : 1, color);
+         }
          return 5;
       }
    }

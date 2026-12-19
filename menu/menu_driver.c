@@ -4529,6 +4529,11 @@ float menu_setting_meter_fraction(const menu_entry_t *entry)
    }
    if (!(value >= s->min && value <= s->max))
       return -1.0f;
+   /* Give boost its own quarter of the track. Keep the actual dB
+    * range and adjustment steps unchanged. */
+   if (menu_setting_is_gain(entry) && s->min < 0 && s->max > 0)
+      return value <= 0 ? 0.75f * ((value - s->min) / -s->min)
+                        : 0.75f + 0.25f * (value / s->max);
    return (value - s->min) / (s->max - s->min);
 }
 
@@ -4632,8 +4637,14 @@ void menu_setting_meter_draw(gfx_display_t *disp, void *userdata,
    }
    if (style == MENU_METER_SEGMENTS)
    {
-      unsigned lit = (unsigned)(fraction * 12 + 0.5f);
+      unsigned lit = menu_setting_meter_steps(entry, fraction, 12);
       unsigned step = width / 12;
+      if (menu_setting_is_gain(entry))
+      {
+         gfx_display_set_alpha(rgba, alpha);
+         gfx_display_draw_quad(disp, userdata, dims, x + (int)(9 * step - h),
+               y - (int)(3 * h), VIDEO_SCALE_PACK(h, 2 * h), dims, rgba, NULL);
+      }
       for (i = 0; i < 12; i++)
       {
          gfx_display_set_alpha(rgba, i < lit ? alpha : alpha * 0.25f);
@@ -4648,6 +4659,9 @@ void menu_setting_meter_draw(gfx_display_t *disp, void *userdata,
    if (fill)
       gfx_display_draw_quad(disp, userdata, dims, x, y,
             VIDEO_SCALE_PACK(fill, h), dims, rgba, NULL);
+   if (menu_setting_is_gain(entry))
+      gfx_display_draw_quad(disp, userdata, dims, x + (int)(width * 3 / 4 - h),
+            y - (int)(4 * h), VIDEO_SCALE_PACK(2 * h, 2 * h), dims, rgba, NULL);
    if (style == MENU_METER_THUMB)
       gfx_display_draw_quad(disp, userdata, dims,
             x + (int)(fraction * (width - 2 * h)), y - (int)h,

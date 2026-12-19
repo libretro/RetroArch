@@ -930,6 +930,28 @@ static INLINE uint32_t menu_picker_sample(const menu_entry_t *entry,
    return (rgb & ~(255u << shift)) | (value << shift);
 }
 
+static INLINE bool menu_setting_is_gain(const menu_entry_t *entry)
+{
+   return entry->enum_idx == MENU_ENUM_LABEL_AUDIO_VOLUME
+       || entry->enum_idx == MENU_ENUM_LABEL_AUDIO_MIXER_VOLUME;
+}
+
+/* Keep the first step on either side of unity visible on coarse meters.
+ * Gain scales use a multiple of four segments. */
+static INLINE unsigned menu_setting_meter_steps(const menu_entry_t *entry,
+      float fraction, unsigned count)
+{
+   unsigned steps = (unsigned)(fraction * count + 0.5f);
+   if (menu_setting_is_gain(entry) && steps == count * 3 / 4)
+   {
+      if (fraction < 0.75f)
+         return steps - 1;
+      if (fraction > 0.75f)
+         return steps + 1;
+   }
+   return steps;
+}
+
 bool menu_setting_has_scale(const menu_entry_t *entry);
 bool menu_entry_is_settings_link(const menu_entry_t *entry);
 unsigned menu_setting_choice_count(const menu_entry_t *entry, unsigned *index);

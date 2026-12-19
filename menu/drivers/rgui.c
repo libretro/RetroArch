@@ -6637,6 +6637,7 @@ static void rgui_setting_scale(rgui_t *rgui, unsigned dims,
    unsigned step   = (5 * cell) / count;
    unsigned height = rgui->font_height_stride / 2;
    unsigned left   = value_x - cell - step * count;
+   bool gain       = menu_setting_is_gain(entry);
 
    if (step < 2 || !height)
       return;
@@ -6671,12 +6672,17 @@ static void rgui_setting_scale(rgui_t *rgui, unsigned dims,
             2, height + 2, color);
       return;
    }
+   if (gain)
+      rgui_color_rect(rgui->frame_buf.data, rgui->frame_buf.stride, dims,
+            left + step * 6, y + (rgui->font_height_stride - height) / 2 - 1,
+            1, height + 2, color);
    for (i = 0; i < count; i++)
    {
       bool lit = choice ? i == mark : i < mark;
       unsigned h = lit ? height : 1;
       rgui_color_rect(rgui->frame_buf.data, rgui->frame_buf.stride, dims,
-            left + step * i, y + (rgui->font_height_stride - h) / 2,
+            left + step * i + (gain && i >= 6 ? 2 : 0),
+            y + (rgui->font_height_stride - h) / 2,
             step - 1, h, color);
    }
 }
@@ -8034,8 +8040,9 @@ static void rgui_render(void *data, unsigned dims,
                      if (fraction >= 0.0f && fraction <= 1.0f)
                      {
                         scale_count = 8;
-                        scale_mark  = (unsigned)(fraction *
-                              (menu_picker_channel(entry) ? 255 : 8) + 0.5f);
+                        scale_mark  = menu_picker_channel(entry)
+                              ? (unsigned)(fraction * 255 + 0.5f)
+                              : menu_setting_meter_steps(entry, fraction, scale_count);
                         if (menu_picker_channel(entry) && entry_value_len < 3)
                            entry_value_len = 3;
                      }
