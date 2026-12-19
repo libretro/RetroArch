@@ -158,6 +158,48 @@ typedef void (APIENTRYP RGLSYMGLGETQUERYOBJECTUIVPROC) (GLuint id, GLenum pname,
 typedef void (APIENTRYP RGLSYMGLBINDBUFFERPROC) (GLenum target, GLuint buffer);
 typedef void (APIENTRYP RGLSYMGLDELETEBUFFERSPROC) (GLsizei n, const GLuint *buffers);
 typedef void (APIENTRYP RGLSYMGLGENBUFFERSPROC) (GLsizei n, GLuint *buffers);
+/* GL1 core + EXT FBO entries resolved via the context proc address
+ * instead of direct libGL dispatch (see egl_get_proc_address users). */
+typedef void (APIENTRYP RGLSYMGLBINDTEXTUREPROC) (GLenum target, GLuint texture);
+typedef void (APIENTRYP RGLSYMGLBLENDFUNCPROC) (GLenum sfactor, GLenum dfactor);
+typedef void (APIENTRYP RGLSYMGLCLEARPROC) (GLbitfield mask);
+typedef void (APIENTRYP RGLSYMGLCLEARCOLORPROC) (GLclampf red, GLclampf green, GLclampf blue, GLclampf alpha);
+typedef void (APIENTRYP RGLSYMGLCOLORMASKPROC) (GLboolean red, GLboolean green, GLboolean blue, GLboolean alpha);
+typedef void (APIENTRYP RGLSYMGLCOPYTEXSUBIMAGE2DPROC) (GLenum target, GLint level, GLint xoffset, GLint yoffset, GLint x, GLint y, GLsizei width, GLsizei height);
+typedef void (APIENTRYP RGLSYMGLDELETETEXTURESPROC) (GLsizei n, const GLuint *textures);
+typedef void (APIENTRYP RGLSYMGLDISABLEPROC) (GLenum cap);
+typedef void (APIENTRYP RGLSYMGLDRAWARRAYSPROC) (GLenum mode, GLint first, GLsizei count);
+typedef void (APIENTRYP RGLSYMGLDRAWELEMENTSPROC) (GLenum mode, GLsizei count, GLenum type, const void *indices);
+typedef void (APIENTRYP RGLSYMGLENABLEPROC) (GLenum cap);
+typedef void (APIENTRYP RGLSYMGLFINISHPROC) (void);
+typedef void (APIENTRYP RGLSYMGLFLUSHPROC) (void);
+typedef void (APIENTRYP RGLSYMGLGENTEXTURESPROC) (GLsizei n, GLuint *textures);
+typedef GLenum (APIENTRYP RGLSYMGLGETERRORPROC) (void);
+typedef void (APIENTRYP RGLSYMGLGETINTEGERVPROC) (GLenum pname, GLint *data);
+typedef const GLubyte * (APIENTRYP RGLSYMGLGETSTRINGPROC) (GLenum name);
+typedef void (APIENTRYP RGLSYMGLGETTEXIMAGEPROC) (GLenum target, GLint level, GLenum format, GLenum type, void *pixels);
+typedef void (APIENTRYP RGLSYMGLGETTEXLEVELPARAMETERIVPROC) (GLenum target, GLint level, GLenum pname, GLint *params);
+typedef GLboolean (APIENTRYP RGLSYMGLISENABLEDPROC) (GLenum cap);
+typedef void (APIENTRYP RGLSYMGLPIXELSTOREIPROC) (GLenum pname, GLint param);
+typedef void (APIENTRYP RGLSYMGLREADBUFFERPROC) (GLenum mode);
+typedef void (APIENTRYP RGLSYMGLREADPIXELSPROC) (GLint x, GLint y, GLsizei width, GLsizei height, GLenum format, GLenum type, void *pixels);
+typedef void (APIENTRYP RGLSYMGLSCISSORPROC) (GLint x, GLint y, GLsizei width, GLsizei height);
+typedef void (APIENTRYP RGLSYMGLTEXIMAGE2DPROC) (GLenum target, GLint level, GLint internalformat, GLsizei width, GLsizei height, GLint border, GLenum format, GLenum type, const void *pixels);
+typedef void (APIENTRYP RGLSYMGLTEXPARAMETERIPROC) (GLenum target, GLenum pname, GLint param);
+typedef void (APIENTRYP RGLSYMGLTEXSUBIMAGE2DPROC) (GLenum target, GLint level, GLint xoffset, GLint yoffset, GLsizei width, GLsizei height, GLenum format, GLenum type, const void *pixels);
+typedef void (APIENTRYP RGLSYMGLVIEWPORTPROC) (GLint x, GLint y, GLsizei width, GLsizei height);
+typedef void (APIENTRYP RGLSYMGLBINDFRAMEBUFFEREXTPROC) (GLenum target, GLuint framebuffer);
+typedef GLenum (APIENTRYP RGLSYMGLCHECKFRAMEBUFFERSTATUSEXTPROC) (GLenum target);
+typedef void (APIENTRYP RGLSYMGLDELETEFRAMEBUFFERSEXTPROC) (GLsizei n, const GLuint *framebuffers);
+typedef void (APIENTRYP RGLSYMGLFRAMEBUFFERTEXTURE2DEXTPROC) (GLenum target, GLenum attachment, GLenum textarget, GLuint texture, GLint level);
+typedef void (APIENTRYP RGLSYMGLGENFRAMEBUFFERSEXTPROC) (GLsizei n, GLuint *framebuffers);
+typedef void (APIENTRYP RGLSYMGLBINDFRAMEBUFFEROESPROC) (GLenum target, GLuint framebuffer);
+typedef GLenum (APIENTRYP RGLSYMGLCHECKFRAMEBUFFERSTATUSOESPROC) (GLenum target);
+typedef void (APIENTRYP RGLSYMGLDELETEFRAMEBUFFERSOESPROC) (GLsizei n, const GLuint *framebuffers);
+typedef void (APIENTRYP RGLSYMGLFRAMEBUFFERTEXTURE2DOESPROC) (GLenum target, GLenum attachment, GLenum textarget, GLuint texture, GLint level);
+typedef void (APIENTRYP RGLSYMGLGENFRAMEBUFFERSOESPROC) (GLsizei n, GLuint *framebuffers);
+typedef void (APIENTRYP RGLSYMGLTEXSTORAGE2DEXTPROC) (GLenum target, GLsizei levels, GLenum internalformat, GLsizei width, GLsizei height);
+typedef void (APIENTRYP RGLSYMGLEGLIMAGETARGETTEXTURE2DOESPROC) (GLenum target, GLeglImageOES image);
 typedef GLboolean (APIENTRYP RGLSYMGLISBUFFERPROC) (GLuint buffer);
 typedef void (APIENTRYP RGLSYMGLBUFFERDATAPROC) (GLenum target, GLsizeiptr size, const void *data, GLenum usage);
 typedef void (APIENTRYP RGLSYMGLBUFFERSUBDATAPROC) (GLenum target, GLintptr offset, GLsizeiptr size, const void *data);
@@ -1189,6 +1231,46 @@ typedef void (APIENTRYP RGLSYMGLGETIMAGETRANSFORMPARAMETERFVHPPROC) (GLenum targ
 #define glBindBuffer __rglgen_glBindBuffer
 #define glDeleteBuffers __rglgen_glDeleteBuffers
 #define glGenBuffers __rglgen_glGenBuffers
+#define glBindTexture __rglgen_glBindTexture
+#define glBlendFunc __rglgen_glBlendFunc
+#define glClear __rglgen_glClear
+#define glClearColor __rglgen_glClearColor
+#define glColorMask __rglgen_glColorMask
+#define glCopyTexSubImage2D __rglgen_glCopyTexSubImage2D
+#define glDeleteTextures __rglgen_glDeleteTextures
+#define glDisable __rglgen_glDisable
+#define glDrawArrays __rglgen_glDrawArrays
+#define glDrawElements __rglgen_glDrawElements
+#define glEnable __rglgen_glEnable
+#define glFinish __rglgen_glFinish
+#define glFlush __rglgen_glFlush
+#define glGenTextures __rglgen_glGenTextures
+#define glGetError __rglgen_glGetError
+#define glGetIntegerv __rglgen_glGetIntegerv
+#define glGetString __rglgen_glGetString
+#define glGetTexImage __rglgen_glGetTexImage
+#define glGetTexLevelParameteriv __rglgen_glGetTexLevelParameteriv
+#define glIsEnabled __rglgen_glIsEnabled
+#define glPixelStorei __rglgen_glPixelStorei
+#define glReadBuffer __rglgen_glReadBuffer
+#define glReadPixels __rglgen_glReadPixels
+#define glScissor __rglgen_glScissor
+#define glTexImage2D __rglgen_glTexImage2D
+#define glTexParameteri __rglgen_glTexParameteri
+#define glTexSubImage2D __rglgen_glTexSubImage2D
+#define glViewport __rglgen_glViewport
+#define glBindFramebufferEXT __rglgen_glBindFramebufferEXT
+#define glCheckFramebufferStatusEXT __rglgen_glCheckFramebufferStatusEXT
+#define glDeleteFramebuffersEXT __rglgen_glDeleteFramebuffersEXT
+#define glFramebufferTexture2DEXT __rglgen_glFramebufferTexture2DEXT
+#define glGenFramebuffersEXT __rglgen_glGenFramebuffersEXT
+#define glBindFramebufferOES __rglgen_glBindFramebufferOES
+#define glCheckFramebufferStatusOES __rglgen_glCheckFramebufferStatusOES
+#define glDeleteFramebuffersOES __rglgen_glDeleteFramebuffersOES
+#define glFramebufferTexture2DOES __rglgen_glFramebufferTexture2DOES
+#define glGenFramebuffersOES __rglgen_glGenFramebuffersOES
+#define glTexStorage2DEXT __rglgen_glTexStorage2DEXT
+#define glEGLImageTargetTexture2DOES __rglgen_glEGLImageTargetTexture2DOES
 #define glIsBuffer __rglgen_glIsBuffer
 #define glBufferData __rglgen_glBufferData
 #define glBufferSubData __rglgen_glBufferSubData
@@ -2217,6 +2299,46 @@ extern RGLSYMGLGETQUERYOBJECTUIVPROC __rglgen_glGetQueryObjectuiv;
 extern RGLSYMGLBINDBUFFERPROC __rglgen_glBindBuffer;
 extern RGLSYMGLDELETEBUFFERSPROC __rglgen_glDeleteBuffers;
 extern RGLSYMGLGENBUFFERSPROC __rglgen_glGenBuffers;
+extern RGLSYMGLBINDTEXTUREPROC __rglgen_glBindTexture;
+extern RGLSYMGLBLENDFUNCPROC __rglgen_glBlendFunc;
+extern RGLSYMGLCLEARPROC __rglgen_glClear;
+extern RGLSYMGLCLEARCOLORPROC __rglgen_glClearColor;
+extern RGLSYMGLCOLORMASKPROC __rglgen_glColorMask;
+extern RGLSYMGLCOPYTEXSUBIMAGE2DPROC __rglgen_glCopyTexSubImage2D;
+extern RGLSYMGLDELETETEXTURESPROC __rglgen_glDeleteTextures;
+extern RGLSYMGLDISABLEPROC __rglgen_glDisable;
+extern RGLSYMGLDRAWARRAYSPROC __rglgen_glDrawArrays;
+extern RGLSYMGLDRAWELEMENTSPROC __rglgen_glDrawElements;
+extern RGLSYMGLENABLEPROC __rglgen_glEnable;
+extern RGLSYMGLFINISHPROC __rglgen_glFinish;
+extern RGLSYMGLFLUSHPROC __rglgen_glFlush;
+extern RGLSYMGLGENTEXTURESPROC __rglgen_glGenTextures;
+extern RGLSYMGLGETERRORPROC __rglgen_glGetError;
+extern RGLSYMGLGETINTEGERVPROC __rglgen_glGetIntegerv;
+extern RGLSYMGLGETSTRINGPROC __rglgen_glGetString;
+extern RGLSYMGLGETTEXIMAGEPROC __rglgen_glGetTexImage;
+extern RGLSYMGLGETTEXLEVELPARAMETERIVPROC __rglgen_glGetTexLevelParameteriv;
+extern RGLSYMGLISENABLEDPROC __rglgen_glIsEnabled;
+extern RGLSYMGLPIXELSTOREIPROC __rglgen_glPixelStorei;
+extern RGLSYMGLREADBUFFERPROC __rglgen_glReadBuffer;
+extern RGLSYMGLREADPIXELSPROC __rglgen_glReadPixels;
+extern RGLSYMGLSCISSORPROC __rglgen_glScissor;
+extern RGLSYMGLTEXIMAGE2DPROC __rglgen_glTexImage2D;
+extern RGLSYMGLTEXPARAMETERIPROC __rglgen_glTexParameteri;
+extern RGLSYMGLTEXSUBIMAGE2DPROC __rglgen_glTexSubImage2D;
+extern RGLSYMGLVIEWPORTPROC __rglgen_glViewport;
+extern RGLSYMGLBINDFRAMEBUFFEREXTPROC __rglgen_glBindFramebufferEXT;
+extern RGLSYMGLCHECKFRAMEBUFFERSTATUSEXTPROC __rglgen_glCheckFramebufferStatusEXT;
+extern RGLSYMGLDELETEFRAMEBUFFERSEXTPROC __rglgen_glDeleteFramebuffersEXT;
+extern RGLSYMGLFRAMEBUFFERTEXTURE2DEXTPROC __rglgen_glFramebufferTexture2DEXT;
+extern RGLSYMGLGENFRAMEBUFFERSEXTPROC __rglgen_glGenFramebuffersEXT;
+extern RGLSYMGLBINDFRAMEBUFFEROESPROC __rglgen_glBindFramebufferOES;
+extern RGLSYMGLCHECKFRAMEBUFFERSTATUSOESPROC __rglgen_glCheckFramebufferStatusOES;
+extern RGLSYMGLDELETEFRAMEBUFFERSOESPROC __rglgen_glDeleteFramebuffersOES;
+extern RGLSYMGLFRAMEBUFFERTEXTURE2DOESPROC __rglgen_glFramebufferTexture2DOES;
+extern RGLSYMGLGENFRAMEBUFFERSOESPROC __rglgen_glGenFramebuffersOES;
+extern RGLSYMGLTEXSTORAGE2DEXTPROC __rglgen_glTexStorage2DEXT;
+extern RGLSYMGLEGLIMAGETARGETTEXTURE2DOESPROC __rglgen_glEGLImageTargetTexture2DOES;
 extern RGLSYMGLISBUFFERPROC __rglgen_glIsBuffer;
 extern RGLSYMGLBUFFERDATAPROC __rglgen_glBufferData;
 extern RGLSYMGLBUFFERSUBDATAPROC __rglgen_glBufferSubData;
