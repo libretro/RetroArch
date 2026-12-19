@@ -305,6 +305,16 @@ static void test_copy(const char *dir)
       int rc, st;
       int64_t done = 0;
       snprintf(cdst, sizeof(cdst), "%s/cancelled.bin", dir);
+      h = filestream_copy_begin(src, cdst, 0);
+      CHECK(h != NULL, "begin for cancellation before the first step");
+      if (h)
+      {
+         if (filestream_copy_close(h) == 0)
+            CHECK(files_equal(src, cdst), "immediate clone is complete");
+         else
+            CHECK(!path_is_valid(cdst), "cancel before first read removes dst");
+         filestream_delete(cdst);
+      }
       h  = filestream_copy_begin(src, cdst, 0);
       CHECK(h != NULL, "begin for cancel test");
       st = filestream_copy_step(h, 65536, &done, NULL);

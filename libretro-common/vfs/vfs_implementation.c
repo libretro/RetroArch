@@ -6514,7 +6514,7 @@ static void vfs_copy_handle_free(struct retro_vfs_copy_handle *h)
    free(h);
 }
 
-/* Opens the portable path's two ends and buffer.  With @resume the
+/* Opens the portable path's two ends.  With @resume the
  * destination is opened in place (no truncate) and both ends are
  * positioned at h->done, for taking over a copy another path started.
  * Returns 0 or -1. */
@@ -6528,12 +6528,6 @@ static int vfs_copy_open_portable(struct retro_vfs_copy_handle *h, bool resume)
          h->buf_len = (size_t)left;
       if (h->buf_len < VFS_COPY_BUF_MIN)
          h->buf_len = VFS_COPY_BUF_MIN;
-   }
-   if (!(h->buf = (char*)malloc(h->buf_len)))
-   {
-      h->buf_len = VFS_COPY_BUF_MIN;
-      if (!(h->buf = (char*)malloc(h->buf_len)))
-         return -1;
    }
    h->in = retro_vfs_file_open_impl(h->src, RETRO_VFS_FILE_ACCESS_READ,
          RETRO_VFS_FILE_ACCESS_HINT_SEQUENTIAL_BULK);
@@ -6554,24 +6548,49 @@ static int vfs_copy_open_portable(struct retro_vfs_copy_handle *h, bool resume)
    return 0;
 }
 
+/* Fully lent copies never need transfer storage. Once a read needs
+ * it, retain the buffer until the copy handle is closed. */
+#if defined(__GNUC__)
+__attribute__((noinline))
+#endif
+static bool vfs_copy_alloc_buffer(struct retro_vfs_copy_handle *h)
+{
+   if (!(h->buf = (char*)malloc(h->buf_len)))
+   {
+      if (h->buf_len <= VFS_COPY_BUF_MIN
+            || !(h->buf = (char*)malloc(VFS_COPY_BUF_MIN)))
+         return false;
+      h->buf_len = VFS_COPY_BUF_MIN;
+   }
+   return true;
+}
+
 /* One portable step: up to @budget bytes, borrowed when available.
  * Returns the new status. */
 static int vfs_copy_step_portable(struct retro_vfs_copy_handle *h, int64_t budget)
 {
    /* A read may populate native read-ahead for the next step.
     * Within a step, stop probing once the source declines. */
-   const uint8_t *span = NULL;
+   bool lend = true;
    while (budget > 0)
    {
       size_t  want = h->buf_len;
       int64_t n, written;
       const uint8_t *cursor;
+      const uint8_t *span = NULL;
       if ((int64_t)want > budget)
          want = (size_t)budget;
-      n = span == (const uint8_t*)h->buf ? -1
-         : retro_vfs_file_view_impl(h->in, want, &span);
+      n = lend ? retro_vfs_file_view_impl(h->in, want, &span) : -1;
       if (n < 0)
       {
+         if (lend && !h->buf)
+         {
+            if (!vfs_copy_alloc_buffer(h))
+               return RETRO_VFS_COPY_FAILED;
+            if (want > h->buf_len)
+               want = h->buf_len;
+         }
+         lend = false;
          n = retro_vfs_file_read_impl(h->in, h->buf, want);
          span = (const uint8_t*)h->buf;
       }
