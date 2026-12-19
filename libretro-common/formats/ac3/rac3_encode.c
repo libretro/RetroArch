@@ -743,24 +743,29 @@ static void put_exponents(rac3_bw_t *w, const uint8_t *exps, unsigned nmant)
 
 /* All six blocks reuse the same bit allocation. Grouped mantissas
  * span channels (including LFE) but restart at each block boundary. */
-static unsigned rac3_block_mantissa_bits(rac3_encoder_t *e, unsigned snr, bool silent)
+static bool rac3_block_fits(rac3_encoder_t *e, unsigned snr,
+      unsigned channels, unsigned budget)
 {
-   uint64_t cost = rac3_apply_snr(e, 0, ENC_FULL_BINS, snr, true);
+   uint64_t cost = 0;
    unsigned ch;
-   /* Silent full-band channels have identical exponents and masks.
-    * Scale the packed counts before rounding groups across channels. */
-   if (silent)
+   for (ch = 0; ch < channels; ch++)
+   {
+      cost += rac3_apply_snr(e, ch, ENC_FULL_BINS, snr, true);
+      /* Direct bits alone can reject a trial before counting groups
+       * or evaluating the remaining channels. */
+      if ((cost & 0xffff) > budget)
+         return false;
+   }
+   /* Scale identical silent channels before rounding grouped codes. */
+   if (channels < e->nfchans)
       cost *= e->nfchans;
-   else
-      for (ch = 1; ch < e->nfchans; ch++)
-         cost += rac3_apply_snr(e, ch, ENC_FULL_BINS, snr, true);
    if (e->lfeon)
       cost += rac3_apply_snr(e, ENC_NCH_MAX, ENC_LFE_BINS, snr, true);
 
    return (unsigned)(cost & 0xffff)
         + 5 * ((((unsigned)(cost >> 16) & 0xffff) + 2) / 3)
         + 7 * ((((unsigned)(cost >> 32) & 0xffff) + 2) / 3)
-        + 7 * (((unsigned)(cost >> 48) + 1) / 2);
+        + 7 * (((unsigned)(cost >> 48) + 1) / 2) <= budget;
 }
 
 /* A count-only writer measures the fixed fields without mantissas. */
@@ -942,8 +947,11 @@ static size_t rac3_pack_coefficients(rac3_encoder_t *e, uint8_t *out,
    while (lo <= hi)
    {
       unsigned mid = (lo + hi) / 2;
-      used = rac3_block_mantissa_bits(e, mid, silent);
-      if (used <= (unsigned)block_budget) { best_snr = mid; lo = mid + 1; }
+      if (rac3_block_fits(e, mid, channels, (unsigned)block_budget))
+      {
+         best_snr = mid;
+         lo = mid + 1;
+      }
       else { if (mid == 0) break; hi = mid - 1; }
    }
    /* the final pack, for real */
