@@ -8501,7 +8501,7 @@ static bool config_load_conf(config_file_t *conf, const char *path,
    char* libretro_video_shader_directory           = NULL;
    static bool first_load                          = true;
    unsigned msg_color                              = 0;
-   char override_username[PATH_MAX_LENGTH];
+   char override_username[sizeof(settings->paths.username)];
    bool override_username_set                      = false;
    runloop_state_t *runloop_st                     = runloop_state_get_ptr();
    int bool_settings_size                          = SETTINGS_BOOL_COUNT_MAX;
@@ -8610,33 +8610,14 @@ static bool config_load_conf(config_file_t *conf, const char *path,
 
    if (!path_is_empty(RARCH_PATH_CONFIG_APPEND))
    {
-      char tmp_append_path[PATH_MAX_LENGTH];
-      const char *ptr         = NULL;
-
-      strlcpy(tmp_append_path, path_get(RARCH_PATH_CONFIG_APPEND),
-            sizeof(tmp_append_path));
-
-      ptr = tmp_append_path;
-
-      while (ptr && *ptr)
+      char *config_path = tmp_str;
+      /* Split the snapshot in place, leaving the global list intact. */
+      strlcpy(tmp_str, path_get(RARCH_PATH_CONFIG_APPEND), sizeof(tmp_str));
+      while (config_path && *config_path)
       {
-         char config_path[PATH_MAX_LENGTH];
-         const char *delim = strchr(ptr, '|');
-
-         if (delim)
-         {
-            size_t len = delim - ptr;
-            if (len >= sizeof(config_path))
-               len = sizeof(config_path) - 1;
-            memcpy(config_path, ptr, len);
-            config_path[len] = '\0';
-            ptr = delim + 1;
-         }
-         else
-         {
-            strlcpy(config_path, ptr, sizeof(config_path));
-            ptr = NULL;
-         }
+         char *next = strchr(config_path, '|');
+         if (next)
+            *next++ = '\0';
 
          if (*config_path)
          {
@@ -8648,6 +8629,7 @@ static bool config_load_conf(config_file_t *conf, const char *path,
                   RARCH_ERR("[Config] Failed to append config: \"%s\".\n", config_path);
             }
          }
+         config_path = next;
       }
 
       /* Re-check verbosity settings */
@@ -8660,16 +8642,13 @@ static bool config_load_conf(config_file_t *conf, const char *path,
 
    if (!path_is_empty(RARCH_PATH_CONFIG_OVERRIDE) && !without_overrides)
    {
-      char tmp_append_path[PATH_MAX_LENGTH];
-      char *extra_path = NULL;
+      char *extra_path = tmp_str;
 #ifdef HAVE_OVERLAY
-      char old_overlay_path[PATH_MAX_LENGTH], new_overlay_path[PATH_MAX_LENGTH];
+      char old_overlay_path[PATH_MAX_LENGTH];
+      old_overlay_path[0] = '\0';
       config_get_path(conf, "input_overlay", old_overlay_path, sizeof(old_overlay_path));
 #endif
-      strlcpy(tmp_append_path, path_get(RARCH_PATH_CONFIG_OVERRIDE),
-            sizeof(tmp_append_path));
-
-      extra_path = tmp_append_path;
+      strlcpy(tmp_str, path_get(RARCH_PATH_CONFIG_OVERRIDE), sizeof(tmp_str));
       while (extra_path && *extra_path)
       {
          char *next = strchr(extra_path, '|');
@@ -8698,8 +8677,11 @@ static bool config_load_conf(config_file_t *conf, const char *path,
       /* Re-check verbosity settings */
       check_verbosity_settings(conf, settings);
 #ifdef HAVE_OVERLAY
-      config_get_path(conf, "input_overlay", new_overlay_path, sizeof(new_overlay_path));
-      if (!string_is_equal(old_overlay_path, new_overlay_path))
+      /* The override list has been consumed. A missing key leaves
+       * the destination untouched, so start with an empty path. */
+      tmp_str[0] = '\0';
+      config_get_path(conf, "input_overlay", tmp_str, sizeof(tmp_str));
+      if (!string_is_equal(old_overlay_path, tmp_str))
          retroarch_override_setting_set(RARCH_OVERRIDE_SETTING_OVERLAY_PRESET, NULL);
 #endif
    }
