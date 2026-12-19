@@ -47,6 +47,7 @@
 
 #include <boolean.h>
 #include <retro_miscellaneous.h>
+#include <retro_atomic.h>
 #include <features/features_cpu.h>
 
 #include "joypad_connection.h"
@@ -110,8 +111,9 @@ struct hidpad_switch_pro_data
    int16_t centre[4];
    int16_t reach_up[4];
    int16_t reach_down[4];
-   uint16_t motors[2];  /* strong, weak: what the core asked last */
-   uint8_t rumble[8];   /* the motors as the pad takes them */
+   retro_atomic_int_t requested[2]; /* strong, weak: written by the core */
+   uint16_t motors[2];  /* strengths encoded by the output path */
+   uint8_t rumble_report[SWITCH_PRO_RUMBLE_LEN];
    uint8_t state;
    uint8_t command;
    uint8_t tries;
@@ -169,6 +171,8 @@ static uint8_t hidpad_switch_pro_lights(struct hidpad_switch_pro_data *device)
    return player > 0 ? pattern[(player - 1) % 8] : 0;
 }
 
+static void hidpad_switch_pro_update_motors(struct hidpad_switch_pro_data *device);
+
 static void hidpad_switch_pro_send_command(
       struct hidpad_switch_pro_data *device)
 {
@@ -178,7 +182,8 @@ static void hidpad_switch_pro_send_command(
    memset(r, 0, sizeof(r));
    r[0]  = 0x01;
    r[1]  = device->number++ & 0x0f;
-   memcpy(r + 2, device->rumble, sizeof(device->rumble));
+   hidpad_switch_pro_update_motors(device);
+   memcpy(r + 2, device->rumble_report + 2, SWITCH_PRO_RUMBLE_LEN - 2);
    switch (device->command)
    {
       case SWITCH_PRO_CMD_MODE:
@@ -356,8 +361,11 @@ static void *hidpad_switch_pro_open(void *data, uint32_t slot,
    device->bluetooth  = driver && driver->is_bluetooth
       && driver->is_bluetooth(connection);
    device->quiet_rest = quiet_rest;
-   hidpad_switch_pro_encode(device->rumble,     0, quiet_rest);
-   hidpad_switch_pro_encode(device->rumble + 4, 0, quiet_rest);
+   retro_atomic_int_init(&device->requested[0], 0);
+   retro_atomic_int_init(&device->requested[1], 0);
+   device->rumble_report[0] = 0x10;
+   hidpad_switch_pro_encode(device->rumble_report + 2, 0, quiet_rest);
+   hidpad_switch_pro_encode(device->rumble_report + 6, 0, quiet_rest);
    hidpad_switch_pro_default_calibration(device);
 
    /* Where the driver cannot say, the greeting goes anyway: on
@@ -621,15 +629,22 @@ static bool hidpad_switch_pro_encode(uint8_t *p, uint16_t strength,
    return true;
 }
 
-static void hidpad_switch_pro_send_rumble(
-      struct hidpad_switch_pro_data *device)
+/* Only the output path touches the report. A motor request during a
+ * write stays pending without changing the bytes lent to the driver. */
+static void hidpad_switch_pro_update_motors(struct hidpad_switch_pro_data *device)
 {
-   uint8_t r[SWITCH_PRO_RUMBLE_LEN];
-   r[0] = 0x10;
-   r[1] = device->number++ & 0x0f;
-   memcpy(r + 2, device->rumble, sizeof(device->rumble));
-   hidpad_switch_pro_write(device, r, sizeof(r));
-   device->motors_due = false;
+   unsigned i;
+   for (i = 0; i < 2; i++)
+   {
+      uint16_t strength = (uint16_t)retro_atomic_load_relaxed_int(
+            &device->requested[i]);
+      if (device->motors[i] == strength)
+         continue;
+      device->motors[i] = strength;
+      if (hidpad_switch_pro_encode(device->rumble_report + 2 + i * 4,
+               strength, device->quiet_rest))
+         device->motors_due = true;
+   }
 }
 
 /* The USB greeting's answers. */
@@ -817,11 +832,19 @@ static void hidpad_switch_pro_packet_handler(void *data,
    /* rumble rides in the commands until they are done; then on its
     * own, kept up while it is held */
    if (     device->state == SWITCH_PRO_READY
-         && device->since_sent >= SWITCH_PRO_RUMBLE_GAP
-         && (device->motors_due
-            || (     (device->motors[0] || device->motors[1])
-                  && device->since_sent >= SWITCH_PRO_RUMBLE_HOLD)))
-      hidpad_switch_pro_send_rumble(device);
+         && device->since_sent >= SWITCH_PRO_RUMBLE_GAP)
+   {
+      hidpad_switch_pro_update_motors(device);
+      if (device->motors_due
+            || ((device->motors[0] || device->motors[1])
+               && device->since_sent >= SWITCH_PRO_RUMBLE_HOLD))
+      {
+         device->rumble_report[1] = device->number++ & 0x0f;
+         hidpad_switch_pro_write(device, device->rumble_report,
+               sizeof(device->rumble_report));
+         device->motors_due = false;
+      }
+   }
 }
 
 /* A poll with no report. Quiet for a while, a step not answered goes
@@ -861,14 +884,8 @@ static void hidpad_switch_pro_set_rumble(void *data,
       (struct hidpad_switch_pro_data*)data;
    unsigned idx = (effect == RETRO_RUMBLE_STRONG) ? 0 : 1;
 
-   if (device && device->motors[idx] != strength)
-   {
-      device->motors[idx] = strength;
-      /* the strong motor is the left hand's, the weak the right's */
-      if (hidpad_switch_pro_encode(device->rumble + idx * 4, strength,
-               device->quiet_rest))
-         device->motors_due = true;
-   }
+   if (device)
+      retro_atomic_store_relaxed_int(&device->requested[idx], strength);
 }
 
 /* A core asks for the accelerometer or the gyroscope, or is done with

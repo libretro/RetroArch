@@ -1349,6 +1349,16 @@ static bool sp_sent_command(unsigned back, uint8_t cmd, uint8_t arg)
 
 #define SWITCH_PRO_TEST_TRIES 4 /* the handler's greetings before it gives up */
 
+/* Model a core changing rumble while a backend still reads the report. */
+static void *sp_sending_device;
+static void sp_change_during_send(void *handle, uint8_t *data, size_t len)
+{
+   stub_send_control(handle, data, len);
+   pad_connection_switch_pro.set_rumble(sp_sending_device, RETRO_RUMBLE_WEAK, 0);
+   CHECK(len == 10 && !memcmp(data, sent, 10),
+         "switch_pro: outgoing report changed during send");
+}
+
 static void test_switch_pro(void)
 {
    static const uint8_t hello[2]  = { 0x80, 0x02 };
@@ -1522,12 +1532,21 @@ static void test_switch_pro(void)
       deliver(ifc, dev, p, (uint16_t)sp_report(p, 0x30, &st));
    CHECK(sent[0] == 0x10 && sent[3] == 2 && sent[7] == 4,
          "switch_pro: first amplitude boundary");
+   sp_sending_device = dev;
+   stub_hid.send_control = sp_change_during_send;
    ifc->set_rumble(dev, RETRO_RUMBLE_STRONG, 64315);
    ifc->set_rumble(dev, RETRO_RUMBLE_WEAK, 64316);
    for (n = 0; n < 2; n++)
       deliver(ifc, dev, p, (uint16_t)sp_report(p, 0x30, &st));
    CHECK(sent[0] == 0x10 && sent[3] == 198 && sent[7] == 200,
          "switch_pro: last amplitude boundary");
+   stub_hid.send_control = stub_send_control;
+   sp_sending_device = NULL;
+   count = sent_count;
+   for (n = 0; n < 2; n++)
+      deliver(ifc, dev, p, (uint16_t)sp_report(p, 0x30, &st));
+   CHECK(sent_count == count + 1 && sent[3] == 198 && !memcmp(sent + 6, neutral, 4),
+         "switch_pro: motor change during send lost");
    ifc->set_rumble(dev, RETRO_RUMBLE_STRONG, 0);
    ifc->set_rumble(dev, RETRO_RUMBLE_WEAK, 0);
    for (n = 0; n < 2; n++)
