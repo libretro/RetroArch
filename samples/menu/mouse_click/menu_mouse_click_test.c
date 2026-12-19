@@ -1116,6 +1116,16 @@ static void tiles_batch(const char *fixture, unsigned ok, unsigned cancel)
    frames(2);
    held.left = false;
    frames(3);
+   /* Export both paths in marking order, then reuse the same marks. */
+   tiles_item_panel();
+   for (i = 0; i < 5; i++)
+      tiles_pad(RETRO_DEVICE_ID_JOYPAD_UP);
+   tiles_pad(ok);
+   {
+      char expected[1400];
+      snprintf(expected, sizeof(expected), "%s/0.png\n%s/2.png", root, root);
+      CHECK(string_is_equal(clipboard_path, expected), "incorrect selected paths");
+   }
    tiles_item_panel();
    tiles_pad(ok);
    CHECK(stack_depth() == depth, "selecting files opened content");
