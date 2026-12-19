@@ -1262,6 +1262,34 @@ static void gfx_display_mesh_submit_cpu(gfx_display_ctx_driver_t *dispctx,
    gfx_display_draw(dispctx, &draw, userdata, video_dims);
 }
 
+/* Both CPU buffers are overwritten on every draw. Grow in small
+ * increments so adding one glyph need not replace both buffers.
+ * Keep the old allocation on failure and never copy stale vertices. */
+static void *gfx_display_mesh_grow(void *old, size_t *capacity,
+      size_t count, size_t element_size)
+{
+   size_t bytes, rounded;
+   void *grown;
+   if (count > (size_t)-1 / element_size)
+      return NULL;
+   bytes   = count * element_size;
+   rounded = (bytes + 1023) & ~(size_t)1023;
+   if (rounded < bytes)
+      rounded = bytes;
+   grown = malloc(rounded);
+   if (!grown && rounded != bytes)
+   {
+      rounded = bytes;
+      grown   = malloc(bytes);
+   }
+   if (grown)
+   {
+      free(old);
+      *capacity = rounded / element_size;
+   }
+   return grown;
+}
+
 /* Convert independent triangles one backend batch at a time. A strip
  * needs its full span since a later vertex can invalidate the strip. */
 static void gfx_display_mesh_draw_cpu(gfx_display_t *p_disp,
@@ -1287,12 +1315,12 @@ static void gfx_display_mesh_draw_cpu(gfx_display_t *p_disp,
       const gfx_display_mesh_stream_t *stream = (const gfx_display_mesh_stream_t*)mesh->vertices;
       if (count > gfx_display_mesh_stream_capacity)
       {
-         gfx_display_mesh_vertex_t *grown = (gfx_display_mesh_vertex_t*)malloc(
-               (size_t)count * sizeof(*grown));
-         if (!grown) return;
-         free(gfx_display_mesh_stream_scratch);
+         gfx_display_mesh_vertex_t *grown = (gfx_display_mesh_vertex_t*)
+               gfx_display_mesh_grow(gfx_display_mesh_stream_scratch,
+                     &gfx_display_mesh_stream_capacity, count, sizeof(*grown));
+         if (!grown)
+            return;
          gfx_display_mesh_stream_scratch = grown;
-         gfx_display_mesh_stream_capacity = count;
       }
       if (!stream || !stream->write
             || stream->write(stream->user, gfx_display_mesh_stream_scratch) != count) return;
@@ -1301,14 +1329,13 @@ static void gfx_display_mesh_draw_cpu(gfx_display_t *p_disp,
    /* Five strip vertices per triangle, so no seam crosses a batch. */
    if (mesh->topology == GFX_MESH_TRIANGLES && n_out > 8000)
       n_out = 8000;
-   if ((size_t)n_out * 8 > gfx_display_mesh_scratch_cap)
+   if (n_out > gfx_display_mesh_scratch_cap)
    {
-      float *grown = (float*)malloc((size_t)n_out * 8 * sizeof(float));
+      float *grown = (float*)gfx_display_mesh_grow(gfx_display_mesh_scratch,
+            &gfx_display_mesh_scratch_cap, n_out, 8 * sizeof(float));
       if (!grown)
          return;
-      free(gfx_display_mesh_scratch);
-      gfx_display_mesh_scratch     = grown;
-      gfx_display_mesh_scratch_cap = (size_t)n_out * 8;
+      gfx_display_mesh_scratch = grown;
    }
    xy  = gfx_display_mesh_scratch;
    uv  = xy + 2 * (size_t)n_out;
