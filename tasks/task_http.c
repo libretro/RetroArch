@@ -83,7 +83,7 @@ struct http_handle
    bool headers_accept_err;
    bool allow_not_modified;
    bool sink_failed;
-   bool attempt_started;       /* first body bytes of this attempt seen */
+   bool writing_file;          /* response accepted for this attempt */
    bool error_response;        /* this response is an error, not the file */
    bool resumable;             /* the first response allows a Range resume */
    /* Full request URL, owned.  This was a char[NAME_MAX_LENGTH]
@@ -188,7 +188,17 @@ static bool task_http_range_starts_at(const char *v, uint64_t start)
  * reused.  A successful download hands its callback no body at all. */
 #define TASK_HTTP_ERROR_BODY_MAX 4096
 
-static void task_http_error_body_append(http_handle_t *http,
+/* Keep response setup and error-body allocation out of the callback
+ * that runs for every buffer of a successful download. */
+#if defined(__GNUC__) && (__GNUC__ >= 4)
+#define TASK_HTTP_NOINLINE __attribute__((noinline))
+#define TASK_HTTP_UNLIKELY(cond) __builtin_expect(!!(cond), 0)
+#else
+#define TASK_HTTP_NOINLINE
+#define TASK_HTTP_UNLIKELY(cond) (cond)
+#endif
+
+static TASK_HTTP_NOINLINE void task_http_error_body_append(http_handle_t *http,
       const struct net_http_span *spans, size_t count)
 {
    size_t i;
@@ -215,11 +225,10 @@ static void task_http_error_body_append(http_handle_t *http,
  * later.  On a resume, a 206 must continue exactly where the file ends;
  * a 200 means the server sent the whole resource again (it ignored the
  * range, or If-Range found it changed), so the file starts over. */
-static bool task_http_attempt_begin(http_handle_t *http)
+static TASK_HTTP_NOINLINE bool task_http_attempt_begin(http_handle_t *http)
 {
    int status = net_http_status(http->handle);
 
-   http->attempt_started = true;
    if (!http->resumes)
    {
       const char *ranges = net_http_header(http->handle, "Accept-Ranges");
@@ -272,32 +281,30 @@ static bool task_http_file_sink_spans(void *userdata,
    int64_t written;
    if (!http->sink_file || count > NET_HTTP_SINK_SPANS_MAX)
       return false;
-   if (!http->attempt_started && !task_http_attempt_begin(http))
+   if (!http->writing_file)
    {
-      http->sink_failed = true;
-      return false;
-   }
-   if (http->error_response)
-   {
-      task_http_error_body_append(http, spans, count);
-      return true;
+      if (!http->error_response && !task_http_attempt_begin(http))
+         goto fail;
+      if (http->error_response)
+      {
+         task_http_error_body_append(http, spans, count);
+         return true;
+      }
+      http->writing_file = true;
    }
    /* The decoder supplies the exact total before releasing its spans. */
-#if defined(__GNUC__) && (__GNUC__ >= 4)
-   if (__builtin_expect(count != 1, 0))
-#else
-   if (count != 1)
-#endif
+   if (TASK_HTTP_UNLIKELY(count != 1))
       written = filestream_writev(http->sink_file, spans, count);
    else
       written = filestream_write(http->sink_file, spans[0].data, (int64_t)total);
-   if (written != (int64_t)total)
-   {
-      http->sink_failed = true;
-      return false;
-   }
+   if (TASK_HTTP_UNLIKELY(written != (int64_t)total))
+      goto fail;
    http->sink_written += total;
    return true;
+
+fail:
+   http->sink_failed = true;
+   return false;
 }
 
 /* An interrupted download to a file picks up where it stopped: a new
@@ -337,7 +344,7 @@ static bool task_http_resume(http_handle_t *http, uint8_t flg)
    http->connection.handle = conn;
    http->status            = HTTP_STATUS_CONNECTION_TRANSFER;
    http->attempt_base      = http->sink_written;
-   http->attempt_started   = false;
+   http->writing_file      = false;
    http->resumes++;
    return true;
 }
@@ -763,7 +770,7 @@ static void *task_push_http_transfer_generic_titled(
    http->attempt_base        = 0;
    http->expected_total      = 0;
    http->resumes             = 0;
-   http->attempt_started     = false;
+   http->writing_file        = false;
    http->resumable           = false;
    http->connection_url      = strdup(url);
 
