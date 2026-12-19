@@ -1097,6 +1097,10 @@ static unsigned sinc_float_compare(double ratio, enum resampler_quality quality,
 
 static void sinc_mono_case(void)
 {
+   static const unsigned features[] = {
+      RESAMPLER_SIMD_SSE, RESAMPLER_SIMD_AVX, RESAMPLER_SIMD_AVX512,
+      RESAMPLER_SIMD_NEON
+   };
    unsigned q, bad = 0;
    unsigned mask = (unsigned)cpu_features_get();
    for (q = RESAMPLER_QUALITY_LOWEST; q <= RESAMPLER_QUALITY_NORMAL; q++)
@@ -1109,11 +1113,8 @@ static void sinc_mono_case(void)
    }
    /* Exercise each available tier, including the eight-tap tails of
     * the 72- and 296-tap filters and planar history across short reads. */
-   for (q = 0; q < 3; q++)
+   for (q = 0; q < sizeof(features) / sizeof(features[0]); q++)
    {
-      static const unsigned features[] = {
-         RESAMPLER_SIMD_SSE, RESAMPLER_SIMD_AVX, RESAMPLER_SIMD_AVX512
-      };
       unsigned feature = features[q];
       if (mask & feature)
       {

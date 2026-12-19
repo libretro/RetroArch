@@ -25,6 +25,8 @@
 /* Check build flags before the local GCC fast-math pragma. */
 #if defined(__SSE__) && !defined(__FAST_MATH__) && !defined(__FMA__) && !defined(__FMA4__)
 #define SINC_MONO_SSE
+#elif !defined(__FAST_MATH__) && (defined(__arm__) || defined(__aarch64__))
+#define SINC_MONO_ARM
 #endif
 
 #if defined(__GNUC__) && defined(__OPTIMIZE__) && !defined(__clang__)
@@ -33,6 +35,9 @@
 #endif
 
 #include <audio/conversion/simd.h>
+#if defined(SINC_MONO_ARM) && (defined(AUDIO_HAVE_NEON) || defined(HAVE_NEON))
+#define SINC_MONO_NEON
+#endif
 #include <stdint.h>
 #include <stdlib.h>
 #include <math.h>
@@ -1847,6 +1852,9 @@ static bool sinc_can_capture_mono(const rarch_sinc_resampler_t *re)
          || (re->taps == 8 && re->process == resampler_sinc_process_sse_il)
          || (re->taps == 16 && (re->process == resampler_sinc_process_sse_il
                || re->process == resampler_sinc_process_sse_il_kaiser));
+#elif defined(SINC_MONO_NEON)
+   return re->process == resampler_sinc_process_neon
+         || re->process == resampler_sinc_process_neon_kaiser;
 #else
    (void)re;
    return false;
@@ -2160,13 +2168,20 @@ retro_resampler_t sinc_resampler = {
 #endif
 #endif
 
-/* Keep the mono sum outside the local fast-math pragma. In builds
- * allowing reassociation or fused products the unrolled sum may round
- * differently from the stereo kernel. Retain stereo in those builds. */
-#if defined(__GNUC__) && !defined(__clang__) && defined(SINC_MONO_SSE)
+/* Preserve the stereo sum order on x86. ARMv7 GCC needs the stereo
+ * math options to avoid scalarizing NEON adds and spilling to the stack. */
+#if defined(__GNUC__) && !defined(__clang__)
+#if defined(SINC_MONO_SSE)
+#define SINC_MONO_POP_OPTIONS
 #pragma GCC push_options
 #pragma GCC optimize ("no-associative-math")
+#elif defined(SINC_MONO_NEON) && defined(__arm__) && defined(__OPTIMIZE__)
+#define SINC_MONO_POP_OPTIONS
+#pragma GCC push_options
+#pragma GCC optimize ("fast-math")
 #endif
+#endif
+
 bool sinc_resampler_has_mono(const void *state)
 {
    const rarch_sinc_resampler_t *re = (const rarch_sinc_resampler_t*)state;
@@ -2287,25 +2302,88 @@ static INLINE int16_t sinc_mono_dot(const float *w, const float *row,
 }
 #endif
 
-#ifdef SINC_MONO_SSE
+#ifdef SINC_MONO_NEON
+/* The stereo ring is newest first. Reverse the block and pair order
+ * on chronological windows. The final reduction is lane symmetric. */
+static AUDIO_NEON_TARGET INLINE int16_t sinc_mono_neon_dot(
+      const float *w, const float *row, unsigned taps,
+      float fraction, bool interpolate)
+{
+   float32x4_t sum = vdupq_n_f32(0.0f);
+   float32x4_t d   = vdupq_n_f32(fraction);
+   float32x2_t pair;
+   unsigned i;
+   for (i = taps; i; i -= 8)
+   {
+      unsigned pos = i - 8;
+#ifdef HAVE_ARM_NEON_ASM_OPTIMIZATIONS
+      /* The ARMv7 assembly uses contiguous halves instead of vld2. */
+      float32x4_t hi = vld1q_f32(row + pos + 4);
+      float32x4_t lo = vld1q_f32(row + pos);
+      if (interpolate)
+      {
+         hi = vmlaq_f32(hi, vld1q_f32(row + taps + pos + 4), d);
+         lo = vmlaq_f32(lo, vld1q_f32(row + taps + pos), d);
+      }
+      sum = vmlaq_f32(sum, vld1q_f32(w + pos + 4), hi);
+      sum = vmlaq_f32(sum, vld1q_f32(w + pos), lo);
+#else
+      float32x4x2_t c = vld2q_f32(row + pos);
+      float32x4x2_t v = vld2q_f32(w + pos);
+      if (interpolate)
+      {
+         float32x4x2_t delta = vld2q_f32(row + taps + pos);
+         c.val[0] = vmlaq_f32(c.val[0], delta.val[0], d);
+         c.val[1] = vmlaq_f32(c.val[1], delta.val[1], d);
+      }
+      sum = vmlaq_f32(sum, v.val[1], c.val[1]);
+      sum = vmlaq_f32(sum, v.val[0], c.val[0]);
+#endif
+   }
+   pair = vadd_f32(vget_low_f32(sum), vget_high_f32(sum));
+   pair = vpadd_f32(pair, pair);
+   /* As in float_to_s16_neon_four, bias before truncating. NEON
+    * converts NaN to zero and the narrowing step saturates to s16. */
+   {
+      float32x2_t bias = vbsl_f32(vdup_n_u32(0x80000000u),
+            pair, vdup_n_f32(0.5f));
+      int32x2_t pcm = vcvt_s32_f32(vadd_f32(vmul_n_f32(pair, 32768.0f), bias));
+      return vget_lane_s16(vqmovn_s32(vcombine_s32(pcm, pcm)), 0);
+   }
+}
+#endif
+
+#if defined(SINC_MONO_SSE) || defined(SINC_MONO_NEON)
 typedef int16_t (*sinc_wide_dot_t)(const float*, const float*, unsigned, float, bool);
 
 /* Specialize the whole span so target switches stay outside the tap loop. */
-#if defined(__GNUC__)
-__attribute__((always_inline))
+#ifdef SINC_MONO_NEON
+#define SINC_MONO_TARGET AUDIO_NEON_TARGET
+#elif defined(__GNUC__)
+#define SINC_MONO_TARGET INLINE __attribute__((always_inline))
+#else
+#define SINC_MONO_TARGET INLINE
 #endif
-static INLINE size_t sinc_mono_run(rarch_sinc_resampler_t *re, const float **input,
+static SINC_MONO_TARGET size_t sinc_mono_run(rarch_sinc_resampler_t *re, const float **input,
       size_t *frames, double ratio, int16_t *dst, size_t capacity,
       sinc_wide_dot_t wide, bool planar)
 {
    unsigned taps = re->taps;
    unsigned phases = 1u << (re->phase_bits + re->subphase_bits);
+#ifdef SINC_MONO_NEON
+   bool kaiser = re->process == resampler_sinc_process_neon_kaiser;
+#else
    bool kaiser = re->process == resampler_sinc_process_sse_il_kaiser
          || re->process == resampler_sinc_process_sse_kaiser;
+#endif
    uint32_t step, time = re->time;
    const float *in = *input;
    float *history = re->buffer_l;
    size_t n = *frames, used = 0, out = 0;
+#ifdef SINC_MONO_NEON
+   (void)wide;
+   (void)planar;
+#endif
    if (!sinc_resampler_ratio_valid(ratio, re->phase_bits, re->subphase_bits))
    {
       *input = NULL;
@@ -2333,6 +2411,13 @@ static INLINE size_t sinc_mono_run(rarch_sinc_resampler_t *re, const float **inp
          int16_t sample;
          if (out == capacity)
             break;
+#ifdef SINC_MONO_NEON
+         if (kaiser)
+            sample = sinc_mono_neon_dot(w, row + phase * taps, taps,
+                  (time & re->subphase_mask) * re->subphase_mod, true);
+         else
+            sample = sinc_mono_neon_dot(w, row, taps, 0, false);
+#else
          if (wide)
             sample = wide(w, row + phase * taps, taps,
                   (time & re->subphase_mask) * re->subphase_mod, planar);
@@ -2348,6 +2433,7 @@ static INLINE size_t sinc_mono_run(rarch_sinc_resampler_t *re, const float **inp
             sample = sinc_mono_dot(w, row, 8, 0, false, false);
          else
             sample = sinc_mono_dot(w, row, 16, 0, false, false);
+#endif
          dst[out++] = sample;
       }
       time += step;
@@ -2406,6 +2492,9 @@ size_t sinc_resampler_float_mono_s16(void *state, const float **input,
          || re->process == resampler_sinc_process_sse)
       return sinc_mono_run(re, input, frames, ratio, dst, capacity, NULL, true);
    return sinc_mono_run(re, input, frames, ratio, dst, capacity, NULL, false);
+#elif defined(SINC_MONO_NEON)
+   return sinc_mono_run((rarch_sinc_resampler_t*)state, input, frames,
+         ratio, dst, capacity, NULL, true);
 #else
    (void)state; (void)ratio; (void)dst; (void)capacity;
    *input = NULL;
@@ -2414,6 +2503,7 @@ size_t sinc_resampler_float_mono_s16(void *state, const float **input,
 #endif
 }
 
-#if defined(__GNUC__) && !defined(__clang__) && defined(SINC_MONO_SSE)
+#ifdef SINC_MONO_POP_OPTIONS
 #pragma GCC pop_options
+#undef SINC_MONO_POP_OPTIONS
 #endif
